@@ -17,8 +17,8 @@ import "core:unicode/utf8"
 // a prompt recognised, and fish's shared-pgid quirk (the shell being the foreground group is not
 // proof the program ended: look for a live child in that group).
 
-TERM_FG_DEBOUNCE_SEC :: f32(0.30)
-TERM_FG_LONG_RUN_SEC :: f32(3.0) // a plain command must run this long to leave a "done" dot
+TERM_FG_DEBOUNCE_SEC :: 0.30
+TERM_FG_LONG_RUN_SEC :: 3.0 // a plain command must run this long to leave a "done" dot
 
 Term_Prog_Icon :: enum u8 {
 	Terminal,
@@ -53,20 +53,20 @@ Term_Fg_State :: struct {
 	valid:         bool,
 	pid:           i32,
 	gen:           u32, // bumps when the program, label or cwd changes
-	since_sec:     f32, // last check that still saw the previous program (approximate start)
-	checked_sec:   f32,
-	due_sec:       f32,
-	out_seen:      f32,
+	since_sec:     f64, // last check that still saw the previous program (approximate start)
+	checked_sec:   f64,
+	due_sec:       f64,
+	out_seen:      f64,
 	input_seq:     u32,
 	input_seen:    u32,
-	title_set_sec: f32, // output clock of the last OSC 0/2 title change
+	title_set_sec: f64, // output clock of the last OSC 0/2 title change
 	cwd_buf:       [256]u8,
 	cwd_len:       int,
 	failed:        bool, // last command or agent exited non-zero, until the row is seen
 	prev_batch:    bool,
-	batch_start:   f32,
+	batch_start:   f64,
 	synced_gen:    u32,
-	synced_title:  f32,
+	synced_title:  f64,
 	synced:        bool,
 	checks:        u32, // diagnostics: foreground inspections performed
 }
@@ -165,6 +165,7 @@ term_agent_from_program :: proc(name: string) -> (Tui_Agent_Kind, bool) {
 	switch name {
 	case "claude-code":           return .Claude, true
 	case "gemini-cli":            return .Gemini, true
+	case "antigravity":           return .Antigravity, true // Homebrew's `agy` links to a program of this name
 	case "kiro":                  return .Kiro, true
 	case "qoder", "qoder-cli":    return .Qoder, true
 	case "aider-chat":            return .Aider, true
@@ -458,7 +459,7 @@ term_label_compose :: proc(p: ^Term_Prog, title, cwd, home: string) -> string {
 		t := term_title_clean(title)
 		if len(t) > 0 && !title_is_agent_name(t, p.agent) do return t
 		d := term_cwd_short(cwd, home)
-		if tui_agent_logo_id(p.agent) >= 0 && len(d) > 0 do return d
+		if tui_agent_logo_id(p.agent) != .None && len(d) > 0 do return d
 		if len(d) == 0 do return term_prog_name(p)
 		return strings.concatenate({term_prog_name(p), " · ", d}, context.temp_allocator)
 	}
@@ -609,7 +610,7 @@ term_fg_note_input :: proc(ts: ^Term_Session) {
 
 // Called once per term_session_poll. Inspects the foreground program after output or input, at most
 // once per debounce window, with a trailing check scheduled by a one-shot render wake.
-term_fg_tick :: proc(ts: ^Term_Session, now_sec: f32) -> (changed: bool) {
+term_fg_tick :: proc(ts: ^Term_Session, now_sec: f64) -> (changed: bool) {
 	if ts == nil do return false
 	if ts.remote do return remote_fg_tick(ts, now_sec) // the host reports it (remote_fg.odin)
 	if ts.dterm do return dterm_client_fg_tick(ts, now_sec) // the daemon reports it (dterm_client.odin)
@@ -674,7 +675,7 @@ term_fg_agent :: proc(ts: ^Term_Session) -> (k: Tui_Agent_Kind, ok: bool) {
 }
 
 // Plain-program status for a Shell terminal. Returns true when it decided the status.
-term_fg_shell_status :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
+term_fg_shell_status :: proc(ts: ^Term_Session, now_sec: f64) -> bool {
 	fg := &ts.tn
 	if !fg.valid || ts.agent_kind != .Shell do return false
 	p := &fg.prog
@@ -770,7 +771,7 @@ term_row_label :: proc(a: ^Agent_Thread, ts: ^Term_Session) -> (lbl: string) {
 			p.agent = ts.agent_kind
 		}
 		lbl = term_label_compose(&p, term_fg_title(ts), cwd, term_home_dir())
-		a.term_icon = u8(p.icon)
+		if td := row_terminal(a); td != nil do td.icon = u8(p.icon)
 	} else {
 		// Not inspected yet (fresh spawn): agent title if it set one, else keep the restored label.
 		lbl = term_title_clean(term_osc_title(ts))
@@ -882,11 +883,13 @@ term_app_icon_uv :: proc(bundle: string) -> (uv: [4]f32, ok: bool) {
 // Sidebar row icon for a terminal: agent logo, app icon, program glyph, else the terminal glyph.
 term_row_draw_icon :: proc(dl: ^Draw_List, app: ^App_State, idx: int, cx, cy: f32, col: Color, row_a: f32, th: ^Theme) {
 	a := &app.agents[idx]
-	if lid := tui_agent_logo_id(a.term_agent); lid >= 0 {
+	td := row_terminal(a)
+	if td == nil do return
+	if lid := tui_agent_logo_id(td.agent); lid != .None {
 		draw_agent_logo(dl, lid, cx, cy, 12.5, tn_dim(agent_logo_tint(lid, th), row_a))
 		return
 	}
-	icon := Term_Prog_Icon(a.term_icon) if int(a.term_icon) < len(Term_Prog_Icon) else .Terminal
+	icon := Term_Prog_Icon(td.icon) if int(td.icon) < len(Term_Prog_Icon) else .Terminal
 	if icon == .App {
 		if ts := app_term_for_agent(app, idx); ts != nil && ts.tn.valid {
 			p := &ts.tn.prog

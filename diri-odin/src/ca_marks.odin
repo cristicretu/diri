@@ -15,6 +15,9 @@ import "core:testing"
 // renders nothing more for it, so a window whose only motion is working marks does zero frames.
 // Any loader that can't be hosted (covered by a menu or card, not just dimmed) is drawn and
 // animated by frames as before.
+//
+// Linux and Windows have no window server to run them: there the platform draws the app's last frame
+// again with the marks moved on, only where they are (src/plat/plat_common.c, "Loops").
 
 CA_MARKS_MAX :: 64
 
@@ -50,8 +53,8 @@ g_ca_marks_test_view := false // tests: also hand marks to diri_os_marks_test_at
 // follows the row when rows above it are inserted, removed or reordered.
 g_ca_mark_key: u64
 
-// The one clock every matrix loader takes its phase from: Core Animation's media time, sampled once
-// per frame (main.odin). The platform's layers align their animation to the same clock
+// The one clock every matrix loader takes its phase from: Core Animation's media time, set once
+// per frame (frame_clock.odin). The platform's layers align their animation to the same clock
 // (platform_macos.m, mark_build), so a loader drawn by frames (a hover or scroll frame, a menu over
 // it) and the same loader in a layer show the same dots at the same moment. Before, frames used the
 // app's own start time and layers used media time: every hover frame jumped the spinner to another
@@ -61,9 +64,9 @@ g_loader_clock: f64
 
 // Radians into the loader's wave at the current clock. Wrapped in f64 before narrowing, so the
 // phase stays exact after days of uptime.
-loader_phase :: proc(elapsed_sec, speed: f32, base_rate: f64 = 5.2) -> f32 {
+loader_phase :: proc(elapsed_sec: f64, speed: f32, base_rate: f64 = 5.2) -> f32 {
 	rate := base_rate * f64(speed > 0.01 ? speed : 1.0)
-	if g_loader_clock <= 0 do return f32(f64(elapsed_sec) * rate)
+	if g_loader_clock <= 0 do return f32(math.mod(elapsed_sec * rate, 2.0 * math.PI))
 	period := 2.0 * math.PI / rate
 	return f32(math.mod(g_loader_clock, period) * rate)
 }

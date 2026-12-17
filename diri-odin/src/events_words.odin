@@ -220,7 +220,7 @@ events_source_status :: proc(sources_routes: []Event_Route, s: ^Event_Source, lo
 		return "Connecting…", "connecting", .Quiet
 	case "live":
 		if event_source_is_local_kind(s.kind) do return "Watching", "watching", .Quiet
-		if event_source_is_webhook_kind(s.kind) do return "Listening for its link", "listening", .Quiet
+		if event_source_uses_webhook_url(s) do return "Listening for its link", "listening", .Quiet
 		return "Connected", "connected", .Quiet
 	}
 	used := false

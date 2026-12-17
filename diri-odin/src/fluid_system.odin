@@ -55,6 +55,20 @@ size_metrics :: proc(tier: Size_Tier) -> Size_Metrics {
 	}
 }
 
+// Chat transcript metrics: applies the independent Chat text size preference without altering
+// sidebar, toolbar, or dialog chrome.
+size_metrics_chat :: proc(tier: Size_Tier, sz: Chat_Text_Size = g_chat_text_size) -> Size_Metrics {
+	sm := size_metrics(tier)
+	d := chat_text_size_delta(sz)
+	if d == 0 do return sm
+	sm.body_pt = max(10.5, sm.body_pt + d)
+	sm.cap_pt = max(9.5, sm.cap_pt + d * 0.75)
+	sm.micro_pt = max(9.0, sm.micro_pt + d * 0.5)
+	base_code: f32 = sm.code_pt > 0 ? sm.code_pt : 12.0
+	sm.code_pt = max(10.0, base_code + d)
+	return sm
+}
+
 Type_Role :: enum {
 	Display,  // 24 / 32
 	Title,    // 16 / 22
@@ -361,46 +375,89 @@ concentric_radius :: proc(inner_radius, padding: f32) -> f32 {
 	return inner_radius + padding
 }
 
-// ── Critically-Damped Analytical Spring (120fps, 0 overshoot, 0 Hz idle!) ───
+// ── Springs ──────────────────────────────────────────────────────────────────
+// A damped spring solved exactly, not stepped: where it is after `dt` depends only on where it was,
+// so 30, 60, 120 and 240 Hz and a dropped frame all land on the same curve. The velocity carries
+// over when the target changes, so an interrupted move bends toward the new place instead of
+// stopping dead and starting again.
+//
+// `bounce` 0 is critically damped: no overshoot, 99.7% there after `duration`. Between two targets
+// it never leaves the range they span, however often it is turned round, so an opacity or a width
+// stays in bounds. Above 0 it overshoots (`duration` is then one period); below 0 it is overdamped.
+//
+// `eps` is how close counts as there, in the spring's own unit: SPRING_EPS for 0..1 values,
+// SPRING_EPS_PX for points on screen. Code that moves `value` itself leaves the velocity alone to
+// keep a glide going, or sets the whole Spring (spring_init) to start over.
 Spring :: struct {
 	value:  f32,
 	target: f32,
-	vel:    f32,
+	vel:    f32, // units per second
 }
+
+SPRING_EPS :: f32(0.0004)
+SPRING_EPS_PX :: f32(0.5)
+SPRING_SETTLE :: f32(8.0) // (1 + 8) e^-8 = 0.3% left: the same arrival as the e^-5.8 ease this replaced
 
 spring_init :: proc(v: f32) -> Spring {
 	return Spring{value = v, target = v, vel = 0}
 }
 
-spring_step :: proc(s: ^Spring, dt: f32, duration: f32 = 0.16, bounce: f32 = 0.0) -> bool {
-	diff := s.target - s.value
-	if math.abs(diff) < 0.0004 && math.abs(s.vel) < 0.0004 {
-		s.value = s.target
-		s.vel = 0
-		return false
-	}
+// The spring's angular frequency and damping ratio for a duration and bounce.
+spring_params :: proc(duration, bounce: f32) -> (omega, zeta: f32) {
 	dur := max(duration, 0.05)
-	if bounce <= 0.001 {
-		rate := 5.8 / dur
-		k := 1.0 - math.exp(-rate * dt)
-		s.value += diff * k
-		s.vel = 0
-		if math.abs(s.target - s.value) < 0.0004 {
-			s.value = s.target
-			return false
-		}
+	if bounce > 0.001 do return 2.0 * math.PI / dur, max(1.0 - bounce, 0.35)
+	if bounce < -0.001 do return SPRING_SETTLE / dur, min(1.0 - bounce, 4.0)
+	return SPRING_SETTLE / dur, 1
+}
+
+// Offset from the target and velocity after `t` seconds of  d'' = -omega^2 d - 2 zeta omega d'.
+//
+//   d(t) = e^-at (d0 C + (v0 + a d0) S)        a = zeta omega
+//   v(t) = e^-at (v0 C - (a v0 + omega^2 d0) S)
+//
+// With D = omega^2 (1 - zeta^2), C and S are cos(sqrt(D) t) and sin(sqrt(D) t) / sqrt(D) when it
+// swings (D > 0), cosh and sinh of the same when it creeps (D < 0), and 1 and t between the two. S is
+// the only one that divides by sqrt(D), and it has a series in D t^2, so nothing blows up near D = 0.
+spring_solve :: proc(d0, v0, omega, zeta, t: f64) -> (d, v: f64) {
+	a := zeta * omega
+	D := omega * omega * (1 - zeta * zeta)
+	q := D * t * t
+	c, s: f64 // C and S, with e^-at multiplied in
+	if abs(q) < 1e-3 {
+		e := math.exp(-a * t)
+		c = e * (1 - q / 2 + q * q / 24)
+		s = e * t * (1 - q / 6 + q * q / 120)
+	} else if q > 0 {
+		w := math.sqrt(D)
+		e := math.exp(-a * t)
+		c, s = e * math.cos(w * t), e * math.sin(w * t) / w
+	} else {
+		w := math.sqrt(-D) // the two exponentials apart: cosh alone overflows on a long dt
+		slow, fast := math.exp((w - a) * t), math.exp((-w - a) * t)
+		c, s = (slow + fast) / 2, (slow - fast) / (2 * w)
+	}
+	return d0 * c + (v0 + a * d0) * s, v0 * c - (a * v0 + omega * omega * d0) * s
+}
+
+// Moves the spring on by `dt` seconds. True while it is still moving.
+spring_step :: proc(s: ^Spring, dt: f32, duration: f32 = 0.16, bounce: f32 = 0.0, eps: f32 = SPRING_EPS) -> bool {
+	omega, zeta := spring_params(duration, bounce)
+	// At rest: close, and too slow to go further than that. vel / omega is a distance.
+	rest :: proc(s: ^Spring, omega, eps: f32) -> bool {
+		if abs(s.target - s.value) >= eps || abs(s.vel) >= eps * omega do return false
+		s.value, s.vel = s.target, 0
 		return true
 	}
-	sub_dt := dt * 0.25
-	omega := (2.0 * math.PI) / dur
-	zeta := clamp(1.0 - bounce, 0.35, 0.99)
-	for _ in 0 ..< 4 {
-		d := s.target - s.value
-		acc := omega * omega * d - 2.0 * zeta * omega * s.vel
-		s.vel += acc * sub_dt
-		s.value += s.vel * sub_dt
-	}
-	return true
+	if rest(s, omega, eps) do return false
+	if dt <= 0 do return true
+	d, v := spring_solve(f64(s.value) - f64(s.target), f64(s.vel), f64(omega), f64(zeta), f64(dt))
+	s.value, s.vel = s.target + f32(d), f32(v)
+	return !rest(s, omega, eps) // there now: this frame is the last one it needs
+}
+
+// How much of the way an ease with time constant `tau` goes in `dt`: the same over any frame rate.
+ease_k :: proc(dt, tau: f32) -> f32 {
+	return 1 - math.exp(-max(dt, 0) / tau)
 }
 
 // ── Fluid Hover (use-fluid-hover: single physics pill gliding across rows!) ──
@@ -436,10 +493,10 @@ fluid_hover_target :: proc(fh: ^Fluid_Hover, r: Rect, active: bool) {
 
 fluid_hover_step :: proc(fh: ^Fluid_Hover, dt: f32) -> bool {
 	anim := false
-	anim |= spring_step(&fh.x, dt, 0.14)
-	anim |= spring_step(&fh.y, dt, 0.14)
-	anim |= spring_step(&fh.w, dt, 0.14)
-	anim |= spring_step(&fh.h, dt, 0.14)
+	anim |= spring_step(&fh.x, dt, 0.14, eps = SPRING_EPS_PX)
+	anim |= spring_step(&fh.y, dt, 0.14, eps = SPRING_EPS_PX)
+	anim |= spring_step(&fh.w, dt, 0.14, eps = SPRING_EPS_PX)
+	anim |= spring_step(&fh.h, dt, 0.14, eps = SPRING_EPS_PX)
 	anim |= spring_step(&fh.opacity, dt, 0.11)
 	return anim
 }
@@ -462,16 +519,20 @@ Scroll_Area :: struct {
 	drag_start_offset: f32,
 	// Overlay scroll bars (system "Show scroll bars: When scrolling"): hidden at rest.
 	last_offset:       f32,
-	moved_at:          f32, // app clock of the last scroll movement (0 = never)
+	moved_at:          f64, // app clock of the last scroll movement (0 = never)
 	show_t:            Spring,
+	// scroll_physics.odin
+	over:              f32, // how far past an end it is drawn: above 0 past the bottom, below 0 past the top
+	stretch:           Scroll_Stretch,
+	coast:             f32, // what is left of a wheel notch
 }
 
-SCROLLBAR_LINGER :: f32(1.0) // overlay bar stays this long after scrolling stops, then fades
+SCROLLBAR_LINGER :: 1.0 // overlay bar stays this long after scrolling stops, then fades
 
 // Whether a scroll bar shows now, and how long until that changes (0 = no change pending).
 // Legacy style ("Always"): always. Overlay style: while dragged, while the pointer is on its track,
 // and for SCROLLBAR_LINGER after the last scroll.
-scrollbar_visibility :: proc(overlay: bool, now, moved_at: f32, hovering, dragging: bool) -> (show: bool, wake_in: f32) {
+scrollbar_visibility :: proc(overlay: bool, now, moved_at: f64, hovering, dragging: bool) -> (show: bool, wake_in: f64) {
 	if !overlay || dragging || hovering do return true, 0
 	if moved_at > 0 {
 		left := SCROLLBAR_LINGER - (now - moved_at)
@@ -487,17 +548,13 @@ scroll_area_thumb_metrics :: proc(vp: Rect, sa: ^Scroll_Area) -> (track_r, thumb
 	track_r = Rect{vp.x + vp.w - 16, vp.y + 4, 16, max(0, vp.h - 8)}
 	usable_h := max(1.0, vp.h - 12.0)
 	thumb_h := clamp((vp.h / sa.content_h) * usable_h, 28.0, usable_h)
+	if sa.over != 0 do thumb_h = max(12.0, thumb_h - abs(sa.over)) // squeezed against the end it is past
 	travel = max(1.0, usable_h - thumb_h)
 	frac := sa.offset / max(max_scroll, 1.0)
 	thumb_y := vp.y + 6.0 + frac * travel
 	thumb_r = Rect{vp.x + vp.w - 14, thumb_y, 14, thumb_h}
 	visible = true
 	return
-}
-
-scroll_area_wheel :: proc(sa: ^Scroll_Area, dy: f32, viewport_h: f32) {
-	max_s := max(0, sa.content_h - viewport_h)
-	sa.offset = clamp(sa.offset - dy, 0, max_s)
 }
 
 scroll_area_pointer_down :: proc(sa: ^Scroll_Area, vp: Rect, mx, my: f32) -> bool {
@@ -534,8 +591,10 @@ scroll_area_pointer_up :: proc(sa: ^Scroll_Area) {
 	sa.dragging = false
 }
 
-draw_overlay_scrollbar :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, mx, my: f32, th: ^Theme, dt: f32) -> bool {
-	track_r, thumb_r, _, _, vis := scroll_area_thumb_metrics(vp, sa)
+// Moves a scroll bar's hover and fade on by `dt`. Draws nothing: a surface that knows its content's
+// height before it draws calls this with its other springs, and scrollbar_paint when it draws.
+scrollbar_step :: proc(vp: Rect, sa: ^Scroll_Area, mx, my, dt: f32) -> bool {
+	track_r, _, _, _, vis := scroll_area_thumb_metrics(vp, sa)
 	if !vis {
 		sa.offset = 0
 		sa.dragging = false
@@ -547,25 +606,35 @@ draw_overlay_scrollbar :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, mx, m
 	anim := spring_step(&sa.hover_t, dt, 0.14)
 
 	now := g_app.elapsed_sec
-	if abs(sa.offset - sa.last_offset) > 0.25 {
+	if abs(sa.offset - sa.last_offset) > 0.25 || sa.over != 0 {
 		sa.last_offset = sa.offset
 		sa.moved_at = max(now, 0.001)
 	}
 	overlay := diri_os_scroller_overlay()
 	show, wake := scrollbar_visibility(overlay, now, sa.moved_at, on_track, sa.dragging)
-	if wake > 0 do diri_os_request_render_after(f64(wake) * 1000.0 + 16.0) // one redraw for the fade-out
+	if wake > 0 do frame_wake_after(wake + 0.016) // one redraw for the fade-out
 	sa.show_t.target = show ? 1.0 : 0.0
 	if overlay {
 		anim |= spring_step(&sa.show_t, dt, 0.12)
 	} else {
-		sa.show_t.value = 1
+		sa.show_t = spring_init(1)
 	}
-	if sa.show_t.value < 0.01 do return anim
+	return anim
+}
 
+scrollbar_paint :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, th: ^Theme) {
+	_, thumb_r, _, _, vis := scroll_area_thumb_metrics(vp, sa)
+	if !vis || sa.show_t.value < 0.01 do return
 	w := 2.5 + sa.hover_t.value * 2.5
 	alpha := ((th.dark ? f32(0.16) : f32(0.14)) + sa.hover_t.value * (sa.dragging ? 0.30 : 0.18)) * sa.show_t.value
 	col := th.dark ? Color{1, 1, 1, alpha} : Color{0, 0, 0, alpha}
 	draw_rect(dl, Rect{vp.x + vp.w - w - 2, thumb_r.y, w, thumb_r.h}, col, w * 0.5)
+}
+
+// Both at once, for surfaces that learn how tall their content is by drawing it.
+draw_overlay_scrollbar :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, mx, my: f32, th: ^Theme, dt: f32) -> bool {
+	anim := scrollbar_step(vp, sa, mx, my, dt)
+	scrollbar_paint(dl, vp, sa, th)
 	return anim
 }
 
@@ -579,11 +648,10 @@ Text_Field :: struct {
 	ext:           []u8, // storage for longer text than buf holds (a schedule's prompt); owned by the caller
 	len:           int,
 	cursor:        int,
-	sel_anchor:    int,
+	sel_anchor:    int, // the selection runs from here to the cursor; -1: none
 	cursor_active: bool,
 	marked:        [64]u8,
 	marked_len:    int,
-	select_all:    bool,
 	scroll_y:      f32,
 	stick_bottom:  bool,
 	shown_caret:   int, // caret and text length the view last followed: a wheel scroll holds until one changes
@@ -610,12 +678,21 @@ field_cursor :: proc(f: ^Text_Field) -> int {
 
 field_sel_range :: proc(f: ^Text_Field) -> (lo, hi: int, has_sel: bool) {
 	if f == nil || f.len <= 0 do return 0, 0, false
-	if f.select_all do return 0, f.len, true
 	if !f.cursor_active || f.sel_anchor < 0 do return 0, 0, false
 	c := clamp(f.cursor, 0, f.len)
 	a := clamp(f.sel_anchor, 0, f.len)
 	if a == c do return 0, 0, false
 	return min(a, c), max(a, c), true
+}
+
+field_all_selected :: proc(f: ^Text_Field) -> bool {
+	lo, hi, has := field_sel_range(f)
+	return has && lo == 0 && hi == f.len
+}
+
+field_select_all :: proc(f: ^Text_Field) {
+	if f.len <= 0 do return
+	f.sel_anchor, f.cursor, f.cursor_active = 0, f.len, true
 }
 
 field_selected_text :: proc(f: ^Text_Field) -> string {
@@ -627,16 +704,11 @@ field_selected_text :: proc(f: ^Text_Field) -> string {
 field_sync_cursor :: proc(f: ^Text_Field) {
 	if !f.cursor_active {
 		f.cursor = f.len
-		f.sel_anchor = f.select_all ? 0 : -1
+		f.sel_anchor = -1
 		f.cursor_active = true
 	} else {
 		f.cursor = clamp(f.cursor, 0, f.len)
-		if f.select_all {
-			f.sel_anchor = 0
-			f.cursor = f.len
-		} else if f.sel_anchor > f.len {
-			f.sel_anchor = f.len
-		}
+		f.sel_anchor = min(f.sel_anchor, f.len)
 	}
 }
 
@@ -646,7 +718,6 @@ field_clear :: proc(f: ^Text_Field) {
 	f.sel_anchor = -1
 	f.cursor_active = false
 	f.marked_len = 0
-	f.select_all = false
 	f.scroll_y = 0
 	f.stick_bottom = true
 }
@@ -753,7 +824,6 @@ field_delete_range :: proc(f: ^Text_Field, lo_in, hi_in: int) -> bool {
 	f.cursor = lo
 	f.sel_anchor = -1
 	f.cursor_active = true
-	f.select_all = false
 	if f.len == 0 do f.scroll_y = 0
 	return true
 }
@@ -769,11 +839,9 @@ field_move_cursor :: proc(f: ^Text_Field, new_pos: int, extend_sel: bool) {
 	if extend_sel {
 		if f.sel_anchor < 0 do f.sel_anchor = f.cursor
 		f.cursor = clamp(new_pos, 0, f.len)
-		f.select_all = (f.sel_anchor == 0 && f.cursor == f.len && f.len > 0) || (f.cursor == 0 && f.sel_anchor == f.len && f.len > 0)
 	} else {
 		f.cursor = clamp(new_pos, 0, f.len)
 		f.sel_anchor = -1
-		f.select_all = false
 	}
 	f.stick_bottom = (f.cursor == f.len)
 }
@@ -825,7 +893,6 @@ field_append_text :: proc(f: ^Text_Field, txt: string, allow_newlines: bool = fa
 	f.cursor = c + ins
 	f.sel_anchor = -1
 	f.cursor_active = true
-	f.select_all = false
 	f.stick_bottom = (f.cursor == f.len)
 	return true
 }
@@ -855,12 +922,7 @@ field_handle_event :: proc(f: ^Text_Field, ev_in: Event) -> bool {
 
 		// ⌘A: Select all
 		if has_cmd && ev.key == .A {
-			if f.len > 0 {
-				f.cursor_active = true
-				f.sel_anchor = 0
-				f.cursor = f.len
-				f.select_all = true
-			}
+			field_select_all(f)
 			return true
 		}
 
@@ -1084,6 +1146,8 @@ UI_Icon :: enum i32 {
 	Viewport_Tablet = 95,
 	Rotate_Cw       = 96,
 	Stop_Square     = 97,
+	Layout_Top      = 98, // split drop preview (splits.odin)
+	Layout_Bottom   = 99,
 }
 
 draw_ui_icon :: proc(dl: ^Draw_List, icon: UI_Icon, cx, cy, size_pt: f32, color: Color) {
@@ -1173,6 +1237,10 @@ draw_browser_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color, size_pt: f3
 	draw_ui_icon(dl, .Globe_02, cx, cy, size_pt, color)
 }
 
+draw_phone_pane_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color, size_pt: f32 = 14.0) {
+	draw_ui_icon(dl, .Viewport_Mobile, cx, cy, size_pt, color)
+}
+
 draw_files_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color, size_pt: f32 = 14.0) {
 	draw_ui_icon(dl, .Folder, cx, cy, size_pt, color)
 }
@@ -1200,7 +1268,7 @@ draw_pill_toggle :: proc(dl: ^Draw_List, r: Rect, t_in: f32, th: ^Theme) {
 }
 
 // 3x3 dot loader in one of the mark patterns (mark_patterns.odin), on whole device pixels.
-draw_matrix_loader :: proc(dl: ^Draw_List, cx, cy, elapsed_sec: f32, color: Color, dot_sz: f32 = 2.2, gap: f32 = 1.6, speed: f32 = 1.0, pattern: Mark_Pattern = .Wave) {
+draw_matrix_loader :: proc(dl: ^Draw_List, cx, cy: f32, elapsed_sec: f64, color: Color, dot_sz: f32 = 2.2, gap: f32 = 1.6, speed: f32 = 1.0, pattern: Mark_Pattern = .Wave) {
 	q0 := dl.count
 	g := mark_geom(cx, cy, dot_sz, gap, diri_os_pixel_scale())
 	u := mark_cycle(pattern, elapsed_sec, speed) // ca_marks.odin: one clock, so hover or a handover never restarts it
@@ -1217,11 +1285,30 @@ draw_check_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color) {
 	draw_ui_icon(dl, .Check, cx, cy, 13.5, color)
 }
 
-// Crisp Retina CoreGraphics Bezier brand logo for every coding agent:
-// 0=Claude, 1=Codex, 2=Pi, 3=Gemini, 4=OpenCode, 5=Aider, 6=Amp
-draw_agent_logo :: proc(dl: ^Draw_List, logo_id: i32, cx, cy, size_pt: f32, color: Color) {
+// Brand logos the platform layer can draw; the values are its ids (diri_os_agent_logo).
+Logo_Kind :: enum i8 {
+	None     = -1,
+	Claude   = 0,
+	Codex    = 1,
+	Pi       = 2,
+	Gemini   = 3,
+	OpenCode = 4,
+	Cursor   = 5,
+	Amp      = 6,
+	GitHub   = 7,
+	Slack    = 8,
+	Linear   = 9,
+	Notion   = 10,
+	Figma    = 11,
+	Vercel   = 12,
+	Sentry   = 13,
+	Git      = 14,
+}
+
+// Crisp Retina CoreGraphics Bezier brand logo for every coding agent
+draw_agent_logo :: proc(dl: ^Draw_List, logo_id: Logo_Kind, cx, cy, size_pt: f32, color: Color) {
 	g: Glyph
-	if !diri_os_agent_logo(logo_id, size_pt, &g) do return
+	if !diri_os_agent_logo(i32(logo_id), size_pt, &g) do return
 	draw_push(dl, Quad{
 		x = cx - g.w * 0.5, y = cy - g.h * 0.5, w = g.w, h = g.h,
 		r = color[0], g = color[1], b = color[2], a = color[3],
@@ -1230,26 +1317,7 @@ draw_agent_logo :: proc(dl: ^Draw_List, logo_id: i32, cx, cy, size_pt: f32, colo
 	})
 }
 
-agent_brand_color :: proc(logo_id: i32, th: ^Theme, muted: bool = false) -> Color {
-	if muted do return th.text_muted
-	switch logo_id {
-	case 0: return rgba_hex(0xD97757) // Claude terracotta
-	case 1: return th.text            // Codex / OpenAI crisp ink
-	case 2: return th.status_active   // Pi emerald
-	case 3: return rgba_hex(0x60A5FA) // Gemini blue
-	case 4: return th.text_secondary  // OpenCode
-	case 5: return th.status_active   // Aider
-	case 6: return rgba_hex(0xF59E0B) // Amp amber
-	}
-	return th.text_secondary
-}
-
-// Official Untitled UI Split Pane icon (LayoutLeft / LayoutRight)
-draw_split_pane_icon :: proc(dl: ^Draw_List, cx, cy: f32, left_side: bool, color: Color) {
-	draw_ui_icon(dl, left_side ? .Layout_Left : .Layout_Right, cx, cy, 20.0, color)
-}
-
-// Subtle dashed outline (for Dia-style Add left/right split drop-zone preview)
+// Subtle dashed outline (the split drop preview)
 draw_dashed_outline :: proc(dl: ^Draw_List, r: Rect, color: Color, dash: f32 = 7.0, gap: f32 = 5.0, thick: f32 = 1.25) {
 	step := dash + gap
 	// Top & bottom edges

@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Motion</title>
+<style>
+  #box { width: 80px; height: 80px; background: #3b82f6; }
+</style>
+<h1>Motion</h1>
+<button onclick="run()">Run</button>
+<p id="n">0</p>
+<div id="box"></div>
+<script>
+  // Moves for 25 seconds, only while the tab is being drawn.
+  function run() {
+    const t0 = performance.now();
+    (function frame() {
+      const ms = performance.now() - t0;
+      box.style.transform = `translateX(${(ms / 4) % 600}px)`;
+      n.textContent = Math.round(ms);
+      if (ms < 25000) requestAnimationFrame(frame);
+    })();
+  }
+</script>

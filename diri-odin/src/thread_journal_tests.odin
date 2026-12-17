@@ -354,6 +354,123 @@ test_journal_corrupt_tail :: proc(t: ^testing.T) {
 	testing.expect_value(t, res.threads_added, 3)
 }
 
+// A chat with three finished turns, in state.json and in the journal (reply text in stream.jsonl).
+@(private = "file")
+jt_three_turns :: proc(d: ^Daemon) {
+	M :: "claude-opus-5-5"
+	th := Store_Thread{id = strings.clone("t-w"), title = strings.clone("Rewind"), model_id = strings.clone(M), group_idx = -1, claude_sid = strings.clone("sess-old")}
+	for i in 1 ..= 3 {
+		jid := fmt.tprintf("m-%d", i)
+		ajid := fmt.tprintf("m-%d.a", i)
+		append(&th.messages, Store_Message{from_user = true, text = fmt.aprintf("prompt %d", i), jid = strings.clone(jid)})
+		append(&th.messages, Store_Message{text = fmt.aprintf("reply %d", i), jid = strings.clone(ajid), worked_secs = 2})
+		_ = journal_append(d.journal.threads_fd, journal_user_line({tid = "t-w", jid = jid, text = fmt.tprintf("prompt %d", i), model = M, group_idx = -1, turn = true, ts = i64(i * 10)}))
+		_ = journal_append(d.journal.threads_fd, journal_sid_line("t-w", "claude", "sess-old"))
+		_ = journal_append(d.journal.stream_fd, fmt.tprintf(`{{"r":"a","th":"t-w","j":"%s","ts":%d,"ta":0,"t":"reply %d"}}`, ajid, i * 10, i))
+		_ = journal_append(d.journal.threads_fd, journal_end_line("t-w", ajid, "", 2, false))
+	}
+	append(&d.state.threads, th)
+	daemon_save_state(d)
+}
+
+// Messages cut by edit, retry or revert stay cut after a restart, and the agent session that still
+// holds them is not picked up again. Also when state.json is gone and the journal is all there is.
+@(test)
+test_journal_rewind_stays_cut :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for lost_state in ([2]bool{false, true}) {
+		dir := jt_dir(lost_state ? "rewind-lost" : "rewind")
+		defer os.remove_all(dir)
+		jdir := fmt.tprintf("%s/journal", dir)
+		d: Daemon
+		jt_daemon(&d, dir, false)
+		journal_daemon_boot(&d, jdir)
+		jt_three_turns(&d)
+		daemon_handle_client_line(&d, -1, `{"op":"branch_thread","thread_id":"t-w","mode":"rewind","keep":2}`)
+		testing.expect_value(t, len(d.state.threads[0].messages), 2)
+		jt_crash(&d)
+		if lost_state do os.remove(fmt.tprintf("%s/state.json", dir))
+
+		for _ in 0 ..< 2 { // and the restart after that
+			n: Daemon
+			jt_daemon(&n, dir)
+			journal_daemon_boot(&n, jdir)
+			defer jt_crash(&n)
+			th := jt_thread(&n, "t-w")
+			testing.expect(t, th != nil)
+			if th == nil do return
+			testing.expectf(t, len(th.messages) == 2, "lost=%v: %d messages, want 2", lost_state, len(th.messages))
+			testing.expectf(t, len(th.claude_sid) == 0, "lost=%v: the old session is back", lost_state)
+		}
+	}
+}
+
+// Edit and send: only the new prompt follows what was kept.
+@(test)
+test_journal_rewind_and_resend :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := jt_dir("rewind-send")
+	defer os.remove_all(dir)
+	jdir := fmt.tprintf("%s/journal", dir)
+	jt_setup_agent(dir)
+	defer g_ask_agent_bin_override[.Claude] = ""
+	d: Daemon
+	jt_daemon(&d, dir, false)
+	journal_daemon_boot(&d, jdir)
+	jt_three_turns(&d)
+	daemon_handle_client_line(&d, -1, `{"op":"branch_thread","thread_id":"t-w","mode":"rewind","keep":2,"prompt":"edited prompt"}`)
+	testing.expect_value(t, len(d.state.threads[0].messages), 4)
+	jt_crash(&d)
+
+	n: Daemon
+	jt_daemon(&n, dir)
+	journal_daemon_boot(&n, jdir)
+	defer jt_crash(&n)
+	th := jt_thread(&n, "t-w")
+	testing.expect(t, th != nil)
+	if th == nil do return
+	testing.expect_value(t, len(th.messages), 4)
+	if len(th.messages) == 4 do testing.expect_value(t, th.messages[2].text, "edited prompt")
+}
+
+// Auto-resume takes out the empty reply of the interrupted turn and answers again: with the agent's
+// session under a new id, without one under the same id. Neither leaves a blank reply behind.
+@(test)
+test_journal_resumed_turn_leaves_no_blank_reply :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for has_sid in ([2]bool{true, false}) {
+		dir := jt_dir(has_sid ? "blank-sid" : "blank")
+		defer os.remove_all(dir)
+		jdir := fmt.tprintf("%s/journal", dir)
+		jt_setup_agent(dir)
+		defer g_ask_agent_bin_override[.Claude] = ""
+		M :: "claude-opus-5-5"
+		d: Daemon
+		jt_daemon(&d, dir, false)
+		journal_daemon_boot(&d, jdir)
+		th := Store_Thread{id = strings.clone("t-b"), title = strings.clone("Blank"), model_id = strings.clone(M), group_idx = -1}
+		if has_sid do th.claude_sid = strings.clone("sess-1")
+		append(&th.messages, Store_Message{from_user = true, text = strings.clone("go"), jid = strings.clone("m-1")})
+		append(&th.messages, Store_Message{jid = strings.clone("m-1.a")})
+		append(&d.state.threads, th)
+		_ = journal_append(d.journal.threads_fd, journal_user_line({tid = "t-b", jid = "m-1", text = "go", model = M, group_idx = -1, turn = true, ts = 10}))
+		testing.expect(t, turn_resume_dispatch(&d, 0, .Unexpected, false), "resumed")
+		testing.expect_value(t, len(d.state.threads[0].messages), 2)
+		reply := strings.clone(d.state.threads[0].messages[1].jid, context.temp_allocator)
+		jt_crash(&d)
+
+		n: Daemon
+		jt_daemon(&n, dir)
+		journal_daemon_boot(&n, jdir)
+		defer jt_crash(&n)
+		nth := jt_thread(&n, "t-b")
+		testing.expect(t, nth != nil)
+		if nth == nil do return
+		testing.expectf(t, len(nth.messages) == 2, "sid=%v: %d messages, want 2", has_sid, len(nth.messages))
+		if len(nth.messages) == 2 do testing.expect_value(t, nth.messages[1].jid, reply)
+	}
+}
+
 // Closing keeps a conversation in history; replay does not put it back in the sidebar; history
 // can reopen it; the app's own id and a daemon-minted id for one message become one thread.
 @(test)
@@ -727,4 +844,340 @@ test_journal_relay_turn_replays_as_reply :: proc(t: ^testing.T) {
 		testing.expect(t, th.messages[2].mention.is_cross_agent && th.messages[2].mention.child_thread_id == "t-kid", "shown as the reply it was")
 	}
 	testing.expect(t, jt_history_has(dir, "t-p", "check the tests"), "history keeps the person's prompt")
+}
+
+// A follow-up taken back out of the queue (removed, cleared, or edited, which removes it and queues
+// the new text under a new id) never ran and never comes back after a restart. One still waiting
+// stays in the queue, not in the chat.
+@(test)
+test_journal_unqueued_followups_stay_gone :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := jt_dir("unqueue")
+	defer os.remove_all(dir)
+	jdir := fmt.tprintf("%s/journal", dir)
+
+	d: Daemon
+	jt_daemon(&d, dir, false)
+	journal_daemon_boot(&d, jdir)
+	th := Store_Thread{id = strings.clone("t-q"), title = strings.clone("Queue"), model_id = strings.clone("claude-opus-5-5"), group_idx = -1}
+	append(&th.messages, Store_Message{from_user = true, text = strings.clone("start"), jid = strings.clone("m-1")})
+	append(&th.messages, Store_Message{text = strings.clone("on it"), jid = strings.clone("m-1.a"), worked_secs = 3})
+	append(&d.state.threads, th)
+	_ = journal_append(d.journal.threads_fd, journal_user_line({tid = "t-q", jid = "m-1", text = "start", model = "claude-opus-5-5", group_idx = -1, turn = true, ts = 10}))
+	queue :: proc(d: ^Daemon, jid, text: string, before := "") -> string {
+		d.journal.pending_jid = strings.clone(jid) // what daemon_handle_send takes from the app
+		return daemon_enqueue_message(d, 0, model_spec_by_id("claude-opus-5-5"), text, "", nil, before = before)
+	}
+	q_removed := queue(&d, "m-2", "removed one")
+	q_draft := queue(&d, "m-3", "first draft")
+	_ = queue(&d, "m-4", "cleared one")
+	daemon_handle_client_line(&d, -1, fmt.tprintf(`{{"op":"remove_queued","thread_id":"t-q","queue_id":"%s"}}`, q_removed))
+	daemon_handle_client_line(&d, -1, fmt.tprintf(`{{"op":"remove_queued","thread_id":"t-q","queue_id":"%s"}}`, q_draft)) // Edit
+	daemon_handle_client_line(&d, -1, `{"op":"clear_queued","thread_id":"t-q"}`)
+	_ = queue(&d, "m-5", "edited text")
+	testing.expect_value(t, len(d.state.threads[0].queued), 1)
+	jt_crash(&d) // or an update restart: state.json is current either way
+
+	n: Daemon
+	jt_daemon(&n, dir)
+	journal_daemon_boot(&n, jdir)
+	defer jt_crash(&n)
+	nth := jt_thread(&n, "t-q")
+	testing.expect(t, nth != nil)
+	if nth == nil do return
+	testing.expect_value(t, len(nth.messages), 2)
+	for &m in nth.messages do testing.expectf(t, m.jid == "m-1" || m.jid == "m-1.a", "came back as sent: %s", m.jid)
+	testing.expect_value(t, len(nth.queued), 1)
+	if len(nth.queued) == 1 do testing.expect_value(t, nth.queued[0].jid, "m-5")
+	testing.expect(t, len(nth.last_error) == 0, "nothing looks interrupted")
+	testing.expect(t, jt_history_has(jdir, "t-q", "start"), "history keeps the chat")
+}
+
+// Follow-ups taken back before the `d` record existed left only their queued records. Replay leaves
+// one out only when the snapshot proves it was removed; every other unsent prompt still comes back.
+@(test)
+test_journal_old_unqueued_followups :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	M :: "claude-opus-5-5"
+	Case :: struct {
+		name:         string,
+		app_rec:      bool, // the app's record at Enter (only the daemon's when false: phone, MCP)
+		daemon_rec:   bool, // the daemon took it and queued it
+		later_turn:   i64,  // ts of a turn after it, 0 = none
+		in_snapshot:  bool, // the thread, with the turns, is in state.json
+		still_queued: bool,
+		back:         bool, // comes back in the chat
+	}
+	cases := []Case{
+		{"removed before the fix", true, true, 30, true, false, false},
+		{"Enter, daemon never took it", true, false, 30, true, false, true},
+		{"queued from the phone", false, true, 30, true, false, true},
+		{"no turn after it in the snapshot", true, true, 0, true, false, true},
+		{"turn in the same second", true, true, 20, true, false, true},
+		{"thread rebuilt from the journal", true, true, 30, false, false, true},
+		{"still waiting in the queue", true, true, 30, true, true, false},
+	}
+	for c in cases {
+		dir := jt_dir("oldq")
+		defer os.remove_all(dir)
+		lines := make([dynamic]string, context.temp_allocator)
+		append(&lines, journal_user_line({tid = "t-o", jid = "m-1", text = "start", model = M, group_idx = -1, turn = true, ts = 10}))
+		append(&lines, journal_end_line("t-o", "m-1.a", "", 3, false))
+		queued := journal_user_line({tid = "t-o", jid = "m-2", text = "a follow-up", model = M, group_idx = -1, ts = 20})
+		if c.app_rec do append(&lines, queued)
+		if c.daemon_rec do append(&lines, queued)
+		if c.later_turn > 0 {
+			append(&lines, journal_user_line({tid = "t-o", jid = "m-3", text = "next", model = M, group_idx = -1, turn = true, ts = c.later_turn}))
+			append(&lines, journal_end_line("t-o", "m-3.a", "", 2, false))
+		}
+		data := strings.concatenate({strings.join(lines[:], "\n", context.temp_allocator), "\n"}, context.temp_allocator)
+		_ = os.write_entire_file(fmt.tprintf("%s/%s", dir, JOURNAL_THREADS_FILE), transmute([]u8)data)
+
+		st: Store_State
+		store_state_init(&st)
+		defer store_state_destroy(&st)
+		if c.in_snapshot {
+			th := Store_Thread{id = strings.clone("t-o"), model_id = strings.clone(M), group_idx = -1}
+			append(&th.messages, Store_Message{from_user = true, text = strings.clone("start"), jid = strings.clone("m-1")})
+			append(&th.messages, Store_Message{text = strings.clone("ok"), jid = strings.clone("m-1.a"), worked_secs = 3})
+			if c.later_turn > 0 {
+				append(&th.messages, Store_Message{from_user = true, text = strings.clone("next"), jid = strings.clone("m-3")})
+				append(&th.messages, Store_Message{text = strings.clone("done"), jid = strings.clone("m-3.a"), worked_secs = 2})
+			}
+			if c.still_queued do append(&th.queued, Queued_Message{id = strings.clone("q-1"), prompt = strings.clone("a follow-up"), jid = strings.clone("m-2")})
+			append(&st.threads, th)
+		}
+		jr: Journal_Replay
+		journal_load(&jr, dir, true)
+		defer journal_replay_destroy(&jr)
+		running: map[string]bool
+		defer delete(running)
+		_ = journal_apply(&jr, &st, running)
+		ti := store_find_thread(&st, "t-o")
+		testing.expectf(t, ti >= 0, "%s: thread there", c.name)
+		if ti < 0 do continue
+		got := false
+		for &m in st.threads[ti].messages do if m.jid == "m-2" do got = true
+		testing.expectf(t, got == c.back, "%s: back in the chat = %v, want %v", c.name, got, c.back)
+	}
+}
+
+@(private = "file")
+Jt_Ghost_Fixture :: enum {
+	Trailing,      // five ghosts at the end, as a 2.0.9 update restart left them
+	Prompt_After,  // the chat went on after them
+	Running,       // its agent is running
+	Approval_At,   // a tool approval points at the first ghost
+	Ask_At,        // so does a pending question
+	Recovered,     // no turn after them: the daemon died before saving its queue, the next start put them back
+}
+
+// What a 2.0.9 update restart saved: a chat with a turn, five follow-ups taken back out of the queue
+// (an edit's old and new text, one whose text was sent again later under a new id, two removed),
+// that turn, and the five appended after it as if sent.
+@(private = "file")
+jt_ghost_fixture :: proc(dir: string, f: Jt_Ghost_Fixture) -> Store_State {
+	M :: "claude-opus-5-5"
+	lines := make([dynamic]string, context.temp_allocator)
+	append(&lines, journal_user_line({tid = "t-g", jid = "m-1", text = "start", model = M, group_idx = -1, turn = true, ts = 100}))
+	append(&lines, journal_end_line("t-g", "m-1.a", "", 3, false))
+	ghosts := [5]string{"m-2", "m-3", "m-4", "m-5", "m-6"}
+	texts := [5]string{"fix the button", "fix the button and the link", "run the tests", "also lint", "and deploy"}
+	for g, i in ghosts {
+		q := journal_user_line({tid = "t-g", jid = g, text = texts[i], model = M, group_idx = -1, ts = 110 + i64(i)})
+		append(&lines, q, q) // the app's at Enter, the daemon's when it queued it
+	}
+	if f != .Recovered {
+		append(&lines, journal_user_line({tid = "t-g", jid = "m-7", text = "run the tests", model = M, group_idx = -1, turn = true, ts = 130}))
+		append(&lines, journal_end_line("t-g", "m-7.a", "", 2, false))
+	}
+	if f == .Prompt_After {
+		append(&lines, journal_user_line({tid = "t-g", jid = "m-8", text = "thanks", model = M, group_idx = -1, turn = true, ts = 140}))
+		append(&lines, journal_end_line("t-g", "m-8.a", "", 1, false))
+	}
+	_ = os.make_directory_all(dir)
+	data := strings.concatenate({strings.join(lines[:], "\n", context.temp_allocator), "\n"}, context.temp_allocator)
+	_ = os.write_entire_file(fmt.tprintf("%s/%s", dir, JOURNAL_THREADS_FILE), transmute([]u8)data)
+
+	st: Store_State
+	store_state_init(&st)
+	th := Store_Thread{id = strings.clone("t-g"), model_id = strings.clone(M), group_idx = -1, updated_at = 200}
+	msg :: proc(th: ^Store_Thread, user: bool, jid, text: string) {
+		append(&th.messages, Store_Message{from_user = user, text = strings.clone(text), jid = strings.clone(jid), worked_secs = user ? 0 : 2})
+	}
+	msg(&th, true, "m-1", "start")
+	msg(&th, false, "m-1.a", "on it")
+	if f != .Recovered {
+		msg(&th, true, "m-7", "run the tests")
+		msg(&th, false, "m-7.a", "all pass")
+	}
+	for g, i in ghosts do msg(&th, true, g, texts[i])
+	if f == .Prompt_After {
+		msg(&th, true, "m-8", "thanks")
+		msg(&th, false, "m-8.a", "welcome")
+	}
+	if f == .Approval_At do append(&th.tool_approvals, Tool_Approval{id = strings.clone("ap-1"), msg_idx = 4})
+	if f == .Ask_At do th.pending_ask = Pending_Ask{id = strings.clone("ask-1"), provider = strings.clone("codex"), msg_idx = 5}
+	append(&st.threads, th)
+	append(&st.threads, Store_Thread{id = strings.clone("t-kid"), parent_id = strings.clone("t-g"), group_idx = -1, parent_synced_msg_count = 9})
+	return st
+}
+
+// Taken-back follow-ups an older replay saved at the end of a chat are removed, once, and stay gone.
+// Anything with a message after it, a running chat, or one whose approval or question points there
+// is left exactly as it is.
+@(test)
+test_journal_saved_ghosts :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for f in Jt_Ghost_Fixture {
+		dir := jt_dir(fmt.tprintf("ghosts%d", int(f)))
+		defer os.remove_all(dir)
+		st := jt_ghost_fixture(dir, f)
+		defer store_state_destroy(&st)
+		want := len(st.threads[0].messages)
+		if f == .Trailing do want = 4
+		jr: Journal_Replay
+		journal_load(&jr, dir, true)
+		running := make(map[string]bool, context.temp_allocator)
+		if f == .Running do running["t-g"] = true
+		res := journal_apply(&jr, &st, running)
+		journal_replay_destroy(&jr)
+		th := &st.threads[0]
+		testing.expectf(t, len(th.messages) == want, "%v: %d messages, want %d", f, len(th.messages), want)
+		testing.expectf(t, len(res.taken_back) == (f == .Trailing ? 5 : 0), "%v: %d removed", f, len(res.taken_back))
+		testing.expectf(t, th.updated_at == 200, "%v: the chat does not turn unread", f)
+		if f != .Recovered do testing.expectf(t, len(th.last_error) == 0, "%v: nothing looks interrupted", f) // a recovered prompt is: it never ran
+		testing.expect_value(t, st.threads[1].parent_synced_msg_count, f == .Trailing ? 4 : 9)
+	}
+
+	// Through a daemon start: the `d` records are written, and the next start changes nothing.
+	dir := jt_dir("ghosts-boot")
+	defer os.remove_all(dir)
+	jdir := fmt.tprintf("%s/journal", dir)
+	st := jt_ghost_fixture(jdir, .Trailing)
+	store_state_save_atomic(fmt.tprintf("%s/state.json", dir), &st, true)
+	store_state_destroy(&st)
+	d: Daemon
+	jt_daemon(&d, dir)
+	res := journal_daemon_boot(&d, jdir)
+	testing.expect_value(t, len(res.taken_back), 5)
+	if th := jt_thread(&d, "t-g"); th != nil do testing.expect_value(t, len(th.messages), 4)
+	testing.expect_value(t, strings.count(jt_read(fmt.tprintf("%s/threads.jsonl", jdir)), `"r":"d"`), 5)
+	jt_crash(&d)
+	n: Daemon
+	jt_daemon(&n, dir)
+	res2 := journal_daemon_boot(&n, jdir)
+	defer jt_crash(&n)
+	testing.expect(t, !res2.changed, "replay twice = replay once")
+	if th := jt_thread(&n, "t-g"); th != nil do testing.expect_value(t, len(th.messages), 4)
+
+	// Removed with this version, then an older Diri put it back at the end: its `d` record is proof enough.
+	ddir := jt_dir("ghosts-d")
+	defer os.remove_all(ddir)
+	q := journal_user_line({tid = "t-d", jid = "m-2", text = "removed", model = "claude-opus-5-5", group_idx = -1, ts = 110})
+	dl := []string{
+		journal_user_line({tid = "t-d", jid = "m-1", text = "start", model = "claude-opus-5-5", group_idx = -1, turn = true, ts = 100}),
+		q, q, journal_unqueued_line("t-d", "m-2"),
+	}
+	ddata := strings.concatenate({strings.join(dl, "\n", context.temp_allocator), "\n"}, context.temp_allocator)
+	_ = os.write_entire_file(fmt.tprintf("%s/%s", ddir, JOURNAL_THREADS_FILE), transmute([]u8)ddata)
+	dst: Store_State
+	store_state_init(&dst)
+	defer store_state_destroy(&dst)
+	dth := Store_Thread{id = strings.clone("t-d"), group_idx = -1}
+	append(&dth.messages, Store_Message{from_user = true, text = strings.clone("start"), jid = strings.clone("m-1")})
+	append(&dth.messages, Store_Message{text = strings.clone("ok"), jid = strings.clone("m-1.a"), worked_secs = 1})
+	append(&dth.messages, Store_Message{from_user = true, text = strings.clone("removed"), jid = strings.clone("m-2")})
+	append(&dst.threads, dth)
+	djr: Journal_Replay
+	journal_load(&djr, ddir, true)
+	defer journal_replay_destroy(&djr)
+	_ = journal_apply(&djr, &dst, make(map[string]bool, context.temp_allocator))
+	testing.expect_value(t, len(dst.threads[0].messages), 2)
+}
+
+// The window behind jr_taken_back: a follow-up taken off the queue and launched after a later turn,
+// whose turn record never reaches the journal (here: the write fails), then the daemon dies. The
+// saved chat holds it under its id, so it is kept, not judged taken back.
+@(test)
+test_journal_popped_followup_without_turn_record_is_kept :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := jt_dir("popwin")
+	defer os.remove_all(dir)
+	jdir := fmt.tprintf("%s/journal", dir)
+	jt_setup_agent(dir)
+	defer g_ask_agent_bin_override[.Claude] = ""
+	M :: "claude-opus-5-5"
+
+	d: Daemon
+	jt_daemon(&d, dir, false)
+	journal_daemon_boot(&d, jdir)
+	th := Store_Thread{id = strings.clone("t-w"), title = strings.clone("Window"), model_id = strings.clone(M), group_idx = -1}
+	append(&th.messages, Store_Message{from_user = true, text = strings.clone("start"), jid = strings.clone("m-1")})
+	append(&th.messages, Store_Message{text = strings.clone("ok"), jid = strings.clone("m-1.a"), worked_secs = 1})
+	append(&th.messages, Store_Message{from_user = true, text = strings.clone("first follow-up"), jid = strings.clone("m-a")})
+	append(&th.messages, Store_Message{text = strings.clone("done"), jid = strings.clone("m-a.a"), worked_secs = 1})
+	append(&d.state.threads, th)
+	_ = journal_append(d.journal.threads_fd, journal_user_line({tid = "t-w", jid = "m-1", text = "start", model = M, group_idx = -1, turn = true, ts = 10}))
+	// The turn before it started after it was queued.
+	_ = journal_append(d.journal.threads_fd, journal_user_line({tid = "t-w", jid = "m-a", text = "first follow-up", model = M, group_idx = -1, turn = true, ts = diri_now_unix() + 1000}))
+	_ = journal_append(d.journal.threads_fd, journal_user_line({tid = "t-w", jid = "m-b", text = "second follow-up", model = M, group_idx = -1, ts = diri_now_unix()})) // the app's, at Enter
+	d.journal.pending_jid = strings.clone("m-b")
+	_ = daemon_enqueue_message(&d, 0, model_spec_by_id(M), "second follow-up", "", nil) // the daemon's
+	daemon_save_state(&d)
+
+	journal_close(&d.journal.threads_fd) // its turn record can't be written
+	testing.expect(t, daemon_pop_and_launch_queued(&d, 0, 0, false), "launched")
+	testing.expect_value(t, len(d.state.threads[0].queued), 0)
+	for l in strings.split_lines(jt_read(fmt.tprintf("%s/threads.jsonl", jdir)), context.temp_allocator) {
+		testing.expect(t, !(strings.contains(l, `"j":"m-b"`) && strings.contains(l, `"turn":true`)), "no turn record for it")
+	}
+	jt_crash(&d)
+
+	n: Daemon
+	jt_daemon(&n, dir)
+	res := journal_daemon_boot(&n, jdir)
+	defer jt_crash(&n)
+	testing.expect_value(t, len(res.taken_back), 0)
+	nth := jt_thread(&n, "t-w")
+	testing.expect(t, nth != nil)
+	if nth == nil do return
+	count := 0
+	for &m in nth.messages do if m.jid == "m-b" do count += 1
+	testing.expect_value(t, count, 1)
+}
+
+// state.json is older than the journal (a failed save, an older copy restored): a turn that only the
+// journal holds proves nothing about the queue, so a follow-up that was still waiting comes back.
+@(test)
+test_journal_stale_snapshot_keeps_waiting_followup :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	M :: "claude-opus-5-5"
+	dir := jt_dir("stalesnap")
+	defer os.remove_all(dir)
+	first := journal_user_line({tid = "t-s", jid = "m-2", text = "first follow-up", model = M, group_idx = -1, ts = 20})
+	waiting := journal_user_line({tid = "t-s", jid = "m-3", text = "still waiting", model = M, group_idx = -1, ts = 21})
+	lines := []string{
+		journal_user_line({tid = "t-s", jid = "m-1", text = "start", model = M, group_idx = -1, turn = true, ts = 10}),
+		first, first, waiting, waiting,
+		journal_end_line("t-s", "m-1.a", "", 3, false),
+		journal_user_line({tid = "t-s", jid = "m-2", text = "first follow-up", model = M, group_idx = -1, turn = true, ts = 30}),
+	}
+	data := strings.concatenate({strings.join(lines, "\n", context.temp_allocator), "\n"}, context.temp_allocator)
+	_ = os.write_entire_file(fmt.tprintf("%s/%s", dir, JOURNAL_THREADS_FILE), transmute([]u8)data)
+	st: Store_State
+	store_state_init(&st)
+	defer store_state_destroy(&st)
+	th := Store_Thread{id = strings.clone("t-s"), model_id = strings.clone(M), group_idx = -1}
+	append(&th.messages, Store_Message{from_user = true, text = strings.clone("start"), jid = strings.clone("m-1")})
+	append(&th.messages, Store_Message{text = strings.clone("ok"), jid = strings.clone("m-1.a"), worked_secs = 3})
+	append(&st.threads, th)
+	jr: Journal_Replay
+	journal_load(&jr, dir, true)
+	defer journal_replay_destroy(&jr)
+	res := journal_apply(&jr, &st, make(map[string]bool, context.temp_allocator))
+	testing.expect_value(t, len(res.taken_back), 0)
+	got := 0
+	for &m in st.threads[0].messages do if m.jid == "m-3" do got += 1
+	testing.expect_value(t, got, 1)
 }

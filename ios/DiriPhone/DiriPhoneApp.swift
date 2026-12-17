@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct DiriPhoneApp: App {
     @State private var model = AppModel()
+    @State private var deepLinkedStream: LiveStreamEndpoint?
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -17,6 +18,17 @@ struct DiriPhoneApp: App {
             .environment(model)
             .tint(Tokens.Ink.primary)
             .onChange(of: scenePhase) { _, phase in model.setActive(phase != .background) }
+            .onOpenURL { url in
+                if let endpoint = LiveStreamEndpoint.parse(url.absoluteString) {
+                    RecentLiveStreams.record(endpoint)
+                    deepLinkedStream = endpoint
+                }
+            }
+            .fullScreenCover(item: $deepLinkedStream) { endpoint in
+                LiveComputerView(endpoint: endpoint) {
+                    deepLinkedStream = nil
+                }
+            }
         }
         .commands { SessionCommands() }
     }
@@ -51,6 +63,8 @@ struct SessionCommands: Commands {
             item("New session", #selector(ShellController.keyNew), "n")
             item("Search", #selector(ShellController.keySearch), "k")
             item("Find session", #selector(ShellController.keySearch), "f")
+            item("Session history", #selector(ShellController.keyHistory), "y")
+            item("Open folder", #selector(ShellController.keyFolders), "p")
             Divider()
             item("Previous session", #selector(ShellController.keyPrevious), .upArrow)
             item("Next session", #selector(ShellController.keyNext), .downArrow)

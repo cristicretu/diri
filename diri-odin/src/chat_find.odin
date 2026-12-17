@@ -32,7 +32,7 @@ FIND_QUERY_CAP :: 255
 @(private = "file")
 FIND_REVEAL_FRAMES :: 8 // frames allowed to bring the current match into view (layout settles)
 @(private = "file")
-FIND_TERM_RESCAN_S :: f32(0.12) // a terminal printing output is searched again at most this often
+FIND_TERM_RESCAN_S :: 0.12 // a terminal printing output is searched again at most this often
 FIND_TERM_ROW_MAX :: 512 // columns a terminal row's highlight mask covers
 
 Find_Kind :: enum u8 {
@@ -119,7 +119,7 @@ Chat_Find :: struct {
 	t_alt:      bool,
 	t_rows:     int,
 	t_cols:     int,
-	t_scan_at:  f32,
+	t_scan_at:  f64,
 	t_pending:  bool,
 	// Bar, as last drawn
 	bar_r:      Rect,
@@ -238,6 +238,17 @@ find_plain_md :: proc(src: string, allocator := context.temp_allocator) -> strin
 		case .Visual:
 			vd := visual_parse_lines(doc.code_lines[blk.line_start:blk.line_start + blk.line_count], blk.fence_open, context.temp_allocator)
 			if len(vd.title) > 0 do strings.write_string(&sb, vd.title)
+		case .Mermaid:
+			for l, i in doc.code_lines[blk.line_start:blk.line_start + blk.line_count] {
+				if i > 0 do strings.write_byte(&sb, '\n')
+				strings.write_string(&sb, l)
+			}
+		case .Details:
+			if len(blk.lang) > 0 do strings.write_string(&sb, blk.lang)
+			if len(blk.url) > 0 {
+				if len(blk.lang) > 0 do strings.write_byte(&sb, '\n')
+				strings.write_string(&sb, find_plain_md(blk.url))
+			}
 		case .Math_Block, .Image, .Thematic_Break:
 		}
 		if strings.builder_len(sb) > start do strings.write_byte(&sb, '\n')
@@ -261,8 +272,8 @@ find_plain_user :: proc(text: string, allocator := context.temp_allocator) -> st
 
 // Joins recorded runs the way they read: runs on one line follow each other; a run that starts a
 // new line, or sits apart on its line (a table cell), comes after a line break unless the run
-// before it ended in a space (a wrapped paragraph). Hits of `qr` in the joined text come back as
-// pieces per run, numbered from `ord0`.
+// before it ended in a space (a wrapped paragraph) or it carries on a wrapped code line. Hits of
+// `qr` in the joined text come back as pieces per run, numbered from `ord0`.
 find_pieces :: proc(runs: []Words_Text_Run, qr: []rune, ord0: int, out: ^[dynamic]Find_Piece) -> (hits: int) {
 	if len(runs) == 0 || len(qr) == 0 do return 0
 	sb := strings.builder_make(context.temp_allocator)
@@ -273,7 +284,7 @@ find_pieces :: proc(runs: []Words_Text_Run, qr: []rune, ord0: int, out: ^[dynami
 			new_line := abs(r.y_doc - p.y_doc) > 1.0 || r.r.x < p.r.x - 0.5
 			apart := !new_line && r.r.x > p.r.x + p.r.w + 8.0
 			ends_ws := len(p.text) > 0 && (p.text[len(p.text) - 1] == ' ' || p.text[len(p.text) - 1] == '\t')
-			if (new_line && !ends_ws) || apart do strings.write_byte(&sb, '\n')
+			if (new_line && !ends_ws && !r.cont) || apart do strings.write_byte(&sb, '\n')
 		}
 		starts[i] = strings.builder_len(sb)
 		strings.write_string(&sb, r.text)
@@ -310,11 +321,12 @@ find_target :: proc(app: ^App_State) -> (kind: Find_Kind, ts: ^Term_Session) {
 	if i < 0 || i >= app.agent_count || app.beh.overlay_count > 0 || app.onboarding.active do return .None, nil
 	if sched_page_active(app) || agents_page_active(app) do return .None, nil
 	a := &app.agents[i]
-	#partial switch a.kind {
+	switch row_kind(a) {
 	case .Chat:
 		if app_store_thread_for_agent(app, i) != nil do return .Chat, nil
 	case .Terminal:
 		if t := app_term_for_agent(app, i); t != nil do return .Term, t
+	case .Browser, .Phone, .Note, .Diff: // their own find, or none
 	}
 	return .None, nil
 }
@@ -499,7 +511,7 @@ find_chat_pick :: proc() -> int {
 }
 
 @(private = "file")
-find_term_sync :: proc(ts: ^Term_Session, now: f32) -> (again: bool) {
+find_term_sync :: proc(ts: ^Term_Session, now: f64) -> (again: bool) {
 	s := &g_find
 	sc := term_active_screen(ts)
 	sb := ts.use_alt ? 0 : len(ts.sb_lines)
@@ -825,7 +837,10 @@ chat_find_chat_end :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread,
 					r := find_piece_rect(run, p)
 					draw_rect(dl, r, find_hit_color(th, is_cur), 3.0)
 					if p.b1 > p.b0 && strings.trim_space(run.text[p.b0:p.b1]) != "" {
-						draw_text_centered_y(dl, run.text[p.b0:p.b1], r.x + 1.0, run.r, run.size_pt, FIND_HIT_TEXT, run.style)
+						hit_x, _ := find_piece_span(run, p)
+						hit_clip := clip_push(dl, Rect{r.x, run.r.y, r.w, run.r.h})
+						draw_text_centered_y(dl, run.text[p.b0:p.b1], hit_x, run.r, run.size_pt, FIND_HIT_TEXT, run.style)
+						dl.clip = hit_clip
 					}
 					if is_cur && !cur_seen {
 						cur_r, cur_seen = r, true
@@ -847,6 +862,7 @@ chat_find_chat_end :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread,
 		return clamp(scroll.offset + (cur_r.y - (vp.y + vp.h / 3)), 0, max_off), true, true
 	}
 	mi := int(cur.msg)
+	if user_fold_reveal(live, mi) do return // in the hidden part of a long message: shown whole next frame
 	if mi < len(s.msg_y) && s.msg_y[mi] >= 0 {
 		next := scroll.content_h
 		for j in mi + 1 ..< len(s.msg_y) do if s.msg_y[j] >= 0 { next = s.msg_y[j]; break }
@@ -859,24 +875,26 @@ chat_find_chat_end :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread,
 }
 
 @(private = "file")
+find_piece_span :: proc(run: ^Words_Text_Run, p: Find_Piece) -> (x0, x1: f32) {
+	if run.rtl {
+		x1 = run.r.x + run.r.w - (p.b0 > 0 ? measure_text(run.text[:p.b0], run.size_pt, run.style) : 0)
+		x0 = max(run.r.x, run.r.x + run.r.w - measure_text(run.text[:p.b1], run.size_pt, run.style))
+	} else {
+		x0 = run.r.x + (p.b0 > 0 ? measure_text(run.text[:p.b0], run.size_pt, run.style) : 0)
+		x1 = run.r.x + measure_text(run.text[:p.b1], run.size_pt, run.style)
+	}
+	return
+}
+
 find_piece_rect :: proc(run: ^Words_Text_Run, p: Find_Piece) -> Rect {
-	x0 := run.r.x + (p.b0 > 0 ? measure_text(run.text[:p.b0], run.size_pt, run.style) : 0)
-	x1 := run.r.x + measure_text(run.text[:p.b1], run.size_pt, run.style)
-	return Rect{x0 - 1.0, run.r.y + 1.0, max(2.0, x1 - x0 + 2.0), max(4.0, run.r.h - 2.0)}
+	x0, x1 := find_piece_span(run, p)
+	r0, r1 := max(x0 - 1.0, run.vis_x0), min(max(x0 + 1.0, x1 + 1.0), run.vis_x1)
+	return Rect{r0, run.r.y + 1.0, max(0, r1 - r0), max(4.0, run.r.h - 2.0)} // 0 wide: scrolled out of its block
 }
 
 // The main chat: moves to the offset chat_find_chat_end asked for, as a search result does.
 chat_find_scroll_main :: proc(app: ^App_State, off: f32) {
-	app.chat_scroll.offset = off
-	app.auto_scroll_chat = false
-	app.follow_chat_bottom = false
-	app.anchor_last_turn = false
-	app.pending_anchor_scroll = false
-	app.msg_scroller.scroll_target_active = false
-	if app.active_agent >= 0 && app.active_agent < app.agent_count {
-		app.agents[app.active_agent].saved_scroll_offset = off
-		app.agents[app.active_agent].has_saved_scroll = true
-	}
+	chat_follow_show(app, off) // chat_follow.odin
 }
 
 // ── Terminal hooks (draw_terminal_pane) ──────────────────────────────────────
@@ -946,9 +964,16 @@ chat_find_bar_draw :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, th: ^Theme
 	r := Rect{vp.x + vp.w - w - 12, vp.y + 10, w, h}
 	s.bar_r = r
 	s.seen = true
-	draw_surface(dl, r, 3, 9.0, th, 2)
-	live := app.beh.overlay_count == 0 && !modal_above_overlays()
-	mx, my := live ? app.mouse_x : f32(-1e6), live ? app.mouse_y : f32(-1e6)
+	cf_glass := glass_enabled() && !glass_workspace_covered()
+	cf_tok: Glass_Token
+	if cf_glass {
+		cf_tok = glass_surface_begin(dl, GLASS_ID_FIND_BAR, r, 9.0)
+	} else {
+		draw_surface(dl, r, 3, 9.0, th, 2)
+	}
+	defer if cf_glass do glass_surface_end(dl, cf_tok)
+	live := !layer_blocked(app, .Sheet)
+	mx, my := layer_mouse(app, .Sheet, app.mouse_x, app.mouse_y)
 	bs := f32(24)
 	cy := r.y + h * 0.5
 	s.close_r = Rect{r.x + r.w - 6 - bs, cy - bs * 0.5, bs, bs}

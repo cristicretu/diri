@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs the built Windows app on this desktop, uses it with real mouse and keyboard input, and takes
 pictures of the screen where its window is.  usage: windows_shots.py OUT_DIR"""
-import ctypes, os, shutil, struct, subprocess, sys, tempfile, time, zlib
+import atexit, ctypes, os, shutil, struct, subprocess, sys, tempfile, time, zlib
 from ctypes import wintypes as w
 
 root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -19,6 +19,11 @@ g.BitBlt.argtypes = [w.HDC] + [ctypes.c_int] * 4 + [w.HDC, ctypes.c_int, ctypes.
 g.GetDIBits.argtypes = [w.HDC, w.HANDLE, w.UINT, w.UINT, ctypes.c_void_p, ctypes.c_void_p, w.UINT]
 u.SendMessageW.argtypes = u.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
 u.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]; u.SetProcessDpiAwarenessContext(-4)
+
+# The marks hold still when Windows' animations are off, as on a server: on while this runs, then back as it was.
+u.SystemParametersInfoW.argtypes = [w.UINT, w.UINT, ctypes.c_void_p, w.UINT]
+moves = w.BOOL(); u.SystemParametersInfoW(0x1042, 0, ctypes.byref(moves), 0); u.SystemParametersInfoW(0x1043, 0, 1, 0)
+atexit.register(lambda: u.SystemParametersInfoW(0x1043, 0, int(bool(moves.value)), 0))
 
 class MI(ctypes.Structure): _fields_ = [("dx", w.LONG), ("dy", w.LONG), ("data", w.DWORD), ("flags", w.DWORD), ("time", w.DWORD), ("extra", ctypes.c_size_t)]
 class KI(ctypes.Structure): _fields_ = [("vk", w.WORD), ("scan", w.WORD), ("flags", w.DWORD), ("time", w.DWORD), ("extra", ctypes.c_size_t)]
@@ -115,6 +120,13 @@ for theme in ("dark", "light"):
             move(x + a - 20, y + 18); shot(n + "-close-hover"); park()
         press("ctrl+b"); shot(n + "-closed"); stop()
 
+if start("windows-working", "left", "dark"): # an agent that thinks: only its marks move
+    press("ctrl+n"); typed("Take your time"); press("enter", 5); park(); time.sleep(2)
+    was = cpu(); time.sleep(5); used = cpu() - was
+    print("working: %.2f s of processor in 5 s" % used)
+    shot("windows-working"); time.sleep(0.3); shot("windows-working-later")
+    check("the working marks move", open(os.path.join(out, "windows-working.png"), "rb").read() != open(os.path.join(out, "windows-working-later.png"), "rb").read())
+    check("a working agent costs little", used <= 2.5); stop() # software drawing: 6.1 s when the whole window was drawn again
 if start("windows-use", "left", "dark"):
     x, y, a, b = seen_rect(win)
     time.sleep(12); was = cpu(); time.sleep(5); used = cpu() - was

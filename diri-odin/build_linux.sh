@@ -36,6 +36,6 @@ if [[ "$test" == 1 ]]; then
     python3 scripts/platform/run_tests.py "$out/diri-tests" linux
     exit
 fi
-odin build src "$opt" "$release" -define:DIRI_BUILD_TAG="$tag" -out:"$out/diri-odin" -extra-linker-flags:"$libs"
+odin build src "$opt" "$release" -define:DIRI_BUILD_TAG="$tag" -define:DEFAULT_TEMP_ALLOCATOR_BACKING_SIZE=262144 -out:"$out/diri-odin" -extra-linker-flags:"$libs"
 if [[ "$release" == *true ]]; then strip "$out/diri-odin"; fi
 ls -l "$out/diri-odin"

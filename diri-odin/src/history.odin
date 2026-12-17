@@ -109,6 +109,8 @@ history_origin_from_head :: proc(head: string, source: int) -> Hist_Origin {
 		case "cli":           return .Tui
 		case "exec", "vscode": return .Gui
 		}
+	case SRC_OPENCODE:
+		return .Gui // opens in a Diri OpenCode chat on Enter; ⌥Enter resumes in a terminal (`opencode -s`)
 	}
 	return .Unknown
 }
@@ -118,6 +120,7 @@ history_agent_for_source :: proc(source: int) -> Tui_Agent_Kind {
 	case SRC_CLAUDE, SRC_CLAUDE_HISTORY: return .Claude
 	case SRC_CODEX, SRC_CODEX_HISTORY:   return .Codex
 	case SRC_GEMINI_HISTORY:             return .Gemini
+	case SRC_OPENCODE:                   return .OpenCode
 	}
 	return .Shell
 }
@@ -126,7 +129,7 @@ history_agent_for_source :: proc(source: int) -> Tui_Agent_Kind {
 
 Hist_Load_Stats :: struct {
 	rows:      int,
-	by_source: [6]int, // indexed by SRC_*
+	by_source: [7]int, // indexed by SRC_*
 	peeked:    int,    // transcripts whose origin was read this pass
 }
 
@@ -167,13 +170,13 @@ history_load_transcript_rows :: proc(db, writer: Sqlite3, mu: ^sync.Mutex, out: 
 		r.path = strings.clone(sq_col_str(st, 4), allocator)
 		r.ts = sq_col_i64(st, 5)
 		r.prompt = strings.clone(history_one_line(sq_col_str(st, 7), HIST_PROMPT_CLIP), allocator)
-		r.resumable = (r.source == SRC_CLAUDE || r.source == SRC_CODEX) && len(r.path) > 0 && os.exists(r.path)
+		r.resumable = (r.source == SRC_CLAUDE || r.source == SRC_CODEX || r.source == SRC_OPENCODE) && len(r.path) > 0 && os.exists(r.path)
 		o := sq_col_i64(st, 6)
 		if o >= 0 && o <= i64(max(Hist_Origin)) {
 			r.origin = Hist_Origin(o)
 		} else {
 			head := ""
-			if r.resumable do head = read_file_head(r.path, head_buf)
+			if r.resumable && r.source != SRC_OPENCODE do head = read_file_head(r.path, head_buf)
 			r.origin = history_origin_from_head(head, r.source)
 			stats.peeked += 1
 			if r.origin != .Unknown || r.resumable do append(&learned, Learned{strings.clone(r.sid, context.temp_allocator), r.origin})
@@ -229,11 +232,27 @@ history_provider_agent :: proc(p: Agent_Provider) -> Tui_Agent_Kind {
 	return .Claude
 }
 
+history_acp_agent_kind :: proc(model_or_agent: string) -> (Tui_Agent_Kind, bool) {
+	base, _ := acp_model_split(model_or_agent)
+	if !strings.has_prefix(base, ACP_MODEL_PREFIX) do return .Generic, false
+	return term_identify_agent_from_str(base[len(ACP_MODEL_PREFIX):])
+}
+
 history_thread_agent :: proc(th: ^Store_Thread) -> Tui_Agent_Kind {
-	switch th.last_provider {
-	case "claude": return .Claude
-	case "codex":  return .Codex
-	case "gemini": return .Gemini
+	if len(th.acp_agent) > 0 {
+		if ag, ok := history_acp_agent_kind(th.acp_agent); ok do return ag
+	}
+	if len(th.model_id) > 0 && strings.has_prefix(th.model_id, ACP_MODEL_PREFIX) {
+		if ag, ok := history_acp_agent_kind(th.model_id); ok do return ag
+		return .Generic
+	}
+	if p, answered := th.last_provider.?; answered {
+		switch p {
+		case .Claude: return .Claude
+		case .Codex:  return .Codex
+		case .Gemini: return .Gemini
+		case .Acp: // which agent is in its model
+		}
 	}
 	if len(th.model_id) > 0 do return history_provider_agent(model_spec_by_id(th.model_id).provider)
 	return .Shell
@@ -254,7 +273,8 @@ history_collect_diri_rows :: proc(app: ^App_State, out: ^[dynamic]Hist_Row, allo
 		sid := th.claude_sid
 		if r.agent == .Codex && len(th.codex_sid) > 0 do sid = th.codex_sid
 		if r.agent == .Gemini && len(th.gemini_sid) > 0 do sid = th.gemini_sid
-		if len(sid) == 0 do sid = len(th.codex_sid) > 0 ? th.codex_sid : th.gemini_sid
+		if len(th.acp_sid) > 0 && (r.agent == .OpenCode || r.agent == .Generic || strings.has_prefix(th.model_id, ACP_MODEL_PREFIX)) do sid = th.acp_sid
+		if len(sid) == 0 do sid = len(th.codex_sid) > 0 ? th.codex_sid : (len(th.gemini_sid) > 0 ? th.gemini_sid : th.acp_sid)
 		r.sid = strings.clone(sid, allocator)
 		first := ""
 		for &m in th.messages[min(th.blank, len(th.messages)):] {
@@ -275,20 +295,20 @@ history_collect_diri_rows :: proc(app: ^App_State, out: ^[dynamic]Hist_Row, allo
 	}
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.kind != .Terminal do continue
-		if a.term_agent == .Shell && a.term_resume_len == 0 do continue
-		if a.dup_hidden do continue // dup_resume.odin
+		if row_kind(a) != .Terminal do continue
+		if row_term_agent(a) == .Shell && len(row_resume_id(a)) == 0 do continue
+		if row_dup_hidden(a) do continue // dup_resume.odin
 		r: Hist_Row
 		r.kind = .Diri_Terminal
 		r.origin = .Tui
-		r.agent = a.term_agent
+		r.agent = row_term_agent(a)
 		r.archived = a.archived
 		r.ts = a.sort_ts
 		r.key = strings.clone(agent_id(a), allocator)
-		r.sid = strings.clone(string(a.term_resume_buf[:a.term_resume_len]), allocator)
+		r.sid = strings.clone(row_resume_id(a), allocator)
 		r.title = strings.clone(agent_title(a, app.locale), allocator)
-		r.cwd = strings.clone(string(a.term_cwd_buf[:a.term_cwd_len]), allocator)
-		r.project = a.term_group_path_len > 0 ? strings.clone(string(a.term_group_path_buf[:a.term_group_path_len]), allocator) : r.cwd
+		r.cwd = strings.clone(row_cwd(a), allocator)
+		r.project = a.project_path_len > 0 ? strings.clone(string(a.project_path_buf[:a.project_path_len]), allocator) : r.cwd
 		append(out, r)
 	}
 }
@@ -325,7 +345,7 @@ history_merge :: proc(diri, tr: []Hist_Row, out: ^[dynamic]Hist_Row) {
 	}
 	for d in diri {
 		row := d
-		if row.kind == .Diri_Terminal && len(row.sid) == 0 && (row.agent == .Claude || row.agent == .Codex) && len(row.cwd) > 0 {
+		if row.kind == .Diri_Terminal && len(row.sid) == 0 && (row.agent == .Claude || row.agent == .Codex || row.agent == .OpenCode) && len(row.cwd) > 0 {
 			for &t, i in tr {
 				if claimed[i] || t.agent != row.agent || t.ts < row.ts - 300 do continue
 				if strings.trim_right(t.cwd, "/") != strings.trim_right(row.cwd, "/") do continue
@@ -548,7 +568,7 @@ history_action_for :: proc(r: ^Hist_Row, alt: bool) -> Hist_Action {
 // `codex resume <id>`. Empty when the agent or id cannot be resumed safely.
 history_resume_argv :: proc(r: ^Hist_Row, allocator := context.temp_allocator) -> []string {
 	argv: [6]cstring
-	n := diri1_build_resume_argv(r.agent, r.sid, &argv, allocator)
+	n := agent_resume_argv(r.agent, r.sid, &argv, allocator)
 	if n < 3 do return nil // no id: that would start a new session, not resume this one
 	out := make([]string, n, allocator)
 	for i in 0 ..< n do out[i] = string(argv[i])

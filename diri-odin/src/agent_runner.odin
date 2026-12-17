@@ -7,9 +7,21 @@ import "core:testing"
 import "core:unicode/utf8"
 
 Stream_Tool_Use :: struct {
-	id:    string,
-	label: string,
-	meta:  Step_Meta, // its kind (work_log.odin); Unknown = read from the label
+	id:         string,
+	label:      string,
+	meta:       Step_Meta,   // its kind/status (work_log.odin); Unknown = read from the label
+	detail:     Tool_Detail, // structured args/path/diff/output (tool_details.odin)
+	has_detail: bool,
+}
+
+Stream_Tool_Result :: struct {
+	tool_id:   string,
+	output:    string,
+	truncated: bool,
+	is_error:  bool,
+	exit_code: i32,
+	has_exit:  bool,
+	images:    [dynamic]string, // tool-returned screenshots / images
 }
 
 Stream_Event :: struct {
@@ -19,8 +31,11 @@ Stream_Event :: struct {
 	final_result_text:  string,
 	step_label:         string,
 	step_meta:          Step_Meta, // step_label's kind; Unknown = read from the label
+	thinking_text:      string,    // full reasoning / extended thinking text when emitted
 	tool_uses:          [8]Stream_Tool_Use,
 	tool_use_count:     int,
+	tool_results:       [8]Stream_Tool_Result,
+	tool_result_count:  int,
 	has_tool_use:       bool,
 	duration_ms:        i64,
 	error_text:         string,
@@ -41,6 +56,15 @@ attachment_is_image :: proc(path: string) -> bool {
 		strings.has_suffix(low, ".heic")
 }
 
+attachment_is_video :: proc(path: string) -> bool {
+	low := strings.to_lower(path, context.temp_allocator)
+	return strings.has_suffix(low, ".mp4") ||
+		strings.has_suffix(low, ".mov") ||
+		strings.has_suffix(low, ".m4v") ||
+		strings.has_suffix(low, ".webm") ||
+		strings.has_suffix(low, ".mkv")
+}
+
 @(private = "file")
 short_rel_path :: proc(path: string) -> string {
 	p := strings.trim_space(path)
@@ -55,7 +79,6 @@ short_rel_path :: proc(path: string) -> string {
 	return p[last + 1:]
 }
 
-@(private = "file")
 clip_step_text :: proc(s: string, max_len: int) -> string {
 	tr := strings.trim_space(s)
 	if nl := strings.index_byte(tr, '\n'); nl >= 0 {
@@ -164,6 +187,141 @@ format_claude_tool_step :: proc(
 	return fmt.aprintf("Using %s", name, allocator = allocator)
 }
 
+// Formats a JSON object cleanly (compact or indented) for MCP / generic tool detail display.
+@(private = "file")
+tool_marshal_obj :: proc(obj: json.Object, allocator := context.temp_allocator) -> string {
+	if len(obj) == 0 do return ""
+	opt := json.Marshal_Options{pretty = true, use_spaces = true, spaces = 2}
+	if b, err := json.marshal(obj, opt, allocator); err == nil {
+		s := string(b)
+		if len(s) > TOOL_DETAIL_MAX_CMD {
+			k := TOOL_DETAIL_MAX_CMD
+			for k > 0 && (s[k] & 0xC0) == 0x80 do k -= 1
+			return s[:k]
+		}
+		return s
+	}
+	return ""
+}
+
+// Extracts rich structured detail from a Claude tool_use block.
+claude_tool_detail :: proc(
+	name, id: string,
+	input: json.Object,
+	has_input: bool,
+	meta: Step_Meta,
+	allocator := context.temp_allocator,
+) -> (d: Tool_Detail, ok: bool) {
+	if len(name) == 0 do return {}, false
+	d.tool_id = strings.clone(id, allocator)
+	d.tool_name = strings.clone(name, allocator)
+	d.kind = meta.kind
+	d.status = .Running
+	d.add = meta.add
+	d.del = meta.del
+	if !has_input do return d, true
+	switch name {
+	case "Bash":
+		if cmd := json_obj_str(input, "command", ""); len(cmd) > 0 {
+			d.command = strings.clone(cmd, allocator)
+		}
+	case "Read", "NotebookRead":
+		if fp := json_obj_str(input, "file_path", ""); len(fp) > 0 {
+			d.file_path = strings.clone(fp, allocator)
+			if attachment_is_image(fp) {
+				d.images = make([dynamic]string, 0, 1, allocator)
+				append(&d.images, strings.clone(fp, allocator))
+			}
+		}
+		off := json_obj_int(input, "offset", 0)
+		lim := json_obj_int(input, "limit", 0)
+		if off > 0 {
+			d.line_start = i32(off)
+			if lim > 0 do d.line_end = i32(off + lim - 1)
+		} else if lim > 0 {
+			d.line_start = 1
+			d.line_end = i32(lim)
+		}
+	case "Edit":
+		if fp := json_obj_str(input, "file_path", ""); len(fp) > 0 {
+			d.file_path = strings.clone(fp, allocator)
+		}
+		if s := json_obj_str(input, "old_string", ""); len(s) > 0 do d.old_text = strings.clone(s, allocator)
+		if s := json_obj_str(input, "new_string", ""); len(s) > 0 do d.new_text = strings.clone(s, allocator)
+	case "MultiEdit":
+		if fp := json_obj_str(input, "file_path", ""); len(fp) > 0 {
+			d.file_path = strings.clone(fp, allocator)
+		}
+		if ev, has_e := input["edits"].(json.Array); has_e {
+			sb := strings.builder_make(allocator)
+			for e, ei in ev {
+				eo := e.(json.Object) or_continue
+				if ei > 0 do strings.write_string(&sb, "@@ edit @@\n")
+				for ln in tool_build_diff_lines(json_obj_str(eo, "old_string", ""), json_obj_str(eo, "new_string", ""), "", context.temp_allocator) {
+					switch ln.kind {
+					case .Context: strings.write_byte(&sb, ' ')
+					case .Add:     strings.write_byte(&sb, '+')
+					case .Del:     strings.write_byte(&sb, '-')
+					case .Hunk:
+					}
+					strings.write_string(&sb, ln.text)
+					strings.write_byte(&sb, '\n')
+				}
+			}
+			d.diff_text = strings.to_string(sb)
+		}
+	case "Write":
+		if fp := json_obj_str(input, "file_path", ""); len(fp) > 0 {
+			d.file_path = strings.clone(fp, allocator)
+		}
+		if s := json_obj_str(input, "content", ""); len(s) > 0 do d.new_text = strings.clone(s, allocator)
+	case "Grep":
+		if s := json_obj_str(input, "pattern", ""); len(s) > 0 do d.pattern = strings.clone(s, allocator)
+		if s := json_obj_str(input, "path", ""); len(s) > 0 do d.file_path = strings.clone(s, allocator)
+	case "Glob", "LS":
+		if s := json_obj_str(input, "pattern", ""); len(s) > 0 do d.pattern = strings.clone(s, allocator)
+		if s := json_obj_str(input, "path", ""); len(s) > 0 do d.file_path = strings.clone(s, allocator)
+	case "WebFetch":
+		if s := json_obj_str(input, "url", ""); len(s) > 0 do d.url = strings.clone(s, allocator)
+		if s := json_obj_str(input, "prompt", ""); len(s) > 0 do d.command = strings.clone(s, allocator)
+	case "WebSearch":
+		if s := json_obj_str(input, "query", ""); len(s) > 0 do d.pattern = strings.clone(s, allocator)
+	case:
+		d.command = tool_marshal_obj(input, allocator)
+	}
+	return d, true
+}
+
+@(private = "file")
+claude_tool_result_extract :: proc(v: json.Value, allocator := context.temp_allocator) -> (text: string, images: [dynamic]string) {
+	#partial switch x in v {
+	case json.String:
+		return strings.clone(x, allocator), nil
+	case json.Array:
+		sb := strings.builder_make(allocator)
+		for it in x {
+			o, is_o := it.(json.Object)
+			if !is_o do continue
+			ct := json_obj_str(o, "type", "")
+			if ct == "text" {
+				if strings.builder_len(sb) > 0 do strings.write_byte(&sb, '\n')
+				strings.write_string(&sb, json_obj_str(o, "text", ""))
+			} else if ct == "image" && len(images) < TOOL_DETAIL_MAX_IMAGES {
+				if sv, has_s := o["source"]; has_s {
+					if so, is_so := sv.(json.Object); is_so && json_obj_str(so, "type", "") == "base64" {
+						if p := tool_save_base64_image(json_obj_str(so, "media_type", "image/png"), json_obj_str(so, "data", ""), allocator); len(p) > 0 {
+							if images == nil do images = make([dynamic]string, 0, 2, allocator)
+							append(&images, p)
+						}
+					}
+				}
+			}
+		}
+		return strings.to_string(sb), images
+	}
+	return "", nil
+}
+
 // Returns the saved native session ID for `provider` on `t`, if any.
 thread_provider_sid :: proc(t: ^Store_Thread, provider: Agent_Provider) -> string {
 	switch provider {
@@ -223,7 +381,7 @@ HANDOFF_NEW_COUNT  :: 4
 
 // The conversation from message `from` on. When it doesn't fit, the newest messages win and the
 // text says how many are missing; a long message keeps its start and its end.
-handoff_write_turns :: proc(sb: ^strings.Builder, t: ^Store_Thread, from: int) {
+handoff_write_turns :: proc(sb: ^strings.Builder, t: ^Store_Thread, from: int, upto := -1) {
 	clip :: proc(s: string, cap: int) -> string {
 		if len(s) <= cap do return s
 		head := utf8_prefix_len(s, cap * 2 / 3)
@@ -233,17 +391,20 @@ handoff_write_turns :: proc(sb: ^strings.Builder, t: ^Store_Thread, from: int) {
 	}
 	parts := make([dynamic]string, 0, 32, context.temp_allocator)
 	left, newer, skipped := HANDOFF_BYTES, 0, 0
-	for i := len(t.messages) - 1; i >= from; i -= 1 {
+	end := upto >= 0 ? min(upto, len(t.messages)) : len(t.messages)
+	for i := end - 1; i >= from; i -= 1 {
 		m := &t.messages[i]
 		text := strings.trim_space(m.text)
-		if len(text) == 0 && len(m.steps) == 0 do continue
+		if len(text) == 0 && len(m.steps) == 0 && len(m.attachments) == 0 do continue
 		if left <= 0 {
 			skipped += 1
 			continue
 		}
 		one := strings.builder_make(context.temp_allocator)
 		role := m.from_user ? "User" : (len(m.model_id) > 0 ? model_spec_by_id(m.model_id).label : "Assistant")
-		fmt.sbprintf(&one, "%s: %s\n", role, clip(text, min(left, newer < HANDOFF_NEW_COUNT ? HANDOFF_NEW_BYTES : HANDOFF_OLD_BYTES)))
+		// The files go after the clip, so a long message never loses them.
+		clipped := clip(text, min(left, newer < HANDOFF_NEW_COUNT ? HANDOFF_NEW_BYTES : HANDOFF_OLD_BYTES))
+		fmt.sbprintf(&one, "%s: %s\n", role, prompt_with_attachments(clipped, m.attachments[:]))
 		if !m.from_user && len(m.steps) > 0 { // what it did, not only what it said
 			strings.write_string(&one, "(It did: ")
 			first := max(0, len(m.steps) - 12)
@@ -273,15 +434,15 @@ build_effective_prompt :: proc(
 	user_prompt: string,
 	allocator := context.allocator,
 	attachments: []string = nil,
+	prior_limit := -1,
 ) -> string {
 	existing_sid := thread_provider_sid(t, target_provider)
-	target_name := provider_name(target_provider)
 
 	prompt_with_att := prompt_with_attachments(user_prompt, attachments)
 
 	// Count prior messages (exclude the newly appended user prompt & empty assistant placeholder if already pushed)
-	prior_count := len(t.messages)
-	same_provider_resume := len(existing_sid) > 0 && (len(t.last_provider) == 0 || t.last_provider == target_name)
+	prior_count := prior_limit >= 0 ? min(prior_limit, len(t.messages)) : len(t.messages)
+	same_provider_resume := len(existing_sid) > 0 && (t.last_provider == nil || t.last_provider == target_provider)
 	if prior_count == 0 || same_provider_resume {
 		return strings.clone(prompt_with_att, allocator)
 	}
@@ -289,7 +450,8 @@ build_effective_prompt :: proc(
 	// A model that has been here before only missed what came after its last reply.
 	from := 0
 	if len(existing_sid) > 0 {
-		#reverse for &m, i in t.messages {
+		for i := prior_count - 1; i >= 0; i -= 1 {
+			m := &t.messages[i]
 			if m.from_user || len(m.model_id) == 0 || model_spec_by_id(m.model_id).provider != target_provider do continue
 			from = i + 1
 			break
@@ -303,10 +465,28 @@ build_effective_prompt :: proc(
 	} else {
 		strings.write_string(&sb, "[Diri mid-thread handoff: continuing an existing conversation from another model. Recent context:]\n")
 	}
-	handoff_write_turns(&sb, t, from)
+	handoff_write_turns(&sb, t, from, prior_count)
 	strings.write_string(&sb, "\nCurrent user message:\n")
 	strings.write_string(&sb, prompt_with_att)
 	return strings.to_string(sb)
+}
+
+// The turn's attachments plus those of earlier messages that a prompt names (a handoff), so the
+// agent is given access to every file it is told about. Call before the turn is appended.
+handoff_attachments :: proc(t: ^Store_Thread, attachments: []string, prompts: ..string) -> []string {
+	out := make([dynamic]string, 0, len(attachments) + 4, context.temp_allocator)
+	append(&out, ..attachments)
+	for &m in t.messages {
+		next: for p in m.attachments {
+			if len(p) == 0 do continue
+			for have in out do if have == p do continue next
+			for prompt in prompts do if strings.contains(prompt, p) {
+				append(&out, strings.clone(p, context.temp_allocator))
+				break
+			}
+		}
+	}
+	return out[:]
 }
 
 @(private = "file")
@@ -561,6 +741,10 @@ parse_provider_stream_line :: proc(
 									ct := json_obj_str(cobj, "type", "")
 									if ct == "text" {
 										strings.write_string(&sb, json_obj_str(cobj, "text", ""))
+									} else if ct == "thinking" {
+										if thk := strings.trim_space(json_obj_str(cobj, "thinking", "")); len(thk) > 0 {
+											ev.thinking_text = strings.clone(thk, allocator)
+										}
 									} else if ct == "tool_use" {
 										tname := json_obj_str(cobj, "name", "")
 										tid := json_obj_str(cobj, "id", "")
@@ -578,10 +762,15 @@ parse_provider_stream_line :: proc(
 											ev.has_tool_use = true
 											if len(ev.step_label) == 0 do ev.step_label = lbl
 											if ev.tool_use_count < len(ev.tool_uses) {
+												tmeta := claude_tool_step_meta(tname, in_obj, has_in)
+												tmeta.status = .Running
+												tdet, has_det := claude_tool_detail(tname, tid, in_obj, has_in, tmeta, allocator)
 												ev.tool_uses[ev.tool_use_count] = Stream_Tool_Use{
-													id    = strings.clone(tid, allocator),
-													label = lbl,
-													meta  = claude_tool_step_meta(tname, in_obj, has_in),
+													id         = strings.clone(tid, allocator),
+													label      = lbl,
+													meta       = tmeta,
+													detail     = tdet,
+													has_detail = has_det,
 												}
 												ev.tool_use_count += 1
 											}
@@ -591,6 +780,36 @@ parse_provider_stream_line :: proc(
 							}
 							if strings.builder_len(sb) > 0 {
 								ev.fallback_full_text = strings.to_string(sb)
+							}
+						}
+					}
+				}
+			}
+		case "user":
+			if mv, has_m := obj["message"]; has_m {
+				if mobj, is_mo := mv.(json.Object); is_mo {
+					if cv, has_c := mobj["content"]; has_c {
+						if carr, is_ca := cv.(json.Array); is_ca {
+							for item in carr {
+								cobj, is_co := item.(json.Object)
+								if !is_co || json_obj_str(cobj, "type", "") != "tool_result" do continue
+								tid := json_obj_str(cobj, "tool_use_id", "")
+								if len(tid) == 0 || ev.tool_result_count >= len(ev.tool_results) do continue
+								raw_out := ""
+								res_imgs: [dynamic]string
+								if rv, has_r := cobj["content"]; has_r do raw_out, res_imgs = claude_tool_result_extract(rv, allocator)
+								cleaned, trunc, ec, has_ec := tool_output_clean(raw_out, allocator)
+								is_err := json_obj_bool(cobj, "is_error", false)
+								ev.tool_results[ev.tool_result_count] = Stream_Tool_Result{
+									tool_id   = strings.clone(tid, allocator),
+									output    = cleaned,
+									truncated = trunc,
+									is_error  = is_err,
+									exit_code = ec,
+									has_exit  = has_ec,
+									images    = res_imgs,
+								}
+								ev.tool_result_count += 1
 							}
 						}
 					}
@@ -631,17 +850,44 @@ parse_provider_stream_line :: proc(
 							ev.step_meta = {kind = .Narration}
 						}
 					} else if it == "command_execution" {
-						cmd := clip_step_text(json_obj_str(iobj, "command", "command"), 64)
+						raw_cmd := json_obj_str(iobj, "command", "command")
+						cmd := clip_step_text(raw_cmd, 64)
 						lbl := fmt.aprintf("Run %s", cmd, allocator = allocator)
+						raw_out := json_obj_str(iobj, "aggregated_output", "")
+						cleaned, trunc, _, _ := tool_output_clean(raw_out, allocator)
+						has_ec := "exit_code" in iobj
+						ec := i32(json_obj_int(iobj, "exit_code", 0))
+						st := Step_Status.Done
+						if (has_ec && ec != 0) || json_obj_str(iobj, "status", "") == "failed" do st = .Failed
 						ev.has_tool_use = true
 						ev.step_label = lbl
-						ev.tool_uses[0] = Stream_Tool_Use{label = lbl, meta = {kind = .Command}}
+						ev.tool_uses[0] = Stream_Tool_Use{
+							id    = strings.clone(json_obj_str(iobj, "id", ""), allocator),
+							label = lbl,
+							meta  = {kind = .Command, status = st, exit_code = ec, has_exit = has_ec},
+							detail = Tool_Detail{
+								tool_id          = strings.clone(json_obj_str(iobj, "id", ""), allocator),
+								tool_name        = strings.clone("Bash", allocator),
+								kind             = .Command,
+								status           = st,
+								command          = strings.clone(raw_cmd, allocator),
+								output           = cleaned,
+								output_truncated = trunc,
+								exit_code        = ec,
+								has_exit         = has_ec,
+							},
+							has_detail = true,
+						}
 						ev.tool_use_count = 1
 					} else if it == "file_change" {
 						lbl := strings.clone("Edited files", allocator)
 						ev.has_tool_use = true
 						ev.step_label = lbl
-						ev.tool_uses[0] = Stream_Tool_Use{label = lbl}
+						ev.tool_uses[0] = Stream_Tool_Use{
+							id    = strings.clone(json_obj_str(iobj, "id", ""), allocator),
+							label = lbl,
+							meta  = {kind = .Edit, status = .Done},
+						}
 						ev.tool_use_count = 1
 					}
 				}
@@ -687,7 +933,37 @@ parse_provider_stream_line :: proc(
 						}
 					}
 				}
-			case "result":
+			case "user":
+			if mv, has_m := obj["message"]; has_m {
+				if mobj, is_mo := mv.(json.Object); is_mo {
+					if cv, has_c := mobj["content"]; has_c {
+						if carr, is_ca := cv.(json.Array); is_ca {
+							for item in carr {
+								cobj, is_co := item.(json.Object)
+								if !is_co || json_obj_str(cobj, "type", "") != "tool_result" do continue
+								tid := json_obj_str(cobj, "tool_use_id", "")
+								if len(tid) == 0 || ev.tool_result_count >= len(ev.tool_results) do continue
+								raw_out := ""
+								res_imgs: [dynamic]string
+								if rv, has_r := cobj["content"]; has_r do raw_out, res_imgs = claude_tool_result_extract(rv, allocator)
+								cleaned, trunc, ec, has_ec := tool_output_clean(raw_out, allocator)
+								is_err := json_obj_bool(cobj, "is_error", false)
+								ev.tool_results[ev.tool_result_count] = Stream_Tool_Result{
+									tool_id   = strings.clone(tid, allocator),
+									output    = cleaned,
+									truncated = trunc,
+									is_error  = is_err,
+									exit_code = ec,
+									has_exit  = has_ec,
+									images    = res_imgs,
+								}
+								ev.tool_result_count += 1
+							}
+						}
+					}
+				}
+			}
+		case "result":
 				ev.is_done = true
 				if rv, has_r := obj["result"]; has_r {
 					if robj, is_ro := rv.(json.Object); is_ro {
@@ -731,6 +1007,36 @@ parse_provider_stream_line :: proc(
 			ev.step_meta = {kind = .Other}
 		case "error":
 			ev.error_text = strings.clone(json_obj_str(obj, "message", "Gemini error"), allocator)
+		case "user":
+			if mv, has_m := obj["message"]; has_m {
+				if mobj, is_mo := mv.(json.Object); is_mo {
+					if cv, has_c := mobj["content"]; has_c {
+						if carr, is_ca := cv.(json.Array); is_ca {
+							for item in carr {
+								cobj, is_co := item.(json.Object)
+								if !is_co || json_obj_str(cobj, "type", "") != "tool_result" do continue
+								tid := json_obj_str(cobj, "tool_use_id", "")
+								if len(tid) == 0 || ev.tool_result_count >= len(ev.tool_results) do continue
+								raw_out := ""
+								res_imgs: [dynamic]string
+								if rv, has_r := cobj["content"]; has_r do raw_out, res_imgs = claude_tool_result_extract(rv, allocator)
+								cleaned, trunc, ec, has_ec := tool_output_clean(raw_out, allocator)
+								is_err := json_obj_bool(cobj, "is_error", false)
+								ev.tool_results[ev.tool_result_count] = Stream_Tool_Result{
+									tool_id   = strings.clone(tid, allocator),
+									output    = cleaned,
+									truncated = trunc,
+									is_error  = is_err,
+									exit_code = ec,
+									has_exit  = has_ec,
+									images    = res_imgs,
+								}
+								ev.tool_result_count += 1
+							}
+						}
+					}
+				}
+			}
 		case "result":
 			ev.is_done = true
 			if json_obj_str(obj, "status", "") == "error" {
@@ -790,7 +1096,7 @@ test_mid_thread_model_switch_handoff :: proc(t: ^testing.T) {
 	th := Store_Thread{
 		id            = strings.clone("t-1"),
 		model_id      = strings.clone("claude-haiku-4-5"),
-		last_provider = strings.clone("claude"),
+		last_provider = .Claude,
 		claude_sid    = strings.clone("cl-abc"),
 	}
 	defer store_thread_destroy(&th)
@@ -811,9 +1117,49 @@ test_mid_thread_model_switch_handoff :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_handoff_keeps_attachments :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	th := Store_Thread{id = strings.clone("t-1"), last_provider = .Gemini, gemini_sid = strings.clone("gm")}
+	defer store_thread_destroy(&th)
+	append(&th.messages, Store_Message{from_user = true, text = strings.clone("why did this happen [Image 1]")})
+	append(&th.messages[0].attachments, strings.clone("/tmp/pasted/a.png"))
+	append(&th.messages, Store_Message{model_id = strings.clone("gemini-4-neon-high")}) // the turn failed
+	append(&th.messages, Store_Message{from_user = true}) // an image and no text
+	append(&th.messages[2].attachments, strings.clone("/tmp/other/b.png"))
+	append(&th.messages, Store_Message{from_user = true, text = strings.repeat("x", HANDOFF_NEW_BYTES * 2)})
+	append(&th.messages[3].attachments, strings.clone("/tmp/pasted/c.png"))
+
+	p := build_effective_prompt(&th, .Claude, "what", context.temp_allocator)
+	testing.expect(t, strings.contains(p, "User: why did this happen [Image 1]\n\n[Attached files]\n1. /tmp/pasted/a.png\n"), p)
+	testing.expect(t, strings.contains(p, "1. /tmp/other/b.png\n"), "a message that is only an image")
+	testing.expect(t, strings.contains(p, "1. /tmp/pasted/c.png\n"), "a clipped message keeps its files")
+	testing.expect(t, strings.has_suffix(p, "\nCurrent user message:\nwhat"), "they are not this message's files")
+
+	// Claude and Gemini may open the folders of the files they were told about, each once.
+	atts := handoff_attachments(&th, {"/tmp/new/d.png"}, p, "")
+	testing.expect_value(t, len(atts), 4)
+	testing.expect_value(t, atts[0], "/tmp/new/d.png")
+	for argv in ([?][dynamic]cstring{
+		build_provider_argv(model_spec_by_id("claude-opus-5-5"), "", p, context.temp_allocator, atts, nil, true),
+		gemini_acp_argv(atts, .Auto_Edit),
+	}) {
+		for dir in ([?]string{"/tmp/new", "/tmp/pasted", "/tmp/other"}) {
+			n := 0
+			for a, i in argv do if a != nil && string(a) == dir && string(argv[i - 1]) == "--add-dir" do n += 1
+			testing.expect_value(t, n, 1)
+		}
+	}
+
+	// Resuming the same agent's own session adds nothing.
+	same := build_effective_prompt(&th, .Gemini, "go on", context.temp_allocator)
+	testing.expect_value(t, same, "go on")
+	testing.expect_value(t, len(handoff_attachments(&th, nil, same)), 0)
+}
+
+@(test)
 test_handoff_keeps_the_newest :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	th := Store_Thread{id = strings.clone("t-1"), last_provider = strings.clone("claude"), claude_sid = strings.clone("cl")}
+	th := Store_Thread{id = strings.clone("t-1"), last_provider = .Claude, claude_sid = strings.clone("cl")}
 	defer store_thread_destroy(&th)
 	long := strings.repeat("é", 4000, context.temp_allocator)
 	for i in 0 ..< 60 {
@@ -828,8 +1174,7 @@ test_handoff_keeps_the_newest :: proc(t: ^testing.T) {
 	testing.expect(t, len(p) < HANDOFF_BYTES + 2000 && utf8.valid_string(p))
 
 	// Claude comes back: only what Gemini did since.
-	delete(th.last_provider)
-	th.last_provider = strings.clone("gemini")
+	th.last_provider = .Gemini
 	append(&th.messages, Store_Message{from_user = true, text = strings.clone("to gemini")})
 	append(&th.messages, Store_Message{model_id = strings.clone("gemini-4-neon-high"), text = strings.clone("from gemini")})
 	b := build_effective_prompt(&th, .Claude, "back", context.temp_allocator)

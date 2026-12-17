@@ -17,7 +17,7 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits {
     }
 
     var onCommand: ((Command) -> Void)?
-    enum Command { case switcher, previous, next, dismissKeyboard }
+    enum Command { case switcher, history, folders, previous, next, dismissKeyboard }
 
     /// Sticky ctrl from the accessory row: applies to the next key only.
     private(set) var ctrlLatched = false { didSet { accessory.ctrlLatched = ctrlLatched } }
@@ -548,6 +548,8 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits {
     override var keyCommands: [UIKeyCommand]? {
         let commands = [
             UIKeyCommand(title: "Switch Session", action: #selector(commandSwitcher), input: "k", modifierFlags: .command),
+            UIKeyCommand(title: "Session History", action: #selector(commandHistory), input: "y", modifierFlags: .command),
+            UIKeyCommand(title: "Open Folder", action: #selector(commandFolders), input: "p", modifierFlags: .command),
             UIKeyCommand(title: "Previous Session", action: #selector(commandPrevious), input: "[", modifierFlags: .command),
             UIKeyCommand(title: "Next Session", action: #selector(commandNext), input: "]", modifierFlags: .command),
             UIKeyCommand(title: "Paste", action: #selector(paste(_:)), input: "v", modifierFlags: .command),
@@ -557,6 +559,8 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits {
     }
 
     @objc private func commandSwitcher() { onCommand?(.switcher) }
+    @objc private func commandHistory() { onCommand?(.history) }
+    @objc private func commandFolders() { onCommand?(.folders) }
     @objc private func commandPrevious() { onCommand?(.previous) }
     @objc private func commandNext() { onCommand?(.next) }
 

@@ -52,17 +52,21 @@ approvals_acp_ask :: proc(d: ^Daemon, req: ^Approval_Hook_Request) -> bool {
 	}
 	rule_label := ""
 	if r, ok := approval_rule_for(tool, input); ok && len(project) > 0 && !req.no_always do rule_label = approval_rule_button(r)
+	preview, preview_path := approval_build_preview(tool, input)
+	if len(preview) == 0 && tool == "Bash" do preview = req.detail
 	append(&th.tool_approvals, Tool_Approval{
-		id         = strings.clone(req.request_id),
-		tool       = strings.clone(tool),
-		title      = strings.clone(req.title),
-		detail     = strings.clone(req.detail),
-		reason     = strings.clone(req.reason),
-		rule_label = strings.clone(rule_label),
-		input      = strings.clone(req.rule_input),
-		msg_idx    = d.jobs[ji].msg_idx,
-		created_at = diri_now_unix(),
-		acp        = true,
+		id           = strings.clone(req.request_id),
+		tool         = strings.clone(tool),
+		title        = strings.clone(req.title),
+		detail       = strings.clone(req.detail),
+		reason       = strings.clone(req.reason),
+		rule_label   = strings.clone(rule_label),
+		preview      = strings.clone(preview),
+		preview_path = strings.clone(preview_path),
+		input        = strings.clone(req.rule_input),
+		msg_idx      = d.jobs[ji].msg_idx,
+		created_at   = diri_now_unix(),
+		acp          = true,
 	})
 	daemon_save_state(d)
 	daemon_broadcast_state(d)

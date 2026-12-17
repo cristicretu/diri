@@ -48,7 +48,10 @@ Known gaps:
   - `diff_enrich`: syntax spans per line (`diff_syntax.odin`, one pass, multi-line state carried),
     del/add pairing and word-level change ranges (`diff_words.odin`, token LCS), and the new-side
     file text for expanding hidden context (work tree read, or one `git cat-file --batch`).
-  - Results are cached per (cwd, scope, thread for Last turn), 8 entries LRU. `diff_prefetch_tick`
+  - Uncommitted has a filter (`Diff_Filter`): Staged is `git diff --cached HEAD` (the empty tree
+    before the first commit) with hidden context read from the index, Unstaged is `git diff --ours`
+    plus untracked files.
+  - Results are cached per (cwd, scope, filter, thread for Last turn), 8 entries LRU. `diff_prefetch_tick`
     loads all three scopes when a thread gains focus or its run ends, so the pane paints the cached
     diff at once and swaps in the refresh.
 - UI (`diff_view.odin`): a `Session_Kind.Diff` tab ("Changes") opened as a split pane right of the
@@ -56,6 +59,12 @@ Known gaps:
   totals, Unified / Split, refresh. File list (wide panes), sticky file headers (click to
   collapse), "N unchanged lines" separators with expand up / down 20 / all, line numbers, syntax
   colors, word highlights.
+- Staging (`diff_git_actions.odin`): All / Staged / Unstaged shows only while something is staged,
+  and goes back to All when nothing is. Staged offers Unstage per file and hunk. Unstaged offers
+  Stage and Discard, and its Discard returns to the staged content, never to HEAD.
+- Keys (`diff_nav.odin`): `]` `[` next / previous file, `j` `k` next / previous hunk, `s` stages the
+  current file (unstages it in Staged, or when all of it is staged). The current file is the last
+  one reached by key, file list or click, until the diff is scrolled; then it is the one on top.
 - Comments (`diff_comments.odin`): click or drag lines (shift-click extends), press "+" or Enter,
   write, Enter saves. Stored in `~/.diri-odin/diff-comments/<thread>.json`. "Add N comments to
   prompt" inserts them (path:lines, quoted code, text) into the thread's composer.

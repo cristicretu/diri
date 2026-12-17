@@ -33,7 +33,7 @@ prompt_suggestion_receive :: proc(c: ^Daemon_Client, obj: json.Object) -> bool {
 
 prompt_suggestion_visible :: proc(app: ^App_State, th: ^Store_Thread) -> bool {
 	if th == nil || len(th.suggestion) == 0 || th.running || len(th.queued) > 0 || len(th.last_error) > 0 do return false
-	if len(th.last_provider) > 0 && th.last_provider != provider_name(model_current(app).provider) do return false
+	if p, answered := th.last_provider.?; answered && p != model_current(app).provider do return false
 	if app.composer_field.len != 0 || app.composer_field.marked_len != 0 || len(app.composer_attachments) != 0 do return false
 	if g_cq.n > 0 || app.mention_popup.open || g_msg_act.edit_mi >= 0 || app.beh.overlay_count != 0 do return false
 	_, answering := ask_ui_placeholder(app)
@@ -61,7 +61,10 @@ prompt_suggestion_draw :: proc(dl: ^Draw_List, r: Rect, text: string, th: ^Theme
 
 // Only request predictions for interactive local chats. Recheck on delivery because a
 // queued follow-up or a pending question takes priority over a prediction.
-prompt_suggestion_enabled :: proc(d: ^Daemon, th: ^Store_Thread) -> bool {
+// Claude runs a full-context prediction turn (~14K tokens) and holds the CLI alive 5 s, so
+// Claude predictions are opt-in via prefs.prompt_suggestions.
+prompt_suggestion_enabled :: proc(d: ^Daemon, th: ^Store_Thread, provider: Agent_Provider = .Acp) -> bool {
+	if provider == .Claude && !d.state.prefs.prompt_suggestions do return false
 	return len(d.clients) > 0 && len(th.host) == 0 && len(th.parent_id) == 0 && !th.closed_bg &&
 	       len(th.event_route_id) == 0 && len(th.turn_by) == 0 && len(th.queued) == 0 &&
 	       len(th.pending_ask.id) == 0 && len(th.tool_approvals) == 0
@@ -73,7 +76,7 @@ prompt_suggestion_emit :: proc(d: ^Daemon, job: ^Daemon_Job, raw: string) {
 	i := store_find_thread(&d.state, job.thread_id)
 	if i < 0 do return
 	th := &d.state.threads[i]
-	if !prompt_suggestion_enabled(d, th) || th.running || len(th.last_error) > 0 do return
+	if !prompt_suggestion_enabled(d, th, job.provider) || th.running || len(th.last_error) > 0 do return
 	if job.msg_idx < 0 || job.msg_idx != len(th.messages)-1 || th.messages[job.msg_idx].from_user do return
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"ev":"prompt_suggestion","thread_id":`)

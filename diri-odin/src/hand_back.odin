@@ -99,7 +99,7 @@ hb_id :: proc(b: ^Hb, id: string) -> string {
 hb_add :: proc(b: ^Hb, own_id: string, s_in: Hb_Session) {
 	s := s_in
 	if s.kind == "generic" do return // a command, not a conversation: 1.0 could only open a shell
-	if len(s.cwd) == 0 || s.cwd[0] != '/' do return
+	if !path_abs(s.cwd) do return
 	if h, ok := d1_hash_of_term(own_id); ok {
 		if r := d1_row_find(&b.rows, h); r != nil {
 			if len(r.host) > 0 || len(r.launch.bad_host) > 0 do return // it stayed 1.0's, on its machine
@@ -117,7 +117,7 @@ hb_add :: proc(b: ^Hb, own_id: string, s_in: Hb_Session) {
 		if b.convs[key] do return // the same conversation in two rows is one session
 		b.convs[key] = true
 	}
-	if s.project == s.cwd || (len(s.project) > 0 && s.project[0] != '/') do s.project = ""
+	if s.project == s.cwd || (len(s.project) > 0 && !path_abs(s.project)) do s.project = ""
 	s.parent = hb_id(b, s.parent)
 	if e, ok := b.view[own_id].(json.Object); ok && json_obj_i64(e, "settled_at", 0) > 0 do s.archived = true
 	b.seen[s.id] = true
@@ -179,7 +179,8 @@ hb_terminals :: proc(b: ^Hb, dir: string) {
 			})
 		}
 	}
-	walk(b, hb_json(fmt.tprintf("%s/layout.json", dir)), closed)
+	layout, _ := store_read(.Layout, fmt.tprintf("%s/layout.json", dir))
+	walk(b, layout, closed)
 	// 1.0's own sessions that ran here and whose terminal ended.
 	for &r in b.rows.rows {
 		if !r.opened || r.closed || r.taken || len(r.resume) == 0 do continue
@@ -194,11 +195,13 @@ hb_terminals :: proc(b: ^Hb, dir: string) {
 @(private = "file")
 hb_chat_conversation :: proc(th: ^Store_Thread) -> (kind, conv: string) {
 	acp, acp_ok := diri1_map_agent_kind(strings.trim_prefix(th.acp_agent, "acp:"))
-	switch th.last_provider {
-	case "claude": if len(th.claude_sid) > 0 do return "claude-code", th.claude_sid
-	case "codex":  if len(th.codex_sid) > 0 do return "codex", th.codex_sid
-	case "gemini": if len(th.gemini_sid) > 0 do return "gemini", th.gemini_sid
-	case "acp":    if len(th.acp_sid) > 0 && acp_ok do return diri1_agent_id(acp), th.acp_sid
+	if p, answered := th.last_provider.?; answered {
+		switch p {
+		case .Claude: if len(th.claude_sid) > 0 do return "claude-code", th.claude_sid
+		case .Codex:  if len(th.codex_sid) > 0 do return "codex", th.codex_sid
+		case .Gemini: if len(th.gemini_sid) > 0 do return "gemini", th.gemini_sid
+		case .Acp:    if len(th.acp_sid) > 0 && acp_ok do return diri1_agent_id(acp), th.acp_sid
+		}
 	}
 	if len(th.claude_sid) > 0 do return "claude-code", th.claude_sid
 	if len(th.codex_sid) > 0 do return "codex", th.codex_sid
@@ -243,9 +246,10 @@ hand_back_json :: proc(dir: string, st: ^Store_State, off: []string, now_ms: i64
 	b.list.allocator = context.temp_allocator
 	b.seen = make(map[string]bool, allocator = context.temp_allocator)
 	b.convs = make(map[string]bool, allocator = context.temp_allocator)
-	if data, err := os.read_entire_file_from_path(fmt.tprintf("%s/diri1_rows.json", dir), context.temp_allocator); err == nil do _ = d1_rows_parse(&b.rows, data)
+	if root, _ := store_read(.Diri1_Rows, fmt.tprintf("%s/diri1_rows.json", dir)); root != nil do _ = d1_rows_from_json(&b.rows, root)
 	defer d1_rows_destroy(&b.rows)
-	b.view, _ = hb_json(fmt.tprintf("%s/ui-state.json", dir))["threads"].(json.Object)
+	ui, _ := store_read(.Ui_State, fmt.tprintf("%s/ui-state.json", dir))
+	b.view, _ = ui["threads"].(json.Object)
 	hb_terminals(&b, dir)
 	hb_chats(&b, st)
 

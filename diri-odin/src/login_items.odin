@@ -226,7 +226,7 @@ login_wake_state :: proc(app: ^App_State, s: ^Sched_UI) -> (msg, button: string,
 	if !s.wake_helper && !it.busy {
 		if it.status == .Unknown || (it.status == .Blocked && time.duration_seconds(time.tick_since(it.checked)) > 2) {
 			login_start(.Wake, false, false)
-		} else if it.status == .On && time.duration_seconds(time.tick_since(it.checked)) > 2 && app.client.connected {
+		} else if it.status == .On && time.duration_seconds(time.tick_since(it.checked)) > 2 && daemon_client_connected(&app.client) {
 			// Allowed a moment ago: the daemon looks again when a schedule is saved.
 			it.checked = time.tick_now()
 			if si := sched_ui_waking_index(s); si >= 0 do sched_send_simple(app, "sched_set", s.list[si].id, `,"wake_mac":true`)

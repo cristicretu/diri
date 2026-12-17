@@ -55,13 +55,13 @@ test_first_frame_has_saved_settings_before_daemon_answers :: proc(t: ^testing.T)
 	testing.expect(t, g_app.agent_count > 1, "sessions are listed")
 	testing.expect(t, g_app.active_agent >= 0 && agent_id(&g_app.agents[g_app.active_agent]) == "s-1", "the last session is open")
 	i := find_agent_idx_by_id(&g_app, "s-1")
-	testing.expect(t, i >= 0 && g_app.agents[i].is_thinking, "a running agent still shows as working")
+	testing.expect(t, i >= 0 && row_working(&g_app.agents[i]), "a running agent still shows as working")
 
 	// The daemon's answer is taken as usual.
 	testing.expect(t, daemon_client_apply_line(&g_app.client, `{"ev":"state","state":{"version":1,"prefs":{"onboarding_completed":true},"groups":[{"name":"parser","path":"/tmp/parser"}],"threads":[{"id":"s-1","group_idx":0,"title":"Session 1","model_id":"claude-opus-5-5","running":false,"messages":[]}]}}`))
 	testing.expect(t, g_app.client.roster_version != g_app.daemon_sync_ver, "the next frame syncs it")
 	sync_app_from_daemon(&g_app)
 	i = find_agent_idx_by_id(&g_app, "s-1")
-	testing.expect(t, i >= 0 && !g_app.agents[i].is_thinking)
+	testing.expect(t, i >= 0 && !row_working(&g_app.agents[i]))
 	testing.expect_value(t, g_app.ui_zoom, f32(1.25))
 }

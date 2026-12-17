@@ -67,7 +67,7 @@ slash_build_candidates :: proc(items: []Agent_Command, query: string, out: []Men
 	for k in 0 ..< n {
 		it := &items[hits[k].idx]
 		c := &out[k]
-		c^ = Mention_Candidate{kind = .Command, is_command = true, score = hits[k].score}
+		c^ = Mention_Candidate{payload = Mention_Command{}, score = hits[k].score}
 		h := strings.concatenate({"/", it.name}, context.temp_allocator)
 		c.handle_len = min(len(h), len(c.handle_buf))
 		copy(c.handle_buf[:c.handle_len], h[:c.handle_len])
@@ -83,14 +83,29 @@ slash_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: in
 	q, start, active := slash_query_at_cursor(text, cursor_byte)
 	if !active do return false
 	agent, cwd, ok := slash_composer_source(&g_app)
-	items: []Agent_Command
-	if ok do items = cmd_client_items(&g_app.client, agent, cwd)
+	agent_items: []Agent_Command
+	if ok do agent_items = cmd_client_items(&g_app.client, agent, cwd)
+	// Always offer Diri's built-in `/mcp` command so users can connect MCP servers in any chat.
+	items := agent_items
+	has_mcp := false
+	for &it in agent_items do if it.name == "mcp" do has_mcp = true
+	if !has_mcp {
+		merged := make([dynamic]Agent_Command, 0, len(agent_items) + 1, context.temp_allocator)
+		append(&merged, Agent_Command{name = "mcp", desc = "Connect and manage MCP servers"})
+		for &it in agent_items do append(&merged, it)
+		items = merged[:]
+	}
 	cnt := slash_build_candidates(items, q, st.candidates[:])
 	if cnt == 0 {
 		mention_popup_close(st)
 		return true
 	}
-	if !st.open || string(st.query_buf[:st.query_len]) != q || st.trigger_start != start do st.selected = 0
+	if !st.open || string(st.query_buf[:st.query_len]) != q || st.trigger_start != start {
+		st.selected = 0
+		st.scroll_y = 0
+		st.ensure_visible = true
+		st.key_nav = false
+	}
 	st.open = true
 	st.trigger_start = start
 	st.trigger_end = clamp(cursor_byte, 0, len(text))
@@ -99,11 +114,12 @@ slash_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: in
 	st.query_len = qn
 	st.candidate_count = cnt
 	st.selected = clamp(st.selected, 0, cnt - 1)
-	st.open_sp.target = 1.0
+	st.open_sp = spring_init(1.0)
 	return true
 }
 
-// Replaces "/query" with "/name " and puts the cursor after the space.
+// Replaces "/query" with "/name " and puts the cursor after the space. Selecting `/mcp` on an
+// otherwise empty composer opens the MCP quick-connect palette immediately.
 slash_apply_completion :: proc(f: ^Text_Field, st: ^Mention_Popup_State, idx: int) -> bool {
 	c := &st.candidates[idx]
 	name := string(c.handle_buf[:c.handle_len])
@@ -113,6 +129,12 @@ slash_apply_completion :: proc(f: ^Text_Field, st: ^Mention_Popup_State, idx: in
 	// The rest of the word the cursor was in is part of what is being replaced.
 	for s1 < len(cur) && cmd_name_byte(cur[s1]) do s1 += 1
 	rest := cur[s1:]
+	if name == "/mcp" && s0 == 0 && len(strings.trim_space(rest)) == 0 {
+		field_clear(f)
+		mention_popup_close(st)
+		mcpx_palette_open(&g_app)
+		return true
+	}
 	sep := (len(rest) > 0 && rest[0] <= ' ') ? "" : " "
 	out := strings.concatenate({cur[:s0], name, sep, rest}, context.temp_allocator)
 	n := min(len(out), len(f.buf))
@@ -121,7 +143,6 @@ slash_apply_completion :: proc(f: ^Text_Field, st: ^Mention_Popup_State, idx: in
 	f.cursor = min(n, s0 + len(name) + 1)
 	f.cursor_active = true
 	f.sel_anchor = -1
-	f.select_all = false
 	f.marked_len = 0
 	f.stick_bottom = true
 	mention_popup_close(st)

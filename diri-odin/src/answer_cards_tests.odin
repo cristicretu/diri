@@ -22,14 +22,13 @@ ac_connect :: proc(c: ^Daemon_Client) -> i32 {
 	if posix.socketpair(.UNIX, .STREAM, .IP, &sv) != .OK do return -1
 	diri_fd_set_blocking(i32(sv[0]), 0)
 	diri_fd_set_blocking(i32(sv[1]), 0)
-	c.fd, c.connected = i32(sv[0]), true
+	c.fd = i32(sv[0])
 	return i32(sv[1])
 }
 
 ac_disconnect :: proc(c: ^Daemon_Client, peer: i32) {
-	if c.fd >= 0 do posix.close(posix.FD(c.fd))
+	daemon_client_disconnect(c)
 	if peer >= 0 do posix.close(posix.FD(peer))
-	c.fd, c.connected = -1, false
 }
 
 // Every line the app wrote since the last call. Temp-allocated.
@@ -45,7 +44,6 @@ ac_drain :: proc(peer: i32) -> string {
 }
 
 // The app's answer lines only (it may also ask the daemon for history and the like).
-@(private = "file")
 ac_answers :: proc(peer: i32) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	rest := ac_drain(peer)
@@ -64,13 +62,11 @@ AC_GMAIL :: `{"question":"gwscli needs approval to read Gmail. Which access shou
 AC_CHECKS :: `{"question":"Which checks should run before the release?","header":"Checks","multiSelect":true,"options":[{"label":"Lint"},{"label":"Tests","description":"Unit and integration"},{"label":"Typecheck"},{"label":"Build"}]}`
 @(private = "file")
 AC_WHEN :: `{"question":"When should it ship?","header":"Release","multiSelect":false,"options":[{"label":"Today"},{"label":"Tomorrow"}]}`
-@(private = "file")
 AC_BASH :: `{"id":"ap-@N@","tool":"Bash","title":"Run a command","detail":"npm test -- --watch=false","reason":"Runs the test suite","rule":"Always allow npm test …","msg_idx":1,"at":1}`
 
 @(private = "file")
 AC_OUTBOUND :: `{"id":"pa-1","thread_id":"s-a","source_name":"Slack","action_kind":"slack_reply","target_label":"Reply in #releases","draft_text":"Ship moved to tomorrow: the typecheck is still red.","status":"pending","created_ms":1}`
 
-@(private = "file")
 ac_bash :: proc(n: int) -> string {
 	out, _ := strings.replace_all(AC_BASH, "@N@", fmt.tprintf("%d", n), context.temp_allocator)
 	return out
@@ -78,13 +74,14 @@ ac_bash :: proc(n: int) -> string {
 
 // Sends the chat as the daemon would: `ask` is the pending question's questions array ("" = none),
 // `approvals` the tool_approvals array ("" = none).
-@(private = "file")
-ac_push :: proc(peer: i32, home, ask_id, ask, approvals: string, outbound := "") {
+ac_push :: proc(peer: i32, home, ask_id, ask, approvals: string, outbound := "", other := false) {
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"ev":"state","state":{{"groups":[{{"name":"mail","path":"%s/mail"}}],"threads":[{{"id":"s-a","group_idx":0,"title":"Gmail triage","cwd":"%s/mail","model_id":"claude-opus-5-5","last_provider":"claude","running":true,"updated_at":%d,"messages":[{{"from_user":true,"text":"Summarise my unread mail"}},{{"text":"I need to read your Gmail first."}}]`, home, home, diri_now_unix())
 	if len(ask) > 0 do fmt.sbprintf(&b, `,"pending_ask":{{"id":"%s","provider":"claude","tool_use_id":"tu","msg_idx":1,"questions":[%s]}}`, ask_id, ask)
 	if len(approvals) > 0 do fmt.sbprintf(&b, `,"tool_approvals":[%s]`, approvals)
-	strings.write_string(&b, "}]")
+	strings.write_byte(&b, '}')
+	if other do fmt.sbprintf(&b, `,{{"id":"s-b","group_idx":0,"title":"Release notes","cwd":"%s/mail","model_id":"claude-opus-5-5","last_provider":"claude","updated_at":%d,"messages":[]}}`, home, diri_now_unix() - 60)
+	strings.write_byte(&b, ']')
 	if len(outbound) > 0 do fmt.sbprintf(&b, `,"pending_approvals":[%s]`, outbound)
 	strings.write_string(&b, "}}\n")
 	s := strings.to_string(b)
@@ -92,7 +89,6 @@ ac_push :: proc(peer: i32, home, ask_id, ask, approvals: string, outbound := "")
 	sc_settle(4)
 }
 
-@(private = "file")
 ac_type :: proc(s: string) {
 	for r in s {
 		ev := Event{kind = .Text}
@@ -111,7 +107,6 @@ ac_wait_advance :: proc() {
 	sc_settle(3)
 }
 
-@(private = "file")
 ac_composer :: proc() -> string {return field_str(&g_app.composer_field)}
 
 @(test)
@@ -285,12 +280,13 @@ test_answer_cards_keys_frames :: proc(t: ^testing.T) {
 
 	// 9. Offline: the pick cannot be sent, so the card stays up to be answered again.
 	ac_push(peer, home, "r-9", AC_GMAIL, "")
-	g_app.client.connected = false
+	online := g_app.client.fd
+	g_app.client.fd = nil
 	ac_type("1")
 	ac_wait_advance()
 	_, still := ask_ui_pending(&g_app)
 	testing.expect(t, still != nil, "offline: the card stays")
-	g_app.client.connected = true
+	g_app.client.fd = online
 
 	// Light theme.
 	g_app.dark_mode = false
@@ -358,4 +354,382 @@ test_answer_cards_keys_frames :: proc(t: ^testing.T) {
 		sc_key(.Enter)
 		testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-15","answers":["Tests"]}`)
 	}
+
+	// 12. Three questions. An answer typed on one shows again in the composer when you go back to it.
+	ac_push(peer, home, "r-16", AC_GMAIL + "," + AC_CHECKS + "," + AC_WHEN, "")
+	ac_type("Only the newsletters label")
+	sc_key(.Enter)
+	testing.expect_value(t, g_ask_ui.q_index, 1)
+	testing.expect_value(t, ac_composer(), "")
+	sc_key(.Left)
+	testing.expect_value(t, g_ask_ui.q_index, 0)
+	testing.expect_value(t, ac_composer(), "Only the newsletters label")
+	sc_shot("17-back-shows-typed-answer")
+	sc_key(.Enter) // unchanged: kept, and on to the next question
+	testing.expect_value(t, g_ask_ui.q_index, 1)
+	testing.expect_value(t, ac_composer(), "")
+	ac_type("1")
+	ac_type("3")
+	sc_key(.Enter)
+	testing.expect_value(t, g_ask_ui.q_index, 2)
+	ac_type("Fri") // not sent: stays with this question
+	ac_click(g_ask_ui.hit.back_r)
+	testing.expect_value(t, g_ask_ui.q_index, 1)
+	testing.expect_value(t, ac_composer(), "") // picked options, nothing typed
+	testing.expect_value(t, ask_keys_owner(&g_app), Ask_Keys_Owner.Question)
+	sc_shot("18-back-keeps-picks")
+	sc_key(.Left)
+	testing.expect_value(t, g_ask_ui.q_index, 0)
+	testing.expect_value(t, ac_composer(), "Only the newsletters label")
+	sc_key(.Enter)
+	sc_key(.Enter)
+	testing.expect_value(t, g_ask_ui.q_index, 2)
+	testing.expect_value(t, ac_composer(), "Fri") // what was typed here comes back, not yet an answer
+	testing.expect_value(t, ac_answers(peer), "")
+	ac_type("day")
+	sc_key(.Enter)
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-16","answers":["Only the newsletters label","Lint, Typecheck","Friday"]}`)
+	testing.expect_value(t, ac_composer(), "")
+	ac_back_keeps_answer(t, peer, home)
+}
+
+// A typed answer shown again: edited, replaced by a pick, cleared, and how it leaves with the card.
+@(private = "file")
+ac_back_keeps_answer :: proc(t: ^testing.T, peer: i32, home: string) {
+	ac_push(peer, home, "r-17", AC_GMAIL + "," + AC_WHEN + "," + AC_CHECKS, "")
+	ac_type("Only starred mail")
+	sc_key(.Enter)
+	ac_type("Next week")
+	sc_key(.Enter)
+	testing.expect_value(t, g_ask_ui.q_index, 2)
+	ac_click(g_ask_ui.hit.back_r)
+	testing.expect_value(t, ac_composer(), "Next week")
+	for _ in 0 ..< 4 do sc_key(.Backspace)
+	ac_type("month")
+	sc_key(.Enter) // edited: replaces the answer
+	testing.expect_value(t, g_ask_ui.q_index, 2)
+	testing.expect_value(t, ac_composer(), "")
+	// Back through all three with the button while the composer has text.
+	ac_click(g_ask_ui.hit.back_r)
+	testing.expect_value(t, ac_composer(), "Next month")
+	sc_shot("19-back-edited-answer")
+	ac_click(g_ask_ui.hit.back_r)
+	testing.expect_value(t, g_ask_ui.q_index, 0)
+	testing.expect_value(t, ac_composer(), "Only starred mail")
+	// A pick replaces the typed answer and takes it out of the composer.
+	ac_click(g_ask_ui.hit.opt_r[1])
+	ac_wait_advance()
+	testing.expect_value(t, g_ask_ui.q_index, 1)
+	testing.expect_value(t, ac_composer(), "Next month") // this question's own answer, not the last one's
+	// Emptied by hand: the answer is withdrawn, so it cannot be sent unseen.
+	for _ in 0 ..< len("Next month") do sc_key(.Backspace)
+	testing.expect_value(t, ask_keys_owner(&g_app), Ask_Keys_Owner.Question)
+	sc_key(.Enter)
+	testing.expect_value(t, g_ask_ui.q_index, 1)
+	sc_shot("20-cleared-answer")
+	ac_type("2")
+	ac_wait_advance()
+	testing.expect_value(t, g_ask_ui.q_index, 2)
+	// Words typed next to a pick come back with it, and ⌘↵ sends both.
+	ac_type("1")
+	ac_type("Only lint")
+	ac_click(g_ask_ui.hit.back_r)
+	sc_key(.Enter)
+	testing.expect_value(t, ac_composer(), "Only lint")
+	sc_key(.Enter, MOD_CMD)
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-17","answers":["Allow search only","Tomorrow","Lint, Only lint"]}`)
+	testing.expect_value(t, ac_composer(), "")
+
+	// Multiple choice: picks show again, and a typed answer comes back like any other.
+	ac_push(peer, home, "r-18", AC_CHECKS + "," + AC_WHEN, "")
+	ac_type("1")
+	ac_type("4")
+	sc_key(.Enter)
+	sc_key(.Left)
+	testing.expect_value(t, g_ask_ui.selected[0], u32(0b1001))
+	testing.expect_value(t, ac_composer(), "")
+	ac_type("Everything")
+	sc_key(.Enter)
+	sc_key(.Left)
+	testing.expect_value(t, ac_composer(), "Everything")
+	// Esc: the card and its text go.
+	sc_key(.Escape)
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_dismiss","thread_id":"s-a","id":"r-18"}`)
+	testing.expect_value(t, ac_composer(), "")
+
+	// An edited typed answer on a multiple-choice question: Next and ⌘↵ send what is in the box.
+	ac_push(peer, home, "r-18b", AC_CHECKS + "," + AC_CHECKS + "," + AC_WHEN, "")
+	ac_type("Everything")
+	sc_key(.Enter)
+	ac_type("Only tests")
+	sc_key(.Enter)
+	ac_click(g_ask_ui.hit.back_r)
+	ac_type(" and lint")
+	ac_click(g_ask_ui.hit.submit_r)
+	testing.expect_value(t, g_ask_ui.q_index, 2)
+	ac_click(g_ask_ui.hit.back_r)
+	testing.expect_value(t, ac_composer(), "Only tests and lint")
+	ac_click(g_ask_ui.hit.back_r)
+	ac_type(" but lint")
+	sc_key(.Enter, MOD_CMD)
+	testing.expect_value(t, ac_composer(), "Only tests and lint")
+	sc_key(.Enter, MOD_CMD)
+	ac_type("2")
+	ac_wait_advance()
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-18b","answers":["Everything but lint","Only tests and lint","Tomorrow"]}`)
+
+	// Keyboard only: Left from the start of the card's text goes back; a held Left stops at the start.
+	ac_push(peer, home, "r-18c", AC_GMAIL + "," + AC_WHEN + "," + AC_CHECKS, "")
+	ac_type("Starred")
+	sc_key(.Enter)
+	ac_type("Next week")
+	sc_key(.Enter)
+	sc_key(.Left)
+	testing.expect_value(t, ac_composer(), "Next week")
+	for _ in 0 ..< 20 do sc_frame(Event{kind = .Key_Down, key = .Left, phase = KEY_PHASE_HELD | KEY_PHASE_REPEAT})
+	sc_settle(3)
+	testing.expect_value(t, g_ask_ui.q_index, 1)
+	testing.expect_value(t, field_cursor(&g_app.composer_field), 0)
+	sc_key(.Left)
+	testing.expect_value(t, g_ask_ui.q_index, 0)
+	testing.expect_value(t, ac_composer(), "Starred")
+	sc_key(.Escape)
+	_ = ac_answers(peer)
+
+	// Offline, the last typed answer cannot be sent: the card stays with the words in the box.
+	ac_push(peer, home, "r-18d", AC_GMAIL, "")
+	online := g_app.client.fd
+	g_app.client.fd = nil
+	ac_type("Starred")
+	sc_key(.Enter)
+	g_app.client.fd = online
+	_, offline := ask_ui_pending(&g_app)
+	testing.expect(t, offline != nil, "offline: the card stays")
+	testing.expect_value(t, ac_composer(), "Starred")
+	sc_key(.Enter)
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-18d","answers":["Starred"]}`)
+	testing.expect_value(t, ac_composer(), "")
+
+	// The dismiss button.
+	ac_push(peer, home, "r-19", AC_GMAIL + "," + AC_WHEN, "")
+	ac_type("Starred")
+	sc_key(.Enter)
+	sc_key(.Left)
+	ac_click(g_ask_ui.hit.dismiss_r)
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_dismiss","thread_id":"s-a","id":"r-19"}`)
+	testing.expect_value(t, ac_composer(), "")
+
+	// The question goes away without the app (withdrawn, answered on the phone, the turn stopped).
+	ac_push(peer, home, "r-20", AC_GMAIL + "," + AC_WHEN, "")
+	ac_type("Starred")
+	sc_key(.Enter)
+	sc_key(.Left)
+	ac_push(peer, home, "", "", "")
+	testing.expect_value(t, ac_composer(), "")
+	// Or another question takes its place.
+	ac_push(peer, home, "r-21", AC_GMAIL + "," + AC_WHEN, "")
+	ac_type("Starred")
+	sc_key(.Enter)
+	sc_key(.Left)
+	ac_push(peer, home, "r-22", AC_GMAIL, "")
+	testing.expect_value(t, ac_composer(), "")
+	testing.expect_value(t, g_ask_ui.q_index, 0)
+	sc_key(.Escape)
+	_ = ac_answers(peer)
+
+	// Another chat and back: the text is not that chat's draft, and comes back with the card.
+	ac_push(peer, home, "r-23", AC_GMAIL + "," + AC_WHEN, "", other = true)
+	ac_type("Starred")
+	sc_key(.Enter)
+	sc_key(.Left)
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-b"))
+	sc_settle(3)
+	testing.expect_value(t, app_active_thread_id(&g_app), "s-b")
+	testing.expect_value(t, ac_composer(), "")
+	testing.expect_value(t, thread_draft_preview(&g_app, td_key_make("s-a")), "")
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-a"))
+	sc_settle(3)
+	testing.expect_value(t, g_ask_ui.q_index, 0)
+	testing.expect_value(t, ac_composer(), "Starred")
+	ac_type("!") // edits come back too
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-b"))
+	sc_settle(3)
+	testing.expect_value(t, thread_draft_preview(&g_app, td_key_make("s-a")), "")
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-a"))
+	sc_settle(3)
+	testing.expect_value(t, ac_composer(), "Starred!")
+	sc_key(.Enter)
+	ac_type("1")
+	ac_wait_advance()
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-23","answers":["Starred!","Today"]}`)
+	// Answered elsewhere while another chat is shown: nothing is left behind.
+	ac_push(peer, home, "r-24", AC_GMAIL + "," + AC_WHEN, "", other = true)
+	ac_type("Starred")
+	sc_key(.Enter)
+	sc_key(.Left)
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-b"))
+	sc_settle(3)
+	ac_push(peer, home, "", "", "", other = true)
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-a"))
+	sc_settle(3)
+	testing.expect_value(t, ac_composer(), "")
+
+	// Text in the composer before the card came is the person's: picks and answers leave it.
+	ac_type("Also check spam")
+	ac_push(peer, home, "r-25", AC_GMAIL + "," + AC_WHEN, "")
+	ac_click(g_ask_ui.hit.opt_r[0])
+	ac_wait_advance()
+	testing.expect_value(t, g_ask_ui.q_index, 1)
+	testing.expect_value(t, ac_composer(), "Also check spam")
+	for _ in 0 ..< 20 do sc_key(.Left) // not the card's text: Left stays in it
+	testing.expect_value(t, g_ask_ui.q_index, 1)
+	ac_click(g_ask_ui.hit.back_r)
+	testing.expect_value(t, ac_composer(), "Also check spam")
+	ac_click(g_ask_ui.hit.opt_r[0])
+	ac_wait_advance()
+	ac_click(g_ask_ui.hit.opt_r[0])
+	ac_wait_advance()
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-25","answers":["Allow all reads (Recommended)","Today"]}`)
+	testing.expect_value(t, ac_composer(), "Also check spam")
+	field_clear(&g_app.composer_field)
+	sc_settle(3)
+
+	// A pasted image stays where it is, with its words.
+	img := fmt.aprintf("%s/../../docs/images/status-diagnostics.png", #directory)
+	defer delete(img)
+	ac_push(peer, home, "r-26", AC_GMAIL + "," + AC_WHEN, "")
+	ac_type("Starred")
+	sc_key(.Enter)
+	ac_type("See ")
+	testing.expect(t, composer_add_attachment(&g_app, img))
+	sc_settle(3)
+	raw := strings.clone(ac_composer()) // a frame frees temp memory
+	defer delete(raw)
+	ac_click(g_ask_ui.hit.back_r)
+	testing.expect_value(t, g_ask_ui.q_index, 0)
+	testing.expect_value(t, ac_composer(), raw)
+	testing.expect_value(t, len(g_app.composer_attachments), 1)
+	composer_clear_attachments(&g_app)
+	field_clear(&g_app.composer_field)
+	sc_key(.Escape)
+	_ = ac_answers(peer)
+	ac_words_are_kept(t, peer, home)
+}
+
+// Words in the box are never dropped: sent with the picks, carried to the question they were typed
+// for, or left in the composer.
+@(private = "file")
+ac_words_are_kept :: proc(t: ^testing.T, peer: i32, home: string) {
+	// Multiple choice, ticks and words: Next sends both, and going back shows both.
+	ac_push(peer, home, "r-30", AC_CHECKS + "," + AC_WHEN, "")
+	ac_type("1")
+	ac_type("also e2e")
+	ac_click(g_ask_ui.hit.submit_r)
+	testing.expect_value(t, g_ask_ui.q_index, 1)
+	testing.expect_value(t, ac_composer(), "")
+	ac_click(g_ask_ui.hit.back_r)
+	testing.expect_value(t, ac_composer(), "Lint, also e2e")
+	ac_click(g_ask_ui.hit.submit_r)
+	ac_type("1")
+	ac_wait_advance()
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-30","answers":["Lint, also e2e","Today"]}`)
+	testing.expect_value(t, ac_composer(), "")
+
+	// Words and no tick: Next sends them. Ticking more keeps unsent words in the box.
+	ac_push(peer, home, "r-31", AC_CHECKS + "," + AC_CHECKS, "")
+	ac_type("Only smoke tests")
+	ac_click(g_ask_ui.hit.submit_r)
+	testing.expect_value(t, g_ask_ui.q_index, 1)
+	ac_type("also e2e")
+	ac_click(g_ask_ui.hit.back_r)
+	sc_key(.Enter)
+	testing.expect_value(t, ac_composer(), "also e2e")
+	ac_click(g_ask_ui.hit.opt_r[0])
+	testing.expect_value(t, ac_composer(), "also e2e")
+	// Offline the whole answer stays in the box.
+	online := g_app.client.fd
+	g_app.client.fd = nil
+	sc_key(.Enter, MOD_CMD)
+	g_app.client.fd = online
+	testing.expect_value(t, ac_composer(), "Lint, also e2e")
+	sc_key(.Enter, MOD_CMD)
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-31","answers":["Only smoke tests","Lint, also e2e"]}`)
+	testing.expect_value(t, ac_composer(), "")
+
+	// Typed right after a pick, before the card moves on: it is the next question's.
+	ac_push(peer, home, "r-32", AC_GMAIL + "," + AC_WHEN, "")
+	ac_type("1")
+	ac_type("Fr")
+	testing.expect_value(t, g_ask_ui.q_index, 0)
+	ac_wait_advance()
+	testing.expect_value(t, g_ask_ui.q_index, 1)
+	ac_type("iday")
+	testing.expect_value(t, ac_composer(), "Friday")
+	// And after what that question already has.
+	ac_click(g_ask_ui.hit.back_r)
+	ac_type("1")
+	ac_type("!")
+	ac_wait_advance()
+	testing.expect_value(t, ac_composer(), "Friday!")
+	sc_key(.Enter)
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-32","answers":["Allow all reads (Recommended)","Friday!"]}`)
+
+	// Words passed over for a pick were not sent: they are in the composer again after the card.
+	ac_push(peer, home, "r-33", AC_GMAIL + "," + AC_WHEN, "")
+	ac_type("Ask Ana first")
+	ac_click(g_ask_ui.hit.opt_r[0])
+	ac_wait_advance()
+	testing.expect_value(t, ac_composer(), "")
+	ac_type("1")
+	ac_wait_advance()
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-33","answers":["Allow all reads (Recommended)","Today"]}`)
+	testing.expect_value(t, ac_composer(), "Ask Ana first")
+	field_clear(&g_app.composer_field)
+
+	// A queued message opened for editing is out of the queue: the card never moves or deletes it.
+	ac_push(peer, home, "r-34", AC_GMAIL + "," + AC_WHEN, "")
+	ac_type("Starred")
+	sc_key(.Enter)
+	sc_key(.Left)
+	live := app_active_store_thread(&g_app)
+	append(&live.queued, Queued_Message{id = strings.clone("q-1"), prompt = strings.clone("Rename the branch")})
+	testing.expect(t, edit_queued_message_in_composer(&g_app, "s-a", 0))
+	sc_settle(3)
+	testing.expect_value(t, ac_composer(), "Rename the branch")
+	ac_click(g_ask_ui.hit.opt_r[0])
+	ac_wait_advance()
+	testing.expect_value(t, g_ask_ui.q_index, 1)
+	testing.expect_value(t, ac_composer(), "Rename the branch")
+	ac_click(g_ask_ui.hit.opt_r[0])
+	ac_wait_advance()
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-34","answers":["Allow all reads (Recommended)","Today"]}`)
+	testing.expect_value(t, ac_composer(), "Rename the branch")
+	field_clear(&g_app.composer_field)
+
+	// A tool approval takes the composer: the typed answer is not its deny note, and comes back after.
+	ac_push(peer, home, "r-35", AC_GMAIL + "," + AC_WHEN, "")
+	ac_type("Starred")
+	sc_key(.Enter)
+	sc_key(.Left)
+	ac_type("!")
+	ac_push(peer, home, "r-35", AC_GMAIL + "," + AC_WHEN, ac_bash(35))
+	testing.expect_value(t, ac_composer(), "")
+	ac_type("Use pnpm")
+	sc_key(.Enter)
+	testing.expect_value(t, ac_answers(peer), `{"op":"approval_decide","thread_id":"s-a","id":"ap-35","decision":"deny","note":"Use pnpm"}`)
+	testing.expect_value(t, ac_composer(), "Starred!")
+	sc_key(.Enter)
+	ac_type("1")
+	ac_wait_advance()
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-35","answers":["Starred!","Today"]}`)
+	testing.expect_value(t, ac_composer(), "")
+}
+
+@(private = "file")
+ac_click :: proc(r: Rect) {
+	x, y := r.x + r.w * 0.5, r.y + r.h * 0.5
+	sc_frame(Event{kind = .Mouse_Move, x = x, y = y})
+	sc_frame(Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)})
+	sc_frame(Event{kind = .Mouse_Up, x = x, y = y})
+	sc_settle(3)
 }

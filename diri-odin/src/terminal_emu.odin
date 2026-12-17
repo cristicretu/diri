@@ -27,7 +27,7 @@ TERM_FLAG_UL_CUSTOM  :: u16(1 << 11)
 
 TERM_SCROLLBACK_MAX    :: 2000
 TERM_MAX_HYPERLINKS    :: 256
-TERM_SYNC_TIMEOUT_SEC  :: f32(0.25)
+TERM_SYNC_TIMEOUT_SEC  :: 0.25
 MAX_TERM_SESSIONS      :: 256
 
 Term_Cursor_Shape :: enum u8 {
@@ -125,11 +125,16 @@ Term_Session :: struct {
 	// Synchronized output (?2026) render hold snapshot
 	sync_snapshot:       Term_Screen,
 	has_sync_snapshot:   bool,
-	sync_started_sec:    f32,
+	sync_started_sec:    f64,
 
 	// Circular scrollback ring (primary screen, ~4 MiB cap)
 	sb_lines:            [dynamic][dynamic]Term_Cell,
 	scroll_offset:       int, // 0 = live bottom, >0 = lines scrolled up into history
+
+	// Uncommitted IME composition (Korean 한, Pinyin ni hao, kana). Drawn at the cursor and never
+	// written to the PTY: only the committed text from the following .Text event reaches the shell.
+	ime_marked:          [64]u8,
+	ime_marked_len:      int,
 
 	// Active SGR pen
 	pen_fg:              u32,
@@ -155,14 +160,16 @@ Term_Session :: struct {
 	dark_mode_hint:      bool,
 
 	// Mouse reporting, precise scroll accumulator & local selection state
-	mouse_tracking:      Term_Mouse_Tracking,
-	mouse_sgr:           bool,
-	mouse_button_held:   bool,
-	mouse_held_button:   Term_Mouse_Button,
-	mouse_last_col:      int,
-	mouse_last_row:      int,
-	scroll_accum_px:     f32,
-	selection:           Term_Selection,
+	mouse_tracking:       Term_Mouse_Tracking,
+	mouse_sgr:            bool,
+	mouse_button_held:    bool,
+	mouse_held_button:    Term_Mouse_Button,
+	mouse_last_col:       int,
+	mouse_last_row:       int,
+	mouse_drag_outside:   bool,
+	scroll_accum_px:      f32,
+	sel_autoscroll_accum: f32,
+	selection:            Term_Selection,
 
 	// Tab stops & REP memory
 	tab_stops:           [256]bool,
@@ -206,9 +213,9 @@ Term_Session :: struct {
 	was_working:         bool,
 	reducer:             Term_Status_Reducer,
 	content_seq:         u64,
-	last_output_sec:     f32,
-	last_fg_poll_sec:    f32,
-	last_screen_scan:    f32,
+	last_output_sec:     f64,
+	last_fg_poll_sec:    f64,
+	last_screen_scan:    f64,
 	dirty:               bool,
 	osc_big:             [dynamic]u8, // OSC 52 payloads that outgrow osc_buf (terminal_osc52.odin)
 	tn:                  Term_Fg_State, // foreground program, row label + icon (terminal_names.odin)
@@ -228,11 +235,11 @@ Term_Session :: struct {
 	dterm_hello:         string, // attach line minus size: how to reattach (or recreate) after a drop
 	dterm_got_snap:      bool,
 	dterm_fails:         int,
-	dterm_retry_at:      f32,
+	dterm_retry_at:      f64,
 	dterm_dark:          i8,     // dark hint last told to the daemon (-1 unknown)
 	dterm_parked:        bool,   // hidden: only the visible grid is kept; the daemon has the history
 	dterm_hidden:        bool,   // not shown on the previous poll (visibility transition)
-	dterm_seen_at:       f32,
+	dterm_seen_at:       f64,
 	styles:              [dynamic]Term_Style, // terminal_style.odin: what a cell's style id means
 	style_ids:           [dynamic]u16, // open-addressing slots over `styles` (terminal_style.odin)
 	pen_sid:             u16, // cached id of the pen (term_pen_style)
@@ -245,20 +252,20 @@ Term_Session :: struct {
 	sb_gen:              u32, // history rows were trimmed or erased: their numbers shifted (phone_term.odin)
 }
 
-tui_agent_logo_id :: proc(k: Tui_Agent_Kind) -> i32 {
+tui_agent_logo_id :: proc(k: Tui_Agent_Kind) -> Logo_Kind {
 	switch k {
-	case .Shell, .Generic: return -1
-	case .Claude:          return 0
-	case .Codex:           return 1
-	case .Pi:              return 2
-	case .Gemini, .Antigravity: return 3
-	case .OpenCode:        return 4
-	case .Cursor:          return 5
-	case .Amp:             return 6
+	case .Shell, .Generic: return .None
+	case .Claude:          return .Claude
+	case .Codex:           return .Codex
+	case .Pi:              return .Pi
+	case .Gemini, .Antigravity: return .Gemini
+	case .OpenCode:        return .OpenCode
+	case .Cursor:          return .Cursor
+	case .Amp:             return .Amp
 	case .Aider, .Cline, .Copilot, .Devin, .Droid, .Grok, .Hermes, .Kilo, .Kimi, .Kiro, .Maki, .Qoder:
-		return -1
+		return .None
 	}
-	return -1
+	return .None
 }
 
 tui_agent_display_name :: proc(k: Tui_Agent_Kind) -> string {
@@ -481,33 +488,37 @@ term_session_spawn :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, cwd: string
 	}
 
 	argv := make([dynamic]cstring, 0, 16, context.temp_allocator)
-	switch agent {
-	case .Shell, .Generic:
-		if len(ts.open_argv) > 0 { // open_handler.odin: once, then it's an ordinary terminal
-			for a in ts.open_argv do append(&argv, strings.clone_to_cstring(a, context.temp_allocator))
-			term_clear_open_argv(ts)
-			break
-		}
-		shell_argv(&argv) // paths.odin
-	case .Gemini:
-		// Preserve historical `agy` launcher mapping for `.Gemini` in main.odin
-		append(&argv, cstring("agy"))
-	case .Claude, .Codex, .Pi, .OpenCode, .Cursor, .Amp, .Antigravity,
-	     .Aider, .Cline, .Copilot, .Devin, .Droid, .Grok, .Hermes,
-	     .Kilo, .Kimi, .Kiro, .Maki, .Qoder:
-		bin := term_manifest_binary(agent)
-		if len(bin) == 0 do return false
-		append(&argv, bin)
-		if agent == .Claude && len(ts.spawn_session_id) > 0 {
-			append(&argv, cstring("--session-id"))
-			append(&argv, strings.clone_to_cstring(ts.spawn_session_id, context.temp_allocator))
+	used_open_argv := false
+	if len(ts.open_argv) > 0 { // open_handler.odin / sandbox.odin: once, direct-exec exact argv
+		for a in ts.open_argv do append(&argv, strings.clone_to_cstring(a, context.temp_allocator))
+		term_clear_open_argv(ts)
+		used_open_argv = true
+	} else {
+		switch agent {
+		case .Shell, .Generic:
+			shell_argv(&argv) // paths.odin
+		case .Gemini:
+			// Preserve historical `agy` launcher mapping for `.Gemini` in main.odin
+			append(&argv, cstring("agy"))
+		case .Claude, .Codex, .Pi, .OpenCode, .Cursor, .Amp, .Antigravity,
+		     .Aider, .Cline, .Copilot, .Devin, .Droid, .Grok, .Hermes,
+		     .Kilo, .Kimi, .Kiro, .Maki, .Qoder:
+			bin := term_manifest_binary(agent)
+			if len(bin) == 0 do return false
+			append(&argv, bin)
+			if agent == .Claude && len(ts.spawn_session_id) > 0 {
+				append(&argv, cstring("--session-id"))
+				append(&argv, strings.clone_to_cstring(ts.spawn_session_id, context.temp_allocator))
+			}
 		}
 	}
 
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 	pid, mfd: i32 = -1, -1
 	ts.inj.resume_len = 0
+	if used_open_argv do ts.inj.plain = true // never append host MCP flags/sockets to direct-exec open/sandbox argv
 	full := term_inject_argv(ts, agent, argv[:]) // term_inject.odin: Diri tools, computer use, this terminal's id
+	term_pty_keep_screen(ts)
 	if diri_pty_spawn(raw_data(full), ccwd, i32(ts.primary.cols), i32(ts.primary.rows), &pid, &mfd) != 0 {
 		return false
 	}
@@ -529,13 +540,14 @@ term_session_spawn_with_resume :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind,
 		ts.launch_cwd_len = cn
 	}
 	argv_buf: [6]cstring
-	argc := diri1_build_resume_argv(agent, resume_id, &argv_buf, context.temp_allocator)
+	argc := agent_resume_argv(agent, resume_id, &argv_buf, context.temp_allocator)
 	if argc <= 0 do return false
 
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 	pid, mfd: i32 = -1, -1
 	ts.inj.resume_len = copy(ts.inj.resume[:], resume_id)
 	full := term_inject_argv(ts, agent, argv_buf[:argc]) // term_inject.odin
+	term_pty_keep_screen(ts)
 	if diri_pty_spawn(raw_data(full), ccwd, i32(ts.primary.cols), i32(ts.primary.rows), &pid, &mfd) != 0 {
 		return false
 	}
@@ -960,7 +972,7 @@ term_apply_sgr_params :: proc(ts: ^Term_Session, params: []CSI_Param) {
 	}
 }
 
-term_dispatch_csi :: proc(ts: ^Term_Session, final: u8, now_sec: f32) {
+term_dispatch_csi :: proc(ts: ^Term_Session, final: u8, now_sec: f64) {
 	raw := string(ts.csi_buf[:ts.csi_len])
 	prefix: u8 = 0
 	s := raw
@@ -1314,7 +1326,9 @@ term_dispatch_csi :: proc(ts: ^Term_Session, final: u8, now_sec: f32) {
 		} else if p0 == 6 {
 			buf: [32]u8
 			resp := fmt.bprintf(buf[:], "\x1b[%d;%dR", sc.cur_y + 1, sc.cur_x + 1)
+			typed := ts.inj.typed // an answer, not typing: a Windows console asks this as it starts (term_pty_keep_screen)
 			term_write_str(ts, resp)
+			ts.inj.typed = typed
 		}
 	case 'c': // DA1
 		term_write_str(ts, "\x1b[?62;22c")
@@ -1557,7 +1571,7 @@ term_dispatch_osc :: proc(ts: ^Term_Session) {
 }
 
 // Feed raw PTY byte stream into the VT100/OSC state machine (handles split UTF-8 & split escapes!)
-term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f32 = 0) {
+term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f64 = 0) {
 	if ts == nil || len(data) == 0 do return
 	ts.dirty = true
 	ts.content_seq += 1
@@ -1567,12 +1581,19 @@ term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f32 = 0) {
 	for i < len(data) {
 		b := data[i]
 		i += 1
-		// Printable ASCII runs bypass the per-byte state machine (terminal_ascii_run.odin).
+		// Fast-path common CSI sequences (`ESC [ digits/semicolons final`) directly from the input slice.
+		if b == 0x1B && ts.parse_state == .Ground && ts.utf8_need == 0 && i < len(data) && data[i] == '[' {
+			if consumed := term_try_fast_csi(ts, data[i:]); consumed > 0 {
+				i += consumed
+				continue
+			}
+		}
+		// Printable ASCII + CRLF runs bypass the per-byte state machine (terminal_ascii_run.odin).
 		if b >= 0x20 && b < 0x7F && ts.parse_state == .Ground && ts.utf8_need == 0 {
-			j := i + term_ascii_printable_len(data[i:])
-			term_put_ascii_run(ts, data[i - 1:j])
-			i = j
-			continue
+			if consumed := term_put_ascii_lines(ts, data[i - 1:]); consumed > 0 {
+				i += consumed - 1
+				continue
+			}
 		}
 		// OSC and DCS/APC bodies (inline images, long titles): skip or copy up to the terminator
 		// in one step instead of a state-machine turn per byte.
@@ -1797,7 +1818,7 @@ term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f32 = 0) {
 }
 
 // Releases a stalled synchronized update (?2026) once its 250ms safety deadline expires.
-term_flush_expired_sync :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
+term_flush_expired_sync :: proc(ts: ^Term_Session, now_sec: f64) -> bool {
 	if ts == nil || !ts.sync_output do return false
 	if now_sec > 0 && (now_sec - ts.sync_started_sec) >= TERM_SYNC_TIMEOUT_SEC {
 		ts.sync_output = false
@@ -1826,6 +1847,8 @@ term_reset_for_new_process :: proc(ts: ^Term_Session) {
 	ts.mouse_tracking = .Off
 	ts.mouse_sgr = false
 	ts.mouse_button_held = false
+	ts.mouse_drag_outside = false
+	ts.sel_autoscroll_accum = 0
 	ts.bracketed_paste = false
 	ts.app_cursor_keys = false
 	ts.origin_mode = false
@@ -1865,7 +1888,8 @@ term_reset_for_new_process :: proc(ts: ^Term_Session) {
 
 // Seamlessly transition an exited TUI agent pane back into a live interactive login shell
 // in the same working directory while preserving the agent's final output above the prompt!
-term_fallback_to_shell :: proc(ts: ^Term_Session) -> bool {
+// `note`, when given, is a dim line between what ran before and the shell's prompt.
+term_fallback_to_shell :: proc(ts: ^Term_Session, note := "") -> bool {
 	if ts == nil do return false
 	if ts.master_fd >= 0 {
 		if !ts.headless do diri_os_unwatch_extra_fd(ts.master_fd)
@@ -1879,6 +1903,7 @@ term_fallback_to_shell :: proc(ts: ^Term_Session) -> bool {
 	}
 
 	term_reset_for_new_process(ts)
+	if len(note) > 0 do term_feed(ts, transmute([]u8)fmt.tprintf("\x1b[2m%s\x1b[0m\r\n", note))
 
 	cwd := term_osc_cwd(ts)
 	if len(cwd) == 0 && ts.launch_cwd_len > 0 {
@@ -1887,8 +1912,37 @@ term_fallback_to_shell :: proc(ts: ^Term_Session) -> bool {
 	return term_session_spawn(ts, .Shell, cwd)
 }
 
+when ODIN_OS == .Windows {
+	foreign import pty_lib { PLATFORM_LIB }
+	@(default_calling_convention = "c")
+	foreign pty_lib {
+		diri_pty_keep_screen_once :: proc() --- // daemon_win32.c
+	}
+}
+
+// The next spawn on this thread keeps what is on screen when there is already output to preserve
+// (an agent's last output, a note saying why a shell took its place, restored scrollback). A fresh
+// empty pane skips PSEUDOCONSOLE_INHERIT_CURSOR so ConPTY doesn't wait on an initial ESC[6n] reply.
+term_pty_keep_screen :: proc(ts: ^Term_Session) {
+	when ODIN_OS == .Windows {
+		if ts != nil && (ts.primary.cur_y > 0 || ts.primary.cur_x > 0 || len(ts.sb_lines) > 0) {
+			diri_pty_keep_screen_once()
+		}
+	}
+}
+
+// One plain line for an agent that ended as soon as it started, so the shell that takes its place
+// isn't mistaken for it. "" when it ran for a while: quitting an agent needs no explanation.
+term_agent_quit_note :: proc(agent: Tui_Agent_Kind, code: i32, lived_s: f64) -> string {
+	if agent == .Shell || agent == .Generic || lived_s >= TERM_INJECT_QUICK_S do return ""
+	name := tui_agent_display_name(agent)
+	if code == 0 do return fmt.tprintf("%s closed right after it started.", name)
+	if code < 0 do return fmt.tprintf("%s closed right after it started (exit code 0x%X).", name, u32(code)) // a Windows status
+	return fmt.tprintf("%s closed right after it started (exit code %d).", name, code)
+}
+
 // Non-blocking PTY drain + exit check + sync timeout + Diri 1.0 status reduction
-term_session_poll :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
+term_session_poll :: proc(ts: ^Term_Session, now_sec: f64) -> bool {
 	if ts == nil do return false
 	got_data := false
 	if ts.dterm {
@@ -1933,7 +1987,8 @@ term_session_poll :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
 	// When a TUI agent (Claude, Codex, Pi, etc.) exits (e.g. /exit or self-update),
 	// drop straight back to an interactive login shell instead of a dead "Process exited" pane!
 	if ts.exited && ts.launch_agent != .Shell && ts.launch_agent != .Generic && !ts.remote && !ts.dterm && !ts.headless {
-		if term_inject_retry_in_app(ts) || term_fallback_to_shell(ts) { // term_inject.odin
+		note := term_agent_quit_note(ts.launch_agent, ts.exit_code, term_end_now() - ts.end.spawn_s)
+		if term_inject_retry_in_app(ts) || term_fallback_to_shell(ts, note) { // term_inject.odin
 			got_data = true
 		}
 	}
@@ -1975,13 +2030,36 @@ term_resolve_cell_fg :: proc(c: Term_Style, default_fg, default_bg: Color, dark:
 	return fg
 }
 
+// Non-ASCII single-column symbols and Nerd Font icons (e.g. U+26C1 `⛁` / U+26F6 `⛶` in Claude
+// Code's `/context`, or non-Mono PUA glyphs) often come from fallback fonts wider than one
+// monospace cell. When followed by a blank cell, widen the clip box up to two cells so the glyph
+// is not sliced off on the right (matching Terminal.app, Ghostty, and iTerm2).
+term_run_clip_w :: proc(
+	row_cells: []Term_Cell,
+	start_x, end_x: int,
+	ch: rune,
+	rb_x0, rb_x1, vp_right, cell_w: f32,
+) -> f32 {
+	box_w := max(cell_w, rb_x1 - rb_x0)
+	if end_x - start_x == 1 && ch > 0x7E && end_x < len(row_cells) {
+		next := row_cells[end_x]
+		if !next.wide_cont && (next.ch == ' ' || next.ch == 0) {
+			box_w = min(max(box_w, vp_right - rb_x0), cell_w * 2.0)
+		}
+	}
+	return box_w
+}
+
 draw_terminal_pane :: proc(
 	dl: ^Draw_List,
 	ts: ^Term_Session,
 	full_vp: Rect,
 	focused: bool,
 	th: ^Theme,
-	elapsed_sec: f32,
+	elapsed_sec: f64,
+	out_ime_rect: ^[4]f32 = nil,
+	hover_mx: f32 = -1e9,
+	hover_my: f32 = -1e9,
 ) -> bool {
 	if ts == nil || full_vp.w < 40 || full_vp.h < 30 do return false
 	vp := term_end_grid_rect(ts, full_vp) // term_end.odin: room for the ended / offline line
@@ -2019,8 +2097,13 @@ draw_terminal_pane :: proc(
 	default_fg := th.text
 	default_bg := surface_color(th, 1)
 	sel_col := theme_tok(th, .Term_Selection)
+	link_col := theme_tok(th, .Link)
 
 	sel_start, sel_end, has_sel := term_selection_normalized(ts.selection)
+	hov_url, hov_span, hov_vis_y, has_hov_link := "", Term_Link_Span{}, -1, false
+	if hover_mx > -1e8 && !g_term_draw_keep_size {
+		hov_url, hov_span, hov_vis_y, has_hov_link = term_hover_link_at_pos(ts, full_vp, hover_mx, hover_my)
+	}
 	find_on := chat_find_term_on(ts) // chat_find.odin: ⌘F matches
 	fmask: [FIND_TERM_ROW_MAX]u8
 	row_found := false
@@ -2116,6 +2199,10 @@ draw_terminal_pane :: proc(
 		hit_at :: #force_inline proc(m: ^[FIND_TERM_ROW_MAX]u8, on: bool, x: int) -> u8 {
 			return on && x >= 0 && x < FIND_TERM_ROW_MAX ? m[x] : 0
 		}
+		hov_at :: #force_inline proc(on: bool, s: Term_Link_Span, x: int) -> bool {
+			return on && x >= s.col_start && x < s.col_end
+		}
+		hov_row_on := has_hov_link && vis_y == hov_vis_y
 
 		// Pass 2: Seamless Geometric Quads (Block Elements + Box Drawing) & Coalesced Text Runs
 		x = 0
@@ -2127,17 +2214,27 @@ draw_terminal_pane :: proc(
 			}
 
 			ca := term_cell_attrs(ts, c)
+			cell_hov_link := hov_at(hov_row_on, hov_span, x)
 			fg_col := term_resolve_cell_fg(ca, default_fg, default_bg, th.dark)
-			if hit_at(&fmask, row_found, x) != 0 do fg_col = FIND_HIT_TEXT
+			if hit_at(&fmask, row_found, x) != 0 {
+				fg_col = FIND_HIT_TEXT
+			} else if cell_hov_link && (ca.flags & (TERM_FLAG_BG_CUSTOM | TERM_FLAG_INVERSE)) == 0 {
+				fg_col = link_col
+			}
 			ul_col := ((ca.flags & TERM_FLAG_UL_CUSTOM) != 0) ? term_rgb_to_color(ca.ul_color) : fg_col
 
 			// Blank / hidden cells still draw underline/strikethrough if visible
 			if c.ch == ' ' || c.ch == 0 || (ca.flags & TERM_FLAG_HIDDEN) != 0 {
 				if (ca.flags & TERM_FLAG_HIDDEN) == 0 {
 					cb := term_cell_bounds(ox, oy, cell_w, cell_h, x, vis_y)
-					if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
+					if cell_hov_link {
+						term_draw_underline(dl, cb.x0, cb.x1, cb.y1, .Single, fg_col)
+					} else if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
 						sty := (ca.ul_style != .None) ? ca.ul_style : Term_Underline_Style.Single
 						term_draw_underline(dl, cb.x0, cb.x1, cb.y1, sty, ul_col)
+					} else if c.link_id > 0 {
+						lcol := fg_col; lcol[3] *= 0.45
+						term_draw_underline(dl, cb.x0, cb.x1, cb.y1, .Dotted, lcol)
 					}
 					if (ca.flags & TERM_FLAG_STRIKE) != 0 {
 						sy := math.round(cb.y0 + (cb.y1 - cb.y0) * 0.54)
@@ -2153,7 +2250,9 @@ draw_terminal_pane :: proc(
 			if term_is_geometric_glyph(c.ch) {
 				cb := term_cell_bounds(ox, oy, cell_w, cell_h, x, vis_y)
 				_ = term_draw_geometric_glyph(dl, c.ch, cb, fg_col)
-				if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
+				if cell_hov_link {
+					term_draw_underline(dl, cb.x0, cb.x1, cb.y1, .Single, fg_col)
+				} else if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
 					sty := (ca.ul_style != .None) ? ca.ul_style : Term_Underline_Style.Single
 					term_draw_underline(dl, cb.x0, cb.x1, cb.y1, sty, ul_col)
 				}
@@ -2171,9 +2270,14 @@ draw_terminal_pane :: proc(
 				cb := term_cell_bounds(ox, oy, cell_w, cell_h, x, vis_y, span)
 				enc, enc_n := utf8.encode_rune(c.ch)
 				draw_text_centered_y(dl, string(enc[:enc_n]), ox + f32(x) * cell_w, Rect{cb.x0, cb.y0, cb.x1 - cb.x0, cb.y1 - cb.y0}, font_pt, fg_col, .Terminal)
-				if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
+				if cell_hov_link {
+					term_draw_underline(dl, cb.x0, cb.x1, cb.y1, .Single, fg_col)
+				} else if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
 					sty := (ca.ul_style != .None) ? ca.ul_style : Term_Underline_Style.Single
 					term_draw_underline(dl, cb.x0, cb.x1, cb.y1, sty, ul_col)
+				} else if c.link_id > 0 {
+					lcol := fg_col; lcol[3] *= 0.45
+					term_draw_underline(dl, cb.x0, cb.x1, cb.y1, .Dotted, lcol)
 				}
 				if (ca.flags & TERM_FLAG_STRIKE) != 0 {
 					sy := math.round(cb.y0 + (cb.y1 - cb.y0) * 0.54)
@@ -2193,6 +2297,7 @@ draw_terminal_pane :: proc(
 				if term_is_geometric_glyph(c2.ch) do break
 				if x > start_x && (c2.style != c.style || c2.link_id != c.link_id) do break
 				if x > start_x && hit_at(&fmask, row_found, x) != hit_at(&fmask, row_found, start_x) do break
+				if x > start_x && hov_at(hov_row_on, hov_span, x) != cell_hov_link do break
 				if x > start_x && (c2.ch > 0x7E || c.ch > 0x7E) do break
 				enc, enc_n := utf8.encode_rune(c2.ch)
 				copy(run_buf[run_len : run_len + enc_n], enc[:enc_n])
@@ -2204,12 +2309,7 @@ draw_terminal_pane :: proc(
 				rb := term_cell_bounds(ox, oy, cell_w, cell_h, start_x, vis_y, x - start_x)
 				text_x := ox + f32(start_x) * cell_w
 				run_str := string(run_buf[:run_len])
-				box_w := max(cell_w, rb.x1 - rb.x0)
-				// Allow wide Nerd Font / Powerline PUA glyphs to extend into a following blank cell
-				// (matching Terminal.app, Ghostty, and iTerm2 for non-Mono Nerd Fonts like MesloLGS NF).
-				if x - start_x == 1 && c.ch >= 0xE000 && x < nc && (row_cells[x].ch == ' ' || row_cells[x].ch == 0) {
-					box_w = min(max(box_w, vp.x + vp.w - rb.x0), cell_w * 2.0)
-				}
+				box_w := term_run_clip_w(row_cells[:nc], start_x, x, c.ch, rb.x0, rb.x1, vp.x + vp.w, cell_w)
 				box := Rect{rb.x0, rb.y0, box_w, rb.y1 - rb.y0}
 				draw_text_centered_y(dl, run_str, text_x, box, font_pt, fg_col, .Terminal)
 				if (ca.flags & TERM_FLAG_BOLD) != 0 {
@@ -2217,7 +2317,9 @@ draw_terminal_pane :: proc(
 					bcol := fg_col; bcol[3] *= 0.45
 					draw_text_centered_y(dl, run_str, text_x + 0.5, box, font_pt, bcol, .Terminal)
 				}
-				if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
+				if cell_hov_link {
+					term_draw_underline(dl, rb.x0, rb.x1, rb.y1, .Single, fg_col)
+				} else if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
 					sty := (ca.ul_style != .None) ? ca.ul_style : Term_Underline_Style.Single
 					term_draw_underline(dl, rb.x0, rb.x1, rb.y1, sty, ul_col)
 				} else if c.link_id > 0 {
@@ -2233,8 +2335,18 @@ draw_terminal_pane :: proc(
 		}
 	}
 
+	// Delayed tooltip for the hovered link (shows destination URL for OSC 8 links + click hint).
+	if has_hov_link && hov_vis_y >= 0 && hov_vis_y < sc.rows {
+		hb := term_cell_bounds(ox, oy, cell_w, cell_h, hov_span.col_start, hov_vis_y, max(1, hov_span.col_end - hov_span.col_start))
+		hr := Rect{hb.x0, hb.y0, hb.x1 - hb.x0, hb.y1 - hb.y0}
+		lbl := term_link_tooltip_label(ts, hov_url, hov_span)
+		sc_hint := chrome_mac() ? "⌘ click" : "Ctrl+click"
+		tip_hov(true, hr, lbl, sc_hint, 30000 + int(hov_span.abs_row) * 512 + hov_span.col_start)
+	}
+
 	// Pass 3: Live Cursor (DECSCUSR shapes: Block, Underline, Bar + steady/blinking + unfocused hollow!)
-	if ts.cursor_visible && sb_off == 0 && !ts.exited {
+	// Skip while an IME composition is drawn over the cursor so caret_visible doesn't schedule hidden blinks.
+	if ts.cursor_visible && sb_off == 0 && !ts.exited && !(focused && ts.ime_marked_len > 0) {
 		cx_col := clamp(sc.cur_x, 0, sc.cols - 1)
 		cy_row := clamp(sc.cur_y, 0, sc.rows - 1)
 		cb := term_cell_bounds(ox, oy, cell_w, cell_h, cx_col, cy_row)
@@ -2271,6 +2383,25 @@ draw_terminal_pane :: proc(
 				draw_rect(dl, br, focused ? cur_col : th.text_muted, 1.0)
 			}
 		}
+	}
+
+	// IME composition: drawn over the cursor cell, underlined, until the input method commits it.
+	if focused && sb_off == 0 && !ts.exited {
+		cx_col := clamp(sc.cur_x, 0, sc.cols - 1)
+		cy_row := clamp(sc.cur_y, 0, sc.rows - 1)
+		cb := term_cell_bounds(ox, oy, cell_w, cell_h, cx_col, cy_row)
+		ime_x := cb.x0
+		if ts.ime_marked_len > 0 {
+			marked := string(ts.ime_marked[:ts.ime_marked_len])
+			mw := max(measure_text(marked, font_pt, .Terminal), cb.x1 - cb.x0)
+			ime_x = max(vp.x, min(cb.x0, vp.x + vp.w - mw))
+			mr := Rect{ime_x, cb.y0, mw, cb.y1 - cb.y0}
+			draw_rect(dl, mr, default_bg)
+			draw_text_centered_y(dl, marked, ime_x, mr, font_pt, th.text, .Terminal)
+			draw_rect(dl, Rect{ime_x, cb.y1 - 1.5, mw, 1.5}, th.text)
+		}
+		// The input method places its candidate window here.
+		if out_ime_rect != nil do out_ime_rect^ = {ime_x, cb.y0, 2.0, cb.y1 - cb.y0}
 	}
 
 	// Scrollback pill indicator when user scrolled up into terminal history

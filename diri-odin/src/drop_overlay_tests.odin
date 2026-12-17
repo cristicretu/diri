@@ -1,5 +1,6 @@
 package diri
 
+import "core:sync"
 import "core:testing"
 
 @(private = "file")
@@ -91,16 +92,18 @@ drop_target_follows_surface_under_pointer :: proc(t: ^testing.T) {
 
 @(test)
 drop_no_surfaces_for_internal_drags_or_palettes :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // which sheets are open is app-wide
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	app := new(App_State)
 	defer free(app)
 	s: Drop_Overlay
 	app.active_agent = -1
 	drop_build_surfaces(app, &s, Rect{0, 0, 800, 760}, 40, Rect{100, 600, 600, 120}, -1)
 	testing.expect_value(t, s.surface_count, 2) // home: composer + sheet
-	app.sb_drag.active = true // dragging a sidebar row / tab
+	app.sb_drag.phase = Sidebar_Drag_Lifted{} // dragging a sidebar row / tab
 	drop_build_surfaces(app, &s, Rect{0, 0, 800, 760}, 40, Rect{100, 600, 600, 120}, -1)
 	testing.expect_value(t, s.surface_count, 0)
-	app.sb_drag.active = false
+	app.sb_drag.phase = nil
 	app.beh.overlay_count = 1 // ⌘K palette open
 	drop_build_surfaces(app, &s, Rect{0, 0, 800, 760}, 40, Rect{100, 600, 600, 120}, -1)
 	testing.expect_value(t, s.surface_count, 0)
@@ -165,4 +168,46 @@ drop_insert_paths_into_note :: proc(t: ^testing.T) {
 	}
 	delete(ed.doc.blocks)
 	delete(ed.doc.last_editor)
+}
+
+// Every kind of session, alone and in a split: what it takes files on.
+@(test)
+drop_surfaces_per_session_kind :: proc(t: ^testing.T) {
+	test_app_wide_lock() // which sheets are open is app-wide
+	defer test_app_wide_unlock()
+	app := new(App_State)
+	defer free(app)
+	sheet, comp := Rect{0, 0, 800, 600}, Rect{100, 500, 600, 80}
+	app.agent_count = 1
+	s: Drop_Overlay
+	for kind in Session_Kind {
+		want: []Drop_Target_Kind
+		switch kind {
+		case .Chat:          want = {.Composer, .Chat}
+		case .Terminal:      want = {.Terminal}
+		case .Note:          want = {.Note}
+		case .Browser, .Phone, .Diff: want = {}
+		}
+		app.agents[0] = Agent_Thread{data = session_data_empty(kind)}
+		app.active_agent = 0
+		drop_build_surfaces(app, &s, sheet, 40, comp, -1)
+		testing.expectf(t, s.surface_count == len(want), "%v alone: %d surfaces", kind, s.surface_count)
+		for w, i in want do testing.expect(t, s.surfaces[i].kind == w && s.surfaces[i].agent == 0 && s.surfaces[i].pane == -1)
+
+		app.splits[0] = {active = true, pane_count = 2}
+		app.splits[0].panes[0], app.splits[0].panes[1] = 0, -1 // the session, and a ⌘D pane
+		app.split_vis.pane_rects[0], app.split_vis.pane_rects[1] = {0, 0, 400, 600}, {400, 0, 400, 600}
+		app.split_vis.pane_comp_rects[0], app.split_vis.pane_comp_rects[1] = {20, 500, 360, 80}, {420, 500, 360, 80}
+		drop_build_surfaces(app, &s, sheet, 40, comp, 0)
+		testing.expectf(t, s.surface_count == len(want) + 2, "%v in a split: %d surfaces", kind, s.surface_count)
+		for w, i in want do testing.expect(t, s.surfaces[i].kind == w && s.surfaces[i].agent == 0 && s.surfaces[i].pane == 0)
+		for w, i in ([2]Drop_Target_Kind{.Composer, .Chat}) {
+			x := s.surfaces[len(want) + i]
+			testing.expect(t, x.kind == w && x.agent == -1 && x.pane == 1)
+		}
+	}
+	// Home: the new chat's composer.
+	app.active_agent = -1
+	drop_build_surfaces(app, &s, sheet, 40, comp, -1)
+	testing.expect(t, s.surface_count == 2 && s.surfaces[0].kind == .Composer && s.surfaces[0].agent == -1)
 }

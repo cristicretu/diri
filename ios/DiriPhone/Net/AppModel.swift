@@ -303,10 +303,12 @@ final class AppModel {
             probeQueued = false
             let list = gateways
             let probes = probeClients
-            let results = await GatewayProbe.probeAll(list, timeout: probeTimeout) { gateway in
+            let results = await GatewayProbe.probeAll(list, timeout: probeTimeout) { [weak self] gateway in
                 guard let client = probes[gateway.id] else { return .unreachable("Not configured") }
                 do {
                     let health = try await client.health()
+                    let found = Set(health.features ?? [])
+                    await MainActor.run { self?.features[gateway.id] = found }
                     return .reachable(host: health.host)
                 } catch DiriClient.Failure.unauthorized {
                     return .unauthorized
@@ -465,7 +467,7 @@ final class AppModel {
             // A newer client for this gateway asks again itself.
             guard clients[id] === client else { return true }
             payloads[id] = payload
-            if afterReady, awaitingList.remove(id) != nil, payload.sessions.contains(where: { $0.surface != nil }) {
+            if afterReady, awaitingList.remove(id) != nil, payload.sessions.contains(where: { $0.origin == .odin }) {
                 following.insert(id)
             }
         } catch DiriClient.Failure.unauthorized {
@@ -543,13 +545,17 @@ final class AppModel {
     }
 
     private func loadAgents() async {
-        guard let client = liveClient else { agents = []; return }
+        guard let live = liveGatewayID, let client = liveClient else { agents = []; return }
+        _ = await known(features: live)
         let result = (try? await client.agents()) ?? []
         guard liveClient === client, !Task.isCancelled else { return }
         agents = result
     }
 
     private var liveClient: DiriClient? { liveGatewayID.flatMap { clients[$0] } }
+
+    /// Features already reported by the live Mac, observable by views.
+    var liveFeatures: Set<String> { liveGatewayID.flatMap { features[$0] } ?? [] }
 
     /// The client for a session's own gateway — writes must reach the daemon
     /// that owns the session, whichever gateway is live.
@@ -619,6 +625,35 @@ final class AppModel {
         return try await client.directories(host: host, path: path)
     }
 
+    func history(query: String = "", limit: Int = 200) async throws -> DiriClient.HistoryList {
+        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+        return try await client.history(query: query, limit: limit)
+    }
+
+    func openHistory(_ item: DiriClient.HistoryItem, mode: String = "default") async throws -> SessionRecord {
+        guard let client = liveClient, let live = liveGatewayID else {
+            throw DiriClient.Failure.daemonUnreachable("No paired computer answered.")
+        }
+        let record = try await client.openHistory(key: item.key, kind: item.kind, mode: mode)
+        sessionOwner[record.id] = live
+        await refresh(gateway: live)
+        return record
+    }
+
+    func folders(query: String = "", limit: Int = 40) async throws -> DiriClient.FolderList {
+        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+        return try await client.folders(query: query, limit: limit)
+    }
+
+    func openFolder(_ path: String) async throws -> DiriClient.OpenedFolder {
+        guard let client = liveClient, let live = liveGatewayID else {
+            throw DiriClient.Failure.daemonUnreachable("No paired computer answered.")
+        }
+        let opened = try await client.openFolder(path: path)
+        Task { await self.refresh(gateway: live) }
+        return opened
+    }
+
     func session(_ id: String) -> SessionRecord? {
         sessions.first { $0.id == id }
     }
@@ -669,10 +704,9 @@ final class AppModel {
         try await requireClient(sessionID).answer(ask: ask, answers: answers, sessionID: sessionID)
     }
 
-    /// Picks a numbered option in a terminal agent's own menu.
-    func pickTerminalOption(_ index: Int, sessionID: String) async throws {
+    func answer(_ ask: AgentAsk, _ answers: [(question: String, labels: [String], text: String?)], sessionID: String) async throws {
         defer { Task { await refreshOwner(of: sessionID) } }
-        try await requireClient(sessionID).input(Array(String(index + 1).utf8), to: sessionID, batchID: UUID().uuidString)
+        try await requireClient(sessionID).answer(ask, answers, sessionID: sessionID)
     }
 
     func stop(_ id: String) async throws {
@@ -680,13 +714,58 @@ final class AppModel {
         await refreshOwner(of: id)
     }
 
+    func plan(_ action: String, sessionID: String) async throws {
+        defer { Task { await refreshOwner(of: sessionID) } }
+        try await requireClient(sessionID).plan(action, sessionID: sessionID)
+    }
+
     func settle(_ id: String, _ settled: Bool) async throws {
         try await requireClient(id).settle(sessionID: id, settled)
         await refreshOwner(of: id)
     }
 
-    func setModel(_ modelID: String, for id: String) async throws {
-        try await requireClient(id).setModel(modelID, sessionID: id)
+    func pin(_ id: String, _ pinned: Bool) async throws {
+        try await requireClient(id).pin(pinned, sessionID: id)
+        await refreshOwner(of: id)
+    }
+
+    func rename(_ id: String, title: String) async throws {
+        try await requireClient(id).rename(title, sessionID: id)
+        await refreshOwner(of: id)
+    }
+
+    func markUnread(_ id: String) async throws {
+        try await requireClient(id).markUnread(sessionID: id)
+        await refreshOwner(of: id)
+    }
+
+    func snooze(_ id: String, until unixSeconds: Int64) async throws {
+        try await requireClient(id).snooze(until: unixSeconds, sessionID: id)
+        await refreshOwner(of: id)
+    }
+
+    func setPermission(_ mode: String, for id: String) async throws {
+        try await requireClient(id).setPermission(mode, sessionID: id)
+        await refreshOwner(of: id)
+    }
+
+    func usage() async throws -> DiriClient.UsageSummary {
+        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+        return try await client.usage()
+    }
+
+    func liveStreams() async throws -> [DiscoveredLiveStream] {
+        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+        return try await client.liveStreams()
+    }
+
+    func startLiveStream(windowID: UInt32, maxFPS: Int = 30, maxWidth: Int = 1280, interactive: Bool = true) async throws -> DiscoveredLiveStream {
+        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+        return try await client.startLiveStream(windowID: windowID, maxFPS: maxFPS, maxWidth: maxWidth, interactive: interactive)
+    }
+
+    func setModel(_ modelID: String, effort: String? = nil, for id: String) async throws {
+        try await requireClient(id).setModel(modelID, effort: effort, sessionID: id)
         await refreshOwner(of: id)
     }
 

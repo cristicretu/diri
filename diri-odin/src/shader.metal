@@ -28,6 +28,7 @@ struct Uniforms {
     float dissolve_n; // rows dissolving this frame; 0 = one compare per vertex
     float2 origin;    // logical-point offset for offscreen strip renders (0,0 on main target)
     float2 sharp_fade; // (y_start, ramp_h): main-pass sharp-chat cutoff into bottom blur (<= 0 = off)
+    float4 sharp_fade_top; // (y_end, ramp_h, 0, 0): main-pass sharp-chat cutoff into top header blur (<= 0 = off)
     float4 ember;     // the colour at the dissolve's front, straight alpha
     Dissolve dissolve[DIRI_DISSOLVE_MAX];
 };
@@ -52,6 +53,7 @@ struct VSOut {
     float4 dis_p [[flat]];    // progress, seed, unused, unused
     float4 dis_ember [[flat]];
     float2 sharp_fade [[flat]]; // composer blur sharp-chat cutoff: (y_start, ramp_h)
+    float2 sharp_fade_top [[flat]]; // top header blur sharp-chat cutoff: (y_end, ramp_h)
 };
 
 // Analytical SDF for a rounded box (Inigo Quilez)
@@ -97,7 +99,15 @@ static inline float edge_s(float2 p, float2 b, float r) {
 // the same at every corner; border.rgb = the error colour, border.a = state (0 working, 1 done:
 // greyed, 2 failed: a fine crack of the error colour); shadow_blur = 1 in dark themes.
 // quad.shader carries the same function for Linux and Windows.
-static inline float face_hash(float2 p) { return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
+// hash_u32 and hash_unit of pseudo_random.odin, bit for bit.
+static inline uint hash_u32(uint h) {
+    h ^= h >> 16; h *= 0x7feb352du;
+    h ^= h >> 15; h *= 0x846ca68bu;
+    return h ^ (h >> 16);
+}
+static inline float face_hash(float2 p) { // p: a whole-number grid point
+    return float(hash_u32(uint(int(p.x)) + hash_u32(uint(int(p.y)))) >> 8) / 16777216.0;
+}
 static inline float face_noise(float2 p) {
     float2 i = floor(p), f = fract(p);
     float2 u = f * f * (3.0 - 2.0 * f);
@@ -402,6 +412,7 @@ vertex VSOut diri_vs(
     bool streak = q.kind > 14.5 && q.kind < 15.5;
     bool seg = q.kind > 21.5 && q.kind < 22.5; // Kind 22: a piece of a line, padded like a rect
     bool soft_mask = q.kind > 24.5 && q.kind < 25.5; // Kind 25: streaming Soft Mask glyph
+    bool fold_lens = q.kind > 25.5 && q.kind < 26.5; // Kind 26: glyph at a message's moving cut
     float2 orig_uv0 = float2(q.u0, q.v0), orig_uv1 = float2(q.u1, q.v1);
     float2 uv0 = orig_uv0, uv1 = orig_uv1;
     if (streak) {
@@ -427,6 +438,14 @@ vertex VSOut diri_vs(
         float2 duv = (uv1 - uv0) / max(sz, float2(1e-3));
         uv0 = orig_uv0 - float2(pad) * duv;
         uv1 = orig_uv1 + float2(pad) * duv;
+    } else if (fold_lens) {
+        // Kind 26: on Kind 1's pixels, with room for the smear above and below and a little beside.
+        float2 lo = floor(float2(q.x, q.y) * u.scale + 0.502) / u.scale;
+        float2 sz = float2(q.w, q.h), pad = float2(3.0, ceil(q.shadow_blur) + 1.0);
+        pos = mix(lo - pad, lo + sz + pad, c);
+        float2 duv = (uv1 - uv0) / max(sz, float2(1e-3));
+        uv0 = orig_uv0 - pad * duv;
+        uv1 = orig_uv1 + pad * duv;
     } else if (((q.kind > 0.5 && q.kind < 1.5) || q.kind > 2.5) && !beam && !seg) {
         // A hair past the half pixel, so letters of one word never round to different sides of it.
         float2 base = floor(float2(q.x, q.y) * u.scale + 0.502) / u.scale;
@@ -462,6 +481,7 @@ vertex VSOut diri_vs(
     out.dis_p = float4(0.0);
     out.dis_ember = float4(0.0);
     out.sharp_fade = u.sharp_fade;
+    out.sharp_fade_top = u.sharp_fade_top.xy;
     if (u.dissolve_n > 0.5) {
         float fi = float(iid);
         for (int k = 0; k < DIRI_DISSOLVE_MAX && float(k) < u.dissolve_n; k++) {
@@ -882,9 +902,9 @@ static inline float4 diri_shade(
     // feather + decoupled 13-tap optical blur (clears ahead of opacity so text never feels foggy).
     // border_color.r = line head X (pt), border_color.g = mask width (pt), shadow_blur = max blur (pt).
     if (in.kind > 24.5 && in.kind < 25.5) {
-        float dist_behind = in.border_color.r - in.screen_pos.x;
+        float dist_behind = (in.border_color.g < 0.0) ? (in.screen_pos.x - in.border_color.r) : (in.border_color.r - in.screen_pos.x);
         if (dist_behind <= 0.0) discard_fragment();
-        float mask_w = max(in.border_color.g, 1.0);
+        float mask_w = max(abs(in.border_color.g), 1.0);
         float p = saturate(dist_behind / mask_w);
         float u = 1.0 - p;
         float opacity = 1.0 - u * u * u;
@@ -903,6 +923,39 @@ static inline float4 diri_shade(
         float a = pow(cov, gamma) * in.color.a * opacity;
         if (a < 0.002) discard_fragment();
         return float4(in.color.rgb * a, a);
+    }
+
+    // Kind 26: a glyph near the cut of a long sent message that is opening or closing
+    // (user_fold.odin). border = the cut's y, the band above it, and the smear in points, signed the
+    // way the cut moves. Toward the cut the glyph is drawn out along that way and softened, its red
+    // furthest back and its blue a little ahead, as in kind 15; at the band's top it is kind 1.
+    if (in.kind > 25.5 && in.kind < 26.5) {
+        float near = 1.0 - saturate((in.border_color.r - in.screen_pos.y) / max(in.border_color.g, 1.0));
+        float s = in.border_color.b * near * near;
+        float4 box = in.uv_bounds;
+        float2 duv = (box.zw - box.xy) / max(in.half_size * 2.0, float2(1e-3));
+        float side = min(abs(s) * 0.16, 1.4);
+        float j = fract(52.9829189 * fract(dot(in.position.xy, float2(0.06711056, 0.00583715))));
+        float3 acc = float3(0.0);
+        float wsum = 0.0;
+        for (int i = 0; i < 16; i++) {
+            float f = (float(i) + j) / 16.0;
+            float w = 1.0 - f * 0.75;
+            float2 x = float2((i & 1) == 0 ? side * f : -side * f, 0.0);
+            acc.r += w * streak_cov(atlas, img_samp, in.uv + (x + float2(0.0, s * f)) * duv, box);
+            acc.g += w * streak_cov(atlas, img_samp, in.uv + (x + float2(0.0, s * f * 0.8)) * duv, box);
+            acc.b += w * streak_cov(atlas, img_samp, in.uv + (x + float2(0.0, s * (f * 0.75 - 0.15))) * duv, box);
+            wsum += w;
+        }
+        float3 ch = acc / wsum;
+        float m = max(ch.r, max(ch.g, ch.b));
+        if (m < 0.002) discard_fragment();
+        float lum = dot(in.color.rgb, float3(0.2126, 0.7152, 0.0722));
+        float a = pow(m, mix(1.0, 0.80, smoothstep(0.20, 0.82, lum))) * in.color.a;
+        float d = (ch.r - ch.b) / m; // > 0 the tail, < 0 the lead
+        float3 tint = d > 0.0 ? float3(1.0, 0.30, 0.34) : float3(0.28, 0.52, 1.0);
+        float3 rgb = mix(in.color.rgb, tint, saturate(abs(d) * 1.2) * saturate(abs(s) * 0.3));
+        return float4(rgb * a, a);
     }
 
     // Kind 24: an alpha mask from the image atlas, tinted with color (the screensaver's mark).
@@ -1036,6 +1089,11 @@ fragment float4 diri_fs(
         float sf = saturate((in.sharp_fade.x + in.sharp_fade.y - in.screen_pos.y) / in.sharp_fade.y);
         if (sf <= 0.001) discard_fragment();
         c *= sf;
+    }
+    if (in.sharp_fade_top.y > 0.0) {
+        float sft = saturate((in.screen_pos.y - (in.sharp_fade_top.x - in.sharp_fade_top.y)) / in.sharp_fade_top.y);
+        if (sft <= 0.001) discard_fragment();
+        c *= sft;
     }
     if (in.dis_rect.z > 0.0) {
         c = dis_mask(c, in.screen_pos, in.dis_rect, in.dis_p.x, in.dis_p.y, in.dis_ember, in.kind < 0.5);

@@ -28,7 +28,7 @@ test_settings_pages_frames :: proc(t: ^testing.T) {
 	defer {
 		diri_os_wake_owner_only(false)
 		for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
-		g_app.settings_tab = 0
+		g_app.settings_tab = .General
 		g_app.settings_scroll.offset = 0
 	}
 	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
@@ -54,7 +54,7 @@ test_settings_pages_frames :: proc(t: ^testing.T) {
 	g_app.dark_mode = true
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
 
-	for tab in 0 ..< SETTINGS_TAB_COUNT {
+	for tab in Settings_Tab {
 		if !settings_tab_here(tab) do continue
 		g_app.settings_tab = tab
 		g_app.settings_scroll.offset = 0
@@ -76,7 +76,7 @@ test_settings_pages_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(order), 3)
 	testing.expect(t, order[0] == 0 && order[1] == 2 && order[2] == 1, "one heading per project")
 	wtc_view_fixture(WTC_RENDER_FIXTURE)
-	g_app.settings_tab = 0
+	g_app.settings_tab = .General
 	settle(&f)
 	testing.expect(t, g_set_gen.allowed_r.w > 0 && g_set_gen.wtc_r.w > 0, "a row for each view")
 	if has_png {
@@ -84,8 +84,10 @@ test_settings_pages_frames :: proc(t: ^testing.T) {
 		bg[3] = 1
 		_ = diri_os_headless_render_png(fmt.ctprintf("%s/general.png", png), f.qc, f.w, f.h, &bg[0])
 	}
-	views := [?]struct {sub: Settings_Sub, r: Rect, name: string}{{.Always_Allowed, g_set_gen.allowed_r, "general-always-allowed"}, {.Worktrees, g_set_gen.wtc_r, "general-worktrees"}}
+	views := [?]struct {sub: Settings_Sub, r: ^Rect, name: string}{{.Always_Allowed, &g_set_gen.allowed_r, "general-always-allowed"}, {.Worktrees, &g_set_gen.wtc_r, "general-worktrees"}}
 	for v in views {
+		g_app.settings_scroll.offset = max(0, g_app.settings_scroll.content_h - settings_general_vp(compute_settings_geom(&g_app, f.w, f.h).pane_r).h) // the rows are at the end of the page
+		settle(&f)
 		x, y := v.r.x + 40, v.r.y + v.r.h * 0.5
 		_ = frame(&f, Event{kind = .Mouse_Move, x = x, y = y})
 		_ = frame(&f, Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)})
@@ -104,7 +106,7 @@ test_settings_pages_frames :: proc(t: ^testing.T) {
 		testing.expect(t, behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG), "Esc leaves the view, not Settings")
 	}
 	settings_open_sub(&g_app, .Worktrees)
-	g_app.settings_tab = 1
+	g_app.settings_tab = .Appearance
 	settle(&f)
 	testing.expect_value(t, g_set_gen.sub, Settings_Sub.None) // another page drops the view
 }

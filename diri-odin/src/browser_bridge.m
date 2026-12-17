@@ -7,6 +7,7 @@
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 #include <dlfcn.h>
+#include <dlfcn.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -437,7 +438,18 @@ static NSArray<NSString *> *browser_kvo_keys(void) {
     return @[@"title", @"URL", @"loading", @"estimatedProgress", @"canGoBack", @"canGoForward"];
 }
 
+static bool ensure_webkit_loaded(void) {
+    static bool ok = false;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        ok = (dlopen("/System/Library/Frameworks/WebKit.framework/WebKit", RTLD_LAZY | RTLD_GLOBAL) != NULL)
+          && (NSClassFromString(@"WKWebView") != Nil);
+    });
+    return ok;
+}
+
 int32_t diri_os_browser_create(const char *initial_url) {
+    if (!ensure_webkit_loaded()) return -1;
     @autoreleasepool {
         int32_t slot = -1;
         for (int32_t i = 0; i < MAX_BROWSER_SESSIONS; i++) {
@@ -448,8 +460,13 @@ int32_t diri_os_browser_create(const char *initial_url) {
         }
         if (slot < 0) return -1;
 
-        WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
-        cfg.websiteDataStore = [WKWebsiteDataStore defaultDataStore];
+        Class cls_cfg = NSClassFromString(@"WKWebViewConfiguration");
+        Class cls_store = NSClassFromString(@"WKWebsiteDataStore");
+        Class cls_wv = NSClassFromString(@"WKWebView");
+        if (!cls_cfg || !cls_store || !cls_wv) return -1;
+
+        WKWebViewConfiguration *cfg = [[cls_cfg alloc] init];
+        cfg.websiteDataStore = [(id)cls_store defaultDataStore];
         cfg.defaultWebpagePreferences.allowsContentJavaScript = YES;
         DiriPickerScriptHandler *ph = [[DiriPickerScriptHandler alloc] init];
         ph.slotIndex = slot;
@@ -460,7 +477,7 @@ int32_t diri_os_browser_create(const char *initial_url) {
             (void)ex;
         }
 
-        WKWebView *wv = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100) configuration:cfg];
+        WKWebView *wv = [[cls_wv alloc] initWithFrame:NSMakeRect(0, 0, 100, 100) configuration:cfg];
         if (!wv) return -1;
 
         if (@available(macOS 13.3, *)) {
@@ -680,7 +697,7 @@ int32_t diri_os_browser_obscure(int32_t slot) {
             } else {
                 bs->snap_state = 1;
                 uint32_t gen = ++bs->snap_gen;
-                WKSnapshotConfiguration *cfg = [[WKSnapshotConfiguration alloc] init];
+                WKSnapshotConfiguration *cfg = [[NSClassFromString(@"WKSnapshotConfiguration") alloc] init];
                 cfg.afterScreenUpdates = NO;
                 [wv takeSnapshotWithConfiguration:cfg completionHandler:^(NSImage *img, NSError *err) {
                     (void)err;
@@ -1462,7 +1479,7 @@ static void browser_picker_handle_message(int32_t slot, id body) {
         if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active) return;
         BrowserSlot *b = &g_browser_slots[slot];
         if (b->picker_gen != gen || b->web_view != wv) return;
-        WKSnapshotConfiguration *cfg = [[WKSnapshotConfiguration alloc] init];
+        WKSnapshotConfiguration *cfg = [[NSClassFromString(@"WKSnapshotConfiguration") alloc] init];
         cfg.rect = crop;
         cfg.afterScreenUpdates = YES;
         [wv takeSnapshotWithConfiguration:cfg completionHandler:^(NSImage *img, NSError *err) {

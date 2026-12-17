@@ -22,7 +22,7 @@ host_os="$(uname -s)"
 if [[ "${host_os}" == "Linux" ]]; then
     cc_bin="${CC:-$(command -v clang || command -v gcc || command -v cc)}"
     shim_o="$(pwd)/build/linux_cua_shim.o"
-    if [[ ! -f "${shim_o}" || shims/linux_cua_shim.c -nt "${shim_o}" || shims/cua_shims.h -nt "${shim_o}" ]]; then
+    if [[ ! -f "${shim_o}" || shims/linux_cua_shim.c -nt "${shim_o}" || shims/cua_shims.h -nt "${shim_o}" || shims/cua_overlay_track.h -nt "${shim_o}" ]]; then
         "${cc_bin}" -O2 -Wall -Wextra -c shims/linux_cua_shim.c -o "${shim_o}"
     fi
     if [[ "${run_tests}" -eq 1 ]]; then
@@ -43,7 +43,7 @@ if [[ "${host_os}" == "Linux" ]]; then
     printf 'linux-%s\t%s\t%s\t%s\n' "${arch_norm}" "${build_id}" "${sha}" "diri-cua" > ../build/cua/manifest.tsv
     rm -rf ../build/cua/browser-extension
     mkdir -p ../build/cua/browser-extension
-    cp chrome-ext/manifest.json chrome-ext/background.js chrome-ext/timers.js chrome-ext/timers-gate.js ../build/cua/browser-extension/
+    cp chrome-ext/manifest.json chrome-ext/background.js chrome-ext/timers.js chrome-ext/timers-gate.js chrome-ext/controls.js ../build/cua/browser-extension/
     cp -R chrome-ext/icons ../build/cua/browser-extension/icons
     t1=$(python3 -c 'import time; print(time.time())')
     elapsed=$(python3 -c "print(f'{$t1 - $t0:.2f}s')")
@@ -81,6 +81,7 @@ fi
 
 if ! has_archs build/cua_shims.a || [[ ! -f build/cua_shims.a \
    || shims/cua_shims.h -nt build/cua_shims.a \
+   || shims/cua_overlay_track.h -nt build/cua_shims.a \
    || shims/cua_rim.h -nt build/cua_shims.a \
    || shims/macos_cua_rim.m -nt build/cua_shims.a \
    || build/cua_rim_lib.h -nt build/cua_shims.a \
@@ -104,7 +105,7 @@ fi
 if [[ "${run_tests}" -eq 1 ]]; then
     rc=0
     odin test src -define:ODIN_TEST_THREADS=1 -minimum-os-version:14.0 \
-        -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreGraphics -framework QuartzCore -framework Metal -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia -framework CoreVideo" || rc=$?
+        -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreAudio -framework CoreGraphics -framework QuartzCore -framework Metal -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia -framework CoreVideo" || rc=$?
     rm -f src.bin
     exit "${rc}"
 fi
@@ -116,7 +117,7 @@ for a in ${archs}; do
         "-target:$([[ "${a}" == arm64 ]] && echo darwin_arm64 || echo darwin_amd64)" \
         -minimum-os-version:14.0 \
         -out:"build/bin/${a}/diri-cua" \
-        -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreGraphics -framework QuartzCore -framework Metal -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia -framework CoreVideo"
+        -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreAudio -framework CoreGraphics -framework QuartzCore -framework Metal -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia -framework CoreVideo"
     slices+=("build/bin/${a}/diri-cua")
 done
 rm -f ../build/cua/diri-cua
@@ -142,7 +143,7 @@ if command -v zig >/dev/null 2>&1 && [[ "${DIRI_CUA_SKIP_LINUX:-0}" != "1" ]]; t
         larch="$1"; zarch="$2"
         out_bin="../build/cua/diri-cua-linux-${larch}"
         shim_o="build/linux_cua_shim_${larch}.o"
-        if [[ ! -f "${shim_o}" || shims/linux_cua_shim.c -nt "${shim_o}" || shims/cua_shims.h -nt "${shim_o}" ]]; then
+        if [[ ! -f "${shim_o}" || shims/linux_cua_shim.c -nt "${shim_o}" || shims/cua_shims.h -nt "${shim_o}" || shims/cua_overlay_track.h -nt "${shim_o}" ]]; then
             zig cc -target "${zarch}-linux-musl" -O2 -Wall -Wextra -c shims/linux_cua_shim.c -o "${shim_o}"
         fi
         need_linux=0
@@ -166,13 +167,13 @@ mv "${manifest}" "../build/cua/manifest.tsv"
 # and as the zip for the Chrome Web Store. store/ holds listing text, not extension files.
 rm -rf ../build/cua/browser-extension ../build/cua/diri-browser-extension.zip
 mkdir -p ../build/cua/browser-extension
-cp chrome-ext/manifest.json chrome-ext/background.js chrome-ext/timers.js chrome-ext/timers-gate.js ../build/cua/browser-extension/
+cp chrome-ext/manifest.json chrome-ext/background.js chrome-ext/timers.js chrome-ext/timers-gate.js chrome-ext/controls.js ../build/cua/browser-extension/
 cp -R chrome-ext/icons ../build/cua/browser-extension/icons
 # The Web Store assigns its own id and rejects a "key", so the zip leaves it out.
 store_dir=$(mktemp -d)
 cp -R ../build/cua/browser-extension/. "${store_dir}/"
 python3 -c 'import json,sys; p=sys.argv[1]; m=json.load(open(p)); m.pop("key",None); json.dump(m,open(p,"w"),indent=2)' "${store_dir}/manifest.json"
-(cd "${store_dir}" && zip -qrX - manifest.json background.js timers.js timers-gate.js icons) > ../build/cua/diri-browser-extension.zip
+(cd "${store_dir}" && zip -qrX - manifest.json background.js timers.js timers-gate.js controls.js icons) > ../build/cua/diri-browser-extension.zip
 rm -rf "${store_dir}"
 
 t1=$(python3 -c 'import time; print(time.time())')

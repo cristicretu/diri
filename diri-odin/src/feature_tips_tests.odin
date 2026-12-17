@@ -9,7 +9,7 @@ import "core:testing"
 ft_test_mu: sync.Mutex
 
 @(private = "file")
-ft_test_reset :: proc() -> (saved_tips: Feature_Tips, saved_clk: f32, saved_unix: i64, saved_red: bool) {
+ft_test_reset :: proc() -> (saved_tips: Feature_Tips, saved_clk: f64, saved_unix: i64, saved_red: bool) {
 	sync.mutex_lock(&ft_test_mu)
 	saved_tips = g_ftips
 	saved_clk = g_ftips_clock
@@ -23,7 +23,7 @@ ft_test_reset :: proc() -> (saved_tips: Feature_Tips, saved_clk: f32, saved_unix
 }
 
 @(private = "file")
-ft_test_restore :: proc(saved_tips: Feature_Tips, saved_clk: f32, saved_unix: i64, saved_red: bool) {
+ft_test_restore :: proc(saved_tips: Feature_Tips, saved_clk: f64, saved_unix: i64, saved_red: bool) {
 	if len(g_ftips.path) > 0 && raw_data(g_ftips.path) != raw_data(saved_tips.path) {
 		delete(g_ftips.path)
 	}

@@ -9,14 +9,14 @@ import "core:strings"
 // anti-flicker, blocker hysteresis, and turn-completion edge case is unit-testable.
 
 TERM_IDLE_CONFIRMATIONS    :: 3
-TERM_IDLE_CONFIRM_CAP_SEC  :: f32(0.70)
+TERM_IDLE_CONFIRM_CAP_SEC  :: 0.70
 TERM_BLOCKER_CLEAR_SCANS   :: 2
-TERM_QUIESCENCE_IDLE_SEC   :: f32(1.50)
+TERM_QUIESCENCE_IDLE_SEC   :: 1.50
 
 Term_Status_Reducer :: struct {
 	turn_in_flight:        bool,
 	idle_candidate_active: bool,
-	idle_candidate_since:  f32,
+	idle_candidate_since:  f64,
 	idle_confirms:         int,
 	idle_strong:           bool,
 
@@ -27,7 +27,6 @@ Term_Status_Reducer :: struct {
 	last_screen_seq:       u64,
 	has_screen_seq:        bool,
 	last_matched_rule_id:  string,
-	skip_active:           bool,
 
 	agent_seen:            bool,
 	progress_base:         u32, // osc_progress_seq when the agent last changed: older progress is another program's
@@ -49,7 +48,7 @@ term_reducer_on_user_input :: proc(ts: ^Term_Session) {
 	}
 }
 
-term_reducer_commit_idle :: proc(ts: ^Term_Session, now_sec: f32) {
+term_reducer_commit_idle :: proc(ts: ^Term_Session, now_sec: f64) {
 	r := &ts.reducer
 	if r.turn_in_flight || ts.was_working {
 		ts.status = .Done
@@ -74,7 +73,7 @@ term_reducer_go_working :: proc(ts: ^Term_Session, clear_blocker: bool) {
 	ts.status = .Working
 }
 
-term_reducer_confirm_idle :: proc(ts: ^Term_Session, now_sec: f32, strong: bool) {
+term_reducer_confirm_idle :: proc(ts: ^Term_Session, now_sec: f64, strong: bool) {
 	r := &ts.reducer
 	if ts.status != .Working {
 		if ts.status != .Done && ts.status != .Needs_Attention {
@@ -111,7 +110,7 @@ term_has_spinner_rune :: proc(s: string) -> bool {
 //   1. Foreground process name + OSC title + screen signatures (all 22 manifests)
 //   2. OSC 9;4 progress, OSC 133 shell integration, OSC 9/99/777 notifications
 //   3. Exact Diri 1.0 manifest rules & anti-flicker / blocker-hysteresis reducer
-term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f32) {
+term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f64) {
 	if ts == nil do return
 
 	// 1. Foreground program: inspected after output / input only, debounced (terminal_names.odin)
@@ -199,11 +198,9 @@ term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f32) {
 		if matched {
 			// Skip screens (e.g. Claude detailed transcript viewer) hold current state!
 			if obs.state == .Skip {
-				r.skip_active = true
 				r.last_matched_rule_id = obs.matched_rule_id
 				return
 			}
-			r.skip_active = false
 
 			seq_changed := !r.has_screen_seq || r.last_screen_seq != obs.content_seq
 			r.last_screen_seq = obs.content_seq
@@ -268,7 +265,6 @@ term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f32) {
 			}
 		} else {
 			// No rule matched on this scan
-			r.skip_active = false
 			if r.screen_blocker_active {
 				strong_clear := osc_progress_working || osc_progress_cleared || ts.osc133_state == .Done
 				r.blocker_miss_scans += 1
@@ -282,6 +278,7 @@ term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f32) {
 					ts.status = (r.turn_in_flight || ts.was_working) ? .Done : .Idle
 				}
 			}
+			r.screen_belief = .None
 		}
 	}
 
@@ -322,16 +319,14 @@ term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f32) {
 		return
 	}
 
-	// 10. For Screen_Primary agents whose manifest has no explicit idle rule (e.g. OpenCode, Antigravity,
-	//     Copilot, Droid, Kilo, Kimi, Kiro, Qoder): if no working rule matched and output has been quiet
-	//     for TERM_QUIESCENCE_IDLE_SEC (or OSC 9;4;0 cleared), settle Working -> Done cleanly!
-	if ts.status == .Working {
-		if osc_progress_cleared || ts.osc133_state == .Done {
+	// 10. Screen_Primary agents whose manifest has no idle rule (OpenCode, Copilot, Droid, Kilo, Kimi,
+	//     Kiro, Qoder): once the screen no longer reads as working and output has been quiet for
+	//     TERM_QUIESCENCE_IDLE_SEC (or OSC 9;4;0 cleared), settle Working -> Done.
+	//     While the last scan still read working, silence settles nothing: the next scan would put
+	//     it back, and the row flipped between done and working at the scan rate.
+	if ts.status == .Working && r.screen_belief != .Working {
+		if osc_progress_cleared || ts.osc133_state == .Done || (now_sec - ts.last_output_sec) >= TERM_QUIESCENCE_IDLE_SEC {
 			term_reducer_commit_idle(ts, now_sec)
-		} else if r.screen_belief != .Working || (now_sec - ts.last_output_sec) >= TERM_QUIESCENCE_IDLE_SEC {
-			if (now_sec - ts.last_output_sec) >= TERM_QUIESCENCE_IDLE_SEC {
-				term_reducer_commit_idle(ts, now_sec)
-			}
 		}
 	}
 }

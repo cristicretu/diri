@@ -139,7 +139,7 @@ daemon_handoff_write_json :: proc(d: ^Daemon, sb: ^strings.Builder) {
 		json_write_str(sb, j.model_id)
 		fmt.sbprintf(sb, `,"msg_idx":%d,"started_at":%d,"duration_ms":%d,"turn_text_start":%d`, j.msg_idx, j.started_at, j.duration_ms, j.turn_text_start)
 		fmt.sbprintf(sb, `,"got_text_delta":%v,"need_para_break":%v,"had_tool_steps":%v`, j.got_text_delta, j.need_para_break, j.had_tool_steps)
-		fmt.sbprintf(sb, `,"stopped_by_user":%v,"superseded_by_steer":%v,"exited":%v,"exit_code":%d,"drain_only":%v`, j.stopped_by_user, j.superseded_by_steer, j.exited, j.exit_code, j.drain_only)
+		fmt.sbprintf(sb, `,"stopped_by_user":%v,"exited":%v,"exit_code":%d,"drain_only":%v`, j.stopped_by_user, j.exited, j.exit_code, j.drain_only)
 		strings.write_string(sb, `,"out":`)
 		hx_write(sb, j.out_buf[:])
 		strings.write_string(sb, `,"err":`)
@@ -160,6 +160,7 @@ daemon_handoff_write_json :: proc(d: ^Daemon, sb: ^strings.Builder) {
 		json_write_str(sb, raw)
 		acp_handoff_write(sb, &j) // acp_driver.odin
 		codex_server_handoff_write(sb, &j) // codex_server.odin
+		pi_handoff_write(sb, &j) // pi_driver.odin
 		live_handoff_write(sb, &j) // live_turns.odin
 		strings.write_byte(sb, '}')
 	}
@@ -310,6 +311,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 
 	// Parse every complete line now so the new daemon starts from a line boundary.
 	for &j in d.jobs do daemon_drain_job_pipes(d, &j)
+	turn_resume_mark_all_update(d) // turn_resume.odin: planned update restart
 	daemon_save_state(d)
 	daemon_out_drain_before_exec(d) // daemon_out.odin; leftovers travel as "tx"
 	dterm_handoff_park() // dterm_daemon.odin: the terminal thread saves and stops (unparked if exec fails)
@@ -352,6 +354,8 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	errno := diri_exec_argv(argv[0], raw_data(argv))
 
 	// Still here: exec failed. Undo and keep serving.
+	for &e in d.turn_resume.entries do e.reason = .Running
+	if len(d.turn_resume.entries) > 0 do _ = turn_resume_journal_save(d.turn_resume.journal_path, d.turn_resume.entries[:])
 	for fd in fds do diri_fd_set_cloexec(fd, 1)
 	dterm_handoff_unpark()
 	diri_unlink_file(cpath)
@@ -367,17 +371,6 @@ handoff_adopt_fd :: proc(fd: int) -> i32 {
 	if diri_fd_valid(f) == 0 do return -1
 	diri_fd_set_cloexec(f, 1)
 	return f
-}
-
-@(private = "file")
-provider_from_name :: proc(s: string) -> (Agent_Provider, bool) {
-	switch s {
-	case "claude": return .Claude, true
-	case "codex":  return .Codex, true
-	case "gemini": return .Gemini, true
-	case "acp":    return .Acp, true
-	}
-	return .Claude, false
 }
 
 // Adopts the run table in `data`. Returns how many agents were adopted.
@@ -444,6 +437,7 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 				j.provider = prov
 				acp_handoff_read(o, &j) // acp_driver.odin
 				codex_server_handoff_read(o, &j) // codex_server.odin
+				pi_handoff_read(o, &j) // pi_driver.odin
 				live_handoff_read(o, &j) // live_turns.odin
 				j.msg_idx = json_obj_int(o, "msg_idx", -1)
 				j.started_at = i64(json_obj_int(o, "started_at", 0))
@@ -453,7 +447,6 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 				j.need_para_break = json_obj_bool(o, "need_para_break", false)
 				j.had_tool_steps = json_obj_bool(o, "had_tool_steps", false)
 				j.stopped_by_user = json_obj_bool(o, "stopped_by_user", false)
-				j.superseded_by_steer = json_obj_bool(o, "superseded_by_steer", false)
 				j.exited = json_obj_bool(o, "exited", false)
 				j.exit_code = i32(json_obj_int(o, "exit_code", 0))
 				hx_read(json_obj_str(o, "out", ""), &j.out_buf)
@@ -951,20 +944,32 @@ daemon_cli_main :: proc(is_stop: bool, sock, state, log: string) -> int {
 	return daemon_cli_status(sock)
 }
 
-// App lost the daemon (crash, or an old daemon replaced by --daemon-upgrade): reconnect, and
-// start a daemon if none answers. An upgrade by exec never gets here: the socket stays open.
+// App has no daemon (it crashed, was replaced by --daemon-upgrade, or wasn't up yet when the app
+// opened): keep looking, and start one if none answers. An upgrade by exec never gets here: the socket stays open.
 g_reconnect_last_ms: i64
-g_daemon_was_connected: bool // headless renders (perf replay, probes) never connect, so never spawn
+g_daemon_spawned_ms: i64 // when this app last started one
+
+// A busy Mac (just after a restart, say) can take many seconds to bring up a daemon that was asked
+// for. Until then only look for it: starting more would slow it further.
+DAEMON_SPAWN_GRACE_MS :: 20_000
+
+daemon_spawn_due :: proc(now_ms, spawned_ms: i64) -> bool {
+	return spawned_ms == 0 || now_ms < spawned_ms || now_ms - spawned_ms >= DAEMON_SPAWN_GRACE_MS
+}
+
+// Whether the tick below should look for the daemon now.
+daemon_reconnect_due :: proc(expected, connected, busy: bool, now_ms, last_ms: i64) -> bool {
+	return expected && !connected && !busy && now_ms - last_ms >= 2000
+}
 
 daemon_reconnect_tick :: proc() {
-	if g_app.client.connected {
-		g_daemon_was_connected = true
+	if daemon_client_connected(&g_app.client) {
+		g_app.client.expected = true
 		return
 	}
-	if !g_daemon_was_connected || len(g_app.client.sock_path) == 0 do return
-	if g_daemon_needs_spawn || g_bg_daemon_in_flight do return
+	if len(g_app.client.sock_path) == 0 do return
 	now := time.to_unix_nanoseconds(time.now()) / 1_000_000
-	if now - g_reconnect_last_ms < 2000 do return
+	if !daemon_reconnect_due(g_app.client.expected, false, g_daemon_needs_spawn || g_bg_daemon_in_flight, now, g_reconnect_last_ms) do return
 	g_reconnect_last_ms = now
 	g_bg_daemon_in_flight = true
 	diri_os_dispatch_async_bg(bg_daemon_reconnect_work, bg_daemon_spawn_done, nil)
@@ -982,6 +987,7 @@ bg_daemon_reconnect_work :: proc "c" (p: rawptr) {
 		}
 		diri_sleep_ms(100)
 	}
+	if !daemon_spawn_due(time.to_unix_nanoseconds(time.now()) / 1_000_000, g_daemon_spawned_ms) do return
 	bg_daemon_spawn_work(rawptr(uintptr(1))) // connects or respawns ("app-reconnect"), then sets g_bg_daemon_fd
 }
 

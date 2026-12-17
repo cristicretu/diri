@@ -2,7 +2,6 @@ package diri
 
 import "core:encoding/json"
 import "core:fmt"
-import "core:math"
 import "core:os"
 import "core:strings"
 
@@ -40,12 +39,12 @@ when NATIVE_PLATFORM {
 
 UPDATE_NOTE_DEV :: #config(UPDATE_NOTE_DEV, false) // update_note_dev.odin, scripts/update_note_dev_app.sh
 
-UN_OPEN_AFTER :: f32(0.5)  // the entry is in the footer this long before it opens
-UN_OPEN_FOR   :: f32(30.0) // of a window in front, pointer elsewhere
-UN_ASK_AFTER  :: f32(0.3)  // Restart's press and "Restarting…" are seen before the app quits
-UN_FAIL_AFTER :: f32(10.0)
-UN_BACK_FOR   :: f32(5.0)
-UN_BACK_WAIT  :: f32(3.0)  // for the daemon's word on what runs, after the app is back
+UN_OPEN_AFTER :: 0.5  // the entry is in the footer this long before it opens
+UN_OPEN_FOR   :: 30.0 // of a window in front, pointer elsewhere
+UN_ASK_AFTER  :: 0.3  // Restart's press and "Restarting…" are seen before the app quits
+UN_FAIL_AFTER :: 10.0
+UN_BACK_FOR   :: 5.0
+UN_BACK_WAIT  :: 3.0  // for the daemon's word on what runs, after the app is back
 UN_BACK_FRESH :: i64(15 * 60)
 
 UN_PT     :: f32(12.0)
@@ -79,7 +78,7 @@ Update_Note :: struct {
 	ver_len:    int,
 	shown:      [64]u8, // last version whose note was on screen (saved)
 	shown_len:  int,
-	since:      f32,    // when the phase began, or its clock last restarted
+	since:      f64,    // when the phase began, or its clock last restarted
 	asked:      bool,   // Restarting: the updater was told to go
 	back_due:   bool,   // this launch follows a Restart that updated the app
 	back_alive: bool,   // sessions were running when the app came back
@@ -113,14 +112,14 @@ Update_Note :: struct {
 }
 
 g_un: Update_Note
-g_un_clock: f32 = -1 // headless renders and tests drive the clock
+g_un_clock: f64 = -1 // headless renders and tests drive the clock
 
 // ── State ────────────────────────────────────────────────────────────────────
 
 Un_In :: struct {
 	staged:   string, // "" = none
 	ask:      bool,   // `staged` is only found: the entry opens Settings › About
-	now:      f32,
+	now:      f64,
 	key:      bool, // the window is in front
 	clear:    bool, // there's a place for it, and no press, drag or menu is under way there
 	hover:    bool,
@@ -131,7 +130,7 @@ Un_In :: struct {
 un_ver :: proc(n: ^Update_Note) -> string {return string(n.ver[:n.ver_len])}
 un_was_shown :: proc(n: ^Update_Note) -> bool {return n.ver_len > 0 && string(n.shown[:n.shown_len]) == un_ver(n)}
 
-un_enter :: proc(n: ^Update_Note, p: Un_Phase, now: f32) {
+un_enter :: proc(n: ^Update_Note, p: Un_Phase, now: f64) {
 	n.phase = p
 	n.since = now
 	n.asked = false
@@ -142,7 +141,7 @@ un_enter :: proc(n: ^Update_Note, p: Un_Phase, now: f32) {
 }
 
 // One frame. `wake` is when something happens by itself (0 = never); `install` tells the updater.
-un_step :: proc(n: ^Update_Note, in_: Un_In) -> (wake: f32, install: bool) {
+un_step :: proc(n: ^Update_Note, in_: Un_In) -> (wake: f64, install: bool) {
 	if n.ask && len(in_.staged) == 0 { // gone from the feed, or a check is under way
 		n.ver_len = 0
 		if n.phase == .Small do un_enter(n, .None, in_.now)
@@ -156,8 +155,8 @@ un_step :: proc(n: ^Update_Note, in_: Un_In) -> (wake: f32, install: bool) {
 			n.shown_len = n.ver_len
 		}
 	}
-	left := proc(n: ^Update_Note, now, dur: f32) -> f32 {return max(0.001, dur - (now - n.since))}
-	due := proc(n: ^Update_Note, now, dur: f32) -> bool {return now - n.since >= dur - 0.002}
+	left := proc(n: ^Update_Note, now, dur: f64) -> f64 {return max(0.001, dur - (now - n.since))}
+	due := proc(n: ^Update_Note, now, dur: f64) -> bool {return now - n.since >= dur - 0.002}
 
 	switch n.phase {
 	case .None:
@@ -211,7 +210,7 @@ un_step :: proc(n: ^Update_Note, in_: Un_In) -> (wake: f32, install: bool) {
 	return 0, false
 }
 
-un_act :: proc(n: ^Update_Note, hit: Un_Hit, now: f32) {
+un_act :: proc(n: ^Update_Note, hit: Un_Hit, now: f64) {
 	if n.ask {
 		n.about ||= n.phase == .Small && hit == .Entry
 		return
@@ -300,14 +299,14 @@ update_staged :: proc() -> bool {return g_un.ver_len > 0 && !g_un.ask}
 update_note_restart :: proc() {un_act(&g_un, .Restart, un_now(&g_app))}
 
 @(private = "file")
-un_now :: proc(app: ^App_State) -> f32 {return g_un_clock >= 0 ? g_un_clock : app.elapsed_sec}
+un_now :: proc(app: ^App_State) -> f64 {return g_un_clock >= 0 ? g_un_clock : app.elapsed_sec}
 
 @(private = "file")
 un_sessions_alive :: proc(app: ^App_State) -> bool {
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.is_thinking || a.needs_attention do return true
-		if a.kind != .Terminal do continue
+		if row_working(a) || a.needs_attention do return true
+		if row_kind(a) != .Terminal do continue
 		if ts := app_term_for_agent(app, i); ts != nil && !ts.exited do return true
 	}
 	return false
@@ -359,19 +358,20 @@ update_note_frame :: proc(app: ^App_State, sidebar_w, dt: f32) -> (anim: bool) {
 	key := diri_os_window_is_key()
 	was := n.phase
 	if diri_os_updater_take_restart() do un_act(n, .Restart, now)
-	free := app.beh.overlay_count == 0 && !modal_above_overlays()
+	free := !layer_blocked(app, .Sheet)
 	wake, install := un_step(n, Un_In {
 		staged  = staged,
 		ask     = ask,
 		now     = now,
 		key     = key && place && free,
-		clear   = !app.mouse_down && !app.sb_drag.active && !app.resizing_sidebar && !rect_contains(under, mx, my),
+		clear   = !app.mouse_down && !sb_drag_active(&app.sb_drag) && !app.resizing_sidebar && !rect_contains(under, mx, my),
 		hover   = free && n.grow.value > 0.5 && rect_contains(under, mx, my),
-		settled = app.client.connected && app.layout_store.restored && app.client.terms_version > 0,
+		settled = daemon_client_connected(&app.client) && app.layout_store.restored && app.client.terms_version > 0,
 		alive   = un_sessions_alive(app),
 	})
 	if n.phase != was do un_changed(app, was)
 	if install {
+		_ = daemon_client_turn_resume_mark_update(&app.client) // turn_resume.odin: mark live turns as planned update
 		bbuf: [64]u8
 		un_save(n, un_build_id(bbuf[:]), wave = key)
 		when UPDATE_NOTE_DEV {if g_un_clock < 0 do un_dev_install()} else {when ODIN_OS == .Darwin {diri_os_updater_install_now()} else {desk_install_now()}}
@@ -394,32 +394,20 @@ update_note_frame :: proc(app: ^App_State, sidebar_w, dt: f32) -> (anim: bool) {
 	if n.grow.value < 0.02 || n.h.value <= 0 do n.h = spring_init(n.h.target)
 	n.bar.target = open && in_bar && place ? 1 : 0
 
-	anim |= un_spring(&n.grow, dt, n.reduce ? 0.22 : open ? 0.46 : 0.30, n.reduce ? 0 : open ? 0.24 : 0.02)
-	anim |= un_spring(&n.vis, dt, 0.18, 0)
-	anim |= un_spring(&n.h, dt, 0.32, 0.02)
-	anim |= un_spring(&n.mix, dt, 0.24, 0)
-	anim |= un_spring(&n.bar, dt, open ? 0.36 : 0.24, 0.02)
+	anim |= spring_step(&n.grow, dt, n.reduce ? 0.22 : open ? 0.46 : 0.30, n.reduce ? 0 : open ? 0.24 : 0.02)
+	anim |= spring_step(&n.vis, dt, 0.18, 0)
+	anim |= spring_step(&n.h, dt, 0.32, 0.02, eps = SPRING_EPS_PX)
+	anim |= spring_step(&n.mix, dt, 0.24, 0)
+	anim |= spring_step(&n.bar, dt, open ? 0.36 : 0.24, 0.02)
 	n.btn = n.reduce ? n.btn_room : min(n.btn_room, n.btn + dt / UN_BTN_FADE)
 	anim |= n.btn < n.btn_room
 	n.btn_room = 0
 	if n.press != .None {
-		anim |= un_spring(&n.press_sp, dt, 0.10, 0)
+		anim |= spring_step(&n.press_sp, dt, 0.10, 0)
 		if n.press_sp.target == 0 && n.press_sp.value == 0 do n.press = .None
 	}
 	n.bar_slot, n.restart_r, n.later_r, n.back_r = {}, {}, {}, {} // whatever draws this frame sets them
 	return anim
-}
-
-// Like spring_step, but done once the rest is under a twentieth of a point.
-@(private = "file")
-un_spring :: proc(s: ^Spring, dt, dur, bounce: f32) -> bool {
-	if !spring_step(s, dt, dur, bounce) do return false
-	if math.abs(s.target - s.value) < 0.0005 * max(1, math.abs(s.target)) && math.abs(s.vel) < 0.02 * max(1, math.abs(s.target)) {
-		s.value = s.target
-		s.vel = 0
-		return false
-	}
-	return true
 }
 
 @(private = "file")

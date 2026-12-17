@@ -107,10 +107,10 @@ test_d1_rows_stay_the_same_rows :: proc(t: ^testing.T) {
 		r := d1t_row(a, sid)
 		testing.expectf(t, r != nil, "%s has a row", sid)
 		if r == nil do continue
-		testing.expect_value(t, r.kind, Session_Kind.Terminal) // never a chat
-		testing.expect_value(t, string(r.diri1_source_buf[:r.diri1_source_len]), sid)
-		testing.expect_value(t, r.dterm_id_len, 0) // nothing started
-		testing.expect(t, r.browser_slot == -1 && r.note_slot == -1 && r.term_slot == -1)
+		testing.expect_value(t, row_kind(r), Session_Kind.Terminal) // never a chat
+		testing.expect_value(t, row_diri1_source(r), sid)
+		testing.expect_value(t, row_terminal(r).dterm_id_len, 0) // nothing started
+		testing.expect(t, row_terminal(r).slot == nil)
 	}
 	testing.expect(t, d1t_row(a, "s-a").pinned)
 	testing.expect_value(t, string(d1t_row(a, "s-b").parent_id_buf[:d1t_row(a, "s-b").parent_id_len]), agent_id(d1t_row(a, "s-a")))
@@ -154,7 +154,7 @@ test_d1_rows_stay_the_same_rows :: proc(t: ^testing.T) {
 	testing.expect(t, d1t_row(b, "s-arch") != nil, "gone from 1.0, still here")
 	testing.expect_value(t, string(d1t_row(b, "s-a").title_buf[:d1t_row(b, "s-a").title_len]), "My name")
 	testing.expect_value(t, string(d1t_row(b, "s-b").title_buf[:d1t_row(b, "s-b").title_len]), "Second, longer")
-	testing.expect_value(t, string(d1t_row(b, "s-b").term_resume_buf[:d1t_row(b, "s-b").term_resume_len]), "th-b2")
+	testing.expect_value(t, row_resume_id(d1t_row(b, "s-b")), "th-b2")
 }
 
 // close_session_at without its undo entry and daemon calls.
@@ -217,7 +217,7 @@ test_d1_more_sessions_than_rows :: proc(t: ^testing.T) {
 	testing.expect(t, d1t_row(a, "s0") == nil)
 	testing.expect_value(t, a.group_count, MAX_GROUPS)
 	lost := 0
-	for i in 0 ..< a.agent_count do if a.agents[i].group < 0 && a.agents[i].term_cwd_len == 0 do lost += 1
+	for i in 0 ..< a.agent_count do if a.agents[i].group < 0 && len(row_cwd(&a.agents[i])) == 0 do lost += 1
 	testing.expect_value(t, lost, 0) // a row past the project limit has no project but keeps its folder
 	// Room appears: the next ones come in.
 	for _ in 0 ..< 10 do _ = agent_remove_at_for_test(a, 0)
@@ -272,7 +272,7 @@ test_d1_broken_and_odd_state_files :: proc(t: ^testing.T) {
 	if r := d1t_row(a, "odd"); r != nil {
 		title := string(r.title_buf[:r.title_len])
 		testing.expect(t, strings.has_prefix(title, "ab 日本語") && !strings.contains_rune(title, '�') && len(title) <= 96)
-		testing.expect_value(t, string(r.term_cwd_buf[:r.term_cwd_len]), `/w/o'dd "x"`)
+		testing.expect_value(t, row_cwd(r), `/w/o'dd "x"`)
 	}
 }
 
@@ -528,18 +528,18 @@ d1t_compare :: proc(t: ^testing.T, dir: string, list: bool) {
 			continue
 		}
 		bad := make([dynamic]string, context.temp_allocator)
-		if r.kind != .Terminal do append(&bad, "not a terminal")
+		if row_kind(r) != .Terminal do append(&bad, "not a terminal")
 		if want := d1_one_line(json_obj_str(o, "title", "")); json_obj_int(o, "titleSource", 1) != 0 && len(want) > 0 && want != string(r.title_buf[:r.title_len]) do append(&bad, "title")
 		cwd := json_obj_str(o, "cwd", "")
-		if got := string(r.term_cwd_buf[:r.term_cwd_len]); got != strings.trim_right(cwd, "/") && got != json_obj_str(o, "terminalCwd", "") do append(&bad, "folder")
-		if want := json_obj_str(o, "agentSessionID", ""); len(want) > 0 && want != string(r.term_resume_buf[:r.term_resume_len]) do append(&bad, "conversation")
+		if got := row_cwd(r); got != strings.trim_right(cwd, "/") && got != json_obj_str(o, "terminalCwd", "") do append(&bad, "folder")
+		if want := json_obj_str(o, "agentSessionID", ""); len(want) > 0 && want != row_resume_id(r) do append(&bad, "conversation")
 		if json_obj_bool(o, "pinned", false) != r.pinned do append(&bad, "pinned")
 		arch := "archivedAt" in o
 		if vv, _ := ui_view_get(&a.ui_view, agent_id(r)); arch != (vv.settled_at > 0) do append(&bad, "archived")
 		if p := json_obj_str(o, "parent", ""); len(p) > 0 && d1t_row(a, p) != nil && string(r.parent_id_buf[:r.parent_id_len]) != d1_row_id(d1_sid_hash(p)) do append(&bad, "parent")
 		if len(bad) == 0 do same += 1
 		testing.expectf(t, len(bad) == 0, "%s: %v", sid, bad[:])
-		if list do fmt.printfln("%s  %-12s -> %v terminal, %s%s%s%s", sid, kind, r.term_agent, r.term_resume_len > 0 ? "resumes its conversation" : (r.term_agent == .Shell ? "shell" : "no id in 1.0: new conversation"), r.pinned ? ", pinned" : "", arch ? ", settled" : "", r.parent_id_len > 0 ? ", child" : "")
+		if list do fmt.printfln("%s  %-12s -> %v terminal, %s%s%s%s", sid, kind, row_terminal(r).agent, len(row_resume_id(r)) > 0 ? "resumes its conversation" : (row_term_agent(r) == .Shell ? "shell" : "no id in 1.0: new conversation"), r.pinned ? ", pinned" : "", arch ? ", settled" : "", r.parent_id_len > 0 ? ", child" : "")
 	}
 	testing.expect_value(t, a.agent_count + a.d1_rows.waiting, n)
 	if list do fmt.printfln("%d sessions, %d rows, %d the same", n, a.agent_count, same)

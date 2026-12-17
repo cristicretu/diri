@@ -28,30 +28,31 @@ Acp_Agent_Manifest :: struct {
 	bins:    []string, // executable names, the first one found wins
 	args:    []string, // argv after the executable that starts the ACP server on stdio
 	install: string,   // how to install it, shown when the executable is missing
-	logo:    i32,      // draw_agent_logo id, -1 = none
+	logo:    Logo_Kind,
 	steer:   bool,     // reads a second session/prompt during a turn (live_turns.odin); only when tried
 	dirs:    []string, // extra install dirs under $HOME the agent's own installer uses
 }
 
 ACP_AGENTS := [?]Acp_Agent_Manifest{
-	{id = "cursor", name = "Cursor", bins = {"cursor-agent"}, args = {"acp"}, install = "curl https://cursor.com/install -fsS | bash", logo = 5, dirs = {".cursor/bin"}},
-	{id = "opencode", name = "OpenCode", bins = {"opencode"}, args = {"acp"}, install = "brew install sst/tap/opencode", logo = 4, steer = true, dirs = {".opencode/bin"}},
-	{id = "gemini-cli", name = "Gemini CLI", bins = {"gemini"}, args = {"--acp"}, install = "npm install -g @google/gemini-cli", logo = 3},
-	{id = "devin", name = "Devin", bins = {"devin"}, args = {"acp"}, install = "curl -fsSL https://cli.devin.ai/install.sh | bash", logo = -1},
-	{id = "grok-build", name = "Grok", bins = {"grok"}, args = {"--no-auto-update", "agent", "--no-leader", "stdio"}, install = "npm install -g @xai-official/grok", logo = -1, dirs = {".grok/bin"}},
-	{id = "goose", name = "Goose", bins = {"goose"}, args = {"acp"}, install = "brew install block-goose-cli", logo = -1},
-	{id = "github-copilot-cli", name = "GitHub Copilot", bins = {"copilot"}, args = {"--acp"}, install = "npm install -g @github/copilot", logo = 7},
-	{id = "claude-acp", name = "Claude Agent (ACP)", bins = {"claude-agent-acp"}, args = {}, install = "npm install -g @agentclientprotocol/claude-agent-acp", logo = 0},
-	{id = "codex-acp", name = "Codex (ACP)", bins = {"codex-acp"}, args = {}, install = "npm install -g @agentclientprotocol/codex-acp", logo = 1},
-	{id = "kiro", name = "Kiro", bins = {"kiro-cli"}, args = {"acp"}, install = "curl -fsSL https://cli.kiro.dev/install | bash", logo = -1},
-	{id = "qwen-code", name = "Qwen Code", bins = {"qwen"}, args = {"--acp"}, install = "npm install -g @qwen-code/qwen-code", logo = -1},
-	{id = "amp-acp", name = "Amp", bins = {"amp-acp"}, args = {}, install = "Download amp-acp from the ACP registry", logo = 6},
-	{id = "hermes", name = "Hermes", bins = {"hermes"}, args = {"acp"}, install = "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash", logo = -1, dirs = {".hermes/bin"}},
-	{id = "kimi-code", name = "Kimi Code", bins = {"kimi-code"}, args = {"acp"}, install = "npm install -g @moonshot-ai/kimi-code", logo = -1},
-	{id = "auggie", name = "Auggie", bins = {"auggie"}, args = {"--acp"}, install = "npm install -g @augmentcode/auggie", logo = -1},
-	{id = "factory-droid", name = "Factory Droid", bins = {"droid"}, args = {"exec", "--output-format", "acp-daemon"}, install = "npm install -g droid", logo = -1, dirs = {".factory/bin"}},
-	{id = "mistral-vibe", name = "Mistral Vibe", bins = {"vibe-acp"}, args = {}, install = "uv tool install mistral-vibe", logo = -1},
-	{id = "kilo", name = "Kilo", bins = {"kilo"}, args = {"acp"}, install = "npm install -g @kilocode/cli", logo = -1},
+	{id = "cursor", name = "Cursor", bins = {"cursor-agent"}, args = {"acp"}, install = "curl https://cursor.com/install -fsS | bash", logo = .Cursor, dirs = {".cursor/bin"}},
+	{id = "opencode", name = "OpenCode", bins = {"opencode"}, args = {"acp"}, install = "brew install sst/tap/opencode", logo = .OpenCode, steer = true, dirs = {".opencode/bin"}},
+	{id = "pi", name = "Pi", bins = {"pi"}, args = {"--mode", "rpc", "--no-themes"}, install = "npm install -g @earendil-works/pi-coding-agent", logo = .Pi, steer = true, dirs = {".local/bin", ".npm-global/bin"}},
+	{id = "gemini-cli", name = "Gemini CLI", bins = {"gemini"}, args = {"--acp"}, install = "npm install -g @google/gemini-cli", logo = .Gemini},
+	{id = "devin", name = "Devin", bins = {"devin"}, args = {"acp"}, install = "curl -fsSL https://cli.devin.ai/install.sh | bash", logo = .None},
+	{id = "grok-build", name = "Grok", bins = {"grok"}, args = {"--no-auto-update", "agent", "--no-leader", "stdio"}, install = "npm install -g @xai-official/grok", logo = .None, dirs = {".grok/bin"}},
+	{id = "goose", name = "Goose", bins = {"goose"}, args = {"acp"}, install = "brew install block-goose-cli", logo = .None},
+	{id = "github-copilot-cli", name = "GitHub Copilot", bins = {"copilot"}, args = {"--acp"}, install = "npm install -g @github/copilot", logo = .GitHub},
+	{id = "claude-acp", name = "Claude Agent (ACP)", bins = {"claude-agent-acp"}, args = {}, install = "npm install -g @agentclientprotocol/claude-agent-acp", logo = .Claude},
+	{id = "codex-acp", name = "Codex (ACP)", bins = {"codex-acp"}, args = {}, install = "npm install -g @agentclientprotocol/codex-acp", logo = .Codex},
+	{id = "kiro", name = "Kiro", bins = {"kiro-cli"}, args = {"acp"}, install = "curl -fsSL https://cli.kiro.dev/install | bash", logo = .None},
+	{id = "qwen-code", name = "Qwen Code", bins = {"qwen"}, args = {"--acp"}, install = "npm install -g @qwen-code/qwen-code", logo = .None},
+	{id = "amp-acp", name = "Amp", bins = {"amp-acp"}, args = {}, install = "Download amp-acp from the ACP registry", logo = .Amp},
+	{id = "hermes", name = "Hermes", bins = {"hermes"}, args = {"acp"}, install = "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash", logo = .None, dirs = {".hermes/bin"}},
+	{id = "kimi-code", name = "Kimi Code", bins = {"kimi-code"}, args = {"acp"}, install = "npm install -g @moonshot-ai/kimi-code", logo = .None},
+	{id = "auggie", name = "Auggie", bins = {"auggie"}, args = {"--acp"}, install = "npm install -g @augmentcode/auggie", logo = .None},
+	{id = "factory-droid", name = "Factory Droid", bins = {"droid"}, args = {"exec", "--output-format", "acp-daemon"}, install = "npm install -g droid", logo = .None, dirs = {".factory/bin"}},
+	{id = "mistral-vibe", name = "Mistral Vibe", bins = {"vibe-acp"}, args = {}, install = "uv tool install mistral-vibe", logo = .None},
+	{id = "kilo", name = "Kilo", bins = {"kilo"}, args = {"acp"}, install = "npm install -g @kilocode/cli", logo = .None},
 }
 
 // Tests: look only in these dirs (no $HOME, no PATH).
@@ -69,9 +70,9 @@ acp_manifest_for_model :: proc(model_id: string) -> (^Acp_Agent_Manifest, bool) 
 	return acp_manifest_by_id(base[len(ACP_MODEL_PREFIX):])
 }
 
-acp_logo_for_model :: proc(model_id: string) -> i32 {
+acp_logo_for_model :: proc(model_id: string) -> Logo_Kind {
 	if m, ok := acp_manifest_for_model(model_id); ok do return m.logo
-	return -1
+	return .None
 }
 
 acp_label_for_model :: proc(model_id: string) -> string {
@@ -79,33 +80,14 @@ acp_label_for_model :: proc(model_id: string) -> string {
 	return model_id
 }
 
-// Directories an agent's executable may live in. Version-manager dirs (nvm under fish or bash)
-// are read once per call, newest version first; a Finder-launched app has none of them on PATH.
+// Directories an agent's executable may live in (login-shell PATH, npm/Node-manager dirs, and
+// standard install locations; shell_env.odin).
 acp_search_dirs :: proc(allocator := context.temp_allocator) -> []string {
 	when ODIN_TEST {
 		return g_acp_search_dirs_override // tests never reach this Mac's real agents
 	}
 	if g_acp_search_dirs_override != nil do return g_acp_search_dirs_override
-	home := os.get_env("HOME", allocator)
-	out := make([dynamic]string, 0, 24, allocator)
-	for d in ([?]string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"}) do append(&out, d)
-	for rel in ([?]string{".local/bin", ".bun/bin", ".cargo/bin", ".npm-global/bin", ".nvm/current/bin", ".volta/bin"}) {
-		append(&out, fmt.aprintf("%s/%s", home, rel, allocator = allocator))
-	}
-	for root in ([2]string{fmt.tprintf("%s/.local/share/nvm", home), fmt.tprintf("%s/.nvm/versions/node", home)}) {
-		entries, err := os.read_all_directory_by_path(root, context.temp_allocator)
-		if err != nil do continue
-		names := make([dynamic]string, 0, len(entries), context.temp_allocator)
-		for e in entries do if strings.has_prefix(e.name, "v") do append(&names, e.name)
-		slice.sort(names[:])
-		#reverse for n in names do append(&out, fmt.aprintf("%s/%s/bin", root, n, allocator = allocator))
-	}
-	if path_env, ok := os.lookup_env("PATH", context.temp_allocator); ok {
-		for seg in strings.split_iterator(&path_env, PATH_SEP) {
-			if len(seg) > 0 do append(&out, strings.clone(seg, allocator))
-		}
-	}
-	return out[:]
+	return cli_search_dirs(false, allocator)
 }
 
 @(private = "file")
@@ -119,16 +101,23 @@ acp_exec_file :: proc(dir, bin: string) -> string {
 acp_is_exec_file :: proc(p: string) -> bool {
 	fi, err := os.stat(p, context.temp_allocator)
 	if err != nil || fi.type == .Directory do return false
+	when ODIN_OS == .Windows do return true // no execute bits: Windows runs a file by its extension
 	return .Execute_User in fi.mode || .Execute_Group in fi.mode || .Execute_Other in fi.mode
 }
 
 // Absolute path of the agent's executable, or "" when it is not installed. Stats only.
 acp_find_agent_bin :: proc(m: ^Acp_Agent_Manifest, dirs: []string, allocator := context.temp_allocator) -> string {
+	if m.id == "pi" && !ODIN_TEST && g_acp_search_dirs_override == nil {
+		if ov := strings.trim_space(os.get_env("PI_EXECUTABLE", context.temp_allocator)); len(ov) > 0 {
+			p := path_expand_home(ov)
+			if path_abs(p) && acp_is_exec_file(p) do return strings.clone(p, allocator)
+		}
+	}
 	home := os.get_env("HOME", context.temp_allocator)
 	for bin in m.bins {
-		if strings.index_byte(bin, '/') >= 0 { // an agent you added, by path
+		if strings.index_any(bin, "/\\") >= 0 { // an agent you added, by path
 			p := path_expand_home(bin)
-			if strings.has_prefix(p, "/") && acp_is_exec_file(p) do return strings.clone(p, allocator)
+			if path_abs(p) && acp_is_exec_file(p) do return strings.clone(p, allocator)
 			continue
 		}
 		if !ODIN_TEST && g_acp_search_dirs_override == nil {

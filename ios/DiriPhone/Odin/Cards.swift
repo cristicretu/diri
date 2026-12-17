@@ -55,23 +55,50 @@ class CardView: UIView, Sized {
 final class ApprovalCard: CardView {
     private let title = UILabel(Odin.font(12, .medium), Odin.Ink.secondary), count = UILabel(Odin.font(12), Odin.Ink.muted)
     private let command = UITextView(), reason = UILabel(Odin.font(12.5), Odin.Ink.muted, lines: 0)
+    private let previewPath = UILabel(Odin.mono(11.5), Odin.Ink.muted)
+    private let previewBox = BorderedView()
+    private let previewText = UITextView()
     private let deny = CardView.pill("Deny", .plain), allow = CardView.pill("Allow once", .primary)
     private var always: OdinButton?
+    private let rawPreview: String?
 
     init(_ approval: ApprovalRequest, waiting: Int, onDecide: @escaping (ApprovalDecision) -> Void) {
+        self.rawPreview = approval.preview
         super.init(frame: .zero)
+        accessibilityIdentifier = "approval-card"
         title.text = approval.title
         count.text = waiting > 1 ? "1 of \(waiting)" : nil
         command.text = approval.detail
-        command.isHidden = approval.detail == nil
+        command.isHidden = approval.detail?.isEmpty != false
         command.font = Odin.mono(12.5)
         command.textColor = Odin.Ink.text
         command.backgroundColor = .clear
         command.isEditable = false
         command.textContainerInset = .zero
         command.textContainer.lineFragmentPadding = 0
+
+        let path = approval.previewPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let showPath = path.map { !$0.isEmpty && $0 != approval.detail } ?? false
+        previewPath.text = showPath ? path : nil
+        previewPath.isHidden = !showPath
+        previewPath.lineBreakMode = .byTruncatingMiddle
+
+        let hasPreview = approval.preview?.isEmpty == false
+        previewBox.isHidden = !hasPreview
+        previewBox.backgroundColor = Odin.Ink.surface1
+        previewBox.layer.cornerRadius = Odin.pt(8)
+        previewText.backgroundColor = .clear
+        previewText.isEditable = false
+        previewText.textContainerInset = UIEdgeInsets(top: Odin.pt(8), left: Odin.pt(10), bottom: Odin.pt(8), right: Odin.pt(10))
+        previewText.textContainer.lineFragmentPadding = 0
+        previewText.accessibilityIdentifier = "approval-preview"
+        if let preview = approval.preview, !preview.isEmpty {
+            previewText.attributedText = Self.styledPreview(preview)
+        }
+        previewBox.addSubview(previewText)
+
         reason.text = approval.reason
-        reason.isHidden = approval.reason == nil
+        reason.isHidden = approval.reason?.isEmpty != false
         if let rule = approval.ruleLabel {
             // Odin sends the whole label, "Always allow pnpm test …".
             always = CardView.pill(rule.lowercased().hasPrefix("always") ? rule : "Always allow \(rule)", .outlined)
@@ -83,7 +110,48 @@ final class ApprovalCard: CardView {
         for (button, decision) in choices {
             button?.onTap = { [weak self] in self?.answered(decision == .deny ? .stop : .yes); onDecide(decision) }
         }
-        for view in [title, count, command, reason, deny, always, allow].compactMap({ $0 as UIView? }) { box.addSubview(view) }
+        for view in [title, count, command, previewPath, previewBox, reason, deny, always, allow].compactMap({ $0 as UIView? }) {
+            box.addSubview(view)
+        }
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        if let rawPreview, !rawPreview.isEmpty {
+            previewText.attributedText = Self.styledPreview(rawPreview)
+        }
+    }
+
+    private static func styledPreview(_ raw: String) -> NSAttributedString {
+        let lines = raw.components(separatedBy: "\n")
+        let looksLikeDiff = lines.contains {
+            $0.hasPrefix("+") || $0.hasPrefix("-") || $0.hasPrefix("@@")
+        }
+        let font = Odin.mono(11.5)
+        let out = NSMutableAttributedString()
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = Odin.pt(1.5)
+        for (index, line) in lines.enumerated() {
+            if index > 0 { out.append(NSAttributedString(string: "\n")) }
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: Odin.Ink.text,
+                .paragraphStyle: style,
+            ]
+            if looksLikeDiff {
+                if line.hasPrefix("+") && !line.hasPrefix("+++") {
+                    attrs[.foregroundColor] = UIColor(Tokens.Ink.added)
+                    attrs[.backgroundColor] = UIColor(Tokens.Ink.added).withAlphaComponent(0.09)
+                } else if line.hasPrefix("-") && !line.hasPrefix("---") {
+                    attrs[.foregroundColor] = UIColor(Tokens.Ink.removed)
+                    attrs[.backgroundColor] = UIColor(Tokens.Ink.removed).withAlphaComponent(0.09)
+                } else if line.hasPrefix("@@") || line.hasPrefix("---") || line.hasPrefix("+++") {
+                    attrs[.foregroundColor] = Odin.Ink.muted
+                }
+            }
+            out.append(NSAttributedString(string: line, attributes: attrs))
+        }
+        return out
     }
 
     override fileprivate func arrange(_ width: CGFloat, apply: Bool) -> CGFloat {
@@ -99,10 +167,27 @@ final class ApprovalCard: CardView {
         if !command.isHidden {
             y += Odin.pt(6)
             let natural = ceil(command.sizeThatFits(CGSize(width: inner, height: .greatestFiniteMagnitude)).height)
-            let height = min(natural, Odin.pt(130))
+            let height = min(natural, Odin.pt(110))
             if apply {
                 command.frame = CGRect(x: side, y: y, width: inner, height: height)
                 command.isScrollEnabled = natural > height
+            }
+            y += height
+        }
+        if !previewPath.isHidden {
+            y += Odin.pt(6)
+            let pathLine = ceil(previewPath.font.lineHeight)
+            if apply { previewPath.frame = CGRect(x: side, y: y, width: inner, height: pathLine) }
+            y += pathLine
+        }
+        if !previewBox.isHidden {
+            y += Odin.pt(previewPath.isHidden ? 8 : 4)
+            let natural = ceil(previewText.sizeThatFits(CGSize(width: inner, height: .greatestFiniteMagnitude)).height)
+            let height = min(max(natural, Odin.pt(32)), Odin.pt(144))
+            if apply {
+                previewBox.frame = CGRect(x: side, y: y, width: inner, height: height)
+                previewText.frame = previewBox.bounds
+                previewText.isScrollEnabled = natural > height
             }
             y += height
         }
@@ -323,6 +408,283 @@ private final class OptionRow: OdinButton, Sized {
         } else {
             dot.frame = mark.frame.insetBy(dx: Odin.pt(5), dy: Odin.pt(5))
             dot.layer.cornerRadius = dot.bounds.width / 2
+        }
+    }
+}
+
+/// Proposed plan from ExitPlanMode, docked above the composer with full-view expansion.
+final class PlanCard: CardView {
+    private let title = UILabel(Odin.font(12, .medium), Odin.Ink.secondary)
+    private let expand = OdinButton()
+    private let body = UITextView()
+    private let bodyFade = CAGradientLayer()
+    private let dismissButton = CardView.pill("Dismiss", .plain)
+    private let approveButton = CardView.pill("Approve plan", .primary)
+
+    init(_ plan: String, onExpand: @escaping () -> Void, onApprove: @escaping () -> Void, onDismiss: @escaping () -> Void) {
+        super.init(frame: .zero)
+        accessibilityIdentifier = "plan-card"
+        title.text = "Plan"
+        expand.setTitle("Expand", for: .normal)
+        expand.titleLabel?.font = Odin.font(12, .medium)
+        expand.setTitleColor(Odin.Ink.muted, for: .normal)
+        expand.pressedFill = .clear
+        expand.reach = 8
+        expand.accessibilityIdentifier = "plan-expand"
+        expand.onTap = onExpand
+
+        body.attributedText = Prose.string(MarkdownBlock.parse(plan))
+        body.backgroundColor = .clear
+        body.isEditable = false
+        body.textContainerInset = UIEdgeInsets(top: 0, left: 0, bottom: Odin.pt(14), right: 0)
+        body.textContainer.lineFragmentPadding = 0
+        body.showsVerticalScrollIndicator = true
+
+        dismissButton.accessibilityIdentifier = "plan-dismiss"
+        approveButton.accessibilityIdentifier = "plan-approve"
+        dismissButton.onTap = { [weak self] in self?.answered(.light); onDismiss() }
+        approveButton.onTap = { [weak self] in self?.answered(.yes); onApprove() }
+
+        for view in [title, expand, body, dismissButton, approveButton] as [UIView] { box.addSubview(view) }
+        box.layer.addSublayer(bodyFade)
+        paintFade()
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        paintFade()
+    }
+
+    private func paintFade() {
+        let color = Odin.Ink.surface2.resolvedColor(with: traitCollection)
+        bodyFade.colors = [color.withAlphaComponent(0).cgColor, color.cgColor]
+    }
+
+    override fileprivate func arrange(_ width: CGFloat, apply: Bool) -> CGFloat {
+        let side = Odin.pt(14), inner = width - side * 2
+        var y = Odin.pt(12)
+        let line = ceil(title.font.lineHeight)
+        if apply {
+            let expandWidth = ceil(expand.titleLabel?.intrinsicContentSize.width ?? 0) + Odin.pt(8)
+            expand.frame = CGRect(x: width - side - expandWidth, y: y - Odin.pt(2), width: expandWidth, height: line + Odin.pt(4))
+            title.frame = CGRect(x: side, y: y, width: expand.frame.minX - side * 1.5, height: line)
+        }
+        y += line + Odin.pt(8)
+        let natural = ceil(body.sizeThatFits(CGSize(width: inner, height: .greatestFiniteMagnitude)).height)
+        let bodyHeight = min(max(natural, Odin.pt(36)), Odin.pt(148))
+        if apply {
+            body.frame = CGRect(x: side, y: y, width: inner, height: bodyHeight)
+            let clipped = natural > bodyHeight
+            body.isScrollEnabled = clipped
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            bodyFade.isHidden = !clipped
+            let fadeHeight = Odin.pt(22)
+            bodyFade.frame = CGRect(x: side, y: body.frame.maxY - fadeHeight, width: inner, height: fadeHeight)
+            CATransaction.commit()
+        }
+        y += bodyHeight + Odin.pt(12)
+        let tall = Odin.pt(33), gap = Odin.pt(6), edge = Odin.pt(10)
+        let approveWidth = Self.width(approveButton), dismissWidth = Self.width(dismissButton)
+        if apply {
+            approveButton.frame = CGRect(x: width - edge - approveWidth, y: y, width: approveWidth, height: tall)
+            dismissButton.frame = CGRect(x: approveButton.frame.minX - gap - dismissWidth, y: y, width: dismissWidth, height: tall)
+        }
+        return y + tall + edge
+    }
+}
+
+/// Live task checklist docked quietly above the composer.
+@MainActor
+final class TodoBar: UIView, Sized {
+    var onResize: () -> Void = {}
+    private(set) var expanded = false
+
+    private let box = BorderedView()
+    private let headButton = OdinButton()
+    private let headMark = UIImageView()
+    private let headDot = UIView()
+    private let headTitle = UILabel(Odin.font(12.5), Odin.Ink.secondary)
+    private let countLabel = UILabel()
+    private let chevron = UIImageView()
+    private let divider = UIView()
+    private let scroll = UIScrollView()
+    private var rowViews: [(mark: UIImageView, dot: UIView, label: UILabel)] = []
+    private var items: [ChatTodo] = []
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        accessibilityIdentifier = "todo-bar"
+        box.backgroundColor = Odin.Ink.surface2
+        box.layer.cornerRadius = Odin.pt(10)
+        addSubview(box)
+
+        headButton.radius = Odin.pt(9)
+        headButton.accessibilityIdentifier = "todo-toggle"
+        headButton.onTap = { [weak self] in
+            guard let self else { return }
+            Haptics.play(.pick)
+            expanded.toggle()
+            refreshHeader()
+            setNeedsLayout()
+            onResize()
+        }
+        headMark.contentMode = .center
+        headMark.isUserInteractionEnabled = false
+        headDot.isUserInteractionEnabled = false
+        headTitle.isUserInteractionEnabled = false
+        headTitle.lineBreakMode = .byTruncatingTail
+        countLabel.isUserInteractionEnabled = false
+        countLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 11.5 * Odin.scale, weight: .regular)
+        countLabel.textColor = Odin.Ink.muted
+        chevron.isUserInteractionEnabled = false
+        chevron.contentMode = .center
+        chevron.tintColor = Odin.Ink.muted
+        divider.backgroundColor = Odin.Ink.border
+        scroll.showsVerticalScrollIndicator = false
+        scroll.withoutEdgeEffects()
+
+        for v in [headButton, headMark, headDot, headTitle, countLabel, chevron, divider, scroll] as [UIView] {
+            box.addSubview(v)
+        }
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    func set(_ todos: [ChatTodo]) {
+        guard todos != items else { return }
+        items = todos
+        while rowViews.count < todos.count {
+            let mark = UIImageView()
+            mark.contentMode = .center
+            let dot = UIView()
+            let label = UILabel(Odin.font(12.5), Odin.Ink.secondary)
+            label.lineBreakMode = .byTruncatingTail
+            [mark, dot, label].forEach { scroll.addSubview($0) }
+            rowViews.append((mark, dot, label))
+        }
+        while rowViews.count > todos.count {
+            let row = rowViews.removeLast()
+            [row.mark, row.dot, row.label].forEach { $0.removeFromSuperview() }
+        }
+        for (index, todo) in todos.enumerated() {
+            let row = rowViews[index]
+            row.label.text = todo.displayLabel
+            if todo.isCompleted {
+                row.mark.image = OdinIcon.check.image(11)
+                row.mark.tintColor = UIColor(Tokens.Ink.added)
+                row.mark.isHidden = false
+                row.dot.isHidden = true
+                row.label.textColor = Odin.Ink.muted
+            } else if todo.isInProgress {
+                row.mark.isHidden = true
+                row.dot.isHidden = false
+                row.dot.backgroundColor = Odin.Ink.running
+                row.dot.layer.borderWidth = 0
+                row.label.textColor = Odin.Ink.text
+            } else {
+                row.mark.isHidden = true
+                row.dot.isHidden = false
+                row.dot.backgroundColor = .clear
+                row.dot.layer.borderWidth = 1.25
+                row.dot.layer.borderColor = Odin.Ink.muted.resolvedColor(with: traitCollection).cgColor
+                row.label.textColor = Odin.Ink.secondary
+            }
+        }
+        refreshHeader()
+        setNeedsLayout()
+    }
+
+    func collapse() {
+        guard expanded else { return }
+        expanded = false
+        refreshHeader()
+        setNeedsLayout()
+    }
+
+    private func refreshHeader() {
+        let done = items.count(where: \.isCompleted)
+        let active = items.first(where: \.isInProgress)?.displayLabel
+        let allDone = !items.isEmpty && done == items.count
+        if allDone {
+            headMark.image = OdinIcon.check.image(11.5)
+            headMark.tintColor = UIColor(Tokens.Ink.added)
+            headMark.isHidden = false
+            headDot.isHidden = true
+        } else if active != nil {
+            headMark.isHidden = true
+            headDot.isHidden = false
+            headDot.backgroundColor = Odin.Ink.running
+            headDot.layer.borderWidth = 0
+        } else {
+            headMark.isHidden = true
+            headDot.isHidden = false
+            headDot.backgroundColor = .clear
+            headDot.layer.borderWidth = 1.25
+            headDot.layer.borderColor = Odin.Ink.muted.resolvedColor(with: traitCollection).cgColor
+        }
+        headTitle.text = (!expanded ? active : nil) ?? "Tasks"
+        headTitle.textColor = (!expanded && active != nil) ? Odin.Ink.text : Odin.Ink.secondary
+        countLabel.text = "\(done)/\(items.count)"
+        chevron.image = (expanded ? OdinIcon.chevronDown : OdinIcon.chevronUp).image(10.5)
+        divider.isHidden = !expanded
+        scroll.isHidden = !expanded
+        headButton.accessibilityLabel = "\(headTitle.text ?? "Tasks"), \(done) of \(items.count) completed"
+        headButton.accessibilityValue = expanded ? "Expanded" : "Collapsed"
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        for (index, todo) in items.enumerated() where !todo.isCompleted && !todo.isInProgress {
+            rowViews[index].dot.layer.borderColor = Odin.Ink.muted.resolvedColor(with: traitCollection).cgColor
+        }
+        refreshHeader()
+    }
+
+    private var headHeight: CGFloat { Odin.pt(32) }
+    private var rowHeight: CGFloat { Odin.pt(25) }
+    private var maxListHeight: CGFloat { Odin.pt(164) }
+
+    func height(_ width: CGFloat) -> CGFloat {
+        guard !items.isEmpty else { return 0 }
+        guard expanded else { return headHeight }
+        let listHeight = min(maxListHeight, CGFloat(items.count) * rowHeight)
+        return headHeight + 1 + Odin.pt(6) + listHeight + Odin.pt(6)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        box.frame = bounds
+        let w = bounds.width, h = headHeight
+        headButton.frame = CGRect(x: 1, y: 1, width: max(0, w - 2), height: max(0, h - 2))
+        let midY = h / 2, markX = Odin.pt(15)
+        let dotSide = Odin.pt(7)
+        headMark.frame = CGRect(x: markX - Odin.pt(6), y: midY - Odin.pt(6), width: Odin.pt(12), height: Odin.pt(12))
+        headDot.frame = CGRect(x: markX - dotSide / 2, y: midY - dotSide / 2, width: dotSide, height: dotSide)
+        headDot.layer.cornerRadius = dotSide / 2
+
+        let chevSize = Odin.pt(12)
+        chevron.frame = CGRect(x: w - Odin.pt(12) - chevSize, y: midY - chevSize / 2, width: chevSize, height: chevSize)
+        countLabel.sizeToFit()
+        let countW = ceil(countLabel.bounds.width)
+        countLabel.frame = CGRect(x: chevron.frame.minX - Odin.pt(8) - countW, y: 0, width: countW, height: h)
+        let titleX = Odin.pt(28)
+        headTitle.frame = CGRect(x: titleX, y: 0, width: max(0, countLabel.frame.minX - titleX - Odin.pt(8)), height: h)
+
+        guard expanded else { return }
+        divider.frame = CGRect(x: 1, y: h, width: max(0, w - 2), height: 1)
+        let total = CGFloat(items.count) * rowHeight
+        let listH = min(maxListHeight, total)
+        scroll.frame = CGRect(x: 0, y: h + 1 + Odin.pt(6), width: w, height: listH)
+        scroll.contentSize = CGSize(width: w, height: total)
+        scroll.isScrollEnabled = total > listH
+        for (index, row) in rowViews.enumerated() {
+            let ry = CGFloat(index) * rowHeight
+            let rmid = ry + rowHeight / 2
+            row.mark.frame = CGRect(x: markX - Odin.pt(6), y: rmid - Odin.pt(6), width: Odin.pt(12), height: Odin.pt(12))
+            row.dot.frame = CGRect(x: markX - dotSide / 2, y: rmid - dotSide / 2, width: dotSide, height: dotSide)
+            row.dot.layer.cornerRadius = dotSide / 2
+            row.label.frame = CGRect(x: titleX, y: ry, width: max(0, w - titleX - Odin.pt(12)), height: rowHeight)
         }
     }
 }

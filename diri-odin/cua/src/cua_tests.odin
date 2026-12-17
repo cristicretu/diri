@@ -10,6 +10,87 @@ import "core:testing"
 // ═════════════════════════════════════════════════════════════════════════════
 
 @(test)
+test_parse_motor_mode :: proc(t: ^testing.T) {
+	testing.expect_value(t, parse_motor_mode("biometric"), Motor_Mode.Biometric)
+	testing.expect_value(t, parse_motor_mode(" HUMAN "), Motor_Mode.Biometric)
+	testing.expect_value(t, parse_motor_mode("organic"), Motor_Mode.Biometric)
+	testing.expect_value(t, parse_motor_mode("max"), Motor_Mode.Max)
+	testing.expect_value(t, parse_motor_mode(""), Motor_Mode.Max)
+	testing.expect_value(t, parse_motor_mode("nonsense"), Motor_Mode.Max)
+}
+
+@(test)
+test_motor_mode_native_roundtrip :: proc(t: ^testing.T) {
+	prev := cua_hal_get_motor()
+	defer cua_hal_set_motor(prev)
+	cua_hal_set_motor(i32(Motor_Mode.Biometric))
+	testing.expect_value(t, cua_hal_get_motor(), i32(Motor_Mode.Biometric))
+	cua_hal_set_motor(99)
+	testing.expect_value(t, cua_hal_get_motor(), i32(Motor_Mode.Biometric))
+	cua_hal_set_motor(i32(Motor_Mode.Max))
+	testing.expect_value(t, cua_hal_get_motor(), i32(Motor_Mode.Max))
+}
+
+@(test)
+test_motor_profile_invariants :: proc(t: ^testing.T) {
+	when ODIN_OS == .Darwin {
+		err_buf: [160]u8
+		ok := cua_hal_motor_selftest(&err_buf[0], i32(len(err_buf)))
+		testing.expect(t, ok, cstr_buf_to_string(err_buf[:]))
+	}
+}
+
+@(test)
+test_mcp_motor_dispatch_and_schema :: proc(t: ^testing.T) {
+	reg: Surface_Registry
+	sm: Session_Manager
+	registry_init(&reg, mock_only = true)
+	session_manager_init(&sm, enable_overlay = false)
+	defer registry_destroy(&reg)
+	defer session_manager_destroy(&sm)
+	ctx := Mcp_Context{reg = &reg, sm = &sm}
+	defer delete(ctx.last_surface)
+
+	// 1. Verify tools/list JSON-RPC response is valid JSON and exposes `motor` on `cua_act`.
+	raw, has_list := mcp_handle_line(&ctx, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, context.temp_allocator)
+	testing.expect(t, has_list, "tools/list must return a response")
+	val, perr := json.parse(transmute([]u8)raw, allocator = context.temp_allocator)
+	testing.expect_value(t, perr, json.Error.None)
+	root, ok_root := val.(json.Object)
+	testing.expect(t, ok_root, "tools/list must be JSON object")
+	res, ok_res := root["result"].(json.Object)
+	testing.expect(t, ok_res, "tools/list must contain result object")
+	tools, ok_tools := res["tools"].(json.Array)
+	testing.expect(t, ok_tools, "tools/list result must contain tools array")
+	found_motor := false
+	for tv in tools {
+		tobj, ok_t := tv.(json.Object)
+		if !ok_t || jstr(tobj, "name") != "cua_act" do continue
+		schema, ok_s := tobj["inputSchema"].(json.Object)
+		if !ok_s do continue
+		props, ok_p := schema["properties"].(json.Object)
+		if !ok_p do continue
+		if _, has_m := props["motor"]; has_m do found_motor = true
+	}
+	testing.expect(t, found_motor, "cua_act schema must expose motor property")
+
+	// 2. Verify mcp_dispatch_tool restores motor mode after call (including on error and whitespace).
+	prev := cua_hal_get_motor()
+	defer cua_hal_set_motor(prev)
+	cua_hal_set_motor(i32(Motor_Mode.Max))
+
+	v_bio, _ := json.parse(transmute([]u8)string(`{"motor":"biometric"}`), allocator = context.temp_allocator)
+	_, _ = mcp_dispatch_tool(&ctx, "unknown_tool_for_motor_restore_test", v_bio.(json.Object), context.temp_allocator)
+	testing.expect_value(t, cua_hal_get_motor(), i32(Motor_Mode.Max))
+
+	// Blank/whitespace motor must NOT clobber an active process default of Biometric.
+	cua_hal_set_motor(i32(Motor_Mode.Biometric))
+	v_ws, _ := json.parse(transmute([]u8)string(`{"motor":"   "}`), allocator = context.temp_allocator)
+	_, _ = mcp_dispatch_tool(&ctx, "unknown_tool_for_motor_restore_test", v_ws.(json.Object), context.temp_allocator)
+	testing.expect_value(t, cua_hal_get_motor(), i32(Motor_Mode.Biometric))
+}
+
+@(test)
 test_tree_compaction_and_incremental_diff :: proc(t: ^testing.T) {
 	reg: Surface_Registry
 	sm: Session_Manager
@@ -245,4 +326,46 @@ test_mcp_jsonrpc_end_to_end_and_cursor_telemetry :: proc(t: ^testing.T) {
 	defer json.destroy_value(parsed)
 	testing.expect(t, strings.contains(ev_json, `"ev":"cursor"`))
 	testing.expect(t, strings.contains(ev_json, `"kind":"click"`))
+}
+
+@(test)
+test_reflex_frontier_parsing_callout_and_irreversible_guard :: proc(t: ^testing.T) {
+	// 1. Parse confirm + callout on click and prompt + on_change on wait
+	raw := `[{"op":"click","name":"Send","confirm":true,"callout":"Send email"},{"op":"wait","prompt":"a green checkmark","on_change":true,"ms":1200}]`
+	parsed, perr := json.parse(transmute([]u8)raw, allocator = context.temp_allocator)
+	testing.expect(t, perr == .None)
+	acts := mcp_parse_actions_array(parsed.(json.Array), context.temp_allocator)
+	testing.expect_value(t, len(acts), 2)
+
+	c0 := acts[0].(Act_Click)
+	testing.expect(t, c0.confirm, "click confirm flag must parse")
+	testing.expect_value(t, c0.callout, "Send email")
+
+	w1 := acts[1].(Act_Wait_Idle)
+	testing.expect_value(t, w1.prompt, "a green checkmark")
+	testing.expect(t, w1.on_change, "wait on_change must parse")
+	testing.expect_value(t, w1.timeout_ms, u16(1200))
+
+	// 2. Irreversible label detector
+	testing.expect(t, is_irreversible_action_label("Send"))
+	testing.expect(t, is_irreversible_action_label("  Delete  "))
+	testing.expect(t, is_irreversible_action_label("Pay Now"))
+	testing.expect(t, !is_irreversible_action_label("Save draft"))
+	testing.expect(t, !is_irreversible_action_label("Bold"))
+
+	// 3. Overlay event carries action_callout only when target rect is non-empty
+	info := Surface_Info{window_id = 42, viewport_w = 800, viewport_h = 600}
+	ev := Motion_Event{
+		agent_slot = 1,
+		kind       = .Click,
+		to_x       = 0.5,
+		to_y       = 0.5,
+		target     = Rect{x = 0.4, y = 0.45, w = 0.2, h = 0.1},
+		rgba       = 0x2563EBFF,
+		agent_name = "Claude",
+		label      = "Send email",
+	}
+	oe := cursor_overlay_event(info, ev)
+	testing.expect_value(t, cstr_buf_to_string(oe.action_callout[:]), "Send email")
+	testing.expect_value(t, cstr_buf_to_string(oe.agent_label[:]), "Claude")
 }

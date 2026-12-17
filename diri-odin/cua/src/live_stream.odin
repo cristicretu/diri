@@ -52,7 +52,7 @@ cua_live_describe_step :: proc(tool_name: string, args: json.Object, allocator :
 			short := u
 			if strings.has_prefix(short, "https://") do short = short[8:]
 			else if strings.has_prefix(short, "http://") do short = short[7:]
-			if len(short) > 48 do short = short[:48]
+			if len(short) > 48 do short = utf8_truncate_bytes(short, 48)
 			return fmt.aprintf("Opened %s", short, allocator = allocator)
 		}
 		if a := strings.trim_space(jstr(args, "app")); len(a) > 0 {
@@ -266,7 +266,7 @@ cua_live_emit_after_tool :: proc(
 		b64 := existing_img_b64
 		if len(b64) == 0 {
 			if ext_is_surface(surface) {
-				_, b64, _ = ext_observe(surface, "screenshot", "", 0, context.temp_allocator)
+				_, b64, _ = ext_observe(surface, "screenshot", "", 0, context.temp_allocator, passive = true)
 			} else if surface_id_prefix(surface) == "tab" {
 				_, b64, _ = ab_observe(surface, "screenshot", "", 0, context.temp_allocator)
 			} else if surface_id_prefix(surface) == "win" {

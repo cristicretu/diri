@@ -67,27 +67,55 @@ open("build/composer_blur_src.h", "w").write(f"static const unsigned char DIRI_C
 '
 fi
 
-if ! has_archs build/platform_macos.a || [[ ! -f build/platform_macos.a || src/wave_bridge.m -nt build/platform_macos.a || src/wave_bridge.h -nt build/platform_macos.a || src/drop_lens_bridge.m -nt build/platform_macos.a || src/drop_lens_bridge.h -nt build/platform_macos.a || build/drop_lens_src.h -nt build/platform_macos.a || src/composer_blur_bridge.m -nt build/platform_macos.a || src/composer_blur_bridge.h -nt build/platform_macos.a || build/composer_blur_src.h -nt build/platform_macos.a || build/wave_src.h -nt build/platform_macos.a || src/platform_macos.m -nt build/platform_macos.a || src/video_bridge.m -nt build/platform_macos.a || src/sparkle_bridge.m -nt build/platform_macos.a || src/sparkle_bridge.h -nt build/platform_macos.a || src/sparkle_bridge_test.m -nt build/platform_macos.a || src/browser_bridge.m -nt build/platform_macos.a || src/voice_bridge.m -nt build/platform_macos.a || src/events_bridge.m -nt build/platform_macos.a || src/welcome_bridge.m -nt build/platform_macos.a || src/integration_bridge.m -nt build/platform_macos.a || src/daemon_posix.c -nt build/platform_macos.a || src/phone_posix.c -nt build/platform_macos.a || src/phone_bridge.m -nt build/platform_macos.a || src/crash_capture.m -nt build/platform_macos.a || build/shader_src.h -nt build/platform_macos.a || src/platform.h -nt build/platform_macos.a || src/icons.inc.h -nt build/platform_macos.a || src/native_shared.inc.h -nt build/platform_macos.a || src/webhook_server.inc.h -nt build/platform_macos.a ]]; then
-    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/platform_macos.m -o build/platform_macos.o
-    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/video_bridge.m -o build/video_bridge.o
-    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/sparkle_bridge.m -o build/sparkle_bridge.o
-    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/sparkle_bridge_test.m -o build/sparkle_bridge_test.o # only tests link it
-    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/browser_bridge.m -o build/browser_bridge.o
-    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/voice_bridge.m -o build/voice_bridge.o
-    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/events_bridge.m -o build/events_bridge.o
-    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/welcome_bridge.m -o build/welcome_bridge.o
-    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/integration_bridge.m -o build/integration_bridge.o
-    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -Wall -Wextra -c src/daemon_posix.c -o build/daemon_posix.o
-    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -Wall -Wextra -c src/phone_posix.c -o build/phone_posix.o
-    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/phone_bridge.m -o build/phone_bridge.o
-    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/crash_capture.m -o build/crash_capture.o
-    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/wave_bridge.m -o build/wave_bridge.o
-    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/drop_lens_bridge.m -o build/drop_lens_bridge.o
-    clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/composer_blur_bridge.m -o build/composer_blur_bridge.o
+# Single-pass Metal Liquid Glass shader (glass_bridge.m).
+if [[ ! -f build/liquid_glass_src.h || src/liquid_glass.metal -nt build/liquid_glass_src.h || build.sh -nt build/liquid_glass_src.h ]]; then
+    xcrun -sdk macosx metal -O2 -std=metal3.0 -mmacosx-version-min=14.0 -c src/liquid_glass.metal -o build/liquid_glass.air
+    xcrun -sdk macosx metallib build/liquid_glass.air -o build/liquid_glass.metallib
+    python3 -c '
+data = open("build/liquid_glass.metallib", "rb").read()
+hex_bytes = ", ".join(f"0x{b:02x}" for b in data)
+open("build/liquid_glass_src.h", "w").write(f"static const unsigned char DIRI_LGLASS_METALLIB[] = {{{hex_bytes}}};\nstatic const unsigned int DIRI_LGLASS_METALLIB_LEN = {len(data)};\n")
+'
+fi
+
+# Optional Clang PGO for the Objective-C/C platform layer (`DIRI_PGO=1 ./build.sh --release`):
+# set `DIRI_PGO_PROFILE` to an existing `.profdata` file to skip the training build.
+pgo_cflags=()
+pgo_lflags=""
+if [[ "${DIRI_PGO:-0}" == "1" ]]; then
+    pgo_prof="${DIRI_PGO_PROFILE:-build/pgo/diri.profdata}"
+    if [[ -f "${pgo_prof}" ]]; then
+        pgo_cflags=(-fprofile-instr-use="${pgo_prof}" -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled)
+    else
+        pgo_cflags=(-fprofile-instr-generate)
+        pgo_lflags=" -fprofile-instr-generate"
+    fi
+fi
+
+if [[ "${DIRI_PGO:-0}" == "1" ]] || ! has_archs build/platform_macos.a || [[ ! -f build/platform_macos.a || src/wave_bridge.m -nt build/platform_macos.a || src/wave_bridge.h -nt build/platform_macos.a || src/drop_lens_bridge.m -nt build/platform_macos.a || src/drop_lens_bridge.h -nt build/platform_macos.a || build/drop_lens_src.h -nt build/platform_macos.a || src/composer_blur_bridge.m -nt build/platform_macos.a || src/composer_blur_bridge.h -nt build/platform_macos.a || build/composer_blur_src.h -nt build/platform_macos.a || src/glass_bridge.m -nt build/platform_macos.a || src/glass_bridge.h -nt build/platform_macos.a || build/liquid_glass_src.h -nt build/platform_macos.a || build/wave_src.h -nt build/platform_macos.a || src/platform_macos.m -nt build/platform_macos.a || src/video_bridge.m -nt build/platform_macos.a || src/sparkle_bridge.m -nt build/platform_macos.a || src/sparkle_bridge.h -nt build/platform_macos.a || src/sparkle_bridge_test.m -nt build/platform_macos.a || src/browser_bridge.m -nt build/platform_macos.a || src/voice_bridge.m -nt build/platform_macos.a || src/events_bridge.m -nt build/platform_macos.a || src/welcome_bridge.m -nt build/platform_macos.a || src/integration_bridge.m -nt build/platform_macos.a || src/daemon_posix.c -nt build/platform_macos.a || src/phone_posix.c -nt build/platform_macos.a || src/phone_bridge.m -nt build/platform_macos.a || src/phone_pane_bridge.m -nt build/platform_macos.a || src/crash_capture.m -nt build/platform_macos.a || build/shader_src.h -nt build/platform_macos.a || src/platform.h -nt build/platform_macos.a || src/icons.inc.h -nt build/platform_macos.a || src/native_shared.inc.h -nt build/platform_macos.a || src/webhook_server.inc.h -nt build/platform_macos.a ]]; then
+    clang "${arch_flags[@]}" ${pgo_cflags[@]+"${pgo_cflags[@]}"} -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/platform_macos.m -o build/platform_macos.o
+    clang "${arch_flags[@]}" ${pgo_cflags[@]+"${pgo_cflags[@]}"} -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/video_bridge.m -o build/video_bridge.o
+    clang "${arch_flags[@]}" ${pgo_cflags[@]+"${pgo_cflags[@]}"} -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/sparkle_bridge.m -o build/sparkle_bridge.o
+    clang "${arch_flags[@]}" ${pgo_cflags[@]+"${pgo_cflags[@]}"} -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/sparkle_bridge_test.m -o build/sparkle_bridge_test.o # only tests link it
+    clang "${arch_flags[@]}" ${pgo_cflags[@]+"${pgo_cflags[@]}"} -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/browser_bridge.m -o build/browser_bridge.o
+    clang "${arch_flags[@]}" ${pgo_cflags[@]+"${pgo_cflags[@]}"} -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/voice_bridge.m -o build/voice_bridge.o
+    clang "${arch_flags[@]}" ${pgo_cflags[@]+"${pgo_cflags[@]}"} -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/events_bridge.m -o build/events_bridge.o
+    clang "${arch_flags[@]}" ${pgo_cflags[@]+"${pgo_cflags[@]}"} -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/welcome_bridge.m -o build/welcome_bridge.o
+    clang "${arch_flags[@]}" ${pgo_cflags[@]+"${pgo_cflags[@]}"} -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/integration_bridge.m -o build/integration_bridge.o
+    clang "${arch_flags[@]}" ${pgo_cflags[@]+"${pgo_cflags[@]}"} -O2 -g -mmacosx-version-min=14.0 -Wall -Wextra -c src/daemon_posix.c -o build/daemon_posix.o
+    clang "${arch_flags[@]}" ${pgo_cflags[@]+"${pgo_cflags[@]}"} -O2 -g -mmacosx-version-min=14.0 -Wall -Wextra -c src/phone_posix.c -o build/phone_posix.o
+    clang "${arch_flags[@]}" ${pgo_cflags[@]+"${pgo_cflags[@]}"} -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/phone_bridge.m -o build/phone_bridge.o
+    clang "${arch_flags[@]}" ${pgo_cflags[@]+"${pgo_cflags[@]}"} -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/phone_pane_bridge.m -o build/phone_pane_bridge.o
+    clang "${arch_flags[@]}" ${pgo_cflags[@]+"${pgo_cflags[@]}"} -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/crash_capture.m -o build/crash_capture.o
+    clang "${arch_flags[@]}" ${pgo_cflags[@]+"${pgo_cflags[@]}"} -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/wave_bridge.m -o build/wave_bridge.o
+    clang "${arch_flags[@]}" ${pgo_cflags[@]+"${pgo_cflags[@]}"} -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/drop_lens_bridge.m -o build/drop_lens_bridge.o
+    clang "${arch_flags[@]}" ${pgo_cflags[@]+"${pgo_cflags[@]}"} -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/composer_blur_bridge.m -o build/composer_blur_bridge.o
+    clang "${arch_flags[@]}" ${pgo_cflags[@]+"${pgo_cflags[@]}"} -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/glass_bridge.m -o build/glass_bridge.o
     rm -f src/platform_macos.a build/platform_macos.a
-    libtool -static -o src/platform_macos.a build/platform_macos.o build/video_bridge.o build/sparkle_bridge.o build/sparkle_bridge_test.o build/browser_bridge.o build/voice_bridge.o build/events_bridge.o build/welcome_bridge.o build/wave_bridge.o build/drop_lens_bridge.o build/composer_blur_bridge.o build/integration_bridge.o build/daemon_posix.o build/phone_posix.o build/phone_bridge.o build/crash_capture.o
+    libtool -static -o src/platform_macos.a build/platform_macos.o build/video_bridge.o build/sparkle_bridge.o build/sparkle_bridge_test.o build/browser_bridge.o build/voice_bridge.o build/events_bridge.o build/welcome_bridge.o build/wave_bridge.o build/drop_lens_bridge.o build/composer_blur_bridge.o build/glass_bridge.o build/integration_bridge.o build/daemon_posix.o build/phone_posix.o build/phone_bridge.o build/phone_pane_bridge.o build/crash_capture.o
     cp src/platform_macos.a build/platform_macos.a
 fi
+if [[ "${DIRI_PLATFORM_ONLY:-0}" == "1" ]]; then exit 0; fi
 
 opt_flag="-o:minimal"
 debug_flag=""
@@ -119,17 +147,32 @@ slices=()
 for a in ${archs}; do
     slice="build/bin/${a}/diri-odin"
     mkdir -p "build/bin/${a}"
-    odin build src "${opt_flag}" ${debug_flag:+"${debug_flag}"} "${release_define}" "-define:DIRI_BUILD_TAG=${build_tag}" \
+    odin build src "${opt_flag}" ${debug_flag:+"${debug_flag}"} "${release_define}" "-define:DIRI_BUILD_TAG=${build_tag}" "-define:DEFAULT_TEMP_ALLOCATOR_BACKING_SIZE=262144" \
         "-target:$(odin_arch "${a}")" \
         -minimum-os-version:14.0 \
         -out:"${slice}" \
-        -extra-linker-flags:"-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework WebKit -framework Speech -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework ImageIO -lsqlite3"
+        -extra-linker-flags:"-framework Cocoa -framework CoreAudio -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework ImageIO -lsqlite3${pgo_lflags}"
     # Crash symbols, kept by UUID and stripped from what ships.
     if [[ "${release_build}" -eq 1 ]]; then scripts/dsym.sh "${slice}"; fi
     slices+=("${slice}")
 done
 rm -f build/diri-odin
 if [[ "${#slices[@]}" -eq 1 ]]; then cp "${slices[0]}" build/diri-odin; else lipo -create "${slices[@]}" -output build/diri-odin; fi
+
+# Two-pass Clang PGO: if we just built an instrumented binary, train on headless bg_perf.py
+# (zero focus) and re-exec build.sh with the merged profdata.
+if [[ "${DIRI_PGO:-0}" == "1" && -n "${pgo_lflags}" ]]; then
+    pgo_dir="build/pgo"
+    rm -rf "${pgo_dir}"
+    mkdir -p "${pgo_dir}"
+    echo "==> PGO training pass (zero-focus headless workloads)"
+    LLVM_PROFILE_FILE="${pgo_dir}/diri-%p.profraw" python3 scripts/bench/bg_perf.py \
+        --bin build/diri-odin --work "${pgo_dir}/work" --cases startup,long_msgs,giant_reply,typing >/dev/null
+    xcrun llvm-profdata merge -output="${pgo_dir}/diri.profdata" "${pgo_dir}"/*.profraw
+    rm -rf "${pgo_dir}/work" "${pgo_dir}"/*.profraw
+    echo "==> PGO optimized rebuild using ${pgo_dir}/diri.profdata"
+    exec env DIRI_PGO=1 DIRI_PGO_PROFILE="${pgo_dir}/diri.profdata" ./build.sh "$@"
+fi
 
 # Remote host helper (host/build.sh): rebuilt when its sources change; bundled into the app.
 if [[ ! -f build/host/manifest.tsv ]] || [[ -n "$(find host rproto move \( -name '*.odin' -o -name build.sh \) -newer build/host/manifest.tsv 2>/dev/null)" ]]; then
@@ -327,7 +370,9 @@ if [[ "${build_app}" -eq 1 ]]; then
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
-${open_types}${update_keys}    <key>NSMicrophoneUsageDescription</key>
+${open_types}${update_keys}    <key>NSAudioCaptureUsageDescription</key>
+    <string>${app_name} mutes individual apps like Device Hub without muting your Mac.</string>
+    <key>NSMicrophoneUsageDescription</key>
     <string>${app_name} uses the microphone to dictate prompts.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>${app_name} uses Speech Recognition to turn your voice into text.</string>

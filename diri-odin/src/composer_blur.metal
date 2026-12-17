@@ -24,18 +24,19 @@ struct CBlurAxisU {
 // Matches CBlurCompU in composer_blur_bridge.m: 4-byte float members only, logical points.
 struct CBlurCompU {
     float vp_w, vp_h;
-    float draw_x, draw_y, draw_w, draw_h;         // screen rect (y: blur_top .. pane_bottom)
-    float strip_x, strip_y, strip_w, strip_h;     // capture rect in tex_a (y: blur_top - overscan ..)
-    float sheet_x, sheet_y, sheet_w, sheet_h;     // sheet bounds for bottom rounded-corner clip
+    float draw_x, draw_y, draw_w, draw_h;         // screen rect
+    float strip_x, strip_y, strip_w, strip_h;     // capture rect in tex_a
+    float sheet_x, sheet_y, sheet_w, sheet_h;     // sheet bounds for rounded-corner clip
     float tex_a_w, tex_a_h;                       // allocated tex_a size in logical points
     float tex_h_w, tex_h_h;                       // allocated tex_half size in logical points (*2)
     float sheet_radius;
-    float stack_y0;      // top of floating bottom stack (ask/approval/queue or composer)
-    float box_y0;        // top of composer box
-    float box_y1;        // bottom of composer box
+    float stack_y0;      // bottom: top of floating stack; top: header bottom (vp.y)
+    float box_y0;        // bottom: top of composer box; top: pane top (sheet.y)
+    float box_y1;        // bottom: bottom of composer box; top: header midpoint y
     float crossfade_h;   // overlap height where sharp chat fades out and blur fades in
     float bg_r, bg_g, bg_b; // effective sheet color for the progressive color-gradient blend
     float dark_mode;
+    float top_strength;  // 0 = bottom composer blur; (0..1] = top header progressive blur
 };
 
 struct PassOut {
@@ -144,12 +145,13 @@ fragment float4 cblur_comp_fs(
     float2 uv_a = rel / ta_sz;
     float2 uv_h = rel / th_sz;
 
-    // True progressive blur across the whole bottom dock:
-    //   blur_top .. box_y0  : sharp -> light 1.2pt blur -> gentle 2.5pt blur
-    //   box_y0   .. pane_bot: smoothly reaches ~4.5pt creamy blur under the composer & footer
+    // True progressive blur across the whole dock (bottom composer or mirrored top header):
+    //   sharp boundary -> light 1.2pt blur -> gentle 2.5pt blur -> ~4.5pt creamy optical blur.
+    bool is_top = (u.top_strength > 0.001);
     float prog_span = max(pane_bot - blur_top, 1.0);
-    float py = saturate((y - blur_top) / prog_span);
-    float prog = smoothstep(0.0, 0.72, py);
+    float py = is_top ? saturate((pane_bot - y) / prog_span)
+                      : saturate((y - blur_top) / prog_span);
+    float prog = smoothstep(0.0, is_top ? 0.68 : 0.72, py);
 
     float4 deep = tex_h.sample(cblur_smp, uv_h);
     float4 col = deep;
@@ -165,24 +167,46 @@ fragment float4 cblur_comp_fs(
         col = mix(light, deep, prog);
     }
 
-    // Smooth crossfade-in over the top transition band (leads sharp fade-out slightly to avoid dip).
-    float enter = u.crossfade_h > 0.5 ? smoothstep(0.0, u.crossfade_h, (y - blur_top) * 1.4) : 1.0;
+    // Smooth crossfade-in over the transition band (leads sharp fade-out slightly to avoid dip).
+    float dist_in = is_top ? (pane_bot - y) : (y - blur_top);
+    float enter = u.crossfade_h > 0.01 ? smoothstep(0.0, u.crossfade_h, dist_in * 1.4) : 1.0;
     col *= enter;
 
-    // Progressive color-gradient blend with the sheet background color (leans toward color over blur):
-    //   blur_top .. box_y0  : 0.00 -> 0.42 (smooth background color wash approaching the composer)
-    //   box_y0   .. box_y1  : 0.42 -> 0.78 (calm, richer sheet tint behind the solid composer)
-    //   box_y1   .. bottom  : 0.78 -> 0.98 (whisper-soft peek under the pill, melts cleanly into bg)
+    // Progressive color-gradient blend with the sheet background color:
     float scrim_a;
-    if (y <= u.box_y0) {
-        float t = saturate((y - blur_top) / max(u.box_y0 - blur_top, 1.0));
-        scrim_a = 0.42 * (t * t * (3.0 - 2.0 * t));
-    } else if (y <= u.box_y1) {
-        float t = saturate((y - u.box_y0) / max(u.box_y1 - u.box_y0, 1.0));
-        scrim_a = mix(0.42, 0.78, t);
+    if (is_top) {
+        // Top header mirror:
+        //   pane_bot .. hdr_bot  : 0.00 -> 0.34 smooth sheet-color wash approaching the header
+        //   hdr_bot  .. hdr_mid  : 0.34 -> 0.76 creamy frosted veil behind the header baseline
+        //   hdr_mid  .. blur_top : 0.76 -> 0.94 calm title legibility, melts into top sheet corners
+        float s = saturate(u.top_strength);
+        float hdr_bot = u.stack_y0;
+        float hdr_mid = u.box_y1;
+        if (y >= hdr_bot) {
+            float t = saturate((pane_bot - y) / max(pane_bot - hdr_bot, 1.0));
+            scrim_a = 0.34 * (t * t * (3.0 - 2.0 * t)) * s;
+        } else if (y >= hdr_mid) {
+            float t = saturate((hdr_bot - y) / max(hdr_bot - hdr_mid, 1.0));
+            scrim_a = mix(0.34, 0.76, t) * s;
+        } else {
+            float t = saturate((hdr_mid - y) / max(hdr_mid - blur_top, 1.0));
+            scrim_a = mix(0.76, 0.94, t * t * (3.0 - 2.0 * t)) * s;
+        }
     } else {
-        float t = saturate((y - u.box_y1) / max(pane_bot - u.box_y1, 1.0));
-        scrim_a = mix(0.78, 0.98, t * t * (3.0 - 2.0 * t));
+        // Bottom composer dock:
+        //   blur_top .. box_y0  : 0.00 -> 0.42 (smooth background color wash approaching the composer)
+        //   box_y0   .. box_y1  : 0.42 -> 0.78 (calm, richer sheet tint behind the solid composer)
+        //   box_y1   .. bottom  : 0.78 -> 0.98 (whisper-soft peek under the pill, melts cleanly into bg)
+        if (y <= u.box_y0) {
+            float t = saturate((y - blur_top) / max(u.box_y0 - blur_top, 1.0));
+            scrim_a = 0.42 * (t * t * (3.0 - 2.0 * t));
+        } else if (y <= u.box_y1) {
+            float t = saturate((y - u.box_y0) / max(u.box_y1 - u.box_y0, 1.0));
+            scrim_a = mix(0.42, 0.78, t);
+        } else {
+            float t = saturate((y - u.box_y1) / max(pane_bot - u.box_y1, 1.0));
+            scrim_a = mix(0.78, 0.98, t * t * (3.0 - 2.0 * t));
+        }
     }
 
     // Composite the background color gradient over the blurred chat (premultiplied source-over).

@@ -45,7 +45,7 @@ CRASH_KEEP_FILES      :: 20  // reports on disk, sent ones included
 CRASH_MAX_PER_DAY     :: 10  // reports sent per day
 CRASH_MAX_FILE        :: 256 * 1024
 CRASH_MAX_RECORD      :: 48 * 1024
-CRASH_CHECK_EVERY_S   :: f32(300)
+CRASH_CHECK_EVERY_S   :: 300
 CRASH_STARTUP_MS      :: i64(10_000) // a crash this early may happen again before a report is sent
 CRASH_STARTUP_WAIT    :: 3 * time.Second
 
@@ -60,6 +60,7 @@ Crash_Screen :: enum i32 {
 	Diff,
 	Settings,
 	Welcome,
+	Phone,
 }
 
 CRASH_SCREEN_NAMES := [Crash_Screen]string{
@@ -72,6 +73,7 @@ CRASH_SCREEN_NAMES := [Crash_Screen]string{
 	.Diff     = "diff",
 	.Settings = "settings",
 	.Welcome  = "welcome",
+	.Phone    = "phone",
 }
 
 // ── Hooks ────────────────────────────────────────────────────────────────────
@@ -107,7 +109,7 @@ crash_app_launch :: proc() {
 
 // Every frame: what is on screen, and one float compare. Every few minutes: a look at the folder,
 // for a daemon that crashed or a hang.
-crash_tick :: proc(elapsed_sec: f32) {
+crash_tick :: proc(elapsed_sec: f64) {
 	when ODIN_TEST do return
 	diri_crash_set_screen(i32(crash_screen_now(&g_app)))
 	if elapsed_sec < g_crash.next_check do return
@@ -119,10 +121,11 @@ crash_screen_now :: proc(app: ^App_State) -> Crash_Screen {
 	if app.onboarding.active do return .Welcome
 	if behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) do return .Settings
 	if app.active_agent < 0 || app.active_agent >= app.agent_count do return .Home
-	switch app.agents[app.active_agent].kind {
+	switch row_kind(&app.agents[app.active_agent]) {
 	case .Chat:     return .Chat
 	case .Terminal: return .Terminal
 	case .Browser:  return .Browser
+	case .Phone:    return .Phone
 	case .Note:     return .Note
 	case .Diff:     return .Diff
 	}
@@ -140,7 +143,7 @@ crash_sharing_changed :: proc(on: bool) {
 
 @(private = "file")
 g_crash: struct {
-	next_check: f32,
+	next_check: f64,
 	busy:       bool, // main thread only
 	allowed:    bool, // atomic: sharing was on when the running batch started, and still is
 	done:       sync.Sema,

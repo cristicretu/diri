@@ -4,12 +4,16 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
+#import <CoreAudio/AudioHardwareTapping.h>
+#import <CoreAudio/CATapDescription.h>
+#import <CoreAudio/CoreAudio.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <Vision/Vision.h>
+#import <libproc.h>
 #import <mach/mach.h>
 #import <pthread.h>
 #import <stdatomic.h>
@@ -17,8 +21,11 @@
 #include "cua_shims.h"
 #include <ctype.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <signal.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -44,13 +51,39 @@ extern bool           cua_sl_pid_needs_physical_keys(int32_t pid, const char *bu
 
 // ── String & Window Geometry Helpers ─────────────────────────────────────────
 
+static void utf8_trim_trailing_partial(char *dst, size_t len) {
+    if (!dst || len == 0) return;
+    size_t i = len;
+    while (i > 0 && ((unsigned char)dst[i - 1] & 0xC0) == 0x80) i--;
+    if (i == 0) {
+        dst[0] = '\0';
+        return;
+    }
+    unsigned char lead = (unsigned char)dst[i - 1];
+    size_t expected = 1;
+    if ((lead & 0x80) == 0x00) expected = 1;
+    else if ((lead & 0xE0) == 0xC0) expected = 2;
+    else if ((lead & 0xF0) == 0xE0) expected = 3;
+    else if ((lead & 0xF8) == 0xF0) expected = 4;
+    else {
+        dst[i - 1] = '\0';
+        return;
+    }
+    if (len - (i - 1) < expected) {
+        dst[i - 1] = '\0';
+    }
+}
+
 static void copy_cstr(char *dst, size_t cap, NSString *src) {
     if (!dst || cap == 0) return;
     dst[0] = '\0';
     if (!src) return;
     const char *utf8 = [src UTF8String];
     if (!utf8) return;
-    strlcpy(dst, utf8, cap);
+    size_t n = strlcpy(dst, utf8, cap);
+    if (n >= cap) {
+        utf8_trim_trailing_partial(dst, cap - 1);
+    }
 }
 
 static void copy_lit(char *dst, int32_t cap, const char *lit) {
@@ -163,8 +196,8 @@ int32_t cua_hal_list_windows(CuaWindowInfo *out, int32_t cap) {
             if (pid == self_pid) continue; // Never list our own cursor overlay panels
 
             int layer = [info[(id)kCGWindowLayer] intValue];
-            // Include normal windows (0), floating/palettes (3), modal panels/sheets (8).
-            if (layer != 0 && layer != 3 && layer != 8) continue;
+            // Include normal windows (0), floating/palettes (3), modal panels/sheets/open panels (8..10).
+            if (layer != 0 && layer != 3 && !(layer >= 8 && layer <= 10)) continue;
 
             CGRect bounds = CGRectZero;
             NSDictionary *bdict = info[(id)kCGWindowBounds];
@@ -207,11 +240,15 @@ int32_t cua_hal_list_windows(CuaWindowInfo *out, int32_t cap) {
             // Reject ordered-out / closed ghost WindowServer tombstones on the active Space
             // (e.g., dead Electron BrowserWindows after renderer reload or closed About panels).
             // Real windows on other macOS Desktops have off_space=true; visible ones have onscreen=true.
+            // Keep large ordered-in untitled modal panels (e.g. iWork NSOpenPanel / template chooser).
             if (!is_mirror && !onscreen && !off_space) {
                 if (!cua_sl_window_is_ordered_in(wid)) continue;
-                if (title.length == 0) continue;
+                if (title.length == 0 && (bounds.size.width < 300 || bounds.size.height < 200)) continue;
             }
-            if (layer != 0 && !onscreen) continue; // Only surface live sheets/dialogs
+            if (layer != 0 && !onscreen) {
+                bool live_modal = (layer >= 8 && bounds.size.width >= 300 && bounds.size.height >= 200 && cua_sl_window_is_ordered_in(wid));
+                if (!live_modal) continue; // Only surface live sheets/dialogs/open panels
+            }
 
             CuaWindowInfo *w = &out[count++];
             memset(w, 0, sizeof(*w));
@@ -580,6 +617,7 @@ typedef struct {
     uint32_t       window_id;
     AXUIElementRef skip;  // subtree already walked (the web area)
     AXUIElementRef skip2; // second subtree already walked (e.g. window toolbar)
+    AXUIElementRef skip3; // third subtree already walked (e.g. attached AXSheet)
     CGRect         win_rect;
     CuaRawNode    *out;
     int32_t        cap;
@@ -603,6 +641,7 @@ static void ax_walk_node(
     if (CACurrentMediaTime() > ctx->deadline_sec) return;
     if (ctx->skip && CFEqual(el, ctx->skip)) return;
     if (ctx->skip2 && CFEqual(el, ctx->skip2)) return;
+    if (ctx->skip3 && CFEqual(el, ctx->skip3)) return;
 
     // Per-node short IPC slice so a hung element cannot burn the entire walk deadline.
     double rem = ctx->deadline_sec - CACurrentMediaTime();
@@ -1029,12 +1068,31 @@ int32_t cua_hal_read_ax_tree(
         ctx.window_id = window_id;
         ctx.skip = NULL;
         ctx.skip2 = NULL;
+        ctx.skip3 = NULL;
         ctx.win_rect = win_rect;
         ctx.out = out;
         ctx.cap = cap;
         ctx.count = 0;
         ctx.max_depth = (max_depth > 0) ? max_depth : 18;
         ctx.deadline_sec = CACurrentMediaTime() + ((timeout_ms > 0 ? timeout_ms : 350) / 1000.0);
+
+        // Walk attached modal AXSheet (e.g. Save / Print / Alert sheet) FIRST so its buttons
+        // ("Delete", "Don't Save", "Cancel", "Save") are never starved by large document trees.
+        AXUIElementRef sheet = NULL;
+        if (root) {
+            CFTypeRef sheets = NULL;
+            if (AXUIElementCopyAttributeValue(root, CFSTR("AXSheets"), &sheets) == kAXErrorSuccess && sheets) {
+                if (CFGetTypeID(sheets) == CFArrayGetTypeID() && CFArrayGetCount((CFArrayRef)sheets) > 0) {
+                    sheet = (AXUIElementRef)CFRetain(CFArrayGetValueAtIndex((CFArrayRef)sheets, 0));
+                }
+                CFRelease(sheets);
+            }
+        }
+        if (sheet) {
+            int32_t sh_limit = (cap > 64) ? 48 : (cap / 2);
+            ax_walk_node(&ctx, sheet, 0, 0, 0, false, false, sh_limit);
+            ctx.skip3 = sheet;
+        }
 
         // Native AppKit windows (Mail, Notes, Finder): walk direct AXToolbar FIRST (<= 28 nodes)
         // so primary actions (New Message, Reply, Send, Attach, Search) are never starved by long lists!
@@ -1092,6 +1150,7 @@ int32_t cua_hal_read_ax_tree(
         }
         if (web) CFRelease(web);
         if (toolbar) CFRelease(toolbar);
+        if (sheet) CFRelease(sheet);
 
         if (win_ref) CFRelease(win_ref);
         CFRelease(app);
@@ -1381,9 +1440,12 @@ int32_t cua_hal_ax_set_value_verified(
                     CFRelease(el);
                     return CUA_ACT_OK_UNVERIFIED;
                 }
+                bool is_text_area = ax_role_now && [ax_role_now isEqualToString:@"AXTextArea"];
+                NSString *want_trim = is_text_area ? [want stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]] : nil;
                 for (int tries = 0; tries < 5; tries++) {
                     NSString *live = ax_copy_string_single(el, kAXValueAttribute) ?: @"";
-                    if ([live isEqualToString:want]) {
+                    if ([live isEqualToString:want] ||
+                        (is_text_area && want_trim.length > 0 && [[live stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]] isEqualToString:want_trim])) {
                         copy_lit(method_out, method_cap, "ax_set_value");
                         CFRelease(el);
                         return CUA_ACT_OK_VERIFIED;
@@ -1800,6 +1862,19 @@ int32_t cua_hal_ax_scroll_to(int32_t pid, uint64_t native_id) {
     return ok ? CUA_ACT_OK_UNVERIFIED : CUA_ACT_FAILED;
 }
 
+static bool    cua_motor_biometric(void);
+static int64_t cua_motor_glide(
+    int32_t pid,
+    uint32_t window_id,
+    CGRect bounds,
+    double twx,
+    double twy,
+    int64_t group,
+    int64_t subtype,
+    bool is_mirror,
+    int64_t first_event_num
+);
+
 int32_t cua_hal_ax_hover(int32_t pid, uint32_t window_id, uint64_t native_id, float norm_x, float norm_y) {
     if (cua_hal_is_security_prompt_pid(pid)) return CUA_ACT_POLICY_REFUSED;
     if (native_id != 0) {
@@ -1818,9 +1893,14 @@ int32_t cua_hal_ax_hover(int32_t pid, uint32_t window_id, uint64_t native_id, fl
     double wy = bounds.size.height * norm_y;
     CGPoint pt = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
 
-    if (cua_pid_is_iphone_mirror(pid) && window_id != 0) {
+    bool is_mirror = cua_pid_is_iphone_mirror(pid);
+    if (is_mirror && window_id != 0) {
         (void)cua_sl_prime_background_window(pid, window_id, true);
         usleep(12 * 1000);
+    }
+    if (cua_motor_biometric()) {
+        (void)cua_motor_glide(pid, window_id, bounds, wx, wy, 0, 0, is_mirror, 1);
+        return CUA_ACT_OK_UNVERIFIED;
     }
     CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
     if (!mv) return CUA_ACT_FAILED;
@@ -1828,6 +1908,42 @@ int32_t cua_hal_ax_hover(int32_t pid, uint32_t window_id, uint64_t native_id, fl
     cua_sl_post_event_to_pid(pid, mv, false);
     CFRelease(mv);
     return CUA_ACT_OK_UNVERIFIED;
+}
+
+// Reads the live untruncated UTF-8 AXValue (falling back to AXTitle/AXDescription) of a cached AX node.
+// Returns bytes written (excluding NUL), or -1 if unavailable/stale.
+int32_t cua_hal_ax_read_value(int32_t pid, uint64_t native_id, char *buf, int32_t cap) {
+    if (!buf || cap <= 0) return -1;
+    buf[0] = '\0';
+    if (pid <= 0 || native_id == 0) return -1;
+    @autoreleasepool {
+        bool stale = false;
+        AXUIElementRef elem = ax_cache_resolve(pid, native_id, NULL, &stale);
+        if (!elem) return -1;
+        AXUIElementSetMessagingTimeout(elem, 0.4f);
+
+        NSString *text = nil;
+        CFTypeRef val = NULL;
+        if (AXUIElementCopyAttributeValue(elem, kAXValueAttribute, &val) == kAXErrorSuccess && val) {
+            if (CFGetTypeID(val) == CFStringGetTypeID()) {
+                text = (__bridge NSString *)val;
+            } else if (CFGetTypeID(val) == CFNumberGetTypeID()) {
+                text = [(__bridge NSNumber *)val stringValue];
+            }
+            if (text) text = [text copy];
+            CFRelease(val);
+        }
+        if (!text || text.length == 0) {
+            text = ax_copy_string_single(elem, kAXTitleAttribute);
+        }
+        if (!text || text.length == 0) {
+            text = ax_copy_string_single(elem, kAXDescriptionAttribute);
+        }
+        CFRelease(elem);
+        if (!text) return 0;
+        copy_cstr(buf, (size_t)cap, text);
+        return (int32_t)strlen(buf);
+    }
 }
 
 // Semantically invokes an application menu path ("File > Export > PDF...") via AXMenuBar.
@@ -1950,6 +2066,150 @@ int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out
         }
         CFRelease(container);
         CFRelease(app);
+        return CUA_ACT_FAILED;
+    }
+}
+
+static bool ax_menu_walk_shortcut(
+    AXUIElementRef container,
+    unichar want_ch,
+    uint32_t want_ax_mods,
+    int depth,
+    int *budget,
+    AXUIElementRef *out_match,
+    bool *out_saw_disabled
+) {
+    if (!container || depth > 3 || *budget <= 0) return false;
+    CFTypeRef ch = NULL;
+    if (AXUIElementCopyAttributeValue(container, kAXChildrenAttribute, &ch) != kAXErrorSuccess || !ch) {
+        return false;
+    }
+    if (CFGetTypeID(ch) != CFArrayGetTypeID()) {
+        CFRelease(ch);
+        return false;
+    }
+    CFArrayRef arr = (CFArrayRef)ch;
+    CFIndex n = CFArrayGetCount(arr);
+    CFIndex start = (depth == 0 && n > 1) ? 1 : 0; // Skip Apple menu at bar index 0
+    for (CFIndex i = start; i < n && *budget > 0; i++) {
+        (*budget)--;
+        AXUIElementRef item = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+        if (depth >= 1) {
+            NSString *cmd_char = ax_copy_string_single(item, kAXMenuItemCmdCharAttribute);
+            if (cmd_char && cmd_char.length == 1) {
+                unichar c = [[cmd_char uppercaseString] characterAtIndex:0];
+                if (c == want_ch) {
+                    uint32_t item_mods = 0;
+                    CFTypeRef mv = NULL;
+                    if (AXUIElementCopyAttributeValue(item, kAXMenuItemCmdModifiersAttribute, &mv) == kAXErrorSuccess && mv) {
+                        if (CFGetTypeID(mv) == CFNumberGetTypeID()) {
+                            int32_t m_int = 0;
+                            if (CFNumberGetValue((CFNumberRef)mv, kCFNumberSInt32Type, &m_int) && m_int >= 0) {
+                                item_mods = (uint32_t)m_int;
+                            }
+                        }
+                        CFRelease(mv);
+                    }
+                    if (item_mods == want_ax_mods) {
+                        bool enabled = true;
+                        CFTypeRef ev = NULL;
+                        if (AXUIElementCopyAttributeValue(item, kAXEnabledAttribute, &ev) == kAXErrorSuccess && ev) {
+                            if (CFGetTypeID(ev) == CFBooleanGetTypeID()) {
+                                enabled = CFBooleanGetValue((CFBooleanRef)ev);
+                            }
+                            CFRelease(ev);
+                        }
+                        if (enabled) {
+                            *out_match = (AXUIElementRef)CFRetain(item);
+                            CFRelease(ch);
+                            return true;
+                        }
+                        if (out_saw_disabled) *out_saw_disabled = true;
+                    }
+                }
+            }
+        }
+        // Descend into submenu (AXMenuBarItem -> AXMenu -> AXMenuItem -> AXMenu)
+        if (depth < 3) {
+            CFTypeRef sub = NULL;
+            if (AXUIElementCopyAttributeValue(item, kAXChildrenAttribute, &sub) == kAXErrorSuccess && sub) {
+                if (CFGetTypeID(sub) == CFArrayGetTypeID()) {
+                    CFArrayRef sarr = (CFArrayRef)sub;
+                    for (CFIndex j = 0; j < CFArrayGetCount(sarr) && *budget > 0; j++) {
+                        AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(sarr, j);
+                        if (ax_menu_walk_shortcut(child, want_ch, want_ax_mods, depth + 1, budget, out_match, out_saw_disabled)) {
+                            CFRelease(sub);
+                            CFRelease(ch);
+                            return true;
+                        }
+                    }
+                }
+                CFRelease(sub);
+            }
+        }
+    }
+    CFRelease(ch);
+    return false;
+}
+
+// Language-independent AppKit menu shortcut invocation via AXMenuBar: matches
+// AXMenuItemCmdChar + AXMenuItemCmdModifiers and triggers AXPress in the background.
+int32_t cua_hal_ax_invoke_shortcut(
+    int32_t pid,
+    uint32_t window_id,
+    const char *key_char,
+    uint32_t mods,
+    char *method_out,
+    int32_t method_cap
+) {
+    copy_lit(method_out, method_cap, "");
+    if (pid <= 0 || !key_char || !key_char[0] || key_char[1] != '\0') return CUA_ACT_FAILED;
+    if ((mods & 8u) == 0) return CUA_ACT_FAILED; // Only Command-based menu shortcuts
+    unsigned char raw_c = (unsigned char)key_char[0];
+    if (raw_c < 0x21 || raw_c > 0x7e) return CUA_ACT_FAILED;
+    if (cua_hal_is_security_prompt_pid(pid)) return CUA_ACT_POLICY_REFUSED;
+
+    // Map CUA mods (1=Shift, 2=Ctrl, 4=Option, 8=Cmd) -> AXMenuItemCmdModifiers
+    // (0=Cmd only, 1=Shift, 2=Option, 4=Control, 8=NoCommand).
+    uint32_t want_ax_mods = 0;
+    if (mods & 1u) want_ax_mods |= kAXMenuItemModifierShift;
+    if (mods & 4u) want_ax_mods |= kAXMenuItemModifierOption;
+    if (mods & 2u) want_ax_mods |= kAXMenuItemModifierControl;
+
+    @autoreleasepool {
+        unichar want_ch = (unichar)toupper(raw_c);
+        AXUIElementRef app = AXUIElementCreateApplication(pid);
+        if (!app) return CUA_ACT_FAILED;
+        AXUIElementSetMessagingTimeout(app, 0.4f);
+
+        CFTypeRef bar = NULL;
+        if (AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute, &bar) != kAXErrorSuccess || !bar) {
+            CFRelease(app);
+            return CUA_ACT_FAILED;
+        }
+        AXUIElementRef match = NULL;
+        bool saw_disabled = false;
+        int budget = 320;
+        bool found = ax_menu_walk_shortcut((AXUIElementRef)bar, want_ch, want_ax_mods, 0, &budget, &match, &saw_disabled);
+        // If the app DOES have this shortcut in its menu bar, but NSMenu validation reports it
+        // disabled only because the document window isn't primed as mainWindow in background
+        // (e.g. TextEdit Edit > Select All / File > Save), prime the background window once and retry.
+        if (!found && saw_disabled && window_id != 0) {
+            (void)cua_hal_prime_window(pid, window_id, true);
+            usleep(25 * 1000);
+            budget = 320;
+            found = ax_menu_walk_shortcut((AXUIElementRef)bar, want_ch, want_ax_mods, 0, &budget, &match, NULL);
+        }
+        CFRelease(bar);
+        CFRelease(app);
+        if (!found || !match) return CUA_ACT_FAILED;
+
+        AXError perr = AXUIElementPerformAction(match, kAXPressAction);
+        CFRelease(match);
+        if (perr == kAXErrorSuccess) {
+            copy_lit(method_out, method_cap, "ax_menu_shortcut");
+            return CUA_ACT_OK_VERIFIED;
+        }
         return CUA_ACT_FAILED;
     }
 }
@@ -2153,6 +2413,11 @@ static CGImageRef cua_capture_window_cgimage(uint32_t window_id, int32_t max_w, 
     }
 }
 
+// For the recorder: one window's pixels as a +1 image with its alpha intact.
+CGImageRef cua_capture_window_image(uint32_t window_id, int32_t max_w, int32_t max_h) {
+    return cua_capture_window_cgimage(window_id, max_w, max_h);
+}
+
 // Encodes `img` (optionally downscaled + Set-of-Marks annotated) into a malloc'd JPEG buffer.
 int32_t cua_encode_cgimage_jpeg(
     CGImageRef img,
@@ -2285,6 +2550,52 @@ int32_t cua_encode_cgimage_jpeg(
     }
 }
 
+typedef struct {
+    uint32_t wid;
+    float    x, y, w, h;
+} CuaPhoneRectSlot;
+
+static pthread_mutex_t g_phone_rect_mu = PTHREAD_MUTEX_INITIALIZER;
+static CuaPhoneRectSlot g_phone_rect_cache[8];
+
+static void cua_phone_rect_put(uint32_t wid, float x, float y, float w, float h) {
+    if (wid == 0 || w < 0.08f || h < 0.15f) return;
+    pthread_mutex_lock(&g_phone_rect_mu);
+    int slot = 0;
+    for (int i = 0; i < 8; i++) {
+        if (g_phone_rect_cache[i].wid == wid || g_phone_rect_cache[i].wid == 0) {
+            slot = i;
+            break;
+        }
+    }
+    g_phone_rect_cache[slot].wid = wid;
+    g_phone_rect_cache[slot].x = x;
+    g_phone_rect_cache[slot].y = y;
+    g_phone_rect_cache[slot].w = w;
+    g_phone_rect_cache[slot].h = h;
+    pthread_mutex_unlock(&g_phone_rect_mu);
+}
+
+bool cua_hal_get_mirror_phone_rect(uint32_t window_id, float *out_x, float *out_y, float *out_w, float *out_h) {
+    if (window_id == 0) return false;
+    bool ok = false;
+    pthread_mutex_lock(&g_phone_rect_mu);
+    for (int i = 0; i < 8; i++) {
+        if (g_phone_rect_cache[i].wid == window_id && g_phone_rect_cache[i].w > 0.08f && g_phone_rect_cache[i].h > 0.15f) {
+            if (out_x) *out_x = g_phone_rect_cache[i].x;
+            if (out_y) *out_y = g_phone_rect_cache[i].y;
+            if (out_w) *out_w = g_phone_rect_cache[i].w;
+            if (out_h) *out_h = g_phone_rect_cache[i].h;
+            ok = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_phone_rect_mu);
+    return ok;
+}
+
+static bool cua_find_uniform_canvas_content_rect(CGImageRef img, CGRect *out_rect);
+
 int32_t cua_hal_capture_window_jpeg(
     uint32_t window_id,
     int32_t max_dim,
@@ -2301,6 +2612,311 @@ int32_t cua_hal_capture_window_jpeg(
     int32_t n = cua_encode_cgimage_jpeg(img, dim, quality, som_boxes, som_count, out_bytes, out_w, out_h);
     CGImageRelease(img);
     return n;
+}
+
+int32_t cua_hal_capture_window_jpeg_region(
+    uint32_t window_id,
+    int32_t max_dim,
+    int32_t quality,
+    float crop_x,
+    float crop_y,
+    float crop_w,
+    float crop_h,
+    bool trim_canvas,
+    const CuaSomBox *som_boxes,
+    int32_t som_count,
+    uint8_t **out_bytes,
+    int32_t *out_w,
+    int32_t *out_h
+) {
+    int32_t dim = (max_dim > 64) ? max_dim : 1280;
+    CGImageRef img = cua_capture_window_cgimage(window_id, 2200, 2000);
+    if (!img) return 0;
+    @autoreleasepool {
+        float cx = fmaxf(0.0f, fminf(0.95f, crop_x));
+        float cy = fmaxf(0.0f, fminf(0.95f, crop_y));
+        float cw = (crop_w > 0.05f) ? fminf(crop_w, 1.0f - cx) : (1.0f - cx);
+        float ch = (crop_h > 0.05f) ? fminf(crop_h, 1.0f - cy) : (1.0f - cy);
+
+        CGImageRef work_img = img;
+        CGImageRef owned_crop = NULL;
+        CGImageRef owned_trim = NULL;
+        size_t full_w = CGImageGetWidth(img);
+        size_t full_h = CGImageGetHeight(img);
+        bool do_crop = (cx > 0.001f || cy > 0.001f || cw < 0.999f || ch < 0.999f);
+        if (do_crop && full_w > 32 && full_h > 32) {
+            CGRect r = CGRectMake(
+                floor((double)full_w * cx),
+                floor((double)full_h * cy),
+                fmax(16.0, floor((double)full_w * cw)),
+                fmax(16.0, floor((double)full_h * ch))
+            );
+            owned_crop = CGImageCreateWithImageInRect(img, r);
+            if (owned_crop) {
+                work_img = owned_crop;
+                cx = (float)(r.origin.x / (double)full_w);
+                cy = (float)(r.origin.y / (double)full_h);
+                cw = (float)(r.size.width / (double)full_w);
+                ch = (float)(r.size.height / (double)full_h);
+            } else {
+                cx = 0.0f; cy = 0.0f; cw = 1.0f; ch = 1.0f;
+            }
+        } else {
+            cx = 0.0f; cy = 0.0f; cw = 1.0f; ch = 1.0f;
+        }
+
+        if (trim_canvas) {
+            CGRect trim_r = CGRectZero;
+            if (cua_find_uniform_canvas_content_rect(work_img, &trim_r)) {
+                size_t ww = CGImageGetWidth(work_img);
+                size_t wh = CGImageGetHeight(work_img);
+                owned_trim = CGImageCreateWithImageInRect(work_img, trim_r);
+                if (owned_trim && ww > 0 && wh > 0) {
+                    cx = cx + (float)(trim_r.origin.x / (double)ww) * cw;
+                    cy = cy + (float)(trim_r.origin.y / (double)wh) * ch;
+                    cw = (float)(trim_r.size.width / (double)ww) * cw;
+                    ch = (float)(trim_r.size.height / (double)wh) * ch;
+                    work_img = owned_trim;
+                    cua_phone_rect_put(window_id, cx, cy, cw, ch);
+                }
+            }
+        }
+
+        // Remap Set-of-Marks boxes from full-window 0..1 coordinates into the cropped phone frame.
+        CuaSomBox remapped[128];
+        int32_t rcount = 0;
+        if (som_boxes && som_count > 0 && cw > 0.01f && ch > 0.01f) {
+            for (int32_t i = 0; i < som_count && rcount < 128; i++) {
+                CuaSomBox b = som_boxes[i];
+                float bx = (b.x - cx) / cw;
+                float by = (b.y - cy) / ch;
+                float bw = b.w / cw;
+                float bh = b.h / ch;
+                if (bx + bw <= 0.0f || by + bh <= 0.0f || bx >= 1.0f || by >= 1.0f) continue;
+                remapped[rcount].x = fmaxf(0.0f, bx);
+                remapped[rcount].y = fmaxf(0.0f, by);
+                remapped[rcount].w = fminf(1.0f - remapped[rcount].x, bw);
+                remapped[rcount].h = fminf(1.0f - remapped[rcount].y, bh);
+                remapped[rcount].ref = b.ref;
+                rcount++;
+            }
+        }
+
+        int32_t n = cua_encode_cgimage_jpeg(
+            work_img, dim, quality,
+            rcount > 0 ? remapped : NULL, rcount,
+            out_bytes, out_w, out_h
+        );
+        if (owned_trim) CGImageRelease(owned_trim);
+        if (owned_crop) CGImageRelease(owned_crop);
+        CGImageRelease(img);
+        return n;
+    }
+}
+
+static int32_t cua_stitch_filmstrip_jpeg(
+    CGImageRef *frames,
+    int32_t got,
+    int32_t cap_w,
+    int32_t quality,
+    uint8_t **out_bytes,
+    int32_t *out_w,
+    int32_t *out_h
+) {
+    if (!frames || got <= 0 || !out_bytes) return 0;
+    if (got == 1) {
+        return cua_encode_cgimage_jpeg(frames[0], cap_w, quality, NULL, 0, out_bytes, out_w, out_h);
+    }
+
+    size_t fw0 = CGImageGetWidth(frames[0]);
+    size_t fh0 = CGImageGetHeight(frames[0]);
+    if (fw0 == 0 || fh0 == 0) return 0;
+
+    const int32_t gap = 8;
+    int32_t max_tile_w = (cap_w - gap * (got - 1)) / got;
+    if (max_tile_w < 64) max_tile_w = 64;
+    double scale = fmin(1.0, (double)max_tile_w / (double)fw0);
+    size_t tile_w = (size_t)fmax(32.0, round((double)fw0 * scale));
+    size_t tile_h = (size_t)fmax(32.0, round((double)fh0 * scale));
+    if (tile_h > 960) {
+        double hs = 960.0 / (double)tile_h;
+        tile_h = 960;
+        tile_w = (size_t)fmax(32.0, round((double)tile_w * hs));
+    }
+
+    size_t strip_w = tile_w * (size_t)got + (size_t)(gap * (got - 1));
+    size_t strip_h = tile_h;
+
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(
+        NULL, strip_w, strip_h, 8, strip_w * 4, cs,
+        (CGBitmapInfo)(kCGBitmapByteOrder32Big | kCGImageAlphaPremultipliedLast)
+    );
+    CGColorSpaceRelease(cs);
+    if (!ctx) return 0;
+
+    CGContextSetRGBFillColor(ctx, 0.08, 0.08, 0.09, 1.0);
+    CGContextFillRect(ctx, CGRectMake(0, 0, (CGFloat)strip_w, (CGFloat)strip_h));
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+
+    NSFont *font = [NSFont monospacedSystemFontOfSize:13.0 weight:NSFontWeightSemibold];
+    NSDictionary *attrs = @{
+        NSFontAttributeName: font,
+        NSForegroundColorAttributeName: [NSColor whiteColor],
+    };
+    CGColorRef badge_bg = CGColorCreateSRGB(0.07, 0.09, 0.11, 0.86);
+    CGColorRef badge_border = CGColorCreateSRGB(1.0, 1.0, 1.0, 0.24);
+    NSGraphicsContext *nsctx = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext:nsctx];
+
+    for (int32_t f = 0; f < got; f++) {
+        CGFloat ox = (CGFloat)f * (CGFloat)(tile_w + (size_t)gap);
+        CGContextDrawImage(ctx, CGRectMake(ox, 0, (CGFloat)tile_w, (CGFloat)tile_h), frames[f]);
+
+        NSString *lbl = [NSString stringWithFormat:@"%d", f + 1];
+        CGSize ts = [lbl sizeWithAttributes:attrs];
+        CGFloat bw = fmax(22.0, ts.width + 12.0);
+        CGFloat bh = fmax(22.0, ts.height + 6.0);
+        CGFloat bx = ox + 8.0;
+        CGFloat by = (CGFloat)tile_h - bh - 8.0;
+        CGRect pill = CGRectMake(bx, by, bw, bh);
+        CGPathRef pp = CGPathCreateWithRoundedRect(pill, 6.0, 6.0, NULL);
+        CGContextSetFillColorWithColor(ctx, badge_bg);
+        CGContextAddPath(ctx, pp);
+        CGContextFillPath(ctx);
+        CGContextSetStrokeColorWithColor(ctx, badge_border);
+        CGContextSetLineWidth(ctx, 1.0);
+        CGContextAddPath(ctx, pp);
+        CGContextStrokePath(ctx);
+        CGPathRelease(pp);
+        [lbl drawAtPoint:NSMakePoint(bx + (bw - ts.width) * 0.5, by + (bh - ts.height) * 0.5) withAttributes:attrs];
+    }
+
+    [NSGraphicsContext restoreGraphicsState];
+    CGColorRelease(badge_bg);
+    CGColorRelease(badge_border);
+
+    CGImageRef strip_img = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    if (!strip_img) return 0;
+
+    NSMutableData *buf = [NSMutableData dataWithCapacity:65536];
+    CGImageDestinationRef dst = CGImageDestinationCreateWithData(
+        (__bridge CFMutableDataRef)buf,
+        (__bridge CFStringRef)UTTypeJPEG.identifier,
+        1,
+        NULL
+    );
+    int32_t out_len = 0;
+    if (dst) {
+        double q = (quality > 10 && quality <= 100) ? ((double)quality / 100.0) : 0.70;
+        NSDictionary *opts = @{ (__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @(q) };
+        CGImageDestinationAddImage(dst, strip_img, (__bridge CFDictionaryRef)opts);
+        if (CGImageDestinationFinalize(dst) && buf.length > 0) {
+            uint8_t *copy = (uint8_t *)malloc(buf.length);
+            if (copy) {
+                memcpy(copy, buf.bytes, buf.length);
+                *out_bytes = copy;
+                out_len = (int32_t)buf.length;
+                if (out_w) *out_w = (int32_t)strip_w;
+                if (out_h) *out_h = (int32_t)strip_h;
+            }
+        }
+        CFRelease(dst);
+    }
+    CGImageRelease(strip_img);
+    return out_len;
+}
+
+int32_t cua_hal_capture_window_filmstrip_jpeg(
+    uint32_t window_id,
+    int32_t max_width,
+    int32_t quality,
+    float crop_x,
+    float crop_y,
+    float crop_w,
+    float crop_h,
+    bool trim_canvas,
+    int32_t frame_count,
+    int32_t interval_ms,
+    uint8_t **out_bytes,
+    int32_t *out_w,
+    int32_t *out_h
+) {
+    if (!out_bytes || window_id == 0) return 0;
+    *out_bytes = NULL;
+    if (out_w) *out_w = 0;
+    if (out_h) *out_h = 0;
+
+    int32_t nframes = frame_count < 2 ? 2 : (frame_count > 4 ? 4 : frame_count);
+    int32_t iv_ms = interval_ms < 150 ? 150 : (interval_ms > 2000 ? 2000 : interval_ms);
+    int32_t cap_w = (max_width >= 240) ? max_width : 1440;
+
+    @autoreleasepool {
+        CGImageRef frames[4] = { NULL, NULL, NULL, NULL };
+        int32_t got = 0;
+        bool has_trim = false;
+        CGRect cached_trim = CGRectZero;
+        size_t cached_ww = 0, cached_wh = 0;
+
+        float cx = fmaxf(0.0f, fminf(0.95f, crop_x));
+        float cy = fmaxf(0.0f, fminf(0.95f, crop_y));
+        float cw = (crop_w > 0.05f) ? fminf(crop_w, 1.0f - cx) : (1.0f - cx);
+        float ch = (crop_h > 0.05f) ? fminf(crop_h, 1.0f - cy) : (1.0f - cy);
+        bool do_crop = (cx > 0.001f || cy > 0.001f || cw < 0.999f || ch < 0.999f);
+
+        for (int32_t f = 0; f < nframes; f++) {
+            if (f > 0) usleep((useconds_t)iv_ms * 1000);
+            CGImageRef raw = cua_capture_window_cgimage(window_id, 1440, 1440);
+            if (!raw) continue;
+
+            CGImageRef work_img = raw;
+            CGImageRef owned_crop = NULL;
+            CGImageRef owned_trim = NULL;
+            size_t full_w = CGImageGetWidth(raw);
+            size_t full_h = CGImageGetHeight(raw);
+            if (do_crop && full_w > 32 && full_h > 32) {
+                CGRect r = CGRectMake(
+                    floor((double)full_w * cx),
+                    floor((double)full_h * cy),
+                    fmax(16.0, floor((double)full_w * cw)),
+                    fmax(16.0, floor((double)full_h * ch))
+                );
+                owned_crop = CGImageCreateWithImageInRect(raw, r);
+                if (owned_crop) work_img = owned_crop;
+            }
+            if (trim_canvas) {
+                size_t ww = CGImageGetWidth(work_img);
+                size_t wh = CGImageGetHeight(work_img);
+                CGRect trim_r = CGRectZero;
+                bool ok_trim = false;
+                if (has_trim && ww == cached_ww && wh == cached_wh) {
+                    trim_r = cached_trim;
+                    ok_trim = true;
+                } else if (cua_find_uniform_canvas_content_rect(work_img, &trim_r)) {
+                    cached_trim = trim_r;
+                    cached_ww = ww;
+                    cached_wh = wh;
+                    has_trim = true;
+                    ok_trim = true;
+                }
+                if (ok_trim) {
+                    owned_trim = CGImageCreateWithImageInRect(work_img, trim_r);
+                    if (owned_trim) work_img = owned_trim;
+                }
+            }
+            CGImageRetain(work_img);
+            frames[got++] = work_img;
+            if (owned_trim) CGImageRelease(owned_trim);
+            if (owned_crop) CGImageRelease(owned_crop);
+            CGImageRelease(raw);
+        }
+
+        int32_t out_len = cua_stitch_filmstrip_jpeg(frames, got, cap_w, quality, out_bytes, out_w, out_h);
+        for (int32_t f = 0; f < got; f++) CGImageRelease(frames[f]);
+        return out_len;
+    }
 }
 
 void cua_hal_free_bytes(uint8_t *ptr) {
@@ -2446,12 +3062,495 @@ static bool cua_find_uniform_canvas_content_rect(CGImageRef img, CGRect *out_rec
     return true;
 }
 
-static int32_t cua_ocr_cgimage_region(
+// Lightweight (<0.5ms) visual control grounding on a tightly trimmed mirrored iPhone frame:
+// 1. Detects unlabeled top nav-bar icons (left back/close, right Search/More) when no OCR text sits there.
+// 2. Detects bottom rounded chat/DM/search input composer pills (empty OR pre-filled) and emits a
+//    clickable CUA_ROLE_TEXT_FIELD ("Composer") so agents can target `role:"input"` without raw coords.
+static void cua_append_mirror_visual_controls(
+    CGImageRef phone_img,
+    float cx, float cy, float cw, float ch,
+    CuaRawNode *out, int32_t *io_count, int32_t cap
+) {
+    if (!phone_img || !out || !io_count || *io_count >= cap) return;
+    size_t iw = CGImageGetWidth(phone_img);
+    size_t ih = CGImageGetHeight(phone_img);
+    if (iw < 120 || ih < 220 || ih < iw) return; // portrait phone frame only
+
+    const size_t pw = 96, ph = 192;
+    uint8_t buf[96 * 192 * 4];
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(
+        buf, pw, ph, 8, pw * 4, cs,
+        (CGBitmapInfo)(kCGBitmapByteOrder32Big | kCGImageAlphaPremultipliedLast)
+    );
+    CGColorSpaceRelease(cs);
+    if (!ctx) return;
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)pw, (CGFloat)ph), phone_img);
+    CGContextRelease(ctx);
+
+    int32_t ocr_n = *io_count;
+    // 1. Top nav-bar unlabeled icons (inset past the rounded black iPhone bezel:
+    //    y in 0.092..0.145, left x in 0.080..0.175, right x in 0.820..0.925).
+    struct { float x0, x1; const char *label; } nav_slots[2] = {
+        { 0.080f, 0.148f, "top-left icon" },
+        { 0.820f, 0.925f, "top-right icon" },
+    };
+    const float nav_y0 = 0.092f, nav_y1 = 0.145f;
+    for (int s = 0; s < 2 && *io_count < cap; s++) {
+        float wx0 = cx + nav_slots[s].x0 * cw, wx1 = cx + nav_slots[s].x1 * cw;
+        float wy0 = cy + nav_y0 * ch, wy1 = cy + nav_y1 * ch;
+        bool has_ocr = false;
+        for (int32_t i = 0; i < ocr_n; i++) {
+            float nx0 = out[i].x, nx1 = out[i].x + out[i].w;
+            float ny0 = out[i].y, ny1 = out[i].y + out[i].h;
+            if (nx1 > wx0 && nx0 < wx1 && ny1 > wy0 && ny0 < wy1) {
+                has_ocr = true;
+                break;
+            }
+        }
+        if (has_ocr) continue;
+        size_t bgx = (s == 0) ? (size_t)(0.21f * pw) : (size_t)(0.77f * pw);
+        size_t bgy = (size_t)(0.118f * ph);
+        const uint8_t *bgp = buf + (bgy * pw + bgx) * 4;
+        int br = bgp[0], bg = bgp[1], bb = bgp[2];
+
+        size_t px0 = (size_t)(nav_slots[s].x0 * pw), px1 = (size_t)(nav_slots[s].x1 * pw);
+        size_t py0 = (size_t)(nav_y0 * ph), py1 = (size_t)(nav_y1 * ph);
+        int total = 0, ink = 0;
+        double sum_x = 0.0, sum_y = 0.0;
+        for (size_t y = py0; y < py1; y++) {
+            const uint8_t *row = buf + y * pw * 4;
+            for (size_t x = px0; x < px1; x++) {
+                const uint8_t *p = row + x * 4;
+                total++;
+                int diff = abs((int)p[0] - br) + abs((int)p[1] - bg) + abs((int)p[2] - bb);
+                if (diff > 75) {
+                    ink++;
+                    sum_x += (double)x;
+                    sum_y += (double)y;
+                }
+            }
+        }
+        if (total > 0 && ink * 200 >= total * 3 && ink * 100 <= total * 55) {
+            float icx = (float)((sum_x / (double)ink) / (double)pw);
+            float icy = (float)((sum_y / (double)ink) / (double)ph);
+            CuaRawNode *n = &out[(*io_count)++];
+            memset(n, 0, sizeof(*n));
+            n->role = CUA_ROLE_BUTTON;
+            n->flags = CUA_FLAG_ENABLED | CUA_FLAG_OCR_DERIVED;
+            n->x = cx + fmaxf(0.06f, icx - 0.040f) * cw;
+            n->y = cy + fmaxf(0.08f, icy - 0.022f) * ch;
+            n->w = 0.08f * cw;
+            n->h = 0.044f * ch;
+            copy_lit(n->label, sizeof(n->label), nav_slots[s].label);
+        }
+    }
+
+    // 2. Bottom input composer pill (y in 0.80..0.955, x in 0.10..0.78):
+    // Detects subtle rounded pill containers (e.g. #F1F1F2 on white or #2C2C2E on black)
+    // whether empty ("Mensaje...") or pre-filled with multi-line draft text.
+    bool has_composer = false;
+    float comp_py_top = 0.0f, comp_py_h = 0.0f;
+    size_t comp_r0 = 0, comp_r1 = 0;
+    if (*io_count < cap) {
+        const uint8_t *pbg = buf + ((size_t)(0.72f * ph) * pw + (size_t)(0.50f * pw)) * 4;
+        int pr = pbg[0], pg = pbg[1], pb = pbg[2];
+        size_t bx0 = (size_t)(0.12f * pw), bx1 = (size_t)(0.74f * pw);
+        size_t by0 = (size_t)(0.81f * ph), by1 = (size_t)(0.945f * ph);
+        size_t first_row = ph, last_row = 0;
+        int pill_rows = 0;
+        for (size_t y = by0; y < by1; y++) {
+            const uint8_t *row = buf + y * pw * 4;
+            int hit = 0, span = (int)(bx1 - bx0);
+            for (size_t x = bx0; x < bx1; x++) {
+                const uint8_t *p = row + x * 4;
+                int d = abs((int)p[0] - pr) + abs((int)p[1] - pg) + abs((int)p[2] - pb);
+                if (d >= 14) hit++;
+            }
+            if (span > 0 && hit * 100 >= span * 55) {
+                if (first_row == ph) first_row = y;
+                last_row = y;
+                pill_rows++;
+            }
+        }
+        if (pill_rows >= 6 && last_row > first_row + 5 && (last_row - first_row) <= 32) {
+            size_t mid_y = (first_row + last_row) / 2;
+            const uint8_t *lg = buf + (mid_y * pw + (size_t)(0.078f * pw)) * 4;
+            const uint8_t *rg = buf + (mid_y * pw + (size_t)(0.922f * pw)) * 4;
+            int ld = abs((int)lg[0] - pr) + abs((int)lg[1] - pg) + abs((int)lg[2] - pb);
+            int rd = abs((int)rg[0] - pr) + abs((int)rg[1] - pg) + abs((int)rg[2] - pb);
+            if (ld <= 28 && rd <= 28) {
+                float py_top = (float)first_row / (float)ph;
+                float py_h = (float)(last_row - first_row + 1) / (float)ph;
+                CuaRawNode *n = &out[(*io_count)++];
+                memset(n, 0, sizeof(*n));
+                n->role = CUA_ROLE_TEXT_FIELD;
+                n->flags = CUA_FLAG_ENABLED | CUA_FLAG_EDITABLE | CUA_FLAG_OCR_DERIVED;
+                n->x = cx + 0.10f * cw;
+                n->y = cy + py_top * ch;
+                n->w = 0.68f * cw;
+                n->h = py_h * ch;
+                copy_lit(n->label, sizeof(n->label), "Composer");
+                has_composer = true;
+                comp_py_top = py_top;
+                comp_py_h = py_h;
+                comp_r0 = first_row;
+                comp_r1 = last_row;
+            }
+        }
+    }
+
+    // Helper block: returns true if any Vision OCR node overlaps phone-relative box [px0,px1]x[py0,py1].
+    BOOL (^ocr_overlaps)(float, float, float, float) = ^BOOL(float rx0, float rx1, float ry0, float ry1) {
+        float wx0 = cx + rx0 * cw, wx1 = cx + rx1 * cw;
+        float wy0 = cy + ry0 * ch, wy1 = cy + ry1 * ch;
+        for (int32_t i = 0; i < ocr_n; i++) {
+            float nx0 = out[i].x, nx1 = out[i].x + out[i].w;
+            float ny0 = out[i].y, ny1 = out[i].y + out[i].h;
+            if (nx1 > wx0 && nx0 < wx1 && ny1 > wy0 && ny0 < wy1) return YES;
+        }
+        return NO;
+    };
+
+    // 3. Send button: saturated colored circle/pill immediately right of a detected Composer
+    //    (x in [0.80, 0.94] in the same y band as Composer, e.g. blue/pink/green send button).
+    if (has_composer && *io_count < cap && !ocr_overlaps(0.79f, 0.95f, comp_py_top, comp_py_top + comp_py_h)) {
+        size_t sx0 = (size_t)(0.80f * pw), sx1 = (size_t)(0.94f * pw);
+        size_t sy0 = comp_r0, sy1 = comp_r1 + 1;
+        if (sy1 > ph) sy1 = ph;
+        int total = 0, sat_px = 0;
+        double sum_x = 0.0, sum_y = 0.0;
+        for (size_t y = sy0; y < sy1; y++) {
+            const uint8_t *row = buf + y * pw * 4;
+            for (size_t x = sx0; x < sx1; x++) {
+                const uint8_t *p = row + x * 4;
+                total++;
+                int r = p[0], g = p[1], b = p[2];
+                int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+                int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+                int sat = mx - mn;
+                if (sat >= 55 && mx >= 90) {
+                    sat_px++;
+                    sum_x += (double)x;
+                    sum_y += (double)y;
+                }
+            }
+        }
+        if (total > 0 && sat_px >= 8 && sat_px * 100 >= total * 8 && sat_px * 100 <= total * 92) {
+            float scx = (float)((sum_x / (double)sat_px) / (double)pw);
+            float scy = (float)((sum_y / (double)sat_px) / (double)ph);
+            CuaRawNode *n = &out[(*io_count)++];
+            memset(n, 0, sizeof(*n));
+            n->role = CUA_ROLE_BUTTON;
+            n->flags = CUA_FLAG_ENABLED | CUA_FLAG_OCR_DERIVED;
+            n->x = cx + fmaxf(0.78f, scx - 0.042f) * cw;
+            n->y = cy + fmaxf(0.78f, scy - 0.024f) * ch;
+            n->w = 0.084f * cw;
+            n->h = 0.048f * ch;
+            copy_lit(n->label, sizeof(n->label), "Send");
+        }
+    }
+
+    // 4. Bottom iOS tab bar unlabeled icons ("tab-bar icon 1" .. "tab-bar icon 5"):
+    //    Only when y in [0.90, 0.97] has a uniform tab-bar background, no Composer occupies
+    //    that band, and slots contain distinct icon ink without overlapping OCR labels.
+    if (*io_count < cap && !(has_composer && (comp_py_top + comp_py_h) > 0.87f)) {
+        const float probe_xs[5] = { 0.10f, 0.28f, 0.50f, 0.72f, 0.90f };
+        int br_s[5], bg_s[5], bb_s[5];
+        size_t bar_y = (size_t)(0.906f * ph);
+        for (int i = 0; i < 5; i++) {
+            const uint8_t *p = buf + (bar_y * pw + (size_t)(probe_xs[i] * pw)) * 4;
+            br_s[i] = p[0]; bg_s[i] = p[1]; bb_s[i] = p[2];
+        }
+        int bar_bg_idx = -1;
+        for (int i = 0; i < 5; i++) {
+            int matches = 0;
+            for (int j = 0; j < 5; j++) {
+                int d = abs(br_s[i] - br_s[j]) + abs(bg_s[i] - bg_s[j]) + abs(bb_s[i] - bb_s[j]);
+                if (d <= 28) matches++;
+            }
+            if (matches >= 3) { bar_bg_idx = i; break; }
+        }
+        if (bar_bg_idx >= 0) {
+            int br = br_s[bar_bg_idx], bg = bg_s[bar_bg_idx], bb = bb_s[bar_bg_idx];
+            // Confirm lower bar row (~0.952) also matches the bar background.
+            size_t low_y = (size_t)(0.952f * ph);
+            int low_match = 0;
+            const float low_xs[3] = { 0.10f, 0.50f, 0.90f };
+            for (int i = 0; i < 3; i++) {
+                const uint8_t *p = buf + (low_y * pw + (size_t)(low_xs[i] * pw)) * 4;
+                if (abs((int)p[0] - br) + abs((int)p[1] - bg) + abs((int)p[2] - bb) <= 35) low_match++;
+            }
+            if (low_match >= 2) {
+                bool slot_icon[5] = { false, false, false, false, false };
+                float slot_cx[5] = { 0 }, slot_cy[5] = { 0 };
+                int ocr_slots = 0, icon_slots = 0;
+                for (int k = 0; k < 5; k++) {
+                    float sx0 = 0.06f + (float)k * 0.176f;
+                    float sx1 = sx0 + 0.176f;
+                    if (ocr_overlaps(sx0, sx1, 0.895f, 0.980f)) {
+                        ocr_slots++;
+                        continue;
+                    }
+                    size_t ix0 = (size_t)((sx0 + 0.025f) * pw);
+                    size_t ix1 = (size_t)((sx1 - 0.025f) * pw);
+                    size_t iy0 = (size_t)(0.902f * ph);
+                    size_t iy1 = (size_t)(0.960f * ph);
+                    int total = 0, ink = 0;
+                    double sum_x = 0.0, sum_y = 0.0;
+                    for (size_t y = iy0; y < iy1; y++) {
+                        const uint8_t *row = buf + y * pw * 4;
+                        for (size_t x = ix0; x < ix1; x++) {
+                            const uint8_t *p = row + x * 4;
+                            total++;
+                            int d = abs((int)p[0] - br) + abs((int)p[1] - bg) + abs((int)p[2] - bb);
+                            if (d > 60) {
+                                ink++;
+                                sum_x += (double)x;
+                                sum_y += (double)y;
+                            }
+                        }
+                    }
+                    if (total > 0 && ink * 100 >= total * 4 && ink * 100 <= total * 68) {
+                        slot_icon[k] = true;
+                        slot_cx[k] = (float)((sum_x / (double)ink) / (double)pw);
+                        slot_cy[k] = (float)((sum_y / (double)ink) / (double)ph);
+                        icon_slots++;
+                    }
+                }
+                if (icon_slots > 0 && (ocr_slots + icon_slots) >= 2 && (ocr_slots > 0 || icon_slots >= 3)) {
+                    for (int k = 0; k < 5 && *io_count < cap; k++) {
+                        if (!slot_icon[k]) continue;
+                        CuaRawNode *n = &out[(*io_count)++];
+                        memset(n, 0, sizeof(*n));
+                        n->role = CUA_ROLE_BUTTON;
+                        n->flags = CUA_FLAG_ENABLED | CUA_FLAG_OCR_DERIVED;
+                        n->x = cx + fmaxf(0.05f, slot_cx[k] - 0.045f) * cw;
+                        n->y = cy + fmaxf(0.89f, slot_cy[k] - 0.025f) * ch;
+                        n->w = 0.090f * cw;
+                        n->h = 0.050f * ch;
+                        snprintf(n->label, sizeof(n->label), "tab-bar icon %d", k + 1);
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Right-side vertical engagement rail (TikTok/Reels/Shorts, "rail icon 1".."rail icon 4"):
+    //    Only on full-bleed dark/video screens (non-white background) in x in [0.83, 0.95],
+    //    y in [0.45, 0.85] where icons do not overlap OCR nodes.
+    if (!has_composer && *io_count < cap) {
+        const float gxs[4] = { 0.15f, 0.35f, 0.50f, 0.65f };
+        const float gys[4] = { 0.25f, 0.40f, 0.55f, 0.70f };
+        int bright_neutral = 0;
+        long luma_sum = 0;
+        for (int yi = 0; yi < 4; yi++) {
+            size_t sy = (size_t)(gys[yi] * ph);
+            for (int xi = 0; xi < 4; xi++) {
+                size_t sx = (size_t)(gxs[xi] * pw);
+                const uint8_t *p = buf + (sy * pw + sx) * 4;
+                int r = p[0], g = p[1], b = p[2];
+                int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+                int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+                int lum = (r * 77 + g * 150 + b * 29) >> 8;
+                luma_sum += lum;
+                if (r > 215 && g > 215 && b > 215 && (mx - mn) < 25) bright_neutral++;
+            }
+        }
+        int mean_luma = (int)(luma_sum / 16);
+        if (bright_neutral < 8 && mean_luma <= 195) {
+            bool band_hit[4] = { false, false, false, false };
+            float band_cx[4] = { 0 }, band_cy[4] = { 0 };
+            int rail_hits = 0;
+            for (int b = 0; b < 4; b++) {
+                float by0 = 0.45f + (float)b * 0.10f;
+                float icon_y1 = by0 + 0.068f;
+                if (ocr_overlaps(0.83f, 0.95f, by0, icon_y1)) continue;
+                size_t ref_x = (size_t)(0.76f * pw);
+                size_t ref_y = (size_t)((by0 + 0.036f) * ph);
+                const uint8_t *refp = buf + (ref_y * pw + ref_x) * 4;
+                int rr = refp[0], rg = refp[1], rb = refp[2];
+
+                size_t rx0 = (size_t)(0.845f * pw), rx1 = (size_t)(0.935f * pw);
+                size_t ry0 = (size_t)((by0 + 0.008f) * ph), ry1 = (size_t)(icon_y1 * ph);
+                int total = 0, hits = 0;
+                double sum_x = 0.0, sum_y = 0.0;
+                for (size_t y = ry0; y < ry1; y++) {
+                    const uint8_t *row = buf + y * pw * 4;
+                    for (size_t x = rx0; x < rx1; x++) {
+                        const uint8_t *p = row + x * 4;
+                        total++;
+                        int r = p[0], g = p[1], bval = p[2];
+                        int mx = r > g ? (r > bval ? r : bval) : (g > bval ? g : bval);
+                        int mn = r < g ? (r < bval ? r : bval) : (g < bval ? g : bval);
+                        int lum = (r * 77 + g * 150 + bval * 29) >> 8;
+                        int sat = mx - mn;
+                        int bgd = abs(r - rr) + abs(g - rg) + abs(bval - rb);
+                        if (bgd > 50 && (lum > 185 || sat > 70 || bgd > 95)) {
+                            hits++;
+                            sum_x += (double)x;
+                            sum_y += (double)y;
+                        }
+                    }
+                }
+                if (total > 0 && hits * 100 >= total * 8 && hits * 100 <= total * 75) {
+                    band_hit[b] = true;
+                    band_cx[b] = (float)((sum_x / (double)hits) / (double)pw);
+                    band_cy[b] = (float)((sum_y / (double)hits) / (double)ph);
+                    rail_hits++;
+                }
+            }
+            if (rail_hits >= 2) {
+                int idx = 1;
+                for (int b = 0; b < 4 && *io_count < cap; b++) {
+                    if (!band_hit[b]) continue;
+                    CuaRawNode *n = &out[(*io_count)++];
+                    memset(n, 0, sizeof(*n));
+                    n->role = CUA_ROLE_BUTTON;
+                    n->flags = CUA_FLAG_ENABLED | CUA_FLAG_OCR_DERIVED;
+                    n->x = cx + fmaxf(0.81f, band_cx[b] - 0.045f) * cw;
+                    n->y = cy + fmaxf(0.43f, band_cy[b] - 0.025f) * ch;
+                    n->w = 0.090f * cw;
+                    n->h = 0.050f * ch;
+                    snprintf(n->label, sizeof(n->label), "rail icon %d", idx++);
+                }
+            }
+        }
+    }
+
+    // 6. Modal sheet grabber / close ("sheet grabber", "close modal"):
+    //    Detects a dimmed top backdrop above a contrasting sheet edge, then checks for a
+    //    centered top grabber pill or top-right unlabeled close icon when not in OCR.
+    if (*io_count < cap) {
+        size_t top_y = (size_t)(0.14f * ph);
+        const size_t cols[3] = { (size_t)(0.25f * pw), (size_t)(0.50f * pw), (size_t)(0.75f * pw) };
+        int tr[3], tg[3], tb[3], tlum[3];
+        bool dimmed_top = true;
+        for (int c = 0; c < 3; c++) {
+            const uint8_t *p = buf + (top_y * pw + cols[c]) * 4;
+            tr[c] = p[0]; tg[c] = p[1]; tb[c] = p[2];
+            tlum[c] = (tr[c] * 77 + tg[c] * 150 + tb[c] * 29) >> 8;
+            if (tlum[c] >= 90) dimmed_top = false;
+        }
+        if (dimmed_top) {
+            size_t sheet_row = 0;
+            int sr = 0, sg = 0, sb = 0;
+            size_t scan_y0 = (size_t)(0.24f * ph);
+            size_t scan_y1 = (size_t)(0.62f * ph);
+            for (size_t y = scan_y0; y < scan_y1; y++) {
+                const uint8_t *p0 = buf + (y * pw + cols[0]) * 4;
+                const uint8_t *p1 = buf + (y * pw + cols[1]) * 4;
+                const uint8_t *p2 = buf + (y * pw + cols[2]) * 4;
+                int l0 = (p0[0] * 77 + p0[1] * 150 + p0[2] * 29) >> 8;
+                int l1 = (p1[0] * 77 + p1[1] * 150 + p1[2] * 29) >> 8;
+                int l2 = (p2[0] * 77 + p2[1] * 150 + p2[2] * 29) >> 8;
+                int d01 = abs((int)p0[0] - (int)p1[0]) + abs((int)p0[1] - (int)p1[1]) + abs((int)p0[2] - (int)p1[2]);
+                int d12 = abs((int)p1[0] - (int)p2[0]) + abs((int)p1[1] - (int)p2[1]) + abs((int)p1[2] - (int)p2[2]);
+                bool bright_jump = (l0 - tlum[0] >= 45) && (l1 - tlum[1] >= 45) && (l2 - tlum[2] >= 45);
+                bool dark_sheet_jump = (d01 <= 24 && d12 <= 24) &&
+                    (abs((int)p0[0] - tr[0]) + abs((int)p0[1] - tg[0]) + abs((int)p0[2] - tb[0]) >= 40) &&
+                    (abs((int)p2[0] - tr[2]) + abs((int)p2[1] - tg[2]) + abs((int)p2[2] - tb[2]) >= 40);
+                if ((bright_jump || dark_sheet_jump) && d01 <= 30 && d12 <= 30 && y + 10 < ph) {
+                    const uint8_t *q0 = buf + ((y + 8) * pw + cols[0]) * 4;
+                    const uint8_t *q2 = buf + ((y + 8) * pw + cols[2]) * 4;
+                    int s0 = abs((int)q0[0] - (int)p0[0]) + abs((int)q0[1] - (int)p0[1]) + abs((int)q0[2] - (int)p0[2]);
+                    int s2 = abs((int)q2[0] - (int)p2[0]) + abs((int)q2[1] - (int)p2[1]) + abs((int)q2[2] - (int)p2[2]);
+                    if (s0 <= 30 && s2 <= 30) {
+                        sheet_row = y;
+                        sr = p0[0]; sg = p0[1]; sb = p0[2];
+                        break;
+                    }
+                }
+            }
+            if (sheet_row > 0) {
+                float sheet_py = (float)sheet_row / (float)ph;
+                // 6a. Centered top grabber pill
+                if (*io_count < cap && !ocr_overlaps(0.38f, 0.62f, sheet_py, sheet_py + 0.042f)) {
+                    size_t gx0 = (size_t)(0.40f * pw), gx1 = (size_t)(0.60f * pw);
+                    size_t gy0 = sheet_row + 1;
+                    size_t gy1 = (size_t)fminf((float)ph, (sheet_py + 0.036f) * (float)ph);
+                    int total = 0, hits = 0;
+                    double sum_x = 0.0, sum_y = 0.0;
+                    for (size_t y = gy0; y < gy1; y++) {
+                        const uint8_t *fl = buf + (y * pw + cols[0]) * 4;
+                        const uint8_t *fr = buf + (y * pw + cols[2]) * 4;
+                        int dl = abs((int)fl[0] - sr) + abs((int)fl[1] - sg) + abs((int)fl[2] - sb);
+                        int dr = abs((int)fr[0] - sr) + abs((int)fr[1] - sg) + abs((int)fr[2] - sb);
+                        if (dl > 22 || dr > 22) continue;
+                        const uint8_t *row = buf + y * pw * 4;
+                        for (size_t x = gx0; x < gx1; x++) {
+                            const uint8_t *p = row + x * 4;
+                            total++;
+                            int d = abs((int)p[0] - sr) + abs((int)p[1] - sg) + abs((int)p[2] - sb);
+                            if (d >= 24) {
+                                hits++;
+                                sum_x += (double)x;
+                                sum_y += (double)y;
+                            }
+                        }
+                    }
+                    if (total > 0 && hits >= 4 && hits * 100 <= total * 55) {
+                        float gcx = (float)((sum_x / (double)hits) / (double)pw);
+                        float gcy = (float)((sum_y / (double)hits) / (double)ph);
+                        CuaRawNode *n = &out[(*io_count)++];
+                        memset(n, 0, sizeof(*n));
+                        n->role = CUA_ROLE_BUTTON;
+                        n->flags = CUA_FLAG_ENABLED | CUA_FLAG_OCR_DERIVED;
+                        n->x = cx + fmaxf(0.35f, gcx - 0.075f) * cw;
+                        n->y = cy + fmaxf(0.20f, gcy - 0.015f) * ch;
+                        n->w = 0.15f * cw;
+                        n->h = 0.030f * ch;
+                        copy_lit(n->label, sizeof(n->label), "sheet grabber");
+                    }
+                }
+                // 6b. Top-right unlabeled modal close (`×`) button
+                if (*io_count < cap && !ocr_overlaps(0.81f, 0.94f, sheet_py + 0.010f, sheet_py + 0.080f)) {
+                    size_t kx0 = (size_t)(0.82f * pw), kx1 = (size_t)(0.93f * pw);
+                    size_t ky0 = (size_t)fminf((float)ph, (sheet_py + 0.014f) * (float)ph);
+                    size_t ky1 = (size_t)fminf((float)ph, (sheet_py + 0.075f) * (float)ph);
+                    int total = 0, ink = 0;
+                    double sum_x = 0.0, sum_y = 0.0;
+                    for (size_t y = ky0; y < ky1; y++) {
+                        const uint8_t *row = buf + y * pw * 4;
+                        for (size_t x = kx0; x < kx1; x++) {
+                            const uint8_t *p = row + x * 4;
+                            total++;
+                            int d = abs((int)p[0] - sr) + abs((int)p[1] - sg) + abs((int)p[2] - sb);
+                            if (d > 65) {
+                                ink++;
+                                sum_x += (double)x;
+                                sum_y += (double)y;
+                            }
+                        }
+                    }
+                    if (total > 0 && ink * 200 >= total * 6 && ink * 100 <= total * 55) {
+                        float kcx = (float)((sum_x / (double)ink) / (double)pw);
+                        float kcy = (float)((sum_y / (double)ink) / (double)ph);
+                        CuaRawNode *n = &out[(*io_count)++];
+                        memset(n, 0, sizeof(*n));
+                        n->role = CUA_ROLE_BUTTON;
+                        n->flags = CUA_FLAG_ENABLED | CUA_FLAG_OCR_DERIVED;
+                        n->x = cx + fmaxf(0.80f, kcx - 0.040f) * cw;
+                        n->y = cy + fmaxf(0.20f, kcy - 0.022f) * ch;
+                        n->w = 0.080f * cw;
+                        n->h = 0.044f * ch;
+                        copy_lit(n->label, sizeof(n->label), "close modal");
+                    }
+                }
+            }
+        }
+    }
+}
+
+static int32_t cua_ocr_cgimage_region_ex(
+    uint32_t window_id,
     CGImageRef img,
     float crop_x,
     float crop_y,
     float crop_w,
     float crop_h,
+    bool fast_level,
     CuaRawNode *out,
     int32_t cap
 ) {
@@ -2502,6 +3601,7 @@ static int32_t cua_ocr_cgimage_region(
                 cw = (float)(trim_r.size.width / (double)ww) * cw;
                 ch = (float)(trim_r.size.height / (double)wh) * ch;
                 work_img = owned_trim;
+                if (window_id != 0) cua_phone_rect_put(window_id, cx, cy, cw, ch);
             }
         }
 
@@ -2531,7 +3631,7 @@ static int32_t cua_ocr_cgimage_region(
         // disabling language correction/auto-detect + pruning tiny (<1.1% height) background
         // video watermarks + reusing one shared VNSession keeps Vision ANE fast & sharp.
         size_t pixels = CGImageGetWidth(work_img) * CGImageGetHeight(work_img);
-        req.recognitionLevel = (pixels <= 1400 * 1400) ? VNRequestTextRecognitionLevelAccurate : VNRequestTextRecognitionLevelFast;
+        req.recognitionLevel = (fast_level || pixels > 1400 * 1400) ? VNRequestTextRecognitionLevelFast : VNRequestTextRecognitionLevelAccurate;
         req.usesLanguageCorrection = NO;
         req.automaticallyDetectsLanguage = NO;
         req.minimumTextHeight = 0.011f;
@@ -2542,6 +3642,9 @@ static int32_t cua_ocr_cgimage_region(
         VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:work_img options:@{}];
         NSError *err = nil;
         [handler performRequests:@[req] error:&err];
+        if (window_id != 0 && do_crop && count < cap) {
+            cua_append_mirror_visual_controls(work_img, cx, cy, cw, ch, out, &count, cap);
+        }
         if (owned_trim) CGImageRelease(owned_trim);
         if (owned_crop) CGImageRelease(owned_crop);
 
@@ -2556,7 +3659,7 @@ static int32_t cua_ocr_cgimage_region(
 }
 
 int32_t cua_ocr_cgimage(CGImageRef img, CuaRawNode *out, int32_t cap) {
-    return cua_ocr_cgimage_region(img, 0.0f, 0.0f, 1.0f, 1.0f, out, cap);
+    return cua_ocr_cgimage_region_ex(0, img, 0.0f, 0.0f, 1.0f, 1.0f, false, out, cap);
 }
 
 int32_t cua_hal_capture_window_ocr_region(
@@ -2573,9 +3676,88 @@ int32_t cua_hal_capture_window_ocr_region(
     if (!out || cap <= 0 || window_id == 0) return 0;
     CGImageRef captured = cua_capture_window_cgimage(window_id, max_w, max_h);
     if (!captured) return 0;
-    int32_t count = cua_ocr_cgimage_region(captured, crop_x, crop_y, crop_w, crop_h, out, cap);
+    int32_t count = cua_ocr_cgimage_region_ex(window_id, captured, crop_x, crop_y, crop_w, crop_h, false, out, cap);
     CGImageRelease(captured);
     return count;
+}
+
+int32_t cua_hal_capture_window_ocr_region_fast(
+    uint32_t window_id,
+    int32_t max_w,
+    int32_t max_h,
+    float crop_x,
+    float crop_y,
+    float crop_w,
+    float crop_h,
+    CuaRawNode *out,
+    int32_t cap
+) {
+    if (!out || cap <= 0 || window_id == 0) return 0;
+    CGImageRef captured = cua_capture_window_cgimage(window_id, max_w, max_h);
+    if (!captured) return 0;
+    int32_t count = cua_ocr_cgimage_region_ex(window_id, captured, crop_x, crop_y, crop_w, crop_h, true, out, cap);
+    CGImageRelease(captured);
+    return count;
+}
+
+uint64_t cua_hal_window_frame_hash(
+    uint32_t window_id,
+    float crop_x,
+    float crop_y,
+    float crop_w,
+    float crop_h
+) {
+    if (window_id == 0) return 0;
+    @autoreleasepool {
+        CGImageRef img = cua_sl_capture_window_hw(window_id);
+        if (!img) return 0;
+        size_t full_w = CGImageGetWidth(img);
+        size_t full_h = CGImageGetHeight(img);
+        CGImageRef work_img = img;
+        CGImageRef owned_crop = NULL;
+        float cx = fmaxf(0.0f, fminf(0.95f, crop_x));
+        float cy = fmaxf(0.0f, fminf(0.95f, crop_y));
+        float cw = (crop_w > 0.05f) ? fminf(crop_w, 1.0f - cx) : (1.0f - cx);
+        float ch = (crop_h > 0.05f) ? fminf(crop_h, 1.0f - cy) : (1.0f - cy);
+        if ((cx > 0.001f || cy > 0.001f || cw < 0.999f || ch < 0.999f) && full_w > 32 && full_h > 32) {
+            CGRect r = CGRectMake(
+                floor((double)full_w * cx),
+                floor((double)full_h * cy),
+                fmax(16.0, floor((double)full_w * cw)),
+                fmax(16.0, floor((double)full_h * ch))
+            );
+            owned_crop = CGImageCreateWithImageInRect(img, r);
+            if (owned_crop) work_img = owned_crop;
+        }
+        uint8_t buf[32 * 32 * 4];
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(
+            buf, 32, 32, 8, 32 * 4, cs,
+            (CGBitmapInfo)(kCGBitmapByteOrder32Big | kCGImageAlphaPremultipliedLast)
+        );
+        CGColorSpaceRelease(cs);
+        if (!ctx) {
+            if (owned_crop) CGImageRelease(owned_crop);
+            CGImageRelease(img);
+            return 0;
+        }
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
+        CGContextDrawImage(ctx, CGRectMake(0, 0, 32, 32), work_img);
+        CGContextRelease(ctx);
+        if (owned_crop) CGImageRelease(owned_crop);
+        CGImageRelease(img);
+
+        uint64_t h = 14695981039346656037ULL;
+        for (int y = 4; y < 32; y++) {
+            const uint8_t *row = buf + y * 32 * 4;
+            for (int x = 0; x < 32; x++) {
+                const uint8_t *p = row + x * 4;
+                uint64_t q = ((uint64_t)(p[0] >> 3) << 10) | ((uint64_t)(p[1] >> 3) << 5) | (uint64_t)(p[2] >> 3);
+                h = (h ^ q) * 1099511628211ULL;
+            }
+        }
+        return h ? h : 1ULL;
+    }
 }
 
 int32_t cua_hal_capture_window_ocr(
@@ -2586,6 +3768,392 @@ int32_t cua_hal_capture_window_ocr(
     int32_t cap
 ) {
     return cua_hal_capture_window_ocr_region(window_id, max_w, max_h, 0.0f, 0.0f, 1.0f, 1.0f, out, cap);
+}
+
+// ── Human Motor Profile (max vs biometric) ───────────────────────────────────
+// max:       teleporting pointer + instant keystrokes (benchmark / OSWorld speed).
+// biometric: minimum-jerk curved trajectories with a bell-curve velocity profile
+//            and tiny natural overshoot, log-normal digraph-aware keystroke cadence,
+//            and organic dwell variance on taps and scrolls. Perception still runs
+//            at ANE speed; only the outgoing motor signal is slowed to human time.
+static atomic_int g_motor_mode = 0; // 0 = max, 1 = biometric
+
+void cua_hal_set_motor(int32_t mode) { atomic_store(&g_motor_mode, mode != 0 ? 1 : 0); }
+int32_t cua_hal_get_motor(void)      { return (int32_t)atomic_load(&g_motor_mode); }
+static bool cua_motor_biometric(void) { return atomic_load(&g_motor_mode) != 0; }
+
+static double cua_rand01(void) {
+    return (double)arc4random() / 4294967296.0;
+}
+// Box-Muller normal(0,1): human timing is Gaussian in log-space, not uniform.
+static double cua_rand_gauss(void) {
+    double u1 = cua_rand01();
+    double u2 = cua_rand01();
+    if (u1 < 1e-9) u1 = 1e-9;
+    return sqrt(-2.0 * log(u1)) * cos(6.283185307179586 * u2);
+}
+// Flash–Hogan minimum-jerk position (bell-shaped velocity, zero accel at both ends).
+static double cua_minjerk(double t) {
+    if (t <= 0.0) return 0.0;
+    if (t >= 1.0) return 1.0;
+    return t * t * t * (10.0 + t * (-15.0 + 6.0 * t));
+}
+static double cua_motor_clamp(double v, double lo, double hi) {
+    if (lo > hi) { double tmp = lo; lo = hi; hi = tmp; }
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+static char cua_lower_ascii(unichar c) {
+    if (c >= 'A' && c <= 'Z') return (char)(c - 'A' + 'a');
+    if (c >= 'a' && c <= 'z') return (char)c;
+    return 0;
+}
+// Common English bigrams are typed as one motor chunk (noticeably faster than isolated keys).
+static double cua_digraph_speed(unichar prev, unichar ch) {
+    if (prev == 0) return 1.0;
+    char p = cua_lower_ascii(prev), c = cua_lower_ascii(ch);
+    if (p == 0 || c == 0) {
+        if (prev == ch) return 1.18; // repeated non-letter: brief re-strike delay
+        return 1.0;
+    }
+    static const char *fast[] = {
+        "th","he","in","er","an","re","on","at","en","nd","ti","es","or","te","of",
+        "ed","is","it","al","ar","st","to","nt","ng","se","ha","as","ou","io","le",
+        "ve","co","me","de","hi","ri","ro","ic","ne","ea","ra","ce","li","ch","ll",
+        "be","ma","si","om","ur","ca","el","ta","la","ns","di","fo","ho","pe","ec",
+        "pr","no","ct","us","ac","il","tr","ly","nc","et","ut","ss","so","rs","un",
+        "lo","wa","ge","ie","wh","ee","wi","em","ad","ol","rt","po","we","na","ul"
+    };
+    for (size_t i = 0; i < sizeof(fast) / sizeof(fast[0]); i++) {
+        if (fast[i][0] == p && fast[i][1] == c) return 0.62;
+    }
+    if (p == c) return 1.18; // double letters: brief hold, slightly slower
+    return 1.0;
+}
+// One inter-key interval in microseconds: right-skewed log-normal around a per-key median,
+// with faster digraphs and deliberate micro-pauses at punctuation / sentence ends.
+static useconds_t cua_typing_interval_us(unichar prev, unichar ch, bool is_mirror) {
+    double med_ms = is_mirror ? 132.0 : 104.0;
+    if (ch == '.' || ch == '!' || ch == '?') med_ms *= 2.6;
+    else if (ch == ',' || ch == ';' || ch == ':') med_ms *= 2.0;
+    else if (ch == '\n' || ch == '\r' || ch == '\t') med_ms *= 3.2;
+    else if (ch == ' ') med_ms *= 1.15;
+    else med_ms *= cua_digraph_speed(prev, ch);
+    if (ch >= 'A' && ch <= 'Z') med_ms *= 1.12; // shifted chord costs a little more
+    double ms = med_ms * exp(0.42 * cua_rand_gauss());
+    if (ms < 24.0) ms = 24.0;
+    if (ms > 900.0) ms = 900.0;
+    return (useconds_t)(ms * 1000.0);
+}
+
+// Last pointer position seen across moves (scoped to window_id), so each trajectory starts
+// where the last ended inside the same window without gliding in from negative/off-window coords.
+static pthread_mutex_t g_motor_pt_mu = PTHREAD_MUTEX_INITIALIZER;
+static CGPoint  g_motor_last_global = {0, 0};
+static uint32_t g_motor_last_wid = 0;
+static bool     g_motor_have_last = false;
+
+static void cua_motor_remember_point(uint32_t window_id, CGPoint pt) {
+    pthread_mutex_lock(&g_motor_pt_mu);
+    g_motor_last_global = pt;
+    g_motor_last_wid = window_id;
+    g_motor_have_last = true;
+    pthread_mutex_unlock(&g_motor_pt_mu);
+}
+
+// Pure trajectory planner shared by cua_motor_glide and unit tests.
+// Generates window-local pixel coordinates (out_wx, out_wy) and matching global points (out_pts),
+// keeping every intermediate point strictly inside the window bounds and landing on exact (twx, twy).
+static int cua_motor_plan_glide(
+    CGRect bounds,
+    uint32_t window_id,
+    bool have_last,
+    uint32_t last_wid,
+    CGPoint last_global,
+    double twx,
+    double twy,
+    bool is_mirror,
+    CGPoint *out_pts,
+    double *out_wx,
+    double *out_wy,
+    int cap,
+    int *out_main_count,
+    useconds_t *out_step_us
+) {
+    if (cap <= 0 || !out_pts || !out_wx || !out_wy) return 0;
+    double w = bounds.size.width > 0.0 ? bounds.size.width : 0.0;
+    double h = bounds.size.height > 0.0 ? bounds.size.height : 0.0;
+    double min_wx = twx < 0.0 ? twx : 0.0;
+    double max_wx = twx > w ? twx : w;
+    double min_wy = twy < 0.0 ? twy : 0.0;
+    double max_wy = twy > h ? twy : h;
+    CGPoint target = CGPointMake(bounds.origin.x + twx, bounds.origin.y + twy);
+
+    double swx = 0.0, swy = 0.0;
+    bool use_last = false;
+    if (have_last && last_wid == window_id) {
+        double lx = last_global.x - bounds.origin.x;
+        double ly = last_global.y - bounds.origin.y;
+        if (lx >= min_wx && lx <= max_wx && ly >= min_wy && ly <= max_wy) {
+            swx = lx;
+            swy = ly;
+            use_last = true;
+        }
+    }
+    if (!use_last) {
+        double off_x = is_mirror ? 16.0 : 48.0;
+        double off_y = is_mirror ? 10.0 : 30.0;
+        if (twx - off_x >= min_wx) swx = twx - off_x;
+        else if (twx + off_x <= max_wx) swx = twx + off_x;
+        else swx = (min_wx + max_wx) * 0.5;
+        if (twy - off_y >= min_wy) swy = twy - off_y;
+        else if (twy + off_y <= max_wy) swy = twy + off_y;
+        else swy = (min_wy + max_wy) * 0.5;
+        swx = cua_motor_clamp(swx, min_wx, max_wx);
+        swy = cua_motor_clamp(swy, min_wy, max_wy);
+    }
+
+    double dx = twx - swx, dy = twy - swy;
+    double dist = hypot(dx, dy);
+    if (dist < 1.5) {
+        out_wx[0] = twx;
+        out_wy[0] = twy;
+        out_pts[0] = target;
+        if (out_main_count) *out_main_count = 1;
+        if (out_step_us) *out_step_us = 0;
+        return 1;
+    }
+
+    double ux = dx / dist, uy = dy / dist;
+    // Fitts-like duration: linear in log2(distance), with natural trial-to-trial variance.
+    double dur = 0.10 + 0.055 * log2(1.0 + dist / 12.0) + cua_rand_gauss() * 0.018;
+    if (dur < 0.08) dur = 0.08;
+    if (dur > 0.75) dur = 0.75;
+    int steps = (int)ceil(dur * 120.0);
+    if (steps < 8) steps = 8;
+    if (steps > 64) steps = 64;
+    if (steps > cap) steps = cap;
+    useconds_t step_us = (useconds_t)(dur * 1e6 / (double)steps);
+
+    // Curvature (perpendicular bow) and a 0.6–2.6% overshoot past the target, clamped to window bounds.
+    double curve_px = (cua_rand01() * 2.0 - 1.0) * 0.055 * dist;
+    double over_px = dist > 24.0 ? dist * (0.006 + 0.020 * cua_rand01()) : 0.0;
+    double owx = cua_motor_clamp(twx + ux * over_px, min_wx, max_wx);
+    double owy = cua_motor_clamp(twy + uy * over_px, min_wy, max_wy);
+    if (hypot(owx - twx, owy - twy) < 0.5) {
+        owx = twx;
+        owy = twy;
+        over_px = 0.0;
+    }
+    double perpx = -uy, perpy = ux;
+
+    int n = 0;
+    for (int i = 1; i <= steps && n < cap; i++) {
+        double t = (double)i / (double)steps;
+        double e = cua_minjerk(t);
+        double bow = curve_px * sin(3.141592653589793 * t);
+        double wx = cua_motor_clamp(swx + (owx - swx) * e + perpx * bow, min_wx, max_wx);
+        double wy = cua_motor_clamp(swy + (owy - swy) * e + perpy * bow, min_wy, max_wy);
+        if (i == steps && over_px == 0.0) {
+            wx = twx;
+            wy = twy;
+        }
+        out_wx[n] = wx;
+        out_wy[n] = wy;
+        out_pts[n] = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
+        n++;
+    }
+    if (out_main_count) *out_main_count = n;
+    if (out_step_us) *out_step_us = step_us;
+
+    // Settle back onto the true target, decelerating like a real corrective submovement.
+    if (over_px > 0.0 && n < cap) {
+        int settle = 3 + (int)arc4random_uniform(3);
+        if (settle > cap - n) settle = cap - n;
+        for (int i = 1; i <= settle; i++) {
+            double t = (double)i / (double)settle;
+            double e = 1.0 - (1.0 - t) * (1.0 - t); // ease-out
+            double wx = (i == settle) ? twx : cua_motor_clamp(owx + (twx - owx) * e, min_wx, max_wx);
+            double wy = (i == settle) ? twy : cua_motor_clamp(owy + (twy - owy) * e, min_wy, max_wy);
+            out_wx[n] = wx;
+            out_wy[n] = wy;
+            out_pts[n] = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
+            n++;
+        }
+    }
+    return n;
+}
+
+// Posts a human minimum-jerk pointer path to (twx, twy) in window-local pixel coords,
+// with a small perpendicular bow and a tiny overshoot that settles back onto the target.
+// Returns the next free mouse event number so the click that follows keeps a monotonic stream.
+static int64_t cua_motor_glide(
+    int32_t pid,
+    uint32_t window_id,
+    CGRect bounds,
+    double twx,
+    double twy,
+    int64_t group,
+    int64_t subtype,
+    bool is_mirror,
+    int64_t first_event_num
+) {
+    CGPoint target = CGPointMake(bounds.origin.x + twx, bounds.origin.y + twy);
+
+    pthread_mutex_lock(&g_motor_pt_mu);
+    bool have_last = g_motor_have_last;
+    uint32_t last_wid = g_motor_last_wid;
+    CGPoint last_global = g_motor_last_global;
+    pthread_mutex_unlock(&g_motor_pt_mu);
+
+    CGPoint pts[80];
+    double wxs[80], wys[80];
+    int main_n = 0;
+    useconds_t step_us = 0;
+    int total = cua_motor_plan_glide(
+        bounds, window_id, have_last, last_wid, last_global,
+        twx, twy, is_mirror, pts, wxs, wys, 80, &main_n, &step_us
+    );
+
+    int64_t evnum = first_event_num;
+    for (int i = 0; i < total; i++) {
+        CGEventRef ev = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pts[i], kCGMouseButtonLeft);
+        if (ev) {
+            cua_sl_stamp_mouse_fields(ev, pid, window_id, group, evnum++, 0, 0, subtype, wxs[i], wys[i]);
+            cua_sl_post_event_to_pid(pid, ev, false);
+            CFRelease(ev);
+        }
+        if (total > 1) {
+            if (i < main_n) usleep(step_us);
+            else usleep((useconds_t)((6.0 + cua_rand01() * 9.0) * 1000.0));
+        }
+    }
+
+    cua_motor_remember_point(window_id, target);
+    return evnum;
+}
+
+// Splits a pixel scroll delta into 2..5 uneven integer notches whose sum exactly matches
+// lround(-dx), lround(-dy) so small scrolls never vanish due to float rounding.
+static int cua_scroll_split_deltas(float dx, float dy, int parts, int32_t *out_dx, int32_t *out_dy, int cap) {
+    if (!out_dx || !out_dy || cap <= 0) return 0;
+    if (parts < 1) parts = 1;
+    if (parts > 8) parts = 8;
+    if (parts > cap) parts = cap;
+    int32_t total_dx = (int32_t)lround(-(double)dx);
+    int32_t total_dy = (int32_t)lround(-(double)dy);
+    if (total_dx == 0 && total_dy == 0) return 0;
+
+    double w[8];
+    double sumw = 0.0;
+    for (int i = 0; i < parts; i++) {
+        w[i] = 0.6 + cua_rand01();
+        sumw += w[i];
+    }
+    int32_t sent_dx = 0, sent_dy = 0;
+    int emitted = 0;
+    for (int i = 0; i < parts; i++) {
+        int32_t cdx, cdy;
+        if (i == parts - 1) {
+            cdx = total_dx - sent_dx;
+            cdy = total_dy - sent_dy;
+        } else {
+            cdx = (int32_t)lround((double)total_dx * (w[i] / sumw));
+            cdy = (int32_t)lround((double)total_dy * (w[i] / sumw));
+            // Never overshoot total magnitude on an intermediate notch.
+            if (total_dx > 0 && sent_dx + cdx > total_dx) cdx = total_dx - sent_dx;
+            if (total_dx < 0 && sent_dx + cdx < total_dx) cdx = total_dx - sent_dx;
+            if (total_dy > 0 && sent_dy + cdy > total_dy) cdy = total_dy - sent_dy;
+            if (total_dy < 0 && sent_dy + cdy < total_dy) cdy = total_dy - sent_dy;
+        }
+        if (cdx == 0 && cdy == 0) continue;
+        out_dx[emitted] = cdx;
+        out_dy[emitted] = cdy;
+        sent_dx += cdx;
+        sent_dy += cdy;
+        emitted++;
+    }
+    return emitted;
+}
+
+// Deterministic self-test for biometric motor geometry, digraph speed, and scroll splitting.
+bool cua_hal_motor_selftest(char *err_out, int32_t err_cap) {
+    copy_lit(err_out, err_cap, "");
+    // 1. Digraph speed: fast bigrams, double letters, and non-ASCII non-aliasing.
+    if (fabs(cua_digraph_speed('t', 'h') - 0.62) > 1e-6) { copy_lit(err_out, err_cap, "fast bigram th failed"); return false; }
+    if (fabs(cua_digraph_speed('T', 'H') - 0.62) > 1e-6) { copy_lit(err_out, err_cap, "fast bigram TH failed"); return false; }
+    if (fabs(cua_digraph_speed('t', 't') - 1.18) > 1e-6) { copy_lit(err_out, err_cap, "double letter tt failed"); return false; }
+    if (fabs(cua_digraph_speed('o', 'o') - 1.18) > 1e-6) { copy_lit(err_out, err_cap, "double letter oo failed"); return false; }
+    if (fabs(cua_digraph_speed((unichar)0x0161, 'n') - 1.0) > 1e-6) { copy_lit(err_out, err_cap, "non-ASCII truncated to ASCII 'a'"); return false; }
+    if (fabs(cua_digraph_speed((unichar)0x00E9, (unichar)0x00E9) - 1.18) > 1e-6) { copy_lit(err_out, err_cap, "repeated non-ASCII failed"); return false; }
+
+    // 2. Glide geometry: window-local pixels (NOT 0..1), clamped inside bounds, exact final target.
+    CGRect bounds = CGRectMake(300.0, 150.0, 1200.0, 800.0);
+    double cases[][2] = {
+        {600.0, 400.0}, {0.0, 0.0}, {2.0, 2.0}, {1199.0, 799.0}, {1200.0, 800.0}, {10.0, 790.0}
+    };
+    for (int trial = 0; trial < 40; trial++) {
+        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+            double twx = cases[c][0], twy = cases[c][1];
+            bool have_last = (trial % 3) != 0;
+            uint32_t last_wid = (trial % 3 == 1) ? 42 : 99; // test both same-window and cross-window!
+            CGPoint last_pt = (last_wid == 42)
+                ? CGPointMake(bounds.origin.x + 120.0, bounds.origin.y + 80.0)
+                : CGPointMake(3500.0, 2200.0);
+            CGPoint pts[80];
+            double wxs[80], wys[80];
+            int main_n = 0;
+            useconds_t step_us = 0;
+            int n = cua_motor_plan_glide(bounds, 42, have_last, last_wid, last_pt, twx, twy, false, pts, wxs, wys, 80, &main_n, &step_us);
+            if (n <= 0) { copy_lit(err_out, err_cap, "glide emitted 0 points"); return false; }
+            for (int i = 0; i < n; i++) {
+                if (wxs[i] < -1e-6 || wxs[i] > bounds.size.width + 1e-6 ||
+                    wys[i] < -1e-6 || wys[i] > bounds.size.height + 1e-6) {
+                    copy_lit(err_out, err_cap, "glide point escaped window bounds");
+                    return false;
+                }
+                if (fabs((pts[i].x - bounds.origin.x) - wxs[i]) > 1e-6 ||
+                    fabs((pts[i].y - bounds.origin.y) - wys[i]) > 1e-6) {
+                    copy_lit(err_out, err_cap, "glide window-local coords mismatched global coords");
+                    return false;
+                }
+            }
+            if (fabs(wxs[n - 1] - twx) > 1e-6 || fabs(wys[n - 1] - twy) > 1e-6) {
+                copy_lit(err_out, err_cap, "glide final point missed target");
+                return false;
+            }
+            if (c == 0 && n > 1 && wxs[n / 2] < 5.0) {
+                copy_lit(err_out, err_cap, "glide wx appears normalized instead of pixel-space");
+                return false;
+            }
+        }
+    }
+
+    // 3. Scroll delta split: exact integer sum preservation including small deltas.
+    float scases[][2] = {
+        {0.0f, 1.0f}, {0.0f, 2.0f}, {0.0f, -1.0f}, {0.0f, -2.0f},
+        {1.0f, 150.0f}, {-240.0f, 480.0f}, {0.0f, 0.0f}, {-3.0f, 5.0f}
+    };
+    for (size_t c = 0; c < sizeof(scases) / sizeof(scases[0]); c++) {
+        for (int parts = 2; parts <= 5; parts++) {
+            int32_t odx[8], ody[8];
+            int cnt = cua_scroll_split_deltas(scases[c][0], scases[c][1], parts, odx, ody, 8);
+            int32_t exp_x = (int32_t)lround(-(double)scases[c][0]);
+            int32_t exp_y = (int32_t)lround(-(double)scases[c][1]);
+            int32_t sum_x = 0, sum_y = 0;
+            for (int i = 0; i < cnt; i++) { sum_x += odx[i]; sum_y += ody[i]; }
+            if (sum_x != exp_x || sum_y != exp_y) {
+                copy_lit(err_out, err_cap, "scroll split sum drifted from target");
+                return false;
+            }
+            if ((exp_x != 0 || exp_y != 0) && cnt == 0) {
+                copy_lit(err_out, err_cap, "scroll split dropped non-zero scroll");
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 // ── Targeted Background Input (SkyLight SLEventPostToPid + Full Field Stamping)
@@ -2696,13 +4264,20 @@ bool cua_hal_post_mouse_ex(
     }
 
     // Step 1: Hover/Move primer so the app registers pointer coordinates inside the window.
-    CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
-    if (mv) {
-        cua_sl_stamp_mouse_fields(mv, pid, window_id, group, 1, 0, 0, subtype, wx, wy);
-        cua_sl_post_event_to_pid(pid, mv, false);
-        CFRelease(mv);
-        if (is_mirror) usleep(5 * 1000);
-        else if (needs_key_prime || is_chromium) usleep(12 * 1000);
+    // In biometric mode this is a minimum-jerk curved glide with overshoot instead of a teleport.
+    int64_t evnum = 1;
+    if (cua_motor_biometric()) {
+        evnum = cua_motor_glide(pid, window_id, bounds, wx, wy, group, subtype, is_mirror, evnum);
+        usleep(is_mirror ? (16 * 1000) : (10 * 1000)); // pointer at rest before the press
+    } else {
+        CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
+        if (mv) {
+            cua_sl_stamp_mouse_fields(mv, pid, window_id, group, evnum++, 0, 0, subtype, wx, wy);
+            cua_sl_post_event_to_pid(pid, mv, false);
+            CFRelease(mv);
+            if (is_mirror) usleep(5 * 1000);
+            else if (needs_key_prime || is_chromium) usleep(12 * 1000);
+        }
     }
 
     int clicks = is_double ? 2 : 1;
@@ -2714,16 +4289,27 @@ bool cua_hal_post_mouse_ex(
             if (up) CFRelease(up);
             return false;
         }
-        int64_t down_num = 2 + (int64_t)(c - 1) * 2;
+        int64_t down_num = evnum + (int64_t)(c - 1) * 2;
         int64_t up_num   = down_num + 1;
         cua_sl_stamp_mouse_fields(down, pid, window_id, group, down_num, c, btn_num, subtype, wx, wy);
         cua_sl_stamp_mouse_fields(up,   pid, window_id, group, up_num,   c, btn_num, subtype, wx, wy);
         cua_sl_post_event_to_pid(pid, down, false); // NEVER attach keyboard auth to mouse events!
-        usleep(is_mirror ? (22 * 1000) : ((needs_key_prime || is_chromium) ? (12 * 1000) : 2000));
+        // Organic press dwell: humans hold a click/tap far longer than a synthetic 2 ms.
+        useconds_t hold = is_mirror ? (22 * 1000) : ((needs_key_prime || is_chromium) ? (12 * 1000) : 2000);
+        if (cua_motor_biometric()) {
+            hold = (useconds_t)((is_mirror ? 46.0 : 34.0) * 1000.0 + cua_rand01() * (is_mirror ? 62.0 : 40.0) * 1000.0);
+        }
+        usleep(hold);
         cua_sl_post_event_to_pid(pid, up, false);
         CFRelease(down);
         CFRelease(up);
-        if (c < clicks) usleep(is_mirror ? (28 * 1000) : (45 * 1000));
+        if (c < clicks) {
+            useconds_t gap = is_mirror ? (28 * 1000) : (45 * 1000);
+            if (cua_motor_biometric()) {
+                gap = (useconds_t)((is_mirror ? 70.0 : 58.0) * 1000.0 + cua_rand01() * 70.0 * 1000.0);
+            }
+            usleep(gap);
+        }
     }
     copy_lit(method_out, method_cap, is_mirror ? "skylight_touch" : (cua_hal_skylight_available() ? "skylight_click" : "cgevent_click"));
     return true;
@@ -2741,9 +4327,42 @@ bool cua_hal_post_scroll(int32_t pid, uint32_t window_id, float norm_x, float no
     double wy = bounds.size.height * norm_y;
     CGPoint pt = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
 
-    if (cua_pid_is_iphone_mirror(pid) && window_id != 0) {
+    bool is_mirror = cua_pid_is_iphone_mirror(pid);
+    if (is_mirror && window_id != 0) {
         (void)cua_sl_prime_background_window(pid, window_id, true);
         usleep(12 * 1000);
+    }
+
+    // Standardize direction to match browser DOM scrollBy(+dx, +dy):
+    // positive dy = scroll DOWN content (CoreGraphics pixel delta is negative!).
+    if (cua_motor_biometric()) {
+        // Organic pointer arrival, then a short momentum-style wheel stream of 2-5
+        // uneven notches whose exact integer sum equals lround(-dx), lround(-dy).
+        (void)cua_motor_glide(pid, window_id, bounds, wx, wy, 0, 0, is_mirror, 1);
+        usleep((useconds_t)((6.0 + cua_rand01() * 16.0) * 1000.0));
+        int parts = 2 + (int)arc4random_uniform(4);
+        int32_t ndx[8], ndy[8];
+        int n = cua_scroll_split_deltas(dx, dy, parts, ndx, ndy, 8);
+        if (n == 0) return true;
+        bool posted = false;
+        for (int i = 0; i < n; i++) {
+            CGEventRef ev = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, ndy[i], ndx[i]);
+            if (!ev) continue;
+            CGEventSetFlags(ev, 0);
+            CGEventSetLocation(ev, pt);
+            cua_sl_set_window_location(ev, wx, wy);
+            cua_sl_set_int_field(ev, 40, (int64_t)pid);
+            if (window_id != 0) {
+                cua_sl_set_int_field(ev, 51, (int64_t)window_id);
+                cua_sl_set_int_field(ev, 91, (int64_t)window_id);
+                cua_sl_set_int_field(ev, 92, (int64_t)window_id);
+            }
+            cua_sl_post_event_to_pid(pid, ev, false);
+            CFRelease(ev);
+            posted = true;
+            if (i < n - 1) usleep((useconds_t)((7.0 + cua_rand01() * 26.0) * 1000.0));
+        }
+        return posted;
     }
 
     CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
@@ -2753,8 +4372,6 @@ bool cua_hal_post_scroll(int32_t pid, uint32_t window_id, float norm_x, float no
         CFRelease(mv);
     }
 
-    // Standardize direction to match browser DOM scrollBy(+dx, +dy):
-    // positive dy = scroll DOWN content (CoreGraphics pixel delta is negative!).
     int32_t cg_dy = (int32_t)(-dy);
     int32_t cg_dx = (int32_t)(-dx);
     CGEventRef ev = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, cg_dy, cg_dx);
@@ -3009,6 +4626,129 @@ static void flush_unicode_chunk(int32_t pid, const UniChar *chunk, NSUInteger *c
     *chunk_n = 0;
 }
 
+// Types Spanish/French/German/Portuguese/Italian/Nordic accented letters and symbols on
+// mirrored iOS hardware keyboards via Apple US Option dead-keys (Option+e/n/`/i/u + base letter)
+// or direct Option combos (¡ ¿ ç ß € £ « » ø å æ œ), falling back to diacritic-folded ASCII for
+// other Latin letters (e.g. ă→a, ș→s, ț→t, ł→l) so multilingual DMs never drop letters.
+static bool cua_post_mirror_multilingual_char(int32_t pid, unichar ch) {
+    // 1. Direct Option(+Shift) combos (dead_kc == 0xFFFF means single Option combo)
+    uint16_t direct_kc = 0xFFFF;
+    uint32_t direct_mods = 4; // Option
+    switch (ch) {
+        case 0x00A1: direct_kc = 18; direct_mods = 4; break; // ¡ Option+1
+        case 0x00BF: direct_kc = 44; direct_mods = 5; break; // ¿ Option+Shift+/
+        case 0x00E7: direct_kc = 8;  direct_mods = 4; break; // ç Option+c
+        case 0x00C7: direct_kc = 8;  direct_mods = 5; break; // Ç Option+Shift+c
+        case 0x00DF: direct_kc = 1;  direct_mods = 4; break; // ß Option+s
+        case 0x20AC: direct_kc = 19; direct_mods = 5; break; // € Option+Shift+2
+        case 0x00A3: direct_kc = 20; direct_mods = 4; break; // £ Option+3
+        case 0x00A5: direct_kc = 16; direct_mods = 4; break; // ¥ Option+y
+        case 0x00AB: direct_kc = 42; direct_mods = 4; break; // « Option+backslash
+        case 0x00BB: direct_kc = 42; direct_mods = 5; break; // » Option+Shift+backslash
+        case 0x00F8: direct_kc = 31; direct_mods = 4; break; // ø Option+o
+        case 0x00D8: direct_kc = 31; direct_mods = 5; break; // Ø Option+Shift+o
+        case 0x00E5: direct_kc = 0;  direct_mods = 4; break; // å Option+a
+        case 0x00C5: direct_kc = 0;  direct_mods = 5; break; // Å Option+Shift+a
+        case 0x00E6: direct_kc = 39; direct_mods = 4; break; // æ Option+'
+        case 0x00C6: direct_kc = 39; direct_mods = 5; break; // Æ Option+Shift+'
+        case 0x0153: direct_kc = 12; direct_mods = 4; break; // œ Option+q
+        case 0x0152: direct_kc = 12; direct_mods = 5; break; // Œ Option+Shift+q
+        default: break;
+    }
+    if (direct_kc != 0xFFFF) {
+        cua_hal_post_key_internal(pid, direct_kc, direct_mods, true);
+        usleep(4000);
+        return true;
+    }
+
+    // 2. Apple US Option dead-keys: Acute(e=14), Grave(`=50), Tilde(n=45), Circumflex(i=34), Umlaut(u=32)
+    uint16_t dead_kc = 0xFFFF;
+    unichar base_ch = 0;
+    switch (ch) {
+        // Acute: Option+e
+        case 0x00E1: dead_kc = 14; base_ch = 'a'; break; // á
+        case 0x00C1: dead_kc = 14; base_ch = 'A'; break; // Á
+        case 0x00E9: dead_kc = 14; base_ch = 'e'; break; // é
+        case 0x00C9: dead_kc = 14; base_ch = 'E'; break; // É
+        case 0x00ED: dead_kc = 14; base_ch = 'i'; break; // í
+        case 0x00CD: dead_kc = 14; base_ch = 'I'; break; // Í
+        case 0x00F3: dead_kc = 14; base_ch = 'o'; break; // ó
+        case 0x00D3: dead_kc = 14; base_ch = 'O'; break; // Ó
+        case 0x00FA: dead_kc = 14; base_ch = 'u'; break; // ú
+        case 0x00DA: dead_kc = 14; base_ch = 'U'; break; // Ú
+        // Grave: Option+`
+        case 0x00E0: dead_kc = 50; base_ch = 'a'; break; // à
+        case 0x00C0: dead_kc = 50; base_ch = 'A'; break; // À
+        case 0x00E8: dead_kc = 50; base_ch = 'e'; break; // è
+        case 0x00C8: dead_kc = 50; base_ch = 'E'; break; // È
+        case 0x00EC: dead_kc = 50; base_ch = 'i'; break; // ì
+        case 0x00CC: dead_kc = 50; base_ch = 'I'; break; // Ì
+        case 0x00F2: dead_kc = 50; base_ch = 'o'; break; // ò
+        case 0x00D2: dead_kc = 50; base_ch = 'O'; break; // Ò
+        case 0x00F9: dead_kc = 50; base_ch = 'u'; break; // ù
+        case 0x00D9: dead_kc = 50; base_ch = 'U'; break; // Ù
+        // Tilde: Option+n
+        case 0x00F1: dead_kc = 45; base_ch = 'n'; break; // ñ
+        case 0x00D1: dead_kc = 45; base_ch = 'N'; break; // Ñ
+        case 0x00E3: dead_kc = 45; base_ch = 'a'; break; // ã
+        case 0x00C3: dead_kc = 45; base_ch = 'A'; break; // Ã
+        case 0x00F5: dead_kc = 45; base_ch = 'o'; break; // õ
+        case 0x00D5: dead_kc = 45; base_ch = 'O'; break; // Õ
+        // Circumflex: Option+i
+        case 0x00E2: dead_kc = 34; base_ch = 'a'; break; // â
+        case 0x00C2: dead_kc = 34; base_ch = 'A'; break; // Â
+        case 0x00EA: dead_kc = 34; base_ch = 'e'; break; // ê
+        case 0x00CA: dead_kc = 34; base_ch = 'E'; break; // Ê
+        case 0x00EE: dead_kc = 34; base_ch = 'i'; break; // î
+        case 0x00CE: dead_kc = 34; base_ch = 'I'; break; // Î
+        case 0x00F4: dead_kc = 34; base_ch = 'o'; break; // ô
+        case 0x00D4: dead_kc = 34; base_ch = 'O'; break; // Ô
+        case 0x00FB: dead_kc = 34; base_ch = 'u'; break; // û
+        case 0x00DB: dead_kc = 34; base_ch = 'U'; break; // Û
+        // Umlaut / Diaeresis: Option+u
+        case 0x00E4: dead_kc = 32; base_ch = 'a'; break; // ä
+        case 0x00C4: dead_kc = 32; base_ch = 'A'; break; // Ä
+        case 0x00EB: dead_kc = 32; base_ch = 'e'; break; // ë
+        case 0x00CB: dead_kc = 32; base_ch = 'E'; break; // Ë
+        case 0x00EF: dead_kc = 32; base_ch = 'i'; break; // ï
+        case 0x00CF: dead_kc = 32; base_ch = 'I'; break; // Ï
+        case 0x00F6: dead_kc = 32; base_ch = 'o'; break; // ö
+        case 0x00D6: dead_kc = 32; base_ch = 'O'; break; // Ö
+        case 0x00FC: dead_kc = 32; base_ch = 'u'; break; // ü
+        case 0x00DC: dead_kc = 32; base_ch = 'U'; break; // Ü
+        case 0x00FF: dead_kc = 32; base_ch = 'y'; break; // ÿ
+        default: break;
+    }
+    if (dead_kc != 0xFFFF && base_ch != 0) {
+        uint16_t bkc = 0; bool bsh = false;
+        if (lookup_us_keycode_for_char(base_ch, &bkc, &bsh)) {
+            cua_hal_post_key_internal(pid, dead_kc, 4 /* Option */, true);
+            usleep(4500);
+            cua_hal_post_key_internal(pid, bkc, bsh ? 1 : 0, true);
+            usleep(3500);
+            return true;
+        }
+    }
+
+    // 3. Fallback for other Latin diacritics without US Option dead-keys (e.g. ă→a, ș→s, ț→t, ł→l):
+    // fold diacritics to ASCII base letter so words stay legible instead of dropping characters.
+    NSString *one = [NSString stringWithCharacters:&ch length:1];
+    NSString *folded = [one stringByFoldingWithOptions:NSDiacriticInsensitiveSearch locale:[NSLocale localeWithLocaleIdentifier:@"en_US"]];
+    if (folded.length == 1) {
+        unichar fc = [folded characterAtIndex:0];
+        if (fc == 0x0142) fc = 'l'; // ł
+        else if (fc == 0x0141) fc = 'L'; // Ł
+        else if (fc == 0x0131) fc = 'i'; // ı
+        uint16_t fkc = 0; bool fsh = false;
+        if (lookup_us_keycode_for_char(fc, &fkc, &fsh)) {
+            cua_hal_post_key_internal(pid, fkc, fsh ? 1 : 0, true);
+            usleep(3000);
+            return true;
+        }
+    }
+    return false;
+}
+
 // Batched Unicode typing (up to 16 UTF-16 units/event) OR physical US keycode synthesis
 // (required for iPhone Mirroring com.apple.ScreenContinuity & Screen Sharing / iOS Simulator).
 bool cua_hal_post_text_ex(
@@ -3054,14 +4794,29 @@ bool cua_hal_post_text_ex(
             bool is_mirror = cua_pid_is_iphone_mirror(pid);
             bool shift_held = false;
             NSUInteger burst_chars = 0;
+            unichar prev_ch = 0; // previous typed key, for digraph-aware cadence
             for (NSUInteger i = 0; i < len; i++) {
                 unichar ch = [s characterAtIndex:i];
                 // Collapse CRLF to single LF so multiline drafts never send double Return.
                 if (ch == '\r' && (i + 1) < len && [s characterAtIndex:(i + 1)] == '\n') continue;
-                // Skip UTF-16 surrogate pairs (e.g. emoji) cleanly on physical HID instead of splitting.
+                // Handle UTF-16 surrogate pairs (e.g. emoji) cleanly instead of splitting.
                 if (ch >= 0xD800 && ch <= 0xDBFF && (i + 1) < len) {
+                    UniChar low = [s characterAtIndex:(i + 1)];
                     i++;
                     if (is_mirror) continue;
+                    if (shift_held) {
+                        cua_post_modifier_flags_changed(pid, 56 /* kVK_Shift */, 0, false, true);
+                        shift_held = false;
+                        usleep(1000);
+                    }
+                    UniChar pair[2] = { ch, low };
+                    NSUInteger pair_n = 2;
+                    flush_unicode_chunk(pid, pair, &pair_n);
+                    if (cua_motor_biometric()) {
+                        usleep(cua_typing_interval_us(prev_ch, ch, is_mirror));
+                    }
+                    prev_ch = ch;
+                    continue;
                 }
                 // Normalize smart typography to US ASCII physical keys so em-dashes / curly quotes
                 // never fall through to keycode=0 (which iOS HID translates as literal 'a'!).
@@ -3086,12 +4841,17 @@ bool cua_hal_post_text_ex(
                             if (dn && up) {
                                 CGEventSetFlags(dn, 0); CGEventSetFlags(up, 0);
                                 cua_sl_post_event_to_pid(pid, dn, true);
-                                usleep(900);
+                                usleep(cua_motor_biometric()
+                                    ? (useconds_t)((is_mirror ? 16.0 : 12.0) * 1000.0 + cua_rand01() * 20.0 * 1000.0)
+                                    : 900);
                                 cua_sl_post_event_to_pid(pid, up, true);
                             }
                             if (dn) CFRelease(dn);
                             if (up) CFRelease(up);
-                            usleep(1200);
+                            usleep(cua_motor_biometric()
+                                ? cua_typing_interval_us(prev_ch, '.', is_mirror)
+                                : 1200);
+                            prev_ch = '.';
                         }
                     }
                     continue;
@@ -3111,12 +4871,17 @@ bool cua_hal_post_text_ex(
                         CGEventSetFlags(down, fl);
                         CGEventSetFlags(up, fl);
                         cua_sl_post_event_to_pid(pid, down, true);
-                        usleep(is_mirror ? 1500 : 900);
+                        usleep(cua_motor_biometric()
+                            ? (useconds_t)((is_mirror ? 16.0 : 12.0) * 1000.0 + cua_rand01() * 24.0 * 1000.0)
+                            : (is_mirror ? 1500 : 900));
                         cua_sl_post_event_to_pid(pid, up, true);
                     }
                     if (down) CFRelease(down);
                     if (up) CFRelease(up);
-                    usleep(is_mirror ? 3000 : 1300);
+                    // Human motor profile: log-normal, digraph-aware inter-key interval.
+                    usleep(cua_motor_biometric() ? cua_typing_interval_us(prev_ch, ch, is_mirror)
+                                                 : (is_mirror ? 3000 : 1300));
+                    prev_ch = ch;
                     // Device Hub's mirrored iOS HID queue drops bursts beyond ~55 rapid key events;
                     // a brief drain pause every 20 chars keeps 100+ char outreach DMs 100% lossless.
                     if (is_mirror) {
@@ -3132,9 +4897,23 @@ bool cua_hal_post_text_ex(
                         shift_held = false;
                         usleep(1000);
                     }
-                    // On Device Hub / iPhone Mirroring, keycode=0 is kVK_ANSI_A (types literal 'a'
-                    // and ignores Unicode payloads), so never post keycode=0 to mirror HID.
-                    if (is_mirror) continue;
+                    // On Device Hub / iPhone Mirroring, synthesize accented European letters/symbols
+                    // via Apple hardware Option dead-keys (á é í ó ú ñ ¿ ¡ ç ß ö ü ...) or Latin fold;
+                    // never post keycode=0 (which iOS HID translates as literal 'a').
+                    if (is_mirror) {
+                        if (cua_post_mirror_multilingual_char(pid, ch)) {
+                            if (cua_motor_biometric()) {
+                                usleep(cua_typing_interval_us(prev_ch, ch, is_mirror));
+                            }
+                            prev_ch = ch;
+                            burst_chars += 2;
+                            if (burst_chars >= 20) {
+                                burst_chars = 0;
+                                usleep(24 * 1000);
+                            }
+                        }
+                        continue;
+                    }
                     // Non-ASCII fallback for macOS desktop apps: Unicode event.
                     UniChar u = ch;
                     CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
@@ -3149,10 +4928,20 @@ bool cua_hal_post_text_ex(
                     }
                     if (down) CFRelease(down);
                     if (up) CFRelease(up);
+                    if (cua_motor_biometric()) {
+                        usleep(cua_typing_interval_us(prev_ch, ch, is_mirror));
+                    }
+                    prev_ch = ch;
                 }
             }
             if (shift_held) {
                 cua_post_modifier_flags_changed(pid, 56 /* kVK_Shift */, 0, false, true);
+            }
+            // Give Device Hub / mirrored iOS a brief tail drain so the final characters
+            // (especially multi-key Option dead-key accents) land on screen before any
+            // immediate post-action OCR diff or inline screenshot runs.
+            if (is_mirror && len > 0) {
+                usleep(len > 40 ? 120 * 1000 : 40 * 1000);
             }
             copy_lit(method_out, method_cap, "skylight_text_physical");
             return true;
@@ -3173,6 +4962,40 @@ bool cua_hal_post_text_ex(
                    [bid_txt isEqualToString:@"ru.keepcoder.Telegram"]) {
             nl_mods = 1; // Shift+Return in Slack / Discord / WhatsApp / Telegram
         }
+        // Biometric: one character (or UTF-16 surrogate pair) per event with human log-normal
+        // cadence (no 16-char bursts), so keystroke rhythm is indistinguishable from a person.
+        if (cua_motor_biometric()) {
+            unichar prev_ch = 0;
+            for (NSUInteger i = 0; i < len; i++) {
+                UniChar ch = [s characterAtIndex:i];
+                // Collapse CRLF to single LF so multiline drafts never send double Return.
+                if (ch == '\r' && (i + 1) < len && [s characterAtIndex:(i + 1)] == '\n') continue;
+                if (ch == '\n' || ch == '\r' || ch == '\t') {
+                    (void)cua_hal_post_key(pid, (ch == '\t') ? 48 : 36, (ch == '\t') ? 0 : nl_mods);
+                    usleep(cua_typing_interval_us(prev_ch, ch, false));
+                    prev_ch = ch;
+                    continue;
+                }
+                // Keep UTF-16 surrogate pairs (emoji / supplementary Unicode) atomic in one CGEvent.
+                if (ch >= 0xD800 && ch <= 0xDBFF && (i + 1) < len) {
+                    UniChar pair[2] = { ch, [s characterAtIndex:(i + 1)] };
+                    NSUInteger pair_n = 2;
+                    flush_unicode_chunk(pid, pair, &pair_n);
+                    i++;
+                    usleep(cua_typing_interval_us(prev_ch, ch, false));
+                    prev_ch = ch;
+                    continue;
+                }
+                UniChar one = ch;
+                NSUInteger one_n = 1;
+                flush_unicode_chunk(pid, &one, &one_n);
+                usleep(cua_typing_interval_us(prev_ch, ch, false));
+                prev_ch = ch;
+            }
+            copy_lit(method_out, method_cap, "skylight_text_human");
+            return true;
+        }
+
         UniChar chunk[16];
         NSUInteger chunk_n = 0;
 
@@ -3221,7 +5044,22 @@ static bool cua_hal_post_drag_internal(int32_t pid, uint32_t window_id, float x0
     if (mods & 8) flags |= kCGEventFlagMaskCommand;
 
     uint32_t dur = (duration_ms > 20) ? duration_ms : (is_swipe ? 130 : 180);
+    if (cua_motor_biometric()) {
+        // Human flick/drag duration: jitter around explicit duration_ms when provided,
+        // or choose a believable human band when defaulted.
+        if (duration_ms > 20) {
+            double jittered = (double)duration_ms * (0.88 + cua_rand01() * 0.24);
+            if (jittered < 40.0) jittered = 40.0;
+            if (jittered > 65535.0) jittered = 65535.0;
+            dur = (uint32_t)jittered;
+        } else {
+            dur = (uint32_t)((is_swipe ? 140.0 : 200.0) + cua_rand01() * (is_swipe ? 80.0 : 160.0));
+        }
+    }
     int steps = (is_mirror && dur <= 150) ? 10 : 14;
+    if (cua_motor_biometric()) {
+        steps = is_swipe ? (10 + (int)arc4random_uniform(5)) : (12 + (int)arc4random_uniform(7));
+    }
     uint32_t step_us = (uint32_t)(dur * 1000 / steps);
 
     double wx0 = bounds.size.width * x0, wy0 = bounds.size.height * y0;
@@ -3229,51 +5067,108 @@ static bool cua_hal_post_drag_internal(int32_t pid, uint32_t window_id, float x0
     CGPoint p0 = CGPointMake(bounds.origin.x + wx0, bounds.origin.y + wy0);
     CGPoint p1 = CGPointMake(bounds.origin.x + wx1, bounds.origin.y + wy1);
 
-    CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, p0, kCGMouseButtonLeft);
-    if (mv) {
-        cua_sl_stamp_mouse_fields(mv, pid, window_id, group, 1, 0, 0, 0, wx0, wy0);
-        if (flags) CGEventSetFlags(mv, flags);
-        cua_sl_post_event_to_pid(pid, mv, false);
-        CFRelease(mv);
-        if (is_mirror) usleep(5 * 1000);
-        else if (is_chromium) usleep(12 * 1000);
+    // A tiny lateral bow keeps touch swipes from being pixel-perfect straight lines.
+    double bow_amp = 0.0, bperpx = 0.0, bperpy = 0.0;
+    if (cua_motor_biometric()) {
+        double swx = wx1 - wx0, swy = wy1 - wy0;
+        double slen = hypot(swx, swy);
+        if (slen > 1.0) {
+            bow_amp = (cua_rand01() * 2.0 - 1.0) * 0.02 * slen;
+            bperpx = -swy / slen;
+            bperpy = swx / slen;
+        }
+    }
+
+    int64_t evnum = 1;
+    if (cua_motor_biometric() && flags == 0) {
+        evnum = cua_motor_glide(pid, window_id, bounds, wx0, wy0, group, 0, is_mirror, evnum);
+        usleep(is_mirror ? (12 * 1000) : (8 * 1000));
+    } else {
+        CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, p0, kCGMouseButtonLeft);
+        if (mv) {
+            cua_sl_stamp_mouse_fields(mv, pid, window_id, group, evnum++, 0, 0, 0, wx0, wy0);
+            if (flags) CGEventSetFlags(mv, flags);
+            cua_sl_post_event_to_pid(pid, mv, false);
+            CFRelease(mv);
+            if (is_mirror) usleep(5 * 1000);
+            else if (is_chromium) usleep(12 * 1000);
+        }
     }
 
     CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, p0, kCGMouseButtonLeft);
     if (!down) return false;
-    cua_sl_stamp_mouse_fields(down, pid, window_id, group, 2, 1, 0, 0, wx0, wy0);
+    cua_sl_stamp_mouse_fields(down, pid, window_id, group, evnum++, 1, 0, 0, wx0, wy0);
     if (flags) CGEventSetFlags(down, flags);
     cua_sl_post_event_to_pid(pid, down, false);
     CFRelease(down);
-    usleep(is_mirror ? (10 * 1000) : (12 * 1000));
+    if (cua_motor_biometric()) {
+        // Finger contact dwell before motion: a real tap/swipe is never press-and-move in 0 ms.
+        usleep((useconds_t)((is_swipe ? 16.0 : 34.0) * 1000.0 + cua_rand01() * (is_swipe ? 34.0 : 46.0) * 1000.0));
+    } else {
+        usleep(is_mirror ? (10 * 1000) : (12 * 1000));
+    }
+
+    double min_wx = fmin(0.0, fmin(wx0, wx1));
+    double max_wx = fmax(bounds.size.width, fmax(wx0, wx1));
+    double min_wy = fmin(0.0, fmin(wy0, wy1));
+    double max_wy = fmax(bounds.size.height, fmax(wy0, wy1));
 
     for (int i = 1; i <= steps; i++) {
         float t = (float)i / (float)steps;
-        // Swipes use accelerating flick curve (t^1.35) so iOS receives real release velocity
-        // for TikTok FYP paging, inertial scroll, and left-edge back swipes; drags use MinJerk.
-        float e = is_swipe ? powf(t, 1.35f) : (t * t * t * (10.0f + t * (-15.0f + 6.0f * t)));
+        // Flick swipes (is_swipe=true) accelerate (t^1.35) so iOS receives release velocity
+        // for TikTok FYP paging & edge swipes; non-inertia list drags decelerate smoothly
+        // (cubic ease-out on mirror, MinJerk on desktop) so UIScrollView stops dead still.
+        float e;
+        if (is_swipe) {
+            e = powf(t, 1.35f);
+        } else if (is_mirror) {
+            float inv = 1.0f - t;
+            e = 1.0f - inv * inv * inv;
+        } else {
+            e = t * t * t * (10.0f + t * (-15.0f + 6.0f * t));
+        }
         double wx = wx0 + (wx1 - wx0) * e;
         double wy = wy0 + (wy1 - wy0) * e;
+        if (bow_amp != 0.0 && i < steps) {
+            double bow = bow_amp * sin(3.141592653589793 * (double)t);
+            wx = cua_motor_clamp(wx + bperpx * bow, min_wx, max_wx);
+            wy = cua_motor_clamp(wy + bperpy * bow, min_wy, max_wy);
+        }
         CGPoint p = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
         CGEventRef drag = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, p, kCGMouseButtonLeft);
         if (drag) {
-            cua_sl_stamp_mouse_fields(drag, pid, window_id, group, 2 + i, 1, 0, 0, wx, wy);
+            cua_sl_stamp_mouse_fields(drag, pid, window_id, group, evnum++, 1, 0, 0, wx, wy);
             if (flags) CGEventSetFlags(drag, flags);
             cua_sl_post_event_to_pid(pid, drag, false);
             CFRelease(drag);
         }
-        usleep(step_us);
+        if (cua_motor_biometric()) {
+            // Jittered frame gaps: a human hand never emits perfectly even samples.
+            double j = (double)step_us * 0.5;
+            usleep((useconds_t)((double)step_us - j * 0.5 + cua_rand01() * j));
+        } else {
+            usleep(step_us);
+        }
     }
 
     if (!is_swipe) {
-        usleep(is_mirror ? (5 * 1000) : (8 * 1000));
+        // Hold briefly at the final drag point on mirrored iOS so UIScrollView sees 0 px/s
+        // release velocity and stops cleanly without momentum overshoot.
+        if (cua_motor_biometric()) {
+            usleep((useconds_t)((is_mirror ? 75.0 : 12.0) * 1000.0 + cua_rand01() * (is_mirror ? 30.0 : 18.0) * 1000.0));
+        } else {
+            usleep(is_mirror ? (75 * 1000) : (8 * 1000));
+        }
     }
     CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, p1, kCGMouseButtonLeft);
     if (up) {
-        cua_sl_stamp_mouse_fields(up, pid, window_id, group, 3 + steps, 1, 0, 0, wx1, wy1);
+        cua_sl_stamp_mouse_fields(up, pid, window_id, group, evnum++, 1, 0, 0, wx1, wy1);
         if (flags) CGEventSetFlags(up, flags);
         cua_sl_post_event_to_pid(pid, up, false);
         CFRelease(up);
+    }
+    if (cua_motor_biometric()) {
+        cua_motor_remember_point(window_id, p1);
     }
     return true;
 }
@@ -3288,6 +5183,320 @@ bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, floa
 
 bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms) {
     return cua_hal_post_drag_internal(pid, window_id, x0, y0, x1, y1, duration_ms, 0, true);
+}
+
+bool cua_hal_post_swipe_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, bool inertia) {
+    return cua_hal_post_drag_internal(pid, window_id, x0, y0, x1, y1, duration_ms, 0, inertia);
+}
+
+// ── Native macOS Trackpad Gestures (Pinch / Rotate / Smart Zoom / Pan / Swipe) ──
+
+static double cua_gesture_smoothstep(double t) {
+    if (t <= 0.0) return 0.0;
+    if (t >= 1.0) return 1.0;
+    return t * t * (3.0 - 2.0 * t);
+}
+
+static int64_t cua_gesture_swipe_dir(double dx, double dy) {
+    if (fabs(dx) < 1e-6 && fabs(dy) < 1e-6) return 0;
+    if (fabs(dx) >= fabs(dy)) {
+        return dx > 0.0 ? 8 /* right */ : 4 /* left */;
+    }
+    return dy > 0.0 ? 2 /* down */ : 1 /* up */;
+}
+
+static CGEventRef cua_build_trackpad_gesture_event(
+    int kind,
+    uint32_t phase,
+    CGPoint pt,
+    double wx,
+    double wy,
+    int32_t pid,
+    uint32_t wid,
+    double value,
+    int32_t pan_cg_dx,
+    int32_t pan_cg_dy,
+    int64_t swipe_dir,
+    int *out_err
+) {
+    if (out_err) *out_err = 0;
+
+    if (kind == CUA_GESTURE_PAN) {
+        CGEventRef ev = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, pan_cg_dy, pan_cg_dx);
+        if (!ev) {
+            if (out_err) *out_err = -1;
+            return NULL;
+        }
+        CGEventSetFlags(ev, 0);
+        CGEventSetLocation(ev, pt);
+        CGEventSetIntegerValueField(ev, kCGScrollWheelEventIsContinuous, 1);
+        CGEventSetIntegerValueField(ev, kCGScrollWheelEventScrollPhase, (int64_t)phase);
+        cua_sl_set_window_location(ev, wx, wy);
+        if (pid > 0) cua_sl_set_int_field(ev, 40, (int64_t)pid);
+        if (wid != 0) {
+            cua_sl_set_int_field(ev, 51, (int64_t)wid);
+            cua_sl_set_int_field(ev, 91, (int64_t)wid);
+            cua_sl_set_int_field(ev, 92, (int64_t)wid);
+        }
+        @autoreleasepool {
+            NSEvent *check = [NSEvent eventWithCGEvent:ev];
+            if (check == nil || check.type != NSEventTypeScrollWheel) {
+                CFRelease(ev);
+                if (out_err) *out_err = -2;
+                return NULL;
+            }
+        }
+        return ev;
+    }
+
+    int64_t hid_type = 0;
+    NSEventType expected_type = NSEventTypeGesture;
+    switch (kind) {
+    case CUA_GESTURE_PINCH:
+        hid_type = 8;
+        expected_type = NSEventTypeMagnify;
+        break;
+    case CUA_GESTURE_ROTATE:
+        hid_type = 5;
+        expected_type = NSEventTypeRotate;
+        break;
+    case CUA_GESTURE_SMART_ZOOM:
+        hid_type = 22;
+        expected_type = NSEventTypeSmartMagnify;
+        break;
+    case CUA_GESTURE_SWIPE:
+        hid_type = 16;
+        expected_type = NSEventTypeSwipe;
+        break;
+    default:
+        if (out_err) *out_err = -1;
+        return NULL;
+    }
+
+    CGEventRef ev = CGEventCreate(NULL);
+    if (!ev) {
+        if (out_err) *out_err = -1;
+        return NULL;
+    }
+    CGEventSetType(ev, (CGEventType)NSEventTypeGesture);
+    CGEventSetLocation(ev, pt);
+    CGEventSetFlags(ev, 0);
+    cua_sl_set_int_field(ev, 110, hid_type);
+    cua_sl_set_int_field(ev, 132, (int64_t)phase);
+    if (kind == CUA_GESTURE_PINCH) {
+        CGEventSetDoubleValueField(ev, (CGEventField)113, value);
+    } else if (kind == CUA_GESTURE_ROTATE) {
+        CGEventSetDoubleValueField(ev, (CGEventField)114, value);
+    } else if (kind == CUA_GESTURE_SWIPE && phase == kCGGesturePhaseBegan && swipe_dir != 0) {
+        cua_sl_set_int_field(ev, 115, swipe_dir);
+    }
+
+    cua_sl_set_window_location(ev, wx, wy);
+    if (pid > 0) cua_sl_set_int_field(ev, 40, (int64_t)pid);
+    if (wid != 0) {
+        cua_sl_set_int_field(ev, 51, (int64_t)wid);
+        cua_sl_set_int_field(ev, 91, (int64_t)wid);
+        cua_sl_set_int_field(ev, 92, (int64_t)wid);
+    }
+
+    @autoreleasepool {
+        NSEvent *check = [NSEvent eventWithCGEvent:ev];
+        if (check == nil || check.type != expected_type) {
+            CFRelease(ev);
+            if (out_err) *out_err = -2;
+            return NULL;
+        }
+    }
+    return ev;
+}
+
+int cua_hal_validate_trackpad_gesture(int kind) {
+    CGPoint pt = CGPointMake(100.0, 100.0);
+    int err = 0;
+
+    if (kind == CUA_GESTURE_SMART_ZOOM) {
+        CGEventRef ev = cua_build_trackpad_gesture_event(kind, kCGGesturePhaseNone, pt, 50.0, 50.0, 0, 0, 0.0, 0, 0, 0, &err);
+        if (!ev) return err != 0 ? err : -2;
+        CFRelease(ev);
+        return 0;
+    }
+
+    if (kind == CUA_GESTURE_PAN) {
+        const uint32_t phases[4] = {
+            kCGScrollPhaseBegan,
+            kCGScrollPhaseChanged,
+            kCGScrollPhaseEnded,
+            kCGScrollPhaseCancelled,
+        };
+        for (int i = 0; i < 4; i++) {
+            int32_t d = (phases[i] == kCGScrollPhaseChanged) ? -12 : 0;
+            CGEventRef ev = cua_build_trackpad_gesture_event(kind, phases[i], pt, 50.0, 50.0, 0, 0, 0.0, d, d, 0, &err);
+            if (!ev) return err != 0 ? err : -2;
+            CFRelease(ev);
+        }
+        return 0;
+    }
+
+    if (kind == CUA_GESTURE_PINCH || kind == CUA_GESTURE_ROTATE || kind == CUA_GESTURE_SWIPE) {
+        const uint32_t phases[4] = {
+            kCGGesturePhaseBegan,
+            kCGGesturePhaseChanged,
+            kCGGesturePhaseEnded,
+            kCGGesturePhaseCancelled,
+        };
+        for (int i = 0; i < 4; i++) {
+            if (kind == CUA_GESTURE_SWIPE && phases[i] == kCGGesturePhaseChanged) continue;
+            double v = (phases[i] == kCGGesturePhaseChanged) ? 0.05 : 0.0;
+            int64_t dir = (kind == CUA_GESTURE_SWIPE && phases[i] == kCGGesturePhaseBegan) ? 8 : 0;
+            CGEventRef ev = cua_build_trackpad_gesture_event(kind, phases[i], pt, 50.0, 50.0, 0, 0, v, 0, 0, dir, &err);
+            if (!ev) return err != 0 ? err : -2;
+            CFRelease(ev);
+        }
+        return 0;
+    }
+
+    return -1;
+}
+
+int cua_hal_post_trackpad_gesture(
+    uint32_t wid,
+    int pid,
+    int kind,
+    double x,
+    double y,
+    double value,
+    double dx,
+    double dy,
+    int steps,
+    int duration_ms
+) {
+    if (pid <= 0 || cua_hal_is_security_prompt_pid((int32_t)pid)) return -1;
+    if (kind < CUA_GESTURE_PINCH || kind > CUA_GESTURE_SWIPE) return -1;
+
+    CGRect bounds = CGRectZero;
+    if (!cua_window_bounds(wid, &bounds)) return -1;
+
+    double nx = isnan(x) ? 0.5 : fmin(1.0, fmax(0.0, x));
+    double ny = isnan(y) ? 0.5 : fmin(1.0, fmax(0.0, y));
+    double wx = bounds.size.width * nx;
+    double wy = bounds.size.height * ny;
+    CGPoint pt = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
+
+    if (steps <= 0) steps = 12;
+    if (steps > 60) steps = 60;
+    if (duration_ms <= 0) duration_ms = 220;
+    if (duration_ms < 16) duration_ms = 16;
+    if (duration_ms > 5000) duration_ms = 5000;
+
+    int64_t swipe_dir = 0;
+    if (kind == CUA_GESTURE_SWIPE) {
+        swipe_dir = cua_gesture_swipe_dir(dx, dy);
+        if (swipe_dir == 0) return -1;
+    }
+
+    // Prime pointer position over the target window in the background (0 focus steal).
+    CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
+    if (mv) {
+        cua_sl_stamp_mouse_fields(mv, (int32_t)pid, wid, 0, 2, 0, 0, 0, wx, wy);
+        cua_sl_post_event_to_pid((int32_t)pid, mv, false);
+        CFRelease(mv);
+    }
+
+    int err = 0;
+    if (kind == CUA_GESTURE_SMART_ZOOM) {
+        CGEventRef ev = cua_build_trackpad_gesture_event(kind, kCGGesturePhaseNone, pt, wx, wy, (int32_t)pid, wid, 0.0, 0, 0, 0, &err);
+        if (!ev) return err != 0 ? err : -2;
+        cua_sl_post_event_to_pid((int32_t)pid, ev, false);
+        CFRelease(ev);
+        return 0;
+    }
+
+    const uint32_t ph_began     = (kind == CUA_GESTURE_PAN) ? (uint32_t)kCGScrollPhaseBegan     : (uint32_t)kCGGesturePhaseBegan;
+    const uint32_t ph_changed   = (kind == CUA_GESTURE_PAN) ? (uint32_t)kCGScrollPhaseChanged   : (uint32_t)kCGGesturePhaseChanged;
+    const uint32_t ph_ended     = (kind == CUA_GESTURE_PAN) ? (uint32_t)kCGScrollPhaseEnded     : (uint32_t)kCGGesturePhaseEnded;
+    const uint32_t ph_cancelled = (kind == CUA_GESTURE_PAN) ? (uint32_t)kCGScrollPhaseCancelled : (uint32_t)kCGGesturePhaseCancelled;
+
+    CGEventRef ev_began = cua_build_trackpad_gesture_event(kind, ph_began, pt, wx, wy, (int32_t)pid, wid, 0.0, 0, 0, swipe_dir, &err);
+    if (!ev_began) return err != 0 ? err : -2;
+    cua_sl_post_event_to_pid((int32_t)pid, ev_began, false);
+    CFRelease(ev_began);
+
+    bool active = true;
+    int rc = 0;
+
+    if (kind == CUA_GESTURE_SWIPE) {
+        usleep((useconds_t)(fmin((double)duration_ms, 80.0) * 1000.0));
+    } else {
+        double total_cg_dx = -dx;
+        double total_cg_dy = -dy;
+        int32_t prev_px = 0;
+        int32_t prev_py = 0;
+        double prev_s = 0.0;
+        for (int i = 1; i <= steps; i++) {
+            double t = (double)i / (double)steps;
+            double cur_s = cua_gesture_smoothstep(t);
+            double weight = cur_s - prev_s;
+            prev_s = cur_s;
+
+            int t0_ms = (i - 1) * duration_ms / steps;
+            int t1_ms = i * duration_ms / steps;
+            int dt_ms = t1_ms - t0_ms;
+            if (dt_ms > 0) usleep((useconds_t)(dt_ms * 1000));
+
+            double step_val = value * weight;
+            int32_t step_px = 0;
+            int32_t step_py = 0;
+            if (kind == CUA_GESTURE_PAN) {
+                int32_t cur_px = (int32_t)lround(total_cg_dx * cur_s);
+                int32_t cur_py = (int32_t)lround(total_cg_dy * cur_s);
+                step_px = cur_px - prev_px;
+                step_py = cur_py - prev_py;
+                prev_px = cur_px;
+                prev_py = cur_py;
+            }
+
+            CGEventRef ev_ch = cua_build_trackpad_gesture_event(kind, ph_changed, pt, wx, wy, (int32_t)pid, wid, step_val, step_px, step_py, 0, &err);
+            if (!ev_ch) {
+                rc = err != 0 ? err : -2;
+                break;
+            }
+            cua_sl_post_event_to_pid((int32_t)pid, ev_ch, false);
+            CFRelease(ev_ch);
+        }
+    }
+
+    if (rc != 0 && active) {
+        int cancel_err = 0;
+        CGEventRef ev_cancel = cua_build_trackpad_gesture_event(kind, ph_cancelled, pt, wx, wy, (int32_t)pid, wid, 0.0, 0, 0, 0, &cancel_err);
+        if (ev_cancel) {
+            cua_sl_post_event_to_pid((int32_t)pid, ev_cancel, false);
+            CFRelease(ev_cancel);
+        }
+        return rc;
+    }
+
+    CGEventRef ev_end = cua_build_trackpad_gesture_event(kind, ph_ended, pt, wx, wy, (int32_t)pid, wid, 0.0, 0, 0, 0, &err);
+    if (!ev_end) {
+        int cancel_err = 0;
+        CGEventRef ev_cancel = cua_build_trackpad_gesture_event(kind, ph_cancelled, pt, wx, wy, (int32_t)pid, wid, 0.0, 0, 0, 0, &cancel_err);
+        if (ev_cancel) {
+            cua_sl_post_event_to_pid((int32_t)pid, ev_cancel, false);
+            CFRelease(ev_cancel);
+        }
+        return err != 0 ? err : -2;
+    }
+    cua_sl_post_event_to_pid((int32_t)pid, ev_end, false);
+    CFRelease(ev_end);
+    return 0;
+}
+
+int32_t cua_hal_parent_pid(int32_t pid) {
+    if (pid <= 1) return 0;
+    struct proc_bsdinfo bsd;
+    memset(&bsd, 0, sizeof(bsd));
+    int n = proc_pidinfo((int)pid, PROC_PIDTBSDINFO, 0, &bsd, (int)sizeof(bsd));
+    if (n <= 0) return 0;
+    return (int32_t)bsd.pbi_ppid;
 }
 
 int32_t cua_hal_clipboard_read(uint8_t **out_text, uint8_t **out_html, int32_t *out_html_len) {
@@ -3560,4 +5769,502 @@ int32_t cua_hal_extract_pdf_text(const char *path_or_url, uint8_t **out_text, in
         *out_text = raw;
         return (int32_t)utf8.length;
     }
+}
+
+// ── Active Human Context (<5ms, zero focus steal) ────────────────────────────
+// Reads frontmost app/window, active AXSelectedText (highlighted by the person),
+// focused element role/caret, and top 3 MRU open windows in front-to-back order.
+bool cua_hal_read_active_context(CuaActiveContext *out) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    out->caret_location = -1;
+
+    @autoreleasepool {
+        int32_t fpid = cua_hal_frontmost_pid();
+        out->frontmost_pid = fpid;
+        if (fpid > 0) {
+            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:fpid];
+            if (app) {
+                if (app.localizedName.length > 0) {
+                    copy_cstr(out->frontmost_app, (int32_t)sizeof(out->frontmost_app), app.localizedName);
+                }
+                if (app.bundleIdentifier.length > 0) {
+                    copy_cstr(out->frontmost_bundle_id, (int32_t)sizeof(out->frontmost_bundle_id), app.bundleIdentifier);
+                }
+            }
+        }
+
+        // Read top 3 MRU normal-layer open windows in CGWindowList front-to-back z-order.
+        CuaWindowInfo wins[32];
+        int32_t n_wins = cua_hal_list_windows(wins, 32);
+        for (int32_t i = 0; i < n_wins; i++) {
+            const CuaWindowInfo *w = &wins[i];
+            if (w->layer != 0 || w->w < 100.0f || w->h < 100.0f) continue;
+            if (out->frontmost_window_id == 0 && (fpid <= 0 || w->pid == fpid)) {
+                out->frontmost_window_id = w->window_id;
+                if (out->frontmost_pid <= 0) out->frontmost_pid = w->pid;
+                if (out->frontmost_app[0] == '\0' && w->app_name[0] != '\0') {
+                    copy_lit(out->frontmost_app, (int32_t)sizeof(out->frontmost_app), w->app_name);
+                }
+                if (out->frontmost_bundle_id[0] == '\0' && w->bundle_id[0] != '\0') {
+                    copy_lit(out->frontmost_bundle_id, (int32_t)sizeof(out->frontmost_bundle_id), w->bundle_id);
+                }
+                if (w->title[0] != '\0') {
+                    copy_lit(out->frontmost_title, (int32_t)sizeof(out->frontmost_title), w->title);
+                }
+            }
+            if (out->mru_count < 3) {
+                bool dup = false;
+                for (int32_t j = 0; j < out->mru_count; j++) {
+                    if (out->mru_windows[j].window_id == w->window_id) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    CuaMruWindow *dst = &out->mru_windows[out->mru_count++];
+                    dst->window_id = w->window_id;
+                    dst->pid = w->pid;
+                    copy_lit(dst->app_name, (int32_t)sizeof(dst->app_name), w->app_name);
+                    copy_lit(dst->title, (int32_t)sizeof(dst->title), w->title);
+                    copy_lit(dst->bundle_id, (int32_t)sizeof(dst->bundle_id), w->bundle_id);
+                }
+            }
+            if (out->frontmost_window_id != 0 && out->mru_count >= 3) break;
+        }
+
+        // Read active AXFocusedUIElement -> role, label, AXSelectedText, AXSelectedTextRange.
+        // Skip security prompts and keep AX messaging timeout tight (80ms) for <5ms typical latency.
+        if (out->frontmost_pid > 0 && !cua_hal_is_security_prompt_pid(out->frontmost_pid)) {
+            AXUIElementRef app_el = AXUIElementCreateApplication(out->frontmost_pid);
+            if (app_el) {
+                AXUIElementSetMessagingTimeout(app_el, 0.08f);
+                CFTypeRef focused_ref = NULL;
+                if (AXUIElementCopyAttributeValue(app_el, kAXFocusedUIElementAttribute, &focused_ref) == kAXErrorSuccess && focused_ref) {
+                    if (CFGetTypeID(focused_ref) == AXUIElementGetTypeID()) {
+                        AXUIElementRef fel = (AXUIElementRef)focused_ref;
+                        AXUIElementSetMessagingTimeout(fel, 0.08f);
+
+                        NSString *role = ax_copy_string_single(fel, kAXRoleAttribute);
+                        if (role.length > 0) {
+                            copy_cstr(out->focused_role, (int32_t)sizeof(out->focused_role), role);
+                        }
+                        NSString *lbl = ax_copy_string_single(fel, kAXTitleAttribute);
+                        if (lbl.length == 0) lbl = ax_copy_string_single(fel, kAXDescriptionAttribute);
+                        if (lbl.length == 0) lbl = ax_copy_string_single(fel, kAXPlaceholderValueAttribute);
+                        if (lbl.length > 0) {
+                            copy_cstr(out->focused_label, (int32_t)sizeof(out->focused_label), lbl);
+                        }
+                        // Never expose selected text from password/secure fields.
+                        bool is_secure = (role && [role isEqualToString:@"AXSecureTextField"]);
+                        if (!is_secure) {
+                            NSString *sel = ax_copy_string_single(fel, kAXSelectedTextAttribute);
+                            if (sel.length > 0) {
+                                copy_cstr(out->selected_text, (int32_t)sizeof(out->selected_text), sel);
+                            }
+                        }
+                        CFTypeRef range_ref = NULL;
+                        if (AXUIElementCopyAttributeValue(fel, kAXSelectedTextRangeAttribute, &range_ref) == kAXErrorSuccess && range_ref) {
+                            if (CFGetTypeID(range_ref) == AXValueGetTypeID() && AXValueGetType((AXValueRef)range_ref) == kAXValueTypeCFRange) {
+                                CFRange cr = CFRangeMake(0, 0);
+                                if (AXValueGetValue((AXValueRef)range_ref, kAXValueTypeCFRange, &cr)) {
+                                    out->caret_location = (int32_t)cr.location;
+                                    out->caret_length = (int32_t)cr.length;
+                                }
+                            }
+                            CFRelease(range_ref);
+                        }
+                    }
+                    CFRelease(focused_ref);
+                }
+                CFRelease(app_el);
+            }
+        }
+
+        out->ok = (out->frontmost_pid > 0 || out->mru_count > 0);
+        return out->ok;
+    }
+}
+
+// ── Per-Process Audio Muting (macOS 14.2+ CoreAudio Process Tap CATapMuted) ──
+// Mutes a single PID at coreaudiod's mixer without affecting any other app or
+// system volume, using a private CATapMuted process tap attached to a lightweight
+// tap-only private aggregate device with a silent no-op IOProc (~0.0% CPU, 0 wakeups
+// while the target process is silent).
+
+#define CUA_MAX_MUTED_PIDS 32
+
+typedef struct {
+    bool                active;
+    bool                attached;
+    int32_t             pid;
+    AudioObjectID       proc_obj;
+    AudioObjectID       tap_id;
+    AudioObjectID       agg_id;
+    AudioDeviceIOProcID io_proc_id;
+} CuaAudioMuteSlot;
+
+static pthread_mutex_t  g_cua_audio_mute_mu = PTHREAD_MUTEX_INITIALIZER;
+static CuaAudioMuteSlot g_cua_audio_mute_slots[CUA_MAX_MUTED_PIDS];
+static dispatch_queue_t g_cua_audio_mute_io_q = nil;
+static dispatch_queue_t g_cua_audio_mute_watch_q = nil;
+static AudioObjectPropertyListenerBlock g_cua_audio_mute_listener = nil;
+static bool             g_cua_audio_mute_listener_on = false;
+
+static bool cua_audio_pid_alive(int32_t pid) {
+    if (pid <= 0) return false;
+    return kill((pid_t)pid, 0) == 0 || errno == EPERM;
+}
+
+static AudioObjectID cua_audio_find_proc_obj_for_pid(int32_t pid) {
+    if (pid <= 0) return kAudioObjectUnknown;
+    if (@available(macOS 14.2, *)) {
+        pid_t p = (pid_t)pid;
+        AudioObjectID procObj = kAudioObjectUnknown;
+        UInt32 outSize = (UInt32)sizeof(procObj);
+        AudioObjectPropertyAddress taddr = {
+            kAudioHardwarePropertyTranslatePIDToProcessObject,
+            kAudioObjectPropertyScopeGlobal,
+            kAudioObjectPropertyElementMain
+        };
+        if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &taddr, (UInt32)sizeof(p), &p, &outSize, &procObj) == noErr &&
+            procObj != kAudioObjectUnknown) {
+            return procObj;
+        }
+        // Fallback scan over the process object list.
+        AudioObjectPropertyAddress laddr = {
+            kAudioHardwarePropertyProcessObjectList,
+            kAudioObjectPropertyScopeGlobal,
+            kAudioObjectPropertyElementMain
+        };
+        UInt32 listSize = 0;
+        if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &laddr, 0, NULL, &listSize) != noErr || listSize == 0) {
+            return kAudioObjectUnknown;
+        }
+        UInt32 count = listSize / (UInt32)sizeof(AudioObjectID);
+        AudioObjectID *objs = (AudioObjectID *)calloc(count, sizeof(AudioObjectID));
+        if (!objs) return kAudioObjectUnknown;
+        if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &laddr, 0, NULL, &listSize, objs) == noErr) {
+            count = listSize / (UInt32)sizeof(AudioObjectID);
+            AudioObjectPropertyAddress paddr = {
+                kAudioProcessPropertyPID,
+                kAudioObjectPropertyScopeGlobal,
+                kAudioObjectPropertyElementMain
+            };
+            for (UInt32 i = 0; i < count; i++) {
+                pid_t opid = 0;
+                UInt32 psz = (UInt32)sizeof(opid);
+                if (AudioObjectGetPropertyData(objs[i], &paddr, 0, NULL, &psz, &opid) == noErr && opid == p) {
+                    procObj = objs[i];
+                    break;
+                }
+            }
+        }
+        free(objs);
+        return procObj;
+    }
+    return kAudioObjectUnknown;
+}
+
+static void cua_audio_teardown_hal_locked(CuaAudioMuteSlot *slot) {
+    if (!slot) return;
+    if (@available(macOS 14.2, *)) {
+        if (slot->io_proc_id != NULL && slot->agg_id != kAudioObjectUnknown) {
+            AudioDeviceStop(slot->agg_id, slot->io_proc_id);
+            AudioDeviceDestroyIOProcID(slot->agg_id, slot->io_proc_id);
+        }
+        if (slot->agg_id != kAudioObjectUnknown) {
+            AudioHardwareDestroyAggregateDevice(slot->agg_id);
+        }
+        if (slot->tap_id != kAudioObjectUnknown) {
+            AudioHardwareDestroyProcessTap(slot->tap_id);
+        }
+    }
+    slot->attached = false;
+    slot->proc_obj = kAudioObjectUnknown;
+    slot->tap_id = kAudioObjectUnknown;
+    slot->agg_id = kAudioObjectUnknown;
+    slot->io_proc_id = NULL;
+}
+
+static bool cua_audio_attach_slot_locked(CuaAudioMuteSlot *slot, AudioObjectID procObj, char *err_buf, int32_t err_cap) {
+    if (!slot || procObj == kAudioObjectUnknown) return false;
+    if (@available(macOS 14.2, *)) {
+        @autoreleasepool {
+            static dispatch_once_t qOnce;
+            dispatch_once(&qOnce, ^{
+                g_cua_audio_mute_io_q = dispatch_queue_create("com.diri.cua.audio_mute_io", DISPATCH_QUEUE_SERIAL);
+            });
+
+            CATapDescription *desc = [[CATapDescription alloc] initStereoMixdownOfProcesses:@[@(procObj)]];
+            NSUUID *tapUUID = [NSUUID UUID];
+            desc.UUID = tapUUID;
+            desc.name = @"DiriCuaAudioMute";
+            desc.muteBehavior = CATapMuted;
+            desc.privateTap = YES;
+
+            AudioObjectID tapID = kAudioObjectUnknown;
+            OSStatus err = AudioHardwareCreateProcessTap(desc, &tapID);
+            if (err != noErr || tapID == kAudioObjectUnknown) {
+                if (err_buf && err_cap > 0) {
+                    if (err == kAudioHardwareNotReadyError || err == kAudioHardwareIllegalOperationError || err == -66748) {
+                        snprintf(err_buf, (size_t)err_cap,
+                                 "macOS denied system audio access (OSStatus %d); allow Screen & System Audio Recording in System Settings",
+                                 (int)err);
+                    } else {
+                        snprintf(err_buf, (size_t)err_cap, "AudioHardwareCreateProcessTap failed (OSStatus %d)", (int)err);
+                    }
+                }
+                return false;
+            }
+
+            NSString *aggUID = [NSString stringWithFormat:@"com.diri.cua.mute.%d.%@", (int)slot->pid, [NSUUID UUID].UUIDString];
+            NSDictionary *aggDesc = @{
+                @kAudioAggregateDeviceNameKey: @"DiriCuaMuteAgg",
+                @kAudioAggregateDeviceUIDKey: aggUID,
+                @kAudioAggregateDeviceIsPrivateKey: @YES,
+                @kAudioAggregateDeviceIsStackedKey: @NO,
+                @kAudioAggregateDeviceTapAutoStartKey: @YES,
+                @kAudioAggregateDeviceTapListKey: @[
+                    @{
+                        @kAudioSubTapDriftCompensationKey: @NO,
+                        @kAudioSubTapUIDKey: tapUUID.UUIDString,
+                    }
+                ],
+            };
+
+            AudioObjectID aggID = kAudioObjectUnknown;
+            err = AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)aggDesc, &aggID);
+            if (err != noErr || aggID == kAudioObjectUnknown) {
+                AudioHardwareDestroyProcessTap(tapID);
+                if (err_buf && err_cap > 0) {
+                    snprintf(err_buf, (size_t)err_cap, "AudioHardwareCreateAggregateDevice failed (OSStatus %d)", (int)err);
+                }
+                return false;
+            }
+
+            AudioDeviceIOProcID ioProcID = NULL;
+            err = AudioDeviceCreateIOProcIDWithBlock(&ioProcID, aggID, g_cua_audio_mute_io_q,
+                ^(const AudioTimeStamp *inNow, const AudioBufferList *inInputData, const AudioTimeStamp *inInputTime,
+                  AudioBufferList *outOutputData, const AudioTimeStamp *inOutputTime) {
+                    (void)inNow; (void)inInputData; (void)inInputTime; (void)outOutputData; (void)inOutputTime;
+                });
+            if (err != noErr || ioProcID == NULL) {
+                AudioHardwareDestroyAggregateDevice(aggID);
+                AudioHardwareDestroyProcessTap(tapID);
+                if (err_buf && err_cap > 0) {
+                    snprintf(err_buf, (size_t)err_cap, "AudioDeviceCreateIOProcIDWithBlock failed (OSStatus %d)", (int)err);
+                }
+                return false;
+            }
+
+            err = AudioDeviceStart(aggID, ioProcID);
+            if (err != noErr) {
+                AudioDeviceDestroyIOProcID(aggID, ioProcID);
+                AudioHardwareDestroyAggregateDevice(aggID);
+                AudioHardwareDestroyProcessTap(tapID);
+                if (err_buf && err_cap > 0) {
+                    snprintf(err_buf, (size_t)err_cap, "AudioDeviceStart failed (OSStatus %d)", (int)err);
+                }
+                return false;
+            }
+
+            slot->attached = true;
+            slot->proc_obj = procObj;
+            slot->tap_id = tapID;
+            slot->agg_id = aggID;
+            slot->io_proc_id = ioProcID;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void cua_audio_update_listener_locked(void);
+
+static void cua_audio_prune_and_refresh_locked(void) {
+    for (int i = 0; i < CUA_MAX_MUTED_PIDS; i++) {
+        CuaAudioMuteSlot *s = &g_cua_audio_mute_slots[i];
+        if (!s->active) continue;
+        if (!cua_audio_pid_alive(s->pid)) {
+            cua_audio_teardown_hal_locked(s);
+            s->active = false;
+            s->pid = 0;
+            continue;
+        }
+        AudioObjectID curObj = cua_audio_find_proc_obj_for_pid(s->pid);
+        if (curObj == kAudioObjectUnknown) {
+            if (s->attached) cua_audio_teardown_hal_locked(s);
+        } else if (!s->attached || s->proc_obj != curObj) {
+            if (s->attached) cua_audio_teardown_hal_locked(s);
+            cua_audio_attach_slot_locked(s, curObj, NULL, 0);
+        }
+    }
+    cua_audio_update_listener_locked();
+}
+
+static void cua_audio_mute_cleanup_all(void) {
+    pthread_mutex_lock(&g_cua_audio_mute_mu);
+    for (int i = 0; i < CUA_MAX_MUTED_PIDS; i++) {
+        if (g_cua_audio_mute_slots[i].active) {
+            cua_audio_teardown_hal_locked(&g_cua_audio_mute_slots[i]);
+            g_cua_audio_mute_slots[i].active = false;
+            g_cua_audio_mute_slots[i].pid = 0;
+        }
+    }
+    cua_audio_update_listener_locked();
+    pthread_mutex_unlock(&g_cua_audio_mute_mu);
+}
+
+static void cua_audio_update_listener_locked(void) {
+    if (@available(macOS 14.2, *)) {
+        bool any = false;
+        for (int i = 0; i < CUA_MAX_MUTED_PIDS; i++) {
+            if (g_cua_audio_mute_slots[i].active) { any = true; break; }
+        }
+        AudioObjectPropertyAddress addr = {
+            kAudioHardwarePropertyProcessObjectList,
+            kAudioObjectPropertyScopeGlobal,
+            kAudioObjectPropertyElementMain
+        };
+        if (any && !g_cua_audio_mute_listener_on) {
+            if (!g_cua_audio_mute_watch_q) {
+                g_cua_audio_mute_watch_q = dispatch_queue_create("com.diri.cua.audio_mute_watch", DISPATCH_QUEUE_SERIAL);
+            }
+            if (!g_cua_audio_mute_listener) {
+                g_cua_audio_mute_listener = ^(UInt32 inNumberAddresses, const AudioObjectPropertyAddress *inAddresses) {
+                    (void)inNumberAddresses; (void)inAddresses;
+                    dispatch_async(g_cua_audio_mute_watch_q, ^{
+                        pthread_mutex_lock(&g_cua_audio_mute_mu);
+                        cua_audio_prune_and_refresh_locked();
+                        pthread_mutex_unlock(&g_cua_audio_mute_mu);
+                    });
+                };
+            }
+            if (AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &addr, g_cua_audio_mute_watch_q, g_cua_audio_mute_listener) == noErr) {
+                g_cua_audio_mute_listener_on = true;
+            }
+        } else if (!any && g_cua_audio_mute_listener_on && g_cua_audio_mute_listener) {
+            AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &addr, g_cua_audio_mute_watch_q, g_cua_audio_mute_listener);
+            g_cua_audio_mute_listener_on = false;
+        }
+    }
+}
+
+bool cua_hal_set_pid_audio_muted(int32_t pid, bool muted, char *err_buf, int32_t err_cap) {
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (pid <= 0) {
+        copy_lit(err_buf, err_cap, "invalid process id");
+        return false;
+    }
+
+    static dispatch_once_t exitOnce;
+    dispatch_once(&exitOnce, ^{
+        atexit(cua_audio_mute_cleanup_all);
+    });
+
+    pthread_mutex_lock(&g_cua_audio_mute_mu);
+
+    // Reap dead slots automatically so exited PIDs never leak CoreAudio objects.
+    for (int i = 0; i < CUA_MAX_MUTED_PIDS; i++) {
+        if (g_cua_audio_mute_slots[i].active && !cua_audio_pid_alive(g_cua_audio_mute_slots[i].pid)) {
+            cua_audio_teardown_hal_locked(&g_cua_audio_mute_slots[i]);
+            g_cua_audio_mute_slots[i].active = false;
+            g_cua_audio_mute_slots[i].pid = 0;
+        }
+    }
+
+    int existing = -1;
+    int free_idx = -1;
+    for (int i = 0; i < CUA_MAX_MUTED_PIDS; i++) {
+        if (g_cua_audio_mute_slots[i].active) {
+            if (g_cua_audio_mute_slots[i].pid == pid) existing = i;
+        } else if (free_idx < 0) {
+            free_idx = i;
+        }
+    }
+
+    if (!muted) {
+        if (existing >= 0) {
+            cua_audio_teardown_hal_locked(&g_cua_audio_mute_slots[existing]);
+            g_cua_audio_mute_slots[existing].active = false;
+            g_cua_audio_mute_slots[existing].pid = 0;
+        }
+        cua_audio_update_listener_locked();
+        pthread_mutex_unlock(&g_cua_audio_mute_mu);
+        return true;
+    }
+
+    if (!cua_audio_pid_alive(pid)) {
+        cua_audio_update_listener_locked();
+        pthread_mutex_unlock(&g_cua_audio_mute_mu);
+        copy_lit(err_buf, err_cap, "target process is not running");
+        return false;
+    }
+
+    if (@available(macOS 14.2, *)) {
+        int idx = (existing >= 0) ? existing : free_idx;
+        if (idx < 0) {
+            pthread_mutex_unlock(&g_cua_audio_mute_mu);
+            copy_lit(err_buf, err_cap, "too many muted processes");
+            return false;
+        }
+
+        CuaAudioMuteSlot *slot = &g_cua_audio_mute_slots[idx];
+        AudioObjectID procObj = cua_audio_find_proc_obj_for_pid(pid);
+        if (slot->active && slot->attached && procObj != kAudioObjectUnknown && slot->proc_obj == procObj) {
+            pthread_mutex_unlock(&g_cua_audio_mute_mu);
+            return true;
+        }
+
+        if (slot->active && slot->attached) {
+            cua_audio_teardown_hal_locked(slot);
+        }
+        slot->active = true;
+        slot->pid = pid;
+        slot->proc_obj = kAudioObjectUnknown;
+        slot->tap_id = kAudioObjectUnknown;
+        slot->agg_id = kAudioObjectUnknown;
+        slot->io_proc_id = NULL;
+        slot->attached = false;
+
+        if (procObj != kAudioObjectUnknown) {
+            if (!cua_audio_attach_slot_locked(slot, procObj, err_buf, err_cap)) {
+                slot->active = false;
+                slot->pid = 0;
+                cua_audio_update_listener_locked();
+                pthread_mutex_unlock(&g_cua_audio_mute_mu);
+                return false;
+            }
+        }
+        // If procObj == kAudioObjectUnknown, the live process hasn't opened an audio client yet;
+        // the ProcessObjectList listener attaches the tap immediately once it starts audio.
+        cua_audio_update_listener_locked();
+        pthread_mutex_unlock(&g_cua_audio_mute_mu);
+        return true;
+    } else {
+        pthread_mutex_unlock(&g_cua_audio_mute_mu);
+        copy_lit(err_buf, err_cap, "per-app audio muting requires macOS 14.2 or newer");
+        return false;
+    }
+}
+
+bool cua_hal_is_pid_audio_muted(int32_t pid) {
+    if (pid <= 0) return false;
+    pthread_mutex_lock(&g_cua_audio_mute_mu);
+    bool res = false;
+    for (int i = 0; i < CUA_MAX_MUTED_PIDS; i++) {
+        CuaAudioMuteSlot *s = &g_cua_audio_mute_slots[i];
+        if (!s->active) continue;
+        if (!cua_audio_pid_alive(s->pid)) {
+            cua_audio_teardown_hal_locked(s);
+            s->active = false;
+            s->pid = 0;
+            continue;
+        }
+        if (s->pid == pid) res = true;
+    }
+    cua_audio_update_listener_locked();
+    pthread_mutex_unlock(&g_cua_audio_mute_mu);
+    return res;
 }

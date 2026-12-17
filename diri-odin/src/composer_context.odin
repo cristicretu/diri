@@ -38,7 +38,7 @@ Context_Chip :: struct {
 	pr_title:    string, // heap: .PR
 	pr_branch:   string, // heap: .PR
 	pr_url:      string, // heap: .PR
-	pr_state:    string, // heap: .PR
+	pr_state:    Pr_State, // .PR
 }
 
 Composer_Context_State :: struct {
@@ -60,7 +60,6 @@ ctx_chip_free :: proc(c: ^Context_Chip) {
 	delete(c.pr_title)
 	delete(c.pr_branch)
 	delete(c.pr_url)
-	delete(c.pr_state)
 	c^ = {}
 }
 
@@ -145,7 +144,7 @@ ctx_chip_clone :: proc(c: Context_Chip) -> Context_Chip {
 		pr_title    = strings.clone(c.pr_title),
 		pr_branch   = strings.clone(c.pr_branch),
 		pr_url      = strings.clone(c.pr_url),
-		pr_state    = strings.clone(c.pr_state),
+		pr_state    = c.pr_state,
 	}
 }
 
@@ -218,7 +217,7 @@ composer_context_attach_project :: proc(name, path: string, allocator := context
 }
 
 // Registers a PR chip and returns its "#<number>" token.
-composer_context_attach_pr :: proc(number: int, title, branch, url, state: string, allocator := context.temp_allocator) -> string {
+composer_context_attach_pr :: proc(number: int, title, branch, url: string, state: Pr_State, allocator := context.temp_allocator) -> string {
 	tok := fmt.tprintf("#%d", number)
 	composer_context_add(Context_Chip{
 		kind      = .PR,
@@ -276,7 +275,7 @@ composer_context_compose :: proc(prompt: string, allocator := context.temp_alloc
 		case .PR:
 			fmt.sbprintf(&sb, "- PR #%d", c.pr_number)
 			if len(c.pr_title) > 0 do fmt.sbprintf(&sb, " \"%s\"", c.pr_title)
-			has_meta := len(c.pr_branch) > 0 || len(c.pr_state) > 0 || len(c.pr_url) > 0
+			has_meta := len(c.pr_branch) > 0 || c.pr_state != .Unknown || len(c.pr_url) > 0
 			if has_meta {
 				strings.write_string(&sb, " (")
 				first := true
@@ -284,9 +283,9 @@ composer_context_compose :: proc(prompt: string, allocator := context.temp_alloc
 					fmt.sbprintf(&sb, "branch: %s", c.pr_branch)
 					first = false
 				}
-				if len(c.pr_state) > 0 {
+				if c.pr_state != .Unknown {
 					if !first do strings.write_string(&sb, ", ")
-					fmt.sbprintf(&sb, "state: %s", c.pr_state)
+					fmt.sbprintf(&sb, "state: %s", pr_state_wire(c.pr_state))
 					first = false
 				}
 				if len(c.pr_url) > 0 {
@@ -342,7 +341,7 @@ mention_add_thread_candidates :: proc(app: ^App_State, query: string, out: []Men
 	if app.client.has_state && len(app.client.state.threads) > 0 {
 		for &th in app.client.state.threads {
 			if len(th.id) == 0 || th.id == cur_tid || th.archived || th.closed_bg do continue
-			if len(th.kind) > 0 && th.kind != "chat" do continue
+			if th.kind == .Other do continue
 			title := strings.trim_space(th.title)
 			if len(title) == 0 do continue
 			sub := ctx_path_basename(th.cwd)
@@ -362,7 +361,7 @@ mention_add_thread_candidates :: proc(app: ^App_State, query: string, out: []Men
 		for i in 0 ..< app.agent_count {
 			if i == app.active_agent do continue
 			a := &app.agents[i]
-			if a.kind != .Chat do continue
+			if row_kind(a) != .Chat do continue
 			id := agent_id(a)
 			if len(id) == 0 || id == cur_tid do continue
 			title := strings.trim_space(agent_title(a, app.locale))
@@ -402,13 +401,13 @@ mention_add_thread_candidates :: proc(app: ^App_State, query: string, out: []Men
 		if n >= len(out) do break
 		h := hits[k]
 		c := &out[n]
-		c^ = Mention_Candidate{kind = .Thread, score = h.score}
+		th: Mention_Thread
+		th.id_len = copy(th.id_buf[:], h.id)
+		c^ = Mention_Candidate{payload = th, score = h.score}
 		c.handle_len = utf8_prefix_len(h.title, len(c.handle_buf))
 		copy(c.handle_buf[:c.handle_len], h.title[:c.handle_len])
 		c.subtitle_len = utf8_prefix_len(h.sub, len(c.subtitle_buf))
 		copy(c.subtitle_buf[:c.subtitle_len], h.sub[:c.subtitle_len])
-		c.id_len = min(len(h.id), len(c.id_buf))
-		copy(c.id_buf[:c.id_len], h.id[:c.id_len])
 		n += 1
 	}
 	return n
@@ -471,14 +470,12 @@ mention_add_project_candidates :: proc(app: ^App_State, query: string, out: []Me
 		if n >= len(out) do break
 		h := hits[k]
 		c := &out[n]
-		c^ = Mention_Candidate{kind = .Project, score = h.score}
+		c^ = Mention_Candidate{payload = Mention_Project(mention_path_make(h.path)), score = h.score}
 		c.handle_len = utf8_prefix_len(h.name, len(c.handle_buf))
 		copy(c.handle_buf[:c.handle_len], h.name[:c.handle_len])
 		short := ctx_short_path(h.path, context.temp_allocator)
 		c.subtitle_len = utf8_prefix_len(short, len(c.subtitle_buf))
 		copy(c.subtitle_buf[:c.subtitle_len], short[:c.subtitle_len])
-		c.path_len = min(len(h.path), len(c.path_buf))
-		copy(c.path_buf[:c.path_len], h.path[:c.path_len])
 		n += 1
 	}
 	return n
@@ -700,22 +697,16 @@ pr_picker_build_candidates :: proc(prs: []Prt_PR, query: string, out: []Mention_
 	for k in 0 ..< n {
 		p := &prs[hits[k].idx]
 		c := &out[k]
-		c^ = Mention_Candidate{kind = .PR, score = hits[k].score, pr_number = p.number}
+		pr := Mention_PR{number = p.number, state = p.state}
+		pr.branch_len = copy(pr.branch_buf[:], string(p.head_buf[:p.head_len]))
+		pr.url_len = copy(pr.url_buf[:], prt_pr_url(p))
+		c^ = Mention_Candidate{payload = pr, score = hits[k].score}
 		h := fmt.tprintf("#%d", p.number)
 		c.handle_len = min(len(h), len(c.handle_buf))
 		copy(c.handle_buf[:c.handle_len], h[:c.handle_len])
 		title := string(p.title_buf[:p.title_len])
 		c.subtitle_len = utf8_prefix_len(title, len(c.subtitle_buf))
 		copy(c.subtitle_buf[:c.subtitle_len], title[:c.subtitle_len])
-		branch := string(p.head_buf[:p.head_len])
-		c.pr_branch_len = min(len(branch), len(c.pr_branch_buf))
-		copy(c.pr_branch_buf[:c.pr_branch_len], branch[:c.pr_branch_len])
-		url := string(p.url_buf[:p.url_len])
-		c.pr_url_len = min(len(url), len(c.pr_url_buf))
-		copy(c.pr_url_buf[:c.pr_url_len], url[:c.pr_url_len])
-		st := string(p.state_buf[:p.state_len])
-		c.pr_state_len = min(len(st), len(c.pr_state_buf))
-		copy(c.pr_state_buf[:c.pr_state_len], st[:c.pr_state_len])
 	}
 	return n
 }
@@ -733,7 +724,12 @@ pr_picker_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte
 		mention_popup_close(st)
 		return true
 	}
-	if !st.open || string(st.query_buf[:st.query_len]) != q || st.trigger_start != trig do st.selected = 0
+	if !st.open || string(st.query_buf[:st.query_len]) != q || st.trigger_start != trig {
+		st.selected = 0
+		st.scroll_y = 0
+		st.ensure_visible = true
+		st.key_nav = false
+	}
 	st.open = true
 	st.trigger_start = trig
 	st.trigger_end = clamp(cursor_byte, trig, len(text))
@@ -742,7 +738,7 @@ pr_picker_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte
 	st.query_len = qn
 	st.candidate_count = cnt
 	st.selected = clamp(st.selected, 0, cnt - 1)
-	st.open_sp.target = 1.0
+	st.open_sp = spring_init(1.0)
 	return true
 }
 

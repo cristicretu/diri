@@ -24,6 +24,28 @@ WORDS_SEG_SLOTS :: 16384 // 256 KB
 @(private = "file", thread_local)
 g_words_seg_h: []Words_Seg_H // thread_local: tests lay out text on several threads
 
+@(private = "file")
+WORDS_PLAN_SLOTS    :: 4
+@(private = "file")
+WORDS_PLAN_MAX_SEGS :: 512
+
+// Caches segment cut offsets and per-segment content hashes for large static replies so
+// 120 Hz scrolling/reopening does not re-scan every line or re-hash 100+ KB on every frame.
+@(private = "file")
+Words_Seg_Plan :: struct {
+	doc_hash: u64,
+	doc_len:  int,
+	count:    int,
+	ends:     [WORDS_PLAN_MAX_SEGS]u32,
+	hashes:   [WORDS_PLAN_MAX_SEGS]u64,
+	has_img:  [WORDS_PLAN_MAX_SEGS]bool,
+}
+
+@(private = "file", thread_local)
+g_words_plans: [WORDS_PLAN_SLOTS]Words_Seg_Plan
+@(private = "file", thread_local)
+g_words_plan_next: int
+
 // Where the first piece of `src` ends: the start of a line that opens a new block after a blank
 // line, outside code fences and $$ blocks. len(src) when there is none.
 words_segment_end :: proc(src: string, min_len := WORDS_SEGMENT_MIN) -> int {
@@ -98,6 +120,85 @@ words_layout_or_draw_metal :: proc(
 	_, _, _, _, selecting := words_selection_bounds(sel)
 	culled := dl != nil && !selecting && dl.clip.w > 0 && dl.clip.h > 0
 	if g_words_seg_h == nil do g_words_seg_h = make([]Words_Seg_H, WORDS_SEG_SLOTS)
+
+	doc_rtl := words_doc_is_rtl(raw_src)
+	doc_rtl_i8: i8 = doc_rtl ? 1 : 0
+	base_seed := u64(transmute(u32)w) ~ u64(transmute(u32)sm.body_pt) << 20 ~ u64(transmute(u32)sm.code_pt) << 32 ~ (visual_state_rev() << 7) ~ (u64(g_code_font_gen) << 44) ~ (doc_rtl ? (u64(1) << 62) : 0)
+	base_seed ~= g_code_wrap_text ~ code_wrap_rev() * 0xC2B2AE3D27D4EB4F // which blocks wrap (words_code.odin)
+
+	// Fast path for large non-streaming replies: reuse cached segment cuts + content hashes.
+	if !streaming && len(raw_src) >= WORDS_SEGMENT_MIN * 2 {
+		doc_hash := xxhash.XXH3_64(transmute([]u8)raw_src) | 1
+		plan: ^Words_Seg_Plan
+		for i in 0 ..< WORDS_PLAN_SLOTS {
+			if g_words_plans[i].doc_hash == doc_hash && g_words_plans[i].doc_len == len(raw_src) {
+				plan = &g_words_plans[i]
+				break
+			}
+		}
+		if plan == nil {
+			slot := g_words_plan_next % WORDS_PLAN_SLOTS
+			cand := &g_words_plans[slot]
+			cand.doc_hash = 0
+			cand.doc_len = 0
+			cand.count = 0
+			fit := true
+			for pos := 0; pos < len(raw_src); {
+				if cand.count >= WORDS_PLAN_MAX_SEGS {
+					fit = false
+					break
+				}
+				end := pos + words_segment_end(raw_src[pos:])
+				seg := raw_src[pos:end]
+				ci := cand.count
+				cand.ends[ci] = u32(end)
+				cand.has_img[ci] = strings.contains(seg, "![")
+				cand.hashes[ci] = cand.has_img[ci] ? 0 : xxhash.XXH3_64(transmute([]u8)seg)
+				cand.count += 1
+				pos = end
+			}
+			if fit && cand.count > 0 {
+				cand.doc_hash = doc_hash
+				cand.doc_len = len(raw_src)
+				g_words_plan_next += 1
+				plan = cand
+			}
+		}
+		if plan != nil {
+			y := start_y
+			pos := 0
+			for si in 0 ..< plan.count {
+				end := int(plan.ends[si])
+				first := si == 0
+				key := u64(0)
+				if !plan.has_img[si] {
+					seed := base_seed ~ (first ? 1 << 63 : 0) ~ u64(pos) * 0x9E3779B97F4A7C15
+					key = xxhash.XXH64_hash(plan.hashes[si] ~ xxhash.XXH64_hash(seed)) | 1
+				}
+				e := &g_words_seg_h[key % WORDS_SEG_SLOTS]
+				known := key != 0 && e.key == key
+				if known && (dl == nil || (culled && (y > dl.clip.y + dl.clip.h || y + e.h < dl.clip.y))) {
+					y += e.h
+					pos = end
+					continue
+				}
+				seg_dl := dl
+				if culled && y > dl.clip.y + dl.clip.h {
+					seg_dl = nil
+				}
+				if seg_dl != nil && wi != nil && wi.seg_count < WORDS_MAX_SEGS {
+					wi.segs[wi.seg_count] = Words_Seg_Mark{run = wi.run_count, pos = pos}
+					wi.seg_count += 1
+				}
+				h := words_layout_or_draw_whole(seg_dl, raw_src[pos:end], false, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, first, nil, wide, doc_rtl_i8, pos)
+				if key != 0 do e^ = {key, h}
+				y += h
+				pos = end
+			}
+			return y - start_y
+		}
+	}
+
 	y := start_y
 	for pos := 0; pos < len(raw_src); {
 		end := len(raw_src) < WORDS_SEGMENT_MIN * 2 ? len(raw_src) : pos + words_segment_end(raw_src[pos:])
@@ -107,7 +208,7 @@ words_layout_or_draw_metal :: proc(
 		pos = end
 		key := u64(0) // 0 = don't keep: an image's height changes when it loads, the live tail always does
 		if !(streaming && last) && !strings.contains(src, "![") {
-			seed := u64(transmute(u32)w) ~ u64(transmute(u32)sm.body_pt) << 20 ~ u64(transmute(u32)sm.code_pt) << 32 ~ (first ? 1 << 63 : 0) ~ (visual_state_rev() << 7)
+			seed := base_seed ~ (first ? 1 << 63 : 0) ~ u64(src_pos) * 0x9E3779B97F4A7C15
 			key = xxhash.XXH3_64_with_seed(transmute([]u8)src, xxhash.XXH64_hash(seed)) | 1
 		}
 		e := &g_words_seg_h[key % WORDS_SEG_SLOTS]
@@ -116,11 +217,15 @@ words_layout_or_draw_metal :: proc(
 			y += e.h
 			continue
 		}
-		if dl != nil && wi != nil && wi.seg_count < WORDS_MAX_SEGS {
+		seg_dl := dl
+		if culled && y > dl.clip.y + dl.clip.h {
+			seg_dl = nil // already past the bottom of the viewport: measure-only and cache height
+		}
+		if seg_dl != nil && wi != nil && wi.seg_count < WORDS_MAX_SEGS {
 			wi.segs[wi.seg_count] = Words_Seg_Mark{run = wi.run_count, pos = src_pos}
 			wi.seg_count += 1
 		}
-		h := words_layout_or_draw_whole(dl, src, streaming && last, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, first, nil, wide)
+		h := words_layout_or_draw_whole(seg_dl, src, streaming && last, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, first, nil, wide, doc_rtl_i8, src_pos)
 		if key != 0 do e^ = {key, h}
 		y += h
 	}

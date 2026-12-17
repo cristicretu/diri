@@ -27,6 +27,7 @@ import "core:time"
 SS_IDLE_SEC :: 5 * 60
 SS_FADE_SEC :: 1.2 // fade to black; waking is instant
 SS_SPEED :: f32(70) // points per second on each axis
+SS_TINT_TAU :: f32(1.0 / 6.0) // the new colour is 90% in after ~0.4 s
 SS_FPS :: 60
 
 SS_HIT_SEC :: 2.6 // a bounce's light on the edge lasts this long (a corner's, the longest)
@@ -65,8 +66,6 @@ Screensaver :: struct {
 	// Headless renders and tests drive the clock themselves.
 	fake_clock: bool,
 	fake_now:   f64,
-	clock_init: bool,
-	clock_t0:   time.Tick,
 }
 
 g_ss: Screensaver
@@ -80,11 +79,7 @@ SS_SETTING := [Locale][2]string{
 
 ss_now :: proc(ss: ^Screensaver) -> f64 {
 	if ss.fake_clock do return ss.fake_now
-	if !ss.clock_init {
-		ss.clock_t0 = time.tick_now()
-		ss.clock_init = true
-	}
-	return time.duration_seconds(time.tick_since(ss.clock_t0))
+	return g_frame_now // frame_clock.odin
 }
 
 ss_is_input :: proc(k: Event_Kind) -> bool {
@@ -134,12 +129,11 @@ ss_start :: proc(ss: ^Screensaver, now: f64, w, h: f32) {
 	ss.since = now
 	ss.bounces, ss.corners = 0, 0
 	// A different start each time, from the clock: no two screensavers look the same.
-	seed := u64(now * 1000) ~ 0x9E3779B97F4A7C15
-	seed ~= seed >> 31
-	seed *= 0xBF58476D1CE4E5B9
+	seed := u64(now * 1000)
+	x, y, dir := splitmix64(&seed), splitmix64(&seed), splitmix64(&seed) // one draw each, so the place says nothing about the way it goes
 	room := ss_room(w, h)
-	ss.pos = {f32(seed % 1000) / 1000 * room[0], f32((seed >> 16) % 1000) / 1000 * room[1]}
-	ss.vel = {(seed & 1) == 0 ? SS_SPEED : -SS_SPEED, (seed & 2) == 0 ? SS_SPEED : -SS_SPEED}
+	ss.pos = {hash_unit(u32(x >> 32)) * room[0], hash_unit(u32(y >> 32)) * room[1]}
+	ss.vel = {dir & 1 == 0 ? SS_SPEED : -SS_SPEED, dir & 2 == 0 ? SS_SPEED : -SS_SPEED}
 	ss.hits = {}
 	ss.hit_n = 0
 	ss.tint, ss.tint_to = {1, 1, 1}, {1, 1, 1}
@@ -314,7 +308,7 @@ ss_draw :: proc(dl: ^Draw_List, w, h, dt: f32) -> bool {
 			for i in 0 ..< 3 do ss.tint_to[i] = 1 + (col[i] - 1) * SS_MARK_TINT
 		}
 	}
-	k := 1 - f32(1 / (1 + 6 * f64(dt))) // ~0.4 s to the new colour
+	k := ease_k(dt, SS_TINT_TAU)
 	for i in 0 ..< 3 do ss.tint[i] += (ss.tint_to[i] - ss.tint[i]) * k
 	ink := Color{ss.tint[0], ss.tint[1], ss.tint[2], a}
 	draw_rect(dl, Rect{0, 0, w, h}, Color{0, 0, 0, a})

@@ -62,11 +62,12 @@ sbc_next :: proc(app: ^App_State, ids: []Sbsel_Id) -> (next: Sbsel_Id) {
 	open := app.active_agent
 	if open < 0 || open >= app.agent_count do open = -1
 	if open >= 0 && !sbc_in(ids, agent_id(&app.agents[open])) do return
+	if open < 0 && len(ids) > 0 do return // a new session is on screen: a row closing elsewhere leaves it there
 
 	can :: proc(app: ^App_State, ids: []Sbsel_Id, i: int) -> bool {
 		if i < 0 || i >= app.agent_count || i == app.active_agent do return false
 		id := agent_id(&app.agents[i])
-		if len(id) == 0 || sbc_in(ids, id) || app.agents[i].dup_hidden || sbg_settled_now(app, i) do return false
+		if len(id) == 0 || sbc_in(ids, id) || row_dup_hidden(&app.agents[i]) || sbg_settled_now(app, i) do return false
 		v, _ := ui_view_get(&app.ui_view, id)
 		return v.snoozed_until <= diri_now_unix()
 	}
@@ -133,8 +134,27 @@ sbc_land :: proc(app: ^App_State, next: ^Sbsel_Id) {
 	app.sidebar_peeking, app.peek_sp.target = peeking, peek // a close from the floating sidebar keeps it open
 }
 
+// The open session is about to close and only ⌘D panes are left of its split: one of those is next, so
+// the split stays on screen. Called before sbc_next, which then has nothing to add.
+sbc_keep_drafts :: proc(app: ^App_State, ids: []Sbsel_Id) {
+	open := app.active_agent
+	if open < 0 || open >= app.agent_count || !sbc_in(ids, agent_id(&app.agents[open])) do return
+	si, _ := find_split_for_agent(app, open)
+	if si < 0 do return
+	sp := &app.splits[si]
+	draft := -1
+	for pi in 0 ..< sp.pane_count {
+		if split_is_draft(sp, pi) {
+			if draft < 0 do draft = pi
+		} else if p := sp.panes[pi]; p >= 0 && p < app.agent_count && !sbc_in(ids, agent_id(&app.agents[p])) {
+			return // another session of the split takes over (sbc_next)
+		}
+	}
+	if draft >= 0 do focus_split_pane(app, si, draft)
+}
+
 // Closing or removing a whole project.
-sbc_next_without_group :: proc(app: ^App_State, g: int) -> Sbsel_Id {
+sbc_next_without_group :: proc(app: ^App_State, g: int, keep_drafts := false) -> Sbsel_Id {
 	if app.active_agent < 0 do return {} // the new-session view stays
 	ids: [MAX_AGENTS]Sbsel_Id
 	n := 0
@@ -143,6 +163,7 @@ sbc_next_without_group :: proc(app: ^App_State, g: int) -> Sbsel_Id {
 		sbsel_id_set(&ids[n], agent_id(&app.agents[i]))
 		n += 1
 	}
+	if keep_drafts do sbc_keep_drafts(app, ids[:n])
 	return sbc_next(app, ids[:n])
 }
 
@@ -194,6 +215,14 @@ sbc_close_draft :: proc(app: ^App_State, i: int) {
 	home_draft_discard(app, i)
 }
 
+// ⌘W, ✕ and middle-click on a pane: its session closes, as it would outside a split, and the pane with it.
+// Remove from split (the menus) is how a session leaves without closing.
+sbc_close_pane :: proc(app: ^App_State, si, pi: int) {
+	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active || pi < 0 || pi >= app.splits[si].pane_count do return
+	if split_is_draft(&app.splits[si], pi) do split_pane_close(app, si, pi)
+	else do sbc_close_one(app, app.splits[si].panes[pi])
+}
+
 // ⌘W with no menu open.
 sbc_close_key :: proc(app: ^App_State, sg: ^Sidebar_Geom) {
 	units: [192]Sbsel_Unit
@@ -202,9 +231,8 @@ sbc_close_key :: proc(app: ^App_State, sg: ^Sidebar_Geom) {
 		ids: [MAX_AGENTS]Sbsel_Id
 		n := sbsel_targets(app, units[:nu], ids[:])
 		sbc_close(app, ids[:n])
-	} else if split_close_focused_draft(app) {
 	} else if si := split_active_index(app); si >= 0 {
-		split_remove_pane(app, si, app.splits[si].focused) // in a split, ⌘W takes the focused pane out; the session lives on
+		sbc_close_pane(app, si, app.splits[si].focused)
 	} else if app.active_agent >= 0 && app.active_agent < app.agent_count {
 		sbc_close_one(app, app.active_agent)
 	} else if i := hd_current(app); i >= 0 {
@@ -216,7 +244,8 @@ sbc_close_key :: proc(app: ^App_State, sg: ^Sidebar_Geom) {
 	}
 }
 
-// Middle-click in the sidebar list: closes the row under the pointer, or the selection it is part of.
+// Middle-click in the sidebar list: closes the row under the pointer, or the selection it is part of. On a
+// split that is the pane under the pointer.
 sbc_middle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) {
 	if !rect_contains(sg.list_vp_r, x, y) do return
 	units: [192]Sbsel_Unit
@@ -238,11 +267,7 @@ sbc_middle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) {
 				sp := &app.splits[row.split_idx]
 				for pi in 0 ..< sp.pane_count {
 					if !rect_contains(split_segment_rect(row.r, sp.pane_count, pi), x, y) do continue
-					if split_is_draft(sp, pi) {
-						split_remove_pane(app, row.split_idx, pi)
-					} else {
-						sbc_close_one(app, sp.panes[pi])
-					}
+					sbc_close_pane(app, row.split_idx, pi)
 					break
 				}
 			}
@@ -313,7 +338,7 @@ sbc_facts :: proc(app: ^App_State) -> (title, name: string, busy: int) {
 		i := find_agent_idx_by_id(app, sbsel_id_str(&st.ids[k]))
 		if i < 0 do continue
 		if first < 0 do first = i
-		if app.agents[i].is_thinking || resolve_agent_status(&app.agents[i]) == .Working do busy += 1
+		if row_working(&app.agents[i]) || resolve_agent_status(&app.agents[i]) == .Working do busy += 1
 	}
 	if st.ids_n > 1 do return fmt.tprintf(SBC_STRINGS[app.locale][.Title_Many], st.ids_n), "", busy
 	if first >= 0 do name = agent_title(&app.agents[first], app.locale)

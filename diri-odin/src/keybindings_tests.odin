@@ -466,7 +466,7 @@ test_keys_settings_png :: proc(t: ^testing.T) {
 		keys_load_text(&g_keys, s.file)
 		g_keys_ui = {}
 		g_keys_ui.recording = s.rec
-		app.settings_tab = SETTINGS_TAB_KEYBOARD
+		app.settings_tab = .Keyboard
 		app.settings_scroll = {}
 		app.settings_scroll.offset = s.scroll
 		th := theme_build(.Neutral, s.dark, false)

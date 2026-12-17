@@ -18,6 +18,7 @@ ap.add_argument("--cases", default="rest,type,scroll,long,new,resize,stream"); a
 ap.add_argument("--size", default="1600x1000"); ap.add_argument("--secs", type=float, default=20)
 ap.add_argument("--state", default="long", help="which make_states.py file: seeded, long, scale20; or a path")
 ap.add_argument("--front", action="store_true", help="above other windows (still without focus)")
+ap.add_argument("--no-front", action="store_true", help="never order the window in front even if covered")
 a = ap.parse_args()
 a.app, a.arena, a.work = os.path.abspath(a.app), os.path.realpath(a.arena), os.path.realpath(a.work)
 exe = f"{a.app}/Contents/MacOS/diri-odin"
@@ -63,7 +64,7 @@ srv.read_files, srv.cwd, srv.secs = False, a.arena, a.secs; srv.handle_error = l
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 env = {"HOME": home, "CFFIXED_USER_HOME": home, "TMPDIR": f"{home}/tmp", "PATH": f"{a.work}/bin:/usr/bin:/bin", "USER": "bench", "DIRI_DAEMON_NO_LAUNCHD": "1",
        "DIRI_TELEMETRY": "0", "DO_NOT_TRACK": "1", "ANTHROPIC_API_KEY": "sk-bench-dummy", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{srv.server_port}",
-       "ENABLE_TOOL_SEARCH": "true", "WB_RESIZE_SHOTS": a.work, **{k: v for k, v in os.environ.items() if k.startswith(("WB_", "DIRI_PERF"))}, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1"}
+       "ENABLE_TOOL_SEARCH": "true", "WB_RESIZE_SHOTS": a.work, **{k: v for k, v in os.environ.items() if k.startswith(("WB_", "DIRI_PERF", "DIRI_LIQUID_GLASS"))}, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1"}
 sock = f"{data}/daemon.sock"
 daemon = subprocess.Popen([exe, "--daemon", "--sock", sock, "--state", f"{data}/state.json"], env=env, stdout=open(f"{a.work}/daemon.out", "w"), stderr=subprocess.STDOUT)
 app = None
@@ -85,9 +86,9 @@ try:
             app = App(env); s = app.do("stat", True); time.sleep(0.6); s = app.do("stat", True)
             print(f"start {i}: process start to the first frame handed to the display {s['first_frame_ms']:.0f} ms, {s['footprint_mb']:.0f} MB", flush=True); app.quit()
     app = App(env); time.sleep(2.5)
-    if a.front: app.do("front")
+    if a.front and not a.no_front: app.do("front")
     s = app.do("stat")
-    if s["covered"]: app.do("front"); time.sleep(0.5); print("was covered: moved above the other windows"); app.do("stat")
+    if s["covered"] and not a.no_front: app.do("front"); time.sleep(0.5); print("was covered: moved above the other windows"); app.do("stat")
     mid = f"{W // 2} {H // 2}"
     for c in cases:
         print(c, flush=True)

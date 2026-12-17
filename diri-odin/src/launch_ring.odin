@@ -433,7 +433,15 @@ ring_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, dt: f32) -> bool 
 	from := dl.count
 	cx, cy := r.cx, r.cy
 	disc := Rect{cx - RING_OUTER, cy - RING_OUTER, RING_OUTER * 2, RING_OUTER * 2}
-	draw_surface(dl, disc, 4, RING_OUTER, th, 2)
+	ring_glass := glass_enabled()
+	ring_tok: Glass_Token
+	if ring_glass {
+		scaled_disc := rect_scale_center(disc, scale)
+		ring_tok = glass_surface_begin(dl, GLASS_ID_LAUNCH_RING, scaled_disc, RING_OUTER * scale, alpha = alpha, interactive = true)
+	} else {
+		draw_surface(dl, disc, 4, RING_OUTER, th, 2)
+	}
+	defer if ring_glass do glass_surface_end(dl, ring_tok)
 	hub := Rect{cx - RING_HUB, cy - RING_HUB, RING_HUB * 2, RING_HUB * 2}
 	draw_rect(dl, hub, Color{0, 0, 0, 0}, RING_HUB, th.border, 1)
 

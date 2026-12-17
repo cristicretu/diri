@@ -70,6 +70,9 @@ final class NoteStore {
     @ObservationIgnored private var typing: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var unwritten: Set<String> = []
     @ObservationIgnored private var pulling = false
+    /// Files left unread where they are. One is put aside before a note is
+    /// written in its place.
+    @ObservationIgnored private var held: Set<String> = []
     /// When the Mac last agreed: a list fetched before that may lack the note.
     @ObservationIgnored private var agreed: [String: Date] = [:]
     private let pause: Duration
@@ -79,9 +82,33 @@ final class NoteStore {
         self.pause = pause
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for file in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] where file.pathExtension == "json" {
-            guard let data = try? Data(contentsOf: file), let note = try? JSONDecoder().decode(LocalNote.self, from: data) else { continue }
-            if note.isBlank, note.version == nil { try? FileManager.default.removeItem(at: file) } else { notes[note.id] = note }
+            load(file)
         }
+    }
+
+    private func load(_ file: URL) {
+        do {
+            let (note, upgraded) = try NoteFile.read(Data(contentsOf: file))
+            if note.isBlank, note.version == nil { try? FileManager.default.removeItem(at: file); return }
+            notes[note.id] = note
+            // Not written: the old file is still good and is read again next time.
+            if let upgraded { try? upgraded.write(to: file, options: .atomic) }
+        } catch let Stored.Problem.unreadable(reason) {
+            Stored.log.error("a note could not be read and was put aside: \(reason, privacy: .public)")
+            do { try putAside(file) } catch { held.insert(file.lastPathComponent) }
+        } catch {
+            // A later build's, or locked just now. It stays where it is.
+            Stored.log.error("a note was left unread: \((error as? Stored.Problem).map { "\($0)" } ?? "no access", privacy: .public)")
+            held.insert(file.lastPathComponent)
+        }
+    }
+
+    /// Keeps a file this build cannot use, where no note is ever written.
+    private func putAside(_ file: URL) throws {
+        let folder = directory.appendingPathComponent("unreadable", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let name = file.deletingPathExtension().lastPathComponent + "-\(Int(Date.now.timeIntervalSince1970 * 1000)).json"
+        try FileManager.default.moveItem(at: file, to: folder.appendingPathComponent(name))
     }
 
     // MARK: - Writing
@@ -150,9 +177,14 @@ final class NoteStore {
     }
 
     private func write(_ id: String) {
-        guard let note = notes[id], let data = try? JSONEncoder().encode(note) else { return }
+        guard let note = notes[id] else { return }
         do {
-            try data.write(to: file(id), options: .atomic)
+            let file = file(id)
+            if held.contains(file.lastPathComponent) {
+                try putAside(file)
+                held.remove(file.lastPathComponent)
+            }
+            try NoteFile.encode(note).write(to: file, options: .atomic)
             unwritten.remove(id)
         } catch {
             problems[id] = .refused("Couldn’t save: \(error.localizedDescription)")
@@ -343,6 +375,6 @@ extension LocalNote {
     /// Its row while the Mac does not list it.
     var session: SessionRecord {
         SessionRecord(id: id, kind: .note, cwd: folder ?? "", projectID: projectID, title: title.isEmpty ? "Untitled" : title, status: .idle,
-                      createdAt: createdAt, updatedAt: updatedAt, lastSeenAt: updatedAt, pinned: false, noteId: id)
+                      createdAt: createdAt, updatedAt: updatedAt, lastSeenAt: updatedAt, pinned: false, noteId: id, surface: .note, origin: .phone)
     }
 }

@@ -123,6 +123,9 @@ fragment float4 rim_fs(QuadOut in [[stage_in]], constant RimU &u [[buffer(0)]]) 
     float2 c = p - size * 0.5;
     if (any(abs(c) > size * 0.5)) return 0.0;
     Edge e = edge_at(c, size * 0.5, u.corner);
+    // Clip cleanly along the rounded window corner so the rim never paints square ears outside it.
+    float corner_mask = smoothstep(-0.75 / u.scale, 0.5 / u.scale, e.depth);
+    if (corner_mask <= 0.001) return 0.0;
     float inset = max(e.depth, 0.0);
     float lump = swell_at(u, e.along, e.around);
     float thick = 0.55 + 0.75 * lump;
@@ -132,7 +135,7 @@ fragment float4 rim_fs(QuadOut in [[stage_in]], constant RimU &u [[buffer(0)]]) 
     float gap = abs(pos - u.reveal_from);
     gap = min(gap, 1.0 - gap) * 2.0; // 0 at the start, 1 opposite
     float reached = 1.0 - smoothstep(u.reveal * 1.15 - 0.15, u.reveal * 1.15, gap);
-    float alive = u.alive * reached;
+    float alive = u.alive * reached * corner_mask;
     if (alive <= 0.001) return 0.0;
 
     // The lumps bend the edge in a little; the colours part where they do.

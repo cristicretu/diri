@@ -12,8 +12,6 @@ import "core:time"
 // of it (the gateway works with the app quit); the page asks for the state when it is open. The
 // pairing link is a key: it is only sent to the app, only when the page asks, and is never logged.
 
-SETTINGS_TAB_PHONE :: 8
-
 // Where an iPhone gets the app.
 PHONE_APP_URL :: "https://testflight.apple.com/join/82BeaW5c"
 

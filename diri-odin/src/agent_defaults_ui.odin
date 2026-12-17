@@ -3,9 +3,11 @@ package diri
 import "core:fmt"
 import "core:strings"
 
-// Settings › General › Agents: per-agent default model, reasoning effort, and optional CLI
-// launch arguments. Persisted in ~/.diri-odin/agent-defaults.json (and effort.json) and synced
-// to the daemon immediately so sessions and schedules pick changes up without restarting.
+// Settings › General › Agents: per-agent enable/disable toggle, live CLI diagnostics
+// (resolved binary path + version + Check), default model, reasoning effort, custom
+// executable path override, CLI arguments, and per-provider environment variables,
+// plus enable/disable toggles for detected ACP agents.
+// Persisted in ~/.diri-odin/agent-defaults.json (and effort.json) and synced to the daemon.
 
 @(private = "file")
 Agent_Def_Menu :: enum u8 {
@@ -16,52 +18,86 @@ Agent_Def_Menu :: enum u8 {
 
 @(private = "file")
 AGENT_DEF_OPT_MAX :: 16
+@(private = "file")
+AGENT_DEF_ACP_MAX :: 24
 
 @(private = "file")
 AGENT_DEF_PROVS := [3]Agent_Provider{.Claude, .Codex, .Gemini}
 
+// 3 text fields per built-in provider: 0 = binary_path, 1 = extra_args, 2 = env_vars.
+@(private = "file")
+AGENT_DEF_FIELDS_PER :: 3
+
 @(private = "file")
 Agent_Def_UI :: struct {
-	synced:     bool,
-	fields:     [3]Text_Field,
-	focus_idx:  int, // -1 = none, 0..2 = Claude/Codex/Gemini CLI args field
-	menu:       Agent_Def_Menu,
-	menu_idx:   int,
-	menu_r:     Rect,
-	opt_r:      [AGENT_DEF_OPT_MAX]Rect,
-	opt_ids:    [AGENT_DEF_OPT_MAX]string,
-	opt_eff:    [AGENT_DEF_OPT_MAX]Effort_Level,
-	opt_n:      int,
-	model_r:    [3]Rect,
-	effort_r:   [3]Rect,
-	args_r:     [3]Rect,
-	args_tx:    [3]f32,
+	synced:        bool,
+	probed:        bool,
+	fields:        [3 * AGENT_DEF_FIELDS_PER]Text_Field,
+	focus_slot:    int, // -1 = none, 0..8 = prov*3 + kind
+	menu:          Agent_Def_Menu,
+	menu_idx:      int,
+	menu_r:        Rect,
+	opt_r:         [AGENT_DEF_OPT_MAX]Rect,
+	opt_ids:       [AGENT_DEF_OPT_MAX]string,
+	opt_eff:       [AGENT_DEF_OPT_MAX]Effort_Level,
+	opt_n:         int,
+	toggle_r:      [3]Rect,
+	check_r:       [3]Rect,
+	model_r:       [3]Rect,
+	effort_r:      [3]Rect,
+	field_r:       [3 * AGENT_DEF_FIELDS_PER]Rect,
+	field_tx:      [3 * AGENT_DEF_FIELDS_PER]f32,
+	acp_r:         [AGENT_DEF_ACP_MAX]Rect,
+	acp_ids:       [AGENT_DEF_ACP_MAX]string,
+	acp_n:         int,
 }
 
 @(private = "file")
-g_adui := Agent_Def_UI{focus_idx = -1}
+g_adui := Agent_Def_UI{focus_slot = -1}
+
+@(private = "file")
+adui_load_field :: proc(f: ^Text_Field, val: string) {
+	f^ = {}
+	b := field_bytes(f)
+	f.len = copy(b, val)
+	f.cursor = f.len
+	f.sel_anchor = -1
+}
 
 agent_defaults_ui_sync :: proc() {
 	u := &g_adui
-	u.focus_idx = -1
+	u.focus_slot = -1
 	u.menu = .None
 	for p, i in AGENT_DEF_PROVS {
-		val := agent_defaults_extra_args(p, context.temp_allocator)
-		u.fields[i] = {}
-		b := field_bytes(&u.fields[i])
-		u.fields[i].len = copy(b, val)
-		u.fields[i].cursor = u.fields[i].len
-		u.fields[i].sel_anchor = -1
+		adui_load_field(&u.fields[i * AGENT_DEF_FIELDS_PER + 0], agent_defaults_binary_path(p, context.temp_allocator))
+		adui_load_field(&u.fields[i * AGENT_DEF_FIELDS_PER + 1], agent_defaults_extra_args(p, context.temp_allocator))
+		adui_load_field(&u.fields[i * AGENT_DEF_FIELDS_PER + 2], agent_defaults_env_vars(p, context.temp_allocator))
 	}
 	u.synced = true
+	if !u.probed {
+		u.probed = true
+		agent_diag_refresh_all_async()
+	}
 }
 
 @(private = "file")
-adui_send_daemon :: proc(app: ^App_State, p: Agent_Provider, send_model, send_effort, send_args: bool) {
-	if !app.client.connected do return
+adui_send_daemon :: proc(
+	app: ^App_State, p: Agent_Provider,
+	send_enabled := false,
+	send_model := false,
+	send_effort := false,
+	send_args := false,
+	send_bin := false,
+	send_env := false,
+) {
+	if !daemon_client_connected(&app.client) do return
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":"agent_defaults_set","agent":`)
 	json_write_str(&sb, provider_name(p))
+	if send_enabled {
+		strings.write_string(&sb, `,"enabled":`)
+		strings.write_string(&sb, agent_defaults_enabled(p) ? "true" : "false")
+	}
 	if send_model {
 		strings.write_string(&sb, `,"default_model":`)
 		json_write_str(&sb, agent_defaults_model(p, context.temp_allocator))
@@ -75,6 +111,26 @@ adui_send_daemon :: proc(app: ^App_State, p: Agent_Provider, send_model, send_ef
 		strings.write_string(&sb, `,"extra_args":`)
 		json_write_str(&sb, agent_defaults_extra_args(p, context.temp_allocator))
 	}
+	if send_bin {
+		strings.write_string(&sb, `,"binary_path":`)
+		json_write_str(&sb, agent_defaults_binary_path(p, context.temp_allocator))
+	}
+	if send_env {
+		strings.write_string(&sb, `,"env_vars":`)
+		json_write_str(&sb, agent_defaults_env_vars(p, context.temp_allocator))
+	}
+	strings.write_byte(&sb, '}')
+	_ = daemon_client_write_line(&app.client, strings.to_string(sb))
+}
+
+@(private = "file")
+adui_send_acp_toggle :: proc(app: ^App_State, acp_id: string, on: bool) {
+	if !daemon_client_connected(&app.client) do return
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"agent_defaults_set","acp_agent":`)
+	json_write_str(&sb, acp_id)
+	strings.write_string(&sb, `,"enabled":`)
+	strings.write_string(&sb, on ? "true" : "false")
 	strings.write_byte(&sb, '}')
 	_ = daemon_client_write_line(&app.client, strings.to_string(sb))
 }
@@ -127,36 +183,97 @@ adui_effort_label :: proc(p: Agent_Provider) -> string {
 	return e == .Default ? "CLI default" : effort_label(e)
 }
 
+@(private = "file")
+adui_diag_text :: proc(d: Agent_Diag, p: Agent_Provider) -> (text: string, dot_col: Color, is_err: bool) {
+	switch d.state {
+	case .Checking:
+		return "Checking CLI…", {}, false
+	case .Ready:
+		if len(d.version) > 0 && len(d.path) > 0 {
+			return fmt.tprintf("%s · %s", d.version, d.path), {}, false
+		}
+		if len(d.path) > 0 do return d.path, {}, false
+		return "Ready", {}, false
+	case .Custom_Missing:
+		return fmt.tprintf("Not found: %s", d.path), {}, true
+	case .Not_Found:
+		return fmt.tprintf("“%s” not found on PATH", agent_provider_bin_name(p)), {}, true
+	case .Unknown:
+		st := model_provider_status(p)
+		if st == .Ok do return "Ready", {}, false
+		if st == .Unavailable do return fmt.tprintf("“%s” not found on PATH", agent_provider_bin_name(p)), {}, true
+		return "Not checked yet", {}, false
+	}
+	return "", {}, false
+}
+
 agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw: f32, vp: Rect, th: ^Theme, mx, my: f32, is_top: bool, out_ime: ^[4]f32 = nil) -> f32 {
 	u := &g_adui
 	if !u.synced do agent_defaults_ui_sync()
 	for i in 0 ..< 3 {
-		u.model_r[i], u.effort_r[i], u.args_r[i] = {}, {}, {}
+		u.toggle_r[i], u.check_r[i], u.model_r[i], u.effort_r[i] = {}, {}, {}, {}
 	}
+	for k in 0 ..< len(u.field_r) do u.field_r[k] = {}
+	u.acp_n = 0
 	u.menu_r = {}
 	u.opt_n = 0
 
 	live := is_top && rect_contains(vp, mx, my)
 	live_rows := live && u.menu == .None
-	ctl_w := min(f32(236), pw * 0.52)
+	ctl_w := min(f32(256), pw * 0.56)
 	ctl_x := px + pw - ctl_w
 	row_h: f32 = 34
 	pitch := SETTINGS_GENERAL_PITCH
 	cy := y0
 	ime: [4]f32
+	_, err_red := wl_counts_colors(th)
 
 	for p, i in AGENT_DEF_PROVS {
-		if i > 0 do cy += 14
-		// Agent section heading
+		if i > 0 do cy += 18
+		enabled := agent_defaults_enabled(p)
+
+		// Provider header row: logo + name + enable/disable switch
 		logo := model_logo_for_provider(p)
-		if logo >= 0 do draw_agent_logo(dl, logo, px + 7, cy + 9, 13.0, agent_logo_tint(logo, th))
-		draw_text_ellipsized(dl, agent_provider_label(p), px + 22, Rect{px + 22, cy, pw - 22, 18}, pw - 22, 12.5, th.text_muted, .Medium)
-		cy += 28
+		if logo != .None do draw_agent_logo(dl, logo, px + 7, cy + 11, 13.5, agent_logo_tint(logo, th))
+		draw_text_ellipsized(dl, agent_provider_label(p), px + 23, Rect{px + 23, cy, pw - 70, 22}, pw - 70, 13.5, enabled ? th.text : th.text_muted, .Medium)
+
+		sw_r := Rect{px + pw - 34.0, cy + 1.0, 34.0, 20.0}
+		u.toggle_r[i] = sw_r
+		draw_settings_switch(dl, sw_r, enabled, live_rows && rect_contains(sw_r, mx, my), th)
+		cy += 24
+
+		if !enabled {
+			draw_text_ellipsized(dl, "Hidden from the model picker", px, Rect{px, cy, pw, 20}, pw, 12.0, th.text_muted, .Regular)
+			cy += 24
+			continue
+		}
+
+		// Live diagnostic line: status dot + version/path + quiet Check action
+		diag := agent_diag_get(p, context.temp_allocator)
+		dtxt, _, is_err := adui_diag_text(diag, p)
+		chk_lbl := diag.state == .Checking ? "Checking…" : "Check"
+		chk_w := measure_text(chk_lbl, 11.5, .Regular) + 12.0
+		chk_r := Rect{px + pw - chk_w, cy, chk_w, 20.0}
+		u.check_r[i] = chk_r
+		chk_hov := live_rows && diag.state != .Checking && rect_contains(chk_r, mx, my)
+		if chk_hov do draw_rect(dl, chk_r, th.hover_fill, 5.0)
+		draw_text_center(dl, chk_lbl, chk_r, 11.5, chk_hov ? th.text : th.text_muted, .Regular)
+
+		dot_col := th.text_muted
+		if diag.state == .Ready || (diag.state == .Unknown && model_provider_status(p) == .Ok) {
+			dot_col = th.status_active
+		} else if is_err {
+			dot_col = err_red
+		}
+		draw_rect(dl, Rect{px + 2, cy + 7.0, 6.0, 6.0}, dot_col, 3.0)
+		diag_w := max(40.0, chk_r.x - (px + 14.0) - 8.0)
+		draw_text_ellipsized(dl, dtxt, px + 14.0, Rect{px + 14.0, cy, diag_w, 20.0}, diag_w, 11.5, is_err ? err_red : th.text_muted, .Mono)
+		cy += 26
 
 		// 1. Default model
 		mr := Rect{ctl_x, cy, ctl_w, row_h}
 		u.model_r[i] = mr
-		draw_text_ellipsized(dl, "Default model", px, Rect{px, cy, ctl_x - px - 12, row_h}, ctl_x - px - 12, 13.5, th.text, .Regular)
+		draw_text_ellipsized(dl, "Default model", px, Rect{px, cy, ctl_x - px - 12, row_h}, ctl_x - px - 12, 13.0, th.text, .Regular)
 		m_open := u.menu == .Model && u.menu_idx == i
 		draw_ff_select_trigger(dl, mr, adui_model_label(p), m_open, live_rows && rect_contains(mr, mx, my), false, th)
 		cy += pitch
@@ -166,21 +283,68 @@ agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw
 			draw_rect(dl, Rect{px, cy - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
 			er := Rect{ctl_x, cy, ctl_w, row_h}
 			u.effort_r[i] = er
-			draw_text_ellipsized(dl, "Reasoning effort", px, Rect{px, cy, ctl_x - px - 12, row_h}, ctl_x - px - 12, 13.5, th.text, .Regular)
+			draw_text_ellipsized(dl, "Reasoning effort", px, Rect{px, cy, ctl_x - px - 12, row_h}, ctl_x - px - 12, 13.0, th.text, .Regular)
 			e_open := u.menu == .Effort && u.menu_idx == i
 			draw_ff_select_trigger(dl, er, adui_effort_label(p), e_open, live_rows && rect_contains(er, mx, my), false, th)
 			cy += pitch
 		}
 
-		// 3. CLI arguments
+		// 3. Executable path override
 		draw_rect(dl, Rect{px, cy - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
-		ar := Rect{ctl_x, cy, ctl_w, row_h}
-		u.args_r[i] = ar
-		draw_text_ellipsized(dl, "CLI arguments", px, Rect{px, cy, ctl_x - px - 12, row_h}, ctl_x - px - 12, 13.5, th.text, .Regular)
-		focused := is_top && u.focus_idx == i
-		ff_field_box(dl, ar, focused, live_rows && rect_contains(ar, mx, my), th)
-		u.args_tx[i] = ff_line_draw(dl, Rect{ar.x + 12, ar.y, ar.w - 24, ar.h}, &u.fields[i], "Optional", focused, th, &ime)
+		slot_bin := i * AGENT_DEF_FIELDS_PER + 0
+		br := Rect{ctl_x, cy, ctl_w, row_h}
+		u.field_r[slot_bin] = br
+		draw_text_ellipsized(dl, "Executable path", px, Rect{px, cy, ctl_x - px - 12, row_h}, ctl_x - px - 12, 13.0, th.text, .Regular)
+		foc_b := is_top && u.focus_slot == slot_bin
+		ff_field_box(dl, br, foc_b, live_rows && rect_contains(br, mx, my), th)
+		bin_ph := len(diag.path) > 0 && !diag.custom ? diag.path : "Auto-detect"
+		u.field_tx[slot_bin] = ff_line_draw(dl, Rect{br.x + 12, br.y, br.w - 24, br.h}, &u.fields[slot_bin], bin_ph, foc_b, th, &ime)
 		cy += pitch
+
+		// 4. CLI arguments
+		draw_rect(dl, Rect{px, cy - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
+		slot_args := i * AGENT_DEF_FIELDS_PER + 1
+		ar := Rect{ctl_x, cy, ctl_w, row_h}
+		u.field_r[slot_args] = ar
+		draw_text_ellipsized(dl, "CLI arguments", px, Rect{px, cy, ctl_x - px - 12, row_h}, ctl_x - px - 12, 13.0, th.text, .Regular)
+		foc_a := is_top && u.focus_slot == slot_args
+		ff_field_box(dl, ar, foc_a, live_rows && rect_contains(ar, mx, my), th)
+		u.field_tx[slot_args] = ff_line_draw(dl, Rect{ar.x + 12, ar.y, ar.w - 24, ar.h}, &u.fields[slot_args], "Optional", foc_a, th, &ime)
+		cy += pitch
+
+		// 5. Environment variables (KEY=VALUE)
+		draw_rect(dl, Rect{px, cy - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
+		slot_env := i * AGENT_DEF_FIELDS_PER + 2
+		evr := Rect{ctl_x, cy, ctl_w, row_h}
+		u.field_r[slot_env] = evr
+		draw_text_ellipsized(dl, "Environment", px, Rect{px, cy, ctl_x - px - 12, row_h}, ctl_x - px - 12, 13.0, th.text, .Regular)
+		foc_e := is_top && u.focus_slot == slot_env
+		ff_field_box(dl, evr, foc_e, live_rows && rect_contains(evr, mx, my), th)
+		u.field_tx[slot_env] = ff_line_draw(dl, Rect{evr.x + 12, evr.y, evr.w - 24, evr.h}, &u.fields[slot_env], "KEY=VALUE …", foc_e, th, &ime)
+		cy += pitch
+	}
+
+	// Detected ACP agents: enable/disable toggles
+	acp_list := make([dynamic]Model_Spec, 0, 8, context.temp_allocator)
+	for m in model_catalog_slice() {
+		if m.provider == .Acp do append(&acp_list, m)
+	}
+	if len(acp_list) > 0 {
+		cy += 18
+		draw_text_ellipsized(dl, "ACP agents", px, Rect{px, cy, pw, 20}, pw, 12.5, th.text_muted, .Medium)
+		cy += 26
+		for m, idx in acp_list {
+			if u.acp_n >= AGENT_DEF_ACP_MAX do break
+			if idx > 0 do draw_rect(dl, Rect{px, cy - 6, pw, 1}, th.border)
+			on := agent_defaults_acp_enabled(m.id)
+			draw_text_ellipsized(dl, m.label, px, Rect{px, cy, pw - 50, 30}, pw - 50, 13.0, on ? th.text : th.text_muted, .Regular)
+			sw_r := Rect{px + pw - 34.0, cy + 5.0, 34.0, 20.0}
+			draw_settings_switch(dl, sw_r, on, live_rows && rect_contains(sw_r, mx, my), th)
+			u.acp_r[u.acp_n] = sw_r
+			u.acp_ids[u.acp_n] = m.id
+			u.acp_n += 1
+			cy += 38
+		}
 	}
 
 	if out_ime != nil && ime != {} do out_ime^ = ime
@@ -217,6 +381,25 @@ agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw
 	return cy
 }
 
+@(private = "file")
+adui_commit_field :: proc(app: ^App_State, slot: int, after: string) {
+	pi := slot / AGENT_DEF_FIELDS_PER
+	fk := slot % AGENT_DEF_FIELDS_PER
+	if pi < 0 || pi >= len(AGENT_DEF_PROVS) do return
+	p := AGENT_DEF_PROVS[pi]
+	switch fk {
+	case 0:
+		agent_defaults_set_binary_path(p, after)
+		adui_send_daemon(app, p, send_bin = true)
+	case 1:
+		agent_defaults_set_extra_args(p, after)
+		adui_send_daemon(app, p, send_args = true)
+	case 2:
+		agent_defaults_set_env_vars(p, after)
+		adui_send_daemon(app, p, send_env = true)
+	}
+}
+
 agent_defaults_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 	u := &g_adui
 	if u.menu != .None {
@@ -225,10 +408,10 @@ agent_defaults_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 			if rect_contains(u.opt_r[k], x, y) {
 				if u.menu == .Model {
 					agent_defaults_set_model(p, u.opt_ids[k])
-					adui_send_daemon(app, p, true, false, false)
+					adui_send_daemon(app, p, send_model = true)
 				} else {
 					effort_select(p, u.opt_eff[k])
-					adui_send_daemon(app, p, false, true, false)
+					adui_send_daemon(app, p, send_effort = true)
 				}
 				break
 			}
@@ -239,32 +422,56 @@ agent_defaults_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 
 	hit :: proc(r: Rect, x, y: f32) -> bool {return r.w > 0 && rect_contains(r, x, y)}
 	for i in 0 ..< len(AGENT_DEF_PROVS) {
+		p := AGENT_DEF_PROVS[i]
+		if hit(u.toggle_r[i], x, y) {
+			u.focus_slot = -1
+			agent_defaults_set_enabled(p, !agent_defaults_enabled(p))
+			adui_send_daemon(app, p, send_enabled = true)
+			return true
+		}
+		if hit(u.check_r[i], x, y) {
+			u.focus_slot = -1
+			agent_diag_refresh_one_async(p)
+			return true
+		}
 		if hit(u.model_r[i], x, y) {
-			u.focus_idx = -1
+			u.focus_slot = -1
 			u.menu = .Model
 			u.menu_idx = i
 			return true
 		}
 		if hit(u.effort_r[i], x, y) {
-			u.focus_idx = -1
+			u.focus_slot = -1
 			u.menu = .Effort
 			u.menu_idx = i
 			return true
 		}
-		if hit(u.args_r[i], x, y) {
-			u.focus_idx = i
-			at := ff_text_index(field_str(&u.fields[i]), x - u.args_tx[i], 13.5)
-			field_move_cursor(&u.fields[i], at, false)
+		for fk in 0 ..< AGENT_DEF_FIELDS_PER {
+			slot := i * AGENT_DEF_FIELDS_PER + fk
+			if hit(u.field_r[slot], x, y) {
+				u.focus_slot = slot
+				at := ff_text_index(field_str(&u.fields[slot]), x - u.field_tx[slot], 13.5)
+				field_move_cursor(&u.fields[slot], at, false)
+				return true
+			}
+		}
+	}
+	for k in 0 ..< u.acp_n {
+		if hit(u.acp_r[k], x, y) {
+			u.focus_slot = -1
+			next_on := !agent_defaults_acp_enabled(u.acp_ids[k])
+			agent_defaults_set_acp_enabled(u.acp_ids[k], next_on)
+			adui_send_acp_toggle(app, u.acp_ids[k], next_on)
 			return true
 		}
 	}
-	u.focus_idx = -1
+	u.focus_slot = -1
 	return false
 }
 
 @(private = "file")
 adui_active :: proc(app: ^App_State) -> bool {
-	return app.settings_tab == 0 && g_set_gen.sub == .Agents && behavior_is_open(&app.beh, ID_SETTINGS_DIALOG)
+	return app.settings_tab == .General && g_set_gen.sub == .Agents && settings_on_top(app)
 }
 
 agent_defaults_settings_escape :: proc(app: ^App_State) -> bool {
@@ -274,8 +481,8 @@ agent_defaults_settings_escape :: proc(app: ^App_State) -> bool {
 		u.menu = .None
 		return true
 	}
-	if u.focus_idx >= 0 {
-		u.focus_idx = -1
+	if u.focus_slot >= 0 {
+		u.focus_slot = -1
 		return true
 	}
 	return false
@@ -284,26 +491,29 @@ agent_defaults_settings_escape :: proc(app: ^App_State) -> bool {
 agent_defaults_settings_key :: proc(app: ^App_State, ev: Event) -> bool {
 	if !adui_active(app) do return false
 	u := &g_adui
-	if u.focus_idx < 0 || u.focus_idx >= len(AGENT_DEF_PROVS) do return false
+	if u.focus_slot < 0 || u.focus_slot >= len(u.fields) do return false
 	if ev.key == .Escape do return false // handled by agent_defaults_settings_escape
 	if ev.key == .Enter {
-		u.focus_idx = -1
+		if u.focus_slot % AGENT_DEF_FIELDS_PER == 0 {
+			agent_diag_refresh_one_async(AGENT_DEF_PROVS[u.focus_slot / AGENT_DEF_FIELDS_PER])
+		}
+		u.focus_slot = -1
 		return true
 	}
 	if ev.key == .Tab {
 		dir := (ev.mods & MOD_SHIFT) != 0 ? -1 : 1
-		u.focus_idx = (u.focus_idx + dir + len(AGENT_DEF_PROVS)) % len(AGENT_DEF_PROVS)
+		n := len(u.fields)
+		for _ in 0 ..< n {
+			u.focus_slot = (u.focus_slot + dir + n) % n
+			if u.field_r[u.focus_slot].w > 0 do break
+		}
 		return true
 	}
-	f := &u.fields[u.focus_idx]
+	f := &u.fields[u.focus_slot]
 	before := strings.clone(field_str(f), context.temp_allocator)
 	if field_handle_event(f, ev) {
 		after := field_str(f)
-		if after != before {
-			p := AGENT_DEF_PROVS[u.focus_idx]
-			agent_defaults_set_extra_args(p, after)
-			adui_send_daemon(app, p, false, false, true)
-		}
+		if after != before do adui_commit_field(app, u.focus_slot, after)
 		return true
 	}
 	return false
@@ -312,16 +522,12 @@ agent_defaults_settings_key :: proc(app: ^App_State, ev: Event) -> bool {
 agent_defaults_settings_text :: proc(app: ^App_State, ev: Event) -> bool {
 	if !adui_active(app) do return false
 	u := &g_adui
-	if u.focus_idx < 0 || u.focus_idx >= len(AGENT_DEF_PROVS) do return false
-	f := &u.fields[u.focus_idx]
+	if u.focus_slot < 0 || u.focus_slot >= len(u.fields) do return false
+	f := &u.fields[u.focus_slot]
 	before := strings.clone(field_str(f), context.temp_allocator)
 	if field_handle_event(f, ev) {
 		after := field_str(f)
-		if after != before {
-			p := AGENT_DEF_PROVS[u.focus_idx]
-			agent_defaults_set_extra_args(p, after)
-			adui_send_daemon(app, p, false, false, true)
-		}
+		if after != before do adui_commit_field(app, u.focus_slot, after)
 		return true
 	}
 	return false

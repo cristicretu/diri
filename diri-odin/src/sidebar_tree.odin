@@ -6,7 +6,7 @@ import "core:strings"
 // Parent rows with child sessions (agent-spawned batches, e.g. "spawn 10 agents on forge") get a
 // collapse toggle: the chevron takes the parent's icon slot on hover (down = expanded) and stays
 // as a right chevron while collapsed. Children stay ordinary rows nested under the parent; nothing
-// is folded into a summary row. A collapsed parent never hides the selected session.
+// is folded into a summary row. A collapsed parent still lists the open session, and only that one.
 //
 // Collapsed parent ids are kept across launches in layout.json ("collapsed_trees") alongside the
 // rest of the window layout, and live per-App_State in app.sbg.tree.
@@ -21,6 +21,7 @@ Sbg_Tree_State :: struct {
 	collapsed_len: [SBG_TREE_MAX]u8,
 	count:         int,
 	rev:           u32,
+	kept:          int, // sbg_tree_kept at the last rebuild
 	kids_gen:      [MAX_AGENTS]int, // == app.sbg.rebuilds when the row has children this rebuild
 }
 
@@ -133,21 +134,37 @@ sbg_tree_read_json :: proc(app: ^App_State, root: json.Object) {
 	}
 }
 
-// Called by sbg_emit_tree with the number of children found under `idx`. True = skip them.
-sbg_tree_skip_kids :: proc(app: ^App_State, idx: int, kid_count: int) -> bool {
-	if kid_count <= 0 || idx < 0 || idx >= MAX_AGENTS do return false
+// Called by sbg_emit_tree for a row with children. True = its children are put away.
+// Only top-level rows have a toggle, so a nested parent always lists its children: an id collapsed
+// before the row moved under another one would otherwise stay shut with nothing to open it.
+sbg_tree_folds :: proc(app: ^App_State, idx, depth: int) -> bool {
+	if idx < 0 || idx >= MAX_AGENTS do return false
 	app.sbg.tree.kids_gen[idx] = app.sbg.rebuilds
-	if !sbg_tree_is_collapsed(app, idx) do return false
-	// Never hide the session the user is looking at.
-	act := app.active_agent
-	if act >= 0 && act < app.agent_count && act < MAX_AGENTS {
-		p := int(app.sbg.parent[act])
-		for steps := 0; p >= 0 && steps < 8; steps += 1 {
-			if p == idx do return false
-			p = int(app.sbg.parent[p])
-		}
+	return depth == 0 && sbg_tree_is_collapsed(app, idx)
+}
+
+// The child of `idx` on the way down to the open session, or -1. A collapsed parent keeps just that
+// row, as a closed project does.
+sbg_tree_kept_child :: proc(app: ^App_State, idx: int) -> int {
+	i := app.active_agent
+	if i < 0 || i >= min(app.agent_count, MAX_AGENTS) do return -1
+	for steps := 0; i >= 0 && steps < 8; steps += 1 {
+		p := int(app.sbg.parent[i])
+		if p == idx do return i
+		i = p
 	}
-	return true
+	return -1
+}
+
+// The open session when a collapsed parent keeps a row for it, or -1. sbg_ensure rebuilds when it changes.
+sbg_tree_kept :: proc(app: ^App_State) -> int {
+	if app.sbg.tree.count == 0 || app.active_agent < 0 || app.active_agent >= min(app.agent_count, MAX_AGENTS) do return -1
+	i := int(app.sbg.parent[app.active_agent])
+	for steps := 0; i >= 0 && steps < 8; steps += 1 {
+		if app.sbg.parent[i] < 0 && sbg_tree_is_collapsed(app, i) do return app.active_agent
+		i = int(app.sbg.parent[i])
+	}
+	return -1
 }
 
 sbg_tree_toggle_rect :: proc(r: Rect) -> Rect {

@@ -764,18 +764,18 @@ test_d1h_row :: proc(t: ^testing.T) {
 	conv := "0c9dab11-1111-4a11-8a11-00000000d1d1"
 	i := dr_row(app, "term-1", conv, "dtrow0000001", 40)
 	a := &app.agents[i]
-	a.d1_sid_len = copy(a.d1_sid_buf[:], "sess-1")
+	row_terminal(a).d1_sid_len = copy(row_terminal(a).d1_sid_buf[:], "sess-1")
 	sb := strings.builder_make(context.temp_allocator)
 	layout_write_agent(app, &sb, i)
 	testing.expect(t, strings.contains(strings.to_string(sb), `"d1_sid":"sess-1"`), "saved with the row")
 	testing.expect(t, !dup_resume_blocks_spawn(app, i, conv), "attaches")
 	ts := ensure_terminal_spawned(app, i)
 	testing.expect(t, ts != nil && pump(ts, "the same terminal"))
-	testing.expect_value(t, a.dup_ext_pid, 0)
+	testing.expect_value(t, row_dup_pid(a), 0)
 	testing.expect_value(t, dterm_child_pid(g_dterm.terms[0]), pid)
 	term_session_destroy(ts)
-	app.terms[a.term_slot] = nil
-	a.term_slot = -1
+	app.terms[row_terminal(a).slot.?] = nil
+	row_terminal(a).slot = nil
 	testing.expect(t, wait_for(nil, h, proc(p: rawptr) -> bool {return (^Fake_Holder)(p).killed}))
 	fh_reap(pid)
 	fh_stop(h)

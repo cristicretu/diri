@@ -9,10 +9,64 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Metal/Metal.h>
+#include <dlfcn.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+
+// Lazy-loaded media framework symbols so AVFoundation/CoreMedia/CoreVideo never load at app launch.
+static Float64 (*p_CMTimeGetSeconds)(CMTime) = NULL;
+static CMTime (*p_CMTimeMakeWithSeconds)(Float64, int32_t) = NULL;
+static CMTime g_cm_time_zero = {0};
+static CMTime g_cm_time_invalid = {0};
+
+static size_t (*p_CVPixelBufferGetWidth)(CVPixelBufferRef) = NULL;
+static size_t (*p_CVPixelBufferGetHeight)(CVPixelBufferRef) = NULL;
+static CVReturn (*p_CVPixelBufferLockBaseAddress)(CVPixelBufferRef, CVPixelBufferLockFlags) = NULL;
+static void *(*p_CVPixelBufferGetBaseAddress)(CVPixelBufferRef) = NULL;
+static size_t (*p_CVPixelBufferGetBytesPerRow)(CVPixelBufferRef) = NULL;
+static CVReturn (*p_CVPixelBufferUnlockBaseAddress)(CVPixelBufferRef, CVPixelBufferLockFlags) = NULL;
+static void (*p_CVPixelBufferRelease)(CVPixelBufferRef) = NULL;
+static CFStringRef g_cv_key_pixel_fmt = NULL;
+static CFStringRef g_cv_key_metal_compat = NULL;
+
+static bool ensure_video_frameworks_loaded(void) {
+    static bool ok = false;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *h_av = dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", RTLD_LAZY | RTLD_GLOBAL);
+        void *h_cm = dlopen("/System/Library/Frameworks/CoreMedia.framework/CoreMedia", RTLD_LAZY | RTLD_GLOBAL);
+        void *h_cv = dlopen("/System/Library/Frameworks/CoreVideo.framework/CoreVideo", RTLD_LAZY | RTLD_GLOBAL);
+        if (!h_av || !h_cm || !h_cv) return;
+        p_CMTimeGetSeconds = dlsym(h_cm, "CMTimeGetSeconds");
+        p_CMTimeMakeWithSeconds = dlsym(h_cm, "CMTimeMakeWithSeconds");
+        const CMTime *tz = (const CMTime *)dlsym(h_cm, "kCMTimeZero");
+        const CMTime *ti = (const CMTime *)dlsym(h_cm, "kCMTimeInvalid");
+        if (tz) g_cm_time_zero = *tz;
+        if (ti) g_cm_time_invalid = *ti;
+
+        p_CVPixelBufferGetWidth = dlsym(h_cv, "CVPixelBufferGetWidth");
+        p_CVPixelBufferGetHeight = dlsym(h_cv, "CVPixelBufferGetHeight");
+        p_CVPixelBufferLockBaseAddress = dlsym(h_cv, "CVPixelBufferLockBaseAddress");
+        p_CVPixelBufferGetBaseAddress = dlsym(h_cv, "CVPixelBufferGetBaseAddress");
+        p_CVPixelBufferGetBytesPerRow = dlsym(h_cv, "CVPixelBufferGetBytesPerRow");
+        p_CVPixelBufferUnlockBaseAddress = dlsym(h_cv, "CVPixelBufferUnlockBaseAddress");
+        p_CVPixelBufferRelease = dlsym(h_cv, "CVPixelBufferRelease");
+        const CFStringRef *kpf = (const CFStringRef *)dlsym(h_cv, "kCVPixelBufferPixelFormatTypeKey");
+        const CFStringRef *kmc = (const CFStringRef *)dlsym(h_cv, "kCVPixelBufferMetalCompatibilityKey");
+        if (kpf) g_cv_key_pixel_fmt = *kpf;
+        if (kmc) g_cv_key_metal_compat = *kmc;
+
+        ok = p_CMTimeGetSeconds && p_CMTimeMakeWithSeconds && tz && ti &&
+             p_CVPixelBufferGetWidth && p_CVPixelBufferGetHeight &&
+             p_CVPixelBufferLockBaseAddress && p_CVPixelBufferGetBaseAddress &&
+             p_CVPixelBufferGetBytesPerRow && p_CVPixelBufferUnlockBaseAddress &&
+             p_CVPixelBufferRelease && g_cv_key_pixel_fmt && g_cv_key_metal_compat &&
+             NSClassFromString(@"AVPlayer") != Nil;
+    });
+    return ok;
+}
 
 extern id<MTLDevice> diri_os_get_metal_device(void);
 
@@ -50,22 +104,27 @@ void diri_os_video_close(void) {
 
 bool diri_os_video_open(const char *path) {
     diri_os_video_close();
-    if (!path || !path[0]) return false;
+    if (!path || !path[0] || !ensure_video_frameworks_loaded()) return false;
     @autoreleasepool {
         NSString *ns = [NSString stringWithUTF8String:path];
         if (!ns || ![[NSFileManager defaultManager] fileExistsAtPath:ns]) return false;
         NSURL *url = [NSURL fileURLWithPath:ns];
-        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
-        AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
+        Class cls_asset = NSClassFromString(@"AVURLAsset");
+        Class cls_item = NSClassFromString(@"AVPlayerItem");
+        Class cls_out = NSClassFromString(@"AVPlayerItemVideoOutput");
+        Class cls_player = NSClassFromString(@"AVPlayer");
+        if (!cls_asset || !cls_item || !cls_out || !cls_player) return false;
+        AVURLAsset *asset = [(id)cls_asset URLAssetWithURL:url options:nil];
+        AVPlayerItem *item = [(id)cls_item playerItemWithAsset:asset];
 
         NSDictionary *attrs = @{
-            (NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
-            (NSString *)kCVPixelBufferMetalCompatibilityKey: @YES,
+            (__bridge NSString *)g_cv_key_pixel_fmt: @(kCVPixelFormatType_32BGRA),
+            (__bridge NSString *)g_cv_key_metal_compat: @YES,
         };
-        AVPlayerItemVideoOutput *out = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:attrs];
+        AVPlayerItemVideoOutput *out = [[cls_out alloc] initWithPixelBufferAttributes:attrs];
         [item addOutput:out];
 
-        AVPlayer *player = [AVPlayer playerWithPlayerItem:item];
+        AVPlayer *player = [(id)cls_player playerWithPlayerItem:item];
         player.muted = YES;
         player.actionAtItemEnd = AVPlayerActionAtItemEndPause;
 
@@ -87,9 +146,9 @@ void diri_os_video_set_playing(bool playing) {
             // If sitting at end, restart from 0.
             if (g_vid_dur_ms > 100.0) {
                 CMTime cur = [g_vid_player currentTime];
-                double cur_ms = CMTIME_IS_NUMERIC(cur) ? CMTimeGetSeconds(cur) * 1000.0 : 0.0;
+                double cur_ms = CMTIME_IS_NUMERIC(cur) ? p_CMTimeGetSeconds(cur) * 1000.0 : 0.0;
                 if (cur_ms >= g_vid_dur_ms - 80.0) {
-                    [g_vid_player seekToTime:kCMTimeZero toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+                    [g_vid_player seekToTime:g_cm_time_zero toleranceBefore:g_cm_time_zero toleranceAfter:g_cm_time_zero];
                 }
             }
             g_vid_player.rate = g_vid_rate;
@@ -104,8 +163,8 @@ void diri_os_video_seek_ms(double ms) {
     @autoreleasepool {
         if (ms < 0.0) ms = 0.0;
         if (g_vid_dur_ms > 0.0 && ms > g_vid_dur_ms) ms = g_vid_dur_ms;
-        CMTime t = CMTimeMakeWithSeconds(ms / 1000.0, 1000);
-        [g_vid_player seekToTime:t toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+        CMTime t = p_CMTimeMakeWithSeconds(ms / 1000.0, 1000);
+        [g_vid_player seekToTime:t toleranceBefore:g_cm_time_zero toleranceAfter:g_cm_time_zero];
     }
 }
 
@@ -118,11 +177,106 @@ void diri_os_video_set_rate(float rate) {
     }
 }
 
+void diri_os_video_set_muted(bool muted) {
+    if (g_vid_player) {
+        g_vid_player.muted = muted ? YES : NO;
+    }
+}
+
+// Any thread: extracts a single poster frame from a local video into premultiplied RGBA8 pixels
+// for the shared image atlas (diri_os_image_slot), respecting track orientation metadata.
+bool diri_video_decode_poster(
+    const char *path,
+    float max_w,
+    float max_h,
+    uint8_t **out_rgba,
+    int32_t *out_pw,
+    int32_t *out_ph,
+    float *out_nat_w,
+    float *out_nat_h
+) {
+    if (out_rgba) *out_rgba = NULL;
+    if (out_pw) *out_pw = 0;
+    if (out_ph) *out_ph = 0;
+    if (out_nat_w) *out_nat_w = 0;
+    if (out_nat_h) *out_nat_h = 0;
+    if (!path || !path[0]) return false;
+
+    @autoreleasepool {
+        if (!ensure_video_frameworks_loaded()) return false;
+        NSString *ns = [NSString stringWithUTF8String:path];
+        if (!ns || ![[NSFileManager defaultManager] fileExistsAtPath:ns]) return false;
+        NSURL *url = [NSURL fileURLWithPath:ns];
+        Class av_url_asset_cls = NSClassFromString(@"AVURLAsset");
+        Class av_img_gen_cls = NSClassFromString(@"AVAssetImageGenerator");
+        if (!av_url_asset_cls || !av_img_gen_cls) return false;
+        AVURLAsset *asset = [av_url_asset_cls URLAssetWithURL:url options:@{ @"AVURLAssetPreferPreciseDurationAndTimingKey": @NO }];
+        AVAssetImageGenerator *gen = [av_img_gen_cls assetImageGeneratorWithAsset:asset];
+        gen.appliesPreferredTrackTransform = YES;
+        gen.maximumSize = CGSizeMake(max_w > 0 ? max_w : 1280.0, max_h > 0 ? max_h : 960.0);
+        gen.requestedTimeToleranceBefore = p_CMTimeMakeWithSeconds(0.5, 600);
+        gen.requestedTimeToleranceAfter = p_CMTimeMakeWithSeconds(0.5, 600);
+
+        CGImageRef cg = NULL;
+        NSError *err = nil;
+        CMTime t0 = p_CMTimeMakeWithSeconds(0.15, 600);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        cg = [gen copyCGImageAtTime:t0 actualTime:NULL error:&err];
+        if (!cg) {
+            err = nil;
+            cg = [gen copyCGImageAtTime:g_cm_time_zero actualTime:NULL error:&err];
+        }
+#pragma clang diagnostic pop
+        if (!cg) return false;
+
+        CGFloat nat_w = (CGFloat)CGImageGetWidth(cg);
+        CGFloat nat_h = (CGFloat)CGImageGetHeight(cg);
+        if (nat_w <= 0 || nat_h <= 0) {
+            CGImageRelease(cg);
+            return false;
+        }
+        CGFloat sc = 1.0;
+        if (max_w > 0 && nat_w > max_w) sc = fmin(sc, max_w / nat_w);
+        if (max_h > 0 && nat_h > max_h) sc = fmin(sc, max_h / nat_h);
+        int32_t pw = (int32_t)fmax(16.0, round(nat_w * sc));
+        int32_t ph = (int32_t)fmax(16.0, round(nat_h * sc));
+
+        uint8_t *rgba = calloc((size_t)pw * (size_t)ph * 4, 1);
+        if (!rgba) {
+            CGImageRelease(cg);
+            return false;
+        }
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(
+            rgba, (size_t)pw, (size_t)ph, 8, (size_t)(pw * 4),
+            cs, (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big)
+        );
+        CGColorSpaceRelease(cs);
+        if (ctx) {
+            CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+            CGContextDrawImage(ctx, CGRectMake(0, 0, pw, ph), cg);
+            CGContextRelease(ctx);
+        } else {
+            free(rgba);
+            CGImageRelease(cg);
+            return false;
+        }
+        CGImageRelease(cg);
+        if (out_rgba) *out_rgba = rgba; else free(rgba);
+        if (out_pw) *out_pw = pw;
+        if (out_ph) *out_ph = ph;
+        if (out_nat_w) *out_nat_w = (float)nat_w;
+        if (out_nat_h) *out_nat_h = (float)nat_h;
+        return true;
+    }
+}
+
 static void video_upload_pixel_buffer(CVPixelBufferRef pb) {
     id<MTLDevice> dev = diri_os_get_metal_device();
     if (!dev || !pb) return;
-    size_t w = CVPixelBufferGetWidth(pb);
-    size_t h = CVPixelBufferGetHeight(pb);
+    size_t w = p_CVPixelBufferGetWidth(pb);
+    size_t h = p_CVPixelBufferGetHeight(pb);
     if (w < 1 || h < 1 || w > 8192 || h > 8192) return;
 
     if (!g_vid_tex || g_vid_tex.width != w || g_vid_tex.height != h) {
@@ -134,15 +288,15 @@ static void video_upload_pixel_buffer(CVPixelBufferRef pb) {
     }
     if (!g_vid_tex) return;
 
-    CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
-    void *base = CVPixelBufferGetBaseAddress(pb);
-    size_t bpr = CVPixelBufferGetBytesPerRow(pb);
+    p_CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+    void *base = p_CVPixelBufferGetBaseAddress(pb);
+    size_t bpr = p_CVPixelBufferGetBytesPerRow(pb);
     if (base && bpr >= w * 4) {
         [g_vid_tex replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:base bytesPerRow:bpr];
         g_vid_w = (float)w;
         g_vid_h = (float)h;
     }
-    CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+    p_CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
 }
 
 bool diri_os_video_poll(double *out_time_ms, double *out_dur_ms, float *out_w, float *out_h, bool *out_playing) {
@@ -156,30 +310,30 @@ bool diri_os_video_poll(double *out_time_ms, double *out_dur_ms, float *out_w, f
     @autoreleasepool {
         CMTime dur = g_vid_item.duration;
         if (CMTIME_IS_NUMERIC(dur)) {
-            double d = CMTimeGetSeconds(dur) * 1000.0;
+            double d = p_CMTimeGetSeconds(dur) * 1000.0;
             if (d > 0.0) g_vid_dur_ms = d;
         }
         CMTime now = [g_vid_player currentTime];
-        double cur_ms = CMTIME_IS_NUMERIC(now) ? CMTimeGetSeconds(now) * 1000.0 : 0.0;
+        double cur_ms = CMTIME_IS_NUMERIC(now) ? p_CMTimeGetSeconds(now) * 1000.0 : 0.0;
         if (cur_ms < 0.0) cur_ms = 0.0;
 
         bool got_new = false;
         if (CMTIME_IS_NUMERIC(now) && [g_vid_output hasNewPixelBufferForItemTime:now]) {
-            CMTime disp = kCMTimeInvalid;
+            CMTime disp = g_cm_time_invalid;
             CVPixelBufferRef pb = [g_vid_output copyPixelBufferForItemTime:now itemTimeForDisplay:&disp];
             if (pb) {
                 video_upload_pixel_buffer(pb);
-                CVPixelBufferRelease(pb);
+                p_CVPixelBufferRelease(pb);
                 got_new = true;
             }
         }
         // Fallback when paused right after open/seek before first display tick:
         if (!g_vid_tex && CMTIME_IS_NUMERIC(now)) {
-            CMTime disp = kCMTimeInvalid;
+            CMTime disp = g_cm_time_invalid;
             CVPixelBufferRef pb = [g_vid_output copyPixelBufferForItemTime:now itemTimeForDisplay:&disp];
             if (pb) {
                 video_upload_pixel_buffer(pb);
-                CVPixelBufferRelease(pb);
+                p_CVPixelBufferRelease(pb);
                 got_new = true;
             }
         }

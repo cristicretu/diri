@@ -180,11 +180,11 @@ subagent_route_claude :: proc(obj: json.Object, ev: ^Stream_Event, allocator: me
 		}
 		if is_err {
 			// A failed call. Only kept when it answers an Agent launch (the daemon checks).
+			// Return false so `parse_provider_stream_line` also records the normal tool_result.
 			txt := ""
 			if cv, ok := res["content"]; ok do txt = sub_json_text(cv, allocator)
-			ev.subagent_only = true
 			ev.subagent_result = subagent_make_record('R', {tid, "failed", "0", strings.trim_space(txt)}, allocator)
-			return true
+			return false
 		}
 	}
 	return false
@@ -372,10 +372,11 @@ Subagent_Msg :: struct {
 	written_y:     f32,
 	prev_max:      f32,
 	steps_sa:      Scroll_Area,
-	// Work log (work_log.odin): open groups by first step, and the step in flight's sweep.
+	// Work log (work_log.odin): open groups by first step, open tool drawers by step, and sweep.
 	open_groups:   [dynamic]int,
+	open_steps:    [dynamic]int,
 	live_n:        int,
-	live_t:        f32,
+	live_t:        f64,
 }
 
 subagent_msg_destroy :: proc(sm: ^Subagent_Msg) {
@@ -385,6 +386,7 @@ subagent_msg_destroy :: proc(sm: ^Subagent_Msg) {
 	delete(sm.parent_src)
 	delete(sm.alias)
 	delete(sm.open_groups)
+	delete(sm.open_steps)
 }
 
 subagent_find_row :: proc(sm: ^Subagent_Msg, id: string) -> int {
@@ -532,7 +534,7 @@ Subagents_UI :: struct {
 	msgs:         map[u64]^Subagent_Msg,
 	hits:         [64]Subagent_Hit,
 	hit_count:    int,
-	last_elapsed: f32,
+	last_elapsed: f64,
 	dt:           f32,
 }
 
@@ -605,8 +607,9 @@ subagents_height_key :: proc(key: u64, thread_id: string, mi: int) -> u64 {
 subagents_frame_begin :: proc() {
 	g_subagents.hit_count = 0
 	g_work_log_hit_count = 0 // work_log.odin
+	tool_drawer_reset_hits() // tool_inspector.odin
 	now := g_app.elapsed_sec
-	g_subagents.dt = clamp(now - g_subagents.last_elapsed, 0, 0.05)
+	g_subagents.dt = f32(clamp(now - g_subagents.last_elapsed, 0, 0.05))
 	g_subagents.last_elapsed = now
 }
 

@@ -19,7 +19,6 @@ ID_SETTINGS_TRIG        :: Widget_Id(109)
 ID_SETTINGS_DIALOG      :: Widget_Id(110)
 ID_SETTINGS_CLOSE       :: Widget_Id(111)
 ID_SETTINGS_SELECT_MENU :: Widget_Id(112)
-ID_ASK_OTHER_INPUT      :: Widget_Id(113)
 ID_CONTEXT_MENU         :: Widget_Id(114)
 ID_PROJECT_PICKER_MENU  :: Widget_Id(115)
 ID_MORE_LAUNCHERS_MENU  :: Widget_Id(116)
@@ -30,11 +29,14 @@ ID_WORKSPACE_POPOVER    :: Widget_Id(120)
 ID_RECORDING_MODAL      :: Widget_Id(121)
 ID_CUA_ONBOARDING_MODAL :: Widget_Id(122)
 ID_BROWSER_VIEWPORT_MENU :: Widget_Id(123)
+ID_PHONE_DEVICE_MENU     :: Widget_Id(125)
 
 Sidebar_Side :: enum {
 	Left,
 	Right,
 }
+
+SETTINGS_SELECT_MAX :: 20
 
 Settings_Select_Kind :: enum {
 	None,
@@ -51,11 +53,15 @@ Settings_Select_Kind :: enum {
 	Auto_Speak,
 	Share_Usage,
 	New_Session, // ⌘N opens a chat or a terminal
+	Preferred_Editor, // workspace_panel.odin
 	New_Chat_Perm, // permission mode new chats start in (approvals_ui.odin)
 	Open_At_Login, // login_items.odin
 	Confirm_Close, // sidebar_close.odin
+	Auto_Resume_Turns, // turn_resume.odin
 	Screensaver, // screensaver.odin
 	Terminal_Font, // term_font_picker.odin
+	Code_Font, // term_font_picker.odin (Font_Style.Mono)
+	Chat_Text_Size, // term_font.odin
 	Feature_Tips, // feature_tips.odin
 }
 
@@ -76,6 +82,9 @@ Closed_Local_Entry :: struct {
 	orig_idx: int,
 	agent:    Agent_Thread,
 	batch:    u32, // sidebar_select.odin: closes of one bulk action share a batch (one undo)
+	split:      Split_Tab, // the split it was in (splits.odin, split_undo_restore)
+	split_wait: bool,      // reopened, not yet listed by the daemon
+	tick:       u32,       // splits.odin, undo_tick_next
 }
 
 Sidebar_Group :: struct {
@@ -99,6 +108,7 @@ Session_Kind :: enum {
 	Chat,
 	Terminal,
 	Browser,
+	Phone,
 	Note,
 	Diff, // Changes pane (diff_view.odin)
 }
@@ -121,99 +131,36 @@ Agent_Thread :: struct {
 	id_len:          int,
 	parent_id_buf:   [64]u8,
 	parent_id_len:   int,
-	kind:                Session_Kind,
-	term_slot:           int,            // -1 for Chat OR lazy unspawned Diri 1.0 Terminal; 0..MAX_TERM_SESSIONS-1 for live PTY
-	browser_slot:        int,            // -1 for non-Browser; 0..MAX_BROWSER_SESSIONS-1 for live WKWebView tab
-	note_slot:           int,            // -1 for non-Note or lazy unopened Note; 0..MAX_NOTE_SESSIONS-1 for live editor
-	note_id_buf:         [64]u8,         // Disk note ID in ~/.diri-odin/notes/<id>.json
-	note_id_len:         int,
-	term_agent:          Tui_Agent_Kind, // Recognized live TUI agent inside Terminal pane
-	term_cwd_buf:        [256]u8,        // Saved CWD for lazy Diri 1.0 TUI resume
-	term_cwd_len:        int,
-	term_group_path_buf: [256]u8,        // Owning project folder path (survives async daemon group sync!)
-	term_group_path_len: int,
-	term_resume_buf:     [256]u8,        // Saved native CLI resume token/UUID/path (Claude/Codex/Pi/OpenCode/Gemini/Antigravity)
-	term_resume_len:     int,
-	diri1_source_buf:    [64]u8,         // Original Diri 1.0 session ID (for idempotent dedup!)
-	diri1_source_len:    int,
-	wt_pending:          bool,           // True while background GCD `git worktree add` is in flight (0ms instant UI!)
+	data:                Session_Data, // which kind of session this is, and what only that kind has (session_data.odin)
+	project_path_buf:    [ROW_PATH_CAP]u8, // its project's folder, for rows the daemon doesn't keep (terminals, browsers, phones, notes)
+	project_path_len:    int,
 	group:               int,            // -1 = No project, 0..group_count-1 = project index
 	title_buf:       [128]u8,
 	title_len:       int,
 	title_key:       Str_Id,
 	has_key:         bool,
-	filled_dot:      bool,
-	is_thinking:     bool,
-	answering:       bool, // thread_answering (live_turns.odin)
+	turn:            Turn_State,
 	needs_attention: bool,
-	has_reply:       bool,
-	seen_msg_count:  int,  // Last message count viewed by user (clears sidebar ✓ once output is seen!)
-	seen_term_done:  bool, // True once user has viewed a completed Terminal session
+	unread:          Unread,
 	pinned:          bool,
 	archived:        bool,
 	sort_ts:         i64,  // Creation/activity timestamp so newest sessions ALWAYS stay at the very top!
-	has_demo_ui:         bool,
 	y_off_sp:            Spring, // Smooth Dia-style displacement spring when sessions reorder!
 	saved_scroll_offset: f32,    // Preserved per-session scroll offset across tab switches & splits!
 	has_saved_scroll:    bool,
-	msgs:                [MAX_MESSAGES]Message,
-	msg_count:           int,
+	anchor:              Chat_Anchor, // what is being read in it (chat_anchor.odin)
 	// Unified status indicator facts (status_indicator.odin)
 	status_completed_at:  i64,
 	status_failed_at:     i64,
-	status_connecting:    bool,
-	status_forced_unread: bool,
 	last_viewed_at:       i64,
-	term_icon:            u8, // Term_Prog_Icon of the terminal's last foreground program (terminal_names.odin)
-	dterm_id_buf:         [24]u8, // the daemon's terminal for this row (dterm_client.odin)
-	dterm_id_len:         int,
 	limit_resume_at:      i64, // paused for a usage limit until then (usage_limit.odin); 0 = not
-	dup_hidden:           bool, // dup_resume.odin: another row shows this conversation
-	dup_ext_pid:          i32,  // dup_resume.odin: the conversation runs in another app's process (read-only pane)
-	dup_copies:           u8,   // dup_resume.odin: running copies of this row's conversation (>1: offer to close extras)
 	named:                bool, // session_rename.odin: the person chose the name; programs and pages don't change it
-	title_from_diri1:     bool, // diri1_import_rest.odin: shows Diri 1.0's title, kept over terminal titles
-	d1_title_checked:     bool, // diri1_import_rest.odin: looked up once
 	saved_follow:         bool, // chat_follow.odin: was following the bottom when last shown
-	d1_sid_buf:           [64]u8, // d1_holder.odin: the Diri 1.0 session this row is, while it runs there
-	d1_sid_len:           int,
 }
 
 agent_id :: proc(a: ^Agent_Thread) -> string {
 	if a.id_len <= 0 do return ""
 	return string(a.id_buf[:a.id_len])
-}
-
-Sidebar_Drag_Kind :: enum {
-	None,
-	Agent,
-	Group,
-}
-
-Sidebar_Drag_State :: struct {
-	kind:        Sidebar_Drag_Kind,
-	src_idx:     int,    // Live index during drag (updates immediately as siblings glide!)
-	orig_idx:    int,    // Starting index when pointer went down
-	src_group:   int,    // Live project group (updates when dragged across projects!)
-	orig_group:  int,    // Starting project group when pointer went down
-	start_x:     f32,
-	start_y:     f32,
-	grab_dx:     f32,
-	grab_dy:     f32,
-	base_x:      f32,
-	cur_x:       f32,
-	cur_y:       f32,
-	block_w:     f32,
-	block_h:     f32,
-	active:      bool,   // Pointer down & dragging 1:1
-	detached:    bool,   // Dragged past sidebar safe zone -> Dia mini tab preview card!
-	settling:    bool,   // Pointer released & floating card settling smoothly into slot
-	settle_x_sp: Spring,
-	settle_y_sp: Spring,
-	lift_sp:     Spring, // 0 -> 1 lifted shadow/elevation progress
-	split_drag:  bool,   // started on a split pill (split_drag.odin)
-	split_idx:   int,
-	split_pane:  int,    // pane grabbed: carried alone once dragged out of the sidebar
 }
 
 rubber_band_axis :: proc(val, min_v, max_v: f32, factor: f32 = 0.22) -> f32 {
@@ -298,27 +245,12 @@ msg_text :: proc(m: ^Message, loc: Locale) -> string {
 	return ""
 }
 
-agent_push_custom_msg :: proc(a: ^Agent_Thread, from_user: bool, txt: string) {
-	if a.msg_count >= MAX_MESSAGES do return
-	m := &a.msgs[a.msg_count]
-	m^ = Message{from_user = from_user}
-	n := min(len(txt), len(m.text_buf))
-	if n > 0 do copy(m.text_buf[:n], txt[:n])
-	m.text_len = n
-	a.msg_count += 1
-}
-
-agent_push_i18n_msg :: proc(a: ^Agent_Thread, from_user: bool, key: Str_Id) {
-	if a.msg_count >= MAX_MESSAGES do return
-	a.msgs[a.msg_count] = Message{from_user = from_user, i18n_key = key, has_key = true}
-	a.msg_count += 1
-}
-
 Cmd_Item_Kind :: enum {
 	New_Chat,
 	New_Terminal,
 	New_Terminal_Split,
 	New_Browser,
+	New_Phone,
 	New_Note,
 	Launch_Tui,
 	Toggle_Theme,
@@ -333,6 +265,7 @@ Cmd_Item_Kind :: enum {
 	Open_Folder,    // enters the ⌘P folders page (folder_palette.odin)
 	Folder_Path,    // a folder on the ⌘P page
 	Toggle_Auto_Speak,
+	Toggle_Chat_Speak,
 	Connect_Host, // enters the ⌘K hosts page (remote_ui.odin)
 	Host_Item,    // a host on that page
 	Open_Closed_Note, // a closed note (notes_closed.odin), search_idx = its index
@@ -378,16 +311,19 @@ App_State :: struct {
 	sb_reveal_idx:      int,
 	sidebar_peeking:       bool,         // Hover-to-peek floating sidebar when closed!
 	sidebar_peek_suppress: bool,         // Closing via toggle suppresses peek until pointer leaves toggle/edge
-	sidebar_toggle_hov_at: f32,          // elapsed_sec when pointer entered sb_toggle_r while closed (0 = none)
+	sidebar_toggle_hov_at: f64,          // elapsed_sec when pointer entered sb_toggle_r while closed (0 = none)
 	nav_hist:           Sidebar_Nav_History, // sidebar_nav.odin: session visit history + header press state
 	archived_expanded:  bool,         // Collapsible "Archived" section at bottom of sidebar
 	size_tier:          Size_Tier,    // Default (36pt) or Compact (28pt)
-	assistant_mode:     int,          // 0 = Auto, 1 = Fast, 2 = Deep
 	new_chat_group:     int,
+	home_prewarm_tid:   [64]u8,  // standby Claude thread id for active Home draft (daemon_prewarm.odin)
+	home_prewarm_tlen:  int,
+	home_prewarm_key:   [256]u8, // model|effort|perm|cwd already pre-warmed
+	home_prewarm_klen:  int,
 
 	// Settings dialog state (2-pane Fluid Functionalism Settings!)
 	settings_scroll:    Scroll_Area, // the page shown, when it can outgrow the dialog (settings_simple.odin)
-	settings_tab:       int, // 0=General, 1=Appearance (default), 2=Usage, 3=Events, 4=Notifications, 5=About (folded into General)
+	settings_tab:       Settings_Tab, // settings_tabs.odin
 	settings_select:    Settings_Select_Kind,
 	settings_select_r:  Rect, // Anchor rect of currently open nested select dropdown
 	alerts_on:          bool,
@@ -402,15 +338,12 @@ App_State :: struct {
 	onboarding:         Onboarding_State,
 
 	// Component states
-	steps_expanded:     bool,
-	code_copied:        bool,
-	ask_q:              Ask_Questions_State,
 	sidebar_scroll:     Scroll_Area,
+	sb_anchor:          Sb_Anchor, // sidebar_anchor.odin
 	chat_scroll:        Scroll_Area,
-	tooltip:            Tooltip_State,
-	elapsed_sec:        f32,
+	elapsed_sec:        f64,
 	clock_started:      bool,
-	clock_start_tick:   time.Tick,
+	clock_start_s:      f64, // frame_clock.odin
 
 	// Fluid Hover state machines (single gliding pill per list!)
 	sb_hover:           Fluid_Hover,
@@ -441,13 +374,13 @@ App_State :: struct {
 	chat_h_cache:          Chat_Height_Cache,
 	onboarding_completed:  bool,
 	start_in_terminal:     bool, // ⌘N opens a terminal instead of a chat (Settings › General, the welcome)
-	pending_select_newest: bool,
-	auto_scroll_chat:      bool,
-	follow_chat_bottom:    bool, // True when user is parked at bottom and wants streaming deltas to follow smoothly
+	auto_resume_turns:     bool, // Settings › General › Resume interrupted sessions (turn_resume.odin)
+	pending_select_newest: bool, // row_refs.odin
+	pending_newest_known:  [dynamic]string, // sessions there were when it was asked for
+	pending_newest_until:  f64,
+	sync_owed:             bool, // the daemon's list changed while a row was being dragged
 	last_chat_vp_h:        f32,
 	last_term_vp:          Rect,
-	anchor_last_turn:      bool, // Keep newly submitted user message anchored at top of viewport!
-	pending_anchor_scroll: bool,
 
 	// Rich Markdown interaction, native chat text selection & Codex Preview Rail / Message Scroller
 	words_wi:              Words_Interact,
@@ -456,6 +389,7 @@ App_State :: struct {
 
 	// Sidebar drag-to-reorder & right-click context menu
 	sb_drag:               Sidebar_Drag_State,
+	sb_settle:             Sidebar_Drag_State, // the one before, still landing after the next was picked up (sidebar_drag_settle.odin)
 	sbd:                   Sbd_State, // sidebar_drop_settle.odin: drop on Settled, drag back out
 	sb_swipe:              Sb_Swipe, // trackpad swipe on a sidebar row (sidebar_swipe.odin)
 	ctx_menu:              Ctx_Menu_State,
@@ -476,7 +410,6 @@ App_State :: struct {
 
 	// Live interactive Terminal PTY sessions (TUI agents + shells!)
 	terms:                  [MAX_TERM_SESSIONS]^Term_Session,
-	next_term_seq:          int,
 
 	// Native macOS WKWebView Browser preview tabs (single & Dia split-pane!)
 	browsers:               [MAX_BROWSER_SESSIONS]Browser_Tab_State,
@@ -484,8 +417,13 @@ App_State :: struct {
 	next_browser_seq:       int,
 	browser_tb_geom:        Browser_Toolbar_Geom,
 
-	// Notion-grade Block Notes tabs (single & Dia split-pane + live Agent MCP sync!)
-	notes:                  [MAX_NOTE_SESSIONS]Note_Editor_State,
+	// Native macOS Phone panes (iOS Simulator + iPhone Mirroring, paired with CUA & Reflex)
+	phones:                 [MAX_PHONE_SESSIONS]Phone_Pane_State,
+	phone_used:             [MAX_PHONE_SESSIONS]bool,
+	next_phone_seq:         int,
+
+	// Notion-grade Block Notes tabs (lazy heap-allocated on open; ~132 KB each).
+	notes:                  [MAX_NOTE_SESSIONS]^Note_Editor_State,
 	note_used:              [MAX_NOTE_SESSIONS]bool,
 	next_note_seq:          int,
 	note_cursor:            Cursor_Kind,
@@ -535,10 +473,14 @@ App_State :: struct {
 	sbg:                    Sidebar_G_State, // sidebar_g.odin: cached partition, scope, shelves, snooze menu
 	split_home_draft:       u32, // split_panes.odin: draft pane shown while active_agent == -1 (0 = plain home)
 	split_draft_seq:        u32,
+	split_left:             [MAX_SPLIT_LEFT]Split_Left, // panes taken out, for ⌘Z (splits.odin)
+	split_left_n:           int,
+	undo_tick:              u32,
 	split_draft_pending:    u32, // draft pane waiting for the thread its send creates
 	win_w:                  f32, // this frame's
 	win_h:                  f32,
 	layout_store:           Layout_Store, // layout_store.odin: ~/.diri-odin/layout.json
+	thread_drafts:          Thread_Drafts, // thread_drafts.odin: each chat's unsent words
 	home_drafts:            Home_Drafts, // home_drafts.odin: one "New session" sidebar row per project
 	reply_inset:            f32, // chat_column.odin: reply indent when the author logo sits inside the column
 	sbc:                    Sidebar_Close_State, // sidebar_close.odin: where a close lands, ask first
@@ -549,9 +491,17 @@ App_State :: struct {
 }
 
 g_app: App_State
+g_app_inited: bool
 
 app_init :: proc() {
-	runtime.mem_zero(&g_app, size_of(g_app)) // field by field: a whole App_State literal would be built on the stack first
+	// First call runs against fresh OS zero-filled .bss pages; skipping mem_zero avoids faulting
+	// ~15 MB of unused slots (agents[1024], notes[16], browsers[16]) into dirty physical RAM.
+	if g_app_inited {
+		destroy_all_notes(&g_app)
+		destroy_all_phones(&g_app)
+		runtime.mem_zero(&g_app, size_of(g_app)) // field by field: a whole App_State literal would be built on the stack first
+	}
+	g_app_inited = true
 	g_app.locale = .EN
 	g_app.dark_mode = true
 	g_app.theme_preset = .Neutral
@@ -561,20 +511,20 @@ app_init :: proc() {
 	g_app.sidebar_open = true
 	g_app.sidebar_width = 244.0
 	g_app.size_tier = .Default
-	g_app.settings_tab = 1 // Open straight onto Appearance (matches reference screenshot!)
+	g_app.settings_tab = .Appearance // Open straight onto Appearance (matches reference screenshot!)
 	g_app.alerts_on = true
 	g_app.sounds_on = true
+	g_app.auto_resume_turns = true
 	g_app.notify = Notify_Prefs{sounds = NOTIFY_DEFAULT_SOUNDS}
 	g_app.active_agent = -1
 	g_app.prev_active_agent = -1
+	thread_drafts_destroy(&g_app)
 	sidebar_nav_reset(&g_app.nav_hist)
-	g_app.steps_expanded = true
 	g_app.sidebar_open_sp = spring_init(1.0)
 	g_app.sidebar_side_sp = spring_init(0.0)
 	g_app.peek_sp = spring_init(0.0)
 	g_app.overlay_scale = spring_init(1.0)
 	g_app.send_btn_scale = spring_init(1.0)
-	g_app.ask_q = Ask_Questions_State{selected = {-1, -1}}
 	g_app.split_vis = Split_Visual_State{hover_split_idx = -1, resizing_div = -1}
 	g_app.beh.focused_id = ID_COMPOSER_INPUT
 	usage_view_init(&g_app.usage_view)
@@ -671,9 +621,33 @@ app_set_active_thread_id :: proc(app: ^App_State, id: string) {
 	app.active_thread_id_len = n
 }
 
+// Puts row `idx` on screen (-1 = Home). What is remembered is the session's id; `active_agent` is
+// only where its row is now, and app_reanchor_active finds it again when the rows are rebuilt.
+// True when another session was on screen.
+app_set_active :: proc(app: ^App_State, idx: int) -> (changed: bool) {
+	id := ""
+	app.active_agent = -1
+	if idx >= 0 && idx < app.agent_count {
+		app.active_agent = idx
+		id = agent_id(&app.agents[idx])
+	}
+	changed = app_active_thread_id(app) != id
+	app_set_active_thread_id(app, id)
+	return
+}
+
+// The rows were rebuilt: back to the one whose id is remembered, or Home when it is gone.
+app_reanchor_active :: proc(app: ^App_State) {
+	if id := app_active_thread_id(app); len(id) > 0 {
+		_ = app_set_active(app, find_agent_idx_by_id(app, id))
+	} else if app.active_agent >= app.agent_count {
+		app.active_agent = -1
+	}
+}
+
 app_active_store_thread :: proc(app: ^App_State) -> ^Store_Thread {
 	if !app.client.has_state do return nil
-	if app.active_agent >= 0 && app.active_agent < app.agent_count && app.agents[app.active_agent].kind != .Chat {
+	if app.active_agent >= 0 && app.active_agent < app.agent_count && row_kind(&app.agents[app.active_agent]) != .Chat {
 		return nil
 	}
 	tid := app_active_thread_id(app)
@@ -693,18 +667,20 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 	return Store_Prefs{
 		onboarding_completed = app.onboarding_completed,
 		dark_mode            = app.dark_mode,
-		theme_preset         = int(app.theme_preset),
+		theme_preset         = app.theme_preset,
 		tint_surfaces        = app.tint_surfaces,
 		full_width           = app.full_width,
-		ui_zoom              = (app.ui_zoom >= 0.70 && app.ui_zoom <= 1.60) ? app.ui_zoom : 1.0,
-		sidebar_side         = int(app.sidebar_side),
+		ui_zoom              = app.ui_zoom,
+		sidebar_side         = app.sidebar_side,
 		sidebar_width        = app.sidebar_width,
-		size_tier            = int(app.size_tier),
-		locale               = int(app.locale),
+		size_tier            = app.size_tier,
+		locale               = app.locale,
 		alerts_on             = app.alerts_on,
 		sounds_on             = app.sounds_on,
-		auto_speak            = app.voice.auto_speak_enabled,
-		followup_mode         = int(app.followup_mode),
+		auto_speak            = app.voice.speak_mode == .All_Chats,
+		speak_mode            = voice_speak_mode_id(app.voice.speak_mode),
+		tts_voice             = voice_tts_voice_id(&app.voice),
+		followup_mode         = app.followup_mode,
 		default_model         = model_current(app).id,
 		last_active_thread_id = app_active_thread_id(app),
 		theme_auto            = g_themes.builtin_auto,
@@ -713,21 +689,25 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		notify_sounds         = notify_sounds_encode(app.notify.sounds),
 		start_in_terminal     = app.start_in_terminal,
 		confirm_close         = app.sbc.confirm,
+		auto_resume_turns     = app.auto_resume_turns,
 		screensaver_off       = g_ss.off,
 		working_mark          = g_mark_pattern,
 		term_font_pt          = g_term_font_pt == TERM_FONT_DEFAULT_PT ? 0 : g_term_font_pt,
 		term_font_family      = term_font_family(),
+		code_font_family      = code_font_family(),
+		chat_text_size        = g_chat_text_size,
+		preferred_editor      = preferred_editor_id(),
 	}
 }
 
 persist_prefs_to_daemon :: proc(app: ^App_State) {
-	if !app.client.connected do return
+	if !daemon_client_connected(&app.client) do return
 	p := app_build_prefs_snapshot(app)
 	daemon_client_save_prefs(&app.client, &p)
 }
 
 persist_onboarding_to_daemon :: proc(app: ^App_State) {
-	if !app.client.connected do return
+	if !daemon_client_connected(&app.client) do return
 	groups := make([dynamic]Store_Group, 0, app.group_count, context.temp_allocator)
 	for i in 0 ..< app.group_count {
 		g := &app.groups[i]
@@ -740,6 +720,29 @@ persist_onboarding_to_daemon :: proc(app: ^App_State) {
 	threads := make([dynamic]struct { group_idx: int, title: string }, 0, 0, context.temp_allocator)
 	p := app_build_prefs_snapshot(app)
 	daemon_client_import_onboarding(&app.client, groups[:], threads[:], &p)
+}
+
+// Lookups for one sync, so it stays linear in sessions and projects. A repeated key keeps its first
+// index, as scanning from the start would.
+@(private = "file")
+index_first :: proc(m: ^map[string]int, key: string, i: int) {
+	if key not_in m do m[key] = i
+}
+
+@(private = "file")
+groups_by_path :: proc(app: ^App_State) -> map[string]int {
+	m := make(map[string]int, app.group_count, context.temp_allocator)
+	for gi in 0 ..< app.group_count {
+		g := &app.groups[gi]
+		index_first(&m, strings.trim_right(string(g.path_buf[:g.path_len]), "/"), gi)
+	}
+	return m
+}
+
+// The project path a terminal, browser, note or diff row was opened in.
+@(private = "file")
+local_session_project :: proc(a: ^Agent_Thread) -> string {
+	return strings.trim_right(string(a.project_path_buf[:a.project_path_len]), "/")
 }
 
 sync_app_from_daemon :: proc(app: ^App_State) {
@@ -764,56 +767,60 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.prefs_synced_once = true
 		app.onboarding_completed = st.prefs.onboarding_completed
 		app.dark_mode = st.prefs.dark_mode
-		app.theme_preset = Theme_Preset(clamp(st.prefs.theme_preset, 0, 5))
+		app.theme_preset = st.prefs.theme_preset
 		app.tint_surfaces = st.prefs.tint_surfaces
 		themes_apply_prefs(app, &st.prefs) // custom theme selection + auto (themes.odin)
 		app.full_width = st.prefs.full_width
 		app.full_width_sp = spring_init(app.full_width ? 1.0 : 0.0)
-		app.ui_zoom = clamp(st.prefs.ui_zoom > 0 ? st.prefs.ui_zoom : 1.0, 0.70, 1.60)
+		app.ui_zoom = st.prefs.ui_zoom
 		diri_os_set_ui_zoom(app.ui_zoom)
-		app.sidebar_side = (st.prefs.sidebar_side == 1) ? .Right : .Left
+		app.sidebar_side = st.prefs.sidebar_side
 		app.sidebar_side_sp = spring_init(app.sidebar_side == .Right ? 1.0 : 0.0)
-		app.sidebar_width = clamp(st.prefs.sidebar_width, 192.0, 360.0)
-		app.size_tier = (st.prefs.size_tier == 1) ? .Compact : .Default
-		app.locale = Locale(clamp(st.prefs.locale, 0, 2))
+		app.sidebar_width = st.prefs.sidebar_width
+		app.size_tier = st.prefs.size_tier
+		app.locale = st.prefs.locale
 		app.alerts_on = st.prefs.alerts_on
 		app.sounds_on = st.prefs.sounds_on
 		app.notify.bg_only = st.prefs.notify_bg_only
 		app.notify.sounds = notify_sounds_decode(st.prefs.notify_sounds, st.prefs.sounds_on)
-		app.voice.auto_speak_enabled = st.prefs.auto_speak
-		app.followup_mode = (st.prefs.followup_mode == 1) ? .Steer : .Queue
+		_ = voice_set_speak_mode(&app.voice, voice_speak_mode_from_id(st.prefs.speak_mode, st.prefs.auto_speak))
+		voice_set_voice_id(&app.voice, st.prefs.tts_voice)
+		app.followup_mode = st.prefs.followup_mode
 		model_select_id(app, st.prefs.default_model)
 		app.start_in_terminal = st.prefs.start_in_terminal
 		app.sbc.confirm = st.prefs.confirm_close
+		app.auto_resume_turns = st.prefs.auto_resume_turns
 		g_ss.off = st.prefs.screensaver_off
 		term_font_set(st.prefs.term_font_pt) // term_font.odin
 		term_font_set_family(st.prefs.term_font_family)
+		code_font_set_family(st.prefs.code_font_family)
+		chat_text_size_set(st.prefs.chat_text_size)
+		preferred_editor_set(st.prefs.preferred_editor)
 		g_mark_pattern = st.prefs.working_mark
 		if !app.onboarding_completed && onboarding_is_fresh(st) && !d1_auto_first_run(app) do welcome_open(app, false) // diri1_auto.odin
 	}
 
 	// While actively dragging, update running/done badges by stable ID without shuffling pointer slots!
-	if app.sb_drag.active {
+	if sb_drag_active(&app.sb_drag) {
+		app.sync_owed = true
 		ui_changed := false
+		by_id := store_thread_index(st)
 		for ai in 0 ..< app.agent_count {
 			aid := agent_id(&app.agents[ai])
 			if len(aid) == 0 do continue
-			if ti := store_find_thread(st, aid); ti >= 0 {
+			if ti, known := by_id[aid]; known {
 				dt := &st.threads[ti]
-				app.agents[ai].is_thinking = thread_working(dt)
-				app.agents[ai].answering = thread_answering(dt)
 				app.agents[ai].limit_resume_at = limit_row_resume_at(dt) // usage_limit.odin
-				if app.agents[ai].kind == .Chat {
+				if row_kind(&app.agents[ai]) == .Chat {
 					ui_changed |= status_sync_chat(app, &app.agents[ai], dt, is_agent_visible(app, ai), first_boot)
 				}
 			}
 		}
 		if ui_changed do ui_view_save(app)
-		if len(app.client.streamed_thread_id) > 0 && app.client.streamed_thread_id == app_active_thread_id(app) && app.follow_chat_bottom {
-			app.auto_scroll_chat = true
-		}
 		return
 	}
+
+	app.sync_owed = false
 
 	// Preserve in-flight displacement springs AND pending local project groups across daemon state echoes!
 	old_g_cnt := app.group_count
@@ -821,10 +828,14 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 	old_g_paths: [MAX_GROUPS]string
 	old_g_sp: [MAX_GROUPS]Spring
 	old_g_col: [MAX_GROUPS]bool
+	old_g_by_name := make(map[string]int, old_g_cnt, context.temp_allocator) // first group with it
+	old_g_by_path := make(map[string]int, old_g_cnt, context.temp_allocator)
 	for gi in 0 ..< old_g_cnt {
 		old_g_names[gi] = strings.clone(group_label(&app.groups[gi], app.locale), context.temp_allocator)
 		gp := (app.groups[gi].path_len > 0) ? strings.trim_right(string(app.groups[gi].path_buf[:app.groups[gi].path_len]), "/") : ""
 		old_g_paths[gi] = strings.clone(gp, context.temp_allocator)
+		index_first(&old_g_by_name, old_g_names[gi], gi)
+		index_first(&old_g_by_path, old_g_paths[gi], gi)
 		old_g_sp[gi] = app.groups[gi].y_off_sp
 		old_g_col[gi] = app.groups[gi].collapsed
 	}
@@ -834,22 +845,24 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 	old_a_scroll: [MAX_AGENTS]f32
 	old_a_has_scroll: [MAX_AGENTS]bool
 	old_a_follow: [MAX_AGENTS]bool
-	old_a_seen: [MAX_AGENTS]int
+	old_a_anchor := make([]Chat_Anchor, old_a_cnt, context.temp_allocator)
+	old_a_by_id := make(map[string]int, old_a_cnt, context.temp_allocator)
 	save_current_scroll_positions(app)
 	for ai in 0 ..< old_a_cnt {
 		old_a_ids[ai] = strings.clone(agent_id(&app.agents[ai]), context.temp_allocator)
+		index_first(&old_a_by_id, old_a_ids[ai], ai)
 		old_a_sp[ai] = app.agents[ai].y_off_sp
 		old_a_scroll[ai] = app.agents[ai].saved_scroll_offset
 		old_a_has_scroll[ai] = app.agents[ai].has_saved_scroll
 		old_a_follow[ai] = app.agents[ai].saved_follow
-		old_a_seen[ai] = app.agents[ai].seen_msg_count
+		old_a_anchor[ai] = app.agents[ai].anchor
 	}
 	active_tid_before := strings.clone(app_active_thread_id(app), context.temp_allocator)
 
-	// Snapshot ONLY existing local .Terminal, .Browser & .Note sessions (zero 1.3 MB MAX_AGENTS malloc!)
+	// Snapshot ONLY existing local .Terminal, .Browser, .Phone & .Note sessions (zero 1.3 MB MAX_AGENTS malloc!)
 	saved_term_cnt := 0
 	for ai in 0 ..< app.agent_count {
-		if app.agents[ai].kind == .Terminal || app.agents[ai].kind == .Browser || app.agents[ai].kind == .Note || app.agents[ai].kind == .Diff {
+		if row_kind(&app.agents[ai]) != .Chat {
 			saved_term_cnt += 1
 		}
 	}
@@ -857,13 +870,13 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 	defer if saved_terms != nil do delete(saved_terms)
 	saved_write := 0
 	for ai in 0 ..< app.agent_count {
-		if (app.agents[ai].kind == .Terminal || app.agents[ai].kind == .Browser || app.agents[ai].kind == .Note || app.agents[ai].kind == .Diff) && saved_write < saved_term_cnt {
+		if row_kind(&app.agents[ai]) != .Chat && saved_write < saved_term_cnt {
 			st_item := app.agents[ai]
-			if st_item.term_group_path_len == 0 && st_item.group >= 0 && st_item.group < old_g_cnt && len(old_g_paths[st_item.group]) > 0 {
+			if st_item.project_path_len == 0 && st_item.group >= 0 && st_item.group < old_g_cnt && len(old_g_paths[st_item.group]) > 0 {
 				gp := old_g_paths[st_item.group]
-				pn := min(len(gp), len(st_item.term_group_path_buf))
-				copy(st_item.term_group_path_buf[:pn], gp[:pn])
-				st_item.term_group_path_len = pn
+				pn := min(len(gp), len(st_item.project_path_buf))
+				copy(st_item.project_path_buf[:pn], gp[:pn])
+				st_item.project_path_len = pn
 			}
 			saved_terms[saved_write] = st_item
 			saved_write += 1
@@ -885,37 +898,24 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			g.path_len = pn
 			sg_p := strings.trim_right(sg.path, "/")
 			g.collapsed = project_collapse_saved(sg_p) // project_collapse.odin
-			for og in 0 ..< old_g_cnt {
-				if (len(sg_p) > 0 && old_g_paths[og] == sg_p) || old_g_names[og] == sg.name {
-					g.y_off_sp = old_g_sp[og]
-					g.collapsed = old_g_col[og]
-					break
-				}
+			og, kept := old_g_by_name[sg.name]
+			if og_p, same := old_g_by_path[sg_p]; same && len(sg_p) > 0 && (!kept || og_p < og) do og, kept = og_p, true
+			if kept {
+				g.y_off_sp = old_g_sp[og]
+				g.collapsed = old_g_col[og]
 			}
 		}
 
 		// Preserve any locally-added groups whose async Add_Group IPC hasn't echoed back from daemon yet!
+		// Only those at least one local .Terminal session still references.
+		referenced := make(map[string]int, saved_term_cnt, context.temp_allocator)
+		for &a, ti in saved_terms do index_first(&referenced, local_session_project(&a), ti)
+		g_by_path := groups_by_path(app)
 		for og in 0 ..< old_g_cnt {
 			if len(old_g_paths[og]) == 0 || app.group_count >= MAX_GROUPS do continue
-			// Only keep if at least one local .Terminal session references this pending group path
-			referenced := false
-			for ti in 0 ..< saved_term_cnt {
-				tp := (saved_terms[ti].term_group_path_len > 0) ? strings.trim_right(string(saved_terms[ti].term_group_path_buf[:saved_terms[ti].term_group_path_len]), "/") : ""
-				if tp == old_g_paths[og] {
-					referenced = true
-					break
-				}
-			}
-			if !referenced do continue
-			exists := false
-			for gi in 0 ..< app.group_count {
-				gp := (app.groups[gi].path_len > 0) ? strings.trim_right(string(app.groups[gi].path_buf[:app.groups[gi].path_len]), "/") : ""
-				if gp == old_g_paths[og] {
-					exists = true
-					break
-				}
-			}
-			if !exists {
+			if old_g_paths[og] not_in referenced do continue
+			if old_g_paths[og] not_in g_by_path {
+				g_by_path[old_g_paths[og]] = app.group_count
 				g := &app.groups[app.group_count]
 				g^ = Sidebar_Group{y_off_sp = old_g_sp[og], collapsed = old_g_col[og]}
 				nn := min(len(old_g_names[og]), len(g.name_buf))
@@ -941,20 +941,11 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			dt := &st.threads[ti]
 			a := &chat_rows[ti]
 			a^ = Agent_Thread{
-				kind           = .Chat,
-				term_slot      = -1,
-				browser_slot   = -1,
-				note_slot      = -1,
-				group          = dt.group_idx,
-				filled_dot      = thread_working(dt) || len(dt.messages) > 0,
-				is_thinking     = thread_working(dt),
-				answering       = thread_answering(dt),
+				group           = dt.group_idx,
 				needs_attention = store_thread_has_pending_approval(st, dt.id) || pending_ask_active(&dt.pending_ask) || thread_has_tool_approval(dt),
-				has_reply       = false,
-				seen_msg_count = len(dt.messages),
-				pinned         = dt.pinned,
-				archived       = dt.archived,
-				sort_ts        = dt.updated_at,
+				pinned          = dt.pinned,
+				archived        = dt.archived,
+				sort_ts         = dt.updated_at,
 			}
 			idn := min(len(dt.id), len(a.id_buf))
 			if idn > 0 do copy(a.id_buf[:idn], dt.id[:idn])
@@ -968,34 +959,24 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			tn := min(len(dt.title), len(a.title_buf))
 			if tn > 0 do copy(a.title_buf[:tn], dt.title[:tn])
 			a.title_len = tn
-			for oa in 0 ..< old_a_cnt {
-				if len(old_a_ids[oa]) > 0 && old_a_ids[oa] == dt.id {
-					a.y_off_sp = old_a_sp[oa]
-					a.saved_scroll_offset = old_a_scroll[oa]
-					a.has_saved_scroll = old_a_has_scroll[oa]
-					a.saved_follow = old_a_follow[oa]
-					a.seen_msg_count = old_a_seen[oa]
-					break
-				}
+			if oa, kept := old_a_by_id[dt.id]; kept && len(dt.id) > 0 {
+				a.y_off_sp = old_a_sp[oa]
+				a.saved_scroll_offset = old_a_scroll[oa]
+				a.has_saved_scroll = old_a_has_scroll[oa]
+				a.saved_follow = old_a_follow[oa]
+				a.anchor = old_a_anchor[oa]
 			}
 			// Unread/failed/connecting facts from last_viewed_at (status_indicator.odin)
 			ui_changed |= status_sync_chat(app, a, dt, len(active_tid_before) > 0 && active_tid_before == dt.id, first_boot)
 		}
+		g_by_path := groups_by_path(app)
 		for ti in 0 ..< saved_term_cnt {
 			a := &saved_terms[ti]
 			// Remap local session to its EXACT project group by path (never clamp into group 0!)
 			if a.group >= 0 {
-				tp := (a.term_group_path_len > 0) ? strings.trim_right(string(a.term_group_path_buf[:a.term_group_path_len]), "/") : ""
+				tp := local_session_project(a)
 				matched := -1
-				if len(tp) > 0 {
-					for gi in 0 ..< app.group_count {
-						gp := (app.groups[gi].path_len > 0) ? strings.trim_right(string(app.groups[gi].path_buf[:app.groups[gi].path_len]), "/") : ""
-						if len(gp) > 0 && gp == tp {
-							matched = gi
-							break
-						}
-					}
-				}
+				if gi, found := g_by_path[tp]; found && len(tp) > 0 do matched = gi
 				if matched >= 0 {
 					a.group = matched
 				} else if a.group >= app.group_count {
@@ -1026,54 +1007,36 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			wi += 1
 		}
 
-		// Re-anchor active_agent cleanly by stable thread ID (works for Chat, Terminal, Browser & Note!)
-		if app.pending_select_newest && chat_cnt > 0 {
-			app.pending_select_newest = false
-			newest_idx := find_agent_idx_by_id(app, st.threads[0].id)
-			if newest_idx < 0 do newest_idx = 0
+		// What was on screen stays there, wherever its row is now; a session asked for since may take its place.
+		had_active := len(app_active_thread_id(app)) > 0
+		app_reanchor_active(app)
+		if nti := pending_newest_find(app); nti >= 0 && nti < chat_cnt { // row_refs.odin
+			pending_newest_clear(app)
+			newest := &st.threads[nti]
+			newest_idx := find_agent_idx_by_id(app, newest.id)
 			if split_draft_claim(app, newest_idx) {
 			} else if app.pending_split_anc_len > 0 {
 				anc_id := string(app.pending_split_anc_buf[:app.pending_split_anc_len])
 				app.pending_split_anc_len = 0
 				anc_idx := find_agent_idx_by_id(app, anc_id)
-				if anc_idx >= 0 && anc_idx != newest_idx {
-					app.active_agent = anc_idx
-					_ = split_add_session(app, newest_idx, .Right)
-				} else {
-					app.active_agent = newest_idx
-					app_set_active_thread_id(app, st.threads[0].id)
-					model_select_id(app, st.threads[0].model_id)
+				if !split_put(app, newest_idx, anc_idx, .Right) {
+					_ = app_set_active(app, newest_idx)
+					model_select_id(app, newest.model_id)
 				}
 			} else {
-				app.active_agent = newest_idx
-				app_set_active_thread_id(app, st.threads[0].id)
-				model_select_id(app, st.threads[0].model_id)
+				_ = app_set_active(app, newest_idx)
+				model_select_id(app, newest.model_id)
 			}
 		} else if app.pending_select_tid_len > 0 {
 			want_tid := string(app.pending_select_tid_buf[:app.pending_select_tid_len])
 			if idx := find_agent_idx_by_id(app, want_tid); idx >= 0 {
 				app.pending_select_tid_len = 0
-				app.active_agent = idx
-				app_set_active_thread_id(app, want_tid)
+				_ = app_set_active(app, idx)
 				if sti := store_find_thread(st, want_tid); sti >= 0 {
 					model_select_id(app, st.threads[sti].model_id)
 				}
 			}
-		} else if tid := app_active_thread_id(app); len(tid) > 0 {
-			found := -1
-			for ai in 0 ..< app.agent_count {
-				if agent_id(&app.agents[ai]) == tid {
-					found = ai
-					break
-				}
-			}
-			if found >= 0 {
-				app.active_agent = found
-			} else {
-				app.active_agent = -1
-				app_set_active_thread_id(app, "")
-			}
-		} else if first_boot && !app.onboarding.active && app.agent_count > 0 {
+		} else if !had_active && first_boot && !app.onboarding.active && app.agent_count > 0 {
 			// Reopen directly on the last active session (or most recent non-archived session) instead of Home!
 			restore_idx := -1
 			if len(st.prefs.last_active_thread_id) > 0 {
@@ -1093,22 +1056,12 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 				}
 			}
 			if restore_idx >= 0 {
-				app.active_agent = restore_idx
-				app.auto_scroll_chat = true
-				if app.agents[restore_idx].kind == .Chat && restore_idx < chat_cnt {
-					app_set_active_thread_id(app, st.threads[restore_idx].id)
-					model_select_id(app, st.threads[restore_idx].model_id)
+				_ = app_set_active(app, restore_idx)
+				chat_follow_jump(&app.chat_follow, &app.chat_scroll, Chat_End{})
+				if dt := app_store_thread_for_agent(app, restore_idx); dt != nil {
+					model_select_id(app, dt.model_id)
 					expand_project_if_valid(app, app.agents[restore_idx].group)
 				}
-			}
-		} else if app.active_agent >= app.agent_count {
-			app.active_agent = -1
-		}
-
-		// Auto-scroll when the currently visible thread streams new tokens (only if user is near bottom!)
-		if len(app.client.streamed_thread_id) > 0 && app.client.streamed_thread_id == app_active_thread_id(app) {
-			if app.chat_scroll.content_h <= 1.0 || app.follow_chat_bottom { // chat_follow.odin
-				app.auto_scroll_chat = true
 			}
 		}
 		split_resolve_after_daemon_sync(app)
@@ -1118,42 +1071,42 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 // Only chats that have been laid out have a position: at launch, while a split is being restored, the
 // offsets are still 0 and saving them would open every chat at its top.
 save_current_scroll_positions :: proc(app: ^App_State) {
-	if app.active_agent < 0 || app.active_agent >= app.agent_count do return
-	if si, _ := find_split_for_agent(app, app.active_agent); si >= 0 {
+	if si := split_active_index(app); si >= 0 { // also while a ⌘D pane has the focus
 		sp := &app.splits[si]
 		for pi in 0 ..< sp.pane_count {
 			pai := sp.panes[pi]
-			if pai >= 0 && pai < app.agent_count && app.agents[pai].kind == .Chat && app.split_vis.pane_scrolls[pi].content_h > 1.0 {
+			if pai >= 0 && pai < app.agent_count && row_kind(&app.agents[pai]) == .Chat && app.split_vis.pane_scrolls[pi].content_h > 1.0 {
 				app.agents[pai].saved_scroll_offset = app.split_vis.pane_scrolls[pi].offset
 				app.agents[pai].has_saved_scroll = true
 				if app.split_vis.pane_auto_scroll[pi] do app.agents[pai].saved_follow = true // sent to the end, not drawn yet
 			}
 		}
-	} else if app.agents[app.active_agent].kind == .Chat && app.chat_scroll.content_h > 1.0 {
+	} else if app.active_agent >= 0 && app.active_agent < app.agent_count && row_kind(&app.agents[app.active_agent]) == .Chat && app.chat_scroll.content_h > 1.0 {
 		app.agents[app.active_agent].saved_scroll_offset = app.chat_scroll.offset
 		app.agents[app.active_agent].has_saved_scroll = true
-		app.agents[app.active_agent].saved_follow = app.follow_chat_bottom || app.auto_scroll_chat
+		app.agents[app.active_agent].saved_follow = chat_following(&app.chat_follow)
 	}
 }
 
 restore_split_scroll_positions :: proc(app: ^App_State, si: int) {
 	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return
-	sp := &app.splits[si]
-	for pi in 0 ..< sp.pane_count {
-		pai := sp.panes[pi]
-		if pai >= 0 && pai < app.agent_count && app.agents[pai].kind == .Chat {
-			if app.agents[pai].has_saved_scroll {
-				app.split_vis.pane_scrolls[pi].offset = app.agents[pai].saved_scroll_offset
-				app.split_vis.pane_auto_scroll[pi] = app.agents[pai].saved_follow
-				if app.agents[pai].saved_follow do chat_open_reset(agent_id(&app.agents[pai]))
-			} else {
-				app.split_vis.pane_scrolls[pi].offset = 0
-				app.split_vis.pane_auto_scroll[pi] = true
-			}
+	for pi in 0 ..< app.splits[si].pane_count do split_pane_restore_scroll(app, si, pi)
+}
+
+split_pane_restore_scroll :: proc(app: ^App_State, si, pi: int) {
+	pai := app.splits[si].panes[pi]
+	if pai >= 0 && pai < app.agent_count && row_kind(&app.agents[pai]) == .Chat {
+		if app.agents[pai].has_saved_scroll {
+			app.split_vis.pane_scrolls[pi].offset = app.agents[pai].saved_scroll_offset
+			app.split_vis.pane_auto_scroll[pi] = app.agents[pai].saved_follow
+			if app.agents[pai].saved_follow do chat_open_reset(agent_id(&app.agents[pai]))
 		} else {
 			app.split_vis.pane_scrolls[pi].offset = 0
-			app.split_vis.pane_auto_scroll[pi] = false
+			app.split_vis.pane_auto_scroll[pi] = true
 		}
+	} else {
+		app.split_vis.pane_scrolls[pi].offset = 0
+		app.split_vis.pane_auto_scroll[pi] = false
 	}
 }
 
@@ -1167,6 +1120,7 @@ start_new_session_default :: proc(app: ^App_State, group: int) {
 }
 
 start_new_chat_home :: proc(app: ^App_State, group: int = -2) {
+	thread_draft_leave(app) // thread_drafts.odin: the words stay with the chat being left
 	home_draft_stash(app) // home_drafts.odin: every new-session entry point lands here
 	save_current_scroll_positions(app)
 	app.split_home_draft = 0
@@ -1187,21 +1141,21 @@ start_new_chat_home :: proc(app: ^App_State, group: int = -2) {
 			app.new_chat_group = -1
 		}
 	}
-	app.active_agent = -1
-	app_set_active_thread_id(app, "")
+	_ = app_set_active(app, -1)
 	app.chat_scroll.offset = 0
-	app.auto_scroll_chat = false
 	app.words_sel = {}
 	app.sidebar_peeking = false
 	app.peek_sp.target = 0
 	field_clear(&app.composer_field)
 	app.beh.focused_id = ID_COMPOSER_INPUT
 	home_draft_enter(app) // this project's one draft: restore it, focus its ⌘D pane, or create it
+	thread_draft_bind(app)
 }
 
 toggle_project_collapsed :: proc(app: ^App_State, gidx: int) {
 	if gidx < 0 || gidx >= app.group_count do return
 	app.groups[gidx].collapsed = !app.groups[gidx].collapsed
+	sb_anchor_group(app, gidx) // sidebar_anchor.odin
 	project_collapse_note(app, gidx) // project_collapse.odin
 }
 
@@ -1251,7 +1205,7 @@ add_or_select_project_folder :: proc(app: ^App_State, path: string, opt_name: st
 	app.group_count += 1
 	app.new_chat_group = idx
 
-	if app.client.connected {
+	if daemon_client_connected(&app.client) {
 		daemon_client_add_group(&app.client, string(g.name_buf[:g.name_len]), string(g.path_buf[:g.path_len]))
 	}
 	return idx
@@ -1261,7 +1215,7 @@ resolve_launch_cwd :: proc(app: ^App_State, gidx: int) -> string {
 	if gidx < 0 || gidx >= app.group_count || app.groups[gidx].path_len <= 0 do return ""
 	base_path := string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
 	checkout_sync_for_path(&app.checkout, base_path)
-	if app.checkout.mode == .New_Worktree && app.checkout.is_git_repo {
+	if (app.checkout.mode == .New_Worktree || app.checkout.mode == .Sandbox) && app.checkout.is_git_repo {
 		if wt_path, ok := checkout_create_worktree(&app.checkout, base_path, context.temp_allocator); ok && len(wt_path) > 0 {
 			return wt_path
 		}
@@ -1270,25 +1224,7 @@ resolve_launch_cwd :: proc(app: ^App_State, gidx: int) -> string {
 }
 
 execute_checkout_menu_choice :: proc(app: ^App_State, idx: int) {
-	if idx == 0 {
-		app.checkout.mode = .Local
-		checkout_set_selected_branch(&app.checkout, checkout_current_branch(&app.checkout), false)
-	} else if idx == 1 {
-		was_local := app.checkout.mode == .Local
-		app.checkout.mode = .New_Worktree
-		if was_local || !app.checkout.selected_explicit {
-			checkout_set_selected_branch(&app.checkout, checkout_default_worktree_base(&app.checkout), false)
-		}
-	} else if idx >= 2 && idx - 2 < app.checkout.branch_count {
-		br := checkout_branch_at(&app.checkout, idx - 2)
-		if len(br) > 0 {
-			checkout_set_selected_branch(&app.checkout, br, true)
-			// Selecting a non-current branch switches to New Worktree so local dirty checkout stays untouched!
-			if br != checkout_current_branch(&app.checkout) {
-				app.checkout.mode = .New_Worktree
-			}
-		}
-	}
+	checkout_choose(&app.checkout, idx) // checkout.odin
 }
 
 execute_project_target_entry :: proc(app: ^App_State, entry: Project_Target_Entry) {
@@ -1326,6 +1262,10 @@ alloc_agent_at_front :: proc(app: ^App_State) -> int {
 			if app.splits[si].panes[pi] >= 0 do app.splits[si].panes[pi] += 1
 		}
 	}
+	for d in ([2]^Sidebar_Drag_State{&app.sb_drag, &app.sb_settle}) do if sb_drag_is_session(d) { // the row being dragged moved down one
+		d.src_idx += 1
+		d.orig_idx += 1
+	}
 	return 0
 }
 
@@ -1339,10 +1279,7 @@ find_agent_idx_by_id :: proc(app: ^App_State, id: string) -> int {
 
 execute_launcher_item :: proc(app: ^App_State, item: Launcher_Item, group_idx: int, open_in_split: bool = false) {
 	if item.soon do return
-	if remote_launch_intercept(app, item, group_idx) do return // remote_ui.odin: machine chip set to a host
-	launchers_record_use(&app.launchers, item.id)
 	draft := split_focused_draft(app) // launched from a ⌘D pane: the session fills that pane
-	if item.kind != .Gui_Chat do home_draft_note_start(app)
 	open_in_split := open_in_split && draft == 0
 	defer if draft != 0 do split_draft_after_launch(app, draft, item.kind == .Gui_Chat)
 
@@ -1352,31 +1289,29 @@ execute_launcher_item :: proc(app: ^App_State, item: Launcher_Item, group_idx: i
 		anchor_id = strings.clone(agent_id(&app.agents[split_anchor]), context.temp_allocator)
 	}
 
+	if ridx := remote_launch(app, item, group_idx); ridx >= 0 { // remote_ui.odin: machine chip set to a host
+		if open_in_split do _ = split_put(app, ridx, find_agent_idx_by_id(app, anchor_id), .Right)
+		return
+	}
+	launchers_record_use(&app.launchers, item.id)
+	if item.kind != .Gui_Chat do home_draft_note_start(app)
+
 	#partial switch item.kind {
 	case .Gui_Chat:
 		start_new_chat_home(app, group_idx)
 	case .Terminal, .Tui_Agent:
 		agent := (item.kind == .Tui_Agent) ? item.tui_agent : Tui_Agent_Kind.Shell
 		new_idx := create_terminal_session(app, group_idx, agent)
-		anc := find_agent_idx_by_id(app, anchor_id)
-		if open_in_split && new_idx >= 0 && anc >= 0 && anc != new_idx {
-			app.active_agent = anc
-			_ = split_add_session(app, new_idx, .Right)
-		}
+		if open_in_split do _ = split_put(app, new_idx, find_agent_idx_by_id(app, anchor_id), .Right)
 	case .Browser:
 		new_idx := create_browser_session(app, group_idx, "") // opens on the new-tab page (browser_newtab.odin)
-		anc := find_agent_idx_by_id(app, anchor_id)
-		if open_in_split && new_idx >= 0 && anc >= 0 && anc != new_idx {
-			app.active_agent = anc
-			_ = split_add_session(app, new_idx, .Right)
-		}
+		if open_in_split do _ = split_put(app, new_idx, find_agent_idx_by_id(app, anchor_id), .Right)
+	case .Phone:
+		new_idx := create_phone_session(app, group_idx)
+		if open_in_split do _ = split_put(app, new_idx, find_agent_idx_by_id(app, anchor_id), .Right)
 	case .Notes:
 		new_idx := create_note_session(app, group_idx, "", "Untitled note")
-		anc := find_agent_idx_by_id(app, anchor_id)
-		if open_in_split && new_idx >= 0 && anc >= 0 && anc != new_idx {
-			app.active_agent = anc
-			_ = split_add_session(app, new_idx, .Right)
-		}
+		if open_in_split do _ = split_put(app, new_idx, find_agent_idx_by_id(app, anchor_id), .Right)
 	}
 }
 
@@ -1395,31 +1330,47 @@ is_agent_visible :: proc(app: ^App_State, idx: int) -> bool {
 mark_agent_seen :: proc(app: ^App_State, idx: int) {
 	if idx < 0 || idx >= app.agent_count do return
 	a := &app.agents[idx]
-	a.has_reply = false
+	a.unread = .No
 	sbg_on_viewed(app, idx)
-	if a.kind == .Chat {
-		if dt := app_store_thread_for_agent(app, idx); dt != nil {
-			a.seen_msg_count = len(dt.messages)
-		}
+	switch row_kind(a) {
+	case .Chat:
 		status_mark_viewed(app, idx)
-	} else if a.kind == .Terminal {
-		a.seen_term_done = true
-		if ts := app_term_for_agent(app, idx); ts != nil {
-			ts.has_unread_notify = false
+	case .Terminal:
+		row_terminal(a).seen_done = true
+		if ts := app_term_for_agent(app, idx); ts != nil do ts.has_unread_notify = false
+	case .Browser, .Phone, .Note, .Diff:
+	}
+}
+
+// Row `idx` was just put on screen: what it shows is started or loaded. `changed`: another was there.
+@(private = "file")
+session_opened :: proc(app: ^App_State, idx: int, changed: bool) {
+	switch row_kind(&app.agents[idx]) {
+	case .Terminal:
+		if ts := ensure_terminal_spawned(app, idx); ts != nil do ts.has_unread_notify = false
+	case .Note:
+		_ = app_note_for_agent(app, idx)
+	case .Chat:
+		if dt := app_store_thread_for_agent(app, idx); dt != nil {
+			model_select_id(app, dt.model_id)
+			if changed && app.prefs_synced_once do persist_prefs_to_daemon(app)
 		}
+	case .Browser, .Phone, .Diff: // drawn from what they already have
 	}
 }
 
 select_agent :: proc(app: ^App_State, idx: int) {
 	if idx < 0 || idx >= app.agent_count do return
+	thread_draft_leave(app, td_key_agent(app, idx)) // thread_drafts.odin
 	home_draft_leave(app)
 	prev_si, _ := find_split_for_agent(app, app.active_agent)
 	new_si, new_pi := find_split_for_agent(app, idx)
 
-	if app.active_agent != idx {
+	switched := app.active_agent != idx
+	if switched {
 		save_current_scroll_positions(app)
 	}
-	app.active_agent = idx
+	changed := app_set_active(app, idx)
 	app.split_home_draft = 0
 	if new_si >= 0 {
 		app.splits[new_si].focused = new_pi
@@ -1431,27 +1382,7 @@ select_agent :: proc(app: ^App_State, idx: int) {
 	} else {
 		mark_agent_seen(app, idx)
 	}
-	if app.agents[idx].kind == .Terminal {
-		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
-		if ts := ensure_terminal_spawned(app, idx); ts != nil {
-			ts.has_unread_notify = false
-		}
-	} else if app.agents[idx].kind == .Browser {
-		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
-	} else if app.agents[idx].kind == .Note {
-		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
-		_ = app_note_for_agent(app, idx)
-	} else if app.client.has_state {
-		if dt := app_store_thread_for_agent(app, idx); dt != nil {
-			prev_tid := app_active_thread_id(app)
-			changed_tid := (prev_tid != dt.id)
-			app_set_active_thread_id(app, dt.id)
-			model_select_id(app, dt.model_id)
-			if changed_tid && app.prefs_synced_once {
-				persist_prefs_to_daemon(app)
-			}
-		}
-	}
+	session_opened(app, idx, changed)
 	expand_project_if_valid(app, app.agents[idx].group)
 
 	// Restore exact per-session scroll position (zero jump / zero layout shift!)
@@ -1459,17 +1390,16 @@ select_agent :: proc(app: ^App_State, idx: int) {
 		if new_si != prev_si {
 			restore_split_scroll_positions(app, new_si)
 		}
-	} else if app.agents[idx].kind == .Chat {
+	} else if switched && row_kind(&app.agents[idx]) == .Chat {
 		chat_follow_restore(app, &app.agents[idx]) // chat_follow.odin
 	}
 	app.words_sel = {}
-	msg_scroller_reset(&app.msg_scroller)
-	app.anchor_last_turn = false
-	app.pending_anchor_scroll = false
-	app.code_copied = false
+	if switched do msg_scroller_reset(&app.msg_scroller) // a chat newly shown: its rail and Jump to latest fade in
+	g_copied_block = {} // words_code.odin
 	app.sidebar_peeking = false
 	app.peek_sp.target = 0
 	app.beh.focused_id = ID_COMPOSER_INPUT
+	thread_draft_bind(app)
 	sidebar_nav_sync(app)
 }
 
@@ -1477,6 +1407,7 @@ focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return
 	sp := &app.splits[si]
 	if pi < 0 || pi >= sp.pane_count do return
+	thread_draft_leave(app, split_is_draft(sp, pi) ? td_key_pane(sp.draft_serial[pi]) : td_key_agent(app, sp.panes[pi])) // thread_drafts.odin
 	home_draft_leave(app)
 	if split_is_draft(sp, pi) {
 		split_focus_draft(app, si, pi)
@@ -1490,36 +1421,17 @@ focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 	sp.focused = pi
 	idx := sp.panes[pi]
 	if idx < 0 || idx >= app.agent_count do return
-	app.active_agent = idx
+	changed := app_set_active(app, idx)
 	app.split_home_draft = 0
 	if prev_si != si do split_spawn_visible_terms(app, si)
 	mark_agent_seen(app, idx)
-	if app.agents[idx].kind == .Terminal {
-		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
-		if ts := ensure_terminal_spawned(app, idx); ts != nil {
-			ts.has_unread_notify = false
-		}
-	} else if app.agents[idx].kind == .Browser {
-		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
-	} else if app.agents[idx].kind == .Note {
-		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
-		_ = app_note_for_agent(app, idx)
-	} else if app.client.has_state {
-		if dt := app_store_thread_for_agent(app, idx); dt != nil {
-			prev_tid := app_active_thread_id(app)
-			changed_tid := (prev_tid != dt.id)
-			app_set_active_thread_id(app, dt.id)
-			model_select_id(app, dt.model_id)
-			if changed_tid && app.prefs_synced_once {
-				persist_prefs_to_daemon(app)
-			}
-		}
-	}
+	session_opened(app, idx, changed)
 	if prev_si != si {
 		restore_split_scroll_positions(app, si)
 	}
 	app.words_sel = {}
 	app.beh.focused_id = ID_COMPOSER_INPUT
+	thread_draft_bind(app)
 	sidebar_nav_sync(app)
 }
 
@@ -1528,9 +1440,8 @@ focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 app_term_for_agent :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 	if idx < 0 || idx >= app.agent_count do return nil
 	a := &app.agents[idx]
-	if a.kind == .Terminal && a.dup_ext_pid > 0 do return dup_view_term(a) // dup_resume.odin: runs in another app
-	if a.kind != .Terminal || a.term_slot < 0 || a.term_slot >= MAX_TERM_SESSIONS do return nil
-	return app.terms[a.term_slot]
+	if row_dup_pid(a) > 0 do return dup_view_term(a) // dup_resume.odin: runs in another app
+	return row_term(app, a)
 }
 
 destroy_all_terminals :: proc(app: ^App_State) {
@@ -1548,10 +1459,7 @@ destroy_all_terminals :: proc(app: ^App_State) {
 
 app_browser_for_agent :: proc(app: ^App_State, idx: int) -> ^Browser_Tab_State {
 	if app == nil || idx < 0 || idx >= app.agent_count do return nil
-	a := &app.agents[idx]
-	if a.kind != .Browser || a.browser_slot < 0 || a.browser_slot >= MAX_BROWSER_SESSIONS do return nil
-	if !app.browser_used[a.browser_slot] do return nil
-	return &app.browsers[a.browser_slot]
+	return row_browser(app, &app.agents[idx])
 }
 
 destroy_all_browsers :: proc(app: ^App_State) {
@@ -1569,15 +1477,106 @@ destroy_all_browsers :: proc(app: ^App_State) {
 	delete(app.composer_attachments)
 }
 
+// ── Native Phone Pane Helpers (iOS Simulator + iPhone Mirroring) ─────────────
+
+app_phone_for_agent :: proc(app: ^App_State, idx: int) -> ^Phone_Pane_State {
+	if app == nil || idx < 0 || idx >= app.agent_count do return nil
+	return row_phone(app, &app.agents[idx])
+}
+
+destroy_all_phones :: proc(app: ^App_State) {
+	if app == nil do return
+	for i in 0 ..< MAX_PHONE_SESSIONS {
+		if app.phone_used[i] {
+			phone_pane_destroy(&app.phones[i])
+			app.phone_used[i] = false
+		}
+	}
+}
+
+create_phone_session :: proc(app: ^App_State, group_idx: int = -2, show := true) -> int {
+	if app == nil || app.agent_count >= MAX_AGENTS do return -1
+	slot := -1
+	for i in 0 ..< MAX_PHONE_SESSIONS {
+		if !app.phone_used[i] {
+			slot = i
+			break
+		}
+	}
+	if slot < 0 do return -1
+
+	gidx := group_idx
+	if gidx == -2 {
+		if app.active_agent >= 0 && app.active_agent < app.agent_count {
+			gidx = app.agents[app.active_agent].group
+		} else {
+			gidx = app.new_chat_group
+		}
+	}
+	if gidx >= 0 {
+		if app.group_count > 0 do gidx = clamp(gidx, 0, app.group_count - 1)
+		else do gidx = -1
+	}
+
+	pp := &app.phones[slot]
+	phone_pane_init(pp, slot)
+	app.phone_used[slot] = true
+	phone_discovery_refresh_async(true)
+
+	app.next_phone_seq += 1
+	idx := alloc_agent_at_front(app)
+	if idx < 0 {
+		phone_pane_destroy(pp)
+		app.phone_used[slot] = false
+		return -1
+	}
+	a := &app.agents[idx]
+	a^ = Agent_Thread{
+		data    = Phone_Data{slot = slot},
+		group   = gidx,
+		sort_ts = diri_now_unix(),
+	}
+	if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 {
+		gp := string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
+		gn := min(len(gp), len(a.project_path_buf))
+		copy(a.project_path_buf[:gn], gp[:gn])
+		a.project_path_len = gn
+	}
+	id_str := fmt.bprintf(a.id_buf[:], "phone-%d", app.next_phone_seq)
+	a.id_len = len(id_str)
+	tbuf: [128]u8
+	lbl := phone_pane_display_title(pp, tbuf[:])
+	tn := min(len(lbl), len(a.title_buf))
+	copy(a.title_buf[:tn], lbl[:tn])
+	a.title_len = tn
+
+	expand_project_if_valid(app, gidx)
+	if show do select_agent(app, idx)
+	return idx
+}
+
 // ── Notion-Grade Block Notes Session Helpers ─────────────────────────────────
+
+app_note_slot_ensure :: proc(app: ^App_State, slot: int) -> ^Note_Editor_State {
+	if app.notes[slot] == nil do app.notes[slot] = new(Note_Editor_State)
+	return app.notes[slot]
+}
+
+app_note_slot_release :: proc(app: ^App_State, slot: int) {
+	if app.notes[slot] != nil {
+		note_editor_destroy(app.notes[slot])
+		free(app.notes[slot])
+		app.notes[slot] = nil
+	}
+	app.note_used[slot] = false
+}
 
 app_note_for_agent :: proc(app: ^App_State, idx: int) -> ^Note_Editor_State {
 	if app == nil || idx < 0 || idx >= app.agent_count do return nil
 	a := &app.agents[idx]
-	if a.kind != .Note do return nil
-	if a.note_slot >= 0 && a.note_slot < MAX_NOTE_SESSIONS && app.note_used[a.note_slot] {
-		return &app.notes[a.note_slot]
-	}
+	nd, is_note := &a.data.(Note_Data)
+	if !is_note do return nil
+	if ed := row_note(app, a); ed != nil do return ed
 	// Lazy-open disk note into a live editor slot on first access
 	slot := -1
 	for i in 0 ..< MAX_NOTE_SESSIONS {
@@ -1587,28 +1586,26 @@ app_note_for_agent :: proc(app: ^App_State, idx: int) -> ^Note_Editor_State {
 		}
 	}
 	if slot < 0 do return nil
-	nid := a.note_id_len > 0 ? string(a.note_id_buf[:a.note_id_len]) : ""
+	nid := row_note_id(a)
 	if len(nid) == 0 {
 		app.next_note_seq += 1
 		nid = fmt.tprintf("note-%d-%d", diri_now_unix(), app.next_note_seq)
-		nn := min(len(nid), len(a.note_id_buf))
-		copy(a.note_id_buf[:nn], nid[:nn])
-		a.note_id_len = nn
+		nd.id_len = copy(nd.id_buf[:], nid)
 	}
-	proj := a.term_group_path_len > 0 ? string(a.term_group_path_buf[:a.term_group_path_len]) : ""
+	proj := a.project_path_len > 0 ? string(a.project_path_buf[:a.project_path_len]) : ""
 	tfb := a.title_len > 0 ? string(a.title_buf[:a.title_len]) : "Untitled note"
-	note_editor_open(&app.notes[slot], nid, tfb, proj)
+	ed := app_note_slot_ensure(app, slot)
+	note_editor_open(ed, nid, tfb, proj)
 	app.note_used[slot] = true
-	a.note_slot = slot
-	return &app.notes[slot]
+	nd.slot = slot
+	return ed
 }
 
 destroy_all_notes :: proc(app: ^App_State) {
 	if app == nil do return
 	for i in 0 ..< MAX_NOTE_SESSIONS {
-		if app.note_used[i] {
-			note_editor_destroy(&app.notes[i])
-			app.note_used[i] = false
+		if app.note_used[i] || app.notes[i] != nil {
+			app_note_slot_release(app, i)
 		}
 	}
 }
@@ -1617,19 +1614,19 @@ find_note_agent_by_id :: proc(app: ^App_State, note_id: string) -> int {
 	if app == nil || len(note_id) == 0 do return -1
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.kind == .Note && a.note_id_len > 0 && string(a.note_id_buf[:a.note_id_len]) == note_id {
+		if row_note_id(a) == note_id { // never empty (above)
 			return i
 		}
 	}
 	return -1
 }
 
-create_note_session :: proc(app: ^App_State, group_idx: int = -2, note_id: string = "", title_fallback: string = "Untitled note", select_now: bool = true) -> int {
+create_note_session :: proc(app: ^App_State, group_idx: int = -2, note_id: string = "", title_fallback: string = "Untitled note", select_now: bool = true, show := true) -> int {
 	if app == nil || app.agent_count >= MAX_AGENTS do return -1
 	if len(note_id) > 0 {
 		notes_closed_forget(&g_notes_closed, note_id) // opened again: no longer closed
 		if existing := find_note_agent_by_id(app, note_id); existing >= 0 {
-			if select_now do select_agent(app, existing)
+			if select_now && show do select_agent(app, existing)
 			return existing
 		}
 	}
@@ -1669,35 +1666,32 @@ create_note_session :: proc(app: ^App_State, group_idx: int = -2, note_id: strin
 	if !select_now do app.agent_count += 1
 	a := &app.agents[idx]
 	a^ = Agent_Thread{
-		kind         = .Note,
-		term_slot    = -1,
-		browser_slot = -1,
-		note_slot    = slot,
-		group        = gidx,
-		sort_ts      = select_now ? diri_now_unix() : 0,
+		data    = Note_Data{slot = slot >= 0 ? Maybe(int)(slot) : nil},
+		group   = gidx,
+		sort_ts = select_now ? diri_now_unix() : 0,
 	}
 	if len(proj) > 0 {
-		gn := min(len(proj), len(a.term_group_path_buf))
-		copy(a.term_group_path_buf[:gn], proj[:gn])
-		a.term_group_path_len = gn
+		gn := min(len(proj), len(a.project_path_buf))
+		copy(a.project_path_buf[:gn], proj[:gn])
+		a.project_path_len = gn
 	}
-	nn := min(len(eff_nid), len(a.note_id_buf))
-	copy(a.note_id_buf[:nn], eff_nid[:nn])
-	a.note_id_len = nn
+	nd := &a.data.(Note_Data)
+	nd.id_len = copy(nd.id_buf[:], eff_nid)
 	id_str := fmt.bprintf(a.id_buf[:], "note-%s", eff_nid)
 	a.id_len = len(id_str)
 
 	disp_title := len(title_fallback) > 0 ? title_fallback : "Untitled note"
 	if slot >= 0 {
-		note_editor_open(&app.notes[slot], eff_nid, disp_title, proj)
+		ed := app_note_slot_ensure(app, slot)
+		note_editor_open(ed, eff_nid, disp_title, proj)
 		app.note_used[slot] = true
-		if len(app.notes[slot].doc.title) > 0 {
-			disp_title = app.notes[slot].doc.title
+		if len(ed.doc.title) > 0 {
+			disp_title = ed.doc.title
 		}
-		if app.notes[slot].doc.updated_at > a.sort_ts {
-			a.sort_ts = app.notes[slot].doc.updated_at
+		if ed.doc.updated_at > a.sort_ts {
+			a.sort_ts = ed.doc.updated_at
 		}
-		a.parent_id_len = set_buf(a.parent_id_buf[:], app.notes[slot].doc.parent)
+		a.parent_id_len = set_buf(a.parent_id_buf[:], ed.doc.parent)
 		d1_notes_place(app)
 	}
 	tn := min(len(disp_title), len(a.title_buf))
@@ -1706,7 +1700,7 @@ create_note_session :: proc(app: ^App_State, group_idx: int = -2, note_id: strin
 
 	if select_now {
 		expand_project_if_valid(app, gidx)
-		select_agent(app, idx)
+		if show do select_agent(app, idx)
 	}
 	return idx
 }
@@ -1723,7 +1717,7 @@ hydrate_saved_notes_once :: proc(app: ^App_State) {
 			a := &app.agents[ni]
 			a.sort_ts = s.updated_at // sidebar age + recency order (notes_sidebar.odin)
 			a.parent_id_len = set_buf(a.parent_id_buf[:], s.parent)
-			if a.group < 0 do a.term_group_path_len = set_buf(a.term_group_path_buf[:], s.project_path) // its project may come later
+			if a.group < 0 do a.project_path_len = set_buf(a.project_path_buf[:], s.project_path) // its project may come later
 		}
 	}
 	d1_notes_place(app) // diri1_notes.odin
@@ -1739,7 +1733,7 @@ note_group_for :: proc(app: ^App_State, path: string) -> int {
 	return -1
 }
 
-create_browser_session :: proc(app: ^App_State, group_idx: int = -2, initial_url: string = "") -> int {
+create_browser_session :: proc(app: ^App_State, group_idx: int = -2, initial_url: string = "", show := true) -> int {
 	if app.agent_count >= MAX_AGENTS do return -1
 	slot := -1
 	for i in 0 ..< MAX_BROWSER_SESSIONS {
@@ -1773,18 +1767,15 @@ create_browser_session :: proc(app: ^App_State, group_idx: int = -2, initial_url
 	if idx < 0 do return -1
 	a := &app.agents[idx]
 	a^ = Agent_Thread{
-		kind         = .Browser,
-		term_slot    = -1,
-		browser_slot = slot,
-		note_slot    = -1,
-		group        = gidx,
-		sort_ts      = diri_now_unix(),
+		data    = Browser_Data{slot = slot},
+		group   = gidx,
+		sort_ts = diri_now_unix(),
 	}
 	if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 {
 		gp := string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
-		gn := min(len(gp), len(a.term_group_path_buf))
-		copy(a.term_group_path_buf[:gn], gp[:gn])
-		a.term_group_path_len = gn
+		gn := min(len(gp), len(a.project_path_buf))
+		copy(a.project_path_buf[:gn], gp[:gn])
+		a.project_path_len = gn
 	}
 	id_str := fmt.bprintf(a.id_buf[:], "browser-%d", app.next_browser_seq)
 	a.id_len = len(id_str)
@@ -1795,7 +1786,7 @@ create_browser_session :: proc(app: ^App_State, group_idx: int = -2, initial_url
 	a.title_len = tn
 
 	expand_project_if_valid(app, gidx)
-	select_agent(app, idx)
+	if show do select_agent(app, idx)
 	return idx
 }
 
@@ -1914,63 +1905,61 @@ msg_steps_is_open :: proc(m: ^Store_Message, is_live_running: bool) -> bool {
 
 app_sync_pending_daemon_split :: proc(app: ^App_State) {
 	if app == nil do return
-	if app.client.pending_split.pending {
-		app.client.pending_split.pending = false
-		sid := app.client.pending_split.session_id
-		dir_s := app.client.pending_split.direction
-		tsid := app.client.pending_split.target_session_id
-
-		new_idx := -1
-		anc_idx := -1
-		for i in 0 ..< app.agent_count {
-			aid := agent_id(&app.agents[i])
-			if aid == sid do new_idx = i
-			if len(tsid) > 0 && aid == tsid do anc_idx = i
-		}
-		if new_idx >= 0 {
-			if anc_idx >= 0 && anc_idx != new_idx {
-				app.active_agent = anc_idx
-			}
-			side: Split_Drop_Side = (dir_s == "left") ? .Left : .Right
-			_ = split_add_session(app, new_idx, side)
-		}
-	}
 	phone_app_tick(app) // phone_app.odin
-	if app.client.pending_tool_tab.pending {
-		app.client.pending_tool_tab.pending = false
-		kind := app.client.pending_tool_tab.kind
-		url := app.client.pending_tool_tab.url
-		nid := app.client.pending_tool_tab.note_id
-		title := app.client.pending_tool_tab.title
-		split_s := app.client.pending_tool_tab.split
-		tsid := app.client.pending_tool_tab.target_session_id
+	agent_panes_tick(app)
+}
 
-		anc_idx := (app.active_agent >= 0 && app.active_agent < app.agent_count) ? app.active_agent : -1
-		if len(tsid) > 0 {
-			if found := find_agent_idx_by_id(app, tsid); found >= 0 {
-				anc_idx = found
-			}
+AGENT_PANE_WAIT_S :: i64(20)
+
+// Panes agents asked for (diri_split_pane, diri_open_browser, notes). Each goes beside the session that asked.
+// What the person is looking at and typing in stays; a session that isn't listed yet is waited for.
+agent_panes_tick :: proc(app: ^App_State) {
+	c := &app.client
+	if sb_drag_active(&app.sb_drag) do return // rows hold still under a drag
+	for i := 0; i < len(c.pending_splits); {
+		r := &c.pending_splits[i]
+		idx := find_agent_idx_by_id(app, r.session_id)
+		if idx < 0 && diri_now_unix() - r.at < AGENT_PANE_WAIT_S {
+			i += 1
+			continue
 		}
-		anc_id := (anc_idx >= 0 && anc_idx < app.agent_count) ? strings.clone(agent_id(&app.agents[anc_idx]), context.temp_allocator) : ""
-		gidx := (anc_idx >= 0 && anc_idx < app.agent_count) ? app.agents[anc_idx].group : app.new_chat_group
-		new_idx := -1
-		if kind == "browser" {
-			new_idx = create_browser_session(app, gidx, url)
-			if new_idx >= 0 && len(title) > 0 {
-				tn := min(len(title), len(app.agents[new_idx].title_buf))
-				copy(app.agents[new_idx].title_buf[:tn], title[:tn])
-				app.agents[new_idx].title_len = tn
-			}
-		} else if kind == "note" {
-			new_idx = create_note_session(app, gidx, nid, len(title) > 0 ? title : "Untitled note", true)
+		if idx >= 0 do _ = agent_pane_put(app, idx, agent_pane_anchor(app, r.target_session_id), r.side)
+		pending_split_destroy(r)
+		ordered_remove(&c.pending_splits, i)
+	}
+	for len(c.pending_tool_tabs) > 0 {
+		r := c.pending_tool_tabs[0]
+		ordered_remove(&c.pending_tool_tabs, 0)
+		defer pending_tool_tab_destroy(&r)
+		anc := agent_pane_anchor(app, r.target_session_id)
+		anc_id := anc >= 0 ? strings.clone(agent_id(&app.agents[anc]), context.temp_allocator) : ""
+		group := anc >= 0 ? app.agents[anc].group : app.new_chat_group
+		idx := -1
+		switch target in r.target {
+		case Browser_Tab_Req:
+			idx = create_browser_session(app, group, target.url, show = false)
+			if idx >= 0 && len(r.title) > 0 do ws_set(app.agents[idx].title_buf[:], &app.agents[idx].title_len, r.title)
+		case Note_Tab_Req:
+			idx = create_note_session(app, group, target.note_id, len(r.title) > 0 ? r.title : "Untitled note", show = false)
 		}
-		resolved_anc := find_agent_idx_by_id(app, anc_id)
-		if new_idx >= 0 && len(split_s) > 0 && split_s != "none" && resolved_anc >= 0 && resolved_anc != new_idx {
-			app.active_agent = resolved_anc
-			side: Split_Drop_Side = (split_s == "left") ? .Left : .Right
-			_ = split_add_session(app, new_idx, side)
+		if idx < 0 do continue
+		anc = find_agent_idx_by_id(app, anc_id)
+		if r.side != .None {
+			_ = agent_pane_put(app, idx, anc, r.side)
+		} else if is_agent_visible(app, anc) {
+			select_agent(app, idx) // a tab of its own, asked for by the session on screen
 		}
 	}
+}
+
+// The session an agent's pane goes beside: the one it named, else the one on screen.
+agent_pane_anchor :: proc(app: ^App_State, id: string) -> int {
+	if i := find_agent_idx_by_id(app, id); i >= 0 do return i
+	return app.active_agent >= 0 && app.active_agent < app.agent_count ? app.active_agent : -1
+}
+
+agent_pane_put :: proc(app: ^App_State, idx, anchor: int, side: Split_Drop_Side) -> bool {
+	return split_put(app, idx, anchor, side, focus = false)
 }
 
 app_initial_term_size :: proc(app: ^App_State) -> (cols, rows: int, measured: bool) {
@@ -1984,10 +1973,9 @@ app_initial_term_size :: proc(app: ^App_State) -> (cols, rows: int, measured: bo
 ensure_terminal_spawned :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 	if idx < 0 || idx >= app.agent_count do return nil
 	a := &app.agents[idx]
-	if a.kind != .Terminal || a.wt_pending do return nil
-	if a.term_slot >= 0 && a.term_slot < MAX_TERM_SESSIONS && app.terms[a.term_slot] != nil {
-		return app.terms[a.term_slot]
-	}
+	td := row_terminal(a)
+	if td == nil || td.wt_pending do return nil
+	if ts := row_term(app, a); ts != nil do return ts
 	if remote_agent_is(a) do return remote_ensure_terminal(app, idx) // remote.odin: attach over the host link
 
 	// Lazy-spawn imported Diri 1.0 TUI session on first click (0 startup PTY explosion, 100% independent of old Diri 1.0!)
@@ -2000,53 +1988,54 @@ ensure_terminal_spawned :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 	}
 	if slot < 0 do return nil
 
-	cwd := (a.term_cwd_len > 0) ? string(a.term_cwd_buf[:a.term_cwd_len]) : ""
+	cwd := row_cwd(a)
 	if len(cwd) == 0 && a.group >= 0 && a.group < app.group_count && app.groups[a.group].path_len > 0 {
 		cwd = string(app.groups[a.group].path_buf[:app.groups[a.group].path_len])
 	}
 	cwd = d1_rows_cwd(app, a, cwd) // diri1_rows.odin
 	if len(g_open_cwd) > 0 { // open_handler.odin
 		cwd = g_open_cwd
-		a.term_cwd_len = copy(a.term_cwd_buf[:], cwd)
+		td.cwd_len = copy(td.cwd_buf[:], cwd)
 	}
-	resume_id := (a.term_resume_len > 0) ? string(a.term_resume_buf[:a.term_resume_len]) : ""
+	resume_id := row_resume_id(a)
 	if dup_resume_blocks_spawn(app, idx, resume_id) do return nil // dup_resume.odin: one live process per conversation
 
 	if dts := dterm_client_spawn(app, a, cwd, resume_id); dts != nil { // dterm_client.odin: runs in the daemon
 		app.terms[slot] = dts
-		a.term_slot = slot
+		td.slot = slot
 		return dts
 	}
 	init_cols, init_rows, _ := app_initial_term_size(app)
 	ts := term_session_create(init_cols, init_rows, app.dark_mode)
 	term_inject_set_owner(ts, agent_id(a), app.client.sock_path) // its agent's Diri tools know this row
 	open_argv_attach(ts)
-	_, handled, ok := d1_launch(ts, a.term_agent, cwd, resume_id, dterm_row_meta(app, a)) // diri1_launch.odin
-	if !handled do ok = len(resume_id) > 0 ? term_session_spawn_with_resume(ts, a.term_agent, cwd, resume_id) : term_session_spawn(ts, a.term_agent, cwd)
+	_, handled, ok := d1_launch(ts, td.agent, cwd, resume_id, dterm_row_meta(app, a)) // diri1_launch.odin
+	if !handled do ok = len(resume_id) > 0 ? term_session_spawn_with_resume(ts, td.agent, cwd, resume_id) : term_session_spawn(ts, td.agent, cwd)
 	if !ok {
 		term_session_destroy(ts)
 		return nil
 	}
 	app.terms[slot] = ts
-	a.term_slot = slot
+	td.slot = slot
 	return ts
 }
 
 // ⌘J (split) / ⇧⌘J: a shell in the current session's folder and project, or in the selected
-// project's folder when no session is open. In a split the shell takes the pane beside the current
-// session (splits.odin, split_show_beside); a focused ⌘D pane takes it whichever key it was.
+// project's folder when no session is open. ⌘J adds a pane to the right of the current one; a focused
+// ⌘D pane takes the shell whichever key it was.
 terminal_open_here :: proc(app: ^App_State, split: bool) -> int {
 	anchor := (app.active_agent >= 0 && app.active_agent < app.agent_count) ? app.active_agent : -1
 	group := anchor >= 0 ? app.agents[anchor].group : app.new_chat_group
 	cwd := (anchor >= 0 && !remote_agent_is(&app.agents[anchor])) ? strings.clone(active_session_cwd(app), context.temp_allocator) : ""
 	anchor_id := anchor >= 0 ? strings.clone(agent_id(&app.agents[anchor]), context.temp_allocator) : ""
 	draft := split_focused_draft(app)
+	if split && draft == 0 && split_full(app) do return -1
 	idx := create_terminal_session(app, group, .Shell, cwd)
 	if idx < 0 do return -1
 	if draft != 0 {
-		_ = split_draft_fill(app, draft, idx)
+		_ = split_draft_fill(app, draft, idx, keep_words = true)
 	} else if split {
-		_ = split_show_beside(app, find_agent_idx_by_id(app, anchor_id), idx)
+		_ = split_put(app, idx, find_agent_idx_by_id(app, anchor_id), .Right)
 		feature_tips_mark_used(.Split_Shell)
 	}
 	return idx
@@ -2085,37 +2074,36 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		base_cwd = string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
 	}
 	want_async_wt := false
+	want_sandbox := false
 	if len(base_cwd) > 0 && len(cwd) == 0 {
 		checkout_sync_for_path(&app.checkout, base_cwd)
 		if app.checkout.mode == .New_Worktree && app.checkout.is_git_repo {
 			want_async_wt = true
+		} else if app.checkout.mode == .Sandbox && g_remote.machine == 0 && sandbox_platform_supported() {
+			sandbox_ensure_loaded()
+			if sp := sandbox_selected_profile(&g_sandbox.cfg); sp != nil {
+				want_async_wt = true
+				want_sandbox = true
+			}
 		}
 	}
-
-	app.next_term_seq += 1
 
 	if want_async_wt {
 		idx := alloc_agent_at_front(app)
 		if idx < 0 do return -1
 		a := &app.agents[idx]
-		// 0ms instant tab open: create git worktree on GCD background queue (zero UI beachball!)
+		// 0ms instant tab open: create git worktree (+ optional sandbox) on GCD background queue (zero UI beachball!)
 		a^ = Agent_Thread{
-			kind         = .Terminal,
-			term_slot    = -1,
-			browser_slot = -1,
-			note_slot    = -1,
-			term_agent   = agent,
-			wt_pending   = true,
-			is_thinking  = true,
-			group        = gidx,
-			sort_ts      = diri_now_unix(),
+			data        = Terminal_Data{agent = agent, wt_pending = true},
+			turn        = .Working,
+			group       = gidx,
+			sort_ts     = diri_now_unix(),
 		}
-		cn := min(len(base_cwd), len(a.term_cwd_buf))
-		copy(a.term_cwd_buf[:cn], base_cwd[:cn])
-		a.term_cwd_len = cn
-		gn := min(len(base_cwd), len(a.term_group_path_buf))
-		copy(a.term_group_path_buf[:gn], base_cwd[:gn])
-		a.term_group_path_len = gn
+		td := &a.data.(Terminal_Data)
+		td.cwd_len = copy(td.cwd_buf[:], base_cwd)
+		gn := min(len(base_cwd), len(a.project_path_buf))
+		copy(a.project_path_buf[:gn], base_cwd[:gn])
+		a.project_path_len = gn
 		id_str := term_row_new_id(a) // term_family_app.odin: stable, also the daemon's id for it
 		title := tui_agent_display_name(agent)
 		tn := min(len(title), len(a.title_buf))
@@ -2123,7 +2111,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		a.title_len = tn
 		expand_project_if_valid(app, gidx)
 		select_agent(app, idx)
-		dispatch_async_worktree_term(app, id_str, base_cwd)
+		dispatch_async_worktree_term(app, id_str, base_cwd, agent, want_sandbox, app.checkout.is_git_repo)
 		analytics_record_session(.Terminal, agent)
 		return idx
 	}
@@ -2148,21 +2136,18 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 	}
 	a := &app.agents[idx]
 	a^ = Agent_Thread{
-		kind         = .Terminal,
-		term_slot    = ts != nil ? slot : -1,
-		browser_slot = -1,
-		note_slot    = -1,
-		term_agent   = agent,
-		group        = gidx,
-		sort_ts      = diri_now_unix(),
+		data    = Terminal_Data{slot = ts != nil ? Maybe(int)(slot) : nil, agent = agent},
+		group   = gidx,
+		sort_ts = diri_now_unix(),
 	}
 	if start := len(cwd) > 0 ? cwd : base_cwd; len(start) > 0 {
-		a.term_cwd_len = copy(a.term_cwd_buf[:], start)
+		td := &a.data.(Terminal_Data)
+		td.cwd_len = copy(td.cwd_buf[:], start)
 	}
 	if len(base_cwd) > 0 {
-		gn := min(len(base_cwd), len(a.term_group_path_buf))
-		copy(a.term_group_path_buf[:gn], base_cwd[:gn])
-		a.term_group_path_len = gn
+		gn := min(len(base_cwd), len(a.project_path_buf))
+		copy(a.project_path_buf[:gn], base_cwd[:gn])
+		a.project_path_len = gn
 	}
 	_ = term_row_new_id(a)
 	title := tui_agent_display_name(agent)
@@ -2186,36 +2171,34 @@ poll_all_terminals :: proc(app: ^App_State) -> (pending: bool) {
 	defer term_parse_frame_end()
 	for ai in 0 ..< app.agent_count {
 		a := &app.agents[ai]
-		if a.kind != .Terminal || a.dup_ext_pid > 0 do continue
+		if row_kind(a) != .Terminal || row_dup_pid(a) > 0 do continue
 		ts := app_term_for_agent(app, ai)
 		if ts == nil do continue
-		_ = term_poll_row(app, ai, ts)
+		_ = term_poll_row(app, ai, ts, app.elapsed_sec)
 		pending |= term_status_pending(ts)
 	}
 	return
 }
 
-// One terminal: its output, status and row facts.
-term_poll_row :: proc(app: ^App_State, ai: int, ts: ^Term_Session) -> (got_output: bool) {
+// One terminal: its output, status and row facts. `now` is the app clock's time (elapsed_sec in a frame).
+term_poll_row :: proc(app: ^App_State, ai: int, ts: ^Term_Session, now: f64) -> (got_output: bool) {
 	a := &app.agents[ai]
-	if ts.dterm do dterm_client_visibility(ts, is_agent_visible(app, ai), app.elapsed_sec) // dterm_client.odin
-	got_output = term_session_poll(ts, app.elapsed_sec)
+	td := row_terminal(a)
+	if td == nil do return
+	if ts.dterm do dterm_client_visibility(ts, is_agent_visible(app, ai), now) // dterm_client.odin
+	got_output = term_session_poll(ts, now)
 
-	a.term_agent = ts.agent_kind
-	a.is_thinking = (ts.status == .Working)
+	td.agent = ts.agent_kind
+	a.turn = ts.status == .Working ? .Working : .Idle
 	a.needs_attention = (ts.status == .Needs_Attention)
 	if ts.status == .Working {
-		a.seen_term_done = false
-		a.has_reply = false
-	} else if ts.status == .Done {
-		if is_agent_visible(app, ai) {
-			a.seen_term_done = true
-			a.has_reply = false
-		} else {
-			a.has_reply = !a.seen_term_done
-		}
-	} else {
-		a.has_reply = false
+		td.seen_done = false
+		a.unread = .No
+	} else if ts.status == .Needs_Attention {
+		a.unread = .No
+	} else if a.unread != .Marked { // marked unread (status_mark_unread): until the next visit or turn
+		if ts.status == .Done && is_agent_visible(app, ai) do td.seen_done = true
+		a.unread = ts.status == .Done && !td.seen_done ? .Reply : .No
 	}
 	if fam_app_note_turn(a, ts) && ts.remote do remote_row_touched(app, a) // term_family_app.odin
 	term_names_sync_row(app, ai, a, ts) // program-aware label + icon (terminal_names.odin)
@@ -2230,7 +2213,7 @@ select_model_idx :: proc(app: ^App_State, idx: int) {
 
 select_model_id :: proc(app: ^App_State, id: string) {
 	model_select_id(app, id)
-	if app.client.connected {
+	if daemon_client_connected(&app.client) {
 		tid := app_active_thread_id(app)
 		if len(tid) > 0 {
 			daemon_client_set_thread_model(&app.client, tid, id)
@@ -2240,7 +2223,7 @@ select_model_id :: proc(app: ^App_State, id: string) {
 	}
 }
 
-SIDEBAR_TOGGLE_PEEK_DELAY :: f32(0.18) // dwell on the toggle button before peeking so a normal click doesn't flash peek
+SIDEBAR_TOGGLE_PEEK_DELAY :: 0.18 // dwell on the toggle button before peeking so a normal click doesn't flash peek
 
 toggle_sidebar_side :: proc(app: ^App_State) {
 	app.sidebar_side = (app.sidebar_side == .Left) ? .Right : .Left
@@ -2275,14 +2258,8 @@ sidebar_peek_grace_rect :: proc(peek_r, sb_toggle_r: Rect) -> Rect {
 	return Rect{peek_r.x - 14.0, top, peek_r.w + 28.0, bottom - top}
 }
 
-// A modal sheet drawn above `g_app.beh.overlays` covers both the workspace and any open overlay
-// (for example What's New opened over Settings). Hover and tooltips underneath must stay quiet.
-modal_above_overlays :: proc() -> bool {
-	return history_is_open() || zoom_is_open() || whats_new_is_open() || ring_is_open() || theme_editor_is_open() || mcpx_ask_open()
-}
-
 sidebar_peek_update_pointer :: proc(app: ^App_State, x, y, width: f32, peek_r, sb_toggle_r: Rect) {
-	if app.sidebar_open || app.beh.overlay_count > 0 || modal_above_overlays() || rename_active() {
+	if app.sidebar_open || layer_blocked(app, .Sidebar_Peek) || rename_active() {
 		app.sidebar_toggle_hov_at = 0
 		return
 	}
@@ -2327,7 +2304,7 @@ sidebar_peek_update_pointer :: proc(app: ^App_State, x, y, width: f32, peek_r, s
 }
 
 sidebar_peek_tick :: proc(app: ^App_State, sb_toggle_r: Rect) {
-	if app.sidebar_open || app.sidebar_peeking || app.sidebar_peek_suppress || app.beh.overlay_count > 0 || modal_above_overlays() || rename_active() || app.mouse_down || app.sidebar_open_sp.value > 0.05 {
+	if app.sidebar_open || app.sidebar_peeking || app.sidebar_peek_suppress || layer_blocked(app, .Sidebar_Peek) || rename_active() || app.mouse_down || app.sidebar_open_sp.value > 0.05 {
 		app.sidebar_toggle_hov_at = 0
 		return
 	}
@@ -2385,7 +2362,7 @@ trigger_overlay_entrance :: proc(app: ^App_State) {
 }
 
 stop_active_agent :: proc(app: ^App_State) {
-	if !app.client.connected do return
+	if !daemon_client_connected(&app.client) do return
 	tid := app_active_thread_id(app)
 	if len(tid) > 0 {
 		daemon_client_stop_thread(&app.client, tid)
@@ -2403,24 +2380,37 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 	qid := strings.clone(q.id, context.temp_allocator)
 	prompt_copy := strings.clone(prompt_strip_side(q.prompt), context.temp_allocator) // side_panes.odin: sent again if still current
 
+	_ = prompt_stash_save(app) // a draft in the box is kept, not overwritten (prompt_stash.odin)
+	queue_edit_begin(thread_id, th.queued[:], qidx) // followup_queue.odin
 	// Load queued prompt + attachments back into composer cleanly!
+	ask_ui_composer_taken(app) // ask_ui.odin: an open question's card leaves it alone
 	composer_load_prompt(app, prompt_copy, q.attachments[:]) // "[Image N]" back in place (inline_images.odin)
 	composer_quotes_absorb(app) // leading blockquotes back to quote cards (composer_quotes.odin)
-	if app.client.connected && len(qid) > 0 {
+	if daemon_client_connected(&app.client) && len(qid) > 0 {
 		daemon_client_remove_queued(&app.client, thread_id, qid)
 	}
 	app.beh.focused_id = ID_COMPOSER_INPUT
 	return true
 }
 
-submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: bool = false, followup_override: string = "auto") {
+submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: bool = false, mode: Maybe(Followup_Mode) = nil) {
 	prompt_in_raw := prompt_in_raw
+	// No daemon yet: a new session waits for it (si_dispatch), anything else stays in the box.
+	offline := app.client.expected && !daemon_client_connected(&app.client)
+	waiting := app.active_agent >= 0 && send_instant_find(&app.client, app_active_thread_id(app)) != nil // takes follow-ups
+	if offline && !waiting && (app.active_agent >= 0 || len(mention_extract_targets(prompt_in_raw, context.temp_allocator)) > 0) do return
+	thread_draft_send_begin(app) // thread_drafts.odin
+	defer thread_draft_send_end(app)
 	fb := field_bytes(&app.composer_field)
 	from_box := len(prompt_in_raw) > 0 && len(fb) > 0 && raw_data(prompt_in_raw) == raw_data(fb)
 	composer_inline_sync(app)
 	if from_box do prompt_in_raw = field_str(&app.composer_field) // the sync may have tidied the box's text in place
+	if from_box && msg_edit_waits(app) do return // message_actions.odin
+	// Ending an edit below puts the draft back into the box, under a prompt that still points there.
+	if g_msg_act.edit_mi >= 0 do prompt_in_raw = strings.clone(prompt_in_raw, context.temp_allocator)
 	prompt_in := composer_inline_export(app, prompt_in_raw) // images in the text become "[Image N]" (inline_images.odin)
 	if ask_ui_intercept_submit(app, prompt_in) do return // answers an open agent question (ask_ui.odin)
+	if mcpx_intercept_submit(app, prompt_in) do return // /mcp quick-connect palette (mcpx_palette.odin)
 	if sched_intercept_submit(app, prompt_in) do return // makes a schedule (schedules_ui.odin)
 	prompt := composer_quotes_compose(prompt_in) // Reply / Quote cards lead as blockquotes (composer_quotes.odin)
 	prompt = composer_context_compose(prompt) // @thread / @project / #PR refs (composer_context.odin)
@@ -2435,7 +2425,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	launchers_record_use(&app.launchers, "gui:chat")
 	split_draft_note_submit(app)
 	home_draft_note_start(app)
-	if app.client.connected {
+	if daemon_client_connected(&app.client) || offline {
 		mid := model_current(app).id
 		tid := (app.active_agent >= 0) ? app_active_thread_id(app) : ""
 		live_now := (len(tid) > 0) ? app_active_store_thread(app) : nil
@@ -2449,11 +2439,11 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		}
 		if len(tid) == 0 && len(base_cwd) > 0 {
 			checkout_sync_for_path(&app.checkout, base_cwd)
-			if app.checkout.mode == .New_Worktree && app.checkout.is_git_repo && g_remote.machine == 0 {
+			if (app.checkout.mode == .New_Worktree || app.checkout.mode == .Sandbox) && app.checkout.is_git_repo && g_remote.machine == 0 {
 				// The session shows now; the prompt goes out once the worktree exists (send_instant.odin).
 				new_tid := send_instant_start(app, gidx, mid, prompt, base_cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, true)
 				if !open_in_split do home_send_start(new_tid) // home_send.odin
-				app.auto_scroll_chat = true
+				chat_follow_jump(&app.chat_follow, &app.chat_scroll, Chat_End{})
 				dispatch_async_worktree_chat(app, gidx, mid, prompt, base_cwd, new_tid)
 				composer_clear_attachments(app)
 				field_clear(&app.composer_field)
@@ -2466,10 +2456,11 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		mentions := mention_extract_targets(prompt_in, context.temp_allocator) // typed text only, not quotes
 		new_tid := ""
 		if len(tid) == 0 && len(mentions) == 0 {
-			new_tid = send_instant_start(app, gidx, mid, prompt, cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, false, remote_chat_target_new(app))
+			pw_tid := home_prewarm_take_tid(app)
+			new_tid = send_instant_start(app, gidx, mid, prompt, cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, false, remote_chat_target_new(app), pw_tid)
 			if !open_in_split do home_send_start(new_tid) // home_send.odin
 		} else if len(tid) == 0 {
-			app.pending_select_newest = true
+			pending_newest_arm(app) // row_refs.odin
 			app.pending_split_anc_len = 0
 			if open_in_split && app.prev_active_agent >= 0 && app.prev_active_agent < app.agent_count {
 				aid := agent_id(&app.agents[app.prev_active_agent])
@@ -2481,8 +2472,9 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 			}
 		} else if app.active_agent >= 0 && app.active_agent < app.agent_count {
 			// Optimistically light up the 3x3 matrix loader immediately on send!
-			app.agents[app.active_agent].is_thinking = true
-			app.agents[app.active_agent].has_reply = false
+			a := &app.agents[app.active_agent]
+			if !row_working(a) do a.turn = .Working
+			a.unread = .No
 		}
 		// Sending brings the new message into view, queued or not (chat_follow.odin).
 		chat_follow_on_send(app, len(tid) > 0 ? tid : new_tid, (len(tid) > 0 && live_now != nil) ? len(live_now.messages) : 0)
@@ -2493,7 +2485,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 			tgt := mentions[0]
 			daemon_client_tag_agent(&app.client, tid, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:], group_mention_ids(mentions[:]))
 		} else {
-			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], followup_override, effort_for_spec(model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {})
+			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], mode, effort_for_spec(model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {}, queue_before = queue_edit_take(tid))
 			// A follow-up that lands as a bubble (not queued behind a running turn) moves there too (home_send.odin).
 			if len(tid) > 0 && live_now != nil && !live_now.running && !open_in_split && split_active_index(app) < 0 && len(user_bubble_body(prompt)) == len(prompt) {
 				home_send_follow_start(tid, prompt, len(live_now.messages))
@@ -2506,46 +2498,53 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		return
 	}
 
-	// Offline / unit-test in-memory fallback
+	// Unit tests only: an app that runs on a daemon never gets here (Daemon_Client.expected).
 	if app.active_agent < 0 {
-		anc := (open_in_split && app.prev_active_agent >= 0 && app.prev_active_agent < app.agent_count) ? (app.prev_active_agent + 1) : -1
-		count := min(app.agent_count, MAX_AGENTS - 1)
-		for i := count; i > 0; i -= 1 {
-			app.agents[i] = app.agents[i - 1]
-		}
-		if app.agent_count < MAX_AGENTS {
-			app.agent_count += 1
-		}
+		if alloc_agent_at_front(app) < 0 do return
+		anc := open_in_split ? app.prev_active_agent : -1
 		a := &app.agents[0]
 		a^ = Agent_Thread{
 			group      = app.new_chat_group,
-			filled_dot = true,
-			has_reply  = true,
+			unread = .Reply,
 		}
 		tn := min(len(prompt), len(a.title_buf))
 		copy(a.title_buf[:tn], prompt[:tn])
 		a.title_len = tn
-		agent_push_custom_msg(a, true, prompt)
-		agent_push_i18n_msg(a, false, .New_Reply_Offline)
+		offline_chat_add(a, prompt)
 		if split_draft_claim(app, 0) {
-		} else if anc > 0 && anc < app.agent_count {
-			app.active_agent = anc
-			_ = split_add_session(app, 0, .Right)
-		} else {
+		} else if !split_put(app, 0, anc, .Right) {
 			select_agent(app, 0)
 		}
 	} else if app.active_agent < app.agent_count {
 		a := &app.agents[app.active_agent]
-		a.filled_dot = true
-		a.has_reply = true
-		agent_push_custom_msg(a, true, prompt)
-		agent_push_i18n_msg(a, false, .New_Reply_Offline)
+		a.unread = .Reply
+		offline_chat_add(a, prompt)
 	}
 	field_clear(&app.composer_field)
 	app.beh.focused_id = ID_COMPOSER_INPUT
 }
 
 // ── Sidebar Session & Project Reorder / Close / Context Menu Helpers ─────────
+
+// Row `idx` leaves app.agents. The one place that does it, so what is on screen, the splits and their
+// scroll positions move together.
+agent_row_remove :: proc(app: ^App_State, idx: int) {
+	shown := split_active_index(app)
+	save_current_scroll_positions(app)
+	if app.active_agent == idx {
+		_ = app_set_active(app, -1)
+		app.words_sel = {}
+	} else if app.active_agent > idx {
+		app.active_agent -= 1
+	}
+	for i := idx; i < app.agent_count - 1; i += 1 {
+		app.agents[i] = app.agents[i + 1]
+	}
+	app.agent_count -= 1
+	split_on_agent_closed(app, idx, shown)
+	if sb_drag_is_session(&app.sb_settle) do app.sb_settle = {}
+	if sb_drag_is_session(&app.sb_drag) do split_drag_end(app) // the rows under it moved
+}
 
 close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 	if idx < 0 || idx >= app.agent_count do return
@@ -2556,33 +2555,28 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 	record_undo := record_undo && !note_on_close(app, idx) // notes_closed.odin: stays closed; blank ones go to .trash
 	if record_undo {
 		saved := app.agents[idx]
-		saved.is_thinking = false
+		saved.turn = .Idle
 		if app.undo_closed_count >= MAX_UNDO_CLOSED {
 			evicted := app.undo_closed[0].agent
-			if evicted.kind == .Terminal && evicted.term_slot >= 0 && evicted.term_slot < MAX_TERM_SESSIONS && app.terms[evicted.term_slot] != nil {
-				term_session_destroy(app.terms[evicted.term_slot])
-				app.terms[evicted.term_slot] = nil
-			} else if evicted.kind == .Browser && evicted.browser_slot >= 0 && evicted.browser_slot < MAX_BROWSER_SESSIONS && app.browser_used[evicted.browser_slot] {
-				if app.browsers[evicted.browser_slot].native_slot >= 0 {
-					diri_os_browser_destroy(app.browsers[evicted.browser_slot].native_slot)
-				}
-				app.browsers[evicted.browser_slot] = {}
-				app.browser_used[evicted.browser_slot] = false
-			} else if evicted.kind == .Note && evicted.note_slot >= 0 && evicted.note_slot < MAX_NOTE_SESSIONS && app.note_used[evicted.note_slot] {
-				note_editor_destroy(&app.notes[evicted.note_slot])
-				app.note_used[evicted.note_slot] = false
-			}
+			sandbox_on_session_archived(agent_id(&evicted))
+			row_release(app, &evicted)
 			for i in 0 ..< MAX_UNDO_CLOSED - 1 {
 				app.undo_closed[i] = app.undo_closed[i + 1]
 			}
 			app.undo_closed_count = MAX_UNDO_CLOSED - 1
 		}
-		app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = idx, agent = saved}
+		app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = idx, agent = saved, split = split_undo_note(app, idx), tick = undo_tick_next(app)}
 		app.undo_closed_count += 1
 		app.redo_closed_count = 0
 		dterm_client_mark_closed(app, &saved, true)
+	} else if row_kind(&app.agents[idx]) == .Phone {
+		row_release(app, &app.agents[idx])
 	}
-	if app.client.connected && app.agents[idx].kind == .Chat {
+	thread_draft_closed(app, td_key_agent(app, idx), record_undo) // thread_drafts.odin
+	if !record_undo {
+		sandbox_on_session_archived(agent_id(&app.agents[idx]))
+	}
+	if daemon_client_connected(&app.client) && row_kind(&app.agents[idx]) == .Chat {
 		tid := agent_id(&app.agents[idx])
 		if len(tid) == 0 && app.client.has_state && idx < len(app.client.state.threads) {
 			tid = app.client.state.threads[idx].id
@@ -2590,23 +2584,12 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 		if len(tid) > 0 do daemon_client_delete_thread(&app.client, tid)
 		send_instant_forget(&app.client, tid)
 	}
-	if app.active_agent == idx {
-		app.active_agent = -1
-		app_set_active_thread_id(app, "")
-		app.words_sel = {}
-	} else if app.active_agent > idx {
-		app.active_agent -= 1
-	}
-	for i := idx; i < app.agent_count - 1; i += 1 {
-		app.agents[i] = app.agents[i + 1]
-	}
-	app.agent_count -= 1
-	split_on_agent_closed(app, idx)
+	agent_row_remove(app, idx)
 }
 
 undo_close_session :: proc(app: ^App_State) -> bool {
 	if app.undo_closed_count <= 0 {
-		if app.client.connected {
+		if daemon_client_connected(&app.client) {
 			return daemon_client_restore_closed(&app.client)
 		}
 		return false
@@ -2617,13 +2600,13 @@ undo_close_session :: proc(app: ^App_State) -> bool {
 		entry.agent.group = clamp(entry.agent.group, 0, app.group_count - 1)
 	}
 
-	if entry.agent.kind == .Chat {
+	if row_kind(&entry.agent) == .Chat {
 		if tid := agent_id(&entry.agent); len(tid) > 0 {
 			n := min(len(tid), len(app.pending_select_tid_buf))
 			copy(app.pending_select_tid_buf[:n], tid[:n])
 			app.pending_select_tid_len = n
 		}
-		if app.client.connected {
+		if daemon_client_connected(&app.client) {
 			daemon_client_restore_closed(&app.client)
 		}
 	}
@@ -2636,7 +2619,7 @@ undo_close_session :: proc(app: ^App_State) -> bool {
 		app.agents[ins] = entry.agent
 		app.agent_count += 1
 		dterm_client_mark_closed(app, &app.agents[ins], false)
-		if entry.agent.kind == .Note && entry.agent.note_id_len > 0 do notes_closed_forget(&g_notes_closed, string(entry.agent.note_id_buf[:entry.agent.note_id_len]))
+		if len(row_note_id(&entry.agent)) > 0 do notes_closed_forget(&g_notes_closed, row_note_id(&entry.agent))
 		// Shift split indices above insertion point cleanly
 		for si in 0 ..< MAX_SPLITS {
 			if !app.splits[si].active do continue
@@ -2649,6 +2632,7 @@ undo_close_session :: proc(app: ^App_State) -> bool {
 		if app.active_agent >= ins {
 			app.active_agent += 1
 		}
+		_ = split_undo_restore(app, &entry.split, agent_id(&entry.agent))
 		select_agent(app, ins)
 	}
 
@@ -2658,14 +2642,14 @@ undo_close_session :: proc(app: ^App_State) -> bool {
 		}
 		app.redo_closed_count = MAX_UNDO_CLOSED - 1
 	}
-	app.redo_closed[app.redo_closed_count] = Closed_Local_Entry{orig_idx = ins, agent = entry.agent}
+	app.redo_closed[app.redo_closed_count] = Closed_Local_Entry{orig_idx = ins, agent = entry.agent, split = entry.split, split_wait = entry.split.active && row_kind(&entry.agent) == .Chat && daemon_client_connected(&app.client)}
 	app.redo_closed_count += 1
 	return true
 }
 
 redo_close_session :: proc(app: ^App_State) -> bool {
 	if app.redo_closed_count <= 0 {
-		if app.client.connected {
+		if daemon_client_connected(&app.client) {
 			return daemon_client_redo_close(&app.client)
 		}
 		return false
@@ -2689,32 +2673,22 @@ redo_close_session :: proc(app: ^App_State) -> bool {
 
 	// Push back onto undo stack without wiping redo stack!
 	saved := app.agents[target]
-	saved.is_thinking = false
+	saved.turn = .Idle
 	if app.undo_closed_count >= MAX_UNDO_CLOSED {
 		for i in 0 ..< MAX_UNDO_CLOSED - 1 {
 			app.undo_closed[i] = app.undo_closed[i + 1]
 		}
 		app.undo_closed_count = MAX_UNDO_CLOSED - 1
 	}
-	app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = target, agent = saved}
+	app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = target, agent = saved, split = split_undo_note(app, target), tick = undo_tick_next(app)}
 	app.undo_closed_count += 1
 	dterm_client_mark_closed(app, &saved, true)
+	thread_draft_closed(app, td_key_agent(app, target), true) // thread_drafts.odin
 
-	if app.client.connected && app.agents[target].kind == .Chat {
+	if daemon_client_connected(&app.client) && row_kind(&app.agents[target]) == .Chat {
 		daemon_client_redo_close(&app.client)
 	}
-	if app.active_agent == target {
-		app.active_agent = -1
-		app_set_active_thread_id(app, "")
-		app.words_sel = {}
-	} else if app.active_agent > target {
-		app.active_agent -= 1
-	}
-	for i := target; i < app.agent_count - 1; i += 1 {
-		app.agents[i] = app.agents[i + 1]
-	}
-	app.agent_count -= 1
-	split_on_agent_closed(app, target)
+	agent_row_remove(app, target)
 	return true
 }
 
@@ -2777,28 +2751,28 @@ cycle_sidebar_session :: proc(app: ^App_State, sg: ^Sidebar_Geom, dir: int) {
 
 stop_session_at :: proc(app: ^App_State, idx: int) {
 	if idx < 0 || idx >= app.agent_count do return
-	if app.client.connected {
+	if daemon_client_connected(&app.client) {
 		tid := agent_id(&app.agents[idx])
 		if len(tid) == 0 && app.client.has_state && idx < len(app.client.state.threads) {
 			tid = app.client.state.threads[idx].id
 		}
 		if len(tid) > 0 do daemon_client_stop_thread(&app.client, tid)
 	}
-	app.agents[idx].is_thinking = false
+	app.agents[idx].turn = .Idle
 }
 
 reorder_session_local :: proc(app: ^App_State, src_idx, dst_idx: int, after: bool) -> int {
 	if src_idx < 0 || src_idx >= app.agent_count || dst_idx < 0 || dst_idx >= app.agent_count || src_idx == dst_idx do return src_idx
 	moved := app.agents[src_idx]
 	moved.group = app.agents[dst_idx].group
-	if moved.kind == .Terminal {
+	if row_kind(&moved) == .Terminal {
 		if moved.group >= 0 && moved.group < app.group_count && app.groups[moved.group].path_len > 0 {
 			gp := string(app.groups[moved.group].path_buf[:app.groups[moved.group].path_len])
-			gn := min(len(gp), len(moved.term_group_path_buf))
-			copy(moved.term_group_path_buf[:gn], gp[:gn])
-			moved.term_group_path_len = gn
+			gn := min(len(gp), len(moved.project_path_buf))
+			copy(moved.project_path_buf[:gn], gp[:gn])
+			moved.project_path_len = gn
 		} else {
-			moved.term_group_path_len = 0
+			moved.project_path_len = 0
 		}
 	}
 	was_active := (app.active_agent == src_idx)
@@ -2830,7 +2804,7 @@ reorder_session_local :: proc(app: ^App_State, src_idx, dst_idx: int, after: boo
 
 reorder_session_to :: proc(app: ^App_State, src_idx, dst_idx: int, after: bool) {
 	if src_idx < 0 || src_idx >= app.agent_count || dst_idx < 0 || dst_idx >= app.agent_count || src_idx == dst_idx do return
-	if app.client.connected {
+	if daemon_client_connected(&app.client) {
 		src_id := agent_id(&app.agents[src_idx])
 		dst_id := agent_id(&app.agents[dst_idx])
 		if len(src_id) == 0 && app.client.has_state && src_idx < len(app.client.state.threads) {
@@ -2883,21 +2857,20 @@ reorder_project_group_local :: proc(app: ^App_State, from_idx, to_idx: int) {
 		}
 	}
 	app.groups[to_idx] = moved
-	for i in 0 ..< app.agent_count {
-		g := app.agents[i].group
-		if g == from_idx {
-			app.agents[i].group = to_idx
-		} else if from_idx < to_idx && g > from_idx && g <= to_idx {
-			app.agents[i].group = g - 1
-		} else if from_idx > to_idx && g >= to_idx && g < from_idx {
-			app.agents[i].group = g + 1
-		}
+	follow :: proc(g, from_idx, to_idx: int) -> int {
+		if g == from_idx do return to_idx
+		if from_idx < to_idx && g > from_idx && g <= to_idx do return g - 1
+		if from_idx > to_idx && g >= to_idx && g < from_idx do return g + 1
+		return g
 	}
+	for &a in app.agents[:app.agent_count] do a.group = follow(a.group, from_idx, to_idx)
+	for &sp in app.splits do for &g in sp.draft_group[:sp.pane_count] do g = follow(g, from_idx, to_idx) // ⌘D panes
+	if app.sb_settle.kind == .Group do app.sb_settle.src_idx = follow(app.sb_settle.src_idx, from_idx, to_idx)
 }
 
 reorder_project_group :: proc(app: ^App_State, from_idx, to_idx: int) {
 	if from_idx < 0 || from_idx >= app.group_count || to_idx < 0 || to_idx >= app.group_count || from_idx == to_idx do return
-	if app.client.connected {
+	if daemon_client_connected(&app.client) {
 		daemon_client_reorder_group(&app.client, from_idx, to_idx)
 	}
 	reorder_project_group_local(app, from_idx, to_idx)
@@ -2908,7 +2881,7 @@ toggle_pin_session :: proc(app: ^App_State, idx: int) {
 	a := &app.agents[idx]
 	a.pinned = !a.pinned
 	if a.pinned do a.archived = false
-	if app.client.connected && a.kind == .Chat {
+	if daemon_client_connected(&app.client) && row_kind(a) == .Chat {
 		tid := agent_id(a)
 		if len(tid) > 0 {
 			daemon_client_set_thread_flags(&app.client, tid, a.pinned, a.archived)
@@ -2922,16 +2895,16 @@ toggle_archive_session :: proc(app: ^App_State, idx: int) {
 	a.archived = !a.archived
 	if a.archived {
 		a.pinned = false
+		sandbox_on_session_archived(agent_id(a))
 		if si, pi := find_split_for_agent(app, idx); si >= 0 {
 			split_remove_pane(app, si, pi)
 		}
 		if app.active_agent == idx {
-			app.active_agent = -1
-			app_set_active_thread_id(app, "")
+			_ = app_set_active(app, -1)
 			app.words_sel = {}
 		}
 	}
-	if app.client.connected && a.kind == .Chat {
+	if daemon_client_connected(&app.client) && row_kind(a) == .Chat {
 		tid := agent_id(a)
 		if len(tid) > 0 {
 			daemon_client_set_thread_flags(&app.client, tid, a.pinned, a.archived)
@@ -2941,31 +2914,19 @@ toggle_archive_session :: proc(app: ^App_State, idx: int) {
 
 close_all_sessions_in_project :: proc(app: ^App_State, gidx: int) -> int {
 	if gidx < 0 || gidx >= app.group_count do return 0
-	next := sbc_next_without_group(app, gidx)
+	next := sbc_next_without_group(app, gidx, keep_drafts = true)
 	defer sbc_land(app, &next)
-	if app.client.connected {
+	if daemon_client_connected(&app.client) {
 		daemon_client_close_group_threads(&app.client, gidx)
 	}
 	closed := 0
 	i := 0
 	for i < app.agent_count {
 		if app.agents[i].group == gidx && !app.agents[i].archived {
-			if app.agents[i].kind == .Terminal && app.agents[i].term_slot >= 0 && app.agents[i].term_slot < MAX_TERM_SESSIONS && app.terms[app.agents[i].term_slot] != nil {
-				term_session_destroy(app.terms[app.agents[i].term_slot])
-				app.terms[app.agents[i].term_slot] = nil
-			}
-			if app.active_agent == i {
-				app.active_agent = -1
-				app_set_active_thread_id(app, "")
-				app.words_sel = {}
-			} else if app.active_agent > i {
-				app.active_agent -= 1
-			}
-			for j := i; j < app.agent_count - 1; j += 1 {
-				app.agents[j] = app.agents[j + 1]
-			}
-			app.agent_count -= 1
-			split_on_agent_closed(app, i)
+			thread_draft_closed(app, td_key_agent(app, i), true) // thread_drafts.odin
+			sandbox_on_session_archived(agent_id(&app.agents[i]))
+			row_release(app, &app.agents[i])
+			agent_row_remove(app, i)
 			closed += 1
 		} else {
 			i += 1
@@ -2978,28 +2939,16 @@ remove_project_group :: proc(app: ^App_State, gidx: int) {
 	if gidx < 0 || gidx >= app.group_count do return
 	next := sbc_next_without_group(app, gidx)
 	defer sbc_land(app, &next)
-	if app.client.connected {
+	if daemon_client_connected(&app.client) {
 		daemon_client_delete_group(&app.client, gidx)
 	}
 	i := 0
 	for i < app.agent_count {
 		if app.agents[i].group == gidx {
-			if app.agents[i].kind == .Terminal && app.agents[i].term_slot >= 0 && app.agents[i].term_slot < MAX_TERM_SESSIONS && app.terms[app.agents[i].term_slot] != nil {
-				term_session_destroy(app.terms[app.agents[i].term_slot])
-				app.terms[app.agents[i].term_slot] = nil
-			}
-			if app.active_agent == i {
-				app.active_agent = -1
-				app_set_active_thread_id(app, "")
-				app.words_sel = {}
-			} else if app.active_agent > i {
-				app.active_agent -= 1
-			}
-			for j := i; j < app.agent_count - 1; j += 1 {
-				app.agents[j] = app.agents[j + 1]
-			}
-			app.agent_count -= 1
-			split_on_agent_closed(app, i)
+			thread_draft_closed(app, td_key_agent(app, i), false) // thread_drafts.odin
+			sandbox_on_session_archived(agent_id(&app.agents[i]))
+			row_release(app, &app.agents[i])
+			agent_row_remove(app, i)
 		} else {
 			if app.agents[i].group > gidx {
 				app.agents[i].group -= 1
@@ -3011,6 +2960,10 @@ remove_project_group :: proc(app: ^App_State, gidx: int) {
 		app.groups[j] = app.groups[j + 1]
 	}
 	app.group_count -= 1
+	for &sp in app.splits do for &g in sp.draft_group[:sp.pane_count] { // ⌘D panes keep their project
+		if g == gidx do g = -1
+		else if g > gidx do g -= 1
+	}
 }
 
 build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item) -> int {
@@ -3038,7 +2991,7 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 		if idx < 0 || idx >= app.agent_count do return 0
 		if sbsel_ctx_items(app, out, &n) do return n // sidebar_select.odin: a row inside a multi-selection
 		a := &app.agents[idx]
-		if a.is_thinking {
+		if row_working(a) {
 			out[n] = Ctx_Menu_Item{.Stop_Run, tr(app.locale, .Ctx_Stop_Run), false, 0}
 			n += 1
 		}
@@ -3168,10 +3121,10 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 	case .Unsplit_Pane:
 		if app.ctx_menu.target_kind == .Split {
 			si := app.ctx_menu.target_idx
-			if si >= 0 && si < MAX_SPLITS && app.splits[si].active do split_remove_pane(app, si, app.splits[si].focused)
+			if si >= 0 && si < MAX_SPLITS && app.splits[si].active do split_pane_close(app, si, app.splits[si].focused)
 		} else if app.ctx_menu.target_kind == .Agent {
 			if si, pi := find_split_for_agent(app, app.ctx_menu.target_idx); si >= 0 {
-				split_remove_pane(app, si, pi)
+				split_pane_close(app, si, pi)
 			}
 		}
 	case .Close_Session:
@@ -3195,12 +3148,22 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 	app.ctx_menu.target_kind = .None
 }
 
+// A ⌘K page (agents, hosts, folders) ends with the palette: each of these drops its own when closed.
+cmd_pages_drop_closed :: proc(app: ^App_State) {
+	_ = agents_page_active(app)
+	_ = remote_palette_active(app)
+	_ = folder_palette_active(app)
+}
+
 build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entry) -> int {
-	if agents_page_active(app) do return agents_page_entries(app, query, out)
-	if remote_palette_active(app) do return remote_palette_entries(app, query, out)
-	if folder_palette_active(app) do return folder_palette_entries(app, query, out)
+	switch cmd_page(&app.beh) {
+	case .Agents:  return agents_page_entries(app, query, out)
+	case .Hosts:   return remote_palette_entries(app, query, out)
+	case .Folders: return folder_palette_entries(app, query, out)
+	case .Root:
+	}
 	n := 0
-	actions := [13]struct {
+	actions := [14]struct {
 		kind: Cmd_Item_Kind,
 		key:  Str_Id,
 		sc:   Key_Cmd, // its keys, from keybindings.odin
@@ -3210,6 +3173,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 		{.New_Terminal, .Cmd_New_Terminal, .Terminal_New_Session},
 		{.New_Terminal_Split, .Cmd_New_Terminal_Split, .Terminal_New},
 		{.New_Browser, .Launch_Browser, .Browser_New},
+		{.New_Phone, .Launch_Phone, .None},
 		{.New_Note, .Launch_Notes, .Note_New},
 		{.Toggle_Theme, .Cmd_Toggle_Theme, .Theme_Toggle},
 		{.Flip_Sidebar, .Cmd_Flip_Sidebar, .Sidebar_Flip},
@@ -3221,6 +3185,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	}
 	for act in actions {
 		if act.kind == .New_Browser && !HAS_BROWSER do continue
+		if act.kind == .New_Phone && !HAS_PHONE_PANE do continue
 		if act.kind == .Import_Diri1 && !HAS_DIRI1 do continue
 		lbl := tr(app.locale, act.key)
 		if contains_ci(lbl, query) && n < len(out) {
@@ -3246,9 +3211,18 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 		out[n] = Cmd_Entry{kind = .Check_Updates, agent_idx = -1, label = lbl}
 		n += 1
 	}
-	if lbl := "Read replies aloud"; HAS_VOICE && contains_ci(lbl, query) && n < len(out) {
-		out[n] = Cmd_Entry{kind = .Toggle_Auto_Speak, agent_idx = -1, label = lbl, shortcut = app.voice.auto_speak_enabled ? "On" : "Off"}
-		n += 1
+	if HAS_VOICE {
+		cur_tid := app_active_thread_id(app)
+		if len(cur_tid) > 0 && app.voice.speak_mode != .Off {
+			if lbl := "Read this chat aloud"; contains_ci(lbl, query) && n < len(out) {
+				out[n] = Cmd_Entry{kind = .Toggle_Chat_Speak, agent_idx = -1, label = lbl, shortcut = voice_thread_reads_aloud(&app.voice, cur_tid) ? "On" : "Off"}
+				n += 1
+			}
+		}
+		if lbl := "Read replies aloud"; contains_ci(lbl, query) && n < len(out) {
+			out[n] = Cmd_Entry{kind = .Toggle_Auto_Speak, agent_idx = -1, label = lbl, shortcut = notify_speak_mode_label(app.locale, app.voice.speak_mode)}
+			n += 1
+		}
 	}
 	// Installed TUI agents first (MRU-ordered!), then uninstalled ones!
 	inst_tuis: [8]Launcher_Item
@@ -3290,6 +3264,8 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		_ = terminal_open_here(app, open_in_split || entry.kind == .New_Terminal_Split)
 	case .New_Browser:
 		execute_launcher_item(app, Launcher_Item{kind = .Browser, id = "tool:browser"}, -2, open_in_split)
+	case .New_Phone:
+		execute_launcher_item(app, Launcher_Item{kind = .Phone, id = "tool:phone"}, -2, open_in_split)
 	case .New_Note:
 		execute_launcher_item(app, Launcher_Item{kind = .Notes, id = "tool:notes"}, -2, open_in_split)
 	case .Launch_Tui:
@@ -3339,7 +3315,9 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 	case .Folder_Path:
 		folder_palette_execute(app, entry)
 	case .Toggle_Auto_Speak:
-		cvoice_set_auto_speak(app, !app.voice.auto_speak_enabled)
+		cvoice_cycle_speak_mode(app)
+	case .Toggle_Chat_Speak:
+		_ = cvoice_toggle_thread_speak(app, app_active_thread_id(app))
 	case .Connect_Host:
 		remote_palette_enter(app)
 	case .Host_Item:
@@ -3363,8 +3341,8 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 	}
 }
 
-// Nested Settings Select dropdown helpers (supports up to 6 options + keyboard roving + Esc LIFO!)
-settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[6]string) -> (count: int, cur_idx: int) {
+// Nested Settings Select dropdown helpers (supports up to SETTINGS_SELECT_MAX options + keyboard roving + Esc LIFO!)
+settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[SETTINGS_SELECT_MAX]string) -> (count: int, cur_idx: int) {
 	switch kind {
 	case .None:
 		return 0, 0
@@ -3425,6 +3403,8 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .New_Session_Chat)
 		out[1] = tr(loc, .New_Session_Terminal)
 		return 2, g_app.start_in_terminal ? 1 : 0
+	case .Preferred_Editor:
+		return preferred_editor_select_options(loc, out) // workspace_panel.odin
 	case .New_Chat_Perm:
 		return perm_default_options(&g_app, out) // approvals_ui.odin
 	case .Open_At_Login:
@@ -3435,12 +3415,23 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, g_app.sbc.confirm ? 0 : 1
+	case .Auto_Resume_Turns:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, g_app.auto_resume_turns ? 0 : 1
 	case .Screensaver:
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, g_ss.off ? 1 : 0
-	case .Terminal_Font:
+	case .Terminal_Font, .Code_Font:
 		return 0, 0 // custom searchable picker (term_font_picker.odin)
+	case .Chat_Text_Size:
+		cur_i := 1
+		for sz, i in CHAT_TEXT_SIZE_ORDER {
+			out[i] = chat_text_size_label(sz, loc)
+			if sz == g_chat_text_size do cur_i = i
+		}
+		return len(CHAT_TEXT_SIZE_ORDER), cur_i
 	case .Feature_Tips:
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
@@ -3474,13 +3465,16 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 	case .Sounds:
 		app.sounds_on = (idx == 0)
 	case .Auto_Speak:
-		if voice_set_auto_speak(&app.voice, idx == 0) do diri_os_tts_stop()
+		if voice_set_auto_speak(&app.voice, idx == 0) do voice_stop_all(&app.voice)
 	case .Share_Usage:
 		analytics_set_sharing(idx == 0)
 		crash_sharing_changed(idx == 0) // crash_reports.odin
 		return // analytics.json, not daemon prefs
 	case .New_Session:
 		app.start_in_terminal = idx == 1
+	case .Preferred_Editor:
+		preferred_editor_apply_index(idx)
+		app.ws_inspect.editor_label_len, app.ws_inspect.editor_app_len, app.ws_inspect.editor_id_len = workspace_detect_editor(app.ws_inspect.editor_label_buf[:], app.ws_inspect.editor_app_buf[:], app.ws_inspect.editor_id_buf[:])
 	case .New_Chat_Perm:
 		perm_default_apply(app, idx) // approvals_ui.odin
 		return // daemon state, not prefs
@@ -3489,10 +3483,17 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		return
 	case .Confirm_Close:
 		app.sbc.confirm = idx == 0
+	case .Auto_Resume_Turns:
+		app.auto_resume_turns = idx == 0
 	case .Screensaver:
 		g_ss.off = idx != 0
-	case .Terminal_Font:
+	case .Terminal_Font, .Code_Font:
 		return // handled by term_font_picker.odin
+	case .Chat_Text_Size:
+		if idx >= 0 && idx < len(CHAT_TEXT_SIZE_ORDER) {
+			chat_text_size_set(CHAT_TEXT_SIZE_ORDER[idx])
+			app.chat_scroll.content_h = 0 // force immediate re-measure on next frame
+		}
 	case .Feature_Tips:
 		feature_tips_set_enabled(idx == 0)
 		return // tips.json, not daemon prefs
@@ -3557,7 +3558,7 @@ compute_sidebar_geom_in_box :: proc(app: ^App_State, content_x, top_y, full_w, b
 
 	sg.list_vp_r = Rect{clip_r.x, top_y, clip_r.w, max(0, sg.footer_r.y - top_y - 4.0 - update_note_list_inset())}
 
-	y := top_y - app.sidebar_scroll.offset
+	y := top_y - scroll_shown(&app.sidebar_scroll)
 	row_h := sm.row_h
 	row_step := row_h + 2.0
 
@@ -3572,7 +3573,7 @@ compute_sidebar_geom_in_box :: proc(app: ^App_State, content_x, top_y, full_w, b
 	// Scope row, pinned rows, project folders and the Snoozed / Settled / Archived shelves (sidebar_g.odin)
 	y = sbg_layout(app, &sg, inner_x, inner_w, y, top_y, row_h, row_step)
 
-	sg.content_h = (y + app.sidebar_scroll.offset) - top_y
+	sg.content_h = (y + scroll_shown(&app.sidebar_scroll)) - top_y
 	return sg
 }
 
@@ -3623,23 +3624,23 @@ draw_sidebar_agent_row :: proc(
 	if status := resolve_agent_status(a); status != .Idle {
 		anim = draw_status_indicator(dl, status, icon_cx, mid_y, th, app.elapsed_sec, sel || lifted > 0.01)
 		a_txt_x = r.x + 30.0
-	} else if a.kind == .Browser {
-		draw_browser_agent_icon(dl, app, a, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.status_active, 13.0)
-		a_txt_x = r.x + 30.0
-	} else if a.kind == .Note {
-		draw_notes_icon(dl, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.text_muted, 13.0)
-		a_txt_x = r.x + 30.0
-	} else if a.kind == .Diff {
-		draw_ui_icon(dl, .Git_Branch_02, icon_cx, mid_y, 13.0, (sel || lifted > 0.01) ? th.text : th.text_muted)
-		a_txt_x = r.x + 30.0
-	} else if a.kind == .Terminal {
-		lid := tui_agent_logo_id(a.term_agent)
-		if lid >= 0 {
-			draw_agent_logo(dl, lid, icon_cx, mid_y, 12.5, agent_logo_tint(lid, th))
-		} else {
-			draw_terminal_icon(dl, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.text_muted, 13.0)
+	} else {
+		icon_col := (sel || lifted > 0.01) ? th.text : th.text_muted
+		kind := row_kind(a)
+		switch kind {
+		case .Chat: // the name alone
+		case .Browser:
+			draw_browser_agent_icon(dl, app, a, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.status_active, 13.0)
+		case .Phone:
+			draw_phone_pane_icon(dl, icon_cx, mid_y, icon_col, 13.0)
+		case .Note:
+			draw_notes_icon(dl, icon_cx, mid_y, icon_col, 13.0)
+		case .Diff:
+			draw_ui_icon(dl, .Git_Branch_02, icon_cx, mid_y, 13.0, icon_col)
+		case .Terminal:
+			tui_agent_icon_draw(dl, row_term_agent(a), icon_cx, mid_y, icon_col, th)
 		}
-		a_txt_x = r.x + 30.0
+		if kind != .Chat do a_txt_x = r.x + 30.0
 	}
 
 	show_close := row_hov || lifted > 0.15
@@ -3701,12 +3702,12 @@ sidebar_drag_update_position :: proc(
 	app.sb_drag.cur_x = app.sb_drag.base_x + rubber_band_offset(px - app.sb_drag.start_x, 8.0)
 	raw_y := py - app.sb_drag.grab_dy
 
-	if app.sb_drag.kind == .Agent {
+	if sb_drag_is_session(&app.sb_drag) {
 		sbg_drag_follow(app, sg, raw_y)
 		if sbo_drag(app, sg) { // sidebar_order.odin: the others made room
 			sg^ = app.sidebar_open ? compute_sidebar_geom_in_box(app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r) : compute_sidebar_geom_in_box(app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
 		}
-	} else if app.sb_drag.kind == .Group && sg.group_count > 0 {
+	} else if sb_drag_is_group(&app.sb_drag) && sg.group_count > 0 {
 		min_y := sg.group_lbl_y[0]
 		max_y := max(min_y, sg.group_end_y[sg.group_count - 1] - app.sb_drag.block_h)
 		app.sb_drag.cur_y = rubber_band_axis(raw_y, min_y, max_y, 0.22)
@@ -3758,7 +3759,7 @@ draw_sidebar_contents :: proc(
 ) -> (fast_anim: bool, ambient_anim: bool) {
 	fast_anim = false
 	ambient_anim = false
-	is_floating := app.sb_drag.active || app.sb_drag.settling
+	is_floating := sb_drag_floating(&app.sb_drag)
 	{
 		lv_old := clip_push(dl, sg.list_vp_r)
 		defer dl.clip = lv_old
@@ -3799,7 +3800,9 @@ draw_sidebar_contents :: proc(
 				si := row.split_idx
 				pg := split_primary_group(app, si)
 				if is_floating && app.sb_drag.kind == .Group && pg == app.sb_drag.src_idx do continue
-				if split_drag_floating(app) && app.sb_drag.split_idx == si do continue // split_drag.odin: lifted
+				if split_drag_floating(&app.sb_drag) && app.sb_drag.split_idx == si do continue // split_drag.odin: lifted
+				if split_drag_floating(&app.sb_settle) && app.sb_settle.split_idx == si do continue
+				if sb_settling(app, .Group, pg) do continue
 				g_off := (pg >= 0 && pg < app.group_count) ? app.groups[pg].y_off_sp.value : f32(0)
 				rr := row.r
 				rr.y += g_off
@@ -3813,31 +3816,10 @@ draw_sidebar_contents :: proc(
 		dl.fade = sb_fade // lifted rows and the scrollbar stay crisp
 		// 3. Dia-style lifted floating session (when inside sidebar!) OR floating project group rendered ON TOP!
 		//    (When detached past the safe zone, the mini preview card renders at the top layer outside sidebar clip!)
-		if is_floating && !(app.sb_drag.kind == .Agent && (app.sb_drag.detached || app.split_vis.morph_sp.value > 0.02)) {
-			lift := clamp(app.sb_drag.lift_sp.value, 0.0, 1.0)
-			if split_drag_floating(app) {
-				ambient_anim |= split_drag_draw_ghost(dl, app, th, sm, mx, my) // split_drag.odin
-			} else if app.sb_drag.kind == .Agent && app.sb_drag.src_idx >= 0 && app.sb_drag.src_idx < app.agent_count {
-				fr := Rect{app.sb_drag.cur_x, app.sb_drag.cur_y, app.sb_drag.block_w, app.sb_drag.block_h}
-				ambient_anim |= sbg_draw_lifted_row(dl, sg, app, app.sb_drag.src_idx, fr, lift, th, sm, mx, my)
-			} else if app.sb_drag.kind == .Group && app.sb_drag.src_idx >= 0 && app.sb_drag.src_idx < sg.group_count {
-				grp := app.sb_drag.src_idx
-				dx := app.sb_drag.cur_x - app.sb_drag.base_x
-				dy := app.sb_drag.cur_y - sg.group_lbl_y[grp]
-				card_r := Rect{app.sb_drag.cur_x - 4.0, app.sb_drag.cur_y - 4.0, app.sb_drag.block_w + 8.0, app.sb_drag.block_h + 6.0}
-				if lift > 0.01 {
-					sh_a := (th.dark ? f32(0.46) : f32(0.16)) * lift
-					draw_shadow(dl, card_r, 12.0, 18.0 * lift, 7.0 * lift, Color{0, 0, 0, sh_a})
-					surf := surface_color(th, 3)
-					surf[3] *= lift
-					bdr := Color{th.border_strong[0], th.border_strong[1], th.border_strong[2], th.border_strong[3] * lift}
-					draw_rect(dl, card_r, surf, 12.0, bdr, 1.0)
-				}
-				ambient_anim |= sbg_draw_floating_folder(dl, sg, app, grp, dx, dy, th, sm, mx, my)
-			}
-		}
+		ambient_anim |= sb_draw_lifted(dl, sg, app, &app.sb_settle, th, sm, mx, my) // sidebar_drag_settle.odin: dragged > settling > rest
+		ambient_anim |= sb_draw_lifted(dl, sg, app, &app.sb_drag, th, sm, mx, my)
 
-		fast_anim |= draw_overlay_scrollbar(dl, sg.list_vp_r, &app.sidebar_scroll, mx, my, th, dt)
+		scrollbar_paint(dl, sg.list_vp_r, &app.sidebar_scroll, th)
 	}
 
 	// Footer: [Today · $XX.XX · X.XM]   [Settings gear] (No placeholder name, no dark mode toggle!)
@@ -3895,45 +3877,59 @@ Settings_Geom :: struct {
 	rail_r:      Rect,
 	pane_r:      Rect,
 	close_r:     Rect,
-	nav_rects:   [SETTINGS_TAB_COUNT]Rect,
-	row_sel_r:   [8]Rect,
-	row_kinds:   [8]Settings_Select_Kind,
+	nav_rects:   [Settings_Tab]Rect,
+	row_sel_r:   [12]Rect,
+	row_y:       [12]f32,
+	row_h:       [12]f32,
+	row_kinds:   [12]Settings_Select_Kind,
 	row_count:   int,
+	rows_end_y:  f32,
+}
+
+settings_dialog_rect :: proc(width, height: f32) -> Rect {
+	w := min(width - 64.0, 960.0)
+	h := min(height - 64.0, 656.0)
+	return Rect{(width - w) * 0.5, (height - h) * 0.5, w, h}
+}
+
+// What a frame needs of it: everything while Settings is open, else only where the dialog will open.
+settings_geom_frame :: proc(app: ^App_State, width, height: f32) -> Settings_Geom {
+	if behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) do return compute_settings_geom(app, width, height)
+	settings_sub_sync(app) // settings_simple.odin: a page's view ends with the dialog
+	return Settings_Geom{dlg_r = settings_dialog_rect(width, height)}
 }
 
 compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_Geom {
 	sg: Settings_Geom
-	w := min(width - 64.0, 960.0)
-	h := min(height - 64.0, 656.0)
-	sg.dlg_r = Rect{(width - w) * 0.5, (height - h) * 0.5, w, h}
+	sg.dlg_r = settings_dialog_rect(width, height)
+	w, h := sg.dlg_r.w, sg.dlg_r.h
 	rail_w: f32 = 216.0
 	sg.rail_r = Rect{sg.dlg_r.x, sg.dlg_r.y, rail_w, h}
 	sg.pane_r = Rect{sg.dlg_r.x + rail_w, sg.dlg_r.y, max(0, w - rail_w), h}
 	sg.close_r = Rect{sg.dlg_r.x + w - 40, sg.dlg_r.y + 16, 26, 26}
 
-	for i in 0 ..< SETTINGS_TAB_COUNT {
-		if !settings_tab_here(i) do continue
-		sg.nav_rects[i] = Rect{sg.rail_r.x + 12, sg.rail_r.y + 60 + f32(settings_nav_pos(i)) * 36, rail_w - 24, 32}
+	for tab in Settings_Tab {
+		if !settings_tab_here(tab) do continue
+		sg.nav_rects[tab] = Rect{sg.rail_r.x + 12, sg.rail_r.y + 60 + f32(settings_nav_pos(tab)) * 36, rail_w - 24, 32}
 	}
 
 	sel_w: f32 = 172.0
 	sel_h: f32 = 34.0
 	sel_x := sg.pane_r.x + sg.pane_r.w - 28 - sel_w
-	for i in 0 ..< len(sg.row_sel_r) {
-		sg.row_sel_r[i] = Rect{sel_x, settings_rows_y(app, sg.pane_r) + f32(i) * settings_row_pitch(app.settings_tab), sel_w, sel_h}
-	}
 
 	settings_sub_sync(app) // settings_simple.odin
 	switch app.settings_tab {
-	case 0:
+	case .General:
 		if g_set_gen.sub != .None do break // Always allowed / Worktree cleanup: settings_simple.odin
 		sg.row_kinds[0] = .Language
 		sg.row_kinds[1] = .New_Session
-		sg.row_kinds[2] = .Followup_Mode
-		sg.row_kinds[3] = .New_Chat_Perm
-		sg.row_kinds[4] = .Confirm_Close
-		sg.row_kinds[5] = .Feature_Tips
-		sg.row_count = 6
+		sg.row_kinds[2] = .Preferred_Editor
+		sg.row_kinds[3] = .Followup_Mode
+		sg.row_kinds[4] = .New_Chat_Perm
+		sg.row_kinds[5] = .Auto_Resume_Turns
+		sg.row_kinds[6] = .Confirm_Close
+		sg.row_kinds[7] = .Feature_Tips
+		sg.row_count = 8
 		when HAS_CRASHES {
 			sg.row_kinds[sg.row_count] = .Share_Usage
 			sg.row_count += 1
@@ -3942,87 +3938,88 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 			sg.row_kinds[sg.row_count] = .Open_At_Login
 			sg.row_count += 1
 		}
-	case 1:
+	case .Appearance:
 		sg.row_kinds[0] = .Theme
 		sg.row_kinds[1] = .Palette
 		sg.row_kinds[2] = .Surface_Tint
 		sg.row_kinds[3] = .Density
-		sg.row_kinds[4] = .Working_Mark
-		sg.row_kinds[5] = .Sidebar_Side
-		sg.row_kinds[6] = .Screensaver
-		sg.row_kinds[7] = .Terminal_Font
-		sg.row_count = 8
-	case 2:
-		sg.row_count = 0 // Usage Graphs dashboard
-	case 3:
-		sg.row_count = 0 // Reactive Events dashboard
-	case 4:
-		sg.row_count = 0 // notify_settings.odin
-	case 5:
-		sg.row_count = 0 // About & Shortcuts
-	case SETTINGS_TAB_HOSTS:
-		sg.row_count = 0 // remote_settings.odin
-	case SETTINGS_TAB_ACCOUNTS:
-		sg.row_count = 0 // accounts_view.odin
-	case SETTINGS_TAB_PHONE:
-		sg.row_count = 0 // phone_settings.odin
-	case SETTINGS_TAB_CUA:
-		sg.row_count = 0 // cua_settings.odin
-	case SETTINGS_TAB_KEYBOARD:
-		sg.row_count = 0 // keys_settings.odin
-	case SETTINGS_TAB_MCP:
-		sg.row_count = 0 // mcpx_settings.odin
+		sg.row_kinds[4] = .Chat_Text_Size
+		sg.row_kinds[5] = .Code_Font
+		sg.row_kinds[6] = .Terminal_Font
+		sg.row_kinds[7] = .Working_Mark
+		sg.row_kinds[8] = .Sidebar_Side
+		sg.row_kinds[9] = .Screensaver
+		sg.row_count = 10
+	case .Usage, .Events, .Notifications, .About, .Hosts, .Accounts, .Phone, .Computer_Use, .Keyboard, .Mcp, .Sandboxes:
+		sg.row_count = 0 // pages of their own (settings_tabs.odin)
 	}
+	cur_y := settings_rows_y(app, sg.pane_r)
+	for i in 0 ..< len(sg.row_sel_r) {
+		rk := i < sg.row_count ? sg.row_kinds[i] : Settings_Select_Kind.None
+		rh := i < sg.row_count ? settings_row_pitch_for(app, app.settings_tab, rk) : settings_row_pitch(app.settings_tab)
+		has_sub := i < sg.row_count && len(settings_row_subtitle(app, rk)) > 0
+		ctrl_h := has_sub ? f32(48.0) : sel_h
+		sg.row_y[i] = cur_y
+		sg.row_h[i] = rh
+		sg.row_sel_r[i] = Rect{sel_x, cur_y, sel_w, ctrl_h}
+		cur_y += rh
+		if i == sg.row_count - 1 do sg.rows_end_y = cur_y
+	}
+	if sg.row_count == 0 do sg.rows_end_y = settings_rows_y(app, sg.pane_r)
 	settings_simplify_geom(&sg)
 	return sg
 }
 
-// Height of messages[from:to], with the same spacing the chat draws them in.
-measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm: Size_Metrics, th: ^Theme, in_split: bool, reply_inset: f32) -> (cy: f32, last_had_steps: bool) {
+// Height of one message, with the same spacing the chat draws it in, and where its text starts in it.
+measure_chat_message :: proc(live: ^Store_Thread, mi: int, col_w: f32, sm: Size_Metrics, th: ^Theme, in_split: bool, reply_inset: f32, grp_live: int) -> (cy, text_y: f32) {
 	rw := col_w - reply_inset // reply content width
-	grp_live := group_live_idx(live)
-	for mi in from ..< min(to, len(live.messages)) {
-		m := &live.messages[mi]
-		if reply_steered_away(m, live.running && mi == len(live.messages) - 1, live.id, mi) do continue // msg_header.odin
-		if m.from_user {
-			if !in_split {
-				u_att_h, u_bub_h, _, _ := chat_user_block_h(m, col_w, sm.body_pt) // msg_header.odin
-				cy += u_att_h + u_bub_h + USER_TURN_GAP
-				continue
-			}
-			u_att_h := user_att_block_h(m.attachments[:], min(col_w * 0.80, 420.0), len(strings.trim_space(m.text)) > 0)
-			_, u_bub_h, _, _ := split_user_bubble_size(user_msg_display_text(m), col_w, sm.body_pt) // msg_header.odin
-			cy += u_att_h + u_bub_h + 14.0
-		} else {
-			r_live := live.running && mi == len(live.messages) - 1
-			if !in_split do cy += chat_reply_pre_h(m, reply_head_kind(live.messages[:], mi, live.model_id), len(m.steps) > 0) // msg_header.odin
-			if in_split do cy += 20.0
-			if !in_split && m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 && !group_is_block(m) {
-				cy += 26.0
-			}
-			if !in_split && (m.mention.pending || m.mention.failed) do cy += REPLY_THINK_H + 6.0 // group_chat_view.odin
-			psteps, pmetas := subagents_parent_steps_meta(m, live.id, mi) // subagents.odin
-			ps_n := len(psteps)
-			if !in_split && ps_n > 0 {
-				is_last := (mi == len(live.messages) - 1)
-				is_open := msg_steps_is_open(m, live.running && is_last)
-				wsm := sub_slot(subagent_msg_key(live.id, mi), false)
-				wa := Work_Log_Args{running = live.running && is_last, expanded = is_open}
-				sh, _, _ := measure_work_log(psteps, pmetas, rw, wa, g_app.size_tier, wsm != nil ? wsm.open_groups[:] : nil) // work_log.odin
-				cy += sh + 10.0
-				if is_last do last_had_steps = true
-			}
-			if !in_split do cy += subagents_height(m, live.id, mi, 0, cy, rw, thread_subagents_live(live, mi), th)
-			if len(m.text) > 0 && m.text != STEERED_TEXT {
-				is_streaming_msg := live.running && (mi == len(live.messages) - 1)
-				cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, rw, sm, th, false, "", "", 0, 0, true) + 8.0
-			}
-			cy += ask_answered_rows(nil, m, 0, cy, rw, th, .EN) // ask_ui.odin
-			if !in_split {
-				r_ends := reply_run_ends(live.messages[:], mi, live.id, live.model_id, grp_live)
-				cy += reply_meta_h(r_live || !r_ends)
-			}
+	m := &live.messages[mi]
+	if m.from_user {
+		if !in_split {
+			u_att_h, u_bub_h, _, _ := chat_user_block_h(m, col_w, sm.body_pt) // msg_header.odin
+			return u_att_h + u_bub_h + USER_TURN_GAP + setup_cards_height_after_msg(live, mi, rw), 0
 		}
+		u_att_h := user_att_block_h(m.attachments[:], min(col_w * 0.80, 420.0), len(strings.trim_space(m.text)) > 0)
+		_, u_bub_h, _, _ := split_user_bubble_size(user_msg_display_text(m), col_w, sm.body_pt, m.user_open, m.fold) // msg_header.odin
+		cy += u_att_h + u_bub_h + 14.0
+		cy += setup_cards_height_after_msg(live, mi, rw) // setup_card.odin
+	} else {
+		r_live := live.running && mi == len(live.messages) - 1
+		if !in_split do cy += chat_reply_pre_h(m, reply_head_kind(live.messages[:], mi, live.model_id), len(m.steps) > 0) // msg_header.odin
+		if in_split do cy += 20.0
+		if !in_split && m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 && !group_is_block(m) {
+			cy += 26.0
+		}
+		if !in_split && (m.mention.pending || m.mention.failed) do cy += REPLY_THINK_H + 6.0 // group_chat_view.odin
+		psteps, pmetas := subagents_parent_steps_meta(m, live.id, mi) // subagents.odin
+		ps_n := len(psteps)
+		if !in_split && ps_n > 0 {
+			is_last := (mi == len(live.messages) - 1)
+			is_open := msg_steps_is_open(m, live.running && is_last)
+			wsm := sub_slot(subagent_msg_key(live.id, mi), false)
+			wa := Work_Log_Args{
+				running = live.running && is_last, expanded = is_open,
+				thread_id = live.id, msg_idx = mi, cwd = live.cwd,
+				open_steps = wsm != nil ? wsm.open_steps[:] : nil,
+				src_map = wsm != nil ? wsm.parent_src[:] : nil,
+			}
+			sh, _, _ := measure_work_log(psteps, pmetas, rw, wa, g_app.size_tier, wsm != nil ? wsm.open_groups[:] : nil) // work_log.odin
+			cy += sh + 10.0
+		}
+		if !in_split do cy += subagents_height(m, live.id, mi, 0, cy, rw, thread_subagents_live(live, mi), th)
+		text_y = cy
+		if len(m.text) > 0 && m.text != STEERED_TEXT {
+			is_streaming_msg := live.running && (mi == len(live.messages) - 1)
+			g_code_wrap_text = code_wrap_text_key(live.id, m) // words_code.odin
+			cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, rw, sm, th, false, "", "", 0, 0, true) + 8.0
+			g_code_wrap_text = 0
+		}
+		cy += ask_answered_rows(nil, m, 0, cy, rw, th, .EN) // ask_ui.odin
+		if !in_split {
+			r_ends := reply_run_ends(live.messages[:], mi, live.id, live.model_id, grp_live)
+			cy += reply_meta_h(r_live || !r_ends)
+		}
+		cy += setup_cards_height_after_msg(live, mi, rw) // setup_card.odin
 	}
 	return
 }
@@ -4035,32 +4032,30 @@ measure_chat_content_height :: proc(
 	sm: Size_Metrics,
 	th: ^Theme,
 	in_split: bool,
-	code_lines: []string,
 	reply_inset: f32 = 0, // chat_column.odin
+	cache: ^Chat_Height_Cache = nil, // heights known already (chat_anchor.odin)
 ) -> f32 {
 	cy: f32 = in_split ? 16.0 : 18.0
 	if live != nil {
-		msgs_h, last_had_steps := measure_chat_messages(live, chat_from(live, a != nil && a.has_saved_scroll && !a.saved_follow), len(live.messages), col_w, sm, th, in_split, reply_inset)
-		cy += msgs_h
+		n := len(live.messages)
+		none: Chat_Height_Cache
+		cl := chat_lay(cache != nil ? cache : &none, col_w, sm, in_split, reply_inset)
+		grp_live := in_split ? -1 : group_live_idx(live)
+		for mi in chat_from(live) ..< n do cy += chat_msg_height(app, live, mi, &cl, grp_live, th).total_h
+		last_had_steps := n > 0 && !in_split && len(subagents_parent_steps(&live.messages[n - 1], live.id, n - 1)) > 0
 		if live.running && in_split do cy += 34.0
 		if live.running && !in_split && !last_had_steps {
 			lm := len(live.messages) > 0 ? &live.messages[len(live.messages) - 1] : nil
 			if lm == nil || lm.from_user do cy += reply_head_h(reply_head_for(live.messages[:], live.model_id, live.model_id))
 			cy += REPLY_THINK_H + 6.0
 		}
-		if !in_split && app != nil && app.client.has_state {
-			for &ct in app.client.state.threads {
-				if ct.parent_id == live.id && ct.running && !group_has_pending(live, ct.id) {
-					cy += 60.0
-				}
-			}
-		}
-		if !in_split && len(live.last_error) > 0 && !gemini_failed_404(live) do cy += 44.0
+		cy += setup_cards_height_trailing(live, in_split ? col_w : max(60.0, col_w - reply_inset)) // setup_card.odin
 		if !in_split do cy += limit_banner_h(live) // usage_limit.odin
+		cy += turn_resume_banner_h(app, live, col_w) // turn_resume.odin
+		cy += chat_error_h(app, live, col_w, sm.body_pt) // chat_error_card.odin
 	} else if a != nil {
-		for mi in 0 ..< a.msg_count {
-			m := &a.msgs[mi]
-			txt := msg_text(m, app.locale)
+		for &m in row_offline_msgs(a) {
+			txt := msg_text(&m, app.locale)
 			if m.from_user {
 				max_bw := in_split ? min(col_w * 0.80, 420.0) : min(col_w * 0.74, 680.0)
 				pad_x: f32 = in_split ? 24.0 : 28.0
@@ -4070,18 +4065,11 @@ measure_chat_content_height :: proc(
 				_, th_h := measure_text_wrapped(txt, tw + 1, sm.body_pt, 20.0, .Regular)
 				cy += (th_h + pad_y) + gap_y
 			} else {
-				if !in_split && mi == 1 && a.has_demo_ui {
-					cy += measure_ff_thinking_steps(app.steps_expanded, 3) + 14.0
-				}
 				_, th_h := measure_text_wrapped(txt, col_w, sm.body_pt, 21.0, .Regular)
 				cy += th_h + (in_split ? 14.0 : 16.0)
-				if !in_split && mi == 1 && a.has_demo_ui {
-					cy += measure_ff_code_block(code_lines) + 16.0
-					cy += measure_ff_ask_questions(&app.ask_q) + 16.0
-				}
 			}
 		}
-		if a.is_thinking do cy += 32.0
+		if row_working(a) do cy += 32.0
 	}
 	return cy + (in_split ? 12.0 : 24.0)
 }
@@ -4099,11 +4087,20 @@ app_frame :: proc "c" (
 	out_ime_rect: ^[4]f32,
 ) -> bool {
 	context = runtime.default_context()
-	defer free_all(context.temp_allocator)
+	defer {
+		when DRAW_STATS do g_frame_temp = int(runtime.global_default_temp_allocator_data.arena.total_used)
+		free_all(context.temp_allocator)
+	}
+	frame_clock_begin(&g_app, diri_os_frame_time()) // frame_clock.odin: the one clock read of a frame
+	dt := min(dt_in, FRAME_DT_MAX)
 	ca_marks_frame_begin() // ca_marks.odin
 	composer_blur_frame_begin() // composer_blur.odin
-	ad_frame_begin(&g_app, min(dt_in, 0.05)) // archive_dissolve.odin: one compare unless a row is crumbling
-	stream_mask_frame_begin(min(dt_in, 0.05)) // stream_soft_mask.odin: continuous 120Hz Soft Mask frontier
+	glass_frame_begin() // glass_experiment.odin
+	glass_demo_anim := glass_demo_tick()
+	glass_key_anim := glass_handle_keys(events[:event_count])
+	ad_frame_begin(&g_app, dt) // archive_dissolve.odin: one compare unless a row is crumbling
+	stream_mask_frame_begin(dt) // stream_soft_mask.odin: continuous 120Hz Soft Mask frontier
+	composer_smooth_frame_begin(dt) // composer_smooth.odin: smooth caret glide, blink & typing reveal
 	perf_frame_begin(events, event_count)
 	g_app.win_w = width
 	g_app.win_h = height
@@ -4114,22 +4111,15 @@ app_frame :: proc "c" (
 	caret_frame_begin(events[:event_count]) // caret blink clock (caret_blink.odin)
 	key_guard_filter(events[:event_count]) // ⌘W / Delete meant for another window (key_guard.odin)
 	ss_frame_begin(events[:event_count], width, height) // screensaver.odin: input that wakes it is swallowed here
-	wave_frame_begin(events[:event_count], width, height, min(dt_in, 0.05)) // wave.odin: one compare unless the welcome just closed
-	update_wave_frame_begin(events[:event_count], min(dt_in, 0.05)) // update_wave.odin: one compare unless an update just relaunched
+	wave_frame_begin(events[:event_count], width, height, dt) // wave.odin: one compare unless the welcome just closed
+	update_wave_frame_begin(events[:event_count]) // update_wave.odin: one compare unless an update just relaunched
 	when WAVE_DEV {
 		wave_dev_keys(events[:event_count])
-		wave_dev_auto(dt_in)
+		wave_dev_auto(dt)
 	}
 
-	if !g_app.clock_started {
-		g_app.clock_start_tick = time.tick_now()
-		g_app.clock_started = true
-	}
-	g_app.elapsed_sec = f32(time.duration_seconds(time.tick_since(g_app.clock_start_tick)))
-	g_loader_clock = diri_os_media_time() // ca_marks.odin: working marks' phase clock
 	// Tests set it themselves: the Mac running them may have Reduce Motion on (CI's do).
 	when !ODIN_TEST { if !g_marks_still_fixed do g_marks_still = diri_os_reduce_motion() }
-	dt := min(dt_in, f32(0.05))
 	analytics_tick(g_app.elapsed_sec) // analytics.odin: one compare until a daily check is due
 	update_poll_tick(g_app.elapsed_sec) // update_poll.odin: one compare until the 15-minute ask is due
 	crash_tick(g_app.elapsed_sec) // crash_reports.odin: two compares; a folder check every few minutes
@@ -4137,7 +4127,7 @@ app_frame :: proc "c" (
 	// Non-blocking drain of live detached daemon stream (0 Hz idle via kqueue dispatch_source!)
 	// Only run full sidebar roster sync on state/done/split (ZERO 1.3MB allocs per streaming token!).
 	daemon_synced := false
-	if g_app.client.connected {
+	if daemon_client_connected(&g_app.client) {
 		_ = daemon_client_poll(&g_app.client)
 		diri_os_fd_watches_rearm() // socket drained: let its next byte wake us (no level-triggered spin)
 	}
@@ -4145,8 +4135,9 @@ app_frame :: proc "c" (
 	if len(g_side_pending) > 0 do side_panes_tick(&g_app) // side_panes.odin: answers waiting on a page read
 	daemon_reconnect_tick() // daemon_handoff.odin: reconnects only after a lost connection
 	if len(g_app.client.provisional) > 0 do send_instant_tick(&g_app.client)
-	if g_app.client.connected {
-		if g_app.client.roster_version != g_app.daemon_sync_ver {
+	if daemon_client_connected(&g_app.client) {
+		owed := g_app.sync_owed && !sb_drag_floating(&g_app.sb_drag) && !sb_drag_settling(&g_app.sb_settle) // a drop's own echo usually gets there first
+		if g_app.client.roster_version != g_app.daemon_sync_ver || owed {
 			g_app.daemon_sync_ver = g_app.client.roster_version
 			g_app.daemon_stream_ver = g_app.client.dirty_version
 			sync_app_from_daemon(&g_app)
@@ -4157,17 +4148,12 @@ app_frame :: proc "c" (
 			g_app.daemon_stream_ver = g_app.client.dirty_version
 			daemon_synced = true
 			defer g_app.pump_active_delta = false
-			if g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count {
-				cur_tid := agent_id(&g_app.agents[g_app.active_agent])
-				if len(cur_tid) > 0 && (cur_tid == g_app.client.streamed_thread_id || g_app.pump_active_delta) {
-					if g_app.follow_chat_bottom do g_app.auto_scroll_chat = true // chat_follow.odin
-				}
-			}
 		}
 	}
 
 	remote_tick(&g_app) // remote.odin: boot once after the first sync (before layout restore), adopt host lists
 	layout_store_restore_once(&g_app) // layout_store.odin: once, after the first sync built the sidebar
+	if len(g_app.client.pending_splits) > 0 || len(g_app.client.pending_tool_tabs) > 0 do agent_panes_tick(&g_app) // held back by a drag
 	sbc_track(&g_app) // sidebar_close.odin
 	notes_discard_blank_on_leave(&g_app) // notes_closed.odin: leaving a blank untitled note trashes it
 	search_frame_tick(&g_app) // FTS index upkeep + palette search results (all I/O off the main thread)
@@ -4187,7 +4173,7 @@ app_frame :: proc "c" (
 
 	// Sync native WKWebView states -> sidebar tab titles & toolbar progress!
 	for ai in 0 ..< g_app.agent_count {
-		if g_app.agents[ai].kind != .Browser do continue
+		if row_kind(&g_app.agents[ai]) != .Browser do continue
 		bt := app_browser_for_agent(&g_app, ai)
 		if bt == nil || bt.native_slot < 0 do continue
 		ns: Browser_Native_State
@@ -4205,13 +4191,12 @@ app_frame :: proc "c" (
 
 	browser_links_tick(&g_app) // session_rename.odin
 	browser_polish_tick(&g_app) // browser_polish.odin
+	if phone_panes_tick(&g_app, dt) do term_ambient_anim = true // phone_pane.odin
 
 	// Debounced auto-save + live external reload for all open Notion-style Block Notes!
 	for ai in 0 ..< g_app.agent_count {
-		if g_app.agents[ai].kind != .Note do continue
-		slot := g_app.agents[ai].note_slot
-		if slot < 0 || slot >= MAX_NOTE_SESSIONS || !g_app.note_used[slot] do continue
-		ed := &g_app.notes[slot]
+		ed := row_note(&g_app, &g_app.agents[ai])
+		if ed == nil do continue
 		note_editor_sync_disk(ed, g_app.elapsed_sec)
 		note_sync_sort_ts(&g_app.agents[ai], ed) // notes_sidebar.odin
 		if len(ed.doc.title) > 0 {
@@ -4226,45 +4211,58 @@ app_frame :: proc "c" (
 
 	// Poll native Voice STT dictation + TTS speaking status!
 	{
-		voice_mark_tts_speaking(&g_app.voice, diri_os_tts_is_speaking())
+		pocket_tts_tick()
+		voice_mark_tts_speaking(&g_app.voice, voice_is_speaking_now())
 		if cvoice_tick(&g_app, dt) do voice_fast_anim = true // dictation pill + live draft (composer_voice.odin)
 		if msg_actions_tick(&g_app, dt) do voice_fast_anim = true // message hover actions (message_actions.odin)
-		// Auto-speak completed assistant response when TTS read-aloud is enabled!
-		if g_app.voice.auto_speak_enabled && !g_app.voice.tts_interrupted_by_user {
-			if al := app_active_store_thread(&g_app); al != nil && !al.running && len(al.messages) > 0 {
-				last_m := &al.messages[len(al.messages) - 1]
-				if !last_m.from_user && len(last_m.text) > 0 {
-					cur_tid := al.id
-					same_tid := (g_app.voice_last_spoken_tlen == len(cur_tid) && string(g_app.voice_last_spoken_tid[:g_app.voice_last_spoken_tlen]) == cur_tid)
-					if !same_tid || g_app.voice_last_spoken_len != len(last_m.text) {
-						spoken := voice_prepare_reply_for_tts(&g_app.voice, last_m.text, context.temp_allocator)
-						if len(spoken) > 0 {
-							cs := strings.clone_to_cstring(spoken, context.temp_allocator)
-							diri_os_tts_speak(cs, g_app.voice.tts_rate)
-							voice_mark_tts_speaking(&g_app.voice, true)
-							cvoice_mark_reading(cur_tid, len(al.messages) - 1)
-						}
-						g_app.voice_last_spoken_len = len(last_m.text)
-						n := min(len(cur_tid), len(g_app.voice_last_spoken_tid))
-						copy(g_app.voice_last_spoken_tid[:n], cur_tid[:n])
-						g_app.voice_last_spoken_tlen = n
+		// Auto-speak freshly finished replies in chats with read-aloud enabled (global All_Chats or per-chat toggle).
+		if g_app.voice.speak_mode != .Off {
+			for &th in g_app.client.state.threads {
+				last_from_user := true
+				last_text_len := 0
+				if len(th.messages) > 0 {
+					lm := &th.messages[len(th.messages) - 1]
+					last_from_user = lm.from_user
+					last_text_len = len(lm.text)
+				}
+				if voice_poll_thread_completion(&g_app.voice, th.id, th.running, len(th.messages), last_from_user, last_text_len) && !g_app.voice.tts_interrupted_by_user {
+					last_m := &th.messages[len(th.messages) - 1]
+					spoken := voice_prepare_reply_for_tts(&g_app.voice, last_m.text, context.temp_allocator)
+					if len(spoken) > 0 {
+						voice_speak(&g_app.voice, spoken)
+						cvoice_mark_reading(th.id, len(th.messages) - 1)
 					}
 				}
 			}
 		}
 	}
 
-	// Periodic background refresh of today's multi-agent usage (~every 60s, streaming 64 KiB reader!)
-	// Never kick off a scan on a frame with active scroll/pointer events so waking from idle never hiccups!
+	row_refs_tick(&g_app) // row_refs.odin: the rows are final for this frame's layout and events
+
+	// Periodic background refresh of today's multi-agent usage (streaming 64 KiB reader).
+	// Skip the 60s scan while idle and unchanged; fall back to a 10m floor to catch external CLIs.
 	frame_has_scroll := false
+	scroll_frame_begin(events[:event_count]) // scroll_physics.odin
 	for ei in 0 ..< event_count {
 		if events[ei].kind == .Scroll {
 			frame_has_scroll = true
 			break
 		}
 	}
-	if !frame_has_scroll && g_app.usage_today.scanned && (g_app.elapsed_sec - g_app.usage_today.last_scan_sec) >= 60.0 {
-		trigger_bg_usage_scan()
+	if !frame_has_scroll && g_app.usage_today.scanned {
+		usage_age := g_app.elapsed_sec - g_app.usage_today.last_scan_sec
+		usage_dirty := g_app.client.dirty_version != g_bg_usage_scanned_ver
+		usage_visible := g_app.beh.overlay_count > 0 && (g_app.beh.overlays[g_app.beh.overlay_count - 1].id == ID_USAGE_POPOVER || (g_app.beh.overlays[g_app.beh.overlay_count - 1].id == ID_SETTINGS_DIALOG && g_app.settings_tab == .Usage))
+		any_running := false
+		for &th in g_app.client.state.threads {
+			if th.running {
+				any_running = true
+				break
+			}
+		}
+		if (usage_age >= 60.0 && (usage_dirty || any_running || usage_visible)) || usage_age >= 600.0 {
+			trigger_bg_usage_scan()
+		}
 	}
 
 	perf_lap(.Poll)
@@ -4282,10 +4280,12 @@ app_frame :: proc "c" (
 			anim := welcome_frame(&dl, events[:event_count], width, height, dt)
 			chrome_draw(&dl, &th, width) // window_chrome.odin
 			composer_blur_frame_end()
+			glass_frame_end(true)
 			anim |= ca_marks_finish(&dl, anim)
 			out_quad_count^ = dl.count
 			perf_lap(.Sheet)
 			perf_frame_end(&g_app, width, height, dl.count)
+			_ = composer_smooth_frame_end()
 			caret_frame_end()
 			return anim
 		}
@@ -4298,9 +4298,11 @@ app_frame :: proc "c" (
 		diri_os_browser_hide_all()
 		_ = ss_draw(&dl, width, height, dt)
 		composer_blur_frame_end()
+		glass_frame_end(true)
 		_ = ca_marks_finish(&dl, true) // no working marks over the black
 		out_quad_count^ = dl.count
 		perf_frame_end(&g_app, width, height, dl.count)
+		_ = composer_smooth_frame_end()
 		caret_frame_end()
 		diri_os_set_anim_fps(SS_FPS)
 		return true
@@ -4312,19 +4314,22 @@ app_frame :: proc "c" (
 	lay := compute_shell_layout(width, height, g_app.sidebar_side, g_app.sidebar_width, g_app.sidebar_open ? 1.0 : 0.0, -1.0)
 	peek_r := compute_peek_card_rect(width, height, g_app.sidebar_side, lay.sidebar_full_w, 1.0)
 	sb_interactive := g_app.sidebar_open || g_app.sidebar_peeking
+	g_layers.peek_r = peek_r // layers.odin
+	thread_draft_bind(&g_app) // thread_drafts.odin: the daemon sync may have changed the chat on screen
 	home_draft_frame_sync(&g_app)
 	sg := g_app.sidebar_open ? compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r) : compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
 
 	sheet := lay.sheet_r
 	is_home := g_app.active_agent < 0 || g_app.active_agent >= g_app.agent_count
-	active_is_term := !is_home && g_app.agents[g_app.active_agent].kind == .Terminal
-	active_is_browser := !is_home && g_app.agents[g_app.active_agent].kind == .Browser
-	active_is_note := !is_home && g_app.agents[g_app.active_agent].kind == .Note
-	active_is_diff := !is_home && g_app.agents[g_app.active_agent].kind == .Diff
+	active_is_term := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Terminal
+	active_is_browser := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Browser
+	active_is_phone := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Phone
+	active_is_note := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Note
+	active_is_diff := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Diff
 	ws_prefetch_tick(is_home)
 	diff_prefetch_tick(&g_app, is_home)
 	prt_tick(&g_app, is_home)
-	active_no_composer := active_is_term || active_is_browser || active_is_note || active_is_diff
+	active_no_composer := active_is_term || active_is_browser || active_is_phone || active_is_note || active_is_diff
 	active_si := split_active_index(&g_app) // split_panes.odin: also the split whose ⌘D draft is focused
 
 	hdr_cy := toolbar_row_center_y()
@@ -4337,8 +4342,7 @@ app_frame :: proc "c" (
 	chat_sheet, comp_pane_r, comp_pane_vis := cua_computer_split_sheet(sheet, active_si < 0 ? active_tid : "")
 	col_x, col_w, _ := chat_column_rect(chat_wrap_sheet(chat_sheet, width, height), is_home)
 
-	comp_h := composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
-	if active_si < 0 do comp_h = composer_shown_h(comp_h, composer_h_key(is_home, g_app.active_agent, active_si)) // composer_split.odin: height springs
+	comp_h := composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments)) // where it is going; its spring is for drawing
 	home_block_h: f32 = 32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0)
 	home_top_y := max(sheet.y + hdr_h + 24.0, sheet.y + (sheet.h - home_block_h) * 0.44)
 	comp_y := is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0)
@@ -4349,7 +4353,7 @@ app_frame :: proc "c" (
 		sp := &g_app.splits[active_si]
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
-		comp_h = composer_shown_h(composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments)), composer_h_key(is_home, g_app.active_agent, active_si))
+		comp_h = composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments))
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
 		col_x = comp_r.x
@@ -4374,8 +4378,8 @@ app_frame :: proc "c" (
 	}
 
 	// Overlays: only build overlay item lists when their overlay is open (zero wasted per-frame work!)
-	mode_popup_w, mode_popup_h := model_picker_size(model_cat)
-	mode_popup_r := anchor_popup(mode_btn_r, mode_popup_w, min(height - 80.0, mode_popup_h), width, height)
+	mode_popup_r: Rect
+	if behavior_is_open(&g_app.beh, ID_MODE_MENU) || model_picker_showing() do mode_popup_r = model_picker_popup_rect(mode_btn_r, model_cat, width, height)
 
 	picker_items: [MAX_PICKER_ITEMS]Launcher_Item
 	picker_count := behavior_is_open(&g_app.beh, ID_PROJECT_PICKER_MENU) ? launchers_build_project_picker(&g_app.launchers, g_app.locale, &picker_items) : 0
@@ -4387,8 +4391,7 @@ app_frame :: proc "c" (
 
 	pp_frame(&g_app, lg.project_pill_r, width, height) // project_picker.odin
 
-	checkout_popup_r, ckm := ckm_popup_rect(&g_app, lg.checkout_pill_r, width, height) // remote_checkout.odin: Run on + checkout
-	checkout_item_count := ckm.count
+	checkout_popup_r, ckm := ckm_popup_rect(&g_app, ckm_pill(&lg), width, height) // remote_checkout.odin
 
 	cmd_entries: [48]Cmd_Entry
 	cmd_count := behavior_is_open(&g_app.beh, ID_CMD_MENU) ? build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries) : 0
@@ -4403,15 +4406,16 @@ app_frame :: proc "c" (
 	folder_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
 	remote_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
 
-	set_g := compute_settings_geom(&g_app, width, height)
+	set_g := settings_geom_frame(&g_app, width, height)
 	tfp_trig: Rect
-	if g_app.settings_tab == 1 {
+	if g_app.settings_tab == .Appearance {
+		want_kind := g_tfp.target == .Code ? Settings_Select_Kind.Code_Font : Settings_Select_Kind.Terminal_Font
 		for ri in 0 ..< set_g.row_count {
-			if set_g.row_kinds[ri] == .Terminal_Font { tfp_trig = set_g.row_sel_r[ri]; break }
+			if set_g.row_kinds[ri] == want_kind { tfp_trig = set_g.row_sel_r[ri]; break }
 		}
 	}
 	tfp_frame(&g_app, tfp_trig, width, height) // term_font_picker.odin
-	sel_opts: [6]string
+	sel_opts: [SETTINGS_SELECT_MAX]string
 	sel_opt_count, sel_cur_idx := settings_select_options(g_app.settings_select, g_app.locale, &sel_opts)
 	set_sel_popup_r := anchor_popup(g_app.settings_select_r, max(152.0, g_app.settings_select_r.w), f32(max(1, sel_opt_count)) * 32 + 12, width, height)
 
@@ -4455,17 +4459,17 @@ app_frame :: proc "c" (
 	behavior_set_overlay_bounds(&g_app.beh, ID_CHECKOUT_MENU, checkout_popup_r)
 	behavior_set_overlay_bounds(&g_app.beh, ID_WORKSPACE_POPOVER, ws_popup_r)
 
-	// Active chat interactive rects
-	steps_toggle_r: Rect
-	code_copy_r: Rect
-	ask_hit: Ask_Questions_Hit
 	chat_above_pad: f32 = 0.0
+	queue_tray_sync(&g_app, is_home ? nil : active_live, comp_r.y - sheet.y - hdr_h) // followup_queue.odin
 	if !is_home && active_live != nil {
 		qt_h := composer_queue_tray_height(len(active_live.queued))
 		ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact)
 		chat_above_pad = (qt_h > 0 ? qt_h + 6.0 : 0.0) + (ap_h > 0 ? ap_h + 8.0 : 0.0)
 		chat_above_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
-		if active_si < 0 do chat_above_pad += sub_dock_pad(active_live) // subagent_dock.odin
+		if active_si < 0 {
+			chat_above_pad += sub_dock_pad(active_live) // subagent_dock.odin
+			chat_above_pad += todo_dock_pad(active_live) // agent_events_ui.odin
+		}
 	}
 	model_notice := gemini_banner(active_live, comp_r, chat_above_pad, g_app.locale)
 	chat_above_pad += model_notice.pad
@@ -4482,69 +4486,6 @@ app_frame :: proc "c" (
 	}
 	if term_vp.w >= 40 && term_vp.h >= 30 do g_app.last_term_vp = term_vp
 
-	code_lines := [4]string{
-		"day_1: Shibuya Crossing -> Meiji Shrine -> Yoyogi Park",
-		"day_2: Yanaka Ginza -> Ueno Museum -> Nezu Coffee",
-		"day_3: Kamakura Great Buddha -> Enoshima Sunset",
-		"transit: Suica IC · ~25 min average between stops",
-	}
-
-	if !is_home {
-		a := &g_app.agents[g_app.active_agent]
-
-		// Only run pre-event hit-rect layout when a click actually arrived on a Chat pane (saves 33%+ CPU on steady frames!)
-		has_click := false
-		for ei in 0 ..< event_count {
-			if events[ei].kind == .Mouse_Down { has_click = true; break }
-		}
-		// Hit rects of the built-in sample chat only. Never the height or the offset: those come from the
-		// drawn frame, and a second estimate here made the chat jump on every click.
-		if !active_no_composer && has_click && active_live == nil {
-			cy := chat_vp.y + 18.0 - g_app.chat_scroll.offset
-			for mi in 0 ..< a.msg_count {
-				m := &a.msgs[mi]
-				txt := msg_text(m, g_app.locale)
-				if m.from_user {
-					max_bw := min(col_w * 0.74, 680.0)
-					tw := min(measure_text(txt, sm.body_pt, .Regular), max(60.0, max_bw - 28.0))
-					_, th_h := measure_text_wrapped(txt, tw + 1, sm.body_pt, 20.0, .Regular)
-					cy += (th_h + 18.0) + 16.0
-				} else {
-					if mi == 1 && a.has_demo_ui {
-						sh := measure_ff_thinking_steps(g_app.steps_expanded, 3)
-						steps_toggle_r = Rect{col_x, cy, col_w, 34.0}
-						cy += sh + 14.0
-					}
-					_, th_h := measure_text_wrapped(txt, col_w, sm.body_pt, 21.0, .Regular)
-					cy += th_h + 16.0
-					if mi == 1 && a.has_demo_ui {
-						cb_h := measure_ff_code_block(code_lines[:])
-						code_copy_r = Rect{col_x + col_w - 86, cy + 5, 78, 24}
-						cy += cb_h + 16.0
-
-						aq_h := measure_ff_ask_questions(&g_app.ask_q)
-						aq_r := Rect{col_x, cy, col_w, aq_h}
-						if !g_app.ask_q.submitted {
-							for oi in 0 ..< 3 {
-								ask_hit.option_rects[oi] = Rect{aq_r.x + 8, aq_r.y + 66 + f32(oi) * 38, aq_r.w - 16, 36}
-							}
-							fy := aq_r.y + aq_r.h - 42
-							ask_hit.skip_rect = Rect{aq_r.x + 8, fy, 58, 30}
-							p_lbl := (g_app.ask_q.step == 0) ? tr(g_app.locale, .Q_Next) : tr(g_app.locale, .Q_Submit)
-							nw := max(72.0, measure_text(p_lbl, 12.5, .Regular) + 28.0)
-							ask_hit.next_rect = Rect{aq_r.x + aq_r.w - 8 - nw, fy, nw, 30}
-							if g_app.ask_q.step > 0 {
-								ask_hit.back_rect = Rect{ask_hit.next_rect.x - 70, fy, 64, 30}
-							}
-							ask_hit.other_rect = Rect{aq_r.x + 74, fy, max(40, (g_app.ask_q.step > 0 ? ask_hit.back_rect.x : ask_hit.next_rect.x) - (aq_r.x + 82)), 30}
-						}
-						cy += aq_h + 16.0
-					}
-				}
-			}
-		}
-	}
-
 	perf_lap(.Layout)
 	pre_ev_agent := g_app.active_agent
 
@@ -4553,9 +4494,23 @@ app_frame :: proc "c" (
 
 	cfr := canvas_frame_make(sheet, lay.sidebar_clip_r, width, height, hdr_h, hdr_cy, toolbar_text_x(sheet.x, sb_toggle_r), sb_toggle_r) // canvas.odin
 	// ── Event Processing ─────────────────────────────────────────────────────
+	drawn_hits_check(&g_app, active_si, width, height) // drawn_hits.odin
+	hits_agent := g_app.active_agent
+	chat_off_drawn := scroll_shown(chat_active_scroll(&g_app))
 	for ei in 0 ..< event_count {
 		ev := events[ei]
+		if g_app.active_agent != hits_agent { // an event before this one opened another session
+			drawn_hits_forget(&g_app)
+			hits_agent = g_app.active_agent
+			chat_off_drawn = scroll_shown(chat_active_scroll(&g_app))
+		}
+		if set_g.pane_r.w == 0 && behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) do set_g = compute_settings_geom(&g_app, width, height) // an earlier event opened it
 		haptic_note_event(ev) // haptics.odin: did the finger on the trackpad do this?
+		// What scrolls moves under the pointer: hover, the cursor and a click after it go by where that is.
+		if ev.kind == .Scroll do g_app.mouse_x, g_app.mouse_y = ev.x, ev.y
+		// For what the chat drew: this event, with the pointer where the text under it was drawn.
+		cev := ev
+		if !is_home && !active_no_composer do cev.y = drawn_chat_y(&g_app, chat_vp, chat_off_drawn, ev.x, ev.y)
 		if ev.kind == .Key_Down && ev.key == .Menu_Welcome { // Help › Welcome to Diri
 			if theme_editor_is_open() { g_te.open = false; g_themes.preview_on = false; themes_bump() }
 			for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
@@ -4567,14 +4522,10 @@ app_frame :: proc "c" (
 			whats_new_open(&g_app)
 			continue
 		}
-		if mcpx_ask_event(&g_app, ev) do continue // mcpx_ask.odin: an agent's MCP server change waits for Allow / Deny
+		if layers_event(&g_app, ev, width, height) do continue // layers.odin: whatever floats over the sheet, topmost first
 		if keys_capture_event(&g_app, ev) do continue // keys_settings.odin: Settings › Keyboard is waiting for a key
 		if rename_event(&g_app, ev) do continue // session_rename.odin: the name being edited comes first
-		if zoom_event(&g_app, ev) do continue // attachment_zoom.odin: an image open full-window is modal
-		if whats_new_event(&g_app, ev) do continue // whats_new.odin: the release notes, modal while open
-		if ring_event(&g_app, ev) do continue // launch_ring.odin: ⌘T tap or hold; the ring is modal while open
-		if history_event(&g_app, ev) do continue // ⌘Y session history: modal while open
-		if theme_editor_event(&g_app, ev, width, height) do continue // theme editor (theme_editor.odin)
+		if layers_open_event(&g_app, ev, cev.y) do continue // layers.odin: a thumbnail, ⌘T, ⌘Y
 		if canvas_event(&g_app, ev, cfr) { // canvas.odin: pinch, pan and keys over the plane of sessions
 			if canvas_take_menu() { // canvas_menu.odin: a tile's or an island's menu, opened as the sidebar opens its own
 				ctx_count = build_ctx_menu_items(&g_app, &ctx_items)
@@ -4592,10 +4543,11 @@ app_frame :: proc "c" (
 			}
 			continue
 		}
-		if chat_find_event(&g_app, ev) do continue // chat_find.odin: the find bar's own keys and ⌘G (its key opens it below)
+		on_peek := layer_on_peek(&g_app, ev) // layers.odin: the sidebar's card is over the sheet's own handlers
+		if !on_peek && chat_find_event(&g_app, ev) do continue // chat_find.odin: the find bar's own keys and ⌘G (its key opens it below)
 		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
-		if diff_view_event(&g_app, ev) do continue
-		if sched_event(&g_app, ev) do continue // schedules_ui.odin
+		if !on_peek && diff_view_event(&g_app, ev) do continue
+		if !on_peek && sched_event(&g_app, ev) do continue // schedules_ui.odin
 		#partial switch ev.kind {
 		case .Mouse_Move:
 			prev_mx := g_app.mouse_x
@@ -4642,7 +4594,7 @@ app_frame :: proc "c" (
 			}
 			if g_app.words_sel.dragging {
 				g_app.words_sel.fx = ev.x
-				g_app.words_sel.fy = ev.y + g_app.chat_scroll.offset
+				g_app.words_sel.fy = ev.y + scroll_shown(chat_active_scroll(&g_app))
 				continue
 			}
 			if g_app.beh.overlay_count == 0 && active_is_term {
@@ -4650,84 +4602,56 @@ app_frame :: proc "c" (
 					if term_handle_mouse_move(ts, term_vp, ev) do continue
 				}
 			}
-
-			// Dia-style 1:1 sidebar drag-to-reorder + safe-zone drag-out into mini tab preview & Left/Right splits!
-			if g_app.sb_drag.kind != .None && !g_app.sb_drag.settling {
-				if !g_app.sb_drag.active && (abs(ev.y - g_app.sb_drag.start_y) > 4.0 || abs(ev.x - g_app.sb_drag.start_x) > 4.0) {
-					g_app.sb_drag.active = true
-					g_app.sb_drag.lift_sp.target = 1.0
-				}
-				if g_app.sb_drag.active {
-					// Raphael Salaja follow-through velocity lag on inner preview elements!
-					mdx := ev.x - prev_mx
-					mdy := ev.y - prev_my
-					g_app.split_vis.lag_x_sp.value = clamp(g_app.split_vis.lag_x_sp.value - mdx * 0.24, -10.0, 10.0)
-					g_app.split_vis.lag_y_sp.value = clamp(g_app.split_vis.lag_y_sp.value - mdy * 0.24, -8.0, 8.0)
-					g_app.split_vis.lag_x_sp.target = 0
-					g_app.split_vis.lag_y_sp.target = 0
-
-					if g_app.sb_drag.kind == .Agent {
-						// Safe zone hysteresis: drag > 34pt past sidebar edge to morph into mini preview card;
-						// drag back inside (< 10pt) to smoothly re-dock into sidebar reorder!
-						sb_edge := (g_app.sidebar_side == .Left) ? (sg.bounds.x + sg.bounds.w) : sg.bounds.x
-						out_dist := (g_app.sidebar_side == .Left) ? (ev.x - sb_edge) : (sb_edge - ev.x)
-						if !g_app.sb_drag.detached && out_dist > 34.0 {
-							g_app.sb_drag.detached = true
-						} else if g_app.sb_drag.detached && out_dist < 10.0 {
-							g_app.sb_drag.detached = false
-						}
-						split_drag_sync_detach(&g_app) // split_drag.odin: pill inside, grabbed pane outside
-
-						if g_app.sb_drag.detached {
-							g_app.split_vis.morph_sp.target = 1.0
-							g_app.sb_drag.cur_x = ev.x - g_app.sb_drag.block_w * 0.5
-							g_app.sb_drag.cur_y = ev.y - g_app.sb_drag.block_h * 0.5
-							can_split := (g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count && (g_app.active_agent != g_app.sb_drag.src_idx || sbsel_drag_can_split(&g_app)))
-							if can_split && rect_contains(sheet, ev.x, ev.y) {
-								half_w := max(40.0, sheet.w * 0.5 - 15.0)
-								if ev.x < sheet.x + sheet.w * 0.5 {
-									g_app.split_vis.drop_side = .Left
-									tx := sheet.x + 10.0
-									if !g_app.split_vis.zone_has_pos || g_app.split_vis.zone_alpha_sp.value < 0.05 {
-										g_app.split_vis.zone_x_sp = spring_init(tx)
-										g_app.split_vis.zone_w_sp = spring_init(half_w)
-										g_app.split_vis.zone_has_pos = true
-									} else {
-										g_app.split_vis.zone_x_sp.target = tx
-										g_app.split_vis.zone_w_sp.target = half_w
-									}
-								} else {
-									g_app.split_vis.drop_side = .Right
-									tx := sheet.x + sheet.w * 0.5 + 5.0
-									if !g_app.split_vis.zone_has_pos || g_app.split_vis.zone_alpha_sp.value < 0.05 {
-										g_app.split_vis.zone_x_sp = spring_init(tx)
-										g_app.split_vis.zone_w_sp = spring_init(half_w)
-										g_app.split_vis.zone_has_pos = true
-									} else {
-										g_app.split_vis.zone_x_sp.target = tx
-										g_app.split_vis.zone_w_sp.target = half_w
-									}
-								}
-								g_app.split_vis.zone_alpha_sp.target = 1.0
-							} else {
-								g_app.split_vis.drop_side = .None
-								g_app.split_vis.zone_alpha_sp.target = 0.0
-							}
-							continue
-						} else {
-							g_app.split_vis.morph_sp.target = 0.0
-							g_app.split_vis.drop_side = .None
-							g_app.split_vis.zone_alpha_sp.target = 0.0
-						}
-					}
-
-					sidebar_drag_update_position(&g_app, &sg, lay, peek_r, height, ev.x, ev.y)
+			if g_app.beh.overlay_count == 0 && active_is_phone {
+				if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil && (pp.pin_dragging || pp.interact_dragging) {
+					phone_pane_handle_mouse_move(pp, ev.x, ev.y)
 					continue
 				}
 			}
 
+			// Dia-style 1:1 sidebar drag-to-reorder + safe-zone drag-out into mini tab preview & Left/Right splits!
+			if _, pressed := g_app.sb_drag.phase.(Sidebar_Drag_Press); pressed && (abs(ev.y - g_app.sb_drag.start_y) > 4.0 || abs(ev.x - g_app.sb_drag.start_x) > 4.0) {
+				g_app.sb_drag.phase = Sidebar_Drag_Lifted{}
+				g_app.sb_drag.lift_sp.target = 1.0
+				if sb_drag_same(&g_app.sb_settle, &g_app.sb_drag) do g_app.sb_settle = {} // caught again
+			}
+			if sb_drag_active(&g_app.sb_drag) {
+				g_app.split_vis.lag_moved += {ev.x - prev_mx, ev.y - prev_my} // stepped once a frame, however many events it took
+
+				if g_app.sb_drag.kind != .Group {
+					// Safe zone hysteresis: drag > 34pt past sidebar edge to morph into mini preview card;
+					// drag back inside (< 10pt) to smoothly re-dock into sidebar reorder!
+					sb_edge := (g_app.sidebar_side == .Left) ? (sg.bounds.x + sg.bounds.w) : sg.bounds.x
+					out_dist := (g_app.sidebar_side == .Left) ? (ev.x - sb_edge) : (sb_edge - ev.x)
+					is_out := sb_drag_out(&g_app.sb_drag)
+					if !is_out && out_dist > 34.0 && !split_drag_on_draft(&g_app) {
+						g_app.sb_drag.phase = Sidebar_Drag_Out{}
+						g_app.sb_drag.went_out = true
+						g_app.sb_settle.went_out = false // one card: the one before lands as its row
+					} else if is_out && out_dist < 10.0 {
+						g_app.sb_drag.phase = Sidebar_Drag_Lifted{}
+					}
+					split_drag_sync_detach(&g_app) // split_drag.odin: pill inside, grabbed pane outside
+
+					if sb_drag_out(&g_app.sb_drag) {
+						g_app.split_vis.morph_sp.target = 1.0
+						g_app.sb_drag.cur_x = ev.x - g_app.sb_drag.block_w * 0.5
+						g_app.sb_drag.cur_y = ev.y - g_app.sb_drag.block_h * 0.5
+						split_drag_track(&g_app, sheet, ev.x, ev.y) // split_drag.odin
+						continue
+					} else {
+						g_app.split_vis.morph_sp.target = 0.0
+						g_app.split_vis.drop_side = .None
+						g_app.split_vis.zone_alpha_sp.target = 0.0
+					}
+				}
+
+				sidebar_drag_update_position(&g_app, &sg, lay, peek_r, height, ev.x, ev.y)
+				continue
+			}
+
 			if g_app.msg_scroller.scrubbing && !is_home && !active_no_composer {
-				_ = msg_scroller_handle_event(&g_app.msg_scroller, ev, chat_vp, &g_app.chat_scroll, &g_app.auto_scroll_chat, g_app.beh.overlay_count > 0)
+				_ = msg_scroller_handle_event(&g_app.msg_scroller, ev, chat_vp, &g_app.chat_scroll, &g_app.chat_follow, g_app.beh.overlay_count > 0)
 				continue
 			}
 			if g_app.beh.overlay_count == 0 && active_is_note {
@@ -4744,13 +4668,7 @@ app_frame :: proc "c" (
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top {
 				switch top.id {
 				case ID_CMD_MENU:
-					for row_i in 0 ..< cmd_count {
-						ir := cmd_row_rect(cmd_r, row_i)
-						if cmd_row_visible(cmd_r, row_i) && rect_contains(ir, ev.x, ev.y) {
-							behavior_set_roving_index(&g_app.beh, ID_CMD_MENU, i32(row_i))
-							break
-						}
-					}
+					if at := cmd_row_at(cmd_r, ev.x, ev.y); at >= 0 && at < cmd_count do behavior_set_roving_index(&g_app.beh, ID_CMD_MENU, i32(at))
 				case ID_MODE_MENU:
 					model_picker_hover(mode_popup_r, model_cat, ev.x, ev.y)
 				case ID_SETTINGS_SELECT_MENU:
@@ -4796,15 +4714,11 @@ app_frame :: proc "c" (
 				case ID_TERM_FONT_MENU:
 					tfp_hover(&g_app, ev.x, ev.y)
 				case ID_CHECKOUT_MENU:
-					for i in 0 ..< checkout_item_count {
-						ir := ckm_item_rect(checkout_popup_r, &ckm, i)
-						if rect_contains(ir, ev.x, ev.y) {
-							behavior_set_roving_index(&g_app.beh, ID_CHECKOUT_MENU, i32(i))
-							break
-						}
-					}
+					if i := ckm_row_at(checkout_popup_r, &ckm, ev.x, ev.y); i >= 0 do behavior_set_roving_index(&g_app.beh, ID_CHECKOUT_MENU, i32(i))
 				case ID_BROWSER_VIEWPORT_MENU:
 					browser_vp_menu_hover(&g_app, ev.x, ev.y)
+				case ID_PHONE_DEVICE_MENU:
+					phone_device_menu_hover(&g_app, ev.x, ev.y)
 				}
 			}
 
@@ -4823,106 +4737,60 @@ app_frame :: proc "c" (
 				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
 					_, _ = note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec)
 				}
-			}
-			if g_app.sb_drag.kind != .None && !g_app.sb_drag.settling {
-				if g_app.sb_drag.active {
-					if g_app.sb_drag.kind == .Agent && g_app.sb_drag.detached {
-						if g_app.split_vis.drop_side != .None && (sbsel_drop_in_split(&g_app, g_app.split_vis.drop_side) || split_add_session(&g_app, g_app.sb_drag.src_idx, g_app.split_vis.drop_side)) {
-							g_app.sb_drag = {}
-							g_app.split_vis.morph_sp = spring_init(0.0)
-							g_app.split_vis.drop_side = .None
-							g_app.split_vis.zone_alpha_sp.target = 0.0
-							g_app.split_vis.zone_has_pos = false
-						} else {
-							// Dropped outside split zone -> spring window back smoothly into its sidebar slot!
-							split_drag_redock(&g_app)
-							tx := g_app.sb_drag.base_x
-							ty := g_app.sb_drag.cur_y
-							if rr, ok := sidebar_find_agent_rect(&sg, g_app.sb_drag.src_idx); ok {
-								tx = rr.x
-								ty = rr.y
-							}
-							g_app.sb_drag.active = false
-							g_app.sb_drag.detached = false
-							g_app.sb_drag.settling = true
-							g_app.sb_drag.lift_sp.target = 0.0
-							g_app.split_vis.morph_sp.target = 0.0
-							g_app.split_vis.drop_side = .None
-							g_app.split_vis.zone_alpha_sp.target = 0.0
-							g_app.sb_drag.settle_x_sp = Spring{value = g_app.sb_drag.cur_x, target = tx}
-							g_app.sb_drag.settle_y_sp = Spring{value = g_app.sb_drag.cur_y, target = ty}
-						}
-					} else if drop := sbd_drop(&g_app, &sg, ev.x, ev.y); drop == .Settle { // sidebar_drop_settle.odin
-						g_app.sb_drag = {} // the row is back in its place, crumbling into Settled
-					} else {
-						// Un-settled by the drop or reordered: the row springs into its slot.
-						if drop == .None {
-							sbo_drop(&g_app) // sidebar_order.odin
-							// Commit final order & project group once to detached daemon cleanly!
-							if g_app.client.connected && (g_app.sb_drag.src_idx != g_app.sb_drag.orig_idx || g_app.sb_drag.src_group != g_app.sb_drag.orig_group) {
-								if g_app.sb_drag.kind == .Agent && g_app.sb_drag.src_idx >= 0 && g_app.sb_drag.src_idx < g_app.agent_count {
-									src_id := agent_id(&g_app.agents[g_app.sb_drag.src_idx])
-									prev := find_sibling_session(&g_app, g_app.sb_drag.src_idx, -1)
-									if prev >= 0 {
-										dst_id := agent_id(&g_app.agents[prev])
-										if len(src_id) > 0 && len(dst_id) > 0 {
-											daemon_client_reorder_thread(&g_app.client, src_id, dst_id, true)
-										}
-									} else if next := find_sibling_session(&g_app, g_app.sb_drag.src_idx, 1); next >= 0 {
-										dst_id := agent_id(&g_app.agents[next])
-										if len(src_id) > 0 && len(dst_id) > 0 {
-											daemon_client_reorder_thread(&g_app.client, src_id, dst_id, false)
-										}
-									} else if len(src_id) > 0 && g_app.sb_drag.src_group != g_app.sb_drag.orig_group {
-										// Dropped into an empty project!
-										daemon_client_set_thread_group(&g_app.client, src_id, g_app.sb_drag.src_group)
-									}
-								} else if g_app.sb_drag.kind == .Group {
-									daemon_client_reorder_group(&g_app.client, g_app.sb_drag.orig_idx, g_app.sb_drag.src_idx)
-								}
-							}
-						}
-						// Hand off to smooth Dia release settle spring!
-						// On .Unsettle, only aim at a previewed slot in the active list; if the folder is
-						// collapsed (no row rect), glide toward its header or settle in place.
-						tx := g_app.sb_drag.base_x
-						ty := g_app.sb_drag.cur_y
-						if g_app.sb_drag.kind == .Agent {
-							if drop == .Unsettle {
-								if rr, ok := sidebar_find_agent_rect(&sg, g_app.sb_drag.src_idx); ok && rr.y < sg.sbg.shelf_r[1].y {
-									tx = rr.x
-									ty = rr.y
-								} else if grp := g_app.agents[g_app.sb_drag.src_idx].group; grp >= 0 && grp < sg.group_count && sg.sbg.folder_vis[grp] {
-									tx = sg.group_hdr_r[grp].x
-									ty = sg.group_hdr_r[grp].y
-								}
-							} else if rr, ok := sidebar_find_agent_rect(&sg, g_app.sb_drag.src_idx); ok {
-								tx = rr.x
-								ty = rr.y
-							}
-						} else if g_app.sb_drag.kind == .Group && g_app.sb_drag.src_idx >= 0 && g_app.sb_drag.src_idx < sg.group_count {
-							tx = sg.group_hdr_r[g_app.sb_drag.src_idx].x
-							ty = sg.group_lbl_y[g_app.sb_drag.src_idx]
-						}
-						g_app.sb_drag.active = false
-						g_app.sb_drag.settling = true
-						g_app.sb_drag.lift_sp.target = 0.0
-						g_app.sb_drag.settle_x_sp = Spring{value = g_app.sb_drag.cur_x, target = tx}
-						g_app.sb_drag.settle_y_sp = Spring{value = g_app.sb_drag.cur_y, target = ty}
-					}
-				} else {
-					// Clean click (did not cross 4pt drag threshold) -> select session OR collapse/expand project!
-					if sbsel_on_release(&g_app, &sg) {
-						// sidebar_select.odin: ⌘/⇧ click changed the selection, nothing opens
-					} else if split_drag_click(&g_app) {
-						// split_drag.odin: focused the grabbed pane
-					} else if g_app.sb_drag.kind == .Agent {
-						select_agent(&g_app, g_app.sb_drag.src_idx)
-					} else if g_app.sb_drag.kind == .Group {
-						toggle_project_collapsed(&g_app, g_app.sb_drag.src_idx)
-					}
-					g_app.sb_drag = {}
+			} else if active_is_phone {
+				if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil {
+					_ = phone_pane_handle_mouse_up(&g_app, pp, ev.x, ev.y)
 				}
+			}
+			switch _ in g_app.sb_drag.phase {
+			case nil, Sidebar_Drag_Settling:
+			case Sidebar_Drag_Out:
+				if !split_drag_drop(&g_app, sheet, ev.x, ev.y) do split_drag_settle(&g_app, &sg) // split_drag.odin
+			case Sidebar_Drag_Lifted:
+				if drop := sbd_drop(&g_app, &sg, ev.x, ev.y); drop == .Settle { // sidebar_drop_settle.odin
+					g_app.sb_drag = {} // the row is back in its place, crumbling into Settled
+				} else {
+					// Un-settled by the drop or reordered: the row springs into its slot.
+					if drop == .None {
+						sbo_drop(&g_app) // sidebar_order.odin
+						// Commit final order & project group once to detached daemon cleanly!
+						if daemon_client_connected(&g_app.client) && (g_app.sb_drag.src_idx != g_app.sb_drag.orig_idx || g_app.sb_drag.src_group != g_app.sb_drag.orig_group) {
+							if g_app.sb_drag.kind != .Group && g_app.sb_drag.src_idx >= 0 && g_app.sb_drag.src_idx < g_app.agent_count {
+								src_id := agent_id(&g_app.agents[g_app.sb_drag.src_idx])
+								prev := find_sibling_session(&g_app, g_app.sb_drag.src_idx, -1)
+								if prev >= 0 {
+									dst_id := agent_id(&g_app.agents[prev])
+									if len(src_id) > 0 && len(dst_id) > 0 {
+										daemon_client_reorder_thread(&g_app.client, src_id, dst_id, true)
+									}
+								} else if next := find_sibling_session(&g_app, g_app.sb_drag.src_idx, 1); next >= 0 {
+									dst_id := agent_id(&g_app.agents[next])
+									if len(src_id) > 0 && len(dst_id) > 0 {
+										daemon_client_reorder_thread(&g_app.client, src_id, dst_id, false)
+									}
+								} else if len(src_id) > 0 && g_app.sb_drag.src_group != g_app.sb_drag.orig_group {
+									// Dropped into an empty project!
+									daemon_client_set_thread_group(&g_app.client, src_id, g_app.sb_drag.src_group)
+								}
+							} else if g_app.sb_drag.kind == .Group {
+								daemon_client_reorder_group(&g_app.client, g_app.sb_drag.orig_idx, g_app.sb_drag.src_idx)
+							}
+						}
+					}
+					sb_settle_begin(&g_app, &sg, &g_app.sb_drag) // sidebar_drag_settle.odin
+				}
+			case Sidebar_Drag_Press:
+				// Clean click (did not cross 4pt drag threshold) -> select session OR collapse/expand project!
+				if sbsel_on_release(&g_app, &sg) {
+					// sidebar_select.odin: ⌘/⇧ click changed the selection, nothing opens
+				} else if split_drag_click(&g_app) {
+					// split_drag.odin: focused the grabbed pane
+				} else if g_app.sb_drag.kind == .Group {
+					toggle_project_collapsed(&g_app, g_app.sb_drag.src_idx)
+				} else {
+					select_agent(&g_app, g_app.sb_drag.src_idx)
+				}
+				g_app.sb_drag = {}
 			}
 			if g_app.resizing_sidebar {
 				g_app.resizing_sidebar = false
@@ -4944,7 +4812,7 @@ app_frame :: proc "c" (
 		case .Right_Mouse_Down:
 			g_app.mouse_x = ev.x
 			g_app.mouse_y = ev.y
-			g_app.sb_drag = {}
+			sb_settle_hand_over(&g_app)
 			// Dismiss any open context menu before checking new target
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CONTEXT_MENU {
 				behavior_dismiss_top(&g_app.beh)
@@ -4967,18 +4835,12 @@ app_frame :: proc "c" (
 					} else if row.kind == .Split && rect_contains(row.r, ev.x, ev.y) {
 						sbsel_ctx_prepare(&g_app, &sg, ri) // sidebar_select.odin
 						sp := &g_app.splits[row.split_idx]
-						hit_agent := sp.panes[0]
-						for pi in 0 ..< sp.pane_count {
-							if rect_contains(split_segment_rect(row.r, sp.pane_count, pi), ev.x, ev.y) {
-								hit_agent = sp.panes[pi]
-								break
-							}
-						}
-						g_app.ctx_menu = Ctx_Menu_State{
-							target_kind = .Agent,
-							target_idx  = hit_agent,
-							pos_x       = ev.x,
-							pos_y       = ev.y,
+						hit := 0
+						for pi in 0 ..< sp.pane_count do if rect_contains(split_segment_rect(row.r, sp.pane_count, pi), ev.x, ev.y) do hit = pi
+						g_app.ctx_menu = Ctx_Menu_State{target_kind = .Agent, target_idx = sp.panes[hit], pos_x = ev.x, pos_y = ev.y}
+						if split_is_draft(sp, hit) { // a ⌘D pane has no session: the split's own menu, for that pane
+							focus_split_pane(&g_app, row.split_idx, hit)
+							g_app.ctx_menu.target_kind, g_app.ctx_menu.target_idx = .Split, row.split_idx
 						}
 						opened_ctx = true
 						break
@@ -5014,8 +4876,8 @@ app_frame :: proc "c" (
 						}
 					}
 				}
-			} else if g_app.beh.overlay_count == 0 && !is_home && msg_actions_row_at(&g_app, ev.x, ev.y) >= 0 {
-				g_app.ctx_menu = Ctx_Menu_State{target_kind = .Message, target_idx = msg_actions_row_at(&g_app, ev.x, ev.y), pos_x = ev.x, pos_y = ev.y}
+			} else if layer_at(&g_app, ev.x, ev.y) == .Sheet && !is_home && msg_actions_row_at(&g_app, cev.x, cev.y) >= 0 {
+				g_app.ctx_menu = Ctx_Menu_State{target_kind = .Message, target_idx = msg_actions_row_at(&g_app, cev.x, cev.y), pos_x = ev.x, pos_y = ev.y}
 				ctx_count = build_ctx_menu_items(&g_app, &ctx_items)
 				if ctx_count > 0 {
 					ctx_h = f32(ctx_count) * 30.0 + 12.0
@@ -5068,8 +4930,8 @@ app_frame :: proc "c" (
 				cua_rec_modal_scroll(ev.dy)
 				continue
 			}
-			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && g_app.settings_tab == 3 {
-				_ = events_view_handle_scroll(&g_app.events_view, ev.x, ev.y, ev.dy)
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && g_app.settings_tab == .Events {
+				_ = events_view_handle_scroll(&g_app.events_view, ev.x, ev.y, ev.dy, ev.phase)
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && notify_settings_scroll(&g_app, ev.x, ev.y, ev.dy) {
@@ -5078,18 +4940,17 @@ app_frame :: proc "c" (
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && settings_tab_scrolls(g_app.settings_tab) {
 				g_vp := settings_general_vp(set_g.pane_r)
 				if rect_contains(g_vp, ev.x, ev.y) {
-					scroll_area_wheel(&g_app.settings_scroll, ev.dy, g_vp.h)
+					scroll_area_wheel(&g_app.settings_scroll, ev.dy, g_vp.h, ev.phase)
 					set_g = compute_settings_geom(&g_app, width, height)
 				}
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CMD_MENU {
-				cmd_layout_scroll_by(-ev.dy)
-				behavior_set_roving_index(&g_app.beh, ID_CMD_MENU, i32(cmd_layout_visible_sel(cmd_r, int(top.roving_index))))
+				behavior_set_roving_index(&g_app.beh, ID_CMD_MENU, i32(cmd_layout_wheel(cmd_r, ev.x, ev.y, ev.dy, int(top.roving_index))))
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
-				model_picker_wheel(mode_popup_r, model_cat, ev.dy)
+				model_picker_wheel(mode_popup_r, model_cat, ev.x, ev.y, ev.dy)
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_PROJECT_TARGET_MENU {
@@ -5100,19 +4961,33 @@ app_frame :: proc "c" (
 				tfp_wheel(&g_app, ev.x, ev.y, ev.dy)
 				continue
 			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CHECKOUT_MENU {
+				ckm_wheel(&g_app, checkout_popup_r, &ckm, ev.x, ev.y, ev.dy)
+				continue
+			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SBG_MENU {
 				sbg_menu_wheel(&g_app, ev.x, ev.y, ev.dy)
 				continue
 			}
-			if g_app.beh.overlay_count == 0 && words_tables_wheel(ev) do continue // words_table_scroll.odin: sideways over a wide table
-			if g_app.beh.overlay_count == 0 && sub_dock_scroll(ev.x, ev.y, ev.dy) do continue // subagent_dock.odin
+			if g_app.beh.overlay_count == 0 && mention_popup_scroll(&g_app.mention_popup, ev.x, ev.y, ev.dy) do continue // agent_mentions.odin
+			if on_peek {
+				if rect_contains(sg.list_vp_r, ev.x, ev.y) {
+					scroll_area_wheel(&g_app.sidebar_scroll, ev.dy, sg.list_vp_r.h, ev.phase)
+					if ei + 1 < event_count do sg = compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r) // a click later in this frame finds the rows here
+				}
+				continue
+			}
+			if g_app.beh.overlay_count == 0 && words_tables_wheel(cev, &g_app.words_sel, g_app.words_wi.scroll_off) do continue // words_table_scroll.odin: sideways over a wide table or code block
+			if g_app.beh.overlay_count == 0 && queue_tray_wheel(&g_app, ev.x, ev.y, ev.dy) do continue // followup_queue.odin
+			if g_app.beh.overlay_count == 0 && !active_no_composer && sub_dock_scroll(ev.x, ev.y, ev.dy, ev.phase) do continue // subagent_dock.odin
+			if g_app.beh.overlay_count == 0 && tool_drawer_wheel(cev.x, cev.y, ev.dy) do continue // tool_inspector.odin: scroll inside expanded tool drawer
 			if g_app.beh.overlay_count == 0 {
 				// 1. Scroll inside expanded ThinkingSteps 312px bounded rail if hovered!
 				scrolled_steps := false
 				if !active_no_composer && active_live != nil {
 					for si in 0 ..< g_app.steps_hit_count {
 						sh := g_app.steps_hits[si]
-						if sh.max_scroll_y > 1.0 && sh.list_r.w > 0 && rect_contains(sh.list_r, ev.x, ev.y) {
+						if sh.max_scroll_y > 1.0 && sh.list_r.w > 0 && rect_contains(sh.list_r, cev.x, cev.y) {
 							if sh.msg_idx >= 0 && sh.msg_idx < len(active_live.messages) {
 								ms := &active_live.messages[sh.msg_idx]
 								old_sy := ms.steps_scroll_y
@@ -5132,30 +5007,41 @@ app_frame :: proc "c" (
 					g_app.composer_field.scroll_y = clamp(g_app.composer_field.scroll_y - ev.dy, 0.0, comp_max_sy)
 					g_app.composer_field.stick_bottom = (g_app.composer_field.scroll_y >= comp_max_sy - 2.0)
 				} else if sb_interactive && rect_contains(sg.list_vp_r, ev.x, ev.y) {
-					scroll_area_wheel(&g_app.sidebar_scroll, ev.dy, sg.list_vp_r.h)
+					was := scroll_shown(&g_app.sidebar_scroll)
+					scroll_area_wheel(&g_app.sidebar_scroll, ev.dy, sg.list_vp_r.h, ev.phase)
+					// The rows moved: a click later in this same frame finds them where they are now.
+					if scroll_shown(&g_app.sidebar_scroll) != was && ei + 1 < event_count {
+						sg = compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r)
+					}
 				} else if active_si >= 0 {
 					sp := &g_app.splits[active_si]
 					for pi in 0 ..< sp.pane_count {
 						ai := sp.panes[pi]
 						pr := g_app.split_vis.pane_rects[pi]
 						p_full := Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}
-						if ai >= 0 && ai < g_app.agent_count && g_app.agents[ai].kind == .Terminal {
+						if ai >= 0 && ai < g_app.agent_count && row_kind(&g_app.agents[ai]) == .Terminal {
 							if rect_contains(p_full, ev.x, ev.y) {
 								if ts := app_term_for_agent(&g_app, ai); ts != nil {
 									_ = term_handle_scroll(ts, p_full, ev)
 								}
 								break
 							}
-						} else if ai >= 0 && ai < g_app.agent_count && g_app.agents[ai].kind == .Note {
+						} else if ai >= 0 && ai < g_app.agent_count && row_kind(&g_app.agents[ai]) == .Note {
 							if rect_contains(p_full, ev.x, ev.y) {
 								if ed := app_note_for_agent(&g_app, ai); ed != nil {
 									_, _ = note_editor_handle_event(ed, ev, p_full, g_app.elapsed_sec)
 								}
 								break
 							}
+						} else if ai >= 0 && ai < g_app.agent_count && row_kind(&g_app.agents[ai]) == .Phone {
+							if rect_contains(p_full, ev.x, ev.y) {
+								if pp := app_phone_for_agent(&g_app, ai); pp != nil {
+									_ = phone_pane_handle_scroll(&g_app, pp, ev.x, ev.y, ev.dx, ev.dy)
+								}
+								break
+							}
 						} else if rect_contains(g_app.split_vis.pane_vp_rects[pi], ev.x, ev.y) {
-							scroll_area_wheel(&g_app.split_vis.pane_scrolls[pi], ev.dy, g_app.split_vis.pane_vp_rects[pi].h)
-							chat_follow_pane_moved(&g_app, active_si, pi, ev.dy)
+							chat_follow_pane_wheel(&g_app, active_si, pi, ev) // chat_follow.odin
 							break
 						}
 					}
@@ -5167,11 +5053,13 @@ app_frame :: proc "c" (
 					if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
 						_, _ = note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec)
 					}
+				} else if active_is_phone && rect_contains(term_vp, ev.x, ev.y) {
+					if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil {
+						_ = phone_pane_handle_scroll(&g_app, pp, ev.x, ev.y, ev.dx, ev.dy)
+					}
 				} else if !is_home && !active_no_composer && rect_contains(chat_vp, ev.x, ev.y) {
-					// Reader-aware intent release: user wheel immediately cancels programmatic spring scroll!
-					msg_scroller_on_user_scroll(&g_app.msg_scroller)
-					scroll_area_wheel(&g_app.chat_scroll, ev.dy, chat_vp.h)
-					chat_follow_on_wheel(&g_app, ev.dy, chat_vp.h) // chat_follow.odin
+					g_app.msg_scroller.scrubbing = false
+					chat_follow_on_wheel(&g_app, ev, chat_vp.h) // chat_follow.odin
 					g_app.agents[g_app.active_agent].saved_scroll_offset = g_app.chat_scroll.offset
 					g_app.agents[g_app.active_agent].has_saved_scroll = true
 				}
@@ -5180,7 +5068,7 @@ app_frame :: proc "c" (
 		case .Middle_Click:
 			g_app.mouse_x = ev.x
 			g_app.mouse_y = ev.y
-			if g_app.beh.overlay_count == 0 && sb_interactive && g_app.sb_drag.kind == .None {
+			if g_app.beh.overlay_count == 0 && sb_interactive && g_app.sb_drag.phase == nil {
 				if rect_contains(sg.list_vp_r, ev.x, ev.y) {
 					sbc_middle_click(&g_app, &sg, ev.x, ev.y)
 					continue
@@ -5191,7 +5079,12 @@ app_frame :: proc "c" (
 				sp := &g_app.splits[active_si]
 				for pi in 0 ..< sp.pane_count {
 					pr := g_app.split_vis.pane_rects[pi]
-					if !rect_contains(pr, ev.x, ev.y) || split_is_draft(sp, pi) do continue
+					if !rect_contains(pr, ev.x, ev.y) do continue
+					if ev.y < pr.y + hdr_h { // a pane's title works like its part of the sidebar pill
+						sbc_close_pane(&g_app, active_si, pi)
+						break
+					}
+					if split_is_draft(sp, pi) do continue
 					_ = term_middle_click(app_term_for_agent(&g_app, sp.panes[pi]), Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}, ev)
 				}
 			} else if active_is_term {
@@ -5199,7 +5092,7 @@ app_frame :: proc "c" (
 			}
 			if !is_home && !active_no_composer && rect_contains(chat_vp, ev.x, ev.y) {
 				for lk in g_app.words_wi.links[:g_app.words_wi.link_count] {
-					if !rect_contains(lk.r, ev.x, ev.y) do continue
+					if !rect_contains(lk.r, cev.x, cev.y) do continue
 					if strings.has_prefix(lk.url, FILE_LINK_SCHEME) do break // not a page to open
 					diri_os_open_url(strings.clone_to_cstring(lk.url, context.temp_allocator))
 					break
@@ -5209,6 +5102,7 @@ app_frame :: proc "c" (
 		case .Key_Down:
 			feature_tips_note_key(&g_app) // feature_tips.odin
 			if sbc_confirm_key(&g_app, ev) do continue // sidebar_close.odin
+			if split_drag_key(&g_app, &sg, ev) do continue // split_drag.odin
 			keys_ctx := keys_app_ctx(&g_app) // keybindings.odin
 			// Commands checked before open menus and fields see the key (⌘↑ ⌘↓ ⌘R).
 			#partial switch kc := keys_resolve(&g_keys, ev, keys_ctx, .Early); kc {
@@ -5229,24 +5123,15 @@ app_frame :: proc "c" (
 				_ = rename_start(&g_app, g_app.active_agent) // session_rename.odin
 				continue
 			}
+			if layers_popup_key(&g_app, ev) do continue // layers.odin: the composer's open menu or picker
 			if project_style_handle_key(&g_app, ev) do continue // project_style.odin
-			if ev.key == .Escape && g_app.beh.overlay_count == 0 && sub_dock_escape() do continue // subagent_dock.odin
+			if ev.key == .Escape && g_app.beh.overlay_count == 0 && !active_no_composer && sub_dock_escape() do continue // subagent_dock.odin
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
-			if active_live != nil && !active_is_term && !active_is_note && !active_is_browser && msg_sel_bar_key(&g_app, ev) do continue // message_actions.odin
-			if settings_events_key(&g_app, ev) do continue
-			if ev.key == .Escape && settings_events_escape(&g_app) do continue
-			if ev.key == .Escape && notify_settings_escape(&g_app) do continue
-			if ev.key == .Escape && g_app.settings_tab == SETTINGS_TAB_HOSTS && remote_settings_escape() do continue
-			if mcpx_settings_key(&g_app, ev) do continue // mcpx_settings.odin
-			if ev.key == .Escape && mcpx_settings_escape(&g_app) do continue
-			if ev.key == .Escape && g_app.settings_tab == 0 && behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && wtc_settings_escape() do continue // worktree_cleanup_ui.odin
-			if agent_defaults_settings_key(&g_app, ev) do continue // agent_defaults_ui.odin
-			if ev.key == .Escape && agent_defaults_settings_escape(&g_app) do continue // agent_defaults_ui.odin
-			if ev.key == .Escape && settings_general_escape(&g_app) do continue // settings_simple.odin
-			if perm_menu_handle_key(&g_app, ev) do continue // approvals_ui.odin
-			if prompt_stash_handle_key(&g_app, ev, g_app.beh.overlay_count == 0 && !active_is_term && !active_is_note && !active_is_browser) do continue // prompt_stash.odin
-			if sbsel_handle_key(&g_app, &sg, ev, g_app.composer_field.len == 0, active_is_term || active_is_note || active_is_browser) do continue // sidebar_select.odin
-			if !is_home && !active_is_term && !active_is_note && !active_is_browser && ask_ui_handle_key(&g_app, ev) do continue // ask_ui.odin
+			if active_live != nil && !active_no_composer && msg_sel_bar_key(&g_app, ev) do continue // message_actions.odin
+			if settings_page_key(&g_app, ev) do continue // settings_tabs.odin: the open page's fields and menus
+			if prompt_stash_handle_key(&g_app, ev, g_app.beh.overlay_count == 0 && !active_no_composer) do continue // prompt_stash.odin
+			if sbsel_handle_key(&g_app, &sg, ev, g_app.composer_field.len == 0, active_no_composer) do continue // sidebar_select.odin
+			if !is_home && !active_no_composer && ask_ui_handle_key(&g_app, ev) do continue // ask_ui.odin
 			// ⌘X/⌘C/⌘V/⌘A/⌘Z/⌘⇧Z (keys, Edit menu, right-click menu) for whichever surface has focus.
 			if ecmd := edit_cmd_from_key(ev.key, ev.mods); ecmd != .None {
 				eres := edit_dispatch(&g_app, ecmd, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
@@ -5274,18 +5159,20 @@ app_frame :: proc "c" (
 				canvas_request(kc == .Canvas_Out ? .Out : kc == .Canvas_In ? .In : .All)
 				continue
 			case .Zoom_In, .Zoom_Out, .Zoom_Reset:
-				prev_z := (g_app.ui_zoom >= 0.70 && g_app.ui_zoom <= 1.60) ? g_app.ui_zoom : f32(1.0)
+				prev_z := g_app.ui_zoom
 				new_z := prev_z
 				if kc == .Zoom_Reset {
 					new_z = 1.0
 				} else if kc == .Zoom_In {
-					new_z = clamp(f32(int(prev_z * 10.0 + 0.5) + 1) * 0.1, 0.70, 1.60)
+					new_z = clamp(f32(int(prev_z * 10.0 + 0.5) + 1) * 0.1, UI_ZOOM_MIN, UI_ZOOM_MAX)
 				} else {
-					new_z = clamp(f32(int(prev_z * 10.0 + 0.5) - 1) * 0.1, 0.70, 1.60)
+					new_z = clamp(f32(int(prev_z * 10.0 + 0.5) - 1) * 0.1, UI_ZOOM_MIN, UI_ZOOM_MAX)
 				}
 				g_app.ui_zoom = new_z
 				g_app.zoom_toast_timer = 1.15
 				diri_os_set_ui_zoom(new_z)
+				g_app.mouse_x *= prev_z / new_z // the pointer didn't move; the points did
+				g_app.mouse_y *= prev_z / new_z
 				g_app.chat_scroll.content_h = 0
 				if active_si >= 0 {
 					for pi in 0 ..< g_app.splits[active_si].pane_count {
@@ -5299,7 +5186,7 @@ app_frame :: proc "c" (
 					behavior_dismiss_top(&g_app.beh)
 				}
 				_ = terminal_open_here(&g_app, kc == .Terminal_New)
-				active_is_term = !is_home && g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count && g_app.agents[g_app.active_agent].kind == .Terminal
+				active_is_term = !is_home && g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count && row_kind(&g_app.agents[g_app.active_agent]) == .Terminal
 				continue
 			case .Palette_Open:
 				g_app.beh.focus_visible = true
@@ -5403,10 +5290,10 @@ app_frame :: proc "c" (
 				g_app.beh.focus_visible = true
 				g_app.sidebar_peeking = false
 				g_app.peek_sp.target = 0
-				if behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && g_app.settings_tab == SETTINGS_TAB_KEYBOARD {
+				if behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && g_app.settings_tab == .Keyboard {
 					behavior_dismiss_top(&g_app.beh)
 				} else {
-					settings_open_tab(&g_app, SETTINGS_TAB_KEYBOARD, set_g.dlg_r, sg.settings_r) // update_row.odin
+					settings_open_tab(&g_app, .Keyboard, set_g.dlg_r, sg.settings_r) // update_row.odin
 				}
 				continue
 			case .Settings_Open:
@@ -5444,7 +5331,7 @@ app_frame :: proc "c" (
 				} else {
 					// First check if macOS clipboard contains an image/screenshot or Finder files!
 					attached_clip := false
-					if g_app.beh.overlay_count == 0 && g_app.beh.focused_id != ID_ASK_OTHER_INPUT {
+					if g_app.beh.overlay_count == 0 {
 						save_dir := fmt.tprintf("%s/pasted-images", diri_data_dir(context.temp_allocator))
 						csave := strings.clone_to_cstring(save_dir, context.temp_allocator)
 						fbuf: [4096]u8
@@ -5465,8 +5352,6 @@ app_frame :: proc "c" (
 							dst_f := &g_app.composer_field
 							if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 								dst_f = &g_app.cmd_field
-							} else if g_app.beh.focused_id == ID_ASK_OTHER_INPUT && g_app.beh.overlay_count == 0 {
-								dst_f = &g_app.ask_q.other_field
 							}
 							pasted := string(pbuf[:pn])
 							if dst_f == &g_app.composer_field do pasted = composer_inline_paste(pasted) // inline_images.odin
@@ -5498,8 +5383,6 @@ app_frame :: proc "c" (
 				dst_f := &g_app.composer_field
 				if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 					dst_f = &g_app.cmd_field
-				} else if g_app.beh.focused_id == ID_ASK_OTHER_INPUT && g_app.beh.overlay_count == 0 {
-					dst_f = &g_app.ask_q.other_field
 				}
 				if dst_f.len > 0 {
 					sel_f := field_selected_text(dst_f)
@@ -5587,59 +5470,54 @@ app_frame :: proc "c" (
 			outcome, oid, idx := behavior_key_down(&g_app.beh, ev.key, ev.mods, dlg_ring[:])
 			if outcome == .Roving_Moved && oid == ID_PROJECT_TARGET_MENU do pp_follow(int(idx))
 			if outcome == .Roving_Moved && oid == ID_TERM_FONT_MENU do tfp_follow(int(idx))
+			if outcome == .Roving_Moved && oid == ID_CHECKOUT_MENU do ckm_follow(&ckm, int(idx))
 			if outcome == .Roving_Moved && oid == ID_SBG_MENU do sbg_menu_follow(&g_app, int(idx))
 			if outcome == .Roving_Confirmed {
 				want_split := (ev.mods & MOD_SHIFT) != 0
-				if oid == ID_CMD_MENU && idx >= 0 && int(idx) < cmd_count {
-					execute_command(&g_app, cmd_entries[idx], set_g.dlg_r, sg.settings_r, want_split)
-				} else if oid == ID_MODE_MENU && idx >= 0 && int(idx) < len(model_cat) {
-					select_model_idx(&g_app, int(idx))
-				} else if oid == ID_SETTINGS_SELECT_MENU && idx >= 0 && int(idx) < sel_opt_count {
-					apply_settings_select(&g_app, g_app.settings_select, int(idx))
-				} else if oid == ID_CONTEXT_MENU && idx >= 0 && int(idx) < ctx_count {
-					execute_ctx_action(&g_app, ctx_items[idx].action, ctx_items[idx].arg)
-				} else if oid == ID_SBG_MENU {
-					sbg_menu_confirm(&g_app, int(idx), false)
-				} else if oid == ID_BC_MENU {
-					bc_menu_confirm(&g_app, int(idx))
-				} else if oid == ID_PROJECT_PICKER_MENU && idx >= 0 && int(idx) < picker_count {
-					execute_launcher_item(&g_app, picker_items[idx], g_app.picker_group, want_split)
-				} else if oid == ID_MORE_LAUNCHERS_MENU && idx >= 0 && int(idx) < lg.more_count {
-					execute_launcher_item(&g_app, lg.more_items[idx], g_app.new_chat_group, want_split)
-				} else if oid == ID_PROJECT_TARGET_MENU {
-					pp_confirm(&g_app, int(idx))
-				} else if oid == ID_TERM_FONT_MENU {
-					tfp_confirm(&g_app, int(idx))
-				} else if oid == ID_CHECKOUT_MENU && idx >= 0 && int(idx) < checkout_item_count {
-					if ckm_execute(&g_app, &ckm, int(idx)) do ckm_open(&g_app, lg.checkout_pill_r, width, height, false)
-				} else if oid == ID_BROWSER_VIEWPORT_MENU {
-					browser_vp_menu_apply_row(&g_app, int(idx))
+				n := int(idx)
+				switch oid {
+				case ID_CMD_MENU:
+					if n >= 0 && n < cmd_count do execute_command(&g_app, cmd_entries[n], set_g.dlg_r, sg.settings_r, want_split)
+				case ID_MODE_MENU:
+					if n >= 0 && n < len(model_cat) do select_model_idx(&g_app, n)
+				case ID_SETTINGS_SELECT_MENU:
+					if n >= 0 && n < sel_opt_count do apply_settings_select(&g_app, g_app.settings_select, n)
+				case ID_CONTEXT_MENU:
+					if n >= 0 && n < ctx_count do execute_ctx_action(&g_app, ctx_items[n].action, ctx_items[n].arg)
+				case ID_SBG_MENU:
+					sbg_menu_confirm(&g_app, n, false)
+				case ID_BC_MENU:
+					bc_menu_confirm(&g_app, n)
+				case ID_PROJECT_PICKER_MENU:
+					if n >= 0 && n < picker_count do execute_launcher_item(&g_app, picker_items[n], g_app.picker_group, want_split)
+				case ID_MORE_LAUNCHERS_MENU:
+					if n >= 0 && n < lg.more_count do execute_launcher_item(&g_app, lg.more_items[n], g_app.new_chat_group, want_split)
+				case ID_PROJECT_TARGET_MENU:
+					pp_confirm(&g_app, n)
+				case ID_TERM_FONT_MENU:
+					tfp_confirm(&g_app, n)
+				case ID_CHECKOUT_MENU:
+					ckm_execute(&g_app, &ckm, n)
+				case ID_BROWSER_VIEWPORT_MENU:
+					browser_vp_menu_apply_row(&g_app, n)
+				case ID_PHONE_DEVICE_MENU:
+					phone_device_menu_apply_row(&g_app, n)
 				}
 				continue
 			}
 			if outcome != .None do continue
 			if pp_field_event(&g_app, ev) do continue // project_picker.odin
 			if tfp_field_event(&g_app, ev) do continue // term_font_picker.odin
+			if ckm_field_event(&g_app, &ckm, ev) { // remote_checkout.odin
+				checkout_popup_r, ckm = ckm_popup_rect(&g_app, ckm_pill(&lg), width, height)
+				continue
+			}
 
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 				if field_handle_event(&g_app.cmd_field, ev) {
 					cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
 					behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
 				}
-			} else if g_app.beh.focused_id == ID_ASK_OTHER_INPUT && g_app.beh.overlay_count == 0 {
-				if ev.key == .Enter && g_app.ask_q.other_field.len > 0 {
-					g_app.ask_q.selected[g_app.ask_q.step] = 3
-					if g_app.ask_q.step == 0 {
-						g_app.ask_q.step = 1
-					} else {
-						g_app.ask_q.submitted = true
-						g_app.beh.focused_id = ID_COMPOSER_INPUT
-	usage_view_init(&g_app.usage_view)
-	events_view_init(&g_app.events_view)
-					}
-					continue
-				}
-				field_handle_event(&g_app.ask_q.other_field, ev)
 			} else if g_app.beh.overlay_count == 0 {
 				if g_app.events_view.editing_appr_n > 0 {
 					if ev.key == .Escape {
@@ -5666,6 +5544,12 @@ app_frame :: proc "c" (
 					}
 					continue
 				}
+				if active_is_phone {
+					if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil {
+						_ = phone_pane_handle_key(&g_app, pp, ev)
+					}
+					continue
+				}
 				if active_is_note {
 					if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
 						_, tchg := note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec)
@@ -5676,11 +5560,6 @@ app_frame :: proc "c" (
 						}
 					}
 					continue
-				}
-				if g_app.mention_popup.open {
-					if mention_popup_handle_key(&g_app.mention_popup, &g_app.composer_field, ev.key) {
-						continue
-					}
 				}
 				if !comp.stop && prompt_suggestion_key(&g_app, active_live, ev) do continue
 				// Esc stops the turn, like the round Stop button. Popups, menus, question cards and
@@ -5696,9 +5575,10 @@ app_frame :: proc "c" (
 					}
 				}
 				if ev.key == .Enter {
-					// ⌘⇧Enter: promote oldest queued message to Steer immediately without touching current draft!
-					if (ev.mods & MOD_CMD) != 0 && (ev.mods & MOD_SHIFT) != 0 {
-						if active_live != nil && len(active_live.queued) > 0 && g_app.client.connected {
+					has_draft := g_app.composer_field.len > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0
+					// ⌘⇧Enter, or ⌘Enter with nothing typed: steer the first queued message not steered yet, leaving any draft alone.
+					if (ev.mods & MOD_CMD) != 0 && ((ev.mods & MOD_SHIFT) != 0 || !has_draft) {
+						if active_live != nil && len(active_live.queued) > 0 && daemon_client_connected(&g_app.client) {
 							daemon_client_steer_queued(&g_app.client, active_live.id, "")
 							chat_follow_on_send(&g_app, active_live.id, len(active_live.messages))
 						}
@@ -5708,8 +5588,7 @@ app_frame :: proc "c" (
 					if (ev.mods & MOD_CMD) != 0 {
 						txt := field_str(&g_app.composer_field)
 						if len(txt) > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 {
-							opp := (g_app.followup_mode == .Steer) ? "queue" : "steer"
-							submit_prompt(&g_app, txt, false, opp)
+							submit_prompt(&g_app, txt, false, followup_other(g_app.followup_mode))
 						}
 						continue
 					}
@@ -5724,7 +5603,7 @@ app_frame :: proc "c" (
 				}
 				if ev.key == .Backspace && (composer_paste_chips_backspace(&g_app) || composer_quotes_backspace(&g_app)) do continue // empty input: drop last paste chip / quote
 				if voice_on_user_typing(&g_app.voice) {
-					diri_os_tts_stop()
+					voice_stop_all(&g_app.voice)
 				}
 				g_app.beh.focused_id = ID_COMPOSER_INPUT
 				mt_used, mt_prev := composer_mentions_before(&g_app.composer_field, ev) // atomic @ tokens (mention_tokens.odin)
@@ -5735,24 +5614,24 @@ app_frame :: proc "c" (
 
 		case .Text, .IME_Marked:
 			g_app.sbsel.focus = false // typed text goes to the composer; the sidebar keys let go
-			if settings_events_text(&g_app, ev) do continue
-			if mcpx_settings_text(&g_app, ev) do continue // mcpx_settings.odin
-			if agent_defaults_settings_text(&g_app, ev) do continue // agent_defaults_ui.odin
+			if settings_page_text(&g_app, ev) do continue // settings_tabs.odin
 			if pp_field_event(&g_app, ev) do continue // project_picker.odin
 			if tfp_field_event(&g_app, ev) do continue // term_font_picker.odin
+			if ckm_field_event(&g_app, &ckm, ev) { // remote_checkout.odin
+				checkout_popup_r, ckm = ckm_popup_rect(&g_app, ckm_pill(&lg), width, height)
+				continue
+			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
 				_, _ = model_picker_event(mode_popup_r, model_cat, ev)
 				continue
 			}
-			if active_live != nil && !active_is_term && !active_is_note && !active_is_browser && msg_sel_bar_key(&g_app, ev) do continue // Q / C on a chat selection (message_actions.odin)
-			if !is_home && !active_is_term && !active_is_note && !active_is_browser && ask_ui_handle_text(&g_app, ev) do continue // digit shortcuts (ask_ui.odin / approvals_ui.odin / events_view.odin)
+			if active_live != nil && !active_no_composer && msg_sel_bar_key(&g_app, ev) do continue // message_actions.odin
+			if !is_home && !active_no_composer && ask_ui_handle_text(&g_app, ev) do continue // digit shortcuts (ask_ui.odin / approvals_ui.odin / events_view.odin)
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 				if field_handle_event(&g_app.cmd_field, ev) {
 					cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
 					behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
 				}
-			} else if g_app.beh.focused_id == ID_ASK_OTHER_INPUT && g_app.beh.overlay_count == 0 {
-				field_handle_event(&g_app.ask_q.other_field, ev)
 			} else if g_app.beh.overlay_count == 0 {
 				if g_app.events_view.editing_appr_n > 0 {
 					field_handle_event(&g_app.events_view.edit_field, ev)
@@ -5769,6 +5648,12 @@ app_frame :: proc "c" (
 					}
 					continue
 				}
+				if active_is_phone {
+					if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil {
+						_ = phone_pane_handle_key(&g_app, pp, ev)
+					}
+					continue
+				}
 				if active_is_note {
 					if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
 						_, tchg := note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec)
@@ -5781,7 +5666,7 @@ app_frame :: proc "c" (
 					continue
 				}
 				if voice_on_user_typing(&g_app.voice) {
-					diri_os_tts_stop()
+					voice_stop_all(&g_app.voice)
 				}
 				g_app.beh.focused_id = ID_COMPOSER_INPUT
 				field_handle_event(&g_app.composer_field, ev)
@@ -5796,14 +5681,20 @@ app_frame :: proc "c" (
 
 			_, dismissed := behavior_pointer_down(&g_app.beh, ev.x, ev.y)
 			if dismissed do continue
-			if g_app.beh.overlay_count == 0 && !active_no_composer && perm_ui_mouse_down(&g_app, ev.x, ev.y, is_home) do continue // approvals_ui.odin
-			if g_app.beh.overlay_count == 0 && !active_no_composer && prompt_stash_mouse_down(&g_app, ev.x, ev.y) do continue // prompt_stash.odin
-			if g_app.beh.overlay_count == 0 && !is_home && sub_dock_mouse_down(app_active_store_thread(&g_app), ev.x, ev.y) do continue // subagent_dock.odin
+			if g_app.beh.overlay_count == 0 && !active_no_composer && mention_popup_mouse_down(&g_app, comp_r, ev.x, ev.y) do continue // agent_mentions.odin
+			on_sheet := layer_at(&g_app, ev.x, ev.y) == .Sheet // layers.odin: else a menu's, or the peeking sidebar's
+			if on_sheet && !active_no_composer && perm_ui_mouse_down(&g_app, ev.x, ev.y, is_home) do continue // approvals_ui.odin
+			if on_sheet && !active_no_composer && prompt_stash_mouse_down(&g_app, ev.x, ev.y) do continue // prompt_stash.odin
+			if on_sheet && !is_home && !active_no_composer && sub_dock_mouse_down(app_active_store_thread(&g_app), ev.x, ev.y) do continue // subagent_dock.odin
+			if on_sheet && !is_home && todo_dock_mouse_down(app_active_store_thread(&g_app), ev.x, ev.y) do continue // agent_events_ui.odin
+			if on_sheet && !is_home && plan_card_mouse_down(&g_app, ev.x, ev.y) do continue // agent_events_ui.odin
 			if g_app.beh.overlay_count == 0 do sbsel_pointer_down(&g_app, &sg, sb_interactive, ev.x, ev.y, ev.mods) // sidebar_select.odin: a click outside clears
-			if !is_home && msg_actions_mouse_down(&g_app, ev.x, ev.y) do continue // message hover actions
-			if !is_home && send_instant_mouse_down(&g_app, ev.x, ev.y) do continue // Try again on a session that didn't start
-			if !is_home && limit_banner_mouse_down(&g_app, ev.x, ev.y) do continue // usage_limit.odin: Switch to <account>
-			if !is_home && dup_resume_mouse_down(&g_app, ev.x, ev.y) do continue // dup_resume.odin: Close the other copy
+			if on_sheet && !is_home && msg_actions_mouse_down(&g_app, cev.x, cev.y) do continue // message hover actions
+			if on_sheet && !is_home && setup_card_mouse_down(&g_app, cev.x, cev.y, set_g.dlg_r, sg.settings_r) do continue // setup_card.odin
+			if on_sheet && chat_error_mouse_down(&g_app, cev.x, cev.y, set_g.dlg_r, sg.settings_r) do continue // chat_error_card.odin: Retry, Copy, Dismiss...
+			if on_sheet && !is_home && turn_resume_mouse_down(&g_app, cev.x, cev.y) do continue // turn_resume.odin: Resume / Dismiss
+			if on_sheet && !is_home && limit_banner_mouse_down(&g_app, cev.x, cev.y) do continue // usage_limit.odin: Switch to <account>
+			if on_sheet && !is_home && dup_resume_mouse_down(&g_app, ev.x, ev.y) do continue // dup_resume.odin: Close the other copy
 
 			// 1. Active overlays (LIFO stack: nested select dropdown -> Settings dialog -> CommandMenu -> Mode menu)
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top {
@@ -5884,13 +5775,9 @@ app_frame :: proc "c" (
 				case ID_TERM_FONT_MENU:
 					tfp_click(&g_app, ev.x, ev.y)
 				case ID_CHECKOUT_MENU:
-					for i in 0 ..< checkout_item_count {
-						ir := ckm_item_rect(checkout_popup_r, &ckm, i)
-						if rect_contains(ir, ev.x, ev.y) {
-							behavior_dismiss_top(&g_app.beh)
-							if ckm_execute(&g_app, &ckm, i) do ckm_open(&g_app, lg.checkout_pill_r, width, height, false)
-							break
-						}
+					if i := ckm_row_at(checkout_popup_r, &ckm, ev.x, ev.y); i >= 0 {
+						behavior_dismiss_top(&g_app.beh)
+						ckm_execute(&g_app, &ckm, i)
 					}
 				case ID_WORKSPACE_POPOVER:
 					if rect_contains(ws_btn_r, ev.x, ev.y) {
@@ -5903,6 +5790,12 @@ app_frame :: proc "c" (
 						behavior_dismiss_top(&g_app.beh)
 					} else {
 						_ = browser_vp_menu_click(&g_app, ev.x, ev.y)
+					}
+				case ID_PHONE_DEVICE_MENU:
+					if rect_contains(g_phone_dev_menu.anchor_r, ev.x, ev.y) {
+						behavior_dismiss_top(&g_app.beh)
+					} else {
+						_ = phone_device_menu_click(&g_app, ev.x, ev.y)
 					}
 				case ID_SETTINGS_SELECT_MENU:
 					for i in 0 ..< sel_opt_count {
@@ -5919,7 +5812,7 @@ app_frame :: proc "c" (
 				case ID_USAGE_POPOVER:
 					if g_app.usage_view.open_full_r.w > 0 && rect_contains(g_app.usage_view.open_full_r, ev.x, ev.y) {
 						behavior_dismiss_top(&g_app.beh)
-						g_app.settings_tab = 2
+						g_app.settings_tab = .Usage
 						set_g = compute_settings_geom(&g_app, width, height)
 						if behavior_open_overlay(&g_app.beh, Overlay_Layer{
 							id = ID_SETTINGS_DIALOG, kind = .Modal,
@@ -5935,34 +5828,19 @@ app_frame :: proc "c" (
 				case ID_CUA_ONBOARDING_MODAL:
 					_ = cua_onboarding_click(&g_app, ev.x, ev.y)
 				case ID_SETTINGS_DIALOG:
-					if rect_contains(set_g.close_r, ev.x, ev.y) {
+					g_vp := settings_general_vp(set_g.pane_r)
+					scrolls := settings_tab_scrolls(g_app.settings_tab)
+					switch {
+					case rect_contains(set_g.close_r, ev.x, ev.y):
 						behavior_dismiss_top(&g_app.beh)
-					} else if g_app.settings_tab == 0 && settings_general_click(&g_app, settings_general_vp(set_g.pane_r), ev.x, ev.y) { // settings_simple.odin
+					case g_app.settings_tab == .General && settings_general_click(&g_app, g_vp, ev.x, ev.y): // settings_simple.odin
 						set_g = compute_settings_geom(&g_app, width, height)
-					} else if settings_tab_scrolls(g_app.settings_tab) && rect_contains(set_g.pane_r, ev.x, ev.y) && !rect_contains(settings_general_vp(set_g.pane_r), ev.x, ev.y) {
+					case scrolls && rect_contains(set_g.pane_r, ev.x, ev.y) && !rect_contains(g_vp, ev.x, ev.y):
 						// The title: rows scrolled under it don't take the click.
-					} else if settings_tab_scrolls(g_app.settings_tab) && scroll_area_pointer_down(&g_app.settings_scroll, settings_general_vp(set_g.pane_r), ev.x, ev.y) {
+					case scrolls && scroll_area_pointer_down(&g_app.settings_scroll, g_vp, ev.x, ev.y):
 						set_g = compute_settings_geom(&g_app, width, height)
-					} else if g_app.settings_tab == SETTINGS_TAB_CUA && cua_settings_click(ev.x, ev.y) { // cua_settings.odin
-					} else if g_app.settings_tab == SETTINGS_TAB_KEYBOARD && keys_settings_click(&g_app, ev.x, ev.y) { // keys_settings.odin
-					} else if g_app.settings_tab == 0 && g_set_gen.sub == .Always_Allowed && perm_settings_click(&g_app, ev.x, ev.y) { // approvals_ui.odin
-					} else if g_app.settings_tab == 0 && g_set_gen.sub == .Worktrees && wtc_settings_click(&g_app, ev.x, ev.y) { // worktree_cleanup_ui.odin
-					} else if g_app.settings_tab == 0 && g_set_gen.sub == .Agents && agent_defaults_settings_click(&g_app, ev.x, ev.y) { // agent_defaults_ui.odin
-					} else if g_app.settings_tab == 4 && (notify_settings_click(&g_app, ev.x, ev.y) || settings_preview_click(g_app.locale, g_app.voice.tts_rate, ev.x, ev.y)) {
-						// Played the completion sound / a voice sample.
-					} else if g_app.settings_tab == 2 && usage_view_handle_click(&g_app.usage_view, ev.x, ev.y) {
-						// Handled range / metric toggle inside Usage Graphs!
-					} else if g_app.settings_tab == 3 && events_view_handle_click(&g_app.events_view, &g_app.client, ev.x, ev.y) {
-						// Handled Sources / Routes / Log actions inside Events Settings!
-					} else if g_app.settings_tab == SETTINGS_TAB_ACCOUNTS && accounts_settings_click(&g_app, ev.x, ev.y) {
-						// accounts_view.odin
-					} else if g_app.settings_tab == SETTINGS_TAB_HOSTS && remote_settings_click(&g_app, ev.x, ev.y) {
-						// remote_settings.odin
-					} else if g_app.settings_tab == SETTINGS_TAB_PHONE && phone_settings_click(&g_app, ev.x, ev.y) {
-						// phone_settings.odin
-					} else if g_app.settings_tab == SETTINGS_TAB_MCP && mcpx_settings_click(&g_app, ev.x, ev.y) {
-						// mcpx_settings.odin
-					} else {
+					case settings_page_click(&g_app, ev.x, ev.y): // settings_tabs.odin
+					case: // a row, or a page in the rail
 						clicked_sel := false
 						for ri in 0 ..< set_g.row_count {
 							rk := set_g.row_kinds[ri]
@@ -5977,6 +5855,10 @@ app_frame :: proc "c" (
 							}
 							if rk == .Terminal_Font {
 								if tfp_row_click(&g_app, rr, ev.x, ev.y, width, height) { clicked_sel = true; break }
+								continue
+							}
+							if rk == .Code_Font {
+								if tfp_code_row_click(&g_app, rr, ev.x, ev.y, width, height) { clicked_sel = true; break }
 								continue
 							}
 							if rk != .None && settings_kind_is_switch(rk) && rect_contains(rr, ev.x, ev.y) {
@@ -6001,11 +5883,11 @@ app_frame :: proc "c" (
 							}
 						}
 						if !clicked_sel {
-							for ni in 0 ..< SETTINGS_TAB_COUNT {
-								if rect_contains(set_g.nav_rects[ni], ev.x, ev.y) {
-									if ni != g_app.settings_tab do g_app.settings_scroll.offset = 0
-									g_app.settings_tab = ni
-									if ni == 3 && g_app.client.connected {
+							for r, tab in set_g.nav_rects {
+								if rect_contains(r, ev.x, ev.y) {
+									if tab != g_app.settings_tab do g_app.settings_scroll.offset = 0
+									g_app.settings_tab = tab
+									if tab == .Events && daemon_client_connected(&g_app.client) {
 										_ = daemon_client_events_fetch(&g_app.client)
 									}
 									break
@@ -6018,7 +5900,7 @@ app_frame :: proc "c" (
 			}
 
 			if update_note_mouse_down(&g_app, sb_interactive, ev.x, ev.y) do continue // update_ready.odin
-			if feature_tips_mouse_down(&g_app, ev.x, ev.y) do continue // feature_tips.odin
+			if on_sheet && feature_tips_mouse_down(&g_app, ev.x, ev.y) do continue // feature_tips.odin
 
 			// 2. Sidebar drag-resize seam check first when pinned open!
 			if g_app.sidebar_open && rect_contains(lay.resize_seam_r, ev.x, ev.y) {
@@ -6079,7 +5961,9 @@ app_frame :: proc "c" (
 					if rect_contains(sg.group_hdr_r[grp], ev.x, ev.y) {
 						bh := max(24.0, sg.group_end_y[grp] - sg.group_lbl_y[grp])
 						bw := sg.group_plus_r[grp].x + sg.group_plus_r[grp].w - sg.group_hdr_r[grp].x
+						sb_settle_hand_over(&g_app)
 						g_app.sb_drag = Sidebar_Drag_State{
+							phase    = Sidebar_Drag_Press{},
 							kind     = .Group,
 							src_idx  = grp,
 							orig_idx = grp,
@@ -6132,7 +6016,9 @@ app_frame :: proc "c" (
 									} else {
 										// Arm drag WITHOUT switching active_agent yet so dragging out splits onto the CURRENT session!
 										// Clean clicks without dragging select the session immediately on Mouse_Up!
+										sb_settle_hand_over(&g_app)
 										g_app.sb_drag = Sidebar_Drag_State{
+											phase      = Sidebar_Drag_Press{},
 											kind       = .Agent,
 											src_idx    = row.agent_idx,
 											orig_idx   = row.agent_idx,
@@ -6157,7 +6043,7 @@ app_frame :: proc "c" (
 									seg := split_segment_rect(row.r, sp.pane_count, pi)
 									if rect_contains(seg, ev.x, ev.y) {
 										if rect_contains(split_segment_close_rect(seg), ev.x, ev.y) {
-											split_remove_pane(&g_app, row.split_idx, pi)
+											sbc_close_pane(&g_app, row.split_idx, pi)
 										} else if !split_is_draft(sp, pi) && rename_double_click(&g_app, sp.panes[pi], ev, seg.x + 22, seg.x + seg.w - 18, size_metrics(g_app.size_tier).cap_pt) {
 											// session_rename.odin
 										} else {
@@ -6192,6 +6078,8 @@ app_frame :: proc "c" (
 				diri_os_begin_titlebar_drag()
 				continue
 			}
+
+			if !on_sheet do continue // the rest of the peeking sidebar's card
 
 			// 4. Workspace clicks
 			if bc_handle_click(&g_app, active_si, is_home, ev.x, ev.y) do continue // pane breadcrumbs (breadcrumb.odin)
@@ -6250,12 +6138,17 @@ app_frame :: proc "c" (
 						focus_split_pane(&g_app, active_si, pi)
 						if ev.y <= titlebar_bottom {
 							diri_os_begin_titlebar_drag()
+						} else {
+							split_press_select(&g_app, active_si, pi, hdr_h, ev)
 						}
 						handled_split_hdr = true
 						break
 					}
 				}
 				if handled_split_hdr do continue
+			}
+			if !is_home && !active_no_composer && active_si < 0 && cvoice_header_click(&g_app, active_tid, ev.x, ev.y) {
+				continue
 			}
 			if !is_home && !active_no_composer && active_si < 0 && cua_computer_click(&g_app, active_tid, ev.x, ev.y) {
 				continue
@@ -6269,16 +6162,8 @@ app_frame :: proc "c" (
 				}) {
 					trigger_overlay_entrance(&g_app)
 				}
-			} else if ev.y <= titlebar_bottom && !(is_home && (rect_contains(lg.project_pill_r, ev.x, ev.y) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, ev.x, ev.y)))) {
+			} else if ev.y <= titlebar_bottom && !(is_home && (rect_contains(lg.project_pill_r, ev.x, ev.y) || rect_contains(lg.machine_pill_r, ev.x, ev.y) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, ev.x, ev.y)))) {
 				diri_os_begin_titlebar_drag()
-			} else if !active_no_composer && g_app.mention_popup.open && rect_contains(g_app.mention_popup.popup_rect, ev.x, ev.y) {
-				for mi in 0 ..< g_app.mention_popup.candidate_count {
-					if rect_contains(g_app.mention_popup.item_rects[mi], ev.x, ev.y) {
-						mention_apply_completion(&g_app.composer_field, &g_app.mention_popup, mi)
-						g_app.beh.focused_id = ID_COMPOSER_INPUT
-						break
-					}
-				}
 			} else if !active_no_composer && cvoice_click(&g_app, &g_app.composer_voice_hit, ev.x, ev.y) {
 				// before "+": while dictating, "+" is hidden under the dictation controls (composer_voice.odin)
 			} else if !active_no_composer && !dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, ev.x, ev.y) {
@@ -6289,6 +6174,7 @@ app_frame :: proc "c" (
 				}
 				g_app.beh.focused_id = ID_COMPOSER_INPUT
 			} else if !active_no_composer && (rect_contains(mode_btn_r, ev.x, ev.y) || (model_notice.change.w > 0 && rect_contains(model_notice.change, ev.x, ev.y))) {
+				mode_popup_r = model_picker_popup_rect(mode_btn_r, model_cat, width, height)
 				if behavior_open_overlay(&g_app.beh, Overlay_Layer{
 					id = ID_MODE_MENU, kind = .Dropdown,
 					bounds = mode_popup_r, trigger_bounds = mode_btn_r,
@@ -6299,7 +6185,7 @@ app_frame :: proc "c" (
 					trigger_overlay_entrance(&g_app)
 				}
 			} else if !is_home && active_live != nil && g_app.events_view.taint_hit.reset_r.w > 0 && rect_contains(g_app.events_view.taint_hit.reset_r, ev.x, ev.y) {
-				if g_app.client.connected {
+				if daemon_client_connected(&g_app.client) {
 					_ = daemon_client_events_reset_taint(&g_app.client, active_live.id)
 				}
 			} else if !active_no_composer && !is_home && ask_ui_click(&g_app, ev.x, ev.y) { // ask_ui.odin
@@ -6311,17 +6197,17 @@ app_frame :: proc "c" (
 						rh := g_app.composer_followup_hit.rows[ri]
 						if rh.queue_idx < 0 || rh.queue_idx >= len(active_live.queued) do continue
 						if rect_contains(rh.steer_r, ev.x, ev.y) {
-							if g_app.client.connected {
+							if daemon_client_connected(&g_app.client) {
 								daemon_client_steer_queued(&g_app.client, active_live.id, active_live.queued[rh.queue_idx].id)
 								chat_follow_on_send(&g_app, active_live.id, len(active_live.messages))
 							}
 							break
 						} else if rect_contains(rh.remove_r, ev.x, ev.y) {
-							if g_app.client.connected {
+							if daemon_client_connected(&g_app.client) {
 								daemon_client_remove_queued(&g_app.client, active_live.id, active_live.queued[rh.queue_idx].id)
 							}
 							break
-						} else if rect_contains(rh.edit_r, ev.x, ev.y) || rect_contains(rh.row_r, ev.x, ev.y) {
+						} else if rect_contains(rh.row_r, ev.x, ev.y) {
 							_ = edit_queued_message_in_composer(&g_app, active_live.id, rh.queue_idx)
 							break
 						}
@@ -6335,11 +6221,9 @@ app_frame :: proc "c" (
 				if comp.stop && !has_draft { // Stop also stops tagged agents (group_chat.odin)
 					stop_active_agent(&g_app)
 				} else if len(txt) > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 {
-					ov := "auto"
-					if comp.busy && (ev.mods & MOD_CMD) != 0 {
-						ov = (g_app.followup_mode == .Steer) ? "queue" : "steer"
-					}
-					submit_prompt(&g_app, txt, false, ov)
+					mode: Maybe(Followup_Mode)
+					if comp.busy && (ev.mods & MOD_CMD) != 0 do mode = followup_other(g_app.followup_mode)
+					submit_prompt(&g_app, txt, false, mode)
 				}
 			} else if !active_no_composer && rect_contains(comp_r, ev.x, ev.y) {
 				removed_att := false
@@ -6359,13 +6243,13 @@ app_frame :: proc "c" (
 				}
 			} else if is_home {
 				want_split := (ev.mods & MOD_SHIFT) != 0
-				if remote_machine_chip_click(&g_app, lg.machine_pill_r, ev.x, ev.y) {
-					// remote_ui.odin: cycles This Mac / hosts
+				if rect_contains(lg.machine_pill_r, ev.x, ev.y) {
+					ckm_open(&g_app, .Machine, lg.machine_pill_r, width, height) // remote_checkout.odin
 				} else if rect_contains(lg.project_pill_r, ev.x, ev.y) {
 					trigger_bg_discovery_if_needed()
 					pp_open(&g_app, lg.project_pill_r, width, height) // project_picker.odin
 				} else if lg.has_checkout && rect_contains(lg.checkout_pill_r, ev.x, ev.y) {
-					ckm_open(&g_app, lg.checkout_pill_r, width, height) // remote_checkout.odin
+					ckm_open(&g_app, .Branch, lg.checkout_pill_r, width, height) // remote_checkout.odin
 				} else {
 					clicked_chip := false
 					for i in 0 ..< lg.row1_count {
@@ -6406,6 +6290,10 @@ app_frame :: proc "c" (
 						bt.editing_url = false
 					}
 				}
+			} else if !is_home && active_is_phone && rect_contains(term_vp, ev.x, ev.y) {
+				if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil {
+					_ = phone_pane_handle_mouse_down(&g_app, pp, ev.x, ev.y, width, height)
+				}
 			} else if !is_home && active_is_note && rect_contains(term_vp, ev.x, ev.y) {
 				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
 					_, tchg := note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec)
@@ -6420,27 +6308,36 @@ app_frame :: proc "c" (
 					_ = term_handle_mouse_down(ts, term_vp, ev, max(1, int(ev.key)))
 				}
 			} else if !is_home && !active_no_composer && rect_contains(chat_vp, ev.x, ev.y) {
-				if active_si < 0 && msg_scroller_handle_event(&g_app.msg_scroller, ev, chat_vp, &g_app.chat_scroll, &g_app.auto_scroll_chat, g_app.beh.overlay_count > 0) {
+				if active_si < 0 && msg_scroller_handle_event(&g_app.msg_scroller, ev, chat_vp, &g_app.chat_scroll, &g_app.chat_follow, g_app.beh.overlay_count > 0) {
 					continue
 				}
-				active_scroll := (active_si >= 0) ? &g_app.split_vis.pane_scrolls[g_app.splits[active_si].focused] : &g_app.chat_scroll
+				active_scroll := chat_active_scroll(&g_app)
 				if (active_si >= 0 || !g_app.msg_scroller.overflowing) && scroll_area_pointer_down(active_scroll, chat_vp, ev.x, ev.y) {
 					continue
 				}
 				handled_chat := false
 				// 0. Inline visual card Source/Visual toggle buttons (visual_render.odin)
-				if visual_handle_click(ev.x, ev.y) {
+				if visual_handle_click(cev.x, cev.y) {
+					handled_chat = true
+				}
+				// 0b. Wrap on code blocks (words_code.odin): the block stays under the pointer, the chat grows below it
+				for wh in g_app.words_wi.wraps[:g_app.words_wi.wrap_count] {
+					if handled_chat || !rect_contains(wh.r, cev.x, cev.y) do continue
+					code_wrap_toggle(wh.key)
+					g_app.words_sel = {} // the text under the selection moved
+					chat_follow_hold(&g_app, ev.y)
+					chat_follow_pane_hold(&g_app)
 					handled_chat = true
 				}
 				// 1. Code block / LaTeX block Copy buttons (copies directly to macOS clipboard!)
 				for ci in 0 ..< g_app.words_wi.copy_count {
 					if handled_chat do break
 					cp := g_app.words_wi.copies[ci]
-					if rect_contains(cp.r, ev.x, ev.y) {
+					if rect_contains(cp.r, cev.x, cev.y) {
 						if len(cp.text) > 0 {
 							diri_os_clipboard_set(raw_data(cp.text), i32(len(cp.text)))
 						}
-						g_app.code_copied = true
+						words_mark_copied(cp.key, cp.y_doc) // words_code.odin
 						handled_chat = true
 						break
 					}
@@ -6449,16 +6346,16 @@ app_frame :: proc "c" (
 				if !handled_chat {
 					for li in 0 ..< g_app.words_wi.link_count {
 						lk := g_app.words_wi.links[li]
-						if rect_contains(lk.r, ev.x, ev.y) {
+						if rect_contains(lk.r, cev.x, cev.y) {
 							if lk.image.w > 0 && ev.mods == 0 {
-								zoom_open_image(lk.url, ZOOM_KEY_MARKDOWN | u64(li), lk.image, false, 10)
+								zoom_open_image(lk.url, ZOOM_KEY_MARKDOWN | u64(li), lk.image, false, 10, chat_vp)
 							} else if cua_rec_is_url(lk.url) {
 								_ = cua_rec_modal_open(&g_app, cua_rec_id_from_url(lk.url), width, height)
 							} else if file_link_is_local(lk.url) {
 								// A file in the project opens in the Files pane at its line (file_links.odin);
 								// anything else local still goes to the default app.
 								link_cwd, _ := prt_thread_location(&g_app)
-								if !file_link_open(&g_app, lk.url, link_cwd) && !strings.has_prefix(lk.url, FILE_LINK_SCHEME) {
+								if !file_link_open(&g_app, lk.url, link_cwd, .Open_Url) && !strings.has_prefix(lk.url, FILE_LINK_SCHEME) {
 									diri_os_open_url(strings.clone_to_cstring(lk.url, context.temp_allocator))
 								}
 							} else {
@@ -6469,37 +6366,42 @@ app_frame :: proc "c" (
 						}
 					}
 				}
+				if !handled_chat && user_fold_click(&g_app, active_live, active_scroll, chat_vp, cev.x, cev.y) do handled_chat = true // user_fold.odin
 				// 2b. Per-message Fluid Thinking Steps disclosure toggle!
 				if !handled_chat && active_live != nil {
 					for si in 0 ..< g_app.steps_hit_count {
 						sh := g_app.steps_hits[si]
-						if sh.toggle_r.w > 0 && rect_contains(sh.toggle_r, ev.x, ev.y) {
+						if sh.toggle_r.w > 0 && rect_contains(sh.toggle_r, cev.x, cev.y) {
 							if sh.msg_idx >= 0 && sh.msg_idx < len(active_live.messages) {
 								ms := &active_live.messages[sh.msg_idx]
 								is_last := (sh.msg_idx == len(active_live.messages) - 1)
 								cur_open := msg_steps_is_open(ms, active_live.running && is_last)
 								ms.steps_user_toggled = true
 								ms.steps_expanded = !cur_open
-								chat_follow_hold(&g_app)
+								chat_follow_hold(&g_app, ev.y)
 								handled_chat = true
 							}
 							break
 						}
 					}
 				}
-				if !handled_chat && work_log_handle_click(ev.x, ev.y) { // work_log.odin: a folded group
-					chat_follow_hold(&g_app)
+				if !handled_chat && tool_drawer_handle_click(&g_app, cev.x, cev.y) { // tool_inspector.odin: Copy/Open/Changes
+					chat_follow_hold(&g_app, ev.y)
 					handled_chat = true
 				}
-				if !handled_chat && subagents_handle_click(ev.x, ev.y) { // subagents.odin
-					chat_follow_hold(&g_app)
+				if !handled_chat && work_log_handle_click(cev.x, cev.y) { // work_log.odin: a folded group or inspectable step
+					chat_follow_hold(&g_app, ev.y)
+					handled_chat = true
+				}
+				if !handled_chat && subagents_handle_click(cev.x, cev.y) { // subagents.odin
+					chat_follow_hold(&g_app, ev.y)
 					handled_chat = true
 				}
 				// 2c. Clickable iMessage cross-agent reply quote bar -> jump to indented child session!
 				if !handled_chat {
 					for ri in 0 ..< g_app.reply_hit_count {
 						rh := &g_app.reply_hits[ri]
-						if rh.r.w > 0 && rect_contains(rh.r, ev.x, ev.y) && rh.child_tid_len > 0 {
+						if rh.r.w > 0 && rect_contains(rh.r, cev.x, cev.y) && rh.child_tid_len > 0 {
 							target_cid := string(rh.child_tid_buf[:rh.child_tid_len])
 							for ai in 0 ..< g_app.agent_count {
 								if agent_id(&g_app.agents[ai]) == target_cid {
@@ -6512,60 +6414,21 @@ app_frame :: proc "c" (
 						}
 					}
 				}
-				if !handled_chat && steps_toggle_r.w > 0 && rect_contains(steps_toggle_r, ev.x, ev.y) {
-					g_app.steps_expanded = !g_app.steps_expanded
-					handled_chat = true
-				} else if !handled_chat && code_copy_r.w > 0 && rect_contains(code_copy_r, ev.x, ev.y) {
-					g_app.code_copied = true
-					handled_chat = true
-				}
 				// 3. Single-click drag, double-click word, triple-click full line selection!
 				if !handled_chat {
 					clicks := int(ev.key)
 					if clicks == 2 {
-						_ = words_select_word_at(&g_app.words_wi, &g_app.words_sel, ev.x, ev.y)
+						_ = words_select_word_at(&g_app.words_wi, &g_app.words_sel, cev.x, cev.y)
 					} else if clicks >= 3 {
-						_ = words_select_line_at(&g_app.words_wi, &g_app.words_sel, ev.x, ev.y)
+						_ = words_select_line_at(&g_app.words_wi, &g_app.words_sel, cev.x, cev.y)
 					} else {
-						g_app.words_sel = Words_Selection{
-							active   = true,
-							dragging = true,
-							ax       = ev.x,
-							ay       = ev.y + g_app.chat_scroll.offset,
-							fx       = ev.x,
-							fy       = ev.y + g_app.chat_scroll.offset,
-						}
-					}
-				}
-				if !handled_chat && active_live == nil && !g_app.ask_q.submitted {
-					if rect_contains(ask_hit.skip_rect, ev.x, ev.y) {
-						if g_app.ask_q.step == 0 {
-							g_app.ask_q.step = 1
-						} else {
-							g_app.ask_q.submitted = true
-						}
-					} else if g_app.ask_q.step > 0 && rect_contains(ask_hit.back_rect, ev.x, ev.y) {
-						g_app.ask_q.step = 0
-					} else if rect_contains(ask_hit.next_rect, ev.x, ev.y) {
-						if g_app.ask_q.step == 0 {
-							g_app.ask_q.step = 1
-						} else {
-							g_app.ask_q.submitted = true
-						}
-					} else if ask_hit.other_rect.w >= 96 && rect_contains(ask_hit.other_rect, ev.x, ev.y) {
-						g_app.beh.focused_id = ID_ASK_OTHER_INPUT
-					} else {
-						for oi in 0 ..< 3 {
-							if rect_contains(ask_hit.option_rects[oi], ev.x, ev.y) {
-								g_app.ask_q.selected[g_app.ask_q.step] = oi
-								break
-							}
-						}
+						words_sel_begin(&g_app.words_sel, ev.x, ev.y, active_scroll.offset)
 					}
 				}
 			}
 		}
 	}
+	row_refs_tick(&g_app) // row_refs.odin
 	g_haptic_pointer = false // haptics.odin: what happens outside the events isn't the pointer's
 
 	perf_lap(.Events)
@@ -6585,26 +6448,37 @@ app_frame :: proc "c" (
 	anim |= spring_step(&g_app.overlay_scale, dt, 0.13)
 	anim |= spring_step(&g_app.send_btn_scale, dt, 0.10)
 	anim |= composer_height_step(dt) // composer_split.odin
+	if g_app.zoom_toast_timer > 0 {
+		g_app.zoom_toast_timer = max(0, g_app.zoom_toast_timer - dt)
+		anim = true // and the frame that clears it
+	}
+	anim |= user_fold_step(&g_app, dt) // user_fold.odin
 	anim |= update_note_frame(&g_app, lay.sidebar_full_w - 24.0, dt) // update_ready.odin
 
 	sm = size_metrics(g_app.size_tier)
+	chat_sm := size_metrics_chat(g_app.size_tier)
 	lay = compute_shell_layout(width, height, g_app.sidebar_side, g_app.sidebar_width, g_app.sidebar_open_sp.value, g_app.sidebar_side_sp.value)
 	peek_r = compute_peek_card_rect(width, height, g_app.sidebar_side, lay.sidebar_full_w, g_app.peek_sp.value)
 
 	home_draft_frame_sync(&g_app)
+	thread_draft_bind(&g_app) // and so may an event
 	pinned_sg := compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r)
 	peek_sg := compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
 	active_sg := g_app.sidebar_open ? &pinned_sg : &peek_sg
 	g_app.sidebar_scroll.content_h = active_sg.content_h
 
-	if sidebar_reveal_step(&g_app, g_app.sidebar_open ? &pinned_sg : &peek_sg) { // session_rename.odin
+	sb_moving := scroll_area_step(&g_app.sidebar_scroll, active_sg.list_vp_r.h, dt) || g_app.sidebar_scroll.over != 0 // scroll_physics.odin
+	anim |= sb_moving
+	sb_moving |= sb_anchor_frame(&g_app, active_sg) // sidebar_anchor.odin
+	g_app.sbg.kicked = {}
+	if sidebar_reveal_step(&g_app, active_sg) || sb_moving { // session_rename.odin
 		pinned_sg = compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r)
 		peek_sg = compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
 	}
 	anim |= g_app.sb_reveal > 0
 
 	// Smooth top/bottom edge auto-scroll during sidebar drag (with live cross-project & sibling reorder!)
-	if g_app.sb_drag.active && !g_app.sb_drag.detached {
+	if sb_drag_lifted(&g_app.sb_drag) {
 		vel := drag_edge_autoscroll_velocity(active_sg.list_vp_r, g_app.mouse_y)
 		if vel != 0.0 {
 			max_s := max(0.0, g_app.sidebar_scroll.content_h - active_sg.list_vp_r.h)
@@ -6623,52 +6497,35 @@ app_frame :: proc "c" (
 
 	// Step Dia-style per-row & per-project displacement springs + split morph/drop-zone/follow-through springs!
 	for gi in 0 ..< g_app.group_count {
-		anim |= spring_step(&g_app.groups[gi].y_off_sp, dt, 0.16)
+		anim |= spring_step(&g_app.groups[gi].y_off_sp, dt, 0.16, eps = SPRING_EPS_PX)
 	}
 	for ai in 0 ..< g_app.agent_count {
-		anim |= spring_step(&g_app.agents[ai].y_off_sp, dt, 0.15)
+		anim |= spring_step(&g_app.agents[ai].y_off_sp, dt, 0.15, eps = SPRING_EPS_PX)
 	}
 	anim |= sb_swipe_tick(&g_app, dt) // sidebar_swipe.odin: a released row springs home
 	fw_anim := spring_step(&g_app.full_width_sp, dt, 0.16)
 	anim |= fw_anim
 	anim |= spring_step(&g_app.split_vis.morph_sp, dt, 0.15)
-	anim |= spring_step(&g_app.split_vis.zone_x_sp, dt, 0.15)
-	anim |= spring_step(&g_app.split_vis.zone_w_sp, dt, 0.15)
+	anim |= spring_step(&g_app.split_vis.zone_x_sp, dt, 0.15, eps = SPRING_EPS_PX)
+	anim |= spring_step(&g_app.split_vis.zone_y_sp, dt, 0.15, eps = SPRING_EPS_PX)
+	anim |= spring_step(&g_app.split_vis.zone_w_sp, dt, 0.15, eps = SPRING_EPS_PX)
+	anim |= spring_step(&g_app.split_vis.zone_h_sp, dt, 0.15, eps = SPRING_EPS_PX)
 	anim |= spring_step(&g_app.split_vis.zone_alpha_sp, dt, 0.12)
-	anim |= spring_step(&g_app.split_vis.lag_x_sp, dt, 0.20)
-	anim |= spring_step(&g_app.split_vis.lag_y_sp, dt, 0.20)
-	if g_app.sb_drag.active || g_app.sb_drag.settling {
-		lift_a := spring_step(&g_app.sb_drag.lift_sp, dt, 0.12)
-		anim |= lift_a
-		if g_app.sb_drag.settling {
-			if g_app.sb_drag.kind == .Agent {
-				if rr, ok := sidebar_find_agent_rect(active_sg, g_app.sb_drag.src_idx); ok {
-					g_app.sb_drag.settle_x_sp.target = rr.x
-					g_app.sb_drag.settle_y_sp.target = rr.y
-				}
-			} else if g_app.sb_drag.kind == .Group && g_app.sb_drag.src_idx >= 0 && g_app.sb_drag.src_idx < active_sg.group_count {
-				g_app.sb_drag.settle_x_sp.target = active_sg.group_hdr_r[g_app.sb_drag.src_idx].x
-				g_app.sb_drag.settle_y_sp.target = active_sg.group_lbl_y[g_app.sb_drag.src_idx]
-			}
-			sx_a := spring_step(&g_app.sb_drag.settle_x_sp, dt, 0.14)
-			sy_a := spring_step(&g_app.sb_drag.settle_y_sp, dt, 0.14)
-			g_app.sb_drag.cur_x = g_app.sb_drag.settle_x_sp.value
-			g_app.sb_drag.cur_y = g_app.sb_drag.settle_y_sp.value
-			anim |= sx_a || sy_a
-			if !sx_a && !sy_a && !lift_a && g_app.sb_drag.lift_sp.value < 0.01 && g_app.split_vis.morph_sp.value < 0.01 {
-				g_app.sb_drag = {}
-			}
-		}
-	}
+	for limit, k in ([2]f32{10, 8}) do anim |= lag_step(&g_app.split_vis.lag[k], g_app.split_vis.lag_moved[k], dt, limit)
+	g_app.split_vis.lag_moved = {}
+	if sb_drag_active(&g_app.sb_drag) do anim |= spring_step(&g_app.sb_drag.lift_sp, dt, 0.12)
+	anim |= sb_settle_step(&g_app, active_sg, &g_app.sb_settle, dt) // sidebar_drag_settle.odin
+	anim |= sb_settle_step(&g_app, active_sg, &g_app.sb_drag, dt)
 
 	sheet = lay.sheet_r
 	sb_toggle_r = Rect{sheet.x + lay.sheet_hdr_x, hdr_cy - 14.0, 28, 28}
 	is_home = g_app.active_agent < 0 || g_app.active_agent >= g_app.agent_count
-	active_is_term = !is_home && g_app.agents[g_app.active_agent].kind == .Terminal
-	active_is_browser = !is_home && g_app.agents[g_app.active_agent].kind == .Browser
-	active_is_note = !is_home && g_app.agents[g_app.active_agent].kind == .Note
-	active_is_diff = !is_home && g_app.agents[g_app.active_agent].kind == .Diff
-	active_no_composer = active_is_term || active_is_browser || active_is_note || active_is_diff
+	active_is_term = !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Terminal
+	active_is_browser = !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Browser
+	active_is_phone = !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Phone
+	active_is_note = !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Note
+	active_is_diff = !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Diff
+	active_no_composer = active_is_term || active_is_browser || active_is_phone || active_is_note || active_is_diff
 	active_si = split_active_index(&g_app)
 
 	// Recompute ALL tab-dependent layout & model state AFTER events so Frame 0 of any tab switch has ZERO layout shift!
@@ -6716,22 +6573,18 @@ app_frame :: proc "c" (
 		need_split_measure := (g_app.active_agent != pre_ev_agent) || g_app.resizing_sidebar || g_app.split_vis.resizing_div >= 0 || fw_anim
 		for pi in 0 ..< sp.pane_count {
 			ai := sp.panes[pi]
-			if ai < 0 || ai >= g_app.agent_count || g_app.agents[ai].kind != .Chat do continue
+			if ai < 0 || ai >= g_app.agent_count || row_kind(&g_app.agents[ai]) != .Chat do continue
 			pa := &g_app.agents[ai]
 			p_live := app_store_thread_for_agent(&g_app, ai)
 			p_scroll := &g_app.split_vis.pane_scrolls[pi]
 			p_vp := g_app.split_vis.pane_vp_rects[pi]
-			if need_split_measure || g_app.split_vis.pane_auto_scroll[pi] || p_scroll.content_h <= 1.0 {
-				p_scroll.content_h = measure_chat_content_height(&g_app, pa, p_live, g_app.split_vis.pane_comp_rects[pi].w, sm, &th, true, code_lines[:])
-			}
-			max_off := max(0.0, p_scroll.content_h - p_vp.h)
 			if g_app.split_vis.pane_auto_scroll[pi] do pa.saved_follow = true
+			coasting := p_scroll.coast > 0
+			anim |= scroll_area_step(p_scroll, p_vp.h, dt) // scroll_physics.odin
+			if coasting && !pa.saved_follow do pa.saved_follow = chat_follow_near_bottom(p_scroll.offset, p_scroll.content_h, p_vp.h)
+			p_lay := chat_lay(&g_split_h_cache[pi], g_app.split_vis.pane_comp_rects[pi].w, chat_sm, true)
+			chat_place(&g_app, pa, p_live, &p_lay, p_scroll, pi == sp.focused ? &g_app.words_sel : nil, p_vp.h, &th, pa.saved_follow && !p_scroll.dragging, false, need_split_measure || g_app.split_vis.pane_auto_scroll[pi]) // chat_anchor.odin
 			g_app.split_vis.pane_auto_scroll[pi] = false
-			if pa.saved_follow && !p_scroll.dragging {
-				p_scroll.offset = max_off
-			} else {
-				p_scroll.offset = clamp(p_scroll.offset, 0.0, max_off)
-			}
 			pa.saved_scroll_offset = p_scroll.offset
 			pa.has_saved_scroll = true
 		}
@@ -6743,6 +6596,7 @@ app_frame :: proc "c" (
 		if !is_home do ap_card_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
 		if !is_home do ap_card_pad += gemini_banner(active_live, comp_r, 0, g_app.locale).pad
 		if !is_home do ap_card_pad += sub_dock_pad(active_live) // subagent_dock.odin
+		if !is_home do ap_card_pad += todo_dock_pad(active_live) // agent_events_ui.odin
 		chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - (q_tray_pad + ap_card_pad) - (sheet.y + hdr_h + 1) - 12)}
 		term_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
 		if term_vp.w >= 40 && term_vp.h >= 30 do g_app.last_term_vp = term_vp
@@ -6753,51 +6607,59 @@ app_frame :: proc "c" (
 			a := &g_app.agents[g_app.active_agent]
 			g_app.last_chat_vp_h = chat_vp.h
 			need_measure := (g_app.active_agent != pre_ev_agent) || g_app.chat_scroll.content_h <= 1.0 || g_app.resizing_sidebar || fw_anim
-			if need_measure {
-				mh := measure_chat_content_height(&g_app, a, active_live, col_w, sm, &th, false, code_lines[:], g_app.reply_inset)
-				g_app.chat_scroll.content_h = g_app.anchor_last_turn ? max(mh, g_app.chat_scroll.content_h) : mh
-			}
-			max_off := max(0.0, g_app.chat_scroll.content_h - chat_vp.h)
-			if g_app.msg_scroller.scroll_target_active {
-				anim |= msg_scroller_step_scroll(&g_app.msg_scroller, &g_app.chat_scroll, chat_vp.h, dt)
-				g_app.auto_scroll_chat = false
-			} else if (g_app.auto_scroll_chat && !daemon_synced) || (g_app.follow_chat_bottom && !g_app.chat_scroll.dragging) {
-				g_app.chat_scroll.offset = max_off
-				g_app.auto_scroll_chat = false
-				g_app.follow_chat_bottom = true
-			} else {
-				g_app.chat_scroll.offset = clamp(g_app.chat_scroll.offset, 0.0, max_off)
-			}
+			cf := &g_app.chat_follow
+			coasting := g_app.chat_scroll.coast > 0
+			anim |= scroll_area_step(&g_app.chat_scroll, chat_vp.h, dt) // scroll_physics.odin
+			if _, reading := cf.mode.(Chat_Read); reading && coasting && chat_follow_near_bottom(g_app.chat_scroll.offset, g_app.chat_scroll.content_h, chat_vp.h) do cf.mode = Chat_End{}
+			lay := chat_lay(&g_app.chat_h_cache, col_w, chat_sm, false, g_app.reply_inset)
+			chat_place(&g_app, a, active_live, &lay, &g_app.chat_scroll, &g_app.words_sel, chat_vp.h, &th, chat_following(cf) && !g_app.chat_scroll.dragging, chat_gliding(cf), need_measure) // chat_anchor.odin
+			anim |= chat_follow_glide_step(cf, &g_app.chat_scroll, chat_vp.h, dt)
 			a.saved_scroll_offset = g_app.chat_scroll.offset
 			a.has_saved_scroll = true
 		}
-		// Smooth top/bottom edge auto-scroll while dragging chat text selection!
-		if words_sel_pulled(&g_app.words_sel) && !is_home && !active_no_composer {
-			vel := drag_edge_autoscroll_velocity(chat_vp, g_app.mouse_y, 38.0)
-			if vel < 0.0 do g_app.follow_chat_bottom = false // selecting upward: stop following (chat_follow.odin)
-			if vel != 0.0 {
-				max_off := max(0.0, g_app.chat_scroll.content_h - chat_vp.h)
-				new_off := clamp(g_app.chat_scroll.offset + vel * dt, 0.0, max_off)
-				if abs(new_off - g_app.chat_scroll.offset) > 0.01 {
-					g_app.chat_scroll.offset = new_off
-					g_app.words_sel.fy = g_app.mouse_y + g_app.chat_scroll.offset
-					anim = true
-				}
+	}
+	// Smooth top/bottom edge auto-scroll while dragging chat text selection, in a split's pane too.
+	if words_sel_pulled(&g_app.words_sel) && !is_home && !active_no_composer {
+		vel := drag_edge_autoscroll_velocity(chat_vp, g_app.mouse_y, 38.0)
+		if vel < 0.0 do g_app.chat_follow.mode = Chat_Read{} // selecting upward: stop following (chat_follow.odin)
+		if vel != 0.0 {
+			sc := chat_active_scroll(&g_app)
+			max_off := max(0.0, sc.content_h - chat_vp.h)
+			new_off := clamp(sc.offset + vel * dt, 0.0, max_off)
+			if abs(new_off - sc.offset) > 0.01 {
+				sc.offset = new_off
+				g_app.words_sel.fy = g_app.mouse_y + scroll_shown(sc)
+				if active_si >= 0 do chat_follow_pane_moved(&g_app, active_si, g_app.splits[active_si].focused, -vel)
+				anim = true
+			}
+		}
+	}
+	// Smooth top/bottom edge auto-scroll while dragging a local terminal selection, in a split's pane too.
+	if !is_home && active_is_term && g_app.beh.overlay_count == 0 {
+		if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil {
+			if term_step_drag_autoscroll(ts, term_vp, g_app.mouse_x, g_app.mouse_y, dt) {
+				anim = true
 			}
 		}
 	}
 	for ai in 0 ..< g_app.agent_count {
 		// Elapsed labels of a thinking thread tick while it is on screen; off screen only its
 		// working mark moves, and Core Animation runs that (ca_marks.odin).
-		if g_app.agents[ai].is_thinking && app_thread_on_screen(agent_id(&g_app.agents[ai])) {
+		if row_working(&g_app.agents[ai]) && app_thread_on_screen(agent_id(&g_app.agents[ai])) {
 			idle_label_tick_seconds() // idle_ticks.odin: the label changes once a second, not 20x
 			break
 		}
 	}
 
-	mx, my := g_app.mouse_x, g_app.mouse_y
-	overlay_covered := modal_above_overlays()
-	blocked := g_app.beh.overlay_count > 0 || overlay_covered
+	// The pointer, as each layer sees it (layers.odin). `mx`, `my` are the sheet's.
+	raw_mx, raw_my := g_app.mouse_x, g_app.mouse_y
+	glass_observe_pointer(events[:event_count], raw_mx, raw_my, width, height) // glass_experiment.odin
+	mx, my := layer_mouse(&g_app, .Sheet, raw_mx, raw_my)
+	overlay_covered := layer_blocked(&g_app, .Overlays)
+	blocked := layer_blocked(&g_app, .Sheet)
+	sb_layer: Layer = g_app.sidebar_open ? .Sheet : .Sidebar_Peek
+	sb_mx, sb_my := layer_mouse(&g_app, sb_layer, raw_mx, raw_my)
+	sb_blocked := layer_blocked(&g_app, sb_layer)
 	sent_inline_frame(mx, my, blocked) // inline_images.odin: hover link between sent anchors and thumbnails
 
 	// Fluid Hover: Sidebar (pinned OR peeked!) + Dia Split Hover Popover detection
@@ -6806,9 +6668,9 @@ app_frame :: proc "c" (
 	hov_split := -1
 	hov_split_r: Rect
 	sb_visible := (g_app.sidebar_open && g_app.sidebar_open_sp.value > 0.85) || (!g_app.sidebar_open && g_app.peek_sp.value > 0.7)
-	if !blocked && sb_visible && !g_app.sb_drag.active && !g_app.sb_drag.settling && rect_contains(active_sg.list_vp_r, mx, my) {
+	if !sb_blocked && sb_visible && !sb_drag_floating(&g_app.sb_drag) && rect_contains(active_sg.list_vp_r, sb_mx, sb_my) {
 		for ri in 0 ..< active_sg.row_count {
-			if rect_contains(active_sg.rows[ri].r, mx, my) {
+			if rect_contains(active_sg.rows[ri].r, sb_mx, sb_my) {
 				if active_sg.rows[ri].kind == .Split {
 					hov_split = active_sg.rows[ri].split_idx
 					hov_split_r = active_sg.rows[ri].r
@@ -6821,20 +6683,24 @@ app_frame :: proc "c" (
 		}
 	}
 	_, _ = hov_split, hov_split_r // the row hover card (row_card.odin) covers split pills too
-	if sb_hit && rect_contains(active_sg.sbg.scope_r, mx, my) do sb_hit_r = active_sg.sbg.scope_r // project filter button
-	if sb_hit && rect_contains(active_sg.sbg.sched_r, mx, my) do sb_hit_r = active_sg.sbg.sched_r // sched_button.odin
+	anim |= scrollbar_step(active_sg.list_vp_r, &g_app.sidebar_scroll, sb_blocked ? LAYER_AWAY : sb_mx, sb_blocked ? LAYER_AWAY : sb_my, dt)
+	if sb_hit && rect_contains(active_sg.sbg.scope_r, sb_mx, sb_my) do sb_hit_r = active_sg.sbg.scope_r // project filter button
+	if sb_hit && rect_contains(active_sg.sbg.sched_r, sb_mx, sb_my) do sb_hit_r = active_sg.sbg.sched_r // sched_button.odin
 	fluid_hover_target(&g_app.sb_hover, sb_hit_r, sb_hit)
 	anim |= fluid_hover_step(&g_app.sb_hover, dt)
 
 	// Fluid Hover: Settings left nav rail
-	set_g = compute_settings_geom(&g_app, width, height)
+	if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && settings_tab_scrolls(g_app.settings_tab) {
+		anim |= scroll_area_step(&g_app.settings_scroll, settings_general_vp(set_g.pane_r).h, dt)
+	}
+	set_g = settings_geom_frame(&g_app, width, height)
 	snav_r: Rect
 	snav_on := false
 	if !overlay_covered {
 		if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG {
-			for ni in 0 ..< SETTINGS_TAB_COUNT {
-				if rect_contains(set_g.nav_rects[ni], mx, my) {
-					snav_r = set_g.nav_rects[ni]
+			for nr in set_g.nav_rects {
+				if rect_contains(nr, raw_mx, raw_my) {
+					snav_r = nr
 					snav_on = true
 					break
 				}
@@ -6844,52 +6710,58 @@ app_frame :: proc "c" (
 	fluid_hover_target(&g_app.settings_nav_hover, snav_r, snav_on)
 	anim |= fluid_hover_step(&g_app.settings_nav_hover, dt)
 
-	// Fluid Hover: AskUserQuestions
-	aq_hit_r: Rect
-	aq_hit_on := false
-	if !blocked && !is_home && !g_app.ask_q.submitted {
-		for oi in 0 ..< 3 {
-			if ask_hit.option_rects[oi].w > 0 && rect_contains(ask_hit.option_rects[oi], mx, my) {
-				aq_hit_r = ask_hit.option_rects[oi]
-				aq_hit_on = true
-				break
-			}
+	// Fluid Hover: CommandMenu (only rebuild & step while ID_CMD_MENU is actually open)
+	cmd_count = 0
+	if behavior_is_open(&g_app.beh, ID_CMD_MENU) {
+		cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
+		behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
+		cmd_h = 52.0 + 10.0 + cmd_list_height() + 12.0
+		cmd_r = Rect{(width - cmd_w) * 0.5, max(56.0, height * 0.18), cmd_w, cmd_h}
+		cmd_input_r = Rect{cmd_r.x + 38, cmd_r.y + 8, cmd_r.w - 88, 36}
+		folder_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
+		remote_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
+		behavior_set_overlay_bounds(&g_app.beh, ID_CMD_MENU, cmd_r)
+		cmd_sel_r: Rect
+		cmd_sel_on := false
+		if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CMD_MENU && top.roving_index >= 0 && int(top.roving_index) < cmd_count {
+			cmd_layout_follow(int(top.roving_index))
+			cmd_sel_r = cmd_row_rect(cmd_r, int(top.roving_index))
+			cmd_sel_on = true
 		}
+		if cmd_sel_on && !g_app.cmd_hover.active {
+			// Snap highlight cleanly on Frame 1 of palette open (zero 20-frame fade-in lag).
+			g_app.cmd_hover.x = spring_init(cmd_sel_r.x)
+			g_app.cmd_hover.y = spring_init(cmd_sel_r.y)
+			g_app.cmd_hover.w = spring_init(cmd_sel_r.w)
+			g_app.cmd_hover.h = spring_init(cmd_sel_r.h)
+			g_app.cmd_hover.opacity = spring_init(1.0)
+			g_app.cmd_hover.active = true
+		} else {
+			fluid_hover_target(&g_app.cmd_hover, cmd_sel_r, cmd_sel_on)
+			anim |= fluid_hover_step(&g_app.cmd_hover, dt)
+		}
+	} else {
+		cmd_pages_drop_closed(&g_app)
+		g_app.cmd_hover = {}
 	}
-	fluid_hover_target(&g_app.ask_q.hover, aq_hit_r, aq_hit_on)
-	anim |= fluid_hover_step(&g_app.ask_q.hover, dt)
-
-	// Fluid Hover: CommandMenu
-	cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
-	behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
-	cmd_sel_r: Rect
-	cmd_sel_on := false
-	if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CMD_MENU && top.roving_index >= 0 && int(top.roving_index) < cmd_count {
-		cmd_layout_follow(int(top.roving_index))
-		cmd_sel_r = cmd_row_rect(cmd_r, int(top.roving_index))
-		cmd_sel_on = true
-	}
-	fluid_hover_target(&g_app.cmd_hover, cmd_sel_r, cmd_sel_on)
-	anim |= fluid_hover_step(&g_app.cmd_hover, dt)
 
 	// Tooltips (tooltips.odin): controls offer theirs while drawing; these use last frame's rects.
 	sb_toggle_r = Rect{sheet.x + lay.sheet_hdr_x, hdr_cy - 14.0, 28, 28}
 	sidebar_nav_sync(&g_app)
 	sb_nav_r = sidebar_nav_layout(lay, sb_toggle_r, g_app.sidebar_side, hdr_cy)
 	tip_frame_begin(mx, my)
-	tip(sb_toggle_r, tr(g_app.locale, .Tip_Sidebar), keys_symbols(.Sidebar_Toggle), 0, blocked || g_app.resizing_sidebar || g_app.sb_drag.active || g_app.sidebar_peeking)
+	tip(sb_toggle_r, tr(g_app.locale, .Tip_Sidebar), keys_symbols(.Sidebar_Toggle), 0, blocked || g_app.resizing_sidebar || sb_drag_active(&g_app.sb_drag) || g_app.sidebar_peeking)
 	sidebar_nav_offer_tips(&g_app, sb_nav_r, blocked)
-	g_app.tooltip.active = false
-	limits_ctx_meter_tooltip(&g_app.tooltip, mx, my, blocked)
 	sched_on := sched_page_active(&g_app) // sched_page.odin: the page is all the main pane shows
 	launchpad_split_tooltip(&g_app, &lg, is_home && active_si < 0 && !sched_on, blocked)
-	msg_actions_tooltip(&g_app.tooltip, &g_app, mx, my, blocked)
-	if g_app.tooltip.active do tip_hov(true, g_app.tooltip.anchor, g_app.tooltip.text)
+	msg_actions_tooltip(&g_app, mx, my, blocked)
+	limits_ctx_meter_tooltip(mx, my, blocked)
+	home_prewarm_tick(&g_app, is_home && active_si < 0 && !sched_on) // daemon_prewarm.odin
 
 	// ── Draw Frame into Unified Zero-Copy Metal Buffer ───────────────────────
 	dl := Draw_List{quads = out_quads, cap = max_quads}
 	home_send_frame_begin() // home_send.odin
-	words_tables_frame_begin() // words_table_scroll.odin
+	drawn_hits_begin(&g_app, active_si, width, height) // drawn_hits.odin
 	theme_grain_draw(&dl, &th, width, height) // under everything: the window background's grain
 	seam_hov := !blocked && g_app.sidebar_open && rect_contains(lay.resize_seam_r, mx, my)
 	split_seam_hov := -1
@@ -6902,134 +6774,36 @@ app_frame :: proc "c" (
 		}
 	}
 
-	// Cursor feedback (links/copy -> Pointer, selectable chat text & terminal -> IBeam!)
-	chat_link_hov := false
-	chat_text_hov := false
-	if !blocked && !is_home && !active_is_term && rect_contains(chat_vp, mx, my) {
-		for ci in 0 ..< g_app.words_wi.copy_count {
-			if rect_contains(g_app.words_wi.copies[ci].r, mx, my) { chat_link_hov = true; break }
-		}
-		if !chat_link_hov && visual_is_hovered(mx, my) {
-			chat_link_hov = true
-		}
-		if !chat_link_hov {
-			for li in 0 ..< g_app.words_wi.link_count {
-				if rect_contains(g_app.words_wi.links[li].r, mx, my) { chat_link_hov = true; break }
-			}
-		}
-		if !chat_link_hov {
-			for ri in 0 ..< g_app.words_wi.run_count {
-				if rect_contains(g_app.words_wi.runs[ri].r, mx, my) { chat_text_hov = true; break }
-			}
-		}
-	}
-	visual_frame_begin(min(dt_in, 0.05)) // visual_render.odin: resets toggle hits & advances streaming reveal
-	term_hov := false
-	if !blocked && !is_home {
-		if active_si >= 0 {
-			sp := &g_app.splits[active_si]
-			for pi in 0 ..< sp.pane_count {
-				ai := sp.panes[pi]
-				if ai >= 0 && ai < g_app.agent_count && g_app.agents[ai].kind == .Terminal {
-					pr := g_app.split_vis.pane_rects[pi]
-					if rect_contains(Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}, mx, my) {
-						term_hov = true
-						break
-					}
-				}
-			}
-		} else if active_is_term && rect_contains(term_vp, mx, my) {
-			term_hov = true
-		}
-	}
-
-	msg_rail_hov := !blocked && !is_home && !active_is_term && active_si < 0 &&
-		((g_app.msg_scroller.overflowing && (g_app.msg_scroller.scrubbing || rect_contains(g_app.msg_scroller.rail_rect, mx, my))) ||
-		 (g_app.msg_scroller.jump_vis_sp.value > 0.25 && rect_contains(g_app.msg_scroller.jump_btn_r, mx, my)))
-
-	cursor := Cursor_Kind.Arrow
-	if g_app.resizing_sidebar || seam_hov || g_app.split_vis.resizing_div >= 0 || split_seam_hov >= 0 {
-		cursor = split_resize_cursor(&g_app.split_vis, g_app.resizing_sidebar || seam_hov, split_seam_hov)
-	} else if rename_cursor_at(mx, my) || (!blocked && chat_find_cursor_at(mx, my)) || (!blocked && diff_view_ibeam_at(&g_app, mx, my)) {
-		cursor = .IBeam
-	} else if msg_rail_hov {
-		cursor = .Pointer
-	} else if !blocked && sched_on && rect_contains(sheet, mx, my) && !rect_contains(sb_toggle_r, mx, my) {
-		cursor = sched_page_cursor(&g_app, mx, my)
-	} else if !blocked && bc_pointer_at(&g_app, active_si, is_home, mx, my) {
-		cursor = .Pointer
-	} else if g_app.words_sel.dragging || chat_text_hov || term_hov {
-		cursor = .IBeam
-	} else if !overlay_covered && behavior_is_open(&g_app.beh, ID_CMD_MENU) && rect_contains(cmd_input_r, mx, my) {
-		cursor = .IBeam
-	} else if !overlay_covered && behavior_is_open(&g_app.beh, ID_TERM_FONT_MENU) && rect_contains(tfp_field_rect(), mx, my) {
-		cursor = .IBeam
-	} else if !blocked && !active_no_composer && (rect_contains(Rect{comp_g.box.x + composer_text_inset_l(comp_g.btn_h), comp_g.box.y + COMPOSER_PAD, max(0, comp_g.box.w - composer_text_inset_l(comp_g.btn_h) - composer_text_inset_r(comp_g.btn_h)), max(0, comp_g.box.h - COMPOSER_PAD * 2)}, mx, my) || (ask_hit.other_rect.w >= 96 && rect_contains(ask_hit.other_rect, mx, my))) {
-		cursor = .IBeam
-	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
-		cursor = g_app.note_cursor
-	} else if !blocked && (chat_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || sidebar_nav_hovered_enabled(&g_app, sb_nav_r, mx, my, blocked) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || rect_contains(g_app.split_vis.split_btn_r, mx, my) || (!active_no_composer && ((model_notice.change.w > 0 && rect_contains(model_notice.change, mx, my)) || rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
-		cursor = .Pointer
-	} else if !blocked && sb_visible && !g_app.sb_drag.active && rect_contains(active_sg.list_vp_r, mx, my) {
-		for grp in 0 ..< active_sg.group_count {
-			if rect_contains(active_sg.group_hdr_r[grp], mx, my) || rect_contains(active_sg.group_plus_r[grp], mx, my) {
-				cursor = .Pointer
-				break
-			}
-		}
-	} else if !blocked && is_home {
-		if rect_contains(lg.project_pill_r, mx, my) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, mx, my)) {
-			cursor = .Pointer
-		} else {
-			for i in 0 ..< lg.row1_count {
-				if !lg.row1[i].item.soon && rect_contains(lg.row1[i].r, mx, my) {
-					cursor = .Pointer
-					break
-				}
-			}
-			if cursor == .Arrow {
-				for i in 0 ..< lg.row2_count {
-					if !lg.row2[i].item.soon && rect_contains(lg.row2[i].r, mx, my) {
-						cursor = .Pointer
-						break
-					}
-				}
-			}
-		}
-	}
-	if !blocked && cursor == .Arrow && zoom_hovering_thumb(mx, my) do cursor = .Pointer // attachment_zoom.odin
-	if !blocked && cursor == .Arrow && update_note_back_hover(mx, my) do cursor = .Pointer // update_ready.odin: "Updated" opens What's New
-	if !blocked && cursor == .Arrow && feature_tips_hover_pointer(mx, my) do cursor = .Pointer // feature_tips.odin
-	if !blocked && active_is_browser && rect_contains(term_vp, mx, my) {
-		if bt := app_browser_for_agent(&g_app, g_app.active_agent); bt != nil {
-			if bc := browser_toolbar_cursor(g_app.browser_tb_geom, bt, mx, my); bc != .Arrow {
-				cursor = bc
-			}
-		}
-	}
-	if wk, on := whats_new_cursor(mx, my); on do cursor = wk // whats_new.odin
-	if ck, on := canvas_cursor(mx, my); on && !blocked do cursor = ck // canvas.odin
-	diri_os_set_cursor(i32(cursor))
+	visual_frame_begin(dt) // visual_render.odin: resets toggle hits & advances streaming reveal
 
 	// Track visible native WKWebView slots this frame so overlays/peek/drag never clip under WebKit!
 	vis_browser_slots := [4]i32{-1, -1, -1, -1}
 	vis_browser_n := 0
-	browser_obscured := blocked || wave_covers() || (!g_app.sidebar_open && g_app.peek_sp.value > 0.02) || g_app.sb_drag.active || g_app.drag_hover_active || g_app.mention_popup.open || g_stash.open
+	browser_obscured := layers_hide_pages(&g_app) || wave_covers() || (!g_app.sidebar_open && g_app.peek_sp.value > 0.02) || sb_drag_active(&g_app.sb_drag) || g_app.drag_hover_active
 
 	perf_lap(.Anim)
-	raw_mx, raw_my := mx, my
-	if blocked {
-		mx, my = -1e6, -1e6
-		g_tip.mx, g_tip.my = -1e6, -1e6
-	}
+	layers_frame_begin()
+	g_perm_ui.ctrl_r, g_stash.btn_r = {}, {} // set again by the composer's footer, if it draws
 	// ── 1. Pinned Frosted Sidebar (slides smoothly without squishing!) ───────
 	if lay.sidebar_clip_r.w > 1.0 {
+		sb_glass := glass_sidebar_enabled() && !glass_workspace_covered()
+		sb_tok: Glass_Token
+		if sb_glass {
+			sb_card := Rect{
+				lay.sidebar_clip_r.x + (g_app.sidebar_side == .Left ? 8.0 : 0.0),
+				lay.sidebar_clip_r.y + 8.0,
+				max(0.0, lay.sidebar_clip_r.w - 8.0),
+				max(0.0, lay.sidebar_clip_r.h - 16.0),
+			}
+			sb_tok = glass_surface_begin(&dl, GLASS_ID_SIDEBAR, sb_card, 14.0)
+		}
 		old := clip_push(&dl, lay.sidebar_clip_r)
 		sb_fa, sb_aa := draw_sidebar_contents(&dl, &pinned_sg, &g_app, &th, sm, mx, my, blocked, dt)
 		anim |= sb_fa
 		ambient_anim |= sb_aa
 		dl.clip = old
 		sidebar_nav_draw(&dl, &g_app, sb_nav_r, &th, mx, my, blocked)
+		if sb_glass do glass_surface_end(&dl, sb_tok)
 	}
 
 	perf_lap(.Sidebar)
@@ -7039,6 +6813,9 @@ app_frame :: proc "c" (
 	canvas_on := canvas_is_open()
 	if canvas_on do canvas_draw(&dl, &g_app, &th, canvas_frame_make(sheet, lay.sidebar_clip_r, width, height, hdr_h, hdr_cy, toolbar_text_x(sheet.x, sb_toggle_r), sb_toggle_r), blocked)
 	live_q0 := dl.count
+	chat_error_frame_begin() // chat_error_card.odin
+	turn_resume_frame_begin() // turn_resume.odin
+	setup_card_frame_begin() // setup_card.odin
 	sheet_mx, sheet_my := mx, my
 	tip_mx, tip_my := g_tip.mx, g_tip.my
 	if canvas_live_is_small() {
@@ -7046,6 +6823,7 @@ app_frame :: proc "c" (
 		g_tip.mx, g_tip.my = -1e6, -1e6
 		g_caret_hidden = true
 	}
+	comp_stack_top := comp_r.y
 	if !canvas_on || canvas_live_visible(&g_app) {
 		draw_surface(&dl, sheet_drawn_rect(sheet, width, height), 1, 14.0, &th, 0)
 		old := clip_push(&dl, sheet)
@@ -7068,20 +6846,24 @@ app_frame :: proc "c" (
 				is_foc := (pi == sp.focused)
 				hdr_cy := pr.y + (hdr_cy - sheet.y) // this pane's header row (top panes share the traffic-light baseline)
 
+				p_is_chat := row_kind(pa) != .Browser && row_kind(pa) != .Phone && row_kind(pa) != .Note && row_kind(pa) != .Diff && row_kind(pa) != .Terminal
 				// Each pane names its session; the focused one also carries the branch (toolbar.odin).
+				// Chat panes draw their header after the chat stream so scrolled content blurs softly behind it.
 				bc_x := split_pane_header_x(pr, sheet, sb_toggle_r)
 				bc_right := toolbar_pane_right(pr, sheet, g_app.split_vis.split_btn_r)
-				if is_foc && ws_btn_on {
-					ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
-					toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &th)
-					bc_right = ws_btn_r.x - 10.0
+				if !p_is_chat {
+					if is_foc && ws_btn_on {
+						ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
+						toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &th)
+						bc_right = ws_btn_r.x - 10.0
+					}
+					if pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, row_kind(pa) == .Diff ? 400 : 160) // update_ready.odin
+					if row_kind(pa) == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, pr.y, hdr_h, mx, my, blocked) - 8.0
+					anim |= toolbar_pane_header(&dl, &g_app, pi, ai, bc_x, bc_right, pr.y, hdr_h, is_foc, false, &th, mx, my, blocked, dt)
 				}
-				if pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, pa.kind == .Diff ? 400 : 160) // update_ready.odin
-				if pa.kind == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, pr.y, hdr_h, mx, my, blocked) - 8.0
-				anim |= toolbar_pane_header(&dl, &g_app, pi, ai, bc_x, bc_right, pr.y, hdr_h, is_foc, false, &th, mx, my, blocked, dt)
 
 				// Native WKWebView Browser preview pane!
-				if pa.kind == .Browser {
+				if row_kind(pa) == .Browser {
 					p_br_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
 					bt := app_browser_for_agent(&g_app, ai)
 					b_geom, b_anim := draw_browser_toolbar(&dl, p_br_vp, bt, is_foc && !blocked, &th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
@@ -7100,8 +6882,17 @@ app_frame :: proc "c" (
 					continue
 				}
 
+				// Native Phone pane (iOS Simulator + iPhone Mirroring, paired with CUA & Reflex)!
+				if row_kind(pa) == .Phone {
+					p_ph_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
+					if pp := app_phone_for_agent(&g_app, ai); pp != nil {
+						anim |= draw_phone_pane(&dl, p_ph_vp, pp, is_foc && !blocked, &th, g_app.size_tier, mx, my, blocked, g_app.elapsed_sec)
+					}
+					continue
+				}
+
 				// Notion-grade Block Note pane!
-				if pa.kind == .Note {
+				if row_kind(pa) == .Note {
 					p_note_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
 					if ed := app_note_for_agent(&g_app, ai); ed != nil {
 						n_anim, n_cur := draw_note_editor(&dl, ed, p_note_vp, &th, sm, mx, my, blocked, is_foc && !blocked, dt, is_foc ? out_ime_rect : nil)
@@ -7111,17 +6902,19 @@ app_frame :: proc "c" (
 					continue
 				}
 
-				if pa.kind == .Diff {
+				if row_kind(pa) == .Diff {
 					p_diff_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
 					anim |= diff_view_draw(&dl, &th, &g_app, p_diff_vp, mx, my, is_foc, blocked, dt, is_foc ? out_ime_rect : nil)
 					continue
 				}
 
 				// Terminal pane: full-height interactive VT100/xterm/OSC grid (no chat composer!)
-				if pa.kind == .Terminal {
+				if row_kind(pa) == .Terminal {
 					p_term_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
 					p_grid := dup_resume_pane(&dl, &g_app, ai, p_term_vp, &th) // dup_resume.odin
-					anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, ai), p_grid, is_foc && !blocked, &th, g_app.elapsed_sec)
+					p_mx := !blocked ? mx : f32(-1e9)
+					p_my := !blocked ? my : f32(-1e9)
+					anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, ai), p_grid, is_foc && !blocked, &th, g_app.elapsed_sec, is_foc ? out_ime_rect : nil, p_mx, p_my)
 					continue
 				}
 
@@ -7131,34 +6924,46 @@ app_frame :: proc "c" (
 				p_col_x := p_comp.x
 				p_col_w := p_comp.w
 
-				p_draw_vp, p_q0, vp_old, fade_old, p_blur := composer_blur_chat_push(&dl, p_vp, pr.y + pr.h, canvas_live_is_small(), COMPOSER_FLOAT_GAP_SPLIT, COMPOSER_FLOAT_FADE_SPLIT)
-				toolbar_top_fade(&dl, p_scroll.offset) // toolbar.odin: no rule under the header
+				p_scroll_y := max(f32(0), scroll_shown(p_scroll))
+				p_draw_vp, p_q0, vp_old, fade_old, p_blur, p_top_blur := composer_blur_chat_push(&dl, p_vp, pr.y + pr.h, canvas_live_is_small(), COMPOSER_FLOAT_GAP_SPLIT, COMPOSER_FLOAT_FADE_SPLIT, pane_top = pr.y, scroll_y = p_scroll_y)
+				if !p_top_blur do toolbar_top_fade(&dl, p_scroll_y) // toolbar.odin: fallback alpha fade when top blur is inactive
 				p_mx, p_my := mx, my
 				mx, my := chat_float_mouse(p_vp, mx, my)
-				cy := p_vp.y + 16.0 + chat_find_room(p_live, p_scroll, nil) - p_scroll.offset // chat_find.odin
+				cy := p_vp.y + 16.0 + chat_find_room(p_live, p_scroll, is_foc ? &g_app.words_sel : nil) - scroll_shown(p_scroll) // chat_find.odin
 				if p_live != nil {
 					if is_foc {
-						words_interact_reset(&g_app.words_wi, p_scroll.offset, p_vp)
+						words_interact_reset(&g_app.words_wi, scroll_shown(p_scroll), p_vp)
+						user_fold_begin() // user_fold.odin
 						_ = chat_find_chat_begin(&g_app, p_live) // chat_find.odin
 					}
 					wi_ptr := is_foc ? &g_app.words_wi : nil
 					sel_ptr := is_foc ? &g_app.words_sel : nil
 					p_cache := &g_split_h_cache[pi]
 					chat_height_cache_bind(p_cache, p_live.id, len(p_live.messages))
+					p_lay := chat_lay(p_cache, p_col_w, chat_sm, true)
+					p_noted := false
 					p_from := chat_from(p_live) // chat_open.odin
+					p_reading := !pa.saved_follow && !p_scroll.dragging
 					for &m, mi in p_live.messages {
 						if mi < p_from do continue
 						m_live := p_live.running && mi == len(p_live.messages) - 1
 						if reply_steered_away(&m, m_live, p_live.id, mi) do continue // msg_header.odin
-						m_key := chat_msg_height_key(&m, p_col_w, sm.body_pt, m_live, false)
+						m_key := chat_msg_look(&g_app, p_live, mi, &p_lay, -1).key // chat_anchor.odin
 						m_y := cy
-						if is_foc do chat_find_note_msg(mi, m_y + p_scroll.offset - p_vp.y)
+						m_text_y: f32
+						if is_foc do chat_find_note_msg(mi, m_y + scroll_shown(p_scroll) - p_vp.y)
 						if ce, ok := chat_height_cache_get(p_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, p_draw_vp) {
+							anim |= chat_anchor_note(&pa.anchor, &p_noted, mi, cy + p_scroll.over - p_vp.y, ce, p_scroll.offset, p_col_w, chat_sm, p_reading)
 							cy += ce.total_h
 							continue
 						}
 						f_run0, f_seg0 := g_app.words_wi.run_count, g_app.words_wi.seg_count
-						defer chat_height_cache_put(p_cache, mi, m_key, cy - m_y, cy - m_y)
+						m_waits := g_words_img_waits
+						defer {
+							me := Chat_Height_Entry{key = m_key, total_h = cy - m_y, rec_h = cy - m_y, text_y = m_text_y, waiting = g_words_img_waits != m_waits}
+							chat_height_cache_put(p_cache, mi, me)
+							anim |= chat_anchor_note(&pa.anchor, &p_noted, mi, m_y + p_scroll.over - p_vp.y, me, p_scroll.offset, p_col_w, chat_sm, p_reading)
+						}
 						defer if is_foc do chat_find_note_runs(mi, &g_app.words_wi, f_run0, f_seg0)
 						if m.from_user {
 							u_zoom := ZOOM_KEY_CHAT | u64(pi + 1) << 40 | u64(mi) << 8
@@ -7168,29 +6973,30 @@ app_frame :: proc "c" (
 							_ = draw_user_attachments(&dl, m.attachments[:], p_col_x + p_col_w, cy, split_max_bw, &th, u_zoom, u_ref_mask)
 							cy += u_att_h
 							u_disp := user_msg_display_text(&m) // images in place (inline_images.odin)
-							bw, bh, wrap_w, text_dx := split_user_bubble_size(u_disp, p_col_w, sm.body_pt) // msg_header.odin
+							bw, bh, wrap_w, text_dx := split_user_bubble_size(u_disp, p_col_w, chat_sm.body_pt, m.user_open, m.fold) // msg_header.odin
 							br := Rect{p_col_x + p_col_w - bw, cy, bw, bh}
 							draw_surface(&dl, br, 2, SPLIT_BUBBLE_R, &th, 0)
 							tx, ty := br.x + text_dx, br.y + SPLIT_BUBBLE_PAD_Y
-							uq_h := user_bubble_draw_quotes(&dl, m.text, tx, ty, wrap_w, &th, wi_ptr, sel_ptr) // composer_quotes.odin
-							u_clip := clip_push(&dl, br) // nothing draws outside the bubble
-							u_ictx := inline_ctx_set(inline_ctx_make(&th, m.attachments[:], u_zoom))
-							_, u_txt_h := user_text_layout(&dl, user_bubble_body(u_disp), tx, ty + uq_h, wrap_w, sm.body_pt, SPLIT_BUBBLE_LH, th.text, &th, wi_ptr, sel_ptr) // bubble_text.odin
-							inline_ctx_restore(u_ictx)
-							side_caption_draw(&dl, m.text, tx, ty + uq_h + u_txt_h, wrap_w, sm.body_pt, &th) // side_panes.odin
-							dl.clip = u_clip
+							u_fold := user_fold(u_disp, wrap_w, chat_sm.body_pt, SPLIT_BUBBLE_LH, m.user_open, m.fold)
+							u_live := is_foc && !blocked // the focused chat takes the clicks
+							user_bubble_draw_content(&dl, br, m.text, u_disp, m.attachments[:], u_zoom, tx, ty, wrap_w, chat_sm.body_pt, SPLIT_BUBBLE_LH, u_fold, &th, wi_ptr, sel_ptr, is_foc ? mi : -1, u_live ? mx : -1e6, u_live ? my : -1e6) // user_fold.odin
 							cy += bh + 14.0
+							cy += setup_cards_draw_after_msg(&dl, p_live, mi, p_col_x, cy, p_col_w, p_vp, &th, mx, my, blocked || !is_foc) // setup_card.odin
 						} else {
 							mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : p_live.model_id)
 							draw_agent_logo(&dl, mspec.logo_id, p_col_x + 7.0, cy + 8.0, 12.5, agent_logo_tint(mspec.logo_id, &th))
 							draw_text_ellipsized(&dl, mspec.label, p_col_x + 20.0, Rect{p_col_x + 20.0, cy, max(20, p_col_w - 20.0), 16.0}, max(20, p_col_w - 20.0), 11.5, th.text_muted, .Regular)
 							cy += 20.0
+							m_text_y = cy - m_y
 							if len(m.text) > 0 && m.text != STEERED_TEXT {
 								sm_q0 := dl.count
-								cy += words_layout_or_draw_metal(&dl, m.text, m_live, p_col_x, cy, p_col_w, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !is_foc, wi_ptr, sel_ptr, chat_table_room(p_vp)) + 8.0
-								stream_mask_apply(&dl, sm_q0, p_live.id, mi, len(m.text), m_live)
+								g_code_wrap_text = code_wrap_text_key(p_live.id, &m) // words_code.odin
+								cy += words_layout_or_draw_metal(&dl, m.text, m_live, p_col_x, cy, p_col_w, chat_sm, &th, false, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !is_foc, wi_ptr, sel_ptr, chat_table_room(p_vp)) + 8.0
+								g_code_wrap_text = 0
+								stream_mask_apply(&dl, sm_q0, p_live.id, mi, len(m.text), m_live, text_bottom = cy - 8.0, rtl = words_doc_is_rtl(m.text))
 							}
 							cy += ask_answered_rows(&dl, &m, p_col_x, cy, p_col_w, &th, g_app.locale) // ask_ui.odin
+							cy += setup_cards_draw_after_msg(&dl, p_live, mi, p_col_x, cy, p_col_w, p_vp, &th, mx, my, blocked || !is_foc) // setup_card.odin
 						}
 					}
 					if p_live.running {
@@ -7198,10 +7004,12 @@ app_frame :: proc "c" (
 						idle_label_tick_seconds() // the mark runs in Core Animation
 						cy += 34.0
 					}
+					cy += setup_cards_draw_trailing(&dl, p_live, p_col_x, cy, p_col_w, p_vp, &th, mx, my, blocked || !is_foc) // setup_card.odin
+					cy += turn_resume_draw_banner(&dl, &g_app, p_live, p_col_x, cy, p_col_w, p_vp, &th, mx, my, blocked || !is_foc) // turn_resume.odin
+					cy += chat_error_draw(&dl, &g_app, p_live, p_col_x, cy, p_col_w, chat_sm.body_pt, p_vp, &th, mx, my, blocked) // chat_error_card.odin
 				} else {
-					for mi in 0 ..< pa.msg_count {
-						m := &pa.msgs[mi]
-						txt := msg_text(m, g_app.locale)
+					for &m in row_offline_msgs(pa) {
+						txt := msg_text(&m, g_app.locale)
 						if m.from_user {
 							max_bw := min(p_col_w * 0.80, 420.0)
 							tw := min(measure_text(txt, sm.body_pt, .Regular), max(60.0, max_bw - 24.0))
@@ -7218,21 +7026,26 @@ app_frame :: proc "c" (
 							cy += th_h + 14.0
 						}
 					}
-					if pa.is_thinking {
+					if row_working(pa) {
 						draw_agent_activity_row(&dl, p_col_x, cy, p_col_w, &g_app, ai, &th)
 						idle_label_tick_seconds() // the mark runs in Core Animation
 						cy += 32.0
 					}
 				}
-				p_scroll.content_h = (cy + p_scroll.offset) - p_vp.y + 12.0
+				p_scroll.content_h = (cy + scroll_shown(p_scroll)) - p_vp.y + 12.0
 				if p_live != nil && !p_scroll.dragging {
-					if add := chat_open_step(p_live, p_col_w, sm, &th, true); add > 0 {
+					p_lay := chat_lay(&g_split_h_cache[pi], p_col_w, chat_sm, true)
+					if add := chat_open_step(&g_app, p_live, &p_lay, &th); add > 0 {
 						p_scroll.content_h += add
 						if is_foc do words_sel_shift(&g_app.words_sel, add)
-						if !pa.saved_follow do p_scroll.offset += add
+						if !pa.saved_follow {
+							p_scroll.offset += add
+							scroll_anchor_shift(&pa.anchor.at, add)
+						}
 					}
 					if chat_open_more(p_live) do anim = true
 				}
+				if is_foc do chat_follow_pane_settle(&g_app, pa, p_scroll, p_vp.h) // chat_follow.odin
 				if pa.saved_follow && !p_scroll.dragging { // chat_follow.odin: the exact height is known now
 					p_end := max(0.0, p_scroll.content_h - p_vp.h)
 					if abs(p_scroll.offset - p_end) > 0.25 {
@@ -7240,6 +7053,9 @@ app_frame :: proc "c" (
 						pa.saved_scroll_offset = p_end
 						anim = true
 					}
+				} else if !p_scroll.dragging { // content above may have shrunk past the end
+					p_scroll.offset = scroll_anchor_clamp(&pa.anchor.at, p_scroll.offset, p_scroll.content_h - p_vp.h)
+					pa.saved_scroll_offset = p_scroll.offset
 				}
 				if p_live != nil && is_foc { // chat_find.odin
 					if f_off, f_move, f_again := chat_find_chat_end(&dl, &g_app, p_live, &g_app.words_wi, p_vp, p_scroll, &th); f_again {
@@ -7254,21 +7070,32 @@ app_frame :: proc "c" (
 				dl.fade = fade_old
 				dl.clip = vp_old
 				p_stack_top := p_vp.y + p_vp.h + COMPOSER_FLOAT_GAP_SPLIT
-				composer_blur_chat_end(&dl, p_blur, p_q0, cy, p_vp, p_comp, sheet_drawn_rect(sheet, width, height), 14.0, pr.y + pr.h, p_stack_top, g_app.size_tier, &th, COMPOSER_BLUR_LEAD_SPLIT)
+				composer_blur_chat_end(&dl, p_blur, p_q0, cy, p_vp, p_comp, sheet_drawn_rect(sheet, width, height), 14.0, pr.y + pr.h, p_stack_top, g_app.size_tier, &th, COMPOSER_BLUR_LEAD_SPLIT, pane_top = pr.y, scroll_y = p_scroll_y, top_blur = p_top_blur, top_lead = COMPOSER_BLUR_TOP_LEAD_SPLIT)
+				if p_live != nil && is_foc {
+					msg_actions_begin()
+					msg_actions_selection_bar(&dl, &g_app, p_vp, &th, mx, my, blocked)
+				}
 				if p_live != nil && is_foc && chat_find_targets(p_live) do chat_find_bar_draw(&dl, &g_app, p_vp, &th)
 				anim |= draw_overlay_scrollbar(&dl, p_vp, p_scroll, mx, my, &th, dt)
-				mx, my = p_mx, p_my // the pane's composer below takes the real pointer
+				mx, my = p_mx, p_my // the pane's header & composer below take the real pointer
+				if is_foc && ws_btn_on {
+					ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
+					toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &th)
+					bc_right = ws_btn_r.x - 10.0
+				}
+				if pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, 160) // update_ready.odin
+				anim |= toolbar_pane_header(&dl, &g_app, pi, ai, bc_x, bc_right, pr.y, hdr_h, is_foc, false, &th, mx, my, blocked, dt)
 
 				// Bottom composer per pane (focused pane = full interactive composer; unfocused = quiet clickable card)
 				if is_foc {
 					p_qcnt := p_live != nil ? len(p_live.queued) : 0
 					if p_live != nil && p_qcnt > 0 {
-						draw_composer_queue_tray(&dl, p_comp, p_live.queued[:], comp, &th, mx, my, blocked, &g_app.composer_followup_hit)
+						anim |= draw_composer_queue_tray(&dl, p_comp, p_live.queued[:], comp, &th, mx, my, blocked, &g_app.composer_followup_hit)
 					} else {
 						g_app.composer_followup_hit.tray_r = {}
 						g_app.composer_followup_hit.row_count = 0
 					}
-					p_ph := comp.busy ? (comp.mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder)
+					p_ph := comp.busy ? tr(g_app.locale, .Followup_Placeholder) : tr(g_app.locale, .Reply_Placeholder)
 					_, pc_att_r, pc_mode_r, pc_send_r := draw_ff_input_message(
 						&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop,
 						!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
@@ -7280,16 +7107,14 @@ app_frame :: proc "c" (
 						comp.mode, p_qcnt, &g_app.composer_followup_hit, comp.no_steer, p_blur,
 					)
 					tips_composer(&g_app, pc_att_r, pc_mode_r, pc_send_r, comp, blocked)
-					if !blocked && (g_stash.open || g_stash.open_sp.value > 0.02) {
-						anim |= prompt_stash_draw_popover(&dl, &g_app, p_comp, &th, mx, my, dt)
-					}
 				} else {
 					if p_blur {
 						draw_rect(&dl, p_comp, composer_box_fill(&th, true), 18.0, composer_box_border(&th, false, true), 1.0)
 					} else {
 						draw_surface(&dl, p_comp, 2, 18.0, &th, 0)
 					}
-					draw_text_ellipsized(&dl, tr(g_app.locale, .Reply_Placeholder), p_comp.x + 16.0, Rect{p_comp.x + 16.0, p_comp.y + 12.0, max(20, p_comp.w - 32.0), 24.0}, max(20, p_comp.w - 32.0), sm.body_pt - 0.5, th.text_muted, .Regular)
+					p_unsent := thread_draft_preview(&g_app, td_key_agent(&g_app, ai)) // thread_drafts.odin
+					draw_text_ellipsized(&dl, len(p_unsent) > 0 ? p_unsent : tr(g_app.locale, .Reply_Placeholder), p_comp.x + 16.0, Rect{p_comp.x + 16.0, p_comp.y + 12.0, max(20, p_comp.w - 32.0), 24.0}, max(20, p_comp.w - 32.0), sm.body_pt - 0.5, len(p_unsent) > 0 ? th.text : th.text_muted, .Regular)
 					pm := model_spec_by_id(p_live != nil ? p_live.model_id : "")
 					draw_agent_logo(&dl, pm.logo_id, p_comp.x + 22.0, p_comp.y + p_comp.h - 24.0, 12.0, agent_logo_tint(pm.logo_id, &th))
 					draw_text_ellipsized(&dl, pm.label, p_comp.x + 34.0, Rect{p_comp.x + 34.0, p_comp.y + p_comp.h - 36.0, max(20, p_comp.w - 50.0), 24.0}, max(20, p_comp.w - 50.0), 12.0, th.text_muted, .Regular)
@@ -7317,30 +7142,6 @@ app_frame :: proc "c" (
 			if is_home && active_si < 0 { // update_ready.odin: home's toolbar row is empty
 				_ = update_note_toolbar_room(&g_app, toolbar_text_x(sheet.x, sb_toggle_r), toolbar_right(sheet, width, sb_toggle_r) - 6.0, hdr_cy, 0)
 			}
-			if !is_home {
-				a := &g_app.agents[g_app.active_agent]
-				bc_x := toolbar_text_x(sheet.x, sb_toggle_r) // toolbar.odin
-				bc_right := ws_btn_r.w > 0 ? ws_btn_r.x - 10.0 : toolbar_right(sheet, width, sb_toggle_r)
-				if !active_no_composer && active_si < 0 {
-					bc_right = cua_computer_draw_header_btn(&dl, &th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked)
-				}
-				// Subtle provenance taint pill + Reset trust button in header when thread is tainted by an external event!
-				if active_live != nil && active_live.tainted {
-					taint_w := draw_thread_taint_pill(&dl, bc_right, sheet.y, hdr_h, active_live.taint_source, &th, mx, my, blocked, &g_app.events_view.taint_hit)
-					bc_right -= taint_w
-				} else {
-					g_app.events_view.taint_hit = {}
-				}
-				bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, a.kind == .Diff ? 400 : 160) // update_ready.odin
-				if a.kind == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
-				// The project leads the trail only when the sidebar, which names it, is hidden.
-				anim |= toolbar_pane_header(&dl, &g_app, BC_MAIN_SLOT, g_app.active_agent, bc_x, bc_right, sheet.y, hdr_h, true, !g_app.sidebar_open, &th, mx, my, blocked, dt) // toolbar.odin
-
-				// The branch, readable, opens the workspace popover (ws_popover.odin)
-				ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
-				ws_hov := !blocked && rect_contains(ws_btn_r, mx, my)
-				if ws_btn_on do toolbar_draw_branch(&dl, &g_app, ws_btn_r, ws_hov, ws_open, ws_art_count, &th)
-			}
 
 			col_x, col_w, g_app.reply_inset = chat_column_rect(chat_wrap_sheet(chat_sheet, width, height), is_home)
 			comp_h = composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
@@ -7364,6 +7165,10 @@ app_frame :: proc "c" (
 				} else if bt != nil && browser_tab_shows_page(bt) && browser_obscured && page_r.w > 16.0 && page_r.h > 16.0 {
 					browser_present_obscured(&dl, bt.native_slot, page_r, &vis_browser_slots, &vis_browser_n)
 				}
+			} else if active_is_phone {
+				if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil {
+					anim |= draw_phone_pane(&dl, term_vp, pp, !blocked, &th, g_app.size_tier, mx, my, blocked, g_app.elapsed_sec)
+				}
 			} else if active_is_note {
 				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
 					n_anim, n_cur := draw_note_editor(&dl, ed, term_vp, &th, sm, mx, my, blocked, !blocked, dt, out_ime_rect)
@@ -7374,7 +7179,9 @@ app_frame :: proc "c" (
 				anim |= diff_view_draw(&dl, &th, &g_app, term_vp, mx, my, true, blocked, dt, out_ime_rect)
 			} else if active_is_term {
 				t_grid := dup_resume_pane(&dl, &g_app, g_app.active_agent, term_vp, &th) // dup_resume.odin
-				anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, g_app.active_agent), t_grid, !blocked, &th, g_app.elapsed_sec)
+				t_mx := !blocked ? mx : f32(-1e9)
+				t_my := !blocked ? my : f32(-1e9)
+				anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, g_app.active_agent), t_grid, !blocked, &th, g_app.elapsed_sec, out_ime_rect, t_mx, t_my)
 			} else {
 			home_send_mark_lo(&dl) // the home that fades when its prompt is sent, the conversation that comes in (home_send.odin)
 			if is_home {
@@ -7396,24 +7203,23 @@ app_frame :: proc "c" (
 					remote_machine_chip_draw(&dl, &g_app, lg.machine_pill_r, !blocked && rect_contains(lg.machine_pill_r, mx, my), &th)
 					if lg.has_checkout {
 						cr := lg.checkout_pill_r
-						c_open := behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU)
+						c_open := g_ckm.menu == .Branch && behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU)
 						c_hov := !blocked && rect_contains(cr, mx, my)
-						is_wt := (g_app.checkout.mode == .New_Worktree)
 						c_fill := (c_hov || c_open) ? th.hover_fill : Color{0, 0, 0, 0}
-						c_bdr := (c_hov || c_open || is_wt) ? th.border_strong : th.border
+						c_bdr := (c_hov || c_open) ? th.border_strong : th.border
 						draw_rect(&dl, cr, c_fill, cr.h * 0.5, c_bdr, 1.0)
-						c_ic := is_wt ? th.status_active : ((c_hov || c_open) ? th.text_secondary : th.text_muted)
-						draw_ui_icon(&dl, ckm_pill_icon(), cr.x + 13.0, cr.y + cr.h * 0.5, 11.5, c_ic)
+						c_ic := (c_hov || c_open) ? th.text_secondary : th.text_muted
+						draw_ui_icon(&dl, .Git_Branch_02, cr.x + 13.0, cr.y + cr.h * 0.5, 11.5, c_ic)
 						cbuf: [96]u8
-						clbl := ckm_pill_label(&g_app, cbuf[:]) // remote_checkout.odin: "forge · main" on a host
-						draw_text_ellipsized(&dl, clbl, cr.x + 23.0, cr, max(16.0, cr.w - 45.0), 11.5, (c_hov || c_open || is_wt) ? th.text : th.text_muted, .Regular)
+						clbl := checkout_pill_label(&g_app.checkout, g_app.locale, cbuf[:])
+						draw_text_ellipsized(&dl, clbl, cr.x + 23.0, cr, max(16.0, cr.w - 45.0), 11.5, (c_hov || c_open) ? th.text : th.text_muted, .Regular)
 						draw_chevron_down(&dl, cr.x + cr.w - 12.0, cr.y + cr.h * 0.5, (c_hov || c_open) ? th.text_secondary : th.text_muted, c_open)
 						tip_hov(c_hov && !c_open, cr, tr(g_app.locale, .Tip_Checkout))
 					}
 				}
 
 				disp := type_spec(.Display, g_app.size_tier)
-				draw_text_center(&dl, tr(g_app.locale, .Home_Title), Rect{col_x, home_top_y, col_w, disp.line_h}, disp.size_pt, th.text, disp.style)
+				draw_home_title(&dl, &g_app, Rect{col_x, home_top_y, col_w, disp.line_h}, disp, &th)
 
 				// Unified Dia-style Launchpad chips: Row 1 = Installed TUI Agents (MRU) + More, Row 2 = Workspace Surfaces
 				for i in 0 ..< lg.row1_count {
@@ -7428,20 +7234,29 @@ app_frame :: proc "c" (
 				a := &g_app.agents[g_app.active_agent]
 				q_tray_h := (active_live != nil) ? composer_queue_tray_height(len(active_live.queued)) : 0.0
 				ap_card_h := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact) : 0.0
-				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 8.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w) + sub_dock_pad(active_live)
+				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 8.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w) + sub_dock_pad(active_live) + todo_dock_pad(active_live)
 				stack_top := comp_r.y - extra_above_comp - gemini_banner(active_live, comp_r, 0, g_app.locale).pad
+				comp_stack_top = min(comp_stack_top, stack_top)
 				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, stack_top - (sheet.y + hdr_h + 1) - 12)}
-				chat_draw_vp, chat_q0, vp_old, fade_old, chat_blur := composer_blur_chat_push(&dl, chat_vp, sheet.y + sheet.h, canvas_live_is_small())
-				toolbar_top_fade(&dl, g_app.chat_scroll.offset) // toolbar.odin: no rule under the header
+				chat_scroll_y := max(f32(0), scroll_shown(&g_app.chat_scroll))
+				chat_draw_vp, chat_q0, vp_old, fade_old, chat_blur, chat_top_blur := composer_blur_chat_push(&dl, chat_vp, sheet.y + sheet.h, canvas_live_is_small(), pane_top = sheet.y, scroll_y = chat_scroll_y)
+				if !chat_top_blur do toolbar_top_fade(&dl, chat_scroll_y) // toolbar.odin: fallback alpha fade when top blur is inactive
 				mx, my := chat_float_mouse(chat_vp, mx, my)
-				cy := chat_vp.y + 18.0 + chat_find_room(active_live, &g_app.chat_scroll, &g_app.words_sel) - g_app.chat_scroll.offset // chat_find.odin
+				if (g_app.mention_popup.open && rect_contains(g_app.mention_popup.popup_rect, mx, my)) ||
+				   (g_stash.open && rect_contains(g_stash.popover_r, mx, my)) ||
+				   (g_perm_ui.menu_open && rect_contains(g_perm_ui.menu_r, mx, my)) ||
+				   (g_ftips.vis.value > 0.02 && rect_contains(g_ftips.card_r, mx, my)) {
+					mx, my = -1e6, -1e6
+				}
+				chat_y0 := scroll_shown(&g_app.chat_scroll)
+				cy := chat_vp.y + 18.0 + chat_find_room(active_live, &g_app.chat_scroll, &g_app.words_sel) - chat_y0 // chat_find.odin
 				msg_scroller_begin_frame(&g_app.msg_scroller)
 				msg_actions_begin()
 				reply_logos_begin() // msg_header.odin
-				last_user_y_doc: f32 = -1.0
 
 				if active_live != nil {
-					words_interact_reset(&g_app.words_wi, g_app.chat_scroll.offset, chat_vp)
+					words_interact_reset(&g_app.words_wi, chat_y0, chat_vp)
+					user_fold_begin() // user_fold.odin
 					_ = chat_find_chat_begin(&g_app, active_live) // chat_find.odin
 					g_app.steps_hit_count = 0
 					g_app.reply_hit_count = 0
@@ -7452,35 +7267,34 @@ app_frame :: proc "c" (
 					grp_live := group_live_idx(active_live) // main agent's streaming reply; tagged agents have their own blocks (group_chat.odin)
 					grp_inline := grp_live >= 0 && grp_live != len(active_live.messages) - 1
 					msg_from := chat_from(active_live) // chat_open.odin
+					m_lay := chat_lay(&g_app.chat_h_cache, col_w, chat_sm, false, g_app.reply_inset)
+					m_noted := false
+					m_reading := !chat_following(&g_app.chat_follow) && !chat_gliding(&g_app.chat_follow) && !g_app.chat_scroll.dragging
 					run_y_start: f32 = 0
 					in_reply_run := false
 					for &m, mi in active_live.messages {
 						if mi < msg_from do continue
 						if reply_steered_away(&m, mi == grp_live, active_live.id, mi) do continue // msg_header.odin
 						msg_y_start := cy
-						search_note_msg_y(mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y)
-						chat_find_note_msg(mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y)
+						search_note_msg_y(mi, msg_y_start + chat_y0 - chat_vp.y)
+						chat_find_note_msg(mi, msg_y_start + chat_y0 - chat_vp.y)
 						f_run0, f_seg0 := g_app.words_wi.run_count, g_app.words_wi.seg_count
 						// Off-screen messages with a known height are skipped: no parse, shaping or draw.
 						m_is_last := (mi == len(active_live.messages) - 1)
 						m_live := mi == grp_live
 						_ = m_is_last
-						m_key := chat_msg_height_key(&m, col_w - g_app.reply_inset, sm.body_pt, m_live, len(m.steps) > 0 && msg_steps_is_open(&m, m_live))
-						m_key = group_height_salt(m_key, &g_app, &m, grp_inline && m_live)
-						r_head := m.from_user ? Reply_Head.First : reply_head_kind(active_live.messages[:], mi, active_live.model_id) // msg_header.odin
-						r_ends := m.from_user ? true : reply_run_ends(active_live.messages[:], mi, active_live.id, active_live.model_id, grp_live)
+						m_look := chat_msg_look(&g_app, active_live, mi, &m_lay, grp_live) // chat_anchor.odin
+						m_key, r_head, r_ends := m_look.key, m_look.head, m_look.ends
+						m_text_y: f32
 						if m.from_user {
 							in_reply_run = false
 						} else if !in_reply_run || r_head != .Continue {
 							run_y_start = msg_y_start
 							in_reply_run = true
 						}
-						if !m.from_user do m_key = reply_meta_key(reply_head_key(m_key, r_head), r_ends)
-						m_key = subagents_height_key(m_key, active_live.id, mi) // subagents.odin
 						if ce, ok := chat_height_cache_get(&g_app.chat_h_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, chat_draw_vp) {
-							doc_y := msg_y_start + g_app.chat_scroll.offset - chat_vp.y
+							doc_y := msg_y_start + chat_y0 - chat_vp.y
 							if m.from_user {
-								last_user_y_doc = doc_y
 								paired := ""
 								if mi + 1 < len(active_live.messages) && !active_live.messages[mi + 1].from_user {
 									paired = active_live.messages[mi + 1].text
@@ -7489,21 +7303,22 @@ app_frame :: proc "c" (
 							} else {
 								if m_live && len(subagents_parent_steps(&m, active_live.id, mi)) > 0 do last_had_steps = true
 							}
+							anim |= chat_anchor_note(&a.anchor, &m_noted, mi, cy + g_app.chat_scroll.over - chat_vp.y, ce, g_app.chat_scroll.offset, col_w, chat_sm, m_reading)
 							cy += ce.total_h
 							continue
 						}
+						m_waits := g_words_img_waits
 						defer {
 							total := cy - msg_y_start
-							cy += group_anchor_adjust(&g_app.chat_h_cache, mi, total, msg_y_start, chat_vp.y, &g_app.chat_scroll.offset, g_app.follow_chat_bottom)
-							chat_height_cache_put(&g_app.chat_h_cache, mi, m_key, total, m.from_user ? total - USER_TURN_GAP : max(24.0, total))
+							me := Chat_Height_Entry{key = m_key, total_h = total, rec_h = m.from_user ? total - USER_TURN_GAP : max(24.0, total), text_y = m_text_y, waiting = g_words_img_waits != m_waits}
+							chat_height_cache_put(&g_app.chat_h_cache, mi, me)
+							anim |= chat_anchor_note(&a.anchor, &m_noted, mi, msg_y_start + g_app.chat_scroll.over - chat_vp.y, me, g_app.chat_scroll.offset, col_w, chat_sm, m_reading)
 							chat_find_note_runs(mi, &g_app.words_wi, f_run0, f_seg0)
 						}
 						if m.from_user {
-							last_user_y_doc = msg_y_start + g_app.chat_scroll.offset - chat_vp.y
 							max_bw := user_bubble_max_w(col_w)
-							has_m := strings.index_byte(m.text, '@') >= 0
 							// Attachments: thumbnails + file chips in a row above the bubble (msg_header.odin)
-							att_h, u_bub_h, lh, used_w := chat_user_block_h(&m, col_w, sm.body_pt)
+							att_h, u_bub_h, lh, used_w := chat_user_block_h(&m, col_w, chat_sm.body_pt)
 							u_ref_mask := m.att_refs >= ATT_REFS_V1 ? inline_ref_mask(m.text, m.attachments[:]) : 0
 							att_r := draw_user_attachments(&dl, m.attachments[:], col_x + col_w, cy, max_bw, &th, ZOOM_KEY_CHAT | u64(mi) << 8, u_ref_mask)
 							cy += att_h
@@ -7512,28 +7327,24 @@ app_frame :: proc "c" (
 							br := Rect{col_x + col_w - bw, cy, bw, bh}
 							tx := br.x + text_dx
 							if bh <= 0 do br = Rect{att_r.x, att_r.y, att_r.w, att_r.h} // attachments only: the row is the message
+							u_wrap := max(60.0, max_bw - 28.0)
+							u_disp := bh > 0 ? user_msg_display_text(&m) : "" // images in place (inline_images.odin)
+							u_fold := bh > 0 ? user_fold(u_disp, u_wrap, chat_sm.body_pt, lh, m.user_open, m.fold) : User_Fold{} // user_fold.odin
 							// The prompt sent from the home is still on its way here (home_send.odin).
-							carried := bh > 0 && len(user_bubble_body(m.text)) == len(m.text) && home_send_take_bubble(active_live.id, mi, user_bubble_body(m.text), br, tx, br.y + 9, max(60.0, max_bw - 28.0), sm.body_pt, lh, user_msg_display_text(&m), m.attachments[:])
+							carried := bh > 0 && len(user_bubble_body(m.text)) == len(m.text) && home_send_take_bubble(active_live.id, mi, user_bubble_body(m.text), br, tx, br.y + 9, u_wrap, chat_sm.body_pt, lh, u_disp, m.attachments[:], u_fold)
 							if bh > 0 && !carried do draw_surface(&dl, br, 2, USER_BUBBLE_R, &th, 0)
 							if bh > 0 && !carried {
-								uq_h := user_bubble_draw_quotes(&dl, m.text, tx, br.y + 9, max(40, br.w - 28), &th, &g_app.words_wi, &g_app.words_sel) // composer_quotes.odin
-								u_body := user_bubble_body(user_msg_display_text(&m)) // images in place (inline_images.odin)
-								_ = has_m
-								u_clip := clip_push(&dl, br) // nothing draws outside the bubble
-								u_ictx := inline_ctx_set(inline_ctx_make(&th, m.attachments[:], ZOOM_KEY_CHAT | u64(mi) << 8))
-								_, u_txt_h := user_text_layout(&dl, u_body, tx, br.y + 9 + uq_h, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, &th, &g_app.words_wi, &g_app.words_sel) // measured width (bubble_text.odin)
-								inline_ctx_restore(u_ictx)
-								side_caption_draw(&dl, m.text, tx, br.y + 9 + uq_h + u_txt_h, max(40, br.w - 28), sm.body_pt, &th) // side_panes.odin
-								dl.clip = u_clip
+								user_bubble_draw_content(&dl, br, m.text, u_disp, m.attachments[:], ZOOM_KEY_CHAT | u64(mi) << 8, tx, br.y + 9, u_wrap, chat_sm.body_pt, lh, u_fold, &th, &g_app.words_wi, &g_app.words_sel, mi, blocked ? -1e6 : mx, blocked ? -1e6 : my)
 							}
 							cy += bh + USER_TURN_GAP
 							msg_actions_user_row(&dl, &g_app, active_live, mi, br, &th, mx, my, blocked)
+							cy += setup_cards_draw_after_msg(&dl, active_live, mi, col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, chat_vp, &th, mx, my, blocked) // setup_card.odin
 							// Pair user prompt with next assistant reply for Preview Rail card description (beui.dev spec!)
 							paired := ""
 							if mi + 1 < len(active_live.messages) && !active_live.messages[mi + 1].from_user {
 								paired = active_live.messages[mi + 1].text
 							}
-							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, att_h + bh, prompt_strip_side(m.text), paired)
+							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + chat_y0 - chat_vp.y, att_h + bh, prompt_strip_side(m.text), paired)
 						} else {
 							// Group-chat author: logo in the left gutter on the first reply of a run (msg_header.odin)
 							rx, rw := col_x + g_app.reply_inset, col_w - g_app.reply_inset // chat_column.odin
@@ -7576,6 +7387,8 @@ app_frame :: proc "c" (
 									worked_secs = m.worked_secs, running = is_live_run, expanded = is_open, scroll_y = m.steps_scroll_y,
 									live_label = act_lbl, live_meta = act_meta, show_loader = r_head == .Continue,
 									locale = g_app.locale, still = g_marks_still,
+									thread_id = active_live.id, msg_idx = mi, cwd = active_live.cwd,
+									open_steps = wl_sm.open_steps[:], src_map = wl_sm.parent_src[:],
 								}
 								sh, wl_content_h, _ := measure_work_log(psteps, pmetas, rw, wl_args, g_app.size_tier, wl_sm.open_groups[:])
 								steps_sa := is_open ? steps_list_follow(&m, active_live.id, mi, wl_content_h, is_live_run) : nil
@@ -7599,12 +7412,15 @@ app_frame :: proc "c" (
 								cy += sa_h
 								if sa_anim do ambient_anim = true
 							}
+							m_text_y = cy - msg_y_start
 							if len(m.text) > 0 && m.text != STEERED_TEXT {
 								sm_q0 := dl.count
-								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, rx, cy, rw, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel, chat_table_room(chat_vp)) + 8.0
-								stream_mask_apply(&dl, sm_q0, active_live.id, mi, len(m.text), is_live_run)
+								g_code_wrap_text = code_wrap_text_key(active_live.id, &m) // words_code.odin
+								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, rx, cy, rw, chat_sm, &th, false, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel, chat_table_room(chat_vp)) + 8.0
+								g_code_wrap_text = 0
+								stream_mask_apply(&dl, sm_q0, active_live.id, mi, len(m.text), is_live_run, text_bottom = cy - 8.0, rtl = words_doc_is_rtl(m.text))
 							}
-							if gb_h, gb_anim := group_draw_block_body(&dl, &g_app, &m, rx, cy, rw, sm, &th, mx, my, blocked); gb_h > 0 {
+							if gb_h, gb_anim := group_draw_block_body(&dl, &g_app, &m, rx, cy, rw, chat_sm, &th, mx, my, blocked); gb_h > 0 {
 								cy += gb_h // a tagged agent's streaming text, its "•••", or why it couldn't reply
 								if gb_anim do ambient_anim = true
 							}
@@ -7620,6 +7436,7 @@ app_frame :: proc "c" (
 								_, end_mi := reply_run_bounds(active_live.messages[:], mi, active_live.id, active_live.model_id, grp_live)
 								msg_actions_register_row(Rect{rx, msg_y_start, rw, cy - msg_y_start}, end_mi, false)
 							}
+							cy += setup_cards_draw_after_msg(&dl, active_live, mi, rx, cy, rw, chat_vp, &th, mx, my, blocked) // setup_card.odin
 						}
 					}
 					if active_live.running && !last_had_steps && !grp_inline {
@@ -7633,47 +7450,17 @@ app_frame :: proc "c" (
 						cy += draw_reply_thinking_row(&dl, &g_app, g_app.active_agent, model_spec_by_id(active_live.model_id), col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, pend, &th, blocked)
 						idle_label_tick_seconds() // idle_ticks.odin; the breathing logo runs in Core Animation
 					}
-					// Live iMessage-style `● ● ●` typing bubbles for any actively running `@mentioned` child agents!
-					if g_app.client.has_state {
-						for &ct in g_app.client.state.threads {
-							if ct.parent_id == active_live.id && ct.running && !group_has_pending(active_live, ct.id) {
-								cspec := model_spec_by_id(ct.model_id)
-								cur_step := ""
-								if len(ct.messages) > 0 {
-									lm := &ct.messages[len(ct.messages) - 1]
-									if !lm.from_user && len(lm.steps) > 0 {
-										cur_step = lm.steps[len(lm.steps) - 1]
-									}
-								}
-								tb_r, tb_h := draw_agent_typing_bubble(&dl, col_x, cy, col_w, cspec, cur_step, g_app.elapsed_sec, &th, mx, my, blocked)
-								if g_app.reply_hit_count < len(g_app.reply_hits) {
-									rh := &g_app.reply_hits[g_app.reply_hit_count]
-									rh^ = Reply_Bar_Hit{r = tb_r}
-									cn := min(len(ct.id), len(rh.child_tid_buf))
-									copy(rh.child_tid_buf[:cn], ct.id[:cn])
-									rh.child_tid_len = cn
-									g_app.reply_hit_count += 1
-								}
-								cy += tb_h
-							}
-						}
-					}
+					cy += plan_card_draw(&dl, active_live, col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, chat_sm, &th, mx, my, blocked, g_app.elapsed_sec) // agent_events_ui.odin
+					cy += setup_cards_draw_trailing(&dl, active_live, col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, chat_vp, &th, mx, my, blocked) // setup_card.odin
 					cy += limit_draw_banner(&dl, &g_app, active_live, col_x, cy, col_w, &th, mx, my) // usage_limit.odin
-					if len(active_live.last_error) > 0 && !gemini_failed_404(active_live) {
-						er := Rect{col_x, cy, col_w, 34.0}
-						draw_rect(&dl, er, th.hover_fill, 10.0, th.border, 1.0)
-						draw_status_circle(&dl, er.x + 14.0, er.y + 17.0, true, Color{0.92, 0.34, 0.34, 1.0})
-						retry_w := send_instant_draw_retry(&dl, &g_app, er, &th, mx, my) // unconfirmed new session
-						draw_text_ellipsized(&dl, active_live.last_error, er.x + 26.0, er, max(40.0, er.w - 38.0 - retry_w), 12.5, th.text_secondary, .Regular)
-						cy += 44.0
-					}
+					cy += turn_resume_draw_banner(&dl, &g_app, active_live, col_x, cy, col_w, chat_vp, &th, mx, my, blocked) // turn_resume.odin
+					cy += chat_error_draw(&dl, &g_app, active_live, col_x, cy, col_w, chat_sm.body_pt, chat_vp, &th, mx, my, blocked) // chat_error_card.odin
 				} else {
-					for mi in 0 ..< a.msg_count {
+					msgs := row_offline_msgs(a)
+					for &m, mi in msgs {
 						msg_y_start := cy
-						m := &a.msgs[mi]
-						txt := msg_text(m, g_app.locale)
+						txt := msg_text(&m, g_app.locale)
 						if m.from_user {
-							last_user_y_doc = msg_y_start + g_app.chat_scroll.offset - chat_vp.y
 							max_bw := min(col_w * 0.74, 680.0)
 							tw := min(measure_text(txt, sm.body_pt, .Regular), max(60.0, max_bw - 28.0))
 							_, th_h := measure_text_wrapped(txt, tw + 1, sm.body_pt, 20.0, .Regular)
@@ -7683,68 +7470,34 @@ app_frame :: proc "c" (
 							draw_surface(&dl, br, 2, 16.0, &th, 0)
 							draw_text_wrapped(&dl, txt, br.x + 14, br.y + 9, max(40, br.w - 28), sm.body_pt, 20.0, th.text, .Regular)
 							cy += bh + 16.0
-							paired := (mi + 1 < a.msg_count && !a.msgs[mi + 1].from_user) ? msg_text(&a.msgs[mi + 1], g_app.locale) : ""
-							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, bh, txt, paired)
+							paired := (mi + 1 < len(msgs) && !msgs[mi + 1].from_user) ? msg_text(&msgs[mi + 1], g_app.locale) : ""
+							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + chat_y0 - chat_vp.y, bh, txt, paired)
 						} else {
-							if mi == 1 && a.has_demo_ui {
-								sh := measure_ff_thinking_steps(g_app.steps_expanded, 3)
-								steps := [3]Thinking_Step{{.Step_1, true}, {.Step_2, true}, {.Step_3, true}}
-								draw_ff_thinking_steps(&dl, Rect{col_x, cy, col_w, sh}, tr(g_app.locale, .Steps_Header), steps[:], g_app.steps_expanded, g_app.locale, &th, g_app.size_tier, mx, my, blocked)
-								cy += sh + 14.0
-							}
-
 							_, th_h := measure_text_wrapped(txt, col_w, sm.body_pt, 21.0, .Regular)
 							draw_text_wrapped(&dl, txt, col_x, cy, col_w, sm.body_pt, 21.0, th.text, .Regular)
 							cy += th_h + 16.0
-
-							if mi == 1 && a.has_demo_ui {
-								cb_h := measure_ff_code_block(code_lines[:])
-								draw_ff_code_block(&dl, Rect{col_x, cy, col_w, cb_h}, "itinerary.txt", code_lines[:], g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), &th, mx, my, blocked)
-								cy += cb_h + 16.0
-
-								aq_h := measure_ff_ask_questions(&g_app.ask_q)
-								badge_buf: [32]u8
-								badge := format_step_badge(badge_buf[:], g_app.locale, g_app.ask_q.step)
-								q_title := (g_app.ask_q.step == 0) ? tr(g_app.locale, .Q1_Title) : tr(g_app.locale, .Q2_Title)
-								q_opts := (g_app.ask_q.step == 0) ? [3]string{tr(g_app.locale, .Q1_Opt_1), tr(g_app.locale, .Q1_Opt_2), tr(g_app.locale, .Q1_Opt_3)} : [3]string{tr(g_app.locale, .Q2_Opt_1), tr(g_app.locale, .Q2_Opt_2), tr(g_app.locale, .Q2_Opt_3)}
-								draw_ff_ask_questions(
-									&dl, Rect{col_x, cy, col_w, aq_h}, &g_app.ask_q,
-									badge, q_title, q_opts, tr(g_app.locale, .Q_Other),
-									tr(g_app.locale, .Q_Skip), tr(g_app.locale, .Q_Back), tr(g_app.locale, .Q_Next), tr(g_app.locale, .Q_Submit), tr(g_app.locale, .Q_Done),
-									!blocked && g_app.beh.focused_id == ID_ASK_OTHER_INPUT,
-									&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
-								)
-								cy += aq_h + 16.0
-							}
 						}
 					}
-					if a.is_thinking {
+					if row_working(a) {
 						draw_agent_activity_row(&dl, col_x, cy, col_w, &g_app, g_app.active_agent, &th)
 						idle_label_tick_seconds() // idle_ticks.odin: its loader runs in Core Animation (ca_marks_finish)
 						cy += 32.0
 					}
 				}
 				// Always keep scroll content height strictly synchronized with the rendered chat so you can NEVER
-				// get stuck above a response/error banner, AND support turn-anchored top scrolling on send!
-				raw_h := (cy + g_app.chat_scroll.offset) - chat_vp.y + 24.0
-				exact_h := raw_h
-				if g_app.anchor_last_turn && last_user_y_doc >= 0.0 {
-					// Keep room below the freshly submitted message so it anchors cleanly at the top of chat_vp;
-					// once the assistant response grows taller than the viewport, spacer vanishes cleanly!
-					anchored_h := last_user_y_doc + max(0.0, chat_vp.h - 18.0)
-					if anchored_h > exact_h {
-						exact_h = anchored_h
-					} else {
-						g_app.anchor_last_turn = false
-					}
-				}
+				// get stuck above a response/error banner.
+				exact_h := (cy + chat_y0) - chat_vp.y + 24.0
 				g_app.chat_scroll.content_h = max(0.0, exact_h)
-				if active_live != nil && !g_app.chat_scroll.dragging && !g_app.msg_scroller.scroll_target_active && !search_jump_found() {
-					if add := chat_open_step(active_live, col_w, sm, &th, false, g_app.reply_inset); add > 0 {
+				if active_live != nil && !g_app.chat_scroll.dragging && !chat_gliding(&g_app.chat_follow) && !search_jump_found() {
+					lay := chat_lay(&g_app.chat_h_cache, col_w, chat_sm, false, g_app.reply_inset)
+					if add := chat_open_step(&g_app, active_live, &lay, &th); add > 0 {
 						g_app.chat_scroll.content_h += add
 						words_sel_shift(&g_app.words_sel, add)
 						for &it in g_app.msg_scroller.items do it.y_doc += add
-						if !g_app.follow_chat_bottom do g_app.chat_scroll.offset += add
+						if !chat_following(&g_app.chat_follow) {
+							g_app.chat_scroll.offset += add
+							scroll_anchor_shift(&a.anchor.at, add)
+						}
 						anim = true
 					}
 					if chat_open_more(active_live) do anim = true
@@ -7752,7 +7505,7 @@ app_frame :: proc "c" (
 				if active_live != nil && search_apply_pending_jump(&g_app, active_live.id, chat_vp.h) do anim = true
 				exact_max_off := max(0.0, g_app.chat_scroll.content_h - chat_vp.h)
 				_ = exact_max_off
-				if chat_follow_frame(&g_app, a, active_live != nil ? active_live.id : "", active_live != nil ? len(active_live.messages) : a.msg_count, &g_app.chat_scroll, chat_vp.h) do anim = true // chat_follow.odin
+				if chat_follow_frame(&g_app, a, active_live != nil ? active_live.id : "", active_live != nil ? len(active_live.messages) : len(row_offline_msgs(a)), &g_app.chat_scroll, chat_vp.h) do anim = true // chat_follow.odin
 				if active_live != nil { // chat_find.odin: matches on screen, and scrolling to the current one
 					if f_off, f_move, f_again := chat_find_chat_end(&dl, &g_app, active_live, &g_app.words_wi, chat_vp, &g_app.chat_scroll, &th); f_again {
 						anim = true
@@ -7761,12 +7514,12 @@ app_frame :: proc "c" (
 				}
 				dl.fade = fade_old
 				chat_blur_vp := Rect{chat_sheet.x, chat_vp.y, chat_sheet.w, chat_vp.h}
-				composer_blur_chat_end(&dl, chat_blur, chat_q0, cy, chat_blur_vp, comp_r, sheet_drawn_rect(sheet, width, height), 14.0, sheet.y + sheet.h, stack_top, g_app.size_tier, &th)
+				composer_blur_chat_end(&dl, chat_blur, chat_q0, cy, chat_blur_vp, comp_r, sheet_drawn_rect(sheet, width, height), 14.0, sheet.y + sheet.h, stack_top, g_app.size_tier, &th, pane_top = sheet.y, scroll_y = chat_scroll_y, top_blur = chat_top_blur)
 				if active_live != nil do msg_actions_selection_bar(&dl, &g_app, chat_vp, &th, mx, my, blocked)
 				dl.clip = vp_old
 				if active_live != nil && chat_find_targets(active_live) do chat_find_bar_draw(&dl, &g_app, chat_vp, &th)
 				// Codex-inspired Preview Rail (hover pyramid + gliding preview card) + Jump-to-Latest (`↓`)!
-				ms_anim, _ := draw_message_scroller_overlay(&dl, &g_app.msg_scroller, chat_vp, &g_app.chat_scroll, &th, mx, my, blocked, dt)
+				ms_anim, _ := draw_message_scroller_overlay(&dl, &g_app.msg_scroller, chat_vp, &g_app.chat_scroll, &th, mx, my, blocked, dt, chat_gliding(&g_app.chat_follow))
 				anim |= ms_anim
 				if !g_app.msg_scroller.overflowing {
 					anim |= draw_overlay_scrollbar(&dl, chat_vp, &g_app.chat_scroll, mx, my, &th, dt)
@@ -7778,7 +7531,7 @@ app_frame :: proc "c" (
 			q_tray_h_draw: f32 = 0.0
 			if !is_home && active_live != nil && qcnt > 0 {
 				q_tray_h_draw = composer_queue_tray_height(qcnt)
-				draw_composer_queue_tray(&dl, comp_r, active_live.queued[:], comp, &th, mx, my, blocked, &g_app.composer_followup_hit)
+				anim |= draw_composer_queue_tray(&dl, comp_r, active_live.queued[:], comp, &th, mx, my, blocked, &g_app.composer_followup_hit)
 			} else {
 				g_app.composer_followup_hit.tray_r = {}
 				g_app.composer_followup_hit.row_count = 0
@@ -7795,16 +7548,20 @@ app_frame :: proc "c" (
 					gemini_banner_draw(&dl, gemini_banner(active_live, comp_r, notice_below, g_app.locale), &th, mx, my, blocked)
 				}
 				if active_si < 0 {
+					sub_p := sub_dock_pad(active_live)
 					if sub_dock_draw(&dl, active_live, comp_r, comp_r.y - stack - SUB_DOCK_GAP, chat_vp.y + 8, cur_model.provider, &th, mx, my, blocked) do anim = true // subagent_dock.odin
+					if todo_dock_draw(&dl, active_live, comp_r, stack + sub_p, &th, g_app.size_tier, mx, my, blocked) do anim = true // agent_events_ui.odin
 				}
 			} else {
 				g_app.events_view.approval_hit = {approval_idx = -1}
 				g_ask_ui.hit = {}
 				g_perm_ui.card_hit = {}
+				ae_ui_reset_hits()
 			}
 
 			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button
-			ph := is_home ? tr(g_app.locale, .Composer_Placeholder) : (comp.busy ? (comp.mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder))
+			glass_demo_draw_backdrop(&dl, comp_r)
+			ph := is_home ? tr(g_app.locale, .Composer_Placeholder) : (comp.busy ? tr(g_app.locale, .Followup_Placeholder) : tr(g_app.locale, .Reply_Placeholder))
 			show_suggestion := !is_home && !blocked && !comp.stop && prompt_suggestion_visible(&g_app, active_live)
 			if show_suggestion do ph = ""
 			if !is_home do if aph, ok := ask_ui_placeholder(&g_app); ok do ph = aph // ask_ui.odin
@@ -7818,23 +7575,45 @@ app_frame :: proc "c" (
 				&g_app.voice, &g_app.composer_voice_hit,
 				comp.mode, qcnt, &g_app.composer_followup_hit, comp.no_steer, !is_home && composer_blur_enabled(canvas_live_is_small()),
 			)
-			if show_suggestion do prompt_suggestion_draw(&dl, input_r, active_live.suggestion, &th)
+			if show_suggestion {
+				sug_tok := glass_overlay_begin(&dl, 0)
+				prompt_suggestion_draw(&dl, input_r, active_live.suggestion, &th)
+				glass_overlay_end(&dl, sug_tok)
+			}
 			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, comp, blocked)
 			composer_footer_draw(&dl, &g_app, drawn_mode_r, comp_r, active_live, is_home, cur_model.provider, &th, mx, my, blocked) // composer_footer.odin
 			home_send_mark_hi(&dl, is_home && active_si < 0)
 			if !is_home do msg_edit_draw_banner(&dl, comp_r, &th, mx, my, blocked)
-			if !blocked && g_app.mention_popup.open {
-				_, m_anim := draw_mention_autocomplete_popup(&dl, &g_app.mention_popup, comp_r, &th, mx, my, dt, false)
-				anim |= m_anim
-			}
-			if !blocked && (g_stash.open || g_stash.open_sp.value > 0.02) {
-				anim |= prompt_stash_draw_popover(&dl, &g_app, comp_r, &th, mx, my, dt)
-			}
-			perm_ui_draw_menu(&dl, &g_app, active_live, cur_model.provider, &th, mx, my) // approvals_ui.odin
 			if comp_pane_vis {
 				comp_vp := Rect{comp_pane_r.x, sheet.y + hdr_h + 1.0, comp_pane_r.w, max(0, sheet.h - hdr_h - 1.0)}
 				anim |= cua_computer_draw_pane(&dl, &th, active_tid, comp_vp, mx, my, blocked)
 			}
+			}
+			// Draw single-pane header ON TOP of the chat stream + top progressive blur strip.
+			if !is_home {
+				a := &g_app.agents[g_app.active_agent]
+				bc_x := toolbar_text_x(sheet.x, sb_toggle_r) // toolbar.odin
+				bc_right := ws_btn_r.w > 0 ? ws_btn_r.x - 10.0 : toolbar_right(sheet, width, sb_toggle_r)
+				if !active_no_composer && active_si < 0 {
+					bc_right = cvoice_draw_header_btn(&dl, &g_app, &th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked)
+					bc_right = cua_computer_draw_header_btn(&dl, &th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked)
+				}
+				// Subtle provenance taint pill + Reset trust button in header when thread is tainted by an external event!
+				if active_live != nil && active_live.tainted {
+					taint_w := draw_thread_taint_pill(&dl, bc_right, sheet.y, hdr_h, active_live.taint_source, &th, mx, my, blocked, &g_app.events_view.taint_hit)
+					bc_right -= taint_w
+				} else {
+					g_app.events_view.taint_hit = {}
+				}
+				bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, row_kind(a) == .Diff ? 400 : 160) // update_ready.odin
+				if row_kind(a) == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
+				// The project leads the trail only when the sidebar, which names it, is hidden.
+				anim |= toolbar_pane_header(&dl, &g_app, BC_MAIN_SLOT, g_app.active_agent, bc_x, bc_right, sheet.y, hdr_h, true, !g_app.sidebar_open, &th, mx, my, blocked, dt) // toolbar.odin
+
+				// The branch, readable, opens the workspace popover (ws_popover.odin)
+				ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
+				ws_hov := !blocked && rect_contains(ws_btn_r, mx, my)
+				if ws_btn_on do toolbar_draw_branch(&dl, &g_app, ws_btn_r, ws_hov, ws_open, ws_art_count, &th)
 			}
 		}
 	}
@@ -7854,22 +7633,63 @@ app_frame :: proc "c" (
 
 	// The sidebar toggle stays pinned in the window's corner row over the sidebar or sheet (and over Canvas).
 	{
-		t_hov := !blocked && !g_app.resizing_sidebar && !g_app.sb_drag.active && rect_contains(sb_toggle_r, mx, my)
+		sb_t_tok := glass_sidebar_enabled() && !blocked ? glass_overlay_begin(&dl, 0) : Glass_Token{}
+		t_hov := !blocked && !g_app.resizing_sidebar && !sb_drag_active(&g_app.sb_drag) && rect_contains(sb_toggle_r, mx, my)
 		if t_hov do draw_rect(&dl, sb_toggle_r, th.hover_fill, 7.0)
 		draw_sidebar_icon(&dl, sb_toggle_r.x + 14, sb_toggle_r.y + 14, t_hov ? th.text : th.text_muted, g_app.sidebar_side == .Right)
+		glass_overlay_end(&dl, sb_t_tok)
 	}
 
 	perf_lap(.Sheet)
 	if !canvas_on do anim |= sched_page_draw(&dl, &g_app, sheet, sheet.y + hdr_h, &th, mx, my, blocked, dt, out_ime_rect) // sched_page.odin
 	update_note_toolbar_draw(&dl, &g_app, &th, mx, my, blocked) // update_ready.odin: sidebar hidden
+	ft_comp_r := comp_r
+	if !is_home && !active_no_composer {
+		top_y := comp_stack_top
+		tray := g_app.composer_followup_hit.tray_r
+		if tray.h > 0 && tray.y < top_y do top_y = tray.y
+		if top_y < ft_comp_r.y {
+			ft_comp_r.h += ft_comp_r.y - top_y
+			ft_comp_r.y = top_y
+		}
+	}
 	ft_can_show := !blocked && !canvas_on && !sched_page_active(&g_app) && !update_note_up() && g_un.phase == .None && vis_browser_n == 0 && !g_app.onboarding.active && !g_ss.on && !chat_find_is_open()
-	anim |= feature_tips_frame(&g_app, sheet, hdr_h, comp_r, mx, my, ft_can_show, dt) // feature_tips.odin
+	anim |= feature_tips_frame(&g_app, sheet, hdr_h, ft_comp_r, mx, my, ft_can_show, dt) // feature_tips.odin
 	feature_tips_draw(&dl, &g_app, &th, mx, my, !ft_can_show) // feature_tips.odin
 	anim |= home_send_draw(&dl, &th, dt) // home_send.odin: the prompt carried into its conversation
+
+	// The composer's popups, over everything else in the sheet (layers.odin).
+	if layers_composer_on(&g_app) {
+		old := clip_push(&dl, sheet)
+		comp_pop_anchor := comp_r
+		if !is_home && g_app.composer_followup_hit.tray_r.h > 0 && g_app.composer_followup_hit.tray_r.y >= 220.0 {
+			comp_pop_anchor.y = g_app.composer_followup_hit.tray_r.y
+		}
+		for l in Layer.Mention ..= Layer.Perm_Menu {
+			if l != .Perm_Menu && layer_blocked(&g_app, l) do continue
+			l_mx, l_my := layer_paint(&g_app, l, raw_mx, raw_my)
+			#partial switch l {
+			case .Mention:
+				if g_app.mention_popup.open {
+					_, m_anim := draw_mention_autocomplete_popup(&dl, &g_app.mention_popup, comp_pop_anchor, &th, l_mx, l_my, dt, false)
+					anim |= m_anim
+				}
+			case .Stash:
+				if g_stash.open || g_stash.open_sp.value > 0.02 do anim |= prompt_stash_draw_popover(&dl, &g_app, comp_pop_anchor, &th, l_mx, l_my, dt)
+			case .Perm_Menu:
+				perm_ui_draw_menu(&dl, &g_app, active_live, cur_model.provider, &th, l_mx, l_my) // approvals_ui.odin
+			}
+		}
+		dl.clip = old
+		g_tip.mx, g_tip.my = mx, my
+	} else {
+		g_perm_ui.menu_open = false
+		prompt_stash_close()
+	}
 	anim |= drop_frame(&dl, &g_app, &th, sheet, hdr_h, comp_r, active_si, dt) // drop_overlay.odin
 
 	// Dia Split Left/Right dashed drop-zone preview over workspace sheet!
-	draw_split_drop_zone_preview(&dl, sheet, &g_app, &th)
+	draw_split_drop_zone_preview(&dl, &g_app, &th)
 
 	// Subtle vertical resize grip pill on hover/drag of sidebar seam
 	if g_app.resizing_sidebar || seam_hov {
@@ -7881,37 +7701,183 @@ app_frame :: proc "c" (
 
 	// ── 3. Floating Peek-on-Hover Sidebar Card (when closed & hovering edge!) ─
 	if !g_app.sidebar_open && g_app.peek_sp.value > 0.01 {
-		draw_surface(&dl, peek_r, 3, 14.0, &th, 2)
+		pk_mx, pk_my := layer_paint(&g_app, .Sidebar_Peek, raw_mx, raw_my)
+		pk_glass := glass_enabled() && !glass_workspace_covered()
+		pk_tok: Glass_Token
+		if pk_glass {
+			pk_tok = glass_surface_begin(&dl, GLASS_ID_PEEK_SIDEBAR, peek_r, 14.0, alpha = clamp(g_app.peek_sp.value, 0.0, 1.0))
+		} else {
+			draw_surface(&dl, peek_r, 3, 14.0, &th, 2)
+		}
 		old := clip_push(&dl, peek_r)
-		pk_fa, pk_aa := draw_sidebar_contents(&dl, &peek_sg, &g_app, &th, sm, mx, my, blocked, dt)
+		pk_fa, pk_aa := draw_sidebar_contents(&dl, &peek_sg, &g_app, &th, sm, pk_mx, pk_my, sb_blocked, dt)
 		anim |= pk_fa
 		ambient_anim |= pk_aa
 		dl.clip = old
+		if pk_glass do glass_surface_end(&dl, pk_tok)
 	}
 
 	// ── 4. Floating Tooltip, Split Hover Popover & Detached Mini Tab Preview ─
-	if !blocked {
+	anim |= row_card_frame(&dl, &g_app, active_sg, &th, sb_mx, sb_my, sb_blocked, width, height, dt) // row_card.odin
+
+	// Read after the sheet is drawn: the pointer's shape is for what this frame shows under it, also when
+	// that came there by scrolling. Menus and dialogs drawn after this may set their own.
+	// Cursor feedback (links/copy -> Pointer, selectable chat text & terminal -> IBeam!)
+	chat_link_hov := false
+	chat_text_hov := false
+	if !blocked && !is_home && !active_is_term && rect_contains(chat_vp, mx, my) {
+		for ci in 0 ..< g_app.words_wi.copy_count {
+			if rect_contains(g_app.words_wi.copies[ci].r, mx, my) { chat_link_hov = true; break }
+		}
+		if user_fold_hovered(mx, my) do chat_link_hov = true // user_fold.odin
+		for wh in g_app.words_wi.wraps[:g_app.words_wi.wrap_count] do if rect_contains(wh.r, mx, my) do chat_link_hov = true
+		if !chat_link_hov && visual_is_hovered(mx, my) {
+			chat_link_hov = true
+		}
+		if !chat_link_hov {
+			for li in 0 ..< g_app.words_wi.link_count {
+				if rect_contains(g_app.words_wi.links[li].r, mx, my) { chat_link_hov = true; break }
+			}
+		}
+		if !chat_link_hov {
+			for ri in 0 ..< g_app.words_wi.run_count {
+				if rect_contains(g_app.words_wi.runs[ri].r, mx, my) { chat_text_hov = true; break }
+			}
+		}
 	}
-	anim |= row_card_frame(&dl, &g_app, active_sg, &th, mx, my, blocked, width, height, dt) // row_card.odin
+	term_hov := false
+	term_link_hov := false
+	if !blocked && !is_home {
+		if active_si >= 0 {
+			sp := &g_app.splits[active_si]
+			for pi in 0 ..< sp.pane_count {
+				ai := sp.panes[pi]
+				if ai >= 0 && ai < g_app.agent_count && row_kind(&g_app.agents[ai]) == .Terminal {
+					pr := g_app.split_vis.pane_rects[pi]
+					p_term_vp := Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}
+					if rect_contains(p_term_vp, mx, my) {
+						term_hov = true
+						if ts := app_term_for_agent(&g_app, ai); ts != nil {
+							p_grid := dup_resume_grid_rect(&g_app, ai, p_term_vp)
+							if _, _, _, ok := term_hover_link_at_pos(ts, p_grid, mx, my); ok {
+								term_link_hov = true
+							}
+						}
+						break
+					}
+				}
+			}
+		} else if active_is_term && rect_contains(term_vp, mx, my) {
+			term_hov = true
+			if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil {
+				t_grid := dup_resume_grid_rect(&g_app, g_app.active_agent, term_vp)
+				if _, _, _, ok := term_hover_link_at_pos(ts, t_grid, mx, my); ok {
+					term_link_hov = true
+				}
+			}
+		}
+	}
+
+	msg_rail_hov := !blocked && !is_home && !active_is_term && active_si < 0 &&
+		((g_app.msg_scroller.overflowing && (g_app.msg_scroller.scrubbing || rect_contains(g_app.msg_scroller.rail_rect, mx, my))) ||
+		 (g_app.msg_scroller.jump_vis_sp.value > 0.25 && rect_contains(g_app.msg_scroller.jump_btn_r, mx, my)))
+
+	term_sel_dragging := false
+	if !is_home && active_is_term {
+		if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil && ts.selection.dragging {
+			term_sel_dragging = true
+		}
+	}
+
+	cursor := Cursor_Kind.Arrow
+	if g_app.resizing_sidebar || seam_hov || g_app.split_vis.resizing_div >= 0 || split_seam_hov >= 0 {
+		cursor = split_resize_cursor(&g_app.split_vis, g_app.resizing_sidebar || seam_hov, split_seam_hov)
+	} else if rename_cursor_at(raw_mx, raw_my) || (!blocked && chat_find_cursor_at(mx, my)) || (!blocked && diff_view_ibeam_at(&g_app, mx, my)) {
+		cursor = .IBeam
+	} else if msg_rail_hov {
+		cursor = .Pointer
+	} else if !blocked && sched_on && rect_contains(sheet, mx, my) && !rect_contains(sb_toggle_r, mx, my) {
+		cursor = sched_page_cursor(&g_app, mx, my)
+	} else if !blocked && bc_pointer_at(&g_app, active_si, is_home, mx, my) {
+		cursor = .Pointer
+	} else if g_app.words_sel.dragging || term_sel_dragging || chat_text_hov || (term_hov && !term_link_hov) {
+		cursor = .IBeam
+	} else if !overlay_covered && behavior_is_open(&g_app.beh, ID_CMD_MENU) && rect_contains(cmd_input_r, raw_mx, raw_my) {
+		cursor = .IBeam
+	} else if !overlay_covered && behavior_is_open(&g_app.beh, ID_TERM_FONT_MENU) && rect_contains(tfp_field_rect(), raw_mx, raw_my) {
+		cursor = .IBeam
+	} else if !overlay_covered && ckm.search && behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU) && rect_contains(ckm_field_rect(checkout_popup_r, &ckm), raw_mx, raw_my) {
+		cursor = .IBeam
+	} else if !blocked && !active_no_composer && (rect_contains(Rect{comp_g.box.x + composer_text_inset_l(comp_g.btn_h), comp_g.box.y + COMPOSER_PAD, max(0, comp_g.box.w - composer_text_inset_l(comp_g.btn_h) - composer_text_inset_r(comp_g.btn_h)), max(0, comp_g.box.h - COMPOSER_PAD * 2)}, mx, my)) {
+		cursor = .IBeam
+	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
+		cursor = g_app.note_cursor
+	} else if !blocked && (chat_link_hov || term_link_hov || sb_hit || rect_contains(sb_toggle_r, mx, my) || sidebar_nav_hovered_enabled(&g_app, sb_nav_r, mx, my, blocked) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || rect_contains(g_app.split_vis.split_btn_r, mx, my) || (!active_no_composer && ((model_notice.change.w > 0 && rect_contains(model_notice.change, mx, my)) || rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_sched_ui.chip_r.w > 0 && rect_contains(g_sched_ui.chip_r, mx, my)) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, sb_mx, sb_my) || rect_contains(active_sg.usage_r, sb_mx, sb_my)))) {
+		cursor = .Pointer
+	} else if !sb_blocked && sb_visible && !sb_drag_active(&g_app.sb_drag) && rect_contains(active_sg.list_vp_r, sb_mx, sb_my) {
+		for grp in 0 ..< active_sg.group_count {
+			if rect_contains(active_sg.group_hdr_r[grp], sb_mx, sb_my) || rect_contains(active_sg.group_plus_r[grp], sb_mx, sb_my) {
+				cursor = .Pointer
+				break
+			}
+		}
+	} else if !blocked && is_home {
+		if rect_contains(lg.project_pill_r, mx, my) || rect_contains(lg.machine_pill_r, mx, my) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, mx, my)) {
+			cursor = .Pointer
+		} else {
+			for i in 0 ..< lg.row1_count {
+				if !lg.row1[i].item.soon && rect_contains(lg.row1[i].r, mx, my) {
+					cursor = .Pointer
+					break
+				}
+			}
+			if cursor == .Arrow {
+				for i in 0 ..< lg.row2_count {
+					if !lg.row2[i].item.soon && rect_contains(lg.row2[i].r, mx, my) {
+						cursor = .Pointer
+						break
+					}
+				}
+			}
+		}
+	}
+	if !blocked && cursor == .Arrow && zoom_hovering_thumb(mx, my) do cursor = .Pointer // attachment_zoom.odin
+	if !blocked && cursor == .Arrow && update_note_back_hover(mx, my) do cursor = .Pointer // update_ready.odin: "Updated" opens What's New
+	if !blocked && cursor == .Arrow && feature_tips_hover_pointer(mx, my) do cursor = .Pointer // feature_tips.odin
+	if !blocked && cursor == .Arrow && setup_card_hover_pointer(mx, my) do cursor = .Pointer // setup_card.odin
+	if !blocked && active_is_browser && rect_contains(term_vp, mx, my) {
+		if bt := app_browser_for_agent(&g_app, g_app.active_agent); bt != nil {
+			if bc := browser_toolbar_cursor(g_app.browser_tb_geom, bt, mx, my); bc != .Arrow {
+				cursor = bc
+			}
+		}
+	}
+	if !blocked && active_is_phone && rect_contains(term_vp, mx, my) {
+		if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil {
+			if pc := phone_pane_cursor(pp, mx, my); pc != .Arrow {
+				cursor = pc
+			}
+		}
+	}
+	if wk, on := whats_new_cursor(&g_app, raw_mx, raw_my); on do cursor = wk // whats_new.odin
+	if ck, on := canvas_cursor(mx, my); on && !blocked do cursor = ck // canvas.odin
+	g_cursor_now = cursor
+	diri_os_set_cursor(i32(cursor))
+
 	mx, my = raw_mx, raw_my
-	g_tip.mx, g_tip.my = raw_mx, raw_my
-	if (g_app.sb_drag.active || g_app.sb_drag.settling) && g_app.sb_drag.kind == .Agent && (g_app.sb_drag.detached || g_app.split_vis.morph_sp.value > 0.02) {
-		anim |= draw_mini_tab_preview_card(
-			&dl, g_app.sb_drag.src_idx, mx, my,
-			g_app.sb_drag.cur_x, g_app.sb_drag.cur_y, g_app.sb_drag.block_w, g_app.sb_drag.block_h,
-			g_app.split_vis.morph_sp.value, g_app.sb_drag.lift_sp.value,
-			&g_app, &th, sm,
-		)
+	for d in ([2]^Sidebar_Drag_State{&g_app.sb_settle, &g_app.sb_drag}) do if sb_drag_floating(d) && sb_drag_as_card(&g_app, d) {
+		anim |= draw_mini_tab_preview_card(&dl, d.src_idx, mx, my, d.cur_x, d.cur_y, d.block_w, d.block_h, g_app.split_vis.morph_sp.value, d.lift_sp.value, &g_app, &th, sm)
 	}
 	sbsel_draw_drag_badge(&dl, &g_app, mx, my, &th) // sidebar_select.odin: count of a multi-row drag
 
 	// ── 5. Active Overlay Stack (CommandMenu, 2-Pane Settings, Nested Selects) ─
+	ov_mx, ov_my := layer_paint(&g_app, .Overlays, raw_mx, raw_my)
 	for oi in 0 ..< g_app.beh.overlay_count {
 		ov := g_app.beh.overlays[oi]
 		top_in_stack := (oi == g_app.beh.overlay_count - 1)
 		is_top := !overlay_covered && top_in_stack
 		sc := top_in_stack ? g_app.overlay_scale.value : f32(1.0)
-		mx, my := is_top ? raw_mx : f32(-1e6), is_top ? raw_my : f32(-1e6)
+		mx, my := is_top ? ov_mx : LAYER_AWAY, is_top ? ov_my : LAYER_AWAY // only the topmost menu hovers
 		g_tip.mx, g_tip.my = mx, my
 
 		switch ov.id {
@@ -7921,7 +7887,13 @@ app_frame :: proc "c" (
 		case ID_CMD_MENU:
 			draw_rect(&dl, Rect{0, 0, width, height}, th.backdrop)
 			cr := rect_scale_center(cmd_r, sc)
-			draw_surface(&dl, cr, 5, 16.0, &th, 3)
+			cmd_glass := glass_enabled()
+			cmd_tok: Glass_Token
+			if cmd_glass {
+				cmd_tok = glass_surface_begin(&dl, GLASS_ID_CMD_PALETTE, cr, 16.0, interactive = true)
+			} else {
+				draw_surface(&dl, cr, 5, 16.0, &th, 3)
+			}
 			old := clip_push(&dl, cr)
 
 			draw_search_icon(&dl, cmd_r.x + 22, cmd_r.y + 26, th.text_muted)
@@ -7948,51 +7920,41 @@ app_frame :: proc "c" (
 					ir := cmd_row_rect(cmd_r, row_i)
 					if ir.y + ir.h < cmd_r.y + CMD_LIST_TOP - 4 || ir.y > cmd_r.y + CMD_LIST_TOP + cmd_list_height() do continue
 					sel := (ov.roving_index == i32(row_i))
-					if e.kind == .Open_Message || e.kind == .Resume_Session {
+					icx, icy := ir.x + 16, ir.y + 16
+					icol := sel ? th.text : th.text_muted
+					switch e.kind {
+					case .Open_Message, .Resume_Session:
 						draw_search_cmd_row(&dl, e, ir, sel, &th)
 						continue
-					}
-					if e.kind == .Folder_Path {
+					case .Folder_Path:
 						draw_folder_cmd_row(&dl, e, ir, sel, &th)
 						continue
-					}
-					if e.kind == .Agent_Item {
+					case .Agent_Item:
 						agents_page_draw_row(&dl, &g_app, e, ir, sel, &th)
 						continue
-					}
-					if e.kind == .Host_Item {
+					case .Host_Item:
 						remote_palette_draw_row(&dl, &g_app, e, ir, sel, &th)
 						continue
-					}
-					if e.kind == .Select_Agent {
+					case .Select_Agent:
 						ag := &g_app.agents[e.agent_idx]
 						if ag_st := resolve_agent_status(ag); ag_st != .Idle {
-							ambient_anim |= draw_status_indicator(&dl, ag_st, ir.x + 16, ir.y + 16, &th, g_app.elapsed_sec, sel)
-						} else if ag.kind == .Terminal {
-							lid := tui_agent_logo_id(ag.term_agent)
-							if lid >= 0 {
-								draw_agent_logo(&dl, lid, ir.x + 16, ir.y + 16, 12.5, agent_logo_tint(lid, &th))
-							} else {
-								draw_terminal_icon(&dl, ir.x + 16, ir.y + 16, sel ? th.text : th.text_muted, 13.0)
-							}
+							ambient_anim |= draw_status_indicator(&dl, ag_st, icx, icy, &th, g_app.elapsed_sec, sel)
+						} else if row_kind(ag) == .Terminal {
+							tui_agent_icon_draw(&dl, row_term_agent(ag), icx, icy, icol, &th)
 						}
-					} else if e.kind == .Open_Closed_Note {
-						// a note row: no icon, like an open note's row
-					} else if e.kind == .New_Terminal || e.kind == .New_Terminal_Split {
-						draw_terminal_icon(&dl, ir.x + 16, ir.y + 16, sel ? th.text : th.text_muted, 13.0)
-					} else if e.kind == .Open_Folder {
-						draw_ui_icon(&dl, .Folder, ir.x + 16, ir.y + 16, 13.0, sel ? th.text : th.text_muted)
-					} else if e.kind == .Connect_Host {
-						draw_ui_icon(&dl, .Server, ir.x + 16, ir.y + 16, 13.0, sel ? th.text : th.text_muted)
-					} else if e.kind == .Launch_Tui {
-						lid := tui_agent_logo_id(e.tui_agent)
-						if lid >= 0 {
-							draw_agent_logo(&dl, lid, ir.x + 16, ir.y + 16, 12.5, agent_logo_tint(lid, &th))
-						} else {
-							draw_terminal_icon(&dl, ir.x + 16, ir.y + 16, sel ? th.text : th.text_muted, 13.0)
-						}
-					} else {
-						draw_plus_icon(&dl, ir.x + 16, ir.y + 16, sel ? th.text : th.text_muted, 3.8)
+					case .Open_Closed_Note: // a note row: no icon, like an open note's row
+					case .New_Terminal, .New_Terminal_Split:
+						draw_terminal_icon(&dl, icx, icy, icol, 13.0)
+					case .Launch_Tui:
+						tui_agent_icon_draw(&dl, e.tui_agent, icx, icy, icol, &th)
+					case .Open_Folder:
+						draw_ui_icon(&dl, .Folder, icx, icy, 13.0, icol)
+					case .Connect_Host:
+						draw_ui_icon(&dl, .Server, icx, icy, 13.0, icol)
+					case .New_Chat, .New_Browser, .New_Phone, .New_Note, .Toggle_Theme, .Flip_Sidebar, .Open_Settings, .Open_Onboarding, .Import_Diri1,
+					     .Toggle_Full_Width, .Toggle_Auto_Speak, .Toggle_Chat_Speak, .Schedule, .Restart_Update, .Whats_New, .Check_Updates,
+					     .Rename_Session, .Add_Agent, .Move_Session, .Show_Canvas, .Canvas_Action, .Stash_Draft, .Restore_Stash:
+						draw_plus_icon(&dl, icx, icy, icol, 3.8)
 					}
 					sc_w := len(e.shortcut) > 0 ? (measure_text(e.shortcut, 11.0, .Regular) + 16) : 0
 					draw_text_ellipsized(&dl, e.label, ir.x + 32, ir, max(0, ir.w - 44 - sc_w), 13.0, sel ? th.text : th.text_secondary, .Regular)
@@ -8003,6 +7965,7 @@ app_frame :: proc "c" (
 				dl.clip = list_old
 			}
 			dl.clip = old
+			if cmd_glass do glass_surface_end(&dl, cmd_tok)
 
 		case ID_RECORDING_MODAL:
 			anim |= cua_rec_modal_draw(&dl, width, height, sc, &th, mx, my, is_top)
@@ -8021,45 +7984,12 @@ app_frame :: proc "c" (
 			draw_text_ellipsized(&dl, tr(g_app.locale, .Settings_Title), set_g.rail_r.x + 20, Rect{set_g.rail_r.x + 20, set_g.rail_r.y + 18, set_g.rail_r.w - 32, 24}, set_g.rail_r.w - 32, 15.0, th.text, .Medium)
 
 			draw_fluid_hover(&dl, &g_app.settings_nav_hover, th.hover_fill, 16.0)
-			nav_titles := [SETTINGS_TAB_COUNT]string{
-				tr(g_app.locale, .Settings_General),
-				tr(g_app.locale, .Appearance),
-				tr(g_app.locale, .Settings_Usage),
-				tr(g_app.locale, .Settings_Events),
-				tr(g_app.locale, .Settings_Notifications),
-				tr(g_app.locale, .Settings_About),
-				rtr(g_app.locale, .Chip), // Hosts (remote_settings.odin)
-				atr(g_app.locale, .Title), // Accounts (accounts_view.odin)
-				phone_settings_title(g_app.locale), // phone_settings.odin
-				tr(g_app.locale, .Computer_Use), // cua_settings.odin
-				ktr(g_app.locale, .Title), // Keyboard (keys_settings.odin)
-				mtr(g_app.locale, .Title), // MCP servers (mcpx_settings.odin)
-			}
-			for ni in 0 ..< SETTINGS_TAB_COUNT {
-				nr := set_g.nav_rects[ni]
+			for nr, tab in set_g.nav_rects {
 				if nr.w == 0 do continue
-				sel := (ni == g_app.settings_tab)
-				if sel {
-					draw_rect(&dl, nr, th.active_fill, nr.h * 0.5)
-				}
-				ic := sel ? th.text : th.text_muted
-				ix := nr.x + 15.0
-				iy := nr.y + nr.h * 0.5
-				switch ni {
-				case 0: draw_gear_icon(&dl, ix, iy, ic)
-				case 1: draw_palette_icon(&dl, ix, iy, ic)
-				case 2: draw_ui_icon(&dl, .Bar_Chart_01, ix, iy, 13.5, ic)
-				case 3: draw_ui_icon(&dl, .Switch_Horizontal_01, ix, iy, 13.5, ic)
-				case 4: draw_bell_icon(&dl, ix, iy, ic)
-				case 5: draw_info_icon(&dl, ix, iy, ic)
-				case SETTINGS_TAB_HOSTS: draw_ui_icon(&dl, .Server, ix, iy, 13.0, ic)
-				case SETTINGS_TAB_ACCOUNTS: draw_account_icon(&dl, ix, iy, ic)
-				case SETTINGS_TAB_PHONE: draw_phone_icon(&dl, ix, iy, ic)
-				case SETTINGS_TAB_CUA: draw_ui_icon(&dl, .Mouse_Pointer, ix, iy, 13.0, ic)
-				case SETTINGS_TAB_KEYBOARD: draw_ui_icon(&dl, .Keyboard, ix, iy, 13.5, ic)
-				case SETTINGS_TAB_MCP: draw_mcp_icon(&dl, ix, iy, ic)
-				}
-				draw_text_ellipsized(&dl, nav_titles[ni], nr.x + 30, nr, max(0, nr.w - 40), 13.0, sel ? th.text : th.text_secondary, .Regular)
+				sel := tab == g_app.settings_tab
+				if sel do draw_rect(&dl, nr, th.active_fill, nr.h * 0.5)
+				settings_tab_icon(&dl, tab, nr.x + 15.0, nr.y + nr.h * 0.5, sel ? th.text : th.text_muted) // settings_tabs.odin
+				draw_text_ellipsized(&dl, settings_tab_title(g_app.locale, tab), nr.x + 30, nr, max(0, nr.w - 40), 13.0, sel ? th.text : th.text_secondary, .Regular)
 			}
 
 			// Right Content Pane
@@ -8070,60 +8000,61 @@ app_frame :: proc "c" (
 
 			px := set_g.pane_r.x + 28
 			pw := max(100.0, set_g.pane_r.w - 56)
-			tab_i := clamp(g_app.settings_tab, 0, SETTINGS_TAB_COUNT - 1)
-			settings_title_draw(&dl, nav_titles[tab_i], px, set_g.pane_r.y + 18, pw - 36, &th, mx, my, is_top) // settings_simple.odin
-			if sub := settings_tab_subtitle(tab_i); len(sub) > 0 do draw_text_ellipsized(&dl, sub, px, Rect{px, set_g.pane_r.y + 44, pw, 20}, pw, 12.5, th.text_muted, .Regular)
+			settings_title_draw(&dl, settings_tab_title(g_app.locale, g_app.settings_tab), px, set_g.pane_r.y + 18, pw - 36, &th, mx, my, is_top) // settings_simple.odin
+			if sub := settings_tab_subtitle(g_app.settings_tab); len(sub) > 0 do draw_text_ellipsized(&dl, sub, px, Rect{px, set_g.pane_r.y + 44, pw, 20}, pw, 12.5, th.text_muted, .Regular)
 
-			if g_app.settings_tab == 2 {
-				g_app.settings_update_btn_r = {}
+			g_app.settings_update_btn_r = {}
+			switch g_app.settings_tab {
+			case .Usage:
 				_ = draw_usage_settings_page(&dl, set_g.pane_r, &g_app.usage_today, &g_app.usage_view, &th, mx, my, is_top)
-			} else if g_app.settings_tab == 3 {
-				g_app.settings_update_btn_r = {}
+			case .Events:
 				ev_anim, _ := draw_events_settings_page(&dl, set_g.pane_r, &g_app.client.events, &g_app.events_view, &th, mx, my, is_top, dt)
 				anim |= ev_anim
-			} else if g_app.settings_tab == SETTINGS_TAB_ACCOUNTS {
-				g_app.settings_update_btn_r = {}
+			case .Accounts:
 				anim |= accounts_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top) // accounts_view.odin
-			} else if g_app.settings_tab == SETTINGS_TAB_HOSTS {
-				g_app.settings_update_btn_r = {}
+			case .Hosts:
 				remote_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top)
-			} else if g_app.settings_tab == SETTINGS_TAB_PHONE {
-				g_app.settings_update_btn_r = {}
+			case .Phone:
 				phone_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top) // phone_settings.odin
-			} else if g_app.settings_tab == SETTINGS_TAB_MCP {
-				g_app.settings_update_btn_r = {}
+			case .Mcp:
 				anim |= mcpx_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // mcpx_settings.odin
-			} else if g_app.settings_tab == SETTINGS_TAB_CUA {
-				g_app.settings_update_btn_r = {}
+			case .Sandboxes:
+				anim |= sandbox_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // sandbox_ui.odin
+			case .Computer_Use:
 				anim |= cua_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top, dt) // cua_settings.odin
-			} else if g_app.settings_tab == 4 {
-				g_app.settings_update_btn_r = {}
+			case .Notifications:
 				anim |= notify_settings_draw(&g_app, &dl, set_g.pane_r, set_g.dlg_r, &th, mx, my, is_top, dt) // notify_settings.odin
-			} else if g_app.settings_tab == SETTINGS_TAB_KEYBOARD {
-				g_app.settings_update_btn_r = {}
+			case .Keyboard:
 				anim |= keys_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // keys_settings.odin
-			} else {
-				g_app.settings_update_btn_r = {}
+			case .General, .Appearance, .About:
 				// Rows: title left, select or switch right, hairline between rows.
 				pitch := settings_row_pitch(g_app.settings_tab)
 				row_base := settings_rows_y(&g_app, set_g.pane_r)
 				g_vp := settings_general_vp(set_g.pane_r)
-				is_top := is_top && (g_app.settings_tab != 0 || rect_contains(g_vp, mx, my)) // scrolled under the title
+				tab_scrolls := g_app.settings_tab == .General || g_app.settings_tab == .Appearance
+				is_top := is_top && (!tab_scrolls || rect_contains(g_vp, mx, my)) // scrolled under the title
 				rows_clip := dl.clip
 				rows_fade: Scroll_Fade
-				if g_app.settings_tab == 0 {
+				if tab_scrolls {
 					_ = clip_push(&dl, g_vp)
 					rows_fade = scroll_fade_push(&dl, g_vp, g_app.settings_scroll.offset, g_app.settings_scroll.content_h)
 				}
 				for ri in 0 ..< set_g.row_count {
 					rk := set_g.row_kinds[ri]
 					sr := set_g.row_sel_r[ri]
-					by := row_base + f32(ri) * pitch
+					by := set_g.row_y[ri]
+					rh := set_g.row_h[ri]
 					rt, rtip := settings_row_label(&g_app, rk)
+					rsub := settings_row_subtitle(&g_app, rk)
 					right_edge := rk == .Terminal_Font ? (sr.x - TFP_STEPPER_GAP - TFP_STEPPER_W) : sr.x
 					text_max := max(60.0, (right_edge - 16) - px)
-					t_r := Rect{px, by + 7, min(text_max, measure_text(rt, 13.5, .Regular) + 4), 20}
+					title_y := len(rsub) > 0 ? by + 6 : by + 7
+					t_r := Rect{px, title_y, min(text_max, measure_text(rt, 13.5, .Regular) + 4), 20}
 					draw_text_ellipsized(&dl, rt, px, t_r, text_max, 13.5, th.text, .Regular)
+					if len(rsub) > 0 {
+						s_r := Rect{px, by + 27, text_max, 18}
+						draw_text_ellipsized(&dl, rsub, px, s_r, text_max, 12.0, th.text_muted, .Regular)
+					}
 					if len(rtip) > 0 do tip(t_r, rtip, "", ri, !is_top)
 					s_hov := is_top && rect_contains(sr, mx, my)
 					if rk == .Open_At_Login {
@@ -8137,26 +8068,32 @@ app_frame :: proc "c" (
 						mark_tiles_draw(&dl, &g_app, sr, &th, mx, my, is_top) // mark_patterns.odin
 					} else if rk == .Terminal_Font {
 						tfp_row_draw(&dl, &g_app, sr, &th, mx, my, is_top) // term_font_picker.odin
+					} else if rk == .Code_Font {
+						tfp_code_row_draw(&dl, &g_app, sr, &th, mx, my, is_top) // term_font_picker.odin
 					} else {
 						r_open := behavior_is_open(&g_app.beh, ID_SETTINGS_SELECT_MENU) && g_app.settings_select == rk
 						draw_ff_select_trigger(&dl, sr, settings_row_value(&g_app, rk), r_open, s_hov, false, &th)
 					}
 					if ri < set_g.row_count - 1 {
-						draw_rect(&dl, Rect{px, by + 34 + (pitch - 34) * 0.5, pw, 1}, th.border)
+						div_y := len(rsub) > 0 ? by + rh - SETTINGS_GENERAL_GAP : by + 34 + (rh - 34) * 0.5
+						draw_rect(&dl, Rect{px, div_y, pw, 1}, th.border)
 					}
 				}
-				if g_app.settings_tab == 0 {
-					end: f32
-					switch g_set_gen.sub { // settings_simple.odin
-					case .None:           end = settings_general_extras_draw(&dl, &g_app, px, row_base + f32(set_g.row_count) * pitch, pw, &th, mx, my, is_top)
-					case .Always_Allowed: end = perm_settings_draw(&dl, &g_app, px, row_base, pw, &th, mx, my, is_top) // approvals_ui.odin
-					case .Worktrees:      end = wtc_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // worktree_cleanup_ui.odin
-					case .Agents:         end = agent_defaults_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // agent_defaults_ui.odin
+				if tab_scrolls {
+					end := set_g.rows_end_y
+					if g_app.settings_tab == .General {
+						switch g_set_gen.sub { // settings_simple.odin
+						case .None:           end = settings_general_extras_draw(&dl, &g_app, px, set_g.rows_end_y, pw, &th, mx, my, is_top)
+						case .Always_Allowed: end = perm_settings_draw(&dl, &g_app, px, row_base, pw, &th, mx, my, is_top) // approvals_ui.odin
+						case .Worktrees:      end = wtc_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // worktree_cleanup_ui.odin
+						case .Agents:         end = agent_defaults_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // agent_defaults_ui.odin
+						case .Backup:         end = backup_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // machine_backup_ui.odin
+						}
 					}
 					dl.fade = rows_fade
 					dl.clip = rows_clip
 					sa := &g_app.settings_scroll
-					sa.content_h = end + 20 - g_vp.y + sa.offset
+					sa.content_h = end + 20 - g_vp.y + scroll_shown(sa)
 					if over := max(0, sa.content_h - g_vp.h); sa.offset > over { // a rule was removed, or the window grew
 						sa.offset = over
 						anim = true
@@ -8168,7 +8105,13 @@ app_frame :: proc "c" (
 
 		case ID_SETTINGS_SELECT_MENU:
 			pr := rect_scale_center(set_sel_popup_r, sc)
-			draw_surface(&dl, pr, 4, 14.0, &th, 2)
+			ss_glass := glass_enabled()
+			ss_tok: Glass_Token
+			if ss_glass {
+				ss_tok = glass_surface_begin(&dl, GLASS_ID_CONTEXT_MENU, pr, 14.0)
+			} else {
+				draw_surface(&dl, pr, 4, 14.0, &th, 2)
+			}
 			old := clip_push(&dl, pr)
 			for i in 0 ..< sel_opt_count {
 				ir := Rect{set_sel_popup_r.x + 6, set_sel_popup_r.y + 6 + f32(i) * 32, set_sel_popup_r.w - 12, 30}
@@ -8179,10 +8122,17 @@ app_frame :: proc "c" (
 				}
 			}
 			dl.clip = old
+			if ss_glass do glass_surface_end(&dl, ss_tok)
 
 		case ID_CONTEXT_MENU:
 			pr := rect_scale_center(ctx_popup_r, sc)
-			draw_surface(&dl, pr, 4, 12.0, &th, 2)
+			cm_glass := glass_enabled()
+			cm_tok: Glass_Token
+			if cm_glass {
+				cm_tok = glass_surface_begin(&dl, GLASS_ID_CONTEXT_MENU, pr, 12.0)
+			} else {
+				draw_surface(&dl, pr, 4, 12.0, &th, 2)
+			}
 			old := clip_push(&dl, pr)
 			for i in 0 ..< ctx_count {
 				item := ctx_items[i]
@@ -8201,6 +8151,7 @@ app_frame :: proc "c" (
 				draw_text_ellipsized(&dl, item.label, ir.x + 10, ir, max(0, ir.w - 20), 12.5, tcol, .Regular)
 			}
 			dl.clip = old
+			if cm_glass do glass_surface_end(&dl, cm_tok)
 
 		case ID_CLOSE_CONFIRM:
 			sbc_confirm_draw(&dl, &g_app, &th, ov.bounds, width, height, sc, mx, my, is_top && sbc_confirm_on_top(&g_app))
@@ -8216,7 +8167,13 @@ app_frame :: proc "c" (
 
 		case ID_PROJECT_PICKER_MENU:
 			pr := rect_scale_center(picker_popup_r, sc)
-			draw_surface(&dl, pr, 4, 12.0, &th, 2)
+			pp_glass := glass_enabled()
+			pp_tok: Glass_Token
+			if pp_glass {
+				pp_tok = glass_surface_begin(&dl, GLASS_ID_POPOVER, pr, 12.0)
+			} else {
+				draw_surface(&dl, pr, 4, 12.0, &th, 2)
+			}
 			old := clip_push(&dl, pr)
 			for i in 0 ..< picker_count {
 				item := picker_items[i]
@@ -8238,10 +8195,17 @@ app_frame :: proc "c" (
 				}
 			}
 			dl.clip = old
+			if pp_glass do glass_surface_end(&dl, pp_tok)
 
 		case ID_MORE_LAUNCHERS_MENU:
 			pr := rect_scale_center(more_popup_r, sc)
-			draw_surface(&dl, pr, 4, 12.0, &th, 2)
+			ml_glass := glass_enabled()
+			ml_tok: Glass_Token
+			if ml_glass {
+				ml_tok = glass_surface_begin(&dl, GLASS_ID_POPOVER, pr, 12.0)
+			} else {
+				draw_surface(&dl, pr, 4, 12.0, &th, 2)
+			}
 			old := clip_push(&dl, pr)
 			for i in 0 ..< lg.more_count {
 				item := lg.more_items[i]
@@ -8253,6 +8217,7 @@ app_frame :: proc "c" (
 				draw_text_ellipsized(&dl, item.label, ir.x + 28.0, ir, max(16.0, ir.w - 36.0), 12.5, rov ? th.text : th.text_secondary, .Regular)
 			}
 			dl.clip = old
+			if ml_glass do glass_surface_end(&dl, ml_tok)
 
 		case ID_PROJECT_TARGET_MENU:
 			pp_draw(&dl, &g_app, &th, int(ov.roving_index), sc, out_ime_rect) // project_picker.odin
@@ -8261,7 +8226,13 @@ app_frame :: proc "c" (
 
 		case ID_USAGE_POPOVER:
 			pr := rect_scale_center(usage_popup_r, sc)
-			draw_surface(&dl, pr, 4, 14.0, &th, 2)
+			up_glass := glass_enabled()
+			up_tok: Glass_Token
+			if up_glass {
+				up_tok = glass_surface_begin(&dl, GLASS_ID_POPOVER, pr, 14.0)
+			} else {
+				draw_surface(&dl, pr, 4, 14.0, &th, 2)
+			}
 			old := clip_push(&dl, pr)
 			hdr_r := Rect{usage_popup_r.x + 12.0, usage_popup_r.y + 8.0, usage_popup_r.w - 24.0, 26.0}
 			draw_text_ellipsized(&dl, tr(g_app.locale, .Usage_Today), hdr_r.x, hdr_r, 90.0, 12.5, th.text, .Medium)
@@ -8276,7 +8247,7 @@ app_frame :: proc "c" (
 				b := g_app.usage_today.by_provider[p]
 				rr := Rect{usage_popup_r.x + 10.0, ry, usage_popup_r.w - 20.0, 26.0}
 				lid := usage_provider_logo_id(p)
-				if lid >= 0 {
+				if lid != .None {
 					draw_agent_logo(&dl, lid, rr.x + 10.0, rr.y + 13.0, 12.0, usage_provider_chart_color(p, &th))
 				}
 				has_u := usage_bucket_total_tokens(b) > 0 || b.cost_usd > 0.0001
@@ -8300,25 +8271,46 @@ app_frame :: proc "c" (
 			draw_text_ellipsized(&dl, "Usage details", btn_r.x + 26.0, btn_r, btn_r.w - 46.0, 12.0, bhov ? th.text : th.text_secondary, .Regular)
 			draw_ui_icon(&dl, .Chevron_Right, btn_r.x + btn_r.w - 12.0, btn_r.y + 14.0, 12.0, th.text_muted)
 			dl.clip = old
+			if up_glass do glass_surface_end(&dl, up_tok)
 
 		case ID_CHECKOUT_MENU:
 			pr := rect_scale_center(checkout_popup_r, sc)
-			draw_surface(&dl, pr, 4, 12.0, &th, 2)
+			ck_glass := glass_enabled()
+			ck_tok: Glass_Token
+			if ck_glass {
+				ck_tok = glass_surface_begin(&dl, GLASS_ID_POPOVER, pr, 12.0)
+			} else {
+				draw_surface(&dl, pr, 4, 12.0, &th, 2)
+				fill := surface_color(&th, 4)
+				fill.a = 1 // no headline showing through behind the names, as in the project menu
+				draw_rect(&dl, pr, fill, 12.0, th.border, 1.0)
+			}
 			old := clip_push(&dl, pr)
-			ckm_draw(&dl, &g_app, checkout_popup_r, &ckm, int(ov.roving_index), &th, mx, my) // remote_checkout.odin
+			ckm_draw(&dl, &g_app, checkout_popup_r, &ckm, int(ov.roving_index), &th, mx, my, out_ime_rect) // remote_checkout.odin
 			dl.clip = old
+			if ck_glass do glass_surface_end(&dl, ck_tok)
 
 
 		case ID_WORKSPACE_POPOVER:
 			pr := rect_scale_center(ws_popup_r, sc)
-			draw_surface(&dl, pr, 4, 14.0, &th, 2)
+			ws_glass := glass_enabled()
+			ws_tok: Glass_Token
+			if ws_glass {
+				ws_tok = glass_surface_begin(&dl, GLASS_ID_POPOVER, pr, 14.0)
+			} else {
+				draw_surface(&dl, pr, 4, 14.0, &th, 2)
+			}
 			old := clip_push(&dl, pr)
 
 			ws_pop_draw(&dl, &g_app, &ws_pop, ws_popup_r, ws_arts[:ws_vis_arts], &th, mx, my) // ws_popover.odin
 			dl.clip = old
+			if ws_glass do glass_surface_end(&dl, ws_tok)
 
 		case ID_BROWSER_VIEWPORT_MENU:
 			browser_vp_menu_draw(&dl, &g_app, int(ov.roving_index), sc, &th)
+
+		case ID_PHONE_DEVICE_MENU:
+			phone_device_menu_draw(&dl, &g_app, int(ov.roving_index), sc, &th)
 		}
 	}
 	g_tip.mx, g_tip.my = raw_mx, raw_my
@@ -8327,13 +8319,19 @@ app_frame :: proc "c" (
 
 	anim |= rename_frame_end(&g_app, out_ime_rect) // session_rename.odin
 	anim |= chat_find_frame_end(&g_app, out_ime_rect) // chat_find.odin
-	anim |= history_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // ⌘Y session history
-	anim |= ring_draw(&dl, &g_app, &th, dt) // launch_ring.odin: hold ⌘T
-	anim |= whats_new_draw(&dl, &g_app, &th, width, height, dt) // whats_new.odin
-	anim |= theme_editor_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // theme editor
-	anim |= zoom_frame(&dl, &th, width, height, dt) // attachment_zoom.odin: over everything
+	for l in Layer.History ..= Layer.Mcp_Ask { // layers.odin
+		l_mx, l_my := layer_paint(&g_app, l, raw_mx, raw_my)
+		#partial switch l {
+		case .History:      anim |= history_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect)
+		case .Ring:         anim |= ring_draw(&dl, &g_app, &th, dt)
+		case .Whats_New:    anim |= whats_new_draw(&dl, &g_app, &th, width, height, dt)
+		case .Theme_Editor: anim |= theme_editor_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect)
+		case .Zoom:         anim |= zoom_frame(&dl, &th, width, height, dt, l_mx, l_my)
+		case .Mcp_Palette:  anim |= mcpx_palette_draw(&dl, &g_app, &th, width, height, l_mx, l_my, dt, out_ime_rect)
+		case .Mcp_Ask:      _ = mcpx_ask_draw(&dl, &g_app, &th, width, height, l_mx, l_my)
+		}
+	}
 	anim |= tip_frame_end(g_app.elapsed_sec, dt, g_app.mouse_down)
-	_ = mcpx_ask_draw(&dl, &g_app, &th, width, height, mx, my) // mcpx_ask.odin: above everything else
 	draw_tip(&dl, width, height, &th)
 
 	anim |= wl_import_draw(&dl, &th, sheet, dt) // welcome_import.odin: "Importing…" after Welcome's Done
@@ -8341,22 +8339,28 @@ app_frame :: proc "c" (
 
 	// Subtle floating zoom percentage pill (fades cleanly after 1.15s)
 	if g_app.zoom_toast_timer > 0.0 {
-		g_app.zoom_toast_timer = max(0.0, g_app.zoom_toast_timer - dt)
-		if g_app.zoom_toast_timer > 0.0 do anim = true
 		alpha := clamp(g_app.zoom_toast_timer / 0.25, 0.0, 1.0)
 		zpct := int(g_app.ui_zoom * 100.0 + 0.5)
 		zbuf: [16]u8
 		zlbl := fmt.bprintf(zbuf[:], "%d%%", zpct)
 		zw := max(54.0, measure_text(zlbl, 12.0, .Mono) + 22.0)
 		zr := Rect{sheet.x + (sheet.w - zw) * 0.5, sheet.y + hdr_h + 10.0, zw, 26.0}
-		bg_c := th.surfaces[4]; bg_c[3] *= alpha
-		bd_c := th.border_strong; bd_c[3] *= alpha
 		tx_c := th.text; tx_c[3] *= alpha
-		draw_rect(&dl, zr, bg_c, 13.0, bd_c, 1.0)
-		draw_text_center(&dl, zlbl, zr, 12.0, tx_c, .Mono)
+		if glass_enabled() {
+			zt_tok := glass_surface_begin(&dl, GLASS_ID_ZOOM_TOAST, zr, 13.0, alpha = alpha)
+			draw_text_center(&dl, zlbl, zr, 12.0, tx_c, .Mono)
+			glass_surface_end(&dl, zt_tok)
+		} else {
+			bg_c := th.surfaces[4]; bg_c[3] *= alpha
+			bd_c := th.border_strong; bd_c[3] *= alpha
+			draw_rect(&dl, zr, bg_c, 13.0, bd_c, 1.0)
+			draw_text_center(&dl, zlbl, zr, 12.0, tx_c, .Mono)
+		}
 	}
 
+	anim |= glass_draw_mode_toast(&dl, sheet, hdr_h, dt, &th) // glass_experiment.odin: Ctrl+Opt+G mode indicator
 	anim |= keys_notice_draw(&dl, &th, sheet, sheet.y + hdr_h + 10.0, dt) // keys_settings.odin: keybindings.json has a problem
+	when !ODIN_TEST do if g_keys.notice_t <= 0 do anim |= store_notice_draw(&dl, &th, sheet, sheet.y + hdr_h + 10.0, dt, g_app.locale) // store_notice.odin
 
 	chrome_draw(&dl, &th, width) // window_chrome.odin: over everything
 	seams_publish(&g_app, lay.resize_seam_r, active_si, blocked) // seams.odin
@@ -8373,15 +8377,20 @@ app_frame :: proc "c" (
 	anim |= breath_frame_end(g_app.elapsed_sec) // approval_breath.odin: the next breath, at 15 Hz
 	anim |= state_edge_frame_end() // state_edge.odin: a finishing run, or the next step of the working dots
 	if layout_store_tick(&g_app) do diri_os_request_render_after(f64(max(0, LAYOUT_SAVE_INTERVAL - (g_app.elapsed_sec - g_app.layout_store.last_write))) * 1000.0 + 1.0) // debounced layout.json save: one later frame writes it
+	if thread_drafts_tick(&g_app) do diri_os_request_render_after(f64(THREAD_DRAFT_SAVE_SEC) * 1000.0 + 1.0) // thread_drafts.odin: one later frame writes them
 	anim |= ad_frame_end(&g_app, &th) // archive_dissolve.odin: crumbling rows' masks, before marks pick a layer
 	composer_blur_frame_end() // composer_blur.odin: publish scrolled chat blur strips before CA mark hosting
+	glass_frame_end(g_ss.on || wave_covers() || canvas_live_is_small()) // glass_experiment.odin
+	anim |= glass_demo_anim || glass_key_anim
 	anim |= stream_mask_frame_end() // stream_soft_mask.odin: 120 Hz while any streaming feather settles, 0 Hz at rest
+	anim |= composer_smooth_frame_end() // composer_smooth.odin: 120 Hz while caret glides/blinks or typed glyphs fade, 0 Hz at rest
 	anim |= visual_frame_end() // visual_render.odin: 120 Hz while streaming inline visuals glide in, 0 Hz at rest
-	ambient_anim |= ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
+	marks_anim := ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
 	out_quad_count^ = dl.count
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
 	perf_lap(.Overlays)
 	perf_frame_end(&g_app, width, height, dl.count)
+	frame_wake_flush() // frame_clock.odin
 	caret_frame_end() // one redraw at the next blink toggle, not a continuous display link
 	width_warm_tick(&g_app) // width_warm.odin: measures other chats' words in the background
 	idle_ticks_frame_end() // idle_ticks.odin: one redraw when the next drawn time label changes
@@ -8398,8 +8407,17 @@ app_frame :: proc "c" (
 		diri_os_set_anim_fps(120)
 		return true
 	}
+	if marks_anim {
+		// Working marks and looping sprites drawn by frames: something covers them. A mark steps 36
+		// times a cycle of 1.2 s or more, so 30 frames a second show every step; at the display's rate
+		// a working agent redrew the whole window 120 times a second.
+		diri_os_set_anim_fps(MARKS_FRAME_FPS)
+		return true
+	}
 	return false
 }
+
+MARKS_FRAME_FPS :: 30
 
 // ── Post-Frame-0 Background Startup Workers (Half-a-Bounce Cold Start!) ──────
 
@@ -8454,6 +8472,7 @@ bg_daemon_spawn_work :: proc "c" (p: rawptr) { // p != nil: respawn after a lost
 	if fd < 0 {
 		clog := strings.clone_to_cstring(g_app.client.log_path, context.temp_allocator)
 		cstate := strings.clone_to_cstring(g_app.client.state_path, context.temp_allocator)
+		g_daemon_spawned_ms = time.to_unix_nanoseconds(time.now()) / 1_000_000
 		if daemon_spawn(clog, csock, cstate, p != nil ? "app-reconnect" : "app") == 0 {
 			for _ in 0 ..< 60 {
 				diri_sleep_ms(20)
@@ -8471,9 +8490,8 @@ bg_daemon_spawn_done :: proc "c" (_: rawptr) {
 	g_bg_daemon_in_flight = false
 	fd := g_bg_daemon_fd
 	g_bg_daemon_fd = -1
-	if fd >= 0 && !g_app.client.connected {
+	if fd >= 0 && !daemon_client_connected(&g_app.client) {
 		g_app.client.fd = fd
-		g_app.client.connected = true
 		clear(&g_app.client.rx_buf)
 		g_app.client.history_busy = false
 		daemon_client_write_line(&g_app.client, STATE_GET_LINE)
@@ -8482,11 +8500,14 @@ bg_daemon_spawn_done :: proc "c" (_: rawptr) {
 		diri_os_request_render()
 	} else if fd >= 0 {
 		diri_fd_close(fd)
+	} else {
+		diri_os_request_render_after(2000) // an idle window draws nothing: daemon_reconnect_tick needs a frame
 	}
 }
 
 g_bg_usage_result:        Usage_Today_Summary
 g_bg_usage_in_flight:     bool
+g_bg_usage_scanned_ver:   u64
 g_bg_diri1_scan:          Diri1_Migration_Scan
 g_bg_diri1_in_flight:     bool
 
@@ -8502,9 +8523,15 @@ bg_usage_done :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	g_bg_usage_in_flight = false
+	g_bg_usage_scanned_ver = g_app.client.dirty_version
+	prev_lbl := string(g_app.usage_today.label_buf[:g_app.usage_today.label_len])
+	next_lbl := string(g_bg_usage_result.label_buf[:g_bg_usage_result.label_len])
+	changed := !g_app.usage_today.scanned || prev_lbl != next_lbl ||
+		g_app.usage_today.total != g_bg_usage_result.total ||
+		g_app.usage_today.model_count != g_bg_usage_result.model_count
 	g_app.usage_today = g_bg_usage_result
 	g_app.usage_today.last_scan_sec = g_app.elapsed_sec
-	diri_os_request_render()
+	if changed do diri_os_request_render()
 }
 
 trigger_bg_usage_scan :: proc() {
@@ -8525,7 +8552,7 @@ bg_diri1_done :: proc "c" (_: rawptr) {
 	g_bg_diri1_in_flight = false
 	g_app.diri1_migrated_once = true
 	d1_rows_take_scan(&g_app, &g_bg_diri1_scan) // diri1_rows.odin
-	term_old_d1_done(&g_app) // term_family_app.odin
+	ui_imported_done(&g_app) // diri1_earlier.odin
 	diri_os_request_render()
 }
 
@@ -8538,17 +8565,25 @@ trigger_bg_diri1_migration :: proc() {
 // ── Async 0ms Worktree Creation Worker (Eliminates Main-Thread Beachball!) ───
 
 Async_Wt_Job :: struct {
-	is_term:     bool,
-	term_id:     string,
-	group_idx:   int,
-	model_id:    string,
-	prompt:      string,
-	base_path:   string,
-	base_branch: string,
-	wt_seq:      int,
-	wt_path:     string,
-	wt_ok:       bool,
-	tid:         string, // provisional session waiting for this worktree (send_instant.odin)
+	is_term:         bool,
+	term_id:         string,
+	term_agent:      Tui_Agent_Kind,
+	group_idx:       int,
+	model_id:        string,
+	prompt:          string,
+	base_path:       string,
+	base_branch:     string,
+	wt_seq:          int,
+	wt_path:         string,
+	wt_ok:           bool,
+	is_git_repo:     bool,
+	tid:             string, // provisional session waiting for this worktree (send_instant.odin)
+	// Optional local sandbox launch (Apple Container / Tart VM)
+	use_sandbox:     bool,
+	sandbox_profile: Sandbox_Profile,
+	sandbox_id:      string,
+	sandbox_argv:    []string,
+	sandbox_ok:      bool,
 }
 
 bg_wt_launch_work :: proc "c" (ctx: rawptr) {
@@ -8556,7 +8591,13 @@ bg_wt_launch_work :: proc "c" (ctx: rawptr) {
 	defer free_all(context.temp_allocator)
 	job := cast(^Async_Wt_Job)ctx
 	if job == nil do return
-	job.wt_path, job.wt_ok = checkout_create_worktree_direct(job.base_path, job.base_branch, job.wt_seq, context.allocator)
+	if job.is_git_repo || !job.use_sandbox {
+		job.wt_path, job.wt_ok = checkout_create_worktree_direct(job.base_path, job.base_branch, job.wt_seq, context.allocator)
+	}
+	if job.use_sandbox {
+		mount_dir := (job.wt_ok && len(job.wt_path) > 0) ? job.wt_path : job.base_path
+		job.sandbox_argv, job.sandbox_id, job.sandbox_ok = sandbox_prepare_launch_argv(&job.sandbox_profile, mount_dir, job.term_agent, context.allocator)
+	}
 }
 
 bg_wt_launch_done :: proc "c" (ctx: rawptr) {
@@ -8572,28 +8613,48 @@ bg_wt_launch_done :: proc "c" (ctx: rawptr) {
 		delete(job.base_branch)
 		delete(job.wt_path)
 		delete(job.tid)
+		sandbox_profile_destroy(&job.sandbox_profile)
+		delete(job.sandbox_id)
+		sandbox_argv_free(job.sandbox_argv)
 		free(job)
 	}
 
 	final_cwd := (job.wt_ok && len(job.wt_path) > 0) ? job.wt_path : job.base_path
 	if job.is_term {
 		for ai in 0 ..< g_app.agent_count {
-			if g_app.agents[ai].kind == .Terminal && agent_id(&g_app.agents[ai]) == job.term_id {
-				g_app.agents[ai].wt_pending = false
-				g_app.agents[ai].is_thinking = false
-				if len(final_cwd) > 0 {
-					cn := min(len(final_cwd), len(g_app.agents[ai].term_cwd_buf))
-					copy(g_app.agents[ai].term_cwd_buf[:cn], final_cwd[:cn])
-					g_app.agents[ai].term_cwd_len = cn
+			a := &g_app.agents[ai]
+			if td := row_terminal(a); td != nil && agent_id(a) == job.term_id {
+				td.wt_pending = false
+				a.turn = .Idle
+				if len(final_cwd) > 0 do td.cwd_len = copy(td.cwd_buf[:], final_cwd)
+				if job.use_sandbox && job.sandbox_ok && len(job.sandbox_argv) > 0 {
+					sandbox_ensure_loaded()
+					_ = sandbox_register_instance(&g_sandbox.cfg, Sandbox_Instance{
+						sandbox_id   = job.sandbox_id,
+						session_id   = job.term_id,
+						profile_id   = job.sandbox_profile.id,
+						profile_name = job.sandbox_profile.name,
+						runtime      = job.sandbox_profile.runtime,
+						image        = job.sandbox_profile.image,
+						worktree_dir = job.wt_ok ? job.wt_path : "",
+						repo_path    = job.wt_ok ? job.base_path : "",
+						branch       = job.base_branch,
+						running      = true,
+					})
+					sandbox_save_global()
+					g_open_argv = job.sandbox_argv
+					defer g_open_argv = nil
+					_ = ensure_terminal_spawned(&g_app, ai)
+				} else {
+					_ = ensure_terminal_spawned(&g_app, ai)
 				}
-				_ = ensure_terminal_spawned(&g_app, ai)
 				break
 			}
 		}
 	} else if len(job.tid) > 0 {
 		send_instant_ready(&g_app.client, job.tid, final_cwd)
-	} else if g_app.client.connected {
-		g_app.pending_select_newest = true
+	} else if daemon_client_connected(&g_app.client) {
+		pending_newest_arm(&g_app) // row_refs.odin
 		daemon_client_send_prompt(&g_app.client, "", job.group_idx, job.model_id, job.prompt, final_cwd)
 	}
 	diri_os_request_render()
@@ -8610,20 +8671,32 @@ dispatch_async_worktree_chat :: proc(app: ^App_State, gidx: int, model_id, promp
 		base_path   = strings.clone(base_path),
 		base_branch = strings.clone(checkout_selected_branch(&app.checkout)),
 		wt_seq      = app.checkout.next_wt_seq,
+		is_git_repo = true,
 		tid         = strings.clone(tid),
 	}
 	diri_os_dispatch_async_bg(bg_wt_launch_work, bg_wt_launch_done, job)
 }
 
-dispatch_async_worktree_term :: proc(app: ^App_State, term_id, base_path: string) {
+dispatch_async_worktree_term :: proc(app: ^App_State, term_id, base_path: string, agent: Tui_Agent_Kind = .Shell, use_sandbox := false, is_git_repo := true) {
 	app.checkout.next_wt_seq += 1
 	job := new(Async_Wt_Job)
 	job^ = Async_Wt_Job{
 		is_term     = true,
 		term_id     = strings.clone(term_id),
+		term_agent  = agent,
 		base_path   = strings.clone(base_path),
 		base_branch = strings.clone(checkout_selected_branch(&app.checkout)),
 		wt_seq      = app.checkout.next_wt_seq,
+		is_git_repo = is_git_repo,
+		use_sandbox = use_sandbox,
+	}
+	if use_sandbox {
+		sandbox_ensure_loaded()
+		if p := sandbox_selected_profile(&g_sandbox.cfg); p != nil {
+			job.sandbox_profile = sandbox_profile_clone(p)
+		} else {
+			job.use_sandbox = false
+		}
 	}
 	diri_os_dispatch_async_bg(bg_wt_launch_work, bg_wt_launch_done, job)
 }
@@ -8633,11 +8706,11 @@ dispatch_async_worktree_term :: proc(app: ^App_State, term_id, base_path: string
 active_session_cwd :: proc(app: ^App_State) -> string {
 	if app == nil || app.active_agent < 0 || app.active_agent >= app.agent_count do return ""
 	a := &app.agents[app.active_agent]
-	if a.kind == .Terminal {
+	if row_kind(a) == .Terminal {
 		if ts := app_term_for_agent(app, app.active_agent); ts != nil {
 			if oc := term_osc_cwd(ts); len(oc) > 0 do return oc
 		}
-		if a.term_cwd_len > 0 do return string(a.term_cwd_buf[:a.term_cwd_len])
+		if len(row_cwd(a)) > 0 do return row_cwd(a)
 	} else if st := app_store_thread_for_agent(app, app.active_agent); st != nil {
 		if len(st.cwd) > 0 do return st.cwd
 	}
@@ -8694,15 +8767,22 @@ g_ws_pf_running: bool
 ws_prefetch_tick :: proc(is_home: bool) {
 	if is_home do return
 	a := &g_app.agents[g_app.active_agent]
-	if a.kind == .Browser || a.kind == .Note || a.kind == .Diff do return
+	if row_kind(a) == .Browser || row_kind(a) == .Phone || row_kind(a) == .Note || row_kind(a) == .Diff do return
 	id := agent_id(a)
-	msgs, running := a.msg_count, false
+	msgs, running := len(row_offline_msgs(a)), false
 	if st := app_store_thread_for_agent(&g_app, g_app.active_agent); st != nil {
 		msgs, running = len(st.messages), st.running
 	}
 	same_agent := id == string(g_ws_pf_agent[:g_ws_pf_agent_len])
 	if same_agent && msgs == g_ws_pf_msgs && running == g_ws_pf_running do return
-	if g_bg_ws_in_flight do return // retried next frame
+	if g_bg_ws_in_flight {
+		// Scanned next frame, but the toolbar stops showing the last thread's branch and PR now.
+		if !same_agent {
+			cwd, pr := prt_thread_location(&g_app)
+			_, _ = ws_inspect_show(cwd, pr)
+		}
+		return
+	}
 	run_ended := same_agent && g_ws_pf_running && !running
 	arts: [MAX_CAPTURED_ARTIFACTS]Captured_Artifact
 	n := workspace_collect_session_artifacts(&g_app, g_app.active_agent, &arts)
@@ -8740,34 +8820,49 @@ bg_ws_inspect_done :: proc "c" (_: rawptr) {
 	key := string(g_bg_ws_key[:g_bg_ws_key_len])
 	ws_cache_put(key, &g_bg_ws_result)
 	// The user may have moved to another thread while this ran: only show it if it is still theirs.
-	if key == string(g_ws_inspect_key[:g_ws_inspect_key_len]) do g_app.ws_inspect = g_bg_ws_result
-	diri_os_request_render()
+	if key == string(g_ws_inspect_key[:g_ws_inspect_key_len]) {
+		prev := g_app.ws_inspect
+		changed := prev.is_git_repo != g_bg_ws_result.is_git_repo ||
+			prev.additions != g_bg_ws_result.additions ||
+			prev.deletions != g_bg_ws_result.deletions ||
+			prev.changed_files != g_bg_ws_result.changed_files ||
+			prev.has_pr != g_bg_ws_result.has_pr ||
+			prev.pr_number != g_bg_ws_result.pr_number ||
+			prev.pr_checks_failed != g_bg_ws_result.pr_checks_failed ||
+			prev.pr_checks_passed != g_bg_ws_result.pr_checks_passed ||
+			prev.pr_checks_pend != g_bg_ws_result.pr_checks_pend ||
+			string(prev.branch_buf[:prev.branch_len]) != string(g_bg_ws_result.branch_buf[:g_bg_ws_result.branch_len]) ||
+			behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
+		g_app.ws_inspect = g_bg_ws_result
+		if changed do diri_os_request_render()
+	}
+}
+
+// Puts this thread's values on screen: its last scan, or blanks until one lands. Returns its key.
+ws_inspect_show :: proc(cwd, thread_pr: string) -> (key: string, switched: bool) {
+	key = fmt.tprintf("%s\x00%s", strings.trim_right(strings.trim_space(cwd), "/"), thread_pr)
+	if key == string(g_ws_inspect_key[:g_ws_inspect_key_len]) do return key, false
+	ws_set(g_ws_inspect_key[:], &g_ws_inspect_key_len, key)
+	if c := ws_cache_find(key); c != nil {
+		g_app.ws_inspect = c.state // seen before: show it at once
+		return key, true
+	}
+	// Another thread: never show the previous thread's numbers while this one loads.
+	keep := g_app.ws_inspect
+	g_app.ws_inspect = {}
+	g_app.ws_inspect.device_buf, g_app.ws_inspect.device_len = keep.device_buf, keep.device_len
+	g_app.ws_inspect.editor_label_buf, g_app.ws_inspect.editor_label_len = keep.editor_label_buf, keep.editor_label_len
+	g_app.ws_inspect.editor_app_buf, g_app.ws_inspect.editor_app_len = keep.editor_app_buf, keep.editor_app_len
+	g_app.ws_inspect.editor_id_buf, g_app.ws_inspect.editor_id_len = keep.editor_id_buf, keep.editor_id_len
+	return key, true
 }
 
 trigger_bg_ws_inspect :: proc(cwd: string, thread_pr: string = "", force: bool = false) {
+	key, switched := ws_inspect_show(cwd, thread_pr)
 	if g_bg_ws_in_flight do return
+	scanned := g_app.ws_inspect.scanned_at_sec // 0: never
+	if !force && scanned > 0 && (g_app.elapsed_sec - scanned) < (switched ? 30.0 : 15.0) do return
 	clean := strings.trim_right(strings.trim_space(cwd), "/")
-	key := fmt.tprintf("%s\x00%s", clean, thread_pr)
-	same := key == string(g_ws_inspect_key[:g_ws_inspect_key_len])
-	if !force && same && (g_app.elapsed_sec - g_app.ws_inspect.scanned_at_sec) < 15.0 {
-		return
-	}
-	if !same {
-		ws_set(g_ws_inspect_key[:], &g_ws_inspect_key_len, key)
-		if c := ws_cache_find(key); c != nil {
-			// Seen before: show it at once, refresh only when stale or asked to.
-			g_app.ws_inspect = c.state
-			if !force && (g_app.elapsed_sec - c.state.scanned_at_sec) < 30.0 do return
-		} else {
-		// Another thread: never show the previous thread's numbers while this one loads.
-		keep := g_app.ws_inspect
-		g_app.ws_inspect = {}
-		g_app.ws_inspect.device_buf, g_app.ws_inspect.device_len = keep.device_buf, keep.device_len
-		g_app.ws_inspect.editor_label_buf, g_app.ws_inspect.editor_label_len = keep.editor_label_buf, keep.editor_label_len
-		g_app.ws_inspect.editor_app_buf, g_app.ws_inspect.editor_app_len = keep.editor_app_buf, keep.editor_app_len
-		g_app.ws_inspect.editor_id_buf, g_app.ws_inspect.editor_id_len = keep.editor_id_buf, keep.editor_id_len
-		}
-	}
 	ws_set(g_bg_ws_key[:], &g_bg_ws_key_len, key)
 	ws_set(g_bg_ws_cwd_buf[:], &g_bg_ws_cwd_len, clean)
 	ws_set(g_bg_ws_pr_buf[:], &g_bg_ws_pr_len, thread_pr)
@@ -8841,9 +8936,11 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	computer_use_refresh_local(&g_app.computer_use)
+	cua_device_hub_mute_init() // cua_settings.odin: apply persisted Device Hub mute if enabled
 	crash_test_from_env("app") // crash_reports.odin: end-to-end test only
-	if g_daemon_needs_spawn && !g_app.client.connected && !g_bg_daemon_in_flight {
+	if g_daemon_needs_spawn && !daemon_client_connected(&g_app.client) && !g_bg_daemon_in_flight {
 		g_daemon_needs_spawn = false
+		g_app.client.expected = true // however long it takes to come up (daemon_reconnect_tick)
 		g_bg_daemon_in_flight = true
 		diri_os_dispatch_async_bg(bg_daemon_spawn_work, bg_daemon_spawn_done, nil)
 	}
@@ -8851,7 +8948,9 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 		g_bg_launchers_in_flight = true
 		diri_os_dispatch_async_bg(bg_launchers_work, bg_launchers_done, nil)
 	}
+	shell_env_prewarm()
 	trigger_bg_usage_scan()
+	models_check_acp() // model_catalog.odin
 	models_refresh_maybe()
 	// While the welcome is open its Done brings Diri 1.0 over (if ticked); unticked stays off.
 	if !g_app.diri1_migrated_once && !g_app.onboarding.active && !wl_diri1_import_off() {
@@ -8859,7 +8958,7 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 	}
 	if !g_app.onboarding.active do welcome_launch_imports()
 	odin_copies_start(g_app.client.sock_path) // odin_copies.odin: the newer copy's daemon serves both
-	term_old_d1_done(&g_app) // term_family_app.odin: no import to wait for
+	ui_imported_done(&g_app) // diri1_earlier.odin: no import to wait for
 	cua_onboarding_check_launch(&g_app, g_app.win_w > 0 ? g_app.win_w : 1280, g_app.win_h > 0 ? g_app.win_h : 800)
 }
 
@@ -8890,6 +8989,9 @@ main :: proc() {
 		if os.args[i] == "--render-cua-onboarding" && i + 1 < len(os.args) { // welcome_render.odin
 			os.exit(cua_ob_render_main(os.args[i + 1]))
 		}
+		if os.args[i] == "--render-backup-flow" && i + 1 < len(os.args) { // welcome_render.odin
+			os.exit(backup_flow_render_main(os.args[i + 1]))
+		}
 		if os.args[i] == "--render-screensaver" && i + 1 < len(os.args) { // screensaver_render.odin
 			os.exit(screensaver_render_main(os.args[i + 1:]))
 		}
@@ -8905,6 +9007,9 @@ main :: proc() {
 		if os.args[i] == "--render-feature-tips" && i + 1 < len(os.args) { // feature_tips_render.odin
 			os.exit(feature_tips_render_main(os.args[i + 1:]))
 		}
+		if os.args[i] == "--render-tool-ui" && i + 1 < len(os.args) { // tool_ui_render.odin
+			os.exit(tool_ui_render_main(os.args[i + 1:]))
+		}
 		if os.args[i] == "--render-soft-mask" && i + 1 < len(os.args) { // stream_soft_mask_render.odin
 			os.exit(stream_soft_mask_render_main(os.args[i + 1:]))
 		}
@@ -8913,6 +9018,20 @@ main :: proc() {
 		}
 		if os.args[i] == "--render-composer-blur" && i + 1 < len(os.args) { // composer_blur_render.odin
 			os.exit(composer_blur_render_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--render-glass-demo" && i + 1 < len(os.args) { // glass_experiment.odin
+			os.exit(glass_demo_render_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--glass-sandbox" && i + 1 < len(os.args) { // glass_experiment.odin
+			os.exit(glass_sandbox_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--liquid-glass" { // glass_experiment.odin
+			glass_set_mode(.Regular)
+		} else if strings.has_prefix(os.args[i], "--liquid-glass=") {
+			glass_set_mode(glass_parse_mode(os.args[i][len("--liquid-glass="):]))
+		}
+		if os.args[i] == "--render-code-blocks" && i + 1 < len(os.args) { // code_block_render.odin
+			os.exit(code_block_render_main(os.args[i + 1:]))
 		}
 		if os.args[i] == "--render-wide-table" && i + 1 < len(os.args) { // wide_table_render.odin
 			os.exit(wide_table_render_main(os.args[i + 1:]))
@@ -8957,6 +9076,18 @@ main :: proc() {
 		}
 		if os.args[i] == "--open-session" { // agent_cli.odin
 			os.exit(open_session_cli_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--export" { // machine_backup.odin
+			os.exit(backup_export_cli_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--import" { // machine_backup.odin
+			os.exit(backup_import_cli_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--inspect-backup" { // machine_backup.odin
+			os.exit(backup_inspect_cli_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--apply-worktrees" { // machine_backup.odin
+			os.exit(backup_apply_worktrees_cli_main(os.args[i + 1:]))
 		}
 		if os.args[i] == "--handoff-caps" { // daemon_handoff.odin
 			daemon_handoff_print_caps()
@@ -9032,10 +9163,12 @@ main :: proc() {
 	}
 
 	if odin_copies_yield(len(custom_sock) > 0) do return // odin_copies.odin: the cut-over build already runs
+	g_model_acp_later = true // model_catalog.odin: on_after_first_frame looks
 	crash_app_launch() // crash_reports.odin; also starts analytics.odin
 	app_init()
 	ui_view_enable(&g_app, ui_view_default_path())
 	g_app.layout_store.path = layout_default_path()
+	thread_drafts_init(&g_app, thread_drafts_default_path())
 	g_app.d1_rows.path = d1_rows_default_path()
 	themes_store_init(themes_default_path()) // ~/.diri-odin/themes.json
 	update_note_init() // update_ready.odin: are we back from "Restart"?
@@ -9044,6 +9177,7 @@ main :: proc() {
 	diri1_rest_seed_window() // diri1_import_rest.odin: Diri 1.0's window frame, once, before the window opens
 	defer destroy_all_terminals(&g_app)
 	defer destroy_all_browsers(&g_app)
+	defer destroy_all_phones(&g_app)
 	defer destroy_all_notes(&g_app)
 	{
 		vbuf: [32]u8
@@ -9066,13 +9200,14 @@ main :: proc() {
 	daemon_client_init(&g_app.client, sock_path, state_path, log_path)
 	g_app.client.on_screen = app_thread_on_screen // whose older messages come first (state_tail.odin)
 	defer daemon_client_destroy(&g_app.client)
+	defer pocket_tts_shutdown()
 	dterm_client_set_daemon_sock(sock_path) // dterm_client.odin: terminals run in the daemon
 
 	// Half-a-bounce startup: instant non-blocking fast-path if daemon is already alive (<= 20ms poll cap),
 	// otherwise pre-warm prefs/state locally from disk (<1ms) and spawn+connect daemon right AFTER Frame 0!
 	if daemon_client_try_connect_fast(&g_app.client, 20) {
 		daemon_client_send_hello(&g_app.client) // daemon_handoff.odin
-		diri_os_watch_fd(g_app.client.fd)
+		diri_os_watch_fd(g_app.client.fd.? or_else -1)
 		boot_first_state(&g_app, state_path, true)
 	} else {
 		boot_first_state(&g_app, state_path, false)
@@ -9097,7 +9232,7 @@ boot_first_state :: proc(app: ^App_State, state_path: string, daemon_up: bool) {
 		if store_state_load(state_path, &c.state) {
 			if !daemon_up do store_state_clear_running(&c.state) // no daemon answered: nothing is running
 			c.has_state = true
-		} else if !daemon_up && !os.exists(state_path) {
+		} else if !daemon_up && !os.exists(state_path) && !os.exists(fmt.tprintf("%s.unreadable", state_path)) {
 			// Nothing saved yet: a true first run, so the welcome plays from Frame 0.
 			if !diri1_auto_waits(app) do welcome_open(app, false)
 		}
@@ -9140,7 +9275,7 @@ test_home_submit_creates_agent_and_new_chat_resets_home :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.agent_count, 1)
 	testing.expect_value(t, app.active_agent, 0)
 	testing.expect_value(t, agent_title(&app.agents[0], .EN), "Plan a weekend trip")
-	testing.expect_value(t, app.agents[0].msg_count, 2)
+	testing.expect_value(t, len(row_offline_msgs(&app.agents[0])), 2)
 
 	start_new_chat_home(app)
 	testing.expect_value(t, app.active_agent, -1)
@@ -9158,9 +9293,9 @@ test_sidebar_reorder_projects_sessions_close_and_context_menu :: proc(t: ^testin
 	app.groups[2] = Sidebar_Group{name_len = 1}; app.groups[2].name_buf[0] = 'C'
 
 	app.agent_count = 3
-	app.agents[0] = Agent_Thread{group = 0, title_len = 2, has_reply = true}; copy(app.agents[0].title_buf[:2], "s0")
-	app.agents[1] = Agent_Thread{group = 0, title_len = 2, is_thinking = true}; copy(app.agents[1].title_buf[:2], "s1")
-	app.agents[2] = Agent_Thread{group = 2, title_len = 2, has_reply = true}; copy(app.agents[2].title_buf[:2], "s2")
+	app.agents[0] = Agent_Thread{group = 0, title_len = 2, unread = .Reply}; copy(app.agents[0].title_buf[:2], "s0")
+	app.agents[1] = Agent_Thread{group = 0, title_len = 2, turn = .Working}; copy(app.agents[1].title_buf[:2], "s1")
+	app.agents[2] = Agent_Thread{group = 2, title_len = 2, unread = .Reply}; copy(app.agents[2].title_buf[:2], "s2")
 	app.active_agent = 0
 
 	// 1. Reorder project A (0) -> end (2): order becomes [B, C, A] and every session follows its project!
@@ -9218,7 +9353,7 @@ test_dia_split_tabs_create_sidebar_merge_and_unsplit :: proc(t: ^testing.T) {
 	app.active_agent = 0
 
 	// 1. Drop session 1 on RIGHT of active session 0 -> creates split [0 | 1] focused on 1
-	testing.expect(t, split_add_session(app, 1, .Right), "right split must succeed")
+	testing.expect(t, split_put(app, 1, app.active_agent, .Right, true), "right split must succeed")
 	si, pi := find_split_for_agent(app, 1)
 	testing.expect(t, si >= 0, "session 1 must belong to split")
 	testing.expect_value(t, pi, 1)
@@ -9238,7 +9373,7 @@ test_dia_split_tabs_create_sidebar_merge_and_unsplit :: proc(t: ^testing.T) {
 	testing.expect_value(t, agent_rows, 1)
 
 	// 3. Drop session 2 on LEFT of split -> extends to 3 panes [2 | 0 | 1]
-	testing.expect(t, split_add_session(app, 2, .Left), "left split extends existing split")
+	testing.expect(t, split_put(app, 2, app.active_agent, .Left, true), "left split extends existing split")
 	testing.expect_value(t, app.splits[si].pane_count, 3)
 	testing.expect_value(t, app.splits[si].panes[0], 2)
 
@@ -9263,7 +9398,7 @@ test_split_resize_weights_and_undo_redo_close_shortcuts :: proc(t: ^testing.T) {
 		app.agents[i].title_buf[0] = 's'; app.agents[i].title_buf[1] = u8('0' + i)
 	}
 	app.active_agent = 0
-	testing.expect(t, split_add_session(app, 1, .Right))
+	testing.expect(t, split_put(app, 1, app.active_agent, .Right, true))
 	si, _ := find_split_for_agent(app, 0)
 	sheet := Rect{244, 8, 800, 704}
 
@@ -9307,7 +9442,7 @@ test_tab_switch_preserves_scroll_position_without_layout_shift :: proc(t: ^testi
 	app.groups[0] = Sidebar_Group{name_len = 4}; copy(app.groups[0].name_buf[:4], "diri")
 	app.agent_count = 2
 	for i in 0 ..< 2 {
-		app.agents[i] = Agent_Thread{kind = .Chat, term_slot = -1, group = 0, id_len = 2, title_len = 2}
+		app.agents[i] = Agent_Thread{group = 0, id_len = 2, title_len = 2}
 		app.agents[i].id_buf[0] = 't'; app.agents[i].id_buf[1] = u8('0' + i)
 		app.agents[i].title_buf[0] = 'c'; app.agents[i].title_buf[1] = u8('0' + i)
 	}
@@ -9316,33 +9451,31 @@ test_tab_switch_preserves_scroll_position_without_layout_shift :: proc(t: ^testi
 	select_agent(app, 0)
 	app.chat_scroll.offset = 342.5
 	app.chat_scroll.content_h = 2000
-	app.auto_scroll_chat = false
-	app.follow_chat_bottom = false
+	app.chat_follow.mode = Chat_Read{}
 
-	// 2. Switch to Chat 1 (first visit -> auto_scroll_chat = true), then scroll Chat 1 to 128.0pt
+	// 2. Switch to Chat 1 (first visit -> its end), then scroll Chat 1 to 128.0pt
 	select_agent(app, 1)
 	testing.expect_value(t, app.agents[0].saved_scroll_offset, f32(342.5))
 	testing.expect(t, app.agents[0].has_saved_scroll, "Chat 0 scroll must be saved on switch")
-	testing.expect(t, app.auto_scroll_chat, "first visit to Chat 1 starts at bottom")
+	testing.expect(t, chat_following(&app.chat_follow), "first visit to Chat 1 starts at bottom")
 	app.chat_scroll.offset = 128.0
 	app.chat_scroll.content_h = 2000
-	app.auto_scroll_chat = false
-	app.follow_chat_bottom = false
+	app.chat_follow.mode = Chat_Read{}
 
-	// 3. Switch to Home, then back to Chat 0 -> exact 342.5pt restored, auto_scroll_chat = false!
+	// 3. Switch to Home, then back to Chat 0 -> exact 342.5pt restored, not following
 	start_new_chat_home(app)
 	testing.expect_value(t, app.agents[1].saved_scroll_offset, f32(128.0))
 	select_agent(app, 0)
 	testing.expect_value(t, app.chat_scroll.offset, f32(342.5))
-	testing.expect(t, !app.auto_scroll_chat, "returning to Chat 0 must NOT snap to bottom")
+	testing.expect(t, !chat_following(&app.chat_follow), "returning to Chat 0 must NOT snap to bottom")
 
 	// 4. Switch back to Chat 1 -> exact 128.0pt restored!
 	select_agent(app, 1)
 	testing.expect_value(t, app.chat_scroll.offset, f32(128.0))
-	testing.expect(t, !app.auto_scroll_chat, "returning to Chat 1 must NOT snap to bottom")
+	testing.expect(t, !chat_following(&app.chat_follow), "returning to Chat 1 must NOT snap to bottom")
 
 	// 5. Split Chat 0 + Chat 1 -> BOTH panes inherit their exact saved scroll offsets!
-	testing.expect(t, split_add_session(app, 0, .Left))
+	testing.expect(t, split_put(app, 0, app.active_agent, .Left, true))
 	si, _ := find_split_for_agent(app, 0)
 	testing.expect_value(t, app.split_vis.pane_scrolls[0].offset, f32(342.5))
 	testing.expect_value(t, app.split_vis.pane_scrolls[1].offset, f32(128.0))
@@ -9482,11 +9615,11 @@ test_daemon_sync_preserves_pending_terminal_project_groups :: proc(t: ^testing.T
 	app.groups[1].path_len = 23
 
 	app.agent_count = 1
-	app.agents[0] = Agent_Thread{kind = .Terminal, term_slot = -1, term_agent = .Antigravity, group = 1}
+	app.agents[0] = Agent_Thread{data = Terminal_Data{agent = .Antigravity}, group = 1}
 	copy(app.agents[0].title_buf[:], "agy --dangerously-sk ~/f/dirijor")
 	app.agents[0].title_len = 32
-	copy(app.agents[0].term_group_path_buf[:], "/Users/giga/fun/dirijor")
-	app.agents[0].term_group_path_len = 23
+	copy(app.agents[0].project_path_buf[:], "/Users/giga/fun/dirijor")
+	app.agents[0].project_path_len = 23
 
 	// 1. Stale daemon State arrives with ONLY group 0 (anara) before Add_Group(dirijor) echoes!
 	append(&app.client.state.groups, Store_Group{name = strings.clone("anara"), path = strings.clone("/Users/giga/fun/anara")})
@@ -9564,9 +9697,9 @@ test_close_all_pin_archive_and_drag_autoscroll :: proc(t: ^testing.T) {
 	copy(app.groups[1].name_buf[:], "dirijor"); app.groups[1].name_len = 7
 
 	app.agent_count = 3
-	app.agents[0] = Agent_Thread{group = 0, term_slot = -1}
-	app.agents[1] = Agent_Thread{group = 0, term_slot = -1}
-	app.agents[2] = Agent_Thread{group = 1, term_slot = -1}
+	app.agents[0] = Agent_Thread{group = 0}
+	app.agents[1] = Agent_Thread{group = 0}
+	app.agents[2] = Agent_Thread{group = 1}
 	app.active_agent = 0
 
 	// 1. Pin session 1 -> sorts ABOVE unpinned session 0 in sidebar!

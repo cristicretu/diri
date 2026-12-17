@@ -81,11 +81,12 @@ static bool g_system_dark, g_still;
 static int32_t g_order[4] = {1, 2, 3, 0}, g_order_n = 3;
 static bool g_buttons_left;
 
-// Runs a program and returns what it printed. Never waits longer than ms.
-static int32_t run_read(char *const argv[], char *out, int32_t cap, int32_t ms) {
+// A program started to be read later (run_take), so several run side by side.
+typedef struct { pid_t pid; int fd; } Run;
+
+static Run run_start(char *const argv[]) {
     int fds[2];
-    out[0] = 0;
-    if (pipe2(fds, O_CLOEXEC) != 0) return -1;
+    if (pipe2(fds, O_CLOEXEC) != 0) return (Run){-1, -1};
     pid_t pid = fork();
     if (pid == 0) {
         int null = open("/dev/null", O_RDWR);
@@ -96,27 +97,36 @@ static int32_t run_read(char *const argv[], char *out, int32_t cap, int32_t ms) 
         _exit(127);
     }
     close(fds[1]);
-    if (pid < 0) { close(fds[0]); return -1; }
+    if (pid < 0) { close(fds[0]); return (Run){-1, -1}; }
+    return (Run){pid, fds[0]};
+}
+
+// What it printed, or -1 when it failed. Never waits longer than ms. Every started one is taken.
+static int32_t run_take(Run run, char *out, int32_t cap, int32_t ms) {
+    out[0] = 0;
+    if (run.pid < 0) return -1;
     int32_t n = 0;
     double end = plat_now_ms() + ms;
     bool late = false;
     for (;;) {
-        struct pollfd p = {fds[0], POLLIN, 0};
+        struct pollfd p = {run.fd, POLLIN, 0};
         double left = end - plat_now_ms();
         if (ms >= 0 && (left <= 0 || poll(&p, 1, (int)left) == 0)) { late = true; break; }
         if (ms < 0) poll(&p, 1, -1);
-        ssize_t r = read(fds[0], out + n, (size_t)(cap - 1 - n));
+        ssize_t r = read(run.fd, out + n, (size_t)(cap - 1 - n));
         if (r <= 0) break;
         n += (int32_t)r;
         if (n >= cap - 1) break;
     }
     out[n] = 0;
-    close(fds[0]);
-    if (late) kill(pid, SIGKILL);
+    close(run.fd);
+    if (late) kill(run.pid, SIGKILL);
     int st = 0;
-    waitpid(pid, &st, 0);
+    waitpid(run.pid, &st, 0);
     return WIFEXITED(st) && WEXITSTATUS(st) == 0 ? n : -1;
 }
+
+static int32_t run_read(char *const argv[], char *out, int32_t cap, int32_t ms) { return run_take(run_start(argv), out, cap, ms); }
 
 static void order_add(int32_t b) {
     for (int32_t i = 0; i < g_order_n; i++) if (g_order[i] == b) return;
@@ -208,42 +218,53 @@ static char *unquote(char *s) {
     return s;
 }
 
-static void read_desktop(void) {
+// The questions read_desktop asks, all asked at once: one after the other they held up the window.
+typedef struct { bool kde, xfce; Run scheme, font, anim, layout; } Desk;
+
+static Desk desk_ask(void) {
     const char *d = getenv("XDG_CURRENT_DESKTOP");
     if (!d) d = "";
-    char out[512];
-    if (strstr(d, "KDE")) { if (!g_win) read_kde(); return; }
+    Desk k = {.kde = strstr(d, "KDE") != NULL, .xfce = strstr(d, "XFCE") != NULL, .scheme = {-1, -1}, .font = {-1, -1}, .anim = {-1, -1}, .layout = {-1, -1}};
+    if (k.kde) return k;
     char *scheme[] = {"gsettings", "get", "org.gnome.desktop.interface", "color-scheme", NULL};
-    if (run_read(scheme, out, sizeof out, 400) < 0) {
+    char *font[] = {"gsettings", "get", "org.gnome.desktop.interface", "font-name", NULL};
+    char *anim[] = {"gsettings", "get", "org.gnome.desktop.interface", "enable-animations", NULL};
+    char *xf[] = {"xfconf-query", "-c", "xfwm4", "-p", "/general/button_layout", NULL};
+    char *layout[] = {"gsettings", "get", "org.gnome.desktop.wm.preferences", "button-layout", NULL};
+    k.scheme = run_start(scheme);
+    k.font = run_start(font);
+    k.anim = run_start(anim);
+    if (g_win) return k; // only the colours are read again: the buttons stay as the window opened
+    if (k.xfce) k.layout = run_start(xf);
+    else if (strstr(d, "GNOME") || strstr(d, "Unity") || strstr(d, "Cinnamon") || strstr(d, "MATE")) k.layout = run_start(layout);
+    return k;
+}
+
+static void read_desktop(Desk k) {
+    if (k.kde) { if (!g_win) read_kde(); return; }
+    char out[512], font[512], anim[512], layout[512];
+    int32_t has_scheme = run_take(k.scheme, out, sizeof out, 400), has_font = run_take(k.font, font, sizeof font, 400);
+    int32_t has_anim = run_take(k.anim, anim, sizeof anim, 400), has_layout = run_take(k.layout, layout, sizeof layout, 400);
+    if (has_scheme < 0) {
         const char *gtk = getenv("GTK_THEME");
         g_system_dark = gtk && strstr(gtk, "dark");
         return; // no GNOME settings here: the defaults stand
     }
     g_system_dark = strstr(out, "prefer-dark") != NULL;
-    char *font[] = {"gsettings", "get", "org.gnome.desktop.interface", "font-name", NULL};
-    if (run_read(font, out, sizeof out, 400) > 0) {
-        char *v = unquote(out), *sp = strrchr(v, ' '); // "Adwaita Sans 11"
+    if (has_font > 0) {
+        char *v = unquote(font), *sp = strrchr(v, ' '); // "Adwaita Sans 11"
         if (sp && isdigit((unsigned char)sp[1])) *sp = 0;
         snprintf(g_ui_font, sizeof g_ui_font, "%s", v);
     }
-    char *anim[] = {"gsettings", "get", "org.gnome.desktop.interface", "enable-animations", NULL};
-    if (run_read(anim, out, sizeof out, 400) > 0) g_still = strstr(out, "false") != NULL;
-    if (g_win) return; // only the colours are read again: the buttons stay as the window opened
-    if (strstr(d, "XFCE")) {
-        char *xf[] = {"xfconf-query", "-c", "xfwm4", "-p", "/general/button_layout", NULL};
-        if (run_read(xf, out, sizeof out, 400) > 0) {
-            char *v = unquote(out), *bar = strchr(v, '|');
-            if (bar) buttons_from_letters(v, (int32_t)(bar - v), bar + 1, (int32_t)strlen(bar + 1), "HMC");
-        }
-        return;
-    }
-    if (strstr(d, "GNOME") || strstr(d, "Unity") || strstr(d, "Cinnamon") || strstr(d, "MATE")) {
-        char *layout[] = {"gsettings", "get", "org.gnome.desktop.wm.preferences", "button-layout", NULL};
-        if (run_read(layout, out, sizeof out, 400) > 0) buttons_from_words(unquote(out));
-    }
+    if (has_anim > 0) g_still = strstr(anim, "false") != NULL;
+    if (has_layout <= 0) return;
+    char *v = unquote(layout), *bar = strchr(v, '|');
+    if (!k.xfce) buttons_from_words(v);
+    else if (bar) buttons_from_letters(v, (int32_t)(bar - v), bar + 1, (int32_t)strlen(bar + 1), "HMC");
 }
 
-static void dark_bg(void *ctx) { (void)ctx; read_desktop(); }
+static Desk g_desk; // asked before the display and the driver are opened, read once they are
+static void dark_bg(void *ctx) { (void)ctx; read_desktop(desk_ask()); }
 static void dark_done(void *ctx) { (void)ctx; diri_os_request_render(); }
 
 const char *plat_ui_font(void) { return g_ui_font; }
@@ -258,6 +279,7 @@ void *plat_native_display(int32_t *platform) {
     if (!g_x) {
         setlocale(LC_ALL, "");
         XInitThreads();
+        g_desk = desk_ask();
         g_x = XOpenDisplay(NULL);
         if (!g_x) { fprintf(stderr, "diri: can't open the display %s\n", getenv("DISPLAY") ? getenv("DISPLAY") : "(DISPLAY is not set)"); exit(1); }
         g_screen = DefaultScreen(g_x);
@@ -739,7 +761,9 @@ static void key_press(XKeyEvent *k) {
             if (plain >= 0x20 && plain < 0x7F) { e->text[0] = (char)plain; e->text_len = 1; }
             return;
         }
+        g_text_repeat = (phase & DIRI_KEY_PHASE_REPEAT) != 0;
         plat_text_event(buf, n);
+        g_text_repeat = false;
     }
 }
 
@@ -897,6 +921,24 @@ static void motion(XMotionEvent *m) {
     mouse_event(DIRI_EV_MOUSE_MOVE, m->x, m->y, m->state, 0);
 }
 
+// X stamps input with the server's monotonic clock in milliseconds, 32 bits of it: the clock
+// plat_now_ms reads when the server runs here. A server elsewhere has its own: the event is now then.
+static double event_s(Time t) {
+    double now = plat_now_ms();
+    uint32_t age = (uint32_t)(uint64_t)now - (uint32_t)t;
+    return t != CurrentTime && age < 10000 ? (now - age) / 1000.0 : now / 1000.0;
+}
+
+static double time_of(const XEvent *e) {
+    switch (e->type) {
+    case KeyPress: case KeyRelease: return event_s(e->xkey.time);
+    case ButtonPress: case ButtonRelease: return event_s(e->xbutton.time);
+    case MotionNotify: return event_s(e->xmotion.time);
+    case LeaveNotify: return event_s(e->xcrossing.time);
+    }
+    return 0;
+}
+
 static void handle(XEvent *e) {
     switch (e->type) {
     case Expose: diri_os_request_render(); break;
@@ -966,7 +1008,7 @@ void win_run(const char *title, int32_t w, int32_t h) {
     IMAGE_PNG = XInternAtom(g_x, "image/png", False);
     IMAGE_JPEG = XInternAtom(g_x, "image/jpeg", False);
     XSetErrorHandler(x_error);
-    read_desktop();
+    read_desktop(g_desk);
     int32_t pair[2];
     if (plat_wake_pair(pair)) { g_wake_fd[0] = pair[0]; g_wake_fd[1] = pair[1]; }
 
@@ -1014,6 +1056,9 @@ void win_run(const char *title, int32_t w, int32_t h) {
     win_set_cursor(0);
     input_method();
     if (!gfx_attach(&g_win)) { fprintf(stderr, "diri: can't draw in the window\n"); exit(1); }
+    // The first frame's work (layout, glyphs, textures) is done before the window is up: the Expose that
+    // mapping brings draws it again from what is ready. Mapped first, it showed empty for that long.
+    plat_render(g_pw, g_ph);
     XMapWindow(g_x, g_win);
     XFlush(g_x);
 
@@ -1025,7 +1070,9 @@ void win_run(const char *title, int32_t w, int32_t h) {
             XEvent e;
             XNextEvent(g_x, &e);
             if (XFilterEvent(&e, None)) continue;
+            g_plat_event_s = time_of(&e);
             handle(&e);
+            g_plat_event_s = 0;
         }
         DiriScreenRect now_at = {(float)g_wx, (float)g_wy, (float)g_pw, (float)g_ph};
         if (memcmp(&now_at, &seen, sizeof seen) != 0) { seen = now_at; save_at = plat_now_ms() + 600; }

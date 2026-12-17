@@ -194,45 +194,35 @@ drop_build_surfaces :: proc(app: ^App_State, s: ^Drop_Overlay, sheet: Rect, hdr_
 	s.surface_count = 0
 	s.split = -1
 	s.sheet = sheet
-	// Diri's own drags (sidebar rows, tabs) and open palettes / menus take no files.
-	if app.sb_drag.active || app.beh.overlay_count > 0 || sched_page_active(app) do return
+	// Diri's own drags (sidebar rows, tabs) and anything open over the session take no files.
+	if sb_drag_active(&app.sb_drag) || layer_blocked(app, .Sheet) || canvas_is_open() || app.onboarding.active || sched_page_active(app) do return
 	if active_si >= 0 {
 		sp := &app.splits[active_si]
 		s.split = active_si
 		for pi in 0 ..< sp.pane_count {
 			pr := app.split_vis.pane_rects[pi]
 			ai := sp.panes[pi]
-			if ai < 0 || ai >= app.agent_count {
-				drop_add_surface(s, .Composer, app.split_vis.pane_comp_rects[pi], pi, -1)
-				drop_add_surface(s, .Chat, pr, pi, -1)
-				continue
-			}
-			#partial switch app.agents[ai].kind {
-			case .Chat:
-				drop_add_surface(s, .Composer, app.split_vis.pane_comp_rects[pi], pi, ai)
-				drop_add_surface(s, .Chat, pr, pi, ai)
-			case .Terminal:
-				drop_add_surface(s, .Terminal, pr, pi, ai)
-			case .Note:
-				drop_add_surface(s, .Note, pr, pi, ai)
-			}
+			drop_add_session(app, s, ai, pi, pr, app.split_vis.pane_comp_rects[pi])
 		}
 		return
 	}
-	ai := app.active_agent
-	if ai < 0 || ai >= app.agent_count {
-		drop_add_surface(s, .Composer, comp_r, -1, -1)
-		drop_add_surface(s, .Chat, sheet, -1, -1)
-		return
-	}
-	#partial switch app.agents[ai].kind {
+	drop_add_session(app, s, app.active_agent, -1, sheet, comp_r)
+}
+
+// What the session shown in `body` takes files on. Outside the list: the new chat (home, a ⌘D pane).
+@(private = "file")
+drop_add_session :: proc(app: ^App_State, s: ^Drop_Overlay, ai, pane: int, body, comp_r: Rect) {
+	row := ai >= 0 && ai < app.agent_count ? ai : -1
+	kind := row >= 0 ? row_kind(&app.agents[row]) : .Chat
+	switch kind {
 	case .Chat:
-		drop_add_surface(s, .Composer, comp_r, -1, ai)
-		drop_add_surface(s, .Chat, sheet, -1, ai)
+		drop_add_surface(s, .Composer, comp_r, pane, row)
+		drop_add_surface(s, .Chat, body, pane, row)
 	case .Terminal:
-		drop_add_surface(s, .Terminal, sheet, -1, ai)
+		drop_add_surface(s, .Terminal, body, pane, row)
 	case .Note:
-		drop_add_surface(s, .Note, sheet, -1, ai)
+		drop_add_surface(s, .Note, body, pane, row)
+	case .Browser, .Phone, .Diff: // refused
 	}
 }
 
@@ -273,12 +263,14 @@ drop_draw :: proc(dl: ^Draw_List, s: ^Drop_Overlay, th: ^Theme) {
 		r := s.shown.r
 		tint := th.focus_ring
 		tint[3] = 0.05 * a
+		ov_tok := glass_overlay_begin(dl, 0)
 		draw_rect(dl, r, tint, 22.0, s.shown_accept ? ring : Color{}, 1.5) // the composer's own radius
 		if !s.shown_accept || strings.contains(label, " of ") || strings.contains(label, "can't") {
 			col := th.text_secondary
 			col[3] *= a
 			draw_text_center(dl, label, Rect{r.x, r.y - 26, r.w, 20}, 12.5, col, .Regular)
 		}
+		glass_overlay_end(dl, ov_tok)
 		return
 	}
 	veil := surface_color(th, 1)
@@ -345,7 +337,7 @@ drop_deliver_paths :: proc(app: ^App_State, x, y: f32, paths: []string) -> bool 
 			if composer_add_attachment(app, p) {
 				added += 1
 				// Already decoding since the drag entered; this is a no-op lookup then.
-				when ODIN_OS == .Darwin do if attachment_is_image(p) {
+				when ODIN_OS == .Darwin do if attachment_is_image(p) || attachment_is_video(p) {
 					cp := strings.clone_to_cstring(p, context.temp_allocator)
 					_ = diri_os_image_slot(cp, nil, nil, nil, nil, nil, nil)
 				}

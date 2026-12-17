@@ -290,14 +290,14 @@ test_diri1_rest_prefs_layout_and_titles :: proc(t: ^testing.T) {
 	g_d1r.marker = diri1_marker_parse(nil)
 	defer diri1_marker_destroy(&g_d1r.marker)
 	g_d1r.ready = true
-	row := Agent_Thread{kind = .Terminal}
-	row.term_resume_len = copy(row.term_resume_buf[:], "conv-1")
+	row := Agent_Thread{data = Terminal_Data{}}
+	row_terminal(&row).resume_len = copy(row_terminal(&row).resume_buf[:], "conv-1")
 	row.title_len = copy(row.title_buf[:], "✳ Fix login")
 	testing.expect(t, diri1_title_hold(&row))
 	testing.expect_value(t, string(row.title_buf[:row.title_len]), "Fix the login race")
 	testing.expect(t, diri1_title_hold(&row)) // held from now on
-	next := Agent_Thread{kind = .Terminal}
-	next.term_resume_len = copy(next.term_resume_buf[:], "conv-1")
+	next := Agent_Thread{data = Terminal_Data{}}
+	row_terminal(&next).resume_len = copy(row_terminal(&next).resume_buf[:], "conv-1")
 	next.title_len = copy(next.title_buf[:], "Login race, take two")
 	testing.expect(t, !diri1_title_hold(&next))
 	testing.expect_value(t, string(next.title_buf[:next.title_len]), "Login race, take two")
@@ -309,8 +309,8 @@ test_diri1_rest_prefs_layout_and_titles :: proc(t: ^testing.T) {
 	chat.title = "Renamed in Odin"
 	_, cok = diri1_chat_title(&chat)
 	testing.expect(t, !cok)
-	other := Agent_Thread{kind = .Terminal}
-	other.term_resume_len = copy(other.term_resume_buf[:], "never-in-1.0")
+	other := Agent_Thread{data = Terminal_Data{}}
+	row_terminal(&other).resume_len = copy(row_terminal(&other).resume_buf[:], "never-in-1.0")
 	testing.expect(t, !diri1_title_hold(&other))
 }
 

@@ -113,7 +113,7 @@ screensaver_render_main :: proc(args: []string) -> int {
 	sr_png("wake")
 	fmt.printf("after the click: on=%v, active session unchanged=%v\n", g_ss.on, g_app.active_agent == active_before)
 
-	g_app.settings_tab = 1
+	g_app.settings_tab = .Appearance
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
 	for _ in 0 ..< 60 do sr_frame(nil, dt)
 	sr_png("settings")

@@ -67,11 +67,19 @@ user_text_layout :: proc(
 		md_th := th^
 		md_th.text = color
 		bub: Words_Bubble
+		if dl != nil && bidi_has_rtl_candidate(t) {
+			bub.align_w, _ = user_text_measure(text, max_w, size_pt, line_h)
+		}
 		h = words_layout_or_draw_whole(dl, t, false, x, y, max_w, sm, &md_th, false, "", "", -1, -1, true, wi, sel, true, &bub)
 		return bub.used_w, max(line_h, h - 10.0) // the renderer's trailing block gap
 	}
 	sp := [1]Words_Span{{text = t}}
-	h = words_layout_or_draw_spans(dl, sp[:], x, y, max_w, size_pt, line_h, .Regular, color, th, wi, sel, &used_w)
+	rtl := words_spans_is_rtl(sp[:], false)
+	align_w: f32 = 0
+	if dl != nil && rtl {
+		align_w, _ = user_text_measure(text, max_w, size_pt, line_h)
+	}
+	h = words_layout_or_draw_spans(dl, sp[:], x, y, max_w, size_pt, line_h, .Regular, color, th, wi, sel, &used_w, false, 0, rtl, rtl, align_w)
 	return
 }
 

@@ -100,14 +100,12 @@ ps_file_path :: proc(s: ^Project_Style_Store) -> string {
 }
 
 project_style_parse :: proc(s: ^Project_Style_Store, data: []u8) {
-	v, err := json.parse(data, allocator = context.temp_allocator)
-	if err != .None do return
-	root, ok := v.(json.Object)
-	if !ok do return
-	pv, has := root["projects"]
-	if !has do return
-	projects, is_obj := pv.(json.Object)
-	if !is_obj do return
+	if root, _ := store_parse(.Project_Style, data); root != nil do project_style_from_json(s, root)
+}
+
+@(private = "file")
+project_style_from_json :: proc(s: ^Project_Style_Store, root: json.Object) {
+	projects, _ := root["projects"].(json.Object)
 	for path, ev in projects {
 		eo, eok := ev.(json.Object)
 		if !eok do continue
@@ -117,7 +115,7 @@ project_style_parse :: proc(s: ^Project_Style_Store, data: []u8) {
 }
 
 project_style_serialize :: proc(s: ^Project_Style_Store, sb: ^strings.Builder) {
-	strings.write_string(sb, `{"version":1,"projects":{`)
+	fmt.sbprintf(sb, `{{"version":%d,"projects":{{`, STORE_VERSION[.Project_Style])
 	first := true
 	for e in s.entries {
 		if e.style == {} do continue
@@ -144,9 +142,7 @@ ps_load :: proc(s: ^Project_Style_Store) {
 	if s.loaded do return
 	s.loaded = true
 	if s.memory do return
-	data, err := os.read_entire_file_from_path(ps_file_path(s), context.temp_allocator)
-	if err != nil do return
-	project_style_parse(s, data)
+	if root, _ := store_open(.Project_Style, ps_file_path(s)); root != nil do project_style_from_json(s, root)
 }
 
 @(private = "file")
@@ -168,6 +164,7 @@ project_style_save :: proc(s: ^Project_Style_Store) -> bool {
 	sb := strings.builder_make(context.temp_allocator)
 	project_style_serialize(s, &sb)
 	path := ps_file_path(s)
+	if !store_may_write(path) do return false // store_file.odin
 	tmp := fmt.tprintf("%s.tmp", path)
 	if os.write_entire_file(tmp, transmute([]u8)strings.to_string(sb)) != nil do return false
 	return os.rename(tmp, path) == nil
@@ -482,7 +479,14 @@ project_style_popover_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, 
 	if len(root) == 0 do return
 	r := p.rect
 	pr := rect_scale_center(r, sc)
-	draw_surface(dl, pr, 4, 12.0, th, 2)
+	ps_glass := glass_enabled()
+	ps_tok: Glass_Token
+	if ps_glass {
+		ps_tok = glass_surface_begin(dl, GLASS_ID_POPOVER, pr, 12.0)
+	} else {
+		draw_surface(dl, pr, 4, 12.0, th, 2)
+	}
+	defer if ps_glass do glass_surface_end(dl, ps_tok)
 	old := clip_push(dl, pr)
 	defer dl.clip = old
 	committed := project_style_get(&g_project_styles, root)

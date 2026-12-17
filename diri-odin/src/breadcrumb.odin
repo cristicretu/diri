@@ -327,10 +327,10 @@ bc_draw :: proc(
 		fluid_hover_target(&s.hover, {}, false)
 	}
 	// spring.fast: 0.08 s position, 0.08 s fade in / 0.06 s fade out.
-	anim |= spring_step(&s.hover.x, dt, 0.08)
-	anim |= spring_step(&s.hover.y, dt, 0.08)
-	anim |= spring_step(&s.hover.w, dt, 0.08)
-	anim |= spring_step(&s.hover.h, dt, 0.08)
+	anim |= spring_step(&s.hover.x, dt, 0.08, eps = SPRING_EPS_PX)
+	anim |= spring_step(&s.hover.y, dt, 0.08, eps = SPRING_EPS_PX)
+	anim |= spring_step(&s.hover.w, dt, 0.08, eps = SPRING_EPS_PX)
+	anim |= spring_step(&s.hover.h, dt, 0.08, eps = SPRING_EPS_PX)
 	anim |= spring_step(&s.hover.opacity, dt, s.hover.active ? 0.08 : 0.06)
 	draw_fluid_hover(dl, &s.hover, th.hover_fill)
 
@@ -482,7 +482,14 @@ bc_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, s
 	if mn.count == 0 do return
 	m := bc_metrics(app.size_tier)
 	pr := rect_scale_center(mn.rect, sc)
-	draw_surface(dl, pr, 4, 12.0, th, 2)
+	bc_glass := glass_enabled()
+	bc_tok: Glass_Token
+	if bc_glass {
+		bc_tok = glass_surface_begin(dl, GLASS_ID_CONTEXT_MENU, pr, 12.0)
+	} else {
+		draw_surface(dl, pr, 4, 12.0, th, 2)
+	}
+	defer if bc_glass do glass_surface_end(dl, bc_tok)
 	old := clip_push(dl, pr)
 	defer dl.clip = old
 	for i in 0 ..< mn.count {

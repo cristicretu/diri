@@ -103,3 +103,14 @@ pacing_sim_scroll_with_spinner_runs_at_display_rate :: proc(t: ^testing.T) {
 	testing.expect(t, frames >= 118, "one frame per scroll event")
 	testing.expect(t, worst <= vsync * 1.6, "no scroll frame waits for the spinner's 50 ms grid")
 }
+
+@(test)
+pacing_wake_immediate_only_when_idle_and_elapsed :: proc(t: ^testing.T) {
+	// Paused link with >= 1 vsync elapsed: submit immediately so first scroll/click doesn't wait a vsync.
+	testing.expect(t, diri_pacing_wake_immediate(false, 120, 10.0))
+	testing.expect(t, diri_pacing_wake_immediate(false, 60, 20.0))
+	// Paused link, but a frame was just rendered < 1 vsync ago: let CADisplayLink pace it.
+	testing.expect(t, !diri_pacing_wake_immediate(false, 120, 3.0))
+	// Link already running: let CADisplayLink or slow-link delay handle it.
+	testing.expect(t, !diri_pacing_wake_immediate(true, 120, 50.0))
+}

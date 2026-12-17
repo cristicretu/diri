@@ -18,7 +18,7 @@ import "core:strings"
 
 MAGIC :: u32(0x49524944) // "DIRI"
 MAJOR :: u16(1)
-MINOR :: u16(3) // 1: Fg frames, branch in Repo_Found; 2: Stats; 3: FLAG_PIPE_STDIN
+MINOR :: u16(4) // 1: Fg frames, branch in Repo_Found; 2: Stats; 3: FLAG_PIPE_STDIN; 4: Sync_Auth
 MAX_FRAME :: 1 << 20
 HEADER :: 5
 
@@ -43,8 +43,10 @@ Msg :: enum u8 {
 	Repo_Find = 17, // req u32, origin key str
 	Repo_Found = 18, // req u32, path str ("" = none), branch str (minor >= 1; "" = detached / unknown)
 	Fg        = 19, // sid str, pid i32, exe str, argc u16, argv str..., cwd str (holder -> client, on change)
-	Stats_Req = 20, // (empty) (minor >= 2; older helpers ignore it)
-	Stats     = 21, // Host_Stats
+	Stats_Req   = 20, // (empty) (minor >= 2; older helpers ignore it)
+	Stats       = 21, // Host_Stats
+	Sync_Auth   = 22, // Sync_Auth_Req (minor >= 4; provisions an agent credential file on the host)
+	Auth_Synced = 23, // req u32, ok u8, err str (minor >= 4)
 }
 
 Err :: enum u16 {
@@ -381,6 +383,15 @@ valid_build :: proc(s: string) -> bool {
 	return true
 }
 
+// Auth slot names name subdirectories under ~/.diri-odin-host/auth/<provider>/: safe path segments only.
+valid_slot :: proc(s: string) -> bool {
+	if len(s) == 0 || len(s) > 64 do return false
+	for c in transmute([]u8)s {
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') do return false
+	}
+	return true
+}
+
 // ── Repository identity (same repo across machines = one project folder) ────
 //
 // The key is the normalized origin URL: scheme, user,
@@ -552,4 +563,56 @@ read_stats :: proc(payload: []u8) -> (h: Host_Stats, ok: bool) {
 	h.agents = get_str(&r) // borrows payload
 	h.agents_ready = get_u8(&r) != 0
 	return h, r.ok
+}
+
+// Provision an agent's credential payload on the host over the authenticated SSH channel (minor 4).
+// `provider` is "claude", "codex", or "gemini"; `slot` is a safe identifier (valid_slot).
+// Credentials are never echoed back or logged.
+SYNC_AUTH_MAX_BYTES :: 256 * 1024
+
+Sync_Auth_Req :: struct {
+	req:      u32,
+	provider: string,
+	slot:     string,
+	data:     []u8,
+}
+
+write_sync_auth :: proc(buf: ^[dynamic]u8, sa: Sync_Auth_Req) {
+	w, st := begin(buf, .Sync_Auth)
+	put_u32(w, sa.req)
+	put_str(w, sa.provider)
+	put_str(w, sa.slot)
+	put_bytes(w, sa.data)
+	end(w, st)
+}
+
+// Slices borrow `payload`.
+read_sync_auth :: proc(payload: []u8) -> (sa: Sync_Auth_Req, ok: bool) {
+	r := reader(payload)
+	sa.req = get_u32(&r)
+	sa.provider = get_str(&r)
+	sa.slot = get_str(&r)
+	sa.data = get_bytes(&r)
+	if !r.ok || !valid_slot(sa.slot) || len(sa.data) == 0 || len(sa.data) > SYNC_AUTH_MAX_BYTES do return sa, false
+	switch sa.provider {
+	case "claude", "codex", "gemini":
+		return sa, true
+	}
+	return sa, false
+}
+
+write_auth_synced :: proc(buf: ^[dynamic]u8, req: u32, ok: bool, err: string) {
+	w, st := begin(buf, .Auth_Synced)
+	put_u32(w, req)
+	put_u8(w, ok ? 1 : 0)
+	put_str(w, err)
+	end(w, st)
+}
+
+read_auth_synced :: proc(payload: []u8) -> (req: u32, ok_flag: bool, err: string, parsed: bool) {
+	r := reader(payload)
+	req = get_u32(&r)
+	ok_flag = get_u8(&r) != 0
+	err = get_str(&r)
+	return req, ok_flag, err, r.ok
 }

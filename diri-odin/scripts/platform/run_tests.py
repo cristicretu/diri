@@ -9,6 +9,7 @@ HELPER = ("fixture_make(", "storm_make(", "mt_host(")  # files whose tests need 
 POSIX = ("test_accounts_claude_store_with_fake_home", "test_accounts_codex_switch_swaps_auth_file", "test_composer_attachment_rejects_root_and_parses_paths")  # on Windows: file modes, /etc/hosts (and the phone, which needs both)
 SHELL = ("#!/bin/", '"/bin/sh"', '"/bin/cat"')  # on Windows, files whose tests run a made-up agent written as a shell script
 
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # Windows: a test's "✕" ended the whole run
 binary, system = os.path.abspath(sys.argv[1]), sys.argv[2]
 src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src")
 names, left = [], 0

@@ -1,6 +1,7 @@
 package diri
 
 import "core:encoding/base64"
+import "core:crypto"
 import "core:encoding/json"
 import "core:fmt"
 import "core:hash"
@@ -15,7 +16,7 @@ import "core:unicode/utf8"
 // The routes. The shapes the shipped app decodes are Diri 1.0's (diri-web/src/api.rs, terminal.rs);
 // everything under "features" in /api/health was added for Odin and older apps never ask for it.
 
-PHONE_FEATURES :: `["messages","approvals","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","preview"]`
+PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream"]`
 
 phone_body_limit :: proc(r: ^Phone_Request) -> int {
 	if r.method == .Post && r.seg_count == 2 && r.segs[0] == "api" && r.segs[1] == "upload" do return PHONE_UPLOAD_MAX
@@ -47,8 +48,19 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "models":      if get {phone_models(r, res); return}
 		case "projects":    if get {phone_projects(res); return}
 		case "upload":      if post {phone_upload(r, res); return}
+		case "history":     if get {phone_history(r, res); return}
+		case "folders":     if get {phone_folders(r, res); return}
+		case "usage":       if get {phone_usage(res); return}
 		}
 		not_found(r, res)
+		return
+	}
+	if len(s) == 3 && s[1] == "history" && s[2] == "open" && post {
+		phone_history_open(r, res)
+		return
+	}
+	if len(s) == 3 && s[1] == "folders" && s[2] == "open" && post {
+		phone_folders_open(r, res)
 		return
 	}
 	if len(s) == 3 && s[1] == "sidebar" && s[2] == "move" && post {
@@ -62,6 +74,26 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 	if len(s) == 3 && s[1] == "upload" && get {
 		phone_upload_get(s[2], res)
 		return
+	}
+	if len(s) == 3 && s[1] == "cua" && s[2] == "streams" && get {
+		phone_cua_streams(res)
+		return
+	}
+	if len(s) == 4 && s[1] == "cua" && s[2] == "stream" && s[3] == "start" && post {
+		phone_cua_stream_start(r, res)
+		return
+	}
+	if len(s) == 5 && s[1] == "cua" && s[2] == "stream" && get {
+		switch s[4] {
+		case "ws":
+			if r.method == .Get {
+				phone_cua_stream_ws(c, r, res, s[3])
+				return
+			}
+		case "view":
+			phone_cua_stream_view(c, r, res, s[3])
+			return
+		}
 	}
 	if s[1] != "session" || len(s) < 4 {
 		not_found(r, res)
@@ -87,7 +119,12 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "refit":      if post {refit(res, id, surface); return}
 		case "scroll":     if post {scroll(r, res, id, surface); return}
 		case "seen":       if post {mark(res, id, surface, .Seen); return}
+		case "unread":     if post {mark(res, id, surface, .Unread); return}
+		case "snooze":     if post {snooze_row(r, res, id, surface); return}
 		case "settle":     if post {settle(r, res, id, surface); return}
+		case "pin":        if post && surface == .Chat {chat_pin(r, res, id); return}
+		case "rename":     if post && surface == .Chat {chat_rename(r, res, id); return}
+		case "permission": if post && surface == .Chat {chat_permission(r, res, id); return}
 		case "kill":       if post {kill(res, id, surface); return}
 		case "note":
 			if surface != .Note {
@@ -101,7 +138,7 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "diff":       if get {diff(res, id, surface); return}
 		case "changes":    if get {phone_changes(r, res, id, surface); return}
 		case "messages":   if get && surface == .Chat {phone_messages(r, res, id); return}
-		case "approval", "answer", "stop", "unqueue":
+		case "approval", "answer", "stop", "unqueue", "plan":
 			if post && surface == .Chat {
 				chat_op(r, res, id, s[3])
 				return
@@ -646,7 +683,7 @@ chat_model :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, surface:
 		phone_error(res, 400, "only a chat has a model to change")
 		return
 	}
-	q := Phone_Chat_Do{tid = id, op = .Model, text = json_obj_str(o, "model", "")}
+	q := Phone_Chat_Do{tid = id, op = .Model, text = json_obj_str(o, "model", ""), effort = json_obj_str(o, "effort", "")}
 	if !phone_on_main(&q, phone_chat_do) {
 		phone_unavailable(res)
 		return
@@ -831,18 +868,19 @@ Mark :: struct {
 	id:      string,
 	surface: Phone_Surface,
 	mark:    Phone_Mark,
+	until:   i64,
 	ok:      bool,
 }
 
 @(private = "file")
-mark :: proc(res: ^Phone_Response, id: string, surface: Phone_Surface, m: Phone_Mark) {
+mark :: proc(res: ^Phone_Response, id: string, surface: Phone_Surface, m: Phone_Mark, until: i64 = 0) {
 	if surface == .Term && m == .Seen {
 		q := Phone_Term_Req{id = id, seen = true}
 		if !strings.has_prefix(id, REMOTE_ID_PREFIX) do _ = phone_term_do(&q)
 	}
-	q := Mark{id = id, surface = surface, mark = m}
+	q := Mark{id = id, surface = surface, mark = m, until = until}
 	reached := phone_on_main(&q, proc(d: ^Daemon, q: ^Mark) {
-		q.ok = phone_mark_row(d, q.id, q.surface, q.mark)
+		q.ok = phone_mark_row(d, q.id, q.surface, q.mark, q.until)
 	})
 	if !reached {
 		phone_unavailable(res)
@@ -850,6 +888,69 @@ mark :: proc(res: ^Phone_Response, id: string, surface: Phone_Surface, m: Phone_
 	}
 	if q.ok do phone_ok(res)
 	else do phone_error(res, 500, "couldn't save that on your Mac")
+}
+
+@(private = "file")
+snooze_row :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, surface: Phone_Surface) {
+	o, ok := need_json(r, res)
+	if !ok do return
+	until := json_obj_i64(o, "until", 0)
+	if until <= 0 do mark(res, id, surface, .Wake, 0)
+	else do mark(res, id, surface, .Snooze, until)
+}
+
+@(private = "file")
+chat_pin :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string) {
+	o, ok := need_json(r, res)
+	if !ok do return
+	on, has := o["pinned"].(json.Boolean)
+	if !has {
+		phone_error(res, 400, "missing pinned")
+		return
+	}
+	q := Phone_Chat_Do{tid = id, op = .Pin, decision = bool(on) ? "1" : "0"}
+	if !phone_on_main(&q, phone_chat_do) {
+		phone_unavailable(res)
+		return
+	}
+	if !q.found do phone_error(res, 404, "no such session")
+	else do phone_ok(res)
+}
+
+@(private = "file")
+chat_rename :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string) {
+	o, ok := need_json(r, res)
+	if !ok do return
+	title := phone_clip(strings.trim_space(json_obj_str(o, "title", "")), 200)
+	if len(title) == 0 {
+		phone_error(res, 400, "title must not be empty")
+		return
+	}
+	q := Phone_Chat_Do{tid = id, op = .Rename, text = title}
+	if !phone_on_main(&q, phone_chat_do) {
+		phone_unavailable(res)
+		return
+	}
+	if !q.found do phone_error(res, 404, "no such session")
+	else do phone_ok(res)
+}
+
+@(private = "file")
+chat_permission :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string) {
+	o, ok := need_json(r, res)
+	if !ok do return
+	mode := json_obj_str(o, "mode", "")
+	if perm_mode_parse(mode) == .Unset {
+		phone_error(res, 400, "mode must be full, auto, ask or plan")
+		return
+	}
+	q := Phone_Chat_Do{tid = id, op = .Permission, text = mode}
+	if !phone_on_main(&q, phone_chat_do) {
+		phone_unavailable(res)
+		return
+	}
+	if !q.found do phone_error(res, 404, "no such session")
+	else do phone_ok(res)
 }
 
 @(private = "file")
@@ -1215,6 +1316,16 @@ chat_op :: proc(r: ^Phone_Request, res: ^Phone_Response, id, what: string) {
 	case "unqueue":
 		q.op, q.item = .Unqueue, json_obj_str(o, "messageId", "")
 		gone = "already sent"
+	case "plan":
+		act := json_obj_str(o, "action", "")
+		switch act {
+		case "approve": q.op = .Plan_Approve
+		case "dismiss": q.op = .Plan_Dismiss
+		case:
+			phone_error(res, 400, "action must be approve or dismiss")
+			return
+		}
+		gone = "no pending plan"
 	}
 	if !phone_on_main(&q, phone_chat_do) {
 		phone_unavailable(res)
@@ -1293,13 +1404,7 @@ phone_upload :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 	dir := upload_dir()
 	_ = diri_posix_mkdir_0700(strings.clone_to_cstring(dir, context.temp_allocator))
 	b: [16]u8
-	fd := posix.open("/dev/urandom", {})
-	n := fd >= 0 ? posix.read(fd, &b[0], len(b)) : 0
-	if fd >= 0 do posix.close(fd)
-	if n != len(b) {
-		phone_error(res, 500, "couldn't save the picture")
-		return
-	}
+	crypto.rand_bytes(b[:]) // the system's random source; Windows has no /dev/urandom
 	id := fmt.tprintf("%016x%016x.%s", (^u64)(&b[0])^, (^u64)(&b[8])^, ext)
 	if diri_atomic_write_file(strings.clone_to_cstring(fmt.tprintf("%s/%s", dir, id), context.temp_allocator), raw_data(r.body), i32(len(r.body))) != 0 {
 		phone_error(res, 500, "couldn't save the picture")

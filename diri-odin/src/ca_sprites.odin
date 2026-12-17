@@ -73,7 +73,7 @@ ca_sprite_record :: proc(dl: ^Draw_List, q0: i32, key: u64, period: f32, curve: 
 
 @(private = "file")
 ca_sprite_apply :: proc(q: ^Quad, period: f32, curve: Ca_Curve, arg: f32) {
-	now := g_loader_clock > 0 ? g_loader_clock : f64(g_app.elapsed_sec)
+	now := g_loader_clock > 0 ? g_loader_clock : g_app.elapsed_sec
 	m := curve(f32(math.mod(now, f64(period)) / f64(period)), arg)
 	q.a *= m.opacity
 	q.x += m.dx

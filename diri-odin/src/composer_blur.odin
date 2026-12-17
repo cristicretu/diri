@@ -1,5 +1,6 @@
 package diri
 
+import "core:sync"
 import "core:testing"
 
 // ── Progressive bottom blur behind the floating chat composer ────────────────
@@ -12,12 +13,16 @@ import "core:testing"
 // Zero-cost when idle / short chat / scrolled to max bottom / home / terminal / diff / canvas:
 // no region is registered, no blur prepasses run, and unused strip textures are released automatically.
 
-COMPOSER_BLUR_MAX          :: 4
-COMPOSER_BLUR_OVERSCAN     :: f32(24.0) // capture above blur_top so vertical Gaussian taps never clip
-COMPOSER_BLUR_LEAD         :: f32(20.0) // starts tightly above the composer so the line above stays crisp
-COMPOSER_BLUR_LEAD_SPLIT   :: f32(15.0)
-COMPOSER_BLUR_CROSSFADE    :: f32(10.0) // overlap where 2x sharp fades out and light blur enters
-COMPOSER_BLUR_SCALE        :: f32(0.80) // subtle ~3.5pt progressive blur paired with sheet-color wash
+COMPOSER_BLUR_MAX            :: 8
+COMPOSER_BLUR_OVERSCAN       :: f32(24.0) // capture past transition so vertical Gaussian taps never clip
+COMPOSER_BLUR_LEAD           :: f32(20.0) // starts tightly above the composer so the line above stays crisp
+COMPOSER_BLUR_LEAD_SPLIT     :: f32(15.0)
+COMPOSER_BLUR_TOP_LEAD       :: f32(16.0) // top header progressive blur transition band below header
+COMPOSER_BLUR_TOP_LEAD_SPLIT :: f32(12.0)
+COMPOSER_BLUR_TOP_MIN_SCROLL :: f32(2.0)  // zero GPU cost when scrolled at top (scroll_y <= 2pt)
+COMPOSER_BLUR_TOP_RAMP       :: f32(22.0) // smooth scroll-in ramp from 2pt to 24pt
+COMPOSER_BLUR_CROSSFADE      :: f32(10.0) // overlap where 2x sharp fades out and light blur enters
+COMPOSER_BLUR_SCALE          :: f32(0.80) // subtle ~3.5pt progressive blur paired with sheet-color wash
 
 // Matches DiriComposerBlurRegion in composer_blur_bridge.h: 4-byte members only, logical points.
 Composer_Blur_Region :: struct {
@@ -34,6 +39,7 @@ Composer_Blur_Region :: struct {
 	bg_rgb:       [3]f32,
 	blur_scale:   f32,
 	dark_mode:    f32,
+	top_strength: f32, // 0 = bottom composer blur; (0..1] = top header progressive blur
 }
 
 g_composer_blur_regions: [COMPOSER_BLUR_MAX]Composer_Blur_Region
@@ -106,9 +112,9 @@ composer_blur_bg_rgb :: proc(th: ^Theme) -> [3]f32 {
 	}
 }
 
-// Begins a chat message list draw pass. When composer blur is active, messages clip all the way to
-// `pane_bottom` with no bottom alpha mask (the Metal strip pass captures them crisp and the main
-// pass cuts & composites the progressive blur). Otherwise delegates to chat_float_push.
+// Begins a chat message list draw pass. When composer blur is active, messages clip down to
+// `pane_bottom` (and up to `pane_top` when scrolled past COMPOSER_BLUR_TOP_MIN_SCROLL) with no
+// alpha mask on blurred edges so the Metal strip passes capture them at full alpha.
 composer_blur_chat_push :: proc(
 	dl: ^Draw_List,
 	vp: Rect,
@@ -116,12 +122,15 @@ composer_blur_chat_push :: proc(
 	canvas_on: bool,
 	gap: f32 = COMPOSER_FLOAT_GAP,
 	fade: f32 = COMPOSER_FLOAT_FADE,
+	pane_top: f32 = -1,
+	scroll_y: f32 = 0,
 ) -> (
 	draw_vp: Rect,
 	q0: i32,
 	old_clip: Rect,
 	old_fade: Scroll_Fade,
 	using_blur: bool,
+	using_top_blur: bool,
 ) {
 	q0 = dl.count
 	if !composer_blur_enabled(canvas_on) || pane_bottom <= vp.y + vp.h + 1 {
@@ -129,12 +138,19 @@ composer_blur_chat_push :: proc(
 		draw_vp = chat_float_clip(vp, gap)
 		return
 	}
-	draw_vp = Rect{vp.x, vp.y, vp.w, max(vp.h, pane_bottom - vp.y)}
+	using_top_blur = pane_top >= 0 && pane_top < vp.y - 1 && scroll_y > COMPOSER_BLUR_TOP_MIN_SCROLL
+	top_y := using_top_blur ? pane_top : vp.y
+	draw_vp = Rect{vp.x, top_y, vp.w, max(vp.h + (vp.y - top_y), pane_bottom - top_y)}
 	old_clip = clip_push(dl, draw_vp)
 	old_fade = dl.fade
-	// Top edge fade stays active via toolbar_top_fade; bottom strength is 0 so strip capture is full alpha.
-	fsize := min(fade, vp.h * 0.25)
-	dl.fade = fsize >= 2 ? Scroll_Fade{vp.y, draw_vp.y + draw_vp.h, fsize, 0} : Scroll_Fade{}
+	if using_top_blur {
+		// Both top and bottom strip captures need full alpha; progressive blur handles both edges.
+		dl.fade = Scroll_Fade{}
+	} else {
+		// Top edge fade stays active via toolbar_top_fade when at top; bottom strength is 0.
+		fsize := min(fade, vp.h * 0.25)
+		dl.fade = fsize >= 2 ? Scroll_Fade{vp.y, draw_vp.y + draw_vp.h, fsize, 0} : Scroll_Fade{}
+	}
 	using_blur = true
 	return
 }
@@ -184,7 +200,56 @@ composer_blur_region_make :: proc(
 	return reg, true
 }
 
-// Finishes a blurred chat message draw range and registers its strip region if messages enter it.
+// Builds a top-header progressive blur region when the chat is scrolled past COMPOSER_BLUR_TOP_MIN_SCROLL.
+// Zero-cost when scrolled to top (scroll_y <= 2pt), empty, or when pane_top is unset.
+composer_blur_top_region_make :: proc(
+	q0, q1: i32,
+	scroll_y: f32,
+	vp, sheet_r: Rect,
+	sheet_radius, pane_top, pane_bottom: f32,
+	th: ^Theme,
+	lead: f32 = COMPOSER_BLUR_TOP_LEAD,
+) -> (
+	reg: Composer_Blur_Region,
+	ok: bool,
+) {
+	if q1 <= q0 || vp.w < 2 || pane_top < 0 || pane_top >= vp.y - 1 do return {}, false
+	if scroll_y <= COMPOSER_BLUR_TOP_MIN_SCROLL do return {}, false
+	s := clamp((scroll_y - COMPOSER_BLUR_TOP_MIN_SCROLL) / COMPOSER_BLUR_TOP_RAMP, 0.0, 1.0)
+	if s <= 0.001 do return {}, false
+
+	eff_lead := min(lead * s, vp.h * 0.35)
+	blur_bot := min(pane_bottom, vp.y + eff_lead)
+	draw_h := blur_bot - pane_top
+	if draw_h < 2 do return {}, false
+
+	strip_bot := min(pane_bottom, blur_bot + COMPOSER_BLUR_OVERSCAN)
+	strip_h := strip_bot - pane_top
+	if strip_h < 2 do return {}, false
+
+	cross_h := min(COMPOSER_BLUR_CROSSFADE, max(0, blur_bot - vp.y))
+	hdr_mid := pane_top + (vp.y - pane_top) * 0.5
+
+	reg = Composer_Blur_Region{
+		q0           = q0,
+		q1           = q1,
+		strip        = {vp.x, pane_top, vp.w, strip_h},
+		draw         = {vp.x, pane_top, vp.w, draw_h},
+		sheet        = {sheet_r.x, sheet_r.y, sheet_r.w, sheet_r.h},
+		sheet_radius = sheet_radius,
+		stack_y0     = vp.y,
+		box_y0       = pane_top,
+		box_y1       = hdr_mid,
+		crossfade_h  = cross_h,
+		bg_rgb       = composer_blur_bg_rgb(th),
+		blur_scale   = COMPOSER_BLUR_SCALE,
+		dark_mode    = th.dark ? 1.0 : 0.0,
+		top_strength = s,
+	}
+	return reg, true
+}
+
+// Finishes a blurred chat message draw range and registers its top and/or bottom strip regions.
 composer_blur_chat_end :: proc(
 	dl: ^Draw_List,
 	using_blur: bool,
@@ -195,12 +260,24 @@ composer_blur_chat_end :: proc(
 	tier: Size_Tier,
 	th: ^Theme,
 	lead: f32 = COMPOSER_BLUR_LEAD,
+	pane_top: f32 = -1,
+	scroll_y: f32 = 0,
+	top_blur: bool = false,
+	top_lead: f32 = COMPOSER_BLUR_TOP_LEAD,
 ) {
-	if !using_blur || g_composer_blur_count >= COMPOSER_BLUR_MAX do return
-	reg, ok := composer_blur_region_make(q0, dl.count, content_bottom_y, vp, comp_r, sheet_r, sheet_radius, pane_bottom, stack_top, tier, th, lead)
-	if !ok do return
-	g_composer_blur_regions[g_composer_blur_count] = reg
-	g_composer_blur_count += 1
+	if !using_blur do return
+	if top_blur && g_composer_blur_count < COMPOSER_BLUR_MAX {
+		if top_reg, ok := composer_blur_top_region_make(q0, dl.count, scroll_y, vp, sheet_r, sheet_radius, pane_top, pane_bottom, th, top_lead); ok {
+			g_composer_blur_regions[g_composer_blur_count] = top_reg
+			g_composer_blur_count += 1
+		}
+	}
+	if g_composer_blur_count < COMPOSER_BLUR_MAX {
+		if reg, ok := composer_blur_region_make(q0, dl.count, content_bottom_y, vp, comp_r, sheet_r, sheet_radius, pane_bottom, stack_top, tier, th, lead); ok {
+			g_composer_blur_regions[g_composer_blur_count] = reg
+			g_composer_blur_count += 1
+		}
+	}
 }
 
 // True when `r` overlaps any active composer blur strip (prevents Core Animation marks from floating
@@ -251,6 +328,8 @@ test_composer_blur_skips_when_content_clears_stack :: proc(t: ^testing.T) {
 
 @(test)
 test_composer_blur_covers_rect_guards_ca_marks :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	composer_blur_frame_begin()
 	defer composer_blur_frame_begin()
 	dark := theme_dark()
@@ -275,4 +354,49 @@ test_composer_box_fill_stays_solid_over_blur :: proc(t: ^testing.T) {
 	lf := composer_box_fill(&light, true)
 	testing.expect_value(t, df[3], f32(1.0))
 	testing.expect_value(t, lf[3], f32(1.0))
+}
+
+@(test)
+test_composer_blur_top_header_region :: proc(t: ^testing.T) {
+	dark := theme_dark()
+	light := theme_light()
+	sheet := Rect{0, 8, 1000, 800}
+	vp := Rect{0, 53, 1000, 600}
+
+	// Zero-cost when scrolled at top (<= 2pt) or empty quad range.
+	_, ok_top0 := composer_blur_top_region_make(10, 120, 0.0, vp, sheet, 14, sheet.y, sheet.y + sheet.h, &dark)
+	testing.expect(t, !ok_top0, "scroll_y == 0 skips top header blur")
+	_, ok_top2 := composer_blur_top_region_make(10, 120, 2.0, vp, sheet, 14, sheet.y, sheet.y + sheet.h, &light)
+	testing.expect(t, !ok_top2, "scroll_y <= 2pt skips top header blur")
+	_, ok_empty := composer_blur_top_region_make(10, 10, 120.0, vp, sheet, 14, sheet.y, sheet.y + sheet.h, &dark)
+	testing.expect(t, !ok_empty, "empty quad range skips top header blur")
+
+	// Partial scroll ramps in smoothly.
+	reg_mid, ok_mid := composer_blur_top_region_make(10, 120, 13.0, vp, sheet, 14, sheet.y, sheet.y + sheet.h, &dark)
+	testing.expect(t, ok_mid, "scroll_y > 2pt activates top header blur")
+	testing.expect(t, reg_mid.top_strength > 0.4 && reg_mid.top_strength < 0.6, "partial scroll ramps strength smoothly")
+	testing.expect_value(t, reg_mid.draw[1], sheet.y)
+	testing.expect_value(t, reg_mid.strip[1], sheet.y)
+
+	// Full scroll reaches full strength, tight strip height, and downward overscan.
+	reg_full, ok_full := composer_blur_top_region_make(10, 240, 180.0, vp, sheet, 14, sheet.y, sheet.y + sheet.h, &light)
+	testing.expect(t, ok_full, "scrolled chat registers full top header blur")
+	testing.expect_value(t, reg_full.top_strength, f32(1.0))
+	testing.expect_value(t, reg_full.draw[1], sheet.y)
+	testing.expect_value(t, reg_full.draw[1] + reg_full.draw[3], vp.y + COMPOSER_BLUR_TOP_LEAD)
+	testing.expect_value(t, reg_full.strip[1] + reg_full.strip[3], vp.y + COMPOSER_BLUR_TOP_LEAD + COMPOSER_BLUR_OVERSCAN)
+	testing.expect(t, reg_full.strip[3] < 100, "top blur strip stays tiny (~85pt), never full-window")
+	testing.expect_value(t, reg_full.stack_y0, vp.y)
+	testing.expect_value(t, reg_full.box_y0, sheet.y)
+	testing.expect(t, reg_full.box_y1 > sheet.y && reg_full.box_y1 < vp.y, "box_y1 marks header vertical midpoint")
+
+	// CA mark guard covers marks scrolling behind the top header blur too.
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	composer_blur_frame_begin()
+	defer composer_blur_frame_begin()
+	g_composer_blur_regions[0] = reg_full
+	g_composer_blur_count = 1
+	testing.expect(t, composer_blur_covers_rect(Rect{220, sheet.y + 20, 16, 16}), "mark behind top header is not hoisted above blur")
+	testing.expect(t, !composer_blur_covers_rect(Rect{220, vp.y + 40, 16, 16}), "mark below top blur stays hostable")
 }

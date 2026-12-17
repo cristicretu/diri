@@ -19,11 +19,51 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Speech/Speech.h>
 #import <os/lock.h>
+#include <dlfcn.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+
+// Lazy-loaded AVFoundation + Speech so neither framework loads at app/daemon launch.
+static bool voice_ensure_av(void) {
+    static bool ok = false;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *h1 = dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", RTLD_LAZY | RTLD_GLOBAL);
+        (void)dlopen("/System/Library/Frameworks/AVFAudio.framework/AVFAudio", RTLD_LAZY | RTLD_GLOBAL);
+        ok = (h1 != NULL) && (NSClassFromString(@"AVSpeechSynthesizer") != Nil);
+    });
+    return ok;
+}
+
+static bool voice_ensure_speech(void) {
+    static bool ok = false;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        bool av = voice_ensure_av();
+        void *h2 = dlopen("/System/Library/Frameworks/Speech.framework/Speech", RTLD_LAZY | RTLD_GLOBAL);
+        ok = av && (h2 != NULL) && (NSClassFromString(@"SFSpeechRecognizer") != Nil);
+    });
+    return ok;
+}
+
+static NSString *voice_media_type_audio(void) {
+    if (voice_ensure_av()) {
+        NSString * const *sym = (NSString * const *)dlsym(RTLD_DEFAULT, "AVMediaTypeAudio");
+        if (sym && *sym) return *sym;
+    }
+    return @"soun";
+}
+
+static float voice_rate_const(const char *sym_name, float fallback) {
+    if (voice_ensure_av()) {
+        const float *sym = (const float *)dlsym(RTLD_DEFAULT, sym_name);
+        if (sym) return *sym;
+    }
+    return fallback;
+}
 
 // ── Shared State ─────────────────────────────────────────────────────────────
 
@@ -37,6 +77,14 @@ static AVSpeechSynthesizer *g_tts_synth = nil;
 static DiriVoiceTTSDelegate *g_tts_delegate = nil;
 static _Atomic bool g_tts_speaking = false;
 static _Atomic int32_t g_tts_pending_count = 0;
+
+// Neural PCM TTS playback (Pocket TTS via AVAudioEngine, independent of alert SFX)
+static AVAudioEngine *g_tts_pcm_engine = nil;
+static AVAudioPlayerNode *g_tts_pcm_player = nil;
+static AVAudioFormat *g_tts_pcm_fmt = nil;
+static id g_tts_pcm_cfg_observer = nil;
+static _Atomic uint64_t g_tts_pcm_gen = 0;
+static _Atomic int32_t g_tts_pcm_pending = 0;
 
 // STT state
 static AVAudioEngine *g_stt_engine = nil;
@@ -82,9 +130,9 @@ static void set_stt_error(NSString *msg) {
 // Maps user-facing multiplier `rate` (0.5 .. 2.0, default 1.0) onto Apple's
 // `AVSpeechUtterance` rate scale (`Minimum .. Default .. Maximum`).
 static float map_speech_rate(float rate) {
-    float def_rate = AVSpeechUtteranceDefaultSpeechRate;
-    float min_rate = AVSpeechUtteranceMinimumSpeechRate;
-    float max_rate = AVSpeechUtteranceMaximumSpeechRate;
+    float def_rate = voice_rate_const("AVSpeechUtteranceDefaultSpeechRate", 0.5f);
+    float min_rate = voice_rate_const("AVSpeechUtteranceMinimumSpeechRate", 0.0f);
+    float max_rate = voice_rate_const("AVSpeechUtteranceMaximumSpeechRate", 1.0f);
     if (!isfinite(rate) || rate <= 0.0f) {
         return def_rate;
     }
@@ -124,11 +172,13 @@ static NSString *base_language_code(NSString *code) {
 // Picks the highest-quality installed voice for the active locale
 // (Premium > Enhanced > Default), skipping novelty and Personal Voice.
 static AVSpeechSynthesisVoice *pick_best_voice(NSString *requested_voice_id) {
+    Class cls_voice = NSClassFromString(@"AVSpeechSynthesisVoice");
+    if (!cls_voice) return nil;
     if (requested_voice_id && requested_voice_id.length > 0) {
-        AVSpeechSynthesisVoice *exact = [AVSpeechSynthesisVoice voiceWithIdentifier:requested_voice_id];
+        AVSpeechSynthesisVoice *exact = [(id)cls_voice voiceWithIdentifier:requested_voice_id];
         if (exact) return exact;
         // Also allow passing a BCP-47 language tag like "en-US"
-        AVSpeechSynthesisVoice *by_lang = [AVSpeechSynthesisVoice voiceWithLanguage:requested_voice_id];
+        AVSpeechSynthesisVoice *by_lang = [(id)cls_voice voiceWithLanguage:requested_voice_id];
         if (by_lang) return by_lang;
     }
 
@@ -137,10 +187,10 @@ static AVSpeechSynthesisVoice *pick_best_voice(NSString *requested_voice_id) {
         preferred_lang = @"en-US";
     }
     NSString *target_base = base_language_code(preferred_lang);
-    AVSpeechSynthesisVoice *system_default = [AVSpeechSynthesisVoice voiceWithLanguage:preferred_lang];
+    AVSpeechSynthesisVoice *system_default = [(id)cls_voice voiceWithLanguage:preferred_lang];
     NSString *default_id = system_default ? system_default.identifier : @"";
 
-    NSArray<AVSpeechSynthesisVoice *> *all_voices = [AVSpeechSynthesisVoice speechVoices];
+    NSArray<AVSpeechSynthesisVoice *> *all_voices = (NSArray<AVSpeechSynthesisVoice *> *)[(id)cls_voice speechVoices];
     AVSpeechSynthesisVoice *best = nil;
     NSInteger best_score = -1;
 
@@ -238,13 +288,16 @@ static void ensure_tts_synthesizer_locked(void) {
         g_tts_delegate = [[DiriVoiceTTSDelegate alloc] init];
     }
     if (!g_tts_synth) {
-        g_tts_synth = [[AVSpeechSynthesizer alloc] init];
-        g_tts_synth.delegate = g_tts_delegate;
+        Class cls_synth = NSClassFromString(@"AVSpeechSynthesizer");
+        if (cls_synth) {
+            g_tts_synth = [[cls_synth alloc] init];
+            g_tts_synth.delegate = g_tts_delegate;
+        }
     }
 }
 
 static void enqueue_tts_internal(const char *utf8, float rate, const char *voice_id, bool interrupt_first) {
-    if (!utf8 || utf8[0] == '\0') return;
+    if (!utf8 || utf8[0] == '\0' || !voice_ensure_av()) return;
     @autoreleasepool {
         NSString *text = [NSString stringWithUTF8String:utf8];
         if (!text || text.length == 0) return;
@@ -263,8 +316,10 @@ static void enqueue_tts_internal(const char *utf8, float rate, const char *voice
                 [g_tts_synth stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
                 atomic_store_explicit(&g_tts_pending_count, 0, memory_order_release);
             }
+            Class cls_utt = NSClassFromString(@"AVSpeechUtterance");
+            if (!cls_utt || !g_tts_synth) { os_unfair_lock_unlock(&g_voice_lock); return; }
             for (NSString *chunk in chunks) {
-                AVSpeechUtterance *utt = [AVSpeechUtterance speechUtteranceWithString:chunk];
+                AVSpeechUtterance *utt = [(id)cls_utt speechUtteranceWithString:chunk];
                 utt.rate = mapped_rate;
                 utt.pitchMultiplier = 1.0f;
                 utt.volume = 1.0f;
@@ -285,9 +340,142 @@ static void enqueue_tts_internal(const char *utf8, float rate, const char *voice
     }
 }
 
+// ── Neural PCM TTS Playback (24 kHz mono float32) ───────────────────────────
+
+static void tts_pcm_reset_locked(void) {
+    if (g_tts_pcm_cfg_observer) {
+        [[NSNotificationCenter defaultCenter] removeObserver:g_tts_pcm_cfg_observer];
+        g_tts_pcm_cfg_observer = nil;
+    }
+    if (g_tts_pcm_player) {
+        @try { [g_tts_pcm_player stop]; } @catch (NSException *ex) { (void)ex; }
+        g_tts_pcm_player = nil;
+    }
+    if (g_tts_pcm_engine) {
+        @try { [g_tts_pcm_engine stop]; } @catch (NSException *ex) { (void)ex; }
+        g_tts_pcm_engine = nil;
+    }
+    g_tts_pcm_fmt = nil;
+}
+
+static void tts_pcm_stop_locked(void) {
+    atomic_fetch_add_explicit(&g_tts_pcm_gen, 1, memory_order_acq_rel);
+    atomic_store_explicit(&g_tts_pcm_pending, 0, memory_order_release);
+    if (g_tts_pcm_player) {
+        @try { [g_tts_pcm_player stop]; } @catch (NSException *ex) { (void)ex; }
+    }
+}
+
+static NSString *voice_av_cfg_change_name(void) {
+    if (voice_ensure_av()) {
+        NSString * const *sym = (NSString * const *)dlsym(RTLD_DEFAULT, "AVAudioEngineConfigurationChangeNotification");
+        if (sym && *sym) return *sym;
+    }
+    return @"com.apple.coreaudio.avfaudio.engine.configurationChange";
+}
+
+bool diri_os_tts_pcm_play(const float *samples, int32_t frames, double sample_rate, bool interrupt_first) {
+    if (!samples || frames <= 0 || !isfinite(sample_rate) || sample_rate < 8000.0 || sample_rate > 96000.0) {
+        return false;
+    }
+    if (!voice_ensure_av()) return false;
+    Class cls_fmt = NSClassFromString(@"AVAudioFormat");
+    Class cls_buf = NSClassFromString(@"AVAudioPCMBuffer");
+    Class cls_eng = NSClassFromString(@"AVAudioEngine");
+    Class cls_ply = NSClassFromString(@"AVAudioPlayerNode");
+    if (!cls_fmt || !cls_buf || !cls_eng || !cls_ply) return false;
+
+    @autoreleasepool {
+        os_unfair_lock_lock(&g_voice_lock);
+        if (interrupt_first) {
+            if (g_tts_synth && g_tts_synth.isSpeaking) {
+                @try {
+                    [g_tts_synth stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+                } @catch (NSException *ex) {
+                    (void)ex;
+                }
+                atomic_store_explicit(&g_tts_pending_count, 0, memory_order_release);
+                atomic_store_explicit(&g_tts_speaking, false, memory_order_release);
+            }
+            tts_pcm_stop_locked();
+        }
+
+        if (g_tts_pcm_engine && (!g_tts_pcm_fmt || fabs(g_tts_pcm_fmt.sampleRate - sample_rate) > 1.0)) {
+            tts_pcm_reset_locked();
+        }
+        if (!g_tts_pcm_engine) {
+            g_tts_pcm_fmt = [[cls_fmt alloc] initStandardFormatWithSampleRate:sample_rate channels:1];
+            g_tts_pcm_engine = [[cls_eng alloc] init];
+            g_tts_pcm_player = [[cls_ply alloc] init];
+            [g_tts_pcm_engine attachNode:g_tts_pcm_player];
+            [g_tts_pcm_engine connect:g_tts_pcm_player to:g_tts_pcm_engine.mainMixerNode format:g_tts_pcm_fmt];
+            g_tts_pcm_cfg_observer = [[NSNotificationCenter defaultCenter]
+                addObserverForName:voice_av_cfg_change_name()
+                            object:g_tts_pcm_engine
+                             queue:nil
+                        usingBlock:^(NSNotification *n) {
+                            (void)n;
+                            os_unfair_lock_lock(&g_voice_lock);
+                            tts_pcm_stop_locked();
+                            tts_pcm_reset_locked();
+                            os_unfair_lock_unlock(&g_voice_lock);
+                        }];
+        }
+
+        if (!g_tts_pcm_engine.isRunning) {
+            NSError *err = nil;
+            if (![g_tts_pcm_engine startAndReturnError:&err]) {
+                tts_pcm_reset_locked();
+                os_unfair_lock_unlock(&g_voice_lock);
+                return false;
+            }
+        }
+
+        AVAudioPCMBuffer *buf = [[cls_buf alloc] initWithPCMFormat:g_tts_pcm_fmt frameCapacity:(AVAudioFrameCount)frames];
+        if (!buf || !buf.floatChannelData || !buf.floatChannelData[0]) {
+            os_unfair_lock_unlock(&g_voice_lock);
+            return false;
+        }
+        buf.frameLength = (AVAudioFrameCount)frames;
+        memcpy(buf.floatChannelData[0], samples, (size_t)frames * sizeof(float));
+
+        uint64_t my_gen = atomic_load_explicit(&g_tts_pcm_gen, memory_order_acquire);
+        atomic_fetch_add_explicit(&g_tts_pcm_pending, 1, memory_order_acq_rel);
+
+        [g_tts_pcm_player scheduleBuffer:buf
+                  completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
+                       completionHandler:^(AVAudioPlayerNodeCompletionCallbackType type) {
+                           (void)type;
+                           if (atomic_load_explicit(&g_tts_pcm_gen, memory_order_acquire) != my_gen) return;
+                           int32_t rem = atomic_fetch_sub_explicit(&g_tts_pcm_pending, 1, memory_order_acq_rel) - 1;
+                           if (rem <= 0) {
+                               atomic_store_explicit(&g_tts_pcm_pending, 0, memory_order_release);
+                               dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                                              dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                                   os_unfair_lock_lock(&g_voice_lock);
+                                   if (g_tts_pcm_engine &&
+                                       atomic_load_explicit(&g_tts_pcm_gen, memory_order_acquire) == my_gen &&
+                                       atomic_load_explicit(&g_tts_pcm_pending, memory_order_acquire) <= 0) {
+                                       @try { [g_tts_pcm_engine stop]; } @catch (NSException *ex) { (void)ex; }
+                                   }
+                                   os_unfair_lock_unlock(&g_voice_lock);
+                               });
+                           }
+                       }];
+        if (!g_tts_pcm_player.isPlaying) {
+            [g_tts_pcm_player play];
+        }
+        os_unfair_lock_unlock(&g_voice_lock);
+        return true;
+    }
+}
+
 // ── Public TTS C ABI ─────────────────────────────────────────────────────────
 
 void diri_os_tts_speak(const char *utf8, float rate) {
+    os_unfair_lock_lock(&g_voice_lock);
+    tts_pcm_stop_locked();
+    os_unfair_lock_unlock(&g_voice_lock);
     enqueue_tts_internal(utf8, rate, NULL, true);
 }
 
@@ -296,6 +484,9 @@ void diri_os_tts_enqueue(const char *utf8, float rate) {
 }
 
 void diri_os_tts_speak_with_voice(const char *utf8, float rate, const char *voice_id) {
+    os_unfair_lock_lock(&g_voice_lock);
+    tts_pcm_stop_locked();
+    os_unfair_lock_unlock(&g_voice_lock);
     enqueue_tts_internal(utf8, rate, voice_id, true);
 }
 
@@ -308,12 +499,16 @@ void diri_os_tts_stop(void) {
     } @catch (NSException *ex) {
         (void)ex;
     }
+    tts_pcm_stop_locked();
     atomic_store_explicit(&g_tts_pending_count, 0, memory_order_release);
     atomic_store_explicit(&g_tts_speaking, false, memory_order_release);
     os_unfair_lock_unlock(&g_voice_lock);
 }
 
 bool diri_os_tts_is_speaking(void) {
+    if (atomic_load_explicit(&g_tts_pcm_pending, memory_order_acquire) > 0) {
+        return true;
+    }
     if (atomic_load_explicit(&g_tts_speaking, memory_order_acquire)) {
         return true;
     }
@@ -363,13 +558,15 @@ static void stt_teardown_locked(void) {
 }
 
 static SFSpeechRecognizer *pick_speech_recognizer(void) {
+    Class cls_rec = NSClassFromString(@"SFSpeechRecognizer");
+    if (!cls_rec) return nil;
     NSLocale *current = [NSLocale currentLocale];
-    SFSpeechRecognizer *rec = [[SFSpeechRecognizer alloc] initWithLocale:current];
+    SFSpeechRecognizer *rec = [[cls_rec alloc] initWithLocale:current];
     if (rec && rec.isAvailable) {
         return rec;
     }
     NSLocale *en_us = [NSLocale localeWithLocaleIdentifier:@"en-US"];
-    SFSpeechRecognizer *fallback = [[SFSpeechRecognizer alloc] initWithLocale:en_us];
+    SFSpeechRecognizer *fallback = [[cls_rec alloc] initWithLocale:en_us];
     if (fallback && fallback.isAvailable) {
         return fallback;
     }
@@ -425,7 +622,14 @@ static bool stt_begin_capture_for_generation(uint64_t gen) {
         }
 
         @try {
-            AVAudioEngine *engine = [[AVAudioEngine alloc] init];
+            Class cls_eng = NSClassFromString(@"AVAudioEngine");
+            Class cls_req = NSClassFromString(@"SFSpeechAudioBufferRecognitionRequest");
+            if (!cls_eng || !cls_req) {
+                set_stt_error_locked(@"Speech frameworks unavailable on this Mac.");
+                os_unfair_lock_unlock(&g_voice_lock);
+                return false;
+            }
+            AVAudioEngine *engine = [[cls_eng alloc] init];
             AVAudioInputNode *input_node = [engine inputNode];
             AVAudioFormat *format = [input_node outputFormatForBus:0];
             if (!format || format.sampleRate <= 0.0 || format.channelCount == 0) {
@@ -434,7 +638,7 @@ static bool stt_begin_capture_for_generation(uint64_t gen) {
                 return false;
             }
 
-            SFSpeechAudioBufferRecognitionRequest *request = [[SFSpeechAudioBufferRecognitionRequest alloc] init];
+            SFSpeechAudioBufferRecognitionRequest *request = [[cls_req alloc] init];
             request.shouldReportPartialResults = YES;
             if (recognizer.supportsOnDeviceRecognition) {
                 request.requiresOnDeviceRecognition = YES;
@@ -547,17 +751,26 @@ static bool stt_begin_capture_for_generation(uint64_t gen) {
 // ── Public STT C ABI ─────────────────────────────────────────────────────────
 
 bool diri_os_stt_start(void) {
+    if (!voice_ensure_speech()) {
+        set_stt_error(@"Speech Recognition isn't available right now");
+        return false;
+    }
     @autoreleasepool {
         // Stop any agent speech immediately so the microphone never hears our own TTS.
         diri_os_tts_stop();
 
-        AVAuthorizationStatus mic_status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+        Class cls_cap = NSClassFromString(@"AVCaptureDevice");
+        Class cls_rec = NSClassFromString(@"SFSpeechRecognizer");
+        NSString *media_audio = voice_media_type_audio();
+        if (!cls_cap || !cls_rec) return false;
+
+        AVAuthorizationStatus mic_status = [(id)cls_cap authorizationStatusForMediaType:media_audio];
         if (mic_status == AVAuthorizationStatusDenied || mic_status == AVAuthorizationStatusRestricted) {
             set_stt_error(@"Microphone access is off");
             return false;
         }
 
-        SFSpeechRecognizerAuthorizationStatus speech_status = [SFSpeechRecognizer authorizationStatus];
+        SFSpeechRecognizerAuthorizationStatus speech_status = (SFSpeechRecognizerAuthorizationStatus)[(id)cls_rec authorizationStatus];
         if (speech_status == SFSpeechRecognizerAuthorizationStatusDenied ||
             speech_status == SFSpeechRecognizerAuthorizationStatusRestricted) {
             set_stt_error(@"Speech Recognition is off");
@@ -581,13 +794,13 @@ bool diri_os_stt_start(void) {
 
         // Request missing authorization(s) cleanly without blocking the UI thread.
         void (^request_speech_and_start)(void) = ^{
-            SFSpeechRecognizerAuthorizationStatus st = [SFSpeechRecognizer authorizationStatus];
+            SFSpeechRecognizerAuthorizationStatus st = (SFSpeechRecognizerAuthorizationStatus)[(id)cls_rec authorizationStatus];
             if (st == SFSpeechRecognizerAuthorizationStatusAuthorized) {
                 stt_begin_capture_for_generation(gen);
                 return;
             }
             @try {
-                [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus new_status) {
+                [(id)cls_rec requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus new_status) {
                     if (new_status == SFSpeechRecognizerAuthorizationStatusAuthorized) {
                         stt_begin_capture_for_generation(gen);
                     } else {
@@ -604,7 +817,7 @@ bool diri_os_stt_start(void) {
 
         if (mic_status == AVAuthorizationStatusNotDetermined) {
             @try {
-                [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
+                [(id)cls_cap requestAccessForMediaType:media_audio completionHandler:^(BOOL granted) {
                     if (granted) {
                         request_speech_and_start();
                     } else {
@@ -683,9 +896,16 @@ int32_t diri_os_stt_last_error(char *out_buf, int32_t cap) {
 }
 
 void diri_os_voice_permission_status(bool *out_mic_granted, bool *out_speech_granted) {
+    if (!voice_ensure_speech()) {
+        if (out_mic_granted) *out_mic_granted = false;
+        if (out_speech_granted) *out_speech_granted = false;
+        return;
+    }
     @autoreleasepool {
-        AVAuthorizationStatus mic = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
-        SFSpeechRecognizerAuthorizationStatus speech = [SFSpeechRecognizer authorizationStatus];
+        Class cls_cap = NSClassFromString(@"AVCaptureDevice");
+        Class cls_rec = NSClassFromString(@"SFSpeechRecognizer");
+        AVAuthorizationStatus mic = cls_cap ? [(id)cls_cap authorizationStatusForMediaType:voice_media_type_audio()] : AVAuthorizationStatusNotDetermined;
+        SFSpeechRecognizerAuthorizationStatus speech = cls_rec ? (SFSpeechRecognizerAuthorizationStatus)[(id)cls_rec authorizationStatus] : SFSpeechRecognizerAuthorizationStatusNotDetermined;
         if (out_mic_granted) *out_mic_granted = (mic == AVAuthorizationStatusAuthorized);
         if (out_speech_granted) *out_speech_granted = (speech == SFSpeechRecognizerAuthorizationStatusAuthorized);
     }
@@ -693,9 +913,16 @@ void diri_os_voice_permission_status(bool *out_mic_granted, bool *out_speech_gra
 
 // 0 = not determined, 1 = granted, 2 = denied/restricted.
 void diri_os_voice_permission_states(int32_t *out_mic, int32_t *out_speech) {
+    if (!voice_ensure_speech()) {
+        if (out_mic) *out_mic = 0;
+        if (out_speech) *out_speech = 0;
+        return;
+    }
     @autoreleasepool {
-        AVAuthorizationStatus mic = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
-        SFSpeechRecognizerAuthorizationStatus speech = [SFSpeechRecognizer authorizationStatus];
+        Class cls_cap = NSClassFromString(@"AVCaptureDevice");
+        Class cls_rec = NSClassFromString(@"SFSpeechRecognizer");
+        AVAuthorizationStatus mic = cls_cap ? [(id)cls_cap authorizationStatusForMediaType:voice_media_type_audio()] : AVAuthorizationStatusNotDetermined;
+        SFSpeechRecognizerAuthorizationStatus speech = cls_rec ? (SFSpeechRecognizerAuthorizationStatus)[(id)cls_rec authorizationStatus] : SFSpeechRecognizerAuthorizationStatusNotDetermined;
         int32_t m = 0;
         if (mic == AVAuthorizationStatusAuthorized) m = 1;
         else if (mic == AVAuthorizationStatusDenied || mic == AVAuthorizationStatusRestricted) m = 2;

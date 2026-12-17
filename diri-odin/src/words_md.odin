@@ -33,6 +33,8 @@ Words_Block_Kind :: enum u8 {
 	Math_Block,
 	Footnote_Def,
 	Visual,
+	Mermaid,
+	Details,
 }
 
 Words_Align :: enum u8 {
@@ -73,6 +75,7 @@ Words_Block :: struct {
 	span_count:   int,
 	line_start:   int,  // Code_Fence: range inside Words_Doc.code_lines
 	line_count:   int,
+	at:           int,  // Code_Fence, Details: where it starts in the text
 	table_cols:   int,  // Table: column count
 	table_rows:   int,  // Table: total rows (row 0 = header)
 	cell_start:   int,  // Table: range inside Words_Doc.table_cells
@@ -93,16 +96,24 @@ Words_Link_Hit :: struct {
 }
 
 Words_Copy_Hit :: struct {
-	r:    Rect,
-	text: string,
+	r:     Rect,
+	text:  string,
+	key:   u64, // the block, for its "Copied" (words_code.odin)
+	y_doc: f32,
 }
 
 Words_Text_Run :: struct {
-	r:       Rect, // Screen rect at render time
-	y_doc:   f32,  // Content-space Y (screen y + scroll_offset) so selection survives scrolling!
-	text:    string,
-	size_pt: f32,
-	style:   Font_Style,
+	r:        Rect, // Screen rect at render time
+	y_doc:    f32,  // Content-space Y (screen y + scroll_offset) so selection survives scrolling!
+	text:     string,
+	size_pt:  f32,
+	style:    Font_Style,
+	rtl:      bool, // true when glyphs inside this run flow right-to-left
+	line_rtl: bool, // true when the containing line's base reading direction is RTL
+	vis_x0:   f32, // what shows of it: a wide table or code block hides the rest
+	vis_x1:   f32,
+	code_line: i32,  // a code block's line, from 1 (0: not code), so a copy keeps its blank lines
+	cont:      bool, // the line of the run before it carries on here: wrapped, not broken
 }
 
 Words_Selection :: struct {
@@ -110,6 +121,11 @@ Words_Selection :: struct {
 	dragging: bool,
 	ax, ay:   f32, // Anchor in (screen_x, content_y)
 	fx, fy:   f32, // Focus in (screen_x, content_y)
+}
+
+// A press on the text at (x, y), in a chat scrolled by `scroll_off`.
+words_sel_begin :: proc(s: ^Words_Selection, x, y, scroll_off: f32) {
+	s^ = Words_Selection{active = true, dragging = true, ax = x, ay = y + scroll_off, fx = x, fy = y + scroll_off}
 }
 
 // Text was added above the selection.
@@ -132,11 +148,18 @@ Words_Seg_Mark :: struct {
 	pos: int,
 }
 
+Words_Wrap_Hit :: struct {
+	r:   Rect,
+	key: u64, // code_wrap_key (words_code.odin)
+}
+
 Words_Interact :: struct {
 	links:      [WORDS_MAX_LINKS]Words_Link_Hit,
 	link_count: int,
 	copies:     [WORDS_MAX_COPY]Words_Copy_Hit,
 	copy_count: int,
+	wraps:      [WORDS_MAX_COPY]Words_Wrap_Hit,
+	wrap_count: int,
 	runs:       [WORDS_MAX_RUNS]Words_Text_Run,
 	run_count:  int,
 	segs:       [WORDS_MAX_SEGS]Words_Seg_Mark,
@@ -150,6 +173,7 @@ Words_Interact :: struct {
 words_interact_reset :: proc(wi: ^Words_Interact, scroll_off: f32, clip_vp: Rect) {
 	wi.link_count = 0
 	wi.copy_count = 0
+	wi.wrap_count = 0
 	wi.run_count = 0
 	wi.seg_count = 0
 	wi.arena_len = 0
@@ -177,24 +201,38 @@ words_record_link :: proc(wi: ^Words_Interact, r: Rect, url: string, image := fa
 	wi.link_count += 1
 }
 
-words_record_copy :: proc(wi: ^Words_Interact, r: Rect, txt: string) {
+words_record_copy :: proc(wi: ^Words_Interact, r: Rect, txt: string, key: u64) {
 	if wi == nil || len(txt) == 0 || wi.copy_count >= WORDS_MAX_COPY do return
 	vis := rect_intersect(r, wi.clip_vp)
 	if vis.w <= 0 || vis.h <= 0 do return
-	wi.copies[wi.copy_count] = Words_Copy_Hit{r = vis, text = words_arena_intern(wi, txt)}
+	wi.copies[wi.copy_count] = Words_Copy_Hit{r = vis, text = words_arena_intern(wi, txt), key = key, y_doc = r.y + wi.scroll_off}
 	wi.copy_count += 1
 }
 
-words_record_run :: proc(wi: ^Words_Interact, r: Rect, txt: string, size_pt: f32, style: Font_Style) {
+words_record_wrap :: proc(wi: ^Words_Interact, r: Rect, key: u64) {
+	if wi == nil || key == 0 || wi.wrap_count >= WORDS_MAX_COPY do return
+	vis := rect_intersect(r, wi.clip_vp)
+	if vis.w <= 0 || vis.h <= 0 do return
+	wi.wraps[wi.wrap_count] = {vis, key}
+	wi.wrap_count += 1
+}
+
+words_record_run :: proc(wi: ^Words_Interact, r: Rect, txt: string, size_pt: f32, style: Font_Style, rtl := false, line_rtl := false, code_line: i32 = 0, cont := false) {
 	if wi == nil || len(txt) == 0 || wi.run_count >= WORDS_MAX_RUNS do return
 	vp := wi.clip_vp
 	if vp.w > 0 && (r.x >= vp.x + vp.w || r.x + r.w <= vp.x) do return // scrolled out of a wide table
 	wi.runs[wi.run_count] = Words_Text_Run{
-		r       = r,
-		y_doc   = r.y + wi.scroll_off,
-		text    = words_arena_intern(wi, txt),
-		size_pt = size_pt,
-		style   = style,
+		r        = r,
+		y_doc    = r.y + wi.scroll_off,
+		text     = words_arena_intern(wi, txt),
+		size_pt  = size_pt,
+		style    = style,
+		rtl      = rtl,
+		line_rtl = line_rtl,
+		vis_x0   = vp.w > 0 ? vp.x : -1e9,
+		vis_x1   = vp.w > 0 ? vp.x + vp.w : 1e9,
+		code_line = code_line,
+		cont     = cont,
 	}
 	wi.run_count += 1
 }
@@ -239,6 +277,8 @@ words_run_selection_slice :: proc(
 	size_pt: f32,
 	style: Font_Style,
 	sel: ^Words_Selection,
+	run_rtl := false,
+	line_rtl := false,
 ) -> (b0, b1: int, hx0, hx1: f32, hit: bool) {
 	sx0, sy0, sx1, sy1, ok := words_selection_bounds(sel)
 	if !ok || len(txt) == 0 do return 0, 0, 0, 0, false
@@ -252,24 +292,66 @@ words_run_selection_slice :: proc(
 
 	if first_line && last_line {
 		if r.x + r.w < sx0 || r.x > sx1 do return 0, 0, 0, 0, false
-		b0 = (sx0 <= r.x) ? 0 : words_byte_for_x(txt, sx0 - r.x, size_pt, style)
-		b1 = (sx1 >= r.x + r.w) ? len(txt) : words_byte_for_x(txt, sx1 - r.x, size_pt, style)
+		if run_rtl {
+			b0 = (sx1 >= r.x + r.w) ? 0 : words_byte_for_x(txt, (r.x + r.w) - sx1, size_pt, style)
+			b1 = (sx0 <= r.x) ? len(txt) : words_byte_for_x(txt, (r.x + r.w) - sx0, size_pt, style)
+		} else {
+			b0 = (sx0 <= r.x) ? 0 : words_byte_for_x(txt, sx0 - r.x, size_pt, style)
+			b1 = (sx1 >= r.x + r.w) ? len(txt) : words_byte_for_x(txt, sx1 - r.x, size_pt, style)
+		}
 	} else if first_line {
-		if r.x + r.w < sx0 do return 0, 0, 0, 0, false
-		b0 = (sx0 <= r.x) ? 0 : words_byte_for_x(txt, sx0 - r.x, size_pt, style)
-		b1 = len(txt)
+		if line_rtl {
+			if r.x > sx0 do return 0, 0, 0, 0, false
+			if run_rtl {
+				b0 = (sx0 >= r.x + r.w) ? 0 : words_byte_for_x(txt, (r.x + r.w) - sx0, size_pt, style)
+				b1 = len(txt)
+			} else {
+				b0 = 0
+				b1 = (sx0 >= r.x + r.w) ? len(txt) : words_byte_for_x(txt, sx0 - r.x, size_pt, style)
+			}
+		} else {
+			if r.x + r.w < sx0 do return 0, 0, 0, 0, false
+			if run_rtl {
+				b0 = 0
+				b1 = (sx0 <= r.x) ? len(txt) : words_byte_for_x(txt, (r.x + r.w) - sx0, size_pt, style)
+			} else {
+				b0 = (sx0 <= r.x) ? 0 : words_byte_for_x(txt, sx0 - r.x, size_pt, style)
+				b1 = len(txt)
+			}
+		}
 	} else if last_line {
-		if r.x > sx1 do return 0, 0, 0, 0, false
-		b0 = 0
-		b1 = (sx1 >= r.x + r.w) ? len(txt) : words_byte_for_x(txt, sx1 - r.x, size_pt, style)
+		if line_rtl {
+			if r.x + r.w < sx1 do return 0, 0, 0, 0, false
+			if run_rtl {
+				b0 = 0
+				b1 = (sx1 <= r.x) ? len(txt) : words_byte_for_x(txt, (r.x + r.w) - sx1, size_pt, style)
+			} else {
+				b0 = (sx1 <= r.x) ? 0 : words_byte_for_x(txt, sx1 - r.x, size_pt, style)
+				b1 = len(txt)
+			}
+		} else {
+			if r.x > sx1 do return 0, 0, 0, 0, false
+			if run_rtl {
+				b0 = (sx1 >= r.x + r.w) ? 0 : words_byte_for_x(txt, (r.x + r.w) - sx1, size_pt, style)
+				b1 = len(txt)
+			} else {
+				b0 = 0
+				b1 = (sx1 >= r.x + r.w) ? len(txt) : words_byte_for_x(txt, sx1 - r.x, size_pt, style)
+			}
+		}
 	} else {
 		b0 = 0
 		b1 = len(txt)
 	}
 
 	if b1 <= b0 do return 0, 0, 0, 0, false
-	hx0 = r.x + (b0 > 0 ? measure_text(txt[:b0], size_pt, style) : 0)
-	hx1 = r.x + measure_text(txt[:b1], size_pt, style)
+	if run_rtl {
+		hx1 = r.x + r.w - (b0 > 0 ? measure_text(txt[:b0], size_pt, style) : 0)
+		hx0 = max(r.x, r.x + r.w - measure_text(txt[:b1], size_pt, style))
+	} else {
+		hx0 = r.x + (b0 > 0 ? measure_text(txt[:b0], size_pt, style) : 0)
+		hx1 = r.x + measure_text(txt[:b1], size_pt, style)
+	}
 	return b0, b1, hx0, hx1, true
 }
 
@@ -281,7 +363,7 @@ words_select_word_at :: proc(wi: ^Words_Interact, sel: ^Words_Selection, mx, my:
 		if !rect_contains(Rect{run.r.x - 2.0, run.r.y - 2.0, run.r.w + 4.0, run.r.h + 4.0}, mx, my) do continue
 		s := run.text
 		if len(s) == 0 do continue
-		idx := words_byte_for_x(s, mx - run.r.x, run.size_pt, run.style)
+		idx := run.rtl ? words_byte_for_x(s, (run.r.x + run.r.w) - mx, run.size_pt, run.style) : words_byte_for_x(s, mx - run.r.x, run.size_pt, run.style)
 		if idx >= len(s) do idx = len(s) - 1
 		is_word_byte :: proc(b: u8) -> bool {
 			return is_ascii_alnum(b) || b == '_' || b == '-' || b >= 0x80
@@ -294,15 +376,41 @@ words_select_word_at :: proc(wi: ^Words_Interact, sel: ^Words_Selection, mx, my:
 		} else {
 			b1 = min(len(s), b0 + 1)
 		}
-		x0 := run.r.x + (b0 > 0 ? measure_text(s[:b0], run.size_pt, run.style) : 0)
-		x1 := run.r.x + measure_text(s[:b1], run.size_pt, run.style)
+		x0, x1: f32
+		if run.rtl {
+			x1 = run.r.x + run.r.w - (b0 > 0 ? measure_text(s[:b0], run.size_pt, run.style) : 0)
+			x0 = max(run.r.x, run.r.x + run.r.w - measure_text(s[:b1], run.size_pt, run.style))
+		} else {
+			x0 = run.r.x + (b0 > 0 ? measure_text(s[:b0], run.size_pt, run.style) : 0)
+			x1 = run.r.x + measure_text(s[:b1], run.size_pt, run.style)
+		}
+		// A word too long for its row of a wrapped code block carries on in the rows around it.
+		ay, fy := run.y_doc, run.y_doc
+		if is_word_byte(s[idx]) {
+			for k := i; b0 == 0 && k > 0 && wi.runs[k].cont; k -= 1 {
+				p := wi.runs[k - 1]
+				n := 0
+				for n < len(p.text) && is_word_byte(p.text[len(p.text) - 1 - n]) do n += 1
+				if n == 0 do break
+				x0, ay = p.r.x + measure_text(p.text[:len(p.text) - n], p.size_pt, p.style), p.y_doc
+				if n < len(p.text) do break
+			}
+			for k := i; b1 == len(s) && k + 1 < wi.run_count && wi.runs[k + 1].cont; k += 1 {
+				nx := wi.runs[k + 1]
+				n := 0
+				for n < len(nx.text) && is_word_byte(nx.text[n]) do n += 1
+				if n == 0 do break
+				x1, fy = nx.r.x + measure_text(nx.text[:n], nx.size_pt, nx.style), nx.y_doc
+				if n < len(nx.text) do break
+			}
+		}
 		sel^ = Words_Selection{
 			active   = true,
 			dragging = false,
 			ax       = x0,
-			ay       = run.y_doc + 2.0,
+			ay       = ay + 2.0,
 			fx       = x1,
-			fy       = run.y_doc + run.r.h - 2.0,
+			fy       = fy + run.r.h - 2.0,
 		}
 		return true
 	}
@@ -314,17 +422,26 @@ words_select_line_at :: proc(wi: ^Words_Interact, sel: ^Words_Selection, mx, my:
 	if wi == nil || sel == nil do return false
 	hit_y_doc: f32 = 0
 	hit_h: f32 = 20.0
-	found := false
+	hit := -1
 	for i in 0 ..< wi.run_count {
 		run := wi.runs[i]
 		if my >= run.r.y - 2.0 && my <= run.r.y + run.r.h + 2.0 {
 			hit_y_doc = run.y_doc
 			hit_h = run.r.h
-			found = true
+			hit = i
 			if mx >= run.r.x - 4.0 && mx <= run.r.x + run.r.w + 4.0 do break
 		}
 	}
-	if !found do return false
+	if hit < 0 do return false
+	// A wrapped line of a code block: all of its rows.
+	lo, hi := hit, hit
+	for lo > 0 && wi.runs[lo].cont do lo -= 1
+	for hi + 1 < wi.run_count && wi.runs[hi + 1].cont do hi += 1
+	if hi > lo {
+		a, b := wi.runs[lo], wi.runs[hi]
+		sel^ = Words_Selection{active = true, ax = a.r.x, ay = a.y_doc + 2.0, fx = b.r.x + b.r.w, fy = b.y_doc + b.r.h - 2.0}
+		return true
+	}
 	min_x: f32 = 1e9
 	max_x: f32 = -1e9
 	for i in 0 ..< wi.run_count {
@@ -352,16 +469,21 @@ words_extract_selected_text :: proc(wi: ^Words_Interact, sel: ^Words_Selection, 
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	last_y: f32 = -1e9
+	last_line: i32
 	has_any := false
 	for i in 0 ..< wi.run_count {
 		run := wi.runs[i]
-		b0, b1, _, _, hit := words_run_selection_slice(run.r, run.y_doc, run.text, run.size_pt, run.style, sel)
+		b0, b1, _, _, hit := words_run_selection_slice(run.r, run.y_doc, run.text, run.size_pt, run.style, sel, run.rtl, run.line_rtl)
 		if !hit do continue
-		if has_any && abs(run.y_doc - last_y) > 8.0 {
-			strings.write_byte(&sb, '\n')
+		if has_any && abs(run.y_doc - last_y) > 8.0 && !run.cont {
+			// A code block's blank lines record no run: the line numbers bring them back.
+			n := 1
+			if d := run.code_line - last_line; last_line > 0 && d > 1 && abs(run.y_doc - last_y - f32(d) * run.r.h) < 1.0 do n = int(d)
+			for _ in 0 ..< n do strings.write_byte(&sb, '\n')
 		}
 		strings.write_string(&sb, run.text[b0:b1])
 		last_y = run.y_doc
+		last_line = run.code_line
 		has_any = true
 	}
 	return strings.to_string(sb)
@@ -1152,6 +1274,7 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 				// Fenced ```latex / ```math / ```tex blocks render as real 2D Math_Block!
 				is_math_fence := (lang == "latex" || lang == "math" || lang == "tex")
 				is_visual_fence := (lang == "visual" || lang == "diri-visual")
+				is_mermaid_fence := (lang == "mermaid")
 				if is_math_fence {
 					msb: strings.Builder
 					strings.builder_init(&msb, allocator)
@@ -1172,6 +1295,14 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 						line_start = l0,
 						line_count = len(doc.code_lines) - l0,
 					})
+				} else if is_mermaid_fence {
+					append(&doc.blocks, Words_Block{
+						kind       = .Mermaid,
+						lang       = lang,
+						fence_open = !closed,
+						line_start = l0,
+						line_count = len(doc.code_lines) - l0,
+					})
 				} else {
 					append(&doc.blocks, Words_Block{
 						kind       = .Code_Fence,
@@ -1179,6 +1310,7 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 						fence_open = !closed,
 						line_start = l0,
 						line_count = len(doc.code_lines) - l0,
+						at         = int(uintptr(raw_data(trimmed)) - uintptr(raw_data(src))),
 					})
 				}
 				continue
@@ -1221,6 +1353,48 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 				li += 1
 			}
 			append(&doc.blocks, Words_Block{kind = .Math_Block, lang = "latex", url = strings.to_string(msb)})
+			continue
+		}
+
+		// 1b-det. Collapsible HTML `<details><summary>...</summary>...</details>` block
+		if len(trimmed) >= 8 && trimmed[0] == '<' && (trimmed[1] == 'd' || trimmed[1] == 'D') &&
+		   strings.has_prefix(strings.to_lower(trimmed, context.temp_allocator), "<details") && strings.index_byte(trimmed, '>') >= 0 {
+			flush_para(&doc, &para_sb, allocator)
+			summary_txt := "Details"
+			default_open := strings.contains(strings.to_lower(trimmed, context.temp_allocator), "open")
+			body_sb := strings.builder_make(allocator)
+			// Check if <summary>...</summary> appears on the same line or subsequent lines.
+			li += 1
+			for li < len(lines) {
+				lt := strings.trim_space(lines[li])
+				low_lt := strings.to_lower(lt, context.temp_allocator)
+				if strings.has_prefix(low_lt, "</details") {
+					li += 1
+					break
+				}
+				if strings.has_prefix(low_lt, "<summary") {
+					if gt := strings.index_byte(lt, '>'); gt >= 0 {
+						rest_s := lt[gt + 1:]
+						if end_s := strings.index(strings.to_lower(rest_s, context.temp_allocator), "</summary"); end_s >= 0 {
+							if s := strings.trim_space(rest_s[:end_s]); len(s) > 0 do summary_txt = strings.clone(s, allocator)
+						} else if s := strings.trim_space(rest_s); len(s) > 0 {
+							summary_txt = strings.clone(s, allocator)
+						}
+					}
+					li += 1
+					continue
+				}
+				if strings.builder_len(body_sb) > 0 do strings.write_byte(&body_sb, '\n')
+				strings.write_string(&body_sb, lines[li])
+				li += 1
+			}
+			append(&doc.blocks, Words_Block{
+				kind       = .Details,
+				lang       = summary_txt,
+				url        = strings.trim_space(strings.to_string(body_sb)),
+				fence_open = default_open,
+				at         = int(uintptr(raw_data(trimmed)) - uintptr(raw_data(src))),
+			})
 			continue
 		}
 
@@ -1402,8 +1576,17 @@ words_layout_or_draw_spans :: proc(
 	out_used_w: ^f32 = nil, // widest line, without trailing spaces (bubble_text.odin)
 	typeset: bool = false,  // Fluid Functionalism .typeset inline rules (notes)
 	caption_pt: f32 = 0,    // Caption role size for inline code/kbd when `typeset` is true
+	rtl: bool = false,
+	align_right: bool = false,
+	align_w: f32 = 0,
 ) -> f32 {
 	if len(spans) == 0 || max_w <= 10 do return 0
+	if rtl || align_right || words_spans_has_rtl_candidate(spans) {
+		return words_layout_or_draw_spans_bidi(
+			dl, spans, x, start_y, max_w, size_pt, line_h, base_style, base_col, th, wi, sel,
+			out_used_w, typeset, caption_pt, rtl, align_right, align_w,
+		)
+	}
 	used_w: f32 = 0
 	defer if out_used_w != nil do out_used_w^ = min(used_w, max_w)
 	after_break := false // a hard line break keeps the next line's leading indent
@@ -1453,6 +1636,9 @@ words_layout_or_draw_spans :: proc(
 	}
 
 	sel_slot = reserve_sel_slot(dl, can_sel)
+	has_vclip := dl != nil && !can_sel && dl.clip.w > 0 && dl.clip.h > 0
+	clip_y0: f32 = has_vclip ? dl.clip.y - 4.0 : 0.0
+	clip_y1: f32 = has_vclip ? dl.clip.y + dl.clip.h + 4.0 : 0.0
 
 	for sp in spans {
 		is_code := .Code in sp.flags
@@ -1492,7 +1678,7 @@ words_layout_or_draw_spans :: proc(
 				line_count += 1
 				sel_slot = reserve_sel_slot(dl, can_sel)
 			}
-			if dl != nil {
+			if dl != nil && (!has_vclip || (cy + line_h >= clip_y0 && cy <= clip_y1)) {
 				kh := max(typeset ? 16.0 : 18.0, line_h - 2.0)
 				ky := cy + (line_h - kh) * 0.5 - 0.5
 				kr := Rect{cx, ky, pw, kh}
@@ -1537,7 +1723,7 @@ words_layout_or_draw_spans :: proc(
 				line_count += 1
 				sel_slot = reserve_sel_slot(dl, can_sel)
 			}
-			if dl != nil {
+			if dl != nil && (!has_vclip || (cy + line_h >= clip_y0 && cy <= clip_y1)) {
 				mr := Rect{cx, cy, pw, line_h}
 				if can_sel {
 					if _, _, hx0, hx1, hit := words_run_selection_slice(mr, cy + (wi != nil ? wi.scroll_off : 0), sp.text, mpt, .Italic, sel); hit {
@@ -1574,7 +1760,7 @@ words_layout_or_draw_spans :: proc(
 				line_count += 1
 				sel_slot = reserve_sel_slot(dl, can_sel)
 			}
-			if dl != nil {
+			if dl != nil && (!has_vclip || (cy + line_h >= clip_y0 && cy <= clip_y1)) {
 				fr := Rect{cx + 1.0, cy + 1.0, pw, 13.0}
 				draw_rect(dl, fr, th.hover_fill, 6.5, th.border, 1.0)
 				fn_col := theme_tok(th, .Link)
@@ -1599,7 +1785,7 @@ words_layout_or_draw_spans :: proc(
 				line_count += 1
 				sel_slot = reserve_sel_slot(dl, can_sel)
 			}
-			if dl != nil {
+			if dl != nil && (!has_vclip || (cy + line_h >= clip_y0 && cy <= clip_y1)) {
 				pill_h := typeset ? min(line_h - 2.0, fpt + max(2.0, math.round(fpt * 0.2))) : max(17.0, line_h - 3.0)
 				pill_y := cy + math.round((line_h - pill_h) * 0.5)
 				pill_r := Rect{cx, pill_y, pw, pill_h}
@@ -1675,7 +1861,7 @@ words_layout_or_draw_spans :: proc(
 				line_count += 1
 				sel_slot = reserve_sel_slot(dl, can_sel)
 			}
-			if dl != nil {
+			if dl != nil && (!has_vclip || (cy + line_h >= clip_y0 && cy <= clip_y1)) {
 				avail := max(0, x + max_w - cx)
 				tr_r := Rect{cx, cy, min(tw + 2.0, avail), line_h}
 				if can_sel {
@@ -1722,108 +1908,7 @@ words_layout_or_draw_spans :: proc(
 	return f32(line_count) * line_h
 }
 
-// Fast single-pass syntax highlighter for fenced code blocks (inspired by @pierre/highlights)
-is_code_keyword :: proc(tok: string) -> bool {
-	switch tok {
-	case "fn", "func", "function", "proc", "def", "class", "struct", "enum", "union", "type", "interface",
-	     "const", "let", "var", "mut", "pub", "export", "import", "from", "package", "module", "return",
-	     "if", "else", "for", "while", "switch", "match", "case", "break", "continue", "defer", "async",
-	     "await", "try", "catch", "throw", "new", "nil", "null", "none", "None", "true", "false", "True",
-	     "False", "self", "this", "in", "as", "do", "where", "impl", "trait", "use", "mod", "static":
-		return true
-	}
-	return false
-}
-
-draw_syntax_code_line :: proc(dl: ^Draw_List, line: string, x, y, max_w: f32, th: ^Theme, pt: f32 = 12.0, lh: f32 = 0) {
-	if len(line) == 0 do return
-	row_h := lh > 0 ? lh : (pt + 6.0)
-	col_kw  := theme_tok(th, .Kw)
-	col_str := theme_tok(th, .Str)
-	col_num := theme_tok(th, .Num)
-	col_cmt := th.text_muted
-	col_typ := theme_tok(th, .Typ)
-	col_def := th.text_secondary
-
-	cx := x
-	limit := x + max_w
-	i := 0
-	for i < len(line) && cx < limit {
-		b := line[i]
-		// Line comments (`//`, `# `, `-- `)
-		if (b == '/' && i + 1 < len(line) && line[i + 1] == '/') ||
-		   (b == '#' && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t')) ||
-		   (b == '-' && i + 1 < len(line) && line[i + 1] == '-' && (i + 2 == len(line) || line[i + 2] == ' ')) {
-			seg := line[i:]
-			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, row_h}, limit - cx, pt, col_cmt, .Mono)
-			return
-		}
-		// String literals (`"..."`, `'...'`, `` `...` ``)
-		if b == '"' || b == '\'' || b == '`' {
-			q := b
-			j := i + 1
-			for j < len(line) {
-				if line[j] == '\\' && j + 1 < len(line) {
-					j += 2
-					continue
-				}
-				if line[j] == q {
-					j += 1
-					break
-				}
-				j += 1
-			}
-			seg := line[i:j]
-			tw := measure_text(seg, pt, .Mono)
-			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, row_h}, limit - cx, pt, col_str, .Mono)
-			cx += tw
-			i = j
-			continue
-		}
-		// Numbers
-		if b >= '0' && b <= '9' && (i == 0 || !is_ascii_alnum(line[i - 1])) {
-			j := i
-			for j < len(line) && ((line[j] >= '0' && line[j] <= '9') || line[j] == '.' || line[j] == '_' || line[j] == 'x' || (line[j] >= 'a' && line[j] <= 'f') || (line[j] >= 'A' && line[j] <= 'F')) {
-				j += 1
-			}
-			seg := line[i:j]
-			tw := measure_text(seg, pt, .Mono)
-			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, row_h}, limit - cx, pt, col_num, .Mono)
-			cx += tw
-			i = j
-			continue
-		}
-		// Identifiers / Keywords / Types
-		if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' {
-			j := i + 1
-			for j < len(line) && (is_ascii_alnum(line[j]) || line[j] == '_') do j += 1
-			seg := line[i:j]
-			c := col_def
-			if is_code_keyword(seg) do c = col_kw
-			else if seg[0] >= 'A' && seg[0] <= 'Z' && len(seg) > 1 do c = col_typ
-			tw := measure_text(seg, pt, .Mono)
-			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, row_h}, limit - cx, pt, c, .Mono)
-			cx += tw
-			i = j
-			continue
-		}
-		// Punctuation / whitespace batch
-		j := i + 1
-		for j < len(line) {
-			nb := line[j]
-			if nb == '/' || nb == '#' || nb == '"' || nb == '\'' || nb == '`' || nb == '_' || is_ascii_alnum(nb) {
-				break
-			}
-			j += 1
-		}
-		seg := line[i:j]
-		tw := measure_text(seg, pt, .Mono)
-		draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, row_h}, limit - cx, pt, col_def, .Mono)
-		cx += tw
-		i = j
-	}
-}
-
+// A code block: header with its language and Copy, then the rows (words_code.odin).
 draw_words_code_block :: proc(
 	dl: ^Draw_List,
 	r: Rect,
@@ -1836,6 +1921,10 @@ draw_words_code_block :: proc(
 	mx, my: f32,
 	blocked: bool,
 	code_pt: f32 = 12.0,
+	wi: ^Words_Interact = nil,
+	sel: ^Words_Selection = nil,
+	nth: int = 0, // which block of the text: blocks that start alike scroll on their own
+	wkey: u64 = 0, // code_wrap_key (words_code.odin); 0 = no Wrap
 ) -> (copy_btn_r: Rect) {
 	draw_surface(dl, r, 2, 12.0, th, 0)
 	old := clip_push(dl, r)
@@ -1843,13 +1932,10 @@ draw_words_code_block :: proc(
 
 	hdr_h: f32 = 34.0
 	draw_rect(dl, Rect{r.x, r.y + hdr_h, r.w, 1}, th.border)
-	hdr_lbl := len(lang) > 0 ? lang : "code"
-	if open_stream {
-		hdr_lbl = fmt.tprintf("%s · streaming", hdr_lbl)
-	}
-	draw_text_ellipsized(dl, hdr_lbl, r.x + 14, Rect{r.x + 14, r.y, max(0, r.w - 108), hdr_h}, max(0, r.w - 108), 11.5, th.text_muted, .Mono)
+	key := visual_block_key(lines)
+	over := words_code_rows(dl, Rect{r.x, r.y + hdr_h + 10.0, r.w, max(0, r.h - hdr_h - 18.0)}, lang, lines, code_pt, code_pt + 6.0, th, mx, my, blocked, wi, sel, key ~ u64(nth) * 0x9E3779B97F4A7C15, wkey)
 
-	lbl := copied ? copied_lbl : copy_lbl
+	lbl := copied || words_is_copied(wi, key, r.y + 5) ? copied_lbl : copy_lbl
 	if len(lbl) > 0 { // no label: a read-only preview (composer quote)
 		bw := max(56.0, measure_text(lbl, 11.5, .Regular) + 20.0)
 		copy_btn_r = Rect{r.x + r.w - bw - 8, r.y + 5, bw, 24}
@@ -1857,11 +1943,23 @@ draw_words_code_block :: proc(
 		draw_ff_button(dl, copy_btn_r, lbl, .Ghost, th, .Compact, hov, false, false)
 	}
 
-	cy := r.y + hdr_h + 10.0
-	for line in lines {
-		draw_syntax_code_line(dl, line, r.x + 14, cy, max(0, r.w - 28), th, code_pt)
-		cy += code_pt + 6.0
+	if wi != nil && copy_btn_r.w > 0 do words_record_copy(wi, copy_btn_r, strings.join(lines, "\n", context.temp_allocator), key)
+
+	// Wrap, while the pointer is over a block with a line too long for it.
+	lbl_w := max(0, r.w - 108)
+	if wi != nil && copy_btn_r.w > 0 && wkey != 0 && over > 0.5 && !blocked && rect_contains(r, mx, my) {
+		wl := tr(g_app.locale, .Wrap_Code)
+		ww := max(52.0, measure_text(wl, 11.5, .Regular) + 18.0)
+		wrap_r := Rect{copy_btn_r.x - ww - 4.0, r.y + 5.0, ww, 24.0}
+		draw_ff_button(dl, wrap_r, wl, .Ghost, th, .Compact, rect_contains(wrap_r, mx, my), code_wrap_on(wkey), false)
+		words_record_wrap(wi, wrap_r, wkey)
+		lbl_w = max(0, lbl_w - ww - 4.0)
 	}
+	hdr_lbl := len(lang) > 0 ? lang : "code"
+	if open_stream {
+		hdr_lbl = fmt.tprintf("%s · streaming", hdr_lbl)
+	}
+	draw_text_ellipsized(dl, hdr_lbl, r.x + 14, Rect{r.x + 14, r.y, lbl_w, hdr_h}, lbl_w, 11.5, th.text_muted, .Mono)
 	return copy_btn_r
 }
 
@@ -1869,7 +1967,8 @@ draw_words_code_block :: proc(
 // and `used_w` gets the widest line so the bubble can hug short text. Code, tables, math,
 // images and rules take the full width.
 Words_Bubble :: struct {
-	used_w: f32,
+	used_w:  f32,
+	align_w: f32, // when > 0, RTL lines right-align to x + align_w (shrink-wrapped bubble width)
 }
 
 // Complete Metal measure + draw pass for a parsed Words_Doc!
@@ -1889,10 +1988,16 @@ words_layout_or_draw_whole :: proc(
 	first := true, // false: a later piece of a longer text (words_segments.odin)
 	bubble: ^Words_Bubble = nil,
 	wide: Words_Wide = {}, // words_table_scroll.odin: room a table wider than `w` may take before it scrolls
+	doc_rtl_override: i8 = -1, // -1: auto-detect from raw_src, 0: LTR, 1: RTL
+	at := 0, // where raw_src starts in the whole text (words_segments.odin)
 ) -> f32 {
 	if len(raw_src) == 0 do return 0
 	doc := words_parse(raw_src, streaming, context.temp_allocator, bubble != nil)
+	doc_rtl := doc_rtl_override >= 0 ? (doc_rtl_override != 0) : words_doc_is_rtl(raw_src)
+	bub_align_w := bubble != nil ? bubble.align_w : f32(0)
 	sel_col := theme_tok(th, .Selection)
+	_, _, _, _, whole_sel := words_selection_bounds(sel)
+	blk_cull := dl != nil && !whole_sel && dl.clip.w > 0 && dl.clip.h > 0
 	uw: f32 // widest line of the block just laid out
 	bw_out: ^f32 = bubble != nil ? &uw : nil
 
@@ -1903,7 +2008,8 @@ words_layout_or_draw_whole :: proc(
 		switch blk.kind {
 		case .Paragraph:
 			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
-			h := words_layout_or_draw_spans(dl, spans, x, y, w, sm.body_pt, 21.0, .Regular, th.text, th, wi, sel, bw_out)
+			rtl := words_spans_is_rtl(spans, doc_rtl)
+			h := words_layout_or_draw_spans(dl, spans, x, y, w, sm.body_pt, 21.0, .Regular, th.text, th, wi, sel, bw_out, false, 0, rtl, rtl, bub_align_w)
 			y += h + 10.0
 
 		case .Heading:
@@ -1917,37 +2023,69 @@ words_layout_or_draw_whole :: proc(
 			case:   h_pt = 13.5; h_lh = 21.0
 			}
 			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
-			h := words_layout_or_draw_spans(dl, spans, x, y, w, h_pt, h_lh, .Semibold, th.text, th, wi, sel, bw_out)
+			rtl := words_spans_is_rtl(spans, doc_rtl)
+			h := words_layout_or_draw_spans(dl, spans, x, y, w, h_pt, h_lh, .Semibold, th.text, th, wi, sel, bw_out, false, 0, rtl, rtl, bub_align_w)
 			y += h + 8.0
 
 		case .Code_Fence:
 			clines := doc.code_lines[blk.line_start:blk.line_start + blk.line_count]
 			cpt: f32 = sm.code_pt > 0 ? sm.code_pt : 12.0 // 0 = default size
 			clh := cpt + 6.0
-			cb_h := 34.0 + 18.0 + f32(max(1, len(clines))) * clh
-			if dl != nil {
-				cbtn := draw_words_code_block(dl, Rect{x, y, w, cb_h}, blk.lang, clines, blk.fence_open, copied, copy_lbl, copied_lbl, th, mx, my, blocked, cpt)
-				// Record copy payload + selectable code lines
-				csb: strings.Builder
-				strings.builder_init(&csb, context.temp_allocator)
-				cy_line := y + 34.0 + 10.0
-				for cl, cli in clines {
-					if cli > 0 do strings.write_byte(&csb, '\n')
-					strings.write_string(&csb, cl)
-					lr := Rect{x + 14.0, cy_line, max(0, w - 28.0), clh}
-					if _, _, hx0, hx1, hit := words_run_selection_slice(lr, cy_line + (wi != nil ? wi.scroll_off : 0), cl, cpt, .Mono, sel); hit {
-						draw_rect(dl, Rect{hx0, cy_line, max(2.0, hx1 - hx0), clh}, sel_col, 1.5)
-					}
-					words_record_run(wi, lr, cl, cpt, .Mono)
-					cy_line += clh
-				}
-				words_record_copy(wi, cbtn, strings.to_string(csb))
+			wkey := code_wrap_key(at + blk.at)
+			cb_h := 34.0 + 18.0 + f32(max(1, code_block_rows(wkey, clines, cpt, w))) * clh
+			if dl != nil && (!blk_cull || (y + cb_h >= dl.clip.y - 4.0 && y <= dl.clip.y + dl.clip.h + 4.0)) {
+				draw_words_code_block(dl, Rect{x, y, w, cb_h}, blk.lang, clines, blk.fence_open, copied, copy_lbl, copied_lbl, th, mx, my, blocked, cpt, wi, sel, bi, wkey)
 			}
 			y += cb_h + 12.0
 
 		case .Visual:
 			clines := doc.code_lines[blk.line_start:blk.line_start + blk.line_count]
 			y += visual_layout_or_draw(dl, clines, blk.fence_open, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, wide, first && bi == 0)
+
+		case .Mermaid:
+			clines := doc.code_lines[blk.line_start:blk.line_start + blk.line_count]
+			y += mermaid_layout_or_draw(dl, clines, blk.fence_open, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi)
+
+		case .Details:
+			det_lines := [2]string{blk.lang, blk.url}
+			dkey := visual_block_key(det_lines[:]) ~ 0x44455441494C53
+			toggled := visual_show_source_get(dkey)
+			is_open := blk.fence_open ? !toggled : toggled
+			det_rtl := words_text_is_rtl(blk.lang, doc_rtl)
+			hdr_h: f32 = 28.0
+			cap_pt := max(12.0, sm.body_pt - 1.0)
+			if dl != nil {
+				hr := Rect{x, y, w, hdr_h}
+				hov := !blocked && rect_contains(hr, mx, my)
+				if hov do draw_rect(dl, hr, th.hover_fill, 6.0)
+				if det_rtl {
+					draw_ui_icon(dl, is_open ? .Chevron_Down : .Chevron_Left, x + w - 8.0, y + hdr_h * 0.5, 11.0, hov ? th.text : th.text_muted)
+					det_sp := [1]Words_Span{{text = blk.lang}}
+					lbl_w := max(40.0, w - 26.0)
+					_ = words_layout_or_draw_spans(dl, det_sp[:], x + 4.0, y + (hdr_h - 20.0) * 0.5, lbl_w, cap_pt, 20.0, .Medium, hov || is_open ? th.text : th.text_secondary, th, nil, nil, nil, false, 0, true, true, lbl_w)
+				} else {
+					draw_ui_icon(dl, is_open ? .Chevron_Down : .Chevron_Right, x + 8.0, y + hdr_h * 0.5, 11.0, hov ? th.text : th.text_muted)
+					draw_text_ellipsized(dl, blk.lang, x + 22.0, Rect{x + 22.0, y, max(40.0, w - 26.0), hdr_h}, max(40.0, w - 26.0), cap_pt, hov || is_open ? th.text : th.text_secondary, .Medium)
+				}
+				visual_record_toggle_hit(dl, hr, dkey)
+			}
+			y += hdr_h + 2.0
+			if is_open && len(blk.url) > 0 {
+				body_x := det_rtl ? x : (x + 16.0)
+				body_w := max(80.0, w - 16.0)
+				by0 := y
+				outer := g_code_wrap_text // the body is a text of its own: its code blocks get their own Wrap (words_code.odin)
+				if outer != 0 do g_code_wrap_text = (outer ~ u64(at + blk.at + 1) * 0xC2B2AE3D27D4EB4F) | 1
+				bh := words_layout_or_draw_metal(dl, blk.url, false, body_x, y + 4.0, body_w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, wide)
+				g_code_wrap_text = outer
+				if dl != nil {
+					bar_x := det_rtl ? (x + w - 8.0) : (x + 6.0)
+					draw_rect(dl, Rect{bar_x, by0 + 2.0, 2.0, max(12.0, bh)}, th.border, 1.0)
+				}
+				y += bh + 8.0
+			} else {
+				y += 4.0
+			}
 
 		case .Math_Block:
 			mpt: f32 = 18.5
@@ -1962,12 +2100,13 @@ words_layout_or_draw_whole :: proc(
 				base_y := y + (box_h - (masc + mdesc)) * 0.5 + masc
 				math_draw_node(dl, mroot, mx_draw, base_y, mpt, th.text)
 				// Subtle Copy LaTeX button in top-right corner
-				lbl := copied ? copied_lbl : copy_lbl
+				mkey := visual_block_key({blk.url})
+				lbl := copied || words_is_copied(wi, mkey, y + 6.0) ? copied_lbl : copy_lbl
 				bw := max(48.0, measure_text(lbl, 11.0, .Regular) + 16.0)
 				cbtn := Rect{x + w - bw - 8.0, y + 6.0, bw, 22.0}
 				hov := !blocked && rect_contains(cbtn, mx, my)
 				draw_ff_button(dl, cbtn, lbl, .Ghost, th, .Compact, hov, false, false)
-				words_record_copy(wi, cbtn, blk.url)
+				words_record_copy(wi, cbtn, blk.url, mkey)
 				words_record_run(wi, Rect{mx_draw, y + 10.0, mw, box_h - 20.0}, blk.url, 13.0, .Regular)
 				dl.clip = old
 			}
@@ -1981,6 +2120,7 @@ words_layout_or_draw_whole :: proc(
 			curl := strings.clone_to_cstring(blk.url, context.temp_allocator)
 			nat_w, nat_h, u0, v0, u1, v1: f32
 			st := diri_os_image_slot(curl, &nat_w, &nat_h, &u0, &v0, &u1, &v1)
+			if st != 1 do g_words_img_waits += 1
 			alt_lbl := len(blk.lang) > 0 ? blk.lang : blk.url
 			if st == 1 && nat_w > 0 && nat_h > 0 {
 				max_iw := min(w, 440.0)
@@ -1993,7 +2133,7 @@ words_layout_or_draw_whole :: proc(
 					// Keep the link for middle-click. Lift only the clicked copy of the image.
 					lifted := wi == &g_app.words_wi && g_zoom.active && g_zoom.key == (ZOOM_KEY_MARKDOWN | u64(wi.link_count)) && g_zoom.path == blk.url
 					if lifted {
-						g_zoom.src = ir
+						zoom_src_at(dl, ir)
 					} else {
 						draw_image_rect(dl, ir, u0, v0, u1, v1, 10.0, th.border, 1.0, 1.0)
 					}
@@ -2019,14 +2159,15 @@ words_layout_or_draw_whole :: proc(
 
 		case .Footnote_Def:
 			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
-			bx := x + 22.0
+			rtl := words_spans_is_rtl(spans, doc_rtl)
+			bx := rtl ? x : (x + 22.0)
 			bw := max(40.0, w - 22.0)
 			if dl != nil {
-				fr := Rect{x, y + 3.0, 16.0, 15.0}
+				fr := Rect{rtl ? (x + w - 16.0) : x, y + 3.0, 16.0, 15.0}
 				draw_rect(dl, fr, th.hover_fill, 7.5, th.border, 1.0)
 				draw_text_center(dl, blk.lang, fr, 10.0, th.text_muted, .Medium)
 			}
-			h := words_layout_or_draw_spans(dl, spans, bx, y, bw, sm.body_pt - 1.0, 19.0, .Regular, th.text_muted, th, wi, sel)
+			h := words_layout_or_draw_spans(dl, spans, bx, y, bw, sm.body_pt - 1.0, 19.0, .Regular, th.text_muted, th, wi, sel, nil, false, 0, rtl, rtl)
 			y += h + 6.0
 
 		case .Thematic_Break:
@@ -2037,14 +2178,19 @@ words_layout_or_draw_whole :: proc(
 
 		case .Blockquote:
 			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
+			rtl := words_spans_is_rtl(spans, doc_rtl)
 			depth := max(int(blk.level), 1)
-			qx := x + f32(depth) * 14.0
-			qw := max(40.0, w - f32(depth) * 14.0)
-			h := words_layout_or_draw_spans(dl, spans, qx, y + 2.0, qw, sm.body_pt, 21.0, .Regular, th.text_secondary, th, wi, sel, bw_out)
-			if bw_out != nil do uw += qx - x
+			q_indent := f32(depth) * 14.0
+			qx := rtl ? x : (x + q_indent)
+			qw := max(40.0, w - q_indent)
+			q_align := bub_align_w > 0 ? max(40.0, bub_align_w - q_indent) : f32(0)
+			h := words_layout_or_draw_spans(dl, spans, qx, y + 2.0, qw, sm.body_pt, 21.0, .Regular, th.text_secondary, th, wi, sel, bw_out, false, 0, rtl, rtl, q_align)
+			if bw_out != nil do uw += q_indent
 			if dl != nil {
+				q_right := bub_align_w > 0 ? (x + min(w, bub_align_w)) : (x + w)
 				for d in 0 ..< depth {
-					draw_rect(dl, Rect{x + 2.0 + f32(d) * 14.0, y + 3.0, 2.5, max(16.0, h - 2.0)}, th.border_strong, 1.25)
+					bar_x := rtl ? (q_right - 4.5 - f32(d) * 14.0) : (x + 2.0 + f32(d) * 14.0)
+					draw_rect(dl, Rect{bar_x, y + 3.0, 2.5, max(16.0, h - 2.0)}, th.border_strong, 1.25)
 				}
 			}
 			next_is_quote := (bi + 1 < len(doc.blocks) && doc.blocks[bi + 1].kind == .Blockquote)
@@ -2052,12 +2198,16 @@ words_layout_or_draw_whole :: proc(
 
 		case .List_Item:
 			indent := f32(blk.level) * 16.0
-			lx := x + indent + 20.0
-			lw := max(40.0, w - indent - 20.0)
 			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
+			rtl := words_spans_is_rtl(spans, doc_rtl)
+			li_gutter := indent + 20.0
+			lx := rtl ? x : (x + li_gutter)
+			lw := max(40.0, w - li_gutter)
+			li_align := bub_align_w > 0 ? max(40.0, bub_align_w - li_gutter) : f32(0)
 			if dl != nil {
+				li_right := (bub_align_w > 0 ? (x + min(w, bub_align_w)) : (x + w)) - indent
 				if blk.task_state >= 0 {
-					cr := Rect{x + indent + 2.0, y + 3.5, 13.0, 13.0}
+					cr := Rect{rtl ? (li_right - 15.0) : (x + indent + 2.0), y + 3.5, 13.0, 13.0}
 					if blk.task_state == 1 {
 						draw_rect(dl, cr, th.primary_bg, 4.0)
 						draw_check_icon(dl, cr.x + 6.5, cr.y + 6.5, th.primary_fg)
@@ -2066,14 +2216,24 @@ words_layout_or_draw_whole :: proc(
 					}
 				} else if blk.ordered {
 					nb: [16]u8
-					ns := fmt.bprintf(nb[:], "%d.", blk.order_num)
-					draw_text_ellipsized(dl, ns, x + indent, Rect{x + indent, y, 18.0, 21.0}, 18.0, sm.body_pt - 0.5, th.text_muted, .Regular)
+					if rtl {
+						// In RTL ordered lists, the period sits to the left of the digits (visual ".1")
+						// so reading right-to-left yields "1." followed by the list item text.
+						ns := fmt.bprintf(nb[:], ".%d", blk.order_num)
+						nw := measure_text(ns, sm.body_pt - 0.5, .Regular)
+						nx := max(x + lw, li_right - nw)
+						draw_text_ellipsized(dl, ns, nx, Rect{li_right - 18.0, y, 18.0, 21.0}, 18.0, sm.body_pt - 0.5, th.text_muted, .Regular)
+					} else {
+						ns := fmt.bprintf(nb[:], "%d.", blk.order_num)
+						draw_text_ellipsized(dl, ns, x + indent, Rect{x + indent, y, 18.0, 21.0}, 18.0, sm.body_pt - 0.5, th.text_muted, .Regular)
+					}
 				} else {
-					draw_rect(dl, Rect{x + indent + 6.5, y + 8.5, 4.0, 4.0}, th.text_muted, 2.0)
+					dot_x := rtl ? (li_right - 10.5) : (x + indent + 6.5)
+					draw_rect(dl, Rect{dot_x, y + 8.5, 4.0, 4.0}, th.text_muted, 2.0)
 				}
 			}
-			h := words_layout_or_draw_spans(dl, spans, lx, y, lw, sm.body_pt, 21.0, .Regular, th.text, th, wi, sel, bw_out)
-			if bw_out != nil do uw += lx - x
+			h := words_layout_or_draw_spans(dl, spans, lx, y, lw, sm.body_pt, 21.0, .Regular, th.text, th, wi, sel, bw_out, false, 0, rtl, rtl, li_align)
+			if bw_out != nil do uw += li_gutter
 			next_is_list := (bi + 1 < len(doc.blocks) && doc.blocks[bi + 1].kind == .List_Item)
 			y += h + (next_is_list ? 4.0 : 10.0)
 
@@ -2131,11 +2291,45 @@ words_layout_or_draw_whole :: proc(
 				tbl_key = words_table_key(&doc, &blk)
 				scroll_x = clamp(words_table_scroll_get(tbl_key), 0, over)
 			}
+			tbl_rtl := false
 			{
-				cur_x := tbl_x - scroll_x
-				for c_i in 0 ..< cols {
-					col_xs[c_i] = cur_x
-					cur_x += col_ws[c_i]
+				tbl_rtl_n, tbl_ltr_n := 0, 0
+				for r_i in 0 ..< rows {
+					for c_i in 0 ..< cols {
+						ci := blk.cell_start + r_i * cols + c_i
+						if ci < len(doc.table_cell_spans) {
+							sr := doc.table_cell_spans[ci]
+							csp := doc.spans[sr.start:sr.start + sr.count]
+							for sp in csp {
+								if (.Code in sp.flags) || (.Kbd in sp.flags) || (.Math in sp.flags) || (.Footnote in sp.flags) do continue
+								for ch in sp.text {
+									k := bidi_rune_kind(ch)
+									if k == .RTL do tbl_rtl_n += 1
+									else if k == .LTR do tbl_ltr_n += 1
+								}
+							}
+						}
+					}
+				}
+				if tbl_rtl_n > 0 {
+					tbl_rtl = tbl_rtl_n >= tbl_ltr_n
+				} else if tbl_ltr_n == 0 {
+					tbl_rtl = doc_rtl
+				}
+			}
+			{
+				if tbl_rtl {
+					cur_x := tbl_x + vis_w + scroll_x
+					for c_i in 0 ..< cols {
+						cur_x -= col_ws[c_i]
+						col_xs[c_i] = cur_x
+					}
+				} else {
+					cur_x := tbl_x - scroll_x
+					for c_i in 0 ..< cols {
+						col_xs[c_i] = cur_x
+						cur_x += col_ws[c_i]
+					}
 				}
 			}
 
@@ -2154,7 +2348,8 @@ words_layout_or_draw_whole :: proc(
 						sr := doc.table_cell_spans[ci]
 						if sr.count > 0 {
 							csp := doc.spans[sr.start:sr.start + sr.count]
-							ch = words_layout_or_draw_spans(nil, csp, col_xs[c_i] + pad_x, 0, inner_w, cell_pt, cell_lh, st, cl, th)
+							cell_rtl := words_spans_is_rtl(csp, tbl_rtl)
+							ch = words_layout_or_draw_spans(nil, csp, col_xs[c_i] + pad_x, 0, inner_w, cell_pt, cell_lh, st, cl, th, nil, nil, nil, false, 0, cell_rtl, tbl_rtl || cell_rtl)
 						}
 					}
 					if ch > max_rh do max_rh = ch
@@ -2177,8 +2372,14 @@ words_layout_or_draw_whole :: proc(
 				}
 				draw_rect(dl, Rect{tbl_x, y, vis_w, row_hs[0]}, th.hover_fill)
 				// Vertical column dividers spanning full table height
-				for c_i in 1 ..< cols {
-					draw_rect(dl, Rect{col_xs[c_i], y, 1.0, tbl_h}, th.border)
+				if tbl_rtl {
+					for c_i in 0 ..< cols - 1 {
+						draw_rect(dl, Rect{col_xs[c_i], y, 1.0, tbl_h}, th.border)
+					}
+				} else {
+					for c_i in 1 ..< cols {
+						draw_rect(dl, Rect{col_xs[c_i], y, 1.0, tbl_h}, th.border)
+					}
 				}
 				ry := y
 				for r_i in 0 ..< rows {
@@ -2197,7 +2398,8 @@ words_layout_or_draw_whole :: proc(
 							sr := doc.table_cell_spans[ci]
 							if sr.count > 0 {
 								csp := doc.spans[sr.start:sr.start + sr.count]
-								_ = words_layout_or_draw_spans(dl, csp, inner_x, ry + pad_y, inner_w, cell_pt, cell_lh, st, cl, th, wi, sel)
+								cell_rtl := words_spans_is_rtl(csp, tbl_rtl)
+								_ = words_layout_or_draw_spans(dl, csp, inner_x, ry + pad_y, inner_w, cell_pt, cell_lh, st, cl, th, wi, sel, nil, false, 0, cell_rtl, tbl_rtl || cell_rtl)
 							}
 						}
 					}
@@ -2207,12 +2409,9 @@ words_layout_or_draw_whole :: proc(
 				dl.clip = old
 				if over > 0.5 {
 					// Sideways wheel target, and where the table sits in its own width while the pointer is on it.
-					words_table_record_hit(dl, tr, tbl_key, over)
+					words_table_record_hit(dl, tr, tbl_key, over, sel != nil && !tbl_rtl)
 					if !blocked && rect_contains(tr, mx, my) {
-						tw := max(24.0, (vis_w - 8.0) * vis_w / total_w)
-						thumb_x := tbl_x + 4.0 + (scroll_x / over) * (vis_w - 8.0 - tw)
-						sb_col := th.dark ? Color{1, 1, 1, 0.22} : Color{0, 0, 0, 0.18}
-						draw_rect(dl, Rect{thumb_x, y + tbl_h - 6.0, tw, 3.0}, sb_col, 1.5)
+						words_table_thumb(dl, tr, tbl_rtl ? over - scroll_x : scroll_x, over, th)
 					}
 				}
 			}
@@ -2301,6 +2500,10 @@ words_append_ansi_lines :: proc(raw_src: string, streaming: bool, max_cols: int,
 		case .Visual:
 			clines := doc.code_lines[blk.line_start:blk.line_start + blk.line_count]
 			visual_append_ansi_lines(clines, blk.fence_open, max_cols, out_lines, allocator)
+		case .Mermaid:
+			append(out_lines, "  \x1b[2m[Mermaid diagram]\x1b[0m")
+		case .Details:
+			append(out_lines, fmt.tprintf("  \x1b[1m▸ %s\x1b[0m", blk.lang))
 		}
 	}
 }

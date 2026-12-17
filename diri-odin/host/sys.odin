@@ -130,9 +130,13 @@ home_dir :: proc() -> string {
 	return len(h) > 0 ? h : "/tmp"
 }
 
-// ~/.diri-odin-host: bin/ (versioned helpers), s/ (one socket + meta per session).
+// ~/.diri-odin-host: bin/ (versioned helpers), s/ (one socket + meta per session), auth/ (synced logins).
 root_dir :: proc() -> string {
 	return strings.concatenate({home_dir(), "/.diri-odin-host"}, context.temp_allocator)
+}
+
+auth_dir :: proc() -> string {
+	return strings.concatenate({root_dir(), "/auth"}, context.temp_allocator)
 }
 
 sock_dir :: proc() -> string {
@@ -147,12 +151,22 @@ meta_path :: proc(sid: string) -> string {
 	return strings.concatenate({sock_dir(), "/", sid, ".meta"}, context.temp_allocator)
 }
 
-// Owner-only atomic write (tmp + rename).
+// Reject symlinks on sensitive paths; returns true when `path` exists and is a symlink.
+is_symlink :: proc(path: string) -> bool {
+	st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK do return false
+	return posix.S_ISLNK(st.st_mode)
+}
+
+// Owner-only atomic write (tmp + chmod 0600 + rename); refuses symlinks.
 write_file_0600 :: proc(path: string, data: []u8) -> bool {
+	if is_symlink(path) do return false
 	tmp := strings.concatenate({path, ".tmp"}, context.temp_allocator)
+	if is_symlink(tmp) do return false
 	ct := strings.clone_to_cstring(tmp, context.temp_allocator)
-	fd := posix.open(ct, {.WRONLY, .CREAT, .TRUNC, .CLOEXEC}, posix.mode_t{.IRUSR, .IWUSR})
+	fd := posix.open(ct, {.WRONLY, .CREAT, .TRUNC, .CLOEXEC, .NOFOLLOW}, posix.mode_t{.IRUSR, .IWUSR})
 	if fd < 0 do return false
+	posix.fchmod(fd, posix.mode_t{.IRUSR, .IWUSR})
 	ok := write_all(fd, data)
 	posix.close(fd)
 	if !ok {

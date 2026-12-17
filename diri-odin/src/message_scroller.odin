@@ -59,11 +59,6 @@ Message_Scroller_State :: struct {
 	at_live_edge:         bool,
 	overflowing:          bool,
 
-	// Programmatic smooth spring scroll (yields instantly on user wheel/trackpad!)
-	scroll_target_active: bool,
-	scroll_target_y:      f32,
-	scroll_anim_sp:       Spring,
-
 	// Motion springs (60 FPS smooth when active, 0 Hz idle when settled!)
 	rail_vis_sp:          Spring,
 	tick_scale_sp:        [MSG_RAIL_MARKS]Spring,
@@ -79,7 +74,6 @@ Message_Scroller_State :: struct {
 	tick_step:            f32,
 	jump_btn_r:           Rect,
 	jump_hovered:         bool,
-	to_end:               bool, // the running spring heads for the end: retarget as content grows
 }
 
 msg_scroller_reset :: proc(ms: ^Message_Scroller_State) {
@@ -356,6 +350,14 @@ msg_rail_md_spans :: proc(src: string, allocator := context.temp_allocator) -> [
 			lbl := len(vd.title) > 0 ? vd.title : "Visual"
 			push_sep(&out, &prev_ws, &total_bytes)
 			push_span(&out, &prev_ws, &total_bytes, strings.clone(lbl, allocator), {}, allocator)
+		case .Mermaid:
+			push_sep(&out, &prev_ws, &total_bytes)
+			push_span(&out, &prev_ws, &total_bytes, "Diagram", {}, allocator)
+		case .Details:
+			if len(blk.lang) > 0 {
+				push_sep(&out, &prev_ws, &total_bytes)
+				push_span(&out, &prev_ws, &total_bytes, blk.lang, {}, allocator)
+			}
 		case .Image:
 			if len(blk.lang) > 0 {
 				push_sep(&out, &prev_ws, &total_bytes)
@@ -916,72 +918,21 @@ msg_scroller_compute_active :: proc(ms: ^Message_Scroller_State, scroll_off, con
 	return before
 }
 
-// Programmatic jump to a specific rail item (smooth critically-damped spring scroll!)
-msg_scroller_jump_to_item :: proc(
-	ms: ^Message_Scroller_State,
-	item_idx: int,
-	cur_scroll_off, content_h, vp_h: f32,
-	auto_scroll: ^bool,
-) {
+// Springs to a prompt on the rail (chat_follow.odin owns the spring).
+msg_scroller_jump_to_item :: proc(ms: ^Message_Scroller_State, cf: ^Chat_Follow, item_idx: int, sa: ^Scroll_Area, vp_h: f32) {
 	if item_idx < 0 || item_idx >= len(ms.items) do return
-	max_off := max(0.0, content_h - vp_h)
+	max_off := max(0.0, sa.content_h - vp_h)
 	target := clamp(ms.items[item_idx].y_doc - 16.0, 0.0, max_off)
 	at_end := target >= max_off - 0.5 // the prompt is on the last screen
 	ms.active_idx = item_idx
-	ms.scroll_target_active = true
-	ms.scroll_target_y = target
-	ms.scroll_anim_sp = spring_init(cur_scroll_off)
-	ms.scroll_anim_sp.target = target
 	ms.at_live_edge = at_end
-	ms.to_end = at_end
-	if auto_scroll != nil {
-		auto_scroll^ = at_end
-	}
+	chat_follow_glide(cf, sa, target, at_end)
 }
 
-msg_scroller_jump_to_latest :: proc(
-	ms: ^Message_Scroller_State,
-	cur_scroll_off, content_h, vp_h: f32,
-	auto_scroll: ^bool,
-) {
-	max_off := max(0.0, content_h - vp_h)
-	ms.scroll_target_active = true
-	ms.scroll_target_y = max_off
-	ms.scroll_anim_sp = spring_init(cur_scroll_off)
-	ms.scroll_anim_sp.target = max_off
+msg_scroller_jump_to_latest :: proc(ms: ^Message_Scroller_State, cf: ^Chat_Follow, sa: ^Scroll_Area, vp_h: f32) {
 	ms.at_live_edge = true
-	ms.to_end = true
 	if len(ms.items) > 0 do ms.active_idx = len(ms.items) - 1
-	if auto_scroll != nil {
-		auto_scroll^ = true
-	}
-}
-
-// Intent-based release: user scroll immediately cancels programmatic spring scroll so we never fight the user!
-msg_scroller_on_user_scroll :: proc(ms: ^Message_Scroller_State) {
-	ms.scroll_target_active = false
-	ms.scrubbing = false
-}
-
-// Advances programmatic spring scroll if active; returns true while animating.
-msg_scroller_step_scroll :: proc(
-	ms: ^Message_Scroller_State,
-	sa: ^Scroll_Area,
-	vp_h, dt: f32,
-) -> bool {
-	if !ms.scroll_target_active do return false
-	max_off := max(0.0, sa.content_h - vp_h)
-	if ms.to_end do ms.scroll_target_y = max_off
-	ms.scroll_target_y = clamp(ms.scroll_target_y, 0.0, max_off)
-	ms.scroll_anim_sp.target = ms.scroll_target_y
-	moving := spring_step(&ms.scroll_anim_sp, dt, 0.14)
-	sa.offset = clamp(ms.scroll_anim_sp.value, 0.0, max_off)
-	if !moving || abs(sa.offset - ms.scroll_target_y) < 0.5 {
-		sa.offset = ms.scroll_target_y
-		ms.scroll_target_active = false
-		return false
-	}
-	return true
+	chat_follow_glide(cf, sa, max(0.0, sa.content_h - vp_h), true)
 }
 
 // Computes exact right-edge rail geometry inside `vp`
@@ -1030,7 +981,7 @@ msg_scroller_handle_event :: proc(
 	ev: Event,
 	vp: Rect,
 	sa: ^Scroll_Area,
-	auto_scroll: ^bool,
+	cf: ^Chat_Follow,
 	blocked: bool,
 ) -> bool {
 	if blocked {
@@ -1042,7 +993,7 @@ msg_scroller_handle_event :: proc(
 	if ev.kind == .Mouse_Down {
 		// 1. Jump-to-Latest circular button
 		if ms.jump_vis_sp.value > 0.2 && rect_contains(ms.jump_btn_r, ev.x, ev.y) {
-			msg_scroller_jump_to_latest(ms, sa.offset, sa.content_h, vp.h, auto_scroll)
+			msg_scroller_jump_to_latest(ms, cf, sa, vp.h)
 			return true
 		}
 		// 2. Preview Rail tick click / start scrub!
@@ -1052,7 +1003,7 @@ msg_scroller_handle_event :: proc(
 				ms.hovered_idx = idx
 				ms.last_hovered_idx = idx
 				ms.scrubbing = true
-				msg_scroller_jump_to_item(ms, idx, sa.offset, sa.content_h, vp.h, auto_scroll)
+				msg_scroller_jump_to_item(ms, cf, idx, sa, vp.h)
 				return true
 			}
 		}
@@ -1062,7 +1013,7 @@ msg_scroller_handle_event :: proc(
 			if idx >= 0 && idx != ms.hovered_idx {
 				ms.hovered_idx = idx
 				ms.last_hovered_idx = idx
-				msg_scroller_jump_to_item(ms, idx, sa.offset, sa.content_h, vp.h, auto_scroll)
+				msg_scroller_jump_to_item(ms, cf, idx, sa, vp.h)
 			}
 			return true
 		}
@@ -1086,13 +1037,14 @@ draw_message_scroller_overlay :: proc(
 	mx, my: f32,
 	blocked: bool,
 	dt: f32,
+	gliding := false, // to a prompt it already marks
 ) -> (anim: bool, cursor_pointer: bool) {
 	msg_scroller_layout(ms, vp, sa.content_h)
 
 	max_off := max(0.0, sa.content_h - vp.h)
 	dist_end := max(0.0, max_off - sa.offset)
 	ms.at_live_edge = (dist_end <= MSG_FOLLOW_THRESHOLD)
-	if !ms.scroll_target_active {
+	if !gliding {
 		ms.active_idx = msg_scroller_compute_active(ms, sa.offset, sa.content_h, vp.h)
 	}
 
@@ -1174,7 +1126,7 @@ draw_message_scroller_overlay :: proc(
 				ms.card_y_initialized = true
 			}
 			ms.card_y_sp.target = desired_y
-			anim |= spring_step(&ms.card_y_sp, dt, 0.14)
+			anim |= spring_step(&ms.card_y_sp, dt, 0.14, eps = SPRING_EPS_PX)
 
 			slide_x := (1.0 - card_alpha) * 6.0
 			card_r := Rect{
@@ -1185,13 +1137,19 @@ draw_message_scroller_overlay :: proc(
 			}
 
 			// Elevated translucent floating card (`bg-card border-border rounded-2xl shadow-sm`)
-			sh_a := (th.dark ? f32(0.42) : f32(0.11)) * card_alpha
-			draw_shadow(dl, card_r, 14.0, 22.0, 7.0, Color{0, 0, 0, sh_a})
-			card_fill := surface_color(th, th.dark ? 3 : 2)
-			card_fill[3] = card_alpha // opaque: it sits over chat text
-			bdr_col := th.border_strong
-			bdr_col[3] *= card_alpha
-			draw_rect(dl, card_r, card_fill, 14.0, bdr_col, 1.0)
+			card_glass := glass_enabled() && !glass_workspace_covered()
+			card_tok: Glass_Token
+			if card_glass {
+				card_tok = glass_surface_begin(dl, GLASS_ID_PREVIEW_CARD, card_r, 14.0, alpha = card_alpha, merge_group = 1)
+			} else {
+				sh_a := (th.dark ? f32(0.42) : f32(0.11)) * card_alpha
+				draw_shadow(dl, card_r, 14.0, 22.0, 7.0, Color{0, 0, 0, sh_a})
+				card_fill := surface_color(th, th.dark ? 3 : 2)
+				card_fill[3] = card_alpha // opaque: it sits over chat text
+				bdr_col := th.border_strong
+				bdr_col[3] *= card_alpha
+				draw_rect(dl, card_r, card_fill, 14.0, bdr_col, 1.0)
+			}
 
 			// Which prompt this is, top right ("3 / 12")
 			idx_buf: [24]u8
@@ -1214,6 +1172,7 @@ draw_message_scroller_overlay :: proc(
 				desc_col[3] *= card_alpha
 				_, _ = draw_msg_rail_spans(dl, desc_spans, inner_x, card_r.y + 32.0, inner_w, 11.5, 16.0, 2, .Regular, desc_col, th, card_alpha)
 			}
+			if card_glass do glass_surface_end(dl, card_tok)
 		}
 	} else {
 		ms.card_vis_sp.target = 0.0
@@ -1236,17 +1195,24 @@ draw_message_scroller_overlay :: proc(
 		rad := bw * 0.5
 		tip_hov(ms.jump_hovered, ms.jump_btn_r, tr(g_app.locale, .Tip_Jump_Latest))
 
-		sh_a := (th.dark ? f32(0.22) : f32(0.08)) * jump_a
-		draw_shadow(dl, br, rad, 8.0, 2.0, Color{0, 0, 0, sh_a})
-		btn_fill := surface_color(th, ms.jump_hovered ? 4 : 3)
-		btn_fill[3] = min(1.0, max(btn_fill[3], th.dark ? f32(0.95) : f32(0.98))) * jump_a
-		btn_bdr := th.border_strong
-		btn_bdr[3] *= jump_a
-		draw_rect(dl, br, btn_fill, rad, btn_bdr, 1.0)
+		jump_glass := glass_enabled() && !glass_workspace_covered()
+		jump_tok: Glass_Token
+		if jump_glass {
+			jump_tok = glass_surface_begin(dl, GLASS_ID_JUMP_BTN, br, rad, alpha = jump_a, interactive = true, merge_group = 1)
+		} else {
+			sh_a := (th.dark ? f32(0.22) : f32(0.08)) * jump_a
+			draw_shadow(dl, br, rad, 8.0, 2.0, Color{0, 0, 0, sh_a})
+			btn_fill := surface_color(th, ms.jump_hovered ? 4 : 3)
+			btn_fill[3] = min(1.0, max(btn_fill[3], th.dark ? f32(0.95) : f32(0.98))) * jump_a
+			btn_bdr := th.border_strong
+			btn_bdr[3] *= jump_a
+			draw_rect(dl, br, btn_fill, rad, btn_bdr, 1.0)
+		}
 
 		ico_col := ms.jump_hovered ? th.text : th.text_secondary
 		ico_col[3] *= jump_a
 		draw_ui_icon(dl, .Arrow_Down, br.x + br.w * 0.5, br.y + br.h * 0.5, 14.5, ico_col)
+		if jump_glass do glass_surface_end(dl, jump_tok)
 	}
 
 	return anim, cursor_pointer
@@ -1282,15 +1248,17 @@ test_preview_rail_pyramid_and_active_message_tracking :: proc(t: ^testing.T) {
 	testing.expect_value(t, msg_scroller_compute_active(&ms, 200, 1200, 200), 1)
 	testing.expect_value(t, msg_scroller_compute_active(&ms, 1000, 1200, 200), 1)
 
-	// 4. Jump to item + instant intent-based release on user scroll
-	auto_s := true
-	msg_scroller_jump_to_item(&ms, 1, 900, 1200, 200, &auto_s)
-	testing.expect(t, ms.scroll_target_active, "jump activates smooth spring scroll")
-	testing.expect_value(t, ms.scroll_target_y, f32(344.0)) // y_doc(360) - 16
-	testing.expect(t, !auto_s, "jumping up releases live-edge follow")
-
-	msg_scroller_on_user_scroll(&ms)
-	testing.expect(t, !ms.scroll_target_active, "user wheel immediately releases programmatic scroll")
+	// 4. Jump to a prompt: a spring owns the position until the person scrolls
+	app := new(App_State)
+	defer free(app)
+	cf := &app.chat_follow
+	app.chat_scroll = {offset = 900, content_h = 1200}
+	msg_scroller_jump_to_item(&ms, cf, 1, &app.chat_scroll, 200)
+	g, gliding := cf.mode.(Chat_Glide)
+	testing.expect(t, gliding && !chat_following(cf), "gliding, and not to the end")
+	testing.expect_value(t, g.y, f32(344.0)) // y_doc(360) - 16
+	chat_follow_on_wheel(app, Event{kind = .Scroll, dy = 10}, 200)
+	testing.expect(t, !chat_gliding(cf) && !chat_following(cf), "the wheel ends it at once")
 }
 
 // A long chat never grows the rail past MSG_RAIL_MARKS ticks, and every prompt stays reachable.
@@ -1357,4 +1325,31 @@ test_text_field_macos_editing_shortcuts :: proc(t: ^testing.T) {
 	_ = field_handle_event(&f, Event{kind = .Key_Down, key = .Left, mods = MOD_CMD})
 	_ = field_handle_event(&f, Event{kind = .Key_Down, key = .Delete, mods = MOD_ALT})
 	testing.expect_value(t, field_str(&f), " world foo \n")
+}
+
+// "All selected" is read off the selection, so it can't disagree with it.
+@(test)
+test_text_field_select_all_is_the_selection :: proc(t: ^testing.T) {
+	f: Text_Field
+	field_select_all(&f)
+	testing.expect(t, !field_all_selected(&f), "an empty field has nothing to select")
+	_ = field_append_text(&f, "hello world", false)
+	testing.expect(t, !field_all_selected(&f))
+	field_select_all(&f)
+	testing.expect(t, field_all_selected(&f))
+	testing.expect_value(t, field_selected_text(&f), "hello world")
+
+	// One character less, from either end, is not all of it.
+	_ = field_handle_event(&f, Event{kind = .Key_Down, key = .Left, mods = MOD_SHIFT})
+	testing.expect(t, !field_all_selected(&f))
+	testing.expect_value(t, field_selected_text(&f), "hello worl")
+
+	// Selected backwards counts too.
+	f.sel_anchor, f.cursor, f.cursor_active = f.len, 0, true
+	testing.expect(t, field_all_selected(&f))
+
+	// Typing over it leaves a caret after what was typed.
+	_ = field_append_text(&f, "x", false)
+	testing.expect_value(t, field_str(&f), "x")
+	testing.expect(t, !field_all_selected(&f))
 }

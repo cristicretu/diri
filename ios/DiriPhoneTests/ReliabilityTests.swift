@@ -171,6 +171,8 @@ private final class MemoryStore: SecretStore, @unchecked Sendable {
 final class FakeMac: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var _sessions: [String] = []
+    /// What every chat holds, as `/messages` answers it; none by default.
+    nonisolated(unsafe) private static var _messages: String?
     nonisolated(unsafe) private static var rules: [String: [Int]] = [:]
     nonisolated(unsafe) private static var counts: [String: Int] = [:]
     nonisolated(unsafe) private static var streams: [FakeMac] = []
@@ -194,7 +196,13 @@ final class FakeMac: URLProtocol, @unchecked Sendable {
         set { lock.withLock { _sessions = newValue } }
     }
 
+    static var messages: String? {
+        get { lock.withLock { _messages } }
+        set { lock.withLock { _messages = newValue } }
+    }
+
     static func reset() {
+        messages = nil
         let open = lock.withLock {
             _sessions = [row("s_a", "A"), row("s_b", "B")]
             rules = [:]
@@ -261,6 +269,8 @@ final class FakeMac: URLProtocol, @unchecked Sendable {
             answer(200, image)
         case "/api/agents":
             answer(200, Data(#"{"agents":[]}"#.utf8))
+        case _ where path.hasSuffix("/messages") && Self.messages != nil:
+            answer(200, Data(#"{"messages":[\#(Self.messages!)],"seq":1}"#.utf8))
         default:
             answer(404, Data(#"{"error":"no such endpoint"}"#.utf8))
         }

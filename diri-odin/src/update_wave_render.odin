@@ -33,7 +33,7 @@ uwr_frame :: proc(dt: f32) {
 	dark: bool
 	ime: [4]f32
 	diri_os_headless_frame_tick()
-	g_un_clock += dt
+	g_un_clock += f64(dt)
 	_ = app_frame(nil, 0, uwr.w, uwr.h, dt, uwr.quads, uwr.cap, &uwr.qc, &uwr.bg, &dark, &ime)
 }
 

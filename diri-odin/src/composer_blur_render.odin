@@ -85,7 +85,7 @@ composer_blur_render_main :: proc(args: []string) -> int {
 
 	// Scroll to mid-conversation so dense markdown, inline code, bullets and a user bubble sit
 	// directly behind and below the floating composer.
-	g_app.follow_chat_bottom = false
+	g_app.chat_follow.mode = Chat_Read{}
 	mid_off := max(f32(0), (g_app.chat_scroll.content_h - 600) * 0.42)
 	g_app.chat_scroll.offset = mid_off
 
@@ -123,7 +123,7 @@ composer_blur_render_main :: proc(args: []string) -> int {
 	cbr_png("light_code")
 
 	// Scrolled to the very bottom: last message clears composer, blur skips cleanly (0 regions).
-	g_app.follow_chat_bottom = true
+	g_app.chat_follow.mode = Chat_End{}
 	for _ in 0 ..< 80 do cbr_frame(nil, 1.0 / 60)
 	cbr_png("light_bottom")
 	when ODIN_OS == .Darwin {
@@ -137,7 +137,7 @@ cbr_video :: proc() -> int {
 	// Smoothly scroll through the conversation (code block -> user bubble -> list -> bottom)
 	// in both dark and light themes so the progressive blur & frosted glass read clearly in motion.
 	g_composer_blur_off = false
-	g_app.follow_chat_bottom = false
+	g_app.chat_follow.mode = Chat_Read{}
 	max_off := max(f32(0), g_app.chat_scroll.content_h - 600)
 	y0 := max_off * 0.06
 	y1 := max_off * 0.68
@@ -178,7 +178,7 @@ cbr_time :: proc() -> int {
 		time.sleep(6 * time.Millisecond)
 	}
 	g_app.dark_mode = true
-	g_app.follow_chat_bottom = false
+	g_app.chat_follow.mode = Chat_Read{}
 	mid_off := max(f32(0), (g_app.chat_scroll.content_h - 800) * 0.42)
 	g_app.chat_scroll.offset = mid_off
 
@@ -203,7 +203,7 @@ cbr_time :: proc() -> int {
 		fmt.printf("memory blurred      %.1f MB (blur VRAM %.2f MB, regions %d)\n", diri_os_footprint_mb(), f64(diri_os_composer_blur_bytes()) / 1048576, g_composer_blur_count)
 	}
 
-	g_app.follow_chat_bottom = true
+	g_app.chat_follow.mode = Chat_End{}
 	for _ in 0 ..< 70 do cbr_frame(nil, 1.0 / 120)
 	for _ in 0 ..< 90 {
 		cbr_frame(nil, 1.0 / 120)
@@ -218,7 +218,6 @@ cbr_time :: proc() -> int {
 	return 0
 }
 
-@(private = "file")
 composer_blur_fixture :: proc(home: string) {
 	path := fmt.tprintf("%s/.diri-odin/state.json", home)
 	if os.exists(path) do return
@@ -230,7 +229,7 @@ composer_blur_fixture :: proc(home: string) {
 	now := now_unix_ms() / 1000
 	t := Store_Thread{
 		id         = strings.clone("t-cblur-1"),
-		kind       = strings.clone("chat"),
+		kind       = .Chat,
 		group_idx  = 1,
 		title      = strings.clone("Latency budget for triage pipeline"),
 		cwd        = fmt.aprintf("%s/code/website", home),

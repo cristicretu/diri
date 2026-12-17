@@ -188,6 +188,8 @@ final class AgentTurn: TurnView {
     /// The reader opened or closed the steps.
     var onToggle: (Bool) -> Void = { _ in }
 
+    var onSelectStep: (ChatMessage.Step) -> Void = { _ in }
+
     private let mark = UIImageView(), head = UILabel(), chevron = UIImageView(), headButton = OdinButton()
     private let steps = StepsView()
     private var notes: [ProseText] = []
@@ -212,6 +214,7 @@ final class AgentTurn: TurnView {
         headButton.accessibilityIdentifier = "turn-steps"
         headButton.onTap = { [weak self] in self?.toggle() }
         steps.clipsToBounds = true
+        steps.onSelect = { [weak self] step in self?.onSelectStep(step) }
         for view in [mark, head, chevron, steps, headButton] as [UIView] { addSubview(view) }
     }
 
@@ -404,8 +407,19 @@ final class AgentTurn: TurnView {
 
 /// What the agent did, one line each, along a thin rail.
 final class StepsView: UIView {
+    var onSelect: (ChatMessage.Step) -> Void = { _ in }
+
+    private struct RowViews {
+        let button: OdinButton
+        let mark: UIImageView
+        let dot: UIView
+        let label: UILabel
+        let diff: UILabel
+        let chevron: UIImageView
+    }
+
     private let rail = UIView(), scroll = UIScrollView()
-    private var rows: [(mark: UIImageView, dot: UIView, label: UILabel)] = []
+    private var rows: [RowViews] = []
     private var items: [ChatMessage.Step] = []
     private var live = false
 
@@ -420,7 +434,7 @@ final class StepsView: UIView {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    private static var rowHeight: CGFloat { Odin.pt(23) }
+    private static var rowHeight: CGFloat { Odin.pt(24) }
     private static var limit: CGFloat { Odin.pt(312) }
     private var rowHeight: CGFloat { StepsView.rowHeight }
     private var limit: CGFloat { StepsView.limit }
@@ -430,24 +444,41 @@ final class StepsView: UIView {
         items = steps
         self.live = live
         while rows.count < steps.count {
-            let row = (UIImageView(), UIView(), UILabel())
-            row.1.layer.cornerRadius = Odin.pt(2.5)
-            row.2.lineBreakMode = .byTruncatingMiddle
-            [row.0, row.1, row.2].forEach { scroll.addSubview($0) }
-            rows.append(row)
+            let button = OdinButton()
+            button.radius = Odin.pt(6)
+            let mark = UIImageView()
+            mark.isUserInteractionEnabled = false
+            let dot = UIView()
+            dot.isUserInteractionEnabled = false
+            dot.layer.cornerRadius = Odin.pt(2.5)
+            let label = UILabel()
+            label.isUserInteractionEnabled = false
+            label.lineBreakMode = .byTruncatingMiddle
+            let diff = UILabel()
+            diff.isUserInteractionEnabled = false
+            let chevron = UIImageView()
+            chevron.isUserInteractionEnabled = false
+            chevron.contentMode = .center
+            chevron.image = OdinIcon.chevronRight.image(10)
+            chevron.tintColor = Odin.Ink.muted.withAlphaComponent(0.65)
+            scroll.addSubview(button)
+            [mark, dot, label, diff, chevron].forEach { scroll.addSubview($0) }
+            rows.append(RowViews(button: button, mark: mark, dot: dot, label: label, diff: diff, chevron: chevron))
         }
         while rows.count > steps.count {
             let row = rows.removeLast()
-            [row.mark, row.dot, row.label].forEach { $0.removeFromSuperview() }
+            [row.button, row.mark, row.dot, row.label, row.diff, row.chevron].forEach { $0.removeFromSuperview() }
         }
         for (index, step) in steps.enumerated() {
             let row = rows[index], now = live && index == steps.count - 1
+            let inspectable = step.isInspectable
             let icon: OdinIcon? = if step.failed == true { .alert } else {
                 switch step.kind {
                 case "edit": .edit
                 case "command": .terminal
                 case "read": .file
                 case "search": .search
+                case "subagent": .chat
                 default: nil
                 }
             }
@@ -460,6 +491,54 @@ final class StepsView: UIView {
             row.label.text = step.label
             row.label.font = Odin.font(12.5)
             row.label.textColor = now ? Odin.Ink.text : Odin.Ink.muted
+
+            if let detail = step.detail, (detail.add ?? 0) > 0 || (detail.del ?? 0) > 0 {
+                let text = NSMutableAttributedString()
+                let font = UIFont.monospacedDigitSystemFont(ofSize: 11 * Odin.scale, weight: .regular)
+                if let add = detail.add, add > 0 {
+                    text.append(NSAttributedString(string: "+\(add)", attributes: [.font: font, .foregroundColor: UIColor(Tokens.Ink.added)]))
+                }
+                if let del = detail.del, del > 0 {
+                    if text.length > 0 { text.append(NSAttributedString(string: " ", attributes: [.font: font])) }
+                    text.append(NSAttributedString(string: "−\(del)", attributes: [.font: font, .foregroundColor: UIColor(Tokens.Ink.removed)]))
+                }
+                row.diff.attributedText = text
+                row.diff.isHidden = false
+            } else if let sub = step.subagent {
+                let font = UIFont.monospacedDigitSystemFont(ofSize: 11 * Odin.scale, weight: .regular)
+                let count = sub.steps?.count ?? 0
+                let summary: String
+                let color: UIColor
+                if sub.status == "failed" {
+                    summary = "Failed"
+                    color = Odin.Ink.failed
+                } else if sub.status == "running" {
+                    summary = count > 0 ? "\(count) \(count == 1 ? "step" : "steps")" : "Running"
+                    color = Odin.Ink.running
+                } else if count > 0 {
+                    summary = count == 1 ? "1 step" : "\(count) steps"
+                    color = Odin.Ink.muted
+                } else {
+                    summary = ""
+                    color = Odin.Ink.muted
+                }
+                if summary.isEmpty {
+                    row.diff.attributedText = nil
+                    row.diff.isHidden = true
+                } else {
+                    row.diff.attributedText = NSAttributedString(string: summary, attributes: [.font: font, .foregroundColor: color])
+                    row.diff.isHidden = false
+                }
+            } else {
+                row.diff.attributedText = nil
+                row.diff.isHidden = true
+            }
+
+            row.chevron.isHidden = !inspectable
+            row.button.isUserInteractionEnabled = inspectable
+            row.button.accessibilityLabel = step.label
+            row.button.accessibilityIdentifier = inspectable ? "step-detail-\(index)" : nil
+            row.button.onTap = inspectable ? { [weak self] in self?.onSelect(step) } : {}
         }
         setNeedsLayout()
     }
@@ -476,12 +555,27 @@ final class StepsView: UIView {
         let x = Odin.pt(7.5)
         rail.frame = CGRect(x: x - 0.5, y: rowHeight / 2, width: 1, height: max(0, total - rowHeight))
         for (index, row) in rows.enumerated() {
-            let middle = (CGFloat(index) + 0.5) * rowHeight
+            let y = CGFloat(index) * rowHeight
+            let middle = y + rowHeight / 2
+            row.button.frame = CGRect(x: Odin.pt(17), y: y, width: max(0, bounds.width - Odin.pt(17)), height: rowHeight)
             let size = row.mark.image?.size ?? .zero
             row.mark.frame = CGRect(x: x - size.width / 2, y: middle - size.height / 2, width: size.width, height: size.height)
             let dot = Odin.pt(5)
             row.dot.frame = CGRect(x: x - dot / 2, y: middle - dot / 2, width: dot, height: dot)
-            row.label.frame = CGRect(x: Odin.pt(22), y: middle - rowHeight / 2, width: bounds.width - Odin.pt(22), height: rowHeight)
+            var right = bounds.width - Odin.pt(4)
+            if !row.chevron.isHidden {
+                let chev = Odin.pt(12)
+                row.chevron.frame = CGRect(x: right - chev, y: middle - chev / 2, width: chev, height: chev)
+                right = row.chevron.frame.minX - Odin.pt(4)
+            }
+            if !row.diff.isHidden {
+                row.diff.sizeToFit()
+                let w = ceil(row.diff.bounds.width)
+                row.diff.frame = CGRect(x: right - w, y: y, width: w, height: rowHeight)
+                right = row.diff.frame.minX - Odin.pt(6)
+            }
+            let labelX = Odin.pt(22)
+            row.label.frame = CGRect(x: labelX, y: y, width: max(0, right - labelX), height: rowHeight)
         }
         if total > limit, followed { scroll.contentOffset.y = total - limit }
     }
