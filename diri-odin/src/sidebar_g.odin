@@ -1845,7 +1845,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 		sbg_draw_tile(dl, app, a.group, r.x + 16, mid, th, (hov || emph) ? 1.0 : 0.45)
 	} else if m.depth == 0 {
 		icx := r.x + 16
-		#partial switch row_kind(a) {
+		switch row_kind(a) {
 		case .Chat:
 			// Same glyph column as TUI agent rows: the thread's provider logo, else a quiet chat glyph.
 			if lid := c.logo[idx]; lid != .None {

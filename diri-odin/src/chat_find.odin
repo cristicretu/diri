@@ -321,11 +321,12 @@ find_target :: proc(app: ^App_State) -> (kind: Find_Kind, ts: ^Term_Session) {
 	if i < 0 || i >= app.agent_count || app.beh.overlay_count > 0 || app.onboarding.active do return .None, nil
 	if sched_page_active(app) || agents_page_active(app) do return .None, nil
 	a := &app.agents[i]
-	#partial switch row_kind(a) {
+	switch row_kind(a) {
 	case .Chat:
 		if app_store_thread_for_agent(app, i) != nil do return .Chat, nil
 	case .Terminal:
 		if t := app_term_for_agent(app, i); t != nil do return .Term, t
+	case .Browser, .Note, .Diff: // their own find, or none
 	}
 	return .None, nil
 }

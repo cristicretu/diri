@@ -202,37 +202,27 @@ drop_build_surfaces :: proc(app: ^App_State, s: ^Drop_Overlay, sheet: Rect, hdr_
 		for pi in 0 ..< sp.pane_count {
 			pr := app.split_vis.pane_rects[pi]
 			ai := sp.panes[pi]
-			if ai < 0 || ai >= app.agent_count {
-				drop_add_surface(s, .Composer, app.split_vis.pane_comp_rects[pi], pi, -1)
-				drop_add_surface(s, .Chat, pr, pi, -1)
-				continue
-			}
-			#partial switch row_kind(&app.agents[ai]) {
-			case .Chat:
-				drop_add_surface(s, .Composer, app.split_vis.pane_comp_rects[pi], pi, ai)
-				drop_add_surface(s, .Chat, pr, pi, ai)
-			case .Terminal:
-				drop_add_surface(s, .Terminal, pr, pi, ai)
-			case .Note:
-				drop_add_surface(s, .Note, pr, pi, ai)
-			}
+			drop_add_session(app, s, ai, pi, pr, app.split_vis.pane_comp_rects[pi])
 		}
 		return
 	}
-	ai := app.active_agent
-	if ai < 0 || ai >= app.agent_count {
-		drop_add_surface(s, .Composer, comp_r, -1, -1)
-		drop_add_surface(s, .Chat, sheet, -1, -1)
-		return
-	}
-	#partial switch row_kind(&app.agents[ai]) {
+	drop_add_session(app, s, app.active_agent, -1, sheet, comp_r)
+}
+
+// What the session shown in `body` takes files on. Outside the list: the new chat (home, a ⌘D pane).
+@(private = "file")
+drop_add_session :: proc(app: ^App_State, s: ^Drop_Overlay, ai, pane: int, body, comp_r: Rect) {
+	row := ai >= 0 && ai < app.agent_count ? ai : -1
+	kind := row >= 0 ? row_kind(&app.agents[row]) : .Chat
+	switch kind {
 	case .Chat:
-		drop_add_surface(s, .Composer, comp_r, -1, ai)
-		drop_add_surface(s, .Chat, sheet, -1, ai)
+		drop_add_surface(s, .Composer, comp_r, pane, row)
+		drop_add_surface(s, .Chat, body, pane, row)
 	case .Terminal:
-		drop_add_surface(s, .Terminal, sheet, -1, ai)
+		drop_add_surface(s, .Terminal, body, pane, row)
 	case .Note:
-		drop_add_surface(s, .Note, sheet, -1, ai)
+		drop_add_surface(s, .Note, body, pane, row)
+	case .Browser, .Diff: // refused
 	}
 }
 

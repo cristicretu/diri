@@ -1334,13 +1334,13 @@ mark_agent_seen :: proc(app: ^App_State, idx: int) {
 	a := &app.agents[idx]
 	a.unread = .No
 	sbg_on_viewed(app, idx)
-	if row_kind(a) == .Chat {
+	switch row_kind(a) {
+	case .Chat:
 		status_mark_viewed(app, idx)
-	} else if td := row_terminal(a); td != nil {
-		td.seen_done = true
-		if ts := app_term_for_agent(app, idx); ts != nil {
-			ts.has_unread_notify = false
-		}
+	case .Terminal:
+		row_terminal(a).seen_done = true
+		if ts := app_term_for_agent(app, idx); ts != nil do ts.has_unread_notify = false
+	case .Browser, .Note, .Diff:
 	}
 }
 
@@ -3517,23 +3517,21 @@ draw_sidebar_agent_row :: proc(
 	if status := resolve_agent_status(a); status != .Idle {
 		anim = draw_status_indicator(dl, status, icon_cx, mid_y, th, app.elapsed_sec, sel || lifted > 0.01)
 		a_txt_x = r.x + 30.0
-	} else if row_kind(a) == .Browser {
-		draw_browser_agent_icon(dl, app, a, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.status_active, 13.0)
-		a_txt_x = r.x + 30.0
-	} else if row_kind(a) == .Note {
-		draw_notes_icon(dl, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.text_muted, 13.0)
-		a_txt_x = r.x + 30.0
-	} else if row_kind(a) == .Diff {
-		draw_ui_icon(dl, .Git_Branch_02, icon_cx, mid_y, 13.0, (sel || lifted > 0.01) ? th.text : th.text_muted)
-		a_txt_x = r.x + 30.0
-	} else if row_kind(a) == .Terminal {
-		lid := tui_agent_logo_id(row_term_agent(a))
-		if lid != .None {
-			draw_agent_logo(dl, lid, icon_cx, mid_y, 12.5, agent_logo_tint(lid, th))
-		} else {
-			draw_terminal_icon(dl, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.text_muted, 13.0)
+	} else {
+		icon_col := (sel || lifted > 0.01) ? th.text : th.text_muted
+		kind := row_kind(a)
+		switch kind {
+		case .Chat: // the name alone
+		case .Browser:
+			draw_browser_agent_icon(dl, app, a, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.status_active, 13.0)
+		case .Note:
+			draw_notes_icon(dl, icon_cx, mid_y, icon_col, 13.0)
+		case .Diff:
+			draw_ui_icon(dl, .Git_Branch_02, icon_cx, mid_y, 13.0, icon_col)
+		case .Terminal:
+			tui_agent_icon_draw(dl, row_term_agent(a), icon_cx, mid_y, icon_col, th)
 		}
-		a_txt_x = r.x + 30.0
+		if kind != .Chat do a_txt_x = r.x + 30.0
 	}
 
 	show_close := row_hov || lifted > 0.15
@@ -7612,51 +7610,41 @@ app_frame :: proc "c" (
 					ir := cmd_row_rect(cmd_r, row_i)
 					if ir.y + ir.h < cmd_r.y + CMD_LIST_TOP - 4 || ir.y > cmd_r.y + CMD_LIST_TOP + cmd_list_height() do continue
 					sel := (ov.roving_index == i32(row_i))
-					if e.kind == .Open_Message || e.kind == .Resume_Session {
+					icx, icy := ir.x + 16, ir.y + 16
+					icol := sel ? th.text : th.text_muted
+					switch e.kind {
+					case .Open_Message, .Resume_Session:
 						draw_search_cmd_row(&dl, e, ir, sel, &th)
 						continue
-					}
-					if e.kind == .Folder_Path {
+					case .Folder_Path:
 						draw_folder_cmd_row(&dl, e, ir, sel, &th)
 						continue
-					}
-					if e.kind == .Agent_Item {
+					case .Agent_Item:
 						agents_page_draw_row(&dl, &g_app, e, ir, sel, &th)
 						continue
-					}
-					if e.kind == .Host_Item {
+					case .Host_Item:
 						remote_palette_draw_row(&dl, &g_app, e, ir, sel, &th)
 						continue
-					}
-					if e.kind == .Select_Agent {
+					case .Select_Agent:
 						ag := &g_app.agents[e.agent_idx]
 						if ag_st := resolve_agent_status(ag); ag_st != .Idle {
-							ambient_anim |= draw_status_indicator(&dl, ag_st, ir.x + 16, ir.y + 16, &th, g_app.elapsed_sec, sel)
+							ambient_anim |= draw_status_indicator(&dl, ag_st, icx, icy, &th, g_app.elapsed_sec, sel)
 						} else if row_kind(ag) == .Terminal {
-							lid := tui_agent_logo_id(row_term_agent(ag))
-							if lid != .None {
-								draw_agent_logo(&dl, lid, ir.x + 16, ir.y + 16, 12.5, agent_logo_tint(lid, &th))
-							} else {
-								draw_terminal_icon(&dl, ir.x + 16, ir.y + 16, sel ? th.text : th.text_muted, 13.0)
-							}
+							tui_agent_icon_draw(&dl, row_term_agent(ag), icx, icy, icol, &th)
 						}
-					} else if e.kind == .Open_Closed_Note {
-						// a note row: no icon, like an open note's row
-					} else if e.kind == .New_Terminal || e.kind == .New_Terminal_Split {
-						draw_terminal_icon(&dl, ir.x + 16, ir.y + 16, sel ? th.text : th.text_muted, 13.0)
-					} else if e.kind == .Open_Folder {
-						draw_ui_icon(&dl, .Folder, ir.x + 16, ir.y + 16, 13.0, sel ? th.text : th.text_muted)
-					} else if e.kind == .Connect_Host {
-						draw_ui_icon(&dl, .Server, ir.x + 16, ir.y + 16, 13.0, sel ? th.text : th.text_muted)
-					} else if e.kind == .Launch_Tui {
-						lid := tui_agent_logo_id(e.tui_agent)
-						if lid != .None {
-							draw_agent_logo(&dl, lid, ir.x + 16, ir.y + 16, 12.5, agent_logo_tint(lid, &th))
-						} else {
-							draw_terminal_icon(&dl, ir.x + 16, ir.y + 16, sel ? th.text : th.text_muted, 13.0)
-						}
-					} else {
-						draw_plus_icon(&dl, ir.x + 16, ir.y + 16, sel ? th.text : th.text_muted, 3.8)
+					case .Open_Closed_Note: // a note row: no icon, like an open note's row
+					case .New_Terminal, .New_Terminal_Split:
+						draw_terminal_icon(&dl, icx, icy, icol, 13.0)
+					case .Launch_Tui:
+						tui_agent_icon_draw(&dl, e.tui_agent, icx, icy, icol, &th)
+					case .Open_Folder:
+						draw_ui_icon(&dl, .Folder, icx, icy, 13.0, icol)
+					case .Connect_Host:
+						draw_ui_icon(&dl, .Server, icx, icy, 13.0, icol)
+					case .New_Chat, .New_Browser, .New_Note, .Toggle_Theme, .Flip_Sidebar, .Open_Settings, .Open_Onboarding, .Import_Diri1,
+					     .Toggle_Full_Width, .Toggle_Auto_Speak, .Toggle_Chat_Speak, .Schedule, .Restart_Update, .Whats_New, .Check_Updates,
+					     .Rename_Session, .Add_Agent, .Move_Session, .Show_Canvas, .Canvas_Action, .Stash_Draft, .Restore_Stash:
+						draw_plus_icon(&dl, icx, icy, icol, 3.8)
 					}
 					sc_w := len(e.shortcut) > 0 ? (measure_text(e.shortcut, 11.0, .Regular) + 16) : 0
 					draw_text_ellipsized(&dl, e.label, ir.x + 32, ir, max(0, ir.w - 44 - sc_w), 13.0, sel ? th.text : th.text_secondary, .Regular)

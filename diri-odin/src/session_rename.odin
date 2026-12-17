@@ -214,7 +214,7 @@ rename_placeholder :: proc(app: ^App_State) -> string {
 	i := find_agent_idx_by_id(app, rename_id())
 	if i < 0 do return ""
 	a := &app.agents[i]
-	#partial switch row_kind(a) {
+	switch row_kind(a) {
 	case .Terminal:
 		if ts := app_term_for_agent(app, i); ts != nil {
 			if l := term_row_label(a, ts); len(l) > 0 do return l
@@ -227,6 +227,7 @@ rename_placeholder :: proc(app: ^App_State) -> string {
 		}
 	case .Note:
 		return tr(app.locale, .Launch_Notes)
+	case .Chat, .Diff:
 	}
 	return string(g_rename.old[:g_rename.old_len])
 }
@@ -283,7 +284,7 @@ session_rename :: proc(app: ^App_State, idx: int, name: string) {
 		a.has_key = false
 	}
 	app.layout_store.dirty = true
-	#partial switch row_kind(a) {
+	switch row_kind(a) {
 	case .Chat:
 		if dt := app_store_thread_for_agent(app, idx); dt != nil {
 			dt.named = named
@@ -313,6 +314,7 @@ session_rename :: proc(app: ^App_State, idx: int, name: string) {
 		}
 	case .Diff:
 		if !named do a.title_len = set_buf(a.title_buf[:], g_dv.mode == .Files ? "Files" : "Changes")
+	case .Note: // above
 	}
 }
 
