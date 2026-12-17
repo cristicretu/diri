@@ -225,6 +225,12 @@ rename_placeholder :: proc(app: ^App_State) -> string {
 			buf := make([]u8, 128, context.temp_allocator)
 			return browser_tab_display_title(bt, buf)
 		}
+	case .Phone:
+		if pp := app_phone_for_agent(app, i); pp != nil {
+			buf := make([]u8, 128, context.temp_allocator)
+			return phone_pane_display_title(pp, buf)
+		}
+		return tr(app.locale, .Launch_Phone)
 	case .Note:
 		return tr(app.locale, .Launch_Notes)
 	case .Chat, .Diff:
@@ -311,6 +317,11 @@ session_rename :: proc(app: ^App_State, idx: int, name: string) {
 		if bt := app_browser_for_agent(app, idx); !named && bt != nil {
 			buf: [128]u8
 			a.title_len = set_buf(a.title_buf[:], browser_tab_display_title(bt, buf[:]))
+		}
+	case .Phone:
+		if pp := app_phone_for_agent(app, idx); !named && pp != nil {
+			buf: [128]u8
+			a.title_len = set_buf(a.title_buf[:], phone_pane_display_title(pp, buf[:]))
 		}
 	case .Diff:
 		if !named do a.title_len = set_buf(a.title_buf[:], g_dv.mode == .Files ? "Files" : "Changes")

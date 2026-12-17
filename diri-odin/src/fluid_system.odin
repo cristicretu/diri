@@ -1237,6 +1237,10 @@ draw_browser_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color, size_pt: f3
 	draw_ui_icon(dl, .Globe_02, cx, cy, size_pt, color)
 }
 
+draw_phone_pane_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color, size_pt: f32 = 14.0) {
+	draw_ui_icon(dl, .Viewport_Mobile, cx, cy, size_pt, color)
+}
+
 draw_files_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color, size_pt: f32 = 14.0) {
 	draw_ui_icon(dl, .Folder, cx, cy, size_pt, color)
 }

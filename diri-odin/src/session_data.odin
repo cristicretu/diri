@@ -8,6 +8,7 @@ Session_Data :: union #no_nil {
 	Chat_Data,
 	Terminal_Data,
 	Browser_Data,
+	Phone_Data,
 	Note_Data,
 	Diff_Data, // the Changes pane: its state is g_dv (diff_view.odin)
 }
@@ -54,6 +55,10 @@ Browser_Data :: struct {
 	slot: Maybe(int), // in app.browsers
 }
 
+Phone_Data :: struct {
+	slot: Maybe(int), // in app.phones
+}
+
 Note_Data :: struct {
 	slot:   Maybe(int), // in app.notes; nil: not opened yet
 	id_buf: [64]u8, // ~/.diri-odin/notes/<id>.json
@@ -67,6 +72,7 @@ row_kind :: proc(a: ^Agent_Thread) -> Session_Kind {
 	case Chat_Data:     return .Chat
 	case Terminal_Data: return .Terminal
 	case Browser_Data:  return .Browser
+	case Phone_Data:    return .Phone
 	case Note_Data:     return .Note
 	case Diff_Data:     return .Diff
 	}
@@ -163,6 +169,11 @@ row_browser_slot :: proc(a: ^Agent_Thread) -> (slot: int, ok: bool) {
 	return bd.slot.?
 }
 
+row_phone_slot :: proc(a: ^Agent_Thread) -> (slot: int, ok: bool) {
+	pd := (&a.data.(Phone_Data)) or_return
+	return pd.slot.?
+}
+
 row_note_slot :: proc(a: ^Agent_Thread) -> (slot: int, ok: bool) {
 	nd := (&a.data.(Note_Data)) or_return
 	return nd.slot.?
@@ -178,6 +189,11 @@ row_term :: proc(app: ^App_State, a: ^Agent_Thread) -> ^Term_Session {
 row_browser :: proc(app: ^App_State, a: ^Agent_Thread) -> ^Browser_Tab_State {
 	slot := row_browser_slot(a) or_else -1
 	return slot >= 0 && app.browser_used[slot] ? &app.browsers[slot] : nil
+}
+
+row_phone :: proc(app: ^App_State, a: ^Agent_Thread) -> ^Phone_Pane_State {
+	slot := row_phone_slot(a) or_else -1
+	return slot >= 0 && app.phone_used[slot] ? &app.phones[slot] : nil
 }
 
 row_note :: proc(app: ^App_State, a: ^Agent_Thread) -> ^Note_Editor_State {
@@ -199,6 +215,12 @@ row_release :: proc(app: ^App_State, a: ^Agent_Thread) {
 			if bt.native_slot >= 0 do diri_os_browser_destroy(bt.native_slot)
 			bt^ = {}
 			app.browser_used[d.slot.?] = false
+		}
+		d.slot = nil
+	case Phone_Data:
+		if pp := row_phone(app, a); pp != nil {
+			phone_pane_destroy(pp)
+			app.phone_used[d.slot.?] = false
 		}
 		d.slot = nil
 	case Note_Data:

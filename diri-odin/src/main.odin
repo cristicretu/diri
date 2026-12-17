@@ -29,6 +29,7 @@ ID_WORKSPACE_POPOVER    :: Widget_Id(120)
 ID_RECORDING_MODAL      :: Widget_Id(121)
 ID_CUA_ONBOARDING_MODAL :: Widget_Id(122)
 ID_BROWSER_VIEWPORT_MENU :: Widget_Id(123)
+ID_PHONE_DEVICE_MENU     :: Widget_Id(125)
 
 Sidebar_Side :: enum {
 	Left,
@@ -106,6 +107,7 @@ Session_Kind :: enum {
 	Chat,
 	Terminal,
 	Browser,
+	Phone,
 	Note,
 	Diff, // Changes pane (diff_view.odin)
 }
@@ -129,7 +131,7 @@ Agent_Thread :: struct {
 	parent_id_buf:   [64]u8,
 	parent_id_len:   int,
 	data:                Session_Data, // which kind of session this is, and what only that kind has (session_data.odin)
-	project_path_buf:    [ROW_PATH_CAP]u8, // its project's folder, for rows the daemon doesn't keep (terminals, browsers, notes)
+	project_path_buf:    [ROW_PATH_CAP]u8, // its project's folder, for rows the daemon doesn't keep (terminals, browsers, phones, notes)
 	project_path_len:    int,
 	group:               int,            // -1 = No project, 0..group_count-1 = project index
 	title_buf:       [128]u8,
@@ -247,6 +249,7 @@ Cmd_Item_Kind :: enum {
 	New_Terminal,
 	New_Terminal_Split,
 	New_Browser,
+	New_Phone,
 	New_Note,
 	Launch_Tui,
 	Toggle_Theme,
@@ -412,6 +415,11 @@ App_State :: struct {
 	next_browser_seq:       int,
 	browser_tb_geom:        Browser_Toolbar_Geom,
 
+	// Native macOS Phone panes (iOS Simulator + iPhone Mirroring, paired with CUA & Reflex)
+	phones:                 [MAX_PHONE_SESSIONS]Phone_Pane_State,
+	phone_used:             [MAX_PHONE_SESSIONS]bool,
+	next_phone_seq:         int,
+
 	// Notion-grade Block Notes tabs (lazy heap-allocated on open; ~132 KB each).
 	notes:                  [MAX_NOTE_SESSIONS]^Note_Editor_State,
 	note_used:              [MAX_NOTE_SESSIONS]bool,
@@ -488,6 +496,7 @@ app_init :: proc() {
 	// ~15 MB of unused slots (agents[1024], notes[16], browsers[16]) into dirty physical RAM.
 	if g_app_inited {
 		destroy_all_notes(&g_app)
+		destroy_all_phones(&g_app)
 		runtime.mem_zero(&g_app, size_of(g_app)) // field by field: a whole App_State literal would be built on the stack first
 	}
 	g_app_inited = true
@@ -845,7 +854,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 	}
 	active_tid_before := strings.clone(app_active_thread_id(app), context.temp_allocator)
 
-	// Snapshot ONLY existing local .Terminal, .Browser & .Note sessions (zero 1.3 MB MAX_AGENTS malloc!)
+	// Snapshot ONLY existing local .Terminal, .Browser, .Phone & .Note sessions (zero 1.3 MB MAX_AGENTS malloc!)
 	saved_term_cnt := 0
 	for ai in 0 ..< app.agent_count {
 		if row_kind(&app.agents[ai]) != .Chat {
@@ -1292,6 +1301,9 @@ execute_launcher_item :: proc(app: ^App_State, item: Launcher_Item, group_idx: i
 	case .Browser:
 		new_idx := create_browser_session(app, group_idx, "") // opens on the new-tab page (browser_newtab.odin)
 		if open_in_split do _ = split_put(app, new_idx, find_agent_idx_by_id(app, anchor_id), .Right)
+	case .Phone:
+		new_idx := create_phone_session(app, group_idx)
+		if open_in_split do _ = split_put(app, new_idx, find_agent_idx_by_id(app, anchor_id), .Right)
 	case .Notes:
 		new_idx := create_note_session(app, group_idx, "", "Untitled note")
 		if open_in_split do _ = split_put(app, new_idx, find_agent_idx_by_id(app, anchor_id), .Right)
@@ -1321,7 +1333,7 @@ mark_agent_seen :: proc(app: ^App_State, idx: int) {
 	case .Terminal:
 		row_terminal(a).seen_done = true
 		if ts := app_term_for_agent(app, idx); ts != nil do ts.has_unread_notify = false
-	case .Browser, .Note, .Diff:
+	case .Browser, .Phone, .Note, .Diff:
 	}
 }
 
@@ -1338,7 +1350,7 @@ session_opened :: proc(app: ^App_State, idx: int, changed: bool) {
 			model_select_id(app, dt.model_id)
 			if changed && app.prefs_synced_once do persist_prefs_to_daemon(app)
 		}
-	case .Browser, .Diff: // drawn from what they already have
+	case .Browser, .Phone, .Diff: // drawn from what they already have
 	}
 }
 
@@ -1458,6 +1470,84 @@ destroy_all_browsers :: proc(app: ^App_State) {
 	}
 	for att in app.composer_attachments do delete(att)
 	delete(app.composer_attachments)
+}
+
+// ── Native Phone Pane Helpers (iOS Simulator + iPhone Mirroring) ─────────────
+
+app_phone_for_agent :: proc(app: ^App_State, idx: int) -> ^Phone_Pane_State {
+	if app == nil || idx < 0 || idx >= app.agent_count do return nil
+	return row_phone(app, &app.agents[idx])
+}
+
+destroy_all_phones :: proc(app: ^App_State) {
+	if app == nil do return
+	for i in 0 ..< MAX_PHONE_SESSIONS {
+		if app.phone_used[i] {
+			phone_pane_destroy(&app.phones[i])
+			app.phone_used[i] = false
+		}
+	}
+}
+
+create_phone_session :: proc(app: ^App_State, group_idx: int = -2, show := true) -> int {
+	if app == nil || app.agent_count >= MAX_AGENTS do return -1
+	slot := -1
+	for i in 0 ..< MAX_PHONE_SESSIONS {
+		if !app.phone_used[i] {
+			slot = i
+			break
+		}
+	}
+	if slot < 0 do return -1
+
+	gidx := group_idx
+	if gidx == -2 {
+		if app.active_agent >= 0 && app.active_agent < app.agent_count {
+			gidx = app.agents[app.active_agent].group
+		} else {
+			gidx = app.new_chat_group
+		}
+	}
+	if gidx >= 0 {
+		if app.group_count > 0 do gidx = clamp(gidx, 0, app.group_count - 1)
+		else do gidx = -1
+	}
+
+	pp := &app.phones[slot]
+	phone_pane_init(pp, slot)
+	app.phone_used[slot] = true
+	phone_discovery_refresh_async(true)
+
+	app.next_phone_seq += 1
+	idx := alloc_agent_at_front(app)
+	if idx < 0 {
+		phone_pane_destroy(pp)
+		app.phone_used[slot] = false
+		return -1
+	}
+	a := &app.agents[idx]
+	a^ = Agent_Thread{
+		data    = Phone_Data{slot = slot},
+		group   = gidx,
+		sort_ts = diri_now_unix(),
+	}
+	if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 {
+		gp := string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
+		gn := min(len(gp), len(a.project_path_buf))
+		copy(a.project_path_buf[:gn], gp[:gn])
+		a.project_path_len = gn
+	}
+	id_str := fmt.bprintf(a.id_buf[:], "phone-%d", app.next_phone_seq)
+	a.id_len = len(id_str)
+	tbuf: [128]u8
+	lbl := phone_pane_display_title(pp, tbuf[:])
+	tn := min(len(lbl), len(a.title_buf))
+	copy(a.title_buf[:tn], lbl[:tn])
+	a.title_len = tn
+
+	expand_project_if_valid(app, gidx)
+	if show do select_agent(app, idx)
+	return idx
 }
 
 // ── Notion-Grade Block Notes Session Helpers ─────────────────────────────────
@@ -2470,6 +2560,8 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 		app.undo_closed_count += 1
 		app.redo_closed_count = 0
 		dterm_client_mark_closed(app, &saved, true)
+	} else if row_kind(&app.agents[idx]) == .Phone {
+		row_release(app, &app.agents[idx])
 	}
 	thread_draft_closed(app, td_key_agent(app, idx), record_undo) // thread_drafts.odin
 	if !record_undo {
@@ -3062,7 +3154,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	case .Root:
 	}
 	n := 0
-	actions := [13]struct {
+	actions := [14]struct {
 		kind: Cmd_Item_Kind,
 		key:  Str_Id,
 		sc:   Key_Cmd, // its keys, from keybindings.odin
@@ -3072,6 +3164,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 		{.New_Terminal, .Cmd_New_Terminal, .Terminal_New_Session},
 		{.New_Terminal_Split, .Cmd_New_Terminal_Split, .Terminal_New},
 		{.New_Browser, .Launch_Browser, .Browser_New},
+		{.New_Phone, .Launch_Phone, .None},
 		{.New_Note, .Launch_Notes, .Note_New},
 		{.Toggle_Theme, .Cmd_Toggle_Theme, .Theme_Toggle},
 		{.Flip_Sidebar, .Cmd_Flip_Sidebar, .Sidebar_Flip},
@@ -3083,6 +3176,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	}
 	for act in actions {
 		if act.kind == .New_Browser && !HAS_BROWSER do continue
+		if act.kind == .New_Phone && !HAS_PHONE_PANE do continue
 		if act.kind == .Import_Diri1 && !HAS_DIRI1 do continue
 		lbl := tr(app.locale, act.key)
 		if contains_ci(lbl, query) && n < len(out) {
@@ -3161,6 +3255,8 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		_ = terminal_open_here(app, open_in_split || entry.kind == .New_Terminal_Split)
 	case .New_Browser:
 		execute_launcher_item(app, Launcher_Item{kind = .Browser, id = "tool:browser"}, -2, open_in_split)
+	case .New_Phone:
+		execute_launcher_item(app, Launcher_Item{kind = .Phone, id = "tool:phone"}, -2, open_in_split)
 	case .New_Note:
 		execute_launcher_item(app, Launcher_Item{kind = .Notes, id = "tool:notes"}, -2, open_in_split)
 	case .Launch_Tui:
@@ -3520,6 +3616,8 @@ draw_sidebar_agent_row :: proc(
 		case .Chat: // the name alone
 		case .Browser:
 			draw_browser_agent_icon(dl, app, a, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.status_active, 13.0)
+		case .Phone:
+			draw_phone_pane_icon(dl, icon_cx, mid_y, icon_col, 13.0)
 		case .Note:
 			draw_notes_icon(dl, icon_cx, mid_y, icon_col, 13.0)
 		case .Diff:
@@ -4057,6 +4155,7 @@ app_frame :: proc "c" (
 
 	browser_links_tick(&g_app) // session_rename.odin
 	browser_polish_tick(&g_app) // browser_polish.odin
+	if phone_panes_tick(&g_app, dt) do term_ambient_anim = true // phone_pane.odin
 
 	// Debounced auto-save + live external reload for all open Notion-style Block Notes!
 	for ai in 0 ..< g_app.agent_count {
@@ -4184,12 +4283,13 @@ app_frame :: proc "c" (
 	is_home := g_app.active_agent < 0 || g_app.active_agent >= g_app.agent_count
 	active_is_term := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Terminal
 	active_is_browser := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Browser
+	active_is_phone := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Phone
 	active_is_note := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Note
 	active_is_diff := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Diff
 	ws_prefetch_tick(is_home)
 	diff_prefetch_tick(&g_app, is_home)
 	prt_tick(&g_app, is_home)
-	active_no_composer := active_is_term || active_is_browser || active_is_note || active_is_diff
+	active_no_composer := active_is_term || active_is_browser || active_is_phone || active_is_note || active_is_diff
 	active_si := split_active_index(&g_app) // split_panes.odin: also the split whose ⌘D draft is focused
 
 	hdr_cy := toolbar_row_center_y()
@@ -4462,6 +4562,12 @@ app_frame :: proc "c" (
 					if term_handle_mouse_move(ts, term_vp, ev) do continue
 				}
 			}
+			if g_app.beh.overlay_count == 0 && active_is_phone {
+				if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil && (pp.pin_dragging || pp.interact_dragging) {
+					phone_pane_handle_mouse_move(pp, ev.x, ev.y)
+					continue
+				}
+			}
 
 			// Dia-style 1:1 sidebar drag-to-reorder + safe-zone drag-out into mini tab preview & Left/Right splits!
 			if _, pressed := g_app.sb_drag.phase.(Sidebar_Drag_Press); pressed && (abs(ev.y - g_app.sb_drag.start_y) > 4.0 || abs(ev.x - g_app.sb_drag.start_x) > 4.0) {
@@ -4571,6 +4677,8 @@ app_frame :: proc "c" (
 					if i := ckm_row_at(checkout_popup_r, &ckm, ev.x, ev.y); i >= 0 do behavior_set_roving_index(&g_app.beh, ID_CHECKOUT_MENU, i32(i))
 				case ID_BROWSER_VIEWPORT_MENU:
 					browser_vp_menu_hover(&g_app, ev.x, ev.y)
+				case ID_PHONE_DEVICE_MENU:
+					phone_device_menu_hover(&g_app, ev.x, ev.y)
 				}
 			}
 
@@ -4588,6 +4696,10 @@ app_frame :: proc "c" (
 			} else if active_is_note {
 				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
 					_, _ = note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec)
+				}
+			} else if active_is_phone {
+				if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil {
+					_ = phone_pane_handle_mouse_up(&g_app, pp, ev.x, ev.y)
 				}
 			}
 			switch _ in g_app.sb_drag.phase {
@@ -4880,6 +4992,13 @@ app_frame :: proc "c" (
 								}
 								break
 							}
+						} else if ai >= 0 && ai < g_app.agent_count && row_kind(&g_app.agents[ai]) == .Phone {
+							if rect_contains(p_full, ev.x, ev.y) {
+								if pp := app_phone_for_agent(&g_app, ai); pp != nil {
+									_ = phone_pane_handle_scroll(&g_app, pp, ev.x, ev.y, ev.dx, ev.dy)
+								}
+								break
+							}
 						} else if rect_contains(g_app.split_vis.pane_vp_rects[pi], ev.x, ev.y) {
 							chat_follow_pane_wheel(&g_app, active_si, pi, ev) // chat_follow.odin
 							break
@@ -4892,6 +5011,10 @@ app_frame :: proc "c" (
 				} else if active_is_note && rect_contains(term_vp, ev.x, ev.y) {
 					if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
 						_, _ = note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec)
+					}
+				} else if active_is_phone && rect_contains(term_vp, ev.x, ev.y) {
+					if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil {
+						_ = phone_pane_handle_scroll(&g_app, pp, ev.x, ev.y, ev.dx, ev.dy)
 					}
 				} else if !is_home && !active_no_composer && rect_contains(chat_vp, ev.x, ev.y) {
 					g_app.msg_scroller.scrubbing = false
@@ -4963,11 +5086,11 @@ app_frame :: proc "c" (
 			if project_style_handle_key(&g_app, ev) do continue // project_style.odin
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && !active_no_composer && sub_dock_escape() do continue // subagent_dock.odin
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
-			if active_live != nil && !active_is_term && !active_is_note && !active_is_browser && msg_sel_bar_key(&g_app, ev) do continue // message_actions.odin
+			if active_live != nil && !active_no_composer && msg_sel_bar_key(&g_app, ev) do continue // message_actions.odin
 			if settings_page_key(&g_app, ev) do continue // settings_tabs.odin: the open page's fields and menus
-			if prompt_stash_handle_key(&g_app, ev, g_app.beh.overlay_count == 0 && !active_is_term && !active_is_note && !active_is_browser) do continue // prompt_stash.odin
-			if sbsel_handle_key(&g_app, &sg, ev, g_app.composer_field.len == 0, active_is_term || active_is_note || active_is_browser) do continue // sidebar_select.odin
-			if !is_home && !active_is_term && !active_is_note && !active_is_browser && ask_ui_handle_key(&g_app, ev) do continue // ask_ui.odin
+			if prompt_stash_handle_key(&g_app, ev, g_app.beh.overlay_count == 0 && !active_no_composer) do continue // prompt_stash.odin
+			if sbsel_handle_key(&g_app, &sg, ev, g_app.composer_field.len == 0, active_no_composer) do continue // sidebar_select.odin
+			if !is_home && !active_no_composer && ask_ui_handle_key(&g_app, ev) do continue // ask_ui.odin
 			// ⌘X/⌘C/⌘V/⌘A/⌘Z/⌘⇧Z (keys, Edit menu, right-click menu) for whichever surface has focus.
 			if ecmd := edit_cmd_from_key(ev.key, ev.mods); ecmd != .None {
 				eres := edit_dispatch(&g_app, ecmd, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
@@ -5336,6 +5459,8 @@ app_frame :: proc "c" (
 					ckm_execute(&g_app, &ckm, n)
 				case ID_BROWSER_VIEWPORT_MENU:
 					browser_vp_menu_apply_row(&g_app, n)
+				case ID_PHONE_DEVICE_MENU:
+					phone_device_menu_apply_row(&g_app, n)
 				}
 				continue
 			}
@@ -5375,6 +5500,12 @@ app_frame :: proc "c" (
 						bact, consumed := browser_toolbar_handle_event(bt, ev)
 						if bact != .None do browser_apply_toolbar_action(&g_app, bt, bact)
 						if consumed do continue
+					}
+					continue
+				}
+				if active_is_phone {
+					if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil {
+						_ = phone_pane_handle_key(&g_app, pp, ev)
 					}
 					continue
 				}
@@ -5453,8 +5584,8 @@ app_frame :: proc "c" (
 				_, _ = model_picker_event(mode_popup_r, model_cat, ev)
 				continue
 			}
-			if active_live != nil && !active_is_term && !active_is_note && !active_is_browser && msg_sel_bar_key(&g_app, ev) do continue // Q / C on a chat selection (message_actions.odin)
-			if !is_home && !active_is_term && !active_is_note && !active_is_browser && ask_ui_handle_text(&g_app, ev) do continue // digit shortcuts (ask_ui.odin / approvals_ui.odin / events_view.odin)
+			if active_live != nil && !active_no_composer && msg_sel_bar_key(&g_app, ev) do continue // message_actions.odin
+			if !is_home && !active_no_composer && ask_ui_handle_text(&g_app, ev) do continue // digit shortcuts (ask_ui.odin / approvals_ui.odin / events_view.odin)
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 				if field_handle_event(&g_app.cmd_field, ev) {
 					cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
@@ -5473,6 +5604,12 @@ app_frame :: proc "c" (
 					if bt := app_browser_for_agent(&g_app, g_app.active_agent); bt != nil && bt.editing_url {
 						bact, _ := browser_toolbar_handle_event(bt, ev)
 						if bact != .None do browser_apply_toolbar_action(&g_app, bt, bact)
+					}
+					continue
+				}
+				if active_is_phone {
+					if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil {
+						_ = phone_pane_handle_key(&g_app, pp, ev)
 					}
 					continue
 				}
@@ -5610,6 +5747,12 @@ app_frame :: proc "c" (
 						behavior_dismiss_top(&g_app.beh)
 					} else {
 						_ = browser_vp_menu_click(&g_app, ev.x, ev.y)
+					}
+				case ID_PHONE_DEVICE_MENU:
+					if rect_contains(g_phone_dev_menu.anchor_r, ev.x, ev.y) {
+						behavior_dismiss_top(&g_app.beh)
+					} else {
+						_ = phone_device_menu_click(&g_app, ev.x, ev.y)
 					}
 				case ID_SETTINGS_SELECT_MENU:
 					for i in 0 ..< sel_opt_count {
@@ -6104,6 +6247,10 @@ app_frame :: proc "c" (
 						bt.editing_url = false
 					}
 				}
+			} else if !is_home && active_is_phone && rect_contains(term_vp, ev.x, ev.y) {
+				if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil {
+					_ = phone_pane_handle_mouse_down(&g_app, pp, ev.x, ev.y, width, height)
+				}
 			} else if !is_home && active_is_note && rect_contains(term_vp, ev.x, ev.y) {
 				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
 					_, tchg := note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec)
@@ -6323,9 +6470,10 @@ app_frame :: proc "c" (
 	is_home = g_app.active_agent < 0 || g_app.active_agent >= g_app.agent_count
 	active_is_term = !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Terminal
 	active_is_browser = !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Browser
+	active_is_phone = !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Phone
 	active_is_note = !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Note
 	active_is_diff = !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Diff
-	active_no_composer = active_is_term || active_is_browser || active_is_note || active_is_diff
+	active_no_composer = active_is_term || active_is_browser || active_is_phone || active_is_note || active_is_diff
 	active_si = split_active_index(&g_app)
 
 	// Recompute ALL tab-dependent layout & model state AFTER events so Frame 0 of any tab switch has ZERO layout shift!
@@ -6646,6 +6794,15 @@ app_frame :: proc "c" (
 					continue
 				}
 
+				// Native Phone pane (iOS Simulator + iPhone Mirroring, paired with CUA & Reflex)!
+				if row_kind(pa) == .Phone {
+					p_ph_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
+					if pp := app_phone_for_agent(&g_app, ai); pp != nil {
+						anim |= draw_phone_pane(&dl, p_ph_vp, pp, is_foc && !blocked, &th, g_app.size_tier, mx, my, blocked, g_app.elapsed_sec)
+					}
+					continue
+				}
+
 				// Notion-grade Block Note pane!
 				if row_kind(pa) == .Note {
 					p_note_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
@@ -6932,6 +7089,10 @@ app_frame :: proc "c" (
 					}
 				} else if bt != nil && browser_tab_shows_page(bt) && browser_obscured && page_r.w > 16.0 && page_r.h > 16.0 {
 					browser_present_obscured(&dl, bt.native_slot, page_r, &vis_browser_slots, &vis_browser_n)
+				}
+			} else if active_is_phone {
+				if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil {
+					anim |= draw_phone_pane(&dl, term_vp, pp, !blocked, &th, g_app.size_tier, mx, my, blocked, g_app.elapsed_sec)
 				}
 			} else if active_is_note {
 				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
@@ -7550,6 +7711,13 @@ app_frame :: proc "c" (
 			}
 		}
 	}
+	if !blocked && active_is_phone && rect_contains(term_vp, mx, my) {
+		if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil {
+			if pc := phone_pane_cursor(pp, mx, my); pc != .Arrow {
+				cursor = pc
+			}
+		}
+	}
 	if wk, on := whats_new_cursor(&g_app, raw_mx, raw_my); on do cursor = wk // whats_new.odin
 	if ck, on := canvas_cursor(mx, my); on && !blocked do cursor = ck // canvas.odin
 	g_cursor_now = cursor
@@ -7636,7 +7804,7 @@ app_frame :: proc "c" (
 						draw_ui_icon(&dl, .Folder, icx, icy, 13.0, icol)
 					case .Connect_Host:
 						draw_ui_icon(&dl, .Server, icx, icy, 13.0, icol)
-					case .New_Chat, .New_Browser, .New_Note, .Toggle_Theme, .Flip_Sidebar, .Open_Settings, .Open_Onboarding, .Import_Diri1,
+					case .New_Chat, .New_Browser, .New_Phone, .New_Note, .Toggle_Theme, .Flip_Sidebar, .Open_Settings, .Open_Onboarding, .Import_Diri1,
 					     .Toggle_Full_Width, .Toggle_Auto_Speak, .Toggle_Chat_Speak, .Schedule, .Restart_Update, .Whats_New, .Check_Updates,
 					     .Rename_Session, .Add_Agent, .Move_Session, .Show_Canvas, .Canvas_Action, .Stash_Draft, .Restore_Stash:
 						draw_plus_icon(&dl, icx, icy, icol, 3.8)
@@ -7935,6 +8103,9 @@ app_frame :: proc "c" (
 
 		case ID_BROWSER_VIEWPORT_MENU:
 			browser_vp_menu_draw(&dl, &g_app, int(ov.roving_index), sc, &th)
+
+		case ID_PHONE_DEVICE_MENU:
+			phone_device_menu_draw(&dl, &g_app, int(ov.roving_index), sc, &th)
 		}
 	}
 	g_tip.mx, g_tip.my = raw_mx, raw_my
@@ -8378,7 +8549,7 @@ g_ws_pf_running: bool
 ws_prefetch_tick :: proc(is_home: bool) {
 	if is_home do return
 	a := &g_app.agents[g_app.active_agent]
-	if row_kind(a) == .Browser || row_kind(a) == .Note || row_kind(a) == .Diff do return
+	if row_kind(a) == .Browser || row_kind(a) == .Phone || row_kind(a) == .Note || row_kind(a) == .Diff do return
 	id := agent_id(a)
 	msgs, running := len(row_offline_msgs(a)), false
 	if st := app_store_thread_for_agent(&g_app, g_app.active_agent); st != nil {
@@ -8776,6 +8947,7 @@ main :: proc() {
 	diri1_rest_seed_window() // diri1_import_rest.odin: Diri 1.0's window frame, once, before the window opens
 	defer destroy_all_terminals(&g_app)
 	defer destroy_all_browsers(&g_app)
+	defer destroy_all_phones(&g_app)
 	defer destroy_all_notes(&g_app)
 	{
 		vbuf: [32]u8

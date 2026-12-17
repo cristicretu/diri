@@ -5936,6 +5936,78 @@ int32_t diri_os_image_show_frame(const char *path, int32_t idx) {
     return e->shown;
 }
 
+// Reuses a single atlas region for a live RGBA8 surface (e.g. Phone pane frames) with zero
+// per-frame texture reallocation. Returns 1 on success, -1 on failure.
+int32_t diri_os_image_update_rgba(
+    const char *key,
+    const uint8_t *rgba,
+    int32_t w,
+    int32_t h,
+    float *out_u0,
+    float *out_v0,
+    float *out_u1,
+    float *out_v1
+) {
+    if (!key || !key[0] || !rgba || w < 1 || h < 1 || !g_device) return -1;
+    if (w > (int32_t)IMG_ATLAS_MAX_W || h > (int32_t)IMG_ATLAS_MAX_H) return -1;
+    ensure_img_atlas();
+    if (!g_img_tex) return -1;
+
+    int slot = -1;
+    int free_slot = -1;
+    for (int i = 0; i < MAX_CACHED_IMAGES; i++) {
+        if (g_img_cache[i].state != 0 && strcmp(g_img_cache[i].url, key) == 0) {
+            slot = i;
+            break;
+        }
+        if (g_img_cache[i].state == 0 && free_slot < 0) free_slot = i;
+    }
+    if (slot < 0) slot = free_slot;
+    if (slot < 0) return -1;
+
+    int32_t ax = 0, ay = 0;
+    bool reuse_rect = false;
+    if (g_img_cache[slot].state == 2 && strcmp(g_img_cache[slot].url, key) == 0) {
+        int32_t cur_w = (int32_t)lroundf((g_img_cache[slot].u1 - g_img_cache[slot].u0) * IMG_ATLAS_SIZE);
+        int32_t cur_h = (int32_t)lroundf((g_img_cache[slot].v1 - g_img_cache[slot].v0) * IMG_ATLAS_SIZE);
+        if (cur_w == w && cur_h == h) {
+            ax = (int32_t)lroundf(g_img_cache[slot].u0 * IMG_ATLAS_SIZE);
+            ay = (int32_t)lroundf(g_img_cache[slot].v0 * IMG_ATLAS_SIZE);
+            reuse_rect = (ax >= 0 && ay >= 0 && ax + w <= IMG_ATLAS_SIZE && ay + h <= IMG_ATLAS_SIZE);
+        }
+    }
+
+    if (!reuse_rect) {
+        img_atlas_make_room(w, h);
+        // img_atlas_make_room may reset g_img_cache when full; re-claim slot 0 if wiped.
+        if (g_img_cache[slot].state == 0 && free_slot >= 0) slot = free_slot;
+        strncpy(g_img_cache[slot].url, key, sizeof(g_img_cache[slot].url) - 1);
+        g_img_cache[slot].url[sizeof(g_img_cache[slot].url) - 1] = '\0';
+        ax = g_img_atlas_x;
+        ay = g_img_atlas_y;
+        g_img_atlas_x += w + 2;
+        if (h > g_img_atlas_row_h) g_img_atlas_row_h = h;
+        g_img_cache[slot].u0 = (float)ax / (float)IMG_ATLAS_SIZE;
+        g_img_cache[slot].v0 = (float)ay / (float)IMG_ATLAS_SIZE;
+        g_img_cache[slot].u1 = (float)(ax + w) / (float)IMG_ATLAS_SIZE;
+        g_img_cache[slot].v1 = (float)(ay + h) / (float)IMG_ATLAS_SIZE;
+    }
+
+    [g_img_tex replaceRegion:MTLRegionMake2D((NSUInteger)ax, (NSUInteger)ay, (NSUInteger)w, (NSUInteger)h)
+                 mipmapLevel:0
+                   withBytes:rgba
+                 bytesPerRow:(NSUInteger)w * 4];
+    g_img_cache[slot].nat_w = (float)w;
+    g_img_cache[slot].nat_h = (float)h;
+    g_img_cache[slot].state = 2;
+
+    if (out_u0) *out_u0 = g_img_cache[slot].u0;
+    if (out_v0) *out_v0 = g_img_cache[slot].v0;
+    if (out_u1) *out_u1 = g_img_cache[slot].u1;
+    if (out_v1) *out_v1 = g_img_cache[slot].v1;
+    return 1;
+}
+
 static bool get_window_json_path(char *dir_buf, size_t dir_cap, char *file_buf, size_t file_cap) {
     const char *home = getenv("HOME");
     if (!home || !home[0]) return false;

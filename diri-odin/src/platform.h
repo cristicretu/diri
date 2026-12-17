@@ -491,6 +491,37 @@ int32_t diri_os_zoom_image(const char *path, float *out_w, float *out_h);
 // puts frame `idx` in the place diri_os_image_slot gave the file; returns the frame there now.
 int32_t diri_os_image_frames(const char *path, float *out_delays_ms, int32_t cap);
 int32_t diri_os_image_show_frame(const char *path, int32_t idx);
+int32_t diri_os_image_update_rgba(
+    const char *key,
+    const uint8_t *rgba,
+    int32_t w,
+    int32_t h,
+    float *out_u0,
+    float *out_v0,
+    float *out_u1,
+    float *out_v1
+);
+
+// Native Phone pane bridge (src/phone_pane_bridge.m)
+int32_t diri_os_phone_list_windows(uint8_t *out_json, int32_t cap);
+int32_t diri_os_phone_capture_window(
+    uint32_t wid, float crop_x, float crop_y, float crop_w, float crop_h,
+    uint8_t *out_rgba, int32_t max_bytes, int32_t *out_w, int32_t *out_h,
+    uint64_t prev_hash, uint64_t *out_hash
+);
+int32_t diri_os_phone_decode_bytes(
+    const uint8_t *bytes, int32_t byte_len,
+    uint8_t *out_rgba, int32_t max_bytes, int32_t *out_w, int32_t *out_h,
+    uint64_t prev_hash, uint64_t *out_hash
+);
+bool diri_os_phone_save_crop_png(
+    const uint8_t *rgba, int32_t w, int32_t h,
+    float nx, float ny, float nw, float nh, const char *out_path
+);
+bool diri_os_phone_post_click(uint32_t wid, float wx_norm, float wy_norm);
+bool diri_os_phone_post_swipe(uint32_t wid, float x0_norm, float y0_norm, float x1_norm, float y1_norm, int32_t duration_ms);
+bool diri_os_phone_post_text(uint32_t wid, const char *utf8);
+bool diri_os_phone_post_shortcut(uint32_t wid, uint16_t keycode, uint32_t mod_flags);
 
 // Hardware-decoded AVPlayer video playback bridge (src/video_bridge.m)
 bool    diri_os_video_open(const char *path);

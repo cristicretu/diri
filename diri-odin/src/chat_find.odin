@@ -326,7 +326,7 @@ find_target :: proc(app: ^App_State) -> (kind: Find_Kind, ts: ^Term_Session) {
 		if app_store_thread_for_agent(app, i) != nil do return .Chat, nil
 	case .Terminal:
 		if t := app_term_for_agent(app, i); t != nil do return .Term, t
-	case .Browser, .Note, .Diff: // their own find, or none
+	case .Browser, .Phone, .Note, .Diff: // their own find, or none
 	}
 	return .None, nil
 }

@@ -193,3 +193,29 @@ int32_t diri_os_zoom_image(const char *path, float *w, float *h) { (void)path; (
 // Animated images (whats_new.odin): Linux and Windows show the first frame.
 int32_t diri_os_image_frames(const char *path, float *delays, int32_t cap) { (void)path; (void)delays; (void)cap; return 1; }
 int32_t diri_os_image_show_frame(const char *path, int32_t idx) { (void)path; (void)idx; return 0; }
+int32_t diri_os_image_update_rgba(const char *key, const uint8_t *rgba, int32_t w, int32_t h, float *u0, float *v0, float *u1, float *v1) {
+    (void)key; (void)rgba; (void)w; (void)h; (void)u0; (void)v0; (void)u1; (void)v1;
+    return -1;
+}
+
+// Native Phone pane bridge stubs on Linux/Windows (macOS-only iOS Simulator & iPhone Mirroring).
+int32_t diri_os_phone_list_windows(uint8_t *out_json, int32_t cap) {
+    if (out_json && cap >= 3) { out_json[0] = '['; out_json[1] = ']'; out_json[2] = '\0'; return 2; }
+    return 0;
+}
+int32_t diri_os_phone_capture_window(uint32_t wid, float cx, float cy, float cw, float ch, uint8_t *rgba, int32_t max_bytes, int32_t *w, int32_t *h, uint64_t prev_hash, uint64_t *out_hash) {
+    (void)wid; (void)cx; (void)cy; (void)cw; (void)ch; (void)rgba; (void)max_bytes; (void)w; (void)h; (void)prev_hash; (void)out_hash;
+    return 0;
+}
+int32_t diri_os_phone_decode_bytes(const uint8_t *bytes, int32_t byte_len, uint8_t *rgba, int32_t max_bytes, int32_t *w, int32_t *h, uint64_t prev_hash, uint64_t *out_hash) {
+    (void)bytes; (void)byte_len; (void)rgba; (void)max_bytes; (void)w; (void)h; (void)prev_hash; (void)out_hash;
+    return 0;
+}
+bool diri_os_phone_save_crop_png(const uint8_t *rgba, int32_t w, int32_t h, float nx, float ny, float nw, float nh, const char *out_path) {
+    (void)rgba; (void)w; (void)h; (void)nx; (void)ny; (void)nw; (void)nh; (void)out_path;
+    return false;
+}
+bool diri_os_phone_post_click(uint32_t wid, float wx, float wy) { (void)wid; (void)wx; (void)wy; return false; }
+bool diri_os_phone_post_swipe(uint32_t wid, float x0, float y0, float x1, float y1, int32_t dur) { (void)wid; (void)x0; (void)y0; (void)x1; (void)y1; (void)dur; return false; }
+bool diri_os_phone_post_text(uint32_t wid, const char *utf8) { (void)wid; (void)utf8; return false; }
+bool diri_os_phone_post_shortcut(uint32_t wid, uint16_t keycode, uint32_t mods) { (void)wid; (void)keycode; (void)mods; return false; }

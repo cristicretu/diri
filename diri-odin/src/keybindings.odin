@@ -1060,7 +1060,7 @@ keys_app_ctx :: proc(app: ^App_State) -> Keys_Ctx {
 	case .Note:     ctx += {.Note}
 	case .Browser:  ctx += {.Browser}
 	case .Chat:     ctx += {.Chat}
-	case .Diff:
+	case .Diff, .Phone:
 	}
 	return ctx
 }
