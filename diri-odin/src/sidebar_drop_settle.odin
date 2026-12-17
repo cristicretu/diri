@@ -23,7 +23,7 @@ Sbd_State :: struct {
 // What letting go at (x, y) would do with the row being dragged.
 sbd_target :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> Sbd_Target {
 	d := &app.sb_drag
-	if d.kind != .Agent || !d.active || d.detached || d.split_drag || !app.sbg.valid do return .None
+	if d.kind != .Agent || !sb_drag_lifted(d) || !app.sbg.valid do return .None
 	idx := d.src_idx
 	if idx < 0 || idx >= app.agent_count || app.agents[idx].archived || !rect_contains(sg.list_vp_r, x, y) do return .None
 	if sbg_settled_now(app, idx) {
@@ -41,7 +41,7 @@ sbd_target :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> Sbd_Target 
 sbd_previewing :: proc(app: ^App_State, idx: int) -> bool {
 	if !app.sbd.preview_unsettle do return false
 	d := &app.sb_drag
-	if d.kind != .Agent || !d.active || d.detached || d.split_drag do return false
+	if d.kind != .Agent || !sb_drag_lifted(d) do return false
 	if idx < 0 || idx >= app.agent_count || app.agents[idx].archived || !sbg_settled_now(app, idx) do return false
 	if idx == d.src_idx do return true
 	st := &app.sbsel
@@ -156,7 +156,7 @@ sbd_draw_slot :: proc(dl: ^Draw_List, r: Rect, idx: int, app: ^App_State, th: ^T
 sbd_follow_limit :: proc(app: ^App_State, sg: ^Sidebar_Geom, hi: f32) -> f32 {
 	d := &app.sb_drag
 	r := sg.sbg.shelf_r[1]
-	if d.split_drag || d.detached || r.w <= 0 || !app.sbg.valid || d.src_idx < 0 || d.src_idx >= app.agent_count do return hi
+	if d.kind == .Split || sb_drag_out(d) || r.w <= 0 || !app.sbg.valid || d.src_idx < 0 || d.src_idx >= app.agent_count do return hi
 	if sbg_settled_now(app, d.src_idx) do return hi
 	#partial switch app.sbg.section[d.src_idx] {
 	case .Ungrouped, .Pinned, .Active:

@@ -273,7 +273,7 @@ test_whats_new_blocks_hover_underneath :: proc(t: ^testing.T) {
 		g_wn_no_fetch = saved_no_fetch
 		g_wn_clock = saved_clock
 		for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
-		g_app.settings_tab = 0
+		g_app.settings_tab = .General
 		g_app.settings_scroll.offset = 0
 	}
 	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
@@ -309,14 +309,14 @@ test_whats_new_blocks_hover_underneath :: proc(t: ^testing.T) {
 
 	// Open Settings and then open What's New on top of it (the Settings > General flow).
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
-	g_app.settings_tab = 0
+	g_app.settings_tab = .General
 	g_app.settings_scroll.content_h = 2000 // force Settings General scrollbar visible
 	_ = frame(&f)
 	set_g := compute_settings_geom(&g_app, f.w, f.h)
 	g_vp := settings_general_vp(set_g.pane_r)
 
 	// Baseline: with only Settings open, hovering Settings' nav rail lights it up and close offers a tooltip.
-	nav1 := set_g.nav_rects[1]
+	nav1 := set_g.nav_rects[.Appearance]
 	move_to(&f, nav1.x + nav1.w * 0.5, nav1.y + nav1.h * 0.5)
 	for _ in 0 ..< 20 do _ = frame(&f)
 	testing.expect(t, g_app.settings_nav_hover.active, "Settings nav hover works before What's New opens")
@@ -361,7 +361,7 @@ test_whats_new_blocks_hover_underneath :: proc(t: ^testing.T) {
 	esc := g_wn.close_r
 	move_to(&f, esc.x + esc.w * 0.5, esc.y + esc.h * 0.5)
 	testing.expect(t, g_tip.cand_id != 0, "What's New close pill still offers its tooltip")
-	ck, on := whats_new_cursor(esc.x + esc.w * 0.5, esc.y + esc.h * 0.5)
+	ck, on := whats_new_cursor(&g_app, esc.x + esc.w * 0.5, esc.y + esc.h * 0.5)
 	testing.expect(t, on && ck == .Pointer, "What's New close pill still shows pointer cursor")
 
 	// Closing What's New restores Settings hover immediately.

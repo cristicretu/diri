@@ -58,6 +58,7 @@ void plat_set_main_thread(void);
 void plat_set_scale(float device_scale);   // the monitor's; zoom is applied here
 float plat_zoom(void);
 DiriEvent *plat_event(int32_t kind);       // queued; moves and scrolls join the one before
+extern double g_plat_event_s; // when the message being handled happened, on plat_now_ms's clock in seconds (0: now)
 extern bool g_text_repeat; // the key being handled is repeating while held: marks the text it types
 void plat_text_event(const char *utf8, int32_t len);
 bool plat_render(int32_t pw, int32_t ph);  // draws a frame now; false when there is no window yet

@@ -135,8 +135,8 @@ browser_tab_project :: proc(bt: ^Browser_Tab_State) -> string {
 	if slot >= MAX_BROWSER_SESSIONS do return ""
 	for i in 0 ..< g_app.agent_count {
 		a := &g_app.agents[i]
-		if a.kind == .Browser && a.browser_slot == slot && a.term_group_path_len > 0 {
-			return strings.trim_right(string(a.term_group_path_buf[:a.term_group_path_len]), "/")
+		if at, open := row_browser_slot(a); open && at == slot && a.project_path_len > 0 {
+			return strings.trim_right(string(a.project_path_buf[:a.project_path_len]), "/")
 		}
 	}
 	return ""

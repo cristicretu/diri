@@ -89,7 +89,7 @@ test_steer_keys_and_clicks_through_app_frame :: proc(t: ^testing.T) {
 
 	d.state.prefs.onboarding_completed = true
 	append(&d.state.groups, Store_Group{name = strings.clone("parser"), path = strings.clone(home)})
-	th := Store_Thread{id = strings.clone("t-steer"), title = strings.clone("Steer"), cwd = strings.clone(home), model_id = strings.clone("claude-opus-5-5"), last_provider = strings.clone("claude"), updated_at = 1, running = true}
+	th := Store_Thread{id = strings.clone("t-steer"), title = strings.clone("Steer"), cwd = strings.clone(home), model_id = strings.clone("claude-opus-5-5"), last_provider = .Claude, updated_at = 1, running = true}
 	append(&th.messages, Store_Message{from_user = true, model_id = strings.clone("claude-opus-5-5"), text = strings.clone("Count to a thousand")})
 	append(&th.messages, Store_Message{model_id = strings.clone("claude-opus-5-5"), text = strings.clone("one two three")})
 	append(&th.queued, Queued_Message{id = strings.clone("q-1"), prompt = strings.clone("then update the changelog"), model_id = strings.clone("claude-opus-5-5"), queued_at = 1})

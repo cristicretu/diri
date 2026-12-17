@@ -271,7 +271,7 @@ wl_scan_herdr :: proc(p: ^Wl_Plan, home: string) {
 Wl_Import :: struct {
 	running:          bool,
 	waiting_for_scan: bool, // Done came before the scan finished, or before the first state sync
-	done_at:          f32,
+	done_at:          f64,
 	added:            int, // sessions, projects, hosts and notes added
 	shown:            f32, // seconds the line has been up after finishing
 }
@@ -378,7 +378,7 @@ wl_import_run :: proc(app: ^App_State) {
 	}
 
 	app.new_chat_group = prev_group
-	if app.client.connected do persist_onboarding_to_daemon(app) // projects and prefs, merged by path
+	if daemon_client_connected(&app.client) do persist_onboarding_to_daemon(app) // projects and prefs, merged by path
 	wl_import.running = false
 }
 
@@ -409,7 +409,7 @@ wl_herdr_bg_done :: proc "c" (_: rawptr) {
 	diri1_scan_destroy(&scan)
 	wl_plan_destroy(&g_wl_herdr_bg)
 	g_wl_herdr_in_flight = false
-	term_old_d1_done(&g_app) // term_family_app.odin
+	ui_imported_done(&g_app) // diri1_earlier.odin
 	diri_os_request_render()
 }
 

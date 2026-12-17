@@ -793,6 +793,24 @@ Approval_Decision :: enum u8 {
 	Gone,
 }
 
+approval_decision_wire :: proc(d: Approval_Decision) -> string {
+	switch d {
+	case .Allow:  return "allow"
+	case .Always: return "always"
+	case .Deny, .Timeout, .Gone: // the last two are the daemon's own, never a person's answer
+	}
+	return "deny"
+}
+
+// Anything that isn't plainly a yes is a no.
+approval_decision_parse :: proc(s: string) -> Approval_Decision {
+	switch s {
+	case "allow":  return .Allow
+	case "always": return .Always
+	}
+	return .Deny
+}
+
 @(private = "file")
 approval_settle_words :: proc(dec: Approval_Decision, note: string) -> (answer: string, to_agent: string, denied: bool) {
 	switch dec {
@@ -1039,11 +1057,7 @@ approvals_daemon_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> 
 		th := &d.state.threads[tidx]
 		qi := approval_find(th, json_obj_str(obj, "id", ""))
 		if qi < 0 do return true // already settled
-		dec := Approval_Decision.Deny
-		switch json_obj_str(obj, "decision", "") {
-		case "allow":  dec = .Allow
-		case "always": dec = .Always
-		}
+		dec := approval_decision_parse(json_obj_str(obj, "decision", ""))
 		if dec == .Always {
 			project := approval_project_for(&d.state, th)
 			input: json.Object
@@ -1165,7 +1179,7 @@ approvals_daemon_tick :: proc(d: ^Daemon, now: i64 = 0) {
 
 // ── App side: client ops ─────────────────────────────────────────────────────
 
-daemon_client_approval_decide :: proc(c: ^Daemon_Client, thread_id, id, decision, note: string) -> bool {
+daemon_client_approval_decide :: proc(c: ^Daemon_Client, thread_id, id: string, decision: Approval_Decision, note: string) -> bool {
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, `{"op":"approval_decide","thread_id":`)
@@ -1173,7 +1187,7 @@ daemon_client_approval_decide :: proc(c: ^Daemon_Client, thread_id, id, decision
 	strings.write_string(&sb, `,"id":`)
 	json_write_str(&sb, id)
 	strings.write_string(&sb, `,"decision":`)
-	json_write_str(&sb, decision)
+	json_write_str(&sb, approval_decision_wire(decision))
 	if len(note) > 0 {
 		strings.write_string(&sb, `,"note":`)
 		json_write_str(&sb, note)

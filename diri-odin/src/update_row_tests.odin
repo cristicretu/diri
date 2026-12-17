@@ -74,7 +74,7 @@ test_update_row_words_and_time :: proc(t: ^testing.T) {
 	}
 	for c in lasting {
 		updater_set(&u, c.s, "2.1.0")
-		for at in ([]f32{700, 9000}) {
+		for at in ([]f64{700, 9000}) {
 			row = updater_row(&u, .EN, at, false)
 			testing.expectf(t, row.label == c.label && row.act == c.act && row.wake == 0, "%v: %v", c.s, row)
 		}
@@ -153,7 +153,7 @@ test_update_row_frames :: proc(t: ^testing.T) {
 		g_un = {}
 		for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
 		g_app.updater = {}
-		g_app.settings_tab = 0
+		g_app.settings_tab = .General
 		g_app.locale = .EN
 	}
 	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
@@ -196,7 +196,7 @@ test_update_row_frames :: proc(t: ^testing.T) {
 	g_un = {}
 	app_init()
 	g_app.onboarding.active = false
-	about :: proc() -> bool {return behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && g_app.settings_tab == 0 && g_set_gen.sub == .None}
+	about :: proc() -> bool {return behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && g_app.settings_tab == .General && g_set_gen.sub == .None}
 
 	// App menu › Check for Updates…: About opens and the check runs, over whatever was open.
 	say(.Idle)
@@ -238,7 +238,7 @@ test_update_row_frames :: proc(t: ^testing.T) {
 	// The sidebar's entry leads to About.
 	say(.Update_Available)
 	for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
-	g_app.settings_tab = 0
+	g_app.settings_tab = .General
 	_ = settle(&f)
 	click(&f, g_un.closed_r)
 	_ = frame(&f)
@@ -283,7 +283,7 @@ test_update_row_frames :: proc(t: ^testing.T) {
 	say(.Up_To_Date)
 	_ = settle(&f)
 	testing.expect(t, g_app.settings_update_btn_r == {})
-	g_app.clock_start_tick = time.tick_add(g_app.clock_start_tick, -5 * time.Second)
+	g_app.clock_start_s -= 5
 	_ = frame(&f)
 	testing.expect(t, g_app.settings_update_btn_r.w > 0)
 	click(&f, g_app.settings_update_btn_r)

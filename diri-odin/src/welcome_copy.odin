@@ -32,6 +32,13 @@ WL_S :: enum {
 	History_Detail,     // "%d projects from %d conversations"
 	History_Note,
 	Herdr_Detail,       // "%d panes in %d workspaces"
+	Backup_Choose,
+	Backup_Restore,
+	Backup_Restoring,
+	Backup_Cancel,
+	Backup_Reloc,       // "Paths move from %s to %s"
+	Backup_Restored,
+	Backup_Pending_Wt,  // "%d worktrees waiting..."
 
 	Look_Title,
 	Row_Theme,
@@ -153,6 +160,13 @@ WL_COPY_EN :: T{
 	.History_Detail = "%d projects from %d conversations",
 	.History_Note = "Old conversations stay searchable with ⌘K.",
 	.Herdr_Detail = "%d panes in %d workspaces",
+	.Backup_Choose = "Restore from backup…",
+	.Backup_Restore = "Restore backup",
+	.Backup_Restoring = "Restoring…",
+	.Backup_Cancel = "Cancel",
+	.Backup_Reloc = "Paths move from %s to %s",
+	.Backup_Restored = "Backup restored. Reopen Diri to load everything.",
+	.Backup_Pending_Wt = "%d worktrees waiting — clone their repos, then restore in Settings.",
 
 	.Look_Title = "Look",
 	.Row_Theme = "Theme",
@@ -280,6 +294,13 @@ WL_COPY_ES :: T{
 	.History_Detail = "%d proyectos de %d conversaciones",
 	.History_Note = "Las conversaciones antiguas se pueden buscar con ⌘K.",
 	.Herdr_Detail = "%d paneles en %d espacios",
+	.Backup_Choose = "Restaurar desde copia…",
+	.Backup_Restore = "Restaurar copia",
+	.Backup_Restoring = "Restaurando…",
+	.Backup_Cancel = "Cancelar",
+	.Backup_Reloc = "Las rutas cambian de %s a %s",
+	.Backup_Restored = "Copia restaurada. Vuelve a abrir Diri para cargar todo.",
+	.Backup_Pending_Wt = "%d árboles esperando — clona sus repos y restáuralos en Ajustes.",
 
 	.Look_Title = "Aspecto",
 	.Row_Theme = "Tema",
@@ -407,6 +428,13 @@ WL_COPY_ZH :: T{
 	.History_Detail = "来自 %d 次对话的 %d 个项目",
 	.History_Note = "旧对话可以用 ⌘K 搜索。",
 	.Herdr_Detail = "%d 个工作区中的 %d 个窗格",
+	.Backup_Choose = "从备份恢复…",
+	.Backup_Restore = "恢复备份",
+	.Backup_Restoring = "正在恢复…",
+	.Backup_Cancel = "取消",
+	.Backup_Reloc = "路径将从 %s 移至 %s",
+	.Backup_Restored = "备份已恢复。重新打开 Diri 即可加载全部内容。",
+	.Backup_Pending_Wt = "%d 个工作树等待中 — 克隆仓库后在设置中恢复。",
 
 	.Look_Title = "外观",
 	.Row_Theme = "主题",

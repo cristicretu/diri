@@ -46,15 +46,22 @@ final class KeychainSecretStore: SecretStore, @unchecked Sendable {
         return item as? Data
     }
 
+    /// Replaces in place: deleting first would unpair the phone if adding
+    /// then failed.
     @discardableResult
     func write(_ account: String, _ data: Data?) -> Bool {
         let query = baseQuery(account)
-        SecItemDelete(query as CFDictionary)
-        guard let data else { return true }
-        var add = query
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+        guard let data else {
+            SecItemDelete(query as CFDictionary)
+            return true
+        }
+        let value: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+        ]
+        let status = SecItemUpdate(query as CFDictionary, value as CFDictionary)
+        guard status == errSecItemNotFound else { return status == errSecSuccess }
+        return SecItemAdd(query.merging(value) { $1 } as CFDictionary, nil) == errSecSuccess
     }
 
     private func baseQuery(_ account: String) -> [String: Any] {
@@ -73,15 +80,31 @@ enum GatewayStore {
     /// The single-endpoint slot every build before multi-host used.
     static let legacyAccount = "endpoint"
 
+    /// A list this build could not read, as it was. Credentials too, so it goes
+    /// when the last Mac is removed.
+    static let unreadableAccount = "gateways.unreadable"
+    static let schemaVersion = 1
+
+    /// The stored list: version 1 is the live `Gateway`.
+    private struct V1: Codable {
+        var schemaVersion = GatewayStore.schemaVersion
+        var gateways: [Gateway]
+    }
+
     static func load(from store: SecretStore) -> [Gateway] {
-        if let data = store.read(listAccount),
-           let list = try? JSONDecoder().decode([Gateway].self, from: data)
-        {
-            return list
+        if let data = store.read(listAccount) {
+            do {
+                return try read(data, from: store)
+            } catch {
+                store.write(unreadableAccount, data)
+                Stored.log.error("the paired Macs could not be read and were put aside: \((error as? Stored.Problem).map { "\($0)" } ?? "no access", privacy: .public)")
+            }
         }
-        guard let data = store.read(legacyAccount),
-              let endpoint = try? JSONDecoder().decode(DiriClient.Endpoint.self, from: data)
-        else { return [] }
+        guard let data = store.read(legacyAccount) else { return [] }
+        guard let endpoint = try? migrate0To1(Stored.decode(EndpointV0.self, from: data)) else {
+            Stored.log.error("the first paired Mac could not be read")
+            return []
+        }
         let migrated = [Gateway(name: Gateway.provisionalName(for: endpoint), endpoint: endpoint)]
         // The old slot is only removed once the new one is safely written, so
         // a failed write cannot unpair the phone.
@@ -89,11 +112,55 @@ enum GatewayStore {
         return migrated
     }
 
+    private static func read(_ data: Data, from store: SecretStore) throws -> [Gateway] {
+        switch try Stored.version(of: data) {
+        case 0:
+            let gateways = try Stored.decode([GatewayV0].self, from: data).map(migrate0To1)
+            // Not written: the old list is still there and is read again next time.
+            store.write(listAccount, try Stored.checked(gateways, encode: encode) { try Stored.decode(V1.self, from: $0).gateways })
+            return gateways
+        case 1: return try Stored.decode(V1.self, from: data).gateways
+        case let version where version > schemaVersion: throw Stored.Problem.newer(version)
+        case let version: throw Stored.Problem.unreadable("version \(version)")
+        }
+    }
+
+    private static func encode(_ gateways: [Gateway]) throws -> Data {
+        try JSONEncoder().encode(V1(gateways: gateways))
+    }
+
     @discardableResult
     static func save(_ gateways: [Gateway], to store: SecretStore) -> Bool {
-        if gateways.isEmpty { return store.write(listAccount, nil) }
-        guard let data = try? JSONEncoder().encode(gateways) else { return false }
+        if gateways.isEmpty {
+            store.write(unreadableAccount, nil)
+            return store.write(listAccount, nil)
+        }
+        guard let data = try? encode(gateways) else { return false }
         return store.write(listAccount, data)
+    }
+
+    // MARK: Version 0, frozen
+
+    /// The list as written before it had a version: a bare array of these.
+    /// Neither type ever changes.
+    struct GatewayV0: Codable {
+        var id: String
+        var name: String
+        var endpoint: EndpointV0
+    }
+
+    /// Also what `legacyAccount` holds.
+    struct EndpointV0: Codable {
+        var baseURL: URL
+        var token: String
+    }
+
+    static func migrate0To1(_ old: GatewayV0) -> Gateway {
+        Gateway(id: old.id, name: old.name, endpoint: migrate0To1(old.endpoint))
+    }
+
+    private static func migrate0To1(_ old: EndpointV0) -> DiriClient.Endpoint {
+        .init(baseURL: old.baseURL, token: old.token)
     }
 
     /// Adds a newly paired gateway, or refreshes the token of one already

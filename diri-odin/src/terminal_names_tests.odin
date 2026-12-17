@@ -226,7 +226,7 @@ test_term_fg_tick_debounce :: proc(t: ^testing.T) {
 	testing.expect_value(t, ts.tn.checks, u32(1))
 
 	// Idle: no output, no input -> no syscalls, however many frames run.
-	for i in 0 ..< 50 do _ = term_fg_tick(ts, 1.0 + f32(i) * 0.1)
+	for i in 0 ..< 50 do _ = term_fg_tick(ts, 1.0 + f64(i) * 0.1)
 	testing.expect_value(t, ts.tn.checks, u32(1))
 
 	// Output burst: at most one inspection per debounce window, plus the trailing one.

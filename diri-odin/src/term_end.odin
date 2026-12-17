@@ -239,7 +239,7 @@ term_end_attach_remote :: proc(ts: ^Term_Session, rec: ^Remote_Record) {
 term_end_row_ended :: proc(app: ^App_State, idx: int) -> bool {
 	if idx < 0 || idx >= app.agent_count do return false
 	a := &app.agents[idx]
-	if a.kind != .Terminal do return false
+	if row_kind(a) != .Terminal do return false
 	if remote_agent_is(a) {
 		ri := remote_record_index(remote_agent_sid(a))
 		return ri >= 0 && g_remote.records[ri].end_kind != .None
@@ -252,7 +252,7 @@ term_end_row_ended :: proc(app: ^App_State, idx: int) -> bool {
 term_end_card_line :: proc(app: ^App_State, idx: int) -> string {
 	if idx < 0 || idx >= app.agent_count do return ""
 	a := &app.agents[idx]
-	if a.kind != .Terminal do return ""
+	if row_kind(a) != .Terminal do return ""
 	loc := app.locale
 	if remote_agent_is(a) {
 		ri := remote_record_index(remote_agent_sid(a))
@@ -340,7 +340,7 @@ term_end_tick :: proc(app: ^App_State) {
 	remote_end_drain(app)
 	for ai := 0; ai < app.agent_count; ai += 1 {
 		a := &app.agents[ai]
-		if a.kind != .Terminal do continue
+		if row_kind(a) != .Terminal do continue
 		ts := app_term_for_agent(app, ai)
 		if ts == nil do continue
 		if ts.remote && ts.end.user_input && !ts.end.input_noted {
@@ -420,11 +420,7 @@ g_term_end_hold: bool // benches keep an ended pane to read its final screen
 term_end_close_row :: proc(app: ^App_State, idx: int) {
 	if idx < 0 || idx >= app.agent_count do return
 	a := &app.agents[idx]
-	if a.kind == .Terminal && a.term_slot >= 0 && a.term_slot < MAX_TERM_SESSIONS && app.terms[a.term_slot] != nil {
-		term_session_destroy(app.terms[a.term_slot])
-		app.terms[a.term_slot] = nil
-		a.term_slot = -1
-	}
+	if row_kind(a) == .Terminal do row_release(app, a)
 	one: [1]Sbsel_Id
 	sbsel_id_set(&one[0], agent_id(a))
 	sbc_keep_drafts(app, one[:])

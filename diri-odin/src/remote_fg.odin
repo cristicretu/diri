@@ -87,7 +87,7 @@ remote_fgs_destroy :: proc(cn: ^Remote_Conn) {
 }
 
 // term_fg_tick for a remote terminal: applies the host's latest report. True when it changed.
-remote_fg_tick :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
+remote_fg_tick :: proc(ts: ^Term_Session, now_sec: f64) -> bool {
 	gen := sync.atomic_load(&g_remote_fg_gen)
 	li := -1
 	for l, i in g_remote.links do if l.app_fd == ts.master_fd { li = i; break }
@@ -109,7 +109,7 @@ remote_fg_tick :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
 }
 
 // Same bookkeeping as term_fg_tick after a local inspection.
-remote_fg_apply :: proc(ts: ^Term_Session, pid: i32, exe: string, argv: []string, cwd: string, now_sec: f32) -> (changed: bool) {
+remote_fg_apply :: proc(ts: ^Term_Session, pid: i32, exe: string, argv: []string, cwd: string, now_sec: f64) -> (changed: bool) {
 	fg := &ts.tn
 	p := term_prog_classify(exe, argv)
 	prev_checked := fg.checked_sec

@@ -103,7 +103,7 @@ test_row_refs_follow_their_session_frames :: proc(t: ^testing.T) {
 	sc_frame(Event{kind = .Mouse_Move, x = dx, y = dy})
 	sc_frame(Event{kind = .Mouse_Down, x = dx, y = dy, key = Key_Code(1)})
 	for k in 1 ..= 4 do sc_frame(Event{kind = .Mouse_Move, x = dx, y = dy + f32(k) * 2})
-	testing.expect(t, g_app.sb_drag.active)
+	testing.expect(t, sb_drag_active(&g_app.sb_drag))
 	rr_new_session("s-k")
 	sc_settle(3)
 	testing.expect(t, find_agent_idx_by_id(&g_app, "s-k") < 0, "rows hold still under the pointer")

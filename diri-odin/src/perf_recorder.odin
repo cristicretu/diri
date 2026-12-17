@@ -350,12 +350,12 @@ perf_frame_end :: proc(app: ^App_State, width, height: f32, quads: i32) {
 	f.chat_scroll = app.chat_scroll.offset
 	f.sb_scroll = app.sidebar_scroll.offset
 	f.overlay = app.beh.overlay_count > 0
-	f.sb_drag = app.sb_drag.active
+	f.sb_drag = sb_drag_active(&app.sb_drag)
 	f.view = .Home
 	if app.onboarding.active {
 		f.view = .Onboarding
 	} else if app.active_agent >= 0 && app.active_agent < app.agent_count {
-		#partial switch app.agents[app.active_agent].kind {
+		#partial switch row_kind(&app.agents[app.active_agent]) {
 		case .Terminal: f.view = .Terminal
 		case .Browser:  f.view = .Browser
 		case .Note:     f.view = .Note
@@ -617,7 +617,7 @@ perf_snapshot_for_drop :: proc(f: ^Perf_Frame, now_ms: f64) -> string {
 		g_perf.snap_seen_n += 1
 	}
 
-	tmp := Store_State{version = st.version, prefs = st.prefs, groups = st.groups}
+	tmp := Store_State{prefs = st.prefs, groups = st.groups}
 	tmp.threads = make([dynamic]Store_Thread, 0, len(st.threads), context.temp_allocator)
 	for &t, i in st.threads {
 		c := t

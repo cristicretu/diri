@@ -153,7 +153,7 @@ test_pi_models_probe_parse_and_catalog :: proc(t: ^testing.T) {
 	ids := make([dynamic]string, 0, 4, context.temp_allocator)
 	for e in entries do append(&ids, e.id)
 	testing.expect(t, slice.contains(ids[:], "acp:pi"), "pi detected in catalog")
-	testing.expect_value(t, acp_logo_for_model("acp:pi"), i32(2))
+	testing.expect_value(t, acp_logo_for_model("acp:pi"), Logo_Kind.Pi)
 	testing.expect_value(t, acp_label_for_model("acp:pi"), "Pi")
 }
 

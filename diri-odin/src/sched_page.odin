@@ -57,7 +57,7 @@ Sched_View :: struct {
 	page:          Sched_Page,
 	page_id:       [64]u8,
 	page_id_len:   int,
-	wait_until:    f32, // just made: the daemon's list may not have it yet
+	wait_until:    f64, // just made: the daemon's list may not have it yet
 	from:          Sched_From,
 	from_tid:      [64]u8,
 	from_tid_len:  int,
@@ -124,9 +124,8 @@ page_enter :: proc(app: ^App_State) {
 	save_current_scroll_positions(app)
 	thread_draft_leave(app) // thread_drafts.odin
 	home_draft_leave(app)
-	app.active_agent = -1
+	_ = app_set_active(app, -1)
 	app.split_home_draft = 0
-	app_set_active_thread_id(app, "")
 	app.words_sel = {}
 	app.mention_popup.open = false
 	app.beh.focused_id = ID_NONE
@@ -237,7 +236,7 @@ sched_page_draw :: proc(dl: ^Draw_List, app: ^App_State, sheet: Rect, top: f32, 
 	old := clip_push(dl, sheet)
 	defer dl.clip = old
 
-	live := !blocked && g_sched_list.d1_stage == .Closed && !sched_ed_popup_open()
+	live := !blocked && !sched_d1_asking() && !sched_ed_popup_open()
 	pad: f32 = sheet.w < 560 ? 20 : 32
 	w := min(SCHED_PAGE_W, sheet.w - pad * 2)
 	x := sheet.x + (sheet.w - w) * 0.5
@@ -289,10 +288,11 @@ sched_page_draw :: proc(dl: ^Draw_List, app: ^App_State, sheet: Rect, top: f32, 
 	// Content
 	u.in_head = false
 	vp := u.view_r
-	u.sa.offset = clamp(u.sa.offset, 0, max(0, u.sa.content_h - vp.h))
+	scroll_area_clamp(&u.sa, vp.h)
+	moving := scroll_area_step(&u.sa, vp.h, dt)
 	dl.clip = rect_intersect(old.w > 0 ? old : sheet, vp)
 	fade := scroll_fade_push(dl, vp, u.sa.offset, u.sa.content_h)
-	y := vp.y + 8 - u.sa.offset
+	y := vp.y + 8 - scroll_shown(&u.sa)
 	h: f32
 	a: bool
 	#partial switch u.page {
@@ -304,9 +304,10 @@ sched_page_draw :: proc(dl: ^Draw_List, app: ^App_State, sheet: Rect, top: f32, 
 	u.sa.content_h = h + 48
 	dl.fade = fade
 	dl.clip = sheet
+	anim |= moving
 	anim |= draw_overlay_scrollbar(dl, vp, &u.sa, mx, my, th, dt)
 	if u.page == .Edit do anim |= sched_ed_popup_draw(dl, app, sheet, th, mx, my, now, dt)
-	sched_d1_prompt_draw(dl, sheet, loc, th, mx, my) // sched_list.odin
+	sched_d1_prompt_draw(dl, sheet, loc, th, mx, my) // diri1_sched_ask.odin
 	return
 }
 
@@ -459,7 +460,7 @@ detail_draw :: proc(dl: ^Draw_List, app: ^App_State, si: int, x, y0, w: f32, vp:
 }
 
 sched_page_cursor :: proc(app: ^App_State, x, y: f32) -> Cursor_Kind {
-	if g_sched_list.d1_stage != .Closed do return .Arrow
+	if sched_d1_asking() do return .Arrow
 	if sched_ed_popup_open() do return .Arrow
 	h := sched_hit_at(x, y)
 	if h.act == .None do return .Arrow
@@ -507,7 +508,7 @@ sched_event :: proc(app: ^App_State, ev: Event) -> bool {
 		sched_ed_popup_close()
 		return false
 	}
-	if sched_d1_event(app, ev) do return true // sched_list.odin
+	if sched_d1_event(app, ev) do return true // diri1_sched_ask.odin
 	inside := rect_contains(u.sheet_r, ev.x, ev.y)
 
 	#partial switch ev.kind {
@@ -542,7 +543,7 @@ sched_event :: proc(app: ^App_State, ev: Event) -> bool {
 	case .Scroll:
 		if !inside do return false
 		if u.page == .Edit && sched_ed_wheel(ev) do return true
-		scroll_area_wheel(&u.sa, ev.dy, u.view_r.h)
+		scroll_area_wheel(&u.sa, ev.dy, u.view_r.h, ev.phase)
 		g_sched_list.keys = false
 		return true
 
@@ -606,7 +607,7 @@ act :: proc(app: ^App_State, h: Sched_Hit) {
 	case .Delete_No:
 	case .Delete_Yes:
 		sched_send_simple(app, "sched_delete", id)
-		if si >= 0 && app.client.connected { // gone at once; the next sched_state confirms
+		if si >= 0 && daemon_client_connected(&app.client) { // gone at once; the next sched_state confirms
 			copy(u.list[si:], u.list[si + 1:])
 			u.list = u.list[:len(u.list) - 1]
 			u.version += 1

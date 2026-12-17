@@ -120,7 +120,7 @@ g_sched_ed: Sched_Ed
 put_field :: proc(f: ^Text_Field, s: string) {
 	b := field_bytes(f)
 	f.len = copy(b, s)
-	f.cursor, f.sel_anchor, f.select_all = f.len, -1, false
+	f.cursor, f.sel_anchor = f.len, -1
 	f.cursor_active = true
 	f.marked_len = 0
 }
@@ -448,10 +448,7 @@ focus :: proc(to: Ed_Focus) {
 	if e.focus == .Date || e.focus == .Time || e.focus == .Every do write_times(g_app.locale)
 	e.focus = to
 	if to != .Prompt {
-		if f := field_for(to); f != nil && f.len > 0 { // the next thing typed replaces it
-			f.sel_anchor, f.cursor, f.select_all = 0, f.len, true
-			f.cursor_active = true
-		}
+		if f := field_for(to); f != nil do field_select_all(f) // the next thing typed replaces it
 	}
 }
 
@@ -814,8 +811,14 @@ toggle_day :: proc(d: int) {
 sched_ed_wheel :: proc(ev: Event) -> bool {
 	e := &g_sched_ed
 	if e.pop == .None || !rect_contains(e.pop_r, ev.x, ev.y) do return false
-	if e.pop == .Model do model_picker_wheel(e.pop_r, model_catalog_slice(), ev.dy, true)
-	if e.pop == .Time || e.pop == .Repeat do e.list.scroll = clamp(e.list.scroll - ev.dy, 0, ff_list_max_scroll(&e.list, e.pop_r.h))
+	if e.pop == .Model do model_picker_wheel(e.pop_r, model_catalog_slice(), ev.x, ev.y, ev.dy, true)
+	if e.pop == .Time || e.pop == .Repeat {
+		e.list.scroll = clamp(e.list.scroll - ev.dy, 0, ff_list_max_scroll(&e.list, e.pop_r.h))
+		if i := ff_list_at(&e.list, e.pop_r, ev.x, ev.y); i >= 0 {
+			e.list.at = i
+			e.pop_nav = true
+		}
+	}
 	return true
 }
 
@@ -831,7 +834,7 @@ sched_ed_move :: proc(app: ^App_State, ev: Event) {
 	if e.drag != .None {
 		if f := field_for(e.drag); f != nil {
 			at := index_at(e.drag, ev.x, ev.y)
-			f.cursor, f.sel_anchor, f.cursor_active, f.select_all = at, at == e.anchor ? -1 : e.anchor, true, false
+			f.cursor, f.sel_anchor, f.cursor_active = at, at == e.anchor ? -1 : e.anchor, true
 		}
 		return
 	}
@@ -904,7 +907,7 @@ sched_ed_press :: proc(app: ^App_State, ev: Event) -> bool {
 	case ev.kind == .Right_Mouse_Down: field_move_cursor(tf, at, false)
 	case clicks >= 2:
 		lo, hi := text_unit_range(field_str(tf), at, clicks) // edit_commands.odin
-		tf.sel_anchor, tf.cursor, tf.cursor_active, tf.select_all = lo, hi, true, false
+		tf.sel_anchor, tf.cursor, tf.cursor_active = lo, hi, true
 	case ev.mods & MOD_SHIFT != 0: field_move_cursor(tf, at, true)
 	case (f == .Date || f == .Time || f == .Every) && fresh: // a first click selects it all: typing replaces it
 	case:
@@ -1081,14 +1084,14 @@ sched_ed_draw :: proc(dl: ^Draw_List, app: ^App_State, x, y0, w: f32, vp: Rect, 
 }
 
 @(private = "file")
-select_draw :: proc(dl: ^Draw_List, f: Ed_Focus, r: Rect, label: string, open, live: bool, mx, my: f32, th: ^Theme, logo: i32 = -1) {
+select_draw :: proc(dl: ^Draw_List, f: Ed_Focus, r: Rect, label: string, open, live: bool, mx, my: f32, th: ^Theme, logo: Logo_Kind = .None) {
 	e := &g_sched_ed
 	e.ctl[f] = r
 	sched_hit(.Field, r, int(f))
 	hov := live && rect_contains(r, mx, my)
 	ff_field_box(dl, r, open, hov, th)
 	x := r.x + 12
-	if logo >= 0 {
+	if logo != .None {
 		draw_agent_logo(dl, logo, x + 7, r.y + r.h * 0.5, 14, agent_logo_tint(logo, th))
 		x += 22
 	}

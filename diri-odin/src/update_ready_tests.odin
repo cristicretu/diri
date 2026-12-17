@@ -6,16 +6,16 @@ import "../sysport/posix"
 import "core:testing"
 
 @(private = "file")
-un_t_in :: proc(staged: string, now: f32) -> Un_In {
+un_t_in :: proc(staged: string, now: f64) -> Un_In {
 	return {staged = staged, now = now, key = true, clear = true, settled = true}
 }
 
 // Steps 10 times a second from `from` to `to`; true when the updater was told to install.
 @(private = "file")
-un_t_run :: proc(n: ^Update_Note, in_: Un_In, from, to: f32) -> (asked: bool) {
+un_t_run :: proc(n: ^Update_Note, in_: Un_In, from, to: f64) -> (asked: bool) {
 	i := in_
 	for k in 0 ..= int((to - from) * 10 + 0.5) {
-		i.now = from + f32(k) * 0.1
+		i.now = from + f64(k) * 0.1
 		_, install := un_step(n, i)
 		asked ||= install
 	}
@@ -50,7 +50,7 @@ test_update_note_arrives_opens_once_and_is_put_off :: proc(t: ^testing.T) {
 	un_act(&n, .Later, 12)
 	testing.expect_value(t, n.phase, Un_Phase.Small)
 	wake, _ = un_step(&n, un_t_in("2.0.1", 12))
-	testing.expect_value(t, wake, f32(0))
+	testing.expect_value(t, wake, 0)
 	asked := un_t_run(&n, un_t_in("2.0.1", 0), 12, 400)
 	testing.expect(t, n.phase == .Small && !asked, "put off: it stays the entry")
 
@@ -73,7 +73,7 @@ test_update_note_waits_for_a_good_moment :: proc(t: ^testing.T) {
 	testing.expect_value(t, n.phase, Un_Phase.Small)
 	testing.expect(t, !un_was_shown(&n), "not counted as seen")
 	wake, _ := un_step(&n, away)
-	testing.expect_value(t, wake, f32(0))
+	testing.expect_value(t, wake, 0)
 	_ = un_t_run(&n, un_t_in("2.0.1", 0), 30, 30.6)
 	testing.expect_value(t, n.phase, Un_Phase.Open)
 
@@ -114,7 +114,7 @@ test_update_note_restart_and_failed_restart :: proc(t: ^testing.T) {
 	un_act(&n, .Restart, 2.2) // a second click does nothing
 	times := 0
 	for k in 0 ..< 60 {
-		_, again := un_step(&n, un_t_in("2.0.1", 2.2 + f32(k) * 0.1))
+		_, again := un_step(&n, un_t_in("2.0.1", 2.2 + f64(k) * 0.1))
 		if again do times += 1
 	}
 	testing.expect_value(t, times, 1)

@@ -565,7 +565,20 @@ static void read_refresh(bool any_monitor) {
 }
 static void seen_again(void) { g_gfx_min_frame_ms = 0; diri_os_request_render(); } // the next Present says whether it is still covered
 
+static LRESULT CALLBACK handle(HWND hwnd, UINT m, WPARAM wp, LPARAM lp);
+
+// Posted input carries when it happened (GetMessageTime, GetTickCount's clock); the rest is now.
 static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
+    double was = g_plat_event_s;
+    bool input = (m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) || (m >= WM_KEYFIRST && m <= WM_KEYLAST);
+    DWORD age = input ? GetTickCount() - (DWORD)GetMessageTime() : 0;
+    g_plat_event_s = input ? (plat_now_ms() - (age < 10000 ? age : 0)) / 1000.0 : 0;
+    LRESULT r = handle(hwnd, m, wp, lp);
+    g_plat_event_s = was;
+    return r;
+}
+
+static LRESULT CALLBACK handle(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     if (!g_hwnd) g_hwnd = hwnd;
     switch (m) {
     case WM_NCCALCSIZE: {

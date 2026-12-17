@@ -21,7 +21,7 @@ import "core:testing"
 
 OPEN_LINK_MAX :: 4096
 // Waits this long for the daemon after a cold start by a link; then the app runs it itself.
-OPEN_WAIT_DAEMON_S :: f32(6)
+OPEN_WAIT_DAEMON_S :: 6
 
 @(private = "file")
 OPEN_TELNET := [3]string{"/opt/homebrew/bin/telnet", "/usr/local/bin/telnet", "/usr/bin/telnet"}
@@ -322,7 +322,7 @@ g_open_cwd: string // where that terminal starts
 // Per frame: one queue check in the platform layer.
 open_handler_tick :: proc(app: ^App_State) {
 	if app.onboarding.active do return // opens behind the welcome otherwise
-	if len(g_dterm_sock) > 0 && !app.client.connected && app.elapsed_sec < OPEN_WAIT_DAEMON_S do return
+	if len(g_dterm_sock) > 0 && !daemon_client_connected(&app.client) && app.elapsed_sec < OPEN_WAIT_DAEMON_S do return
 	buf: [OPEN_LINK_MAX + 1]u8
 	for _ in 0 ..< 16 {
 		n := diri_os_take_open(raw_data(buf[:]), i32(len(buf)))

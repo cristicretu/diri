@@ -884,10 +884,9 @@ test_mcpx_ask_notify_bridge :: proc(t: ^testing.T) {
 	append(&app.client.state.threads, Store_Thread{id = strings.clone("t-chat"), title = strings.clone("Triage the support inbox"), model_id = strings.clone("claude-opus-5-5")})
 	app.agent_count = 2
 	set_id :: proc(a: ^Agent_Thread, id: string) {a.id_len = copy(a.id_buf[:], id)}
-	app.agents[0].kind = .Chat
+	app.agents[0].data = Chat_Data{}
 	set_id(&app.agents[0], "t-chat")
-	app.agents[1].kind = .Terminal
-	app.agents[1].term_agent = .Codex
+	app.agents[1].data = Terminal_Data{agent = .Codex}
 	set_id(&app.agents[1], "dt-term")
 
 	n: Mcpx_Ask_Notify

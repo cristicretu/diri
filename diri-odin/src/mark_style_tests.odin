@@ -27,12 +27,12 @@ mk_app :: proc(tier: Size_Tier) -> ^App_State {
 	titles := [6]string{"Cache the tile renderer", "Retry uploads that time out without losing their place", "Export to CSV", "Trim the bundle", "Draft release notes", "Profile cold start"}
 	now := diri_now_unix()
 	for title, i in titles {
-		app.agents[i] = Agent_Thread{group = 0, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = now - i64(i) * 4000, is_thinking = i < 3}
+		app.agents[i] = Agent_Thread{group = 0, sort_ts = now - i64(i) * 4000, turn = i < 3 ? .Working : .Idle}
 		a := &app.agents[i]
 		a.id_len = copy(a.id_buf[:], fmt.tprintf("mk-%d", i))
 		a.title_len = copy(a.title_buf[:], title)
 	}
-	app.agents[4].has_reply = true
+	app.agents[4].unread = .Reply
 	app.agent_count = len(titles)
 	app.active_agent = 0
 	app.prev_active_agent = -1

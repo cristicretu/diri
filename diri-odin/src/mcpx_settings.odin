@@ -13,8 +13,6 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 
-SETTINGS_TAB_MCP :: 11
-
 MCPX_UI_ROWS :: 32
 
 Mcpx_Ui_Server :: struct {
@@ -611,7 +609,7 @@ mcpx_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 	_ = clip_push(dl, vp)
 	old_fade := scroll_fade_push(dl, vp, sa.offset, sa.content_h)
 
-	y := pane.y + 62 - sa.offset
+	y := pane.y + 62 - scroll_shown(sa)
 	add_lbl := mtr(loc, .Add)
 	p.add_r = Rect{px, y, measure_text(add_lbl, 13.5, .Regular) + 32, 30}
 	draw_ff_button(dl, p.add_r, add_lbl, .Outline, th, .Compact, (live && rect_contains(p.add_r, mx, my)) || p.add_open, false, false)
@@ -716,7 +714,7 @@ mcpx_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 
 	dl.fade = old_fade
 	dl.clip = old_clip
-	sa.content_h = y + 12 - vp.y + sa.offset
+	sa.content_h = y + 12 - vp.y + scroll_shown(sa)
 	if over := max(0, sa.content_h - vp.h); sa.offset > over {
 		sa.offset = over
 		anim = true
@@ -826,7 +824,7 @@ rename_start :: proc(i: int) {
 	if s == nil do return
 	field_clear(&g_mcpx_fields[3])
 	field_append_text(&g_mcpx_fields[3], s.name)
-	g_mcpx_fields[3].select_all = true
+	field_select_all(&g_mcpx_fields[3])
 	p.rename_row = i
 	p.focus = 3
 }
@@ -945,8 +943,7 @@ mcpx_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 
 @(private = "file")
 on_page :: proc(app: ^App_State) -> bool {
-	top, ok := behavior_top_overlay(&app.beh)
-	return ok && top.id == ID_SETTINGS_DIALOG && app.settings_tab == SETTINGS_TAB_MCP
+	return app.settings_tab == .Mcp && settings_on_top(app)
 }
 
 // Esc closes a menu, the rename, then the form, before it closes Settings.

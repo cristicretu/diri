@@ -127,3 +127,40 @@ test_mention_project_files_list :: proc(t: ^testing.T) {
 	testing.expect(t, found, "lists the project's files")
 	for p in paths do testing.expect(t, strings.index_byte(p, ' ') < 0, "no paths with spaces (they can't be tokens)")
 }
+
+// What a candidate is comes from its payload, and what picking it writes comes from there too.
+@(test)
+test_mention_payload_decides_what_picking_does :: proc(t: ^testing.T) {
+	file: Mention_File
+	file.path_len = copy(file.path_buf[:], "src/main.odin")
+	spec := model_spec_by_id("claude-opus-5-5")
+	Want :: struct {
+		payload: Mention_Payload,
+		kind:    Mention_Candidate_Kind,
+		handle:  string,
+		text:    string, // "" : not what this is about
+	}
+	for w in ([?]Want{
+		{Mention_Agent{model = spec}, .Agent, "@Opus", "ask @Opus "},
+		{file, .File, "main.odin", "ask @src/main.odin "},
+		{Mention_Thread{}, .Thread, "Auth", ""},
+		{Mention_Project{}, .Project, "api", ""},
+		{Mention_PR{number = 42, state = .Merged}, .PR, "#42", ""},
+		{Mention_Command{}, .Command, "/review", ""},
+	}) {
+		c := Mention_Candidate{payload = w.payload}
+		c.handle_len = copy(c.handle_buf[:], w.handle)
+		testing.expect_value(t, mention_candidate_kind(&c), w.kind)
+		if len(w.text) == 0 do continue
+		f: Text_Field
+		_ = field_append_text(&f, "ask @m", false)
+		st := new(Mention_Popup_State)
+		defer free(st)
+		st.open, st.trigger_start, st.trigger_end, st.candidate_count = true, 4, 6, 1
+		st.candidates[0] = c
+		testing.expect(t, mention_apply_completion(&f, st))
+		testing.expect_value(t, field_str(&f), w.text)
+	}
+	blank: Mention_Candidate
+	testing.expect_value(t, mention_candidate_kind(&blank), Mention_Candidate_Kind.Agent)
+}

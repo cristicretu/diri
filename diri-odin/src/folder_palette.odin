@@ -75,7 +75,6 @@ Folder_Job :: enum u8 {
 }
 
 Folder_Palette_State :: struct {
-	active:        bool,
 	cmd_r:         Rect,
 	home:          string,
 	index_path:    string,
@@ -660,10 +659,7 @@ folder_search :: proc(idx: ^Folder_Index, pinned: []Folder_Pinned, home, query: 
 // ── Palette integration (called from main.odin) ──────────────────────────────
 
 folder_palette_active :: proc(app: ^App_State) -> bool {
-	if g_folders.active && !behavior_is_open(&app.beh, ID_CMD_MENU) {
-		g_folders.active = false
-	}
-	return g_folders.active
+	return cmd_page(&app.beh) == .Folders
 }
 
 folder_palette_ensure_ready :: proc() {
@@ -678,7 +674,6 @@ folder_palette_ensure_ready :: proc() {
 // Switches an open palette to the folders page, or opens the palette on it.
 folder_palette_enter :: proc(app: ^App_State, animate: bool) {
 	folder_palette_ensure_ready()
-	g_folders.active = true
 	g_folders.cache_valid = false
 	field_clear(&app.cmd_field)
 	g_cmd_layout.scroll = 0
@@ -687,14 +682,14 @@ folder_palette_enter :: proc(app: ^App_State, animate: bool) {
 	app.peek_sp.target = 0
 	if behavior_is_open(&app.beh, ID_CMD_MENU) {
 		app.beh.focused_id = ID_CMD_INPUT
-		behavior_set_roving_index(&app.beh, ID_CMD_MENU, 0)
+		cmd_page_set(&app.beh, .Folders)
 		return
 	}
 	if behavior_open_overlay(&app.beh, Overlay_Layer{
 		id = ID_CMD_MENU, kind = .Modal,
 		bounds = g_folders.cmd_r, trigger_id = ID_CMD_TRIG,
 		initial_focus_id = ID_CMD_INPUT,
-		roving_count = 1, roving_index = 0,
+		roving_count = 1, roving_index = 0, cmd_page = .Folders,
 	}) && animate {
 		trigger_overlay_entrance(app)
 	}
@@ -702,7 +697,7 @@ folder_palette_enter :: proc(app: ^App_State, animate: bool) {
 
 // ⌘P: open on the folders page; a second ⌘P closes it.
 folder_palette_toggle :: proc(app: ^App_State) {
-	if behavior_is_open(&app.beh, ID_CMD_MENU) && folder_palette_active(app) {
+	if folder_palette_active(app) {
 		for app.beh.overlay_count > 0 {
 			id, _ := behavior_dismiss_top(&app.beh)
 			if id == ID_CMD_MENU do break
@@ -717,10 +712,9 @@ folder_palette_toggle :: proc(app: ^App_State) {
 }
 
 folder_palette_leave :: proc(app: ^App_State) {
-	g_folders.active = false
 	field_clear(&app.cmd_field)
 	g_cmd_layout.scroll = 0
-	behavior_set_roving_index(&app.beh, ID_CMD_MENU, 0)
+	cmd_page_set(&app.beh, .Root)
 }
 
 // Esc, or Backspace on an empty query, returns to the root ⌘K list. True when consumed.

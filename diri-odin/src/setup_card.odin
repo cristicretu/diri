@@ -1280,35 +1280,35 @@ setup_cards_height_key :: proc(h_in: u64, live: ^Store_Thread, msg_idx: int) -> 
 	return h | 1
 }
 
-// Brand logo ID (atlas) for known integrations, or -1 for generic icons.
-setup_integration_logo :: proc(integration_id, name: string) -> i32 {
+// Brand logo (atlas) for known integrations, or .None for generic icons.
+setup_integration_logo :: proc(integration_id, name: string) -> Logo_Kind {
 	low := strings.to_lower(strings.trim_space(integration_id), context.temp_allocator)
 	switch {
-	case low == "github" || strings.has_prefix(low, "github-"): return 7
-	case low == "slack"  || strings.has_prefix(low, "slack-"):  return 8
-	case low == "linear" || strings.has_prefix(low, "linear-"): return 9
-	case low == "notion" || strings.has_prefix(low, "notion-"): return 10
-	case low == "figma"  || strings.has_prefix(low, "figma-"):  return 11
-	case low == "vercel" || strings.has_prefix(low, "vercel-"): return 12
-	case low == "sentry" || strings.has_prefix(low, "sentry-"): return 13
-	case low == "git"    || strings.has_prefix(low, "git-"):    return 14
+	case low == "github" || strings.has_prefix(low, "github-"): return .GitHub
+	case low == "slack"  || strings.has_prefix(low, "slack-"):  return .Slack
+	case low == "linear" || strings.has_prefix(low, "linear-"): return .Linear
+	case low == "notion" || strings.has_prefix(low, "notion-"): return .Notion
+	case low == "figma"  || strings.has_prefix(low, "figma-"):  return .Figma
+	case low == "vercel" || strings.has_prefix(low, "vercel-"): return .Vercel
+	case low == "sentry" || strings.has_prefix(low, "sentry-"): return .Sentry
+	case low == "git"    || strings.has_prefix(low, "git-"):    return .Git
 	}
 	nlow := strings.to_lower(strings.trim_space(name), context.temp_allocator)
 	switch {
-	case strings.contains(nlow, "github"): return 7
-	case strings.contains(nlow, "slack"):  return 8
-	case strings.contains(nlow, "linear"): return 9
-	case strings.contains(nlow, "notion"): return 10
-	case strings.contains(nlow, "figma"):  return 11
-	case strings.contains(nlow, "vercel"): return 12
-	case strings.contains(nlow, "sentry"): return 13
+	case strings.contains(nlow, "github"): return .GitHub
+	case strings.contains(nlow, "slack"):  return .Slack
+	case strings.contains(nlow, "linear"): return .Linear
+	case strings.contains(nlow, "notion"): return .Notion
+	case strings.contains(nlow, "figma"):  return .Figma
+	case strings.contains(nlow, "vercel"): return .Vercel
+	case strings.contains(nlow, "sentry"): return .Sentry
 	}
-	return -1
+	return .None
 }
 
 @(private = "file")
 setup_draw_icon :: proc(dl: ^Draw_List, c: ^Setup_Card, cx, cy, sz: f32, th: ^Theme, muted: bool) {
-	if lid := setup_integration_logo(c.integration_id, c.name); lid >= 0 {
+	if lid := setup_integration_logo(c.integration_id, c.name); lid != .None {
 		draw_agent_logo(dl, lid, cx, cy, sz, muted ? th.text_muted : agent_logo_tint(lid, th))
 		return
 	}
@@ -1654,27 +1654,27 @@ setup_card_mouse_down :: proc(app: ^App_State, x, y: f32, dlg_r, from: Rect) -> 
 			return true
 		case .Dismiss:
 			c.state = .Dismissed
-			if app.client.connected do _ = daemon_client_setup_card_action(&app.client, tid, cid, "dismiss")
+			if daemon_client_connected(&app.client) do _ = daemon_client_setup_card_action(&app.client, tid, cid, "dismiss")
 			return true
 		case .Cancel:
 			c.state = .Pending
 			replace_str(&c.error_msg, "")
-			if app.client.connected do _ = daemon_client_setup_card_action(&app.client, tid, cid, "cancel")
+			if daemon_client_connected(&app.client) do _ = daemon_client_setup_card_action(&app.client, tid, cid, "cancel")
 			return true
 		case .Primary:
 			open_mcp, preset_key, open_ev, ev_kind, ev_fix := setup_card_needs_settings_form(app, c)
 			if open_mcp {
 				c.state = .Connecting
-				if app.client.connected do _ = daemon_client_setup_card_action(&app.client, tid, cid, "connecting")
-				settings_open_tab(app, SETTINGS_TAB_MCP, dlg_r, from)
+				if daemon_client_connected(&app.client) do _ = daemon_client_setup_card_action(&app.client, tid, cid, "connecting")
+				settings_open_tab(app, .Mcp, dlg_r, from)
 				if len(preset_key) > 0 do mcpx_settings_open_form(preset_key)
 				mcpx_client_get(&app.client, mcpx_active_cwd(app))
 				return true
 			}
 			if open_ev {
 				c.state = .Connecting
-				if app.client.connected do _ = daemon_client_setup_card_action(&app.client, tid, cid, "connecting")
-				settings_open_tab(app, 3, dlg_r, from) // Settings › Events
+				if daemon_client_connected(&app.client) do _ = daemon_client_setup_card_action(&app.client, tid, cid, "connecting")
+				settings_open_tab(app, .Events, dlg_r, from) // Settings › Events
 				if ev_fix >= 0 && ev_fix < len(app.client.events.sources) {
 					events_flow_open_fix(&app.events_view.flow, ev_fix, &app.client.events)
 				} else {
@@ -1685,7 +1685,7 @@ setup_card_mouse_down :: proc(app: ^App_State, x, y: f32, dlg_r, from: Rect) -> 
 			// OAuth MCP install/connect or 1-click Turn on: execute right in-place without leaving chat!
 			c.state = .Connecting
 			replace_str(&c.error_msg, "")
-			if app.client.connected do _ = daemon_client_setup_card_action(&app.client, tid, cid, "run")
+			if daemon_client_connected(&app.client) do _ = daemon_client_setup_card_action(&app.client, tid, cid, "run")
 			return true
 		}
 	}

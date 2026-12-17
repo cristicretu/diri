@@ -545,11 +545,7 @@ test_remote_project_identity_merges_across_machines :: proc(t: ^testing.T) {
 	app.group_count = 2
 	app.groups[0].path_len = copy(app.groups[0].path_buf[:], other)
 	app.groups[1].path_len = copy(app.groups[1].path_buf[:], local)
-	defer {
-		for k in g_remote.origin_cache do delete(k)
-		delete(g_remote.origin_cache)
-		g_remote.origin_cache = nil
-	}
+	defer remote_origins_destroy()
 	testing.expect_value(t, remote_project_for_origin(app, key), local)
 	testing.expect_value(t, remote_project_for_origin(app, "github.com/nobody/nothing"), "")
 
@@ -578,7 +574,7 @@ test_remote_sidebar_children_nest_and_collapse :: proc(t: ^testing.T) {
 	copy(app.groups[0].name_buf[:], "diri"); app.groups[0].name_len = 4
 	now := i64(2_000_000_000)
 	mk :: proc(app: ^App_State, i: int, id, parent: string, ts: i64) {
-		app.agents[i] = Agent_Thread{kind = .Terminal, group = 0, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = ts}
+		app.agents[i] = Agent_Thread{data = Terminal_Data{}, group = 0, sort_ts = ts}
 		a := &app.agents[i]
 		a.id_len = copy(a.id_buf[:], id)
 		a.parent_id_len = copy(a.parent_id_buf[:], parent)
@@ -631,7 +627,7 @@ test_sidebar_tree_collapse_persists_across_relaunch :: proc(t: ^testing.T) {
 		app.group_count = 1
 		copy(app.groups[0].name_buf[:], "diri"); app.groups[0].name_len = 4
 		mk :: proc(app: ^App_State, i: int, kind: Session_Kind, id, parent: string, ts: i64) {
-			app.agents[i] = Agent_Thread{kind = kind, group = 0, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = ts}
+			app.agents[i] = Agent_Thread{data = session_data_empty(kind), group = 0, sort_ts = ts}
 			a := &app.agents[i]
 			a.id_len = copy(a.id_buf[:], id)
 			a.parent_id_len = copy(a.parent_id_buf[:], parent)
@@ -680,9 +676,9 @@ test_sidebar_tree_collapse_persists_across_relaunch :: proc(t: ^testing.T) {
 	copy(c.groups[0].name_buf[:], "diri"); c.groups[0].name_len = 4
 	layout_restore_from_bytes(c, transmute([]u8)string(`{"version":1,"sidebar_open":true,"splits":[],"active":{"home":""},"collapsed_trees":["dt0123456789abcdef","dt0123456789abcdef","",123,null]}`))
 	testing.expect_value(t, c.sbg.tree.count, 1)
-	c.agents[0] = Agent_Thread{kind = .Terminal, group = 0, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = now - 10}
+	c.agents[0] = Agent_Thread{data = Terminal_Data{}, group = 0, sort_ts = now - 10}
 	c.agents[0].id_len = copy(c.agents[0].id_buf[:], "dt0123456789abcdef")
-	c.agents[1] = Agent_Thread{kind = .Terminal, group = 0, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = now - 5}
+	c.agents[1] = Agent_Thread{data = Terminal_Data{}, group = 0, sort_ts = now - 5}
 	c.agents[1].id_len = copy(c.agents[1].id_buf[:], "dtfedcba9876543210")
 	c.agents[1].parent_id_len = copy(c.agents[1].parent_id_buf[:], "dt0123456789abcdef")
 	c.agent_count = 2
@@ -794,43 +790,52 @@ test_remote_checkout_menu_layout :: proc(t: ^testing.T) {
 		delete(g_remote.hosts)
 		delete(g_remote.conns)
 	}
-	app.checkout.branch_count = 3
-	// No hosts: This Mac, Connect a host…, Local, New worktree, 3 branches.
+	defer delete(app.checkout.branches)
+	append(&app.checkout.branches, "main", "fix/a", "fix/b")
+	saved_menu := g_ckm.menu
+	defer g_ckm.menu = saved_menu
+	// Branch: this folder, then the branches.
+	g_ckm.menu = .Branch
 	L := ckm_layout(app)
-	testing.expect_value(t, L.count, 7)
-	testing.expect_value(t, L.rows[0].kind, Ckm_Kind.Machine)
-	testing.expect_value(t, L.rows[1].kind, Ckm_Kind.Connect_Host)
-	testing.expect_value(t, L.rows[2].kind, Ckm_Kind.Checkout)
-	testing.expect_value(t, ckm_initial_index(app, &L), 2)
-	for i in 1 ..< L.count do testing.expect(t, L.rows[i].y >= L.rows[i - 1].y + CKM_ROW_H)
+	testing.expect_value(t, L.count, 4)
+	testing.expect(t, !L.search, "three branches need no search")
+	testing.expect_value(t, ckm_initial_index(app, &L), 0)
+	ckm_execute(app, &L, 2)
+	testing.expect_value(t, app.checkout.mode, Checkout_Mode.New_Worktree)
+	testing.expect_value(t, checkout_selected_branch(&app.checkout), "fix/a")
+	testing.expect_value(t, ckm_initial_index(app, &L), 2) // one choice, one checkmark
+	for i in 1 ..< L.count do testing.expect(t, ckm_row(&L, i).y >= ckm_row(&L, i - 1).y + CKM_ROW_H)
 
+	// Machine: this Mac, the hosts, Connect a host….
 	append(&g_remote.hosts, Remote_Host_Entry{name = "forge"}, Remote_Host_Entry{name = "gpu-box"})
 	append(&g_remote.conns, nil, nil)
+	g_ckm.menu = .Machine
 	L = ckm_layout(app)
-	testing.expect_value(t, L.count, 9)
-	// Picking a host keeps the menu open and replaces the checkout rows with the host's clone.
-	testing.expect(t, ckm_execute(app, &L, 1))
+	testing.expect_value(t, L.count, 4)
+	testing.expect_value(t, ckm_initial_index(app, &L), 0)
+	testing.expect_value(t, L.rows[3].kind, Ckm_Kind.Connect_Host)
+	ckm_execute(app, &L, 1)
 	testing.expect_value(t, g_remote.machine, 1)
-	L = ckm_layout(app)
-	testing.expect_value(t, L.count, 5)
-	testing.expect_value(t, L.rows[4].kind, Ckm_Kind.Remote_Clone)
-	testing.expect_value(t, ckm_initial_index(app, &L), 4)
-	buf: [96]u8
-	testing.expect_value(t, ckm_pill_label(app, buf[:]), "forge") // no link: no branch claimed
-	testing.expect_value(t, ckm_pill_icon(), UI_Icon.Server)
-	testing.expect(t, ckm_execute(app, &L, 0))
+	testing.expect_value(t, ckm_initial_index(app, &L), 1)
+	testing.expect_value(t, remote_machine_label(app), "forge") // no link: no branch claimed
+
+	// The pills share a narrow pane without leaving it.
+	lg := Launchpad_Geom{project_pill_r = {0, 0, 150, 24}, checkout_pill_r = {158, 0, 130, 24}, has_checkout = true}
+	remote_machine_chip_layout(app, &lg, 10, 300)
+	testing.expect(t, lg.project_pill_r.x >= 9.9 && lg.checkout_pill_r.x + lg.checkout_pill_r.w <= 310.1)
+	testing.expect(t, lg.project_pill_r.x + lg.project_pill_r.w < lg.machine_pill_r.x && lg.machine_pill_r.x + lg.machine_pill_r.w < lg.checkout_pill_r.x)
+	ckm_execute(app, &L, 0)
 	testing.expect_value(t, g_remote.machine, 0)
-	testing.expect_value(t, ckm_pill_icon(), UI_Icon.Git_Branch_02)
 }
 
 @(test)
 test_settings_hosts_nav_position :: proc(t: ^testing.T) {
-	seen: [SETTINGS_TAB_COUNT]bool
-	for i in 0 ..< SETTINGS_TAB_COUNT do seen[settings_nav_pos(i)] = true
+	seen: [len(Settings_Tab)]bool
+	for tab in Settings_Tab do seen[settings_nav_pos(tab)] = true
 	for s in seen do testing.expect(t, s)
-	testing.expect_value(t, settings_nav_pos(SETTINGS_TAB_HOSTS), 8)
-	testing.expect_value(t, settings_nav_pos(SETTINGS_TAB_MCP), settings_nav_pos(SETTINGS_TAB_ACCOUNTS) + 1) // MCP servers under Accounts
-	testing.expect_value(t, settings_nav_pos(5), SETTINGS_TAB_COUNT - 1) // About stays last
+	testing.expect_value(t, settings_nav_pos(.Hosts), 8)
+	testing.expect_value(t, settings_nav_pos(.Mcp), settings_nav_pos(.Accounts) + 1) // MCP servers under Accounts
+	testing.expect_value(t, settings_nav_pos(.About), len(Settings_Tab) - 1) // About stays last
 }
 
 @(test)

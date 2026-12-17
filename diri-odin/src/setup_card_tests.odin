@@ -473,12 +473,12 @@ test_setup_card_ui_layout_and_hit_testing :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 
 	saved_has := g_app.client.has_state
-	saved_conn := g_app.client.connected
+	saved_fd := g_app.client.fd
 	saved_threads := g_app.client.state.threads
 	saved_ov := g_app.beh.overlay_count
 	defer {
 		g_app.client.has_state = saved_has
-		g_app.client.connected = saved_conn
+		g_app.client.fd = saved_fd
 		g_app.client.state.threads = saved_threads
 		g_app.beh.overlay_count = saved_ov
 		setup_card_frame_begin()
@@ -511,7 +511,7 @@ test_setup_card_ui_layout_and_hit_testing :: proc(t: ^testing.T) {
 	append(&th_list, Store_Thread{id = "t-ui", messages = msgs, setup_cards = cards})
 
 	g_app.client.has_state = true
-	g_app.client.connected = false // local UI state mutation only, no socket write
+	g_app.client.fd = nil // local UI state mutation only, no socket write
 	g_app.client.state.threads = th_list
 	g_app.beh.overlay_count = 0
 

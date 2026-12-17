@@ -908,7 +908,7 @@ limit_alerts_tick :: proc(app: ^App_State, br: ^Notify_Bridge) {
 	now := diri_now_unix()
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.kind != .Chat || n >= MAX_AGENTS do continue
+		if row_kind(a) != .Chat || n >= MAX_AGENTS do continue
 		dt := app_store_thread_for_agent(app, i)
 		if dt == nil do continue
 		id := agent_id(a)

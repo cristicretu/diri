@@ -258,10 +258,9 @@ test_daemon_tests_never_reach_the_real_daemon :: proc(t: ^testing.T) {
 	creal := strings.clone_to_cstring(real, context.temp_allocator)
 	testing.expect(t, daemon_spawn(creal, creal, creal) != 0, "spawn refused")
 	c: Daemon_Client
-	c.fd = -1
 	c.sock_path = real
 	testing.expect(t, !daemon_client_connect_or_spawn(&c), "the app's connect refused")
-	testing.expect_value(t, c.fd, i32(-1))
+	testing.expect(t, !daemon_client_connected(&c))
 	delete(c.rx_buf)
 }
 

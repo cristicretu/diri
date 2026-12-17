@@ -585,7 +585,7 @@ note_table_refresh_field :: proc(ed: ^Note_Editor_State, i: int) {
 	}
 }
 
-note_table_mouse_down :: proc(ed: ^Note_Editor_State, i: int, ev: Event, elapsed_sec: f32) -> bool {
+note_table_mouse_down :: proc(ed: ^Note_Editor_State, i: int, ev: Event, elapsed_sec: f64) -> bool {
 	if i < 0 || i >= len(ed.doc.blocks) || i >= len(ed.geom) || ed.doc.blocks[i].kind != .Table do return false
 	g := &ed.geom[i]
 	b := &ed.doc.blocks[i]
@@ -651,7 +651,7 @@ note_table_mouse_move :: proc(ed: ^Note_Editor_State, x, y: f32) -> bool {
 	return true
 }
 
-note_table_mouse_up :: proc(ed: ^Note_Editor_State, elapsed_sec: f32) -> bool {
+note_table_mouse_up :: proc(ed: ^Note_Editor_State, elapsed_sec: f64) -> bool {
 	op := &ed.blk.tbl_op
 	if op.kind == .None do return false
 	defer op^ = {}

@@ -74,7 +74,7 @@ Model_Picker :: struct {
 g_picker := Model_Picker{at = -1, hover_k = -1}
 
 model_picker_open_reset :: proc(app: ^App_State) {
-	if models_reload_acp() do app.assistant_mode = model_index_by_id(model_selected_id()) // acp_catalog.odin
+	_ = models_reload_acp() // acp_catalog.odin
 	models_refresh_maybe() // retries missing CLIs on background thread (rate-limited by MODEL_RETRY_SECS)
 	model_picker_open(model_catalog_slice(), model_selected_id())
 }
@@ -467,6 +467,14 @@ model_picker_size :: proc(cat: []Model_Spec, efforts := true) -> (w, h: f32) {
 	return PICKER_W, PICKER_PAD * 3 + PICKER_SEARCH_H + min(list, PICKER_MAX_LIST) + picker_footer_h(cat, efforts)
 }
 
+// Open, or still fading out.
+model_picker_showing :: proc() -> bool {return g_picker.shown}
+
+model_picker_popup_rect :: proc(trigger: Rect, cat: []Model_Spec, width, height: f32) -> Rect {
+	w, h := model_picker_size(cat)
+	return anchor_popup(trigger, w, min(height - 80.0, h), width, height)
+}
+
 @(private = "file")
 picker_list_vp :: proc(popup: Rect, cat: []Model_Spec, efforts: bool) -> Rect {
 	top := popup.y + PICKER_PAD + PICKER_SEARCH_H + PICKER_PAD
@@ -688,9 +696,12 @@ model_picker_click :: proc(popup: Rect, cat: []Model_Spec, x, y: f32, efforts :=
 	return "", true
 }
 
-model_picker_wheel :: proc(popup: Rect, cat: []Model_Spec, dy: f32, efforts := true) {
+// The list moves under a pointer at (x, y): the row now there is the one a click would pick, so it is
+// the one highlighted.
+model_picker_wheel :: proc(popup: Rect, cat: []Model_Spec, x, y, dy: f32, efforts := true) {
 	g_picker.scroll -= dy
 	picker_clamp(popup, cat, efforts, false)
+	if !g_picker.pressed do model_picker_hover(popup, cat, x, y, efforts)
 }
 
 @(private = "file")
@@ -921,7 +932,7 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 		if m.provider == .Acp do m.efforts = acp_model_efforts(m.id)
 		chosen := m.id == sel_id || (m.id == base && len(cur_sub) > 0 && len(g_picker.agent) == 0)
 		logo := m.provider == .Acp ? m.logo_id : model_logo_for_provider(m.provider)
-		if logo >= 0 do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot || chosen ? agent_logo_tint(logo, th) : th.text_muted)
+		if logo != .None do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot || chosen ? agent_logo_tint(logo, th) : th.text_muted)
 		if picker_has_subs(cat, r) {
 			on := hot && mx >= rr.x + rr.w - PICKER_CHEVRON_W && rect_contains(rr, mx, my)
 			draw_ui_icon(dl, .Chevron_Right, rr.x + rr.w - 14, cy, 11.0, on ? th.text : th.text_muted)
@@ -949,7 +960,7 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 		m := model_cli_default_spec(r.prov)
 		chosen := m.id == sel_id
 		logo := model_logo_for_provider(r.prov)
-		if logo >= 0 do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot || chosen ? agent_logo_tint(logo, th) : th.text_muted)
+		if logo != .None do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot || chosen ? agent_logo_tint(logo, th) : th.text_muted)
 		if chosen {
 			draw_check_icon(dl, right - 3, cy, th.text_secondary)
 			right -= 20
@@ -972,7 +983,7 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 		inside := len(g_picker.agent) > 0
 		if !inside {
 			from = cat[r.mi].label // a search result: whose model it is
-			if logo := cat[r.mi].logo_id; logo >= 0 do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot ? agent_logo_tint(logo, th) : th.text_muted)
+			if logo := cat[r.mi].logo_id; logo != .None do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot ? agent_logo_tint(logo, th) : th.text_muted)
 		}
 		chosen := base == cat[r.mi].id && r.sub.id == cur_sub
 		if chosen {

@@ -63,9 +63,9 @@ test_hand_back_lists_what_odin_ran :: proc(t: ^testing.T) {
 	store_state_init(&st)
 	defer store_state_destroy(&st)
 	append(&st.groups, Store_Group{name = strings.clone("app"), path = strings.clone("/w/app")})
-	append(&st.threads, Store_Thread{id = strings.clone("th1"), title = strings.clone("A chat"), last_provider = strings.clone("gemini"), gemini_sid = strings.clone("gem-session-1"), updated_at = 400, group_idx = 0, named = true})
-	append(&st.threads, Store_Thread{id = strings.clone("th2"), title = strings.clone("Nothing sent"), last_provider = strings.clone("claude"), group_idx = 0})
-	append(&st.threads, Store_Thread{id = strings.clone("th3"), title = strings.clone("Same conversation"), last_provider = strings.clone("claude"), claude_sid = strings.clone(HBC2), group_idx = 0})
+	append(&st.threads, Store_Thread{id = strings.clone("th1"), title = strings.clone("A chat"), last_provider = .Gemini, gemini_sid = strings.clone("gem-session-1"), updated_at = 400, group_idx = 0, named = true})
+	append(&st.threads, Store_Thread{id = strings.clone("th2"), title = strings.clone("Nothing sent"), last_provider = .Claude, group_idx = 0})
+	append(&st.threads, Store_Thread{id = strings.clone("th3"), title = strings.clone("Same conversation"), last_provider = .Claude, claude_sid = strings.clone(HBC2), group_idx = 0})
 
 	body, n := hand_back_json(dir, &st, {"sched_x"}, 5000)
 	got := hbt_sessions(body)
@@ -108,8 +108,7 @@ test_hand_back_row_is_not_imported_twice :: proc(t: ^testing.T) {
 	}
 	append(&app.client.state.threads, Store_Thread{id = strings.clone("th1"), archived = true})
 	a := &app.agents[0]
-	a.kind = .Terminal
-	a.term_slot = -1
+	a.data = Terminal_Data{}
 	a.id_len = copy(a.id_buf[:], "dt00000000000000aa")
 	app.agent_count = 1
 
@@ -139,7 +138,7 @@ test_hand_back_row_is_not_imported_twice :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.agent_count, 2)
 	i := find_agent_idx_by_id(app, d1_row_id(d1_sid_hash("odin-th1")))
 	testing.expect(t, i >= 0)
-	if i >= 0 do testing.expect_value(t, string(app.agents[i].term_resume_buf[:app.agents[i].term_resume_len]), HBC3)
+	if i >= 0 do testing.expect_value(t, row_resume_id(&app.agents[i]), HBC3)
 	// One that Odin no longer has comes in like any other.
 	scan_of(app, dir, term, rec("odin-th1", HBC3, ran), rec("odin-dt00000000000000ff", HBC4, ran))
 	testing.expect_value(t, app.agent_count, 3)

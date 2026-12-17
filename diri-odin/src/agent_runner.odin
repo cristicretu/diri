@@ -385,14 +385,16 @@ handoff_write_turns :: proc(sb: ^strings.Builder, t: ^Store_Thread, from: int) {
 	for i := len(t.messages) - 1; i >= from; i -= 1 {
 		m := &t.messages[i]
 		text := strings.trim_space(m.text)
-		if len(text) == 0 && len(m.steps) == 0 do continue
+		if len(text) == 0 && len(m.steps) == 0 && len(m.attachments) == 0 do continue
 		if left <= 0 {
 			skipped += 1
 			continue
 		}
 		one := strings.builder_make(context.temp_allocator)
 		role := m.from_user ? "User" : (len(m.model_id) > 0 ? model_spec_by_id(m.model_id).label : "Assistant")
-		fmt.sbprintf(&one, "%s: %s\n", role, clip(text, min(left, newer < HANDOFF_NEW_COUNT ? HANDOFF_NEW_BYTES : HANDOFF_OLD_BYTES)))
+		// The files go after the clip, so a long message never loses them.
+		clipped := clip(text, min(left, newer < HANDOFF_NEW_COUNT ? HANDOFF_NEW_BYTES : HANDOFF_OLD_BYTES))
+		fmt.sbprintf(&one, "%s: %s\n", role, prompt_with_attachments(clipped, m.attachments[:]))
 		if !m.from_user && len(m.steps) > 0 { // what it did, not only what it said
 			strings.write_string(&one, "(It did: ")
 			first := max(0, len(m.steps) - 12)
@@ -424,13 +426,12 @@ build_effective_prompt :: proc(
 	attachments: []string = nil,
 ) -> string {
 	existing_sid := thread_provider_sid(t, target_provider)
-	target_name := provider_name(target_provider)
 
 	prompt_with_att := prompt_with_attachments(user_prompt, attachments)
 
 	// Count prior messages (exclude the newly appended user prompt & empty assistant placeholder if already pushed)
 	prior_count := len(t.messages)
-	same_provider_resume := len(existing_sid) > 0 && (len(t.last_provider) == 0 || t.last_provider == target_name)
+	same_provider_resume := len(existing_sid) > 0 && (t.last_provider == nil || t.last_provider == target_provider)
 	if prior_count == 0 || same_provider_resume {
 		return strings.clone(prompt_with_att, allocator)
 	}
@@ -456,6 +457,24 @@ build_effective_prompt :: proc(
 	strings.write_string(&sb, "\nCurrent user message:\n")
 	strings.write_string(&sb, prompt_with_att)
 	return strings.to_string(sb)
+}
+
+// The turn's attachments plus those of earlier messages that a prompt names (a handoff), so the
+// agent is given access to every file it is told about. Call before the turn is appended.
+handoff_attachments :: proc(t: ^Store_Thread, attachments: []string, prompts: ..string) -> []string {
+	out := make([dynamic]string, 0, len(attachments) + 4, context.temp_allocator)
+	append(&out, ..attachments)
+	for &m in t.messages {
+		next: for p in m.attachments {
+			if len(p) == 0 do continue
+			for have in out do if have == p do continue next
+			for prompt in prompts do if strings.contains(prompt, p) {
+				append(&out, strings.clone(p, context.temp_allocator))
+				break
+			}
+		}
+	}
+	return out[:]
 }
 
 @(private = "file")
@@ -1065,7 +1084,7 @@ test_mid_thread_model_switch_handoff :: proc(t: ^testing.T) {
 	th := Store_Thread{
 		id            = strings.clone("t-1"),
 		model_id      = strings.clone("claude-haiku-4-5"),
-		last_provider = strings.clone("claude"),
+		last_provider = .Claude,
 		claude_sid    = strings.clone("cl-abc"),
 	}
 	defer store_thread_destroy(&th)
@@ -1086,9 +1105,49 @@ test_mid_thread_model_switch_handoff :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_handoff_keeps_attachments :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	th := Store_Thread{id = strings.clone("t-1"), last_provider = .Gemini, gemini_sid = strings.clone("gm")}
+	defer store_thread_destroy(&th)
+	append(&th.messages, Store_Message{from_user = true, text = strings.clone("why did this happen [Image 1]")})
+	append(&th.messages[0].attachments, strings.clone("/tmp/pasted/a.png"))
+	append(&th.messages, Store_Message{model_id = strings.clone("gemini-4-neon-high")}) // the turn failed
+	append(&th.messages, Store_Message{from_user = true}) // an image and no text
+	append(&th.messages[2].attachments, strings.clone("/tmp/other/b.png"))
+	append(&th.messages, Store_Message{from_user = true, text = strings.repeat("x", HANDOFF_NEW_BYTES * 2)})
+	append(&th.messages[3].attachments, strings.clone("/tmp/pasted/c.png"))
+
+	p := build_effective_prompt(&th, .Claude, "what", context.temp_allocator)
+	testing.expect(t, strings.contains(p, "User: why did this happen [Image 1]\n\n[Attached files]\n1. /tmp/pasted/a.png\n"), p)
+	testing.expect(t, strings.contains(p, "1. /tmp/other/b.png\n"), "a message that is only an image")
+	testing.expect(t, strings.contains(p, "1. /tmp/pasted/c.png\n"), "a clipped message keeps its files")
+	testing.expect(t, strings.has_suffix(p, "\nCurrent user message:\nwhat"), "they are not this message's files")
+
+	// Claude and Gemini may open the folders of the files they were told about, each once.
+	atts := handoff_attachments(&th, {"/tmp/new/d.png"}, p, "")
+	testing.expect_value(t, len(atts), 4)
+	testing.expect_value(t, atts[0], "/tmp/new/d.png")
+	for argv in ([?][dynamic]cstring{
+		build_provider_argv(model_spec_by_id("claude-opus-5-5"), "", p, context.temp_allocator, atts, nil, true),
+		gemini_acp_argv(atts, .Auto_Edit),
+	}) {
+		for dir in ([?]string{"/tmp/new", "/tmp/pasted", "/tmp/other"}) {
+			n := 0
+			for a, i in argv do if a != nil && string(a) == dir && string(argv[i - 1]) == "--add-dir" do n += 1
+			testing.expect_value(t, n, 1)
+		}
+	}
+
+	// Resuming the same agent's own session adds nothing.
+	same := build_effective_prompt(&th, .Gemini, "go on", context.temp_allocator)
+	testing.expect_value(t, same, "go on")
+	testing.expect_value(t, len(handoff_attachments(&th, nil, same)), 0)
+}
+
+@(test)
 test_handoff_keeps_the_newest :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	th := Store_Thread{id = strings.clone("t-1"), last_provider = strings.clone("claude"), claude_sid = strings.clone("cl")}
+	th := Store_Thread{id = strings.clone("t-1"), last_provider = .Claude, claude_sid = strings.clone("cl")}
 	defer store_thread_destroy(&th)
 	long := strings.repeat("é", 4000, context.temp_allocator)
 	for i in 0 ..< 60 {
@@ -1103,8 +1162,7 @@ test_handoff_keeps_the_newest :: proc(t: ^testing.T) {
 	testing.expect(t, len(p) < HANDOFF_BYTES + 2000 && utf8.valid_string(p))
 
 	// Claude comes back: only what Gemini did since.
-	delete(th.last_provider)
-	th.last_provider = strings.clone("gemini")
+	th.last_provider = .Gemini
 	append(&th.messages, Store_Message{from_user = true, text = strings.clone("to gemini")})
 	append(&th.messages, Store_Message{model_id = strings.clone("gemini-4-neon-high"), text = strings.clone("from gemini")})
 	b := build_effective_prompt(&th, .Claude, "back", context.temp_allocator)

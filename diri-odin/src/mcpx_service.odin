@@ -67,7 +67,7 @@ mcpx_boot :: proc(dir: string, sock_path := "") {
 	s.dir = strings.clone(dir)
 	if len(sock_path) > 0 do s.diri_sock = strings.clone(sock_path)
 	s.main_r, s.main_w = mcpx_pipe()
-	_ = mcpx_config_load(dir, &s.cfg)
+	_ = mcpx_config_load(dir, &s.cfg, read = store_open)
 	mcpx_secrets_load(dir, &s.secrets)
 	mcpx_key_load(dir, &s.key, true)
 	s.loaded = true

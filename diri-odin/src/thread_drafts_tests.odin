@@ -17,7 +17,7 @@ td_seed :: proc(app: ^App_State) {
 	}
 	app.agent_count = 4
 	for i in 0 ..< 4 {
-		app.agents[i] = Agent_Thread{group = i / 2, id_len = 2, title_len = 2, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = 100 - i64(i)}
+		app.agents[i] = Agent_Thread{group = i / 2, id_len = 2, title_len = 2, sort_ts = 100 - i64(i)}
 		app.agents[i].id_buf[0] = 't'
 		app.agents[i].id_buf[1] = u8('0' + i)
 		app.agents[i].title_buf[0] = 's'
@@ -339,7 +339,7 @@ test_thread_draft_chips_quotes_images :: proc(t: ^testing.T) {
 	g_app.splits = {}
 	g_app.undo_closed_count = 0
 	g_app.client.has_state = false
-	g_app.client.connected = false
+	g_app.client.fd = nil
 	td_seed(&g_app)
 	defer {
 		clean()
@@ -392,7 +392,7 @@ test_thread_draft_chips_quotes_images :: proc(t: ^testing.T) {
 	start_new_chat_home(app, 0)
 
 	// Picked in a browser tab that has no chat beside it: it joins the draft of the next chat shown.
-	g_app.agents[3].kind = .Browser
+	g_app.agents[3].data = Browser_Data{}
 	select_agent(app, 3)
 	empty(t, app)
 	_ = composer_quote_add("<button>", "example.com", true)

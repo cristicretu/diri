@@ -34,7 +34,7 @@ Agent_Events_UI_State :: struct {
 	todo_dismiss_v:  u64, // ev.version at which user dismissed todos
 	plan_expanded:   bool,
 	plan_dismiss_v:  u64, // ev.version at which user dismissed plan
-	plan_copied_s:   f32, // elapsed_sec until check mark clears
+	plan_copied_s:   f64, // elapsed_sec until check mark clears
 	// Last frame's hit rects
 	todo_card_r:     Rect,
 	todo_toggle_r:   Rect,
@@ -254,7 +254,7 @@ plan_card_draw :: proc(
 	th: ^Theme,
 	mx, my: f32,
 	blocked: bool,
-	now_s: f32,
+	now_s: f64,
 ) -> f32 {
 	g_ae_ui.plan_card_r = {}
 	g_ae_ui.plan_toggle_r = {}
@@ -367,7 +367,7 @@ plan_card_mouse_down :: proc(app: ^App_State, x, y: f32) -> bool {
 	if rect_contains(g_ae_ui.plan_approve_r, x, y) {
 		g_ae_ui.plan_dismiss_v = ev.version
 		if live != nil do agent_events_clear_plan(live.id)
-		if app.client.connected && live != nil {
+		if daemon_client_connected(&app.client) && live != nil {
 			_ = daemon_client_send_prompt(&app.client, live.id, live.group_idx, live.model_id, "Approved. Proceed with the plan.", live.cwd)
 		}
 		return true

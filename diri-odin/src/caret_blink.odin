@@ -27,9 +27,7 @@ CARET_BLINK_STOP_SEC :: 10 * (CARET_ON_SEC + CARET_OFF_SEC)
 CARET_EARLY_SEC :: 0.002 // a wake that fires a hair before its toggle still counts as the toggle
 
 Caret_Blink :: struct {
-	clock_start:   time.Tick,
-	clock_started: bool,
-	now:           f64, // seconds on the caret clock, fixed for the whole frame
+	now:           f64, // the frame's time (frame_clock.odin)
 	reset_at:      f64, // start of the current visible phase
 	window_key:    bool,
 	rects:         [CARET_MAX_PER_FRAME][4]f32, // carets drawn this frame, in draw order
@@ -57,14 +55,6 @@ caret_reset :: proc(cb: ^Caret_Blink) {
 	cb.reset_at = cb.now
 }
 
-caret_clock_now :: proc(cb: ^Caret_Blink) -> f64 {
-	if !cb.clock_started {
-		cb.clock_start = time.tick_now()
-		cb.clock_started = true
-	}
-	return time.duration_seconds(time.tick_since(cb.clock_start))
-}
-
 // Typing, IME composition and clicks restart the visible phase so input never lands on a hidden caret.
 caret_frame_begin_at :: proc(cb: ^Caret_Blink, events: []Event, now: f64, window_key: bool) {
 	cb.now = now
@@ -84,7 +74,7 @@ caret_frame_begin_at :: proc(cb: ^Caret_Blink, events: []Event, now: f64, window
 }
 
 caret_frame_begin :: proc(events: []Event) {
-	caret_frame_begin_at(&g_caret, events, caret_clock_now(&g_caret), diri_os_window_is_key())
+	caret_frame_begin_at(&g_caret, events, g_frame_now, diri_os_window_is_key())
 }
 
 // Every caret drawer asks this before drawing. `r` is the caret rect: a caret that appears or moves
@@ -116,14 +106,16 @@ caret_visible :: proc(x, y, w, h: f32, blink := true, keep_when_inactive := fals
 
 // Seconds until the next blink toggle, or -1 when nothing blinks. Records the wake so a frame that
 // re-runs before the toggle (typing, hover) does not queue another redraw for the same boundary.
-caret_frame_end_in :: proc(cb: ^Caret_Blink) -> (delay_sec: f64, request: bool) {
+// `real_now`: the clock as it stands. A frame is stamped with its vsync, which a busy moment can leave
+// short of a toggle whose wake has already fired: that toggle needs another wake.
+caret_frame_end_in :: proc(cb: ^Caret_Blink, real_now: f64 = 0) -> (delay_sec: f64, request: bool) {
 	if !cb.blinking {
 		cb.wake_at = 0
 		return -1, false
 	}
 	_, next := caret_phase(cb.reset_at, cb.now)
 	delay_sec = max(0.001, next - cb.now)
-	request = cb.wake_at != next
+	request = cb.wake_at != next || real_now >= next
 	if request {
 		cb.wake_at = next
 		cb.wakes += 1
@@ -132,7 +124,7 @@ caret_frame_end_in :: proc(cb: ^Caret_Blink) -> (delay_sec: f64, request: bool) 
 }
 
 caret_frame_end :: proc() {
-	if delay, req := caret_frame_end_in(&g_caret); req {
+	if delay, req := caret_frame_end_in(&g_caret, diri_os_media_time()); req {
 		diri_os_request_render_after(delay * 1000.0)
 	}
 }

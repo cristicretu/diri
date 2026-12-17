@@ -83,12 +83,12 @@ d1_remote_argv :: proc(d1: string, agent: Tui_Agent_Kind, cwd: string) -> []stri
 			else do note = name
 		case .Codex:
 			if len(dir) > 0 do k = "CODEX_HOME"
-			if !d1_resume_args(agent, resume, &cmd) do note = name
+			if !agent_resume_args(agent, resume, &cmd) do note = name
 		case .Aider:
 			append(&cmd, "--restore-chat-history")
 		case:
 			if len(l.rargs) > 0 do append(&cmd, ..l.rargs)
-			else if !d1_resume_args(agent, resume, &cmd) do note = name
+			else if !agent_resume_args(agent, resume, &cmd) do note = name
 		}
 		append(&cmd, ..user[:])
 		if len(note) > 0 do note = fmt.tprintf("Diri 1.0 did not record which %s conversation this was, so this is a new one.", note)

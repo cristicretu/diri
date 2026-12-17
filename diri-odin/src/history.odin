@@ -246,10 +246,13 @@ history_thread_agent :: proc(th: ^Store_Thread) -> Tui_Agent_Kind {
 		if ag, ok := history_acp_agent_kind(th.model_id); ok do return ag
 		return .Generic
 	}
-	switch th.last_provider {
-	case "claude": return .Claude
-	case "codex":  return .Codex
-	case "gemini": return .Gemini
+	if p, answered := th.last_provider.?; answered {
+		switch p {
+		case .Claude: return .Claude
+		case .Codex:  return .Codex
+		case .Gemini: return .Gemini
+		case .Acp: // which agent is in its model
+		}
 	}
 	if len(th.model_id) > 0 do return history_provider_agent(model_spec_by_id(th.model_id).provider)
 	return .Shell
@@ -292,20 +295,20 @@ history_collect_diri_rows :: proc(app: ^App_State, out: ^[dynamic]Hist_Row, allo
 	}
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.kind != .Terminal do continue
-		if a.term_agent == .Shell && a.term_resume_len == 0 do continue
-		if a.dup_hidden do continue // dup_resume.odin
+		if row_kind(a) != .Terminal do continue
+		if row_term_agent(a) == .Shell && len(row_resume_id(a)) == 0 do continue
+		if row_dup_hidden(a) do continue // dup_resume.odin
 		r: Hist_Row
 		r.kind = .Diri_Terminal
 		r.origin = .Tui
-		r.agent = a.term_agent
+		r.agent = row_term_agent(a)
 		r.archived = a.archived
 		r.ts = a.sort_ts
 		r.key = strings.clone(agent_id(a), allocator)
-		r.sid = strings.clone(string(a.term_resume_buf[:a.term_resume_len]), allocator)
+		r.sid = strings.clone(row_resume_id(a), allocator)
 		r.title = strings.clone(agent_title(a, app.locale), allocator)
-		r.cwd = strings.clone(string(a.term_cwd_buf[:a.term_cwd_len]), allocator)
-		r.project = a.term_group_path_len > 0 ? strings.clone(string(a.term_group_path_buf[:a.term_group_path_len]), allocator) : r.cwd
+		r.cwd = strings.clone(row_cwd(a), allocator)
+		r.project = a.project_path_len > 0 ? strings.clone(string(a.project_path_buf[:a.project_path_len]), allocator) : r.cwd
 		append(out, r)
 	}
 }
@@ -565,7 +568,7 @@ history_action_for :: proc(r: ^Hist_Row, alt: bool) -> Hist_Action {
 // `codex resume <id>`. Empty when the agent or id cannot be resumed safely.
 history_resume_argv :: proc(r: ^Hist_Row, allocator := context.temp_allocator) -> []string {
 	argv: [6]cstring
-	n := diri1_build_resume_argv(r.agent, r.sid, &argv, allocator)
+	n := agent_resume_argv(r.agent, r.sid, &argv, allocator)
 	if n < 3 do return nil // no id: that would start a new session, not resume this one
 	out := make([]string, n, allocator)
 	for i in 0 ..< n do out[i] = string(argv[i])

@@ -26,7 +26,7 @@ import "core:strings"
 import "core:sync"
 import "core:testing"
 
-ASK_UI_ADVANCE_DELAY :: f32(0.2) // auto-advance after a single-select pick
+ASK_UI_ADVANCE_DELAY :: 0.2 // auto-advance after a single-select pick
 
 Ask_UI :: struct {
 	key_buf:    [160]u8, // thread id + request id the state belongs to
@@ -39,7 +39,7 @@ Ask_UI :: struct {
 	mine:       bool, // the composer's text is the card's: it was empty since the card came or other text was put in it
 	restore:    bool, // the question's text is not in the composer: put it back once that is empty
 	anim:       FF_Ask_Anim, // Fluid_Hover + submit arrow springs + keyboard highlight
-	advance_at: f32, // elapsed_sec deadline of a pending auto-advance; 0 = none
+	advance_at: f64, // elapsed_sec deadline of a pending auto-advance; 0 = none
 	sent:       bool,
 	hit:        FF_Ask_Hit, // last frame's hit rects
 }
@@ -296,14 +296,14 @@ ask_ui_submit :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask) {
 	for &q, qi in p.questions do answers[qi] = ask_ui_answer_for(u, &q, qi)
 	u.advance_at = 0
 	// Hidden only once the answer is on its way: offline, the card stays to be answered again.
-	if app.client.connected && daemon_client_ask_answer(&app.client, live.id, p.id, answers) {
+	if daemon_client_connected(&app.client) && daemon_client_ask_answer(&app.client, live.id, p.id, answers) {
 		ask_ui_release(app, live.id)
 		u.sent = true
 		// Words typed for a question that was answered with a pick were not sent: they are not lost.
 		f := &app.composer_field
 		for w, qi in u.typed {
 			if len(w) == 0 || len(u.custom[qi]) > 0 do continue
-			f.cursor, f.sel_anchor, f.select_all = f.len, -1, false
+			f.cursor, f.sel_anchor = f.len, -1
 			if f.len > 0 do _ = field_append_text(f, "\n", true)
 			_ = field_append_text(f, w, true)
 		}
@@ -352,7 +352,7 @@ ask_ui_pick :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask, oi: i
 }
 
 ask_ui_dismiss :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask) {
-	if !app.client.connected || !daemon_client_ask_dismiss(&app.client, live.id, p.id) do return
+	if !daemon_client_connected(&app.client) || !daemon_client_ask_dismiss(&app.client, live.id, p.id) do return
 	ask_ui_release(app, live.id)
 	g_ask_ui.sent = true
 	ff_ask_anim_reset(&g_ask_ui.anim)
@@ -406,7 +406,7 @@ ask_ui_placeholder :: proc(app: ^App_State) -> (string, bool) {
 // ⌘↵ commits multi-select.
 ask_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	// The "/" and "@" menu owns arrows, Tab, Enter and Esc while it is open (mention_popup_handle_key).
-	if app.mention_popup.open do return perm_menu_handle_key(app, ev)
+	if app.mention_popup.open do return false
 	if approval_ui_handle_key(app, ev) do return true // approvals_ui.odin: the card nearest the composer answers first
 	if app.beh.overlay_count > 0 do return false
 	live, p := ask_ui_pending(app)
@@ -716,7 +716,7 @@ ask_ui_multi_select_and_layout :: proc(t: ^testing.T, app: ^App_State) {
 	p := &th.pending_ask
 	ask_ui_pick(app, &th, p, 0)
 	ask_ui_pick(app, &th, p, 2)
-	testing.expect_value(t, u.advance_at, f32(0))
+	testing.expect_value(t, u.advance_at, 0)
 	testing.expect_value(t, ask_ui_answer_for(u, &p.questions[0], 0), "Red, Green")
 	ask_ui_pick(app, &th, p, 0)
 	testing.expect_value(t, ask_ui_answer_for(u, &p.questions[0], 0), "Green")
