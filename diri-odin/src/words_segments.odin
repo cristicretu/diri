@@ -124,6 +124,7 @@ words_layout_or_draw_metal :: proc(
 	doc_rtl := words_doc_is_rtl(raw_src)
 	doc_rtl_i8: i8 = doc_rtl ? 1 : 0
 	base_seed := u64(transmute(u32)w) ~ u64(transmute(u32)sm.body_pt) << 20 ~ u64(transmute(u32)sm.code_pt) << 32 ~ (visual_state_rev() << 7) ~ (u64(g_code_font_gen) << 44) ~ (doc_rtl ? (u64(1) << 62) : 0)
+	base_seed ~= g_code_wrap_text ~ code_wrap_rev() * 0xC2B2AE3D27D4EB4F // which blocks wrap (words_code.odin)
 
 	// Fast path for large non-streaming replies: reuse cached segment cuts + content hashes.
 	if !streaming && len(raw_src) >= WORDS_SEGMENT_MIN * 2 {
@@ -171,7 +172,7 @@ words_layout_or_draw_metal :: proc(
 				first := si == 0
 				key := u64(0)
 				if !plan.has_img[si] {
-					seed := base_seed ~ (first ? 1 << 63 : 0)
+					seed := base_seed ~ (first ? 1 << 63 : 0) ~ u64(pos) * 0x9E3779B97F4A7C15
 					key = xxhash.XXH64_hash(plan.hashes[si] ~ xxhash.XXH64_hash(seed)) | 1
 				}
 				e := &g_words_seg_h[key % WORDS_SEG_SLOTS]
@@ -189,7 +190,7 @@ words_layout_or_draw_metal :: proc(
 					wi.segs[wi.seg_count] = Words_Seg_Mark{run = wi.run_count, pos = pos}
 					wi.seg_count += 1
 				}
-				h := words_layout_or_draw_whole(seg_dl, raw_src[pos:end], false, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, first, nil, wide, doc_rtl_i8)
+				h := words_layout_or_draw_whole(seg_dl, raw_src[pos:end], false, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, first, nil, wide, doc_rtl_i8, pos)
 				if key != 0 do e^ = {key, h}
 				y += h
 				pos = end
@@ -207,7 +208,7 @@ words_layout_or_draw_metal :: proc(
 		pos = end
 		key := u64(0) // 0 = don't keep: an image's height changes when it loads, the live tail always does
 		if !(streaming && last) && !strings.contains(src, "![") {
-			seed := base_seed ~ (first ? 1 << 63 : 0)
+			seed := base_seed ~ (first ? 1 << 63 : 0) ~ u64(src_pos) * 0x9E3779B97F4A7C15
 			key = xxhash.XXH3_64_with_seed(transmute([]u8)src, xxhash.XXH64_hash(seed)) | 1
 		}
 		e := &g_words_seg_h[key % WORDS_SEG_SLOTS]
@@ -224,7 +225,7 @@ words_layout_or_draw_metal :: proc(
 			wi.segs[wi.seg_count] = Words_Seg_Mark{run = wi.run_count, pos = src_pos}
 			wi.seg_count += 1
 		}
-		h := words_layout_or_draw_whole(seg_dl, src, streaming && last, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, first, nil, wide, doc_rtl_i8)
+		h := words_layout_or_draw_whole(seg_dl, src, streaming && last, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, first, nil, wide, doc_rtl_i8, src_pos)
 		if key != 0 do e^ = {key, h}
 		y += h
 	}

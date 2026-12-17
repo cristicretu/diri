@@ -81,6 +81,7 @@ chat_msg_height_key :: proc(m: ^Store_Message, col_w, body_pt: f32, live_run, st
 	h = mix(h, steps_open ? 11 : 13)
 	h = mix(h, u64(len(m.asked)) * 17) // answered-question rows (ask_ui.odin)
 	h = mix(h, visual_state_rev()) // Source/Visual toggle on inline visual cards (visual_render.odin)
+	h = mix(h, code_wrap_rev()) // Wrap on code blocks (words_code.odin)
 	h = mix(h, tool_details_rev()) // live tool detail updates (tool_details.odin)
 	h = mix(h, u64(g_code_font_gen)) // custom code font change (term_font.odin)
 	h = mix(h, u64(g_app.locale) << 8 | u64(g_app.size_tier)) // the work log's words and sizes

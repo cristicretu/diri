@@ -87,7 +87,7 @@ para_at :: proc(text: string, w: f32, sm: Size_Metrics, th: ^Theme, y_stop: f32,
 		end := at + words_segment_end(text[at:], 1)
 		if at > 0 do top += h
 		pos = at
-		h = words_layout_or_draw_whole(nil, text[at:end], false, 0, 0, w, sm, th, false, "", "", 0, 0, true, nil, nil, at == 0, nil, {}, rtl)
+		h = words_layout_or_draw_whole(nil, text[at:end], false, 0, 0, w, sm, th, false, "", "", 0, 0, true, nil, nil, at == 0, nil, {}, rtl, at)
 		if (byte_stop >= 0 && end > byte_stop) || (byte_stop < 0 && top + h > y_stop) do return
 		at = end
 	}
@@ -248,7 +248,9 @@ chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^
 	grp_live := cl.split ? -1 : group_live_idx(live)
 	for i in chat_from(live) ..< mi do y += chat_msg_height(app, live, i, cl, grp_live, th).total_h
 	e := chat_msg_height(app, live, mi, cl, grp_live, th)
+	g_code_wrap_text = code_wrap_text_key(live.id, &live.messages[mi]) // its wrapped code blocks (words_code.odin)
 	sub := anchor_sub(an, &live.messages[mi], e, cl.w, cl.w - cl.reply_inset, cl.reply_inset, cl.sm, th)
+	g_code_wrap_text = 0
 	to := y + sub - an.screen_y
 	// The end moves with what grew above, and is exact once the chat is drawn.
 	sa.offset = scroll_anchor_place(&an.at, y + sub - an.sub, max(max_off, sa.content_h + to - an.offset - vp_h))

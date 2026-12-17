@@ -51,6 +51,8 @@ Chat_Follow :: struct {
 	// The trackpad's fling was on its way before a jump, a send or a switch of chats. It moves nothing
 	// any more; the next touch does.
 	cut:  bool,
+	// Chat_Settle for the focused chat of a split, for one frame.
+	pane_settle: bool,
 }
 
 chat_following :: proc(cf: ^Chat_Follow) -> bool {
@@ -144,6 +146,21 @@ chat_follow_hold :: proc(app: ^App_State, y: f32 = 0) {
 	if y > 0 do chat_anchor_hold(app, y) // chat_anchor.odin
 	if _, sent := app.chat_follow.mode.(Chat_Sent); sent do return
 	app.chat_follow.mode = Chat_Settle{}
+}
+
+// The same in a split, whose chats follow by `saved_follow`: the focused one stops for a frame, and
+// follows again only if its end is still in view once it is laid out.
+chat_follow_pane_hold :: proc(app: ^App_State) {
+	if split_active_index(app) < 0 || app.active_agent < 0 || app.active_agent >= app.agent_count do return
+	app.agents[app.active_agent].saved_follow = false
+	app.chat_follow.pane_settle = true
+}
+
+// After the focused chat of a split is laid out (`sa.content_h` exact).
+chat_follow_pane_settle :: proc(app: ^App_State, a: ^Agent_Thread, sa: ^Scroll_Area, vp_h: f32) {
+	if !app.chat_follow.pane_settle do return
+	app.chat_follow.pane_settle = false
+	a.saved_follow = chat_follow_near_bottom(sa.offset, sa.content_h, vp_h)
 }
 
 // Puts the chat on screen at `off`, read from there: a search result, a match.

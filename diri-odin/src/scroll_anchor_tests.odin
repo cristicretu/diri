@@ -132,6 +132,13 @@ sat_chat :: proc(home: string) -> bool {
 		}
 		strings.write_string(&b, "]}")
 	}
+	// And one whose reply is drafts in code blocks, each a line too long for the window.
+	fmt.sbprintf(&b, `,{{"id":"a-code","group_idx":0,"title":"Draft the emails","cwd":"%s","model_id":"claude-opus-5-5","last_provider":"claude","running":false,"updated_at":1,"messages":[{{"from_user":true,"model_id":"claude-opus-5-5","text":"Draft them all.","steps":[]}},{{"from_user":false,"model_id":"claude-opus-5-5","steps":[],"text":"`, home)
+	for p in 1 ..= SAT_DRAFTS {
+		if p > 1 do strings.write_string(&b, `\n\n`)
+		fmt.sbprintf(&b, "Draft%d is for another team.\\n\\n```text\\nHello,\\n%s\\n```", p, strings.repeat("the review moves to Thursday and the numbers come along ", 8, context.temp_allocator))
+	}
+	strings.write_string(&b, `"}]}`)
 	strings.write_string(&b, "]}")
 	path := fmt.tprintf("%s/.diri-odin/state.json", home)
 	if os.write_entire_file(path, transmute([]u8)strings.to_string(b)) != nil do return false
@@ -241,6 +248,111 @@ test_split_chat_holds_the_line_being_read_while_the_window_resizes :: proc(t: ^t
 	for _ in 0 ..< 3 do sat_frame()
 	y, ok := sat_text_y("13.9")
 	testing.expectf(t, ok && abs(y - y0) < 1.5, "after the divider and a longer reply above: %.1f, was %.1f (shown %v)", y, y0, ok)
+}
+
+// ── Wrap on a code block ─────────────────────────────────────────────────────
+
+SAT_DRAFTS :: 12
+
+// Scrolls by `dy` and clicks Wrap on the last block clear of the composer, in the same batch of events
+// as a fling does. Returns how far the block went from where the scroll put it, and how much the chat grew.
+@(private = "file")
+sat_wrap_click :: proc(t: ^testing.T, sa: ^Scroll_Area, dy: f32) -> (moved, grew: f32) {
+	wi := &g_app.words_wi
+	c: Rect
+	for cp in wi.copies[:wi.copy_count] do if cp.r.y < wi.clip_vp.y + wi.clip_vp.h - 120 do c = cp.r
+	if !testing.expect(t, c.w > 0, "a block on screen") do return
+	over := [1]Event{{kind = .Mouse_Move, x = c.x - 200, y = c.y + 12}}
+	sat_frame(over[:])
+	sat_frame()
+	if !testing.expect_value(t, wi.wrap_count, 1) do return
+	w, key, h := wi.wraps[0].r, wi.wraps[0].key, sa.content_h
+	x, y := w.x + w.w * 0.5, w.y + w.h * 0.5
+	on := code_wrap_on(key)
+	ev := [3]Event{{kind = .Scroll, x = x, y = y, dy = dy}, {kind = .Mouse_Down, x = x, y = y + dy, key = Key_Code(1)}, {kind = .Mouse_Up, x = x, y = y + dy}}
+	sat_frame(dy != 0 ? ev[:] : ev[1:])
+	testing.expect(t, code_wrap_on(key) != on, "the click reached Wrap")
+	for _ in 0 ..< 3 do sat_frame()
+	moved = 1e6
+	for cp in wi.copies[:wi.copy_count] do if abs(cp.r.y - (c.y + dy)) < abs(moved) do moved = cp.r.y - (c.y + dy)
+	return moved, sa.content_h - h
+}
+
+// Wraps or unwraps every draft. They start wrapped; a test that unwraps them wraps them again when
+// it is done: Wrap lasts for the app run.
+@(private = "file")
+sat_wrap_all :: proc(on: bool) {
+	th := &g_app.client.state.threads[store_find_thread(&g_app.client.state, "a-code")]
+	m := &th.messages[1]
+	g_code_wrap_text = code_wrap_text_key(th.id, m)
+	defer g_code_wrap_text = 0
+	for at := 0; at < len(m.text); {
+		i := strings.index(m.text[at:], "```text")
+		if i < 0 do break
+		key := code_wrap_key(at + i)
+		if code_wrap_on(key) != on do code_wrap_toggle(key)
+		at += i + 7
+	}
+}
+
+@(test)
+test_chat_wrap_keeps_the_block_under_the_pointer :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	s := sat_begin("wrap", 960, 800)
+	defer sat_end(&s)
+	if !testing.expect(t, sat_chat(s.home), "fixture") do return
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "a-code"))
+	sat_wrap_all(false)
+	defer sat_wrap_all(true)
+	for _ in 0 ..< 30 do sat_frame()
+
+	// Following the end: the block stays, and the chat grows below it.
+	moved, grew := sat_wrap_click(t, &g_app.chat_scroll, 0)
+	testing.expectf(t, abs(moved) < 0.6 && grew > 60, "at the end: moved %.1f, grew %.1f", moved, grew)
+	testing.expect(t, !chat_following(&g_app.chat_follow), "reading, its end is out of view")
+	// Scrolled in the same batch of events as the click.
+	sat_wheel(600, 300, 400)
+	moved, grew = sat_wrap_click(t, &g_app.chat_scroll, 40)
+	testing.expectf(t, abs(moved) < 0.6 && grew > 60, "after a scroll: moved %.1f, grew %.1f", moved, grew)
+
+	// Wrapped blocks above the line being read, in the same reply, at every width.
+	sat_wrap_all(true)
+	for _ in 0 ..< 3 do sat_frame()
+	if !testing.expect(t, sat_read_at(600, 300, "Draft7", g_app.words_wi.clip_vp.y + 2), "reading the middle of a reply") do return
+	most, last := sat_resize("chat-wrapped", "Draft7", 12)
+	testing.expectf(t, most < 1.5, "the line at the top of the view moved %.1f pt over 20 steps narrower and 20 wider (%.1f at the end)", most, last)
+}
+
+@(test)
+test_split_chat_wrap_keeps_the_block_under_the_pointer :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	s := sat_begin("split-wrap", 1500, 800)
+	defer sat_end(&s)
+	if !testing.expect(t, sat_chat(s.home), "fixture") do return
+	layout_restore_from_bytes(&g_app, transmute([]u8)string(`{"version":1,"sidebar_open":true,"splits":[{"focused":0,"panes":[{"k":"chat","id":"a-code"},{"k":"chat","id":"a-short"}],"tree":{"d":"row","r":0.6,"a":{"p":0},"b":{"p":1}}}]}`))
+	ai := find_agent_idx_by_id(&g_app, "a-code")
+	select_agent(&g_app, ai)
+	sat_wrap_all(false)
+	defer sat_wrap_all(true)
+	for _ in 0 ..< 30 do sat_frame()
+	if !testing.expect(t, g_app.splits[0].active, "split restored") do return
+	sa := &g_app.split_vis.pane_scrolls[0]
+	testing.expect(t, g_app.agents[ai].saved_follow, "the pane follows its end")
+	moved, grew := sat_wrap_click(t, sa, 0)
+	testing.expectf(t, abs(moved) < 0.6 && grew > 60, "at the end: moved %.1f, grew %.1f", moved, grew)
+	testing.expect(t, !g_app.agents[ai].saved_follow, "reading, its end is out of view")
+	// Unwrapped, the end is in view again and the pane follows it.
+	_, grew = sat_wrap_click(t, sa, 0)
+	testing.expect(t, grew < -60, "unwrapped")
+	testing.expect(t, g_app.agents[ai].saved_follow, "follows again")
 }
 
 // ── Past the end ─────────────────────────────────────────────────────────────

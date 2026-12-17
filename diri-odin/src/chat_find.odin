@@ -272,8 +272,8 @@ find_plain_user :: proc(text: string, allocator := context.temp_allocator) -> st
 
 // Joins recorded runs the way they read: runs on one line follow each other; a run that starts a
 // new line, or sits apart on its line (a table cell), comes after a line break unless the run
-// before it ended in a space (a wrapped paragraph). Hits of `qr` in the joined text come back as
-// pieces per run, numbered from `ord0`.
+// before it ended in a space (a wrapped paragraph) or it carries on a wrapped code line. Hits of
+// `qr` in the joined text come back as pieces per run, numbered from `ord0`.
 find_pieces :: proc(runs: []Words_Text_Run, qr: []rune, ord0: int, out: ^[dynamic]Find_Piece) -> (hits: int) {
 	if len(runs) == 0 || len(qr) == 0 do return 0
 	sb := strings.builder_make(context.temp_allocator)
@@ -284,7 +284,7 @@ find_pieces :: proc(runs: []Words_Text_Run, qr: []rune, ord0: int, out: ^[dynami
 			new_line := abs(r.y_doc - p.y_doc) > 1.0 || r.r.x < p.r.x - 0.5
 			apart := !new_line && r.r.x > p.r.x + p.r.w + 8.0
 			ends_ws := len(p.text) > 0 && (p.text[len(p.text) - 1] == ' ' || p.text[len(p.text) - 1] == '\t')
-			if (new_line && !ends_ws) || apart do strings.write_byte(&sb, '\n')
+			if (new_line && !ends_ws && !r.cont) || apart do strings.write_byte(&sb, '\n')
 		}
 		starts[i] = strings.builder_len(sb)
 		strings.write_string(&sb, r.text)
