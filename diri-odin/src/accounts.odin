@@ -449,16 +449,47 @@ accounts_signin_cmd :: proc(s: ^Accounts_Store, a: ^Account) -> string {
 	replace_str(&a.store, "")
 	dir := accounts_own_slot_dir(s, a)
 	acc_mkdirs(dir)
-	#partial switch a.provider {
-	case .Claude:
-		if a.builtin do return "claude auth login"
-		return fmt.tprintf("env CLAUDE_SECURESTORAGE_CONFIG_DIR='%s' CLAUDE_CONFIG_DIR='%s' claude auth login", dir, dir)
-	case .Codex:
-		return fmt.tprintf("env CODEX_HOME='%s' codex login", dir)
-	case .Gemini:
-		return fmt.tprintf("env HOME='%s' agy login", dir)
+	if a.provider == .Claude && a.builtin do return "claude auth login"
+	return accounts_signin_text(a.provider, dir)
+}
+
+Signin_Shell :: enum {
+	Posix,
+	PowerShell, // 5.1 and 7: what shell_argv (paths.odin) starts on Windows
+}
+
+SIGNIN_SHELL :: Signin_Shell.PowerShell when ODIN_OS == .Windows else Signin_Shell.Posix
+
+// The line typed into the sign-in tab's shell: the agent's own login, pointed at `dir`. PowerShell has
+// no `env`, so there the variables are set around the login and put back, even after Ctrl+C.
+accounts_signin_text :: proc(p: Agent_Provider, dir: string, shell := SIGNIN_SHELL) -> string {
+	vars: [2]string
+	login: string
+	#partial switch p {
+	case .Claude: vars, login = {"CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CONFIG_DIR"}, "claude auth login"
+	case .Codex:  vars, login = {"CODEX_HOME", ""}, "codex login"
+	case .Gemini: vars, login = {"HOME", shell == .PowerShell ? "USERPROFILE" : ""}, "agy login" // agy is a Go program: on Windows its home is USERPROFILE
+	case: return ""
 	}
-	return ""
+	if shell == .PowerShell {
+		q := strings.builder_make(context.temp_allocator)
+		for r in dir {
+			switch r {
+			case '\'', '\u2018', '\u2019', '\u201a', '\u201b': strings.write_rune(&q, r) // each of these ends a quoted string unless doubled
+			}
+			strings.write_rune(&q, r)
+		}
+		list := fmt.tprintf("$env:%s", vars[0])
+		set := list
+		if len(vars[1]) > 0 {
+			list = fmt.tprintf("$env:%s, $env:%s", vars[0], vars[1])
+			set = fmt.tprintf("$env:%s = $env:%s", vars[0], vars[1])
+		}
+		return strings.concatenate({"$was = ", list, "; try { ", set, " = '", strings.to_string(q), "'; ", login, " } finally { ", list, " = $was }"}, context.temp_allocator)
+	}
+	q, _ := strings.replace_all(dir, "'", `'\''`, context.temp_allocator)
+	if len(vars[1]) > 0 do return fmt.tprintf("env %s='%s' %s='%s' %s", vars[0], q, vars[1], q, login)
+	return fmt.tprintf("env %s='%s' %s", vars[0], q, login)
 }
 
 // A new account waiting for its sign-in. The first one also records the login in use now, so
@@ -505,15 +536,7 @@ accounts_add :: proc(s: ^Accounts_Store, p: Agent_Provider) -> (id: string, cmd:
 	acc_mkdirs(dir)
 	_ = accounts_refresh(s)
 	_ = accounts_save(s)
-	#partial switch p {
-	case .Claude:
-		cmd = fmt.tprintf("env CLAUDE_SECURESTORAGE_CONFIG_DIR='%s' CLAUDE_CONFIG_DIR='%s' claude auth login", dir, dir)
-	case .Codex:
-		cmd = fmt.tprintf("env CODEX_HOME='%s' codex login", dir)
-	case .Gemini:
-		cmd = fmt.tprintf("env HOME='%s' agy login", dir)
-	}
-	return a.id, cmd, true
+	return a.id, accounts_signin_text(p, dir), true
 }
 
 acc_provider_from :: proc(s: string) -> (Agent_Provider, bool) {
