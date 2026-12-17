@@ -490,6 +490,10 @@ canvas_layout_ensure :: proc(app: ^App_State, vp: Rect) {
 
 	order: [MAX_AGENTS]i32
 	grp_of: [MAX_AGENTS]i32
+	// Each project's sessions, chained in order: first[g + 1], then next[k], ending at -1.
+	first, last: [MAX_GROUPS + 1]i32
+	next: [MAX_AGENTS]i32
+	for g in 0 ..= MAX_GROUPS do first[g], last[g] = -1, -1
 	n := 0
 	cur_group: i32 = -1
 	for k in 0 ..< sb.count {
@@ -507,6 +511,10 @@ canvas_layout_ensure :: proc(app: ^App_State, vp: Rect) {
 		}
 		order[n] = i32(idx)
 		grp_of[n] = cur_group
+		next[n] = -1
+		if l := last[cur_group + 1]; l >= 0 do next[l] = i32(n)
+		else do first[cur_group + 1] = i32(n)
+		last[cur_group + 1] = i32(n)
 		n += 1
 	}
 
@@ -515,37 +523,40 @@ canvas_layout_ensure :: proc(app: ^App_State, vp: Rect) {
 	pos: [MAX_AGENTS][2]f32
 	placed: [MAX_AGENTS]bool
 	taken := make([dynamic]Rect, 0, n + 1, context.temp_allocator)
-	for i in 0 ..< n {
-		if s := canvas_spot_find(agent_id(&app.agents[order[i]])); s >= 0 {
-			pos[i] = {c.spots[s].x, c.spots[s].y}
-			placed[i] = true
-			append(&taken, Rect{pos[i].x, pos[i].y, 1, 1})
+	all: Rect // around everything in `taken`
+	take :: proc(taken: ^[dynamic]Rect, all: ^Rect, r: Rect) {
+		all^ = len(taken) == 0 ? r : rect_union(all^, r)
+		append(taken, r)
+	}
+	{
+		spot_of := make(map[string]int, len(c.spots), context.temp_allocator)
+		for &s, i in c.spots do if id := string(s.id[:s.n]); id not_in spot_of do spot_of[id] = i
+		for i in 0 ..< n {
+			if s, has := spot_of[agent_id(&app.agents[order[i]])]; has {
+				pos[i] = {c.spots[s].x, c.spots[s].y}
+				placed[i] = true
+				take(&taken, &all, Rect{pos[i].x, pos[i].y, 1, 1})
+			}
 		}
 	}
 	// Projects in the sidebar's order: the ones met first are placed first, in the middle.
-	groups_seen: [MAX_GROUPS + 1]bool
 	for i in 0 ..< n {
 		g := grp_of[i]
-		if groups_seen[g + 1] do continue
-		groups_seen[g + 1] = true
+		if int(first[g + 1]) != i do continue
+		fresh := 0
+		for k := first[g + 1]; k >= 0; k = next[k] do if !placed[k] do fresh += 1
+		if fresh == 0 do continue
 		members := make([dynamic]int, 0, 16, context.temp_allocator)
 		island := make([dynamic]Rect, 0, 16, context.temp_allocator)
-		for k in i ..< n do if grp_of[k] == g {
-			append(&members, k)
+		for k := first[g + 1]; k >= 0; k = next[k] {
+			append(&members, int(k))
 			if placed[k] do append(&island, Rect{pos[k].x, pos[k].y, 1, 1})
 		}
-		fresh := 0
-		for k in members do if !placed[k] do fresh += 1
-		if fresh == 0 do continue
 		if len(island) == 0 {
 			cells := make([][2]f32, fresh, context.temp_allocator)
 			canvas_island_cells(fresh, aspect, cells)
 			cx, cy: f32
-			if len(taken) > 0 {
-				b := taken[0]
-				for t in taken[1:] do b = rect_union(b, t)
-				cx, cy = b.x + b.w * 0.5, b.y + b.h * 0.5
-			}
+			if len(taken) > 0 do cx, cy = all.x + all.w * 0.5, all.y + all.h * 0.5
 			ox, oy := canvas_place_island(cells, taken[:], cx, cy, aspect)
 			j := 0
 			for k in members do if !placed[k] {
@@ -557,13 +568,13 @@ canvas_layout_ensure :: proc(app: ^App_State, vp: Rect) {
 				x, y := canvas_place_in_island(island[:], taken[:], aspect)
 				pos[k] = {x, y}
 				append(&island, Rect{x, y, 1, 1})
-				append(&taken, Rect{x, y, 1, 1})
+				take(&taken, &all, Rect{x, y, 1, 1})
 			}
 		}
 		for k in members do if !placed[k] {
 			placed[k] = true
 			canvas_spot_set(agent_id(&app.agents[order[k]]), pos[k].x, pos[k].y)
-			if len(island) == 0 do append(&taken, Rect{pos[k].x, pos[k].y, 1, 1})
+			if len(island) == 0 do take(&taken, &all, Rect{pos[k].x, pos[k].y, 1, 1})
 		}
 	}
 	// canvas_spot_set moved the revision: fold it in so the next frame does not lay out again.
@@ -589,14 +600,15 @@ canvas_layout_ensure :: proc(app: ^App_State, vp: Rect) {
 	}
 	c.n = 0
 	c.ni = 0
+	isle_of: [MAX_GROUPS + 1]int // group + 1 -> its island
 	for i in 0 ..< n {
 		g := grp_of[i]
 		r := Rect{pos[i].x * c.tw, pos[i].y * c.th, c.tw, c.th}
-		ii := -1
-		for k in 0 ..< c.ni do if c.islands[k].group == g do ii = k
-		if ii < 0 {
+		ii := isle_of[g + 1]
+		if int(first[g + 1]) == i {
 			c.islands[c.ni] = Canvas_Island{group = g, r = r, lx = r.x, ly = r.y, collapsed = canvas_isle_is_collapsed(app, int(g))}
 			ii = c.ni
+			isle_of[g + 1] = ii
 			c.ni += 1
 		} else {
 			is := &c.islands[ii]
@@ -611,13 +623,10 @@ canvas_layout_ensure :: proc(app: ^App_State, vp: Rect) {
 		c.n += 1
 	}
 	if n == 0 do c.bounds = {}
+	still := make(map[u64]bool, len(was) > 0 ? c.n : 0, context.temp_allocator)
+	if len(was) > 0 do for id in c.tile_ids[:c.n] do still[id] = true
 	for w in was {
-		gone := true
-		for i in 0 ..< c.n do if c.tile_ids[i] == w.id {
-			gone = false
-			break
-		}
-		if gone && c.nghost < len(c.ghosts) {
+		if !still[w.id] && c.nghost < len(c.ghosts) {
 			c.ghosts[c.nghost] = Canvas_Ghost{id = w.id, r = w.r, t = 1}
 			c.nghost += 1
 		}
@@ -671,9 +680,11 @@ Canvas_Band :: enum u8 {
 canvas_tile_bands :: proc(app: ^App_State, out: []Canvas_Band) {
 	c := &g_canvas
 	with_sel := c.drag_tile >= 0 && canvas_drag_moves_selection(app, int(c.drag_tile))
+	put := make(map[u64]bool, c.put_n, context.temp_allocator)
+	for id in c.put_ids[:c.put_n] do put[id] = true
 	for i in 0 ..< c.n {
-		held := i32(i) == c.drag_tile || (with_sel && canvas_tile_selected(app, i)) || (c.drag_isle != 0 && c.tiles[i].group + 1 == c.drag_isle)
-		out[i] = held ? .Dragged : tile_put_down(i) ? .Put_Down : .Rest
+		held := i32(i) == c.drag_tile || (with_sel && canvas_tile_marked(app, i)) || (c.drag_isle != 0 && c.tiles[i].group + 1 == c.drag_isle)
+		out[i] = held ? .Dragged : put[c.tile_ids[i]] ? .Put_Down : .Rest
 	}
 }
 
@@ -979,7 +990,7 @@ canvas_tick :: proc(app: ^App_State, dt: f32) -> (anim: bool) {
 				nf = 1
 			}
 		} else if app.sbsel.count > 0 {
-			for i in 0 ..< c.n do if canvas_tile_selected(app, i) {
+			for i in 0 ..< c.n do if canvas_tile_marked(app, i) {
 				focus[nf] = i32(i)
 				nf += 1
 			}
@@ -1172,7 +1183,7 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 				dx, dy = ev.x - c.press_x, ev.y - c.press_y
 			}
 			if c.drag_tile >= 0 && canvas_drag_moves_selection(app, int(c.drag_tile)) {
-				for i in 0 ..< c.n do if canvas_tile_selected(app, i) do move_tile(app, i, dx / c.cam.z, dy / c.cam.z)
+				for i in 0 ..< c.n do if canvas_tile_marked(app, i) do move_tile(app, i, dx / c.cam.z, dy / c.cam.z)
 			} else if c.drag_tile >= 0 {
 				move_tile(app, int(c.drag_tile), dx / c.cam.z, dy / c.cam.z)
 			} else if c.drag_isle != 0 {
@@ -1558,7 +1569,7 @@ canvas_draw_over :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, blocked: b
 				draw_rect(dl, sr, {}, radius, with_alpha(th.border_strong, keep), 1)
 			}
 			if st == .Completed do state_edge_done(dl, sr, radius, ai, th, keep)
-			if (i == sel && nsel == 0) || canvas_tile_selected(app, i) {
+			if (i == sel && nsel == 0) || canvas_tile_marked(app, i) {
 				o: f32 = 4
 				draw_rect(dl, Rect{sr.x - o, sr.y - o, sr.w + o * 2, sr.h + o * 2}, {}, radius + o, with_alpha(th.focus_ring, keep), 2)
 			}

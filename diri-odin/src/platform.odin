@@ -610,7 +610,18 @@ Draw_List :: struct {
 	fade:  Scroll_Fade, // active scroll-edge mask, stamped like clip (scroll_fade.odin)
 }
 
+// Counts every quad handed to the draw list and each frame's scratch memory, for tests and
+// `--bench hotpath`; compiled out of the app.
+DRAW_STATS :: #config(DIRI_DRAW_STATS, ODIN_TEST)
+when DRAW_STATS {
+	@(thread_local)
+	g_draw_pushed: int
+	@(thread_local)
+	g_frame_temp: int
+}
+
 draw_push :: proc(dl: ^Draw_List, q: Quad) {
+	when DRAW_STATS do g_draw_pushed += 1
 	if dl.count >= dl.cap do return
 	// Completely culled by an empty clip intersection (e.g. scrolled above header or below composer!)
 	if dl.clip.w < 0 || dl.clip.h < 0 do return

@@ -515,14 +515,25 @@ approval_base_project :: proc(path: string) -> string {
 // Returns where the page ends.
 // Rule indices grouped by project, each project once, in the order projects first appear.
 perm_rules_by_project :: proc(rules: []Approval_Rule, allocator := context.temp_allocator) -> []int {
-	order := make([dynamic]int, 0, len(rules), allocator)
+	order := make([]int, len(rules), allocator)
+	group := make([]int, len(rules), context.temp_allocator) // rule -> its project, numbered as met
+	at := make([]int, len(rules) + 1, context.temp_allocator) // project -> where its next rule goes
+	nums := make(map[string]int, 16, context.temp_allocator)
 	for r, i in rules {
-		seen := false
-		for j in order do if rules[j].project == r.project {seen = true; break}
-		if seen do continue
-		for k in i ..< len(rules) do if rules[k].project == r.project do append(&order, k)
+		g, met := nums[r.project]
+		if !met {
+			g = len(nums)
+			nums[r.project] = g
+		}
+		group[i] = g
+		at[g + 1] += 1
 	}
-	return order[:]
+	for g in 1 ..= len(nums) do at[g] += at[g - 1]
+	for g, i in group {
+		order[at[g]] = i
+		at[g] += 1
+	}
+	return order
 }
 
 // Settings › General › Always allowed (its own view), from `y`. Returns where it ends.

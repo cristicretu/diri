@@ -375,15 +375,30 @@ sbsel_marks :: proc(app: ^App_State) {
 	fp := u64(app.agent_count) | u64(app.sbg.fp_struct) << 8
 	if st.mark_ver == st.ver && st.mark_n == app.agent_count && st.mark_fp == fp do return
 	st.mark_ver, st.mark_n, st.mark_fp = st.ver, app.agent_count, fp
-	for i in 0 ..< min(app.agent_count, MAX_AGENTS) do st.mark[i] = st.count > 0 && sbsel_has(app, agent_id(&app.agents[i]))
+	if st.count == 0 {
+		for i in 0 ..< min(app.agent_count, MAX_AGENTS) do st.mark[i] = false
+		return
+	}
+	on := make(map[string]bool, st.count, context.temp_allocator)
+	for i in 0 ..< st.count do on[sbsel_id_str(&st.ids[i])] = true
+	for i in 0 ..< min(app.agent_count, MAX_AGENTS) {
+		id := agent_id(&app.agents[i])
+		st.mark[i] = len(id) > 0 && on[id]
+	}
+}
+
+// sbsel_has for row `idx`, from the marks: what a frame asks of every row or tile.
+sbsel_marked :: proc(app: ^App_State, idx: int) -> bool {
+	st := &app.sbsel
+	if st.count == 0 || idx < 0 || idx >= min(app.agent_count, MAX_AGENTS) do return false
+	sbsel_marks(app)
+	return st.mark[idx]
 }
 
 // Row `idx` wears the selection tint: selected, unless it is only the open session on its own.
 sbsel_row_marked :: proc(app: ^App_State, idx: int) -> bool {
 	st := &app.sbsel
-	if st.count == 0 || idx < 0 || idx >= min(app.agent_count, MAX_AGENTS) do return false
-	sbsel_marks(app)
-	if !st.mark[idx] do return false
+	if !sbsel_marked(app, idx) do return false
 	return st.units >= 2 || idx != app.active_agent
 }
 

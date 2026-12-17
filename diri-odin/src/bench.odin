@@ -28,6 +28,7 @@ import "core:time"
 //   cat         real PTY: `cat` a file (--dir path) in a visible terminal at 120 Hz frame pacing
 //   canvas      the plane of sessions (canvas.json): pinch out, pan far and near, stream, idle, land;
 //               --png <prefix> writes <prefix>-<name>.png stills and a frame strip
+//   hotpath     frames, refreshes and streamed tokens as sessions pile up (bench_hotpath.odin)
 //   canvas_links the canvas fixture with who-started-whom and messages: lines far and mid, a hover
 //               trace, a tile's menu, five selected tiles settled from their menu
 
@@ -173,6 +174,7 @@ bench_main :: proc(args: []string) -> int {
 	case "canvas":    return bench_canvas(state_path) // canvas.odin
 	case "canvas_sweep": return bench_canvas_sweep(state_path)
 	case "canvas_tour": return bench_canvas_tour(state_path)
+	case "hotpath":   return bench_hotpath(g_bench.png) // bench_hotpath.odin
 	case "canvas_links": return bench_canvas_links(state_path) // canvas_links.odin, canvas_menu.odin
 	}
 	fmt.eprintln("usage: diri-odin --bench startup|idle|long|newthread|typing|memory|vt|firstword [--state f] [--dir d] [--sock s]")
