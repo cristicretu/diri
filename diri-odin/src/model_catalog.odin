@@ -736,7 +736,6 @@ model_current :: proc(app: ^App_State) -> Model_Spec {
 // ── Background refresh ──────────────────────────────────────────────────────
 
 // Runs `cmd` with `stdin_text` on stdin and composed child PATH; returns stdout. Kills it after `timeout`.
-@(private = "file")
 models_run_capture :: proc(cmd: []string, stdin_text: string, cwd: string, bin_dir: string, timeout: time.Duration) -> (string, bool) {
 	env := cli_probe_env(bin_dir, wait_shell = true, allocator = context.temp_allocator)
 	out, _, ok := run_capture_timed(cmd, stdin_text, cwd, env, timeout)
@@ -830,6 +829,11 @@ models_refresh_work :: proc "c" (_: rawptr) {
 			}
 		}
 	}
+	if m, has := acp_manifest_by_id("pi"); has {
+		if bin := acp_find_agent_bin(m, acp_search_dirs()); len(bin) > 0 {
+			pi_models_probe(bin)
+		}
+	}
 	for p in Agent_Provider {
 		// A failed probe keeps the last real list rather than blanking the picker.
 		if status[p] == .Empty && prev.status[p] == .Ok {
@@ -887,7 +891,8 @@ models_refresh_maybe :: proc(force := false) {
 	if !force && now - g_model_refresh_last_attempt < MODEL_RETRY_SECS do return
 	b := models_bank()
 	opencode_stale := model_index_by_id("acp:opencode") >= 0 && acp_models_needs_refresh("opencode")
-	if !force && !opencode_stale && !models_bank_has_missing_primary(b) && b.fetched_at > 0 && now >= b.fetched_at && now - b.fetched_at < MODEL_CACHE_TTL_SECS do return
+	pi_stale := model_index_by_id("acp:pi") >= 0 && acp_models_needs_refresh("pi")
+	if !force && !opencode_stale && !pi_stale && !models_bank_has_missing_primary(b) && b.fetched_at > 0 && now >= b.fetched_at && now - b.fetched_at < MODEL_CACHE_TTL_SECS do return
 	g_model_refresh_last_attempt = now
 	g_model_refresh_in_flight = true
 	diri_os_dispatch_async_bg(models_refresh_work, models_refresh_done, nil)

@@ -36,6 +36,7 @@ Acp_Agent_Manifest :: struct {
 ACP_AGENTS := [?]Acp_Agent_Manifest{
 	{id = "cursor", name = "Cursor", bins = {"cursor-agent"}, args = {"acp"}, install = "curl https://cursor.com/install -fsS | bash", logo = 5, dirs = {".cursor/bin"}},
 	{id = "opencode", name = "OpenCode", bins = {"opencode"}, args = {"acp"}, install = "brew install sst/tap/opencode", logo = 4, steer = true, dirs = {".opencode/bin"}},
+	{id = "pi", name = "Pi", bins = {"pi"}, args = {"--mode", "rpc", "--no-themes"}, install = "npm install -g @earendil-works/pi-coding-agent", logo = 2, steer = true, dirs = {".local/bin", ".npm-global/bin"}},
 	{id = "gemini-cli", name = "Gemini CLI", bins = {"gemini"}, args = {"--acp"}, install = "npm install -g @google/gemini-cli", logo = 3},
 	{id = "devin", name = "Devin", bins = {"devin"}, args = {"acp"}, install = "curl -fsSL https://cli.devin.ai/install.sh | bash", logo = -1},
 	{id = "grok-build", name = "Grok", bins = {"grok"}, args = {"--no-auto-update", "agent", "--no-leader", "stdio"}, install = "npm install -g @xai-official/grok", logo = -1, dirs = {".grok/bin"}},
@@ -106,6 +107,12 @@ acp_is_exec_file :: proc(p: string) -> bool {
 
 // Absolute path of the agent's executable, or "" when it is not installed. Stats only.
 acp_find_agent_bin :: proc(m: ^Acp_Agent_Manifest, dirs: []string, allocator := context.temp_allocator) -> string {
+	if m.id == "pi" && !ODIN_TEST && g_acp_search_dirs_override == nil {
+		if ov := strings.trim_space(os.get_env("PI_EXECUTABLE", context.temp_allocator)); len(ov) > 0 {
+			p := path_expand_home(ov)
+			if path_abs(p) && acp_is_exec_file(p) do return strings.clone(p, allocator)
+		}
+	}
 	home := os.get_env("HOME", context.temp_allocator)
 	for bin in m.bins {
 		if strings.index_any(bin, "/\\") >= 0 { // an agent you added, by path

@@ -539,6 +539,36 @@ cmd_acp_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object) {
 	cmd_daemon_update(d, agent, cwd, cmd_from_acp(upd))
 }
 
+// Pi RPC `get_commands` response (pi_driver.odin): commands[] + built-in /compact.
+cmd_pi_commands :: proc(d: ^Daemon, job: ^Daemon_Job, data: json.Object) {
+	context.allocator = runtime.heap_allocator()
+	cwd, ok := cmd_job_cwd(d, job)
+	if !ok do return
+	items := make([dynamic]Agent_Command)
+	has_compact := false
+	if arr, is_a := data["commands"].(json.Array); is_a {
+		for v in arr {
+			o, is_o := v.(json.Object)
+			if !is_o do continue
+			name := json_obj_str(o, "name", "")
+			if len(name) == 0 do continue
+			if name == "compact" do has_compact = true
+			path := ""
+			if si, has_si := o["sourceInfo"].(json.Object); has_si {
+				path = json_obj_str(si, "path", "")
+			}
+			cmd_add(&items, name, json_obj_str(o, "description", ""), "", path)
+			if json_obj_str(o, "source", "") == "skill" && len(items) > 0 {
+				items[len(items) - 1].skill = true
+			}
+		}
+	}
+	if !has_compact {
+		cmd_add(&items, "compact", "Summarize the conversation and reduce context usage", "Optional instructions", "")
+	}
+	cmd_daemon_update(d, agent_commands_key(Model_Spec{id = PI_MODEL_BASE, provider = .Acp}), cwd, items)
+}
+
 // {"op":"commands_get","agent":..,"cwd":..} -> {"ev":"commands",...}
 cmd_daemon_get :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 	context.allocator = runtime.heap_allocator() // the lists outlive the call

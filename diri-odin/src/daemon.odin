@@ -59,6 +59,7 @@ Daemon_Job :: struct {
 	acp:                 ^Acp_Run, // ACP turn state (acp_driver.odin); nil for other providers
 	cua_turn:            Cua_Turn, // local trace of where the turn's time went (cua_trace.odin)
 	codex:               ^Codex_Run, // `codex app-server` turn state (codex_server.odin); nil otherwise
+	pi:                  ^Pi_Run, // `pi --mode rpc` turn state (pi_driver.odin); nil otherwise
 	live:                Live, // messages sent into the running process, background work (live_turns.odin)
 }
 
@@ -278,6 +279,7 @@ daemon_job_destroy :: proc(j: ^Daemon_Job) {
 	live_destroy(&j.live)
 	acp_run_free(j)
 	codex_server_run_free(j)
+	pi_run_free(j)
 	j^ = {stdout_fd = -1, stderr_fd = -1}
 }
 
@@ -487,7 +489,7 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 			d.jobs[ji].exit_code = -1
 		} else if d.jobs[ji].exited {
 			// Already reaped, only its pipes are draining: the pid may belong to another process now.
-		} else if !acp_job_cancel(d, &d.jobs[ji]) && !codex_server_job_cancel(d, &d.jobs[ji]) { // session/cancel, turn/interrupt first
+		} else if !acp_job_cancel(d, &d.jobs[ji]) && !codex_server_job_cancel(d, &d.jobs[ji]) && !pi_job_cancel(d, &d.jobs[ji]) { // session/cancel, turn/interrupt, abort first
 			diri_proc_kill_group(d.jobs[ji].pid)
 		}
 	}
@@ -534,6 +536,7 @@ daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string) -> bool {
 	}
 	acp_job_withdraw(d, job)
 	codex_server_job_withdraw(d, job)
+	pi_job_withdraw(d, job)
 	ask_on_job_gone(d, job)
 	daemon_job_destroy(job)
 	ordered_remove(&d.jobs, ji)
@@ -840,8 +843,11 @@ daemon_launch_thread_turn :: proc(
 	for ua in user_extra do append(&extra, ua)
 
 	// Claude reads the prompt from stdin so it can also receive AskUserQuestion answers (ask_user.odin).
-	stdin_prompt := launch_spec.provider == .Claude || launch_spec.provider == .Acp || launch_spec.provider == .Gemini || launch_spec.provider == .Codex // Gemini: `agy acp` (gemini_acp.odin); Codex: app-server (codex_server.odin)
+	stdin_prompt := launch_spec.provider == .Claude || launch_spec.provider == .Acp || launch_spec.provider == .Gemini || launch_spec.provider == .Codex // Gemini: `agy acp` (gemini_acp.odin); Codex: app-server (codex_server.odin); Pi: `pi --mode rpc` (pi_driver.odin)
+	is_pi_rpc := launch_spec.provider == .Acp && pi_is_model(launch_spec.id)
+	pi_resumed := false
 	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt, perm, th.code_mode)
+	if is_pi_rpc do argv, pi_resumed = pi_build_argv(launch_spec, th.acp_sid, th.acp_agent, user_extra[:], context.temp_allocator)
 	if launch_spec.provider == .Gemini do argv = gemini_acp_argv(attachments, perm_mode_for_thread(&d.state, th), user_extra[:])
 	if launch_spec.provider == .Codex do argv = codex_server_argv(extra[:], perm_mode_for_thread(&d.state, th))
 	ask_apply_bin_override(launch_spec.provider, argv)
@@ -894,7 +900,9 @@ daemon_launch_thread_turn :: proc(
 	live_begin(&d.jobs[len(d.jobs) - 1], turn_key, launch_spec) // live_turns.odin
 	limit_job_set_account(&d.jobs[len(d.jobs) - 1].limit, acct)
 	cua_turn_begin(&d.jobs[len(d.jobs) - 1], launch_spec.effort) // cua_trace.odin
-	if launch_spec.provider == .Acp || launch_spec.provider == .Gemini {
+	if is_pi_rpc {
+		pi_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, attachments, pi_resumed)
+	} else if launch_spec.provider == .Acp || launch_spec.provider == .Gemini {
 		acp_job_begin(d, &d.jobs[len(d.jobs) - 1], effective_prompt, acp_fresh, cwd, launch_spec.effort)
 		if launch_spec.provider == .Gemini do gemini_acp_job_setup(&d.jobs[len(d.jobs) - 1], launch_spec, perm_mode_for_thread(&d.state, th)) // gemini_acp.odin
 	} else if launch_spec.provider == .Codex {
@@ -1988,6 +1996,10 @@ daemon_apply_tool_result :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job
 daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) {
 	if job.drain_only do return
 	cua_turn_line(job, raw_line) // cua_trace.odin: tool start/end timestamps
+	if job.pi != nil {
+		pi_job_line(d, job, raw_line) // JSONL RPC (pi_driver.odin)
+		return
+	}
 	if job.acp != nil {
 		acp_job_line(d, job, raw_line) // JSON-RPC (acp_driver.odin; Gemini too, gemini_acp.odin)
 		return
@@ -2291,6 +2303,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 	cua_turn_end(job, job.model_id, job.stopped_by_user ? "stopped" : (job.exit_code != 0 ? "error" : "ok")) // cua_trace.odin
 	acp_job_before_finish(d, job) // acp_driver.odin
 	codex_server_job_before_finish(d, job) // codex_server.odin
+	pi_job_before_finish(d, job) // pi_driver.odin
 	checkpoint_turn_end(job.thread_id)
 	tidx := store_find_thread(&d.state, job.thread_id)
 	if tidx >= 0 {
@@ -2669,6 +2682,7 @@ daemon_poll_jobs :: proc(d: ^Daemon) {
 		daemon_drain_job_pipes(d, &d.jobs[ji])
 		if d.jobs[ji].acp != nil do acp_job_tick(d, &d.jobs[ji]) // acp_driver.odin
 		if d.jobs[ji].codex != nil do codex_server_job_tick(d, &d.jobs[ji]) // codex_server.odin
+		if d.jobs[ji].pi != nil do pi_job_tick(d, &d.jobs[ji]) // pi_driver.odin
 		live_tick(d, &d.jobs[ji]) // live_turns.odin
 		if d.jobs[ji].live.drain {
 			// The main turn ended while its subagents run on: the next queued message goes now.
