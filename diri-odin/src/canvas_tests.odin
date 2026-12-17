@@ -207,7 +207,7 @@ canvas_test_app :: proc(n := 7) -> ^App_State {
 canvas_test_reset :: proc() {
 	canvas_close()
 	canvas_spots_clear()
-	g_canvas.has_saved = false
+	g_canvas.saved = nil
 }
 
 @(test)
@@ -296,7 +296,7 @@ canvas_drag_moves_a_tile_and_click_lands :: proc(t: ^testing.T) {
 	for e in evs do testing.expect(t, canvas_event(app, e, fr))
 	r1 := g_canvas.tiles[ti].r
 	testing.expect(t, near(r1.x - r0.x, 80 / g_canvas.cam.z, 0.05) && near(r1.y - r0.y, 40 / g_canvas.cam.z, 0.05), "the tile follows the pointer")
-	testing.expect(t, !g_canvas.anim && app.active_agent == 2, "a drag is not a click")
+	testing.expect(t, !canvas_flying() && app.active_agent == 2, "a drag is not a click")
 	k := canvas_spot_find("t-canvas-3")
 	testing.expect(t, k >= 0 && near(g_canvas.spots[k].x * g_canvas.tw, r1.x, 0.05), "and stays there")
 	canvas_layout_ensure(app, sheet)
@@ -309,7 +309,8 @@ canvas_drag_moves_a_tile_and_click_lands :: proc(t: ^testing.T) {
 	app.agents[3].archived = false
 	_ = canvas_event(app, Event{kind = .Mouse_Down, x = cx, y = cy}, fr)
 	_ = canvas_event(app, Event{kind = .Mouse_Up, x = cx, y = cy}, fr)
-	testing.expect(t, g_canvas.anim && g_canvas.land == 3)
+	f, flying := g_canvas.mode.(Canvas_Flight)
+	testing.expect(t, flying && f.land == 3)
 }
 
 @(test)
@@ -357,13 +358,13 @@ canvas_momentum_glides_and_stops :: proc(t: ^testing.T) {
 	g_canvas.cam = canvas_zoom_about(g_canvas.cam, sheet, 760, 400, 0.2, 0.01, 1)
 	far_x, far_y: f32 = 1240, 780 // open water at the corner of the window
 	_ = canvas_event(app, Event{kind = .Mouse_Down, x = far_x, y = far_y}, fr)
-	g_canvas.press_tile = -1
-	g_canvas.press_isle = -1
+	g_canvas.pointer = Canvas_Press{x = far_x, y = far_y}
 	for i in 1 ..= 6 {
 		_ = canvas_event(app, Event{kind = .Mouse_Move, x = far_x - f32(i) * 12, y = far_y}, fr)
 		_ = canvas_tick(app, 1.0 / 120)
 	}
-	testing.expect(t, g_canvas.panning)
+	_, panning := g_canvas.pointer.(Canvas_Pan)
+	testing.expect(t, panning)
 	_ = canvas_event(app, Event{kind = .Mouse_Up, x = far_x - 72, y = far_y}, fr)
 	x0 := g_canvas.cam.x
 	frames = 0
@@ -405,7 +406,8 @@ canvas_open_zoom_out_and_back :: proc(t: ^testing.T) {
 	testing.expect(t, !g_canvas.open, "landed")
 	testing.expect_value(t, last.z, f32(1)) // the last canvas frame is the session at zoom 1
 	testing.expect_value(t, app.active_agent, 2)
-	testing.expect(t, g_canvas.has_saved && near(g_canvas.saved.z, CANVAS_Z_FIRST), "the overview is remembered")
+	saved, has_saved := g_canvas.saved.?
+	testing.expect(t, has_saved && near(saved.z, CANVAS_Z_FIRST), "the overview is remembered")
 	testing.expect_value(t, len(g_canvas.minis), 0)
 
 	// Pinching in on a session never opens the canvas.
@@ -552,7 +554,7 @@ canvas_one_object_from_far_out_to_the_session :: proc(t: ^testing.T) {
 		prev_z: f32 = 0
 		steps := 0
 		for z := f32(1); z > 0.06; z *= 0.985 {
-			g_canvas.anim = false
+			g_canvas.mode = nil
 			g_canvas.cam = canvas_cam_centered(ccx, ccy, z, vp)
 			_, _ = cv_frame()
 			p := g_canvas.probe
@@ -599,7 +601,7 @@ canvas_one_object_from_far_out_to_the_session :: proc(t: ^testing.T) {
 	sr := canvas_rect_w2s(g_canvas.cam, vp, lt)
 	px, py := sr.x + sr.w * 0.5, sr.y + sr.h * 0.5
 	_, _ = cv_frame([]Event{{kind = .Mouse_Down, x = px, y = py}, {kind = .Mouse_Up, x = px, y = py}})
-	testing.expect(t, g_canvas.anim, "flying in")
+	testing.expect(t, canvas_flying(), "flying in")
 	g_app.mouse_x, g_app.mouse_y = 0, 0
 	last := make([dynamic]Quad)
 	defer delete(last)
@@ -812,7 +814,7 @@ canvas_menu_and_selection_act_like_the_sidebar :: proc(t: ^testing.T) {
 		_ = canvas_event(app, Event{kind = .Mouse_Down, x = x, y = y, mods = MOD_SHIFT}, fr)
 		_ = canvas_event(app, Event{kind = .Mouse_Up, x = x, y = y, mods = MOD_SHIFT}, fr)
 	}
-	testing.expect(t, !g_canvas.anim, "a ⇧-click does not fly")
+	testing.expect(t, !canvas_flying(), "a ⇧-click does not fly")
 	testing.expect(t, sbsel_has(app, "t-canvas-3") && app.sbsel.count == 1)
 	for ai in ([]int{1, 4}) {
 		x, y = tile_center(ai)
@@ -852,7 +854,7 @@ canvas_menu_and_selection_act_like_the_sidebar :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_canvas.n, 3)
 	testing.expect_value(t, g_canvas.nghost, 3)
 	for i in 0 ..< g_canvas.n do testing.expect_value(t, g_canvas.tiles[i].r, before[g_canvas.tiles[i].agent])
-	testing.expect(t, g_canvas.open && !g_canvas.anim, "the camera stays")
+	testing.expect(t, g_canvas.open && !canvas_flying(), "the camera stays")
 	frames := 0
 	for canvas_tick(app, 1.0 / 120) && frames < 600 do frames += 1
 	testing.expectf(t, frames > 20 && frames < 40, "the gaps fade in a quarter second (%d frames)", frames)
@@ -875,7 +877,7 @@ canvas_menu_and_selection_act_like_the_sidebar :: proc(t: ^testing.T) {
 	_ = canvas_event(app, Event{kind = .Mouse_Down, x = sx, y = sy, mods = MOD_SHIFT}, fr)
 	_ = canvas_event(app, Event{kind = .Mouse_Move, x = (sx + ex) * 0.5, y = (sy + ey) * 0.5, mods = MOD_SHIFT}, fr)
 	_ = canvas_event(app, Event{kind = .Mouse_Move, x = ex, y = ey, mods = MOD_SHIFT}, fr)
-	testing.expect(t, g_canvas.lasso)
+	testing.expect(t, canvas_lassoing())
 	lr := Rect{min(sx, ex), min(sy, ey), abs(ex - sx), abs(ey - sy)}
 	want := 0
 	for i in 0 ..< g_canvas.n {
@@ -886,7 +888,7 @@ canvas_menu_and_selection_act_like_the_sidebar :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, want >= 1)
 	_ = canvas_event(app, Event{kind = .Mouse_Up, x = ex, y = ey, mods = MOD_SHIFT}, fr)
-	testing.expect(t, !g_canvas.lasso && g_canvas.open && !g_canvas.anim)
+	testing.expect(t, !canvas_lassoing() && g_canvas.open && !canvas_flying())
 	// Esc clears the selection before it leaves the canvas.
 	_ = canvas_event(app, Event{kind = .Key_Down, key = .Escape}, fr)
 	testing.expect_value(t, app.sbsel.count, 0)
@@ -937,7 +939,7 @@ canvas_menu_and_selection_act_like_the_sidebar :: proc(t: ^testing.T) {
 	g_canvas.quiet = true
 	app.active_agent = 2
 	_ = canvas_tick(app, 1.0 / 120)
-	testing.expect(t, g_canvas.open && !g_canvas.anim, "the camera stays")
+	testing.expect(t, g_canvas.open && !canvas_flying(), "the camera stays")
 }
 
 // The session drawn small on its tile hands its loaders to Core Animation (ca_marks.odin) by index

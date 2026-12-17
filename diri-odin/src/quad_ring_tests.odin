@@ -44,7 +44,7 @@ qr_fill_fullscreen_flash :: proc(quads: [^]Quad, qcap: i32) -> i32 {
 qr_canvas_reset :: proc() {
 	canvas_close()
 	canvas_spots_clear()
-	g_canvas.has_saved = false
+	g_canvas.saved = nil
 }
 
 @(private = "file")
@@ -183,7 +183,7 @@ test_metal_quad_ring_overlapping_canvas_frames :: proc(t: ^testing.T) {
 		lt := canvas_tile_of(g_app.active_agent)
 		testing.expect(t, lt >= 0, "live tile exists")
 		tr := g_canvas.tiles[lt].r
-		g_canvas.anim = false
+		g_canvas.mode = nil
 		g_canvas.cam = canvas_cam_centered(tr.x + tr.w * 0.5, tr.y + tr.h * 0.5, 0.65, g_canvas.fr.vp)
 		// Prime glyph atlas & miniature cache once so every subsequent frame is deterministic.
 		s = diri_os_headless_quad_acquire(&q, &qcap)

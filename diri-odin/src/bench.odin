@@ -1049,7 +1049,7 @@ bench_canvas_sweep :: proc(state_path: string) -> int {
 	vp := g_canvas.fr.vp
 	zs := [?]f32{1.0, 0.7, 0.5, 0.36, 0.28, 0.23, 0.21, 0.19, 0.17, 0.14, 0.11, 0.08}
 	for z, i in zs {
-		g_canvas.anim = false
+		g_canvas.mode = nil
 		g_canvas.cam = canvas_cam_centered(r.x + r.w * 0.5, r.y + r.h * 0.5, z, vp)
 		_, _ = bench_frame(nil)
 		bench_canvas_shot(prefix, fmt.tprintf("sweep-%02d", i))

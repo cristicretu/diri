@@ -168,9 +168,8 @@ se_canvas :: proc(ids: []int) {
 		}
 		first = false
 	}
-	c.anim = false
+	c.mode = nil
 	c.cam = canvas_cam_fit(b, c.fr.vp, 40, 0.7)
-	c.lz_raw = 0
 	_ = se_frame()
 	_ = se_frame()
 }
