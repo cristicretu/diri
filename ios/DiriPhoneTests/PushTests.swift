@@ -14,6 +14,7 @@ final class PushStub: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var _seen: [Seen] = []
     nonisolated(unsafe) private static var answers: [String: (Int, String)] = [:]
+    nonisolated(unsafe) private static var hooks: [String: @Sendable () -> Void] = [:]
 
     static func configuration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
@@ -24,6 +25,7 @@ final class PushStub: URLProtocol, @unchecked Sendable {
     static func reset() {
         lock.withLock {
             _seen = []
+            hooks = [:]
             answers = ["/v1/devices": (200, #"{"push_id":"p_1","secret":"s3cret"}"#),
                        "/api/health": (200, #"{"ok":true,"host":"Studio","daemon":"connected","app":"odin","features":["approvals","push"]}"#)]
         }
@@ -32,6 +34,11 @@ final class PushStub: URLProtocol, @unchecked Sendable {
     /// Requests to `path` fail as if the Mac could not be reached.
     static func failTransport(_ path: String) {
         lock.withLock { answers[path] = (-1, "") }
+    }
+
+    /// Runs `hook` when a request to `path` arrives, before it is answered.
+    static func before(_ path: String, _ hook: @escaping @Sendable () -> Void) {
+        lock.withLock { hooks[path] = hook }
     }
 
     static func answer(_ path: String, _ status: Int, _ body: String = "{}") {
@@ -61,6 +68,7 @@ final class PushStub: URLProtocol, @unchecked Sendable {
         }
         let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         let body = object.compactMapValues { $0 as? String }
+        Self.lock.withLock { Self.hooks[url.path] }?()
         let (status, text) = Self.lock.withLock {
             Self._seen.append(Seen(method: request.httpMethod ?? "GET", url: url, body: body,
                                    auth: request.value(forHTTPHeaderField: "Authorization")))
@@ -100,12 +108,12 @@ final class PushTests: XCTestCase {
         PushStub.reset()
     }
 
-    private func center(gateways: [Gateway]? = nil) -> (PushCenter, AppModel, Memory) {
+    private func center(gateways: [Gateway]? = nil, defaults: UserDefaults? = nil) -> (PushCenter, AppModel, Memory) {
         let macs = Memory()
         _ = GatewayStore.save(gateways ?? [Gateway(id: "studio", name: "Studio", endpoint: mac)], to: macs)
         let model = AppModel(store: macs, transport: PushStub.configuration())
         let secrets = Memory()
-        let defaults = UserDefaults(suiteName: "push-tests-\(UUID().uuidString)")!
+        let defaults = defaults ?? UserDefaults(suiteName: "push-tests-\(UUID().uuidString)")!
         let relay = PushRelay(base: URL(string: "http://relay.test")!, configuration: PushStub.configuration())
         let push = PushCenter(model: model, store: secrets, defaults: defaults, relay: relay, env: "sandbox")
         push.registerWithSystem = {}
@@ -319,6 +327,20 @@ final class PushTests: XCTestCase {
         let relay = PushStub.seen("/v1/devices/p_late")
         XCTAssertEqual(relay.map(\.method), ["DELETE"])
         XCTAssertEqual(relay.first?.auth, "Bearer late")
+        XCTAssertTrue(push.pendingCleanups.isEmpty)
+    }
+
+    func testAMacRegistrationThatLandsAfterTurningOffIsRemovedAgain() async {
+        nonisolated(unsafe) let defaults = UserDefaults(suiteName: "push-tests-\(UUID().uuidString)")!
+        let (push, _, _) = center(defaults: defaults)
+        _ = await push.setOn(true, authorize: { true })
+        // Turned off while the Mac's POST is in flight.
+        PushStub.before("/api/push") { defaults.set(false, forKey: PushCenter.wantedKey) }
+        await push.didRegister(token: Data([0xab]))
+        await push.cleanupTask?.value
+        XCTAssertEqual(PushStub.seen("/api/push").map(\.method), ["POST", "DELETE"])
+        XCTAssertEqual(PushStub.seen("/api/push").last?.body, ["push_id": "p_1"])
+        XCTAssertTrue(push.toldMacs.isEmpty)
         XCTAssertTrue(push.pendingCleanups.isEmpty)
     }
 
