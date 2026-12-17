@@ -139,29 +139,6 @@ d1_launch_from_meta :: proc(meta: string) -> (l: D1_Launch, project: string, ok:
 
 // ── Arguments ────────────────────────────────────────────────────────────────
 
-// The arguments that open conversation `id`, from 1.0's manifests where they name one and from the
-// CLIs' own help otherwise. False: this agent has no way to open a conversation by id.
-d1_resume_args :: proc(agent: Tui_Agent_Kind, id: string, out: ^[dynamic]string) -> bool {
-	if !diri1_is_safe_resume_id(id, agent == .Pi) do return false
-	switch agent {
-	case .Claude, .Gemini, .Cursor, .Droid, .Hermes, .Qoder:
-		append(out, "--resume", id)
-	case .Codex:
-		append(out, "resume", id)
-	case .Antigravity:
-		append(out, "--conversation", id)
-	case .Pi, .Kimi:
-		append(out, "--session", id)
-	case .OpenCode, .Kilo:
-		append(out, "-s", id)
-	case .Copilot:
-		append(out, fmt.tprintf("--resume=%s", id))
-	case .Amp, .Aider, .Cline, .Devin, .Grok, .Kiro, .Maki, .Shell, .Generic:
-		return false
-	}
-	return true
-}
-
 // The user's launch arguments without any that pick a conversation themselves.
 d1_strip_args :: proc(agent: Tui_Agent_Kind, args: []string, out: ^[dynamic]string) {
 	skip := false
@@ -336,7 +313,7 @@ d1_launch_plan :: proc(agent: Tui_Agent_Kind, resume, cwd, project: string, l: ^
 			append(&cmd, "--restore-chat-history") // one history file per folder; Aider has no ids
 		case len(l.rargs) > 0:
 			append(&cmd, ..l.rargs)
-		case !d1_resume_args(agent, resume, &cmd):
+		case !agent_resume_args(agent, resume, &cmd):
 			if has_d1 do fresh_note = name
 		}
 		append(&cmd, ..user[:])

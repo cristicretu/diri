@@ -23,7 +23,7 @@ package diri
 //   3. Finish   (worker)  after the agent has exited, pack again (the turns and edits since step 1)
 //                         and apply on the target, which accepts its own step-1 tree.
 //   4. Switch   (main)    the row becomes the target session, started with the agent's resume
-//                         arguments (d1_resume_args) in the target's cwd. A chat's thread is
+//                         arguments (agent_resume_args) in the target's cwd. A chat's thread is
 //                         pointed at the target instead (`thread_move`, below).
 // A failure in step 1 leaves the source running untouched and says why in one line. A failure in
 // step 3 (rare: step 1 proved the way) starts the source again on its conversation.
@@ -728,7 +728,7 @@ move_resume_argv :: proc(agent: Tui_Agent_Kind, conv: string) -> []string {
 	if len(base) == 0 do return nil
 	out := make([dynamic]string, context.temp_allocator)
 	append(&out, ..base)
-	if len(conv) > 0 do _ = d1_resume_args(agent, conv, &out)
+	if len(conv) > 0 do _ = agent_resume_args(agent, conv, &out)
 	return out[:]
 }
 

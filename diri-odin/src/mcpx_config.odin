@@ -265,7 +265,7 @@ mcpx_write_server_json :: proc(sb: ^strings.Builder, s: ^Mcpx_Server) {
 
 mcpx_config_json :: proc(c: ^Mcpx_Config, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(allocator)
-	fmt.sbprintf(&sb, `{{"version":1,"only_diri":%v,"compact":%v,"servers":[`, c.only_diri, c.compact)
+	fmt.sbprintf(&sb, `{{"version":%d,"only_diri":%v,"compact":%v,"servers":[`, STORE_VERSION[.Mcp_Servers], c.only_diri, c.compact)
 	for &s, i in c.servers {
 		if i > 0 do strings.write_byte(&sb, ',')
 		mcpx_write_server_json(&sb, &s)
@@ -295,16 +295,13 @@ mcpx_parse_server :: proc(o: json.Object, allocator := context.allocator) -> Mcp
 	return s
 }
 
-// Reads the list. A missing or unreadable file is an empty list.
-mcpx_config_load :: proc(dir: string, out: ^Mcpx_Config, allocator := context.allocator) -> bool {
+// Reads the list. A missing or unreadable file is an empty list. `read`: store_open for the daemon,
+// which keeps the file; everyone else only looks (store_file.odin).
+mcpx_config_load :: proc(dir: string, out: ^Mcpx_Config, allocator := context.allocator, read := store_read) -> bool {
 	out^ = {}
 	out.servers = make([dynamic]Mcpx_Server, allocator)
-	data, err := os.read_entire_file_from_path(mcpx_config_path(dir), context.temp_allocator)
-	if err != nil do return false
-	v, perr := json.parse(data, allocator = context.temp_allocator)
-	if perr != .None do return false
-	root, ok := v.(json.Object)
-	if !ok do return false
+	root, _ := read(.Mcp_Servers, mcpx_config_path(dir), context.temp_allocator)
+	if root == nil do return false
 	out.only_diri = json_obj_bool(root, "only_diri")
 	out.compact = json_obj_bool(root, "compact")
 	if arr, is_a := root["servers"].(json.Array); is_a {
@@ -323,7 +320,7 @@ mcpx_config_load :: proc(dir: string, out: ^Mcpx_Config, allocator := context.al
 }
 
 mcpx_write_private :: proc(path, contents: string) -> bool {
-	return diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(contents), i32(len(contents))) == 0
+	return store_save(path, contents)
 }
 
 mcpx_config_save :: proc(dir: string, c: ^Mcpx_Config) -> bool {
@@ -460,7 +457,7 @@ read_pairs :: proc(o: json.Object, key: string) -> [dynamic]Mcpx_Pair {
 
 mcpx_secrets_json :: proc(s: ^Mcpx_Secrets, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(allocator)
-	strings.write_string(&sb, `{"version":1,"servers":{`)
+	fmt.sbprintf(&sb, `{{"version":%d,"servers":{{`, STORE_VERSION[.Mcp_Secrets])
 	for &e, i in s.servers {
 		if i > 0 do strings.write_byte(&sb, ',')
 		json_write_str(&sb, e.id)
@@ -505,12 +502,8 @@ mcpx_secrets_json :: proc(s: ^Mcpx_Secrets, allocator := context.temp_allocator)
 
 mcpx_secrets_load :: proc(dir: string, out: ^Mcpx_Secrets) {
 	out^ = {}
-	data, err := os.read_entire_file_from_path(mcpx_secrets_path(dir), context.temp_allocator)
-	if err != nil do return
-	v, perr := json.parse(data, allocator = context.temp_allocator)
-	if perr != .None do return
-	root, ok := v.(json.Object)
-	if !ok do return
+	root, _ := store_open(.Mcp_Secrets, mcpx_secrets_path(dir))
+	if root == nil do return
 	if so, is_o := root["servers"].(json.Object); is_o {
 		for id, ev in so {
 			eo, is_eo := ev.(json.Object)

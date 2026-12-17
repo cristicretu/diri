@@ -87,9 +87,9 @@ phone_files :: proc() -> ^Phone_Files {
 	f.remotes, f.hosts, f.notes = nil, nil, nil
 	ui := fmt.tprintf("%s/ui-state.json", dir)
 	_, f.ui_mtime = stat_stamp(ui)
-	if data, err := os.read_entire_file_from_path(ui, context.temp_allocator); err == nil do read_views(f, data, al)
-	if data, err := os.read_entire_file_from_path(fmt.tprintf("%s/remote-sessions.json", dir), context.temp_allocator); err == nil do f.remotes = remote_parse_sessions(data, al)[:]
-	if data, err := os.read_entire_file_from_path(fmt.tprintf("%s/hosts.json", dir), context.temp_allocator); err == nil do f.hosts = remote_parse_hosts(data, al)[:]
+	if root, _ := store_read(.Ui_State, ui); root != nil do read_views(f, root, al)
+	if root, _ := store_read(.Remote_Sessions, fmt.tprintf("%s/remote-sessions.json", dir)); root != nil do f.remotes = remote_sessions_from_json(root, al)[:]
+	if root, _ := store_read(.Hosts, fmt.tprintf("%s/hosts.json", dir)); root != nil do f.hosts = remote_hosts_from_json(root, al)[:]
 	read_notes(f, al)
 	f.styles = phone_styles_read(dir, al)
 	phone_d1_load(&f.d1, dir, al)
@@ -109,29 +109,9 @@ phone_files_reset :: proc() {
 }
 
 @(private = "file")
-read_views :: proc(f: ^Phone_Files, data: []u8, al: mem.Allocator) {
-	st: Ui_View_Store
-	st.entries = make(map[string]Ui_Thread_View, 64, context.temp_allocator)
-	v, err := json.parse(data, allocator = context.temp_allocator)
-	if err != .None do return
-	root, _ := v.(json.Object)
+read_views :: proc(f: ^Phone_Files, root: json.Object, al: mem.Allocator) {
 	threads, _ := root["threads"].(json.Object)
-	for id, ev in threads {
-		eo := ev.(json.Object) or_continue
-		view := Ui_Thread_View{
-			last_viewed_at  = json_obj_i64(eo, "last_viewed_at", 0),
-			forced_unread   = json_obj_bool(eo, "unread", false),
-			snoozed_until   = json_obj_i64(eo, "snoozed_until", 0),
-			snoozed_at      = json_obj_i64(eo, "snoozed_at", 0),
-			snooze_q        = json_obj_bool(eo, "snooze_q", false),
-			woke_at         = json_obj_i64(eo, "woke_at", 0),
-			viewed_at       = json_obj_i64(eo, "viewed_at", 0),
-			settled_at      = json_obj_i64(eo, "settled_at", 0),
-			settled_working = json_obj_bool(eo, "settled_working", false),
-			unsettled_at    = json_obj_i64(eo, "unsettled_at", 0),
-		}
-		f.views[strings.clone(id, al)] = view
-	}
+	for id, ev in threads do if eo, ok := ev.(json.Object); ok do f.views[strings.clone(id, al)] = ui_thread_view_from_json(eo)
 }
 
 @(private = "file")
@@ -798,7 +778,9 @@ phone_write_value :: proc(sb: ^strings.Builder, v: json.Value) {
 	switch x in v {
 	case json.Null: strings.write_string(sb, "null")
 	case json.Integer: fmt.sbprintf(sb, "%d", x)
-	case json.Float: fmt.sbprintf(sb, "%v", x)
+	case json.Float:
+		if abs(x) < 1 << 53 && x == json.Float(i64(x)) do fmt.sbprintf(sb, "%d", i64(x)) // a time, not 1.79e+09
+		else do fmt.sbprintf(sb, "%v", x)
 	case json.Boolean: fmt.sbprintf(sb, "%v", x)
 	case json.String: phone_json_str(sb, x)
 	case json.Array:
@@ -843,15 +825,11 @@ phone_mark_row :: proc(d: ^Daemon, id: string, surface: Phone_Surface, mark: Pho
 		daemon_save_state(d)
 	}
 	path := fmt.tprintf("%s/ui-state.json", phone_data_dir())
-	root: json.Object
-	if data, err := os.read_entire_file_from_path(path, context.temp_allocator); err == nil {
-		v, perr := json.parse(data, allocator = context.temp_allocator)
-		if perr != .None do return false // never replace a file that couldn't be read
-		root, _ = v.(json.Object)
-	}
+	root, read := store_read(.Ui_State, path)
 	if root == nil {
+		if read != .Missing do return false // never replace a file that couldn't be read
 		root = make(json.Object, 4, context.temp_allocator)
-		root["version"] = json.Integer(1)
+		root["version"] = json.Integer(STORE_VERSION[.Ui_State])
 	}
 	threads, has := root["threads"].(json.Object)
 	if !has do threads = make(json.Object, 4, context.temp_allocator)

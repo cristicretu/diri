@@ -78,9 +78,9 @@ test_dterm_restore_plan :: proc(t: ^testing.T) {
 	testing.expect(t, dterm_restore_plan(.Claude, "5f0c", true), "Claude resumes a conversation it wrote")
 	testing.expect(t, !dterm_restore_plan(.Claude, "5f0c", false), "never resume an id Claude never wrote")
 	argv: [6]cstring
-	n := diri1_build_resume_argv(.Claude, "5f0c", &argv, context.temp_allocator)
+	n := agent_resume_argv(.Claude, "5f0c", &argv, context.temp_allocator)
 	testing.expect(t, n >= 3 && string(argv[1]) == "--resume" && string(argv[2]) == "5f0c", "claude --resume <id>")
-	n = diri1_build_resume_argv(.Codex, "019a", &argv, context.temp_allocator)
+	n = agent_resume_argv(.Codex, "019a", &argv, context.temp_allocator)
 	testing.expect(t, n >= 3 && string(argv[1]) == "resume" && string(argv[2]) == "019a", "codex resume <id>")
 }
 

@@ -693,7 +693,8 @@ remote_record_add :: proc(rec: Remote_Record) {
 		strings.write_string(&sb, `,"record":`)
 		phone_json_str(&sb, remote_sessions_json(one[:]))
 		if phone_tell_app(d, "new_remote", "id", rec.sid, strings.to_string(sb)) do return
-		recs := remote_records_read()
+		recs, ok := remote_records_read()
+		if !ok do return
 		inject_at(&recs, 0, rec^)
 		remote_records_write(recs[:])
 	})
@@ -702,7 +703,7 @@ remote_record_add :: proc(rec: Remote_Record) {
 phone_remote_forget :: proc(sid: string) {
 	s := sid
 	_ = phone_on_main(&s, proc(d: ^Daemon, sid: ^string) {
-		recs := remote_records_read()
+		recs, _ := remote_records_read()
 		for r, i in recs do if r.sid == sid^ {
 			ordered_remove(&recs, i)
 			remote_records_write(recs[:])
@@ -712,10 +713,9 @@ phone_remote_forget :: proc(sid: string) {
 }
 
 @(private = "file")
-remote_records_read :: proc() -> [dynamic]Remote_Record {
-	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/remote-sessions.json", phone_data_dir()), context.temp_allocator)
-	if err != nil do return make([dynamic]Remote_Record, context.temp_allocator)
-	return remote_parse_sessions(data, context.temp_allocator)
+remote_records_read :: proc() -> (recs: [dynamic]Remote_Record, ok: bool) {
+	root, st := store_read(.Remote_Sessions, fmt.tprintf("%s/remote-sessions.json", phone_data_dir()))
+	return remote_sessions_from_json(root, context.temp_allocator), root != nil || st == .Missing // never replace a file that couldn't be read
 }
 
 @(private = "file")

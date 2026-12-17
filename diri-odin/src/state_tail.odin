@@ -171,7 +171,7 @@ state_tail_parse_thread :: proc(tobj: json.Object, th: ^Store_Thread) {
 client_state_replace :: proc(c: ^Daemon_Client, root: json.Object) {
 	old := c.state.threads
 	c.state.threads = nil
-	_ = store_state_parse_obj(root, &c.state)
+	_ = store_state_parse_whole(root, &c.state)
 	for &th in c.state.threads {
 		oi := -1
 		for &o, i in old do if o.id == th.id {
