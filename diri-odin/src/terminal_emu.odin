@@ -1,5 +1,7 @@
 package diri
 
+import "base:intrinsics"
+import "base:runtime"
 import "core:encoding/base64"
 import "core:fmt"
 import "core:math"
@@ -106,8 +108,11 @@ Term_Screen :: struct {
 	saved_ul_col:  u32,
 	saved_flags:   u16,
 	saved_ul_sty:  Term_Underline_Style,
-	ring:          [dynamic]Term_Cell, // terminal_scroll_ring.odin: when set, `cells` is a view into it
+	ring:          [dynamic]Term_Cell,      // terminal_scroll_ring.odin: when set, `cells` is a view into it
+	ring_row_span: [dynamic]Term_Ring_Span, // per-ring-row dirty [start, end) column span
 	ring_base:     int,
+	ring_base_row: int,
+	no_wide_cells: bool, // conservative: true only when proven free of wide chars (false after dterm snapshot)
 }
 
 Term_Session :: struct {
@@ -172,6 +177,7 @@ Term_Session :: struct {
 
 	// Tab stops & REP memory
 	tab_stops:           [256]bool,
+	default_tab_stops:   bool,
 	last_printed_rune:   rune,
 
 	// Streaming VT parser state
@@ -315,10 +321,37 @@ term_reset_tab_stops :: proc(ts: ^Term_Session) {
 	for i in 0 ..< len(ts.tab_stops) {
 		ts.tab_stops[i] = (i > 0 && (i % 8) == 0)
 	}
+	ts.default_tab_stops = true
 }
 
-term_blank_cell :: proc(ts: ^Term_Session) -> Term_Cell {
+term_blank_cell :: #force_inline proc(ts: ^Term_Session) -> Term_Cell {
 	return Term_Cell{ch = ' ', style = term_blank_style(ts)}
+}
+
+term_next_tab_stop :: #force_inline proc(ts: ^Term_Session, cur_x, cols: int) -> int #no_bounds_check {
+	last_col := cols - 1
+	if ts.default_tab_stops {
+		x := max(0, cur_x)
+		nx := (x &~ 7) + 8
+		if nx >= len(ts.tab_stops) do return last_col
+		return min(nx, last_col)
+	}
+	x := max(0, cur_x + 1)
+	if x >= last_col do return last_col
+	when ODIN_ENDIAN == .Little {
+		for x < last_col && x + 8 <= len(ts.tab_stops) {
+			w := intrinsics.unaligned_load((^u64)(&ts.tab_stops[x]))
+			if w != 0 {
+				nx := x + int(intrinsics.count_trailing_zeros(w) >> 3)
+				return min(nx, last_col)
+			}
+			x += 8
+		}
+	}
+	for x < last_col && (x >= len(ts.tab_stops) || !ts.tab_stops[x]) {
+		x += 1
+	}
+	return min(x, last_col)
 }
 
 term_screen_init :: proc(sc: ^Term_Screen, cols, rows: int) {
@@ -332,10 +365,9 @@ term_screen_init :: proc(sc: ^Term_Screen, cols, rows: int) {
 	sc.cur_x = 0
 	sc.cur_y = 0
 	sc.wrap_next = false
+	sc.no_wide_cells = true
 	resize(&sc.cells, c * r)
-	for i in 0 ..< c * r {
-		sc.cells[i] = Term_Cell{ch = ' '}
-	}
+	term_cells_fill(sc.cells[:], Term_Cell{ch = ' '})
 }
 
 term_screen_copy_from :: proc(dst, src: ^Term_Screen) {
@@ -347,6 +379,7 @@ term_screen_copy_from :: proc(dst, src: ^Term_Screen) {
 	dst.wrap_next = src.wrap_next
 	dst.scroll_top = src.scroll_top
 	dst.scroll_bottom = src.scroll_bottom
+	dst.no_wide_cells = src.no_wide_cells
 	resize(&dst.cells, len(src.cells))
 	copy(dst.cells[:], src.cells[:])
 }
@@ -363,6 +396,9 @@ term_screen_resize_with_scrollback :: proc(ts: ^Term_Session, sc: ^Term_Screen, 
 	nc := max(4, new_cols)
 	nr := max(2, new_rows)
 	if nc == sc.cols && nr == sc.rows do return
+	if is_primary && ts != nil && len(sc.ring) > 0 {
+		term_sb_detach_from_ring(ts, sc)
+	}
 	term_screen_unring(sc)
 
 	row_shift := 0
@@ -420,9 +456,10 @@ term_screen_resize_with_scrollback :: proc(ts: ^Term_Session, sc: ^Term_Screen, 
 	sc.cur_x = clamp(sc.cur_x, 0, nc - 1)
 	sc.cur_y = clamp(sc.cur_y - row_shift + pull_sb, 0, nr - 1)
 	sc.wrap_next = false
+	if pull_sb > 0 do sc.no_wide_cells = false
 }
 
-term_active_screen :: proc(ts: ^Term_Session) -> ^Term_Screen {
+term_active_screen :: #force_inline proc(ts: ^Term_Session) -> ^Term_Screen {
 	return ts.use_alt ? &ts.alt : &ts.primary
 }
 
@@ -603,71 +640,157 @@ term_write_str :: proc(ts: ^Term_Session, s: string) {
 
 // ── Diri 1.0 ANSI 16 / 256 / Truecolor Palette (`diri-term/src/theme.rs`) ────
 
-term_ansi256_rgb :: proc(idx: int, dark: bool) -> u32 {
+@(rodata)
+TERM_ANSI256_DARK := [256]u32{
+	0x000000, 0xCD3131, 0x0DBC79, 0xE5E510, 0x2472C8, 0xBC3FBC, 0x11A8CD, 0xE5E5E5,
+	0x666666, 0xF14C4C, 0x23D18B, 0xF5F543, 0x3B8EEA, 0xD670D6, 0x29B8DB, 0xFFFFFF,
+	0x000000, 0x00005F, 0x000087, 0x0000AF, 0x0000D7, 0x0000FF, 0x005F00, 0x005F5F,
+	0x005F87, 0x005FAF, 0x005FD7, 0x005FFF, 0x008700, 0x00875F, 0x008787, 0x0087AF,
+	0x0087D7, 0x0087FF, 0x00AF00, 0x00AF5F, 0x00AF87, 0x00AFAF, 0x00AFD7, 0x00AFFF,
+	0x00D700, 0x00D75F, 0x00D787, 0x00D7AF, 0x00D7D7, 0x00D7FF, 0x00FF00, 0x00FF5F,
+	0x00FF87, 0x00FFAF, 0x00FFD7, 0x00FFFF, 0x5F0000, 0x5F005F, 0x5F0087, 0x5F00AF,
+	0x5F00D7, 0x5F00FF, 0x5F5F00, 0x5F5F5F, 0x5F5F87, 0x5F5FAF, 0x5F5FD7, 0x5F5FFF,
+	0x5F8700, 0x5F875F, 0x5F8787, 0x5F87AF, 0x5F87D7, 0x5F87FF, 0x5FAF00, 0x5FAF5F,
+	0x5FAF87, 0x5FAFAF, 0x5FAFD7, 0x5FAFFF, 0x5FD700, 0x5FD75F, 0x5FD787, 0x5FD7AF,
+	0x5FD7D7, 0x5FD7FF, 0x5FFF00, 0x5FFF5F, 0x5FFF87, 0x5FFFAF, 0x5FFFD7, 0x5FFFFF,
+	0x870000, 0x87005F, 0x870087, 0x8700AF, 0x8700D7, 0x8700FF, 0x875F00, 0x875F5F,
+	0x875F87, 0x875FAF, 0x875FD7, 0x875FFF, 0x878700, 0x87875F, 0x878787, 0x8787AF,
+	0x8787D7, 0x8787FF, 0x87AF00, 0x87AF5F, 0x87AF87, 0x87AFAF, 0x87AFD7, 0x87AFFF,
+	0x87D700, 0x87D75F, 0x87D787, 0x87D7AF, 0x87D7D7, 0x87D7FF, 0x87FF00, 0x87FF5F,
+	0x87FF87, 0x87FFAF, 0x87FFD7, 0x87FFFF, 0xAF0000, 0xAF005F, 0xAF0087, 0xAF00AF,
+	0xAF00D7, 0xAF00FF, 0xAF5F00, 0xAF5F5F, 0xAF5F87, 0xAF5FAF, 0xAF5FD7, 0xAF5FFF,
+	0xAF8700, 0xAF875F, 0xAF8787, 0xAF87AF, 0xAF87D7, 0xAF87FF, 0xAFAF00, 0xAFAF5F,
+	0xAFAF87, 0xAFAFAF, 0xAFAFD7, 0xAFAFFF, 0xAFD700, 0xAFD75F, 0xAFD787, 0xAFD7AF,
+	0xAFD7D7, 0xAFD7FF, 0xAFFF00, 0xAFFF5F, 0xAFFF87, 0xAFFFAF, 0xAFFFD7, 0xAFFFFF,
+	0xD70000, 0xD7005F, 0xD70087, 0xD700AF, 0xD700D7, 0xD700FF, 0xD75F00, 0xD75F5F,
+	0xD75F87, 0xD75FAF, 0xD75FD7, 0xD75FFF, 0xD78700, 0xD7875F, 0xD78787, 0xD787AF,
+	0xD787D7, 0xD787FF, 0xD7AF00, 0xD7AF5F, 0xD7AF87, 0xD7AFAF, 0xD7AFD7, 0xD7AFFF,
+	0xD7D700, 0xD7D75F, 0xD7D787, 0xD7D7AF, 0xD7D7D7, 0xD7D7FF, 0xD7FF00, 0xD7FF5F,
+	0xD7FF87, 0xD7FFAF, 0xD7FFD7, 0xD7FFFF, 0xFF0000, 0xFF005F, 0xFF0087, 0xFF00AF,
+	0xFF00D7, 0xFF00FF, 0xFF5F00, 0xFF5F5F, 0xFF5F87, 0xFF5FAF, 0xFF5FD7, 0xFF5FFF,
+	0xFF8700, 0xFF875F, 0xFF8787, 0xFF87AF, 0xFF87D7, 0xFF87FF, 0xFFAF00, 0xFFAF5F,
+	0xFFAF87, 0xFFAFAF, 0xFFAFD7, 0xFFAFFF, 0xFFD700, 0xFFD75F, 0xFFD787, 0xFFD7AF,
+	0xFFD7D7, 0xFFD7FF, 0xFFFF00, 0xFFFF5F, 0xFFFF87, 0xFFFFAF, 0xFFFFD7, 0xFFFFFF,
+	0x080808, 0x121212, 0x1C1C1C, 0x262626, 0x303030, 0x3A3A3A, 0x444444, 0x4E4E4E,
+	0x585858, 0x626262, 0x6C6C6C, 0x767676, 0x808080, 0x8A8A8A, 0x949494, 0x9E9E9E,
+	0xA8A8A8, 0xB2B2B2, 0xBCBCBC, 0xC6C6C6, 0xD0D0D0, 0xDADADA, 0xE4E4E4, 0xEEEEEE,
+}
+
+@(rodata)
+TERM_ANSI256_LIGHT := [256]u32{
+	0x2B2A27, 0xB34234, 0x4D7C3F, 0x9B6A18, 0x356C9A, 0x8A4F8D, 0x2F7D79, 0x52504A,
+	0x6D6860, 0xD05A47, 0x669955, 0xC18426, 0x4B83B5, 0xA467A6, 0x449793, 0x1A1917,
+	0x000000, 0x00005F, 0x000087, 0x0000AF, 0x0000D7, 0x0000FF, 0x005F00, 0x005F5F,
+	0x005F87, 0x005FAF, 0x005FD7, 0x005FFF, 0x008700, 0x00875F, 0x008787, 0x0087AF,
+	0x0087D7, 0x0087FF, 0x00AF00, 0x00AF5F, 0x00AF87, 0x00AFAF, 0x00AFD7, 0x00AFFF,
+	0x00D700, 0x00D75F, 0x00D787, 0x00D7AF, 0x00D7D7, 0x00D7FF, 0x00FF00, 0x00FF5F,
+	0x00FF87, 0x00FFAF, 0x00FFD7, 0x00FFFF, 0x5F0000, 0x5F005F, 0x5F0087, 0x5F00AF,
+	0x5F00D7, 0x5F00FF, 0x5F5F00, 0x5F5F5F, 0x5F5F87, 0x5F5FAF, 0x5F5FD7, 0x5F5FFF,
+	0x5F8700, 0x5F875F, 0x5F8787, 0x5F87AF, 0x5F87D7, 0x5F87FF, 0x5FAF00, 0x5FAF5F,
+	0x5FAF87, 0x5FAFAF, 0x5FAFD7, 0x5FAFFF, 0x5FD700, 0x5FD75F, 0x5FD787, 0x5FD7AF,
+	0x5FD7D7, 0x5FD7FF, 0x5FFF00, 0x5FFF5F, 0x5FFF87, 0x5FFFAF, 0x5FFFD7, 0x5FFFFF,
+	0x870000, 0x87005F, 0x870087, 0x8700AF, 0x8700D7, 0x8700FF, 0x875F00, 0x875F5F,
+	0x875F87, 0x875FAF, 0x875FD7, 0x875FFF, 0x878700, 0x87875F, 0x878787, 0x8787AF,
+	0x8787D7, 0x8787FF, 0x87AF00, 0x87AF5F, 0x87AF87, 0x87AFAF, 0x87AFD7, 0x87AFFF,
+	0x87D700, 0x87D75F, 0x87D787, 0x87D7AF, 0x87D7D7, 0x87D7FF, 0x87FF00, 0x87FF5F,
+	0x87FF87, 0x87FFAF, 0x87FFD7, 0x87FFFF, 0xAF0000, 0xAF005F, 0xAF0087, 0xAF00AF,
+	0xAF00D7, 0xAF00FF, 0xAF5F00, 0xAF5F5F, 0xAF5F87, 0xAF5FAF, 0xAF5FD7, 0xAF5FFF,
+	0xAF8700, 0xAF875F, 0xAF8787, 0xAF87AF, 0xAF87D7, 0xAF87FF, 0xAFAF00, 0xAFAF5F,
+	0xAFAF87, 0xAFAFAF, 0xAFAFD7, 0xAFAFFF, 0xAFD700, 0xAFD75F, 0xAFD787, 0xAFD7AF,
+	0xAFD7D7, 0xAFD7FF, 0xAFFF00, 0xAFFF5F, 0xAFFF87, 0xAFFFAF, 0xAFFFD7, 0xAFFFFF,
+	0xD70000, 0xD7005F, 0xD70087, 0xD700AF, 0xD700D7, 0xD700FF, 0xD75F00, 0xD75F5F,
+	0xD75F87, 0xD75FAF, 0xD75FD7, 0xD75FFF, 0xD78700, 0xD7875F, 0xD78787, 0xD787AF,
+	0xD787D7, 0xD787FF, 0xD7AF00, 0xD7AF5F, 0xD7AF87, 0xD7AFAF, 0xD7AFD7, 0xD7AFFF,
+	0xD7D700, 0xD7D75F, 0xD7D787, 0xD7D7AF, 0xD7D7D7, 0xD7D7FF, 0xD7FF00, 0xD7FF5F,
+	0xD7FF87, 0xD7FFAF, 0xD7FFD7, 0xD7FFFF, 0xFF0000, 0xFF005F, 0xFF0087, 0xFF00AF,
+	0xFF00D7, 0xFF00FF, 0xFF5F00, 0xFF5F5F, 0xFF5F87, 0xFF5FAF, 0xFF5FD7, 0xFF5FFF,
+	0xFF8700, 0xFF875F, 0xFF8787, 0xFF87AF, 0xFF87D7, 0xFF87FF, 0xFFAF00, 0xFFAF5F,
+	0xFFAF87, 0xFFAFAF, 0xFFAFD7, 0xFFAFFF, 0xFFD700, 0xFFD75F, 0xFFD787, 0xFFD7AF,
+	0xFFD7D7, 0xFFD7FF, 0xFFFF00, 0xFFFF5F, 0xFFFF87, 0xFFFFAF, 0xFFFFD7, 0xFFFFFF,
+	0x080808, 0x121212, 0x1C1C1C, 0x262626, 0x303030, 0x3A3A3A, 0x444444, 0x4E4E4E,
+	0x585858, 0x626262, 0x6C6C6C, 0x767676, 0x808080, 0x8A8A8A, 0x949494, 0x9E9E9E,
+	0xA8A8A8, 0xB2B2B2, 0xBCBCBC, 0xC6C6C6, 0xD0D0D0, 0xDADADA, 0xE4E4E4, 0xEEEEEE,
+}
+
+term_ansi256_rgb :: #force_inline proc(idx: int, dark: bool) -> u32 #no_bounds_check {
 	i := clamp(idx, 0, 255)
 	if i < 16 && g_term_ansi_on do return g_term_ansi[i] // custom theme palette (themes.odin)
-	if i < 16 {
-		// Exact `DIRIJOR_DARK` and `DIRIJOR_LIGHT` ANSI-16 palettes from Diri 1.0!
-		dark_pal := [16]u32{
-			0x000000, 0xCD3131, 0x0DBC79, 0xE5E510, 0x2472C8, 0xBC3FBC, 0x11A8CD, 0xE5E5E5,
-			0x666666, 0xF14C4C, 0x23D18B, 0xF5F543, 0x3B8EEA, 0xD670D6, 0x29B8DB, 0xFFFFFF,
-		}
-		light_pal := [16]u32{
-			0x2B2A27, 0xB34234, 0x4D7C3F, 0x9B6A18, 0x356C9A, 0x8A4F8D, 0x2F7D79, 0x52504A,
-			0x6D6860, 0xD05A47, 0x669955, 0xC18426, 0x4B83B5, 0xA467A6, 0x449793, 0x1A1917,
-		}
-		return dark ? dark_pal[i] : light_pal[i]
-	}
-	if i < 232 {
-		c := i - 16
-		r := c / 36
-		g := (c / 6) % 6
-		b := c % 6
-		lut := [6]u32{0, 95, 135, 175, 215, 255}
-		return (lut[r] << 16) | (lut[g] << 8) | lut[b]
-	}
-	v := u32(8 + (i - 232) * 10)
-	return (v << 16) | (v << 8) | v
+	return TERM_ANSI256_DARK[i] if dark else TERM_ANSI256_LIGHT[i]
 }
 
 // ── Screen Scrolling, Editing & Wide-Char-Safe Cell Writes ───────────────────
 
-term_push_scrollback_row :: proc(ts: ^Term_Session, sc: ^Term_Screen, row_idx: int) {
+term_push_scrollback_row :: #force_inline proc(ts: ^Term_Session, sc: ^Term_Screen, row_idx: int) #no_bounds_check {
 	if ts.use_alt || row_idx < 0 || row_idx >= sc.rows || ts.dterm_parked do return
 	// Trailing default blanks are not stored: readers already treat a short row as blank past its
 	// end (rows keep their old width after a resize), and most lines are far shorter than the
 	// screen, so this halves the copy for typical output and shrinks history.
 	src := sc.cells[row_idx * sc.cols:][:sc.cols]
-	n := term_cells_trimmed_len(src)
-	line := term_sb_take_line(ts, n)
-	copy(line[:], src[:n])
+	lim := sc.cols
+	if len(sc.ring_row_span) != 0 {
+		lim = min(int(sc.ring_row_span[sc.ring_base_row + row_idx].end), sc.cols)
+	}
+	n := term_cells_trimmed_len(src[:lim])
+	line := term_sb_take_line(ts, n, sc.cols)
+	if n > 0 do term_cells_copy(line[:n], src[:n])
 	if len(ts.sb_lines) >= TERM_SCROLLBACK_MAX + TERM_SCROLLBACK_TRIM do term_sb_trim(ts)
-	append(&ts.sb_lines, line)
+	if len(ts.sb_lines) < cap(ts.sb_lines) {
+		raw_sb := (^runtime.Raw_Dynamic_Array)(&ts.sb_lines)
+		(([^][dynamic]Term_Cell)(raw_sb.data))[raw_sb.len] = line
+		raw_sb.len += 1
+	} else {
+		append(&ts.sb_lines, line)
+	}
 	if ts.scroll_offset > 0 {
 		ts.scroll_offset = min(ts.scroll_offset + 1, len(ts.sb_lines))
 	}
 }
 
-term_scroll_up :: proc(ts: ^Term_Session, sc: ^Term_Screen, n: int) {
+// Fast path for the 99.9% case: scrolling the whole screen up by 1 row on \n / autowrap.
+// Keeps register pressure minimal so callers in hot ASCII/Unicode loops stay lean.
+term_scroll_up_one_fast :: #force_no_inline proc(ts: ^Term_Session, sc: ^Term_Screen) #no_bounds_check {
+	if sc.scroll_top == 0 && sc.scroll_bottom == sc.rows - 1 && !ts.dterm_parked && sc.rows >= 2 {
+		if !ts.use_alt {
+			if term_screen_ring_scroll_primary(ts, sc, 1, term_blank_cell(ts)) do return
+		} else {
+			if term_screen_ring_scroll(sc, 1, term_blank_cell(ts)) do return
+		}
+	}
+	term_scroll_up(ts, sc, 1)
+}
+
+term_scroll_up :: proc(ts: ^Term_Session, sc: ^Term_Screen, n: int) #no_bounds_check {
 	top := clamp(sc.scroll_top, 0, sc.rows - 1)
 	bot := clamp(sc.scroll_bottom, top, sc.rows - 1)
 	cnt := clamp(n, 1, bot - top + 1)
 	blank := term_blank_cell(ts)
 
 	if top == 0 && bot == sc.rows - 1 {
+		if !ts.dterm_parked && cnt < sc.rows {
+			if !ts.use_alt {
+				if term_screen_ring_scroll_primary(ts, sc, cnt, blank) do return
+			} else {
+				if term_screen_ring_scroll(sc, cnt, blank) do return
+			}
+		}
 		for k in 0 ..< cnt {
 			term_push_scrollback_row(ts, sc, k)
 		}
-		// Whole screen: move the window over the ring instead of copying every row up.
-		if !ts.dterm_parked && term_screen_ring_scroll(sc, cnt, blank) do return // parked: no 8-screen ring
 	}
 	for y := top; y <= bot - cnt; y += 1 {
 		copy(sc.cells[y * sc.cols : (y + 1) * sc.cols], sc.cells[(y + cnt) * sc.cols : (y + cnt + 1) * sc.cols])
+		if len(sc.ring_row_span) != 0 {
+			sc.ring_row_span[sc.ring_base_row + y] = sc.ring_row_span[sc.ring_base_row + y + cnt]
+		}
 	}
 	term_cells_fill(sc.cells[(bot - cnt + 1) * sc.cols:(bot + 1) * sc.cols], blank)
+	if len(sc.ring_row_span) != 0 {
+		sp := TERM_RING_SPAN_CLEAN if (transmute(u64)blank) == (transmute(u64)Term_Cell{ch = ' '}) else Term_Ring_Span{0, u16(sc.cols)}
+		for y := bot - cnt + 1; y <= bot; y += 1 do sc.ring_row_span[sc.ring_base_row + y] = sp
+	}
 }
 
-term_scroll_down :: proc(ts: ^Term_Session, sc: ^Term_Screen, n: int) {
+term_scroll_down :: proc(ts: ^Term_Session, sc: ^Term_Screen, n: int) #no_bounds_check {
 	top := clamp(sc.scroll_top, 0, sc.rows - 1)
 	bot := clamp(sc.scroll_bottom, top, sc.rows - 1)
 	cnt := clamp(n, 1, bot - top + 1)
@@ -675,33 +798,105 @@ term_scroll_down :: proc(ts: ^Term_Session, sc: ^Term_Screen, n: int) {
 
 	for y := bot; y >= top + cnt; y -= 1 {
 		copy(sc.cells[y * sc.cols : (y + 1) * sc.cols], sc.cells[(y - cnt) * sc.cols : (y - cnt + 1) * sc.cols])
+		if len(sc.ring_row_span) != 0 {
+			sc.ring_row_span[sc.ring_base_row + y] = sc.ring_row_span[sc.ring_base_row + y - cnt]
+		}
 	}
 	term_cells_fill(sc.cells[top * sc.cols:(top + cnt) * sc.cols], blank)
+	if len(sc.ring_row_span) != 0 {
+		sp := TERM_RING_SPAN_CLEAN if (transmute(u64)blank) == (transmute(u64)Term_Cell{ch = ' '}) else Term_Ring_Span{0, u16(sc.cols)}
+		for y := top; y < top + cnt; y += 1 do sc.ring_row_span[sc.ring_base_row + y] = sp
+	}
 }
 
 // Clears any orphaned half of a wide character before overwriting column `x` on row `y`.
-term_clear_wide_overlap :: proc(ts: ^Term_Session, sc: ^Term_Screen, y, x: int) {
-	if y < 0 || y >= sc.rows || x < 0 || x >= sc.cols do return
+term_clear_wide_overlap :: #force_inline proc(ts: ^Term_Session, sc: ^Term_Screen, y, x: int) #no_bounds_check {
+	if sc.no_wide_cells || y < 0 || y >= sc.rows || x < 0 || x >= sc.cols do return
 	idx := y * sc.cols + x
 	c := sc.cells[idx]
+	if (transmute(u64)c) >> 62 == 0 do return
 	if c.wide_cont && x > 0 {
-		sc.cells[idx - 1] = term_blank_cell(ts)
-		sc.cells[idx] = term_blank_cell(ts)
+		b := term_blank_cell(ts)
+		sc.cells[idx - 1] = b
+		sc.cells[idx] = b
+		if b.style != 0 do term_screen_mark_row_end(sc, y, x + 1)
 	} else if c.wide_lead && x + 1 < sc.cols {
-		sc.cells[idx] = term_blank_cell(ts)
-		sc.cells[idx + 1] = term_blank_cell(ts)
+		b := term_blank_cell(ts)
+		sc.cells[idx] = b
+		sc.cells[idx + 1] = b
+		if b.style != 0 do term_screen_mark_row_end(sc, y, x + 2)
 	}
 }
 
-term_advance_line :: proc(ts: ^Term_Session, sc: ^Term_Screen) {
+term_advance_line :: #force_inline proc(ts: ^Term_Session, sc: ^Term_Screen) {
 	if sc.cur_y == sc.scroll_bottom {
-		term_scroll_up(ts, sc, 1)
+		term_scroll_up_one_fast(ts, sc)
 	} else if sc.cur_y < sc.rows - 1 {
 		sc.cur_y += 1
 	}
 }
 
-term_put_rune :: proc(ts: ^Term_Session, ch: rune) {
+term_repeat_rune :: proc(ts: ^Term_Session, ch: rune, cnt: int) #no_bounds_check {
+	w := 1 if (ch >= 0x20 && ch < 0x7F) else term_rune_width(ch)
+	if w == 0 do return
+	sc := term_active_screen(ts)
+	if ts.insert_mode || w != 1 || sc.cols <= 0 || sc.rows <= 0 {
+		for _ in 0 ..< cnt do term_put_rune(ts, ch)
+		return
+	}
+	ts.last_printed_rune = ch
+	cell := Term_Cell{ch = ch, style = term_pen_style(ts)}
+	cell.link_id = ts.active_link_id
+	// Fast single-row path (the 99% case for `a\x1b[100b` progress bars & spacing).
+	if !sc.wrap_next && sc.cur_y >= 0 && sc.cur_y < sc.rows && sc.cur_x >= 0 && sc.cur_x + cnt < sc.cols {
+		x0 := sc.cur_x
+		if !sc.no_wide_cells {
+			term_clear_wide_overlap(ts, sc, sc.cur_y, x0)
+			if cnt > 1 do term_clear_wide_overlap(ts, sc, sc.cur_y, x0 + cnt - 1)
+		}
+		row_base := sc.cur_y * sc.cols
+		term_cells_fill(sc.cells[row_base + x0 : row_base + x0 + cnt], cell)
+		term_screen_mark_row_range(sc, sc.cur_y, x0, x0 + cnt)
+		sc.cur_x = x0 + cnt
+		return
+	}
+	rem := cnt
+	for rem > 0 {
+		if sc.wrap_next {
+			if ts.autowrap {
+				sc.cur_x = 0
+				sc.wrap_next = false
+				term_advance_line(ts, sc)
+			} else {
+				sc.cur_x = sc.cols - 1
+				sc.wrap_next = false
+				rem = 1
+			}
+		}
+		if sc.cur_y < 0 || sc.cur_y >= sc.rows || sc.cur_x < 0 || sc.cur_x >= sc.cols {
+			for _ in 0 ..< rem do term_put_rune(ts, ch)
+			return
+		}
+		x0 := sc.cur_x
+		n := min(sc.cols - x0, rem)
+		if !sc.no_wide_cells {
+			term_clear_wide_overlap(ts, sc, sc.cur_y, x0)
+			if n > 1 do term_clear_wide_overlap(ts, sc, sc.cur_y, x0 + n - 1)
+		}
+		row_base := sc.cur_y * sc.cols
+		term_cells_fill(sc.cells[row_base + x0 : row_base + x0 + n], cell)
+		term_screen_mark_row_range(sc, sc.cur_y, x0, x0 + n)
+		rem -= n
+		if x0 + n >= sc.cols {
+			sc.cur_x = sc.cols - 1
+			sc.wrap_next = true
+		} else {
+			sc.cur_x = x0 + n
+		}
+	}
+}
+
+term_put_rune :: proc(ts: ^Term_Session, ch: rune) #no_bounds_check {
 	w := term_rune_width(ch)
 	// Zero-width combining marks & variation selectors (U+FE0E/U+FE0F) do not advance columns!
 	if w == 0 do return
@@ -723,8 +918,12 @@ term_put_rune :: proc(ts: ^Term_Session, ch: rune) {
 	// Wide character at the last column wraps to column 0 of next line
 	if w == 2 && sc.cur_x >= sc.cols - 1 {
 		if ts.autowrap && sc.cols >= 2 {
-			term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
-			sc.cells[sc.cur_y * sc.cols + sc.cur_x] = term_blank_cell(ts)
+			if sc.cur_y >= 0 && sc.cur_y < sc.rows && sc.cur_x >= 0 && sc.cur_x < sc.cols {
+				term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
+				b := term_blank_cell(ts)
+				sc.cells[sc.cur_y * sc.cols + sc.cur_x] = b
+				if b.style != 0 do term_screen_mark_row_end(sc, sc.cur_y, sc.cur_x + 1)
+			}
 			sc.cur_x = 0
 			term_advance_line(ts, sc)
 		} else {
@@ -738,12 +937,15 @@ term_put_rune :: proc(ts: ^Term_Session, ch: rune) {
 		for x := sc.cols - 1; x >= sc.cur_x + w; x -= 1 {
 			sc.cells[row_base + x] = sc.cells[row_base + x - w]
 		}
+		term_screen_mark_row_end(sc, sc.cur_y, sc.cols)
 	}
 
 	if sc.cur_y >= 0 && sc.cur_y < sc.rows && sc.cur_x >= 0 && sc.cur_x < sc.cols {
-		term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
-		if w == 2 && sc.cur_x + 1 < sc.cols {
-			term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x + 1)
+		if !sc.no_wide_cells {
+			term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
+			if w == 2 && sc.cur_x + 1 < sc.cols {
+				term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x + 1)
+			}
 		}
 		sid := term_pen_style(ts)
 		cell := Term_Cell{ch = ch, style = sid}
@@ -751,11 +953,13 @@ term_put_rune :: proc(ts: ^Term_Session, ch: rune) {
 		cell.wide_lead = w == 2
 		sc.cells[sc.cur_y * sc.cols + sc.cur_x] = cell
 		if w == 2 && sc.cur_x + 1 < sc.cols {
+			sc.no_wide_cells = false
 			cont := Term_Cell{ch = 0, style = sid}
 			cont.link_id = ts.active_link_id
 			cont.wide_cont = true
 			sc.cells[sc.cur_y * sc.cols + sc.cur_x + 1] = cont
 		}
+		term_screen_mark_row_end(sc, sc.cur_y, min(sc.cur_x + w, sc.cols))
 	}
 
 	if sc.cur_x + w >= sc.cols {
@@ -768,348 +972,387 @@ term_put_rune :: proc(ts: ^Term_Session, ch: rune) {
 
 // ── Full SGR (semicolon & colon subparams, ITU T.416, curly/colored UL) & CSI ─
 
-CSI_Param :: struct {
-	val:      int,
-	subs:     [8]int,
-	sub_cnt:  int, // >= 1 when parsed; sub_cnt > 1 means colon subparameters were present
-}
-
-term_parse_csi_params :: proc(s: string, out: []CSI_Param) -> int {
-	if len(s) == 0 || len(out) == 0 do return 0
-	pcount := 0
-	cur_p := CSI_Param{}
-	cur_num := 0
-	has_d := false
-
-	flush_sub :: proc(p: ^CSI_Param, num: int, has_digit: bool) {
-		v := has_digit ? num : 0
-		if p.sub_cnt == 0 {
-			p.val = v
-		}
-		if p.sub_cnt < len(p.subs) {
-			p.subs[p.sub_cnt] = v
-			p.sub_cnt += 1
-		}
-	}
-
-	for bi in 0 ..< len(s) {
-		ch := s[bi]
-		if ch >= '0' && ch <= '9' {
-			cur_num = cur_num * 10 + int(ch - '0')
-			has_d = true
-		} else if ch == ':' {
-			flush_sub(&cur_p, cur_num, has_d)
-			cur_num = 0
-			has_d = false
-		} else if ch == ';' {
-			flush_sub(&cur_p, cur_num, has_d)
-			if pcount < len(out) {
-				out[pcount] = cur_p
-				pcount += 1
-			}
-			cur_p = {}
-			cur_num = 0
-			has_d = false
-		}
-	}
-	flush_sub(&cur_p, cur_num, has_d)
-	if pcount < len(out) {
-		out[pcount] = cur_p
-		pcount += 1
-	}
-	return pcount
-}
-
-// Parses extended color from either colon form (`38:2::r:g:b`, `38:2:r:g:b`, `38:5:n`)
-// or semicolon form (`38;2;r;g;b`, `38;5;n`). Returns (rgb, ok, extra_params_consumed).
-term_parse_ext_color :: proc(params: []CSI_Param, idx: int, dark: bool) -> (rgb: u32, ok: bool, consumed: int) {
-	p := params[idx]
-	// Colon subparameter form (ITU T.416)
-	if p.sub_cnt >= 3 {
-		mode := p.subs[1]
-		if mode == 5 {
-			return term_ansi256_rgb(p.subs[2], dark), true, 0
-		}
-		if mode == 2 {
-			if p.sub_cnt >= 6 {
-				// 38:2:<colorspace>:r:g:b (including empty colorspace `38:2::r:g:b`!)
-				r := u32(clamp(p.subs[3], 0, 255))
-				g := u32(clamp(p.subs[4], 0, 255))
-				b := u32(clamp(p.subs[5], 0, 255))
-				return (r << 16) | (g << 8) | b, true, 0
-			}
-			if p.sub_cnt == 5 {
-				// 38:2:r:g:b
-				r := u32(clamp(p.subs[2], 0, 255))
-				g := u32(clamp(p.subs[3], 0, 255))
-				b := u32(clamp(p.subs[4], 0, 255))
-				return (r << 16) | (g << 8) | b, true, 0
-			}
-		}
-		return 0, false, 0
-	}
-	// Semicolon form
-	if idx + 2 < len(params) && params[idx + 1].val == 5 {
-		return term_ansi256_rgb(params[idx + 2].val, dark), true, 2
-	}
-	if idx + 4 < len(params) && params[idx + 1].val == 2 {
-		r := u32(clamp(params[idx + 2].val, 0, 255))
-		g := u32(clamp(params[idx + 3].val, 0, 255))
-		b := u32(clamp(params[idx + 4].val, 0, 255))
-		return (r << 16) | (g << 8) | b, true, 4
-	}
-	return 0, false, 0
-}
-
-term_apply_sgr_params :: proc(ts: ^Term_Session, params: []CSI_Param) {
-	if len(params) == 0 {
+// Streaming SGR parser: zero stack arrays, handles both `;` and `:` (ITU T.416) subparameters
+// directly from the input slice with the exact semantics of two-pass CSI_Param parsing.
+term_apply_sgr_bytes :: #force_no_inline proc(ts: ^Term_Session, s: []u8) #no_bounds_check {
+	n := len(s)
+	if n == 0 {
 		ts.pen_fg = 0; ts.pen_bg = 0; ts.pen_ul_color = 0
 		ts.pen_flags = 0; ts.pen_ul_style = .None
 		return
 	}
+
+	read_next_semi :: #force_inline proc(s: []u8, pos: ^int, more: ^bool) -> (val: int, ok: bool) #no_bounds_check {
+		if !more^ do return 0, false
+		i := pos^
+		n := len(s)
+		v := 0
+		in_sub := false
+		for i < n {
+			c := s[i]
+			i += 1
+			if c == ';' {
+				pos^ = i
+				more^ = true
+				return v, true
+			}
+			if c == ':' {
+				in_sub = true
+			} else if !in_sub && c >= '0' && c <= '9' {
+				if v < 1_000_000 do v = v * 10 + int(c - '0')
+			}
+		}
+		pos^ = i
+		more^ = false
+		return v, true
+	}
+
+	parse_ext_color :: #force_inline proc(
+		s: []u8, pos: ^int, more: ^bool,
+		sub_cnt: int, subs: ^[6]int,
+		dark: bool,
+	) -> (rgb: u32, ok: bool) #no_bounds_check {
+		if sub_cnt >= 3 {
+			s1 := subs[1]
+			if s1 == 5 {
+				return term_ansi256_rgb(subs[2], dark), true
+			}
+			if s1 == 2 {
+				if sub_cnt >= 6 {
+					r := u32(clamp(subs[3], 0, 255))
+					g := u32(clamp(subs[4], 0, 255))
+					b := u32(clamp(subs[5], 0, 255))
+					return (r << 16) | (g << 8) | b, true
+				}
+				if sub_cnt == 5 {
+					r := u32(clamp(subs[2], 0, 255))
+					g := u32(clamp(subs[3], 0, 255))
+					b := u32(clamp(subs[4], 0, 255))
+					return (r << 16) | (g << 8) | b, true
+				}
+			}
+			return 0, false
+		}
+		save_i := pos^
+		save_more := more^
+		mode, ok_m := read_next_semi(s, pos, more)
+		if !ok_m {
+			pos^ = save_i; more^ = save_more
+			return 0, false
+		}
+		if mode == 5 {
+			cidx, ok_c := read_next_semi(s, pos, more)
+			if ok_c do return term_ansi256_rgb(cidx, dark), true
+		} else if mode == 2 {
+			rv, ok_r := read_next_semi(s, pos, more)
+			gv, ok_g := read_next_semi(s, pos, more)
+			bv, ok_b := read_next_semi(s, pos, more)
+			if ok_r && ok_g && ok_b {
+				r := u32(clamp(rv, 0, 255))
+				g := u32(clamp(gv, 0, 255))
+				b := u32(clamp(bv, 0, 255))
+				return (r << 16) | (g << 8) | b, true
+			}
+		}
+		pos^ = save_i; more^ = save_more
+		return 0, false
+	}
+
 	i := 0
-	for i < len(params) {
-		p := params[i]
-		switch p.val {
+	more := true
+	dark := ts.dark_mode_hint
+	flags := ts.pen_flags
+	for more {
+		val := 0
+		subs: [6]int = ---
+		sub_cnt := 1
+		more = false
+		for i < n {
+			c := s[i]
+			i += 1
+			if c >= '0' && c <= '9' {
+				if val < 1_000_000 do val = val * 10 + int(c - '0')
+			} else if c == ';' {
+				more = true
+				break
+			} else if c == ':' {
+				cur := 0
+				for i < n {
+					c2 := s[i]
+					i += 1
+					if c2 >= '0' && c2 <= '9' {
+						if cur < 1_000_000 do cur = cur * 10 + int(c2 - '0')
+					} else if c2 == ':' {
+						if sub_cnt < 6 do subs[sub_cnt] = cur
+						if sub_cnt < 8 do sub_cnt += 1
+						cur = 0
+					} else if c2 == ';' {
+						more = true
+						break
+					}
+				}
+				if sub_cnt < 6 do subs[sub_cnt] = cur
+				if sub_cnt < 8 do sub_cnt += 1
+				break
+			}
+		}
+
+		switch val {
 		case 0:
 			ts.pen_fg = 0; ts.pen_bg = 0; ts.pen_ul_color = 0
-			ts.pen_flags = 0; ts.pen_ul_style = .None
+			flags = 0; ts.pen_ul_style = .None
 		case 1:
-			ts.pen_flags |= TERM_FLAG_BOLD
+			flags |= TERM_FLAG_BOLD
 		case 2:
-			ts.pen_flags |= TERM_FLAG_DIM
+			flags |= TERM_FLAG_DIM
 		case 3:
-			ts.pen_flags |= TERM_FLAG_ITALIC
+			flags |= TERM_FLAG_ITALIC
 		case 4:
-			if p.sub_cnt >= 2 {
-				switch p.subs[1] {
+			if sub_cnt >= 2 {
+				switch subs[1] {
 				case 0:
-					ts.pen_flags &= ~TERM_FLAG_UNDERLINE
+					flags &= ~TERM_FLAG_UNDERLINE
 					ts.pen_ul_style = .None
 				case 1:
-					ts.pen_flags |= TERM_FLAG_UNDERLINE
+					flags |= TERM_FLAG_UNDERLINE
 					ts.pen_ul_style = .Single
 				case 2:
-					ts.pen_flags |= TERM_FLAG_UNDERLINE
+					flags |= TERM_FLAG_UNDERLINE
 					ts.pen_ul_style = .Double
 				case 3:
-					ts.pen_flags |= TERM_FLAG_UNDERLINE
+					flags |= TERM_FLAG_UNDERLINE
 					ts.pen_ul_style = .Curly
 				case 4:
-					ts.pen_flags |= TERM_FLAG_UNDERLINE
+					flags |= TERM_FLAG_UNDERLINE
 					ts.pen_ul_style = .Dotted
 				case 5:
-					ts.pen_flags |= TERM_FLAG_UNDERLINE
+					flags |= TERM_FLAG_UNDERLINE
 					ts.pen_ul_style = .Dashed
 				case:
-					ts.pen_flags |= TERM_FLAG_UNDERLINE
+					flags |= TERM_FLAG_UNDERLINE
 					ts.pen_ul_style = .Single
 				}
 			} else {
-				ts.pen_flags |= TERM_FLAG_UNDERLINE
+				flags |= TERM_FLAG_UNDERLINE
 				ts.pen_ul_style = .Single
 			}
 		case 7:
-			ts.pen_flags |= TERM_FLAG_INVERSE
+			flags |= TERM_FLAG_INVERSE
 		case 8:
-			ts.pen_flags |= TERM_FLAG_HIDDEN
+			flags |= TERM_FLAG_HIDDEN
 		case 9:
-			ts.pen_flags |= TERM_FLAG_STRIKE
+			flags |= TERM_FLAG_STRIKE
 		case 21:
-			ts.pen_flags |= TERM_FLAG_UNDERLINE
+			flags |= TERM_FLAG_UNDERLINE
 			ts.pen_ul_style = .Double
 		case 22:
-			ts.pen_flags &= ~(TERM_FLAG_BOLD | TERM_FLAG_DIM)
+			flags &= ~(TERM_FLAG_BOLD | TERM_FLAG_DIM)
 		case 23:
-			ts.pen_flags &= ~TERM_FLAG_ITALIC
+			flags &= ~TERM_FLAG_ITALIC
 		case 24:
-			ts.pen_flags &= ~TERM_FLAG_UNDERLINE
+			flags &= ~TERM_FLAG_UNDERLINE
 			ts.pen_ul_style = .None
 		case 27:
-			ts.pen_flags &= ~TERM_FLAG_INVERSE
+			flags &= ~TERM_FLAG_INVERSE
 		case 28:
-			ts.pen_flags &= ~TERM_FLAG_HIDDEN
+			flags &= ~TERM_FLAG_HIDDEN
 		case 29:
-			ts.pen_flags &= ~TERM_FLAG_STRIKE
+			flags &= ~TERM_FLAG_STRIKE
 		case 30 ..= 37:
-			ts.pen_fg = term_ansi256_rgb(p.val - 30, ts.dark_mode_hint)
-			ts.pen_flags |= TERM_FLAG_FG_CUSTOM
+			ts.pen_fg = term_ansi256_rgb(val - 30, dark)
+			flags |= TERM_FLAG_FG_CUSTOM
 		case 38:
-			if rgb, ok, extra := term_parse_ext_color(params, i, ts.dark_mode_hint); ok {
+			if rgb, ok := parse_ext_color(s, &i, &more, sub_cnt, &subs, dark); ok {
 				ts.pen_fg = rgb
-				ts.pen_flags |= TERM_FLAG_FG_CUSTOM
-				i += extra
+				flags |= TERM_FLAG_FG_CUSTOM
 			}
 		case 39:
-			ts.pen_flags &= ~TERM_FLAG_FG_CUSTOM
+			flags &= ~TERM_FLAG_FG_CUSTOM
 		case 40 ..= 47:
-			ts.pen_bg = term_ansi256_rgb(p.val - 40, ts.dark_mode_hint)
-			ts.pen_flags |= TERM_FLAG_BG_CUSTOM
+			ts.pen_bg = term_ansi256_rgb(val - 40, dark)
+			flags |= TERM_FLAG_BG_CUSTOM
 		case 48:
-			if rgb, ok, extra := term_parse_ext_color(params, i, ts.dark_mode_hint); ok {
+			if rgb, ok := parse_ext_color(s, &i, &more, sub_cnt, &subs, dark); ok {
 				ts.pen_bg = rgb
-				ts.pen_flags |= TERM_FLAG_BG_CUSTOM
-				i += extra
+				flags |= TERM_FLAG_BG_CUSTOM
 			}
 		case 49:
-			ts.pen_flags &= ~TERM_FLAG_BG_CUSTOM
+			flags &= ~TERM_FLAG_BG_CUSTOM
 		case 58:
-			if rgb, ok, extra := term_parse_ext_color(params, i, ts.dark_mode_hint); ok {
+			if rgb, ok := parse_ext_color(s, &i, &more, sub_cnt, &subs, dark); ok {
 				ts.pen_ul_color = rgb
-				ts.pen_flags |= TERM_FLAG_UL_CUSTOM
-				i += extra
+				flags |= TERM_FLAG_UL_CUSTOM
 			}
 		case 59:
-			ts.pen_flags &= ~TERM_FLAG_UL_CUSTOM
+			flags &= ~TERM_FLAG_UL_CUSTOM
 		case 90 ..= 97:
-			ts.pen_fg = term_ansi256_rgb(8 + (p.val - 90), ts.dark_mode_hint)
-			ts.pen_flags |= TERM_FLAG_FG_CUSTOM
+			ts.pen_fg = term_ansi256_rgb(8 + (val - 90), dark)
+			flags |= TERM_FLAG_FG_CUSTOM
 		case 100 ..= 107:
-			ts.pen_bg = term_ansi256_rgb(8 + (p.val - 100), ts.dark_mode_hint)
-			ts.pen_flags |= TERM_FLAG_BG_CUSTOM
+			ts.pen_bg = term_ansi256_rgb(8 + (val - 100), dark)
+			flags |= TERM_FLAG_BG_CUSTOM
 		}
-		i += 1
 	}
+	ts.pen_flags = flags
 }
 
-term_dispatch_csi :: proc(ts: ^Term_Session, final: u8, now_sec: f64) {
-	raw := string(ts.csi_buf[:ts.csi_len])
-	prefix: u8 = 0
-	s := raw
-	if len(s) > 0 && (s[0] == '?' || s[0] == '>' || s[0] == '<' || s[0] == '=') {
-		prefix = s[0]
-		s = s[1:]
+@(private = "file")
+term_parse_two_csi_ints :: #force_inline proc(s: []u8) -> (p0, p1: int) #no_bounds_check {
+	n := len(s)
+	i := 0
+	for i < n {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			if p0 < 1_000_000 do p0 = p0 * 10 + int(c - '0')
+			i += 1
+		} else if c == ';' {
+			i += 1
+			for i < n {
+				c2 := s[i]
+				if c2 >= '0' && c2 <= '9' {
+					if p1 < 1_000_000 do p1 = p1 * 10 + int(c2 - '0')
+					i += 1
+				} else if c2 == ';' || c2 == ':' {
+					break
+				} else {
+					i += 1
+				}
+			}
+			break
+		} else if c == ':' {
+			i += 1
+			for i < n && s[i] != ';' do i += 1
+		} else {
+			i += 1
+		}
 	}
+	return p0, p1
+}
 
-	// Separate trailing intermediate bytes (0x20..0x2F, e.g. ' ' for DECSCUSR, '!' for DECSTR)
-	inter: u8 = 0
-	param_end := len(s)
-	for param_end > 0 && s[param_end - 1] >= 0x20 && s[param_end - 1] <= 0x2F {
-		inter = s[param_end - 1]
-		param_end -= 1
-	}
-	param_str := s[:param_end]
-
-	params: [24]CSI_Param = --- // only [:pcount] is read; zeroing 1.9 KB per CSI was a visible cost (csi bench)
-	pcount := term_parse_csi_params(param_str, params[:])
-
-	p0 := (pcount > 0) ? params[0].val : 0
-	p0_1 := (p0 > 0) ? p0 : 1
-	p1 := (pcount > 1) ? params[1].val : 0
+@(cold, private = "file")
+term_dispatch_csi_dec :: proc(ts: ^Term_Session, param_bytes: []u8, final: u8, now_sec: f64) #no_bounds_check {
 	sc := term_active_screen(ts)
-	blank := term_blank_cell(ts)
-
-	// 1. DEC Private modes (`CSI ? ...`)
-	if prefix == '?' {
-		if final == 'n' && p0 == 6 {
-			// DECXCPR extended cursor position report
+	if final == 'n' {
+		p0, _ := term_parse_two_csi_ints(param_bytes)
+		if p0 == 6 {
 			buf: [32]u8
 			resp := fmt.bprintf(buf[:], "\x1b[?%d;%dR", sc.cur_y + 1, sc.cur_x + 1)
 			term_write_str(ts, resp)
-			return
 		}
-		enable := (final == 'h')
-		if final == 'h' || final == 'l' {
-			for pi in 0 ..< pcount {
-				switch params[pi].val {
-				case 1:
-					ts.app_cursor_keys = enable
-				case 6:
-					ts.origin_mode = enable
-					sc.cur_x = 0
-					sc.cur_y = enable ? sc.scroll_top : 0
-					sc.wrap_next = false
-				case 7:
-					ts.autowrap = enable
-				case 25:
-					ts.cursor_visible = enable
-				case 47, 1047, 1049:
-					if enable && !ts.use_alt {
-						if params[pi].val == 1049 {
-							ts.primary.saved_x = ts.primary.cur_x
-							ts.primary.saved_y = ts.primary.cur_y
-							ts.primary.saved_fg = ts.pen_fg
-							ts.primary.saved_bg = ts.pen_bg
-							ts.primary.saved_ul_col = ts.pen_ul_color
-							ts.primary.saved_flags = ts.pen_flags
-							ts.primary.saved_ul_sty = ts.pen_ul_style
-						}
-						ts.use_alt = true
-						ts.scroll_offset = 0
-						term_clear_selection(ts)
-						for k in 0 ..< len(ts.alt.cells) do ts.alt.cells[k] = Term_Cell{ch = ' '}
-						ts.alt.cur_x = 0; ts.alt.cur_y = 0; ts.alt.wrap_next = false
-						ts.alt.scroll_top = 0; ts.alt.scroll_bottom = ts.alt.rows - 1
-					} else if !enable && ts.use_alt {
-						ts.use_alt = false
-						term_clear_selection(ts)
-						if params[pi].val == 1049 {
-							ts.primary.cur_x = clamp(ts.primary.saved_x, 0, ts.primary.cols - 1)
-							ts.primary.cur_y = clamp(ts.primary.saved_y, 0, ts.primary.rows - 1)
-							ts.pen_fg = ts.primary.saved_fg
-							ts.pen_bg = ts.primary.saved_bg
-							ts.pen_ul_color = ts.primary.saved_ul_col
-							ts.pen_flags = ts.primary.saved_flags
-							ts.pen_ul_style = ts.primary.saved_ul_sty
-						}
-					}
-				case 1000:
-					if enable {
-						ts.mouse_tracking = .Button_Events
-					} else if ts.mouse_tracking == .Button_Events {
-						ts.mouse_tracking = .Off
-					}
-				case 1002:
-					if enable {
-						ts.mouse_tracking = .Button_Motion
-					} else if ts.mouse_tracking == .Button_Motion {
-						ts.mouse_tracking = .Off
-					}
-				case 1003:
-					if enable {
-						ts.mouse_tracking = .Any_Motion
-					} else if ts.mouse_tracking == .Any_Motion {
-						ts.mouse_tracking = .Off
-					}
-				case 1004:
-					ts.focus_events = enable
-				case 1006:
-					ts.mouse_sgr = enable
-				case 1007:
-					ts.alt_scroll = enable
-				case 2004:
-					ts.bracketed_paste = enable
-				case 2026:
-					if enable && !ts.sync_output {
-						// Capture last committed screen so rendering never sees mid-frame erases!
-						term_screen_copy_from(&ts.sync_snapshot, term_active_screen(ts))
-						ts.has_sync_snapshot = true
-						ts.sync_output = true
-						ts.sync_started_sec = now_sec
-					} else if !enable && ts.sync_output {
-						ts.sync_output = false
-						ts.has_sync_snapshot = false
-						ts.dirty = true
-					}
-				}
+		return
+	}
+	if final != 'h' && final != 'l' do return
+	enable := (final == 'h')
+	n := len(param_bytes)
+	if n == 0 do return
+	i := 0
+	more := true
+	for more {
+		v := 0
+		in_sub := false
+		more = false
+		for i < n {
+			c := param_bytes[i]
+			i += 1
+			if c == ';' {
+				more = true
+				break
+			}
+			if c == ':' {
+				in_sub = true
+			} else if !in_sub && c >= '0' && c <= '9' {
+				if v < 1_000_000 do v = v * 10 + int(c - '0')
 			}
 		}
-		return
-	}
-
-	// 2. Secondary DA (`CSI > c`) & XTVERSION (`CSI > 0 q`)
-	if prefix == '>' {
-		if final == 'c' {
-			term_write_str(ts, "\x1b[>1;10;0c")
-		} else if final == 'q' && p0 == 0 {
-			term_write_str(ts, "\x1bP>|Diri 2.0\x1b\\")
+		switch v {
+		case 1:
+			ts.app_cursor_keys = enable
+		case 6:
+			ts.origin_mode = enable
+			sc.cur_x = 0
+			sc.cur_y = enable ? sc.scroll_top : 0
+			sc.wrap_next = false
+		case 7:
+			ts.autowrap = enable
+		case 25:
+			ts.cursor_visible = enable
+		case 47, 1047, 1049:
+			if enable && !ts.use_alt {
+				if v == 1049 {
+					ts.primary.saved_x = ts.primary.cur_x
+					ts.primary.saved_y = ts.primary.cur_y
+					ts.primary.saved_fg = ts.pen_fg
+					ts.primary.saved_bg = ts.pen_bg
+					ts.primary.saved_ul_col = ts.pen_ul_color
+					ts.primary.saved_flags = ts.pen_flags
+					ts.primary.saved_ul_sty = ts.pen_ul_style
+				}
+				ts.use_alt = true
+				ts.scroll_offset = 0
+				term_clear_selection(ts)
+				term_cells_fill(ts.alt.cells[:], Term_Cell{ch = ' '})
+				ts.alt.no_wide_cells = true
+				term_screen_mark_all_clean(&ts.alt)
+				ts.alt.cur_x = 0; ts.alt.cur_y = 0; ts.alt.wrap_next = false
+				ts.alt.scroll_top = 0; ts.alt.scroll_bottom = ts.alt.rows - 1
+			} else if !enable && ts.use_alt {
+				ts.use_alt = false
+				term_clear_selection(ts)
+				if v == 1049 {
+					ts.primary.cur_x = clamp(ts.primary.saved_x, 0, ts.primary.cols - 1)
+					ts.primary.cur_y = clamp(ts.primary.saved_y, 0, ts.primary.rows - 1)
+					ts.pen_fg = ts.primary.saved_fg
+					ts.pen_bg = ts.primary.saved_bg
+					ts.pen_ul_color = ts.primary.saved_ul_col
+					ts.pen_flags = ts.primary.saved_flags
+					ts.pen_ul_style = ts.primary.saved_ul_sty
+				}
+			}
+		case 1000:
+			if enable {
+				ts.mouse_tracking = .Button_Events
+			} else if ts.mouse_tracking == .Button_Events {
+				ts.mouse_tracking = .Off
+			}
+		case 1002:
+			if enable {
+				ts.mouse_tracking = .Button_Motion
+			} else if ts.mouse_tracking == .Button_Motion {
+				ts.mouse_tracking = .Off
+			}
+		case 1003:
+			if enable {
+				ts.mouse_tracking = .Any_Motion
+			} else if ts.mouse_tracking == .Any_Motion {
+				ts.mouse_tracking = .Off
+			}
+		case 1004:
+			ts.focus_events = enable
+		case 1006:
+			ts.mouse_sgr = enable
+		case 1007:
+			ts.alt_scroll = enable
+		case 2004:
+			ts.bracketed_paste = enable
+		case 2026:
+			if enable && !ts.sync_output {
+				// Capture last committed screen so rendering never sees mid-frame erases!
+				term_screen_copy_from(&ts.sync_snapshot, term_active_screen(ts))
+				ts.has_sync_snapshot = true
+				ts.sync_output = true
+				ts.sync_started_sec = now_sec
+			} else if !enable && ts.sync_output {
+				ts.sync_output = false
+				ts.has_sync_snapshot = false
+				ts.dirty = true
+			}
 		}
-		return
 	}
+}
 
-	if prefix != 0 do return
-
-	// 3. Intermediate-byte CSI sequences
+@(cold, private = "file")
+term_dispatch_csi_inter :: proc(ts: ^Term_Session, param_bytes: []u8, inter, final: u8) #no_bounds_check {
+	p0, _ := term_parse_two_csi_ints(param_bytes)
 	if inter == ' ' && final == 'q' {
 		// DECSCUSR: Set Cursor Style
 		switch p0 {
@@ -1130,6 +1373,7 @@ term_dispatch_csi :: proc(ts: ^Term_Session, final: u8, now_sec: f64) {
 	}
 	if inter == '!' && final == 'p' {
 		// DECSTR: Soft Terminal Reset
+		sc := term_active_screen(ts)
 		ts.cursor_visible = true
 		ts.cursor_shape = .Block
 		ts.app_cursor_keys = false
@@ -1139,21 +1383,178 @@ term_dispatch_csi :: proc(ts: ^Term_Session, final: u8, now_sec: f64) {
 		ts.pen_fg = 0; ts.pen_bg = 0; ts.pen_ul_color = 0
 		ts.pen_flags = 0; ts.pen_ul_style = .None
 		sc.scroll_top = 0; sc.scroll_bottom = sc.rows - 1
-		return
 	}
-	if inter != 0 do return
+}
 
-	// 4. Standard CSI dispatch
-	switch final {
-	case 'm':
-		term_apply_sgr_params(ts, params[:pcount])
-	case 'h', 'l': // SM / RM
-		enable := (final == 'h')
-		for pi in 0 ..< pcount {
-			if params[pi].val == 4 {
-				ts.insert_mode = enable
+@(cold, private = "file")
+term_dispatch_csi_dsr_da :: proc(ts: ^Term_Session, p0: int, final: u8) {
+	if final == 'n' {
+		if p0 == 5 {
+			term_write_str(ts, "\x1b[0n")
+		} else if p0 == 6 {
+			sc := term_active_screen(ts)
+			buf: [32]u8
+			resp := fmt.bprintf(buf[:], "\x1b[%d;%dR", sc.cur_y + 1, sc.cur_x + 1)
+			typed := ts.inj.typed // an answer, not typing: a Windows console asks this as it starts (term_pty_keep_screen)
+			term_write_str(ts, resp)
+			ts.inj.typed = typed
+		}
+	} else if final == 'c' {
+		term_write_str(ts, "\x1b[?62;22c")
+	}
+}
+
+term_erase_line :: #force_no_inline proc(ts: ^Term_Session, sc: ^Term_Screen, mode: int) #no_bounds_check {
+	if sc.cur_y < 0 || sc.cur_y >= sc.rows do return
+	blank := term_blank_cell(ts)
+	is_def := (transmute(u64)blank) == (transmute(u64)Term_Cell{ch = ' '})
+	row_base := sc.cur_y * sc.cols
+	switch mode {
+	case 0:
+		if sc.cur_x >= 0 && sc.cur_x < sc.cols {
+			if !sc.no_wide_cells do term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
+			if is_def && len(sc.ring_row_span) != 0 {
+				r := sc.ring_base_row + sc.cur_y
+				sp := sc.ring_row_span[r]
+				lim := min(int(sp.end), sc.cols)
+				if sc.cur_x < lim {
+					s := max(sc.cur_x, int(sp.start))
+					if s < lim do term_cells_fill(sc.cells[row_base + s : row_base + lim], blank)
+					if u16(sc.cur_x) <= sp.start {
+						sc.ring_row_span[r] = TERM_RING_SPAN_CLEAN
+					} else {
+						sc.ring_row_span[r] = Term_Ring_Span{sp.start, u16(sc.cur_x)}
+					}
+				}
+			} else {
+				term_cells_fill(sc.cells[row_base + sc.cur_x : row_base + sc.cols], blank)
+				if !is_def do term_screen_mark_row_range(sc, sc.cur_y, sc.cur_x, sc.cols)
 			}
 		}
+	case 1:
+		if sc.cols > 0 {
+			if !sc.no_wide_cells do term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
+			end := min(sc.cur_x, sc.cols - 1) + 1
+			if end > 0 {
+				term_cells_fill(sc.cells[row_base : row_base + end], blank)
+				if !is_def do term_screen_mark_row_range(sc, sc.cur_y, 0, end)
+			}
+		}
+	case 2:
+		if is_def && len(sc.ring_row_span) != 0 {
+			r := sc.ring_base_row + sc.cur_y
+			sp := sc.ring_row_span[r]
+			if sp.end > sp.start {
+				s := int(sp.start)
+				e := min(int(sp.end), sc.cols)
+				if e > s do term_cells_fill(sc.cells[row_base + s : row_base + e], blank)
+				sc.ring_row_span[r] = TERM_RING_SPAN_CLEAN
+			}
+		} else {
+			term_cells_fill(sc.cells[row_base : row_base + sc.cols], blank)
+			if len(sc.ring_row_span) != 0 {
+				sc.ring_row_span[sc.ring_base_row + sc.cur_y] = TERM_RING_SPAN_CLEAN if is_def else Term_Ring_Span{0, u16(sc.cols)}
+			}
+		}
+	}
+}
+
+term_dispatch_csi_bytes :: #force_no_inline proc(ts: ^Term_Session, raw: []u8, final: u8, now_sec: f64) #no_bounds_check {
+	// Ultra-fast empty-param path (`\x1b[m`, `\x1b[H`, `\x1b[K`, `\x1b[J`, etc.)
+	if len(raw) == 0 {
+		switch final {
+		case 'm':
+			ts.pen_fg = 0; ts.pen_bg = 0; ts.pen_ul_color = 0
+			ts.pen_flags = 0; ts.pen_ul_style = .None
+			return
+		case 'H', 'f':
+			sc := term_active_screen(ts)
+			sc.cur_x = 0
+			sc.cur_y = sc.scroll_top if ts.origin_mode else 0
+			sc.wrap_next = false
+			return
+		case 'K':
+			term_erase_line(ts, term_active_screen(ts), 0)
+			return
+		}
+	}
+
+	s := raw
+	if len(s) > 0 {
+		first := s[0]
+		if first == '?' || first == '>' || first == '<' || first == '=' {
+			s = s[1:]
+			// Strip trailing intermediates if any
+			param_end := len(s)
+			for param_end > 0 && s[param_end - 1] >= 0x20 && s[param_end - 1] <= 0x2F {
+				param_end -= 1
+			}
+			param_bytes := s[:param_end]
+			if first == '?' {
+				term_dispatch_csi_dec(ts, param_bytes, final, now_sec)
+			} else if first == '>' {
+				p0, _ := term_parse_two_csi_ints(param_bytes)
+				if final == 'c' {
+					term_write_str(ts, "\x1b[>1;10;0c")
+				} else if final == 'q' && p0 == 0 {
+					term_write_str(ts, "\x1bP>|Diri 2.0\x1b\\")
+				}
+			}
+			return
+		}
+		if s[len(s) - 1] >= 0x20 && s[len(s) - 1] <= 0x2F {
+			inter: u8 = 0
+			param_end := len(s)
+			for param_end > 0 && s[param_end - 1] >= 0x20 && s[param_end - 1] <= 0x2F {
+				inter = s[param_end - 1]
+				param_end -= 1
+			}
+			term_dispatch_csi_inter(ts, s[:param_end], inter, final)
+			return
+		}
+	}
+
+	// SGR: stream directly from raw bytes (zero stack parameter array)
+	if final == 'm' {
+		term_apply_sgr_bytes(ts, s)
+		return
+	}
+
+	// SM / RM (may carry multiple `;`-separated mode numbers)
+	if final == 'h' || final == 'l' {
+		enable := (final == 'h')
+		n := len(s)
+		if n == 0 do return
+		i := 0
+		more := true
+		for more {
+			v := 0
+			in_sub := false
+			more = false
+			for i < n {
+				c := s[i]
+				i += 1
+				if c == ';' {
+					more = true
+					break
+				}
+				if c == ':' {
+					in_sub = true
+				} else if !in_sub && c >= '0' && c <= '9' {
+					if v < 1_000_000 do v = v * 10 + int(c - '0')
+				}
+			}
+			if v == 4 do ts.insert_mode = enable
+		}
+		return
+	}
+
+	p0, p1 := term_parse_two_csi_ints(s)
+	p0_1 := (p0 > 0) ? p0 : 1
+	sc := term_active_screen(ts)
+
+	// Standard CSI dispatch (lazy term_blank_cell only in erasing cases)
+	switch final {
 	case 'A': // CUU
 		top_lim := (sc.cur_y >= sc.scroll_top) ? sc.scroll_top : 0
 		sc.cur_y = max(top_lim, sc.cur_y - p0_1)
@@ -1194,16 +1595,12 @@ term_dispatch_csi :: proc(ts: ^Term_Session, final: u8, now_sec: f64) {
 		sc.wrap_next = false
 	case 'I': // CHT (Cursor Forward Tabulation)
 		sc.wrap_next = false
-		for _ in 0 ..< p0_1 {
-			x := sc.cur_x + 1
-			for x < sc.cols - 1 && (x >= len(ts.tab_stops) || !ts.tab_stops[x]) {
-				x += 1
-			}
-			sc.cur_x = min(x, sc.cols - 1)
+		for _ in 0 ..< min(p0_1, sc.cols) {
+			sc.cur_x = term_next_tab_stop(ts, sc.cur_x, sc.cols)
 		}
 	case 'Z': // CBT (Cursor Backward Tabulation)
 		sc.wrap_next = false
-		for _ in 0 ..< p0_1 {
+		for _ in 0 ..< min(p0_1, sc.cols) {
 			x := sc.cur_x - 1
 			for x > 0 && (x >= len(ts.tab_stops) || !ts.tab_stops[x]) {
 				x -= 1
@@ -1213,30 +1610,59 @@ term_dispatch_csi :: proc(ts: ^Term_Session, final: u8, now_sec: f64) {
 	case 'g': // TBC (Tab Clear)
 		if p0 == 0 && sc.cur_x >= 0 && sc.cur_x < len(ts.tab_stops) {
 			ts.tab_stops[sc.cur_x] = false
+			ts.default_tab_stops = false
 		} else if p0 == 3 {
 			for ti in 0 ..< len(ts.tab_stops) do ts.tab_stops[ti] = false
+			ts.default_tab_stops = false
 		}
 	case 'b': // REP (Repeat Preceding Graphic Character)
 		if ts.last_printed_rune >= 0x20 {
 			cnt := clamp(p0_1, 1, sc.cols * sc.rows)
-			for _ in 0 ..< cnt {
-				term_put_rune(ts, ts.last_printed_rune)
-			}
+			term_repeat_rune(ts, ts.last_printed_rune, cnt)
 		}
 	case 'J': // ED
+		blank := term_blank_cell(ts)
+		is_def := (transmute(u64)blank) == (transmute(u64)Term_Cell{ch = ' '})
 		switch p0 {
 		case 0:
-			for x := sc.cur_x; x < sc.cols; x += 1 do sc.cells[sc.cur_y * sc.cols + x] = blank
-			for y := sc.cur_y + 1; y < sc.rows; y += 1 {
-				for x in 0 ..< sc.cols do sc.cells[y * sc.cols + x] = blank
+			if sc.cur_y >= 0 && sc.cur_y < sc.rows && sc.cur_x >= 0 && sc.cur_x <= sc.cols {
+				if !sc.no_wide_cells && sc.cur_x < sc.cols do term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
+				term_cells_fill(sc.cells[sc.cur_y * sc.cols + sc.cur_x : sc.rows * sc.cols], blank)
+				if len(sc.ring_row_span) != 0 {
+					if is_def {
+						r0 := sc.ring_base_row + sc.cur_y
+						sp := sc.ring_row_span[r0]
+						if u16(sc.cur_x) <= sp.start {
+							sc.ring_row_span[r0] = TERM_RING_SPAN_CLEAN
+						} else if u16(sc.cur_x) < sp.end {
+							sc.ring_row_span[r0] = Term_Ring_Span{sp.start, u16(sc.cur_x)}
+						}
+						for y := sc.cur_y + 1; y < sc.rows; y += 1 do sc.ring_row_span[sc.ring_base_row + y] = TERM_RING_SPAN_CLEAN
+					} else {
+						sp := Term_Ring_Span{0, u16(sc.cols)}
+						for y := sc.cur_y; y < sc.rows; y += 1 do sc.ring_row_span[sc.ring_base_row + y] = sp
+					}
+				}
 			}
 		case 1:
-			for y in 0 ..< sc.cur_y {
-				for x in 0 ..< sc.cols do sc.cells[y * sc.cols + x] = blank
+			if sc.cur_y >= 0 && sc.cur_y < sc.rows && sc.cols > 0 {
+				if !sc.no_wide_cells do term_clear_wide_overlap(ts, sc, sc.cur_y, min(sc.cur_x, sc.cols - 1))
+				end := sc.cur_y * sc.cols + min(sc.cur_x, sc.cols - 1) + 1
+				if end > 0 do term_cells_fill(sc.cells[:end], blank)
+				if len(sc.ring_row_span) != 0 {
+					if is_def {
+						for y in 0 ..< sc.cur_y do sc.ring_row_span[sc.ring_base_row + y] = TERM_RING_SPAN_CLEAN
+					} else {
+						sp := Term_Ring_Span{0, u16(sc.cols)}
+						for y in 0 ..= sc.cur_y do sc.ring_row_span[sc.ring_base_row + y] = sp
+					}
+				}
 			}
-			for x in 0 ..= min(sc.cur_x, sc.cols - 1) do sc.cells[sc.cur_y * sc.cols + x] = blank
 		case 2, 3:
-			for k in 0 ..< len(sc.cells) do sc.cells[k] = blank
+			term_cells_fill(sc.cells[:], blank)
+			sc.no_wide_cells = true
+			if is_def do term_screen_mark_all_clean(sc)
+			else do term_screen_mark_all_dirty(sc)
 			if p0 == 3 {
 				for &line in ts.sb_lines do delete(line)
 				clear(&ts.sb_lines)
@@ -1245,16 +1671,7 @@ term_dispatch_csi :: proc(ts: ^Term_Session, final: u8, now_sec: f64) {
 			}
 		}
 	case 'K': // EL
-		switch p0 {
-		case 0:
-			term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
-			for x := sc.cur_x; x < sc.cols; x += 1 do sc.cells[sc.cur_y * sc.cols + x] = blank
-		case 1:
-			term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
-			for x in 0 ..= min(sc.cur_x, sc.cols - 1) do sc.cells[sc.cur_y * sc.cols + x] = blank
-		case 2:
-			for x in 0 ..< sc.cols do sc.cells[sc.cur_y * sc.cols + x] = blank
-		}
+		term_erase_line(ts, sc, p0)
 	case 'L': // IL
 		if sc.cur_y >= sc.scroll_top && sc.cur_y <= sc.scroll_bottom {
 			old_top := sc.scroll_top
@@ -1270,31 +1687,42 @@ term_dispatch_csi :: proc(ts: ^Term_Session, final: u8, now_sec: f64) {
 			sc.scroll_top = old_top
 		}
 	case 'P': // DCH
-		cnt := clamp(p0_1, 1, sc.cols - sc.cur_x)
-		row_base := sc.cur_y * sc.cols
-		term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
-		for x := sc.cur_x; x < sc.cols - cnt; x += 1 {
-			sc.cells[row_base + x] = sc.cells[row_base + x + cnt]
-		}
-		for x := sc.cols - cnt; x < sc.cols; x += 1 {
-			sc.cells[row_base + x] = blank
+		if sc.cur_y >= 0 && sc.cur_y < sc.rows && sc.cur_x >= 0 && sc.cur_x < sc.cols {
+			blank := term_blank_cell(ts)
+			cnt := clamp(p0_1, 1, sc.cols - sc.cur_x)
+			row_base := sc.cur_y * sc.cols
+			if !sc.no_wide_cells {
+				term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
+				if sc.cur_x + cnt < sc.cols do term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x + cnt)
+			}
+			copy(sc.cells[row_base + sc.cur_x : row_base + sc.cols - cnt], sc.cells[row_base + sc.cur_x + cnt : row_base + sc.cols])
+			term_cells_fill(sc.cells[row_base + sc.cols - cnt : row_base + sc.cols], blank)
+			term_screen_mark_row_end(sc, sc.cur_y, sc.cols)
 		}
 	case '@': // ICH
-		cnt := clamp(p0_1, 1, sc.cols - sc.cur_x)
-		row_base := sc.cur_y * sc.cols
-		term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
-		for x := sc.cols - 1; x >= sc.cur_x + cnt; x -= 1 {
-			sc.cells[row_base + x] = sc.cells[row_base + x - cnt]
-		}
-		for x := sc.cur_x; x < min(sc.cols, sc.cur_x + cnt); x += 1 {
-			sc.cells[row_base + x] = blank
+		if sc.cur_y >= 0 && sc.cur_y < sc.rows && sc.cur_x >= 0 && sc.cur_x < sc.cols {
+			blank := term_blank_cell(ts)
+			cnt := clamp(p0_1, 1, sc.cols - sc.cur_x)
+			row_base := sc.cur_y * sc.cols
+			if !sc.no_wide_cells {
+				term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
+				if sc.cols - cnt > sc.cur_x && sc.cols - cnt < sc.cols do term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cols - cnt)
+			}
+			copy(sc.cells[row_base + sc.cur_x + cnt : row_base + sc.cols], sc.cells[row_base + sc.cur_x : row_base + sc.cols - cnt])
+			term_cells_fill(sc.cells[row_base + sc.cur_x : row_base + min(sc.cols, sc.cur_x + cnt)], blank)
+			term_screen_mark_row_end(sc, sc.cur_y, sc.cols)
 		}
 	case 'X': // ECH
-		cnt := clamp(p0_1, 1, sc.cols - sc.cur_x)
-		row_base := sc.cur_y * sc.cols
-		term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
-		for x := sc.cur_x; x < min(sc.cols, sc.cur_x + cnt); x += 1 {
-			sc.cells[row_base + x] = blank
+		if sc.cur_y >= 0 && sc.cur_y < sc.rows && sc.cur_x >= 0 && sc.cur_x < sc.cols {
+			blank := term_blank_cell(ts)
+			cnt := clamp(p0_1, 1, sc.cols - sc.cur_x)
+			row_base := sc.cur_y * sc.cols
+			if !sc.no_wide_cells {
+				term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
+				if cnt > 1 do term_clear_wide_overlap(ts, sc, sc.cur_y, min(sc.cols - 1, sc.cur_x + cnt - 1))
+			}
+			term_cells_fill(sc.cells[row_base + sc.cur_x : row_base + min(sc.cols, sc.cur_x + cnt)], blank)
+			if blank.style != 0 do term_screen_mark_row_end(sc, sc.cur_y, min(sc.cols, sc.cur_x + cnt))
 		}
 	case 'S': // SU
 		term_scroll_up(ts, sc, p0_1)
@@ -1320,18 +1748,8 @@ term_dispatch_csi :: proc(ts: ^Term_Session, final: u8, now_sec: f64) {
 		ts.pen_fg = sc.saved_fg; ts.pen_bg = sc.saved_bg; ts.pen_ul_color = sc.saved_ul_col
 		ts.pen_flags = sc.saved_flags; ts.pen_ul_style = sc.saved_ul_sty
 		sc.wrap_next = false
-	case 'n': // DSR
-		if p0 == 5 {
-			term_write_str(ts, "\x1b[0n")
-		} else if p0 == 6 {
-			buf: [32]u8
-			resp := fmt.bprintf(buf[:], "\x1b[%d;%dR", sc.cur_y + 1, sc.cur_x + 1)
-			typed := ts.inj.typed // an answer, not typing: a Windows console asks this as it starts (term_pty_keep_screen)
-			term_write_str(ts, resp)
-			ts.inj.typed = typed
-		}
-	case 'c': // DA1
-		term_write_str(ts, "\x1b[?62;22c")
+	case 'n', 'c': // DSR / DA1
+		term_dispatch_csi_dsr_da(ts, p0, final)
 	}
 }
 
@@ -1556,30 +1974,287 @@ term_dispatch_osc :: proc(ts: ^Term_Session) {
 }
 
 // Feed raw PTY byte stream into the VT100/OSC state machine (handles split UTF-8 & split escapes!)
-term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f64 = 0) {
+term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f64 = 0) #no_bounds_check {
 	if ts == nil || len(data) == 0 do return
 	ts.dirty = true
 	ts.content_seq += 1
 	if now_sec > 0 do ts.last_output_sec = now_sec
 
 	i := 0
-	for i < len(data) {
+	n_data := len(data)
+	for i < n_data {
+		// Fused .Ground hot loop: tiny I-cache footprint, handles inline CSI, single-byte ASCII,
+		// multi-byte ASCII+controls via term_put_ascii_ground, and UTF-8 via term_put_text_run.
+		if ts.parse_state == .Ground && ts.utf8_need == 0 {
+			sc := term_active_screen(ts)
+			ground_loop: for i < n_data {
+				b := data[i]
+				if b == 0x1B {
+					if i + 1 < n_data && data[i + 1] == '[' {
+						start := i + 2
+						p := start
+						if p < n_data {
+							c0 := data[p]
+							// Fast path A: empty-param CSI (`\x1b[m`, `\x1b[H`, `\x1b[K`, ...)
+							if c0 >= 0x40 && c0 <= 0x7E {
+								i = p + 1
+								switch c0 {
+								case 'm':
+									ts.pen_fg = 0; ts.pen_bg = 0; ts.pen_ul_color = 0
+									ts.pen_flags = 0; ts.pen_ul_style = .None
+								case 'H', 'f':
+									sc.cur_x = 0
+									sc.cur_y = sc.scroll_top if ts.origin_mode else 0
+									sc.wrap_next = false
+								case 'K':
+									term_erase_line(ts, sc, 0)
+								case:
+									term_dispatch_csi_bytes(ts, nil, c0, now_sec)
+									sc = term_active_screen(ts)
+								}
+								continue ground_loop
+							}
+							// Fast path B: single-integer CSI (`\x1b[39m`, `\x1b[10A`, `\x1b[3E`, `\x1b[2K`, `\x1b[10\``, `\x1b[100b`, ...)
+							if c0 >= '0' && c0 <= '9' {
+								p0 := int(c0 - '0')
+								p += 1
+								for p < n_data && p - start <= 9 {
+									d := data[p]
+									if d < '0' || d > '9' do break
+									p0 = p0 * 10 + int(d - '0')
+									p += 1
+								}
+								if p < n_data {
+									cf := data[p]
+									if cf >= 0x40 && cf <= 0x7E {
+										i = p + 1
+										switch cf {
+										case 'm':
+											switch p0 {
+											case 0:
+												ts.pen_fg = 0; ts.pen_bg = 0; ts.pen_ul_color = 0
+												ts.pen_flags = 0; ts.pen_ul_style = .None
+											case 1:  ts.pen_flags |= TERM_FLAG_BOLD
+											case 2:  ts.pen_flags |= TERM_FLAG_DIM
+											case 3:  ts.pen_flags |= TERM_FLAG_ITALIC
+											case 4:  ts.pen_flags |= TERM_FLAG_UNDERLINE; ts.pen_ul_style = .Single
+											case 7:  ts.pen_flags |= TERM_FLAG_INVERSE
+											case 22: ts.pen_flags &= ~(TERM_FLAG_BOLD | TERM_FLAG_DIM)
+											case 24: ts.pen_flags &= ~TERM_FLAG_UNDERLINE; ts.pen_ul_style = .None
+											case 30 ..= 37:
+												ts.pen_fg = term_ansi256_rgb(p0 - 30, ts.dark_mode_hint)
+												ts.pen_flags |= TERM_FLAG_FG_CUSTOM
+											case 39: ts.pen_flags &= ~TERM_FLAG_FG_CUSTOM
+											case 40 ..= 47:
+												ts.pen_bg = term_ansi256_rgb(p0 - 40, ts.dark_mode_hint)
+												ts.pen_flags |= TERM_FLAG_BG_CUSTOM
+											case 49: ts.pen_flags &= ~TERM_FLAG_BG_CUSTOM
+											case 59: ts.pen_flags &= ~TERM_FLAG_UL_CUSTOM
+											case 90 ..= 97:
+												ts.pen_fg = term_ansi256_rgb(8 + p0 - 90, ts.dark_mode_hint)
+												ts.pen_flags |= TERM_FLAG_FG_CUSTOM
+											case 100 ..= 107:
+												ts.pen_bg = term_ansi256_rgb(8 + p0 - 100, ts.dark_mode_hint)
+												ts.pen_flags |= TERM_FLAG_BG_CUSTOM
+											case:
+												term_apply_sgr_bytes(ts, data[start:p])
+											}
+										case 'A':
+											top_lim := (sc.cur_y >= sc.scroll_top) ? sc.scroll_top : 0
+											sc.cur_y = max(top_lim, sc.cur_y - (p0 if p0 > 0 else 1))
+											sc.wrap_next = false
+										case 'B', 'e':
+											bot_lim := (sc.cur_y <= sc.scroll_bottom) ? sc.scroll_bottom : (sc.rows - 1)
+											sc.cur_y = min(bot_lim, sc.cur_y + (p0 if p0 > 0 else 1))
+											sc.wrap_next = false
+										case 'C', 'a':
+											sc.cur_x = min(sc.cols - 1, sc.cur_x + (p0 if p0 > 0 else 1))
+											sc.wrap_next = false
+										case 'D':
+											sc.cur_x = max(0, sc.cur_x - (p0 if p0 > 0 else 1))
+											sc.wrap_next = false
+										case 'E':
+											sc.cur_x = 0
+											sc.cur_y = min(sc.rows - 1, sc.cur_y + (p0 if p0 > 0 else 1))
+											sc.wrap_next = false
+										case 'F':
+											sc.cur_x = 0
+											sc.cur_y = max(0, sc.cur_y - (p0 if p0 > 0 else 1))
+											sc.wrap_next = false
+										case 'G', '`':
+											sc.cur_x = clamp((p0 if p0 > 0 else 1) - 1, 0, sc.cols - 1)
+											sc.wrap_next = false
+										case 'K':
+											if p0 == 2 && sc.cur_y >= 0 && sc.cur_y < sc.rows {
+												if (ts.pen_flags & TERM_FLAG_BG_CUSTOM) == 0 && len(sc.ring_row_span) != 0 {
+													r := sc.ring_base_row + sc.cur_y
+													sp := sc.ring_row_span[r]
+													if sp.end > sp.start {
+														s := int(sp.start)
+														e := min(int(sp.end), sc.cols)
+														row_base := sc.cur_y * sc.cols
+														if e > s do term_cells_fill(sc.cells[row_base + s : row_base + e], Term_Cell{ch = ' '})
+														sc.ring_row_span[r] = TERM_RING_SPAN_CLEAN
+													}
+												} else {
+													term_erase_line(ts, sc, 2)
+												}
+											} else {
+												term_erase_line(ts, sc, p0)
+											}
+										case 'b':
+											if ts.last_printed_rune >= 0x20 {
+												term_repeat_rune(ts, ts.last_printed_rune, clamp(p0 if p0 > 0 else 1, 1, sc.cols * sc.rows))
+											}
+										case:
+											term_dispatch_csi_bytes(ts, data[start:p], cf, now_sec)
+											sc = term_active_screen(ts)
+										}
+										continue ground_loop
+									}
+								}
+							} else if c0 == '?' {
+								// Fast path C: simple single-int DECSET/DECRST (`\x1b[?1h`, `\x1b[?1l`, `\x1b[?25h`, ...)
+								q := p + 1
+								if q < n_data && data[q] >= '0' && data[q] <= '9' {
+									mode := int(data[q] - '0')
+									q += 1
+									for q < n_data && q - start <= 9 {
+										d := data[q]
+										if d < '0' || d > '9' do break
+										mode = mode * 10 + int(d - '0')
+										q += 1
+									}
+									if q < n_data && (data[q] == 'h' || data[q] == 'l') {
+										enable := (data[q] == 'h')
+										switch mode {
+										case 1:    ts.app_cursor_keys = enable; i = q + 1; continue ground_loop
+										case 7:    ts.autowrap = enable;        i = q + 1; continue ground_loop
+										case 25:   ts.cursor_visible = enable;  i = q + 1; continue ground_loop
+										case 1004: ts.focus_events = enable;    i = q + 1; continue ground_loop
+										case 1006: ts.mouse_sgr = enable;       i = q + 1; continue ground_loop
+										case 1007: ts.alt_scroll = enable;      i = q + 1; continue ground_loop
+										case 2004: ts.bracketed_paste = enable; i = q + 1; continue ground_loop
+										}
+									}
+									p = q
+								}
+							}
+						}
+						// General zero-copy CSI scan from current `p`
+						for p < n_data {
+							c := data[p]
+							if c >= 0x40 && c <= 0x7E {
+								end := min(p, start + len(ts.csi_buf) - 1)
+								raw := data[start:end]
+								if c == 'm' && len(raw) > 0 && raw[0] >= '0' && raw[0] <= ';' && raw[len(raw) - 1] >= 0x30 {
+									term_apply_sgr_bytes(ts, raw)
+								} else {
+									term_dispatch_csi_bytes(ts, raw, c, now_sec)
+									sc = term_active_screen(ts)
+								}
+								i = p + 1
+								continue ground_loop
+							}
+							if c == 0x1B || c == 0x18 || c == 0x1A {
+								i = p + 1
+								if c == 0x1B {
+									ts.parse_state = .Esc
+									break ground_loop
+								}
+								continue ground_loop
+							}
+							p += 1
+						}
+						// Incomplete CSI split across reads: stash into csi_buf and continue in .CSI.
+						k := min(n_data - start, len(ts.csi_buf) - 1)
+						if k > 0 do copy(ts.csi_buf[:k], data[start:start + k])
+						ts.csi_len = k
+						ts.parse_state = .CSI
+						i = n_data
+						break ground_loop
+					}
+					ts.parse_state = .Esc
+					i += 1
+					break ground_loop
+				}
+				if b >= 0x20 && b < 0x7F {
+					// Ultra-fast single-byte printable ASCII inline path (e.g. `a` before `\x1b[100b`):
+					// avoids 16-byte SIMD call overhead when the next byte is a control/escape.
+					if i + 1 < n_data && (data[i + 1] - 0x20) >= 0x5F && !ts.insert_mode {
+						if !sc.wrap_next && sc.cur_y >= 0 && sc.cur_y < sc.rows && sc.cur_x >= 0 && sc.cur_x + 1 < sc.cols {
+							if !sc.no_wide_cells do term_clear_wide_overlap(ts, sc, sc.cur_y, sc.cur_x)
+							c := Term_Cell{ch = rune(b), style = term_pen_style(ts)}
+							c.link_id = ts.active_link_id
+							x0 := sc.cur_x
+							sc.cells[sc.cur_y * sc.cols + x0] = c
+							sc.cur_x = x0 + 1
+							term_screen_mark_row_range(sc, sc.cur_y, x0, x0 + 1)
+							ts.last_printed_rune = rune(b)
+							i += 1
+							continue
+						}
+					}
+					if n := term_put_ascii_ground(ts, data[i:]); n > 0 {
+						i += n
+						continue
+					}
+					j := i + 1 + term_ascii_printable_len(data[i + 1:])
+					term_put_ascii_run(ts, data[i:j])
+					i = j
+					continue
+				}
+				if b >= 0xC2 {
+					if n := term_put_text_run(ts, data[i:]); n > 0 {
+						i += n
+						continue
+					}
+					break ground_loop
+				}
+				if b == '\n' || b == 0x0B || b == 0x0C {
+					sc.wrap_next = false
+					term_advance_line(ts, sc)
+					i += 1
+					continue
+				}
+				if b == '\r' {
+					sc.cur_x = 0
+					sc.wrap_next = false
+					i += 1
+					continue
+				}
+				if b == '\t' {
+					sc.wrap_next = false
+					sc.cur_x = term_next_tab_stop(ts, sc.cur_x, sc.cols)
+					i += 1
+					continue
+				}
+				if b == '\b' {
+					sc.wrap_next = false
+					if sc.cur_x > 0 do sc.cur_x -= 1
+					i += 1
+					continue
+				}
+				if b < 0x20 || b == 0x7F {
+					i += 1
+					continue
+				}
+				break ground_loop
+			}
+			if i >= n_data do break
+		}
+		i = term_feed_non_ground(ts, data, i, now_sec)
+	}
+}
+
+@(private = "file")
+term_feed_non_ground :: #force_no_inline proc(ts: ^Term_Session, data: []u8, start_i: int, now_sec: f64) -> int #no_bounds_check {
+	i := start_i
+	n_data := len(data)
+	for i < n_data {
+		if ts.parse_state == .Ground && ts.utf8_need == 0 && i > start_i do break
 		b := data[i]
 		i += 1
-		// Fast-path common CSI sequences (`ESC [ digits/semicolons final`) directly from the input slice.
-		if b == 0x1B && ts.parse_state == .Ground && ts.utf8_need == 0 && i < len(data) && data[i] == '[' {
-			if consumed := term_try_fast_csi(ts, data[i:]); consumed > 0 {
-				i += consumed
-				continue
-			}
-		}
-		// Printable ASCII + CRLF runs bypass the per-byte state machine (terminal_ascii_run.odin).
-		if b >= 0x20 && b < 0x7F && ts.parse_state == .Ground && ts.utf8_need == 0 {
-			if consumed := term_put_ascii_lines(ts, data[i - 1:]); consumed > 0 {
-				i += consumed - 1
-				continue
-			}
-		}
 		// OSC and DCS/APC bodies (inline images, long titles): skip or copy up to the terminator
 		// in one step instead of a state-machine turn per byte.
 		if (ts.parse_state == .OSC || ts.parse_state == .DCS) && b != 0x07 && b != 0x1B && b != 0x18 && b != 0x1A {
@@ -1591,7 +2266,7 @@ term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f64 = 0) {
 		// CSI parameter bytes up to the final byte, copied in one step (same rule as .CSI below).
 		if ts.parse_state == .CSI && !(b >= 0x40 && b <= 0x7E) && b != 0x1B && b != 0x18 && b != 0x1A {
 			j := i
-			for j < len(data) {
+			for j < n_data {
 				c := data[j]
 				if (c >= 0x40 && c <= 0x7E) || c == 0x1B || c == 0x18 || c == 0x1A do break
 				j += 1
@@ -1604,12 +2279,6 @@ term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f64 = 0) {
 			}
 			i = j
 			continue
-		}
-		if b >= 0xC2 && ts.parse_state == .Ground && ts.utf8_need == 0 {
-			if n := term_put_text_run(ts, data[i - 1:]); n > 0 {
-				i += n - 1
-				continue
-			}
 		}
 		switch ts.parse_state {
 		case .Ground:
@@ -1648,11 +2317,7 @@ term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f64 = 0) {
 			case '\t':
 				sc := term_active_screen(ts)
 				sc.wrap_next = false
-				x := sc.cur_x + 1
-				for x < sc.cols - 1 && (x >= len(ts.tab_stops) || !ts.tab_stops[x]) {
-					x += 1
-				}
-				sc.cur_x = min(x, sc.cols - 1)
+				sc.cur_x = term_next_tab_stop(ts, sc.cur_x, sc.cols)
 			case 0x07: // BEL (quiet)
 			case 0x00 ..= 0x06, 0x0E ..= 0x1A, 0x1C ..= 0x1F, 0x7F:
 				// Ignore other C0 controls
@@ -1684,6 +2349,7 @@ term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f64 = 0) {
 				sc := term_active_screen(ts)
 				if sc.cur_x >= 0 && sc.cur_x < len(ts.tab_stops) {
 					ts.tab_stops[sc.cur_x] = true
+					ts.default_tab_stops = false
 				}
 				ts.parse_state = .Ground
 			case '7': // DECSC
@@ -1739,7 +2405,9 @@ term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f64 = 0) {
 				ts.has_sync_snapshot = false
 				term_reset_tab_stops(ts)
 				sc := &ts.primary
-				for k in 0 ..< len(sc.cells) do sc.cells[k] = Term_Cell{ch = ' '}
+				term_cells_fill(sc.cells[:], Term_Cell{ch = ' '})
+				sc.no_wide_cells = true
+				term_screen_mark_all_clean(sc)
 				sc.cur_x = 0; sc.cur_y = 0; sc.wrap_next = false
 				sc.scroll_top = 0; sc.scroll_bottom = sc.rows - 1
 				ts.parse_state = .Ground
@@ -1752,7 +2420,7 @@ term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f64 = 0) {
 
 		case .CSI:
 			if b >= 0x40 && b <= 0x7E {
-				term_dispatch_csi(ts, b, now_sec)
+				term_dispatch_csi_bytes(ts, ts.csi_buf[:ts.csi_len], b, now_sec)
 				ts.parse_state = .Ground
 			} else if b == 0x1B {
 				ts.parse_state = .Esc
@@ -1800,6 +2468,7 @@ term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f64 = 0) {
 			}
 		}
 	}
+	return i
 }
 
 // Releases a stalled synchronized update (?2026) once its 250ms safety deadline expires.

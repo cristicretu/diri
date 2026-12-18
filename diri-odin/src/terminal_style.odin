@@ -92,7 +92,14 @@ term_style_hash :: #force_inline proc(s: Term_Style) -> u64 {
 }
 
 @(private = "file")
-term_style_find :: proc(ts: ^Term_Session, s: Term_Style) -> u16 {
+term_style_eq :: #force_inline proc(a, b: Term_Style) -> bool {
+	wa := transmute([2]u64)a
+	wb := transmute([2]u64)b
+	return wa[0] == wb[0] && wa[1] == wb[1]
+}
+
+@(private = "file")
+term_style_find :: proc(ts: ^Term_Session, s: Term_Style) -> u16 #no_bounds_check {
 	slots := ts.style_ids[:]
 	if len(slots) == 0 do return 0
 	mask := u64(len(slots) - 1)
@@ -100,7 +107,7 @@ term_style_find :: proc(ts: ^Term_Session, s: Term_Style) -> u16 {
 	for {
 		id := slots[i]
 		if id == 0 do return 0
-		if ts.styles[id] == s do return id
+		if term_style_eq(ts.styles[id], s) do return id
 		i = (i + 1) & mask
 	}
 }
@@ -123,26 +130,28 @@ term_style_rehash :: proc(ts: ^Term_Session) {
 }
 
 // The pen's style id, interned on first use after the pen changed.
-term_pen_style :: #force_inline proc(ts: ^Term_Session) -> u16 {
+term_pen_style :: #force_inline proc(ts: ^Term_Session) -> u16 #no_bounds_check {
+	flags := ts.pen_flags & ~TERM_FLAG_WIDE
+	if flags == 0 && ts.pen_ul_style == .None do return 0
 	p := Term_Style{
-		fg       = ts.pen_fg,
-		bg       = ts.pen_bg,
-		ul_color = ts.pen_ul_color,
-		flags    = ts.pen_flags,
+		fg       = ts.pen_fg if (flags & TERM_FLAG_FG_CUSTOM) != 0 else 0,
+		bg       = ts.pen_bg if (flags & TERM_FLAG_BG_CUSTOM) != 0 else 0,
+		ul_color = ts.pen_ul_color if (flags & TERM_FLAG_UL_CUSTOM) != 0 else 0,
+		flags    = flags,
 		ul_style = ts.pen_ul_style,
 	}
-	p = term_style_normalize(p)
-	if p == {} do return 0
-	if int(ts.pen_sid) < len(ts.styles) && ts.styles[ts.pen_sid] == p do return ts.pen_sid
+	sid := ts.pen_sid
+	if int(sid) < len(ts.styles) && term_style_eq(ts.styles[sid], p) do return sid
 	ts.pen_sid = term_style_intern(ts, p)
 	return ts.pen_sid
 }
 
 // The style erased cells take: the pen's background only (ECMA-48 / xterm "bce").
-term_blank_style :: #force_inline proc(ts: ^Term_Session) -> u16 {
+term_blank_style :: #force_inline proc(ts: ^Term_Session) -> u16 #no_bounds_check {
 	if ts.pen_flags & TERM_FLAG_BG_CUSTOM == 0 do return 0
 	p := Term_Style{bg = ts.pen_bg, flags = TERM_FLAG_BG_CUSTOM}
-	if int(ts.blank_sid) < len(ts.styles) && ts.styles[ts.blank_sid] == p do return ts.blank_sid
+	sid := ts.blank_sid
+	if int(sid) < len(ts.styles) && term_style_eq(ts.styles[sid], p) do return sid
 	ts.blank_sid = term_style_intern(ts, p)
 	return ts.blank_sid
 }
