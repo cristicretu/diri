@@ -30,6 +30,7 @@ ID_RECORDING_MODAL      :: Widget_Id(121)
 ID_CUA_ONBOARDING_MODAL :: Widget_Id(122)
 ID_BROWSER_VIEWPORT_MENU :: Widget_Id(123)
 ID_PHONE_DEVICE_MENU     :: Widget_Id(125)
+ID_MEM_POPOVER           :: Widget_Id(127) // memory_pressure.odin
 
 Sidebar_Side :: enum {
 	Left,
@@ -185,7 +186,7 @@ Ctx_Target_Kind :: enum {
 	Island,       // canvas_menu.odin: a project's island on the canvas; target_idx = its group (-1: no project)
 	Split,        // toolbar's split button (toolbar.odin); target_idx = the split
 	File_Link,    // chat file link present in the session's diff
-	Move_Targets, // memory-pressure banner: Move to <host> target picker (machine_move.odin)
+	Move_Targets, // memory popover: Move to <host> target picker (machine_move.odin)
 }
 
 Ctx_File_Diff :: struct {
@@ -3589,6 +3590,7 @@ Sidebar_Geom :: struct {
 	content_h:    f32,
 	sbg:          Sbg_Geom, // sidebar_g.odin
 	update_r:     Rect, // update_ready.odin: "Update ready", only once one is staged
+	mem_r:        Rect, // memory_pressure.odin: only while memory is low
 }
 
 // Reusable geometry for BOTH pinned sidebar AND floating peek-on-hover sidebar!
@@ -3608,6 +3610,7 @@ compute_sidebar_geom_in_box :: proc(app: ^App_State, content_x, top_y, full_w, b
 	fy := sg.footer_r.y + (footer_h - btn_sz) * 0.5
 	sg.settings_r = Rect{inner_x + inner_w - btn_sz, fy, btn_sz, btn_sz}
 	sg.usage_r = Rect{inner_x, fy, max(60.0, sg.settings_r.x - inner_x - 8.0), btn_sz}
+	mem_pressure_layout(&sg) // memory_pressure.odin
 	update_note_layout(&sg, app.locale) // update_ready.odin
 
 	sg.list_vp_r = Rect{clip_r.x, top_y, clip_r.w, max(0, sg.footer_r.y - top_y - 4.0 - update_note_list_inset())}
@@ -3900,6 +3903,7 @@ draw_sidebar_contents :: proc(
 	draw_gear_icon(dl, sg.settings_r.x + 14, sg.settings_r.y + 14, set_hov ? th.text : th.text_muted)
 	update_note_draw(dl, sg, th, app.locale, mx, my, blocked) // update_ready.odin
 	tip_clear := !update_note_up() // a tooltip here would cover the note's buttons
+	mem_pressure_draw_icon(dl, app, sg, th, mx, my, blocked, tip_clear) // memory_pressure.odin
 	tip_hov(u_hov && !u_open && tip_clear, sg.usage_r, tr(app.locale, .Tip_Usage))
 	tip_hov(set_hov && tip_clear, sg.settings_r, tr(app.locale, .Tip_Settings), keys_symbols(.Settings_Open))
 	return fast_anim, ambient_anim
@@ -4501,6 +4505,8 @@ app_frame :: proc "c" (
 	usage_popup_w: f32 = 286.0
 	usage_popup_h := USAGE_POP_ROWS_Y + f32(len(Usage_Provider)) * USAGE_POP_ROW_H + limits_popover_height() + USAGE_POP_FOOTER_H
 	usage_popup_r := anchor_popup(sg.usage_r, usage_popup_w, usage_popup_h, width, height)
+	mem_popup_r := mem_pressure_popup_rect(&sg, width, height) // memory_pressure.odin
+	mem_pressure_sync_popup(&g_app, mem_popup_r)
 
 	ws_arts: [MAX_CAPTURED_ARTIFACTS]Captured_Artifact
 	ws_art_count := (!is_home && behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)) ? workspace_collect_session_artifacts(&g_app, g_app.active_agent, &ws_arts) : 0
@@ -5813,7 +5819,6 @@ app_frame :: proc "c" (
 			if on_sheet && !is_home && turn_resume_mouse_down(&g_app, cev.x, cev.y) do continue // turn_resume.odin: Resume / Dismiss
 			if on_sheet && !is_home && limit_banner_mouse_down(&g_app, cev.x, cev.y) do continue // usage_limit.odin: Switch to <account>
 			if on_sheet && !is_home && dup_resume_mouse_down(&g_app, ev.x, ev.y) do continue // dup_resume.odin: Close the other copy
-			if g_app.beh.overlay_count == 0 && mem_pressure_mouse_down(&g_app, width, height, ev.x, ev.y) do continue // memory_pressure.odin
 
 			// 1. Active overlays (LIFO stack: nested select dropdown -> Settings dialog -> CommandMenu -> Mode menu)
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top {
@@ -5944,6 +5949,8 @@ app_frame :: proc "c" (
 							trigger_overlay_entrance(&g_app)
 						}
 					}
+				case ID_MEM_POPOVER:
+					mem_pressure_click(&g_app, width, height, ev.x, ev.y) // memory_pressure.odin
 				case ID_RECORDING_MODAL:
 					_ = cua_rec_modal_click(&g_app, ev.x, ev.y)
 				case ID_CUA_ONBOARDING_MODAL:
@@ -6039,6 +6046,15 @@ app_frame :: proc "c" (
 					bounds = set_g.dlg_r, trigger_bounds = sg.settings_r,
 					trigger_id = ID_SETTINGS_TRIG, initial_focus_id = ID_SETTINGS_CLOSE,
 					trap_focus = true,
+				}) {
+					trigger_overlay_entrance(&g_app)
+				}
+				continue
+			}
+			if sb_interactive && sg.mem_r.w > 0 && rect_contains(sg.mem_r, ev.x, ev.y) {
+				if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
+					id = ID_MEM_POPOVER, kind = .Dropdown,
+					bounds = mem_popup_r, trigger_bounds = sg.mem_r,
 				}) {
 					trigger_overlay_entrance(&g_app)
 				}
@@ -7979,7 +7995,7 @@ app_frame :: proc "c" (
 		cursor = .IBeam
 	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
 		cursor = g_app.note_cursor
-	} else if !blocked && (chat_link_hov || term_link_hov || sb_hit || rect_contains(sb_toggle_r, mx, my) || sidebar_nav_hovered_enabled(&g_app, sb_nav_r, mx, my, blocked) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || rect_contains(g_app.split_vis.split_btn_r, mx, my) || (!active_no_composer && ((model_notice.change.w > 0 && rect_contains(model_notice.change, mx, my)) || rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_sched_ui.chip_r.w > 0 && rect_contains(g_sched_ui.chip_r, mx, my)) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, sb_mx, sb_my) || rect_contains(active_sg.usage_r, sb_mx, sb_my)))) {
+	} else if !blocked && (chat_link_hov || term_link_hov || sb_hit || rect_contains(sb_toggle_r, mx, my) || sidebar_nav_hovered_enabled(&g_app, sb_nav_r, mx, my, blocked) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || rect_contains(g_app.split_vis.split_btn_r, mx, my) || (!active_no_composer && ((model_notice.change.w > 0 && rect_contains(model_notice.change, mx, my)) || rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_sched_ui.chip_r.w > 0 && rect_contains(g_sched_ui.chip_r, mx, my)) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, sb_mx, sb_my) || rect_contains(active_sg.usage_r, sb_mx, sb_my) || rect_contains(active_sg.mem_r, sb_mx, sb_my)))) {
 		cursor = .Pointer
 	} else if !sb_blocked && sb_visible && !sb_drag_active(&g_app.sb_drag) && rect_contains(active_sg.list_vp_r, sb_mx, sb_my) {
 		for grp in 0 ..< active_sg.group_count {
@@ -8393,6 +8409,9 @@ app_frame :: proc "c" (
 		case ID_TERM_FONT_MENU:
 			tfp_draw(&dl, &g_app, &th, int(ov.roving_index), sc, out_ime_rect) // term_font_picker.odin
 
+		case ID_MEM_POPOVER:
+			mem_pressure_draw_popup(&dl, &g_app, &th, mem_popup_r, sc, mx, my, is_top) // memory_pressure.odin
+
 		case ID_USAGE_POPOVER:
 			pr := rect_scale_center(usage_popup_r, sc)
 			up_glass := glass_enabled()
@@ -8512,7 +8531,6 @@ app_frame :: proc "c" (
 
 	anim |= wl_import_draw(&dl, &th, sheet, dt) // welcome_import.odin: "Importing…" after Welcome's Done
 	anim |= move_draw(&dl, &th, sheet, sheet.y + hdr_h, dt) // machine_move.odin: "Moving to forge…"
-	mem_pressure_draw(&dl, &g_app, &th, sheet, sheet.y + hdr_h + 10.0, mx, my, blocked) // memory_pressure.odin
 
 	// Subtle floating zoom percentage pill (fades cleanly after 1.15s)
 	if g_app.zoom_toast_timer > 0.0 {

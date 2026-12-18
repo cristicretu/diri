@@ -434,9 +434,10 @@ g_un_force_reduce: bool // headless renders
 update_note_layout :: proc(sg: ^Sidebar_Geom, loc: Locale) {
 	sg.update_r = {}
 	n := &g_un
+	n.usage_w, n.usage_taken, n.entry_w = sg.usage_r.w, 0, 0
 	if n.vis.value <= 0 && n.phase == .None do return
 	w := measure_text(tr(loc, .Update_Ready), UN_PT, .Regular) + 20
-	x1 := sg.settings_r.x - 4
+	x1 := (sg.mem_r.w > 0 ? sg.mem_r.x : sg.settings_r.x) - 4
 	sg.update_r = Rect{x1 - w, sg.usage_r.y, w, sg.usage_r.h}
 	taken := (1 - clamp(n.grow.value, 0, 1)) * clamp(n.vis.value, 0, 1)
 	n.usage_w, n.usage_taken, n.entry_w = sg.usage_r.w, taken, w
@@ -449,7 +450,7 @@ update_note_up :: proc() -> bool {return g_un.grow.value > 0.01 && g_un.vis.valu
 // The usage summary beside the entry. What doesn't fit goes whole, tokens first, then "Today",
 // and the cost slides over: never a cut number. False when the footer draws it as usual.
 update_note_usage_draw :: proc(dl: ^Draw_List, r: Rect, today, label: string, pt: f32, today_c, label_c: Color) -> bool {
-	if g_un.vis.value <= 0 do return false
+	if g_un.vis.value <= 0 && !g_mem_pressure.visible do return false
 	cost, rest := label, ""
 	if i := strings.index(label, " ·"); i >= 0 do cost, rest = label[:i], label[i:]
 	n := &g_un
