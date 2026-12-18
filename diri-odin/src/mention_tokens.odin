@@ -23,6 +23,7 @@ Mention_Kind :: enum u8 {
 	Thread,
 	Project,
 	PR,
+	Command, // "/code-review" in a sent bubble (command_pill.odin); never a composer token
 }
 
 Mention_Token :: struct {
@@ -367,8 +368,8 @@ mention_pill_display_text :: proc(full: string, t: Mention_Token, allocator := c
 	if e <= s do return ""
 	raw := full[s:e]
 	switch t.kind {
-	case .PR:
-		return raw // "#1290"
+	case .PR, .Command:
+		return raw // "#1290", "/code-review"
 	case .Thread:
 		if chip := composer_context_find_token(raw); chip != nil && len(chip.label) > 0 {
 			// Keep inline chips scannable: up to ~28 bytes on a word boundary.
@@ -406,6 +407,10 @@ Mention_Pill_Metrics :: struct {
 }
 
 mention_pill_measure :: proc(full: string, t: Mention_Token, body_pt: f32, style: Font_Style, with_close: bool, line_h: f32 = 0) -> Mention_Pill_Metrics {
+	if t.kind == .Command {
+		w := cmd_pill_w(full[t.start:t.end], body_pt)
+		return Mention_Pill_Metrics{pill_w = w, advance = w + MENTION_PILL_GAP_X * 2.0, chip_pt = mention_pill_font_pt(body_pt), text_w = w - CMD_PILL_PAD_X * 2.0}
+	}
 	chip_pt := mention_pill_font_pt(body_pt)
 	h := mention_pill_height(line_h, body_pt)
 	icon_sz := clamp(chip_pt * 0.92, 11.0, 12.5)
@@ -644,6 +649,7 @@ draw_fluid_mention_chip :: proc(
 		case .Thread:  draw_ui_icon(dl, .Message_Chat_Circle, icx, icy, m.icon_sz, ic)
 		case .Project: draw_ui_icon(dl, .Folder, icx, icy, m.icon_sz, ic)
 		case .PR:      draw_ui_icon(dl, .Git_Branch_02, icx, icy, m.icon_sz, ic)
+		case .Command:
 		case .Agent:   draw_agent_logo(dl, t.model.logo_id, icx, icy, m.icon_sz, ic)
 		}
 	}
@@ -820,6 +826,11 @@ draw_mention_flow :: proc(dl: ^Draw_List, text: string, toks: []Mention_Token, i
 		box := Rect{x + it.x, y + f32(it.line) * line_h, it.w, line_h}
 		if it.tok >= 0 {
 			lead := it.x <= 0.5 ? f32(0) : MENTION_PILL_GAP_X
+			if t := toks[it.tok]; t.kind == .Command {
+				word := text[t.start:t.end]
+				cmd_pill_draw(dl, Rect{x + it.x + lead, box.y, cmd_pill_w(word, pt), line_h}, word, pt, col[3], th)
+				continue
+			}
 			draw_fluid_mention_chip(dl, text, toks[it.tok], x + it.x, box, pt, col, style, th, false, -1e9, -1e9, lead)
 			continue
 		}

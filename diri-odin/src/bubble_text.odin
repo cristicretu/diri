@@ -44,6 +44,7 @@ text_lf :: proc(s: string, allocator := context.temp_allocator) -> string {
 // Lays out (and, with `dl`, draws) a bubble's typed text at (x, y), wrapped at `max_w`.
 // Returns the widest line and the height. Text with @mention pills uses mention_flow_layout,
 // plain text uses words_layout_or_draw_spans; both honour line breaks and have no line cap.
+// Commands ("/code-review") draw as badges in either (command_pill.odin).
 user_text_layout :: proc(
 	dl: ^Draw_List, // nil: measure only
 	text: string,
@@ -55,7 +56,11 @@ user_text_layout :: proc(
 ) -> (used_w, h: f32) {
 	if len(text) == 0 || max_w <= 0 do return 0, 0
 	t := text_lf(text)
+	cmds := g_words_cmds
+	g_words_cmds = true
+	defer g_words_cmds = cmds
 	if toks := mention_tokens_cached(t); len(toks) > 0 {
+		toks = cmd_tokens_merge(t, toks)
 		items := make([dynamic]Mention_Flow_Item, 0, 32, context.temp_allocator)
 		w, lines := mention_flow_layout(t, toks, max_w, size_pt, .Regular, &items)
 		if dl != nil do draw_mention_flow(dl, t, toks, items[:], x, y, line_h, size_pt, color, .Regular, th)
@@ -121,6 +126,7 @@ Bubble_Measure :: struct {
 	hash:                 u64,
 	n:                    int,
 	max_w, pt, lh, w, h: f32,
+	cmds:                 u64, // g_cmd_names_rev
 }
 
 @(private = "file")
@@ -135,10 +141,10 @@ user_text_measure :: proc(text: string, max_w, size_pt, line_h: f32) -> (used_w,
 	if pthread_main_np() == 0 do return user_text_layout(nil, text, 0, 0, max_w, size_pt, line_h, Color{}, &th)
 	hh := text_hash(text)
 	for &e in g_bubble_measure {
-		if e.hash == hh && e.n == len(text) && e.max_w == max_w && e.pt == size_pt && e.lh == line_h do return e.w, e.h
+		if e.hash == hh && e.n == len(text) && e.max_w == max_w && e.pt == size_pt && e.lh == line_h && e.cmds == g_cmd_names_rev do return e.w, e.h
 	}
 	used_w, h = user_text_layout(nil, text, 0, 0, max_w, size_pt, line_h, Color{}, &th)
-	g_bubble_measure[g_bubble_measure_next] = Bubble_Measure{hh, len(text), max_w, size_pt, line_h, used_w, h}
+	g_bubble_measure[g_bubble_measure_next] = Bubble_Measure{hh, len(text), max_w, size_pt, line_h, used_w, h, g_cmd_names_rev}
 	g_bubble_measure_next = (g_bubble_measure_next + 1) % len(g_bubble_measure)
 	return
 }

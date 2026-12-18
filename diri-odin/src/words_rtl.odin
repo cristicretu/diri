@@ -346,6 +346,7 @@ Bidi_Item_Kind :: enum u8 {
 	Kbd,
 	Math,
 	Footnote,
+	Command, // command_pill.odin
 }
 
 Bidi_Atom :: struct {
@@ -359,6 +360,7 @@ Bidi_Atom :: struct {
 	w:         f32, // item width
 	advance:   f32, // advance along line (w + gap for pills/badges)
 	pad_x:     f32, // inline code pill horizontal padding
+	body_pt:   f32, // .Command: size of the text around it
 	is_link:   bool,
 	is_strike: bool,
 	bidi:      Bidi_Kind,
@@ -844,6 +846,23 @@ words_layout_or_draw_spans_bidi :: proc(
 				}
 				words_record_run(wi, Rect{a.vis_x + a.pad_x, cy, inner_w, line_h}, a.text, a.size_pt, .Mono, run_rtl, base_rtl)
 
+			case .Command:
+				in_r := Rect{a.vis_x + a.pad_x, cy, max(0, a.w - a.pad_x * 2.0), line_h}
+				cmd_pill_draw(dl, Rect{a.vis_x, cy, a.w, line_h}, a.text, a.body_pt, a.col[3], th)
+				if can_sel {
+					if b0, b1, sx0, sx1, hit := words_run_selection_slice(in_r, cy + scroll_off, a.text, a.size_pt, a.style, sel, run_rtl, base_rtl); hit {
+						hx0 := b0 == 0 ? a.vis_x : sx0 // a badge's ends go with its letters
+						hx1 := b1 == len(a.text) ? a.vis_x + a.w : sx1
+						if !line_has_sel {
+							line_sel_x0, line_sel_x1, line_has_sel = hx0, hx1, true
+						} else {
+							line_sel_x0 = min(line_sel_x0, hx0)
+							line_sel_x1 = max(line_sel_x1, hx1)
+						}
+					}
+				}
+				words_record_run(wi, in_r, a.text, a.size_pt, a.style, run_rtl, base_rtl)
+
 			case .Space:
 				tr_r := Rect{a.vis_x, cy, min(a.w, avail), line_h}
 				if can_sel {
@@ -1108,7 +1127,13 @@ words_layout_or_draw_spans_bidi :: proc(
 				is_link   = is_link,
 				is_strike = is_strike,
 			}
-			ww := bidi_split_word(tok, tmpl, wi != nil && !is_link, typeset, th, &word_atoms)
+			ww: f32
+			if words_is_cmd(tok, sp.flags) {
+				ww = min(max_w, cmd_pill_w(tok, fpt))
+				append(&word_atoms, Bidi_Atom{kind = .Command, text = tok, draw_text = tok, style = CMD_PILL_STYLE, size_pt = mention_pill_font_pt(fpt), col = col, w = ww, advance = ww, pad_x = CMD_PILL_PAD_X, body_pt = fpt, bidi = .LTR})
+			} else {
+				ww = bidi_split_word(tok, tmpl, wi != nil && !is_link, typeset, th, &word_atoms)
+			}
 			if line_w > 0 && line_w + ww > max_w {
 				flush_line(dl, &line_atoms, &vis_order, x, cy, max_w, eff_align_w, line_h, th, wi, sel, sel_col, can_sel, has_vclip, clip_y0, clip_y1, typeset, base_rtl, align_right, &used_w)
 				line_w = 0

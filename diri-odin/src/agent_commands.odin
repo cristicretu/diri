@@ -974,7 +974,9 @@ cmd_client_apply :: proc(obj: json.Object) {
 		o := v.(json.Object) or_continue
 		cmd_add(&items, json_obj_str(o, "name", ""), json_obj_str(o, "desc", ""), json_obj_str(o, "hint", ""), "")
 	}
+	sync.guard(&g_cmd_gui.mu) // sent messages look names up while they draw (command_pill.odin)
 	_ = cmd_cache_put(&g_cmd_gui, agent, json_obj_str(obj, "cwd", ""), items, true)
+	cmd_names_rev_update()
 }
 
 // What the app has for agent + cwd. Asks the daemon again (answer arrives as ev "commands") when

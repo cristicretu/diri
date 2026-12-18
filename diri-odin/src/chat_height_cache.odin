@@ -75,6 +75,7 @@ chat_msg_height_key :: proc(m: ^Store_Message, col_w, body_pt: f32, live_run, st
 	h = mix(h, u64(len(m.mention.reply_to_sender)))
 	h = mix(h, m.mention.is_cross_agent ? 1 : 0)
 	h = mix(h, m.from_user ? 2 : 3)
+	if m.from_user do h = mix(h, g_cmd_names_rev) // a command's badge is wider than its word (command_pill.odin)
 	h = mix(h, m.user_open ? 19 : 23) // user_fold.odin
 	h = mix(h, u64(transmute(u32)m.fold.h))
 	h = mix(h, live_run ? 5 : 7)

@@ -7123,6 +7123,7 @@ app_frame :: proc "c" (
 							tx, ty := br.x + text_dx, br.y + SPLIT_BUBBLE_PAD_Y
 							u_fold := user_fold(u_disp, wrap_w, chat_sm.body_pt, SPLIT_BUBBLE_LH, m.user_open, m.fold)
 							u_live := is_foc && !blocked // the focused chat takes the clicks
+							cmd_names_want(&g_app, p_live, &m) // command_pill.odin
 							user_bubble_draw_content(&dl, br, m.text, u_disp, m.attachments[:], u_zoom, tx, ty, wrap_w, chat_sm.body_pt, SPLIT_BUBBLE_LH, u_fold, &th, wi_ptr, sel_ptr, is_foc ? mi : -1, u_live ? mx : -1e6, u_live ? my : -1e6) // user_fold.odin
 							cy += bh + 14.0
 							cy += setup_cards_draw_after_msg(&dl, p_live, mi, p_col_x, cy, p_col_w, p_vp, &th, mx, my, blocked || !is_foc) // setup_card.odin
@@ -7489,6 +7490,7 @@ app_frame :: proc "c" (
 							u_fold := bh > 0 ? user_fold(u_disp, u_wrap, chat_sm.body_pt, lh, m.user_open, m.fold) : User_Fold{} // user_fold.odin
 							// The prompt sent from the home is still on its way here (home_send.odin).
 							carried := bh > 0 && len(user_bubble_body(m.text)) == len(m.text) && home_send_take_bubble(active_live.id, mi, user_bubble_body(m.text), br, tx, br.y + 9, u_wrap, chat_sm.body_pt, lh, u_disp, m.attachments[:], u_fold)
+							if bh > 0 do cmd_names_want(&g_app, active_live, &m) // command_pill.odin
 							if bh > 0 && !carried do draw_surface(&dl, br, 2, USER_BUBBLE_R, &th, 0)
 							if bh > 0 && !carried {
 								user_bubble_draw_content(&dl, br, m.text, u_disp, m.attachments[:], ZOOM_KEY_CHAT | u64(mi) << 8, tx, br.y + 9, u_wrap, chat_sm.body_pt, lh, u_fold, &th, &g_app.words_wi, &g_app.words_sel, mi, blocked ? -1e6 : mx, blocked ? -1e6 : my)
