@@ -2,6 +2,7 @@ package diri
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:unicode"
 
@@ -59,12 +60,31 @@ prompt_suggestion_draw :: proc(dl: ^Draw_List, r: Rect, text: string, th: ^Theme
 	draw_text_centered_y(dl, "Tab", x + w + 10, line, 12, th.text_secondary, .Medium)
 }
 
-// Only request predictions for interactive local chats. Recheck on delivery because a
-// queued follow-up or a pending question takes priority over a prediction.
+// Trivial greetings/acks don't warrant an extra prompt-prediction model call or turn linger.
+prompt_suggestion_trivial :: proc(th: ^Store_Thread) -> bool {
+	if th == nil do return false
+	last := ""
+	for &m in th.messages {
+		if m.from_user do last = m.text
+	}
+	p := strings.trim_right(strings.trim_space(last), "!.?,:; ")
+	if len(p) == 0 || len(p) > 20 do return false
+	low := strings.to_lower(p, context.temp_allocator)
+	switch low {
+	case "hi", "hello", "hey", "yo", "sup", "ping", "ok", "okay", "k", "thanks", "thank you", "thx", "ty", "bye", "good morning", "good evening":
+		return true
+	}
+	return false
+}
+
+// Only request predictions for interactive local chats with substantive prompts. Recheck on
+// delivery because a queued follow-up or a pending question takes priority over a prediction.
 // Claude runs a full-context prediction turn (~14K tokens) and holds the CLI alive 5 s, so
 // Claude predictions are opt-in via prefs.prompt_suggestions.
 prompt_suggestion_enabled :: proc(d: ^Daemon, th: ^Store_Thread, provider: Agent_Provider = .Acp) -> bool {
 	if provider == .Claude && !d.state.prefs.prompt_suggestions do return false
+	if os.get_env("DIRI_NO_SUGGESTIONS", context.temp_allocator) == "1" do return false
+	if prompt_suggestion_trivial(th) do return false
 	return len(d.clients) > 0 && len(th.host) == 0 && len(th.parent_id) == 0 && !th.closed_bg &&
 	       len(th.event_route_id) == 0 && len(th.turn_by) == 0 && len(th.queued) == 0 &&
 	       len(th.pending_ask.id) == 0 && len(th.tool_approvals) == 0

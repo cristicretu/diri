@@ -3,6 +3,11 @@ package diri
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
+import "../sysport/posix"
+
+DAEMON_CLIENT_TX_MAX :: 16 << 20
+DAEMON_PUMP_MAX_LINES :: 128
+DAEMON_INPUT_POLL_MAX_LINES :: 64
 
 Pending_Split_Req :: struct {
 	at:                i64, // unix seconds
@@ -52,6 +57,7 @@ Daemon_Client :: struct {
 	state_path:         string,
 	log_path:           string,
 	rx_buf:             [dynamic]u8,
+	tx_buf:             [dynamic]u8, // non-blocking outbound queue so UI writes never stall on a busy daemon
 	state:              Store_State,
 	events:             Events_Client_Snapshot,
 	has_state:          bool,
@@ -97,6 +103,7 @@ daemon_client_destroy :: proc(c: ^Daemon_Client) {
 	delete(c.state_path)
 	delete(c.log_path)
 	delete(c.rx_buf)
+	delete(c.tx_buf)
 	delete(c.streamed_thread_id)
 	daemon_client_panes_destroy(c)
 	store_state_destroy(&c.state)
@@ -117,16 +124,70 @@ daemon_client_disconnect :: proc(c: ^Daemon_Client) {
 	c.fd = nil
 }
 
-daemon_client_write_line :: proc(c: ^Daemon_Client, line: string) -> bool {
+@(private = "file")
+client_nonblock_write :: proc(fd: i32, b: []u8) -> int {
+	n := 0
+	for n < len(b) {
+		w := posix.write(posix.FD(fd), raw_data(b[n:]), uint(len(b)) - uint(n))
+		if w > 0 {
+			n += int(w)
+			continue
+		}
+		e := posix.errno()
+		if e == .EINTR do continue
+		if e == .EAGAIN || e == .EWOULDBLOCK do break
+		return -1
+	}
+	return n
+}
+
+// Flushes any buffered outbound client bytes without blocking the UI thread.
+daemon_client_flush_tx :: proc(c: ^Daemon_Client) -> bool {
 	fd, open := c.fd.?
 	if !open do return false
-	bytes := transmute([]u8)line
-	nl := u8('\n')
-	if diri_fd_write_all(fd, raw_data(bytes), i32(len(bytes))) != 0 || diri_fd_write_all(fd, &nl, 1) != 0 {
+	if len(c.tx_buf) == 0 do return true
+	n := client_nonblock_write(fd, c.tx_buf[:])
+	if n < 0 {
 		daemon_client_disconnect(c)
 		return false
 	}
+	if n > 0 do remove_range(&c.tx_buf, 0, n)
 	return true
+}
+
+daemon_client_write_line :: proc(c: ^Daemon_Client, line: string) -> bool {
+	fd, open := c.fd.?
+	if !open do return false
+	if len(c.tx_buf) == 0 {
+		bytes := transmute([]u8)line
+		n := client_nonblock_write(fd, bytes)
+		if n < 0 {
+			daemon_client_disconnect(c)
+			return false
+		}
+		if n == len(bytes) {
+			nl := [1]u8{'\n'}
+			nw := client_nonblock_write(fd, nl[:])
+			if nw < 0 {
+				daemon_client_disconnect(c)
+				return false
+			}
+			if nw == 1 do return true
+			append(&c.tx_buf, '\n')
+			return true
+		}
+		append(&c.tx_buf, ..bytes[n:])
+		append(&c.tx_buf, '\n')
+	} else {
+		if len(c.tx_buf) + len(line) + 1 > DAEMON_CLIENT_TX_MAX {
+			daemon_client_disconnect(c)
+			return false
+		}
+		append(&c.tx_buf, ..transmute([]u8)line)
+		append(&c.tx_buf, '\n')
+		_ = daemon_client_flush_tx(c)
+	}
+	return daemon_client_connected(c)
 }
 
 // Fast non-blocking startup connect: connects in <0.2ms if daemon is already alive and polls up to
@@ -135,6 +196,7 @@ daemon_client_try_connect_fast :: proc(c: ^Daemon_Client, initial_wait_ms: i32 =
 	diri_posix_ignore_sigpipe()
 	daemon_client_disconnect(c)
 	clear(&c.rx_buf)
+	clear(&c.tx_buf)
 	c.history_busy = false
 
 	when ODIN_TEST {
@@ -162,6 +224,7 @@ daemon_client_connect_or_spawn :: proc(c: ^Daemon_Client) -> bool {
 	diri_posix_ignore_sigpipe()
 	daemon_client_disconnect(c)
 	clear(&c.rx_buf)
+	clear(&c.tx_buf)
 	c.history_busy = false
 
 	when ODIN_TEST {
@@ -541,38 +604,159 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 	return false
 }
 
-// Non-blocking drain of all pending daemon frames. Returns true if client state changed.
-// Reads and applies every complete line the daemon sent. `visible_changed`, when given, is set
-// when a line changed something on screen: anything but streamed text for a thread `is_visible`
-// says is off screen (client_pump.odin).
-daemon_client_poll :: proc(c: ^Daemon_Client, visible_changed: ^bool = nil, is_visible: proc(tid: string) -> bool = nil) -> bool {
+@(private = "file")
+daemon_client_parse_delta_line :: proc(line: string, allocator := context.temp_allocator) -> (tid: string, midx: int, txt: string, ok: bool) {
+	if !strings.contains(line[:min(len(line), 24)], `"ev":"delta"`) do return "", -1, "", false
+	val, err := json.parse(transmute([]u8)line, allocator = allocator)
+	if err != .None do return "", -1, "", false
+	obj, is_obj := val.(json.Object)
+	if !is_obj || json_obj_str(obj, "ev", "") != "delta" do return "", -1, "", false
+	tid = json_obj_str(obj, "thread_id", "")
+	midx = json_obj_int(obj, "msg_idx", -1)
+	txt = json_obj_str(obj, "text", "")
+	return tid, midx, txt, len(tid) > 0 && midx >= 0
+}
+
+@(private = "file")
+daemon_client_apply_delta_chunk :: proc(c: ^Daemon_Client, tid: string, midx: int, txt: string) -> bool {
+	if ti := store_find_thread(&c.state, tid); ti >= 0 {
+		th := &c.state.threads[ti]
+		if midx >= 0 && midx < len(th.messages) {
+			m := &th.messages[midx]
+			combined := strings.concatenate({m.text, txt})
+			delete(m.text)
+			m.text = combined
+			delete(c.streamed_thread_id)
+			c.streamed_thread_id = strings.clone(tid)
+			c.dirty_version += 1
+			c.last_line_delta = true
+			return true
+		}
+	}
+	return false
+}
+
+// Non-blocking drain of pending daemon frames. Returns true if client state changed.
+// Reads and applies complete lines the daemon sent, coalescing consecutive deltas for the same
+// message to avoid O(N^2) string copies during streaming bursts. `max_lines > 0` bounds work per
+// call so interactive typing never stalls behind a burst from streaming agents (`more_pending`
+// reports unread bytes left for the next tick). `visible_changed`, when given, is set when a line
+// changed something on screen: anything but streamed text for a thread `is_visible` says is off
+// screen (client_pump.odin).
+daemon_client_poll :: proc(
+	c: ^Daemon_Client,
+	visible_changed: ^bool = nil,
+	is_visible: proc(tid: string) -> bool = nil,
+	max_lines: int = 0,
+	more_pending: ^bool = nil,
+) -> bool {
+	if more_pending != nil do more_pending^ = false
 	if !daemon_client_connected(c) do return false
+	_ = daemon_client_flush_tx(c)
+	if !daemon_client_connected(c) do return false
+
 	tmp: [16384]u8
 	changed := false
-	for {
+	lines_done := 0
+	hit_cap := false
+
+	// Coalesce consecutive deltas targeting the same (thread_id, msg_idx) into one concatenation.
+	d_tid := ""
+	d_midx := -1
+	d_sb: strings.Builder
+	strings.builder_init(&d_sb, context.temp_allocator)
+
+	flush_delta :: proc(
+		c: ^Daemon_Client,
+		d_tid: ^string,
+		d_midx: ^int,
+		d_sb: ^strings.Builder,
+		changed: ^bool,
+		visible_changed: ^bool,
+		is_visible: proc(tid: string) -> bool,
+	) {
+		if d_midx^ < 0 do return
+		if daemon_client_apply_delta_chunk(c, d_tid^, d_midx^, strings.to_string(d_sb^)) {
+			changed^ = true
+			if visible_changed != nil && !visible_changed^ {
+				if is_visible == nil || is_visible(c.streamed_thread_id) do visible_changed^ = true
+			}
+		}
+		d_tid^ = ""
+		d_midx^ = -1
+		strings.builder_reset(d_sb)
+	}
+
+	process_buffered :: proc(
+		c: ^Daemon_Client,
+		scan_start: int,
+		max_lines: int,
+		lines_done: ^int,
+		hit_cap: ^bool,
+		d_tid: ^string,
+		d_midx: ^int,
+		d_sb: ^strings.Builder,
+		changed: ^bool,
+		visible_changed: ^bool,
+		is_visible: proc(tid: string) -> bool,
+	) {
+		start := 0
+		scan := scan_start
+		for {
+			if max_lines > 0 && lines_done^ >= max_lines {
+				if start < len(c.rx_buf) do hit_cap^ = true
+				break
+			}
+			nl := strings.index_byte(string(c.rx_buf[scan:]), '\n')
+			if nl < 0 do break
+			nl += scan
+			line := string(c.rx_buf[start:nl])
+			start = nl + 1
+			scan = start
+			lines_done^ += 1
+
+			if dtid, dmidx, dtxt, is_delta := daemon_client_parse_delta_line(line, context.temp_allocator); is_delta {
+				if d_midx^ == dmidx && d_tid^ == dtid {
+					strings.write_string(d_sb, dtxt)
+				} else {
+					flush_delta(c, d_tid, d_midx, d_sb, changed, visible_changed, is_visible)
+					d_tid^ = strings.clone(dtid, context.temp_allocator)
+					d_midx^ = dmidx
+					strings.write_string(d_sb, dtxt)
+				}
+				continue
+			}
+
+			flush_delta(c, d_tid, d_midx, d_sb, changed, visible_changed, is_visible)
+			if daemon_client_apply_line(c, line) {
+				changed^ = true
+				if visible_changed != nil && !visible_changed^ {
+					if !c.last_line_delta || is_visible == nil || is_visible(c.streamed_thread_id) do visible_changed^ = true
+				}
+			}
+		}
+		if start > 0 do remove_range(&c.rx_buf, 0, start)
+	}
+
+	// Drain any buffered complete lines left from a previous capped poll first.
+	if len(c.rx_buf) > 0 {
+		process_buffered(c, 0, max_lines, &lines_done, &hit_cap, &d_tid, &d_midx, &d_sb, &changed, visible_changed, is_visible)
+	}
+
+	for !hit_cap {
+		if max_lines > 0 && lines_done >= max_lines {
+			hit_cap = true
+			break
+		}
 		fd := c.fd.? or_break // a line just applied may have written back and lost the daemon
 		n := diri_fd_read_nonblock(fd, raw_data(tmp[:]), i32(len(tmp)))
 		if n > 0 {
 			c.rx_seen = true
 			scan := len(c.rx_buf)
 			append(&c.rx_buf, ..tmp[:n])
-			start := 0
-			for {
-				nl := strings.index_byte(string(c.rx_buf[scan:]), '\n')
-				if nl < 0 do break
-				nl += scan
-				line := string(c.rx_buf[start:nl])
-				start = nl + 1
-				scan = start
-				if daemon_client_apply_line(c, line) {
-					changed = true
-					if visible_changed != nil && !visible_changed^ {
-						if !c.last_line_delta || is_visible == nil || is_visible(c.streamed_thread_id) do visible_changed^ = true
-					}
-				}
-			}
-			if start > 0 do remove_range(&c.rx_buf, 0, start)
+			process_buffered(c, scan, max_lines, &lines_done, &hit_cap, &d_tid, &d_midx, &d_sb, &changed, visible_changed, is_visible)
 		} else if n < 0 {
+			flush_delta(c, &d_tid, &d_midx, &d_sb, &changed, visible_changed, is_visible)
 			daemon_client_disconnect(c)
 			if visible_changed != nil do visible_changed^ = true
 			break
@@ -580,6 +764,8 @@ daemon_client_poll :: proc(c: ^Daemon_Client, visible_changed: ^bool = nil, is_v
 			break
 		}
 	}
+	flush_delta(c, &d_tid, &d_midx, &d_sb, &changed, visible_changed, is_visible)
+	if more_pending != nil && (hit_cap || len(c.tx_buf) > 0) do more_pending^ = true
 	client_history_request(c)
 	return changed
 }

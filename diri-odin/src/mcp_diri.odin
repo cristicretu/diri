@@ -76,6 +76,7 @@ Mcp_Server :: struct {
 	direct_daemon:     ^Daemon,         // Nil in production; allows in-process deterministic MCP tests!
 	user_data:         rawptr,
 	cancelled:         ^bool,           // a wait on its own thread (mcp_wait.odin): the caller gave up
+	lazy_schemas:      bool,            // Expose core orchestration + diri_describe_tool in tools/list; full dispatch kept
 }
 
 Mcp_Session_Meta :: struct {
@@ -2295,8 +2296,53 @@ mcp_dispatch_tool :: proc(
 		return mcp_tool_delete_schedule(srv, args, allocator)
 	case "diri_agent_defaults":
 		return mcp_tool_agent_defaults(srv, args, allocator)
+	case "diri_describe_tool":
+		return mcp_tool_describe_tool(args, allocator)
 	}
 	return fmt.aprintf("Unknown Diri MCP tool: %s", tool_name, allocator = allocator), true
+}
+
+// On-demand schema lookup so lazy-schema MCP clients can inspect any secondary Diri tool without
+// paying its schema tokens in every turn's prompt prefix.
+mcp_tool_describe_tool :: proc(args: json.Object, allocator := context.allocator) -> (string, bool) {
+	want := strings.trim_space(json_obj_str(args, "name", ""))
+	full := mcp_build_tools_list_json(context.temp_allocator)
+	val, err := json.parse(transmute([]u8)full, allocator = context.temp_allocator)
+	if err != .None do return strings.clone("Failed to load tool catalog", allocator), true
+	root, ok := val.(json.Object)
+	if !ok do return strings.clone("Failed to load tool catalog", allocator), true
+	arr, ok2 := root["tools"].(json.Array)
+	if !ok2 do return strings.clone("Failed to load tool catalog", allocator), true
+
+	if len(want) == 0 {
+		sb: strings.Builder
+		strings.builder_init(&sb, allocator)
+		strings.write_string(&sb, `{"tools":[`)
+		for item, idx in arr {
+			tobj, tok := item.(json.Object)
+			if !tok do continue
+			if idx > 0 do strings.write_byte(&sb, ',')
+			strings.write_string(&sb, `{"name":`)
+			json_write_str(&sb, json_obj_str(tobj, "name", ""))
+			strings.write_string(&sb, `,"description":`)
+			json_write_str(&sb, json_obj_str(tobj, "description", ""))
+			strings.write_byte(&sb, '}')
+		}
+		strings.write_string(&sb, `]}`)
+		return strings.to_string(sb), false
+	}
+
+	for item in arr {
+		tobj, tok := item.(json.Object)
+		if !tok do continue
+		tname := json_obj_str(tobj, "name", "")
+		if tname == want || (strings.has_prefix(tname, "diri_") && tname[5:] == want) {
+			enc, merr := json.marshal(tobj, allocator = allocator)
+			if merr != nil do return strings.clone("Failed to encode schema", allocator), true
+			return string(enc), false
+		}
+	}
+	return fmt.aprintf("Unknown Diri tool: %s", want, allocator = allocator), true
 }
 
 // ── JSON-RPC 2.0 Protocol Framing & Tool Schema Catalog ──────────────────────
@@ -2357,9 +2403,9 @@ mcp_tool_content_json :: proc(text: string, is_error: bool, allocator: mem.Alloc
 
 mcp_build_initialize_result_json :: proc(client_version: string, allocator := context.allocator) -> string {
 	ver := len(client_version) > 0 ? client_version : MCP_PROTOCOL_DEFAULT
-	// In the model's context on every turn of every session: keep it short and the same bytes each
-	// time. Codex shows only the first 250 characters, so the abilities come first.
-	instructions := "Diri runs your session. Tools manage sessions/terminals, @tag models (diri_tag_agent), schedule runs (diri_schedule_agent), webhooks/Slack (diri_connect_source, diri_create_route, diri://events-setup), browsers, notes, panes (diri_whoami). Setup/MCP: diri_integrations_search, diri_request_setup, diri_mcp_tools. Visuals: ```visual (<card>,<metrics>/<stat>,<bars>/<bar>,<line>/<series>,<spark>,<progress>,<kv>,<steps>,<flow>,<compare>,<callout>; diri://visual-guide)."
+	// In the model's context on every turn of every session: keep it short and byte-identical each
+	// time for prompt caching. Codex shows only the first 250 characters, so abilities come first.
+	instructions := "Diri runs your session. Tools manage sessions/terminals, @tag models (diri_tag_agent), schedule runs (diri_schedule_agent), webhooks/Slack (diri_connect_source, diri_create_route, diri://events-setup), browsers, notes, panes (diri_whoami). Setup/MCP: diri_integrations_search, diri_request_setup, diri_mcp_tools. Visuals: ```visual (diri://visual-guide)."
 
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
@@ -2375,38 +2421,50 @@ mcp_build_initialize_result_json :: proc(client_version: string, allocator := co
 	return strings.to_string(sb)
 }
 
+MCP_CORE_TOOLS_JSON :: `{"name":"diri_list_sessions","description":"List projects, chats, and terminals with parents, models, folders, and running state.","inputSchema":{"type":"object","properties":{"include_archived":{"type":"boolean"},"running_only":{"type":"boolean"},"project":{"type":"string"},"parent_session_id":{"type":"string"}}}},` +
+	`{"name":"diri_open_session","description":"Open a chat, terminal agent, browser, or note tab with optional prompt, worktree, host, or split.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["chat","claude","codex","gemini","agy","pi","opencode","cursor","amp","terminal","shell","browser","note"]},"url":{"type":"string"},"note_id":{"type":"string"},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"cwd":{"type":"string"},"project":{"type":"string"},"group_idx":{"type":"integer"},"title":{"type":"string"},"prompt":{"type":"string"},"parent_session_id":{"type":"string"},"worktree":{"type":"boolean"},"branch":{"type":"string"},"base":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"host":{"type":"string"},"notify_on_completion":{"type":"boolean"}}}},` +
+	`{"name":"diri_open_sessions","description":"Open multiple child chats via sessions array or count + shared args ({shared}, {n}).","inputSchema":{"type":"object","properties":{"sessions":{"type":"array","items":{"type":"object"}},"count":{"type":"integer"},"host":{"type":"string"},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"prompt":{"type":"string"},"title":{"type":"string"},"cwd":{"type":"string"},"parent_session_id":{"type":"string"}}}},` +
+	`{"name":"diri_close_session","description":"Stop and close a session (cannot close the calling session).","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"force":{"type":"boolean"}},"required":["session_id"]}},` +
+	`{"name":"diri_split_pane","description":"Open or move a session into a left, right, or bottom split pane.","inputSchema":{"type":"object","properties":{"direction":{"type":"string","enum":["left","right","bottom"]},"session_id":{"type":"string"},"target_session_id":{"type":"string"},"kind":{"type":"string","description":"As diri_open_session."},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"cwd":{"type":"string"},"prompt":{"type":"string"}},"required":["direction"]}},` +
+	`{"name":"diri_send_message","description":"Send a prompt to an existing session.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"prompt":{"type":"string"},"unqueue":{"type":"boolean"},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"post_to_parent":{"type":"boolean"},"reply_to_preview":{"type":"string"}},"required":["session_id","prompt"]}},` +
+	`{"name":"diri_tag_agent","description":"Ask another model (@Fast, @Claude, @Opus, @Haiku, @Codex, @Gemini, @Neon) in a child session and post its reply.","inputSchema":{"type":"object","properties":{"agent":{"type":"string"},"prompt":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"parent_session_id":{"type":"string"},"cwd":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"wait":{"type":"boolean"},"timeout_s":{"type":"number"}},"required":["agent","prompt"]}},` +
+	`{"name":"diri_read_session","description":"Read a session's latest messages, status, and final reply.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"last_n":{"type":"integer"},"include_steps":{"type":"boolean"},"max_chars":{"type":"integer"}},"required":["session_id"]}},` +
+	`{"name":"diri_wait_for_session","description":"Wait until a session finishes its turn and return its final reply.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"timeout_s":{"type":"number"},"poll_ms":{"type":"integer"}},"required":["session_id"]}},` +
+	`{"name":"diri_whoami","description":"Inspect calling session ID, parent, children, and adjacent split panes.","inputSchema":{"type":"object","properties":{}}},` +
+	`{"name":"diri_list_children","description":"List child sessions nested under this or a given session.","inputSchema":{"type":"object","properties":{"parent_session_id":{"type":"string"},"include_archived":{"type":"boolean"}}}},` +
+	`{"name":"diri_report_to_parent","description":"Post an update, done, blocked, or failed report to the parent chat.","inputSchema":{"type":"object","properties":{"summary":{"type":"string"},"status":{"type":"string","enum":["update","done","blocked","failed"]},"details":{"type":"string"},"parent_session_id":{"type":"string"}},"required":["summary"]}}`
+
+MCP_DESCRIBE_TOOL_JSON :: `{"name":"diri_describe_tool","description":"Fetch full input schema for any Diri tool (notes, browser, hosts, schedules, event routes, MCP servers) or list all tool names when name is omitted.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}}}}`
+
+// Compact lazy catalog: core orchestration + on-demand schema lookup (~1.3K tokens vs full catalog).
+// All 33+ Diri tools remain directly callable via tools/call for 100% MCP parity.
+mcp_build_tools_list_json_lazy :: proc(allocator := context.allocator) -> string {
+	LAZY_JSON :: `{"tools":[` + MCP_CORE_TOOLS_JSON + `,` + MCP_DESCRIBE_TOOL_JSON + `]}`
+	return strings.clone(LAZY_JSON, allocator)
+}
+
 mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 	TOOLS_JSON :: `{"tools":[` +
-		`{"name":"diri_list_sessions","description":"List projects and their chats and terminals: parents, models, folders, running or not.","inputSchema":{"type":"object","properties":{"include_archived":{"type":"boolean"},"running_only":{"type":"boolean"},"project":{"type":"string","description":"Project name or path substring."},"parent_session_id":{"type":"string","description":"Only direct children of this session."}}}},` +
-		`{"name":"diri_open_session","description":"Open a chat, terminal agent, browser or note tab, with optional prompt, worktree, host or split.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["chat","claude","codex","gemini","agy","pi","opencode","cursor","amp","terminal","shell","browser","note"]},"url":{"type":"string"},"note_id":{"type":"string"},"model_id":{"type":"string","description":"Model ID, @alias, <agent>:default, or agent/model."},"effort":{"type":"string"},"extra_args":{"description":"Extra CLI flags."},"cwd":{"type":"string"},"project":{"type":"string"},"group_idx":{"type":"integer"},"title":{"type":"string"},"prompt":{"type":"string"},"parent_session_id":{"type":"string"},"worktree":{"type":"boolean"},"branch":{"type":"string"},"base":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"host":{"type":"string","description":"SSH host from diri_list_hosts (chat only)."},"notify_on_completion":{"type":"boolean"}}}},` +
-		`{"name":"diri_list_hosts","description":"List connected SSH hosts and how many chats run on each.","inputSchema":{"type":"object","properties":{}}},` +
-		`{"name":"diri_open_sessions","description":"Open several chats nested under this one. Pass sessions or count + shared args ({shared}, {n}).","inputSchema":{"type":"object","properties":{"sessions":{"type":"array","items":{"type":"object"}},"count":{"type":"integer"},"host":{"type":"string"},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"prompt":{"type":"string"},"title":{"type":"string"},"cwd":{"type":"string"},"parent_session_id":{"type":"string"}}}},` +
-		`{"name":"diri_close_session","description":"Stop and close a session. Not the calling one.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"force":{"type":"boolean"}},"required":["session_id"]}},` +
-		`{"name":"diri_split_pane","description":"Show an existing or new session in a split pane.","inputSchema":{"type":"object","properties":{"direction":{"type":"string","enum":["left","right","bottom"]},"session_id":{"type":"string"},"target_session_id":{"type":"string"},"kind":{"type":"string","description":"As diri_open_session."},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"cwd":{"type":"string"},"prompt":{"type":"string"}},"required":["direction"]}},` +
-		`{"name":"diri_send_message","description":"Send a prompt to an existing session.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"prompt":{"type":"string"},"unqueue":{"type":"boolean","description":"Take back your queued ones."},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"post_to_parent":{"type":"boolean"},"reply_to_preview":{"type":"string"}},"required":["session_id","prompt"]}},` +
-		`{"name":"diri_tag_agent","description":"Ask another model (@Fast, @Claude, @Opus, @Haiku, @Codex, @Gemini, @Neon): opens a child session and posts its reply in the parent chat.","inputSchema":{"type":"object","properties":{"agent":{"type":"string"},"prompt":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"parent_session_id":{"type":"string"},"cwd":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"wait":{"type":"boolean"},"timeout_s":{"type":"number"}},"required":["agent","prompt"]}},` +
-		`{"name":"diri_read_session","description":"Read a session's latest messages, status and final reply.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"last_n":{"type":"integer","description":"Messages to return (default 10)."},"include_steps":{"type":"boolean","description":"Include tool steps."},"max_chars":{"type":"integer","description":"Default 16000."}},"required":["session_id"]}},` +
-		`{"name":"diri_wait_for_session","description":"Wait until a session finishes its turn, then return its final reply.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"timeout_s":{"type":"number","description":"Default 300."},"poll_ms":{"type":"integer","description":"Default 120."}},"required":["session_id"]}},` +
-		`{"name":"diri_whoami","description":"The calling session (ID, parent, children) and what the split panes beside it show. Call when the user says 'this' or 'here'.","inputSchema":{"type":"object","properties":{}}},` +
-		`{"name":"diri_list_children","description":"List the sessions nested under this one.","inputSchema":{"type":"object","properties":{"parent_session_id":{"type":"string","description":"Default: the calling session."},"include_archived":{"type":"boolean"}}}},` +
-		`{"name":"diri_report_to_parent","description":"Post an update, result, blocker or failure in the parent chat.","inputSchema":{"type":"object","properties":{"summary":{"type":"string"},"status":{"type":"string","enum":["update","done","blocked","failed"],"description":"Default: done."},"details":{"type":"string"},"parent_session_id":{"type":"string"}},"required":["summary"]}},` +
-		`{"name":"diri_open_browser","description":"Open a live browser tab in Diri, in a split pane or on its own.","inputSchema":{"type":"object","properties":{"url":{"type":"string"},"split":{"type":"string","enum":["right","left","bottom","none"],"description":"Default: right."},"title":{"type":"string"},"target_session_id":{"type":"string","description":"Session to split beside. Default: the calling session."}},"required":["url"]}},` +
-		`{"name":"diri_notes_list","description":"List notes: IDs, titles, projects, last editor.","inputSchema":{"type":"object","properties":{"project_path":{"type":"string","description":"Filter by project path or title."}}}},` +
-		`{"name":"diri_notes_read","description":"Read a note as blocks (with block IDs) and Markdown.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"}},"required":["note_id"]}},` +
-		`{"name":"diri_notes_create","description":"Create a note from Markdown or typed blocks, and show it beside the user. Block types: paragraph, heading_1..3, bulleted_list, numbered_list, todo_item, toggle, quote, callout, code_block, divider, table, math_equation.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"icon":{"type":"string","description":"Emoji or icon name."},"project_path":{"type":"string"},"markdown":{"type":"string"},"blocks":{"type":"array","description":"[{type, text, detail, lang, icon, checked, indent}]"},"open_in_split":{"type":"string","enum":["right","left","bottom","tab","none"],"description":"Default: right."}},"required":["title"]}},` +
-		`{"name":"diri_notes_append","description":"Add Markdown or typed blocks to a note.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"markdown":{"type":"string"},"blocks":{"type":"array","description":"[{type, text, detail, lang, icon, checked, indent}]"},"after_block_id":{"type":"string","description":"Insert after this block (default: at the end)."}},"required":["note_id"]}},` +
-		`{"name":"diri_notes_update_block","description":"Change one block of a note, or the note's title.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"block_id":{"type":"string"},"type":{"type":"string"},"text":{"type":"string"},"checked":{"type":"boolean","description":"For todo_item."},"lang":{"type":"string","description":"For code_block."},"detail":{"type":"string","description":"For toggle."},"icon":{"type":"string","description":"For callout."},"title":{"type":"string","description":"New note title."}},"required":["note_id","block_id"]}},` +
-		`{"name":"diri_notes_delete_block","description":"Delete one block of a note.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"block_id":{"type":"string"}},"required":["note_id","block_id"]}},` +
-		`{"name":"diri_notes_replace","description":"Replace a note's whole content with Markdown.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"markdown":{"type":"string"},"title":{"type":"string","description":"New title."}},"required":["note_id","markdown"]}},` +
-		`{"name":"diri_events_log","description":"Recent events and what happened to each.","inputSchema":{"type":"object","properties":{"limit":{"type":"integer","description":"Default 30."},"source":{"type":"string","description":"Only this source."},"outcome":{"type":"string","description":"Only this outcome."}}}},` +
-		`{"name":"diri_events_replay","description":"Run a past event through the routes again.","inputSchema":{"type":"object","properties":{"log_id":{"type":"string","description":"From diri_events_log."}},"required":["log_id"]}},` +
+		MCP_CORE_TOOLS_JSON + `,` +
+		`{"name":"diri_list_hosts","description":"List connected SSH hosts and running chat counts.","inputSchema":{"type":"object","properties":{}}},` +
+		`{"name":"diri_open_browser","description":"Open a live browser tab in Diri (split or standalone).","inputSchema":{"type":"object","properties":{"url":{"type":"string"},"split":{"type":"string","enum":["right","left","bottom","none"]},"title":{"type":"string"},"target_session_id":{"type":"string"}},"required":["url"]}},` +
+		`{"name":"diri_notes_list","description":"List notes with IDs, titles, projects, and last editor.","inputSchema":{"type":"object","properties":{"project_path":{"type":"string"}}}},` +
+		`{"name":"diri_notes_read","description":"Read a note as blocks (with IDs) and Markdown.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"}},"required":["note_id"]}},` +
+		`{"name":"diri_notes_create","description":"Create a note from Markdown or blocks (paragraph, heading_1..3, bulleted_list, numbered_list, todo_item, toggle, quote, callout, code_block, divider, table, math_equation).","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"icon":{"type":"string"},"project_path":{"type":"string"},"markdown":{"type":"string"},"blocks":{"type":"array"},"open_in_split":{"type":"string","enum":["right","left","bottom","tab","none"]}},"required":["title"]}},` +
+		`{"name":"diri_notes_append","description":"Append Markdown or typed blocks to a note.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"markdown":{"type":"string"},"blocks":{"type":"array"},"after_block_id":{"type":"string"}},"required":["note_id"]}},` +
+		`{"name":"diri_notes_update_block","description":"Update a single note block or the note title.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"block_id":{"type":"string"},"type":{"type":"string"},"text":{"type":"string"},"checked":{"type":"boolean"},"lang":{"type":"string"},"detail":{"type":"string"},"icon":{"type":"string"},"title":{"type":"string"}},"required":["note_id","block_id"]}},` +
+		`{"name":"diri_notes_delete_block","description":"Delete one block from a note by block_id.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"block_id":{"type":"string"}},"required":["note_id","block_id"]}},` +
+		`{"name":"diri_notes_replace","description":"Replace a note's entire content with Markdown.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"markdown":{"type":"string"},"title":{"type":"string"}},"required":["note_id","markdown"]}},` +
+		`{"name":"diri_events_log","description":"List recent events and their routing outcomes.","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"},"source":{"type":"string"},"outcome":{"type":"string"}}}},` +
+		`{"name":"diri_events_replay","description":"Replay a past event through current routes.","inputSchema":{"type":"object","properties":{"log_id":{"type":"string"}},"required":["log_id"]}},` +
 		MCPX_TOOLS_JSON + `,` +
-		`{"name":"diri_events_reply","description":"Reply outside Diri (Slack, GitHub, Linear, or webhook). Waits for user OK on untrusted events.","inputSchema":{"type":"object","properties":{"action_kind":{"type":"string","enum":["slack_reply","github_comment","linear_comment","webhook_post"]},"source_name":{"type":"string","description":"Source holding credentials."},"target_label":{"type":"string","description":"Destination label, e.g. Slack #eng-bugs."},"channel_or_url":{"type":"string","description":"Slack channel ID, GitHub comments URL, or webhook URL."},"thread_ts_or_ref":{"type":"string","description":"Slack thread_ts, GitHub repo#num, or Linear issue ID."},"text":{"type":"string"},"thread_id":{"type":"string","description":"Default: calling session."}},"required":["text"]}}` +
+		`{"name":"diri_events_reply","description":"Reply externally via Slack, GitHub, Linear, or webhook (waits for user OK on untrusted events).","inputSchema":{"type":"object","properties":{"action_kind":{"type":"string","enum":["slack_reply","github_comment","linear_comment","webhook_post"]},"source_name":{"type":"string"},"target_label":{"type":"string"},"channel_or_url":{"type":"string"},"thread_ts_or_ref":{"type":"string"},"text":{"type":"string"},"thread_id":{"type":"string"}},"required":["text"]}}` +
 		`,` + SCHED_MCP_TOOLS_JSON + // schedules_mcp.odin
 		`,` + EVENTS_MCP_TOOLS_JSON + // events_mcp.odin
 		`,` + FAM_MCP_TOOLS_JSON + // term_family.odin
 		`,` + SETUP_MCP_TOOLS_JSON + // setup_card.odin
 		`,{"name":"diri_agent_defaults","description":"Get or set per-agent default model, effort, and CLI args.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","enum":["claude","codex","gemini"]},"default_model":{"type":"string"},"effort":{"type":"string"},"extra_args":{}}}}` +
+		`,` + MCP_DESCRIBE_TOOL_JSON +
 		`]}`
 	return strings.clone(TOOLS_JSON, allocator)
 }
@@ -2461,22 +2519,26 @@ mcp_handle_jsonrpc_line :: proc(
 
 	case "tools/list":
 		if !has_id do return "", false
-		tools_json := mcp_build_tools_list_json(context.temp_allocator)
+		tools_json := srv.lazy_schemas ? mcp_build_tools_list_json_lazy(context.temp_allocator) : mcp_build_tools_list_json(context.temp_allocator)
 		return mcp_jsonrpc_success(id_val, has_id, tools_json, allocator), true
 
 	case "resources/list":
 		if !has_id do return "", false
-		return mcp_jsonrpc_success(id_val, has_id, `{"resources":[{"uri":"diri://visual-guide","name":"Inline visual syntax","description":"Tag syntax for visual fenced blocks rendered natively by Diri.","mimeType":"text/plain"},{"uri":"diri://events-setup","name":"Event sources and webhooks setup guide","description":"Step-by-step setup for Slack (Socket Mode manifest or Events API), GitHub, Linear, Sentry, Vercel, generic webhooks, and local tunnels.","mimeType":"text/plain"}]}`, allocator), true
+		return mcp_jsonrpc_success(id_val, has_id, `{"resources":[{"uri":"diri://visual-guide","name":"Inline visual syntax","description":"Tag syntax for visual fenced blocks rendered natively by Diri.","mimeType":"text/plain"},{"uri":"diri://events-setup","name":"Event sources and webhooks setup guide","description":"Step-by-step setup for Slack, GitHub, Linear, Sentry, Vercel, webhooks, and local tunnels.","mimeType":"text/plain"},{"uri":"diri://tool-schemas","name":"Full Diri tool schemas","description":"Complete JSON input schemas for all Diri MCP tools.","mimeType":"application/json"}]}`, allocator), true
 
 	case "resources/read":
 		if !has_id do return "", false
 		uri := has_params_obj ? json_obj_str(params_obj, "uri", "") : ""
 		text := ""
+		mime := "text/plain"
 		switch uri {
 		case "diri://visual-guide":
 			text = visual_prompt_text()
 		case "diri://events-setup":
 			text = events_setup_guide_text()
+		case "diri://tool-schemas":
+			text = mcp_build_tools_list_json(context.temp_allocator)
+			mime = "application/json"
 		case:
 			return mcp_jsonrpc_error(id_val, has_id, -32602, "Unknown resource URI", allocator), true
 		}
@@ -2484,7 +2546,9 @@ mcp_handle_jsonrpc_line :: proc(
 		strings.builder_init(&sb, context.temp_allocator)
 		strings.write_string(&sb, `{"contents":[{"uri":`)
 		json_write_str(&sb, uri)
-		strings.write_string(&sb, `,"mimeType":"text/plain","text":`)
+		strings.write_string(&sb, `,"mimeType":`)
+		json_write_str(&sb, mime)
+		strings.write_string(&sb, `,"text":`)
 		json_write_str(&sb, text)
 		strings.write_string(&sb, `}]}`)
 		return mcp_jsonrpc_success(id_val, has_id, strings.to_string(sb), allocator), true
@@ -2520,7 +2584,7 @@ mcp_handle_jsonrpc_line :: proc(
 
 // ── Long-Lived Stdio MCP Server Entrypoint (`diri-odin --mcp`) ───────────────
 
-mcp_diri_run_stdio :: proc(sock_path: string) -> int {
+mcp_diri_run_stdio :: proc(sock_path: string, lazy_schemas := false) -> int {
 	diri_posix_ignore_sigpipe()
 
 	eff_sock := sock_path
@@ -2541,10 +2605,12 @@ mcp_diri_run_stdio :: proc(sock_path: string) -> int {
 	if len(caller_sid) == 0 {
 		caller_sid = os.get_env("DIRIJOR_SESSION_ID", context.temp_allocator)
 	}
+	eff_lazy := lazy_schemas || os.get_env("DIRI_MCP_LAZY", context.temp_allocator) == "1"
 
 	srv := Mcp_Server{
 		sock_path         = strings.clone(eff_sock),
 		caller_session_id = strings.clone(caller_sid),
+		lazy_schemas      = eff_lazy,
 	}
 	defer {
 		delete(srv.sock_path)

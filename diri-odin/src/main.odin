@@ -294,9 +294,10 @@ Cmd_Item_Kind :: enum {
 	Move_Session,     // machine_move.odin: search_idx = the machine
 	Show_Canvas,      // canvas.odin
 	Canvas_Action,    // canvas_menu.odin: a menu item for the tiles selected on the canvas; search_idx = the Ctx_Action, agent_idx = its arg
-	Stash_Draft,        // prompt_stash.odin
-	Restore_Stash,      // prompt_stash.odin
+	Stash_Draft,         // prompt_stash.odin
+	Restore_Stash,       // prompt_stash.odin
 	Toggle_Privacy_Mode, // privacy_mode.odin
+	Start_Team,          // orchestrate_cli.odin: multi-agent lead + worker setup
 }
 
 Cmd_Entry :: struct {
@@ -3237,6 +3238,10 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 			n += 1
 		}
 	}
+	if lbl := "Start agent team"; (contains_ci(lbl, query) || contains_ci("orchestrate", query)) && n < len(out) {
+		out[n] = Cmd_Entry{kind = .Start_Team, agent_idx = -1, label = lbl}
+		n += 1
+	}
 	if lbl := tr(app.locale, .Cmd_Rename_Session); app.active_agent >= 0 && app.active_agent < app.agent_count && !canvas_is_open() && contains_ci(lbl, query) && n < len(out) { // on the canvas: the chosen tile's menu below
 		out[n] = Cmd_Entry{kind = .Rename_Session, agent_idx = -1, label = lbl, shortcut = keys_label(.Session_Rename)}
 		n += 1
@@ -3305,6 +3310,8 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		_ = rename_start(app, app.active_agent)
 	case .New_Chat:
 		start_new_chat_home(app)
+	case .Start_Team:
+		orchestrate_palette_start(app)
 	case .New_Terminal, .New_Terminal_Split:
 		_ = terminal_open_here(app, open_in_split || entry.kind == .New_Terminal_Split)
 	case .New_Browser:
@@ -4181,10 +4188,26 @@ app_frame :: proc "c" (
 
 	// Non-blocking drain of live detached daemon stream (0 Hz idle via kqueue dispatch_source!)
 	// Only run full sidebar roster sync on state/done/split (ZERO 1.3MB allocs per streaming token!).
+	// Bound per-frame drain (tighter when interactive input events are queued) so multi-agent
+	// streaming bursts never stall typing or composer submission on the main UI thread.
 	daemon_synced := false
 	if daemon_client_connected(&g_app.client) {
-		_ = daemon_client_poll(&g_app.client)
-		diri_os_fd_watches_rearm() // socket drained: let its next byte wake us (no level-triggered spin)
+		has_input := false
+		for ei in 0 ..< event_count {
+			#partial switch events[ei].kind {
+			case .Key_Down, .Text, .IME_Marked, .Mouse_Down, .Scroll:
+				has_input = true
+			}
+			if has_input do break
+		}
+		poll_budget := has_input ? DAEMON_INPUT_POLL_MAX_LINES : DAEMON_PUMP_MAX_LINES
+		daemon_more := false
+		_ = daemon_client_poll(&g_app.client, max_lines = poll_budget, more_pending = &daemon_more)
+		if daemon_more || len(g_app.client.tx_buf) > 0 {
+			diri_os_request_render_after(1)
+		} else {
+			diri_os_fd_watches_rearm() // socket drained: let its next byte wake us (no level-triggered spin)
+		}
 	}
 	fam_app_tick(&g_app) // term_family_app.odin: before the sync below, which may show a new terminal in a split
 	if len(g_side_pending) > 0 do side_panes_tick(&g_app) // side_panes.odin: answers waiting on a page read
@@ -8120,7 +8143,7 @@ app_frame :: proc "c" (
 						draw_ui_icon(&dl, .Eye_Off, icx, icy, 13.0, icol)
 					case .New_Chat, .New_Browser, .New_Phone, .New_Note, .Toggle_Theme, .Flip_Sidebar, .Open_Settings, .Open_Onboarding, .Import_Diri1,
 					     .Toggle_Full_Width, .Toggle_Auto_Speak, .Toggle_Chat_Speak, .Schedule, .Restart_Update, .Whats_New, .Check_Updates,
-					     .Rename_Session, .Add_Agent, .Move_Session, .Show_Canvas, .Canvas_Action, .Stash_Draft, .Restore_Stash:
+					     .Rename_Session, .Add_Agent, .Move_Session, .Show_Canvas, .Canvas_Action, .Stash_Draft, .Restore_Stash, .Start_Team:
 						draw_plus_icon(&dl, icx, icy, icol, 3.8)
 					}
 					sc_w := len(e.shortcut) > 0 ? (measure_text(e.shortcut, 11.0, .Regular) + 16) : 0
@@ -8567,6 +8590,10 @@ app_frame :: proc "c" (
 	perf_lap(.Overlays)
 	perf_frame_end(&g_app, width, height, dl.count)
 	frame_wake_flush() // frame_clock.odin
+	if daemon_client_connected(&g_app.client) && len(g_app.client.tx_buf) > 0 {
+		_ = daemon_client_flush_tx(&g_app.client)
+		if len(g_app.client.tx_buf) > 0 do diri_os_request_render_after(1)
+	}
 	caret_frame_end() // one redraw at the next blink toggle, not a continuous display link
 	width_warm_tick(&g_app) // width_warm.odin: measures other chats' words in the background
 	idle_ticks_frame_end() // idle_ticks.odin: one redraw when the next drawn time label changes
@@ -9152,6 +9179,7 @@ main :: proc() {
 	is_hand_back := false
 	is_tui := false
 	is_mcp := false
+	is_mcp_lazy := false
 	custom_sock := ""
 	custom_state := ""
 
@@ -9271,6 +9299,9 @@ main :: proc() {
 		if os.args[i] == "--apply-worktrees" { // machine_backup.odin
 			os.exit(backup_apply_worktrees_cli_main(os.args[i + 1:]))
 		}
+		if os.args[i] == "--orchestrate" { // orchestrate_cli.odin
+			os.exit(orchestrate_cli_main(os.args[i + 1:]))
+		}
 		if os.args[i] == "--handoff-caps" { // daemon_handoff.odin
 			daemon_handoff_print_caps()
 			os.exit(0)
@@ -9301,6 +9332,8 @@ main :: proc() {
 			is_tui = true
 		case "--mcp":
 			is_mcp = true
+		case "--lazy-schemas":
+			is_mcp_lazy = true
 		case "--sock":
 			if i + 1 < len(os.args) {
 				i += 1
@@ -9339,7 +9372,7 @@ main :: proc() {
 		os.exit(code)
 	}
 	if is_mcp {
-		code := mcp_diri_run_stdio(sock_path)
+		code := mcp_diri_run_stdio(sock_path, is_mcp_lazy)
 		delete(sock_path); delete(state_path); delete(log_path)
 		os.exit(code)
 	}

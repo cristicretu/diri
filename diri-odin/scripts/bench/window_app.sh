@@ -12,8 +12,7 @@ mkdir -p "${tree}" "${app}/Contents/MacOS" "${app}/Contents/Resources"
 # A copy of the sources: the bench's platform library must not end up in the real build.
 rsync -a --delete --exclude platform_macos.a --exclude /build --exclude /dist --exclude /cua/build --exclude node_modules "${src}/" "${tree}/"
 mkdir -p "${tree}/build"
-sed -i '' 's/-O2 -g/-DDIRI_WINDOW_BENCH -O2 -g/' "${tree}/build.sh"
-(cd "${tree}" && DIRI_PLATFORM_ONLY=1 ./build.sh >build/log 2>&1 || true)
+(cd "${tree}" && DIRI_PLATFORM_ONLY=1 DIRI_EXTRA_CFLAGS="-DDIRI_WINDOW_BENCH" ./build.sh >build/log 2>&1 || true)
 test -f "${tree}/src/platform_macos.a" || { tail -20 "${tree}/build/log"; exit 1; }
 odin build "${tree}/src" -o:speed -debug -define:DIRI_RELEASE=false -define:DIRI_BUILD_TAG=bench -define:DEFAULT_TEMP_ALLOCATOR_BACKING_SIZE=262144 -minimum-os-version:14.0 \
     "-out:${app}/Contents/MacOS/diri-odin" \
