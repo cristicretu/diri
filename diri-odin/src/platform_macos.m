@@ -909,6 +909,7 @@ static void set_backing_scale(float sc) {
 }
 
 float diri_os_pixel_scale(void) { return g_backing_scale; }
+uint32_t diri_os_atlas_gen(void) { return g_atlas_gen; }
 
 // For textures the CPU fills or reads. Macs with an Intel or AMD GPU have no shared ones.
 static MTLStorageMode cpu_texture_mode(void) {

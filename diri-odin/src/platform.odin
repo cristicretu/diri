@@ -329,6 +329,7 @@ when NATIVE_PLATFORM {
 		diri_os_media_time       :: proc() -> f64 ---
 		diri_os_frame_time       :: proc() -> f64 ---
 		diri_os_pixel_scale      :: proc() -> f32 ---
+		diri_os_atlas_gen        :: proc() -> u32 ---
 		diri_os_headless_images_async :: proc() ---
 		diri_os_headless_images_hold  :: proc(on: bool) --- // images stay "loading" until it is off again
 		diri_os_headless_gpu_ms  :: proc(quad_count: i32, logical_w, logical_h, sx, sy, sw, sh: f32, reps: i32) -> f64 ---

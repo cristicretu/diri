@@ -40,12 +40,26 @@ Canvas_Link :: struct {
 	grow:     f32, // how much of it is drawn, 0..1
 }
 
+Canvas_Link_Geom :: struct {
+	from_x, from_y: f32,
+	to_x, to_y:     f32,
+	route_fp:       u64,
+	wp0, wc1, wc2, wp3: [2]f32,
+	wbx0, wby0, wbx1, wby1: f32,
+	w_chord:        f32,
+	segs:           int,
+	w_pts:          [41][2]f32,
+	w_seg_len:      [40]f32,
+	w_total:        f32,
+}
+
 Canvas_Links :: struct {
 	list:       [CANVAS_LINK_MAX]Canvas_Link,
+	geom:       [dynamic]Canvas_Link_Geom,
 	n:          int,
 	fp:         u64,
 	primed:     bool, // lines there when the canvas opened don't draw in
-	known:      [dynamic]u64,
+	known:      map[u64]struct{},
 	growing:    bool,
 	// tracing
 	trace:      f32, // 0..1: how much the lit lines stand out
@@ -88,6 +102,8 @@ canvas_links_reset :: proc() {
 	l.trace_on = false
 	l.focus_fp = 0
 	clear(&l.known)
+	delete(l.geom)
+	l.geom = nil
 }
 
 @(private = "file")
@@ -160,16 +176,17 @@ canvas_links_ensure :: proc(app: ^App_State) {
 		}
 	}
 	l.n = n
+	if l.geom == nil && n > 0 {
+		l.geom = make([dynamic]Canvas_Link_Geom, n, max(n, 32), runtime.heap_allocator())
+	} else {
+		resize(&l.geom, n)
+		for k in 0 ..< n do l.geom[k].route_fp = 0
+	}
+	if l.known == nil && n > 0 do l.known = make(map[u64]struct{}, max(n * 2, 64), runtime.heap_allocator())
 	for k in 0 ..< n {
 		lk := &l.list[k]
-		known := false
-		for v in l.known do if v == lk.key {
-			known = true
-			break
-		}
-		if !known {
-			if l.known == nil do l.known = make([dynamic]u64, 0, 64, runtime.heap_allocator())
-			append(&l.known, lk.key)
+		if !(lk.key in l.known) {
+			l.known[lk.key] = {}
 			if l.primed {
 				lk.grow = 0
 				l.growing = true
@@ -324,9 +341,14 @@ draw_line_piece :: proc(dl: ^Draw_List, a, b: [2]f32, w0, w1, s0, period, on: f3
 	})
 }
 
-// Draws a..b except where it crosses a tile (screen rects).
 @(private = "file")
-piece_outside_tiles :: proc(dl: ^Draw_List, tiles: []Rect, a, b: [2]f32, w0, w1, s0, period, on: f32, color: Color) {
+Link_Rect :: struct {
+	x0, y0, x1, y1: f32,
+}
+
+// Draws a..b except where it crosses a tile (screen rects). `seg_l` is |b - a|.
+@(private = "file")
+piece_outside_tiles :: proc(dl: ^Draw_List, tiles: []Link_Rect, a, b: [2]f32, seg_l, w0, w1, s0, period, on: f32, color: Color) {
 	Span :: struct {
 		lo, hi: f32,
 	}
@@ -337,11 +359,11 @@ piece_outside_tiles :: proc(dl: ^Draw_List, tiles: []Rect, a, b: [2]f32, w0, w1,
 	bx0, by0 := min(a.x, b.x), min(a.y, b.y)
 	bx1, by1 := max(a.x, b.x), max(a.y, b.y)
 	for r in tiles {
-		if bx1 < r.x || bx0 > r.x + r.w || by1 < r.y || by0 > r.y + r.h do continue
+		if bx1 < r.x0 || bx0 > r.x1 || by1 < r.y0 || by0 > r.y1 do continue
 		// Liang-Barsky: the part of the piece inside r.
 		lo, hi: f32 = 0, 1
 		p := [4]f32{-d.x, d.x, -d.y, d.y}
-		q := [4]f32{a.x - r.x, r.x + r.w - a.x, a.y - r.y, r.y + r.h - a.y}
+		q := [4]f32{a.x - r.x0, r.x1 - a.x, a.y - r.y0, r.y1 - a.y}
 		inside := true
 		for k in 0 ..< 4 {
 			if abs(p[k]) < 1e-6 {
@@ -366,10 +388,9 @@ piece_outside_tiles :: proc(dl: ^Draw_List, tiles: []Rect, a, b: [2]f32, w0, w1,
 		spans, ns = out, no
 		if ns == 0 do return
 	}
-	l := math.sqrt(d.x * d.x + d.y * d.y)
 	for sp in spans[:ns] {
-		if (sp.hi - sp.lo) * l < 0.25 do continue
-		draw_line_piece(dl, a + d * sp.lo, a + d * sp.hi, w0 + (w1 - w0) * sp.lo, w0 + (w1 - w0) * sp.hi, s0 + l * sp.lo, period, on, color)
+		if (sp.hi - sp.lo) * seg_l < 0.25 do continue
+		draw_line_piece(dl, a + d * sp.lo, a + d * sp.hi, w0 + (w1 - w0) * sp.lo, w0 + (w1 - w0) * sp.hi, s0 + seg_l * sp.lo, period, on, color)
 	}
 }
 
@@ -382,43 +403,69 @@ canvas_links_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, fr: Canva
 	if za < 0.004 || l.n == 0 do return
 	q0 := dl.count
 	area := fr.area
-	pts: [41][2]f32
+	area_x1, area_y1 := area.x + area.w, area.y + area.h
 	// Tiles are see-through glass: a line passing behind one is cut where it crosses it.
-	tiles := make([dynamic]Rect, 0, c.n, context.temp_allocator)
+	tiles := make([dynamic]Link_Rect, 0, c.n * 2 + c.ni, context.temp_allocator)
 	for i in 0 ..< c.n {
 		sr := canvas_rect_w2s(c.cam, fr.vp, c.tiles[i].r)
-		if sr.x > area.x + area.w || sr.x + sr.w < area.x || sr.y > area.y + area.h || sr.y + sr.h < area.y do continue
-		append(&tiles, sr)
+		sx1, sy1 := sr.x + sr.w, sr.y + sr.h
+		if sr.x > area_x1 || sx1 < area.x || sr.y > area_y1 || sy1 < area.y do continue
+		append(&tiles, Link_Rect{sr.x, sr.y, sx1, sy1})
 		// and its name above it, once the name is there to read (canvas_draw_over fades it in from 50 to 90)
-		if sr.w > 64 do append(&tiles, Rect{sr.x, sr.y - 21, sr.w, 21})
+		if sr.w > 64 do append(&tiles, Link_Rect{sr.x, sr.y - 21, sx1, sr.y})
 	}
 	// Islands' names stay clear too.
 	if keep > 0.5 {
 		for ii in 0 ..< c.ni {
 			r, _ := canvas_isle_name_rect(app, ii)
-			append(&tiles, r)
+			append(&tiles, Link_Rect{r.x, r.y, r.x + r.w, r.y + r.h})
 		}
 	}
+	z := c.cam.z
+	ox := c.fr.vp.x - c.cam.x * z
+	oy := c.fr.vp.y - c.cam.y * z
+	lfp := c.layout_fp | 1
+	hit_buf: [64]Link_Rect = ---
 	for k in 0 ..< l.n {
 		lk := &l.list[k]
 		if int(lk.from) >= c.n || int(lk.to) >= c.n do continue
-		p0, c1, c2, p3 := canvas_link_route(c.tiles[lk.from].r, c.tiles[lk.to].r)
-		// To the screen, and skipped when nowhere near it.
-		s :: proc(c: ^Canvas_State, p: [2]f32) -> [2]f32 {
-			x, y := canvas_w2s(c.cam, c.fr.vp, p.x, p.y)
-			return {x, y}
+		fr_r := c.tiles[lk.from].r
+		to_r := c.tiles[lk.to].r
+		g := &l.geom[k]
+		if g.route_fp != lfp || g.from_x != fr_r.x || g.from_y != fr_r.y || g.to_x != to_r.x || g.to_y != to_r.y {
+			g.from_x, g.from_y = fr_r.x, fr_r.y
+			g.to_x, g.to_y = to_r.x, to_r.y
+			g.route_fp = lfp
+			wp0, wc1, wc2, wp3 := canvas_link_route(fr_r, to_r)
+			g.wp0, g.wc1, g.wc2, g.wp3 = wp0, wc1, wc2, wp3
+			g.wbx0 = min(wp0.x, wc1.x, wc2.x, wp3.x)
+			g.wby0 = min(wp0.y, wc1.y, wc2.y, wp3.y)
+			g.wbx1 = max(wp0.x, wc1.x, wc2.x, wp3.x)
+			g.wby1 = max(wp0.y, wc1.y, wc2.y, wp3.y)
+			dx, dy := wp3.x - wp0.x, wp3.y - wp0.y
+			g.w_chord = math.sqrt(dx * dx + dy * dy)
+			g.segs = 0
 		}
-		p0, c1, c2, p3 = s(c, p0), s(c, c1), s(c, c2), s(c, p3)
-		bx0 := min(p0.x, c1.x, c2.x, p3.x)
-		by0 := min(p0.y, c1.y, c2.y, p3.y)
-		bx1 := max(p0.x, c1.x, c2.x, p3.x)
-		by1 := max(p0.y, c1.y, c2.y, p3.y)
-		if bx1 < area.x || bx0 > area.x + area.w || by1 < area.y || by0 > area.y + area.h do continue
-		chord := math.sqrt((p3.x - p0.x) * (p3.x - p0.x) + (p3.y - p0.y) * (p3.y - p0.y))
-		segs := clamp(int(chord / 14), 3, len(pts) - 1)
-		for i in 0 ..= segs do pts[i] = bez(p0, c1, c2, p3, f32(i) / f32(segs))
-		total: f32 = 0
-		for i in 0 ..< segs do total += math.sqrt((pts[i + 1].x - pts[i].x) * (pts[i + 1].x - pts[i].x) + (pts[i + 1].y - pts[i].y) * (pts[i + 1].y - pts[i].y))
+		// Screen AABB from cached world AABB; skip when off screen.
+		bx0, by0 := ox + g.wbx0 * z, oy + g.wby0 * z
+		bx1, by1 := ox + g.wbx1 * z, oy + g.wby1 * z
+		if bx1 < area.x || bx0 > area_x1 || by1 < area.y || by0 > area_y1 do continue
+		chord := g.w_chord * z
+		segs := clamp(int(chord / 14), 3, len(g.w_pts) - 1)
+		if g.segs != segs {
+			inv := f32(1) / f32(segs)
+			for i in 0 ..= segs do g.w_pts[i] = bez(g.wp0, g.wc1, g.wc2, g.wp3, f32(i) * inv)
+			wt: f32 = 0
+			for i in 0 ..< segs {
+				d := g.w_pts[i + 1] - g.w_pts[i]
+				sl := math.sqrt(d.x * d.x + d.y * d.y)
+				g.w_seg_len[i] = sl
+				wt += sl
+			}
+			g.w_total = wt
+			g.segs = segs
+		}
+		total := g.w_total * z
 		if total < 1 do continue
 		emph: f32 = lk.lit ? 1 + 0.7 * l.trace : 1 - 0.8 * l.trace
 		col: Color
@@ -439,19 +486,45 @@ canvas_links_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, fr: Canva
 			w1 += 0.6 * l.trace
 		}
 		if col[3] < 0.004 do continue
+		// Pre-filter tiles against this link's screen AABB once before the segment loop.
+		nhit := 0
+		overflow := false
+		for r in tiles {
+			if bx1 < r.x0 || bx0 > r.x1 || by1 < r.y0 || by0 > r.y1 do continue
+			if nhit < len(hit_buf) {
+				hit_buf[nhit] = r
+				nhit += 1
+			} else {
+				overflow = true
+				break
+			}
+		}
+		hit := overflow ? tiles[:] : hit_buf[:nhit]
 		upto := total * canvas_ease(lk.grow)
+		inv_total := f32(1) / total
 		run: f32 = 0
+		wp := g.w_pts[0]
+		a := [2]f32{ox + wp.x * z, oy + wp.y * z}
 		for i in 0 ..< segs {
-			a, b := pts[i], pts[i + 1]
-			sl := math.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y))
+			wpn := g.w_pts[i + 1]
+			b := [2]f32{ox + wpn.x * z, oy + wpn.y * z}
+			sl := g.w_seg_len[i] * z
 			if run >= upto do break
+			seg_l := sl
 			if run + sl > upto {
 				f := (upto - run) / max(sl, 1e-3)
 				b = a + (b - a) * f
+				seg_l = upto - run
 			}
-			t0, t1 := run / total, min(run + sl, total) / total
-			piece_outside_tiles(dl, tiles[:], a, b, w0 + (w1 - w0) * t0, w0 + (w1 - w0) * t1, run, period, on, col)
+			t0, t1 := run * inv_total, min(run + sl, total) * inv_total
+			pw0, pw1 := w0 + (w1 - w0) * t0, w0 + (w1 - w0) * t1
+			if len(hit) == 0 {
+				if seg_l >= 0.25 do draw_line_piece(dl, a, b, pw0, pw1, run, period, on, col)
+			} else {
+				piece_outside_tiles(dl, hit, a, b, seg_l, pw0, pw1, run, period, on, col)
+			}
 			run += sl
+			a = b
 		}
 	}
 	l.stat_quads = int(dl.count - q0)

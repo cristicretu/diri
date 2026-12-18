@@ -61,17 +61,34 @@ Canvas_Cam :: struct {
 }
 
 Canvas_Tile :: struct {
-	agent: i32,
-	group: i32, // -1 = no project
-	r:     Rect, // world
+	agent:            i32,
+	group:            i32, // -1 = no project
+	r:                Rect, // world
+	store_thread_idx: i32, // cached index into app.client.state.threads (-1 = unknown, -2 = absent)
+	mini_slot:        i32, // cached index into g_canvas.minis (-1 = unknown)
+	sr:               Rect, // per-frame screen rect (valid when vis_frame_no == frame_no)
+	vis:              bool, // per-frame visibility
+	st:               Thread_Status, // per-frame resolved status
+	lbl_hash:         u64, // hash of agent_title for cached label quads
+	lbl_w:            f32, // max_w when cached
+	lbl_full_w:       f32, // full un-ellipsized width (-1 = unknown)
+	lbl_off:          i32, // offset into g_canvas.label_quads
+	lbl_len:          i32, // -1 = not cached
+	lbl_loc:          Locale,
 }
 
 Canvas_Island :: struct {
-	group:     i32,
-	r:         Rect, // world: around its tiles (a collapsed island's too)
-	lx, ly:    f32, // world: where its name sits (left of the top row, its top edge)
-	count:     i32, // sessions in it
-	collapsed: bool, // only its name shows (canvas_menu.odin)
+	group:      i32,
+	r:          Rect, // world: around its tiles (a collapsed island's too)
+	lx, ly:     f32, // world: where its name sits (left of the top row, its top edge)
+	count:      i32, // sessions in it
+	collapsed:  bool, // only its name shows (canvas_menu.odin)
+	name_w:     f32, // cached measure_text(name, CANVAS_RASTER_PT, .Medium)
+	name_valid: bool,
+	name_loc:   Locale,
+	name_hash:  u64,
+	name_qoff:  i32, // offset into g_canvas.label_quads
+	name_qlen:  i32, // -1 = not cached
 }
 
 // A tile whose session just left the canvas (closed, settled, snoozed): it fades where it was.
@@ -82,12 +99,13 @@ Canvas_Ghost :: struct {
 }
 
 Canvas_Mini :: struct {
-	key:    u64,
-	id:     u64,
-	used:   u64,
-	glyphs: bool, // the text itself is kept (else only its lines)
-	quads:  [dynamic]Quad, // sheet-relative
-	bars:   [dynamic]Quad, // the text as lines
+	key:        u64,
+	id:         u64,
+	used:       u64,
+	glyphs:     bool, // the text itself is kept (else only its lines)
+	quads:      [dynamic]Quad, // exact painter's order (non-glyphs + glyphs when glyphs==true, else non-glyphs)
+	base_quads: [dynamic]Quad, // non-glyphs only when glyphs==true, for O(1) far-zoom skip
+	bars:       [dynamic]Quad, // the text as lines
 }
 
 // Where a session's tile is, in tile units (one unit = one sheet), so a resized window scales the plane.
@@ -241,11 +259,18 @@ Canvas_State :: struct {
 	tile_ids:   [MAX_AGENTS]u64, // id_hash of each tile's session
 	laid_out:   bool, // tiles are from this opening
 	// miniatures
-	minis:      [dynamic]Canvas_Mini,
-	mini_quads: int,
-	frame_no:   u64,
-	scratch:    []Quad,
-	probe:      Canvas_Probe,
+	minis:        [dynamic]Canvas_Mini,
+	mini_quads:   int,
+	frame_no:     u64,
+	vis_frame_no: u64,
+	roster_ver:   u64,
+	threads_len:  int,
+	scratch:      []Quad,
+	label_quads:  [dynamic]Quad, // cached shaped quads for tile & island labels (freed on close)
+	comp_key:     u64,           // cached miniature empty composer+footer key
+	comp_quads:   [dynamic]Quad, // cached miniature empty composer+footer quads (freed on close)
+	atlas_gen:    u32,           // last observed diri_os_atlas_gen(); resets invalidate baked glyph UVs
+	probe:        Canvas_Probe,
 	// bench counters
 	stat_built:  int,
 	stat_reused: int,
@@ -663,7 +688,7 @@ canvas_layout_ensure :: proc(app: ^App_State, vp: Rect) {
 		r := Rect{pos[i].x * c.tw, pos[i].y * c.th, c.tw, c.th}
 		ii := isle_of[g + 1]
 		if int(first[g + 1]) == i {
-			c.islands[c.ni] = Canvas_Island{group = g, r = r, lx = r.x, ly = r.y, collapsed = canvas_isle_is_collapsed(app, int(g))}
+			c.islands[c.ni] = Canvas_Island{group = g, r = r, lx = r.x, ly = r.y, collapsed = canvas_isle_is_collapsed(app, int(g)), name_qlen = -1}
 			ii = c.ni
 			isle_of[g + 1] = ii
 			c.ni += 1
@@ -675,10 +700,12 @@ canvas_layout_ensure :: proc(app: ^App_State, vp: Rect) {
 		c.islands[ii].count += 1
 		c.bounds = i == 0 ? r : rect_union(c.bounds, r)
 		if c.islands[ii].collapsed do continue
-		c.tiles[c.n] = Canvas_Tile{agent = order[i], group = g, r = r}
+		c.tiles[c.n] = Canvas_Tile{agent = order[i], group = g, r = r, store_thread_idx = -1, mini_slot = -1, lbl_len = -1, lbl_full_w = -1}
 		c.tile_ids[c.n] = id_hash(agent_id(&app.agents[order[i]]))
 		c.n += 1
 	}
+	clear(&c.label_quads)
+	c.vis_frame_no = 0
 	if n == 0 do c.bounds = {}
 	still := make(map[u64]bool, len(was) > 0 ? c.n : 0, context.temp_allocator)
 	if len(was) > 0 do for id in c.tile_ids[:c.n] do still[id] = true
@@ -850,15 +877,24 @@ canvas_close :: proc() {
 	canvas_links_reset() // canvas_links.odin
 	for &m in c.minis {
 		delete(m.quads)
+		delete(m.base_quads)
 		delete(m.bars)
 	}
 	delete(c.minis)
 	c.minis = nil
 	c.mini_quads = 0
+	c.vis_frame_no = 0
+	c.roster_ver = 0
+	c.threads_len = -1
 	if c.scratch != nil {
 		delete(c.scratch)
 		c.scratch = nil
 	}
+	delete(c.label_quads)
+	c.label_quads = nil
+	delete(c.comp_quads)
+	c.comp_quads = nil
+	c.comp_key = 0
 	c.layout_fp = 0
 }
 
@@ -1148,7 +1184,15 @@ isle_name_rect :: proc(app: ^App_State, ii: int) -> (r: Rect, pt: f32) {
 	sx, sy := canvas_w2s(c.cam, c.fr.vp, is.lx, is.ly)
 	pt = clamp(CANVAS_ISLAND_PT * c.cam.z, CANVAS_ISLAND_PT_MIN, CANVAS_ISLAND_PT_MAX)
 	name := is.group >= 0 ? group_label(&app.groups[is.group], app.locale) : tr(app.locale, .No_Project)
-	w := measure_text(name, CANVAS_RASTER_PT, .Medium) * pt / CANVAS_RASTER_PT
+	nh := id_hash(name)
+	if !is.name_valid || is.name_loc != app.locale || is.name_hash != nh {
+		is.name_w = measure_text(name, CANVAS_RASTER_PT, .Medium)
+		is.name_valid = true
+		is.name_loc = app.locale
+		is.name_hash = nh
+		is.name_qlen = -1
+	}
+	w := is.name_w * pt / CANVAS_RASTER_PT
 	base := sy - CANVAS_LABEL_ROOM - 8
 	return Rect{sx, base - pt * 1.05, w, pt * 1.35}, pt
 }
@@ -1524,15 +1568,131 @@ draw_status_or_kind :: proc(dl: ^Draw_List, app: ^App_State, ai: int, st: Thread
 	}
 }
 
+@(private = "file")
+canvas_label_cache_reset :: proc(c: ^Canvas_State) {
+	clear(&c.label_quads)
+	for i in 0 ..< c.n do c.tiles[i].lbl_len = -1
+	for ii in 0 ..< c.ni do c.islands[ii].name_qlen = -1
+}
+
+@(private = "file")
+canvas_draw_island_name_cached :: proc(dl: ^Draw_List, is: ^Canvas_Island, name: string, loc: Locale, x, baseline, pt: f32, color: Color) {
+	c := &g_canvas
+	nh := id_hash(name)
+	if is.name_qlen < 0 || is.name_loc != loc || is.name_hash != nh || int(is.name_qoff + is.name_qlen) > len(c.label_quads) {
+		if len(c.label_quads) > 16384 do canvas_label_cache_reset(c)
+		buf: [192]Quad = ---
+		tmp := Draw_List{quads = raw_data(buf[:]), cap = i32(len(buf)), clip = Rect{-1e5, -1e5, 2e5, 2e5}}
+		w := draw_text(&tmp, name, 0, 0, CANVAS_RASTER_PT, Color{1, 1, 1, 1}, .Medium)
+		is.name_w = w
+		is.name_valid = true
+		is.name_loc = loc
+		is.name_hash = nh
+		if c.label_quads == nil do c.label_quads = make([dynamic]Quad, 0, 1024, runtime.heap_allocator())
+		is.name_qoff = i32(len(c.label_quads))
+		is.name_qlen = tmp.count
+		append(&c.label_quads, ..buf[:tmp.count])
+	}
+	k := pt / CANVAS_RASTER_PT
+	src := c.label_quads[is.name_qoff:][:is.name_qlen]
+	if dl.clip.w < 0 || dl.clip.h < 0 do return
+	has_clip := dl.clip.w > 0 && dl.clip.h > 0
+	cl := dl.clip
+	cl_x1, cl_y1 := cl.x + cl.w, cl.y + cl.h
+	w := dl.count
+	cap := dl.cap
+	dst := dl.quads
+	for &q in src {
+		if w >= cap do break
+		qx, qy := x + q.x * k, baseline + q.y * k
+		qw, qh := q.w * k, q.h * k
+		if has_clip && (qx + qw < cl.x || qx > cl_x1 || qy + qh < cl.y || qy > cl_y1) do continue
+		o := &dst[w]
+		o^ = q
+		o.x, o.y, o.w, o.h = qx, qy, qw, qh
+		if q.kind == 3 {
+			o.r, o.g, o.b, o.a = 1, 1, 1, color[3]
+		} else {
+			o.r, o.g, o.b, o.a = color[0], color[1], color[2], color[3]
+		}
+		if has_clip {
+			o.clip_x, o.clip_y, o.clip_w, o.clip_h = cl.x, cl.y, cl.w, cl.h
+		} else {
+			o.clip_x, o.clip_y, o.clip_w, o.clip_h = 0, 0, 0, 0
+		}
+		if dl.fade.size > 0 {
+			o.fade_y0, o.fade_y1, o.fade_size, o.fade_ab = dl.fade.y0, dl.fade.y1, dl.fade.size, dl.fade.ab
+		}
+		w += 1
+	}
+	dl.count = w
+}
+
+@(private = "file")
+canvas_draw_tile_label_cached :: proc(dl: ^Draw_List, t: ^Canvas_Tile, name: string, loc: Locale, x, cy, max_w: f32, color: Color) {
+	if len(name) == 0 || max_w <= 0 do return
+	c := &g_canvas
+	h := id_hash(name)
+	// Reuse cached quads when title & locale match and either max_w is unchanged or full title fits.
+	fits_full := t.lbl_full_w >= 0 && max_w >= t.lbl_full_w && t.lbl_w >= t.lbl_full_w
+	valid := t.lbl_len >= 0 && t.lbl_hash == h && t.lbl_loc == loc && int(t.lbl_off + t.lbl_len) <= len(c.label_quads) && (t.lbl_w == max_w || fits_full)
+	if !valid {
+		if len(c.label_quads) > 16384 do canvas_label_cache_reset(c)
+		buf: [192]Quad = ---
+		tmp := Draw_List{quads = raw_data(buf[:]), cap = i32(len(buf)), clip = Rect{-1e5, -1e5, 2e5, 2e5}}
+		if t.lbl_hash != h || t.lbl_loc != loc || t.lbl_full_w < 0 {
+			t.lbl_full_w = measure_text(name, CANVAS_LABEL_PT, .Regular)
+		}
+		if t.lbl_full_w <= max_w {
+			_ = draw_text(&tmp, name, 0, CANVAS_LABEL_PT * 0.35, CANVAS_LABEL_PT, Color{1, 1, 1, 1}, .Regular)
+		} else {
+			_ = draw_text_ellipsized(&tmp, name, 0, Rect{0, -10, max_w, 20}, max_w, CANVAS_LABEL_PT, Color{1, 1, 1, 1}, .Regular)
+		}
+		if c.label_quads == nil do c.label_quads = make([dynamic]Quad, 0, 1024, runtime.heap_allocator())
+		t.lbl_hash = h
+		t.lbl_loc = loc
+		t.lbl_w = max_w
+		t.lbl_off = i32(len(c.label_quads))
+		t.lbl_len = tmp.count
+		append(&c.label_quads, ..buf[:tmp.count])
+	}
+	clip := rect_isect(dl.clip.w > 0 && dl.clip.h > 0 ? dl.clip : Rect{x, cy - 10, max_w, 20}, Rect{x, cy - 10, max_w, 20})
+	if clip.w <= 0 || clip.h <= 0 do return
+	cl_x1, cl_y1 := clip.x + clip.w, clip.y + clip.h
+	src := c.label_quads[t.lbl_off:][:t.lbl_len]
+	w := dl.count
+	cap := dl.cap
+	dst := dl.quads
+	for &q in src {
+		if w >= cap do break
+		qx, qy := x + q.x, cy + q.y
+		if qx + q.w < clip.x || qx > cl_x1 || qy + q.h < clip.y || qy > cl_y1 do continue
+		o := &dst[w]
+		o^ = q
+		o.x, o.y = qx, qy
+		if q.kind == 3 {
+			o.r, o.g, o.b, o.a = 1, 1, 1, color[3]
+		} else {
+			o.r, o.g, o.b, o.a = color[0], color[1], color[2], color[3]
+		}
+		o.clip_x, o.clip_y, o.clip_w, o.clip_h = clip.x, clip.y, clip.w, clip.h
+		if dl.fade.size > 0 {
+			o.fade_y0, o.fade_y1, o.fade_size, o.fade_ab = dl.fade.y0, dl.fade.y1, dl.fade.size, dl.fade.ab
+		}
+		w += 1
+	}
+	dl.count = w
+}
+
 // Text drawn once at a fixed size and scaled to `pt`: sizes that change every frame (an island's
 // name while zooming) cost no new glyphs and never step.
 @(private = "file")
 canvas_text_scaled :: proc(dl: ^Draw_List, s: string, x, baseline, pt: f32, color: Color, style: Font_Style) {
-	buf: [192]Quad
+	buf: [192]Quad = ---
 	tmp := Draw_List{quads = raw_data(buf[:]), cap = i32(len(buf)), clip = Rect{-1e5, -1e5, 2e5, 2e5}}
 	_ = draw_text(&tmp, s, 0, 0, CANVAS_RASTER_PT, color, style)
 	k := pt / CANVAS_RASTER_PT
-	for q in buf[:tmp.count] {
+	for &q in buf[:tmp.count] {
 		if dl.count >= dl.cap do return
 		o := q
 		o.x, o.y = x + q.x * k, baseline + q.y * k
@@ -1559,27 +1719,70 @@ canvas_draw_dots :: proc(dl: ^Draw_List, th: ^Theme, fr: Canvas_Frame, alpha: f3
 	ix0, iy0 := int(math.floor(wx0 / step)), int(math.floor(wy0 / step))
 	ix1, iy1 := int(math.ceil(wx1 / step)), int(math.ceil(wy1 / step))
 	if (ix1 - ix0) * (iy1 - iy0) > 4000 do return
+	if dl.clip.w < 0 || dl.clip.h < 0 do return
 	d: f32 = 1.6
+	all_coarse := step == s
+	has_clip := dl.clip.w > 0 && dl.clip.h > 0
+	cl := dl.clip
+	cl_x1, cl_y1 := cl.x + cl.w, cl.y + cl.h
+	q_coarse := Quad{
+		w = d, h = d,
+		r = col[0], g = col[1], b = col[2], a = col[3],
+		corner_radius = d * 0.5,
+		kind = 0,
+	}
+	if has_clip {
+		q_coarse.clip_x, q_coarse.clip_y, q_coarse.clip_w, q_coarse.clip_h = cl.x, cl.y, cl.w, cl.h
+	}
+	if dl.fade.size > 0 {
+		q_coarse.fade_y0, q_coarse.fade_y1, q_coarse.fade_size, q_coarse.fade_ab = dl.fade.y0, dl.fade.y1, dl.fade.size, dl.fade.ab
+	}
+	q_fine := q_coarse
+	q_fine.a = col[3] * fa
+	w := dl.count
+	cap := dl.cap
+	quads := dl.quads
+	cam_x, cam_y := c.cam.x, c.cam.y
+	vp_x, vp_y := fr.vp.x, fr.vp.y
+	half_d := d * 0.5
 	for iy in iy0 ..= iy1 {
+		sy := vp_y + (f32(iy) * step - cam_y) * z - half_d
+		if has_clip && (sy + d < cl.y || sy > cl_y1) do continue
+		y_even := (iy & 1) == 0
 		for ix in ix0 ..= ix1 {
-			coarse := step == s || ((ix & 1) == 0 && (iy & 1) == 0)
-			k := coarse ? f32(1) : fa
-			sx, sy := canvas_w2s(c.cam, fr.vp, f32(ix) * step, f32(iy) * step)
-			draw_rect(dl, Rect{sx - d * 0.5, sy - d * 0.5, d, d}, with_alpha(col, k), d * 0.5)
+			if w >= cap {
+				dl.count = w
+				return
+			}
+			sx := vp_x + (f32(ix) * step - cam_x) * z - half_d
+			if has_clip && (sx + d < cl.x || sx > cl_x1) do continue
+			q := (all_coarse || (y_even && (ix & 1) == 0)) ? q_coarse : q_fine
+			q.x, q.y = sx, sy
+			quads[w] = q
+			w += 1
 		}
 	}
+	dl.count = w
 }
 
 // Everything under the session you are in: the dots, the islands' names, every other tile.
 canvas_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, fr: Canvas_Frame, blocked: bool) {
 	c := &g_canvas
 	c.fr = fr
+	if ag := diri_os_atlas_gen(); ag != c.atlas_gen {
+		c.atlas_gen = ag
+		canvas_label_cache_reset(c)
+		c.comp_key = 0
+		clear(&c.comp_quads)
+	}
 	canvas_layout_ensure(app, fr.vp)
 	old := clip_push(dl, fr.area)
 	defer dl.clip = old
 	z := c.cam.z
 	keep := canvas_keep(z)
 	sm := size_metrics(app.size_tier)
+	tfp := theme_fp(th)
+	ta := canvas_text_alpha(z, sm.body_pt)
 	c.probe.seen = false
 	c.probe.has_content = false
 	c.probe.has_label = false
@@ -1591,6 +1794,21 @@ canvas_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, fr: Canvas_Fram
 	}
 	c.live_tile = i32(canvas_tile_of(app.active_agent))
 
+	// Precompute screen rects, visibility, and status once for both canvas_draw and canvas_draw_over.
+	for i in 0 ..< c.n {
+		t := &c.tiles[i]
+		sr := canvas_rect_w2s(c.cam, fr.vp, t.r)
+		t.sr = sr
+		t.vis = tile_visible(sr, fr.area)
+		ai := int(t.agent)
+		if t.vis && ai >= 0 && ai < app.agent_count {
+			t.st = resolve_agent_status(&app.agents[ai])
+		} else {
+			t.st = .Idle
+		}
+	}
+	c.vis_frame_no = c.frame_no
+
 	if keep > 0.001 do canvas_draw_dots(dl, th, fr, keep)
 	if keep > 0.001 do canvas_links_draw(dl, app, th, fr, keep) // canvas_links.odin: under the tiles
 	if keep > 0.001 {
@@ -1599,7 +1817,7 @@ canvas_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, fr: Canvas_Fram
 			if r.x > fr.area.x + fr.area.w || r.x + r.w < fr.area.x || r.y > fr.area.y + fr.area.h || r.y + r.h < fr.area.y do continue
 			is := &c.islands[ii]
 			name := is.group >= 0 ? group_label(&app.groups[is.group], app.locale) : tr(app.locale, .No_Project)
-			canvas_text_scaled(dl, name, r.x, r.y + pt * 1.05, pt, with_alpha(th.text_secondary, keep), .Medium)
+			canvas_draw_island_name_cached(dl, is, name, app.locale, r.x, r.y + pt * 1.05, pt, with_alpha(th.text_secondary, keep))
 			if is.collapsed { // how many sessions it holds, after its name
 				buf: [16]u8
 				cnt := fmt.bprintf(buf[:], "%d", is.count)
@@ -1610,7 +1828,7 @@ canvas_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, fr: Canvas_Fram
 	bands: [MAX_AGENTS]Canvas_Band
 	canvas_tile_bands(app, bands[:])
 	for band in Canvas_Band {
-		for i in 0 ..< c.n do if i32(i) != c.live_tile && bands[i] == band do canvas_draw_tile_body(dl, app, th, sm, i, fr, 1)
+		for i in 0 ..< c.n do if i32(i) != c.live_tile && bands[i] == band do canvas_draw_tile_body(dl, app, th, sm, i, fr, 1, tfp, ta, keep)
 	}
 	// Tiles of sessions that just left, fading where they were.
 	for gi in 0 ..< c.nghost {
@@ -1621,9 +1839,8 @@ canvas_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, fr: Canvas_Fram
 		draw_rect(dl, sr, with_alpha(surface_color(th, 1), a), 14 * c.cam.z, with_alpha(th.border, a), 1)
 		if mi := mini_find(g.id); mi >= 0 {
 			m := &c.minis[mi]
-			ta := canvas_text_alpha(z, sm.body_pt)
-			mini_emit(dl, m.quads[:], fr.vp, sr, fr.area, a, ta)
-			if ta < 0.999 do mini_emit(dl, m.bars[:], fr.vp, sr, fr.area, a * (1 - ta), 1)
+			mini_emit_layer(dl, m, fr.vp, sr, fr.area, a, ta)
+			if ta < 0.999 do mini_emit(dl, m.bars[:], fr.vp, sr, fr.area, a * (1 - ta))
 		}
 	}
 }
@@ -1635,17 +1852,19 @@ tile_visible :: proc(sr: Rect, area: Rect) -> bool {
 
 // A tile that is not the live session: the sheet's surface at scale, and its miniature on it.
 @(private = "file")
-canvas_draw_tile_body :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics, i: int, fr: Canvas_Frame, alpha: f32) {
+canvas_draw_tile_body :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics, i: int, fr: Canvas_Frame, alpha: f32, tfp: u64, ta: f32, keep: f32) {
 	c := &g_canvas
 	t := &c.tiles[i]
 	ai := int(t.agent)
 	if ai < 0 || ai >= app.agent_count do return
-	sr := canvas_rect_w2s(c.cam, fr.vp, t.r)
-	if !tile_visible(sr, fr.area) do return
+	has_vis := c.vis_frame_no == c.frame_no
+	sr := has_vis ? t.sr : canvas_rect_w2s(c.cam, fr.vp, t.r)
+	if has_vis ? !t.vis : !tile_visible(sr, fr.area) do return
+	st := has_vis ? t.st : resolve_agent_status(&app.agents[ai])
 	// A working card's border is its dots (state_edge.odin), so the line steps aside for them.
-	edge := thread_status_animates(resolve_agent_status(&app.agents[ai])) ? alpha * (1 - canvas_keep(c.cam.z)) : alpha
+	edge := thread_status_animates(st) ? alpha * (1 - keep) : alpha
 	draw_rect(dl, sr, with_alpha(surface_color(th, 1), alpha), 14 * c.cam.z, with_alpha(th.border, edge), 1)
-	_ = canvas_draw_mini(dl, app, th, sm, ai, sr, alpha, fr)
+	_ = canvas_draw_mini(dl, app, th, sm, ai, sr, alpha, fr, i, tfp, ta)
 }
 
 // Over everything, the live session included: a miniature still fading out over the session that
@@ -1658,7 +1877,9 @@ canvas_draw_over :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, blocked: b
 	z := c.cam.z
 	keep := canvas_keep(z)
 	sm := size_metrics(app.size_tier)
-	if c.xfade > 0.001 && c.live_tile >= 0 do canvas_draw_tile_body(dl, app, th, sm, int(c.live_tile), fr, canvas_ease(c.xfade))
+	if c.xfade > 0.001 && c.live_tile >= 0 {
+		canvas_draw_tile_body(dl, app, th, sm, int(c.live_tile), fr, canvas_ease(c.xfade), theme_fp(th), canvas_text_alpha(z, sm.body_pt), keep)
+	}
 	mx, my := app.mouse_x, app.mouse_y
 	hov := -1
 	if !blocked && !pointer_moves() && rect_contains(fr.area, mx, my) do hov = tile_at(mx, my)
@@ -1666,18 +1887,19 @@ canvas_draw_over :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, blocked: b
 	nsel := canvas_sel_count(app)
 	far := 1 - smooth01((z - 0.1) / 0.2) // the waiting tint is for spotting from afar
 	radius := 14 * z
+	has_vis := c.vis_frame_no == c.frame_no
 	for i in 0 ..< c.n {
 		t := &c.tiles[i]
 		ai := int(t.agent)
 		if ai < 0 || ai >= app.agent_count do continue
-		sr := canvas_rect_w2s(c.cam, fr.vp, t.r)
+		sr := has_vis ? t.sr : canvas_rect_w2s(c.cam, fr.vp, t.r)
 		if ai == int(c.probe.agent) {
 			c.probe.seen = true
 			c.probe.tile = sr
 		}
-		if !tile_visible(sr, fr.area) do continue
+		if has_vis ? !t.vis : !tile_visible(sr, fr.area) do continue
 		a := &app.agents[ai]
-		st := resolve_agent_status(a)
+		st := has_vis ? t.st : resolve_agent_status(a)
 		// Tracing a lineage: tiles outside it step back (canvas_links.odin).
 		dim := canvas_links_tile_dim(i)
 		if dim > 0.001 && keep > 0.001 {
@@ -1708,7 +1930,7 @@ canvas_draw_over :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, blocked: b
 		if la < 0.004 do continue
 		draw_status_or_kind(dl, app, ai, st, sr.x + 6, cy, th, with_alpha(th.text_muted, la))
 		name := agent_title(a, app.locale)
-		draw_text_ellipsized(dl, name, sr.x + 19, Rect{sr.x + 19, cy - 10, sr.w - 19, 20}, sr.w - 19, CANVAS_LABEL_PT, with_alpha(i == sel ? th.text : th.text_secondary, la), .Regular)
+		canvas_draw_tile_label_cached(dl, t, name, app.locale, sr.x + 19, cy, sr.w - 19, with_alpha(i == sel ? th.text : th.text_secondary, la))
 	}
 	canvas_draw_lasso(dl, th) // canvas_menu.odin
 }
@@ -1819,19 +2041,42 @@ theme_fp :: proc(th: ^Theme) -> u64 {
 	return h
 }
 
+@(private = "file")
+tile_store_thread :: proc(app: ^App_State, tile_idx: int, ai: int) -> ^Store_Thread {
+	if !app.client.has_state do return nil
+	c := &g_canvas
+	threads := app.client.state.threads[:]
+	if tile_idx < 0 || tile_idx >= c.n {
+		return app_store_thread_for_agent(app, ai)
+	}
+	if c.roster_ver != app.client.roster_version || c.threads_len != len(threads) {
+		c.roster_ver = app.client.roster_version
+		c.threads_len = len(threads)
+		for k in 0 ..< c.n do c.tiles[k].store_thread_idx = -1
+	}
+	t := &c.tiles[tile_idx]
+	id := agent_id(&app.agents[ai])
+	idx := int(t.store_thread_idx)
+	if idx >= 0 && idx < len(threads) && threads[idx].id == id do return &threads[idx]
+	if idx == -2 do return nil
+	found := store_find_thread(&app.client.state, id)
+	t.store_thread_idx = found >= 0 ? i32(found) : -2
+	return found >= 0 ? &threads[found] : nil
+}
+
 // What a miniature shows, as a number: when it changes, the miniature is drawn again.
 @(private = "file")
-mini_key :: proc(app: ^App_State, th: ^Theme, sm: Size_Metrics, ai: int, vp: Rect) -> u64 {
+mini_key :: proc(app: ^App_State, tfp: u64, sm: Size_Metrics, ai: int, vp: Rect, live: ^Store_Thread) -> u64 {
 	a := &app.agents[ai]
-	h := theme_fp(th)
+	h := tfp
 	h = fnv1(h, u64(transmute(u32)vp.w) << 32 | u64(transmute(u32)vp.h))
 	h = fnv1(h, u64(transmute(u32)sm.body_pt) << 32 | u64(transmute(u32)g_term_font_pt))
-	h = fnv1(h, u64(g_term_font_gen))
+	h = fnv1(h, u64(g_term_font_gen) | u64(diri_os_atlas_gen()) << 32)
 	h = fnv1(h, u64(row_kind(a)) << 8 | u64(i64(a.group) + 1) << 16)
 	h = fnv1(h, id_hash(agent_title(a, app.locale)))
 	switch row_kind(a) {
 	case .Chat:
-		if live := app_store_thread_for_agent(app, ai); live != nil {
+		if live != nil {
 			n := len(live.messages)
 			h = fnv1(h, u64(n) | u64(live.running) << 40)
 			if n > 0 do h = fnv1(h, u64(len(live.messages[n - 1].text)))
@@ -1856,11 +2101,25 @@ mini_find :: proc(id: u64) -> int {
 }
 
 @(private = "file")
+tile_mini_find :: proc(tile_idx: int, id: u64) -> int {
+	c := &g_canvas
+	if tile_idx >= 0 && tile_idx < c.n {
+		slot := int(c.tiles[tile_idx].mini_slot)
+		if slot >= 0 && slot < len(c.minis) && c.minis[slot].id == id do return slot
+	}
+	mi := mini_find(id)
+	if tile_idx >= 0 && tile_idx < c.n do c.tiles[tile_idx].mini_slot = i32(mi)
+	return mi
+}
+
+@(private = "file")
 mini_drop :: proc(i: int) {
 	c := &g_canvas
-	c.mini_quads -= len(c.minis[i].quads) + len(c.minis[i].bars)
-	delete(c.minis[i].quads)
-	delete(c.minis[i].bars)
+	m := &c.minis[i]
+	c.mini_quads -= len(m.quads) + len(m.bars)
+	delete(m.quads)
+	delete(m.base_quads)
+	delete(m.bars)
 	unordered_remove(&c.minis, i)
 }
 
@@ -1879,7 +2138,7 @@ mini_make_room :: proc(need: int) {
 // shape and colour for a hundredth of the quads. `only_bars` leaves out everything that is not text.
 canvas_lines_from_glyphs :: proc(src: []Quad, dst: ^[dynamic]Quad, only_bars := false) {
 	open := -1 // index in dst of the bar being extended
-	for q in src {
+	for &q in src {
 		if q.kind < 0.5 || q.kind > 1.5 {
 			if !only_bars do append(dst, q)
 			open = -1
@@ -1910,64 +2169,204 @@ canvas_lines_from_glyphs :: proc(src: []Quad, dst: ^[dynamic]Quad, only_bars := 
 	for &b in dst[:] do if b.kind == 0 && b.w < 1 do b.w = 1
 }
 
-// Appends the cached quads of a miniature into `dl`, scaled from the sheet to `sr`. Text shows at
-// `glyph_a`; everything at `alpha`.
+// Appends the cached sheet-relative quads of a miniature into `dl`, scaled from the sheet to `sr`,
+// with alpha multiplied by `ga`.
 @(private = "file")
-mini_emit :: proc(dl: ^Draw_List, quads: []Quad, vp, sr, area: Rect, alpha, glyph_a: f32) {
+mini_emit :: proc(dl: ^Draw_List, quads: []Quad, vp, sr, area: Rect, ga: f32) {
+	if len(quads) == 0 || ga < 0.002 do return
 	s := sr.w / vp.w
 	box := rect_isect(sr, area)
 	if box.w <= 0 || box.h <= 0 do return
-	origin := Rect{0, 0, vp.w, vp.h}
-	for q in quads {
-		if dl.count >= dl.cap do return
-		o := q
-		ga := alpha
-		if is_glyph(&o) {
-			ga *= glyph_a
-			if ga < 0.002 do continue
+	box_x0, box_y0 := box.x, box.y
+	box_x1, box_y1 := box.x + box.w, box.y + box.h
+	sr_x, sr_y := sr.x, sr.y
+	scale_alpha := ga < 0.9999
+	w := dl.count
+	cap := dl.cap
+	dst := dl.quads
+	for &q in quads {
+		if w >= cap do break
+		qx := sr_x + q.x * s
+		qy := sr_y + q.y * s
+		qw := q.w * s
+		qh := q.h * s
+		cl_x0, cl_y0, cl_x1, cl_y1 := box_x0, box_y0, box_x1, box_y1
+		if q.clip_w > 0 && q.clip_h > 0 {
+			cx0 := sr_x + q.clip_x * s
+			cy0 := sr_y + q.clip_y * s
+			cx1 := cx0 + q.clip_w * s
+			cy1 := cy0 + q.clip_h * s
+			if cx0 > cl_x0 do cl_x0 = cx0
+			if cy0 > cl_y0 do cl_y0 = cy0
+			if cx1 < cl_x1 do cl_x1 = cx1
+			if cy1 < cl_y1 do cl_y1 = cy1
+			if cl_x1 <= cl_x0 || cl_y1 <= cl_y0 do continue
 		}
-		if !place_quad(&o, origin, sr, s, box) do continue
-		o.a *= ga
-		o.border_a *= ga
-		dl.quads[dl.count] = o
-		dl.count += 1
+		if q.kind != 2 && (qx > cl_x1 || qx + qw < cl_x0 || qy > cl_y1 || qy + qh < cl_y0) do continue
+		o := &dst[w]
+		o^ = q
+		o.x, o.y, o.w, o.h = qx, qy, qw, qh
+		o.corner_radius *= s
+		o.border_width *= s
+		o.shadow_blur *= s
+		o.clip_x, o.clip_y, o.clip_w, o.clip_h = cl_x0, cl_y0, cl_x1 - cl_x0, cl_y1 - cl_y0
+		if o.fade_size > 0 {
+			o.fade_y0 = sr_y + o.fade_y0 * s
+			o.fade_y1 = sr_y + o.fade_y1 * s
+			o.fade_size *= s
+		}
+		if scale_alpha {
+			o.a *= ga
+			o.border_a *= ga
+		}
+		w += 1
 	}
+	dl.count = w
 }
 
-canvas_draw_mini :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics, ai: int, sr: Rect, alpha: f32, fr: Canvas_Frame) -> bool {
+// Emits a miniature's content quads in exact painter's order when glyphs are visible,
+// or emits only `base_quads` in O(1) at far zoom when glyphs are faded out (`alpha * ta < 0.002`).
+@(private = "file")
+mini_emit_layer :: proc(dl: ^Draw_List, m: ^Canvas_Mini, vp, sr, area: Rect, alpha, ta: f32) {
+	if !m.glyphs {
+		mini_emit(dl, m.quads[:], vp, sr, area, alpha)
+		return
+	}
+	if alpha * ta < 0.002 {
+		mini_emit(dl, m.base_quads[:], vp, sr, area, alpha)
+		return
+	}
+	if len(m.quads) == 0 || alpha < 0.002 do return
+	s := sr.w / vp.w
+	box := rect_isect(sr, area)
+	if box.w <= 0 || box.h <= 0 do return
+	box_x0, box_y0 := box.x, box.y
+	box_x1, box_y1 := box.x + box.w, box.y + box.h
+	sr_x, sr_y := sr.x, sr.y
+	ga_text := alpha * ta
+	scale_non := alpha < 0.9999
+	scale_txt := ga_text < 0.9999
+	w := dl.count
+	cap := dl.cap
+	dst := dl.quads
+	for &q in m.quads {
+		if w >= cap do break
+		qx := sr_x + q.x * s
+		qy := sr_y + q.y * s
+		qw := q.w * s
+		qh := q.h * s
+		cl_x0, cl_y0, cl_x1, cl_y1 := box_x0, box_y0, box_x1, box_y1
+		if q.clip_w > 0 && q.clip_h > 0 {
+			cx0 := sr_x + q.clip_x * s
+			cy0 := sr_y + q.clip_y * s
+			cx1 := cx0 + q.clip_w * s
+			cy1 := cy0 + q.clip_h * s
+			if cx0 > cl_x0 do cl_x0 = cx0
+			if cy0 > cl_y0 do cl_y0 = cy0
+			if cx1 < cl_x1 do cl_x1 = cx1
+			if cy1 < cl_y1 do cl_y1 = cy1
+			if cl_x1 <= cl_x0 || cl_y1 <= cl_y0 do continue
+		}
+		if q.kind != 2 && (qx > cl_x1 || qx + qw < cl_x0 || qy > cl_y1 || qy + qh < cl_y0) do continue
+		o := &dst[w]
+		o^ = q
+		o.x, o.y, o.w, o.h = qx, qy, qw, qh
+		o.corner_radius *= s
+		o.border_width *= s
+		o.shadow_blur *= s
+		o.clip_x, o.clip_y, o.clip_w, o.clip_h = cl_x0, cl_y0, cl_x1 - cl_x0, cl_y1 - cl_y0
+		if o.fade_size > 0 {
+			o.fade_y0 = sr_y + o.fade_y0 * s
+			o.fade_y1 = sr_y + o.fade_y1 * s
+			o.fade_size *= s
+		}
+		if is_glyph(&q) {
+			if scale_txt {
+				o.a *= ga_text
+				o.border_a *= ga_text
+			}
+		} else if scale_non {
+			o.a *= alpha
+			o.border_a *= alpha
+		}
+		w += 1
+	}
+	dl.count = w
+}
+
+canvas_draw_mini :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics, ai: int, sr: Rect, alpha: f32, fr: Canvas_Frame, tile_idx := -1, tfp_in: u64 = 0, ta_in: f32 = -1) -> bool {
 	c := &g_canvas
 	vp := fr.vp
-	ta := canvas_text_alpha(c.cam.z, sm.body_pt)
+	ta := ta_in >= 0 ? ta_in : canvas_text_alpha(c.cam.z, sm.body_pt)
 	need_glyphs := ta > 0.001
-	id := id_hash(agent_id(&app.agents[ai]))
-	key := mini_key(app, th, sm, ai, vp)
-	mi := mini_find(id)
+	id := (tile_idx >= 0 && tile_idx < c.n) ? c.tile_ids[tile_idx] : id_hash(agent_id(&app.agents[ai]))
+	tfp := tfp_in != 0 ? tfp_in : theme_fp(th)
+	live := row_kind(&app.agents[ai]) == .Chat ? tile_store_thread(app, tile_idx, ai) : nil
+	key := mini_key(app, tfp, sm, ai, vp, live)
+	mi := tile_mini_find(tile_idx, id)
 	if mi < 0 || c.minis[mi].key != key || (need_glyphs && !c.minis[mi].glyphs) {
 		if c.scratch == nil do c.scratch = make([]Quad, CANVAS_SCRATCH)
 		sdl := Draw_List{quads = raw_data(c.scratch), cap = i32(len(c.scratch)), clip = vp}
-		mini_build(&sdl, app, th, sm, ai, fr)
+		mini_build(&sdl, app, th, sm, ai, fr, live, tfp)
 		src := c.scratch[:sdl.count]
-		for &q in src { // sheet-relative
-			q.x -= vp.x
-			q.y -= vp.y
+		if mi >= 0 do mini_drop(mi)
+		quads := make([dynamic]Quad, 0, need_glyphs ? len(src) : min(len(src), 64))
+		base_quads: [dynamic]Quad
+		if need_glyphs do base_quads = make([dynamic]Quad, 0, min(len(src), 64))
+		bars := make([dynamic]Quad, 0, len(src) / 6 + 16)
+		open := -1
+		vp_x, vp_y := vp.x, vp.y
+		for &sq in src {
+			q := sq
+			q.x -= vp_x
+			q.y -= vp_y
 			if q.clip_w > 0 {
-				q.clip_x -= vp.x
-				q.clip_y -= vp.y
+				q.clip_x -= vp_x
+				q.clip_y -= vp_y
+				if q.clip_x == 0 && q.clip_y == 0 && q.clip_w == vp.w && q.clip_h == vp.h {
+					q.clip_w, q.clip_h = 0, 0
+				}
 			}
 			if q.fade_size > 0 {
-				q.fade_y0 -= vp.y
-				q.fade_y1 -= vp.y
+				q.fade_y0 -= vp_y
+				q.fade_y1 -= vp_y
 			}
+			if !is_glyph(&q) {
+				append(&quads, q)
+				if need_glyphs do append(&base_quads, q)
+				open = -1
+				continue
+			}
+			if need_glyphs do append(&quads, q)
+			cy := q.y + q.h * 0.5
+			if open >= 0 {
+				b := &bars[open]
+				bcy := b.y + b.h * 0.5
+				gap := q.x - (b.x + b.w)
+				if abs(cy - bcy) < max(b.h, 2) * 1.4 && gap > -2 && gap < max(b.h * 1.8, 6) && q.r == b.r && q.g == b.g && q.b == b.b && q.clip_y == b.clip_y {
+					b.w = max(b.w, q.x + q.w - b.x)
+					continue
+				}
+			}
+			h := max(q.h * 0.5, 1.5)
+			bar := q
+			bar.kind = 0
+			bar.y = cy - h * 0.5
+			bar.h = h
+			bar.a = q.a * 0.55
+			bar.corner_radius = h * 0.5
+			bar.border_a, bar.border_width = 0, 0
+			bar.u0, bar.v0, bar.u1, bar.v1 = 0, 0, 0, 0
+			append(&bars, bar)
+			open = len(bars) - 1
 		}
-		if mi >= 0 do mini_drop(mi)
-		quads := make([dynamic]Quad, 0, need_glyphs ? len(src) : len(src) / 3 + 16)
-		for &q in src do if need_glyphs || !is_glyph(&q) do append(&quads, q)
-		bars := make([dynamic]Quad, 0, len(src) / 6 + 16)
-		canvas_lines_from_glyphs(src, &bars, true)
-		mini_make_room(len(quads) + len(bars))
-		append(&c.minis, Canvas_Mini{key = key, id = id, glyphs = need_glyphs, quads = quads, bars = bars})
-		c.mini_quads += len(quads) + len(bars)
+		for &b in bars do if b.w < 1 do b.w = 1
+		total_q := len(quads) + len(bars)
+		mini_make_room(total_q)
+		append(&c.minis, Canvas_Mini{key = key, id = id, glyphs = need_glyphs, quads = quads, base_quads = base_quads, bars = bars})
+		c.mini_quads += total_q
 		mi = len(c.minis) - 1
+		if tile_idx >= 0 && tile_idx < c.n do c.tiles[tile_idx].mini_slot = i32(mi)
 		c.stat_built += 1
 	} else {
 		c.stat_reused += 1
@@ -1976,15 +2375,15 @@ canvas_draw_mini :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_M
 	m.used = c.frame_no
 	if dl.cap - dl.count < i32(len(m.quads) + len(m.bars)) + CANVAS_FRAME_RESERVE do return false
 	s := sr.w / vp.w
-	if ai == int(c.probe.agent) do probe_content(m.quads[:], Rect{0, 0, vp.w, vp.h}, sr, s, ai)
-	mini_emit(dl, m.quads[:], vp, sr, fr.area, alpha, ta)
-	if ta < 0.999 do mini_emit(dl, m.bars[:], vp, sr, fr.area, alpha * (1 - ta), 1)
+	if ai == int(c.probe.agent) do probe_content(m.glyphs ? m.base_quads[:] : m.quads[:], Rect{0, 0, vp.w, vp.h}, sr, s, ai)
+	mini_emit_layer(dl, m, vp, sr, fr.area, alpha, ta)
+	if ta < 0.999 do mini_emit(dl, m.bars[:], vp, sr, fr.area, alpha * (1 - ta))
 	return true
 }
 
 // Draws session `ai` as it looks in the sheet `fr.vp`, without its controls.
 @(private = "file")
-mini_build :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics, ai: int, fr: Canvas_Frame) {
+mini_build :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics, ai: int, fr: Canvas_Frame, live: ^Store_Thread, tfp: u64) {
 	vp := fr.vp
 	a := &app.agents[ai]
 	hdr_y := vp.y + fr.hdr_cy
@@ -2003,7 +2402,7 @@ mini_build :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics
 	body := Rect{vp.x, vp.y + fr.hdr_h + 1, vp.w, max(0, vp.h - fr.hdr_h - 1)}
 	switch row_kind(a) {
 	case .Chat:
-		mini_chat(dl, app, th, sm, ai, vp, body)
+		mini_chat(dl, app, th, sm, live, vp, body, tfp)
 	case .Terminal:
 		ts := app_term_for_agent(app, ai)
 		if ts == nil do return
@@ -2023,15 +2422,34 @@ mini_build :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics
 	}
 }
 
-// One message as the session draws it (main.odin's chat loop, with the same helpers), without its
-// hover controls. `dl` nil measures. Returns the height.
 @(private = "file")
-mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, inset, y: f32, sm: Size_Metrics, th: ^Theme, loc: Locale) -> f32 {
+Mini_Msg_Info :: struct {
+	mi:     int,
+	att_h:  f32,
+	bh:     f32,
+	lh:     f32,
+	used_w: f32,
+	head:   Reply_Head,
+	spec:   Model_Spec,
+	sh:     f32,
+	r_ends: bool,
+}
+
+// One message as the session draws it (main.odin's chat loop, with the same helpers), without its
+// hover controls. `dl` nil measures (filling `info` when provided); `dl` non-nil draws reusing `info`.
+@(private = "file")
+mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, inset, y: f32, sm: Size_Metrics, th: ^Theme, loc: Locale, info: ^Mini_Msg_Info = nil) -> f32 {
 	m := &live.messages[mi]
 	streaming := live.running && mi == len(live.messages) - 1
 	if m.from_user {
 		max_bw := user_bubble_max_w(col_w)
-		att_h, bh, lh, used_w := chat_user_block_h(m, col_w, sm.body_pt)
+		att_h, bh, lh, used_w: f32
+		if dl != nil && info != nil {
+			att_h, bh, lh, used_w = info.att_h, info.bh, info.lh, info.used_w
+		} else {
+			att_h, bh, lh, used_w = chat_user_block_h(m, col_w, sm.body_pt)
+			if info != nil do info.att_h, info.bh, info.lh, info.used_w = att_h, bh, lh, used_w
+		}
 		if dl != nil && bh > 0 {
 			bw, text_dx := user_bubble_fit(used_w, 14.0, USER_BUBBLE_R, max_bw) // msg_header.odin
 			br := Rect{col_x + col_w - bw, y + att_h, bw, bh}
@@ -2042,8 +2460,15 @@ mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, ins
 		return att_h + bh + USER_TURN_GAP
 	}
 	rx, rw := col_x + inset, col_w - inset
-	head := reply_head_kind(live.messages[:], mi, live.model_id)
-	spec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : live.model_id)
+	head: Reply_Head
+	spec: Model_Spec
+	if dl != nil && info != nil {
+		head, spec = info.head, info.spec
+	} else {
+		head = reply_head_kind(live.messages[:], mi, live.model_id)
+		spec = model_spec_by_id(len(m.model_id) > 0 ? m.model_id : live.model_id)
+		if info != nil do info.head, info.spec = head, spec
+	}
 	cy := y
 	if dl != nil {
 		cy = draw_reply_head(dl, head, cy, col_x, col_w, spec.label, loc, th)
@@ -2054,14 +2479,26 @@ mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, ins
 	cy += reply_content_pad(m, len(m.steps) > 0)
 	if len(m.steps) > 0 {
 		wa := Work_Log_Args{worked_secs = m.worked_secs, running = streaming, show_loader = head == .Continue, locale = loc, still = true}
-		sh, _, _ := measure_work_log(m.steps[:], m.step_meta[:], rw, wa, g_app.size_tier, nil)
+		sh: f32
+		if dl != nil && info != nil {
+			sh = info.sh
+		} else {
+			sh, _, _ = measure_work_log(m.steps[:], m.step_meta[:], rw, wa, g_app.size_tier, nil)
+			if info != nil do info.sh = sh
+		}
 		if dl != nil do _ = draw_work_log(dl, Rect{rx, cy, rw, sh}, m.steps[:], m.step_meta[:], wa, nil, 0, 0, th, g_app.size_tier, -1e6, -1e6, true) // work_log.odin
 		cy += sh + 10.0
 	}
 	if len(m.text) > 0 && m.text != STEERED_TEXT {
 		cy += words_layout_or_draw_metal(dl, m.text, streaming, rx, cy, rw, sm, th, false, "", "", -1e6, -1e6, true) + 8.0
 	}
-	r_ends := reply_run_ends(live.messages[:], mi, live.id, live.model_id, -1)
+	r_ends: bool
+	if dl != nil && info != nil {
+		r_ends = info.r_ends
+	} else {
+		r_ends = reply_run_ends(live.messages[:], mi, live.id, live.model_id, -1)
+		if info != nil do info.r_ends = r_ends
+	}
 	cy += reply_meta_h(streaming || !r_ends)
 	return cy - y
 }
@@ -2071,24 +2508,62 @@ g_mini_field: Text_Field // always empty: a miniature's composer has nothing typ
 
 // A chat as its session shows it: the column, the end of the conversation, the composer.
 @(private = "file")
-mini_chat :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics, ai: int, vp, body: Rect) {
+mini_chat :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics, live: ^Store_Thread, vp, body: Rect, tfp: u64) {
 	col_x, col_w, inset := chat_column_rect(vp, false)
-	live := app_store_thread_for_agent(app, ai)
 	field := &g_mini_field
 	comp_h := composer_desired_height(field, col_w, false, 0)
 	comp := Rect{col_x, vp.y + vp.h - comp_h - 18.0, col_w, comp_h}
 	spec := model_spec_by_id(live != nil ? live.model_id : "")
-	ime: [4]f32
-	// Drawn focused, as the session's own composer is once you are in it; no caret.
-	voice_hit: Composer_Voice_Hit
-	caret_was := g_caret_hidden
-	g_caret_hidden = true
-	_, _, mode_r, _ := draw_ff_input_message(dl, comp, field, tr(app.locale, .Reply_Placeholder), model_trigger_label(spec), spec.logo_id, live != nil && live.running, true, false, 1, th, app.size_tier, -1e6, -1e6, true, &ime, nil, nil, &app.voice, &voice_hit)
-	g_caret_hidden = caret_was
-	// The footer notes where its controls are, for clicks; a miniature's aren't clickable.
-	chip_r, chip_x_r, ctrl_r := g_sched_ui.chip_r, g_sched_ui.chip_x_r, g_perm_ui.ctrl_r
-	composer_footer_draw(dl, app, mode_r, comp, live, false, spec.provider, th, -1e6, -1e6, true)
-	g_sched_ui.chip_r, g_sched_ui.chip_x_r, g_perm_ui.ctrl_r = chip_r, chip_x_r, ctrl_r
+	// Cache the empty miniature composer + footer quads across tiles with identical composer state.
+	c := &g_canvas
+	live_running := live != nil && live.running
+	ck := tfp
+	ck = fnv1(ck, u64(diri_os_atlas_gen()))
+	ck = fnv1(ck, u64(transmute(u32)vp.x) << 32 | u64(transmute(u32)vp.y))
+	ck = fnv1(ck, u64(transmute(u32)vp.w) << 32 | u64(transmute(u32)vp.h))
+	ck = fnv1(ck, u64(transmute(u32)col_x) << 32 | u64(transmute(u32)col_w))
+	ck = fnv1(ck, u64(app.size_tier) << 16 | u64(app.locale) << 8 | (live_running ? 1 : 0))
+	ck = fnv1(ck, id_hash(spec.id))
+	_, perm_lbl := perm_ui_label(app, live, spec.provider)
+	ck = fnv1(ck, id_hash(perm_lbl))
+	ck = fnv1(ck, u64(transmute(u32)ctx_meter_w(live)))
+	chip_full, chip_short, chip_armed, chip_ok := sched_chip_texts(app)
+	if chip_ok {
+		ck = fnv1(ck, id_hash(chip_full))
+		ck = fnv1(ck, id_hash(chip_short))
+		ck = fnv1(ck, chip_armed ? 1 : 0)
+	}
+	ck = fnv1(ck, u64(transmute(u32)prompt_stash_footer_w(app)))
+	ck = fnv1(ck, u64(app.voice.stt_phase) << 4 | u64(app.voice.tts_phase))
+	ck = fnv1(ck, u64(spec.provider))
+	if live != nil {
+		ck = fnv1(ck, u64(live.ctx_used_tokens) ~ (u64(live.ctx_window_tokens) << 32))
+	}
+	ck |= 1
+	can_cache_comp := app.voice.stt_phase == .Idle
+	if can_cache_comp && c.comp_key == ck && len(c.comp_quads) > 0 && dl.cap - dl.count >= i32(len(c.comp_quads)) {
+		copy(dl.quads[dl.count:dl.cap], c.comp_quads[:])
+		dl.count += i32(len(c.comp_quads))
+	} else {
+		q0 := dl.count
+		ime: [4]f32
+		// Drawn focused, as the session's own composer is once you are in it; no caret.
+		voice_hit: Composer_Voice_Hit
+		caret_was := g_caret_hidden
+		g_caret_hidden = true
+		_, _, mode_r, _ := draw_ff_input_message(dl, comp, field, tr(app.locale, .Reply_Placeholder), model_trigger_label(spec), spec.logo_id, live_running, true, false, 1, th, app.size_tier, -1e6, -1e6, true, &ime, nil, nil, &app.voice, &voice_hit)
+		g_caret_hidden = caret_was
+		// The footer notes where its controls are, for clicks; a miniature's aren't clickable.
+		chip_r, chip_x_r, ctrl_r := g_sched_ui.chip_r, g_sched_ui.chip_x_r, g_perm_ui.ctrl_r
+		composer_footer_draw(dl, app, mode_r, comp, live, false, spec.provider, th, -1e6, -1e6, true)
+		g_sched_ui.chip_r, g_sched_ui.chip_x_r, g_perm_ui.ctrl_r = chip_r, chip_x_r, ctrl_r
+		if can_cache_comp {
+			if c.comp_quads == nil do c.comp_quads = make([dynamic]Quad, 0, int(dl.count - q0), runtime.heap_allocator())
+			clear(&c.comp_quads)
+			append(&c.comp_quads, ..dl.quads[q0:dl.count])
+			c.comp_key = ck
+		}
+	}
 	if live == nil do return
 	area := Rect{body.x, body.y, body.w, max(0, comp.y - 12 - body.y)}
 	old := clip_push(dl, area)
@@ -2098,14 +2573,28 @@ mini_chat :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics,
 	from := min(live.blank, n)
 	total: f32 = 0
 	first := n
+	infos: [32]Mini_Msg_Info = ---
+	ninfo := 0
 	for mi := n - 1; mi >= from && total < area.h; mi -= 1 {
 		if reply_steered_away(&live.messages[mi], false, live.id, mi) do continue
-		total += mini_msg(nil, live, mi, col_x, col_w, inset, 0, sm, th, app.locale)
+		var_info: ^Mini_Msg_Info = nil
+		if ninfo < len(infos) {
+			infos[ninfo] = Mini_Msg_Info{mi = mi}
+			var_info = &infos[ninfo]
+			ninfo += 1
+		}
+		total += mini_msg(nil, live, mi, col_x, col_w, inset, 0, sm, th, app.locale, var_info)
 		first = mi
 	}
 	if first == n do return
 	top := area.y + 18.0
 	cy := total + 18.0 <= area.h ? top : area.y + area.h - total // short chats start at the top, as the session draws them
+	if ninfo > 0 && infos[ninfo - 1].mi == first {
+		for k := ninfo - 1; k >= 0; k -= 1 {
+			cy += mini_msg(dl, live, infos[k].mi, col_x, col_w, inset, cy, sm, th, app.locale, &infos[k])
+		}
+		return
+	}
 	for mi in first ..< n {
 		if reply_steered_away(&live.messages[mi], false, live.id, mi) do continue
 		cy += mini_msg(dl, live, mi, col_x, col_w, inset, cy, sm, th, app.locale)
