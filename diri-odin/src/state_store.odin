@@ -11,6 +11,7 @@ Agent_Provider :: enum {
 	Claude,
 	Codex,
 	Gemini,
+	Grok,
 	Acp, // any Agent Client Protocol agent (acp_driver.odin); the agent is in the model ID
 }
 
@@ -25,7 +26,7 @@ Model_Spec :: struct {
 	effort:   Effort_Level, // requested level for a run (set per send; catalog entries keep Default)
 }
 
-MAX_MODELS :: 32 // 4 providers * MODEL_LISTED_PER_PROVIDER
+MAX_MODELS :: 40 // 5 providers * MODEL_LISTED_PER_PROVIDER
 
 Model_Str_Storage :: struct {
 	id:    [64]u8,
@@ -42,6 +43,7 @@ provider_name :: proc(p: Agent_Provider) -> string {
 	case .Claude: return "claude"
 	case .Codex:  return "codex"
 	case .Gemini: return "gemini"
+	case .Grok:   return "grok"
 	case .Acp:    return "acp"
 	}
 	return "claude"
@@ -53,6 +55,7 @@ provider_from_name :: proc(s: string) -> (Agent_Provider, bool) {
 	case "claude": return .Claude, true
 	case "codex":  return .Codex, true
 	case "gemini": return .Gemini, true
+	case "grok", "grok-build", "cursor": return .Grok, true
 	case "acp":    return .Acp, true
 	}
 	return .Claude, false
@@ -357,6 +360,7 @@ Store_Thread :: struct {
 	codex_sid:               string,
 	suggestion:              string, // client only, for the last completed reply
 	gemini_sid:              string,
+	grok_sid:                string,
 	running:                 bool,
 	pinned:                  bool,
 	archived:                bool,
@@ -483,6 +487,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.codex_sid)
 	delete(t.suggestion)
 	delete(t.gemini_sid)
+	delete(t.grok_sid)
 	delete(t.last_error)
 	delete(t.event_route_id)
 	delete(t.event_thread_key)
@@ -795,6 +800,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		json_write_str(sb, t.codex_sid)
 		strings.write_string(sb, ",\"gemini_sid\":")
 		json_write_str(sb, t.gemini_sid)
+		if len(t.grok_sid) > 0 {
+			strings.write_string(sb, ",\"grok_sid\":")
+			json_write_str(sb, t.grok_sid)
+		}
 		strings.write_string(sb, ",\"running\":")
 		strings.write_string(sb, (include_running && t.running) ? "true" : "false")
 		if include_running && thread_working(&t) {
@@ -1170,6 +1179,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						claude_sid    = strings.clone(json_obj_str(tobj, "claude_sid", "")),
 						codex_sid     = strings.clone(json_obj_str(tobj, "codex_sid", "")),
 						gemini_sid    = strings.clone(json_obj_str(tobj, "gemini_sid", "")),
+						grok_sid      = strings.clone(json_obj_str(tobj, "grok_sid", "")),
 						running       = json_obj_bool(tobj, "running", false),
 						background    = json_obj_bool(tobj, "background", false),
 						live_ok       = json_obj_bool(tobj, "live_ok", false),

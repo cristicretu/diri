@@ -325,7 +325,7 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string) -> []Pic
 				if sc, mask := picker_score(q, name, m.label, from, s.id); sc > 0 do append(&hits, Picker_Row{kind = .Sub, mi = i, sub = s, mask = mask, score = sc})
 			}
 		}
-		for prov in ([3]Agent_Provider{.Claude, .Codex, .Gemini}) {
+		for prov in ([4]Agent_Provider{.Claude, .Codex, .Gemini, .Grok}) {
 			if !has_prov[prov] || !agent_defaults_enabled(prov) do continue
 			ds := model_cli_default_spec(prov)
 			if sc, mask := picker_score(q, ds.label, provider_name(prov), "default", "cli", ds.id); sc > 0 {
@@ -367,7 +367,13 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string) -> []Pic
 			first = false
 		}
 		if !has && prov != .Acp {
-			if note := model_provider_note(prov, model_provider_status(prov)); len(note) > 0 do picker_push(&out, {kind = .Note, prov = prov, gap = true}, &y)
+			st := model_provider_status(prov)
+			if prov == .Grok && st == .Empty {
+				// CLI installed (e.g. before sign-in): still allow picking Grok Build (default).
+				picker_push(&out, {kind = .Cli_Default, prov = prov, gap = true}, &y)
+			} else if !(prov == .Grok && (st == .Unavailable || st == .Unknown)) {
+				if note := model_provider_note(prov, st); len(note) > 0 do picker_push(&out, {kind = .Note, prov = prov, gap = true}, &y)
+			}
 		}
 		// A newer Codex is out: its models may be missing until it's updated.
 		if prov == .Codex && codex_update_row_shown() do picker_push(&out, {kind = .Update, prov = prov}, &y)

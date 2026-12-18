@@ -336,7 +336,7 @@ when ODIN_OS == .Darwin {
 
 		// BEFORE: Codex + Gemini present, Claude missing (simulating old workspace_find_bin missing custom npm prefix).
 		before_per: [Agent_Provider][dynamic]Model_Entry
-		before_st := [Agent_Provider]Model_Provider_Status{.Claude = .Unavailable, .Codex = .Ok, .Gemini = .Ok, .Acp = .Unavailable}
+		before_st := [Agent_Provider]Model_Provider_Status{.Claude = .Unavailable, .Codex = .Ok, .Gemini = .Ok, .Grok = .Unavailable, .Acp = .Unavailable}
 		for p in Agent_Provider do before_per[p] = make([dynamic]Model_Entry, 0, 16, context.temp_allocator)
 		_ = models_parse_codex_cache(MODEL_FIXTURE_CODEX_CACHE, &before_per[.Codex], context.temp_allocator)
 		_ = models_parse_agy_list(MODEL_FIXTURE_AGY_MODELS, &before_per[.Gemini], context.temp_allocator)
@@ -350,7 +350,7 @@ when ODIN_OS == .Darwin {
 		// AFTER: live `models_probe_claude` discovers `claude` in ~/custom-npm-prefix/bin via ~/.npmrc
 		// and executes `#!/usr/bin/env node` using the composed PATH.
 		after_per: [Agent_Provider][dynamic]Model_Entry
-		after_st := [Agent_Provider]Model_Provider_Status{.Claude = .Unknown, .Codex = .Ok, .Gemini = .Ok, .Acp = .Unavailable}
+		after_st := [Agent_Provider]Model_Provider_Status{.Claude = .Unknown, .Codex = .Ok, .Gemini = .Ok, .Grok = .Unavailable, .Acp = .Unavailable}
 		for p in Agent_Provider do after_per[p] = make([dynamic]Model_Entry, 0, 16, context.temp_allocator)
 		after_st[.Claude] = models_probe_claude(&after_per[.Claude])
 		testing.expect_value(t, after_st[.Claude], Model_Provider_Status.Ok)

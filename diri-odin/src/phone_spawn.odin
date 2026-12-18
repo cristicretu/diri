@@ -115,7 +115,7 @@ phone_models :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 			phone_json_str(&q.sb, m.id)
 			strings.write_string(&q.sb, `,"label":`)
 			phone_json_str(&q.sb, m.label)
-			names := [Agent_Provider]string{.Claude = "claude", .Codex = "codex", .Gemini = "gemini", .Acp = "acp"}
+			names := [Agent_Provider]string{.Claude = "claude", .Codex = "codex", .Gemini = "gemini", .Grok = "grok", .Acp = "acp"}
 			fmt.sbprintf(&q.sb, `,"provider":"%s","available":%v,"efforts":[`, names[m.provider], model_provider_status(m.provider) != .Unavailable)
 			lv: [16]Effort_Level
 			n := effort_options(m, &lv)

@@ -97,7 +97,7 @@ perm_mode_description :: proc(m: Perm_Mode) -> string {
 
 // Does the agent honour this mode as named? (See the table above.)
 perm_mode_supported :: proc(p: Agent_Provider, m: Perm_Mode) -> bool {
-	if m == .Ask do return p == .Claude || p == .Gemini || p == .Codex // Gemini asks over ACP (gemini_acp.odin), Codex over app-server (codex_server.odin)
+	if m == .Ask do return p == .Claude || p == .Gemini || p == .Codex || p == .Grok // Gemini & Grok Build ask over ACP, Codex over app-server
 	if m == .Auto do return p == .Claude
 	return true
 }
@@ -117,6 +117,7 @@ perm_mode_fallback_note :: proc(p: Agent_Provider) -> string {
 	case .Claude: return ""
 	case .Codex:  return "" // asks over app-server (codex_server.odin)
 	case .Gemini: return "" // asks over ACP (gemini_acp.odin)
+	case .Grok:   return "" // asks over ACP (grok_build.odin)
 	case .Acp:    return "" // ACP agents ask through session/request_permission
 	}
 	return ""
@@ -167,6 +168,7 @@ perm_mode_args :: proc(p: Agent_Provider, m: Perm_Mode) -> []string {
 		case .Auto_Edit:          return PM_AGY_EDIT[:]
 		case .Full, .Auto:        return PM_AGY_FULL[:]
 		}
+	case .Grok: // handled by grok_acp_argv (local ACP) and grok_remote_argv (remote CLI)
 	case .Acp: // no CLI flags: ACP agents ask over the protocol (acp_driver.odin)
 	}
 	return nil

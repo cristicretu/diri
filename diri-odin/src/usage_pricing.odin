@@ -430,9 +430,13 @@ usage_apply_price :: proc(b: ^Usage_Bucket, model: string, tk: Usage_Turn_Tokens
 	cost, savings, priced := usage_price_turn(model, tk)
 	if priced {
 		b.cost_usd = cost
+		b.estimated_cost_usd = cost
+		b.billed_cost_usd = 0
 		b.cache_read_savings_usd = savings
 	} else {
 		b.cost_usd = 0
+		b.estimated_cost_usd = 0
+		b.billed_cost_usd = 0
 		b.cache_read_savings_usd = 0
 		b.unpriced_tokens = usage_turn_total(tk)
 		b.unpriced_turns = b.turns
@@ -537,6 +541,7 @@ usage_scan_today_with_prices :: proc(s: ^Usage_Today_Summary, now_sec: f64) {
 	if len(home) > 0 && stale && !have {
 		if usage_prices_try_fetch(home, now_unix) do stale = false
 	}
+	if len(home) > 0 do usage_refresh_grok_billed_cache(home, now_unix)
 	usage_scan_today(s, now_sec)
 	if len(home) > 0 && stale && have {
 		if usage_prices_try_fetch(home, now_unix) do usage_scan_today(s, now_sec)

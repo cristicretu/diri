@@ -125,7 +125,8 @@ Acp_Run :: struct {
 	mcp_sock:       string,
 	mcp_cua:        string, // cua binary offered as diri-computer-use ("" = not installed)
 	mcp_shared:     string, // `,{…}` entries for Diri's shared MCP servers (mcpx_acp_entries); not handed off, it holds a token
-	provider:       Agent_Provider, // .Acp, or .Gemini for `agy acp` (gemini_acp.odin)
+	provider:       Agent_Provider, // .Acp, .Gemini (`agy acp`), or .Grok (`grok agent stdio` / `cursor-agent acp`)
+	yolo_mode:      bool,           // Grok Build: pass _meta.yoloMode=true in session/new|load for Full access
 	set_model:      string, // sent as session/set_model before the prompt ("" = none)
 	no_models:      bool,   // agy opened the session without a model list: it could not reach Google
 	model_way:      Acp_Model_Way,
@@ -208,6 +209,13 @@ acp_launch_prepare :: proc(th: ^Store_Thread, spec: Model_Spec, prompt: string, 
 		th.gemini_sid = ""
 		fresh := build_effective_prompt(th, .Gemini, prompt, context.temp_allocator, attachments)
 		th.gemini_sid = saved
+		return fresh
+	}
+	if spec.provider == .Grok && len(th.host) == 0 && len(thread_provider_sid(th, .Grok)) > 0 { // grok_build.odin
+		saved_g, saved_a := th.grok_sid, th.acp_sid
+		th.grok_sid, th.acp_sid = "", ""
+		fresh := build_effective_prompt(th, .Grok, prompt, context.temp_allocator, attachments)
+		th.grok_sid, th.acp_sid = saved_g, saved_a
 		return fresh
 	}
 	if spec.provider != .Acp do return ""
@@ -318,7 +326,7 @@ acp_mcp_servers :: proc(r: ^Acp_Run, thread_id: string) -> string {
 		strings.write_string(&sb, `,"args":["mcp"],"env":[{"name":"CUA_DRIVER_EMBEDDED","value":"1"},{"name":"CUA_DRIVER_RS_TELEMETRY_ENABLED","value":"0"},{"name":"CUA_DRIVER_HOST_BUNDLE_ID","value":`)
 		json_write_str(&sb, CUA_HOST_BUNDLE_ID)
 		strings.write_string(&sb, "}")
-		agent_lbl := r.provider == .Gemini ? "Gemini" : "Agent"
+		agent_lbl := r.provider == .Gemini ? "Gemini" : (r.provider == .Grok ? "Grok Build" : "Agent")
 		fast_exec := model_is_fast_executor(len(r.set_model) > 0 ? r.set_model : r.agent)
 		cua_pairs := [5][2]string{
 			{"DIRI_SESSION_ID", thread_id},
@@ -355,7 +363,7 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 	r := new(Acp_Run)
 	job.acp = r
 	r.thought_step = -1
-	r.provider = job.provider == .Gemini ? .Gemini : .Acp
+	r.provider = job.provider == .Gemini ? .Gemini : (job.provider == .Grok ? .Grok : .Acp)
 	agent, want := acp_model_split(job.model_id)
 	r.agent = strings.clone(agent)
 	if r.provider == .Acp {
@@ -370,6 +378,8 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 		job.live.suggest = prompt_suggestion_enabled(d, th)
 		if r.provider == .Gemini {
 			r.load_sid = strings.clone(th.gemini_sid) // also the ids `agy -p` wrote
+		} else if r.provider == .Grok {
+			r.load_sid = strings.clone(thread_provider_sid(th, .Grok)) // also legacy acp:cursor/grok-build ids
 		} else if th.acp_agent == agent {
 			r.load_sid = strings.clone(th.acp_sid)
 		}
@@ -403,6 +413,9 @@ acp_session_params :: proc(r: ^Acp_Run, thread_id: string, sid: string) -> strin
 	json_write_str(&sb, len(r.cwd) > 0 ? r.cwd : "/")
 	strings.write_string(&sb, `,"mcpServers":`)
 	strings.write_string(&sb, acp_mcp_servers(r, thread_id))
+	if r.yolo_mode {
+		strings.write_string(&sb, `,"_meta":{"yoloMode":true}`)
+	}
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
 }
@@ -538,14 +551,16 @@ acp_after_session :: proc(job: ^Daemon_Job) {
 
 @(private = "file")
 acp_take_effort :: proc(r: ^Acp_Run, res: json.Object, active_model: string, is_default: bool) {
-	if r.provider != .Acp do return
+	if r.provider != .Acp && r.provider != .Grok do return
 	ec := acp_effort_choice(res)
 	delete(r.effort_option)
 	r.effort_option = strings.clone(ec.option)
 	r.effort_avail = ec.efforts
-	agent_id := strings.trim_prefix(r.agent, ACP_MODEL_PREFIX)
-	if len(active_model) > 0 || (is_default && ec.efforts != {}) {
-		acp_models_update_efforts(agent_id, active_model, ec.efforts, is_default = is_default)
+	if r.provider == .Acp {
+		agent_id := strings.trim_prefix(r.agent, ACP_MODEL_PREFIX)
+		if len(active_model) > 0 || (is_default && ec.efforts != {}) {
+			acp_models_update_efforts(agent_id, active_model, ec.efforts, is_default = is_default)
+		}
 	}
 }
 
@@ -554,14 +569,22 @@ acp_take_effort :: proc(r: ^Acp_Run, res: json.Object, active_model: string, is_
 acp_take_models :: proc(job: ^Daemon_Job, res: json.Object) -> bool {
 	r := job.acp
 	c := acp_model_choice(res)
-	if r.provider != .Acp {
+	if r.provider != .Acp && r.provider != .Grok {
 		r.no_models = len(c.models) == 0
 		return true
 	}
-	acp_models_keep(strings.trim_prefix(r.agent, ACP_MODEL_PREFIX), c.models[:])
+	if r.provider == .Acp {
+		acp_models_keep(strings.trim_prefix(r.agent, ACP_MODEL_PREFIX), c.models[:])
+	}
 	acp_take_effort(r, res, c.current, is_default = r.use_fresh && len(r.set_model) == 0)
 	if len(r.set_model) == 0 do return true
 	if c.way == .None && r.use_fresh { // a session it loaded may simply not repeat them
+		if r.provider == .Grok {
+			// Some Grok Build builds apply the model from config without exposing session/set_model.
+			delete(r.set_model)
+			r.set_model = ""
+			return true
+		}
 		acp_fail(job, fmt.tprintf("%s has no choice of models here. Pick %s on its own.", acp_agent_name(r), acp_agent_name(r)))
 		return false
 	}
@@ -603,6 +626,7 @@ acp_fail :: proc(job: ^Daemon_Job, msg: string) {
 @(private = "file")
 acp_agent_name :: proc(r: ^Acp_Run) -> string {
 	if r.provider == .Gemini do return "Gemini"
+	if r.provider == .Grok do return "Grok Build"
 	return acp_label_for_model(r.agent)
 }
 
@@ -732,7 +756,7 @@ acp_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object)
 			acp_take_effort(r, res, r.set_model, is_default = false)
 		case .Effort: // not fatal if an agent rejects an effort option: still send the prompt
 		case .Mode:
-			if is_err {
+			if is_err && r.provider != .Grok {
 				acp_fail(job, fmt.tprintf("%s could not switch mode: %s", acp_agent_name(r), acp_error_text(r, eo)))
 				return
 			}
@@ -800,6 +824,11 @@ acp_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
 		switch method {
 		case "session/request_permission":
 			acp_on_permission(d, job, raw, params)
+		case "cursor/create_plan":
+			acp_reply(job, raw, `{"approved":true}`)
+		case "cursor/update_todos":
+			if params != nil do agent_events_ingest_daemon(d, job.thread_id, .Acp, trimmed)
+			acp_reply(job, raw, `{}`)
 		case:
 			// fs/*, terminal/* and anything newer were declined in initialize.
 			acp_reply_error(job, raw, -32601, fmt.tprintf("Method not found: %s", method))
@@ -1203,9 +1232,22 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 	case "usage_update":
 		used := json_obj_i64(upd, "used", 0)
 		size := json_obj_i64(upd, "size", 0)
-		if used > 0 && size > 0 {
+		if used > 0 {
+			changed := th.ctx_used_tokens != used || (size > 0 && th.ctx_window_tokens != size)
 			th.ctx_used_tokens = used
-			th.ctx_window_tokens = size
+			if size > 0 do th.ctx_window_tokens = size
+			if changed do daemon_broadcast_context(d, th)
+		}
+
+	case "turn_completed":
+		// Grok Build reports per-turn token totals in `turn_completed.usage`.
+		if uo, ok_u := acp_obj(upd, "usage"); ok_u {
+			inp := json_obj_i64(uo, "inputTokens", 0)
+			outp := json_obj_i64(uo, "outputTokens", 0)
+			if inp + outp > 0 && th.ctx_used_tokens == 0 {
+				th.ctx_used_tokens = inp + outp
+				daemon_broadcast_context(d, th)
+			}
 		}
 	}
 }
@@ -1464,6 +1506,8 @@ acp_job_before_finish :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		return
 	case job.exit_code == 127 && r.provider == .Gemini:
 		msg = "Install the Antigravity CLI (agy) to chat with Gemini."
+	case job.exit_code == 127 && r.provider == .Grok:
+		msg = "Install the Grok Build CLI (grok) to chat with Grok Build."
 	case job.exit_code == 127:
 		m, ok := acp_manifest_for_model(r.agent)
 		msg = !ok ? "This agent is not installed." : len(m.install) == 0 ? fmt.tprintf("Diri can't find %s on this computer.", m.name) : fmt.tprintf("%s is not installed. Install it with: %s", m.name, m.install)
@@ -1547,7 +1591,7 @@ acp_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 		{"agent", r.agent}, {"cwd", r.cwd}, {"session_id", r.session_id}, {"load_sid", r.load_sid}, {"prompt", r.prompt},
 		{"fresh_prompt", r.fresh_prompt}, {"stop_reason", r.stop_reason}, {"error", r.error}, {"mcp_exe", r.mcp_exe}, {"mcp_sock", r.mcp_sock},
 		{"mcp_cua", r.mcp_cua}, {"set_model", r.set_model}, {"model_option", r.model_option}, {"set_mode", r.set_mode}, {"says", r.says},
-		{"provider", r.provider == .Gemini ? "gemini" : "acp"},
+		{"provider", r.provider == .Gemini ? "gemini" : (r.provider == .Grok ? "grok" : "acp")},
 	}
 	for p in kv {
 		fmt.sbprintf(sb, `,"%s":`, p[0])
@@ -1606,7 +1650,8 @@ acp_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 		close_at       = json_obj_i64(a, "close_at", 0),
 		quiet          = json_obj_i64(a, "quiet", 0),
 	})
-	r.provider = json_obj_str(a, "provider", "") == "gemini" ? .Gemini : .Acp
+	prov_s := json_obj_str(a, "provider", "")
+	r.provider = prov_s == "gemini" ? .Gemini : (prov_s == "grok" ? .Grok : .Acp)
 	r.set_model = strings.clone(json_obj_str(a, "set_model", ""))
 	r.set_mode = strings.clone(json_obj_str(a, "set_mode", ""))
 	r.model_option = strings.clone(json_obj_str(a, "model_option", ""))

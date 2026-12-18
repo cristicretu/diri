@@ -80,6 +80,7 @@ agent_commands_key :: proc(spec: Model_Spec) -> string {
 	case .Claude: return "claude"
 	case .Codex:  return "codex"
 	case .Gemini: return "gemini"
+	case .Grok:   return "grok"
 	case .Acp:
 		base, _ := acp_model_split(spec.id)
 		return base

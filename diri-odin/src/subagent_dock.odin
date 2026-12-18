@@ -186,6 +186,7 @@ face_hue :: proc(p: Agent_Provider, dark: bool) -> Color {
 	case .Claude: return rgba_hex(0xE07A52)
 	case .Codex:  return dark ? rgba_hex(0xD9E2EE) : rgba_hex(0x7D8899)
 	case .Gemini: return rgba_hex(0x6E9CF2)
+	case .Grok:   return dark ? rgba_hex(0xE2E8F0) : rgba_hex(0x475569)
 	case .Acp:    return dark ? rgba_hex(0xB9A6E8) : rgba_hex(0x8B76C9)
 	}
 	return rgba_hex(0xE07A52)

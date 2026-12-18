@@ -569,6 +569,7 @@ acp_model_resolve :: proc(query: string, allocator := context.temp_allocator) ->
 	case "google", "gemini", "antigravity", "agy": prov = .Gemini
 	case "anthropic", "claude":                    prov = .Claude
 	case "openai", "codex":                        prov = .Codex
+	case "xai", "grok", "grok-build", "cursor":    prov = .Grok
 	case: return "", false
 	}
 	for s in model_catalog_slice() {

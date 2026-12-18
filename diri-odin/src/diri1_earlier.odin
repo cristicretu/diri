@@ -175,7 +175,7 @@ d1_earlier_chats :: proc(path: string, out: ^map[string]i64) {
 		threads := st["threads"].(json.Array) or_continue
 		for t in threads {
 			to := t.(json.Object) or_continue
-			for k in ([3]string{"claude_sid", "codex_sid", "gemini_sid"}) {
+			for k in ([4]string{"claude_sid", "codex_sid", "gemini_sid", "grok_sid"}) {
 				if c := json_obj_str(to, k, ""); len(c) > 0 && ts > out[c] do out[strings.clone(c, context.temp_allocator)] = ts
 			}
 		}

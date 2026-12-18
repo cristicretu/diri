@@ -20,6 +20,7 @@ Usage_Provider :: enum {
 	Gemini,
 	Pi,
 	OpenCode,
+	Grok,
 }
 
 USAGE_HISTORY_DAYS :: 30
@@ -35,6 +36,8 @@ Usage_Bucket :: struct {
 	cache_read_tokens:      i64,
 	cache_write_tokens:     i64,
 	cost_usd:               f64,
+	billed_cost_usd:        f64, // actual charges reported by the provider
+	estimated_cost_usd:     f64, // list-price API estimates (LiteLLM)
 	cache_read_savings_usd: f64,
 	turns:                  int,
 	unpriced_tokens:        i64, // tokens of turns whose model has no LiteLLM price (cost not counted)
@@ -47,12 +50,14 @@ Usage_Day_Bucket :: struct {
 }
 
 Usage_Model_Row :: struct {
-	provider:   Usage_Provider,
-	name_buf:   [64]u8,
-	name_len:   int,
-	days_cost:  [USAGE_HISTORY_DAYS]f64,
-	days_toks:  [USAGE_HISTORY_DAYS]i64,
-	days_turns: [USAGE_HISTORY_DAYS]int,
+	provider:       Usage_Provider,
+	name_buf:       [64]u8,
+	name_len:       int,
+	days_cost:      [USAGE_HISTORY_DAYS]f64,
+	days_billed:    [USAGE_HISTORY_DAYS]f64,
+	days_estimated: [USAGE_HISTORY_DAYS]f64,
+	days_toks:      [USAGE_HISTORY_DAYS]i64,
+	days_turns:     [USAGE_HISTORY_DAYS]int,
 	days_unpriced_toks: [USAGE_HISTORY_DAYS]i64,
 }
 
@@ -83,6 +88,7 @@ usage_provider_name :: proc(p: Usage_Provider) -> string {
 	case .Gemini:   return "Gemini"
 	case .Pi:       return "Pi"
 	case .OpenCode: return "OpenCode"
+	case .Grok:     return "Grok Build"
 	}
 	return ""
 }
@@ -94,6 +100,7 @@ usage_provider_logo_id :: proc(p: Usage_Provider) -> Logo_Kind {
 	case .Gemini:   return .Gemini
 	case .Pi:       return .Pi
 	case .OpenCode: return .OpenCode
+	case .Grok:     return .Grok
 	}
 	return .None
 }
@@ -108,6 +115,8 @@ usage_bucket_add :: proc(dst: ^Usage_Bucket, add: Usage_Bucket) {
 	dst.cache_read_tokens += add.cache_read_tokens
 	dst.cache_write_tokens += add.cache_write_tokens
 	dst.cost_usd += add.cost_usd
+	dst.billed_cost_usd += add.billed_cost_usd
+	dst.estimated_cost_usd += add.estimated_cost_usd
 	dst.cache_read_savings_usd += add.cache_read_savings_usd
 	dst.turns += add.turns
 	dst.unpriced_tokens += add.unpriced_tokens
@@ -184,6 +193,8 @@ usage_record_history :: proc(
 	}
 	if mi >= 0 {
 		hist.models[mi].days_cost[day_idx] += b.cost_usd
+		hist.models[mi].days_billed[day_idx] += b.billed_cost_usd
+		hist.models[mi].days_estimated[day_idx] += b.estimated_cost_usd
 		hist.models[mi].days_toks[day_idx] += toks
 		hist.models[mi].days_turns[day_idx] += b.turns
 		hist.models[mi].days_unpriced_toks[day_idx] += b.unpriced_tokens
@@ -535,6 +546,8 @@ usage_parse_pi_jsonl :: proc(content: string, min_unix: i64, out: ^Usage_Bucket,
 		// Pi records the provider's own cost; it beats a list-price estimate.
 		if has_reported && (reported > 0 || b.unpriced_tokens > 0) {
 			b.cost_usd = reported
+			b.billed_cost_usd = reported
+			b.estimated_cost_usd = 0
 			b.unpriced_tokens = 0
 			b.unpriced_turns = 0
 		}
@@ -691,6 +704,8 @@ usage_stream_jsonl_file :: proc(
 			usage_parse_claude_jsonl(line, min_unix, seen, out, hist)
 		case .Pi:
 			usage_parse_pi_jsonl(line, min_unix, out, hist)
+		case .Grok:
+			usage_parse_grok_jsonl(line, min_unix, seen, out, hist)
 		case .Codex:
 			if usage_contains(line, "\"turn_context\"", 5) {
 				if p, ok_p := usage_extract_json_obj(line, "payload"); ok_p {
@@ -849,6 +864,8 @@ usage_parse_opencode_json :: proc(content: string, min_unix: i64, out: ^Usage_Bu
 	// OpenCode records the provider's own cost; fall back to list prices only when it is absent.
 	if has_reported {
 		b.cost_usd = reported
+		b.billed_cost_usd = reported
+		b.estimated_cost_usd = 0
 	} else {
 		usage_apply_price(&b, model, Usage_Turn_Tokens{uncached_input = inp, cache_read = cr, cache_write_5m = cw, output = outp})
 	}
@@ -898,7 +915,7 @@ usage_scan_tree :: proc(
 			files_left^ -= 1
 			if usage_inc_size_unchanged(fi.fullpath, fi.size, fi.inode) do continue
 			switch provider {
-			case .Claude, .Codex, .Pi:
+			case .Claude, .Codex, .Pi, .Grok:
 				usage_stream_jsonl_file(fi.fullpath, min_unix, provider, false, seen, out, hist)
 			case .Gemini, .OpenCode:
 				if fi.size > 16 * 1024 * 1024 do continue
@@ -964,6 +981,13 @@ usage_scan_today_from_home :: proc(s: ^Usage_Today_Summary, home: string, day_st
 	// 5. OpenCode (~/.local/share/opencode/storage/message/**/*.json)
 	budget = 200
 	usage_scan_tree(fmt.tprintf("%s/.local/share/opencode/storage/message", home), ".json", 0, win_start, .OpenCode, &seen, &s.by_provider[.OpenCode], s, &budget, &s.files_skipped[.OpenCode])
+
+	// 6. Grok Build ($GROK_HOME/sessions/**/updates.jsonl + cached Cursor/Grok billed events)
+	if gdir := grok_home_dir(home, context.temp_allocator); len(gdir) > 0 {
+		budget = 200
+		usage_scan_tree(fmt.tprintf("%s/sessions", gdir), ".jsonl", 0, win_start, .Grok, &seen, &s.by_provider[.Grok], s, &budget, &s.files_skipped[.Grok])
+	}
+	usage_scan_grok_billed_cache(home, win_start, &seen, &s.by_provider[.Grok], s)
 
 	for p in Usage_Provider {
 		usage_bucket_add(&s.total, s.by_provider[p])

@@ -322,7 +322,7 @@ Journal_Turn :: struct {
 	text_len:    int,
 	text_hash:   u64,
 	step_hashes: [dynamic]u64,
-	sids:        [3]string, // claude, codex, gemini as last journaled
+	sids:        [4]string, // claude, codex, gemini, grok as last journaled
 }
 
 Daemon_Journal :: struct {
@@ -530,9 +530,9 @@ journal_jid_ok :: proc(jid: string) -> bool {
 
 @(private = "file")
 journal_daemon_sids :: proc(d: ^Daemon, th: ^Store_Thread, tt: ^Journal_Turn) {
-	cur := [3]string{th.claude_sid, th.codex_sid, th.gemini_sid}
-	names := [3]string{"claude", "codex", "gemini"}
-	for i in 0 ..< 3 {
+	cur := [4]string{th.claude_sid, th.codex_sid, th.gemini_sid, th.grok_sid}
+	names := [4]string{"claude", "codex", "gemini", "grok"}
+	for i in 0 ..< 4 {
 		if len(cur[i]) == 0 || cur[i] == tt.sids[i] do continue
 		_ = journal_append(d.journal.threads_fd, journal_sid_line(th.id, names[i], cur[i]), .None, &d.journal.stats)
 		delete(tt.sids[i])
@@ -775,7 +775,7 @@ Jr_Thread :: struct {
 	host, rcwd, origin: string,
 	group_idx:          int,
 	created, updated:   i64,
-	sids:               [3]string,
+	sids:               [4]string,
 	closed:             bool,
 	dropped:            bool, // its only messages turned out to belong to another thread id
 	msgs:               [dynamic]^Jr_Msg,
@@ -964,6 +964,7 @@ jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object) {
 			case "claude": t.sids[0] = sid
 			case "codex":  t.sids[1] = sid
 			case "gemini": t.sids[2] = sid
+			case "grok":   t.sids[3] = sid
 			}
 		}
 	case "x":
@@ -977,7 +978,7 @@ jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object) {
 		if v := json_obj_str(obj, "m", ""); len(v) > 0 && len(t.model) == 0 do t.model = strings.clone(v, jr.alloc)
 		if v := json_obj_str(obj, "g", ""); len(v) > 0 && len(t.group_path) == 0 do t.group_path = strings.clone(v, jr.alloc)
 		if v := json_obj_str(obj, "cwd", ""); len(v) > 0 && len(t.cwd) == 0 do t.cwd = strings.clone(v, jr.alloc)
-		keys := [3]string{"cs", "xs", "gs"}
+		keys := [4]string{"cs", "xs", "gs", "ks"}
 		for k, i in keys do if v := json_obj_str(obj, k, ""); len(v) > 0 do t.sids[i] = strings.clone(v, jr.alloc)
 	case "o":
 		if t, ok := jr.by_id[tid]; ok {
@@ -1111,6 +1112,7 @@ journal_build_thread :: proc(jt: ^Jr_Thread, st: ^Store_State) -> Store_Thread {
 		claude_sid = strings.clone(jt.sids[0]),
 		codex_sid  = strings.clone(jt.sids[1]),
 		gemini_sid = strings.clone(jt.sids[2]),
+		grok_sid   = strings.clone(jt.sids[3]),
 		updated_at = max(jt.updated, jt.created),
 		host       = strings.clone(jt.host),
 		remote_cwd = strings.clone(jt.rcwd),
@@ -1223,7 +1225,7 @@ journal_apply :: proc(jr: ^Journal_Replay, st: ^Store_State, running: map[string
 				res.msgs_added += 1
 				res.changed = true
 			}
-			sids := [3]^string{&th.claude_sid, &th.codex_sid, &th.gemini_sid}
+			sids := [4]^string{&th.claude_sid, &th.codex_sid, &th.gemini_sid, &th.grok_sid}
 			for sp, i in sids {
 				if len(sp^) == 0 && len(jt.sids[i]) > 0 {
 					sp^ = strings.clone(jt.sids[i])
@@ -1298,6 +1300,7 @@ journal_history_rows :: proc(dir: string, out: ^[dynamic]Hist_Row, allocator: me
 		sid := jt.sids[0]
 		if r.agent == .Codex do sid = jt.sids[1]
 		if r.agent == .Gemini do sid = jt.sids[2]
+		if r.agent == .Grok || r.agent == .Cursor do sid = jt.sids[3]
 		r.sid = strings.clone(sid, allocator)
 		title := len(jt.title) > 0 ? jt.title : clean_provisional_title(first, context.temp_allocator)
 		r.title = strings.clone(strings.trim_space(title), allocator)
@@ -1375,6 +1378,7 @@ journal_daemon_close_record :: proc(d: ^Daemon, th: ^Store_Thread, working: bool
 	jw_kv(&meta, "cs", th.claude_sid)
 	jw_kv(&meta, "xs", th.codex_sid)
 	jw_kv(&meta, "gs", th.gemini_sid)
+	jw_kv(&meta, "ks", th.grok_sid)
 	if working do strings.write_string(&meta, ",\"bg\":true")
 	_ = journal_append(j.threads_fd, journal_simple_line("x", th.id, strings.to_string(meta)), .Fsync, &j.stats)
 }

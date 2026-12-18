@@ -181,6 +181,20 @@ lim_line_texts :: proc(provider: Agent_Provider, obj: json.Object, out: ^[dynami
 				return true
 			}
 		}
+	case .Grok:
+		switch typ {
+		case "error":
+			if m := json_obj_str(obj, "message", ""); len(m) > 0 do append(out, m)
+			if ev, ok := obj["error"]; ok {
+				if eo, is_o := ev.(json.Object); is_o do append(out, json_obj_str(eo, "message", ""))
+			}
+			return true
+		case "result":
+			if json_obj_bool(obj, "is_error", false) || json_obj_str(obj, "subtype", "") == "error" {
+				if m := json_obj_str(obj, "error", json_obj_str(obj, "result", "")); len(m) > 0 do append(out, m)
+				return true
+			}
+		}
 	}
 	return false
 }

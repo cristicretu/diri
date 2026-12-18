@@ -159,6 +159,10 @@ usage_scan_incremental_with :: proc(inc: ^Usage_Inc_State, s: ^Usage_Today_Summa
 		usage_scan_antigravity_transcripts(home, win_start, &acc.by_provider[.Gemini], acc)
 		budget := 140
 		usage_scan_tree(fmt.tprintf("%s/.pi/agent/sessions", home), ".jsonl", 0, win_start, .Pi, &inc.seen, &acc.by_provider[.Pi], acc, &budget, &acc.files_skipped[.Pi])
+		if gdir := grok_home_dir(home, context.temp_allocator); len(gdir) > 0 {
+			gbudget := 200
+			usage_scan_tree(fmt.tprintf("%s/sessions", gdir), ".jsonl", 0, win_start, .Grok, &inc.seen, &acc.by_provider[.Grok], acc, &gbudget, &acc.files_skipped[.Grok])
+		}
 		g_usage_inc_active = nil
 
 		if !inc.needs_reset || attempt == 1 do break
@@ -177,6 +181,7 @@ usage_scan_incremental_with :: proc(inc: ^Usage_Inc_State, s: ^Usage_Today_Summa
 		usage_scan_tree(fmt.tprintf("%s/.gemini/tmp", home), ".json", 0, win_start, .Gemini, &seen, &s.by_provider[.Gemini], s, &budget, &s.files_skipped[.Gemini])
 		budget = 200
 		usage_scan_tree(fmt.tprintf("%s/.local/share/opencode/storage/message", home), ".json", 0, win_start, .OpenCode, &seen, &s.by_provider[.OpenCode], s, &budget, &s.files_skipped[.OpenCode])
+		usage_scan_grok_billed_cache(home, win_start, &seen, &s.by_provider[.Grok], s)
 	}
 	s.total = {}
 	for p in Usage_Provider do usage_bucket_add(&s.total, s.by_provider[p])

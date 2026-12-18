@@ -476,6 +476,16 @@ serve_sync_auth :: proc(s: ^Serve, payload: []u8) {
 		target := strings.concatenate({gdir, "/antigravity-oauth-token"}, context.temp_allocator)
 		backup_orig_once(target, strings.concatenate({auth_dir(), "/gemini"}, context.temp_allocator), "host-orig-token")
 		written = write_file_0600(target, sa.data)
+	case "grok":
+		gdir := strings.concatenate({home_dir(), "/.grok"}, context.temp_allocator)
+		if is_symlink(gdir) {
+			rp.write_auth_synced(&s.out, sa.req, false, "refusing symlink")
+			return
+		}
+		mkdir_0700(gdir)
+		target := strings.concatenate({gdir, "/auth.json"}, context.temp_allocator)
+		backup_orig_once(target, strings.concatenate({auth_dir(), "/grok"}, context.temp_allocator), "host-orig-auth.json")
+		written = write_file_0600(target, sa.data)
 	}
 	rp.write_auth_synced(&s.out, sa.req, written, written ? "" : "could not write auth file")
 }

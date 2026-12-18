@@ -201,6 +201,51 @@ accounts_gemini_slot_token :: proc(s: ^Accounts_Store, a: ^Account) -> ([]u8, bo
 	return nil, false
 }
 
+// Grok Build auth.json (~/.grok/auth.json or ~/.cursor/sdk/auth.json):
+// extracts stable account identity and email without ever exposing secrets.
+accounts_grok_identity :: proc(data: []u8) -> (ident, email: string) {
+	val, err := json.parse(data, allocator = context.temp_allocator)
+	if err != .None do return
+	root, ok := val.(json.Object)
+	if !ok do return
+	// Cursor SDK auth.json shape: {"apiKey": "...", "email": "..."}
+	if len(json_obj_str(root, "apiKey", "")) > 0 {
+		email = json_obj_str(root, "email", "")
+		ident = len(email) > 0 ? email : "cursor-sdk"
+		return
+	}
+	// Grok CLI auth.json shape: {"https://auth.x.ai::client": {"key":"...", "email":"...", "user_id":"..."}}
+	best_xai := false
+	for map_k, entry_v in root {
+		eo, is_eo := entry_v.(json.Object)
+		if !is_eo || len(json_obj_str(eo, "key", "")) == 0 do continue
+		issuer := json_obj_str(eo, "oidc_issuer", map_k)
+		is_xai := strings.has_prefix(issuer, "https://auth.x.ai")
+		uid := json_obj_str(eo, "user_id", json_obj_str(eo, "principal_id", ""))
+		em := json_obj_str(eo, "email", "")
+		if len(em) == 0 || len(uid) == 0 {
+			for tok_k in ([2]string{"id_token", "key"}) {
+				jwt := json_obj_str(eo, tok_k, "")
+				parts := strings.split(jwt, ".", context.temp_allocator)
+				if len(parts) < 2 do continue
+				pv, perr := json.parse(acc_b64url(parts[1]), allocator = context.temp_allocator)
+				if perr != .None do continue
+				if po, is_o := pv.(json.Object); is_o {
+					if len(em) == 0 do em = json_obj_str(po, "email", "")
+					if len(uid) == 0 do uid = json_obj_str(po, "sub", "")
+				}
+			}
+		}
+		id_cand := len(uid) > 0 ? uid : (len(em) > 0 ? em : map_k)
+		if len(ident) == 0 || (is_xai && !best_xai) {
+			ident = id_cand
+			email = em
+			best_xai = is_xai
+		}
+	}
+	return
+}
+
 // Re-reads which accounts have a login and whose it is. Cheap: a few small files.
 accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 	home := accounts_home(s)
@@ -235,6 +280,19 @@ accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 					delete(a.ident)
 					a.ident = strings.clone(em)
 					changed = true
+				}
+			}
+		case .Grok:
+			if data, ok := acc_read_regular(fmt.tprintf("%s/auth.json", accounts_slot_dir(s, &a))); ok {
+				id, em := accounts_grok_identity(data)
+				if len(id) > 0 || len(em) > 0 {
+					has = true
+					email = em
+					if len(id) > 0 && id != a.ident {
+						delete(a.ident)
+						a.ident = strings.clone(id)
+						changed = true
+					}
 				}
 			}
 		}
@@ -469,6 +527,7 @@ accounts_signin_text :: proc(p: Agent_Provider, dir: string, shell := SIGNIN_SHE
 	case .Claude: vars, login = {"CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CONFIG_DIR"}, "claude auth login"
 	case .Codex:  vars, login = {"CODEX_HOME", ""}, "codex login"
 	case .Gemini: vars, login = {"HOME", shell == .PowerShell ? "USERPROFILE" : ""}, "agy login" // agy is a Go program: on Windows its home is USERPROFILE
+	case .Grok:   vars, login = {"GROK_HOME", ""}, "grok login"
 	case: return ""
 	}
 	if shell == .PowerShell {
@@ -522,6 +581,16 @@ accounts_add :: proc(s: ^Accounts_Store, p: Agent_Provider) -> (id: string, cmd:
 					replace_str(&s.active[.Gemini], cur.id)
 				}
 			}
+		case .Grok:
+			// Keep the login Grok Build uses now in a slot of its own.
+			if data, rok := acc_read_regular(fmt.tprintf("%s/.grok/auth.json", home)); rok {
+				cur := acc_new(s, .Grok, "Grok Build account")
+				dir := accounts_slot_dir(s, cur)
+				acc_mkdirs(dir)
+				if acc_write_private(fmt.tprintf("%s/auth.json", dir), data) {
+					replace_str(&s.active[.Grok], cur.id)
+				}
+			}
 		}
 	}
 	n := accounts_count(s, p) + 1
@@ -530,6 +599,7 @@ accounts_add :: proc(s: ^Accounts_Store, p: Agent_Provider) -> (id: string, cmd:
 	case .Claude: label = fmt.tprintf("Claude account %d", n)
 	case .Codex:  label = fmt.tprintf("Codex account %d", n)
 	case .Gemini: label = fmt.tprintf("Gemini account %d", n)
+	case .Grok:   label = fmt.tprintf("Grok Build account %d", n)
 	}
 	a := acc_new(s, p, label)
 	dir := accounts_slot_dir(s, a)
@@ -544,6 +614,7 @@ acc_provider_from :: proc(s: string) -> (Agent_Provider, bool) {
 	case "claude": return .Claude, true
 	case "codex":  return .Codex, true
 	case "gemini": return .Gemini, true
+	case "grok":   return .Grok, true
 	}
 	return .Claude, false
 }
@@ -604,6 +675,27 @@ accounts_activate :: proc(s: ^Accounts_Store, to: ^Account) -> bool {
 			_ = acc_write_private(fmt.tprintf("%s/previous-auth.json", bdir), cur_data)
 		}
 		if !acc_write_private(live, src) do return false
+	} else if p == .Grok {
+		home := accounts_home(s)
+		live := fmt.tprintf("%s/.grok/auth.json", home)
+		cur_data, have_cur := acc_read_regular(live)
+		if from := accounts_find(s, s.active[.Grok]); from != nil && from.id != to.id && have_cur {
+			id, _ := accounts_grok_identity(cur_data)
+			if len(from.ident) == 0 || id == from.ident {
+				dir := accounts_own_slot_dir(s, from)
+				acc_mkdirs(dir)
+				_ = acc_write_private(fmt.tprintf("%s/auth.json", dir), cur_data)
+			}
+		}
+		src, ok := acc_read_regular(fmt.tprintf("%s/auth.json", accounts_slot_dir(s, to)))
+		if !ok do return false
+		acc_mkdirs(fmt.tprintf("%s/.grok", home))
+		if have_cur {
+			bdir := fmt.tprintf("%s/logins/grok", s.dir)
+			acc_mkdirs(bdir)
+			_ = acc_write_private(fmt.tprintf("%s/previous-auth.json", bdir), cur_data)
+		}
+		if !acc_write_private(live, src) do return false
 	} else if p == .Gemini {
 		home := accounts_home(s)
 		live := fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token", home)
@@ -623,6 +715,27 @@ accounts_activate :: proc(s: ^Accounts_Store, to: ^Account) -> bool {
 			bdir := fmt.tprintf("%s/logins/gemini", s.dir)
 			acc_mkdirs(bdir)
 			_ = acc_write_private(fmt.tprintf("%s/previous-token", bdir), cur_data)
+		}
+		if !acc_write_private(live, src) do return false
+	} else if p == .Grok {
+		home := accounts_home(s)
+		live := fmt.tprintf("%s/.grok/auth.json", home)
+		cur_data, have_cur := acc_read_regular(live)
+		if from := accounts_find(s, s.active[.Grok]); from != nil && from.id != to.id && have_cur {
+			id, _ := accounts_grok_identity(cur_data)
+			if len(from.ident) == 0 || id == from.ident {
+				dir := accounts_own_slot_dir(s, from)
+				acc_mkdirs(dir)
+				_ = acc_write_private(fmt.tprintf("%s/auth.json", dir), cur_data)
+			}
+		}
+		src, ok := acc_read_regular(fmt.tprintf("%s/auth.json", accounts_slot_dir(s, to)))
+		if !ok do return false
+		acc_mkdirs(fmt.tprintf("%s/.grok", home))
+		if have_cur {
+			bdir := fmt.tprintf("%s/logins/grok", s.dir)
+			acc_mkdirs(bdir)
+			_ = acc_write_private(fmt.tprintf("%s/previous-auth.json", bdir), cur_data)
 		}
 		if !acc_write_private(live, src) do return false
 	}

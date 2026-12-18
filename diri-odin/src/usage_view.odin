@@ -38,6 +38,7 @@ usage_provider_chart_color :: proc(p: Usage_Provider, th: ^Theme) -> Color {
 	case .Gemini:   return th.dark ? rgba_hex(0xA78BFA) : rgba_hex(0x7C3AED)
 	case .Pi:       return th.dark ? rgba_hex(0x34D399) : rgba_hex(0x059669)
 	case .OpenCode: return th.dark ? rgba_hex(0xFBBF24) : rgba_hex(0xD97706)
+	case .Grok:     return th.dark ? rgba_hex(0x38BDF8) : rgba_hex(0x0284C7)
 	}
 	return th.text_muted
 }
@@ -219,17 +220,34 @@ draw_usage_settings_page :: proc(
 
 	// Left Hero Stat
 	tot_toks := usage_bucket_total_tokens(agg.total)
-	hero_lbl := uv.show_tokens ? tr(loc, .Us_Tokens) : tr(loc, .Us_Est_Cost)
+	has_billed := agg.total.billed_cost_usd > 0.0001
+	has_est := agg.total.estimated_cost_usd > 0.0001 || (!has_billed && agg.total.cost_usd > 0.0001)
+	hero_lbl: string
+	if uv.show_tokens {
+		hero_lbl = tr(loc, .Us_Tokens)
+	} else if has_billed && has_est {
+		hero_lbl = tr(loc, .Us_Total_Cost)
+	} else if has_billed {
+		hero_lbl = tr(loc, .Us_Billed_Cost)
+	} else {
+		hero_lbl = tr(loc, .Us_Est_Cost)
+	}
 	draw_text_ellipsized(dl, hero_lbl, px, Rect{px, hero_y, left_w, 16}, left_w, 12.0, th.text_secondary, .Regular)
 
 	val_buf: [32]u8
 	hero_val := uv.show_tokens ? usage_format_tokens(val_buf[:], tot_toks) : usage_format_bucket_cost(val_buf[:], agg.total)
 	draw_text_ellipsized(dl, hero_val, px, Rect{px, hero_y + 20, left_w, 36}, left_w, 30.0, th.text, .Medium)
-	hero_note_b: [64]u8
+	hero_note_b: [80]u8
 	hero_note := tr(loc, .Us_Api_Prices)
 	if agg.total.unpriced_tokens > 0 {
 		ub: [20]u8
 		hero_note = s.prices_count == 0 ? tr(loc, .Us_Prices_Not_Loaded) : fmt.bprintf(hero_note_b[:], tr(loc, .Us_Unpriced), usage_format_tokens(ub[:], agg.total.unpriced_tokens))
+	} else if has_billed && has_est {
+		bb, eb: [20]u8
+		est_v := agg.total.estimated_cost_usd > 0 ? agg.total.estimated_cost_usd : max(0.0, agg.total.cost_usd - agg.total.billed_cost_usd)
+		hero_note = fmt.bprintf(hero_note_b[:], tr(loc, .Us_Billed_Mixed), usage_format_cost(bb[:], agg.total.billed_cost_usd), usage_format_cost(eb[:], est_v))
+	} else if has_billed {
+		hero_note = tr(loc, .Us_Billed_Note)
 	}
 	note_r := Rect{px, hero_y + 56, min(left_w, measure_text(hero_note, 10.5, .Regular) + 4), 16}
 	draw_text_ellipsized(dl, hero_note, px, note_r, left_w, 10.5, th.text_muted, .Regular)
@@ -237,18 +255,36 @@ draw_usage_settings_page :: proc(
 	if s.prices_count > 0 && s.prices_updated_unix > 0 {
 		db: [24]u8
 		tip(note_r, fmt.tprintf(tr(loc, .Us_Prices_Updated), usage_format_day_label(usage_local_day_unix(s.prices_updated_unix, s.day_start_unix), db[:])), "", 0, !interactive)
-	} else {
+	} else if !has_billed {
 		tip(note_r, tr(loc, .Us_Prices_Not_Loaded), "", 0, !interactive)
 	}
 
-	// Provider Share Bars (sorted by active providers first, up to 3 rows cleanly in hero!)
-	py := hero_y + 82.0
-	shown_p := 0
+	// Provider Share Bars (sorted by active usage descending, up to 4 rows cleanly in hero)
+	prov_order: [len(Usage_Provider)]Usage_Provider
+	prov_n := 0
 	for p in Usage_Provider {
 		pb := agg.by_provider[p]
 		p_toks := usage_bucket_total_tokens(pb)
 		if p_toks == 0 && pb.cost_usd < 0.0001 && p != .Claude && p != .Codex do continue
-		if shown_p >= 3 do break
+		prov_order[prov_n] = p
+		prov_n += 1
+	}
+	for i := 1; i < prov_n; i += 1 {
+		key := prov_order[i]
+		kv := usage_bar_value(agg.by_provider[key], uv.show_tokens)
+		j := i - 1
+		for j >= 0 && usage_bar_value(agg.by_provider[prov_order[j]], uv.show_tokens) < kv {
+			prov_order[j + 1] = prov_order[j]
+			j -= 1
+		}
+		prov_order[j + 1] = key
+	}
+	py := hero_y + 82.0
+	row_step: f32 = prov_n >= 4 ? 32.0 : 36.0
+	for pi in 0 ..< min(prov_n, 4) {
+		p := prov_order[pi]
+		pb := agg.by_provider[p]
+		p_toks := usage_bucket_total_tokens(pb)
 
 		share: f64 = 0
 		if uv.show_tokens {
@@ -264,20 +300,33 @@ draw_usage_settings_page :: proc(
 		} else {
 			draw_rect(dl, Rect{px + 2, py + 4, 8, 8}, pcol, 4.0)
 		}
-		draw_text_ellipsized(dl, usage_provider_name(p), px + 18.0, Rect{px + 18.0, py, left_w - 76, 16}, left_w - 76, 11.5, th.text, .Regular)
+		draw_text_ellipsized(dl, usage_provider_name(p), px + 18.0, Rect{px + 18.0, py, left_w - 82, 16}, left_w - 82, 11.5, th.text, .Regular)
 		pvb: [24]u8
-		pvs := uv.show_tokens ? usage_format_tokens(pvb[:], p_toks) : usage_format_bucket_cost(pvb[:], pb)
-		draw_text_right(dl, pvs, Rect{px, py, left_w, 16}, 0.0, 11.5, th.text, .Mono)
-
-		// Track + colored share fill
-		tr := Rect{px, py + 20.0, left_w, 4.0}
-		draw_rect(dl, tr, th.hover_fill, 2.0)
-		if share > 0.004 {
-			draw_rect(dl, Rect{tr.x, tr.y, max(4.0, tr.w * f32(share)), tr.h}, pcol, 2.0)
+		pvs_raw := uv.show_tokens ? usage_format_tokens(pvb[:], p_toks) : usage_format_bucket_cost(pvb[:], pb)
+		p_est_only := !uv.show_tokens && has_billed && pb.billed_cost_usd <= 0.0001 && pb.cost_usd > 0.0001
+		pvs_b: [28]u8
+		pvs := p_est_only ? fmt.bprintf(pvs_b[:], "~%s", pvs_raw) : pvs_raw
+		pr := Rect{px, py, left_w, 16}
+		draw_text_right(dl, pvs, pr, 0.0, 11.5, th.text, .Mono)
+		if !uv.show_tokens && pb.cost_usd > 0.0001 {
+			if pb.billed_cost_usd > 0.0001 && pb.estimated_cost_usd > 0.0001 {
+				bb, eb: [16]u8
+				tip(pr, fmt.tprintf(tr(loc, .Us_Billed_Mixed), usage_format_cost(bb[:], pb.billed_cost_usd), usage_format_cost(eb[:], pb.estimated_cost_usd)), "", 0, !interactive)
+			} else if pb.billed_cost_usd > 0.0001 {
+				tip(pr, tr(loc, .Us_Billed_Note), "", 0, !interactive)
+			} else {
+				tip(pr, tr(loc, .Us_Api_Prices), "", 0, !interactive)
+			}
 		}
 
-		py += 36.0
-		shown_p += 1
+		// Track + colored share fill
+		tr_bar := Rect{px, py + 19.0, left_w, 4.0}
+		draw_rect(dl, tr_bar, th.hover_fill, 2.0)
+		if share > 0.004 {
+			draw_rect(dl, Rect{tr_bar.x, tr_bar.y, max(4.0, tr_bar.w * f32(share)), tr_bar.h}, pcol, 2.0)
+		}
+
+		py += row_step
 	}
 
 	// Right Interactive Stacked Bar Chart Card
@@ -426,25 +475,28 @@ draw_usage_settings_page :: proc(
 
 	// Aggregate & sort top models for the selected range
 	Model_Agg :: struct {
-		idx:      int,
-		cost:     f64,
-		toks:     i64,
-		unpriced: i64,
+		idx:       int,
+		cost:      f64,
+		billed:    f64,
+		estimated: f64,
+		toks:      i64,
+		unpriced:  i64,
 	}
 	ranked: [USAGE_MAX_MODELS]Model_Agg
 	r_cnt := 0
 	start_d := (uv.range_mode == 0) ? (USAGE_HISTORY_DAYS - 1) : ((uv.range_mode == 1) ? (USAGE_HISTORY_DAYS - 7) : 0)
 	for mi in 0 ..< s.model_count {
-		mc: f64 = 0
-		mt: i64 = 0
-		mu: i64 = 0
+		mc, mb, me: f64 = 0, 0, 0
+		mt, mu: i64 = 0, 0
 		for d in start_d ..< USAGE_HISTORY_DAYS {
 			mc += s.models[mi].days_cost[d]
+			mb += s.models[mi].days_billed[d]
+			me += s.models[mi].days_estimated[d]
 			mt += s.models[mi].days_toks[d]
 			mu += s.models[mi].days_unpriced_toks[d]
 		}
 		if mt <= 0 && mc <= 0.0001 do continue
-		ranked[r_cnt] = Model_Agg{idx = mi, cost = mc, toks = mt, unpriced = mu}
+		ranked[r_cnt] = Model_Agg{idx = mi, cost = mc, billed = mb, estimated = me, toks = mt, unpriced = mu}
 		r_cnt += 1
 	}
 	// Simple insertion sort descending by cost (or tokens)
@@ -484,14 +536,29 @@ draw_usage_settings_page :: proc(
 			mname := string(mrow.name_buf[:mrow.name_len])
 			draw_text_ellipsized(dl, mname, px + 22.0, Rect{px + 22.0, ry, max(60, col_cost_x - px - 28), 28}, max(60, col_cost_x - px - 28), 12.0, th.text, .Regular)
 
-			cb: [20]u8
+			cb: [24]u8
 			sb: [16]u8
 			tb: [20]u8
 			share := (agg.total.cost_usd > 0) ? clamp(rm.cost / agg.total.cost_usd * 100.0, 0.0, 100.0) : 0.0
 			// A model with no LiteLLM price shows its tokens but "—" for cost and share.
-			m_bucket := Usage_Bucket{cost_usd = rm.cost, unpriced_tokens = rm.unpriced}
+			m_bucket := Usage_Bucket{cost_usd = rm.cost, billed_cost_usd = rm.billed, estimated_cost_usd = rm.estimated, unpriced_tokens = rm.unpriced}
 			all_unpriced := rm.unpriced > 0 && rm.cost <= 0
-			draw_text_right(dl, usage_format_bucket_cost(cb[:], m_bucket), Rect{col_cost_x, ry, 64, 28}, 0, 11.5, all_unpriced ? th.text_muted : th.text_secondary, .Mono)
+			c_raw := usage_format_bucket_cost(cb[:], m_bucket)
+			m_est_only := has_billed && !all_unpriced && rm.billed <= 0.0001 && rm.cost > 0.0001
+			c_disp_b: [28]u8
+			c_disp := m_est_only ? fmt.bprintf(c_disp_b[:], "~%s", c_raw) : c_raw
+			cost_r := Rect{col_cost_x, ry, 64, 28}
+			draw_text_right(dl, c_disp, cost_r, 0, 11.5, all_unpriced ? th.text_muted : (rm.billed > 0.0001 ? th.text : th.text_secondary), .Mono)
+			if !all_unpriced && rm.cost > 0.0001 {
+				if rm.billed > 0.0001 && rm.estimated > 0.0001 {
+					bb, eb: [16]u8
+					tip(cost_r, fmt.tprintf(tr(loc, .Us_Billed_Mixed), usage_format_cost(bb[:], rm.billed), usage_format_cost(eb[:], rm.estimated)), "", 0, !interactive)
+				} else if rm.billed > 0.0001 {
+					tip(cost_r, tr(loc, .Us_Billed_Note), "", 0, !interactive)
+				} else {
+					tip(cost_r, tr(loc, .Us_Api_Prices), "", 0, !interactive)
+				}
+			}
 			draw_text_right(dl, all_unpriced ? "—" : fmt.bprintf(sb[:], "%.1f%%", share), Rect{col_share_x, ry, 52, 28}, 0, 11.5, th.text_muted, .Mono)
 			draw_text_right(dl, usage_format_tokens(tb[:], rm.toks), Rect{col_tok_x, ry, 64, 28}, 0, 11.5, th.text_secondary, .Mono)
 

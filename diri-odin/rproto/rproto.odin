@@ -595,7 +595,7 @@ read_sync_auth :: proc(payload: []u8) -> (sa: Sync_Auth_Req, ok: bool) {
 	sa.data = get_bytes(&r)
 	if !r.ok || !valid_slot(sa.slot) || len(sa.data) == 0 || len(sa.data) > SYNC_AUTH_MAX_BYTES do return sa, false
 	switch sa.provider {
-	case "claude", "codex", "gemini":
+	case "claude", "codex", "gemini", "grok":
 		return sa, true
 	}
 	return sa, false

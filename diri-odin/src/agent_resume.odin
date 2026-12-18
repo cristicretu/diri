@@ -11,7 +11,7 @@ import "core:strings"
 agent_resume_args :: proc(agent: Tui_Agent_Kind, id: string, out: ^[dynamic]string) -> bool {
 	if !diri1_is_safe_resume_id(id, agent == .Pi) do return false
 	switch agent {
-	case .Claude, .Gemini, .Cursor, .Droid, .Hermes, .Qoder:
+	case .Claude, .Gemini, .Cursor, .Grok, .Droid, .Hermes, .Qoder:
 		append(out, "--resume", id)
 	case .Codex:
 		append(out, "resume", id)
@@ -23,7 +23,7 @@ agent_resume_args :: proc(agent: Tui_Agent_Kind, id: string, out: ^[dynamic]stri
 		append(out, "-s", id)
 	case .Copilot:
 		append(out, fmt.tprintf("--resume=%s", id))
-	case .Amp, .Aider, .Cline, .Devin, .Grok, .Kiro, .Maki, .Shell, .Generic:
+	case .Amp, .Aider, .Cline, .Devin, .Kiro, .Maki, .Shell, .Generic:
 		return false
 	}
 	return true

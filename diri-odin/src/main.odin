@@ -8390,7 +8390,9 @@ app_frame :: proc "c" (
 				cbuf: [20]u8
 				tbuf: [20]u8
 				vbuf: [40]u8
-				val_s := has_u ? fmt.bprintf(vbuf[:], "%s · %s", usage_format_bucket_cost(cbuf[:], b), usage_format_tokens(tbuf[:], usage_bucket_total_tokens(b))) : "—"
+				val_s := has_u ? fmt.bprintf(vbuf[:], "%s%s · %s",
+					(g_app.usage_today.total.billed_cost_usd > 0.0001 && b.billed_cost_usd <= 0.0001 && b.estimated_cost_usd > 0.0001) ? "~" : "",
+					usage_format_bucket_cost(cbuf[:], b), usage_format_tokens(tbuf[:], usage_bucket_total_tokens(b))) : "—"
 				draw_text_right(&dl, val_s, rr, 4.0, 11.0, has_u ? th.text_secondary : th.text_muted, .Mono)
 				ry += 28.0
 			}
