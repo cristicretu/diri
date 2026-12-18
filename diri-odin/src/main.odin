@@ -948,6 +948,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 
 	// Sync sidebar thread roster from daemon (preserving live & lazy local Terminal, Browser & Note sessions
 	// merged in descending recency order so new sessions ALWAYS stay at the very top!)
+	when !ODIN_TEST do conv_cache_sync(&g_conv_cache, st.threads[:], app.client.roster_version)
 	if len(st.threads) > 0 || app.onboarding_completed {
 		ui_changed := false
 		defer if ui_changed do ui_view_save(app)
@@ -9275,6 +9276,9 @@ main :: proc() {
 			daemon_handoff_print_caps()
 			os.exit(0)
 		}
+	}
+	if len(os.args) > 1 && cli_should_dispatch(os.args[1:]) { // cli_unified.odin
+		os.exit(cli_unified_main(os.args[1:]))
 	}
 	for i := 1; i < len(os.args); i += 1 {
 		arg := os.args[i]

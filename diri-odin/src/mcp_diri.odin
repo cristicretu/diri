@@ -54,6 +54,8 @@ Mcp_Inject_Spec :: struct {
 	session_id:        string,
 	parent_session_id: string,
 	inject_dir:        string,
+	team_id:           string,
+	team_role:         string,
 }
 
 Mcp_Inject_Result :: struct {
@@ -347,12 +349,19 @@ mcp_inject_env_and_args :: proc(
 	append(&res.env_vars, Mcp_Env_Pair{strings.clone("DIRI_SOCKET", allocator), strings.clone(sock, allocator)})
 	append(&res.env_vars, Mcp_Env_Pair{strings.clone("DIRIJOR_SOCKET", allocator), strings.clone(sock, allocator)})
 	append(&res.env_vars, Mcp_Env_Pair{strings.clone("DIRI_CLI", allocator), strings.clone(exe, allocator)})
+	append(&res.env_vars, Mcp_Env_Pair{strings.clone("DIRI_CLI_VERSION", allocator), strings.clone("1", allocator)})
 	if len(spec.session_id) > 0 {
 		append(&res.env_vars, Mcp_Env_Pair{strings.clone("DIRI_SESSION_ID", allocator), strings.clone(spec.session_id, allocator)})
 		append(&res.env_vars, Mcp_Env_Pair{strings.clone("DIRIJOR_SESSION_ID", allocator), strings.clone(spec.session_id, allocator)})
 	}
 	if len(spec.parent_session_id) > 0 {
 		append(&res.env_vars, Mcp_Env_Pair{strings.clone("DIRI_PARENT_SESSION_ID", allocator), strings.clone(spec.parent_session_id, allocator)})
+	}
+	if len(spec.team_id) > 0 {
+		append(&res.env_vars, Mcp_Env_Pair{strings.clone("DIRI_TEAM_ID", allocator), strings.clone(spec.team_id, allocator)})
+	}
+	if len(spec.team_role) > 0 {
+		append(&res.env_vars, Mcp_Env_Pair{strings.clone("DIRI_TEAM_ROLE", allocator), strings.clone(spec.team_role, allocator)})
 	}
 
 	suffix := len(spec.session_id) > 0 ? fmt.tprintf("-%s", mcp_safe_filename_suffix(spec.session_id)) : ""
@@ -679,6 +688,18 @@ mcp_write_session_summary :: proc(sb: ^strings.Builder, snap: ^Mcp_State_Snapsho
 		strings.write_string(sb, ",\"last_error\":")
 		json_write_str(sb, th.last_error)
 	}
+	if len(th.team_id) > 0 {
+		strings.write_string(sb, ",\"team_id\":")
+		json_write_str(sb, th.team_id)
+	}
+	if len(th.team_role) > 0 {
+		strings.write_string(sb, ",\"team_role\":")
+		json_write_str(sb, th.team_role)
+	}
+	if len(th.owned_worktree) > 0 {
+		strings.write_string(sb, ",\"owned_worktree\":")
+		json_write_str(sb, th.owned_worktree)
+	}
 	strings.write_byte(sb, '}')
 }
 
@@ -894,6 +915,18 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	json_write_str(&op_sb, branch)
 	strings.write_string(&op_sb, ",\"base\":")
 	json_write_str(&op_sb, base)
+	if team_id := strings.trim_space(json_obj_str(args, "team_id", "")); len(team_id) > 0 {
+		strings.write_string(&op_sb, ",\"team_id\":")
+		json_write_str(&op_sb, team_id)
+	}
+	if team_role := strings.trim_space(json_obj_str(args, "team_role", "")); len(team_role) > 0 {
+		strings.write_string(&op_sb, ",\"team_role\":")
+		json_write_str(&op_sb, team_role)
+	}
+	if task := strings.trim_space(json_obj_str(args, "task", "")); len(task) > 0 {
+		strings.write_string(&op_sb, ",\"task\":")
+		json_write_str(&op_sb, task)
+	}
 	remote_chat_target_write(&op_sb, Remote_Chat_Target{host = host})
 	strings.write_byte(&op_sb, '}')
 
@@ -2295,6 +2328,8 @@ mcp_dispatch_tool :: proc(
 		return mcp_tool_delete_schedule(srv, args, allocator)
 	case "diri_agent_defaults":
 		return mcp_tool_agent_defaults(srv, args, allocator)
+	case "diri_team": // team_workflow.odin
+		return mcp_tool_team(srv, args, allocator)
 	}
 	return fmt.aprintf("Unknown Diri MCP tool: %s", tool_name, allocator = allocator), true
 }
@@ -2393,7 +2428,7 @@ mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 		`{"name":"diri_open_browser","description":"Open a live browser tab in Diri, in a split pane or on its own.","inputSchema":{"type":"object","properties":{"url":{"type":"string"},"split":{"type":"string","enum":["right","left","bottom","none"],"description":"Default: right."},"title":{"type":"string"},"target_session_id":{"type":"string","description":"Session to split beside. Default: the calling session."}},"required":["url"]}},` +
 		`{"name":"diri_notes_list","description":"List notes: IDs, titles, projects, last editor.","inputSchema":{"type":"object","properties":{"project_path":{"type":"string","description":"Filter by project path or title."}}}},` +
 		`{"name":"diri_notes_read","description":"Read a note as blocks (with block IDs) and Markdown.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"}},"required":["note_id"]}},` +
-		`{"name":"diri_notes_create","description":"Create a note from Markdown or typed blocks, and show it beside the user. Block types: paragraph, heading_1..3, bulleted_list, numbered_list, todo_item, toggle, quote, callout, code_block, divider, table, math_equation.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"icon":{"type":"string","description":"Emoji or icon name."},"project_path":{"type":"string"},"markdown":{"type":"string"},"blocks":{"type":"array","description":"[{type, text, detail, lang, icon, checked, indent}]"},"open_in_split":{"type":"string","enum":["right","left","bottom","tab","none"],"description":"Default: right."}},"required":["title"]}},` +
+		`{"name":"diri_notes_create","description":"Create a note from Markdown or typed blocks beside the user.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"icon":{"type":"string"},"project_path":{"type":"string"},"markdown":{"type":"string"},"blocks":{"type":"array","description":"[{type, text, detail, lang, icon, checked, indent}]"},"open_in_split":{"type":"string","enum":["right","left","bottom","tab","none"],"description":"Default: right."}},"required":["title"]}},` +
 		`{"name":"diri_notes_append","description":"Add Markdown or typed blocks to a note.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"markdown":{"type":"string"},"blocks":{"type":"array","description":"[{type, text, detail, lang, icon, checked, indent}]"},"after_block_id":{"type":"string","description":"Insert after this block (default: at the end)."}},"required":["note_id"]}},` +
 		`{"name":"diri_notes_update_block","description":"Change one block of a note, or the note's title.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"block_id":{"type":"string"},"type":{"type":"string"},"text":{"type":"string"},"checked":{"type":"boolean","description":"For todo_item."},"lang":{"type":"string","description":"For code_block."},"detail":{"type":"string","description":"For toggle."},"icon":{"type":"string","description":"For callout."},"title":{"type":"string","description":"New note title."}},"required":["note_id","block_id"]}},` +
 		`{"name":"diri_notes_delete_block","description":"Delete one block of a note.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"block_id":{"type":"string"}},"required":["note_id","block_id"]}},` +
@@ -2401,12 +2436,13 @@ mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 		`{"name":"diri_events_log","description":"Recent events and what happened to each.","inputSchema":{"type":"object","properties":{"limit":{"type":"integer","description":"Default 30."},"source":{"type":"string","description":"Only this source."},"outcome":{"type":"string","description":"Only this outcome."}}}},` +
 		`{"name":"diri_events_replay","description":"Run a past event through the routes again.","inputSchema":{"type":"object","properties":{"log_id":{"type":"string","description":"From diri_events_log."}},"required":["log_id"]}},` +
 		MCPX_TOOLS_JSON + `,` +
-		`{"name":"diri_events_reply","description":"Reply outside Diri (Slack, GitHub, Linear, or webhook). Waits for user OK on untrusted events.","inputSchema":{"type":"object","properties":{"action_kind":{"type":"string","enum":["slack_reply","github_comment","linear_comment","webhook_post"]},"source_name":{"type":"string","description":"Source holding credentials."},"target_label":{"type":"string","description":"Destination label, e.g. Slack #eng-bugs."},"channel_or_url":{"type":"string","description":"Slack channel ID, GitHub comments URL, or webhook URL."},"thread_ts_or_ref":{"type":"string","description":"Slack thread_ts, GitHub repo#num, or Linear issue ID."},"text":{"type":"string"},"thread_id":{"type":"string","description":"Default: calling session."}},"required":["text"]}}` +
+		`{"name":"diri_events_reply","description":"Reply outside Diri (Slack, GitHub, Linear, or webhook). Waits for user OK on untrusted events.","inputSchema":{"type":"object","properties":{"action_kind":{"type":"string","enum":["slack_reply","github_comment","linear_comment","webhook_post"]},"source_name":{"type":"string"},"target_label":{"type":"string"},"channel_or_url":{"type":"string"},"thread_ts_or_ref":{"type":"string"},"text":{"type":"string"},"thread_id":{"type":"string"}},"required":["text"]}}` +
 		`,` + SCHED_MCP_TOOLS_JSON + // schedules_mcp.odin
 		`,` + EVENTS_MCP_TOOLS_JSON + // events_mcp.odin
 		`,` + FAM_MCP_TOOLS_JSON + // term_family.odin
 		`,` + SETUP_MCP_TOOLS_JSON + // setup_card.odin
 		`,{"name":"diri_agent_defaults","description":"Get or set per-agent default model, effort, and CLI args.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","enum":["claude","codex","gemini"]},"default_model":{"type":"string"},"effort":{"type":"string"},"extra_args":{}}}}` +
+		`,` + TEAM_MCP_TOOL_JSON + // team_workflow.odin
 		`]}`
 	return strings.clone(TOOLS_JSON, allocator)
 }

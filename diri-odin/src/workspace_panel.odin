@@ -273,6 +273,7 @@ workspace_collect_session_artifacts :: proc(
 	a := &app.agents[agent_idx]
 
 	if row_kind(a) == .Chat {
+		artifacts_append_for_session(agent_id(a), out, &cnt)
 		if st := app_store_thread_for_agent(app, agent_idx); st != nil {
 			// Scan newest messages first so latest links appear at top!
 			for mi := len(st.messages) - 1; mi >= 0 && cnt < MAX_CAPTURED_ARTIFACTS; mi -= 1 {

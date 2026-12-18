@@ -27,14 +27,35 @@ Diff_Comment :: struct {
 
 @(private = "file")
 Diff_Comment_File :: struct {
-	version:  int,
-	comments: []Diff_Comment,
+	version:           int,
+	comments:          []Diff_Comment,
+	// Additive worktree review status (omitted in older v1 files; defaults to "pending")
+	review_status:     string,
+	review_round:      int,
+	review_updated_at: i64,
+	worktree_path:     string,
 }
 
 Diff_Comment_Store :: struct {
-	key:      string, // file key (ref-safe thread id, or "cwd-<hash>")
-	comments: [dynamic]Diff_Comment,
-	dir:      string, // override for tests; empty means ~/.diri-odin/diff-comments
+	key:               string, // file key (ref-safe thread id, or "cwd-<hash>")
+	comments:          [dynamic]Diff_Comment,
+	dir:               string, // override for tests; empty means ~/.diri-odin/diff-comments
+	review_status:     string, // "pending" | "in_review" | "changes_requested" | "approved" | "merged"
+	review_round:      int,
+	review_updated_at: i64,
+	worktree_path:     string,
+}
+
+diff_review_status_normalize :: proc(raw: string) -> (string, bool) {
+	s := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
+	switch s {
+	case "", "pending":       return "pending", true
+	case "in_review":         return "in_review", true
+	case "changes_requested": return "changes_requested", true
+	case "approved":          return "approved", true
+	case "merged":            return "merged", true
+	}
+	return "", false
 }
 
 g_diff_comments: Diff_Comment_Store
@@ -56,8 +77,15 @@ dc_free_comment :: proc(c: ^Diff_Comment) {
 diff_comments_clear :: proc(s: ^Diff_Comment_Store) {
 	for &c in s.comments do dc_free_comment(&c)
 	clear(&s.comments)
-	delete(s.key, dc_heap())
+	a := dc_heap()
+	delete(s.key, a)
 	s.key = ""
+	delete(s.review_status, a)
+	s.review_status = ""
+	delete(s.worktree_path, a)
+	s.worktree_path = ""
+	s.review_round = 0
+	s.review_updated_at = 0
 }
 
 // File key for a thread (or a bare work tree when the pane has no thread).
@@ -98,6 +126,16 @@ diff_comments_load :: proc(s: ^Diff_Comment_Store, key: string) {
 	root, _ := store_open(.Diff_Comments, dc_path(s))
 	comments, _ := root["comments"].(json.Array)
 	a := dc_heap()
+	if rs := json_obj_str(root, "review_status"); len(rs) > 0 {
+		if norm, ok := diff_review_status_normalize(rs); ok {
+			s.review_status = strings.clone(norm, a)
+		}
+	}
+	s.review_round = max(0, json_obj_int(root, "review_round"))
+	s.review_updated_at = json_obj_i64(root, "review_updated_at")
+	if wt := json_obj_str(root, "worktree_path"); len(wt) > 0 {
+		s.worktree_path = strings.clone(wt, a)
+	}
 	for cv in comments {
 		o := cv.(json.Object) or_continue
 		path, text, line := json_obj_str(o, "path"), json_obj_str(o, "text"), json_obj_int(o, "line_start")
@@ -119,7 +157,14 @@ diff_comments_save :: proc(s: ^Diff_Comment_Store) -> bool {
 		dir = fmt.tprintf("%s/diff-comments", base)
 	}
 	diri_posix_mkdir_0700(strings.clone_to_cstring(dir, context.temp_allocator))
-	f := Diff_Comment_File{version = STORE_VERSION[.Diff_Comments], comments = s.comments[:]}
+	f := Diff_Comment_File{
+		version           = STORE_VERSION[.Diff_Comments],
+		comments          = s.comments[:],
+		review_status     = len(s.review_status) > 0 ? s.review_status : "pending",
+		review_round      = s.review_round,
+		review_updated_at = s.review_updated_at,
+		worktree_path     = s.worktree_path,
+	}
 	data, merr := json.marshal(f, {pretty = true}, context.temp_allocator)
 	if merr != nil do return false
 	path := dc_path(s)
@@ -137,7 +182,35 @@ diff_comments_add :: proc(s: ^Diff_Comment_Store, path: string, side: u8, a, b: 
 		text = strings.clone(strings.trim_space(text), al), snippet = strings.clone(snippet, al),
 		created = diri_now_unix(),
 	})
+	if len(s.review_status) == 0 || s.review_status == "pending" {
+		delete(s.review_status, al)
+		s.review_status = strings.clone("in_review", al)
+		s.review_updated_at = diri_now_unix()
+	}
 	_ = diff_comments_save(s)
+}
+
+diff_comments_effective_review_status :: proc(s: ^Diff_Comment_Store) -> string {
+	if s == nil do return "pending"
+	if len(s.review_status) > 0 do return s.review_status
+	if diff_comments_unsent(s) > 0 do return "in_review"
+	return "pending"
+}
+
+diff_comments_set_review_status :: proc(s: ^Diff_Comment_Store, raw_status: string, worktree_path := "") -> bool {
+	if s == nil do return false
+	norm, ok := diff_review_status_normalize(raw_status)
+	if !ok do return false
+	al := dc_heap()
+	delete(s.review_status, al)
+	s.review_status = strings.clone(norm, al)
+	s.review_updated_at = diri_now_unix()
+	if len(strings.trim_space(worktree_path)) > 0 {
+		delete(s.worktree_path, al)
+		s.worktree_path = strings.clone(strings.trim_right(strings.trim_space(worktree_path), "/"), al)
+	}
+	_ = diff_comments_save(s)
+	return true
 }
 
 diff_comments_remove :: proc(s: ^Diff_Comment_Store, idx: int) {
@@ -190,7 +263,17 @@ diff_comments_prompt :: proc(s: ^Diff_Comment_Store, scope_label: string, alloca
 }
 
 diff_comments_mark_sent :: proc(s: ^Diff_Comment_Store) {
+	had_unsent := diff_comments_unsent(s) > 0
 	for &c in s.comments do c.sent = true
+	if had_unsent {
+		al := dc_heap()
+		s.review_round += 1
+		if len(s.review_status) == 0 || s.review_status == "pending" || s.review_status == "in_review" {
+			delete(s.review_status, al)
+			s.review_status = strings.clone("changes_requested", al)
+		}
+		s.review_updated_at = diri_now_unix()
+	}
 	_ = diff_comments_save(s)
 }
 

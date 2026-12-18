@@ -485,6 +485,7 @@ when NATIVE_PLATFORM {
 		diri_uds_connect           :: proc(path: cstring) -> i32 ---
 		diri_uds_listen            :: proc(path: cstring) -> i32 ---
 		diri_uds_accept            :: proc(listen_fd: i32) -> i32 ---
+		diri_uds_verify_owner      :: proc(path: cstring) -> i32 ---
 		diri_fd_close              :: proc(fd: i32) ---
 		diri_fd_read_nonblock      :: proc(fd: i32, buf: [^]u8, cap: i32) -> i32 ---
 		diri_fd_read_stream        :: proc(fd: i32, buf: [^]u8, cap: i32, wait_ms: i32) -> i32 --- // daemon_posix.c

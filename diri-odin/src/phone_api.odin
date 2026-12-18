@@ -16,7 +16,7 @@ import "core:unicode/utf8"
 // The routes. The shapes the shipped app decodes are Diri 1.0's (diri-web/src/api.rs, terminal.rs);
 // everything under "features" in /api/health was added for Odin and older apps never ask for it.
 
-PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream"]`
+PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","artifacts","review"]`
 
 phone_body_limit :: proc(r: ^Phone_Request) -> int {
 	if r.method == .Post && r.seg_count == 2 && r.segs[0] == "api" && r.segs[1] == "upload" do return PHONE_UPLOAD_MAX
@@ -95,6 +95,10 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 			return
 		}
 	}
+	if len(s) == 3 && s[1] == "artifacts" && get {
+		phone_artifact_get(r, res, s[2])
+		return
+	}
 	if s[1] != "session" || len(s) < 4 {
 		not_found(r, res)
 		return
@@ -108,6 +112,8 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 	if len(s) == 4 {
 		switch s[3] {
 		case "preview":    if get {phone_preview_list(res, id, surface); return} // phone_preview.odin
+		case "artifacts":  if get {phone_session_artifacts(res, id); return} // artifacts_store.odin
+		case "review":     if get {phone_session_review(res, id); return} // worktree_workflow.odin
 		case "grid", "screen": if get {screen(id, surface, s[3] == "grid", res); return}
 		case "stream":     if get {stream(c, r, res, id, surface); return}
 		case "history":    if get {history(r, res, id, surface); return}
@@ -1479,4 +1485,93 @@ phone_attachment :: proc(res: ^Phone_Response, id, mid, n: string) {
 	defer delete(q.path)
 	if len(q.path) == 0 do phone_error(res, 404, "no such picture")
 	else do phone_send_image(res, q.path)
+}
+
+// Published artifacts & worktree review status for Phone / Remote clients.
+@(private = "file")
+Phone_Json_Reply :: struct {
+	id:   string,
+	json: string, // heap
+	raw:  bool,
+	mime: string, // heap
+	found: bool,
+}
+
+@(private = "file")
+phone_session_artifacts :: proc(res: ^Phone_Response, id: string) {
+	q := Phone_Json_Reply{id = id}
+	ok := phone_on_main(&q, proc(d: ^Daemon, q: ^Phone_Json_Reply) {
+		artifact_store_ensure_loaded(&d.artifacts)
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `{"version":1,"artifacts":[`)
+		emitted := 0
+		for &it in d.artifacts.items {
+			if it.session_id != q.id do continue
+			if emitted > 0 do strings.write_byte(&sb, ',')
+			artifact_write_json(&sb, &it)
+			emitted += 1
+		}
+		fmt.sbprintf(&sb, `],"count":%d}`, emitted)
+		q.json = strings.clone(strings.to_string(sb))
+		q.found = true
+	})
+	defer delete(q.json)
+	if !ok { phone_unavailable(res); return }
+	phone_ok(res, q.json)
+}
+
+@(private = "file")
+phone_artifact_get :: proc(r: ^Phone_Request, res: ^Phone_Response, art_id: string) {
+	raw_q, has_raw := phone_query(r, "raw")
+	want_raw := has_raw && (raw_q == "1" || raw_q == "true")
+	q := Phone_Json_Reply{id = art_id, raw = want_raw}
+	ok := phone_on_main(&q, proc(d: ^Daemon, q: ^Phone_Json_Reply) {
+		artifact_store_ensure_loaded(&d.artifacts)
+		idx := artifact_find(&d.artifacts, q.id)
+		if idx < 0 do return
+		a := &d.artifacts.items[idx]
+		q.found = true
+		if q.raw {
+			body, mime, rok := artifact_read_content(a, context.temp_allocator)
+			if rok {
+				q.json = strings.clone(body)
+				q.mime = strings.clone(mime)
+			} else {
+				q.found = false
+			}
+			return
+		}
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `{"version":1,"artifact":`)
+		artifact_write_json(&sb, a)
+		strings.write_byte(&sb, '}')
+		q.json = strings.clone(strings.to_string(sb))
+	})
+	defer {
+		delete(q.json)
+		delete(q.mime)
+	}
+	if !ok { phone_unavailable(res); return }
+	if !q.found { phone_error(res, 404, "no such artifact"); return }
+	phone_ok(res, q.json)
+	if want_raw && len(q.mime) > 0 do res.ctype = strings.clone(q.mime, context.temp_allocator)
+}
+
+@(private = "file")
+phone_session_review :: proc(res: ^Phone_Response, id: string) {
+	q := Phone_Json_Reply{id = id}
+	ok := phone_on_main(&q, proc(d: ^Daemon, q: ^Phone_Json_Reply) {
+		cwd := ""
+		if ti := store_find_thread(&d.state, q.id); ti >= 0 do cwd = d.state.threads[ti].cwd
+		rev := worktree_review_inspect(q.id, cwd, &d.teams)
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `{"version":1,"review":`)
+		worktree_review_write_json(&sb, &rev)
+		strings.write_byte(&sb, '}')
+		q.json = strings.clone(strings.to_string(sb))
+		q.found = true
+	})
+	defer delete(q.json)
+	if !ok { phone_unavailable(res); return }
+	phone_ok(res, q.json)
 }
