@@ -10,6 +10,8 @@
 //   - After IDLE_RELEASE_FRAMES consecutive frames without blur regions, strip textures are dropped.
 #import <Metal/Metal.h>
 #include <math.h>
+#include <os/lock.h>
+#include <stdatomic.h>
 #include <string.h>
 #include "composer_blur_bridge.h"
 #include "../build/composer_blur_src.h"
@@ -65,7 +67,8 @@ static int32_t g_idle_frames = 0;
 static id<MTLRenderPipelineState> g_pipe_down = nil;
 static id<MTLRenderPipelineState> g_pipe_axis = nil;
 static id<MTLRenderPipelineState> g_pipe_comp = nil;
-static bool g_pipes_tried = false;
+static os_unfair_lock g_pipe_lock = OS_UNFAIR_LOCK_INIT;
+static _Atomic int g_pipes_state = 0; // 0 = uninitialized, 1 = ready, -1 = failed
 
 static id<MTLTexture> g_tex_a[DIRI_COMPOSER_BLUR_MAX];
 static id<MTLTexture> g_tex_h[DIRI_COMPOSER_BLUR_MAX];
@@ -144,42 +147,59 @@ static id<MTLTexture> ensure_tex(id<MTLDevice> dev, id<MTLTexture> cur, NSUInteg
 }
 
 void diri_cblur_prepare(id<MTLDevice> dev) {
-    if (g_pipes_tried || !dev) return;
-    g_pipes_tried = true;
+    if (!dev || atomic_load_explicit(&g_pipes_state, memory_order_acquire) != 0) return;
+    os_unfair_lock_lock(&g_pipe_lock);
+    if (atomic_load_explicit(&g_pipes_state, memory_order_relaxed) != 0) {
+        os_unfair_lock_unlock(&g_pipe_lock);
+        return;
+    }
+    int final_state = -1;
     dispatch_data_t data = dispatch_data_create(DIRI_CBLUR_METALLIB, DIRI_CBLUR_METALLIB_LEN, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
     id<MTLLibrary> lib = [dev newLibraryWithData:data error:NULL];
-    if (!lib) return;
+    if (lib) {
+        id<MTLFunction> pass_vs = [lib newFunctionWithName:@"cblur_pass_vs"];
+        id<MTLFunction> down_fs = [lib newFunctionWithName:@"cblur_down_fs"];
+        id<MTLFunction> axis_fs = [lib newFunctionWithName:@"cblur_axis_fs"];
+        id<MTLFunction> comp_vs = [lib newFunctionWithName:@"cblur_comp_vs"];
+        id<MTLFunction> comp_fs = [lib newFunctionWithName:@"cblur_comp_fs"];
+        if (pass_vs && down_fs && axis_fs && comp_vs && comp_fs) {
+            MTLRenderPipelineDescriptor *pd_down = [[MTLRenderPipelineDescriptor alloc] init];
+            pd_down.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            pd_down.vertexFunction = pass_vs;
+            pd_down.fragmentFunction = down_fs;
 
-    id<MTLFunction> pass_vs = [lib newFunctionWithName:@"cblur_pass_vs"];
-    id<MTLFunction> down_fs = [lib newFunctionWithName:@"cblur_down_fs"];
-    id<MTLFunction> axis_fs = [lib newFunctionWithName:@"cblur_axis_fs"];
-    id<MTLFunction> comp_vs = [lib newFunctionWithName:@"cblur_comp_vs"];
-    id<MTLFunction> comp_fs = [lib newFunctionWithName:@"cblur_comp_fs"];
-    if (!pass_vs || !down_fs || !axis_fs || !comp_vs || !comp_fs) return;
+            MTLRenderPipelineDescriptor *pd_axis = [[MTLRenderPipelineDescriptor alloc] init];
+            pd_axis.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            pd_axis.vertexFunction = pass_vs;
+            pd_axis.fragmentFunction = axis_fs;
 
-    MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
-    pd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            // Composite shader blends premultiplied blurred chat over the translucent sheet.
+            MTLRenderPipelineDescriptor *pd_comp = [[MTLRenderPipelineDescriptor alloc] init];
+            pd_comp.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            pd_comp.vertexFunction = comp_vs;
+            pd_comp.fragmentFunction = comp_fs;
+            pd_comp.colorAttachments[0].blendingEnabled = YES;
+            pd_comp.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
+            pd_comp.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            pd_comp.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+            pd_comp.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
 
-    pd.vertexFunction = pass_vs;
-    pd.fragmentFunction = down_fs;
-    g_pipe_down = [dev newRenderPipelineStateWithDescriptor:pd error:NULL];
-
-    pd.fragmentFunction = axis_fs;
-    g_pipe_axis = [dev newRenderPipelineStateWithDescriptor:pd error:NULL];
-
-    // Composite shader blends premultiplied blurred chat over the translucent sheet.
-    pd.vertexFunction = comp_vs;
-    pd.fragmentFunction = comp_fs;
-    pd.colorAttachments[0].blendingEnabled = YES;
-    pd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
-    pd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-    pd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
-    pd.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-    g_pipe_comp = [dev newRenderPipelineStateWithDescriptor:pd error:NULL];
+            MTLRenderPipelineDescriptor *descs[3] = { pd_down, pd_axis, pd_comp };
+            id<MTLRenderPipelineState> psos[3] = { nil, nil, nil };
+            if (diri_metal_build_cached_psos(dev, "cblur", DIRI_CBLUR_METALLIB, DIRI_CBLUR_METALLIB_LEN, descs, psos, 3)) {
+                g_pipe_down = psos[0];
+                g_pipe_axis = psos[1];
+                g_pipe_comp = psos[2];
+                final_state = 1;
+            }
+        }
+    }
+    atomic_store_explicit(&g_pipes_state, final_state, memory_order_release);
+    os_unfair_lock_unlock(&g_pipe_lock);
 }
 
 bool diri_os_composer_blur_ready(void) {
-    return !g_pipes_tried || (g_pipe_down != nil && g_pipe_axis != nil && g_pipe_comp != nil);
+    return atomic_load_explicit(&g_pipes_state, memory_order_acquire) != -1;
 }
 
 void diri_os_composer_blur_set(const DiriComposerBlurRegion *regions, int32_t count) {
@@ -245,7 +265,7 @@ bool diri_cblur_encode_prepasses(
     uint64_t tex_gen
 ) {
     if (g_region_count <= 0 || !dev || !quad_pipe || !quad_buf) return false;
-    if (!g_pipes_tried) diri_cblur_prepare(dev);
+    if (atomic_load_explicit(&g_pipes_state, memory_order_acquire) == 0) diri_cblur_prepare(dev);
     if (!g_pipe_down || !g_pipe_axis || !g_pipe_comp) return false;
     (void)backing_scale;
 

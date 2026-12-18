@@ -211,7 +211,7 @@ dterm_client_poll :: proc(ts: ^Term_Session, now_sec: f64) -> bool {
 		dterm_client_meta(ts, dark == 1 ? `{"dark":true}` : `{"dark":false}`)
 	}
 	got := false
-	buf: [16384]u8
+	buf: [65536]u8
 	for i in 0 ..< 256 {
 		if i > 0 && term_parse_budget_spent() { // the frame's parse budget (terminal_pty_read.odin); the first slice is always read
 			if diri_os_fd_pending(ts.master_fd) > 0 do term_parse_rest_later() // term_pump.odin
@@ -219,9 +219,18 @@ dterm_client_poll :: proc(ts: ^Term_Session, now_sec: f64) -> bool {
 		}
 		n := term_pty_read(ts.master_fd, term_parse_slice(buf[:]))
 		if n > 0 {
-			append(&ts.dterm_rx, ..buf[:n])
+			kn := int(n)
+			if len(ts.dterm_rx) == 0 {
+				off, g := dc_parse_frames(ts, buf[:kn], now_sec)
+				if g do got = true
+				if ts.master_fd >= 0 && off < kn do append(&ts.dterm_rx, ..buf[off:kn])
+			} else {
+				append(&ts.dterm_rx, ..buf[:kn])
+				if dc_frames(ts, now_sec) do got = true
+			}
+		} else if len(ts.dterm_rx) > 0 {
+			if dc_frames(ts, now_sec) do got = true
 		}
-		if dc_frames(ts, now_sec) do got = true
 		if n < 0 {
 			dc_lost(ts)
 			break
@@ -234,12 +243,23 @@ dterm_client_poll :: proc(ts: ^Term_Session, now_sec: f64) -> bool {
 // Applies every complete frame in dterm_rx.
 @(private = "file")
 dc_frames :: proc(ts: ^Term_Session, now_sec: f64) -> (got: bool) {
-	off := 0
+	off, g := dc_parse_frames(ts, ts.dterm_rx[:], now_sec)
+	got = g
+	if off > 0 && ts.master_fd >= 0 {
+		if off == len(ts.dterm_rx) do clear(&ts.dterm_rx)
+		else do remove_range(&ts.dterm_rx, 0, off)
+	}
+	return
+}
+
+// Applies every complete frame in `data` and returns the bytes consumed.
+@(private = "file")
+dc_parse_frames :: proc(ts: ^Term_Session, data: []u8, now_sec: f64) -> (off: int, got: bool) {
 	for {
-		kind, payload, used, ok, bad := dterm_frame_next(ts.dterm_rx[off:])
+		kind, payload, used, ok, bad := dterm_frame_next(data[off:])
 		if bad {
 			dc_lost(ts)
-			return
+			return 0, got
 		}
 		if !ok do break
 		off += used
@@ -276,7 +296,6 @@ dc_frames :: proc(ts: ^Term_Session, now_sec: f64) -> (got: bool) {
 			got = true
 		}
 	}
-	if off > 0 && ts.master_fd >= 0 do remove_range(&ts.dterm_rx, 0, off)
 	return
 }
 

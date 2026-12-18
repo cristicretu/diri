@@ -48,6 +48,15 @@ int32_t diri_glass_surface_count(void);
 const DiriGlassSurface *diri_glass_surface_at(int32_t idx);
 
 #ifdef __OBJC__
+bool diri_metal_build_cached_psos(
+    id<MTLDevice> dev,
+    const char *tag,
+    const unsigned char *metallib_bytes,
+    unsigned int metallib_len,
+    MTLRenderPipelineDescriptor * const *descs,
+    id<MTLRenderPipelineState> __strong *out_psos,
+    int count
+);
 void diri_glass_prepare_pipelines(id<MTLDevice> dev);
 void diri_glass_release(void);
 

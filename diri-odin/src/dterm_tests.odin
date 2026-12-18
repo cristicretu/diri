@@ -523,3 +523,45 @@ test_dterm_new_ids_are_unique :: proc(t: ^testing.T) {
 		uuids[u] = true
 	}
 }
+
+@(test)
+test_dterm_snapshot_rich_round_trip :: proc(t: ^testing.T) {
+	a := term_session_create(120, 40)
+	defer term_session_destroy(a)
+
+	// Mix repeated styles, truecolor fg/bg/underline, underline variants, wide CJK/emoji, and OSC-8 links.
+	for i in 0 ..< 2200 {
+		if i % 50 == 0 {
+			feed_str(a, fmt.tprintf("\x1b[38;2;%d;%d;%d;48;2;12;16;24;4:3;58;2;255;100;50m\x1b]8;;https://example.com/row/%d\x07link-%d 漢字 日本語\x1b]8;;\x07\x1b[0m plain-%d\r\n",
+				(i * 7) % 256, (i * 13) % 256, (i * 19) % 256, i, i, i))
+		} else if i % 7 == 0 {
+			feed_str(a, fmt.tprintf("\x1b[1;3;3%dmstyled row %d 🚀 wide テスト\x1b[0m\r\n", i % 8, i))
+		} else {
+			feed_str(a, fmt.tprintf("plain ascii log line %06d worker=04 latency_ms=0.42 status=ok\r\n", i))
+		}
+	}
+	feed_str(a, "\x1b[?1049h\x1b[2J\x1b[4;6H\x1b[4:2;35malt screen 漢字\x1b[0m")
+
+	buf := make([dynamic]u8, context.temp_allocator)
+	dterm_snapshot_encode(a, &buf, TERM_MAX_HYPERLINKS)
+
+	b := term_session_create(80, 24)
+	defer term_session_destroy(b)
+	testing.expect(t, dterm_snapshot_apply(b, buf[:]), "rich snapshot applies")
+	testing.expect(t, dterm_snapshots_equal(a, b), "rich snapshot byte-for-byte equal")
+	testing.expect_value(t, len(b.sb_lines), len(a.sb_lines))
+	testing.expect_value(t, len(b.hyperlinks), len(a.hyperlinks))
+	testing.expect_value(t, b.primary.cols, 120)
+	testing.expect_value(t, b.primary.rows, 40)
+
+	// Verify truncated payloads near the end (inside multi-byte char stream & runs) fail closed cleanly.
+	for trim in ([?]int{1, 2, 3, 7, 19, 127, len(buf) / 3}) {
+		if trim < len(buf) {
+			testing.expectf(t, !dterm_snapshot_apply(b, buf[:len(buf) - trim]), "truncated (-%d bytes) refused", trim)
+		}
+	}
+
+	// Re-apply valid snapshot after failed ones: must recover cleanly.
+	testing.expect(t, dterm_snapshot_apply(b, buf[:]), "recovers after rejected snapshots")
+	testing.expect(t, dterm_snapshots_equal(a, b), "identical after recovery")
+}
