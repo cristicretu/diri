@@ -15,6 +15,7 @@ import "core:strings"
 
 SBC_HIST :: 32
 ID_CLOSE_CONFIRM :: Widget_Id(189)
+SETTLE_ASK_FROM :: 5 // settling this many at once asks first, whatever the setting
 
 Sidebar_Close_State :: struct {
 	hist:    [SBC_HIST]Sbsel_Id, // sessions in the order they were last open, newest first
@@ -24,6 +25,7 @@ Sidebar_Close_State :: struct {
 	ids:     [MAX_AGENTS]Sbsel_Id,
 	ids_n:   int,
 	draft1:  int, // a draft instead, + 1
+	settle:  bool, // settle `ids` instead of closing them
 	ok_r:    Rect,
 	no_r:    Rect,
 }
@@ -173,12 +175,31 @@ sbc_close :: proc(app: ^App_State, ids: []Sbsel_Id) {
 	if len(ids) == 0 do return
 	if app.sbc.confirm {
 		app.sbc.ids_n = copy(app.sbc.ids[:], ids)
-		app.sbc.draft1 = 0
+		app.sbc.draft1, app.sbc.settle = 0, false
 		sbc_ask(app)
 		return
 	}
 	_ = sbsel_bulk_close(app, ids)
 	sbsel_clear(app)
+}
+
+// Settling `ids`: true when it is many and the question is up instead. The caller then leaves them, and the
+// selection, as they are. Sessions settled already do not count.
+sbc_settle_asks :: proc(app: ^App_State, ids: []Sbsel_Id) -> bool {
+	st := &app.sbc
+	live: [MAX_AGENTS]Sbsel_Id
+	n := 0
+	for &d in ids {
+		i := find_agent_idx_by_id(app, sbsel_id_str(&d))
+		if i < 0 || sbg_settled_now(app, i) do continue
+		live[n] = d
+		n += 1
+	}
+	if n < SETTLE_ASK_FROM do return false
+	st.ids_n = copy(st.ids[:], live[:n])
+	st.draft1, st.settle = 0, true
+	sbc_ask(app)
+	return true
 }
 
 // The project menu's Close all sessions, with the question on.
@@ -208,7 +229,7 @@ sbc_close_draft :: proc(app: ^App_State, i: int) {
 	if i < 0 || i >= MAX_HOME_DRAFTS || !app.home_drafts.d[i].used do return
 	if app.sbc.confirm && len(strings.trim_space(hd_text(&app.home_drafts.d[i]))) > 0 {
 		app.sbc.ids_n = 0
-		app.sbc.draft1 = i + 1
+		app.sbc.draft1, app.sbc.settle = i + 1, false
 		sbc_ask(app)
 		return
 	}
@@ -276,18 +297,20 @@ sbc_middle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) {
 	}
 }
 
-// ── Ask before closing ──────────────────────────────────────────────────────
+// ── Ask before closing, or settling many ──────────────────────────────────────────────────────
 
 Sbc_Str :: enum u8 {
 	Setting,
 	Title_One,
 	Title_Many,
 	Title_Draft,
+	Title_Settle,
 	Busy_One,
 	Busy_Some,
 	Cancel,
 	Close,
 	Discard,
+	Settle,
 }
 
 SBC_STRINGS := [Locale][Sbc_Str]string{
@@ -301,6 +324,8 @@ SBC_STRINGS := [Locale][Sbc_Str]string{
 		.Cancel      = "Cancel",
 		.Close       = "Close",
 		.Discard     = "Discard",
+		.Title_Settle = "Settle %d sessions?",
+		.Settle      = "Settle",
 	},
 	.ES = {
 		.Setting     = "Preguntar antes de cerrar una sesión",
@@ -312,6 +337,8 @@ SBC_STRINGS := [Locale][Sbc_Str]string{
 		.Cancel      = "Cancelar",
 		.Close       = "Cerrar",
 		.Discard     = "Descartar",
+		.Title_Settle = "¿Dar por resueltas %d sesiones?",
+		.Settle      = "Dar por resueltas",
 	},
 	.ZH = {
 		.Setting     = "关闭会话前询问",
@@ -323,6 +350,8 @@ SBC_STRINGS := [Locale][Sbc_Str]string{
 		.Cancel      = "取消",
 		.Close       = "关闭",
 		.Discard     = "丢弃",
+		.Title_Settle = "了结 %d 个会话？",
+		.Settle      = "了结",
 	},
 }
 
@@ -340,7 +369,7 @@ sbc_facts :: proc(app: ^App_State) -> (title, name: string, busy: int) {
 		if first < 0 do first = i
 		if row_working(&app.agents[i]) || resolve_agent_status(&app.agents[i]) == .Working do busy += 1
 	}
-	if st.ids_n > 1 do return fmt.tprintf(SBC_STRINGS[app.locale][.Title_Many], st.ids_n), "", busy
+	if st.ids_n > 1 do return fmt.tprintf(SBC_STRINGS[app.locale][st.settle ? .Title_Settle : .Title_Many], st.ids_n), "", busy
 	if first >= 0 do name = agent_title(&app.agents[first], app.locale)
 	return sbc_tr(app.locale, .Title_One), name, busy
 }
@@ -383,7 +412,7 @@ sbc_confirm_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, r: Rect, w
 		line := st.ids_n > 1 ? fmt.tprintf(SBC_STRINGS[app.locale][.Busy_Some], busy) : sbc_tr(app.locale, .Busy_One)
 		draw_text_ellipsized(dl, line, x, Rect{x, y, tw, 20}, tw, 13.0, th.text_secondary, .Regular)
 	}
-	ok := sbc_tr(app.locale, st.draft1 > 0 ? .Discard : .Close)
+	ok := sbc_tr(app.locale, st.draft1 > 0 ? .Discard : st.settle ? .Settle : .Close)
 	no := sbc_tr(app.locale, .Cancel)
 	ok_w := max(72, measure_text(ok, 12.5, .Regular) + 30)
 	no_w := max(72, measure_text(no, 12.5, .Regular) + 30)
@@ -403,7 +432,8 @@ sbc_confirm_yes :: proc(app: ^App_State) {
 		st.draft1 = 0
 		return
 	}
-	_ = sbsel_bulk_close(app, st.ids[:st.ids_n])
+	if st.settle do _ = sbsel_bulk_archive(app, st.ids[:st.ids_n]) // one ⌘Z brings them back
+	else do _ = sbsel_bulk_close(app, st.ids[:st.ids_n])
 	st.ids_n = 0
 	sbsel_clear(app)
 }

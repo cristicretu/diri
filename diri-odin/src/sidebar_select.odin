@@ -15,11 +15,14 @@ import "core:testing"
 //                session (Diri 1.0 sidebar_click), so ⌘-clicking one other row selects two
 //   ⇧-click      range from the anchor (else the open session) in visible order, across project folders;
 //                ⌘⇧ adds the range to the selection
-//   ⇧↑ / ⇧↓      moves the far end of that range; ⌘A selects every visible row; Esc clears
+//   ⇧↑ / ⇧↓      moves the far end of that range; Esc clears
+//   ⌘A           with rows selected, selects every visible row; with none it belongs to the text
 //   ⌫ / ⌘⌫       settles the selection (already settled rows are closed instead); one ⌘Z undoes it
 //
 // The keys act only while the sidebar has focus: from a press on one of its rows until a press
-// elsewhere or typed text. A lone ⌫ never reaches past a terminal or a composer with text in it.
+// elsewhere, typed text, or a key that edits the text instead (sbsel_handle_key). Opening a session is
+// a press on a row too, so until rows are selected on purpose the text has first claim on ⌘A, ⌫ and
+// ⇧↑ ⇧↓. A lone ⌫ never reaches past a terminal or a composer with text in it.
 // Bulk actions reuse the single-row procedures, so their semantics stay identical.
 
 Sbsel_Id :: struct {
@@ -828,17 +831,29 @@ sbsel_handle_key :: proc(app: ^App_State, sg: ^Sidebar_Geom, ev: Event, composer
 	#partial switch ev.key {
 	case .Up, .Down:
 		if !shift || cmd do return false
+		if st.count == 0 && !composer_empty { // selects in the draft
+			st.focus = false
+			return false
+		}
 		n := sbsel_extend(app, units[:nu], ev.key == .Up ? -1 : 1)
 		if n >= 0 do sbsel_scroll_to(app, sg, units[n])
 		return n >= 0
 	case .A:
 		if !cmd || shift do return false
+		if st.count == 0 { // selects the text; the ⌫ that follows must not settle anything
+			st.focus = false
+			return false
+		}
 		sbsel_select_all(app, units[:nu])
 		return true
 	case .Backspace, .Delete:
 		multi := sbsel_count_units(app, units[:nu]) >= 2
 		// A lone ⌫ never deletes text you meant to edit: not into a terminal or a composer with text.
-		if !multi && (typing_surface || !composer_empty) do return false
+		if !multi && (typing_surface || !composer_empty) {
+			st.focus = false // nor, held, the session once the text is gone
+			return false
+		}
+		if ev.phase & KEY_PHASE_REPEAT != 0 do return true // held, it would close what it just settled
 		ids: [MAX_AGENTS]Sbsel_Id
 		n := 0
 		if multi {
@@ -847,6 +862,7 @@ sbsel_handle_key :: proc(app: ^App_State, sg: ^Sidebar_Geom, ev: Event, composer
 			n, _ = sbsel_targets_for(app, units[:nu], o, ids[:])
 		}
 		if n == 0 do return false
+		if sbc_settle_asks(app, ids[:n]) do return true // sidebar_close.odin
 		sbsel_bulk_delete(app, ids[:n])
 		sbsel_clear(app)
 		return true
@@ -951,6 +967,10 @@ sbsel_ctx_run :: proc(app: ^App_State, act: Ctx_Action) -> bool {
 	st := &app.sbsel
 	if !st.ctx_bulk do return false
 	ids := st.ctx[:st.ctx_n]
+	if (act == .Archive_Session || act == .Settle_Session) && sbc_settle_asks(app, ids) {
+		st.ctx_bulk = false
+		return true // the selection stays while the question is up (sidebar_close.odin)
+	}
 	#partial switch act {
 	case .Open_In_Split:
 		_ = sbsel_open_in_split(app, ids)
@@ -1026,6 +1046,7 @@ sbsel_row_action :: proc(app: ^App_State, sg: ^Sidebar_Geom, ri, k: int, ar: Rec
 			sbsel_open_bulk_snooze(app, ar, true)
 			return true
 		}
+		if sbc_settle_asks(app, ids) do return true
 		sbsel_bulk_settle(app, ids, true)
 	}
 	sbsel_clear(app)

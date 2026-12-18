@@ -44,8 +44,8 @@ After you click a row in the sidebar:
 | --- | --- |
 | <kbd>⌘</kbd>-click, <kbd>⇧</kbd>-click | Select several |
 | <kbd>⇧</kbd><kbd>↑</kbd> or <kbd>⇧</kbd><kbd>↓</kbd> | Extend the selection |
-| <kbd>⌘</kbd><kbd>A</kbd> | Select all |
-| <kbd>⌫</kbd> | Settle, or close if already settled |
+| <kbd>⌘</kbd><kbd>A</kbd> | With rows selected, select all |
+| <kbd>⌫</kbd> | Settle, or close if already settled. Asks first for five or more |
 | <kbd>⌘</kbd><kbd>Z</kbd> | Undo |
 
 ## Write a message
