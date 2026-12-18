@@ -15,6 +15,7 @@ import "core:strings"
 
 NOTE_UNDO_MAX :: 64
 NOTE_PRESS_SLOP :: f32(4.0)
+NOTE_PASTE_MAX :: 256 * 1024
 
 Note_Block_At :: struct {
 	idx:     int,
@@ -362,13 +363,187 @@ note_bsel_move_to :: proc(ed: ^Note_Editor_State, lo, hi, new_lo: int, keep_sele
 	return true
 }
 
+// Replaces blocks lo..=hi (or inserts at lo when hi < lo) with clones of `src`, returning one undo step.
+note_group_replace :: proc(doc: ^Note_Doc, lo, hi: int, src: []Note_Block) -> (e: Note_Undo_Entry, first_idx, last_idx: int) {
+	if doc == nil || len(src) == 0 do return {}, -1, -1
+	ins_at := clamp(lo, 0, len(doc.blocks))
+	if hi >= lo && lo >= 0 && hi < len(doc.blocks) {
+		for i in lo ..= hi do append(&e.before, note_block_at(doc, i))
+		for i := hi; i >= lo; i -= 1 {
+			note_block_destroy(&doc.blocks[i])
+			ordered_remove(&doc.blocks, i)
+		}
+	}
+	for &b, k in src {
+		cp := note_block_clone(&b)
+		delete(cp.id)
+		cp.id = note_next_block_id(doc)
+		inject_at(&doc.blocks, ins_at + k, cp)
+		append(&e.after, note_block_at(doc, ins_at + k))
+	}
+	doc.updated_at = diri_now_unix()
+	return e, ins_at, ins_at + len(src) - 1
+}
+
+note_clipboard_text :: proc(allocator := context.temp_allocator) -> string {
+	n := int(diri_os_clipboard_text_len())
+	if n <= 0 do return ""
+	buf := make([]u8, min(n, NOTE_PASTE_MAX) + 1, allocator)
+	got := int(diri_os_clipboard_get(raw_data(buf), i32(len(buf))))
+	if got <= 0 do return ""
+	return string(buf[:got])
+}
+
+@(private = "file")
+note_parse_paste_blocks :: proc(clip: string, plain: bool) -> (tmp: Note_Doc) {
+	if len(clip) == 0 do return
+	if plain {
+		lines := strings.split_lines(clip, context.temp_allocator)
+		for ln in lines {
+			_ = note_insert_block(&tmp, len(tmp.blocks), .Paragraph, ln)
+		}
+		if len(tmp.blocks) == 0 {
+			_ = note_insert_block(&tmp, 0, .Paragraph, clip)
+		}
+		return
+	}
+	note_doc_from_markdown(&tmp, clip)
+	if len(tmp.blocks) == 0 {
+		_ = note_insert_block(&tmp, 0, .Paragraph, clip)
+	}
+	return
+}
+
+@(private = "file")
+note_focus_after_paste :: proc(ed: ^Note_Editor_State, idx: int, cursor_pos: int = -1) {
+	if idx < 0 || idx >= len(ed.doc.blocks) do return
+	if ed.doc.blocks[idx].kind == .Divider {
+		note_bsel_set(ed, idx, idx)
+	} else {
+		note_focus_block(ed, idx, false, cursor_pos)
+	}
+}
+
 note_bsel_copy :: proc(ed: ^Note_Editor_State) -> bool {
 	lo, hi, ok := note_bsel_range(ed)
 	if !ok do return false
 	md := note_blocks_markdown(&ed.doc, lo, hi)
-	when ODIN_OS == .Darwin {
-		if len(md) > 0 do diri_os_clipboard_set(raw_data(md), i32(len(md)))
+	if len(md) > 0 do diri_os_clipboard_set(raw_data(md), i32(len(md)))
+	return true
+}
+
+note_bsel_paste :: proc(ed: ^Note_Editor_State, clip: string, plain: bool, elapsed_sec: f64) -> bool {
+	lo, hi, ok := note_bsel_range(ed)
+	if !ok || len(clip) == 0 do return false
+	tmp := note_parse_paste_blocks(clip, plain)
+	defer note_doc_destroy(&tmp)
+	if len(tmp.blocks) == 0 do return false
+	note_commit_active_field(ed)
+	ed.active_block_idx = -1
+	note_bsel_clear(ed)
+	e, _, last_idx := note_group_replace(&ed.doc, lo, hi, tmp.blocks[:])
+	if !note_apply_entry(ed, e, elapsed_sec) do return false
+	note_focus_after_paste(ed, last_idx, -1)
+	return true
+}
+
+note_paste_unfocused :: proc(ed: ^Note_Editor_State, clip: string, plain: bool, elapsed_sec: f64) -> bool {
+	if ed == nil || !ed.loaded || len(clip) == 0 do return false
+	tmp := note_parse_paste_blocks(clip, plain)
+	defer note_doc_destroy(&tmp)
+	if len(tmp.blocks) == 0 do return false
+	lo := len(ed.doc.blocks)
+	hi := -1
+	if len(ed.doc.blocks) == 1 && ed.doc.blocks[0].kind == .Paragraph && len(ed.doc.blocks[0].text) == 0 {
+		lo, hi = 0, 0
 	}
+	e, _, last_idx := note_group_replace(&ed.doc, lo, hi, tmp.blocks[:])
+	if !note_apply_entry(ed, e, elapsed_sec) do return false
+	note_focus_after_paste(ed, last_idx, -1)
+	return true
+}
+
+note_paste_multiline_into_block :: proc(ed: ^Note_Editor_State, clip: string, elapsed_sec: f64) -> bool {
+	i := ed.active_block_idx
+	if ed == nil || !ed.loaded || i < 0 || i >= len(ed.doc.blocks) || len(clip) == 0 do return false
+	tmp := note_parse_paste_blocks(clip, false)
+	defer note_doc_destroy(&tmp)
+	if len(tmp.blocks) == 0 do return false
+
+	note_commit_active_field(ed)
+	f := &ed.active_field
+	s := field_str(f)
+	lo_sel, hi_sel, has_sel := field_sel_range(f)
+	left := strings.clone(has_sel ? s[:lo_sel] : s[:field_cursor(f)], context.temp_allocator)
+	right := strings.clone(has_sel ? s[hi_sel:] : s[field_cursor(f):], context.temp_allocator)
+
+	// Single plain paragraph pasted mid-text stays inline in the current block.
+	if len(tmp.blocks) == 1 && tmp.blocks[0].kind == .Paragraph && (len(left) > 0 || len(right) > 0) {
+		if field_append_text(f, tmp.blocks[0].text, allow_newlines = false) {
+			note_commit_active_field(ed)
+			note_mark_dirty(ed, elapsed_sec)
+			return true
+		}
+		return false
+	}
+
+	b := &ed.doc.blocks[i]
+	repl := make([dynamic]Note_Block, 0, len(tmp.blocks) + 2)
+	defer {
+		for &rb in repl do note_block_destroy(&rb)
+		delete(repl)
+	}
+
+	if len(left) > 0 {
+		if tmp.blocks[0].kind == .Paragraph {
+			first := note_block_clone(b)
+			delete(first.text)
+			first.text = strings.concatenate({left, tmp.blocks[0].text})
+			append(&repl, first)
+			for k in 1 ..< len(tmp.blocks) do append(&repl, note_block_clone(&tmp.blocks[k]))
+		} else {
+			first := note_block_clone(b)
+			delete(first.text)
+			first.text = strings.clone(left)
+			append(&repl, first)
+			for k in 0 ..< len(tmp.blocks) do append(&repl, note_block_clone(&tmp.blocks[k]))
+		}
+	} else if b.kind != .Paragraph && len(tmp.blocks) == 1 && tmp.blocks[0].kind == .Paragraph {
+		only := note_block_clone(b)
+		delete(only.text)
+		only.text = strings.clone(tmp.blocks[0].text)
+		append(&repl, only)
+	} else {
+		for k in 0 ..< len(tmp.blocks) do append(&repl, note_block_clone(&tmp.blocks[k]))
+	}
+
+	caret_pos := -1
+	if len(right) > 0 && len(repl) > 0 {
+		last := &repl[len(repl) - 1]
+		can_merge := last.kind != .Divider && last.kind != .Code_Block && last.kind != .Table && last.kind != .Math_Equation
+		if can_merge {
+			caret_pos = len(last.text)
+			joined := strings.concatenate({last.text, right})
+			delete(last.text)
+			last.text = joined
+		} else {
+			tail := Note_Block{
+				id     = strings.clone(""),
+				kind   = .Paragraph,
+				text   = strings.clone(right),
+				detail = strings.clone(""),
+				lang   = strings.clone(""),
+				icon   = strings.clone(""),
+			}
+			append(&repl, tail)
+			caret_pos = 0
+		}
+	}
+
+	ed.active_block_idx = -1
+	e, _, last_idx := note_group_replace(&ed.doc, i, i, repl[:])
+	if !note_apply_entry(ed, e, elapsed_sec) do return false
+	note_focus_after_paste(ed, last_idx, caret_pos)
 	return true
 }
 
@@ -411,8 +586,9 @@ note_editor_undo :: proc(ed: ^Note_Editor_State, redo: bool, elapsed_sec: f64) -
 
 // ── Keyboard ─────────────────────────────────────────────────────────────────
 
-// Keys that act on selected blocks, plus the two ways into a selection from text: Esc selects the
-// block being edited, and ⌘A on an already fully selected (or empty) block selects every block.
+// Keys that act on selected blocks, plus the ways into a selection from text: Esc selects the
+// block being edited; ⌘A / Ctrl+A selects the whole document from regular lines (or when nothing
+// is focused), and expands on the second press from contained fields (title, code, table, equation).
 note_bsel_handle_key :: proc(ed: ^Note_Editor_State, ev: Event, elapsed_sec: f64) -> bool {
 	if ev.kind != .Key_Down && ev.kind != .Text do return ed.blk.sel_active && ev.kind == .IME_Marked
 	has_cmd := (ev.mods & MOD_CMD) != 0
@@ -421,19 +597,37 @@ note_bsel_handle_key :: proc(ed: ^Note_Editor_State, ev: Event, elapsed_sec: f64
 	n := len(ed.doc.blocks)
 
 	if !ed.blk.sel_active {
-		if ev.kind != .Key_Down || ed.editing_title || ed.slash.open do return false
-		if ed.active_block_idx < 0 || ed.active_block_idx >= n do return false
-		if ev.key == .Escape && !has_cmd {
-			note_bsel_set(ed, ed.active_block_idx, ed.active_block_idx)
-			return true
-		}
-		if has_cmd && !has_alt && ev.key == .A {
+		if ev.kind != .Key_Down || ed.slash.open do return false
+		if has_cmd && !has_alt && !has_shift && ev.key == .A {
+			if ed.editing_title {
+				slo, shi, has_sel := field_sel_range(&ed.title_field)
+				if n > 0 && (ed.title_field.len == 0 || (has_sel && slo == 0 && shi == ed.title_field.len)) {
+					note_bsel_set(ed, 0, n - 1)
+					return true
+				}
+				return false
+			}
+			if ed.active_block_idx < 0 || ed.active_block_idx >= n {
+				if n > 0 {
+					note_bsel_set(ed, 0, n - 1)
+					return true
+				}
+				return false
+			}
+			b := &ed.doc.blocks[ed.active_block_idx]
 			f := &ed.active_field
 			slo, shi, has_sel := field_sel_range(f)
-			if f.len == 0 || (has_sel && slo == 0 && shi == f.len) {
+			contained := note_block_is_multiline_enter(b, ed.editing_detail) || n <= 1
+			if !contained || f.len == 0 || (has_sel && slo == 0 && shi == f.len) {
 				note_bsel_set(ed, 0, n - 1)
 				return true
 			}
+			return false
+		}
+		if ed.editing_title || ed.active_block_idx < 0 || ed.active_block_idx >= n do return false
+		if ev.key == .Escape && !has_cmd {
+			note_bsel_set(ed, ed.active_block_idx, ed.active_block_idx)
+			return true
 		}
 		return false
 	}
@@ -476,15 +670,23 @@ note_bsel_handle_key :: proc(ed: ^Note_Editor_State, ev: Event, elapsed_sec: f64
 	if has_cmd && !has_alt {
 		#partial switch ev.key {
 		case .A:
+			if has_shift do return false
 			note_bsel_set(ed, 0, n - 1)
 			return true
 		case .C:
+			if has_shift do return false
 			_ = note_bsel_copy(ed)
 			return true
 		case .X:
+			if has_shift do return false
 			if note_bsel_copy(ed) do _ = note_bsel_delete(ed, elapsed_sec)
 			return true
+		case .V:
+			clip := note_clipboard_text(context.temp_allocator)
+			if len(clip) > 0 do _ = note_bsel_paste(ed, clip, has_shift, elapsed_sec)
+			return true
 		case .D:
+			if has_shift do return false
 			_ = note_bsel_duplicate(ed, elapsed_sec)
 			return true
 		}

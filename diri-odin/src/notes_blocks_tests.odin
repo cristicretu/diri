@@ -222,14 +222,19 @@ test_note_block_selection_keys :: proc(t: ^testing.T) {
 	_, _ = note_editor_handle_event(&ed, nt_key(.Escape), vp, 1)
 	testing.expect(t, !ed.blk.sel_active, "Esc again clears")
 
-	// ⌘A: first selects the text, second selects every block.
+	// ⌘A in a regular line of a multi-block note selects the whole document on the first press.
 	note_focus_block(&ed, 2, false, -1)
 	ed.active_field.sel_anchor = 1 // part of the text selected
 	_, _ = note_editor_handle_event(&ed, nt_key(.A, MOD_CMD), vp, 2)
-	testing.expect(t, !ed.blk.sel_active, "first ⌘A stays in the text")
+	lo, hi, ok = note_bsel_range(&ed)
+	testing.expect(t, ok && lo == 0 && hi == 3, "first ⌘A inside a line selects all blocks")
+
+	// When nothing is focused, ⌘A also selects all blocks.
+	note_bsel_clear(&ed)
+	testing.expect_value(t, ed.active_block_idx, -1)
 	_, _ = note_editor_handle_event(&ed, nt_key(.A, MOD_CMD), vp, 2)
 	lo, hi, ok = note_bsel_range(&ed)
-	testing.expect(t, ok && lo == 0 && hi == 3, "second ⌘A selects all blocks")
+	testing.expect(t, ok && lo == 0 && hi == 3, "⌘A with no block focused selects all blocks")
 
 	// Shift+Down shrinks/extends from the head; plain Down collapses to one block.
 	note_bsel_set(&ed, 1, 1)
@@ -588,4 +593,285 @@ test_note_typography_rendered_screenshots :: proc(t: ^testing.T) {
 		testing.expect(t, len(data) > 1000, "rendered note png")
 		if len(dir) == 0 do _ = os.remove(path)
 	}
+}
+
+@(private = "file")
+nt_linux_ctrl_key :: proc(key: Key_Code, extra_mods: u32 = 0) -> Event {
+	ev := [1]Event{{kind = .Key_Down, key = key, mods = MOD_CTRL | extra_mods}}
+	platform_keys_map(ev[:], false)
+	return ev[0]
+}
+
+@(test)
+test_note_copy_cut_paste_and_select_all :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_clip_test_mu)
+	defer sync.mutex_unlock(&g_clip_test_mu)
+	diri_os_clipboard_use_private(true)
+	defer diri_os_clipboard_use_private(false)
+
+	vp := Rect{0, 0, 900, 700}
+	read_clip :: proc() -> string {
+		return note_clipboard_text(context.temp_allocator)
+	}
+	set_clip :: proc(s: string) {
+		diri_os_clipboard_set(raw_data(s), i32(len(s)))
+	}
+
+	// 1. Copy, cut, paste inside an active block using Ctrl shortcuts mapped via platform_keys_map (Linux/Windows path).
+	ed: Note_Editor_State
+	nt_editor(&ed, []Note_Block_Kind{.Paragraph, .Code_Block, .Bulleted_List}, []string{"hello world", "fmt.println(1)\nfmt.println(2)", "item"})
+	defer nt_free(&ed)
+
+	note_focus_block(&ed, 0, false, -1)
+	ed.active_field.sel_anchor = 6 // "world"
+	ed.active_field.cursor = 11
+	_, _ = note_editor_handle_event(&ed, nt_linux_ctrl_key(.C), vp, 1)
+	testing.expect_value(t, read_clip(), "world")
+
+	_, _ = note_editor_handle_event(&ed, nt_linux_ctrl_key(.X), vp, 2)
+	testing.expect_value(t, read_clip(), "world")
+	testing.expect_value(t, ed.doc.blocks[0].text, "hello ")
+
+	_, _ = note_editor_handle_event(&ed, nt_linux_ctrl_key(.V), vp, 3)
+	testing.expect_value(t, ed.doc.blocks[0].text, "hello world")
+
+	// Copying with no selection copies the whole active block.
+	ed.active_field.sel_anchor = -1
+	_, _ = note_editor_handle_event(&ed, nt_linux_ctrl_key(.C), vp, 4)
+	testing.expect_value(t, read_clip(), "hello world")
+
+	// 2. Contained blocks (code block, title) select their own text on first Ctrl+A, whole doc on second Ctrl+A.
+	note_focus_block(&ed, 1, false, -1)
+	_, _ = note_editor_handle_event(&ed, nt_linux_ctrl_key(.A), vp, 5)
+	testing.expect(t, !ed.blk.sel_active, "first Ctrl+A in code block stays inside the code")
+	testing.expect_value(t, field_selected_text(&ed.active_field), "fmt.println(1)\nfmt.println(2)")
+	_, _ = note_editor_handle_event(&ed, nt_linux_ctrl_key(.A), vp, 6)
+	lo, hi, ok := note_bsel_range(&ed)
+	testing.expect(t, ok && lo == 0 && hi == 2, "second Ctrl+A in code block selects all blocks")
+
+	// Title: first Ctrl+A selects title text, second selects all blocks.
+	note_bsel_clear(&ed)
+	ed.active_block_idx = -1
+	ed.editing_title = true
+	note_set_field_text(&ed.title_field, ed.doc.title, true)
+	_, _ = note_editor_handle_event(&ed, nt_linux_ctrl_key(.A), vp, 7)
+	testing.expect(t, !ed.blk.sel_active && ed.editing_title, "first Ctrl+A in title stays in title")
+	testing.expect_value(t, field_selected_text(&ed.title_field), "Creators calendar: spec notes")
+	_, _ = note_editor_handle_event(&ed, nt_linux_ctrl_key(.C), vp, 7)
+	testing.expect_value(t, read_clip(), "Creators calendar: spec notes")
+	_, _ = note_editor_handle_event(&ed, nt_linux_ctrl_key(.A), vp, 8)
+	lo, hi, ok = note_bsel_range(&ed)
+	testing.expect(t, ok && lo == 0 && hi == 2 && !ed.editing_title, "second Ctrl+A in title selects all blocks")
+
+	// 3. Regular line in a multi-block note: first Ctrl+A selects all blocks, Ctrl+C copies markdown, Ctrl+V replaces all blocks.
+	note_focus_block(&ed, 2, false, -1)
+	_, _ = note_editor_handle_event(&ed, nt_linux_ctrl_key(.A), vp, 9)
+	lo, hi, ok = note_bsel_range(&ed)
+	testing.expect(t, ok && lo == 0 && hi == 2, "first Ctrl+A in list line selects whole document")
+	_, _ = note_editor_handle_event(&ed, nt_linux_ctrl_key(.C), vp, 10)
+	copied_doc := strings.clone(read_clip(), context.temp_allocator)
+	testing.expect(t, strings.contains(copied_doc, "hello world") && strings.contains(copied_doc, "fmt.println(1)") && strings.contains(copied_doc, "- item"), "all blocks copied as markdown")
+
+	set_clip("## Rollout\n\n- Linux clipboard\n- Windows clipboard")
+	_, _ = note_editor_handle_event(&ed, nt_linux_ctrl_key(.V), vp, 11)
+	testing.expect(t, !ed.blk.sel_active, "paste clears block selection")
+	testing.expect_value(t, len(ed.doc.blocks), 3)
+	testing.expect_value(t, ed.doc.blocks[0].kind, Note_Block_Kind.Heading_2)
+	testing.expect_value(t, ed.doc.blocks[0].text, "Rollout")
+	testing.expect_value(t, ed.doc.blocks[1].kind, Note_Block_Kind.Bulleted_List)
+	testing.expect_value(t, ed.doc.blocks[1].text, "Linux clipboard")
+	testing.expect_value(t, ed.doc.blocks[2].text, "Windows clipboard")
+	testing.expect_value(t, ed.active_block_idx, 2)
+
+	// One undo step restores the original blocks before the paste.
+	testing.expect(t, note_editor_undo(&ed, false, 12), "undo block paste")
+	testing.expect_value(t, len(ed.doc.blocks), 3)
+	testing.expect_value(t, ed.doc.blocks[0].text, "hello world")
+	testing.expect_value(t, ed.doc.blocks[1].kind, Note_Block_Kind.Code_Block)
+	testing.expect_value(t, ed.doc.blocks[2].text, "item")
+
+	// 4. Multi-line markdown paste into a paragraph splits around cursor cleanly and undoes as one step.
+	note_bsel_clear(&ed)
+	note_focus_block(&ed, 0, false, 6) // "hello |world"
+	set_clip("prefix\n\n- mid\n\nsuffix")
+	_, _ = note_editor_handle_event(&ed, nt_linux_ctrl_key(.V), vp, 13)
+	testing.expect_value(t, ed.doc.blocks[0].text, "hello prefix")
+	testing.expect_value(t, ed.doc.blocks[1].kind, Note_Block_Kind.Bulleted_List)
+	testing.expect_value(t, ed.doc.blocks[1].text, "mid")
+	testing.expect_value(t, ed.doc.blocks[2].text, "suffixworld")
+	testing.expect_value(t, ed.active_block_idx, 2)
+	testing.expect_value(t, field_cursor(&ed.active_field), len("suffix"))
+	testing.expect(t, note_editor_undo(&ed, false, 14), "undo multiline paste")
+	testing.expect_value(t, ed.doc.blocks[0].text, "hello world")
+
+	// 5. Ctrl+Shift+V pastes plain inline text without markdown block parsing.
+	note_bsel_clear(&ed)
+	note_focus_block(&ed, 0, false, -1)
+	set_clip(" # raw\n- line")
+	_, _ = note_editor_handle_event(&ed, nt_linux_ctrl_key(.V, MOD_SHIFT), vp, 15)
+	testing.expect_value(t, len(ed.doc.blocks), 3)
+	testing.expect_value(t, ed.doc.blocks[0].text, "hello world # raw - line")
+
+	// 6. Large paste (> 4 KiB) is not truncated at 4096 bytes.
+	big := strings.repeat("a", 6000, context.temp_allocator)
+	set_clip(big)
+	note_focus_block(&ed, 1, false, -1)
+	field_select_all(&ed.active_field)
+	_, _ = note_editor_handle_event(&ed, nt_linux_ctrl_key(.V), vp, 16)
+	testing.expect_value(t, len(ed.doc.blocks[1].text), 6000)
+
+	// 7. Paste when no block is focused appends to the note.
+	note_bsel_clear(&ed)
+	ed.active_block_idx = -1
+	set_clip("- appended")
+	_, _ = note_editor_handle_event(&ed, nt_linux_ctrl_key(.V), vp, 17)
+	testing.expect_value(t, ed.doc.blocks[len(ed.doc.blocks) - 1].kind, Note_Block_Kind.Bulleted_List)
+	testing.expect_value(t, ed.doc.blocks[len(ed.doc.blocks) - 1].text, "appended")
+
+	// 8. Single-block note: first Ctrl+A selects the block's text so typing/copying works immediately.
+	solo: Note_Editor_State
+	nt_editor(&solo, []Note_Block_Kind{.Paragraph}, []string{"only line"})
+	defer nt_free(&solo)
+	note_focus_block(&solo, 0, false, -1)
+	_, _ = note_editor_handle_event(&solo, nt_linux_ctrl_key(.A), vp, 18)
+	testing.expect(t, !solo.blk.sel_active, "single-block note first Ctrl+A selects text")
+	testing.expect_value(t, field_selected_text(&solo.active_field), "only line")
+	_, _ = note_editor_handle_event(&solo, nt_linux_ctrl_key(.A), vp, 19)
+	lo, hi, ok = note_bsel_range(&solo)
+	testing.expect(t, ok && lo == 0 && hi == 0, "single-block note second Ctrl+A selects block")
+
+	// 9. edit_dispatch (menu/key path) and right-click context menu flags for a Note.
+	defer edit_history_reset_all()
+	edit_history_reset_all()
+	app := new(App_State)
+	defer free(app)
+	app.agent_count = 1
+	app.active_agent = 0
+	app.agents[0].data = Note_Data{slot = 0}
+	app.note_used[0] = true
+	app.notes[0] = &ed
+	env := Edit_Env{is_note = true, note_vp = vp}
+	note_bsel_set(&ed, 0, 1)
+	flags, menu_ok := edit_context_menu_flags(app, env)
+	testing.expect(t, menu_ok, "note context menu opens")
+	testing.expect(t, (flags & (EDIT_MENU_HAS_SELECTION | EDIT_MENU_EDITABLE | EDIT_MENU_SELECT_ALL)) == (EDIT_MENU_HAS_SELECTION | EDIT_MENU_EDITABLE | EDIT_MENU_SELECT_ALL), "selected blocks enable copy/cut/paste/select all")
+
+	// End-to-end edit_dispatch: Select_All -> Copy -> Paste -> Undo restores cleanly without stale field history.
+	note_bsel_clear(&ed)
+	note_focus_block(&ed, 0, false, -1)
+	edit_observe_event(app, Event{kind = .Text}, env)
+	_ = field_append_text(&ed.active_field, "!", false)
+	note_commit_active_field(&ed)
+	edit_observe_event(app, Event{kind = .Key_Down, key = .A, mods = MOD_CMD}, env)
+	testing.expect(t, edit_dispatch(app, .Select_All, env).handled)
+	testing.expect(t, ed.blk.sel_active, "edit_dispatch Select_All selects whole note")
+	testing.expect(t, edit_dispatch(app, .Copy, env).handled)
+	testing.expect(t, strings.contains(read_clip(), "hello world"), "edit_dispatch Copy writes markdown")
+	set_clip("replaced note")
+	testing.expect(t, edit_dispatch(app, .Paste, env).handled)
+	testing.expect_value(t, len(ed.doc.blocks), 1)
+	testing.expect_value(t, ed.doc.blocks[0].text, "replaced note")
+	testing.expect(t, edit_dispatch(app, .Undo, env).handled)
+	testing.expect(t, len(ed.doc.blocks) > 1, "edit_dispatch Undo reverses block paste instead of stale block-0 typing")
+
+	// 10. Code block Copy button writes code to clipboard on all platforms.
+	if len(ed.geom) < len(ed.doc.blocks) do resize(&ed.geom, len(ed.doc.blocks))
+	ed.block_rect_count = len(ed.doc.blocks)
+	ed.geom[1].copy_code = Rect{200, 100, 50, 22}
+	set_clip("stale")
+	_, _ = note_editor_handle_event(&ed, Event{kind = .Mouse_Down, x = 220, y = 110}, vp, 20)
+	testing.expect_value(t, len(read_clip()), 6000)
+}
+
+@(test)
+test_note_edit_rendered_screenshots :: proc(t: ^testing.T) {
+	dir := os.get_env("DIRI_NOTES_EDIT_PNG", context.temp_allocator)
+	if len(dir) == 0 do return
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	sync.mutex_lock(&g_clip_test_mu)
+	defer sync.mutex_unlock(&g_clip_test_mu)
+	defer free_all(context.temp_allocator)
+	if !diri_os_headless_init(2.0, 1.0) do return
+	diri_os_clipboard_use_private(true)
+	defer diri_os_clipboard_use_private(false)
+
+	W :: 640
+	H :: 380
+	vp := Rect{0, 0, W, H}
+	sm := size_metrics(.Default)
+
+	render_png :: proc(t: ^testing.T, ed: ^Note_Editor_State, vp: Rect, sm: Size_Metrics, dark: bool, path: string) {
+		diri_os_headless_frame_tick()
+		qcap: i32
+		qp := diri_os_headless_quad_buf(&qcap)
+		dl := Draw_List{quads = qp, cap = qcap}
+		th := theme_build(.Neutral, dark, false)
+		_, _ = draw_note_editor(&dl, ed, vp, &th, sm, -1, -1, false, true, 1.0 / 120.0, nil)
+		bg := surface_color(&th, 1)
+		bg4 := [4]f32{bg[0], bg[1], bg[2], 1.0}
+		testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, vp.w, vp.h, &bg4[0]), path)
+	}
+
+	make_fixture :: proc(ed: ^Note_Editor_State) {
+		ed^ = Note_Editor_State{
+			active_block_idx  = -1,
+			hovered_block_idx = -1,
+			drag_src_idx      = -1,
+			drag_drop_idx     = -1,
+			copied_code_idx   = -1,
+		}
+		note_doc_init(&ed.doc, "nt-edit-shot", "Linux release notes", "")
+		_ = note_insert_block(&ed.doc, 0, .Paragraph, "Fix clipboard shortcuts and document-wide selection in Notes.")
+		_ = note_insert_block(&ed.doc, 1, .Heading_2, "Changes")
+		_ = note_insert_block(&ed.doc, 2, .Todo_Item, "Enable copy, cut, and paste on Linux and Windows", checked = true)
+		_ = note_insert_block(&ed.doc, 3, .Todo_Item, "Select whole note on Ctrl+A inside a line", checked = false)
+		_ = note_insert_block(&ed.doc, 4, .Code_Block, "./build_linux.sh --test\nodin check src -target:windows_amd64", lang = "sh")
+		ed.loaded = true
+	}
+
+	for dark in ([]bool{true, false}) {
+		suf := dark ? "dark" : "light"
+
+		// Shot 1: Single Ctrl+A inside a line (block 3).
+		ed1: Note_Editor_State
+		make_fixture(&ed1)
+		note_focus_block(&ed1, 3, false, -1)
+		_, _ = note_editor_handle_event(&ed1, nt_linux_ctrl_key(.A), vp, 1)
+		render_png(t, &ed1, vp, sm, dark, fmt.tprintf("%s/ctrl-a-line-%s.png", dir, suf))
+		nt_free(&ed1)
+
+		// Shot 2: Paste markdown over selected blocks.
+		ed2: Note_Editor_State
+		make_fixture(&ed2)
+		note_bsel_set(&ed2, 0, len(ed2.doc.blocks) - 1)
+		clip_md := "## Verification\n- [x] macOS tests pass\n- [x] Linux and Windows checks pass\n- [x] Paste replaces selected blocks"
+		diri_os_clipboard_set(raw_data(clip_md), i32(len(clip_md)))
+		_, _ = note_editor_handle_event(&ed2, nt_linux_ctrl_key(.V), vp, 2)
+		render_png(t, &ed2, vp, sm, dark, fmt.tprintf("%s/paste-selection-%s.png", dir, suf))
+		nt_free(&ed2)
+
+		// Shot 3: Paste multi-line markdown into an empty paragraph.
+		ed3: Note_Editor_State
+		ed3 = Note_Editor_State{active_block_idx = -1, hovered_block_idx = -1, drag_src_idx = -1, drag_drop_idx = -1, copied_code_idx = -1}
+		note_doc_init(&ed3.doc, "nt-paste-para", "Meeting scratchpad", "")
+		_ = note_insert_block(&ed3.doc, 0, .Paragraph, "")
+		ed3.loaded = true
+		note_focus_block(&ed3, 0, false, 0)
+		clip_md2 := "## Next steps\n- Run Linux CI\n- Verify X11 clipboard roundtrip\n\n```sh\n./build_linux.sh --test\n```"
+		diri_os_clipboard_set(raw_data(clip_md2), i32(len(clip_md2)))
+		_, _ = note_editor_handle_event(&ed3, nt_linux_ctrl_key(.V), vp, 3)
+		render_png(t, &ed3, vp, sm, dark, fmt.tprintf("%s/paste-multiline-%s.png", dir, suf))
+		nt_free(&ed3)
+	}
+
+	// Shot 4: Code block two-stage Ctrl+A (first press inside code, second press whole note).
+	ed4: Note_Editor_State
+	make_fixture(&ed4)
+	note_focus_block(&ed4, 4, false, -1)
+	_, _ = note_editor_handle_event(&ed4, nt_linux_ctrl_key(.A), vp, 4)
+	render_png(t, &ed4, vp, sm, true, fmt.tprintf("%s/ctrl-a-code-1-dark.png", dir))
+	_, _ = note_editor_handle_event(&ed4, nt_linux_ctrl_key(.A), vp, 5)
+	render_png(t, &ed4, vp, sm, true, fmt.tprintf("%s/ctrl-a-code-2-dark.png", dir))
+	nt_free(&ed4)
 }

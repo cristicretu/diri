@@ -657,7 +657,6 @@ note_block_typography :: proc(kind: Note_Block_Kind, sm: Size_Metrics) -> (size_
 	return ts.body_pt, ts.body_lh, .Regular
 }
 
-@(private = "file")
 note_block_is_multiline_enter :: proc(b: ^Note_Block, editing_detail: bool) -> bool {
 	if b == nil do return false
 	if editing_detail && b.kind == .Toggle do return true
@@ -869,10 +868,8 @@ note_editor_handle_event :: proc(
 			if ed.geom[i].copy_code.w > 0 && rect_contains(ed.geom[i].copy_code, ev.x, ev.y) {
 				if ed.active_block_idx == i do note_commit_active_field(ed)
 				txt := ed.doc.blocks[i].text
-				when ODIN_OS == .Darwin {
-					if len(txt) > 0 {
-						diri_os_clipboard_set(raw_data(txt), i32(len(txt)))
-					}
+				if len(txt) > 0 {
+					diri_os_clipboard_set(raw_data(txt), i32(len(txt)))
 				}
 				ed.copied_code_idx = i
 				ed.copied_code_flash = 1.6
@@ -1098,50 +1095,55 @@ note_editor_handle_event :: proc(
 			}
 		}
 
-		// Native macOS Clipboard Copy / Cut / Paste on active Text_Field
-		when ODIN_OS == .Darwin {
-			if has_cmd && !has_alt {
-				target_f: ^Text_Field = nil
-				if ed.editing_title {
-					target_f = &ed.title_field
-				} else if ed.active_block_idx >= 0 {
-					target_f = &ed.active_field
-				}
-				if target_f != nil {
-					if ev.key == .C {
-						sel_txt := field_selected_text(target_f)
-						payload := len(sel_txt) > 0 ? sel_txt : field_str(target_f)
-						if len(payload) > 0 {
-							diri_os_clipboard_set(raw_data(payload), i32(len(payload)))
-						}
-						return true, false
+		// Clipboard Copy / Cut / Paste (macOS, Linux, Windows)
+		if has_cmd && !has_alt {
+			target_f: ^Text_Field = nil
+			if ed.editing_title {
+				target_f = &ed.title_field
+			} else if ed.active_block_idx >= 0 && ed.active_block_idx < len(ed.doc.blocks) {
+				target_f = &ed.active_field
+			}
+			if target_f != nil {
+				if ev.key == .C && !has_shift {
+					sel_txt := field_selected_text(target_f)
+					payload := len(sel_txt) > 0 ? sel_txt : field_str(target_f)
+					if len(payload) > 0 {
+						diri_os_clipboard_set(raw_data(payload), i32(len(payload)))
 					}
-					if ev.key == .X {
-						sel_txt := field_selected_text(target_f)
-						if len(sel_txt) > 0 {
-							diri_os_clipboard_set(raw_data(sel_txt), i32(len(sel_txt)))
-							_ = field_delete_selection(target_f)
+					return true, false
+				}
+				if ev.key == .X && !has_shift {
+					sel_txt := field_selected_text(target_f)
+					if len(sel_txt) > 0 {
+						diri_os_clipboard_set(raw_data(sel_txt), i32(len(sel_txt)))
+						_ = field_delete_selection(target_f)
+						note_commit_active_field(ed)
+						note_mark_dirty(ed, elapsed_sec)
+						return true, ed.editing_title
+					}
+					return true, false
+				}
+				if ev.key == .V {
+					clip := note_clipboard_text(context.temp_allocator)
+					if len(clip) > 0 {
+						allow_nl := !ed.editing_title && ed.active_block_idx >= 0 && ed.active_block_idx < len(ed.doc.blocks) &&
+							note_block_is_multiline_enter(&ed.doc.blocks[ed.active_block_idx], ed.editing_detail)
+						if !ed.editing_title && !allow_nl && !has_shift && strings.contains_any(clip, "\r\n") {
+							_ = note_paste_multiline_into_block(ed, clip, elapsed_sec)
+							return true, false
+						}
+						if field_append_text(target_f, clip, allow_newlines = allow_nl) {
 							note_commit_active_field(ed)
 							note_mark_dirty(ed, elapsed_sec)
 							return true, ed.editing_title
 						}
-						return true, false
 					}
-					if ev.key == .V {
-						pbuf: [4096]u8
-						pn := int(diri_os_clipboard_get(raw_data(pbuf[:]), i32(len(pbuf))))
-						if pn > 0 {
-							allow_nl := !ed.editing_title && ed.active_block_idx >= 0 && ed.active_block_idx < len(ed.doc.blocks) &&
-								note_block_is_multiline_enter(&ed.doc.blocks[ed.active_block_idx], ed.editing_detail)
-							if field_append_text(target_f, string(pbuf[:pn]), allow_newlines = allow_nl) {
-								note_commit_active_field(ed)
-								note_mark_dirty(ed, elapsed_sec)
-								return true, ed.editing_title
-							}
-						}
-						return true, false
-					}
+					return true, false
 				}
+			} else if ev.key == .V {
+				clip := note_clipboard_text(context.temp_allocator)
+				if len(clip) > 0 do _ = note_paste_unfocused(ed, clip, has_shift, elapsed_sec)
+				return true, false
 			}
 		}
 	}
