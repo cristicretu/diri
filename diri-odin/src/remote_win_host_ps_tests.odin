@@ -73,3 +73,17 @@ test_win_host_scripts_install_and_find_the_helper :: proc(t: ^testing.T) {
 	p, ok = remote_windows_parse_probe(run_there(t, home, remote_windows_probe_script(a.build, a.sha)))
 	testing.expect(t, ok && p.ready)
 }
+
+@(test)
+test_win_host_scripts_answer_the_phone :: proc(t: ^testing.T) {
+	tmp, _ := strings.replace_all(os.get_env("TEMP", context.temp_allocator), "/", "\\", context.temp_allocator)
+	home := fmt.tprintf("%s\\diri phone é %d", tmp, posix.getpid())
+	_ = os.make_directory_all(fmt.tprintf("%s\\work\\näme's", home))
+	_ = os.make_directory_all(fmt.tprintf("%s\\work\\.hidden", home))
+	defer os.remove_all(home)
+	fwd, _ := strings.replace_all(home, "\\", "/", context.temp_allocator)
+	testing.expect_value(t, run_there(t, home, remote_windows_folders_script("~/work")), fmt.tprintf("%s/work\nnäme's", fwd))
+	testing.expect_value(t, run_there(t, home, remote_windows_folders_script(fmt.tprintf("%s/work/näme's", fwd))), fmt.tprintf("%s/work/näme's", fwd))
+	out := run_there(t, home, remote_windows_agents_script({"cmd", "no-such-agent"}))
+	testing.expect(t, strings.has_suffix(strings.to_lower(out, context.temp_allocator), "/system32/cmd\nok"), out)
+}

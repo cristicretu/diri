@@ -22,7 +22,7 @@ probe_line :: proc(arch, ready, shell, exe: string) -> string {
 @(test)
 test_win_host_commands_fit_and_are_plain :: proc(t: ^testing.T) {
 	a := Remote_Artifact{platform = "windows-amd64", build = BUILD, sha = SHA}
-	for script in ([]string{remote_windows_probe_script(BUILD, SHA), remote_windows_install_script(a, 123456, "ffffffffffffffff")}) {
+	for script in ([]string{remote_windows_probe_script(BUILD, SHA), remote_windows_install_script(a, 123456, "ffffffffffffffff"), remote_windows_agents_script({"claude", "codex", "agy"}), remote_windows_folders_script("~/work")}) {
 		cmd := remote_windows_command(script)
 		testing.expectf(t, len(cmd) < 8000, "%d characters", len(cmd))
 		enc := cmd[strings.last_index_byte(cmd, ' ') + 1:]

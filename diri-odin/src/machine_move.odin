@@ -180,6 +180,8 @@ Move_Str :: enum u8 {
 	Offline,
 }
 
+MOVE_WINDOWS :: "Moving sessions to or from a Windows computer isn't supported yet"
+
 MOVE_STRINGS := [Locale][Move_Str]string {
 	.EN = {
 		.Move_To = "Move to %s",
@@ -392,6 +394,10 @@ move_worker :: proc(job: ^Move_Job, final: bool) {
 		if cn == nil do continue
 		if err := move_link_up(cn); len(err) > 0 {
 			move_worker_end(job, final, err)
+			return
+		}
+		if remote_conn_is_windows(cn) {
+			move_worker_end(job, final, MOVE_WINDOWS)
 			return
 		}
 	}

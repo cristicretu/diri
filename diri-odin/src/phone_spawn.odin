@@ -48,10 +48,14 @@ known_host :: proc(host: string) -> bool {
 }
 
 // Runs a fixed script on a host the app knows, with one argument. Never a shell string from the phone.
+// A host that is there but has no `sh` gets `windows`, the same question for PowerShell.
 @(private = "file")
-host_script :: proc(host, script, arg: string) -> (string, bool) {
+host_script :: proc(host, script, arg, windows: string) -> (string, bool) {
 	q, _ := strings.replace_all(arg, "'", `'\''`, context.temp_allocator)
 	out, code, ok := phone_run(remote_ssh_argv(host, fmt.tprintf(`exec /bin/sh -c '%s' sh '%s'`, script, q)), "", 1 << 20, 20_000, &g_phone.stopping)
+	if ok && code != 0 && code != 3 && code != 255 && len(strings.trim_space(out)) == 0 {
+		out, code, ok = phone_run(remote_ssh_argv(host, remote_windows_command(windows)), "", 1 << 20, 30_000, &g_phone.stopping)
+	}
 	return out, ok && code == 0
 }
 
@@ -64,12 +68,14 @@ phone_agents :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 			return
 		}
 		names := strings.builder_make(context.temp_allocator)
+		bins := make([dynamic]string, context.temp_allocator)
 		for k in PHONE_SPAWN_AGENTS {
 			strings.write_byte(&names, ' ')
 			strings.write_string(&names, string(term_manifest_binary(k)))
+			append(&bins, string(term_manifest_binary(k)))
 		}
 		// The login shell's PATH, as an agent started there gets it.
-		out, ok := host_script(host, `p=$("${SHELL:-/bin/sh}" -lc "command env" 2>/dev/null | sed -n "s/^PATH=//p" | tail -1); PATH="$p:$HOME/.local/bin:$PATH"; for b in $1; do command -v "$b"; done; echo ok`, strings.to_string(names))
+		out, ok := host_script(host, `p=$("${SHELL:-/bin/sh}" -lc "command env" 2>/dev/null | sed -n "s/^PATH=//p" | tail -1); PATH="$p:$HOME/.local/bin:$PATH"; for b in $1; do command -v "$b"; done; echo ok`, strings.to_string(names), remote_windows_agents_script(bins[:]))
 		if !ok {
 			phone_error(res, 502, fmt.tprintf("couldn't reach %s", host))
 			return
@@ -227,7 +233,7 @@ phone_directories :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 			phone_error(res, 400, "that isn't a folder path")
 			return
 		}
-		out, ok := host_script(host, `case "$1" in "~") cd ;; "~/"*) cd && cd "./${1#"~/"}" ;; /*) cd "$1" ;; *) exit 3 ;; esac || exit 3; pwd; for d in */; do [ -d "$d" ] && echo "${d%/}"; done; exit 0`, path)
+		out, ok := host_script(host, `case "$1" in "~") cd ;; "~/"*) cd && cd "./${1#"~/"}" ;; /*) cd "$1" ;; *) exit 3 ;; esac || exit 3; pwd; for d in */; do [ -d "$d" ] && echo "${d%/}"; done; exit 0`, path, remote_windows_folders_script(path))
 		if !ok {
 			phone_error(res, 502, fmt.tprintf("couldn't open that folder on %s", host))
 			return

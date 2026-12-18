@@ -112,3 +112,35 @@ remote_windows_artifact :: proc(arts: []Remote_Artifact) -> ^Remote_Artifact {
 	for &a in arts do if a.platform == "windows-amd64" do return &a
 	return nil
 }
+
+// ── Questions the phone asks (phone_spawn.odin) ──────────────────────────────
+
+// Lines out as UTF-8, whatever the console's own encoding is.
+@(private = "file")
+WIN_SAY :: `$w=[Console]::OpenStandardOutput();function say($s){$x=[Text.Encoding]::UTF8.GetBytes([string]$s+[char]10);$w.Write($x,0,$x.Length)}
+`
+
+// Where each of `names` is, one path per line without its ".exe", then "ok".
+remote_windows_agents_script :: proc(names: []string) -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, WIN_HEAD)
+	strings.write_string(&sb, WIN_SAY)
+	strings.write_string(&sb, "$env:PATH+=\";$h\\.local\\bin;$h\\AppData\\Roaming\\npm\"\nforeach($b in ")
+	for n, i in names {
+		if i > 0 do strings.write_byte(&sb, ',')
+		fmt.sbprintf(&sb, "'%s'", n)
+	}
+	strings.write_string(&sb, "){$c=Get-Command $b -CommandType Application -ErrorAction SilentlyContinue|Select-Object -First 1;if($c){say (($c.Source -replace '\\.[A-Za-z0-9]+$','').Replace('\\','/'))}}\nsay 'ok'\n")
+	return strings.to_string(sb)
+}
+
+// The full path of `path` ("~", "~/x" or "C:/x"), then the folders in it, one per line.
+remote_windows_folders_script :: proc(path: string) -> string {
+	b64, _ := base64.encode(transmute([]u8)path, allocator = context.temp_allocator)
+	return strings.concatenate({WIN_HEAD, WIN_SAY, "$p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('", b64, `'))
+if($p -eq '~'){$p=$h}elseif($p.StartsWith('~/')){$p=$h+'\'+$p.Substring(2)}elseif($p -notmatch '^[A-Za-z]:[\\/]'){exit 3}
+$i=[IO.DirectoryInfo]$p;if(!$i.Exists){exit 3}
+say $i.FullName.Replace('\','/')
+foreach($s in $i.GetDirectories()){if(!$s.Name.StartsWith('.') -and !($s.Attributes -band [IO.FileAttributes]::Hidden)){say $s.Name}}
+`}, context.temp_allocator)
+}

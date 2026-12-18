@@ -39,7 +39,7 @@ say :: proc(line: string) {
 
 move_in_main :: proc() -> int {
 	when ODIN_OS == .Windows {
-		say("DIRI-MOVE-ERR Sessions can't be moved to or from a Windows machine yet")
+		say("DIRI-MOVE-ERR Moving sessions to or from a Windows computer isn't supported yet")
 		return 0
 	}
 	private_files()
@@ -61,7 +61,7 @@ move_in_main :: proc() -> int {
 
 move_out_main :: proc() -> int {
 	when ODIN_OS == .Windows {
-		say("DIRI-MOVE-ERR Sessions can't be moved to or from a Windows machine yet")
+		say("DIRI-MOVE-ERR Moving sessions to or from a Windows computer isn't supported yet")
 		return 0
 	}
 	data := read_stdin()
