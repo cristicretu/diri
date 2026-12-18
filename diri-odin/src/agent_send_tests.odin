@@ -292,3 +292,22 @@ test_agent_steer_refuses_a_terminal_tab :: proc(t: ^testing.T) {
 	rep, _ := mcp_handle_jsonrpc_line(&srv, line, context.temp_allocator)
 	testing.expect(t, refused(rep, "diri_send_keys"), rep)
 }
+
+// The composer set to Steer is about what the person types: an agent that didn't ask to steer waits.
+@(test)
+test_agent_send_ignores_the_composer_setting :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	r := new(Rig)
+	defer free(r)
+	rig_begin(r, "setting")
+	defer rig_end(r)
+	r.d.state.prefs.followup_mode = .Steer
+	for from in ([]string{"t-parent", "t-sibling"}) {
+		rep := rig_send(r, from, "t-child", "later", false)
+		testing.expectf(t, said(rep, "queued"), "from %s: %s", from, rep)
+	}
+	testing.expect_value(t, rig_written(r), "")
+	testing.expect_value(t, len(r.d.state.threads[0].queued), 2)
+	testing.expect(t, send_wants_steer(&r.d), "the person's own messages still steer")
+}

@@ -1183,6 +1183,7 @@ mcp_tool_send_message :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	strings.write_string(&op_sb, "{\"op\":\"send\",\"tool\":true,\"thread_id\":")
 	json_write_str(&op_sb, sid)
 	if steer do strings.write_string(&op_sb, ",\"mode\":\"steer\"")
+	else do strings.write_string(&op_sb, ",\"mode\":\"queue\"") // the person's composer setting is for what they type
 	fmt.sbprintf(&op_sb, ",\"group_idx\":%d,\"model_id\":", th.group_idx)
 	json_write_str(&op_sb, model_id)
 	if len(req_effort) > 0 {
