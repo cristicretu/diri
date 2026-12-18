@@ -409,6 +409,8 @@ App_State :: struct {
 	start_in_terminal:     bool, // ⌘N opens a terminal instead of a chat (Settings › General, the welcome)
 	auto_resume_turns:     bool, // Settings › General › Resume interrupted sessions (turn_resume.odin)
 	keep_awake:            bool, // Settings › General › Prevent sleep while running (keep_awake.odin)
+	prompt_suggestions:    bool, // Settings › General › Agents › Claude › Suggest next message (prompt_suggestion.odin)
+	codex_suggestions_off: bool, // the same switch for Codex, on by default
 	pending_select_newest: bool, // row_refs.odin
 	pending_newest_known:  [dynamic]string, // sessions there were when it was asked for
 	pending_newest_until:  f64,
@@ -730,6 +732,8 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		confirm_close         = app.sbc.confirm,
 		auto_resume_turns     = app.auto_resume_turns,
 		keep_awake            = app.keep_awake,
+		prompt_suggestions    = app.prompt_suggestions,
+		codex_suggestions_off = app.codex_suggestions_off,
 		screensaver_off       = g_ss.off,
 		christmas_off         = g_xm.off,
 		pages_stay_closed     = g_written.off,
@@ -834,6 +838,8 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.sbc.confirm = st.prefs.confirm_close
 		app.auto_resume_turns = st.prefs.auto_resume_turns
 		app.keep_awake = st.prefs.keep_awake
+		app.prompt_suggestions = st.prefs.prompt_suggestions
+		app.codex_suggestions_off = st.prefs.codex_suggestions_off
 		g_ss.off = st.prefs.screensaver_off
 		g_xm.off = st.prefs.christmas_off
 		g_written.off = st.prefs.pages_stay_closed // browser_written.odin

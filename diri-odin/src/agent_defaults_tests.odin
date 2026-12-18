@@ -412,6 +412,19 @@ test_agent_defaults_and_sched_effort_ui_frames :: proc(t: ^testing.T) {
 	g_app.dark_mode = false
 	settle(&f, 10)
 	shot(&f, png, has_png, "02-settings-agents-light")
+	// Suggest next message: Claude switched on, and Codex's block further down.
+	g_app.prompt_suggestions = true
+	defer g_app.prompt_suggestions = false
+	for dark in ([?]bool{true, false}) {
+		g_app.dark_mode = dark
+		g_app.settings_scroll.offset = 0
+		settle(&f, 10)
+		shot(&f, png, has_png, dark ? "03-agents-suggest-dark" : "03-agents-suggest-light")
+		g_app.settings_scroll.offset = 330
+		settle(&f, 30)
+		shot(&f, png, has_png, dark ? "04-agents-codex-dark" : "04-agents-codex-light")
+	}
+	g_app.settings_scroll.offset = 0
 	g_app.dark_mode = true
 	for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
 

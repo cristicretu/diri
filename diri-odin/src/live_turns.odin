@@ -974,7 +974,7 @@ live_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bool {
 		uuids, _ := obj["user_message_uuids"].(json.Array)
 		for v in uuids do if s, is_s := v.(json.String); is_s do _ = live_taken(d, job, s)
 		claude_modes_result(d, job, obj) // claude_modes.odin
-		l.await_suggestion = l.suggest && !job.stopped_by_user && !job.limit.hit && live_unread(job) == 0 &&
+		l.await_suggestion = l.suggest && d.state.prefs.prompt_suggestions && !job.stopped_by_user && !job.limit.hit && live_unread(job) == 0 &&
 		                     json_obj_str(obj, "subtype", "") == "success" && !json_obj_bool(obj, "is_error", false) &&
 		                     json_obj_str(sub(obj, "origin"), "kind", "") != "task-notification"
 	case "system":
