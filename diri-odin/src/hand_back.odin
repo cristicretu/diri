@@ -200,12 +200,16 @@ hb_chat_conversation :: proc(th: ^Store_Thread) -> (kind, conv: string) {
 		case .Claude: if len(th.claude_sid) > 0 do return "claude-code", th.claude_sid
 		case .Codex:  if len(th.codex_sid) > 0 do return "codex", th.codex_sid
 		case .Gemini: if len(th.gemini_sid) > 0 do return "gemini", th.gemini_sid
+		case .Grok:
+			if len(th.grok_sid) > 0 do return "cursor", th.grok_sid
+			if len(th.acp_sid) > 0 do return "cursor", th.acp_sid
 		case .Acp:    if len(th.acp_sid) > 0 && acp_ok do return diri1_agent_id(acp), th.acp_sid
 		}
 	}
 	if len(th.claude_sid) > 0 do return "claude-code", th.claude_sid
 	if len(th.codex_sid) > 0 do return "codex", th.codex_sid
 	if len(th.gemini_sid) > 0 do return "gemini", th.gemini_sid
+	if len(th.grok_sid) > 0 do return "cursor", th.grok_sid
 	if len(th.acp_sid) > 0 && acp_ok do return diri1_agent_id(acp), th.acp_sid
 	return
 }

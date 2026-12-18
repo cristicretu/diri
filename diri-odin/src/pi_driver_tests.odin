@@ -307,7 +307,7 @@ test_pi_visual_screenshots :: proc(t: ^testing.T) {
 	append(&per[.Claude], Model_Entry{id = "claude-opus-4-6", label = "Claude Opus 4.6", short = "Opus 4.6", provider = .Claude, listed = true, efforts = {.Low, .Medium, .High, .Max}})
 	append(&per[.Codex], Model_Entry{id = "gpt-5.3-codex", label = "GPT-5.3 Codex", short = "Codex", provider = .Codex, listed = true, efforts = {.Low, .Medium, .High, .XHigh}})
 	append(&per[.Acp], Model_Entry{id = "acp:pi", label = "Pi", short = "Pi", provider = .Acp, listed = true})
-	st := [Agent_Provider]Model_Provider_Status{.Claude = .Ok, .Codex = .Ok, .Gemini = .Unavailable, .Acp = .Ok}
+	st := [Agent_Provider]Model_Provider_Status{.Claude = .Ok, .Codex = .Ok, .Gemini = .Unavailable, .Grok = .Unavailable, .Acp = .Ok}
 	vis_bank := model_bank_build(&per, st, diri_now_unix(), context.temp_allocator)
 	models_bank_publish(vis_bank)
 	defer models_bank_publish(prev_bank)

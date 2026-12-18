@@ -261,8 +261,9 @@ tui_agent_logo_id :: proc(k: Tui_Agent_Kind) -> Logo_Kind {
 	case .Gemini, .Antigravity: return .Gemini
 	case .OpenCode:        return .OpenCode
 	case .Cursor:          return .Cursor
+	case .Grok:            return .Grok
 	case .Amp:             return .Amp
-	case .Aider, .Cline, .Copilot, .Devin, .Droid, .Grok, .Hermes, .Kilo, .Kimi, .Kiro, .Maki, .Qoder:
+	case .Aider, .Cline, .Copilot, .Devin, .Droid, .Hermes, .Kilo, .Kimi, .Kiro, .Maki, .Qoder:
 		return .None
 	}
 	return .None

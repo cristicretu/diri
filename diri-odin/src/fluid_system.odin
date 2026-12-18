@@ -1303,6 +1303,7 @@ Logo_Kind :: enum i8 {
 	Vercel   = 12,
 	Sentry   = 13,
 	Git      = 14,
+	Grok     = 15,
 }
 
 // Crisp Retina CoreGraphics Bezier brand logo for every coding agent

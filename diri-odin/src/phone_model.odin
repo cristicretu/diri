@@ -189,6 +189,7 @@ phone_chat_kind :: proc(th: ^Store_Thread) -> string {
 	case .Claude: return "claude-code"
 	case .Codex: return "codex"
 	case .Gemini: return "gemini"
+	case .Grok: return "cursor"
 	case .Acp:
 		if len(th.acp_agent) > 0 do return strings.trim_prefix(th.acp_agent, "acp:")
 		return strings.trim_prefix(th.model_id, "acp:")
@@ -422,7 +423,7 @@ list_chats :: proc(d: ^Daemon, l: ^Phone_List) {
 		row_head(&sb, th.id, phone_chat_kind(&th), len(th.host) > 0 && len(th.remote_cwd) > 0 ? th.remote_cwd : th.cwd, gid, th.title, "chat")
 		if len(th.host) > 0 do kv_str(&sb, "host", th.host)
 		if store_find_thread(&d.state, th.parent_id) >= 0 || term_id_is_terminal(th.parent_id) || strings.has_prefix(th.parent_id, REMOTE_ID_PREFIX) do phone_row_parent(&sb, th.parent_id, false)
-		for c in ([?]string{th.claude_sid, th.codex_sid, th.gemini_sid}) do if len(c) > 0 && len(l.only) == 0 do l.have[strings.clone(c, l.al)] = true
+		for c in ([?]string{th.claude_sid, th.codex_sid, th.gemini_sid, th.grok_sid}) do if len(c) > 0 && len(l.only) == 0 do l.have[strings.clone(c, l.al)] = true
 		spec := model_spec_by_id(th.model_id)
 		strings.write_string(&sb, `,"model":{"id":`)
 		phone_json_str(&sb, th.model_id)

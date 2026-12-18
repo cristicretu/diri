@@ -7,8 +7,9 @@ package diri
 // (cdn.agentclientprotocol.com/registry/v1/latest/registry.json, read 2026-12-08) plus
 // flags verified live (Grok's --no-auto-update / --no-leader).
 //
-// Claude Code, Codex and Gemini via agy keep their native drivers. Their ACP adapters
-// (claude-agent-acp, codex-acp) are separate entries that show only when the adapter is installed.
+// Claude Code, Codex, Gemini via agy, and Grok Build (unified `grok` / legacy `cursor-agent`)
+// keep their native drivers. Their ACP adapters (claude-agent-acp, codex-acp) are separate entries
+// that show only when the adapter is installed.
 //
 // Detection only stats files: no process is spawned per probe. The model ID of an agent is
 // "acp:<id>", so a thread's model_id alone says which agent runs it.
@@ -34,12 +35,12 @@ Acp_Agent_Manifest :: struct {
 }
 
 ACP_AGENTS := [?]Acp_Agent_Manifest{
-	{id = "cursor", name = "Cursor", bins = {"cursor-agent"}, args = {"acp"}, install = "curl https://cursor.com/install -fsS | bash", logo = .Cursor, dirs = {".cursor/bin"}},
+	{id = "cursor", name = "Cursor", bins = {"cursor-agent"}, args = {"acp"}, install = "curl -fsSL https://x.ai/cli/unified/install.sh | bash", logo = .Cursor, dirs = {".cursor/bin"}},
 	{id = "opencode", name = "OpenCode", bins = {"opencode"}, args = {"acp"}, install = "brew install sst/tap/opencode", logo = .OpenCode, steer = true, dirs = {".opencode/bin"}},
 	{id = "pi", name = "Pi", bins = {"pi"}, args = {"--mode", "rpc", "--no-themes"}, install = "npm install -g @earendil-works/pi-coding-agent", logo = .Pi, steer = true, dirs = {".local/bin", ".npm-global/bin"}},
 	{id = "gemini-cli", name = "Gemini CLI", bins = {"gemini"}, args = {"--acp"}, install = "npm install -g @google/gemini-cli", logo = .Gemini},
 	{id = "devin", name = "Devin", bins = {"devin"}, args = {"acp"}, install = "curl -fsSL https://cli.devin.ai/install.sh | bash", logo = .None},
-	{id = "grok-build", name = "Grok", bins = {"grok"}, args = {"--no-auto-update", "agent", "--no-leader", "stdio"}, install = "npm install -g @xai-official/grok", logo = .None, dirs = {".grok/bin"}},
+	{id = "grok-build", name = "Grok Build", bins = {"grok"}, args = {"--no-auto-update", "agent", "--no-leader", "stdio"}, install = "curl -fsSL https://x.ai/cli/unified/install.sh | bash", logo = .Grok, dirs = {".grok/bin"}},
 	{id = "goose", name = "Goose", bins = {"goose"}, args = {"acp"}, install = "brew install block-goose-cli", logo = .None},
 	{id = "github-copilot-cli", name = "GitHub Copilot", bins = {"copilot"}, args = {"--acp"}, install = "npm install -g @github/copilot", logo = .GitHub},
 	{id = "claude-acp", name = "Claude Agent (ACP)", bins = {"claude-agent-acp"}, args = {}, install = "npm install -g @agentclientprotocol/claude-agent-acp", logo = .Claude},
@@ -137,6 +138,9 @@ acp_catalog_probe :: proc(out: ^[dynamic]Model_Entry) -> Model_Provider_Status {
 	dirs := acp_search_dirs()
 	n := 0
 	for &m in acp_agents() {
+		// Cursor and Grok Build are served by the native .Grok provider (grok_build.odin), so omit
+		// them from the generic ACP picker to avoid duplicate entries.
+		if m.id == "cursor" || m.id == "grok-build" do continue
 		if len(acp_find_agent_bin(&m, dirs)) == 0 do continue
 		append(out, Model_Entry{
 			id = fmt.tprintf("%s%s", ACP_MODEL_PREFIX, m.id), label = m.name, short = m.name,
@@ -211,8 +215,10 @@ test_acp_catalog_detects_installed_agents_by_stat :: proc(t: ^testing.T) {
 		mm, ok := acp_manifest_for_model(fmt.tprintf("acp:%s", m.id))
 		testing.expect(t, ok && mm.id == m.id, m.id)
 	}
-	testing.expect_value(t, model_spec_by_id("acp:cursor").provider, Agent_Provider.Acp)
-	testing.expect_value(t, model_spec_by_id("acp:cursor").label, "Cursor")
+	testing.expect_value(t, model_spec_by_id("acp:opencode").provider, Agent_Provider.Acp)
+	testing.expect_value(t, model_spec_by_id("acp:opencode").label, "OpenCode")
+	testing.expect_value(t, model_spec_by_id("acp:cursor").provider, Agent_Provider.Grok)
+	testing.expect_value(t, model_spec_by_id("acp:grok-build").provider, Agent_Provider.Grok)
 }
 
 // Tests that set g_acp_search_dirs_override run one at a time (the test runner is parallel).

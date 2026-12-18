@@ -72,6 +72,7 @@ store_thread_rewind :: proc(t: ^Store_Thread, keep: int) {
 	delete(t.claude_sid); t.claude_sid = ""
 	delete(t.codex_sid); t.codex_sid = ""
 	delete(t.gemini_sid); t.gemini_sid = ""
+	delete(t.grok_sid); t.grok_sid = ""
 	delete(t.acp_sid); t.acp_sid = ""
 	t.last_provider = nil
 	delete(t.last_error); t.last_error = ""

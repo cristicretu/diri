@@ -45,6 +45,7 @@ cua_ask_agent_name :: proc(p: Agent_Provider) -> string {
 	case .Claude: return "Claude"
 	case .Codex:  return "Codex"
 	case .Gemini: return "Gemini"
+	case .Grok:   return "Grok Build"
 	case .Acp:    return "The agent"
 	}
 	return "The agent"

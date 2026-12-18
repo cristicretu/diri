@@ -250,7 +250,7 @@ activity_from_steps :: proc(provider: Agent_Provider, steps: []string, loc: Loca
 	case .Gemini:
 		// Raw agy step types; not meaningful to show.
 		return .Working, tr(loc, .Activity_Working)
-	case .Acp:
+	case .Grok, .Acp:
 		// Free-text ACP steps are the agent's thought summaries (acp_driver.odin).
 		return .Thinking, tr(loc, .Activity_Thinking)
 	}

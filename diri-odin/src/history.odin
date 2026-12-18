@@ -227,6 +227,7 @@ history_provider_agent :: proc(p: Agent_Provider) -> Tui_Agent_Kind {
 	case .Claude: return .Claude
 	case .Codex:  return .Codex
 	case .Gemini: return .Gemini
+	case .Grok:   return .Grok
 	case .Acp:    return .Generic
 	}
 	return .Claude
@@ -251,6 +252,7 @@ history_thread_agent :: proc(th: ^Store_Thread) -> Tui_Agent_Kind {
 		case .Claude: return .Claude
 		case .Codex:  return .Codex
 		case .Gemini: return .Gemini
+		case .Grok:   return .Grok
 		case .Acp: // which agent is in its model
 		}
 	}
@@ -273,8 +275,9 @@ history_collect_diri_rows :: proc(app: ^App_State, out: ^[dynamic]Hist_Row, allo
 		sid := th.claude_sid
 		if r.agent == .Codex && len(th.codex_sid) > 0 do sid = th.codex_sid
 		if r.agent == .Gemini && len(th.gemini_sid) > 0 do sid = th.gemini_sid
+		if (r.agent == .Grok || r.agent == .Cursor) && len(th.grok_sid) > 0 do sid = th.grok_sid
 		if len(th.acp_sid) > 0 && (r.agent == .OpenCode || r.agent == .Generic || strings.has_prefix(th.model_id, ACP_MODEL_PREFIX)) do sid = th.acp_sid
-		if len(sid) == 0 do sid = len(th.codex_sid) > 0 ? th.codex_sid : (len(th.gemini_sid) > 0 ? th.gemini_sid : th.acp_sid)
+		if len(sid) == 0 do sid = len(th.codex_sid) > 0 ? th.codex_sid : (len(th.gemini_sid) > 0 ? th.gemini_sid : (len(th.grok_sid) > 0 ? th.grok_sid : th.acp_sid))
 		r.sid = strings.clone(sid, allocator)
 		first := ""
 		for &m in th.messages[min(th.blank, len(th.messages)):] {

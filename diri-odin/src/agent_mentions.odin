@@ -170,6 +170,7 @@ mention_provider_display :: proc(p: Agent_Provider) -> string {
 	case .Claude: return "Claude"
 	case .Codex:  return "Codex"
 	case .Gemini: return "Gemini"
+	case .Grok:   return "Grok Build"
 	case .Acp:    return "Agent"
 	}
 	return "Agent"
@@ -198,6 +199,9 @@ mention_canonical_handle :: proc(spec: Model_Spec, allocator := context.temp_all
 		if strings.contains(low_id, "carbon") || strings.contains(low_lbl, "carbon") do return strings.clone("@Carbon", allocator)
 		if strings.contains(low_id, "hydrogen") || strings.contains(low_lbl, "hydrogen") do return strings.clone("@Hydrogen", allocator)
 		return strings.clone("@Gemini", allocator)
+	case .Grok:
+		if strings.contains(low_id, "composer") || strings.contains(low_lbl, "composer") do return strings.clone("@Composer", allocator)
+		return strings.clone("@Grok", allocator)
 	case .Acp: // falls through to the agent's own name below
 	}
 	if len(spec.short) > 0 {
@@ -1094,7 +1098,7 @@ mention_pill_colors :: proc(logo_id: Logo_Kind, th: ^Theme) -> (bg, border, text
 		bg = Color{accent[0], accent[1], accent[2], th.dark ? 0.15 : 0.11}
 		border = Color{accent[0], accent[1], accent[2], th.dark ? 0.28 : 0.22}
 		text_col = th.dark ? rgba_hex(0x86EFAC) : rgba_hex(0x15803D)
-	case .None, .OpenCode, .Cursor, .Amp, .GitHub, .Slack, .Linear, .Notion, .Figma, .Vercel, .Sentry, .Git:
+	case .None, .OpenCode, .Cursor, .Grok, .Amp, .GitHub, .Slack, .Linear, .Notion, .Figma, .Vercel, .Sentry, .Git:
 		bg = th.active_fill
 		border = th.border_strong
 		text_col = th.text

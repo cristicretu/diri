@@ -222,7 +222,7 @@ agent_events_line_may_match :: proc(provider: Agent_Provider, line: string) -> b
 		return strings.contains(line, "\"todo_list\"")
 	case .Gemini:
 		return false
-	case .Acp: // the session/update object itself (acp_driver.odin)
+	case .Grok, .Acp: // the session/update object itself (acp_driver.odin)
 		return strings.contains(line, "\"plan\"")
 	}
 	return false
@@ -390,7 +390,7 @@ agent_events_parse_obj :: proc(provider: Agent_Provider, obj: json.Object, alloc
 		}
 		append(&out, ev)
 	case .Gemini:
-	case .Acp:
+	case .Grok, .Acp:
 		// ACP session/update {sessionUpdate:"plan", entries:[{content, priority, status}]}; each plan
 		// update is the whole list. `obj` is the JSON-RPC notification or the update itself.
 		obj := obj

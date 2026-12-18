@@ -198,7 +198,7 @@ cua_turn_line_at :: proc(ct: ^Cua_Turn, provider: Agent_Provider, acp: bool, lin
 			if !strings.contains(line, `"tool_use"`) && !strings.contains(line, `"tool_result"`) do return
 		case .Codex:
 			if !strings.contains(line, `"item.started"`) && !strings.contains(line, `"item.completed"`) do return
-		case .Gemini, .Acp:
+		case .Gemini, .Grok, .Acp:
 			return
 		}
 	}
@@ -256,7 +256,7 @@ cua_turn_line_at :: proc(ct: ^Cua_Turn, provider: Agent_Provider, acp: bool, lin
 		} else {
 			cua_turn_tool_end(ct, id, now)
 		}
-	case .Gemini, .Acp:
+	case .Gemini, .Grok, .Acp:
 	}
 }
 

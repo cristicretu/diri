@@ -222,7 +222,7 @@ agent_logo_tint :: proc(logo_id: Logo_Kind, th: ^Theme) -> Color {
 	case .Figma: return Color{0.64, 0.35, 1.00, 1.0}
 	case .Sentry: return th.dark ? Color{0.66, 0.58, 0.90, 1.0} : Color{0.21, 0.18, 0.35, 1.0}
 	case .Git: return Color{0.94, 0.31, 0.20, 1.0}
-	case .None, .Codex, .Pi, .OpenCode, .Cursor, .Amp, .GitHub, .Notion, .Vercel: // monochrome
+	case .None, .Codex, .Pi, .OpenCode, .Cursor, .Amp, .GitHub, .Notion, .Vercel, .Grok: // monochrome
 	}
 	return th.text
 }

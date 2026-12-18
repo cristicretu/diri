@@ -482,7 +482,7 @@ d1r_title_row :: proc(a: ^Agent_Thread) -> bool {
 // An Odin chat that continues a 1.0 conversation: the title to give it, by the same rule as rows.
 // Records it as given.
 diri1_chat_title :: proc(dt: ^Store_Thread) -> (string, bool) {
-	sid := len(dt.claude_sid) > 0 ? dt.claude_sid : (len(dt.codex_sid) > 0 ? dt.codex_sid : dt.gemini_sid)
+	sid := len(dt.claude_sid) > 0 ? dt.claude_sid : (len(dt.codex_sid) > 0 ? dt.codex_sid : (len(dt.gemini_sid) > 0 ? dt.gemini_sid : dt.grok_sid))
 	if len(sid) == 0 do return "", false
 	key := diri1_row_key(sid, "")
 	d1, found := g_d1r.titles[key]

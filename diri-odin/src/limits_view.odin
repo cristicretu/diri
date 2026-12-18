@@ -5,17 +5,22 @@ package diri
 LIMITS_PROVIDER_ROW_H :: f32(24.0)
 LIMITS_WINDOW_ROW_H   :: f32(30.0)
 
+LIMITS_PROVIDER_COUNT :: 3
+
 @(private = "file")
 limits_section_provider :: proc(i: int) -> (^Provider_Limits, Usage_Provider) {
-	if i == 0 do return &g_limits.claude, .Claude
-	return &g_limits.codex, .Codex
+	switch i {
+	case 0: return &g_limits.claude, .Claude
+	case 1: return &g_limits.codex, .Codex
+	case:   return &g_limits.grok, .Grok
+	}
 }
 
 // Extra popover height for the limits section; 0 when no real readings exist.
 limits_popover_height :: proc() -> f32 {
 	now := diri_now_unix()
 	h: f32 = 0
-	for i in 0 ..< 2 {
+	for i in 0 ..< LIMITS_PROVIDER_COUNT {
 		pl, _ := limits_section_provider(i)
 		n := limits_live_count(pl, now)
 		if n > 0 do h += LIMITS_PROVIDER_ROW_H + f32(n) * LIMITS_WINDOW_ROW_H
@@ -29,7 +34,7 @@ draw_usage_limits_section :: proc(dl: ^Draw_List, popup: Rect, y: f32, th: ^Them
 	now := diri_now_unix()
 	draw_rect(dl, Rect{popup.x + 10.0, y + 2.0, popup.w - 20.0, 1.0}, th.border)
 	ry := y + 8.0
-	for i in 0 ..< 2 {
+	for i in 0 ..< LIMITS_PROVIDER_COUNT {
 		pl, prov := limits_section_provider(i)
 		if limits_live_count(pl, now) == 0 do continue
 		hr := Rect{popup.x + 10.0, ry, popup.w - 20.0, LIMITS_PROVIDER_ROW_H}

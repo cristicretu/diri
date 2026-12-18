@@ -328,6 +328,11 @@ thread_provider_sid :: proc(t: ^Store_Thread, provider: Agent_Provider) -> strin
 	case .Claude: return t.claude_sid
 	case .Codex:  return t.codex_sid
 	case .Gemini: return t.gemini_sid
+	case .Grok:
+		if len(t.grok_sid) > 0 do return t.grok_sid
+		// Seamless continuation for threads created under legacy acp:cursor / acp:grok-build.
+		if grok_is_legacy_model_id(t.acp_agent) && len(t.acp_sid) > 0 do return t.acp_sid
+		return ""
 	case .Acp:    return t.acp_sid
 	}
 	return ""
@@ -348,6 +353,10 @@ thread_set_provider_sid :: proc(t: ^Store_Thread, provider: Agent_Provider, sid:
 		if t.gemini_sid == sid do return
 		delete(t.gemini_sid)
 		t.gemini_sid = strings.clone(sid)
+	case .Grok:
+		if t.grok_sid == sid do return
+		delete(t.grok_sid)
+		t.grok_sid = strings.clone(sid)
 	case .Acp:
 		if t.acp_sid == sid do return
 		delete(t.acp_sid)
@@ -651,6 +660,11 @@ build_provider_argv :: proc(
 		for pa in perm_mode_args(.Gemini, perm) do append(&argv, strings.clone_to_cstring(pa, allocator))
 		append(&argv, cstring("-p"))
 		append(&argv, strings.clone_to_cstring(prompt, allocator))
+	case .Grok:
+		cli := grok_find_cli(false, allocator)
+		flavor := cli.flavor == .Cursor_Legacy ? Grok_Cli_Flavor.Cursor_Legacy : Grok_Cli_Flavor.Unified
+		gargv := grok_remote_argv(spec, sid, prompt, extra_args, perm, flavor, allocator)
+		for ga in gargv do append(&argv, ga)
 	case .Acp:
 		acp_append_argv(&argv, spec.id, allocator) // acp_catalog.odin; the prompt goes over JSON-RPC
 		for ea in extra_args {
@@ -1043,6 +1057,8 @@ parse_provider_stream_line :: proc(
 				ev.error_text = strings.clone(json_obj_str(obj, "error", "Gemini failed"), allocator)
 			}
 		}
+	case .Grok:
+		if !grok_parse_stream_obj(obj, &ev, allocator) do return ev, false
 	case .Acp:
 		return ev, false // JSON-RPC, read by acp_driver.odin
 	}

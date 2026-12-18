@@ -390,7 +390,7 @@ test_acp_thread_session_persistence :: proc(t: ^testing.T) {
 	testing.expect(t, store_state_parse_json(transmute([]u8)strings.to_string(sb), &s2))
 	testing.expect_value(t, s2.threads[0].acp_sid, "g-1")
 	testing.expect_value(t, s2.threads[0].acp_agent, "acp:goose")
-	testing.expect_value(t, acp_launch_prepare(&s2.threads[0], model_spec_by_id("acp:cursor"), "hi", nil), "")
+	testing.expect_value(t, acp_launch_prepare(&s2.threads[0], model_spec_by_id("acp:opencode"), "hi", nil), "")
 	testing.expect_value(t, s2.threads[0].acp_sid, "")
 }
 

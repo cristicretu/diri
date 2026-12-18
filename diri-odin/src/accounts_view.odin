@@ -17,7 +17,7 @@ Accounts_Page :: struct {
 	id_len:    [ACC_ROWS_MAX]int,
 	use_r:     [ACC_ROWS_MAX]Rect,
 	remove_r:  [ACC_ROWS_MAX]Rect,
-	add_r:     [3]Rect, // Claude, Codex, Gemini
+	add_r:     [4]Rect, // Claude, Codex, Gemini, Grok Build
 	rotate_r:  Rect,
 	drawn_at:  time.Tick,
 	asked_at:  time.Tick,
@@ -33,9 +33,11 @@ Acc_Str :: enum u8 {
 	Add_Claude,
 	Add_Codex,
 	Add_Gemini,
+	Add_Grok,
 	Claude,
 	Codex,
 	Gemini,
+	Grok,
 	In_Use,
 	On_Hosts,
 	Limited_Until,
@@ -53,9 +55,11 @@ ACC_STRINGS := [Locale][Acc_Str]string{
 		.Add_Claude    = "Add Claude Code account",
 		.Add_Codex     = "Add Codex account",
 		.Add_Gemini    = "Add Gemini account",
+		.Add_Grok      = "Add Grok Build account",
 		.Claude        = "Claude Code",
 		.Codex         = "Codex",
 		.Gemini        = "Gemini",
+		.Grok          = "Grok Build",
 		.In_Use        = "In use",
 		.On_Hosts      = "On %s",
 		.Limited_Until = "Limited until %s",
@@ -71,9 +75,11 @@ ACC_STRINGS := [Locale][Acc_Str]string{
 		.Add_Claude    = "Añadir cuenta de Claude Code",
 		.Add_Codex     = "Añadir cuenta de Codex",
 		.Add_Gemini    = "Añadir cuenta de Gemini",
+		.Add_Grok      = "Añadir cuenta de Grok Build",
 		.Claude        = "Claude Code",
 		.Codex         = "Codex",
 		.Gemini        = "Gemini",
+		.Grok          = "Grok Build",
 		.In_Use        = "En uso",
 		.On_Hosts      = "En %s",
 		.Limited_Until = "Limitada hasta las %s",
@@ -89,9 +95,11 @@ ACC_STRINGS := [Locale][Acc_Str]string{
 		.Add_Claude    = "添加 Claude Code 账户",
 		.Add_Codex     = "添加 Codex 账户",
 		.Add_Gemini    = "添加 Gemini 账户",
+		.Add_Grok      = "添加 Grok Build 账户",
 		.Claude        = "Claude Code",
 		.Codex         = "Codex",
 		.Gemini        = "Gemini",
+		.Grok          = "Grok Build",
 		.In_Use        = "使用中",
 		.On_Hosts      = "用于 %s",
 		.Limited_Until = "受限至 %s",
@@ -113,6 +121,7 @@ acc_live_windows :: proc(p: Agent_Provider, now: i64) -> string {
 	#partial switch p {
 	case .Claude: pl = &g_limits.claude
 	case .Codex:  pl = &g_limits.codex
+	case .Grok:   pl = &g_limits.grok
 	case:         return ""
 	}
 	parts := make([dynamic]string, 0, 3, context.temp_allocator)
@@ -153,7 +162,7 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 
 	y := pane_r.y + 62
 	g_accp.rotate_r = {}
-	if accounts_count(s, .Claude) >= 2 || accounts_count(s, .Codex) >= 2 || accounts_count(s, .Gemini) >= 2 {
+	if accounts_count(s, .Claude) >= 2 || accounts_count(s, .Codex) >= 2 || accounts_count(s, .Gemini) >= 2 || accounts_count(s, .Grok) >= 2 {
 		rt := atr(loc, .Rotate)
 		t_r := Rect{px, y + 5, min(pw - 60, measure_text(rt, 13.5, .Regular) + 4), 20}
 		draw_text_ellipsized(dl, rt, px, t_r, pw - 60, 13.5, th.text, .Regular)
@@ -167,11 +176,12 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 	}
 
 	g_accp.count = 0
-	for p in ([3]Agent_Provider{.Claude, .Codex, .Gemini}) {
+	for p in ([4]Agent_Provider{.Claude, .Codex, .Gemini, .Grok}) {
 		if accounts_count(s, p) == 0 do continue
 		p_lbl: Acc_Str = .Claude
 		if p == .Codex do p_lbl = .Codex
 		else if p == .Gemini do p_lbl = .Gemini
+		else if p == .Grok do p_lbl = .Grok
 		draw_text_ellipsized(dl, atr(loc, p_lbl), px, Rect{px, y, pw, 20}, pw, 12.0, th.text_muted, .Regular)
 		y += 24
 		for &a in s.accounts {
@@ -227,9 +237,9 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 	}
 
 	// One add button per agent, wrapping cleanly if the pane is narrow.
-	add_ids := [3]Acc_Str{.Add_Claude, .Add_Codex, .Add_Gemini}
+	add_ids := [4]Acc_Str{.Add_Claude, .Add_Codex, .Add_Gemini, .Add_Grok}
 	bx := px
-	for k in 0 ..< 3 {
+	for k in 0 ..< 4 {
 		lbl := atr(loc, add_ids[k])
 		bw := measure_text(lbl, 12.5, .Regular) + 28
 		if bx > px && bx + bw > px + pw {
@@ -278,8 +288,8 @@ accounts_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		accounts_client_rotate(&app.client, s.rotate)
 		return true
 	}
-	add_provs := [3]Agent_Provider{.Claude, .Codex, .Gemini}
-	for k in 0 ..< 3 {
+	add_provs := [4]Agent_Provider{.Claude, .Codex, .Gemini, .Grok}
+	for k in 0 ..< 4 {
 		if rect_contains(g_accp.add_r[k], x, y) {
 			accounts_client_add(&app.client, add_provs[k])
 			return true

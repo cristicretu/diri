@@ -56,7 +56,7 @@ TUI_CLI_SPECS := [7]Tui_Cli_Spec{
 	{.Pi, "tui:pi", "Pi", "pi", ""},
 	{.Gemini, "tui:gemini", "Gemini", "gemini", "agy"},
 	{.OpenCode, "tui:opencode", "OpenCode", "opencode", ""},
-	{.Cursor, "tui:cursor", "Cursor", "cursor-agent", ""},
+	{.Cursor, "tui:cursor", "Grok Build", "grok", "cursor-agent"},
 	{.Amp, "tui:amp", "Amp", "amp", ""},
 }
 

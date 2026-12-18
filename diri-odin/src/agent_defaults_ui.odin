@@ -22,7 +22,7 @@ AGENT_DEF_OPT_MAX :: 16
 AGENT_DEF_ACP_MAX :: 24
 
 @(private = "file")
-AGENT_DEF_PROVS := [3]Agent_Provider{.Claude, .Codex, .Gemini}
+AGENT_DEF_PROVS := [4]Agent_Provider{.Claude, .Codex, .Gemini, .Grok}
 
 // 3 text fields per built-in provider: 0 = binary_path, 1 = extra_args, 2 = env_vars.
 @(private = "file")
@@ -32,8 +32,8 @@ AGENT_DEF_FIELDS_PER :: 3
 Agent_Def_UI :: struct {
 	synced:        bool,
 	probed:        bool,
-	fields:        [3 * AGENT_DEF_FIELDS_PER]Text_Field,
-	focus_slot:    int, // -1 = none, 0..8 = prov*3 + kind
+	fields:        [4 * AGENT_DEF_FIELDS_PER]Text_Field,
+	focus_slot:    int, // -1 = none, 0..11 = prov*3 + kind
 	menu:          Agent_Def_Menu,
 	menu_idx:      int,
 	menu_r:        Rect,
@@ -41,12 +41,12 @@ Agent_Def_UI :: struct {
 	opt_ids:       [AGENT_DEF_OPT_MAX]string,
 	opt_eff:       [AGENT_DEF_OPT_MAX]Effort_Level,
 	opt_n:         int,
-	toggle_r:      [3]Rect,
-	check_r:       [3]Rect,
-	model_r:       [3]Rect,
-	effort_r:      [3]Rect,
-	field_r:       [3 * AGENT_DEF_FIELDS_PER]Rect,
-	field_tx:      [3 * AGENT_DEF_FIELDS_PER]f32,
+	toggle_r:      [4]Rect,
+	check_r:       [4]Rect,
+	model_r:       [4]Rect,
+	effort_r:      [4]Rect,
+	field_r:       [4 * AGENT_DEF_FIELDS_PER]Rect,
+	field_tx:      [4 * AGENT_DEF_FIELDS_PER]f32,
 	acp_r:         [AGENT_DEF_ACP_MAX]Rect,
 	acp_ids:       [AGENT_DEF_ACP_MAX]string,
 	acp_n:         int,
@@ -210,7 +210,7 @@ adui_diag_text :: proc(d: Agent_Diag, p: Agent_Provider) -> (text: string, dot_c
 agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw: f32, vp: Rect, th: ^Theme, mx, my: f32, is_top: bool, out_ime: ^[4]f32 = nil) -> f32 {
 	u := &g_adui
 	if !u.synced do agent_defaults_ui_sync()
-	for i in 0 ..< 3 {
+	for i in 0 ..< len(AGENT_DEF_PROVS) {
 		u.toggle_r[i], u.check_r[i], u.model_r[i], u.effort_r[i] = {}, {}, {}, {}
 	}
 	for k in 0 ..< len(u.field_r) do u.field_r[k] = {}

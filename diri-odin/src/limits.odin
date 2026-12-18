@@ -40,6 +40,7 @@ Provider_Limits :: struct {
 Limits_State :: struct {
 	claude:          Provider_Limits,
 	codex:           Provider_Limits,
+	grok:            Provider_Limits,
 	fetch_in_flight: bool,
 	last_fetch_unix: i64,
 	version:         u64,
@@ -633,8 +634,62 @@ daemon_broadcast_rate_limit_line :: proc(d: ^Daemon, provider: string, raw: stri
 	daemon_broadcast_line(d, strings.to_string(sb))
 }
 
+// Extracts token/context usage from a remote Grok Build streaming-json / cursor-agent stream-json line.
+grok_stream_usage :: proc(line: string) -> (used, window: i64, model: string, ok: bool) {
+	if !strings.contains(line, "usage") && !strings.contains(line, "Tokens") && !strings.contains(line, "tokens") do return
+	val, err := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
+	if err != .None do return
+	root, is_o := val.(json.Object)
+	if !is_o do return
+	u, has_u := lim_obj(root, "usage")
+	if !has_u {
+		if msg, hm := lim_obj(root, "message"); hm do u, has_u = lim_obj(msg, "usage")
+	}
+	if !has_u {
+		if res, hr := lim_obj(root, "result"); hr do u, has_u = lim_obj(res, "usage")
+	}
+	if !has_u do return
+	in_t, _ := lim_num2(u, "inputTokens", "input_tokens")
+	cr_t, _ := lim_num2(u, "cacheReadTokens", "cache_read_input_tokens")
+	if cr_t == 0 do cr_t, _ = lim_num2(u, "cachedInputTokens", "cached_input_tokens")
+	cw_t, _ := lim_num2(u, "cacheWriteTokens", "cache_creation_input_tokens")
+	out_t, _ := lim_num2(u, "outputTokens", "output_tokens")
+	tot := i64(in_t + cr_t + cw_t)
+	if tot <= 0 {
+		tt, _ := lim_num2(u, "totalTokens", "total_tokens")
+		tot = i64(tt)
+	}
+	if tot <= 0 && out_t > 0 do tot = i64(out_t)
+	if tot <= 0 do return
+	win_f, _ := lim_num2(u, "contextWindow", "context_window")
+	if win_f <= 0 do win_f, _ = lim_num2(u, "maxContextTokens", "size")
+	m := json_obj_str(root, "model", "")
+	return tot, i64(win_f), m, true
+}
+
 // Called for every provider stdout line of a running job.
 daemon_usage_on_line :: proc(d: ^Daemon, th: ^Store_Thread, provider: Agent_Provider, line: string) {
+	if provider == .Grok {
+		if used, win, mdl, ok := grok_stream_usage(line); ok {
+			changed := false
+			if len(mdl) > 0 && mdl != th.ctx_model {
+				delete(th.ctx_model)
+				th.ctx_model = strings.clone(mdl)
+				th.ctx_window_tokens = 0
+				changed = true
+			}
+			if th.ctx_used_tokens != used {
+				th.ctx_used_tokens = used
+				changed = true
+			}
+			if win > 0 && th.ctx_window_tokens != win {
+				th.ctx_window_tokens = win
+				changed = true
+			}
+			if changed do daemon_broadcast_context(d, th)
+		}
+		return
+	}
 	if provider != .Claude do return
 	info := claude_stream_usage(line, th.ctx_model)
 	if info.is_rate_limit {
@@ -825,7 +880,9 @@ g_lim_bg_claude: Provider_Limits
 @(private = "file")
 g_lim_bg_codex: Provider_Limits
 @(private = "file")
-g_lim_bg_ok: [2]bool
+g_lim_bg_grok: Provider_Limits
+@(private = "file")
+g_lim_bg_ok: [3]bool
 
 @(private = "file")
 lim_bg_work :: proc "c" (_: rawptr) {
@@ -834,8 +891,10 @@ lim_bg_work :: proc "c" (_: rawptr) {
 	now := diri_now_unix()
 	g_lim_bg_claude = {}
 	g_lim_bg_codex = {}
+	g_lim_bg_grok = {}
 	g_lim_bg_ok[0] = limits_probe_claude(&g_lim_bg_claude, now)
 	g_lim_bg_ok[1] = limits_probe_codex(&g_lim_bg_codex, now)
+	g_lim_bg_ok[2] = limits_probe_grok(&g_lim_bg_grok, now)
 }
 
 @(private = "file")
@@ -844,6 +903,7 @@ lim_bg_done :: proc "c" (_: rawptr) {
 	g_limits.fetch_in_flight = false
 	if g_lim_bg_ok[0] do g_limits.claude = g_lim_bg_claude
 	if g_lim_bg_ok[1] do g_limits.codex = g_lim_bg_codex
+	if g_lim_bg_ok[2] do g_limits.grok = g_lim_bg_grok
 	g_limits.version += 1
 	diri_os_request_render()
 }

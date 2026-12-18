@@ -118,6 +118,7 @@ mcp_target_from_provider :: proc(p: Agent_Provider) -> Mcp_Agent_Target {
 	case .Claude: return .Claude
 	case .Codex:  return .Codex
 	case .Gemini: return .Agy
+	case .Grok:   return .Cursor
 	case .Acp:    return .Generic
 	}
 	return .Generic

@@ -86,6 +86,7 @@ chat_error_needs_setup :: proc(text: string, p: Agent_Provider) -> bool {
 	case .Claude: names = {"claude"}
 	case .Codex:  names = {"codex"}
 	case .Gemini: names = {"agy", "gemini", "antigravity"}
+	case .Grok:   names = {"grok", "cursor-agent"}
 	case .Acp:    return false // Agents has nothing to set for these
 	}
 	low := strings.to_lower(text, context.temp_allocator)

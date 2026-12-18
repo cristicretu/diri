@@ -460,6 +460,10 @@ daemon_broadcast_done :: proc(d: ^Daemon, t: ^Store_Thread, msg_idx: int) {
 	json_write_str(&sb, t.codex_sid)
 	strings.write_string(&sb, ",\"gemini_sid\":")
 	json_write_str(&sb, t.gemini_sid)
+	if len(t.grok_sid) > 0 {
+		strings.write_string(&sb, ",\"grok_sid\":")
+		json_write_str(&sb, t.grok_sid)
+	}
 	strings.write_string(&sb, ",\"last_provider\":")
 	json_write_str(&sb, provider_wire(t.last_provider))
 	if len(t.parent_id) > 0 && msg_idx >= 0 && msg_idx < len(t.messages) {
@@ -840,6 +844,7 @@ daemon_launch_thread_turn :: proc(
 				for ca in cua_args do append(&extra, ca)
 			}
 		case .Gemini: // `agy acp`: MCP servers go in session/new, like .Acp (gemini_acp.odin)
+		case .Grok:   // `grok agent stdio` / `cursor-agent acp`: MCP servers go in session/new (grok_build.odin)
 		case .Acp: // MCP servers go in session/new (acp_driver.odin)
 		}
 	}
@@ -850,12 +855,13 @@ daemon_launch_thread_turn :: proc(
 	for ua in user_extra do append(&extra, ua)
 
 	// Claude reads the prompt from stdin so it can also receive AskUserQuestion answers (ask_user.odin).
-	stdin_prompt := launch_spec.provider == .Claude || launch_spec.provider == .Acp || launch_spec.provider == .Gemini || launch_spec.provider == .Codex // Gemini: `agy acp` (gemini_acp.odin); Codex: app-server (codex_server.odin); Pi: `pi --mode rpc` (pi_driver.odin)
+	stdin_prompt := launch_spec.provider == .Claude || launch_spec.provider == .Acp || launch_spec.provider == .Gemini || launch_spec.provider == .Grok || launch_spec.provider == .Codex // Gemini/Grok: ACP; Codex: app-server; Pi: RPC
 	is_pi_rpc := launch_spec.provider == .Acp && pi_is_model(launch_spec.id)
 	pi_resumed := false
 	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, readable, extra[:], stdin_prompt, perm, th.code_mode)
 	if is_pi_rpc do argv, pi_resumed = pi_build_argv(launch_spec, th.acp_sid, th.acp_agent, user_extra[:], context.temp_allocator)
 	if launch_spec.provider == .Gemini do argv = gemini_acp_argv(readable, perm_mode_for_thread(&d.state, th), user_extra[:])
+	if launch_spec.provider == .Grok do argv = grok_acp_argv(perm_mode_for_thread(&d.state, th), user_extra[:])
 	if launch_spec.provider == .Codex do argv = codex_server_argv(extra[:], perm_mode_for_thread(&d.state, th))
 	ask_apply_bin_override(launch_spec.provider, argv)
 	acct := accounts_apply_argv(&g_accounts, launch_spec.provider, &argv) // accounts.odin
@@ -869,6 +875,7 @@ daemon_launch_thread_turn :: proc(
 			case .Claude: _ = cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
 			case .Codex:  _ = cli_resolve_local_argv(&argv, "codex", context.temp_allocator)
 			case .Gemini: _ = cli_resolve_local_argv(&argv, "agy", context.temp_allocator)
+			case .Grok:   // already resolved with PATH via grok_acp_argv
 			case .Acp:    // already resolved with PATH via acp_append_argv
 			}
 		}
@@ -910,9 +917,10 @@ daemon_launch_thread_turn :: proc(
 	turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
 	if is_pi_rpc {
 		pi_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, attachments, pi_resumed)
-	} else if launch_spec.provider == .Acp || launch_spec.provider == .Gemini {
+	} else if launch_spec.provider == .Acp || launch_spec.provider == .Gemini || launch_spec.provider == .Grok {
 		acp_job_begin(d, &d.jobs[len(d.jobs) - 1], effective_prompt, acp_fresh, cwd, launch_spec.effort)
 		if launch_spec.provider == .Gemini do gemini_acp_job_setup(&d.jobs[len(d.jobs) - 1], launch_spec, perm_mode_for_thread(&d.state, th)) // gemini_acp.odin
+		if launch_spec.provider == .Grok do grok_acp_job_setup(&d.jobs[len(d.jobs) - 1], launch_spec, perm_mode_for_thread(&d.state, th)) // grok_build.odin
 	} else if launch_spec.provider == .Codex {
 		codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, attachments, perm_mode_for_thread(&d.state, th))
 	} else if stdin_prompt {

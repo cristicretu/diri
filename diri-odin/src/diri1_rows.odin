@@ -321,7 +321,7 @@ d1_existing_row :: proc(app: ^App_State, s: ^Diri1_Migrated_Session) -> string {
 	if len(s.host) > 0 || len(s.launch.bad_host) > 0 do return ""
 	if len(s.resume_id) > 0 do for i in 0 ..< app.agent_count do if dup_row_resume(&app.agents[i]) == s.resume_id do return agent_id(&app.agents[i])
 	if len(s.resume_id) > 0 && app.client.has_state { // continued as a chat here
-		for &th in app.client.state.threads do if th.claude_sid == s.resume_id || th.codex_sid == s.resume_id || th.gemini_sid == s.resume_id do return th.id
+		for &th in app.client.state.threads do if th.claude_sid == s.resume_id || th.codex_sid == s.resume_id || th.gemini_sid == s.resume_id || th.grok_sid == s.resume_id do return th.id
 	}
 	rows: for i in 0 ..< app.agent_count {
 		a := &app.agents[i]

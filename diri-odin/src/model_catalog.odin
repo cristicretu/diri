@@ -86,6 +86,7 @@ model_logo_for_provider :: proc(p: Agent_Provider) -> Logo_Kind {
 	case .Claude: return .Claude
 	case .Codex:  return .Codex
 	case .Gemini: return .Gemini
+	case .Grok:   return .Grok
 	case .Acp:    return .None // each ACP agent has its own logo (acp_catalog.odin)
 	}
 	return .Claude
@@ -638,7 +639,11 @@ model_infer_provider :: proc(id: string) -> Agent_Provider {
 		return .Codex
 	}
 	if strings.has_prefix(low, "gemini") do return .Gemini
-	if strings.has_prefix(low, ACP_MODEL_PREFIX) do return .Acp // acp_catalog.odin
+	if strings.has_prefix(low, "grok") || strings.has_prefix(low, "composer-") do return .Grok
+	if strings.has_prefix(low, ACP_MODEL_PREFIX) {
+		if grok_is_legacy_model_id(id) do return .Grok
+		return .Acp // acp_catalog.odin
+	}
 	return .Claude
 }
 
@@ -670,6 +675,11 @@ model_intern :: proc(id: string) -> string {
 // label is the raw ID (never another model's name). Empty means DEFAULT_MODEL_ID.
 model_spec_by_id :: proc(id_in: string) -> Model_Spec {
 	id := len(id_in) > 0 ? id_in : DEFAULT_MODEL_ID
+	// Existing Cursor / Grok Build ACP threads ("acp:cursor", "acp:cursor/<m>", "acp:grok-build/<m>")
+	// route seamlessly through the native Grok Build provider.
+	if grok_is_legacy_model_id(id) {
+		id = grok_normalize_legacy_model_id(id)
+	}
 	if p, is_def := model_cli_default_provider(id); is_def do return model_cli_default_spec(p)
 	b := models_bank()
 	for i in 0 ..< b.count {
@@ -801,6 +811,7 @@ models_refresh_work :: proc "c" (_: rawptr) {
 	status[.Claude] = models_probe_claude(&per[.Claude])
 	status[.Codex] = models_probe_codex(&per[.Codex])
 	status[.Gemini] = models_probe_agy(&per[.Gemini])
+	status[.Grok] = models_probe_grok(&per[.Grok])
 	status[.Acp] = acp_catalog_probe(&per[.Acp]) // acp_catalog.odin: stats only
 	if m, has := acp_manifest_by_id("opencode"); has {
 		if bin := acp_find_agent_bin(m, acp_search_dirs()); len(bin) > 0 {
@@ -888,6 +899,7 @@ model_provider_title :: proc(p: Agent_Provider) -> string {
 	case .Claude: return "Claude"
 	case .Codex:  return "Codex"
 	case .Gemini: return "Gemini"
+	case .Grok:   return "Grok Build"
 	case .Acp:    return "Other agents"
 	}
 	return ""
@@ -903,6 +915,7 @@ model_provider_note :: proc(p: Agent_Provider, s: Model_Provider_Status) -> stri
 		case .Claude: return "claude not installed"
 		case .Codex:  return "codex not installed"
 		case .Gemini: return "agy not installed"
+		case .Grok:   return "grok not installed"
 		case .Acp:    return "No other agents installed"
 		}
 	}
@@ -913,7 +926,7 @@ model_provider_note :: proc(p: Agent_Provider, s: Model_Provider_Status) -> stri
 models_picker_note_count :: proc() -> int {
 	b := models_bank()
 	n := 0
-	for p in Agent_Provider do if b.status[p] != .Ok && p != .Acp do n += 1
+	for p in Agent_Provider do if b.status[p] != .Ok && p != .Acp && !(p == .Grok && b.status[p] == .Unavailable) do n += 1
 	return n
 }
 
@@ -921,7 +934,7 @@ draw_model_picker_notes :: proc(dl: ^Draw_List, popup_r: Rect, first_row: int, t
 	b := models_bank()
 	row := first_row
 	for p in Agent_Provider {
-		if b.status[p] == .Ok || p == .Acp do continue // no installed ACP agent: nothing to say
+		if b.status[p] == .Ok || p == .Acp || (p == .Grok && b.status[p] == .Unavailable) do continue // no installed ACP/Grok agent: nothing to say
 		ir := Rect{popup_r.x + 6, popup_r.y + 6 + f32(row) * 32, popup_r.w - 12, 30}
 		logo := model_logo_for_provider(p)
 		draw_agent_logo(dl, logo, ir.x + 15.0, ir.y + 15.0, 13.5, th.text_muted)

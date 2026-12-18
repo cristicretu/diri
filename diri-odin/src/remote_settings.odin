@@ -63,12 +63,13 @@ remote_sessions_label :: proc(loc: Locale, n: int) -> string {
 // Concise summary of a host's account overrides for Settings › Hosts.
 remote_host_accounts_summary :: proc(loc: Locale, s: ^Accounts_Store, host: string) -> string {
 	parts := make([dynamic]string, 0, 3, context.temp_allocator)
-	for p in ([3]Agent_Provider{.Claude, .Codex, .Gemini}) {
+	for p in ([4]Agent_Provider{.Claude, .Codex, .Gemini, .Grok}) {
 		aid := accounts_host_get(s, host, p)
 		if len(aid) == 0 do continue
 		pname := "Claude"
 		if p == .Codex do pname = "Codex"
 		else if p == .Gemini do pname = "Gemini"
+		else if p == .Grok do pname = "Grok Build"
 		if aid == HOST_ACCOUNT_OWN {
 			append(&parts, fmt.tprintf("%s: %s", pname, rtr(loc, .Acc_Host_Short)))
 		} else if a := accounts_find(s, aid); a != nil {
@@ -223,7 +224,7 @@ remote_settings_draw_acc_menu :: proc(dl: ^Draw_List, app: ^App_State, pane_r: R
 	ITEM_H :: f32(26)
 	SEP_H :: f32(7)
 	PAD :: f32(6)
-	provs := [3]Agent_Provider{.Claude, .Codex, .Gemini}
+	provs := [4]Agent_Provider{.Claude, .Codex, .Gemini, .Grok}
 
 	// Measure total height and width.
 	w: f32 = 244
@@ -263,6 +264,7 @@ remote_settings_draw_acc_menu :: proc(dl: ^Draw_List, app: ^App_State, pane_r: R
 		p_lbl: Acc_Str = .Claude
 		if p == .Codex do p_lbl = .Codex
 		else if p == .Gemini do p_lbl = .Gemini
+		else if p == .Grok do p_lbl = .Grok
 		draw_text_ellipsized(dl, atr(loc, p_lbl), x + 14, Rect{x + 14, iy, w - 28, SEC_H}, w - 28, 11.0, th.text_muted, .Medium)
 		iy += SEC_H
 

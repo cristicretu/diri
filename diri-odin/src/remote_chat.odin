@@ -301,7 +301,7 @@ remote_chat_cua_extra_args :: proc(
 		if cua_args, ok_c := computer_use_codex_cli_flags(remote_bin, allocator, "", "", title, "Codex", true); ok_c {
 			for ca in cua_args do append(&extra, ca)
 		}
-	case .Gemini, .Acp:
+	case .Gemini, .Grok, .Acp:
 	}
 	return extra[:]
 }

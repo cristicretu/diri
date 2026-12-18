@@ -254,7 +254,7 @@ Conversation :: struct {
 phone_chat_has_conversation :: proc(id: string) -> bool {
 	q := Conversation{id = id}
 	_ = phone_on_main(&q, proc(d: ^Daemon, q: ^Conversation) {
-		for &th in d.state.threads do if !th.closed_bg && (th.claude_sid == q.id || th.codex_sid == q.id || th.gemini_sid == q.id) do q.has = true
+		for &th in d.state.threads do if !th.closed_bg && (th.claude_sid == q.id || th.codex_sid == q.id || th.gemini_sid == q.id || th.grok_sid == q.id) do q.has = true
 	})
 	return q.has
 }
