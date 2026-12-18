@@ -199,6 +199,7 @@ chat_follow_glide_step :: proc(cf: ^Chat_Follow, sa: ^Scroll_Area, vp_h, dt: f32
 // A chat in a split was scrolled (wheel `dy`, or its scrollbar with dy = 0). Each pane follows on its
 // own, with the same rule as a full-size chat; its state is the chat's `saved_follow`.
 chat_follow_pane_moved :: proc(app: ^App_State, si, pi: int, dy: f32) {
+	split_turns_cancel_glide()
 	ai := app.splits[si].panes[pi]
 	if ai < 0 || ai >= app.agent_count || row_kind(&app.agents[ai]) != .Chat do return
 	a := &app.agents[ai]

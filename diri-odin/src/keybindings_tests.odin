@@ -33,6 +33,16 @@ old_shortcut :: proc(ev: Event, dialog: bool) -> (cmd: Key_Cmd, early: bool) {
 		case .Down:  return .Pane_Down, true
 		}
 	}
+	if m == MOD_CTRL && ev.key == .Tab do return .Session_Mru_Next, true
+	if m == MOD_CTRL | MOD_SHIFT && ev.key == .Tab do return .Session_Mru_Previous, true
+	if m == MOD_CTRL | MOD_SHIFT && !dialog { // added after the table: chat turn nav & reasoning effort
+		#partial switch ev.key {
+		case .Up:     return .Chat_Prev_Turn, false
+		case .Down:   return .Chat_Next_Turn, false
+		case .Comma:  return .Effort_Decrease, false
+		case .Period: return .Effort_Increase, false
+		}
+	}
 	if !cmd_held do return .None, false
 	if m & MOD_ALT != 0 && m & MOD_CTRL == 0 { // canvas.odin, added after the table: ⌥ moved off text zoom
 		#partial switch ev.key {

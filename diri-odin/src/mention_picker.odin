@@ -64,6 +64,7 @@ mention_kind_section_label :: proc(loc: Locale, kind: Mention_Candidate_Kind) ->
 	case .File:    return tr(loc, .Mention_Files)
 	case .PR:      return tr(loc, .Mention_PRs)
 	case .Command: return ""
+	case .Skill:   return tr(loc, .Mention_Skills)
 	}
 	return ""
 }
@@ -124,7 +125,7 @@ draw_mention_autocomplete_popup :: proc(
 	}
 
 	pop_w := clamp(anchor_r.w * 0.65, 280.0, 420.0)
-	if first_kind == .Command || first_kind == .PR do pop_w = clamp(anchor_r.w * 0.8, 320.0, 560.0)
+	if first_kind == .Command || first_kind == .PR || first_kind == .Skill do pop_w = clamp(anchor_r.w * 0.8, 320.0, 560.0)
 	pop_h := min(total_h + pad * 2.0, MENTION_POPUP_MAX_H)
 	pop_r := Rect{anchor_r.x + 8.0, max(8.0, anchor_r.y - pop_h - 8.0), pop_w, pop_h}
 	sr := pop_r
@@ -314,6 +315,15 @@ draw_mention_autocomplete_popup :: proc(
 			}
 			sub := mention_candidate_subtitle(c)
 			sx := ir.x + 10.0 + nw + 10.0
+			smax := max(0, (ir.x + ir.w - 10.0) - sx)
+			if smax > 20.0 && len(sub) > 0 do draw_text_ellipsized(dl, sub, sx, ir, smax, 11.5, scol, .Regular)
+		case Mention_Skill:
+			draw_ui_icon(dl, .Book_Open, ir.x + 16.0, mid_y, 12.5, icol)
+			name := mention_candidate_handle(c)
+			nw := min(measure_text(name, 12.5, .Medium), ir.w * 0.48)
+			draw_text_ellipsized(dl, name, ir.x + 30.0, ir, nw + 1.0, 12.5, tcol, .Medium)
+			sub := mention_candidate_subtitle(c)
+			sx := ir.x + 30.0 + nw + 10.0
 			smax := max(0, (ir.x + ir.w - 10.0) - sx)
 			if smax > 20.0 && len(sub) > 0 do draw_text_ellipsized(dl, sub, sx, ir, smax, 11.5, scol, .Regular)
 		case Mention_Agent:

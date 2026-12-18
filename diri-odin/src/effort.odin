@@ -170,3 +170,47 @@ model_trigger_label :: proc(spec: Model_Spec) -> string {
 	if e == .Default || e == spec.default_effort do return spec.label
 	return fmt.tprintf("%s · %s", spec.label, effort_label(e))
 }
+
+// Steps reasoning effort down (dir < 0) or up (dir > 0) through the levels `spec` supports.
+// Returns changed = false when the model supports no effort levels or is already at the end.
+effort_step :: proc(spec: Model_Spec, dir: int) -> (next: Effort_Level, changed: bool) {
+	opts: [16]Effort_Level
+	n := effort_options(spec, &opts)
+	if n <= 1 || dir == 0 do return .Default, false
+	cur := effort_for_spec(spec)
+	if cur == .Default && spec.default_effort != .Default {
+		cur = spec.default_effort
+	}
+	idx := 0
+	for i in 0 ..< n {
+		if opts[i] == cur {
+			idx = i
+			break
+		}
+	}
+	step := dir > 0 ? 1 : -1
+	ni := clamp(idx + step, 0, n - 1)
+	if ni == idx do return opts[idx], false
+	effort_select(spec.provider, opts[ni])
+	return opts[ni], true
+}
+
+@(private = "file")
+g_effort_toast: struct {
+	buf:   [64]u8,
+	n:     int,
+	timer: f32,
+}
+
+effort_toast_show :: proc(e: Effort_Level) {
+	lbl := fmt.bprintf(g_effort_toast.buf[:], "%s effort", effort_label(e))
+	g_effort_toast.n = len(lbl)
+	g_effort_toast.timer = 1.15
+}
+
+effort_toast_draw :: proc(dl: ^Draw_List, th: ^Theme, sheet: Rect, top_y, dt: f32) -> bool {
+	if g_effort_toast.timer <= 0 || g_effort_toast.n <= 0 do return false
+	g_effort_toast.timer = max(0, g_effort_toast.timer - dt)
+	notice_capsule_draw(dl, th, sheet, top_y, string(g_effort_toast.buf[:g_effort_toast.n]), g_effort_toast.timer)
+	return g_effort_toast.timer > 0
+}

@@ -2260,6 +2260,7 @@ static int32_t translate_key(unsigned short kc) {
         case 37: return DIRI_KEY_L;
         case 45: return DIRI_KEY_N;
         case 43: return DIRI_KEY_COMMA;
+        case 47: return DIRI_KEY_PERIOD;
         case 11: return DIRI_KEY_B;
         case 44: return DIRI_KEY_SLASH;
         case 42: return DIRI_KEY_BACKSLASH;
@@ -3118,9 +3119,12 @@ static void perform_titlebar_double_click(NSWindow *win) {
 // when that key is auto-repeating. A menu item clicked with the mouse has neither.
 // The key of the shortcut held now: only its release is sent (DIRI_EV_KEY_UP), so typing costs nothing.
 static int g_shortcut_keycode = -1;
+static uint32_t g_prev_mod_flags = 0;
 
 static int32_t key_phase_of(NSEvent *e) {
     if (!e || e.type != NSEventTypeKeyDown) return 0;
+    uint32_t m = translate_mods(e.modifierFlags);
+    g_prev_mod_flags = m;
     if (e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) g_shortcut_keycode = e.keyCode;
     return DIRI_KEY_PHASE_HELD | (e.isARepeat ? DIRI_KEY_PHASE_REPEAT : 0);
 }
@@ -6893,6 +6897,19 @@ void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn f
             if (v && e.window == v.window && e.keyCode == g_shortcut_keycode) {
                 g_shortcut_keycode = -1;
                 DiriEvent ev = { .kind = DIRI_EV_KEY_UP, .key = translate_key(e.keyCode), .mods = translate_mods(e.modifierFlags), .timestamp_s = e.timestamp };
+                [v pushEvent:ev];
+                [v renderNow:now_ms()];
+            }
+            return e;
+        }];
+        // Ctrl modifier release, for committing the Ctrl+Tab MRU session switcher (mru_switcher.odin).
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskFlagsChanged handler:^NSEvent *(NSEvent *e) {
+            DiriMetalView *v = g_active_view;
+            uint32_t mods = translate_mods(e.modifierFlags);
+            bool ctrl_released = (g_prev_mod_flags & 2) != 0 && (mods & 2) == 0;
+            g_prev_mod_flags = mods;
+            if (ctrl_released && v && (!e.window || e.window == v.window)) {
+                DiriEvent ev = { .kind = DIRI_EV_KEY_UP, .key = DIRI_KEY_UNKNOWN, .mods = mods, .phase = DIRI_KEY_PHASE_MOD_RELEASE, .timestamp_s = e.timestamp };
                 [v pushEvent:ev];
                 [v renderNow:now_ms()];
             }

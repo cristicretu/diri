@@ -17,6 +17,7 @@ Layer :: enum {
 	Sidebar_Peek, // the closed sidebar's card at the window's edge
 	Overlays, // menus, ⌘K, Settings: their own stack, last opened on top (ui_behavior.odin)
 	History, // ⌘Y
+	Mru_Switcher, // Ctrl+Tab
 	Ring, // hold ⌘T
 	Whats_New,
 	Theme_Editor,
@@ -44,7 +45,7 @@ layer_grab :: proc(l: Layer) -> Layer_Grab {
 	switch l {
 	case .Mention, .Stash, .Sidebar_Peek:
 		return .Rect
-	case .Sheet, .Perm_Menu, .Overlays, .History, .Ring, .Whats_New, .Theme_Editor, .Zoom, .Mcp_Palette, .Mcp_Ask:
+	case .Sheet, .Perm_Menu, .Overlays, .History, .Mru_Switcher, .Ring, .Whats_New, .Theme_Editor, .Zoom, .Mcp_Palette, .Mcp_Ask:
 		return .Window
 	}
 	return .Window
@@ -59,6 +60,7 @@ layer_is_open :: proc(app: ^App_State, l: Layer) -> bool {
 	case .Sidebar_Peek: return !app.sidebar_open && app.sidebar_peeking
 	case .Overlays:     return app.beh.overlay_count > 0
 	case .History:      return history_is_open()
+	case .Mru_Switcher: return mru_is_open()
 	case .Ring:         return ring_is_open()
 	case .Whats_New:    return whats_new_is_open()
 	case .Theme_Editor: return theme_editor_is_open()
@@ -182,6 +184,7 @@ layers_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bool {
 		case .Overlays:
 			return false
 		case .History:      used = ring_event(app, ev) || history_event(app, ev) // ⌘T still works over it
+		case .Mru_Switcher: used = mru_event(app, ev)
 		case .Ring:         used = ring_event(app, ev)
 		case .Whats_New:    used = zoom_thumb_event(app, ev, ev.y) || whats_new_event(app, ev) // its pictures open too
 		case .Theme_Editor: used = theme_editor_event(app, ev, width, height)
@@ -208,6 +211,7 @@ layer_on_peek :: proc(app: ^App_State, ev: Event) -> bool {
 layers_open_event :: proc(app: ^App_State, ev: Event, drawn_y: f32) -> bool {
 	if zoom_thumb_event(app, ev, drawn_y) do return true // where layer_at allows it
 	if !layer_blocked(app, .Ring) && !ring_is_open() && ring_event(app, ev) do return true
+	if !layer_blocked(app, .Mru_Switcher) && !mru_is_open() && mru_event(app, ev) do return true
 	return !layer_blocked(app, .History) && !history_is_open() && history_event(app, ev)
 }
 

@@ -1152,6 +1152,14 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			}
 		}
 
+	case "reorder_queued":
+		tid := json_obj_str(obj, "thread_id", "")
+		qid := strings.trim_space(json_obj_str(obj, "queue_id", ""))
+		delta := json_obj_int(obj, "delta", 0)
+		if tidx := store_find_thread(&d.state, tid); tidx >= 0 && len(qid) > 0 && (delta == -1 || delta == 1) {
+			_ = daemon_reorder_queued(d, tidx, qid, delta)
+		}
+
 	case "clear_queued":
 		tid := json_obj_str(obj, "thread_id", "")
 		if tidx := store_find_thread(&d.state, tid); tidx >= 0 {

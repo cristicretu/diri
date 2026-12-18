@@ -633,6 +633,7 @@ app_set_active :: proc(app: ^App_State, idx: int) -> (changed: bool) {
 	}
 	changed = app_active_thread_id(app) != id
 	app_set_active_thread_id(app, id)
+	if len(id) > 0 do mru_note_visit(id)
 	return
 }
 
@@ -4159,6 +4160,7 @@ app_frame :: proc "c" (
 	notes_discard_blank_on_leave(&g_app) // notes_closed.odin: leaving a blank untitled note trashes it
 	search_frame_tick(&g_app) // FTS index upkeep + palette search results (all I/O off the main thread)
 	history_frame_tick(&g_app, width, height) // ⌘Y session history (history_palette.odin)
+	mru_frame_tick(&g_app) // mru_switcher.odin: drop switcher if window loses focus
 	ring_frame_tick(&g_app, width, height) // launch_ring.odin: ⌘T held long enough opens the ring
 
 	// Non-blocking drain of all live local Terminal PTYs + OSC / TUI Agent status reduction!
@@ -5278,6 +5280,17 @@ app_frame :: proc "c" (
 				continue
 			case .Chat_Find:
 				if chat_find_open(&g_app) do continue // chat_find.odin; nothing to search: the key passes on
+			case .Chat_Prev_Turn:
+				_ = chat_jump_turn(&g_app, -1, chat_vp.h) // turn_nav.odin
+				continue
+			case .Chat_Next_Turn:
+				_ = chat_jump_turn(&g_app, 1, chat_vp.h) // turn_nav.odin
+				continue
+			case .Effort_Decrease, .Effort_Increase:
+				if next_e, changed := effort_step(model_current(&g_app), kc == .Effort_Increase ? 1 : -1); changed {
+					effort_toast_show(next_e)
+				}
+				continue
 			case .Sidebar_Toggle:
 				toggle_sidebar_open(&g_app)
 				continue
@@ -5563,11 +5576,22 @@ app_frame :: proc "c" (
 					continue
 				}
 				if !comp.stop && prompt_suggestion_key(&g_app, active_live, ev) do continue
-				// Esc stops the turn, like the round Stop button. Popups, menus, question cards and
-				// an IME composition take Esc first (above).
-				if ev.key == .Escape && ev.mods == 0 && comp.stop && !is_home && g_app.composer_field.marked_len == 0 {
-					stop_active_agent(&g_app)
-					continue
+				// Esc stops the turn, like the round Stop button. Popups, modals, find bar,
+				// text selections, question cards, and IME composition take Esc first.
+				if ev.key == .Escape && ev.mods == 0 {
+					has_comp_sel := g_app.composer_field.sel_anchor >= 0 && g_app.composer_field.sel_anchor != g_app.composer_field.cursor
+					switch chat_escape_decide(chat_find_is_open(), has_comp_sel, comp.stop, is_home, g_app.composer_field.marked_len > 0) {
+					case .Close_Find:
+						chat_find_close(&g_app)
+						continue
+					case .Clear_Composer_Selection:
+						g_app.composer_field.sel_anchor = -1
+						continue
+					case .Stop_Turn:
+						stop_active_agent(&g_app)
+						continue
+					case .None:
+					}
 				}
 				// Option+Up: pull most recently queued message back into composer to edit!
 				if ev.key == .Up && (ev.mods & MOD_ALT) != 0 && active_live != nil && len(active_live.queued) > 0 && (g_app.composer_field.len == 0 || g_app.composer_field.cursor == 0) {
@@ -6201,6 +6225,20 @@ app_frame :: proc "c" (
 							if daemon_client_connected(&g_app.client) {
 								daemon_client_steer_queued(&g_app.client, active_live.id, active_live.queued[rh.queue_idx].id)
 								chat_follow_on_send(&g_app, active_live.id, len(active_live.messages))
+							}
+							break
+						} else if rh.move_up_r.w > 0 && rect_contains(rh.move_up_r, ev.x, ev.y) {
+							qid := strings.clone(active_live.queued[rh.queue_idx].id, context.temp_allocator)
+							_ = queue_reorder_slice(active_live.queued[:], rh.queue_idx, -1)
+							if daemon_client_connected(&g_app.client) {
+								_ = daemon_client_reorder_queued(&g_app.client, active_live.id, qid, -1)
+							}
+							break
+						} else if rh.move_down_r.w > 0 && rect_contains(rh.move_down_r, ev.x, ev.y) {
+							qid := strings.clone(active_live.queued[rh.queue_idx].id, context.temp_allocator)
+							_ = queue_reorder_slice(active_live.queued[:], rh.queue_idx, 1)
+							if daemon_client_connected(&g_app.client) {
+								_ = daemon_client_reorder_queued(&g_app.client, active_live.id, qid, 1)
 							}
 							break
 						} else if rect_contains(rh.remove_r, ev.x, ev.y) {
@@ -6936,6 +6974,7 @@ app_frame :: proc "c" (
 						words_interact_reset(&g_app.words_wi, scroll_shown(p_scroll), p_vp)
 						user_fold_begin() // user_fold.odin
 						_ = chat_find_chat_begin(&g_app, p_live) // chat_find.odin
+						split_turns_begin(p_live.id, p_vp.h) // turn_nav.odin
 					}
 					wi_ptr := is_foc ? &g_app.words_wi : nil
 					sel_ptr := is_foc ? &g_app.words_sel : nil
@@ -6952,7 +6991,11 @@ app_frame :: proc "c" (
 						m_key := chat_msg_look(&g_app, p_live, mi, &p_lay, -1).key // chat_anchor.odin
 						m_y := cy
 						m_text_y: f32
-						if is_foc do chat_find_note_msg(mi, m_y + scroll_shown(p_scroll) - p_vp.y)
+						if is_foc {
+							p_doc_y := m_y + scroll_shown(p_scroll) - p_vp.y
+							chat_find_note_msg(mi, p_doc_y)
+							if m.from_user do split_turns_record(p_doc_y)
+						}
 						if ce, ok := chat_height_cache_get(p_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, p_draw_vp) {
 							anim |= chat_anchor_note(&pa.anchor, &p_noted, mi, cy + p_scroll.over - p_vp.y, ce, p_scroll.offset, p_col_w, chat_sm, p_reading)
 							cy += ce.total_h
@@ -7038,7 +7081,10 @@ app_frame :: proc "c" (
 					p_lay := chat_lay(&g_split_h_cache[pi], p_col_w, chat_sm, true)
 					if add := chat_open_step(&g_app, p_live, &p_lay, &th); add > 0 {
 						p_scroll.content_h += add
-						if is_foc do words_sel_shift(&g_app.words_sel, add)
+						if is_foc {
+							words_sel_shift(&g_app.words_sel, add)
+							split_turns_shift(add)
+						}
 						if !pa.saved_follow {
 							p_scroll.offset += add
 							scroll_anchor_shift(&pa.anchor.at, add)
@@ -7046,6 +7092,7 @@ app_frame :: proc "c" (
 					}
 					if chat_open_more(p_live) do anim = true
 				}
+				if is_foc do anim |= split_turns_glide_step(pa, p_scroll, p_vp.h, dt) // turn_nav.odin
 				if is_foc do chat_follow_pane_settle(&g_app, pa, p_scroll, p_vp.h) // chat_follow.odin
 				if pa.saved_follow && !p_scroll.dragging { // chat_follow.odin: the exact height is known now
 					p_end := max(0.0, p_scroll.content_h - p_vp.h)
@@ -8331,6 +8378,7 @@ app_frame :: proc "c" (
 		l_mx, l_my := layer_paint(&g_app, l, raw_mx, raw_my)
 		#partial switch l {
 		case .History:      anim |= history_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect)
+		case .Mru_Switcher: anim |= mru_draw(&dl, &g_app, &th, width, height, l_mx, l_my)
 		case .Ring:         anim |= ring_draw(&dl, &g_app, &th, dt)
 		case .Whats_New:    anim |= whats_new_draw(&dl, &g_app, &th, width, height, dt)
 		case .Theme_Editor: anim |= theme_editor_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect)
@@ -8368,6 +8416,7 @@ app_frame :: proc "c" (
 
 	anim |= glass_draw_mode_toast(&dl, sheet, hdr_h, dt, &th) // glass_experiment.odin: Ctrl+Opt+G mode indicator
 	anim |= keys_notice_draw(&dl, &th, sheet, sheet.y + hdr_h + 10.0, dt) // keys_settings.odin: keybindings.json has a problem
+	if g_keys.notice_t <= 0 && g_app.zoom_toast_timer <= 0 do anim |= effort_toast_draw(&dl, &th, sheet, sheet.y + hdr_h + 10.0, dt) // effort.odin
 	when !ODIN_TEST do if g_keys.notice_t <= 0 do anim |= store_notice_draw(&dl, &th, sheet, sheet.y + hdr_h + 10.0, dt, g_app.locale) // store_notice.odin
 
 	chrome_draw(&dl, &th, width) // window_chrome.odin: over everything

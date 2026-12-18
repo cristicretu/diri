@@ -41,6 +41,7 @@ Event_Kind :: enum i32 {
 // .phase on a .Key_Down (platform.h DIRI_KEY_PHASE_*). 0: no release will follow (a menu item clicked).
 KEY_PHASE_HELD :: i32(1)
 KEY_PHASE_REPEAT :: i32(2)
+KEY_PHASE_MOD_RELEASE :: i32(4) // .Key_Up with key = .Unknown when Ctrl is released (mru_switcher.odin)
 
 Key_Code :: enum i32 {
 	Unknown   = 0,
@@ -95,6 +96,7 @@ Key_Code :: enum i32 {
 	S         = 50,
 	Menu_Welcome = 44, // Help › Welcome to Diri
 	Menu_Whats_New = 51, // Help › What's New (whats_new.odin)
+	Period = 52,
 }
 
 MOD_SHIFT :: u32(1)
