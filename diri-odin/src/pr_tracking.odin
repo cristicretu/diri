@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -31,7 +32,7 @@ PRT_CAP :: 64
 PRT_MAX_PRS :: 4
 PRT_POLL_SECS :: 120
 PRT_RECENT_SECS :: 24 * 60 * 60
-PRT_GH_FIELDS :: "number,title,url,state,isDraft,headRefName,statusCheckRollup,reviewDecision,mergeable"
+PRT_GH_FIELDS :: "number,title,url,state,isDraft,headRefName,headRefOid,author,statusCheckRollup,reviewDecision,mergeable,latestReviews"
 
 // A pull request's state, as GitHub names it; an open one still a draft is told apart.
 Pr_State :: enum u8 {
@@ -54,22 +55,27 @@ pr_state_parse :: proc(wire: string, is_draft := false) -> Pr_State {
 }
 
 Prt_PR :: struct {
-	number:        int,
-	url_buf:       [256]u8,
-	url_len:       int,
-	title_buf:     [120]u8,
-	title_len:     int,
-	state:         Pr_State,
-	head_buf:      [96]u8,
-	head_len:      int,
-	checks_failed: int,
-	checks_passed: int,
-	checks_pend:   int,
-	review_buf:    [24]u8, // APPROVED / CHANGES_REQUESTED / REVIEW_REQUIRED / ""
-	review_len:    int,
-	merge_buf:     [16]u8, // MERGEABLE / CONFLICTING / UNKNOWN
-	merge_len:     int,
-	created:       bool,   // the thread opened it (gh pr create)
+	number:          int,
+	url_buf:         [256]u8,
+	url_len:         int,
+	title_buf:       [120]u8,
+	title_len:       int,
+	state:           Pr_State,
+	head_buf:        [96]u8,
+	head_len:        int,
+	head_oid_buf:    [48]u8,
+	head_oid_len:    int,
+	author_buf:      [64]u8,
+	author_len:      int,
+	checks_failed:   int,
+	checks_passed:   int,
+	checks_pend:     int,
+	review_buf:      [24]u8, // APPROVED / CHANGES_REQUESTED / REVIEW_REQUIRED / ""
+	review_len:      int,
+	merge_buf:       [16]u8, // MERGEABLE / CONFLICTING / UNKNOWN
+	merge_len:       int,
+	viewer_approved: bool,   // current gh viewer already submitted APPROVED review
+	created:         bool,   // the thread opened it (gh pr create)
 }
 
 Prt_Thread :: struct {
@@ -350,7 +356,36 @@ prt_count_checks :: proc(obj: json.Object) -> (failed, passed, pending: int) {
 	return
 }
 
-prt_pr_from_json :: proc(obj: json.Object, created: bool) -> (p: Prt_PR, ok: bool) {
+prt_pr_author_from_json :: proc(obj: json.Object) -> string {
+	if av, has := obj["author"]; has {
+		if ao, is_o := av.(json.Object); is_o do return json_obj_str(ao, "login", "")
+	}
+	return ""
+}
+
+prt_viewer_approved_from_json :: proc(obj: json.Object, viewer: string) -> bool {
+	if len(viewer) == 0 do return false
+	for key in ([2]string{"latestReviews", "reviews"}) {
+		rv, has := obj[key]
+		if !has do continue
+		arr, is_a := rv.(json.Array)
+		if !is_a do continue
+		// Walk newest-last; latestReviews has one entry per reviewer, reviews is chronological.
+		viewer_state := ""
+		for item in arr {
+			ro, is_o := item.(json.Object)
+			if !is_o do continue
+			login := prt_pr_author_from_json(ro)
+			if len(login) > 0 && strings.equal_fold(login, viewer) {
+				viewer_state = strings.to_upper(json_obj_str(ro, "state", ""), context.temp_allocator)
+			}
+		}
+		if len(viewer_state) > 0 do return viewer_state == "APPROVED"
+	}
+	return false
+}
+
+prt_pr_from_json :: proc(obj: json.Object, created: bool, viewer := "") -> (p: Prt_PR, ok: bool) {
 	p.number = json_obj_int(obj, "number", 0)
 	url := json_obj_str(obj, "url", "")
 	if p.number <= 0 || len(url) == 0 do return {}, false
@@ -358,9 +393,13 @@ prt_pr_from_json :: proc(obj: json.Object, created: bool) -> (p: Prt_PR, ok: boo
 	ws_set(p.title_buf[:], &p.title_len, json_obj_str(obj, "title", ""))
 	p.state = pr_state_parse(json_obj_str(obj, "state", ""), json_obj_bool(obj, "isDraft", false))
 	ws_set(p.head_buf[:], &p.head_len, json_obj_str(obj, "headRefName", ""))
+	ws_set(p.head_oid_buf[:], &p.head_oid_len, json_obj_str(obj, "headRefOid", ""))
+	ws_set(p.author_buf[:], &p.author_len, prt_pr_author_from_json(obj))
 	p.checks_failed, p.checks_passed, p.checks_pend = prt_count_checks(obj)
 	ws_set(p.review_buf[:], &p.review_len, strings.to_upper(json_obj_str(obj, "reviewDecision", ""), context.temp_allocator))
 	ws_set(p.merge_buf[:], &p.merge_len, strings.to_upper(json_obj_str(obj, "mergeable", ""), context.temp_allocator))
+	v := len(viewer) > 0 ? viewer : prt_viewer_login()
+	p.viewer_approved = prt_viewer_approved_from_json(obj, v)
 	p.created = created
 	return p, true
 }
@@ -539,9 +578,44 @@ prt_default_branch :: proc(git, dir: string) -> string {
 	return ""
 }
 
-g_prt_viewer: [64]u8 // gh login, read once (background only)
+g_prt_viewer_mu: sync.Mutex
+g_prt_viewer: [64]u8 // gh login, read once (cached across threads)
 g_prt_viewer_len: int
 g_prt_viewer_tried: bool
+
+// Cached current `gh` viewer login ("" if unknown or not yet queried).
+prt_viewer_login :: proc(allocator := context.temp_allocator) -> string {
+	sync.mutex_guard(&g_prt_viewer_mu)
+	if g_prt_viewer_len <= 0 do return ""
+	return strings.clone(string(g_prt_viewer[:g_prt_viewer_len]), allocator)
+}
+
+// Background-only: ensures `gh` viewer login has been queried once and returns it.
+prt_viewer_ensure_bg :: proc(gh: string) -> string {
+	{
+		sync.mutex_guard(&g_prt_viewer_mu)
+		if g_prt_viewer_tried {
+			return g_prt_viewer_len > 0 ? strings.clone(string(g_prt_viewer[:g_prt_viewer_len]), context.temp_allocator) : ""
+		}
+	}
+	login := ""
+	if len(gh) > 0 {
+		if out, ok := ws_run("", {gh, "api", "user", "--jq", ".login"}); ok {
+			login = strings.trim_space(out)
+		}
+	}
+	sync.mutex_guard(&g_prt_viewer_mu)
+	g_prt_viewer_tried = true
+	if len(login) > 0 do ws_set(g_prt_viewer[:], &g_prt_viewer_len, login)
+	return g_prt_viewer_len > 0 ? strings.clone(string(g_prt_viewer[:g_prt_viewer_len]), context.temp_allocator) : ""
+}
+
+// Tests: sets or clears the cached viewer login.
+prt_test_set_viewer :: proc(login: string, tried := true) {
+	sync.mutex_guard(&g_prt_viewer_mu)
+	g_prt_viewer_tried = tried
+	ws_set(g_prt_viewer[:], &g_prt_viewer_len, login)
+}
 
 @(private = "file")
 prt_gh_view :: proc(gh, dir, url: string, extra := "") -> (obj: json.Object, ok: bool) {
@@ -574,26 +648,19 @@ prt_resolve_bg :: proc(text, root: string, prev: ^Prt_Thread, out: ^Prt_Thread) 
 	n := 0
 
 	// PRs this thread opened, newest first; kept only when the gh user wrote them.
-	if !g_prt_viewer_tried {
-		g_prt_viewer_tried = true
-		if login, ok := ws_run("", {gh, "api", "user", "--jq", ".login"}); ok do ws_set(g_prt_viewer[:], &g_prt_viewer_len, login)
-	}
-	viewer := string(g_prt_viewer[:g_prt_viewer_len])
+	viewer := prt_viewer_ensure_bg(gh)
 	seen := make(map[string]bool, 8, context.temp_allocator)
 	for ci := len(cands) - 1; ci >= 0 && n < PRT_MAX_PRS; ci -= 1 {
 		if cands[ci].kind != .Created_PR || cands[ci].value in seen do continue
 		seen[cands[ci].value] = true
-		obj, ok := prt_gh_view(gh, dir, cands[ci].value, "author")
+		obj, ok := prt_gh_view(gh, dir, cands[ci].value)
 		if !ok do continue
 		gh_ok = true
 		if len(viewer) > 0 {
-			login := ""
-			if av, has := obj["author"]; has {
-				if ao, is_o := av.(json.Object); is_o do login = json_obj_str(ao, "login", "")
-			}
+			login := prt_pr_author_from_json(obj)
 			if !strings.equal_fold(login, viewer) do continue
 		}
-		if p, pok := prt_pr_from_json(obj, true); pok do prt_add_pr(&prs, &n, p)
+		if p, pok := prt_pr_from_json(obj, true, viewer); pok do prt_add_pr(&prs, &n, p)
 	}
 
 	// PRs whose head is the thread's branch (never the default branch: every fork PR has head "main").
@@ -618,12 +685,13 @@ prt_poll_bg :: proc(rec: ^Prt_Thread) {
 	if len(gh) == 0 do return
 	dir := prt_str(rec.wt_buf[:], rec.wt_len)
 	if len(dir) > 0 && !os.is_dir(dir) do dir = ""
+	viewer := prt_viewer_ensure_bg(gh)
 	for i in 0 ..< rec.pr_count {
 		p := &rec.prs[i]
 		if !prt_pr_is_active(p) do continue
 		obj, ok := prt_gh_view(gh, dir, prt_pr_url(p))
 		if !ok do continue
-		if np, pok := prt_pr_from_json(obj, p.created); pok do p^ = np
+		if np, pok := prt_pr_from_json(obj, p.created, viewer); pok do p^ = np
 	}
 	prt_order_prs(rec.prs[:rec.pr_count])
 }
@@ -658,6 +726,17 @@ prt_serialize :: proc(recs: []Prt_Thread, allocator := context.allocator) -> str
 			json_write_str(&sb, pr_state_wire(p.state))
 			strings.write_string(&sb, ",\"head\":")
 			json_write_str(&sb, prt_str(p.head_buf[:], p.head_len))
+			if p.head_oid_len > 0 {
+				strings.write_string(&sb, ",\"head_oid\":")
+				json_write_str(&sb, prt_str(p.head_oid_buf[:], p.head_oid_len))
+			}
+			if p.author_len > 0 {
+				strings.write_string(&sb, ",\"author\":")
+				json_write_str(&sb, prt_str(p.author_buf[:], p.author_len))
+			}
+			if p.viewer_approved {
+				strings.write_string(&sb, ",\"viewer_approved\":true")
+			}
 			strings.write_string(&sb, ",\"review\":")
 			json_write_str(&sb, prt_str(p.review_buf[:], p.review_len))
 			strings.write_string(&sb, ",\"mergeable\":")
@@ -706,6 +785,9 @@ prt_parse_file :: proc(data: string, out: []Prt_Thread) -> int {
 					ws_set(p.title_buf[:], &p.title_len, json_obj_str(po, "title", ""))
 					p.state = pr_state_parse(json_obj_str(po, "state", ""))
 					ws_set(p.head_buf[:], &p.head_len, json_obj_str(po, "head", ""))
+					ws_set(p.head_oid_buf[:], &p.head_oid_len, json_obj_str(po, "head_oid", ""))
+					ws_set(p.author_buf[:], &p.author_len, json_obj_str(po, "author", ""))
+					p.viewer_approved = json_obj_bool(po, "viewer_approved", false)
 					ws_set(p.review_buf[:], &p.review_len, json_obj_str(po, "review", ""))
 					ws_set(p.merge_buf[:], &p.merge_len, json_obj_str(po, "mergeable", ""))
 					p.checks_failed = json_obj_int(po, "checks_failed", 0)
@@ -974,10 +1056,204 @@ prt_apply_pr :: proc(w: ^Workspace_Inspect_State, p: ^Prt_PR) {
 	ws_set(w.pr_title_buf[:], &w.pr_title_len, prt_str(p.title_buf[:], p.title_len))
 	ws_set(w.pr_url_buf[:], &w.pr_url_len, prt_pr_url(p))
 	w.pr_state = p.state
+	ws_set(w.pr_author_buf[:], &w.pr_author_len, prt_str(p.author_buf[:], p.author_len))
+	ws_set(w.pr_head_oid_buf[:], &w.pr_head_oid_len, prt_str(p.head_oid_buf[:], p.head_oid_len))
+	w.pr_viewer_approved = p.viewer_approved
 	w.pr_checks_failed, w.pr_checks_passed, w.pr_checks_pend = p.checks_failed, p.checks_passed, p.checks_pend
 	ws_set(w.pr_review_buf[:], &w.pr_review_len, prt_str(p.review_buf[:], p.review_len))
 	ws_set(w.pr_merge_buf[:], &w.pr_merge_len, prt_str(p.merge_buf[:], p.merge_len))
 	if prt_pr_is_active(p) do w.can_create_pr = false
+}
+
+// ── Two-click PR Approve ─────────────────────────────────────────────────────
+// Eligible only for an open, non-draft PR authored by someone other than the current `gh` viewer
+// who has not already approved it. First click arms in place ("Confirm approve?"), auto-disarms
+// after PR_APPROVE_ARM_SECS; second click runs `gh pr review <num> --approve` off the main thread.
+
+PR_APPROVE_ARM_SECS :: f64(3.0)
+
+Pr_Approve_Stage :: enum u8 {
+	Idle,
+	Armed,
+	Submitting,
+	Approved,
+	Failed,
+}
+
+Pr_Approve_State :: struct {
+	stage:      Pr_Approve_Stage,
+	pr_url_buf: [256]u8,
+	pr_url_len: int,
+	pr_number:  int,
+	armed_at:   f64,
+	err_buf:    [120]u8,
+	err_len:    int,
+}
+
+g_pr_approve: Pr_Approve_State
+
+@(private = "file")
+Pr_Approve_Job :: struct {
+	pr_url:    string, // heap
+	cwd:       string, // heap
+	pr_number: int,
+	ok:        bool,
+	err_msg:   string, // heap
+}
+
+@(private = "file")
+g_pr_approve_job: Pr_Approve_Job
+@(private = "file")
+g_pr_approve_in_flight: bool
+
+// Pure eligibility rule (tested): open, non-draft, authored by someone else, not already approved.
+prt_pr_can_approve :: proc(state: Pr_State, author_login, viewer_login: string, viewer_approved: bool) -> bool {
+	if state != .Open do return false
+	if len(author_login) == 0 || len(viewer_login) == 0 do return false
+	if strings.equal_fold(author_login, viewer_login) do return false
+	if viewer_approved do return false
+	return true
+}
+
+// Convenience wrapper for Workspace_Inspect_State.
+ws_pr_can_approve :: proc(wi: ^Workspace_Inspect_State) -> bool {
+	if !wi.has_pr do return false
+	author := string(wi.pr_author_buf[:wi.pr_author_len])
+	viewer := prt_viewer_login()
+	return prt_pr_can_approve(wi.pr_state, author, viewer, wi.pr_viewer_approved)
+}
+
+pr_approve_url :: proc(st: ^Pr_Approve_State) -> string {
+	return string(st.pr_url_buf[:st.pr_url_len])
+}
+
+// Keeps the state machine aligned to the currently displayed PR.
+pr_approve_sync_pr :: proc(st: ^Pr_Approve_State, pr_url: string, pr_number: int) {
+	if pr_approve_url(st) == pr_url && st.pr_number == pr_number do return
+	if st.stage == .Submitting do return // let in-flight request finish
+	st^ = {}
+	ws_set(st.pr_url_buf[:], &st.pr_url_len, pr_url)
+	st.pr_number = pr_number
+}
+
+pr_approve_disarm :: proc(st: ^Pr_Approve_State) {
+	if st.stage == .Armed {
+		st.stage = .Idle
+		st.armed_at = 0
+	}
+}
+
+// Auto-disarms an armed confirmation after PR_APPROVE_ARM_SECS. Returns true if state changed.
+pr_approve_tick :: proc(st: ^Pr_Approve_State, now: f64) -> bool {
+	if st.stage != .Armed do return false
+	if now - st.armed_at >= PR_APPROVE_ARM_SECS {
+		st.stage = .Idle
+		st.armed_at = 0
+		return true
+	}
+	return false
+}
+
+// Pure click transition for the two-click Approve button.
+// Returns `should_submit = true` on the second click (caller dispatches `gh pr review`).
+pr_approve_click :: proc(st: ^Pr_Approve_State, pr_url: string, pr_number: int, now: f64) -> (should_submit: bool) {
+	pr_approve_sync_pr(st, pr_url, pr_number)
+	switch st.stage {
+	case .Idle, .Failed:
+		st.stage = .Armed
+		st.armed_at = now
+		st.err_len = 0
+		return false
+	case .Armed:
+		if now - st.armed_at >= PR_APPROVE_ARM_SECS {
+			// Expired right before the click: re-arm cleanly instead of firing unexpectedly.
+			st.armed_at = now
+			return false
+		}
+		st.stage = .Submitting
+		st.err_len = 0
+		return true
+	case .Submitting, .Approved:
+		return false
+	}
+	return false
+}
+
+// Dispatches `gh pr review <num> --approve` off the main thread.
+pr_approve_start_bg :: proc(pr_url: string, pr_number: int, cwd: string) {
+	if g_pr_approve_in_flight || pr_number <= 0 do return
+	h := runtime.heap_allocator()
+	delete(g_pr_approve_job.pr_url, h)
+	delete(g_pr_approve_job.cwd, h)
+	delete(g_pr_approve_job.err_msg, h)
+	g_pr_approve_job = Pr_Approve_Job{
+		pr_url    = strings.clone(pr_url, h),
+		cwd       = strings.clone(cwd, h),
+		pr_number = pr_number,
+	}
+	g_pr_approve_in_flight = true
+	diri_os_dispatch_async_bg(pr_approve_work, pr_approve_done, nil)
+}
+
+@(private = "file")
+pr_approve_work :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	j := &g_pr_approve_job
+	gh := workspace_find_bin("gh")
+	if len(gh) == 0 {
+		j.ok = false
+		j.err_msg = strings.clone("GitHub CLI not found", runtime.heap_allocator())
+		return
+	}
+	target := (len(j.cwd) > 0 && os.is_dir(j.cwd)) ? fmt.tprintf("%d", j.pr_number) : j.pr_url
+	dir := (len(j.cwd) > 0 && os.is_dir(j.cwd)) ? j.cwd : ""
+	st, _, stderr, err := proc_exec(os.Process_Desc{working_dir = dir, command = {gh, "pr", "review", target, "--approve"}}, context.temp_allocator)
+	if err == nil && st.exited && st.exit_code == 0 {
+		j.ok = true
+		return
+	}
+	j.ok = false
+	msg := strings.trim_space(string(stderr))
+	if nl := strings.index_byte(msg, '\n'); nl >= 0 do msg = msg[:nl]
+	if len(msg) == 0 do msg = "Couldn't approve pull request"
+	j.err_msg = strings.clone(msg, runtime.heap_allocator())
+}
+
+@(private = "file")
+pr_approve_done :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	j := &g_pr_approve_job
+	g_pr_approve_in_flight = false
+	if j.ok {
+		g_pr_approve.stage = .Approved
+		g_pr_approve.err_len = 0
+		// Update active workspace inspect state and cached PR tracking records immediately.
+		wi := &g_app.ws_inspect
+		if wi.has_pr && wi.pr_number == j.pr_number && string(wi.pr_url_buf[:wi.pr_url_len]) == j.pr_url {
+			wi.pr_viewer_approved = true
+			ws_set(wi.pr_review_buf[:], &wi.pr_review_len, "APPROVED")
+		}
+		for i in 0 ..< g_prt_count {
+			for pi in 0 ..< g_prt[i].pr_count {
+				p := &g_prt[i].prs[pi]
+				if prt_pr_url(p) == j.pr_url {
+					p.viewer_approved = true
+					ws_set(p.review_buf[:], &p.review_len, "APPROVED")
+					g_prt_gen += 1
+					g_prt_dirty = true
+				}
+			}
+		}
+	} else {
+		g_pr_approve.stage = .Failed
+		ws_set(g_pr_approve.err_buf[:], &g_pr_approve.err_len, j.err_msg)
+	}
+	h := runtime.heap_allocator()
+	delete(j.pr_url, h); delete(j.cwd, h); delete(j.err_msg, h)
+	j^ = {}
+	diri_os_request_render()
 }
 
 // Review decision and mergeability for the PR row's right side; "" for merged/closed PRs.

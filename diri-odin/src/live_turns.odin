@@ -241,12 +241,13 @@ live_choose :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, cwd: string
 
 // What the apps see besides `running` (the main agent is in a turn). Derived, never stored.
 live_sync_thread :: proc(d: ^Daemon, th: ^Store_Thread) {
-	th.background, th.live_ok, th.steer_ok, th.live_from = false, false, true, -1
+	th.background, th.live_ok, th.steer_ok, th.live_from, th.live_pid = false, false, true, -1, 0
 	th.queue_held = daemon_queue_held(d, th) // followup_queue.odin
 	ji := daemon_find_job(d, th.id)
 	if ji < 0 do return
 	job := &d.jobs[ji]
 	th.live_from = live_from(job)
+	th.live_pid = job.pid > 0 ? job.pid : 0
 	spec := model_spec_by_id(job.model_id)
 	spec.effort = job.live.effort
 	th.live_ok = live_takes_input(th, job, spec, "")
