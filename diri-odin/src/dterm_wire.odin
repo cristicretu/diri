@@ -91,9 +91,13 @@ w_bytes :: proc(w: Snap_W, b: []u8) {
 
 @(private = "file")
 Snap_R :: struct {
-	b:   []u8,
-	pos: int,
-	bad: bool,
+	b:              []u8,
+	pos:            int,
+	bad:            bool,
+	last_style:     Term_Style,
+	last_norm:      Term_Style,
+	last_style_id:  u16,
+	has_last_style: bool,
 }
 
 @(private = "file")
@@ -171,37 +175,77 @@ r_var :: #force_inline proc(r: ^Snap_R) -> u32 {
 	return 0
 }
 
+@(private = "file")
+put_var :: #force_inline proc(dst: [^]u8, pos: ^int, v: u32) {
+	x := v
+	p := pos^
+	#no_bounds_check for x >= 0x80 {
+		dst[p] = u8(x) | 0x80
+		p += 1
+		x >>= 7
+	}
+	#no_bounds_check dst[p] = u8(x)
+	pos^ = p + 1
+}
+
 // Cells: the count, then runs of equal attributes ([length][attributes]), then every character as
 // a varint (one byte for ASCII). A row of plain text is about one byte per cell.
 @(private = "file")
 w_cells :: proc(w: Snap_W, ts: ^Term_Session, cells: []Term_Cell, links: []u16) {
-	w_var(w, u32(len(cells)))
+	n := len(cells)
+	w_var(w, u32(n))
 	i := 0
-	for i < len(cells) {
+	run_buf: [32]u8
+	#no_bounds_check for i < n {
 		j := i + 1
-		for j < len(cells) && attr_eq(cells[j], cells[i]) do j += 1
-		c := cells[i]
-		a := term_cell_attrs(ts, c) // the wire carries attributes, never this session's style ids
-		w_var(w, u32(j - i))
-		w_var(w, a.fg)
-		w_var(w, a.bg)
-		w_var(w, a.ul_color)
-		w_var(w, u32(a.flags))
-		append(w.b, u8(a.ul_style))
-		w_var(w, u32(term_link_remapped(links, c.link_id)))
+		ci := cells[i]
+		for j < n && attr_eq(cells[j], ci) do j += 1
+		a := term_cell_attrs(ts, ci) // the wire carries attributes, never this session's style ids
+		rp := 0
+		put_var(&run_buf[0], &rp, u32(j - i))
+		put_var(&run_buf[0], &rp, a.fg)
+		put_var(&run_buf[0], &rp, a.bg)
+		put_var(&run_buf[0], &rp, a.ul_color)
+		put_var(&run_buf[0], &rp, u32(a.flags))
+		run_buf[rp] = u8(a.ul_style)
+		rp += 1
+		put_var(&run_buf[0], &rp, u32(term_link_remapped(links, ci.link_id)))
+		append(w.b, ..run_buf[:rp])
 		i = j
 	}
-	for c in cells do w_var(w, u32(c.ch))
+	if n > 0 {
+		base := len(w.b)
+		non_zero_resize(w.b, base + n * 5)
+		dst := raw_data(w.b^)
+		pos := base
+		#no_bounds_check for k in 0 ..< n {
+			x := u32(cells[k].ch)
+			if x < 0x80 {
+				dst[pos] = u8(x)
+				pos += 1
+			} else {
+				for x >= 0x80 {
+					dst[pos] = u8(x) | 0x80
+					pos += 1
+					x >>= 7
+				}
+				dst[pos] = u8(x)
+				pos += 1
+			}
+		}
+		non_zero_resize(w.b, pos)
+	}
 }
 
 @(private = "file")
 r_cells :: proc(r: ^Snap_R, ts: ^Term_Session, out: ^[dynamic]Term_Cell, max_cells: int) {
 	n := int(r_var(r))
-	if n > max_cells {
+	if r.bad || n < 0 || n > max_cells {
 		r.bad = true
 		return
 	}
-	resize(out, n)
+	non_zero_resize(out, n)
+	dst := raw_data(out^)
 	i := 0
 	for i < n && !r.bad {
 		run := int(r_var(r))
@@ -213,7 +257,19 @@ r_cells :: proc(r: ^Snap_R, ts: ^Term_Session, out: ^[dynamic]Term_Cell, max_cel
 			ul_style = Term_Underline_Style(r_u8(r)),
 		}
 		link := u16(r_var(r))
-		c := Term_Cell{style = term_style_intern(ts, a)}
+		sid: u16
+		if a == {} {
+			sid = 0
+		} else if r.has_last_style && a == r.last_style && int(r.last_style_id) < len(ts.styles) && ts.styles[r.last_style_id] == r.last_norm {
+			sid = r.last_style_id
+		} else {
+			sid = term_style_intern(ts, a)
+			r.last_style = a
+			r.last_style_id = sid
+			r.last_norm = int(sid) < len(ts.styles) ? ts.styles[sid] : Term_Style{}
+			r.has_last_style = true
+		}
+		c := Term_Cell{style = sid}
 		c.link_id = link if int(link) <= len(ts.hyperlinks) else 0
 		c.wide_lead = a.flags & TERM_FLAG_WIDE_LEAD != 0
 		c.wide_cont = a.flags & TERM_FLAG_WIDE_CONT != 0
@@ -221,13 +277,38 @@ r_cells :: proc(r: ^Snap_R, ts: ^Term_Session, out: ^[dynamic]Term_Cell, max_cel
 			r.bad = true
 			return
 		}
-		for k in i ..< i + run do out[k] = c
+		#no_bounds_check for k in i ..< i + run do dst[k] = c
 		i += run
 	}
-	for k in 0 ..< n {
-		if r.bad do return
-		out[k].ch = rune(r_var(r))
+	if r.bad || i != n {
+		r.bad = true
+		return
 	}
+	if n == 0 do return
+	src := r.b
+	src_len := len(src)
+	pos := r.pos
+	if pos + n > src_len {
+		r.bad = true
+		return
+	}
+	#no_bounds_check for k in 0 ..< n {
+		b0 := src[pos]
+		if b0 < 0x80 {
+			dst[k].ch = rune(b0)
+			pos += 1
+		} else {
+			r.pos = pos
+			dst[k].ch = rune(r_var(r))
+			if r.bad do return
+			pos = r.pos
+			if pos + (n - 1 - k) > src_len {
+				r.bad = true
+				return
+			}
+		}
+	}
+	r.pos = pos
 }
 
 @(private = "file")
@@ -284,6 +365,9 @@ r_screen :: proc(r: ^Snap_R, ts: ^Term_Session, sc: ^Term_Screen) {
 
 // `max_links`: the most links the reader takes; past it the ones furthest back become plain text.
 dterm_snapshot_encode :: proc(ts: ^Term_Session, out: ^[dynamic]u8, max_links := DTERM_LINKS_COMPAT) {
+	total_cells := len(ts.primary.cells) + len(ts.alt.cells)
+	for &line in ts.sb_lines do total_cells += len(line)
+	reserve(out, len(out) + total_cells + total_cells / 4 + 4096)
 	links := term_links_remap(ts, max_links)
 	w := Snap_W{b = out}
 	append(out, ..transmute([]u8)string(DTERM_SNAP_MAGIC))
@@ -395,6 +479,7 @@ dterm_snapshot_apply :: proc(ts: ^Term_Session, data: []u8) -> bool {
 		ts.osc133_exit_code = r_int(&r)
 		nh := int(r_u32(&r))
 		if nh > TERM_MAX_HYPERLINKS do r.bad = true
+		if !r.bad && nh > 0 do reserve(&ts.hyperlinks, nh)
 		for _ in 0 ..< nh {
 			if r.bad do break
 			append(&ts.hyperlinks, strings.clone(string(r_bytes(&r, 8192))))
@@ -403,6 +488,7 @@ dterm_snapshot_apply :: proc(ts: ^Term_Session, data: []u8) -> bool {
 		r_screen(&r, ts, &ts.alt)
 		nl := int(r_u32(&r))
 		if nl > TERM_SCROLLBACK_MAX + TERM_SCROLLBACK_TRIM do r.bad = true
+		if !r.bad && nl > 0 do reserve(&ts.sb_lines, nl)
 		for _ in 0 ..< nl {
 			if r.bad do break
 			line := make([dynamic]Term_Cell)

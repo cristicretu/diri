@@ -472,7 +472,14 @@ static _Atomic uint32_t g_atlas_runs_pool_u32 = 0;
 static bool            g_atlas_cache_dirty = false;
 static bool            g_atlas_volatile = false;
 static bool            g_img_volatile = false;
+static bool            g_has_color_glyphs_in_img_atlas = false;
 static dispatch_group_t g_pso_save_group = nil;
+static dispatch_once_t  g_pso_save_group_once;
+
+static inline uint32_t glyph_table_slot(uint64_t key) {
+    return (uint32_t)((key * 11400714819323198485ULL) >> (64 - GLYPH_TABLE_BITS)) & (GLYPH_TABLE_CAP - 1);
+}
+static void shape_cache_evict_color_glyphs(void);
 
 static void width_cache_put(uint64_t h, int32_t len, float width);
 static bool width_cache_get(uint64_t h, int32_t len, float *out);
@@ -647,6 +654,7 @@ static void atlas_init_empty(void) {
     g_atlas_y = 1;
     g_atlas_row_h = 0;
     g_atlas_count = 0;
+    g_has_color_glyphs_in_img_atlas = false;
     atomic_store_explicit(&g_atlas_meta_n, 0, memory_order_relaxed);
     g_atlas_cache_dirty = false;
     g_atlas_gen++;
@@ -845,6 +853,38 @@ static void atlas_ensure_nonvolatile(void) {
     }
 }
 
+static void glyph_table_delete_at(uint32_t i) {
+    const uint32_t mask = GLYPH_TABLE_CAP - 1;
+    g_glyphs[i].occupied = false;
+    g_glyphs[i].key = 0;
+    if (g_atlas_count > 0) g_atlas_count--;
+    uint32_t hole = i;
+    uint32_t j = (i + 1) & mask;
+    while (g_glyphs[j].occupied) {
+        uint32_t home = glyph_table_slot(g_glyphs[j].key);
+        if (((hole - home) & mask) < ((j - home) & mask)) {
+            g_glyphs[hole] = g_glyphs[j];
+            g_glyphs[j].occupied = false;
+            g_glyphs[j].key = 0;
+            hole = j;
+        }
+        j = (j + 1) & mask;
+    }
+}
+
+// Color glyphs (emoji) store pixels in g_img_tex and are tagged in g_glyphs[] with u0 < -0.5f.
+// When g_img_tex purges under memory pressure or wraps, evict ONLY those color entries and
+// color-bearing shape-cache runs so the 4 MB R8 text glyph atlas stays completely intact.
+static void atlas_evict_color_glyphs(void) {
+    g_has_color_glyphs_in_img_atlas = false;
+    for (uint32_t i = 0; i < GLYPH_TABLE_CAP; i++) {
+        while (g_glyphs[i].occupied && g_glyphs[i].glyph.u0 < -0.5f) {
+            glyph_table_delete_at(i);
+        }
+    }
+    shape_cache_evict_color_glyphs();
+}
+
 static void img_atlas_ensure_nonvolatile(void) {
     if (!g_img_volatile || !g_img_tex) return;
     g_img_volatile = false;
@@ -856,9 +896,8 @@ static void img_atlas_ensure_nonvolatile(void) {
         for (int i = 0; i < MAX_CACHED_IMAGES; i++) {
             if (g_img_cache[i].state == 2) memset(&g_img_cache[i], 0, sizeof g_img_cache[i]);
         }
-        if (g_atlas_tex) {
-            atlas_ensure_nonvolatile();
-            atlas_reset();
+        if (g_has_color_glyphs_in_img_atlas) {
+            atlas_evict_color_glyphs();
         }
     }
 }
@@ -948,7 +987,7 @@ static void img_atlas_make_room(int32_t pw, int32_t ph) {
     for (int i = 0; i < MAX_CACHED_IMAGES; i++) {
         if (g_img_cache[i].state == 2) memset(&g_img_cache[i], 0, sizeof g_img_cache[i]);
     }
-    if (g_atlas_tex) atlas_reset(); // colour glyphs live in the image atlas too
+    if (g_has_color_glyphs_in_img_atlas) atlas_evict_color_glyphs(); // colour glyphs live in the image atlas too
     diri_os_request_render(); // this frame may already hold the old coordinates
 }
 
@@ -1093,6 +1132,7 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
 
                 g_img_atlas_x += px_w + 2;
                 if (px_h > g_img_atlas_row_h) g_img_atlas_row_h = px_h;
+                g_has_color_glyphs_in_img_atlas = true;
             }
         } else {
             if (g_atlas_x + px_w + 1 >= ATLAS_SIZE) {
@@ -1197,11 +1237,21 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
         }
     }
 
+    // Re-probe insert slot in case atlas_reset() or atlas_evict_color_glyphs() mutated g_glyphs.
+    slot = glyph_table_slot(key);
+    for (int i = 0; i < 64; i++) {
+        uint32_t idx = (slot + (uint32_t)i) & (GLYPH_TABLE_CAP - 1);
+        if (!g_glyphs[idx].occupied || g_glyphs[idx].key == key) {
+            slot = idx;
+            break;
+        }
+    }
+    bool was_occupied = g_glyphs[slot].occupied;
     g_glyphs[slot].key = key;
     g_glyphs[slot].glyph = out;
     g_glyphs[slot].last_used = g_frame_serial;
     g_glyphs[slot].occupied = true;
-    g_atlas_count++;
+    if (!was_occupied) g_atlas_count++;
     if (!is_color && out.w > 0 && out.h > 0) {
         atlas_meta_record_font(font, glyph, (uint8_t)phase, size_pt, out);
     }
@@ -1270,6 +1320,21 @@ typedef struct {
 
 static ShapeCacheEntry g_shape_cache[SHAPE_CACHE_CAP];
 static DiriShapedGlyph g_shape_glyph_pool[SHAPE_GLYPH_POOL_CAP];
+
+static void shape_cache_evict_color_glyphs(void) {
+    uint32_t cur_pool_gen = atomic_load_explicit(&g_shape_pool_gen, memory_order_acquire);
+    for (uint32_t i = 0; i < SHAPE_CACHE_CAP; i++) {
+        ShapeCacheEntry *e = &g_shape_cache[i];
+        if (!e->has_glyphs || e->atlas_gen != g_atlas_gen || e->pool_gen != cur_pool_gen) continue;
+        for (int32_t k = 0; k < e->glyph_count; k++) {
+            if (g_shape_glyph_pool[e->glyph_off + (uint32_t)k].u0 < -0.5f) {
+                e->has_glyphs = false;
+                e->atlas_gen = 0;
+                break;
+            }
+        }
+    }
+}
 
 // Widths alone. Wrapping a chat measures thousands of different words but draws only the visible
 // few hundred, and measuring through the shaped-line cache made each chat push out the last one's:
@@ -2134,11 +2199,21 @@ bool diri_os_agent_logo(int32_t logo_id, float size_pt, DiriGlyph *out_glyph) {
     g_atlas_x += px + 1;
     if (px > g_atlas_row_h) g_atlas_row_h = px;
 
+    // Re-probe insert slot in case atlas_reset() or atlas_evict_color_glyphs() mutated g_glyphs.
+    slot = glyph_table_slot(key);
+    for (int i = 0; i < 64; i++) {
+        uint32_t idx = (slot + (uint32_t)i) & (GLYPH_TABLE_CAP - 1);
+        if (!g_glyphs[idx].occupied || g_glyphs[idx].key == key) {
+            slot = idx;
+            break;
+        }
+    }
+    bool was_occupied = g_glyphs[slot].occupied;
     g_glyphs[slot].key = key;
     g_glyphs[slot].glyph = out;
     g_glyphs[slot].last_used = g_frame_serial;
     g_glyphs[slot].occupied = true;
-    g_atlas_count++;
+    if (!was_occupied) g_atlas_count++;
     atlas_meta_record_raw(key, out);
     *out_glyph = out;
     return true;
@@ -2220,11 +2295,21 @@ bool diri_os_ui_icon(int32_t icon_id, float size_pt, DiriGlyph *out_glyph) {
     g_atlas_x += px + 1;
     if (px > g_atlas_row_h) g_atlas_row_h = px;
 
+    // Re-probe insert slot in case atlas_reset() or atlas_evict_color_glyphs() mutated g_glyphs.
+    slot = glyph_table_slot(key);
+    for (int i = 0; i < 64; i++) {
+        uint32_t idx = (slot + (uint32_t)i) & (GLYPH_TABLE_CAP - 1);
+        if (!g_glyphs[idx].occupied || g_glyphs[idx].key == key) {
+            slot = idx;
+            break;
+        }
+    }
+    bool was_occupied = g_glyphs[slot].occupied;
     g_glyphs[slot].key = key;
     g_glyphs[slot].glyph = out;
     g_glyphs[slot].last_used = g_frame_serial;
     g_glyphs[slot].occupied = true;
-    g_atlas_count++;
+    if (!was_occupied) g_atlas_count++;
     atlas_meta_record_raw(key, out);
     *out_glyph = out;
     return true;
@@ -3617,10 +3702,14 @@ static void wb_start(void);
 
     if (dark != g_dark_chrome) {
         g_dark_chrome = dark;
-        self.window.appearance = [NSAppearance appearanceNamed:(dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
-        if (g_vev) {
-            g_vev.material = dark ? NSVisualEffectMaterialHUDWindow : NSVisualEffectMaterialSidebar;
-        }
+        NSWindow *win = self.window;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            bool d = g_dark_chrome;
+            win.appearance = [NSAppearance appearanceNamed:(d ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
+            if (g_vev) {
+                g_vev.material = d ? NSVisualEffectMaterialHUDWindow : NSVisualEffectMaterialSidebar;
+            }
+        });
     }
 
     @autoreleasepool {
@@ -4031,6 +4120,103 @@ bool diri_os_headless_render_png(const char *path, int32_t quad_count, float log
     }
 }
 
+bool diri_metal_build_cached_psos(
+    id<MTLDevice> dev,
+    const char *tag,
+    const unsigned char *metallib_bytes,
+    unsigned int metallib_len,
+    MTLRenderPipelineDescriptor * const *descs,
+    id<MTLRenderPipelineState> __strong *out_psos,
+    int count
+) {
+    if (!dev || !tag || !metallib_bytes || !descs || !out_psos || count <= 0) return false;
+    for (int i = 0; i < count; i++) out_psos[i] = nil;
+
+    // Disk-cached MTLBinaryArchive skips AGX shader ISA compilation on warm launches.
+    char pso_path[PATH_MAX] = {0};
+    bool pso_loaded = false;
+    if ([dev respondsToSelector:@selector(newBinaryArchiveWithDescriptor:error:)]) {
+        char dir[PATH_MAX];
+        if (diri_ensure_cache_dir(dir, sizeof(dir))) {
+            uint64_t h = 14695981039346656037ULL;
+            for (unsigned int i = 0; i < metallib_len; i++) {
+                h ^= metallib_bytes[i];
+                h *= 1099511628211ULL;
+            }
+            uint64_t reg = dev.registryID;
+            h ^= reg; h *= 1099511628211ULL;
+            char osv[48]; diri_os_version_str(osv);
+            for (int i = 0; osv[i]; i++) { h ^= (uint8_t)osv[i]; h *= 1099511628211ULL; }
+            snprintf(pso_path, sizeof(pso_path), "%s/%s-%016llx.metallibcache", dir, tag, (unsigned long long)h);
+            if (access(pso_path, R_OK) == 0) {
+                MTLBinaryArchiveDescriptor *bad = [[MTLBinaryArchiveDescriptor alloc] init];
+                bad.url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:pso_path]];
+                NSError *aerr = nil;
+                id<MTLBinaryArchive> arch = [dev newBinaryArchiveWithDescriptor:bad error:&aerr];
+                if (arch) {
+                    NSArray<id<MTLBinaryArchive>> *archives = @[ arch ];
+                    for (int i = 0; i < count; i++) descs[i].binaryArchives = archives;
+                    pso_loaded = true;
+                }
+            }
+        }
+    }
+
+    bool all_ok = true;
+    NSError *err = nil;
+    for (int i = 0; i < count; i++) {
+        out_psos[i] = [dev newRenderPipelineStateWithDescriptor:descs[i] error:&err];
+        if (!out_psos[i]) { all_ok = false; break; }
+    }
+    if (!all_ok && pso_loaded) {
+        pso_loaded = false;
+        all_ok = true;
+        for (int i = 0; i < count; i++) {
+            descs[i].binaryArchives = nil;
+            out_psos[i] = [dev newRenderPipelineStateWithDescriptor:descs[i] error:&err];
+            if (!out_psos[i]) { all_ok = false; break; }
+        }
+    }
+
+    if (!pso_loaded && pso_path[0] && all_ok &&
+        [dev respondsToSelector:@selector(newBinaryArchiveWithDescriptor:error:)]) {
+        NSString *dst_str = [NSString stringWithUTF8String:pso_path];
+        NSString *tmp_str = [NSString stringWithFormat:@"%s.tmp.%d", pso_path, (int)getpid()];
+        NSMutableArray<MTLRenderPipelineDescriptor *> *pd_copies = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
+        for (int i = 0; i < count; i++) {
+            MTLRenderPipelineDescriptor *c = [descs[i] copy];
+            c.binaryArchives = nil;
+            [pd_copies addObject:c];
+        }
+        dispatch_once(&g_pso_save_group_once, ^{ g_pso_save_group = dispatch_group_create(); });
+        dispatch_group_async(g_pso_save_group, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            @autoreleasepool {
+                MTLBinaryArchiveDescriptor *bad = [[MTLBinaryArchiveDescriptor alloc] init];
+                NSError *aerr = nil;
+                id<MTLBinaryArchive> arch = [dev newBinaryArchiveWithDescriptor:bad error:&aerr];
+                if (arch) {
+                    bool added = true;
+                    for (MTLRenderPipelineDescriptor *c in pd_copies) {
+                        if (![arch addRenderPipelineFunctionsWithDescriptor:c error:&aerr]) {
+                            added = false;
+                            break;
+                        }
+                    }
+                    if (added) {
+                        NSURL *tmp_url = [NSURL fileURLWithPath:tmp_str];
+                        if ([arch serializeToURL:tmp_url error:&aerr]) {
+                            rename(tmp_str.UTF8String, dst_str.UTF8String);
+                        } else {
+                            unlink(tmp_str.UTF8String);
+                        }
+                    }
+                }
+            }
+        });
+    }
+    return all_ok;
+}
+
 static void setup_metal(void) {
     g_device = MTLCreateSystemDefaultDevice();
     g_queue = [g_device newCommandQueue];
@@ -4062,64 +4248,20 @@ static void setup_metal(void) {
     pd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
     pd.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
 
-    // Disk-cached MTLBinaryArchive skips AGX shader ISA compilation on warm launches.
-    char pso_path[PATH_MAX] = {0};
-    bool pso_loaded = false;
-    if ([g_device respondsToSelector:@selector(newBinaryArchiveWithDescriptor:error:)]) {
-        char dir[PATH_MAX];
-        if (diri_ensure_cache_dir(dir, sizeof(dir))) {
-            uint64_t h = 14695981039346656037ULL;
-            for (unsigned int i = 0; i < DIRI_SHADER_METALLIB_LEN; i++) {
-                h ^= DIRI_SHADER_METALLIB[i];
-                h *= 1099511628211ULL;
-            }
-            uint64_t reg = g_device.registryID;
-            h ^= reg; h *= 1099511628211ULL;
-            char osv[48]; diri_os_version_str(osv);
-            for (int i = 0; osv[i]; i++) { h ^= (uint8_t)osv[i]; h *= 1099511628211ULL; }
-            snprintf(pso_path, sizeof(pso_path), "%s/pso-%016llx.metallibcache", dir, (unsigned long long)h);
-            if (access(pso_path, R_OK) == 0) {
-                MTLBinaryArchiveDescriptor *bad = [[MTLBinaryArchiveDescriptor alloc] init];
-                bad.url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:pso_path]];
-                NSError *aerr = nil;
-                id<MTLBinaryArchive> arch = [g_device newBinaryArchiveWithDescriptor:bad error:&aerr];
-                if (arch) {
-                    pd.binaryArchives = @[ arch ];
-                    pso_loaded = true;
-                }
-            }
-        }
-    }
+    MTLRenderPipelineDescriptor *main_descs[1] = { pd };
+    id<MTLRenderPipelineState> main_psos[1] = { nil };
+    (void)diri_metal_build_cached_psos(g_device, "pso", DIRI_SHADER_METALLIB, DIRI_SHADER_METALLIB_LEN, main_descs, main_psos, 1);
+    g_pipeline = main_psos[0];
 
-    g_pipeline = [g_device newRenderPipelineStateWithDescriptor:pd error:&err];
-    if (!g_pipeline && pso_loaded) {
-        pd.binaryArchives = nil;
-        pso_loaded = false;
-        g_pipeline = [g_device newRenderPipelineStateWithDescriptor:pd error:&err];
-    }
-    if (!pso_loaded && pso_path[0] && g_pipeline &&
-        [g_device respondsToSelector:@selector(newBinaryArchiveWithDescriptor:error:)]) {
-        NSString *dst_str = [NSString stringWithUTF8String:pso_path];
-        NSString *tmp_str = [NSString stringWithFormat:@"%s.tmp.%d", pso_path, (int)getpid()];
-        id<MTLDevice> dev = g_device;
-        MTLRenderPipelineDescriptor *pd_copy = [pd copy];
-        if (!g_pso_save_group) g_pso_save_group = dispatch_group_create();
-        dispatch_group_async(g_pso_save_group, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            @autoreleasepool {
-                MTLBinaryArchiveDescriptor *bad = [[MTLBinaryArchiveDescriptor alloc] init];
-                NSError *aerr = nil;
-                id<MTLBinaryArchive> arch = [dev newBinaryArchiveWithDescriptor:bad error:&aerr];
-                if (arch && [arch addRenderPipelineFunctionsWithDescriptor:pd_copy error:&aerr]) {
-                    NSURL *tmp_url = [NSURL fileURLWithPath:tmp_str];
-                    if ([arch serializeToURL:tmp_url error:&aerr]) {
-                        rename(tmp_str.UTF8String, dst_str.UTF8String);
-                    } else {
-                        unlink(tmp_str.UTF8String);
-                    }
-                }
-            }
-        });
-    }
+    // Prewarm composer-blur & liquid-glass PSOs off the main thread using disk MTLBinaryArchives
+    // so Frame 1 never blocks on synchronous AGX shader compilation.
+    id<MTLDevice> prewarm_dev = g_device;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            diri_cblur_prepare(prewarm_dev);
+            diri_glass_prepare_pipelines(prewarm_dev);
+        }
+    });
     for (int i = 0; i < QUAD_BUF_COUNT; i++) {
         g_quad_bufs[i] = [g_device newBufferWithLength:(sizeof(DiriQuad) * MAX_QUADS)
                                                options:MTLResourceStorageModeShared];
@@ -5267,13 +5409,9 @@ static void open_url(const char *url, bool background) {
             u = [NSURL fileURLWithPath:s];
         }
         if (!u) return;
-        if (background && !u.isFileURL) {
-            NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
-            config.activates = NO;
-            [[NSWorkspace sharedWorkspace] openURL:u configuration:config completionHandler:nil];
-        } else {
-            [[NSWorkspace sharedWorkspace] openURL:u];
-        }
+        NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
+        config.activates = !(background && !u.isFileURL);
+        [[NSWorkspace sharedWorkspace] openURL:u configuration:config completionHandler:nil];
     }
 }
 

@@ -31,6 +31,14 @@ bool    diri_os_composer_blur_ready(void);
 
 #ifdef __OBJC__
 #import <Metal/Metal.h>
+bool    diri_metal_build_cached_psos(
+            id<MTLDevice> dev,
+            const char *tag,
+            const unsigned char *metallib_bytes,
+            unsigned int metallib_len,
+            MTLRenderPipelineDescriptor * const *descs,
+            id<MTLRenderPipelineState> __strong *out_psos,
+            int count);
 void    diri_cblur_prepare(id<MTLDevice> dev);
 int32_t diri_cblur_count(void);
 const DiriComposerBlurRegion *diri_cblur_region(int32_t idx);

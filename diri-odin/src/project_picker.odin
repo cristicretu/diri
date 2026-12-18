@@ -29,18 +29,28 @@ Pp_Row :: struct {
 }
 
 Project_Picker :: struct {
-	field:       Text_Field,
-	trigger:     Rect,
-	vw, vh:      f32,
-	entries:     [MAX_PROJECT_TARGETS]Project_Target_Entry, // text borrowed from the app, refreshed by every sync
-	entry_count: int, // without "Choose folder..."
-	results:     [FOLDER_MAX_RESULTS]Folder_Result,
-	rows:        [MAX_PROJECT_TARGETS + FOLDER_MAX_RESULTS]Pp_Row,
-	row_count:   int,
-	q_buf:       [256]u8,
-	q_len:       int,
-	key:         u64, // what rows were built from
-	scroll:      f32,
+	field:         Text_Field,
+	trigger:       Rect,
+	vw, vh:        f32,
+	entries:       [MAX_PROJECT_TARGETS]Project_Target_Entry, // text borrowed from the app, refreshed by every sync
+	entry_count:   int, // without "Choose folder..."
+	results:       [FOLDER_MAX_RESULTS]Folder_Result,
+	rows:          [MAX_PROJECT_TARGETS + FOLDER_MAX_RESULTS]Pp_Row,
+	row_count:     int,
+	q_buf:         [256]u8,
+	q_len:         int,
+	key:           u64, // what rows were built from
+	scroll:        f32,
+	cands:         [dynamic]u32, // narrowed index candidates when extending the query
+	matched:       [dynamic]u32, // matching index entries from the last build
+	cache_gen:     u64,
+	cache_valid:   bool,
+	synced_gen:    u64,
+	synced_groups: int,
+	open_seq:      u64,
+	recent_key:    u64,
+	recent_ok:     [FOLDER_MAX_RECENTS]bool,
+	recent_count:  int,
 }
 
 g_pp: Project_Picker
@@ -57,6 +67,10 @@ pp_open :: proc(app: ^App_State, trigger: Rect, vw, vh: f32) {
 	g_pp.q_len = 0
 	g_pp.row_count = 0
 	g_pp.scroll = 0
+	g_pp.cache_valid = false
+	g_pp.open_seq += 1
+	clear(&g_pp.cands)
+	clear(&g_pp.matched)
 	g_pp.trigger, g_pp.vw, g_pp.vh = trigger, vw, vh
 	pp_build(app)
 	cur := 0
@@ -145,7 +159,12 @@ pp_build :: proc(app: ^App_State) -> bool {
 	h = (h ~ g_folders.gen) * 1099511628211
 	h = (h ~ u64(p.entry_count)) * 1099511628211
 	if h == 0 do h = 1
+	p.synced_gen = g_folders.gen
+	p.synced_groups = app.group_count
 	if h == p.key do return false
+	prev_buf: [256]u8
+	prev_len := copy(prev_buf[:], p.q_buf[:p.q_len])
+	prev := string(prev_buf[:prev_len])
 	p.key = h
 	p.q_len = copy(p.q_buf[:], q)
 	p.row_count = 0
@@ -159,6 +178,7 @@ pp_build :: proc(app: ^App_State) -> bool {
 		tn += 1
 	}
 	if tn == 0 {
+		p.cache_valid = false
 		for i in 0 ..< p.entry_count do pp_push(Pp_Row{entry = i, result = -1})
 		return true
 	}
@@ -175,14 +195,36 @@ pp_build :: proc(app: ^App_State) -> bool {
 		pinned[pn] = Folder_Pinned{path = path, tier = e.kind == .Existing_Group ? .Project : .Git}
 		pn += 1
 	}
-	recents: for r in g_folders.recents {
+	// Cache os.is_dir(recent) per picker open + recents/index generation instead of stat()ing on every keystroke.
+	rn := min(len(g_folders.recents), FOLDER_MAX_RECENTS)
+	rh: u64 = 14695981039346656037
+	rh = (rh ~ p.open_seq) * 1099511628211
+	rh = (rh ~ g_folders.gen) * 1099511628211
+	rh = (rh ~ u64(rn)) * 1099511628211
+	for r in g_folders.recents[:rn] do pp_hash(&rh, r)
+	if rh == 0 do rh = 1
+	if rh != p.recent_key {
+		p.recent_key = rh
+		p.recent_count = rn
+		for i in 0 ..< rn do p.recent_ok[i] = os.is_dir(g_folders.recents[i])
+	}
+	recents: for r, ri in g_folders.recents[:p.recent_count] {
 		if pn >= len(pinned) do break
+		if !p.recent_ok[ri] do continue // deleted or moved since
 		for k in pinned[:pn] do if k.path == r do continue recents
-		if !os.is_dir(r) do continue // deleted or moved since
 		pinned[pn] = Folder_Pinned{path = r, tier = .Recent}
 		pn += 1
 	}
-	n := folder_search(&g_folders.index, pinned[:pn], g_folders.home, q, p.results[:])
+	// Typing more only narrows: rescan just the previous matching index entries (same rule as ⌘P).
+	narrow := p.cache_valid && p.cache_gen == g_folders.gen && len(strings.trim_space(prev)) > 0 &&
+		len(q) >= len(prev) && strings.has_prefix(q, prev)
+	if narrow {
+		clear(&p.cands)
+		append(&p.cands, ..p.matched[:])
+	}
+	n := folder_search(&g_folders.index, pinned[:pn], g_folders.home, q, p.results[:], p.cands[:], narrow, &p.matched)
+	p.cache_gen = g_folders.gen
+	p.cache_valid = true
 	found: [FOLDER_MAX_RESULTS]int // entry of each result
 	listed: [MAX_PROJECT_TARGETS]bool
 	listed[0] = true
@@ -331,6 +373,10 @@ pp_field_event :: proc(app: ^App_State, ev: Event) -> bool {
 	top, ok := behavior_top_overlay(&app.beh)
 	if !ok || top.id != ID_PROJECT_TARGET_MENU do return false
 	_ = field_handle_event(&g_pp.field, ev)
+	if g_pp.key != 0 && string(g_pp.q_buf[:g_pp.q_len]) == pp_query() &&
+	   g_pp.synced_gen == g_folders.gen && g_pp.synced_groups == app.group_count {
+		return true
+	}
 	pp_sync(app)
 	return true
 }
