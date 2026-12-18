@@ -827,6 +827,7 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	worktree := json_obj_bool(args, "worktree", false)
 	branch := strings.trim_space(json_obj_str(args, "branch", ""))
 	base := strings.trim_space(json_obj_str(args, "base", ""))
+	notify_on_completion := json_obj_bool(args, "notify_on_completion", false)
 
 	// Default parent_session_id to caller when hosted inside a Diri session
 	parent_sid := srv.caller_session_id
@@ -881,6 +882,9 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	json_write_str(&op_sb, parent_sid)
 	strings.write_string(&op_sb, ",\"caller_session_id\":")
 	json_write_str(&op_sb, srv.caller_session_id)
+	if notify_on_completion {
+		strings.write_string(&op_sb, ",\"notify_on_completion\":true")
+	}
 	strings.write_string(&op_sb, ",\"split\":")
 	json_write_str(&op_sb, split_dir)
 	strings.write_string(&op_sb, ",\"worktree\":")
@@ -953,6 +957,9 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	json_write_str(&out, split_dir)
 	strings.write_string(&out, ",\"cwd\":")
 	json_write_str(&out, cwd)
+	if notify_on_completion {
+		strings.write_string(&out, ",\"notify_on_completion\":true")
+	}
 	strings.write_byte(&out, '}')
 	return strings.to_string(out), false
 }
@@ -2370,7 +2377,7 @@ mcp_build_initialize_result_json :: proc(client_version: string, allocator := co
 mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 	TOOLS_JSON :: `{"tools":[` +
 		`{"name":"diri_list_sessions","description":"List projects and their chats and terminals: parents, models, folders, running or not.","inputSchema":{"type":"object","properties":{"include_archived":{"type":"boolean"},"running_only":{"type":"boolean"},"project":{"type":"string","description":"Project name or path substring."},"parent_session_id":{"type":"string","description":"Only direct children of this session."}}}},` +
-		`{"name":"diri_open_session","description":"Open a chat, terminal agent, browser or note tab, with optional prompt, worktree, host or split.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["chat","claude","codex","gemini","agy","pi","opencode","cursor","amp","terminal","shell","browser","note"]},"url":{"type":"string"},"note_id":{"type":"string"},"model_id":{"type":"string","description":"Model ID, @alias, <agent>:default, or agent/model."},"effort":{"type":"string"},"extra_args":{"description":"Extra CLI flags."},"cwd":{"type":"string"},"project":{"type":"string"},"group_idx":{"type":"integer"},"title":{"type":"string"},"prompt":{"type":"string"},"parent_session_id":{"type":"string"},"worktree":{"type":"boolean"},"branch":{"type":"string"},"base":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"host":{"type":"string","description":"SSH host from diri_list_hosts (chat only)."}}}},` +
+		`{"name":"diri_open_session","description":"Open a chat, terminal agent, browser or note tab, with optional prompt, worktree, host, split or completion wake-up.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["chat","claude","codex","gemini","agy","pi","opencode","cursor","amp","terminal","shell","browser","note"]},"url":{"type":"string"},"note_id":{"type":"string"},"model_id":{"type":"string","description":"Model ID, @alias, <agent>:default, or agent/model."},"effort":{"type":"string"},"extra_args":{"description":"Extra CLI flags."},"cwd":{"type":"string"},"project":{"type":"string"},"group_idx":{"type":"integer"},"title":{"type":"string"},"prompt":{"type":"string"},"parent_session_id":{"type":"string"},"worktree":{"type":"boolean"},"branch":{"type":"string"},"base":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"host":{"type":"string","description":"SSH host from diri_list_hosts (chat only)."},"notify_on_completion":{"type":"boolean","description":"When true, queue a concise completion notice back to the caller session when this session finishes."}}}},` +
 		`{"name":"diri_list_hosts","description":"List connected SSH hosts and how many chats run on each.","inputSchema":{"type":"object","properties":{}}},` +
 		`{"name":"diri_open_sessions","description":"Open several chats nested under this one. Pass sessions or count + shared args ({shared}, {n}).","inputSchema":{"type":"object","properties":{"sessions":{"type":"array","items":{"type":"object"}},"count":{"type":"integer"},"host":{"type":"string"},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"prompt":{"type":"string"},"title":{"type":"string"},"cwd":{"type":"string"},"parent_session_id":{"type":"string"}}}},` +
 		`{"name":"diri_close_session","description":"Stop and close a session. Not the calling one.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"force":{"type":"boolean"}},"required":["session_id"]}},` +

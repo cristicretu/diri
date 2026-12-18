@@ -276,6 +276,7 @@ fam_turn_started :: proc(th: ^Store_Thread, by: string) {
 
 // daemon_finish_job, after a usage limit had its say: a paused turn's reply comes when it resumes.
 fam_turn_finished :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job) {
+	if th.notify_completion_sent && th.notify_caller_id == th.parent_id do return
 	if len(th.parent_id) == 0 || th.turn_by != th.parent_id do return
 	if job.stopped_by_user || th.limit.resume_at > 0 do return
 	if job.msg_idx < 0 || job.msg_idx >= len(th.messages) do return
@@ -577,7 +578,7 @@ fam_mcp_result :: proc(line: string) -> (id, err: string) {
 
 // Ops the daemon always answers with mcp_result: a state frame from some other change isn't it.
 fam_mcp_has_result :: proc(op_json: string) -> bool {
-	for op in ([]string{"open_session", "tag_agent", "set_parent", "report_to_parent", "split_pane", "open_tool_tab"}) {
+	for op in ([]string{"open_session", "tag_agent", "set_parent", "report_to_parent", "split_pane", "open_tool_tab", "open_browser_url"}) {
 		if strings.has_prefix(op_json, fmt.tprintf(`{{"op":"%s"`, op)) do return true
 	}
 	return false

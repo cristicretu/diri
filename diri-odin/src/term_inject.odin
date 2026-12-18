@@ -13,6 +13,7 @@ package diri
 // never fail because of them.
 
 import "core:fmt"
+import "core:os"
 import "core:strings"
 
 TERM_INJECT_QUICK_S :: f64(5)
@@ -73,6 +74,13 @@ term_inject_argv :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, argv: []cstri
 			append(&out, cstring("/usr/bin/env"))
 			append(&out, fmt.ctprintf("DIRI_SESSION_ID=%s", id), fmt.ctprintf("DIRIJOR_SESSION_ID=%s", id))
 			if len(ts.inj.sock) > 0 do append(&out, fmt.ctprintf("DIRI_SOCKET=%s", ts.inj.sock), fmt.ctprintf("DIRIJOR_SOCKET=%s", ts.inj.sock))
+			exe := mcp_resolve_exe_path("", context.temp_allocator)
+			if len(exe) > 0 do append(&out, fmt.ctprintf("DIRI_CLI=%s", exe))
+			if HAS_BROWSER && os.get_env("DIRI_NO_BROWSER_SHIM", context.temp_allocator) != "1" {
+				if shim, ok := term_browser_ensure_shim("", exe, context.temp_allocator); ok {
+					append(&out, fmt.ctprintf("BROWSER=%s", shim))
+				}
+			}
 		}
 		for a in argv do if a != nil do append(&out, a)
 		append(&out, nil)
@@ -87,6 +95,11 @@ term_inject_argv :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, argv: []cstri
 	)
 	append(&out, cstring("/usr/bin/env"))
 	for e in inj.env_vars do append(&out, fmt.ctprintf("%s=%s", e.key, e.value))
+	if HAS_BROWSER && os.get_env("DIRI_NO_BROWSER_SHIM", context.temp_allocator) != "1" {
+		if shim, ok := term_browser_ensure_shim("", "", context.temp_allocator); ok {
+			append(&out, fmt.ctprintf("BROWSER=%s", shim))
+		}
+	}
 	for a in argv do if a != nil do append(&out, a)
 	for a in inj.extra_args do if len(a) > 0 do append(&out, strings.clone_to_cstring(a, context.temp_allocator))
 

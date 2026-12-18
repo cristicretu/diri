@@ -9134,6 +9134,9 @@ main :: proc() {
 		if os.args[i] == "--open-session" { // agent_cli.odin
 			os.exit(open_session_cli_main(os.args[i + 1:]))
 		}
+		if os.args[i] == "--open-url" { // term_browser.odin
+			os.exit(term_browser_cli_main(os.args[i + 1:]))
+		}
 		if os.args[i] == "--export" { // machine_backup.odin
 			os.exit(backup_export_cli_main(os.args[i + 1:]))
 		}
