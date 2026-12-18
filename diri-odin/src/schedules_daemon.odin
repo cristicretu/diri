@@ -1367,7 +1367,7 @@ sched_op_upsert :: proc(d: ^Daemon, obj: json.Object) -> string {
 	eff := prev != nil ? prev.effort : .Default
 	if _, has_eff := o["effort"]; has_eff {
 		e_val, ok_e := effort_parse_or_default(json_obj_str(o, "effort", ""))
-		if !ok_e do return sched_reply(false, "Unknown effort level (use default, none, minimal, low, medium, high, xhigh, max, or ultra)")
+		if !ok_e do return sched_reply(false, "Unknown effort level (use default, none, minimal, low, medium, high, xhigh, max, ultra, or persistent)")
 		eff = e_val
 	}
 	extra_args := prev != nil ? prev.extra_args : ""

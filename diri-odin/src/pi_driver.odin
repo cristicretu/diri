@@ -195,7 +195,7 @@ pi_effort_wire :: proc(e: Effort_Level) -> string {
 	case .Low:     return "low"
 	case .Medium:  return "medium"
 	case .High:    return "high"
-	case .XHigh, .Max, .Ultra: return "xhigh"
+	case .XHigh, .Max, .Ultra, .Persistent: return "xhigh"
 	}
 	return ""
 }

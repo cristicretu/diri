@@ -775,7 +775,7 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	req_effort_raw := strings.trim_space(json_obj_str(args, "effort", ""))
 	req_effort_lvl, ok_eff := effort_parse_or_default(req_effort_raw)
 	if len(req_effort_raw) > 0 && !ok_eff {
-		return strings.clone("Unknown effort level (use default, none, minimal, low, medium, high, xhigh, max, or ultra)", allocator), true
+		return strings.clone("Unknown effort level (use default, none, minimal, low, medium, high, xhigh, max, ultra, or persistent)", allocator), true
 	}
 	req_effort := effort_wire(req_effort_lvl)
 	req_extra, _, ea_err := agent_extra_args_from_json(args, "extra_args", context.temp_allocator)
@@ -1022,7 +1022,7 @@ mcp_tool_split_pane :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.
 	req_effort_raw := strings.trim_space(json_obj_str(args, "effort", ""))
 	req_effort_lvl, ok_eff := effort_parse_or_default(req_effort_raw)
 	if len(req_effort_raw) > 0 && !ok_eff {
-		return strings.clone("Unknown effort level (use default, none, minimal, low, medium, high, xhigh, max, or ultra)", allocator), true
+		return strings.clone("Unknown effort level (use default, none, minimal, low, medium, high, xhigh, max, ultra, or persistent)", allocator), true
 	}
 	req_effort := effort_wire(req_effort_lvl)
 	req_extra, _, ea_err := agent_extra_args_from_json(args, "extra_args", context.temp_allocator)
@@ -1122,7 +1122,7 @@ mcp_tool_send_message :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	req_effort_raw := strings.trim_space(json_obj_str(args, "effort", ""))
 	req_effort_lvl, ok_eff := effort_parse_or_default(req_effort_raw)
 	if len(req_effort_raw) > 0 && !ok_eff {
-		return strings.clone("Unknown effort level (use default, none, minimal, low, medium, high, xhigh, max, or ultra)", allocator), true
+		return strings.clone("Unknown effort level (use default, none, minimal, low, medium, high, xhigh, max, ultra, or persistent)", allocator), true
 	}
 	req_effort := effort_wire(req_effort_lvl)
 	req_extra, has_extra, ea_err := agent_extra_args_from_json(args, "extra_args", context.temp_allocator)
@@ -1198,7 +1198,7 @@ mcp_tool_tag_agent :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.A
 	req_effort_raw := strings.trim_space(json_obj_str(args, "effort", ""))
 	req_effort_lvl, ok_eff := effort_parse_or_default(req_effort_raw)
 	if len(req_effort_raw) > 0 && !ok_eff {
-		return strings.clone("Unknown effort level (use default, none, minimal, low, medium, high, xhigh, max, or ultra)", allocator), true
+		return strings.clone("Unknown effort level (use default, none, minimal, low, medium, high, xhigh, max, ultra, or persistent)", allocator), true
 	}
 	req_effort := effort_wire(req_effort_lvl)
 	if len(req_effort_raw) == 0 && target_spec.effort == .Low {

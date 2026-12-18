@@ -169,8 +169,9 @@ picker_level_word :: proc(w: string) -> (Effort_Level, bool) {
 	case "med", "medium":     return .Medium, true
 	case "high":              return .High, true
 	case "xhigh", "extra":    return .XHigh, true
-	case "max":               return .Max, true
-	case "ultra":             return .Ultra, true
+	case "max":                   return .Max, true
+	case "ultra":                 return .Ultra, true
+	case "persistent", "persist": return .Persistent, true
 	}
 	return .Default, false
 }
@@ -178,7 +179,7 @@ picker_level_word :: proc(w: string) -> (Effort_Level, bool) {
 @(private = "file")
 picker_level_prefix :: proc(w: string) -> bool {
 	lw := strings.to_lower(w, context.temp_allocator)
-	for full in ([?]string{"default", "minimal", "low", "medium", "high", "xhigh", "extra", "max", "ultra"}) do if strings.has_prefix(full, lw) do return true
+	for full in ([?]string{"default", "minimal", "low", "medium", "high", "xhigh", "extra", "max", "ultra", "persistent"}) do if strings.has_prefix(full, lw) do return true
 	return false
 }
 
