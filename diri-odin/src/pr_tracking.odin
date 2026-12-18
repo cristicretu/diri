@@ -19,7 +19,10 @@ import "core:testing"
 //    thread's step labels ("Run cd <path> && …", "Run git worktree add -b <br> <path>") and
 //    messages. Labels are clipped to ~66 chars, so a path may be cut short: it is resolved by
 //    walking up to the nearest existing directory and asking git for its toplevel.
-// 2. PRs: `gh pr list --head <branch> --state all` for that branch, plus PRs the thread created
+//    The project's main checkout is shared: the branch it happens to be on is the thread's own only
+//    when the thread switched to it (`git checkout -b`).
+// 2. PRs: `gh pr list --head <branch> --state all` for that branch (open ones only when the branch is
+//    not the thread's own: a finished PR there is somebody else's history), plus PRs the thread created
 //    (a `gh pr create` step followed by a PR URL), kept only if authored by the gh user.
 // 3. Watch: open/draft PRs of threads touched in the last 24 h are re-read every 2 min until they
 //    merge or close.
@@ -85,6 +88,7 @@ Prt_Thread :: struct {
 	wt_len:      int,
 	branch_buf:  [96]u8,
 	branch_len:  int,
+	own:         bool, // the branch is the thread's, not just what the shared checkout is on
 	prs:         [PRT_MAX_PRS]Prt_PR, // prs[0] is the one the popover shows
 	pr_count:    int,
 	msg_count:   int, // thread message count at the last resolve
@@ -481,25 +485,35 @@ Prt_Git_Info :: struct {
 	top:    string,
 	common: string,
 	branch: string, // "" when detached
+	linked: bool,   // a `git worktree add` checkout, not the repository's main one
 }
 
 @(private = "file")
 prt_git_info :: proc(git, dir: string) -> (info: Prt_Git_Info, ok: bool) {
-	out, rok := ws_run(dir, {git, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--abbrev-ref", "HEAD"})
+	out, rok := ws_run(dir, {git, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--absolute-git-dir", "--abbrev-ref", "HEAD"})
 	if !rok do return {}, false
 	lines := strings.split_lines(out, context.temp_allocator)
-	if len(lines) < 3 do return {}, false
+	if len(lines) < 4 do return {}, false
 	info.top, info.common = lines[0], lines[1]
-	if lines[2] != "HEAD" do info.branch = lines[2]
+	info.linked = lines[2] != lines[1]
+	if lines[3] != "HEAD" do info.branch = lines[3]
 	return info, len(info.top) > 0
 }
 
 // The thread's work location: the newest candidate that is a live git worktree, preferring the
 // thread's own repository and a named branch over a detached scratch checkout. A branch-only
 // candidate maps to its worktree when one exists, else stands alone (pushed, worktree removed).
-prt_resolve_location :: proc(cands: []Prt_Cand, root: string) -> (wt: string, branch: string) {
+// `own` is false when the location is a main checkout whose branch the thread never switched to: a
+// `cd` there says where commands ran, not whose branch it is. Any own location beats that one.
+prt_resolve_location :: proc(cands: []Prt_Cand, root: string) -> (wt: string, branch: string, own: bool) {
+	is_own :: proc(cands: []Prt_Cand, info: Prt_Git_Info) -> bool {
+		if info.linked do return true
+		if len(info.branch) == 0 do return false
+		for c in cands do if c.kind == .Branch && c.value == info.branch do return true
+		return false
+	}
 	git := workspace_find_bin("git")
-	if len(git) == 0 do return "", ""
+	if len(git) == 0 do return "", "", false
 	root_info: Prt_Git_Info
 	root_ok := false
 	if len(root) > 0 && os.is_dir(root) do root_info, root_ok = prt_git_info(git, root)
@@ -545,7 +559,9 @@ prt_resolve_location :: proc(cands: []Prt_Cand, root: string) -> (wt: string, br
 		}
 		if !ok do continue
 		same := !root_ok || info.common == root_info.common
-		if same && len(info.branch) > 0 {
+		if same && !info.linked && !is_own(cands, info) {
+			continue // the shared checkout: what the root fallback below says anyway
+		} else if same && len(info.branch) > 0 {
 			if !have_sn { best_same_named = info; have_sn = true }
 			break // newest named worktree of this repo wins
 		} else if same {
@@ -557,17 +573,17 @@ prt_resolve_location :: proc(cands: []Prt_Cand, root: string) -> (wt: string, br
 	}
 	switch {
 	case have_sn:
-		return best_same_named.top, best_same_named.branch
+		return best_same_named.top, best_same_named.branch, true
 	case len(branch_only.branch) > 0 && root_ok:
-		return "", branch_only.branch
+		return "", branch_only.branch, true
 	case have_sd:
-		return best_same_detached.top, ""
+		return best_same_detached.top, "", true
 	case have_o:
-		return best_other.top, best_other.branch
+		return best_other.top, best_other.branch, is_own(cands, best_other)
 	case root_ok:
-		return root_info.top, root_info.branch
+		return root_info.top, root_info.branch, is_own(cands, root_info)
 	}
-	return "", ""
+	return "", "", false
 }
 
 @(private = "file")
@@ -632,9 +648,10 @@ prt_gh_view :: proc(gh, dir, url: string, extra := "") -> (obj: json.Object, ok:
 prt_resolve_bg :: proc(text, root: string, prev: ^Prt_Thread, out: ^Prt_Thread) {
 	cands := make([dynamic]Prt_Cand, 0, 64, context.temp_allocator)
 	prt_extract(text, root, &cands)
-	wt, branch := prt_resolve_location(cands[:], root)
+	wt, branch, own := prt_resolve_location(cands[:], root)
 	ws_set(out.wt_buf[:], &out.wt_len, wt)
 	ws_set(out.branch_buf[:], &out.branch_len, branch)
+	out.own = own
 
 	gh := workspace_find_bin("gh")
 	git := workspace_find_bin("git")
@@ -666,7 +683,7 @@ prt_resolve_bg :: proc(text, root: string, prev: ^Prt_Thread, out: ^Prt_Thread) 
 	// PRs whose head is the thread's branch (never the default branch: every fork PR has head "main").
 	default_br := len(git) > 0 ? prt_default_branch(git, dir) : ""
 	if len(branch) > 0 && branch != default_br && branch != "main" && branch != "master" {
-		if js, ok := ws_run(dir, {gh, "pr", "list", "--head", branch, "--state", "all", "--limit", "5", "--json", PRT_GH_FIELDS}); ok {
+		if js, ok := ws_run(dir, {gh, "pr", "list", "--head", branch, "--state", own ? "all" : "open", "--limit", "5", "--json", PRT_GH_FIELDS}); ok {
 			gh_ok = true
 			prt_parse_pr_list(js, &prs, &n)
 		}
@@ -677,6 +694,20 @@ prt_resolve_bg :: proc(text, root: string, prev: ^Prt_Thread, out: ^Prt_Thread) 
 	}
 	prt_order_prs(prs[:n])
 	out.prs, out.pr_count = prs, n
+}
+
+// A finished PR the thread neither opened nor has the branch of is somebody else's history.
+prt_drop_not_own :: proc(rec: ^Prt_Thread) {
+	if rec.own do return
+	n := 0
+	for i in 0 ..< rec.pr_count {
+		p := rec.prs[i]
+		if !p.created && !prt_pr_is_active(&p) do continue
+		rec.prs[n] = p
+		n += 1
+	}
+	for i in n ..< rec.pr_count do rec.prs[i] = {}
+	rec.pr_count = n
 }
 
 // Re-read the open/draft PRs of a record (the 2-minute watch).
@@ -693,6 +724,7 @@ prt_poll_bg :: proc(rec: ^Prt_Thread) {
 		if !ok do continue
 		if np, pok := prt_pr_from_json(obj, p.created, viewer); pok do p^ = np
 	}
+	prt_drop_not_own(rec)
 	prt_order_prs(rec.prs[:rec.pr_count])
 }
 
@@ -704,7 +736,7 @@ prt_file_path :: proc() -> string {
 
 prt_serialize :: proc(recs: []Prt_Thread, allocator := context.allocator) -> string {
 	sb := strings.builder_make(0, 4096, allocator)
-	strings.write_string(&sb, "{\"version\":1,\"threads\":[")
+	strings.write_string(&sb, "{\"version\":1,\"rule\":2,\"threads\":[")
 	for &r, ri in recs {
 		if ri > 0 do strings.write_byte(&sb, ',')
 		strings.write_string(&sb, "{\"id\":")
@@ -713,7 +745,7 @@ prt_serialize :: proc(recs: []Prt_Thread, allocator := context.allocator) -> str
 		json_write_str(&sb, prt_str(r.wt_buf[:], r.wt_len))
 		strings.write_string(&sb, ",\"branch\":")
 		json_write_str(&sb, prt_str(r.branch_buf[:], r.branch_len))
-		fmt.sbprintf(&sb, ",\"msg_count\":%d,\"resolved_at\":%d,\"polled_at\":%d,\"prs\":[", r.msg_count, r.resolved_at, r.polled_at)
+		fmt.sbprintf(&sb, ",\"own\":%v,\"msg_count\":%d,\"resolved_at\":%d,\"polled_at\":%d,\"prs\":[", r.own, r.msg_count, r.resolved_at, r.polled_at)
 		for pi in 0 ..< r.pr_count {
 			p := &r.prs[pi]
 			if pi > 0 do strings.write_byte(&sb, ',')
@@ -759,6 +791,9 @@ prt_parse_file :: proc(data: string, out: []Prt_Thread) -> int {
 	if !has do return 0
 	arr, is_a := tv.(json.Array)
 	if !is_a do return 0
+	// Before rule 2, a thread in the shared checkout was given whatever finished PR its branch once
+	// had. Drop those and resolve those threads again.
+	old_rule := json_obj_int(root, "rule", 1) < 2
 	n := 0
 	for item in arr {
 		if n >= len(out) do break
@@ -770,7 +805,8 @@ prt_parse_file :: proc(data: string, out: []Prt_Thread) -> int {
 		if r.id_len == 0 do continue
 		ws_set(r.wt_buf[:], &r.wt_len, json_obj_str(o, "worktree", ""))
 		ws_set(r.branch_buf[:], &r.branch_len, json_obj_str(o, "branch", ""))
-		r.msg_count = json_obj_int(o, "msg_count", 0)
+		r.own = json_obj_bool(o, "own", false)
+		r.msg_count = old_rule ? -1 : json_obj_int(o, "msg_count", 0)
 		r.resolved_at = json_obj_i64(o, "resolved_at", 0)
 		r.polled_at = json_obj_i64(o, "polled_at", 0)
 		if pv, hp := o["prs"]; hp {
@@ -798,6 +834,7 @@ prt_parse_file :: proc(data: string, out: []Prt_Thread) -> int {
 				}
 			}
 		}
+		if old_rule do prt_drop_not_own(r)
 		n += 1
 	}
 	return n
@@ -1013,7 +1050,7 @@ prt_tick :: proc(app: ^App_State, is_home: bool) {
 }
 
 // Where the workspace card should look for the active thread, and that thread's PR (used when
-// the location is the shared root on its default branch). Replaces "newest PR link in the thread".
+// the location is the shared root). Replaces "newest PR link in the thread".
 prt_thread_location :: proc(app: ^App_State) -> (cwd: string, pr_url: string) {
 	cwd = active_session_cwd(app)
 	if app.active_agent < 0 || app.active_agent >= app.agent_count do return
@@ -1405,6 +1442,15 @@ test_prt_gh_json_parsing :: proc(t: ^testing.T) {
 	testing.expect_value(t, back[0].prs[0].checks_pend, 2)
 	testing.expect(t, back[0].prs[1].created, "created persists")
 	testing.expect_value(t, back[0].msg_count, 18)
+
+	// A file from before rule 2 keeps the open PRs and those the thread opened, and is resolved again.
+	old_file, _ := strings.replace_all(data, `"rule":2,`, "", context.temp_allocator)
+	testing.expect_value(t, prt_parse_file(old_file, back[:]), 1)
+	testing.expect_value(t, back[0].pr_count, 2) // the draft is still live, the merged one was created
+	back[0].prs[0].state, back[0].prs[1].created = .Merged, false
+	prt_drop_not_own(&back[0])
+	testing.expect_value(t, back[0].pr_count, 0)
+	testing.expect_value(t, back[0].msg_count, -1)
 }
 
 @(test)
@@ -1434,21 +1480,46 @@ test_prt_resolve_location_real_repo :: proc(t: ^testing.T) {
 	// The label was clipped mid-component ("packages/ap"), and a detached scratch worktree came last.
 	text := fmt.tprintf("Run git worktree add -b feat/x ../repo-feat\nRun cd %s/packages/ap\x1eRun git worktree add -q --detach %s HEAD\nRun cd %s && pnpm lint\x1e", wt, scratch, scratch)
 	prt_extract(text, root, &cands)
-	got_wt, got_br := prt_resolve_location(cands[:], root)
+	got_wt, got_br, got_own := prt_resolve_location(cands[:], root)
 	testing.expect_value(t, got_wt, wt_top)
 	testing.expect_value(t, got_br, "feat/x")
+	testing.expect(t, got_own, "the thread's own worktree")
 
 	// Branch-only evidence maps to the worktree that has it checked out.
 	clear(&cands)
 	prt_extract("Run git checkout -b feat/x\x1e", root, &cands)
-	got_wt, got_br = prt_resolve_location(cands[:], root)
+	got_wt, got_br, got_own = prt_resolve_location(cands[:], root)
 	testing.expect_value(t, got_wt, wt_top)
 	testing.expect_value(t, got_br, "feat/x")
+	testing.expect(t, got_own, "the thread's own worktree")
 
 	// Removed worktree: walking up into the project root is not evidence; fall back to the root.
 	clear(&cands)
 	prt_extract(fmt.tprintf("Run cd %s/gone-worktree\x1e", root), root, &cands)
-	got_wt, got_br = prt_resolve_location(cands[:], root)
+	got_wt, got_br, got_own = prt_resolve_location(cands[:], root)
 	testing.expect_value(t, got_wt, root_top)
 	testing.expect_value(t, got_br, "main")
+	testing.expect(t, !got_own, "nothing ties the thread to the root's branch")
+
+	// The root parked on someone's branch: a `cd` there does not make it the thread's...
+	run(root, {git, "checkout", "-q", "-b", "polish/old"})
+	clear(&cands)
+	prt_extract(fmt.tprintf("Run cd %s && git status\x1e", root), root, &cands)
+	got_wt, got_br, got_own = prt_resolve_location(cands[:], root)
+	testing.expect_value(t, got_wt, root_top)
+	testing.expect(t, !got_own, "cd is not evidence of whose branch it is")
+
+	// ...and it does not outrank the worktree the thread worked in before.
+	clear(&cands)
+	prt_extract(fmt.tprintf("Run cd %s\x1eRun cd %s && git status\x1e", wt, root), root, &cands)
+	got_wt, got_br, got_own = prt_resolve_location(cands[:], root)
+	testing.expect_value(t, got_wt, wt_top)
+	testing.expect(t, got_own, "own worktree wins")
+
+	// Switching to it does.
+	clear(&cands)
+	prt_extract("Run git checkout -b polish/old\x1e", root, &cands)
+	got_wt, got_br, got_own = prt_resolve_location(cands[:], root)
+	testing.expect_value(t, got_br, "polish/old")
+	testing.expect(t, got_own, "the thread created this branch")
 }

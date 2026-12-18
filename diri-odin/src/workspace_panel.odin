@@ -349,7 +349,9 @@ Workspace_Inspect_State :: struct {
 	can_create_pr:    bool,
 	pr_state:         Pr_State,
 	untracked:        int,    // untracked files, shown separately from the line counts
-	from_thread_pr:   bool,   // folder sat on the default branch; values come from the thread's own PR
+	shared:           bool,   // the repository's main checkout, which every session there shares
+	session_only:     bool,   // totals cover only files that changed since this session began
+	from_thread_pr:   bool,   // folder is the shared checkout; values come from the thread's own PR
 	pr_only:          bool,   // that PR's branch has no local checkout: counts are GitHub's PR totals
 	scanned_at_sec:   f64,
 	loading:          bool,
@@ -700,6 +702,10 @@ workspace_inspect_cwd_bg :: proc(cwd: string, out: ^Workspace_Inspect_State) {
 		}
 	}
 	branch := string(out.branch_buf[:out.branch_len])
+	if dirs, dok := ws_run(clean, {git, "rev-parse", "--path-format=absolute", "--git-common-dir", "--absolute-git-dir"}); dok {
+		nl := strings.index_byte(dirs, '\n')
+		out.shared = nl > 0 && strings.trim_right(dirs[:nl], "\r") == dirs[nl + 1:]
+	}
 
 	// 4. PR for this branch via the gh CLI (full path: Finder-launched apps lack Homebrew on PATH).
 	pr_base := ""
@@ -783,39 +789,113 @@ workspace_inspect_cwd_bg :: proc(cwd: string, out: ^Workspace_Inspect_State) {
 	out.can_create_pr = !out.detached && len(branch) > 0 && !out.is_default && out.ahead > 0 && !open_pr && out.compare_url_len > 0
 }
 
-// A thread whose folder is the project root on the default branch did its work elsewhere: in a
-// worktree or another checkout, ending in a PR. That folder's uncommitted edits belong to no
-// thread, so show the thread's own PR instead: the local checkout of its branch when one exists
-// (live, uncommitted work included), else GitHub's totals for the PR.
-workspace_inspect_thread_pr :: proc(pr_url: string, out: ^Workspace_Inspect_State) {
+// One session's card: its folder, corrected for what the folder cannot know. Runs off the main thread.
+workspace_inspect_session_bg :: proc(cwd, pr_url, thread_id: string, out: ^Workspace_Inspect_State) {
+	workspace_inspect_cwd_bg(cwd, out)
+	if !out.is_git_repo do return
+	if len(pr_url) > 0 && (out.shared || out.is_default || out.detached) {
+		if workspace_inspect_thread_pr(pr_url, out) do return
+	}
+	if out.shared do workspace_scope_shared(pr_url, thread_id, out)
+}
+
+// The main checkout is shared, and often parked on a branch whose PR merged long ago. That PR is not
+// this session's, and the branch's old commits are not its changes: only an open PR is about the
+// branch as it stands. Without one, the totals are narrowed to files that changed since the session
+// began, when a checkpoint says which those are. A merged or default branch has only uncommitted edits.
+workspace_scope_shared :: proc(pr_url, thread_id: string, out: ^Workspace_Inspect_State) {
+	cwd := string(out.cwd_buf[:out.cwd_len])
+	merged := false
+	if out.has_pr && out.pr_state != .Open && out.pr_state != .Draft {
+		if out.pr_state == .Merged {
+			// Commits added after the merge are new work; without them the branch is finished.
+			_, merged = cp_git(cwd, {"merge-base", "--is-ancestor", "HEAD", string(out.pr_head_oid_buf[:out.pr_head_oid_len])})
+		}
+		if string(out.pr_url_buf[:out.pr_url_len]) != pr_url {
+			out.has_pr, out.pr_number = false, 0
+			out.pr_checks_failed, out.pr_checks_passed, out.pr_checks_pend = 0, 0, 0
+		}
+	}
+	if merged {
+		out.ahead = 0
+		out.can_create_pr = false
+	}
+	if out.has_pr && (out.pr_state == .Open || out.pr_state == .Draft) do return
+
+	// A branch still being worked on counts its commits too, whatever GitHub could say about it.
+	from := "HEAD"
+	if !merged && !out.is_default && out.changes_vs_base {
+		if mb, ok := cp_git(cwd, {"merge-base", string(out.base_buf[:out.base_len]), "HEAD"}); ok && len(mb) > 0 do from = mb
+	}
+	head, hok := cp_git(cwd, {"diff-index", "--no-renames", "--numstat", "-z", from, "--"})
+	if !hok do return
+	touched := make(map[string]bool, 64, context.temp_allocator)
+	base := checkpoint_first_here(cwd, thread_id)
+	narrowed := false
+	if len(base) > 0 {
+		if since, ok := cp_git(cwd, {"diff-index", "--no-renames", "--numstat", "-z", base, "--"}); ok {
+			narrowed = true
+			for e in diff_parse_numstat(since) do if e.binary || e.additions + e.deletions > 0 do touched[e.path] = true
+		}
+	}
+	if !narrowed && from != "HEAD" do return
+	out.changes_vs_base, out.session_only = from != "HEAD", narrowed
+	out.changed_files, out.additions, out.deletions = 0, 0, 0
+	for e in diff_parse_numstat(head) {
+		if narrowed && e.path not_in touched do continue
+		out.changed_files += 1
+		out.additions += max(0, e.additions)
+		out.deletions += max(0, e.deletions)
+	}
+	if !narrowed || out.untracked == 0 do return
+	out.untracked = 0
+	files, fok := cp_git(cwd, {"ls-files", "-z", "--others", "--exclude-standard", "--full-name", "--", ":/"})
+	before, bok := cp_git(cwd, {"ls-tree", "-r", "-z", "--name-only", "--full-tree", base})
+	if !fok || !bok do return
+	known := make(map[string]bool, 1024, context.temp_allocator)
+	for p in strings.split_iterator(&before, "\x00") do known[p] = true
+	for p in strings.split_iterator(&files, "\x00") do if len(p) > 0 && p[len(p) - 1] != '/' && p not_in known do out.untracked += 1 // "dir/": a nested repository
+}
+
+// A thread whose folder is the shared checkout did its work elsewhere: in a worktree or another
+// checkout, ending in a PR. That folder's branch and edits belong to no thread, so show the thread's
+// own PR instead: the local checkout of its branch when one exists (live, uncommitted work included),
+// else GitHub's totals for the PR. False when GitHub could not be asked.
+workspace_inspect_thread_pr :: proc(pr_url: string, out: ^Workspace_Inspect_State) -> bool {
 	gh := workspace_find_bin("gh")
 	git := workspace_find_bin("git")
-	if len(gh) == 0 || len(git) == 0 || len(pr_url) == 0 do return
+	if len(gh) == 0 || len(git) == 0 || len(pr_url) == 0 do return false
 	root := string(out.cwd_buf[:out.cwd_len])
 	viewer := prt_viewer_ensure_bg(gh)
 	js, ok := ws_run(root, {gh, "pr", "view", pr_url, "--json", "number,title,url,state,isDraft,headRefName,headRefOid,baseRefName,author,additions,deletions,changedFiles,statusCheckRollup,reviewDecision,mergeable,latestReviews"})
-	if !ok do return
+	if !ok do return false
 	val, jerr := json.parse(transmute([]u8)js)
-	if jerr != .None do return
+	if jerr != .None do return false
 	defer json.destroy_value(val)
 	obj, is_o := val.(json.Object)
-	if !is_o do return
+	if !is_o do return false
 	head := json_obj_str(obj, "headRefName", "")
-	if len(head) == 0 do return
+	if len(head) == 0 do return false
 
-	// Local checkout of the PR branch?
+	// Local checkout of the PR branch? The main checkout (listed first) counts only while the PR is
+	// open: left there after the merge, it collects everyone's edits.
+	open := json_obj_str(obj, "state", "") == "OPEN"
 	if wl, wok := ws_run(root, {git, "worktree", "list", "--porcelain"}); wok {
-		wt := ""
+		wt, seen := "", 0
 		rest := wl
 		for line in strings.split_lines_iterator(&rest) {
-			if strings.has_prefix(line, "worktree ") do wt = line[len("worktree "):]
+			if strings.has_prefix(line, "worktree ") {
+				wt = line[len("worktree "):]
+				seen += 1
+			}
+			if seen == 1 && !open do continue
 			if line == fmt.tprintf("branch refs/heads/%s", head) && len(wt) > 0 && os.exists(wt) {
 				keep := out^
 				workspace_inspect_cwd_bg(wt, out)
 				out.device_buf, out.device_len = keep.device_buf, keep.device_len
 				out.from_thread_pr = true
 				if !out.has_pr do workspace_apply_pr_json(obj, out, viewer)
-				return
+				return true
 			}
 		}
 	}
@@ -837,6 +917,7 @@ workspace_inspect_thread_pr :: proc(pr_url: string, out: ^Workspace_Inspect_Stat
 	out.ahead = 0
 	out.can_create_pr = false
 	out.compare_url_len = 0
+	return true
 }
 
 workspace_apply_pr_json :: proc(obj: json.Object, out: ^Workspace_Inspect_State, viewer := "") {

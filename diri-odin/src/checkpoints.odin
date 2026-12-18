@@ -313,6 +313,24 @@ checkpoint_turn_end :: proc(thread_id: string) {
 	delete(key, cp_heap())
 }
 
+// The session's earliest start-of-turn checkpoint taken in this checkout, "" when there is none. A
+// session that ran in another worktree first has checkpoints of that one's files too: those sit on
+// commits this checkout's HEAD does not contain.
+checkpoint_first_here :: proc(cwd, thread_id: string) -> string {
+	if len(thread_id) == 0 do return ""
+	prefix := fmt.tprintf("%s/%s/pre", CHECKPOINT_REF_PREFIX, checkpoint_ref_component(thread_id))
+	out, ok := cp_git(cwd, {"for-each-ref", "--sort=version:refname", "--format=%(refname) %(parent)", prefix})
+	if !ok do return ""
+	last := "" // turns share a commit: ask once
+	for line in strings.split_lines_iterator(&out) {
+		sp := strings.index_byte(line, ' ')
+		if sp <= 0 || sp + 1 >= len(line) || line[sp + 1:] == last do continue
+		last = line[sp + 1:]
+		if _, here := cp_git(cwd, {"merge-base", "--is-ancestor", last, "HEAD"}); here do return line[:sp]
+	}
+	return ""
+}
+
 // ── Tests ────────────────────────────────────────────────────────────────────
 
 // Creates a throwaway repo with one commit. Returns its path ("" when git is unavailable).

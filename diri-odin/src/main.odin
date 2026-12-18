@@ -2411,6 +2411,13 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 	return true
 }
 
+// The folder a message runs in. A chat stays where it started: its worktree, not the project's main
+// checkout. The project's folder is for a new chat, or one whose worktree has been removed.
+chat_send_cwd :: proc(st: ^Store_Thread, project: string) -> string {
+	if st != nil && len(st.cwd) > 0 && (len(st.host) > 0 || os.is_dir(st.cwd)) do return st.cwd
+	return project
+}
+
 submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: bool = false, mode: Maybe(Followup_Mode) = nil) {
 	prompt_in_raw := prompt_in_raw
 	// No daemon yet: a new session waits for it (si_dispatch), anything else stays in the box.
@@ -2472,7 +2479,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 			}
 		}
 
-		cwd := base_cwd
+		cwd := chat_send_cwd(live_now, base_cwd)
 		mentions := mention_extract_targets(prompt_in, context.temp_allocator) // typed text only, not quotes
 		new_tid := ""
 		if len(tid) == 0 && len(mentions) == 0 {
@@ -8920,15 +8927,17 @@ g_bg_ws_cwd_buf:   [256]u8
 g_bg_ws_cwd_len:   int
 g_bg_ws_pr_buf:    [256]u8 // the thread's newest PR link, if any
 g_bg_ws_pr_len:    int
-g_ws_inspect_key:  [512]u8 // cwd + PR the shown values belong to
+g_bg_ws_tid_buf:   [64]u8  // thread whose changes are counted
+g_bg_ws_tid_len:   int
+g_ws_inspect_key:  [640]u8 // cwd + PR + thread the shown values belong to
 g_ws_inspect_key_len: int
-g_bg_ws_key:       [512]u8 // cwd + PR of the run in flight
+g_bg_ws_key:       [640]u8 // cwd + PR + thread of the run in flight
 g_bg_ws_key_len:   int
 
 // Per-thread results, so switching back to a conversation shows its details instantly.
 WS_CACHE_CAP :: 16
 WS_Cache_Entry :: struct {
-	key_buf: [512]u8,
+	key_buf: [640]u8,
 	key_len: int,
 	state:   Workspace_Inspect_State,
 }
@@ -8999,11 +9008,7 @@ bg_ws_inspect_work :: proc "c" (_: rawptr) {
 	defer free_all(context.temp_allocator)
 	cwd := (g_bg_ws_cwd_len > 0) ? string(g_bg_ws_cwd_buf[:g_bg_ws_cwd_len]) : ""
 	tmp: Workspace_Inspect_State
-	workspace_inspect_cwd_bg(cwd, &tmp)
-	pr := string(g_bg_ws_pr_buf[:g_bg_ws_pr_len])
-	if tmp.is_git_repo && (tmp.is_default || tmp.detached) && len(pr) > 0 {
-		workspace_inspect_thread_pr(pr, &tmp)
-	}
+	workspace_inspect_session_bg(cwd, string(g_bg_ws_pr_buf[:g_bg_ws_pr_len]), string(g_bg_ws_tid_buf[:g_bg_ws_tid_len]), &tmp)
 	g_bg_ws_result = tmp
 }
 
@@ -9037,9 +9042,15 @@ bg_ws_inspect_done :: proc "c" (_: rawptr) {
 	}
 }
 
+// The focused conversation's id; "" for a terminal, whose folder is all there is to show.
+ws_inspect_thread_id :: proc() -> string {
+	st := app_store_thread_for_agent(&g_app, g_app.active_agent)
+	return st != nil ? st.id : ""
+}
+
 // Puts this thread's values on screen: its last scan, or blanks until one lands. Returns its key.
 ws_inspect_show :: proc(cwd, thread_pr: string) -> (key: string, switched: bool) {
-	key = fmt.tprintf("%s\x00%s", strings.trim_right(strings.trim_space(cwd), "/"), thread_pr)
+	key = fmt.tprintf("%s\x00%s\x00%s", strings.trim_right(strings.trim_space(cwd), "/"), thread_pr, ws_inspect_thread_id())
 	if key == string(g_ws_inspect_key[:g_ws_inspect_key_len]) do return key, false
 	ws_set(g_ws_inspect_key[:], &g_ws_inspect_key_len, key)
 	if c := ws_cache_find(key); c != nil {
@@ -9065,6 +9076,7 @@ trigger_bg_ws_inspect :: proc(cwd: string, thread_pr: string = "", force: bool =
 	ws_set(g_bg_ws_key[:], &g_bg_ws_key_len, key)
 	ws_set(g_bg_ws_cwd_buf[:], &g_bg_ws_cwd_len, clean)
 	ws_set(g_bg_ws_pr_buf[:], &g_bg_ws_pr_len, thread_pr)
+	ws_set(g_bg_ws_tid_buf[:], &g_bg_ws_tid_len, ws_inspect_thread_id())
 	g_bg_ws_in_flight = true
 	g_app.ws_inspect.loading = true
 	diri_os_dispatch_async_bg(bg_ws_inspect_work, bg_ws_inspect_done, nil)
