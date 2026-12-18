@@ -550,7 +550,9 @@ app_init :: proc() {
 	g_app.group_count = 0
 	g_app.agent_count = 0
 
-	// Defer MRU + PATH launcher scan until after Frame 0 (bg_launchers_work calls launchers_load_mru).
+	// Load MRU launcher order immediately (<0.1ms); defer PATH binary scan until after Frame 0!
+	launchers_load_mru(&g_app.launchers)
+
 	// Populate instant zero-I/O agent defaults for Frame 0; defer disk history scan until after Frame 0!
 	// Onboarding stays closed until saved prefs are known: the first state sync opens it only when
 	// onboarding was never completed (see sync_app_from_daemon / welcome_open).
@@ -9112,8 +9114,6 @@ trigger_bg_cua_install :: proc() {
 on_after_first_frame :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
-	feature_tips_init() // feature_tips.odin: load used/dismissed tips
-	desk_updater_init(updater_current_version(&g_app.updater))
 	computer_use_refresh_local(&g_app.computer_use)
 	cua_device_hub_mute_init() // cua_settings.odin: apply persisted Device Hub mute if enabled
 	crash_test_from_env("app") // crash_reports.odin: end-to-end test only
@@ -9355,6 +9355,7 @@ main :: proc() {
 	g_app.d1_rows.path = d1_rows_default_path()
 	themes_store_init(themes_default_path()) // ~/.diri-odin/themes.json
 	update_note_init() // update_ready.odin: are we back from "Restart"?
+	feature_tips_init() // feature_tips.odin: load used/dismissed tips
 	project_collapse_load() // project_collapse.odin: which projects are collapsed
 	diri1_rest_seed_window() // diri1_import_rest.odin: Diri 1.0's window frame, once, before the window opens
 	defer destroy_all_terminals(&g_app)
@@ -9373,6 +9374,7 @@ main :: proc() {
 			DEFAULT_APPCAST_URL,
 			diri_os_updater_has_sparkle(),
 		)
+		desk_updater_init(updater_current_version(&g_app.updater))
 		lbuf: [64]u8
 		if ln := diri_os_app_build_label(raw_data(lbuf[:]), i32(len(lbuf))); ln > 0 do updater_set_display_label(&g_app.updater, string(lbuf[:ln]))
 		voice_init(&g_app.voice)
