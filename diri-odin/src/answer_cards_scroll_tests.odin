@@ -129,6 +129,8 @@ test_answer_cards_long_options :: proc(t: ^testing.T) {
 	lo_keys(t, peer, home)
 	lo_pointer(t, peer, home)
 	lo_one_long_option(t, peer, home)
+	lo_pick_keeps_place(t, peer, home)
+	lo_no_room(t, peer, home)
 }
 
 // The highlighted row, whole, inside the options' window.
@@ -251,4 +253,35 @@ lo_one_long_option :: proc(t: ^testing.T, peer: i32, home: string) {
 	testing.expect(t, abs(bottom()) < 1)
 	lo_key(.Enter)
 	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"l-1","answers":["Plan 1"]}`)
+}
+
+// Space or its digit ticks the option being read without going back to its first line.
+@(private = "file")
+lo_pick_keeps_place :: proc(t: ^testing.T, peer: i32, home: string) {
+	u := &g_ask_ui
+	for key, i in ([]string{" ", "1"}) {
+		ac_push(peer, home, fmt.tprintf("r-%d", i), lo_question(2, 550, multi = true), "")
+		if !testing.expect(t, u.hit.opt_r[0].h > u.hit.list_r.h, "taller than the list") do return
+		for _ in 0 ..< 3 do lo_key(.Down)
+		was := u.anim.scroll.offset
+		testing.expect(t, was > 0)
+		ac_type(key)
+		testing.expect_value(t, u.selected[0], u32(1))
+		testing.expect_value(t, u.anim.scroll.offset, was)
+		lo_key(.Escape)
+		_ = ac_answers(peer)
+	}
+}
+
+// No room at all above the composer is still a limit: the card keeps to its smallest list.
+@(private = "file")
+lo_no_room :: proc(t: ^testing.T, peer: i32, home: string) {
+	u := &g_ask_ui
+	lo_w, lo_h = 1100, 140
+	ac_push(peer, home, "n-1", lo_question(8, 45), "")
+	lo_settle(3)
+	testing.expect(t, u.hit.card_r.h > 0)
+	testing.expect(t, abs(u.hit.list_r.h - FF_ASK_LIST_MIN_H) < 0.5)
+	lo_key(.Escape)
+	_ = ac_answers(peer)
 }

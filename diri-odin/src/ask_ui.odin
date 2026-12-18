@@ -502,13 +502,12 @@ ask_ui_handle_text :: proc(app: ^App_State, ev: Event) -> bool {
 	if ev.text[0] == ' ' {
 		if u.anim.highlight < 0 || u.anim.highlight >= len(q.options) do return false
 		ask_ui_pick(app, live, p, u.anim.highlight)
-		u.anim.reveal = 1
 		return true
 	}
 	oi, ok := ff_ask_digit_from_text(ev)
 	if !ok || oi >= len(q.options) do return false // no number shown, so it is text
+	if oi != u.anim.highlight do u.anim.reveal = 1 // the one being read stays where it is
 	ask_ui_pick(app, live, p, oi)
-	u.anim.reveal = 1
 	return true
 }
 

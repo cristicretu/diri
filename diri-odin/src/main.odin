@@ -4540,7 +4540,7 @@ app_frame :: proc "c" (
 		qt_h := composer_queue_tray_height(len(active_live.queued))
 		ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact)
 		chat_above_pad = (qt_h > 0 ? qt_h + 6.0 : 0.0) + (ap_h > 0 ? ap_h + 8.0 : 0.0)
-		g_ask_ui.room = max(0, (active_si >= 0 ? g_app.split_vis.pane_vp_rects[g_app.splits[active_si].focused].h : comp_r.y - sheet.y - hdr_h) - chat_above_pad)
+		g_ask_ui.room = max(1, (active_si >= 0 ? g_app.split_vis.pane_vp_rects[g_app.splits[active_si].focused].h : comp_r.y - sheet.y - hdr_h) - chat_above_pad)
 		chat_above_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
 		if active_si < 0 {
 			chat_above_pad += sub_dock_pad(active_live) // subagent_dock.odin
