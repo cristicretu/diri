@@ -44,7 +44,8 @@ GLASS_ID_LAUNCH_RING   :: u32(18)
 GLASS_ID_QUEUE_TRAY    :: u32(19)
 GLASS_ID_FEATURE_TIP   :: u32(20)
 GLASS_ID_ROW_CARD      :: u32(21)
-GLASS_ID_FIND_BAR      :: u32(22)
+GLASS_ID_FIND_BAR       :: u32(22)
+GLASS_ID_SECRET_POPOVER :: u32(23)
 
 Glass_Mode :: enum i32 {
 	Off     = 0,

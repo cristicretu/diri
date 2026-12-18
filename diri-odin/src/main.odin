@@ -63,6 +63,7 @@ Settings_Select_Kind :: enum {
 	Code_Font, // term_font_picker.odin (Font_Style.Mono)
 	Chat_Text_Size, // term_font.odin
 	Feature_Tips, // feature_tips.odin
+	Privacy_Mode, // privacy_mode.odin
 }
 
 Message :: struct {
@@ -279,8 +280,9 @@ Cmd_Item_Kind :: enum {
 	Move_Session,     // machine_move.odin: search_idx = the machine
 	Show_Canvas,      // canvas.odin
 	Canvas_Action,    // canvas_menu.odin: a menu item for the tiles selected on the canvas; search_idx = the Ctx_Action, agent_idx = its arg
-	Stash_Draft,      // prompt_stash.odin
-	Restore_Stash,    // prompt_stash.odin
+	Stash_Draft,        // prompt_stash.odin
+	Restore_Stash,      // prompt_stash.odin
+	Toggle_Privacy_Mode, // privacy_mode.odin
 }
 
 Cmd_Entry :: struct {
@@ -2415,9 +2417,11 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	prompt := composer_quotes_compose(prompt_in) // Reply / Quote cards lead as blockquotes (composer_quotes.odin)
 	prompt = composer_context_compose(prompt) // @thread / @project / #PR refs (composer_context.odin)
 	prompt = composer_paste_compose(prompt) // large pasted-text chips (composer_paste.odin)
+	prompt = composer_secrets_compose(prompt) // auto-secure secret chips -> path refs (composer_secrets.odin)
 	composer_quotes_clear()
 	composer_context_clear()
 	composer_paste_clear()
+	composer_secrets_clear()
 	if len(prompt) > 0 && msg_edit_submit(app, prompt) do return // editing a sent prompt (message_actions.odin)
 	if len(prompt) == 0 && len(app.composer_attachments) == 0 do return
 	if len(prompt) == 0 do prompt = "Review the attached files."
@@ -3202,6 +3206,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	n = agents_cmd_append(app, query, out, n)
 	n = sched_cmd_append(app, query, out, n)
 	n = prompt_stash_cmd_append(app, query, out, n) // prompt_stash.odin
+	n = privacy_cmd_append(app, query, out, n) // privacy_mode.odin
 	n = canvas_cmd_append(app, query, out, n) // canvas_menu.odin
 	if lbl := tr(app.locale, .Update_Restart); update_staged() && contains_ci(lbl, query) && n < len(out) {
 		out[n] = Cmd_Entry{kind = .Restart_Update, agent_idx = -1, label = lbl}
@@ -3338,6 +3343,8 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		canvas_cmd_execute(app, Ctx_Action(entry.search_idx), entry.agent_idx) // canvas_menu.odin
 	case .Stash_Draft, .Restore_Stash:
 		prompt_stash_cmd_execute(app, entry.kind) // prompt_stash.odin
+	case .Toggle_Privacy_Mode:
+		privacy_cmd_execute(app) // privacy_mode.odin
 	}
 }
 
@@ -3436,6 +3443,10 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, feature_tips_enabled() ? 0 : 1
+	case .Privacy_Mode:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, privacy_mode_active() ? 0 : 1
 	}
 	return 0, 0
 }
@@ -3497,6 +3508,9 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 	case .Feature_Tips:
 		feature_tips_set_enabled(idx == 0)
 		return // tips.json, not daemon prefs
+	case .Privacy_Mode:
+		privacy_mode_set(idx == 0)
+		return // session-only privacy toggle, never persisted
 	}
 	persist_prefs_to_daemon(app)
 }
@@ -3929,7 +3943,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_kinds[5] = .Auto_Resume_Turns
 		sg.row_kinds[6] = .Confirm_Close
 		sg.row_kinds[7] = .Feature_Tips
-		sg.row_count = 8
+		sg.row_kinds[8] = .Privacy_Mode
+		sg.row_count = 9
 		when HAS_CRASHES {
 			sg.row_kinds[sg.row_count] = .Share_Usage
 			sg.row_count += 1
@@ -5286,6 +5301,9 @@ app_frame :: proc "c" (
 			case .Theme_Toggle:
 				toggle_dark_mode(&g_app)
 				continue
+			case .Privacy_Mode:
+				privacy_mode_toggle()
+				continue
 			case .Settings_Keyboard:
 				g_app.beh.focus_visible = true
 				g_app.sidebar_peeking = false
@@ -5575,7 +5593,7 @@ app_frame :: proc "c" (
 					}
 				}
 				if ev.key == .Enter {
-					has_draft := g_app.composer_field.len > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0
+					has_draft := g_app.composer_field.len > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 || g_secret_chips.n > 0
 					// ⌘⇧Enter, or ⌘Enter with nothing typed: steer the first queued message not steered yet, leaving any draft alone.
 					if (ev.mods & MOD_CMD) != 0 && ((ev.mods & MOD_SHIFT) != 0 || !has_draft) {
 						if active_live != nil && len(active_live.queued) > 0 && daemon_client_connected(&g_app.client) {
@@ -5587,7 +5605,7 @@ app_frame :: proc "c" (
 					// ⌘Enter while running: flip follow-up mode (Steer if default Queue, Queue if default Steer)!
 					if (ev.mods & MOD_CMD) != 0 {
 						txt := field_str(&g_app.composer_field)
-						if len(txt) > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 {
+						if len(txt) > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 || g_secret_chips.n > 0 {
 							submit_prompt(&g_app, txt, false, followup_other(g_app.followup_mode))
 						}
 						continue
@@ -5598,10 +5616,10 @@ app_frame :: proc "c" (
 						continue
 					}
 					txt := field_str(&g_app.composer_field)
-					if len(txt) > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 do submit_prompt(&g_app, txt, false)
+					if len(txt) > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 || g_secret_chips.n > 0 do submit_prompt(&g_app, txt, false)
 					continue
 				}
-				if ev.key == .Backspace && (composer_paste_chips_backspace(&g_app) || composer_quotes_backspace(&g_app)) do continue // empty input: drop last paste chip / quote
+				if ev.key == .Backspace && (composer_secrets_backspace(&g_app) || composer_paste_chips_backspace(&g_app) || composer_quotes_backspace(&g_app)) do continue // empty input: drop last secret / paste chip / quote
 				if voice_on_user_typing(&g_app.voice) {
 					voice_stop_all(&g_app.voice)
 				}
@@ -5614,6 +5632,7 @@ app_frame :: proc "c" (
 
 		case .Text, .IME_Marked:
 			g_app.sbsel.focus = false // typed text goes to the composer; the sidebar keys let go
+			if !layer_blocked(&g_app, .Secret_Popover) && composer_secrets_handle_text(&g_app, ev) do continue // composer_secrets.odin
 			if settings_page_text(&g_app, ev) do continue // settings_tabs.odin
 			if pp_field_event(&g_app, ev) do continue // project_picker.odin
 			if tfp_field_event(&g_app, ev) do continue // term_font_picker.odin
@@ -6082,6 +6101,7 @@ app_frame :: proc "c" (
 			if !on_sheet do continue // the rest of the peeking sidebar's card
 
 			// 4. Workspace clicks
+			if privacy_toolbar_click(ev.x, ev.y) do continue // privacy_mode.odin: quiet toolbar pill turns Privacy Mode off
 			if bc_handle_click(&g_app, active_si, is_home, ev.x, ev.y) do continue // pane breadcrumbs (breadcrumb.odin)
 			titlebar_bottom := max(44.0, sheet.y + hdr_h)
 			if active_si >= 0 {
@@ -6217,10 +6237,10 @@ app_frame :: proc "c" (
 				g_app.beh.active_id = ID_SEND_BTN
 				g_app.send_btn_scale.target = 0.94
 				txt := field_str(&g_app.composer_field)
-				has_draft := len(txt) > 0 || g_app.composer_field.marked_len > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0
+				has_draft := len(txt) > 0 || g_app.composer_field.marked_len > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 || g_secret_chips.n > 0
 				if comp.stop && !has_draft { // Stop also stops tagged agents (group_chat.odin)
 					stop_active_agent(&g_app)
-				} else if len(txt) > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 {
+				} else if len(txt) > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 || g_secret_chips.n > 0 {
 					mode: Maybe(Followup_Mode)
 					if comp.busy && (ev.mods & MOD_CMD) != 0 do mode = followup_other(g_app.followup_mode)
 					submit_prompt(&g_app, txt, false, mode)
@@ -6234,6 +6254,7 @@ app_frame :: proc "c" (
 						break
 					}
 				}
+				if !removed_att do removed_att = composer_secrets_click(&g_app, ev.x, ev.y) // secret chips / Secure all
 				if !removed_att do removed_att = composer_paste_chips_click(&g_app, ev.x, ev.y) // paste chip ✕ / preview
 				if !removed_att do removed_att = composer_quotes_click(&g_app, ev.x, ev.y) // quote ✕ / expand
 				if !removed_att do removed_att = composer_mention_token_click(&g_app, ev.x, ev.y) // inline token ✕
@@ -7009,7 +7030,7 @@ app_frame :: proc "c" (
 					cy += chat_error_draw(&dl, &g_app, p_live, p_col_x, cy, p_col_w, chat_sm.body_pt, p_vp, &th, mx, my, blocked) // chat_error_card.odin
 				} else {
 					for &m in row_offline_msgs(pa) {
-						txt := msg_text(&m, g_app.locale)
+						txt := privacy_redact_text(msg_text(&m, g_app.locale), context.temp_allocator)
 						if m.from_user {
 							max_bw := min(p_col_w * 0.80, 420.0)
 							tw := min(measure_text(txt, sm.body_pt, .Regular), max(60.0, max_bw - 24.0))
@@ -7119,6 +7140,7 @@ app_frame :: proc "c" (
 						draw_surface(&dl, pg.box, 2, COMPOSER_RADIUS, &th, 0)
 					}
 					p_unsent := thread_draft_preview(&g_app, td_key_agent(&g_app, ai)) // thread_drafts.odin
+					if privacy_mode_active() && len(p_unsent) > 0 do p_unsent = privacy_redact_text(p_unsent, context.temp_allocator)
 					tx := pg.box.x + COMPOSER_TEXT_PAD_L
 					tw := max(20, pg.box.w - COMPOSER_TEXT_PAD_L - composer_text_inset_r(pg.btn_h))
 					draw_text_ellipsized(&dl, len(p_unsent) > 0 ? p_unsent : tr(g_app.locale, .Reply_Placeholder), tx, Rect{tx, pg.by + (pg.btn_h - COMPOSER_LINE_H) * 0.5, tw, COMPOSER_LINE_H}, tw, sm.body_pt - 0.5, len(p_unsent) > 0 ? th.text : th.text_muted, .Regular)
@@ -7131,6 +7153,7 @@ app_frame :: proc "c" (
 			sbr := g_app.split_vis.split_btn_r
 			split_menu_open := behavior_is_open(&g_app.beh, ID_CONTEXT_MENU) && g_app.ctx_menu.target_kind == .Split
 			toolbar_draw_split_btn(&dl, &g_app, sbr, !blocked && rect_contains(sbr, mx, my), split_menu_open, &th) // toolbar.odin
+			_ = privacy_toolbar_draw(&dl, &g_app, sbr.x - 6.0, sheet.y, hdr_h, &th, mx, my, blocked) // privacy_mode.odin
 			// Dim the panes that don't have focus so the active one reads at a glance. The veil is the
 			// sheet's own rounded shape clipped to each pane, so outer corners stay round and seams stay square.
 			if sp.pane_count > 1 {
@@ -7466,7 +7489,7 @@ app_frame :: proc "c" (
 					msgs := row_offline_msgs(a)
 					for &m, mi in msgs {
 						msg_y_start := cy
-						txt := msg_text(&m, g_app.locale)
+						txt := privacy_redact_text(msg_text(&m, g_app.locale), context.temp_allocator)
 						if m.from_user {
 							max_bw := min(col_w * 0.74, 680.0)
 							tw := min(measure_text(txt, sm.body_pt, .Regular), max(60.0, max_bw - 28.0))
@@ -7601,6 +7624,7 @@ app_frame :: proc "c" (
 				a := &g_app.agents[g_app.active_agent]
 				bc_x := toolbar_text_x(sheet.x, sb_toggle_r) // toolbar.odin
 				bc_right := ws_btn_r.w > 0 ? ws_btn_r.x - 10.0 : toolbar_right(sheet, width, sb_toggle_r)
+				bc_right = privacy_toolbar_draw(&dl, &g_app, bc_right, sheet.y, hdr_h, &th, mx, my, blocked) // privacy_mode.odin
 				if !active_no_composer && active_si < 0 {
 					bc_right = cvoice_draw_header_btn(&dl, &g_app, &th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked)
 					bc_right = cua_computer_draw_header_btn(&dl, &th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked)
@@ -7621,6 +7645,8 @@ app_frame :: proc "c" (
 				ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
 				ws_hov := !blocked && rect_contains(ws_btn_r, mx, my)
 				if ws_btn_on do toolbar_draw_branch(&dl, &g_app, ws_btn_r, ws_hov, ws_open, ws_art_count, &th)
+			} else if active_si < 0 {
+				_ = privacy_toolbar_draw(&dl, &g_app, toolbar_right(sheet, width, sb_toggle_r), sheet.y, hdr_h, &th, mx, my, blocked) // privacy_mode.odin
 			}
 		}
 	}
@@ -7683,6 +7709,8 @@ app_frame :: proc "c" (
 				}
 			case .Stash:
 				if g_stash.open || g_stash.open_sp.value > 0.02 do anim |= prompt_stash_draw_popover(&dl, &g_app, comp_pop_anchor, &th, l_mx, l_my, dt)
+			case .Secret_Popover:
+				if composer_secrets_popover_open() || g_secret_chips.open_sp.value > 0.02 do anim |= composer_secrets_draw_popover(&dl, &g_app, comp_pop_anchor, &th, l_mx, l_my, dt, out_ime_rect)
 			case .Perm_Menu:
 				perm_ui_draw_menu(&dl, &g_app, active_live, cur_model.provider, &th, l_mx, l_my) // approvals_ui.odin
 			}
@@ -7692,6 +7720,7 @@ app_frame :: proc "c" (
 	} else {
 		g_perm_ui.menu_open = false
 		prompt_stash_close()
+		composer_secrets_close_popover()
 	}
 	anim |= drop_frame(&dl, &g_app, &th, sheet, hdr_h, comp_r, active_si, dt) // drop_overlay.odin
 
@@ -7805,6 +7834,8 @@ app_frame :: proc "c" (
 		cursor = .Pointer
 	} else if !blocked && sched_on && rect_contains(sheet, mx, my) && !rect_contains(sb_toggle_r, mx, my) {
 		cursor = sched_page_cursor(&g_app, mx, my)
+	} else if !blocked && (privacy_toolbar_hover(mx, my) || composer_secrets_hover_pointer(mx, my)) {
+		cursor = .Pointer
 	} else if !blocked && bc_pointer_at(&g_app, active_si, is_home, mx, my) {
 		cursor = .Pointer
 	} else if g_app.words_sel.dragging || term_sel_dragging || chat_text_hov || (term_hov && !term_link_hov) {
@@ -7958,6 +7989,8 @@ app_frame :: proc "c" (
 						draw_ui_icon(&dl, .Folder, icx, icy, 13.0, icol)
 					case .Connect_Host:
 						draw_ui_icon(&dl, .Server, icx, icy, 13.0, icol)
+					case .Toggle_Privacy_Mode:
+						draw_ui_icon(&dl, .Eye_Off, icx, icy, 13.0, icol)
 					case .New_Chat, .New_Browser, .New_Phone, .New_Note, .Toggle_Theme, .Flip_Sidebar, .Open_Settings, .Open_Onboarding, .Import_Diri1,
 					     .Toggle_Full_Width, .Toggle_Auto_Speak, .Toggle_Chat_Speak, .Schedule, .Restart_Update, .Whats_New, .Check_Updates,
 					     .Rename_Session, .Add_Agent, .Move_Session, .Show_Canvas, .Canvas_Action, .Stash_Draft, .Restore_Stash:

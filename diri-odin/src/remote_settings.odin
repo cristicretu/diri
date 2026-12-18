@@ -122,7 +122,8 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 		draw_ui_icon(dl, .Server, rr.x + 18, head.y + head.h * 0.5 + 1.0, 14.0, st == .Online ? th.text_secondary : th.text_muted)
 		tx := rr.x + 38
 		tw := rr.w - 38 - 140
-		draw_text_ellipsized(dl, h.name, tx, Rect{tx, head.y, tw, head.h}, tw, 13.0, th.text, .Medium)
+		host_lbl := privacy_mode_active() ? fmt.tprintf("Host %d", i + 1) : h.name
+		draw_text_ellipsized(dl, host_lbl, tx, Rect{tx, head.y, tw, head.h}, tw, 13.0, th.text, .Medium)
 
 		// Status in words: latency when connected, last seen when not.
 		status := remote_state_label(app, st)
@@ -150,6 +151,7 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 		acc_lbl_r := Rect{tx, fy, label_w, ACC_H}
 		draw_text_ellipsized(dl, rtr(loc, .F_Accounts), tx, acc_lbl_r, label_w, 12.0, th.text_muted, .Regular)
 		acc_val := remote_host_accounts_summary(loc, &g_accounts_view.store, h.name)
+		if privacy_mode_active() do acc_val = privacy_redact_text(acc_val, context.temp_allocator)
 		acc_max_w := max(60.0, rr.x + rr.w - 12 - vx)
 		acc_tw := min(measure_text(acc_val, 12.0, .Regular), acc_max_w - 26)
 		acc_btn := Rect{vx - 6, fy, acc_tw + 26, ACC_H}

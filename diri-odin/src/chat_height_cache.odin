@@ -85,6 +85,7 @@ chat_msg_height_key :: proc(m: ^Store_Message, col_w, body_pt: f32, live_run, st
 	h = mix(h, tool_details_rev()) // live tool detail updates (tool_details.odin)
 	h = mix(h, u64(g_code_font_gen)) // custom code font change (term_font.odin)
 	h = mix(h, u64(g_app.locale) << 8 | u64(g_app.size_tier)) // the work log's words and sizes
+	h = mix(h, privacy_mode_active() ? 31 : 37) // privacy_mode.odin
 	return h | 1 // never 0, so 0 means "not measured"
 }
 

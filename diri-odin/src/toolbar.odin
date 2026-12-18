@@ -59,6 +59,7 @@ Toolbar_Git :: struct {
 }
 
 toolbar_git :: proc(app: ^App_State) -> Toolbar_Git {
+	if privacy_mode_active() do return {}
 	wi := &app.ws_inspect
 	if !wi.is_git_repo || wi.branch_len <= 0 do return {}
 	return {

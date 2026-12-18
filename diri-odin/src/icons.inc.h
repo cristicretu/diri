@@ -806,6 +806,40 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 1, sw);
             break;
         }
+        case 160: { // KeyRound (lucide geometry): Secret API key chip
+            static const char *const p[] = {
+                "M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z",
+                "M16.5 7.5m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 2, sw);
+            break;
+        }
+        case 161: { // Lock (lucide geometry): Secure secret to file
+            static const char *const p[] = {
+                "M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z",
+                "M7 11V7a5 5 0 0 1 10 0v4"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 2, sw);
+            break;
+        }
+        case 162: { // Eye (lucide geometry): Reveal secret value
+            static const char *const p[] = {
+                "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0z",
+                "M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 2, sw);
+            break;
+        }
+        case 163: { // EyeOff (lucide geometry): Hide / Privacy mode
+            static const char *const p[] = {
+                "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49",
+                "M14.084 14.158a3 3 0 0 1-4.242-4.242",
+                "M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143",
+                "M2 2l20 20"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 4, sw);
+            break;
+        }
         case 97: { // Square (lucide geometry): Stop running dev server
             static const char *const p[] = {
                 "M6 6h12a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z"

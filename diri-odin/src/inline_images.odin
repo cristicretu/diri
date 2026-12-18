@@ -343,8 +343,14 @@ inline_ref_mask :: proc(text: string, atts: []string) -> u32 {
 // message was written with references and attachment N is an image. Anything else is unchanged.
 user_msg_display_text :: proc(m: ^Store_Message) -> string {
 	if m == nil do return ""
-	if m.att_refs < ATT_REFS_V1 || len(m.attachments) == 0 do return m.text
-	return inline_refs_to_runes(m.text, m.attachments[:])
+	out := m.text
+	if m.att_refs >= ATT_REFS_V1 && len(m.attachments) > 0 {
+		out = inline_refs_to_runes(out, m.attachments[:])
+	}
+	if privacy_mode_active() {
+		out = privacy_redact_text(out, context.temp_allocator)
+	}
+	return out
 }
 
 // "[Image N]" -> token N, for N an image among `atts`. Returns `text` itself when none.

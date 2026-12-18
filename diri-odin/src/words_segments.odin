@@ -117,6 +117,8 @@ words_layout_or_draw_metal :: proc(
 	sel: ^Words_Selection = nil,
 	wide: Words_Wide = {}, // words_table_scroll.odin: room a wide table may take past `w`
 ) -> f32 {
+	raw_src := raw_src
+	if privacy_mode_active() do raw_src = privacy_redact_text(raw_src, context.temp_allocator)
 	_, _, _, _, selecting := words_selection_bounds(sel)
 	culled := dl != nil && !selecting && dl.clip.w > 0 && dl.clip.h > 0
 	if g_words_seg_h == nil do g_words_seg_h = make([]Words_Seg_H, WORDS_SEG_SLOTS)
