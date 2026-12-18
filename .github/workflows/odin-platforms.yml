@@ -318,7 +318,7 @@ jobs:
           PYTHONUTF8: "1"
       # The same through the SSH server Windows has, which ends what a connection started with it.
       - name: Drive it over ssh
-        timeout-minutes: 12
+        timeout-minutes: 18
         run: |
           $ErrorActionPreference = "Stop"
           if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null }
@@ -332,6 +332,13 @@ jobs:
           ssh -o StrictHostKeyChecking=accept-new "$env:USERNAME@127.0.0.1" "echo signed in"
           if ($LASTEXITCODE) { exit 1 }
           python scripts/host_helper_e2e.py build/host/diri-odin-host-windows-amd64.exe --ssh "$env:USERNAME@127.0.0.1"
+          if ($LASTEXITCODE) { exit 1 }
+          # The check a person runs against their own PC: its sessions, without Python at the far end.
+          $build = ((Get-Content build/host/manifest.tsv | Select-String "^windows-amd64").Line -split "`t")[1]
+          $bin = New-Item -ItemType Directory -Force "$HOME\.diri-odin-host\bin"
+          Copy-Item build/host/diri-odin-host-windows-amd64.exe "$bin\diri-odin-host-$build.exe"
+          $env:DIRI_WINDOWS_HOST = "$env:USERNAME@127.0.0.1"
+          python scripts/windows_host_check.py sessions left
           exit $LASTEXITCODE
         env:
           PYTHONUTF8: "1"
