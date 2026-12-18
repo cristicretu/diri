@@ -90,6 +90,8 @@ bool gfx_images(int32_t size) {
     return true;
 }
 
+bool gfx_staged(void) { return false; } // the device is made before anything is laid out
+
 bool gfx_init(void) {
     if (g_prog) return true;
     if (!display_open()) return false;
