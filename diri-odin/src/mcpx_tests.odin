@@ -454,7 +454,6 @@ test_mcpx_inject_formats :: proc(t: ^testing.T) {
 }
 
 // Serialise tests that boot the process-wide g_mcpx singleton.
-@(private = "file")
 g_mcpx_test_mu: sync.Mutex
 
 // The whole path: the gateway, every transport, sessions, sign-in for two workspaces of one

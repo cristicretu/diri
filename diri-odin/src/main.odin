@@ -181,10 +181,23 @@ Ctx_Target_Kind :: enum {
 	None,
 	Agent,
 	Group,
-	Message, // transcript message (message_actions.odin); target_idx = message index
-	Island,  // canvas_menu.odin: a project's island on the canvas; target_idx = its group (-1: no project)
-	Split,   // toolbar's split button (toolbar.odin); target_idx = the split
+	Message,      // transcript message (message_actions.odin); target_idx = message index
+	Island,       // canvas_menu.odin: a project's island on the canvas; target_idx = its group (-1: no project)
+	Split,        // toolbar's split button (toolbar.odin); target_idx = the split
+	File_Link,    // chat file link present in the session's diff
+	Move_Targets, // memory-pressure banner: Move to <host> target picker (machine_move.odin)
 }
+
+Ctx_File_Diff :: struct {
+	valid:    bool,
+	cwd_buf:  [1024]u8,
+	cwd_len:  int,
+	path_buf: [512]u8,
+	path_len: int,
+	scope:    Diff_Scope,
+}
+
+g_ctx_file_diff: Ctx_File_Diff
 
 Ctx_Action :: enum {
 	New_Session,
@@ -216,6 +229,7 @@ Ctx_Action :: enum {
 	Collapse_Island,    // canvas_menu.odin
 	Unsplit_All,        // split menu: keep only the focused pane
 	Swap_Panes,         // split menu: two panes trade places
+	Open_In_Diff,       // chat file link present in the session's diff
 }
 
 CTX_MENU_MAX :: 12
@@ -635,6 +649,7 @@ app_set_active :: proc(app: ^App_State, idx: int) -> (changed: bool) {
 	}
 	changed = app_active_thread_id(app) != id
 	app_set_active_thread_id(app, id)
+	if len(id) > 0 do mru_note_visit(id)
 	return
 }
 
@@ -2976,7 +2991,22 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 	case .None:
 		return 0
 	case .Message:
+		if g_ctx_file_diff.valid {
+			out[0] = Ctx_Menu_Item{.Open_In_Diff, "Open in diff", false, 0}
+			tmp: [CTX_MENU_MAX]Ctx_Menu_Item
+			mn := msg_actions_ctx_items(app, &tmp)
+			keep := min(mn, CTX_MENU_MAX - 1)
+			for i in 0 ..< keep do out[1 + i] = tmp[i]
+			return 1 + keep
+		}
 		return msg_actions_ctx_items(app, out)
+	case .File_Link:
+		if !g_ctx_file_diff.valid do return 0
+		out[0] = Ctx_Menu_Item{.Open_In_Diff, "Open in diff", false, 0}
+		return 1
+	case .Move_Targets:
+		move_ctx_items(app, app.ctx_menu.target_idx, out[:], &n)
+		return n
 	case .Island:
 		return canvas_island_ctx_items(app, out) // canvas_menu.odin
 	case .Split:
@@ -3113,7 +3143,17 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 	case .Sort_By_Latest:
 		if app.ctx_menu.target_kind == .Group do sbo_group_reset(app, app.ctx_menu.target_idx)
 	case .Move_Session:
-		if app.ctx_menu.target_kind == .Agent do _ = move_start(app, app.ctx_menu.target_idx, arg)
+		if app.ctx_menu.target_kind == .Agent || app.ctx_menu.target_kind == .Move_Targets do _ = move_start(app, app.ctx_menu.target_idx, arg)
+	case .Open_In_Diff:
+		if g_ctx_file_diff.valid {
+			diff_view_open_changes_file(
+				app,
+				string(g_ctx_file_diff.cwd_buf[:g_ctx_file_diff.cwd_len]),
+				string(g_ctx_file_diff.path_buf[:g_ctx_file_diff.path_len]),
+				g_ctx_file_diff.scope,
+			)
+			g_ctx_file_diff = {}
+		}
 	case .Stop_Run:
 		if app.ctx_menu.target_kind == .Agent {
 			stop_session_at(app, app.ctx_menu.target_idx)
@@ -4148,6 +4188,7 @@ app_frame :: proc "c" (
 	}
 	fam_app_tick(&g_app) // term_family_app.odin: before the sync below, which may show a new terminal in a split
 	if len(g_side_pending) > 0 do side_panes_tick(&g_app) // side_panes.odin: answers waiting on a page read
+	daemon_watchdog_tick(&g_app.client) // daemon_watchdog.odin: a connected daemon that stopped answering
 	daemon_reconnect_tick() // daemon_handoff.odin: reconnects only after a lost connection
 	if len(g_app.client.provisional) > 0 do send_instant_tick(&g_app.client)
 	if daemon_client_connected(&g_app.client) {
@@ -4173,6 +4214,7 @@ app_frame :: proc "c" (
 	notes_discard_blank_on_leave(&g_app) // notes_closed.odin: leaving a blank untitled note trashes it
 	search_frame_tick(&g_app) // FTS index upkeep + palette search results (all I/O off the main thread)
 	history_frame_tick(&g_app, width, height) // ⌘Y session history (history_palette.odin)
+	mru_frame_tick(&g_app) // mru_switcher.odin: drop switcher if window loses focus
 	ring_frame_tick(&g_app, width, height) // launch_ring.odin: ⌘T held long enough opens the ring
 
 	// Non-blocking drain of all live local Terminal PTYs + OSC / TUI Agent status reduction!
@@ -4344,6 +4386,12 @@ app_frame :: proc "c" (
 	ws_prefetch_tick(is_home)
 	diff_prefetch_tick(&g_app, is_home)
 	prt_tick(&g_app, is_home)
+	if pr_approve_tick(&g_pr_approve, g_app.elapsed_sec) do diri_os_request_render()
+	if !behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER) do pr_approve_disarm(&g_pr_approve)
+	when !ODIN_TEST {
+		mem_pressure_init()
+		mem_pressure_tick(&g_app)
+	}
 	active_no_composer := active_is_term || active_is_browser || active_is_phone || active_is_note || active_is_diff
 	active_si := split_active_index(&g_app) // split_panes.odin: also the split whose ⌘D draft is focused
 
@@ -4891,17 +4939,43 @@ app_frame :: proc "c" (
 						}
 					}
 				}
-			} else if layer_at(&g_app, ev.x, ev.y) == .Sheet && !is_home && msg_actions_row_at(&g_app, cev.x, cev.y) >= 0 {
-				g_app.ctx_menu = Ctx_Menu_State{target_kind = .Message, target_idx = msg_actions_row_at(&g_app, cev.x, cev.y), pos_x = ev.x, pos_y = ev.y}
-				ctx_count = build_ctx_menu_items(&g_app, &ctx_items)
-				if ctx_count > 0 {
-					ctx_h = f32(ctx_count) * 30.0 + 12.0
-					ctx_x = clamp(ev.x, 8.0, max(8.0, width - ctx_w - 8.0))
-					ctx_y = clamp(ev.y, 8.0, max(8.0, height - ctx_h - 8.0))
-					ctx_popup_r = Rect{ctx_x, ctx_y, ctx_w, ctx_h}
-					if behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_CONTEXT_MENU, kind = .Dropdown, bounds = ctx_popup_r, roving_count = i32(ctx_count), roving_index = 0}) {
-						trigger_overlay_entrance(&g_app)
+			} else if layer_at(&g_app, ev.x, ev.y) == .Sheet && !is_home {
+				// Check if right-clicking a clickable chat file link that exists in the current session's diff.
+				g_ctx_file_diff = {}
+				if !active_no_composer {
+					for li in 0 ..< g_app.words_wi.link_count {
+						lk := g_app.words_wi.links[li]
+						if !rect_contains(lk.r, cev.x, cev.y) || !file_link_is_local(lk.url) do continue
+						link_cwd, _ := prt_thread_location(&g_app)
+						if mp, sc, ok := diff_session_find_file(link_cwd, active_tid, lk.url); ok {
+							g_ctx_file_diff.valid = true
+							ws_set(g_ctx_file_diff.cwd_buf[:], &g_ctx_file_diff.cwd_len, link_cwd)
+							ws_set(g_ctx_file_diff.path_buf[:], &g_ctx_file_diff.path_len, mp)
+							g_ctx_file_diff.scope = sc
+						}
+						break
 					}
+				}
+				msg_row := msg_actions_row_at(&g_app, cev.x, cev.y)
+				if msg_row >= 0 || g_ctx_file_diff.valid {
+					g_app.ctx_menu = Ctx_Menu_State{
+						target_kind = msg_row >= 0 ? .Message : .File_Link,
+						target_idx  = msg_row,
+						pos_x       = ev.x,
+						pos_y       = ev.y,
+					}
+					ctx_count = build_ctx_menu_items(&g_app, &ctx_items)
+					if ctx_count > 0 {
+						ctx_h = f32(ctx_count) * 30.0 + 12.0
+						ctx_x = clamp(ev.x, 8.0, max(8.0, width - ctx_w - 8.0))
+						ctx_y = clamp(ev.y, 8.0, max(8.0, height - ctx_h - 8.0))
+						ctx_popup_r = Rect{ctx_x, ctx_y, ctx_w, ctx_h}
+						if behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_CONTEXT_MENU, kind = .Dropdown, bounds = ctx_popup_r, roving_count = i32(ctx_count), roving_index = 0}) {
+							trigger_overlay_entrance(&g_app)
+						}
+					}
+				} else if g_app.beh.overlay_count == 0 && rect_contains(sheet, ev.x, ev.y) {
+					_ = edit_open_context_menu(&g_app, ev.x, ev.y, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
 				}
 			} else if g_app.beh.overlay_count == 0 && rect_contains(sheet, ev.x, ev.y) {
 				_ = edit_open_context_menu(&g_app, ev.x, ev.y, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
@@ -4962,6 +5036,10 @@ app_frame :: proc "c" (
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CMD_MENU {
 				behavior_set_roving_index(&g_app.beh, ID_CMD_MENU, i32(cmd_layout_wheel(cmd_r, ev.x, ev.y, ev.dy, int(top.roving_index))))
+				continue
+			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_PR_ARTIFACT_MODAL {
+				_ = pr_artifact_viewer_scroll(ev.dy)
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
@@ -5292,6 +5370,17 @@ app_frame :: proc "c" (
 				continue
 			case .Chat_Find:
 				if chat_find_open(&g_app) do continue // chat_find.odin; nothing to search: the key passes on
+			case .Chat_Prev_Turn:
+				_ = chat_jump_turn(&g_app, -1, chat_vp.h) // turn_nav.odin
+				continue
+			case .Chat_Next_Turn:
+				_ = chat_jump_turn(&g_app, 1, chat_vp.h) // turn_nav.odin
+				continue
+			case .Effort_Decrease, .Effort_Increase:
+				if next_e, changed := effort_step(model_current(&g_app), kc == .Effort_Increase ? 1 : -1); changed {
+					effort_toast_show(next_e)
+				}
+				continue
 			case .Sidebar_Toggle:
 				toggle_sidebar_open(&g_app)
 				continue
@@ -5580,11 +5669,22 @@ app_frame :: proc "c" (
 					continue
 				}
 				if !comp.stop && prompt_suggestion_key(&g_app, active_live, ev) do continue
-				// Esc stops the turn, like the round Stop button. Popups, menus, question cards and
-				// an IME composition take Esc first (above).
-				if ev.key == .Escape && ev.mods == 0 && comp.stop && !is_home && g_app.composer_field.marked_len == 0 {
-					stop_active_agent(&g_app)
-					continue
+				// Esc stops the turn, like the round Stop button. Popups, modals, find bar,
+				// text selections, question cards, and IME composition take Esc first.
+				if ev.key == .Escape && ev.mods == 0 {
+					has_comp_sel := g_app.composer_field.sel_anchor >= 0 && g_app.composer_field.sel_anchor != g_app.composer_field.cursor
+					switch chat_escape_decide(chat_find_is_open(), has_comp_sel, comp.stop, is_home, g_app.composer_field.marked_len > 0) {
+					case .Close_Find:
+						chat_find_close(&g_app)
+						continue
+					case .Clear_Composer_Selection:
+						g_app.composer_field.sel_anchor = -1
+						continue
+					case .Stop_Turn:
+						stop_active_agent(&g_app)
+						continue
+					case .None:
+					}
 				}
 				// Option+Up: pull most recently queued message back into composer to edit!
 				if ev.key == .Up && (ev.mods & MOD_ALT) != 0 && active_live != nil && len(active_live.queued) > 0 && (g_app.composer_field.len == 0 || g_app.composer_field.cursor == 0) {
@@ -5714,6 +5814,7 @@ app_frame :: proc "c" (
 			if on_sheet && !is_home && turn_resume_mouse_down(&g_app, cev.x, cev.y) do continue // turn_resume.odin: Resume / Dismiss
 			if on_sheet && !is_home && limit_banner_mouse_down(&g_app, cev.x, cev.y) do continue // usage_limit.odin: Switch to <account>
 			if on_sheet && !is_home && dup_resume_mouse_down(&g_app, ev.x, ev.y) do continue // dup_resume.odin: Close the other copy
+			if g_app.beh.overlay_count == 0 && mem_pressure_mouse_down(&g_app, width, height, ev.x, ev.y) do continue // memory_pressure.odin
 
 			// 1. Active overlays (LIFO stack: nested select dropdown -> Settings dialog -> CommandMenu -> Mode menu)
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top {
@@ -5801,9 +5902,11 @@ app_frame :: proc "c" (
 				case ID_WORKSPACE_POPOVER:
 					if rect_contains(ws_btn_r, ev.x, ev.y) {
 						behavior_dismiss_top(&g_app.beh) // the trigger toggles the popover closed
-					} else if ws_pop_click(&g_app, &ws_pop, ws_popup_r, ws_arts[:ws_vis_arts], ev.x, ev.y, ev.mods) { // ws_popover.odin
+					} else if ws_pop_click(&g_app, &ws_pop, ws_popup_r, ws_arts[:ws_vis_arts], ev.x, ev.y, ev.mods, width, height) { // ws_popover.odin
 						behavior_dismiss_top(&g_app.beh)
 					}
+				case ID_PR_ARTIFACT_MODAL:
+					_ = pr_artifact_viewer_click(&g_app, ev.x, ev.y)
 				case ID_BROWSER_VIEWPORT_MENU:
 					if rect_contains(g_browser_vp_menu.anchor_r, ev.x, ev.y) {
 						behavior_dismiss_top(&g_app.beh)
@@ -6148,6 +6251,7 @@ app_frame :: proc "c" (
 						id = ID_WORKSPACE_POPOVER, kind = .Popover,
 						bounds = ws_popup_r, trigger_bounds = ws_btn_r,
 					}) {
+						pr_artifacts_request_on_open(&g_app.ws_inspect)
 						trigger_overlay_entrance(&g_app)
 					}
 					continue
@@ -6180,6 +6284,7 @@ app_frame :: proc "c" (
 					id = ID_WORKSPACE_POPOVER, kind = .Popover,
 					bounds = ws_popup_r, trigger_bounds = ws_btn_r,
 				}) {
+					pr_artifacts_request_on_open(&g_app.ws_inspect)
 					trigger_overlay_entrance(&g_app)
 				}
 			} else if ev.y <= titlebar_bottom && !(is_home && (rect_contains(lg.project_pill_r, ev.x, ev.y) || rect_contains(lg.machine_pill_r, ev.x, ev.y) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, ev.x, ev.y)))) {
@@ -6220,6 +6325,20 @@ app_frame :: proc "c" (
 							if daemon_client_connected(&g_app.client) {
 								daemon_client_steer_queued(&g_app.client, active_live.id, active_live.queued[rh.queue_idx].id)
 								chat_follow_on_send(&g_app, active_live.id, len(active_live.messages))
+							}
+							break
+						} else if rh.move_up_r.w > 0 && rect_contains(rh.move_up_r, ev.x, ev.y) {
+							qid := strings.clone(active_live.queued[rh.queue_idx].id, context.temp_allocator)
+							_ = queue_reorder_slice(active_live.queued[:], rh.queue_idx, -1)
+							if daemon_client_connected(&g_app.client) {
+								_ = daemon_client_reorder_queued(&g_app.client, active_live.id, qid, -1)
+							}
+							break
+						} else if rh.move_down_r.w > 0 && rect_contains(rh.move_down_r, ev.x, ev.y) {
+							qid := strings.clone(active_live.queued[rh.queue_idx].id, context.temp_allocator)
+							_ = queue_reorder_slice(active_live.queued[:], rh.queue_idx, 1)
+							if daemon_client_connected(&g_app.client) {
+								_ = daemon_client_reorder_queued(&g_app.client, active_live.id, qid, 1)
 							}
 							break
 						} else if rect_contains(rh.remove_r, ev.x, ev.y) {
@@ -6956,6 +7075,7 @@ app_frame :: proc "c" (
 						words_interact_reset(&g_app.words_wi, scroll_shown(p_scroll), p_vp)
 						user_fold_begin() // user_fold.odin
 						_ = chat_find_chat_begin(&g_app, p_live) // chat_find.odin
+						split_turns_begin(p_live.id, p_vp.h) // turn_nav.odin
 					}
 					wi_ptr := is_foc ? &g_app.words_wi : nil
 					sel_ptr := is_foc ? &g_app.words_sel : nil
@@ -6972,7 +7092,11 @@ app_frame :: proc "c" (
 						m_key := chat_msg_look(&g_app, p_live, mi, &p_lay, -1).key // chat_anchor.odin
 						m_y := cy
 						m_text_y: f32
-						if is_foc do chat_find_note_msg(mi, m_y + scroll_shown(p_scroll) - p_vp.y)
+						if is_foc {
+							p_doc_y := m_y + scroll_shown(p_scroll) - p_vp.y
+							chat_find_note_msg(mi, p_doc_y)
+							if m.from_user do split_turns_record(p_doc_y)
+						}
 						if ce, ok := chat_height_cache_get(p_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, p_draw_vp) {
 							anim |= chat_anchor_note(&pa.anchor, &p_noted, mi, cy + p_scroll.over - p_vp.y, ce, p_scroll.offset, p_col_w, chat_sm, p_reading)
 							cy += ce.total_h
@@ -7058,7 +7182,10 @@ app_frame :: proc "c" (
 					p_lay := chat_lay(&g_split_h_cache[pi], p_col_w, chat_sm, true)
 					if add := chat_open_step(&g_app, p_live, &p_lay, &th); add > 0 {
 						p_scroll.content_h += add
-						if is_foc do words_sel_shift(&g_app.words_sel, add)
+						if is_foc {
+							words_sel_shift(&g_app.words_sel, add)
+							split_turns_shift(add)
+						}
 						if !pa.saved_follow {
 							p_scroll.offset += add
 							scroll_anchor_shift(&pa.anchor.at, add)
@@ -7066,6 +7193,7 @@ app_frame :: proc "c" (
 					}
 					if chat_open_more(p_live) do anim = true
 				}
+				if is_foc do anim |= split_turns_glide_step(pa, p_scroll, p_vp.h, dt) // turn_nav.odin
 				if is_foc do chat_follow_pane_settle(&g_app, pa, p_scroll, p_vp.h) // chat_follow.odin
 				if pa.saved_follow && !p_scroll.dragging { // chat_follow.odin: the exact height is known now
 					p_end := max(0.0, p_scroll.content_h - p_vp.h)
@@ -8346,6 +8474,9 @@ app_frame :: proc "c" (
 			dl.clip = old
 			if ws_glass do glass_surface_end(&dl, ws_tok)
 
+		case ID_PR_ARTIFACT_MODAL:
+			pr_artifact_viewer_draw(&dl, &g_app, width, height, sc, &th, mx, my)
+
 		case ID_BROWSER_VIEWPORT_MENU:
 			browser_vp_menu_draw(&dl, &g_app, int(ov.roving_index), sc, &th)
 
@@ -8363,6 +8494,7 @@ app_frame :: proc "c" (
 		l_mx, l_my := layer_paint(&g_app, l, raw_mx, raw_my)
 		#partial switch l {
 		case .History:      anim |= history_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect)
+		case .Mru_Switcher: anim |= mru_draw(&dl, &g_app, &th, width, height, l_mx, l_my)
 		case .Ring:         anim |= ring_draw(&dl, &g_app, &th, dt)
 		case .Whats_New:    anim |= whats_new_draw(&dl, &g_app, &th, width, height, dt)
 		case .Theme_Editor: anim |= theme_editor_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect)
@@ -8376,6 +8508,7 @@ app_frame :: proc "c" (
 
 	anim |= wl_import_draw(&dl, &th, sheet, dt) // welcome_import.odin: "Importing…" after Welcome's Done
 	anim |= move_draw(&dl, &th, sheet, sheet.y + hdr_h, dt) // machine_move.odin: "Moving to forge…"
+	mem_pressure_draw(&dl, &g_app, &th, sheet, sheet.y + hdr_h + 10.0, mx, my, blocked) // memory_pressure.odin
 
 	// Subtle floating zoom percentage pill (fades cleanly after 1.15s)
 	if g_app.zoom_toast_timer > 0.0 {
@@ -8400,6 +8533,7 @@ app_frame :: proc "c" (
 
 	anim |= glass_draw_mode_toast(&dl, sheet, hdr_h, dt, &th) // glass_experiment.odin: Ctrl+Opt+G mode indicator
 	anim |= keys_notice_draw(&dl, &th, sheet, sheet.y + hdr_h + 10.0, dt) // keys_settings.odin: keybindings.json has a problem
+	if g_keys.notice_t <= 0 && g_app.zoom_toast_timer <= 0 do anim |= effort_toast_draw(&dl, &th, sheet, sheet.y + hdr_h + 10.0, dt) // effort.odin
 	when !ODIN_TEST do if g_keys.notice_t <= 0 do anim |= store_notice_draw(&dl, &th, sheet, sheet.y + hdr_h + 10.0, dt, g_app.locale) // store_notice.odin
 
 	chrome_draw(&dl, &th, width) // window_chrome.odin: over everything
@@ -8874,6 +9008,9 @@ bg_ws_inspect_done :: proc "c" (_: rawptr) {
 			string(prev.branch_buf[:prev.branch_len]) != string(g_bg_ws_result.branch_buf[:g_bg_ws_result.branch_len]) ||
 			behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
 		g_app.ws_inspect = g_bg_ws_result
+		if behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER) && g_app.ws_inspect.has_pr {
+			pr_artifacts_request_on_open(&g_app.ws_inspect)
+		}
 		if changed do diri_os_request_render()
 	}
 }
@@ -9116,6 +9253,9 @@ main :: proc() {
 		}
 		if os.args[i] == "--open-session" { // agent_cli.odin
 			os.exit(open_session_cli_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--open-url" { // term_browser.odin
+			os.exit(term_browser_cli_main(os.args[i + 1:]))
 		}
 		if os.args[i] == "--export" { // machine_backup.odin
 			os.exit(backup_export_cli_main(os.args[i + 1:]))

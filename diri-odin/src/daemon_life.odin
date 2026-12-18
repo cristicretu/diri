@@ -179,6 +179,10 @@ dlife_rehome :: proc(d: ^Daemon, exe, build: string) -> bool {
 	d.listen_fd = -1
 	diri_unlink_file(csock)
 	dterm_service_stop(false) // releases <sock>.term; terminals are saved, none runs
+	if g_daemon_lock_fd >= 0 { // the replacement takes it (daemon_run)
+		diri_fd_close(g_daemon_lock_fd)
+		g_daemon_lock_fd = -1
+	}
 	if daemon_spawn_exe(exe, clog, csock, cstate, "rehome") == 0 {
 		for _ in 0 ..< 250 { // the CLI's next step expects a daemon on the socket
 			if fd := diri_uds_connect(csock); fd >= 0 {
@@ -194,6 +198,7 @@ dlife_rehome :: proc(d: ^Daemon, exe, build: string) -> bool {
 		return true
 	}
 	// launchd and the detached spawn both failed: keep serving and hand off in place.
+	g_daemon_lock_fd = diri_lock_file_wait(strings.clone_to_cstring(daemon_lock_path(d.sock_path), context.temp_allocator), 1000)
 	d.listen_fd = diri_uds_listen(csock)
 	if d.listen_fd < 0 {
 		g_dlife_exit_reason = "lost its socket while restarting"

@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -651,6 +652,102 @@ int32_t diri_atomic_write_file(const char *path, const uint8_t *data, int32_t le
 
 void diri_unlink_file(const char *path) {
     if (path && path[0]) unlink(path);
+}
+
+// diri_atomic_write_file, and the file it replaces stays as <path>.prev (a hard link: no copy).
+// A power cut can leave the newest save empty or zeroed even after fsync (the drive's cache);
+// the previous one was flushed long before, so store_open can fall back to it.
+void diri_file_keep_prev(const char *path) {
+    if (!path || !path[0]) return;
+    char prev[4096];
+    if (snprintf(prev, sizeof(prev), "%s.prev", path) >= (int)sizeof(prev)) return;
+    struct stat st;
+    // Only a file worth keeping: one that a crash already emptied would replace a good .prev.
+    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size == 0) return;
+    unlink(prev);
+    (void)link(path, prev);
+}
+
+int32_t diri_atomic_write_file_keep_prev(const char *path, const uint8_t *data, int32_t len) {
+    diri_file_keep_prev(path);
+    return diri_atomic_write_file(path, data, len);
+}
+
+// One daemon per socket (daemon.odin: daemon_run). Takes an exclusive flock on `path`, waiting
+// up to wait_ms. The kernel drops it however the holder ends (SIGKILL, crash, power cut), so a
+// stale lock can't exist. Close-on-exec: agents must never inherit it. Returns the fd holding it,
+// -1 when another process holds it, -2 when locking isn't possible here (start without it).
+int32_t diri_lock_file_wait(const char *path, int32_t wait_ms) {
+    if (!path || !path[0]) return -2;
+    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) return -2;
+    for (int32_t waited = 0;; waited += 50) {
+        if (flock(fd, LOCK_EX | LOCK_NB) == 0) return fd;
+        if (errno != EWOULDBLOCK && errno != EINTR) {
+            close(fd);
+            return -2;
+        }
+        if (waited >= wait_ms) break;
+        usleep(50 * 1000);
+    }
+    close(fd);
+    return -1;
+}
+
+// Milliseconds the machine has been awake: stops while it sleeps (daemon_watchdog.odin).
+int64_t diri_awake_ms(void) {
+#ifdef __APPLE__
+    return (int64_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000ULL);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts); // Linux: excludes suspend
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+#endif
+}
+
+// When `pid` started, in microseconds since the epoch, or 0 when it isn't running (or isn't ours).
+// With the pid it names one process: a pid can be reused, its start time can't.
+int64_t diri_proc_start_us(int32_t pid) {
+    if (pid <= 1) return 0;
+#ifdef __APPLE__
+    struct proc_bsdinfo info;
+    memset(&info, 0, sizeof(info));
+    if (proc_pidinfo((int)pid, PROC_PIDTBSDINFO, 0, &info, (int)sizeof(info)) != (int)sizeof(info)) return 0;
+    if (info.pbi_uid != getuid()) return 0;
+    return (int64_t)info.pbi_start_tvsec * 1000000 + (int64_t)info.pbi_start_tvusec;
+#else
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
+    struct stat st;
+    if (stat(path, &st) != 0 || st.st_uid != getuid()) return 0;
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    char buf[1024];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    char *p = strrchr(buf, ')'); // comm may hold spaces and parens
+    if (!p) return 0;
+    // Field 22 (starttime, clock ticks since boot); p is at the end of field 2.
+    unsigned long long start = 0;
+    int field = 2;
+    for (char *q = p + 1; *q && field < 22; q++) {
+        if (*q == ' ') {
+            field++;
+            if (field == 22) start = strtoull(q + 1, NULL, 10);
+        }
+    }
+    long hz = sysconf(_SC_CLK_TCK);
+    if (start == 0 || hz <= 0) return 0;
+    return (int64_t)(start * 1000000ULL / (unsigned long long)hz) + 1; // since boot: same pid + start = same process
+#endif
+}
+
+// SIGKILL to a process group, then the process itself.
+void diri_proc_kill_group_hard(int32_t pid) {
+    if (pid <= 1) return;
+    kill(-(pid_t)pid, SIGKILL);
+    kill((pid_t)pid, SIGKILL);
 }
 
 int64_t diri_now_unix(void) {

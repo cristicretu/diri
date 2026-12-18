@@ -72,6 +72,7 @@ wl_test_notes_reset :: proc() {
 	}
 	os.remove(wl_diri1_off_path())
 	os.remove(wl_herdr_on_path())
+	os.remove(wl_rex_on_path())
 }
 
 @(private = "file")
@@ -234,16 +235,27 @@ wl_test_imports_idempotent_and_read_only :: proc(t: ^testing.T) {
 	wl_test_app(home)
 	welcome_open(&g_app, false)
 	testing.expect(t, wl.plan_ready && wl_plan_found(&wl.plan, .Diri1) && wl_plan_found(&wl.plan, .History) && wl_plan_found(&wl.plan, .Herdr))
+	when ODIN_OS != .Windows {
+		testing.expect(t, wl_plan_found(&wl.plan, .Rex), "fixture Rex sessions discovered")
+		testing.expect_value(t, len(wl.plan.rex), 3)
+		testing.expect_value(t, wl.plan.rex_sessions, 2)
+	}
 	wl_done()
 	testing.expect(t, !wl_import.running, "headless imports finish inline")
 	sessions, groups := g_app.agent_count, g_app.group_count
 	herdr := 0
+	rex_n := 0
 	for ai in 0 ..< g_app.agent_count {
 		a := &g_app.agents[ai]
 		if strings.has_prefix(row_diri1_source(a), "herdr:") do herdr += 1
+		if strings.has_prefix(row_diri1_source(a), "rex:") do rex_n += 1
 	}
 	testing.expect_value(t, herdr, 2)
-	testing.expect(t, sessions >= 5, "Diri 1.0 and herdr sessions in the sidebar")
+	when ODIN_OS != .Windows {
+		testing.expect_value(t, rex_n, 3)
+		testing.expect(t, os.exists(wl_rex_on_path()), "rex_import_on marker set")
+	}
+	testing.expect(t, sessions >= 5, "Diri 1.0, herdr and Rex sessions in the sidebar")
 	testing.expect(t, groups >= 3, "history projects in the sidebar")
 	testing.expect_value(t, wl_test_notes_count(), 2)
 	testing.expect(t, os.exists(wl_herdr_on_path()) && !wl_diri1_import_off())

@@ -47,6 +47,16 @@ SCHED_COMPACT_BYTES :: 512 * 1024
 SCHED_WAKE_LEAD_S   :: i64(120)
 SCHED_WAKE_SOCK     :: "/var/run/com.dirijor.diri.wake.sock"
 SCHED_ROUTE_PREFIX  :: "sched:"
+SCHED_GATE_TIMEOUT_DEFAULT :: 15
+SCHED_GATE_TIMEOUT_MIN     :: 1
+SCHED_GATE_TIMEOUT_MAX     :: 120
+SCHED_GATE_EXIT_TIMEOUT    :: -1
+SCHED_GATE_EXIT_SPAWN      :: -2
+
+sched_gate_timeout_clamp :: proc(s: int) -> int {
+	if s <= 0 do return SCHED_GATE_TIMEOUT_DEFAULT
+	return clamp(s, SCHED_GATE_TIMEOUT_MIN, SCHED_GATE_TIMEOUT_MAX)
+}
 
 Sched_Run_State :: enum u8 {
 	Running,
@@ -73,33 +83,53 @@ Sched_Run :: struct {
 	state:  Sched_Run_State,
 	why:    Sched_Why,
 	missed: int,    // earlier occurrences this run stands in for
-	err:    string,
-	result: string, // first line of the reply, for the review list
-	seen:   bool,
-	awake_pid: i32, // caffeinate holding the Mac awake for this run (memory only)
+	err:          string,
+	result:       string, // first line of the reply, for the review list
+	seen:         bool,
+	gate_skipped: bool, // skipped because pre-run check returned non-zero or timed out
+	gate_exit:    int,  // exit code of the pre-run check (-1 = timeout, -2 = spawn error)
+	gate_timeout: bool, // true when the pre-run check hit its timeout
+	awake_pid:    i32,  // caffeinate holding the Mac awake for this run (memory only)
+}
+
+Sched_Gate_Job :: struct {
+	sched_id:   string,
+	due:        i64,
+	at:         i64,
+	why:        Sched_Why,
+	missed:     int,
+	pid:        i32,
+	stdout_fd:  i32,
+	stderr_fd:  i32,
+	started:    time.Tick,
+	timeout_ms: i64,
 }
 
 Schedule :: struct {
-	id:         string,
-	name:       string,
-	prompt:     string,
-	model_id:   string,
-	effort:     Effort_Level,
-	extra_args: string,
-	cwd:        string,
-	group_idx:  int,
-	host:       string,
-	remote_cwd: string,
-	origin:     string,
-	rule:       Sched_Rule,
-	paused:     bool,
-	wake_mac:   bool,
-	created:    i64,
-	last_due:   i64, // newest occurrence already handled (run, skipped or missed)
-	next_due:   i64, // derived
-	runs:       [dynamic]Sched_Run, // oldest first
-	note:       string, // a quiet line under "Paused", e.g. why an imported schedule waits
-	d1_taken:   bool,   // taken over from Diri 1.0 (diri1_takeover.odin): 1.0 turning it on pauses it here
+	id:                   string,
+	name:                 string,
+	prompt:               string,
+	model_id:             string,
+	effort:               Effort_Level,
+	extra_args:           string,
+	cwd:                  string,
+	group_idx:            int,
+	host:                 string,
+	remote_cwd:           string,
+	origin:               string,
+	rule:                 Sched_Rule,
+	paused:               bool,
+	wake_mac:             bool,
+	gate_script:          string, // optional local shell check; non-zero or timeout skips the agent turn
+	gate_timeout_s:       int,    // seconds (1..120, default 15)
+	last_gate_skipped_at: i64,    // unix seconds of last gate-skipped run
+	last_gate_exit:       int,    // exit code of last gate skip (-1 = timeout, -2 = spawn error)
+	created:              i64,
+	last_due:             i64, // newest occurrence already handled (run, skipped or missed)
+	next_due:             i64, // derived
+	runs:                 [dynamic]Sched_Run, // oldest first
+	note:                 string, // a quiet line under "Paused", e.g. why an imported schedule waits
+	d1_taken:             bool,   // taken over from Diri 1.0 (diri1_takeover.odin): 1.0 turning it on pauses it here
 }
 
 Sched_Launch_Fn :: proc(d: ^Daemon, tidx: int, s: ^Schedule)
@@ -126,11 +156,14 @@ Sched_Engine :: struct {
 	wake_err:     string,
 	wake_sync_at: i64,
 	wake_dirty:   bool,
+	// In-flight local pre-run gate checks
+	gates:        [dynamic]Sched_Gate_Job,
 	// Tests
-	now_override: i64,
-	launch_hook:  Sched_Launch_Fn,
-	no_fsync:     bool,
-	d1_gone:      [dynamic]string, // deleted Diri 1.0 imports ({"k":"x"}), diri1_takeover.odin
+	now_override:             i64,
+	gate_timeout_override_ms: i64,
+	launch_hook:              Sched_Launch_Fn,
+	no_fsync:                 bool,
+	d1_gone:                  [dynamic]string, // deleted Diri 1.0 imports ({"k":"x"}), diri1_takeover.odin
 }
 
 sched_now :: proc(e: ^Sched_Engine) -> i64 {
@@ -208,6 +241,7 @@ schedule_destroy :: proc(s: ^Schedule) {
 	delete(s.host)
 	delete(s.remote_cwd)
 	delete(s.origin)
+	delete(s.gate_script)
 	delete(s.note)
 	for &r in s.runs do sched_run_destroy(&r)
 	delete(s.runs)
@@ -217,6 +251,17 @@ schedule_destroy :: proc(s: ^Schedule) {
 sched_engine_destroy :: proc(e: ^Sched_Engine) {
 	if e.fd > 0 do posix.close(posix.FD(e.fd))
 	e.fd = -1
+	for &g in e.gates {
+		if g.pid > 0 {
+			diri_proc_kill_group(g.pid)
+			ec: i32
+			_ = diri_proc_wait_nonblock(g.pid, &ec)
+		}
+		if g.stdout_fd >= 0 do diri_fd_close(g.stdout_fd)
+		if g.stderr_fd >= 0 do diri_fd_close(g.stderr_fd)
+		delete(g.sched_id)
+	}
+	delete(e.gates)
 	for &s in e.list {
 		for &r in s.runs do sched_stop_awake(&r.awake_pid)
 		schedule_destroy(&s)
@@ -302,22 +347,29 @@ sched_write_run :: proc(sb: ^strings.Builder, r: ^Sched_Run) {
 		strings.write_string(sb, `,"result":`)
 		json_write_str(sb, r.result)
 	}
+	if r.gate_skipped {
+		fmt.sbprintf(sb, `,"gate_skipped":true,"gate_exit":%d`, r.gate_exit)
+		if r.gate_timeout do strings.write_string(sb, `,"gate_timeout":true`)
+	}
 	strings.write_byte(sb, '}')
 }
 
 sched_run_from_obj :: proc(o: json.Object) -> Sched_Run {
 	return Sched_Run{
-		rid    = strings.clone(json_obj_str(o, "rid", "")),
-		due    = json_obj_i64(o, "due", 0),
-		at     = json_obj_i64(o, "at", 0),
-		end    = json_obj_i64(o, "end", 0),
-		tid    = strings.clone(json_obj_str(o, "tid", "")),
-		state  = sched_run_state_from(json_obj_str(o, "st", "done")),
-		why    = sched_why_from(json_obj_str(o, "why", "")),
-		missed = json_obj_int(o, "missed", 0),
-		err    = strings.clone(json_obj_str(o, "err", "")),
-		result = strings.clone(json_obj_str(o, "result", "")),
-		seen   = json_obj_bool(o, "seen", false),
+		rid          = strings.clone(json_obj_str(o, "rid", "")),
+		due          = json_obj_i64(o, "due", 0),
+		at           = json_obj_i64(o, "at", 0),
+		end          = json_obj_i64(o, "end", 0),
+		tid          = strings.clone(json_obj_str(o, "tid", "")),
+		state        = sched_run_state_from(json_obj_str(o, "st", "done")),
+		why          = sched_why_from(json_obj_str(o, "why", "")),
+		missed       = json_obj_int(o, "missed", 0),
+		err          = strings.clone(json_obj_str(o, "err", "")),
+		result       = strings.clone(json_obj_str(o, "result", "")),
+		seen         = json_obj_bool(o, "seen", false),
+		gate_skipped = json_obj_bool(o, "gate_skipped", false),
+		gate_exit    = json_obj_int(o, "gate_exit", 0),
+		gate_timeout = json_obj_bool(o, "gate_timeout", false),
 	}
 }
 
@@ -353,6 +405,16 @@ sched_write_fields :: proc(sb: ^strings.Builder, s: ^Schedule) {
 	strings.write_string(sb, `,"rule":`)
 	sched_write_rule(sb, s.rule)
 	fmt.sbprintf(sb, `,"paused":%v,"wake_mac":%v,"created":%d,"last_due":%d`, s.paused, s.wake_mac, s.created, s.last_due)
+	if len(s.gate_script) > 0 {
+		strings.write_string(sb, `,"gate_script":`)
+		json_write_str(sb, s.gate_script)
+		fmt.sbprintf(sb, `,"gate_timeout_s":%d`, sched_gate_timeout_clamp(s.gate_timeout_s))
+	} else if s.gate_timeout_s > 0 && s.gate_timeout_s != SCHED_GATE_TIMEOUT_DEFAULT {
+		fmt.sbprintf(sb, `,"gate_timeout_s":%d`, sched_gate_timeout_clamp(s.gate_timeout_s))
+	}
+	if s.last_gate_skipped_at > 0 {
+		fmt.sbprintf(sb, `,"last_gate_skipped_at":%d,"last_gate_exit":%d`, s.last_gate_skipped_at, s.last_gate_exit)
+	}
 	if len(s.note) > 0 {
 		strings.write_string(sb, `,"note":`)
 		json_write_str(sb, s.note)
@@ -362,22 +424,26 @@ sched_write_fields :: proc(sb: ^strings.Builder, s: ^Schedule) {
 
 sched_from_obj :: proc(o: json.Object) -> Schedule {
 	s := Schedule{
-		id         = strings.clone(json_obj_str(o, "id", "")),
-		name       = strings.clone(json_obj_str(o, "name", "")),
-		prompt     = strings.clone(json_obj_str(o, "prompt", "")),
-		model_id   = strings.clone(json_obj_str(o, "model_id", "")),
-		extra_args = strings.clone(json_obj_str(o, "extra_args", "")),
-		cwd        = strings.clone(json_obj_str(o, "cwd", "")),
-		group_idx  = json_obj_int(o, "group_idx", -1),
-		host       = strings.clone(json_obj_str(o, "host", "")),
-		remote_cwd = strings.clone(json_obj_str(o, "remote_cwd", "")),
-		origin     = strings.clone(json_obj_str(o, "origin", "")),
-		paused     = json_obj_bool(o, "paused", false),
-		wake_mac   = json_obj_bool(o, "wake_mac", false),
-		created    = json_obj_i64(o, "created", 0),
-		last_due   = json_obj_i64(o, "last_due", 0),
-		note       = strings.clone(json_obj_str(o, "note", "")),
-		d1_taken   = json_obj_bool(o, "d1_taken", false),
+		id                   = strings.clone(json_obj_str(o, "id", "")),
+		name                 = strings.clone(json_obj_str(o, "name", "")),
+		prompt               = strings.clone(json_obj_str(o, "prompt", "")),
+		model_id             = strings.clone(json_obj_str(o, "model_id", "")),
+		extra_args           = strings.clone(json_obj_str(o, "extra_args", "")),
+		cwd                  = strings.clone(json_obj_str(o, "cwd", "")),
+		group_idx            = json_obj_int(o, "group_idx", -1),
+		host                 = strings.clone(json_obj_str(o, "host", "")),
+		remote_cwd           = strings.clone(json_obj_str(o, "remote_cwd", "")),
+		origin               = strings.clone(json_obj_str(o, "origin", "")),
+		paused               = json_obj_bool(o, "paused", false),
+		wake_mac             = json_obj_bool(o, "wake_mac", false),
+		gate_script          = strings.clone(strings.trim_space(json_obj_str(o, "gate_script", ""))),
+		gate_timeout_s       = sched_gate_timeout_clamp(json_obj_int(o, "gate_timeout_s", 0)),
+		last_gate_skipped_at = json_obj_i64(o, "last_gate_skipped_at", 0),
+		last_gate_exit       = json_obj_int(o, "last_gate_exit", 0),
+		created              = json_obj_i64(o, "created", 0),
+		last_due             = json_obj_i64(o, "last_due", 0),
+		note                 = strings.clone(json_obj_str(o, "note", "")),
+		d1_taken             = json_obj_bool(o, "d1_taken", false),
 	}
 	s.effort, _ = effort_parse(json_obj_str(o, "effort", ""))
 	if rv, ok := o["rule"]; ok {
@@ -479,6 +545,10 @@ sched_apply_record :: proc(e: ^Sched_Engine, o: json.Object) {
 			old := &e.list[i]
 			s.runs = old.runs // runs come from their own records
 			old.runs = {}
+			if s.last_gate_skipped_at == 0 && len(s.gate_script) > 0 && old.last_gate_skipped_at > 0 {
+				s.last_gate_skipped_at = old.last_gate_skipped_at
+				s.last_gate_exit = old.last_gate_exit
+			}
 			// The record's own last_due stands: a new one-time date starts again from 0.
 			schedule_destroy(old)
 			e.list[i] = s
@@ -508,6 +578,10 @@ sched_apply_record :: proc(e: ^Sched_Engine, o: json.Object) {
 		// A run from before a new one-time date (compaction writes the date first) is not that date's run.
 		old_date := s.rule.kind == .Once && r.due != s.rule.at
 		if r.due > s.last_due && r.why != .Manual && !old_date do s.last_due = r.due
+		if r.gate_skipped && r.at >= s.last_gate_skipped_at {
+			s.last_gate_skipped_at = r.at
+			s.last_gate_exit = r.gate_exit
+		}
 		sched_trim_runs(s)
 	case "f":
 		i := sched_find(e, id)
@@ -791,6 +865,150 @@ sched_late_reason :: proc(e: ^Sched_Engine, due, now: i64) -> Sched_Why {
 	return .Late
 }
 
+// ── Pre-run gate checks (0 tokens when check exits non-zero or times out) ───
+
+@(private = "file")
+sched_gate_drain_fd :: proc(fd: ^i32) {
+	if fd^ < 0 do return
+	// Drain and discard stdout/stderr without logging (may contain tokens or secrets).
+	buf: [4096]u8
+	for _ in 0 ..< 16 {
+		n := diri_fd_read_nonblock(fd^, raw_data(buf[:]), i32(len(buf)))
+		if n > 0 do continue
+		if n < 0 {
+			diri_fd_close(fd^)
+			fd^ = -1
+		}
+		break
+	}
+}
+
+@(private = "file")
+sched_gate_close_job :: proc(g: ^Sched_Gate_Job) {
+	if g.stdout_fd >= 0 {
+		diri_fd_close(g.stdout_fd)
+		g.stdout_fd = -1
+	}
+	if g.stderr_fd >= 0 {
+		diri_fd_close(g.stderr_fd)
+		g.stderr_fd = -1
+	}
+	delete(g.sched_id)
+	g^ = {}
+}
+
+sched_has_pending_gate :: proc(e: ^Sched_Engine, sched_id: string) -> bool {
+	for &g in e.gates do if g.sched_id == sched_id do return true
+	return false
+}
+
+sched_gate_cancel_for :: proc(d: ^Daemon, sched_id: string) {
+	e := &d.schedules
+	for gi := 0; gi < len(e.gates); {
+		if e.gates[gi].sched_id != sched_id {
+			gi += 1
+			continue
+		}
+		g := &e.gates[gi]
+		if g.pid > 0 {
+			diri_proc_kill_group(g.pid)
+			ec: i32
+			if diri_proc_wait_nonblock(g.pid, &ec) == 0 do append(&d.reap_pids, g.pid)
+		}
+		sched_gate_close_job(g)
+		ordered_remove(&e.gates, gi)
+	}
+}
+
+sched_record_gate_skip :: proc(e: ^Sched_Engine, si: int, due, now: i64, why: Sched_Why, missed, exit_code: int, timed_out: bool) {
+	s := &e.list[si]
+	r := sched_new_run(e, s, due, now, .Skipped, why, missed)
+	r.end = now
+	r.gate_skipped = true
+	r.gate_exit = exit_code
+	r.gate_timeout = timed_out
+	s.last_gate_skipped_at = now
+	s.last_gate_exit = exit_code
+	sched_journal_run(e, s, r)
+	sched_trim_runs(s)
+	e.dirty = true
+	e.wake_dirty = true
+}
+
+sched_gate_start :: proc(d: ^Daemon, si: int, due, now: i64, why: Sched_Why, missed: int) {
+	e := &d.schedules
+	s := &e.list[si]
+	script := strings.trim_space(s.gate_script)
+	if len(script) == 0 {
+		_ = sched_fire(d, si, due, now, why, missed)
+		return
+	}
+	// Never run the check in an unintended directory when the schedule's cwd is missing.
+	if len(s.cwd) > 0 && !os.is_dir(s.cwd) {
+		sched_record_gate_skip(e, si, due, now, why, missed, SCHED_GATE_EXIT_SPAWN, false)
+		return
+	}
+	cscript := strings.clone_to_cstring(script, context.temp_allocator)
+	ccwd := len(s.cwd) > 0 ? strings.clone_to_cstring(s.cwd, context.temp_allocator) : cstring("")
+	when ODIN_OS == .Windows {
+		argv := [?]cstring{"cmd", "/C", cscript, nil}
+	} else {
+		argv := [?]cstring{"/bin/sh", "-c", cscript, nil}
+	}
+	pid, out_fd, err_fd: i32 = -1, -1, -1
+	if diri_proc_spawn_argv(raw_data(argv[:]), ccwd, &pid, &out_fd, &err_fd) != 0 {
+		sched_record_gate_skip(e, si, due, now, why, missed, SCHED_GATE_EXIT_SPAWN, false)
+		return
+	}
+	timeout_ms := e.gate_timeout_override_ms > 0 ? e.gate_timeout_override_ms : i64(sched_gate_timeout_clamp(s.gate_timeout_s)) * 1000
+	append(&e.gates, Sched_Gate_Job{
+		sched_id   = strings.clone(s.id),
+		due        = due,
+		at         = now,
+		why        = why,
+		missed     = missed,
+		pid        = pid,
+		stdout_fd  = out_fd,
+		stderr_fd  = err_fd,
+		started    = time.tick_now(),
+		timeout_ms = timeout_ms,
+	})
+}
+
+sched_poll_gates :: proc(d: ^Daemon, now: i64) {
+	e := &d.schedules
+	for gi := 0; gi < len(e.gates); {
+		g := &e.gates[gi]
+		sched_gate_drain_fd(&g.stdout_fd)
+		sched_gate_drain_fd(&g.stderr_fd)
+		ec: i32 = 0
+		waited := diri_proc_wait_nonblock(g.pid, &ec)
+		elapsed_ms := i64(time.duration_milliseconds(time.tick_since(g.started)))
+		if waited == 0 && elapsed_ms < g.timeout_ms {
+			gi += 1
+			continue
+		}
+		timed_out := waited == 0
+		if timed_out {
+			diri_proc_kill_group(g.pid)
+			if diri_proc_wait_nonblock(g.pid, &ec) == 0 do append(&d.reap_pids, g.pid)
+		}
+		sid := strings.clone(g.sched_id, context.temp_allocator)
+		due, why, missed := g.due, g.why, g.missed
+		sched_gate_close_job(g)
+		ordered_remove(&e.gates, gi)
+
+		si := sched_find(e, sid)
+		if si < 0 do continue
+		if !timed_out && waited > 0 && ec == 0 {
+			_ = sched_fire(d, si, due, now, why, missed)
+		} else {
+			code := timed_out ? SCHED_GATE_EXIT_TIMEOUT : (waited > 0 ? int(ec) : SCHED_GATE_EXIT_SPAWN)
+			sched_record_gate_skip(e, si, due, now, why, missed, code, timed_out)
+		}
+	}
+}
+
 sched_handle_due :: proc(d: ^Daemon, si: int, now: i64) {
 	e := &d.schedules
 	s := &e.list[si]
@@ -808,9 +1026,12 @@ sched_handle_due :: proc(d: ^Daemon, si: int, now: i64) {
 	if now - latest > SCHED_CATCH_UP_S {
 		r := sched_new_run(e, s, latest, now, .Missed, why, missed)
 		sched_journal_run(e, s, r)
-	} else if sched_last_run_working(d, s) {
+	} else if sched_last_run_working(d, s) || sched_has_pending_gate(e, s.id) {
 		r := sched_new_run(e, s, latest, now, .Skipped, why, missed)
 		sched_journal_run(e, s, r)
+	} else if len(strings.trim_space(s.gate_script)) > 0 {
+		sched_gate_start(d, si, latest, now, why, missed)
+		s = &e.list[si]
 	} else {
 		_ = sched_fire(d, si, latest, now, why, missed)
 		s = &e.list[si]
@@ -893,6 +1114,9 @@ sched_tick :: proc(d: ^Daemon) {
 	e.last_wall = now
 	e.last_mono = mono
 
+	if len(e.gates) > 0 {
+		sched_poll_gates(d, now)
+	}
 	if e.running_n > 0 && now >= e.finish_check {
 		e.finish_check = now + 1
 		sched_check_finished(d, now)
@@ -1164,24 +1388,34 @@ sched_op_upsert :: proc(d: ^Daemon, obj: json.Object) -> string {
 
 	new_id := strings.trim_space(json_obj_str(o, "new_id", ""))
 	if idx >= 0 || !sched_id_ok(new_id) || sched_find(e, new_id) >= 0 do new_id = ""
+	gate_script := pick(o, "gate_script", prev != nil ? prev.gate_script : "", "")
+	gate_timeout_s := prev != nil ? sched_gate_timeout_clamp(prev.gate_timeout_s) : SCHED_GATE_TIMEOUT_DEFAULT
+	if _, has_gt := o["gate_timeout_s"]; has_gt {
+		gate_timeout_s = sched_gate_timeout_clamp(json_obj_int(o, "gate_timeout_s", SCHED_GATE_TIMEOUT_DEFAULT))
+	}
+	keep_gate_skip := prev != nil && len(gate_script) > 0
 	s := Schedule{
-		id         = idx >= 0 ? strings.clone(id) : (len(new_id) > 0 ? strings.clone(new_id) : fmt.aprintf("s%d-%d", now, d.next_seq + 1 + e.seq)),
-		name       = strings.clone(name),
-		prompt     = strings.clone(prompt),
-		model_id   = strings.clone(model),
-		effort     = eff,
-		extra_args = strings.clone(extra_args),
-		cwd        = strings.clone(cwd),
-		group_idx  = group,
-		host       = strings.clone(host),
-		remote_cwd = strings.clone(pick(o, "remote_cwd", prev != nil ? prev.remote_cwd : "", caller != nil ? caller.remote_cwd : "")),
-		origin     = strings.clone(pick(o, "origin", prev != nil ? prev.origin : "", caller != nil ? caller.origin : "")),
-		rule       = rule,
-		paused     = json_obj_bool(o, "paused", prev != nil ? prev.paused : false),
-		wake_mac   = json_obj_bool(o, "wake_mac", prev != nil ? prev.wake_mac : false),
-		created    = prev != nil ? prev.created : now,
-		note       = strings.clone(prev != nil ? prev.note : ""),
-		d1_taken   = prev != nil ? prev.d1_taken : false, // an edit doesn't hand it back to Diri 1.0
+		id                   = idx >= 0 ? strings.clone(id) : (len(new_id) > 0 ? strings.clone(new_id) : fmt.aprintf("s%d-%d", now, d.next_seq + 1 + e.seq)),
+		name                 = strings.clone(name),
+		prompt               = strings.clone(prompt),
+		model_id             = strings.clone(model),
+		effort               = eff,
+		extra_args           = strings.clone(extra_args),
+		cwd                  = strings.clone(cwd),
+		group_idx            = group,
+		host                 = strings.clone(host),
+		remote_cwd           = strings.clone(pick(o, "remote_cwd", prev != nil ? prev.remote_cwd : "", caller != nil ? caller.remote_cwd : "")),
+		origin               = strings.clone(pick(o, "origin", prev != nil ? prev.origin : "", caller != nil ? caller.origin : "")),
+		rule                 = rule,
+		paused               = json_obj_bool(o, "paused", prev != nil ? prev.paused : false),
+		wake_mac             = json_obj_bool(o, "wake_mac", prev != nil ? prev.wake_mac : false),
+		gate_script          = strings.clone(gate_script),
+		gate_timeout_s       = gate_timeout_s,
+		last_gate_skipped_at = keep_gate_skip ? prev.last_gate_skipped_at : 0,
+		last_gate_exit       = keep_gate_skip ? prev.last_gate_exit : 0,
+		created              = prev != nil ? prev.created : now,
+		note                 = strings.clone(prev != nil ? prev.note : ""),
+		d1_taken             = prev != nil ? prev.d1_taken : false, // an edit doesn't hand it back to Diri 1.0
 	}
 	e.seq += 1
 	if prev != nil {
@@ -1218,6 +1452,11 @@ sched_op_upsert :: proc(d: ^Daemon, obj: json.Object) -> string {
 		strings.write_string(&sb, `,"extra_args":`)
 		json_write_str(&sb, sp.extra_args)
 	}
+	if len(sp.gate_script) > 0 {
+		strings.write_string(&sb, `,"gate_script":`)
+		json_write_str(&sb, sp.gate_script)
+		fmt.sbprintf(&sb, `,"gate_timeout_s":%d`, sched_gate_timeout_clamp(sp.gate_timeout_s))
+	}
 	strings.write_string(&sb, `,"label":`)
 	json_write_str(&sb, sched_rule_label(sp.rule, e.zone))
 	nb: [48]u8
@@ -1240,6 +1479,7 @@ sched_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> string {
 	case "sched_delete":
 		i := sched_find(e, id)
 		if i < 0 do return sched_reply(false, "No schedule with that id")
+		sched_gate_cancel_for(d, id)
 		for &r in e.list[i].runs do sched_stop_awake(&r.awake_pid)
 		schedule_destroy(&e.list[i])
 		ordered_remove(&e.list, i)

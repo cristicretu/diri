@@ -204,9 +204,9 @@ d1_earlier_numbers :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan) {
 	}
 }
 
-// Both launch imports (1.0, herdr) are in: what they didn't ask for belongs to sessions that are gone.
+// Launch imports (1.0, herdr, Rex) are in: what they didn't ask for belongs to sessions that are gone.
 ui_imported_done :: proc(app: ^App_State) {
-	if g_bg_diri1_in_flight || g_wl_herdr_in_flight || app.d1_rows.has_scan || app.ui_view.imported == nil do return
+	if g_bg_diri1_in_flight || g_wl_herdr_in_flight || g_wl_rex_in_flight || app.d1_rows.has_scan || app.ui_view.imported == nil do return
 	ui_imported_clear(app)
 	ui_view_save(app)
 }

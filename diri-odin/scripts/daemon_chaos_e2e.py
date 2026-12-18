@@ -1,0 +1,447 @@
+#!/usr/bin/env python3
+"""Whatever happens to the Mac, the next Diri start works.
+
+Each scenario breaks a scratch daemon the way a real Mac does (power cut, SIGKILL from memory
+pressure, a crash, two starts at once, files half written), then starts Diri the way the app does
+and checks that it answers, every session is still there, and nothing was left wedged.
+
+Uses daemon_handoff_e2e.py's scratch Env (own --sock/--state/HOME, fake `claude`), so it never
+touches ~/.diri-odin or a real account.
+
+usage: daemon_chaos_e2e.py BIN [--only NAME] [--root DIR] [--rounds N]
+"""
+
+import glob
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import daemon_handoff_e2e as h  # noqa: E402
+
+# How long a start may take before a person would call Diri broken.
+START_BUDGET_S = 5.0
+
+
+def seed(env, threads=40, running_tid=None):
+    body = "lorem ipsum dolor sit amet " * 40
+    st = {"version": 1, "groups": [{"name": "w", "path": env.work}], "threads": []}
+    for i in range(threads):
+        st["threads"].append({
+            "id": "t-%d" % i, "group_idx": 0, "title": "session %d" % i, "model_id": "claude-opus-5-5",
+            "updated_at": 1797000000 + i, "claude_sid": "sid-%d" % i,
+            "messages": [{"from_user": True, "text": "question %d" % i}, {"from_user": False, "text": body}],
+        })
+    json.dump(st, open(env.state, "w"))
+    return ["t-%d" % i for i in range(threads)]
+
+
+def spawn(env, binary, by="app"):
+    return subprocess.Popen(
+        [binary, "--daemon", "--sock", env.sock, "--state", env.state, "--started-by", by],
+        env=env.env, stdout=env.log, stderr=env.log, start_new_session=True)
+
+
+def connect_state(env, timeout):
+    """Connects like the app and waits for the first state. Returns (client, seconds)."""
+    t0 = time.time()
+    end = t0 + timeout
+    while time.time() < end:
+        try:
+            c = h.Client(env.sock)
+        except OSError:
+            time.sleep(0.02)
+            continue
+        try:
+            c.send({"op": "get_state"})
+            c.wait(lambda: c.state is not None, max(0.1, end - time.time()), "state")
+            return c, time.time() - t0
+        except AssertionError:
+            c.close()
+            time.sleep(0.05)
+    raise AssertionError("no daemon answered within %.1fs" % timeout)
+
+
+def thread_ids(c):
+    return {th["id"] for th in (c.state or {}).get("threads", [])}
+
+
+def kill_tree(pid):
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def daemons(env):
+    """pids of daemons serving this scratch socket."""
+    out = subprocess.run(["pgrep", "-f", "--", "--sock %s" % env.sock], capture_output=True, text=True).stdout
+    return [int(p) for p in out.split()]
+
+
+def wait_gone(pid, timeout=5):
+    end = time.time() + timeout
+    while h.alive(pid) and time.time() < end:
+        time.sleep(0.02)
+    return not h.alive(pid)
+
+
+def finish(env):
+    for p in daemons(env):
+        kill_tree(p)
+        try:
+            os.kill(p, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    env.log.close()
+
+
+def log_text(env):
+    env.log.flush()
+    return open(os.path.join(env.root, "daemon.log"), errors="replace").read()
+
+
+# ── Scenarios ────────────────────────────────────────────────────────────────
+
+def sc_sigkill_idle(env, b):
+    """Memory pressure / force quit SIGKILLs an idle daemon; the next start is clean."""
+    tids = seed(env)
+    p = spawn(env, b)
+    c, _ = connect_state(env, 10)
+    c.close()
+    os.kill(p.pid, signal.SIGKILL)
+    p.wait()
+    # The socket file is left behind, exactly as after a real SIGKILL.
+    assert os.path.exists(env.sock)
+    spawn(env, b, "app-reconnect")
+    c, dt = connect_state(env, START_BUDGET_S)
+    assert set(tids) <= thread_ids(c), "sessions survived"
+    c.close()
+    return "restart %.2fs" % dt
+
+
+def sc_power_cut_midturn(env, b):
+    """Power cut while an agent streams: daemon and agent vanish at once."""
+    seed(env, 5)
+    p = spawn(env, b)
+    c, _ = connect_state(env, 10)
+    h.send_prompt(c, "", "SCEN_QUIT go", cwd=env.work)
+    tid = h.thread_id_for(c, "SCEN_QUIT")
+    env.marker(1)
+    apid = env.agent_pid()
+    c.close()
+    os.kill(apid, signal.SIGKILL)
+    os.kill(p.pid, signal.SIGKILL)
+    p.wait()
+    spawn(env, b)
+    c, dt = connect_state(env, START_BUDGET_S)
+    th = c.thread(tid)
+    assert th is not None, "the interrupted session is still there"
+    # Not stuck "running" with nothing behind it: either resumed (a new agent runs) or offered.
+    def settled():
+        c.pump(0.05)
+        t = c.thread(tid) or {}
+        if not t.get("running"):
+            return True
+        try:
+            return os.path.exists(os.path.join(env.fake, "agent.pid")) and env.agent_pid() != apid and h.alive(env.agent_pid())
+        except (OSError, ValueError):
+            return False
+    c.send({"op": "get_state"})
+    c.wait(settled, 10, "turn resumed or stopped, not a ghost")
+    env.go(1)
+    env.go(2)
+    c.close()
+    return "restart %.2fs" % dt
+
+
+def sc_orphan_agent(env, b):
+    """Only the daemon dies (SIGKILL); its agent keeps going. The new daemon must not leave two
+    agents on one conversation."""
+    seed(env, 3)
+    p = spawn(env, b)
+    c, _ = connect_state(env, 10)
+    h.send_prompt(c, "", "SCEN_QUIT go", cwd=env.work)
+    tid = h.thread_id_for(c, "SCEN_QUIT")
+    env.marker(1)
+    apid = env.agent_pid()
+    c.close()
+    os.kill(p.pid, signal.SIGKILL)
+    p.wait()
+    spawn(env, b)
+    c, dt = connect_state(env, START_BUDGET_S)
+    time.sleep(3)  # let any auto-resume start
+    c.pump(0.1)
+    env.go(1)
+    env.go(2)
+    live = [pid for pid in {apid, env.agent_pid()} if h.alive(pid)]
+    assert len(live) <= 1, "two agents on one conversation: %s" % live
+    c.close()
+    return "restart %.2fs, live agents %d" % (dt, len(live))
+
+
+def replace_file(path, data):
+    """How a save that a power cut interrupted looks: a new file renamed over the old one, with
+    its data never reaching the disk. Diri never writes a saved file in place."""
+    tmp = path + ".chaos"
+    open(tmp, "wb").write(data)
+    os.rename(tmp, path)
+
+
+def corrupt_case(fn):
+    def run(env, b):
+        tids = seed(env)
+        p = spawn(env, b)
+        c, _ = connect_state(env, 10)
+        c.close()
+        os.kill(p.pid, signal.SIGKILL)
+        p.wait()
+        note = fn(env)
+        spawn(env, b)
+        c, dt = connect_state(env, START_BUDGET_S)
+        got = thread_ids(c)
+        missing = [t for t in tids if t not in got]
+        assert not missing, "%d of %d sessions gone after %s" % (len(missing), len(tids), note)
+        c.close()
+        return "%s: restart %.2fs" % (note, dt)
+    run.__doc__ = fn.__doc__
+    return run
+
+
+@corrupt_case
+def sc_state_zeroed(env):
+    """Power cut: APFS left state.json with its length but no data (all zero bytes)."""
+    replace_file(env.state, b"\0" * os.path.getsize(env.state))
+    return "zeroed state.json"
+
+
+@corrupt_case
+def sc_state_empty(env):
+    """Power cut: state.json is empty."""
+    replace_file(env.state, b"")
+    return "empty state.json"
+
+
+@corrupt_case
+def sc_state_truncated(env):
+    """Disk full / power cut: state.json cut off half way."""
+    data = open(env.state, "rb").read()
+    replace_file(env.state, data[: len(data) // 2])
+    return "truncated state.json"
+
+
+@corrupt_case
+def sc_state_missing(env):
+    """state.json gone (deleted, or a rename lost on power cut)."""
+    os.remove(env.state)
+    return "missing state.json"
+
+
+@corrupt_case
+def sc_leftover_tmp(env):
+    """A save was cut off: its temp file is left next to state.json."""
+    open(env.state + ".tmp.999.0", "wb").write(b'{"version":1,"threads":[{"id":')
+    return "leftover tmp"
+
+
+def sc_stale_marker_reused_pid(env, b):
+    """After a reboot the old daemon's pid now belongs to something else (here: launchd, pid 1)."""
+    tids = seed(env)
+    open(os.path.join(env.root, "daemon.life"), "w").write("pid=1 build=old started=1797000000 by=app\n")
+    open(env.sock, "w").close()  # a stale socket file from before the reboot
+    spawn(env, b)
+    c, dt = connect_state(env, START_BUDGET_S)
+    assert set(tids) <= thread_ids(c)
+    c.close()
+    return "restart %.2fs" % dt
+
+
+def sc_stale_handoff_file(env, b):
+    """An update's handoff was cut off by a reboot: its file is left and the pid is reused."""
+    tids = seed(env)
+    left = env.state + ".handoff-1.json"
+    open(left, "w").write('{"handoff":1,"listen_fd":5,"jobs":[{"pid":1,"stdout_fd":7}]}')
+    spawn(env, b)
+    c, dt = connect_state(env, START_BUDGET_S)
+    assert set(tids) <= thread_ids(c)
+    assert not os.path.exists(left), "the dead update's handoff file is cleaned up"
+    c.close()
+    return "restart %.2fs" % dt
+
+
+def sc_double_start(env, b):
+    """The app and a reconnect (or two app windows, or the phone gateway) start a daemon at the
+    same moment. Exactly one must serve, and a client of it must never lose it."""
+    seed(env, 60)
+    rounds = 8
+    for r in range(rounds):
+        procs = [spawn(env, b, "race-%d" % i) for i in range(4)]
+        c, _ = connect_state(env, 10)
+        time.sleep(4)  # the others wait up to 3 s for the lock, then leave
+        live = [p for p in procs if p.poll() is None]
+        assert len(live) == 1, "round %d: %d daemons running" % (r, len(live))
+        # The client must still be talking to the one that serves.
+        c.send({"op": "get_state"})
+        c.state = None
+        c.wait(lambda: c.state is not None, 3, "state from the survivor")
+        c2, _ = connect_state(env, 3)
+        c2.close()
+        c.close()
+        kill_tree(live[0].pid)
+        live[0].wait()
+    return "%d rounds of 4 racing starts" % rounds
+
+
+def sc_slow_disk_big_state(env, b):
+    """A long-used install (big state.json) right after a reboot: how long until the app sees it."""
+    h.Env.seed_big_state(env, threads=1500)
+    t0 = time.time()
+    spawn(env, b)
+    c, dt = connect_state(env, 30)
+    n = len(thread_ids(c))
+    c.close()
+    assert dt < START_BUDGET_S, "first state after %.2fs" % dt
+    return "%d sessions, %.1f MB, first state %.2fs" % (n, os.path.getsize(env.state) / 1e6, dt)
+
+
+def sc_crash_on_start_loop(env, b):
+    """A daemon that dies right after starting, again and again, must not take the sessions with it."""
+    tids = seed(env)
+    for i in range(3):
+        p = spawn(env, b)
+        connect_state(env, 10)[0].close()
+        os.kill(p.pid, signal.SIGKILL)
+        p.wait()
+    spawn(env, b)
+    c, dt = connect_state(env, START_BUDGET_S)
+    assert set(tids) <= thread_ids(c)
+    c.close()
+    return "restart %.2fs" % dt
+
+
+def sc_sigterm_logout(env, b):
+    """Logout / restart sends SIGTERM: state saved, socket released, next start clean."""
+    tids = seed(env)
+    p = spawn(env, b)
+    connect_state(env, 10)[0].close()
+    os.kill(p.pid, signal.SIGTERM)
+    assert p.wait(10) is not None
+    spawn(env, b)
+    c, dt = connect_state(env, START_BUDGET_S)
+    assert set(tids) <= thread_ids(c)
+    c.close()
+    return "restart %.2fs" % dt
+
+
+def sc_sigstop_hung(env, b):
+    """A frozen daemon (stopped, as a stuck syscall would leave it) must not be mistaken for a live
+    one forever by whoever starts next."""
+    seed(env)
+    p = spawn(env, b)
+    connect_state(env, 10)[0].close()
+    os.kill(p.pid, signal.SIGSTOP)
+    try:
+        t0 = time.time()
+        try:
+            c, dt = connect_state(env, 4)
+            c.close()
+            return "UNEXPECTED: a stopped daemon answered in %.2fs" % dt
+        except AssertionError:
+            pass
+        # Starting another daemon must not steal the socket from under the frozen one either.
+        q = spawn(env, b, "app-reconnect")
+        time.sleep(4)
+        status = "second daemon %s" % ("exited" if q.poll() is not None else "running")
+    finally:
+        os.kill(p.pid, signal.SIGCONT)
+    c, dt = connect_state(env, START_BUDGET_S)
+    c.close()
+    return "%s; after SIGCONT answered in %.2fs" % (status, dt)
+
+
+def sc_ping(env, b):
+    """The app's watchdog: a running daemon answers a ping with its pid; a frozen one doesn't."""
+    seed(env, 3)
+    p = spawn(env, b)
+    c, _ = connect_state(env, 10)
+    c.send({"op": "ping"})
+    pong = c.wait(lambda: next((e for e in c.events if e.get("ev") == "pong"), None), 3, "pong")
+    assert pong["pid"] == p.pid and pong["start_us"] > 0, pong
+    os.kill(p.pid, signal.SIGSTOP)
+    try:
+        c.events.clear()
+        c.send({"op": "ping"})
+        try:
+            c.wait(lambda: any(e.get("ev") == "pong" for e in c.events), 2, "pong")
+            raise AssertionError("a stopped daemon answered")
+        except AssertionError as e:
+            if "answered" in str(e):
+                raise
+    finally:
+        os.kill(p.pid, signal.SIGCONT)
+    c.wait(lambda: any(e.get("ev") == "pong" for e in c.events), 3, "pong after SIGCONT")
+    c.close()
+    return "pong pid %d" % p.pid
+
+
+SCENARIOS = [
+    ("ping", sc_ping),
+    ("sigkill_idle", sc_sigkill_idle),
+    ("power_cut_midturn", sc_power_cut_midturn),
+    ("orphan_agent", sc_orphan_agent),
+    ("state_zeroed", sc_state_zeroed),
+    ("state_empty", sc_state_empty),
+    ("state_truncated", sc_state_truncated),
+    ("state_missing", sc_state_missing),
+    ("leftover_tmp", sc_leftover_tmp),
+    ("stale_marker_reused_pid", sc_stale_marker_reused_pid),
+    ("stale_handoff_file", sc_stale_handoff_file),
+    ("double_start", sc_double_start),
+    ("big_state", sc_slow_disk_big_state),
+    ("crash_loop", sc_crash_on_start_loop),
+    ("sigterm_logout", sc_sigterm_logout),
+    ("sigstop_hung", sc_sigstop_hung),
+]
+
+
+def main():
+    args = sys.argv[1:]
+    if not args:
+        print(__doc__)
+        return 2
+    b = os.path.abspath(args[0])
+    only = args[args.index("--only") + 1].split(",") if "--only" in args else None
+    root = args[args.index("--root") + 1] if "--root" in args else "/tmp/diri-chaos"
+    rounds = int(args[args.index("--rounds") + 1]) if "--rounds" in args else 1
+    failed = 0
+    for r in range(rounds):
+        for name, fn in SCENARIOS:
+            if only and name not in only:
+                continue
+            env = h.Env(root, name, (b, b))
+            env.env["DIRI_DAEMON_NO_LAUNCHD"] = "1"
+            # Only the fake agents: the real ones on this Mac's PATH must never run here.
+            env.env["PATH"] = os.path.join(env.home, ".local", "bin") + ":/usr/bin:/bin:/usr/sbin:/sbin"
+            env.env["DIRI_NO_LOGIN_SHELL"] = "1"
+            t0 = time.time()
+            try:
+                note = fn(env, b)
+                print("ok    %-26s %5.1fs  %s" % (name, time.time() - t0, note or ""), flush=True)
+            except AssertionError as e:
+                failed += 1
+                print("FAIL  %-26s %5.1fs  %s" % (name, time.time() - t0, e), flush=True)
+                tail = log_text(env).strip().splitlines()[-6:]
+                for line in tail:
+                    print("        | " + line[:200])
+            finally:
+                finish(env)
+    print("%d failed" % failed)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

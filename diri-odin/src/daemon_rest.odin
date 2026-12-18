@@ -21,7 +21,7 @@ Daemon_Rest :: struct {
 }
 
 daemon_rest_busy :: proc(d: ^Daemon) -> bool {
-	if len(d.jobs) > 0 || len(d.title_jobs) > 0 || len(d.reap_pids) > 0 do return true
+	if len(d.jobs) > 0 || len(d.title_jobs) > 0 || len(d.reap_pids) > 0 || len(d.schedules.gates) > 0 do return true
 	if len(d.events.pending_debounces) > 0 do return true
 	for &s in d.schedules.list do if !s.paused do return true
 	for &r in d.events.config.routes do if r.enabled do return true

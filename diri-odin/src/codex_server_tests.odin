@@ -398,6 +398,11 @@ test_codex_server_skill_command :: proc(t: ^testing.T) {
 	cxt_turn(t, &d, dir, "/nope src")
 	testing.expect(t, cxt_pump(&d, nil), "second turn ends")
 	testing.expect_value(t, d.state.threads[0].messages[3].text, "Got: /nope src") // not a skill: plain text
+	cxt_turn(t, &d, dir, "/pstack:poteto-mode check stack")
+	testing.expect(t, cxt_pump(&d, nil), "plugin skill turn ends")
+	testing.expect_value(t, d.state.threads[0].messages[5].text, "Got: /pstack:poteto-mode check stack +skill:pstack:poteto-mode")
+	wire2 := cxt_read(log)
+	testing.expect(t, strings.contains(wire2, fmt.tprintf(`{{"type":"skill","name":"pstack:poteto-mode","path":"%s/.codex/plugins/cache/pstack-claude/pstack/1.0.0/skills/poteto-mode/SKILL.md"}}`, dir)), wire2)
 }
 
 @(test)

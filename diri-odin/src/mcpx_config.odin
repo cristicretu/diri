@@ -339,6 +339,7 @@ Mcpx_Token :: struct {
 	access:         string,
 	refresh:        string,
 	expires_at:     i64, // unix seconds; 0 = unknown
+	refreshed_at:   i64, // unix seconds when token was last obtained/refreshed; 0 = unknown
 	token_endpoint: string,
 	client_id:      string,
 	client_secret:  string,
@@ -391,6 +392,7 @@ mcpx_token_clone :: proc(t: Mcpx_Token, allocator := context.allocator) -> Mcpx_
 		access         = strings.clone(t.access, allocator),
 		refresh        = strings.clone(t.refresh, allocator),
 		expires_at     = t.expires_at,
+		refreshed_at   = t.refreshed_at,
 		token_endpoint = strings.clone(t.token_endpoint, allocator),
 		client_id      = strings.clone(t.client_id, allocator),
 		client_secret  = strings.clone(t.client_secret, allocator),
@@ -471,7 +473,9 @@ mcpx_secrets_json :: proc(s: ^Mcpx_Secrets, allocator := context.temp_allocator)
 			json_write_str(&sb, t.access)
 			strings.write_string(&sb, `,"refresh_token":`)
 			json_write_str(&sb, t.refresh)
-			fmt.sbprintf(&sb, `,"expires_at":%d,"token_endpoint":`, t.expires_at)
+			fmt.sbprintf(&sb, `,"expires_at":%d`, t.expires_at)
+			if t.refreshed_at > 0 do fmt.sbprintf(&sb, `,"refreshed_at":%d`, t.refreshed_at)
+			strings.write_string(&sb, `,"token_endpoint":`)
 			json_write_str(&sb, t.token_endpoint)
 			strings.write_string(&sb, `,"client_id":`)
 			json_write_str(&sb, t.client_id)
@@ -514,6 +518,7 @@ mcpx_secrets_load :: proc(dir: string, out: ^Mcpx_Secrets) {
 					access         = strings.clone(json_obj_str(to, "access_token")),
 					refresh        = strings.clone(json_obj_str(to, "refresh_token")),
 					expires_at     = json_obj_i64(to, "expires_at"),
+					refreshed_at   = json_obj_i64(to, "refreshed_at"),
 					token_endpoint = strings.clone(json_obj_str(to, "token_endpoint")),
 					client_id      = strings.clone(json_obj_str(to, "client_id")),
 					client_secret  = strings.clone(json_obj_str(to, "client_secret")),

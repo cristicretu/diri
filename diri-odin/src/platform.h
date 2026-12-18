@@ -39,8 +39,9 @@ enum {
 
 /* .phase on DIRI_EV_KEY_DOWN; DIRI_EV_TEXT carries only DIRI_KEY_PHASE_REPEAT. 0: a key with no release to come (a menu item clicked, a synthetic key). */
 enum {
-    DIRI_KEY_PHASE_HELD = 1,   /* a real key press: a DIRI_EV_KEY_UP follows when it is let go */
-    DIRI_KEY_PHASE_REPEAT = 2, /* the key repeating while held */
+    DIRI_KEY_PHASE_HELD = 1,        /* a real key press: a DIRI_EV_KEY_UP follows when it is let go */
+    DIRI_KEY_PHASE_REPEAT = 2,      /* the key repeating while held */
+    DIRI_KEY_PHASE_MOD_RELEASE = 4, /* a modifier key (Ctrl) was released; key = DIRI_KEY_UNKNOWN */
 };
 
 enum {
@@ -96,6 +97,7 @@ enum {
     DIRI_KEY_S = 50,
     DIRI_KEY_MENU_WELCOME = 44, // Help › Welcome to Diri (menu only, no physical key)
     DIRI_KEY_MENU_WHATS_NEW = 51, // Help › What's New (menu only, no physical key)
+    DIRI_KEY_PERIOD = 52,
 };
 
 typedef struct {
@@ -203,6 +205,9 @@ bool diri_os_headless_take_timer(void);
 void diri_os_headless_live_counts(int32_t *out_wakes4, int32_t *out_loop_wakes);
 void diri_os_proc_usage(double *out_cpu_ms, uint64_t *out_idle_wakeups, uint64_t *out_interrupt_wakeups);
 float diri_os_footprint_mb(void);      // phys_footprint of this process (bench)
+void diri_os_mem_pressure_start(void); // macOS DISPATCH_SOURCE_TYPE_MEMORYPRESSURE listener
+int32_t diri_os_mem_pressure_poll(uint32_t *out_seq); // 0=normal, 1=warn, 2=critical (atomic)
+uint64_t diri_os_proc_tree_rss_bytes(const int32_t *root_pids, int32_t count, uint64_t *out_rss_bytes);
 double diri_os_uptime_ms(void);         // ms since the platform constructor ran (bench)
 void *diri_vm_alloc(size_t size);       // zero-filled anonymous pages (bg_temp.odin)
 void diri_vm_free(void *p, size_t size);     // hand freed-but-cached malloc pages back to the OS

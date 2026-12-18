@@ -408,7 +408,7 @@ folder_lower :: #force_inline proc(c: u8) -> u8 {
 folder_is_boundary :: #force_inline proc(s: string, i: int) -> bool {
 	if i == 0 do return true
 	p := s[i - 1]
-	if p == '/' || p == '-' || p == '_' || p == '.' || p == ' ' do return true
+	if p == '/' || p == '-' || p == '_' || p == '.' || p == ':' || p == ' ' do return true
 	return s[i] >= 'A' && s[i] <= 'Z' && p >= 'a' && p <= 'z'
 }
 

@@ -41,6 +41,7 @@ Event_Kind :: enum i32 {
 // .phase on a .Key_Down (platform.h DIRI_KEY_PHASE_*). 0: no release will follow (a menu item clicked).
 KEY_PHASE_HELD :: i32(1)
 KEY_PHASE_REPEAT :: i32(2)
+KEY_PHASE_MOD_RELEASE :: i32(4) // .Key_Up with key = .Unknown when Ctrl is released (mru_switcher.odin)
 
 Key_Code :: enum i32 {
 	Unknown   = 0,
@@ -95,6 +96,7 @@ Key_Code :: enum i32 {
 	S         = 50,
 	Menu_Welcome = 44, // Help › Welcome to Diri
 	Menu_Whats_New = 51, // Help › What's New (whats_new.odin)
+	Period = 52,
 }
 
 MOD_SHIFT :: u32(1)
@@ -498,6 +500,12 @@ when NATIVE_PLATFORM {
 		diri_proc_kill_group       :: proc(pid: i32) ---
 		diri_proc_stop_owned       :: proc(pid: i32) -> i32 ---
 		diri_atomic_write_file     :: proc(path: cstring, data: [^]u8, len: i32) -> i32 ---
+		diri_atomic_write_file_keep_prev :: proc(path: cstring, data: [^]u8, len: i32) -> i32 --- // store_file.odin
+		diri_file_keep_prev        :: proc(path: cstring) --- // store_file.odin
+		diri_proc_start_us         :: proc(pid: i32) -> i64 --- // agents_live.odin
+		diri_proc_kill_group_hard  :: proc(pid: i32) ---
+		diri_awake_ms              :: proc() -> i64 --- // daemon_watchdog.odin
+		diri_lock_file_wait        :: proc(path: cstring, wait_ms: i32) -> i32 --- // daemon_run
 		diri_unlink_file           :: proc(path: cstring) ---
 		diri_now_unix              :: proc() -> i64 ---
 		diri_open_append_0600      :: proc(path: cstring) -> i32 ---

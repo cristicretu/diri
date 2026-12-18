@@ -524,6 +524,7 @@ daemon_handoff_resume :: proc(d: ^Daemon) {
 		}
 		diri_unlink_file(strings.clone_to_cstring(path, context.temp_allocator))
 	}
+	daemon_handoff_sweep_files(d)
 	for &th in d.state.threads {
 		ji := daemon_find_job(d, th.id)
 		th.running = ji >= 0 && live_main_busy(&d.jobs[ji]) // live_turns.odin: not while only its background work runs
@@ -539,6 +540,26 @@ daemon_handoff_resume :: proc(d: ^Daemon) {
 			daemon_send_line(c.fd, eev)
 			daemon_send_line(c.fd, up)
 		}
+	}
+}
+
+// Handoff files an exec never read: the Mac restarted, or memory pressure ended the new image,
+// mid-update. state.json was saved before each was written, so they only hold a run table whose
+// processes are gone, often tens of MB each. Runs with daemon_run's lock held: no other daemon
+// is writing one.
+daemon_handoff_sweep_files :: proc(d: ^Daemon) {
+	base := len(d.state_path) > 0 ? d.state_path : d.sock_path
+	slash := strings.last_index_byte(base, '/')
+	if slash <= 0 do return
+	dir, prefix := base[:slash], fmt.tprintf("%s.handoff-", base[slash + 1:])
+	fis, err := os.read_directory_by_path(dir, -1, context.temp_allocator)
+	if err != nil do return
+	for fi in fis {
+		if !strings.has_prefix(fi.name, prefix) || !strings.has_suffix(fi.name, ".json") do continue
+		full := fmt.tprintf("%s/%s", dir, fi.name)
+		if full == g_daemon_resume_handoff do continue
+		diri_unlink_file(strings.clone_to_cstring(full, context.temp_allocator))
+		dlog("removed %s, left by an update that didn't finish", fi.name)
 	}
 }
 
@@ -589,6 +610,8 @@ daemon_handoff_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: js
 		json_write_str(&sb, err)
 		strings.write_byte(&sb, '}')
 		daemon_send_line(client_fd, strings.to_string(sb))
+	case "ping": // daemon_watchdog.odin: the app checks this loop still runs
+		daemon_send_line(client_fd, daemon_pong_line())
 	case "hello":
 		// A newer app installed at the same path as this daemon's binary: that file is now the
 		// newer build, so switch to it. Apps run from elsewhere (dev builds) never trigger this.

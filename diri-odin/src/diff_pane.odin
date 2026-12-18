@@ -746,6 +746,87 @@ diff_cache_get :: proc(cwd, tid: string, scope: Diff_Scope, filter := Diff_Filte
 	return nil
 }
 
+// Normalizes a clickable chat file link ("diri-file:src/a.odin:42", "file:///repo/src/a.odin",
+// "./b/src/a.odin#L10", etc.) into a clean path suitable for matching against Diff_File entries.
+@(private = "file")
+diff_link_norm_path :: proc(cwd, raw_link_url: string) -> string {
+	s := raw_link_url
+	if strings.has_prefix(s, FILE_LINK_SCHEME) do s = s[len(FILE_LINK_SCHEME):]
+	ref, ok := file_ref_parse(s, true)
+	if !ok || len(ref.path) == 0 do return ""
+	p := path_own(ref.path)
+	clean_cwd := strings.trim_right(path_own(strings.trim_space(cwd)), "/")
+	if len(clean_cwd) > 0 && strings.has_prefix(p, clean_cwd) && len(p) > len(clean_cwd) && p[len(clean_cwd)] == '/' {
+		p = p[len(clean_cwd) + 1:]
+	}
+	for strings.has_prefix(p, "./") do p = p[2:]
+	if strings.has_prefix(p, "a/") || strings.has_prefix(p, "b/") do p = p[2:]
+	return strings.trim_left(p, "/")
+}
+
+@(private = "file")
+diff_path_boundary_match :: proc(candidate, target: string) -> bool {
+	if len(candidate) == 0 || len(target) == 0 do return false
+	if candidate == target do return true
+	if len(candidate) > len(target) && strings.has_suffix(candidate, target) && candidate[len(candidate) - len(target) - 1] == '/' {
+		return true
+	}
+	if len(target) > len(candidate) && strings.has_suffix(target, candidate) && target[len(target) - len(candidate) - 1] == '/' {
+		return true
+	}
+	return false
+}
+
+// Pure lookup (tested): finds whether `raw_link_url` refers to a file in `patch`.
+// Returns the matched file's display path and index inside `patch.files`.
+diff_patch_find_file :: proc(patch: ^Diff_Patch, cwd, raw_link_url: string) -> (matched_path: string, file_idx: int, ok: bool) {
+	if patch == nil || len(patch.files) == 0 do return "", -1, false
+	target := diff_link_norm_path(cwd, raw_link_url)
+	if len(target) == 0 do return "", -1, false
+
+	// Pass 1: exact match on new_path or old_path.
+	for &f, fi in patch.files {
+		if f.new_path == target || f.old_path == target {
+			return diff_file_display_path(&f), fi, true
+		}
+	}
+	// Pass 2: path-boundary suffix match (e.g. "main.odin" -> "diri-odin/src/main.odin"
+	// or "/abs/worktree/src/main.odin" -> "src/main.odin"), only if unambiguous.
+	best := -1
+	for &f, fi in patch.files {
+		if diff_path_boundary_match(f.new_path, target) || diff_path_boundary_match(f.old_path, target) {
+			if best >= 0 do return "", -1, false // ambiguous basename across multiple changed files
+			best = fi
+		}
+	}
+	if best >= 0 {
+		return diff_file_display_path(&patch.files[best]), best, true
+	}
+	return "", -1, false
+}
+
+// Non-blocking lookup against cached diffs for the active session (zero git calls on right-click).
+diff_session_find_file :: proc(cwd, tid, raw_link_url: string) -> (matched_path: string, scope: Diff_Scope, ok: bool) {
+	clean := strings.trim_right(strings.trim_space(cwd), "/")
+	if len(clean) == 0 do return "", .Uncommitted, false
+
+	// Check the currently open Changes view first if it targets this folder.
+	if g_dv.res != nil && g_dv.res.cwd == clean {
+		if mp, _, found := diff_patch_find_file(&g_dv.res.patch, clean, raw_link_url); found {
+			return mp, g_dv.res.scope, true
+		}
+	}
+	// Then check prefetched/cached scopes for this session.
+	for sc in ([3]Diff_Scope{.Uncommitted, .Branch, .Turn}) {
+		if r := diff_cache_get(clean, tid, sc); r != nil {
+			if mp, _, found := diff_patch_find_file(&r.patch, clean, raw_link_url); found {
+				return mp, sc, true
+			}
+		}
+	}
+	return "", .Uncommitted, false
+}
+
 diff_is_loading :: proc(cwd, tid: string, scope: Diff_Scope, filter := Diff_Filter.All) -> bool {
 	if g_diff_job_busy && diff_req_matches(g_diff_job, cwd, tid, scope, filter) do return true
 	for r in g_diff_queue do if diff_req_matches(r, cwd, tid, scope, filter) do return true

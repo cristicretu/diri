@@ -402,8 +402,12 @@ Store_Thread :: struct {
 	steer_ok:                bool, // a steer would not have to wait
 	queue_held:              bool, // queued messages wait for the person (followup_queue.odin)
 	live_from:               int,  // first message of the running process, -1 = none
+	live_pid:                i32,  // local daemon agent process pid (transient, never saved; memory_pressure.odin)
 	turn_by:                 string, // session that started the latest turn; "" = the person, a schedule or an event (term_family.odin)
 	task_by:                 string, // who gave its agent the work it is on: "" = the person, or its parent session (group_chat.odin)
+	notify_on_completion:    bool,   // diri_open_session(notify_on_completion=true): wake notify_caller_id when run finishes
+	notify_caller_id:        string, // caller session id to notify when this child session finishes
+	notify_completion_sent:  bool,   // idempotency guard: true once completion notice has been queued
 	// In the app only: what of `messages` has arrived (state_tail.odin)
 	wire:                    Thread_Wire,
 	load_from:               int, // messages below this are still to be fetched
@@ -491,6 +495,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.acp_sid)
 	delete(t.turn_by)
 	delete(t.task_by)
+	delete(t.notify_caller_id)
 	pending_ask_destroy(&t.pending_ask)
 	approvals_thread_destroy(t)
 	setup_cards_thread_destroy(t)
@@ -794,6 +799,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		strings.write_string(sb, (include_running && t.running) ? "true" : "false")
 		if include_running && thread_working(&t) {
 			fmt.sbprintf(sb, ",\"background\":%v,\"live_ok\":%v,\"steer_ok\":%v,\"live_from\":%d,\"queue_held\":%v", t.background, t.live_ok, t.steer_ok, t.live_from, t.queue_held)
+			if t.live_pid > 0 do fmt.sbprintf(sb, ",\"live_pid\":%d", t.live_pid)
 		}
 		strings.write_string(sb, ",\"pinned\":")
 		strings.write_string(sb, t.pinned ? "true" : "false")
@@ -847,6 +853,16 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		if len(t.task_by) > 0 {
 			strings.write_string(sb, ",\"task_by\":")
 			json_write_str(sb, t.task_by)
+		}
+		if t.notify_on_completion {
+			strings.write_string(sb, ",\"notify_on_completion\":true")
+		}
+		if len(t.notify_caller_id) > 0 {
+			strings.write_string(sb, ",\"notify_caller_id\":")
+			json_write_str(sb, t.notify_caller_id)
+		}
+		if t.notify_completion_sent {
+			strings.write_string(sb, ",\"notify_completion_sent\":true")
 		}
 		ask_write_thread_json(sb, &t)
 		limit_write_thread_json(sb, &t) // usage_limit.odin
@@ -1160,6 +1176,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						steer_ok      = json_obj_bool(tobj, "steer_ok", true),
 						queue_held    = json_obj_bool(tobj, "queue_held", false),
 						live_from     = json_obj_int(tobj, "live_from", -1),
+						live_pid      = i32(json_obj_i64(tobj, "live_pid", 0)),
 						pinned        = json_obj_bool(tobj, "pinned", false),
 						archived      = json_obj_bool(tobj, "archived", false),
 						named         = json_obj_bool(tobj, "named", false),
@@ -1183,6 +1200,9 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						cwd_fixed               = json_obj_bool(tobj, "cwd_fixed", false),
 						turn_by                 = strings.clone(json_obj_str(tobj, "turn_by", "")),
 						task_by                 = strings.clone(json_obj_str(tobj, "task_by", "")),
+						notify_on_completion    = json_obj_bool(tobj, "notify_on_completion", false),
+						notify_caller_id        = strings.clone(json_obj_str(tobj, "notify_caller_id", "")),
+						notify_completion_sent  = json_obj_bool(tobj, "notify_completion_sent", false),
 					}
 					ask_parse_thread_json(tobj, &th)
 					limit_parse_thread_json(tobj, &th) // usage_limit.odin

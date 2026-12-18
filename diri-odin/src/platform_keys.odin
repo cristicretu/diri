@@ -47,6 +47,8 @@ platform_keys_map :: proc(events: []Event, in_terminal: bool) {
 		case .Key_Down:
 			if ev.key == .Tab do continue
 			alt, shift := ev.mods & MOD_ALT != 0, ev.mods & MOD_SHIFT != 0
+			// Ctrl+Shift+, / Ctrl+Shift+. (effort) and Ctrl+Shift+Up/Down (turn jump, in chat) keep MOD_CTRL on all platforms.
+			if shift && !alt && (ev.key == .Comma || ev.key == .Period || (!in_terminal && (ev.key == .Up || ev.key == .Down))) do continue
 			if alt && ev.key == .Unknown && ev.text_len == 0 do continue // AltGr where it comes as a key without an ASCII key name
 			if in_terminal {
 				#partial switch ev.key {
@@ -82,6 +84,7 @@ platform_keys_map :: proc(events: []Event, in_terminal: bool) {
 			}
 		case .Text, .IME_Marked:
 		case:
+			if ev.kind == .Key_Up && (ev.phase & KEY_PHASE_MOD_RELEASE) != 0 do continue
 			ev.mods = CMD(ev.mods) // Ctrl-click opens links; a shortcut's release
 		}
 	}
@@ -103,8 +106,12 @@ key_label_other :: proc(s: string, in_terminal: bool) -> string {
 	for i < len(s) {
 		r, n := utf8.decode_rune_in_string(s[i:])
 		switch r {
-		case '⌘', '⌃':
+		case '⌘':
 			mods |= MOD_CMD
+			i += n
+			continue
+		case '⌃':
+			mods |= MOD_CTRL
 			i += n
 			continue
 		case '⌥':

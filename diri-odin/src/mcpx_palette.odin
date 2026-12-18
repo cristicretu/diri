@@ -22,6 +22,7 @@ Mcpx_Pal_Row :: struct {
 	section:    u8,     // 0=raw, 1=configured, 2=imports, 3=presets
 	rect:       Rect,
 	action_r:   Rect,
+	turn_off_r: Rect,
 }
 
 MCPX_PAL_MAX :: 64
@@ -349,6 +350,14 @@ mcpx_palette_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bo
 		for i in 0 ..< p.row_count {
 			if rect_contains(p.rows[i].rect, ev.x, ev.y) && rect_contains(p.list_r, ev.x, ev.y) {
 				p.sel = i
+				if p.rows[i].turn_off_r.w > 0 && rect_contains(p.rows[i].turn_off_r, ev.x, ev.y) {
+					if p.rows[i].kind == .Server && p.rows[i].server_idx >= 0 && p.rows[i].server_idx < len(g_mcpx_ui.servers) {
+						s := &g_mcpx_ui.servers[p.rows[i].server_idx]
+						s.enabled = false
+						mcpx_client_set_enabled(&app.client, s.id, false)
+					}
+					return true
+				}
 				mcpx_pal_activate(app, i)
 				return true
 			}
@@ -507,6 +516,7 @@ mcpx_palette_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, he
 		rr := Rect{px + 8, y, pw - 16, ROW_H}
 		row.rect = rr
 		row.action_r = {}
+		row.turn_off_r = {}
 		is_sel := i == p.sel
 		if is_sel do draw_rect(dl, rr, th.hover_fill, 9.0)
 
@@ -534,7 +544,18 @@ mcpx_palette_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, he
 					br := Rect{right_edge - bw, rr.y + 11, bw, 24}
 					row.action_r = br
 					draw_ff_button(dl, br, bl, is_sel ? .Primary : .Outline, th, .Compact, rect_contains(br, mx, my), false, false)
-					right_edge = br.x - 10
+					right_edge = br.x - 6
+
+					ol := mtr(loc, .Turn_Off)
+					ow := measure_text(ol, 12.5, .Regular) + 18
+					if right_edge - ow - tx >= 120 {
+						or := Rect{right_edge - ow, rr.y + 11, ow, 24}
+						row.turn_off_r = or
+						draw_ff_button(dl, or, ol, .Ghost, th, .Compact, rect_contains(or, mx, my), false, false)
+						right_edge = or.x - 10
+					} else {
+						right_edge -= 4
+					}
 				} else if s.enabled && s.status == "failed" {
 					bl := "Retry"
 					bw := measure_text(bl, 12.5, .Regular) + 22
