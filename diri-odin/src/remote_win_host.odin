@@ -113,7 +113,7 @@ remote_windows_artifact :: proc(arts: []Remote_Artifact) -> ^Remote_Artifact {
 	return nil
 }
 
-// ── Questions the phone asks (phone_spawn.odin) ──────────────────────────────
+// ── Questions the phone asks (phone_spawn.odin), and the setup page ──────────────────────────────
 
 // Lines out as UTF-8, whatever the console's own encoding is.
 @(private = "file")
@@ -142,5 +142,14 @@ if($p -eq '~'){$p=$h}elseif($p.StartsWith('~/')){$p=$h+'\'+$p.Substring(2)}elsei
 $i=[IO.DirectoryInfo]$p;if(!$i.Exists){exit 3}
 say $i.FullName.Replace('\','/')
 foreach($s in $i.GetDirectories()){if(!$s.Name.StartsWith('.') -and !($s.Attributes -band [IO.FileAttributes]::Hidden)){say $s.Name}}
+`}, context.temp_allocator)
+}
+
+// The network address of the adapter the PC reaches the network through (remote_setup.odin).
+remote_windows_mac_script :: proc() -> string {
+	return strings.concatenate({WIN_HEAD, WIN_SAY, `foreach($r in (Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue|Sort-Object {$_.RouteMetric+$_.InterfaceMetric})){
+$a=Get-NetAdapter -InterfaceIndex $r.ifIndex -ErrorAction SilentlyContinue
+if($a -and $a.HardwareInterface){say $a.MacAddress;break}}
+say 'ok'
 `}, context.temp_allocator)
 }

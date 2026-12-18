@@ -402,6 +402,14 @@ int32_t diri_udp_broadcast(const uint8_t *data, int32_t n, int32_t port) {
     return sent;
 }
 
+int32_t diri_host_ip4(const char *host, char *out, int32_t cap) {
+    struct addrinfo want = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *found = NULL;
+    if (!host || !host[0] || getaddrinfo(host, NULL, &want, &found) != 0) return 0;
+    const char *s = inet_ntop(AF_INET, &((struct sockaddr_in *)(void *)found->ai_addr)->sin_addr, out, (size_t)cap);
+    freeaddrinfo(found);
+    return s ? (int32_t)strlen(s) : 0;
+}
+
 int32_t diri_udp_send(const char *host, int32_t port, const uint8_t *data, int32_t n) {
     if (!host || !host[0] || port <= 0 || port > 65535) return -2;
     char service[8];

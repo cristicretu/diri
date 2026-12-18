@@ -1236,6 +1236,7 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 			continue
 		}
 		cn.ever_online = true
+		sync.atomic_store(&cn.wake_missed, false)
 		remote_wake_end(cn, false)
 		remote_set_err(cn, "")
 		remote_set_state(cn, .Online)

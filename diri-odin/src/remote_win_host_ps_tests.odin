@@ -86,4 +86,13 @@ test_win_host_scripts_answer_the_phone :: proc(t: ^testing.T) {
 	testing.expect_value(t, run_there(t, home, remote_windows_folders_script(fmt.tprintf("%s/work/näme's", fwd))), fmt.tprintf("%s/work/näme's", fwd))
 	out := run_there(t, home, remote_windows_agents_script({"cmd", "no-such-agent"}))
 	testing.expect(t, strings.has_suffix(strings.to_lower(out, context.temp_allocator), "/system32/cmd\nok"), out)
+
+	// The setup page's question: an address or, on a machine without a card of its own, none.
+	out = run_there(t, home, remote_windows_mac_script())
+	lines := strings.split_lines(out, context.temp_allocator)
+	testing.expect_value(t, lines[len(lines) - 1], "ok")
+	if len(lines) > 1 {
+		_, ok := wake_parse_mac(lines[0])
+		testing.expect(t, ok && len(lines) == 2)
+	}
 }

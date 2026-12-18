@@ -4,7 +4,7 @@ package diri
 // then one row per host: glyph and name, its status in words (latency, or when it was last seen),
 // and a short list of facts from the host's helper (system, CPU, memory, disk, sessions, agent
 // CLIs; remote_stats.odin). A host that is not connected offers Connect as a quiet text action;
-// Remove sits in the row's ⋯ menu and asks again when sessions still run there.
+// Set up… (remote_setup.odin) and Remove sit in the row's ⋯ menu; Remove asks again when sessions still run there.
 
 import "core:fmt"
 import "core:strings"
@@ -33,6 +33,7 @@ Remote_Settings_State :: struct {
 	menu_host: int,
 	confirm:   bool, // second step: the host still has sessions
 	menu_r:    Rect,
+	setup_r:   Rect, // Set up…
 	item_r:    Rect, // Remove (or the confirming Remove)
 	anchor:    Rect,
 	// Accounts picker popover
@@ -80,7 +81,11 @@ remote_host_accounts_summary :: proc(loc: Locale, s: ^Accounts_Store, host: stri
 	return strings.join(parts[:], " · ", context.temp_allocator)
 }
 
-remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: ^Theme, mx, my: f32, is_top: bool) {
+remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: ^Theme, mx, my: f32, is_top: bool, dt: f32) -> (anim: bool) {
+	if g_rsetup.open {
+		remote_settings_refresh(app) // the page shows how connecting goes: keep at it
+		return remote_setup_draw(dl, app, pane_r, th, mx, my, is_top, dt) // remote_setup.odin
+	}
 	loc := app.locale
 	px := pane_r.x + 28
 	pw := max(260.0, pane_r.w - 56)
@@ -134,7 +139,7 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 			if ls := remote_host_last_seen(i); ls > 0 do status = fmt.tprintf(rtr(loc, .Last_Seen), status, remote_fmt_ago(loc, now - ls))
 		}
 		sr := Rect{tx, head.y + head.h, tw, LINE_H}
-		sw := draw_text_ellipsized(dl, status, tx, sr, tw, 12.0, st == .Online ? th.text_muted : remote_state_color(st, th), .Regular)
+		sw := draw_text_ellipsized(dl, status, tx, sr, tw, 12.0, st == .Online ? th.text_muted : remote_state_color(remote_conn_waking(cn) ? .Connecting : st, th), .Regular)
 		// Why it is not connected (ssh's own words) is one hover away.
 		if st != .Online do tip_hov(live && rect_contains(Rect{tx, sr.y, sw, sr.h}, mx, my), Rect{tx, sr.y, sw, sr.h}, remote_host_tip(app, h.name), "", 500 + i)
 
@@ -163,9 +168,10 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 		draw_text_ellipsized(dl, acc_val, vx, acc_btn, acc_tw, 12.0, acc_hov || acc_open_here ? th.text : th.text_secondary, .Regular)
 		draw_ui_icon(dl, .Chevron_Down, acc_btn.x + acc_btn.w - 10, acc_btn.y + acc_btn.h * 0.5, 9.5, acc_hov || acc_open_here ? th.text : th.text_muted)
 
-		// Connect: only when not connected, as a quiet text action left of the ⋯ slot.
-		if st != .Online {
-			cl := rtr(loc, .Connect)
+		// Connect: only when not connected, as a quiet text action left of the ⋯ slot. A host that can
+		// be woken offers that instead: it connects too.
+		if st != .Online && !remote_conn_waking(cn) {
+			cl := rtr(loc, remote_host_can_wake(i) ? .Wake : .Connect)
 			cw := measure_text(cl, 12.0, .Regular) + 20
 			cr := Rect{more_r.x - 6 - cw, more_r.y, cw, 24}
 			g_rset.connect_r[i] = cr
@@ -181,7 +187,7 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 		g_rset.count = i + 1
 	}
 
-	// ⋯ menu: Remove; with sessions still on the host, a second step says what happens to them.
+	// ⋯ menu: Set up…, Remove; with sessions still on the host, a second step says what happens to them.
 	if g_rset.menu_open {
 		hi := g_rset.menu_host
 		name := g_remote.hosts[hi].name
@@ -191,7 +197,7 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 			note = n == 1 ? fmt.tprintf(rtr(loc, .Keep_Running_1), name) : fmt.tprintf(rtr(loc, .Keep_Running_N), n, name)
 		}
 		w := max(196.0, g_rset.confirm ? measure_text(note, 12.0, .Regular) + 28 : 0)
-		h: f32 = g_rset.confirm ? 30 + 30 + 12 : 30 + 12
+		h: f32 = 30 + 30 + 12
 		a := g_rset.anchor
 		x := a.x + a.w - w
 		my0 := a.y + a.h + 4
@@ -201,8 +207,13 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 		iy := my0 + 6
 		if g_rset.confirm {
 			draw_text_ellipsized(dl, note, x + 16, Rect{x + 16, iy, w - 24, 28}, w - 24, 12.0, th.text_muted, .Regular)
-			iy += 30
+			g_rset.setup_r = {}
+		} else {
+			g_rset.setup_r = Rect{x + 6, iy, w - 12, 28}
+			if is_top && rect_contains(g_rset.setup_r, mx, my) do draw_rect(dl, g_rset.setup_r, th.hover_fill, 8.0)
+			draw_text_ellipsized(dl, rstr(loc, .Menu), x + 16, g_rset.setup_r, w - 24, 13.0, th.text, .Regular)
 		}
+		iy += 30
 		g_rset.item_r = Rect{x + 6, iy, w - 12, 28}
 		ih := is_top && rect_contains(g_rset.item_r, mx, my)
 		if ih do draw_rect(dl, g_rset.item_r, th.hover_fill, 8.0)
@@ -213,6 +224,7 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 	if g_rset.acc_open {
 		remote_settings_draw_acc_menu(dl, app, pane_r, th, mx, my, is_top)
 	}
+	return
 }
 
 @(private = "file")
@@ -324,7 +336,9 @@ remote_settings_facts :: proc(app: ^App_State, cn: ^Remote_Conn, st: Remote_Host
 	sys := remote_fmt_system(os_name, arch)
 	if h.uptime_s > 0 do sys = strings.concatenate({sys, " · ", fmt.tprintf(rtr(loc, .Up), remote_fmt_span(loc, i64(h.uptime_s)))}, context.temp_allocator)
 	append(&out, Remote_Fact{rtr(loc, .F_System), sys})
-	if h.cores > 0 do append(&out, Remote_Fact{rtr(loc, .F_Cpu), fmt.tprintf(rtr(loc, .Cores_Load), int(h.cores), fmt.tprintf("%.2f", f64(h.load_milli) / 1000))})
+	if h.cores > 0 && os_name == "windows" { // it has no load average
+		append(&out, Remote_Fact{rtr(loc, .F_Cpu), fmt.tprintf(rtr(loc, .Cores), int(h.cores))})
+	} else if h.cores > 0 do append(&out, Remote_Fact{rtr(loc, .F_Cpu), fmt.tprintf(rtr(loc, .Cores_Load), int(h.cores), fmt.tprintf("%.2f", f64(h.load_milli) / 1000))})
 	if h.mem_total > 0 {
 		v := h.mem_avail > 0 ? fmt.tprintf(rtr(loc, .Mem_Used), remote_fmt_bytes(h.mem_total - min(h.mem_avail, h.mem_total)), remote_fmt_bytes(h.mem_total)) : fmt.tprintf(rtr(loc, .Mem_Total), remote_fmt_bytes(h.mem_total))
 		append(&out, Remote_Fact{rtr(loc, .F_Memory), v})
@@ -362,6 +376,7 @@ remote_settings_refresh :: proc(app: ^App_State) {
 
 // True when the click hit a Hosts control (an open menu takes every click).
 remote_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
+	if g_rsetup.open do return remote_setup_click(app, x, y)
 	if g_rset.acc_open {
 		if g_rset.acc_host < len(g_remote.hosts) {
 			host := g_remote.hosts[g_rset.acc_host].name
@@ -380,6 +395,7 @@ remote_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		return true
 	}
 	if g_rset.menu_open {
+		if rect_contains(g_rset.setup_r, x, y) do remote_setup_open(app, g_rset.menu_host)
 		if rect_contains(g_rset.item_r, x, y) && g_rset.menu_host < len(g_remote.hosts) {
 			name := g_remote.hosts[g_rset.menu_host].name
 			if !g_rset.confirm && remote_host_session_count(name) > 0 {
@@ -406,6 +422,7 @@ remote_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 			return true
 		}
 		if g_rset.connect_r[i].w > 0 && rect_contains(g_rset.connect_r[i], x, y) {
+			if remote_host_wake(i) do return true // remote_wake.odin
 			if cn := g_remote.conns[i]; cn != nil do remote_conn_kick(cn) // retry now, not after back-off
 			return true
 		}

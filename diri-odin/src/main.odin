@@ -8113,7 +8113,7 @@ app_frame :: proc "c" (
 			case .Accounts:
 				anim |= accounts_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top) // accounts_view.odin
 			case .Hosts:
-				remote_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top)
+				anim |= remote_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // remote_settings.odin
 			case .Phone:
 				phone_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top) // phone_settings.odin
 			case .Mcp:
