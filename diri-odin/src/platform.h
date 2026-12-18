@@ -357,6 +357,7 @@ void diri_os_set_ui_zoom(float zoom);
 void diri_os_menu_set_key(int32_t key, uint32_t mods, const char *equiv, uint32_t equiv_mods, bool as_made);
 float diri_os_get_ui_zoom(void);
 float diri_os_pixel_scale(void); // device pixels per logical point, zoom included
+uint32_t diri_os_atlas_gen(void); // bumps whenever the glyph atlas is reset
 float diri_os_first_frame_ms(void);
 void diri_os_begin_titlebar_drag(void);
 /* The window's own buttons, where the app draws them (window_chrome.odin). macOS draws its own. */
