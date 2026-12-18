@@ -1446,6 +1446,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			daemon_broadcast_state(d)
 		}
 
+	case "open_browser_url": // term_browser.odin: terminal $BROWSER shim routing into Diri's browser pane
+		term_browser_handle_daemon_op(d, client_fd, obj)
+
 	case "open_tool_tab":
 		kind := strings.to_lower(strings.trim_space(json_obj_str(obj, "kind", "")), context.temp_allocator)
 		url := strings.trim_space(json_obj_str(obj, "url", ""))
@@ -1532,18 +1535,21 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			}
 		}
 		caller := json_obj_str(obj, "caller_session_id", "")
+		notify_on_completion := json_obj_bool(obj, "notify_on_completion", false) && len(caller) > 0
 		th := Store_Thread{
-			id         = new_id,
-			parent_id  = strings.clone(parent_id),
-			task_by    = strings.clone(len(caller) > 0 && caller == parent_id ? caller : ""), // group_chat.odin
-			kind       = thread_kind_parse(kind),
-			group_idx  = gidx,
-			title      = strings.clone(title),
-			named      = named,
-			cwd        = strings.clone(cwd),
-			model_id   = strings.clone(spec.id),
-			extra_args = strings.clone(open_extra),
-			updated_at = diri_now_unix(),
+			id                   = new_id,
+			parent_id            = strings.clone(parent_id),
+			task_by              = strings.clone(len(caller) > 0 && caller == parent_id ? caller : ""), // group_chat.odin
+			notify_on_completion = notify_on_completion,
+			notify_caller_id     = strings.clone(notify_on_completion ? caller : ""),
+			kind                 = thread_kind_parse(kind),
+			group_idx            = gidx,
+			title                = strings.clone(title),
+			named                = named,
+			cwd                  = strings.clone(cwd),
+			model_id             = strings.clone(spec.id),
+			extra_args           = strings.clone(open_extra),
+			updated_at           = diri_now_unix(),
 		}
 		{
 			pi := len(parent_id) > 0 ? store_find_thread(&d.state, parent_id) : -1
@@ -2220,6 +2226,59 @@ daemon_drain_job_pipes :: proc(d: ^Daemon, job: ^Daemon_Job) {
 
 RELAY_ERROR_MAX :: 600 // bytes of a child's error its parent gets; the child's own chat has the rest
 
+// Formats a concise completion notice for `diri_open_session(notify_on_completion=true)`.
+daemon_format_completion_notice :: proc(child_id, title, outcome, detail: string, allocator := context.temp_allocator) -> string {
+	sb := strings.builder_make(allocator)
+	t := strings.trim_space(title)
+	if len(t) > 0 {
+		fmt.sbprintf(&sb, `Session "%s" (%s) finished: %s.`, t, child_id, outcome)
+	} else {
+		fmt.sbprintf(&sb, `Session %s finished: %s.`, child_id, outcome)
+	}
+	if d := strings.trim_space(detail); len(d) > 0 {
+		clipped := clip_utf8(d, 240)
+		strings.write_string(&sb, "\n")
+		strings.write_string(&sb, clipped)
+	}
+	return strings.to_string(sb)
+}
+
+// Delivers a concise, idempotent completion wake-up notice back to the caller session when a child
+// launched with `notify_on_completion=true` finishes its run.
+daemon_notify_completion_on_finish :: proc(d: ^Daemon, child_id: string, stopped_by_user: bool, exit_code: i32) -> bool {
+	if d == nil || len(child_id) == 0 do return false
+	tidx := store_find_thread(&d.state, child_id)
+	if tidx < 0 do return false
+	th := &d.state.threads[tidx]
+	if !th.notify_on_completion || th.notify_completion_sent do return false
+	if len(th.notify_caller_id) == 0 || th.notify_caller_id == th.id do return false
+	if th.limit.resume_at > 0 do return false // paused on usage limit: notify once the resumed run finishes
+
+	th.notify_completion_sent = true
+
+	outcome := "completed"
+	detail := ""
+	if stopped_by_user {
+		outcome = "stopped"
+	} else if exit_code != 0 || len(strings.trim_space(th.last_error)) > 0 {
+		outcome = "failed"
+		detail = strings.clone(th.last_error, context.temp_allocator)
+	}
+	caller_id := strings.clone(th.notify_caller_id, context.temp_allocator)
+	cid := strings.clone(th.id, context.temp_allocator)
+	title := strings.clone(th.title, context.temp_allocator)
+	mid := strings.clone(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID, context.temp_allocator)
+
+	notice := daemon_format_completion_notice(cid, title, outcome, detail, context.temp_allocator)
+	// Deliver to either a terminal caller (via fam_post) or a chat caller (as an agent-only relay
+	// message that wakes the caller via daemon_relay_pump).
+	if fam_post(d, caller_id, cid, notice, .Finished) do return true
+	pidx := store_find_thread(&d.state, caller_id)
+	if pidx < 0 do return false
+	group_relay_post(d, caller_id, cid, mid, notice, .Finished, agent_only = true)
+	return true
+}
+
 // Multi-agent workflow: a finished child's reply goes into its parent's chat. Returns the child's thread
 // again, since the parent's list may have moved it.
 daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread {
@@ -2234,7 +2293,8 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 		tidx = store_find_thread(&d.state, job.thread_id)
 		th = &d.state.threads[tidx]
 		msg = &th.messages[job.msg_idx]
-	} else if relay, failed := daemon_child_reply_kind(th, job, msg); relay && !job.stopped_by_user && (len(strings.trim_space(msg.text)) > 0 || failed) {
+	} else if !(th.notify_completion_sent && th.notify_caller_id == th.parent_id) {
+		if relay, failed := daemon_child_reply_kind(th, job, msg); relay && !job.stopped_by_user && (len(strings.trim_space(msg.text)) > 0 || failed) {
 		// Untagged: only the parent's agent asked, so only it gets the reply. Nothing is drawn in the
 		// person's chat, and a turn the person ran in the child's own chat isn't sent up at all.
 		parent_id_copy := strings.clone(th.parent_id, context.temp_allocator)
@@ -2292,6 +2352,7 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 					th.parent_synced_msg_count = new_parent_len
 				}
 			}
+		}
 		}
 	}
 	th = &d.state.threads[store_find_thread(&d.state, job.thread_id)]
@@ -2362,7 +2423,10 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		th.relay_check = true // its turn ended: replies that came meanwhile go now (group_chat.odin)
 		limit_daemon_on_finish(d, th, job) // usage_limit.odin: pause or switch accounts, not an error
 		// Paused for a limit, it isn't done: whoever asked hears once, when the resumed turn ends.
-		if th.limit.resume_at == 0 do th = daemon_deliver_to_parent(d, job)
+		if th.limit.resume_at == 0 {
+			_ = daemon_notify_completion_on_finish(d, th.id, job.stopped_by_user, job.exit_code)
+			th = daemon_deliver_to_parent(d, job)
+		}
 		auto_resume_on_finish(th, job, diri_now_unix()) // auto_resume.odin: the agent was killed
 		fam_turn_finished(d, th, job) // term_family.odin: the reply, when a terminal asked for it
 		// app-server streams context and async questions (codex_server.odin); only exec needs the rollout
@@ -3031,6 +3095,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		auto_resume_tick(&d)  // auto_resume.odin
 		_ = turn_resume_daemon_tick(&d) // turn_resume.odin: bounded auto-resume after restart/OOM/update
 		fam_daemon_tick(&d) // term_family.odin: terminals as sessions
+		mcpx_proactive_refresh_tick() // mcpx_oauth.odin: proactive OAuth token background refresh
 		remote_chat_gc(d.jobs[:])
 
 		// 3b. Non-blocking reap of superseded steer child PIDs (zero zombies!)

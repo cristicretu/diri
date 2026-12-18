@@ -561,6 +561,7 @@ live_settle :: proc(d: ^Daemon, job: ^Daemon_Job, next_is_new: bool) {
 	turn_resume_on_finish(d, th.id, true)
 	// The reply is finished even though the process goes on: its parent gets it now, not when the
 	// background work ends (live_finish no longer does it).
+	_ = daemon_notify_completion_on_finish(d, th.id, job.stopped_by_user, job.exit_code)
 	th = daemon_deliver_to_parent(d, job)
 	fam_turn_finished(d, th, job)
 	th.relay_check = true // group_chat.odin

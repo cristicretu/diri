@@ -21,12 +21,32 @@ import "core:encoding/base64"
 import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:thread"
 import "../sysport/posix"
 
-MCPX_FLOW_MAX_MS :: 15 * 60 * 1000
+MCPX_FLOW_MAX_MS              :: 15 * 60 * 1000
+MCPX_REFRESH_LEAD_S            :: i64(5 * 60)      // proactively refresh when < 5 min remain
+MCPX_REFRESH_IDLE_S            :: i64(12 * 60 * 60) // periodically refresh long-idle tokens without expires_at
+MCPX_REFRESH_CHECK_INTERVAL_S  :: i64(30)          // daemon loop scan cadence
+MCPX_REFRESH_BACKOFF_MIN_S     :: i64(60)          // initial transient-error backoff (1 min)
+MCPX_REFRESH_BACKOFF_MAX_S     :: i64(30 * 60)     // capped transient-error backoff (30 min)
+
+Mcpx_Refresh_Outcome :: enum u8 {
+	Ok,
+	Not_Refreshable,
+	Transient_Error,
+	Auth_Rejected,
+}
+
+Mcpx_Refresh_State :: struct {
+	server_id:       string, // heap
+	in_flight:       bool,
+	fail_count:      int,
+	next_attempt_at: i64, // unix seconds; 0 = eligible now
+}
 
 Mcpx_Flow :: struct {
 	state:          string,
@@ -925,6 +945,61 @@ mcpx_gateway_start_from_thread :: proc() -> bool {
 	return sync.atomic_load(&g_mcpx.gw.port) != 0
 }
 
+// Pure unix expiry calculation from `expires_in` seconds; <= 0 means unknown (0).
+mcpx_compute_expires_at :: proc(now_unix, expires_in: i64) -> i64 {
+	if expires_in <= 0 || now_unix <= 0 do return 0
+	return now_unix + expires_in
+}
+
+// Parses `expires_in` whether the token endpoint returns a JSON number or numeric string.
+mcpx_parse_expires_in :: proc(o: json.Object) -> i64 {
+	if n := json_obj_i64(o, "expires_in", 0); n > 0 do return n
+	if s := strings.trim_space(json_obj_str(o, "expires_in", "")); len(s) > 0 {
+		if parsed, ok := strconv.parse_i64(s, 10); ok && parsed > 0 do return parsed
+	}
+	return 0
+}
+
+// Pure exponential backoff in seconds for transient refresh failures (60s, 120s, 240s, ..., capped at 30m).
+mcpx_refresh_backoff_s :: proc(fail_count: int) -> i64 {
+	if fail_count <= 0 do return 0
+	shift := uint(min(fail_count - 1, 5))
+	return min(MCPX_REFRESH_BACKOFF_MIN_S << shift, MCPX_REFRESH_BACKOFF_MAX_S)
+}
+
+// True when a signed-in OAuth token with a refresh token should be proactively refreshed now.
+mcpx_token_needs_proactive_refresh :: proc(t: ^Mcpx_Token, now_unix: i64) -> bool {
+	if t == nil || len(t.access) == 0 || len(t.refresh) == 0 || len(t.token_endpoint) == 0 do return false
+	if t.expires_at > 0 {
+		return t.expires_at - now_unix <= MCPX_REFRESH_LEAD_S
+	}
+	return t.refreshed_at > 0 && now_unix - t.refreshed_at >= MCPX_REFRESH_IDLE_S
+}
+
+// True when a server is not currently refreshing, past any backoff window, and due for proactive refresh.
+mcpx_refresh_due :: proc(st: ^Mcpx_Refresh_State, t: ^Mcpx_Token, now_unix: i64) -> bool {
+	if st != nil {
+		if st.in_flight do return false
+		if st.next_attempt_at > 0 && now_unix < st.next_attempt_at do return false
+	}
+	return mcpx_token_needs_proactive_refresh(t, now_unix)
+}
+
+mcpx_refresh_state_for_locked :: proc(s: ^Mcpx_Service, id: string, create := false) -> ^Mcpx_Refresh_State {
+	for &rs in s.refresh_states do if rs.server_id == id do return &rs
+	if !create do return nil
+	append(&s.refresh_states, Mcpx_Refresh_State{server_id = strings.clone(id, runtime.heap_allocator())})
+	return &s.refresh_states[len(s.refresh_states) - 1]
+}
+
+mcpx_refresh_state_clear_locked :: proc(s: ^Mcpx_Service, id: string) {
+	for &rs, i in s.refresh_states do if rs.server_id == id {
+		delete(rs.server_id, runtime.heap_allocator())
+		ordered_remove(&s.refresh_states, i)
+		return
+	}
+}
+
 @(private = "file")
 store_tokens :: proc(id: string, body: string, f: ^Mcpx_Flow = nil, keep_refresh := "") -> bool {
 	s := &g_mcpx
@@ -933,6 +1008,7 @@ store_tokens :: proc(id: string, body: string, f: ^Mcpx_Flow = nil, keep_refresh
 	if err != .None || !ok do return false
 	access := json_obj_str(o, "access_token")
 	if len(access) == 0 do return false
+	now := diri_now_unix()
 	sync.mutex_lock(&s.mu)
 	defer sync.mutex_unlock(&s.mu)
 	if mcpx_find(&s.cfg, id) == nil do return false // removed while signing in
@@ -941,8 +1017,9 @@ store_tokens :: proc(id: string, body: string, f: ^Mcpx_Flow = nil, keep_refresh
 	replace_str(&t.access, access)
 	refresh := json_obj_str(o, "refresh_token")
 	replace_str(&t.refresh, len(refresh) > 0 ? refresh : keep_refresh)
-	exp := json_obj_i64(o, "expires_in")
-	t.expires_at = exp > 0 ? diri_now_unix() + exp : 0
+	exp := mcpx_parse_expires_in(o)
+	t.expires_at = mcpx_compute_expires_at(now, exp)
+	t.refreshed_at = now
 	if sc := json_obj_str(o, "scope"); len(sc) > 0 do replace_str(&t.scope, sc)
 	if f != nil {
 		replace_str(&t.token_endpoint, f.token_endpoint)
@@ -951,6 +1028,7 @@ store_tokens :: proc(id: string, body: string, f: ^Mcpx_Flow = nil, keep_refresh
 		replace_str(&t.resource, f.resource)
 		if len(t.scope) == 0 do replace_str(&t.scope, f.scope)
 	}
+	mcpx_refresh_state_clear_locked(s, id)
 	_ = mcpx_secrets_save(s.dir, &s.secrets)
 	return true
 }
@@ -1074,8 +1152,8 @@ page_continue :: proc(title, line, next_name, next_url: string) -> string {
 	)
 }
 
-// Step 5. True when there is a fresh token now (refreshed here, or just before by another thread).
-mcpx_oauth_refresh :: proc(id: string) -> bool {
+// Step 5. Refreshes an OAuth token via its refresh_token (serialized by g_refresh_mu). Never logs tokens.
+mcpx_oauth_refresh_ex :: proc(id: string) -> Mcpx_Refresh_Outcome {
 	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
 	s := &g_mcpx
 	sync.mutex_guard(&g_refresh_mu)
@@ -1083,11 +1161,11 @@ mcpx_oauth_refresh :: proc(id: string) -> bool {
 	sec := mcpx_secret_for(&s.secrets, id)
 	if sec == nil || len(sec.token.refresh) == 0 || len(sec.token.token_endpoint) == 0 {
 		sync.mutex_unlock(&s.mu)
-		return false
+		return .Not_Refreshable
 	}
 	t := mcpx_token_clone(sec.token, context.temp_allocator)
 	sync.mutex_unlock(&s.mu)
-	if sync.atomic_load(&g_refresh_fresh) == id_hash(id) && dterm_now_ms() - sync.atomic_load(&g_refresh_at) < 10_000 do return true
+	if sync.atomic_load(&g_refresh_fresh) == id_hash(id) && dterm_now_ms() - sync.atomic_load(&g_refresh_at) < 10_000 do return .Ok
 	body := mcpx_form(
 		"grant_type", "refresh_token",
 		"refresh_token", t.refresh,
@@ -1100,20 +1178,94 @@ mcpx_oauth_refresh :: proc(id: string) -> bool {
 	if r.status == 200 && store_tokens(id, r.body, nil, t.refresh) {
 		sync.atomic_store(&g_refresh_fresh, id_hash(id))
 		sync.atomic_store(&g_refresh_at, dterm_now_ms())
-		return true
+		return .Ok
 	}
 	if r.status >= 400 && r.status < 500 {
-		// The refresh token is no good: the next request asks for a sign-in.
+		// The refresh token is no good: clear tokens and ask for sign-in again.
 		sync.mutex_lock(&s.mu)
 		if sec2 := mcpx_secret_for(&s.secrets, id); sec2 != nil {
 			replace_str(&sec2.token.access, "")
 			replace_str(&sec2.token.refresh, "")
+			sec2.token.expires_at = 0
 			_ = mcpx_secrets_save(s.dir, &s.secrets)
 		}
 		sync.mutex_unlock(&s.mu)
+		if up := mcpx_up_for(id); up != nil do mcpx_up_set_status(up, .Sign_In, "Sign-in expired.")
 		mcpx_changed()
+		return .Auth_Rejected
 	}
-	return false
+	return .Transient_Error
+}
+
+// Step 5. True when there is a fresh token now (refreshed here, or just before by another thread).
+mcpx_oauth_refresh :: proc(id: string) -> bool {
+	return mcpx_oauth_refresh_ex(id) == .Ok
+}
+
+// Updates per-server proactive refresh state & transient backoff after a background attempt.
+mcpx_refresh_record_outcome :: proc(id: string, outcome: Mcpx_Refresh_Outcome, now_unix: i64) {
+	context.allocator = runtime.heap_allocator()
+	s := &g_mcpx
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+	switch outcome {
+	case .Ok, .Auth_Rejected, .Not_Refreshable:
+		mcpx_refresh_state_clear_locked(s, id)
+	case .Transient_Error:
+		rs := mcpx_refresh_state_for_locked(s, id, true)
+		rs.in_flight = false
+		rs.fail_count += 1
+		rs.next_attempt_at = now_unix + mcpx_refresh_backoff_s(rs.fail_count)
+	}
+}
+
+// Collects enabled OAuth servers due for proactive background refresh and marks them in-flight.
+mcpx_collect_proactive_refreshes :: proc(now_unix: i64, allocator := context.temp_allocator) -> []string {
+	context.allocator = runtime.heap_allocator()
+	s := &g_mcpx
+	out := make([dynamic]string, 0, 4, allocator)
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+	for &srv in s.cfg.servers {
+		if !srv.enabled || srv.auth != .OAuth || len(srv.url) == 0 do continue
+		sec := mcpx_secret_for(&s.secrets, srv.id)
+		if sec == nil do continue
+		rs := mcpx_refresh_state_for_locked(s, srv.id, false)
+		if !mcpx_refresh_due(rs, &sec.token, now_unix) do continue
+		rs = mcpx_refresh_state_for_locked(s, srv.id, true)
+		rs.in_flight = true
+		append(&out, strings.clone(srv.id, allocator))
+	}
+	return out[:]
+}
+
+@(private = "file")
+proactive_refresh_thread :: proc(id: string) {
+	context = runtime.default_context()
+	defer {
+		delete(id)
+		free_all(context.temp_allocator)
+	}
+	outcome := mcpx_oauth_refresh_ex(id)
+	mcpx_refresh_record_outcome(id, outcome, diri_now_unix())
+}
+
+// Lightweight background check called from the daemon loop (throttled to MCPX_REFRESH_CHECK_INTERVAL_S).
+// Zero work when mcpx is not loaded or no servers are due.
+mcpx_proactive_refresh_tick :: proc(now_unix: i64 = 0) {
+	s := &g_mcpx
+	if !s.loaded do return
+	now := now_unix > 0 ? now_unix : diri_now_unix()
+	if s.last_refresh_scan > 0 && now - s.last_refresh_scan < MCPX_REFRESH_CHECK_INTERVAL_S do return
+	s.last_refresh_scan = now
+	due := mcpx_collect_proactive_refreshes(now, context.temp_allocator)
+	for id in due {
+		cid := strings.clone(id, runtime.heap_allocator())
+		if thread.create_and_start_with_poly_data(cid, proactive_refresh_thread, self_cleanup = true) == nil {
+			delete(cid, runtime.heap_allocator())
+			mcpx_refresh_record_outcome(id, .Transient_Error, now)
+		}
+	}
 }
 
 // The server whose token was refreshed in the last few seconds: a second request that got the
