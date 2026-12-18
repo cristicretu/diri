@@ -2547,7 +2547,9 @@ mcp_diri_run_stdio :: proc(sock_path: string) -> int {
 	defer delete(rx_buf)
 	tmp: [4096]u8
 
-	stdin_fd := [1]i32{0}
+	stdin_fd := [1]i32{diri_stdio_fd(0)} // not 0 on Windows (daemon_win32.c)
+	g_mcp_stdout_fd = diri_stdio_fd(1)
+	if stdin_fd[0] < 0 || g_mcp_stdout_fd < 0 do return 1
 	ready := [1]u8{0}
 
 	for {
@@ -2556,7 +2558,7 @@ mcp_diri_run_stdio :: proc(sock_path: string) -> int {
 			continue
 		}
 		// Read once per poll wakeup so blocking stdin never stalls between messages
-		n := diri_fd_read_nonblock(0, raw_data(tmp[:]), i32(len(tmp)))
+		n := diri_fd_read_nonblock(stdin_fd[0], raw_data(tmp[:]), i32(len(tmp)))
 		if n < 0 {
 			// EOF on stdin -> process any trailing partial line and exit cleanly
 			if len(rx_buf) > 0 {

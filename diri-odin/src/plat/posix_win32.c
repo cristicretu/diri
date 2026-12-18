@@ -721,6 +721,15 @@ int32_t win_start(const WinStart *s) {
         }
         prog = *argv;
     }
+    if (s->env_default) {
+        for (const char *const *e = s->env_default; *e; e++) {
+            wchar_t *w = win_wide(*e), *eq = wcschr(w + 1, '=');
+            env[env_n] = NULL;
+            if (eq) { *eq = 0; bool have = env_find((const wchar_t *const *)env, w) != NULL; *eq = '=';
+                      if (!have) { env_set(&env, &env_n, w, false); continue; } }
+            free(w);
+        }
+    }
     env[env_n] = NULL;
     int32_t pid = -1;
     wchar_t exe[4096], script[4096];

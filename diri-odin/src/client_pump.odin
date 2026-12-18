@@ -137,4 +137,14 @@ test_fast_delta_and_amortized_append_parity :: proc(t: ^testing.T) {
 	th.messages[1].text = strings.clone("replaced:")
 	testing.expect(t, daemon_client_apply_line(&c, `{"ev":"delta","thread_id":"t-stream","msg_idx":1,"text":"ok"}`))
 	testing.expect_value(t, th.messages[1].text, "replaced:ok")
+
+	// 4. Text set some other way before every delta: the buffer is sized from the text, so it never
+	// doubles a buffer it no longer has (that grew without bound and crashed on a long turn).
+	for i in 0 ..< 64 {
+		delete(th.messages[1].text)
+		th.messages[1].text = strings.clone("step")
+		testing.expect(t, daemon_client_apply_line(&c, `{"ev":"delta","thread_id":"t-stream","msg_idx":1,"text":"!"}`))
+	}
+	testing.expect_value(t, th.messages[1].text, "step!")
+	testing.expect(t, th.messages[1].stream_buf_cap <= 256)
 }

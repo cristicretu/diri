@@ -38,7 +38,7 @@ dlog_as :: proc(who: string, format: string, args: ..any) {
 	ts: [32]u8
 	n := diri_log_timestamp(&ts[0], i32(len(ts)))
 	line := fmt.tprintf("%s %s[%d]: %s\n", string(ts[:n]), who, diri_getpid(), fmt.tprintf(format, ..args))
-	diri_fd_write_all(2, raw_data(line), i32(len(line)))
+	diri_fd_write_all(diri_stdio_fd(2), raw_data(line), i32(len(line))) // stderr is the log file; not "2" on Windows
 }
 
 dlog :: proc(format: string, args: ..any) {

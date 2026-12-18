@@ -153,6 +153,9 @@ void diri_fd_close(int32_t fd) {
     if (fd >= 0) close(fd);
 }
 
+// The process's stdin (0), stdout (1) or stderr (2) as a descriptor the fd calls take. daemon_win32.c differs.
+int32_t diri_stdio_fd(int32_t which) { return which >= 0 && which <= 2 ? which : -1; }
+
 // Returns >0 bytes read, 0 if EAGAIN/would-block, -1 on EOF or fatal error.
 int32_t diri_fd_read_nonblock(int32_t fd, uint8_t *buf, int32_t cap) {
     if (fd < 0 || !buf || cap <= 0) return -1;

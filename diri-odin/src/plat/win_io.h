@@ -47,6 +47,7 @@ typedef struct {
     HANDLE in, out, err;
     void *pty;           // HPCON
     bool detached, own;  // own: kept for win_proc_wait and win_proc_kill_tree, ends with us
+    const char *const *env_default; // NAME=VALUE added only when the environment has no NAME
 } WinStart;
 int32_t win_start(const WinStart *s);
 int32_t win_proc_wait(int32_t pid, int32_t wait_ms, int32_t *exit_code); // 1 ended, 0 running, -1 not ours
