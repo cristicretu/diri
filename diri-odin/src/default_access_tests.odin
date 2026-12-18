@@ -456,3 +456,41 @@ test_default_access_cmd_t_picks_survive :: proc(t: ^testing.T) {
 		testing.expect_value(t, n.state.threads[ni].model_id, th.model_id)
 	}
 }
+
+// A follow-up runs in the worktree the chat started in, not the project's main checkout.
+@(test)
+test_followup_sends_the_chats_own_folder :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // g_perm_ui, as above
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	dir := da_dir("followup")
+	defer os.remove_all(dir)
+	wt := fmt.tprintf("%s/wt", dir)
+	_ = os.make_directory_all(wt)
+
+	app := new(App_State)
+	defer free(app)
+	app.locale = .EN
+	app.notes_hydrated = true
+	app.active_agent, app.prev_active_agent = -1, -1
+	app.split_vis.resizing_div = -1
+	defer daemon_client_destroy(&app.client)
+	daemon_client_init(&app.client, "", "", "")
+	fds: [2]posix.FD
+	testing.expect(t, posix.pipe(&fds) == .OK)
+	defer posix.close(fds[0])
+	app.client.fd = i32(fds[1])
+	_ = posix.fcntl(fds[0], .SETFL, posix.fcntl(fds[0], .GETFL) | posix.O_NONBLOCK)
+	_ = daemon_client_apply_line(&app.client, fmt.tprintf(
+		`{{"ev":"state","state":{{"version":1,"prefs":{{"onboarding_completed":true}},"groups":[{{"name":"proj","path":"%s"}}],"threads":[{{"id":"t-wt","group_idx":0,"title":"One","cwd":"%s","model_id":"claude-opus-5-5","last_provider":"claude","running":false,"updated_at":%d,"messages":[{{"from_user":true,"text":"first","steps":[]}},{{"from_user":false,"text":"done","steps":[]}}]}}]}}}}`,
+		dir, wt, diri_now_unix()))
+	sync_app_from_daemon(app)
+	app.active_agent = find_agent_idx_by_id(app, "t-wt")
+	if !testing.expect(t, app.active_agent >= 0, "chat loaded") do return
+	_ = field_append_text(&app.composer_field, "again", true)
+	submit_prompt(app, field_str(&app.composer_field))
+	buf: [16384]u8
+	n := posix.read(fds[0], raw_data(buf[:]), len(buf))
+	sent := n > 0 ? string(buf[:n]) : ""
+	testing.expectf(t, strings.contains(sent, `"op":"send"`) && strings.contains(sent, fmt.tprintf(`"cwd":"%s"`, wt)), "sent: %s", sent)
+}

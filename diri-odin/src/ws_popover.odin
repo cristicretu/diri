@@ -365,6 +365,7 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 		draw_text_ellipsized(dl, "Changes", ch_r.x + 28, ch_r, 70, 12.5, th.text_secondary, .Regular)
 		basis_buf: [120]u8
 		basis := wi.changes_vs_base ? fmt.bprintf(basis_buf[:], "vs %s", string(wi.base_buf[:wi.base_len])) : "uncommitted"
+		if wi.session_only do basis = "in this session"
 		if wi.pr_only do basis = fmt.bprintf(basis_buf[:], "in PR · vs %s", string(wi.base_buf[:wi.base_len]))
 		if wi.untracked > 0 {
 			ub: [160]u8

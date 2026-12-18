@@ -68,7 +68,7 @@ toolbar_git :: proc(app: ^App_State) -> Toolbar_Git {
 		add = wi.additions,
 		del = wi.deletions,
 		pr = wi.has_pr ? wi.pr_number : 0,
-		failed = wi.pr_checks_failed > 0,
+		failed = wi.pr_checks_failed > 0 && (wi.pr_state == .Open || wi.pr_state == .Draft), // history once merged
 	}
 }
 
