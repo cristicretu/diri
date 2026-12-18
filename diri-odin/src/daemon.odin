@@ -2960,7 +2960,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			nfds += 1
 		}
 
-		timeout_ms: i32 = (len(d.jobs) > 0 || len(d.title_jobs) > 0 || len(d.events.pending_debounces) > 0) ? 25 : 250
+		timeout_ms: i32 = (len(d.jobs) > 0 || len(d.title_jobs) > 0 || len(d.events.pending_debounces) > 0 || len(d.schedules.gates) > 0) ? 25 : 250
 		if out_pending do timeout_ms = 250 // POLLOUT wakes the loop when a lagging client can take more
 		daemon_out_poll(&d, poll_fds[:nfds], c_start, timeout_ms, poll_ready[:nfds]) // daemon_out.odin
 
