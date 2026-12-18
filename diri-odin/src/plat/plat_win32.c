@@ -27,6 +27,7 @@ void *gfx_wait_handle(void);
 void gfx_took_slot(void);
 bool gfx_slot_ready(void);
 void gfx_slot_give_up(void);
+bool gfx_promote(void); // swaps in the background hardware device once ready
 extern int32_t g_plat_display_hz;    // plat_common.c
 extern double g_plat_frame_wait_ms;
 
@@ -246,6 +247,16 @@ static HRESULT STDMETHODCALLTYPE dt_drop(IDropTarget *t, IDataObject *d, DWORD k
 }
 static IDropTargetVtbl g_drop_vtbl = {dt_query, dt_ref, dt_ref, dt_enter, dt_over, dt_leave, dt_drop};
 static IDropTarget g_drop_target = {&g_drop_vtbl};
+static bool g_ole_ready;
+
+// COM/OLE and drag-drop are not needed before the window is shown; deferring them keeps ole32.dll
+// and STA startup off the launch critical path.
+static void ole_init(void) {
+    if (g_ole_ready) return;
+    g_ole_ready = true;
+    OleInitialize(NULL);
+    if (g_hwnd) RegisterDragDrop(g_hwnd, &g_drop_target);
+}
 
 // ── Files to pick, links, notices ────────────────────────────────────────────
 
@@ -256,6 +267,7 @@ void win_open_url(const char *url) {
 }
 
 int32_t win_pick(bool folder, char *out, int32_t cap) {
+    ole_init();
     IFileOpenDialog *d = NULL;
     IShellItemArray *items = NULL;
     int32_t n = 0;
@@ -793,7 +805,6 @@ static BOOL CALLBACK screen_add(HMONITOR mon, HDC dc, RECT *r, LPARAM arg) {
 
 void win_run(const char *title, int32_t w, int32_t h) {
     g_wake = CreateEventW(NULL, FALSE, FALSE, NULL);
-    OleInitialize(NULL);
     HINSTANCE self = GetModuleHandleW(NULL);
     g_device_scale = (float)GetDpiForSystem() / 96.0f;
     WNDCLASSEXW c = {.cbSize = sizeof c, .style = CS_HREDRAW | CS_VREDRAW, .lpfnWndProc = proc, .hInstance = self, .hIcon = app_icon(), .hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW), .lpszClassName = L"DiriOdin"};
@@ -814,7 +825,6 @@ void win_run(const char *title, int32_t w, int32_t h) {
     g_device_scale = (float)GetDpiForWindow(g_hwnd) / 96.0f;
     plat_set_scale(g_device_scale);
     SetWindowPos(g_hwnd, NULL, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); // the strip becomes ours
-    RegisterDragDrop(g_hwnd, &g_drop_target);
     win_system_dark();
     if (zoomed) g_maximized = true;
     read_refresh(true);
@@ -850,9 +860,10 @@ void win_run(const char *title, int32_t w, int32_t h) {
         GetWindowRect(g_hwnd, &at);
         if (memcmp(&at, &seen, sizeof at) != 0) { seen = at; save_at = plat_now_ms() + 600; }
         double wait = 0;
-        bool due = plat_tick(&wait);
+        bool promoted = gfx_promote();
+        bool due = plat_tick(&wait) || promoted;
         double now = plat_now_ms();
-        if (due && now - last < g_gfx_min_frame_ms) { due = false; wait = g_gfx_min_frame_ms - (now - last); }
+        if (due && !promoted && now - last < g_gfx_min_frame_ms) { due = false; wait = g_gfx_min_frame_ms - (now - last); }
         // A frame is due, but the screen hasn't taken the last one: wait for its room with the
         // messages, not inside gfx_frame where typing and clicks would queue behind it.
         HANDLE slot = NULL;
@@ -871,6 +882,7 @@ void win_run(const char *title, int32_t w, int32_t h) {
             ime_spot();
             continue;
         }
+        if (!g_ole_ready && !slot) { ole_init(); continue; }
         if (save_at) {
             if (now >= save_at) { save_at = 0; save_frame(); }
             else if (wait < 0 || save_at - now < wait) wait = save_at - now;
@@ -889,9 +901,9 @@ void win_run(const char *title, int32_t w, int32_t h) {
     }
     if (timer) CloseHandle(timer);
     save_frame();
-    notice_gone();
+    if (g_notice_msg) notice_gone();
     plat_will_quit();
-    RevokeDragDrop(g_hwnd);
+    if (g_ole_ready) RevokeDragDrop(g_hwnd);
     DestroyWindow(g_hwnd);
     ExitProcess(0);
 }
