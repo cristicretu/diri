@@ -28,5 +28,5 @@ Wl_Choices :: struct {
 }
 
 wl_choices_default :: proc() -> Wl_Choices {
-	return Wl_Choices{mode = .Auto, custom_idx = -1, import_on = {.Diri1 = true, .History = true, .Herdr = true}}
+	return Wl_Choices{mode = .Auto, custom_idx = -1, import_on = {.Diri1 = true, .History = true, .Herdr = true, .Rex = true}}
 }

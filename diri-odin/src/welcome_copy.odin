@@ -26,12 +26,14 @@ WL_S :: enum {
 	Src_Diri1,
 	Src_History,
 	Src_Herdr,
+	Src_Rex,
 	Diri1_Detail,       // "%d sessions in %d projects"
 	Diri1_Hosts,        // "%d hosts"
 	Diri1_Notes,        // "%d notes"
 	History_Detail,     // "%d projects from %d conversations"
 	History_Note,
 	Herdr_Detail,       // "%d panes in %d workspaces"
+	Rex_Detail,         // "%d panes in %d sessions"
 	Backup_Choose,
 	Backup_Restore,
 	Backup_Restoring,
@@ -137,6 +139,7 @@ WL_S :: enum {
 	M_Settings,
 	M_Ev_Reply,
 	M_Row_Mobile,
+	M_Row_Rex,
 	Import_No_Room, // diri1_rows.odin: %d sessions
 }
 
@@ -154,12 +157,14 @@ WL_COPY_EN :: T{
 	.Src_Diri1 = "Diri 1.0",
 	.Src_History = "Claude Code, Codex and Pi",
 	.Src_Herdr = "herdr",
+	.Src_Rex = "Rex",
 	.Diri1_Detail = "%d sessions in %d projects",
 	.Diri1_Hosts = "%d hosts",
 	.Diri1_Notes = "%d notes",
 	.History_Detail = "%d projects from %d conversations",
 	.History_Note = "Old conversations stay searchable with ⌘K.",
 	.Herdr_Detail = "%d panes in %d workspaces",
+	.Rex_Detail = "%d panes in %d sessions",
 	.Backup_Choose = "Restore from backup…",
 	.Backup_Restore = "Restore backup",
 	.Backup_Restoring = "Restoring…",
@@ -270,6 +275,7 @@ WL_COPY_EN :: T{
 	.Count_Convs = "%d conversations",
 	.Count_Panes = "%d panes",
 	.M_Row_Mobile = "Offline mode",
+	.M_Row_Rex = "Auth middleware",
 	.Your_Theme = "Your theme",
 	.Import_Running = "Importing…",
 	.Import_Finished = "Import finished",
@@ -288,12 +294,14 @@ WL_COPY_ES :: T{
 	.Src_Diri1 = "Diri 1.0",
 	.Src_History = "Claude Code, Codex y Pi",
 	.Src_Herdr = "herdr",
+	.Src_Rex = "Rex",
 	.Diri1_Detail = "%d sesiones en %d proyectos",
 	.Diri1_Hosts = "%d hosts",
 	.Diri1_Notes = "%d notas",
 	.History_Detail = "%d proyectos de %d conversaciones",
 	.History_Note = "Las conversaciones antiguas se pueden buscar con ⌘K.",
 	.Herdr_Detail = "%d paneles en %d espacios",
+	.Rex_Detail = "%d paneles en %d sesiones",
 	.Backup_Choose = "Restaurar desde copia…",
 	.Backup_Restore = "Restaurar copia",
 	.Backup_Restoring = "Restaurando…",
@@ -404,6 +412,7 @@ WL_COPY_ES :: T{
 	.Count_Convs = "%d conversaciones",
 	.Count_Panes = "%d paneles",
 	.M_Row_Mobile = "Modo sin conexión",
+	.M_Row_Rex = "Middleware de auth",
 	.Your_Theme = "Tu tema",
 	.Import_Running = "Importando…",
 	.Import_Finished = "Importación terminada",
@@ -422,12 +431,14 @@ WL_COPY_ZH :: T{
 	.Src_Diri1 = "Diri 1.0",
 	.Src_History = "Claude Code、Codex 和 Pi",
 	.Src_Herdr = "herdr",
+	.Src_Rex = "Rex",
 	.Diri1_Detail = "%d 个项目中的 %d 个会话",
 	.Diri1_Hosts = "%d 台主机",
 	.Diri1_Notes = "%d 条笔记",
 	.History_Detail = "来自 %d 次对话的 %d 个项目",
 	.History_Note = "旧对话可以用 ⌘K 搜索。",
 	.Herdr_Detail = "%d 个工作区中的 %d 个窗格",
+	.Rex_Detail = "%d 个会话中的 %d 个窗格",
 	.Backup_Choose = "从备份恢复…",
 	.Backup_Restore = "恢复备份",
 	.Backup_Restoring = "正在恢复…",
@@ -538,6 +549,7 @@ WL_COPY_ZH :: T{
 	.Count_Convs = "%d 次对话",
 	.Count_Panes = "%d 个窗格",
 	.M_Row_Mobile = "离线模式",
+	.M_Row_Rex = "认证中间件",
 	.Your_Theme = "你的主题",
 	.Import_Running = "正在导入…",
 	.Import_Finished = "导入完成",
@@ -557,5 +569,5 @@ wl_t :: #force_inline proc(s: WL_S) -> string {
 // Chinese puts the counts in the other order for a few templates.
 wl_counts_swapped :: proc(s: WL_S) -> bool {
 	if wl.choices.locale != .ZH do return false
-	return s == .Diri1_Detail || s == .History_Detail || s == .Herdr_Detail
+	return s == .Diri1_Detail || s == .History_Detail || s == .Herdr_Detail || s == .Rex_Detail
 }

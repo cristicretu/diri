@@ -569,6 +569,7 @@ wl_scene_import :: proc(m: ^Wl_Mock, tt: f32) {
 		add(&rs, on[.Diri1] && wl_plan_found(&wl.plan, .Diri1), &k, tt, "api", .Codex, wl_t(.M_Row_Docs), "1h")
 		add(&rs, on[.History] && wl_plan_found(&wl.plan, .History), &k, tt, "mobile", .Claude, wl_t(.M_Row_Mobile), "2d")
 		add(&rs, on[.Herdr] && wl_plan_found(&wl.plan, .Herdr), &k, tt, "docs", .Terminal, "npm run docs", "4d")
+		add(&rs, on[.Rex] && wl_plan_found(&wl.plan, .Rex), &k, tt, "worker", .Claude, wl_t(.M_Row_Rex), "5m")
 	}
 	wl_mock_sidebar(m, &rs)
 	wl_home_view(m, "", 0, false)
