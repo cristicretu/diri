@@ -322,6 +322,7 @@ user_fold_reveal :: proc(live: ^Store_Thread, mi: int) -> bool {
 		if h.mi != mi || h.f.open || mi >= len(live.messages) || live.messages[mi].user_open do continue
 		live.messages[mi].user_open = true
 		live.messages[mi].fold = {}
+		chat_height_ui_rev_bump()
 		return true
 	}
 	return false

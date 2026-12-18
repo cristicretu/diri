@@ -69,8 +69,11 @@ Sched_UI :: struct {
 	using view:  Sched_View, // sched_page.odin
 
 	// Composer (opt-in: Return sends normally unless armed via the chip or ⌘K "Schedule a task")
-	det_hash:    u64,
-	det:         Sched_Detect,
+	det_hash:     u64,
+	det_text_gen: u64,
+	det_has_gen:  bool,
+	det_in_chat:  bool,
+	det:          Sched_Detect,
 	det_text:    [4096]u8,
 	det_len:     int,
 	armed:       bool,
@@ -243,7 +246,7 @@ sched_composer_ctx :: proc(app: ^App_State) -> u64 {
 sched_composer_sync_armed :: proc(app: ^App_State) {
 	u := &g_sched_ui
 	if !u.armed do return
-	if len(strings.trim_space(sched_composer_text(app))) == 0 || sched_composer_ctx(app) != u.armed_ctx {
+	if len(strings.trim_left_space(sched_composer_text(app))) == 0 || sched_composer_ctx(app) != u.armed_ctx {
 		u.armed = false
 	}
 }
@@ -264,6 +267,20 @@ sched_composer_detect :: proc(app: ^App_State) -> ^Sched_Detect {
 	sched_composer_sync_armed(app)
 	text := sched_composer_text(app)
 	in_chat := app.active_agent >= 0 && app_active_store_thread(app) != nil
+	if ca := composer_text_analysis_for_field(&app.composer_field, text); ca != nil {
+		if u.det_has_gen && u.det_text_gen == ca.text_gen && u.det_in_chat == in_chat {
+			return u.det.ok ? &u.det : nil
+		}
+		u.det_has_gen = true
+		u.det_text_gen = ca.text_gen
+		u.det_in_chat = in_chat
+		u.det = sched_detect(text, diri_now_unix(), SCHED_LOCAL_ZONE, in_chat)
+		// The task points into the text: keep a copy that survives this frame.
+		u.det_len = set_buf(u.det_text[:], u.det.task)
+		u.det.task = ""
+		return u.det.ok ? &u.det : nil
+	}
+	u.det_has_gen = false
 	h := hash.fnv64a(transmute([]u8)text) ~ (in_chat ? 0x9e3779b97f4a7c15 : 0)
 	if h != u.det_hash {
 		u.det_hash = h
@@ -278,7 +295,7 @@ sched_composer_detect :: proc(app: ^App_State) -> ^Sched_Detect {
 
 // True only when the user explicitly opted in to scheduling this draft and the words parse.
 sched_composer_is_armed :: proc(app: ^App_State) -> bool {
-	if g_sched_ui.page != .None do return false
+	if !g_sched_ui.armed || g_sched_ui.page != .None do return false
 	return sched_composer_detect(app) != nil && g_sched_ui.armed
 }
 

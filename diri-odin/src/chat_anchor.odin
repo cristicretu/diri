@@ -123,6 +123,7 @@ Chat_Lay :: struct {
 	sm:          Size_Metrics,
 	split:       bool,
 	reply_inset: f32, // chat_column.odin
+	table_wide:  Words_Wide, // words_table_scroll.odin
 }
 
 // What the main chat knows about a message before laying it out (msg_header.odin, group_chat.odin).
@@ -146,20 +147,21 @@ chat_msg_look :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat_L
 msg_look :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat_Lay, grp_live: int) -> (k: Chat_Msg_Look) {
 	m := &live.messages[mi]
 	last := mi == len(live.messages) - 1
+	vis_rev := visual_state_rev()
 	if cl.split {
 		k.live = live.running && last
-		k.key = chat_msg_height_key(m, cl.w, cl.sm.body_pt, k.live, false, cl.reply_inset)
-		k.key = setup_cards_height_key(k.key, live, mi) // setup_card.odin
+		k.key = chat_msg_height_key_cached(cl.cache, mi, m, cl.w, cl.sm.body_pt, k.live, false, cl.reply_inset, vis_rev)
+		if len(live.setup_cards) > 0 do k.key = setup_cards_height_key(k.key, live, mi) // setup_card.odin
 		return
 	}
 	k.live = mi == grp_live
-	k.key = chat_msg_height_key(m, cl.w, cl.sm.body_pt, k.live, len(m.steps) > 0 && msg_steps_is_open(m, k.live), cl.reply_inset)
+	k.key = chat_msg_height_key_cached(cl.cache, mi, m, cl.w, cl.sm.body_pt, k.live, len(m.steps) > 0 && msg_steps_is_open(m, k.live), cl.reply_inset, vis_rev)
 	k.key = group_height_salt(k.key, app, m, k.live && !last)
 	k.head = m.from_user ? Reply_Head.First : reply_head_kind(live.messages[:], mi, live.model_id)
 	k.ends = m.from_user ? true : reply_run_ends(live.messages[:], mi, live.id, live.model_id, grp_live)
 	if !m.from_user do k.key = reply_meta_key(reply_head_key(k.key, k.head), k.ends)
-	k.key = subagents_height_key(k.key, live.id, mi)
-	k.key = setup_cards_height_key(k.key, live, mi) // setup_card.odin
+	if len(g_subagents.msgs) > 0 do k.key = subagents_height_key(k.key, live.id, mi)
+	if len(live.setup_cards) > 0 do k.key = setup_cards_height_key(k.key, live, mi) // setup_card.odin
 	return
 }
 
@@ -181,8 +183,8 @@ chat_msg_height :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat
 
 // ── Placing ──────────────────────────────────────────────────────────────────
 
-chat_lay :: proc(c: ^Chat_Height_Cache, w: f32, sm: Size_Metrics, split: bool, reply_inset: f32 = 0) -> Chat_Lay {
-	return {cache = c, w = w, sm = sm, split = split, reply_inset = reply_inset}
+chat_lay :: proc(c: ^Chat_Height_Cache, w: f32, sm: Size_Metrics, split: bool, reply_inset: f32 = 0, table_wide: Words_Wide = {}) -> Chat_Lay {
+	return {cache = c, w = w, sm = sm, split = split, reply_inset = reply_inset, table_wide = table_wide}
 }
 
 // An image came in: the messages that had one missing are measured again, so this frame is placed with
@@ -203,6 +205,7 @@ chat_images_arrived :: proc(app: ^App_State, live: ^Store_Thread, cl: ^Chat_Lay,
 		e := chat_msg_height(app, live, i, cl, grp_live, th)
 		if sel != nil && y <= 0 && e.key == was.key do words_sel_shift(sel, e.total_h - was.total_h)
 	}
+	if any do c.fast.valid = false
 	return
 }
 
@@ -217,7 +220,7 @@ chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^
 	}
 	arrived := live != nil && chat_images_arrived(app, live, cl, sa, sel, th)
 	if measure || arrived || sa.content_h <= 1.0 || c.laid_w != cl.w || c.laid_sm != cl.sm {
-		sa.content_h = measure_chat_content_height(app, a, live, cl.w, cl.sm, th, cl.split, cl.reply_inset, c)
+		sa.content_h = measure_chat_content_height(app, a, live, cl.w, cl.sm, th, cl.split, cl.reply_inset, c, cl.table_wide)
 		c.laid_w, c.laid_sm = cl.w, cl.sm
 	}
 	max_off := max(0.0, sa.content_h - vp_h)
@@ -246,8 +249,17 @@ chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^
 	chat_open_reach(live, mi)
 	y := (cl.split ? f32(16.0) : 18.0) + room
 	grp_live := cl.split ? -1 : group_live_idx(live)
-	for i in chat_from(live) ..< mi do y += chat_msg_height(app, live, i, cl, grp_live, th).total_h
-	e := chat_msg_height(app, live, mi, cl, grp_live, th)
+	from := chat_from(live)
+	e: Chat_Height_Entry
+	if !cl.split && !live.running && sub_dock_pad(live) == 0 &&
+	   chat_height_cache_fast_ok(c, from, len(live.messages), cl.w, cl.reply_inset, cl.sm, c.fast.find_room, cl.table_wide, app.size_tier, app.locale, privacy_mode_active(), app.client.dirty_version, visual_state_rev(), code_wrap_rev(), tool_details_rev(), diri_os_image_gen()) &&
+	   mi >= from && mi < len(c.entries) {
+		y += c.entries[mi].y_off
+		e = c.entries[mi]
+	} else {
+		for i in from ..< mi do y += chat_msg_height(app, live, i, cl, grp_live, th).total_h
+		e = chat_msg_height(app, live, mi, cl, grp_live, th)
+	}
 	g_code_wrap_text = code_wrap_text_key(live.id, &live.messages[mi]) // its wrapped code blocks (words_code.odin)
 	sub := anchor_sub(an, &live.messages[mi], e, cl.w, cl.w - cl.reply_inset, cl.reply_inset, cl.sm, th)
 	g_code_wrap_text = 0

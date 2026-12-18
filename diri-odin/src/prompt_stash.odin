@@ -135,7 +135,8 @@ prompt_stash_count :: proc() -> int {
 
 composer_has_stashable_draft :: proc(app: ^App_State) -> bool {
 	if app == nil do return false
-	if len(strings.trim_space(field_str(&app.composer_field))) > 0 do return true
+	// trim_left_space stops at the first non-whitespace rune (O(1) on non-blank drafts vs O(N) trim_right_space).
+	if len(strings.trim_left_space(field_str(&app.composer_field))) > 0 do return true
 	if g_cq.n > 0 || g_paste_chips.n > 0 || g_ctx_chips.n > 0 do return true
 	return false
 }

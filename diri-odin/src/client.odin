@@ -267,7 +267,11 @@ daemon_client_apply_delta :: proc(c: ^Daemon_Client, tid: string, midx: int, txt
 	if ti := store_find_thread_near(&c.state, tid, &c.delta_at); ti >= 0 {
 		th := &c.state.threads[ti]
 		if midx >= 0 && midx < len(th.messages) {
-			store_message_append_text(&th.messages[midx], txt)
+			m := &th.messages[midx]
+			old_ptr := rawptr(raw_data(m.text))
+			old_len := len(m.text)
+			store_message_append_text(m, txt)
+			words_seg_note_append(old_ptr, old_len, rawptr(raw_data(m.text)), len(m.text))
 			if c.streamed_thread_id != tid {
 				delete(c.streamed_thread_id)
 				c.streamed_thread_id = strings.clone(tid)
@@ -312,6 +316,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 				client_state_replace(c, sobj) // state_tail.odin
 				store_problems_take(obj) // store_notice.odin
 				send_instant_overlay(c)
+				chat_msg_text_epoch_bump()
 				c.has_state = true
 				c.dirty_version += 1
 				c.roster_version += 1
@@ -320,7 +325,11 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		}
 
 	case "history": // state_tail.odin
-		return client_history_apply(c, obj)
+		if client_history_apply(c, obj) {
+			chat_msg_text_epoch_bump()
+			return true
+		}
+		return false
 
 	case "commands": // agent_commands.odin
 		cmd_client_apply(obj)
@@ -347,8 +356,11 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 				m := &th.messages[midx]
 				delete(m.text)
 				m.text = strings.clone(txt)
-				delete(c.streamed_thread_id)
-				c.streamed_thread_id = strings.clone(tid)
+				chat_msg_text_epoch_bump()
+				if c.streamed_thread_id != tid {
+					delete(c.streamed_thread_id)
+					c.streamed_thread_id = strings.clone(tid)
+				}
 				c.dirty_version += 1
 				return true
 			}
@@ -385,6 +397,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 				if sidx >= 0 && sidx < len(m.steps) {
 					delete(m.steps[sidx])
 					m.steps[sidx] = strings.clone(step)
+					chat_msg_text_epoch_bump()
 					msg_step_meta_set(m, sidx, step_meta_parse(json_obj_str(obj, "m", "")))
 					c.dirty_version += 1
 					return true
