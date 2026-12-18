@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
-import { DEFAULT_CAPS, FREE_TIER, caps, dayOf, monthOf, usage } from "../src/budget";
+import { DEFAULT_CAPS, FREE_TIER, caps, dayOf, monthOf, reserveWrite, usage } from "../src/budget";
 import { admin, adminJson, ingest, newInstall, rec } from "./helpers";
 
 const T0 = 1790581979447;
@@ -63,5 +63,15 @@ describe("spend guard", () => {
     expect((await usage(env)).gets).toBe(1);
     await setCounter(monthOf(Date.now()), "gets", DEFAULT_CAPS.gets);
     expect((await admin(`/v1/admin/batch?key=${encodeURIComponent(key)}`)).status).toBe(429);
+  });
+
+  it("reserveWrite admits exactly one under true concurrency", async () => {
+    const month = monthOf(T0);
+    await setCounter(month, "puts", 0);
+    const results = await Promise.all(
+      Array.from({ length: 8 }, () => reserveWrite({ ...env, BUDGET_MONTHLY_PUTS: "1" }, T0, 1024))
+    );
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(results.filter(r => !r)).toHaveLength(7);
   });
 });
