@@ -6375,7 +6375,9 @@ static void position_traffic_lights(NSWindow *win) {
     CGFloat target_win_cy = win_h - target_top;
     NSPoint local_pt = [sv convertPoint:NSMakePoint(0, target_win_cy) fromView:nil];
     NSButton *btns[3] = { close_b, mini_b, zoom_b };
-    CGFloat xs[3] = { 16.0, 36.0, 56.0 };
+    // As far in from the sheet's left edge as from its top (traffic_lights_left, window_chrome.odin).
+    CGFloat x0 = target_top - 7.0;
+    CGFloat xs[3] = { x0, x0 + 20.0, x0 + 40.0 };
     for (int i = 0; i < 3; i++) {
         if (!btns[i]) continue;
         NSRect f = btns[i].frame;
