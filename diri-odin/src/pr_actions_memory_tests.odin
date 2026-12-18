@@ -9,7 +9,7 @@ import "core:testing"
 
 // ═════════════════════════════════════════════════════════════════════════════
 // TESTS: Two-click PR Approve, GitHub PR Artifacts, Open Chat File Link in Diff,
-// and macOS Memory-Pressure Breakdown + One-Click Move Banner.
+// and macOS memory-pressure rows (the footer icon: memory_pressure_tests.odin).
 // ═════════════════════════════════════════════════════════════════════════════
 
 @(test)
@@ -397,8 +397,6 @@ test_pr_actions_and_memory_png :: proc(t: ^testing.T) {
 	saved_art_cache := g_pr_art_cache
 	saved_art_exp := g_pr_art_expanded
 	saved_viewer_modal := g_pr_art_viewer
-	saved_mem := g_mem_pressure
-	saved_hosts_len := len(g_remote.hosts)
 	defer {
 		g_app.active_agent = saved_active
 		g_app.agent_count = saved_agents_n
@@ -411,15 +409,6 @@ test_pr_actions_and_memory_png :: proc(t: ^testing.T) {
 		g_pr_art_cache = saved_art_cache
 		g_pr_art_expanded = saved_art_exp
 		g_pr_art_viewer = saved_viewer_modal
-		g_mem_pressure = saved_mem
-		for len(g_remote.hosts) > saved_hosts_len {
-			h := pop(&g_remote.hosts)
-			delete(h.name)
-		}
-		if saved_hosts_len == 0 {
-			delete(g_remote.hosts)
-			g_remote.hosts = nil
-		}
 	}
 
 	// Setup a representative active local git session with an open PR authored by someone else.
@@ -564,57 +553,4 @@ test_pr_actions_and_memory_png :: proc(t: ^testing.T) {
 		testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, w, h, &bg[0]), path)
 	}
 	g_pr_art_viewer.content = ""
-
-	// 3. Memory-Pressure Warning Banner with per-session RSS and Move + Stop actions.
-	append(&g_remote.hosts, Remote_Host_Entry{name = strings.clone("forge")})
-	g_mem_pressure = {
-		started     = true,
-		level       = .Warning,
-		visible     = true,
-		total_bytes = u64((1434 + 960 + 640) * 1024 * 1024),
-		row_count   = 3,
-	}
-	r0 := &g_mem_pressure.rows[0]
-	ws_set(r0.agent_id_buf[:], &r0.agent_id_len, "s-claude")
-	ws_set(r0.label_buf[:], &r0.label_len, "Claude — Fix auth timeout")
-	r0.logo = .Claude
-	r0.rss_bytes = u64(1_503_238_554) // 1.4 GB
-	r0.can_move = true
-
-	r1 := &g_mem_pressure.rows[1]
-	ws_set(r1.agent_id_buf[:], &r1.agent_id_len, "s-codex")
-	ws_set(r1.label_buf[:], &r1.label_len, "Codex — Refactor glyph atlas")
-	r1.logo = tui_agent_logo_id(.Codex)
-	r1.rss_bytes = u64(960 * 1024 * 1024)
-	r1.can_move = true
-
-	r2 := &g_mem_pressure.rows[2]
-	ws_set(r2.agent_id_buf[:], &r2.agent_id_len, "s-term")
-	ws_set(r2.label_buf[:], &r2.label_len, "Terminal — cargo test")
-	r2.logo = .None
-	r2.rss_bytes = u64(640 * 1024 * 1024)
-	r2.can_move = true
-
-	for dark in ([2]bool{true, false}) {
-		qcap: i32
-		quads := diri_os_headless_quad_buf(&qcap)
-		dl := Draw_List{quads = quads, cap = qcap}
-		th := theme_build(.Neutral, dark, false)
-		w, h := f32(580), f32(200)
-		draw_rect(&dl, Rect{0, 0, w, h}, th.surfaces[1], 0)
-		sheet := Rect{12, 12, w - 24, h - 24}
-		draw_rect(&dl, sheet, th.surfaces[2], 12.0, th.border, 1.0)
-		// First pass captures hit boxes so we can render with realistic hover on Row 0's Move button.
-		mem_pressure_draw(&dl, &g_app, &th, sheet, 32.0, -100, -100, false)
-		dl.count = 0
-		draw_rect(&dl, Rect{0, 0, w, h}, th.surfaces[1], 0)
-		draw_rect(&dl, sheet, th.surfaces[2], 12.0, th.border, 1.0)
-		hx := g_mem_pressure.row_hits[0].move_r.x + g_mem_pressure.row_hits[0].move_r.w * 0.5
-		hy := g_mem_pressure.row_hits[0].move_r.y + g_mem_pressure.row_hits[0].move_r.h * 0.5
-		mem_pressure_draw(&dl, &g_app, &th, sheet, 32.0, hx, hy, false)
-
-		bg := th.surfaces[1]; bg[3] = 1
-		path := fmt.tprintf("%s/memory-pressure-banner-%s.png", PR_MEM_PNG_OUT, dark ? "dark" : "light")
-		testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, w, h, &bg[0]), path)
-	}
 }

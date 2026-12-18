@@ -6,7 +6,7 @@ import "core:fmt"
 import "core:strings"
 
 // ═════════════════════════════════════════════════════════════════════════════
-// MACOS MEMORY-PRESSURE BREAKDOWN & ONE-CLICK MOVE BANNER
+// MACOS MEMORY PRESSURE: AN ICON IN THE SIDEBAR'S FOOTER
 //
 // On macOS, listens to DISPATCH_SOURCE_TYPE_MEMORYPRESSURE (Warning / Critical).
 // While memory pressure is Normal, each frame performs a single atomic load and
@@ -14,9 +14,10 @@ import "core:strings"
 //
 // When Warning or Critical pressure fires, samples per-session agent process tree
 // RSS off the main thread (proc_pidinfo / proc_pid_rusage). If Diri's local agent
-// processes use significant memory (>= 512 MiB total), shows a quiet dismissible
-// banner listing the top sessions with Move (to a configured remote host via
-// machine_move.odin) and Stop actions.
+// processes use significant memory (>= 512 MiB total), shows one icon left of the
+// sidebar's gear. Nothing opens by itself: a click on the icon lists the top sessions
+// with Move (to a configured remote host via machine_move.odin) and Stop, and Hide
+// takes the icon away until pressure gets worse or comes back.
 //
 // Cleanly stubbed on Linux and Windows.
 // ═════════════════════════════════════════════════════════════════════════════
@@ -54,7 +55,7 @@ mem_sample_label :: proc(s: ^Mem_Session_Sample) -> string {
 	return string(s.label_buf[:s.label_len])
 }
 
-Mem_Banner_Row_Hit :: struct {
+Mem_Row_Hit :: struct {
 	agent_id_buf: [64]u8,
 	agent_id_len: int,
 	move_r:       Rect,
@@ -73,9 +74,8 @@ Mem_Pressure_State :: struct {
 	rows:            [MEM_PRESSURE_MAX_ROWS]Mem_Session_Sample,
 	row_count:       int,
 	// Geometry from last drawn frame
-	banner_r:        Rect,
-	dismiss_r:       Rect,
-	row_hits:        [MEM_PRESSURE_MAX_ROWS]Mem_Banner_Row_Hit,
+	hide_r:          Rect,
+	row_hits:        [MEM_PRESSURE_MAX_ROWS]Mem_Row_Hit,
 	row_hit_count:   int,
 }
 
@@ -119,8 +119,8 @@ mem_format_bytes :: proc(bytes: u64, buf: []u8) -> string {
 	return fmt.bprintf(buf, "%d MB", mb)
 }
 
-// Handles OS memory-pressure level changes: returning to Normal clears dismissal & hides banner;
-// escalating from Warning -> Critical surfaces the banner again even if Warning was dismissed.
+// Handles OS memory-pressure level changes: returning to Normal clears dismissal & hides the icon;
+// escalating from Warning -> Critical shows it again even if Warning was dismissed.
 mem_pressure_on_level :: proc(st: ^Mem_Pressure_State, next: Mem_Pressure_Level) -> (needs_sample: bool) {
 	prev := st.level
 	st.level = next
@@ -362,85 +362,113 @@ mem_sample_done :: proc "c" (_: rawptr) {
 	diri_os_request_render()
 }
 
-// ── UI: Quiet dismissible Memory-Pressure Banner ─────────────────────────────
+// ── UI: footer icon and its popover ──────────────────────────────────────────
 
-MEM_BANNER_MAX_W :: f32(476.0)
-MEM_BANNER_HDR_H :: f32(34.0)
-MEM_BANNER_ROW_H :: f32(30.0)
+MEM_POP_W     :: f32(300.0)
+MEM_POP_HDR_H :: f32(36.0)
+MEM_POP_ROW_H :: f32(30.0)
+MEM_POP_PAD   :: f32(6.0)
 
-mem_pressure_banner_rect :: proc(sheet: Rect, top_y: f32, row_count: int) -> Rect {
-	w := min(MEM_BANNER_MAX_W, max(280.0, sheet.w - 32.0))
-	h := MEM_BANNER_HDR_H + 1.0 + f32(row_count) * MEM_BANNER_ROW_H + 10.0
-	return Rect{sheet.x + (sheet.w - w) * 0.5, top_y, w, h}
+// The icon's place, left of the gear, taken from the right of the usage summary.
+mem_pressure_layout :: proc(sg: ^Sidebar_Geom) {
+	if !g_mem_pressure.visible || g_mem_pressure.row_count <= 0 do return
+	s := sg.settings_r
+	sg.mem_r = Rect{s.x - s.w - 2, s.y, s.w, s.h}
+	sg.usage_r.w = max(0, sg.mem_r.x - 4 - sg.usage_r.x)
 }
 
-mem_pressure_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sheet: Rect, top_y, mx, my: f32, blocked: bool) {
+mem_level_color :: proc(level: Mem_Pressure_Level) -> Color {
+	return level == .Critical ? rgba_hex(0xEF4444) : rgba_hex(0xF59E0B)
+}
+
+mem_level_title :: proc(level: Mem_Pressure_Level, loc: Locale) -> string {
+	return tr(loc, level == .Critical ? .Mem_Critical : .Mem_Low)
+}
+
+mem_pressure_draw_icon :: proc(dl: ^Draw_List, app: ^App_State, sg: ^Sidebar_Geom, th: ^Theme, mx, my: f32, blocked, tip_clear: bool) {
+	r := sg.mem_r
+	if r.w <= 0 do return
+	open := behavior_is_open(&app.beh, ID_MEM_POPOVER)
+	hov := !blocked && rect_contains(r, mx, my)
+	if hov || open do draw_rect(dl, r, th.hover_fill, r.h * 0.5)
+	draw_ui_icon(dl, .Alert_Circle, r.x + r.w * 0.5, r.y + r.h * 0.5, 14.0, mem_level_color(g_mem_pressure.level))
+	tip_hov(hov && !open && tip_clear, r, mem_level_title(g_mem_pressure.level, app.locale))
+}
+
+// Above the footer, on the usage popover's left edge.
+mem_pressure_popup_rect :: proc(sg: ^Sidebar_Geom, width, height: f32) -> Rect {
+	if sg.mem_r.w <= 0 do return {}
+	h := MEM_POP_HDR_H + f32(g_mem_pressure.row_count) * MEM_POP_ROW_H + MEM_POP_PAD
+	return anchor_popup(Rect{sg.usage_r.x, sg.mem_r.y, sg.mem_r.w, sg.mem_r.h}, min(MEM_POP_W, width - 20), h, width, height)
+}
+
+// Follows the list's height, and closes with the icon when memory is fine again.
+mem_pressure_sync_popup :: proc(app: ^App_State, r: Rect) {
+	if r.w > 0 {
+		behavior_set_overlay_bounds(&app.beh, ID_MEM_POPOVER, r)
+		return
+	}
+	if top, ok := behavior_top_overlay(&app.beh); ok && top.id == ID_MEM_POPOVER do behavior_dismiss_top(&app.beh)
+}
+
+mem_pressure_draw_popup :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, r: Rect, scale, mx, my: f32, is_top: bool) {
 	st := &g_mem_pressure
 	st.row_hit_count = 0
-	st.banner_r = {}
-	st.dismiss_r = {}
-	if !st.visible || st.row_count <= 0 do return
+	st.hide_r = {}
+	if r.w <= 0 do return
+	blocked := !is_top
+	loc := app.locale
 
-	r := mem_pressure_banner_rect(sheet, top_y, st.row_count)
-	st.banner_r = r
-
-	// Quiet elevated surface — no card-in-card, no decorative glow, no pulsing dot.
-	draw_surface(dl, r, 4, 12.0, th, 2)
-	old := clip_push(dl, r)
+	pr := rect_scale_center(r, scale)
+	glass := glass_enabled()
+	tok: Glass_Token
+	if glass {
+		tok = glass_surface_begin(dl, GLASS_ID_POPOVER, pr, 14.0)
+	} else {
+		draw_surface(dl, pr, 4, 14.0, th, 2)
+	}
+	defer if glass do glass_surface_end(dl, tok)
+	old := clip_push(dl, pr)
 	defer dl.clip = old
 
-	// Header row
-	hdr_r := Rect{r.x, r.y, r.w, MEM_BANNER_HDR_H}
-	accent := st.level == .Critical ? rgba_hex(0xEF4444) : rgba_hex(0xF59E0B)
-	draw_ui_icon(dl, .Alert_Circle, r.x + 18, r.y + MEM_BANNER_HDR_H * 0.5, 13.5, accent)
+	hdr_r := Rect{r.x, r.y + 2, r.w, MEM_POP_HDR_H - 2}
+	hide := tr(loc, .Mem_Hide)
+	hide_w := measure_text(hide, 11.5, .Medium) + 16.0
+	st.hide_r = Rect{r.x + r.w - 12 - hide_w, hdr_r.y + (hdr_r.h - 22) * 0.5, hide_w, 22}
+	hhov := !blocked && rect_contains(st.hide_r, mx, my)
+	if hhov do draw_rect(dl, st.hide_r, th.hover_fill, 6.0)
+	draw_text_center(dl, hide, st.hide_r, 11.5, hhov ? th.text : th.text_muted, .Medium)
 
-	title := st.level == .Critical ? "Memory is critically low" : "Memory is running low"
-	tw := draw_text_centered_y(dl, title, r.x + 31, hdr_r, 12.5, th.text, .Medium)
-
-	tbuf: [32]u8
-	tstr := mem_format_bytes(st.total_bytes, tbuf[:])
-	sub_buf: [64]u8
-	sub := fmt.bprintf(sub_buf[:], "· %s in agents", tstr)
-	sub_x := r.x + 31 + tw + 6
-	sub_max := r.x + r.w - 38 - sub_x
-	if sub_max > 32 {
-		draw_text_ellipsized(dl, sub, sub_x, hdr_r, sub_max, 11.5, th.text_muted, .Regular)
-	}
-
-	st.dismiss_r = Rect{r.x + r.w - 30, r.y + 5, 24, 24}
-	dhov := !blocked && rect_contains(st.dismiss_r, mx, my)
-	if dhov do draw_rect(dl, st.dismiss_r, th.hover_fill, 6.0)
-	draw_ui_icon(dl, .X_Close, st.dismiss_r.x + 12, st.dismiss_r.y + 12, 11.5, dhov ? th.text : th.text_muted)
-
-	// Subtle horizontal rule separating header from session rows
-	draw_rect(dl, Rect{r.x + 12, r.y + MEM_BANNER_HDR_H, r.w - 24, 1.0}, th.border)
+	title_x := r.x + 14
+	draw_text_ellipsized(dl, mem_level_title(st.level, loc), title_x, hdr_r, st.hide_r.x - 6 - title_x, 12.5, th.text, .Medium)
 
 	has_remote := len(g_remote.hosts) > 0 && !move_busy()
-	ry := r.y + MEM_BANNER_HDR_H + 5.0
+	stop_lbl, move_lbl := tr(loc, .Mem_Stop), tr(loc, .Mem_Move)
+	ry := r.y + MEM_POP_HDR_H
 	for i in 0 ..< st.row_count {
 		s := &st.rows[i]
-		row_r := Rect{r.x + 8, ry, r.w - 16, MEM_BANNER_ROW_H}
+		row_r := Rect{r.x + 8, ry, r.w - 16, MEM_POP_ROW_H}
 
 		// Right-aligned quiet actions: [Move] [Stop]
-		stop_w := measure_text("Stop", 11.5, .Medium) + 16.0
+		stop_w := measure_text(stop_lbl, 11.5, .Medium) + 16.0
 		stop_r := Rect{row_r.x + row_r.w - stop_w - 4, row_r.y + 4, stop_w, 22.0}
 		shov := !blocked && rect_contains(stop_r, mx, my)
 		if shov {
 			red := rgba_hex(0xEF4444)
 			draw_rect(dl, stop_r, Color{red[0], red[1], red[2], th.dark ? 0.16 : 0.10}, 6.0)
 		}
-		draw_text_center(dl, "Stop", stop_r, 11.5, shov ? rgba_hex(0xEF4444) : th.text_muted, .Medium)
+		draw_text_center(dl, stop_lbl, stop_r, 11.5, shov ? rgba_hex(0xEF4444) : th.text_muted, .Medium)
 
 		move_r: Rect
 		right_limit := stop_r.x - 6
 		if has_remote && s.can_move {
-			move_w := measure_text("Move", 11.5, .Medium) + 18.0
+			move_w := measure_text(move_lbl, 11.5, .Medium) + 18.0
 			move_r = Rect{stop_r.x - move_w - 4, row_r.y + 4, move_w, 22.0}
 			mhov := !blocked && rect_contains(move_r, mx, my)
 			mfill := mhov ? th.hover_fill : th.surfaces[3]
 			mbd := mhov ? th.border_strong : th.border
 			draw_rect(dl, move_r, mfill, 6.0, mbd, 1.0)
-			draw_text_center(dl, "Move", move_r, 11.5, mhov ? th.text : th.text_secondary, .Medium)
+			draw_text_center(dl, move_lbl, move_r, 11.5, mhov ? th.text : th.text_secondary, .Medium)
 			right_limit = move_r.x - 8
 		}
 
@@ -463,7 +491,7 @@ mem_pressure_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sheet: Re
 		hit^ = {move_r = move_r, stop_r = stop_r}
 		ws_set(hit.agent_id_buf[:], &hit.agent_id_len, mem_sample_id(s))
 		st.row_hit_count += 1
-		ry += MEM_BANNER_ROW_H
+		ry += MEM_POP_ROW_H
 	}
 }
 
@@ -482,14 +510,13 @@ mem_stop_session_by_id :: proc(app: ^App_State, id: string) {
 	}
 }
 
-// Consumes clicks on Dismiss, Move (opens machine_move.odin target picker), or Stop.
-mem_pressure_mouse_down :: proc(app: ^App_State, width, height, x, y: f32) -> bool {
+// A click inside the popover: Hide, a row's Move (machine_move.odin's target picker) or its Stop.
+mem_pressure_click :: proc(app: ^App_State, width, height, x, y: f32) {
 	st := &g_mem_pressure
-	if !st.visible || st.banner_r.w <= 0 || !rect_contains(st.banner_r, x, y) do return false
-
-	if rect_contains(st.dismiss_r, x, y) {
+	if rect_contains(st.hide_r, x, y) {
 		mem_pressure_dismiss(st)
-		return true
+		behavior_dismiss_top(&app.beh)
+		return
 	}
 
 	for i in 0 ..< st.row_hit_count {
@@ -498,7 +525,7 @@ mem_pressure_mouse_down :: proc(app: ^App_State, width, height, x, y: f32) -> bo
 		if h.move_r.w > 0 && rect_contains(h.move_r, x, y) {
 			idx := find_agent_idx_by_id(app, id)
 			if idx >= 0 && !move_busy() {
-				// Open machine_move.odin's target picker anchored to the Move button.
+				behavior_dismiss_top(&app.beh) // the picker takes the popover's place
 				app.ctx_menu = Ctx_Menu_State{
 					target_kind = .Move_Targets,
 					target_idx  = idx,
@@ -523,11 +550,11 @@ mem_pressure_mouse_down :: proc(app: ^App_State, width, height, x, y: f32) -> bo
 					}
 				}
 			}
-			return true
+			return
 		}
 		if h.stop_r.w > 0 && rect_contains(h.stop_r, x, y) {
 			mem_stop_session_by_id(app, id)
-			// Remove stopped row immediately so the banner reflects the action without waiting.
+			// Remove stopped row immediately so the list reflects the action without waiting.
 			for j in 0 ..< st.row_count {
 				if mem_sample_id(&st.rows[j]) == id {
 					if st.total_bytes >= st.rows[j].rss_bytes {
@@ -539,8 +566,7 @@ mem_pressure_mouse_down :: proc(app: ^App_State, width, height, x, y: f32) -> bo
 				}
 			}
 			if st.row_count == 0 do st.visible = false
-			return true
+			return
 		}
 	}
-	return true // swallow clicks on the banner surface itself
 }
