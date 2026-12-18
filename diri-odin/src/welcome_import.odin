@@ -18,11 +18,13 @@ import "core:time"
 //               (discovery.odin), as sidebar projects
 //   herdr       ~/.config/herdr session.json + sessions/*/session.json panes (format: herdr's
 //               persist snapshot v3, or older tabless workspaces), after diri/…/herdr_import.rs
+//   Rex         local Rex server sessions/windows/blocks via read-only `rex` CLI (welcome_rex.odin)
 
 Wl_Source :: enum u8 {
 	Diri1,
 	History,
 	Herdr,
+	Rex,
 }
 
 Wl_Herdr_Pane :: struct {
@@ -44,6 +46,8 @@ Wl_Plan :: struct {
 	herdr_dir:    string,
 	herdr:        [dynamic]Wl_Herdr_Pane,
 	herdr_spaces: int,
+	rex:          [dynamic]Wl_Rex_Pane,
+	rex_sessions: int,
 }
 
 wl_plan_found :: proc(p: ^Wl_Plan, s: Wl_Source) -> bool {
@@ -51,6 +55,7 @@ wl_plan_found :: proc(p: ^Wl_Plan, s: Wl_Source) -> bool {
 	case .Diri1:   return len(p.diri1.sessions) > 0 || len(p.diri1.projects) > 0 || len(p.diri1_hosts) > 0 || len(p.diri1_notes) > 0
 	case .History: return p.history != nil && p.history.project_count > 0
 	case .Herdr:   return len(p.herdr) > 0
+	case .Rex:     return len(p.rex) > 0
 	}
 	return false
 }
@@ -73,6 +78,12 @@ wl_plan_destroy :: proc(p: ^Wl_Plan) {
 		delete(h.workspace); delete(h.cwd); delete(h.label); delete(h.agent); delete(h.resume_id)
 	}
 	delete(p.herdr)
+	for &r in p.rex {
+		delete(r.server_id); delete(r.block_id); delete(r.session_id)
+		delete(r.session_label); delete(r.window_label); delete(r.block_label)
+		delete(r.cwd); delete(r.project_path); delete(r.agent); delete(r.resume_id)
+	}
+	delete(p.rex)
 	p^ = {}
 }
 
@@ -85,6 +96,7 @@ wl_plan_scan :: proc(home: string) -> Wl_Plan {
 		wl_scan_diri1(&p, h)
 		wl_scan_history(&p, h)
 		wl_scan_herdr(&p, h)
+		wl_scan_rex(&p, h)
 	}
 	p.scanned = true
 	return p
@@ -288,10 +300,14 @@ wl_diri1_import_off :: proc() -> bool {
 	return os.exists(wl_diri1_off_path())
 }
 
-// herdr sessions, like Diri 1.0's, are read from their source at every launch rather than
-// copied: this file says the person asked for them.
+// herdr and Rex sessions, like Diri 1.0's, are read from their source at every launch rather than
+// copied: these files say the person asked for them.
 wl_herdr_on_path :: proc() -> string {
 	return fmt.tprintf("%s/herdr_import_on", diri_data_dir(context.temp_allocator))
+}
+
+wl_rex_on_path :: proc() -> string {
+	return fmt.tprintf("%s/rex_import_on", diri_data_dir(context.temp_allocator))
 }
 
 wl_marker_set :: proc(path: string, on: bool) {
@@ -377,19 +393,33 @@ wl_import_run :: proc(app: ^App_State) {
 		diri1_scan_destroy(&scan)
 	}
 
+	if len(p.rex) > 0 do wl_marker_set(wl_rex_on_path(), on[.Rex])
+	if on[.Rex] && len(p.rex) > 0 {
+		scan := wl_rex_as_scan(p)
+		wl_import.added += apply_diri1_migration_scan(app, &scan)
+		diri1_scan_destroy(&scan)
+	}
+
 	app.new_chat_group = prev_group
 	if daemon_client_connected(&app.client) do persist_onboarding_to_daemon(app) // projects and prefs, merged by path
 	wl_import.running = false
 }
 
-// At launch, after the first frame: herdr sessions again, if they were asked for.
+// At launch, after the first frame: herdr and Rex sessions again, if they were asked for.
 g_wl_herdr_bg: Wl_Plan
 g_wl_herdr_in_flight: bool
+g_wl_rex_bg: Wl_Plan
+g_wl_rex_in_flight: bool
 
 welcome_launch_imports :: proc() {
-	if !os.exists(wl_herdr_on_path()) do return
-	g_wl_herdr_in_flight = true
-	diri_os_dispatch_async_bg(wl_herdr_bg_work, wl_herdr_bg_done, nil)
+	if os.exists(wl_herdr_on_path()) {
+		g_wl_herdr_in_flight = true
+		diri_os_dispatch_async_bg(wl_herdr_bg_work, wl_herdr_bg_done, nil)
+	}
+	if os.exists(wl_rex_on_path()) {
+		g_wl_rex_in_flight = true
+		diri_os_dispatch_async_bg(wl_rex_bg_work, wl_rex_bg_done, nil)
+	}
 }
 
 @(private = "file")
@@ -409,6 +439,29 @@ wl_herdr_bg_done :: proc "c" (_: rawptr) {
 	diri1_scan_destroy(&scan)
 	wl_plan_destroy(&g_wl_herdr_bg)
 	g_wl_herdr_in_flight = false
+	ui_imported_done(&g_app) // diri1_earlier.odin
+	diri_os_request_render()
+}
+
+@(private = "file")
+wl_rex_bg_work :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
+	if len(home) > 0 do wl_scan_rex(&g_wl_rex_bg, home)
+}
+
+@(private = "file")
+wl_rex_bg_done :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	if len(g_wl_rex_bg.rex) > 0 {
+		scan := wl_rex_as_scan(&g_wl_rex_bg)
+		_ = apply_diri1_migration_scan(&g_app, &scan)
+		diri1_scan_destroy(&scan)
+	}
+	wl_plan_destroy(&g_wl_rex_bg)
+	g_wl_rex_in_flight = false
 	ui_imported_done(&g_app) // diri1_earlier.odin
 	diri_os_request_render()
 }

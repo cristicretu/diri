@@ -476,6 +476,17 @@ wl_import_row :: proc(c: ^Wl_Ctx, src: Wl_Source, y: f32) -> f32 {
 	case .Herdr:
 		title = wl_t(.Src_Herdr)
 		count = fmt.tprintf(wl_t(.Count_Panes), len(p.herdr))
+	case .Rex:
+		title = wl_t(.Src_Rex)
+		if p.rex_sessions > 0 {
+			if wl_counts_swapped(.Rex_Detail) {
+				count = fmt.tprintf(wl_t(.Rex_Detail), p.rex_sessions, len(p.rex))
+			} else {
+				count = fmt.tprintf(wl_t(.Rex_Detail), len(p.rex), p.rex_sessions)
+			}
+		} else {
+			count = fmt.tprintf(wl_t(.Count_Panes), len(p.rex))
+		}
 	}
 	count = wl_singular_ones(count)
 	on := wl.choices.import_on[src]
