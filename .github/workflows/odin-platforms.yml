@@ -57,6 +57,8 @@ jobs:
         run: DIRI_ARCHS=arm64 ./build.sh --release
       - name: Perf budgets
         run: python3 scripts/bench/bg_perf.py --bin build/diri-odin --work "$RUNNER_TEMP/bg-perf" --cases startup,long_msgs,giant_reply,typing,idle,memory,vt --assert-budgets --ci
+      - name: Daemon survives crashes, power cuts and races
+        run: python3 scripts/daemon_chaos_e2e.py build/diri-odin --root "$RUNNER_TEMP/chaos"
       - name: Tests
         run: |
           mkdir -p "$RUNNER_TEMP/home"

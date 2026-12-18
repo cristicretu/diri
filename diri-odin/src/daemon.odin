@@ -86,6 +86,7 @@ Daemon :: struct {
 	clients:        [dynamic]Daemon_Client_Conn,
 	tail_sent:      map[string]State_Chain, // what the last broadcast said each chat's messages hash to
 	jobs:           [dynamic]Daemon_Job,
+	agents_live_sig: u64, // agents_live.odin: the agent set agents.live last listed
 	title_jobs:     [dynamic]Daemon_Title_Job,
 	prewarm:        Daemon_Prewarm, // standby local Claude process while user types a new chat (daemon_prewarm.odin)
 	rest:           Daemon_Rest, // quits when the app is closed and nothing is left to do (daemon_rest.odin)
@@ -1881,7 +1882,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "setup_card_action": // setup_card.odin
 		if mcpx_client_is_app(d, client_fd) do setup_card_handle_app_action(d, obj)
 
-	case "shutdown", "hello", "daemon_status", "daemon_upgrade": // daemon_handoff.odin
+	case "shutdown", "hello", "daemon_status", "daemon_upgrade", "ping": // daemon_handoff.odin
 		_ = daemon_handoff_handle_op(d, client_fd, op, obj)
 	}
 }
@@ -2768,6 +2769,21 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if dlife_refuse_owner_path(sock_path) do return 1 // daemon_life.odin
 	}
 	diri_posix_ignore_sigpipe()
+	// One daemon per socket, decided before anything is read or written. Two starting at once (the
+	// app and its reconnect, two windows, a CLI) used to both find the socket free, and the second
+	// unlinked the first one's: whoever had connected to the first was left on a daemon nobody else
+	// could reach. An upgrade's exec and a rehome wait longer: the old image is letting go of it.
+	lock_wait: i32 = len(g_daemon_resume_handoff) > 0 || g_daemon_started_by == "rehome" ? 15_000 : 3_000
+	lock_fd := diri_lock_file_wait(strings.clone_to_cstring(daemon_lock_path(sock_path), context.temp_allocator), lock_wait)
+	if lock_fd == -1 {
+		dlife_not_started(sock_path, "another daemon is starting or already serves this socket") // daemon_life.odin
+		return 0
+	}
+	g_daemon_lock_fd = lock_fd
+	defer {
+		if g_daemon_lock_fd >= 0 do diri_fd_close(g_daemon_lock_fd)
+		g_daemon_lock_fd = -1
+	}
 	shell_env_prewarm()
 	crash_arm(dl_private_dir(state_path, sock_path), "daemon") // crash_reports.odin
 
@@ -2851,6 +2867,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	}
 	d.listen_fd = lfd
 	watched_fd := lfd
+	// Only now that this daemon owns the socket, and before any turn resumes (agents_live.odin).
+	_ = agents_live_sweep(&d)
 	sock_ino := daemon_sock_inode(sock_path)
 	last_sock_check := time.tick_now()
 	dlife_begin(&d) // daemon_life.odin: start line, and how the previous daemon ended
@@ -3026,6 +3044,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 
 		// 3. Poll running agent jobs
 		daemon_poll_jobs(&d)
+		agents_live_tick(&d) // agents_live.odin
 		prewarm_tick(&d) // daemon_prewarm.odin
 		limit_daemon_tick(&d) // usage_limit.odin: resume at the reset
 		auto_resume_tick(&d)  // auto_resume.odin
@@ -3152,6 +3171,12 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		diri_unlink_file(csock)
 	}
 	return 0
+}
+
+g_daemon_lock_fd: i32 = -1 // daemon_run's lock; dlife_rehome lets go of it for its replacement
+
+daemon_lock_path :: proc(sock_path: string) -> string {
+	return fmt.tprintf("%s.lock", sock_path)
 }
 
 daemon_sock_inode :: proc(path: string) -> u64 {

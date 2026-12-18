@@ -71,6 +71,8 @@ Daemon_Client :: struct {
 	terms_line:         string, // the daemon's last terminal list (term_family_app.odin)
 	terms_version:      u32,
 	phone_rows:         [dynamic]string, // what a phone did to rows this app owns (phone_app.odin)
+	watchdog:           Daemon_Watchdog, // daemon_watchdog.odin
+	rx_seen:            bool,            // bytes arrived since the watchdog last looked
 }
 
 daemon_client_init :: proc(c: ^Daemon_Client, sock_path, state_path, log_path: string) {
@@ -296,6 +298,9 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 
 	ev := json_obj_str(obj, "ev", "")
 	switch ev {
+	case "pong": // daemon_watchdog.odin
+		daemon_watchdog_take_pong(c, i32(json_obj_int(obj, "pid", 0)), json_obj_i64(obj, "start_us", 0))
+		return false
 	case "terms":
 		fam_client_take(c, trimmed)
 		c.dirty_version += 1
@@ -545,6 +550,7 @@ daemon_client_poll :: proc(c: ^Daemon_Client, visible_changed: ^bool = nil, is_v
 		fd := c.fd.? or_break // a line just applied may have written back and lost the daemon
 		n := diri_fd_read_nonblock(fd, raw_data(tmp[:]), i32(len(tmp)))
 		if n > 0 {
+			c.rx_seen = true
 			scan := len(c.rx_buf)
 			append(&c.rx_buf, ..tmp[:n])
 			start := 0

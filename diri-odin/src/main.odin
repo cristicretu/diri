@@ -4133,6 +4133,7 @@ app_frame :: proc "c" (
 	}
 	fam_app_tick(&g_app) // term_family_app.odin: before the sync below, which may show a new terminal in a split
 	if len(g_side_pending) > 0 do side_panes_tick(&g_app) // side_panes.odin: answers waiting on a page read
+	daemon_watchdog_tick(&g_app.client) // daemon_watchdog.odin: a connected daemon that stopped answering
 	daemon_reconnect_tick() // daemon_handoff.odin: reconnects only after a lost connection
 	if len(g_app.client.provisional) > 0 do send_instant_tick(&g_app.client)
 	if daemon_client_connected(&g_app.client) {
