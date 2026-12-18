@@ -23,8 +23,9 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import daemon_handoff_e2e as h  # noqa: E402
 
-# How long a start may take before a person would call Diri broken.
-START_BUDGET_S = 5.0
+# How long a start may take before a person would call Diri broken. GitHub's macOS runners are
+# shared VMs that took 7.8 s for big_state while this Mac takes 3.2 s, so CI gets more room.
+START_BUDGET_S = 12.0 if os.environ.get("CI") else 5.0
 
 
 def seed(env, threads=40, running_tid=None):
@@ -281,8 +282,13 @@ def sc_double_start(env, b):
     for r in range(rounds):
         procs = [spawn(env, b, "race-%d" % i) for i in range(4)]
         c, _ = connect_state(env, 10)
-        time.sleep(4)  # the others wait up to 3 s for the lock, then leave
+        # The others wait up to 3 s for the lock, then leave. A slow runner reaches the lock late,
+        # so wait for them to go rather than a fixed 4 s, and never accept fewer than one.
+        deadline = time.time() + 12
         live = [p for p in procs if p.poll() is None]
+        while len(live) > 1 and time.time() < deadline:
+            time.sleep(0.2)
+            live = [p for p in procs if p.poll() is None]
         assert len(live) == 1, "round %d: %d daemons running" % (r, len(live))
         # The client must still be talking to the one that serves.
         c.send({"op": "get_state"})
