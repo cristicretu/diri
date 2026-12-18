@@ -437,6 +437,7 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 			})
 			cidx = ins
 			pidx = store_find_thread(&d.state, parent_id_owned)
+			team_daemon_attach_thread(d, &d.state.threads[cidx], json_obj_str(obj, "team_id", ""), json_obj_str(obj, "team_role", "worker"), "", "", preview_owned)
 		} else if has_req_extra && d.state.threads[cidx].extra_args != req_extra {
 			delete(d.state.threads[cidx].extra_args)
 			d.state.threads[cidx].extra_args = strings.clone(req_extra)

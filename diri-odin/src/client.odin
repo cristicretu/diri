@@ -863,6 +863,19 @@ daemon_client_restore_closed :: proc(c: ^Daemon_Client) -> bool {
 	return daemon_client_write_line(c, `{"op":"restore_closed"}`)
 }
 
+daemon_client_restore_closed_parked :: proc(c: ^Daemon_Client) -> bool {
+	return daemon_client_write_line(c, `{"op":"restore_closed","parked":true}`)
+}
+
+daemon_client_journal_reopen_parked :: proc(c: ^Daemon_Client, thread_id: string) -> bool {
+	if len(thread_id) == 0 do return false
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"journal_reopen","thread_id":`)
+	json_write_str(&sb, thread_id)
+	strings.write_string(&sb, `,"parked":true}`)
+	return daemon_client_write_line(c, strings.to_string(sb))
+}
+
 daemon_client_redo_close :: proc(c: ^Daemon_Client) -> bool {
 	return daemon_client_write_line(c, `{"op":"redo_close"}`)
 }

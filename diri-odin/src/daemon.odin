@@ -104,6 +104,8 @@ Daemon :: struct {
 	schedules:      Sched_Engine,   // scheduled tasks (schedules_daemon.odin)
 	d1:             D1_Takeover,    // Diri 1.0's schedules move here when it closes (diri1_takeover.odin)
 	fam_gen:        u32,            // last terminal list sent to clients (term_family.odin)
+	teams:          Team_Store,     // persisted team runs, roles, handoff memory (team_workflow.odin)
+	artifacts:      Artifact_Store, // published artifacts registry (artifacts_store.odin)
 }
 
 daemon_title_job_destroy :: proc(j: ^Daemon_Title_Job) {
@@ -1286,11 +1288,21 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		}
 
 	case "journal_reopen": // history / search: a closed or lost conversation (thread_journal.odin)
-		journal_daemon_reopen(d, json_obj_str(obj, "thread_id", ""))
+		rtid := json_obj_str(obj, "thread_id", "")
+		journal_daemon_reopen(d, rtid)
+		if json_obj_bool(obj, "parked", false) {
+			sb := strings.builder_make(context.temp_allocator)
+			strings.write_string(&sb, `{"ev":"mcp_result","ok":true,"parked":true,"thread_id":`)
+			json_write_str(&sb, rtid)
+			strings.write_byte(&sb, '}')
+			daemon_send_line(client_fd, strings.to_string(sb))
+		}
 
 	case "restore_closed":
+		restored_tid := ""
 		if journal_daemon_restore_closed(d) {
 			// a session still working, or the newest closed one on disk (thread_journal.odin)
+			if len(d.state.threads) > 0 do restored_tid = d.state.threads[0].id
 		} else if len(d.closed_undo) > 0 {
 			entry := pop(&d.closed_undo)
 			if entry.thread.group_idx >= 0 {
@@ -1302,6 +1314,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			}
 			ins := clamp(entry.orig_idx, 0, len(d.state.threads))
 			rid := strings.clone(entry.thread.id)
+			restored_tid = rid
 			inject_at(&d.state.threads, ins, entry.thread)
 			limit_daemon_reopened(d, rid) // usage_limit.odin
 			if len(d.closed_redo) >= 16 {
@@ -1312,6 +1325,13 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			journal_daemon_closed(d, rid, false)
 			daemon_save_state(d)
 			daemon_broadcast_state(d)
+		}
+		if json_obj_bool(obj, "parked", false) {
+			sb := strings.builder_make(context.temp_allocator)
+			fmt.sbprintf(&sb, `{{"ev":"mcp_result","ok":%v,"parked":true,"thread_id":`, len(restored_tid) > 0)
+			json_write_str(&sb, restored_tid)
+			strings.write_byte(&sb, '}')
+			daemon_send_line(client_fd, strings.to_string(sb))
 		}
 
 	case "redo_close":
@@ -1574,6 +1594,13 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		}
 		inject_at(&d.state.threads, 0, th)
 		created_id := strings.clone(d.state.threads[0].id, context.temp_allocator)
+		// Attach to team workflow & record child worktree ownership when specified or inherited.
+		req_team_id := json_obj_str(obj, "team_id", "")
+		req_team_role := json_obj_str(obj, "team_role", "")
+		req_owned_wt := json_obj_str(obj, "owned_worktree", "")
+		if len(req_owned_wt) == 0 && json_obj_bool(obj, "worktree", false) do req_owned_wt = cwd
+		team_daemon_attach_thread(d, &d.state.threads[0], req_team_id, req_team_role, req_owned_wt, json_obj_str(obj, "branch", ""), json_obj_str(obj, "task", ""))
+		hooks_ext_emit("session.opened", fmt.tprintf(`{{"session_id":%q,"kind":%q,"cwd":%q}}`, created_id, kind, cwd))
 		if len(prompt) > 0 && kind == "chat" {
 			framed := len(caller) > 0 ? fam_frame_message(.Message, fam_session_title(d, caller), caller, prompt) : "" // who it is from (group_chat.odin)
 			daemon_launch_thread_turn(d, 0, spec, prompt, cwd, nil, true, cli_prompt_override = framed, turn_by = caller)
@@ -1649,6 +1676,10 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 				daemon_save_state(d)
 				daemon_broadcast_state(d)
 			}
+		}
+		if len(summary) > 0 {
+			rep_st := json_obj_str(obj, "status", "done")
+			team_daemon_sync_thread(d, child_id, rep_st == "update" ? "working" : rep_st, summary)
 		}
 		daemon_send_line(client_fd, `{"ev":"mcp_result","ok":true}`)
 
@@ -1903,6 +1934,15 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		daemon_send_line(client_fd, setup_mcp_handle_op(d, op, obj))
 	case "setup_card_action": // setup_card.odin
 		if mcpx_client_is_app(d, client_fd) do setup_card_handle_app_action(d, obj)
+
+	case "team_list", "team_create", "team_status", "team_assign", "team_handoff", "team_memory", "team_complete": // team_workflow.odin
+		_, _ = team_daemon_handle_op(d, client_fd, op, obj)
+	case "worktree_scripts_get", "worktree_scripts_set", "worktree_scripts_run", "worktree_review_status", "worktree_review_set": // worktree_workflow.odin
+		_, _ = worktree_daemon_handle_op(d, client_fd, op, obj)
+	case "artifact_publish", "artifact_list", "artifact_remove": // artifacts_store.odin
+		_, _ = artifact_daemon_handle_op(d, client_fd, op, obj)
+	case "hooks_list", "hooks_register", "hooks_remove", "hooks_test": // hooks_ext.odin
+		_, _ = hooks_daemon_handle_op(d, client_fd, op, obj)
 
 	case "shutdown", "hello", "daemon_status", "daemon_upgrade", "ping": // daemon_handoff.odin
 		_ = daemon_handoff_handle_op(d, client_fd, op, obj)
@@ -2446,6 +2486,9 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		}
 		auto_resume_on_finish(th, job, diri_now_unix()) // auto_resume.odin: the agent was killed
 		fam_turn_finished(d, th, job) // term_family.odin: the reply, when a terminal asked for it
+		team_st := job.stopped_by_user ? "idle" : (job.exit_code != 0 ? "failed" : "done")
+		team_daemon_sync_thread(d, th.id, team_st)
+		hooks_ext_emit("session.turn_finished", fmt.tprintf(`{{"session_id":%q,"status":%q}}`, th.id, team_st))
 		// app-server streams context and async questions (codex_server.odin); only exec needs the rollout
 		if job.codex == nil do daemon_usage_on_job_finish(d, th, job.provider)
 		ask_on_job_gone(d, job)
@@ -2930,6 +2973,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	accounts_daemon_boot(&d) // accounts.odin
 	wtc_daemon_boot(&d, is_owner_daemon) // worktree_cleanup_daemon.odin
 	defer wtc_daemon_shutdown()
+	defer team_store_destroy(&d.teams)
+	defer artifact_store_destroy(&d.artifacts)
 
 	// Owned cstring: the main loop calls free_all(context.temp_allocator) every tick, and csock is
 	// passed to diri_unlink_file after the loop exits.

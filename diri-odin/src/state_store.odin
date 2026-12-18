@@ -412,6 +412,10 @@ Store_Thread :: struct {
 	notify_on_completion:    bool,   // diri_open_session(notify_on_completion=true): wake notify_caller_id when run finishes
 	notify_caller_id:        string, // caller session id to notify when this child session finishes
 	notify_completion_sent:  bool,   // idempotency guard: true once completion notice has been queued
+	// Team workflow metadata (additive; omitted when empty, team_workflow.odin)
+	team_id:                 string,
+	team_role:               string, // "lead" | "worker" | "reviewer" | "tester" | ""
+	owned_worktree:          string, // worktree path owned by this thread/worker
 	// In the app only: what of `messages` has arrived (state_tail.odin)
 	wire:                    Thread_Wire,
 	load_from:               int, // messages below this are still to be fetched
@@ -501,6 +505,9 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.turn_by)
 	delete(t.task_by)
 	delete(t.notify_caller_id)
+	delete(t.team_id)
+	delete(t.team_role)
+	delete(t.owned_worktree)
 	pending_ask_destroy(&t.pending_ask)
 	approvals_thread_destroy(t)
 	setup_cards_thread_destroy(t)
@@ -873,6 +880,18 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		if t.notify_completion_sent {
 			strings.write_string(sb, ",\"notify_completion_sent\":true")
 		}
+		if len(t.team_id) > 0 {
+			strings.write_string(sb, ",\"team_id\":")
+			json_write_str(sb, t.team_id)
+		}
+		if len(t.team_role) > 0 {
+			strings.write_string(sb, ",\"team_role\":")
+			json_write_str(sb, t.team_role)
+		}
+		if len(t.owned_worktree) > 0 {
+			strings.write_string(sb, ",\"owned_worktree\":")
+			json_write_str(sb, t.owned_worktree)
+		}
 		ask_write_thread_json(sb, &t)
 		limit_write_thread_json(sb, &t) // usage_limit.odin
 		turn_resume_write_thread_json(sb, &t) // turn_resume.odin
@@ -1213,6 +1232,9 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						notify_on_completion    = json_obj_bool(tobj, "notify_on_completion", false),
 						notify_caller_id        = strings.clone(json_obj_str(tobj, "notify_caller_id", "")),
 						notify_completion_sent  = json_obj_bool(tobj, "notify_completion_sent", false),
+						team_id                 = strings.clone(json_obj_str(tobj, "team_id", "")),
+						team_role               = strings.clone(json_obj_str(tobj, "team_role", "")),
+						owned_worktree          = strings.clone(json_obj_str(tobj, "owned_worktree", "")),
 					}
 					ask_parse_thread_json(tobj, &th)
 					limit_parse_thread_json(tobj, &th) // usage_limit.odin

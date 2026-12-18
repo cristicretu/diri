@@ -57,6 +57,7 @@ Search_State :: struct {
 	// Transcript scanning
 	scan_in_flight: bool,
 	scanned_once:   bool,
+	scan_requested: bool, // lazy search indexing: scan only once a caller asks
 	last_scan_sec:  f64,
 	scan_stats:     Transcript_Scan_Stats,
 
@@ -126,7 +127,9 @@ search_bg_init_done :: proc "c" (_: rawptr) {
 	g_search.ready = true
 	g_search.seen_roster = 0 // force a first diff
 	g_search.q_dirty = g_search.q_want_len > 0
-	search_start_transcript_scan(0)
+	if g_search.scan_requested {
+		search_start_transcript_scan(0)
+	}
 	diri_os_request_render()
 }
 
@@ -138,10 +141,34 @@ search_start :: proc() {
 	diri_os_dispatch_async_bg(search_bg_init_work, search_bg_init_done, nil)
 }
 
-// Called once per frame from app_frame. O(1) unless the thread roster changed.
+// Lazily wakes the search DB and optionally requests a transcript scan.
+search_ensure_started :: proc(want_scan := false, now_sec: f64 = 0) {
+	if want_scan do g_search.scan_requested = true
+	when ODIN_TEST do return // unit tests drive the index directly, never background SQLite threads
+	if !g_search.started {
+		search_start()
+		return
+	}
+	if want_scan && g_search.ready {
+		search_start_transcript_scan(now_sec)
+	}
+}
+
+// Pure predicate: whether lazy search indexing should activate on this frame.
+search_should_activate :: proc(app: ^App_State) -> bool {
+	if app != nil && behavior_is_open(&app.beh, ID_CMD_MENU) do return true
+	if g_hist.open || g_search.q_want_len > 0 || g_search.scan_requested do return true
+	return false
+}
+
+// Called once per frame from app_frame. Lazy at cold start: opens SQLite and indexes only once
+// search, history, or an explicit query activates it.
 search_frame_tick :: proc(app: ^App_State) {
 	when ODIN_TEST do return // unit tests drive the index directly, never the user's ~/.diri-odin
+	open := behavior_is_open(&app.beh, ID_CMD_MENU)
 	if !g_search.started {
+		if !search_should_activate(app) do return
+		if open do g_search.scan_requested = true
 		search_start()
 		return
 	}
@@ -158,8 +185,8 @@ search_frame_tick :: proc(app: ^App_State) {
 	}
 
 	// Palette opened: refresh transcripts (cheap mtime pass) if it has been a while.
-	open := behavior_is_open(&app.beh, ID_CMD_MENU)
 	if open && !g_search.was_open {
+		g_search.scan_requested = true
 		search_start_transcript_scan(app.elapsed_sec)
 	}
 	g_search.was_open = open

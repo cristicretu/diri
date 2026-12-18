@@ -350,7 +350,7 @@ history_open :: proc(app: ^App_State) {
 	history_clear_view_state()
 	history_refresh(app, true)
 	if !g_hist.tr_loaded && !g_hist.load_in_flight do history_kick_load()
-	search_start_transcript_scan(app.elapsed_sec) // cheap mtime pass, rate-limited
+	search_ensure_started(true, app.elapsed_sec) // lazy search init + cheap mtime pass, rate-limited
 	g_hist.open_build_ms = time.duration_milliseconds(time.tick_since(t0))
 	g_hist.measure_draw = true
 }

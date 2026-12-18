@@ -122,6 +122,10 @@ int32_t diri_uds_listen(const char *path) {
     return (int32_t)s;
 }
 
+int32_t diri_uds_verify_owner(const char *path) {
+    return (path && path[0] && dpx_access(path, 0) == 0) ? 0 : -1;
+}
+
 int32_t diri_uds_accept(int32_t lfd) {
     int32_t fd = lfd < 0 ? -1 : dpx_accept(lfd, NULL, NULL);
     if (fd >= 0) nonblock(fd, true);

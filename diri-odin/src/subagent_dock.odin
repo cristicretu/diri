@@ -306,6 +306,11 @@ sub_dock_pad :: proc(th: ^Store_Thread) -> f32 {
 	if th == nil do return 0
 	c := sub_dock_collect(th, -1)
 	vis := sub_dock_visible(c, thread_working(th))
+	if !vis && len(th.team_id) > 0 {
+		if tline, _, _ := team_visible_status_from_threads(g_app.client.state.threads[:], th.team_id); len(tline) > 0 {
+			vis = true
+		}
+	}
 	// While the line shows, it covers this turn's replies: their own line would only repeat it.
 	g_sub_dock.cover_key = hash.fnv64a(transmute([]u8)th.id)
 	g_sub_dock.cover_after = vis ? sub_dock_last_user(th) : max(int)
@@ -362,6 +367,12 @@ sub_dock_draw :: proc(dl: ^Draw_List, th: ^Store_Thread, comp_r: Rect, stack_top
 	still := sub_dock_still()
 	c := sub_dock_collect(th, -1)
 	vis := sub_dock_visible(c, thread_working(th))
+	team_line := ""
+	team_working := 0
+	if len(th.team_id) > 0 {
+		team_line, team_working, _ = team_visible_status_from_threads(g_app.client.state.threads[:], th.team_id)
+		if !vis && len(team_line) > 0 do vis = true
+	}
 	anim := false
 	d.summary_r = {}
 	if !vis && d.src_mi < 0 {
@@ -392,17 +403,23 @@ sub_dock_draw :: proc(dl: ^Draw_List, th: ^Store_Thread, comp_r: Rect, stack_top
 		}
 		parts: [4]string
 		np := sub_dock_summary_parts(c, g_app.locale, &parts)
+		team_only := false
+		if np == 0 && len(team_line) > 0 {
+			parts[0] = team_line
+			np = 1
+			team_only = true
+		}
 		tw: f32 = 0
 		for p, i in parts[:np] do tw += measure_text(p, pt) + (i > 0 ? measure_text(" · ", pt) : 0)
 		faces_w := nf > 0 ? SUB_DOCK_FACE + f32(nf - 1) * SUB_DOCK_FACE_STEP + 8 : 0
-		hit := Rect{x - 8, y + 2, faces_w + tw + 32, SUB_DOCK_H - 4}
-		d.summary_r = hit
-		hov := !blocked && rect_contains(hit, mx, my)
+		hit := Rect{x - 8, y + 2, faces_w + tw + (team_only ? 16 : 32), SUB_DOCK_H - 4}
+		if !team_only do d.summary_r = hit
+		hov := !team_only && !blocked && rect_contains(hit, mx, my)
 		// The window's own colour behind it, so chat text running under the stack never shows through.
 		bg := tm.surfaces[0]
 		bg[3] = 1
 		draw_rect(dl, hit, bg, 10)
-		if hov || d.open do draw_rect(dl, hit, tm.hover_fill, 10)
+		if hov || (!team_only && d.open) do draw_rect(dl, hit, tm.hover_fill, 10)
 		fi := 0
 		for pass in 0 ..< 2 {
 			for it in d.items {
@@ -424,11 +441,17 @@ sub_dock_draw :: proc(dl: ^Draw_List, th: ^Store_Thread, comp_r: Rect, stack_top
 		for p, i in parts[:np] {
 			if i > 0 do tx += draw_text(dl, " · ", tx, bl, pt, tm.text_muted)
 			col := hov ? tm.text : tm.text_secondary
-			if p == parts[0] && c.working == 0 && c.failed == 0 && c.stopped == 0 do col = tm.text_muted
-			if c.failed > 0 && i == (c.working > 0 ? 1 : 0) do col = err
+			if team_only {
+				col = team_working > 0 ? tm.text_secondary : tm.text_muted
+			} else {
+				if p == parts[0] && c.working == 0 && c.failed == 0 && c.stopped == 0 do col = tm.text_muted
+				if c.failed > 0 && i == (c.working > 0 ? 1 : 0) do col = err
+			}
 			tx += draw_text(dl, p, tx, bl, pt, col)
 		}
-		draw_ui_icon(dl, d.open ? .Chevron_Down : .Chevron_Up, tx + 10, mid, 10.5, hov ? tm.text : tm.text_muted)
+		if !team_only {
+			draw_ui_icon(dl, d.open ? .Chevron_Down : .Chevron_Up, tx + 10, mid, 10.5, hov ? tm.text : tm.text_muted)
+		}
 	}
 
 	// Sheet: eases in over SUB_SHEET_OPEN_SECS, out over SUB_SHEET_CLOSE_SECS.

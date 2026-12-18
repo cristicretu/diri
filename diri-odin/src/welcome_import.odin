@@ -383,7 +383,7 @@ wl_import_run :: proc(app: ^App_State) {
 			_ = add_or_select_project_folder(app, project_path(dp), string(dp.name_buf[:dp.name_len]))
 			if app.group_count > before do wl_import.added += 1
 		}
-		if g_search.ready do search_start_transcript_scan(app.elapsed_sec)
+		search_ensure_started(true, app.elapsed_sec)
 	}
 
 	if len(p.herdr) > 0 do wl_marker_set(wl_herdr_on_path(), on[.Herdr])

@@ -142,10 +142,36 @@ int32_t diri_uds_listen(const char *path) {
     return fd;
 }
 
+int32_t diri_uds_verify_owner(const char *path) {
+    if (!path || !path[0] || strlen(path) >= 100) return -1;
+    struct stat st;
+    if (lstat(path, &st) != 0) return -1;
+    if (!S_ISSOCK(st.st_mode)) return -1;
+    if (st.st_uid != geteuid()) return -1;
+    if ((st.st_mode & 0077) != 0) return -1;
+    return 0;
+}
+
 int32_t diri_uds_accept(int32_t listen_fd) {
     if (listen_fd < 0) return -1;
     int fd = accept(listen_fd, NULL, NULL);
     if (fd < 0) return -1;
+    // Enforce same-user local socket peer authentication (defense-in-depth over 0600 socket perms).
+#ifdef __APPLE__
+    uid_t peer_uid = (uid_t)-1;
+    gid_t peer_gid = (gid_t)-1;
+    if (getpeereid(fd, &peer_uid, &peer_gid) != 0 || peer_uid != geteuid()) {
+        close(fd);
+        return -1;
+    }
+#elif defined(SO_PEERCRED)
+    struct ucred cred;
+    socklen_t clen = sizeof(cred);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &clen) != 0 || cred.uid != geteuid()) {
+        close(fd);
+        return -1;
+    }
+#endif
     set_nonblock_nosigpipe(fd);
     return fd;
 }
