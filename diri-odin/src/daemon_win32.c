@@ -70,6 +70,22 @@ int32_t diri_atomic_write_file(const char *path, const uint8_t *data, int32_t le
     return -1;
 }
 
+void diri_file_keep_prev(const char *path) { (void)path; }
+
+// No .prev on Windows yet: the plain atomic write.
+int32_t diri_atomic_write_file_keep_prev(const char *path, const uint8_t *data, int32_t len) {
+    return diri_atomic_write_file(path, data, len);
+}
+
+int64_t diri_awake_ms(void) { ULONGLONG t = 0; QueryUnbiasedInterruptTime(&t); return (int64_t)(t / 10000); }
+
+// Windows daemons rely on the pipe probe alone.
+int32_t diri_lock_file_wait(const char *path, int32_t wait_ms) { (void)path; (void)wait_ms; return -2; }
+
+// Orphaned agents aren't swept on Windows: 0 = unknown, so nothing is ever killed.
+int64_t diri_proc_start_us(int32_t pid) { (void)pid; return 0; }
+void diri_proc_kill_group_hard(int32_t pid) { (void)pid; }
+
 static void nonblock(int32_t fd, bool on) { u_long v = on; ioctlsocket(fd_sock(fd), FIONBIO, &v); }
 
 static bool uds_addr(const char *path, struct sockaddr_un *a) {

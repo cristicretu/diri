@@ -123,8 +123,30 @@ store_read :: proc(kind: Store_Kind, path: string, allocator := context.temp_all
 store_open :: proc(kind: Store_Kind, path: string, allocator := context.temp_allocator) -> (root: json.Object, st: Store_Read) {
 	root, st = store_read(kind, path, allocator)
 	store_hold(path, false)
+	// A power cut (or a full disk) can leave the newest save empty, zeroed or cut off, or lose its
+	// rename. The save before it (<path>.prev, store_save) was flushed long before: use that.
+	// Missing falls back only for state.json, the one file nothing ever deletes on purpose.
+	if st == .Corrupt || (st == .Missing && kind == .State) {
+		prev := fmt.tprintf("%s.prev", path)
+		if proot, pst := store_read(kind, prev, allocator); pst == .Ok || pst == .Migrated {
+			if st == .Corrupt {
+				if to, ok := store_set_aside(path); ok do dlog_as("diri", "%s: couldn't be read; kept as %s", path, to)
+			}
+			dlog_as("diri", "%s: %s, so the previous save (%s) was used", path, st == .Corrupt ? "couldn't be read" : "was missing", prev)
+			sb := strings.builder_make(context.temp_allocator)
+			phone_write_value(&sb, proot)
+			// Written back at once, so the file is whole again before anything else reads it.
+			if !store_replace(path, strings.to_string(sb)) do dlog_as("diri", "%s: couldn't be restored from %s", path, prev)
+			return proot, pst
+		} else if pst != .Missing {
+			json.destroy_value(proot, allocator)
+		}
+	}
 	switch st {
-	case .Ok, .Missing:
+	case .Ok:
+		// It reads: whatever the next save leaves behind, this copy is one to come back to.
+		diri_file_keep_prev(strings.clone_to_cstring(path, context.temp_allocator))
+	case .Missing:
 	case .Migrated:
 		sb := strings.builder_make(context.temp_allocator)
 		phone_write_value(&sb, root)
@@ -150,8 +172,9 @@ store_open :: proc(kind: Store_Kind, path: string, allocator := context.temp_all
 	return
 }
 
+// The file it replaces stays as <path>.prev, for store_open to fall back to.
 store_save :: proc(path, body: string) -> bool {
-	return store_may_write(path) && store_replace(path, body)
+	return store_may_write(path) && diri_atomic_write_file_keep_prev(strings.clone_to_cstring(path, context.temp_allocator), raw_data(body), i32(len(body))) == 0
 }
 
 @(private = "file")

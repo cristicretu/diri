@@ -73,8 +73,58 @@ test_store_old_version_is_taken_up_and_saved :: proc(t: ^testing.T) {
 		_, st = store_open(c.kind, path)
 		testing.expectf(t, st == .Ok, "%s: the second launch migrates again (%v)", c.name, st)
 		testing.expect_value(t, read_file(dir, c.name), now)
-		testing.expect_value(t, file_count(dir), 1)
+		testing.expect_value(t, file_count(dir), 2) // and the copy it falls back to
+		testing.expect_value(t, read_file(dir, fmt.tprintf("%s.prev", c.name)), now)
 	}
+}
+
+// ── A power cut ──────────────────────────────────────────────────────────────
+
+// The newest save came back empty, zeroed or cut off: the one before it is used, and written back.
+@(test)
+test_store_damaged_file_falls_back_to_the_previous_save :: proc(t: ^testing.T) {
+	good := `{"version":1,"threads":[{"id":"t-1","title":"kept","messages":[]}]}`
+	for bad in ([]string{"", "\x00\x00\x00\x00", `{"version":1,"threads":[{"id":"t-`}) {
+		dir := store_test_dir("cut", {{"state.json", good}})
+		defer os.remove_all(dir)
+		path := fmt.tprintf("%s/state.json", dir)
+		_, st := store_open(.State, path) // a clean start keeps this copy
+		testing.expect_value(t, st, Store_Read.Ok)
+		testing.expect(t, store_save(path, `{"version":1,"threads":[]}`))
+		testing.expect_value(t, read_file(dir, "state.json.prev"), good)
+		// The next save is the one the power cut got: a new file whose data never landed.
+		testing.expect(t, os.write_entire_file(fmt.tprintf("%s/cut.tmp", dir), transmute([]u8)bad) == nil)
+		testing.expect(t, os.rename(fmt.tprintf("%s/cut.tmp", dir), path) == nil)
+
+		root, st2 := store_open(.State, path)
+		testing.expectf(t, st2 == .Ok, "%q: %v", bad, st2)
+		testing.expect(t, root != nil && strings.contains(read_file(dir, "state.json"), `"kept"`), "the previous save is back in place")
+		testing.expect_value(t, read_file(dir, "state.json.unreadable"), bad)
+	}
+}
+
+@(test)
+test_store_missing_state_falls_back_but_other_files_dont :: proc(t: ^testing.T) {
+	body := `{"version":1,"threads":[{"id":"t-1","title":"kept","messages":[]}]}`
+	dir := store_test_dir("gone", {{"state.json.prev", body}, {"hosts.json.prev", `{"version":1,"hosts":[{"id":"h"}]}`}})
+	defer os.remove_all(dir)
+	_, st := store_open(.State, fmt.tprintf("%s/state.json", dir))
+	testing.expect_value(t, st, Store_Read.Ok)
+	testing.expect(t, strings.contains(read_file(dir, "state.json"), `"kept"`))
+	// A file that may be removed on purpose stays removed.
+	_, st = store_open(.Hosts, fmt.tprintf("%s/hosts.json", dir))
+	testing.expect_value(t, st, Store_Read.Missing)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/hosts.json", dir)))
+}
+
+// A save over a file a crash already emptied must not replace the good copy with the empty one.
+@(test)
+test_store_empty_file_never_becomes_the_previous_save :: proc(t: ^testing.T) {
+	dir := store_test_dir("empty", {{"state.json", ""}, {"state.json.prev", `{"version":1}`}})
+	defer os.remove_all(dir)
+	path := fmt.tprintf("%s/state.json", dir)
+	diri_file_keep_prev(strings.clone_to_cstring(path, context.temp_allocator))
+	testing.expect_value(t, read_file(dir, "state.json.prev"), `{"version":1}`)
 }
 
 // A result the next reader can't use: the file is kept, not replaced by it.

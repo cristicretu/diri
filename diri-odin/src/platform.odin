@@ -498,6 +498,12 @@ when NATIVE_PLATFORM {
 		diri_proc_kill_group       :: proc(pid: i32) ---
 		diri_proc_stop_owned       :: proc(pid: i32) -> i32 ---
 		diri_atomic_write_file     :: proc(path: cstring, data: [^]u8, len: i32) -> i32 ---
+		diri_atomic_write_file_keep_prev :: proc(path: cstring, data: [^]u8, len: i32) -> i32 --- // store_file.odin
+		diri_file_keep_prev        :: proc(path: cstring) --- // store_file.odin
+		diri_proc_start_us         :: proc(pid: i32) -> i64 --- // agents_live.odin
+		diri_proc_kill_group_hard  :: proc(pid: i32) ---
+		diri_awake_ms              :: proc() -> i64 --- // daemon_watchdog.odin
+		diri_lock_file_wait        :: proc(path: cstring, wait_ms: i32) -> i32 --- // daemon_run
 		diri_unlink_file           :: proc(path: cstring) ---
 		diri_now_unix              :: proc() -> i64 ---
 		diri_open_append_0600      :: proc(path: cstring) -> i32 ---
