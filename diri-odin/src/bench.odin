@@ -175,6 +175,9 @@ bench_main :: proc(args: []string) -> int {
 	case "canvas_sweep": return bench_canvas_sweep(state_path)
 	case "canvas_tour": return bench_canvas_tour(state_path)
 	case "hotpath":   return bench_hotpath(g_bench.png) // bench_hotpath.odin
+	case "ring":
+		p := g_bench.png; g_bench.png = ""
+		return bench_ring(dir, p) // bench_ring.odin
 	case "canvas_links": return bench_canvas_links(state_path) // canvas_links.odin, canvas_menu.odin
 	}
 	fmt.eprintln("usage: diri-odin --bench startup|idle|long|newthread|typing|memory|vt|firstword [--state f] [--dir d] [--sock s]")

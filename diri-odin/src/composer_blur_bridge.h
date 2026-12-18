@@ -47,6 +47,7 @@ bool    diri_cblur_encode_prepasses(
             id<MTLTexture> video_tex,
             id<MTLTexture> zoom_tex,
             id<MTLSamplerState> zoom_samp,
-            float backing_scale);
+            float backing_scale,
+            uint64_t tex_gen);
 void    diri_cblur_draw_composite(id<MTLRenderCommandEncoder> enc, int32_t idx, float logical_w, float logical_h);
 #endif
