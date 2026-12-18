@@ -1,0 +1,294 @@
+package diri
+
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:testing"
+import "core:thread"
+import "core:time"
+import "../sysport/posix"
+
+// diri_send_message from the tool call to the agent's stdin: the real tool and the real daemon code
+// over a scratch socket, with a pipe where the agent would be. No agent runs, except the stand-in
+// script of the restart test.
+
+@(private = "file")
+Rig :: struct {
+	d:     Daemon,
+	in_r:  posix.FD, // what Diri writes to the child's agent
+	lfd:   i32,
+	sock:  string,
+	old:   bool, // atomic: answers like a daemon from before the tool was told what happened
+	done:  bool, // atomic
+	serve: ^thread.Thread,
+}
+
+@(private = "file")
+rig_serve :: proc(r: ^Rig) {
+	for !sync.atomic_load(&r.done) {
+		fd := diri_uds_accept(r.lfd)
+		if fd < 0 {
+			time.sleep(2 * time.Millisecond)
+			continue
+		}
+		append(&r.d.clients, Daemon_Client_Conn{fd = fd})
+		_ = daemon_send_line(fd, daemon_build_state_event(&r.d))
+		rx: [dynamic]u8
+		for {
+			line, ok := mcp_uds_read_line(fd, &rx, 5_000)
+			if !ok do break
+			if sync.atomic_load(&r.old) do line, _ = strings.replace(line, `"tool":true,`, "", 1, context.temp_allocator)
+			daemon_handle_client_line(&r.d, fd, line)
+		}
+		delete(rx)
+		clear(&r.d.clients)
+		diri_fd_close(fd)
+		free_all(context.temp_allocator)
+	}
+}
+
+// t-parent opened t-child (Claude, answering its first message) and t-sibling; t-child opened t-grand.
+@(private = "file")
+rig_begin :: proc(r: ^Rig, name: string) {
+	fds: [2]posix.FD
+	posix.pipe(&fds)
+	r.in_r = fds[0]
+	posix.fcntl(r.in_r, .SETFL, posix.O_NONBLOCK)
+	d := &r.d
+	d.listen_fd = -1
+	store_state_init(&d.state)
+	d.state.prefs.followup_mode = .Queue
+	for row in ([][2]string{{"t-child", "t-parent"}, {"t-parent", ""}, {"t-sibling", "t-parent"}, {"t-grand", "t-child"}}) {
+		append(&d.state.threads, Store_Thread{id = strings.clone(row[0]), title = strings.clone(row[0]), parent_id = strings.clone(row[1]), model_id = strings.clone("claude-opus-5-5"), group_idx = -1, named = true})
+	}
+	th := &d.state.threads[0]
+	th.running = true
+	append(&th.messages, Store_Message{from_user = true, text = strings.clone("one"), jid = strings.clone("m-one")})
+	append(&th.messages, Store_Message{text = strings.clone(""), model_id = strings.clone("claude-opus-5-5"), jid = strings.clone("m-one.a")})
+	append(&d.jobs, Daemon_Job{thread_id = strings.clone("t-child"), msg_idx = 1, provider = .Claude, model_id = strings.clone("claude-opus-5-5"), stdout_fd = -1, stderr_fd = -1, stdin_fd = i32(fds[1])})
+	live_begin(&d.jobs[0], "m-one", model_spec_by_id("claude-opus-5-5"))
+	_ = live_taken(d, &d.jobs[0], "m-one")
+
+	base := os.get_env("TMPDIR", context.temp_allocator)
+	if len(base) == 0 do base = "/tmp"
+	r.sock = fmt.aprintf("%s/diri-as-%s-%d.sock", strings.trim_right(base, "/"), name, diri_getpid())
+	os.remove(r.sock)
+	r.lfd = diri_uds_listen(strings.clone_to_cstring(r.sock, context.temp_allocator))
+	r.serve = thread.create_and_start_with_poly_data(r, rig_serve, init_context = runtime.default_context())
+}
+
+@(private = "file")
+rig_end :: proc(r: ^Rig) {
+	sync.atomic_store(&r.done, true)
+	thread.join(r.serve)
+	thread.destroy(r.serve)
+	diri_fd_close(r.lfd)
+	os.remove(r.sock)
+	delete(r.sock)
+	for &j in r.d.jobs {
+		if j.pid > 0 && !j.exited do diri_proc_kill_group(j.pid)
+		daemon_job_destroy(&j)
+	}
+	posix.close(r.in_r)
+	delete(r.d.jobs)
+	delete(r.d.reap_pids)
+	delete(r.d.clients)
+	store_state_destroy(&r.d.state)
+}
+
+// What the agent was sent since the last call.
+@(private = "file")
+rig_written :: proc(r: ^Rig) -> string {
+	buf := make([]u8, 64 << 10, context.temp_allocator)
+	n := posix.read(r.in_r, raw_data(buf), len(buf))
+	return string(buf[:max(n, 0)])
+}
+
+// One diri_send_message. The bridge is idle between calls, so a test may look at the daemon then.
+@(private = "file")
+rig_send :: proc(r: ^Rig, from, to, text: string, steer: bool) -> string {
+	srv := Mcp_Server{sock_path = r.sock, caller_session_id = from}
+	line := fmt.tprintf(`{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"diri_send_message","arguments":{{"session_id":"%s","prompt":"%s"%s}}}}}}`, to, text, steer ? `,"steer":true` : "")
+	reply, _ := mcp_handle_jsonrpc_line(&srv, line, context.temp_allocator)
+	return reply
+}
+
+@(private = "file")
+said :: proc(reply, delivery: string) -> bool {
+	return strings.contains(reply, fmt.tprintf(`\"delivery\":\"%s\"`, delivery)) && strings.contains(reply, `"isError":false`)
+}
+
+@(private = "file")
+refused :: proc(reply, why: string) -> bool {
+	return strings.contains(reply, why) && strings.contains(reply, `"isError":true`)
+}
+
+@(test)
+test_agent_send_says_what_happened :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	r := new(Rig)
+	defer free(r)
+	rig_begin(r, "what")
+	defer rig_end(r)
+	th := &r.d.state.threads[0]
+
+	// Mid-turn, plain: it waits, and the tool says so.
+	rep := rig_send(r, "t-parent", "t-child", "later", false)
+	testing.expect(t, said(rep, "queued"), rep)
+	testing.expect_value(t, rig_written(r), "")
+	testing.expect_value(t, len(th.queued), 1)
+
+	// Mid-turn, steered: to the agent now, ahead of what waits.
+	rep = rig_send(r, "t-parent", "t-child", "STOP", true)
+	testing.expect(t, said(rep, "steered") && !strings.contains(rep, "restarted"), rep)
+	w := rig_written(r)
+	testing.expect(t, strings.contains(w, "STOP") && strings.contains(w, `"priority":"now"`), w)
+	testing.expect(t, strings.contains(w, "t-parent"), "it says who it is from")
+	testing.expect_value(t, len(th.queued), 1)
+
+	// Its turn is over and background work keeps the process: nothing to interrupt.
+	job := &r.d.jobs[0]
+	live_take_all(&r.d, job)
+	job.live.idle, job.live.bg, th.running = true, 1, false
+	rep = rig_send(r, "t-parent", "t-child", "go on", true)
+	testing.expect(t, said(rep, "sent"), rep)
+	w = rig_written(r)
+	testing.expect(t, strings.contains(w, "go on") && !strings.contains(w, `"now"`), w)
+}
+
+@(test)
+test_agent_steer_is_for_the_parent_only :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	r := new(Rig)
+	defer free(r)
+	rig_begin(r, "who")
+	defer rig_end(r)
+	th := &r.d.state.threads[0]
+
+	for from in ([]string{"t-sibling", "t-grand", "t-nobody", ""}) {
+		rep := rig_send(r, from, "t-child", "STOP", true)
+		testing.expectf(t, refused(rep, "Only the session's parent can steer it"), "from %q: %s", from, rep)
+	}
+	// A grandparent and a child writing up are no parents either.
+	rep := rig_send(r, "t-parent", "t-grand", "STOP", true)
+	testing.expect(t, refused(rep, "Only the session's parent can steer it"), rep)
+	rep = rig_send(r, "t-child", "t-parent", "STOP", true)
+	testing.expect(t, refused(rep, "Only the session's parent can steer it"), rep)
+	testing.expect_value(t, rig_written(r), "")
+	for &x in r.d.state.threads do testing.expectf(t, len(x.queued) == 0 && len(x.messages) == (x.id == "t-child" ? 2 : 0), "%s: nothing arrived", x.id)
+
+	// Without steer anyone may write, as before.
+	rep = rig_send(r, "t-sibling", "t-child", "fyi", false)
+	testing.expect(t, said(rep, "queued"), rep)
+	testing.expect_value(t, len(th.queued), 1)
+}
+
+@(test)
+test_agent_steer_that_cannot_go_is_not_queued :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	r := new(Rig)
+	defer free(r)
+	rig_begin(r, "cannot")
+	defer rig_end(r)
+	th := &r.d.state.threads[0]
+	job := &r.d.jobs[0]
+
+	// No way in, and a subagent a restart would end.
+	job.live.way, job.live.bg = .None, 1
+	rep := rig_send(r, "t-parent", "t-child", "STOP", true)
+	testing.expect(t, refused(rep, "without ending its subagents"), rep)
+	job.live.way, job.live.bg = .Claude_Stdin, 0
+
+	th.pending_ask = Pending_Ask{id = strings.clone("r-1"), provider = strings.clone("claude"), msg_idx = 1, questions = make([dynamic]Agent_Question)}
+	append(&th.pending_ask.questions, Agent_Question{question = strings.clone("Which?")})
+	rep = rig_send(r, "t-parent", "t-child", "STOP", true)
+	testing.expect(t, refused(rep, "waiting for the user to answer a question"), rep)
+	pending_ask_destroy(&th.pending_ask)
+
+	append(&th.tool_approvals, Tool_Approval{id = strings.clone("a-1"), tool = strings.clone("Bash"), msg_idx = 1, created_at = diri_now_unix()})
+	rep = rig_send(r, "t-parent", "t-child", "STOP", true)
+	testing.expect(t, refused(rep, "waiting for the user to allow or deny a tool"), rep)
+
+	testing.expect_value(t, rig_written(r), "")
+	testing.expect(t, len(th.queued) == 0 && len(th.messages) == 2, "nothing was kept")
+
+	// Closed after the tool looked: no new chat appears in its place.
+	n := len(r.d.state.threads)
+	daemon_handle_client_line(&r.d, -1, `{"op":"send","tool":true,"thread_id":"t-gone","prompt":"hi","sender_session_id":"t-parent"}`)
+	testing.expect_value(t, len(r.d.state.threads), n)
+}
+
+@(test)
+test_agent_steer_restarts_an_agent_with_no_way_in :: proc(t: ^testing.T) {
+	when ODIN_OS != .Windows { // a shell script stands in for the agent
+		sync.mutex_lock(&g_dterm_test_mu) // the agent bin override is app-wide
+		defer sync.mutex_unlock(&g_dterm_test_mu)
+		defer free_all(context.temp_allocator)
+		context.allocator = runtime.default_allocator()
+		dir, derr := os.make_directory_temp("", "diri-agent-send-*", context.allocator)
+		if derr != nil do return
+		defer {os.remove_all(dir); delete(dir)}
+		script := fmt.tprintf("%s/claude", dir)
+		_ = os.write_entire_file(script, transmute([]u8)string("#!/bin/sh\nexec cat >/dev/null\n"))
+		_ = os.chmod(script, os.Permissions_Read_All + os.Permissions_Execute_All + {.Write_User})
+		g_ask_agent_bin_override[.Claude] = strings.clone(script)
+		defer {delete(g_ask_agent_bin_override[.Claude]); g_ask_agent_bin_override[.Claude] = ""}
+
+		r := new(Rig)
+		defer free(r)
+		rig_begin(r, "restart")
+		defer rig_end(r)
+		delete(r.d.state.threads[0].cwd)
+		r.d.state.threads[0].cwd = strings.clone(dir)
+		r.d.jobs[0].live.way = .None
+		rep := rig_send(r, "t-parent", "t-child", "STOP", true)
+		testing.expect(t, said(rep, "steered") && strings.contains(rep, `\"restarted\":true`), rep)
+		th := &r.d.state.threads[0]
+		testing.expect(t, len(th.messages) == 4 && th.messages[2].text == "STOP", "the new process answers it")
+		testing.expect(t, len(r.d.jobs) == 1 && r.d.jobs[0].pid > 0, "one process")
+	}
+}
+
+// Codex's answer to its own async question does not hold its turn up.
+@(test)
+test_agent_steer_codex_question_does_not_block :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	r := new(Rig)
+	defer free(r)
+	rig_begin(r, "codexq")
+	defer rig_end(r)
+	th := &r.d.state.threads[0]
+	th.pending_ask = Pending_Ask{id = strings.clone("r-1"), provider = strings.clone("codex"), msg_idx = 1, questions = make([dynamic]Agent_Question)}
+	append(&th.pending_ask.questions, Agent_Question{question = strings.clone("Which?")})
+	testing.expect_value(t, agent_send_refusal(&r.d, "t-child", "t-parent", model_spec_by_id("claude-opus-5-5"), "", "", false, true), "")
+}
+
+@(test)
+test_agent_send_to_an_older_daemon_says_unknown :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	r := new(Rig)
+	defer free(r)
+	r.old = true
+	rig_begin(r, "old")
+	defer rig_end(r)
+	rep := rig_send(r, "t-parent", "t-child", "STOP", true)
+	testing.expect(t, said(rep, "unknown") && strings.contains(rep, "diri_read_session"), rep)
+}
+
+@(test)
+test_agent_steer_refuses_a_terminal_tab :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	buf: [24]u8
+	id := dterm_new_id(buf[:])
+	srv := Mcp_Server{sock_path = "/nonexistent.sock", caller_session_id = "t-parent"}
+	line := fmt.tprintf(`{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"diri_send_message","arguments":{{"session_id":"%s","prompt":"STOP","steer":true}}}}}}`, id)
+	rep, _ := mcp_handle_jsonrpc_line(&srv, line, context.temp_allocator)
+	testing.expect(t, refused(rep, "diri_send_keys"), rep)
+}
