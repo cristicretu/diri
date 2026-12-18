@@ -532,6 +532,14 @@ append_unique_attachment_dirs :: proc(argv: ^[dynamic]cstring, attachments: []st
 // Terminals keep them all. They also cost about 1,900 tokens on every request.
 CLAUDE_CHAT_NO_TOOLS :: "ScheduleWakeup,CronCreate,CronDelete,CronList,ReportFindings"
 
+// extra_args allowlist: only these flags (and their --flag=value forms) are
+// passed through to agent CLIs. Everything else is dropped so a user can't
+// inject --permission-prompt-tool, --mcp-config, --disable-*, etc.
+EXTRA_ARGS_ALLOWLIST :: [?]string{
+	"--model", "--effort", "--disallowedTools", "--skip-git-repo-check",
+	"--json", "--include-partial-messages", "--verbose",
+}
+
 // Builds direct argv for execvp (ZERO shell string interpolation!).
 // Returned cstrings and backing strings are allocated in `allocator` (typically temp_allocator).
 build_provider_argv :: proc(
@@ -546,6 +554,12 @@ build_provider_argv :: proc(
 	code_mode := false, // Claude Code Mode (code_mode.odin)
 ) -> [dynamic]cstring {
 	argv := make([dynamic]cstring, 0, 24, allocator)
+	// Only allow known-safe flags through extra_args; everything else is dropped
+	// so a user can't inject --permission-prompt-tool, --mcp-config, etc.
+	allowed_extra :: proc(ea: string) -> bool {
+		for a in EXTRA_ARGS_ALLOWLIST do if ea == a || strings.has_prefix(ea, a + "=") do return true
+		return false
+	}
 	switch spec.provider {
 	case .Claude:
 		// Uses logged-in Claude subscription (never pass --bare, which disables subscription OAuth!)
@@ -571,7 +585,7 @@ build_provider_argv :: proc(
 		append(&argv, cstring(CLAUDE_CHAT_NO_TOOLS))
 		append_unique_attachment_dirs(&argv, attachments, allocator)
 		for ea in extra_args {
-			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
+			if len(ea) > 0 && allowed_extra(ea) do append(&argv, strings.clone_to_cstring(ea, allocator))
 		}
 		for pa in perm_mode_args(.Claude, perm) do append(&argv, strings.clone_to_cstring(pa, allocator))
 		for ca in code_mode_args(code_mode) do append(&argv, strings.clone_to_cstring(ca, allocator))
@@ -602,7 +616,7 @@ build_provider_argv :: proc(
 				append(&argv, strings.clone_to_cstring(fmt.tprintf("model_reasoning_effort=\"%s\"", effort_wire(spec.effort)), allocator))
 			}
 			for ea in extra_args {
-				if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
+				if len(ea) > 0 && allowed_extra(ea) do append(&argv, strings.clone_to_cstring(ea, allocator))
 			}
 			for p in attachments {
 				if attachment_is_image(p) {
@@ -625,7 +639,7 @@ build_provider_argv :: proc(
 				append(&argv, strings.clone_to_cstring(fmt.tprintf("model_reasoning_effort=\"%s\"", effort_wire(spec.effort)), allocator))
 			}
 			for ea in extra_args {
-				if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
+				if len(ea) > 0 && allowed_extra(ea) do append(&argv, strings.clone_to_cstring(ea, allocator))
 			}
 			for p in attachments {
 				if attachment_is_image(p) {
@@ -655,7 +669,7 @@ build_provider_argv :: proc(
 		}
 		append_unique_attachment_dirs(&argv, attachments, allocator)
 		for ea in extra_args {
-			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
+			if len(ea) > 0 && allowed_extra(ea) do append(&argv, strings.clone_to_cstring(ea, allocator))
 		}
 		for pa in perm_mode_args(.Gemini, perm) do append(&argv, strings.clone_to_cstring(pa, allocator))
 		append(&argv, cstring("-p"))
@@ -668,7 +682,7 @@ build_provider_argv :: proc(
 	case .Acp:
 		acp_append_argv(&argv, spec.id, allocator) // acp_catalog.odin; the prompt goes over JSON-RPC
 		for ea in extra_args {
-			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
+			if len(ea) > 0 && allowed_extra(ea) do append(&argv, strings.clone_to_cstring(ea, allocator))
 		}
 	}
 	append(&argv, nil)
