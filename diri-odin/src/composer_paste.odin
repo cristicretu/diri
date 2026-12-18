@@ -125,10 +125,14 @@ composer_paste_clear :: proc() {
 	g_paste_chips.x_r = {}
 }
 
-// Applies a plain-text paste to the composer: >= 32 KiB becomes a chip unless `force_inline` is
-// set. Text that exceeds remaining field capacity also chips so nothing is silently truncated.
+// Applies a plain-text paste to the composer: detected secrets become reviewable chips, and
+// >= 32 KiB becomes a paste chip unless `force_inline` is set. Text that exceeds remaining
+// field capacity also chips so nothing is silently truncated.
 composer_paste_text :: proc(app: ^App_State, text: string, force_inline: bool = false) -> (chipped: bool, applied: bool) {
 	if app == nil || len(text) == 0 || len(text) > PASTE_MAX do return false, false
+	if !force_inline && composer_secrets_intercept_paste(app, text, false) {
+		return true, true
+	}
 	room := FIELD_CAP - app.composer_field.len + len(field_selected_text(&app.composer_field))
 	if composer_paste_should_chip(len(text), force_inline) || (!force_inline && len(text) >= room) {
 		return true, composer_paste_chip_add(text)
@@ -142,19 +146,22 @@ composer_paste_text :: proc(app: ^App_State, text: string, force_inline: bool = 
 	return false, field_append_text(&app.composer_field, text, true)
 }
 
-// True when clipboard text was auto-chipped (large paste >= 32 KiB or larger than field room).
-// When `force_inline` is true (⌘⇧V / Ctrl+Shift+V), returns false so the caller pastes inline.
+// True when clipboard text was auto-chipped (detected secrets, large paste >= 32 KiB, or larger
+// than field room). When `force_inline` is true (⌘⇧V / Ctrl+Shift+V), returns false so the caller
+// pastes inline.
 composer_paste_as_file :: proc(app: ^App_State, force_inline: bool = false) -> bool {
 	if force_inline do return false
 	room := FIELD_CAP - app.composer_field.len + len(field_selected_text(&app.composer_field))
 	n := int(diri_os_clipboard_text_len())
 	if n <= 0 || n > PASTE_MAX do return false
-	if n < PASTE_CHIP_THRESHOLD && n < room do return false
 	buf := make([]u8, n + 1)
 	defer delete(buf)
 	got := int(diri_os_clipboard_get(raw_data(buf), i32(len(buf))))
 	if got <= 0 do return false
-	return composer_paste_chip_add(string(buf[:got]))
+	txt := string(buf[:got])
+	if composer_secrets_intercept_paste(app, txt, false) do return true
+	if n < PASTE_CHIP_THRESHOLD && n < room do return false
+	return composer_paste_chip_add(txt)
 }
 
 // ── Send payload expansion & sent-bubble splitting ───────────────────────────

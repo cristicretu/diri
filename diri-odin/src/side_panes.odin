@@ -398,10 +398,12 @@ side_caption_pt :: proc(body_pt: f32) -> f32 {return max(10, body_pt - 2)}
 @(private = "file")
 side_all_caption_lines :: proc(text: string, allocator := context.temp_allocator) -> []string {
 	no_side, side := prompt_split_side(text)
-	_, pasted := prompt_split_pasted(no_side, context.temp_allocator)
-	if len(side) == 0 && len(pasted) == 0 do return nil
-	out := make([dynamic]string, 0, len(pasted) + SIDE_CAPTION_MAX, allocator)
+	no_sec, secrets := prompt_split_secrets(no_side, context.temp_allocator)
+	_, pasted := prompt_split_pasted(no_sec, context.temp_allocator)
+	if len(side) == 0 && len(pasted) == 0 && len(secrets) == 0 do return nil
+	out := make([dynamic]string, 0, len(pasted) + len(secrets) + SIDE_CAPTION_MAX, allocator)
 	for lbl in pasted do append(&out, lbl)
+	for lbl in secrets do append(&out, lbl)
 	if len(side) > 0 {
 		for l in side_caption_lines(side, context.temp_allocator) do append(&out, l)
 	}

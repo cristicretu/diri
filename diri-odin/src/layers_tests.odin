@@ -117,6 +117,7 @@ ly_end :: proc(e: ^Ly_Env) {
 	g_zoom = {}
 	g_ring = {}
 	mru_cancel()
+	composer_secrets_clear()
 	g_mcpx_pal.open = false
 	g_wn = e.wn
 	g_wn_no_fetch = false
@@ -318,6 +319,11 @@ test_layers_paint_and_input_walk_one_order :: proc(t: ^testing.T) {
 	theme_editor_open(&g_app, -1)
 	g_wn.open = true
 	g_hist.open = true
+	_ = mru_open(&g_app, 1)
+	if !g_mru.open {
+		g_mru.open = true
+		g_mru.row_n = 1
+	}
 	ring_open(&g_ring, 400, 400, []Launcher_Item{{id = "a", label = "A"}, {id = "b", label = "B"}}, -1, 400, 400, 0)
 	mcpx_palette_open(&g_app)
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_CMD_MENU, kind = .Modal, roving_count = 1})
@@ -331,7 +337,7 @@ test_layers_paint_and_input_walk_one_order :: proc(t: ^testing.T) {
 
 	// Painted bottom to top, in the enum's order.
 	painted := g_layers.painted[:g_layers.painted_n]
-	testing.expect_value(t, len(painted), len(Layer) - 3) // the sheet, and the two popups the menu covers
+	testing.expect_value(t, len(painted), len(Layer) - 4) // the sheet, and the three composer popups the menu covers
 	for i in 1 ..< len(painted) do testing.expect(t, painted[i] > painted[i - 1], fmt.tprintf("%v is painted over %v", painted[i], painted[i - 1]))
 
 	// Input: whatever was painted last has the pointer and the keys, until it closes.

@@ -249,6 +249,11 @@ bc_draw_crumb :: proc(dl: ^Draw_List, c: ^Bc_Crumb, m: Bc_Metrics, th: ^Theme, l
 
 // Builds the trail for session `agent_idx`. Shared by the live header and the tests/probe.
 bc_build_steps :: proc(app: ^App_State, agent_idx: int, steps: ^[BC_MAX_STEPS]Bc_Crumb, text_ws: ^[BC_MAX_STEPS]f32, m: Bc_Metrics, with_project := true) -> int {
+	if privacy_mode_active() {
+		steps[0] = Bc_Crumb{kind = .Current, agent = i16(agent_idx), label = "Diri"}
+		text_ws[0] = measure_text("Diri", m.text_pt, bc_style(.Current)) + 4.0
+		return 1
+	}
 	a := &app.agents[agent_idx]
 	n := 0
 	plbl := (a.group >= 0 && a.group < app.group_count) ? group_label(&app.groups[a.group], app.locale) : tr(app.locale, .No_Project)

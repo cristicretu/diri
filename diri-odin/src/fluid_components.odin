@@ -449,6 +449,7 @@ composer_desired_height :: proc(field: ^Text_Field, col_w: f32, is_home: bool, a
 	if field == &g_app.composer_field {
 		att_h += composer_quotes_area_h(col_w) // composer_quotes.odin
 		att_h += composer_paste_chips_area_h(col_w) // composer_paste.odin
+		att_h += composer_secrets_area_h(col_w) // composer_secrets.odin
 	}
 	// composer_split.odin: one line when empty so the prompt and button row share a centerline.
 	btn_h := composer_btn_h(g_app.size_tier)
@@ -457,6 +458,9 @@ composer_desired_height :: proc(field: ^Text_Field, col_w: f32, is_home: bool, a
 		txt := field_str(field)
 		marked := field_marked(field)
 		full := (len(marked) > 0) ? fmt.tprintf("%s%s", txt, marked) : txt
+		if field == &g_app.composer_field && privacy_mode_active() && len(marked) == 0 {
+			full = privacy_redact_text(full, context.temp_allocator)
+		}
 		lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
 		composer_wrap_lines_for_field(field, full, composer_text_w(col_w), COMPOSER_FONT_PT, &lines)
 		n_lines = max(1, len(lines))
@@ -514,6 +518,11 @@ draw_ff_multiline_input :: proc(
 	mark_start := cur_pos
 	mark_end := cur_pos + len(marked)
 	full := (len(marked) > 0) ? fmt.tprintf("%s%s%s", txt[:cur_pos], marked, txt[cur_pos:]) : txt
+	sel_lo, sel_hi, has_sel := field_sel_range(field)
+	if field == &g_app.composer_field && privacy_mode_active() && len(marked) == 0 {
+		full, mark_end, sel_lo, sel_hi = privacy_redact_composer_display(full, mark_end, sel_lo, sel_hi, context.temp_allocator)
+		mark_start = mark_end
+	}
 	snap_caret := composer_smooth_sync_text(field, full, mark_end, len(marked), focused)
 	lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
 	avail_w := composer_wrap_w(r.w)
@@ -556,7 +565,6 @@ draw_ff_multiline_input :: proc(
 	shown_scroll_y := composer_smooth_scroll_y(field, max_scroll, caret_moved)
 
 	if field == &g_app.composer_field do home_send_note_text(r, shown_scroll_y) // home_send.odin
-	sel_lo, sel_hi, has_sel := field_sel_range(field)
 	sel_col := th.dark ? Color{0.28, 0.56, 0.98, 0.36} : Color{0.20, 0.50, 0.96, 0.24}
 
 	caret_local_x := f32(0.0)
@@ -724,6 +732,7 @@ draw_ff_input_message :: proc(
 	if field == &g_app.composer_field {
 		att_offset = composer_quotes_draw(dl, box, th, mx, my, blocked) // Reply / Quote cards
 		att_offset += composer_paste_chips_draw(dl, box, att_offset, th, mx, my, blocked) // Large paste chips
+		att_offset += composer_secrets_draw(dl, box, att_offset, th, mx, my, blocked) // Pasted API key / secret chips
 	}
 	if out_att_hit != nil do out_att_hit^ = {}
 	if len(attachments) > 0 {
@@ -832,7 +841,7 @@ draw_ff_input_message :: proc(
 	// Single right-hand button inside the box: Send (idle), Stop (running + empty), or
 	// Steer/Queue (running + draft). Keeping one slot means drafts never rewrap when a turn starts or ends.
 	_ = out_followup_hit
-	has_text := field.len > 0 || field.marked_len > 0 || len(attachments) > 0 || (field == &g_app.composer_field && g_paste_chips.n > 0)
+	has_text := field.len > 0 || field.marked_len > 0 || len(attachments) > 0 || (field == &g_app.composer_field && (g_paste_chips.n > 0 || g_secret_chips.n > 0))
 	send_r = g.send
 	left_edge_x := send_r.x
 	text_x := box.x + composer_text_inset_l(btn_h)
