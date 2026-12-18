@@ -13,37 +13,46 @@
 #include "quad_vs.h" // build_windows.ps1 makes them from quad.shader: g_vs_main, g_ps_main
 #include "quad_ps.h"
 
-static ID3D11Device *g_dev;
-static ID3D11DeviceContext *g_ctx;
-static ID3D11DeviceContext1 *g_ctx1; // clears a part of the window; NULL: it is always drawn whole
+struct D3DDevice {
+    ID3D11Device *dev;
+    ID3D11DeviceContext *ctx;
+    ID3D11DeviceContext1 *ctx1; // clears a part of the window; NULL: it is always drawn whole
+    ID3D11Buffer *vbo, *cb;
+    ID3D11Texture2D *tex[2], *off, *off_read;
+    ID3D11ShaderResourceView *srv[2];
+    int32_t off_w, off_h, img_size;
+    bool warp;
+};
+
+static D3DDevice g_d;  // active device (main thread only)
+static D3DDevice g_hw; // background hardware device (owned by g_hw_thread until joined)
+static bool g_hw_built;
+static HANDLE g_hw_thread; // making the hardware device in parallel with launch (diri_os_warm_gfx)
 static IDXGISwapChain2 *g_chain;
 static ID3D11RenderTargetView *g_rtv;
-static ID3D11Buffer *g_vbo, *g_cb;
-static ID3D11Texture2D *g_tex[2], *g_off, *g_off_read;
-static ID3D11ShaderResourceView *g_srv[2];
 static HWND g_hwnd;
-static int32_t g_w, g_h, g_off_w, g_off_h, g_img_size;
+static int32_t g_w, g_h;
 static int32_t g_shown; // frames on their way to the screen since the buffers were made, at most BUFFERS
 #define BUFFERS 2
 static HANDLE g_ready;
 static bool g_slot; // g_ready was taken for the next Present: the swap chain has room for one frame
-static HANDLE g_dev_thread; // making the first device (diri_os_warm_gfx); until it is joined, only it touches the device
-static bool g_dev_built;
-static uint8_t *g_stage; // the glyphs laid out before the device was made (plat_prelayout), uploaded whole by gfx_init
+static bool g_promoted_frame; // next Present is the first on the newly promoted hardware swap chain
+static bool g_had_images;     // an image/emoji texture was used on temporary WARP before hardware took over
+static uint8_t *g_stage;      // CPU shadow of tex[0] before hardware takes over (prelayout + temporary WARP)
 extern "C" { double g_gfx_min_frame_ms; } // a hidden window's frames aren't held back by the screen
 extern "C" double g_plat_frame_wait_ms;    // plat_common.c: how long this frame waited for the screen
 
 template <class T> static void drop(T *&p) { if (p) { p->Release(); p = NULL; } }
 
-static bool texture(int i, UINT size, ID3D11Texture2D **t, ID3D11ShaderResourceView **v) {
-    D3D11_TEXTURE2D_DESC d = {};
-    d.Width = d.Height = size;
-    d.MipLevels = d.ArraySize = 1;
-    d.Format = i ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R8_UNORM;
-    d.SampleDesc.Count = 1;
-    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    if (FAILED(g_dev->CreateTexture2D(&d, NULL, t))) return false;
-    if (SUCCEEDED(g_dev->CreateShaderResourceView(*t, NULL, v))) return true;
+static bool texture(D3DDevice *d, int i, UINT size, ID3D11Texture2D **t, ID3D11ShaderResourceView **v) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = desc.Height = size;
+    desc.MipLevels = desc.ArraySize = 1;
+    desc.Format = i ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(d->dev->CreateTexture2D(&desc, NULL, t))) return false;
+    if (SUCCEEDED(d->dev->CreateShaderResourceView(*t, NULL, v))) return true;
     drop(*t);
     return false;
 }
@@ -51,13 +60,14 @@ static bool texture(int i, UINT size, ID3D11Texture2D **t, ID3D11ShaderResourceV
 extern "C" bool gfx_images(int32_t size) {
     ID3D11Texture2D *t = NULL;
     ID3D11ShaderResourceView *v = NULL;
-    if (g_dev_thread || !g_dev || !texture(1, (UINT)size, &t, &v)) return false;
-    if (g_tex[1]) g_ctx->CopySubresourceRegion(t, 0, 0, 0, 0, g_tex[1], 0, NULL);
-    drop(g_tex[1]); drop(g_srv[1]);
-    g_tex[1] = t;
-    g_srv[1] = v;
-    g_img_size = size;
-    g_ctx->PSSetShaderResources(0, 2, g_srv);
+    if (!g_d.dev || !texture(&g_d, 1, (UINT)size, &t, &v)) return false;
+    if (g_d.tex[1]) g_d.ctx->CopySubresourceRegion(t, 0, 0, 0, 0, g_d.tex[1], 0, NULL);
+    drop(g_d.tex[1]); drop(g_d.srv[1]);
+    g_d.tex[1] = t;
+    g_d.srv[1] = v;
+    g_d.img_size = size;
+    g_d.ctx->PSSetShaderResources(0, 2, g_d.srv);
+    if (g_hw_thread) g_had_images = true;
     return true;
 }
 
@@ -66,140 +76,144 @@ static bool device_create(D3D_DRIVER_TYPE type, ID3D11Device **dev, ID3D11Device
     return SUCCEEDED(D3D11CreateDevice(NULL, type, NULL, D3D11_CREATE_DEVICE_SINGLETHREADED, levels, 3, D3D11_SDK_VERSION, dev, NULL, ctx));
 }
 
-// The shaders, buffers, atlas and states of g_dev.
-static bool device_setup(void) {
-
+// The shaders, buffers, atlas and states of d->dev.
+static bool device_setup(D3DDevice *d) {
     ID3D11VertexShader *vs = NULL;
     ID3D11PixelShader *ps = NULL;
     ID3D11InputLayout *lay = NULL;
     D3D11_INPUT_ELEMENT_DESC in[7];
     for (UINT i = 0; i < 7; i++) in[i] = {"TEXCOORD", i, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, i * 16, D3D11_INPUT_PER_INSTANCE_DATA, 1};
-    if (FAILED(g_dev->CreateVertexShader(g_vs_main, sizeof g_vs_main, NULL, &vs)) || FAILED(g_dev->CreatePixelShader(g_ps_main, sizeof g_ps_main, NULL, &ps)) ||
-        FAILED(g_dev->CreateInputLayout(in, 7, g_vs_main, sizeof g_vs_main, &lay))) return false;
+    if (FAILED(d->dev->CreateVertexShader(g_vs_main, sizeof g_vs_main, NULL, &vs)) || FAILED(d->dev->CreatePixelShader(g_ps_main, sizeof g_ps_main, NULL, &ps)) ||
+        FAILED(d->dev->CreateInputLayout(in, 7, g_vs_main, sizeof g_vs_main, &lay))) {
+        drop(vs); drop(ps); drop(lay);
+        return false;
+    }
 
     D3D11_BUFFER_DESC b = {};
     b.Usage = D3D11_USAGE_DYNAMIC;
     b.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     b.ByteWidth = sizeof(DiriQuad) * PLAT_MAX_QUADS;
     b.BindFlags = D3D11_BIND_VERTEX_BUFFER;
-    g_dev->CreateBuffer(&b, NULL, &g_vbo);
+    d->dev->CreateBuffer(&b, NULL, &d->vbo);
     b.ByteWidth = 16;
     b.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    g_dev->CreateBuffer(&b, NULL, &g_cb);
+    d->dev->CreateBuffer(&b, NULL, &d->cb);
 
-    if (!texture(0, PLAT_ATLAS, &g_tex[0], &g_srv[0])) return false; // the images' texture comes with the first image
+    if (!d->vbo || !d->cb || !texture(d, 0, PLAT_ATLAS, &d->tex[0], &d->srv[0])) {
+        drop(vs); drop(ps); drop(lay);
+        return false; // the images' texture comes with the first image
+    }
     for (int i = 0; i < 2; i++) {
         D3D11_SAMPLER_DESC s = {};
         s.Filter = i ? D3D11_FILTER_MIN_MAG_MIP_LINEAR : D3D11_FILTER_MIN_MAG_MIP_POINT;
         s.AddressU = s.AddressV = s.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
         s.MaxLOD = D3D11_FLOAT32_MAX;
         ID3D11SamplerState *ss = NULL;
-        g_dev->CreateSamplerState(&s, &ss);
-        g_ctx->PSSetSamplers((UINT)i, 1, &ss);
+        d->dev->CreateSamplerState(&s, &ss);
+        d->ctx->PSSetSamplers((UINT)i, 1, &ss);
         drop(ss);
     }
 
     D3D11_BLEND_DESC bl = {};
     bl.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
     ID3D11BlendState *bs = NULL;
-    g_dev->CreateBlendState(&bl, &bs);
+    d->dev->CreateBlendState(&bl, &bs);
     D3D11_RASTERIZER_DESC rd = {};
     rd.FillMode = D3D11_FILL_SOLID;
     rd.CullMode = D3D11_CULL_NONE;
     rd.DepthClipEnable = TRUE;
     rd.ScissorEnable = TRUE;
     ID3D11RasterizerState *rs = NULL;
-    g_dev->CreateRasterizerState(&rd, &rs);
+    d->dev->CreateRasterizerState(&rd, &rs);
 
     UINT stride = sizeof(DiriQuad), off = 0;
-    g_ctx->IASetInputLayout(lay);
-    g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-    g_ctx->IASetVertexBuffers(0, 1, &g_vbo, &stride, &off);
-    g_ctx->VSSetShader(vs, NULL, 0);
-    g_ctx->PSSetShader(ps, NULL, 0);
-    g_ctx->VSSetConstantBuffers(0, 1, &g_cb);
-    g_ctx->PSSetConstantBuffers(0, 1, &g_cb);
-    g_ctx->PSSetShaderResources(0, 2, g_srv);
-    g_ctx->OMSetBlendState(bs, NULL, 0xFFFFFFFF);
-    g_ctx->RSSetState(rs);
+    d->ctx->IASetInputLayout(lay);
+    d->ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    d->ctx->IASetVertexBuffers(0, 1, &d->vbo, &stride, &off);
+    d->ctx->VSSetShader(vs, NULL, 0);
+    d->ctx->PSSetShader(ps, NULL, 0);
+    d->ctx->VSSetConstantBuffers(0, 1, &d->cb);
+    d->ctx->PSSetConstantBuffers(0, 1, &d->cb);
+    d->ctx->PSSetShaderResources(0, 2, d->srv);
+    d->ctx->OMSetBlendState(bs, NULL, 0xFFFFFFFF);
+    d->ctx->RSSetState(rs);
     drop(vs); drop(ps); drop(lay); drop(bs); drop(rs);
     D3D11_FEATURE_DATA_D3D11_OPTIONS o = {};
-    if (SUCCEEDED(g_dev->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &o, sizeof o)) && o.ClearView) g_ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), (void **)&g_ctx1);
+    if (SUCCEEDED(d->dev->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &o, sizeof o)) && o.ClearView)
+        d->ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), (void **)&d->ctx1);
     return true;
 }
 
-static void device_drop(void) {
-    if (g_ctx) g_ctx->ClearState();
-    drop(g_rtv); drop(g_chain); drop(g_vbo); drop(g_cb); drop(g_off); drop(g_off_read);
-    for (int i = 0; i < 2; i++) { drop(g_tex[i]); drop(g_srv[i]); }
-    drop(g_ctx1); drop(g_ctx); drop(g_dev);
+static void swap_drop(void) {
+    if (g_d.ctx) g_d.ctx->OMSetRenderTargets(0, NULL, NULL);
+    drop(g_rtv);
+    drop(g_chain);
     if (g_ready) { CloseHandle(g_ready); g_ready = NULL; }
     g_slot = false;
-    g_w = g_h = g_off_w = g_off_h = g_img_size = g_shown = 0;
+    g_w = g_h = g_shown = 0;
 }
 
-// The graphics card's device, or Windows' software one (WARP) without a driver.
-static bool device_build(void) {
-    bool ok = device_create(D3D_DRIVER_TYPE_HARDWARE, &g_dev, &g_ctx) || device_create(D3D_DRIVER_TYPE_WARP, &g_dev, &g_ctx);
-    if (!ok) return false;
-    if (device_setup()) return true;
-    device_drop();
+static void device_drop(D3DDevice *d) {
+    if (d->ctx) {
+        d->ctx->ClearState();
+        d->ctx->Flush(); // ensures any released flip-model swap chain detaches from g_hwnd before another attaches
+    }
+    drop(d->vbo); drop(d->cb); drop(d->off); drop(d->off_read);
+    for (int i = 0; i < 2; i++) { drop(d->tex[i]); drop(d->srv[i]); }
+    drop(d->ctx1); drop(d->ctx); drop(d->dev);
+    d->off_w = d->off_h = d->img_size = 0;
+    d->warp = false;
+}
+
+static bool device_build_kind(D3DDevice *d, D3D_DRIVER_TYPE type) {
+    if (!device_create(type, &d->dev, &d->ctx)) return false;
+    d->warp = type == D3D_DRIVER_TYPE_WARP;
+    if (device_setup(d)) return true;
+    device_drop(d);
     return false;
 }
 
-// The driver takes most of a launch to make its device: 225 ms of a 330 ms launch on an RTX 2070
-// (D3D12 is no faster, and WARP, Windows' software device, draws a 4K window too slowly to stand in).
-// So it is made on its own thread from the top of main, while the app loads, the window is made and
-// the first frame is laid out (win_run); nothing touches it until device_make has joined the thread.
-static void draw(ID3D11RenderTargetView *to, const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const RECT *part);
+// The graphics card's device, or Windows' software one (WARP) without a driver.
+static bool device_build_any(D3DDevice *d) {
+    return device_build_kind(d, D3D_DRIVER_TYPE_HARDWARE) || device_build_kind(d, D3D_DRIVER_TYPE_WARP);
+}
+
+// The driver takes most of a launch to make its hardware device (~225 ms on an RTX 2070).
+// So hardware creation runs on its own thread from the top of main (alongside DirectWrite).
+// If it isn't ready when the window wants Frame 0, a fast WARP device (~15 ms) opens and paints
+// the window immediately; once hardware finishes in the background, gfx_promote() swaps it in
+// and uploads the shadow coverage atlas with no visible break.
+static void draw(D3DDevice *d, ID3D11RenderTargetView *to, const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const RECT *part);
 // One small draw off screen: the driver finishes the pipeline (its shaders) here, not in the first frame.
-static void device_warm(void) {
-    D3D11_TEXTURE2D_DESC d = {};
-    d.Width = d.Height = 64;
-    d.MipLevels = d.ArraySize = 1;
-    d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    d.SampleDesc.Count = 1;
-    d.BindFlags = D3D11_BIND_RENDER_TARGET;
+static void device_warm(D3DDevice *d) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = desc.Height = 64;
+    desc.MipLevels = desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
     ID3D11Texture2D *t = NULL;
     ID3D11RenderTargetView *v = NULL;
-    if (SUCCEEDED(g_dev->CreateTexture2D(&d, NULL, &t)) && SUCCEEDED(g_dev->CreateRenderTargetView(t, NULL, &v))) {
+    if (SUCCEEDED(d->dev->CreateTexture2D(&desc, NULL, &t)) && SUCCEEDED(d->dev->CreateRenderTargetView(t, NULL, &v))) {
         DiriQuad q = {};
         float *f = (float *)&q, bg[4] = {0, 0, 0, 1};
         f[2] = f[3] = 32; // a size, so pixels are drawn
-        draw(v, &q, 1, 64, 64, 1, bg, 64, 64, NULL);
-        g_ctx->OMSetRenderTargets(0, NULL, NULL);
-        g_ctx->Flush();
+        draw(d, v, &q, 1, 64, 64, 1, bg, 64, 64, NULL);
+        d->ctx->OMSetRenderTargets(0, NULL, NULL);
+        d->ctx->Flush();
     }
     drop(v); drop(t);
 }
-static DWORD WINAPI device_thread(void *) {
-    g_dev_built = device_build();
-    if (g_dev_built) device_warm();
+static DWORD WINAPI hw_thread(void *) {
+    g_hw_built = device_build_kind(&g_hw, D3D_DRIVER_TYPE_HARDWARE);
+    if (g_hw_built) device_warm(&g_hw);
+    win_wake();
     return 0;
 }
 extern "C" void diri_os_warm_gfx(void) {
-    if (!g_dev && !g_dev_thread) g_dev_thread = CreateThread(NULL, 0, device_thread, NULL, 0, NULL);
+    txt_warm(); // DirectWrite + UI font faces warm in parallel with app_init and hardware D3D11
+    if (!g_d.dev && !g_hw_thread) g_hw_thread = CreateThread(NULL, 0, hw_thread, NULL, 0, NULL);
 }
-static bool device_make(void) {
-    if (!g_dev_thread) return device_build();
-    WaitForSingleObject(g_dev_thread, INFINITE);
-    CloseHandle(g_dev_thread);
-    g_dev_thread = NULL;
-    return g_dev_built;
-}
-
-extern "C" bool gfx_init(void) {
-    txt_warm();
-    bool ok = g_dev_thread ? device_make() : (g_dev || device_build());
-    if (g_stage) {
-        if (ok) g_ctx->UpdateSubresource(g_tex[0], 0, NULL, g_stage, PLAT_ATLAS, 0);
-        free(g_stage);
-        g_stage = NULL;
-    }
-    return ok;
-}
-
-extern "C" bool gfx_staged(void) { return g_stage != NULL; }
 
 static bool chain_make(void) {
     IDXGIDevice *d = NULL;
@@ -219,8 +233,8 @@ static bool chain_make(void) {
     s.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL; // keeps what a buffer held, so a spinner redraws only itself
     s.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
     s.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-    bool ok = SUCCEEDED(g_dev->QueryInterface(__uuidof(IDXGIDevice), (void **)&d)) && SUCCEEDED(d->GetAdapter(&a)) && SUCCEEDED(a->GetParent(__uuidof(IDXGIFactory2), (void **)&f)) &&
-        SUCCEEDED(f->CreateSwapChainForHwnd(g_dev, g_hwnd, &s, NULL, NULL, &c)) && SUCCEEDED(c->QueryInterface(__uuidof(IDXGISwapChain2), (void **)&g_chain));
+    bool ok = SUCCEEDED(g_d.dev->QueryInterface(__uuidof(IDXGIDevice), (void **)&d)) && SUCCEEDED(d->GetAdapter(&a)) && SUCCEEDED(a->GetParent(__uuidof(IDXGIFactory2), (void **)&f)) &&
+        SUCCEEDED(f->CreateSwapChainForHwnd(g_d.dev, g_hwnd, &s, NULL, NULL, &c)) && SUCCEEDED(c->QueryInterface(__uuidof(IDXGISwapChain2), (void **)&g_chain));
     if (ok) {
         f->MakeWindowAssociation(g_hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
         g_chain->SetMaximumFrameLatency(1); // a key's letter is on the next refresh, not the one after
@@ -234,6 +248,78 @@ static bool chain_make(void) {
     return ok;
 }
 
+extern "C" bool gfx_init(void) {
+    txt_warm();
+    if (g_d.dev) return true;
+    bool ok = false;
+    if (g_hw_thread) {
+        if (WaitForSingleObject(g_hw_thread, 0) == WAIT_OBJECT_0) {
+            CloseHandle(g_hw_thread);
+            g_hw_thread = NULL;
+            if (g_hw_built) {
+                g_d = g_hw;
+                g_hw = {};
+                ok = true;
+            } else {
+                ok = device_build_kind(&g_d, D3D_DRIVER_TYPE_WARP);
+            }
+        } else {
+            // Hardware is still initializing: open on WARP now and keep g_stage as a shadow for gfx_promote.
+            ok = device_build_kind(&g_d, D3D_DRIVER_TYPE_WARP);
+            if (!ok) {
+                WaitForSingleObject(g_hw_thread, INFINITE);
+                CloseHandle(g_hw_thread);
+                g_hw_thread = NULL;
+                if (g_hw_built) { g_d = g_hw; g_hw = {}; ok = true; }
+            }
+        }
+    } else {
+        ok = device_build_any(&g_d);
+    }
+    if (g_stage) {
+        if (ok) g_d.ctx->UpdateSubresource(g_d.tex[0], 0, NULL, g_stage, PLAT_ATLAS, 0);
+        if (!g_hw_thread) { free(g_stage); g_stage = NULL; }
+    }
+    return ok;
+}
+
+// Non-blocking: when the background hardware device is ready, swaps it in for temporary WARP.
+// Returns true when the swap chain was replaced and needs a fresh frame presented.
+extern "C" bool gfx_promote(void) {
+    if (!g_hw_thread || WaitForSingleObject(g_hw_thread, 0) != WAIT_OBJECT_0) return false;
+    CloseHandle(g_hw_thread);
+    g_hw_thread = NULL;
+    if (!g_hw_built || !g_d.warp || !g_hwnd) {
+        if (g_hw_built) device_drop(&g_hw);
+        free(g_stage);
+        g_stage = NULL;
+        g_had_images = false;
+        return false;
+    }
+    swap_drop();
+    device_drop(&g_d);
+    g_d = g_hw;
+    g_hw = {};
+    if (g_stage) {
+        g_d.ctx->UpdateSubresource(g_d.tex[0], 0, NULL, g_stage, PLAT_ATLAS, 0);
+        free(g_stage);
+        g_stage = NULL;
+    }
+    bool lost_images = g_had_images;
+    g_had_images = false;
+    if (!chain_make()) {
+        swap_drop();
+        device_drop(&g_d);
+        if (device_build_kind(&g_d, D3D_DRIVER_TYPE_WARP) && chain_make()) plat_gfx_lost();
+        g_promoted_frame = true;
+        return true;
+    }
+    if (lost_images) plat_gfx_lost();
+    g_promoted_frame = true;
+    return true;
+}
+
+extern "C" bool gfx_staged(void) { return g_stage != NULL; }
 extern "C" bool gfx_attach(void *window) { g_hwnd = *(HWND *)window; return chain_make(); }
 
 // The window's loop waits for the swap chain's room together with its messages, so typing and
@@ -249,43 +335,45 @@ extern "C" bool gfx_slot_ready(void) { // without waiting
 extern "C" void gfx_slot_give_up(void) { g_slot = true; } // it never came: present anyway, as a timed out wait did
 
 extern "C" void gfx_upload(int32_t tex, int32_t x, int32_t y, int32_t w, int32_t h, const void *px) {
-    if (g_dev_thread) { // the device is still being made: nothing may touch it
-        if (tex == 0) {
-            if (!g_stage && !(g_stage = (uint8_t *)calloc((size_t)PLAT_ATLAS * PLAT_ATLAS, 1))) return;
-            for (int32_t r = 0; r < h; r++) {
-                uint8_t *to = g_stage + (size_t)(y + r) * PLAT_ATLAS + x;
-                if (px) memcpy(to, (const uint8_t *)px + (size_t)r * w, (size_t)w); else memset(to, 0, (size_t)w);
+    if (tex == 0 && (!g_d.dev || g_hw_thread)) {
+        if (x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= PLAT_ATLAS && y + h <= PLAT_ATLAS) {
+            if (!g_stage) g_stage = (uint8_t *)calloc((size_t)PLAT_ATLAS * PLAT_ATLAS, 1);
+            if (g_stage) {
+                for (int32_t r = 0; r < h; r++) {
+                    uint8_t *to = g_stage + (size_t)(y + r) * PLAT_ATLAS + x;
+                    if (px) memcpy(to, (const uint8_t *)px + (size_t)r * w, (size_t)w); else memset(to, 0, (size_t)w);
+                }
             }
         }
-        return;
+        if (!g_d.dev) return;
     }
-    if (!g_ctx || !g_tex[tex]) return;
+    if (!g_d.ctx || !g_d.tex[tex]) return;
     void *zero = px ? NULL : calloc((size_t)w * (size_t)h, tex ? 4 : 1);
     D3D11_BOX b = {(UINT)x, (UINT)y, 0, (UINT)(x + w), (UINT)(y + h), 1};
-    g_ctx->UpdateSubresource(g_tex[tex], 0, &b, px ? px : zero, (UINT)(w * (tex ? 4 : 1)), 0);
+    g_d.ctx->UpdateSubresource(g_d.tex[tex], 0, &b, px ? px : zero, (UINT)(w * (tex ? 4 : 1)), 0);
     free(zero);
 }
 
-// part: only there, and the rest stays as it was (needs g_ctx1); NULL: everywhere.
-static void draw(ID3D11RenderTargetView *to, const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const RECT *part) {
+// part: only there, and the rest stays as it was (needs d->ctx1); NULL: everywhere.
+static void draw(D3DDevice *d, ID3D11RenderTargetView *to, const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const RECT *part) {
     D3D11_VIEWPORT v = {0, 0, (float)pw, (float)ph, 0, 1};
-    g_ctx->OMSetRenderTargets(1, &to, NULL);
-    g_ctx->RSSetViewports(1, &v);
+    d->ctx->OMSetRenderTargets(1, &to, NULL);
+    d->ctx->RSSetViewports(1, &v);
     D3D11_RECT all = {0, 0, pw, ph};
-    g_ctx->RSSetScissorRects(1, part ? part : &all);
-    if (part) g_ctx1->ClearView(to, bg, part, 1);
-    else g_ctx->ClearRenderTargetView(to, bg);
+    d->ctx->RSSetScissorRects(1, part ? part : &all);
+    if (part) d->ctx1->ClearView(to, bg, part, 1);
+    else d->ctx->ClearRenderTargetView(to, bg);
     if (n <= 0) return;
     if (n > PLAT_MAX_QUADS) n = PLAT_MAX_QUADS;
     D3D11_MAPPED_SUBRESOURCE m;
-    if (FAILED(g_ctx->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
-    float u[4] = {lw, lh, scale, g_img_size ? (float)PLAT_IMG_ATLAS / (float)g_img_size : 1};
+    if (FAILED(d->ctx->Map(d->cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+    float u[4] = {lw, lh, scale, d->img_size ? (float)PLAT_IMG_ATLAS / (float)d->img_size : 1};
     memcpy(m.pData, u, sizeof u);
-    g_ctx->Unmap(g_cb, 0);
-    if (FAILED(g_ctx->Map(g_vbo, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+    d->ctx->Unmap(d->cb, 0);
+    if (FAILED(d->ctx->Map(d->vbo, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
     memcpy(m.pData, q, sizeof(DiriQuad) * (size_t)n);
-    g_ctx->Unmap(g_vbo, 0);
-    g_ctx->DrawInstanced(4, (UINT)n, 0, 0);
+    d->ctx->Unmap(d->vbo, 0);
+    d->ctx->DrawInstanced(4, (UINT)n, 0, 0);
 }
 
 extern "C" void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const int32_t part[4]) {
@@ -303,7 +391,7 @@ extern "C" void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, floa
         g_slot = true; // taken, or given up on as before
     }
     if (pw != g_w || ph != g_h) {
-        g_ctx->OMSetRenderTargets(0, NULL, NULL);
+        g_d.ctx->OMSetRenderTargets(0, NULL, NULL);
         drop(g_rtv);
         g_chain->ResizeBuffers(0, (UINT)pw, (UINT)ph, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT);
         g_w = pw;
@@ -312,7 +400,7 @@ extern "C" void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, floa
     }
     if (!g_rtv) {
         ID3D11Texture2D *back = NULL;
-        if (SUCCEEDED(g_chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&back))) g_dev->CreateRenderTargetView(back, NULL, &g_rtv);
+        if (SUCCEEDED(g_chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&back))) g_d.dev->CreateRenderTargetView(back, NULL, &g_rtv);
         drop(back);
         if (!g_rtv) { g_shown = 0; return; }
     }
@@ -320,24 +408,28 @@ extern "C" void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, floa
     // only `part` is drawn: a spinner costs its own pixels, not the window's.
     RECT box = {};
     if (part) box = {part[0], part[1], part[0] + part[2], part[1] + part[3]};
-    bool few = part && g_ctx1 && g_shown >= BUFFERS && frame - BUFFERS >= whole;
-    draw(g_rtv, q, n, lw, lh, scale, bg, pw, ph, few ? &box : NULL);
+    bool few = part && g_d.ctx1 && g_shown >= BUFFERS && frame - BUFFERS >= whole;
+    draw(&g_d, g_rtv, q, n, lw, lh, scale, bg, pw, ph, few ? &box : NULL);
     g_slot = false; // this Present spends it
     DXGI_PRESENT_PARAMETERS how = {};
     if (part && g_shown > 0) { how.DirtyRectsCount = 1; how.pDirtyRects = &box; } // the desktop is put together again only there
-    HRESULT r = g_chain->Present1(1, 0, &how);
+    // Frame 0 (hidden window before ShowWindow) and the one-time hardware handoff skip vblank wait.
+    UINT sync = !IsWindowVisible(g_hwnd) || g_promoted_frame ? 0 : 1;
+    g_promoted_frame = false;
+    HRESULT r = g_chain->Present1(sync, 0, &how);
     g_shown = r != S_OK ? 0 : g_shown < BUFFERS ? g_shown + 1 : BUFFERS; // covered or failed: the buffers may not have moved on
     g_gfx_min_frame_ms = r == DXGI_STATUS_OCCLUDED ? 200 : 0;
     if (r == DXGI_ERROR_DEVICE_REMOVED || r == DXGI_ERROR_DEVICE_RESET) { // the driver was updated, or the card went away
-        device_drop();
-        if (device_make() && chain_make()) plat_gfx_lost();
+        swap_drop();
+        device_drop(&g_d);
+        if (device_build_any(&g_d) && chain_make()) plat_gfx_lost();
     }
 }
 
 extern "C" bool gfx_read(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, uint8_t *rgba) {
-    if (g_dev_thread || !g_dev) return false;
-    if (pw != g_off_w || ph != g_off_h) {
-        drop(g_off); drop(g_off_read);
+    if (!g_d.dev) return false;
+    if (pw != g_d.off_w || ph != g_d.off_h) {
+        drop(g_d.off); drop(g_d.off_read);
         D3D11_TEXTURE2D_DESC t = {};
         t.Width = (UINT)pw;
         t.Height = (UINT)ph;
@@ -345,22 +437,22 @@ extern "C" bool gfx_read(const DiriQuad *q, int32_t n, float lw, float lh, float
         t.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         t.SampleDesc.Count = 1;
         t.BindFlags = D3D11_BIND_RENDER_TARGET;
-        g_dev->CreateTexture2D(&t, NULL, &g_off);
+        g_d.dev->CreateTexture2D(&t, NULL, &g_d.off);
         t.BindFlags = 0;
         t.Usage = D3D11_USAGE_STAGING;
         t.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        g_dev->CreateTexture2D(&t, NULL, &g_off_read);
-        g_off_w = pw;
-        g_off_h = ph;
+        g_d.dev->CreateTexture2D(&t, NULL, &g_d.off_read);
+        g_d.off_w = pw;
+        g_d.off_h = ph;
     }
     ID3D11RenderTargetView *rtv = NULL;
-    if (!g_off || !g_off_read || FAILED(g_dev->CreateRenderTargetView(g_off, NULL, &rtv))) return false;
-    draw(rtv, q, n, lw, lh, scale, bg, pw, ph, NULL);
+    if (!g_d.off || !g_d.off_read || FAILED(g_d.dev->CreateRenderTargetView(g_d.off, NULL, &rtv))) return false;
+    draw(&g_d, rtv, q, n, lw, lh, scale, bg, pw, ph, NULL);
     drop(rtv);
-    g_ctx->CopyResource(g_off_read, g_off);
+    g_d.ctx->CopyResource(g_d.off_read, g_d.off);
     D3D11_MAPPED_SUBRESOURCE m;
-    if (FAILED(g_ctx->Map(g_off_read, 0, D3D11_MAP_READ, 0, &m))) return false;
+    if (FAILED(g_d.ctx->Map(g_d.off_read, 0, D3D11_MAP_READ, 0, &m))) return false;
     for (int32_t y = 0; y < ph; y++) memcpy(rgba + (size_t)y * (size_t)pw * 4, (uint8_t *)m.pData + (size_t)y * m.RowPitch, (size_t)pw * 4);
-    g_ctx->Unmap(g_off_read, 0);
+    g_d.ctx->Unmap(g_d.off_read, 0);
     return true;
 }

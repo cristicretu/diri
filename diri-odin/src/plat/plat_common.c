@@ -668,6 +668,7 @@ static DiriFrameStats g_stats;
 static DiriMetrics g_metrics;
 static DiriVoidFn g_first_cb, g_quit_fn;
 static void *g_first_ctx;
+static bool g_first_pending; // g_first_cb runs on the first loop turn after ShowWindow / XMapWindow
 static int32_t g_wakes_render, g_wakes_after;
 static int32_t g_timer_fires; // timed wakes that came due (headless live counts, as platform_macos.m's hl_wake(1))
 
@@ -913,13 +914,17 @@ bool plat_render(int32_t pw, int32_t ph) {
             fflush(stdout);
             exit(0);
         }
-        if (g_first_cb) { DiriVoidFn cb = g_first_cb; g_first_cb = NULL; cb(g_first_ctx); }
+        if (g_first_cb) { g_first_pending = true; wake(); }
     }
     return true;
 }
 
 bool plat_tick(double *wait_ms) {
     run_main_jobs();
+    if (g_first_pending) {
+        g_first_pending = false;
+        if (g_first_cb) { DiriVoidFn cb = g_first_cb; g_first_cb = NULL; cb(g_first_ctx); }
+    }
     plat_lock(&g_watch_mu);
     bool main_ready = g_main_ready, term_ready = g_term_ready;
     g_main_ready = g_term_ready = false;
