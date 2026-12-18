@@ -116,6 +116,7 @@ test_menu_buttons_toggle_their_menus :: proc(t: ^testing.T) {
 	}
 	pt_check(t, "snooze", ID_SBG_MENU, snooze, 700, 300)
 	pt_check(t, "usage", ID_USAGE_POPOVER, sc_geom().usage_r, 700, 300)
+	if has_png do pt_usage_shot()
 
 	// A row's right-click menu opens at the pointer and has no button: right-clicking the row again
 	// opens it there again, and a left click on the row beside the menu closes it.
@@ -283,4 +284,39 @@ test_checkout_menu_worktree_picks_default_branch :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_remote.machine, 1)
 	testing.expect(t, !pt_launchpad().has_checkout, "no branch pill on a host")
 	sc_shot("checkout-09-on-host")
+}
+
+// The usage popover with made-up spend and one weekly limit, its footer button hovered.
+@(private = "file")
+pt_usage_shot :: proc() {
+	saved_today, saved_limits := new_clone(g_app.usage_today), g_limits
+	defer {
+		g_app.usage_today = saved_today^
+		free(saved_today)
+		g_limits = saved_limits
+	}
+	u := &g_app.usage_today
+	for h in 0 ..< 13 {
+		u.today_hours[h][.Claude].cost_usd = h == 0 ? 8 : 1
+		if h == 0 || h == 11 do u.today_hours[h][.Gemini].cost_usd = h == 0 ? 9 : 24
+	}
+	u.by_provider[.Claude] = {input_tokens = 63_200_000, cost_usd = 34.46}
+	u.by_provider[.Gemini] = {input_tokens = 206_500_000, cost_usd = 61.14}
+	u.total = {input_tokens = 269_700_000, cost_usd = 95.60}
+	u.label_len = copy(u.label_buf[:], "$95.60 · 269.7M")
+	g_limits = {}
+	g_limits.claude.count = 1
+	w := &g_limits.claude.windows[0]
+	w.label_len = copy(w.label_buf[:], "Weekly")
+	w.used_pct = 15
+	w.resets_at = diri_now_unix() + 3 * 86400
+
+	r := sc_geom().usage_r
+	pt_click(r.x + r.w * 0.5, r.y + r.h * 0.5)
+	sc_settle(30)
+	b := g_app.usage_view.open_full_r
+	sc_frame(Event{kind = .Mouse_Move, x = b.x + b.w * 0.5, y = b.y + b.h * 0.5})
+	sc_settle(5)
+	sc_shot("usage-popover")
+	for behavior_is_open(&g_app.beh, ID_USAGE_POPOVER) do behavior_dismiss_top(&g_app.beh)
 }
