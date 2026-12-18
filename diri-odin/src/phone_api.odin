@@ -16,7 +16,7 @@ import "core:unicode/utf8"
 // The routes. The shapes the shipped app decodes are Diri 1.0's (diri-web/src/api.rs, terminal.rs);
 // everything under "features" in /api/health was added for Odin and older apps never ask for it.
 
-PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream"]`
+PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","push"]`
 
 phone_body_limit :: proc(r: ^Phone_Request) -> int {
 	if r.method == .Post && r.seg_count == 2 && r.segs[0] == "api" && r.segs[1] == "upload" do return PHONE_UPLOAD_MAX
@@ -51,6 +51,9 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "history":     if get {phone_history(r, res); return}
 		case "folders":     if get {phone_folders(r, res); return}
 		case "usage":       if get {phone_usage(res); return}
+		case "push": // phone_push.odin
+			if post {phone_push_register(c, r, res); return}
+			if r.method == .Delete {phone_push_unregister(r, res); return}
 		}
 		not_found(r, res)
 		return

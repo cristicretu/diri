@@ -255,6 +255,35 @@ by computer rather than project (the branch is the second line), and a quiet
 status word ("needs you", "done", "working") stands in for the desktop's chips.
 The glyphs, colours and ordering are unchanged.
 
+## Notifications
+
+**Notify me when a session needs you**, in the settings menu, is off until
+turned on. Turning it on asks iOS for permission, registers this phone with the
+push relay (`https://push.diri.sh`, which holds the Apple push key), and gives
+every paired Mac whose `/api/health` lists `push` the relay's `push_id` and
+secret through `POST /api/push`. Turning it off sends `DELETE /api/push` and
+forgets the registration; forgetting a Mac does the same for that Mac.
+
+A notification about a permission prompt (`DIRI_APPROVAL`, with `session_id`
+and `approval_id`) offers **Allow once** and **Deny**. Both need the phone
+unlocked and answer through `POST /api/session/<id>/approval` on the Mac that
+has the session. Tapping any notification opens its session. While that
+session is on screen, no banner is shown.
+
+A simulator build is not signed for push, so `-pushToken <hex>` stands in for
+Apple's token and `-pushRelay <url>` points at a local relay; the fixture
+gateway answers `/v1/devices` too. `PushFlowTests` covers the opt-in, tapping a
+notification and allowing from it. The last two wait for a notification sent
+with `xcrun simctl push booted dev.dirijor.ios <payload.apns>`:
+
+```sh
+python3 scripts/fixture-gateway.py --port 7391 &
+TEST_RUNNER_DIRI_SHOTS_URL='http://127.0.0.1:7391/?token=fixture' TEST_RUNNER_DIRI_PUSH_WAIT=1 \
+  xcodebuild -project DiriPhone.xcodeproj -scheme DiriPhone \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+  -only-testing:DiriPhoneUITests/PushFlowTests test
+```
+
 ## What it does
 
 - Sessions grouped by computer, then ordered exactly as the desktop orders them:
@@ -274,8 +303,6 @@ The glyphs, colours and ordering are unchanged.
 
 ## Not built yet
 
-- **Push notifications when a session needs input.** The highest-value missing
-  piece: today you have to open the app to discover that something is waiting.
 - **Mouse reporting and text selection in the terminal.** Taps focus the
   keyboard; they are not sent to programs that asked for the mouse.
 - **Archived bucket, rename, drag-to-reorder.** The projection already computes

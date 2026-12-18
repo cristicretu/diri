@@ -387,7 +387,7 @@ NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri ag
 
 FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail",
             "notes", "projectIcons", "chatModel", "preview", "todos", "plan", "toolDetails", "history", "folders",
-            "approvalPreview", "triage", "chatPermission", "subagents", "usage"]
+            "approvalPreview", "triage", "chatPermission", "subagents", "usage", "push"]
 NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
             "approval", "approvalCount", "ask", "permMode", "snoozedUntil"}
 
@@ -403,6 +403,7 @@ class Fixture:
         self.down_until = 0
         self.rules = {}  # path -> list of ("fail", status) / ("slow", seconds), used up in order
         self.served = {}  # path -> requests answered with 200
+        self.phones = []  # what POST /api/push registered
         self.streams = 0  # bumped to end every open event stream
         self.state = build_state(Fixture.settled, laptop)
 
@@ -678,6 +679,8 @@ class Handler(BaseHTTPRequestHandler):
                              pause=float(body.get("pause", 0.05)), chunk=int(body.get("chunk", 3)), wait=0)
             elif parts[1] == "log":
                 return self.reply(f.served)
+            elif parts[1] == "push":  # the phones the Mac would notify
+                return self.reply({"phones": f.phones})
             return self.reply({"ok": True})
         if time.time() < f.down_until:
             self.close_connection = True
@@ -692,6 +695,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.connection.close()
                 return None
             return self.reply({"error": "the Mac is busy"}, rule[1])
+        if method == "POST" and parts == ["v1", "devices"]:  # stands in for the push relay
+            return self.reply({"push_id": "p_fixture", "secret": "fixture-secret"})
         if self.headers.get("X-Diri-Token") != TOKEN:
             return self.reply({"error": "not paired"}, 401)
         with f.lock:
@@ -738,6 +743,13 @@ class Handler(BaseHTTPRequestHandler):
             case ("POST", ["api", "voice"]):
                 return {"readAloud": bool(body.get("readAloud"))}
             case ("POST", ["api", "sidebar", "move"]):
+                return {"ok": True}
+            case ("POST", ["api", "push"]) if new:
+                f.phones = [p for p in f.phones if p["push_id"] != body.get("push_id")] + [
+                    {"push_id": body.get("push_id"), "name": body.get("name")}]
+                return {"ok": True}
+            case ("DELETE", ["api", "push"]) if new:
+                f.phones = [p for p in f.phones if p["push_id"] != body.get("push_id")]
                 return {"ok": True}
             case ("GET", ["api", "models"]) if new:
                 return {"default": "claude-opus-5-5", "models": [
@@ -1200,6 +1212,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         self.handle_any("PUT")
+
+    def do_DELETE(self):
+        self.handle_any("DELETE")
 
 
 def main():

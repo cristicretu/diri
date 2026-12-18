@@ -2,7 +2,9 @@ import SwiftUI
 
 @main
 struct DiriPhoneApp: App {
-    @State private var model = AppModel()
+    /// Owns the model, so a notification answered before any screen is up still has it.
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    private var model: AppModel { delegate.model }
     @State private var deepLinkedStream: LiveStreamEndpoint?
     @Environment(\.scenePhase) private var scenePhase
 
@@ -19,7 +21,10 @@ struct DiriPhoneApp: App {
             .tint(Tokens.Ink.primary)
             .onChange(of: scenePhase) { _, phase in model.setActive(phase != .background) }
             .onOpenURL { url in
-                if let endpoint = LiveStreamEndpoint.parse(url.absoluteString) {
+                if let id = SessionLink.id(from: url) {
+                    deepLinkedStream = nil
+                    model.selectedSessionID = id
+                } else if let endpoint = LiveStreamEndpoint.parse(url.absoluteString) {
                     RecentLiveStreams.record(endpoint)
                     deepLinkedStream = endpoint
                 }

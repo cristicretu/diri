@@ -49,6 +49,15 @@ final class AppModel {
         return CommandLine.arguments[index + 1]
     }()
     var banner: String?
+    /// Notifications from the Macs; set once at launch by the app delegate.
+    @ObservationIgnored var push: PushCenter?
+    /// Told about the gateway list changing, and about a gateway just before it is forgotten.
+    @ObservationIgnored var onGatewaysChanged: (() -> Void)?
+    @ObservationIgnored var willForget: ((DiriClient) -> Void)?
+    /// After each round of health checks, so a Mac that came back can be told what it missed.
+    @ObservationIgnored var onProbed: (() -> Void)?
+    /// When the app comes back to the foreground.
+    @ObservationIgnored var onForeground: (() -> Void)?
 
     private let store: SecretStore
     /// Tests put a stub `URLProtocol` here; nil is the real network.
@@ -161,9 +170,11 @@ final class AppModel {
         notes.forget(gatewaysExcept: Set(list.map(\.id)))
         if persists { GatewayStore.save(list, to: store) }
         restart()
+        onGatewaysChanged?()
     }
 
     func removeGateway(_ id: String) {
+        if let client = clients[id] { willForget?(client) }
         setGateways(gateways.filter { $0.id != id })
     }
 
@@ -258,6 +269,7 @@ final class AppModel {
         if active {
             features = [:] // the Mac may have been updated meanwhile
             failures = 0
+            onForeground?()
             Task { await reprobe() }
         } else {
             notes.flushAll()
@@ -318,6 +330,7 @@ final class AppModel {
             }
             guard list == gateways else { continue }
             apply(results)
+            onProbed?()
             let fetched = await refreshAll() // a failed fetch counts itself
             let answered = results.values.allSatisfy { if case .unreachable = $0 { false } else { true } }
             if !answered { failures += 1 } else if fetched { failures = 0 }
@@ -561,6 +574,36 @@ final class AppModel {
     /// that owns the session, whichever gateway is live.
     func client(for sessionID: String) -> DiriClient? {
         sessionOwner[sessionID].flatMap { clients[$0] } ?? liveClient
+    }
+
+    /// Every paired Mac's client, in the order the gateways are listed.
+    func gatewayClients() -> [DiriClient] {
+        gateways.compactMap { clients[$0.id] }
+    }
+
+    /// The paired Macs that say they can do `feature`, in the order they are listed.
+    /// `reachableOnly` skips Macs the last health check could not reach, so asking costs no waiting.
+    func gatewayClients(with feature: String, reachableOnly: Bool = false) async -> [(id: String, client: DiriClient)] {
+        var found: [(id: String, client: DiriClient)] = []
+        for gateway in gateways {
+            if reachableOnly, outcomes[gateway.id]?.isReachable != true { continue }
+            guard let client = clients[gateway.id], await known(features: gateway.id)?.contains(feature) == true else { continue }
+            found.append((gateway.id, client))
+        }
+        return found
+    }
+
+    /// The ids of every paired Mac, in the order they are listed.
+    var gatewayIDs: [String] { gateways.map(\.id) }
+
+    func client(forGateway id: String) -> DiriClient? { clients[id] }
+
+    /// The Macs to ask about `sessionID`, most likely first: its owner, the
+    /// live one, then the rest. A notification can arrive before any list has.
+    func clients(trying sessionID: String) -> [DiriClient] {
+        var seen = Set<String>()
+        let order = [sessionOwner[sessionID], liveGatewayID].compactMap { $0 } + gateways.map(\.id)
+        return order.filter { seen.insert($0).inserted }.compactMap { clients[$0] }
     }
 
     private var features: [String: Set<String>] = [:]
