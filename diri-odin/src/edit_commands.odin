@@ -378,7 +378,13 @@ edit_surface_field :: proc(app: ^App_State, surface: Edit_Surface) -> (f: ^Text_
 	case .Note:
 		if ed := app_note_for_agent(app, app.active_agent); ed != nil {
 			if ed.editing_title do return &ed.title_field, -2, false
-			if ed.active_block_idx >= 0 do return &ed.active_field, i64(ed.active_block_idx), true
+			if ed.active_block_idx >= 0 && ed.active_block_idx < len(ed.doc.blocks) {
+				id := ed.doc.blocks[ed.active_block_idx].id
+				h := u64(0xcbf29ce484222325)
+				for i in 0 ..< len(id) do h = (h ~ u64(id[i])) * 0x100000001b3
+				if ed.editing_detail do h = (h ~ 1) * 0x100000001b3
+				return &ed.active_field, i64(h & 0x7fff_ffff_ffff_ffff), true
+			}
 		}
 	}
 	return nil, 0, false
@@ -547,8 +553,8 @@ term_select_all :: proc(ts: ^Term_Session) {
 }
 
 @(private = "file")
-note_forward_key :: proc(app: ^App_State, ed: ^Note_Editor_State, key: Key_Code, vp: Rect) {
-	_, tchg := note_editor_handle_event(ed, Event{kind = .Key_Down, key = key, mods = MOD_CMD}, vp, app.elapsed_sec)
+note_forward_key :: proc(app: ^App_State, ed: ^Note_Editor_State, key: Key_Code, vp: Rect, mods: u32 = MOD_CMD) {
+	_, tchg := note_editor_handle_event(ed, Event{kind = .Key_Down, key = key, mods = mods}, vp, app.elapsed_sec)
 	if tchg do edit_sync_note_title(app, ed)
 }
 
@@ -584,10 +590,11 @@ edit_dispatch :: proc(app: ^App_State, cmd: Edit_Cmd, env: Edit_Env) -> (res: Ed
 		ed := app_note_for_agent(app, app.active_agent)
 		if ed == nil do return
 		#partial switch cmd {
-		case .Copy:       note_forward_key(app, ed, .C, env.note_vp)
-		case .Cut:        note_forward_key(app, ed, .X, env.note_vp)
-		case .Paste, .Paste_Inline: note_forward_key(app, ed, .V, env.note_vp)
-		case .Select_All: note_forward_key(app, ed, .A, env.note_vp)
+		case .Copy:         note_forward_key(app, ed, .C, env.note_vp)
+		case .Cut:          note_forward_key(app, ed, .X, env.note_vp)
+		case .Paste:        note_forward_key(app, ed, .V, env.note_vp)
+		case .Paste_Inline: note_forward_key(app, ed, .V, env.note_vp, MOD_CMD | MOD_SHIFT)
+		case .Select_All:   note_forward_key(app, ed, .A, env.note_vp)
 		case .Undo, .Redo:
 			// Block edits (delete, duplicate, move, indent, table changes) undo as one step each;
 			// text being typed undoes first and falls back to them (notes_blocks.odin).
@@ -730,7 +737,11 @@ edit_context_menu_flags :: proc(app: ^App_State, env: Edit_Env) -> (flags: i32, 
 	flags = EDIT_MENU_EDITABLE | EDIT_MENU_SELECT_ALL
 	if f != nil && len(field_selected_text(f)) > 0 do flags |= EDIT_MENU_HAS_SELECTION
 	if surface == .Composer && len(chat_selection_text(app)) > 0 do flags |= EDIT_MENU_HAS_SELECTION
-	if surface == .Note && f == nil do flags = EDIT_MENU_SELECT_ALL
+	if surface == .Note {
+		if ed := app_note_for_agent(app, app.active_agent); ed != nil && ed.blk.sel_active {
+			flags |= EDIT_MENU_HAS_SELECTION
+		}
+	}
 	return flags, true
 }
 
