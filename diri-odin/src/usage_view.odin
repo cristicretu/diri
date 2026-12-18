@@ -576,9 +576,6 @@ draw_usage_mini_sparkline :: proc(
 	s: ^Usage_Today_Summary,
 	th: ^Theme,
 ) {
-	draw_rect(dl, r, surface_color(th, 2), 8.0, th.border, 1.0)
-	inner := Rect{r.x + 8.0, r.y + 6.0, max(20.0, r.w - 16.0), max(10.0, r.h - 12.0)}
-
 	max_v: f64 = 0
 	for h in 0 ..< 24 {
 		sv: f64 = 0
@@ -586,14 +583,14 @@ draw_usage_mini_sparkline :: proc(
 		if sv > max_v do max_v = sv
 	}
 	gap: f32 = 2.0
-	bw := max(2.0, (inner.w - gap * 23.0) / 24.0)
+	bw := max(2.0, (r.w - gap * 23.0) / 24.0)
 	for h in 0 ..< 24 {
-		bx := inner.x + f32(h) * (bw + gap)
+		bx := r.x + f32(h) * (bw + gap)
 		sv: f64 = 0
 		for p in Usage_Provider do sv += s.today_hours[h][p].cost_usd
 		if max_v > 0 && sv > 0 {
-			tot_h := max(2.5, f32((sv / max_v) * f64(inner.h)))
-			cur_bot := inner.y + inner.h
+			tot_h := max(2.5, f32((sv / max_v) * f64(r.h)))
+			cur_bot := r.y + r.h
 			rem := tot_h
 			for p in Usage_Provider {
 				pv := s.today_hours[h][p].cost_usd
@@ -606,7 +603,7 @@ draw_usage_mini_sparkline :: proc(
 		} else {
 			zc := th.border
 			zc[3] *= 0.65
-			draw_rect(dl, Rect{bx, inner.y + inner.h - 2.0, bw, 2.0}, zc, 1.0)
+			draw_rect(dl, Rect{bx, r.y + r.h - 2.0, bw, 2.0}, zc, 1.0)
 		}
 	}
 }

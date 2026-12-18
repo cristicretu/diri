@@ -4499,8 +4499,7 @@ app_frame :: proc "c" (
 	behavior_set_overlay_bounds(&g_app.beh, ID_CUA_ONBOARDING_MODAL, cua_ob_rect(width, height))
 	cua_onboarding_sync_closed(&g_app)
 	usage_popup_w: f32 = 286.0
-	usage_popup_h: f32 = 44.0 + 48.0 + f32(len(Usage_Provider)) * 28.0 + 42.0
-	usage_popup_h += limits_popover_height()
+	usage_popup_h := USAGE_POP_ROWS_Y + f32(len(Usage_Provider)) * USAGE_POP_ROW_H + limits_popover_height() + USAGE_POP_FOOTER_H
 	usage_popup_r := anchor_popup(sg.usage_r, usage_popup_w, usage_popup_h, width, height)
 
 	ws_arts: [MAX_CAPTURED_ARTIFACTS]Captured_Artifact
@@ -8402,44 +8401,45 @@ app_frame :: proc "c" (
 				draw_surface(&dl, pr, 4, 14.0, &th, 2)
 			}
 			old := clip_push(&dl, pr)
-			hdr_r := Rect{usage_popup_r.x + 12.0, usage_popup_r.y + 8.0, usage_popup_r.w - 24.0, 26.0}
+			body := Rect{usage_popup_r.x + USAGE_POP_PAD, usage_popup_r.y, usage_popup_r.w - 2 * USAGE_POP_PAD, usage_popup_r.h}
+			hdr_r := Rect{body.x, body.y + 10.0, body.w, 24.0}
 			draw_text_ellipsized(&dl, tr(g_app.locale, .Usage_Today), hdr_r.x, hdr_r, 90.0, 12.5, th.text, .Medium)
 			draw_text_right(&dl, usage_summary_label(&g_app.usage_today), hdr_r, 0.0, 12.0, th.text_secondary, .Mono)
 
 			// 24-hour stacked today mini bar sparkline right inside the popover!
-			spark_r := Rect{usage_popup_r.x + 12.0, usage_popup_r.y + 38.0, usage_popup_r.w - 24.0, 42.0}
+			spark_r := Rect{body.x, body.y + 42.0, body.w, 32.0}
 			draw_usage_mini_sparkline(&dl, spark_r, &g_app.usage_today, &th)
 
-			ry := spark_r.y + spark_r.h + 8.0
+			ry := body.y + USAGE_POP_ROWS_Y
 			for p in Usage_Provider {
 				b := g_app.usage_today.by_provider[p]
-				rr := Rect{usage_popup_r.x + 10.0, ry, usage_popup_r.w - 20.0, 26.0}
+				rr := Rect{body.x, ry, body.w, USAGE_POP_ROW_H}
 				lid := usage_provider_logo_id(p)
 				if lid != .None {
-					draw_agent_logo(&dl, lid, rr.x + 10.0, rr.y + 13.0, 12.0, usage_provider_chart_color(p, &th))
+					draw_agent_logo(&dl, lid, rr.x + 6.0, rr.y + rr.h * 0.5, 12.0, usage_provider_chart_color(p, &th))
 				}
 				has_u := usage_bucket_total_tokens(b) > 0 || b.cost_usd > 0.0001
-				draw_text_ellipsized(&dl, usage_provider_name(p), rr.x + 24.0, rr, 108.0, 12.0, has_u ? th.text : th.text_muted, .Regular)
+				draw_text_ellipsized(&dl, usage_provider_name(p), rr.x + USAGE_POP_TEXT_X, rr, 108.0, 12.0, has_u ? th.text : th.text_muted, .Regular)
 				cbuf: [20]u8
 				tbuf: [20]u8
 				vbuf: [40]u8
 				val_s := has_u ? fmt.bprintf(vbuf[:], "%s%s · %s",
 					(g_app.usage_today.total.billed_cost_usd > 0.0001 && b.billed_cost_usd <= 0.0001 && b.estimated_cost_usd > 0.0001) ? "~" : "",
 					usage_format_bucket_cost(cbuf[:], b), usage_format_tokens(tbuf[:], usage_bucket_total_tokens(b))) : "—"
-				draw_text_right(&dl, val_s, rr, 4.0, 11.0, has_u ? th.text_secondary : th.text_muted, .Mono)
-				ry += 28.0
+				draw_text_right(&dl, val_s, rr, 0.0, 11.0, has_u ? th.text_secondary : th.text_muted, .Mono)
+				ry += USAGE_POP_ROW_H
 			}
 
 			ry = draw_usage_limits_section(&dl, usage_popup_r, ry, &th)
 			// Footer link -> Opens full Settings > Usage Graphs modal!
-			draw_rect(&dl, Rect{usage_popup_r.x + 10.0, ry + 2.0, usage_popup_r.w - 20.0, 1.0}, th.border)
-			btn_r := Rect{usage_popup_r.x + 8.0, ry + 7.0, usage_popup_r.w - 16.0, 28.0}
+			draw_rect(&dl, Rect{body.x, ry + USAGE_POP_GAP, body.w, 1.0}, th.border)
+			btn_r := Rect{usage_popup_r.x + USAGE_POP_GAP, ry + 2 * USAGE_POP_GAP + 1.0, usage_popup_r.w - 2 * USAGE_POP_GAP, 28.0}
 			g_app.usage_view.open_full_r = btn_r
 			bhov := is_top && rect_contains(btn_r, mx, my)
 			if bhov do draw_rect(&dl, btn_r, th.hover_fill, 8.0)
-			draw_ui_icon(&dl, .Bar_Chart_01, btn_r.x + 14.0, btn_r.y + 14.0, 12.5, bhov ? th.text : th.text_secondary)
-			draw_text_ellipsized(&dl, "Usage details", btn_r.x + 26.0, btn_r, btn_r.w - 46.0, 12.0, bhov ? th.text : th.text_secondary, .Regular)
-			draw_ui_icon(&dl, .Chevron_Right, btn_r.x + btn_r.w - 12.0, btn_r.y + 14.0, 12.0, th.text_muted)
+			draw_ui_icon(&dl, .Bar_Chart_01, body.x + 6.0, btn_r.y + 14.0, 12.5, bhov ? th.text : th.text_secondary)
+			draw_text_ellipsized(&dl, "Usage details", body.x + USAGE_POP_TEXT_X, btn_r, body.w - 46.0, 12.0, bhov ? th.text : th.text_secondary, .Regular)
+			draw_ui_icon(&dl, .Chevron_Right, body.x + body.w - 3.0, btn_r.y + 14.0, 12.0, th.text_muted)
 			dl.clip = old
 			if up_glass do glass_surface_end(&dl, up_tok)
 

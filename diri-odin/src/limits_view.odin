@@ -7,6 +7,15 @@ LIMITS_WINDOW_ROW_H   :: f32(30.0)
 
 LIMITS_PROVIDER_COUNT :: 3
 
+// The usage popover: everything in it starts and ends USAGE_POP_PAD from its sides. Only the
+// footer button's hover fill reaches further, to USAGE_POP_GAP from the sides and the bottom.
+USAGE_POP_PAD      :: f32(14.0)
+USAGE_POP_GAP      :: f32(6.0)  // around a divider, and around the footer button
+USAGE_POP_TEXT_X   :: f32(21.0) // row text, after the 12pt logo
+USAGE_POP_ROWS_Y   :: f32(80.0) // below the header and the chart
+USAGE_POP_ROW_H    :: f32(28.0)
+USAGE_POP_FOOTER_H :: 3 * USAGE_POP_GAP + 1.0 + 28.0
+
 @(private = "file")
 limits_section_provider :: proc(i: int) -> (^Provider_Limits, Usage_Provider) {
 	switch i {
@@ -25,33 +34,34 @@ limits_popover_height :: proc() -> f32 {
 		n := limits_live_count(pl, now)
 		if n > 0 do h += LIMITS_PROVIDER_ROW_H + f32(n) * LIMITS_WINDOW_ROW_H
 	}
-	return h > 0 ? h + 10.0 : 0
+	return h > 0 ? h + 2 * USAGE_POP_GAP + 1.0 : 0
 }
 
 // Draws the section starting at `y`; returns the y after it.
 draw_usage_limits_section :: proc(dl: ^Draw_List, popup: Rect, y: f32, th: ^Theme) -> f32 {
 	if limits_popover_height() <= 0 do return y
 	now := diri_now_unix()
-	draw_rect(dl, Rect{popup.x + 10.0, y + 2.0, popup.w - 20.0, 1.0}, th.border)
-	ry := y + 8.0
+	body := Rect{popup.x + USAGE_POP_PAD, y, popup.w - 2 * USAGE_POP_PAD, 0}
+	draw_rect(dl, Rect{body.x, y + USAGE_POP_GAP, body.w, 1.0}, th.border)
+	ry := y + 2 * USAGE_POP_GAP + 1.0
 	for i in 0 ..< LIMITS_PROVIDER_COUNT {
 		pl, prov := limits_section_provider(i)
 		if limits_live_count(pl, now) == 0 do continue
-		hr := Rect{popup.x + 10.0, ry, popup.w - 20.0, LIMITS_PROVIDER_ROW_H}
+		hr := Rect{body.x, ry, body.w, LIMITS_PROVIDER_ROW_H}
 		if lid := usage_provider_logo_id(prov); lid != .None {
-			draw_agent_logo(dl, lid, hr.x + 10.0, hr.y + 12.0, 12.0, usage_provider_chart_color(prov, th))
+			draw_agent_logo(dl, lid, hr.x + 6.0, hr.y + 12.0, 12.0, usage_provider_chart_color(prov, th))
 		}
-		draw_text_ellipsized(dl, usage_provider_name(prov), hr.x + 24.0, hr, 140.0, 12.0, th.text, .Regular)
+		draw_text_ellipsized(dl, usage_provider_name(prov), hr.x + USAGE_POP_TEXT_X, hr, 140.0, 12.0, th.text, .Regular)
 		ry += LIMITS_PROVIDER_ROW_H
 		for wi in 0 ..< pl.count {
 			w := &pl.windows[wi]
 			if !limit_window_live(w, now) do continue
-			rr := Rect{popup.x + 10.0, ry, popup.w - 20.0, 20.0}
+			rr := Rect{body.x, ry, body.w, 20.0}
 			warn := w.limited || w.used_pct >= 90
-			draw_text_ellipsized(dl, limit_window_label(w), rr.x + 24.0, rr, 96.0, 11.5, th.text_secondary, .Regular)
+			draw_text_ellipsized(dl, limit_window_label(w), rr.x + USAGE_POP_TEXT_X, rr, 96.0, 11.5, th.text_secondary, .Regular)
 			dbuf: [64]u8
-			draw_text_right(dl, limits_window_detail(dbuf[:], w, now), rr, 4.0, 11.0, warn ? th.status_waiting : th.text_muted, .Regular)
-			track := Rect{rr.x + 24.0, ry + 22.0, rr.w - 28.0, 3.0}
+			draw_text_right(dl, limits_window_detail(dbuf[:], w, now), rr, 0.0, 11.0, warn ? th.status_waiting : th.text_muted, .Regular)
+			track := Rect{rr.x + USAGE_POP_TEXT_X, ry + 22.0, rr.w - USAGE_POP_TEXT_X, 3.0}
 			draw_rect(dl, track, th.border, 1.5)
 			frac := w.limited ? 1.0 : f32(max(0, w.used_pct) / 100.0)
 			if frac > 0.001 {
@@ -60,7 +70,7 @@ draw_usage_limits_section :: proc(dl: ^Draw_List, popup: Rect, y: f32, th: ^Them
 			ry += LIMITS_WINDOW_ROW_H
 		}
 	}
-	return ry + 2.0
+	return ry
 }
 
 // ── Context meter ────────────────────────────────────────────────────────────
