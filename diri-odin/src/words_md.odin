@@ -781,7 +781,8 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 			}
 		}
 
-		// 1c. Inline LaTeX math `$E = mc^2$` (not `$$` and not `$100` currency with trailing space)
+		// 1c. Inline LaTeX math `$E = mc^2$` (not `$$` and not `$100` currency with trailing space).
+		// A `$` followed by a digit starts a price, it never closes math: "$790/mo ... saves ~$425".
 		if b == '$' && (i + 1 < len(s) && s[i + 1] != '$' && !is_ascii_space(s[i + 1])) {
 			j := i + 1
 			found := -1
@@ -791,7 +792,8 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 					continue
 				}
 				if s[j] == '$' {
-					if j > i + 1 && !is_ascii_space(s[j - 1]) {
+					next_is_digit := j + 1 < len(s) && s[j + 1] >= '0' && s[j + 1] <= '9'
+					if j > i + 1 && !is_ascii_space(s[j - 1]) && !next_is_digit {
 						found = j
 					}
 					break
@@ -2973,6 +2975,18 @@ test_words_md_blocks_inline_and_streaming :: proc(t: ^testing.T) {
 	testing.expect(t, has_kbd, "<kbd> must parse as Kbd span")
 	testing.expect(t, has_math, "$E = mc^2$ must parse as Math span")
 	testing.expect(t, has_fn, "[^1] must parse as Footnote span")
+
+	// 6b. Two prices on one line stay prose: the second `$` opens a price, it does not close math.
+	prices := "gives about $790/mo over the last 7 days, so the \"100→50 docs saves ~$425\" figure, $5-$10 and $x$."
+	pdoc := words_parse(prices, false)
+	math_spans := 0
+	for sp in pdoc.spans {
+		if .Math in sp.flags {
+			math_spans += 1
+			testing.expect_value(t, sp.text, "x")
+		}
+	}
+	testing.expect_value(t, math_spans, 1)
 
 	has_img := false
 	has_nested_q := false
