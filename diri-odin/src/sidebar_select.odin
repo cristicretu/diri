@@ -862,6 +862,7 @@ sbsel_handle_key :: proc(app: ^App_State, sg: ^Sidebar_Geom, ev: Event, composer
 			n, _ = sbsel_targets_for(app, units[:nu], o, ids[:])
 		}
 		if n == 0 do return false
+		if sbc_settle_asks(app, ids[:n]) do return true // sidebar_close.odin
 		sbsel_bulk_delete(app, ids[:n])
 		sbsel_clear(app)
 		return true
@@ -966,6 +967,10 @@ sbsel_ctx_run :: proc(app: ^App_State, act: Ctx_Action) -> bool {
 	st := &app.sbsel
 	if !st.ctx_bulk do return false
 	ids := st.ctx[:st.ctx_n]
+	if (act == .Archive_Session || act == .Settle_Session) && sbc_settle_asks(app, ids) {
+		st.ctx_bulk = false
+		return true // the selection stays while the question is up (sidebar_close.odin)
+	}
 	#partial switch act {
 	case .Open_In_Split:
 		_ = sbsel_open_in_split(app, ids)
@@ -1041,6 +1046,7 @@ sbsel_row_action :: proc(app: ^App_State, sg: ^Sidebar_Geom, ri, k: int, ar: Rec
 			sbsel_open_bulk_snooze(app, ar, true)
 			return true
 		}
+		if sbc_settle_asks(app, ids) do return true
 		sbsel_bulk_settle(app, ids, true)
 	}
 	sbsel_clear(app)

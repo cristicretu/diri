@@ -911,6 +911,17 @@ canvas_menu_and_selection_act_like_the_sidebar :: proc(t: ^testing.T) {
 	for canvas_tick(app, 1.0 / 120) {}
 	items: [CTX_MENU_MAX]Ctx_Menu_Item
 
+	// ⌘A, ⌫: five or more ask first, and nothing has moved until that is answered.
+	_ = canvas_event(app, Event{kind = .Key_Down, key = .A, mods = MOD_CMD}, fr)
+	testing.expect_value(t, canvas_sel_count(app), 6)
+	_ = canvas_event(app, Event{kind = .Key_Down, key = .Backspace}, fr)
+	testing.expect(t, sbc_confirm_on_top(app) && app.sbc.settle && app.sbc.ids_n == 6)
+	for ai in 0 ..< 6 do testing.expectf(t, !sbg_settled_now(app, ai), "%d still there", ai)
+	testing.expect(t, sbc_confirm_key(app, Event{kind = .Key_Down, key = .Escape}))
+	testing.expect(t, !sbc_confirm_on_top(app))
+	testing.expect_value(t, canvas_sel_count(app), 6)
+	sbsel_clear(app)
+
 	// ⇧-click adds a tile to the selection (and takes it out again); nothing lands.
 	x, y := tile_center(3)
 	for _ in 0 ..< 3 {

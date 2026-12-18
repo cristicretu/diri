@@ -379,8 +379,38 @@ test_sidebar_close_and_reorder_frames :: proc(t: ^testing.T) {
 	sc_click("s-b", MOD_CMD)
 	sc_key(.A, MOD_CMD)
 	testing.expect_value(t, g_app.sbsel.units, 8)
+	sc_key(.Backspace) // five or more: asks first
+	sc_settle()
+	sc_shot("13-ask-settle")
+	testing.expect(t, sbc_confirm_on_top(&g_app))
+	testing.expect_value(t, sc_settled(), "")
+	sc_key(.Backspace) // still held: not an answer
+	testing.expect(t, sbc_confirm_on_top(&g_app))
+	sc_key(.Escape)
+	testing.expect_value(t, sc_settled(), "")
+	testing.expect_value(t, g_app.sbsel.units, 8) // as it was
 	sc_key(.Backspace)
+	sc_key(.Enter)
+	testing.expect(t, !sbc_confirm_on_top(&g_app))
 	testing.expect_value(t, sc_settled(), "abcdefgh")
+	sc_key(.Z, MOD_CMD)
+	testing.expect_value(t, sc_settled(), "")
+	// The row menu asks too, from five on; four go at once.
+	four := [4]string{"s-b", "s-c", "s-d", "s-e"}
+	sbsel_clear(&g_app)
+	sc_click("s-a")
+	for id in four do sc_click(id, MOD_CMD)
+	g_app.sbsel.ctx_n = copy(g_app.sbsel.ctx[:], g_app.sbsel.ids[:g_app.sbsel.count])
+	g_app.sbsel.ctx_bulk = true
+	testing.expect(t, sbsel_ctx_run(&g_app, .Settle_Session))
+	testing.expect(t, sbc_confirm_on_top(&g_app))
+	testing.expect_value(t, sc_settled(), "")
+	sc_key(.Escape)
+	sc_click("s-a", MOD_CMD)
+	testing.expect_value(t, g_app.sbsel.units, 4)
+	sc_key(.Backspace)
+	testing.expect(t, !sbc_confirm_on_top(&g_app))
+	testing.expect_value(t, sc_settled(), "bcde")
 	sc_key(.Z, MOD_CMD)
 	testing.expect_value(t, sc_settled(), "")
 	// A lone ⌫ settles the row just clicked; held, it stops there.

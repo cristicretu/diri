@@ -270,7 +270,7 @@ canvas_island_ctx_run :: proc(app: ^App_State, act: Ctx_Action) {
 		g_canvas.quiet = false // the new session is where you go
 	case .Settle_Done:
 		ids: [MAX_AGENTS]Sbsel_Id
-		if n := isle_done(app, g, ids[:]); n > 0 do _ = sbsel_bulk_archive(app, ids[:n]) // one ⌘Z brings them back
+		if n := isle_done(app, g, ids[:]); n > 0 && !sbc_settle_asks(app, ids[:n]) do _ = sbsel_bulk_archive(app, ids[:n]) // one ⌘Z brings them back
 	case .Collapse_Island:
 		canvas_isle_set_collapsed(app, g, !canvas_isle_is_collapsed(app, g))
 	}
@@ -284,6 +284,7 @@ canvas_key_delete :: proc(app: ^App_State) {
 	n := targets(app, ids[:])
 	if n == 0 do return
 	g_canvas.quiet = true
+	if sbc_settle_asks(app, ids[:n]) do return // sidebar_close.odin
 	sbsel_bulk_delete(app, ids[:n])
 	sbsel_clear(app)
 }
