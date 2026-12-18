@@ -45,10 +45,12 @@ remote_host_json_extra :: proc(sb: ^strings.Builder, h: Remote_Host_Entry) {
 		}
 		strings.write_byte(sb, ']')
 	}
+	wake_json_write(sb, h) // remote_wake.odin
 }
 
 remote_parse_host_extra :: proc(o: json.Object, e: ^Remote_Host_Entry, allocator := context.allocator) {
 	if d := json_obj_str(o, "dest", ""); len(d) > 0 && len(d) <= 300 do e.dest = strings.clone(d, allocator)
+	wake_json_read(o, e, allocator) // remote_wake.odin
 	e.aliases = make([dynamic]string, allocator)
 	if arr, ok := o["aliases"].(json.Array); ok {
 		for v in arr {
@@ -63,6 +65,9 @@ remote_host_entry_free_extra :: proc(e: ^Remote_Host_Entry) {
 	delete(e.dest)
 	for a in e.aliases do delete(a)
 	delete(e.aliases)
+	delete(e.mac)
+	delete(e.wake_addr)
+	e.mac, e.wake_addr, e.wake_port = "", "", 0
 	e.dest = ""
 	e.aliases = nil
 }
@@ -170,6 +175,7 @@ remote_dedupe_apply :: proc() -> int {
 		append(&into.aliases, strings.clone(from))
 		for a in g_remote.hosts[i].aliases do if a != into.name do append(&into.aliases, strings.clone(a))
 		if into.last_seen < g_remote.hosts[i].last_seen do into.last_seen = g_remote.hosts[i].last_seen
+		wake_merge(into, &g_remote.hosts[i]) // remote_wake.odin
 	}
 	// Drop the merged entries, last first so indices stay valid.
 	machine_name := g_remote.machine > 0 && g_remote.machine <= len(g_remote.hosts) ? g_remote.hosts[keep[g_remote.machine - 1]].name : ""

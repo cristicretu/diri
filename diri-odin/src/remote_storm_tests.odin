@@ -7,6 +7,7 @@ package diri
 
 import "base:runtime"
 import "core:fmt"
+import "core:net"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -38,6 +39,8 @@ done
 host="$1"; shift
 case "$host" in
   unreachable*) echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255 ;;
+  sleeping*) [ -f "$d/awake" ] || { echo "ssh: connect to host $host port 22: Host is down" >&2; exit 255; } ;;
+  refuses*) echo "me@$host: Permission denied (publickey)." >&2; exit 255 ;;
 esac
 case "$*" in
   *DIRI-INSTALLED*)
@@ -320,6 +323,123 @@ test_remote_hash_mismatch_reports_then_recovers :: proc(t: ^testing.T) {
 	remote_conn_stop(cn)
 }
 
+// ── Waking (remote_wake.odin) ────────────────────────────────────────────────
+
+// A listener on this computer stands in for the host's wake address; nothing is broadcast.
+@(private = "file")
+wake_listener :: proc(t: ^testing.T) -> (sock: net.UDP_Socket, target: Wake_Target, ok: bool) {
+	err: net.Network_Error
+	sock, err = net.make_bound_udp_socket(net.IP4_Loopback, 0)
+	if !testing.expect(t, err == nil) do return
+	_ = net.set_blocking(sock, false)
+	ep, _ := net.bound_endpoint(sock)
+	mac, _ := wake_parse_mac("00:1b:2c:3d:4e:5f")
+	g_remote_cfg.wake_no_broadcast = true
+	g_remote_cfg.wake_retry_ms = 60
+	g_remote_cfg.wake_resend_ms = 250
+	return sock, {mac, "127.0.0.1", ep.port}, true
+}
+
+@(private = "file")
+wake_heard :: proc(sock: net.UDP_Socket) -> (n: int) {
+	buf: [256]u8
+	for {
+		got, _, err := net.recv_udp(sock, buf[:])
+		if err != nil || got != WAKE_PACKET_LEN do return
+		n += 1
+	}
+}
+
+@(test)
+test_remote_wake_keeps_trying_then_connects :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+	sock, target, lok := wake_listener(t)
+	if !lok do return
+	defer net.close(sock)
+	g_remote_cfg.wake_window_ms = 60_000
+	// The ordinary back-off would not come round in this test's time.
+	g_remote_cfg.backoff_base_ms = 60_000
+	g_remote_cfg.backoff_cap_ms = 60_000
+
+	cn := remote_conn_start("sleeping-pc", lazy = true)
+	defer remote_conn_stop(cn)
+	time.sleep(200 * time.Millisecond)
+	testing.expect_value(t, storm_spawns(&f), 0) // never by itself
+	testing.expect_value(t, wake_heard(sock), 0)
+
+	remote_conn_begin_wake(cn, target)
+	for cn.stat_connects < 6 && remote_conn_waking(cn) do time.sleep(10 * time.Millisecond)
+	for _ in 0 ..< 100 {
+		if cn.stat_wake_sends >= 2 do break
+		time.sleep(20 * time.Millisecond)
+	}
+	testing.expect(t, cn.stat_connects >= 6) // well past the three failures that mean offline
+	testing.expect(t, remote_conn_waking(cn))
+	testing.expect_value(t, remote_conn_state(cn), Remote_Host_State.Connecting)
+	testing.expect(t, cn.stat_wake_sends >= 2)
+	testing.expect(t, wake_heard(sock) >= 2)
+
+	_ = os.write_entire_file(strings.concatenate({f.root, "/awake"}, context.temp_allocator), []u8{})
+	testing.expectf(t, storm_wait(cn, .Online, 30_000), "online once it is up (err=%s)", remote_conn_err(cn))
+	testing.expect(t, !remote_conn_waking(cn))
+	testing.expect(t, !remote_conn_wake_missed(cn))
+	sends := cn.stat_wake_sends
+	time.sleep(400 * time.Millisecond)
+	testing.expect_value(t, cn.stat_wake_sends, sends) // nothing more is sent
+}
+
+@(test)
+test_remote_wake_runs_out :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+	sock, target, lok := wake_listener(t)
+	if !lok do return
+	defer net.close(sock)
+	g_remote_cfg.wake_window_ms = 500
+
+	cn := remote_conn_start("sleeping-pc", lazy = true)
+	defer remote_conn_stop(cn)
+	remote_conn_begin_wake(cn, target)
+	for _ in 0 ..< 300 {
+		if remote_conn_wake_missed(cn) do break
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect(t, remote_conn_wake_missed(cn))
+	testing.expect(t, storm_wait(cn, .Idle, 5_000)) // nothing else wants it
+	n := storm_spawns(&f)
+	time.sleep(500 * time.Millisecond)
+	testing.expect_value(t, storm_spawns(&f), n)
+
+	remote_conn_begin_wake(cn, target) // the next try starts clean
+	testing.expect(t, !remote_conn_wake_missed(cn))
+}
+
+@(test)
+test_remote_wake_stops_when_refused :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+	sock, target, lok := wake_listener(t)
+	if !lok do return
+	defer net.close(sock)
+	cn := remote_conn_start("refuses-pc")
+	defer remote_conn_stop(cn)
+	remote_conn_begin_wake(cn, target)
+	for _ in 0 ..< 500 {
+		if !remote_conn_waking(cn) do break
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect(t, !remote_conn_waking(cn)) // it is up: the rest of the five minutes is no use
+	testing.expect(t, !remote_conn_wake_missed(cn))
+	testing.expect(t, strings.contains(remote_conn_err(cn), "Permission denied"))
+}
+
 // ── Duplicate hosts ──────────────────────────────────────────────────────────
 
 @(test)
@@ -359,6 +479,9 @@ test_remote_duplicate_hosts_merged :: proc(t: ^testing.T) {
 		append(&g_remote.list_seen, 0)
 	}
 	add("forge", "cristi@forge:22", 100)        // oldest, no sessions
+	g_remote.hosts[0].mac = strings.clone("00:1b:2c:3d:4e:5f")
+	g_remote.hosts[0].wake_addr = strings.clone("home.example.net")
+	g_remote.hosts[0].wake_port = 40009
 	add("gpu-box", "me@gpu-box:22", 150)
 	add("cristi@forge", "cristi@forge:22", 200) // newer, but it has the sessions
 	add("root@forge", "root@forge:22", 300)     // another user: another destination
@@ -386,11 +509,17 @@ test_remote_duplicate_hosts_merged :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_remote.machine, 2) // still the same machine
 	testing.expect_value(t, remote_dedupe_apply(), 0) // idempotent
 
+	// How to wake the machine moved to the kept entry, which didn't know.
+	testing.expect_value(t, g_remote.hosts[1].mac, "00:1b:2c:3d:4e:5f")
+	testing.expect_value(t, g_remote.hosts[1].wake_addr, "home.example.net")
+	testing.expect_value(t, g_remote.hosts[1].wake_port, 40009)
+
 	// The merge survives a restart: dest and aliases are in hosts.json.
 	js := remote_hosts_json(g_remote.hosts[:])
 	back := remote_parse_hosts(transmute([]u8)js, context.temp_allocator)
 	testing.expect_value(t, len(back), 3)
 	testing.expect_value(t, back[1].dest, "cristi@forge:22")
+	testing.expect_value(t, back[1].mac, "00:1b:2c:3d:4e:5f")
 	testing.expect_value(t, len(back[1].aliases), 1)
 	if len(back[1].aliases) == 1 do testing.expect_value(t, back[1].aliases[0], "forge")
 }

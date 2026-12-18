@@ -127,7 +127,7 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 		draw_text_ellipsized(dl, host_lbl, tx, Rect{tx, head.y, tw, head.h}, tw, 13.0, th.text, .Medium)
 
 		// Status in words: latency when connected, last seen when not.
-		status := remote_state_label(app, st)
+		status := remote_host_state_label(app, h.name, st)
 		if st == .Online && stats.have {
 			status = fmt.tprintf(rtr(loc, .Latency), status, int(stats.rtt_ms + 0.5))
 		} else if st != .Online {

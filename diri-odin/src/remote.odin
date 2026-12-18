@@ -29,6 +29,10 @@ Remote_Host_Entry :: struct {
 	last_seen: i64, // unix; last time a frame arrived from it (remote_stats.odin)
 	dest:      string,           // "user@host:port" from `ssh -G` ("" = not resolved yet; remote_hosts_dedupe.odin)
 	aliases:   [dynamic]string,  // names of duplicates merged into this entry
+	// Waking it when it is off (remote_wake.odin). No mac = it can't be woken.
+	mac:       string, // "aa:bb:cc:dd:ee:ff"
+	wake_addr: string, // where else to send the packet: a name or address outside this network ("" = nowhere)
+	wake_port: int,    // at wake_addr (0 = WAKE_PORT)
 }
 
 Remote_Record :: struct {

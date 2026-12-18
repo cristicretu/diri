@@ -1008,3 +1008,57 @@ int32_t diri_phone_candidates(uint32_t *out, int32_t cap) { (void)out; (void)cap
 int32_t diri_phone_route_socket(void) { return -1; }
 int32_t diri_phone_route_drain(int32_t fd) { (void)fd; return 0; }
 void diri_phone_raise_nofile(int32_t want) { (void)want; }
+
+// ── Waking a host (remote_wake.odin) ─────────────────────────────────────────
+
+static SOCKET udp_socket(int family) {
+    SOCKET s = socket(family, SOCK_DGRAM, IPPROTO_UDP);
+    if (s != INVALID_SOCKET) SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0);
+    return s;
+}
+
+int32_t diri_udp_broadcast(const uint8_t *data, int32_t n, int32_t port) {
+    SOCKET s = udp_socket(AF_INET);
+    if (s == INVALID_SOCKET) return 0;
+    INTERFACE_INFO list[64];
+    DWORD got = 0;
+    int r = WSAIoctl(s, SIO_GET_INTERFACE_LIST, NULL, 0, list, sizeof list, &got, NULL, NULL);
+    closesocket(s);
+    if (r != 0) return 0;
+    int32_t sent = 0;
+    for (DWORD i = 0; i < got / sizeof list[0]; i++) {
+        if (!(list[i].iiFlags & IFF_UP) || !(list[i].iiFlags & IFF_BROADCAST) || (list[i].iiFlags & IFF_LOOPBACK)) continue;
+        s = udp_socket(AF_INET);
+        if (s == INVALID_SOCKET) break;
+        BOOL on = TRUE;
+        setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const char *)&on, sizeof on);
+        struct sockaddr_in from = list[i].iiAddress.AddressIn, to = from;
+        from.sin_port = 0;
+        to.sin_port = htons((u_short)port);
+        // Worked out from the mask: Windows gives 255.255.255.255 as every network's broadcast address.
+        to.sin_addr.s_addr = from.sin_addr.s_addr | ~list[i].iiNetmask.AddressIn.sin_addr.s_addr;
+        if (bind(s, (struct sockaddr *)&from, sizeof from) == 0 &&
+            sendto(s, (const char *)data, n, 0, (struct sockaddr *)&to, sizeof to) == n) sent++;
+        closesocket(s);
+    }
+    return sent;
+}
+
+int32_t diri_udp_send(const char *host, int32_t port, const uint8_t *data, int32_t n) {
+    if (!host || !host[0] || port <= 0 || port > 65535) return -2;
+    char service[8];
+    snprintf(service, sizeof service, "%d", port);
+    struct addrinfo want = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_DGRAM}, *found = NULL;
+    if (getaddrinfo(host, service, &want, &found) != 0) return -1;
+    int32_t r = -2;
+    for (struct addrinfo *a = found; a; a = a->ai_next) { // every address: which one answers can't be known
+        SOCKET s = udp_socket(a->ai_family);
+        if (s == INVALID_SOCKET) continue;
+        BOOL on = 1; // the address may be a network's broadcast address
+        if (a->ai_family == AF_INET) setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const void *)&on, sizeof on);
+        if (sendto(s, (const void *)data, n, 0, a->ai_addr, (int)a->ai_addrlen) == n) r = 0;
+        closesocket(s);
+    }
+    freeaddrinfo(found);
+    return r;
+}

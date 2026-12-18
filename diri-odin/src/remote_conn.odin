@@ -30,6 +30,9 @@ package diri
 // is something to do: an attached session, queued work, or a hold (Settings › Hosts open), and
 // drop the ssh REMOTE_IDLE_MS after the last of it.
 //
+// Waking (remote_wake.odin): after the user wakes a host, its link is wanted and tries every
+// REMOTE_WAKE_RETRY_MS for REMOTE_WAKE_WINDOW_MS, whatever failed before.
+//
 // Idle cost per host: one blocked thread; while connected, one wakeup per 5 s ping, one ssh.
 
 import "base:runtime"
@@ -157,6 +160,12 @@ Remote_Conn :: struct {
 	next_try:   time.Tick, // thread: no connect attempt before this
 	ping_out:   time.Tick, // thread: when the unanswered ping went out ({} = none)
 	stat_idle_drops: int,  // tests: links dropped for having nothing to do
+	// Waking the host (remote_wake.odin)
+	wake_until:  i64,         // atomic, tick ns: being woken until then (0 = not)
+	wake_missed: bool,        // atomic: the last wake ran out without the host answering
+	wake_target: Wake_Target, // under mu
+	wake_sent:   time.Tick,   // under mu: when the packet last went out
+	stat_wake_sends: int,     // tests
 }
 
 // Overridable for tests (fake ssh, artifact dir). Empty = defaults.
@@ -171,6 +180,10 @@ Remote_Config :: struct {
 	stable_ms:       int,   // 0 = REMOTE_STABLE_MS
 	idle_ms:         int,   // 0 = REMOTE_IDLE_MS
 	offline_s:       int,   // 0 = REMOTE_CHAT_OFFLINE_S
+	wake_window_ms:  int,   // 0 = REMOTE_WAKE_WINDOW_MS
+	wake_retry_ms:   int,   // 0 = REMOTE_WAKE_RETRY_MS
+	wake_resend_ms:  int,   // 0 = REMOTE_WAKE_RESEND_MS
+	wake_no_broadcast: bool, // tests: nothing reaches the local network
 }
 g_remote_cfg: Remote_Config
 
@@ -252,6 +265,7 @@ remote_conn_stop :: proc(cn: ^Remote_Conn) {
 	delete(cn.name)
 	delete(cn.host_os)
 	delete(cn.host_arch)
+	delete(cn.wake_target.addr)
 	free(cn)
 }
 
@@ -1073,6 +1087,7 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 			cn.fatal = false
 			cn.next_try = {}
 		}
+		waking := remote_wake_turn(cn) // remote_wake.odin
 		if cn.lazy {
 			remote_prune_closed_sess(cn)
 			if !remote_conn_wanted(cn) {
@@ -1082,6 +1097,7 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 			}
 		}
 		if cn.fatal {
+			remote_wake_end(cn, false)
 			remote_set_state(cn, .Offline)
 			remote_conn_wait(cn, -1) // only a user action retries
 			continue
@@ -1094,15 +1110,25 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 				continue
 			}
 		}
-		if cn.fails >= 3 {
+		if waking {
+			remote_set_state(cn, .Connecting)
+		} else if cn.fails >= 3 {
 			remote_set_state(cn, .Offline)
 		} else {
 			remote_set_state(cn, cn.ever_online ? .Reconnecting : .Connecting)
 		}
 		ok, err := remote_link_open(cn)
 		if !ok {
-			cn.fails += 1
 			remote_set_err(cn, err)
+			if waking && !cn.fatal {
+				if remote_err_answered(err) {
+					remote_wake_end(cn, false) // it is up and refuses us: say why
+				} else {
+					cn.next_try = time.tick_add(time.tick_now(), time.Duration(remote_wake_retry_ms()) * time.Millisecond)
+					continue
+				}
+			}
+			cn.fails += 1
 			wait := remote_backoff_ms(cn.fails)
 			for s in cn.sess do if s.chat do wait = min(wait, REMOTE_BACKOFF_CHAT_CAP_MS)
 			cn.next_try = time.tick_add(time.tick_now(), time.Duration(wait) * time.Millisecond)
@@ -1110,6 +1136,7 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 			continue
 		}
 		cn.ever_online = true
+		remote_wake_end(cn, false)
 		remote_set_err(cn, "")
 		remote_set_state(cn, .Online)
 		up := time.tick_now()
@@ -1175,7 +1202,7 @@ remote_conn_hold :: proc(cn: ^Remote_Conn, ms: int) {
 
 // Thread: does this link have anything to do?
 remote_conn_wanted :: proc(cn: ^Remote_Conn) -> bool {
-	if !cn.lazy do return true
+	if !cn.lazy || remote_conn_waking(cn) do return true
 	for s in cn.sess do if !s.exited do return true
 	if len(cn.spawns) > 0 || len(cn.kills) > 0 || len(cn.repo_reqs) > 0 || len(cn.repo_sent) > 0 do return true
 	return sync.atomic_load(&cn.hold_until) > time.tick_now()._nsec
