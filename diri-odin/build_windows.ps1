@@ -37,8 +37,7 @@ foreach ($f in "plat\plat_common.c", "plat\plat_icons.c", "plat\plat_events.c", 
 }
 Run $ar /nologo "/out:src\platform_windows.lib" @objs
 
-$delay = "/DELAYLOAD:d3d11.dll /DELAYLOAD:dwrite.dll /DELAYLOAD:ole32.dll /DELAYLOAD:shell32.dll /DELAYLOAD:winhttp.dll /DELAYLOAD:userenv.dll /DELAYLOAD:imm32.dll"
-$libs = "d3d11.lib dxgi.lib dwrite.lib dwmapi.lib imm32.lib ole32.lib oleaut32.lib uuid.lib shell32.lib user32.lib gdi32.lib ws2_32.lib winhttp.lib advapi32.lib psapi.lib userenv.lib delayimp.lib $delay /STACK:8388608 /OPT:REF /OPT:ICF" # the stack macOS and Linux give the main thread
+$libs = "d3d11.lib dxgi.lib dwrite.lib dwmapi.lib imm32.lib ole32.lib oleaut32.lib uuid.lib shell32.lib user32.lib gdi32.lib ws2_32.lib winhttp.lib advapi32.lib psapi.lib userenv.lib /STACK:8388608 /OPT:REF /OPT:ICF" # the stack macOS and Linux give the main thread
 if ($Test) {
     $ErrorActionPreference = "Continue" # the compiler's warnings go to stderr; the exit codes decide
     $first = ((python scripts/platform/run_tests.py - windows names) -split ",")[0..29] -join "," # odin starts the program itself; the rest run it again

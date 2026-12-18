@@ -83,8 +83,6 @@ static Style *style_get(int32_t style) {
 static PLAT_THREAD_FN warm(void *) {
     plat_lock(&g_mu);
     style_get(0);
-    style_get(1);
-    style_get(2);
     plat_unlock(&g_mu);
     return PLAT_THREAD_END;
 }
