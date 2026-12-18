@@ -338,6 +338,66 @@ test_live_acp_second_prompt :: proc(t: ^testing.T) {
 		testing.expect_value(t, th.messages[1].text, "On it.")
 		testing.expect_value(t, th.messages[3].text, "Two.")
 	}
+	// agy 1.6 as recorded: a command in the background stays in_progress and holds the request open.
+	command :: proc(update, status, output: string) -> string {
+		return fmt.tprintf(`{{"method":"session/update","params":{{"sessionId":"s","update":{{"sessionUpdate":"%s","toolCallId":"bg","title":"tail -n 15","kind":"execute","status":"%s","rawInput":{{"CommandLine":"tail -n 15"}},"rawOutput":"%s"}}}}}}`, update, status, output)
+	}
+	USAGE :: `{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"usage_update","used":20517,"size":1048576}}}`
+	quiet_tick :: proc(d: ^Daemon) { // LIVE_QUIET_MS of silence
+		job := &d.jobs[0]
+		if p, on := &job.acp.phase.(Acp_Prompt); on && p.quiet_ms > 0 do p.quiet_ms -= LIVE_QUIET_MS + 1
+		job.pid = 1 << 30
+		acp_job_tick(d, job)
+		job.pid = 0
+	}
+	{ // A command that never ends does not hold the reply, or what waits for it.
+		l: Live_Test
+		_ = begin(&l, "gemini-3.1-pro-high")
+		defer live_test_end(&l)
+		d := &l.d
+		spec := model_spec_by_id("gemini-3.1-pro-high")
+		append(&d.state.threads[0].queued, Queued_Message{prompt = strings.clone("waiting")})
+		feed(&l, says_as("1", "Looking."), USAGE, command("tool_call", "in_progress", ""))
+		quiet_tick(d)
+		testing.expect(t, d.state.threads[0].running, "a command in the foreground is the turn")
+		feed(&l, says_as("2", "The table."))
+		quiet_tick(d)
+		testing.expect(t, d.state.threads[0].running, "the response is not complete: a tool call may follow")
+		feed(&l, USAGE, command("tool_call_update", "in_progress", "a line"))
+		quiet_tick(d)
+		th := &d.state.threads[0]
+		testing.expect(t, !th.running && d.jobs[0].stdin_fd > 0, "reply over, command runs on")
+		testing.expect(t, d.jobs[0].live.drain, "what waited goes out")
+		queued_message_destroy(&th.queued[0])
+		clear(&th.queued)
+
+		testing.expect_value(t, daemon_submit(d, 0, spec, "two", "", nil), Send_Choice.Live)
+		w := live_test_written(&l)
+		testing.expect(t, strings.contains(w, `"session/prompt"`) && strings.contains(w, `"text":"two"`), w)
+		feed(&l, says_as("3", "Two."), USAGE)
+		quiet_tick(d)
+		th = &d.state.threads[0]
+		testing.expect(t, !th.running, "the next reply ends too")
+
+		// It ends at last: its row is settled where it is, and both replies stay as they were.
+		feed(&l, command("tool_call_update", "completed", "done"))
+		th = &d.state.threads[0]
+		testing.expect(t, !th.running)
+		testing.expect_value(t, len(th.messages), 4)
+		testing.expect_value(t, th.messages[1].text, "The table.")
+		testing.expect_value(t, th.messages[3].text, "Two.")
+		testing.expect_value(t, len(th.messages[3].steps), 0)
+		running := 0
+		for m in th.messages[1].step_meta do if m.status == .Running do running += 1
+		testing.expect_value(t, running, 0)
+
+		// What the agent says about it is a message of its own.
+		feed(&l, says_as("4", "It finished."))
+		th = &d.state.threads[0]
+		testing.expect_value(t, len(th.messages), 5)
+		testing.expect_value(t, th.messages[3].text, "Two.")
+		testing.expect_value(t, th.messages[4].text, "It finished.")
+	}
 	{ // OpenCode reads the second prompt at its next step; the running step stays in the first reply.
 		l: Live_Test
 		_ = begin(&l, "acp:opencode")

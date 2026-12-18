@@ -68,7 +68,7 @@ send_choose :: proc(has_process, main_busy, steer, takes_input, may_lose: bool) 
 LIVE_IDLE_CLOSE_MS  :: 2000 // background work ended: how long the agent has to speak about it
 LIVE_CLOSE_GRACE_MS :: 4000 // a Claude turn ended and its process has not
 LIVE_REPLAY_MS      :: 15000 // a host connects and sends the stream again
-LIVE_QUIET_MS       :: 1500 // agy: no frame says "waiting for a subagent"; this much silence does
+LIVE_QUIET_MS       :: 1500 // agy: no frame says "waiting for background work"; this much silence does
 
 // One message the running process was given, in order.
 Live_Msg :: struct {

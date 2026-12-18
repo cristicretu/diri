@@ -66,6 +66,7 @@ Acp_Prompt :: struct { // session/prompt: updates are the turn
 	id:           int,
 	cancel_at_ms: i64, // asked to stop; 0 = no
 	quiet_ms:     i64, // since when it has said nothing after text; 0 = it is at something
+	said:         bool, // agy: the model response that text belongs to is complete
 }
 
 Acp_Closing :: struct { // turn over, stdin closed
@@ -82,6 +83,7 @@ Acp_Tool :: struct {
 	new_file:                      bool,
 	failed:                        bool,
 	open:                          bool,   // running
+	background:                    bool,   // agy: open, and the agent has gone on without it
 	denied:                        bool,   // the permission was refused (by the person, the mode, or the agent's check)
 	mcp_server, mcp_tool:          string, // agy's call_mcp_tool: which server and tool it calls
 	sub_launched:                  bool,   // emitted \x1eS subagent launch record
@@ -486,6 +488,8 @@ acp_step_begins :: proc(d: ^Daemon, job: ^Daemon_Job, says: string, new_tool: bo
 	step := new_tool || (len(says) > 0 && says != r.says)
 	if step do live_take_all(d, job)
 	if len(says) > 0 && says != r.says {
+		// agy calls the model again only once every tool has returned or gone to the background.
+		if r.provider == .Gemini do for &t in r.tools do if t.open && !t.sub_launched do t.background = true
 		delete(r.says)
 		r.says = strings.clone(says)
 	}
@@ -916,8 +920,13 @@ acp_command_of :: proc(input: json.Object) -> string {
 acp_tool_find :: proc(r: ^Acp_Run, id: string) -> ^Acp_Tool {
 	for &t in r.tools do if t.id == id do return &t
 	if len(r.tools) >= ACP_MAX_TOOLS {
-		acp_tool_destroy(&r.tools[0])
-		ordered_remove(&r.tools, 0)
+		drop := 0
+		for &t, i in r.tools do if !t.background { // a background command can outlast many others
+			drop = i
+			break
+		}
+		acp_tool_destroy(&r.tools[drop])
+		ordered_remove(&r.tools, drop)
 	}
 	append(&r.tools, Acp_Tool{id = strings.clone(id)})
 	return &r.tools[len(r.tools) - 1]
@@ -1062,6 +1071,71 @@ acp_text_of :: proc(upd: json.Object) -> string {
 	return json_obj_str(c, "text", "")
 }
 
+// What the chat shows for a tool. `tdet` borrows the tool's strings.
+@(private = "file")
+acp_tool_step :: proc(t: ^Acp_Tool) -> (tmeta: Step_Meta, tdet: Tool_Detail) {
+	tmeta = Step_Meta{kind = acp_kind_step_kind(t.kind)}
+	if t.denied do tmeta.status = .Denied
+	else if t.failed do tmeta.status = .Failed
+	else if t.open do tmeta.status = .Running
+	else do tmeta.status = .Done
+	if tmeta.kind == .Edit && (len(t.old_text) > 0 || len(t.new_text) > 0) {
+		a, dd := wl_edit_counts(t.old_text, t.new_text)
+		tmeta.add, tmeta.del = i32(a), i32(dd)
+	}
+	tdet = Tool_Detail{
+		tool_id    = t.id,
+		tool_name  = len(t.mcp_tool) > 0 ? t.mcp_tool : t.kind,
+		kind       = tmeta.kind,
+		status     = tmeta.status,
+		command    = t.detail,
+		file_path  = t.path,
+		line_start = t.line_start,
+		old_text   = t.old_text,
+		new_text   = t.new_text,
+		output     = t.output,
+		add        = tmeta.add,
+		del        = tmeta.del,
+	}
+	return
+}
+
+// News of a command that went on in the background. It is not the agent speaking, so it neither
+// reopens a finished reply nor keeps a turn open. True = nothing more to do.
+@(private = "file")
+acp_background_update :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, upd: json.Object) -> bool {
+	id := json_obj_str(upd, "toolCallId", "")
+	t: ^Acp_Tool
+	for &x in job.acp.tools do if x.id == id && x.background do t = &x
+	if t == nil do return false
+	row := acp_tool_label(t) // as its row says now
+	acp_tool_merge(t, upd)
+	if t.open do return true
+	t.background = false
+	// The row is in the reply that started the command, which may not be the last one.
+	#reverse for &m, mi in th.messages {
+		if m.from_user do continue
+		#reverse for s, si in m.steps {
+			if s != row || step_meta_at(m.steps[:], m.step_meta[:], si).status != .Running do continue
+			if mi == job.msg_idx && !job.live.idle do return false // the turn it belongs to goes on
+			meta, det := acp_tool_step(t)
+			label := acp_tool_label(t)
+			delete(m.steps[si])
+			m.steps[si] = strings.clone(label)
+			msg_step_meta_set(&m, si, meta)
+			daemon_broadcast_replace_step(d, th.id, mi, si, label, meta)
+			if tool_detail_has_body(det) {
+				det.msg_idx, det.step_idx = mi, si
+				tool_detail_upsert(th.id, det, false)
+				daemon_broadcast_tool_detail(d, th.id, det)
+			}
+			daemon_save_state(d)
+			return true
+		}
+	}
+	return true
+}
+
 @(private = "file")
 acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: string) {
 	r := job.acp
@@ -1073,6 +1147,7 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 		cmd_acp_update(d, job, upd) // the "/" menu (agent_commands.odin)
 		return
 	}
+	if kind == "tool_call_update" && acp_background_update(d, th, job, upd) do return
 	switch kind {
 	case "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update":
 		new_tool := false
@@ -1081,7 +1156,10 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 			for &t in r.tools do if t.id == tid do new_tool = false
 		}
 		acp_step_begins(d, job, json_obj_str(upd, "messageId", ""), new_tool) // may move job.msg_idx
-		if p, on := &r.phase.(Acp_Prompt); on do p.quiet_ms = kind == "agent_message_chunk" ? acp_now_ms() : 0
+		if p, on := &r.phase.(Acp_Prompt); on {
+			p.quiet_ms = kind == "agent_message_chunk" ? acp_now_ms() : 0
+			p.said = false
+		}
 	}
 	if job.msg_idx < 0 || job.msg_idx >= len(th.messages) do return
 	msg := &th.messages[job.msg_idx]
@@ -1194,29 +1272,7 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 			}
 			return
 		}
-		tmeta := Step_Meta{kind = acp_kind_step_kind(t.kind)}
-		if t.denied do tmeta.status = .Denied
-		else if t.failed do tmeta.status = .Failed
-		else if t.open do tmeta.status = .Running
-		else do tmeta.status = .Done
-		if tmeta.kind == .Edit && (len(t.old_text) > 0 || len(t.new_text) > 0) {
-			a, dd := wl_edit_counts(t.old_text, t.new_text)
-			tmeta.add, tmeta.del = i32(a), i32(dd)
-		}
-		tdet := Tool_Detail{
-			tool_id    = t.id,
-			tool_name  = len(t.mcp_tool) > 0 ? t.mcp_tool : t.kind,
-			kind       = tmeta.kind,
-			status     = tmeta.status,
-			command    = t.detail,
-			file_path  = t.path,
-			line_start = t.line_start,
-			old_text   = t.old_text,
-			new_text   = t.new_text,
-			output     = t.output,
-			add        = tmeta.add,
-			del        = tmeta.del,
-		}
+		tmeta, tdet := acp_tool_step(t)
 		daemon_record_or_upgrade_tool_step(d, th, job, msg, Stream_Tool_Use{
 			id         = id,
 			label      = acp_tool_label(t),
@@ -1230,6 +1286,8 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 		acp_add_step(d, th, job, msg, "Updated plan")
 
 	case "usage_update":
+		// agy sends this at the end of each model response, before the tools it asked for.
+		if p, on := &r.phase.(Acp_Prompt); on && p.quiet_ms > 0 do p.said = true
 		used := json_obj_i64(upd, "used", 0)
 		size := json_obj_i64(upd, "size", 0)
 		if used > 0 {
@@ -1455,10 +1513,15 @@ acp_job_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	r := job.acp
 	if r == nil || job.exited || job.pid <= 0 || r.killed do return
 	now := acp_now_ms()
-	if p, on := r.phase.(Acp_Prompt); on && r.spawned && p.quiet_ms > 0 && now - p.quiet_ms >= LIVE_QUIET_MS && p.cancel_at_ms == 0 && !job.live.idle && live_unread(job) == 0 && len(r.perms) == 0 {
-		open := false
-		for &t in r.tools do if t.open do open = true
-		if !open do live_settle(d, job, false) // live_turns.odin: waiting for its subagents
+	// agy answers the prompt only when its subagents and background commands have ended, which may be
+	// never (a dev server, a command waiting for input). Its reply is over before that.
+	if p, on := r.phase.(Acp_Prompt); on && p.quiet_ms > 0 && now - p.quiet_ms >= LIVE_QUIET_MS && p.cancel_at_ms == 0 && !job.live.idle && live_unread(job) == 0 && len(r.perms) == 0 {
+		open, background := false, false
+		for &t in r.tools {
+			if t.background do background = true
+			else if t.open do open = true
+		}
+		if !open && (r.spawned || (background && p.said)) do live_settle(d, job, false) // live_turns.odin
 	}
 	late := false
 	switch p in r.phase {
@@ -1542,6 +1605,7 @@ Acp_Phase_Fields :: struct {
 	init_id, session_req_id, prompt_id: int,
 	completed:                          bool,
 	cancel_at, close_at, quiet:         i64,
+	said:                               bool,
 }
 
 @(private = "file")
@@ -1558,7 +1622,7 @@ acp_phase_to_wire :: proc(phase: Acp_Phase) -> (w: Acp_Phase_Fields) {
 	case Acp_Load:    w = {phase = .Load, session_req_id = p.id}
 	case Acp_New:     w = {phase = .New, session_req_id = p.id}
 	case Acp_Set:     w = {phase = ACP_SETTING_WIRE[p.what], session_req_id = p.id}
-	case Acp_Prompt:  w = {phase = .Prompt, prompt_id = p.id, cancel_at = p.cancel_at_ms, quiet = p.quiet_ms}
+	case Acp_Prompt:  w = {phase = .Prompt, prompt_id = p.id, cancel_at = p.cancel_at_ms, quiet = p.quiet_ms, said = p.said}
 	case Acp_Closing: w = {phase = .Closing, prompt_id = p.prompt_id, completed = p.answered, cancel_at = p.cancel_at_ms, close_at = p.at_ms}
 	}
 	return
@@ -1570,7 +1634,7 @@ acp_phase_from_wire :: proc(w: Acp_Phase_Fields) -> Acp_Phase {
 	case .Init:       return Acp_Init{w.init_id}
 	case .Load:       return Acp_Load{w.session_req_id}
 	case .New:        return Acp_New{w.session_req_id}
-	case .Prompt:     return Acp_Prompt{id = w.prompt_id, cancel_at_ms = w.cancel_at, quiet_ms = w.quiet}
+	case .Prompt:     return Acp_Prompt{id = w.prompt_id, cancel_at_ms = w.cancel_at, quiet_ms = w.quiet, said = w.said}
 	case .Closing:    return Acp_Closing{at_ms = w.close_at, answered = w.completed, prompt_id = w.prompt_id, cancel_at_ms = w.cancel_at}
 	case .Set_Model:  return Acp_Set{w.session_req_id, .Model}
 	case .Set_Effort: return Acp_Set{w.session_req_id, .Effort}
@@ -1586,7 +1650,7 @@ acp_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 	fmt.sbprintf(sb, `,"acp":{{"phase":%d,"next_id":%d,"init_id":%d,"session_req_id":%d,"prompt_id":%d`, int(w.phase), r.next_id, w.init_id, w.session_req_id, w.prompt_id)
 	fmt.sbprintf(sb, `,"can_continue":%v,"model_replied":%v,"continued":%v`, r.can_continue, r.model_replied, r.continued)
 	fmt.sbprintf(sb, `,"can_load":%v,"completed":%v,"killed":%v,"cancel_at":%d,"close_at":%d,"perm_seq":%d`, r.can_load, w.completed, r.killed, w.cancel_at, w.close_at, r.perm_seq)
-	fmt.sbprintf(sb, `,"use_fresh":%v,"denied":%v,"spawned":%v,"quiet":%d`, r.use_fresh, r.denied, r.spawned, w.quiet)
+	fmt.sbprintf(sb, `,"use_fresh":%v,"denied":%v,"spawned":%v,"quiet":%d,"said":%v`, r.use_fresh, r.denied, r.spawned, w.quiet, w.said)
 	kv := [?][2]string{
 		{"agent", r.agent}, {"cwd", r.cwd}, {"session_id", r.session_id}, {"load_sid", r.load_sid}, {"prompt", r.prompt},
 		{"fresh_prompt", r.fresh_prompt}, {"stop_reason", r.stop_reason}, {"error", r.error}, {"mcp_exe", r.mcp_exe}, {"mcp_sock", r.mcp_sock},
@@ -1607,7 +1671,7 @@ acp_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 			fmt.sbprintf(sb, `"%s":`, p[0])
 			json_write_str(sb, p[1])
 		}
-		fmt.sbprintf(sb, `,"new_file":%v,"failed":%v,"denied":%v,"open":%v}}`, t.new_file, t.failed, t.denied, t.open)
+		fmt.sbprintf(sb, `,"new_file":%v,"failed":%v,"denied":%v,"open":%v,"background":%v}}`, t.new_file, t.failed, t.denied, t.open, t.background)
 	}
 	strings.write_string(sb, `],"perms":[`)
 	for &p, i in r.perms {
@@ -1649,6 +1713,7 @@ acp_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 		cancel_at      = json_obj_i64(a, "cancel_at", 0),
 		close_at       = json_obj_i64(a, "close_at", 0),
 		quiet          = json_obj_i64(a, "quiet", 0),
+		said           = json_obj_bool(a, "said", false),
 	})
 	prov_s := json_obj_str(a, "provider", "")
 	r.provider = prov_s == "gemini" ? .Gemini : (prov_s == "grok" ? .Grok : .Acp)
@@ -1685,7 +1750,7 @@ acp_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 				id = strings.clone(json_obj_str(to, "id", "")), kind = strings.clone(json_obj_str(to, "kind", "")),
 				title = strings.clone(json_obj_str(to, "title", "")), detail = strings.clone(json_obj_str(to, "detail", "")),
 				path = strings.clone(json_obj_str(to, "path", "")), new_file = json_obj_bool(to, "new_file", false), failed = json_obj_bool(to, "failed", false),
-				denied = json_obj_bool(to, "denied", false), open = json_obj_bool(to, "open", false), mcp_server = strings.clone(json_obj_str(to, "mcp_server", "")),
+				denied = json_obj_bool(to, "denied", false), open = json_obj_bool(to, "open", false), background = json_obj_bool(to, "background", false), mcp_server = strings.clone(json_obj_str(to, "mcp_server", "")),
 				mcp_tool = strings.clone(json_obj_str(to, "mcp_tool", "")),
 			})
 		}
@@ -1750,7 +1815,7 @@ test_acp_phase_handoff_format :: proc(t: ^testing.T) {
 		{Acp_Set{4, .Model}, {phase = .Set_Model, session_req_id = 4}},
 		{Acp_Set{5, .Effort}, {phase = .Set_Effort, session_req_id = 5}},
 		{Acp_Set{6, .Mode}, {phase = .Set_Mode, session_req_id = 6}},
-		{Acp_Prompt{7, 70, 71}, {phase = .Prompt, prompt_id = 7, cancel_at = 70, quiet = 71}},
+		{Acp_Prompt{7, 70, 71, true}, {phase = .Prompt, prompt_id = 7, cancel_at = 70, quiet = 71, said = true}},
 		{Acp_Closing{80, true, 8, 81}, {phase = .Closing, prompt_id = 8, completed = true, close_at = 80, cancel_at = 81}},
 	}
 	for c in cases {
