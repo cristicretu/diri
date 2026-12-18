@@ -316,16 +316,13 @@ agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw
 		// Suggest next message: the agents whose CLI was seen to send one (Claude, Codex)
 		if on, has := adui_suggest_on(app, p); has {
 			draw_rect(dl, Rect{px, cy - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
-			sub := p == .Claude ? "Each suggestion counts toward your Claude usage" : ""
+			// Each one is another full-context request on the chat's own model (measured: Claude about
+			// the conversation's size in cache reads, Codex the same in cached input).
+			sub := p == .Claude ? "Each suggestion counts toward your Claude usage" : "Each suggestion counts toward your Codex usage"
 			lbl_w := pw - 50
-			row := row_h
-			if len(sub) > 0 {
-				row = 38
-				draw_text_ellipsized(dl, "Suggest next message", px, Rect{px, cy, lbl_w, 20}, lbl_w, 13.0, th.text, .Regular)
-				draw_text_ellipsized(dl, sub, px, Rect{px, cy + 19, lbl_w, 18}, lbl_w, 11.5, th.text_muted, .Regular)
-			} else {
-				draw_text_ellipsized(dl, "Suggest next message", px, Rect{px, cy, lbl_w, row_h}, lbl_w, 13.0, th.text, .Regular)
-			}
+			row: f32 = 38
+			draw_text_ellipsized(dl, "Suggest next message", px, Rect{px, cy, lbl_w, 20}, lbl_w, 13.0, th.text, .Regular)
+			draw_text_ellipsized(dl, sub, px, Rect{px, cy + 19, lbl_w, 18}, lbl_w, 11.5, th.text_muted, .Regular)
 			sw_r := Rect{px + pw - 34.0, cy + (row - 20.0) * 0.5, 34.0, 20.0}
 			u.suggest_r[i] = sw_r
 			draw_settings_switch(dl, sw_r, on, live_rows && rect_contains(sw_r, mx, my), th)

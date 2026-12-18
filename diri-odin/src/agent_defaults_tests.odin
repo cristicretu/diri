@@ -380,7 +380,7 @@ test_agent_defaults_and_sched_effort_ui_frames :: proc(t: ^testing.T) {
 	g_app.dark_mode = false
 	settle(&f, 10)
 	shot(&f, png, has_png, "02-settings-agents-light")
-	// Suggest next message: Claude switched on, and Codex's block further down.
+	// Suggest next message: Claude switched on, and Codex's block further down (each with its usage line).
 	g_app.prompt_suggestions = true
 	defer g_app.prompt_suggestions = false
 	for dark in ([?]bool{true, false}) {
