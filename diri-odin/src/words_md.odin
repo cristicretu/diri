@@ -1852,7 +1852,8 @@ words_layout_or_draw_spans :: proc(
 			if is_ws && cx == x && !after_break do continue
 			if !is_ws do after_break = false
 
-			tw := measure_text(tok, fpt, fstyle)
+			is_cmd := !is_ws && words_is_cmd(tok, sp.flags) // command_pill.odin
+			tw := is_cmd ? min(max_w, cmd_pill_w(tok, fpt)) : measure_text(tok, fpt, fstyle)
 			if !is_ws && cx > x && (cx - x) + tw > max_w {
 				flush_sel_slot(dl, sel_slot, line_has_sel, line_sel_x0, line_sel_x1, cy, line_h, sel_col)
 				line_has_sel = false
@@ -1864,8 +1865,16 @@ words_layout_or_draw_spans :: proc(
 			if dl != nil && (!has_vclip || (cy + line_h >= clip_y0 && cy <= clip_y1)) {
 				avail := max(0, x + max_w - cx)
 				tr_r := Rect{cx, cy, min(tw + 2.0, avail), line_h}
+				tok_style := fstyle
+				if is_cmd {
+					cmd_pill_draw(dl, Rect{cx, cy, tw, line_h}, tok, fpt, base_col[3], th)
+					tr_r = Rect{cx + CMD_PILL_PAD_X, cy, max(0, tw - CMD_PILL_PAD_X * 2.0), line_h}
+					tok_style = .Medium
+				}
 				if can_sel {
-					if _, _, hx0, hx1, hit := words_run_selection_slice(tr_r, cy + (wi != nil ? wi.scroll_off : 0), tok, fpt, fstyle, sel); hit {
+					if b0, b1, sx0, sx1, hit := words_run_selection_slice(tr_r, cy + (wi != nil ? wi.scroll_off : 0), tok, fpt, tok_style, sel); hit {
+						hx0 := is_cmd && b0 == 0 ? cx : sx0 // a badge's ends go with its letters
+						hx1 := is_cmd && b1 == len(tok) ? cx + tw : sx1
 						if !line_has_sel {
 							line_sel_x0 = hx0
 							line_sel_x1 = hx1
@@ -1878,14 +1887,14 @@ words_layout_or_draw_spans :: proc(
 				}
 				// A path with a line number in prose ("Foo.m:23", "src/a.ts:4") is a file link.
 				tok_link, tok_url, tok_col := is_link, link_url, col
-				if !is_link && !is_ws && wi != nil && !is_code && len(tok) > 3 {
+				if !is_link && !is_ws && wi != nil && !is_code && !is_cmd && len(tok) > 3 {
 					if u := file_ref_url(tok, false); len(u) > 0 {
 						tok_link, tok_url = true, u
 						tok_col = typeset ? th.text : theme_tok(th, .Link)
 					}
 				}
 				// Spaces draw nothing; at a line's right edge an ellipsized space would draw a stray dot.
-				if !is_ws do draw_text_ellipsized(dl, tok, cx, tr_r, avail + 2.0, fpt, tok_col, fstyle)
+				if !is_ws && !is_cmd do draw_text_ellipsized(dl, tok, cx, tr_r, avail + 2.0, fpt, tok_col, fstyle)
 				if tok_link {
 					u_alpha: f32 = typeset ? 0.35 : 0.48
 					u_y := typeset ? (cy + line_h - 2.0) : (cy + line_h - 3.0)
@@ -1896,7 +1905,7 @@ words_layout_or_draw_spans :: proc(
 					s_y := typeset ? (cy + line_h * 0.56) : (cy + line_h * 0.52)
 					draw_rect(dl, Rect{cx, s_y, min(tw, avail), 1.0}, typeset ? base_col : th.text_muted)
 				}
-				words_record_run(wi, tr_r, tok, fpt, fstyle)
+				words_record_run(wi, tr_r, tok, fpt, tok_style)
 			}
 			cx += tw
 			if !is_ws do used_w = max(used_w, cx - x)
