@@ -969,8 +969,10 @@ void plat_gfx_start(void) {
     bool staged = gfx_staged();
     g_gfx = gfx_init();
     if (!g_gfx) { fprintf(stderr, "diri: no graphics device\n"); exit(1); }
-    if (g_images_lost) plat_gfx_lost(); // it went nowhere: every glyph and image is put again
-    else if (!staged) atlas_reset();     // the glyphs laid out before are in the device now (gfx_init)
+    bool images_lost = g_images_lost;
+    g_images_lost = false;
+    if (images_lost) plat_gfx_lost(); // it went nowhere: every glyph and image is put again
+    else if (!staged) atlas_reset();  // the glyphs laid out before are in the device now (gfx_init)
 }
 
 // The first frame's layout while the device is still being made (win_run): text is shaped and
@@ -978,6 +980,7 @@ void plat_gfx_start(void) {
 // are kept in memory and uploaded with the device (gfx_init).
 void plat_prelayout(int32_t pw, int32_t ph) {
     if (!g_plat_frame_fn || !g_quads || g_gfx || pw < 1 || ph < 1) return;
+    if (g_zoom != g_zoom_next) { g_zoom = g_zoom_next; rescale(); }
     float bg[4] = {0.98f, 0.98f, 0.98f, 1};
     int32_t count = 0;
     atlas_reset();

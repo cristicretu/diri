@@ -241,11 +241,21 @@ static bool child_pipe(bool child_reads, HANDLE *child, HANDLE *ours) {
 }
 
 // Whether argv starts Claude Code (`claude`, `claude.exe`, `claude.cmd`, by path or not, maybe after
-// `env NAME=VALUE ...`).
+// `env [-u NAME] [-i] [NAME=VALUE ...]`).
 static bool runs_claude(const char *const *argv) {
     const char *prog = argv[0];
-    if (strcmp(prog, "/usr/bin/env") == 0 || strcmp(prog, "env") == 0)
-        for (const char *const *a = argv + 1; *a; a++) if (**a != '-' && !strchr(*a, '=')) { prog = *a; break; }
+    if (strcmp(prog, "/usr/bin/env") == 0 || strcmp(prog, "env") == 0) {
+        const char *const *a = argv + 1;
+        for (; *a; a++) {
+            if (strcmp(*a, "-u") == 0 && a[1]) a++;
+            else if (strcmp(*a, "-i") == 0) continue;
+            else if (strcmp(*a, "--") == 0) { a++; break; }
+            else if (strchr(*a, '=')) continue;
+            else break;
+        }
+        prog = *a;
+    }
+    if (!prog) return false;
     const char *base = prog;
     for (const char *p = prog; *p; p++) if (*p == '/' || *p == '\\') base = p + 1;
     size_t n = strlen(base);

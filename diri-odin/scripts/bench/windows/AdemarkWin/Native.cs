@@ -193,20 +193,26 @@ static unsafe class Native
     [DllImport("user32.dll")] static extern IntPtr SetClipboardData(uint fmt, IntPtr mem);
     [DllImport("user32.dll")] static extern bool CloseClipboard();
     [DllImport("kernel32.dll")] static extern IntPtr GlobalAlloc(uint flags, UIntPtr bytes);
+    [DllImport("kernel32.dll")] static extern IntPtr GlobalFree(IntPtr mem);
     [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr mem);
     [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr mem);
 
     public static void SetClipboard(string text)
     {
-        for (int i = 0; i < 20 && !OpenClipboard(IntPtr.Zero); i++) Thread.Sleep(25);
+        bool opened = false;
+        for (int i = 0; i < 20 && !(opened = OpenClipboard(IntPtr.Zero)); i++) Thread.Sleep(25);
+        if (!opened) throw new InvalidOperationException("could not open clipboard");
         try
         {
             EmptyClipboard();
             var bytes = Encoding.Unicode.GetBytes(text + "\0");
             IntPtr mem = GlobalAlloc(0x0002 /*GMEM_MOVEABLE*/, (UIntPtr)bytes.Length);
-            Marshal.Copy(bytes, 0, GlobalLock(mem), bytes.Length);
+            if (mem == IntPtr.Zero) throw new OutOfMemoryException("GlobalAlloc failed");
+            IntPtr ptr = GlobalLock(mem);
+            if (ptr == IntPtr.Zero) { GlobalFree(mem); throw new InvalidOperationException("GlobalLock failed"); }
+            Marshal.Copy(bytes, 0, ptr, bytes.Length);
             GlobalUnlock(mem);
-            SetClipboardData(13 /*CF_UNICODETEXT*/, mem);
+            if (SetClipboardData(13 /*CF_UNICODETEXT*/, mem) == IntPtr.Zero) { GlobalFree(mem); throw new InvalidOperationException("SetClipboardData failed"); }
         }
         finally { CloseClipboard(); }
     }

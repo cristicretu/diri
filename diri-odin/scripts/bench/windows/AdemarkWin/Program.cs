@@ -648,6 +648,7 @@ static class Cmd
         var firstCpu = new Dictionary<int, long>(); var lastCpu = new Dictionary<int, long>();
         var handles = new Dictionary<int, IntPtr>();
         var seen = new Dictionary<int, string>();
+        var seenGroup = new Dictionary<int, string>();
         long tStart = NowNs(); long period = (long)(1e9 / hz); long next = tStart;
         long tEnd = tStart + (long)(dur * 1e9);
         List<Proc> procs = Processes(); long procsAt = tStart;
@@ -686,6 +687,7 @@ static class Cmd
                 if (!firstCpu.ContainsKey(p.Pid)) firstCpu[p.Pid] = t - tStart < period * 2 ? cpu : 0; // a process born in the window counts whole
                 lastCpu[p.Pid] = cpu;
                 seen[p.Pid] = p.Exe;
+                seenGroup[p.Pid] = g;
                 double mb = (double)(ulong)mem.PrivateWorkingSetSize / 1048576.0;
                 if (g == "agents") { agents += mb; if (agentNames.Contains(p.Exe.ToLowerInvariant()) && !(byPid.TryGetValue(p.Ppid, out var pp) && agentNames.Contains(pp.Exe.ToLowerInvariant()))) agentRoots++; }
                 else app += mb;
@@ -701,7 +703,7 @@ static class Cmd
         foreach (var (pid, last) in lastCpu)
         {
             double d = last - firstCpu[pid];
-            if (agentNames.Contains(seen[pid].ToLowerInvariant())) agentCpu += d; else appCpu += d;
+            if (seenGroup.TryGetValue(pid, out var g) && g == "agents") agentCpu += d; else appCpu += d;
         }
         foreach (var hnd in handles.Values) if (hnd != IntPtr.Zero) CloseHandle(hnd);
         csv?.Dispose();

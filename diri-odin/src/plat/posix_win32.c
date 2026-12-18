@@ -527,7 +527,7 @@ static PLAT_THREAD_FN carry_out(void *arg) {
     char buf[16384];
     DWORD n;
     bool open = true;
-    while (ReadFile(c.pipe, buf, sizeof buf, &n, NULL)) { // a reader that left doesn't stop the program
+    while (ReadFile(c.pipe, buf, sizeof buf, &n, NULL) && n > 0) { // a reader that left doesn't stop the program
         for (DWORD at = 0; open && at < n;) {
             int r = send(fd_sock(c.sock), buf + at, (int)(n - at), 0);
             if (r <= 0) open = false; else at += (DWORD)r;

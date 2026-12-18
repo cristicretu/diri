@@ -141,7 +141,10 @@ static void device_drop(void) {
 // The graphics card's device, or Windows' software one (WARP) without a driver.
 static bool device_build(void) {
     bool ok = device_create(D3D_DRIVER_TYPE_HARDWARE, &g_dev, &g_ctx) || device_create(D3D_DRIVER_TYPE_WARP, &g_dev, &g_ctx);
-    return ok && device_setup();
+    if (!ok) return false;
+    if (device_setup()) return true;
+    device_drop();
+    return false;
 }
 
 // The driver takes most of a launch to make its device: 225 ms of a 330 ms launch on an RTX 2070
@@ -187,7 +190,7 @@ static bool device_make(void) {
 
 extern "C" bool gfx_init(void) {
     txt_warm();
-    bool ok = g_dev || device_make();
+    bool ok = g_dev_thread ? device_make() : (g_dev || device_build());
     if (g_stage) {
         if (ok) g_ctx->UpdateSubresource(g_tex[0], 0, NULL, g_stage, PLAT_ATLAS, 0);
         free(g_stage);
@@ -246,11 +249,13 @@ extern "C" bool gfx_slot_ready(void) { // without waiting
 extern "C" void gfx_slot_give_up(void) { g_slot = true; } // it never came: present anyway, as a timed out wait did
 
 extern "C" void gfx_upload(int32_t tex, int32_t x, int32_t y, int32_t w, int32_t h, const void *px) {
-    if (g_dev_thread && tex == 0) { // the device is still being made: nothing may touch it
-        if (!g_stage && !(g_stage = (uint8_t *)calloc((size_t)PLAT_ATLAS * PLAT_ATLAS, 1))) return;
-        for (int32_t r = 0; r < h; r++) {
-            uint8_t *to = g_stage + (size_t)(y + r) * PLAT_ATLAS + x;
-            if (px) memcpy(to, (const uint8_t *)px + (size_t)r * w, (size_t)w); else memset(to, 0, (size_t)w);
+    if (g_dev_thread) { // the device is still being made: nothing may touch it
+        if (tex == 0) {
+            if (!g_stage && !(g_stage = (uint8_t *)calloc((size_t)PLAT_ATLAS * PLAT_ATLAS, 1))) return;
+            for (int32_t r = 0; r < h; r++) {
+                uint8_t *to = g_stage + (size_t)(y + r) * PLAT_ATLAS + x;
+                if (px) memcpy(to, (const uint8_t *)px + (size_t)r * w, (size_t)w); else memset(to, 0, (size_t)w);
+            }
         }
         return;
     }
@@ -330,7 +335,7 @@ extern "C" void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, floa
 }
 
 extern "C" bool gfx_read(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, uint8_t *rgba) {
-    if (!g_dev) return false;
+    if (g_dev_thread || !g_dev) return false;
     if (pw != g_off_w || ph != g_off_h) {
         drop(g_off); drop(g_off_read);
         D3D11_TEXTURE2D_DESC t = {};

@@ -360,7 +360,7 @@ class Bench:
             if not self.seed_thread(gui):
                 self.log("  A3: seed failed")
                 continue
-            self.tool_json("click", "--pid", gui, "--at", "1500,200")  # composer of the old thread stays empty
+            self.tool_json("click", "--pid", gui, "--at", self.px("1500,200"))  # composer of the old thread stays empty
             r = self.tool_json("echo", "--pid", gui, "--trigger", "combo:ctrl+n", "--region", self.px(HOME_COMPOSER), "--probe", PROBE,
                                "--absent-region", self.px(THREAD_RECT), "--absent-text", "unchanged", "--timeout-s", "30")
             if r.get("ok"):
@@ -399,21 +399,9 @@ class Bench:
         self.results["A4_first_word_ms"] = {"value": median(vals), "runs": len(vals), "values": vals,
                                             "before_request_ms": median(before), "on_screen_ms": median(onscreen)}
 
-    def sample(self, seconds, hz=4, csv=None):
-        g, d, h = self.bench_procs()
-        args = ["sample", "--hz", hz, "--duration-s", seconds, "--name", "diri-odin.exe"]
-        for pid in g + d + h:
-            args += ["--root-pid", pid]
-        args += ["--agent", "claude.exe", "--agent", "node.exe"]
-        if csv:
-            args += ["--csv", csv]
-        r = self.tool_json(*args, timeout=seconds + 120)
-        # Only this copy: --name matches every diri-odin.exe, so keep ours by filtering pids in the CSV.
-        return r
-
     def a5_a6(self, gui):
         # Settle: the app's RAM slope under 1 MB/min over 60 s, at most 10 min.
-        self.tool_json("click", "--pid", gui, "--at", "1500,200")
+        self.tool_json("click", "--pid", gui, "--at", self.px("1500,200"))
         last = None
         for _ in range(10):
             r = self.sample_ours(60)
