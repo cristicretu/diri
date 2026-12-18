@@ -833,8 +833,12 @@ workspace_scope_shared :: proc(pr_url, thread_id: string, out: ^Workspace_Inspec
 	base := checkpoint_first_here(cwd, thread_id)
 	narrowed := false
 	if len(base) > 0 {
-		if since, ok := cp_git(cwd, {"diff-index", "--no-renames", "--numstat", "-z", base, "--"}); ok {
+		// Deletions by name only: files untracked then and now read as deleted, and counting their lines
+		// takes seconds in a folder full of them.
+		gone, gok := cp_git(cwd, {"diff-index", "--no-renames", "--diff-filter=D", "--name-only", "-z", base, "--"})
+		if since, ok := cp_git(cwd, {"diff-index", "--no-renames", "--diff-filter=d", "--numstat", "-z", base, "--"}); ok && gok {
 			narrowed = true
+			for p in strings.split_iterator(&gone, "\x00") do if len(p) > 0 do touched[p] = true
 			for e in diff_parse_numstat(since) do if e.binary || e.additions + e.deletions > 0 do touched[e.path] = true
 		}
 	}

@@ -104,6 +104,14 @@ test_ws_shared_checkout_shows_only_this_session :: proc(t: ^testing.T) {
 	testing.expect_value(t, w.deletions, 0)
 	testing.expect_value(t, w.untracked, 1)
 
+	// So does a file it deleted.
+	_ = os.remove(fmt.tprintf("%s/keep.txt", dir))
+	w = scan(dir, head, "", "t-me")
+	testing.expect_value(t, w.changed_files, 1)
+	testing.expect_value(t, w.additions, 0)
+	testing.expect_value(t, w.deletions, 1)
+	put(dir, "keep.txt", "keep\nmine\n")
+
 	// No checkpoint to go by (a terminal): everything uncommitted, but not the merged commits.
 	w = scan(dir, head, "", "")
 	testing.expect(t, !w.session_only && !w.changes_vs_base, "the folder's uncommitted edits")
