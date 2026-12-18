@@ -29,6 +29,8 @@ Key_Cmd :: enum u8 {
 	Session_Rename,
 	Session_Previous,
 	Session_Next,
+	Session_Mru_Next,
+	Session_Mru_Previous,
 	Session_1,
 	Session_2,
 	Session_3,
@@ -55,6 +57,10 @@ Key_Cmd :: enum u8 {
 	Folder_Open,
 	History_Open,
 	Chat_Find,
+	Chat_Prev_Turn,
+	Chat_Next_Turn,
+	Effort_Decrease,
+	Effort_Increase,
 	Sidebar_Toggle,
 	Sidebar_Flip,
 	Theme_Toggle,
@@ -74,9 +80,11 @@ KEY_CMD_ID := [Key_Cmd]string {
 	.Session_New       = "session.new",
 	.Session_Reopen    = "session.reopenClosed",
 	.Session_Rename    = "session.rename",
-	.Session_Previous  = "session.previous",
-	.Session_Next      = "session.next",
-	.Session_1         = "session.goTo1",
+	.Session_Previous     = "session.previous",
+	.Session_Next         = "session.next",
+	.Session_Mru_Next     = "session.mruNext",
+	.Session_Mru_Previous = "session.mruPrevious",
+	.Session_1            = "session.goTo1",
 	.Session_2         = "session.goTo2",
 	.Session_3         = "session.goTo3",
 	.Session_4         = "session.goTo4",
@@ -102,6 +110,10 @@ KEY_CMD_ID := [Key_Cmd]string {
 	.Folder_Open       = "folder.open",
 	.History_Open      = "history.open",
 	.Chat_Find         = "chat.find",
+	.Chat_Prev_Turn    = "chat.previousTurn",
+	.Chat_Next_Turn    = "chat.nextTurn",
+	.Effort_Decrease   = "effort.decrease",
+	.Effort_Increase   = "effort.increase",
 	.Sidebar_Toggle    = "sidebar.toggle",
 	.Sidebar_Flip      = "sidebar.flip",
 	.Theme_Toggle      = "theme.toggle",
@@ -196,6 +208,7 @@ key_code_char :: proc(k: Key_Code) -> u8 {
 	case .Num_0: return '0'
 	case .Num_1 ..= .Num_9: return u8('1' + int(k) - int(Key_Code.Num_1))
 	case .Comma: return ','
+	case .Period: return '.'
 	case .Slash: return '/'
 	case .Backslash: return '\\'
 	case .LBracket: return '['
@@ -419,6 +432,8 @@ KEY_DEFAULTS := [?]Key_Default{
 	{.Session_Previous, "cmd+shift+[", MOD_AC, "", false},
 	{.Session_Next, "cmd+down", 0, "!dialogOpen", true},
 	{.Session_Next, "cmd+shift+]", MOD_AC, "", false},
+	{.Session_Mru_Next, "ctrl+tab", 0, "", true},
+	{.Session_Mru_Previous, "ctrl+shift+tab", 0, "", true},
 	{.Session_1, "cmd+1", MOD_ANY, "", false},
 	{.Session_2, "cmd+2", MOD_ANY, "", false},
 	{.Session_3, "cmd+3", MOD_ANY, "", false},
@@ -445,6 +460,10 @@ KEY_DEFAULTS := [?]Key_Default{
 	{.Folder_Open, "cmd+p", MOD_AC, "", false},
 	{.History_Open, "cmd+y", MOD_SHIFT, "", false},
 	{.Chat_Find, "cmd+f", 0, "", false},
+	{.Chat_Prev_Turn, "ctrl+shift+up", 0, "chatFocus && !dialogOpen", false},
+	{.Chat_Next_Turn, "ctrl+shift+down", 0, "chatFocus && !dialogOpen", false},
+	{.Effort_Decrease, "ctrl+shift+,", 0, "chatFocus && !dialogOpen", false},
+	{.Effort_Increase, "ctrl+shift+.", 0, "chatFocus && !dialogOpen", false},
 	{.Sidebar_Toggle, "cmd+b", MOD_ANY, "", false},
 	{.Sidebar_Flip, "cmd+\\", MOD_ANY, "", false},
 	{.Theme_Toggle, "cmd+shift+l", MOD_AC, "", false},

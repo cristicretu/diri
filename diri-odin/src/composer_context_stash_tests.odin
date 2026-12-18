@@ -59,7 +59,7 @@ test_rich_mentions_threads_projects_models_and_send :: proc(t: ^testing.T) {
 			has_thread = true
 			if string(c.id_buf[:c.id_len]) == "t-arch" do saw_archived = true
 		case Mention_Project: has_proj = true
-		case Mention_File, Mention_PR, Mention_Command:
+		case Mention_File, Mention_PR, Mention_Command, Mention_Skill:
 		}
 	}
 	testing.expect(t, has_agent, "bare @ includes agents")

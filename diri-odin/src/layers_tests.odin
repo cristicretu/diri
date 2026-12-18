@@ -116,6 +116,7 @@ ly_end :: proc(e: ^Ly_Env) {
 	g_drop = {}
 	g_zoom = {}
 	g_ring = {}
+	mru_cancel()
 	g_mcpx_pal.open = false
 	g_wn = e.wn
 	g_wn_no_fetch = false

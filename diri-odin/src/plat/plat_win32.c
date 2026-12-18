@@ -364,6 +364,7 @@ static int32_t key_from_vk(WPARAM vk, uint32_t ch) {
     if (vk >= '1' && vk <= '9') return DIRI_KEY_1 + (int32_t)(vk - '1');
     switch (ch) {
     case ',': return DIRI_KEY_COMMA;
+    case '.': return DIRI_KEY_PERIOD;
     case '/': return DIRI_KEY_SLASH;
     case '\\': return DIRI_KEY_BACKSLASH;
     case '[': return DIRI_KEY_LBRACKET;
@@ -732,7 +733,14 @@ static LRESULT CALLBACK handle(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_KEYUP: case WM_SYSKEYUP: {
-        if (wp == VK_CONTROL || wp == VK_MENU || wp == VK_SHIFT || !g_shortcut_down[wp & 0xFF]) break;
+        if (wp == VK_CONTROL) {
+            DiriEvent *e = plat_event(DIRI_EV_KEY_UP);
+            e->key = DIRI_KEY_UNKNOWN;
+            e->mods = mods_now() & ~2u;
+            e->phase = DIRI_KEY_PHASE_MOD_RELEASE;
+            break;
+        }
+        if (wp == VK_MENU || wp == VK_SHIFT || !g_shortcut_down[wp & 0xFF]) break;
         g_shortcut_down[wp & 0xFF] = false;
         uint32_t ch = wp >= 'A' && wp <= 'Z' ? (uint32_t)wp + 32 : wp >= '0' && wp <= '9' ? (uint32_t)wp : MapVirtualKeyW((UINT)wp, MAPVK_VK_TO_CHAR) & 0x7FFF;
         DiriEvent *e = plat_event(DIRI_EV_KEY_UP);

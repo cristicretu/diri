@@ -691,6 +691,7 @@ static int32_t key_from_sym(KeySym s) {
     case XK_Page_Down: case XK_KP_Page_Down: return DIRI_KEY_PAGE_DOWN;
     case XK_space: return DIRI_KEY_SPACE;
     case XK_comma: return DIRI_KEY_COMMA;
+    case XK_period: return DIRI_KEY_PERIOD;
     case XK_slash: return DIRI_KEY_SLASH;
     case XK_backslash: return DIRI_KEY_BACKSLASH;
     case XK_bracketleft: return DIRI_KEY_LBRACKET;
@@ -721,6 +722,13 @@ static int32_t key_of(XKeyEvent *k) {
 
 static void key_release(XKeyEvent *k) {
     g_key_down[k->keycode & 0xFF] = false;
+    KeySym rel_sym = XkbKeycodeToKeysym(g_x, (KeyCode)k->keycode, 0, 0);
+    if (rel_sym == XK_Control_L || rel_sym == XK_Control_R) {
+        DiriEvent *e = plat_event(DIRI_EV_KEY_UP);
+        e->key = DIRI_KEY_UNKNOWN;
+        e->mods = mods_from_state(k->state) & ~2u;
+        e->phase = DIRI_KEY_PHASE_MOD_RELEASE;
+    }
     if (!g_shortcut_down[k->keycode & 0xFF]) return;
     g_shortcut_down[k->keycode & 0xFF] = false;
     DiriEvent *e = plat_event(DIRI_EV_KEY_UP);

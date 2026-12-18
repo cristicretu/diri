@@ -684,6 +684,17 @@ daemon_client_remove_queued :: proc(c: ^Daemon_Client, thread_id, queue_id: stri
 	return daemon_client_write_line(c, strings.to_string(sb))
 }
 
+daemon_client_reorder_queued :: proc(c: ^Daemon_Client, thread_id, queue_id: string, delta: int) -> bool {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"op\":\"reorder_queued\",\"thread_id\":")
+	json_write_str(&sb, thread_id)
+	strings.write_string(&sb, ",\"queue_id\":")
+	json_write_str(&sb, queue_id)
+	fmt.sbprintf(&sb, ",\"delta\":%d}}", delta)
+	return daemon_client_write_line(c, strings.to_string(sb))
+}
+
 daemon_client_clear_queued :: proc(c: ^Daemon_Client, thread_id: string) -> bool {
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)

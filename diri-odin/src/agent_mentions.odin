@@ -31,6 +31,7 @@ Mention_Candidate_Kind :: enum u8 {
 	File,
 	PR,
 	Command,
+	Skill,
 }
 
 Parsed_Mention :: struct {
@@ -64,6 +65,7 @@ Mention_Payload :: union #no_nil {
 	Mention_File,
 	Mention_PR,
 	Mention_Command,
+	Mention_Skill,
 }
 
 Mention_Agent :: struct {
@@ -93,6 +95,7 @@ Mention_PR :: struct {
 }
 
 Mention_Command :: struct {} // an agent's command or skill (slash_menu.odin)
+Mention_Skill   :: distinct Mention_Path // local SKILL.md expanded inline on selection (skill_expand.odin)
 
 Mention_Popup_State :: struct {
 	open:            bool,
@@ -161,6 +164,7 @@ mention_candidate_kind :: proc(c: ^Mention_Candidate) -> Mention_Candidate_Kind 
 	case Mention_File:    return .File
 	case Mention_PR:      return .PR
 	case Mention_Command: return .Command
+	case Mention_Skill:   return .Skill
 	}
 	return .Agent
 }
@@ -672,6 +676,7 @@ mention_popup_close :: proc(st: ^Mention_Popup_State) {
 
 mention_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: int) {
 	if slash_popup_sync(st, text, cursor_byte) do return // "/" starting a word: the agent's commands (slash_menu.odin)
+	if skill_popup_sync(st, text, cursor_byte) do return // ":" starting a word: local skills expanded inline (skill_expand.odin)
 	if pr_picker_popup_sync(st, text, cursor_byte) do return // "#" starting a word: project PRs (composer_context.odin)
 	q, trig, active := mention_query_at_cursor(text, cursor_byte)
 	if !active {
@@ -753,6 +758,8 @@ mention_apply_completion :: proc(f: ^Text_Field, st: ^Mention_Popup_State, candi
 	switch &p in c.payload {
 	case Mention_Command:
 		return slash_apply_completion(f, st, idx) // slash_menu.odin
+	case Mention_Skill:
+		return skill_apply_expansion(f, st, idx) // skill_expand.odin
 	case Mention_Agent:
 	case Mention_File:
 		handle = strings.concatenate({"@", mention_path(&p)}, context.temp_allocator)

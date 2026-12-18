@@ -39,8 +39,9 @@ enum {
 
 /* .phase on DIRI_EV_KEY_DOWN; DIRI_EV_TEXT carries only DIRI_KEY_PHASE_REPEAT. 0: a key with no release to come (a menu item clicked, a synthetic key). */
 enum {
-    DIRI_KEY_PHASE_HELD = 1,   /* a real key press: a DIRI_EV_KEY_UP follows when it is let go */
-    DIRI_KEY_PHASE_REPEAT = 2, /* the key repeating while held */
+    DIRI_KEY_PHASE_HELD = 1,        /* a real key press: a DIRI_EV_KEY_UP follows when it is let go */
+    DIRI_KEY_PHASE_REPEAT = 2,      /* the key repeating while held */
+    DIRI_KEY_PHASE_MOD_RELEASE = 4, /* a modifier key (Ctrl) was released; key = DIRI_KEY_UNKNOWN */
 };
 
 enum {
@@ -96,6 +97,7 @@ enum {
     DIRI_KEY_S = 50,
     DIRI_KEY_MENU_WELCOME = 44, // Help › Welcome to Diri (menu only, no physical key)
     DIRI_KEY_MENU_WHATS_NEW = 51, // Help › What's New (menu only, no physical key)
+    DIRI_KEY_PERIOD = 52,
 };
 
 typedef struct {
