@@ -176,16 +176,14 @@ g_mt_seq: u64
 
 @(private = "file")
 mt_hash :: proc(s: string) -> u64 {
-	h: u64 = 0xcbf29ce484222325
-	for i in 0 ..< len(s) do h = (h ~ u64(s[i])) * 0x100000001b3
-	return h | 1
+	return text_hash(s) | 1
 }
 
 // Tokens for `text`, parsed once per distinct text. The slice is valid until the next call
 // that misses the cache 8 times over; callers use it within the frame.
-mention_tokens_cached :: proc(text: string) -> []Mention_Token {
+mention_tokens_cached :: proc(text: string, known_hash: u64 = 0) -> []Mention_Token {
 	if len(text) == 0 || (strings.index_byte(text, '@') < 0 && strings.index_byte(text, '#') < 0) do return nil
-	h := mt_hash(text)
+	h := known_hash != 0 ? (known_hash | 1) : mt_hash(text)
 	cgen := g_ctx_chips.gen
 	g_mt_seq += 1
 	oldest := 0
@@ -213,7 +211,14 @@ mention_tokens_cached :: proc(text: string) -> []Mention_Token {
 // is not a token yet, so backspace edits its query normally.
 composer_mention_tokens :: proc(f: ^Text_Field) -> []Mention_Token {
 	if f == nil || f != &g_app.composer_field do return nil
-	toks := mention_tokens_cached(field_str(f))
+	s := field_str(f)
+	known_h: u64 = 0
+	if ca := composer_text_analysis_for_field(f, s); ca != nil {
+		if !ca.has_at_or_hash do return nil
+		if ca.hash == 0 do ca.hash = text_hash(s) | 1
+		known_h = ca.hash
+	}
+	toks := mention_tokens_cached(s, known_h)
 	st := &g_app.mention_popup
 	if st.open && len(toks) > 0 {
 		for t, i in toks {
@@ -461,6 +466,26 @@ composer_line_x_at :: proc(f: ^Text_Field, full: string, ls, pos: int, pt: f32) 
 	}
 	if pos > p do x += measure_text(full[p:pos], pt, .Regular)
 	return x
+}
+
+// Borrowed-slice variant of composer_wrap_lines_for_field: avoids copying 1,000+ wrapped lines
+// on every frame when there are no committed inline mention tokens.
+composer_wrap_slice_for_field :: proc(f: ^Text_Field, full: string, max_w, pt: f32, scratch: ^[dynamic]Composer_Wrapped_Line) -> []Composer_Wrapped_Line {
+	if f != &g_app.composer_field || f.marked_len > 0 || len(full) != f.len || (len(full) > 0 && raw_data(full) != raw_data(field_bytes(f))) {
+		return composer_wrap_lines_slice(full, max_w, pt, scratch)
+	}
+	ca := composer_text_analysis_for_field(f, full)
+	known_gen := ca != nil ? ca.text_gen : u64(0)
+	append_hint := (ca != nil && ca.was_append) ? ca.same_prefix : -1
+	if ca != nil && !ca.has_at_or_hash {
+		return composer_wrap_lines_slice(full, max_w, pt, scratch, known_gen, append_hint)
+	}
+	toks := composer_mention_tokens(f)
+	if len(toks) == 0 {
+		return composer_wrap_lines_slice(full, max_w, pt, scratch, known_gen, append_hint)
+	}
+	composer_wrap_lines_for_field(f, full, max_w, pt, scratch)
+	return scratch[:]
 }
 
 // Wraps composer text while respecting true visual widths of inline Fluid pill tokens (never

@@ -461,8 +461,9 @@ composer_desired_height :: proc(field: ^Text_Field, col_w: f32, is_home: bool, a
 		if field == &g_app.composer_field && privacy_mode_active() && len(marked) == 0 {
 			full = privacy_redact_text(full, context.temp_allocator)
 		}
-		lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
-		composer_wrap_lines_for_field(field, full, composer_text_w(col_w), COMPOSER_FONT_PT, &lines)
+		scratch: [dynamic]Composer_Wrapped_Line
+		scratch.allocator = context.temp_allocator
+		lines := composer_wrap_slice_for_field(field, full, composer_text_w(col_w), COMPOSER_FONT_PT, &scratch)
 		n_lines = max(1, len(lines))
 	}
 	text_h := min(f32(n_lines) * COMPOSER_LINE_H, COMPOSER_MAX_TEXT_H)
@@ -474,8 +475,9 @@ composer_max_scroll_y :: proc(field: ^Text_Field, input_r: Rect) -> f32 {
 	txt := field_str(field)
 	marked := field_marked(field)
 	full := (len(marked) > 0) ? fmt.tprintf("%s%s", txt, marked) : txt
-	lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
-	composer_wrap_lines_for_field(field, full, composer_wrap_w(input_r.w), COMPOSER_FONT_PT, &lines)
+	scratch: [dynamic]Composer_Wrapped_Line
+	scratch.allocator = context.temp_allocator
+	lines := composer_wrap_slice_for_field(field, full, composer_wrap_w(input_r.w), COMPOSER_FONT_PT, &scratch)
 	content_h := f32(max(1, len(lines))) * COMPOSER_LINE_H
 	return max(0.0, content_h - input_r.h)
 }
@@ -524,21 +526,31 @@ draw_ff_multiline_input :: proc(
 		mark_start = mark_end
 	}
 	snap_caret := composer_smooth_sync_text(field, full, mark_end, len(marked), focused)
-	lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
+	scratch: [dynamic]Composer_Wrapped_Line
+	scratch.allocator = context.temp_allocator
 	avail_w := composer_wrap_w(r.w)
-	composer_wrap_lines_for_field(field, full, avail_w, pt, &lines)
+	lines := composer_wrap_slice_for_field(field, full, avail_w, pt, &scratch)
 
-	// Locate exact line index for the live caret (`mark_end` in `full`)
+	// Locate exact line index for the live caret (`mark_end` in `full`) in O(log N)
 	caret_full_pos := mark_end
 	caret_line_idx := max(0, len(lines) - 1)
-	for ln, li in lines {
-		if caret_full_pos >= ln.start && caret_full_pos <= ln.end {
-			caret_line_idx = li
-			// If caret sits right at a soft-wrapped space boundary, prefer start of next line if next line starts at caret_full_pos
-			if caret_full_pos == ln.end && li + 1 < len(lines) && lines[li + 1].start == caret_full_pos {
-				caret_line_idx = li + 1
+	{
+		lo, hi := 0, len(lines) - 1
+		for lo <= hi {
+			mid := (lo + hi) / 2
+			ln := lines[mid]
+			if caret_full_pos < ln.start {
+				hi = mid - 1
+			} else if caret_full_pos > ln.end {
+				lo = mid + 1
+			} else {
+				caret_line_idx = mid
+				// If caret sits right at a soft-wrapped space boundary, prefer start of next line if next line starts at caret_full_pos
+				if caret_full_pos == ln.end && mid + 1 < len(lines) && lines[mid + 1].start == caret_full_pos {
+					caret_line_idx = mid + 1
+				}
+				break
 			}
-			break
 		}
 	}
 
@@ -570,14 +582,18 @@ draw_ff_multiline_input :: proc(
 	caret_local_x := f32(0.0)
 	caret_local_y := (line_h - caret_h) * 0.5
 
-	for ln, li in lines {
+	// Iterate only the visible line range instead of all 1,000+ wrapped lines.
+	first_vis := max(0, int((shown_scroll_y - 2.0) / line_h))
+	last_vis := min(len(lines), int((shown_scroll_y + r.h + 2.0) / line_h) + 2)
+	for li in first_vis ..< last_vis {
+		ln := lines[li]
 		ly := r.y + f32(li) * line_h - shown_scroll_y
+		if ly + line_h < r.y - 2.0 || ly > r.y + r.h + 2.0 do continue
 		line_box := Rect{r.x, ly, r.w, line_h}
 		seg := full[ln.start:ln.end]
-		visible := (ly + line_h >= r.y - 2.0 && ly <= r.y + r.h + 2.0)
 
 		// Continuous rectangular selection highlight for [sel_lo, sel_hi)
-		if has_sel && len(marked) == 0 && focused && visible {
+		if has_sel && len(marked) == 0 && focused {
 			s0 := max(ln.start, sel_lo)
 			s1 := min(ln.end, sel_hi)
 			if s1 > s0 || (sel_lo <= ln.start && sel_hi > ln.end) {
@@ -589,47 +605,45 @@ draw_ff_multiline_input :: proc(
 		}
 
 		// Each standalone "/goal" word on this line wears a small beam of its own (goal_beam.odin).
-		if visible && field == &g_app.composer_field && g_goal_beam.fade > 0.002 {
+		if field == &g_app.composer_field && g_goal_beam.fade > 0.002 {
 			draw_goal_words_on_line(dl, full, ln.start, ln.end, r.x, line_box, pt, th, nil, field)
 		}
 
 		// Render prefix text, optional IME marked text with underline, and suffix text
 		end_x := r.x
-		if visible {
-			if len(marked) == 0 {
-				q0 := dl.count
-				if len(seg) > 0 && !composer_draw_line_with_mentions(dl, field, full, ln.start, ln.end, end_x, line_box, pt, th.text, th) { // mention_tokens.odin
-					end_x += draw_text_centered_y(dl, seg, end_x, line_box, pt, th.text, .Regular)
+		if len(marked) == 0 {
+			q0 := dl.count
+			if len(seg) > 0 && !composer_draw_line_with_mentions(dl, field, full, ln.start, ln.end, end_x, line_box, pt, th.text, th) { // mention_tokens.odin
+				end_x += draw_text_centered_y(dl, seg, end_x, line_box, pt, th.text, .Regular)
+			}
+			composer_smooth_apply_line_reveals(dl, q0, field, full, ln.start, ln.end, r.x, pt)
+		} else {
+			// Prefix before IME marked range
+			if ln.start < mark_start {
+				p_end := min(ln.end, mark_start)
+				if p_end > ln.start {
+					end_x += draw_text_centered_y(dl, full[ln.start:p_end], end_x, line_box, pt, th.text, .Regular)
 				}
-				composer_smooth_apply_line_reveals(dl, q0, field, full, ln.start, ln.end, r.x, pt)
-			} else {
-				// Prefix before IME marked range
-				if ln.start < mark_start {
-					p_end := min(ln.end, mark_start)
-					if p_end > ln.start {
-						end_x += draw_text_centered_y(dl, full[ln.start:p_end], end_x, line_box, pt, th.text, .Regular)
-					}
-				}
-				// IME marked range (underlined)
-				m0 := max(ln.start, mark_start)
-				m1 := min(ln.end, mark_end)
-				if m1 > m0 {
-					mw := draw_text_centered_y(dl, full[m0:m1], end_x, line_box, pt, th.text, .Regular)
-					draw_rect(dl, Rect{end_x, ly + line_h - 2, mw, 1.5}, caret_col)
-					end_x += mw
-				}
-				// Suffix after IME marked range
-				if ln.end > mark_end {
-					s_start := max(ln.start, mark_end)
-					if ln.end > s_start {
-						end_x += draw_text_centered_y(dl, full[s_start:ln.end], end_x, line_box, pt, th.text, .Regular)
-					}
+			}
+			// IME marked range (underlined)
+			m0 := max(ln.start, mark_start)
+			m1 := min(ln.end, mark_end)
+			if m1 > m0 {
+				mw := draw_text_centered_y(dl, full[m0:m1], end_x, line_box, pt, th.text, .Regular)
+				draw_rect(dl, Rect{end_x, ly + line_h - 2, mw, 1.5}, caret_col)
+				end_x += mw
+			}
+			// Suffix after IME marked range
+			if ln.end > mark_end {
+				s_start := max(ln.start, mark_end)
+				if ln.end > s_start {
+					end_x += draw_text_centered_y(dl, full[s_start:ln.end], end_x, line_box, pt, th.text, .Regular)
 				}
 			}
 		}
 
 		// A selected image is tinted like selected text, over the picture (inline_images.odin).
-		if has_sel && len(marked) == 0 && focused && visible && inline_has_tok(seg) {
+		if has_sel && len(marked) == 0 && focused && inline_has_tok(seg) {
 			baseline := line_box.y + line_h * 0.5 + pt * 0.35
 			for p := max(ln.start, sel_lo); p < min(ln.end, sel_hi); p += 1 {
 				if _, ok := inline_tok_at(full, p); !ok do continue
@@ -637,13 +651,14 @@ draw_ff_multiline_input :: proc(
 				draw_rect(dl, inline_tok_rect(tx, baseline, pt), sel_col, INLINE_TOK_R)
 			}
 		}
+	}
 
-		if li == caret_line_idx {
-			c_in_line := clamp(caret_full_pos, ln.start, ln.end)
-			cw := (c_in_line > ln.start) ? composer_line_x_at(field, full, ln.start, c_in_line, pt) : 0.0
-			caret_local_x = min(max(0.0, r.w - 2.0), cw + (c_in_line > ln.start ? 0.5 : 0.0))
-			caret_local_y = f32(li) * line_h + (line_h - caret_h) * 0.5
-		}
+	if caret_line_idx >= 0 && caret_line_idx < len(lines) {
+		ln := lines[caret_line_idx]
+		c_in_line := clamp(caret_full_pos, ln.start, ln.end)
+		cw := (c_in_line > ln.start) ? composer_line_x_at(field, full, ln.start, c_in_line, pt) : 0.0
+		caret_local_x = min(max(0.0, r.w - 2.0), cw + (c_in_line > ln.start ? 0.5 : 0.0))
+		caret_local_y = f32(caret_line_idx) * line_h + (line_h - caret_h) * 0.5
 	}
 
 	if focused && !has_sel {

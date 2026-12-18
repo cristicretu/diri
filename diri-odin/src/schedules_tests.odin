@@ -181,6 +181,24 @@ test_sched_parse_phrases :: proc(t: ^testing.T) {
 		got := sched_detect(fmt.tprintf("%s, do it", c.text), now, UTC, false)
 		testing.expectf(t, got.ok && got.rule == c.rule, "%q: %v, want %v", c.text, got.rule, c.rule)
 	}
+
+	// Long drafts (>512 B window fast path & >8000 B bail-out) keep exact parity.
+	filler := strings.repeat("review the invoice ledger rounding logic carefully; ", 20, context.temp_allocator) // >1000 B
+	long_lead := fmt.tprintf("every weekday at 9:00, %s", filler)
+	got_ll := sched_detect(long_lead, now, UTC, false)
+	testing.expect(t, got_ll.ok, "long draft with leading schedule phrase should detect")
+	testing.expect_value(t, sched_rule_label(got_ll.rule, UTC), "Every weekday at 9:00")
+	testing.expect_value(t, got_ll.task, strings.trim_space(filler))
+
+	long_tail := fmt.tprintf("%s every weekday at 9:00", strings.trim_space(filler))
+	got_lt := sched_detect(long_tail, now, UTC, false)
+	testing.expect(t, got_lt.ok, "long draft with trailing schedule phrase should detect")
+	testing.expect_value(t, sched_rule_label(got_lt.rule, UTC), "Every weekday at 9:00")
+
+	long_plain := strings.repeat("please look at the failing invoice tests; ", 30, context.temp_allocator)
+	testing.expect(t, !sched_detect(long_plain, now, UTC, false).ok, "long plain draft stays a message")
+	too_long := fmt.tprintf("every weekday at 9:00, %s", strings.repeat("abcdefghij", 900, context.temp_allocator))
+	testing.expect(t, !sched_detect(too_long, now, UTC, false).ok, ">8000 B draft stays a message")
 }
 
 @(test)

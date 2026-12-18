@@ -464,8 +464,12 @@ sched_tokenize :: proc(text: string, allocator := context.temp_allocator) -> []S
 		b := text[i]
 		if is_alpha(b) {
 			j := i
-			for j < n && (is_alpha(text[j]) || text[j] == '\'') do j += 1
-			w := strings.to_lower(text[i:j], allocator)
+			has_upper := false
+			for j < n && (is_alpha(text[j]) || text[j] == '\'') {
+				if text[j] >= 'A' && text[j] <= 'Z' do has_upper = true
+				j += 1
+			}
+			w := has_upper ? strings.to_lower(text[i:j], allocator) : text[i:j]
 			// "a.m." / "p.m."
 			if (w == "a" || w == "p") && j + 2 < n + 1 && j < n && text[j] == '.' && j + 1 < n && (text[j + 1] == 'm' || text[j + 1] == 'M') {
 				k := j + 2
@@ -924,6 +928,7 @@ Sched_Detect :: struct {
 
 @(private = "file")
 is_repeat_task :: proc(task: string) -> bool {
+	if len(task) > 64 do return false
 	t := strings.to_lower(strings.trim(task, " \t\r\n,.;:!-"), context.temp_allocator)
 	switch t {
 	case "", "repeat this", "repeat it", "repeat that", "run this", "run this again", "run it again",
@@ -940,47 +945,88 @@ is_repeat_task :: proc(task: string) -> bool {
 //   the message ends with a recurring or dated phrase ("check CI every weekday at 9"), not a question.
 // In an open chat a bare phrase or "repeat this every morning" repeats that chat (repeat_this).
 sched_detect :: proc(text: string, now: i64, z: Sched_Zone, in_chat: bool) -> (out: Sched_Detect) {
-	trimmed := strings.trim_space(text)
+	// Fast O(leading + trailing ASCII whitespace) trim so >8 KB drafts bail out in O(1)
+	// instead of scanning all 60 KB in strings.trim_right_space on every keystroke.
+	s := strings.trim_left_space(text)
+	end := len(s)
+	for end > 0 {
+		b := s[end - 1]
+		if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f' {
+			end -= 1
+		} else {
+			break
+		}
+	}
+	trimmed := s[:end]
+	if end > 0 && s[end - 1] >= 0x80 {
+		trimmed = strings.trim_right_space(trimmed)
+	}
 	if len(trimmed) < 5 || len(trimmed) > 8000 do return
-	toks := sched_tokenize(text)
-	n := len(toks)
+	if trimmed[len(trimmed) - 1] == '?' do return
+
+	// For long drafts (>512 B), only the leading and trailing windows can hold a schedule phrase;
+	// avoid tokenizing and scanning the middle 3,500+ bytes on every keystroke.
+	lead_off := int(uintptr(raw_data(trimmed)) - uintptr(raw_data(text)))
+	lead_toks: []Sched_Tok
+	tail_toks: []Sched_Tok
+	tail_start_idx := 1
+	if len(trimmed) > 512 {
+		l_end := min(len(trimmed), 256)
+		for l_end < len(trimmed) && trimmed[l_end] > ' ' do l_end += 1
+		lead_toks = sched_tokenize(trimmed[:l_end])
+		for &tk in lead_toks { tk.start += lead_off; tk.end += lead_off }
+
+		t_beg := max(0, len(trimmed) - 256)
+		for t_beg > 0 && trimmed[t_beg - 1] > ' ' do t_beg -= 1
+		tail_toks = sched_tokenize(trimmed[t_beg:])
+		for &tk in tail_toks { tk.start += lead_off + t_beg; tk.end += lead_off + t_beg }
+		tail_start_idx = t_beg == 0 ? 1 : 0
+	} else {
+		lead_toks = sched_tokenize(text)
+		tail_toks = lead_toks
+	}
+
+	n := len(lead_toks)
 	if n == 0 do return
-	last := n - 1
-	for last >= 0 && toks[last].kind == .Sep && (toks[last].s == "." || toks[last].s == "!") do last -= 1
+	tn := len(tail_toks)
+	if tn == 0 do return
+	last := tn - 1
+	for last >= 0 && tail_toks[last].kind == .Sep && (tail_toks[last].s == "." || tail_toks[last].s == "!") do last -= 1
 	if last < 0 do return
-	if toks[n - 1].kind == .Sep && toks[n - 1].s == "?" do return
+	if tail_toks[tn - 1].kind == .Sep && tail_toks[tn - 1].s == "?" do return
 
 	// Leading phrase.
-	if p := sched_parse_phrase(toks, 0, now, z); p.ok {
-		sep := p.end < n && toks[p.end].kind == .Sep && toks[p.end].s != "." && toks[p.end].s != "?"
+	if p := sched_parse_phrase(lead_toks, 0, now, z); p.ok {
+		sep := p.end < n && lead_toks[p.end].kind == .Sep && lead_toks[p.end].s != "." && lead_toks[p.end].s != "?"
 		task_from := p.end
 		if sep do task_from += 1
-		rest := task_from < n ? text[toks[task_from].start:] : ""
-		rest = strings.trim_space(rest)
-		if p.end > last {
+		whole_msg := (len(trimmed) <= 512) && p.end > last
+		rest := task_from < n ? text[lead_toks[task_from].start:] : ""
+		if len(rest) > 0 do rest = strings.trim_space(rest)
+		if whole_msg {
 			// the whole message is the phrase
 			if in_chat {
-				return Sched_Detect{ok = true, rule = p.rule, task = "", phrase_start = toks[0].start, phrase_end = toks[min(p.end, n) - 1].end, repeat_this = true}
+				return Sched_Detect{ok = true, rule = p.rule, task = "", phrase_start = lead_toks[0].start, phrase_end = lead_toks[min(p.end, n) - 1].end, repeat_this = true}
 			}
 			return
 		}
 		if (sep || (p.has_time && p.strong)) && len(rest) > 0 {
 			rep := is_repeat_task(rest)
 			if rep && !in_chat do return
-			return Sched_Detect{ok = true, rule = p.rule, task = rep ? "" : rest, phrase_start = toks[0].start, phrase_end = toks[p.end - 1].end, repeat_this = rep}
+			return Sched_Detect{ok = true, rule = p.rule, task = rep ? "" : rest, phrase_start = lead_toks[0].start, phrase_end = lead_toks[p.end - 1].end, repeat_this = rep}
 		}
 	}
 
 	// Trailing phrase: the earliest start whose phrase runs to the end.
-	for i in 1 ..= last {
-		if toks[i].kind == .Sep do continue
-		p := sched_parse_phrase(toks, i, now, z)
+	for i in tail_start_idx ..= last {
+		if tail_toks[i].kind == .Sep do continue
+		p := sched_parse_phrase(tail_toks, i, now, z)
 		if !p.ok || p.end != last + 1 || !p.strong do continue
-		task := strings.trim_right(strings.trim_space(text[:toks[i].start]), " ,;:-")
+		task := strings.trim_right(strings.trim_space(text[:tail_toks[i].start]), " ,;:-")
 		if len(task) == 0 do continue
 		rep := is_repeat_task(task)
 		if rep && !in_chat do return
-		return Sched_Detect{ok = true, rule = p.rule, task = rep ? "" : task, phrase_start = toks[i].start, phrase_end = toks[last].end, repeat_this = rep}
+		return Sched_Detect{ok = true, rule = p.rule, task = rep ? "" : task, phrase_start = tail_toks[i].start, phrase_end = tail_toks[last].end, repeat_this = rep}
 	}
 	return
 }

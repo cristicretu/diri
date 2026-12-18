@@ -1,5 +1,6 @@
 package diri
 
+import "base:runtime"
 import "core:hash/xxhash"
 import "core:strings"
 import "core:testing"
@@ -8,9 +9,10 @@ import "core:testing"
 // A reply is drawn from its Markdown on every frame. For a long one that is still streaming, each
 // frame parsed, wrapped and drew all of it twice (its height, then its text) to show the last
 // screenful: 3.3 ms a frame at 89 KB. Text above the last paragraph no longer changes, so a long
-// reply is cut at blank lines where a new block starts, and each piece keeps its height. A piece
-// outside the visible area costs a hash instead of a layout. Short replies are one piece: opening a
-// chat measures all of them and then draws the last few, not all of them again.
+// reply is cut at blank lines where a new block starts, and each piece keeps its height. An
+// incremental per-document segment table keeps the frozen prefix breaks, heights, RTL flag, and
+// cumulative Y offsets across streaming deltas (client.odin calls words_seg_note_append), so only
+// the tail segment is re-scanned and visible segments are located by binary search in O(log N).
 
 WORDS_SEGMENT_MIN :: 2048 // shorter text is laid out whole, and no piece is shorter
 
@@ -25,26 +27,93 @@ WORDS_SEG_SLOTS :: 16384 // 256 KB
 g_words_seg_h: []Words_Seg_H // thread_local: tests lay out text on several threads
 
 @(private = "file")
-WORDS_PLAN_SLOTS    :: 4
-@(private = "file")
-WORDS_PLAN_MAX_SEGS :: 512
+WORDS_DOC_CACHE_SLOTS :: 8
 
-// Caches segment cut offsets and per-segment content hashes for large static replies so
-// 120 Hz scrolling/reopening does not re-scan every line or re-hash 100+ KB on every frame.
 @(private = "file")
-Words_Seg_Plan :: struct {
-	doc_hash: u64,
-	doc_len:  int,
-	count:    int,
-	ends:     [WORDS_PLAN_MAX_SEGS]u32,
-	hashes:   [WORDS_PLAN_MAX_SEGS]u64,
-	has_img:  [WORDS_PLAN_MAX_SEGS]bool,
+Words_Seg_Meta :: struct {
+	start:   int,
+	end:     int,
+	y_off:   f32,
+	h:       f32,
+	has_img: bool,
+	h_valid: bool,
+}
+
+@(private = "file")
+Words_Doc_Segs :: struct {
+	ptr:            rawptr,
+	verified_len:   int,
+	rescan_from:    int,
+	rtl_scanned:    int,
+	epoch:          u64,
+	head_fp:        u64,
+	mid_fp:         u64,
+	tail_fp:        u64,
+	w:              f32,
+	body_pt:        f32,
+	code_pt:        f32,
+	wide_left:      f32,
+	wide_right:     f32,
+	vis_rev:        u64,
+	code_font_gen:  u32,
+	code_wrap_text: u64,
+	code_wrap_rev:  u64,
+	has_rtl_cand:   bool,
+	doc_rtl:        bool,
+	segs:           [dynamic]Words_Seg_Meta,
+	valid_prefix_n: int,
+	total_h:        f32,
+	used:           u64,
 }
 
 @(private = "file", thread_local)
-g_words_plans: [WORDS_PLAN_SLOTS]Words_Seg_Plan
+g_words_doc_segs: [WORDS_DOC_CACHE_SLOTS]Words_Doc_Segs
 @(private = "file", thread_local)
-g_words_plan_next: int
+g_words_doc_clock: u64
+
+@(private = "file")
+words_edge_fp :: proc(s: string) -> (head, mid, tail: u64) {
+	if len(s) == 0 do return 0, 0, 0
+	hn := min(32, len(s))
+	head = text_hash(s[:hn])
+	m0 := len(s) / 2
+	m1 := min(len(s), m0 + hn)
+	mid = text_hash(s[m0:m1])
+	tail = text_hash(s[len(s) - hn:])
+	return
+}
+
+// Called by client.odin when a streaming "delta" appends bytes to a message: preserves all frozen
+// prefix segments (and their measured heights / cumulative Y offsets) in O(1) without rescanning.
+words_seg_note_append :: proc(old_ptr: rawptr, old_len: int, new_ptr: rawptr, new_len: int) {
+	if old_len <= 0 || new_len < old_len do return
+	for &slot in g_words_doc_segs {
+		if slot.used == 0 || slot.ptr != old_ptr || slot.verified_len != old_len || slot.epoch != g_msg_text_epoch do continue
+		slot.ptr = new_ptr
+		slot.verified_len = new_len
+		if len(slot.segs) > 0 && slot.segs[len(slot.segs) - 1].end == old_len {
+			last := pop(&slot.segs)
+			slot.rescan_from = last.start
+			if slot.valid_prefix_n > len(slot.segs) do slot.valid_prefix_n = len(slot.segs)
+		}
+	}
+}
+
+// O(1) cached RTL lookup for long replies already laid out in g_words_doc_segs.
+words_doc_is_rtl_cached :: proc(raw_src: string) -> bool {
+	if len(raw_src) < WORDS_SEGMENT_MIN * 2 || privacy_mode_active() {
+		return words_doc_is_rtl(raw_src)
+	}
+	ptr := rawptr(raw_data(raw_src))
+	hn := min(32, len(raw_src))
+	head_fp := text_hash(raw_src[:hn])
+	for &s in g_words_doc_segs {
+		if s.used > 0 && s.ptr == ptr && s.verified_len == len(raw_src) && s.rtl_scanned == len(raw_src) && s.epoch == g_msg_text_epoch && s.head_fp == head_fp {
+			return s.doc_rtl
+		}
+	}
+	return words_doc_is_rtl(raw_src)
+}
 
 // Where the first piece of `src` ends: the start of a line that opens a new block after a blank
 // line, outside code fences and $$ blocks. len(src) when there is none.
@@ -117,121 +186,309 @@ words_layout_or_draw_metal :: proc(
 	sel: ^Words_Selection = nil,
 	wide: Words_Wide = {}, // words_table_scroll.odin: room a wide table may take past `w`
 ) -> f32 {
+	if len(raw_src) == 0 do return 0
 	raw_src := raw_src
-	if privacy_mode_active() do raw_src = privacy_redact_text(raw_src, context.temp_allocator)
+	priv := privacy_mode_active()
+	if priv do raw_src = privacy_redact_text(raw_src, context.temp_allocator)
 	_, _, _, _, selecting := words_selection_bounds(sel)
 	culled := dl != nil && !selecting && dl.clip.w > 0 && dl.clip.h > 0
 	if g_words_seg_h == nil do g_words_seg_h = make([]Words_Seg_H, WORDS_SEG_SLOTS)
 
-	doc_rtl := words_doc_is_rtl(raw_src)
-	doc_rtl_i8: i8 = doc_rtl ? 1 : 0
-	base_seed := u64(transmute(u32)w) ~ u64(transmute(u32)sm.body_pt) << 20 ~ u64(transmute(u32)sm.code_pt) << 32 ~ (visual_state_rev() << 7) ~ (u64(g_code_font_gen) << 44) ~ (doc_rtl ? (u64(1) << 62) : 0)
-	base_seed ~= g_code_wrap_text ~ code_wrap_rev() * 0xC2B2AE3D27D4EB4F // which blocks wrap (words_code.odin)
+	vis_rev := visual_state_rev()
+	cw_rev := code_wrap_rev()
+	cw_txt := g_code_wrap_text
+	cfont_gen := g_code_font_gen
+	seed_no_rtl := u64(transmute(u32)w) ~ u64(transmute(u32)sm.body_pt) << 20 ~ u64(transmute(u32)sm.code_pt) << 32 ~ (vis_rev << 7) ~ (u64(cfont_gen) << 44) ~ (u64(transmute(u32)wide.left) << 11) ~ (u64(transmute(u32)wide.right) << 27)
+	seed_no_rtl ~= cw_txt ~ cw_rev * 0xC2B2AE3D27D4EB4F // which blocks wrap (words_code.odin)
 
-	// Fast path for large non-streaming replies: reuse cached segment cuts + content hashes.
-	if !streaming && len(raw_src) >= WORDS_SEGMENT_MIN * 2 {
-		doc_hash := xxhash.XXH3_64(transmute([]u8)raw_src) | 1
-		plan: ^Words_Seg_Plan
-		for i in 0 ..< WORDS_PLAN_SLOTS {
-			if g_words_plans[i].doc_hash == doc_hash && g_words_plans[i].doc_len == len(raw_src) {
-				plan = &g_words_plans[i]
+	// Short texts are always a single segment; skip the incremental multi-segment table.
+	if len(raw_src) < WORDS_SEGMENT_MIN * 2 {
+		doc_rtl := words_doc_is_rtl(raw_src)
+		doc_rtl_i8: i8 = doc_rtl ? 1 : 0
+		seed_base := seed_no_rtl ~ (doc_rtl ? (u64(1) << 62) : 0)
+		key := u64(0)
+		if !streaming && !strings.contains(raw_src, "![") {
+			seed := seed_base ~ (1 << 63)
+			key = xxhash.XXH3_64_with_seed(transmute([]u8)raw_src, xxhash.XXH64_hash(seed)) | 1
+		}
+		e := &g_words_seg_h[key % WORDS_SEG_SLOTS]
+		known := key != 0 && e.key == key
+		if known && (dl == nil || (culled && (start_y > dl.clip.y + dl.clip.h || start_y + e.h < dl.clip.y))) {
+			return e.h
+		}
+		if dl != nil && wi != nil && wi.seg_count < WORDS_MAX_SEGS {
+			wi.segs[wi.seg_count] = Words_Seg_Mark{run = wi.run_count, pos = 0}
+			wi.seg_count += 1
+		}
+		h := words_layout_or_draw_whole(dl, raw_src, streaming, x, start_y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, true, nil, wide, doc_rtl_i8, 0)
+		if key != 0 do e^ = {key, h}
+		return h
+	}
+
+	// Privacy mode allocates redacted text in context.temp_allocator; bypass pointer-keyed doc table.
+	if priv {
+		doc_rtl := words_doc_is_rtl(raw_src)
+		doc_rtl_i8: i8 = doc_rtl ? 1 : 0
+		seed_base := seed_no_rtl ~ (doc_rtl ? (u64(1) << 62) : 0)
+		y := start_y
+		for pos := 0; pos < len(raw_src); {
+			end := pos + words_segment_end(raw_src[pos:])
+			src := raw_src[pos:end]
+			first, last := pos == 0, end == len(raw_src)
+			src_pos := pos
+			pos = end
+			key := u64(0)
+			if !(streaming && last) && !strings.contains(src, "![") {
+				seed := seed_base ~ (first ? 1 << 63 : 0) ~ u64(src_pos) * 0x9E3779B97F4A7C15
+				key = xxhash.XXH3_64_with_seed(transmute([]u8)src, xxhash.XXH64_hash(seed)) | 1
+			}
+			e := &g_words_seg_h[key % WORDS_SEG_SLOTS]
+			known := key != 0 && e.key == key
+			if known && (dl == nil || (culled && (y > dl.clip.y + dl.clip.h || y + e.h < dl.clip.y))) {
+				y += e.h
+				continue
+			}
+			seg_dl := (culled && y > dl.clip.y + dl.clip.h) ? nil : dl
+			if seg_dl != nil && wi != nil && wi.seg_count < WORDS_MAX_SEGS {
+				wi.segs[wi.seg_count] = Words_Seg_Mark{run = wi.run_count, pos = src_pos}
+				wi.seg_count += 1
+			}
+			h := words_layout_or_draw_whole(seg_dl, src, streaming && last, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, first, nil, wide, doc_rtl_i8, src_pos)
+			if key != 0 do e^ = {key, h}
+			y += h
+		}
+		return y - start_y
+	}
+
+	// Long texts (>= 4 KB): lookup or populate the incremental segment cache.
+	ptr := rawptr(raw_data(raw_src))
+	head_fp, mid_fp, tail_fp := words_edge_fp(raw_src)
+	slot: ^Words_Doc_Segs
+	lru := &g_words_doc_segs[0]
+	for &s in g_words_doc_segs {
+		if s.used < lru.used do lru = &s
+		if s.used > 0 && s.ptr == ptr && s.verified_len == len(raw_src) && s.epoch == g_msg_text_epoch && s.head_fp == head_fp {
+			if s.rescan_from < s.verified_len || (s.tail_fp == tail_fp && s.mid_fp == mid_fp) {
+				slot = &s
 				break
 			}
 		}
-		if plan == nil {
-			slot := g_words_plan_next % WORDS_PLAN_SLOTS
-			cand := &g_words_plans[slot]
-			cand.doc_hash = 0
-			cand.doc_len = 0
-			cand.count = 0
-			fit := true
-			for pos := 0; pos < len(raw_src); {
-				if cand.count >= WORDS_PLAN_MAX_SEGS {
-					fit = false
-					break
-				}
-				end := pos + words_segment_end(raw_src[pos:])
-				seg := raw_src[pos:end]
-				ci := cand.count
-				cand.ends[ci] = u32(end)
-				cand.has_img[ci] = strings.contains(seg, "![")
-				cand.hashes[ci] = cand.has_img[ci] ? 0 : xxhash.XXH3_64(transmute([]u8)seg)
-				cand.count += 1
-				pos = end
+	}
+	if slot == nil {
+		slot = lru
+		if slot.segs == nil do slot.segs = make([dynamic]Words_Seg_Meta, 0, 32, runtime.heap_allocator())
+		clear(&slot.segs)
+		slot.ptr = ptr
+		slot.verified_len = len(raw_src)
+		slot.rescan_from = 0
+		slot.rtl_scanned = 0
+		slot.epoch = g_msg_text_epoch
+		slot.head_fp = head_fp
+		slot.mid_fp = mid_fp
+		slot.tail_fp = tail_fp
+		slot.w = w
+		slot.body_pt = sm.body_pt
+		slot.code_pt = sm.code_pt
+		slot.wide_left = wide.left
+		slot.wide_right = wide.right
+		slot.vis_rev = vis_rev
+		slot.code_font_gen = cfont_gen
+		slot.code_wrap_text = cw_txt
+		slot.code_wrap_rev = cw_rev
+		slot.has_rtl_cand = false
+		slot.doc_rtl = false
+		slot.valid_prefix_n = 0
+		slot.total_h = 0
+	} else if slot.w != w || slot.body_pt != sm.body_pt || slot.code_pt != sm.code_pt || slot.wide_left != wide.left || slot.wide_right != wide.right || slot.vis_rev != vis_rev || slot.code_font_gen != cfont_gen || slot.code_wrap_text != cw_txt || slot.code_wrap_rev != cw_rev {
+		for &sg in slot.segs do sg.h_valid = false
+		slot.valid_prefix_n = 0
+		slot.w = w
+		slot.body_pt = sm.body_pt
+		slot.code_pt = sm.code_pt
+		slot.wide_left = wide.left
+		slot.wide_right = wide.right
+		slot.vis_rev = vis_rev
+		slot.code_font_gen = cfont_gen
+		slot.code_wrap_text = cw_txt
+		slot.code_wrap_rev = cw_rev
+	}
+	g_words_doc_clock += 1
+	slot.used = g_words_doc_clock
+
+	// Incrementally maintain document RTL detection: O(delta) for LTR streams instead of scanning 400 KB.
+	if slot.rtl_scanned < len(raw_src) {
+		prev_rtl := slot.doc_rtl
+		if !slot.has_rtl_cand {
+			if bidi_has_rtl_candidate(raw_src[slot.rtl_scanned:]) {
+				slot.has_rtl_cand = true
+				slot.doc_rtl = words_doc_is_rtl(raw_src)
 			}
-			if fit && cand.count > 0 {
-				cand.doc_hash = doc_hash
-				cand.doc_len = len(raw_src)
-				g_words_plan_next += 1
-				plan = cand
+		} else {
+			slot.doc_rtl = words_doc_is_rtl(raw_src)
+		}
+		slot.rtl_scanned = len(raw_src)
+		if slot.doc_rtl != prev_rtl {
+			for &sg in slot.segs do sg.h_valid = false
+			slot.valid_prefix_n = 0
+		}
+	}
+	doc_rtl := slot.doc_rtl
+	doc_rtl_i8: i8 = doc_rtl ? 1 : 0
+	seed_base := seed_no_rtl ~ (doc_rtl ? (u64(1) << 62) : 0)
+
+	// Scan only the new tail from `slot.rescan_from` to `len(raw_src)`.
+	if slot.rescan_from < len(raw_src) {
+		y_acc: f32 = 0
+		if n := len(slot.segs); n > 0 {
+			prev := slot.segs[n - 1]
+			y_acc = prev.y_off + prev.h
+		}
+		for pos := slot.rescan_from; pos < len(raw_src); {
+			end := pos + words_segment_end(raw_src[pos:])
+			src := raw_src[pos:end]
+			append(&slot.segs, Words_Seg_Meta{
+				start   = pos,
+				end     = end,
+				y_off   = y_acc,
+				h       = 0,
+				has_img = strings.contains(src, "!["),
+				h_valid = false,
+			})
+			pos = end
+		}
+		slot.rescan_from = len(raw_src)
+		slot.mid_fp = mid_fp
+		slot.tail_fp = tail_fp
+	}
+
+	n_segs := len(slot.segs)
+	if n_segs == 0 do return 0
+
+	// Measure-only fast path: O(1) if all segments are valid & non-streaming, otherwise only
+	// processes from `valid_prefix_n` onward.
+	if dl == nil {
+		if slot.valid_prefix_n == n_segs && !streaming {
+			return slot.total_h
+		}
+		start_i := streaming ? min(slot.valid_prefix_n, n_segs - 1) : slot.valid_prefix_n
+		if streaming && slot.valid_prefix_n >= n_segs do slot.valid_prefix_n = n_segs - 1
+		y: f32 = start_i > 0 ? (slot.segs[start_i - 1].y_off + slot.segs[start_i - 1].h) : 0
+		for i in start_i ..< n_segs {
+			sg := &slot.segs[i]
+			sg.y_off = y
+			first, last := i == 0, i == n_segs - 1
+			if sg.h_valid && !sg.has_img && !(streaming && last) {
+				y += sg.h
+				continue
+			}
+			src := raw_src[sg.start:sg.end]
+			key := u64(0)
+			if !(streaming && last) && !sg.has_img {
+				seed := seed_base ~ (first ? 1 << 63 : 0) ~ u64(sg.start) * 0x9E3779B97F4A7C15
+				key = xxhash.XXH3_64_with_seed(transmute([]u8)src, xxhash.XXH64_hash(seed)) | 1
+			}
+			e := &g_words_seg_h[key % WORDS_SEG_SLOTS]
+			if key != 0 && e.key == key {
+				sg.h = e.h
+				sg.h_valid = true
+				y += e.h
+				continue
+			}
+			h := words_layout_or_draw_whole(nil, src, streaming && last, x, start_y + y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, nil, nil, first, nil, wide, doc_rtl_i8, sg.start)
+			if key != 0 do e^ = {key, h}
+			sg.h = h
+			sg.h_valid = !(streaming && last) && !sg.has_img
+			y += h
+		}
+		for slot.valid_prefix_n < n_segs && slot.segs[slot.valid_prefix_n].h_valid && !slot.segs[slot.valid_prefix_n].has_img {
+			slot.valid_prefix_n += 1
+		}
+		slot.total_h = y
+		return y
+	}
+
+	// Drawing path: if culled and we have a valid frozen prefix, binary-search past offscreen
+	// segments above `dl.clip.y` in O(log N)!
+	clip_top := dl.clip.y
+	clip_bot := dl.clip.y + dl.clip.h
+	vp_n := streaming ? min(slot.valid_prefix_n, n_segs - 1) : slot.valid_prefix_n
+	if streaming && slot.valid_prefix_n >= n_segs do slot.valid_prefix_n = n_segs - 1
+	if culled && vp_n > 0 {
+		lo, hi := 0, vp_n
+		for lo < hi {
+			mid := (lo + hi) / 2
+			if start_y + slot.segs[mid].y_off + slot.segs[mid].h < clip_top {
+				lo = mid + 1
+			} else {
+				hi = mid
 			}
 		}
-		if plan != nil {
-			y := start_y
-			pos := 0
-			for si in 0 ..< plan.count {
-				end := int(plan.ends[si])
-				first := si == 0
-				key := u64(0)
-				if !plan.has_img[si] {
-					seed := base_seed ~ (first ? 1 << 63 : 0) ~ u64(pos) * 0x9E3779B97F4A7C15
-					key = xxhash.XXH64_hash(plan.hashes[si] ~ xxhash.XXH64_hash(seed)) | 1
-				}
-				e := &g_words_seg_h[key % WORDS_SEG_SLOTS]
-				known := key != 0 && e.key == key
-				if known && (dl == nil || (culled && (y > dl.clip.y + dl.clip.h || y + e.h < dl.clip.y))) {
-					y += e.h
-					pos = end
-					continue
-				}
-				seg_dl := dl
-				if culled && y > dl.clip.y + dl.clip.h {
-					seg_dl = nil
-				}
-				if seg_dl != nil && wi != nil && wi.seg_count < WORDS_MAX_SEGS {
-					wi.segs[wi.seg_count] = Words_Seg_Mark{run = wi.run_count, pos = pos}
-					wi.seg_count += 1
-				}
-				h := words_layout_or_draw_whole(seg_dl, raw_src[pos:end], false, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, first, nil, wide, doc_rtl_i8, pos)
-				if key != 0 do e^ = {key, h}
-				y += h
-				pos = end
+		for i in lo ..< vp_n {
+			sg := &slot.segs[i]
+			sy := start_y + sg.y_off
+			if sy > clip_bot do break
+			if wi != nil && wi.seg_count < WORDS_MAX_SEGS {
+				wi.segs[wi.seg_count] = Words_Seg_Mark{run = wi.run_count, pos = sg.start}
+				wi.seg_count += 1
 			}
-			return y - start_y
+			_ = words_layout_or_draw_whole(dl, raw_src[sg.start:sg.end], false, x, sy, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, i == 0, nil, wide, doc_rtl_i8, sg.start)
+		}
+		if vp_n == n_segs && !streaming {
+			return slot.total_h
 		}
 	}
 
-	y := start_y
-	for pos := 0; pos < len(raw_src); {
-		end := len(raw_src) < WORDS_SEGMENT_MIN * 2 ? len(raw_src) : pos + words_segment_end(raw_src[pos:])
-		src := raw_src[pos:end]
-		first, last := pos == 0, end == len(raw_src)
-		src_pos := pos
-		pos = end
-		key := u64(0) // 0 = don't keep: an image's height changes when it loads, the live tail always does
-		if !(streaming && last) && !strings.contains(src, "![") {
-			seed := base_seed ~ (first ? 1 << 63 : 0) ~ u64(src_pos) * 0x9E3779B97F4A7C15
+	// Process remaining segments (from `vp_n` if culled, or from 0 if selecting / not culled).
+	walk_from := culled ? vp_n : 0
+	y: f32 = walk_from > 0 ? (slot.segs[walk_from - 1].y_off + slot.segs[walk_from - 1].h) : 0
+	for i in walk_from ..< n_segs {
+		sg := &slot.segs[i]
+		sg.y_off = y
+		first, last := i == 0, i == n_segs - 1
+		sy := start_y + y
+		if sg.h_valid && !sg.has_img && !(streaming && last) {
+			if culled && (sy > clip_bot || sy + sg.h < clip_top) {
+				y += sg.h
+				continue
+			}
+			if wi != nil && wi.seg_count < WORDS_MAX_SEGS {
+				wi.segs[wi.seg_count] = Words_Seg_Mark{run = wi.run_count, pos = sg.start}
+				wi.seg_count += 1
+			}
+			_ = words_layout_or_draw_whole(dl, raw_src[sg.start:sg.end], false, x, sy, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, first, nil, wide, doc_rtl_i8, sg.start)
+			y += sg.h
+			continue
+		}
+		src := raw_src[sg.start:sg.end]
+		key := u64(0)
+		if !(streaming && last) && !sg.has_img {
+			seed := seed_base ~ (first ? 1 << 63 : 0) ~ u64(sg.start) * 0x9E3779B97F4A7C15
 			key = xxhash.XXH3_64_with_seed(transmute([]u8)src, xxhash.XXH64_hash(seed)) | 1
 		}
 		e := &g_words_seg_h[key % WORDS_SEG_SLOTS]
 		known := key != 0 && e.key == key
-		if known && (dl == nil || (culled && (y > dl.clip.y + dl.clip.h || y + e.h < dl.clip.y))) {
+		if known && culled && (sy > clip_bot || sy + e.h < clip_top) {
+			sg.h = e.h
+			sg.h_valid = true
 			y += e.h
 			continue
 		}
-		seg_dl := dl
-		if culled && y > dl.clip.y + dl.clip.h {
-			seg_dl = nil // already past the bottom of the viewport: measure-only and cache height
-		}
-		if seg_dl != nil && wi != nil && wi.seg_count < WORDS_MAX_SEGS {
-			wi.segs[wi.seg_count] = Words_Seg_Mark{run = wi.run_count, pos = src_pos}
+		use_dl := (culled && sy > clip_bot) ? nil : dl
+		if use_dl != nil && wi != nil && wi.seg_count < WORDS_MAX_SEGS {
+			wi.segs[wi.seg_count] = Words_Seg_Mark{run = wi.run_count, pos = sg.start}
 			wi.seg_count += 1
 		}
-		h := words_layout_or_draw_whole(seg_dl, src, streaming && last, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, first, nil, wide, doc_rtl_i8, src_pos)
+		h := words_layout_or_draw_whole(use_dl, src, streaming && last, x, sy, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, first, nil, wide, doc_rtl_i8, sg.start)
 		if key != 0 do e^ = {key, h}
+		sg.h = h
+		sg.h_valid = !(streaming && last) && !sg.has_img
 		y += h
 	}
-	return y - start_y
+	for slot.valid_prefix_n < n_segs && slot.segs[slot.valid_prefix_n].h_valid && !slot.segs[slot.valid_prefix_n].has_img {
+		slot.valid_prefix_n += 1
+	}
+	slot.total_h = y
+	return y
 }
 
 @(private = "file")
@@ -284,4 +541,80 @@ test_words_segments_match_whole_layout :: proc(t: ^testing.T) {
 @(private = "file")
 words_layout_or_draw_whole_plain :: proc(dl: ^Draw_List, raw_src: string, streaming: bool, x, start_y, w: f32, sm: Size_Metrics, th: ^Theme, copied: bool, copy_lbl, copied_lbl: string, mx, my: f32, blocked: bool, wi: ^Words_Interact, sel: ^Words_Selection, wide: Words_Wide = {}) -> f32 {
 	return words_layout_or_draw_whole(dl, raw_src, streaming, x, start_y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, true, nil, wide)
+}
+
+@(test)
+test_words_segments_incremental_append_and_middle_edit :: proc(t: ^testing.T) {
+	th := theme_dark()
+	sm := size_metrics(.Default)
+	quads := make([]Quad, 8000)
+	defer delete(quads)
+
+	// Build a streaming document incrementally, notifying the segment cache via words_seg_note_append
+	// on every delta (including batches of multiple deltas between frames).
+	doc := strings.clone(SEG_DOC)
+	defer delete(doc)
+	for step in 0 ..< 24 {
+		old_ptr := rawptr(raw_data(doc))
+		old_len := len(doc)
+		next := strings.concatenate({doc, SEG_DOC})
+		words_seg_note_append(old_ptr, old_len, rawptr(raw_data(next)), len(next))
+		delete(doc)
+		doc = next
+
+		// Batch two deltas before drawing on every 3rd step to test multi-append between frames.
+		if step % 3 == 2 {
+			old_ptr2 := rawptr(raw_data(doc))
+			old_len2 := len(doc)
+			next2 := strings.concatenate({doc, SEG_DOC})
+			words_seg_note_append(old_ptr2, old_len2, rawptr(raw_data(next2)), len(next2))
+			delete(doc)
+			doc = next2
+		}
+
+		// Measure + culled draw at the tail while streaming must match whole layout.
+		whole_h := words_layout_or_draw_whole(nil, doc, true, 0, 0, 560, sm, &th, false, "", "", -1, -1, true)
+		inc_h := words_layout_or_draw_metal(nil, doc, true, 0, 0, 560, sm, &th, false, "", "", -1, -1, true)
+		testing.expectf(t, abs(inc_h - whole_h) < 0.05, "step %d measure mismatch: got %.2f want %.2f", step, inc_h, whole_h)
+
+		dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads)), clip = Rect{0, 0, 560, 420}}
+		draw_h := words_layout_or_draw_metal(&dl, doc, true, 0, -(whole_h - 400), 560, sm, &th, false, "Copy", "Copied", -1, -1, true)
+		testing.expectf(t, abs(draw_h - whole_h) < 0.05, "step %d draw mismatch: got %.2f want %.2f", step, draw_h, whole_h)
+	}
+
+	// Settling from streaming -> non-streaming must match whole layout and cache total_h cleanly.
+	whole_settled := words_layout_or_draw_whole(nil, doc, false, 0, 0, 560, sm, &th, false, "", "", -1, -1, true)
+	inc_settled_1 := words_layout_or_draw_metal(nil, doc, false, 0, 0, 560, sm, &th, false, "", "", -1, -1, true)
+	inc_settled_2 := words_layout_or_draw_metal(nil, doc, false, 0, 0, 560, sm, &th, false, "", "", -1, -1, true)
+	testing.expectf(t, abs(inc_settled_1 - whole_settled) < 0.05, "settled pass 1 mismatch: got %.2f want %.2f", inc_settled_1, whole_settled)
+	testing.expectf(t, abs(inc_settled_2 - whole_settled) < 0.05, "settled pass 2 mismatch: got %.2f want %.2f", inc_settled_2, whole_settled)
+
+	// Width change invalidates cached segment heights and matches whole layout at the new width.
+	whole_narrow := words_layout_or_draw_whole(nil, doc, false, 0, 0, 320, sm, &th, false, "", "", -1, -1, true)
+	inc_narrow := words_layout_or_draw_metal(nil, doc, false, 0, 0, 320, sm, &th, false, "", "", -1, -1, true)
+	testing.expectf(t, abs(inc_narrow - whole_narrow) < 0.05, "width change mismatch: got %.2f want %.2f", inc_narrow, whole_narrow)
+
+	// Middle edit (inserting extra paragraphs in the middle) must NOT reuse stale prefix heights.
+	mid := len(doc) / 2
+	edited := strings.concatenate({doc[:mid], "\n\n## Inserted section\n\nLine A\n\nLine B\n\nLine C\n\n", doc[mid:]})
+	defer delete(edited)
+	whole_edited := words_layout_or_draw_whole(nil, edited, false, 0, 0, 560, sm, &th, false, "", "", -1, -1, true)
+	inc_edited := words_layout_or_draw_metal(nil, edited, false, 0, 0, 560, sm, &th, false, "", "", -1, -1, true)
+	testing.expectf(t, abs(inc_edited - whole_edited) < 0.05, "middle edit mismatch: got %.2f want %.2f", inc_edited, whole_edited)
+	testing.expect(t, inc_edited > whole_settled + 20.0, "middle insertion visibly increased height")
+
+	// Same-length middle replacement in the exact same buffer (without changing head/tail) must invalidate via mid_fp / epoch.
+	same_len := make([]u8, len(doc))
+	defer delete(same_len)
+	copy(same_len, doc)
+	s_buf := string(same_len)
+	h_before := words_layout_or_draw_metal(nil, s_buf, false, 0, 0, 560, sm, &th, false, "", "", -1, -1, true)
+	// Turn a middle chunk into newlines to visibly increase height while preserving exact len, head, and tail.
+	m_start := len(same_len) / 2
+	for k in 0 ..< 24 {
+		same_len[m_start + k] = (k % 2 == 0) ? '\n' : 'a'
+	}
+	h_whole_after := words_layout_or_draw_whole(nil, s_buf, false, 0, 0, 560, sm, &th, false, "", "", -1, -1, true)
+	h_inc_after := words_layout_or_draw_metal(nil, s_buf, false, 0, 0, 560, sm, &th, false, "", "", -1, -1, true)
+	testing.expectf(t, abs(h_inc_after - h_whole_after) < 0.05, "in-place middle edit mismatch: got %.2f want %.2f (before %.2f)", h_inc_after, h_whole_after, h_before)
 }

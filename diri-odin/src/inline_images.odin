@@ -455,9 +455,12 @@ Composer_Inline :: struct {
 	hit_n:      int,
 	prev:       [16]Inline_Hit, // and last frame, for the pointer
 	prev_n:     int,
-	clip_plain: string, // the last copy out of the box, as it went to the clipboard
-	clip_rich:  string, // and with its tokens
-	last:       [dynamic]u8, // the text as the last sync left it: a deletion since then is found against it
+	clip_plain:   string, // the last copy out of the box, as it went to the clipboard
+	clip_rich:    string, // and with its tokens
+	last:         [dynamic]u8, // the text as the last sync left it (kept only when inline tokens are present)
+	last_hash:    u64,
+	last_len:     int,
+	last_has_tok: bool,
 }
 
 g_cinline: Composer_Inline
@@ -506,14 +509,34 @@ composer_inline_reset :: proc() {
 	g_cinline.hit_n = 0
 	g_cinline.prev_n = 0
 	clear(&g_cinline.last)
+	g_cinline.last_hash = 0
+	g_cinline.last_len = 0
+	g_cinline.last_has_tok = false
 }
 
 // The text as it is now is the reference for the next sync: an undo or redo, or a prompt loaded
 // back, put it there whole and it is kept exactly as it is.
 composer_inline_baseline :: proc(f: ^Text_Field) {
+	s := field_str(f)
+	has_tok := false
+	if ca := composer_text_analysis_for_field(f, s); ca != nil {
+		has_tok = ca.has_inline_tok
+	} else {
+		has_tok = inline_has_tok(s)
+	}
+	if !has_tok && len(g_cinline.entries) == 0 {
+		clear(&g_cinline.last)
+		g_cinline.last_hash = 0
+		g_cinline.last_len = 0
+		g_cinline.last_has_tok = false
+		return
+	}
 	if g_cinline.last == nil do g_cinline.last = make([dynamic]u8, 0, 256, ci_alloc())
 	clear(&g_cinline.last)
 	append(&g_cinline.last, ..field_bytes(f)[:f.len])
+	g_cinline.last_hash = 0 // baseline updated (e.g. undo/redo); next sync must still reconcile entries
+	g_cinline.last_len = len(s)
+	g_cinline.last_has_tok = has_tok
 }
 
 @(private = "file")
@@ -595,21 +618,61 @@ field_cut_bytes :: proc(f: ^Text_Field, p, n: int) {
 // Images with a place come first in the list, in text order, so "[Image N]" counts the same way.
 composer_inline_sync :: proc(app: ^App_State) {
 	f := &app.composer_field
-	defer composer_inline_baseline(f)
 	s := field_str(f)
+	ca := composer_text_analysis_for_field(f, s)
+	has_tok := ca != nil ? ca.has_inline_tok : inline_has_tok(s)
+
+	// Common fast path: no inline images in the draft now and none in the last sync -> skip O(N)
+	// copy into g_cinline.last completely.
+	if len(g_cinline.entries) == 0 && !g_cinline.last_has_tok && !has_tok {
+		if len(g_cinline.last) > 0 do clear(&g_cinline.last)
+		return
+	}
+
+	// If text is byte-for-byte unchanged since the last sync, skip redundant scanning & copying
+	// unless an entry's attachment was removed externally.
+	cur_h := u64(0)
+	if ca != nil {
+		if ca.hash == 0 do ca.hash = text_hash(s) | 1
+		cur_h = ca.hash
+	} else {
+		cur_h = text_hash(s) | 1
+	}
+	if g_cinline.last_hash != 0 && g_cinline.last_hash == cur_h && g_cinline.last_len == len(s) && g_cinline.last_has_tok == has_tok {
+		all_ok := true
+		for e in g_cinline.entries {
+			if !e.parked && ci_att_index(app, e.path) < 0 {
+				all_ok = false
+				break
+			}
+		}
+		if all_ok do return
+	}
+
+	defer {
+		composer_inline_baseline(f)
+		if g_cinline.last_has_tok || len(g_cinline.entries) > 0 {
+			s_end := field_str(f)
+			g_cinline.last_hash = text_hash(s_end) | 1
+			g_cinline.last_len = len(s_end)
+		}
+	}
 	// An edit since the last sync that only took text out, and took an image with it (Backspace,
 	// Delete, a word or selection deleted, cut): the two sides meet at the first byte that differs.
-	if prev := string(g_cinline.last[:]); len(s) < len(prev) && ci_tok_count(s) < ci_tok_count(prev) {
+	if prev := string(g_cinline.last[:]); g_cinline.last_has_tok && len(s) < len(prev) && ci_tok_count(s) < ci_tok_count(prev) {
 		p := 0
 		for p < len(s) && s[p] == prev[p] do p += 1
 		q := 0
 		for q < len(s) - p && s[len(s) - 1 - q] == prev[len(prev) - 1 - q] do q += 1
 		if p + q == len(s) {
+			old_len := f.len
 			inline_tidy_gap(f, p)
+			if f.len != old_len do composer_text_frame_invalidate()
 			s = field_str(f)
+			has_tok = inline_has_tok(s)
 		}
 	}
-	if len(g_cinline.entries) == 0 && !inline_has_tok(s) do return
+	if len(g_cinline.entries) == 0 && !has_tok do return
 	seen := make([dynamic]int, 0, 8, context.temp_allocator)
 	strip := make([dynamic]int, 0, 2, context.temp_allocator)
 	i := 0

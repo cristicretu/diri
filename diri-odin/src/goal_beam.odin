@@ -1,6 +1,7 @@
 package diri
 
 import "core:math"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 
@@ -53,11 +54,15 @@ goal_beam_find :: proc(text: string, from := 0) -> int {
 	n := len(GOAL_BEAM_WORD)
 	i := max(0, from)
 	for i + n <= len(text) {
-		if text[i] == '/' && (i == 0 || text[i - 1] <= ' ') && text[i:i + n] == GOAL_BEAM_WORD {
-			end := i + n
-			if end == len(text) || text[end] <= ' ' do return i
+		j := strings.index_byte(text[i:], '/')
+		if j < 0 do return -1
+		pos := i + j
+		if pos + n > len(text) do return -1
+		if (pos == 0 || text[pos - 1] <= ' ') && text[pos:pos + n] == GOAL_BEAM_WORD {
+			end := pos + n
+			if end == len(text) || text[end] <= ' ' do return pos
 		}
-		i += 1
+		i = pos + 1
 	}
 	return -1
 }
@@ -167,7 +172,15 @@ goal_beam_draw :: proc(dl: ^Draw_List, r: Rect, radius: f32, size: Goal_Beam_Siz
 
 // Called by the composer each frame it is drawn.
 goal_beam_frame :: proc(field: ^Text_Field) {
-	shown := field.marked_len == 0 && goal_beam_has_goal(field_str(field))
+	shown := false
+	if field.marked_len == 0 && field.len >= len(GOAL_BEAM_WORD) {
+		s := field_str(field)
+		if ca := composer_text_analysis_for_field(field, s); ca != nil {
+			shown = ca.has_goal
+		} else {
+			shown = goal_beam_has_goal(s)
+		}
+	}
 	goal_beam_step(&g_goal_beam, shown, f64(g_app.elapsed_sec), g_caret.now - g_caret.reset_at, g_caret.window_key, g_marks_still)
 }
 

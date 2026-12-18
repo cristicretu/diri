@@ -408,7 +408,13 @@ td_hash :: proc(b: []u8, h: u64) -> u64 {
 @(private = "file")
 td_composer_sig :: proc(app: ^App_State) -> u64 {
 	h := td_hash(app.thread_drafts.bound.buf[:app.thread_drafts.bound.len], 0)
-	h = td_hash(transmute([]u8)field_str(&app.composer_field), h)
+	txt := field_str(&app.composer_field)
+	if ca := composer_text_analysis_for_field(&app.composer_field, txt); ca != nil {
+		g := ca.text_gen
+		h = td_hash(([^]u8)(&g)[:size_of(g)], h)
+	} else {
+		h = td_hash(transmute([]u8)txt, h)
+	}
 	for a in app.composer_attachments do h = td_hash(transmute([]u8)a, h)
 	if td_has_chips(app) {
 		n := [?]u64{u64(g_cq.n), u64(uintptr(raw_data(g_cq.ser))), u64(g_paste_chips.n), g_ctx_chips.gen}
