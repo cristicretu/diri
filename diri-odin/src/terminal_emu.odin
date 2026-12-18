@@ -26,7 +26,6 @@ TERM_FLAG_WIDE_CONT  :: u16(1 << 10)
 TERM_FLAG_UL_CUSTOM  :: u16(1 << 11)
 
 TERM_SCROLLBACK_MAX    :: 2000
-TERM_MAX_HYPERLINKS    :: 256
 TERM_SYNC_TIMEOUT_SEC  :: 0.25
 MAX_TERM_SESSIONS      :: 256
 
@@ -1370,21 +1369,6 @@ term_percent_decode :: proc(s: string, out_buf: []u8) -> string {
 		i += 1
 	}
 	return string(out_buf[:n])
-}
-
-term_intern_hyperlink :: proc(ts: ^Term_Session, uri: string) -> u16 {
-	if len(uri) == 0 do return 0
-	for existing, idx in ts.hyperlinks {
-		if existing == uri do return u16(idx + 1)
-	}
-	if len(ts.hyperlinks) >= TERM_MAX_HYPERLINKS {
-		// Reuse last slot rather than growing unboundedly
-		delete(ts.hyperlinks[TERM_MAX_HYPERLINKS - 1])
-		ts.hyperlinks[TERM_MAX_HYPERLINKS - 1] = strings.clone(uri)
-		return u16(TERM_MAX_HYPERLINKS)
-	}
-	append(&ts.hyperlinks, strings.clone(uri))
-	return u16(len(ts.hyperlinks))
 }
 
 term_dispatch_osc :: proc(ts: ^Term_Session) {

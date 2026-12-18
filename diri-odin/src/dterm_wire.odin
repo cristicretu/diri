@@ -16,6 +16,9 @@ import "core:strings"
 
 DTERM_SNAP_MAGIC   :: "DTS2"
 DTERM_FRAME_HEADER :: 5
+// Builds before 2026-12-18 refuse a snapshot with more links than this. Saved files stay under it,
+// and an app that takes more says so when it attaches ("links").
+DTERM_LINKS_COMPAT :: 256
 DTERM_FRAME_MAX    :: 64 << 20
 
 Dterm_Frame :: enum u8 {
@@ -171,7 +174,7 @@ r_var :: #force_inline proc(r: ^Snap_R) -> u32 {
 // Cells: the count, then runs of equal attributes ([length][attributes]), then every character as
 // a varint (one byte for ASCII). A row of plain text is about one byte per cell.
 @(private = "file")
-w_cells :: proc(w: Snap_W, ts: ^Term_Session, cells: []Term_Cell) {
+w_cells :: proc(w: Snap_W, ts: ^Term_Session, cells: []Term_Cell, links: []u16) {
 	w_var(w, u32(len(cells)))
 	i := 0
 	for i < len(cells) {
@@ -185,7 +188,7 @@ w_cells :: proc(w: Snap_W, ts: ^Term_Session, cells: []Term_Cell) {
 		w_var(w, a.ul_color)
 		w_var(w, u32(a.flags))
 		append(w.b, u8(a.ul_style))
-		w_var(w, u32(c.link_id))
+		w_var(w, u32(term_link_remapped(links, c.link_id)))
 		i = j
 	}
 	for c in cells do w_var(w, u32(c.ch))
@@ -211,7 +214,7 @@ r_cells :: proc(r: ^Snap_R, ts: ^Term_Session, out: ^[dynamic]Term_Cell, max_cel
 		}
 		link := u16(r_var(r))
 		c := Term_Cell{style = term_style_intern(ts, a)}
-		c.link_id = min(link, TERM_MAX_HYPERLINKS)
+		c.link_id = link if int(link) <= len(ts.hyperlinks) else 0
 		c.wide_lead = a.flags & TERM_FLAG_WIDE_LEAD != 0
 		c.wide_cont = a.flags & TERM_FLAG_WIDE_CONT != 0
 		if run <= 0 || i + run > n {
@@ -228,7 +231,7 @@ r_cells :: proc(r: ^Snap_R, ts: ^Term_Session, out: ^[dynamic]Term_Cell, max_cel
 }
 
 @(private = "file")
-w_screen :: proc(w: Snap_W, ts: ^Term_Session, sc: ^Term_Screen) {
+w_screen :: proc(w: Snap_W, ts: ^Term_Session, sc: ^Term_Screen, links: []u16) {
 	w_int(w, sc.cols)
 	w_int(w, sc.rows)
 	w_int(w, sc.cur_x)
@@ -243,7 +246,7 @@ w_screen :: proc(w: Snap_W, ts: ^Term_Session, sc: ^Term_Screen) {
 	w_u32(w, sc.saved_ul_col)
 	w_u32(w, u32(sc.saved_flags))
 	w_u8(w, u8(sc.saved_ul_sty))
-	w_cells(w, ts, sc.cells[:])
+	w_cells(w, ts, sc.cells[:], links)
 }
 
 @(private = "file")
@@ -279,7 +282,9 @@ r_screen :: proc(r: ^Snap_R, ts: ^Term_Session, sc: ^Term_Screen) {
 	}
 }
 
-dterm_snapshot_encode :: proc(ts: ^Term_Session, out: ^[dynamic]u8) {
+// `max_links`: the most links the reader takes; past it the ones furthest back become plain text.
+dterm_snapshot_encode :: proc(ts: ^Term_Session, out: ^[dynamic]u8, max_links := DTERM_LINKS_COMPAT) {
+	links := term_links_remap(ts, max_links)
 	w := Snap_W{b = out}
 	append(out, ..transmute([]u8)string(DTERM_SNAP_MAGIC))
 	w_bool(w, ts.use_alt)
@@ -301,7 +306,7 @@ dterm_snapshot_encode :: proc(ts: ^Term_Session, out: ^[dynamic]u8) {
 	w_u32(w, ts.pen_ul_color)
 	w_u32(w, u32(ts.pen_flags))
 	w_u8(w, u8(ts.pen_ul_style))
-	w_u32(w, u32(ts.active_link_id))
+	w_u32(w, u32(term_link_remapped(links, ts.active_link_id)))
 	w_u32(w, u32(ts.last_printed_rune))
 	for i in 0 ..< len(ts.tab_stops) do w_bool(w, ts.tab_stops[i])
 	// parser state: an upgrade can land in the middle of an escape sequence
@@ -319,12 +324,14 @@ dterm_snapshot_encode :: proc(ts: ^Term_Session, out: ^[dynamic]u8) {
 	w_bool(w, ts.has_osc_progress)
 	w_u8(w, u8(ts.osc133_state))
 	w_int(w, ts.osc133_exit_code)
-	w_u32(w, u32(len(ts.hyperlinks)))
-	for h in ts.hyperlinks do w_bytes(w, transmute([]u8)h)
-	w_screen(w, ts, &ts.primary)
-	w_screen(w, ts, &ts.alt)
+	nl := u32(0)
+	for id in links do if id != 0 do nl += 1
+	w_u32(w, nl)
+	for h, i in ts.hyperlinks do if links[i + 1] != 0 do w_bytes(w, transmute([]u8)h)
+	w_screen(w, ts, &ts.primary, links)
+	w_screen(w, ts, &ts.alt, links)
 	w_u32(w, u32(len(ts.sb_lines)))
-	for &line in ts.sb_lines do w_cells(w, ts, line[:])
+	for &line in ts.sb_lines do w_cells(w, ts, line[:], links)
 }
 
 // Resets the parts of `ts` a snapshot describes and fills them from `data`. The session's PTY
@@ -428,7 +435,7 @@ dterm_snapshot_apply :: proc(ts: ^Term_Session, data: []u8) -> bool {
 dterm_snapshots_equal :: proc(a, b: ^Term_Session) -> bool {
 	x := make([dynamic]u8, 0, 4096, context.temp_allocator)
 	y := make([dynamic]u8, 0, 4096, context.temp_allocator)
-	dterm_snapshot_encode(a, &x)
-	dterm_snapshot_encode(b, &y)
+	dterm_snapshot_encode(a, &x, TERM_MAX_HYPERLINKS)
+	dterm_snapshot_encode(b, &y, TERM_MAX_HYPERLINKS)
 	return string(x[:]) == string(y[:])
 }
