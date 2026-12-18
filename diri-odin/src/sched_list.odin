@@ -1,5 +1,6 @@
 package diri
 
+import "core:fmt"
 import "core:slice"
 import "core:strings"
 
@@ -86,8 +87,48 @@ sched_list_draw :: proc(dl: ^Draw_List, app: ^App_State, x, y0, w: f32, vp: Rect
 	loc := app.locale
 	if !u.loaded do return
 	if len(u.list) == 0 {
-		draw_text_ellipsized(dl, sched_tr(loc, .Empty), x, Rect{x, y0, w, 24}, w, 13.5, th.text_secondary, .Regular)
-		return 24, false
+		n := len(SCHED_TEMPLATES)
+		l.sel = clamp(l.sel, 0, n - 1)
+		top := y0 + SCHED_SECTION_H
+		h = SCHED_SECTION_H + f32(n) * SCHED_ROW_H
+		draw_text_ellipsized(dl, sched_tr(loc, .Templates), x + 2, Rect{x, y0, w, 20}, w, 12.5, th.text_secondary, .Regular)
+		ff_card(dl, Rect{x, top, w, f32(n) * SCHED_ROW_H}, th)
+
+		hot := -1
+		if l.keys do hot = l.sel
+		else if live && rect_contains(vp, mx, my) {
+			for k in 0 ..< n do if rect_contains(Rect{x, top + f32(k) * SCHED_ROW_H, w, SCHED_ROW_H - 1}, mx, my) do hot = k
+		}
+		fh := sched_hover_frame(Rect{x, hot >= 0 ? SCHED_SECTION_H + f32(hot) * SCHED_ROW_H : 0, w, SCHED_ROW_H}, hot >= 0, y0, dt, &anim)
+		draw_fluid_hover(dl, &fh, th.hover_fill, FF_CARD_RADIUS - 4)
+
+		wide := w >= 500
+		for tpl, k in SCHED_TEMPLATES {
+			r := Rect{x, top + f32(k) * SCHED_ROW_H, w, SCHED_ROW_H}
+			if r.y > vp.y + vp.h || r.y + r.h < vp.y do continue
+			sched_hit(.Template, r, k)
+			if k > 0 do ff_card_divider(dl, r, r.y, &fh, th)
+
+			chev_x := r.x + r.w - FF_CARD_PAD - 4
+			draw_ui_icon(dl, .Chevron_Right, chev_x, r.y + r.h * 0.5, 12, k == hot ? th.text : th.text_muted)
+
+			tx := r.x + FF_CARD_PAD
+			rx := chev_x - 16
+			right := sched_rule_words(tpl.rule, now, SCHED_LOCAL_ZONE, loc)
+			sub := len(tpl.gate_script) > 0 ? fmt.tprintf("%s · %s", tpl.summary, sched_tr(loc, .Gate_Script)) : tpl.summary
+			sub_w := rx - tx - 6
+			if wide && len(right) > 0 {
+				rw := min(measure_text(right, 12.5, .Regular), (rx - tx) * 0.45)
+				draw_text_ellipsized(dl, right, rx - rw, r, rw + 1, 12.5, th.text_secondary, .Regular)
+				sub_w -= rw + 10
+				rx -= rw + 10
+			}
+			tw := max(0, rx - tx - 6)
+			draw_text_ellipsized(dl, tpl.name, tx, Rect{tx, r.y + 11, tw, 20}, tw, 13.5, th.text, .Medium)
+			sub_w = max(0, wide ? min(sub_w, tw) : sub_w)
+			draw_text_ellipsized(dl, sub, tx, Rect{tx, r.y + 31, sub_w, 18}, sub_w, 12.5, th.text_muted, .Regular)
+		}
+		return
 	}
 	order, active := sched_list_order()
 	n := len(order)
@@ -127,14 +168,23 @@ sched_list_draw :: proc(dl: ^Draw_List, app: ^App_State, x, y0, w: f32, vp: Rect
 		sched_hit(.Switch, rect_inset(sw, -7), si)
 
 		last, failed := sched_last_run_words(s, now, loc)
+		gate_skip := len(s.runs) > 0 && s.runs[0].state == .Skipped && s.runs[0].gate_skipped
 		right := ""
 		switch {
 		case len(s.runs) > 0 && s.runs[0].state == .Running: right = last
+		case !s.paused && gate_skip: right = last
 		case !s.paused: right = sched_cap(sched_when_words(s.next_due, now, SCHED_LOCAL_ZONE, loc))
 		case len(s.note) > 0: right = sched_note_words(s, loc)
 		case: right = last
 		}
 		sub := sched_rule_words(s.rule, now, SCHED_LOCAL_ZONE, loc)
+		if !s.paused && gate_skip {
+			if next_s := sched_when_words(s.next_due, now, SCHED_LOCAL_ZONE, loc); len(next_s) > 0 {
+				sub = fmt.tprintf("%s · %s", sub, sched_trf(loc, .Next_Is, next_s))
+			}
+		} else if len(s.gate_script) > 0 {
+			sub = fmt.tprintf("%s · %s", sub, sched_tr(loc, .Gate_Script))
+		}
 		tx := r.x + FF_CARD_PAD
 		rx := sw.x - 16
 		sub_w := rx - tx - 6 // the whole second line, unless the time shares it
@@ -166,7 +216,21 @@ sched_list_key :: proc(app: ^App_State, key: Key_Code) -> bool {
 	l, u := &g_sched_list, &g_sched_ui
 	order, active := sched_list_order()
 	n := len(order)
-	if n == 0 do return false
+	if n == 0 {
+		tn := len(SCHED_TEMPLATES)
+		#partial switch key {
+		case .Down: l.sel = l.keys ? min(tn - 1, l.sel + 1) : 0
+		case .Up:   l.sel = l.keys ? max(0, l.sel - 1) : tn - 1
+		case .Home: l.sel = 0
+		case .End:  l.sel = tn - 1
+		case .Enter:
+			if l.keys do sched_ed_begin_template(app, l.sel)
+			return true
+		case: return false
+		}
+		l.keys = true
+		return true
+	}
 	#partial switch key {
 	case .Down: l.sel = l.keys ? min(n - 1, l.sel + 1) : 0
 	case .Up:   l.sel = l.keys ? max(0, l.sel - 1) : n - 1

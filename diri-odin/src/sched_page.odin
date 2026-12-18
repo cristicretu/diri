@@ -26,6 +26,7 @@ Sched_Act :: enum u8 {
 	None,
 	New,
 	Row,
+	Template, // arg = index into SCHED_TEMPLATES
 	Switch,
 	Back,
 	Edit,
@@ -370,13 +371,15 @@ detail_draw :: proc(dl: ^Draw_List, app: ^App_State, si: int, x, y0, w: f32, vp:
 	// When, where and who
 	ROW :: f32(42)
 	has_args := len(s.extra_args) > 0
-	keys: [5]Sched_Str = {.When, .Next_Run, .Project, .Agent, .Arguments}
-	vals: [5]string = {
+	has_gate := len(s.gate_script) > 0
+	keys: [6]Sched_Str = {.When, .Next_Run, .Project, .Agent, .Arguments, .Gate_Script}
+	vals: [6]string = {
 		sched_rule_words(s.rule, now, SCHED_LOCAL_ZONE, loc),
 		s.next_due > 0 ? sched_cap(sched_when_words(s.next_due, now, SCHED_LOCAL_ZONE, loc)) : sched_tr(loc, .None),
 		sched_project_words(app, s.group_idx, s.cwd, s.host),
 		sched_agent_words(s.model_id, s.effort),
 		s.extra_args,
+		has_gate ? fmt.tprintf("%s · %d s", s.gate_script, sched_gate_timeout_clamp(s.gate_timeout_s)) : "",
 	}
 	msg, help := "", ""
 	busy := false
@@ -387,23 +390,26 @@ detail_draw :: proc(dl: ^Draw_List, app: ^App_State, si: int, x, y0, w: f32, vp:
 	msg_lines: [8]Wrapped_Line
 	msg_n := len(msg) > 0 ? wrap_text_lines(msg, msg_w, 12.5, .Regular, msg_lines[:]) : 0
 	wake_h := HAS_WAKE ? ROW + (msg_n > 0 ? f32(msg_n) * 18 + 10 : 0) : 0
-	rows := (s.paused ? 3 : 4) + (has_args ? 1 : 0)
+	rows := (s.paused ? 3 : 4) + (has_args ? 1 : 0) + (has_gate ? 1 : 0)
 	card := Rect{x, y, w, f32(rows) * ROW + wake_h}
 	ff_card(dl, card, th)
 	for k, i in keys {
 		if k == .Next_Run && s.paused do continue
 		if k == .Arguments && !has_args do continue
+		if k == .Gate_Script && !has_gate do continue
 		r := Rect{x, y, w, ROW}
 		if i > 0 do ff_card_divider(dl, card, y, nil, th)
 		kw := measure_text(sched_tr(loc, k), 13, .Regular)
 		draw_text_centered_y(dl, sched_tr(loc, k), x + FF_CARD_PAD, r, 13, th.text_secondary, .Regular)
 		avail := w - FF_CARD_PAD * 2 - kw - 20
-		vw := measure_text(vals[i], 13, .Regular)
+		val_pt: f32 = k == .Gate_Script ? 12.5 : 13
+		val_style: Font_Style = k == .Gate_Script ? .Mono : .Regular
+		vw := measure_text(vals[i], val_pt, val_style)
 		if vw > avail {
-			draw_text_ellipsized(dl, vals[i], x + w - FF_CARD_PAD - avail, r, avail, 13, th.text, .Regular)
+			draw_text_ellipsized(dl, vals[i], x + w - FF_CARD_PAD - avail, r, avail, val_pt, th.text, val_style)
 			tip(r, vals[i], "", 130 + i, !live)
 		} else {
-			draw_text_centered_y(dl, vals[i], x + w - FF_CARD_PAD - vw, r, 13, th.text, .Regular)
+			draw_text_centered_y(dl, vals[i], x + w - FF_CARD_PAD - vw, r, val_pt, th.text, val_style)
 		}
 		y += ROW
 	}
@@ -596,6 +602,8 @@ act :: proc(app: ^App_State, h: Sched_Hit) {
 		sched_ed_begin(app, nil)
 	case .Row:
 		if h.arg < len(u.list) do sched_page_open(app, .Detail, u.list[h.arg].id)
+	case .Template:
+		sched_ed_begin_template(app, h.arg)
 	case .Switch:
 		sched_list_toggle(app, h.arg)
 	case .Back:

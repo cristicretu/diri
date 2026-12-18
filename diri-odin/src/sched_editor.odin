@@ -26,6 +26,44 @@ Ed_Focus :: enum u8 {
 	Unit,
 	Date,
 	Time,
+	Gate_Script,
+	Gate_Timeout,
+}
+
+Sched_Template :: struct {
+	name:           string,
+	summary:        string,
+	prompt:         string,
+	rule:           Sched_Rule,
+	gate_script:    string,
+	gate_timeout_s: int,
+}
+
+SCHED_TEMPLATES := [3]Sched_Template{
+	{
+		name           = "Morning PR triage",
+		summary        = "Review open pull requests and flag blockers",
+		prompt         = "Review open pull requests in this repository. Summarize what changed, flag failing checks or merge blockers, and list the PRs that need attention first.",
+		rule           = Sched_Rule{kind = .Weekly, days = SCHED_WEEKDAYS, minute = 9 * 60},
+		gate_script    = "gh pr list --state open --json number --jq 'length > 0' | grep -q true",
+		gate_timeout_s = 15,
+	},
+	{
+		name           = "CI flake check",
+		summary        = "Investigate failing checks on main",
+		prompt         = "Inspect recent failed CI runs on main. Separate flaky failures from real regressions, fix any clear flakes, and report what remains broken.",
+		rule           = Sched_Rule{kind = .Interval, every_min = 120},
+		gate_script    = "gh run list --branch main --status failure --limit 1 --json databaseId --jq 'length > 0' | grep -q true",
+		gate_timeout_s = 15,
+	},
+	{
+		name           = "Weekly dependency audit",
+		summary        = "Check outdated packages and security advisories",
+		prompt         = "Audit project dependencies for outdated versions and known security advisories. Group updates by risk and summarize any breaking changes before opening a PR.",
+		rule           = Sched_Rule{kind = .Weekly, days = 1 << 1, minute = 10 * 60},
+		gate_script    = "",
+		gate_timeout_s = 15,
+	},
 }
 
 Ed_Repeat :: enum u8 {
@@ -64,25 +102,30 @@ Sched_Ed :: struct {
 	arena:      virtual.Arena, // the texts below, until the next one is opened
 	arena_ok:   bool,
 
-	name:       Text_Field,
-	prompt:     Text_Field,
-	args_f:     Text_Field,
-	every_f:    Text_Field,
-	date_f:     Text_Field,
-	time_f:     Text_Field,
-	group:      int,
-	model:      [160]u8,
-	model_len:  int,
-	effort:     Effort_Level,
-	sub_pick:   string, // the agent's own model being taken (frame memory)
-	tm:         Ed_Time,
+	name:           Text_Field,
+	prompt:         Text_Field,
+	args_f:         Text_Field,
+	every_f:        Text_Field,
+	date_f:         Text_Field,
+	time_f:         Text_Field,
+	gate_f:         Text_Field,
+	gate_timeout_f: Text_Field,
+	gate_timeout_s: int,
+	group:          int,
+	model:          [160]u8,
+	model_len:      int,
+	effort:         Effort_Level,
+	sub_pick:       string, // the agent's own model being taken (frame memory)
+	tm:             Ed_Time,
 
-	was_name:   string,
-	was_prompt: string,
-	was_model:  string,
-	was_effort: Effort_Level,
-	was_args:   string,
-	was_cwd:    string,
+	was_name:           string,
+	was_prompt:         string,
+	was_model:          string,
+	was_effort:         Effort_Level,
+	was_args:           string,
+	was_gate_script:    string,
+	was_gate_timeout_s: int,
+	was_cwd:            string,
 	was_host:   string,
 	was_group:  int,
 	was_tm:     Ed_Time,
@@ -164,11 +207,13 @@ sched_ed_begin :: proc(app: ^App_State, s: ^Sched_C) {
 		al := virtual.arena_allocator(&e.arena)
 		gen, arena := e.gen + 1, e.arena
 		now := diri_now_unix()
-		// Not `e^ = {}` with a literal: six text fields are a lot of stack.
+		// Not `e^ = {}` with a literal: text fields are a lot of stack.
 		e.name.len, e.prompt.len, e.args_f.len, e.every_f.len, e.date_f.len, e.time_f.len = 0, 0, 0, 0, 0, 0
+		e.gate_f.len, e.gate_timeout_f.len = 0, 0
 		e.arena, e.gen = arena, gen
 		e.open, e.confirm, e.has_err, e.keys, e.pop, e.drag = true, false, false, false, .None, .None
-		e.was_name, e.was_prompt, e.was_args, e.was_host, e.was_cwd = "", "", "", "", ""
+		e.was_name, e.was_prompt, e.was_args, e.was_gate_script, e.was_host, e.was_cwd = "", "", "", "", "", ""
+		e.was_gate_timeout_s = SCHED_GATE_TIMEOUT_DEFAULT
 		e.was_effort = .Default
 		e.paused = false
 		if s != nil {
@@ -178,6 +223,8 @@ sched_ed_begin :: proc(app: ^App_State, s: ^Sched_C) {
 			e.was_model = strings.clone(s.model_id, al)
 			e.was_effort = s.effort
 			e.was_args = strings.clone(s.extra_args, al)
+			e.was_gate_script = strings.clone(s.gate_script, al)
+			e.was_gate_timeout_s = sched_gate_timeout_clamp(s.gate_timeout_s)
 			e.was_cwd = strings.clone(s.cwd, al)
 			e.was_host = strings.clone(s.host, al)
 			e.was_group = s.group_idx
@@ -195,6 +242,9 @@ sched_ed_begin :: proc(app: ^App_State, s: ^Sched_C) {
 		put_field(&e.name, e.was_name)
 		put_field(&e.prompt, e.was_prompt)
 		put_field(&e.args_f, e.was_args)
+		put_field(&e.gate_f, e.was_gate_script)
+		e.gate_timeout_s = e.was_gate_timeout_s
+		put_field(&e.gate_timeout_f, fmt.tprintf("%d", e.gate_timeout_s))
 		e.model_len = set_buf(e.model[:], e.was_model)
 		e.effort = e.was_effort
 		e.group = e.was_group
@@ -207,6 +257,58 @@ sched_ed_begin :: proc(app: ^App_State, s: ^Sched_C) {
 	sched_page_open(app, .Edit, "")
 	g_sched_ui.page_id_len = set_buf(g_sched_ui.page_id[:], ed_id())
 	e.reveal = s == nil
+}
+
+// Opens a new schedule pre-filled from one of the starter templates so it can be edited or saved in one click.
+sched_ed_begin_template :: proc(app: ^App_State, idx: int) {
+	if idx < 0 || idx >= len(SCHED_TEMPLATES) do return
+	tpl := SCHED_TEMPLATES[idx]
+	e := &g_sched_ed
+	if !sched_ed_dirty() {
+		if !e.arena_ok {
+			if virtual.arena_init_growing(&e.arena) != nil do return
+			e.arena_ok = true
+		}
+		free_all(virtual.arena_allocator(&e.arena))
+		al := virtual.arena_allocator(&e.arena)
+		gen, arena := e.gen + 1, e.arena
+		now := diri_now_unix()
+		e.name.len, e.prompt.len, e.args_f.len, e.every_f.len, e.date_f.len, e.time_f.len = 0, 0, 0, 0, 0, 0
+		e.gate_f.len, e.gate_timeout_f.len = 0, 0
+		e.arena, e.gen = arena, gen
+		e.open, e.confirm, e.has_err, e.keys, e.pop, e.drag = true, false, false, false, .None, .None
+		e.id_len = 0
+		cur_spec := model_current(app)
+		e.was_name = strings.clone(tpl.name, al)
+		e.was_prompt = strings.clone(tpl.prompt, al)
+		e.was_model = strings.clone(cur_spec.id, al)
+		e.was_effort = effort_for_spec(cur_spec)
+		e.was_args = ""
+		e.was_gate_script = strings.clone(tpl.gate_script, al)
+		e.was_gate_timeout_s = sched_gate_timeout_clamp(tpl.gate_timeout_s)
+		e.was_cwd, e.was_host = "", ""
+		e.was_group = g_sched_ui.from_group >= 0 && g_sched_ui.from_group < app.group_count ? g_sched_ui.from_group : -1
+		e.rule = tpl.rule
+		e.paused = false
+		e.prompt.ext = make([]u8, max(64 << 10, len(e.was_prompt) * 2), al)
+		put_field(&e.name, e.was_name)
+		put_field(&e.prompt, e.was_prompt)
+		put_field(&e.args_f, "")
+		put_field(&e.gate_f, e.was_gate_script)
+		e.gate_timeout_s = e.was_gate_timeout_s
+		put_field(&e.gate_timeout_f, fmt.tprintf("%d", e.gate_timeout_s))
+		e.model_len = set_buf(e.model[:], e.was_model)
+		e.effort = e.was_effort
+		e.group = e.was_group
+		e.tm = sched_ed_time_of(e.rule, now, SCHED_LOCAL_ZONE)
+		e.was_tm = e.tm
+		e.day_at = sched_weekday(e.tm.day)
+		write_times(app.locale)
+		e.focus = .Prompt
+	}
+	sched_page_open(app, .Edit, "")
+	g_sched_ui.page_id_len = set_buf(g_sched_ui.page_id[:], ed_id())
+	e.reveal = false
 }
 
 @(private = "file")
@@ -226,7 +328,9 @@ sched_ed_dirty :: proc() -> bool {
 	if !e.open do return false
 	return field_str(&e.name) != e.was_name || field_str(&e.prompt) != e.was_prompt || e.tm != e.was_tm ||
 		e.group != e.was_group || string(e.model[:e.model_len]) != e.was_model ||
-		e.effort != e.was_effort || strings.trim_space(field_str(&e.args_f)) != e.was_args
+		e.effort != e.was_effort || strings.trim_space(field_str(&e.args_f)) != e.was_args ||
+		strings.trim_space(field_str(&e.gate_f)) != e.was_gate_script ||
+		e.gate_timeout_s != e.was_gate_timeout_s
 }
 
 // The page went away: an untouched form is dropped, a changed one waits.
@@ -235,6 +339,7 @@ sched_ed_leave :: proc() {
 	if !e.open do return
 	e.pop, e.drag, e.confirm, e.projects = .None, .None, false, false
 	e.name.marked_len, e.prompt.marked_len, e.args_f.marked_len = 0, 0, 0
+	e.gate_f.marked_len, e.gate_timeout_f.marked_len = 0, 0
 	if !sched_ed_dirty() do e.open = false
 }
 
@@ -299,6 +404,9 @@ typed_error :: proc(loc: Locale) -> (Sched_Str, bool) {
 	if shows(.Date) do if _, ok := ff_parse_date(field_str(&e.date_f), now_local().day, loc); !ok do return .Bad_Date, true
 	if shows(.Time) do if _, ok := ff_parse_time(field_str(&e.time_f)); !ok do return .Bad_Time, true
 	if shows(.Every) do if _, ok := strconv.parse_int(field_str(&e.every_f), 10); !ok do return .Need_Every, true
+	if ts := strings.trim_space(field_str(&e.gate_timeout_f)); len(ts) > 0 {
+		if v, ok := strconv.parse_int(ts, 10); !ok || v < SCHED_GATE_TIMEOUT_MIN || v > SCHED_GATE_TIMEOUT_MAX do return .Bad_Gate_Timeout, true
+	}
 	return .None, false
 }
 
@@ -308,8 +416,10 @@ sched_ed_line :: proc(app: ^App_State, rule: Sched_Rule, id: string, create: boo
 	e := &g_sched_ed
 	name, prompt, model := field_str(&e.name), field_str(&e.prompt), string(e.model[:e.model_len])
 	extra_args := strings.trim_space(field_str(&e.args_f))
+	gate_script := strings.trim_space(field_str(&e.gate_f))
+	gate_timeout_s := sched_gate_timeout_clamp(e.gate_timeout_s)
 	cwd := ed_cwd(app)
-	if create do return sched_create_line(id, name, prompt, rule, model, cwd, e.group, effort = e.effort, extra_args = extra_args)
+	if create do return sched_create_line(id, name, prompt, rule, model, cwd, e.group, effort = e.effort, extra_args = extra_args, gate_script = gate_script, gate_timeout_s = gate_timeout_s)
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":"sched_upsert","schedule":{"id":`)
 	json_write_str(&sb, id)
@@ -320,6 +430,8 @@ sched_ed_line :: proc(app: ^App_State, rule: Sched_Rule, id: string, create: boo
 	if model != e.was_model {strings.write_string(&sb, `,"model_id":`); json_write_str(&sb, model); n += 1}
 	if e.effort != e.was_effort {strings.write_string(&sb, `,"effort":`); json_write_str(&sb, effort_wire(e.effort)); n += 1}
 	if extra_args != e.was_args {strings.write_string(&sb, `,"extra_args":`); json_write_str(&sb, extra_args); n += 1}
+	if gate_script != e.was_gate_script {strings.write_string(&sb, `,"gate_script":`); json_write_str(&sb, gate_script); n += 1}
+	if gate_timeout_s != e.was_gate_timeout_s {fmt.sbprintf(&sb, `,"gate_timeout_s":%d`, gate_timeout_s); n += 1}
 	if e.group != e.was_group {
 		fmt.sbprintf(&sb, `,"group_idx":%d,"cwd":`, e.group)
 		json_write_str(&sb, cwd)
@@ -392,6 +504,8 @@ sched_ed_save :: proc(app: ^App_State) -> bool {
 		s.model_id = strings.clone(string(e.model[:e.model_len]), al)
 		s.effort = e.effort
 		s.extra_args = strings.clone(strings.trim_space(field_str(&e.args_f)), al)
+		s.gate_script = strings.clone(strings.trim_space(field_str(&e.gate_f)), al)
+		s.gate_timeout_s = sched_gate_timeout_clamp(e.gate_timeout_s)
 		if create || e.group != e.was_group {
 			s.cwd = strings.clone(ed_cwd(app), al)
 			s.host = ""
@@ -411,19 +525,21 @@ sched_ed_save :: proc(app: ^App_State) -> bool {
 // ── Focus and popups ────────────────────────────────────────────────────────
 
 sched_ed_is_text :: proc(f: Ed_Focus) -> bool {
-	return f == .Name || f == .Prompt || f == .Arguments || f == .Every || f == .Date || f == .Time
+	return f == .Name || f == .Prompt || f == .Arguments || f == .Every || f == .Date || f == .Time || f == .Gate_Script || f == .Gate_Timeout
 }
 
 @(private = "file")
 field_for :: proc(f: Ed_Focus) -> ^Text_Field {
 	e := &g_sched_ed
 	#partial switch f {
-	case .Name:      return &e.name
-	case .Prompt:    return &e.prompt
-	case .Arguments: return &e.args_f
-	case .Every:     return &e.every_f
-	case .Date:      return &e.date_f
-	case .Time:      return &e.time_f
+	case .Name:         return &e.name
+	case .Prompt:       return &e.prompt
+	case .Arguments:    return &e.args_f
+	case .Every:        return &e.every_f
+	case .Date:         return &e.date_f
+	case .Time:         return &e.time_f
+	case .Gate_Script:  return &e.gate_f
+	case .Gate_Timeout: return &e.gate_timeout_f
 	}
 	return nil
 }
@@ -446,6 +562,10 @@ focus :: proc(to: Ed_Focus) {
 	if e.focus == to do return
 	if f := field_for(e.focus); f != nil do f.marked_len = 0
 	if e.focus == .Date || e.focus == .Time || e.focus == .Every do write_times(g_app.locale)
+	if e.focus == .Gate_Timeout {
+		e.gate_timeout_s = sched_gate_timeout_clamp(e.gate_timeout_s)
+		put_field(&e.gate_timeout_f, fmt.tprintf("%d", e.gate_timeout_s))
+	}
 	e.focus = to
 	if to != .Prompt {
 		if f := field_for(to); f != nil do field_select_all(f) // the next thing typed replaces it
@@ -588,6 +708,10 @@ typed :: proc(app: ^App_State) {
 	#partial switch e.focus {
 	case .Every:
 		if v, ok := strconv.parse_int(field_str(&e.every_f), 10); ok do e.tm.every = clamp(v, 0, 99999)
+	case .Gate_Timeout:
+		if v, ok := strconv.parse_int(strings.trim_space(field_str(&e.gate_timeout_f)), 10); ok {
+			e.gate_timeout_s = clamp(v, SCHED_GATE_TIMEOUT_MIN, SCHED_GATE_TIMEOUT_MAX)
+		}
 	case .Date:
 		if e.pop != .Date do pop_open(app, .Date)
 		e.cal.keys = false
@@ -627,9 +751,10 @@ sched_ed_text :: proc(app: ^App_State, ev_in: Event) {
 	}
 	f := field_for(e.focus)
 	if f == nil do return
-	if e.focus == .Every && ev.kind == .Text {
+	if (e.focus == .Every || e.focus == .Gate_Timeout) && ev.kind == .Text {
 		for c in ev.text[:ev.text_len] do if c < '0' || c > '9' do return
-		if _, _, sel := field_sel_range(f); !sel && f.len >= 4 do return
+		max_digits := e.focus == .Gate_Timeout ? 3 : 4
+		if _, _, sel := field_sel_range(f); !sel && f.len >= max_digits do return
 	}
 	e.confirm = false
 	if field_handle_event(f, ev) && ev.kind == .Text do typed(app)
@@ -826,6 +951,7 @@ sched_ed_wheel :: proc(ev: Event) -> bool {
 index_at :: proc(f: Ed_Focus, x, y: f32) -> int {
 	e := &g_sched_ed
 	if f == .Prompt do return ff_area_index(&e.prompt, rect_inset(e.ctl[.Prompt], 14), x, y)
+	if f == .Gate_Script do return ff_text_index(field_str(field_for(f)), x - e.text_x[f], 12.5, .Mono)
 	return ff_text_index(field_str(field_for(f)), x - e.text_x[f], 13.5)
 }
 
@@ -909,7 +1035,7 @@ sched_ed_press :: proc(app: ^App_State, ev: Event) -> bool {
 		lo, hi := text_unit_range(field_str(tf), at, clicks) // edit_commands.odin
 		tf.sel_anchor, tf.cursor, tf.cursor_active = lo, hi, true
 	case ev.mods & MOD_SHIFT != 0: field_move_cursor(tf, at, true)
-	case (f == .Date || f == .Time || f == .Every) && fresh: // a first click selects it all: typing replaces it
+	case (f == .Date || f == .Time || f == .Every || f == .Gate_Timeout) && fresh: // a first click selects it all: typing replaces it
 	case:
 		field_move_cursor(tf, at, false)
 		e.drag, e.anchor = f, at
@@ -1042,7 +1168,27 @@ sched_ed_draw :: proc(dl: ^Draw_List, app: ^App_State, x, y0, w: f32, vp: Rect, 
 		}
 		y += ROW
 	}
-	y += 14
+	y += 20
+
+	// Optional local pre-run check + compact timeout
+	tw: f32 = w < 360 ? 68 : 72
+	gap: f32 = 10
+	gw := max(f32(120), w - tw - gap)
+	label(dl, sched_tr(loc, .Gate_Script), x, y, gw, th)
+	label(dl, sched_tr(loc, .Gate_Timeout), x + gw + gap, y, tw, th)
+	y += 26
+	gr := Rect{x, y, gw, 36}
+	e.ctl[.Gate_Script] = gr
+	sched_hit(.Field, gr, int(Ed_Focus.Gate_Script))
+	ff_field_box(dl, gr, e.focus == .Gate_Script && kb, live && rect_contains(gr, mx, my), th)
+	e.text_x[.Gate_Script] = ff_line_draw(dl, Rect{gr.x + 14, gr.y, gr.w - 28, gr.h}, &e.gate_f, sched_tr(loc, .Gate_Hint), e.focus == .Gate_Script && kb, th, &ime, 12.5, .Mono)
+	tr := Rect{x + gw + gap, y, tw, 36}
+	e.ctl[.Gate_Timeout] = tr
+	sched_hit(.Field, tr, int(Ed_Focus.Gate_Timeout))
+	ff_field_box(dl, tr, e.focus == .Gate_Timeout && kb, live && rect_contains(tr, mx, my), th)
+	e.text_x[.Gate_Timeout] = ff_line_draw(dl, Rect{tr.x + 12, tr.y, max(0, tr.w - 32), tr.h}, &e.gate_timeout_f, "15", e.focus == .Gate_Timeout && kb, th, &ime, 13.5, .Regular)
+	draw_text_centered_y(dl, "s", tr.x + tr.w - 18, tr, 13, th.text_muted, .Regular)
+	y += 36 + 14
 
 	// When it runs next, or why it can't be saved
 	line := ""
@@ -1060,7 +1206,7 @@ sched_ed_draw :: proc(dl: ^Draw_List, app: ^App_State, x, y0, w: f32, vp: Rect, 
 		}
 	}
 	if bad do line = sched_tr(loc, es)
-	lh := draw_text_wrapped(dl, line, x + FF_CARD_PAD, y, w - FF_CARD_PAD * 2, 13, 19, bad ? sbg_failed_color(th) : th.text_secondary, .Regular)
+	lh := draw_text_wrapped(dl, line, x + 2, y, w - 4, 13, 19, bad ? sbg_failed_color(th) : th.text_secondary, .Regular)
 	y += max(lh, 19)
 
 	if ime != {} do out_ime^ = ime
