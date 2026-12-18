@@ -22,8 +22,14 @@ app_daemon_pump :: proc "c" () -> bool {
 	defer free_all(context.temp_allocator)
 	if !daemon_client_connected(&g_app.client) do return true // the frame reconnects
 	visible := false
-	_ = daemon_client_poll(&g_app.client, &visible, pump_thread_on_screen)
-	diri_os_fd_watches_rearm() // socket drained: its next byte wakes us again
+	more := false
+	_ = daemon_client_poll(&g_app.client, &visible, pump_thread_on_screen, DAEMON_PUMP_MAX_LINES, &more)
+	if more {
+		// Leave unread backlog for the next tick so macOS keyDown: events never queue behind a flood.
+		diri_os_request_render_after(1)
+	} else {
+		diri_os_fd_watches_rearm() // socket drained: its next byte wakes us again
+	}
 	return visible
 }
 

@@ -944,3 +944,86 @@ What changed:
   (`models_check_acp`; 60 to 80 ms of every Windows launch).
 - **Gate**: `bg_perf.py --assert-budgets --ci` now runs in the `linux` and `windows` jobs with their own limits,
   and both screenshot scripts fail when a thinking agent costs too much.
+
+## P0 ADEMark v2 verification & local windowed harness
+
+Every P0 metric maps to a headless harness check (safe to run without a display) and a real-window
+check through `scripts/bench/window_app.sh` + `scripts/bench/window.py` (run interactively on macOS):
+
+| Metric | Headless check | Real-window macOS case (`window.py`) |
+| --- | --- | --- |
+| Cold start (A1) | `scripts/bench/startup.py` | `--cases start` |
+| Warm relaunch (A2) | `scripts/bench/startup.py` | `--cases relaunch` |
+| New-thread / long-thread latency (A3) | `--bench newthread`, `--bench long` | `--cases new,long` |
+| First word (A4) | `scripts/bench/firstword.sh` (`fake` / `real`) | `--cases firstword` |
+| Typing lag under load (A5) | `--bench typing --state streams.json` | `--cases type,stream` |
+| Idle CPU & covered idle (A6) | `--bench idle --state seeded.json` | `--cases rest,covered` |
+| At-rest & under-load memory (A7/A8) | `--bench memory --state seeded.json` | `--cases rest,stream` (process-tree `phys_footprint` p95) |
+| Per-thread memory (A10) | `--bench memory` (`seeded.json` vs `scale20.json`) | `--cases perthread` |
+| Hello & real-prompt tokens (B1/B3) | `scripts/bench/tokens.py --what b1,b3`, `tools_check.py` | same (fake local API) |
+| Install weight | `scripts/bench/weight.py` | same |
+| Multi-agent orchestration start (C1) | `diri-odin --orchestrate --goal ... [--dry-run]` | `⌘K` → `Start agent team` |
+| Chat lock under 5 streams (C3) | `test_p0_streaming_poll_bounded_and_coalesced` | `--cases chatlock` |
+| Crash & 30 s network cut recovery (C4) | `scripts/bench/faults.py`, `test_p0_auto_resume_*` | live fault verification |
+
+### Run headless P0 checks (isolated scratch HOME/TMPDIR)
+
+```sh
+cd diri-odin
+scripts/bench/run_ademark_local.sh /tmp/diri-p0-bench
+```
+
+Pass `--skip-tokens` or `--skip-faults` when offline or without local provider CLIs. `run_all.sh`
+and `run_ademark_local.sh` keep all state under `<work dir>/home` and never read `~/.diri-odin` or
+`~/.claude` unless `--include-real-claude` is passed explicitly.
+
+### Run the real macOS windowed harness (on screen)
+
+`window_app.sh` builds `Diri Bench.app` with `DIRI_EXTRA_CFLAGS="-DDIRI_WINDOW_BENCH"` in a clean
+staging tree so the instrumentation never leaks into production builds:
+
+```sh
+cd diri-odin
+APP=$(scripts/bench/window_app.sh /tmp/diri-p0-app)
+python3 scripts/bench/window.py \
+  --app "$APP" \
+  --work /tmp/diri-p0-win \
+  --arena /tmp/diri-p0-arena \
+  --cases start,relaunch,rest,covered,new,long,firstword,type,stream,chatlock,perthread \
+  --json /tmp/diri-p0-win/summary.json
+```
+
+Or run both headless + windowed in one pass when sitting at the machine:
+
+```sh
+scripts/bench/run_ademark_local.sh /tmp/diri-p0-bench --windowed
+```
+
+### Token efficiency options
+
+- `diri-odin --mcp --lazy-schemas` (or `DIRI_MCP_LAZY=1`): exposes the 12 core orchestration tools
+  plus `diri_describe_tool` in `tools/list` (~1.3K tokens vs ~3.2K full compact catalog) while
+  keeping all 33+ tools directly callable via `tools/call` and exposing the full JSON catalog via
+  the `diri://tool-schemas` MCP resource.
+- Trivial greetings (`hi`, `hello`, `thanks`, `ok`) skip extra prompt-suggestion side calls;
+  `DIRI_NO_SUGGESTIONS=1` and `DIRI_NO_AUTO_TITLE=1` disable suggestion or auto-title calls globally.
+
+### One-command multi-agent orchestration (C1)
+
+```sh
+# Preview plan as JSON without starting sessions:
+./build/diri-odin --orchestrate \
+  --goal "Implement feature X with tests" \
+  --task "Core implementation" \
+  --task "Unit and edge-case tests" \
+  --cwd /path/to/repo \
+  --dry-run
+
+# Launch lead + isolated worktree workers and wait for handoff reports:
+./build/diri-odin --orchestrate \
+  --goal "Implement feature X with tests" \
+  --task "Core implementation" \
+  --task "Unit and edge-case tests" \
+  --cwd /path/to/repo \
+  --worktrees --split right --wait
+```

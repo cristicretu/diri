@@ -566,8 +566,9 @@ live_settle :: proc(d: ^Daemon, job: ^Daemon_Job, next_is_new: bool) {
 	_ = daemon_notify_completion_on_finish(d, th.id, job.stopped_by_user, job.exit_code)
 	th = daemon_deliver_to_parent(d, job)
 	fam_turn_finished(d, th, job)
+	auto_resume_on_finish(th, job, diri_now_unix()) // persistent live turn dropped on network cut
 	th.relay_check = true // group_chat.odin
-	l.drain = len(th.queued) > 0 && !job.stopped_by_user && th.limit.resume_at == 0
+	l.drain = len(th.queued) > 0 && !job.stopped_by_user && th.limit.resume_at == 0 && th.auto.at == 0
 	daemon_save_state(d)
 	daemon_broadcast_done(d, th, job.msg_idx)
 	daemon_broadcast_state(d)

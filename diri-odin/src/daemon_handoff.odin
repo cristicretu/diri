@@ -971,6 +971,7 @@ daemon_cli_main :: proc(is_stop: bool, sock, state, log: string) -> int {
 // opened): keep looking, and start one if none answers. An upgrade by exec never gets here: the socket stays open.
 g_reconnect_last_ms: i64
 g_daemon_spawned_ms: i64 // when this app last started one
+g_reconnect_attempts: int
 
 // A busy Mac (just after a restart, say) can take many seconds to bring up a daemon that was asked
 // for. Until then only look for it: starting more would slow it further.
@@ -980,20 +981,33 @@ daemon_spawn_due :: proc(now_ms, spawned_ms: i64) -> bool {
 	return spawned_ms == 0 || now_ms < spawned_ms || now_ms - spawned_ms >= DAEMON_SPAWN_GRACE_MS
 }
 
+// Fast initial reconnect after a brief disconnect, backing off to 2 s.
+daemon_reconnect_delay_ms :: proc(attempts: int) -> i64 {
+	switch {
+	case attempts <= 0: return 0
+	case attempts == 1: return 250
+	case attempts == 2: return 500
+	case attempts == 3: return 1000
+	}
+	return 2000
+}
+
 // Whether the tick below should look for the daemon now.
-daemon_reconnect_due :: proc(expected, connected, busy: bool, now_ms, last_ms: i64) -> bool {
-	return expected && !connected && !busy && now_ms - last_ms >= 2000
+daemon_reconnect_due :: proc(expected, connected, busy: bool, now_ms, last_ms: i64, delay_ms: i64 = 2000) -> bool {
+	return expected && !connected && !busy && now_ms - last_ms >= delay_ms
 }
 
 daemon_reconnect_tick :: proc() {
 	if daemon_client_connected(&g_app.client) {
 		g_app.client.expected = true
+		g_reconnect_attempts = 0
 		return
 	}
 	if len(g_app.client.sock_path) == 0 do return
 	now := time.to_unix_nanoseconds(time.now()) / 1_000_000
-	if !daemon_reconnect_due(g_app.client.expected, false, g_daemon_needs_spawn || g_bg_daemon_in_flight, now, g_reconnect_last_ms) do return
+	if !daemon_reconnect_due(g_app.client.expected, false, g_daemon_needs_spawn || g_bg_daemon_in_flight, now, g_reconnect_last_ms, daemon_reconnect_delay_ms(g_reconnect_attempts)) do return
 	g_reconnect_last_ms = now
+	g_reconnect_attempts += 1
 	g_bg_daemon_in_flight = true
 	diri_os_dispatch_async_bg(bg_daemon_reconnect_work, bg_daemon_spawn_done, nil)
 }
