@@ -343,6 +343,39 @@ test_agent_defaults_and_sched_effort_ui_frames :: proc(t: ^testing.T) {
 	_ = frame(&f, Event{kind = .Key_Down, key = .Escape})
 	settle(&f, 6)
 
+	// The text boxes take ⌘A ⌘C ⌘V ⌘X ⌘Z, and each change is saved (#1488).
+	{
+		sync.mutex_lock(&g_clip_test_mu)
+		defer sync.mutex_unlock(&g_clip_test_mu)
+		diri_os_clipboard_use_private(true)
+		defer diri_os_clipboard_use_private(false)
+		press :: proc(f: ^F, key: Key_Code, mods := MOD_CMD) {_ = frame(f, Event{kind = .Key_Down, key = key, mods = mods})}
+		clip_is :: proc(want: string) -> bool {
+			buf: [256]u8
+			n := int(diri_os_clipboard_get(raw_data(buf[:]), i32(len(buf))))
+			return string(buf[:max(n, 0)]) == want
+		}
+		click(&f, px + pw - ctl_w * 0.5, row_base + 50 + SETTINGS_GENERAL_PITCH * 2 + 17)
+		press(&f, .A)
+		press(&f, .C)
+		testing.expect(t, clip_is("~/.local/bin/claude"), "⌘C copies the path")
+		pasted := "/opt/tools/bin/claude\n" // as copied from a terminal, with its line end
+		diri_os_clipboard_set(raw_data(pasted), i32(len(pasted)))
+		press(&f, .V)
+		testing.expect_value(t, agent_defaults_binary_path(.Claude), "/opt/tools/bin/claude")
+		settle(&f, 4)
+		shot(&f, png, has_png, "01c-settings-agents-pasted")
+		press(&f, .Z)
+		testing.expect_value(t, agent_defaults_binary_path(.Claude), "~/.local/bin/claude")
+		press(&f, .Z, MOD_CMD | MOD_SHIFT)
+		testing.expect_value(t, agent_defaults_binary_path(.Claude), "/opt/tools/bin/claude")
+		press(&f, .A)
+		press(&f, .X)
+		testing.expect_value(t, agent_defaults_binary_path(.Claude), "")
+		testing.expect_value(t, g_app.composer_field.len, 0)
+		press(&f, .Escape, 0)
+	}
+
 	g_app.dark_mode = false
 	settle(&f, 10)
 	shot(&f, png, has_png, "02-settings-agents-light")
