@@ -4258,6 +4258,125 @@ void diri_os_proc_usage(double *out_cpu_ms, uint64_t *out_idle_wakeups, uint64_t
     if (out_interrupt_wakeups) *out_interrupt_wakeups = ri.ri_interrupt_wkups;
 }
 
+// ── macOS Memory Pressure listener & process-tree RSS sampler (memory_pressure.odin) ──
+static _Atomic int32_t g_mem_pressure_level = 0;
+static _Atomic uint32_t g_mem_pressure_seq = 0;
+
+void diri_os_mem_pressure_start(void) {
+    static dispatch_once_t once;
+    static dispatch_source_t mem_src = nil;
+    dispatch_once(&once, ^{
+        dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
+        mem_src = dispatch_source_create(
+            DISPATCH_SOURCE_TYPE_MEMORYPRESSURE,
+            0,
+            DISPATCH_MEMORYPRESSURE_NORMAL | DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
+            q);
+        if (!mem_src) return;
+        dispatch_source_set_event_handler(mem_src, ^{
+            unsigned long flags = dispatch_source_get_data(mem_src);
+            int32_t lvl = 0;
+            if (flags & DISPATCH_MEMORYPRESSURE_CRITICAL) lvl = 2;
+            else if (flags & DISPATCH_MEMORYPRESSURE_WARN) lvl = 1;
+            int32_t prev = atomic_exchange_explicit(&g_mem_pressure_level, lvl, memory_order_acq_rel);
+            if (lvl != prev || lvl > 0) {
+                atomic_fetch_add_explicit(&g_mem_pressure_seq, 1, memory_order_release);
+                diri_os_request_render();
+            }
+        });
+        dispatch_resume(mem_src);
+    });
+}
+
+int32_t diri_os_mem_pressure_poll(uint32_t *out_seq) {
+    if (out_seq) *out_seq = atomic_load_explicit(&g_mem_pressure_seq, memory_order_acquire);
+    return atomic_load_explicit(&g_mem_pressure_level, memory_order_acquire);
+}
+
+static uint64_t proc_single_rss_bytes(pid_t pid) {
+    struct rusage_info_v4 ri;
+    if (proc_pid_rusage(pid, RUSAGE_INFO_V4, (rusage_info_t *)&ri) == 0 && ri.ri_phys_footprint > 0) {
+        return (uint64_t)ri.ri_phys_footprint;
+    }
+    struct proc_taskinfo ti;
+    if (proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, (int)sizeof(ti)) == (int)sizeof(ti)) {
+        return (uint64_t)ti.pti_resident_size;
+    }
+    return 0;
+}
+
+typedef struct {
+    pid_t pid;
+    pid_t ppid;
+} DiriProcNode;
+
+// Samples resident/physical memory footprint for each root PID and all its descendants.
+// Runs off the main thread only during warning/critical memory pressure.
+uint64_t diri_os_proc_tree_rss_bytes(const int32_t *root_pids, int32_t count, uint64_t *out_rss_bytes) {
+    if (!root_pids || !out_rss_bytes || count <= 0) return 0;
+    for (int32_t i = 0; i < count; i++) out_rss_bytes[i] = 0;
+
+    int bytes = proc_listpids(PROC_ALL_PIDS, 0, NULL, 0);
+    if (bytes <= 0) return 0;
+    int cap = (bytes / (int)sizeof(pid_t)) + 64;
+    pid_t *pids = (pid_t *)calloc((size_t)cap, sizeof(pid_t));
+    if (!pids) return 0;
+    int got = proc_listpids(PROC_ALL_PIDS, 0, pids, cap * (int)sizeof(pid_t));
+    int npids = got > 0 ? (got / (int)sizeof(pid_t)) : 0;
+
+    uid_t my_uid = getuid();
+    DiriProcNode *nodes = (DiriProcNode *)calloc((size_t)(npids > 0 ? npids : 1), sizeof(DiriProcNode));
+    uint8_t *visited = (uint8_t *)calloc((size_t)(npids > 0 ? npids : 1), sizeof(uint8_t));
+    pid_t *queue = (pid_t *)calloc((size_t)(npids > 0 ? npids + 1 : 2), sizeof(pid_t));
+    if (!nodes || !visited || !queue) {
+        free(pids); free(nodes); free(visited); free(queue);
+        return 0;
+    }
+
+    int nn = 0;
+    for (int i = 0; i < npids; i++) {
+        pid_t p = pids[i];
+        if (p <= 1) continue;
+        struct proc_bsdinfo bi;
+        if (proc_pidinfo(p, PROC_PIDTBSDINFO, 0, &bi, (int)sizeof(bi)) != (int)sizeof(bi)) continue;
+        if (bi.pbi_uid != my_uid) continue;
+        nodes[nn].pid = p;
+        nodes[nn].ppid = (pid_t)bi.pbi_ppid;
+        nn++;
+    }
+
+    uint64_t grand_total = 0;
+    for (int32_t r = 0; r < count; r++) {
+        pid_t root = (pid_t)root_pids[r];
+        if (root <= 1) continue;
+        memset(visited, 0, (size_t)nn);
+        int qh = 0, qt = 0;
+        queue[qt++] = root;
+        for (int i = 0; i < nn; i++) {
+            if (nodes[i].pid == root) { visited[i] = 1; break; }
+        }
+        uint64_t sum = 0;
+        while (qh < qt) {
+            pid_t cur = queue[qh++];
+            sum += proc_single_rss_bytes(cur);
+            for (int i = 0; i < nn; i++) {
+                if (!visited[i] && nodes[i].ppid == cur && qt < npids + 1) {
+                    visited[i] = 1;
+                    queue[qt++] = nodes[i].pid;
+                }
+            }
+        }
+        out_rss_bytes[r] = sum;
+        grand_total += sum;
+    }
+
+    free(pids);
+    free(nodes);
+    free(visited);
+    free(queue);
+    return grand_total;
+}
+
 // ── Working marks animated by Core Animation (ca_marks.odin) ─────────────────
 // Each mark is a container layer of nine dots above the Metal surface; every dot runs a repeating
 // opacity keyframe animation in the window server, phase-locked to a shared clock, so the app

@@ -402,6 +402,7 @@ Store_Thread :: struct {
 	steer_ok:                bool, // a steer would not have to wait
 	queue_held:              bool, // queued messages wait for the person (followup_queue.odin)
 	live_from:               int,  // first message of the running process, -1 = none
+	live_pid:                i32,  // local daemon agent process pid (transient, never saved; memory_pressure.odin)
 	turn_by:                 string, // session that started the latest turn; "" = the person, a schedule or an event (term_family.odin)
 	task_by:                 string, // who gave its agent the work it is on: "" = the person, or its parent session (group_chat.odin)
 	notify_on_completion:    bool,   // diri_open_session(notify_on_completion=true): wake notify_caller_id when run finishes
@@ -798,6 +799,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		strings.write_string(sb, (include_running && t.running) ? "true" : "false")
 		if include_running && thread_working(&t) {
 			fmt.sbprintf(sb, ",\"background\":%v,\"live_ok\":%v,\"steer_ok\":%v,\"live_from\":%d,\"queue_held\":%v", t.background, t.live_ok, t.steer_ok, t.live_from, t.queue_held)
+			if t.live_pid > 0 do fmt.sbprintf(sb, ",\"live_pid\":%d", t.live_pid)
 		}
 		strings.write_string(sb, ",\"pinned\":")
 		strings.write_string(sb, t.pinned ? "true" : "false")
@@ -1174,6 +1176,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						steer_ok      = json_obj_bool(tobj, "steer_ok", true),
 						queue_held    = json_obj_bool(tobj, "queue_held", false),
 						live_from     = json_obj_int(tobj, "live_from", -1),
+						live_pid      = i32(json_obj_i64(tobj, "live_pid", 0)),
 						pinned        = json_obj_bool(tobj, "pinned", false),
 						archived      = json_obj_bool(tobj, "archived", false),
 						named         = json_obj_bool(tobj, "named", false),

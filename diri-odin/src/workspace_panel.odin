@@ -353,12 +353,17 @@ Workspace_Inspect_State :: struct {
 	pr_only:          bool,   // that PR's branch has no local checkout: counts are GitHub's PR totals
 	scanned_at_sec:   f64,
 	loading:          bool,
-	pr_review_buf:    [24]u8, // tracked PR's review decision (pr_tracking.odin)
-	pr_review_len:    int,
-	pr_merge_buf:     [16]u8, // tracked PR's mergeability
-	pr_merge_len:     int,
-	prt_gen:          int,    // g_prt_gen these values were last matched against
-	prt_tid:          u64,    // thread they were matched for
+	pr_review_buf:      [24]u8, // tracked PR's review decision (pr_tracking.odin)
+	pr_review_len:      int,
+	pr_merge_buf:       [16]u8, // tracked PR's mergeability
+	pr_merge_len:       int,
+	pr_author_buf:      [64]u8, // PR author's GitHub login
+	pr_author_len:      int,
+	pr_head_oid_buf:    [48]u8, // PR head commit SHA (for commit artifact caching)
+	pr_head_oid_len:    int,
+	pr_viewer_approved: bool,   // current gh viewer already approved this PR
+	prt_gen:            int,    // g_prt_gen these values were last matched against
+	prt_tid:            u64,    // thread they were matched for
 }
 
 // ── Editors (catalog + discovery: PATH, /Applications, ~/Applications) ──
@@ -700,11 +705,12 @@ workspace_inspect_cwd_bg :: proc(cwd: string, out: ^Workspace_Inspect_State) {
 	pr_base := ""
 	gh := workspace_find_bin("gh")
 	if len(gh) > 0 && len(branch) > 0 {
-		if js, jok := ws_run(clean, {gh, "pr", "view", "--json", "number,title,url,state,baseRefName,statusCheckRollup"}); jok && len(js) > 2 {
+		viewer := prt_viewer_ensure_bg(gh)
+		if js, jok := ws_run(clean, {gh, "pr", "view", "--json", "number,title,url,state,isDraft,baseRefName,headRefOid,author,statusCheckRollup,reviewDecision,mergeable,latestReviews"}); jok && len(js) > 2 {
 			if val, jerr := json.parse(transmute([]u8)js); jerr == .None {
 				defer json.destroy_value(val)
 				if obj, is_o := val.(json.Object); is_o {
-					workspace_apply_pr_json(obj, out)
+					workspace_apply_pr_json(obj, out, viewer)
 					if out.has_pr do pr_base = strings.clone(json_obj_str(obj, "baseRefName", ""), context.temp_allocator)
 				}
 			}
@@ -786,7 +792,8 @@ workspace_inspect_thread_pr :: proc(pr_url: string, out: ^Workspace_Inspect_Stat
 	git := workspace_find_bin("git")
 	if len(gh) == 0 || len(git) == 0 || len(pr_url) == 0 do return
 	root := string(out.cwd_buf[:out.cwd_len])
-	js, ok := ws_run(root, {gh, "pr", "view", pr_url, "--json", "number,title,url,state,headRefName,baseRefName,additions,deletions,changedFiles,statusCheckRollup"})
+	viewer := prt_viewer_ensure_bg(gh)
+	js, ok := ws_run(root, {gh, "pr", "view", pr_url, "--json", "number,title,url,state,isDraft,headRefName,headRefOid,baseRefName,author,additions,deletions,changedFiles,statusCheckRollup,reviewDecision,mergeable,latestReviews"})
 	if !ok do return
 	val, jerr := json.parse(transmute([]u8)js)
 	if jerr != .None do return
@@ -807,7 +814,7 @@ workspace_inspect_thread_pr :: proc(pr_url: string, out: ^Workspace_Inspect_Stat
 				workspace_inspect_cwd_bg(wt, out)
 				out.device_buf, out.device_len = keep.device_buf, keep.device_len
 				out.from_thread_pr = true
-				if !out.has_pr do workspace_apply_pr_json(obj, out)
+				if !out.has_pr do workspace_apply_pr_json(obj, out, viewer)
 				return
 			}
 		}
@@ -815,7 +822,7 @@ workspace_inspect_thread_pr :: proc(pr_url: string, out: ^Workspace_Inspect_Stat
 
 	// No checkout: GitHub's numbers for the PR.
 	out.has_pr, out.pr_checks_failed, out.pr_checks_passed, out.pr_checks_pend = false, 0, 0, 0
-	workspace_apply_pr_json(obj, out)
+	workspace_apply_pr_json(obj, out, viewer)
 	out.from_thread_pr = true
 	out.pr_only = true
 	out.detached = false
@@ -832,14 +839,20 @@ workspace_inspect_thread_pr :: proc(pr_url: string, out: ^Workspace_Inspect_Stat
 	out.compare_url_len = 0
 }
 
-workspace_apply_pr_json :: proc(obj: json.Object, out: ^Workspace_Inspect_State) {
+workspace_apply_pr_json :: proc(obj: json.Object, out: ^Workspace_Inspect_State, viewer := "") {
 	num := json_obj_int(obj, "number", 0)
 	if num <= 0 do return
 	out.has_pr = true
 	out.pr_number = num
 	ws_set(out.pr_title_buf[:], &out.pr_title_len, json_obj_str(obj, "title", ""))
 	ws_set(out.pr_url_buf[:], &out.pr_url_len, json_obj_str(obj, "url", ""))
-	out.pr_state = pr_state_parse(json_obj_str(obj, "state", ""))
+	out.pr_state = pr_state_parse(json_obj_str(obj, "state", ""), json_obj_bool(obj, "isDraft", false))
+	ws_set(out.pr_author_buf[:], &out.pr_author_len, prt_pr_author_from_json(obj))
+	ws_set(out.pr_head_oid_buf[:], &out.pr_head_oid_len, json_obj_str(obj, "headRefOid", ""))
+	ws_set(out.pr_review_buf[:], &out.pr_review_len, strings.to_upper(json_obj_str(obj, "reviewDecision", ""), context.temp_allocator))
+	ws_set(out.pr_merge_buf[:], &out.pr_merge_len, strings.to_upper(json_obj_str(obj, "mergeable", ""), context.temp_allocator))
+	v := len(viewer) > 0 ? viewer : prt_viewer_login()
+	out.pr_viewer_approved = prt_viewer_approved_from_json(obj, v)
 	if cv, has_c := obj["statusCheckRollup"]; has_c {
 		if carr, is_a := cv.(json.Array); is_a {
 			for item in carr {

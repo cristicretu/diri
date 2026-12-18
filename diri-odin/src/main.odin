@@ -180,10 +180,23 @@ Ctx_Target_Kind :: enum {
 	None,
 	Agent,
 	Group,
-	Message, // transcript message (message_actions.odin); target_idx = message index
-	Island,  // canvas_menu.odin: a project's island on the canvas; target_idx = its group (-1: no project)
-	Split,   // toolbar's split button (toolbar.odin); target_idx = the split
+	Message,      // transcript message (message_actions.odin); target_idx = message index
+	Island,       // canvas_menu.odin: a project's island on the canvas; target_idx = its group (-1: no project)
+	Split,        // toolbar's split button (toolbar.odin); target_idx = the split
+	File_Link,    // chat file link present in the session's diff
+	Move_Targets, // memory-pressure banner: Move to <host> target picker (machine_move.odin)
 }
+
+Ctx_File_Diff :: struct {
+	valid:    bool,
+	cwd_buf:  [1024]u8,
+	cwd_len:  int,
+	path_buf: [512]u8,
+	path_len: int,
+	scope:    Diff_Scope,
+}
+
+g_ctx_file_diff: Ctx_File_Diff
 
 Ctx_Action :: enum {
 	New_Session,
@@ -215,6 +228,7 @@ Ctx_Action :: enum {
 	Collapse_Island,    // canvas_menu.odin
 	Unsplit_All,        // split menu: keep only the focused pane
 	Swap_Panes,         // split menu: two panes trade places
+	Open_In_Diff,       // chat file link present in the session's diff
 }
 
 CTX_MENU_MAX :: 12
@@ -2973,7 +2987,22 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 	case .None:
 		return 0
 	case .Message:
+		if g_ctx_file_diff.valid {
+			out[0] = Ctx_Menu_Item{.Open_In_Diff, "Open in diff", false, 0}
+			tmp: [CTX_MENU_MAX]Ctx_Menu_Item
+			mn := msg_actions_ctx_items(app, &tmp)
+			keep := min(mn, CTX_MENU_MAX - 1)
+			for i in 0 ..< keep do out[1 + i] = tmp[i]
+			return 1 + keep
+		}
 		return msg_actions_ctx_items(app, out)
+	case .File_Link:
+		if !g_ctx_file_diff.valid do return 0
+		out[0] = Ctx_Menu_Item{.Open_In_Diff, "Open in diff", false, 0}
+		return 1
+	case .Move_Targets:
+		move_ctx_items(app, app.ctx_menu.target_idx, out[:], &n)
+		return n
 	case .Island:
 		return canvas_island_ctx_items(app, out) // canvas_menu.odin
 	case .Split:
@@ -3110,7 +3139,17 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 	case .Sort_By_Latest:
 		if app.ctx_menu.target_kind == .Group do sbo_group_reset(app, app.ctx_menu.target_idx)
 	case .Move_Session:
-		if app.ctx_menu.target_kind == .Agent do _ = move_start(app, app.ctx_menu.target_idx, arg)
+		if app.ctx_menu.target_kind == .Agent || app.ctx_menu.target_kind == .Move_Targets do _ = move_start(app, app.ctx_menu.target_idx, arg)
+	case .Open_In_Diff:
+		if g_ctx_file_diff.valid {
+			diff_view_open_changes_file(
+				app,
+				string(g_ctx_file_diff.cwd_buf[:g_ctx_file_diff.cwd_len]),
+				string(g_ctx_file_diff.path_buf[:g_ctx_file_diff.path_len]),
+				g_ctx_file_diff.scope,
+			)
+			g_ctx_file_diff = {}
+		}
 	case .Stop_Run:
 		if app.ctx_menu.target_kind == .Agent {
 			stop_session_at(app, app.ctx_menu.target_idx)
@@ -4332,6 +4371,12 @@ app_frame :: proc "c" (
 	ws_prefetch_tick(is_home)
 	diff_prefetch_tick(&g_app, is_home)
 	prt_tick(&g_app, is_home)
+	if pr_approve_tick(&g_pr_approve, g_app.elapsed_sec) do diri_os_request_render()
+	if !behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER) do pr_approve_disarm(&g_pr_approve)
+	when !ODIN_TEST {
+		mem_pressure_init()
+		mem_pressure_tick(&g_app)
+	}
 	active_no_composer := active_is_term || active_is_browser || active_is_phone || active_is_note || active_is_diff
 	active_si := split_active_index(&g_app) // split_panes.odin: also the split whose ⌘D draft is focused
 
@@ -4879,17 +4924,43 @@ app_frame :: proc "c" (
 						}
 					}
 				}
-			} else if layer_at(&g_app, ev.x, ev.y) == .Sheet && !is_home && msg_actions_row_at(&g_app, cev.x, cev.y) >= 0 {
-				g_app.ctx_menu = Ctx_Menu_State{target_kind = .Message, target_idx = msg_actions_row_at(&g_app, cev.x, cev.y), pos_x = ev.x, pos_y = ev.y}
-				ctx_count = build_ctx_menu_items(&g_app, &ctx_items)
-				if ctx_count > 0 {
-					ctx_h = f32(ctx_count) * 30.0 + 12.0
-					ctx_x = clamp(ev.x, 8.0, max(8.0, width - ctx_w - 8.0))
-					ctx_y = clamp(ev.y, 8.0, max(8.0, height - ctx_h - 8.0))
-					ctx_popup_r = Rect{ctx_x, ctx_y, ctx_w, ctx_h}
-					if behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_CONTEXT_MENU, kind = .Dropdown, bounds = ctx_popup_r, roving_count = i32(ctx_count), roving_index = 0}) {
-						trigger_overlay_entrance(&g_app)
+			} else if layer_at(&g_app, ev.x, ev.y) == .Sheet && !is_home {
+				// Check if right-clicking a clickable chat file link that exists in the current session's diff.
+				g_ctx_file_diff = {}
+				if !active_no_composer {
+					for li in 0 ..< g_app.words_wi.link_count {
+						lk := g_app.words_wi.links[li]
+						if !rect_contains(lk.r, cev.x, cev.y) || !file_link_is_local(lk.url) do continue
+						link_cwd, _ := prt_thread_location(&g_app)
+						if mp, sc, ok := diff_session_find_file(link_cwd, active_tid, lk.url); ok {
+							g_ctx_file_diff.valid = true
+							ws_set(g_ctx_file_diff.cwd_buf[:], &g_ctx_file_diff.cwd_len, link_cwd)
+							ws_set(g_ctx_file_diff.path_buf[:], &g_ctx_file_diff.path_len, mp)
+							g_ctx_file_diff.scope = sc
+						}
+						break
 					}
+				}
+				msg_row := msg_actions_row_at(&g_app, cev.x, cev.y)
+				if msg_row >= 0 || g_ctx_file_diff.valid {
+					g_app.ctx_menu = Ctx_Menu_State{
+						target_kind = msg_row >= 0 ? .Message : .File_Link,
+						target_idx  = msg_row,
+						pos_x       = ev.x,
+						pos_y       = ev.y,
+					}
+					ctx_count = build_ctx_menu_items(&g_app, &ctx_items)
+					if ctx_count > 0 {
+						ctx_h = f32(ctx_count) * 30.0 + 12.0
+						ctx_x = clamp(ev.x, 8.0, max(8.0, width - ctx_w - 8.0))
+						ctx_y = clamp(ev.y, 8.0, max(8.0, height - ctx_h - 8.0))
+						ctx_popup_r = Rect{ctx_x, ctx_y, ctx_w, ctx_h}
+						if behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_CONTEXT_MENU, kind = .Dropdown, bounds = ctx_popup_r, roving_count = i32(ctx_count), roving_index = 0}) {
+							trigger_overlay_entrance(&g_app)
+						}
+					}
+				} else if g_app.beh.overlay_count == 0 && rect_contains(sheet, ev.x, ev.y) {
+					_ = edit_open_context_menu(&g_app, ev.x, ev.y, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
 				}
 			} else if g_app.beh.overlay_count == 0 && rect_contains(sheet, ev.x, ev.y) {
 				_ = edit_open_context_menu(&g_app, ev.x, ev.y, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
@@ -4950,6 +5021,10 @@ app_frame :: proc "c" (
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CMD_MENU {
 				behavior_set_roving_index(&g_app.beh, ID_CMD_MENU, i32(cmd_layout_wheel(cmd_r, ev.x, ev.y, ev.dy, int(top.roving_index))))
+				continue
+			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_PR_ARTIFACT_MODAL {
+				_ = pr_artifact_viewer_scroll(ev.dy)
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
@@ -5720,6 +5795,7 @@ app_frame :: proc "c" (
 			if on_sheet && !is_home && turn_resume_mouse_down(&g_app, cev.x, cev.y) do continue // turn_resume.odin: Resume / Dismiss
 			if on_sheet && !is_home && limit_banner_mouse_down(&g_app, cev.x, cev.y) do continue // usage_limit.odin: Switch to <account>
 			if on_sheet && !is_home && dup_resume_mouse_down(&g_app, ev.x, ev.y) do continue // dup_resume.odin: Close the other copy
+			if g_app.beh.overlay_count == 0 && mem_pressure_mouse_down(&g_app, width, height, ev.x, ev.y) do continue // memory_pressure.odin
 
 			// 1. Active overlays (LIFO stack: nested select dropdown -> Settings dialog -> CommandMenu -> Mode menu)
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top {
@@ -5807,9 +5883,11 @@ app_frame :: proc "c" (
 				case ID_WORKSPACE_POPOVER:
 					if rect_contains(ws_btn_r, ev.x, ev.y) {
 						behavior_dismiss_top(&g_app.beh) // the trigger toggles the popover closed
-					} else if ws_pop_click(&g_app, &ws_pop, ws_popup_r, ws_arts[:ws_vis_arts], ev.x, ev.y, ev.mods) { // ws_popover.odin
+					} else if ws_pop_click(&g_app, &ws_pop, ws_popup_r, ws_arts[:ws_vis_arts], ev.x, ev.y, ev.mods, width, height) { // ws_popover.odin
 						behavior_dismiss_top(&g_app.beh)
 					}
+				case ID_PR_ARTIFACT_MODAL:
+					_ = pr_artifact_viewer_click(&g_app, ev.x, ev.y)
 				case ID_BROWSER_VIEWPORT_MENU:
 					if rect_contains(g_browser_vp_menu.anchor_r, ev.x, ev.y) {
 						behavior_dismiss_top(&g_app.beh)
@@ -6153,6 +6231,7 @@ app_frame :: proc "c" (
 						id = ID_WORKSPACE_POPOVER, kind = .Popover,
 						bounds = ws_popup_r, trigger_bounds = ws_btn_r,
 					}) {
+						pr_artifacts_request_on_open(&g_app.ws_inspect)
 						trigger_overlay_entrance(&g_app)
 					}
 					continue
@@ -6185,6 +6264,7 @@ app_frame :: proc "c" (
 					id = ID_WORKSPACE_POPOVER, kind = .Popover,
 					bounds = ws_popup_r, trigger_bounds = ws_btn_r,
 				}) {
+					pr_artifacts_request_on_open(&g_app.ws_inspect)
 					trigger_overlay_entrance(&g_app)
 				}
 			} else if ev.y <= titlebar_bottom && !(is_home && (rect_contains(lg.project_pill_r, ev.x, ev.y) || rect_contains(lg.machine_pill_r, ev.x, ev.y) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, ev.x, ev.y)))) {
@@ -8361,6 +8441,9 @@ app_frame :: proc "c" (
 			dl.clip = old
 			if ws_glass do glass_surface_end(&dl, ws_tok)
 
+		case ID_PR_ARTIFACT_MODAL:
+			pr_artifact_viewer_draw(&dl, &g_app, width, height, sc, &th, mx, my)
+
 		case ID_BROWSER_VIEWPORT_MENU:
 			browser_vp_menu_draw(&dl, &g_app, int(ov.roving_index), sc, &th)
 
@@ -8392,6 +8475,7 @@ app_frame :: proc "c" (
 
 	anim |= wl_import_draw(&dl, &th, sheet, dt) // welcome_import.odin: "Importing…" after Welcome's Done
 	anim |= move_draw(&dl, &th, sheet, sheet.y + hdr_h, dt) // machine_move.odin: "Moving to forge…"
+	mem_pressure_draw(&dl, &g_app, &th, sheet, sheet.y + hdr_h + 10.0, mx, my, blocked) // memory_pressure.odin
 
 	// Subtle floating zoom percentage pill (fades cleanly after 1.15s)
 	if g_app.zoom_toast_timer > 0.0 {
@@ -8891,6 +8975,9 @@ bg_ws_inspect_done :: proc "c" (_: rawptr) {
 			string(prev.branch_buf[:prev.branch_len]) != string(g_bg_ws_result.branch_buf[:g_bg_ws_result.branch_len]) ||
 			behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
 		g_app.ws_inspect = g_bg_ws_result
+		if behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER) && g_app.ws_inspect.has_pr {
+			pr_artifacts_request_on_open(&g_app.ws_inspect)
+		}
 		if changed do diri_os_request_render()
 	}
 }

@@ -16,6 +16,8 @@ import "core:testing"
 WS_POP_W :: 296.0
 WS_POP_ROW :: 30.0 // editor / Finder / host rows
 WS_POP_LINK_ROW :: 28.0
+WS_POP_ART_ROW :: 26.0
+WS_POP_APPROVE_ROW :: 30.0
 WS_POP_GAP :: 9.0 // between sections, divider centred in it
 
 Ws_Pop_Plan :: struct {
@@ -48,20 +50,56 @@ ws_pop_plan_any :: proc(p: Ws_Pop_Plan) -> bool {
 }
 
 Ws_Pop :: struct {
-	plan:       Ws_Pop_Plan,
-	host:       string,
-	cwd:        string, // folder the editor / Finder / Changes rows act on
-	host_r:     Rect,
-	git_y:      f32,
-	ed_r:       Rect,
-	fi_r:       Rect,
-	files_r:    Rect,
-	links_y:    f32, // first link row
-	link_vis:   int,
-	link_total: int,
-	div_y:      [3]f32,
-	div_n:      int,
-	h:          f32,
+	plan:          Ws_Pop_Plan,
+	host:          string,
+	cwd:           string, // folder the editor / Finder / Changes rows act on
+	host_r:        Rect,
+	git_y:         f32,
+	pr_r:          Rect,
+	approve_r:     Rect,
+	approve_shown: bool,
+	pr_arts_hdr_r: Rect,
+	pr_arts_y:     f32,
+	pr_arts_vis:   int,
+	pr_arts_total: int,
+	create_r:      Rect,
+	changes_r:     Rect,
+	ed_r:          Rect,
+	fi_r:          Rect,
+	files_r:       Rect,
+	links_y:       f32, // first link row
+	link_vis:      int,
+	link_total:    int,
+	div_y:         [3]f32,
+	div_n:         int,
+	h:             f32,
+}
+
+ws_pop_pr_art_rect :: proc(p: ^Ws_Pop, x: f32, i: int) -> Rect {
+	return Rect{x + 16, p.pr_arts_y + f32(i) * WS_POP_ART_ROW, WS_POP_W - 24, 24.0}
+}
+
+@(private = "file")
+ws_pop_approve_visible :: proc(wi: ^Workspace_Inspect_State) -> bool {
+	if !wi.has_pr do return false
+	if ws_pr_can_approve(wi) do return true
+	url := string(wi.pr_url_buf[:wi.pr_url_len])
+	if pr_approve_url(&g_pr_approve) == url && g_pr_approve.pr_number == wi.pr_number {
+		return g_pr_approve.stage == .Submitting || g_pr_approve.stage == .Approved || g_pr_approve.stage == .Failed
+	}
+	return false
+}
+
+@(private = "file")
+ws_pop_approve_label :: proc(stage: Pr_Approve_Stage) -> string {
+	switch stage {
+	case .Idle:       return "Approve"
+	case .Armed:      return "Confirm approve?"
+	case .Submitting: return "Approving…"
+	case .Approved:   return "Approved"
+	case .Failed:     return "Retry approve"
+	}
+	return "Approve"
 }
 
 // Per frame, no I/O: reads cached inspect results and the session's known cwd.
@@ -94,8 +132,38 @@ ws_pop_build :: proc(app: ^App_State, x, y: f32, link_vis, link_total: int) -> (
 	if p.plan.git {
 		section(&p, &cy, y)
 		p.git_y = cy
-		_, _, gh := ws_git_rows(wi)
-		cy += gh - 6.0
+		pr_h, cr_h, _ := ws_git_rows(wi)
+		ry := cy + WS_ROW_H // after branch row
+		if pr_h > 0 {
+			pr_approve_sync_pr(&g_pr_approve, string(wi.pr_url_buf[:wi.pr_url_len]), wi.pr_number)
+			p.pr_r = Rect{x + 8, ry, WS_POP_W - 16, 46}
+			ry += pr_h
+			if ws_pop_approve_visible(wi) {
+				p.approve_shown = true
+				lbl := ws_pop_approve_label(g_pr_approve.stage)
+				bw := measure_text(lbl, 11.5, .Medium) + (g_pr_approve.stage == .Submitting ? 18.0 : 30.0)
+				bw = clamp(bw, 76.0, WS_POP_W - 48.0)
+				p.approve_r = Rect{x + 36, ry + 1, bw, 24.0}
+				ry += WS_POP_APPROVE_ROW
+			}
+			pr_arts := pr_artifacts_for_pr(wi)
+			if len(pr_arts) > 0 {
+				p.pr_arts_total = len(pr_arts)
+				p.pr_arts_hdr_r = Rect{x + 8, ry, WS_POP_W - 16, 26.0}
+				ry += 28.0
+				if g_pr_art_expanded {
+					p.pr_arts_y = ry
+					p.pr_arts_vis = min(len(pr_arts), 5)
+					ry += f32(p.pr_arts_vis) * WS_POP_ART_ROW + 2.0
+				}
+			}
+		}
+		if cr_h > 0 {
+			p.create_r = Rect{x + 8, ry, WS_POP_W - 16, 28}
+			ry += cr_h
+		}
+		p.changes_r = Rect{x + 8, ry, WS_POP_W - 16, 28}
+		cy = ry + WS_ROW_H
 	}
 	if p.plan.editor || p.plan.finder {
 		section(&p, &cy, y)
@@ -179,7 +247,6 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 
 	if p.plan.git {
 		gy := p.git_y
-		pr_h, cr_h, _ := ws_git_rows(wi)
 		br_r := Rect{x + 8, gy, pr.w - 16, 28}
 		br_lbl := wi.detached ? "Detached HEAD" : string(wi.branch_buf[:wi.branch_len])
 		draw_ui_icon(dl, .Git_Branch_02, br_r.x + 14, br_r.y + 14, 13.0, th.text_muted)
@@ -187,10 +254,9 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 		wt_w: f32 = wt ? measure_text("Worktree", 11.0, .Regular) + 12.0 : 0
 		draw_text_ellipsized(dl, br_lbl, br_r.x + 28, br_r, br_r.w - 36 - wt_w, 12.5, th.text, .Regular)
 		if wt do draw_text_right(dl, "Worktree", br_r, 8.0, 11.0, th.text_muted, .Regular)
-		ry := gy + WS_ROW_H
 
-		if pr_h > 0 {
-			r := Rect{x + 8, ry, pr.w - 16, 46}
+		if p.pr_r.h > 0 {
+			r := p.pr_r
 			if rect_contains(r, mx, my) do draw_rect(dl, r, th.hover_fill, 8.0)
 			draw_agent_logo(dl, .GitHub, r.x + 14, r.y + 14, 13.0, agent_logo_tint(.GitHub, th))
 			nbuf: [160]u8
@@ -214,19 +280,86 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 			} else if wi.pr_checks_passed > 0 {
 				draw_text_ellipsized(dl, "Checks passed", cx, sub_r, chk_w, 11.0, th.status_active, .Regular)
 			}
-			ry += pr_h
 		}
-		if cr_h > 0 {
-			r := Rect{x + 8, ry, pr.w - 16, 28}
+
+		if p.approve_shown {
+			ar := p.approve_r
+			st := g_pr_approve.stage
+			lbl := ws_pop_approve_label(st)
+			hov := rect_contains(ar, mx, my)
+			switch st {
+			case .Idle, .Failed:
+				fill := hov ? th.hover_fill : th.surfaces[3]
+				bd := hov ? th.border_strong : th.border
+				draw_rect(dl, ar, fill, 6.0, bd, 1.0)
+				col := hov ? th.text : th.text_secondary
+				draw_ui_icon(dl, .Check, ar.x + 11, ar.y + ar.h * 0.5, 11.5, col)
+				draw_text_centered_y(dl, lbl, ar.x + 21, ar, 11.5, col, .Medium)
+				if st == .Failed && g_pr_approve.err_len > 0 {
+					ex := ar.x + ar.w + 8
+					ew := pr.x + pr.w - 12 - ex
+					if ew > 24 {
+						draw_text_ellipsized(dl, string(g_pr_approve.err_buf[:g_pr_approve.err_len]), ex, ar, ew, 11.0, rgba_hex(0xEF4444), .Regular)
+					}
+				}
+			case .Armed:
+				ac := th.dark ? th.status_active : rgba_hex(0x15803D)
+				fill := Color{th.status_active[0], th.status_active[1], th.status_active[2], th.dark ? (hov ? 0.24 : 0.16) : (hov ? 0.18 : 0.12)}
+				bd := Color{ac[0], ac[1], ac[2], th.dark ? 0.55 : 0.45}
+				draw_rect(dl, ar, fill, 6.0, bd, 1.0)
+				draw_ui_icon(dl, .Check, ar.x + 11, ar.y + ar.h * 0.5, 11.5, ac)
+				draw_text_centered_y(dl, lbl, ar.x + 21, ar, 11.5, ac, .Medium)
+			case .Submitting:
+				draw_text_centered_y(dl, lbl, ar.x + 2, ar, 11.5, th.text_muted, .Regular)
+			case .Approved:
+				ac := th.dark ? th.status_active : rgba_hex(0x15803D)
+				draw_ui_icon(dl, .Check, ar.x + 7, ar.y + ar.h * 0.5, 11.5, ac)
+				draw_text_centered_y(dl, lbl, ar.x + 17, ar, 11.5, ac, .Medium)
+			}
+		}
+
+		if p.pr_arts_total > 0 {
+			hr := p.pr_arts_hdr_r
+			hhov := rect_contains(hr, mx, my)
+			if hhov do draw_rect(dl, hr, th.hover_fill, 7.0)
+			draw_ui_icon(dl, .Package, hr.x + 14, hr.y + hr.h * 0.5, 12.5, hhov ? th.text : th.text_muted)
+			draw_text_ellipsized(dl, "Artifacts", hr.x + 28, hr, 140, 12.0, hhov ? th.text : th.text_secondary, .Medium)
+			cbuf: [16]u8
+			cstr := fmt.bprintf(cbuf[:], "%d", p.pr_arts_total)
+			draw_text_right(dl, cstr, hr, 24.0, 11.0, th.text_muted, .Regular)
+			chev := g_pr_art_expanded ? UI_Icon.Chevron_Down : UI_Icon.Chevron_Right
+			draw_ui_icon(dl, chev, hr.x + hr.w - 12, hr.y + hr.h * 0.5, 11.0, th.text_muted)
+
+			if g_pr_art_expanded {
+				pr_arts := pr_artifacts_for_pr(wi)
+				for ai in 0 ..< min(p.pr_arts_vis, len(pr_arts)) {
+					art := &pr_arts[ai]
+					ar := ws_pop_pr_art_rect(p, x, ai)
+					ahov := rect_contains(ar, mx, my)
+					if ahov do draw_rect(dl, ar, th.hover_fill, 6.0)
+					aicon := UI_Icon.File_06
+					if art.kind == .Html do aicon = .Code_Brackets
+					else if art.kind == .Other do aicon = .Package
+					draw_ui_icon(dl, aicon, ar.x + 12, ar.y + ar.h * 0.5, 11.5, ahov ? th.text : th.text_muted)
+					sbuf: [24]u8
+					sstr := pr_artifact_format_size(art.size_bytes, sbuf[:])
+					sw := len(sstr) > 0 ? measure_text(sstr, 11.0, .Regular) + 10.0 : 0
+					if sw > 0 do draw_text_right(dl, sstr, ar, 6.0, 11.0, th.text_muted, .Regular)
+					draw_text_ellipsized(dl, pr_artifact_name(art), ar.x + 24, ar, ar.w - 30 - sw, 11.5, ahov ? th.text : th.text_secondary, .Regular)
+				}
+			}
+		}
+
+		if p.create_r.h > 0 {
+			r := p.create_r
 			if rect_contains(r, mx, my) do draw_rect(dl, r, th.hover_fill, 8.0)
 			draw_ui_icon(dl, .Git_Branch_02, r.x + 14, r.y + 14, 13.0, th.text_muted)
 			draw_text_ellipsized(dl, "Create PR", r.x + 28, r, 90, 12.5, th.text_secondary, .Regular)
 			abuf: [40]u8
 			draw_text_right(dl, fmt.bprintf(abuf[:], "%d ahead", wi.ahead), r, 8.0, 11.0, th.text_muted, .Regular)
-			ry += cr_h
 		}
 
-		ch_r := Rect{x + 8, ry, pr.w - 16, 28}
+		ch_r := p.changes_r
 		if !wi.pr_only && rect_contains(ch_r, mx, my) do draw_rect(dl, ch_r, th.hover_fill, 8.0)
 		draw_ui_icon(dl, .File_06, ch_r.x + 14, ch_r.y + 14, 13.0, th.text_muted)
 		draw_text_ellipsized(dl, "Changes", ch_r.x + 28, ch_r, 70, 12.5, th.text_secondary, .Regular)
@@ -319,8 +452,8 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 	}
 }
 
-// Returns true when the click landed on an action (the caller dismisses the popover).
-ws_pop_click :: proc(app: ^App_State, p: ^Ws_Pop, pr: Rect, arts: []Captured_Artifact, x, y: f32, mods: u32) -> bool {
+// Returns true when the click landed on an action that should dismiss the popover.
+ws_pop_click :: proc(app: ^App_State, p: ^Ws_Pop, pr: Rect, arts: []Captured_Artifact, x, y: f32, mods: u32, win_w: f32 = 1200, win_h: f32 = 800) -> bool {
 	wi := &app.ws_inspect
 	if p.plan.editor && rect_contains(p.ed_r, x, y) {
 		workspace_open_in_editor(string(wi.editor_app_buf[:wi.editor_app_len]), string(wi.editor_id_buf[:wi.editor_id_len]), p.cwd)
@@ -336,18 +469,39 @@ ws_pop_click :: proc(app: ^App_State, p: ^Ws_Pop, pr: Rect, arts: []Captured_Art
 		return true
 	}
 	if p.plan.git {
-		pr_h, cr_h, _ := ws_git_rows(wi)
-		ry := p.git_y + WS_ROW_H
-		if pr_h > 0 && rect_contains(Rect{pr.x + 8, ry, pr.w - 16, 46}, x, y) && wi.pr_url_len > 0 {
+		if p.pr_r.h > 0 && rect_contains(p.pr_r, x, y) && wi.pr_url_len > 0 {
 			open_clicked_link(string(wi.pr_url_buf[:wi.pr_url_len]), mods)
 			return true
 		}
-		ry += pr_h
-		if cr_h > 0 && rect_contains(Rect{pr.x + 8, ry, pr.w - 16, 28}, x, y) {
+		if p.approve_shown && rect_contains(p.approve_r, x, y) {
+			url := string(wi.pr_url_buf[:wi.pr_url_len])
+			if pr_approve_click(&g_pr_approve, url, wi.pr_number, app.elapsed_sec) {
+				pr_approve_start_bg(url, wi.pr_number, p.cwd)
+			} else if g_pr_approve.stage == .Armed {
+				// Wake once after 3 s to auto-disarm cleanly without polling at 60 fps.
+				diri_os_request_render_after(PR_APPROVE_ARM_SECS * 1000.0 + 50.0)
+			}
+			return false // keep popover open for confirmation and status
+		}
+		if p.pr_arts_total > 0 && rect_contains(p.pr_arts_hdr_r, x, y) {
+			g_pr_art_expanded = !g_pr_art_expanded
+			return false
+		}
+		if p.pr_arts_total > 0 && g_pr_art_expanded {
+			pr_arts := pr_artifacts_for_pr(wi)
+			for ai in 0 ..< min(p.pr_arts_vis, len(pr_arts)) {
+				if rect_contains(ws_pop_pr_art_rect(p, pr.x, ai), x, y) {
+					behavior_dismiss_top(&app.beh)
+					pr_artifact_viewer_open(app, string(wi.pr_url_buf[:wi.pr_url_len]), &pr_arts[ai], win_w, win_h)
+					return false // already dismissed popover before opening viewer modal
+				}
+			}
+		}
+		if p.create_r.h > 0 && rect_contains(p.create_r, x, y) {
 			open_clicked_link(string(wi.compare_url_buf[:wi.compare_url_len]), mods)
 			return true
 		}
-		if rect_contains(Rect{pr.x + 8, ry + cr_h, pr.w - 16, 28}, x, y) && !wi.pr_only {
+		if p.changes_r.h > 0 && rect_contains(p.changes_r, x, y) && !wi.pr_only {
 			diff_view_open(app, p.cwd, wi.changes_vs_base)
 			return true
 		}

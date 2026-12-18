@@ -349,8 +349,13 @@ diff_view_open :: proc(app: ^App_State, cwd: string, prefer_branch: bool) {
 }
 
 // Opens the Changes pane and scrolls directly to `file_path` (relative or absolute).
-diff_view_open_changes_file :: proc(app: ^App_State, cwd, file_path: string) {
-	diff_view_open(app, cwd, false)
+diff_view_open_changes_file :: proc(app: ^App_State, cwd, file_path: string, scope_opt: Maybe(Diff_Scope) = nil) {
+	prefer_branch := false
+	if sc, has := scope_opt.?; has do prefer_branch = sc == .Branch
+	diff_view_open(app, cwd, prefer_branch)
+	if sc, has := scope_opt.?; has && g_dv.scope != sc {
+		diff_view_set_scope(sc)
+	}
 	if len(file_path) == 0 do return
 	rel := td_rel_path(file_path, strings.trim_right(strings.trim_space(cwd), "/"))
 	n := min(len(rel), len(g_dv.jump_path))
