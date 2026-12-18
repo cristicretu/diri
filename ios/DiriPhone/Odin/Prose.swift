@@ -208,6 +208,43 @@ enum Measure {
         let used = layout.usedRect(for: container)
         return CGSize(width: ceil(used.width), height: ceil(used.height))
     }
+
+    /// The height of a text at a width, and where each of its lines (as
+    /// split by newlines, not by wrapping) starts.
+    static func lines(_ text: NSAttributedString, width: CGFloat) -> (height: CGFloat, starts: [CGFloat]) {
+        let container = container
+        guard let layout = container.layoutManager, text.length > 0 else { return (0, []) }
+        container.size = CGSize(width: width, height: .greatestFiniteMagnitude)
+        storage.setAttributedString(text)
+        layout.ensureLayout(for: container)
+        let string = text.string as NSString
+        var starts: [CGFloat] = [], location = 0
+        while true {
+            starts.append(location < string.length
+                ? layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: location), effectiveRange: nil).minY
+                : layout.extraLineFragmentRect.minY)
+            let next = string.range(of: "\n", range: NSRange(location: location, length: string.length - location))
+            if next.location == NSNotFound { break }
+            location = next.upperBound
+        }
+        return (ceil(layout.usedRect(for: container).height), starts)
+    }
+}
+
+/// A code block in a chat wraps a line too long for it, unless the reader
+/// turned that off; which ones were, until the app quits. A block is named by
+/// its message and its place among the message's code blocks, so it keeps its
+/// state while the reply streams, and the same code in two places does not
+/// share it.
+@MainActor
+enum CodeWrap {
+    private static var unwrapped: Set<String> = []
+
+    static func isOn(_ key: String?) -> Bool { key.map { !unwrapped.contains($0) } ?? false }
+
+    static func toggle(_ key: String) {
+        if unwrapped.remove(key) == nil { unwrapped.insert(key) }
+    }
 }
 
 /// A part of a reply, set in type once and measured once per width, shared by
@@ -220,9 +257,19 @@ final class SetPart {
     /// A table's cells, the width of each column and the height of each row.
     let cells: [[NSAttributedString]]
     let columns: [CGFloat], rows: [CGFloat]
-    /// A code block's size before any wrapping, which it never does.
+    /// A code block's size before any wrapping.
     let natural: CGSize
-    private var measured: (width: CGFloat, height: CGFloat)?
+    private var measured: (width: CGFloat, wrapped: Bool, height: CGFloat)?
+
+    /// A wrapped code block at one width: the width its text wraps at, how
+    /// tall that makes it, and the line numbers beside it.
+    struct Wrap {
+        let width: CGFloat, height: CGFloat
+        let gutter: CGFloat
+        let numbers: NSAttributedString
+    }
+
+    private var wrapped: (width: CGFloat, wrap: Wrap)?
 
     private init(_ part: ProsePart) {
         self.part = part
@@ -253,17 +300,50 @@ final class SetPart {
         self.natural = natural
     }
 
-    func height(_ width: CGFloat) -> CGFloat {
-        if let measured, measured.width == width { return measured.height }
+    func height(_ width: CGFloat, wrapped: Bool = false) -> CGFloat {
+        if let measured, measured.width == width, measured.wrapped == wrapped { return measured.height }
         let height = switch part {
         case .text: Measure.size(text, width: width).height
         case .quote: Measure.size(text, width: width - Odin.pt(14)).height
-        case .code: Odin.pt(34) + natural.height + Odin.pt(26)
+        case .code: Odin.pt(34) + (wrapped && overflows(width) ? wrap(width).height : natural.height) + Odin.pt(26)
         case .table: rows.reduce(0, +)
         case .rule: Odin.pt(13)
         }
-        measured = (width, height)
+        measured = (width, wrapped, height)
         return height
+    }
+
+    /// Whether a code block has a line too long for a block this wide.
+    func overflows(_ width: CGFloat) -> Bool { ceil(natural.width) + 2 > width - Odin.pt(14) * 2 }
+
+    /// A code block wrapped to fit a block this wide, for one with a line too
+    /// long for it. Wrapping breaks at spaces, and inside a word only when the
+    /// word alone does not fit. Each line has its number on its first row, so a
+    /// wrapped row reads apart from a real line break; a lone line needs none.
+    func wrap(_ width: CGFloat) -> Wrap {
+        if let wrapped, wrapped.width == width { return wrapped.wrap }
+        let font = Odin.mono(12), line = Odin.pt(18)
+        let count = text.string.reduce(1) { $1 == "\n" ? $0 + 1 : $0 }
+        let digit = ("0" as NSString).size(withAttributes: [.font: font]).width
+        let gutter = count > 1 ? ceil(digit * CGFloat(String(count).count)) + Odin.pt(12) : 0
+        let room = max(Odin.pt(40), width - Odin.pt(14) * 2 - gutter)
+        let (height, starts) = Measure.lines(text, width: room)
+        // One number per line of the source, on its first row: each number
+        // is followed by the space its line's other rows take.
+        let numbers = NSMutableAttributedString()
+        for (index, start) in starts.enumerated() where gutter > 0 {
+            let style = NSMutableParagraphStyle()
+            style.minimumLineHeight = line
+            style.maximumLineHeight = line
+            style.alignment = .right
+            if index + 1 < starts.count { style.paragraphSpacing = max(0, starts[index + 1] - start - line) }
+            numbers.append(NSAttributedString(string: "\(index + 1)" + (index + 1 < starts.count ? "\n" : ""), attributes: [
+                .font: font, .foregroundColor: Odin.Ink.muted, .paragraphStyle: style, .baselineOffset: (line - font.lineHeight) / 2,
+            ]))
+        }
+        let wrap = Wrap(width: room, height: height, gutter: gutter, numbers: numbers)
+        wrapped = (width, wrap)
+        return wrap
     }
 
     private static var cache: [ProsePart: SetPart] = [:]
@@ -371,9 +451,14 @@ final class QuoteView: UIView, Sized {
 
 final class CodeView: UIView, Sized {
     private let box = BorderedView(), language = UILabel(Odin.mono(11.5), Odin.Ink.muted), line = UIView()
-    private let copyButton = OdinButton(), scroll = UIScrollView(), text = ProseText()
+    private let copyButton = OdinButton(), wrapButton = OdinButton(), scroll = UIScrollView(), text = ProseText(), numbers = ProseText()
     private var source = ""
-    private var size = CGSize.zero
+    private var shown: SetPart?
+    /// Names the block for `CodeWrap`; a block without one cannot wrap.
+    var key: String? { didSet { if key != oldValue { setNeedsLayout() } } }
+    /// The reader wrapped or unwrapped this block, which changes its height.
+    var onWrap: () -> Void = {}
+    private var wrapped: Bool { CodeWrap.isOn(key) }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -390,21 +475,47 @@ final class CodeView: UIView, Sized {
         copyButton.reach = 6
         copyButton.radius = Odin.pt(7)
         copyButton.onTap = { [weak self] in self?.copySource() }
+        wrapButton.setTitle("Wrap", for: .normal)
+        wrapButton.titleLabel?.font = Odin.font(12)
+        wrapButton.setTitleColor(Odin.Ink.secondary, for: .normal)
+        wrapButton.setTitleColor(Odin.Ink.text, for: .selected)
+        wrapButton.reach = 6
+        wrapButton.radius = Odin.pt(7)
+        wrapButton.accessibilityLabel = "Wrap lines"
+        wrapButton.accessibilityIdentifier = "code-wrap"
+        wrapButton.onTap = { [weak self] in self?.toggleWrap() }
+        // The line numbers are not part of the code: they cannot be selected,
+        // copied or read aloud.
+        numbers.isSelectable = false
+        numbers.isUserInteractionEnabled = false
+        numbers.accessibilityElementsHidden = true
         addSubview(box)
-        for view in [language, copyButton, line, scroll] as [UIView] { box.addSubview(view) }
+        for view in [language, wrapButton, copyButton, line, scroll] as [UIView] { box.addSubview(view) }
+        scroll.addSubview(numbers)
         scroll.addSubview(text)
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     func set(_ part: SetPart) {
+        if part !== shown {
+            shown = part
+            setNeedsLayout()
+        }
         guard case let .code(name, code) = part.part, code != source || name ?? "" != language.text else { return }
         if !source.isEmpty, !code.hasPrefix(source) { scroll.contentOffset = .zero }
         source = code
         language.text = name ?? ""
         text.attributedText = part.text
-        size = part.natural
+    }
+
+    private func toggleWrap() {
+        guard let key else { return }
+        Haptics.play(.pick)
+        CodeWrap.toggle(key)
+        scroll.contentOffset = .zero
         setNeedsLayout()
+        onWrap()
     }
 
     private func copySource() {
@@ -419,20 +530,40 @@ final class CodeView: UIView, Sized {
         }
     }
 
-    func height(_ width: CGFloat) -> CGFloat { Odin.pt(34) + ceil(size.height) + Odin.pt(26) }
+    func height(_ width: CGFloat) -> CGFloat { shown?.height(width, wrapped: wrapped) ?? 0 }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         box.frame = bounds
-        let head = Odin.pt(34), side = Odin.pt(14)
+        let head = Odin.pt(34), side = Odin.pt(14), wrapped = wrapped, overflows = shown?.overflows(bounds.width) == true
         copyButton.sizeToFit()
         let width = copyButton.titleLabel!.intrinsicContentSize.width + Odin.pt(14)
         copyButton.frame = CGRect(x: bounds.width - Odin.pt(7) - width, y: Odin.pt(5), width: width, height: head - Odin.pt(10))
-        language.frame = CGRect(x: side, y: 0, width: copyButton.frame.minX - side, height: head)
+        // Only where it would change something: a line too long for the block.
+        wrapButton.isHidden = key == nil || !overflows
+        wrapButton.isSelected = wrapped
+        // Read as a switch that is on or off.
+        wrapButton.accessibilityTraits = wrapped ? [.button, .toggleButton, .selected] : [.button, .toggleButton]
+        wrapButton.fill = wrapped ? Odin.Ink.hover : .clear
+        let wrapWidth = wrapButton.titleLabel!.intrinsicContentSize.width + Odin.pt(14)
+        // As far apart as the buttons reach, so neither takes the other's taps.
+        wrapButton.frame = CGRect(x: copyButton.frame.minX - wrapButton.reach - wrapWidth, y: copyButton.frame.minY, width: wrapWidth, height: copyButton.frame.height)
+        language.frame = CGRect(x: side, y: 0, width: (wrapButton.isHidden ? copyButton : wrapButton).frame.minX - side, height: head)
         line.frame = CGRect(x: 0, y: head, width: bounds.width, height: 1)
         scroll.frame = CGRect(x: 0, y: head + 1, width: bounds.width, height: bounds.height - head - 1)
-        text.frame = CGRect(x: side, y: Odin.pt(13) - 1, width: ceil(size.width) + 2, height: ceil(size.height))
-        scroll.contentSize = CGSize(width: text.frame.maxX + side, height: scroll.bounds.height)
+        if wrapped, overflows, let wrap = shown?.wrap(bounds.width) {
+            numbers.isHidden = wrap.gutter == 0
+            if numbers.attributedText != wrap.numbers { numbers.attributedText = wrap.numbers }
+            numbers.frame = CGRect(x: side, y: Odin.pt(13) - 1, width: max(0, wrap.gutter - Odin.pt(12)), height: wrap.height)
+            text.frame = CGRect(x: side + wrap.gutter, y: Odin.pt(13) - 1, width: wrap.width, height: wrap.height)
+            scroll.contentSize = scroll.bounds.size
+            scroll.contentOffset = .zero
+        } else {
+            numbers.isHidden = true
+            let size = shown?.natural ?? .zero
+            text.frame = CGRect(x: side, y: Odin.pt(13) - 1, width: ceil(size.width) + 2, height: ceil(size.height))
+            scroll.contentSize = CGSize(width: text.frame.maxX + side, height: scroll.bounds.height)
+        }
     }
 }
 
