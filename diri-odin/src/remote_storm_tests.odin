@@ -28,6 +28,7 @@ if [ "$1" = "-G" ]; then
   exit 0
 fi
 echo c >> "$d/spawns"
+case "$*" in *EncodedCommand*) echo e >> "$d/encoded" ;; esac
 while [ $# -gt 0 ]; do
   case "$1" in
     -o|-p|-l|-i|-F|-J) shift 2 ;;
@@ -41,6 +42,37 @@ case "$host" in
   unreachable*) echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255 ;;
   sleeping*) [ -f "$d/awake" ] || { echo "ssh: connect to host $host port 22: Host is down" >&2; exit 255; } ;;
   refuses*) echo "me@$host: Permission denied (publickey)." >&2; exit 255 ;;
+  grumpy*) echo "This account is currently not available." >&2; exit 1 ;;
+  win*) # cmd.exe answers; what PowerShell would do is done here
+    bin="$HOME/.diri-odin-host/bin"
+    case "$*" in
+      "sh -c"*)
+        case "$host" in
+          wingit*) echo "DIRI-NEED MINGW64_NT-10.0-26100 x86_64"; exit 0 ;;
+        esac
+        echo "'sh' is not recognized as an internal or external command," >&2; exit 1 ;;
+      *EncodedCommand*)
+        s=$(printf %s "${*##* }" | base64 -d | tr -d '\000')
+        val() { printf '%s' "$s" | tr '\r;' '\n\n' | sed -n "s/.*$1.*/\\1/p" | head -1; }
+        case "$s" in
+          *DIRI-INSTALLED*)
+            echo i >> "$d/installs"
+            n=$(val '\$n=\([0-9]*\)'); want=$(val "sum \$t) -eq '\([0-9a-f]*\)'"); b=$(val 'diri-odin-host-\([0-9a-f]*\)\.exe')
+            mkdir -p "$bin"; head -c "$n" > "$bin/t"
+            if [ "$(shasum -a 256 "$bin/t" | cut -c1-64)" = "$want" ]; then chmod 700 "$bin/t"; mv "$bin/t" "$bin/diri-odin-host-$b.exe"; echo DIRI-INSTALLED; else echo DIRI-BADSUM; fi ;;
+          *DIRI-WIN*)
+            b=$(val 'diri-odin-host-\([0-9a-f]*\)'); r=0; [ -x "$bin/diri-odin-host-$b.exe" ] && r=1
+            sh=cmd.exe; case "$host" in winps*) sh='C:\Program Files\PowerShell\7\pwsh.exe' ;; esac
+            echo "a line of noise"
+            echo "DIRI-WIN AMD64 $r $(printf %s "$sh" | base64) $(printf %s "C:\Users\a b\.diri-odin-host\bin\diri-odin-host-$b.exe" | base64 | tr -d '\n')" ;;
+        esac
+        exit 0 ;;
+      *"serve ready")
+        f="$bin/$(printf %s "$*" | sed 's/.*[\\/]\(diri-odin-host-[0-9a-f]*\.exe\).*/\1/')"
+        [ -x "$f" ] || { echo "The system cannot find the path specified." >&2; exit 1; }
+        exec "$f" serve ready ;;
+    esac
+    exit 1 ;;
 esac
 case "$*" in
   *DIRI-INSTALLED*)
@@ -104,7 +136,7 @@ storm_make :: proc(t: ^testing.T) -> (f: Storm_Fixture, ok: bool) {
 	helper, _ := os.read_entire_file_from_path(bin, context.temp_allocator)
 	_ = os.write_entire_file(strings.concatenate({art, "/diri-odin-host-darwin-arm64"}, context.temp_allocator), helper)
 	_ = os.write_entire_file(strings.concatenate({art, "/manifest.tsv"}, context.temp_allocator),
-		transmute([]u8)fmt.tprintf("darwin-arm64\t%s\t%s\tdiri-odin-host-darwin-arm64\n", build, sha))
+		transmute([]u8)fmt.tprintf("darwin-arm64\t%s\t%s\tdiri-odin-host-darwin-arm64\nwindows-amd64\t%s\t%s\tdiri-odin-host-darwin-arm64\n", build, sha, build, sha)) // the fake Windows host runs it too
 	ssh := strings.concatenate({f.root, "/ssh"}, context.temp_allocator)
 	_ = os.write_entire_file(ssh, transmute([]u8)string(STORM_SSH))
 	posix.chmod(strings.clone_to_cstring(ssh, context.temp_allocator), posix.S_IRWXU)
@@ -522,4 +554,90 @@ test_remote_duplicate_hosts_merged :: proc(t: ^testing.T) {
 	testing.expect_value(t, back[1].mac, "00:1b:2c:3d:4e:5f")
 	testing.expect_value(t, len(back[1].aliases), 1)
 	if len(back[1].aliases) == 1 do testing.expect_value(t, back[1].aliases[0], "forge")
+}
+
+// ── A Windows host: no `sh`, the helper put there by PowerShell and started by its path ──
+
+@(test)
+test_remote_windows_host_connects :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+
+	cn := remote_conn_start("winbox")
+	testing.expectf(t, storm_wait(cn, .Online, 30_000), "online (err=%s)", remote_conn_err(cn))
+	testing.expect_value(t, cn.stat_uploads, 1)
+	testing.expect_value(t, storm_spawns(&f), 4) // the script, the question, the helper, the link
+	testing.expect(t, !cn.not_windows)
+
+	// The link drops: the next one is a single ssh.
+	posix.kill(cn.ssh_pid, .SIGKILL)
+	for _ in 0 ..< 500 {
+		if cn.stat_connects >= 3 do break
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect(t, storm_wait(cn, .Online, 30_000))
+	testing.expect_value(t, storm_spawns(&f), 5)
+
+	// The helper is gone (another Diri cleaned up): asked again, put back.
+	bin := strings.concatenate({f.home, "/.diri-odin-host/bin"}, context.temp_allocator)
+	_ = os.remove_all(bin)
+	posix.kill(cn.ssh_pid, .SIGKILL)
+	for _ in 0 ..< 3000 {
+		if cn.stat_uploads >= 2 do break
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect_value(t, cn.stat_uploads, 2)
+	testing.expectf(t, storm_wait(cn, .Online, 30_000), "back online (err=%s)", remote_conn_err(cn))
+	remote_conn_stop(cn)
+}
+
+// Git for Windows on PATH: `sh` runs the script, and names a system it can't be installed on.
+@(test)
+test_remote_windows_host_with_git_sh :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+	cn := remote_conn_start("wingit")
+	testing.expectf(t, storm_wait(cn, .Online, 30_000), "online (err=%s)", remote_conn_err(cn))
+	testing.expect_value(t, cn.stat_uploads, 1)
+	remote_conn_stop(cn)
+}
+
+@(test)
+test_remote_windows_host_with_powershell_default :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+	cn := remote_conn_start("winps")
+	for _ in 0 ..< 1500 {
+		if len(remote_conn_err(cn)) > 0 do break
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect_value(t, remote_conn_err(cn), REMOTE_WIN_SHELL_MSG)
+	testing.expect_value(t, cn.stat_uploads, 0)
+	remote_conn_stop(cn)
+}
+
+// A host that fails every command keeps its own words, and is asked about Windows once.
+@(test)
+test_remote_failing_shell_is_not_windows :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+	cn := remote_conn_start("grumpy")
+	for _ in 0 ..< 1500 {
+		if cn.stat_connects >= 4 do break
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect_value(t, remote_conn_err(cn), "This account is currently not available.")
+	testing.expect(t, cn.not_windows)
+	remote_conn_stop(cn)
+	tries := 0
+	if data, err := os.read_entire_file_from_path(strings.concatenate({f.root, "/encoded"}, context.temp_allocator), context.temp_allocator); err == nil do tries = strings.count(string(data), "\n")
+	testing.expect_value(t, tries, 1)
 }

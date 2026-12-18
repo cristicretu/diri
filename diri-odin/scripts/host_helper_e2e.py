@@ -2,11 +2,15 @@
 """Drives a built remote-host helper over its own protocol, as the app does at the far end of ssh:
 terminals, agents that quit into a shell, a dropped link, chats on pipes, and facts about the host.
 Runs on macOS, Linux and Windows with a home folder of its own; no ssh and no other machine.
-usage: host_helper_e2e.py HELPER"""
+usage: host_helper_e2e.py HELPER [--ssh USER@HOST]
+--ssh starts it through an SSH server on this same computer (opt-in; CI does it on Windows, where that
+server decides what outlives a connection). Then it uses the account's real home folder, and leaves
+~/.diri-odin-host behind."""
 import os, queue, shutil, struct, subprocess, sys, tempfile, threading, time
 
 WIN = os.name == "nt"
 helper = os.path.abspath(sys.argv[1])
+ssh = sys.argv[3] if sys.argv[2:3] == ["--ssh"] else None
 HELLO, HELLO_OK, PING, PONG, LIST, SESSIONS, SPAWN, SPAWNED, ATTACH, ATTACHED, DATA, RESIZE, DETACH, KILL, EXITED, ERROR, REPO_FIND, REPO_FOUND, FG, STATS_REQ, STATS = range(1, 22)
 RETURN_SHELL, PIPE_STDIN = 1, 2
 
@@ -25,7 +29,8 @@ class Link:
     """One `serve`: what one ssh connection is."""
     def __init__(self, home):
         env = dict(os.environ, HOME=home, USERPROFILE=home)
-        self.p = subprocess.Popen([helper, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, cwd=home, bufsize=0)
+        argv = ["ssh", "-T", "-o", "BatchMode=yes", "--", ssh, '"%s" serve ready' % helper] if ssh else [helper, "serve", "ready"]
+        self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=None if ssh else env, cwd=home, bufsize=0)
         self.q, self.out, self.start, self.exits, self.fg = queue.Queue(), {}, {}, {}, {}
         threading.Thread(target=self.pump, daemon=True).start()
         self.send(HELLO, struct.pack("<IHH", 0x49524944, 1, 4) + s("e2e"))
@@ -40,6 +45,9 @@ class Link:
                 if not got: return None
                 b += got
             return b
+        line = b""
+        while line[-1:] != b"\n" and (b := read(1)): line += b
+        assert line == b"DIRI-READY\n", line
         while (h := read(4)) is not None:
             body = read(struct.unpack("<I", h)[0])
             if body is None: break
@@ -126,7 +134,7 @@ try:
     @check("says what it is")
     def _():
         assert link.os == {"nt": "windows"}.get(os.name, sys.platform if sys.platform != "win32" else "windows"), link.os
-        assert os.path.realpath(link.home) == home, (link.home, home)
+        assert ssh or os.path.realpath(link.home) == home, (link.home, home)
         line = subprocess.run([helper, "probe"], capture_output=True, text=True).stdout
         assert line.startswith("diri-odin-host " + link.build), line
 

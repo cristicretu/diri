@@ -18,6 +18,8 @@ main :: proc() {
 	cmd := len(os.args) > 1 ? os.args[1] : ""
 	switch cmd {
 	case "serve":
+		// Where no script says it first (Windows): the frames start after this line.
+		if len(os.args) > 2 && os.args[2] == "ready" do write_all(stdout_fd(), transmute([]u8)string("DIRI-READY\n"))
 		os.exit(serve_main())
 	case "holder":
 		os.exit(holder_main())

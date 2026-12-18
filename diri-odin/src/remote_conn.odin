@@ -15,7 +15,8 @@ package diri
 // ~/.diri-odin-host/bin/diri-odin-host-<build> when present with a known sha256, else prints the
 // platform; we then upload the matching artifact to a nonce temp file, verify its sha256 on the
 // host, chmod 700 and rename it into place, and retry. Builds are never overwritten in place
-// under another id; `serve` deletes builds no live holder references.
+// under another id; `serve` deletes builds no live holder references. A host that doesn't run the
+// script may be a Windows one: remote_win_host.odin has the same steps for it.
 //
 // Liveness: a Ping every 5 s; a ping unanswered for 7 s (and no frame for 12 s) = dead link. Time
 // the thread spent suspended (Mac asleep, App Nap) is never counted as silence: after a gap the
@@ -166,6 +167,9 @@ Remote_Conn :: struct {
 	wake_target: Wake_Target, // under mu
 	wake_sent:   time.Tick,   // under mu: when the packet last went out
 	stat_wake_sends: int,     // tests
+	// A Windows host (remote_win_host.odin), thread-only
+	win_exec:    string, // how the helper is started there ("" = not a Windows host, or not known yet)
+	not_windows: bool,   // asked once, and it isn't one
 }
 
 // Overridable for tests (fake ssh, artifact dir). Empty = defaults.
@@ -195,6 +199,15 @@ remote_set_state :: proc(cn: ^Remote_Conn, s: Remote_Host_State) {
 
 remote_conn_state :: proc(cn: ^Remote_Conn) -> Remote_Host_State {
 	return sync.atomic_load(&cn.state)
+}
+
+// A Windows host, as far as its helper has said. Where this is false for a host not reached yet, what
+// needs a shell there fails on its own.
+remote_conn_is_windows :: proc(cn: ^Remote_Conn) -> bool {
+	if cn == nil do return false
+	sync.mutex_lock(&cn.mu)
+	defer sync.mutex_unlock(&cn.mu)
+	return cn.host_os == "windows"
 }
 
 remote_set_err :: proc(cn: ^Remote_Conn, msg: string) {
@@ -266,6 +279,7 @@ remote_conn_stop :: proc(cn: ^Remote_Conn) {
 	delete(cn.host_os)
 	delete(cn.host_arch)
 	delete(cn.wake_target.addr)
+	delete(cn.win_exec)
 	free(cn)
 }
 
@@ -426,6 +440,9 @@ remote_platform_key :: proc(sysname, machine: string) -> string {
 	switch strings.to_lower(strings.trim_space(sysname), context.temp_allocator) {
 	case "linux": os_k = "linux"
 	case "darwin": os_k = "darwin"
+	case:
+		// Git for Windows, MSYS2 and Cygwin: "MINGW64_NT-10.0-26100"
+		for k in ([]string{"mingw", "msys", "cygwin"}) do if strings.has_prefix(strings.to_lower(strings.trim_space(sysname), context.temp_allocator), k) do return "windows-amd64"
 	}
 	arch := ""
 	switch strings.trim_space(machine) {
@@ -448,11 +465,14 @@ remote_exec_script :: proc(arts: []Remote_Artifact) -> string {
 	sb := strings.builder_make(context.temp_allocator)
 	build := len(arts) > 0 ? arts[0].build : "0000000000000000"
 	fmt.sbprintf(&sb, `sh -c 'd="$HOME/.diri-odin-host/bin"; f="$d/diri-odin-host-%s"; if [ -x "$f" ]; then s=$( (sha256sum "$f" || shasum -a 256 "$f") 2>/dev/null | cut -c1-64); case "$s" in `, build)
-	for a, i in arts {
-		if i > 0 do strings.write_byte(&sb, '|')
+	n := 0
+	for a in arts {
+		if strings.has_prefix(a.platform, "windows-") do continue // never started by this script
+		if n > 0 do strings.write_byte(&sb, '|')
 		strings.write_string(&sb, a.sha)
+		n += 1
 	}
-	if len(arts) == 0 do strings.write_string(&sb, "none")
+	if n == 0 do strings.write_string(&sb, "none")
 	strings.write_string(&sb, `) echo DIRI-READY; exec "$f" serve;; esac; fi; echo "DIRI-NEED $(uname -s) $(uname -m)"'`)
 	return strings.to_string(sb)
 }
@@ -545,11 +565,12 @@ write_all_fd :: proc(fd: posix.FD, data: []u8) -> bool {
 
 // Upload one artifact through a second ssh; true when the host verified and installed it.
 @(private = "file")
-upload :: proc(cn: ^Remote_Conn, a: Remote_Artifact) -> (ok: bool, err: string) {
+upload :: proc(cn: ^Remote_Conn, a: Remote_Artifact, windows := false) -> (ok: bool, err: string) {
 	if remote_sha256_file(a.path) != a.sha do return false, "local helper artifact is corrupt (sha256 mismatch); rebuild it"
 	data, rerr := os.read_entire_file_from_path(a.path, context.temp_allocator)
 	if rerr != nil do return false, "helper artifact missing"
-	pid, fd, efd, sok := remote_spawn_proc(remote_ssh_argv(cn.name, remote_install_script(a, remote_nonce())))
+	script := windows ? remote_windows_command(remote_windows_install_script(a, len(data), remote_nonce())) : remote_install_script(a, remote_nonce())
+	pid, fd, efd, sok := remote_spawn_proc(remote_ssh_argv(cn.name, script))
 	if !sok do return false, "could not start ssh"
 	cn.ssh_pid, cn.link, cn.ssh_err_fd = pid, fd, efd
 	cn.stat_uploads += 1
@@ -576,6 +597,72 @@ upload :: proc(cn: ^Remote_Conn, a: Remote_Artifact) -> (ok: bool, err: string) 
 	return false, len(msg) > 0 ? msg : "upload failed"
 }
 
+// Whether ssh got as far as running the command, and the command failed: ssh says 255 for what went
+// wrong on its side. Call before reap_ssh, once its output has ended.
+@(private = "file")
+ssh_ran_and_failed :: proc(cn: ^Remote_Conn) -> bool {
+	st: c.int
+	for _ in 0 ..< 200 {
+		if posix.waitpid(cn.ssh_pid, &st, {.NOHANG}) == cn.ssh_pid {
+			cn.ssh_pid = 0
+			code := posix.WEXITSTATUS(st)
+			return code != 0 && code != 255
+		}
+		time.sleep(10 * time.Millisecond)
+	}
+	return false
+}
+
+// Asks a host that didn't run the script whether it is a Windows one, and has the helper put there.
+// With ok, cn.win_exec starts it. asked = false: no answer to go by; whatever was wrong before stands.
+@(private = "file")
+windows_prepare :: proc(cn: ^Remote_Conn, arts: []Remote_Artifact) -> (ok: bool, asked: bool, err: string) {
+	art := remote_windows_artifact(arts)
+	if art == nil do return false, false, ""
+	pid, fd, efd, sok := remote_spawn_proc(remote_ssh_argv(cn.name, remote_windows_command(remote_windows_probe_script(art.build, art.sha))))
+	if !sok do return false, false, ""
+	cn.ssh_pid, cn.link, cn.ssh_err_fd = pid, fd, efd
+	shutdown(c.int(fd), 1)
+	q: rp.Queue
+	defer rp.queue_destroy(&q)
+	p: Remote_Win_Probe
+	said, ended := false, false
+	for !said {
+		line, lok := read_line(fd, &q, 60_000) // a PC that has just started takes its time over PowerShell
+		if !lok {
+			ended = true
+			break
+		}
+		if strings.has_prefix(line, "DIRI-WIN ") {
+			said = true
+			p, ok = remote_windows_parse_probe(line)
+		}
+	}
+	if ended do cn.not_windows = ssh_ran_and_failed(cn)
+	_ = reap_ssh(cn)
+	if !said do return false, false, ""
+	if !ok do return false, true, "The user folder on this PC has a name Diri can't use"
+	if p.arch != "AMD64" && p.arch != "ARM64" {
+		cn.fatal = true
+		return false, true, "32-bit Windows is not supported"
+	}
+	serve := remote_windows_serve_command(p)
+	if len(serve) == 0 {
+		cn.fatal = true
+		return false, true, REMOTE_WIN_SHELL_MSG
+	}
+	if !p.ready {
+		uok, uerr := upload(cn, art^, windows = true)
+		if !uok {
+			if strings.has_prefix(uerr, "local helper") do cn.fatal = true
+			return false, true, uerr
+		}
+	}
+	delete(cn.win_exec)
+	cn.win_exec = strings.clone(serve)
+	return true, true, ""
+}
+
 // Bootstrap + handshake. On success cn.link carries frames and Hello_Ok was received.
 remote_link_open :: proc(cn: ^Remote_Conn) -> (ok: bool, err: string) {
 	if !remote_valid_target(cn.name) {
@@ -588,7 +675,7 @@ remote_link_open :: proc(cn: ^Remote_Conn) -> (ok: bool, err: string) {
 		return false, "the remote helper is not built (run diri-odin/host/build.sh)"
 	}
 	for attempt in 0 ..< 3 {
-		pid, fd, efd, sok := remote_spawn_proc(remote_ssh_argv(cn.name, remote_exec_script(arts)))
+		pid, fd, efd, sok := remote_spawn_proc(remote_ssh_argv(cn.name, len(cn.win_exec) > 0 ? cn.win_exec : remote_exec_script(arts)))
 		if !sok do return false, "could not start ssh"
 		cn.ssh_pid, cn.link, cn.ssh_err_fd = pid, fd, efd
 		cn.stat_connects += 1
@@ -598,6 +685,7 @@ remote_link_open :: proc(cn: ^Remote_Conn) -> (ok: bool, err: string) {
 		clear(&cn.out)
 		rp.queue_destroy(&cn.inq)
 		marker := ""
+		asked_at := time.tick_now()
 		for {
 			line, lok := read_line(fd, &cn.inq, 30_000)
 			if !lok do break
@@ -656,12 +744,23 @@ remote_link_open :: proc(cn: ^Remote_Conn) -> (ok: bool, err: string) {
 			msg := reap_ssh(cn)
 			return false, len(msg) > 0 ? msg : "host helper did not answer"
 		}
+		// No answer to the script from a host that is there: cmd or PowerShell got it. (A helper that
+		// Windows no longer starts, removed or of an older build, ends up here too.)
+		silent := len(marker) == 0 && !cn.not_windows && time.duration_seconds(time.tick_since(asked_at)) < 29 && ssh_ran_and_failed(cn)
 		msg := reap_ssh(cn)
+		f := strings.fields(marker, context.temp_allocator)
+		plat := len(f) >= 3 ? remote_platform_key(f[1], f[2]) : ""
+		if silent || strings.has_prefix(plat, "windows-") {
+			if attempt == 2 do break
+			delete(cn.win_exec)
+			cn.win_exec = ""
+			wok, asked, werr := windows_prepare(cn, arts)
+			if wok do continue
+			if asked do return false, werr
+		}
 		if !strings.has_prefix(marker, "DIRI-NEED") {
 			return false, len(msg) > 0 ? remote_first_line(msg) : "ssh connection failed"
 		}
-		f := strings.fields(marker, context.temp_allocator)
-		plat := len(f) >= 3 ? remote_platform_key(f[1], f[2]) : ""
 		art: ^Remote_Artifact
 		for &a in arts do if a.platform == plat do art = &a
 		if len(plat) == 0 || art == nil {
@@ -1082,6 +1181,7 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 		free_all(context.temp_allocator)
 		take_cmds(cn, false)
 		if sync.atomic_exchange(&cn.kick, false) {
+			cn.not_windows = false
 			// A user action: try now, and give a fatal error (e.g. a rebuilt helper) another chance.
 			cn.fails = 0
 			cn.fatal = false

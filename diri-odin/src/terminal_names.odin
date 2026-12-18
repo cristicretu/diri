@@ -111,7 +111,7 @@ is_one_of :: proc(s: string, set: []string) -> bool {
 
 term_is_shell_name :: proc(n: string) -> bool {
 	s := strings.trim_prefix(n, "-") // login shells: argv[0] "-zsh"
-	return is_one_of(s, {"zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu", "xonsh", "elvish", "pwsh"}) || (ODIN_OS == .Windows && (strings.equal_fold(s, "powershell") || strings.equal_fold(s, "cmd")))
+	return is_one_of(s, {"zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu", "xonsh", "elvish", "pwsh"}) || strings.equal_fold(s, "powershell") || strings.equal_fold(s, "cmd") // the last two also on a Windows host
 }
 
 // "python3.12" -> "python", "Python" -> "python", "ruby3.3" -> "ruby".
