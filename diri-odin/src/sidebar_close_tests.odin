@@ -78,6 +78,23 @@ sc_key :: proc(k: Key_Code, mods: u32 = 0) {
 	sc_settle(3)
 }
 
+sc_text :: proc(s: string) {
+	ev := Event{kind = .Text, text_len = i32(len(s))}
+	copy(ev.text[:], s)
+	sc_frame(ev)
+	sc_settle(3)
+}
+
+// Session ids that are settled, in the order a..h.
+sc_settled :: proc() -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for c in 'a' ..= 'h' {
+		i := find_agent_idx_by_id(&g_app, fmt.tprintf("s-%c", c))
+		if i >= 0 && sbg_is_settled(&g_app, i) do strings.write_rune(&b, c)
+	}
+	return strings.to_string(b)
+}
+
 @(private = "file")
 sc_drag :: proc(id: string, dy: f32, shot := "", out := false) {
 	x, y := sc_at(id)
@@ -314,4 +331,63 @@ test_sidebar_close_and_reorder_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, sc_rows()[6:], "hg") // the other project keeps its order
 	testing.expect(t, sc_rows()[:6] != "befadc")
 	testing.expect(t, !sbo_group_is_ordered(&g_app, 0))
+
+	// 7. Opening a session from the sidebar, then ⌘A and ⌫: edits its draft, settles nothing.
+	if !sc_reset(t, home) do return
+	DRAFT :: "Retry only the idempotent requests"
+	sc_click("s-b")
+	sc_text(DRAFT)
+	sc_click("s-a")
+	sc_click("s-b") // the draft is back, and the last press was on a sidebar row
+	testing.expect_value(t, field_str(&g_app.composer_field), DRAFT)
+	sc_shot("10-draft-open")
+	sc_key(.A, MOD_CMD)
+	sc_shot("11-draft-select-all")
+	testing.expect_value(t, g_app.sbsel.count, 0)
+	testing.expect_value(t, field_selected_text(&g_app.composer_field), DRAFT)
+	sc_key(.Backspace)
+	sc_settle()
+	sc_shot("12-draft-deleted")
+	testing.expect_value(t, field_str(&g_app.composer_field), "")
+	testing.expect_value(t, sc_settled(), "")
+	sc_key(.Backspace) // once more, in the box that is now empty
+	testing.expect_value(t, sc_settled(), "")
+	// The same with nothing typed.
+	sc_click("s-c")
+	sc_key(.A, MOD_CMD)
+	sc_key(.Backspace)
+	testing.expect_value(t, g_app.sbsel.count, 0)
+	testing.expect_value(t, sc_settled(), "")
+	// ⌫ held through a draft stops at the empty box.
+	sc_click("s-b")
+	sc_text("ok")
+	sc_click("s-a")
+	sc_click("s-b")
+	for _ in 0 ..< 6 do sc_key(.Backspace)
+	testing.expect_value(t, field_str(&g_app.composer_field), "")
+	testing.expect_value(t, sc_settled(), "")
+	// ⇧↑ in a draft selects text, not rows.
+	sc_text("ok")
+	sc_click("s-a")
+	sc_click("s-b")
+	sc_key(.Up, MOD_SHIFT)
+	testing.expect_value(t, g_app.sbsel.count, 0)
+	testing.expect_value(t, field_selected_text(&g_app.composer_field), "ok")
+
+	// 8. Rows selected on purpose: ⌘A takes the rest, ⌫ settles them, one ⌘Z brings them back.
+	if !sc_reset(t, home) do return
+	sc_click("s-b", MOD_CMD)
+	sc_key(.A, MOD_CMD)
+	testing.expect_value(t, g_app.sbsel.units, 8)
+	sc_key(.Backspace)
+	testing.expect_value(t, sc_settled(), "abcdefgh")
+	sc_key(.Z, MOD_CMD)
+	testing.expect_value(t, sc_settled(), "")
+	// A lone ⌫ settles the row just clicked; held, it stops there.
+	sc_click("s-c")
+	sc_key(.Backspace)
+	for _ in 0 ..< 5 do sc_frame(Event{kind = .Key_Down, key = .Backspace, phase = KEY_PHASE_HELD | KEY_PHASE_REPEAT})
+	testing.expect_value(t, sc_settled(), "c")
+	field_clear(&g_app.composer_field)
+	g_app.beh.focused_id = 0 // leave nothing focused for the next test
 }
