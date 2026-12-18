@@ -374,6 +374,8 @@ extension DiriClient {
             case "high": "High"
             case "xhigh": "Extra high"
             case "max": "Max"
+            case "ultra": "Ultra"
+            case "persistent": "Persistent"
             case "default": "Default"
             default: raw.capitalized
             }

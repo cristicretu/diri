@@ -906,7 +906,7 @@ agent_defaults_daemon_handle_op :: proc(op: string, obj: json.Object, allocator 
 	if _, has_e := obj["effort"]; has_e {
 		e, ok_e := effort_parse_or_default(json_obj_str(obj, "effort", ""))
 		if !ok_e {
-			return strings.clone(`{"ev":"mcp_result","ok":false,"error":"Unknown effort level (use default, none, minimal, low, medium, high, xhigh, max, or ultra)"}`, allocator)
+			return strings.clone(`{"ev":"mcp_result","ok":false,"error":"Unknown effort level (use default, none, minimal, low, medium, high, xhigh, max, ultra, or persistent)"}`, allocator)
 		}
 		effort_select(prov, e)
 	}

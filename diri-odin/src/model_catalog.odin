@@ -784,9 +784,21 @@ models_probe_claude :: proc(out: ^[dynamic]Model_Entry) -> Model_Provider_Status
 }
 
 @(private = "file")
+models_codex_cache_path :: proc(allocator := context.temp_allocator) -> string {
+	home := os.get_env("HOME", allocator)
+	return fmt.aprintf("%s/.codex/models_cache.json", home, allocator = allocator)
+}
+
+models_codex_cache_newer :: proc(fetched_at: i64) -> bool {
+	if fetched_at <= 0 do return false
+	fi, err := os.stat(models_codex_cache_path(context.temp_allocator), context.temp_allocator)
+	if err != nil do return false
+	return time.to_unix_seconds(fi.modification_time) > fetched_at
+}
+
+@(private = "file")
 models_probe_codex :: proc(out: ^[dynamic]Model_Entry) -> Model_Provider_Status {
-	home := os.get_env("HOME", context.temp_allocator)
-	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/.codex/models_cache.json", home), context.temp_allocator)
+	data, err := os.read_entire_file_from_path(models_codex_cache_path(context.temp_allocator), context.temp_allocator)
 	if err != nil do return len(cli_find_bin("codex", wait_shell = true)) > 0 ? .Empty : .Unavailable
 	return models_parse_codex_cache(string(data), out, context.temp_allocator) ? .Ok : .Empty
 }
@@ -885,7 +897,8 @@ models_refresh_maybe :: proc(force := false) {
 	b := models_bank()
 	opencode_stale := model_index_by_id("acp:opencode") >= 0 && acp_models_needs_refresh("opencode")
 	pi_stale := model_index_by_id("acp:pi") >= 0 && acp_models_needs_refresh("pi")
-	if !force && !opencode_stale && !pi_stale && !models_bank_has_missing_primary(b) && b.fetched_at > 0 && now >= b.fetched_at && now - b.fetched_at < MODEL_CACHE_TTL_SECS do return
+	codex_stale := models_codex_cache_newer(b.fetched_at)
+	if !force && !opencode_stale && !pi_stale && !codex_stale && !models_bank_has_missing_primary(b) && b.fetched_at > 0 && now >= b.fetched_at && now - b.fetched_at < MODEL_CACHE_TTL_SECS do return
 	g_model_refresh_last_attempt = now
 	g_model_refresh_in_flight = true
 	diri_os_dispatch_async_bg(models_refresh_work, models_refresh_done, nil)

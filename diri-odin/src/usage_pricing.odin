@@ -343,7 +343,7 @@ usage_price_strip_date :: proc(s: string) -> string {
 // Strips a trailing reasoning-effort label (e.g. Antigravity's `gemini-4-neon-high`).
 // Effort changes how many tokens are produced, not the per-token price.
 usage_price_strip_effort :: proc(s: string) -> string {
-	EFFORTS :: [?]string{"-minimal", "-low", "-medium", "-high", "-xhigh", "-max"}
+	EFFORTS :: [?]string{"-minimal", "-low", "-medium", "-high", "-xhigh", "-max", "-ultra", "-persistent"}
 	for e in EFFORTS {
 		if len(s) > len(e) && strings.has_suffix(s, e) do return s[:len(s) - len(e)]
 	}

@@ -21,6 +21,7 @@ Effort_Level :: enum u8 {
 	XHigh,
 	Max,
 	Ultra,
+	Persistent,
 }
 
 Effort_Set :: bit_set[Effort_Level; u16]
@@ -33,8 +34,9 @@ effort_parse :: proc(s: string) -> (Effort_Level, bool) {
 	case "medium":  return .Medium, true
 	case "high":    return .High, true
 	case "xhigh":   return .XHigh, true
-	case "max":     return .Max, true
-	case "ultra":   return .Ultra, true
+	case "max":        return .Max, true
+	case "ultra":      return .Ultra, true
+	case "persistent": return .Persistent, true
 	}
 	return .Default, false
 }
@@ -49,8 +51,9 @@ effort_wire :: proc(e: Effort_Level) -> string {
 	case .Medium:  return "medium"
 	case .High:    return "high"
 	case .XHigh:   return "xhigh"
-	case .Max:     return "max"
-	case .Ultra:   return "ultra"
+	case .Max:        return "max"
+	case .Ultra:      return "ultra"
+	case .Persistent: return "persistent"
 	}
 	return ""
 }
@@ -64,8 +67,9 @@ effort_label :: proc(e: Effort_Level) -> string {
 	case .Medium:  return "Medium"
 	case .High:    return "High"
 	case .XHigh:   return "Extra high"
-	case .Max:     return "Max"
-	case .Ultra:   return "Ultra"
+	case .Max:        return "Max"
+	case .Ultra:      return "Ultra"
+	case .Persistent: return "Persistent"
 	}
 	return ""
 }
