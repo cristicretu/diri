@@ -30,6 +30,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:sync"
+import "core:time"
 
 Agent_Command :: struct {
 	name, desc, hint: string,
@@ -39,10 +40,11 @@ Agent_Command :: struct {
 }
 
 Agent_Cmd_Entry :: struct {
-	agent, cwd: string,
-	items:      [dynamic]Agent_Command,
-	from_agent: bool, // the agent's own list, not a disk scan
-	at_ms:      i64,
+	agent, cwd:      string,
+	items:           [dynamic]Agent_Command,
+	from_agent:      bool, // the agent's own list, not a disk scan
+	at_ms:           i64,
+	config_mtime_ns: i64, // Codex: ~/.codex/config.toml mtime when cached
 }
 
 Agent_Cmd_Cache :: struct {
@@ -58,7 +60,7 @@ Agent_Cmd_Asked :: struct {
 }
 
 CMD_CACHE_MAX   :: 32
-CMD_MAX_ITEMS   :: 256
+CMD_MAX_ITEMS   :: 1024
 CMD_DISK_TTL_MS :: 3000 // a disk scan this fresh is answered as is
 CMD_ASK_MS      :: 3000 // the app asks for one list at most this often
 CMD_HEAD_BYTES  :: 8192 // of a SKILL.md / command file read for its front matter
@@ -273,11 +275,19 @@ cmd_from_codex_skills :: proc(res: json.Object) -> [dynamic]Agent_Command {
 		for sv in skills {
 			s := sv.(json.Object) or_continue
 			if !json_obj_bool(s, "enabled", true) do continue
+			name := json_obj_str(s, "name", "")
+			if len(name) > 0 && strings.index_byte(name, ':') < 0 {
+				if pid := json_obj_str(s, "pluginId", ""); len(pid) > 0 {
+					if at := strings.last_index_byte(pid, '@'); at > 0 {
+						name = fmt.tprintf("%s:%s", pid[:at], name)
+					}
+				}
+			}
 			desc := ""
 			if itf, ok := s["interface"].(json.Object); ok do desc = json_obj_str(itf, "shortDescription", "")
 			if len(desc) == 0 do desc = json_obj_str(s, "shortDescription", "")
 			if len(desc) == 0 do desc = json_obj_str(s, "description", "")
-			cmd_add(&items, json_obj_str(s, "name", ""), desc, "", json_obj_str(s, "path", ""))
+			cmd_add(&items, name, desc, "", json_obj_str(s, "path", ""))
 		}
 	}
 	return items
@@ -380,23 +390,317 @@ cmd_sort_entries :: proc(fis: []os.File_Info) {
 	slice.sort_by(fis, proc(a, b: os.File_Info) -> bool {return a.name < b.name})
 }
 
-// Skills: <dir>/<skill>/SKILL.md.
+// Skills: <dir>/<skill>/SKILL.md (and nested subdirs for plugins). When `ns` is set, names are
+// prefixed `<ns>:<skill>` matching Codex's plugin skill naming.
 @(private = "file")
 cmd_scan_skills :: proc(items: ^[dynamic]Agent_Command, dir: string, keep_path: bool) {
+	cmd_scan_skills_ns(items, dir, "", keep_path, 0)
+}
+
+@(private = "file")
+cmd_scan_skills_ns :: proc(items: ^[dynamic]Agent_Command, dir, ns: string, keep_path: bool, depth: int) {
 	fis, err := os.read_all_directory_by_path(dir, context.temp_allocator)
 	if err != nil do return
 	cmd_sort_entries(fis)
 	for fi in fis {
-		if len(fi.name) == 0 || (fi.name[0] == '.' && fi.name != ".system") do continue
-		p := fmt.tprintf("%s/%s/SKILL.md", dir, fi.name)
-		if fi.name == ".system" { // Codex's bundled skills
-			cmd_scan_skills(items, fmt.tprintf("%s/.system", dir), keep_path)
+		if len(fi.name) == 0 do continue
+		if fi.name == ".system" && len(ns) == 0 && depth == 0 { // Codex's bundled skills
+			cmd_scan_skills_ns(items, fmt.tprintf("%s/.system", dir), "", keep_path, 1)
 			continue
 		}
+		if fi.name[0] == '.' do continue
+		entry_dir := fmt.tprintf("%s/%s", dir, fi.name)
+		p := fmt.tprintf("%s/SKILL.md", entry_dir)
 		name, desc, _, ok := cmd_frontmatter(p)
-		if !ok && !os.exists(p) do continue
-		if len(name) == 0 do name = fi.name
-		cmd_add(items, name, desc, "", keep_path ? p : "")
+		if ok || os.exists(p) {
+			if len(name) == 0 do name = fi.name
+			full := len(ns) > 0 ? fmt.tprintf("%s:%s", ns, name) : name
+			cmd_add(items, full, desc, "", keep_path ? p : "")
+			continue
+		}
+		// Plugin skill folders may group skills in nested subdirectories (e.g. skills/sub/deep/SKILL.md).
+		if len(ns) > 0 && depth < 3 {
+			if st, serr := os.stat(entry_dir, context.temp_allocator); serr == nil && st.type == .Directory {
+				cmd_scan_skills_ns(items, entry_dir, ns, keep_path, depth + 1)
+			}
+		}
+	}
+}
+
+@(private = "file")
+cmd_codex_home_dir :: proc(home, codex_home: string) -> string {
+	ch := strings.trim_right(strings.trim_space(codex_home), "/")
+	if len(ch) > 0 do return ch
+	h := strings.trim_right(strings.trim_space(home), "/")
+	if len(h) == 0 do return ""
+	return fmt.tprintf("%s/.codex", h)
+}
+
+@(private = "file")
+cmd_codex_config_mtime_ns :: proc() -> i64 {
+	ch := cmd_codex_home_dir(os.get_env("HOME", context.temp_allocator), os.get_env("CODEX_HOME", context.temp_allocator))
+	if len(ch) == 0 do return 0
+	fi, err := os.stat(fmt.tprintf("%s/config.toml", ch), context.temp_allocator)
+	if err != nil do return 0
+	return time.to_unix_nanoseconds(fi.modification_time)
+}
+
+@(private = "file")
+cmd_safe_segment :: proc(s: string) -> bool {
+	if len(s) == 0 || s == "." || s == ".." do return false
+	for i in 0 ..< len(s) {
+		b := s[i]
+		if b == '/' || b == '\\' || b == 0 do return false
+	}
+	return true
+}
+
+@(private = "file")
+cmd_safe_rel_path :: proc(raw: string) -> (string, bool) {
+	p := strings.trim_space(raw)
+	if len(p) == 0 || p[0] == '/' || p[0] == '\\' do return "", false
+	for strings.has_prefix(p, "./") do p = p[2:]
+	p = strings.trim_right(p, "/")
+	if len(p) == 0 || p == "." do return "", true
+	rest := p
+	for seg in strings.split_iterator(&rest, "/") {
+		if len(seg) == 0 || seg == "." || seg == ".." || strings.index_byte(seg, '\\') >= 0 do return "", false
+	}
+	return p, true
+}
+
+@(private = "file")
+cmd_toml_strip_comment :: proc(s: string) -> string {
+	in_q: u8 = 0
+	esc := false
+	for i in 0 ..< len(s) {
+		c := s[i]
+		if in_q != 0 {
+			if esc {
+				esc = false
+			} else if c == '\\' && in_q == '"' {
+				esc = true
+			} else if c == in_q {
+				in_q = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			in_q = c
+		} else if c == '#' {
+			return strings.trim_space(s[:i])
+		}
+	}
+	return strings.trim_space(s)
+}
+
+@(private = "file")
+cmd_toml_unquote :: proc(s: string) -> string {
+	t := strings.trim_space(s)
+	if len(t) >= 2 && (t[0] == '"' || t[0] == '\'') && t[len(t) - 1] == t[0] do return t[1:len(t) - 1]
+	return t
+}
+
+// Enabled Codex plugins from ~/.codex/config.toml (`[plugins."<plugin>@<marketplace>"]` with
+// `enabled = true`). Returns sorted `{plugin, marketplace}` pairs (temp-allocated).
+cmd_codex_enabled_plugins :: proc(toml: string) -> [dynamic][2]string {
+	State :: struct {
+		key:     string,
+		enabled: bool,
+	}
+	seen := make([dynamic]State, 0, 8, context.temp_allocator)
+	set_enabled :: proc(seen: ^[dynamic]State, key: string, val: bool) {
+		for &s in seen {
+			if s.key == key {
+				s.enabled = val
+				return
+			}
+		}
+		append(seen, State{key = key, enabled = val})
+	}
+
+	cur_plugin := ""
+	rest := toml
+	for raw in strings.split_lines_iterator(&rest) {
+		line := cmd_toml_strip_comment(raw)
+		if len(line) == 0 do continue
+		if line[0] == '[' {
+			cur_plugin = ""
+			if len(line) < 2 || line[len(line) - 1] != ']' || strings.has_prefix(line, "[[") do continue
+			hdr := strings.trim_space(line[1:len(line) - 1])
+			if !strings.has_prefix(hdr, "plugins.") do continue
+			tail := strings.trim_space(hdr[len("plugins."):])
+			// Only direct `[plugins."name@mkt"]` tables (not nested subtables).
+			if len(tail) >= 2 && (tail[0] == '"' || tail[0] == '\'') {
+				q := tail[0]
+				if end := strings.index_byte(tail[1:], q); end >= 0 && end + 2 == len(tail) {
+					cur_plugin = tail[1:end + 1]
+				}
+			} else if strings.index_byte(tail, '.') < 0 {
+				cur_plugin = tail
+			}
+			continue
+		}
+		eq := strings.index_byte(line, '=')
+		if eq <= 0 do continue
+		lhs := strings.trim_space(line[:eq])
+		rhs := strings.trim_space(line[eq + 1:])
+		if len(cur_plugin) > 0 {
+			if cmd_toml_unquote(lhs) == "enabled" {
+				if rhs == "true" do set_enabled(&seen, cur_plugin, true)
+				else if rhs == "false" do set_enabled(&seen, cur_plugin, false)
+			}
+			continue
+		}
+		// Inline dotted key: plugins."name@mkt".enabled = true
+		if strings.has_prefix(lhs, "plugins.") && strings.has_suffix(lhs, ".enabled") {
+			mid := strings.trim_space(lhs[len("plugins."):len(lhs) - len(".enabled")])
+			k := cmd_toml_unquote(mid)
+			if len(k) > 0 {
+				if rhs == "true" do set_enabled(&seen, k, true)
+				else if rhs == "false" do set_enabled(&seen, k, false)
+			}
+		}
+	}
+
+	out := make([dynamic][2]string, 0, len(seen), context.temp_allocator)
+	for s in seen {
+		if !s.enabled do continue
+		at := strings.last_index_byte(s.key, '@')
+		if at <= 0 || at + 1 >= len(s.key) do continue
+		plug, mkt := s.key[:at], s.key[at + 1:]
+		if !cmd_safe_segment(plug) || !cmd_safe_segment(mkt) do continue
+		append(&out, [2]string{plug, mkt})
+	}
+	slice.sort_by(out[:], proc(a, b: [2]string) -> bool {
+		if a[0] != b[0] do return a[0] < b[0]
+		return a[1] < b[1]
+	})
+	return out
+}
+
+// Natural semver-style version comparison (`1.10.0` > `1.2.0` > `0.9.0`).
+cmd_codex_version_cmp :: proc(a, b: string) -> int {
+	ra, rb := a, b
+	for len(ra) > 0 || len(rb) > 0 {
+		sa, has_a := strings.split_iterator(&ra, ".")
+		sb, has_b := strings.split_iterator(&rb, ".")
+		if !has_a && !has_b do return 0
+		if !has_a do return -1
+		if !has_b do return 1
+		if sa == sb do continue
+		na, ok_a := cmd_parse_uint(sa)
+		nb, ok_b := cmd_parse_uint(sb)
+		if ok_a && ok_b {
+			if na != nb do return na < nb ? -1 : 1
+			continue
+		}
+		if ok_a != ok_b do return ok_a ? 1 : -1 // numeric versions beat tags like "latest"
+		return sa < sb ? -1 : 1
+	}
+	return 0
+}
+
+@(private = "file")
+cmd_parse_uint :: proc(s: string) -> (u64, bool) {
+	if len(s) == 0 do return 0, false
+	v: u64 = 0
+	for i in 0 ..< len(s) {
+		c := s[i]
+		if c < '0' || c > '9' do return 0, false
+		if v > (max(u64) - 9) / 10 do return 0, false
+		v = v * 10 + u64(c - '0')
+	}
+	return v, true
+}
+
+@(private = "file")
+cmd_codex_plugin_latest_dir :: proc(plugin_dir: string) -> (string, bool) {
+	fis, err := os.read_all_directory_by_path(plugin_dir, context.temp_allocator)
+	if err != nil do return "", false
+	best_real, best_real_path := "", ""
+	best_any, best_any_path := "", ""
+	for fi in fis {
+		if len(fi.name) == 0 || fi.name[0] == '.' do continue
+		full := fmt.tprintf("%s/%s", plugin_dir, fi.name)
+		if fi.type == .Directory {
+			if len(best_real) == 0 || cmd_codex_version_cmp(fi.name, best_real) > 0 {
+				best_real, best_real_path = fi.name, full
+			}
+			continue
+		}
+		if st, serr := os.stat(full, context.temp_allocator); serr == nil && st.type == .Directory {
+			if len(best_any) == 0 || cmd_codex_version_cmp(fi.name, best_any) > 0 {
+				best_any, best_any_path = fi.name, full
+			}
+		}
+	}
+	if len(best_real_path) > 0 do return best_real_path, true
+	if len(best_any_path) > 0 do return best_any_path, true
+	return "", false
+}
+
+// Codex reads `.codex-plugin/plugin.json` or `.claude-plugin/plugin.json` from the cached version
+// directory; plugins without a manifest are ignored by Codex.
+@(private = "file")
+cmd_codex_plugin_manifest :: proc(ver_dir, fallback_name: string) -> (ns: string, dirs: [dynamic]string, ok: bool) {
+	manifest_paths := [2]string{
+		fmt.tprintf("%s/.codex-plugin/plugin.json", ver_dir),
+		fmt.tprintf("%s/.claude-plugin/plugin.json", ver_dir),
+	}
+	obj: json.Object
+	for mp in manifest_paths {
+		data, err := os.read_entire_file_from_path(mp, context.temp_allocator)
+		if err != nil do continue
+		v, perr := json.parse(data, allocator = context.temp_allocator)
+		if perr != .None do continue
+		if o, is_o := v.(json.Object); is_o {
+			obj = o
+			ok = true
+			break
+		}
+	}
+	if !ok do return "", nil, false
+	ns = strings.trim_space(json_obj_str(obj, "name", ""))
+	if len(ns) == 0 do ns = fallback_name
+	dirs = make([dynamic]string, 0, 2, context.temp_allocator)
+	if sv, has := obj["skills"]; has {
+		#partial switch x in sv {
+		case json.String:
+			if rel, rok := cmd_safe_rel_path(x); rok {
+				append(&dirs, len(rel) > 0 ? fmt.tprintf("%s/%s", ver_dir, rel) : ver_dir)
+			}
+		case json.Array:
+			for el in x {
+				if es, is_s := el.(json.String); is_s {
+					if rel, rok := cmd_safe_rel_path(es); rok {
+						append(&dirs, len(rel) > 0 ? fmt.tprintf("%s/%s", ver_dir, rel) : ver_dir)
+					}
+				}
+			}
+		}
+	}
+	if len(dirs) == 0 do append(&dirs, fmt.tprintf("%s/skills", ver_dir))
+	return ns, dirs, true
+}
+
+// Enabled Codex plugins under `<codex_home>/plugins/cache/<marketplace>/<plugin>/<version>/`.
+@(private = "file")
+cmd_scan_codex_plugins :: proc(items: ^[dynamic]Agent_Command, codex_home: string) {
+	if len(codex_home) == 0 do return
+	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/config.toml", codex_home), context.temp_allocator)
+	if err != nil do return
+	plugins := cmd_codex_enabled_plugins(string(data))
+	for p in plugins {
+		plug, mkt := p[0], p[1]
+		plug_cache := fmt.tprintf("%s/plugins/cache/%s/%s", codex_home, mkt, plug)
+		ver_dir, vok := cmd_codex_plugin_latest_dir(plug_cache)
+		if !vok do continue
+		ns, skill_dirs, mok := cmd_codex_plugin_manifest(ver_dir, plug)
+		if !mok do continue
+		for sd in skill_dirs {
+			cmd_scan_skills_ns(items, sd, ns, true, 0)
+		}
 	}
 }
 
@@ -446,10 +750,10 @@ cmd_scan_disk_in :: proc(agent, cwd, home, claude_dir, codex_home: string) -> [d
 			cmd_scan_skills(&items, fmt.tprintf("%s/.codex/skills", d), true)
 			cmd_scan_skills(&items, fmt.tprintf("%s/.agents/skills", d), true)
 		}
-		ch := codex_home
-		if len(ch) == 0 && len(home) > 0 do ch = fmt.tprintf("%s/.codex", home)
+		ch := cmd_codex_home_dir(home, codex_home)
 		if len(ch) > 0 do cmd_scan_skills(&items, fmt.tprintf("%s/skills", ch), true)
 		if len(home) > 0 do cmd_scan_skills(&items, fmt.tprintf("%s/.agents/skills", home), true)
+		if len(ch) > 0 do cmd_scan_codex_plugins(&items, ch)
 	}
 	return items
 }
@@ -459,9 +763,21 @@ cmd_scan_disk_in :: proc(agent, cwd, home, claude_dir, codex_home: string) -> [d
 // The list for agent + cwd (caller holds g_cmd_daemon.mu): the agent's own, else a disk scan (Claude: plus its own commands
 // from its last list anywhere). Scans at most every CMD_DISK_TTL_MS.
 cmd_daemon_list :: proc(agent, cwd: string) -> ^Agent_Cmd_Entry {
+	context.allocator = runtime.heap_allocator() // the lists outlive the call
 	c := &g_cmd_daemon
 	e := cmd_cache_find(c, agent, cwd)
-	if e != nil && (e.from_agent || live_now_ms() - e.at_ms < CMD_DISK_TTL_MS) do return e
+	if e != nil {
+		fresh_disk := live_now_ms() - e.at_ms < CMD_DISK_TTL_MS
+		if e.from_agent {
+			// If Codex's config.toml changed since the last turn (e.g. a plugin was enabled),
+			// rescan disk so newly enabled plugin skills appear before the next turn runs.
+			if agent != "codex" || fresh_disk || cmd_codex_config_mtime_ns() == e.config_mtime_ns {
+				return e
+			}
+		} else if fresh_disk {
+			return e
+		}
+	}
 	if agent != "claude" && agent != "codex" do return e
 	items := cmd_scan_disk(agent, cwd)
 	if agent == "claude" {
@@ -474,7 +790,9 @@ cmd_daemon_list :: proc(agent, cwd: string) -> ^Agent_Cmd_Entry {
 			}
 		}
 	}
-	return cmd_cache_put(c, agent, cwd, items, false)
+	out := cmd_cache_put(c, agent, cwd, items, false)
+	if agent == "codex" do out.config_mtime_ns = cmd_codex_config_mtime_ns()
+	return out
 }
 
 // The agent said what it has: keep it and tell the apps.
@@ -482,6 +800,7 @@ cmd_daemon_update :: proc(d: ^Daemon, agent, cwd: string, items: [dynamic]Agent_
 	context.allocator = runtime.heap_allocator() // the lists outlive the call
 	sync.guard(&g_cmd_daemon.mu)
 	e := cmd_cache_put(&g_cmd_daemon, agent, cwd, items, true)
+	if agent == "codex" do e.config_mtime_ns = cmd_codex_config_mtime_ns()
 	cmd_daemon_broadcast(d, e)
 }
 

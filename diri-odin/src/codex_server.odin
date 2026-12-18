@@ -527,11 +527,15 @@ cx_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object) 
 			return
 		}
 		_ = cx_send(job, `{"jsonrpc":"2.0","method":"initialized"}`)
-		if len(job.remote_host) == 0 && len(r.cwd) > 0 {
+		if len(job.remote_host) == 0 {
 			sb := strings.builder_make(context.temp_allocator)
-			strings.write_string(&sb, `{"cwds":[`)
-			json_write_str(&sb, r.cwd)
-			strings.write_string(&sb, `]}`)
+			if len(r.cwd) > 0 {
+				strings.write_string(&sb, `{"cwds":[`)
+				json_write_str(&sb, r.cwd)
+				strings.write_string(&sb, `],"forceReload":true}`)
+			} else {
+				strings.write_string(&sb, `{"forceReload":true}`)
+			}
 			r.skills_id = cx_request(job, "skills/list", strings.to_string(sb))
 		}
 		if len(r.load_sid) > 0 {

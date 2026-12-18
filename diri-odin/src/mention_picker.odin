@@ -294,8 +294,24 @@ draw_mention_autocomplete_popup :: proc(
 			if meta_w > 0 do draw_text_ellipsized(dl, meta, ir.x + ir.w - 8.0 - meta_w, ir, meta_w + 1.0, 11.5, scol, .Regular)
 		case Mention_Command:
 			name := mention_candidate_handle(c)
-			nw := min(measure_text(name, 12.5, .Medium), ir.w * 0.6)
-			draw_text_ellipsized(dl, name, ir.x + 10.0, ir, nw + 1.0, 12.5, tcol, .Medium)
+			max_nw := ir.w * 0.6
+			nw := min(measure_text(name, 12.5, .Medium), max_nw)
+			if colon := strings.last_index_byte(name, ':'); colon > 1 && colon + 1 < len(name) {
+				ns := name[:colon + 1] // e.g. "/pstack:"
+				leaf := name[colon + 1:] // e.g. "poteto-mode"
+				nsw := measure_text(ns, 12.5, .Medium)
+				if nsw + 24.0 < max_nw {
+					draw_text_centered_y(dl, ns, ir.x + 10.0, ir, 12.5, scol, .Medium)
+					leaf_max := max_nw - nsw
+					leaf_w := min(measure_text(leaf, 12.5, .Medium), leaf_max)
+					draw_text_ellipsized(dl, leaf, ir.x + 10.0 + nsw, ir, leaf_w + 1.0, 12.5, tcol, .Medium)
+					nw = nsw + leaf_w
+				} else {
+					draw_text_ellipsized(dl, name, ir.x + 10.0, ir, nw + 1.0, 12.5, tcol, .Medium)
+				}
+			} else {
+				draw_text_ellipsized(dl, name, ir.x + 10.0, ir, nw + 1.0, 12.5, tcol, .Medium)
+			}
 			sub := mention_candidate_subtitle(c)
 			sx := ir.x + 10.0 + nw + 10.0
 			smax := max(0, (ir.x + ir.w - 10.0) - sx)

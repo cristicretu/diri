@@ -49,7 +49,7 @@ Mention_Text_Run :: struct {
 
 // A row of the composer's picker. The payload is what it is and what picking it needs.
 Mention_Candidate :: struct {
-	handle_buf:   [64]u8, // "@Opus", a session's title, "#42", "/name"; a file shows its path instead
+	handle_buf:   [128]u8, // "@Opus", a session's title, "#42", "/plugin:skill"; a file shows its path instead
 	handle_len:   int,
 	subtitle_buf: [128]u8,
 	subtitle_len: int,
@@ -98,7 +98,7 @@ Mention_Popup_State :: struct {
 	open:            bool,
 	trigger_start:   int,
 	trigger_end:     int,
-	query_buf:       [64]u8,
+	query_buf:       [128]u8,
 	query_len:       int,
 	candidates:      [MENTION_POPUP_MAX]Mention_Candidate,
 	candidate_count: int,
