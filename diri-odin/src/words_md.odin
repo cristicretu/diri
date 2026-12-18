@@ -1233,6 +1233,63 @@ words_cell_trim_partial_tag :: proc(s: string) -> string {
 	return s
 }
 
+// A cell's text between two list tags, parsed whole so emphasis and links can run across a `<br>`.
+// Breaks arrive as '\n' in `sb` (unused without one) and become spans of their own.
+words_cell_flush :: proc(doc: ^Words_Doc, sb: ^strings.Builder, rest: string, after: ^int, list_next: bool) {
+	t := strings.trim_space(rest)
+	broken := strings.builder_len(sb^) > 0
+	if broken {
+		words_cell_add_piece(sb, t)
+		t = strings.to_string(sb^)
+		sb^ = {} // the spans keep its bytes
+		// A break right before a list tag only ends the line it is on.
+		if list_next && t[len(t) - 1] == '\n' && len(strings.trim(t, "\n")) > 0 do t = t[:len(t) - 1]
+	}
+	if len(t) == 0 do return
+	if after^ >= 0 && len(strings.trim(t, "\n")) > 0 {
+		append(&doc.spans, Words_Span{text = "\n", item = u8(after^ + 1)})
+		after^ = -1
+	}
+	s0 := len(doc.spans)
+	words_parse_inline_into(doc, t, {})
+	if !broken do return
+	parsed := make([]Words_Span, len(doc.spans) - s0, context.temp_allocator)
+	copy(parsed, doc.spans[s0:])
+	resize(&doc.spans, s0)
+	for sp in parsed {
+		piece := sp
+		for {
+			nl := strings.index_byte(piece.text, '\n')
+			if nl < 0 do break
+			words_push_span(doc, piece.text[:nl], sp.flags, sp.url)
+			append(&doc.spans, Words_Span{text = "\n"})
+			piece.text = piece.text[nl + 1:]
+		}
+		words_push_span(doc, piece.text, sp.flags, sp.url)
+	}
+}
+
+// Adds the text next to a `<br>`. A closing `**` right after the break (`**a<br>**`) goes before
+// it: the inline parser does not close emphasis after white space.
+words_cell_add_piece :: proc(sb: ^strings.Builder, piece: string) {
+	t := strings.trim_space(piece)
+	so_far := strings.to_string(sb^)
+	if len(t) > 0 && len(so_far) > 0 && (t[0] == '*' || t[0] == '_' || t[0] == '~') {
+		run := 1
+		for run < len(t) && t[run] == t[0] do run += 1
+		closes := run == len(t) || (run > 1 && is_ascii_space(t[run]))
+		text := strings.trim_right(so_far, "\n")
+		if closes && strings.contains(text, t[:run]) {
+			breaks := len(so_far) - len(text)
+			resize(&sb.buf, len(text))
+			strings.write_string(sb, t[:run])
+			for _ in 0 ..< breaks do strings.write_byte(sb, '\n')
+			t = strings.trim_space(t[run:])
+		}
+	}
+	strings.write_string(sb, t)
+}
+
 words_parse_cell_into :: proc(doc: ^Words_Doc, cell: string, streaming_tail := false) {
 	if strings.index_byte(cell, '<') < 0 {
 		words_parse_inline_into(doc, cell, {})
@@ -1249,13 +1306,7 @@ words_parse_cell_into :: proc(doc: ^Words_Doc, cell: string, streaming_tail := f
 	push_item :: proc(doc: ^Words_Doc, depth, mark: int) {
 		append(&doc.spans, Words_Span{text = "\n", item = u8(depth + 1), mark = i16(clamp(mark, -1, 9999))})
 	}
-	text :: proc(doc: ^Words_Doc, s: string, after: ^int) {
-		t := strings.trim_space(s)
-		if len(t) == 0 do return
-		if after^ >= 0 do push_item(doc, after^, 0)
-		after^ = -1
-		words_parse_inline_into(doc, t, {})
-	}
+	sb: strings.Builder // the text since the last list tag, once it has a break in it
 	chunk := 0
 	i := 0
 	for i < len(s) {
@@ -1290,13 +1341,17 @@ words_parse_cell_into :: proc(doc: ^Words_Doc, cell: string, streaming_tail := f
 			i += 1
 			continue
 		}
-		text(doc, s[chunk:i], &after)
+		if tag == .Br {
+			if sb.buf.allocator.procedure == nil do sb = strings.builder_make(doc.spans.allocator)
+			words_cell_add_piece(&sb, s[chunk:i])
+			strings.write_byte(&sb, '\n')
+			i += n
+			chunk = i
+			continue
+		}
+		words_cell_flush(doc, &sb, s[chunk:i], &after, true)
 		switch tag {
-		case .None, .Item_End:
-		case .Br:
-			if after >= 0 do push_item(doc, after, 0)
-			after = -1
-			append(&doc.spans, Words_Span{text = "\n"})
+		case .None, .Br, .Item_End:
 		case .List:
 			if open < WORDS_CELL_LIST_DEPTH do lists[open] = {ordered, start}
 			open += 1
@@ -1319,7 +1374,7 @@ words_parse_cell_into :: proc(doc: ^Words_Doc, cell: string, streaming_tail := f
 		i += n
 		chunk = i
 	}
-	text(doc, s[chunk:], &after)
+	words_cell_flush(doc, &sb, s[chunk:], &after, false)
 	// A break at the end of a cell adds nothing.
 	for len(doc.spans) > s0 && doc.spans[len(doc.spans) - 1].text == "\n" && doc.spans[len(doc.spans) - 1].item == 0 do pop(&doc.spans)
 }
@@ -2083,8 +2138,17 @@ words_layout_or_draw_spans :: proc(
 WORDS_CELL_GUTTER :: f32(20.0)
 WORDS_CELL_LEVEL :: f32(16.0)
 
-words_cell_indent :: proc(item: u8) -> f32 {
-	return item <= 1 ? 0 : WORDS_CELL_GUTTER + f32(item - 2) * WORDS_CELL_LEVEL
+words_cell_indent :: proc(item: u8, gutter: f32) -> f32 {
+	return item <= 1 ? 0 : gutter + f32(item - 2) * WORDS_CELL_LEVEL
+}
+
+// A cell's marker gutter: wider than usual when a number needs it ("100.").
+words_cell_gutter :: proc(spans: []Words_Span, size_pt: f32) -> f32 {
+	top: i16 = 0
+	for sp in spans do if sp.item > 0 do top = max(top, sp.mark)
+	if top < 10 do return WORDS_CELL_GUTTER
+	nb: [16]u8
+	return max(WORDS_CELL_GUTTER, math.ceil(measure_text(fmt.bprintf(nb[:], "%d.", top), size_pt - 0.5, .Regular)) + 2.0)
 }
 
 // A table cell's spans: one run of wrapped text, or, with a list in it (words_parse_cell_into),
@@ -2108,6 +2172,7 @@ words_layout_or_draw_cell :: proc(
 		break
 	}
 	if !has_items do return words_layout_or_draw_spans(dl, spans, x, y, w, size_pt, line_h, style, col, th, wi, sel, nil, false, 0, rtl, align_right)
+	gutter := words_cell_gutter(spans, size_pt)
 	cy := y
 	i := 0
 	for i < len(spans) {
@@ -2120,22 +2185,22 @@ words_layout_or_draw_cell :: proc(
 		has_mark := head.item > 0 && head.mark != 0
 		if len(body) == 0 && !has_mark do continue
 		if cy > y do cy += 2.0
-		ind := words_cell_indent(head.item)
+		ind := words_cell_indent(head.item, gutter)
 		h: f32 = 0
 		if len(body) > 0 do h = words_layout_or_draw_spans(dl, body, rtl ? x : x + ind, cy, max(20.0, w - ind), size_pt, line_h, style, col, th, wi, sel, nil, false, 0, rtl, align_right)
 		if has_mark {
 			h = max(h, line_h)
 			if dl != nil {
-				zx := rtl ? x + w - ind : x + ind - WORDS_CELL_GUTTER
+				zx := rtl ? x + w - ind : x + ind - gutter
 				if head.mark < 0 {
-					draw_rect(dl, Rect{rtl ? zx + WORDS_CELL_GUTTER - 10.5 : zx + 6.5, cy + line_h * 0.5 - 2.0, 4.0, 4.0}, th.text_muted, 2.0)
+					draw_rect(dl, Rect{rtl ? zx + gutter - 10.5 : zx + 6.5, cy + line_h * 0.5 - 2.0, 4.0, 4.0}, th.text_muted, 2.0)
 				} else {
 					nb: [16]u8
 					// Right to left, the period sits left of the digits, as in a reply's list.
 					ns := rtl ? fmt.bprintf(nb[:], ".%d", head.mark) : fmt.bprintf(nb[:], "%d.", head.mark)
 					npt := size_pt - 0.5
-					nx := rtl ? zx + WORDS_CELL_GUTTER - measure_text(ns, npt, .Regular) - 2.0 : zx
-					draw_text_ellipsized(dl, ns, nx, Rect{zx, cy, WORDS_CELL_GUTTER, line_h}, WORDS_CELL_GUTTER, npt, th.text_muted, .Regular)
+					nx := rtl ? zx + gutter - measure_text(ns, npt, .Regular) - 2.0 : zx
+					draw_text_ellipsized(dl, ns, nx, Rect{zx, cy, gutter, line_h}, gutter, npt, th.text_muted, .Regular)
 				}
 			}
 		}
@@ -2502,9 +2567,10 @@ words_layout_or_draw_whole :: proc(
 							csp := doc.spans[sr.start:sr.start + sr.count]
 							// The longest line: a list item or a break starts a new one.
 							line_w, ind: f32
+							gutter := words_cell_gutter(csp, cell_pt)
 							for sp in csp {
 								if sp.item > 0 || sp.text == "\n" {
-									if sp.item > 0 do ind = words_cell_indent(sp.item)
+									if sp.item > 0 do ind = words_cell_indent(sp.item, gutter)
 									cw_est = max(cw_est, line_w)
 									line_w = ind
 									continue

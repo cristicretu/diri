@@ -65,6 +65,16 @@ test_words_table_cell_html_lists_parse :: proc(t: ^testing.T) {
 		{"a<br>b<BR/>c<br />d</br>e", "a\nb\nc\nd\ne"},
 		{"a <br> b<br>", "a\nb"},
 		{"<ul><li>a</li></ul><br>after", "\n- a\n\nafter"},
+		// A break before a list tag ends its line and adds no empty one; a second break does.
+		{"x<br><ul><li>y<br></li><li>z</li></ul>", "x\n- y\n- z"},
+		{"x<br><br><ul><li>y</li></ul>", "x\n\n- y"},
+		{"<ul><li>a</li></ul><br><ul><li>b</li></ul>", "\n- a\n\n- b"},
+		// Each line is its own text: links, prices and globs do not run into the next.
+		{"https://a.example<br>https://b.example", "https://a.example\nhttps://b.example"},
+		{"$5<br>$6", "$5\n$6"},
+		{"* a<br>* b", "* a\n* b"},
+		{"<ul><li>src/*.ts</li><li>lib/*.js</li></ul>", "\n- src/*.ts\n- lib/*.js"},
+		{"**a `<br>` b<br>c**", "a `<br>` b\nc"},
 		// Left alone: code, escapes, other tags and angle brackets.
 		{"`<ul><li>x</li></ul>` and ``a <br> b``", "`<ul><li>x</li></ul>` and `a <br> b`"},
 		{"\\<br> stays", "<br> stays"},
@@ -74,6 +84,27 @@ test_words_table_cell_html_lists_parse :: proc(t: ^testing.T) {
 	}
 	for c in cases {
 		testing.expectf(t, tl_cell(tl_row(c[0]), 3) == c[1], "%q -> %q, want %q", c[0], tl_cell(tl_row(c[0]), 3), c[1])
+	}
+
+	// Formatting runs across a break.
+	Run :: struct {
+		cell, want: string,
+		flags:      Words_Inline_Flags,
+		url:        string,
+	}
+	for c in ([]Run{
+		{"**Title<br>Sub**", "Title\nSub", {.Bold}, ""},
+		{"**Title<br>**", "Title", {.Bold}, ""},
+		{"~~a<br/>b~~", "a\nb", {.Strike}, ""},
+		{"[a<br>b](https://x.example)", "a\nb", {.Link}, "https://x.example"},
+		{"<ul><li>*a<br>b*</li></ul>", "\n- a\nb", {.Italic}, ""},
+	}) {
+		testing.expect_value(t, tl_cell(tl_row(c.cell), 3), c.want)
+		rdoc := words_parse(tl_row(c.cell), false, context.temp_allocator)
+		rsr := rdoc.table_cell_spans[3]
+		for sp in rdoc.spans[rsr.start:rsr.start + rsr.count] do if sp.text != "\n" {
+			testing.expectf(t, sp.flags == c.flags && sp.url == c.url, "%q: %q has %v %q", c.cell, sp.text, sp.flags, sp.url)
+		}
 	}
 
 	// Outside a table nothing changes: a paragraph keeps its tags as text.
@@ -195,6 +226,13 @@ test_words_table_cell_html_lists_layout_copy_find :: proc(t: ^testing.T) {
 			testing.expectf(t, r.r.x + r.r.w <= 400 - 12 - WORDS_CELL_GUTTER + 1.0, "%q ends left of the marker (%.1f)", r.text, r.r.x + r.r.w)
 		}
 	}
+
+	// A long number widens the gutter instead of being cut.
+	long_md := "| A |\n|---|\n| <ol start=\"100\"><li>item</li></ol> |\n"
+	lh := tl_draw(quads, long_md, 400, &th, wi)
+	testing.expect(t, lh == words_layout_or_draw_whole(nil, long_md, false, 0, 0, 400, sm, &th, false, "Copy", "Copied", -1, -1, true), "long number measured as drawn")
+	item, ok4 := tl_run(wi, "item")
+	testing.expectf(t, ok4 && item.r.x >= 12 + measure_text("100.", sm.body_pt - 1.5, .Regular), "room for 100. (%.1f)", item.r.x)
 
 	// A wide table with a list cell still reaches past the column and measures as drawn.
 	wide_md := "| A | B | C | D | E |\n|---|---|---|---|---|\n| one two three four | <ol><li>first item text here</li><li>second item text</li></ol> | five six seven | eight nine ten eleven | <ul><li>x</li></ul>a<br>b |\n"
