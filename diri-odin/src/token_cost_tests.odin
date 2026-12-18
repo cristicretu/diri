@@ -51,7 +51,7 @@ test_claude_chat_leaves_out_tools_that_cannot_work :: proc(t: ^testing.T) {
 test_mcp_prefix_is_stable_and_small :: proc(t: ^testing.T) {
 	a := mcp_build_tools_list_json(context.temp_allocator)
 	testing.expect_value(t, mcp_build_tools_list_json(context.temp_allocator), a)
-	testing.expectf(t, len(a) / 4 < 4600, "tool list is %d tokens", len(a) / 4)
+	testing.expectf(t, len(a) / 4 < 4700, "tool list is %d tokens", len(a) / 4) // 4600 until diri_send_keys (2026-12)
 	i := mcp_build_initialize_result_json("2025-06-18", context.temp_allocator)
 	testing.expect_value(t, mcp_build_initialize_result_json("2025-06-18", context.temp_allocator), i)
 	v, _ := json.parse(transmute([]u8)i, allocator = context.temp_allocator)
