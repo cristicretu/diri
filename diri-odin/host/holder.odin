@@ -38,6 +38,7 @@ Holder :: struct {
 	cols, rows: u16,
 	created:   i64,
 	origin:    string,
+	why:       string, // a program that did not start: the reason, when there is more to say than that
 	frame:     [dynamic]u8,
 	// Foreground program report (fg.odin)
 	fg_due:     i64, // monotonic ms of the pending check, 0 = none
@@ -250,7 +251,7 @@ holder_main :: proc() -> int {
 	}
 	if !holder_spawn_child(h, argv) {
 		posix.unlink(strings.clone_to_cstring(sock_path(h.sid), context.temp_allocator))
-		return fail(reply, "fork")
+		return fail(reply, len(h.why) > 0 ? h.why : "fork")
 	}
 	holder_write_meta(h)
 

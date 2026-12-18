@@ -12,7 +12,7 @@ WIN = os.name == "nt"
 helper = os.path.abspath(sys.argv[1])
 ssh = sys.argv[3] if sys.argv[2:3] == ["--ssh"] else None
 HELLO, HELLO_OK, PING, PONG, LIST, SESSIONS, SPAWN, SPAWNED, ATTACH, ATTACHED, DATA, RESIZE, DETACH, KILL, EXITED, ERROR, REPO_FIND, REPO_FOUND, FG, STATS_REQ, STATS = range(1, 22)
-RETURN_SHELL, PIPE_STDIN = 1, 2
+RETURN_SHELL, PIPE_STDIN, PLAIN = 1, 2, 4
 
 
 def s(v): b = v if isinstance(v, bytes) else v.encode(); return struct.pack("<I", len(b)) + b
@@ -27,13 +27,13 @@ class Reader:
 
 class Link:
     """One `serve`: what one ssh connection is."""
-    def __init__(self, home):
+    def __init__(self, home, minor=5):
         env = dict(os.environ, HOME=home, USERPROFILE=home)
         argv = ["ssh", "-T", "-o", "BatchMode=yes", "--", ssh, '"%s" serve ready' % helper] if ssh else [helper, "serve", "ready"]
         self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=None if ssh else env, cwd=home, bufsize=0)
         self.q, self.out, self.start, self.exits, self.fg = queue.Queue(), {}, {}, {}, {}
         threading.Thread(target=self.pump, daemon=True).start()
-        self.send(HELLO, struct.pack("<IHH", 0x49524944, 1, 4) + s("e2e"))
+        self.send(HELLO, struct.pack("<IHH", 0x49524944, 1, minor) + s("e2e"))
         r = self.wait(HELLO_OK)
         r.get("H"); self.minor = r.get("H"); self.build, self.os, self.arch, self.home = r.str(), r.str(), r.str(), r.str()
 
@@ -210,10 +210,28 @@ try:
         if WIN:
             assert b"\x1b" not in link.out["chat1"], "a console is in between"
 
+    @check("long lines of a chat arrive whole")
+    def _():
+        code = "import sys, json\nprint('in', len(sys.stdin.read()) if not sys.stdin.isatty() else 'tty', flush=True)\nprint(json.dumps({'t': 'word ' * 4000}), flush=True)\nsys.stderr.write('on stderr\\n')"
+        assert link.spawn("plain1", py(code), PLAIN) == ""
+        link.until("exit", lambda: "plain1" in link.exits)
+        out = link.out["plain1"].replace(b"\r\n", b"\n")
+        assert (b"in 0\n" if WIN else b"in tty\n") in out, out[:200]
+        assert b'{"t": "' + b"word " * 4000 + b'"}\n' in out, (len(out), out[:300])
+        assert b"on stderr\n" in out and link.exits["plain1"] == 0
+
+    @check("an app from before this helper still works with it")
+    def _():
+        old = Link(home, minor=3)
+        code = "import sys\nfor l in sys.stdin: print('got', l.strip(), flush=True)"
+        assert old.spawn("old1", py(code), PIPE_STDIN) == ""
+        old.type("old1", "hello\n"); old.sees("old1", "got hello")
+        old.send(KILL, s("old1")); time.sleep(0.5); old.drop()
+
     @check("a program that isn't there is an answer, not a hang")
     def _():
         err = link.spawn("nope1", ["no-such-program-here"])
-        if WIN: assert err, "expected a reason"
+        if WIN: assert "no-such-program-here" in err, err
         else: link.until("exit", lambda: link.exits.get("nope1") == 127)
 
     @check("facts about the host")

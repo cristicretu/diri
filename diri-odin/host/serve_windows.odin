@@ -79,7 +79,7 @@ serve_start_holder :: proc(s: ^Serve, sid: string, frame: []u8) -> string {
 		if n <= 0 do break
 		append(&line, ..buf[:n])
 	}
-	return strings.trim_space(string(line[:]))
+	return strings.trim_prefix(strings.trim_space(string(line[:])), "err ")
 }
 
 // Win32_Process.Create: the program is the system's child, in no job of ours.

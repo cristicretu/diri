@@ -2,8 +2,8 @@
 package main
 
 // holder.odin on Windows: a pseudoconsole instead of a PTY, opened together with the program in it.
-// A FLAG_PIPE_STDIN program gets no console at all: what one writes through a console arrives wrapped
-// to its width, and a chat's JSON must arrive as written.
+// A FLAG_PLAIN or FLAG_PIPE_STDIN program gets no console at all: what one writes through a console
+// arrives redrawn, wrapped to its width, and a chat's JSON must arrive as written.
 
 import "core:c"
 import "core:os"
@@ -26,10 +26,16 @@ holder_spawn_child :: proc(h: ^Holder, argv: []string) -> bool {
 	env := raw_data(h.envp[:])
 	pid: posix.pid_t
 	h.master = -1
-	if (h.spec.flags & rp.FLAG_PIPE_STDIN) != 0 && !h.shell_on {
-		if diri_proc_spawn_env(cargv, env, ccwd, &pid, &h.stdin_w, &h.master) != 0 do return false
+	ok: bool
+	if (h.spec.flags & (rp.FLAG_PLAIN | rp.FLAG_PIPE_STDIN)) != 0 && !h.shell_on {
+		fed := (h.spec.flags & rp.FLAG_PIPE_STDIN) != 0 // otherwise its input is empty, not open
+		ok = diri_proc_spawn_env(cargv, env, ccwd, &pid, fed ? &h.stdin_w : nil, &h.master) == 0
 	} else {
-		if diri_pty_spawn_env(cargv, env, ccwd, i32(max(h.cols, 10)), i32(max(h.rows, 4)), &pid, &h.master) != 0 do return false
+		ok = diri_pty_spawn_env(cargv, env, ccwd, i32(max(h.cols, 10)), i32(max(h.rows, 4)), &pid, &h.master) == 0
+	}
+	if !ok {
+		h.why = strings.concatenate({path_name(argv[0]), " isn't installed on this computer"})
+		return false
 	}
 	h.child = pid
 	diri_proc_notify_end(pid, g_end_w)
@@ -108,4 +114,9 @@ holder_kill :: proc(h: ^Holder) {
 	posix.unlink(strings.clone_to_cstring(sock_path(h.sid), context.temp_allocator))
 	posix.unlink(strings.clone_to_cstring(meta_path(h.sid), context.temp_allocator))
 	exit_now(0)
+}
+
+@(private = "file")
+path_name :: proc(p: string) -> string {
+	return p[strings.last_index_any(p, "/\\") + 1:]
 }

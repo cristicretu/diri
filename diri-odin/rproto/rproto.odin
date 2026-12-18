@@ -18,7 +18,7 @@ import "core:strings"
 
 MAGIC :: u32(0x49524944) // "DIRI"
 MAJOR :: u16(1)
-MINOR :: u16(4) // 1: Fg frames, branch in Repo_Found; 2: Stats; 3: FLAG_PIPE_STDIN; 4: Sync_Auth
+MINOR :: u16(5) // 1: Fg frames, branch in Repo_Found; 2: Stats; 3: FLAG_PIPE_STDIN; 4: Sync_Auth; 5: FLAG_PLAIN
 MAX_FRAME :: 1 << 20
 HEADER :: 5
 
@@ -63,6 +63,10 @@ FLAG_RETURN_SHELL :: u8(1) // when the agent exits, the holder starts a login sh
 // The agent's stdin is a pipe fed with the session's input, not the PTY: a chat CLI reads
 // stream-json from it (Claude refuses stream-json input from a terminal). Output stays on the PTY.
 FLAG_PIPE_STDIN :: u8(2)
+// Nobody watches this program: its output is read by Diri (a chat's JSON) and has to arrive as it was
+// written. A PTY does that, so only a Windows host acts on it: the program gets pipes there, because a
+// console there redraws what goes through it. Helpers from before minor 5 ignore it.
+FLAG_PLAIN :: u8(4)
 
 // ── Writer ───────────────────────────────────────────────────────────────────
 

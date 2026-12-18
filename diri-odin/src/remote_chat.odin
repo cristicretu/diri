@@ -8,7 +8,8 @@ package diri
 // missed, so the turn carries on. The CLI runs with the host's own login: no local token, MCP
 // config or attachment path is sent.
 //
-// The Holder runs the CLI in a PTY, so lines end in "\r\n"; remote_chat_clean_line strips that.
+// The Holder runs the CLI in a PTY, so lines end in "\r\n"; remote_chat_clean_line strips that. On a
+// Windows host it runs on pipes (FLAG_PLAIN).
 //
 // Claude reads its prompt and AskUserQuestion answers as stream-json on stdin (ask_user.odin), here
 // written into the same session stream; the Holder feeds them to a stdin pipe (FLAG_PIPE_STDIN),
@@ -86,7 +87,7 @@ remote_chat_start :: proc(host, sid, agent, title: string, argv: []string, cwd, 
 	frame := make([dynamic]u8)
 	rp.write_spawn(&frame, rp.Spawn_Req{
 		sid = sid, agent = agent, title = title, argv = argv, cwd = cwd, origin = origin,
-		env = env[:], cols = 400, rows = 50, flags = pipe_stdin ? rp.FLAG_PIPE_STDIN : 0,
+		env = env[:], cols = 400, rows = 50, flags = rp.FLAG_PLAIN | (pipe_stdin ? rp.FLAG_PIPE_STDIN : 0),
 	})
 	remote_conn_push(cn, Remote_Cmd{kind = .Spawn, sid = strings.clone(sid), frame = frame[:]})
 	remote_conn_push(cn, Remote_Cmd{kind = .Attach, sid = strings.clone(sid), mux_fd = sv[1], cols = 400, rows = 50, chat = true})
@@ -339,6 +340,7 @@ remote_chat_cua_extra_args :: proc(
 ) -> []string {
 	if len(host) == 0 || !remote_valid_target(host) || len(g_remote_chat_env) > 0 do return nil
 	if provider != .Claude && provider != .Codex do return nil
+	for l in g_rchat do if l.host == host && remote_conn_is_windows(l.cn) do return nil // it is put there by a shell script
 
 	remote_bin := remote_cua_path(host) // remote_cua.odin
 	if len(remote_bin) == 0 do return nil
