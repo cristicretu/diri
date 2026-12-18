@@ -28,7 +28,9 @@ test_command_words_in_sent_text :: proc(t: ^testing.T) {
 
 	// A bubble measured before the list came is measured again.
 	after, h := user_text_measure("/zqcmd go", 600, 14, 20)
-	testing.expectf(t, after > before + 8, "room for the badge: %.1f -> %.1f", before, after)
+	// The badge swaps the word's width for its own; how much that adds depends on the font.
+	grow := cmd_pill_w("/zqcmd", 14) - measure_text("/zqcmd", 14, .Regular)
+	testing.expectf(t, grow > 0 && abs(after - before - grow) < 0.5, "room for the badge: %.1f -> %.1f, expected +%.1f", before, after, grow)
 	testing.expect_value(t, h, f32(20)) // and never a taller line
 
 	// The same lettering as a file's pill in the same message.
