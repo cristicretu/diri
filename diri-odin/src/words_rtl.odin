@@ -360,6 +360,7 @@ Bidi_Atom :: struct {
 	w:         f32, // item width
 	advance:   f32, // advance along line (w + gap for pills/badges)
 	pad_x:     f32, // inline code pill horizontal padding
+	body_pt:   f32, // .Command: size of the text around it
 	is_link:   bool,
 	is_strike: bool,
 	bidi:      Bidi_Kind,
@@ -847,7 +848,7 @@ words_layout_or_draw_spans_bidi :: proc(
 
 			case .Command:
 				in_r := Rect{a.vis_x + a.pad_x, cy, max(0, a.w - a.pad_x * 2.0), line_h}
-				cmd_pill_draw(dl, Rect{a.vis_x, cy, a.w, line_h}, a.text, a.size_pt, a.col[3], th)
+				cmd_pill_draw(dl, Rect{a.vis_x, cy, a.w, line_h}, a.text, a.body_pt, a.col[3], th)
 				if can_sel {
 					if b0, b1, sx0, sx1, hit := words_run_selection_slice(in_r, cy + scroll_off, a.text, a.size_pt, a.style, sel, run_rtl, base_rtl); hit {
 						hx0 := b0 == 0 ? a.vis_x : sx0 // a badge's ends go with its letters
@@ -1129,7 +1130,7 @@ words_layout_or_draw_spans_bidi :: proc(
 			ww: f32
 			if words_is_cmd(tok, sp.flags) {
 				ww = min(max_w, cmd_pill_w(tok, fpt))
-				append(&word_atoms, Bidi_Atom{kind = .Command, text = tok, draw_text = tok, style = .Medium, size_pt = fpt, col = col, w = ww, advance = ww, pad_x = CMD_PILL_PAD_X, bidi = .LTR})
+				append(&word_atoms, Bidi_Atom{kind = .Command, text = tok, draw_text = tok, style = CMD_PILL_STYLE, size_pt = mention_pill_font_pt(fpt), col = col, w = ww, advance = ww, pad_x = CMD_PILL_PAD_X, body_pt = fpt, bidi = .LTR})
 			} else {
 				ww = bidi_split_word(tok, tmpl, wi != nil && !is_link, typeset, th, &word_atoms)
 			}

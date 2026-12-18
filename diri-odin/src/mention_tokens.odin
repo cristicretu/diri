@@ -409,7 +409,7 @@ Mention_Pill_Metrics :: struct {
 mention_pill_measure :: proc(full: string, t: Mention_Token, body_pt: f32, style: Font_Style, with_close: bool, line_h: f32 = 0) -> Mention_Pill_Metrics {
 	if t.kind == .Command {
 		w := cmd_pill_w(full[t.start:t.end], body_pt)
-		return Mention_Pill_Metrics{pill_w = w, advance = w + MENTION_PILL_GAP_X * 2.0, chip_pt = body_pt, text_w = w - CMD_PILL_PAD_X * 2.0}
+		return Mention_Pill_Metrics{pill_w = w, advance = w + MENTION_PILL_GAP_X * 2.0, chip_pt = mention_pill_font_pt(body_pt), text_w = w - CMD_PILL_PAD_X * 2.0}
 	}
 	chip_pt := mention_pill_font_pt(body_pt)
 	h := mention_pill_height(line_h, body_pt)

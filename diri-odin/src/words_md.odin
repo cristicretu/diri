@@ -1865,14 +1865,14 @@ words_layout_or_draw_spans :: proc(
 			if dl != nil && (!has_vclip || (cy + line_h >= clip_y0 && cy <= clip_y1)) {
 				avail := max(0, x + max_w - cx)
 				tr_r := Rect{cx, cy, min(tw + 2.0, avail), line_h}
-				tok_style := fstyle
+				tok_pt, tok_style := fpt, fstyle
 				if is_cmd {
 					cmd_pill_draw(dl, Rect{cx, cy, tw, line_h}, tok, fpt, base_col[3], th)
 					tr_r = Rect{cx + CMD_PILL_PAD_X, cy, max(0, tw - CMD_PILL_PAD_X * 2.0), line_h}
-					tok_style = .Medium
+					tok_pt, tok_style = mention_pill_font_pt(fpt), CMD_PILL_STYLE
 				}
 				if can_sel {
-					if b0, b1, sx0, sx1, hit := words_run_selection_slice(tr_r, cy + (wi != nil ? wi.scroll_off : 0), tok, fpt, tok_style, sel); hit {
+					if b0, b1, sx0, sx1, hit := words_run_selection_slice(tr_r, cy + (wi != nil ? wi.scroll_off : 0), tok, tok_pt, tok_style, sel); hit {
 						hx0 := is_cmd && b0 == 0 ? cx : sx0 // a badge's ends go with its letters
 						hx1 := is_cmd && b1 == len(tok) ? cx + tw : sx1
 						if !line_has_sel {
@@ -1905,7 +1905,7 @@ words_layout_or_draw_spans :: proc(
 					s_y := typeset ? (cy + line_h * 0.56) : (cy + line_h * 0.52)
 					draw_rect(dl, Rect{cx, s_y, min(tw, avail), 1.0}, typeset ? base_col : th.text_muted)
 				}
-				words_record_run(wi, tr_r, tok, fpt, tok_style)
+				words_record_run(wi, tr_r, tok, tok_pt, tok_style)
 			}
 			cx += tw
 			if !is_ws do used_w = max(used_w, cx - x)

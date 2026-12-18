@@ -31,6 +31,10 @@ test_command_words_in_sent_text :: proc(t: ^testing.T) {
 	testing.expectf(t, after > before + 8, "room for the badge: %.1f -> %.1f", before, after)
 	testing.expect_value(t, h, f32(20)) // and never a taller line
 
+	// The same lettering as a file's pill in the same message.
+	fm := mention_pill_measure("@a.odin", Mention_Token{end = 7, kind = .File}, 14, .Regular, false, 20)
+	testing.expect_value(t, cmd_pill_w("/zqcmd", 14) - 2 * CMD_PILL_PAD_X, measure_text("/zqcmd", fm.chip_pt, .Regular))
+
 	// Alone, in markdown, right-to-left, and beside a mention, drawing takes the measured width.
 	quads := make([]Quad, 4096, context.temp_allocator)
 	th := theme_dark()

@@ -11,7 +11,8 @@ package diri
 import "core:strings"
 import "core:sync"
 
-CMD_PILL_PAD_X :: f32(6.0)
+CMD_PILL_PAD_X :: f32(8.0)
+CMD_PILL_STYLE :: Font_Style.Regular // with mention_pill_font_pt: the same lettering as a file's pill beside it
 
 // On while a sent bubble's typed text is laid out (user_text_layout): replies and notes stay plain.
 @(thread_local)
@@ -43,19 +44,20 @@ words_is_cmd :: proc(word: string, flags: Words_Inline_Flags) -> bool {
 	return g_words_cmds && flags == {} && cmd_word_known(word)
 }
 
-cmd_pill_w :: proc(word: string, pt: f32) -> f32 {
-	return measure_text(word, pt, .Medium) + CMD_PILL_PAD_X * 2.0
+// `body_pt` is the size of the text around the badge, here and in cmd_pill_draw.
+cmd_pill_w :: proc(word: string, body_pt: f32) -> f32 {
+	return measure_text(word, mention_pill_font_pt(body_pt), CMD_PILL_STYLE) + CMD_PILL_PAD_X * 2.0
 }
 
 // `r` is the badge's advance by the line's height. `alpha` follows the text's, which fades in.
-cmd_pill_draw :: proc(dl: ^Draw_List, r: Rect, word: string, pt, alpha: f32, th: ^Theme) {
+cmd_pill_draw :: proc(dl: ^Draw_List, r: Rect, word: string, body_pt, alpha: f32, th: ^Theme) {
 	ink := theme_tok(th, .Link)
 	fill := ink
 	ink[3] *= alpha
 	fill[3] = (th.dark ? 0.16 : 0.11) * alpha
 	h := r.h - 1.0 // a sliver between badges on neighbouring lines
 	draw_rect(dl, Rect{r.x, r.y + 0.5, r.w, h}, fill, h * 0.5)
-	draw_text_ellipsized(dl, word, r.x + CMD_PILL_PAD_X, r, max(0, r.w - CMD_PILL_PAD_X * 2.0), pt, ink, .Medium)
+	draw_text_ellipsized(dl, word, r.x + CMD_PILL_PAD_X, r, max(0, r.w - CMD_PILL_PAD_X * 2.0), mention_pill_font_pt(body_pt), ink, CMD_PILL_STYLE)
 }
 
 // `toks` with the commands between them, in order, for a message that also has @mentions.
