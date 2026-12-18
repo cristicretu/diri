@@ -60,6 +60,7 @@ Dterm :: struct {
 	restore_note: string,
 	// app connection
 	conn:       i32,
+	conn_links: int, // most links a snapshot for `conn` may carry (dterm_wire.odin)
 	rx:         [dynamic]u8,
 	tx:         [dynamic]u8,
 	tin:        [dynamic]u8, // input the PTY hasn't taken yet
@@ -476,7 +477,7 @@ dt_send_snapshot :: proc(t: ^Dterm) {
 	dt_tx_cut(t)
 	t.lagging = false
 	buf := make([dynamic]u8, 0, 64 * 1024, context.temp_allocator)
-	dterm_snapshot_encode(t.ts, &buf)
+	dterm_snapshot_encode(t.ts, &buf, t.conn_links)
 	dt_send(t, .Snapshot, buf[:])
 	if t.exited && !t.running {
 		code := t.exit_code
@@ -749,6 +750,7 @@ dt_attach :: proc(fd: i32, o: json.Object) -> bool {
 	}
 	if t.conn >= 0 do dt_drop_conn(t) // one controller: the newest connection wins
 	t.conn = fd
+	t.conn_links = clamp(json_obj_int(o, "links", DTERM_LINKS_COMPAT), DTERM_LINKS_COMPAT, TERM_MAX_HYPERLINKS)
 	if !keep_size do phone_term_mac_resize(t) // phone_term.odin: an attach brings the Mac's size too
 	t.closed = false
 	if _, has := o["closed"]; has do t.closed = json_obj_bool(o, "closed", false)
