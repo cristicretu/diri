@@ -511,12 +511,17 @@ agent_defaults_settings_key :: proc(app: ^App_State, ev: Event) -> bool {
 	}
 	f := &u.fields[u.focus_slot]
 	before := strings.clone(field_str(f), context.temp_allocator)
-	if field_handle_event(f, ev) {
-		after := field_str(f)
-		if after != before do adui_commit_field(app, u.focus_slot, after)
-		return true
+	h := field_history_for(f)
+	field_history_sync(h, app.elapsed_sec)
+	// ⌘X/⌘C/⌘V/⌘A/⌘Z: edit_dispatch never edits under an overlay, so the page applies them itself.
+	if cmd := edit_cmd_from_key(ev.key, ev.mods); cmd != .None {
+		_, _ = edit_field_apply(f, cmd, false, h, app.elapsed_sec)
+	} else if !field_handle_event(f, ev) {
+		return false
 	}
-	return false
+	after := field_str(f)
+	if after != before do adui_commit_field(app, u.focus_slot, after)
+	return true
 }
 
 agent_defaults_settings_text :: proc(app: ^App_State, ev: Event) -> bool {
@@ -525,6 +530,7 @@ agent_defaults_settings_text :: proc(app: ^App_State, ev: Event) -> bool {
 	if u.focus_slot < 0 || u.focus_slot >= len(u.fields) do return false
 	f := &u.fields[u.focus_slot]
 	before := strings.clone(field_str(f), context.temp_allocator)
+	if ev.kind == .Text do field_history_sync(field_history_for(f), app.elapsed_sec)
 	if field_handle_event(f, ev) {
 		after := field_str(f)
 		if after != before do adui_commit_field(app, u.focus_slot, after)
