@@ -96,10 +96,11 @@ if start linux-use left dark; then
     xdotool type --window "$win" 'touch "$HOME/interrupted"'; xdotool key --window "$win" Return; sleep 1
     check "Ctrl+C reaches the program" '[[ -f "$HOME/interrupted" ]]'
     shot linux-terminal
-    before="$(geom)"; at 600 20; xdotool click --repeat 2 --delay 80 1; sleep 1; max="$(geom)"
+    # Empty title bar: clear of the title and of the focused pane's folder and split buttons.
+    before="$(geom)"; at 500 20; xdotool click --repeat 2 --delay 80 1; sleep 1; max="$(geom)"
     check "double click on the title bar maximizes" '[[ "$before" != "$max" && "$max" == *"WIDTH=1280 "* ]]'; shot linux-maximized
-    at 600 20; xdotool click --repeat 2 --delay 80 1; sleep 1; check "and restores" '[[ "$(geom)" == "$before" ]]'
-    at 600 20; xdotool mousedown 1; for d in 4 12 24 40; do xdotool mousemove_relative -- -"$d" "$d"; sleep 0.05; done; xdotool mouseup 1; sleep 1
+    at 500 20; xdotool click --repeat 2 --delay 80 1; sleep 1; check "and restores" '[[ "$(geom)" == "$before" ]]'
+    at 500 20; xdotool mousedown 1; for d in 4 12 24 40; do xdotool mousemove_relative -- -"$d" "$d"; sleep 0.05; done; xdotool mouseup 1; sleep 1
     check "dragging the title bar moves the window" '[[ "$(geom)" != "$before" ]]'
     moved="$(geom)"; eval "$moved"; at $((WIDTH - 1)) $((HEIGHT - 1)); xdotool mousedown 1; xdotool mousemove_relative -- -60 -40; sleep 0.2; xdotool mouseup 1; sleep 1
     check "dragging the corner resizes it" '[[ "$(geom)" != "$moved" ]]'
