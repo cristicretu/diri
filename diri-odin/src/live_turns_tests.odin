@@ -1026,6 +1026,46 @@ test_live_claude_prompt_suggestion :: proc(t: ^testing.T) {
 	testing.expect(t, job.stdin_fd < 0 && !job.live.await_suggestion)
 }
 
+// A sample that takes 6.3 s (seen on codex-cli 0.177) is still shown; one past the wait is not.
+@(test)
+test_live_codex_slow_sample_still_shown :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	job := live_test_begin_as(&l, "gpt-6.2-sol")
+	defer live_test_end(&l)
+	c: Daemon_Client
+	peer := ac_connect(&c)
+	if !testing.expect(t, peer >= 0) do return
+	defer daemon_client_destroy(&c)
+	defer ac_disconnect(&c, peer)
+	append(&l.d.clients, Daemon_Client_Conn{fd = peer})
+	defer delete(l.d.clients)
+	job.codex = new(Codex_Run)
+	r := job.codex
+	r.phase, r.thread_id, r.next_id, r.thought_step, r.turn_open = .Turn, strings.clone("main"), 10, -1, true
+	feed(&l,
+		`{"method":"item/agentMessage/delta","params":{"threadId":"main","itemId":"i","delta":"Done."}}`,
+		`{"method":"turn/completed","params":{"threadId":"main","turn":{"id":"t1","status":"completed"}}}`,
+	)
+	if !testing.expect(t, r.sample_id == 11) do return
+	r.sample_until -= 6300 // as if 6.3 s went by
+	feed(&l, `{"id":11,"result":{"text":"Ship it"}}`)
+	_ = daemon_client_poll(&c)
+	if testing.expect_value(t, len(c.state.threads), 1) do testing.expect_value(t, c.state.threads[0].suggestion, "Ship it")
+
+	// Past the wait: the daemon stops waiting and lets the app-server go.
+	delete(c.state.threads[0].suggestion)
+	c.state.threads[0].suggestion = ""
+	r.phase, r.sample_id, r.sample_until = .Turn, 12, 0
+	job.pid = 999_999 // the tick looks at running jobs only; nothing is killed before its grace
+	codex_server_job_tick(&l.d, job)
+	job.pid = 0
+	testing.expect(t, r.sample_id == 0 && r.phase == .Closing)
+	feed(&l, `{"id":12,"result":{"text":"Too late"}}`)
+	_ = daemon_client_poll(&c)
+	testing.expect_value(t, c.state.threads[0].suggestion, "")
+}
+
 // Settings › General › Agents › Codex › Suggest next message, off: no thread/sample after a turn.
 @(test)
 test_live_codex_suggestion_switch_off :: proc(t: ^testing.T) {
