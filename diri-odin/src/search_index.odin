@@ -1,5 +1,7 @@
 package diri
 
+import "base:runtime"
+import "core:bytes"
 import "core:c"
 import "core:encoding/json"
 import "core:fmt"
@@ -144,6 +146,130 @@ sq_bind_args :: proc(st: Sqlite3_Stmt, args: []any) {
 	}
 }
 
+// ── Prepared statement cache (per Sqlite3 handle) ─────────────────────────────
+
+Search_Stmt_Kind :: enum {
+	Ins_Doc,
+	Ins_Fts,
+	Del_Fts,
+	Del_Docs,
+	Ins_Thread,
+	Del_Thread,
+	Sel_Session,
+	Ins_Session,
+	Del_Session,
+	Sel_File,
+	Ins_File,
+	Sel_Body,
+	Sel_Thread_Title,
+	Sel_Session_Hit,
+	Sel_Fts_0,
+}
+
+#assert(SEARCH_CANDIDATES == 2000)
+
+@(private = "file")
+SEARCH_STMT_SQL := [Search_Stmt_Kind]string{
+	.Ins_Doc          = "INSERT INTO docs(kind, key, idx, ts, from_user) VALUES(?,?,?,?,?)",
+	.Ins_Fts          = "INSERT INTO fts(rowid, body) VALUES(?,?)",
+	.Del_Fts          = "DELETE FROM fts WHERE rowid IN (SELECT id FROM docs WHERE kind=? AND key=? AND idx>=?)",
+	.Del_Docs         = "DELETE FROM docs WHERE kind=? AND key=? AND idx>=?",
+	.Ins_Thread       = "INSERT OR REPLACE INTO threads(tid, title, msg_count, last_len, ts) VALUES(?,?,?,?,?)",
+	.Del_Thread       = "DELETE FROM threads WHERE tid=?",
+	.Sel_Session      = "SELECT source, cwd, title, title_rank, path, ts, n_prompts FROM sessions WHERE sid=?",
+	.Ins_Session      = "INSERT OR REPLACE INTO sessions(sid, source, cwd, title, title_rank, path, ts, n_prompts) VALUES(?,?,?,?,?,?,?,?)",
+	.Del_Session      = "DELETE FROM sessions WHERE sid=?",
+	.Sel_File         = "SELECT mtime, size, offset, sid FROM files WHERE path=?",
+	.Ins_File         = "INSERT OR REPLACE INTO files(path, mtime, size, offset, sid) VALUES(?,?,?,?,?)",
+	.Sel_Body         = "SELECT body FROM fts WHERE rowid=?",
+	.Sel_Thread_Title = "SELECT title FROM threads WHERE tid=?",
+	.Sel_Session_Hit  = "SELECT source, cwd, title, path, ts FROM sessions WHERE sid=?",
+	.Sel_Fts_0        = "SELECT d.id, d.kind, d.key, d.idx, d.ts FROM fts JOIN docs d ON d.id = fts.rowid WHERE fts MATCH ? ORDER BY fts.rowid DESC LIMIT 2000",
+}
+
+@(private = "file")
+Search_Stmt_Cache :: struct {
+	db:    Sqlite3,
+	mu:    sync.Mutex,
+	stmts: [Search_Stmt_Kind]Sqlite3_Stmt,
+}
+
+@(private = "file")
+g_stmt_cache_mu: sync.Mutex
+@(private = "file")
+g_stmt_caches: [dynamic]^Search_Stmt_Cache
+
+@(private = "file")
+search_stmt_cache_register :: proc(db: Sqlite3) {
+	if db == nil do return
+	sync.mutex_lock(&g_stmt_cache_mu)
+	defer sync.mutex_unlock(&g_stmt_cache_mu)
+	if g_stmt_caches.allocator.procedure == nil {
+		g_stmt_caches = make([dynamic]^Search_Stmt_Cache, 0, 8, runtime.default_allocator())
+	}
+	c := new(Search_Stmt_Cache, runtime.default_allocator())
+	c.db = db
+	append(&g_stmt_caches, c)
+}
+
+@(private = "file")
+search_stmt_cache_find :: proc(db: Sqlite3) -> ^Search_Stmt_Cache {
+	if db == nil do return nil
+	sync.mutex_lock(&g_stmt_cache_mu)
+	defer sync.mutex_unlock(&g_stmt_cache_mu)
+	for c in g_stmt_caches {
+		if c.db == db do return c
+	}
+	return nil
+}
+
+@(private = "file")
+search_stmt_cache_close :: proc(db: Sqlite3) {
+	if db == nil do return
+	found: ^Search_Stmt_Cache
+	sync.mutex_lock(&g_stmt_cache_mu)
+	for c, i in g_stmt_caches {
+		if c.db == db {
+			found = c
+			unordered_remove(&g_stmt_caches, i)
+			break
+		}
+	}
+	sync.mutex_unlock(&g_stmt_cache_mu)
+	if found == nil do return
+	sync.mutex_lock(&found.mu)
+	for &st in found.stmts {
+		if st != nil {
+			sqlite3_finalize(st)
+			st = nil
+		}
+	}
+	sync.mutex_unlock(&found.mu)
+	free(found, runtime.default_allocator())
+}
+
+// Caller holds `cache.mu` when `cache != nil`.
+@(private = "file")
+search_stmt_get :: proc(cache: ^Search_Stmt_Cache, db: Sqlite3, kind: Search_Stmt_Kind) -> (st: Sqlite3_Stmt, owned: bool) {
+	if cache != nil {
+		if cache.stmts[kind] == nil {
+			cache.stmts[kind] = sq_prepare(db, SEARCH_STMT_SQL[kind])
+		}
+		return cache.stmts[kind], false
+	}
+	return sq_prepare(db, SEARCH_STMT_SQL[kind]), true
+}
+
+@(private = "file")
+search_stmt_done :: #force_inline proc(st: Sqlite3_Stmt, owned: bool) {
+	if st == nil do return
+	if owned {
+		sqlite3_finalize(st)
+	} else {
+		sqlite3_reset(st)
+	}
+}
+
 // ── Open / schema ─────────────────────────────────────────────────────────────
 
 search_default_db_path :: proc(allocator := context.allocator) -> string {
@@ -159,7 +285,10 @@ search_db_open :: proc(path: string, read_only := false) -> (Sqlite3, bool) {
 		return nil, false
 	}
 	sqlite3_busy_timeout(db, 2000)
-	if read_only do return db, true
+	if read_only {
+		search_stmt_cache_register(db)
+		return db, true
+	}
 
 	// Owner-only file, like everything else in ~/.diri-odin.
 	diri_posix_chmod_0600(path)
@@ -197,11 +326,15 @@ search_db_open :: proc(path: string, read_only := false) -> (Sqlite3, bool) {
 		sqlite3_close_v2(db)
 		return nil, false
 	}
+	search_stmt_cache_register(db)
 	return db, true
 }
 
 search_db_close :: proc(db: Sqlite3) {
-	if db != nil do sqlite3_close_v2(db)
+	if db != nil {
+		search_stmt_cache_close(db)
+		sqlite3_close_v2(db)
+	}
 }
 
 diri_posix_chmod_0600 :: proc(path: string) {
@@ -217,17 +350,61 @@ search_clip_doc :: proc(text: string) -> string {
 	return text[:cut]
 }
 
-search_insert_doc :: proc(db: Sqlite3, kind: int, key: string, idx: int, ts: i64, from_user: bool, body: string) -> bool {
+@(private = "file")
+search_insert_doc_cached :: proc(db: Sqlite3, cache: ^Search_Stmt_Cache, kind: int, key: string, idx: int, ts: i64, from_user: bool, body: string) -> bool {
 	b := strings.trim_space(body)
 	if len(b) == 0 do return false
-	if !sq_run(db, "INSERT INTO docs(kind, key, idx, ts, from_user) VALUES(?,?,?,?,?)", kind, key, idx, ts, from_user) do return false
+	doc_st, doc_owned := search_stmt_get(cache, db, .Ins_Doc)
+	if doc_st == nil do return false
+	sq_bind_i64(doc_st, 1, i64(kind))
+	sq_bind_str(doc_st, 2, key)
+	sq_bind_i64(doc_st, 3, i64(idx))
+	sq_bind_i64(doc_st, 4, ts)
+	sq_bind_i64(doc_st, 5, from_user ? 1 : 0)
+	rc := sqlite3_step(doc_st)
+	search_stmt_done(doc_st, doc_owned)
+	if rc != SQLITE_DONE && rc != SQLITE_ROW do return false
+
 	id := sqlite3_last_insert_rowid(db)
-	return sq_run(db, "INSERT INTO fts(rowid, body) VALUES(?,?)", id, search_clip_doc(b))
+	fts_st, fts_owned := search_stmt_get(cache, db, .Ins_Fts)
+	if fts_st == nil do return false
+	sq_bind_i64(fts_st, 1, id)
+	sq_bind_str(fts_st, 2, search_clip_doc(b))
+	frc := sqlite3_step(fts_st)
+	search_stmt_done(fts_st, fts_owned)
+	return frc == SQLITE_DONE || frc == SQLITE_ROW
+}
+
+search_insert_doc :: proc(db: Sqlite3, kind: int, key: string, idx: int, ts: i64, from_user: bool, body: string) -> bool {
+	cache := search_stmt_cache_find(db)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	defer if cache != nil do sync.mutex_unlock(&cache.mu)
+	return search_insert_doc_cached(db, cache, kind, key, idx, ts, from_user, body)
+}
+
+@(private = "file")
+search_delete_docs_cached :: proc(db: Sqlite3, cache: ^Search_Stmt_Cache, kind: int, key: string, from_idx: int = 0) {
+	if st, owned := search_stmt_get(cache, db, .Del_Fts); st != nil {
+		sq_bind_i64(st, 1, i64(kind))
+		sq_bind_str(st, 2, key)
+		sq_bind_i64(st, 3, i64(from_idx))
+		_ = sqlite3_step(st)
+		search_stmt_done(st, owned)
+	}
+	if st, owned := search_stmt_get(cache, db, .Del_Docs); st != nil {
+		sq_bind_i64(st, 1, i64(kind))
+		sq_bind_str(st, 2, key)
+		sq_bind_i64(st, 3, i64(from_idx))
+		_ = sqlite3_step(st)
+		search_stmt_done(st, owned)
+	}
 }
 
 search_delete_docs :: proc(db: Sqlite3, kind: int, key: string, from_idx: int = 0) {
-	_ = sq_run(db, "DELETE FROM fts WHERE rowid IN (SELECT id FROM docs WHERE kind=? AND key=? AND idx>=?)", kind, key, from_idx)
-	_ = sq_run(db, "DELETE FROM docs WHERE kind=? AND key=? AND idx>=?", kind, key, from_idx)
+	cache := search_stmt_cache_find(db)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	defer if cache != nil do sync.mutex_unlock(&cache.mu)
+	search_delete_docs_cached(db, cache, kind, key, from_idx)
 }
 
 // ── Diri thread messages ──────────────────────────────────────────────────────
@@ -246,19 +423,37 @@ Search_Thread_Sig :: struct {
 
 // Replaces messages [from_idx, ...) of one thread and records its signature.
 search_db_index_thread :: proc(db: Sqlite3, tid, title: string, from_idx: int, msgs: []Search_Msg_In, msg_count, last_len: int, ts: i64) {
+	cache := search_stmt_cache_find(db)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	defer if cache != nil do sync.mutex_unlock(&cache.mu)
 	_ = sq_exec(db, "BEGIN")
-	search_delete_docs(db, DOC_MSG, tid, from_idx)
+	search_delete_docs_cached(db, cache, DOC_MSG, tid, from_idx)
 	for m, i in msgs {
-		_ = search_insert_doc(db, DOC_MSG, tid, from_idx + i, m.ts > 0 ? m.ts : ts, m.from_user, m.text)
+		_ = search_insert_doc_cached(db, cache, DOC_MSG, tid, from_idx + i, m.ts > 0 ? m.ts : ts, m.from_user, m.text)
 	}
-	_ = sq_run(db, "INSERT OR REPLACE INTO threads(tid, title, msg_count, last_len, ts) VALUES(?,?,?,?,?)", tid, title, msg_count, last_len, ts)
+	if st, owned := search_stmt_get(cache, db, .Ins_Thread); st != nil {
+		sq_bind_str(st, 1, tid)
+		sq_bind_str(st, 2, title)
+		sq_bind_i64(st, 3, i64(msg_count))
+		sq_bind_i64(st, 4, i64(last_len))
+		sq_bind_i64(st, 5, ts)
+		_ = sqlite3_step(st)
+		search_stmt_done(st, owned)
+	}
 	_ = sq_exec(db, "COMMIT")
 }
 
 search_db_delete_thread :: proc(db: Sqlite3, tid: string) {
+	cache := search_stmt_cache_find(db)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	defer if cache != nil do sync.mutex_unlock(&cache.mu)
 	_ = sq_exec(db, "BEGIN")
-	search_delete_docs(db, DOC_MSG, tid, 0)
-	_ = sq_run(db, "DELETE FROM threads WHERE tid=?", tid)
+	search_delete_docs_cached(db, cache, DOC_MSG, tid, 0)
+	if st, owned := search_stmt_get(cache, db, .Del_Thread); st != nil {
+		sq_bind_str(st, 1, tid)
+		_ = sqlite3_step(st)
+		search_stmt_done(st, owned)
+	}
 	_ = sq_exec(db, "COMMIT")
 }
 
@@ -382,12 +577,24 @@ ascii_lower :: #force_inline proc(b: u8) -> u8 {
 
 // Case-insensitive (ASCII) byte search; returns -1 when absent.
 index_fold :: proc(hay, needle: string) -> int {
-	if len(needle) == 0 do return 0
-	if len(needle) > len(hay) do return -1
+	n := len(needle)
+	if n == 0 do return 0
+	if n > len(hay) do return -1
 	first := ascii_lower(needle[0])
-	outer: for i in 0 ..= len(hay) - len(needle) {
-		if ascii_lower(hay[i]) != first do continue
-		for j in 1 ..< len(needle) {
+	end := len(hay) - n
+	if first >= 'a' && first <= 'z' {
+		outer_alpha: for i in 0 ..= end {
+			if (hay[i] | 0x20) != first do continue
+			for j in 1 ..< n {
+				if ascii_lower(hay[i + j]) != ascii_lower(needle[j]) do continue outer_alpha
+			}
+			return i
+		}
+		return -1
+	}
+	outer: for i in 0 ..= end {
+		if hay[i] != first do continue
+		for j in 1 ..< n {
 			if ascii_lower(hay[i + j]) != ascii_lower(needle[j]) do continue outer
 		}
 		return i
@@ -515,12 +722,21 @@ search_all_tokens_word_start :: proc(text: string, toks: ^Search_Tokens) -> bool
 }
 
 Search_Cand :: struct {
-	rowid: i64,
-	kind:  int,
-	key:   string,
-	idx:   int,
-	ts:    i64,
-	word:  bool, // every token starts a word (ranked before mid-word substring hits)
+	rowid:    i64,
+	kind:     int,
+	key:      string,
+	idx:      int,
+	ts:       i64,
+	word:     bool, // every token starts a word (ranked before mid-word substring hits)
+	snip_idx: i32,  // index into prebuilt fallback snippets (-1 if none)
+}
+
+@(private = "file")
+Search_Cached_Snip :: struct {
+	buf:      [220]u8,
+	len:      int,
+	hl:       [4][2]u16,
+	hl_count: int,
 }
 
 // Runs one palette query. Message hits are capped per thread; session hits collapse to
@@ -531,27 +747,44 @@ search_db_query :: proc(db: Sqlite3, query: string, out: ^Search_Results) {
 	toks := search_tokenize(query)
 	if toks.long_count == 0 || db == nil do return
 
-	sb: strings.Builder
-	strings.builder_init(&sb, context.temp_allocator)
-	strings.write_string(&sb, "SELECT d.id, d.kind, d.key, d.idx, d.ts FROM fts JOIN docs d ON d.id = fts.rowid WHERE fts MATCH ?")
-	for _ in 0 ..< toks.short_count do strings.write_string(&sb, " AND fts.body LIKE ? ESCAPE '\\'")
-	fmt.sbprintf(&sb, " ORDER BY fts.rowid DESC LIMIT %d", SEARCH_CANDIDATES)
-	st := sq_prepare(db, strings.to_string(sb))
+	cache := search_stmt_cache_find(db)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	defer if cache != nil do sync.mutex_unlock(&cache.mu)
+
+	st: Sqlite3_Stmt
+	st_owned: bool
+	if toks.short_count == 0 {
+		st, st_owned = search_stmt_get(cache, db, .Sel_Fts_0)
+	} else {
+		sb: strings.Builder
+		strings.builder_init(&sb, context.temp_allocator)
+		strings.write_string(&sb, "SELECT d.id, d.kind, d.key, d.idx, d.ts FROM fts JOIN docs d ON d.id = fts.rowid WHERE fts MATCH ?")
+		for _ in 0 ..< toks.short_count do strings.write_string(&sb, " AND fts.body LIKE ? ESCAPE '\\'")
+		fmt.sbprintf(&sb, " ORDER BY fts.rowid DESC LIMIT %d", SEARCH_CANDIDATES)
+		st = sq_prepare(db, strings.to_string(sb))
+		st_owned = true
+	}
 	if st == nil do return
 	sq_bind_str(st, 1, search_fts_match_expr(&toks))
 	for i in 0 ..< toks.short_count do sq_bind_str(st, 2 + i, search_like_pattern(toks.short[i]))
 
 	cands := make([dynamic]Search_Cand, 0, 64, context.temp_allocator)
+	has_msgs, has_older := false, false
 	for sqlite3_step(st) == SQLITE_ROW {
+		kind := int(sq_col_i64(st, 1))
+		if kind == DOC_MSG do has_msgs = true
+		else do has_older = true
 		append(&cands, Search_Cand{
-			rowid = sq_col_i64(st, 0),
-			kind  = int(sq_col_i64(st, 1)),
-			key   = strings.clone(sq_col_str(st, 2), context.temp_allocator),
-			idx   = int(sq_col_i64(st, 3)),
-			ts    = sq_col_i64(st, 4),
+			rowid    = sq_col_i64(st, 0),
+			kind     = kind,
+			key      = strings.clone(sq_col_str(st, 2), context.temp_allocator),
+			idx      = int(sq_col_i64(st, 3)),
+			ts       = sq_col_i64(st, 4),
+			snip_idx = -1,
 		})
 	}
-	sqlite3_finalize(st)
+	search_stmt_done(st, st_owned)
+	if len(cands) == 0 do return
 
 	// Newest first; ties keep later messages first.
 	slice.stable_sort_by(cands[:], proc(a, b: Search_Cand) -> bool {
@@ -559,63 +792,26 @@ search_db_query :: proc(db: Sqlite3, query: string, out: ^Search_Results) {
 		return a.rowid > b.rowid
 	})
 
-	body_st := sq_prepare(db, "SELECT body FROM fts WHERE rowid=?")
-	defer if body_st != nil do sqlite3_finalize(body_st)
-	thr_st := sq_prepare(db, "SELECT title FROM threads WHERE tid=?")
-	defer if thr_st != nil do sqlite3_finalize(thr_st)
-	ses_st := sq_prepare(db, "SELECT source, cwd, title, path, ts FROM sessions WHERE sid=?")
-	defer if ses_st != nil do sqlite3_finalize(ses_st)
+	body_st, body_owned := search_stmt_get(cache, db, .Sel_Body)
+	defer search_stmt_done(body_st, body_owned)
+	thr_st, thr_owned := search_stmt_get(cache, db, .Sel_Thread_Title)
+	defer search_stmt_done(thr_st, thr_owned)
+	ses_st, ses_owned := search_stmt_get(cache, db, .Sel_Session_Hit)
+	defer search_stmt_done(ses_st, ses_owned)
 
-	fill_snip :: proc(body_st: Sqlite3_Stmt, rowid: i64, toks: ^Search_Tokens, h: ^Search_Hit) {
-		if body_st == nil do return
-		sqlite3_reset(body_st)
-		sq_bind_i64(body_st, 1, rowid)
-		if sqlite3_step(body_st) == SQLITE_ROW {
-			h.snip_len, h.hl_count = search_build_snippet(sq_col_str(body_st, 0), toks, h.snip_buf[:], &h.hl)
-		}
-	}
-
-	// Word-start matches ("odin" in "Odin version") rank before substrings ("coding").
-	if body_st != nil {
-		for i in 0 ..< min(len(cands), SEARCH_WORD_CHECK) {
-			sqlite3_reset(body_st)
-			sq_bind_i64(body_st, 1, cands[i].rowid)
-			if sqlite3_step(body_st) == SQLITE_ROW do cands[i].word = search_all_tokens_word_start(sq_col_str(body_st, 0), &toks)
-		}
-	}
-
-	per_thread := make(map[string]int, 16, context.temp_allocator)
-	seen_sid := make(map[string]bool, 16, context.temp_allocator)
-	for pass in 0 ..< 2 do for &cd in cands {
-		if cd.word != (pass == 0) do continue
+	fill_hit_meta :: proc(cd: ^Search_Cand, thr_st, ses_st: Sqlite3_Stmt, h: ^Search_Hit) {
+		h.kind = cd.kind
+		h.idx = cd.idx
+		h.ts = cd.ts
+		h.key_len = set_buf(h.key_buf[:], cd.key)
 		if cd.kind == DOC_MSG {
-			if out.msg_count >= len(out.msgs) do continue
-			if per_thread[cd.key] >= SEARCH_MAX_PER_THREAD do continue
-			per_thread[cd.key] += 1
-			h := &out.msgs[out.msg_count]
-			out.msg_count += 1
-			h.kind = DOC_MSG
-			h.idx = cd.idx
-			h.ts = cd.ts
-			h.key_len = set_buf(h.key_buf[:], cd.key)
 			if thr_st != nil {
-				sqlite3_reset(thr_st)
 				sq_bind_str(thr_st, 1, cd.key)
 				if sqlite3_step(thr_st) == SQLITE_ROW do h.title_len = set_buf(h.title_buf[:], sq_col_str(thr_st, 0))
+				sqlite3_reset(thr_st)
 			}
-			fill_snip(body_st, cd.rowid, &toks, h)
 		} else {
-			if out.older_count >= len(out.older) do continue
-			if seen_sid[cd.key] do continue
-			seen_sid[cd.key] = true
-			h := &out.older[out.older_count]
-			out.older_count += 1
-			h.kind = cd.kind
-			h.idx = cd.idx
-			h.ts = cd.ts
-			h.key_len = set_buf(h.key_buf[:], cd.key)
 			if ses_st != nil {
-				sqlite3_reset(ses_st)
 				sq_bind_str(ses_st, 1, cd.key)
 				if sqlite3_step(ses_st) == SQLITE_ROW {
 					h.source = int(sq_col_i64(ses_st, 0))
@@ -624,11 +820,97 @@ search_db_query :: proc(db: Sqlite3, query: string, out: ^Search_Results) {
 					h.path_len = set_buf(h.path_buf[:], sq_col_str(ses_st, 3))
 					if sts := sq_col_i64(ses_st, 4); sts > 0 do h.ts = sts
 				}
+				sqlite3_reset(ses_st)
 			}
 			h.resumable = (h.source == SRC_CLAUDE || h.source == SRC_CODEX || h.source == SRC_OPENCODE) && h.path_len > 0
-			fill_snip(body_st, cd.rowid, &toks, h)
 		}
-		if out.msg_count >= len(out.msgs) && out.older_count >= len(out.older) do break
+	}
+
+	fill_snip :: proc(body_st: Sqlite3_Stmt, rowid: i64, toks: ^Search_Tokens, h: ^Search_Hit) {
+		if body_st == nil do return
+		sq_bind_i64(body_st, 1, rowid)
+		if sqlite3_step(body_st) == SQLITE_ROW {
+			h.snip_len, h.hl_count = search_build_snippet(sq_col_str(body_st, 0), toks, h.snip_buf[:], &h.hl)
+		}
+		sqlite3_reset(body_st)
+	}
+
+	per_thread := make(map[string]int, 16, context.temp_allocator)
+	seen_sid := make(map[string]bool, 16, context.temp_allocator)
+	fb_snips := make([dynamic]Search_Cached_Snip, 0, 16, context.temp_allocator)
+	want_msgs := has_msgs ? len(out.msgs) : 0
+	want_older := has_older ? len(out.older) : 0
+
+	// Pass 0: word-start matches ("odin" in "Odin version") rank before substrings ("coding").
+	// Fetch bodies lazily in descending ts order, build snippets directly from the already-fetched
+	// body (zero duplicate FTS lookups), and stop as soon as all result buckets are full.
+	if body_st != nil {
+		word_limit := min(len(cands), SEARCH_WORD_CHECK)
+		for i in 0 ..< word_limit {
+			if out.msg_count >= want_msgs && out.older_count >= want_older do break
+			cd := &cands[i]
+			if cd.kind == DOC_MSG {
+				if out.msg_count >= len(out.msgs) || per_thread[cd.key] >= SEARCH_MAX_PER_THREAD do continue
+			} else {
+				if out.older_count >= len(out.older) || seen_sid[cd.key] do continue
+			}
+			sq_bind_i64(body_st, 1, cd.rowid)
+			if sqlite3_step(body_st) == SQLITE_ROW {
+				body := sq_col_str(body_st, 0)
+				if search_all_tokens_word_start(body, &toks) {
+					cd.word = true
+					h: ^Search_Hit
+					if cd.kind == DOC_MSG {
+						per_thread[cd.key] += 1
+						h = &out.msgs[out.msg_count]
+						out.msg_count += 1
+					} else {
+						seen_sid[cd.key] = true
+						h = &out.older[out.older_count]
+						out.older_count += 1
+					}
+					h.snip_len, h.hl_count = search_build_snippet(body, &toks, h.snip_buf[:], &h.hl)
+					sqlite3_reset(body_st)
+					fill_hit_meta(cd, thr_st, ses_st, h)
+					continue
+				}
+				if len(fb_snips) < 48 {
+					sn: Search_Cached_Snip
+					sn.len, sn.hl_count = search_build_snippet(body, &toks, sn.buf[:], &sn.hl)
+					cd.snip_idx = i32(len(fb_snips))
+					append(&fb_snips, sn)
+				}
+			}
+			sqlite3_reset(body_st)
+		}
+	}
+
+	// Pass 1: fill remaining slots with non-word-start substring matches, reusing cached snippets.
+	if out.msg_count < want_msgs || out.older_count < want_older {
+		for &cd in cands {
+			if cd.word do continue
+			h: ^Search_Hit
+			if cd.kind == DOC_MSG {
+				if out.msg_count >= len(out.msgs) || per_thread[cd.key] >= SEARCH_MAX_PER_THREAD do continue
+				per_thread[cd.key] += 1
+				h = &out.msgs[out.msg_count]
+				out.msg_count += 1
+			} else {
+				if out.older_count >= len(out.older) || seen_sid[cd.key] do continue
+				seen_sid[cd.key] = true
+				h = &out.older[out.older_count]
+				out.older_count += 1
+			}
+			fill_hit_meta(&cd, thr_st, ses_st, h)
+			if cd.snip_idx >= 0 {
+				sn := &fb_snips[cd.snip_idx]
+				copy(h.snip_buf[:sn.len], sn.buf[:sn.len])
+				h.snip_len, h.hl, h.hl_count = sn.len, sn.hl, sn.hl_count
+			} else {
+				fill_snip(body_st, cd.rowid, &toks, h)
+			}
+			if out.msg_count >= want_msgs && out.older_count >= want_older do break
+		}
 	}
 }
 
@@ -933,13 +1215,7 @@ jsonl_reader_next :: proc(r: ^Jsonl_Reader) -> (line: string, ok: bool) {
 			r.chunk_pos = 0
 		}
 		buf := r.chunk[r.chunk_pos:r.chunk_len]
-		nl := -1
-		for b, i in buf {
-			if b == '\n' {
-				nl = i
-				break
-			}
-		}
+		nl := bytes.index_byte(buf, '\n')
 		if nl < 0 {
 			if !r.overflow {
 				if len(r.line) + len(buf) > SEARCH_LINE_MAX_BYTES {
@@ -984,62 +1260,116 @@ Session_Acc :: struct {
 	exists:     bool,
 }
 
-session_load :: proc(db: Sqlite3, sid: string, acc: ^Session_Acc) {
-	st := sq_prepare(db, "SELECT source, cwd, title, title_rank, path, ts, n_prompts FROM sessions WHERE sid=?")
+@(private = "file")
+session_load_cached :: proc(db: Sqlite3, cache: ^Search_Stmt_Cache, sid: string, acc: ^Session_Acc, allocator := context.temp_allocator) {
+	st, owned := search_stmt_get(cache, db, .Sel_Session)
 	if st == nil do return
-	defer sqlite3_finalize(st)
+	defer search_stmt_done(st, owned)
 	sq_bind_str(st, 1, sid)
 	if sqlite3_step(st) == SQLITE_ROW {
 		acc.exists = true
 		acc.source = int(sq_col_i64(st, 0))
-		acc.cwd = strings.clone(sq_col_str(st, 1), context.temp_allocator)
-		acc.title = strings.clone(sq_col_str(st, 2), context.temp_allocator)
+		acc.cwd = strings.clone(sq_col_str(st, 1), allocator)
+		acc.title = strings.clone(sq_col_str(st, 2), allocator)
 		acc.title_rank = int(sq_col_i64(st, 3))
-		acc.path = strings.clone(sq_col_str(st, 4), context.temp_allocator)
+		acc.path = strings.clone(sq_col_str(st, 4), allocator)
 		acc.ts = sq_col_i64(st, 5)
 		acc.n_prompts = int(sq_col_i64(st, 6))
 	}
 }
 
-session_save :: proc(db: Sqlite3, acc: ^Session_Acc) {
-	_ = sq_run(db, "INSERT OR REPLACE INTO sessions(sid, source, cwd, title, title_rank, path, ts, n_prompts) VALUES(?,?,?,?,?,?,?,?)",
-		acc.sid, acc.source, acc.cwd, acc.title, acc.title_rank, acc.path, acc.ts, acc.n_prompts)
+session_load :: proc(db: Sqlite3, sid: string, acc: ^Session_Acc) {
+	cache := search_stmt_cache_find(db)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	defer if cache != nil do sync.mutex_unlock(&cache.mu)
+	session_load_cached(db, cache, sid, acc)
 }
 
-session_title_from_prompt :: proc(text: string) -> string {
+@(private = "file")
+session_save_cached :: proc(db: Sqlite3, cache: ^Search_Stmt_Cache, acc: ^Session_Acc) {
+	st, owned := search_stmt_get(cache, db, .Ins_Session)
+	if st == nil do return
+	defer search_stmt_done(st, owned)
+	sq_bind_str(st, 1, acc.sid)
+	sq_bind_i64(st, 2, i64(acc.source))
+	sq_bind_str(st, 3, acc.cwd)
+	sq_bind_str(st, 4, acc.title)
+	sq_bind_i64(st, 5, i64(acc.title_rank))
+	sq_bind_str(st, 6, acc.path)
+	sq_bind_i64(st, 7, acc.ts)
+	sq_bind_i64(st, 8, i64(acc.n_prompts))
+	_ = sqlite3_step(st)
+}
+
+session_save :: proc(db: Sqlite3, acc: ^Session_Acc) {
+	cache := search_stmt_cache_find(db)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	defer if cache != nil do sync.mutex_unlock(&cache.mu)
+	session_save_cached(db, cache, acc)
+}
+
+session_title_from_prompt :: proc(text: string, allocator := context.temp_allocator) -> string {
 	buf: [128]u8
 	n := sanitize_thread_title(clip_utf8(strings.trim_space(text), 96), buf[:])
-	return strings.clone(strings.trim_space(string(buf[:n])), context.temp_allocator)
+	return strings.clone(strings.trim_space(string(buf[:n])), allocator)
 }
 
-session_apply_title :: proc(db: Sqlite3, acc: ^Session_Acc, title: string, rank: int) {
+@(private = "file")
+session_apply_title_cached :: proc(db: Sqlite3, cache: ^Search_Stmt_Cache, acc: ^Session_Acc, title: string, rank: int, allocator := context.temp_allocator) {
 	t := strings.trim_space(title)
 	if len(t) == 0 || rank < acc.title_rank do return
 	if rank == acc.title_rank && t == acc.title do return
-	acc.title = strings.clone(t, context.temp_allocator)
+	acc.title = strings.clone(t, allocator)
 	acc.title_rank = rank
 	// Real titles (not just the first prompt) are searchable on their own.
 	if rank >= 2 {
-		search_delete_docs(db, DOC_TITLE, acc.sid, 0)
-		_ = search_insert_doc(db, DOC_TITLE, acc.sid, 0, acc.ts, false, t)
+		search_delete_docs_cached(db, cache, DOC_TITLE, acc.sid, 0)
+		_ = search_insert_doc_cached(db, cache, DOC_TITLE, acc.sid, 0, acc.ts, false, t)
 	}
 }
 
-session_add_prompt :: proc(db: Sqlite3, acc: ^Session_Acc, text: string, ts: i64) {
+session_apply_title :: proc(db: Sqlite3, acc: ^Session_Acc, title: string, rank: int) {
+	cache := search_stmt_cache_find(db)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	defer if cache != nil do sync.mutex_unlock(&cache.mu)
+	session_apply_title_cached(db, cache, acc, title, rank)
+}
+
+@(private = "file")
+session_add_prompt_cached :: proc(db: Sqlite3, cache: ^Search_Stmt_Cache, acc: ^Session_Acc, text: string, ts: i64, allocator := context.temp_allocator) {
 	if ts > acc.ts do acc.ts = ts
-	if search_insert_doc(db, DOC_PROMPT, acc.sid, acc.n_prompts, ts > 0 ? ts : acc.ts, true, text) {
+	if search_insert_doc_cached(db, cache, DOC_PROMPT, acc.sid, acc.n_prompts, ts > 0 ? ts : acc.ts, true, text) {
 		acc.n_prompts += 1
 		if acc.title_rank == 0 {
-			acc.title = session_title_from_prompt(text)
+			acc.title = session_title_from_prompt(text, allocator)
 			acc.title_rank = 1
 		}
 	}
 }
 
+session_add_prompt :: proc(db: Sqlite3, acc: ^Session_Acc, text: string, ts: i64) {
+	cache := search_stmt_cache_find(db)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	defer if cache != nil do sync.mutex_unlock(&cache.mu)
+	session_add_prompt_cached(db, cache, acc, text, ts)
+}
+
+@(private = "file")
+session_drop_cached :: proc(db: Sqlite3, cache: ^Search_Stmt_Cache, sid: string) {
+	search_delete_docs_cached(db, cache, DOC_PROMPT, sid, 0)
+	search_delete_docs_cached(db, cache, DOC_TITLE, sid, 0)
+	if st, owned := search_stmt_get(cache, db, .Del_Session); st != nil {
+		sq_bind_str(st, 1, sid)
+		_ = sqlite3_step(st)
+		search_stmt_done(st, owned)
+	}
+}
+
 session_drop :: proc(db: Sqlite3, sid: string) {
-	search_delete_docs(db, DOC_PROMPT, sid, 0)
-	search_delete_docs(db, DOC_TITLE, sid, 0)
-	_ = sq_run(db, "DELETE FROM sessions WHERE sid=?", sid)
+	cache := search_stmt_cache_find(db)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	defer if cache != nil do sync.mutex_unlock(&cache.mu)
+	session_drop_cached(db, cache, sid)
 }
 
 File_Rec :: struct {
@@ -1050,24 +1380,48 @@ File_Rec :: struct {
 	found:  bool,
 }
 
-file_rec_load :: proc(db: Sqlite3, path: string) -> File_Rec {
+@(private = "file")
+file_rec_load_cached :: proc(db: Sqlite3, cache: ^Search_Stmt_Cache, path: string, allocator := context.temp_allocator) -> File_Rec {
 	r: File_Rec
-	st := sq_prepare(db, "SELECT mtime, size, offset, sid FROM files WHERE path=?")
+	st, owned := search_stmt_get(cache, db, .Sel_File)
 	if st == nil do return r
-	defer sqlite3_finalize(st)
+	defer search_stmt_done(st, owned)
 	sq_bind_str(st, 1, path)
 	if sqlite3_step(st) == SQLITE_ROW {
 		r.found = true
 		r.mtime = sq_col_i64(st, 0)
 		r.size = sq_col_i64(st, 1)
 		r.offset = sq_col_i64(st, 2)
-		r.sid = strings.clone(sq_col_str(st, 3), context.temp_allocator)
+		r.sid = strings.clone(sq_col_str(st, 3), allocator)
 	}
 	return r
 }
 
+file_rec_load :: proc(db: Sqlite3, path: string) -> File_Rec {
+	cache := search_stmt_cache_find(db)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	defer if cache != nil do sync.mutex_unlock(&cache.mu)
+	return file_rec_load_cached(db, cache, path)
+}
+
+@(private = "file")
+file_rec_save_cached :: proc(db: Sqlite3, cache: ^Search_Stmt_Cache, path: string, mtime, size, offset: i64, sid: string) {
+	st, owned := search_stmt_get(cache, db, .Ins_File)
+	if st == nil do return
+	defer search_stmt_done(st, owned)
+	sq_bind_str(st, 1, path)
+	sq_bind_i64(st, 2, mtime)
+	sq_bind_i64(st, 3, size)
+	sq_bind_i64(st, 4, offset)
+	sq_bind_str(st, 5, sid)
+	_ = sqlite3_step(st)
+}
+
 file_rec_save :: proc(db: Sqlite3, path: string, mtime, size, offset: i64, sid: string) {
-	_ = sq_run(db, "INSERT OR REPLACE INTO files(path, mtime, size, offset, sid) VALUES(?,?,?,?,?)", path, mtime, size, offset, sid)
+	cache := search_stmt_cache_find(db)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	defer if cache != nil do sync.mutex_unlock(&cache.mu)
+	file_rec_save_cached(db, cache, path, mtime, size, offset, sid)
 }
 
 // ── Transcript indexing (incremental by mtime/size; appends resume at the saved offset) ──
@@ -1091,179 +1445,290 @@ file_needs_scan :: proc(rec: ^File_Rec, mtime, size: i64) -> (need: bool, from: 
 	return true, rec.offset
 }
 
-// Indexes one Claude Code transcript. `mu` (optional) is held only while writing.
+// Indexes one Claude Code transcript. File I/O and JSON parsing run outside `mu` and SQLite's
+// write transaction so concurrent ⌘K queries and thread writes never wait on disk or JSON parsing.
 search_index_claude_file :: proc(db: Sqlite3, path: string, mtime, size: i64, mu: ^sync.Mutex, stats: ^Transcript_Scan_Stats) {
+	ba: Line_Arena
+	line_arena_init(&ba)
+	defer line_arena_end(&ba)
+
+	cache := search_stmt_cache_find(db)
 	if mu != nil do sync.mutex_lock(mu)
-	defer if mu != nil do sync.mutex_unlock(mu)
-	rec := file_rec_load(db, path)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	rec := file_rec_load_cached(db, cache, path, ba.alloc)
+	if cache != nil do sync.mutex_unlock(&cache.mu)
+	if mu != nil do sync.mutex_unlock(mu)
+
 	need, from := file_needs_scan(&rec, mtime, size)
 	if !need do return
 	stats.files_parsed += 1
 
+	// Phase 1 (unlocked): read and parse the transcript into a per-file batch.
+	Claude_Batch_Item :: struct {
+		kind:       Transcript_Line_Kind,
+		text:       string,
+		ts:         i64,
+		title_rank: int,
+	}
+	r: Jsonl_Reader
+	if !jsonl_reader_open(&r, path, from) do return
+	items := make([dynamic]Claude_Batch_Item, 0, 16, ba.alloc)
+	cwd := ""
+	{
+		defer jsonl_reader_close(&r)
+		la: Line_Arena
+		line_arena_init(&la)
+		defer line_arena_end(&la)
+		for {
+			line, ok := jsonl_reader_next(&r)
+			if !ok do break
+			if len(line) == 0 do continue
+			free_all(la.alloc)
+			tl := claude_parse_line(line, false, la.alloc)
+			if len(cwd) == 0 && len(tl.cwd) > 0 do cwd = strings.clone(tl.cwd, ba.alloc)
+			#partial switch tl.kind {
+			case .Prompt:
+				append(&items, Claude_Batch_Item{kind = .Prompt, text = strings.clone(tl.text, ba.alloc), ts = tl.ts})
+			case .Title:
+				append(&items, Claude_Batch_Item{kind = .Title, text = strings.clone(tl.text, ba.alloc), title_rank = tl.title_rank})
+			}
+		}
+	}
+	line_end := r.line_end
+
+	// Phase 2 (locked): commit the parsed batch in one short SQLite transaction.
 	sid := file_stem(path[strings.last_index_any(path, "/\\" when ODIN_OS == .Windows else "/") + 1:]) // the session id is the file's name
+	if mu != nil do sync.mutex_lock(mu)
+	defer if mu != nil do sync.mutex_unlock(mu)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	defer if cache != nil do sync.mutex_unlock(&cache.mu)
+
 	_ = sq_exec(db, "BEGIN")
 	defer _ = sq_exec(db, "COMMIT")
 	acc := Session_Acc{sid = sid, source = SRC_CLAUDE, path = path}
 	if from == 0 {
-		session_drop(db, sid)
+		session_drop_cached(db, cache, sid)
 	} else {
-		session_load(db, sid, &acc)
+		session_load_cached(db, cache, sid, &acc, ba.alloc)
 		acc.path = path
 	}
 	acc.source = SRC_CLAUDE
-
-	r: Jsonl_Reader
-	if !jsonl_reader_open(&r, path, from) do return
-	defer jsonl_reader_close(&r)
-	la: Line_Arena
-	line_arena_init(&la)
-	defer line_arena_end(&la)
-	for {
-		line, ok := jsonl_reader_next(&r)
-		if !ok do break
-		if len(line) == 0 do continue
-		free_all(la.alloc)
-		tl := claude_parse_line(line, false, la.alloc)
-		if len(acc.cwd) == 0 && len(tl.cwd) > 0 do acc.cwd = strings.clone(tl.cwd, context.temp_allocator)
-		#partial switch tl.kind {
+	if len(acc.cwd) == 0 && len(cwd) > 0 do acc.cwd = cwd
+	for it in items {
+		#partial switch it.kind {
 		case .Prompt:
-			session_add_prompt(db, &acc, tl.text, tl.ts)
+			session_add_prompt_cached(db, cache, &acc, it.text, it.ts, ba.alloc)
 			stats.prompts_added += 1
 		case .Title:
-			session_apply_title(db, &acc, tl.text, tl.title_rank)
+			session_apply_title_cached(db, cache, &acc, it.text, it.title_rank, ba.alloc)
 		}
 	}
 	if acc.ts == 0 do acc.ts = mtime
-	if acc.n_prompts > 0 || acc.title_rank >= 2 do session_save(db, &acc)
-	file_rec_save(db, path, mtime, size, r.line_end, sid)
+	if acc.n_prompts > 0 || acc.title_rank >= 2 do session_save_cached(db, cache, &acc)
+	file_rec_save_cached(db, cache, path, mtime, size, line_end, sid)
 }
 
 search_index_codex_file :: proc(db: Sqlite3, path: string, mtime, size: i64, mu: ^sync.Mutex, stats: ^Transcript_Scan_Stats) {
+	ba: Line_Arena
+	line_arena_init(&ba)
+	defer line_arena_end(&ba)
+
+	cache := search_stmt_cache_find(db)
 	if mu != nil do sync.mutex_lock(mu)
-	defer if mu != nil do sync.mutex_unlock(mu)
-	rec := file_rec_load(db, path)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	rec := file_rec_load_cached(db, cache, path, ba.alloc)
+	if cache != nil do sync.mutex_unlock(&cache.mu)
+	if mu != nil do sync.mutex_unlock(mu)
+
 	need, from := file_needs_scan(&rec, mtime, size)
 	if !need do return
 	stats.files_parsed += 1
 	if from > 0 && rec.sid == "-" {
-		file_rec_save(db, path, mtime, size, size, "-") // sub-agent session: never indexed
+		if mu != nil do sync.mutex_lock(mu)
+		if cache != nil do sync.mutex_lock(&cache.mu)
+		file_rec_save_cached(db, cache, path, mtime, size, size, "-") // sub-agent session: never indexed
+		if cache != nil do sync.mutex_unlock(&cache.mu)
+		if mu != nil do sync.mutex_unlock(mu)
 		return
 	}
+
+	// Phase 1 (unlocked): read and parse the rollout file into a local batch.
+	Codex_Batch_Item :: struct {
+		kind: Transcript_Line_Kind,
+		text: string,
+		ts:   i64,
+	}
+	r: Jsonl_Reader
+	if !jsonl_reader_open(&r, path, from) do return
+	items := make([dynamic]Codex_Batch_Item, 0, 16, ba.alloc)
+	sid := from > 0 && len(rec.sid) > 0 ? rec.sid : ""
+	got_new_sid := false
+	cwd := ""
+	last_prompt := ""
+	skip := false
+	{
+		defer jsonl_reader_close(&r)
+		la: Line_Arena
+		line_arena_init(&la)
+		defer line_arena_end(&la)
+		for {
+			line, ok := jsonl_reader_next(&r)
+			if !ok do break
+			if len(line) == 0 do continue
+			free_all(la.alloc)
+			tl := codex_parse_line(line, false, la.alloc)
+			#partial switch tl.kind {
+			case .Meta:
+				if tl.skip_file do skip = true
+				if len(sid) == 0 && len(tl.sid) > 0 {
+					sid = strings.clone(tl.sid, ba.alloc)
+					got_new_sid = true
+				}
+				if len(cwd) == 0 && len(tl.cwd) > 0 do cwd = strings.clone(tl.cwd, ba.alloc)
+				if tl.ts > 0 do append(&items, Codex_Batch_Item{kind = .Meta, ts = tl.ts})
+			case .Prompt:
+				if skip || len(sid) == 0 do continue
+				if tl.text == last_prompt do continue // event_msg + response_item echo the same prompt
+				cloned := strings.clone(tl.text, ba.alloc)
+				last_prompt = cloned
+				append(&items, Codex_Batch_Item{kind = .Prompt, text = cloned, ts = tl.ts})
+			}
+			if skip do break
+		}
+	}
+	line_end := r.line_end
+
+	// Phase 2 (locked): commit parsed batch in one short SQLite transaction.
+	if mu != nil do sync.mutex_lock(mu)
+	defer if mu != nil do sync.mutex_unlock(mu)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	defer if cache != nil do sync.mutex_unlock(&cache.mu)
 
 	_ = sq_exec(db, "BEGIN")
 	defer _ = sq_exec(db, "COMMIT")
+	if skip {
+		if len(sid) > 0 do session_drop_cached(db, cache, sid)
+		file_rec_save_cached(db, cache, path, mtime, size, size, "-")
+		return
+	}
 	acc := Session_Acc{source = SRC_CODEX, path = path}
 	if from > 0 && len(rec.sid) > 0 {
 		acc.sid = rec.sid
-		session_load(db, rec.sid, &acc)
+		session_load_cached(db, cache, rec.sid, &acc, ba.alloc)
 		acc.source = SRC_CODEX
 		acc.path = path
+	} else if got_new_sid {
+		acc.sid = sid
+		prev: Session_Acc
+		session_load_cached(db, cache, acc.sid, &prev, ba.alloc)
+		// Prompts known only from history.jsonl are replaced by the rollout's own.
+		if prev.exists do session_drop_cached(db, cache, acc.sid)
 	}
-	last_prompt := ""
-	skip := false
-
-	r: Jsonl_Reader
-	if !jsonl_reader_open(&r, path, from) do return
-	defer jsonl_reader_close(&r)
-	la: Line_Arena
-	line_arena_init(&la)
-	defer line_arena_end(&la)
-	for {
-		line, ok := jsonl_reader_next(&r)
-		if !ok do break
-		if len(line) == 0 do continue
-		free_all(la.alloc)
-		tl := codex_parse_line(line, false, la.alloc)
-		#partial switch tl.kind {
+	if len(acc.cwd) == 0 && len(cwd) > 0 do acc.cwd = cwd
+	for it in items {
+		#partial switch it.kind {
 		case .Meta:
-			if tl.skip_file {
-				skip = true
-			}
-			if len(acc.sid) == 0 && len(tl.sid) > 0 {
-				acc.sid = strings.clone(tl.sid, context.temp_allocator)
-				prev: Session_Acc
-				session_load(db, acc.sid, &prev)
-				// Prompts known only from history.jsonl are replaced by the rollout's own.
-				if prev.exists do session_drop(db, acc.sid)
-			}
-			if len(acc.cwd) == 0 do acc.cwd = strings.clone(tl.cwd, context.temp_allocator)
-			if tl.ts > acc.ts do acc.ts = tl.ts
+			if it.ts > acc.ts do acc.ts = it.ts
 		case .Prompt:
-			if skip || len(acc.sid) == 0 do continue
-			if tl.text == last_prompt do continue // event_msg + response_item echo the same prompt
-			last_prompt = strings.clone(tl.text, context.temp_allocator)
-			session_add_prompt(db, &acc, tl.text, tl.ts)
+			session_add_prompt_cached(db, cache, &acc, it.text, it.ts, ba.alloc)
 			stats.prompts_added += 1
 		}
-		if skip do break
-	}
-	if skip {
-		if len(acc.sid) > 0 do session_drop(db, acc.sid)
-		file_rec_save(db, path, mtime, size, size, "-")
-		return
 	}
 	if acc.ts == 0 do acc.ts = mtime
-	if len(acc.sid) > 0 && acc.n_prompts > 0 do session_save(db, &acc)
-	file_rec_save(db, path, mtime, size, r.line_end, acc.sid)
+	if len(acc.sid) > 0 && acc.n_prompts > 0 do session_save_cached(db, cache, &acc)
+	file_rec_save_cached(db, cache, path, mtime, size, line_end, acc.sid)
 }
 
 // `~/.codex/history.jsonl`: {"session_id","ts","text"} per prompt. Only sessions whose
 // rollout is gone are kept from here (prompts-only, not resumable).
 search_index_codex_history :: proc(db: Sqlite3, path: string, mtime, size: i64, mu: ^sync.Mutex, stats: ^Transcript_Scan_Stats) {
+	ba: Line_Arena
+	line_arena_init(&ba)
+	defer line_arena_end(&ba)
+
+	cache := search_stmt_cache_find(db)
 	if mu != nil do sync.mutex_lock(mu)
-	defer if mu != nil do sync.mutex_unlock(mu)
-	rec := file_rec_load(db, path)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	rec := file_rec_load_cached(db, cache, path, ba.alloc)
+	if cache != nil do sync.mutex_unlock(&cache.mu)
+	if mu != nil do sync.mutex_unlock(mu)
+
 	need, from := file_needs_scan(&rec, mtime, size)
 	if !need do return
 	stats.files_parsed += 1
+
+	// Phase 1 (unlocked): read and parse history lines into a local batch.
+	Codex_Hist_Item :: struct {
+		sid:  string,
+		text: string,
+		ts:   i64,
+	}
+	r: Jsonl_Reader
+	if !jsonl_reader_open(&r, path, from) do return
+	items := make([dynamic]Codex_Hist_Item, 0, 64, ba.alloc)
+	{
+		defer jsonl_reader_close(&r)
+		la: Line_Arena
+		line_arena_init(&la)
+		defer line_arena_end(&la)
+		for {
+			line, ok := jsonl_reader_next(&r)
+			if !ok do break
+			if len(line) == 0 || len(line) > SEARCH_LINE_MAX_BYTES do continue
+			free_all(la.alloc)
+			val, err := json.parse(transmute([]u8)line, allocator = la.alloc)
+			if err != .None do continue
+			obj, is_o := val.(json.Object)
+			if !is_o do continue
+			sid := json_obj_str(obj, "session_id", "")
+			text := json_obj_str(obj, "text", "")
+			ts := i64(json_obj_int(obj, "ts", 0))
+			if len(sid) == 0 || transcript_is_noise_prompt(text) do continue
+			append(&items, Codex_Hist_Item{
+				sid  = strings.clone(sid, ba.alloc),
+				text = strings.clone(strings.trim_space(text), ba.alloc),
+				ts   = ts,
+			})
+		}
+	}
+	line_end := r.line_end
+
+	// Phase 2 (locked): commit parsed batch in one short SQLite transaction.
+	if mu != nil do sync.mutex_lock(mu)
+	defer if mu != nil do sync.mutex_unlock(mu)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	defer if cache != nil do sync.mutex_unlock(&cache.mu)
+
 	_ = sq_exec(db, "BEGIN")
 	defer _ = sq_exec(db, "COMMIT")
 	if from == 0 {
 		// Rebuild every history-only session from scratch.
-		ids := make([dynamic]string, 0, 64, context.temp_allocator)
+		ids := make([dynamic]string, 0, 64, ba.alloc)
 		if st := sq_prepare(db, "SELECT sid FROM sessions WHERE source=?"); st != nil {
 			sq_bind_i64(st, 1, SRC_CODEX_HISTORY)
-			for sqlite3_step(st) == SQLITE_ROW do append(&ids, strings.clone(sq_col_str(st, 0), context.temp_allocator))
+			for sqlite3_step(st) == SQLITE_ROW do append(&ids, strings.clone(sq_col_str(st, 0), ba.alloc))
 			sqlite3_finalize(st)
 		}
-		for id in ids do session_drop(db, id)
+		for id in ids do session_drop_cached(db, cache, id)
 	}
 
-	r: Jsonl_Reader
-	if !jsonl_reader_open(&r, path, from) do return
-	defer jsonl_reader_close(&r)
-	la: Line_Arena
-	line_arena_init(&la)
-	defer line_arena_end(&la)
 	cur: Session_Acc
-	flush :: proc(db: Sqlite3, cur: ^Session_Acc) {
-		if len(cur.sid) > 0 && cur.source == SRC_CODEX_HISTORY && cur.n_prompts > 0 do session_save(db, cur)
+	flush :: proc(db: Sqlite3, cache: ^Search_Stmt_Cache, cur: ^Session_Acc) {
+		if len(cur.sid) > 0 && cur.source == SRC_CODEX_HISTORY && cur.n_prompts > 0 do session_save_cached(db, cache, cur)
 	}
-	for {
-		line, ok := jsonl_reader_next(&r)
-		if !ok do break
-		if len(line) == 0 || len(line) > SEARCH_LINE_MAX_BYTES do continue
-		free_all(la.alloc)
-		val, err := json.parse(transmute([]u8)line, allocator = la.alloc)
-		if err != .None do continue
-		obj, is_o := val.(json.Object)
-		if !is_o do continue
-		sid := json_obj_str(obj, "session_id", "")
-		text := json_obj_str(obj, "text", "")
-		ts := i64(json_obj_int(obj, "ts", 0))
-		if len(sid) == 0 || transcript_is_noise_prompt(text) do continue
-		if sid != cur.sid {
-			flush(db, &cur)
-			cur = Session_Acc{sid = strings.clone(sid, context.temp_allocator), source = SRC_CODEX_HISTORY}
-			session_load(db, cur.sid, &cur)
+	for it in items {
+		if it.sid != cur.sid {
+			flush(db, cache, &cur)
+			cur = Session_Acc{sid = it.sid, source = SRC_CODEX_HISTORY}
+			session_load_cached(db, cache, cur.sid, &cur, ba.alloc)
 			if !cur.exists do cur.source = SRC_CODEX_HISTORY
 		}
 		if cur.source != SRC_CODEX_HISTORY do continue // the rollout already holds these prompts
-		session_add_prompt(db, &cur, strings.trim_space(text), ts)
+		session_add_prompt_cached(db, cache, &cur, it.text, it.ts, ba.alloc)
 		stats.prompts_added += 1
 	}
-	flush(db, &cur)
-	file_rec_save(db, path, mtime, size, r.line_end, "")
+	flush(db, cache, &cur)
+	file_rec_save_cached(db, cache, path, mtime, size, line_end, "")
 }
 
 // A bare slash command ("/clear", "/model opus") is not a prompt anyone would search for.
@@ -1284,59 +1749,94 @@ transcript_is_slash_command :: proc(t: string) -> bool {
 // still show up in history (prompts-only, not resumable). Lines without a sessionId
 // (older Claude Code) cannot be tied to a session and are skipped.
 search_index_claude_history :: proc(db: Sqlite3, path: string, mtime, size: i64, mu: ^sync.Mutex, stats: ^Transcript_Scan_Stats) {
+	ba: Line_Arena
+	line_arena_init(&ba)
+	defer line_arena_end(&ba)
+
+	cache := search_stmt_cache_find(db)
 	if mu != nil do sync.mutex_lock(mu)
-	defer if mu != nil do sync.mutex_unlock(mu)
-	rec := file_rec_load(db, path)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	rec := file_rec_load_cached(db, cache, path, ba.alloc)
+	if cache != nil do sync.mutex_unlock(&cache.mu)
+	if mu != nil do sync.mutex_unlock(mu)
+
 	need, from := file_needs_scan(&rec, mtime, size)
 	if !need do return
 	stats.files_parsed += 1
+
+	// Phase 1 (unlocked): read and parse history lines into a local batch.
+	Claude_Hist_Item :: struct {
+		sid:  string,
+		cwd:  string,
+		text: string,
+		ts:   i64,
+	}
+	r: Jsonl_Reader
+	if !jsonl_reader_open(&r, path, from) do return
+	items := make([dynamic]Claude_Hist_Item, 0, 64, ba.alloc)
+	{
+		defer jsonl_reader_close(&r)
+		la: Line_Arena
+		line_arena_init(&la)
+		defer line_arena_end(&la)
+		for {
+			line, ok := jsonl_reader_next(&r)
+			if !ok do break
+			if len(line) == 0 || len(line) > SEARCH_LINE_MAX_BYTES do continue
+			if !strings.contains(line, `"sessionId"`) do continue
+			free_all(la.alloc)
+			tl := claude_history_parse_line(line, la.alloc)
+			if len(tl.sid) == 0 || len(tl.text) == 0 do continue
+			append(&items, Claude_Hist_Item{
+				sid  = strings.clone(tl.sid, ba.alloc),
+				cwd  = len(tl.cwd) > 0 ? strings.clone(tl.cwd, ba.alloc) : "",
+				text = strings.clone(tl.text, ba.alloc),
+				ts   = tl.ts,
+			})
+		}
+	}
+	line_end := r.line_end
+
+	// Phase 2 (locked): commit parsed batch in one short SQLite transaction.
+	if mu != nil do sync.mutex_lock(mu)
+	defer if mu != nil do sync.mutex_unlock(mu)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	defer if cache != nil do sync.mutex_unlock(&cache.mu)
+
 	_ = sq_exec(db, "BEGIN")
 	defer _ = sq_exec(db, "COMMIT")
 	if from == 0 {
-		ids := make([dynamic]string, 0, 64, context.temp_allocator)
+		ids := make([dynamic]string, 0, 64, ba.alloc)
 		if st := sq_prepare(db, "SELECT sid FROM sessions WHERE source=?"); st != nil {
 			sq_bind_i64(st, 1, SRC_CLAUDE_HISTORY)
-			for sqlite3_step(st) == SQLITE_ROW do append(&ids, strings.clone(sq_col_str(st, 0), context.temp_allocator))
+			for sqlite3_step(st) == SQLITE_ROW do append(&ids, strings.clone(sq_col_str(st, 0), ba.alloc))
 			sqlite3_finalize(st)
 		}
-		for id in ids do session_drop(db, id)
+		for id in ids do session_drop_cached(db, cache, id)
 	}
 
-	r: Jsonl_Reader
-	if !jsonl_reader_open(&r, path, from) do return
-	defer jsonl_reader_close(&r)
-	la: Line_Arena
-	line_arena_init(&la)
-	defer line_arena_end(&la)
 	// Sessions interleave (several terminals at once): keep their accumulators by id.
-	accs := make(map[string]^Session_Acc, 64, context.temp_allocator)
-	order := make([dynamic]^Session_Acc, 0, 64, context.temp_allocator)
-	for {
-		line, ok := jsonl_reader_next(&r)
-		if !ok do break
-		if len(line) == 0 || len(line) > SEARCH_LINE_MAX_BYTES do continue
-		if !strings.contains(line, `"sessionId"`) do continue
-		free_all(la.alloc)
-		tl := claude_history_parse_line(line, la.alloc)
-		if len(tl.sid) == 0 || len(tl.text) == 0 do continue
-		acc, has := accs[tl.sid]
+	accs := make(map[string]^Session_Acc, 64, ba.alloc)
+	order := make([dynamic]^Session_Acc, 0, 64, ba.alloc)
+	for it in items {
+		acc, has := accs[it.sid]
 		if !has {
-			acc = new(Session_Acc, context.temp_allocator)
-			acc^ = Session_Acc{sid = strings.clone(tl.sid, context.temp_allocator), source = SRC_CLAUDE_HISTORY}
-			session_load(db, acc.sid, acc)
+			acc = new(Session_Acc, ba.alloc)
+			acc^ = Session_Acc{sid = it.sid, source = SRC_CLAUDE_HISTORY}
+			session_load_cached(db, cache, acc.sid, acc, ba.alloc)
 			if !acc.exists do acc.source = SRC_CLAUDE_HISTORY
 			accs[acc.sid] = acc
 			append(&order, acc)
 		}
 		if acc.source != SRC_CLAUDE_HISTORY do continue // the transcript already holds these prompts
-		if len(acc.cwd) == 0 && len(tl.cwd) > 0 do acc.cwd = strings.clone(tl.cwd, context.temp_allocator)
-		session_add_prompt(db, acc, tl.text, tl.ts)
+		if len(acc.cwd) == 0 && len(it.cwd) > 0 do acc.cwd = it.cwd
+		session_add_prompt_cached(db, cache, acc, it.text, it.ts, ba.alloc)
 		stats.prompts_added += 1
 	}
 	for acc in order {
-		if acc.source == SRC_CLAUDE_HISTORY && acc.n_prompts > 0 do session_save(db, acc)
+		if acc.source == SRC_CLAUDE_HISTORY && acc.n_prompts > 0 do session_save_cached(db, cache, acc)
 	}
-	file_rec_save(db, path, mtime, size, r.line_end, "")
+	file_rec_save_cached(db, cache, path, mtime, size, line_end, "")
 }
 
 // One `~/.claude/history.jsonl` line -> prompt (kind .Prompt), or kind .None for noise.
@@ -1358,32 +1858,63 @@ claude_history_parse_line :: proc(line: string, allocator := context.temp_alloca
 
 // `~/.codex/session_index.jsonl`: Codex's own thread names become session titles.
 search_index_codex_titles :: proc(db: Sqlite3, path: string, mtime, size: i64, mu: ^sync.Mutex) {
+	ba: Line_Arena
+	line_arena_init(&ba)
+	defer line_arena_end(&ba)
+
+	cache := search_stmt_cache_find(db)
+	if mu != nil do sync.mutex_lock(mu)
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	rec := file_rec_load_cached(db, cache, path, ba.alloc)
+	if cache != nil do sync.mutex_unlock(&cache.mu)
+	if mu != nil do sync.mutex_unlock(mu)
+
+	if rec.found && rec.mtime == mtime && rec.size == size do return
+
+	// Phase 1 (unlocked): read and parse titles into a local batch.
+	Title_Item :: struct {
+		sid:  string,
+		name: string,
+	}
+	data, err := os.read_entire_file_from_path(path, ba.alloc)
+	if err != nil do return
+	items := make([dynamic]Title_Item, 0, 64, ba.alloc)
+	{
+		la: Line_Arena
+		line_arena_init(&la)
+		defer line_arena_end(&la)
+		s := string(data)
+		for line in strings.split_lines_iterator(&s) {
+			if len(line) < 2 do continue
+			free_all(la.alloc)
+			val, jerr := json.parse(transmute([]u8)line, allocator = la.alloc)
+			if jerr != .None do continue
+			obj, is_o := val.(json.Object)
+			if !is_o do continue
+			sid := json_obj_str(obj, "id", "")
+			name := json_obj_str(obj, "thread_name", "")
+			if len(sid) == 0 || len(name) == 0 do continue
+			append(&items, Title_Item{sid = strings.clone(sid, ba.alloc), name = strings.clone(name, ba.alloc)})
+		}
+	}
+
+	// Phase 2 (locked): apply parsed titles in one short SQLite transaction.
 	if mu != nil do sync.mutex_lock(mu)
 	defer if mu != nil do sync.mutex_unlock(mu)
-	rec := file_rec_load(db, path)
-	if rec.found && rec.mtime == mtime && rec.size == size do return
-	data, err := os.read_entire_file_from_path(path, context.temp_allocator)
-	if err != nil do return
+	if cache != nil do sync.mutex_lock(&cache.mu)
+	defer if cache != nil do sync.mutex_unlock(&cache.mu)
+
 	_ = sq_exec(db, "BEGIN")
 	defer _ = sq_exec(db, "COMMIT")
-	s := string(data)
-	for line in strings.split_lines_iterator(&s) {
-		if len(line) < 2 do continue
-		val, jerr := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
-		if jerr != .None do continue
-		obj, is_o := val.(json.Object)
-		if !is_o do continue
-		sid := json_obj_str(obj, "id", "")
-		name := json_obj_str(obj, "thread_name", "")
-		if len(sid) == 0 || len(name) == 0 do continue
-		acc := Session_Acc{sid = sid}
-		session_load(db, sid, &acc)
+	for it in items {
+		acc := Session_Acc{sid = it.sid}
+		session_load_cached(db, cache, it.sid, &acc, ba.alloc)
 		if !acc.exists do continue
 		before := acc.title
-		session_apply_title(db, &acc, name, 3)
-		if acc.title != before do session_save(db, &acc)
+		session_apply_title_cached(db, cache, &acc, it.name, 3, ba.alloc)
+		if acc.title != before do session_save_cached(db, cache, &acc)
 	}
-	file_rec_save(db, path, mtime, size, size, "")
+	file_rec_save_cached(db, cache, path, mtime, size, size, "")
 }
 
 Transcript_File :: struct {
