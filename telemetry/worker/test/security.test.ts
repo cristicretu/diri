@@ -64,6 +64,23 @@ it("refuses missing edge identity or admission binding before processing a body"
   const bindings = { ...env, INGEST_RATE_LIMITER: undefined } as unknown as Env;
   expect((await handleIngest(await request(), bindings, now)).status).toBe(503);
 });
+it("ignores x-forwarded-for and rate-limits on cf-connecting-ip only", async () => {
+  const bindings = limitedEnv(2);
+  // First two requests from the same cf-connecting-ip but a spoofed x-forwarded-for
+  // must be rate-limited on the cf-connecting-ip, not the spoofed header.
+  for (let i = 0; i < 2; i++) {
+    const spoofed = await request();
+    spoofed.headers.set("x-forwarded-for", "203.0.113.99");
+    expect((await handleIngest(spoofed, bindings, now)).status).toBe(202);
+  }
+  // Third request from same cf-connecting-ip (different x-forwarded-for) must be 429.
+  const blocked = await request();
+  blocked.headers.set("x-forwarded-for", "203.0.113.100");
+  expect((await handleIngest(blocked, bindings, now)).status).toBe(429);
+  // A different cf-connecting-ip is not affected by the spoofed header's limit.
+  const otherIp = await request(now, "192.0.2.50");
+  expect((await handleIngest(otherIp, bindings, now)).status).toBe(202);
+});
 it("reserves R2 read quota atomically", async () => {
   const { reserveRead } = await import("../src/budget");
   const bindings = { ...env, BUDGET_MONTHLY_GETS: "1" };
