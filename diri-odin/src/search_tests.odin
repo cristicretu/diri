@@ -3,9 +3,11 @@ package diri
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:thread"
 import "core:time"
 
 @(private = "file")
@@ -404,4 +406,431 @@ test_search_resume_keeps_its_own_thread :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(sent, `"thread_id":"rs-9f31-cart"`), "sent: %s", sent)
 	testing.expect(t, !strings.contains(sent, "t-release-notes"), "not into the one opened since")
 	testing.expect_value(t, string(g_search.pending_open_tid[:g_search.pending_open_len]), "t-release-notes")
+}
+
+// Reference implementation matching the original upfront 300-row word-start + fill_snip algorithm.
+@(private = "file")
+search_db_query_reference :: proc(db: Sqlite3, query: string, out: ^Search_Results) {
+	out^ = {}
+	out.query_len = set_buf(out.query_buf[:], query)
+	toks := search_tokenize(query)
+	if toks.long_count == 0 || db == nil do return
+
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "SELECT d.id, d.kind, d.key, d.idx, d.ts FROM fts JOIN docs d ON d.id = fts.rowid WHERE fts MATCH ?")
+	for _ in 0 ..< toks.short_count do strings.write_string(&sb, " AND fts.body LIKE ? ESCAPE '\\'")
+	fmt.sbprintf(&sb, " ORDER BY fts.rowid DESC LIMIT %d", SEARCH_CANDIDATES)
+	st := sq_prepare(db, strings.to_string(sb))
+	if st == nil do return
+	sq_bind_str(st, 1, search_fts_match_expr(&toks))
+	for i in 0 ..< toks.short_count do sq_bind_str(st, 2 + i, search_like_pattern(toks.short[i]))
+
+	Ref_Cand :: struct {
+		rowid: i64,
+		kind:  int,
+		key:   string,
+		idx:   int,
+		ts:    i64,
+		word:  bool,
+	}
+	cands := make([dynamic]Ref_Cand, 0, 64, context.temp_allocator)
+	for sqlite3_step(st) == SQLITE_ROW {
+		append(&cands, Ref_Cand{
+			rowid = sq_col_i64(st, 0),
+			kind  = int(sq_col_i64(st, 1)),
+			key   = strings.clone(sq_col_str(st, 2), context.temp_allocator),
+			idx   = int(sq_col_i64(st, 3)),
+			ts    = sq_col_i64(st, 4),
+		})
+	}
+	sqlite3_finalize(st)
+
+	slice.stable_sort_by(cands[:], proc(a, b: Ref_Cand) -> bool {
+		if a.ts != b.ts do return a.ts > b.ts
+		return a.rowid > b.rowid
+	})
+
+	body_st := sq_prepare(db, "SELECT body FROM fts WHERE rowid=?")
+	defer if body_st != nil do sqlite3_finalize(body_st)
+	thr_st := sq_prepare(db, "SELECT title FROM threads WHERE tid=?")
+	defer if thr_st != nil do sqlite3_finalize(thr_st)
+	ses_st := sq_prepare(db, "SELECT source, cwd, title, path, ts FROM sessions WHERE sid=?")
+	defer if ses_st != nil do sqlite3_finalize(ses_st)
+
+	fill_snip :: proc(body_st: Sqlite3_Stmt, rowid: i64, toks: ^Search_Tokens, h: ^Search_Hit) {
+		if body_st == nil do return
+		sqlite3_reset(body_st)
+		sq_bind_i64(body_st, 1, rowid)
+		if sqlite3_step(body_st) == SQLITE_ROW {
+			h.snip_len, h.hl_count = search_build_snippet(sq_col_str(body_st, 0), toks, h.snip_buf[:], &h.hl)
+		}
+	}
+
+	if body_st != nil {
+		for i in 0 ..< min(len(cands), SEARCH_WORD_CHECK) {
+			sqlite3_reset(body_st)
+			sq_bind_i64(body_st, 1, cands[i].rowid)
+			if sqlite3_step(body_st) == SQLITE_ROW do cands[i].word = search_all_tokens_word_start(sq_col_str(body_st, 0), &toks)
+		}
+	}
+
+	per_thread := make(map[string]int, 16, context.temp_allocator)
+	seen_sid := make(map[string]bool, 16, context.temp_allocator)
+	for pass in 0 ..< 2 do for &cd in cands {
+		if cd.word != (pass == 0) do continue
+		if cd.kind == DOC_MSG {
+			if out.msg_count >= len(out.msgs) do continue
+			if per_thread[cd.key] >= SEARCH_MAX_PER_THREAD do continue
+			per_thread[cd.key] += 1
+			h := &out.msgs[out.msg_count]
+			out.msg_count += 1
+			h.kind = DOC_MSG
+			h.idx = cd.idx
+			h.ts = cd.ts
+			h.key_len = set_buf(h.key_buf[:], cd.key)
+			if thr_st != nil {
+				sqlite3_reset(thr_st)
+				sq_bind_str(thr_st, 1, cd.key)
+				if sqlite3_step(thr_st) == SQLITE_ROW do h.title_len = set_buf(h.title_buf[:], sq_col_str(thr_st, 0))
+			}
+			fill_snip(body_st, cd.rowid, &toks, h)
+		} else {
+			if out.older_count >= len(out.older) do continue
+			if seen_sid[cd.key] do continue
+			seen_sid[cd.key] = true
+			h := &out.older[out.older_count]
+			out.older_count += 1
+			h.kind = cd.kind
+			h.idx = cd.idx
+			h.ts = cd.ts
+			h.key_len = set_buf(h.key_buf[:], cd.key)
+			if ses_st != nil {
+				sqlite3_reset(ses_st)
+				sq_bind_str(ses_st, 1, cd.key)
+				if sqlite3_step(ses_st) == SQLITE_ROW {
+					h.source = int(sq_col_i64(ses_st, 0))
+					h.cwd_len = set_buf(h.cwd_buf[:], sq_col_str(ses_st, 1))
+					h.title_len = set_buf(h.title_buf[:], sq_col_str(ses_st, 2))
+					h.path_len = set_buf(h.path_buf[:], sq_col_str(ses_st, 3))
+					if sts := sq_col_i64(ses_st, 4); sts > 0 do h.ts = sts
+				}
+			}
+			h.resumable = (h.source == SRC_CLAUDE || h.source == SRC_CODEX || h.source == SRC_OPENCODE) && h.path_len > 0
+			fill_snip(body_st, cd.rowid, &toks, h)
+		}
+		if out.msg_count >= len(out.msgs) && out.older_count >= len(out.older) do break
+	}
+}
+
+@(private = "file")
+search_hits_equal :: proc(a, b: ^Search_Hit) -> bool {
+	if a.kind != b.kind || a.source != b.source || a.idx != b.idx || a.ts != b.ts || a.resumable != b.resumable do return false
+	if hit_key(a) != hit_key(b) || hit_title(a) != hit_title(b) || hit_cwd(a) != hit_cwd(b) || hit_path(a) != hit_path(b) do return false
+	if hit_snip(a) != hit_snip(b) || a.hl_count != b.hl_count do return false
+	for i in 0 ..< a.hl_count {
+		if a.hl[i] != b.hl[i] do return false
+	}
+	return true
+}
+
+@(private = "file")
+search_results_equal :: proc(a, b: ^Search_Results) -> bool {
+	if a.query_len != b.query_len || string(a.query_buf[:a.query_len]) != string(b.query_buf[:b.query_len]) do return false
+	if a.msg_count != b.msg_count || a.older_count != b.older_count do return false
+	for i in 0 ..< a.msg_count {
+		if !search_hits_equal(&a.msgs[i], &b.msgs[i]) do return false
+	}
+	for i in 0 ..< a.older_count {
+		if !search_hits_equal(&a.older[i], &b.older[i]) do return false
+	}
+	return true
+}
+
+@(private = "file")
+search_populate_corpus :: proc(db: Sqlite3, n_threads, msgs_per_thread, n_older: int) {
+	topics := [?]string{
+		"deploy pipeline migrate cache health check",
+		"decoding streaming encoder codec protocol",
+		"code review parser table layout metrics",
+		"render metal shader glyph atlas frame budget",
+		"sqlite trigram index query latency snippet",
+		"unicode folding terminal scrollback buffer",
+		"worktree branch merge status conflict resolve",
+		"authentication token refresh socket reconnect",
+	}
+	msg_buf := make([]Search_Msg_In, msgs_per_thread, context.temp_allocator)
+	base_ts: i64 = 1_750_000_000
+	for ti in 0 ..< n_threads {
+		tid := fmt.tprintf("thr-%04d", ti)
+		title := fmt.tprintf("Thread %d: %s", ti, topics[ti % len(topics)])
+		for mi in 0 ..< msgs_per_thread {
+			idx := ti * msgs_per_thread + mi
+			// Mix mid-word ("decoding", "redeploying", "encod") and word-start ("code", "deploy", "odin")
+			extra := ""
+			switch idx % 7 {
+			case 0: extra = "redeploying the microservice before rollback"
+			case 1: extra = "Deploy script fixed with `migrate` and I checked logs"
+			case 2: extra = "decoding frames in the background worker"
+			case 3: extra = "code review notes for Odin parser v2"
+			case 4: extra = "reencoding payload in subparser module"
+			case 5: extra = "table parser handles empty rows cleanly"
+			case 6: extra = "cache invalidation on config reload"
+			}
+			msg_buf[mi] = Search_Msg_In{
+				text      = fmt.tprintf("Msg %d/%d: %s — %s (step %d)", ti, mi, topics[(ti + mi) % len(topics)], extra, idx),
+				from_user = (mi % 2 == 0),
+				ts        = base_ts + i64((idx / 3) * 10), // intentional ts ties
+			}
+		}
+		search_db_index_thread(db, tid, title, 0, msg_buf, msgs_per_thread, len(msg_buf[msgs_per_thread - 1].text), base_ts + i64(ti * 100))
+	}
+	// Older sessions (both prompts and titles, including multiple prompts per session)
+	_ = sq_exec(db, "BEGIN")
+	for si in 0 ..< n_older {
+		sid := fmt.tprintf("ses-%04d", si)
+		acc := Session_Acc{
+			sid    = sid,
+			source = si % 2 == 0 ? SRC_CLAUDE : SRC_CODEX,
+			cwd    = fmt.tprintf("/Users/dev/proj-%d", si % 8),
+			path   = fmt.tprintf("/tmp/fake/%s.jsonl", sid),
+			ts     = base_ts + i64(si * 25),
+		}
+		p1 := si % 3 == 0 ? fmt.tprintf("investigate decoding latency in %s", topics[si % len(topics)]) : fmt.tprintf("fix deploy and code parser in %s", topics[si % len(topics)])
+		p2 := fmt.tprintf("follow-up on %s with cache and table check", topics[(si + 2) % len(topics)])
+		session_add_prompt(db, &acc, p1, acc.ts)
+		session_add_prompt(db, &acc, p2, acc.ts + 5)
+		if si % 4 == 0 {
+			session_apply_title(db, &acc, fmt.tprintf("Session title %d: deploy parser", si), 3)
+		}
+		session_save(db, &acc)
+	}
+	_ = sq_exec(db, "COMMIT")
+}
+
+@(test)
+test_search_query_parity_exhaustive :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := search_test_dir("parity")
+	defer os.remove_all(dir)
+	db, ok := search_db_open(fmt.tprintf("%s/search.sqlite", dir))
+	testing.expect(t, ok)
+	defer search_db_close(db)
+
+	// 2,000 messages (100 threads x 20 msgs) + 200 older sessions: exceeds SEARCH_WORD_CHECK (300)
+	search_populate_corpus(db, 100, 20, 200)
+
+	queries := [?]string{
+		"deploy",
+		"cod",
+		"code",
+		"decoding",
+		"subparser",
+		"parser",
+		"deploy migrate",
+		"deploy I",
+		"cod a",
+		"table parser",
+		"redeploying",
+		"cache config",
+		"unicode scrollback",
+		"Session title",
+		"nonexistentxyz",
+		"de",
+		"step 19",
+		"Odin parser",
+	}
+	for q in queries {
+		got, ref: Search_Results
+		search_db_query(db, q, &got)
+		search_db_query_reference(db, q, &ref)
+		testing.expectf(t, search_results_equal(&got, &ref), "query parity mismatch for %q (got msgs=%d older=%d vs ref msgs=%d older=%d)", q, got.msg_count, got.older_count, ref.msg_count, ref.older_count)
+	}
+}
+
+@(test)
+test_search_transcript_index_concurrent_parity :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	home := search_test_dir("conc-idx")
+	defer os.remove_all(home)
+
+	// Populate Claude, Codex, Codex history, Claude history, and Codex titles.
+	claude := fmt.tprintf("%s/.claude/projects/-Users-x-app/cl-sess-1.jsonl", home)
+	search_test_write(claude, strings.concatenate({
+		`{"type":"user","message":{"role":"user","content":"alpha bravo charlie"},"timestamp":"2026-11-01T10:00:00Z","cwd":"/Users/x/app","sessionId":"cl-sess-1"}` + "\n",
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"noise assistant reply"}]},"timestamp":"2026-11-01T10:00:02Z"}` + "\n",
+		`{"type":"ai-title","aiTitle":"Alpha Bravo Title"}` + "\n",
+	}, context.temp_allocator))
+	search_test_write(fmt.tprintf("%s/.claude/history.jsonl", home), strings.concatenate({
+		`{"display":"claude history orphan prompt","timestamp":1793610000000,"project":"/Users/x/old","sessionId":"cl-hist-1"}` + "\n",
+		`{"display":"/clear","timestamp":1793610001000,"project":"/Users/x/old","sessionId":"cl-hist-1"}` + "\n",
+		`{"display":"duplicate of cl-sess-1","timestamp":1793610002000,"project":"/Users/x/app","sessionId":"cl-sess-1"}` + "\n",
+	}, context.temp_allocator))
+	codex := fmt.tprintf("%s/.codex/sessions/2026/11/02/rollout-2026-11-02T09-00-00-cdx-2.jsonl", home)
+	search_test_write(codex, strings.concatenate({
+		`{"timestamp":"2026-11-02T09:00:00Z","type":"session_meta","payload":{"id":"cdx-2","cwd":"/Users/x/codex","source":"cli","thread_source":"user"}}` + "\n",
+		`{"timestamp":"2026-11-02T09:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"delta echo foxtrot"}]}}` + "\n",
+		`{"timestamp":"2026-11-02T09:00:02Z","type":"event_msg","payload":{"type":"user_message","message":"delta echo foxtrot"}}` + "\n",
+	}, context.temp_allocator))
+	search_test_write(fmt.tprintf("%s/.codex/history.jsonl", home), `{"session_id":"cdx-old","ts":1700000000,"text":"codex history orphan prompt"}` + "\n")
+	search_test_write(fmt.tprintf("%s/.codex/session_index.jsonl", home), `{"id":"cdx-2","thread_name":"Delta Echo Title"}` + "\n")
+
+	db, ok := search_db_open(fmt.tprintf("%s/search.sqlite", home))
+	testing.expect(t, ok)
+	defer search_db_close(db)
+
+	mu: sync.Mutex
+	st := search_index_transcripts(db, home, &mu)
+	testing.expect_value(t, st.files_parsed, 4)
+	testing.expect_value(t, st.prompts_added, 4)
+
+	res: Search_Results
+	search_db_query(db, "claude history orphan", &res)
+	testing.expect_value(t, res.older_count, 1)
+	testing.expect_value(t, hit_key(&res.older[0]), "cl-hist-1")
+	testing.expect_value(t, res.older[0].source, SRC_CLAUDE_HISTORY)
+
+	search_db_query(db, "Delta Echo Title", &res)
+	testing.expect_value(t, res.older_count, 1)
+	testing.expect_value(t, hit_key(&res.older[0]), "cdx-2")
+}
+
+@(private = "file")
+Lock_Probe_State :: struct {
+	mu:       ^sync.Mutex,
+	stop:     bool,
+	waits_us: [dynamic]f64,
+}
+
+@(private = "file")
+lock_probe_proc :: proc(t: ^thread.Thread) {
+	st := (^Lock_Probe_State)(t.data)
+	for !sync.atomic_load(&st.stop) {
+		t0 := time.now()
+		sync.mutex_lock(st.mu)
+		wait_us := time.duration_microseconds(time.since(t0))
+		sync.mutex_unlock(st.mu)
+		append(&st.waits_us, wait_us)
+		time.sleep(100 * time.Microsecond)
+	}
+}
+
+@(test)
+test_search_perf_bench :: proc(t: ^testing.T) {
+	if os.get_env("DIRI_SEARCH_BENCH", context.temp_allocator) != "1" do return
+	defer free_all(context.temp_allocator)
+
+	// 1. search_db_query benchmark on 5,000-message + 300-session DB
+	dir := strings.clone(search_test_dir("bench"))
+	defer { os.remove_all(dir); delete(dir) }
+	db_path := fmt.aprintf("%s/query.sqlite", dir)
+	defer delete(db_path)
+	db, ok := search_db_open(db_path)
+	testing.expect(t, ok)
+	defer search_db_close(db)
+
+	search_populate_corpus(db, 250, 20, 300) // 5,000 messages + 300 older sessions
+	free_all(context.temp_allocator)
+
+	queries := [?]string{
+		"deploy", "parser", "cod", "code", "decoding", "table parser",
+		"deploy I", "cache config", "subparser", "migrate",
+	}
+	// Verify hit-for-hit parity once before timing
+	for q in queries {
+		got, ref: Search_Results
+		search_db_query(db, q, &got)
+		search_db_query_reference(db, q, &ref)
+		testing.expectf(t, search_results_equal(&got, &ref), "bench query parity mismatch for %q", q)
+		free_all(context.temp_allocator)
+	}
+
+	// Warmup
+	res: Search_Results
+	for q in queries {
+		search_db_query(db, q, &res)
+		free_all(context.temp_allocator)
+	}
+
+	n_q :: 100
+	q_ms: [n_q]f64
+	for i in 0 ..< n_q {
+		q := queries[i % len(queries)]
+		t0 := time.now()
+		search_db_query(db, q, &res)
+		q_ms[i] = time.duration_milliseconds(time.since(t0))
+		free_all(context.temp_allocator)
+	}
+	slice.sort(q_ms[:])
+	q_p50 := q_ms[n_q / 2]
+	q_p95 := q_ms[(n_q * 95) / 100]
+
+	// 2. Transcript indexing wall time + concurrent writer_mu lock-wait on 50 multi-MB JSONL files
+	thome := fmt.aprintf("%s/home", dir)
+	defer delete(thome)
+	pad := strings.repeat("assistant output payload padding text for realistic multi-megabyte jsonl transcript line ", 60) // ~5.3 KB
+	defer delete(pad)
+	for fi in 0 ..< 50 {
+		sb := strings.builder_make(0, 1100 * 1024, context.temp_allocator)
+		if fi % 2 == 0 {
+			sid := fmt.tprintf("cl-%04d", fi)
+			path := fmt.tprintf("%s/.claude/projects/-Users-dev-repo/%s.jsonl", thome, sid)
+			for li in 0 ..< 190 {
+				if li % 38 == 0 {
+					fmt.sbprintf(&sb, `{{"type":"user","message":{{"role":"user","content":"fix deploy parser issue %d turn %d"}},"timestamp":"2026-11-01T10:00:%02dZ","cwd":"/Users/dev/repo","sessionId":"%s"}}` + "\n", fi, li, li % 60, sid)
+				} else {
+					fmt.sbprintf(&sb, `{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"%s %d"}}]}},"timestamp":"2026-11-01T10:00:01Z"}}` + "\n", pad, li)
+				}
+			}
+			fmt.sbprintf(&sb, `{{"type":"ai-title","aiTitle":"Claude session %d"}}` + "\n", fi)
+			search_test_write(path, strings.to_string(sb))
+		} else {
+			sid := fmt.tprintf("cdx-%04d", fi)
+			path := fmt.tprintf("%s/.codex/sessions/2026/11/02/rollout-%s.jsonl", thome, sid)
+			fmt.sbprintf(&sb, `{{"timestamp":"2026-11-02T09:00:00Z","type":"session_meta","payload":{{"id":"%s","cwd":"/Users/dev/repo","source":"cli","thread_source":"user"}}}}` + "\n", sid)
+			for li in 0 ..< 190 {
+				if li % 38 == 0 {
+					fmt.sbprintf(&sb, `{{"timestamp":"2026-11-02T09:00:%02dZ","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"optimize cache index %d turn %d"}}]}}}}` + "\n", li % 60, fi, li)
+				} else {
+					fmt.sbprintf(&sb, `{{"timestamp":"2026-11-02T09:00:01Z","type":"response_item","payload":{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"%s %d"}}]}}}}` + "\n", pad, li)
+				}
+			}
+			search_test_write(path, strings.to_string(sb))
+		}
+		free_all(context.temp_allocator)
+	}
+
+	idx_db_path := fmt.aprintf("%s/idx.sqlite", dir)
+	defer delete(idx_db_path)
+	idx_db, iok := search_db_open(idx_db_path)
+	testing.expect(t, iok)
+	defer search_db_close(idx_db)
+
+	mu: sync.Mutex
+	probe := Lock_Probe_State{mu = &mu, waits_us = make([dynamic]f64, 0, 4096)}
+	defer delete(probe.waits_us)
+	pt := thread.create(lock_probe_proc)
+	pt.data = &probe
+	thread.start(pt)
+
+	t0 := time.now()
+	stats := search_index_transcripts(idx_db, thome, &mu)
+	idx_wall_ms := time.duration_milliseconds(time.since(t0))
+
+	sync.atomic_store(&probe.stop, true)
+	thread.join(pt)
+	thread.destroy(pt)
+
+	testing.expect_value(t, stats.files_parsed, 50)
+	testing.expect_value(t, stats.prompts_added, 250)
+
+	lock_max_ms, lock_p95_ms: f64 = 0, 0
+	if len(probe.waits_us) > 0 {
+		slice.sort(probe.waits_us[:])
+		lock_max_ms = probe.waits_us[len(probe.waits_us) - 1] / 1000.0
+		lock_p95_ms = probe.waits_us[(len(probe.waits_us) * 95) / 100] / 1000.0
+	}
+
+	fmt.printf("BENCH_SEARCH_JSON: {{\"query_p50_ms\":%.4f,\"query_p95_ms\":%.4f,\"index_wall_ms\":%.3f,\"lock_wait_p95_ms\":%.4f,\"lock_wait_max_ms\":%.4f,\"probe_samples\":%d}}\n",
+		q_p50, q_p95, idx_wall_ms, lock_p95_ms, lock_max_ms, len(probe.waits_us))
 }
