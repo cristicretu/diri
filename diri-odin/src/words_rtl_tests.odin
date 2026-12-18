@@ -293,8 +293,14 @@ test_words_rtl_stream_soft_mask :: proc(t: ^testing.T) {
 	active := stream_mask_apply(&dl, q0, "t-rtl-sm", 0, len(txt), true, 90.0, -1e9, words_doc_is_rtl(txt))
 	testing.expect(t, active, "RTL streaming soft mask active")
 
-	settled_max_x: f32 = -1e9
-	hidden_max_x: f32 = -1e9
+	// Per line, because how many lines the text wraps to depends on the font: a later line that is
+	// still wholly hidden starts at the right edge too (Linux wraps this text to three lines).
+	Rtl_Line :: struct {
+		cy:          f32,
+		settled_max: f32,
+		hidden_max:  f32,
+	}
+	lines := make([dynamic]Rtl_Line, context.temp_allocator)
 	rtl_masked_n := 0
 	for i in q0 ..< dl.count {
 		q := dl.quads[i]
@@ -302,12 +308,29 @@ test_words_rtl_stream_soft_mask :: proc(t: ^testing.T) {
 			testing.expect(t, q.border_g < 0, "RTL soft mask uses negative border_g")
 			rtl_masked_n += 1
 		} else if q.kind == 1 {
-			if q.a <= 0.001 do hidden_max_x = max(hidden_max_x, q.x + q.w)
-			else do settled_max_x = max(settled_max_x, q.x + q.w)
+			cy := q.y + q.h * 0.5
+			li := -1
+			for l, j in lines do if abs(l.cy - cy) < sm.body_pt * 0.7 do li = j
+			if li < 0 {
+				append(&lines, Rtl_Line{cy = cy, settled_max = -1e9, hidden_max = -1e9})
+				li = len(lines) - 1
+			}
+			if q.a <= 0.001 do lines[li].hidden_max = max(lines[li].hidden_max, q.x + q.w)
+			else do lines[li].settled_max = max(lines[li].settled_max, q.x + q.w)
 		}
 	}
 	testing.expect(t, rtl_masked_n > 0, "RTL frontier glyphs promoted to kind 25")
-	testing.expectf(t, settled_max_x > hidden_max_x, "RTL settled glyphs (right=%.1f) sit right of hidden frontier (left=%.1f)", settled_max_x, hidden_max_x)
+	lowest_settled: f32 = -1e9
+	highest_hidden: f32 = 1e9
+	for l in lines {
+		if l.settled_max > -1e9 do lowest_settled = max(lowest_settled, l.cy)
+		if l.hidden_max > -1e9 && l.settled_max <= -1e9 do highest_hidden = min(highest_hidden, l.cy)
+		if l.settled_max > -1e9 && l.hidden_max > -1e9 {
+			testing.expectf(t, l.settled_max > l.hidden_max, "RTL settled glyphs (right=%.1f) sit right of hidden frontier (left=%.1f) on the line at y=%.1f", l.settled_max, l.hidden_max, l.cy)
+		}
+	}
+	testing.expect(t, lowest_settled > -1e9, "some text is revealed")
+	testing.expectf(t, highest_hidden > lowest_settled, "a wholly hidden line (y=%.1f) sits above revealed text (y=%.1f)", highest_hidden, lowest_settled)
 }
 
 // ── Visual Screenshot Harness (DIRI_RTL_PNG=<dir>) ───────────────────────────
