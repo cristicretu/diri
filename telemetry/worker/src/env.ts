@@ -5,6 +5,8 @@ export interface Env {
   GLOBAL_RATE_LIMIT_PER_HOUR?: string;
   /** Worker secret. Unset means the admin API refuses everything. */
   ADMIN_TOKEN?: string;
+  /** Ingest write token. Unset means ingest is open (backwards compatible). */
+  TELEMETRY_WRITE_TOKEN?: string;
   RETENTION_DAYS?: string;
   RATE_LIMIT_PER_HOUR?: string;
   /** Optional lower spend caps; see src/budget.ts (they can't be raised). */

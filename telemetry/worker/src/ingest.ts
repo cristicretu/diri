@@ -422,6 +422,18 @@ export function objectKey(install: string, sentAt: number, suffix = randomSuffix
 
 export async function handleIngest(request: Request, env: Env, now = Date.now()): Promise<Response> {
   if (request.method !== "POST") return error(405, "method_not_allowed");
+  // Ingest authentication: require a bearer token when TELEMETRY_WRITE_TOKEN
+  // is configured. Accepts Authorization: Bearer <token> or X-Diri-Token: <token>.
+  const writeToken = env.TELEMETRY_WRITE_TOKEN;
+  if (writeToken) {
+    const supplied =
+      request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ??
+      request.headers.get("x-diri-token") ??
+      "";
+    if (!supplied || supplied !== writeToken) {
+      return error(401, "unauthorized", "ingest write token required");
+    }
+  }
   const encoding = request.headers.get("content-encoding")?.toLowerCase();
   if (encoding && encoding !== "gzip") return error(400, "bad_encoding", "Content-Encoding must be gzip");
   const declared = Number(request.headers.get("content-length") ?? 0);
