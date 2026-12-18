@@ -9345,6 +9345,7 @@ main :: proc() {
 	}
 
 	if odin_copies_yield(len(custom_sock) > 0) do return // odin_copies.odin: the cut-over build already runs
+	when ODIN_OS == .Windows do diri_os_warm_gfx() // plat_d3d.cpp: the driver's slow device, made while the app loads
 	g_model_acp_later = true // model_catalog.odin: on_after_first_frame looks
 	crash_app_launch() // crash_reports.odin; also starts analytics.odin
 	app_init()

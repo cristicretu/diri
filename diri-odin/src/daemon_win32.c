@@ -130,6 +130,25 @@ int32_t diri_uds_accept(int32_t lfd) {
 
 void diri_fd_close(int32_t fd) { if (fd >= 0) dpx_close(fd); }
 
+// The process's stdin (0) or stdout (1) as a descriptor the fd calls take. Descriptors here are
+// SOCKET or HANDLE values, so 0 and 1 are nothing: `--mcp` polled "fd 0" and never read a request.
+// stdin is a pipe, which WSAPoll can't wait on, so a thread carries it to a socket (once).
+int32_t diri_stdio_fd(int32_t which) {
+    static int32_t in = -2;
+    if (which == 1 || which == 2) {
+        HANDLE h = GetStdHandle(which == 1 ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE);
+        return h && h != INVALID_HANDLE_VALUE ? (int32_t)(intptr_t)h : -1;
+    }
+    if (which != 0) return -1;
+    if (in != -2) return in;
+    in = -1;
+    HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+    int32_t pair[2];
+    if (!h || h == INVALID_HANDLE_VALUE || !win_pair(pair)) return -1;
+    if (!win_carry_out(h, pair[1])) { diri_fd_close(pair[0]); return -1; } // it closed pair[1] and h
+    return in = pair[0];
+}
+
 int32_t diri_fd_read_nonblock(int32_t fd, uint8_t *buf, int32_t cap) {
     if (fd < 0 || !buf || cap <= 0) return -1;
     int64_t n = dpx_read(fd, buf, (size_t)cap);
@@ -237,6 +256,33 @@ static bool child_pipe(bool child_reads, HANDLE *child, HANDLE *ours) {
     return true;
 }
 
+// Whether argv starts Claude Code (`claude`, `claude.exe`, `claude.cmd`, by path or not, maybe after
+// `env [-u NAME] [-i] [NAME=VALUE ...]`).
+static bool runs_claude(const char *const *argv) {
+    const char *prog = argv[0];
+    if (strcmp(prog, "/usr/bin/env") == 0 || strcmp(prog, "env") == 0) {
+        const char *const *a = argv + 1;
+        for (; *a; a++) {
+            if (strcmp(*a, "-u") == 0 && a[1]) a++;
+            else if (strcmp(*a, "-i") == 0) continue;
+            else if (strcmp(*a, "--") == 0) { a++; break; }
+            else if (strchr(*a, '=')) continue;
+            else break;
+        }
+        prog = *a;
+    }
+    if (!prog) return false;
+    const char *base = prog;
+    for (const char *p = prog; *p; p++) if (*p == '/' || *p == '\\') base = p + 1;
+    size_t n = strlen(base);
+    if (n > 4 && (_stricmp(base + n - 4, ".exe") == 0 || _stricmp(base + n - 4, ".cmd") == 0)) n -= 4;
+    return n == 6 && _strnicmp(base, "claude", 6) == 0;
+}
+
+// Headless Claude turns skip Claude Code's update and telemetry probes at start (~220 ms to the first
+// token on macOS, daemon_posix.c does the same). A value the user set wins. Terminals keep theirs.
+static const char *const CLAUDE_QUIET[] = {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1", NULL};
+
 static int32_t spawn_pipes(const char *const *argv, const char *cwd, int32_t *out_pid, int32_t *in_fd, int32_t *out_fd, int32_t *err_fd) {
     if (!argv || !argv[0]) return -1;
     HANDLE child[3] = {0}, ours[3] = {0};
@@ -245,7 +291,8 @@ static int32_t spawn_pipes(const char *const *argv, const char *cwd, int32_t *ou
     ok = ok && child_pipe(false, &child[1], &ours[1]) && win_pair(pair[1]) && child_pipe(false, &child[2], &ours[2]) && win_pair(pair[2]);
     int32_t pid = -1;
     if (ok) {
-        pid = win_start(&(WinStart){.argv = argv, .cwd = cwd, .in = child[0], .out = child[1], .err = child[2], .own = true});
+        pid = win_start(&(WinStart){.argv = argv, .cwd = cwd, .in = child[0], .out = child[1], .err = child[2], .own = true,
+                                    .env_default = runs_claude(argv) ? CLAUDE_QUIET : NULL});
     }
     int e = errno;
     for (int i = 0; i < 3; i++) if (child[i] && child[i] != INVALID_HANDLE_VALUE) CloseHandle(child[i]);
@@ -852,14 +899,69 @@ void diri_os_end_watch_stop(int64_t watch) {
     free(w);
 }
 
-// ── Phone access: not on Windows yet (HAS_PHONE) ─────────────────────────────
+// ── Loopback TCP (phone_posix.c's sockets, 127.0.0.1 only) ──────────────────
+// The phone gateway itself is not on Windows yet (HAS_PHONE): a Tailscale address is refused. The
+// loopback half is what the daemon's MCP gateway serves agents on (mcpx_gateway.odin). Without it
+// every agent fell back to a `--mcp` stdio child, and Claude Code waited ~30 s for it at every start.
 
-int32_t diri_phone_listen(uint32_t ip, int32_t port) { (void)ip; (void)port; return -1; }
-int32_t diri_phone_local_port(int32_t fd) { (void)fd; return -1; }
-int32_t diri_phone_accept(int32_t fd, uint32_t *peer) { (void)fd; (void)peer; return -1; }
-void diri_phone_send_timeout(int32_t fd, int32_t ms) { (void)fd; (void)ms; }
+int32_t diri_phone_listen(uint32_t ip, int32_t port) {
+    if (ip != INADDR_LOOPBACK || port < 0 || port > 65535) return -4;
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return -1;
+    SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0);
+    BOOL on = TRUE; // no other process may bind the port while we hold it (SO_REUSEADDR would let one)
+    setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&on, sizeof on);
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons((u_short)port)};
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(s, (struct sockaddr *)&a, sizeof a) != 0 || listen(s, 64) != 0) {
+        int e = WSAGetLastError();
+        closesocket(s);
+        return e == WSAEADDRINUSE || e == WSAEACCES ? -2 : -1;
+    }
+    nonblock((int32_t)s, true);
+    return (int32_t)s;
+}
+
+int32_t diri_phone_local_port(int32_t fd) {
+    struct sockaddr_in a;
+    int n = sizeof a;
+    if (fd < 0 || getsockname(fd_sock(fd), (struct sockaddr *)&a, &n) != 0) return -1;
+    return ntohs(a.sin_port);
+}
+
+// Accepted socket (blocking), or -1 when none is waiting. `peer` in host order.
+int32_t diri_phone_accept(int32_t lfd, uint32_t *peer) {
+    if (lfd < 0) return -1;
+    struct sockaddr_in a = {0};
+    int n = sizeof a;
+    SOCKET s = accept(fd_sock(lfd), (struct sockaddr *)&a, &n);
+    if (s == INVALID_SOCKET) return -1;
+    SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0);
+    nonblock((int32_t)s, false); // an accepted socket inherits the listener's nonblocking mode
+    BOOL on = TRUE;
+    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof on);
+    int snd = 256 * 1024;
+    setsockopt(s, SOL_SOCKET, SO_SNDBUF, (const char *)&snd, sizeof snd);
+    if (peer) *peer = ntohl(a.sin_addr.s_addr);
+    return (int32_t)s;
+}
+
+void diri_phone_send_timeout(int32_t fd, int32_t ms) {
+    DWORD t = ms > 0 ? (DWORD)ms : 0;
+    if (fd >= 0) setsockopt(fd_sock(fd), SOL_SOCKET, SO_SNDTIMEO, (const char *)&t, sizeof t);
+}
+
 void diri_phone_shutdown(int32_t fd) { if (fd >= 0) shutdown(fd_sock(fd), SD_BOTH); }
-int32_t diri_phone_connect_local(int32_t port) { (void)port; return -1; }
+
+int32_t diri_phone_connect_local(int32_t port) {
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return -1;
+    SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0);
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons((u_short)port)};
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(s, (struct sockaddr *)&a, sizeof a) != 0) { closesocket(s); return -1; }
+    return (int32_t)s;
+}
 int32_t diri_phone_candidates(uint32_t *out, int32_t cap) { (void)out; (void)cap; return 0; }
 int32_t diri_phone_route_socket(void) { return -1; }
 int32_t diri_phone_route_drain(int32_t fd) { (void)fd; return 0; }

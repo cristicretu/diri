@@ -527,7 +527,7 @@ static PLAT_THREAD_FN carry_out(void *arg) {
     char buf[16384];
     DWORD n;
     bool open = true;
-    while (ReadFile(c.pipe, buf, sizeof buf, &n, NULL)) { // a reader that left doesn't stop the program
+    while (ReadFile(c.pipe, buf, sizeof buf, &n, NULL) && n > 0) { // a reader that left doesn't stop the program
         for (DWORD at = 0; open && at < n;) {
             int r = send(fd_sock(c.sock), buf + at, (int)(n - at), 0);
             if (r <= 0) open = false; else at += (DWORD)r;
@@ -720,6 +720,15 @@ int32_t win_start(const WinStart *s) {
             else break;
         }
         prog = *argv;
+    }
+    if (s->env_default) {
+        for (const char *const *e = s->env_default; *e; e++) {
+            wchar_t *w = win_wide(*e), *eq = wcschr(w + 1, '=');
+            env[env_n] = NULL;
+            if (eq) { *eq = 0; bool have = env_find((const wchar_t *const *)env, w) != NULL; *eq = '=';
+                      if (!have) { env_set(&env, &env_n, w, false); continue; } }
+            free(w);
+        }
     }
     env[env_n] = NULL;
     int32_t pid = -1;

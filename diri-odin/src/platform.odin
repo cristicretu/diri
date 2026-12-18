@@ -269,6 +269,7 @@ when NATIVE_PLATFORM {
 	@(default_calling_convention = "c")
 	foreign platform_lib {
 		diri_os_run        :: proc(title: cstring, width, height: i32, frame_fn: Frame_Fn) ---
+		diri_os_warm_gfx   :: proc() --- // Windows only: starts making the graphics device on its own thread
 		diri_os_shape_text :: proc(utf8: rawptr, utf8_len: i32, size_pt: f32, font_style: i32, origin_x: f32, out_glyphs: [^]Shaped_Glyph, max_glyphs: i32, out_width: ^f32) -> i32 ---
 		diri_os_line_height :: proc(size_pt: f32, font_style: i32) -> f32 ---
 		diri_os_set_terminal_font :: proc(family: cstring) ---
@@ -490,6 +491,7 @@ when NATIVE_PLATFORM {
 		diri_fd_set_blocking       :: proc(fd: i32, blocking: i32) ---
 		diri_fd_write_all          :: proc(fd: i32, buf: [^]u8, len: i32) -> i32 ---
 		diri_fd_poll               :: proc(fds: [^]i32, count: i32, timeout_ms: i32, out_ready: [^]u8) -> i32 ---
+		diri_stdio_fd              :: proc(which: i32) -> i32 --- // 0 stdin (pollable), 1 stdout, 2 stderr; -1 none
 		diri_spawn_detached_daemon :: proc(exe, log_path, sock_path, state_path, started_by: cstring) -> i32 --- // exe nil = self
 		diri_log_timestamp         :: proc(buf: [^]u8, cap: i32) -> i32 --- // daemon_life.odin
 		diri_log_format_time       :: proc(unix_s, off_s: i64, buf: [^]u8, cap: i32) -> i32 ---

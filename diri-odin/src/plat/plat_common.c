@@ -89,6 +89,7 @@ static GlyphEntry g_glyphs[TABLE_CAP];
 static uint32_t g_glyph_count, g_gen = 1;
 static Shelf g_shelf = {1, 1, 0}, g_img_shelf = {1, 1, 0};
 static bool g_gfx;
+static bool g_prelaying; // plat_prelayout: glyphs are made, and kept until the device takes them
 static int32_t g_img_size; // the image texture's side now: 0 until there is an image, then 1024, doubled when full
 
 static bool shelf_put(Shelf *s, int32_t w, int32_t h, int32_t gap, int32_t limit) { // false: it started over
@@ -142,6 +143,7 @@ static DiriGlyph coverage_put(const uint8_t *px, int32_t w, int32_t h) {
 }
 
 static void images_forget_ready(void);
+static bool g_images_lost; // an image was put in the atlas before there was a device (plat_prelayout)
 
 // Room for w x h in the image atlas: a bigger texture while there is one to have, since 4096 x 4096
 // is 64 MB and a few project icons need 1. Places are fractions of the full size at every size, so
@@ -163,6 +165,7 @@ static bool image_room(int32_t w, int32_t h) {
 // colour emoji) is about to be drawn over, so forget it all: each is read again when next drawn.
 // Keeping the old coordinates showed a pasted screenshot where a project icon used to be.
 static void image_put(const uint8_t *rgba, int32_t w, int32_t h, float uv[4]) {
+    if (!g_gfx) g_images_lost = true;
     if (!image_room(w, h)) {
         g_img_shelf = (Shelf){1, 1, 0};
         images_forget_ready();
@@ -201,7 +204,7 @@ static DiriGlyph glyph_get(uint32_t face, uint32_t id, float pt, int32_t phase) 
 }
 
 static bool icon_get(bool logo, int32_t id, float pt, DiriGlyph *out) {
-    if (!out || !g_gfx || pt < 4.0f) return false;
+    if (!out || !(g_gfx || g_prelaying) || pt < 4.0f) return false;
     uint64_t size_q = (uint64_t)(pt * 8.0f + 0.5f) & 0xFFF;
     uint64_t key = (1ULL << 62) | (logo ? 1ULL << 61 : 0) | ((uint64_t)(id & 0xFF) << 18) | (size_q << 6);
     bool hit;
@@ -289,7 +292,7 @@ int32_t diri_os_shape_text(const char *s, int32_t len, float pt, int32_t style, 
     int32_t n = line_get(s, len, pt, style, &g, &w);
     if (out_width) *out_width = w;
     int32_t count = 0;
-    if (out && cap > 0 && g_gfx) {
+    if (out && cap > 0 && (g_gfx || g_prelaying)) {
         // The phase comes from the absolute position (platform.h): where the origin falls in its pixel.
         float o = origin_x * g_scale, f = o - floorf(o);
         for (int32_t i = 0; i < n && count < cap; i++) {
@@ -956,10 +959,35 @@ void diri_os_run(const char *title, int32_t w, int32_t h, DiriFrameFn fn) {
     g_quads = calloc(PLAT_MAX_QUADS, sizeof(DiriQuad));
     g_window_loop = true;
     plat_set_main_thread();
+#ifndef _WIN32 // Windows: win_run calls it once the window is made, so the device is made meanwhile
+    plat_gfx_start();
+#endif
+    win_run(title, w, h);
+}
+
+void plat_gfx_start(void) {
+    bool staged = gfx_staged();
     g_gfx = gfx_init();
     if (!g_gfx) { fprintf(stderr, "diri: no graphics device\n"); exit(1); }
+    bool images_lost = g_images_lost;
+    g_images_lost = false;
+    if (images_lost) plat_gfx_lost(); // it went nowhere: every glyph and image is put again
+    else if (!staged) atlas_reset();  // the glyphs laid out before are in the device now (gfx_init)
+}
+
+// The first frame's layout while the device is still being made (win_run): text is shaped and
+// rasterized once, so the frame that is shown costs a few milliseconds instead of 35. Its glyphs
+// are kept in memory and uploaded with the device (gfx_init).
+void plat_prelayout(int32_t pw, int32_t ph) {
+    if (!g_plat_frame_fn || !g_quads || g_gfx || pw < 1 || ph < 1) return;
+    if (g_zoom != g_zoom_next) { g_zoom = g_zoom_next; rescale(); }
+    float bg[4] = {0.98f, 0.98f, 0.98f, 1};
+    int32_t count = 0;
     atlas_reset();
-    win_run(title, w, h);
+    g_prelaying = true;
+    build_frame((float)pw / g_scale, (float)ph / g_scale, bg, &count, false);
+    g_prelaying = false;
+    g_dirty = true;
 }
 
 void plat_set_key(bool on) { if (g_key != on) { g_key = on; g_dirty = true; } }

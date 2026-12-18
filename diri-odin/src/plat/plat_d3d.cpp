@@ -27,6 +27,9 @@ static int32_t g_shown; // frames on their way to the screen since the buffers w
 #define BUFFERS 2
 static HANDLE g_ready;
 static bool g_slot; // g_ready was taken for the next Present: the swap chain has room for one frame
+static HANDLE g_dev_thread; // making the first device (diri_os_warm_gfx); until it is joined, only it touches the device
+static bool g_dev_built;
+static uint8_t *g_stage; // the glyphs laid out before the device was made (plat_prelayout), uploaded whole by gfx_init
 extern "C" { double g_gfx_min_frame_ms; } // a hidden window's frames aren't held back by the screen
 extern "C" double g_plat_frame_wait_ms;    // plat_common.c: how long this frame waited for the screen
 
@@ -48,7 +51,7 @@ static bool texture(int i, UINT size, ID3D11Texture2D **t, ID3D11ShaderResourceV
 extern "C" bool gfx_images(int32_t size) {
     ID3D11Texture2D *t = NULL;
     ID3D11ShaderResourceView *v = NULL;
-    if (!g_dev || !texture(1, (UINT)size, &t, &v)) return false;
+    if (g_dev_thread || !g_dev || !texture(1, (UINT)size, &t, &v)) return false;
     if (g_tex[1]) g_ctx->CopySubresourceRegion(t, 0, 0, 0, 0, g_tex[1], 0, NULL);
     drop(g_tex[1]); drop(g_srv[1]);
     g_tex[1] = t;
@@ -58,12 +61,13 @@ extern "C" bool gfx_images(int32_t size) {
     return true;
 }
 
-static bool device_make(void) {
+static bool device_create(D3D_DRIVER_TYPE type, ID3D11Device **dev, ID3D11DeviceContext **ctx) {
     static const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
-    HRESULT r = E_FAIL;
-    for (int i = 0; i < 2 && FAILED(r); i++)
-        r = D3D11CreateDevice(NULL, i ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, NULL, D3D11_CREATE_DEVICE_SINGLETHREADED, levels, 3, D3D11_SDK_VERSION, &g_dev, NULL, &g_ctx);
-    if (FAILED(r)) return false;
+    return SUCCEEDED(D3D11CreateDevice(NULL, type, NULL, D3D11_CREATE_DEVICE_SINGLETHREADED, levels, 3, D3D11_SDK_VERSION, dev, NULL, ctx));
+}
+
+// The shaders, buffers, atlas and states of g_dev.
+static bool device_setup(void) {
 
     ID3D11VertexShader *vs = NULL;
     ID3D11PixelShader *ps = NULL;
@@ -134,10 +138,68 @@ static void device_drop(void) {
     g_w = g_h = g_off_w = g_off_h = g_img_size = g_shown = 0;
 }
 
+// The graphics card's device, or Windows' software one (WARP) without a driver.
+static bool device_build(void) {
+    bool ok = device_create(D3D_DRIVER_TYPE_HARDWARE, &g_dev, &g_ctx) || device_create(D3D_DRIVER_TYPE_WARP, &g_dev, &g_ctx);
+    if (!ok) return false;
+    if (device_setup()) return true;
+    device_drop();
+    return false;
+}
+
+// The driver takes most of a launch to make its device: 225 ms of a 330 ms launch on an RTX 2070
+// (D3D12 is no faster, and WARP, Windows' software device, draws a 4K window too slowly to stand in).
+// So it is made on its own thread from the top of main, while the app loads, the window is made and
+// the first frame is laid out (win_run); nothing touches it until device_make has joined the thread.
+static void draw(ID3D11RenderTargetView *to, const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const RECT *part);
+// One small draw off screen: the driver finishes the pipeline (its shaders) here, not in the first frame.
+static void device_warm(void) {
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = d.Height = 64;
+    d.MipLevels = d.ArraySize = 1;
+    d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.SampleDesc.Count = 1;
+    d.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ID3D11Texture2D *t = NULL;
+    ID3D11RenderTargetView *v = NULL;
+    if (SUCCEEDED(g_dev->CreateTexture2D(&d, NULL, &t)) && SUCCEEDED(g_dev->CreateRenderTargetView(t, NULL, &v))) {
+        DiriQuad q = {};
+        float *f = (float *)&q, bg[4] = {0, 0, 0, 1};
+        f[2] = f[3] = 32; // a size, so pixels are drawn
+        draw(v, &q, 1, 64, 64, 1, bg, 64, 64, NULL);
+        g_ctx->OMSetRenderTargets(0, NULL, NULL);
+        g_ctx->Flush();
+    }
+    drop(v); drop(t);
+}
+static DWORD WINAPI device_thread(void *) {
+    g_dev_built = device_build();
+    if (g_dev_built) device_warm();
+    return 0;
+}
+extern "C" void diri_os_warm_gfx(void) {
+    if (!g_dev && !g_dev_thread) g_dev_thread = CreateThread(NULL, 0, device_thread, NULL, 0, NULL);
+}
+static bool device_make(void) {
+    if (!g_dev_thread) return device_build();
+    WaitForSingleObject(g_dev_thread, INFINITE);
+    CloseHandle(g_dev_thread);
+    g_dev_thread = NULL;
+    return g_dev_built;
+}
+
 extern "C" bool gfx_init(void) {
     txt_warm();
-    return g_dev || device_make();
+    bool ok = g_dev_thread ? device_make() : (g_dev || device_build());
+    if (g_stage) {
+        if (ok) g_ctx->UpdateSubresource(g_tex[0], 0, NULL, g_stage, PLAT_ATLAS, 0);
+        free(g_stage);
+        g_stage = NULL;
+    }
+    return ok;
 }
+
+extern "C" bool gfx_staged(void) { return g_stage != NULL; }
 
 static bool chain_make(void) {
     IDXGIDevice *d = NULL;
@@ -187,6 +249,16 @@ extern "C" bool gfx_slot_ready(void) { // without waiting
 extern "C" void gfx_slot_give_up(void) { g_slot = true; } // it never came: present anyway, as a timed out wait did
 
 extern "C" void gfx_upload(int32_t tex, int32_t x, int32_t y, int32_t w, int32_t h, const void *px) {
+    if (g_dev_thread) { // the device is still being made: nothing may touch it
+        if (tex == 0) {
+            if (!g_stage && !(g_stage = (uint8_t *)calloc((size_t)PLAT_ATLAS * PLAT_ATLAS, 1))) return;
+            for (int32_t r = 0; r < h; r++) {
+                uint8_t *to = g_stage + (size_t)(y + r) * PLAT_ATLAS + x;
+                if (px) memcpy(to, (const uint8_t *)px + (size_t)r * w, (size_t)w); else memset(to, 0, (size_t)w);
+            }
+        }
+        return;
+    }
     if (!g_ctx || !g_tex[tex]) return;
     void *zero = px ? NULL : calloc((size_t)w * (size_t)h, tex ? 4 : 1);
     D3D11_BOX b = {(UINT)x, (UINT)y, 0, (UINT)(x + w), (UINT)(y + h), 1};
@@ -263,7 +335,7 @@ extern "C" void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, floa
 }
 
 extern "C" bool gfx_read(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, uint8_t *rgba) {
-    if (!g_dev) return false;
+    if (g_dev_thread || !g_dev) return false;
     if (pw != g_off_w || ph != g_off_h) {
         drop(g_off); drop(g_off_read);
         D3D11_TEXTURE2D_DESC t = {};

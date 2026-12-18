@@ -160,7 +160,9 @@ daemon_spawn_exe :: proc(exe_in: string, log, sock, state: cstring, by: string) 
 		buf: [4096]u8
 		if n := diri_exe_path(&buf[0], i32(len(buf))); n > 0 do exe = strings.clone(string(buf[:n]), context.temp_allocator)
 	}
-	if len(exe) > 0 && os.get_env("DIRI_DAEMON_NO_LAUNCHD", context.temp_allocator) != "1" {
+	// launchd is macOS only. Elsewhere the attempt wrote this process's whole environment (keys and
+	// tokens included) to a plist on disk and ran a launchctl that isn't there, on every daemon start.
+	if ODIN_OS == .Darwin && len(exe) > 0 && os.get_env("DIRI_DAEMON_NO_LAUNCHD", context.temp_allocator) != "1" {
 		ssock, sstate, slog := string(sock), string(state), string(log)
 		tag := dl_sock_tag(ssock)
 		stamp := dl_stamp()

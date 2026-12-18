@@ -25,12 +25,13 @@ Mcp_Wait :: struct {
 
 @(private = "file") g_waits: [dynamic]^Mcp_Wait // the loop's thread only
 @(private = "file") g_out_mu: sync.Mutex
+g_mcp_stdout_fd: i32 = 1 // mcp_diri_run_stdio sets it: on Windows stdout is a HANDLE, not 1
 
 // One reply line on stdout, never interleaved with another.
 mcp_write_reply :: proc(reply: string) -> bool {
 	sync.mutex_lock(&g_out_mu)
 	defer sync.mutex_unlock(&g_out_mu)
-	return daemon_send_line(1, reply)
+	return daemon_send_line(g_mcp_stdout_fd, reply)
 }
 
 mcp_wait_cancelled :: proc(srv: ^Mcp_Server) -> bool {

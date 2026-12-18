@@ -619,7 +619,7 @@ daemon_handoff_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: js
 		exe := json_obj_str(obj, "exe", "")
 		if ci := daemon_client_index(d, client_fd); ci >= 0 do d.clients[ci].is_app = true
 		mcpx_asks_send(client_fd) // mcpx_ask.odin: questions waiting for the person
-		if len(build) > 0 && build != d.build_id && len(exe) > 0 && exe == d.exe_path {
+		if len(build) > 0 && build != d.build_id && len(exe) > 0 && (exe == d.exe_path || daemon_newer_install(exe, d.exe_path)) {
 			if err, _ := daemon_handoff_exec(d, exe); len(err) > 0 {
 				dlog("automatic upgrade failed: %s", err)
 			}
@@ -1022,6 +1022,36 @@ handoff_test_script :: proc(path, body: string) -> bool {
 		_ = os.write_entire_file(path, transmute([]u8)body)
 	}
 	return os.chmod(path, os.Permissions_Default_File | {.Execute_User}) == nil
+}
+
+// The Windows installer puts each version in its own folder (`<root>\versions\2.0.10\diri-odin.exe`),
+// so after an update the app's path never equals the daemon's and the old daemon served on forever
+// (a 2.0.7 daemon under a 2.0.10 app). The same root and file name with a newer version folder is
+// the same install, updated. An older app (run from an old folder by hand) never downgrades it.
+daemon_newer_install :: proc(app_exe, daemon_exe: string) -> bool {
+	split :: proc(p: string) -> (root, ver, name: string, ok: bool) {
+		s, _ := strings.replace_all(p, "\\", "/", context.temp_allocator)
+		parts := strings.split(s, "/", context.temp_allocator)
+		if len(parts) < 4 || !strings.equal_fold(parts[len(parts) - 3], "versions") do return
+		ver = parts[len(parts) - 2]
+		if len(ver) == 0 || ver[0] < '0' || ver[0] > '9' do return
+		return strings.join(parts[:len(parts) - 3], "/", context.temp_allocator), ver, parts[len(parts) - 1], true
+	}
+	ar, av, an, aok := split(app_exe)
+	dr, dv, dn, dok := split(daemon_exe)
+	if !aok || !dok || !strings.equal_fold(ar, dr) || !strings.equal_fold(an, dn) do return false
+	return wn_version_less(dv, av) // whats_new.odin: "2.0.10" > "2.0.9"
+}
+
+@(test)
+test_daemon_newer_install :: proc(t: ^testing.T) {
+	root :: `C:\Users\u\AppData\Local\Programs\Diri\versions`
+	testing.expect(t, daemon_newer_install(root + `\2.0.10\diri-odin.exe`, "C:/Users/u/AppData/Local/Programs/Diri/versions/2.0.7/diri-odin.exe"), "an update is the same install")
+	testing.expect(t, !daemon_newer_install(root + `\2.0.7\diri-odin.exe`, root + `\2.0.10\diri-odin.exe`), "an older app never downgrades")
+	testing.expect(t, !daemon_newer_install(root + `\2.0.10\diri-odin.exe`, root + `\2.0.10\diri-odin.exe`), "same version is not newer")
+	testing.expect(t, !daemon_newer_install(`D:\dev\versions\2.0.10\diri-odin.exe`, root + `\2.0.7\diri-odin.exe`), "another root is another install")
+	testing.expect(t, !daemon_newer_install(`C:\build\windows\diri-odin.exe`, root + `\2.0.7\diri-odin.exe`), "a dev build never takes over")
+	testing.expect(t, !daemon_newer_install(root + `\beta\diri-odin.exe`, root + `\2.0.7\diri-odin.exe`), "a folder that isn't a version")
 }
 
 @(test)
