@@ -321,6 +321,7 @@ daemon_submit :: proc(
 	steer := false, is_new := false, by := "", cli_prompt := "",
 	prompt_at := -1, // answers a reply already in the chat (daemon_relay_turn, group_chat.odin)
 	before := "", // if it has to wait: in front of this queued message (followup_queue.odin)
+	no_queue := false, // .Queue then means it was not sent and not kept (agent_send.odin)
 ) -> Send_Choice {
 	if len(by) == 0 && prompt_at < 0 do d.state.threads[tidx].relay_held = false // the person (or a schedule) speaks again
 	th := &d.state.threads[tidx]
@@ -350,6 +351,7 @@ daemon_submit :: proc(
 		if choice == .Live do choice = .Queue // it is between two turns
 	}
 	if choice == .Queue {
+		if no_queue do return choice
 		if prompt_at >= 0 do return choice // never queued: daemon_relay_pump tries again when the turn ends
 		_ = daemon_enqueue_message(d, tidx, spec, prompt, cwd, atts, by, steer && len(by) == 0, before)
 	} else {

@@ -1168,6 +1168,7 @@ mcp_tool_send_message :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 
 	post_to_parent := json_obj_bool(args, "post_to_parent", false)
 	reply_preview := strings.trim_space(json_obj_str(args, "reply_to_preview", ""))
+	steer := json_obj_bool(args, "steer", false)
 	req_effort_raw := strings.trim_space(json_obj_str(args, "effort", ""))
 	req_effort_lvl, ok_eff := effort_parse_or_default(req_effort_raw)
 	if len(req_effort_raw) > 0 && !ok_eff {
@@ -1179,8 +1180,9 @@ mcp_tool_send_message :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 
 	op_sb: strings.Builder
 	strings.builder_init(&op_sb, context.temp_allocator)
-	strings.write_string(&op_sb, "{\"op\":\"send\",\"thread_id\":")
+	strings.write_string(&op_sb, "{\"op\":\"send\",\"tool\":true,\"thread_id\":")
 	json_write_str(&op_sb, sid)
+	if steer do strings.write_string(&op_sb, ",\"mode\":\"steer\"")
 	fmt.sbprintf(&op_sb, ",\"group_idx\":%d,\"model_id\":", th.group_idx)
 	json_write_str(&op_sb, model_id)
 	if len(req_effort) > 0 {
@@ -1208,9 +1210,11 @@ mcp_tool_send_message :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	}
 	strings.write_byte(&op_sb, '}')
 
-	connected, _, after_snap, _, send_err := mcp_daemon_send_op_and_capture(srv.sock_path, strings.to_string(op_sb), 350, context.temp_allocator)
+	connected, sent, after_snap, _, send_err := mcp_daemon_send_op_and_capture(srv.sock_path, strings.to_string(op_sb), 3_000, context.temp_allocator)
 	defer mcp_state_snapshot_destroy(&after_snap)
 	if !connected do return strings.clone(send_err, allocator), true
+	delivery, restarted, refused := agent_send_read_result(sent)
+	if len(refused) > 0 do return strings.clone(refused, allocator), true
 
 	out: strings.Builder
 	strings.builder_init(&out, allocator)
@@ -1220,6 +1224,10 @@ mcp_tool_send_message :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	json_write_str(&out, model_id)
 	strings.write_string(&out, ",\"sender_session_id\":")
 	json_write_str(&out, srv.caller_session_id)
+	strings.write_string(&out, ",\"delivery\":")
+	json_write_str(&out, delivery)
+	if restarted do strings.write_string(&out, ",\"restarted\":true")
+	if delivery == AGENT_DELIVERY_UNKNOWN do strings.write_string(&out, ",\"note\":\"Diri didn't say what happened to it. Check with diri_read_session before sending it again.\"")
 	strings.write_byte(&out, '}')
 	return strings.to_string(out), false
 }
@@ -2315,15 +2323,15 @@ mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 		`{"name":"diri_open_sessions","description":"Open several chats nested under this one. Pass sessions or count + shared args ({shared}, {n}).","inputSchema":{"type":"object","properties":{"sessions":{"type":"array","items":{"type":"object"}},"count":{"type":"integer"},"host":{"type":"string"},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"prompt":{"type":"string"},"title":{"type":"string"},"cwd":{"type":"string"},"parent_session_id":{"type":"string"},"result_schema":{"type":"object"}}}},` +
 		`{"name":"diri_close_session","description":"Stop and close a session. Not the calling one.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"force":{"type":"boolean"}},"required":["session_id"]}},` +
 		`{"name":"diri_split_pane","description":"Show an existing or new session in a split pane.","inputSchema":{"type":"object","properties":{"direction":{"type":"string","enum":["left","right","bottom"]},"session_id":{"type":"string"},"target_session_id":{"type":"string"},"kind":{"type":"string","description":"As diri_open_session."},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"cwd":{"type":"string"},"prompt":{"type":"string"}},"required":["direction"]}},` +
-		`{"name":"diri_send_message","description":"Send a prompt to an existing session.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"prompt":{"type":"string"},"unqueue":{"type":"boolean","description":"Take back your queued ones."},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"post_to_parent":{"type":"boolean"},"reply_to_preview":{"type":"string"}},"required":["session_id","prompt"]}},` +
+		`{"name":"diri_send_message","description":"Send a prompt to an existing session.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"prompt":{"type":"string"},"steer":{"type":"boolean","description":"Your child, mid-turn: deliver now, not after the turn."},"unqueue":{"type":"boolean","description":"Take back your queued ones."},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"post_to_parent":{"type":"boolean"},"reply_to_preview":{"type":"string"}},"required":["session_id","prompt"]}},` +
 		`{"name":"diri_tag_agent","description":"Ask another model (@Fast, @Claude, @Opus, @Haiku, @Codex, @Gemini, @Neon): opens a child session and posts its reply in the parent chat.","inputSchema":{"type":"object","properties":{"agent":{"type":"string"},"prompt":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"parent_session_id":{"type":"string"},"cwd":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"wait":{"type":"boolean"},"timeout_s":{"type":"number"}},"required":["agent","prompt"]}},` +
-		`{"name":"diri_read_session","description":"Read a session's latest messages, status and final reply.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"last_n":{"type":"integer","description":"Messages to return (default 10)."},"include_steps":{"type":"boolean","description":"Include tool steps."},"max_chars":{"type":"integer","description":"Default 16000."}},"required":["session_id"]}},` +
+		`{"name":"diri_read_session","description":"Read a session's latest messages, status and final reply.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"last_n":{"type":"integer","description":"Messages to return (default 10)."},"include_steps":{"type":"boolean"},"max_chars":{"type":"integer","description":"Default 16000."}},"required":["session_id"]}},` +
 		`{"name":"diri_wait_for_session","description":"Wait until a session finishes its turn, then return its final reply. session_ids: until any finishes; call again with remaining.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"session_ids":{"type":"array","items":{"type":"string"}},"timeout_s":{"type":"number","description":"Default 300."},"poll_ms":{"type":"integer","description":"Default 120."}}}},` +
 		`{"name":"diri_whoami","description":"The calling session (ID, parent, children) and what the split panes beside it show. Call when the user says 'this' or 'here'.","inputSchema":{"type":"object","properties":{}}},` +
 		`{"name":"diri_list_children","description":"List the sessions nested under this one.","inputSchema":{"type":"object","properties":{"parent_session_id":{"type":"string","description":"Default: the calling session."},"include_archived":{"type":"boolean"}}}},` +
 		`{"name":"diri_report_to_parent","description":"Post an update, result, blocker or failure in the parent chat.","inputSchema":{"type":"object","properties":{"summary":{"type":"string"},"status":{"type":"string","enum":["update","done","blocked","failed"],"description":"Default: done."},"details":{"type":"string"},"parent_session_id":{"type":"string"}},"required":["summary"]}},` +
 		`{"name":"diri_submit_result","description":"Hand in the typed result your prompt asked for.","inputSchema":{"type":"object","properties":{"result":{}},"required":["result"]}},` +
-		`{"name":"diri_open_browser","description":"Open a live browser tab in Diri, in a split pane or on its own.","inputSchema":{"type":"object","properties":{"url":{"type":"string"},"split":{"type":"string","enum":["right","left","bottom","none"],"description":"Default: right."},"title":{"type":"string"},"target_session_id":{"type":"string","description":"Session to split beside. Default: the calling session."}},"required":["url"]}},` +
+		`{"name":"diri_open_browser","description":"Open a live browser tab in Diri, in a split pane or on its own.","inputSchema":{"type":"object","properties":{"url":{"type":"string"},"split":{"type":"string","enum":["right","left","bottom","none"],"description":"Default: right."},"title":{"type":"string"},"target_session_id":{"type":"string","description":"Default: the calling session."}},"required":["url"]}},` +
 		`{"name":"diri_notes_list","description":"List notes: IDs, titles, projects, last editor.","inputSchema":{"type":"object","properties":{"project_path":{"type":"string","description":"Filter by project path or title."}}}},` +
 		`{"name":"diri_notes_read","description":"Read a note as blocks (with block IDs) and Markdown.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"}},"required":["note_id"]}},` +
 		`{"name":"diri_notes_create","description":"Create a note from Markdown or typed blocks, and show it beside the user. Block types: paragraph, heading_1..3, bulleted_list, numbered_list, todo_item, toggle, quote, callout, code_block, divider, table, math_equation.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"icon":{"type":"string","description":"Emoji or icon name."},"project_path":{"type":"string"},"markdown":{"type":"string"},"blocks":{"type":"array","description":"[{type, text, detail, lang, icon, checked, indent}]"},"open_in_split":{"type":"string","enum":["right","left","bottom","tab","none"],"description":"Default: right."}},"required":["title"]}},` +
@@ -2331,7 +2339,7 @@ mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 		`{"name":"diri_notes_update_block","description":"Change one block of a note, or the note's title.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"block_id":{"type":"string"},"type":{"type":"string"},"text":{"type":"string"},"checked":{"type":"boolean","description":"For todo_item."},"lang":{"type":"string","description":"For code_block."},"detail":{"type":"string","description":"For toggle."},"icon":{"type":"string","description":"For callout."},"title":{"type":"string","description":"New note title."}},"required":["note_id","block_id"]}},` +
 		`{"name":"diri_notes_delete_block","description":"Delete one block of a note.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"block_id":{"type":"string"}},"required":["note_id","block_id"]}},` +
 		`{"name":"diri_notes_replace","description":"Replace a note's whole content with Markdown.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"markdown":{"type":"string"},"title":{"type":"string","description":"New title."}},"required":["note_id","markdown"]}},` +
-		`{"name":"diri_events_log","description":"Recent events and what happened to each.","inputSchema":{"type":"object","properties":{"limit":{"type":"integer","description":"Default 30."},"source":{"type":"string","description":"Only this source."},"outcome":{"type":"string","description":"Only this outcome."}}}},` +
+		`{"name":"diri_events_log","description":"Recent events and what happened to each.","inputSchema":{"type":"object","properties":{"limit":{"type":"integer","description":"Default 30."},"source":{"type":"string"},"outcome":{"type":"string"}}}},` +
 		`{"name":"diri_events_replay","description":"Run a past event through the routes again.","inputSchema":{"type":"object","properties":{"log_id":{"type":"string","description":"From diri_events_log."}},"required":["log_id"]}},` +
 		MCPX_TOOLS_JSON + `,` +
 		`{"name":"diri_events_reply","description":"Reply outside Diri (Slack, GitHub, Linear, or webhook). Waits for user OK on untrusted events.","inputSchema":{"type":"object","properties":{"action_kind":{"type":"string","enum":["slack_reply","github_comment","linear_comment","webhook_post"]},"source_name":{"type":"string","description":"Source holding credentials."},"target_label":{"type":"string","description":"Destination label, e.g. Slack #eng-bugs."},"channel_or_url":{"type":"string","description":"Slack channel ID, GitHub comments URL, or webhook URL."},"thread_ts_or_ref":{"type":"string","description":"Slack thread_ts, GitHub repo#num, or Linear issue ID."},"text":{"type":"string"},"thread_id":{"type":"string","description":"Default: calling session."}},"required":["text"]}}` +

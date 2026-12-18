@@ -8,6 +8,7 @@ import "core:strings"
 import "core:sync"
 import "core:testing"
 import "core:time"
+import "../sysport/posix"
 
 // Steering a real process: a stand-in `claude` that streams slowly, reads its stdin while it
 // works and, like Claude Code, drops the reply for a `priority:"now"` message and answers that.
@@ -180,6 +181,17 @@ test_steer_keys_and_clicks_through_app_frame :: proc(t: ^testing.T) {
 
 @(test)
 test_live_claude_steer_real_process :: proc(t: ^testing.T) {
+	steer_real_process(t, false)
+}
+
+// The same turn, steered by the chat's parent the way diri_send_message asks (agent_send.odin).
+@(test)
+test_agent_steer_real_process :: proc(t: ^testing.T) {
+	steer_real_process(t, true)
+}
+
+@(private = "file")
+steer_real_process :: proc(t: ^testing.T, by_agent: bool) {
 	sync.mutex_lock(&g_dterm_test_mu) // the agent bin override is app-wide
 	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
@@ -211,6 +223,10 @@ test_live_claude_steer_real_process :: proc(t: ^testing.T) {
 	store_state_init(&d.state)
 	append(&d.state.groups, Store_Group{name = strings.clone("proj"), path = strings.clone(dir)})
 	append(&d.state.threads, Store_Thread{id = strings.clone("t-steer"), title = strings.clone("Steer"), model_id = strings.clone("claude-opus-5-5"), cwd = strings.clone(dir), group_idx = 0, named = true})
+	if by_agent {
+		d.state.threads[0].parent_id = strings.clone("t-boss")
+		append(&d.state.threads, Store_Thread{id = strings.clone("t-boss"), title = strings.clone("Boss"), cwd = strings.clone(dir), group_idx = 0})
+	}
 	defer {
 		for &j in d.jobs {
 			if j.pid > 0 && !j.exited do diri_proc_kill_group(j.pid)
@@ -243,10 +259,20 @@ test_live_claude_steer_real_process :: proc(t: ^testing.T) {
 	live_sync_thread(&d, &d.state.threads[0])
 	testing.expect(t, d.state.threads[0].live_ok && d.state.threads[0].steer_ok, "the app is told a steer goes in")
 
-	testing.expect_value(t, daemon_submit(&d, 0, spec, "two", dir, nil, true), Send_Choice.Live)
+	if by_agent {
+		fds: [2]posix.FD
+		posix.pipe(&fds)
+		defer {posix.close(fds[0]); posix.close(fds[1])}
+		daemon_handle_client_line(&d, i32(fds[1]), `{"op":"send","tool":true,"thread_id":"t-steer","mode":"steer","group_idx":0,"model_id":"claude-opus-5-5","prompt":"two","sender_session_id":"t-boss"}`)
+		buf: [512]u8
+		n := posix.read(fds[0], raw_data(buf[:]), len(buf))
+		testing.expect_value(t, strings.trim_space(string(buf[:max(n, 0)])), `{"ev":"mcp_result","ok":true,"delivery":"steered"}`)
+	} else {
+		testing.expect_value(t, daemon_submit(&d, 0, spec, "two", dir, nil, true), Send_Choice.Live)
+	}
 	ok = until(&d, 10_000, proc(d: ^Daemon) -> bool {
 		th := &d.state.threads[0]
-		return !th.running && len(th.messages) == 4 && strings.contains(th.messages[3].text, "steered: two")
+		return !th.running && len(th.messages) == 4 && strings.contains(th.messages[3].text, "steered: ") && strings.has_suffix(th.messages[3].text, "two")
 	})
 	th := &d.state.threads[0]
 	if !testing.expectf(t, ok, "the steer was answered at once: running=%v msgs=%d", th.running, len(th.messages)) do return
