@@ -40,15 +40,31 @@ prompt_suggestion_visible :: proc(app: ^App_State, th: ^Store_Thread) -> bool {
 	return !answering
 }
 
+// Tab, or Right in the empty composer as in a terminal's autosuggest, puts it in the composer to
+// edit; nothing is sent. Esc dismisses it. Right only while the composer has focus: elsewhere the
+// arrow belongs to whatever is focused. The composer is empty, so its end is the caret either way.
 prompt_suggestion_key :: proc(app: ^App_State, th: ^Store_Thread, ev: Event) -> bool {
-	if ev.mods != 0 || (ev.key != .Tab && ev.key != .Escape) || !prompt_suggestion_visible(app, th) do return false
-	if ev.key == .Tab {
+	if ev.mods != 0 || !prompt_suggestion_visible(app, th) do return false
+	accept := ev.key == .Tab || ev.key == .Right && app.beh.focused_id == ID_COMPOSER_INPUT
+	if !accept && ev.key != .Escape do return false
+	if accept {
 		app.beh.focused_id = ID_COMPOSER_INPUT
 		_ = field_append_text(&app.composer_field, th.suggestion)
 	}
 	delete(th.suggestion)
 	th.suggestion = ""
 	return true
+}
+
+// The switch for this agent was turned off: no suggestion of its stays on screen. A thread whose
+// last reply has no known agent loses its suggestion too.
+prompt_suggestion_clear_for :: proc(st: ^Store_State, provider: Agent_Provider) {
+	for &th in st.threads {
+		if len(th.suggestion) == 0 do continue
+		if p, known := th.last_provider.?; known && p != provider do continue
+		delete(th.suggestion)
+		th.suggestion = ""
+	}
 }
 
 prompt_suggestion_draw :: proc(dl: ^Draw_List, r: Rect, text: string, th: ^Theme) {
@@ -64,10 +80,38 @@ prompt_suggestion_draw :: proc(dl: ^Draw_List, r: Rect, text: string, th: ^Theme
 // Claude runs a full-context prediction turn (~14K tokens) and holds the CLI alive 5 s, so
 // Claude predictions are opt-in via prefs.prompt_suggestions.
 prompt_suggestion_enabled :: proc(d: ^Daemon, th: ^Store_Thread, provider: Agent_Provider = .Acp) -> bool {
-	if provider == .Claude && !d.state.prefs.prompt_suggestions do return false
+	if !prompt_suggestion_provider_on(&d.state.prefs, provider) do return false
 	return len(d.clients) > 0 && len(th.host) == 0 && len(th.parent_id) == 0 && !th.closed_bg &&
 	       len(th.event_route_id) == 0 && len(th.turn_by) == 0 && len(th.queued) == 0 &&
 	       len(th.pending_ask.id) == 0 && len(th.tool_approvals) == 0
+}
+
+// The switch in Settings › General › Agents. Claude is off unless turned on; Codex is on unless
+// turned off. ACP agents have no switch: agy 1.6 never answered the request, which costs nothing.
+prompt_suggestion_provider_on :: proc(p: ^Store_Prefs, provider: Agent_Provider) -> bool {
+	#partial switch provider {
+	case .Claude: return p.prompt_suggestions
+	case .Codex:  return !p.codex_suggestions_off
+	}
+	return true
+}
+
+// Claude's switch changed. A Claude process asks for predictions or not once, when it starts (the
+// CLI has no supported way to change it later), so a warm one that asked otherwise is ended. Off:
+// a running one is not held open for its prediction, and one that still comes is not shown.
+prompt_suggestion_prefs_changed :: proc(d: ^Daemon, before: Store_Prefs) {
+	if d.prewarm.active && d.prewarm.suggest != d.state.prefs.prompt_suggestions do prewarm_clear(d) // daemon_prewarm.odin
+	if before.prompt_suggestions && !d.state.prefs.prompt_suggestions {
+		for &job in d.jobs {
+			if job.provider != .Claude do continue
+			job.live.suggest = false
+			delete(job.live.suggestion)
+			job.live.suggestion = ""
+			if !job.live.await_suggestion do continue
+			job.live.await_suggestion = false
+			if job.live.idle && job.live.bg == 0 && live_unread(&job) == 0 do ask_job_close_stdin(&job)
+		}
+	}
 }
 
 prompt_suggestion_emit :: proc(d: ^Daemon, job: ^Daemon_Job, raw: string) {

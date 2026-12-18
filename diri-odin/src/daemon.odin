@@ -1202,7 +1202,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "save_prefs":
 		if pv, ok := obj["prefs"]; ok {
 			if pobj, is_o := pv.(json.Object); is_o {
+				before := d.state.prefs
 				store_prefs_from_json(pobj, &d.state.prefs)
+				prompt_suggestion_prefs_changed(d, before) // prompt_suggestion.odin
 				daemon_save_state(d)
 				daemon_broadcast_state(d)
 			}

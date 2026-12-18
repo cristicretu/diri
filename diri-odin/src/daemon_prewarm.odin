@@ -26,6 +26,7 @@ Daemon_Prewarm :: struct {
 	cwd:        string,
 	extra_key:  string,
 	acct:       string,
+	suggest:    bool, // initialize asked for prompt suggestions (prompt_suggestion.odin)
 	pid:        i32,
 	stdin_fd:   i32,
 	stdout_fd:  i32,
@@ -52,9 +53,9 @@ prewarm_clear :: proc(d: ^Daemon) {
 	pw^ = {pid = -1, stdin_fd = -1, stdout_fd = -1, stderr_fd = -1}
 }
 
-prewarm_matches :: proc(pw: ^Daemon_Prewarm, tid, model_id: string, effort: Effort_Level, perm: Perm_Mode, cwd, extra_key: string) -> bool {
+prewarm_matches :: proc(pw: ^Daemon_Prewarm, tid, model_id: string, effort: Effort_Level, perm: Perm_Mode, cwd, extra_key: string, suggest: bool) -> bool {
 	if !pw.active || pw.pid <= 0 || pw.stdin_fd < 0 do return false
-	return pw.tid == tid && pw.model_id == model_id && pw.effort == effort && pw.perm == perm && pw.cwd == cwd && pw.extra_key == extra_key
+	return pw.suggest == suggest && pw.tid == tid && pw.model_id == model_id && pw.effort == effort && pw.perm == perm && pw.cwd == cwd && pw.extra_key == extra_key
 }
 
 daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
@@ -83,7 +84,7 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 	now := diri_now_unix()
 
 	// Already warm for this exact draft and still alive: refresh TTL.
-	if prewarm_matches(&d.prewarm, tid, launch_spec.id, launch_spec.effort, perm, cwd, extra_key) {
+	if prewarm_matches(&d.prewarm, tid, launch_spec.id, launch_spec.effort, perm, cwd, extra_key, d.state.prefs.prompt_suggestions) {
 		ec: i32 = 0
 		if diri_proc_wait_nonblock(d.prewarm.pid, &ec) == 0 {
 			d.prewarm.touched_at = now
@@ -159,6 +160,7 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 		cwd        = strings.clone(cwd),
 		extra_key  = strings.clone(extra_key),
 		acct       = strings.clone(acct),
+		suggest    = d.state.prefs.prompt_suggestions,
 		pid        = pid,
 		stdin_fd   = in_fd,
 		stdout_fd  = out_fd,
@@ -206,7 +208,7 @@ prewarm_tick :: proc(d: ^Daemon) {
 // Hands over the warm process to daemon_launch_thread_turn when it matches this new Claude turn.
 prewarm_take :: proc(d: ^Daemon, tid: string, spec: Model_Spec, perm: Perm_Mode, cwd, extra_key: string) -> (pid, in_fd, out_fd, err_fd: i32, acct: string, out_buf: [dynamic]u8, ok: bool) {
 	pw := &d.prewarm
-	if !prewarm_matches(pw, tid, spec.id, spec.effort, perm, cwd, extra_key) do return -1, -1, -1, -1, "", nil, false
+	if !prewarm_matches(pw, tid, spec.id, spec.effort, perm, cwd, extra_key, d.state.prefs.prompt_suggestions) do return -1, -1, -1, -1, "", nil, false
 	ec: i32 = 0
 	if diri_proc_wait_nonblock(pw.pid, &ec) != 0 {
 		pw.pid = -1
@@ -295,11 +297,13 @@ test_prewarm_matches_and_ttl :: proc(t: ^testing.T) {
 		pid       = 99999,
 		stdin_fd  = 10,
 	}
-	testing.expect(t, prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .High, .Full, "/tmp/repo", "--verbose"))
-	testing.expect(t, !prewarm_matches(&pw, "t-123-c2", "claude-opus-5-5", .High, .Full, "/tmp/repo", "--verbose"))
-	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-sonnet-5-5", .High, .Full, "/tmp/repo", "--verbose"))
-	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .Medium, .Full, "/tmp/repo", "--verbose"))
-	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .High, .Ask, "/tmp/repo", "--verbose"))
-	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .High, .Full, "/tmp/other", "--verbose"))
-	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .High, .Full, "/tmp/repo", ""))
+	testing.expect(t, prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .High, .Full, "/tmp/repo", "--verbose", false))
+	testing.expect(t, !prewarm_matches(&pw, "t-123-c2", "claude-opus-5-5", .High, .Full, "/tmp/repo", "--verbose", false))
+	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-sonnet-5-5", .High, .Full, "/tmp/repo", "--verbose", false))
+	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .Medium, .Full, "/tmp/repo", "--verbose", false))
+	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .High, .Ask, "/tmp/repo", "--verbose", false))
+	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .High, .Full, "/tmp/other", "--verbose", false))
+	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .High, .Full, "/tmp/repo", "", false))
+	// Started before Claude suggestions were switched on or off: its initialize said otherwise.
+	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .High, .Full, "/tmp/repo", "--verbose", true))
 }

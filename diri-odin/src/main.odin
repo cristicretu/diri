@@ -392,6 +392,8 @@ App_State :: struct {
 	onboarding_completed:  bool,
 	start_in_terminal:     bool, // ⌘N opens a terminal instead of a chat (Settings › General, the welcome)
 	auto_resume_turns:     bool, // Settings › General › Resume interrupted sessions (turn_resume.odin)
+	prompt_suggestions:    bool, // Settings › General › Agents › Claude › Suggest next message (prompt_suggestion.odin)
+	codex_suggestions_off: bool, // the same switch for Codex, on by default
 	pending_select_newest: bool, // row_refs.odin
 	pending_newest_known:  [dynamic]string, // sessions there were when it was asked for
 	pending_newest_until:  f64,
@@ -708,6 +710,8 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		start_in_terminal     = app.start_in_terminal,
 		confirm_close         = app.sbc.confirm,
 		auto_resume_turns     = app.auto_resume_turns,
+		prompt_suggestions    = app.prompt_suggestions,
+		codex_suggestions_off = app.codex_suggestions_off,
 		screensaver_off       = g_ss.off,
 		working_mark          = g_mark_pattern,
 		term_font_pt          = g_term_font_pt == TERM_FONT_DEFAULT_PT ? 0 : g_term_font_pt,
@@ -808,6 +812,8 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.start_in_terminal = st.prefs.start_in_terminal
 		app.sbc.confirm = st.prefs.confirm_close
 		app.auto_resume_turns = st.prefs.auto_resume_turns
+		app.prompt_suggestions = st.prefs.prompt_suggestions
+		app.codex_suggestions_off = st.prefs.codex_suggestions_off
 		g_ss.off = st.prefs.screensaver_off
 		term_font_set(st.prefs.term_font_pt) // term_font.odin
 		term_font_set_family(st.prefs.term_font_family)

@@ -179,6 +179,7 @@ Store_Prefs :: struct {
 	preferred_editor:      string,         // explicit preferred editor id (workspace_panel.odin); "" = Automatic
 	screensaver_off:       bool,           // Settings › Appearance › Screensaver turned off (screensaver.odin)
 	prompt_suggestions:    bool,   // Opt-in follow-up predictions for Claude (off by default: adds a full-context turn)
+	codex_suggestions_off: bool,   // Settings › General › Agents › Codex: no thread/sample after a turn (prompt_suggestion.odin)
 	auto_resume_turns:     bool,   // Settings › General › Resume interrupted sessions (turn_resume.odin; default true)
 }
 
@@ -663,7 +664,11 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	if p.start_in_terminal do strings.write_string(sb, ",\"start_in_terminal\":true")
 	if p.confirm_close do strings.write_string(sb, ",\"confirm_close\":true")
 	if p.screensaver_off do strings.write_string(sb, ",\"screensaver_off\":true")
-	if p.prompt_suggestions do strings.write_string(sb, ",\"prompt_suggestions\":true")
+	// Always written: a client's save_prefs leaves a missing key as it was, so "off" must be said.
+	strings.write_string(sb, ",\"prompt_suggestions\":")
+	strings.write_string(sb, p.prompt_suggestions ? "true" : "false")
+	strings.write_string(sb, ",\"codex_suggestions_off\":")
+	strings.write_string(sb, p.codex_suggestions_off ? "true" : "false")
 	strings.write_string(sb, ",\"auto_resume_turns\":")
 	strings.write_string(sb, p.auto_resume_turns ? "true" : "false")
 	if len(p.theme_id) > 0 {
@@ -1026,6 +1031,7 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	p.confirm_close = json_obj_bool(obj, "confirm_close", p.confirm_close)
 	p.screensaver_off = json_obj_bool(obj, "screensaver_off", p.screensaver_off)
 	p.prompt_suggestions = json_obj_bool(obj, "prompt_suggestions", p.prompt_suggestions)
+	p.codex_suggestions_off = json_obj_bool(obj, "codex_suggestions_off", p.codex_suggestions_off)
 	p.auto_resume_turns = json_obj_bool(obj, "auto_resume_turns", p.auto_resume_turns)
 	p.dark_mode = json_obj_bool(obj, "dark_mode", p.dark_mode)
 	p.theme_preset = json_obj_enum(obj, "theme_preset", p.theme_preset)

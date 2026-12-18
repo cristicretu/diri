@@ -355,7 +355,8 @@ test_agent_defaults_and_sched_effort_ui_frames :: proc(t: ^testing.T) {
 			n := int(diri_os_clipboard_get(raw_data(buf[:]), i32(len(buf))))
 			return string(buf[:max(n, 0)]) == want
 		}
-		click(&f, px + pw - ctl_w * 0.5, row_base + 50 + SETTINGS_GENERAL_PITCH * 2 + 17)
+		// Executable path: under Default model, Reasoning effort and Suggest next message (taller by its second line).
+		click(&f, px + pw - ctl_w * 0.5, row_base + 50 + SETTINGS_GENERAL_PITCH * 3 + 4 + 17)
 		press(&f, .A)
 		press(&f, .C)
 		testing.expect(t, clip_is("~/.local/bin/claude"), "⌘C copies the path")
@@ -379,6 +380,19 @@ test_agent_defaults_and_sched_effort_ui_frames :: proc(t: ^testing.T) {
 	g_app.dark_mode = false
 	settle(&f, 10)
 	shot(&f, png, has_png, "02-settings-agents-light")
+	// Suggest next message: Claude switched on, and Codex's block further down.
+	g_app.prompt_suggestions = true
+	defer g_app.prompt_suggestions = false
+	for dark in ([?]bool{true, false}) {
+		g_app.dark_mode = dark
+		g_app.settings_scroll.offset = 0
+		settle(&f, 10)
+		shot(&f, png, has_png, dark ? "03-agents-suggest-dark" : "03-agents-suggest-light")
+		g_app.settings_scroll.offset = 330
+		settle(&f, 30)
+		shot(&f, png, has_png, dark ? "04-agents-codex-dark" : "04-agents-codex-light")
+	}
+	g_app.settings_scroll.offset = 0
 	g_app.dark_mode = true
 	for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
 

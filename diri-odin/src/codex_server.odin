@@ -1254,7 +1254,7 @@ cx_sample_next :: proc(d: ^Daemon, job: ^Daemon_Job, turn: string) -> bool {
 	i := store_find_thread(&d.state, job.thread_id)
 	if i < 0 do return false
 	th := &d.state.threads[i]
-	if !prompt_suggestion_enabled(d, th) do return false
+	if !prompt_suggestion_enabled(d, th, .Codex) do return false
 	if job.msg_idx < 0 || job.msg_idx != len(th.messages)-1 || len(strings.trim_space(th.messages[job.msg_idx].text)) == 0 do return false
 
 	sb := strings.builder_make(context.temp_allocator)
