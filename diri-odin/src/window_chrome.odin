@@ -295,7 +295,11 @@ test_split_button_clears_sidebar_toggle :: proc(t: ^testing.T) {
 			split_reset_weights(&sp)
 			vis: Split_Visual_State
 			split_compute_pane_layout(&sp, &vis, sheet, 36, 96)
-			testing.expect(t, toolbar_pane_right(vis.pane_rects[1], sheet, sb) < sb.x, "the right pane's title stops before the split button")
+			// The right pane's own button is the toolbar's, and its title stops before it.
+			testing.expect_value(t, toolbar_pane_btn_rect(vis.pane_rects[1], sheet, 1200, toggle, cy), sb)
+			testing.expect(t, toolbar_pane_right(vis.pane_rects[1], sb) < sb.x, "the right pane's title stops before the split button")
+			lb := toolbar_pane_btn_rect(vis.pane_rects[0], sheet, 1200, toggle, cy)
+			testing.expectf(t, lb.x + lb.w <= vis.pane_rects[0].x + vis.pane_rects[0].w && lb.y == sb.y, "side %v open %v: the left pane's button %v ends its own header", side, open, lb)
 			// Side-by-side dividers leave the toolbar row whole.
 			testing.expect_value(t, vis.seam_line[0].y, sheet.y + 36)
 		}

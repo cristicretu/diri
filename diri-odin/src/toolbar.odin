@@ -9,7 +9,7 @@ import "core:fmt"
 // The mark is the session's kind, or the working mark while the agent runs. The trail is the
 // breadcrumb (breadcrumb.odin). The activity shows whole or not at all. The branch is a control
 // people can read; it opens the workspace popover (ws_popover.odin). In a split it sits on the
-// focused pane's header, and the split button (Columns) takes the toolbar's right end.
+// focused pane's header, and every pane's header ends in its own split button (Columns).
 // There is no rule under the row: the conversation fades out beneath it once scrolled.
 
 TOOLBAR_MARK_W :: f32(20)
@@ -36,17 +36,43 @@ toolbar_right :: proc(sheet: Rect, width: f32, toggle: Rect) -> f32 {
 	return r
 }
 
-// The split button: the toolbar's right end, only while a split is shown.
+// The split button of the sheet's toolbar row: its right end. A split pane's button is
+// toolbar_pane_btn_rect; the top-right pane's is this one.
 toolbar_split_btn_rect :: proc(sheet: Rect, width: f32, toggle: Rect, cy: f32) -> Rect {
 	r := toolbar_right(sheet, width, toggle)
 	return Rect{r - TOOLBAR_BTN, cy - TOOLBAR_BTN * 0.5, TOOLBAR_BTN, TOOLBAR_BTN}
 }
 
-// Right end of a split pane's header: the top-right pane stops before the split button.
-toolbar_pane_right :: proc(pr, sheet, split_btn: Rect) -> f32 {
+// Each split pane's own split button, at the right end of its header. Panes along the top share the
+// window's row, so they also stay clear of the window's buttons and the sidebar toggle.
+toolbar_pane_btn_rect :: proc(pr, sheet: Rect, width: f32, toggle: Rect, cy: f32) -> Rect {
 	r := pr.x + pr.w - 8
-	if pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do r = min(r, split_btn.x - 4)
-	return r
+	if pr.y <= sheet.y + 0.5 do r = min(r, toolbar_right(sheet, width, toggle))
+	pcy := pr.y + (cy - sheet.y)
+	return Rect{r - TOOLBAR_BTN, pcy - TOOLBAR_BTN * 0.5, TOOLBAR_BTN, TOOLBAR_BTN}
+}
+
+// Right end of a split pane's header: before its split button.
+toolbar_pane_right :: proc(pr, btn: Rect) -> f32 {
+	if btn.w <= 0 do return pr.x + pr.w - 8
+	return btn.x - 4
+}
+
+// The pane whose split button is under the point, or -1.
+split_pane_btn_at :: proc(vis: ^Split_Visual_State, sp: ^Split_Tab, x, y: f32) -> int {
+	for pi in 0 ..< min(sp.pane_count, MAX_SPLIT_PANES) {
+		if r := vis.pane_btn_r[pi]; r.w > 0 && rect_contains(r, x, y) do return pi
+	}
+	return -1
+}
+
+// The pane whose header holds the window row's right end (where the Privacy Mode pill goes).
+toolbar_corner_pane :: proc(sp: ^Split_Tab, vis: ^Split_Visual_State, sheet: Rect) -> int {
+	for pi in 0 ..< min(sp.pane_count, MAX_SPLIT_PANES) {
+		pr := vis.pane_rects[pi]
+		if pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do return pi
+	}
+	return -1
 }
 
 Toolbar_Git :: struct {
@@ -227,18 +253,20 @@ split_focus_toward :: proc(app: ^App_State, si, dx, dy: int) -> bool {
 	return true
 }
 
-// Where the workspace control and the split button sit this frame. In a split the control follows
-// the focused pane's header; call after split_compute_pane_layout.
-toolbar_layout :: proc(app: ^App_State, sheet: Rect, width: f32, toggle: Rect, cy: f32, active_si: int) -> (ws_btn, split_btn: Rect) {
+// Where the workspace control and each pane's split button sit this frame. In a split the control
+// follows the focused pane's header; call after split_compute_pane_layout.
+toolbar_layout :: proc(app: ^App_State, sheet: Rect, width: f32, toggle: Rect, cy: f32, active_si: int) -> (ws_btn: Rect) {
+	vis := &app.split_vis
+	vis.pane_btn_r = {}
 	right := toolbar_right(sheet, width, toggle)
 	max_w := sheet.w * 0.4
 	if active_si >= 0 {
-		split_btn = toolbar_split_btn_rect(sheet, width, toggle, cy)
 		sp := &app.splits[active_si]
+		for pi in 0 ..< min(sp.pane_count, MAX_SPLIT_PANES) do vis.pane_btn_r[pi] = toolbar_pane_btn_rect(vis.pane_rects[pi], sheet, width, toggle, cy)
 		if sp.focused < 0 || sp.focused >= sp.pane_count || sp.panes[sp.focused] < 0 do return
-		pr := app.split_vis.pane_rects[sp.focused]
+		pr := vis.pane_rects[sp.focused]
 		cy := pr.y + (cy - sheet.y)
-		right = toolbar_pane_right(pr, sheet, split_btn)
+		right = toolbar_pane_right(pr, vis.pane_btn_r[sp.focused])
 		max_w = max(0, right - pr.x) * 0.45
 		ws_btn = toolbar_branch_rect(app, right, cy, max_w)
 		return
