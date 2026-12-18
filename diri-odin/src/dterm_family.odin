@@ -24,6 +24,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:sync"
+import "core:testing"
 import "core:time"
 import "core:unicode/utf8"
 
@@ -549,6 +550,51 @@ fam_step :: proc(t: ^Dterm, now: i64) -> (why: string) {
 	return ""
 }
 
+// diri_send_keys: names to the bytes a keyboard sends. Anything else is typed as it is, without
+// control characters. `app_cursor`: the program asked for application cursor keys (DECCKM).
+FAM_KEYS_MAX :: 64
+
+fam_keys_bytes :: proc(keys: []string, app_cursor: bool) -> (out: string, err: string) {
+	if len(keys) == 0 do return "", "no keys"
+	if len(keys) > FAM_KEYS_MAX do return "", fmt.tprintf("at most %d keys at once", FAM_KEYS_MAX)
+	sb := strings.builder_make(context.temp_allocator)
+	arrow :: proc(sb: ^strings.Builder, app: bool, c: u8) {
+		strings.write_string(sb, app ? "\x1bO" : "\x1b[")
+		strings.write_byte(sb, c)
+	}
+	for raw in keys {
+		k := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
+		switch k {
+		case "enter", "return": strings.write_byte(&sb, '\r')
+		case "esc", "escape":   strings.write_byte(&sb, 0x1b)
+		case "tab":             strings.write_byte(&sb, '\t')
+		case "shift-tab", "backtab": strings.write_string(&sb, "\x1b[Z")
+		case "space":           strings.write_byte(&sb, ' ')
+		case "backspace":       strings.write_byte(&sb, 0x7f)
+		case "up":              arrow(&sb, app_cursor, 'A')
+		case "down":            arrow(&sb, app_cursor, 'B')
+		case "right":           arrow(&sb, app_cursor, 'C')
+		case "left":            arrow(&sb, app_cursor, 'D')
+		case "home":            arrow(&sb, app_cursor, 'H')
+		case "end":             arrow(&sb, app_cursor, 'F')
+		case "pageup":          strings.write_string(&sb, "\x1b[5~")
+		case "pagedown":        strings.write_string(&sb, "\x1b[6~")
+		case:
+			if (strings.has_prefix(k, "ctrl-") || strings.has_prefix(k, "ctrl+")) && len(k) == 6 && k[5] >= 'a' && k[5] <= 'z' {
+				strings.write_byte(&sb, k[5] - 'a' + 1)
+				continue
+			}
+			if len(raw) == 0 do return "", "an empty key"
+			if len(raw) > 4000 do return "", "text keys are at most 4000 bytes"
+			for r in raw {
+				if r < ' ' || (r >= 0x7f && r < 0xa0) do return "", fmt.tprintf("%q has a control character; name it instead (enter, esc, ctrl-c, ...)", raw)
+			}
+			strings.write_string(&sb, raw)
+		}
+	}
+	return strings.to_string(sb), ""
+}
+
 // Plain text an agent's prompt can take: no control characters, a bounded length.
 fam_clean_message :: proc(s: string, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(allocator)
@@ -895,6 +941,41 @@ fam_request :: proc(o: json.Object) -> string {
 		strings.write_byte(&sb, '}')
 		return strings.to_string(sb)
 
+	case "term_keys": // diri_send_keys: a keyboard, for prompts a message can't answer
+		t := dterm_int_find(id)
+		if t == nil || t.closed do return fam_err("no such terminal")
+		if !t.running do return fam_err("nothing is running in this terminal")
+		keys := make([dynamic]string, 0, 8, context.temp_allocator)
+		if ka, is_a := o["keys"].(json.Array); is_a {
+			for k in ka do if ks, is_s := k.(json.String); is_s do append(&keys, string(ks))
+		}
+		bytes, err := fam_keys_bytes(keys[:], t.ts.app_cursor_keys)
+		if len(err) > 0 do return fam_err(err)
+		fam_type(t, bytes)
+		now := dterm_now_ms()
+		t.fam.due_ms = now + FAM_EVAL_MS // a closed prompt lets waiting messages go
+		g_dterm.index_dirty = true
+		return fmt.tprintf(`{{"ok":true,"pressed":%d}`, len(keys))
+
+	case "term_unqueue": // diri_unqueue: a sender takes back what hasn't been typed yet
+		t := dterm_int_find(id)
+		if t == nil do return fam_err("no such terminal")
+		from := json_obj_str(o, "from", "")
+		removed, typed := 0, 0
+		for i := len(t.fam.inbox) - 1; i >= 0; i -= 1 {
+			m := &t.fam.inbox[i]
+			if m.from != from do continue
+			if m.pasted { // in the prompt already: Return is all that's left
+				typed += 1
+				continue
+			}
+			fam_msg_destroy(m)
+			ordered_remove(&t.fam.inbox, i)
+			removed += 1
+		}
+		if removed > 0 do g_dterm.index_dirty = true
+		return fmt.tprintf(`{{"ok":true,"removed":%d,"typed":%d}`, removed, typed)
+
 	case "term_drop": // the parent already has the child's reply (it waited for it, or read it)
 		t := dterm_int_find(id)
 		if t == nil do return `{"ok":true}`
@@ -969,4 +1050,20 @@ fam_tail :: proc(t: ^Dterm, max_chars: int) -> string {
 	for cut < len(txt) && !utf8.rune_start(txt[cut]) do cut += 1
 	if nl := strings.index_byte(txt[cut:], '\n'); nl >= 0 && nl < 400 do cut += nl + 1
 	return txt[cut:]
+}
+
+@(test)
+test_fam_keys_bytes :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	b, err := fam_keys_bytes({"1", "enter", "esc", "down", "ctrl-c", "shift-tab", "Yes please"}, false)
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, b, "1\r\x1b\x1b[B\x03\x1b[ZYes please")
+	b, _ = fam_keys_bytes({"up", "Home"}, true) // application cursor keys
+	testing.expect_value(t, b, "\x1bOA\x1bOH")
+	_, err = fam_keys_bytes({"\x1b[A"}, false)
+	testing.expect(t, len(err) > 0, "raw control characters must be named")
+	_, err = fam_keys_bytes({}, false)
+	testing.expect(t, len(err) > 0)
+	_, err = fam_keys_bytes({"ctrl-1"}, false)
+	testing.expect_value(t, err, "") // not a control name: typed as text
 }

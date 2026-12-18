@@ -308,7 +308,7 @@ Fam_Mcp_Term :: struct {
 	busy:              bool,
 }
 
-FAM_MCP_TOOLS_JSON :: `{"name":"diri_set_parent","description":"Nest a session under another in the sidebar, or move it to the top level. Sessions you open are nested already.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"Default: the calling session."},"parent_session_id":{"type":"string","description":"Empty string: top level."}},"required":["parent_session_id"]}}`
+FAM_MCP_TOOLS_JSON :: `{"name":"diri_set_parent","description":"Nest a session under another in the sidebar, or move it to the top level. Sessions you open are nested already.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"Default: the calling session."},"parent_session_id":{"type":"string","description":"Empty string: top level."}},"required":["parent_session_id"]}},{"name":"diri_send_keys","description":"Press keys in a terminal tab, e.g. to answer its prompt.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"keys":{"type":"array","items":{"type":"string"},"description":"enter, esc, up, down, ctrl-c... or text"}},"required":["session_id","keys"]}}`
 
 // Adds the daemon's terminals to a state snapshot, so every tool that looks sessions up finds them.
 // A daemon without the terminal service simply has none.
@@ -399,12 +399,50 @@ fam_mcp_dispatch :: proc(srv: ^Mcp_Server, tool: string, args: json.Object, allo
 		return text, is_error, true
 	}
 	id := strings.trim_space(json_obj_str(args, "session_id", ""))
-	if !term_id_is_terminal(id) do return "", false, false // terminal ids: dterm_new_id
 	fail :: proc(msg: string, allocator: mem.Allocator) -> (string, bool, bool) {
 		return strings.clone(msg, allocator), true, true
 	}
+	if !term_id_is_terminal(id) { // terminal ids: dterm_new_id
+		switch tool {
+		case "diri_send_keys": return fail("diri_send_keys presses keys in terminal tabs (claude, codex, agy, shell...). A chat takes diri_send_message.", allocator)
+		case "diri_send_message":
+			if json_obj_bool(args, "unqueue", false) do return fail("unqueue takes back messages waiting for a terminal tab; a chat's queue is cleared in its own tab.", allocator)
+		}
+		return "", false, false
+	}
 	switch tool {
+	case "diri_send_keys":
+		if id == srv.caller_session_id do return fail("diri_send_keys cannot target the calling session", allocator)
+		keys := make([dynamic]string, 0, 8, context.temp_allocator)
+		#partial switch kv in args["keys"] {
+		case json.Array:
+			for k in kv do if ks, is_s := k.(json.String); is_s do append(&keys, string(ks))
+		case json.String:
+			append(&keys, string(kv))
+		}
+		if len(keys) == 0 do return fail("Missing required argument: keys (e.g. [\"enter\"] or [\"1\"])", allocator)
+		if _, err := fam_keys_bytes(keys[:], false); len(err) > 0 do return fail(err, allocator)
+		x := strings.builder_make(context.temp_allocator)
+		strings.write_string(&x, `,"keys":[`)
+		for k, i in keys {
+			if i > 0 do strings.write_byte(&x, ',')
+			json_write_str(&x, k)
+		}
+		strings.write_byte(&x, ']')
+		o, err := fam_mcp_ask(srv, "term_keys", id, strings.to_string(x))
+		if len(err) > 0 do return fail(err, allocator)
+		return fmt.aprintf(`{{"ok":true,"session_id":"%s","pressed":%d,"note":"Read it with diri_read_session to see what changed."}}`, id, json_obj_int(o, "pressed", len(keys)), allocator = allocator), false, true
+
+	case "diri_unqueue": // diri_send_message with "unqueue"
+		x := strings.builder_make(context.temp_allocator)
+		strings.write_string(&x, `,"from":`)
+		json_write_str(&x, srv.caller_session_id)
+		o, err := fam_mcp_ask(srv, "term_unqueue", id, strings.to_string(x))
+		if len(err) > 0 do return fail(err, allocator)
+		return fmt.aprintf(`{{"ok":true,"session_id":"%s","removed":%d,"typed_already":%d}}`, id, json_obj_int(o, "removed", 0), json_obj_int(o, "typed", 0), allocator = allocator), false, true
+
 	case "diri_send_message", "send_prompt":
+		if json_obj_bool(args, "unqueue", false) do return fam_mcp_dispatch(srv, "diri_unqueue", args, allocator)
 		text := strings.trim_space(json_obj_str(args, "prompt", json_obj_str(args, "text", "")))
 		if len(text) == 0 do return fail("Missing required argument: prompt", allocator)
 		if id == srv.caller_session_id do return fail("diri_send_message cannot target the calling session", allocator)
@@ -431,7 +469,11 @@ fam_mcp_dispatch :: proc(srv: ^Mcp_Server, tool: string, args: json.Object, allo
 		if why := json_obj_str(o, "waiting_for", ""); len(why) > 0 {
 			strings.write_string(&out, `,"waiting_for":`)
 			json_write_str(&out, why)
-			strings.write_string(&out, `,"note":"It is delivered by itself once that changes."`)
+			if strings.contains(why, "prompt is open") {
+				strings.write_string(&out, `,"note":"It is delivered by itself once the prompt closes. To answer the prompt, read it with diri_read_session and press keys with diri_send_keys. To take this message back, diri_send_message with unqueue."`)
+			} else {
+				strings.write_string(&out, `,"note":"It is delivered by itself once that changes. To take it back, diri_send_message with unqueue."`)
+			}
 		}
 		strings.write_byte(&out, '}')
 		return strings.to_string(out), false, true
