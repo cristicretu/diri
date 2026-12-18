@@ -97,6 +97,185 @@ test_agent_commands_disk_scan :: proc(t: ^testing.T) {
 	delete(none)
 }
 
+// Codex plugins: enabled plugins in ~/.codex/config.toml are scanned from
+// ~/.codex/plugins/cache/<marketplace>/<plugin>/<latest-version>/, matching Codex's own
+// skills/list rules (both .codex-plugin and .claude-plugin manifests, numeric semver pick,
+// custom skills dir, nested skills, and <plugin>:<skill> namespacing).
+@(test)
+test_agent_commands_codex_plugins_disk_scan :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	root := act_dir("codex-plugins")
+	defer os.remove_all(root)
+	home := fmt.tprintf("%s/home", root)
+	proj := fmt.tprintf("%s/home/repo", root)
+	_ = os.make_directory_all(fmt.tprintf("%s/.git", proj))
+
+	act_write(fmt.tprintf("%s/.codex/config.toml", home), `
+# Enabled plugins
+plugins."inline@mkt".enabled = true
+
+[plugins."pstack@pstack-claude"]
+enabled = true # inline comment
+
+[plugins."multi@mkt"]
+enabled = true
+
+[plugins.'claude-fmt@mkt']
+enabled = true
+
+[plugins."custom@mkt"]
+enabled = true
+
+[plugins."nomanifest@mkt"]
+enabled = true
+
+[plugins."disabled@pstack-claude"]
+enabled = false
+`)
+
+	// Issue #1461 layout: ~/.codex/plugins/cache/pstack-claude/pstack/1.0.0/skills/poteto-mode/SKILL.md
+	pstack := fmt.tprintf("%s/.codex/plugins/cache/pstack-claude/pstack/1.0.0", home)
+	act_write(fmt.tprintf("%s/.codex-plugin/plugin.json", pstack), `{"name":"pstack","version":"1.0.0","skills":"./skills/"}`)
+	act_write(fmt.tprintf("%s/skills/poteto-mode/SKILL.md", pstack), "---\nname: poteto-mode\ndescription: Stacked PR workflow\n---\n")
+	act_write(fmt.tprintf("%s/skills/fallback-name/SKILL.md", pstack), "---\ndescription: Uses dir name\n---\n")
+
+	// Multiple versions: 1.10.0 beats 1.2.0 and 0.9.0.
+	for ver in ([3]string{"0.9.0", "1.2.0", "1.10.0"}) {
+		mv := fmt.tprintf("%s/.codex/plugins/cache/mkt/multi/%s", home, ver)
+		act_write(fmt.tprintf("%s/.codex-plugin/plugin.json", mv), fmt.tprintf(`{{"name":"multi","version":"%s"}}`, ver))
+		act_write(fmt.tprintf("%s/skills/s1/SKILL.md", mv), fmt.tprintf("---\nname: s1\ndescription: ver %s\n---\n", ver))
+	}
+
+	// Claude-format manifest (.claude-plugin/plugin.json) + nested skill dir + manifest name override.
+	cf := fmt.tprintf("%s/.codex/plugins/cache/mkt/claude-fmt/1.0.0", home)
+	act_write(fmt.tprintf("%s/.claude-plugin/plugin.json", cf), `{"name":"cf-ns","version":"1.0.0"}`)
+	act_write(fmt.tprintf("%s/skills/group/deep/SKILL.md", cf), "---\nname: deep\ndescription: Nested skill\n---\n")
+
+	// Custom skills path + traversal guard.
+	cu := fmt.tprintf("%s/.codex/plugins/cache/mkt/custom/1.0.0", home)
+	act_write(fmt.tprintf("%s/.codex-plugin/plugin.json", cu), `{"name":"custom","version":"1.0.0","skills":["../escape","./my-skills/"]}`)
+	act_write(fmt.tprintf("%s/my-skills/hello/SKILL.md", cu), "---\nname: hello\ndescription: Custom dir\n---\n")
+
+	// Inline dotted key in config.toml.
+	inl := fmt.tprintf("%s/.codex/plugins/cache/mkt/inline/1.0.0", home)
+	act_write(fmt.tprintf("%s/.codex-plugin/plugin.json", inl), `{"name":"inline","version":"1.0.0"}`)
+	act_write(fmt.tprintf("%s/skills/run/SKILL.md", inl), "---\nname: run\ndescription: Inline config\n---\n")
+
+	// Ignored: no manifest, disabled, unlisted.
+	act_write(fmt.tprintf("%s/.codex/plugins/cache/mkt/nomanifest/1.0.0/skills/x/SKILL.md", home), "---\nname: x\n---\n")
+	act_write(fmt.tprintf("%s/.codex/plugins/cache/pstack-claude/disabled/1.0.0/.codex-plugin/plugin.json", home), `{"name":"disabled"}`)
+	act_write(fmt.tprintf("%s/.codex/plugins/cache/pstack-claude/disabled/1.0.0/skills/off/SKILL.md", home), "---\nname: off\n---\n")
+	act_write(fmt.tprintf("%s/.codex/plugins/cache/pstack-claude/unlisted/1.0.0/.codex-plugin/plugin.json", home), `{"name":"unlisted"}`)
+	act_write(fmt.tprintf("%s/.codex/plugins/cache/pstack-claude/unlisted/1.0.0/skills/nope/SKILL.md", home), "---\nname: nope\n---\n")
+
+	cx := cmd_scan_disk_in("codex", proj, home, "", "")
+	defer cmd_items_destroy(&cx)
+
+	if pm := act_find(cx[:], "pstack:poteto-mode"); testing.expect(t, pm != nil, "pstack:poteto-mode found") {
+		testing.expect_value(t, pm.desc, "Stacked PR workflow")
+		testing.expect_value(t, pm.path, fmt.tprintf("%s/skills/poteto-mode/SKILL.md", pstack))
+	}
+	testing.expect(t, act_find(cx[:], "pstack:fallback-name") != nil, "folder name fallback")
+	if m := act_find(cx[:], "multi:s1"); testing.expect(t, m != nil, "multi version found") {
+		testing.expect_value(t, m.desc, "ver 1.10.0")
+	}
+	testing.expect(t, act_find(cx[:], "cf-ns:deep") != nil, ".claude-plugin + nested skill + manifest name")
+	testing.expect(t, act_find(cx[:], "custom:hello") != nil, "custom skills dir")
+	testing.expect(t, act_find(cx[:], "inline:run") != nil, "inline dotted config key")
+	testing.expect(t, act_find(cx[:], "nomanifest:x") == nil, "no manifest ignored")
+	testing.expect(t, act_find(cx[:], "disabled:off") == nil, "disabled plugin ignored")
+	testing.expect(t, act_find(cx[:], "unlisted:nope") == nil, "unlisted plugin ignored")
+}
+
+// Namespaced plugin skills from skills/list, boundary ranking on "/poteto", namespace filtering
+// on "/pstack:", long skill name completion without truncation, and turn skill extraction.
+@(test)
+test_agent_commands_codex_plugin_autocomplete_and_dispatch :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	res, _ := json.parse_string(`{"data":[{"cwd":"/p","errors":[],"skills":[
+		{"name":"prototype-test-tool","description":"Run prototype harness","path":"/u/proto/SKILL.md","scope":"user","enabled":true,"pluginId":null},
+		{"name":"pstack:poteto-mode","description":"Stacked PR workflow","path":"/u/.codex/plugins/cache/pstack-claude/pstack/1.0.0/skills/poteto-mode/SKILL.md","scope":"user","enabled":true,"pluginId":"pstack@pstack-claude"},
+		{"name":"stack-rebase","description":"Rebase stack","path":"/u/.codex/plugins/cache/pstack-claude/pstack/1.0.0/skills/stack-rebase/SKILL.md","scope":"user","enabled":true,"pluginId":"pstack@pstack-claude"},
+		{"name":"openai-templates:artifact-template-investment-committee-memorandum-long","description":"Long template","path":"/u/long/SKILL.md","scope":"user","enabled":true,"pluginId":"openai-templates@openai-curated-remote"}
+	]}]}`, allocator = context.temp_allocator)
+	cx := cmd_from_codex_skills(res.(json.Object))
+	defer cmd_items_destroy(&cx)
+	testing.expect(t, act_find(cx[:], "pstack:poteto-mode") != nil)
+	testing.expect(t, act_find(cx[:], "pstack:stack-rebase") != nil, "unprefixed pluginId skill gets namespaced")
+
+	out: [MENTION_POPUP_MAX]Mention_Candidate
+	n := slash_build_candidates(cx[:], "poteto", out[:])
+	testing.expect(t, n >= 1)
+	testing.expect_value(t, mention_candidate_handle(&out[0]), "/pstack:poteto-mode")
+
+	n = slash_build_candidates(cx[:], "pstack:", out[:])
+	testing.expect_value(t, n, 2)
+	testing.expect_value(t, mention_candidate_handle(&out[0]), "/pstack:poteto-mode")
+	testing.expect_value(t, mention_candidate_handle(&out[1]), "/pstack:stack-rebase")
+
+	// Long >64-byte namespaced plugin skill completes intact without truncation.
+	f: Text_Field
+	_ = field_append_text(&f, "/memorandum", false)
+	st: Mention_Popup_State
+	st.candidate_count = slash_build_candidates(cx[:], "memorandum", st.candidates[:])
+	st.open, st.trigger_end = true, len("/memorandum")
+	testing.expect(t, mention_popup_handle_key(&st, &f, .Tab))
+	testing.expect_value(t, field_str(&f), "/openai-templates:artifact-template-investment-committee-memorandum-long ")
+
+	// Dispatching a Codex message with `/pstack:poteto-mode` extracts the skill and its cache path.
+	cwd := "/diri-test/codex-plugin-dispatch"
+	{
+		context.allocator = runtime.heap_allocator()
+		cached := cmd_from_codex_skills(res.(json.Object))
+		sync.guard(&g_cmd_daemon.mu)
+		_ = cmd_cache_put(&g_cmd_daemon, "codex", cwd, cached, true)
+	}
+	sks := cmd_codex_skills_in("please run /pstack:poteto-mode on this", cwd)
+	testing.expect_value(t, len(sks), 1)
+	if len(sks) == 1 {
+		testing.expect_value(t, sks[0].name, "pstack:poteto-mode")
+		testing.expect_value(t, sks[0].path, "/u/.codex/plugins/cache/pstack-claude/pstack/1.0.0/skills/poteto-mode/SKILL.md")
+	}
+}
+
+// Enabling a Codex plugin in config.toml after an earlier turn invalidates the cached Codex list.
+@(test)
+test_agent_commands_codex_config_mtime_invalidation :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	root := act_dir("codex-mtime")
+	defer os.remove_all(root)
+	ch := fmt.tprintf("%s/codex", root)
+	cwd := fmt.tprintf("%s/repo", root)
+	_ = os.make_directory_all(fmt.tprintf("%s/.git", cwd))
+	prev := strings.clone(os.get_env("CODEX_HOME", context.temp_allocator), context.temp_allocator)
+	_ = os.set_env("CODEX_HOME", ch)
+	defer {
+		if len(prev) > 0 do _ = os.set_env("CODEX_HOME", prev)
+		else do _ = os.unset_env("CODEX_HOME")
+	}
+
+	// Simulate an earlier Codex turn cached before the plugin was enabled.
+	{
+		context.allocator = runtime.heap_allocator()
+		sync.guard(&g_cmd_daemon.mu)
+		e := cmd_cache_put(&g_cmd_daemon, "codex", cwd, make([dynamic]Agent_Command), true)
+		e.at_ms = live_now_ms() - CMD_DISK_TTL_MS - 1000
+		e.config_mtime_ns = 0
+	}
+
+	// Now install and enable pstack in config.toml.
+	pstack := fmt.tprintf("%s/plugins/cache/pstack-claude/pstack/1.0.0", ch)
+	act_write(fmt.tprintf("%s/config.toml", ch), "[plugins.\"pstack@pstack-claude\"]\nenabled = true\n")
+	act_write(fmt.tprintf("%s/.codex-plugin/plugin.json", pstack), `{"name":"pstack","version":"1.0.0","skills":"./skills/"}`)
+	act_write(fmt.tprintf("%s/skills/poteto-mode/SKILL.md", pstack), "---\nname: poteto-mode\ndescription: Stacked PR workflow\n---\n")
+
+	sync.guard(&g_cmd_daemon.mu)
+	e := cmd_daemon_list("codex", cwd)
+	testing.expect(t, e != nil && act_find(e.items[:], "pstack:poteto-mode") != nil, "rescan picks up newly enabled plugin")
+}
+
 CMD_TEST_CLAUDE_COMMANDS :: `[{"name":"hello","description":"Say hello (project)","argumentHint":"","descriptionEnding":" (project)"},{"name":"compact","description":"Free up context by summarizing the conversation so far","argumentHint":"<optional custom summarization instructions>","builtin":true},{"name":"model","description":"Set the AI model for Claude Code","builtin":true},{"name":"code-review","description":"Review the current diff, or a PR, for bugs, at length","menuDescription":"Review the current diff or a PR for bugs","builtin":true},{"name":"doctor","description":"Health-check","builtin":true},{"name":"__remote-workflow","description":"internal","builtin":true},{"name":"agents","description":"(removed) Ask Claude","builtin":true}]`
 CMD_TEST_CLAUDE_INIT :: `{"type":"system","subtype":"init","session_id":"s","slash_commands":["hello","compact","model","code-review","doctor"],"terminal_slash_commands":["doctor","color"],"skills":["hello","code-review"]}`
 
@@ -423,6 +602,71 @@ test_slash_menu_png :: proc(t: ^testing.T) {
 			bg := th.surfaces[0]
 			bg[3] = 1
 			path := fmt.tprintf("%s/slash-%s-%s.png", SLASH_PNG_OUT, s.name, dark ? "dark" : "light")
+			testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, W, H, &bg[0]), path)
+		}
+	}
+}
+
+@(test)
+test_slash_menu_codex_plugins_png :: proc(t: ^testing.T) {
+	when SLASH_PNG_OUT == "" do return
+	defer free_all(context.temp_allocator)
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	W, H :: f32(720), f32(420)
+	testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless")
+	os.make_directory(SLASH_PNG_OUT)
+
+	root := act_dir("codex-png")
+	defer os.remove_all(root)
+	home := fmt.tprintf("%s/home", root)
+	proj := fmt.tprintf("%s/home/repo", root)
+	_ = os.make_directory_all(fmt.tprintf("%s/.git", proj))
+	act_write(fmt.tprintf("%s/.codex/skills/code-review/SKILL.md", proj), "---\nname: code-review\ndescription: Review the current diff for bugs\n---\n")
+	act_write(fmt.tprintf("%s/.codex/skills/prototype-test-tool/SKILL.md", home), "---\nname: prototype-test-tool\ndescription: Run prototype test harness\n---\n")
+	act_write(fmt.tprintf("%s/.codex/skills/.system/skill-creator/SKILL.md", home), "---\nname: skill-creator\ndescription: Create or update a skill\n---\n")
+	act_write(fmt.tprintf("%s/.codex/config.toml", home), "[plugins.\"pstack@pstack-claude\"]\nenabled = true\n\n[plugins.\"incident-io@incident-io-skills\"]\nenabled = true\n")
+	act_write(fmt.tprintf("%s/.codex/plugins/cache/pstack-claude/pstack/1.0.0/.codex-plugin/plugin.json", home), `{"name":"pstack","version":"1.0.0","skills":"./skills/"}`)
+	act_write(fmt.tprintf("%s/.codex/plugins/cache/pstack-claude/pstack/1.0.0/skills/poteto-mode/SKILL.md", home), "---\nname: poteto-mode\ndescription: Stacked PR workflow mode for pstack\n---\n")
+	act_write(fmt.tprintf("%s/.codex/plugins/cache/pstack-claude/pstack/1.0.0/skills/stack-rebase/SKILL.md", home), "---\nname: stack-rebase\ndescription: Rebase the current pstack branch stack\n---\n")
+	act_write(fmt.tprintf("%s/.codex/plugins/cache/incident-io-skills/incident-io/1.20261217.1082/.codex-plugin/plugin.json", home), `{"name":"incident-io","version":"1.20261217.1082","skills":"./skills/"}`)
+	act_write(fmt.tprintf("%s/.codex/plugins/cache/incident-io-skills/incident-io/1.20261217.1082/skills/postmortem/SKILL.md", home), "---\nname: postmortem\ndescription: Draft an incident postmortem from timeline\n---\n")
+
+	items := cmd_scan_disk_in("codex", proj, home, "", "")
+	defer cmd_items_destroy(&items)
+	app := &g_app
+	spec := model_spec_by_id("codex")
+	Shot :: struct {name, draft: string}
+	shots := [?]Shot{{"codex-open", "/"}, {"codex-poteto", "/poteto"}, {"codex-pstack", "/pstack:"}}
+	for s in shots {
+		for dark in ([2]bool{true, false}) {
+			qcap: i32
+			quads := diri_os_headless_quad_buf(&qcap)
+			dl := Draw_List{quads = quads, cap = qcap}
+			th := theme_build(.Neutral, dark, false)
+			draw_rect(&dl, Rect{0, 0, W, H}, th.surfaces[0], 0)
+			field_clear(&app.composer_field)
+			_ = field_append_text(&app.composer_field, s.draft, true)
+			r := Rect{40, H - 110, W - 80, 72}
+			ime: [4]f32
+			_, _, _, _ = draw_ff_input_message(&dl, r, &app.composer_field, "", "Codex", spec.logo_id, false, true, false, 1, &th, .Default, -1, -1, false, &ime, nil, nil, &app.voice, &app.composer_voice_hit, .Queue, 0, &app.composer_followup_hit, false)
+			st: Mention_Popup_State
+			q, _, _ := slash_query_at_cursor(s.draft, len(s.draft))
+			st.candidate_count = slash_build_candidates(items[:], q, st.candidates[:])
+			if st.candidate_count > 0 {
+				st.open = true
+				st.open_sp.value = 1
+				warm := make([]Quad, 4096, context.temp_allocator)
+				for _ in 0 ..< 40 {
+					wdl := Draw_List{quads = raw_data(warm), cap = i32(len(warm))}
+					_, _ = draw_mention_autocomplete_popup(&wdl, &st, r, &th, -1, -1, 0.05)
+				}
+				_, _ = draw_mention_autocomplete_popup(&dl, &st, r, &th, -1, -1, 0.05)
+			}
+			field_clear(&app.composer_field)
+			bg := th.surfaces[0]
+			bg[3] = 1
+			path := fmt.tprintf("%s/%s-%s.png", SLASH_PNG_OUT, s.name, dark ? "dark" : "light")
 			testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, W, H, &bg[0]), path)
 		}
 	}

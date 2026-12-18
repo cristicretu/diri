@@ -230,7 +230,8 @@ def handle(m):
     elif method == "skills/list":
         cwd = (p.get("cwds") or ["/tmp"])[0]
         send({"id": mid, "result": {"data": [{"cwd": cwd, "errors": [], "skills": [
-            {"name": "tidy", "description": "Tidy up imports", "path": cwd + "/.codex/skills/tidy/SKILL.md", "scope": "repo", "enabled": True}]}]}})
+            {"name": "tidy", "description": "Tidy up imports", "path": cwd + "/.codex/skills/tidy/SKILL.md", "scope": "repo", "enabled": True},
+            {"name": "pstack:poteto-mode", "description": "Stacked PR workflow", "path": cwd + "/.codex/plugins/cache/pstack-claude/pstack/1.0.0/skills/poteto-mode/SKILL.md", "scope": "user", "enabled": True, "pluginId": "pstack@pstack-claude"}]}]}})
     elif method == "thread/sample":
         assert p["threadId"] == state["thread"] and p["expectedTurnId"] == turn_id()
         assert p["effort"] == "low" and p["prompt"]
