@@ -5,11 +5,10 @@ package main
 // answers pings, and garbage-collects helper builds no live holder references. It keeps no
 // session state of its own: when ssh drops, serve exits and the holders keep running.
 
-import "core:c"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 import rp "../rproto"
 
 Conn :: struct {
@@ -29,7 +28,7 @@ Serve :: struct {
 
 serve_flush :: proc(s: ^Serve) -> bool {
 	if len(s.out) == 0 do return true
-	ok := write_all(1, s.out[:])
+	ok := write_all(stdout_fd(), s.out[:])
 	clear(&s.out)
 	return ok
 }
@@ -131,66 +130,6 @@ serve_list :: proc(s: ^Serve) {
 	rp.end(w, st)
 }
 
-// `$SHELL -l -c env` on the host, 3 s budget; noisy rc output is dropped by the KEY= filter.
-capture_login_env :: proc(s: ^Serve) {
-	s.env_done = true
-	shell := getenv("SHELL")
-	if len(shell) == 0 do shell = "/bin/sh"
-	p: [2]posix.FD
-	if posix.pipe(&p) != .OK do return
-	cshell := strings.clone_to_cstring(shell, context.temp_allocator)
-	argv := []cstring{cshell, "-l", "-c", "env", nil}
-	pid := posix.fork()
-	if pid == 0 {
-		dn := posix.open("/dev/null", {.RDWR})
-		posix.dup2(dn, 0)
-		posix.dup2(p[1], 1)
-		posix.dup2(dn, 2)
-		posix.close(p[0])
-		posix.setsid()
-		posix.execv(cshell, raw_data(argv))
-		posix._exit(127)
-	}
-	posix.close(p[1])
-	if pid < 0 {
-		posix.close(p[0])
-		return
-	}
-	data := make([dynamic]u8, context.temp_allocator)
-	buf: [8192]u8
-	deadline := 30 // x 100 ms
-	for deadline > 0 {
-		pfd := posix.pollfd{fd = p[0], events = {.IN}}
-		r := posix.poll(&pfd, 1, 100)
-		if r == 0 {
-			deadline -= 1
-			continue
-		}
-		n := posix.read(p[0], &buf[0], len(buf))
-		if n <= 0 do break
-		append(&data, ..buf[:n])
-	}
-	posix.close(p[0])
-	if deadline <= 0 do posix.kill(pid, .SIGKILL)
-	st: c.int
-	posix.waitpid(pid, &st, {})
-	rest := string(data[:])
-	for line in strings.split_lines_iterator(&rest) {
-		eq := strings.index_byte(line, '=')
-		if eq <= 0 do continue
-		valid := true
-		for ch, i in transmute([]u8)line[:eq] {
-			if !(ch == '_' || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (i > 0 && ch >= '0' && ch <= '9')) {
-				valid = false
-				break
-			}
-		}
-		k := line[:eq]
-		if !valid || k == "_" || k == "SHLVL" || k == "PWD" || k == "OLDPWD" do continue
-		append(&s.login_env, strings.clone(line))
-	}
-}
-
 // Login env + the client's overrides (TERM, COLORTERM, ...); later keys win.
 merge_env :: proc(base, over: []string) -> []string {
 	out := make([dynamic]string, context.temp_allocator)
@@ -200,7 +139,7 @@ merge_env :: proc(base, over: []string) -> []string {
 	}
 	for b in base {
 		overridden := false
-		for o in over do if key(o) == key(b) { overridden = true; break }
+		for o in over do if env_same(key(o), key(b)) { overridden = true; break }
 		if !overridden do append(&out, b)
 	}
 	for o in over do append(&out, o)
@@ -247,40 +186,7 @@ serve_spawn :: proc(s: ^Serve, sp: rp.Spawn_Req) {
 	frame := make([dynamic]u8, context.temp_allocator)
 	rp.write_spawn(&frame, full)
 
-	inp, outp: [2]posix.FD
-	if posix.pipe(&inp) != .OK || posix.pipe(&outp) != .OK {
-		serve_spawned(s, sp.req, sp.sid, "pipe")
-		return
-	}
-	cself := strings.clone_to_cstring(s.self, context.temp_allocator)
-	argv := []cstring{cself, "holder", nil}
-	pid := posix.fork()
-	if pid == 0 {
-		posix.dup2(inp[0], 0)
-		posix.dup2(outp[1], 1)
-		posix.close(inp[1])
-		posix.close(outp[0])
-		posix.execv(cself, raw_data(argv))
-		posix._exit(127)
-	}
-	posix.close(inp[0])
-	posix.close(outp[1])
-	write_all(inp[1], frame[:])
-	posix.close(inp[1])
-	line := make([dynamic]u8, context.temp_allocator)
-	buf: [256]u8
-	for tries := 0; tries < 50; tries += 1 {
-		pfd := posix.pollfd{fd = outp[0], events = {.IN}}
-		if posix.poll(&pfd, 1, 100) == 0 do continue
-		n := posix.read(outp[0], &buf[0], len(buf))
-		if n <= 0 do break
-		append(&line, ..buf[:n])
-		if strings.index_byte(string(line[:]), '\n') >= 0 do break
-	}
-	posix.close(outp[0])
-	st: c.int
-	if pid > 0 do posix.waitpid(pid, &st, {})
-	l := strings.trim_space(string(line[:]))
+	l := serve_start_holder(s, sp.sid, frame[:])
 	if strings.has_prefix(l, "ok") {
 		serve_spawned(s, sp.req, sp.sid, "")
 	} else {
@@ -349,7 +255,7 @@ repo_branch :: proc(dir: string) -> string {
 	if data, err := os.read_entire_file_from_path(gd, context.temp_allocator); err == nil {
 		if t := strings.trim_space(string(data)); strings.has_prefix(t, "gitdir: ") {
 			gd = t[8:]
-			if !strings.has_prefix(gd, "/") do gd = strings.concatenate({dir, "/", gd}, context.temp_allocator)
+			if !rp.is_abs(gd) do gd = strings.concatenate({dir, "/", gd}, context.temp_allocator)
 		}
 	}
 	head, err := os.read_entire_file_from_path(strings.concatenate({gd, "/HEAD"}, context.temp_allocator), context.temp_allocator)
@@ -383,7 +289,7 @@ find_repo :: proc(key: string) -> string {
 			visited += 1
 			if fi.type != .Directory || len(fi.name) == 0 || fi.name[0] == '.' do continue
 			switch fi.name {
-			case "node_modules", "target", "build", "dist", "go", "snap", "Library":
+			case "node_modules", "target", "build", "dist", "go", "snap", "Library", "AppData":
 				continue
 			}
 			append(&queue, Dir{strings.concatenate({d.path, "/", fi.name}, context.temp_allocator), d.depth + 1})
@@ -504,23 +410,23 @@ gc_builds :: proc() {
 	PREFIX :: "diri-odin-host-"
 	for fi in fis {
 		if !strings.has_prefix(fi.name, PREFIX) do continue
-		b := fi.name[len(PREFIX):]
+		b := strings.trim_suffix(fi.name[len(PREFIX):], EXE)
 		if !rp.valid_build(b) || b in live do continue
 		posix.unlink(strings.clone_to_cstring(strings.concatenate({bin, "/", fi.name}, context.temp_allocator), context.temp_allocator))
 	}
 }
 
 serve_main :: proc() -> int {
-	posix.signal(.SIGPIPE, auto_cast posix.SIG_IGN)
-	posix.umask(posix.S_IRWXG + posix.S_IRWXO)
-	s := Serve{self = os.args[0]}
+	proc_setup()
+	in_fd := stdin_fd()
+	s := Serve{self = self_path(os.args[0])}
 	inq: rp.Queue
 	buf: [64 * 1024]u8
 	greeted := false
 	for {
 		free_all(context.temp_allocator)
 		pfds := make([]posix.pollfd, 1 + len(s.conns), context.temp_allocator)
-		pfds[0] = {fd = 0, events = {.IN}}
+		pfds[0] = {fd = in_fd, events = {.IN}}
 		for c, i in s.conns do pfds[1 + i] = {fd = c.fd, events = {.IN}}
 		if posix.poll(raw_data(pfds), posix.nfds_t(len(pfds)), -1) < 0 {
 			if posix.errno() == .EINTR do continue
@@ -547,7 +453,7 @@ serve_main :: proc() -> int {
 			}
 		}
 		if pfds[0].revents != {} {
-			n := posix.read(0, &buf[0], len(buf))
+			n := posix.read(in_fd, &buf[0], len(buf))
 			if n <= 0 {
 				if n < 0 && posix.errno() == .EINTR do continue
 				return 0 // ssh closed: holders keep running
@@ -574,7 +480,7 @@ serve_main :: proc() -> int {
 					rp.put_u16(w, rp.MAJOR)
 					rp.put_u16(w, rp.MINOR)
 					rp.put_str(w, BUILD_ID)
-					rp.put_str(w, ODIN_OS == .Linux ? "linux" : "darwin")
+					rp.put_str(w, HOST_OS)
 					rp.put_str(w, ODIN_ARCH == .amd64 ? "amd64" : "arm64")
 					rp.put_str(w, home_dir())
 					rp.end(w, st2)

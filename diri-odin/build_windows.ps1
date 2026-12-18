@@ -32,7 +32,7 @@ $flags = @("--target=x86_64-pc-windows-msvc", "-O2", "-Wall", "-Wextra", "-Wno-u
     "-Dstrdup=_strdup", "-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_WARNINGS", "-I$out", "-I$stb", "-include", "$out\diri_build.h")
 if ($Trace) { $flags += @("-g", "-gcodeview", "-DDIRI_CRASH_TRACE") }
 $objs = @()
-foreach ($f in "plat\plat_common.c", "plat\plat_icons.c", "plat\plat_events.c", "plat\plat_stubs.c", "plat\plat_win32.c", "plat\posix_win32.c", "plat\plat_text_dw.cpp", "plat\plat_d3d.cpp", "daemon_win32.c") {
+foreach ($f in "plat\plat_common.c", "plat\plat_icons.c", "plat\plat_events.c", "plat\plat_stubs.c", "plat\plat_win32.c", "plat\posix_win32.c", "plat\term_win32.c", "plat\plat_text_dw.cpp", "plat\plat_d3d.cpp", "daemon_win32.c") {
     $o = "$out\$([IO.Path]::GetFileNameWithoutExtension($f)).obj"
     $std = if ($f.EndsWith(".cpp")) { "-std=c++17" } else { "-std=gnu11" }
     Run $clang @flags $std -c "src\$f" -o $o

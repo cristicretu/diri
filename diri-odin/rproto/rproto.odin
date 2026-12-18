@@ -374,6 +374,12 @@ valid_sid :: proc(s: string) -> bool {
 	return true
 }
 
+// "/home/me", and on a Windows machine "C:/Users/me".
+is_abs :: proc(p: string) -> bool {
+	if strings.has_prefix(p, "/") do return true
+	return len(p) >= 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '/' || p[2] == '\\')
+}
+
 // Build ids are interpolated into the bootstrap script and file names: lowercase hex only.
 valid_build :: proc(s: string) -> bool {
 	if len(s) < 8 || len(s) > 64 do return false
@@ -457,11 +463,11 @@ repo_origin_for_dir :: proc(dir: string, allocator := context.allocator) -> stri
 			s := strings.trim_space(string(data))
 			if strings.has_prefix(s, "gitdir:") {
 				gd := strings.trim_space(s[7:])
-				if len(gd) > 0 && gd[0] != '/' do gd = strings.concatenate({d, "/", gd}, context.temp_allocator)
+				if len(gd) > 0 && !is_abs(gd) do gd = strings.concatenate({d, "/", gd}, context.temp_allocator)
 				// .../.git/worktrees/<name> -> commondir
 				if cd, e2 := os.read_entire_file_from_path(strings.concatenate({gd, "/commondir"}, context.temp_allocator), context.temp_allocator); e2 == nil {
 					c := strings.trim_space(string(cd))
-					if len(c) > 0 && c[0] != '/' do c = strings.concatenate({gd, "/", c}, context.temp_allocator)
+					if len(c) > 0 && !is_abs(c) do c = strings.concatenate({gd, "/", c}, context.temp_allocator)
 					return origin_from_git_dir(c, allocator)
 				}
 				return origin_from_git_dir(gd, allocator)

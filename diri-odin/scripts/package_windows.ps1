@@ -34,7 +34,7 @@ if ($Step -ne "assemble") {
     Copy-Item build\windows\diri-odin.exe $payload
     $manifest = Join-Path $HostDir "manifest.tsv"
     $lines = @(Get-Content $manifest | Where-Object { $_ })
-    foreach ($p in "linux-amd64", "linux-arm64") {
+    foreach ($p in "linux-amd64", "linux-arm64", "windows-amd64") {
         if (-not ($lines | Where-Object { $_.StartsWith("$p`t") })) { throw "no $p host helper in $manifest" }
     }
     foreach ($line in $lines) {

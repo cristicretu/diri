@@ -41,7 +41,7 @@ if [[ -z "${SKIP_BUILD:-}" ]]; then
     host/build.sh
 fi
 [[ -x build/linux/diri-odin && -f build/host/manifest.tsv ]] || { echo "error: no build to package" >&2; exit 1; }
-for p in linux-amd64 linux-arm64; do
+for p in linux-amd64 linux-arm64 windows-amd64; do
     grep -q "^${p}	" build/host/manifest.tsv || { echo "error: no ${p} host helper" >&2; exit 1; }
 done
 

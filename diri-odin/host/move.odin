@@ -12,16 +12,17 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:time"
 import mv "../move"
 
 @(private = "file")
 read_stdin :: proc() -> []u8 {
 	data := make([dynamic]u8)
+	fd := stdin_fd()
 	buf: [64 * 1024]u8
 	for {
-		n := posix.read(0, &buf[0], len(buf))
+		n := posix.read(fd, &buf[0], len(buf))
 		if n < 0 && posix.errno() == .EINTR do continue
 		if n <= 0 do break
 		append(&data, ..buf[:n])
@@ -33,11 +34,15 @@ read_stdin :: proc() -> []u8 {
 @(private = "file")
 say :: proc(line: string) {
 	l := strings.concatenate({line, "\n"}, context.temp_allocator)
-	write_all(1, transmute([]u8)l)
+	write_all(stdout_fd(), transmute([]u8)l)
 }
 
 move_in_main :: proc() -> int {
-	posix.umask(posix.S_IRWXG + posix.S_IRWXO)
+	when ODIN_OS == .Windows {
+		say("DIRI-MOVE-ERR Sessions can't be moved to or from a Windows machine yet")
+		return 0
+	}
+	private_files()
 	data := read_stdin()
 	req, has_req, p, has_pack, ok := mv.decode(data)
 	if !ok || !has_req || !has_pack {
@@ -55,6 +60,10 @@ move_in_main :: proc() -> int {
 }
 
 move_out_main :: proc() -> int {
+	when ODIN_OS == .Windows {
+		say("DIRI-MOVE-ERR Sessions can't be moved to or from a Windows machine yet")
+		return 0
+	}
 	data := read_stdin()
 	req, has_req, _, _, ok := mv.decode(data)
 	if !ok || !has_req || (len(req.cwd) == 0 && len(req.origin) == 0) {
@@ -73,7 +82,7 @@ move_out_main :: proc() -> int {
 	conv := req.conv
 	if req.wait_pid && req.pid > 1 {
 		for _ in 0 ..< 100 { // up to 10 s for the agent to write its last line and exit
-			if posix.kill(posix.pid_t(req.pid), .NONE) != .OK do break
+			if !pid_alive(req.pid) do break
 			time.sleep(100 * time.Millisecond)
 		}
 	} else if live := live_conv(req.agent, req.pid, home); len(live) > 0 {
@@ -87,7 +96,7 @@ move_out_main :: proc() -> int {
 	out := make([dynamic]u8)
 	append(&out, "DIRI-PACK\n")
 	mv.encode(&out, nil, &p)
-	write_all(1, out[:])
+	write_all(stdout_fd(), out[:])
 	return 0
 }
 

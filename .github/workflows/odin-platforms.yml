@@ -270,6 +270,53 @@ jobs:
         env:
           PYTHONUTF8: "1"
 
+  # The helper for remote hosts, as releases build it, then driven on each system it runs on.
+  host:
+    needs: changes
+    if: needs.changes.outputs.odin == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: diri-odin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/odin
+      - name: Tools
+        run: |
+          curl -fsSL --retry 3 -o /tmp/zig.txz https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz
+          echo "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026  /tmp/zig.txz" | sha256sum -c
+          sudo mkdir -p /opt/zig && sudo tar xJf /tmp/zig.txz -C /opt/zig --strip-components=1
+          echo /opt/zig >> "$GITHUB_PATH"
+      - name: Build
+        run: host/build.sh && cat build/host/manifest.tsv
+      - name: Drive it
+        run: timeout 300 python3 scripts/host_helper_e2e.py build/host/diri-odin-host-linux-amd64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: host-helpers
+          path: diri-odin/build/host
+          if-no-files-found: error
+
+  host-windows:
+    needs: host
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: diri-odin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: host-helpers
+          path: diri-odin/build/host
+      - name: Drive it
+        timeout-minutes: 10
+        run: python scripts/host_helper_e2e.py build/host/diri-odin-host-windows-amd64.exe
+        env:
+          PYTHONUTF8: "1"
+
   cua-windows:
     needs: changes
     if: needs.changes.outputs.odin == 'true'

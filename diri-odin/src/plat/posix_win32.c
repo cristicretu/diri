@@ -799,7 +799,7 @@ int32_t win_start(const WinStart *s) {
     PROCESS_INFORMATION pi = {0};
     wchar_t *cwd = s->cwd && s->cwd[0] ? win_wide_path(s->cwd) : NULL;
     bool ok = CreateProcessW(exe, line.p, NULL, NULL, !s->pty && given_n, flags, block.p, cwd, &si.StartupInfo, &pi);
-    if (!ok && s->detached) ok = CreateProcessW(exe, line.p, NULL, NULL, given_n > 0, flags & ~(DWORD)CREATE_BREAKAWAY_FROM_JOB, block.p, cwd, &si.StartupInfo, &pi);
+    if (!ok && s->detached && !s->must_leave_job) ok = CreateProcessW(exe, line.p, NULL, NULL, given_n > 0, flags & ~(DWORD)CREATE_BREAKAWAY_FROM_JOB, block.p, cwd, &si.StartupInfo, &pi);
     if (!ok) file_fail();
     free(cwd);
     DeleteProcThreadAttributeList(si.lpAttributeList);
