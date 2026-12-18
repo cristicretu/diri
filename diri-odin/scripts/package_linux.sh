@@ -29,10 +29,11 @@ OUT=dist/linux
 WORK="build/package-linux"
 
 # AppImage's runtime: the ELF that mounts the image and starts AppRun. Pinned by checksum.
-RUNTIME_TAG=20251108
+# Override with RUNTIME_TAG / RUNTIME_SHA when a newer type2-runtime is released.
+RUNTIME_TAG="${RUNTIME_TAG:-20251108}"
 case "${ARCH}" in
-    x86_64) RUNTIME_SHA=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
-    aarch64) RUNTIME_SHA=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
+    x86_64) RUNTIME_SHA="${RUNTIME_SHA:-2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d}" ;;
+    aarch64) RUNTIME_SHA="${RUNTIME_SHA:-00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444}" ;;
 esac
 
 if [[ -z "${SKIP_BUILD:-}" ]]; then
