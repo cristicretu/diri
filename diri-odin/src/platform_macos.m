@@ -423,6 +423,7 @@ static FontRef font_get(float size_pt, int32_t style) {
 }
 
 static uint32_t g_atlas_gen = 1;
+static uint32_t g_img_gen = 1;
 static _Atomic uint32_t g_shape_pool_used = 0;
 static _Atomic uint32_t g_shape_pool_gen = 1;
 
@@ -1079,6 +1080,7 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
                                  mipmapLevel:0
                                    withBytes:rgba_bytes
                                  bytesPerRow:(NSUInteger)(px_w * 4)];
+                    g_img_gen++;
                 }
 
                 // Negative u0 sentinel (`< -0.5f`) flags full-color RGBA emoji in `g_img_tex` without ABI changes!
@@ -2485,9 +2487,10 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
     // main swapchain stays single-pass and framebufferOnly = YES.
     int32_t blur_n = 0;
     if (quad_count > 0 && diri_cblur_count() > 0) {
+        uint64_t blur_tex_gen = vtex ? 0ULL : ((((uint64_t)g_atlas_gen << 32) | (uint64_t)g_atlas_count) ^ ((uint64_t)g_img_gen << 17) ^ 1ULL);
         if (diri_cblur_encode_prepasses(cb, g_device, g_pipeline, quad_buf,
                                         g_atlas_tex, g_sampler, img_tex, g_img_sampler,
-                                        snap_tex, vid_tex, zoom_tex, zoom_samp, sc)) {
+                                        snap_tex, vid_tex, zoom_tex, zoom_samp, sc, blur_tex_gen)) {
             blur_n = diri_cblur_count();
         }
     }
@@ -3112,7 +3115,14 @@ static void perform_titlebar_double_click(NSWindow *win) {
     double t0 = now_ms();
     DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods, .phase = phase };
     [self pushEvent:ev];
-    [self renderNow:t0];
+    // Held shortcut auto-repeats (e.g. holding ⌘T for the radial menu) must ride the display link
+    // rather than calling synchronous renderNow: off-vsync, which contends for the 2-slot Metal
+    // drawable queue and triggers _drain frame drops while moving the pointer.
+    if ((phase & DIRI_KEY_PHASE_REPEAT) != 0) {
+        [self requestInputFrame];
+    } else {
+        [self renderNow:t0];
+    }
 }
 
 // DIRI_KEY_PHASE_* for a key down: held when a real key is behind it (its key up follows), repeat
@@ -3431,7 +3441,11 @@ static bool ime_should_forward_key(
             }
         }
     }
-    [self renderNow:t0];
+    if (e.isARepeat && has_cmd_or_ctrl) {
+        [self requestInputFrame];
+    } else {
+        [self renderNow:t0];
+    }
 }
 
 // ── NSTextInputClient (Native macOS IME for Chinese Pinyin, Korean, Japanese & dead keys) ──
@@ -4802,6 +4816,7 @@ void diri_os_snapshot_upload(int32_t owner, CGImageRef img) {
         [tex replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:rgba bytesPerRow:w * 4];
         g_snap_tex = tex;
         g_snap_owner = owner;
+        g_img_gen++;
     }
     free(rgba);
 }
@@ -5751,7 +5766,6 @@ static DecodedImage decode_image(NSData *data) {
 }
 
 // Main thread: puts a decoded image (or an SVG's data) in the atlas and takes its pixels.
-static uint32_t g_img_gen = 0;
 uint32_t diri_os_image_gen(void) { return g_img_gen; } // changes whenever an image finishes loading
 
 static void upload_decoded_image_to_slot(int slot_idx, NSData *svg, DecodedImage im) {
@@ -6156,6 +6170,7 @@ int32_t diri_os_image_show_frame(const char *path, int32_t idx) {
                          mipmapLevel:0
                            withBytes:rgba
                          bytesPerRow:(NSUInteger)pw * 4];
+            g_img_gen++;
             now->shown = idx;
         }
         free(rgba);
@@ -6241,6 +6256,7 @@ int32_t diri_os_image_update_rgba(
                  mipmapLevel:0
                    withBytes:rgba
                  bytesPerRow:(NSUInteger)w * 4];
+    g_img_gen++;
     g_img_cache[slot].nat_w = (float)w;
     g_img_cache[slot].nat_h = (float)h;
     g_img_cache[slot].state = 2;
@@ -7023,13 +7039,16 @@ void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn f
             }
             return e;
         }];
-        // Ctrl modifier release, for committing the Ctrl+Tab MRU session switcher (mru_switcher.odin).
+        // Modifier release: Ctrl commits the Ctrl+Tab MRU switcher (mru_switcher.odin), and ⌘
+        // release commits/releases a held shortcut like ⌘T (launch_ring.odin) if ⌘ comes up first.
         [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskFlagsChanged handler:^NSEvent *(NSEvent *e) {
             DiriMetalView *v = g_active_view;
             uint32_t mods = translate_mods(e.modifierFlags);
             bool ctrl_released = (g_prev_mod_flags & 2) != 0 && (mods & 2) == 0;
+            bool cmd_released = (g_prev_mod_flags & 8) != 0 && (mods & 8) == 0 && g_shortcut_keycode >= 0;
             g_prev_mod_flags = mods;
-            if (ctrl_released && v && (!e.window || e.window == v.window)) {
+            if ((ctrl_released || cmd_released) && v && (!e.window || e.window == v.window)) {
+                if (cmd_released) g_shortcut_keycode = -1;
                 DiriEvent ev = { .kind = DIRI_EV_KEY_UP, .key = DIRI_KEY_UNKNOWN, .mods = mods, .phase = DIRI_KEY_PHASE_MOD_RELEASE, .timestamp_s = e.timestamp };
                 [v pushEvent:ev];
                 [v renderNow:now_ms()];

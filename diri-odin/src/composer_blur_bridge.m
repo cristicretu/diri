@@ -70,6 +70,60 @@ static bool g_pipes_tried = false;
 static id<MTLTexture> g_tex_a[DIRI_COMPOSER_BLUR_MAX];
 static id<MTLTexture> g_tex_h[DIRI_COMPOSER_BLUR_MAX];
 static id<MTLTexture> g_tex_scratch = nil;
+static uint64_t g_cblur_h0[DIRI_COMPOSER_BLUR_MAX];
+static uint64_t g_cblur_h1[DIRI_COMPOSER_BLUR_MAX];
+static bool g_cblur_valid[DIRI_COMPOSER_BLUR_MAX];
+
+static inline uint64_t cblur_mix64(uint64_t x) {
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
+static void cblur_hash_region(
+    const DiriComposerBlurRegion *r,
+    const void *quad_bytes,
+    size_t byte_len,
+    uint64_t tex_gen,
+    NSUInteger ta_w,
+    NSUInteger ta_h,
+    NSUInteger th_w,
+    NSUInteger th_h,
+    uint64_t *out0,
+    uint64_t *out1
+) {
+    uint64_t h0 = 0xcbf29ce484222325ULL ^ tex_gen;
+    uint64_t h1 = 0x9e3779b97f4a7c15ULL ^ (uint64_t)byte_len;
+    uint32_t meta[8];
+    memcpy(&meta[0], r->strip, sizeof(r->strip));
+    memcpy(&meta[4], &r->blur_scale, sizeof(float));
+    meta[5] = (uint32_t)((ta_w & 0xFFFFu) | ((ta_h & 0xFFFFu) << 16));
+    meta[6] = (uint32_t)((th_w & 0xFFFFu) | ((th_h & 0xFFFFu) << 16));
+    meta[7] = (uint32_t)(r->q1 - r->q0);
+    for (int k = 0; k < 4; k++) {
+        uint64_t w;
+        memcpy(&w, &meta[k * 2], sizeof(w));
+        h0 = (h0 ^ w) * 0x100000001b3ULL;
+        h1 = cblur_mix64(h1 ^ w);
+    }
+    const uint8_t *p = (const uint8_t *)quad_bytes;
+    size_t n64 = byte_len / 8u;
+    for (size_t k = 0; k < n64; k++) {
+        uint64_t w;
+        memcpy(&w, p + k * 8u, sizeof(w));
+        h0 = (h0 ^ w) * 0x100000001b3ULL;
+        h1 = (h1 + w) * 0x9e3779b185ebca87ULL;
+        h1 ^= h1 >> 29;
+    }
+    for (size_t k = n64 * 8u; k < byte_len; k++) {
+        h0 = (h0 ^ p[k]) * 0x100000001b3ULL;
+        h1 = (h1 ^ ((uint64_t)p[k] << 7)) * 0x9e3779b185ebca87ULL;
+    }
+    *out0 = cblur_mix64(h0);
+    *out1 = cblur_mix64(h1);
+}
 
 static NSUInteger quant_up(NSUInteger v) {
     if (v < CBLUR_TEX_QUANT) return CBLUR_TEX_QUANT;
@@ -150,6 +204,7 @@ void diri_os_composer_blur_release(void) {
     for (int i = 0; i < DIRI_COMPOSER_BLUR_MAX; i++) {
         g_tex_a[i] = nil;
         g_tex_h[i] = nil;
+        g_cblur_valid[i] = false;
     }
     g_tex_scratch = nil;
 }
@@ -186,7 +241,8 @@ bool diri_cblur_encode_prepasses(
     id<MTLTexture> video_tex,
     id<MTLTexture> zoom_tex,
     id<MTLSamplerState> zoom_samp,
-    float backing_scale
+    float backing_scale,
+    uint64_t tex_gen
 ) {
     if (g_region_count <= 0 || !dev || !quad_pipe || !quad_buf) return false;
     if (!g_pipes_tried) diri_cblur_prepare(dev);
@@ -197,7 +253,13 @@ bool diri_cblur_encode_prepasses(
     for (int i = g_region_count; i < DIRI_COMPOSER_BLUR_MAX; i++) {
         g_tex_a[i] = nil;
         g_tex_h[i] = nil;
+        g_cblur_valid[i] = false;
     }
+
+    const uint8_t *qbase = (const uint8_t *)[quad_buf contents];
+    size_t qbuf_len = (size_t)[quad_buf length];
+    // DiriQuad is 28 floats = 112 bytes (platform.h).
+    const size_t qstride = 28u * sizeof(float);
 
     for (int32_t i = 0; i < g_region_count; i++) {
         const DiriComposerBlurRegion *r = &g_regions[i];
@@ -212,14 +274,33 @@ bool diri_cblur_encode_prepasses(
         if (hw < 2u) hw = 2u;
         if (hh < 2u) hh = 2u;
 
+        id<MTLTexture> prev_a = g_tex_a[i];
+        id<MTLTexture> prev_h = g_tex_h[i];
         g_tex_a[i] = ensure_tex(dev, g_tex_a[i], aw, ah);
         g_tex_h[i] = ensure_tex(dev, g_tex_h[i], hw, hh);
         g_tex_scratch = ensure_tex(dev, g_tex_scratch, hw, hh);
         if (!g_tex_a[i] || !g_tex_h[i] || !g_tex_scratch) return false;
+        if (g_tex_a[i] != prev_a || g_tex_h[i] != prev_h) {
+            g_cblur_valid[i] = false;
+        }
 
         id<MTLTexture> ta = g_tex_a[i];
         id<MTLTexture> th = g_tex_h[i];
         id<MTLTexture> ts = g_tex_scratch;
+
+        // Skip all 4 offscreen blur prepasses when this strip's input quads and textures are
+        // bit-identical to the cached tex_a/tex_h (e.g. radial menu or hover animations over a
+        // stationary scrolled chat). tex_gen == 0 disables caching (e.g. live playing video).
+        bool can_cache = (tex_gen != 0 && qbase != NULL && r->q0 >= 0 &&
+                          (size_t)r->q1 * qstride <= qbuf_len);
+        uint64_t h0 = 0, h1 = 0;
+        if (can_cache) {
+            cblur_hash_region(r, qbase + (size_t)r->q0 * qstride, (size_t)inst_count * qstride,
+                              tex_gen, ta.width, ta.height, th.width, th.height, &h0, &h1);
+            if (g_cblur_valid[i] && g_cblur_h0[i] == h0 && g_cblur_h1[i] == h1) {
+                continue;
+            }
+        }
 
         // Pass 1: Render ONLY this chat pane's message quads [q0..q1) into tex_a on transparent (0,0,0,0).
         {
@@ -332,6 +413,14 @@ bool diri_cblur_encode_prepasses(
             [enc setFragmentTexture:ts atIndex:0];
             [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
             [enc endEncoding];
+        }
+
+        if (can_cache) {
+            g_cblur_h0[i] = h0;
+            g_cblur_h1[i] = h1;
+            g_cblur_valid[i] = true;
+        } else {
+            g_cblur_valid[i] = false;
         }
     }
     return true;

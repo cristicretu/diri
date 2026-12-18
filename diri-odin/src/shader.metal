@@ -413,6 +413,7 @@ vertex VSOut diri_vs(
     bool seg = q.kind > 21.5 && q.kind < 22.5; // Kind 22: a piece of a line, padded like a rect
     bool soft_mask = q.kind > 24.5 && q.kind < 25.5; // Kind 25: streaming Soft Mask glyph
     bool fold_lens = q.kind > 25.5 && q.kind < 26.5; // Kind 26: glyph at a message's moving cut
+    bool ring_sdf = q.kind > 26.5 && q.kind < 27.5;  // Kind 27: analytical radial launch ring
     float2 orig_uv0 = float2(q.u0, q.v0), orig_uv1 = float2(q.u1, q.v1);
     float2 uv0 = orig_uv0, uv1 = orig_uv1;
     if (streak) {
@@ -446,12 +447,12 @@ vertex VSOut diri_vs(
         float2 duv = (uv1 - uv0) / max(sz, float2(1e-3));
         uv0 = orig_uv0 - pad * duv;
         uv1 = orig_uv1 + pad * duv;
-    } else if (((q.kind > 0.5 && q.kind < 1.5) || q.kind > 2.5) && !beam && !seg) {
+    } else if (((q.kind > 0.5 && q.kind < 1.5) || q.kind > 2.5) && !beam && !seg && !ring_sdf) {
         // A hair past the half pixel, so letters of one word never round to different sides of it.
         float2 base = floor(float2(q.x, q.y) * u.scale + 0.502) / u.scale;
         pos = base + c * float2(q.w, q.h);
     } else {
-        float pad = (q.kind > 1.5 && !seg) ? (q.shadow_blur * 2.5 + 2.0) : 1.0;
+        float pad = (q.kind > 1.5 && !seg && !ring_sdf) ? (q.shadow_blur * 2.5 + 2.0) : 1.0;
         pos = float2(q.x - pad, q.y - pad) + c * float2(q.w + pad * 2.0, q.h + pad * 2.0);
     }
     float2 center = float2(q.x + q.w * 0.5, q.y + q.h * 0.5);
@@ -927,6 +928,105 @@ static inline float4 diri_shade(
 
     // Kind 26: a glyph near the cut of a long sent message that is opening or closing
     // (user_fold.odin). border = the cut's y, the band above it, and the smear in points, signed the
+    // Kind 27: Analytical radial launch ring (launch_ring.odin).
+    // color = (track_rgb, overall_alpha); border = (slice_count, sel_turn, sel_alpha, rim_turn);
+    // radius = r_outer, border_width = r_hub, shadow_blur = dark_mode + 2*glass_mode, uv.y = rim_w.
+    if (in.kind > 26.5 && in.kind < 27.5) {
+        float2 p = in.local_pos;
+        float r = length(p);
+        float aa = max(fwidth(r), 0.5);
+        float r_out = max(in.radius, 4.0);
+        float outer_cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, r - r_out);
+        if (outer_cov < 0.002) discard_fragment();
+
+        float r_hub = in.border_width;
+        float rim_w = max(in.uv.y, 1.0);
+        float r_track = max(r_out - rim_w, r_hub + 2.0);
+        float glass = in.shadow_blur >= 1.5 ? 1.0 : 0.0;
+        float dark = (in.shadow_blur - glass * 2.0) > 0.5 ? 1.0 : 0.0;
+        float count = max(in.border_color.r, 1.0);
+        float sel_turn = in.border_color.g;
+        float sel_a = saturate(in.border_color.b);
+        float rim_turn = in.border_color.a;
+
+        float turn = fract(atan2(p.x, -p.y) / 6.28318531 + 1.0);
+        float da_sel = abs(fract(turn - sel_turn + 0.5) - 0.5);
+        float da_rim = abs(fract(turn - rim_turn + 0.5) - 0.5);
+
+        float in_hub = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, r - r_hub);
+        float in_bezel = smoothstep(-aa * 0.5, aa * 0.5, r - r_track);
+        float in_track = saturate((1.0 - in_hub) * (1.0 - in_bezel));
+
+        float3 track_rgb = in.color.rgb;
+        float3 bezel_rgb = dark > 0.5 ? track_rgb * 0.68 : track_rgb * 0.935;
+        float3 hub_rgb = dark > 0.5 ? track_rgb * 0.78 : track_rgb * 0.972;
+
+        float3 rgb = track_rgb * in_track + bezel_rgb * in_bezel + hub_rgb * in_hub;
+        float base_a = glass > 0.5
+            ? (0.10 * in_track + 0.24 * in_bezel + 0.28 * in_hub)
+            : 0.985;
+        float4 col = float4(rgb * base_a, base_a);
+
+        // Active wedge sector fill + outer-edge catchlight along the active wedge.
+        float half_w = 0.5 / count;
+        float wedge_edge = (da_sel - half_w) * 6.28318531 * r;
+        float wedge_cov = (1.0 - smoothstep(-aa * 0.5, aa * 0.5, wedge_edge)) * in_track * sel_a;
+        if (wedge_cov > 0.001) {
+            float3 w_rgb = dark > 0.5 ? float3(1.0, 1.0, 1.0) : float3(0.0, 0.0, 0.0);
+            float w_a = wedge_cov * (glass > 0.5 ? (dark > 0.5 ? 0.17 : 0.12) : (dark > 0.5 ? 0.085 : 0.065));
+            col = float4(w_rgb * w_a, w_a) + col * (1.0 - w_a);
+
+            float rim_hi = (1.0 - smoothstep(0.0, 1.05, abs(r - (r_track - 0.55)))) * wedge_cov;
+            float hi_a = rim_hi * (dark > 0.5 ? 0.24 : 0.14);
+            col = float4(w_rgb * hi_a, hi_a) + col * (1.0 - hi_a);
+        }
+
+        // Crisp 1pt radial slice dividers radiating from hub to bezel seam.
+        float3 ink = dark > 0.5 ? float3(1.0, 1.0, 1.0) : float3(0.0, 0.0, 0.0);
+        if (count > 1.5 && in_track > 0.001) {
+            float div_t = abs(fract(turn * count) - 0.5) / count;
+            float div_dist = div_t * 6.28318531 * r;
+            float div_cov = (1.0 - smoothstep(0.45 - aa * 0.5, 0.45 + aa * 0.5, div_dist)) * in_track;
+            float da = div_cov * (glass > 0.5 ? (dark > 0.5 ? 0.13 : 0.11) : (dark > 0.5 ? 0.08 : 0.075));
+            col = float4(ink * da, da) + col * (1.0 - da);
+        }
+
+        // Concentric hairlines: outer bezel perimeter, bezel/track seam, hub border, inner hub groove.
+        float b_out = 1.0 - smoothstep(0.45 - aa * 0.5, 0.45 + aa * 0.5, abs(r - (r_out - 0.5)));
+        float b_seam = 1.0 - smoothstep(0.45 - aa * 0.5, 0.45 + aa * 0.5, abs(r - r_track));
+        float b_hub = 1.0 - smoothstep(0.45 - aa * 0.5, 0.45 + aa * 0.5, abs(r - r_hub));
+        float b_groove = 1.0 - smoothstep(0.45 - aa * 0.5, 0.45 + aa * 0.5, abs(r - (r_hub - 2.6)));
+        float hair_a = saturate(
+            b_out * (dark > 0.5 ? 0.15 : 0.11) +
+            b_seam * (dark > 0.5 ? 0.075 : 0.065) +
+            b_hub * (dark > 0.5 ? 0.15 : 0.11) +
+            b_groove * (dark > 0.5 ? 0.05 : 0.04)
+        );
+        if (hair_a > 0.001) {
+            col = float4(ink * hair_a, hair_a) + col * (1.0 - hair_a);
+        }
+
+        // Outer rim active arc indicator (Rauno-inspired precision dial arc with circular end caps).
+        if (sel_a > 0.002) {
+            float r_arc = r_track + rim_w * 0.50;
+            float arc_hr = max(rim_w * 0.29, 1.0);
+            float arc_half = (0.5 / count) * 0.80;
+            float d_ang = max(da_rim - arc_half, 0.0) * 6.28318531 * r_arc;
+            float d_rad = abs(r - r_arc);
+            float d_arc = length(float2(d_ang, d_rad)) - arc_hr;
+            float arc_cov = (1.0 - smoothstep(-aa * 0.5, aa * 0.5, d_arc)) * sel_a;
+            if (arc_cov > 0.001) {
+                float3 arc_rgb = dark > 0.5 ? float3(0.92, 0.92, 0.94) : float3(0.11, 0.11, 0.13);
+                float aa_arc = arc_cov * (dark > 0.5 ? 0.80 : 0.72);
+                col = float4(arc_rgb * aa_arc, aa_arc) + col * (1.0 - aa_arc);
+            }
+        }
+
+        return col * (outer_cov * in.color.a);
+    }
+
+    // Kind 26: a glyph at a message's moving cut (user_fold.odin). border = cut y, fade band,
+    // speed (px/s, signed); shape.z = smear padding (px). Below the cut the glyph is torn along the
     // way the cut moves. Toward the cut the glyph is drawn out along that way and softened, its red
     // furthest back and its blue a little ahead, as in kind 15; at the band's top it is kind 1.
     if (in.kind > 25.5 && in.kind < 26.5) {
