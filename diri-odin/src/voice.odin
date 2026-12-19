@@ -51,9 +51,9 @@ Voice_STT_Phase :: enum {
 }
 
 // Global read-aloud policy (Settings > Notifications > Read replies aloud):
-//   Per_Chat  — default: off on every chat until toggled on in the chat header or ⌘K.
-//   All_Chats — on globally for every chat; the header speaker can mute individual chats.
-//   Off       — off everywhere; hides the chat header speaker toggle.
+//   Per_Chat  — default: off on every chat until toggled on in the workspace popover or ⌘K.
+//   All_Chats — on globally for every chat; the popover switch can mute individual chats.
+//   Off       — off everywhere; hides the popover switch.
 Voice_Speak_Mode :: enum u8 {
 	Per_Chat  = 0,
 	All_Chats = 1,
