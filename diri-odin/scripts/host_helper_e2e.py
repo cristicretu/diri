@@ -120,7 +120,8 @@ try:
 
     @check("long lines of a chat arrive whole")
     def _():
-        code = "import sys, json\nprint('in', len(sys.stdin.read()) if not sys.stdin.isatty() else 'tty', flush=True)\nprint(json.dumps({'t': 'word ' * 4000}), flush=True)\nsys.stderr.write('on stderr\\n')"
+        # Windows calls the empty input a terminal too, so there it is read either way.
+        code = "import sys, json, os\nprint('in', len(sys.stdin.read()) if os.name == 'nt' or not sys.stdin.isatty() else 'tty', flush=True)\nprint(json.dumps({'t': 'word ' * 4000}), flush=True)\nsys.stderr.write('on stderr\\n')"
         assert link.spawn("plain1", py(code), PLAIN) == ""
         link.until("exit", lambda: "plain1" in link.exits)
         out = link.out["plain1"].replace(b"\r\n", b"\n")
@@ -177,8 +178,10 @@ try:
             path = os.path.join(home, ".diri-odin-host", "auth", "claude", "e2e", ".credentials.json")
             with open(path, "rb") as f: assert f.read() == body
             if WIN:
-                acl = subprocess.run(["powershell", "-NoProfile", "-Command", "$a=Get-Acl -LiteralPath '%s';$a.AreAccessRulesProtected;$a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])|%%{$_.IdentityReference.Value}" % path], capture_output=True, text=True).stdout.split()
-                me = subprocess.run(["powershell", "-NoProfile", "-Command", "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"], capture_output=True, text=True).stdout.strip()
+                # Started from PowerShell 7, it would look for its modules among that one's.
+                env = {k: v for k, v in os.environ.items() if k.lower() != "psmodulepath"}
+                acl = subprocess.run(["powershell", "-NoProfile", "-Command", "$a=Get-Acl -LiteralPath '%s';$a.AreAccessRulesProtected;$a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])|%%{$_.IdentityReference.Value}" % path], env=env, capture_output=True, text=True).stdout.split()
+                me = subprocess.run(["powershell", "-NoProfile", "-Command", "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"], env=env, capture_output=True, text=True).stdout.strip()
                 assert acl[0] == "True" and set(acl[1:]) == {me, "S-1-5-18", "S-1-5-32-544"}, "%d entries" % len(acl)
             else: assert os.stat(path).st_mode & 0o777 == 0o600
 
