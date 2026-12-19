@@ -5,6 +5,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 @(test)
@@ -129,9 +130,11 @@ test_codex_and_acp_subagents_emit_records :: proc(t: ^testing.T) {
 
 @(test)
 test_phone_messages_include_tool_details_todos_and_plan :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu) // one set of phone logs for every test
 	defer free_all(context.temp_allocator)
 	tid := "t-phone-parity"
 	defer {
+		phone_logs_reset()
 		tool_details_clear_thread(tid)
 		agent_events_clear_thread(tid)
 	}
