@@ -915,15 +915,7 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 		if b == 'h' && .Link not_in base_flags && (strings.has_prefix(s[i:], "https://") || strings.has_prefix(s[i:], "http://")) {
 			prev_ok := (i == 0 || is_ascii_space(s[i - 1]) || s[i - 1] == '(' || s[i - 1] == '<')
 			if prev_ok {
-				end := i
-				for end < len(s) && !is_ascii_space(s[end]) && s[end] != ')' && s[end] != '>' && s[end] != '"' {
-					end += 1
-				}
-				// Strip trailing punctuation like `.` `,` `;`
-				for end > i + 8 && (s[end - 1] == '.' || s[end - 1] == ',' || s[end - 1] == ';' || s[end - 1] == ':') {
-					end -= 1
-				}
-				if end > i + 8 {
+				if end := web_link_end(s, i); end > 0 { // web_links.odin
 					flush_lit(doc, s, lit_start, i, base_flags, link_url)
 					url := s[i:end]
 					words_push_span(doc, url, base_flags + {.Link}, url)
@@ -2175,19 +2167,36 @@ words_layout_or_draw_spans :: proc(
 				}
 				// A path with a line number in prose ("Foo.m:23", "src/a.ts:4") is a file link.
 				tok_link, tok_url, tok_col := is_link, link_url, col
-				if !is_link && !is_ws && wi != nil && !is_code && !is_cmd && len(tok) > 3 {
+				// A web address in a sent message, without the punctuation around it (web_links.odin).
+				la, lb, is_web := 0, len(tok), false
+				if g_words_cmds && !is_link && !is_ws && !is_cmd {
+					if a, b, ok := web_link_in_word(tok); ok {
+						la, lb, is_web = a, b, true
+						tok_link, tok_url, tok_col = true, tok[a:b], theme_tok(th, .Link)
+					}
+				}
+				if !tok_link && !is_ws && wi != nil && !is_code && !is_cmd && len(tok) > 3 {
 					if u := file_ref_url(tok, false); len(u) > 0 {
 						tok_link, tok_url = true, u
 						tok_col = typeset ? th.text : theme_tok(th, .Link)
 					}
 				}
 				// Spaces draw nothing; at a line's right edge an ellipsized space would draw a stray dot.
-				if !is_ws && !is_cmd do words_draw_tok_fit(dl, tok, tw, cx, tr_r.y, avail + 2.0, tr_r.h, fpt, tok_col, fstyle)
+				link_x, link_w := cx, min(tw, avail)
+				if is_web && tw <= avail + 2.0 && (la > 0 || lb < len(tok)) {
+					x0, x1 := measure_text(tok[:la], fpt, fstyle), measure_text(tok[:lb], fpt, fstyle)
+					link_x, link_w = cx + x0, x1 - x0
+					words_draw_tok_fit(dl, tok[:la], x0, cx, tr_r.y, avail + 2.0, tr_r.h, fpt, col, fstyle)
+					words_draw_tok_fit(dl, tok[la:lb], link_w, link_x, tr_r.y, avail + 2.0 - x0, tr_r.h, fpt, tok_col, fstyle)
+					words_draw_tok_fit(dl, tok[lb:], tw - x1, cx + x1, tr_r.y, avail + 2.0 - x1, tr_r.h, fpt, col, fstyle)
+				} else if !is_ws && !is_cmd {
+					words_draw_tok_fit(dl, tok, tw, cx, tr_r.y, avail + 2.0, tr_r.h, fpt, tok_col, fstyle)
+				}
 				if tok_link {
 					u_alpha: f32 = typeset ? 0.35 : 0.48
 					u_y := typeset ? (cy + line_h - 2.0) : (cy + line_h - 3.0)
-					draw_rect(dl, Rect{cx, u_y, min(tw, avail), 1.0}, Color{tok_col.r, tok_col.g, tok_col.b, u_alpha})
-					words_record_link(wi, tr_r, tok_url)
+					draw_rect(dl, Rect{link_x, u_y, link_w, 1.0}, Color{tok_col.r, tok_col.g, tok_col.b, u_alpha})
+					words_record_link(wi, is_web ? Rect{link_x, cy, link_w, line_h} : tr_r, tok_url)
 				}
 				if is_strike {
 					s_y := typeset ? (cy + line_h * 0.56) : (cy + line_h * 0.52)

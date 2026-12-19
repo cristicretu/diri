@@ -63,7 +63,7 @@ user_text_layout :: proc(
 		toks = cmd_tokens_merge(t, toks)
 		items := make([dynamic]Mention_Flow_Item, 0, 32, context.temp_allocator)
 		w, lines := mention_flow_layout(t, toks, max_w, size_pt, .Regular, &items)
-		if dl != nil do draw_mention_flow(dl, t, toks, items[:], x, y, line_h, size_pt, color, .Regular, th)
+		if dl != nil do draw_mention_flow(dl, t, toks, items[:], x, y, line_h, size_pt, color, .Regular, th, wi)
 		return w, f32(lines) * line_h
 	}
 	if user_text_is_markdown(t) {

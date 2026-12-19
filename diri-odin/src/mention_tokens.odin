@@ -846,7 +846,7 @@ mention_flow_layout :: proc(text: string, toks: []Mention_Token, max_w, pt: f32,
 }
 
 // Draws a laid-out text with Fluid capsule pills at (x, y); line `k` has its box at y + k*line_h.
-draw_mention_flow :: proc(dl: ^Draw_List, text: string, toks: []Mention_Token, items: []Mention_Flow_Item, x, y, line_h, pt: f32, col: Color, style: Font_Style, th: ^Theme) {
+draw_mention_flow :: proc(dl: ^Draw_List, text: string, toks: []Mention_Token, items: []Mention_Flow_Item, x, y, line_h, pt: f32, col: Color, style: Font_Style, th: ^Theme, wi: ^Words_Interact = nil) {
 	for it in items {
 		box := Rect{x + it.x, y + f32(it.line) * line_h, it.w, line_h}
 		if it.tok >= 0 {
@@ -860,9 +860,35 @@ draw_mention_flow :: proc(dl: ^Draw_List, text: string, toks: []Mention_Token, i
 			continue
 		}
 		if text[it.start] != ' ' && text[it.start] != '\t' {
-			draw_text_centered_y(dl, text[it.start:it.end], x + it.x, box, pt, col, style)
+			a, b, url := mention_flow_link(text, it)
+			if len(url) == 0 {
+				draw_text_centered_y(dl, text[it.start:it.end], x + it.x, box, pt, col, style)
+				continue
+			}
+			ink := theme_tok(th, .Link)
+			x0 := box.x + measure_text(text[it.start:a], pt, style)
+			x1 := box.x + measure_text(text[it.start:b], pt, style)
+			if a > it.start do draw_text_centered_y(dl, text[it.start:a], box.x, box, pt, col, style)
+			draw_text_centered_y(dl, text[a:b], x0, box, pt, ink, style)
+			if b < it.end do draw_text_centered_y(dl, text[b:it.end], x1, box, pt, col, style)
+			draw_rect(dl, Rect{x0, box.y + line_h - 3.0, x1 - x0, 1.0}, Color{ink.r, ink.g, ink.b, 0.48})
+			words_record_link(wi, Rect{x0, box.y, x1 - x0, line_h}, url)
 		}
 	}
+}
+
+// The part of a plain item inside a web address (web_links.odin), and that address. One too long for
+// a line is broken into an item per line: every line of it opens the whole address.
+@(private = "file")
+mention_flow_link :: proc(text: string, it: Mention_Flow_Item) -> (a, b: int, url: string) {
+	ws, we := it.start, it.end
+	for ws > 0 && text[ws - 1] > ' ' do ws -= 1
+	for we < len(text) && text[we] > ' ' do we += 1
+	la, lb, ok := web_link_in_word(text[ws:we])
+	if !ok do return
+	a, b = max(it.start, ws + la), min(it.end, ws + lb)
+	if a >= b do return 0, 0, ""
+	return a, b, text[ws + la:ws + lb]
 }
 
 // ── Sending: what each agent understands ──────────────────────────────────────
