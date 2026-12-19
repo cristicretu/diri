@@ -3,6 +3,7 @@
 
 #include "win_io.h"
 #include "plat.h"
+#include "plat_blur.h"
 
 #include <d3d11_1.h>
 #include <dxgi1_3.h>
@@ -12,6 +13,10 @@
 
 #include "quad_vs.h" // build_windows.ps1 makes them from quad.shader: g_vs_main, g_ps_main
 #include "quad_ps.h"
+#include "blur_vs.h" // and from blur.shader: g_blur_vs, g_down_ps, g_axis_ps, g_comp_ps
+#include "down_ps.h"
+#include "axis_ps.h"
+#include "comp_ps.h"
 
 static ID3D11Device *g_dev;
 static ID3D11DeviceContext *g_ctx;
@@ -21,6 +26,10 @@ static ID3D11RenderTargetView *g_rtv;
 static ID3D11Buffer *g_vbo, *g_cb;
 static ID3D11Texture2D *g_tex[2], *g_off, *g_off_read;
 static ID3D11ShaderResourceView *g_srv[2];
+static ID3D11VertexShader *g_vs, *g_blur_v;
+static ID3D11PixelShader *g_ps, *g_down, *g_axis, *g_comp;
+static uint64_t g_puts; // writes to the textures so far
+static bool g_software; // Windows draws on the processor: WARP, or a machine without a graphics driver
 static HWND g_hwnd;
 static int32_t g_w, g_h, g_off_w, g_off_h, g_img_size;
 static int32_t g_shown; // frames on their way to the screen since the buffers were made, at most BUFFERS
@@ -56,6 +65,7 @@ extern "C" bool gfx_images(int32_t size) {
     drop(g_tex[1]); drop(g_srv[1]);
     g_tex[1] = t;
     g_srv[1] = v;
+    g_puts++;
     g_img_size = size;
     g_ctx->PSSetShaderResources(0, 2, g_srv);
     return true;
@@ -68,13 +78,12 @@ static bool device_create(D3D_DRIVER_TYPE type, ID3D11Device **dev, ID3D11Device
 
 // The shaders, buffers, atlas and states of g_dev.
 static bool device_setup(void) {
-
-    ID3D11VertexShader *vs = NULL;
-    ID3D11PixelShader *ps = NULL;
     ID3D11InputLayout *lay = NULL;
     D3D11_INPUT_ELEMENT_DESC in[7];
     for (UINT i = 0; i < 7; i++) in[i] = {"TEXCOORD", i, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, i * 16, D3D11_INPUT_PER_INSTANCE_DATA, 1};
-    if (FAILED(g_dev->CreateVertexShader(g_vs_main, sizeof g_vs_main, NULL, &vs)) || FAILED(g_dev->CreatePixelShader(g_ps_main, sizeof g_ps_main, NULL, &ps)) ||
+    if (FAILED(g_dev->CreateVertexShader(g_vs_main, sizeof g_vs_main, NULL, &g_vs)) || FAILED(g_dev->CreatePixelShader(g_ps_main, sizeof g_ps_main, NULL, &g_ps)) ||
+        FAILED(g_dev->CreateVertexShader(g_blur_vs, sizeof g_blur_vs, NULL, &g_blur_v)) || FAILED(g_dev->CreatePixelShader(g_down_ps, sizeof g_down_ps, NULL, &g_down)) ||
+        FAILED(g_dev->CreatePixelShader(g_axis_ps, sizeof g_axis_ps, NULL, &g_axis)) || FAILED(g_dev->CreatePixelShader(g_comp_ps, sizeof g_comp_ps, NULL, &g_comp)) ||
         FAILED(g_dev->CreateInputLayout(in, 7, g_vs_main, sizeof g_vs_main, &lay))) return false;
 
     D3D11_BUFFER_DESC b = {};
@@ -83,7 +92,7 @@ static bool device_setup(void) {
     b.ByteWidth = sizeof(DiriQuad) * PLAT_MAX_QUADS;
     b.BindFlags = D3D11_BIND_VERTEX_BUFFER;
     g_dev->CreateBuffer(&b, NULL, &g_vbo);
-    b.ByteWidth = 16;
+    b.ByteWidth = sizeof(BlurUniforms); // the quads' 48 bytes, or a blur's
     b.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     g_dev->CreateBuffer(&b, NULL, &g_cb);
 
@@ -115,14 +124,14 @@ static bool device_setup(void) {
     g_ctx->IASetInputLayout(lay);
     g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     g_ctx->IASetVertexBuffers(0, 1, &g_vbo, &stride, &off);
-    g_ctx->VSSetShader(vs, NULL, 0);
-    g_ctx->PSSetShader(ps, NULL, 0);
+    g_ctx->VSSetShader(g_vs, NULL, 0);
+    g_ctx->PSSetShader(g_ps, NULL, 0);
     g_ctx->VSSetConstantBuffers(0, 1, &g_cb);
     g_ctx->PSSetConstantBuffers(0, 1, &g_cb);
     g_ctx->PSSetShaderResources(0, 2, g_srv);
     g_ctx->OMSetBlendState(bs, NULL, 0xFFFFFFFF);
     g_ctx->RSSetState(rs);
-    drop(vs); drop(ps); drop(lay); drop(bs); drop(rs);
+    drop(lay); drop(bs); drop(rs);
     D3D11_FEATURE_DATA_D3D11_OPTIONS o = {};
     if (SUCCEEDED(g_dev->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &o, sizeof o)) && o.ClearView) g_ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), (void **)&g_ctx1);
     return true;
@@ -130,6 +139,8 @@ static bool device_setup(void) {
 
 static void device_drop(void) {
     if (g_ctx) g_ctx->ClearState();
+    gfx_blur_drop();
+    drop(g_vs); drop(g_ps); drop(g_blur_v); drop(g_down); drop(g_axis); drop(g_comp);
     drop(g_rtv); drop(g_chain); drop(g_vbo); drop(g_cb); drop(g_off); drop(g_off_read);
     for (int i = 0; i < 2; i++) { drop(g_tex[i]); drop(g_srv[i]); }
     drop(g_ctx1); drop(g_ctx); drop(g_dev);
@@ -142,6 +153,11 @@ static void device_drop(void) {
 static bool device_build(void) {
     bool ok = device_create(D3D_DRIVER_TYPE_HARDWARE, &g_dev, &g_ctx) || device_create(D3D_DRIVER_TYPE_WARP, &g_dev, &g_ctx);
     if (!ok) return false;
+    IDXGIDevice *d = NULL; // without a driver the "hardware" device is the Basic Render Driver, WARP too
+    IDXGIAdapter *a = NULL;
+    DXGI_ADAPTER_DESC is = {};
+    g_software = FAILED(g_dev->QueryInterface(__uuidof(IDXGIDevice), (void **)&d)) || FAILED(d->GetAdapter(&a)) || FAILED(a->GetDesc(&is)) || (is.VendorId == 0x1414 && is.DeviceId == 0x8C);
+    drop(a); drop(d);
     if (device_setup()) return true;
     device_drop();
     return false;
@@ -151,7 +167,7 @@ static bool device_build(void) {
 // (D3D12 is no faster, and WARP, Windows' software device, draws a 4K window too slowly to stand in).
 // So it is made on its own thread from the top of main, while the app loads, the window is made and
 // the first frame is laid out (win_run); nothing touches it until device_make has joined the thread.
-static void draw(ID3D11RenderTargetView *to, const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const RECT *part);
+static void draw(ID3D11RenderTargetView *to, const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const RECT *part, const DiriComposerBlurRegion *blur, int32_t blur_n);
 // One small draw off screen: the driver finishes the pipeline (its shaders) here, not in the first frame.
 static void device_warm(void) {
     D3D11_TEXTURE2D_DESC d = {};
@@ -166,7 +182,12 @@ static void device_warm(void) {
         DiriQuad q = {};
         float *f = (float *)&q, bg[4] = {0, 0, 0, 1};
         f[2] = f[3] = 32; // a size, so pixels are drawn
-        draw(v, &q, 1, 64, 64, 1, bg, 64, 64, NULL);
+        DiriComposerBlurRegion r = {}; // its own: the app may be laying out g_blur
+        r.q0 = r.q1 = 1;
+        r.strip[2] = r.strip[3] = r.draw[2] = r.draw[3] = 32;
+        r.veil = r.blur_scale = 1;
+        draw(v, &q, 1, 64, 64, 1, bg, 64, 64, NULL, &r, g_software ? 0 : 1);
+        gfx_blur_drop();
         g_ctx->OMSetRenderTargets(0, NULL, NULL);
         g_ctx->Flush();
     }
@@ -260,32 +281,161 @@ extern "C" void gfx_upload(int32_t tex, int32_t x, int32_t y, int32_t w, int32_t
         return;
     }
     if (!g_ctx || !g_tex[tex]) return;
+    g_puts++;
     void *zero = px ? NULL : calloc((size_t)w * (size_t)h, tex ? 4 : 1);
     D3D11_BOX b = {(UINT)x, (UINT)y, 0, (UINT)(x + w), (UINT)(y + h), 1};
     g_ctx->UpdateSubresource(g_tex[tex], 0, &b, px ? px : zero, (UINT)(w * (tex ? 4 : 1)), 0);
     free(zero);
 }
 
-// part: only there, and the rest stays as it was (needs g_ctx1); NULL: everywhere.
-static void draw(ID3D11RenderTargetView *to, const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const RECT *part) {
-    D3D11_VIEWPORT v = {0, 0, (float)pw, (float)ph, 0, 1};
-    g_ctx->OMSetRenderTargets(1, &to, NULL);
-    g_ctx->RSSetViewports(1, &v);
-    D3D11_RECT all = {0, 0, pw, ph};
-    g_ctx->RSSetScissorRects(1, part ? part : &all);
-    if (part) g_ctx1->ClearView(to, bg, part, 1);
-    else g_ctx->ClearRenderTargetView(to, bg);
-    if (n <= 0) return;
-    if (n > PLAT_MAX_QUADS) n = PLAT_MAX_QUADS;
+// ── Blur (plat_blur.h) ───────────────────────────────────────────────────────
+
+typedef struct { ID3D11Texture2D *tex; ID3D11RenderTargetView *rtv; ID3D11ShaderResourceView *srv; int32_t w, h; } Pic;
+static Pic g_blur_a[DIRI_COMPOSER_BLUR_MAX], g_blur_h[DIRI_COMPOSER_BLUR_MAX], g_blur_tmp;
+static BlurSlot g_blur_slot[DIRI_COMPOSER_BLUR_MAX];
+static float g_view[12]; // the window's, as quad.shader reads it
+static const DiriComposerBlurRegion *g_drawing;
+
+// Before the device is made nobody knows; a first frame blurred in software is only a slower one.
+extern "C" bool gfx_blurs(void) { return g_dev_thread || !g_dev || !g_software; }
+
+static void pic_drop(Pic *p) { drop(p->srv); drop(p->rtv); drop(p->tex); p->w = p->h = 0; }
+static bool pic_make(Pic *p, DXGI_FORMAT fmt, int32_t w, int32_t h) {
+    if (p->tex && p->w == w && p->h == h) return true;
+    pic_drop(p);
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = (UINT)w;
+    d.Height = (UINT)h;
+    d.MipLevels = d.ArraySize = 1;
+    d.Format = fmt;
+    d.SampleDesc.Count = 1;
+    d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (SUCCEEDED(g_dev->CreateTexture2D(&d, NULL, &p->tex)) && SUCCEEDED(g_dev->CreateRenderTargetView(p->tex, NULL, &p->rtv)) && SUCCEEDED(g_dev->CreateShaderResourceView(p->tex, NULL, &p->srv))) {
+        p->w = w;
+        p->h = h;
+        return true;
+    }
+    pic_drop(p);
+    return false;
+}
+static void slot_drop(int32_t i) {
+    pic_drop(&g_blur_a[i]);
+    pic_drop(&g_blur_h[i]);
+    g_blur_slot[i].ok = false;
+}
+extern "C" void gfx_blur_drop(void) {
+    for (int32_t i = 0; i < DIRI_COMPOSER_BLUR_MAX; i++) slot_drop(i);
+    pic_drop(&g_blur_tmp);
+}
+extern "C" int32_t gfx_blur_bytes(void) {
+    int32_t n = g_blur_tmp.w * g_blur_tmp.h * 8;
+    for (int32_t i = 0; i < DIRI_COMPOSER_BLUR_MAX; i++) n += g_blur_a[i].w * g_blur_a[i].h * 4 + g_blur_h[i].w * g_blur_h[i].h * 8;
+    return n;
+}
+
+static void uniforms(const void *u, size_t size) {
     D3D11_MAPPED_SUBRESOURCE m;
     if (FAILED(g_ctx->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
-    float u[4] = {lw, lh, scale, g_img_size ? (float)PLAT_IMG_ATLAS / (float)g_img_size : 1};
-    memcpy(m.pData, u, sizeof u);
+    memcpy(m.pData, u, size);
     g_ctx->Unmap(g_cb, 0);
-    if (FAILED(g_ctx->Map(g_vbo, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
-    memcpy(m.pData, q, sizeof(DiriQuad) * (size_t)n);
-    g_ctx->Unmap(g_vbo, 0);
-    g_ctx->DrawInstanced(4, (UINT)n, 0, 0);
+}
+static void target(ID3D11RenderTargetView *to, int32_t w, int32_t h, const D3D11_RECT *only) {
+    D3D11_VIEWPORT v = {0, 0, (float)w, (float)h, 0, 1};
+    D3D11_RECT all = {0, 0, w, h};
+    g_ctx->OMSetRenderTargets(1, &to, NULL);
+    g_ctx->RSSetViewports(1, &v);
+    g_ctx->RSSetScissorRects(1, only ? only : &all);
+}
+static void quads_on(void) {
+    g_ctx->VSSetShader(g_vs, NULL, 0);
+    g_ctx->PSSetShader(g_ps, NULL, 0);
+    g_ctx->PSSetShaderResources(0, 2, g_srv);
+}
+static const float k_clear[4] = {0, 0, 0, 0};
+
+static void blur_into(const Pic *to, int32_t w, int32_t h, ID3D11PixelShader *ps, const BlurUniforms *u, const Pic *from) {
+    ID3D11ShaderResourceView *v[2] = {NULL, NULL}; // a picture can't be read while it is drawn to
+    g_ctx->PSSetShaderResources(0, 2, v);
+    target(to->rtv, w, h, NULL);
+    g_ctx->ClearRenderTargetView(to->rtv, k_clear);
+    g_ctx->PSSetShaderResources(0, 1, &from->srv);
+    g_ctx->VSSetShader(g_blur_v, NULL, 0);
+    g_ctx->PSSetShader(ps, NULL, 0);
+    uniforms(u, sizeof *u);
+    g_ctx->DrawInstanced(4, 1, 0, 0);
+}
+
+// The regions' pictures, for the quads in g_vbo.
+static void blur_pictures(const DiriComposerBlurRegion *blur, int32_t blur_n, const DiriQuad *q, int32_t n) {
+    for (int32_t i = blur_n; i < DIRI_COMPOSER_BLUR_MAX; i++) slot_drop(i);
+    for (int32_t i = 0; i < blur_n; i++) {
+        const DiriComposerBlurRegion *r = &blur[i];
+        BlurSlot *s = &g_blur_slot[i];
+        int32_t w, h;
+        if (!blur_size(r, n, &w, &h)) { s->ok = false; continue; }
+        uint64_t hash = blur_hash(r, q, g_puts);
+        if (s->ok && s->hash == hash && s->w == w && s->h == h) continue;
+        int32_t hw = w / 2, hh = h / 2, tw = g_blur_tmp.w > hw ? g_blur_tmp.w : hw, th = g_blur_tmp.h > hh ? g_blur_tmp.h : hh;
+        s->ok = pic_make(&g_blur_a[i], DXGI_FORMAT_R8G8B8A8_UNORM, w, h) && // 8 bits shows steps in a wide, dark blur
+            pic_make(&g_blur_h[i], DXGI_FORMAT_R16G16B16A16_FLOAT, hw, hh) && pic_make(&g_blur_tmp, DXGI_FORMAT_R16G16B16A16_FLOAT, tw, th);
+        if (!s->ok) continue;
+        s->hash = hash;
+        s->w = w;
+        s->h = h;
+
+        D3D11_RECT used = {BLUR_RIM, BLUR_RIM, BLUR_RIM + (LONG)ceilf(r->strip[2]), BLUR_RIM + (LONG)ceilf(r->strip[3])};
+        float u[12];
+        blur_quads_view(r, s, g_view[3], u);
+        quads_on(); // and the picture is no longer read
+        target(g_blur_a[i].rtv, w, h, &used);
+        g_ctx->ClearRenderTargetView(g_blur_a[i].rtv, k_clear);
+        uniforms(u, sizeof u);
+        g_ctx->DrawInstanced(4, (UINT)(r->q1 - blur_from(r)), 0, (UINT)blur_from(r));
+
+        BlurUniforms b = blur_down(s);
+        blur_into(&g_blur_h[i], hw, hh, g_down, &b, &g_blur_a[i]);
+        b = blur_axis(r, s, false, tw, th);
+        blur_into(&g_blur_tmp, hw, hh, g_axis, &b, &g_blur_h[i]);
+        b = blur_axis(r, s, true, tw, th);
+        blur_into(&g_blur_h[i], hw, hh, g_axis, &b, &g_blur_tmp);
+    }
+}
+
+static void blur_span(int32_t from, int32_t to, const float cut[4]) {
+    memcpy(g_view + 4, cut, sizeof(float) * 4);
+    uniforms(g_view, sizeof g_view);
+    g_ctx->DrawInstanced(4, (UINT)(to - from), 0, (UINT)from);
+}
+static void blur_over(int32_t i) {
+    if (!g_blur_slot[i].ok) return;
+    ID3D11ShaderResourceView *v[2] = {g_blur_a[i].srv, g_blur_h[i].srv};
+    BlurUniforms b = blur_comp(&g_drawing[i], &g_blur_slot[i], g_view[0], g_view[1]);
+    g_ctx->VSSetShader(g_blur_v, NULL, 0);
+    g_ctx->PSSetShader(g_comp, NULL, 0);
+    g_ctx->PSSetShaderResources(0, 2, v);
+    uniforms(&b, sizeof b);
+    g_ctx->DrawInstanced(4, 1, 0, 0);
+    quads_on();
+}
+
+// part: only there, and the rest stays as it was (needs g_ctx1); NULL: everywhere.
+static void draw(ID3D11RenderTargetView *to, const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const RECT *part, const DiriComposerBlurRegion *blur, int32_t blur_n) {
+    if (n > PLAT_MAX_QUADS) n = PLAT_MAX_QUADS;
+    float view[12] = {lw, lh, scale, g_img_size ? (float)PLAT_IMG_ATLAS / (float)g_img_size : 1};
+    memcpy(g_view, view, sizeof view);
+    g_drawing = blur;
+    D3D11_MAPPED_SUBRESOURCE m;
+    bool some = n > 0 && SUCCEEDED(g_ctx->Map(g_vbo, 0, D3D11_MAP_WRITE_DISCARD, 0, &m));
+    if (some) {
+        memcpy(m.pData, q, sizeof(DiriQuad) * (size_t)n);
+        g_ctx->Unmap(g_vbo, 0);
+        blur_pictures(blur, blur_n, q, n);
+    }
+    quads_on();
+    target(to, pw, ph, part);
+    if (part) g_ctx1->ClearView(to, bg, part, 1);
+    else g_ctx->ClearRenderTargetView(to, bg);
+    if (some) blur_walk(blur, blur_n, n, blur_span, blur_over);
 }
 
 extern "C" void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const int32_t part[4]) {
@@ -321,7 +471,7 @@ extern "C" void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, floa
     RECT box = {};
     if (part) box = {part[0], part[1], part[0] + part[2], part[1] + part[3]};
     bool few = part && g_ctx1 && g_shown >= BUFFERS && frame - BUFFERS >= whole;
-    draw(g_rtv, q, n, lw, lh, scale, bg, pw, ph, few ? &box : NULL);
+    draw(g_rtv, q, n, lw, lh, scale, bg, pw, ph, few ? &box : NULL, g_blur, g_blur_n);
     g_slot = false; // this Present spends it
     DXGI_PRESENT_PARAMETERS how = {};
     if (part && g_shown > 0) { how.DirtyRectsCount = 1; how.pDirtyRects = &box; } // the desktop is put together again only there
@@ -355,7 +505,7 @@ extern "C" bool gfx_read(const DiriQuad *q, int32_t n, float lw, float lh, float
     }
     ID3D11RenderTargetView *rtv = NULL;
     if (!g_off || !g_off_read || FAILED(g_dev->CreateRenderTargetView(g_off, NULL, &rtv))) return false;
-    draw(rtv, q, n, lw, lh, scale, bg, pw, ph, NULL);
+    draw(rtv, q, n, lw, lh, scale, bg, pw, ph, NULL, g_blur, g_blur_n);
     drop(rtv);
     g_ctx->CopyResource(g_off_read, g_off);
     D3D11_MAPPED_SUBRESOURCE m;
