@@ -716,8 +716,8 @@ test_journal_close_never_deletes :: proc(t: ^testing.T) {
 	testing.expect(t, !r2.closed, "reopened")
 }
 
-// Closing a session whose agent works does not stop it: hidden from the apps, marked in history,
-// closed for real when the reply ends; ⌘⇧T brings it back meanwhile. Bulk close does the same.
+// Closing a session whose agent works stops it: hidden from the apps and marked in history until the
+// agent is gone, then closed; ⌘⇧T brings it back meanwhile, stopped. Bulk close does the same.
 @(test)
 test_journal_close_while_working :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
@@ -740,45 +740,41 @@ test_journal_close_while_working :: proc(t: ^testing.T) {
 
 	daemon_handle_client_line(&d, -1, `{"op":"delete_thread","thread_id":"t-w1"}`)
 	w1 := jt_thread(&d, "t-w1")
-	testing.expect(t, w1 != nil && w1.closed_bg, "kept while its agent works")
-	testing.expect(t, !d.jobs[0].stopped_by_user, "agent not stopped")
+	testing.expect(t, w1 != nil && w1.closed_bg, "kept until its agent is gone")
+	testing.expect(t, d.jobs[0].stopped_by_user, "agent stopped")
 	testing.expect(t, !strings.contains(daemon_build_state_event(&d), `"t-w1"`), "apps no longer list it")
 	r, ok := jt_history_row(jdir, "t-w1")
 	testing.expect(t, ok && r.working, "history marks it as still working")
 
 	daemon_handle_client_line(&d, -1, `{"op":"close_group_threads","group_idx":0}`)
 	w2 := jt_thread(&d, "t-w2")
-	testing.expect(t, w2 != nil && w2.closed_bg, "bulk close keeps it running too")
-	testing.expect(t, !d.jobs[1].stopped_by_user)
+	testing.expect(t, w2 != nil && w2.closed_bg)
+	testing.expect(t, d.jobs[1].stopped_by_user, "bulk close stops it too")
 
-	daemon_handle_client_line(&d, -1, `{"op":"restore_closed"}`) // ⌘⇧T while still working
+	daemon_handle_client_line(&d, -1, `{"op":"restore_closed"}`) // ⌘⇧T while it winds down
 	w2 = jt_thread(&d, "t-w2")
-	testing.expect(t, w2 != nil && !w2.closed_bg, "newest background close comes back")
+	testing.expect(t, w2 != nil && !w2.closed_bg, "the newest close comes back")
 
-	// t-w1's reply ends
+	// t-w1's agent is gone
 	if w1 = jt_thread(&d, "t-w1"); w1 != nil {
 		delete(w1.messages[1].text)
-		w1.messages[1].text = strings.clone("finished in the background")
+		w1.messages[1].text = strings.clone("as far as it got")
 		w1.messages[1].worked_secs = 5
 		journal_daemon_turn_end(&d, w1, &d.jobs[0])
 	}
 	daemon_job_destroy(&d.jobs[0])
 	ordered_remove(&d.jobs, 0)
 	journal_daemon_tick(&d)
-	testing.expect(t, jt_thread(&d, "t-w1") == nil, "closed once the reply ended")
+	testing.expect(t, jt_thread(&d, "t-w1") == nil, "closed once the agent is gone")
 	testing.expect_value(t, len(d.closed_undo), 1)
 	r, ok = jt_history_row(jdir, "t-w1")
 	testing.expect(t, ok && r.closed && !r.working)
 	snap, sok := journal_closed_snapshot(jdir, "t-w1")
 	testing.expect(t, sok, "final snapshot on disk")
 	if sok {
-		testing.expect_value(t, snap.messages[1].text, "finished in the background")
+		testing.expect_value(t, snap.messages[1].text, "as far as it got")
 		store_thread_destroy(&snap)
 	}
-
-	// Explicit Stop is the only thing that kills: still the old path.
-	daemon_handle_client_line(&d, -1, `{"op":"stop","thread_id":"t-w2"}`)
-	testing.expect(t, d.jobs[0].stopped_by_user, "Stop stops")
 }
 
 @(test)

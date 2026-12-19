@@ -392,7 +392,7 @@ Store_Thread :: struct {
 	origin:                  string,
 	cwd_fixed:               bool, // moved to this Mac (machine_move.odin): turns run in `cwd`, not the folder a send names
 	pending_ask:             Pending_Ask, // question waiting for the person (ask_user.odin)
-	closed_bg:               bool, // closed while its agent works: hidden from apps, finishes into history (thread_journal.odin)
+	closed_bg:               bool, // closed while its agent worked: hidden from apps until the agent is gone (thread_journal.odin)
 	relay_held:              bool, // the person stopped it: replies for its agent wait for their next message (group_chat.odin)
 	relay_check:             bool, // daemon only, never saved: look for replies to give its agent (daemon_relay_pump)
 	limit:                   Thread_Limit, // paused for a usage limit (usage_limit.odin)
@@ -1869,6 +1869,7 @@ sjp_parse_mention :: proc(p: ^Store_Json_Parser, out: ^Message_Mention_Info) -> 
 		case "reply_to_sender":  vok = sjp_val_str(p, &out.reply_to_sender)
 		case "reply_to_preview": vok = sjp_val_str(p, &out.reply_to_preview)
 		case "child_thread_id":  vok = sjp_val_str(p, &out.child_thread_id)
+		case "child_title":      vok = sjp_val_str(p, &out.child_title)
 		case "parent_thread_id": vok = sjp_val_str(p, &out.parent_thread_id)
 		case "pending":          out.pending, vok = sjp_val_bool(p, false)
 		case "failed":           out.failed, vok = sjp_val_bool(p, false)

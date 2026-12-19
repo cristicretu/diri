@@ -1003,9 +1003,9 @@ mcp_tool_close_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: m
 	strings.builder_init(&op_sb, context.temp_allocator)
 	strings.write_string(&op_sb, "{\"op\":\"delete_thread\",\"thread_id\":")
 	json_write_str(&op_sb, sid)
-	strings.write_byte(&op_sb, '}')
+	strings.write_string(&op_sb, ",\"result\":true}")
 
-	connected, _, after_snap, _, send_err := mcp_daemon_send_op_and_capture(srv.sock_path, strings.to_string(op_sb), 350, context.temp_allocator)
+	connected, result, after_snap, _, send_err := mcp_daemon_send_op_and_capture(srv.sock_path, strings.to_string(op_sb), 350, context.temp_allocator)
 	defer mcp_state_snapshot_destroy(&after_snap)
 	if !connected do return strings.clone(send_err, allocator), true
 
@@ -1013,6 +1013,11 @@ mcp_tool_close_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: m
 	strings.builder_init(&out, allocator)
 	strings.write_string(&out, "{\"ok\":true,\"closed_session_id\":")
 	json_write_str(&out, sid)
+	if rv, rerr := json.parse(transmute([]u8)result, allocator = context.temp_allocator); rerr == .None {
+		if ro, is_obj := rv.(json.Object); is_obj {
+			fmt.sbprintf(&out, `,"stopped_turn":%v,"dropped_messages":%d`, json_obj_bool(ro, "stopped", false), json_obj_int(ro, "dropped", 0))
+		}
+	}
 	strings.write_byte(&out, '}')
 	return strings.to_string(out), false
 }
@@ -2272,7 +2277,7 @@ mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 		`{"name":"diri_open_session","description":"Open a chat, terminal agent, browser or note tab, with optional prompt, worktree, host or split.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["chat","claude","codex","gemini","agy","pi","opencode","cursor","amp","terminal","shell","browser","note"]},"url":{"type":"string"},"note_id":{"type":"string"},"model_id":{"type":"string","description":"Model ID, @alias, <agent>:default, or agent/model."},"effort":{"type":"string"},"extra_args":{"description":"Extra CLI flags."},"cwd":{"type":"string"},"project":{"type":"string"},"group_idx":{"type":"integer"},"title":{"type":"string"},"prompt":{"type":"string"},"parent_session_id":{"type":"string"},"result_schema":{"type":"object","description":"Chat only: JSON Schema its result must match."},"worktree":{"type":"boolean"},"branch":{"type":"string"},"base":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"host":{"type":"string","description":"SSH host from diri_list_hosts (chat only)."},"notify_on_completion":{"type":"boolean"}}}},` +
 		`{"name":"diri_list_hosts","description":"List connected SSH hosts and how many chats run on each.","inputSchema":{"type":"object","properties":{}}},` +
 		`{"name":"diri_open_sessions","description":"Open several chats nested under this one. Pass sessions or count + shared args ({shared}, {n}).","inputSchema":{"type":"object","properties":{"sessions":{"type":"array","items":{"type":"object"}},"count":{"type":"integer"},"host":{"type":"string"},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"prompt":{"type":"string"},"title":{"type":"string"},"cwd":{"type":"string"},"parent_session_id":{"type":"string"},"result_schema":{"type":"object"}}}},` +
-		`{"name":"diri_close_session","description":"Stop and close a session. Not the calling one.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"force":{"type":"boolean"}},"required":["session_id"]}},` +
+		`{"name":"diri_close_session","description":"Stop and close a session, even busy. No force needed.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"force":{"type":"boolean"}},"required":["session_id"]}},` +
 		`{"name":"diri_split_pane","description":"Show an existing or new session in a split pane.","inputSchema":{"type":"object","properties":{"direction":{"type":"string","enum":["left","right","bottom"]},"session_id":{"type":"string"},"target_session_id":{"type":"string"},"kind":{"type":"string","description":"As diri_open_session."},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"cwd":{"type":"string"},"prompt":{"type":"string"}},"required":["direction"]}},` +
 		`{"name":"diri_send_message","description":"Send a prompt to an existing session.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"prompt":{"type":"string"},"unqueue":{"type":"boolean","description":"Take back your queued ones."},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"post_to_parent":{"type":"boolean"},"reply_to_preview":{"type":"string"}},"required":["session_id","prompt"]}},` +
 		`{"name":"diri_tag_agent","description":"Ask another model (@Fast, @Claude, @Opus, @Haiku, @Codex, @Gemini, @Neon): opens a child session and posts its reply in the parent chat.","inputSchema":{"type":"object","properties":{"agent":{"type":"string"},"prompt":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"parent_session_id":{"type":"string"},"cwd":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"wait":{"type":"boolean"},"timeout_s":{"type":"number"}},"required":["agent","prompt"]}},` +

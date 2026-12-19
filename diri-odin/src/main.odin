@@ -2697,6 +2697,9 @@ redo_close_session :: proc(app: ^App_State) -> bool {
 		target = entry.orig_idx
 	}
 	if target < 0 do return false
+	one: [1]Sbsel_Id
+	sbsel_id_set(&one[0], agent_id(&app.agents[target]))
+	if sbc_stop_asks(app, one[:]) do return false // working again since ⌘Z
 
 	// Push back onto undo stack without wiping redo stack!
 	saved := app.agents[target]
@@ -3185,15 +3188,13 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 		}
 	case .Close_All_Sessions:
 		if app.ctx_menu.target_kind == .Group {
-			if app.sbc.confirm {
-				sbc_ask_group(app, app.ctx_menu.target_idx)
-			} else {
+			if !sbc_group_asks(app, app.ctx_menu.target_idx) {
 				_ = close_all_sessions_in_project(app, app.ctx_menu.target_idx)
 			}
 		}
 	case .Remove_Project:
 		if app.ctx_menu.target_kind == .Group {
-			remove_project_group(app, app.ctx_menu.target_idx)
+			if !sbc_group_asks(app, app.ctx_menu.target_idx, remove = true) do remove_project_group(app, app.ctx_menu.target_idx)
 		}
 	case .Settle_Done, .Collapse_Island: // islands only, above
 	}

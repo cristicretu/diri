@@ -503,15 +503,18 @@ sbsel_bulk_wake :: proc(app: ^App_State, ids: []Sbsel_Id, animate: bool) {
 	}
 }
 
-// ⌫ / ⌘⌫: settle what is live; when everything is settled already, close it (as its menu would).
-sbsel_bulk_delete :: proc(app: ^App_State, ids: []Sbsel_Id) {
+// ⌫ / ⌘⌫: settle what is live; when everything is settled already, close it (as its menu would). False
+// when that would stop a working chat and the question is up instead (sidebar_close.odin).
+sbsel_bulk_delete :: proc(app: ^App_State, ids: []Sbsel_Id) -> bool {
 	for &d in ids {
 		if idx := sbsel_idx(app, &d); idx >= 0 && !sbg_settled_now(app, idx) {
 			_ = sbsel_bulk_archive(app, ids)
-			return
+			return true
 		}
 	}
+	if sbc_stop_asks(app, ids) do return false
 	_ = sbsel_bulk_close(app, ids)
+	return true
 }
 
 // Panes of a new split, in reading order: two side by side; three or more in two rows of columns, the
@@ -863,8 +866,7 @@ sbsel_handle_key :: proc(app: ^App_State, sg: ^Sidebar_Geom, ev: Event, composer
 		}
 		if n == 0 do return false
 		if sbc_settle_asks(app, ids[:n]) do return true // sidebar_close.odin
-		sbsel_bulk_delete(app, ids[:n])
-		sbsel_clear(app)
+		if sbsel_bulk_delete(app, ids[:n]) do sbsel_clear(app)
 		return true
 	}
 	return false
@@ -1296,7 +1298,7 @@ test_sbsel_bulk_archive_and_delete :: proc(t: ^testing.T) {
 	sbsel_click(app, u, 2, MOD_SHIFT)
 	ids: [8]Sbsel_Id
 	n := sbsel_targets(app, u, ids[:])
-	sbsel_bulk_delete(app, ids[:n]) // live rows settle: nothing closes, nothing stops
+	_ = sbsel_bulk_delete(app, ids[:n]) // live rows settle: nothing closes, nothing stops
 	testing.expect(t, sbg_settled_now(app, 1) && sbg_settled_now(app, 2), "settled")
 	testing.expect_value(t, app.agent_count, 4)
 	testing.expect_value(t, app.active_agent, 1)
@@ -1310,7 +1312,7 @@ test_sbsel_bulk_archive_and_delete :: proc(t: ^testing.T) {
 	var_ids: [2]Sbsel_Id
 	sbsel_id_set(&var_ids[0], "s2")
 	sbsel_id_set(&var_ids[1], "s3")
-	sbsel_bulk_delete(app, var_ids[:])
+	_ = sbsel_bulk_delete(app, var_ids[:])
 	testing.expect_value(t, app.agent_count, 2)
 }
 
