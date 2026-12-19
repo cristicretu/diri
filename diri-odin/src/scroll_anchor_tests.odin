@@ -225,8 +225,8 @@ test_chat_holds_the_line_being_read_while_the_window_resizes :: proc(t: ^testing
 	for _ in 0 ..< 3 do sat_frame()
 	select_agent(&g_app, find_agent_idx_by_id(&g_app, "a-long"))
 	sat_frame()
-	y, ok := sat_text_y("13.9")
-	testing.expectf(t, ok && abs(y - y0) < 1.5, "back in the chat after a resize elsewhere: %.1f, was %.1f (shown %v)", y, y0, ok)
+	y, ok := sat_text_y("13.9") // the sliver of the paragraph above the line grows with it: far less than a line (21)
+	testing.expectf(t, ok && abs(y - y0) < 2.5, "back in the chat after a resize elsewhere: %.1f, was %.1f (shown %v)", y, y0, ok)
 }
 
 @(test)

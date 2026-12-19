@@ -108,6 +108,18 @@ if start linux-use left dark; then
     stop
 fi
 
+# The model's name and the permission in the composer, opened; then in a narrow window.
+for theme in dark light; do
+    start "linux-picker-$theme" left "$theme" || continue
+    at 400 690; xdotool click 1; sleep 1; shot "linux-picker-$theme"
+    for key in Up Up Right Right Right Right Right; do xdotool key --window "$win" "$key"; sleep 0.1; done; sleep 0.5; shot "linux-picker-$theme-sonnet"
+    xdotool key --window "$win" Return; sleep 1; shot "linux-picker-$theme-taken"
+    check "the picker takes a model" 'grep -q "claude-sonnet-5-5" "$HOME/.diri-odin/state.json"'
+    at 520 690; xdotool click 1; sleep 1; shot "linux-permissions-$theme"; xdotool key --window "$win" Escape; sleep 0.5
+    xdotool windowsize --sync "$win" 760 720; sleep 1; at 335 690; xdotool click 1; sleep 1; shot "linux-picker-$theme-narrow"
+    stop
+done
+
 # A desktop with its buttons on the left, and a 2x screen.
 export GSETTINGS_BACKEND=keyfile DESKTOP_WAS="$XDG_CURRENT_DESKTOP" XDG_CURRENT_DESKTOP=GNOME
 for side in left right; do
