@@ -19,7 +19,9 @@ const data = JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]
 assert.equal(data['@context'], 'https://schema.org');
 assert.ok(data['@graph'].some(item => item['@type'] === 'WebSite' && item.url === 'https://diri.sh/'));
 assert.ok(data['@graph'].some(item => item['@type'] === 'SoftwareApplication' && item.name === 'Diri'));
-assert.ok((html.match(/<dt>|<h[23] id="feature-/g) || []).length >= 14, 'Feature copy must be in the initial HTML');
+assert.ok((html.match(/<h2 id="feature-/g) || []).length >= 6, 'Feature copy must be in the initial HTML');
+// With motion off, home.js shows a clip's still picture in place of its poster.
+for (const [, clip] of html.matchAll(/poster="\/([^"]+)\.webp"/g)) await stat(resolve(root, `${clip}-still.webp`));
 const robots = await read('robots.txt');
 assert.match(robots, /Allow: \//);
 assert.match(robots, /Sitemap: https:\/\/diri\.sh\/sitemap\.xml/);
@@ -57,7 +59,7 @@ for (const page of new Set(pagePaths)) {
     const hash = createHash('sha256').update(match[1]).digest('base64');
     assert.ok(headers.includes(`'sha256-${hash}'`), `${page}: structured data allowed by CSP`);
   }
-  for (const match of content.matchAll(/(?:src|href)="([^"]+)"/g)) {
+  for (const match of content.matchAll(/(?:src|href|poster)="([^"]+)"/g)) {
     const target = match[1];
     if (/^[a-z]+:/.test(target)) continue;
     const [path, fragment] = target.split('#');

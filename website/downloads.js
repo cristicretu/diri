@@ -30,7 +30,7 @@ export function releaseDownloads(release) {
   const version = release.tag_name.slice('odin-v'.length);
   const tag = encodeURIComponent(release.tag_name);
   const formats = [
-    { name: `diri-${version}-mac.dmg`, label: 'macOS · DMG', primary: true },
+    { name: `diri-${version}-mac.dmg`, label: 'macOS · DMG' },
     { name: `diri-${version}-mac.zip`, label: 'macOS · ZIP' },
     // The AppImage is named by machine (x86_64, aarch64) and the Debian package
     // by Debian architecture (amd64, arm64).
@@ -70,27 +70,24 @@ export async function loadRelease(fetchRelease = globalThis.fetch) {
   }
 }
 
-export async function initDownloads(document, fetchRelease) {
+// The file for the visitor's own system. Null on a phone, and anywhere else Diri doesn't run.
+export function pickDownload(downloads, { userAgent = '', platform = '', maxTouchPoints = 0 } = {}) {
+  const system = /android|iphone|ipad/i.test(userAgent) ? null
+    : /mac/i.test(platform) ? (maxTouchPoints < 2 ? ['macOS', '-mac.dmg'] : null) // an iPad can say it is a Mac
+    : /win/i.test(platform) ? ['Windows', '-setup.exe']
+    : /linux/i.test(platform) ? ['Linux', /aarch64|arm/i.test(platform) ? '_aarch64.AppImage' : '_x86_64.AppImage'] : null;
+  const file = system && downloads.find(asset => asset.name.endsWith(system[1]));
+  return file ? { ...file, system: system[0] } : null;
+}
+
+export async function initDownloads(document, fetchRelease, visitor = globalThis.navigator) {
   const primary = document.querySelector('#download-primary');
   if (!primary) return;
-  const release = await loadRelease(fetchRelease);
-  if (!release) return;
-  const mac = release.downloads.find(asset => asset.primary);
-  if (mac) {
-    primary.href = mac.url;
-    (primary.querySelector('.button-label') ?? primary).textContent = 'Download for macOS';
-    primary.setAttribute('aria-label', `Download Diri ${release.version} for macOS, DMG`);
-  }
-  document.querySelector('#download-version').textContent = mac
-    ? `${release.version} · macOS 14+` : release.version;
-  document.querySelector('#download-notes').href = release.notes;
-  const links = release.downloads.filter(asset => !asset.primary).map(asset => {
-    const link = document.createElement('a');
-    link.href = asset.url;
-    link.textContent = asset.label;
-    return link;
-  });
-  document.querySelector('#download-assets').replaceChildren(...links);
+  const release = await loadRelease(fetchRelease), file = release && pickDownload(release.downloads, visitor);
+  if (!file) return;
+  primary.href = file.url;
+  primary.querySelector('.button-label').textContent = `Download for ${file.system}`;
+  primary.setAttribute('aria-label', `Download for ${file.system}, Diri ${release.version}`);
 }
 
 if (typeof document !== 'undefined') void initDownloads(document);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { releasesAPI, loadRelease, pickRelease, releaseDownloads } from '../downloads.js';
+import { pickDownload, releasesAPI, loadRelease, pickRelease, releaseDownloads } from '../downloads.js';
 
 const installers = version => [
   `diri-${version}-mac.dmg`, `diri-${version}-mac.zip`,
@@ -32,7 +32,7 @@ test('resolves macOS, Linux and Windows installers, excluding metadata and signa
     'Linux · arm64 AppImage', 'Linux · arm64 Debian package',
     'Windows · x86_64 installer', 'Windows · x86_64 ZIP',
   ]);
-  assert.equal(result.downloads.find(asset => asset.primary).name, 'diri-2.0.1-mac.dmg');
+  assert.equal(pickDownload(result.downloads, { platform: 'MacIntel' }).name, 'diri-2.0.1-mac.dmg');
 });
 
 test('follows a new release without a hardcoded version or download URL', () => {
@@ -46,7 +46,7 @@ test('only offers packages present in this release', () => {
   release.assets = release.assets.slice(0, 2);
   assert.equal(releaseDownloads(release).downloads.length, 2);
   release.assets = release.assets.slice(1);
-  assert.equal(releaseDownloads(release).downloads.some(asset => asset.primary), false);
+  assert.equal(pickDownload(releaseDownloads(release).downloads, { platform: 'MacIntel' }), null);
   release.assets = [];
   assert.deepEqual(releaseDownloads(release).downloads, []);
 });
@@ -123,4 +123,16 @@ test('aborts a stalled lookup after five seconds', async t => {
   t.mock.timers.tick(5000);
   assert.equal(await pending, null);
   assert.equal(signal.aborted, true);
+});
+
+test('the button offers the file for the visitor\'s system, and leaves the link alone elsewhere', () => {
+  const { downloads } = releaseDownloads(fixture()), pick = visitor => pickDownload(downloads, visitor)?.name ?? null;
+  assert.equal(pick({ platform: 'MacIntel' }), 'diri-2.0.1-mac.dmg');
+  assert.equal(pick({ platform: 'Win32' }), 'diri-2.0.1-windows-x86_64-setup.exe');
+  assert.equal(pick({ platform: 'Linux x86_64' }), 'diri_2.0.1_x86_64.AppImage');
+  assert.equal(pick({ platform: 'Linux aarch64' }), 'diri_2.0.1_aarch64.AppImage');
+  assert.equal(pick({ platform: 'Linux armv81', userAgent: 'Mozilla/5.0 (Linux; Android 16)' }), null);
+  assert.equal(pick({ platform: 'iPhone', userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0)' }), null);
+  assert.equal(pick({ platform: 'MacIntel', maxTouchPoints: 5 }), null);
+  assert.equal(pick({ platform: 'FreeBSD amd64' }), null);
 });

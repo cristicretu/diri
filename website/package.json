@@ -5,15 +5,16 @@
   "type": "module",
   "scripts": {
     "dev": "node server.mjs",
-    "check": "node --check nav.js && node --check scripts/inline-icons.mjs && node --check app.js && node --check downloads.js && node --check guides.js && node --check stats.js && node --check server.mjs && node --check scripts/build.mjs && node --check scripts/check-site.mjs && node --check docs.js && node --check docs-search.js && node --check functions/mcp.js && node --check scripts/docs.mjs && node --check scripts/render.mjs && node --check scripts/pages.mjs && node --check scripts/site.mjs && node --check scripts/og.mjs && node --check scripts/social-card.mjs && node --check og/video/video.js && node --check og/video/build.mjs",
+    "check": "node --check nav.js && node --check scripts/inline-icons.mjs && node --check home.js && node --check downloads.js && node --check guides.js && node --check stats.js && node --check server.mjs && node --check scripts/build.mjs && node --check scripts/check-site.mjs && node --check docs.js && node --check docs-search.js && node --check functions/mcp.js && node --check scripts/docs.mjs && node --check scripts/render.mjs && node --check scripts/pages.mjs && node --check scripts/site.mjs && node --check scripts/og.mjs && node --check scripts/share.mjs",
     "test": "node --test scripts/downloads.test.mjs scripts/stats.test.mjs scripts/docs.test.mjs",
     "build": "node scripts/build.mjs",
     "preview": "node server.mjs --production",
     "verify": "npm run check && node scripts/site.mjs --check && npm test && npm run build && node scripts/check-site.mjs",
     "docs": "node scripts/site.mjs",
     "og": "node scripts/og.mjs",
-    "og:home": "node scripts/social-card.mjs",
-    "og:video": "node og/video/build.mjs"
+    "og:home": "node scripts/share.mjs --card",
+    "media": "media/record.sh build && media/record.sh all && media/encode.sh",
+    "og:video": "node scripts/share.mjs"
   },
   "engines": {
     "node": ">=22"

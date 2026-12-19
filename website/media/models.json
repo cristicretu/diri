@@ -1,0 +1,170 @@
+{
+ "version": 2,
+ "fetched_at": 1797698281,
+ "providers": {
+  "claude": {
+   "status": "ok",
+   "fetched_at": 1797698281,
+   "models": [
+    {
+     "id": "claude-opus-5-5",
+     "label": "Claude Opus 5.5",
+     "short": "Opus 5.5",
+     "listed": true,
+     "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ]
+    },
+    {
+     "id": "claude-fable-5-2",
+     "label": "Claude Fable 5.2",
+     "short": "Fable 5.2",
+     "listed": true,
+     "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ]
+    },
+    {
+     "id": "claude-sonnet-5-5",
+     "label": "Claude Sonnet 5.5",
+     "short": "Sonnet 5.5",
+     "listed": true,
+     "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ]
+    },
+    {
+     "id": "claude-haiku-5-5",
+     "label": "Claude Haiku 5.5",
+     "short": "Haiku 5.5",
+     "listed": true,
+     "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ]
+    }
+   ]
+  },
+  "codex": {
+   "status": "ok",
+   "fetched_at": 1797698281,
+   "models": [
+    {
+     "id": "gpt-6.3-astra",
+     "label": "GPT-6.3-Astra",
+     "short": "GPT-6.3-Astra",
+     "listed": true,
+     "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+      "ultra",
+      "persistent"
+     ]
+    },
+    {
+     "id": "gpt-6.2-sol",
+     "label": "GPT-6.2-Sol",
+     "short": "GPT-6.2-Sol",
+     "listed": true,
+     "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+      "ultra"
+     ]
+    },
+    {
+     "id": "gpt-6.1-terra",
+     "label": "GPT-6.1 Terra",
+     "short": "GPT-6.1 Terra",
+     "listed": true,
+     "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+      "ultra"
+     ]
+    },
+    {
+     "id": "gpt-6-luna",
+     "label": "GPT-6-Luna",
+     "short": "GPT-6-Luna",
+     "listed": true,
+     "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ]
+    }
+   ]
+  },
+  "gemini": {
+   "status": "ok",
+   "fetched_at": 1797698281,
+   "models": [
+    {
+     "id": "gemini-4-neon-high",
+     "label": "Gemini 4 Neon",
+     "short": "4 Neon",
+     "listed": true,
+     "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "default_effort": "high"
+    },
+    {
+     "id": "gemini-4-carbon-high",
+     "label": "Gemini 4 Carbon",
+     "short": "4 Carbon",
+     "listed": true,
+     "efforts": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "default_effort": "high"
+    },
+    {
+     "id": "gemini-4-hydrogen-high",
+     "label": "Gemini 4 Hydrogen",
+     "short": "4 Hydrogen",
+     "listed": true,
+     "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "default_effort": "high"
+    }
+   ]
+  }
+ }
+}

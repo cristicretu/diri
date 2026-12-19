@@ -1,0 +1,48 @@
+/* The home page. First as it stands without scripts: the panes one under the other, each with its words and its
+   picture. Then, under .js (set by nav.js), the parts home.js moves about a wall that fills the window. */
+* { box-sizing: border-box; margin: 0; }
+html { background: #e7e7ea; color-scheme: light; -webkit-text-size-adjust: 100%; }
+body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif; font-size: 17px; letter-spacing: -.015em; -webkit-font-smoothing: antialiased; color: #0a0a0a; }
+button { font: inherit; color: inherit; border: 0; background: none; padding: 0; }
+
+html:not(.js) main { display: grid; gap: 10px; padding: 10px; }
+html:not(.js) .pane { padding: clamp(22px, 5vw, 64px); border-radius: 16px; }
+html:not(.js) :is(.open, .fit, .small) { display: none; }
+html:not(.js) .film { margin-top: 32px; } html:not(.js) .film > * { display: block; width: auto; max-width: 100%; max-height: 80vh; height: auto; border-radius: 12px; }
+html:not(.js) #line video { width: 440px; } html:not(.js) .marks { display: flex; flex-wrap: wrap; gap: 28px; margin-top: 32px; } html:not(.js) .marks svg { width: 48px; height: 48px; }
+html:not(.js) .get { display: inline-flex; margin: 28px 12px 0 0; } html:not(.js) nav { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 16px 0 0 -10px; }
+h1, h2 { font-size: clamp(44px, 8vw, 96px); font-weight: 690; letter-spacing: -.055em; line-height: .92; }
+.more p { margin-top: 22px; max-width: 26em; font-weight: 500; letter-spacing: -.02em; line-height: 1.28; text-wrap: pretty; }
+.get { height: 48px; padding: 0 22px; border-radius: 24px; display: flex; align-items: center; background: #fff; color: #0a0a0a; font-weight: 580; text-decoration: none; white-space: nowrap; }
+.get:active { filter: brightness(.9); }
+nav a { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 10px; border-radius: 20px; color: inherit; font-weight: 540; text-decoration: none; white-space: nowrap; }
+nav a:hover { text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 4px; }
+nav a svg { width: 19px; height: 19px; flex: none; }
+.get:focus-visible { outline: 3px solid #ff8f5a; outline-offset: 3px; } nav a:focus-visible, .out a:focus-visible { outline: 3px solid #ff8f5a; outline-offset: -2px; }
+.stars { font-variant-numeric: tabular-nums; }
+
+.js, .js body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+.js body { user-select: none; -webkit-user-select: none; touch-action: pinch-zoom; } .js:not(.ready) body { visibility: hidden; }
+.js canvas { position: absolute; inset: 0; z-index: 20; pointer-events: none; }
+.js .pane { position: absolute; left: 0; top: 0; transform-origin: 0 0; cursor: pointer; will-change: transform; }
+:is(.ring, .shade) { position: absolute; left: 0; top: 0; border-radius: 16px; pointer-events: none; visibility: hidden; }
+.ring { z-index: 21; box-shadow: 0 0 0 3px #e7e7ea, 0 0 0 6px #0a0a0a; } .shade { z-index: 6; box-shadow: 0 24px 60px rgb(0 0 0 / .3); }
+.sky { position: absolute; inset: 0; transform-origin: 0 0; }
+.js .pane.held { cursor: grabbing; } .js .pane * { pointer-events: none; }
+.js .open { position: absolute; inset: 0; width: 100%; outline: 0; }
+.js :is(.face, .more) { position: absolute; inset: 0; }
+.js .fit { position: absolute; left: 0; top: 0; font-size: 100px; font-weight: 690; letter-spacing: -.055em; line-height: .9; white-space: pre; transform-origin: 0 0; }
+.js .small { position: absolute; left: 0; top: 0; line-height: 20px; font-size: 16px; font-weight: 540; white-space: nowrap; }
+.js .marks svg { position: absolute; left: 0; top: 0; width: 100px; height: auto; transform-origin: 0 0; }
+.js .film { position: absolute; left: 0; top: 0; background: inherit; } .js .more .film { overflow: hidden; } .js #phone .film { overflow: visible; background: none; }
+.js .film > * { position: absolute; left: 0; top: 0; display: block; width: 1280px; max-width: none; height: auto; transform-origin: 0 0; will-change: transform; } .js #phone img { width: 100%; }
+.js :is(h1, h2, .more p) { position: absolute; margin: 0; max-width: none; }
+.js .tag { position: absolute; left: 0; top: 0; white-space: nowrap; font-weight: 560; letter-spacing: -.02em; display: flex; align-items: center; gap: .5em; }
+.js .tag svg { width: 1.05em; height: 1.05em; display: block; } .js .tag b { font-weight: 690; letter-spacing: -.045em; }
+.js .get { position: absolute; left: 0; top: 0; z-index: 30; }
+.js nav { position: absolute; left: 0; top: 0; z-index: 30; display: flex; gap: 4px; visibility: hidden; }
+.js .legal { z-index: 31; } .js .legal a { font-size: 15px; }
+.js .tag.out { z-index: 31; gap: 0; visibility: hidden; color: #0a0a0a; }
+.out a { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 10px; border-radius: 20px; color: inherit; font-size: 19px; font-weight: 540; text-decoration: none; }
+.out a:hover { text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 4px; } .js .out svg { width: 19px; height: 19px; }
+.tight .note .wide { display: none; } .tight .out a { font-size: 15px; padding: 0 8px; } .tight .legal { gap: 0; } .tight .legal a { font-size: 13px; height: 34px; padding: 0 8px; }
