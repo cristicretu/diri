@@ -7,6 +7,7 @@ import "core:mem/virtual"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
 // DIRI 2.0 NATIVE MCP SERVER (JSON-RPC 2.0 STDIO) & AUTO-INJECTION HELPERS
@@ -591,8 +592,9 @@ mcp_daemon_fetch_state :: proc(sock_path: string, out: ^Mcp_State_Snapshot, time
 mcp_daemon_send_op_and_capture :: proc(
 	sock_path: string,
 	op_json: string,
-	wait_ms: i32 = 450,
+	wait_ms: i32 = 450, // for each line
 	allocator := context.temp_allocator,
+	total_ms: i32 = 0, // for all of them; 0 = no limit
 ) -> (connected: bool, mcp_result_json: string, latest_state: Mcp_State_Snapshot, got_state: bool, err_msg: string) {
 	csock := strings.clone_to_cstring(sock_path, context.temp_allocator)
 	fd := diri_uds_connect(csock)
@@ -617,8 +619,12 @@ mcp_daemon_send_op_and_capture :: proc(
 
 	// Listen briefly for either an explicit `ev:"mcp_result"` or updated `ev:"state"` broadcast
 	has_result := fam_mcp_has_result(op_json) // term_family.odin
+	asked := time.tick_now()
 	for _ in 0 ..< 64 {
-		line, got := mcp_uds_read_line(fd, &rx, wait_ms, context.temp_allocator)
+		line_ms := wait_ms
+		if total_ms > 0 do line_ms = min(line_ms, total_ms - i32(time.duration_milliseconds(time.tick_since(asked))))
+		if line_ms <= 0 do break
+		line, got := mcp_uds_read_line(fd, &rx, line_ms, context.temp_allocator)
 		if !got do break
 		val, perr := json.parse(transmute([]u8)line)
 		if perr != .None do continue
@@ -1135,6 +1141,7 @@ mcp_tool_send_message :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	json_write_str(&op_sb, sid)
 	if steer do strings.write_string(&op_sb, ",\"mode\":\"steer\"")
 	else do strings.write_string(&op_sb, ",\"mode\":\"queue\"") // the person's composer setting is for what they type
+	if len(req_effort_raw) > 0 && len(req_effort) == 0 do req_effort = "default" // asked for, unlike no effort (agent_send_effort)
 	fmt.sbprintf(&op_sb, ",\"group_idx\":%d,\"model_id\":", th.group_idx)
 	json_write_str(&op_sb, model_id)
 	if len(req_effort) > 0 {
@@ -1162,7 +1169,7 @@ mcp_tool_send_message :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	}
 	strings.write_byte(&op_sb, '}')
 
-	connected, sent, after_snap, _, send_err := mcp_daemon_send_op_and_capture(srv.sock_path, strings.to_string(op_sb), 3_000, context.temp_allocator)
+	connected, sent, after_snap, _, send_err := mcp_daemon_send_op_and_capture(srv.sock_path, strings.to_string(op_sb), 3_000, context.temp_allocator, total_ms = 3_000)
 	defer mcp_state_snapshot_destroy(&after_snap)
 	if !connected do return strings.clone(send_err, allocator), true
 	delivery, restarted, refused := agent_send_read_result(sent)

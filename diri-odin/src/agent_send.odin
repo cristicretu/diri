@@ -24,6 +24,16 @@ agent_send_busy :: proc(d: ^Daemon, th: ^Store_Thread) -> bool {
 	return ji >= 0 && live_main_busy(&d.jobs[ji])
 }
 
+// The effort of a message that names none: what the agent's process runs at. The CLI's default would
+// be another effort, and a process that can't go back to it is restarted (live_same_agent).
+agent_send_effort :: proc(d: ^Daemon, tid: string, spec: Model_Spec) -> Effort_Level {
+	ji := daemon_find_job(d, tid)
+	if ji < 0 || d.jobs[ji].provider != spec.provider do return spec.effort
+	e := d.jobs[ji].live.effort
+	if model_resolve_for_launch(spec).id == d.jobs[ji].model_id do return e // it runs at it, whatever the catalog knows
+	return effort_clamp(spec, e)
+}
+
 // Why the tool's message can't go as asked, "" when it can. Changes nothing.
 agent_send_refusal :: proc(d: ^Daemon, tid, by: string, spec: Model_Spec, cwd, extra: string, has_extra, steer: bool) -> string {
 	ti := store_find_thread(&d.state, tid)

@@ -21,6 +21,7 @@ Rig :: struct {
 	lfd:   i32,
 	sock:  string,
 	old:   bool, // atomic: answers like a daemon from before the tool was told what happened
+	noisy: bool, // atomic: answers with other lines, never a result
 	done:  bool, // atomic
 	serve: ^thread.Thread,
 }
@@ -39,6 +40,10 @@ rig_serve :: proc(r: ^Rig) {
 		for {
 			line, ok := mcp_uds_read_line(fd, &rx, 5_000)
 			if !ok do break
+			if sync.atomic_load(&r.noisy) {
+				for !sync.atomic_load(&r.done) && daemon_send_line(fd, `{"ev":"noise"}`) do time.sleep(200 * time.Millisecond)
+				break
+			}
 			if sync.atomic_load(&r.old) do line, _ = strings.replace(line, `"tool":true,`, "", 1, context.temp_allocator)
 			daemon_handle_client_line(&r.d, fd, line)
 		}
@@ -310,4 +315,77 @@ test_agent_send_ignores_the_composer_setting :: proc(t: ^testing.T) {
 	testing.expect_value(t, rig_written(r), "")
 	testing.expect_value(t, len(r.d.state.threads[0].queued), 2)
 	testing.expect(t, send_wants_steer(&r.d), "the person's own messages still steer")
+}
+
+// A child at an effort of its own is steered in its turn, not restarted or refused over the effort.
+@(test)
+test_agent_steer_keeps_the_childs_effort :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	r := new(Rig)
+	defer free(r)
+	rig_begin(r, "effort")
+	defer rig_end(r)
+	job := &r.d.jobs[0]
+	job.live.effort, job.live.bg = .High, 1 // and a subagent a restart would end
+
+	rep := rig_send(r, "t-parent", "t-child", "STOP", true)
+	testing.expect(t, said(rep, "steered") && !strings.contains(rep, "restarted"), rep)
+	testing.expect(t, strings.contains(rig_written(r), "STOP"), "it went in")
+	testing.expect_value(t, r.d.jobs[0].live.effort, Effort_Level.High)
+
+	// A message that waits keeps it too.
+	rep = rig_send(r, "t-parent", "t-child", "later", false)
+	testing.expect(t, said(rep, "queued"), rep)
+	th := &r.d.state.threads[0]
+	if testing.expect_value(t, len(th.queued), 1) do testing.expect_value(t, th.queued[0].effort, Effort_Level.High)
+
+	// Asking for the default is still asking: that takes a new process.
+	srv := Mcp_Server{sock_path = r.sock, caller_session_id = "t-parent"}
+	line := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"diri_send_message","arguments":{"session_id":"t-child","prompt":"STOP","steer":true,"effort":"default"}}}`
+	rep, _ = mcp_handle_jsonrpc_line(&srv, line, context.temp_allocator)
+	testing.expect(t, refused(rep, "without ending its subagents"), rep)
+}
+
+// A child writing to its parent hears "sent" only when the parent's agent gets it now.
+@(test)
+test_agent_send_to_a_parent_that_waits :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	r := new(Rig)
+	defer free(r)
+	rig_begin(r, "held")
+	defer rig_end(r)
+	th := &r.d.state.threads[1]
+
+	rep := rig_send(r, "t-child", "t-parent", "done", false)
+	testing.expect(t, said(rep, "sent"), rep)
+	th.relay_held = true // the person pressed Stop
+	rep = rig_send(r, "t-child", "t-parent", "done", false)
+	testing.expect(t, said(rep, "queued"), rep)
+	th.relay_held = false
+	th.limit.resume_at = diri_now_unix() + 600
+	rep = rig_send(r, "t-child", "t-parent", "done", false)
+	testing.expect(t, said(rep, "queued"), rep)
+	th.limit.resume_at = 0
+	append(&th.queued, Queued_Message{id = strings.clone("q-1"), prompt = strings.clone("mine")}) // the person's own
+	rep = rig_send(r, "t-child", "t-parent", "done", false)
+	testing.expect(t, said(rep, "queued"), rep)
+}
+
+// A busy daemon that never answers doesn't hold the tool: 3 seconds in all, not for each line.
+@(test)
+test_agent_send_gives_up_on_a_daemon_that_talks_on :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	r := new(Rig)
+	defer free(r)
+	r.noisy = true
+	rig_begin(r, "noisy")
+	defer rig_end(r)
+	began := time.tick_now()
+	rep := rig_send(r, "t-parent", "t-child", "STOP", true)
+	took := time.tick_since(began)
+	testing.expect(t, said(rep, "unknown"), rep)
+	testing.expectf(t, took < 8 * time.Second, "took %v", took) // 64 lines, 200 ms apart, are 12.8 s
 }
