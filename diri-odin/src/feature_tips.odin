@@ -6,14 +6,15 @@ import "core:math"
 import "core:os"
 import "core:strings"
 
-// ── Feature tips: quiet, self-retiring Corner Pocket hints ───────────────────
+// ── Feature tips: quiet, self-retiring hints ─────────────────────────────────
 // Surfaces hidden Diri Odin capabilities (pinch-to-Canvas, hold ⌘T launch ring,
 // sidebar row swipe, scheduled prompts, Computer Use, split shell) one at a time,
 // only when relevant, and never again once tried or dismissed.
 //
-// Placement: top-right of the active workspace sheet, just below the toolbar,
-// leaving the sidebar footer to Update_Note and keeping clear of the composer,
-// approval cards, and native browser views (WKWebView sits above Metal).
+// Placement: above the sidebar's footer, where the update note opens (update_ready.odin). A tip is
+// about the app, not the session on screen, so it never sits over a pane. The session list gets
+// shorter for it and its rows don't move. An update that is ready goes first; with the sidebar
+// hidden the tip waits.
 //
 // Persistence: never auto-fades — a person may step away from their computer and
 // come back to see it. Instead it plays two calm cycles of its miniature gesture
@@ -38,20 +39,18 @@ FT_CYCLE_SEC      :: f32(3.2)       // one calm loop of the miniature gesture st
 FT_LOOPS_INITIAL  :: 2              // play twice on appear, then rest at 0 Hz
 FT_LOOPS_HOVER    :: 1              // hover replays one loop, then rests at 0 Hz
 
-FT_CARD_MIN_W  :: f32(248.0)
-FT_CARD_MAX_W  :: f32(296.0)
-FT_CARD_H      :: f32(58.0)
-FT_CARD_R      :: f32(14.0)
-FT_PAD         :: f32(9.0)
+FT_PAD         :: f32(10.0)
 FT_STAGE_W     :: f32(48.0)
 FT_STAGE_H     :: f32(40.0)
 FT_STAGE_R     :: f32(8.0)
 FT_GAP         :: f32(10.0)
 FT_CLOSE_SZ    :: f32(20.0)
-FT_EDGE_X      :: f32(16.0)
-FT_EDGE_Y      :: f32(16.0)
-FT_MIN_SHEET_W :: f32(520.0)
-FT_MIN_SHEET_H :: f32(240.0)
+FT_TITLE_PT    :: f32(12.5)
+FT_TITLE_LINE  :: f32(17.0)
+FT_SUB_PT      :: f32(11.5)
+FT_SUB_LINE    :: f32(15.0)
+FT_STAGE_MIN_W :: f32(200.0) // a narrower sidebar shows only the words
+FT_MIN_WIN_H   :: f32(480.0) // a shorter window keeps its rows
 
 Ft_Hit :: enum u8 {
 	None,
@@ -72,6 +71,7 @@ Feature_Tips :: struct {
 	active:           Feature_Tip_Id,
 	drawn_tip:        Feature_Tip_Id, // kept during fade-out after dismiss/use
 	vis:              Spring,         // 0 = hidden, 1 = visible
+	h:                f32,            // its height at the sidebar's width
 	press:            Ft_Hit,
 	press_sp:         Spring,
 	card_r:           Rect,
@@ -153,12 +153,12 @@ ft_copy :: proc(loc: Locale, id: Feature_Tip_Id) -> (title, sub: string) {
 		switch loc {
 		case .EN:
 			switch id {
-			case .Pinch_Canvas:  return "Pinch to see all sessions", len(zoom) > 0 ? f("Two fingers out, or %s", zoom) : "Two fingers out"
-			case .Launch_Ring:   return f("Hold %s to pick", ring), "Chat, terminal, note, or browser"
-			case .Sidebar_Swipe: return "Swipe a row to settle", "Right for unread, left to settle"
-			case .Scheduled:     return "Schedule a prompt", "Run recurring work on its own"
-			case .Computer_Use:  return "Let agents use your apps", "Browser or desktop apps"
-			case .Split_Shell:   return "Open a shell beside chat", f("Press %s — agents see your split", shell)
+			case .Pinch_Canvas:  return "Pinch for all sessions", len(zoom) > 0 ? f("Two fingers out, or %s", zoom) : "Two fingers out"
+			case .Launch_Ring:   return f("Hold %s to pick", ring), "Chat, shell, note, browser"
+			case .Sidebar_Swipe: return "Swipe a row to settle", "Right: unread. Left: settle"
+			case .Scheduled:     return "Schedule a prompt", "For work that repeats"
+			case .Computer_Use:  return "Let agents use apps", "Browser or desktop apps"
+			case .Split_Shell:   return "Shell beside a chat", f("%s, and agents see it", shell)
 			}
 		case .ES:
 			switch id {
@@ -184,11 +184,11 @@ ft_copy :: proc(loc: Locale, id: Feature_Tip_Id) -> (title, sub: string) {
 		case .EN:
 			switch id {
 			case .Pinch_Canvas:  return "Zoom out to all sessions", f("Press %s anytime", zoom)
-			case .Launch_Ring:   return f("Hold %s to pick", ring), "Chat, terminal, note, or browser"
-			case .Sidebar_Swipe: return "Swipe a row to settle", "Right for unread, left to settle"
-			case .Scheduled:     return "Schedule a prompt", "Run recurring work on its own"
-			case .Computer_Use:  return "Let agents use your apps", "Browser or desktop apps"
-			case .Split_Shell:   return "Open a shell beside chat", f("Press %s — agents see your split", shell)
+			case .Launch_Ring:   return f("Hold %s to pick", ring), "Chat, shell, note, browser"
+			case .Sidebar_Swipe: return "Swipe a row to settle", "Right: unread. Left: settle"
+			case .Scheduled:     return "Schedule a prompt", "For work that repeats"
+			case .Computer_Use:  return "Let agents use apps", "Browser or desktop apps"
+			case .Split_Shell:   return "Shell beside a chat", f("%s, and agents see it", shell)
 			}
 		case .ES:
 			switch id {
@@ -418,25 +418,31 @@ ft_dismiss :: proc(f: ^Feature_Tips) {
 
 // ── Layout & frame step ──────────────────────────────────────────────────────
 
-ft_card_rect :: proc(sheet: Rect, hdr_h: f32, comp_r: Rect, loc: Locale, id: Feature_Tip_Id) -> (card, close_r: Rect) {
-	title, sub := ft_copy(loc, id)
-	tw := max(measure_text(title, 12.5, .Medium), measure_text(sub, 11.5, .Regular))
-	need_w := FT_PAD + FT_STAGE_W + FT_GAP + tw + FT_CLOSE_SZ + FT_PAD + 6.0
-	max_w := min(FT_CARD_MAX_W, max(FT_CARD_MIN_W, sheet.w - FT_EDGE_X * 2))
-	w := clamp(need_w, FT_CARD_MIN_W, max_w)
-	x := sheet.x + sheet.w - w - FT_EDGE_X
-	// Bottom-right corner of the sheet; when the composer's right edge reaches into this width,
-	// lift cleanly above the composer so send/mic controls and top message bubbles stay untouched.
-	y := sheet.y + sheet.h - FT_CARD_H - FT_EDGE_Y
-	if comp_r.h > 0 && comp_r.x + comp_r.w > x - 14.0 {
-		y = max(sheet.y + hdr_h + 12.0, comp_r.y - FT_CARD_H - 14.0)
-	}
-	card = Rect{x, y, w, FT_CARD_H}
-	close_r = Rect{card.x + card.w - FT_CLOSE_SZ - 6.0, card.y + 6.0, FT_CLOSE_SZ, FT_CLOSE_SZ}
-	return
+// What the words get beside the stage, if there is one.
+@(private = "file")
+ft_text_w :: proc(w: f32) -> (tw: f32, stage: bool) {
+	stage = w >= FT_STAGE_MIN_W
+	return max(60, w - FT_PAD * 2 - (stage ? FT_STAGE_W + FT_GAP : 0)), stage
 }
 
-feature_tips_frame :: proc(app: ^App_State, sheet: Rect, hdr_h: f32, comp_r: Rect, mx, my: f32, can_show: bool, dt: f32) -> (anim: bool) {
+ft_height :: proc(loc: Locale, id: Feature_Tip_Id, w: f32) -> f32 {
+	title, sub := ft_copy(loc, id)
+	tw, stage := ft_text_w(w)
+	_, h1 := measure_text_wrapped(title, tw - FT_CLOSE_SZ + 4, FT_TITLE_PT, FT_TITLE_LINE, .Medium)
+	_, h2 := measure_text_wrapped(sub, tw, FT_SUB_PT, FT_SUB_LINE)
+	return max(stage ? FT_STAGE_H : 0, h1 + 1 + h2) + FT_PAD * 2
+}
+
+// Height it takes from the bottom of the session list.
+feature_tips_list_inset :: proc() -> f32 {
+	a := clamp(g_ftips.vis.value, 0, 1)
+	return a <= 0.004 ? 0 : (g_ftips.h + UN_GAP) * a
+}
+
+// Once per frame, before the sidebar is laid out. `w` is the width its rows get; `place` = the sidebar is
+// open and nothing else is there; `quiet` = now is a moment to come up (a menu that opens later doesn't
+// send it away, so the rows stay put).
+feature_tips_frame :: proc(app: ^App_State, w: f32, mx, my: f32, place, quiet: bool, dt: f32) -> (anim: bool) {
 	f := &g_ftips
 	now := ft_now(app)
 	if !f.started_init {
@@ -456,11 +462,10 @@ feature_tips_frame :: proc(app: ^App_State, sheet: Rect, hdr_h: f32, comp_r: Rec
 	ft_sync_implicit_usage(app)
 	f.reduce = ft_reduce_motion()
 
-	room_ok := sheet.w >= FT_MIN_SHEET_W && (sheet.h - hdr_h) >= FT_MIN_SHEET_H
-	visible_ok := !f.disabled && can_show && room_ok
+	visible_ok := !f.disabled && place
 
 	// Never pop in while the person is actively typing or during startup warmup.
-	if visible_ok && !f.has_active && f.vis.value <= 0.01 {
+	if visible_ok && quiet && !f.has_active && f.vis.value <= 0.01 {
 		quiet_ok := (now - f.started_at) >= FT_WARMUP_SEC && (now - f.last_key_at) >= FT_TYPE_QUIET_SEC
 		u_now := ft_unix()
 		cool_ok := f.last_shown_at == 0 || (u_now - f.last_shown_at) >= FT_COOLDOWN_SEC
@@ -490,11 +495,13 @@ feature_tips_frame :: proc(app: ^App_State, sheet: Rect, hdr_h: f32, comp_r: Rec
 	}
 
 	tip_id := f.has_active ? f.active : f.drawn_tip
-	f.card_r, f.close_r = ft_card_rect(sheet, hdr_h, comp_r, app.locale, tip_id)
+	f.h = ft_height(app.locale, tip_id, w)
 
+	// Where the last frame drew it; this one's draw sets it again.
 	was_hov := f.card_hov
-	f.card_hov = visible_ok && f.has_active && rect_contains(f.card_r, mx, my)
+	f.card_hov = quiet && visible_ok && f.has_active && rect_contains(f.card_r, mx, my)
 	f.close_hov = f.card_hov && rect_contains(f.close_r, mx, my)
+	f.card_r, f.close_r = {}, {}
 
 	// Re-hovering a resting tip replays one calm cycle of the gesture animation, then returns to 0 Hz.
 	if f.card_hov && !was_hov && !f.anim_playing && !f.reduce && f.has_active {
@@ -539,8 +546,8 @@ feature_tips_hover_pointer :: proc(x, y: f32) -> bool {
 	return false
 }
 
-feature_tips_mouse_down :: proc(app: ^App_State, x, y: f32) -> bool {
-	if app.beh.overlay_count > 0 do return false
+feature_tips_mouse_down :: proc(app: ^App_State, sidebar_shown: bool, x, y: f32) -> bool {
+	if !sidebar_shown || app.beh.overlay_count > 0 do return false
 	h := ft_hit(x, y)
 	if h == .None do return false
 	g_ftips.press = h
@@ -613,64 +620,49 @@ ft_smooth :: proc(t, a, b: f32) -> f32 {
 	return x * x * (3 - 2 * x)
 }
 
-@(private = "file")
-ft_draw_surface_alpha :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, a: f32, hovered: bool) {
-	if th.dark {
-		draw_shadow(dl, r, radius, 18.0, 6.0, Color{0, 0, 0, 0.36 * a})
-		draw_shadow(dl, r, radius, 4.0, 1.0, Color{0, 0, 0, 0.20 * a})
-	} else {
-		draw_shadow(dl, r, radius, 18.0, 5.0, Color{0, 0, 0, 0.075 * a})
-		draw_shadow(dl, r, radius, 3.5, 1.0, Color{0, 0, 0, 0.04 * a})
-	}
-	fill := surface_color(th, hovered ? 4 : 3)
-	border := hovered ? th.border_strong : th.border
-	draw_rect(dl, r, ft_a(fill, a), radius, ft_a(border, a), 1.0)
+// Part of the sidebar, drawn with it: the same quiet fill as the update note.
+feature_tips_draw :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, loc: Locale, th: ^Theme, mx, my: f32, blocked: bool) {
+	f := &g_ftips
+	if f.vis.value <= 0.004 || f.h <= 0 do return
+	x := sg.usage_r.x
+	ft_draw_at(dl, Rect{x, sg.footer_r.y - f.h, sg.settings_r.x + sg.settings_r.w - x, f.h}, loc, th, blocked)
 }
 
-feature_tips_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, mx, my: f32, blocked: bool) {
+ft_place :: proc(f: ^Feature_Tips, r: Rect) {
+	f.card_r = r
+	f.close_r = Rect{r.x + r.w - FT_CLOSE_SZ - 5.0, r.y + 5.0, FT_CLOSE_SZ, FT_CLOSE_SZ}
+}
+
+ft_draw_at :: proc(dl: ^Draw_List, at: Rect, loc: Locale, th: ^Theme, blocked: bool) {
 	f := &g_ftips
 	a := clamp(f.vis.value, 0, 1)
-	if a <= 0.004 || f.card_r.w <= 0 do return
-
 	tip_id := f.has_active ? f.active : f.drawn_tip
-	r := f.card_r
-	if !f.reduce {
-		r.y += (1.0 - a) * 6.0
-	}
-	if f.press == .Card && ft_actionable(tip_id) {
-		r = rect_scale_center(r, 1.0 - 0.015 * f.press_sp.value)
+	r := at
+	ft_place(f, r)
+	if !f.reduce do r.y += (1.0 - a) * 6.0
+	if f.press == .Card && ft_actionable(tip_id) do r = rect_scale_center(r, 1.0 - 0.015 * f.press_sp.value)
+
+	draw_rect(dl, r, ft_a(th.hover_fill, a), UN_RADIUS)
+	if !blocked && f.card_hov && !f.close_hov && ft_actionable(tip_id) do draw_rect(dl, r, ft_a(th.hover_fill, a * 0.6), UN_RADIUS)
+
+	tx := r.x + FT_PAD
+	tw, has_stage := ft_text_w(r.w)
+	if has_stage {
+		stage := Rect{tx, r.y + FT_PAD, FT_STAGE_W, FT_STAGE_H}
+		draw_rect(dl, stage, ft_a(surface_color(th, th.dark ? 1 : 0), a), FT_STAGE_R, ft_a(th.border, a * 0.65), 1.0)
+		ft_draw_stage(dl, stage, tip_id, f.anim_phase, th, a)
+		tx += FT_STAGE_W + FT_GAP
 	}
 
-	action_hov := !blocked && f.card_hov && !f.close_hov && ft_actionable(tip_id)
-	ft_glass := glass_enabled() && !glass_workspace_covered()
-	ft_tok: Glass_Token
-	if ft_glass {
-		ft_tok = glass_surface_begin(dl, GLASS_ID_FEATURE_TIP, r, FT_CARD_R, alpha = a)
-		if action_hov {
-			draw_rect(dl, r, ft_a(th.hover_fill, a * 0.65), FT_CARD_R)
-		}
-	} else {
-		ft_draw_surface_alpha(dl, r, FT_CARD_R, th, a, action_hov)
-	}
-	defer if ft_glass do glass_surface_end(dl, ft_tok)
-
-	// Left: miniature procedural gesture stage.
-	stage := Rect{r.x + FT_PAD, r.y + (r.h - FT_STAGE_H) * 0.5, FT_STAGE_W, FT_STAGE_H}
-	stage_bg := surface_color(th, th.dark ? 1 : 0)
-	draw_rect(dl, stage, ft_a(stage_bg, a), FT_STAGE_R, ft_a(th.border, a * 0.65), 1.0)
-	ft_draw_stage(dl, stage, tip_id, f.anim_phase, th, a)
-
-	// Middle: two clean lines of sentence-case copy (zero eyebrow, zero badge, zero emoji).
-	title, sub := ft_copy(app.locale, tip_id)
-	tx := stage.x + stage.w + FT_GAP
-	tw := max(0, (r.x + r.w - FT_CLOSE_SZ - 10.0) - tx)
-	title_box := Rect{tx, r.y + 11.0, tw, 18.0}
-	sub_box := Rect{tx, r.y + 30.0, tw, 16.0}
-	draw_text_ellipsized(dl, title, tx, title_box, tw, 12.5, ft_a(th.text, a), .Medium)
-	draw_text_ellipsized(dl, sub, tx, sub_box, tw, 11.5, ft_a(th.text_secondary, a), .Regular)
+	title, sub := ft_copy(loc, tip_id)
+	_, h1 := measure_text_wrapped(title, tw - FT_CLOSE_SZ + 4, FT_TITLE_PT, FT_TITLE_LINE, .Medium)
+	_, h2 := measure_text_wrapped(sub, tw, FT_SUB_PT, FT_SUB_LINE)
+	ty := r.y + (r.h - h1 - h2 - 1) * 0.5
+	draw_text_wrapped(dl, title, tx, ty, tw - FT_CLOSE_SZ + 4, FT_TITLE_PT, FT_TITLE_LINE, ft_a(th.text, a), .Medium)
+	draw_text_wrapped(dl, sub, tx, ty + h1 + 1, tw, FT_SUB_PT, FT_SUB_LINE, ft_a(th.text_secondary, a))
 
 	// Top-right: quiet close button (subtle at rest, crisp on hover).
-	cr := Rect{r.x + r.w - FT_CLOSE_SZ - 6.0, r.y + 6.0, FT_CLOSE_SZ, FT_CLOSE_SZ}
+	cr := Rect{r.x + r.w - FT_CLOSE_SZ - 5.0, r.y + 5.0, FT_CLOSE_SZ, FT_CLOSE_SZ}
 	if !blocked && f.close_hov {
 		cr_s := f.press == .Close ? rect_scale_center(cr, 1.0 - 0.06 * f.press_sp.value) : cr
 		draw_rect(dl, cr_s, ft_a(th.hover_fill, a), cr_s.h * 0.5)

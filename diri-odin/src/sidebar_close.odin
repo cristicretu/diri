@@ -77,6 +77,12 @@ sbc_next :: proc(app: ^App_State, ids: []Sbsel_Id) -> (next: Sbsel_Id) {
 	// The rest of its split stays on screen.
 	if si, pi := find_split_for_agent(app, open); open >= 0 && si >= 0 {
 		sp := &app.splits[si]
+		for r in app.split_vis.recent { // the one used before it
+			k := split_pane_of_key(sp, r)
+			if k < 0 || k == pi || sp.panes[k] < 0 || sbc_in(ids, agent_id(&app.agents[sp.panes[k]])) do continue
+			sbsel_id_set(&next, agent_id(&app.agents[sp.panes[k]]))
+			return
+		}
 		for step in 1 ..< sp.pane_count {
 			for k in ([2]int{pi - step, pi + step}) {
 				if k < 0 || k >= sp.pane_count do continue
@@ -286,11 +292,7 @@ sbc_middle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) {
 				sbc_close_one(app, row.agent_idx)
 			} else {
 				sp := &app.splits[row.split_idx]
-				for pi in 0 ..< sp.pane_count {
-					if !rect_contains(split_segment_rect(row.r, sp.pane_count, pi), x, y) do continue
-					sbc_close_pane(app, row.split_idx, pi)
-					break
-				}
+				if pi := -1 - row.agent_idx; split_is_draft(sp, pi) do sbc_close_pane(app, row.split_idx, pi) // a pane with no session yet
 			}
 		}
 		return

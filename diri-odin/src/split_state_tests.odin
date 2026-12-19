@@ -303,7 +303,7 @@ test_split_random_steps_stay_consistent :: proc(t: ^testing.T) {
 		defer ss_free(app)
 		app.active_agent = 0
 		for step in 0 ..< 60 {
-			op := next(&seed, 13)
+			op := next(&seed, 15)
 			i := next(&seed, app.agent_count)
 			si := split_active_index(app)
 			switch op {
@@ -327,9 +327,20 @@ test_split_random_steps_stay_consistent :: proc(t: ^testing.T) {
 				if k := next(&seed, 4); app.splits[k].active do split_pane_close(app, k, next(&seed, app.splits[k].pane_count))
 			case 10: // a drop anywhere in the workspace
 				sheet := Rect{0, 0, 1200, 800}
+				app.split_vis.sheet = sheet
 				if si >= 0 do split_compute_pane_layout(&app.splits[si], &app.split_vis, sheet, 44, 100)
-				d := split_drop_target(app, sheet, f32(next(&seed, 1200)), f32(next(&seed, 800)), i)
-				if d.side != .None do testing.expect(t, split_put(app, i, d.anchor, d.side, d.whole, true, d.draft), "a place that was shown is there")
+				row := Rect{0, 0, 200, 30}
+				app.sb_drag = {phase = Sidebar_Drag_Out{}, kind = .Agent, src_idx = i, orig_idx = i, block_w = row.w, block_h = row.h}
+				sg := new(Sidebar_Geom, context.temp_allocator)
+				for _ in 0 ..< 1 + next(&seed, 3) do split_hold_move(app, sg, f32(next(&seed, 1200)), f32(next(&seed, 800)), true)
+				if next(&seed, 4) == 0 do split_drag_settle(app, sg)
+				else if !split_drag_drop(app, sg, app.split_vis.hold.x, app.split_vis.hold.y) do split_drag_settle(app, sg)
+				app.sb_drag = {}
+				split_solo_tick(app)
+			case 13:
+				_ = split_move_toward(app, next(&seed, 2) == 0 ? 1 : -1, 0)
+			case 14:
+				_ = split_move_toward(app, 0, next(&seed, 2) == 0 ? 1 : -1)
 			case 11: // an agent puts a pane beside another session
 				was, home := ss_id(app, app.active_agent), app.split_home_draft
 				moves := was == ss_id(app, i) || (si >= 0 && find_pane(&app.splits[si], i))
@@ -405,12 +416,6 @@ test_split_pane_close_undo :: proc(t: ^testing.T) {
 	testing.expect(t, sbsel_undo(app))
 	testing.expect_value(t, app.splits[0].pane_count, 3)
 
-	// Unsplit is one step.
-	split_unsplit_keep_focused(app, 0)
-	testing.expect(t, !app.splits[0].active)
-	testing.expect(t, sbsel_undo(app))
-	testing.expect_value(t, ss_order(app, 0), " t0 t1 t2")
-
 	// The split changed since: the pane goes beside what is left of it.
 	split_pane_close(app, 0, 2)
 	_ = split_put(app, 3, 0, .Left)
@@ -445,52 +450,6 @@ test_split_draft_pane_close_keeps_words :: proc(t: ^testing.T) {
 	split_pane_close(app, si, 1)
 	home_draft_frame_sync(app)
 	testing.expect_value(t, field_str(&app.composer_field), "half a thought\n\nanother")
-}
-
-@(test)
-test_split_drop_target :: proc(t: ^testing.T) {
-	app := ss_app(9)
-	defer ss_free(app)
-	sheet := Rect{200, 0, 1000, 800}
-	app.active_agent = 0
-	// One session on screen: its four sides.
-	for c in ([4]struct{x, y: f32, side: Split_Drop_Side, r: Rect}{
-		{300, 400, .Left, {200, 0, 500, 800}},
-		{1100, 400, .Right, {700, 0, 500, 800}},
-		{700, 60, .Above, {200, 0, 1000, 400}},
-		{700, 760, .Below, {200, 400, 1000, 400}},
-	}) {
-		d := split_drop_target(app, sheet, c.x, c.y, 3)
-		testing.expect_value(t, d.side, c.side)
-		testing.expect_value(t, d.r, c.r)
-		testing.expect_value(t, d.anchor, 0)
-	}
-	testing.expect_value(t, split_drop_target(app, sheet, 300, 400, 0).side, Split_Drop_Side.None) // onto itself
-	testing.expect_value(t, split_drop_target(app, sheet, 100, 400, 3).side, Split_Drop_Side.None) // the sidebar
-
-	sp := ss_split(app, 0, 0, 1)
-	split_compute_pane_layout(sp, &app.split_vis, sheet, 44, 100)
-	d := split_drop_target(app, sheet, 950, 750, 3)
-	testing.expect_value(t, d, Split_Drop{side = .Below, anchor = 1, r = {700, 400, 500, 400}})
-	d = split_drop_target(app, sheet, 700, 790, 3) // the workspace's edge: the whole split
-	testing.expect(t, d.whole && d.side == .Below)
-	testing.expect_value(t, d.r, Rect{200, 400, 1000, 400})
-
-	// A focused ⌘D pane takes drops too.
-	testing.expect(t, split_open_draft(app, .Row))
-	split_compute_pane_layout(sp, &app.split_vis, sheet, 44, 100)
-	pr := app.split_vis.pane_rects[sp.focused]
-	d = split_drop_target(app, sheet, pr.x + pr.w * 0.5, pr.y + pr.h * 0.9, 3)
-	testing.expect(t, d.side == .Below && d.draft != 0)
-	testing.expect(t, split_put(app, 3, d.anchor, d.side, d.whole, true, d.draft))
-	testing.expect_value(t, ss_order(app, 0), " t0 + t3 t1")
-
-	// Full: nowhere to go, unless it is one of the six.
-	ss_split(app, 0, 0, 1, 2, 3, 4, 5)
-	app.active_agent = 0
-	split_compute_pane_layout(sp, &app.split_vis, sheet, 44, 100)
-	testing.expect(t, split_drop_target(app, sheet, 700, 400, 6).full)
-	testing.expect(t, split_drop_target(app, sheet, 220 + 1000.0 / 6, 400, 0).side != .None)
 }
 
 @(test)

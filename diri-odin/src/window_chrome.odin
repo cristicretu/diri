@@ -319,7 +319,7 @@ test_split_button_clears_sidebar_toggle :: proc(t: ^testing.T) {
 			toggle := Rect{sheet.x + lay.sheet_hdr_x, cy - 14, 28, 28}
 			// The toggle stays put whether the sidebar is open or not.
 			testing.expect_value(t, toggle.x, sidebar_toggle_x(side, 1200))
-			sb := toolbar_split_btn_rect(sheet, 1200, toggle, cy)
+			sb := toolbar_corner_rect(sheet, 1200, toggle, cy)
 			overlap := sb.x < toggle.x + toggle.w && toggle.x < sb.x + sb.w
 			testing.expectf(t, !overlap, "side %v open %v: split button %v overlaps toggle %v", side, open, sb, toggle)
 			testing.expectf(t, sb.x + sb.w <= sheet.x + sheet.w, "side %v open %v: split button %v inside the sheet %v", side, open, sb, sheet)
@@ -407,7 +407,7 @@ test_chrome_buttons_never_covered :: proc(t: ^testing.T) {
 					sheet := lay.sheet_r
 					cy := toolbar_row_center_y()
 					toggle := Rect{sheet.x + lay.sheet_hdr_x, cy - 14, 28, 28}
-					ws := toolbar_split_btn_rect(sheet, W, toggle, cy) // the toolbar's right end (toolbar.odin)
+					ws := toolbar_corner_rect(sheet, W, toggle, cy) // the toolbar's right end (toolbar.odin)
 					crumb := Rect{toolbar_text_x(sheet.x, toggle), cy - 9, 40, 18}
 					search := Rect{lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 30}
 					for b in btns[:n] {

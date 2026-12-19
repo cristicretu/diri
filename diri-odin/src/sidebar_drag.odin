@@ -8,8 +8,9 @@ package diri
 
 Sidebar_Drag_Kind :: enum u8 {
 	Agent, // a session's row
-	Split, // a split's pill (split_drag.odin)
+	Split, // a whole split, by its map (split_hold.odin)
 	Group, // a project
+	Draft, // a new session: its pane, or its row (split_hold.odin)
 }
 
 // One at a time; nil: nothing is held.
@@ -49,7 +50,9 @@ Sidebar_Drag_State :: struct {
 	lift_sp:    Spring, // 0 -> 1 lifted shadow/elevation progress
 	went_out:   bool, // was out at some point: the card's morph is this drag's
 	split_idx:  int, // kind .Split
-	split_pane: int, // kind .Split: pane grabbed, carried alone once dragged out of the sidebar
+	serial:     u32, // kind .Draft: its pane, or the one it would become
+	home:       bool, // kind .Draft: src_group's own draft (home_drafts.odin), in no pane yet
+	from_title: bool, // a pane taken by its title: over the workspace from the start
 }
 
 // The pointer is carrying something (a press that has not moved is not a drag yet).
@@ -102,5 +105,5 @@ sb_drag_is_split :: proc(d: ^Sidebar_Drag_State) -> bool {
 
 // Both hold the same row or project: the one landing was caught again.
 sb_drag_same :: proc(a, b: ^Sidebar_Drag_State) -> bool {
-	return a.phase != nil && b.phase != nil && (a.kind == .Group) == (b.kind == .Group) && a.src_idx == b.src_idx
+	return a.phase != nil && b.phase != nil && (a.kind == .Group) == (b.kind == .Group) && a.src_idx == b.src_idx && a.serial == b.serial
 }

@@ -30,11 +30,12 @@ sbo_can_move :: proc(sec: Sbg_Section) -> bool {
 	return sec == .Active || sec == .Pinned || sec == .Ungrouped
 }
 
-// A sidebar row among the dragged one's neighbours; a split pill stands for all of its panes.
+// A sidebar row among the dragged one's neighbours; a split stands for all of its panes.
 @(private = "file")
 Sbo_Unit :: struct {
 	idx:    int, // first session
 	split:  int, // -1 = a plain row
+	away:   bool, // a split listed elsewhere: its leading session isn't one of these
 	moving: bool,
 }
 
@@ -44,6 +45,12 @@ sbo_drag :: proc(app: ^App_State, sg: ^Sidebar_Geom) -> bool {
 	d := &app.sb_drag
 	c := &app.sbg
 	src := d.src_idx
+	if !split_hold_reorders(app) { // split_hold.odin: among a split's rows the order is the panes'
+		if c.order.n == 0 do return false
+		c.order.n = 0
+		sbg_mark_dirty(app, true)
+		return true
+	}
 	if d.kind == .Group || !sb_drag_lifted(d) || src < 0 || src >= app.agent_count || sbg_settled_now(app, src) || !sbo_can_move(c.section[src]) do return false
 
 	// Neighbours in the order shown: same parent, section and (in a folder) project.
@@ -60,12 +67,14 @@ sbo_drag :: proc(app: ^App_State, sg: ^Sidebar_Geom) -> bool {
 	un := 0
 	outer: for k in 0 ..< sn {
 		i := int(sib[k])
-		si, _ := find_split_for_agent(app, i)
+		si := split_row_of(app, i)
 		if si >= 0 do for &u in units[:un] do if u.split == si {
 			u.moving |= sbo_moving(app, i)
 			continue outer
 		}
-		units[un] = Sbo_Unit{i, si, sbo_moving(app, i)}
+		away := si >= 0
+		if away do for s in sib[:sn] do away &&= int(s) != split_lead(app, si)
+		units[un] = Sbo_Unit{i, si, away, sbo_moving(app, i)}
 		un += 1
 	}
 
@@ -74,7 +83,7 @@ sbo_drag :: proc(app: ^App_State, sg: ^Sidebar_Geom) -> bool {
 	above := 0
 	shown := 0
 	for &u in units[:un] {
-		if u.moving do continue
+		if u.moving || u.away do continue
 		top, bot, ok := sbo_block(app, sg, u)
 		if !ok do break // "Show more": the rest is not on screen
 		shown += 1
@@ -86,7 +95,7 @@ sbo_drag :: proc(app: ^App_State, sg: ^Sidebar_Geom) -> bool {
 	n, stay := 0, 0
 	put :: proc(app: ^App_State, sib: []i16, u: Sbo_Unit, order: []i16, n: ^int) {
 		for i in sib {
-			si, _ := find_split_for_agent(app, int(i))
+			si := split_row_of(app, int(i))
 			if (u.split >= 0 && si == u.split) || (u.split < 0 && int(i) == u.idx) {
 				order[n^] = i
 				n^ += 1
@@ -100,6 +109,7 @@ sbo_drag :: proc(app: ^App_State, sg: ^Sidebar_Geom) -> bool {
 	for u in units[:un] {
 		if u.moving do continue
 		put(app, sib[:sn], u, order[:], &n)
+		if u.away do continue
 		stay += 1
 		if stay == above do put_moving(app, sib[:sn], units[:un], order[:], &n)
 	}
@@ -126,11 +136,16 @@ sbo_moving :: proc(app: ^App_State, i: int) -> bool {
 @(private = "file")
 sbo_block :: proc(app: ^App_State, sg: ^Sidebar_Geom, u: Sbo_Unit) -> (top, bot: f32, ok: bool) {
 	depth: u8
-	for ri in 0 ..< sg.row_count {
+	from := 0
+	if u.split >= 0 {
+		for &g in sg.sbg.splits[:sg.sbg.split_n] do if g.si == u.split do top, bot, ok, from, depth = g.r.y, g.r.y + g.r.h, true, g.ri + g.n, sg.sbg.meta[g.ri].depth
+		if !ok do return
+	}
+	for ri in from ..< sg.row_count {
 		row := sg.rows[ri]
 		if row.kind != .Agent && row.kind != .Split do continue
 		if !ok {
-			if u.split >= 0 ? (row.kind != .Split || row.split_idx != u.split) : (row.kind != .Agent || row.agent_idx != u.idx) do continue
+			if row.kind != .Agent || row.agent_idx != u.idx do continue
 			top, bot, ok = row.r.y, row.r.y + row.r.h, true
 			depth = sg.sbg.meta[ri].depth
 		} else {

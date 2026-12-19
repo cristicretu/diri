@@ -152,9 +152,6 @@ sbsel_units :: proc(sg: ^Sidebar_Geom, out: []Sbsel_Unit) -> int {
 		case .Agent:
 			out[n] = Sbsel_Unit{agent_idx = row.agent_idx, split_idx = -1}
 			n += 1
-		case .Split:
-			out[n] = Sbsel_Unit{agent_idx = row.agent_idx, split_idx = row.split_idx}
-			n += 1
 		}
 	}
 	return n
@@ -405,18 +402,6 @@ sbsel_row_marked :: proc(app: ^App_State, idx: int) -> bool {
 	return st.units >= 2 || idx != app.active_agent
 }
 
-sbsel_split_marked :: proc(app: ^App_State, si: int) -> bool {
-	if app.sbsel.count == 0 || si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return false
-	sp := &app.splits[si]
-	shown := split_active_index(app) == si
-	sbsel_marks(app)
-	for pi in 0 ..< sp.pane_count {
-		p := sp.panes[pi]
-		if p >= 0 && p < min(app.agent_count, MAX_AGENTS) && app.sbsel.mark[p] do return app.sbsel.units >= 2 || !shown
-	}
-	return false
-}
-
 // Selected rows: the text-selection colour, lighter; the open session inside a selection takes the full
 // colour, so it still reads as the open one.
 sbsel_tint :: proc(th: ^Theme, open: bool) -> Color {
@@ -604,62 +589,6 @@ sbsel_open_in_split :: proc(app: ^App_State, ids: []Sbsel_Id) -> bool {
 	return true
 }
 
-// Selection dropped on the workspace: every selected session joins the split there, in sidebar order, as a
-// single dragged row would.
-sbsel_drop_in_split :: proc(app: ^App_State, d: Split_Drop) -> bool {
-	st := &app.sbsel
-	if !st.drag_multi || d.side == .None do return false
-	idxs: [MAX_SPLIT_PANES]int
-	n, left_out := 0, false
-	for k in 0 ..< st.drag_n {
-		idx := sbsel_idx(app, &st.drag[k])
-		if idx < 0 || (d.draft == 0 && idx == d.anchor) || app.agents[idx].archived do continue
-		if n >= MAX_SPLIT_PANES - 1 {
-			left_out = true
-			break
-		}
-		idxs[n] = idx
-		n += 1
-	}
-	if n == 0 do return false
-	before := d.side == .Left || d.side == .Above
-	fresh := split_active_index(app) < 0
-	first, prev := -1, -1
-	for k in 0 ..< n {
-		i := idxs[d.whole && before ? n - 1 - k : k]
-		ok := false
-		if !d.whole && !before && prev >= 0 {
-			ok = split_put(app, i, prev, d.side, focus = false)
-		} else {
-			ok = split_put(app, i, d.anchor, d.side, d.whole, false, d.draft)
-		}
-		if !ok {
-			left_out = true
-			continue
-		}
-		prev = i
-		if first < 0 || i == idxs[0] do first = i
-	}
-	if first >= 0 {
-		if si, _ := find_split_for_agent(app, first); fresh && si >= 0 do split_reset_weights(&app.splits[si])
-		select_agent(app, first)
-	}
-	if left_out do split_full_notice(app)
-	st.drag_multi = false
-	sbsel_clear(app)
-	return first >= 0
-}
-
-// True while a multi-row drag has something to put beside the open session.
-sbsel_drag_can_split :: proc(app: ^App_State) -> bool {
-	st := &app.sbsel
-	if !st.drag_multi do return false
-	for k in 0 ..< st.drag_n {
-		if idx := sbsel_idx(app, &st.drag[k]); idx >= 0 && idx != app.active_agent do return true
-	}
-	return false
-}
-
 // ── Undo / redo (one step per bulk action) ──────────────────────────────────
 
 sbsel_undo :: proc(app: ^App_State) -> bool {
@@ -669,7 +598,14 @@ sbsel_undo :: proc(app: ^App_State) -> bool {
 		if c := app.undo_closed_count; c > 0 do last = app.undo_closed[c - 1].tick
 		if st.arch_n > 0 do last = max(last, st.arch_tick)
 		if app.home_drafts.gone.used do last = max(last, app.home_drafts.gone_tick)
-		if app.split_left[n - 1].tick > last && split_left_undo(app) do return true // splits.odin
+		if app.split_left[n - 1].tick > max(last, split_past_tick(app)) && split_left_undo(app) do return true // splits.odin
+	}
+	if tick := split_past_tick(app); tick > 0 { // a pane that was moved (split_hold.odin)
+		last: u32
+		if c := app.undo_closed_count; c > 0 do last = app.undo_closed[c - 1].tick
+		if st.arch_n > 0 do last = max(last, st.arch_tick)
+		if app.home_drafts.gone.used do last = max(last, app.home_drafts.gone_tick)
+		if tick > last && split_past_undo(app) do return true
 	}
 	if home_draft_undo(app) do return true // home_drafts.odin
 	if st.arch_n > 0 && app.undo_closed_count <= st.arch_c0 {
@@ -712,7 +648,6 @@ sbsel_unit_at_row :: proc(sg: ^Sidebar_Geom, units: []Sbsel_Unit, ri: int) -> in
 	if ri < 0 || ri >= sg.row_count do return -1
 	row := sg.rows[ri]
 	for u, i in units {
-		if row.kind == .Split && u.split_idx == row.split_idx do return i
 		if row.kind == .Agent && u.split_idx < 0 && u.agent_idx == row.agent_idx do return i
 	}
 	return -1
@@ -754,7 +689,7 @@ sbsel_on_release :: proc(app: ^App_State, sg: ^Sidebar_Geom) -> bool {
 	nu := sbsel_units(sg, units[:])
 	ui := -1
 	for u, i in units[:nu] {
-		if (d.kind == .Split && u.split_idx == d.split_idx) || (d.kind == .Agent && u.split_idx < 0 && u.agent_idx == d.src_idx) {
+		if d.kind == .Agent && u.agent_idx == d.src_idx {
 			ui = i
 			break
 		}
@@ -874,7 +809,7 @@ sbsel_handle_key :: proc(app: ^App_State, sg: ^Sidebar_Geom, ev: Event, composer
 sbsel_scroll_to :: proc(app: ^App_State, sg: ^Sidebar_Geom, u: Sbsel_Unit) {
 	for ri in 0 ..< sg.row_count {
 		row := sg.rows[ri]
-		hit := (u.split_idx >= 0 && row.kind == .Split && row.split_idx == u.split_idx) || (u.split_idx < 0 && row.kind == .Agent && row.agent_idx == u.agent_idx)
+		hit := row.kind == .Agent && row.agent_idx == u.agent_idx
 		if !hit do continue
 		vp := sg.list_vp_r
 		off := app.sidebar_scroll.offset
@@ -1066,7 +1001,7 @@ sbsel_draw_drag_stack :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, lift: f3
 }
 
 // Count of dragged sessions at the top-right corner of the lifted row, or of the preview card once it
-// leaves the sidebar (same morph as draw_mini_tab_preview_card).
+// leaves the sidebar (split_hold.odin).
 sbsel_draw_drag_badge :: proc(dl: ^Draw_List, app: ^App_State, mx, my: f32, th: ^Theme) {
 	st := &app.sbsel
 	d := &app.sb_drag
@@ -1075,11 +1010,7 @@ sbsel_draw_drag_badge :: proc(dl: ^Draw_List, app: ^App_State, mx, my: f32, th: 
 	m := clamp(app.split_vis.morph_sp.value, 0, 1)
 	if !(sb_drag_out(d) || m > 0.02) && lift < 0.05 do return
 	r := Rect{d.cur_x, d.cur_y, d.block_w, d.block_h}
-	if sb_drag_out(d) || m > 0.02 {
-		cw, ch: f32 = 196, 124
-		cx, cy := mx - cw * 0.5, my - ch * 0.32
-		r = Rect{d.cur_x + (cx - d.cur_x) * m, d.cur_y + (cy - d.cur_y) * m, d.block_w + (cw - d.block_w) * m, d.block_h + (ch - d.block_h) * m}
-	}
+	if app.split_vis.hold.on && (sb_drag_out(d) || m > 0.02) do r = split_card_rect(app) // split_hold.odin
 	buf: [12]u8
 	s := fmt.bprintf(buf[:], "%d", st.drag_n)
 	pt: f32 = 11.5

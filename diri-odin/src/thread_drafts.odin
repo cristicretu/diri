@@ -255,6 +255,7 @@ td_load :: proc(app: ^App_State, i: int) {
 	} else if len(e.body.text) > 0 {
 		_ = field_append_text(f, e.body.text, true)
 	}
+	if strings.has_prefix(e.key, TD_PANE) && len(e.body.quotes) == 0 do composer_quotes_absorb(app) // it was a home draft: its quotes are in its text
 	raw := field_str(f)
 	if len(raw) == 0 do return
 	f.cursor = clamp(td_offset_in(app, raw, e.cursor), 0, f.len)
@@ -364,6 +365,31 @@ thread_draft_rename :: proc(app: ^App_State, from, to: Td_Key) {
 	}
 	delete(s.d[i].key, td_alloc())
 	s.d[i].key = strings.clone(td_str(&to), td_alloc())
+	s.dirty = true
+}
+
+// A project's draft goes on as a pane: home_drafts.odin kept its words, this its pasted text and chips.
+thread_draft_from_home :: proc(app: ^App_State, from, to: Td_Key, text: string, atts: []string) {
+	s := &app.thread_drafts
+	from, to := from, to
+	h := td_alloc()
+	if td_find(s, td_str(&from)) >= 0 do thread_draft_rename(app, from, to)
+	else if len(text) == 0 && len(atts) == 0 do return
+	else {
+		if s.d == nil do s.d = make([dynamic]Thread_Draft, 0, 8, h)
+		append(&s.d, Thread_Draft{key = strings.clone(td_str(&to), h)})
+	}
+	i := td_find(s, td_str(&to))
+	if i < 0 do return
+	e := &s.d[i]
+	delete(e.body.text, h)
+	e.body.text = strings.clone(text, h)
+	e.body.created_at = diri_now_unix()
+	for a in e.atts do delete(a, h)
+	delete(e.atts)
+	e.atts = make([dynamic]string, 0, len(atts), h)
+	for a in atts do append(&e.atts, strings.clone(a, h))
+	e.cursor, e.anchor, e.closed = len(text), -1, false
 	s.dirty = true
 }
 

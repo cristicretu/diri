@@ -634,18 +634,11 @@ rc_build :: proc(app: ^App_State, sg: ^Sidebar_Geom, ri: int) {
 		si := row.split_idx
 		if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do break
 		sp := &app.splits[si]
-		for pi in 0 ..< sp.pane_count {
-			ai := sp.panes[pi]
-			if split_is_draft(sp, pi) {
-				f := Rc_Facts{kind = .Split_Draft, title = tr(app.locale, .Split_New_Session)}
-				g := sp.draft_group[pi]
-				if g >= 0 && g < app.group_count do f.project = group_label(&app.groups[g], app.locale)
-				add(&f, now, app.locale)
-			} else if ai >= 0 && ai < app.agent_count {
-				f := rc_facts_for_agent(app, ai, .Active, cwd_bufs[min(pi, RC_SECTIONS - 1)][:], prev_bufs[min(pi, RC_SECTIONS - 1)][:])
-				add(&f, now, app.locale)
-			}
-		}
+		pi := -1 - row.agent_idx
+		if !split_is_draft(sp, pi) do break
+		f := Rc_Facts{kind = .Split_Draft, title = tr(app.locale, .Split_New_Session)}
+		if g := sp.draft_group[pi]; g >= 0 && g < app.group_count do f.project = group_label(&app.groups[g], app.locale)
+		add(&f, now, app.locale)
 	}
 	h := RC_PAD_Y * 2
 	for i in 0 ..< g_rc.count {

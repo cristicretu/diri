@@ -65,7 +65,8 @@ test_split_tree_insert_remove_ratio :: proc(t: ^testing.T) {
 	testing.expect_value(t, vis.pane_rects[1].h, f32(400))
 	// Clamped so no pane collapses.
 	split_resize_divider(&sp, sheet, 1, 0, 2)
-	testing.expect(t, sp.nodes[split_tree_internal_node(&sp, 1)].ratio >= 0.26, "min height kept")
+	split_compute_pane_layout(&sp, &vis, sheet, 36, 96)
+	testing.expect(t, vis.pane_folded[1] && vis.pane_rects[1].h == SPLIT_FOLD_H, "pushed past its least height a pane keeps its title")
 
 	// Equal reset: the column side spans one slot along the row, so the row splits 50/50.
 	split_reset_weights(&sp)
@@ -267,7 +268,7 @@ test_split_put_every_side :: proc(t: ^testing.T) {
 	// Along the whole split.
 	testing.expect(t, split_put(app, 3, 0, .Above, whole = true))
 	split_tree_rects(sp, Rect{0, 0, 800, 600}, &rects)
-	testing.expect_value(t, at(app, sp, &rects, 3), Rect{0, 0, 800, 200})
+	testing.expect_value(t, at(app, sp, &rects, 3), Rect{0, 0, 800, 300})
 
 	// Moving a pane inside its split keeps the count.
 	testing.expect(t, split_put(app, 3, 1, .Right))

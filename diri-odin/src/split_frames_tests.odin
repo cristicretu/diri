@@ -38,14 +38,13 @@ sf_carry :: proc(fx, fy, x, y: f32, drop := true) {
 	sc_settle(40)
 }
 
-// Centre of the part of the sidebar pill for pane `pi` of the split on screen.
+// Middle of the sidebar row for pane `pi` of the split on screen.
 @(private = "file")
-sf_segment :: proc(pi: int) -> (x, y: f32) {
+sf_row :: proc(pi: int) -> (x, y: f32) {
 	sg := sc_geom()
 	si := split_active_index(&g_app)
-	for ri in 0 ..< sg.row_count {
-		if sg.rows[ri].kind != .Split || sg.rows[ri].split_idx != si do continue
-		r := split_segment_rect(sg.rows[ri].r, g_app.splits[si].pane_count, pi)
+	for &g in sg.sbg.splits[:sg.sbg.split_n] do if g.si == si && pi < g.n {
+		r := sg.rows[g.ri + pi].r
 		return r.x + r.w * 0.4, r.y + r.h * 0.5
 	}
 	return
@@ -117,10 +116,10 @@ test_split_mouse_and_keys_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, sf_panes(), "ac[d]")
 	testing.expect(t, g_app.sb_drag.phase == nil)
 
-	// Middle-click on a pill part, its ✕, a pane's title, and ⌘W: the session closes, its neighbour takes over,
+	// Middle-click on a row, a pane's title, its ✕, and ⌘W: the session closes, its neighbour takes over,
 	// and ⇧⌘T brings it back in its place.
 	n := g_app.agent_count
-	x, y = sf_segment(1)
+	x, y = sf_row(1)
 	sf_middle(x, y)
 	testing.expect_value(t, sf_panes(), "a[d]")
 	testing.expect_value(t, g_app.agent_count, n - 1)
@@ -135,11 +134,8 @@ test_split_mouse_and_keys_frames :: proc(t: ^testing.T) {
 	sc_key(.T, MOD_CMD | MOD_SHIFT)
 	sc_key(.T, MOD_CMD | MOD_SHIFT)
 	testing.expect_value(t, sf_panes(), "a[c]d")
-	sg := sc_geom()
-	for ri in 0 ..< sg.row_count do if sg.rows[ri].kind == .Split {
-		r := split_segment_close_rect(split_segment_rect(sg.rows[ri].r, 3, 1))
-		x, y = r.x + 8, r.y + 8
-	}
+	r := toolbar_pane_close(g_app.split_vis.pane_rects[1], g_app.split_vis.sheet, g_app.split_vis.corner_r)
+	x, y = r.x + 8, r.y + 8
 	sc_frame(Event{kind = .Mouse_Move, x = x, y = y})
 	sc_frame(Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)})
 	sc_frame(Event{kind = .Mouse_Up, x = x, y = y})
@@ -165,8 +161,9 @@ test_split_mouse_and_keys_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, sf_panes(), "ac>[>]d")
 	sc_key(.D, MOD_CMD | MOD_SHIFT)
 	testing.expect_value(t, sf_panes(), "ac>>[+]d")
-	for r in g_app.split_vis.pane_rects[:6] do testing.expectf(t, r.w > 195 && r.h > 160, "room to read: %v", r)
-	x, y = sf_segment(4)
+	sc_settle(60)
+	for r, k in g_app.split_vis.pane_rects[:6] do testing.expectf(t, g_app.split_vis.pane_folded[k] || (r.w >= SPLIT_PANE_MIN_W - 1 && r.h >= SPLIT_PANE_MIN_H - 1), "room to read: %v", r)
+	x, y = sf_row(4)
 	sc_frame(Event{kind = .Mouse_Move, x = x, y = y})
 	sc_settle(3)
 	sc_shot("split-05-draft-part")
@@ -176,7 +173,7 @@ test_split_mouse_and_keys_frames :: proc(t: ^testing.T) {
 	g_keys.notice_t = 0
 	sc_key(.D, MOD_CMD)
 	testing.expect(t, g_keys.notice_t > 0, "⌘D says why")
-	x, y = sf_segment(0)
+	x, y = sf_row(0)
 	sc_frame(Event{kind = .Mouse_Move, x = x, y = y})
 	sc_frame(Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)})
 	sc_frame(Event{kind = .Mouse_Up, x = x, y = y})
@@ -188,16 +185,16 @@ test_split_mouse_and_keys_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_app.agent_count, n)
 	testing.expect_value(t, sf_panes(), "[a]c>>+d")
 
-	// The ⌘D part of the pill has a menu, and can't be carried off as another session.
-	x, y = sf_segment(4)
+	// The ⌘D pane's row has a menu, and is carried like a session's: the pane itself moves, no other session does.
+	x, y = sf_row(4)
 	sc_frame(Event{kind = .Right_Mouse_Down, x = x, y = y})
 	sc_settle(3)
 	testing.expect_value(t, sf_panes(), "ac>>[+]d")
 	testing.expect_value(t, g_app.ctx_menu.target_kind, Ctx_Target_Kind.Split)
 	sc_key(.Escape)
-	x, y = sf_segment(4)
+	x, y = sf_row(4)
 	sf_carry(x, y, 1000, 400)
-	testing.expect_value(t, sf_panes(), "ac>>[+]d")
+	testing.expect_value(t, sf_panes(), "ac>>d[+]")
 	sc_key(.W, MOD_CMD)
 	testing.expect_value(t, g_app.splits[split_active_index(&g_app)].pane_count, 5)
 }

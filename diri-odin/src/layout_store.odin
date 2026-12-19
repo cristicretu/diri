@@ -70,12 +70,14 @@ layout_signature :: proc(app: ^App_State) -> u64 {
 	for si in 0 ..< MAX_SPLITS {
 		sp := &app.splits[si]
 		if !sp.active do continue
+		fnv_mix(&h, sp.lead)
 		fnv_mix(&h, u64(si + 1) << 32 | u64(sp.pane_count) << 8 | u64(sp.focused))
 		for pi in 0 ..< sp.pane_count {
 			fnv_mix(&h, u64(sp.panes[pi] + 1) << 32 | u64(sp.draft_serial[pi]))
 		}
 		for ni in 0 ..< sp.node_count {
 			nd := sp.nodes[ni]
+			fnv_mix(&h, nd.fold ? 1 : 0)
 			fnv_mix(&h, u64(nd.dir) | u64(u8(nd.pane)) << 8 | u64(u8(nd.a)) << 16 | u64(u8(nd.b)) << 24 | u64(transmute(u32)nd.ratio) << 32)
 		}
 	}
@@ -202,7 +204,7 @@ layout_write_node :: proc(sb: ^strings.Builder, sp: ^Split_Tab, n: int) {
 	}
 	nd := sp.nodes[n]
 	if nd.dir == .Leaf {
-		fmt.sbprintf(sb, `{{"p":%d}}`, nd.pane)
+		fmt.sbprintf(sb, nd.fold ? `{{"p":%d,"f":1}}` : `{{"p":%d}}`, nd.pane)
 		return
 	}
 	fmt.sbprintf(sb, `{{"d":"%s","r":%.4f,"a":`, nd.dir == .Row ? "row" : "col", nd.ratio)
@@ -222,7 +224,9 @@ layout_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
 		split_tree_ensure(sp)
 		if out_k > 0 do strings.write_byte(sb, ',')
 		if si == active_si do active_k = out_k
-		fmt.sbprintf(sb, `{{"focused":%d,"panes":[`, sp.focused)
+		fmt.sbprintf(sb, `{{"focused":%d,`, sp.focused)
+		if l := split_pane_of_key(sp, sp.lead); l > 0 do fmt.sbprintf(sb, `"lead":%d,`, l)
+		strings.write_string(sb, `"panes":[`)
 		for pi in 0 ..< sp.pane_count {
 			if pi > 0 do strings.write_byte(sb, ',')
 			if split_is_draft(sp, pi) {
@@ -333,6 +337,7 @@ Layout_Pending :: struct {
 	src_k:    int,
 	count:    int,
 	focused:  int,
+	lead:     int,
 	ids:      [MAX_SPLIT_PANES]string,
 	draft:    [MAX_SPLIT_PANES]bool,
 	group:    [MAX_SPLIT_PANES]int,
@@ -350,7 +355,7 @@ parse_node :: proc(v: json.Value, p: ^Layout_Pending) -> int {
 	if _, leaf := o["p"]; leaf {
 		pi := json_obj_int(o, "p", -1)
 		if pi < 0 || pi >= p.count do return -1
-		p.nodes[me] = Split_Node{dir = .Leaf, pane = i8(pi)}
+		p.nodes[me] = Split_Node{dir = .Leaf, pane = i8(pi), fold = json_obj_int(o, "f", 0) == 1}
 		return me
 	}
 	d := json_obj_str(o, "d", "")
@@ -521,6 +526,7 @@ layout_restore :: proc(app: ^App_State, root: json.Object) {
 			p.src_k = k
 			p.count = len(panes)
 			p.focused = json_obj_int(so, "focused", 0)
+			p.lead = json_obj_int(so, "lead", 0)
 			for pv, pi in panes {
 				po, _ := pv.(json.Object)
 				if json_obj_str(po, "k", "") == "draft" {
@@ -568,6 +574,7 @@ layout_restore :: proc(app: ^App_State, root: json.Object) {
 		}
 		split_tree_ensure(sp)
 		sp.focused = clamp(p.focused, 0, p.count - 1)
+		sp.lead = split_key(sp, clamp(p.lead, 0, p.count - 1))
 		for pi := sp.pane_count - 1; pi >= 0; pi -= 1 {
 			if sp.panes[pi] < 0 && sp.draft_serial[pi] == 0 do split_drop_pane(sp, pi, nil)
 		}
