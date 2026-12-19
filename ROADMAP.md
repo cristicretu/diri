@@ -77,6 +77,42 @@ With status, review, and coordination that still fit in one head.
 
 <br clear="all">
 
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 543px)" srcset="docs/images/roadmap/projects-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/roadmap/projects.svg#still">
+  <source media="(max-width: 543px)" srcset="docs/images/roadmap/projects-s.svg">
+  <img align="left" src="docs/images/roadmap/projects.svg" alt="">
+</picture>
+
+## Projects
+
+Chats in their own worktree.
+
+Worktrees ready to run. [Vote](https://github.com/cristicretu/diri/issues?q=%22Worktrees+ready+to+run%22)
+
+More than one repo. [Vote](https://github.com/cristicretu/diri/issues?q=%22Several+repos+in+one+project%22)
+
+For work that spans repos, with nothing to set up first.
+
+<br clear="all">
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 543px)" srcset="docs/images/roadmap/side-questions-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/roadmap/side-questions.svg#still">
+  <source media="(max-width: 543px)" srcset="docs/images/roadmap/side-questions-s.svg">
+  <img align="left" src="docs/images/roadmap/side-questions.svg" alt="">
+</picture>
+
+## Side questions
+
+Fork a chat at any message.
+
+Ask without forking. [Vote](https://github.com/cristicretu/diri/issues?q=%22Ask+a+side+question%22)
+
+Ask about the work without adding to the chat it came from.
+
+<br clear="all">
+
 <!-- /next -->
 
 <picture>
