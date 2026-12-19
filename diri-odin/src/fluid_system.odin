@@ -765,7 +765,8 @@ field_word_left :: proc(s: string, pos: int) -> int {
 		if s[p - 1] == '\n' && p < pos do break
 		p = field_prev_rune(s, p)
 	}
-	for p > 0 && field_is_word_byte(s[p - 1]) {
+	if quote_tok_at(s, p - 4) do return p == pos ? p - 4 : p // a quote is a step of its own (composer_blocks.odin)
+	for p > 0 && field_is_word_byte(s[p - 1]) && !quote_tok_at(s, p - 4) {
 		p = field_prev_rune(s, p)
 	}
 	return p
@@ -780,23 +781,25 @@ field_word_right :: proc(s: string, pos: int) -> int {
 		if s[p] == '\n' && p > pos do break
 		p = field_next_rune(s, p)
 	}
-	for p < len(s) && field_is_word_byte(s[p]) {
+	if quote_tok_at(s, p) do return p == pos ? p + 4 : p
+	for p < len(s) && field_is_word_byte(s[p]) && !quote_tok_at(s, p) {
 		p = field_next_rune(s, p)
 	}
 	return p
 }
 
+// A line of words also starts after a quote in the message box and ends before one (composer_blocks.odin).
 @(private = "file")
 field_line_start :: proc(s: string, pos: int) -> int {
 	p := clamp(pos, 0, len(s))
-	for p > 0 && s[p - 1] != '\n' do p -= 1
+	for p > 0 && s[p - 1] != '\n' && !quote_tok_at(s, p - 4) do p -= 1
 	return p
 }
 
 @(private = "file")
 field_line_end :: proc(s: string, pos: int) -> int {
 	p := clamp(pos, 0, len(s))
-	for p < len(s) && s[p] != '\n' do p += 1
+	for p < len(s) && s[p] != '\n' && !quote_tok_at(s, p) do p += 1
 	return p
 }
 
@@ -808,6 +811,10 @@ field_move_line_vertical :: proc(s: string, pos: int, dir: int) -> int {
 	if dir < 0 {
 		if ls == 0 do return 0
 		prev_end := ls - 1
+		if quote_tok_at(s, ls - 4) { // past a quote, to the words before it
+			prev_end = ls - 4
+			if prev_end > 0 && s[prev_end - 1] == '\n' do prev_end -= 1
+		}
 		prev_start := field_line_start(s, prev_end)
 		target := min(prev_start + col, prev_end)
 		for target > prev_start && target < len(s) && (s[target] & 0xC0) == 0x80 do target -= 1
@@ -816,6 +823,8 @@ field_move_line_vertical :: proc(s: string, pos: int, dir: int) -> int {
 	le := field_line_end(s, p)
 	if le >= len(s) do return len(s)
 	next_start := le + 1
+	if quote_tok_at(s, le) do next_start = le + 4
+	else if quote_tok_at(s, next_start) do next_start += 4 // the newline only ended the words before it
 	next_end := field_line_end(s, next_start)
 	target := min(next_start + col, next_end)
 	for target > next_start && target < len(s) && (s[target] & 0xC0) == 0x80 do target -= 1

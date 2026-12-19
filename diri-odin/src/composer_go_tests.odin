@@ -264,17 +264,17 @@ test_notes_with_quotes_share_one_numbering :: proc(t: ^testing.T) {
 
 	// Home: a reply alone, which has no number of its own.
 	testing.expect(t, composer_quote_add("Last point.", "Opus", true))
-	ac_type(" also this")
+	ac_type("also this")
 	if !cg_click_unit(t, "There are three ways") do return
 	testing.expect_value(t, g_cq.n, 0)
 	ac_type("see ")
 	testing.expect(t, composer_add_attachment(&g_app, img))
 	ac_type(" and ")
 	testing.expect(t, composer_quote_add("First point.", "Opus", true))
-	ac_type(" which?")
+	ac_type("which?")
 	if !cg_click_unit(t, "const t = await pending") do return
 	testing.expect(t, composer_quote_add("Ask @codex [Image 1].", "Opus", true))
-	ac_type(" or ")
+	ac_type("or ")
 	testing.expect(t, composer_add_attachment(&g_app, doc))
 	b := cgo_box_r({})
 	cg_click(b.x - 30, b.y)

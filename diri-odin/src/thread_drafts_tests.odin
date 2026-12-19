@@ -365,7 +365,7 @@ test_thread_draft_chips_quotes_images :: proc(t: ^testing.T) {
 	}
 	check :: proc(t: ^testing.T, app: ^App_State, img, big: string, loc := #caller_location) {
 		testing.expect_value(t, composer_inline_export(app, td_text(app)), "compare #42 with [Image 1]\n\n> [2]\n> main.odin:12\n> picked words\n\ntoday", loc)
-		testing.expect_value(t, app.composer_field.cursor, len("compare #42 with ") + 8, loc)
+		testing.expect_value(t, app.composer_field.cursor, len("compare #42 with ") + 9, loc) // after the quote, at the start of "today"
 		testing.expect_value(t, app.composer_field.len, len("compare #42 with  today") + 8, loc) // spaces and all
 		testing.expect_value(t, g_cq.q[0].who, "Claude", loc)
 		testing.expect_value(t, len(app.composer_attachments), 1, loc)
@@ -408,7 +408,7 @@ test_thread_draft_chips_quotes_images :: proc(t: ^testing.T) {
 	testing.expect_value(t, composer_inline_export(app, td_text(app)), "compare #42 with [Image 1]\n\n> [2]\n> main.odin:12\n> picked words\n\ntoday\n\n> [3]\n> <button>")
 	composer_quote_remove(1)
 	td_trim(app)
-	app.composer_field.cursor = len("compare #42 with ") + 8
+	app.composer_field.cursor = len("compare #42 with ") + 9
 	check(t, app, img, big)
 	start_new_chat_home(app, 0)
 

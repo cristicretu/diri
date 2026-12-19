@@ -6771,6 +6771,7 @@ app_frame :: proc "c" (
 	active_tid = (!is_home && !active_no_composer) ? string(g_app.agents[g_app.active_agent].id_buf[:g_app.agents[g_app.active_agent].id_len]) : ""
 	chat_sheet, comp_pane_r, comp_pane_vis = cua_computer_split_sheet(sheet, active_si < 0 ? active_tid : "")
 	composer_text_frame_begin()
+	if len(g_cinline.entries) > 0 do composer_inline_sync(&g_app) // before the box is measured: a quote that left or came back changes its rows
 	col_x, col_w, g_app.reply_inset = chat_column_rect(chat_sheet, is_home)
 	if active_si < 0 do queue_chat_frame(&g_app, (is_home || active_no_composer) ? nil : app_active_store_thread(&g_app)) // queue_chat.odin
 	if active_si < 0 do anim |= cgo_frame(&g_app, (is_home || active_no_composer) ? nil : app_active_store_thread(&g_app), true, col_x, col_w, dt) // composer_go.odin; a split's comes with its layout
@@ -7887,7 +7888,7 @@ app_frame :: proc "c" (
 		cursor = .Pointer
 	} else if !blocked && sched_on && rect_contains(sheet, mx, my) && !rect_contains(sb_toggle_r, mx, my) {
 		cursor = sched_page_cursor(&g_app, mx, my)
-	} else if !blocked && (privacy_toolbar_hover(mx, my) || composer_secrets_hover_pointer(mx, my)) {
+	} else if !blocked && (privacy_toolbar_hover(mx, my) || composer_secrets_hover_pointer(mx, my) || (!active_no_composer && composer_quotes_button_hovered(mx, my))) {
 		cursor = .Pointer
 	} else if !blocked && bc_pointer_at(&g_app, active_si, is_home, mx, my) {
 		cursor = .Pointer

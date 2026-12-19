@@ -13,7 +13,7 @@ import "core:strings"
 // The agent reads "[Image N]" or "[File N]" at that spot, matching the Nth entry in [Attached files].
 // All kinds share one numbering, in order of appearance: an image, a file, an image are 1, 2, 3.
 //
-// A quote (composer_quotes.odin) is numbered with them. Its chip pairs with its card above the box, and
+// A quote (composer_quotes.odin) is numbered with them. It is a block in the text, with its words, and
 // the agent reads the quoted words themselves at that spot, as a blockquote led by the number:
 //
 //   Make [Image 1] match
@@ -701,7 +701,7 @@ Inline_Entry :: struct {
 	path:   string,
 	parked: bool, // its character left the text (deleted, cut, ×): kept so undo or paste brings it back
 	num:    u8, // the number it shows
-	quote:  bool, // a quote: no path, its card is in g_cq
+	quote:  bool, // a quote: no path, its words are in g_cq
 	q:      Composer_Quote, // and here once it left the box
 }
 
@@ -806,7 +806,7 @@ composer_inline_reset :: proc() {
 		composer_quote_free(&e.q)
 	}
 	clear(&g_cinline.entries)
-	composer_quote_cards_clear()
+	composer_quote_words_clear()
 	g_cinline.hover_key = -1
 	g_cinline.hit_n = 0
 	g_cinline.prev_n = 0
@@ -885,6 +885,30 @@ inline_tidy_gap :: proc(f: ^Text_Field, at: int) {
 	}
 }
 
+// A quote just left the text at byte `at`. The words on either side had lines of their own and keep them:
+// a newline stands where it was, with the spaces around it gone. Beside another quote, or where a line
+// starts or ends, there is nothing to keep apart.
+@(private = "file")
+ci_close_quote_gap :: proc(f: ^Text_Field, at: int) {
+	composer_text_frame_invalidate()
+	s := field_str(f)
+	lo, hi := at, at
+	for lo > 0 && s[lo - 1] == ' ' do lo -= 1
+	for hi < len(s) && s[hi] == ' ' do hi += 1
+	if lo == 0 || hi == len(s) || s[lo - 1] == '\n' || s[hi] == '\n' || quote_tok_at(s, lo - 4) || quote_tok_at(s, hi) {
+		inline_tidy_gap(f, at)
+		return
+	}
+	before := f.shown_caret == at // the caret was in front of it (Delete): it stays there
+	field_cut_bytes(f, lo, hi - lo)
+	b := field_bytes(f)
+	copy(b[lo + 1:f.len + 1], b[lo:f.len]) // there is room: the quote took more
+	b[lo] = '\n'
+	f.len += 1
+	if f.cursor > lo || (f.cursor == lo && !before) do f.cursor += 1
+	if f.sel_anchor > lo do f.sel_anchor += 1
+}
+
 // Puts `path` (already in the attachment list) in the text at the caret. False when there is no
 // room; it is then attached without a place.
 composer_inline_insert :: proc(app: ^App_State, path: string) -> bool {
@@ -906,7 +930,7 @@ composer_inline_quote_key :: proc() -> int {
 	return k
 }
 
-// The card goes and its words are kept for an undo. Its character leaves the text at the next sync.
+// The quote leaves the box and its words are kept for an undo. Its character leaves the text at the next sync.
 composer_inline_quote_park :: proc(q: Composer_Quote) {
 	q := q
 	i := ci_entry(q.key)
@@ -922,6 +946,12 @@ composer_inline_quote_park :: proc(q: Composer_Quote) {
 // ones that already left the text.
 composer_inline_forget_quotes :: proc(parked := true) {
 	#reverse for e, i in g_cinline.entries do if e.quote && (parked || !e.parked) do ci_drop_entry(i)
+}
+
+// How many numbered things are in the text.
+composer_inline_placed :: proc() -> (n: int) {
+	for e in g_cinline.entries do if !e.parked do n += 1
+	return
 }
 
 // Whether what an entry stands for is in the box.
@@ -1000,9 +1030,17 @@ composer_inline_sync :: proc(app: ^App_State) {
 		q := 0
 		for q < len(s) - p && s[len(s) - 1 - q] == prev[len(prev) - 1 - q] do q += 1
 		if p + q == len(s) {
-			old_len := f.len
-			inline_tidy_gap(f, p)
-			if f.len != old_len do composer_text_frame_invalidate()
+			at := p // where the first byte that differs is in a character, the character's start
+			for at > 0 && (prev[at] & 0xC0) == 0x80 do at -= 1
+			key, is_tok := inline_tok_at(prev, at)
+			ei := is_tok && len(prev) - len(s) == 4 ? ci_entry(key) : -1
+			if ei >= 0 && g_cinline.entries[ei].quote {
+				ci_close_quote_gap(f, at)
+			} else {
+				old_len := f.len
+				inline_tidy_gap(f, p)
+				if f.len != old_len do composer_text_frame_invalidate()
+			}
 			s = field_str(f)
 			has_tok = inline_has_tok(s)
 		}
@@ -1061,11 +1099,14 @@ composer_inline_sync :: proc(app: ^App_State) {
 		}
 	}
 	#reverse for at in strip {
+		key, _ := inline_tok_at(field_str(f), at)
+		ei := ci_entry(key)
 		field_cut_bytes(f, at, 4)
-		inline_tidy_gap(f, at)
+		if ei >= 0 && g_cinline.entries[ei].quote do ci_close_quote_gap(f, at)
+		else do inline_tidy_gap(f, at)
 	}
 
-	composer_quotes_order(seen[:]) // cards in text order too
+	composer_quotes_order(seen[:]) // in text order too
 	// Placed ones first, in the order they appear.
 	n := len(app.composer_attachments)
 	if n < 2 || len(seen) == 0 do return

@@ -57,7 +57,7 @@ mt_agent_byte :: proc(b: u8) -> bool {
 
 @(private = "file")
 mt_path_byte :: proc(b: u8) -> bool {
-	if b <= ' ' do return false
+	if b <= ' ' || b == 0xF4 do return false // 0xF4: an attachment or a quote in the text (inline_images.odin)
 	switch b {
 	case '"', '\'', '`', '(', ')', '[', ']', '{', '}', '<', '>', ',', ';', '@', '\\':
 		return false
@@ -92,7 +92,7 @@ mention_tokens_parse :: proc(text: string, out: ^[dynamic]Mention_Token) {
 	in_code := false
 	i := 0
 	for i < n {
-		if !in_code && (i == 0 || text[i - 1] == '\n') && strings.has_prefix(text[i:], "```") {
+		if !in_code && strings.has_prefix(text[i:], "```") && (i == 0 || text[i - 1] == '\n' || quote_tok_at(text, i - 4)) {
 			in_fence = !in_fence
 			i += 3
 			continue
@@ -100,7 +100,7 @@ mention_tokens_parse :: proc(text: string, out: ^[dynamic]Mention_Token) {
 		if in_fence { i += 1; continue }
 		if text[i] == '`' { in_code = !in_code; i += 1; continue }
 		if in_code || (text[i] != '@' && text[i] != '#') { i += 1; continue }
-		if i > 0 && !mt_boundary_before(text[i - 1]) { i += 1; continue }
+		if i > 0 && !mt_boundary_before(text[i - 1]) && !quote_tok_at(text, i - 4) { i += 1; continue }
 
 		if text[i] == '#' {
 			j := i + 1
@@ -471,6 +471,10 @@ composer_line_x_at :: proc(f: ^Text_Field, full: string, ls, pos: int, pt: f32) 
 // Borrowed-slice variant of composer_wrap_lines_for_field: avoids copying 1,000+ wrapped lines
 // on every frame when there are no committed inline mention tokens.
 composer_wrap_slice_for_field :: proc(f: ^Text_Field, full: string, max_w, pt: f32, scratch: ^[dynamic]Composer_Wrapped_Line) -> []Composer_Wrapped_Line {
+	if composer_has_blocks(f, full) { // quotes have rows of their own (composer_blocks.odin)
+		composer_wrap_around_quotes(f, full, max_w, pt, scratch)
+		return scratch[:]
+	}
 	if f != &g_app.composer_field || f.marked_len > 0 || len(full) != f.len || (len(full) > 0 && raw_data(full) != raw_data(field_bytes(f))) {
 		return composer_wrap_lines_slice(full, max_w, pt, scratch)
 	}
@@ -506,10 +510,14 @@ composer_wrap_lines_for_field :: proc(f: ^Text_Field, full: string, max_w, pt: f
 		append(out, Composer_Wrapped_Line{0, 0})
 		return
 	}
-	avail := max(40.0, max_w)
-	n := len(full)
+	composer_wrap_mentions(full, 0, len(full), toks, max(40.0, max_w), pt, out)
+}
+
+// Wraps bytes [lo, hi) of `full` around its mentions, and appends to out.
+composer_wrap_mentions :: proc(full: string, lo, hi: int, toks: []Mention_Token, avail, pt: f32, out: ^[dynamic]Composer_Wrapped_Line) {
+	n := hi
 	ti := 0
-	pos := 0
+	pos := lo
 	for pos <= n {
 		nl := pos
 		for nl < n && full[nl] != '\n' do nl += 1

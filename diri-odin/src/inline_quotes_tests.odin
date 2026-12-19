@@ -68,12 +68,14 @@ test_inline_quotes_compose :: proc(t: ^testing.T) {
 		fmt.tprintf("%s\n\n[Attached files]\n1. %s\n3. %s", IQ_SENT, img, doc), // the numbers in the text
 	)
 
-	// Backspace after a chip takes its card; undo brings both back, with who said it.
+	// Backspace after a quote takes it whole, and the words around it stay apart; undo brings it back, with who
+	// said it.
 	h := field_history_for(f, 0x4F4F)
 	field_history_sync(h, 0)
 	field_move_cursor(f, len("Make ") + 4 + len(" match ") + 4, false)
 	_ = field_handle_event(f, Event{kind = .Key_Down, key = .Backspace})
-	testing.expect_value(t, iq_out(), "Make [Image 1] match but see [File 2]\n\n> [3]\n> The panel uses 6 px.\n\nfix that")
+	testing.expect_value(t, iq_out(), "Make [Image 1] match\nbut see [File 2]\n\n> [3]\n> The panel uses 6 px.\n\nfix that")
+	testing.expect_value(t, f.cursor, len("Make ") + 4 + len(" match") + 1)
 	testing.expect_value(t, g_cq.n, 1)
 	field_history_sync(h, 10)
 	testing.expect(t, field_history_undo(h, 20))
@@ -82,7 +84,7 @@ test_inline_quotes_compose :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_cq.q[0].text, "Rows are 8 px apart.")
 	testing.expect_value(t, g_cq.q[0].who, "Opus")
 
-	// ✕ on a card takes its chip; undo brings both back.
+	// ✕ takes a quote too; undo brings it back.
 	field_history_sync(h, 30)
 	composer_quote_remove(1)
 	testing.expect_value(t, iq_out(), "Make [Image 1] match\n\n> [2]\n> Rows are 8 px apart.\n\nbut see [File 3]\nfix that")
@@ -90,7 +92,7 @@ test_inline_quotes_compose :: proc(t: ^testing.T) {
 	testing.expect(t, field_history_undo(h, 50))
 	testing.expect_value(t, iq_out(), IQ_SENT)
 
-	// Cut the first quote and paste it at the end: card order and numbers follow the text. The clipboard
+	// Cut the first quote and paste it at the end: the numbers follow the text. The clipboard
 	// has its words.
 	at := len("Make ") + 4 + len(" match ")
 	field_move_cursor(f, at, false)
@@ -101,7 +103,7 @@ test_inline_quotes_compose :: proc(t: ^testing.T) {
 	composer_inline_sync(&g_app)
 	field_move_cursor(f, f.len, false)
 	iq_type(composer_inline_paste(plain))
-	testing.expect_value(t, iq_out(), "Make [Image 1] match but see [File 2]\n\n> [3]\n> The panel uses 6 px.\n\nfix that\n\n> [4]\n> Rows are 8 px apart.")
+	testing.expect_value(t, iq_out(), "Make [Image 1] match\nbut see [File 2]\n\n> [3]\n> The panel uses 6 px.\n\nfix that\n\n> [4]\n> Rows are 8 px apart.")
 	testing.expect_value(t, g_cq.q[1].text, "Rows are 8 px apart.")
 
 	// What names paths instead of numbers (a schedule, an answer) has the words without one.
@@ -157,7 +159,9 @@ test_inline_quotes_drafts_and_edit :: proc(t: ^testing.T) {
 	saved := g_app.client.state
 	had, active, count := g_app.client.has_state, g_app.active_agent, g_app.agent_count
 	agent := g_app.agents[0]
+	tid := strings.clone(app_active_thread_id(&g_app), context.temp_allocator) // another test's, maybe
 	defer {
+		app_set_active_thread_id(&g_app, tid)
 		g_app.client.state, g_app.client.has_state = saved, had
 		g_app.active_agent, g_app.agent_count, g_app.agents[0] = active, count, agent
 		g_msg_act.edit_mi = -1
@@ -173,6 +177,7 @@ test_inline_quotes_drafts_and_edit :: proc(t: ^testing.T) {
 	g_app.agents[0] = {data = Chat_Data{}}
 	g_app.agents[0].id_len = copy(g_app.agents[0].id_buf[:], "t-iq")
 	g_app.agent_count, g_app.active_agent = 1, 0
+	app_set_active_thread_id(&g_app, "t-iq")
 
 	iq_reset()
 	iq_type("half a draft ")
@@ -260,13 +265,13 @@ IQ_W :: f32(1180)
 IQ_H :: f32(860)
 
 @(private = "file")
-iq_frames :: proc(mx, my: f32, shot := "", click := false) {
+iq_frames :: proc(mx, my: f32, shot := "", click := false, clicks := 1) {
 	qcap, qc: i32
 	quads := diri_os_headless_quad_buf(&qcap)
 	bg, ime: [4]f32
 	dark: bool
 	for i in 0 ..< 30 {
-		ev := [3]Event{{kind = .Mouse_Move, x = mx, y = my}, {kind = .Mouse_Down, x = mx, y = my}, {kind = .Mouse_Up, x = mx, y = my}}
+		ev := [3]Event{{kind = .Mouse_Move, x = mx, y = my}, {kind = .Mouse_Down, x = mx, y = my, key = Key_Code(clicks)}, {kind = .Mouse_Up, x = mx, y = my}}
 		diri_os_headless_frame_tick()
 		_ = app_frame(raw_data(ev[:]), click && i == 2 ? 3 : 1, IQ_W, IQ_H, 1.0 / 60, quads, qcap, &qc, &bg, &dark, &ime)
 	}
@@ -319,28 +324,30 @@ test_inline_quotes_render :: proc(t: ^testing.T) {
 	if !testing.expect(t, diri_os_headless_init(2.0, 1.0)) do return
 
 	REST :: [2]f32{IQ_W * 0.5, 80}
+	f := &g_app.composer_field
 	iq_reset()
 	g_app.beh.focused_id = ID_COMPOSER_INPUT
 	_ = composer_add_attachment(&g_app, img)
-	iq_type(" still shows the old gaps.\n")
+	iq_type(" still shows the old gaps.")
 	_ = composer_quote_add("Hosts and Alerts now use 8 px.", "Opus 5.5", true)
-	iq_type(" Alerts looks right, Hosts doesn't.\n")
+	iq_type("Alerts looks right, Hosts doesn't.")
 	_ = composer_quote_add("Status still has 6 px, so I'll change it next.", "Opus 5.5", true)
-	iq_type(" Yes, go ahead.")
+	iq_type("Yes, go ahead.")
 	ti := store_find_thread(&g_app.client.state, "t-iq")
+	mid :: proc(r: Rect) -> (x, y: f32) {return r.x + r.w * 0.5, r.y + r.h * 0.5}
 	for _ in 0 ..< 2 {
 		iq_frames(REST.x, REST.y, "composer")
 		testing.expect_value(t, g_cinline.prev_n, 3)
 		testing.expect_value(t, g_cq.hit_n, 2)
 
-		// Pointer on a quote's chip, then on its card: the same one lights up.
+		// Pointer on a quote: its number lights up, and its ✕ is there.
 		key := g_cq.q[0].key
-		chip := g_cinline.prev[1].r
-		iq_frames(chip.x + chip.w * 0.5, chip.y + chip.h * 0.5, "composer-hover-chip")
+		x, y := mid(g_cinline.prev[1].r)
+		iq_frames(x, y, "composer-hover-chip")
 		testing.expect_value(t, g_cinline.hover_key, key)
-		card := g_cq.body_r[0]
-		iq_frames(card.x + 40, card.y + 6, "composer-hover-card")
-		testing.expect_value(t, g_cinline.hover_key, key)
+		iq_frames(x + 120, y, "composer-hover")
+		testing.expect(t, !composer_quotes_button_hovered(x + 120, y))
+		testing.expect(t, composer_quotes_button_hovered(mid(g_cq.x_r[0])))
 
 		// The sent message: opened, then each number under the pointer.
 		g_app.client.state.threads[ti].messages[0].user_open = true
@@ -361,16 +368,240 @@ test_inline_quotes_render :: proc(t: ^testing.T) {
 		toggle_dark_mode(&g_app)
 	}
 
-	// More than fit: the first ones are one line each, and every one can be removed.
+	// A click goes to the row it is on: each row's first and last byte, from where it was drawn.
+	line1 := 4 + len(" still shows the old gaps.")
+	line2 := line1 + 4 + len("Alerts looks right, Hosts doesn't.")
+	iq_frames(REST.x, REST.y)
+	tr := g_composer_footer.text_r
+	q1, q2 := g_cinline.prev[1].r, g_cinline.prev[2].r
+	for c in ([][3]f32{
+		{tr.x + 1, q1.y - 16, 0}, {tr.x + tr.w - 8, q1.y - 16, f32(line1)}, // the words over the first quote
+		{tr.x + 60, q1.y + 8, f32(line1)}, {tr.x + tr.w * 0.8, q1.y + 8, f32(line1 + 4)}, // beside it
+		{tr.x + 1, q2.y - 16, f32(line1 + 4)}, {tr.x + tr.w - 8, q2.y - 16, f32(line2)}, // between the two
+		{tr.x + tr.w - 8, tr.y + tr.h - 8, f32(f.len)},
+	}) {
+		iq_frames(c.x, c.y, click = true)
+		testing.expectf(t, f.cursor == int(c.z), "click at %v: %d", c, f.cursor)
+	}
+	iq_frames(tr.x + 60, q1.y + 8, click = true, clicks = 2) // twice on a quote selects it
+	lo, hi, _ := field_sel_range(f)
+	testing.expect_value(t, [2]int{lo, hi}, [2]int{line1, line1 + 4})
+	h0 := composer_desired_height(f, 700, false, 1)
+
+	// A long one: two lines of it, all of it once opened, within the height the box may have.
+	iq_reset()
+	long := "The rules ask for these gaps:\n\n| Panel | Now | Rule |\n|---|---|---|\n| Status | 6 px | 8 px |\n| Accounts | 8 px | 8 px |\n| Hosts | 4 px | 8 px |\n| Alerts | 8 px | 8 px |"
+	iq_type("Start here:")
+	_ = composer_quote_add(long, "Opus 5.5", true)
+	iq_type("Hosts first.")
+	for _ in 0 ..< 2 {
+		iq_frames(REST.x, REST.y, "composer-long")
+		shut := composer_desired_height(f, 700, false)
+		testing.expectf(t, shut < h0, "a closed quote is short: %v, %v", shut, h0)
+		cur := f.cursor
+		x, y := mid(g_cq.tog_r[0])
+		iq_frames(x, y, click = true)
+		iq_frames(REST.x, REST.y, "composer-long-open")
+		testing.expect_value(t, g_cq.open, g_cq.q[0].key)
+		testing.expect_value(t, f.cursor, cur)
+		open := composer_desired_height(f, 700, false)
+		testing.expect(t, open > shut + 40)
+		testing.expect_value(t, open, composer_box_h(COMPOSER_MAX_TEXT_H, composer_btn_h(g_app.size_tier)) + COMPOSER_META_TOTAL)
+		testing.expect(t, composer_max_scroll_y(f, g_composer_footer.text_r) > 20) // the rest scrolls
+		testing.expect_value(t, f.scroll_y, 0) // it opened where it was
+		x, y = mid(g_cq.tog_r[0]) // the box grew upwards
+		iq_frames(x, y, click = true)
+		testing.expect_value(t, g_cq.open, 0)
+		testing.expect_value(t, composer_desired_height(f, 700, false), shut)
+		toggle_dark_mode(&g_app)
+	}
+
+	// Many: the box stops growing and scrolls to the caret. ✕ takes the one it is on.
 	iq_reset()
 	for i in 0 ..< 5 {
 		_ = composer_quote_add(fmt.tprintf("Point %d of the plan.", i + 1), "Opus 5.5", true)
-		iq_type(" ok\n")
+		iq_type(i == 1 ? "Not this one." : "Yes.")
 	}
-	iq_frames(REST.x, REST.y, "composer-five")
-	testing.expect_value(t, g_cq.hit_n, 5)
-	x := g_cq.x_r[0]
-	iq_frames(x.x + 9, x.y + 9, click = true)
+	for _ in 0 ..< 2 {
+		iq_frames(REST.x, REST.y, "composer-five")
+		testing.expect_value(t, f.scroll_y, composer_max_scroll_y(f, g_composer_footer.text_r))
+		field_select_all(f)
+		iq_frames(REST.x, REST.y, "composer-selected")
+		field_move_cursor(f, f.len, false)
+		toggle_dark_mode(&g_app)
+	}
+	field_move_cursor(f, 0, false) // left of the first block: the caret has no words to stand after
+	iq_frames(REST.x, REST.y, "composer-start")
+	testing.expect_value(t, f.scroll_y, 0)
+	{
+		x, y := mid(g_cq.x_r[0])
+		iq_frames(x, y, click = true)
+	}
 	testing.expect_value(t, g_cq.n, 4)
-	testing.expect(t, strings.has_prefix(iq_out(), "ok\n\n> [1]\n> Point 2 of the plan."))
+	testing.expect(t, strings.has_prefix(iq_out(), "Yes.\n\n> [1]\n> Point 2 of the plan."))
+}
+
+@(private = "file")
+iq_key :: proc(k: Key_Code, mods: u32 = 0) {
+	_ = field_handle_event(&g_app.composer_field, Event{kind = .Key_Down, key = k, mods = mods})
+}
+
+// A quote in the box is one block with rows of its own; the text holds one character for it.
+@(test)
+test_inline_quotes_block_editing :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	iq_reset()
+	defer iq_reset()
+	f := &g_app.composer_field
+	Q :: 4 // bytes of a quote in the text
+
+	// Placed in the middle of a line: the words before and after it get their own rows.
+	lines_are :: proc(t: ^testing.T, want: [][2]int, loc := #caller_location) {
+		f := &g_app.composer_field
+		scratch := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
+		lines := composer_wrap_slice_for_field(f, field_str(f), 500, COMPOSER_FONT_PT, &scratch)
+		if !testing.expect_value(t, len(lines), len(want), loc) do return
+		for ln, i in lines do testing.expect_value(t, [2]int{ln.start, ln.end}, want[i], loc)
+	}
+	iq_type("one two")
+	field_move_cursor(f, 3, false)
+	testing.expect(t, composer_quote_add("said", "Opus", true))
+	testing.expect_value(t, f.cursor, 4 + Q) // after the space, so the next row starts with "two"
+	testing.expect_value(t, iq_out(), "one\n\n> [1]\n> said\n\ntwo")
+	lines_are(t, {{0, 4}, {4, 8}, {8, 11}})
+
+	// Typing on either side stays there.
+	iq_type("now ")
+	field_move_cursor(f, 4, false)
+	iq_type("more")
+	testing.expect_value(t, iq_out(), "one more\n\n> [1]\n> said\n\nnow two")
+
+	// "ab" quote "cd": left and right step over it, up and down go past it and keep the column, Home and
+	// End stay with the words of their row.
+	ab :: proc() {
+		iq_reset()
+		iq_type("ab")
+		_ = composer_quote_add("said", "Opus", true)
+		iq_type("cd")
+		composer_inline_sync(&g_app)
+	}
+	ab()
+	at :: proc(t: ^testing.T, want: int, loc := #caller_location) {testing.expect_value(t, field_cursor(&g_app.composer_field), want, loc)}
+	iq_key(.Home); at(t, 6)
+	iq_key(.Left); at(t, 2)
+	iq_key(.Right); at(t, 6)
+	iq_key(.Right); at(t, 7)
+	iq_key(.Up); at(t, 1)
+	iq_key(.End); at(t, 2)
+	iq_key(.Down); at(t, 8)
+	iq_key(.Left, MOD_ALT); at(t, 6)
+	iq_key(.Left, MOD_ALT); at(t, 2)
+	iq_key(.Left, MOD_ALT); at(t, 0)
+	iq_key(.Right, MOD_ALT); at(t, 2)
+	iq_key(.Right, MOD_ALT); at(t, 6)
+	iq_key(.Up, MOD_SHIFT)
+	testing.expect_value(t, f.sel_anchor, 6)
+	at(t, 0)
+	for c in ([][3]int{{1, 0, 2}, {7, 6, 8}, {2, 0, 2}}) { // double and triple click stay in the row
+		for clicks in 2 ..= 3 {
+			lo, hi := text_unit_range(field_str(f), c.x, clicks)
+			testing.expect_value(t, [2]int{lo, hi}, [2]int{c.y, c.z})
+		}
+	}
+
+	// Backspace behind it and Delete in front take it whole. The rows stay rows, and the caret stays put.
+	h := field_history_for(f, 0x4F50)
+	for k in ([]Key_Code{.Backspace, .Delete}) {
+		ab()
+		field_history_sync(h, 100)
+		field_move_cursor(f, k == .Delete ? 2 : 6, false)
+		f.shown_caret = f.cursor // as drawn before the key
+		iq_key(k)
+		testing.expect_value(t, iq_out(), "ab\ncd")
+		at(t, k == .Delete ? 2 : 3)
+		field_history_sync(h, 110)
+		testing.expect(t, field_history_undo(h, 120))
+		testing.expect_value(t, iq_out(), "ab\n\n> [1]\n> said\n\ncd")
+	}
+
+	// A selection across it takes it along; what is left joins up, as in any text.
+	ab()
+	field_move_cursor(f, 1, false)
+	field_move_cursor(f, 7, true)
+	testing.expect_value(t, composer_inline_copy(field_selected_text(f)), "b\n\n> said\n\nc")
+	iq_key(.Backspace)
+	testing.expect_value(t, iq_out(), "ad")
+	testing.expect_value(t, g_cq.n, 0)
+
+	// Two in a row: the caret can stand between them, and writing there makes a row.
+	iq_reset()
+	_ = composer_quote_add("one", "", false)
+	_ = composer_quote_add("two", "", false)
+	lines_are(t, {{0, 4}, {4, 8}, {8, 8}})
+	iq_key(.Up); at(t, 4)
+	iq_key(.Up); at(t, 0)
+	iq_key(.Down); at(t, 4)
+	iq_type("x")
+	testing.expect_value(t, iq_out(), "> [1]\n> one\n\nx\n\n> [2]\n> two")
+	lines_are(t, {{0, 4}, {4, 5}, {5, 9}, {9, 9}})
+	iq_key(.Backspace)
+	iq_key(.Backspace) // the first one: nothing to keep apart
+	testing.expect_value(t, iq_out(), "> two")
+	at(t, 0)
+
+	// Newlines someone typed around one: the one right before it ends that line, the others are rows.
+	iq_reset()
+	iq_type("a\n")
+	_ = composer_quote_add("q", "", false)
+	iq_type("\nb")
+	lines_are(t, {{0, 1}, {2, 6}, {6, 6}, {7, 8}})
+	iq_key(.Up); at(t, 6)
+	iq_key(.Up); at(t, 0)
+	iq_key(.Down); at(t, 6)
+
+	// "@", "/" and "/goal" right after one start a word.
+	iq_reset()
+	iq_type("a")
+	_ = composer_quote_add("q", "", false)
+	iq_type("@ne")
+	_, _, mention := mention_query_at_cursor(field_str(f), f.len)
+	testing.expect(t, mention)
+	iq_key(.Backspace, MOD_CMD)
+	at(t, 5)
+	iq_type("/co")
+	_, _, slash := slash_query_at_cursor(field_str(f), f.len)
+	testing.expect(t, slash)
+	iq_key(.Backspace, MOD_CMD)
+	iq_type("/goal")
+	testing.expect_value(t, goal_beam_find(field_str(f)), 5)
+
+	// Words still being composed sit in the row they go in, and mentions wrap beside a quote.
+	ab()
+	field_move_cursor(f, 1, false)
+	f.marked_len = copy(f.marked[:], "zz")
+	scratch := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
+	full := composer_live_text(f)
+	lines := composer_wrap_slice_for_field(f, full, 500, COMPOSER_FONT_PT, &scratch)
+	if testing.expect_value(t, len(lines), 3) do testing.expect_value(t, full[lines[0].start:lines[0].end], "azzb")
+	f.marked_len = 0
+	ab()
+	iq_type(" @src/main.odin")
+	lines_are(t, {{0, 2}, {2, 6}, {6, f.len}})
+	ab()
+	field_move_cursor(f, 2, false)
+	iq_type(" @src/main.odin")
+	testing.expect_value(t, len(composer_mention_tokens(f)), 1)
+	lines_are(t, {{0, 17}, {17, 21}, {21, 23}})
+
+	// Heights: the rows add up, and each height finds its row.
+	rows := composer_rows(f, field_str(f), composer_wrap_slice_for_field(f, field_str(f), 500, COMPOSER_FONT_PT, &scratch), 500)
+	testing.expect_value(t, rows.n, 1)
+	testing.expect_value(t, composer_rows_h(&rows), COMPOSER_LINE_H * 2 + rows.blocks[0].h)
+	for li in 0 ..< 3 {
+		testing.expect_value(t, composer_rows_at(&rows, composer_rows_top(&rows, li) + 1), li)
+		testing.expect_value(t, composer_rows_at(&rows, composer_rows_top(&rows, li + 1) - 1), li)
+	}
 }

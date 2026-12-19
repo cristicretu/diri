@@ -58,7 +58,7 @@ goal_beam_find :: proc(text: string, from := 0) -> int {
 		if j < 0 do return -1
 		pos := i + j
 		if pos + n > len(text) do return -1
-		if (pos == 0 || text[pos - 1] <= ' ') && text[pos:pos + n] == GOAL_BEAM_WORD {
+		if (pos == 0 || text[pos - 1] <= ' ' || quote_tok_at(text, pos - 4)) && text[pos:pos + n] == GOAL_BEAM_WORD {
 			end := pos + n
 			if end == len(text) || text[end] <= ' ' do return pos
 		}

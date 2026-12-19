@@ -754,6 +754,20 @@ cgo_note_text :: proc(app: ^App_State, p: ^Cgo_Place) -> string {
 	return ""
 }
 
+// A note with quotes: its words and those blocks, as the box showed them. nil: a note without any.
+@(private = "file")
+cgo_note_parts :: proc(app: ^App_State, p: ^Cgo_Place) -> []Uq_Part {
+	tid := string(g_cgo.tid[:g_cgo.tid_n])
+	for &e in app.thread_drafts.d {
+		if q, ok := cgo_parse(e.key, tid); !ok || e.closed || !cgo_same(&q, p) do continue
+		placed := false
+		for q in e.body.quotes do if q.n > 0 do placed = true
+		if !placed do return nil
+		return uq_parts_of_draft(inline_draft_to_runes(e.body.text, e.atts[:], e.body.quotes[:]), e.body.quotes[:])
+	}
+	return nil
+}
+
 @(private = "file")
 cgo_gap_for :: proc(p: ^Cgo_Place) -> ^Cgo_Gap {
 	g := &g_cgo
@@ -812,7 +826,9 @@ cgo_frame :: proc(app: ^App_State, live: ^Store_Thread, on: bool, col_x, col_w, 
 		gp := cgo_gap_for(&p)
 		if gp == nil do break
 		gp.note = true
-		_, th := measure_text_wrapped(cgo_note_text(app, &p), composer_text_w(col_w), COMPOSER_FONT_PT, COMPOSER_LINE_H)
+		th: f32
+		if parts := cgo_note_parts(app, &p); parts != nil do th = uq_parts_h(parts, composer_text_w(col_w), COMPOSER_FONT_PT, COMPOSER_LINE_H, CQ_BLOCK_H)
+		else do _, th = measure_text_wrapped(cgo_note_text(app, &p), composer_text_w(col_w), COMPOSER_FONT_PT, COMPOSER_LINE_H)
 		gp.h.target = th + CGO_NOTE_Y * 2 + CGO_PAD * 2
 	}
 	if g.place.kind == .Line do if gp := cgo_gap_for(&g.place); gp != nil {
@@ -1088,7 +1104,8 @@ cgo_chat_end :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, q0, k0, k1: i32,
 		draw_rect(dl, r, Color{}, COMPOSER_RADIUS, hov ? th.text_muted : th.border_strong, 1)
 		in_ := clip_push(dl, r)
 		ictx := inline_ctx_set(inline_ctx_make(th))
-		_ = draw_text_wrapped(dl, cgo_note_text(app, &gp.place), r.x + COMPOSER_TEXT_PAD_L, r.y + CGO_NOTE_Y, composer_text_w(g.col_w), COMPOSER_FONT_PT, COMPOSER_LINE_H, th.text)
+		if parts := cgo_note_parts(app, &gp.place); parts != nil do _ = uq_parts_draw(dl, parts, r.x + COMPOSER_TEXT_PAD_L, r.y + CGO_NOTE_Y, composer_text_w(g.col_w), COMPOSER_FONT_PT, COMPOSER_LINE_H, th, cap = CQ_BLOCK_H)
+		else do _ = draw_text_wrapped(dl, cgo_note_text(app, &gp.place), r.x + COMPOSER_TEXT_PAD_L, r.y + CGO_NOTE_Y, composer_text_w(g.col_w), COMPOSER_FONT_PT, COMPOSER_LINE_H, th.text)
 		inline_ctx_restore(ictx)
 		dl.clip = in_
 	}

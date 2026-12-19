@@ -447,39 +447,34 @@ composer_desired_height :: proc(field: ^Text_Field, col_w: f32, is_home: bool, a
 	_ = is_home
 	att_h: f32 = att_count > 0 ? COMPOSER_ATT_STRIP_H : 0.0
 	if field == &g_app.composer_field {
-		att_h += composer_quotes_area_h(col_w) // composer_quotes.odin
 		att_h += composer_paste_chips_area_h(col_w) // composer_paste.odin
 		att_h += composer_secrets_area_h(col_w) // composer_secrets.odin
 	}
 	// composer_split.odin: one line when empty so the prompt and button row share a centerline.
 	btn_h := composer_btn_h(g_app.size_tier)
-	n_lines := 1
+	text_h := COMPOSER_LINE_H
 	if field != nil && (field.len > 0 || field.marked_len > 0) {
-		txt := field_str(field)
-		marked := field_marked(field)
-		full := (len(marked) > 0) ? fmt.tprintf("%s%s", txt, marked) : txt
-		if field == &g_app.composer_field && privacy_mode_active() && len(marked) == 0 {
+		full := composer_live_text(field) // composer_blocks.odin
+		if field == &g_app.composer_field && privacy_mode_active() && field.marked_len == 0 {
 			full = privacy_redact_text(full, context.temp_allocator)
 		}
 		scratch: [dynamic]Composer_Wrapped_Line
 		scratch.allocator = context.temp_allocator
 		lines := composer_wrap_slice_for_field(field, full, composer_text_w(col_w), COMPOSER_FONT_PT, &scratch)
-		n_lines = max(1, len(lines))
+		rows := composer_rows(field, full, lines, composer_text_w(col_w))
+		text_h = min(composer_rows_h(&rows), COMPOSER_MAX_TEXT_H)
 	}
-	text_h := min(f32(n_lines) * COMPOSER_LINE_H, COMPOSER_MAX_TEXT_H)
 	return att_h + composer_box_h(text_h, btn_h) + COMPOSER_META_TOTAL
 }
 
 composer_max_scroll_y :: proc(field: ^Text_Field, input_r: Rect) -> f32 {
 	if field == nil || input_r.h <= 0 do return 0
-	txt := field_str(field)
-	marked := field_marked(field)
-	full := (len(marked) > 0) ? fmt.tprintf("%s%s", txt, marked) : txt
+	full := composer_live_text(field)
 	scratch: [dynamic]Composer_Wrapped_Line
 	scratch.allocator = context.temp_allocator
 	lines := composer_wrap_slice_for_field(field, full, composer_wrap_w(input_r.w), COMPOSER_FONT_PT, &scratch)
-	content_h := f32(max(1, len(lines))) * COMPOSER_LINE_H
-	return max(0.0, content_h - input_r.h)
+	rows := composer_rows(field, full, lines, composer_wrap_w(input_r.w))
+	return max(0.0, composer_rows_h(&rows) - input_r.h)
 }
 
 draw_ff_multiline_input :: proc(
@@ -500,7 +495,7 @@ draw_ff_multiline_input :: proc(
 	caret_col := Color{th.text[0], th.text[1], th.text[2], 0.80}
 	caret_h: f32 = 18.0
 
-	old := clip_push(dl, r)
+	old := clip_push(dl, composer_text_clip(field, r))
 	defer dl.clip = old
 
 	if len(txt) == 0 && len(marked) == 0 {
@@ -554,7 +549,11 @@ draw_ff_multiline_input :: proc(
 		}
 	}
 
-	content_h := f32(len(lines)) * line_h
+	// Quotes are blocks between the lines, each as high as it needs (composer_blocks.odin).
+	rows := composer_rows(field, full, lines, avail_w)
+	caret_line_idx = composer_rows_caret_line(&rows, lines, caret_line_idx, caret_full_pos)
+
+	content_h := composer_rows_h(&rows)
 	max_scroll := max(0.0, content_h - r.h)
 	// Follow the caret only when it moved or the text changed, so the wheel can scroll away from it.
 	caret_moved := caret_full_pos != field.shown_caret || len(full) != field.shown_len
@@ -565,7 +564,7 @@ draw_ff_multiline_input :: proc(
 		field.scroll_y = clamp(field.scroll_y, 0.0, max_scroll)
 	} else {
 		// Keep active caret line smoothly inside the visible composer viewport!
-		caret_top := f32(caret_line_idx) * line_h
+		caret_top := composer_rows_top(&rows, caret_line_idx)
 		caret_bot := caret_top + line_h
 		if caret_top < field.scroll_y {
 			field.scroll_y = caret_top
@@ -583,11 +582,18 @@ draw_ff_multiline_input :: proc(
 	caret_local_y := (line_h - caret_h) * 0.5
 
 	// Iterate only the visible line range instead of all 1,000+ wrapped lines.
-	first_vis := max(0, int((shown_scroll_y - 2.0) / line_h))
-	last_vis := min(len(lines), int((shown_scroll_y + r.h + 2.0) / line_h) + 2)
+	first_vis := composer_rows_at(&rows, max(0, shown_scroll_y - 2.0))
+	last_vis := min(len(lines), composer_rows_at(&rows, shown_scroll_y + r.h + 2.0) + 2)
 	for li in first_vis ..< last_vis {
 		ln := lines[li]
-		ly := r.y + f32(li) * line_h - shown_scroll_y
+		ly := r.y + composer_rows_top(&rows, li) - shown_scroll_y
+		if b := composer_rows_block(&rows, li); b != nil {
+			if ly > r.y + r.h + 2.0 || ly + b.h < r.y - 2.0 do continue
+			tint: Maybe(Color)
+			if has_sel && focused && sel_lo <= ln.start && sel_hi >= ln.end do tint = sel_col
+			composer_block_draw(dl, b.key, Rect{r.x, ly, avail_w, b.h}, th, tint)
+			continue
+		}
 		if ly + line_h < r.y - 2.0 || ly > r.y + r.h + 2.0 do continue
 		line_box := Rect{r.x, ly, r.w, line_h}
 		seg := full[ln.start:ln.end]
@@ -658,7 +664,11 @@ draw_ff_multiline_input :: proc(
 		c_in_line := clamp(caret_full_pos, ln.start, ln.end)
 		cw := (c_in_line > ln.start) ? composer_line_x_at(field, full, ln.start, c_in_line, pt) : 0.0
 		caret_local_x = min(max(0.0, r.w - 2.0), cw + (c_in_line > ln.start ? 0.5 : 0.0))
-		caret_local_y = f32(caret_line_idx) * line_h + (line_h - caret_h) * 0.5
+		caret_local_y = composer_rows_top(&rows, caret_line_idx) + (line_h - caret_h) * 0.5
+		if composer_rows_block(&rows, caret_line_idx) != nil { // beside the quote, level with its number
+			caret_local_x = -CQ_CARET_OUT + 1.0
+			caret_local_y += CQ_BLOCK_PAD + 1.5 + (inline_tok_h(pt) - line_h) * 0.5
+		}
 	}
 
 	if focused && !has_sel {
@@ -755,9 +765,8 @@ draw_ff_input_message :: proc(
 		// Optional Attachment Preview Strip at top of composer (thumbnails for images, crisp pills for files)
 		att_offset: f32 = 0.0
 		if field == &g_app.composer_field {
-			others := 0
-			for p in attachments do if composer_inline_key_for(p) >= 0 do others += 1
-			att_offset = composer_quotes_draw(dl, box, th, mx, my, blocked, others) // Reply / Quote cards
+			g_cq.hit_n = 0
+			g_cq.mx, g_cq.my = blocked ? -1e6 : mx, my // for the quotes in the text (composer_quotes.odin)
 			att_offset += composer_paste_chips_draw(dl, box, att_offset, th, mx, my, blocked) // Large paste chips
 			att_offset += composer_secrets_draw(dl, box, att_offset, th, mx, my, blocked) // Pasted API key / secret chips
 		}
@@ -875,7 +884,7 @@ draw_ff_input_message :: proc(
 		if field == &g_app.composer_field do g_composer_footer.text_r = input_r
 		if text_h > vis_h + 0.5 {
 			// Growing: the line on its way in rises out of a soft edge rather than from under the border.
-			vis := Rect{input_r.x, text_y, input_r.w, box.y + box.h - 4.0 - text_y}
+			vis := composer_text_clip(field, Rect{input_r.x, text_y, input_r.w, box.y + box.h - 4.0 - text_y})
 			grow_clip := clip_push(dl, vis)
 			grow_fade := dl.fade
 			dl.fade = Scroll_Fade{vis.y, vis.y + vis.h, min(18.0, vis.h * 0.5), 255}

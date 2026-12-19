@@ -438,7 +438,7 @@ stash_parts_apply :: proc(e: ^Prompt_Stash_Entry) {
 			if key == 0 do continue
 			b := inline_tok_bytes(key)
 			if at >= 0 do txt = strings.concatenate({txt[:at], string(b[:]), txt[at + len(mark):]}, context.temp_allocator)
-			else do txt = strings.concatenate({string(b[:]), len(txt) > 0 ? " " : "", txt}, context.temp_allocator)
+			else do txt = strings.concatenate({string(b[:]), txt}, context.temp_allocator)
 		}
 		composer_inline_set_text(&g_app, txt)
 		composer_inline_sync(&g_app)

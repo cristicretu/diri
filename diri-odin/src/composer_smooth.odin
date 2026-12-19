@@ -387,7 +387,7 @@ composer_smooth_draw_caret :: proc(
 	out_ime_rect: ^[4]f32,
 	snap_caret: bool,
 ) {
-	logical_x := clamp(r.x + target_local_x, r.x, r.x + max(0.0, r.w - 1.5))
+	logical_x := clamp(r.x + target_local_x, r.x - CQ_CARET_OUT, r.x + max(0.0, r.w - 1.5))
 	logical_y := r.y - shown_scroll_y + target_local_y
 	if out_ime_rect != nil {
 		out_ime_rect^ = {logical_x, logical_y, 2, caret_h}
@@ -462,7 +462,7 @@ composer_smooth_draw_caret :: proc(
 	}
 
 	if blink_a > 0.005 {
-		draw_x := clamp(r.x + g_cs.cx.value, r.x, r.x + max(0.0, r.w - 1.5))
+		draw_x := clamp(r.x + g_cs.cx.value, r.x - CQ_CARET_OUT, r.x + max(0.0, r.w - 1.5))
 		draw_y := r.y - shown_scroll_y + g_cs.cy.value
 		col := caret_col
 		col[3] *= blink_a
