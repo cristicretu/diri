@@ -142,7 +142,7 @@ user_bubble_draw_content :: proc(
 		if mi >= 0 do user_fold_note(mi, r, br.y, f)
 		bottom += USER_FOLD_ROW_H
 	}
-	side_caption_draw(dl, raw, x, bottom, max_w, size_pt, th) // side_panes.odin
+	side_caption_draw(dl, raw, x, f.full_h > 0 ? bottom : bottom - SIDE_CAPTION_GAP, max_w, size_pt, th) // side_panes.odin: no gap under no words
 }
 
 // Puts the text just above the moving cut behind the lens: those glyphs become kind 26, which reads

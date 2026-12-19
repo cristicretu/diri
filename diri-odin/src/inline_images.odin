@@ -339,13 +339,41 @@ inline_ref_mask :: proc(text: string, atts: []string) -> u32 {
 	return mask
 }
 
+// Whether a sent message's text is nothing but references to pictures (and whitespace): its
+// attachment row says it all, so it is drawn without a bubble. A reference the row shows no
+// thumbnail for keeps the bubble.
+user_msg_only_pictures :: proc(m: ^Store_Message) -> bool {
+	return text_only_pictures(m.text, m.attachments[:], m.att_refs)
+}
+
+text_only_pictures :: proc(s: string, atts: []string, att_refs := ATT_REFS_V1) -> bool {
+	if len(atts) == 0 do return false
+	i := 0
+	for i < len(s) {
+		if strings.is_ascii_space(rune(s[i])) {
+			i += 1
+			continue
+		}
+		if att_refs < ATT_REFS_V1 || !strings.has_prefix(s[i:], "[Image ") do return false
+		n, end := inline_ref_at(s, i)
+		if n < 1 || n > min(len(atts), USER_ATT_MAX) || !att_is_image_path(atts[n - 1]) do return false
+		i = end
+	}
+	return true
+}
+
 // The text a sent message is drawn from: "[Image N]" becomes attachment N's anchor when the
 // message was written with references and attachment N is an image. Anything else is unchanged.
+// Only pictures, sent beside other panes: the bubble is just the caption naming those (side_panes.odin).
 user_msg_display_text :: proc(m: ^Store_Message) -> string {
 	if m == nil do return ""
 	out := m.text
 	if m.att_refs >= ATT_REFS_V1 && len(m.attachments) > 0 {
-		out = inline_refs_to_runes(out, m.attachments[:])
+		if body, side := prompt_split_side(out); len(side) > 0 && text_only_pictures(body, m.attachments[:]) {
+			out = side
+		} else {
+			out = inline_refs_to_runes(out, m.attachments[:])
+		}
 	}
 	if privacy_mode_active() {
 		out = privacy_redact_text(out, context.temp_allocator)
