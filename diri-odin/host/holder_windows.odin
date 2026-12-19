@@ -100,6 +100,7 @@ holder_open_pty :: proc(h: ^Holder) -> string {
 holder_watch_ends :: proc() -> posix.FD {
 	sp: [2]posix.FD
 	if posix.pipe(&sp) != .OK do return -1
+	set_nonblock(sp[0]) // it is read until it is empty
 	g_end_w = sp[1]
 	return sp[0]
 }
