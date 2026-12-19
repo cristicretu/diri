@@ -24,6 +24,7 @@ package diri
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:strconv"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -93,6 +94,7 @@ Live :: struct {
 	drain:     bool, // the turn just ended: the next queued message may go
 	want_bg:   bool, // Claude: move foreground tools to the background as they appear
 	bg:        int,  // background tasks running (Claude)
+	commands:  string, // those that are commands, as live_commands_write has them
 	saw_sub:   bool, // a subagent was started (agents that don't report them)
 	idle_ms:   i64,  // since when nothing is left to wait for; 0 = not waiting
 	closed_ms: i64,  // since when its stdin is closed and it has said nothing
@@ -122,6 +124,7 @@ live_destroy :: proc(l: ^Live) {
 	for &m in l.msgs do live_msg_destroy(&m)
 	delete(l.msgs)
 	delete(l.suggestion)
+	delete(l.commands)
 	for s in l.tools do delete(s)
 	delete(l.tools)
 	for s in l.children do delete(s)
@@ -245,6 +248,10 @@ live_sync_thread :: proc(d: ^Daemon, th: ^Store_Thread) {
 	th.background, th.live_ok, th.steer_ok, th.live_from, th.live_pid = false, false, true, -1, 0
 	th.queue_held = daemon_queue_held(d, th) // followup_queue.odin
 	ji := daemon_find_job(d, th.id)
+	if commands := ji >= 0 ? d.jobs[ji].live.commands : ""; commands != th.commands {
+		delete(th.commands)
+		th.commands = strings.clone(commands)
+	}
 	if ji < 0 do return
 	job := &d.jobs[ji]
 	th.live_from = live_from(job)
@@ -782,6 +789,11 @@ live_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bool {
 			tasks, _ := obj["tasks"].(json.Array)
 			l.bg = len(tasks)
 			l.idle_ms = 0
+			if commands := live_commands_write(tasks); commands != l.commands {
+				delete(l.commands)
+				l.commands = strings.clone(commands)
+				daemon_broadcast_state(d)
+			}
 		case "task_started":
 			// A command can only move to the background once it is registered.
 			if l.want_bg && live_unread(job) > 0 && !json_obj_bool(obj, "is_backgrounded", true) {
@@ -791,6 +803,36 @@ live_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bool {
 		}
 	}
 	return false
+}
+
+// The commands an agent left running, for the apps: "<started, unix s>\x1f<name>" each, "\x1e" between.
+// Subagents are background tasks too; the apps know those from the chat (subagents.odin).
+@(private = "file")
+live_commands_write :: proc(tasks: json.Array) -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	for v in tasks {
+		o := v.(json.Object) or_continue
+		if json_obj_str(o, "task_type", "") != "local_bash" do continue
+		if strings.builder_len(sb) > 0 do strings.write_byte(&sb, 0x1e)
+		fmt.sbprintf(&sb, "%d\x1f", json_obj_i64(o, "start_time", 0) / 1000)
+		for r in clip_utf8(strings.trim_space(json_obj_str(o, "description", "")), 160) do strings.write_rune(&sb, r < ' ' ? ' ' : r)
+	}
+	return strings.to_string(sb)
+}
+
+Live_Command :: struct {
+	name:  string, // a view; "" = it has none
+	since: i64,    // unix s, 0 = not known
+}
+
+// The next of a thread's running commands.
+live_command_next :: proc(it: ^string) -> (c: Live_Command, ok: bool) {
+	rec := strings.split_iterator(it, "\x1e") or_return
+	i := strings.index_byte(rec, 0x1f)
+	if i < 0 do return
+	c.since, _ = strconv.parse_i64(rec[:i], 10)
+	c.name = rec[i + 1:]
+	return c, true
 }
 
 // On a `result`: keep the process for its background work or for a message it has yet to read?
@@ -831,6 +873,8 @@ live_handoff_write :: proc(sb: ^strings.Builder, job: ^Daemon_Job) {
 	fmt.sbprintf(sb, `,"live":{{"way":%d,"ready":%v,"idle":%v,"fresh":%v,"turn_ended":%v,"drain":%v,"want_bg":%v,"bg":%d,"saw_sub":%v,"effort":%d,"seq":%d,"msgs":`,
 		int(l.way), l.ready, l.idle, l.fresh, l.turn_ended, l.drain, l.want_bg, l.bg, l.saw_sub, int(l.effort), l.seq)
 	live_write_msgs(sb, job)
+	strings.write_string(sb, `,"commands":`)
+	json_write_str(sb, l.commands)
 	list :: proc(sb: ^strings.Builder, name: string, set: []string) {
 		fmt.sbprintf(sb, `,"%s":[`, name)
 		for s, i in set {
@@ -909,6 +953,7 @@ live_handoff_read :: proc(o: json.Object, job: ^Daemon_Job) {
 	l.want_bg = json_obj_bool(a, "want_bg", false)
 	l.saw_sub = json_obj_bool(a, "saw_sub", false)
 	l.bg = json_obj_int(a, "bg", 0)
+	l.commands = strings.clone(json_obj_str(a, "commands", ""))
 	l.seq = json_obj_int(a, "seq", 0)
 	live_read_msgs(a, job)
 	tools, _ := a["tools"].(json.Array)

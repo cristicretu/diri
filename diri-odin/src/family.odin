@@ -28,10 +28,11 @@ Fam_State :: enum u8 {
 	Done,
 }
 
-// A session (agent >= 0) or a subagent (message `mi`, row `ri`).
+// A session (agent >= 0), a subagent (message `mi`, row `ri`) or a command left running.
 Fam_Item :: struct {
 	agent:  int,
 	mi, ri: int,
+	cmd:    bool, // there is nothing to open
 	st:     Fam_State,
 	name:   string, // frame-lifetime view
 	since:  i64, // when the work it is on started, 0 = not known
@@ -40,6 +41,7 @@ Fam_Item :: struct {
 
 Fam_Counts :: struct {
 	sessions, subagents: int, // being waited for
+	commands:            int, // running
 	asking, stopped:     int,
 	since:               i64, // the first of them started then
 }
@@ -142,6 +144,12 @@ fam_items :: proc(app: ^App_State, th: ^Store_Thread) -> []Fam_Item {
 		}
 	}
 	slice.stable_sort_by(out[ns:], by_state)
+	if thread_working(th) {
+		left := th.commands
+		for c in live_command_next(&left) {
+			append(&out, Fam_Item{agent = -1, mi = -1, ri = -1, cmd = true, st = .Working, since = c.since, name = len(c.name) > 0 ? c.name : fam_commands_label(app.locale, 1)})
+		}
+	}
 	return out[:]
 }
 
@@ -151,7 +159,8 @@ fam_count :: proc(items: []Fam_Item) -> (c: Fam_Counts) {
 		case .Asking:  c.asking += 1
 		case .Stopped: if it.agent >= 0 do c.stopped += 1 // a stopped subagent went with its agent's turn
 		case .Working:
-			if it.agent >= 0 do c.sessions += 1
+			if it.cmd do c.commands += 1
+			else if it.agent >= 0 do c.sessions += 1
 			else do c.subagents += 1
 			if it.since > 0 && (c.since == 0 || it.since < c.since) do c.since = it.since
 		}
@@ -188,6 +197,13 @@ fam_note :: proc(app: ^App_State, th: ^Store_Thread, it: Fam_Item) -> string {
 		}
 		return tr(app.locale, .Sub_Failed)
 	case .Working:
+	}
+	if it.cmd {
+		now := diri_now_unix()
+		if it.since <= 0 || now - it.since < 60 do return ""
+		buf: [32]u8
+		idle_label_changes_at(sbg_age_next_change(now, it.since))
+		return strings.clone(sbg_age_label(buf[:], now, it.since, app.locale), context.temp_allocator)
 	}
 	if it.agent < 0 {
 		r := fam_sub_row(th, it)
@@ -255,10 +271,14 @@ fam_subagents_label :: proc(loc: Locale, n: int) -> string {
 	return n == 1 ? tr(loc, .Sub_Dock_One) : fam_fmt_n(tr(loc, .Sub_Dock_Many), n)
 }
 
+fam_commands_label :: proc(loc: Locale, n: int) -> string {
+	return n == 1 ? tr(loc, .Fam_Command_One) : fam_fmt_n(tr(loc, .Fam_Command_Many), n)
+}
+
 FAM_NAMED_MAX :: 3 // more sessions than this are counted, not named
 
 // "Waiting for Pantry and Settings · 39m", "Waiting for 7 sessions and 2 subagents · 13m",
-// "You stopped 7 sessions". Empty: there is nobody to wait for.
+// "Still running: Build the Mac app · 12m", "You stopped 7 sessions". Empty: there is nobody to wait for.
 fam_waiting :: proc(app: ^App_State, th: ^Store_Thread, items_in: []Fam_Item) -> []Fam_Seg {
 	items := items_in
 	if items == nil do items = fam_items(app, th)
@@ -266,7 +286,7 @@ fam_waiting :: proc(app: ^App_State, th: ^Store_Thread, items_in: []Fam_Item) ->
 	loc := app.locale
 	out := make([dynamic]Fam_Seg, 0, 12, context.temp_allocator)
 	parts := make([dynamic]Fam_Seg, 0, 4, context.temp_allocator)
-	n := c.sessions + c.subagents
+	n := c.sessions + c.subagents + c.commands
 	if n == 0 {
 		if c.stopped == 0 do return nil
 		after := fam_lead(&out, tr(loc, .Fam_You_Stopped))
@@ -274,13 +294,17 @@ fam_waiting :: proc(app: ^App_State, th: ^Store_Thread, items_in: []Fam_Item) ->
 		if len(after) > 0 do append(&out, Fam_Seg{text = after})
 		return out[:]
 	}
-	if c.subagents == 0 && c.sessions <= FAM_NAMED_MAX {
-		#reverse for it in items do if it.st == .Working do append(&parts, Fam_Seg{text = it.name, bright = true})
+	only_commands := c.commands == n
+	if only_commands && n <= FAM_NAMED_MAX {
+		for it in items do if it.cmd do append(&parts, Fam_Seg{text = it.name, bright = true})
+	} else if c.subagents == 0 && c.sessions <= FAM_NAMED_MAX {
+		#reverse for it in items do if it.st == .Working && !it.cmd do append(&parts, Fam_Seg{text = it.name, bright = true})
 	} else {
 		if c.sessions > 0 do append(&parts, Fam_Seg{text = fam_sessions_label(loc, c.sessions), bright = true})
 		if c.subagents > 0 do append(&parts, Fam_Seg{text = fam_subagents_label(loc, c.subagents), bright = true})
 	}
-	after := fam_lead(&out, tr(loc, .Fam_Waiting_For))
+	if c.commands > 0 && !(only_commands && n <= FAM_NAMED_MAX) do append(&parts, Fam_Seg{text = fam_commands_label(loc, c.commands), bright = true})
+	after := fam_lead(&out, tr(loc, only_commands ? .Fam_Still_Running : .Fam_Waiting_For))
 	fam_names(&out, parts[:], loc)
 	if len(after) > 0 do append(&out, Fam_Seg{text = after})
 	if now := diri_now_unix(); c.since > 0 && now - c.since >= 60 {

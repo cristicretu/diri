@@ -24,6 +24,8 @@ Fx :: struct {
 	few:      bool, // three children only
 	many:     int, // this many more children, with long names
 	light:    bool,
+	alone:    bool, // it sent nobody
+	commands: string, // what the chat's agent left running, its own turn over
 }
 
 @(private = "file")
@@ -50,7 +52,12 @@ fx_push :: proc(peer: i32, home: string, fx: Fx) {
 	b := strings.builder_make() // a frame clears the temp allocator, and a long line takes several
 	defer strings.builder_destroy(&b)
 	fmt.sbprintf(&b, `{{"ev":"state","state":{{"groups":[{{"name":"Fennel","path":"%s/fennel"}}],"threads":[`, home)
-	fmt.sbprintf(&b, `{{"id":"t-%d-1","group_idx":0,"title":"Redesign Fennel","cwd":"%s/fennel","model_id":"claude-opus-5-5","last_provider":"claude","running":true,"updated_at":%d,"messages":[`, t0 - 5000, home, now)
+	fmt.sbprintf(&b, `{{"id":"t-%d-1","group_idx":0,"title":"Redesign Fennel","cwd":"%s/fennel","model_id":"claude-opus-5-5","last_provider":"claude","running":%v,"updated_at":%d`, t0 - 5000, home, len(fx.commands) == 0, now)
+	if len(fx.commands) > 0 {
+		strings.write_string(&b, `,"background":true,"live_ok":true,"commands":`)
+		json_write_str(&b, fx.commands)
+	}
+	strings.write_string(&b, `,"messages":[`)
 	fmt.sbprintf(&b, `{{"from_user":true,"text":"The timer picker is great. Hand its pull request to another session, then do the rest of the app the same way. One session for each part, all at once."}}`)
 	fmt.sbprintf(&b, `,{{"started_at":%d,"worked_secs":70,"model_id":"claude-opus-5-5","text":"I'll put the results together when they're back."}}`, t0)
 	for id, i in fx.done {
@@ -91,6 +98,7 @@ fx_push :: proc(peer: i32, home: string, fx: Fx) {
 	}
 	parent := fmt.tprintf("t-%d-1", t0 - 5000)
 	for k, i in FX_KIDS {
+		if fx.alone do break
 		if fx.few && i != 1 && i != 5 && i != 6 do continue
 		kid(&b, fx, home, parent, k[0], k[1], k[2], t0 + 30, now, i)
 		if fx.nested && k[0] == "cooking" {
@@ -449,6 +457,42 @@ test_family_frames :: proc(t: ^testing.T) {
 	g_ca_marks_force = false
 	sc_key(.Escape)
 	sc_settle(60)
+
+	// 13c. Commands left running are named too, and say nothing to press. They are gone with the chat's work.
+	{
+		none := []string{"recipes", "pantry", "settings"}
+		at := diri_now_unix() - 12 * 60 - 5
+		fx_push(peer, home, {few = true, done = none, commands = fmt.tprintf("%d\x1fBuild the Mac app", at)})
+		testing.expect_value(t, line(), "Still running: Build the Mac app · 12m")
+		testing.expect(t, g_fam.line_r.w > 0 && g_fam.go_on_r.w == 0)
+		fx_push(peer, home, {few = true, done = {"recipes"}, subs = true, commands = fmt.tprintf("%d\x1fBuild the Mac app\x1e%d\x1f", at, at + 60)})
+		testing.expect_value(t, line(), "Waiting for 2 sessions, 2 subagents and 2 commands · 13m")
+		fx_push(peer, home, {few = true, done = {"recipes"}, commands = fmt.tprintf("%d\x1fBuild the Mac app\x1e%d\x1f", at, at + 60)})
+		testing.expect_value(t, line(), "Waiting for Pantry, Settings and 2 commands · 13m")
+		press(g_fam.line_r, 30)
+		sc_settle(60)
+		testing.expect_value(t, g_fam.row_n, 5) // the finished session is a line too
+		last := g_fam.rows[4]
+		testing.expect(t, last.cmd && last.r.y >= g_fam.vp.y)
+		sc_frame(Event{kind = .Mouse_Move, x = last.r.x + 60, y = last.r.y + 10})
+		sc_settle(5)
+		testing.expect_value(t, g_fam.hl, -1)
+		sc_shot("fam-24-commands")
+		for _ in 0 ..< 8 do sc_key(.Up)
+		testing.expect_value(t, g_fam.hl, 2) // the keys stop at the last session
+		press(last.r, 60)
+		testing.expect(t, !fam_page_on(&g_app) && open_title() == "Redesign Fennel")
+		sc_key(.Escape)
+		sc_settle(40)
+		fx_push(peer, home, {alone = true, commands = fmt.tprintf("%d\x1fA\x1e%d\x1fB\x1e%d\x1fC\x1e%d\x1fD", at, at, at, at)})
+		testing.expect_value(t, line(), "Still running: 4 commands · 12m")
+		press(g_fam.line_r, 30)
+		sc_settle(40)
+		sc_key(.Up)
+		testing.expect(t, g_fam.open && g_fam.hl == -1, "only commands: the keys have nowhere to go")
+		sc_key(.Enter)
+		testing.expect(t, !g_fam.open)
+	}
 
 	// 14. Nothing moving: no line, card or zoom asks for another frame.
 	fx_push(peer, home, {few = true, done = {"recipes", "pantry", "settings"}})
