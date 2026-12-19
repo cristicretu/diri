@@ -127,6 +127,8 @@ Diff_View :: struct {
 	ccollapsed:   map[Path_Key]bool, // folded folders (path_keys.odin)
 	crows_dirty:  bool,
 	mode_r:       [2]Rect,
+	list_hidden:  bool, // the side list is hidden by its toggle (kept in layout.json)
+	list_tog_r:   Rect,
 	// Row table
 	rows:       [dynamic]Diff_Row,
 	row_y:      [dynamic]f32,
@@ -1075,9 +1077,36 @@ diff_view_draw_header :: proc(dl: ^Draw_List, th: ^Theme, right, y, h, mx, my: f
 	return r.x
 }
 
-// Mode tabs ("Changes 5", "All files") in `r`, left-aligned. Records their rects for clicks.
-dv_draw_mode_tabs :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, r: Rect, mx, my: f32, blocked: bool, changes: int) -> f32 {
+// Width of the side list in a pane of width `w`: 0 when hidden. `fits` is false in a pane too
+// narrow for a list at all, which has no toggle either.
+dv_side_w :: proc(v: ^Diff_View, w: f32) -> (side_w: f32, fits: bool) {
+	fits = w >= (v.mode == .Files ? 560 : 720)
+	if !fits || v.list_hidden do return 0, fits
+	// The minimum holds the toggle and both tabs with a three-digit count.
+	if v.mode == .Files do return clamp(math.floor(w * 0.28), 228, 320), true
+	return clamp(math.floor(w * 0.26), 228, 300), true
+}
+
+diff_view_toggle_list :: proc(v: ^Diff_View) {
+	v.list_hidden = !v.list_hidden
+	// Keys must not keep going to a list that is no longer there.
+	if v.list_hidden && (g_fv.focus == .Filter || g_fv.focus == .Tree) {
+		g_fv.focus = g_fv.doc != nil && g_fv.doc.kind == .Text ? .Editor : .Tree
+	}
+}
+
+// The list toggle (when the pane has room for a list), then the mode tabs ("Changes 5",
+// "All files") in `r`, left-aligned. Records their rects for clicks.
+dv_draw_mode_tabs :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, r: Rect, mx, my: f32, blocked: bool, changes: int, toggle: bool) -> f32 {
 	x := r.x + 8
+	if toggle {
+		v.list_tog_r = Rect{x, r.y + (r.h - 26) * 0.5, 26, 26}
+		hov := !blocked && rect_contains(v.list_tog_r, mx, my)
+		if hov do draw_rect(dl, v.list_tog_r, th.hover_fill, 7)
+		draw_ui_icon(dl, .Layout_Left, x + 13, r.y + r.h * 0.5, 13, hov ? th.text : th.text_muted)
+		tip_hov(hov, v.list_tog_r, tip_tr(v.list_hidden ? .Tip_List_Show : .Tip_List_Hide))
+		x += 30
+	}
 	cnt: [16]u8
 	for i in 0 ..< 2 {
 		lbl := i == 0 ? "Changes" : "All files"
@@ -1164,24 +1193,31 @@ dv_draw_files :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, m
 	nchanges := 0
 	if r := diff_cache_get(diff_view_cwd(), diff_view_tid(), .Uncommitted); r != nil do nchanges = len(r.patch.files)
 	if g_fv.idx == nil && !fv_index_loading() && v.cwd_len > 0 do fv_index_request(diff_view_cwd())
-	side_w: f32 = pane.w >= 560 ? clamp(math.floor(pane.w * 0.28), 210, 320) : 0
-	narrow := side_w == 0
-	show_tree := narrow && (fv.tree_only || (fv.doc == nil && fv.want_rel_len == 0))
-	right := Rect{pane.x + side_w + (narrow ? 0 : 1), pane.y, pane.w - side_w - (narrow ? 0 : 1), pane.h}
-	fv.side_r = {}
-	if !narrow {
+	side_w, fits := dv_side_w(v, pane.w)
+	no_file := fv.doc == nil && fv.want_rel_len == 0
+	if fits && v.list_hidden && !no_file && focused && fv.focus == .Filter {
+		// Finding a file (⌘F without a text file, or typing a name) needs the list back.
+		v.list_hidden = false
+		side_w, _ = dv_side_w(v, pane.w)
+	}
+	has_side := side_w > 0
+	show_tree := !has_side && (no_file || (!fits && fv.tree_only))
+	right := Rect{pane.x + side_w + (has_side ? 1 : 0), pane.y, pane.w - side_w - (has_side ? 1 : 0), pane.h}
+	fv.side_r, fv.filter_r = {}, {}
+	if has_side {
 		sr := Rect{pane.x, pane.y, side_w, pane.h}
 		fv.side_r = sr
 		draw_rect(dl, Rect{sr.x + sr.w, sr.y, 1, sr.h}, th.border)
-		_ = dv_draw_mode_tabs(dl, th, v, Rect{sr.x, sr.y, sr.w, DIFF_TOOLBAR_H}, mx, my, blocked, nchanges)
+		_ = dv_draw_mode_tabs(dl, th, v, Rect{sr.x, sr.y, sr.w, DIFF_TOOLBAR_H}, mx, my, blocked, nchanges, true)
 		draw_rect(dl, Rect{sr.x, sr.y + DIFF_TOOLBAR_H - 1, sr.w, 1}, th.border)
 		anim |= fv_draw_side(dl, th, app, Rect{sr.x, sr.y + DIFF_TOOLBAR_H, sr.w, sr.h - DIFF_TOOLBAR_H}, mx, my, focused, blocked, dt)
 	}
 	tb := Rect{right.x, right.y, right.w, DIFF_TOOLBAR_H}
 	draw_rect(dl, Rect{tb.x, tb.y + tb.h - 1, tb.w, 1}, th.border)
-	if narrow {
-		tw := dv_draw_mode_tabs(dl, th, v, tb, mx, my, blocked, nchanges)
-		fv_draw_toolbar(dl, th, Rect{tb.x + tw, tb.y, tb.w - tw, tb.h}, mx, my, blocked, true)
+	if !has_side {
+		tw := dv_draw_mode_tabs(dl, th, v, tb, mx, my, blocked, nchanges, fits)
+		fv_draw_toolbar(dl, th, Rect{tb.x + tw, tb.y, tb.w - tw, tb.h}, mx, my, blocked, !fits)
+		if fits do fv.path_r = {} // only a narrow pane's path switches to the tree
 	} else {
 		fv_draw_toolbar(dl, th, tb, mx, my, blocked, false)
 	}
@@ -1219,7 +1255,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 			v.dirty = true
 		}
 	}
-	v.mode_r = {}
+	v.mode_r, v.list_tog_r = {}, {}
 	if v.mode == .Files {
 		v.list_r, v.body_r, v.refresh_r, v.find_btn_r, v.send_r, v.plus_r = {}, {}, {}, {}, {}, {}
 		v.layout_r, v.filter_r = {}, {}
@@ -1235,15 +1271,15 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		if r := diff_cache_get(diff_view_cwd(), diff_view_tid(), v.scope); r != nil do nfiles = len(r.patch.files)
 	}
 
-	// Side list (when there is room), full height with the mode tabs on top.
-	list_w: f32 = pane.w >= 720 ? clamp(math.floor(pane.w * 0.26), 210, 300) : 0
+	// Side list (when there is room and it is not hidden), full height with the mode tabs on top.
+	list_w, list_fits := dv_side_w(v, pane.w)
 	right := Rect{pane.x + list_w + (list_w > 0 ? 1 : 0), pane.y, pane.w - list_w - (list_w > 0 ? 1 : 0), pane.h}
 	v.list_r = {}
 	g_dc.list_r, g_dc.bar_prev_r, g_dc.bar_next_r = {}, {}, {}
 	if list_w > 0 {
 		sr := Rect{pane.x, pane.y, list_w, pane.h}
 		draw_rect(dl, Rect{sr.x + sr.w, sr.y, 1, sr.h}, th.border)
-		_ = dv_draw_mode_tabs(dl, th, v, Rect{sr.x, sr.y, sr.w, DIFF_TOOLBAR_H}, mx, my, blocked, nfiles)
+		_ = dv_draw_mode_tabs(dl, th, v, Rect{sr.x, sr.y, sr.w, DIFF_TOOLBAR_H}, mx, my, blocked, nfiles, true)
 		draw_rect(dl, Rect{sr.x, sr.y + DIFF_TOOLBAR_H - 1, sr.w, 1}, th.border)
 		if v.scope == .Commits {
 			lr := Rect{pane.x, pane.y + DIFF_TOOLBAR_H + 4, list_w, max(0, pane.h - DIFF_TOOLBAR_H - 10)}
@@ -1294,7 +1330,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	}
 	rx = seg.x - 8
 	tx := right.x + 14
-	if list_w == 0 do tx = right.x + dv_draw_mode_tabs(dl, th, v, tb, mx, my, blocked, nfiles) + 8
+	if list_w == 0 do tx = right.x + dv_draw_mode_tabs(dl, th, v, tb, mx, my, blocked, nfiles, list_fits) + 8
 	// All / Staged / Unstaged, only while something is staged: first in the toolbar, or in a row of
 	// its own when the pane is too narrow.
 	filter_on := diff_view_filter_shown()
@@ -1891,6 +1927,11 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 	in_pane := rect_contains(v.pane_r, ev.x, ev.y)
 
 	if ev.kind == .Mouse_Down {
+		if rect_contains(v.list_tog_r, ev.x, ev.y) {
+			if !focused do diff_view_focus(app, di)
+			diff_view_toggle_list(v)
+			return true
+		}
 		for r, i in v.mode_r {
 			if rect_contains(r, ev.x, ev.y) {
 				if !focused do diff_view_focus(app, di)
