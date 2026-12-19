@@ -323,7 +323,11 @@ daemon_submit :: proc(
 	th := &d.state.threads[tidx]
 	// A message from its parent or a child says who it is from (group_chat.odin).
 	cli_prompt := cli_prompt
-	if prompt_at < 0 && len(cli_prompt) == 0 && group_relative(d, th, by) do cli_prompt = fam_frame_message(.Message, fam_session_title(d, by), by, prompt)
+	if prompt_at < 0 && len(cli_prompt) == 0 && group_relative(d, th, by) {
+		asked := prompt
+		if by == th.parent_id && len(th.result_schema) > 0 do asked = fmt.tprintf("%s\n\nWhen you are done, hand in the new result with diri_submit_result, in the same shape as before.", prompt) // session_result.odin
+		cli_prompt = fam_frame_message(.Message, fam_session_title(d, by), by, asked)
+	}
 	choice := live_choose(d, th, spec, cwd, steer)
 	if steer || choice == .Live {
 		reflex_sidecar_abort_for_thread(th.id)

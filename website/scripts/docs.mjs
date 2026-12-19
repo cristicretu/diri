@@ -55,7 +55,7 @@ const TOOL_GROUPS_1 = [
 
 const TOOL_GROUPS_2 = [
   ['Sessions', ['diri_open_session', 'diri_open_sessions', 'diri_list_sessions', 'diri_read_session', 'diri_send_message', 'diri_wait_for_session', 'diri_close_session', 'diri_tag_agent', 'diri_list_hosts']],
-  ['Parents and children', ['diri_whoami', 'diri_list_children', 'diri_report_to_parent', 'diri_set_parent']],
+  ['Parents and children', ['diri_whoami', 'diri_list_children', 'diri_report_to_parent', 'diri_submit_result', 'diri_set_parent']],
   ['The window', ['diri_split_pane', 'diri_open_browser']],
   ['Notes', ['diri_notes_list', 'diri_notes_read', 'diri_notes_create', 'diri_notes_append', 'diri_notes_update_block', 'diri_notes_delete_block', 'diri_notes_replace']],
   ['Schedules', ['diri_schedule_agent', 'diri_list_schedules', 'diri_delete_schedule']],
