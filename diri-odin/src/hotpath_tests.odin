@@ -316,14 +316,17 @@ test_hot_chat_follows_the_sidebar :: proc(t: ^testing.T) {
 			g_app.sidebar_open_sp.target = open ? 1 : 0
 			first := entries[0].w
 			inset, relaid := g_app.reply_inset, 0
+			lane := compute_shell_layout(W, HOT_H, g_app.sidebar_side, g_app.sidebar_width, open ? 0 : 1, g_app.sidebar_side_sp.value).sheet_r.w
 			for f in 0 ..< 60 {
 				was := entries[0].w
 				_ = hot_frame(W)
 				lay := compute_shell_layout(W, HOT_H, g_app.sidebar_side, g_app.sidebar_width, g_app.sidebar_open_sp.value, g_app.sidebar_side_sp.value)
 				_, w, _ := chat_column_rect(lay.sheet_r, false)
 				testing.expectf(t, abs(entries[len(entries) - 1].w - w) < 0.01, "%v open=%v frame %d: the chat is %.1f wide, its column %.1f", W, open, f, entries[len(entries) - 1].w, w)
-				testing.expectf(t, abs(g_app.reply_inset - inset) < 25, "%v open=%v frame %d: replies jump from %.1f to %.1f", W, open, f, inset, g_app.reply_inset)
-				inset = g_app.reply_inset
+				// The indent comes in no faster than the margin closes, however far the sidebar went in this frame.
+				most := abs(lay.sheet_r.w - lane) * 0.5 * REPLY_INSET / (REPLY_GUTTER_FIT - CHAT_COL_MARGIN)
+				testing.expectf(t, abs(g_app.reply_inset - inset) <= most + 0.1, "%v open=%v frame %d: replies jump from %.1f to %.1f", W, open, f, inset, g_app.reply_inset)
+				inset, lane = g_app.reply_inset, lay.sheet_r.w
 				if entries[0].w != was do relaid += 1
 			}
 			testing.expect_value(t, g_app.sidebar_open_sp.value, g_app.sidebar_open_sp.target)

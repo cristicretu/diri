@@ -4460,7 +4460,7 @@ app_frame :: proc "c" (
 
 	// Overlays: only build overlay item lists when their overlay is open (zero wasted per-frame work!)
 	mode_popup_r: Rect
-	if behavior_is_open(&g_app.beh, ID_MODE_MENU) || model_line_showing() do mode_popup_r = model_line_bounds(mode_btn_r, sheet_drawn_rect(sheet, width, height)) // model_line.odin
+	if behavior_is_open(&g_app.beh, ID_MODE_MENU) || model_line_showing() do mode_popup_r = model_line_bounds(mode_btn_r, sheet) // model_line.odin
 
 	picker_items: [MAX_PICKER_ITEMS]Launcher_Item
 	picker_count := behavior_is_open(&g_app.beh, ID_PROJECT_PICKER_MENU) ? launchers_build_project_picker(&g_app.launchers, g_app.locale, &picker_items) : 0
@@ -6326,7 +6326,7 @@ app_frame :: proc "c" (
 				g_app.beh.focused_id = ID_COMPOSER_INPUT
 			} else if !active_no_composer && (rect_contains(mode_btn_r, ev.x, ev.y) || (model_notice.change.w > 0 && rect_contains(model_notice.change, ev.x, ev.y))) {
 				model_line_open(ev.x, ev.y, true)
-				mode_popup_r = model_line_bounds(mode_btn_r, sheet_drawn_rect(sheet, width, height))
+				mode_popup_r = model_line_bounds(mode_btn_r, sheet)
 				if behavior_open_overlay(&g_app.beh, Overlay_Layer{
 					id = ID_MODE_MENU, kind = .Dropdown,
 					bounds = mode_popup_r, trigger_bounds = mode_btn_r,
@@ -7996,7 +7996,7 @@ app_frame :: proc "c" (
 			case .Family:
 				if !is_home && active_si < 0 do anim |= fam_lines_draw(&dl, &g_app, active_live, sheet_drawn_rect(sheet, width, height), Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, comp_r.y - sheet.y - hdr_h - 1}, comp_r, &th, l_mx, l_my, dt) // family_line.odin
 			case .Perm_Menu:
-				anim |= perm_ui_draw_menu(&dl, &g_app, active_live, cur_model.provider, sheet_drawn_rect(sheet, width, height), &th, l_mx, l_my, dt) // approvals_ui.odin
+				anim |= perm_ui_draw_menu(&dl, &g_app, active_live, cur_model.provider, sheet, sheet_drawn_rect(sheet, width, height), &th, l_mx, l_my, dt) // approvals_ui.odin
 			}
 		}
 		dl.clip = old
@@ -8205,7 +8205,7 @@ app_frame :: proc "c" (
 
 		switch ov.id {
 		case ID_MODE_MENU:
-			anim |= model_line_draw(&dl, mode_btn_r, sheet_drawn_rect(sheet, width, height), mx, my, &th, dt, true) // its own entrance, not overlay_scale
+			anim |= model_line_draw(&dl, mode_btn_r, sheet, sheet_drawn_rect(sheet, width, height), mx, my, &th, dt, true) // its own entrance, not overlay_scale
 
 		case ID_CMD_MENU:
 			draw_rect(&dl, Rect{0, 0, width, height}, th.backdrop)
@@ -8650,7 +8650,7 @@ app_frame :: proc "c" (
 	g_tip.mx, g_tip.my = raw_mx, raw_my
 	// The model picker fades out after it closes.
 	if !behavior_is_open(&g_app.beh, ID_MODE_MENU) {
-		anim |= model_line_draw(&dl, mode_btn_r, sheet_drawn_rect(sheet, width, height), LAYER_AWAY, LAYER_AWAY, &th, dt, false)
+		anim |= model_line_draw(&dl, mode_btn_r, sheet, sheet_drawn_rect(sheet, width, height), LAYER_AWAY, LAYER_AWAY, &th, dt, false)
 	}
 
 	anim |= rename_frame_end(&g_app, out_ime_rect) // session_rename.odin

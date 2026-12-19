@@ -16,6 +16,7 @@ CHAT_ANCHOR_TAIL :: f32(160) // a message with less than this left at the top is
 Chat_Anchor :: struct {
 	using at: Scroll_Anchor, // id: the message's number + 1
 	w:        f32, // the layout it was picked in
+	inset:    f32, // how far its reply was indented
 	sm:       Size_Metrics,
 	h:        f32, // the message's height there
 	text_y:   f32, // and where its text began
@@ -45,7 +46,7 @@ chat_anchor_note :: proc(a: ^Chat_Anchor, noted: ^bool, mi: int, y: f32, e: Chat
 	}
 	if noted^ || e.total_h <= 0 || y + e.total_h <= (y < 0 ? CHAT_ANCHOR_TAIL : 0) do return false
 	noted^ = true
-	a^ = {w = w, sm = sm, h = e.total_h, text_y = e.text_y, room = a.room, top = y}
+	a^ = {w = w, inset = e.inset, sm = sm, h = e.total_h, text_y = e.text_y, room = a.room, top = y}
 	scroll_anchor_pick(&a.at, u64(mi) + 1, offset + y, offset)
 	return false
 }
@@ -71,7 +72,7 @@ chat_anchor_hold :: proc(app: ^App_State, y: f32 = 0, mi := -1, end := false) {
 		e := c.entries[i]
 		if mi >= 0 ? i == mi : y - vp.y + sa.over < top + e.total_h {
 			sub := end ? e.total_h : 0
-			a.anchor = {w = c.laid_w, sm = c.laid_sm, h = e.total_h, text_y = e.text_y, room = a.anchor.room, top = top, once = true}
+			a.anchor = {w = e.w > 0 ? e.w : c.laid_w, inset = e.inset, sm = c.laid_sm, h = e.total_h, text_y = e.text_y, room = a.anchor.room, top = top, once = true}
 			a.anchor.at = {id = u64(i) + 1, sub = sub, screen_y = top + sub, offset = sa.offset}
 			return
 		}
@@ -96,19 +97,19 @@ para_at :: proc(text: string, w: f32, sm: Size_Metrics, th: ^Theme, y_stop: f32,
 
 // From the message's top to the pinned point, in the layout it has now.
 @(private = "file")
-anchor_sub :: proc(a: ^Chat_Anchor, m: ^Store_Message, e: Chat_Height_Entry, w, text_w, inset: f32, sm: Size_Metrics, th: ^Theme) -> f32 {
+anchor_sub :: proc(a: ^Chat_Anchor, m: ^Store_Message, e: Chat_Height_Entry, w, inset: f32, sm: Size_Metrics, th: ^Theme) -> f32 {
 	if a.sub <= 0 do return 0
 	in_text := !m.from_user && a.sub > a.text_y && len(m.text) > 0
-	if w == a.w && sm == a.sm do return in_text ? e.text_y + a.sub - a.text_y : min(a.sub, e.total_h)
+	if w == a.w && inset == a.inset && sm == a.sm do return in_text ? e.text_y + a.sub - a.text_y : min(a.sub, e.total_h)
 	if !in_text do return a.sub * e.total_h / max(a.h, 1)
 	if a.key == e.key do return a.found // the key has the width in it
 	if !a.cut {
 		top: f32
-		a.para, top, a.para_h = para_at(m.text, a.w - inset, a.sm, th, a.sub - a.text_y, -1)
+		a.para, top, a.para_h = para_at(m.text, a.w - a.inset, a.sm, th, a.sub - a.text_y, -1)
 		a.para_y = a.sub - a.text_y - top
 		a.cut = true
 	}
-	_, top, h := para_at(m.text, text_w, sm, th, 0, a.para)
+	_, top, h := para_at(m.text, w - inset, sm, th, 0, a.para)
 	a.key = e.key
 	a.found = e.text_y + top + (a.para_y > a.para_h ? h + a.para_y - a.para_h : a.para_y * h / max(a.para_h, 1)) // past it: the buttons under the text
 	return a.found
@@ -255,9 +256,9 @@ chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^
 		chat_open_fill(app, live, cl, th, vp_h, whole = !follow && a.has_saved_scroll) // chat_open.odin
 	}
 	arrived := live != nil && chat_images_arrived(app, live, cl, sa, sel, th)
-	if measure || arrived || sa.content_h <= 1.0 || c.laid_w != cl.w || c.laid_sm != cl.sm {
+	if measure || arrived || sa.content_h <= 1.0 || c.laid_w != cl.w || c.laid_inset != cl.reply_inset || c.laid_sm != cl.sm {
 		sa.content_h = measure_chat_content_height(app, a, live, cl.w, cl.sm, th, cl.split, cl.reply_inset, c, cl.table_wide)
-		c.laid_w, c.laid_sm = c.slide ? 0 : cl.w, cl.sm // measured again when it has stopped
+		c.laid_w, c.laid_inset, c.laid_sm = c.slide ? 0 : cl.w, cl.reply_inset, cl.sm // measured again when it has stopped
 	}
 	max_off := max(0.0, sa.content_h - vp_h)
 	if hold do return
@@ -297,7 +298,7 @@ chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^
 		e = chat_msg_height(app, live, mi, cl, grp_live, th)
 	}
 	g_code_wrap_text = code_wrap_text_key(live.id, &live.messages[mi]) // its wrapped code blocks (words_code.odin)
-	sub := anchor_sub(an, &live.messages[mi], e, cl.w, cl.w - cl.reply_inset, cl.reply_inset, cl.sm, th)
+	sub := anchor_sub(an, &live.messages[mi], e, cl.w, cl.reply_inset, cl.sm, th)
 	g_code_wrap_text = 0
 	to := y + sub - an.screen_y
 	// The end moves with what grew above, and is exact once the chat is drawn.

@@ -399,7 +399,10 @@ test_model_line_worst_case :: proc(t: ^testing.T) {
 		diri_os_headless_frame_tick()
 		_ = app_frame(nil, 0, w, h, 1.0 / 60, g_sc.quads, g_sc.qcap, &g_sc.qc, &g_sc.bg, &dark, &ime)
 	}
-	for size, si in ([3][2]f32{{1280, 800}, {760, 520}, {640, 420}}) {
+	saved_chrome := g_chrome
+	defer g_chrome = saved_chrome
+	for size, si in ([5][2]f32{{1280, 800}, {760, 520}, {640, 420}, {760, 520}, {640, 420}}) {
+		g_chrome = si < 3 ? saved_chrome : chrome_default(.Linux) // there the chat runs to the window's edges
 		for sel, k in ([3]string{"acp:qwen-code/or/deepseek", "claude-opus-5-5", "gemini-orchestrator"}) {
 			models_bank_publish(many)
 			model_select_id(&g_app, sel)
@@ -419,7 +422,7 @@ test_model_line_worst_case :: proc(t: ^testing.T) {
 				testing.expectf(t, l.vp.y >= 0 && l.tab_x[len(l.tabs) - 1] + MLN_MARK_R <= size.x, "%v %s %s: %v %v", size, sel, tab, l.vp, l.tab_x[len(l.tabs) - 1])
 				if len(rows) > 0 && g_mln.at >= 0 {
 					g := mln_row_geo(&l, cat, rows[g_mln.at], g_mln.at)
-					testing.expectf(t, g.hit.x + g.hit.w <= size.x, "%v %s %s: the row ends at %.0f", size, sel, tab, g.hit.x + g.hit.w)
+					testing.expectf(t, g.hit.x + g.hit.w <= size.x - 5, "%v %s %s: the row ends at %.0f", size, sel, tab, g.hit.x + g.hit.w)
 					testing.expectf(t, g.n == 0 || (g.line.w > 0 && g.word > 0), "%v %s %s: its level can be changed", size, sel, tab)
 					testing.expectf(t, g.spec.provider != .Claude || g.code.w > 0, "%v %s %s: Code Mode is on the row", size, sel, tab)
 					if len(tab) == 0 && g.n > 0 && g.line.w > 0 && sel == "claude-opus-5-5" {

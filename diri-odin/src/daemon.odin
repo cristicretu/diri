@@ -779,6 +779,7 @@ daemon_launch_thread_turn :: proc(
 			limit_job_set_account(&job.limit, pw_acct)
 			cua_turn_begin(job, launch_spec.effort)
 			job.live.suggest = prompt_suggestion_enabled(d, th, launch_spec.provider)
+			daemon_read_job_lines(d, job, 0) // what it said while it waited, or the next line is lost with it
 			// `initialize` was already sent during prewarm; send the user message immediately!
 			_ = ask_job_send_prompt(job, effective_prompt, turn_key)
 			turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
@@ -2200,6 +2201,22 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 	}
 }
 
+// Reads the whole lines in job.out_buf and leaves what is left of the last one. No line ends before `from`.
+daemon_read_job_lines :: proc(d: ^Daemon, job: ^Daemon_Job, from: int) {
+	start, scan := 0, from
+	for {
+		rel := strings.index_byte(string(job.out_buf[scan:]), '\n')
+		if rel < 0 do break
+		nl := scan + rel
+		daemon_process_job_line(d, job, string(job.out_buf[start:nl]))
+		start = nl + 1
+		scan = start
+	}
+	if start == 0 do return
+	copy(job.out_buf[:], job.out_buf[start:])
+	resize(&job.out_buf, len(job.out_buf) - start)
+}
+
 daemon_drain_job_pipes :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	tmp: [4096]u8
 	// Drain stdout NDJSON lines
@@ -2209,24 +2226,7 @@ daemon_drain_job_pipes :: proc(d: ^Daemon, job: ^Daemon_Job) {
 			if n > 0 {
 				scan := len(job.out_buf)
 				append(&job.out_buf, ..tmp[:n])
-				start := 0
-				for {
-					rel := strings.index_byte(string(job.out_buf[scan:]), '\n')
-					if rel < 0 do break
-					nl := scan + rel
-					line := string(job.out_buf[start:nl])
-					daemon_process_job_line(d, job, line)
-					start = nl + 1
-					scan = start
-				}
-				if start > 0 {
-					if start < len(job.out_buf) {
-						copy(job.out_buf[:], job.out_buf[start:])
-						resize(&job.out_buf, len(job.out_buf) - start)
-					} else {
-						clear(&job.out_buf)
-					}
-				}
+				daemon_read_job_lines(d, job, scan)
 			} else if n < 0 {
 				// EOF: flush any trailing partial line
 				if len(job.out_buf) > 0 {
