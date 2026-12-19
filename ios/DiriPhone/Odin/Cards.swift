@@ -388,8 +388,11 @@ private final class OptionList: UIScrollView {
     override func touchesShouldCancel(in view: UIView) -> Bool { true }
 
     func place(_ rows: [OptionRow], _ heights: [CGFloat], from start: CGFloat, inset: CGFloat, in space: CGRect) {
-        // A new width rewraps the options; the one at the top stays there.
-        let anchor = space.width == frame.width || contentOffset.y <= 0 ? nil : ChatAnchor.find(rows.map { ($0.frame.minY, $0.frame.height) }, top: contentOffset.y)
+        // A new width rewraps the options, and the question moving in or out
+        // shifts them; the one at the top stays there.
+        let before = rows.first?.frame.minY ?? start
+        let moved = space.width != frame.width || start != before
+        let anchor = !moved || contentOffset.y <= 0 || contentOffset.y < before ? nil : ChatAnchor.find(rows.map { ($0.frame.minY, $0.frame.height) }, top: contentOffset.y)
         frame = space
         var y = start
         for (row, height) in zip(rows, heights) {
@@ -399,6 +402,8 @@ private final class OptionList: UIScrollView {
         contentSize = CGSize(width: space.width, height: y)
         isScrollEnabled = y > space.height + 1
         if let anchor, anchor.index < rows.count { contentOffset.y = rows[anchor.index].frame.minY + anchor.fraction * rows[anchor.index].frame.height }
+        // Part way through the question: no further than the first option.
+        if moved, anchor == nil, contentOffset.y > start { contentOffset.y = start }
         // Set only when past the end: setting it stops a scroll under way.
         let end = max(0, y - space.height)
         if contentOffset.y > end, !isTracking { contentOffset.y = end }

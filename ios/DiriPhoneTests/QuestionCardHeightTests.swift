@@ -123,6 +123,27 @@ final class QuestionCardHeightTests: XCTestCase {
         XCTAssertEqual(list.contentOffset.y, fifth.frame.minY, accuracy: 1)
     }
 
+    func testTheKeyboardKeepsThePlace() throws {
+        Odin.scale = 1.2 * 1.45
+        let card = card(ask(9, words: 20, question: String(repeating: "Which way should it go? ", count: 8)))
+        lay(card, room: 700)
+        let list = try list(card), fifth = try button(card, "Option 5")
+        let question = try XCTUnwrap(all(UILabel.self, in: card).first { $0.text?.hasPrefix("Which way") == true })
+        XCTAssertFalse(question.isDescendant(of: list))
+        list.contentOffset.y = fifth.frame.minY + 10
+        lay(card, room: 330)
+        XCTAssertTrue(question.isDescendant(of: list), "the keyboard leaves no room for the question")
+        XCTAssertEqual(list.contentOffset.y, fifth.frame.minY + 10, accuracy: 1)
+        lay(card, room: 700)
+        XCTAssertFalse(question.isDescendant(of: list))
+        XCTAssertEqual(list.contentOffset.y, fifth.frame.minY + 10, accuracy: 1)
+
+        lay(card, room: 330)
+        list.contentOffset.y = question.frame.midY
+        lay(card, room: 700)
+        XCTAssertEqual(list.contentOffset.y, 0, "from part way through the question, the first option")
+    }
+
     func testAnEndlessQuestionScrollsWithItsOptions() throws {
         Odin.scale = 1.2 * 1.45
         let card = card(ask(4, words: 20, question: String(repeating: "Which way should it go? ", count: 60)))
