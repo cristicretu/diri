@@ -40,15 +40,16 @@ A few things stay on your Mac: files attached to a chat, computer use, and Diri'
 
 ## Set up a Windows PC
 
-Do this once, at the PC. Windows itself is enough: you don't need WSL.
+Windows itself is enough: you don't need WSL. One step happens at the PC, the rest in Diri.
 
-1. In **Settings > System > Optional features**, add **OpenSSH Server**.
-2. Open **Services**, find **OpenSSH SSH Server**, set it to start automatically and start it.
-3. Add your Mac's public SSH key to `.ssh\authorized_keys` in your user folder on the PC. If you are an administrator there, Windows reads `C:\ProgramData\ssh\administrators_authorized_keys` instead, and only administrators and the system may have access to that file.
-4. On your Mac, run `ssh` with the PC's name once and answer **yes**.
-5. Add the PC in Diri, as above.
+1. In Settings, then **Hosts**, press **Set up a Windows PC…** and copy the line it shows.
+2. On the PC, open PowerShell as administrator, paste the line and run it. You can run it again later if you need to.
+3. It ends by showing a name such as `you@my-pc.local`. In Diri, press **Connect a host…** and type that name.
+4. The first time, open the PC's menu in **Hosts** and choose **Set up…**. Compare the fingerprint with the one the PC showed and press **Trust**.
 
-In Settings, then **Hosts**, open the PC's menu and choose **Set up…**. The page shows which of these steps work and what to do about the first one that doesn't.
+The line adds **OpenSSH Server** from Windows and starts it with the PC. It lets computers on the same network connect on port 22, and adds your Mac's public SSH key to your account. Administrators' keys go to `C:\ProgramData\ssh\administrators_authorized_keys`, other people's to `.ssh\authorized_keys` in their user folder.
+
+**Set up…** shows which of these steps work and what to do about the first one that doesn't.
 
 Keep Command Prompt as the shell Windows opens for SSH. It is the default. If someone changed it to PowerShell, Diri can't start sessions there and says so.
 
@@ -58,11 +59,10 @@ Moving a session to or from a Windows PC doesn't work yet.
 
 Diri can turn on a computer that supports Wake on LAN. Use a network cable: most computers can't be woken over Wi-Fi.
 
-1. In the computer's BIOS, turn on **Wake on LAN**.
-2. In Windows, open **Device Manager**, then the network adapter, and allow it to wake the computer under **Power Management**.
-3. In **Control Panel > Power Options > Choose what the power buttons do**, turn off fast startup.
-4. In Diri, open the machine's menu in **Hosts**, choose **Set up…** and press **Find** next to the network address while the computer is on. You can also type the address.
-5. Shut the computer down and press **Wake** in **Hosts**. Diri connects when it has started.
+1. In the computer's BIOS, turn on **Wake on LAN**. Diri can't do this one for you.
+2. In Diri, open the machine's menu in **Hosts** and choose **Set up…** while the computer is on. For a Windows PC, Diri fills in the network address. For others press **Find**, or type it.
+3. On a Windows PC, the same page shows the settings that matter: the network adapter listens for Wake and may wake the PC, fast startup is off, and the PC stays awake when plugged in. Press the button under each one that isn't right. If your account there isn't an administrator, the page shows a line to run at the PC instead.
+4. Shut the computer down and press **Wake** in **Hosts**. Diri connects when it has started. If you turned on Wake for the network adapter, restart the PC once first.
 
 Diri only wakes a computer when you press **Wake**.
 
@@ -72,7 +72,7 @@ On your home network this is all you need. To wake the computer from somewhere e
 
 The forwarded port only wakes the computer. To connect to it from elsewhere, put both on Tailscale and use its Tailscale name. Tailscale can't wake a computer that is off.
 
-Shutting a computer down ends the sessions on it. Set sleep to **Never** too, or it may fall asleep while an agent works.
+Shutting a computer down ends the sessions on it. They pause while it sleeps, so set sleep to **Never** when plugged in.
 
 ## When the connection drops
 

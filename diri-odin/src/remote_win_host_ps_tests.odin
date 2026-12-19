@@ -96,3 +96,21 @@ test_win_host_scripts_answer_the_phone :: proc(t: ^testing.T) {
 		testing.expect(t, ok && len(lines) == 2)
 	}
 }
+
+// The lines for an administrator at the PC are only read here, never run: they change the machine.
+@(test)
+test_win_setup_scripts_in_powershell :: proc(t: ^testing.T) {
+	tmp, _ := strings.replace_all(os.get_env("TEMP", context.temp_allocator), "/", "\\", context.temp_allocator)
+	home := fmt.tprintf("%s\\diri setup %d", tmp, posix.getpid())
+	_ = os.make_directory_all(home)
+	defer os.remove_all(home)
+	all := Remote_Wake_Facts{settings = {.Magic = .Wrong, .Device = .Wrong, .Fast = .Wrong, .Sleep = .Wrong}}
+	for line, i in ([]string{remote_windows_open_line(WIN_SETUP_KEY), remote_windows_wake_line(all)}) {
+		file := fmt.tprintf("%s\\line%d.txt", home, i)
+		_ = os.write_entire_file(file, transmute([]u8)line)
+		out := run_there(t, home, fmt.tprintf("$e=$null;[void][Management.Automation.Language.Parser]::ParseFile(\"$env:USERPROFILE\\line%d.txt\",[ref]$null,[ref]$e);'errors='+$e.Count;$e|%%{{$_.Message}}", i))
+		testing.expect_value(t, out, "errors=0")
+	}
+	f, _ := remote_windows_parse_wake(run_there(t, home, remote_windows_wake_script(nil)))
+	testing.expect(t, f.have)
+}

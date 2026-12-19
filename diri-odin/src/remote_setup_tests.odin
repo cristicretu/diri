@@ -166,7 +166,7 @@ test_setup_page_and_wake_button :: proc(t: ^testing.T) {
 	shot(&f, png, "01-menu")
 	click(&f, g_rset.setup_r)
 	testing.expect(t, g_rsetup.open && !g_rset.menu_open)
-	testing.expect(t, g_rsetup.copy_r.w > 0) // the step it is at offers its command
+	testing.expect(t, g_rsetup.copy_r[.Ssh].w > 0) // the step it is at offers its command
 	testing.expect(t, g_rsetup.save_r.w == 0) // nothing to save yet
 	click(&f, g_rsetup.again_r)
 	testing.expect(t, sync.atomic_exchange(&cn.kick, false)) // asks the link to try now
@@ -228,6 +228,47 @@ test_setup_page_and_wake_button :: proc(t: ^testing.T) {
 	click(&f, g_rset.more_r[0])
 	click(&f, g_rset.setup_r)
 
+	// A Windows PC's wake settings, each put right by its own button.
+	facts := Remote_Wake_Facts{have = true, cable = true, admin = true, mac = {0, 0x1b, 0x2c, 0x3d, 0x4e, 0x60}, settings = {.Magic = .Wrong, .Device = .Right, .Fast = .Wrong, .Sleep = .Wrong}}
+	answer :: proc(f: Remote_Wake_Facts, set: Maybe(Remote_Wake_Setting) = nil, text := "") {
+		a := Remote_Setup_Answer{host = "tower", what = .Settings, set = set, ok = f.have, facts = f, text = text}
+		remote_setup_answered(&a)
+	}
+	cn.stats.h.agents = "claude 2.1.332\ncodex 0.154.0"
+	g_rsetup.facts_is = .Asking
+	g_app.settings_scroll.offset = 1e6
+	settle(&f)
+	testing.expect(t, g_rsetup.set_r[.Fast].w == 0)
+	shot(&f, png, "20-settings-looking")
+	delete(g_remote.hosts[0].mac)
+	g_remote.hosts[0].mac = ""
+	field_clear(&g_rsetup_fields[.Mac])
+	answer(facts)
+	testing.expect_value(t, g_remote.hosts[0].mac, "00:1b:2c:3d:4e:60") // filled in by the same look
+	settle(&f)
+	testing.expect(t, g_rsetup.set_r[.Magic].w > 0 && g_rsetup.set_r[.Device].w == 0 && g_rsetup.set_r[.Fast].w > 0 && g_rsetup.set_r[.Sleep].w > 0)
+	shot(&f, png, "21-settings-wrong")
+	g_rsetup.setting = .Fast
+	settle(&f)
+	for r in g_rsetup.set_r do testing.expect(t, r.w == 0) // one at a time
+	shot(&f, png, "22-setting-changing")
+	answer(facts, .Fast, "Requested registry access is not allowed.")
+	settle(&f)
+	testing.expect(t, g_rsetup.set_r[.Fast].w > 0 && g_rsetup.set_bad == Maybe(Remote_Wake_Setting)(.Fast))
+	shot(&f, png, "23-setting-failed")
+	facts.settings = {.Magic = .Right, .Device = .Right, .Fast = .Right, .Sleep = .Right}
+	answer(facts, .Magic)
+	settle(&f)
+	testing.expect(t, g_rsetup.restart && g_rsetup.set_bad == nil && g_rsetup.set_r[.Fast].w == 0)
+	shot(&f, png, "24-settings-right")
+	facts.settings[.Fast], facts.settings[.Sleep], facts.admin = .Wrong, .Wrong, false
+	answer(facts)
+	settle(&f)
+	testing.expect(t, g_rsetup.set_r[.Fast].w == 0 && g_rsetup.copy_r[.Fix].w > 0 && g_rsetup.look_r.w > 0)
+	shot(&f, png, "25-not-an-administrator")
+	g_app.settings_scroll.offset = 0
+	g_rsetup.facts_is, g_rsetup.restart = .No, false
+
 	// Agents found.
 	cn.stats = {have = true, rtt_ms = 9, h = rp.Host_Stats{cores = 16, mem_total = 32 << 30, mem_avail = 20 << 30, disk_free = 400 << 30, disk_total = 931 << 30, uptime_s = 7200, agents = "claude 2.1.332\ncodex 0.154.0", agents_ready = true}}
 	g_rsetup.focus = nil
@@ -241,6 +282,57 @@ test_setup_page_and_wake_button :: proc(t: ^testing.T) {
 	testing.expect(t, !g_rsetup.open && behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG))
 	for fact in remote_settings_facts(&g_app, cn, .Online, cn.stats, "tower") do testing.expect(t, !strings.contains(fact.value, "load"))
 	shot(&f, png, "06-online")
+
+	// A PC that isn't a host yet: what will change, then the line.
+	say_key :: proc(what: Remote_Setup_Ask, ok: bool, host := "") {
+		a := Remote_Setup_Answer{host = host, what = what, ok = ok, text = ok ? WIN_SETUP_KEY : ""}
+		remote_setup_answered(&a)
+	}
+	click(&f, g_rset.new_r)
+	testing.expect(t, g_rsetup.open && g_rsetup.host_len == 0)
+	testing.expect(t, g_rsetup.key_is == .No && g_rsetup.make_r.w > 0 && g_rsetup.copy_r[.Line].w == 0)
+	shot(&f, png, "30-no-key")
+	say_key(.Make_Key, false)
+	settle(&f)
+	shot(&f, png, "31-no-key-made")
+	say_key(.Key, true)
+	settle(&f)
+	testing.expect(t, g_rsetup.copy_r[.Line].w > 0 && g_rsetup.add_r.w > 0)
+	shot(&f, png, "32-one-line")
+	g_rsetup.copied, g_rsetup.copied_t = .Line, 1e6 // not clicked: the clipboard is the person's
+	shot(&f, png, "33-one-line-copied")
+	frame(&f, Event{kind = .Key_Down, key = .Escape})
+	settle(&f)
+	testing.expect(t, !g_rsetup.open)
+
+	// The same on the page of a host that never answered, and not on one that only has to be on.
+	cn.state, cn.host_os = .Offline, ""
+	cn.err = "ssh: connect to host tower port 22: Operation timed out"
+	seen := cn.last_seen
+	cn.last_seen, g_remote.hosts[0].last_seen = 0, 0
+	click(&f, g_rset.more_r[0])
+	click(&f, g_rset.setup_r)
+	say_key(.Key, true, "tower")
+	settle(&f)
+	testing.expect(t, g_rsetup.copy_r[.Line].w > 0)
+	shot(&f, png, "34-never-answered")
+	cn.last_seen = 1
+	settle(&f)
+	testing.expect(t, g_rsetup.copy_r[.Line].w == 0)
+	cn.last_seen = seen
+
+	// Its host key, on a first meeting; a changed one is left to ssh's own words.
+	cn.err = "Host key verification failed."
+	hk := Remote_Setup_Answer{host = "tower", what = .Host_Key, ok = true, text = "192.0.2.17 " + WIN_SETUP_KEY}
+	remote_setup_answered(&hk)
+	settle(&f)
+	testing.expect(t, g_rsetup.trust_r.w > 0 && g_rsetup.copy_r[.Ssh].w == 0)
+	shot(&f, png, "35-trust")
+	cn.err = "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@"
+	settle(&f)
+	testing.expect(t, g_rsetup.trust_r.w == 0 && g_rsetup.copy_r[.Ssh].w > 0)
+	frame(&f, Event{kind = .Key_Down, key = .Escape})
+	settle(&f)
 
 	// Off: Wake stands where Connect did.
 	delete(g_remote.hosts[0].wake_addr)

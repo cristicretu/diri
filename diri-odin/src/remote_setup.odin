@@ -5,6 +5,9 @@ package diri
 // step is open at a time, the first that isn't done. The last list is what only someone at the
 // computer can check. Between them, how the host is woken (remote_wake.odin).
 //
+// A Windows PC gets more: one line to run there before it answers, its host key to trust, and its wake
+// settings to put right from here (remote_win_setup.odin). Without a host the page is only that line.
+//
 // Find looks the network address up: a connected host is asked which adapter it is on; another one
 // is in this computer's neighbour table when both are on the same network. Nothing found is logged.
 
@@ -58,6 +61,41 @@ Remote_Setup_Str :: enum u8 {
 	Test,
 	Test_How,
 	Copy,
+	// a Windows PC (remote_win_setup.odin)
+	New,
+	New_Title,
+	Line_How,
+	Line_Does,
+	Line_Server,
+	Line_Firewall,
+	Line_Key,
+	Line_Says,
+	No_Key,
+	Make_Key,
+	Key_Failed,
+	Trust_How,
+	Trust,
+	Trust_Failed,
+	Looking,
+	Magic,          // the wake settings: what should be so, what the button does, the button
+	Magic_How,
+	Magic_Do,
+	Device,
+	Device_How,
+	Device_Do,
+	Fast_Off,
+	Fast_Off_How,
+	Fast_Off_Do,
+	Awake,
+	Awake_How,
+	Awake_Do,
+	Changing,
+	Set_Failed,     // %s = why
+	Restart,
+	Not_Admin,
+	Look_Again,
+	Adapter_Cable,
+	Guide,
 }
 
 @(rodata)
@@ -68,11 +106,11 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Connect     = "Connect",
 		.Again       = "Try again",
 		.Answers     = "Answers over SSH",
-		.Answers_How = "Make sure the computer is on. In Windows, add OpenSSH Server in Settings > System > Optional features, then open Services and set OpenSSH SSH Server to start automatically.",
+		.Answers_How = "Make sure the computer is on.",
 		.Trusted     = "Trusted by this computer",
 		.Trusted_How = "Run this once in a terminal and answer yes:",
 		.Key         = "Accepts your SSH key",
-		.Key_How     = "Add your public key on that computer, to .ssh\\authorized_keys in your user folder. If you are an administrator there, Windows reads C:\\ProgramData\\ssh\\administrators_authorized_keys instead.",
+		.Key_How     = "Add this computer's public key to .ssh/authorized_keys in your user folder there.",
 		.Ready       = "Ready for sessions",
 		.Agents      = "Has agents",
 		.Install     = "Install %s",
@@ -105,6 +143,40 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Test        = "Test",
 		.Test_How    = "Shut the computer down, then press Wake in Hosts.",
 		.Copy        = "Copy",
+		.New         = "Set up a Windows PC…",
+		.New_Title   = "Set up a Windows PC",
+		.Line_How    = "On a Windows PC, open PowerShell as administrator and run this line once.",
+		.Line_Does   = "It makes these changes:",
+		.Line_Server = "Adds OpenSSH Server from Windows and starts it whenever the PC starts",
+		.Line_Firewall = "Lets computers on the same network connect to it, on port 22",
+		.Line_Key    = "Lets this computer sign in to your account there with its SSH key",
+		.Line_Says   = "Then it shows the name to connect to.",
+		.No_Key      = "This computer has no SSH key to sign in with.",
+		.Make_Key    = "Create a key",
+		.Key_Failed  = "Couldn't create a key. Run ssh-keygen in a terminal.",
+		.Trust_How   = "Trust it if this is the fingerprint the PC showed:",
+		.Trust       = "Trust",
+		.Trust_Failed = "Couldn't save it. Run this once in a terminal and answer yes:",
+		.Looking     = "Looking…",
+		.Magic       = "Network adapter listens for Wake",
+		.Magic_How   = "Turns on Wake on Magic Packet for the network adapter, in its driver settings.",
+		.Magic_Do    = "Turn on",
+		.Device      = "Network adapter may wake the PC",
+		.Device_How  = "Lets the network adapter wake the PC, in its power settings.",
+		.Device_Do   = "Allow",
+		.Fast_Off    = "Fast startup is off",
+		.Fast_Off_How = "With fast startup, many PCs don't wake after a shutdown. This turns it off for everyone who uses the PC.",
+		.Fast_Off_Do = "Turn off",
+		.Awake       = "Stays awake when plugged in",
+		.Awake_How   = "Sets sleep to Never when plugged in. Sessions pause while the PC sleeps.",
+		.Awake_Do    = "Never sleep",
+		.Changing    = "Changing…",
+		.Set_Failed  = "Couldn't change it: %s",
+		.Restart     = "Restart the PC once before you try Wake.",
+		.Not_Admin   = "Your account there isn't an administrator. On the PC, open PowerShell as administrator and run this line:",
+		.Look_Again  = "Check again",
+		.Adapter_Cable = "Use a cable.",
+		.Guide       = "Open the guide",
 	},
 	.ES = {
 		.Menu        = "Configurar…",
@@ -112,11 +184,11 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Connect     = "Conexión",
 		.Again       = "Reintentar",
 		.Answers     = "Responde por SSH",
-		.Answers_How = "Comprueba que el equipo esté encendido. En Windows, añade Servidor de OpenSSH en Configuración > Sistema > Características opcionales; después abre Servicios y pon OpenSSH SSH Server en inicio automático.",
+		.Answers_How = "Comprueba que el equipo esté encendido.",
 		.Trusted     = "Este equipo confía en él",
 		.Trusted_How = "Ejecuta esto una vez en un terminal y responde yes:",
 		.Key         = "Acepta tu clave SSH",
-		.Key_How     = "Añade tu clave pública en ese equipo, en .ssh\\authorized_keys de tu carpeta de usuario. Si allí eres administrador, Windows lee C:\\ProgramData\\ssh\\administrators_authorized_keys.",
+		.Key_How     = "Añade la clave pública de este equipo a .ssh/authorized_keys en tu carpeta de usuario allí.",
 		.Ready       = "Listo para sesiones",
 		.Agents      = "Tiene agentes",
 		.Install     = "Instalar %s",
@@ -149,6 +221,40 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Test        = "Prueba",
 		.Test_How    = "Apaga el equipo y pulsa Encender en Hosts.",
 		.Copy        = "Copiar",
+		.New         = "Configurar un PC con Windows…",
+		.New_Title   = "Configurar un PC con Windows",
+		.Line_How    = "En un PC con Windows, abre PowerShell como administrador y ejecuta esta línea una vez.",
+		.Line_Does   = "Hace estos cambios:",
+		.Line_Server = "Añade Servidor de OpenSSH de Windows y lo inicia siempre que arranca el PC",
+		.Line_Firewall = "Permite que los equipos de la misma red se conecten a él, por el puerto 22",
+		.Line_Key    = "Permite que este equipo entre en tu cuenta con su clave SSH",
+		.Line_Says   = "Al final muestra el nombre al que conectarse.",
+		.No_Key      = "Este equipo no tiene una clave SSH con la que entrar.",
+		.Make_Key    = "Crear una clave",
+		.Key_Failed  = "No se ha podido crear una clave. Ejecuta ssh-keygen en un terminal.",
+		.Trust_How   = "Confía en él si esta es la huella que ha mostrado el PC:",
+		.Trust       = "Confiar",
+		.Trust_Failed = "No se ha podido guardar. Ejecuta esto una vez en un terminal y responde yes:",
+		.Looking     = "Buscando…",
+		.Magic       = "El adaptador de red espera la señal de encendido",
+		.Magic_How   = "Activa Wake on Magic Packet en la configuración del controlador del adaptador de red.",
+		.Magic_Do    = "Activar",
+		.Device      = "El adaptador de red puede encender el PC",
+		.Device_How  = "Permite que el adaptador de red reactive el PC, en su administración de energía.",
+		.Device_Do   = "Permitir",
+		.Fast_Off    = "El inicio rápido está desactivado",
+		.Fast_Off_How = "Con el inicio rápido, muchos PC no se encienden tras apagarlos. Se desactiva para todos los que usan el PC.",
+		.Fast_Off_Do = "Desactivar",
+		.Awake       = "No se suspende enchufado",
+		.Awake_How   = "Pone la suspensión en Nunca con el PC enchufado. Las sesiones se pausan mientras está suspendido.",
+		.Awake_Do    = "No suspender",
+		.Changing    = "Cambiando…",
+		.Set_Failed  = "No se ha podido cambiar: %s",
+		.Restart     = "Reinicia el PC una vez antes de probar Encender.",
+		.Not_Admin   = "Tu cuenta allí no es de administrador. En el PC, abre PowerShell como administrador y ejecuta esta línea:",
+		.Look_Again  = "Comprobar de nuevo",
+		.Adapter_Cable = "Usa un cable.",
+		.Guide       = "Abrir la guía",
 	},
 	.ZH = {
 		.Menu        = "设置…",
@@ -156,11 +262,11 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Connect     = "连接",
 		.Again       = "重试",
 		.Answers     = "可通过 SSH 访问",
-		.Answers_How = "请确认电脑已开机。在 Windows 中，打开“设置 > 系统 > 可选功能”添加 OpenSSH 服务器，然后在“服务”中将 OpenSSH SSH Server 设为自动启动。",
+		.Answers_How = "请确认电脑已开机。",
 		.Trusted     = "已被这台电脑信任",
 		.Trusted_How = "在终端中运行一次并回答 yes：",
 		.Key         = "接受你的 SSH 密钥",
-		.Key_How     = "在那台电脑上，将你的公钥添加到用户文件夹的 .ssh\\authorized_keys。如果你是管理员，Windows 会改为读取 C:\\ProgramData\\ssh\\administrators_authorized_keys。",
+		.Key_How     = "将这台电脑的公钥添加到对方用户文件夹的 .ssh/authorized_keys。",
 		.Ready       = "可以运行会话",
 		.Agents      = "已有智能体",
 		.Install     = "安装 %s",
@@ -193,6 +299,40 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Test        = "测试",
 		.Test_How    = "将电脑关机，然后在“主机”中点按“唤醒”。",
 		.Copy        = "复制",
+		.New         = "设置 Windows 电脑…",
+		.New_Title   = "设置 Windows 电脑",
+		.Line_How    = "在 Windows 电脑上，以管理员身份打开 PowerShell，运行一次这行命令。",
+		.Line_Does   = "它会进行以下更改：",
+		.Line_Server = "添加 Windows 自带的 OpenSSH 服务器，并随电脑启动",
+		.Line_Firewall = "允许同一网络中的电脑通过端口 22 连接",
+		.Line_Key    = "允许这台电脑用 SSH 密钥登录你在那里的账户",
+		.Line_Says   = "完成后会显示要连接的名称。",
+		.No_Key      = "这台电脑还没有可用于登录的 SSH 密钥。",
+		.Make_Key    = "创建密钥",
+		.Key_Failed  = "无法创建密钥。请在终端中运行 ssh-keygen。",
+		.Trust_How   = "如果与电脑上显示的指纹一致，请信任它：",
+		.Trust       = "信任",
+		.Trust_Failed = "无法保存。请在终端中运行一次并回答 yes：",
+		.Looking     = "正在查找…",
+		.Magic       = "网络适配器会等待唤醒信号",
+		.Magic_How   = "在网络适配器的驱动设置中开启 Wake on Magic Packet。",
+		.Magic_Do    = "开启",
+		.Device      = "网络适配器可以唤醒电脑",
+		.Device_How  = "在网络适配器的电源设置中允许它唤醒电脑。",
+		.Device_Do   = "允许",
+		.Fast_Off    = "快速启动已关闭",
+		.Fast_Off_How = "开启快速启动时，许多电脑关机后无法唤醒。此更改对这台电脑的所有用户生效。",
+		.Fast_Off_Do = "关闭",
+		.Awake       = "接通电源时不睡眠",
+		.Awake_How   = "接通电源时将睡眠设为“从不”。电脑睡眠时会话会暂停。",
+		.Awake_Do    = "从不睡眠",
+		.Changing    = "正在更改…",
+		.Set_Failed  = "无法更改：%s",
+		.Restart     = "使用唤醒前，请先重启一次电脑。",
+		.Not_Admin   = "你在那里的账户不是管理员。请在电脑上以管理员身份打开 PowerShell，运行这行命令：",
+		.Look_Again  = "重新检查",
+		.Adapter_Cable = "使用网线。",
+		.Guide       = "打开指南",
 	},
 }
 
@@ -359,6 +499,14 @@ remote_setup_found :: proc(host: string, mac: Wake_Mac, ok: bool) {
 
 Remote_Setup_Field :: enum u8 {Mac, Addr, Port}
 
+Remote_Setup_Copy :: enum u8 {
+	Ssh,  // `ssh host`
+	Line, // for a Windows PC that doesn't answer yet
+	Fix,  // its wake settings, for an administrator there
+}
+
+Remote_Setup_Know :: enum u8 {Not_Asked, Asking, Yes, No}
+
 Remote_Setup_Page :: struct {
 	open:     bool,
 	host_buf: [128]u8,
@@ -367,12 +515,35 @@ Remote_Setup_Page :: struct {
 	finding:  bool,
 	note:     Maybe(Remote_Setup_Str), // under the fields, until the next change
 	copied_t: f32,
+	copied:   Remote_Setup_Copy,
+	// Windows
+	key_is:   Remote_Setup_Know, // this computer's public key
+	key_buf:  [1600]u8,
+	key_len:  int,
+	key_bad:  bool, // it couldn't be made
+	hkey_is:  Remote_Setup_Know, // the host's line for known_hosts
+	hkey_buf: [512]u8,
+	hkey_len: int,
+	hkey_bad: bool, // it couldn't be saved
+	facts_is: Remote_Setup_Know, // its wake settings
+	facts:    Remote_Wake_Facts,
+	setting:  Maybe(Remote_Wake_Setting), // being changed
+	set_bad:  Maybe(Remote_Wake_Setting), // why not is in set_err
+	set_err:  [300]u8,
+	set_errn: int,
+	restart:  bool, // a change waits for it
 	// what was drawn
 	field_r:  [Remote_Setup_Field]Rect,
 	find_r:   Rect,
 	save_r:   Rect,
-	copy_r:   Rect,
+	copy_r:   [Remote_Setup_Copy]Rect,
 	again_r:  Rect,
+	make_r:   Rect, // Create a key
+	trust_r:  Rect,
+	set_r:    [Remote_Wake_Setting]Rect,
+	look_r:   Rect,
+	guide_r:  Rect,
+	add_r:    Rect, // Connect a host…
 	agent_r:  [Remote_Agent]Rect, // Install …
 }
 
@@ -385,6 +556,7 @@ remote_setup_host :: proc() -> string {
 
 remote_setup_title :: proc(loc: Locale) -> string {
 	if !g_rsetup.open do return ""
+	if g_rsetup.host_len == 0 do return rstr(loc, .New_Title)
 	name := remote_setup_host()
 	if privacy_mode_active() do name = fmt.tprintf("Host %d", remote_host_index(name) + 1)
 	return fmt.tprintf(rstr(loc, .Title), name)
@@ -415,6 +587,12 @@ remote_setup_open :: proc(app: ^App_State, hi: int) {
 	set_field(.Mac, h.mac)
 	set_field(.Addr, h.wake_addr)
 	set_field(.Port, port_text(h.wake_port))
+	app.settings_scroll.offset = 0
+}
+
+// For a PC that isn't a host yet.
+remote_setup_open_new :: proc(app: ^App_State) {
+	g_rsetup = {open = true}
 	app.settings_scroll.offset = 0
 }
 
@@ -454,21 +632,180 @@ remote_setup_save :: proc() -> bool {
 	return true
 }
 
+// Asks for what the page needs to know, once. A test without an ssh of its own never runs the real one.
+@(private = "file")
+want :: proc(know: ^Remote_Setup_Know, what: Remote_Setup_Ask) {
+	if know^ != .Not_Asked do return
+	if g_remote.no_persist && len(g_remote_cfg.ssh_path) == 0 {
+		know^ = .No
+		return
+	}
+	know^ = .Asking
+	remote_setup_ask(what, remote_setup_host())
+}
+
+// Main thread: an answer, if the page still is that host's.
+remote_setup_answered :: proc(a: ^Remote_Setup_Answer) {
+	u := &g_rsetup
+	if !u.open || remote_setup_host() != a.host do return
+	switch a.what {
+	case .Key, .Make_Key:
+		u.key_len = copy(u.key_buf[:], a.text)
+		u.key_is = a.ok && len(a.text) <= len(u.key_buf) ? .Yes : .No
+		u.key_bad = a.what == .Make_Key && !a.ok
+	case .Host_Key:
+		u.hkey_len = copy(u.hkey_buf[:], a.text)
+		u.hkey_is = a.ok && len(a.text) <= len(u.hkey_buf) ? .Yes : .No
+	case .Trust:
+		u.hkey_is = .No // used
+		u.hkey_bad = !a.ok
+		if cn := remote_host_conn(a.host); cn != nil && a.ok do remote_conn_kick(cn)
+	case .Settings:
+		set, changed := a.set.?
+		if changed do u.setting = nil
+		if a.ok {
+			u.facts, u.facts_is = a.facts, .Yes
+		} else if !changed {
+			u.facts_is = .No
+		}
+		u.set_bad, u.set_errn = nil, 0
+		if changed && len(a.text) > 0 {
+			u.set_bad = set
+			n := min(len(a.text), len(u.set_err))
+			for n < len(a.text) && n > 0 && a.text[n] & 0xc0 == 0x80 do n -= 1 // not inside a letter
+			u.set_errn = copy(u.set_err[:], a.text[:n])
+		} else if changed && set == .Magic {
+			u.restart = true
+		}
+		hi := remote_host_index(a.host)
+		if a.facts.mac != {} && hi >= 0 && len(g_remote.hosts[hi].mac) == 0 && len(typed(.Mac)) == 0 {
+			h := &g_remote.hosts[hi]
+			addr := strings.clone(h.wake_addr, context.temp_allocator)
+			if remote_host_set_wake(hi, wake_mac_string(a.facts.mac, context.temp_allocator), addr, h.wake_port) do set_field(.Mac, h.mac)
+		}
+	}
+}
+
+// A line of text to copy, in one row.
+@(private = "file")
+copy_box :: proc(dl: ^Draw_List, which: Remote_Setup_Copy, text: string, x, y, w: f32, th: ^Theme, loc: Locale, live: bool, mx, my: f32) -> f32 {
+	u := &g_rsetup
+	r := Rect{x, y, min(w, measure_text(text, 12.0, .Regular) + 40), 28}
+	u.copy_r[which] = r
+	hov := live && rect_contains(r, mx, my)
+	draw_rect(dl, r, hov ? th.hover_fill : Color{0, 0, 0, 0}, 7.0, hov ? th.border_strong : th.border, 1.0)
+	draw_text_ellipsized(dl, text, r.x + 10, r, r.w - 36, 12.0, th.text, .Regular)
+	draw_ui_icon(dl, u.copied_t > 0 && u.copied == which ? .Check : .Copy_01, r.x + r.w - 15, r.y + 14, 12.0, hov ? th.text : th.text_muted)
+	tip_hov(hov, r, rstr(loc, .Copy), "", 9640 + int(which))
+	return y + 28
+}
+
+// What gets a Windows PC to answer: what will change there, then the line.
+@(private = "file")
+draw_line :: proc(dl: ^Draw_List, x, top, w: f32, th: ^Theme, loc: Locale, live: bool, mx, my: f32) -> (y: f32) {
+	u := &g_rsetup
+	want(&u.key_is, .Key)
+	y = top
+	if u.key_is == .No {
+		y += draw_text_wrapped(dl, rstr(loc, u.key_bad ? .Key_Failed : .No_Key), x, y, w, 12.5, 18, u.key_bad ? sbg_failed_color(th) : th.text_secondary) + 6
+		if u.key_bad do return
+		l := rstr(loc, .Make_Key)
+		u.make_r = Rect{x, y, measure_text(l, 12.5, .Regular) + 28, 30}
+		draw_ff_button(dl, u.make_r, l, .Outline, th, .Compact, live && rect_contains(u.make_r, mx, my), false, false)
+		return y + 34
+	}
+	y += draw_text_wrapped(dl, rstr(loc, .Line_How), x, y, w, 12.5, 18, th.text_secondary) + 6
+	y += draw_text_wrapped(dl, rstr(loc, .Line_Does), x, y, w, 12.5, 18, th.text_secondary) + 2
+	for k in ([]Remote_Setup_Str{.Line_Server, .Line_Firewall, .Line_Key}) {
+		draw_rect(dl, Rect{x + 3, y + 7, 4, 4}, th.text_muted, 2.0)
+		y += draw_text_wrapped(dl, rstr(loc, k), x + 16, y, w - 16, 12.5, 18, th.text_secondary) + 2
+	}
+	y += 6
+	if u.key_is == .Yes {
+		y = copy_box(dl, .Line, remote_windows_open_line(string(u.key_buf[:u.key_len])), x, y, w, th, loc, live, mx, my) + 6
+	} else {
+		draw_text_ellipsized(dl, rstr(loc, .Looking), x, Rect{x, y, w, 28}, w, 12.5, th.text_muted, .Regular)
+		y += 34
+	}
+	y += draw_text_wrapped(dl, rstr(loc, .Line_Says), x, y, w, 12.5, 18, th.text_secondary)
+	return
+}
+
+@(private = "file", rodata)
+SETTING_STRS := [Remote_Wake_Setting][3]Remote_Setup_Str{
+	.Magic  = {.Magic, .Magic_How, .Magic_Do},
+	.Device = {.Device, .Device_How, .Device_Do},
+	.Fast   = {.Fast_Off, .Fast_Off_How, .Fast_Off_Do},
+	.Sleep  = {.Awake, .Awake_How, .Awake_Do},
+}
+
+// A connected Windows PC's wake settings: the ones that are right, and a button under each that isn't.
+@(private = "file")
+draw_settings :: proc(dl: ^Draw_List, px, top, pw, tx: f32, th: ^Theme, loc: Locale, live: bool, mx, my: f32) -> (y: f32) {
+	u := &g_rsetup
+	y = top
+	wrong := false
+	for s in Remote_Wake_Setting {
+		is := u.facts.settings[s]
+		if is == .Unknown do continue // under "Check on the computer"
+		strs := SETTING_STRS[s]
+		if is == .Right {
+			draw_check_icon(dl, px + 7, y + 11, th.text_secondary)
+		} else {
+			draw_rect(dl, Rect{px + 2, y + 6, 10, 10}, Color{0, 0, 0, 0}, 5.0, th.text_secondary, 1.0)
+		}
+		draw_text_ellipsized(dl, rstr(loc, strs[0]), px + tx, Rect{px + tx, y, pw - tx, 22}, pw - tx, 13.0, th.text, .Regular)
+		y += 24
+		if is == .Right do continue
+		wrong = true
+		y += draw_text_wrapped(dl, rstr(loc, strs[1]), px + tx, y, pw - tx, 12.5, 18, th.text_secondary) + 4
+		if bad, has := u.set_bad.?; has && bad == s {
+			y += draw_text_wrapped(dl, fmt.tprintf(rstr(loc, .Set_Failed), string(u.set_err[:u.set_errn])), px + tx, y, pw - tx, 12.5, 18, sbg_failed_color(th)) + 4
+		}
+		if !u.facts.admin {
+			y += 4
+			continue
+		}
+		busy, any_busy := u.setting.?
+		l := rstr(loc, strs[2])
+		r := Rect{px + tx, y + 2, measure_text(l, 12.5, .Regular) + 28, 30}
+		if any_busy && busy == s {
+			draw_text_ellipsized(dl, rstr(loc, .Changing), r.x, Rect{r.x, r.y, pw - tx, r.h}, pw - tx, 12.5, th.text_secondary, .Regular)
+		} else {
+			draw_ff_button(dl, r, l, .Outline, th, .Compact, live && !any_busy && rect_contains(r, mx, my), false, false)
+			if !any_busy do u.set_r[s] = r
+		}
+		y += 40
+	}
+	if u.restart do y += draw_text_wrapped(dl, rstr(loc, .Restart), px + tx, y, pw - tx, 12.5, 18, th.text) + 8
+	if wrong && !u.facts.admin {
+		y += draw_text_wrapped(dl, rstr(loc, .Not_Admin), px, y, pw, 12.5, 18, th.text_secondary) + 6
+		y = copy_box(dl, .Fix, remote_windows_wake_line(u.facts), px, y, pw, th, loc, live, mx, my) + 6
+		l := rstr(loc, .Look_Again)
+		u.look_r = Rect{px, y, measure_text(l, 12.5, .Regular) + 28, 30}
+		draw_ff_button(dl, u.look_r, l, .Outline, th, .Compact, live && rect_contains(u.look_r, mx, my), false, false)
+		y += 38
+	}
+	return
+}
+
 remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Theme, mx, my: f32, is_top: bool, dt: f32) -> (anim: bool) {
 	u := &g_rsetup
 	loc := app.locale
 	hi := remote_host_index(remote_setup_host())
-	if hi < 0 {
+	fresh := u.host_len == 0 // no host yet
+	if hi < 0 && !fresh {
 		remote_setup_close(app)
 		return
 	}
 	u.field_r, u.find_r, u.save_r, u.copy_r, u.again_r, u.agent_r = {}, {}, {}, {}, {}, {}
+	u.make_r, u.trust_r, u.set_r, u.look_r, u.guide_r, u.add_r = {}, {}, {}, {}, {}, {}
 	if u.copied_t > 0 {
 		u.copied_t = max(0, u.copied_t - dt)
 		anim = true
 	}
-	cn := g_remote.conns[hi]
-	online := remote_host_state(remote_setup_host()) == .Online
+	cn := fresh ? nil : g_remote.conns[hi]
+	online := !fresh && remote_host_state(remote_setup_host()) == .Online
 	stats := remote_conn_stats(cn)
 	err, host_os := "", ""
 	if cn != nil {
@@ -479,6 +816,8 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 	}
 	windows := len(host_os) == 0 || host_os == "windows" // until it says otherwise
 	at, stuck := remote_setup_step(online, stats, err)
+	if !online do u.facts_is, u.restart = .Not_Asked, false // it may come back changed
+	else if host_os == "windows" do want(&u.facts_is, .Settings)
 
 	sa := &app.settings_scroll
 	vp := settings_general_vp(pane)
@@ -493,6 +832,16 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 	heading :: proc(dl: ^Draw_List, s: string, px, y, pw: f32, th: ^Theme) -> f32 {
 		draw_text_ellipsized(dl, s, px, Rect{px, y, pw, 20}, pw, 12.0, th.text_muted, .Medium)
 		return y + 26
+	}
+
+	if fresh {
+		y = draw_line(dl, px, y, pw, th, loc, live, mx, my) + 14
+		l := rtr(loc, .Connect_Host)
+		u.add_r = Rect{px, y, measure_text(l, 12.5, .Regular) + 28, 30}
+		draw_ff_button(dl, u.add_r, l, .Outline, th, .Compact, live && rect_contains(u.add_r, mx, my), false, false)
+		dl.fade = old_fade
+		dl.clip = old_clip
+		return
 	}
 
 	// What Diri sees
@@ -549,18 +898,31 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 			continue
 		}
 		if step != at || !stuck do continue
+		if step == .Trusted {
+			changed := strings.contains(err, "@@@@") || strings.contains(err, "IDENTIFICATION") // not a first meeting: ssh's own words matter
+			if !changed do want(&u.hkey_is, .Host_Key)
+			if u.hkey_is == .Asking {
+				draw_text_ellipsized(dl, rstr(loc, .Looking), px + TX, Rect{px + TX, y, pw - TX, 22}, pw - TX, 12.5, th.text_muted, .Regular)
+				y += 22
+			} else if u.hkey_is == .Yes && !changed {
+				y += draw_text_wrapped(dl, rstr(loc, .Trust_How), px + TX, y, pw - TX, 12.5, 18, th.text_secondary) + 2
+				y += draw_text_wrapped(dl, remote_fingerprint(string(u.hkey_buf[:u.hkey_len])), px + TX, y, pw - TX, 12.5, 18, th.text) + 6
+				l := rstr(loc, .Trust)
+				u.trust_r = Rect{px + TX, y, measure_text(l, 12.5, .Regular) + 28, 30}
+				draw_ff_button(dl, u.trust_r, l, .Outline, th, .Compact, live && rect_contains(u.trust_r, mx, my), false, false)
+				y += 32
+			} else {
+				y += draw_text_wrapped(dl, rstr(loc, u.hkey_bad ? .Trust_Failed : .Trusted_How), px + TX, y, pw - TX, 12.5, 18, th.text_secondary) + 6
+				y = copy_box(dl, .Ssh, fmt.tprintf("ssh %s", privacy_mode_active() ? "…" : remote_setup_host()), px + TX, y, pw - TX, th, loc, live, mx, my)
+			}
+			y += 8
+			continue
+		}
 		text := step == .Ready ? remote_first_line(err) : rstr(loc, how) // it says what is wrong itself
 		y += draw_text_wrapped(dl, text, px + TX, y, pw - TX, 12.5, 18, th.text_secondary)
-		if step == .Trusted {
-			cmd := fmt.tprintf("ssh %s", privacy_mode_active() ? "…" : remote_setup_host())
-			y += 6
-			u.copy_r = Rect{px + TX, y, min(pw - TX, measure_text(cmd, 12.0, .Regular) + 40), 28}
-			hov := live && rect_contains(u.copy_r, mx, my)
-			draw_rect(dl, u.copy_r, hov ? th.hover_fill : Color{0, 0, 0, 0}, 7.0, hov ? th.border_strong : th.border, 1.0)
-			draw_text_ellipsized(dl, cmd, u.copy_r.x + 10, u.copy_r, u.copy_r.w - 36, 12.0, th.text, .Regular)
-			draw_ui_icon(dl, u.copied_t > 0 ? .Check : .Copy_01, u.copy_r.x + u.copy_r.w - 15, u.copy_r.y + 14, 12.0, hov ? th.text : th.text_muted)
-			tip_hov(hov, u.copy_r, rstr(loc, .Copy), "", 9640)
-			y += 28
+		// One that has connected before only has to be on.
+		if windows && (step == .Key || step == .Answers && remote_host_last_seen(hi) == 0) {
+			y = draw_line(dl, px + TX, y + 8, pw - TX, th, loc, live, mx, my)
 		}
 		y += 8
 	}
@@ -605,17 +967,29 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 		y += 38
 	}
 
+	known := online && u.facts_is == .Yes
+	if online && u.facts_is == .Asking {
+		draw_text_ellipsized(dl, rstr(loc, .Looking), px, Rect{px, y, pw, 22}, pw, 12.5, th.text_muted, .Regular)
+		y += 26
+	} else if known {
+		y = draw_settings(dl, px, y + 2, pw, TX, th, loc, live, mx, my)
+	}
+
 	// What only someone there can check
+	gl := rstr(loc, .Guide)
+	u.guide_r = Rect{px + pw - measure_text(gl, 12.0, .Regular) - 20, y + 10, measure_text(gl, 12.0, .Regular) + 20, 24}
+	draw_ff_button(dl, u.guide_r, gl, .Ghost, th, .Compact, live && rect_contains(u.guide_r, mx, my), false, false)
 	y = heading(dl, rstr(loc, .By_Hand), px, y + 12, pw, th)
 	Item :: struct {
 		name, how: Remote_Setup_Str,
 		show:      bool,
 	}
+	adapter := !known || u.facts.settings[.Magic] == .Unknown || u.facts.settings[.Device] == .Unknown // someone has to look
 	items := [?]Item{
 		{.Bios, .Bios_How, true},
-		{.Adapter, .Adapter_How, windows},
-		{.Fast, .Fast_How, windows},
-		{.Sleep, .Sleep_How, true},
+		{.Adapter, adapter ? .Adapter_How : .Adapter_Cable, windows && (adapter || !u.facts.cable)},
+		{.Fast, .Fast_How, windows && !(known && u.facts.settings[.Fast] != .Unknown)},
+		{.Sleep, .Sleep_How, !(known && u.facts.settings[.Sleep] != .Unknown)},
 		{.Router, .Router_How, len(typed(.Addr)) > 0},
 		{.Test, .Test_How, true},
 	}
@@ -660,6 +1034,23 @@ remote_setup_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		remote_install_start(remote_setup_host(), a)
 		return true
 	}
+	for r, s in u.set_r do if r.w > 0 && rect_contains(r, x, y) {
+		u.setting = s
+		u.set_bad = nil
+		remote_setup_ask(.Settings, remote_setup_host(), set = s)
+		return true
+	}
+	for r, which in u.copy_r do if r.w > 0 && rect_contains(r, x, y) {
+		text: string
+		switch which {
+		case .Ssh:  text = fmt.tprintf("ssh %s", remote_setup_host())
+		case .Line: text = remote_windows_open_line(string(u.key_buf[:u.key_len]))
+		case .Fix:  text = remote_windows_wake_line(u.facts)
+		}
+		diri_os_clipboard_set(raw_data(text), i32(len(text)))
+		u.copied, u.copied_t = which, 1.5
+		return true
+	}
 	switch {
 	case rect_contains(u.find_r, x, y):
 		u.finding = true
@@ -672,10 +1063,19 @@ remote_setup_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		_ = remote_setup_save()
 	case rect_contains(u.again_r, x, y):
 		if cn := remote_host_conn(remote_setup_host()); cn != nil do remote_conn_kick(cn)
-	case rect_contains(u.copy_r, x, y):
-		cmd := fmt.tprintf("ssh %s", remote_setup_host())
-		diri_os_clipboard_set(raw_data(cmd), i32(len(cmd)))
-		u.copied_t = 1.5
+	case rect_contains(u.make_r, x, y):
+		u.key_is = .Asking
+		remote_setup_ask(.Make_Key, remote_setup_host())
+	case rect_contains(u.trust_r, x, y):
+		u.hkey_is = .Asking
+		remote_setup_ask(.Trust, remote_setup_host(), string(u.hkey_buf[:u.hkey_len]))
+	case rect_contains(u.look_r, x, y):
+		u.facts_is = .Not_Asked
+	case rect_contains(u.guide_r, x, y):
+		diri_os_open_url("https://diri.sh/docs/remote-hosts/#wake-a-computer-that-is-off")
+	case rect_contains(u.add_r, x, y):
+		remote_setup_close(app)
+		remote_palette_enter(app)
 	case:
 		return false
 	}

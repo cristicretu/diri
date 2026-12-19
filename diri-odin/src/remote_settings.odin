@@ -29,6 +29,7 @@ Remote_Settings_State :: struct {
 	more_r:    [REMOTE_SET_MAX]Rect,
 	acc_r:     [REMOTE_SET_MAX]Rect, // clickable Accounts fact value on each host row
 	add_r:     Rect,
+	new_r:     Rect, // Set up a Windows PC…
 	// ⋯ menu
 	menu_open: bool,
 	menu_host: int,
@@ -106,6 +107,10 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 	add_lbl := rtr(loc, .Connect_Host)
 	g_rset.add_r = Rect{px, pane_r.y + 62, measure_text(add_lbl, 12.5, .Regular) + 28, 30}
 	draw_ff_button(dl, g_rset.add_r, add_lbl, .Outline, th, .Compact, live && rect_contains(g_rset.add_r, mx, my), false, false)
+
+	new_lbl := rstr(loc, .New)
+	g_rset.new_r = Rect{g_rset.add_r.x + g_rset.add_r.w + 8, g_rset.add_r.y, measure_text(new_lbl, 12.5, .Regular) + 28, 30}
+	draw_ff_button(dl, g_rset.new_r, new_lbl, .Ghost, th, .Compact, live && rect_contains(g_rset.new_r, mx, my), false, false)
 
 	// Rows share the button's left edge; the glyph and the name share one line.
 	HEAD_H :: 22.0
@@ -443,6 +448,10 @@ remote_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 	}
 	if rect_contains(g_rset.add_r, x, y) {
 		remote_palette_enter(app) // closes Settings, opens the ⌘K hosts page
+		return true
+	}
+	if rect_contains(g_rset.new_r, x, y) {
+		remote_setup_open_new(app)
 		return true
 	}
 	for i in 0 ..< min(g_rset.count, len(g_remote.hosts)) {
