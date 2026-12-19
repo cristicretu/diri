@@ -12,8 +12,8 @@ Stages, in order (the first seven when none is named):
   scripts   what the phone and the setup page ask: agents, folders, the network address
   app       the app without a window: a host, a terminal, one chat turn with the PC's own `claude`
   left      read-only: what is on the PC now
-  agents    installs Claude Code on the PC if it isn't there, as the app's button does, then one chat signed in
-            as this Mac is: it SENDS this account's Claude sign-in to the PC
+  agents    installs Claude Code and Codex on the PC if they aren't there, as the app's list does, then one
+            chat with Claude signed in as this Mac is: it SENDS this account's Claude sign-in to the PC
   settings  read-only: the wake settings, as the setup page reads them
   wake-set  CHANGES the PC: turns fast startup on and the adapter's magic packet off, then lets the app put
             each right. What was there is written down first, and put back at the end
@@ -22,7 +22,7 @@ Stages, in order (the first seven when none is named):
             DIRI_WINDOWS_WAKE_ADDR and _PORT: the router's. DIRI_WINDOWS_WAKE_MAC unless `scripts` found it.
   remove    puts back what wake-set or line changed, if they didn't. Deletes .diri-odin-host on the PC
             (refused while sessions run), with any sign-in sent there, and the check's folder here. Claude
-            Code, OpenSSH Server and the key stay; it says where
+            Code, Codex, OpenSSH Server and the key stay; it says where
 
 BINARY is the app's tests, built in diri-odin/ after ./build.sh with:
   odin test src -define:ODIN_TEST_NAMES=diri.test_remote_windows_real_host -keep-executable -out:BINARY ...
@@ -243,10 +243,11 @@ def left():
     m = re.search(r"LEFT (folder=\w+ files=\d+ bytes=\d+ processes=(\d+))", out)
     need(code == 0 and m, "no answer (exit %d)" % code)
     say("left", m.group(1))
-    code, out = ask("""$f="$env:USERPROFILE\\.local\\bin\\claude.exe"
-if(Test-Path $f){"CLAUDE version=$((& $f --version) -replace ' .*') bytes=$((Get-Item $f).Length)"}else{'CLAUDE none'}""")
-    c = re.search(r"CLAUDE (none|version=[\w.-]* bytes=\d+)", out)
-    say("left", "Claude Code: %s" % ("unknown" if not c else "none" if c.group(1) == "none" else "%USERPROFILE%\\.local\\bin\\claude.exe " + c.group(1)))
+    for name, exe in (("Claude Code", ".local\\bin\\claude.exe"), ("Codex", "AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe")):
+        code, out = ask("""$f="$env:USERPROFILE\\%s"
+if(Test-Path $f){"THERE version=$([regex]::Match([string](& $f --version),'[0-9][\\w.-]*').Value)"}else{'THERE none'}""" % exe)
+        c = re.search(r"THERE (none|version=[\w.-]*)", out)
+        say("left", "%s: %s" % (name, "unknown" if not c else "none" if c.group(1) == "none" else "%USERPROFILE%\\" + exe + " " + c.group(1)))
     code, out = ask("""$f="$env:ProgramData\\ssh\\administrators_authorized_keys";"SSH service=$((Get-Service sshd -EA 0).StartType) keys=$(if(Test-Path $f){@(Get-Content $f|Where-Object{$_ -match '^\\S+ \\S+'}).Count}else{0}) diri_rule=$([bool](Get-NetFirewallRule -Name Diri-SSH -EA 0))\"""")
     c = re.search(r"SSH (service=\w* keys=\d+ diri_rule=\w+)", out)
     say("left", "OpenSSH Server: " + (c.group(1) if c else "unknown"))
@@ -291,12 +292,25 @@ def put_back():
     os.remove(WAS)
 
 
+def back():
+    """The PC still answers: within two minutes, or someone has to go there."""
+    at = time.time()
+    while True:
+        try:
+            if ask("'here'", 20)[1].strip() == "here": break
+        except subprocess.TimeoutExpired: pass
+        need(time.time() - at < 120, "THE PC DOESN'T ANSWER any more: someone has to look at its network adapter")
+        time.sleep(3)
+    say("wake-set", "the PC answers (%.1f s)" % (time.time() - at))
+
+
 def wake_set():
     remember()
     try:
         # The adapter isn't restarted, so the connection stays.
         code, _ = ask(ADAPTER + "$ErrorActionPreference='Stop'\nSet-ItemProperty $k HiberbootEnabled 1\nwk|Set-NetAdapterAdvancedProperty -RegistryValue 0 -NoRestart")
         need(code == 0, "exit %d" % code)
+        back()
         say("wake-set", "made wrong: " + " ".join("%s=%s" % x for x in settings_now().items()))
         for name in ("Fast", "Magic"): tests("settings", DIRI_WINDOWS_SET=name)
     finally: put_back()

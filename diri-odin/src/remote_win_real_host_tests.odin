@@ -277,8 +277,8 @@ chat_turn :: proc(t: ^testing.T, host, stage: string) -> (reply, missing: bool) 
 	return
 }
 
-// Claude Code installed as the button does it, found without a new connection, and one chat signed in
-// as this Mac is. Asked for by name only: it sends this account's Claude sign-in to the host.
+// Claude Code and Codex installed as the list does it, found without a new connection, and one chat with
+// Claude signed in as this Mac is. Asked for by name only: it sends this account's Claude sign-in to the host.
 @(private = "file")
 agents_stage :: proc(t: ^testing.T, host: string) {
 	when ODIN_OS == .Darwin {
@@ -287,7 +287,7 @@ agents_stage :: proc(t: ^testing.T, host: string) {
 	found :: proc(cn: ^Remote_Conn, limit_ms: int) -> (claude, answered: bool) {
 		for t0 := time.tick_now(); ms(t0) < limit_ms; {
 			s := remote_conn_stats(cn)
-			if s.have && s.h.agents_ready do return !remote_agent_missing(s, .Claude), true
+			if s.have && s.h.agents_ready do return strings.contains(s.h.agents, "claude "), true
 			remote_conn_hold(cn, 60_000)
 			remote_conn_push(cn, Remote_Cmd{kind = .Stats})
 			remote_conn_wake(cn)
@@ -298,18 +298,25 @@ agents_stage :: proc(t: ^testing.T, host: string) {
 	ok := online(cn, 60_000)
 	was, answered := found(cn, 60_000)
 	connects := cn.stat_connects
-	fmt.printfln("WIN agents online=%v answered=%v claude_before=%v", ok, answered, was)
-	if testing.expect(t, ok && answered) && !was {
-		t0 := time.tick_now()
-		err := remote_install_run(host, .Claude, true)
-		fmt.printfln("WIN agents installed=%v reason_bytes=%d ms=%d", len(err) == 0, len(err), ms(t0))
-		if testing.expect(t, len(err) == 0) {
-			remote_look_again(cn)
-			now, again := found(cn, 60_000)
-			fmt.printfln("WIN agents found=%v same_connection=%v", now, cn.stat_connects == connects)
-			testing.expect(t, now && again && cn.stat_connects == connects)
-		}
+	t0 := time.tick_now()
+	seen, err := remote_host_agents(host, true)
+	fmt.printfln("WIN agents online=%v answered=%v looked=%v count=%d tools=%v ms=%d", ok, answered, len(err) == 0, card(seen.have), seen.tools, ms(t0))
+	testing.expect(t, ok && answered && len(err) == 0)
+	// Only these two, whatever else the list offers.
+	for id in ([]string{"claude", "codex"}) {
+		i := host_agent_index(id)
+		fmt.printfln("WIN agents %s before=%v", id, i in seen.have)
+		if testing.failed(t) || i in seen.have do continue
+		t0 = time.tick_now()
+		err = remote_install_run(host, i, true)
+		fmt.printfln("WIN agents %s installed=%v reason_bytes=%d ms=%d", id, len(err) == 0, len(err), ms(t0))
+		testing.expect(t, len(err) == 0)
 	}
+	remote_look_again(cn)
+	now, again := found(cn, 60_000)
+	seen, err = remote_host_agents(host, true)
+	fmt.printfln("WIN agents claude_before=%v claude=%v codex=%v same_connection=%v", was, now, host_agent_index("codex") in seen.have, cn.stat_connects == connects)
+	testing.expect(t, now && again && host_agent_index("codex") in seen.have && cn.stat_connects == connects)
 	remote_conn_stop(cn)
 	if testing.failed(t) do return
 
@@ -408,7 +415,13 @@ line_stage :: proc(t: ^testing.T, host: string) {
 	line := remote_windows_open_line(os.get_env("DIRI_WINDOWS_KEY", context.temp_allocator))
 	if !testing.expect(t, len(line) > 0, "no key") do return
 	for round in ([]string{"first", "second"}) {
-		out, code := ask(host, round, line)
+		// Through stdin: with a long RSA key it doesn't fit in one of cmd's command lines.
+		argv := make([dynamic]string, context.temp_allocator)
+		append(&argv, "/bin/sh", "-c", `l=$1; shift; printf %s "$l" | "$@"`, "sh", line)
+		append(&argv, ..remote_ssh_argv(host, remote_windows_command("& ([ScriptBlock]::Create([Console]::In.ReadToEnd()))")))
+		t0 := time.tick_now()
+		out, code, _ := phone_run(argv[:], "", 1 << 20, 90_000)
+		fmt.printfln("WIN line round=%s exit=%d bytes=%d ms=%d", round, code, len(out), ms(t0))
 		fmt.printfln("WIN line names_the_pc=%v fingerprint=%v", strings.contains(out, "In Diri, connect to:"), strings.contains(out, "SHA256:"))
 		testing.expect(t, code == 0 && strings.contains(out, "In Diri, connect to:"))
 	}
