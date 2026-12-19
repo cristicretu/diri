@@ -1,75 +1,48 @@
-/* The home page. Without motion it is a page of stops, one under the other, each with a picture.
-   With motion (.motion, set by nav.js) the stops share one view that home.js walks the camera through. */
-.home main > .film { margin-inline: 0; }
-.home .film { position: relative; }
-.home .film h1 { font-size: clamp(42px, 7.6vw, 104px); line-height: .98; letter-spacing: -.05em; font-weight: 600; }
-.home .film h1 span { display: block; }
-.home .film h2 { font-size: clamp(34px, 4.6vw, 60px); line-height: 1.02; letter-spacing: -.04em; }
-.words > p { max-width: 35em; margin-top: 14px; font-size: 18px; line-height: 1.5; color: var(--body); text-wrap: pretty; }
-.stop { padding: 88px var(--edge) 0; }
-.win { position: relative; margin-top: 36px; max-width: 440px; overflow: hidden; border-radius: 12px; box-shadow: 0 0 0 1px var(--line-strong), var(--shadow); }
-.win.wide { max-width: 1120px; }
-.win img, .win video { display: block; width: 100%; height: auto; }
-.win.phone { max-width: 300px; border-radius: 48px; }
-.screen { position: relative; overflow: hidden; border-radius: 40px; }
-.tap, .pause, .land { display: none; }
-.at-rest .view { position: relative; } .at-rest .stop { position: relative; }
-.at-rest .land { display: block; position: absolute; left: 0; top: -64px; width: 100%; height: 620px; mask-image: linear-gradient(#000 70%, transparent); -webkit-mask-image: linear-gradient(#000 70%, transparent); }
+/* The home page. First as it stands without scripts: the panes one under the other, each with its words and its
+   picture. Then, under .js (set by nav.js), the parts home.js moves about a wall that fills the window. */
+* { box-sizing: border-box; margin: 0; }
+html { background: #e7e7ea; color-scheme: light; -webkit-text-size-adjust: 100%; }
+body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif; font-size: 17px; letter-spacing: -.015em; -webkit-font-smoothing: antialiased; color: #0a0a0a; }
+button { font: inherit; color: inherit; border: 0; background: none; padding: 0; }
 
-.motion .view { position: sticky; top: 0; height: 100vh; height: 100svh; overflow: clip; }
-.motion .site-header { position: fixed; inset-inline: 0; }
-.motion .land { display: block; position: absolute; inset: 0; width: 100%; height: 100%; }
-.motion .mark { position: absolute; width: 1px; height: 100vh; height: 100svh; scroll-snap-align: start; visibility: hidden; }
-.motion { scroll-snap-type: y proximity; }
-.motion .stop { position: absolute; inset: 0; padding: 0; pointer-events: none; }
-.motion .words { position: absolute; z-index: 2; left: var(--edge); right: var(--edge); top: 92px; width: fit-content; pointer-events: auto; }
-@media (min-width: 901px) {
-  .home.home .film h1 { font-size: min(6vw, 88px); white-space: nowrap; } .home .film h1 span { display: inline; }
-  .motion [data-stop="intro"] .words { width: auto; display: grid; grid-template-columns: min(33em, 48%) 1fr; column-gap: 72px; align-items: end; row-gap: 18px; top: 88px; }
-  .motion [data-stop="intro"] h1 { grid-column: 1 / -1; }
-  .motion [data-stop="intro"] :is(p, .intro-actions) { margin: 0; } .motion [data-stop="intro"] .intro-actions { justify-self: start; }
-}
-.motion .words .button:not(.primary) { background: var(--bg); }
-.motion .words.away { pointer-events: none; }
-.motion .stop:not([data-stop="intro"]) .words { opacity: 0; }
-.motion .stop:is([data-stop="model"], [data-stop="line"], [data-stop="phone"]) .words { max-width: min(480px, 36vw); }
-.motion [data-stop="home"] .words { top: 14vh; }
-.motion .win { position: absolute; left: 0; top: 0; margin: 0; max-width: none; transform-origin: 0 0; transform: translateX(-9999px); will-change: transform; }
-.motion .win video { position: absolute; inset: 0; height: 100%; }
-.walking .site-header::before { opacity: 0; }
+html:not(.js) main { display: grid; gap: 10px; padding: 10px; }
+html:not(.js) .pane { padding: clamp(22px, 5vw, 64px); border-radius: 16px; }
+html:not(.js) :is(.open, .fit, .small) { display: none; }
+html:not(.js) .film { margin-top: 32px; } html:not(.js) .film > * { display: block; width: auto; max-width: 100%; max-height: 80vh; height: auto; border-radius: 12px; }
+html:not(.js) #line video { width: 440px; } html:not(.js) .marks { display: flex; flex-wrap: wrap; gap: 28px; margin-top: 32px; } html:not(.js) .marks svg { width: 48px; height: 48px; }
+html:not(.js) .get { display: inline-flex; margin: 28px 12px 0 0; } html:not(.js) nav { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 16px 0 0 -10px; }
+h1, h2 { font-size: clamp(44px, 8vw, 96px); font-weight: 690; letter-spacing: -.055em; line-height: .92; }
+.more p { margin-top: 22px; max-width: 26em; font-weight: 500; letter-spacing: -.02em; line-height: 1.28; text-wrap: pretty; }
+.get { height: 48px; padding: 0 22px; border-radius: 24px; display: flex; align-items: center; background: #fff; color: #0a0a0a; font-weight: 580; text-decoration: none; white-space: nowrap; }
+.get:active { filter: brightness(.9); }
+nav a { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 10px; border-radius: 20px; color: inherit; font-weight: 540; text-decoration: none; white-space: nowrap; }
+nav a:hover { text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 4px; }
+nav a svg { width: 19px; height: 19px; flex: none; }
+.get:focus-visible { outline: 3px solid #ff8f5a; outline-offset: 3px; } nav a:focus-visible, .out a:focus-visible { outline: 3px solid #ff8f5a; outline-offset: -2px; }
+.stars { font-variant-numeric: tabular-nums; }
 
-/* A pause for anyone who wants the picture to hold still. */
-.motion .pause { position: fixed; z-index: var(--z-skip-link); right: 20px; bottom: 20px; width: 36px; height: 36px; border-radius: 50%; display: none; color: var(--ink); background: color-mix(in srgb, var(--bg) 78%, transparent); }
-.walking .pause { display: block; }
-.motion .pause::before { content: ''; position: absolute; inset: 12px; border: solid currentColor; border-width: 0 4px; }
-.motion .pause[aria-pressed="true"]::before { inset: 11px 10px 11px 14px; border: 0; background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); }
-
-/* The phone: two real pictures of the iPhone app, and the thumb that answers them. */
-.motion .win.phone { border-radius: 48px; }
-.two { position: absolute; inset: 0; }
-html:not(.motion) .two { display: none; }
-.motion .tap { display: block; position: absolute; width: 44px; height: 44px; margin: -22px; border-radius: 50%; background: rgb(140 140 150 / .55); opacity: 0; }
-.motion .phone :is(.one, .two, .tap) { animation: 7s cubic-bezier(.32, .72, 0, 1) infinite paused; }
-.motion .on .phone :is(.one, .two, .tap) { animation-play-state: running; }
-.motion .phone .one { display: block; animation-name: one; } .motion .phone .two { animation-name: two; transform: translateX(100%); } .motion .phone .tap { animation-name: tap; }
-@keyframes one { 0%, 30% { transform: none; } 37%, 90% { transform: translateX(-30%); } 97%, 100% { transform: none; } }
-@keyframes two { 0%, 30% { transform: translateX(100%); } 37%, 90% { transform: none; } 97%, 100% { transform: translateX(100%); } }
-@keyframes tap { 0%, 21% { left: 77.4%; top: 79.4%; opacity: 0; scale: 1.5; } 24%, 27% { left: 77.4%; top: 79.4%; opacity: 1; scale: 1; } 30% { left: 77.4%; top: 79.4%; opacity: 0; scale: 1.2; } 31%, 79% { left: 31%; top: 71.8%; opacity: 0; scale: 1.5; } 82%, 86% { left: 31%; top: 71.8%; opacity: 1; scale: 1; } 90%, 100% { left: 31%; top: 71.8%; opacity: 0; scale: 1.2; } }
-
-.also { padding-top: 144px; }
-.home .also h2 { font-size: clamp(28px, 3.2vw, 42px); line-height: 1.1; letter-spacing: -.028em; }
-.also p { max-width: 40em; margin-top: 24px; font-size: 19px; color: var(--body); text-wrap: pretty; }
-.also img { display: block; width: 100%; height: auto; margin-top: 56px; border-radius: 12px; box-shadow: 0 0 0 1px var(--line-strong), var(--shadow); }
-.also a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 4px; }
-@media (hover: hover) and (pointer: fine) { .also a:hover { text-decoration-color: currentColor; } .pause:hover { background: var(--bg); } }
-
-@media (max-width: 640px) {
-  .motion .pause { top: 10px; bottom: auto; right: 124px; background: none; }
-  .motion .intro-actions .button { flex: 1 1 0; padding: 0 8px; } .motion .words .intro-actions { margin-top: 16px; gap: 10px; } .motion .words .download-options { display: none; }
-}
-@media (max-width: 900px) {
-  .motion .words { top: 76px; }
-  .motion .stop:is([data-stop="model"], [data-stop="line"], [data-stop="phone"]) .words { max-width: none; }
-  .words > p { font-size: 16px; line-height: 1.4; margin-top: 10px; }
-  .also { padding-top: 96px; }
-}
+.js, .js body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+.js body { user-select: none; -webkit-user-select: none; touch-action: pinch-zoom; } .js:not(.ready) body { visibility: hidden; }
+.js canvas { position: absolute; inset: 0; z-index: 20; pointer-events: none; }
+.js .pane { position: absolute; left: 0; top: 0; transform-origin: 0 0; cursor: pointer; will-change: transform; }
+:is(.ring, .shade) { position: absolute; left: 0; top: 0; border-radius: 16px; pointer-events: none; visibility: hidden; }
+.ring { z-index: 21; box-shadow: 0 0 0 3px #e7e7ea, 0 0 0 6px #0a0a0a; } .shade { z-index: 6; box-shadow: 0 24px 60px rgb(0 0 0 / .3); }
+.sky { position: absolute; inset: 0; transform-origin: 0 0; }
+.js .pane.held { cursor: grabbing; } .js .pane * { pointer-events: none; }
+.js .open { position: absolute; inset: 0; width: 100%; outline: 0; }
+.js :is(.face, .more) { position: absolute; inset: 0; }
+.js .fit { position: absolute; left: 0; top: 0; font-size: 100px; font-weight: 690; letter-spacing: -.055em; line-height: .9; white-space: pre; transform-origin: 0 0; }
+.js .small { position: absolute; left: 0; top: 0; line-height: 20px; font-size: 16px; font-weight: 540; white-space: nowrap; }
+.js .marks svg { position: absolute; left: 0; top: 0; width: 100px; height: auto; transform-origin: 0 0; }
+.js .film { position: absolute; left: 0; top: 0; background: inherit; } .js .more .film { overflow: hidden; } .js #phone .film { overflow: visible; background: none; }
+.js .film > * { position: absolute; left: 0; top: 0; display: block; width: 1280px; max-width: none; height: auto; transform-origin: 0 0; will-change: transform; } .js #phone img { width: 100%; }
+.js :is(h1, h2, .more p) { position: absolute; margin: 0; max-width: none; }
+.js .tag { position: absolute; left: 0; top: 0; white-space: nowrap; font-weight: 560; letter-spacing: -.02em; display: flex; align-items: center; gap: .5em; }
+.js .tag svg { width: 1.05em; height: 1.05em; display: block; } .js .tag b { font-weight: 690; letter-spacing: -.045em; }
+.js .get { position: absolute; left: 0; top: 0; z-index: 30; }
+.js nav { position: absolute; left: 0; top: 0; z-index: 30; display: flex; gap: 4px; visibility: hidden; }
+.js .legal { z-index: 31; } .js .legal a { font-size: 15px; }
+.js .tag.out { z-index: 31; gap: 0; visibility: hidden; color: #0a0a0a; }
+.out a { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 10px; border-radius: 20px; color: inherit; font-size: 19px; font-weight: 540; text-decoration: none; }
+.out a:hover { text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 4px; } .js .out svg { width: 19px; height: 19px; }
+.tight .note .wide { display: none; } .tight .out a { font-size: 15px; padding: 0 8px; } .tight .legal { gap: 0; } .tight .legal a { font-size: 13px; height: 34px; padding: 0 8px; }

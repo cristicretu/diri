@@ -2,10 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark light">
-  <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#e7e7ea">
   <title>Diri: the coding agents you already use, in one fast app</title>
   <meta name="description" content="The real Claude Code, Codex and Gemini on your own accounts, in a native app that opens in 80 ms. Answer them from your iPhone. Free and open source.">
   <meta name="robots" content="index, follow, max-image-preview:large">
@@ -20,7 +19,7 @@
   <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Someone walks a dog past a Diri window at dawn, while two small agents build a house on top of it.">
+  <meta property="og:image:alt" content="The ribbon d of Diri’s icon in seven strands, beside the words “Every agent, fast.” and coloured panes of Diri’s features.">
   <meta property="og:video" content="https://diri.sh/assets/share.mp4">
   <meta property="og:video:secure_url" content="https://diri.sh/assets/share.mp4">
   <meta property="og:video:type" content="video/mp4">
@@ -30,7 +29,7 @@
   <meta name="twitter:title" content="The coding agents you already use, in one fast app">
   <meta name="twitter:description" content="The real Claude Code, Codex and Gemini on your own accounts, in a native app that opens in 80 ms. Answer them from your iPhone. Free and open source.">
   <meta name="twitter:image" content="https://diri.sh/assets/social-card.jpg">
-  <meta name="twitter:image:alt" content="Someone walks a dog past a Diri window at dawn, while two small agents build a house on top of it.">
+  <meta name="twitter:image:alt" content="The ribbon d of Diri’s icon in seven strands, beside the words “Every agent, fast.” and coloured panes of Diri’s features.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
   <link rel="icon" href="/favicon-96.png" type="image/png" sizes="96x96">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
@@ -105,165 +104,100 @@
         "Usage and cost for the day"
       ],
       "softwareRequirements": "macOS 14 or later"
-    },
-    {
-      "@type": "FAQPage",
-      "@id": "https://diri.sh/#faq",
-      "mainEntity": [
-        {
-          "@type": "Question",
-          "name": "Is Diri free?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Yes. AGPL-3.0, on GitHub. You keep paying Anthropic, OpenAI or whoever you already pay, through your own account. We never see that bill."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "Which agents work with it?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Claude Code, Codex, Gemini, Cursor, Copilot, OpenCode, Pi, Amp and about a dozen more. Anything else runs in a terminal."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "What happens when I close Diri?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Nothing. Your agents keep going, and they’re where you left them when you open it again. Restarting the Mac ends them, and you can usually pick the conversation back up."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "How does the iPhone app reach my Mac?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Over Tailscale, which links your own devices privately. No Diri server sits in between. Scan a code on the Mac once and you’re done."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "Does Diri see my code or prompts?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "No. Sessions and notes stay on your machines. Each agent talks to its own provider, as it does without Diri. Diri sends anonymous usage counts and crash reports. They never include prompts, output or file names, and you can turn them off in Settings."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "What isn’t done yet?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "The iPhone app is a beta and doesn’t send notifications. Agents can use other apps only on a Mac. Our speed numbers are from a Mac; Linux and Windows aren’t measured yet."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "What do I need to run it?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "A Mac with macOS 14 or newer, Linux on x86_64 or arm64, or Windows on x86_64. The iPhone app is in public beta."
-          }
-        }
-      ]
     }
   ]
 }
   </script>
   <script src="/nav.js"></script>
-  <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="home.css">
-  <script src="app.js" defer></script>
   <script type="module" src="downloads.js"></script>
   <script type="module" src="stats.js"></script>
   <script type="module" src="home.js"></script>
-  <noscript><style>.star-count { opacity: 1; }</style></noscript>
 </head>
-<body class="home">
-  <a class="skip-link" href="#main">Skip to content</a>
-  <div class="site-wrap">
-    <header class="site-header">
-      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
-      <nav class="site-nav" aria-label="Main"><a href="/guides/">Guides</a><a href="/docs/">Docs</a><a href="/whats-new/">What’s new</a></nav>
-      <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases">Download</a></div>
-    </header>
-    <main id="main">
-      <div class="film">
-        <i class="mark"></i><i class="mark"></i><i class="mark"></i><i class="mark"></i><i class="mark"></i><i class="mark"></i><i class="mark"></i><i class="mark"></i>
-        <div class="view">
-        <canvas class="land" aria-hidden="true"></canvas>
-        <section class="stop" data-stop="intro" aria-labelledby="page-title">
-          <div class="words">
-            <h1 id="page-title">Your agents work. <span>You walk the dog.</span></h1>
-            <p>Diri runs Claude Code, Codex, Gemini and your other coding agents side by side in one fast, native app, and tells you when one needs an answer.</p>
-            <div class="intro-actions">
-          <a id="download-primary" class="button primary" href="https://github.com/cristicretu/diri/releases"><span class="button-label">Download for macOS</span></a>
-          <a class="button" href="https://testflight.apple.com/join/82BeaW5c">Get the iPhone app</a>
-          <details class="download-options">
-            <summary>Other downloads<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary>
-            <div class="download-menu">
-              <div class="download-menu-head"><span id="download-version">Latest release</span><a id="download-notes" href="https://github.com/cristicretu/diri/releases">Release notes</a></div>
-              <div id="download-assets"></div>
-              <a href="https://github.com/cristicretu/diri/releases">All releases</a>
-              <div class="brew-line" data-brew hidden><code>brew install --cask diri</code><button class="brew-copy" type="button" data-copy="brew install --cask diri" aria-label="Copy the Homebrew install command">Copy</button></div>
-            </div>
-          </details>
-        </div>
-          </div>
-        </section>
-        <section class="stop" data-stop="pages" data-clip="pages" aria-labelledby="feature-pages">
-          <div class="words"><h2 id="feature-pages">Watch it work, keep the answer</h2><p>Every step turns a page in the same place. The last page is the answer.</p></div>
-          <div class="win wide"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light) and (max-width: 900px)" srcset="/assets/clips/pages-light-narrow-still.webp"><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light)" srcset="/assets/clips/pages-light-wide-still.webp"><source media="(prefers-reduced-motion: reduce) and (max-width: 900px)" srcset="/assets/clips/pages-dark-narrow-still.webp"><source media="(prefers-reduced-motion: reduce)" srcset="/assets/clips/pages-dark-wide-still.webp"><source media="(prefers-color-scheme: light) and (max-width: 900px)" srcset="/assets/clips/pages-light-narrow.webp"><source media="(prefers-color-scheme: light)" srcset="/assets/clips/pages-light-wide.webp"><source media="(max-width: 900px)" srcset="/assets/clips/pages-dark-narrow.webp"><img src="/assets/clips/pages-dark-wide.webp" width="1120" height="700" alt="A chat in Diri. Claude has read two files and is editing a third; the earlier steps stand behind it like pages." fetchpriority=high></picture></div>
-        </section>
-        <section class="stop" data-stop="model" data-clip="model" aria-labelledby="feature-model">
-          <div class="words"><h2 id="feature-model">Pick a model by its name</h2><p>Press the name and the others rise out of it. Slide along a line to choose how hard it thinks.</p></div>
-          <div class="win"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light)" srcset="/assets/clips/model-light-narrow-still.webp"><source media="(prefers-reduced-motion: reduce)" srcset="/assets/clips/model-dark-narrow-still.webp"><source media="(prefers-color-scheme: light)" srcset="/assets/clips/model-light-narrow.webp"><img src="/assets/clips/model-dark-narrow.webp" width="440" height="600" alt="The names of Codex’s models above the message box, with the level of one of them set to Max." loading=lazy></picture></div>
-        </section>
-        <section class="stop" data-stop="line" data-clip="line" aria-labelledby="feature-line">
-          <div class="words"><h2 id="feature-line">Answer the line</h2><p>Click what you mean and the message box comes to it. Answer as many lines as you like and send them together.</p></div>
-          <div class="win"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light)" srcset="/assets/clips/line-light-narrow-still.webp"><source media="(prefers-reduced-motion: reduce)" srcset="/assets/clips/line-dark-narrow-still.webp"><source media="(prefers-color-scheme: light)" srcset="/assets/clips/line-light-narrow.webp"><img src="/assets/clips/line-dark-narrow.webp" width="440" height="600" alt="A reply with two answers written under the lines they are about." loading=lazy></picture></div>
-        </section>
-        <section class="stop" data-stop="panes" data-clip="panes" aria-labelledby="feature-panes">
-          <div class="words"><h2 id="feature-panes">Hold a chat by its name</h2><p>Pick it up, and the others make room wherever you take it.</p></div>
-          <div class="win wide"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light) and (max-width: 900px)" srcset="/assets/clips/panes-light-narrow-still.webp"><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light)" srcset="/assets/clips/panes-light-wide-still.webp"><source media="(prefers-reduced-motion: reduce) and (max-width: 900px)" srcset="/assets/clips/panes-dark-narrow-still.webp"><source media="(prefers-reduced-motion: reduce)" srcset="/assets/clips/panes-dark-wide-still.webp"><source media="(prefers-color-scheme: light) and (max-width: 900px)" srcset="/assets/clips/panes-light-narrow.webp"><source media="(prefers-color-scheme: light)" srcset="/assets/clips/panes-light-wide.webp"><source media="(max-width: 900px)" srcset="/assets/clips/panes-dark-narrow.webp"><img src="/assets/clips/panes-dark-wide.webp" width="1120" height="700" alt="Three chats side by side. One is held by its title while the others move to make room." loading=lazy></picture></div>
-        </section>
-        <section class="stop" data-stop="family" data-clip="family" aria-labelledby="feature-family">
-          <div class="words"><h2 id="feature-family">Hand over the whole job</h2><p>One agent splits it up and opens a chat for each part. Their questions come back to the one you asked.</p></div>
-          <div class="win wide"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light) and (max-width: 900px)" srcset="/assets/clips/family-light-narrow-still.webp"><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light)" srcset="/assets/clips/family-light-wide-still.webp"><source media="(prefers-reduced-motion: reduce) and (max-width: 900px)" srcset="/assets/clips/family-dark-narrow-still.webp"><source media="(prefers-reduced-motion: reduce)" srcset="/assets/clips/family-dark-wide-still.webp"><source media="(prefers-color-scheme: light) and (max-width: 900px)" srcset="/assets/clips/family-light-narrow.webp"><source media="(prefers-color-scheme: light)" srcset="/assets/clips/family-light-wide.webp"><source media="(max-width: 900px)" srcset="/assets/clips/family-dark-narrow.webp"><img src="/assets/clips/family-dark-wide.webp" width="1120" height="700" alt="One chat has opened four others, and shows a question from one of them." loading=lazy></picture></div>
-        </section>
-        <section class="stop" data-stop="phone" aria-labelledby="feature-phone">
-          <div class="words"><h2 id="feature-phone">Answer from the walk</h2><p>When one gets stuck, it asks on your iPhone. Answer and keep walking.</p></div>
-          <div class="win phone"><div class="screen"><picture class="one"><source media="(prefers-color-scheme: light)" srcset="/assets/app/phone-approve-light-568.webp 568w, /assets/app/phone-approve-light-852.webp 852w" sizes="320px"><img src="/assets/app/phone-approve-dark-568.webp" srcset="/assets/app/phone-approve-dark-568.webp 568w, /assets/app/phone-approve-dark-852.webp 852w" sizes="320px" width="284" height="617" alt="The iPhone app. Claude asks to run a command, with buttons to allow or deny it." loading="lazy"></picture><picture class="two"><source media="(prefers-color-scheme: light)" srcset="/assets/app/phone-ask-light-568.webp 568w, /assets/app/phone-ask-light-852.webp 852w" sizes="320px"><img src="/assets/app/phone-ask-dark-568.webp" srcset="/assets/app/phone-ask-dark-568.webp 568w, /assets/app/phone-ask-dark-852.webp 852w" sizes="320px" width="284" height="617" alt="The iPhone app. Codex asks which photos to dim in dark mode." loading="lazy"></picture><i class="tap" aria-hidden="true"></i></div></div>
-        </section>
-        <section class="stop" data-stop="home" aria-labelledby="closing-title">
-          <div class="words"><h2 id="closing-title">Home, and it’s done</h2>
-            <div class="intro-actions">
-              <a class="button primary" href="https://github.com/cristicretu/diri/releases">Download for macOS</a>
-              <a class="button" href="https://testflight.apple.com/join/82BeaW5c">Get the iPhone app</a>
-            </div>
-          </div>
-        </section>
-        </div>
-        <button class="pause" type="button" aria-label="Pause" aria-pressed="false" hidden></button>
-      </div>
-
-      <section class="also" id="features" aria-labelledby="also-title">
-        <h2 id="also-title">Works with what you have</h2>
-        <p><a href="/agents/claude-code/">Claude Code</a>, <a href="/agents/codex/">Codex</a>, <a href="/agents/gemini/">Gemini</a>, <a href="/agents/cursor/">Cursor</a>, <a href="/agents/copilot/">Copilot</a>, <a href="/agents/opencode/">OpenCode</a>, <a href="/agents/grok/">Grok</a> and <a href="/agents/">a dozen more</a>, on the accounts you already pay for. Use them as a chat or in <a href="/docs/terminals/">their own terminal</a>.</p>
-        <p>You can <a href="/guides/review-changes/">read every change</a> beside the chat, run an agent <a href="/guides/scheduled-tasks/">on a schedule</a>, move one to <a href="/guides/remote-sessions/">a server</a>, and close Diri <a href="/guides/never-lose-work/">without stopping any of them</a>.</p>
-        <picture><source media="(prefers-color-scheme: light) and (max-width: 640px)" srcset="/assets/app/changes-phone-light-522.webp 522w, /assets/app/changes-phone-light-1044.webp 1044w" sizes="calc(100vw - 40px)" width="522" height="650"><source media="(max-width: 640px)" srcset="/assets/app/changes-phone-dark-522.webp 522w, /assets/app/changes-phone-dark-1044.webp 1044w" sizes="calc(100vw - 40px)" width="522" height="650"><source media="(prefers-color-scheme: light)" srcset="/assets/app/changes-light-1120.webp 1120w, /assets/app/changes-light-2240.webp 2240w, /assets/app/changes-light-2560.webp 2560w" sizes="min(1200px, 100vw - 64px)"><img src="/assets/app/changes-dark-1120.webp" srcset="/assets/app/changes-dark-1120.webp 1120w, /assets/app/changes-dark-2240.webp 2240w, /assets/app/changes-dark-2560.webp 2560w" sizes="min(1200px, 100vw - 64px)" width="1280" height="800" alt="A chat in Diri about a slow export, with the lines the agent changed beside it." loading="lazy"></picture>
-      </section>
-
-      <section class="faq" id="faq" aria-labelledby="faq-title">
-        <h2 id="faq-title">Questions</h2>
-        <div class="faq-list"><details><summary>Is Diri free?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Yes. AGPL-3.0, on GitHub. You keep paying Anthropic, OpenAI or whoever you already pay, through your own account. We never see that bill.</p></details><details><summary>Which agents work with it?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Claude Code, Codex, Gemini, Cursor, Copilot, OpenCode, Pi, Amp and about a dozen more. Anything else runs in a terminal.</p></details><details><summary>What happens when I close Diri?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Nothing. Your agents keep going, and they’re where you left them when you open it again. Restarting the Mac ends them, and you can usually pick the conversation back up.</p></details><details><summary>How does the iPhone app reach my Mac?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Over Tailscale, which links your own devices privately. No Diri server sits in between. Scan a code on the Mac once and you’re done.</p></details><details><summary>Does Diri see my code or prompts?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>No. Sessions and notes stay on your machines. Each agent talks to its own provider, as it does without Diri. Diri sends anonymous usage counts and crash reports. They never include prompts, output or file names, and you can turn them off in Settings.</p></details><details><summary>What isn’t done yet?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>The iPhone app is a beta and doesn’t send notifications. Agents can use other apps only on a Mac. Our speed numbers are from a Mac; Linux and Windows aren’t measured yet.</p></details><details><summary>What do I need to run it?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>A Mac with macOS 14 or newer, Linux on x86_64 or arm64, or Windows on x86_64. The iPhone app is in public beta.</p></details></div>
-      </section>
-    </main>
-    <footer class="site-footer">
-      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
-      <nav class="footer-links" aria-label="Resources"><a href="https://github.com/cristicretu/diri/releases">Download</a><a href="https://testflight.apple.com/join/82BeaW5c">iPhone app</a><a href="/whats-new/">What’s new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="https://github.com/cristicretu/diri/blob/main/ROADMAP.md">Roadmap</a><a href="https://github.com/cristicretu/diri">GitHub</a><a href="https://github.com/cristicretu/diri/blob/main/PRIVACY.md">Privacy</a><a href="https://github.com/cristicretu/diri/blob/main/SECURITY.md">Security</a><a href="https://github.com/cristicretu/diri/blob/main/LICENSE">License</a></nav>
-    </footer>
-  </div>
+<body>
+  <main>
+    <section class="pane" id="agents" aria-labelledby="page-title" style="background:#0a0a0b;color:#fff">
+      <button class="open" type="button" aria-expanded="false" aria-labelledby="page-title" aria-describedby="agents-about"></button>
+      <div class="more"><h1 id="page-title">Every agent,<br>fast.</h1><p id="agents-about">The real Claude Code, Codex and Gemini, in one native app.</p></div>
+      <div class="face" aria-hidden="true"><div class="fit">Every
+agent,
+fast.</div></div>
+      <a id="download-primary" class="get" href="https://github.com/cristicretu/diri/releases"><span class="button-label">Download Diri</span></a>
+      <nav class="note" aria-label="Links"><a href="https://github.com/cristicretu/diri"><svg aria-hidden="true" fill="currentColor" viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.65 7.65 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg><span class="stars">GitHub</span></a><a class="wide" href="/guides/">Guides</a><a class="wide" href="/docs/">Docs</a></nav>
+    </section>
+    <section class="pane" id="pages" aria-labelledby="feature-pages" style="background:#141416;color:#fff">
+      <button class="open" type="button" aria-expanded="false" aria-labelledby="feature-pages" aria-describedby="pages-about"></button>
+      <div class="more"><h2 id="feature-pages">One step,<br>one page.</h2><p id="pages-about">Each step covers the last. The final page is the answer.</p></div>
+      <div class="face" aria-hidden="true"><div class="film"><video muted playsinline loop preload="none" poster="/assets/clips/pages-dark-wide.webp" src="/assets/clips/pages-dark-wide.mp4"></video></div><div class="fit">One
+page.</div></div>
+      <nav class="note" aria-label="More about this"><a href="/docs/chats/">Read the docs</a></nav>
+    </section>
+    <section class="pane" id="speed" aria-labelledby="feature-speed" style="background:#ff4b1f;color:#0a0a0a">
+      <button class="open" type="button" aria-expanded="false" aria-labelledby="feature-speed" aria-describedby="speed-about"></button>
+      <div class="more"><h2 id="feature-speed">Opens in<br>80 ms.</h2><p id="speed-about">On an M4 Max, timed to the screen.</p></div>
+      <div class="face" aria-hidden="true"><div class="fit">80 ms</div><div class="small">to open</div></div>
+    </section>
+    <section class="pane" id="bring" aria-labelledby="feature-bring" style="background:#fff;color:#0a0a0a">
+      <button class="open" type="button" aria-expanded="false" aria-labelledby="feature-bring" aria-describedby="bring-about"></button>
+      <div class="more"><h2 id="feature-bring">Bring your<br>own agents.</h2><p id="bring-about">The CLIs you have, on the accounts you pay for.</p></div>
+      <div class="face" aria-hidden="true"><div class="marks"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z"/></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"/></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81"/></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M11.503.131 1.891 5.678a.84.84 0 0 0-.42.726v11.188c0 .3.162.575.42.724l9.609 5.55a1 1 0 0 0 .998 0l9.61-5.55a.84.84 0 0 0 .42-.724V6.404a.84.84 0 0 0-.42-.726L12.497.131a1.01 1.01 0 0 0-.996 0M2.657 6.338h18.55c.263 0 .43.287.297.515L12.23 22.918c-.062.107-.229.064-.229-.06V12.335a.59.59 0 0 0-.295-.51l-9.11-5.257c-.109-.063-.064-.23.061-.23"/></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" fill-rule="evenodd" d="M12 3.5c-2.2 0-3.9.5-5 1.6C5.8 6.3 5.4 8 5.5 9.6 3.8 10.3 2.5 11.8 2.5 14v2.2c0 1 .5 1.9 1.4 2.4C6 19.9 8.9 20.8 12 20.8s6-.9 8.1-2.2c.9-.5 1.4-1.4 1.4-2.4V14c0-2.2-1.3-3.7-3-4.4.1-1.6-.3-3.3-1.5-4.5-1.1-1.1-2.8-1.6-5-1.6Zm-4.6 3c.7-.7 1.8-1 3.3-.9.9.1 1.3.5 1.3 1.6 0 2-.8 3.3-2.8 3.3-1.4 0-2.2-.4-2.4-1.3-.2-1.1 0-2.1.6-2.7Zm9.2 0c.6.6.8 1.6.6 2.7-.2.9-1 1.3-2.4 1.3-2 0-2.8-1.3-2.8-3.3 0-1.1.4-1.5 1.3-1.6 1.5-.1 2.6.2 3.3.9ZM9.3 13.3c.6 0 1 .4 1 1v1.6a1 1 0 1 1-2 0v-1.6c0-.6.4-1 1-1Zm5.4 0c.6 0 1 .4 1 1v1.6a1 1 0 1 1-2 0v-1.6c0-.6.4-1 1-1Z"/></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" fill-rule="evenodd" d="M3 2h18v20H3zm4 4v12h10V6z"/><path fill="currentColor" fill-opacity=".45" d="M7 10h10v8H7z"/></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M9.488 15.008 16.828 9.583C17.188 9.316 17.702 9.42 17.874 9.833C18.776 12.012 18.373 14.631 16.577 16.428C14.782 18.226 12.283 18.62 10 17.722L7.506 18.878C11.084 21.327 15.428 20.721 18.143 18.002C20.297 15.845 20.964 12.906 20.34 10.255L20.345 10.262C19.441 6.368 20.568 4.812 22.875 1.629C22.931 1.554 22.986 1.478 23.04 1.401L20.003 4.442V4.433L9.486 15.01M7.973 16.326C5.405 13.87 5.848 10.069 8.038 7.877C9.659 6.255 12.314 5.593 14.631 6.566L17.12 5.416C16.603 5.036 16.037 4.726 15.437 4.496C12.355 3.235 8.818 3.948 6.465 6.305C4.135 8.638 3.402 12.226 4.66 15.288C5.6 17.576 4.059 19.194 2.507 20.828C1.956 21.407 1.404 21.986 0.96 22.599L7.97 16.329"/></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="229 185 564 668"><g><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="78" d="M 640 220 C 642 420, 648 600, 632 690 C 612 790, 520 806, 458 792 C 356 770, 326 676, 342 598 C 360 512, 452 470, 532 492 C 630 520, 700 640, 812 720" transform="translate(-58 4)"/></g></svg></div></div>
+      <nav class="note" aria-label="More about this"><a href="/agents/">See all agents</a></nav>
+    </section>
+    <section class="pane" id="line" aria-labelledby="feature-line" style="background:#f7f7f9;color:#0a0a0a">
+      <button class="open" type="button" aria-expanded="false" aria-labelledby="feature-line" aria-describedby="line-about"></button>
+      <div class="more"><h2 id="feature-line">Answer<br>the line.</h2><p id="line-about">Click what you mean. The box comes to it.</p></div>
+      <div class="face" aria-hidden="true"><div class="film"><video muted playsinline loop preload="none" poster="/assets/clips/line-light-narrow.webp" src="/assets/clips/line-light-narrow.mp4"></video></div><div class="fit">Answer
+the line.</div></div>
+      <nav class="note" aria-label="More about this"><a href="/docs/chats/">Read the docs</a></nav>
+    </section>
+    <section class="pane" id="phone" aria-labelledby="feature-phone" style="background:linear-gradient(#3c2f55, #8a6f9a 48%, #f0bfa6);color:#fff">
+      <button class="open" type="button" aria-expanded="false" aria-labelledby="feature-phone" aria-describedby="phone-about"></button>
+      <div class="more"><h2 id="feature-phone">Walk<br>away.</h2><p id="phone-about">Your Mac keeps working. Answer from your phone.</p><div class="film"><img src="/assets/app/phone-frame.webp" width="954" height="1954" loading="lazy" alt="The Diri app on an iPhone, with a question from Codex"></div></div>
+      <div class="face" aria-hidden="true"><div class="fit">Walk
+away.</div></div>
+      <nav class="note" aria-label="More about this"><a href="/guides/iphone/">Read the guide</a></nav>
+    </section>
+    <section class="pane" id="family" aria-labelledby="feature-family" style="background:#1b1433;color:#fff">
+      <button class="open" type="button" aria-expanded="false" aria-labelledby="feature-family" aria-describedby="family-about"></button>
+      <div class="more"><h2 id="feature-family">Agents<br>start agents.</h2><p id="family-about">One chat splits up a big job, waits for the others and checks their work.</p></div>
+      <div class="face" aria-hidden="true"><div class="film"><video muted playsinline loop preload="none" poster="/assets/clips/family-dark-wide.webp" src="/assets/clips/family-dark-wide.mp4"></video></div><div class="fit">Agents
+start
+agents.</div></div>
+      <nav class="note" aria-label="More about this"><a href="/guides/agent-teams/">Read the guide</a></nav>
+    </section>
+    <section class="pane" id="schedule" aria-labelledby="feature-schedule" style="background:#ffa24d;color:#0a0a0a">
+      <button class="open" type="button" aria-expanded="false" aria-labelledby="feature-schedule" aria-describedby="schedule-about"></button>
+      <div class="more"><h2 id="feature-schedule">Every<br>weekday at 9.</h2><p id="schedule-about">Type it and it’s scheduled. Slack or GitHub can start an agent too.</p><div class="film"><video muted playsinline loop preload="none" poster="/assets/clips/schedule-light-wide.webp" src="/assets/clips/schedule-light-wide.mp4"></video></div></div>
+      <div class="face" aria-hidden="true"><div class="fit">Every
+weekday
+at 9.</div></div>
+      <nav class="note" aria-label="More about this"><a href="/guides/scheduled-tasks/">Read the guide</a></nav>
+    </section>
+    <section class="pane" id="apart" aria-labelledby="feature-apart" style="background:#a493f0;color:#0a0a0a">
+      <button class="open" type="button" aria-expanded="false" aria-labelledby="feature-apart" aria-describedby="apart-about"></button>
+      <div class="more"><h2 id="feature-apart">Keep work<br>apart.</h2><p id="apart-about">Give a chat its own copy of the project. Merge it when it’s right.</p></div>
+      <div class="face" aria-hidden="true"><div class="film"><img src="/assets/app/changes-light-2240.webp" width="2240" height="1400" loading="lazy" alt="A chat in Diri beside the changes it made"></div><div class="fit">Keep
+work
+apart.</div></div>
+      <nav class="note" aria-label="More about this"><a href="/guides/parallel-agents/">Read the guide</a></nav>
+    </section>
+    <section class="pane" id="computer" aria-labelledby="feature-computer" style="background:#d1346a;color:#fff">
+      <button class="open" type="button" aria-expanded="false" aria-labelledby="feature-computer" aria-describedby="computer-about"></button>
+      <div class="more"><h2 id="feature-computer">It uses<br>your Mac.</h2><p id="computer-about">Agents click and type in your browser and apps, in the background.</p></div>
+      <div class="face" aria-hidden="true"><div class="film"><video muted playsinline loop preload="none" poster="/assets/clips/computer-light-wide.webp" src="/assets/clips/computer-light-wide.mp4"></video></div><div class="fit">It uses
+your Mac.</div></div>
+      <nav class="note" aria-label="More about this"><a href="/docs/computer-use/">Read the docs</a></nav>
+    </section>
+    <section class="pane" id="open" aria-labelledby="feature-open" style="background:#fff;color:#0a0a0a">
+      <button class="open" type="button" aria-expanded="false" aria-labelledby="feature-open" aria-describedby="open-about"></button>
+      <div class="more"><h2 id="feature-open">Free and<br>open source.</h2><p id="open-about">On Mac, Linux and Windows. There is no Diri account.</p></div>
+      <div class="face" aria-hidden="true"><div class="fit">Free.
+Open
+source.</div></div>
+      <nav class="note" aria-label="Links"><a href="https://github.com/cristicretu/diri"><svg aria-hidden="true" fill="currentColor" viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.65 7.65 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg><span class="stars">GitHub</span></a><a class="wide" href="/guides/">Guides</a><a class="wide" href="/docs/">Docs</a></nav>
+      <nav class="ends" aria-label="Diri elsewhere"><a href="https://github.com/cristicretu/diri"><svg aria-hidden="true" fill="currentColor" viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.65 7.65 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg><span class="stars">GitHub</span></a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/whats-new/">What’s new</a><a href="/agents/">Agents</a><a href="https://testflight.apple.com/join/82BeaW5c">iPhone beta</a><a href="https://github.com/cristicretu/diri/blob/main/ROADMAP.md">Roadmap</a></nav>
+      <nav class="legal" aria-label="The rest"><a href="/docs/install/">Other downloads</a><a href="https://github.com/cristicretu/diri/blob/main/PRIVACY.md">Privacy</a><a href="https://github.com/cristicretu/diri/blob/main/SECURITY.md">Security</a><a href="https://github.com/cristicretu/diri/blob/main/LICENSE">License</a></nav>
+    </section>
+  </main>
 </body>
 </html>

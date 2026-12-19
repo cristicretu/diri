@@ -21,28 +21,32 @@ Open http://localhost:4177. Requires Node.js; there is nothing to install. Set `
 
 `nav.js` runs before the first paint and fetches a page when you hover its link. `scripts/inline-icons.mjs` puts the icons inside the CSS and HTML, and holds the cache times and the rules that let Chrome draw a page ahead. Keep anything in the header or sidebar from arriving after the first paint.
 
-## The walk
+## The home page
 
-The home page is one walk with the dog, from dawn to night. Scrolling moves a camera along a ridge where Diri's windows stand, and the window you reach plays a recording of the real app from its start. `home.js` holds all of it: the land drawn in dots with WebGL, where the camera stands at each stop (`size`), and what plays (`act`). One recording plays at a time, the next one is fetched once the first is playing, and nothing runs when the walk is off screen, the tab is hidden or someone pressed pause.
+`index.html` holds eleven panes: the words, link and picture of each. `home.js` arranges them on a wall two screens tall, and opens the one you press while the others make room. One ribbon of seven strands is drawn on a canvas above them. It travels to the pane that is open and becomes its picture (`FIG`, one shape per pane). Left alone, the page goes through the panes by itself (`SEQ`).
 
-With reduced motion, or without scripts, the same sections stand one under the other with a picture each, so every stop needs its heading, its sentence and its picture in `index.html`.
+Keep it fast: a pane and its recording are sheets as big as the window that are moved, scaled and clipped, never resized, so the browser does no layout while things move. `write` places an open pane's words once per window size, `paint` draws a pane whose size changed, and a pane that has arrived is skipped. A new pane needs a section in `index.html` and an entry in `CARDS`, `FIG`, `SEQ` and the layouts (`ENDS`, `TEND`), in the same order.
+
+With reduced motion nothing plays by itself and panes open at once. Without scripts, or if `home.js` doesn't load, the panes stand one under the other, so each needs its heading, sentence and picture in the HTML.
 
 ## Recordings and pictures of the app
 
-`media/` makes them from the app's own frames, without opening a window. `npm run media` does everything (about five minutes, and it needs Odin, Xcode's tools, `ffmpeg` and `cwebp`).
+`media/` makes them from the app's own frames, without opening a window. `npm run media` does everything (it needs Odin, Xcode's tools, `ffmpeg` and `cwebp`).
 
 - `media/scenes.odin` is what happens: a hand that moves, clicks and types, written down, one scene per recording.
 - `media/day.py` is the made-up day the app opens on. Never use real session titles, prompts or project names.
 - `media/record.sh shoot <scene> <dark|light> <wide|narrow>` records one scene without loss into `diri-odin/build/media/`.
 - `media/encode.sh [scene]` writes `assets/clips/` (an `.mp4`, its first frame as `.webp`, and a `-still.webp` for reduced motion) and the Changes picture in `assets/app/`.
 
-Run it again when the app changes the way it looks. `pages` is recorded at three pixels to a point because the camera goes close to it; its times are in `close` in `home.js`.
+Run it again when the app changes the way it looks. When the buttons in the `computer` recording move, change `HITS` in `home.js`: it is where the ribbon's pointer goes, and when.
 
-Pictures in `assets/app/` come in 1x, 2x and larger files named by pixel width, so `srcset` can match the screen. Encode them with `cwebp -near_lossless 60 -z 9`: ordinary lossy WebP washes out coloured text.
+`media/phone.mjs` draws the iPhone around a picture of the app (`assets/app/phone-frame.webp`).
+
+Pictures in `assets/app/` are named by pixel width. Encode them with `cwebp -near_lossless 60 -z 9`: ordinary lossy WebP washes out coloured text.
 
 ## Share video
 
-`assets/share.mp4` plays when someone shares diri.sh in Messages, Slack or Discord (`og:video`); X shows `assets/social-card.jpg`. Both are the walk itself, filmed by `scripts/share.mjs` with headless Chrome and `ffmpeg`: `npm run og:video` and `npm run og:home`. Run them after changing the home page. The route and its times are at the top of the script, and `--frames 0,3.2 --out dir` saves single moments. The build fingerprints `social-card.jpg`, `share.mp4` and `og/*.jpg` so social caches pick up updates immediately.
+`assets/share.mp4` plays when someone shares diri.sh in Messages, Slack or Discord (`og:video`); X shows `assets/social-card.jpg`. Both are the home page itself, filmed by `scripts/share.mjs` with headless Chrome and `ffmpeg`: `npm run og:video` and `npm run og:home`. Run them after changing the home page. The panes it opens and their times are at the top of the script, and `--frames 0,3.2 --out dir` saves single moments. The build fingerprints `social-card.jpg`, `share.mp4` and `og/*.jpg` so social caches pick up updates immediately.
 
 ## Downloads
 
@@ -50,8 +54,10 @@ GitHub's `latest` release is the newest Odin release, but it also carries copies
 
 `downloads.js` lists `https://api.github.com/repos/cristicretu/diri/releases?per_page=30` and picks the newest release that is published (not a draft or prerelease) and tagged `odin-vX.Y.Z`. The version is the tag without `odin-v`. It shows only these files, and only when the asset is fully uploaded, not empty, and at the expected download URL:
 
-- macOS (Apple silicon and Intel): `diri-<v>-mac.dmg` (the main button), `diri-<v>-mac.zip`
+- macOS (Apple silicon and Intel): `diri-<v>-mac.dmg`, `diri-<v>-mac.zip`
 - Linux: `diri_<v>_x86_64.AppImage`, `diri_<v>_amd64.deb`, `diri_<v>_aarch64.AppImage`, `diri_<v>_arm64.deb`
 - Windows x86_64: `diri-<v>-windows-x86_64-setup.exe`, `diri-<v>-windows-x86_64.zip`
 
-Without JavaScript, or when no such release is found, the links in the HTML point at the releases page.
+The button offers the file for the visitor's own system: the DMG, the Windows installer, or the AppImage for their processor. **Other downloads** goes to the install page.
+
+Without JavaScript, on a phone, or when no such release is found, the links in the HTML point at the releases page.

@@ -78,60 +78,38 @@ img { max-width: 100%; }
 .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 44px; padding: 0 20px; border-radius: 22px; font-size: 15px; font-weight: 500; white-space: nowrap; box-shadow: inset 0 0 0 1px var(--line-strong); transition: background-color 140ms ease, scale 140ms var(--ease); }
 .button.primary { color: var(--button-ink); background: var(--button); box-shadow: none; }
 .button:active { scale: .97; }
-:is(.button, .nav-download, .download-options summary):focus-visible { border-radius: 22px; }
+:is(.button, .nav-download):focus-visible { border-radius: 22px; }
 
 .site-footer { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 24px 64px; padding: 40px 0 56px; border-top: 1px solid var(--line); }
 .footer-links { display: flex; flex-wrap: wrap; gap: 10px 24px; max-width: 760px; font-size: 14px; color: var(--muted); }
 .footer-links a { transition: color 140ms ease; }
 
-/* Opening. */
+/* Parts of the app and of a page’s opening, used by What’s new and the guides. */
 .intro-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 32px; }
-
-.download-options { position: relative; }
-.download-options summary { display: inline-flex; align-items: center; gap: 6px; height: 44px; padding: 0 12px; font-size: 15px; color: var(--muted); cursor: pointer; list-style: none; transition: color 140ms ease; }
-.download-options summary::-webkit-details-marker, .faq summary::-webkit-details-marker { display: none; }
-.download-options summary .icon { width: 12px; height: 12px; }
-.download-menu { position: absolute; z-index: var(--z-dropdown); top: calc(100% + 6px); left: 0; width: 320px; padding: 6px; border-radius: 14px; background: var(--raised); box-shadow: 0 0 0 1px var(--line-strong), var(--shadow); font-size: 14px; }
-.download-menu > a, #download-assets a, .download-menu-head, .brew-line { display: flex; align-items: center; justify-content: space-between; min-height: 36px; padding: 0 10px; border-radius: 8px; }
-.download-menu-head { color: var(--muted); }
-.download-menu-head a { color: var(--link); }
-.brew-line { margin-top: 6px; padding-right: 4px; background: var(--fill); }
-.brew-line code { font: 13px var(--mono); }
-.brew-copy { height: 28px; padding: 0 10px; border-radius: 6px; color: var(--muted); }
-
-/* The phone’s frame. */
 .phone { padding: 8px; border-radius: 15% / 7%; background: #000; box-shadow: 0 0 0 1px var(--line-strong), var(--shadow); }
-
-.home .faq { padding-top: 144px; }
-.home h2 { font-size: clamp(34px, 4.6vw, 60px); line-height: 1.02; letter-spacing: -.035em; font-weight: 600; text-wrap: balance; }
-.home .faq h2 { font-size: clamp(28px, 3.2vw, 42px); line-height: 1.1; letter-spacing: -.028em; }
-
-
-.faq { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 9fr); gap: 64px; }
-.faq-list details { border-bottom: 1px solid var(--line); }
-.faq-list details:first-child { border-top: 1px solid var(--line); }
-.faq summary { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 20px 0; font-size: 17px; font-weight: 500; cursor: pointer; list-style: none; }
-.faq summary .icon { width: 14px; height: 14px; color: var(--muted); transition: rotate 200ms var(--ease); }
-.faq details[open] summary .icon { rotate: 180deg; }
-.faq details p { max-width: 62ch; padding: 0 0 24px; color: var(--body); text-wrap: pretty; }
-
+.phone img { display: block; width: 100%; height: auto; border-radius: 13% / 6%; background: var(--sheet); }
+.who .codex { color: var(--ink); } .claude { color: var(--claude); } .gemini { color: var(--gemini); }
+.bubble { width: fit-content; max-width: 86%; margin-left: auto; padding: 10px 19px; border-radius: 23px; background: var(--bubble); box-shadow: inset 0 0 0 1px var(--line); }
+.who { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 16px; }
+.sheet { border-radius: 14px; background: var(--sheet); box-shadow: 0 0 0 1px var(--line-strong), var(--shadow); }
+.steps { margin: 18px 0 0; padding: 0; list-style: none; color: var(--body); font-size: 17px; }
+.steps li { position: relative; display: flex; align-items: center; gap: 13px; height: 34px; transition: opacity 260ms ease-out, translate 360ms var(--ease); }
+.steps li + li::before { content: ''; position: absolute; left: 7.5px; top: -8px; height: 16px; width: 1px; background: var(--line-strong); }
+.steps .icon { width: 16px; height: 16px; color: var(--muted); background: currentColor; }
+.steps i { width: 6px; height: 6px; margin: 0 5px; border-radius: 50%; background: var(--muted); }
+.note > p { margin-top: 12px; font-size: 18px; text-wrap: pretty; }
 
 .not-found { min-height: 100svh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px; padding: 32px; text-align: center; }
 .not-found .brand-mark { width: 34px; height: 40px; }
 .not-found h1 { font-size: 34px; letter-spacing: -.025em; font-weight: 600; }
 
 @media (hover: hover) and (pointer: fine) {
-  :is(.site-nav a, .github-link, .footer-links a, .download-options summary, .brew-copy):hover { color: var(--ink); }
+  :is(.site-nav a, .github-link, .footer-links a):hover { color: var(--ink); }
   .button:hover { background: var(--fill); }
   .button.primary:hover { background: var(--button-hover); }
   .nav-download:hover { background: var(--line-strong); }
-  :is(.download-menu > a, #download-assets a):hover { background: var(--fill-strong); }
 }
 
-@media (max-width: 900px) {
-  .faq { grid-template-columns: 1fr; gap: 32px; }
-  .home .faq { padding-top: 104px; }
-}
 @media (max-width: 640px) {
   :root { --side: 20px; }
   .site-header { height: 56px; gap: 18px; }
@@ -140,10 +118,6 @@ img { max-width: 100%; }
   .github-link { display: none; }
   .site-nav a:last-child { display: none; }
   .intro-actions .button { flex: 1 1 100%; }
-  .download-options { width: 100%; }
-  .download-options summary { width: 100%; justify-content: center; }
-  .download-menu { width: 100%; }
-  .home .faq { padding-top: 88px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 @media (prefers-reduced-transparency: reduce) { .site-header::before { background: var(--bg); backdrop-filter: none; -webkit-backdrop-filter: none; } }

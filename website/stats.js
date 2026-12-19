@@ -43,6 +43,7 @@ if (typeof document !== 'undefined') {
   starCount().then(stars => {
     document.documentElement.style.setProperty('--stars', `"${compact(stars)}"`);
     for (const el of document.querySelectorAll('.star-count')) el.classList.add('loaded');
+    for (const el of document.querySelectorAll('.stars')) { el.textContent = `${compact(stars)} stars`; el.parentElement.setAttribute('aria-label', `Diri on GitHub, ${stars} stars`); }
     for (const link of document.querySelectorAll('.github-link')) link.setAttribute('aria-label', `Diri on GitHub, ${stars} stars`);
   }).catch(() => {});
   const cadence = document.querySelector('#cadence');

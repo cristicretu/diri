@@ -1,282 +1,198 @@
-// The home page is one walk with the dog, from dawn to night. Scrolling moves the camera along a ridge where
-// Diri's windows stand, and each window plays a recording of the real app (media/) when you reach it.
+// The home page: one page, split into panes. The words, links and pictures are in index.html; this arranges them.
+// A pane opens, the others make room, and the one ribbon on the page goes to it and becomes its picture. The wall is two screens tall; the ribbon follows you down to the last pane.
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x)), mix = (a, b, k) => a + (b - a) * k, seg = (t, a, b) => clamp((t - a) / (b - a)), smooth = k => k * k * (3 - 2 * k);
+const show = (e, o) => { e.style.opacity = o; e.style.visibility = o > .003 ? 'visible' : 'hidden'; }, put = (e, x, y, s = 1) => { e.style.transform = `translate3d(${x}px,${y}px,0) scale(${s})`; };
+const NAMES = ['Claude Code', 'Codex', 'Gemini', 'Cursor', 'Copilot', 'OpenCode', 'Grok'], N = 7, M = 150;
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-// ── The land, in dots ──
-// A camera (x, y, z, in world points) and an hour (0 dawn, 1 day, 2 dusk, 3 night) say what is seen.
-// Pictures have one character per dot and face right. The letters other than # take a colour of their own.
-const WALK = [
-  ['...##..', '...###.', '...##..', '..###..', '.#####.', '.####.#', '#.###..', '..###..', '..###..', '..####.', '.##.##.', '.#...#.', '##...#.', '#....##'],
-  ['...##..', '...###.', '...##..', '..###..', '..####.', '..####.', '..###.#', '..###..', '..###..', '..###..', '..#.##.', '.##.#..', '.#..##.', '.......'],
-  ['...##..', '...###.', '...##..', '..###..', '..####.', '..####.', '..#.##.', '..###..', '..###..', '..###..', '..###..', '..#.#..', '..##.#.', '..##...'],
-  ['...##..', '...###.', '...##..', '..###..', '..####.', '.#####.', '.####..', '..###..', '..###..', '..###..', '..###..', '..#.#..', '.##.##.', '....#..'],
+const EMBER = ['#ffb36b', '#ff8f5a', '#f2613d', '#e5455a', '#d93a6a', '#b0549a', '#8a78d8'].map(h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16))), all = c => Array(N).fill(c);
+// From docs/bench.md, "On screen": what each takes on an M4 Max and its 120 Hz screen, in milliseconds.
+const BARS = [['Diri opens', 80, [0, 1]], ['A chat opens', 32, [2, 3]], ['A key is on screen', 25, [4, 5]], ['A frame while scrolling', 8.3, [6]]];
+
+const LOGOS = document.querySelectorAll('.marks svg');
+const INK = [10, 10, 10], PALE = [222, 143, 78], DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const CARDS = [
+  { beam: 255, dark: 0, col: EMBER, tags: NAMES.map(n => n) }, // Every agent, fast.
+  { crop: [.196, .07, .80, .93], ratio: 1.6, col: EMBER }, // One step, one page.
+  { beam: 0, dark: 1, col: all([10, 10, 10]), tags: BARS.map(b => `${b[0]} <b>${b[1]} ms</b>`) }, // Opens in 80 ms.
+  { beam: 10, dark: 1, col: EMBER, tags: NAMES.map((n, i) => LOGOS[i].outerHTML + n) }, // Bring your own agents.
+  { beam: 0, dark: 1, crop: [0, .07, 1, .86], ratio: 880 / 1200, col: EMBER }, // Answer the line.
+  { col: all([255, 255, 255]), phone: 1 }, // Walk away.
+  { left: 1, crop: [0, .3, .92, .7], ratio: 1.6, col: EMBER, beam: 255, size: .056 }, // Agents start agents.
+  { col: DAYS.map((_, i) => i < 5 ? INK : PALE), tags: [...DAYS, '9:00'], beam: 255, dark: 1, size: .058, extra: 1, view: [.326, .343, .566, .133] }, // Every weekday at 9.
+  { crop: [.595, .1, .4, .87], ratio: 1.6, col: all([255, 255, 255]), tags: ['main', 'faster-export', 'address-book'], beam: 10, dark: 1, size: .062 }, // Keep work apart.
+  { zoom: .218, crop: [.65, .07, .325, .84], ratio: 1.6, col: all(INK), beam: 0, size: .062 }, // It uses your Mac.
+  { col: EMBER, beam: 10, dark: 1 }, // Free and open source.
+].map((c, i) => { // Each entry is a section of index.html, in the same order.
+  const e = document.querySelectorAll('.pane')[i], q = s => e.querySelector(s), media = !c.phone && !c.extra && q('.film > *'), more = q('.more'), v = q('video');
+  if (still && v) v.poster = v.poster.replace('.webp', '-still.webp');
+  const t = (c.tags || []).map(html => { const tag = document.createElement('div'); tag.className = 'tag'; tag.innerHTML = html; more.append(tag); return tag; });
+  return { ...c, i, e, t, bg: e.style.background, hit: q('.open'), faceEl: q('.face'), more, head: q('h1, h2'), p: q('p'), fit: q('.fit'), small: q('.small'), film: q('.film'), v, media, note: q('.note'), marks: i === 3 && [...e.querySelectorAll('.face svg')], follow: i === 0 || i === 8, n: 0, x: 0, y: 0, w: 0, h: 0, vx: 0, vy: 0, vw: 0, vh: 0, o: 0, up: 0 }; });
+// The button and the links move about the page with the pane that is speaking, so they leave their sections.
+const get = document.querySelector('.get'), legal = document.querySelector('.legal'), ends = document.querySelector('.ends');
+CARDS[10].t = [...ends.children].map(a => { const tag = document.createElement('div'); tag.className = 'tag out'; tag.append(a); return tag; }); ends.remove();
+// The one thing on a pane that can't be moved or clipped is a gradient, so it lies on a sheet of its own.
+const sky = CARDS[5].sky = document.createElement('div'); sky.className = 'sky'; sky.style.background = CARDS[5].bg; CARDS[5].e.style.background = 'none'; CARDS[5].e.prepend(sky);
+const [shade, ring] = ['shade', 'ring'].map(name => { const e = document.createElement('div'); e.className = name; document.body.append(e); return e; }); let ringed = null;
+for (const m of CARDS[3].marks) { const { width, height } = m.viewBox.baseVal; m.ratio = width / height; }
+for (const c of CARDS) if (c.note) c.note.style.color = c.dark ? '#0a0a0a' : '#fff';
+document.body.append(get, legal, ...CARDS.map(c => c.note).filter(Boolean), ...CARDS[10].t);
+CARDS.forEach(c => { if (c.fit) { c.fw = c.fit.offsetWidth; c.fh = c.fit.offsetHeight; } });
+
+const canvas = document.createElement('canvas'), g = canvas.getContext('2d'); canvas.setAttribute('aria-hidden', 'true'); document.body.append(canvas);
+let W, H, D, tight, G = 10, open = -1, turn = 0, order = CARDS.map((_, i) => i), sc = 0, was = 0, fling = 0, home = 0, glide = -1, mx = -1e4, my = 0, press = null, held = null, touched = -1e9, next = 0, auto = !still, now = 0, last = 0;
+
+// Where the panes are at rest (a new arrangement each time they come back), and around an open one.
+const TOPS = [[[0, 0, .56, .64], [.56, 0, .44, .64], [0, .64, .34, .36], [.34, .64, .2, .36], [.54, .64, .22, .36], [.76, .64, .24, .36]], [[0, 0, .5, .66], [.5, .36, .5, .64], [.5, 0, .3, .36], [.8, 0, .2, .36], [0, .66, .24, .34], [.24, .66, .26, .34]], [[.4, 0, .6, .6], [0, 0, .4, .6], [.66, .6, .34, .4], [0, .6, .2, .4], [.2, .6, .22, .4], [.42, .6, .24, .4]]];
+const ENDS = [[[0, 0, .58, .5], [.58, 0, .42, .5], [0, .5, .26, .5], [.26, .5, .24, .5], [.5, .5, .5, .5]], [[.42, 0, .58, .52], [0, 0, .42, .42], [.42, .52, .29, .48], [.71, .52, .29, .48], [0, .42, .42, .58]], [[0, 0, .46, .5], [.74, 0, .26, .5], [.46, 0, .28, .5], [0, .5, .42, .5], [.42, .5, .58, .5]]];
+const TALL = [[[0, 0, 1, .42], [0, .42, 1, .24], [0, .66, .55, .16], [.55, .66, .45, .16], [0, .82, .45, .18], [.45, .82, .55, .18]]], TEND = [[[0, 0, 1, .25], [0, .25, .5, .17], [.5, .25, .5, .17], [0, .42, 1, .25], [0, .67, 1, .33]]];
+const peek = () => tight ? .965 : .93; // the first screen stops a little short, so the next one shows
+const slots = () => { const a = tight ? TALL : TOPS, b = tight ? TEND : ENDS, p = peek(); return [...a[turn % a.length].map(([x, y, w, h]) => [x, y * p, w, h * p]), ...b[turn % b.length].map(([x, y, w, h]) => [x, p + y, w, h])]; };
+const far = () => peek() * (H - G);
+const px = r => [G + r[0] * (W - G), G + r[1] * (H - G), r[2] * (W - G) - G, r[3] * (H - G) - G];
+const wall = i => { const r = px(slots()[order.indexOf(i)]); r[1] -= sc; return r; }, CUT = () => tight ? .83 : .845;
+const place = c => { if (open < 0) return wall(c.i); const cut = CUT(); if (c.i === open) return px([0, 0, 1, cut]); const k = order.filter(i => i !== open).indexOf(c.i), h = (1 - cut) / (tight ? 2 : 1); return tight ? px([k % 5 / 5, cut + (k > 4 ? h : 0), .2, h]) : px([k / 10, cut, .1, h]); };
+
+// ---- The ribbon. Seven strands of 151 points; every picture is the same strands somewhere else.
+const path = document.createElementNS('http://www.w3.org/2000/svg', 'path'); path.setAttribute('d', 'M 640 -700 C 640 -300, 638 20, 640 220 C 642 420, 648 600, 632 690 C 612 790, 520 806, 458 792 C 356 770, 326 676, 342 598 C 360 512, 452 470, 532 492 C 630 520, 700 640, 812 720 C 900 782, 1010 790, 1150 760 C 1400 704, 1700 560, 2300 560');
+const LEN = path.getTotalLength(), A0 = .17, A1 = .93, P = Array.from({ length: M + 1 }, (_, i) => { const a = path.getPointAtLength(mix(A0, A1, i / M) * LEN); return [a.x, a.y]; }), NR = P.map((p, i) => { const a = P[Math.max(0, i - 1)], b = P[Math.min(M, i + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [-(b[1] - a[1]) / l, (b[0] - a[0]) / l]; });
+const round = (x, y, w, h, r, f) => { // a point along a rounded rectangle, from the middle of its foot and round
+  r = Math.min(r, w / 2, h / 2); const a = w - 2 * r, b = h - 2 * r, q = Math.PI * r / 2, L = 2 * (a + b) + 4 * q; let d = f * L; const S = [[a / 2, k => [x + w / 2 - k, y + h]], [q, k => [x + r - Math.sin(k / r) * r, y + h - r + Math.cos(k / r) * r]], [b, k => [x, y + h - r - k]], [q, k => [x + r - Math.cos(k / r) * r, y + r - Math.sin(k / r) * r]], [a, k => [x + r + k, y]], [q, k => [x + w - r + Math.sin(k / r) * r, y + r - Math.cos(k / r) * r]], [b, k => [x + w, y + r + k]], [q, k => [x + w - r + Math.cos(k / r) * r, y + h - r + Math.sin(k / r) * r]], [a / 2, k => [x + w - r - k, y + h]]]; for (const [l, at] of S) { if (d <= l) return at(d); d -= l; } return [x + w / 2, y + h]; };
+// Where things sit in an open pane.
+const room = c => { const pad = tight ? 22 : Math.max(30, c.w * .03), top = tight ? c.h * .34 : pad; if (c.i === 5) { const h = tight ? c.h * .52 : c.h * .86, w = h / (906 / 434); return { pad, x: c.x + (tight ? (c.w - w) / 2 : c.w * .7 - w / 2), y: c.y + (tight ? c.h * .435 : c.h * .07), w, h }; }
+  if (c.i === 1) { const w = tight ? Math.min(c.w - 2 * pad, c.h * .42 * 1.6) : Math.min(c.w * .62, (c.h - pad * 2 - 84) * 1.6), h = w / 1.6; return { pad, x: tight ? c.x + (c.w - w) / 2 : c.x + c.w - pad - w, y: c.y + (tight ? c.h * .42 : (c.h - h - 70) / 2), w, h }; }
+  if (c.i === 4) { const h = tight ? c.h * .56 : c.h - pad * 2, w = h * c.ratio; return { pad, x: c.x + (tight ? (c.w - w) / 2 + 20 : c.w * .72 - w / 2), y: c.y + (tight ? c.h * .41 : pad), w, h }; } 
+  if (c.i === 6) { const w = tight ? Math.min(c.w - 2 * pad, c.h * .38 * 1.6) : Math.min(c.w * .53, (c.h - 130) * 1.6), h = w / 1.6; return { pad, x: tight ? c.x + (c.w - w) / 2 : c.x + c.w - w - c.w * .055, y: c.y + (tight ? c.h * .5 : (c.h - h) / 2), w, h }; }
+  if (c.i === 7) { const w = tight ? c.w - 2 * pad : c.w * .52, h = w * (c.view[3] / 1.6 / c.view[2]); return { pad, x: tight ? c.x + pad : c.x + c.w - w - c.w * .045, y: c.y + (tight ? c.h * .4 : c.h * .09), w, h }; }
+  if (c.i === 8) { const w = tight ? Math.min(c.w - 2 * pad, c.h * .36 * 1.6) : Math.min(c.w * .5, c.h * .62 * 1.6), h = w / 1.6; return { pad, x: tight ? c.x + (c.w - w) / 2 : c.x + c.w - w - c.w * .04, y: c.y + (tight ? c.h * .41 : pad), w, h }; }
+  if (c.i === 9) { const q = 1.6 * (1 - c.zoom), w = tight ? Math.min(c.w - 2 * pad, c.h * .44 * q) : Math.min(c.w * .56, (c.h - 130) * q), h = w / q; return { pad, x: tight ? c.x + (c.w - w) / 2 : c.x + c.w - w - c.w * .045, y: c.y + (tight ? c.h * .41 : pad), w, h }; }
+  return { pad, top }; };
+// Where the agent's pointer is in the recording, as parts of its window: the buttons it presses, and when.
+const HITS = [[.9, 352, 724], [2, 205, 668], [3.1, 300, 496], [4.2, 352, 724], [5.3, 352, 724], [6.4, 352, 724], [7.6, 440, 716]].map(([t, x, y]) => [t, ((722 + x * .659) / 1100 - .218) / .782, (97 + y * .659) / 688]);
+const spotAt = t => { let a = HITS[0]; for (const b of HITS) { if (t < b[0]) { const k = smooth(clamp((t - b[0] + .7) / .7)); return [mix(a[1], b[1], k), mix(a[2], b[2], k)]; } a = b; } return [a[1], a[2]]; };
+const dayY = (c, n) => { const r = room(c), a = r.y + r.h + c.h * (tight ? .095 : .17), b = c.y + c.h - (tight ? 24 : c.h * .09); return mix(a, b, n / 6); }, dayX = c => room(c).x + (tight ? 92 : c.w * .11);
+const rowY = (c, n) => c.y + (tight ? c.h * (.42 + n * .08) : c.h * (.5 + (n - 3) * .118)), rowX = c => c.x + c.w * (tight ? .4 : .6), barY = (c, r) => c.y + c.h * (tight ? .48 + r * .13 : .24 + r * .2), barX = c => c.x + (tight ? 22 : c.w * .42);
+const SPAN = [], dee = (c, n, t) => {
+  const a = c.o, wide = c.w > c.h * 1.12, s0 = wide ? Math.min(c.h / 760, c.w / 1240) : Math.min(c.w / 820, c.h / 1150), s1 = tight ? c.w / 800 : Math.min(c.h / 800, c.w / 1560), s = mix(s0, s1, a), cx = mix(c.x + c.w * (wide ? .75 : .52), c.x + c.w * (tight ? .4 : .59), a), cy = mix(c.y + c.h * (wide ? .47 : .72), c.y + c.h * (tight ? .36 : .5), a);
+  const j = Math.min(M - 1, Math.floor(t)), q = t - j, at = (A, k) => mix(A[j][k], A[j + 1][k], q), F = mix(A0, A1, t / M), o = n - 3, k = smooth(clamp((F - .6) / .3)), loop = Math.sin(clamp((F - .24) / .34) * Math.PI), off = o * 78 * s / N * (1 + loop * (.5 + .1 * Math.sin(now * .9 + n * 1.7))) + o * k * c.h * mix(.035, tight ? .05 : .11, a) + k * Math.sin(F * 9 + now * .8 + n * 2.1) * 8;
+  return [cx + (at(P, 0) - 500) * s + at(NR, 0) * off, cy + (at(P, 1) - 640) * s + at(NR, 1) * off, 78 * s / N * .64]; };
+const FIG = [
+  (c, n, f, i) => { // the d of the icon, with its tail opening up; each strand runs from the pane's top to its right edge
+    if (!i) { const lim = c.x + c.w - c.o * (tight ? 0 : c.i === 10 ? 190 : 160); let a = 0, z = M; while (a < 40 && dee(c, n, a + 1)[1] < c.y) a++; for (let t = 90; t <= M; t++) if (dee(c, n, t)[0] >= lim) { const u = dee(c, n, t - 1)[0], v = dee(c, n, t)[0]; z = t - 1 + clamp((lim - u) / (v - u || 1)); break; } SPAN[n] = [a, z, dee(c, 3, z)[1]]; }
+    const S = SPAN[n], p = dee(c, n, mix(S[0], S[1], f)); if (!tight) p[1] = mix(p[1], S[2] + (n - 3) * c.h * .066, smooth(seg(f, .68, 1)) * c.o); return p; },
+  (c, n, f) => { const r = room(c), q = 9 + n * 9, ins = 12 + n * 13, w = r.w - ins * 2, up = 10, R = 12, half = w / 2 - R, L = 2 * (half + R * 1.2 + up), d = (f - .5) * L, s = Math.sign(d) || 1, m = Math.abs(d), y = r.y + r.h + q; let x, z; if (m < half) { x = m; z = 0; } else if (m < half + R * 1.2) { const b = (m - half) / (R * 1.2) * Math.PI / 2; x = half + Math.sin(b) * R; z = -(1 - Math.cos(b)) * R; } else { x = half + R; z = -R - Math.min(up, m - half - R * 1.2); } return [r.x + r.w / 2 + s * x, y + Math.max(z, -9), 2.6]; },
+  (c, n, f) => { const r = BARS.findIndex(b => b[2].includes(n)), b = BARS[r], x0 = barX(c), full = c.x + c.w - (tight ? 22 : c.w * .045) - x0, h = tight ? 9 : c.h * .034, y = barY(c, r) + (b[2].indexOf(n) - (b[2].length - 1) / 2) * h * .98; return [x0 + f * full * b[1] / 80, y, b[2].length < 2 ? h * 2 : h + .6, 1]; },
+  (c, n, f) => { const x0 = c.x, y0 = c.y + c.h * (tight ? .93 : .86) + (n - 3) * 11, x1 = rowX(c) - 22, y1 = rowY(c, n), k = smooth(tight ? seg(f, .12, 1) : seg(f, .3, 1)), m = Math.sin(f * 7 + now * .9 + n) * 5 * Math.sin(f * Math.PI); return [mix(x0, x1, f), mix(y0, y1, k) + m, tight ? 4 : 6.2]; },
+  (c, n, f) => { const r = room(c), gap = tight ? 6 : 13, x = r.x - (tight ? 12 : 30) - n * gap, sway = Math.sin(f * 5 + now * 1.1 - n * .5) * (tight ? 1.5 : 4); return [x + sway, r.y + r.h * mix(.02, .98, f), tight ? 3 : 6]; },
+  (c, n, f) => { const r = room(c), q = (tight ? 7 : 16) + n * (tight ? 7 : 17) + Math.sin(now * 1.4 - n * .55) * (tight ? 2 : 5); return [...round(r.x - q, r.y - q, r.w + 2 * q, r.h + 2 * q, r.w * .18 + q, f), mix(5, 1.4, n / 6)]; },
+  (c, n, f) => { // one line comes in, seven go round the window, one comes out
+    const r = room(c), up = n < 3, q = up ? 12 + (2 - n) * (tight ? 7 : 13) : 12 + (n - 3) * (tight ? 7 : 13), y0 = tight ? r.y + r.h / 2 : c.y + c.h * .8, y1 = r.y + r.h / 2, yy = up ? r.y - q : r.y + r.h + q, x0 = c.x - 4, x1 = c.x + c.w + 4, x = mix(x0, x1, f);
+    const a = tight ? r.x : r.x - 8, b = r.x + r.w, inn = smooth(clamp((x - (a - (tight ? 24 : c.w * .16))) / (tight ? 22 : c.w * .15))), out = smooth(clamp((x - b - 2) / (x1 - b - 8))), w = Math.sin(f * 9 + now * 1.2 + n) * (tight ? 1 : 1.5); return [x, mix(mix(y0 + (n - 3) * 1.2, yy + w, inn), y1 + (n - 3) * 1.2, out), tight ? 2.6 : 4.6]; },
+  (c, n, f) => { // a line a day, with a loop at nine on the days it runs
+    const x0 = dayX(c), x1 = c.x + c.w - (tight ? 22 : c.w * .045), y = dayY(c, n), gap = dayY(c, 1) - dayY(c, 0), R = gap * .37, a = 9 / 24, s = Math.min(tight ? .075 : .05, 1.4 * R / (x1 - x0)), k = clamp((f - .3) / .4); f = f < .3 ? f / .3 * (a - s) : f < .7 ? a - s + 2 * s * k : mix(a + s, 1, (f - .7) / .3); if (n > 4) return [mix(x0, x1, f), y, tight ? 2.6 : 4]; const g0 = k * 2 * Math.PI, push = Math.sin(now * 1.3 - n * .6) * .06; return [mix(x0, x1, f) + Math.sin(g0) * R * 1.25, y - (1 - Math.cos(g0)) * R * (1 + push), tight ? 2.6 : 4]; },
+  (c, n, f) => { // main, and the copies that leave it and come back
+    const r = room(c), m = c.y + c.h * (tight ? .84 : .83), gap = tight ? 11 : c.h * .032, x = mix(c.x - 4, c.x + c.w + 4, f); if (!n) return [x, m, tight ? 5 : 8]; const up = n % 2, lane = Math.ceil(n / 2) * (up ? -1 : 1), L = .06 + n * .055 + (tight ? .1 : 0), Z = .97 - ((n * 3) % 7) * .05, t = tight ? .09 : .06, k = smooth(clamp((f - L) / t)) * (1 - smooth(clamp((f - Z + t) / t))); return [x, m + lane * gap * k, tight ? 2.4 : 3.6]; },
+  (c, n, f) => { // the pointer, and where it has been
+    const r = room(c), t = c.v ? c.v.currentTime : 0, p = spotAt(t), q = spotAt(t - .06 * n - .12), tx = r.x + p[0] * r.w, ty = r.y + p[1] * r.h, bx = r.x + q[0] * r.w, o = n - 3, y0 = c.y + c.h * (tight ? .93 : .942) + o * (tight ? 6 : 9), x0 = c.x - 4, g0 = 1 - f, X1 = c.x + c.w * (tight ? .6 : .62), X2 = bx + r.w * .1 + o * 14, Y2 = c.y + c.h * (tight ? .99 : 1.04) + o * 8;
+    const B = (a, b, d, e) => g0 ** 3 * a + 3 * g0 * g0 * f * b + 3 * g0 * f * f * d + f ** 3 * e; return [B(x0, X1, X2, tx + 5), B(y0, y0, Y2, ty + 12), tight ? 2.6 : 4.4]; },
 ];
-const TROT = [
-  ['........#..', '#.......###', '.#.....####', '.########..', '..#######..', '..##...##..', '.#......#..', '#........#.'],
-  ['........#..', '.#......###', '.#.....####', '.########..', '..#######..', '..##...##..', '...#..#....', '...#..#....'],
-];
-const AGENT = [
-  ['.#######.', '.###.#.#.', '.#######.', '#########', '.#######.', '..#...#..'],
-  ['.#######.', '.###.#.#.', '.#######.', '#########', '.#######.', '...#.#...'],
-];
-const DOG = [
-  ['........#..', '........###', '#......####', '.########..', '..#######..', '..##...##..', '..#.....#..', '..#.....#..'],
-  ['........#..', '#.......###', '.#.....####', '.########..', '..#######..', '..##...##..', '..#.....#..', '..#.....#..'],
-];
-const BLOCK = ['bbbbb', 'bbbbb', 'bbbbb'];
-const HOUSE = [
-  '.....................',
-  '..........r....bbb...',
-  '........rrrrr..bbb...',
-  '......rrrrrrrrrbbb...',
-  '....rrrrrrrrrrrrr....',
-  '..rrrrrrrrrrrrrrrrr..',
-  'rrrrrrrrrrrrrrrrrrrrr',
-  '..bbbbbbbbbbbbbbbbb..',
-  '..bbbbbbbbbbbbbbbbb..',
-  '..bbwwwbbbbbbwwwbbb..',
-  '..bbwwwbbbbbbwwwbbb..',
-  '..bbwwwbb...bwwwbbb..',
-  '..bbbbbbb...bbbbbbb..',
-  '..bbbbbbb...bbbbbbb..',
-  '..bbbbbbb...bbbbbbb..',
-  '..bbbbbbb...bbbbbbb..',
-];
-const BRICKS = HOUSE.flatMap((row, y) => [...row].flatMap((mark, x) => mark === '.' ? [] : [[x, y]])).sort((a, b) => b[1] - a[1] || a[0] - b[0]);
-const NOISE = `float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
-  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
-float fbm(vec2 p) { return noise(p) * .55 + noise(p * 2.1 + 7.) * .3 + noise(p * 4.3 + 3.) * .15; }`;
-const LAND = `precision highp float;
-uniform vec2 size, cam, sun; uniform float cell, zoom, time, night, light, R; uniform vec3 gold, rose, plum, blue; uniform vec4 words[3]; uniform float hush;
-${NOISE}
-float mid(float x) { return -520. - 120. * sin(x * .0016 + .9) - 46. * sin(x * .0047 + 2.) ; }
-float far(float x) { return -620. - 190. * fbm(vec2(x * .0034 + 3., 1.)) - 50. * sin(x * .0018); }
-float near(float x) { return -70. - 60. * sin(x * .0021 + 2.4) - 24. * sin(x * .0062); }
-void main() {
-  vec2 id = floor(gl_FragCoord.xy), p = (id + .5) * cell, c0 = size * .5;
-  vec2 w = (p - c0) / zoom + cam;
-  float zf = mix(1., zoom, .35); vec2 f = vec2((p.x - c0.x) / zf + cam.x * .3, w.y);
-  float fy = far(f.x);
-  float my = mid(w.x), ny = near(w.x), v = 0.; vec3 c = rose;
-  vec2 s = vec2(sun.x * size.x, 0.); s.y = max((far((s.x - c0.x) / zf + cam.x * .3) - cam.y) * zoom + c0.y - sun.y, 108.); float d = length(p - s);
-  if (f.y < fy && w.y < my) {
-    float low = exp((f.y - fy) / 150.);
-    v = exp(-max(d - R, 0.) / mix(170., 90., night)) * mix(.62, .22, night) + low * .20 * (1. - night * .4);
-    float cloud = smoothstep(.5, .78, fbm(vec2(f.x * .0038 - time * .005, f.y * .024)));
-    v += cloud * .34 * mix(exp(-d / 520.), .6, .25) * (1. - night * .6);
-    c = mix(mix(plum, rose, low), gold, exp(-d / 210.));
-    c = mix(c, blue, night * .7);
-    if (d < R) { v = .96; c = mix(gold, mix(vec3(1), plum, light), night * .7); }
-    float st = fract(sin(dot(id, vec2(12.9898, 78.233))) * 43758.5453);
-    if (st > .986 && d > R + 12.) { float a = night * (.4 + .3 * sin(time * 1.3 + st * 900.)); if (a > v) { v = a; c = mix(vec3(.95), plum, light); } }
-  } else if (w.y < my) {
-    float e = f.y - fy; v = .12 + .40 * exp(-e / 18.) * (.35 + .65 * exp(-abs(p.x - s.x) / 420.)) + .06 * noise(p * .04);
-    c = mix(plum, rose, exp(-abs(p.x - s.x) / 300.) * .8); c = mix(c, blue, night * .5);
-  } else {
-    float g = step(0., w.y - ny), top = mix(my, ny, g), e = w.y - top;
-    float wind = fbm(vec2(w.x * .007 - time * .2, w.y * .026 + g * 4.));
-    v = .13 + .10 * g + .40 * smoothstep(.42, .78, wind) + .36 * exp(-e / 10.);
-    c = mix(mix(rose, gold, smoothstep(.5, .85, wind) * .7 * exp(-abs(p.x - s.x) / 800.)), plum, smoothstep(0., 420., w.y - my) * .75);
-    c = mix(c, blue, night * .45);
+FIG.push(FIG[0]);
+let from = 0, to = 0, go = 1; // the ribbon is on its way from one picture to another
+const pts = Array.from({ length: N }, () => new Float32Array((M + 1) * 2)), wid = new Float32Array(N), rgb = Array.from({ length: N }, () => [0, 0, 0]), START = []; // where it was when it set off
+const ribbon = dt => {
+  go = still ? 1 : Math.min(1, go + dt / .95); const b = CARDS[to];
+  for (let n = 0; n < N; n++) { let w = 0; for (let i = 0; i <= M; i++) { const f = i / M, B = FIG[to](b, n, f, i); let x = B[0], y = B[1]; w += B[2]; if (go < 1) { const k = smooth(clamp(go * 1.55 - f * .42 - n * .022)), S = START[n]; x = mix(S[i * 2], x, k); y = mix(S[i * 2 + 1], y, k); }
+      const dx = x - mx, dy = y - my, r = Math.hypot(dx, dy); if (to !== 2 && r < 130 && r > 0) { const q = (1 - r / 130) ** 2 * 30; x += dx / r * q; y += dy / r * q; } pts[n][i * 2] = x; pts[n][i * 2 + 1] = y; }
+    const k = smooth(go); wid[n] = go < 1 ? mix(START.w[n], w / (M + 1), k) : w / (M + 1); if (go < 1 && wid[n] > 6) wid[n] = mix(wid[n], 6, Math.sin(go * Math.PI) ** .5); for (let j = 0; j < 3; j++) rgb[n][j] = go < 1 ? mix(START.c[n][j], b.col[n][j], k) : b.col[n][j]; }
+  g.setTransform(D, 0, 0, D, 0, 0); g.clearRect(0, 0, W, H); g.lineJoin = 'round';
+  for (const c of CARDS) if (c.media && c.o > .02) { const r = room(c), k = smooth(c.o); g.strokeStyle = c.i === 4 || c.i > 6 ? `rgb(0 0 0 / ${.1 * k})` : `rgb(255 255 255 / ${.12 * k})`; g.lineWidth = 1; g.beginPath(); g.roundRect(mix(c.x - 1, r.x, k) - .5, mix(c.y - 1, r.y, k) - .5, mix(c.w + 2, r.w, k) + 1, mix(c.h + 2, r.h, k) + 1, 12 * k + .5); g.stroke(); }
+  const line = (n, a, z) => { g.beginPath(); for (let i = a; i <= z; i++) g.lineTo(pts[n][i * 2], pts[n][i * 2 + 1]); g.stroke(); }, cut = go >= 1 || from === to;
+  g.save(); if (cut) { g.beginPath(); g.roundRect(b.x, b.y, b.w, b.h, 16); g.clip(); } g.lineCap = to === 2 && go > .9 ? 'butt' : 'round';
+  for (let n = 0; n < N; n++) { g.strokeStyle = `rgb(${rgb[n].map(Math.round)})`; g.lineWidth = wid[n]; line(n, 0, M); const beat = go >= 1 && b.beam && (to !== 7 || n < 5) ? 1 : 0; b.beat = mix(b.beat || 0, beat, .02); if (b.beat > .02 && beat) { const a = Math.floor((now * .16 + n * .37) % 1.15 * M), z = Math.min(M, a + 13); if (a < M) { g.strokeStyle = `rgba(${b.beam},${b.beam},${b.beam},${b.beat})`; line(n, a, z); } } }
+  if (to === 9 && go > .8) { const x = pts[3][M * 2], y = pts[3][M * 2 + 1], z = (tight ? 1.1 : 1.9) * smooth(seg(go, .8, 1)); g.translate(x - 5 * z, y - 10 * z); g.scale(z, z); g.beginPath(); for (const [a, b] of [[0, 0], [0, 17], [4, 13.2], [6.8, 19.6], [9.6, 18.4], [6.9, 12.2], [12.4, 12.2]]) g.lineTo(a, b); g.closePath(); g.lineJoin = 'round'; g.lineWidth = 2.4; g.strokeStyle = '#fff'; g.stroke(); g.fillStyle = '#0a0a0a'; g.fill(); } g.restore(); };
+const send = i => { for (let n = 0; n < N; n++) START[n] = pts[n].slice(); START.w = wid.slice(); START.c = rgb.map(c => c.slice()); from = to; to = i; go = 0; };
+
+const SEQ = [-1, 0, 6, 3, 1, 2, 4, 7, 8, 9, 5, 10];
+const show_ = i => { if (i === open) return; const old = open; if (i < 0) { turn++; const [, y, , h] = px(slots()[order.indexOf(old)]); sc = was = clamp(y + h / 2 - H / 2, 0, far()); if (old === 0) sc = was = 0; home = sc > far() * .5 ? 10 : 0; } fling = 0; glide = -1; open = i; send(i < 0 ? home : i); CARDS.forEach((c, n) => { c.hit.setAttribute('aria-expanded', n === i); if (n === i && c.v && !still) c.v.currentTime = [0, 3.6, 0, 0, .2, 0, .2, .4, 0, 0][n] || 0; }); next = now + (i < 0 ? 4 : [7, 8].includes(i) ? 6.8 : 6.4); };
+const seen = i => { const c = CARDS[i], y = c.y + c.h / 2; return y > 0 && y < H; };
+const step = d => { if (open < 0 && d > 0) return show_(SEQ.slice(1).find(seen) ?? 0); show_(SEQ[(SEQ.indexOf(open) + d + SEQ.length) % SEQ.length]); };
+const roll = d => { sc = clamp(sc + d, 0, far()); glide = -1; };
+
+// ---- Hands: press opens, dragging moves, scrolling goes through them one by one.
+const mark = () => { touched = now; };
+const under = (x, y) => CARDS.filter(c => x > c.x && x < c.x + c.w && y > c.y && y < c.y + c.h).sort((a, b) => b.up - a.up)[0];
+addEventListener('pointerdown', e => { if (e.button || e.target.closest?.('a')) return; mark(); const c = under(e.clientX, e.clientY); fling = 0; if (c) press = { c, ly: e.clientY, x: e.clientX, y: e.clientY, gx: (e.clientX - c.x) / c.w, gy: (e.clientY - c.y) / c.h }; });
+addEventListener('pointermove', e => { mx = e.clientX; my = e.clientY; if (!press) return; mark(); if (e.pointerType === 'touch') { if (open < 0) { roll(press.ly - my); fling = mix(fling, (press.ly - my) * 60, .4); press.moved = press.moved || Math.abs(my - press.y) > 8; } press.ly = my; return; } if (!held && open < 0 && Math.hypot(mx - press.x, my - press.y) > 6) { held = press.c; held.e.classList.add('held'); } if (held) { const S = slots(), a = order.indexOf(held.i), b = S.findIndex(r => { let [x, y, w, h] = px(r); y -= sc; return mx > x && mx < x + w && my > y && my < y + h; }); if (b >= 0 && b !== a) [order[a], order[b]] = [order[b], order[a]]; } });
+addEventListener('pointerup', e => { mark(); if (held) { held.e.classList.remove('held'); } else if (press) { const d = press.y - e.clientY; if (e.pointerType === 'touch' && open < 0 && press.moved) ; else if (e.pointerType === 'touch' && Math.abs(d) > 40) step(Math.sign(d)); else if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < 8) show_(press.c.i === open ? -1 : press.c.i); } press = held = null; if (e.pointerType === 'touch') mx = -1e4; });
+addEventListener('pointercancel', () => { held?.e.classList.remove('held'); press = held = null; }); document.addEventListener('pointerleave', () => mx = -1e4);
+let wheel = 0, quiet = 0; addEventListener('wheel', e => { if (e.ctrlKey) return; e.preventDefault(); mark(); const t = performance.now(); if (t - quiet < 750) { if (open < 0) quiet = Math.max(quiet, t - 650); return; } if (open < 0) { roll(e.deltaY * (e.deltaMode ? 30 : 1)); return; } wheel += e.deltaY + e.deltaX; if (Math.abs(wheel) > 40) { step(Math.sign(wheel)); wheel = 0; quiet = t; } }, { passive: false });
+addEventListener('keydown', e => { if (e.metaKey || e.ctrlKey || e.altKey) return; if (['ArrowRight', 'ArrowDown', 'PageDown'].includes(e.key)) step(1); else if (['ArrowLeft', 'ArrowUp', 'PageUp'].includes(e.key)) step(-1); else if (e.key === 'Escape') show_(-1); else return; mark(); });
+// Enter, Space and screen readers press the button itself; the pointer is handled above.
+for (const c of CARDS) c.hit.addEventListener('click', e => { if (e.detail) return; mark(); show_(c.i === open ? -1 : c.i); });
+
+addEventListener('focusout', () => { ringed = null; show(ring, 0); });
+addEventListener('focusin', e => { mark(); const c = CARDS.find(c => c.hit === e.target); if (c && c.hit.matches(':focus-visible')) { ringed = c; show(ring, 1); } if (!c || open >= 0 || (c.y >= 0 && c.y + c.h <= H)) return; const [, y, , h] = px(slots()[order.indexOf(c.i)]); glide = clamp(y + h / 2 - H / 2, 0, far()); });
+
+// ---- Drawing a pane. Nothing here changes a size, so the browser never lays out or repaints while things move:
+// a pane and its recording are sheets as big as the window that are moved, scaled and clipped.
+const clip = (w, h, r) => `inset(0 ${W - w}px ${H - h}px 0 round ${r}px)`;
+const paint = c => {
+  const o = c.o, strip = c.h < H * .21, wide = c.w > c.h * 1.12; c.e.style.clipPath = clip(c.w, c.h, 16);
+  if (!c.media) show(c.faceEl, 1 - seg(o, 0, .45)); show(c.more, seg(o, .5, .95)); if (c.sky) c.sky.style.transform = `scale(${c.w / W},${c.h / H})`;
+  if (c.fit) { const hero = (c.i === 0 || c.i === 10) && !strip, pad = Math.min(c.w, c.h) * .065 + 7, foot = c.small && !strip ? 32 : 0, aw = hero && wide ? c.w * .53 - pad : c.w - pad * 2, ah = hero ? (wide ? c.h - pad * 2 - 72 : c.h * .42) : c.h - pad * 2 - foot, z = Math.min(aw / c.fw, ah / c.fh); put(c.fit, pad - 5 * z, pad - 4 * z, z);
+    if (c.small) { show(c.small, strip ? 0 : 1); put(c.small, 20, c.h - 36); } if (c.media) { const k = clamp((H * .22 - c.h) / (H * .04)) * (1 - o); show(c.fit, k); show(c.film, 1 - k); } }
+  if (c.i === 8 || c.i === 9) { const bg = o < .01 && c.h > H * .2 ? '#fff' : c.bg; if (bg !== c.was) c.e.style.background = c.was = bg; }
+  if (c.marks) { const pad = c.w * .07, w = c.w - 2 * pad, h = c.h - 2 * pad, a = w * .15, b = Math.min(a, h * .38), gap = h * .12; c.marks.forEach((m, n) => { const z = Math.min(a / 100, b / (100 / m.ratio)); put(m, c.w / 2 + (n % 4 - 1.5) * w * .24 - 50 * z, c.h / 2 + (n < 4 ? -1 : 1) * (b + gap) / 2 - 50 / m.ratio * z, z); }); }
+  if (c.media) { // the recording, filling its pane at rest and whole when it is open
+    const [cx, cy, cw, ch] = c.crop, r = room(c), vw = Math.max(c.w / cw, c.h / ch * c.ratio), vh = vw / c.ratio, k = smooth(o), fw = mix(c.w + 2, r.w, k), fh = mix(c.h + 2, r.h, k), iw = mix(vw, r.w / (1 - (c.zoom || 0)), k), ix = mix(-cx * vw - (c.left ? 0 : (vw * cw - c.w) / 2), -(c.zoom || 0) * iw, k), iy = mix(-cy * vh - Math.max(0, vh * ch - c.h) * .3, 0, k);
+    put(c.film, mix(-1, r.x - c.x, k), mix(-1, r.y - c.y, k)); c.film.style.clipPath = clip(fw, fh, 12 * k); put(c.media, ix, iy, iw / 1280); }
+  if (c.phone) { const r = room(c.full), z = r.w / 434; put(c.film, r.x - c.full.x - 8 * z, r.y - c.full.y - 8 * z + (1 - smooth(o)) * 80); } };
+// The words of an open pane, put where they belong in it once for each size of window.
+const write = c => {
+  const [x, y, w, h] = px([0, 0, 1, CUT()]), f = c.full = { ...c, x, y, w, h, o: 1 }, r = room(f), z = tight ? Math.min(w * .135, 64) : Math.min(w * (c.size || (c.i === 3 || c.i === 2 ? .068 : .074)), h * .16), fs = tight ? 17 : Math.max(18, Math.min(24, w * .0165)), tall = z * 1.84 + (tight ? 14 : 22) + fs * 2.56 + 22 + 48, top = c.i === 0 || c.i === 10 ? h - r.pad - tall - (tight && c.i === 10 ? 68 : 0) : c.i === 1 && !tight ? (h - tall) / 2 : r.pad; c.get = [r.pad, top + tall - 48];
+  c.head.style.cssText = `left:${r.pad}px;top:${top}px;font-size:${z}px`; c.p.style.cssText = `left:${r.pad + 2}px;top:${top + z * 1.84 + (tight ? 14 : 22)}px;font-size:${fs}px;width:${tight ? w - 2 * r.pad : Math.min(w * .3, 400)}px`;
+  if (c.extra) { const [a, b, u] = c.view, iw = r.w / u; put(c.film, r.x - x, r.y - y); c.film.style.width = r.w + 'px'; c.film.style.height = r.h + 'px'; c.film.style.borderRadius = '14px'; c.v.style.width = iw + 'px'; put(c.v, -a * iw, -b * iw / 1.6); }
+  if (c.phone) { c.film.style.width = 450 * r.w / 434 + 'px'; c.film.style.height = 922 * r.w / 434 + 'px'; }
+  if (c.i === 10) return;
+  c.t.forEach((t, n) => { const size = v => { t.style.fontSize = v + 'px'; };
+    if (c.i === 7) { size(tight ? 14 : 19); if (n < 7) put(t, r.x - x, dayY(f, n) - y - (tight ? 9 : 12)); else put(t, mix(dayX(f), x + w - (tight ? 22 : w * .045), 9 / 24) - x - t.offsetWidth / 2, dayY(f, 0) - y - (dayY(f, 1) - dayY(f, 0)) * .74 - (tight ? 24 : 32)); }
+    else if (c.i === 8) size(tight ? 13 : 16); else if (c.i === 0) size(17);
+    else if (c.i === 2) { size(tight ? 15 : 19); put(t, barX(f) - x, barY(f, n) - y - (tight ? 9 : h * .034) - (tight ? 26 : 36)); }
+    else { const z = tight ? 22 : Math.min(h * .075, w * .038); size(z); put(t, rowX(f) - x, rowY(f, n) - y - z * .6); } }); };
+// Labels that hold on to a strand.
+const follow = c => c.t.forEach((t, n) => {
+  if (c.i === 8) { const [at, strand] = (tight ? [[.02, 0], [.55, 5], [.59, 6]] : [[.028, 0], [.5, 5], [.5, 6]])[n], e = pts[strand], j = Math.round(at * M); put(t, e[j * 2] - c.x, e[j * 2 + 1] - c.y - (n === 2 ? -8 : tight ? 22 : 28)); show(t, seg(go, .85, 1)); }
+  else { put(t, pts[n][M * 2] - c.x + 12, pts[n][M * 2 + 1] - c.y - 10); show(t, tight ? 0 : seg(go, .85, 1)); } });
+
+const B = { x: 0, y: 0, k: 0 };
+const draw = dt => {
+  if (open < 0) { if (fling && !press) { sc = clamp(sc + fling * dt, 0, far()); fling *= Math.exp(-dt * 3); if (Math.abs(fling) < 8) fling = 0; } if (glide >= 0) { sc = mix(sc, glide, still ? 1 : 1 - Math.exp(-dt * 6)); if (Math.abs(sc - glide) < .5) glide = -1; }
+    const d = sc - was; was = sc; if (d) { for (const c of CARDS) if (c !== held) c.y -= d; B.y -= d; for (const S of START) for (let i = 1; i < S.length; i += 2) S[i] -= d; for (const p of pts) for (let i = 1; i < p.length; i += 2) p[i] -= d; }
+    const h = sc > far() * (home ? .42 : .58) ? 10 : 0; if (h !== home) { home = h; send(h); } }
+  for (const c of CARDS) {
+    let [x, y, w, h] = place(c); if (c === held) { x = mx - press.gx * c.w; y = my - press.gy * c.h; } const stiff = c === held ? 900 : 220, damp = c === held ? 56 : 28;
+    if (still || !c.w) Object.assign(c, { x, y, w, h }); else for (let s = 0; s < 2; s++) for (const [k, v, t] of [['x', 'vx', x], ['y', 'vy', y], ['w', 'vw', w], ['h', 'vh', h]]) { c[v] += ((t - c[k]) * stiff - c[v] * damp) * dt / 2; c[k] += c[v] * dt / 2; }
+    // A pane that has all but arrived has arrived: from then on it costs nothing.
+    if (Math.abs(x - c.x) + Math.abs(y - c.y) + Math.abs(w - c.w) + Math.abs(h - c.h) < .05 && Math.abs(c.vx) + Math.abs(c.vy) + Math.abs(c.vw) + Math.abs(c.vh) < 1) Object.assign(c, { x, y, w, h, vx: 0, vy: 0, vw: 0, vh: 0 });
+    c.o = c.i === open ? Math.max(c.o, 0) + (1 - c.o) * (1 - Math.exp(-dt * 7)) : c.o * Math.exp(-dt * 9); if (still) c.o = c.i === open ? 1 : 0; if (c.o < .002) c.o = 0; if (c.o > .998) c.o = 1;
+    c.up = mix(c.up, c === held ? 1 : 0, 1 - Math.exp(-dt * 14)); if (c.up < .002) c.up = 0;
+    if (c.v) { const on = !still && c.y < H && c.y + c.h > 0 && (c.i === open || (!c.extra && c.h >= H * .18)); if (on && c.v.paused) c.v.play().catch(() => {}); else if (!on && !c.v.paused) c.v.pause(); }
+    if (c.o && c.follow) follow(c);
+    const sized = c.w !== c.dw || c.h !== c.dh || c.o !== c.do; if (!sized && c.x === c.dx && c.y === c.dy && c.up === c.dup) continue;
+    const st = c.e.style; st.transform = `translate3d(${c.x + c.w * c.up * .015}px,${c.y + c.h * c.up * .015}px,0) scale(${1 - c.up * .03})`; const z = c.i === open ? 5 : c.up > .05 ? 7 : c.o > .05 ? 4 : 1; if (z !== c.z) st.zIndex = c.z = z;
+    if (sized) paint(c); Object.assign(c, { dx: c.x, dy: c.y, dw: c.w, dh: c.h, do: c.o, dup: c.up });
   }
-  v *= smoothstep(0., 90., p.y);
-  float o = 999.; for (int i = 0; i < 3; i++) o = min(o, length(max(max(words[i].xy - p, p - words[i].zw), 0.)));
-  v *= 1. - hush * (1. - smoothstep(6., 80., o));
-  gl_FragColor = vec4(c, sqrt(clamp(v, 0., 1.)));
-}`;
-const DOTS = `precision highp float;
-uniform vec2 size, grid; uniform float dpr, cell, light; uniform sampler2D land, actors;
-void main() {
-  vec2 px = vec2(gl_FragCoord.x, size.y * dpr - gl_FragCoord.y) / dpr, id = floor(px / cell);
-  vec4 dot = texture2D(land, (id + .5) / grid), who = texture2D(actors, (id + .5) / grid);
-  if (who.a > .75) dot = who; else if (who.a > .25) dot.a = 0.;
-  float r = cell * .47 * dot.a, a = 1. - smoothstep(r - .5 / dpr, r + .5 / dpr, length(px - (id + .5) * cell));
-  a *= smoothstep(0., .3, dot.a) * mix(1., .92, light);
-  gl_FragColor = vec4(dot.rgb * a, a);
-}`;
-const ridge = x => -520 - 120 * Math.sin(x * .0016 + .9) - 46 * Math.sin(x * .0047 + 2);
-// gold, rose, plum, blue, the sun's height (share of the view), its size, how much night
-const HOURS = {
-  dark: [
-    { gold: [.98, .80, .66], rose: [.87, .56, .55], plum: [.50, .41, .60], blue: [.55, .65, .84], y: 44, R: 62, night: 0 },
-    { gold: [1, .95, .80], rose: [.56, .72, .86], plum: [.34, .50, .70], blue: [.55, .65, .84], y: 230, R: 44, night: 0 },
-    { gold: [1, .62, .40], rose: [.90, .42, .42], plum: [.46, .30, .56], blue: [.55, .65, .84], y: -18, R: 84, night: .1 },
-    { gold: [.85, .88, 1], rose: [.46, .50, .74], plum: [.30, .32, .56], blue: [.45, .55, .84], y: 300, R: 28, night: 1 },
-  ],
-  light: [
-    { gold: [.95, .52, .28], rose: [.86, .42, .45], plum: [.55, .45, .70], blue: [.42, .52, .78], y: 44, R: 62, night: 0 },
-    { gold: [.96, .66, .20], rose: [.34, .58, .84], plum: [.40, .56, .80], blue: [.42, .52, .78], y: 230, R: 44, night: 0 },
-    { gold: [.96, .44, .16], rose: [.84, .30, .38], plum: [.50, .34, .64], blue: [.42, .52, .78], y: -18, R: 84, night: .1 },
-    { gold: [.36, .40, .72], rose: [.40, .42, .72], plum: [.36, .36, .66], blue: [.34, .42, .74], y: 300, R: 28, night: .85 },
-  ],
+  const lit = held || CARDS.find(c => c.up); if (lit) { shade.style.width = lit.w + 'px'; shade.style.height = lit.h + 'px'; put(shade, lit.x, lit.y); } if (lit || shade.on) show(shade, lit ? lit.up : 0); shade.on = lit;
+  if (ringed) { ring.style.width = ringed.w + 'px'; ring.style.height = ringed.h + 'px'; put(ring, ringed.x, ringed.y); }
+  // The one button: under the words of whichever pane is speaking.
+  const c = CARDS[open < 0 ? home : open], hp = Math.min(c.w, c.h) * .065 + 8, spot = open >= 0 ? c.get || [room(c).pad, c.h * .4] : [hp, c.w > c.h * 1.12 ? c.h - 48 - hp : hp + c.h * .42 + 14], k = B.k && !still ? 1 - Math.exp(-dt * 13) : 1; B.k = 1; B.x = mix(B.x, c.x + spot[0], k); B.y = mix(B.y, c.y + spot[1], k); put(get, B.x, B.y); get.style.background = c.dark ? '#0a0a0a' : '#fff'; get.style.color = c.dark ? '#fff' : '#0a0a0a';
+  for (const d of CARDS) { const on = d === c && (open < 0 || go > .35) && !(open === 10 && !tight); d.n = still ? +on : clamp(d.n + (on ? dt * 5 : -dt * 9)); if (d.note && (d.n || d.shown)) { put(d.note, B.x + GETW + 20, B.y + 4); show(d.note, d.n); } d.shown = d.n; }
+  const z = CARDS[10], zo = open === 10 ? seg(go, .8, 1) * seg(z.o, .8, 1) : 0; if (zo || z.out) { let x = z.x + 24; z.t.forEach((t, n) => { if (tight) { const ok = n > 0 && n < 6 && n !== 4; put(t, x - 8, z.y + z.h - 78); show(t, ok ? zo : 0); if (ok) x += t.offsetWidth; } else { put(t, pts[n][M * 2] + 6, pts[n][M * 2 + 1] - 20); show(t, zo); } }); put(legal, tight ? z.x + 14 : B.x + GETW + 20, tight ? z.y + z.h - 42 : B.y + 4); show(legal, zo); } z.out = zo;
+  ribbon(dt);
 };
-const lerp = (a, b, t) => Array.isArray(a) ? a.map((v, i) => v + (b[i] - v) * t) : a + (b - a) * t;
-class World {
-  constructor(canvas) {
-    const gl = this.gl = canvas.getContext('webgl', { alpha: true, antialias: false, powerPreference: 'low-power' }); this.canvas = canvas; this.ok = !!gl; if (!gl) return;
-    const build = source => { const program = gl.createProgram();
-      for (const [type, code] of [[gl.VERTEX_SHADER, 'attribute vec2 p; void main() { gl_Position = vec4(p, 0, 1); }'], [gl.FRAGMENT_SHADER, source]]) { const s = gl.createShader(type); gl.shaderSource(s, code); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s)); gl.attachShader(program, s); }
-      gl.bindAttribLocation(program, 0, 'p'); gl.linkProgram(program); const at = {};
-      return { use: () => gl.useProgram(program), set: values => { for (const [n, v] of Object.entries(values)) { at[n] ??= gl.getUniformLocation(program, n); const a = [v].flat(); if (a.length > 4) gl.uniform4fv(at[n], a); else gl[`uniform${a.length}f`](at[n], ...a); } }, int: (n, v) => gl.uniform1i(gl.getUniformLocation(program, n), v) }; };
-    this.land = build(LAND); this.dots = build(DOTS);
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    const tex = unit => { const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t); for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v); return t; };
-    this.back = tex(0); tex(1); this.target = gl.createFramebuffer(); this.dots.use(); this.dots.int('land', 0); this.dots.int('actors', 1); this.size();
-  }
-  size() { const gl = this.gl, b = this.canvas.getBoundingClientRect(), dpr = Math.min(devicePixelRatio || 1, 2); this.w = b.width; this.h = b.height; this.dpr = dpr; this.cell = b.width < 700 ? 4 : 5; this.canvas.width = Math.round(b.width * dpr); this.canvas.height = Math.round(b.height * dpr);
-    this.cols = Math.ceil(this.w / this.cell); this.rows = Math.ceil(this.h / this.cell); this.cells = new Uint8Array(this.cols * this.rows * 4);
-    for (const u of [1, 0]) { gl.activeTexture(gl.TEXTURE0 + u); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.cols, this.rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, null); }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.target); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.back, 0); }
-  clear() { this.cells.fill(0); }
-  // art at a place in the view, standing on its bottom row. Letters other than # come from colours.
-  put(art, x, y, colour, flip = false, colours = {}, keep = () => true) {
-    const high = art.length, wide = art[0].length, left = Math.round(x / this.cell - wide / 2), bottom = Math.round(y / this.cell) - 1, on = [], { cols, rows, cells } = this;
-    for (let j = 0; j < high; j++) for (let i = 0; i < wide; i++) { const m = art[j][flip ? wide - 1 - i : i]; if (m !== '.' && keep(i, j)) on.push([left + i, bottom - high + 1 + j, m === '#' ? colour : colours[m] ?? colour]); }
-    const at = (a, b) => a < 0 || b < 0 || a >= cols || b >= rows ? -1 : (b * cols + a) * 4;
-    for (const [a, b] of on) for (let dy = -1; dy < 2; dy++) for (let dx = -1; dx < 2; dx++) { const i = at(a + dx, b + dy); if (i >= 0 && cells[i + 3] < 200) cells[i + 3] = 128; }
-    for (const [a, b, c] of on) { const i = at(a, b); if (i >= 0) { cells.set(c, i); cells[i + 3] = 255; } }
-  }
-  see(x, y) { const c = this.cam; return [(x - c.x) * c.z + this.w / 2, (y - c.y) * c.z + this.h / 2]; }
-  draw({ cam, hour, time, light, words, hush = 1, sunx = .93 }) {
-    const gl = this.gl, set = HOURS[light ? 'light' : 'dark'], k = Math.min(2.9999, Math.max(0, hour)), a = set[Math.floor(k)], b = set[Math.floor(k) + 1], t = k % 1, m = n => lerp(a[n], b[n], t);
-    gl.activeTexture(gl.TEXTURE1); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.cols, this.rows, gl.RGBA, gl.UNSIGNED_BYTE, this.cells);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.target); gl.viewport(0, 0, this.cols, this.rows);
-    this.land.use(); this.land.set({ size: [this.w, this.h], cam: [cam.x, cam.y], zoom: cam.z, cell: this.cell, time, light: light ? 1 : 0, night: m('night'), gold: m('gold'), rose: m('rose'), plum: m('plum'), blue: m('blue'), hush, sun: [sunx, m('y')], R: m('R') * (this.w < 700 ? .6 : 1), words });
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    this.dots.use(); this.dots.set({ size: [this.w, this.h], grid: [this.cols, this.rows], dpr: this.dpr, cell: this.cell, light: light ? 1 : 0 }); gl.drawArrays(gl.TRIANGLES, 0, 3);
-  }
-}
-
-// ── The walk ──
-const $ = (s, root = document) => root.querySelector(s), $$ = (s, root = document) => [...root.querySelectorAll(s)];
-const pale = matchMedia('(prefers-color-scheme: light)'), slim = matchMedia('(max-width: 900px)'), film = $('.film'), view = $('.view'), button = $('.pause');
-const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v)), ease = t => t * t * t * (10 + t * (6 * t - 15));
-const HOUR = { intro: 0, pages: .3, model: .9, line: 1.3, panes: 1.95, family: 2.45, phone: 3, home: 3 };
-
-class Walk {
-  constructor() {
-    this.world = new World($('.land', view));
-    this.stops = $$('.stop', view).map(el => ({ el, name: el.dataset.stop, win: $('.win', el), words: $('.words', el), built: 0 }));
-    // The opening looks at the same window the first take plays in.
-    this.stops[0].of = this.stops[1]; this.p = 0; this.time = 40; this.beat = 0; this.paused = false;
-    this.crew = []; this.size(); this.p = this.target();
-    addEventListener('scroll', () => this.wake(), { passive: true });
-    addEventListener('resize', () => { this.size(); this.wake(); });
-    document.addEventListener('visibilitychange', () => document.hidden ? this.play(null) : this.wake());
-    pale.addEventListener('change', () => { for (const s of this.stops) { s.video?.remove(); s.video = null; } this.now = null; this.wake(); });
-    new IntersectionObserver(([e]) => { this.seen = e.isIntersecting; document.body.classList.toggle('walking', this.seen); if (this.seen) this.wake(); else this.play(null); }, { rootMargin: '-64px 0px 0px' }).observe(view);
-    // Something inside a stop was reached with the keyboard: go there.
-    view.addEventListener('focusin', e => { const i = this.stops.findIndex(s => s.el.contains(e.target)); if (i >= 0 && Math.round(this.target()) !== i) scrollTo({ top: film.offsetTop + this.stops[i].at }); });
-    button.hidden = false; button.addEventListener('click', () => { this.paused = !this.paused; button.setAttribute('aria-pressed', this.paused); button.setAttribute('aria-label', this.paused ? 'Play' : 'Pause'); this.now = null; this.wake(); });
-  }
-  // Where the camera stands at each stop, so that the words and the window both have their place.
-  size() {
-    const vw = view.clientWidth, vh = view.clientHeight, small = slim.matches, edge = Math.max(small ? 20 : 32, (vw - 1200) / 2), head = small ? 56 : 64; let x = 0;
-    this.vw = vw; this.vh = vh; this.small = small;
-    for (const s of this.stops) {
-      if (s.name === 'intro') continue;
-      const wide = s.win?.classList.contains('wide') && !small; s.w = s.name === 'home' ? 420 : s.name === 'phone' ? 300 : wide ? 1120 : 440; s.h = s.name === 'phone' ? 634 : wide ? 700 : 600;
-      s.x = x + s.w / 2; x += s.w + (small ? 260 : s.name === 'family' ? 760 : 560); if (s.win) { s.win.style.width = `${s.w}px`; s.win.style.height = `${s.h}px`; }
-    }
-    const roof = small ? 58 : 84;
-    for (const s of this.stops) {
-      const on = s.of ?? s, box = s.words; box.style.top = ''; box.style.translate = 'none'; const high = box.offsetHeight, wide = on.w > 1000; let z, top, at = vw / 2;
-      if (s.name === 'home') { z = small ? .36 : Math.min(.5, vw / 3300); top = vh * .66; at = vw * (small ? .62 : .8); }
-      else if (small || wide) { top = box.offsetTop + high + roof - (s.name === 'phone' && !small ? 40 : 0); z = Math.min(1.1, (vh - top - (small ? 14 : 24)) / on.h, (vw - (small ? 28 : edge * 2)) / on.w); if (small && s.name === 'intro') z = Math.min(1.1, (vw - 28) / on.w); if (!small) at = edge + on.w * z / 2; }
-      else { z = Math.min(1.15, (vh - head - roof - 28) / on.h); at = vw - edge - Math.max(on.w * z / 2 + 40, 360); top = (vh + head + roof - on.h * z) / 2 - 8; box.style.top = `${(vh + head - high) / 2}px`; }
-      s.cam = { z, x: on.x - (at - vw / 2) / z, y: (s.name === 'home' ? -520 : -on.h) - (top - vh / 2) / z }; s.top = top;
-      // Where the dog is walked to: beside the window if there is room, or else on its roof.
-      const gap = vw - at - on.w * z / 2;
-      s.walker = s.name === 'home' ? on.x + (small ? -30 : -60) / z : s.name === 'phone' && small ? on.x + 34 / z : on.x + on.w / 2 + (gap > 190 ? Math.min(gap * .6, 260) : s.name === 'phone' ? -on.w * z - 120 : -44) / z;
-      const v = view.getBoundingClientRect(), over = [...box.children].filter(e => e.offsetWidth).slice(0, 3).map(e => { const r = e.getBoundingClientRect(); return [r.left - v.left - 10, r.top - v.top - 4, r.right - v.left + 10, r.bottom - v.top + 4]; });
-      while (over.length < 3) over.push(over[0]); s.clear = over.flat(); if (s.name === 'intro' && this.p === undefined) this.p = 0;
-    }
-    // One screen and a bit of scrolling from stop to stop; the opening and the first take share a window, so less.
-    let at = 0; this.stops.forEach((s, i) => { if (i) at += vh * (i === 1 ? .75 : small ? 1.05 : 1.25); s.at = Math.round(at); });
-    film.style.height = `${at + vh}px`; $$('.mark', film).forEach((m, i) => { m.style.top = `${this.stops[i].at}px`; });
-    if (this.world.ok) this.world.size();
-  }
-  target() { const y = scrollY - film.offsetTop, s = this.stops; let i = 0; while (i < s.length - 2 && y >= s[i + 1].at) i++; return i + clamp((y - s[i].at) / (s[i + 1].at - s[i].at)); }
-  wake() { if (!this.frame && !document.hidden && this.seen !== false) this.frame = requestAnimationFrame(now => this.tick(now)); }
-  tick(now) {
-    this.frame = 0; if (this.seen === false) return; const dt = Math.min(64, now - (this.last ?? now)), to = this.target(), off = to - this.p; this.last = now;
-    // The camera follows the wheel with a little weight, so a notch is a glide and not a jump.
-    this.p = Math.abs(off) < .0004 ? to : to - off * Math.exp(-dt / 70);
-    const still = this.p === to;
-    if (!this.paused) this.time += dt / 1000;
-    if (now - (this.stepped ?? 0) > 98 && !this.paused) { this.stepped = now; this.beat++; }
-    if (!still || now - (this.drawn ?? 0) > 48) { this.drawn = now; this.draw(); }
-    // Once home, whatever is still being built gets finished.
-    if (this.p > this.stops.length - 1.4) for (const s of this.stops) s.built = Math.min(1, s.built + dt / 2200);
-    this.act(); if (!this.paused || !still) this.wake();
-  }
-  // The one window that is being looked at plays, from its beginning; the next one is fetched.
-  act() {
-    const i = Math.round(this.p), s = this.stops[i]; if (this.now === s) return; this.now = s;
-    const on = s.of ?? s; this.load(on); if (this.ready) this.load(this.stops[i + 1]); this.play(on);
-  }
-  load(s) {
-    if (!s?.el.dataset.clip || s.video) return;
-    const v = s.video = document.createElement('video'); v.muted = v.loop = v.playsInline = true; v.preload = 'auto'; v.tabIndex = -1; v.setAttribute('aria-hidden', 'true');
-    v.src = `/assets/clips/${s.el.dataset.clip}-${pale.matches ? 'light' : 'dark'}-${s.w > 1000 ? 'wide' : 'narrow'}.mp4`;
-    v.addEventListener('playing', () => { if (!this.ready) { this.ready = true; this.load(this.stops[Math.round(this.p) + 1]); } }); v.addEventListener('timeupdate', () => { s.built = Math.max(s.built, v.duration ? v.currentTime / v.duration / .82 : 0); });
-    s.win.append(v);
-  }
-  play(one) {
-    for (const s of this.stops) { const on = s === one && !this.paused; s.el.classList.toggle('on', on); if (s.video) on ? s.video.play().catch(() => {}) : s.video.pause(); }
-    if (!one) this.now = null;
-  }
-  // The way along the ridge, up over every roof on it.
-  path(x) { let y = ridge(x); for (const s of this.stops) if (s.win && (this.small || s.name !== 'phone')) { const d = Math.max(s.x - s.w / 2 - x, x - s.x - s.w / 2), t = clamp(1 - d / 40); y += (-s.h - y) * t * t * (3 - 2 * t); } return y; }
-  // While the pages turn the camera goes in to them, and it is back out in time for the answer.
-  close(cam) {
-    const s = this.stops[1], t = s.video?.currentTime ?? 0, k = this.small ? 0 : ease(clamp((t - 3.2) / 1.9)) * (1 - ease(clamp((t - 11.6) / 1.7))) * clamp(1 - Math.abs(this.p - 1) * 2.4);
-    if (!k) return; const z = Math.min(1.5, (this.vh - s.top - 20) / 490), x = 678 + s.x - s.w / 2, from = cam.z, left = (s.x - s.w / 2 - cam.x) * from;
-    cam.z = from * (z / from) ** k; cam.x = s.x - s.w / 2 - (left + (-678 * z - left) * k) / cam.z; cam.y = -s.h - (s.top - this.vh / 2) / cam.z;
-  }
-  draw() {
-    const { stops, world, vw, vh, p } = this, i = Math.min(stops.length - 2, Math.floor(p)), k = ease(clamp((p - i - .1) / .8)), a = stops[i], b = stops[i + 1];
-    const A = a.cam, B = b.cam, far = Math.abs((b.of ?? b).x - (a.of ?? a).x), dip = far > 1 ? 1 - .42 * Math.sin(Math.PI * k) ** 1.5 : 1, mix = (u, v) => u + (v - u) * k, cam = { x: mix(A.x, B.x), y: mix(A.y, B.y), z: Math.exp(mix(Math.log(A.z), Math.log(B.z))) * dip };
-    this.close(cam); world.cam = cam; const light = pale.matches;
-    stops.forEach((s, j) => {
-      const seen = clamp(1 - Math.abs(p - j) * 4.2); s.words.style.opacity = seen; s.words.style.translate = `${(j - p) * 160}px 0`; s.words.classList.toggle('away', seen < .5);
-      if (!s.win) return; const [x, y] = [(s.x - s.w / 2 - cam.x) * cam.z + vw / 2, (-s.h - cam.y) * cam.z + vh / 2], off = x > vw || x + s.w * cam.z < 0; s.off = off;
-      s.win.style.transform = off ? 'translateX(-9999px)' : `translate(${x}px, ${y}px) scale(${cam.z})`;
-      if (off && s.video && s.video.currentTime && s !== this.now) s.video.currentTime = 0;
-    });
-    if (!world.ok) return;
-    world.clear(); const ink = light ? [18, 18, 20] : [255, 255, 255], night = clamp(mix(HOUR[a.name], HOUR[b.name]) - 1.9), glow = light ? [240, 150, 60] : [255, 214, 140];
-    const colours = { b: light ? [214, 108, 112] : [222, 148, 140], r: light ? [140, 112, 180] : [146, 122, 176] }, bodies = [light ? [214, 106, 70] : [232, 130, 96], light ? [58, 110, 220] : [122, 168, 255], ink], c = world.cell;
-    const house = (s, x, y, built) => { const n = Math.round(BRICKS.length * clamp(built)), set = new Set(BRICKS.slice(0, n).map(([u, v]) => v * 100 + u)); world.put(HOUSE, x, y, ink, false, { ...colours, w: built >= 1 && night > 0 ? glow : light ? [190, 180, 210] : [70, 62, 84] }, (u, v) => set.has(v * 100 + u)); };
-    for (const s of stops) {
-      if (!s.win || s.name === 'phone' || s.off) continue;
-      const [x, y] = world.see(s.x - s.w / 2, -s.h), w = s.w * cam.z, left = x + c * 13, pile = x + w * (w > 620 ? .62 : .48), door = left + c * 16, done = s.built >= 1;
-      house(s, left, y, s.built); if (w < c * 60) continue;
-      if (!done) for (const [dx, dy] of [[0, 0], [6, 0], [3, 4]]) world.put(BLOCK, pile + (9 + dx) * c, y - dy * c, ink, false, colours);
-      const run = Math.max(8, Math.round((pile - door) / c)); for (let n = 0; n < (w > 620 ? 2 : 1); n++) {
-        const u = done ? run * (n ? .8 : .35) : (this.beat + n * run * .9) % (2 * run), back = u > run, at = door + (back ? 2 * run - u : u) * c; // out to the pile, and back with a brick
-        world.put(AGENT[done ? 0 : this.beat & 1], at, y, bodies[n], back); if (back) world.put(BLOCK, at, y - 6 * c, ink, false, colours);
-      }
-    }
-    const home = stops.at(-1), hx = home.x + 70 / home.cam.z; { const [x, y] = world.see(hx, ridge(hx)); house(home, x, y + 10, 1); }
-    const x = mix(a.walker, b.walker), step = Math.floor(x * cam.z / 9), moving = p !== this.target(), [sx, sy] = world.see(x, this.path(x)), dog = x - 15 * c / cam.z, dy = world.see(dog, this.path(dog))[1], pace = ((Math.floor(x / 22) % 4) + 4) % 4;
-    world.put(moving ? WALK[pace] : WALK[2], sx, sy, ink); world.put(moving ? TROT[pace & 1] : DOG[this.beat >> 2 & 1], sx - 15 * c, dy, ink);
-    const near = stops[Math.round(p)], hush = clamp(1 - Math.abs(p - Math.round(p)) * 4.2);
-    world.draw({ cam, hour: mix(HOUR[a.name], HOUR[b.name]), time: this.time, light, words: near.clear, hush });
-  }
-}
-// Without motion the page is the same stops one after another, each with a picture of its best moment
-// (home.css), and one still view of the walk behind the opening.
-function rest() {
-  const world = new World($('.land', view)); if (!world.ok) return; document.documentElement.classList.add('at-rest');
-  const words = $('.stop[data-stop="intro"] .words', view), draw = () => {
-    const low = view.clientWidth < 700 ? words.getBoundingClientRect().bottom - view.getBoundingClientRect().top + 130 : 380; world.canvas.style.height = `${low + 240}px`;
-    world.size(); const { w, h, cell: c } = world, light = pale.matches, ink = light ? [18, 18, 20] : [255, 255, 255], cam = world.cam = { x: 700, y: ridge(700 + w * .3) - (low - h / 2), z: 1 }, at = x => world.see(x, ridge(x));
-    const top = world.canvas.getBoundingClientRect(), clear = [...words.children].slice(0, 3).flatMap(e => { const r = document.createRange(); r.selectNodeContents(e); const b = r.getBoundingClientRect(); return [b.left - 10, b.top - top.top - 4, b.right + 10, b.bottom - top.top + 4]; });
-    const x = cam.x + w * .5 - Math.min(120, w * .2), [sx, sy] = at(x), dog = at(x - 15 * c); world.clear(); world.put(WALK[2], sx, sy, ink); world.put(DOG[1], dog[0], dog[1], ink);
-    world.draw({ cam, hour: 0, time: 40, light, words: clear });
-  };
-  draw(); addEventListener('resize', draw); pale.addEventListener('change', draw);
-}
-if (matchMedia('(prefers-reduced-motion: no-preference)').matches) window.walk = new Walk(); else rest();
+let GETW = 0; new ResizeObserver(() => { GETW = get.offsetWidth; }).observe(get);
+const size = () => { GETW = get.offsetWidth; W = innerWidth; H = innerHeight; tight = W < 760 || W < H * .95; document.documentElement.classList.toggle('tight', tight); sc = was = clamp(sc, 0, far()); G = tight ? 6 : 10; D = Math.min(2, devicePixelRatio); canvas.width = W * D; canvas.height = H * D; canvas.style.width = W + 'px'; canvas.style.height = H + 'px'; CARDS.forEach(c => { const [x, y, w, h] = place(c); Object.assign(c, { x, y, w, h, vx: 0, vy: 0, vw: 0, vh: 0, dw: 0 }); for (const e of [c.e, c.media && c.film]) if (e) { e.style.width = W + 'px'; e.style.height = H + 'px'; } write(c); }); B.k = 0; };
+addEventListener('resize', size); size(); document.documentElement.classList.add('ready'); next = 4.5; if (!still) CARDS[1].v.currentTime = 5.5;
+// scripts/share.mjs stops the clock and films the page a frame at a time.
+window.wall = { CARDS, draw: dt => { now += dt; draw(dt); }, show: show_, stop: () => { auto = false; stopped = true; now = 0; }, get open() { return open; }, get order() { return order; }, get scroll() { return sc; }, far, get home() { return home; } };
+let stopped = false; requestAnimationFrame(function tick(t) { const dt = Math.min(.034, (t - last) / 1000 || 0); last = t; now += dt; draw(dt); if (stopped) return; if (auto && now > next && now - touched > 14 && !document.hidden) step(1); requestAnimationFrame(tick); });

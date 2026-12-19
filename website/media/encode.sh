@@ -21,26 +21,16 @@ clip() { # master, name, filter before anything else
   cwebp -quiet -q 82 -m 6 -sharp_yuv "/tmp/$2-still.png" -o "$clips/$2-still.webp"; rm "/tmp/$2-still.png"
 }
 picture() { # theme
-  local png="$from/stills/window-still-$1-wide.png" w
-  for w in 1120 2240 2560; do cwebp -quiet -near_lossless 60 -z 9 -resize $w 0 "$png" -o "$app/changes-$1-$w.webp"; done
-  # A phone gets the diff itself, at a size it can read.
-  ffmpeg -v error -y -i "$png" -vf "crop=1044:1300:1516:0" "/tmp/changes-$1.png"
-  for w in 522 1044; do cwebp -quiet -near_lossless 60 -z 9 -resize $w 0 "/tmp/changes-$1.png" -o "$app/changes-phone-$1-$w.webp"; done
-  rm "/tmp/changes-$1.png"
+  cwebp -quiet -near_lossless 60 -z 9 -resize 2240 0 "$from/stills/window-still-$1-wide.png" -o "$app/changes-$1-2240.webp"
 }
 if [ "${1:-}" = -one ]; then
   id=$2; scene=${id%%-*}
   case $id in
     window-*) picture "$(cut -d- -f2 <<< "$id")";;
-    closing-*) clip "$from/masters/$id.mkv" "${id%-wide}-narrow" "crop=880:1200:0:0,";;
-    panes-*-wide) clip "$from/masters/$id.mkv" "$id" "" 29;; # everything in it moves
     *) clip "$from/masters/$id.mkv" "$id" "";;
   esac
   exit
 fi
-for theme in dark light; do
-  for id in pages-$theme-wide pages-$theme-narrow panes-$theme-wide panes-$theme-narrow family-$theme-wide family-$theme-narrow \
-    model-$theme-narrow line-$theme-narrow schedule-$theme-wide computer-$theme-wide closing-$theme-wide window-$theme-wide; do
-    case $id in ${1:-}*) echo "$id";; esac
-  done
+for id in pages-dark-wide family-dark-wide line-light-narrow schedule-light-wide computer-light-wide window-light-wide; do
+  case $id in ${1:-}*) echo "$id";; esac
 done | xargs -P 4 -L 1 "$here/encode.sh" -one

@@ -3,7 +3,7 @@
 #   media/record.sh build                      compiles the scenes beside a copy of diri-odin/src
 #   media/record.sh shoot <scene> <theme> <wide|narrow>    one scene, as a lossless master and its stills
 #   node media/checkout.mjs ../diri-odin/build/media/checkout    the web pages the "computer" scene goes through
-#   media/record.sh all                        every scene, three at a time (four minutes)
+#   media/record.sh all                        every scene the home page shows, three at a time
 # Everything but the finished files stays in diri-odin/build/media (not in git).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); odin=$(cd "$here/../../diri-odin" && pwd); out=$odin/build/media
@@ -43,11 +43,7 @@ shoot)
   rm -rf "$home"
   ;;
 all)
-  # A portrait clip stands beside its words; a phone gets one of those for every scene.
-  for theme in dark light; do
-    for scene in pages panes family window closing; do echo "$scene $theme wide"; done
-    for scene in pages panes family model line; do echo "$scene $theme narrow"; done
-    for scene in schedule computer; do echo "$scene $theme wide"; done
-  done | xargs -P 3 -L 1 "$here/record.sh" shoot
+  printf '%s\n' "pages dark wide" "family dark wide" "line light narrow" "schedule light wide" "computer light wide" "window light wide" |
+    xargs -P 3 -L 1 "$here/record.sh" shoot
   ;;
 esac

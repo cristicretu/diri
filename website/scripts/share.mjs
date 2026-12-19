@@ -1,4 +1,4 @@
-// Films the walk on the home page for people who get a link to diri.sh:
+// Films the home page for people who get a link to diri.sh:
 //   npm run og:home    assets/social-card.jpg, one frame of it
 //   npm run og:video   assets/share.mp4, a short loop, drawn frame by frame in headless Chrome
 //   node scripts/share.mjs --frames 0,3.2,4.8 --out dir    only some moments, as PNGs
@@ -8,7 +8,7 @@ import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
-import { dirname, extname, join, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inlineIcons } from './inline-icons.mjs';
 
@@ -19,19 +19,21 @@ const wait = ms => new Promise(done => setTimeout(done, ms));
 
 // The page with less on it: the words are read at a glance, at the size of a message.
 const dress = `<style>
-  html { overflow: hidden; scroll-snap-type: none !important; }
-  .site-header, .pause, .words p, .intro-actions { display: none !important; }
-  .motion .words { top: 40px !important; } .motion .stop:is([data-stop="line"], [data-stop="phone"]) .words { top: 240px !important; }
-  .home.home .film h1 { font-size: 69px; } .home .film h2 { font-size: 60px; }
-  .last { position: fixed; inset: 0; z-index: 9; width: 100%; opacity: 0; }
+  .js :is(.get, .note, .legal, .out, .more p, .small) { display: none !important; }
+  .last { position: fixed; inset: 0; z-index: 99; width: 100%; opacity: 0; }
 </style>`;
-// [second, stop] and, for the recordings, [stop, the second it starts at, the moment in the recording].
-const ROUTE = [[0, 0], [2.6, 0], [4.2, 1], [8.2, 1], [11.4, 4], [14.2, 4], [16.6, 6], [18.4, 6], [20.2, 7], [22.2, 7]], LONG = 22.6, CUTS = { 1: [0, 4.2], 2: [8.6, 2], 3: [9.2, 3], 4: [10, .4], 5: [14.4, 3] };
-const CARD = 1.9;
+// [second, pane], in the order of index.html; -1 is the wall.
+const ROUTE = [[2.4, 0], [4.9, 1], [8, 6], [10.8, 7], [13.6, 9], [16.6, 5], [19, -1]], LONG = 20.6, CARD = 1.2;
 
 const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.mp4': 'video/mp4' };
+// Winding a recording to a moment is slow when only its first frame is whole, so the page gets copies where every frame is.
+const copies = await mkdtemp(join(tmpdir(), 'diri-share-clips-')), page = await readFile(resolve(root, 'index.html'), 'utf8');
+await Promise.all([...page.matchAll(/src="\/(assets\/clips\/[^"]+\.mp4)"/g)].map(async ([, clip]) => {
+  const [code] = await once(spawn(ffmpeg, ['-v', 'error', '-y', '-i', resolve(root, clip), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '12', '-g', '1', '-movflags', '+faststart', join(copies, basename(clip))], { stdio: ['ignore', 'inherit', 'inherit'] }), 'exit');
+  if (code) throw new Error('ffmpeg failed');
+}));
 const server = http.createServer(async (req, res) => {
-  const path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname), file = resolve(root, '.' + path, path.endsWith('/') ? 'index.html' : ''), info = file.startsWith(root + sep) && await stat(file).catch(() => null), type = types[extname(file)] || 'application/octet-stream';
+  const path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname), clip = path.startsWith('/assets/clips/') && path.endsWith('.mp4'), file = clip ? join(copies, basename(path)) : resolve(root, '.' + path, path.endsWith('/') ? 'index.html' : ''), info = (clip || file.startsWith(root + sep)) && await stat(file).catch(() => null), type = types[extname(file)] || 'application/octet-stream';
   if (!info) { res.writeHead(404).end(); return; }
   if (/html|css$/.test(type)) { res.writeHead(200, { 'Content-Type': type }).end((await inlineIcons(await readFile(file, 'utf8'))).replace('</head>', `${dress}</head>`)); return; }
   const part = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? ''), start = part ? +part[1] : 0, end = part?.[2] ? +part[2] : info.size - 1;
@@ -39,22 +41,23 @@ const server = http.createServer(async (req, res) => {
 }).listen(0, '127.0.0.1');
 await once(server, 'listening');
 
-// The walk stops following the clock and the scroll, and goes where it is told.
+// The page stops following its own clock and is stepped a sixtieth of a second at a time, always from the start,
+// so every browser draws the same frame for the same moment. Its videos become numbers, and are wound to them before a picture.
 const setup = `(async () => {
-  const w = window.walk; w.wake = () => {}; w.seen = false; w.p = 0; w.size(); await document.fonts.ready;
-  for (const s of w.stops) { w.load(s); s.built = 0; } w.play(null);
-  const videos = w.stops.filter(s => s.video);
-  await Promise.all(videos.map(s => s.video.readyState > 3 || new Promise(done => s.video.addEventListener('canplaythrough', done, { once: true }))));
+  if (wall.open >= 0 || wall.scroll) throw new Error('The page had already moved'); wall.stop(); await document.fonts.ready;
+  const clips = wall.CARDS.filter(c => c.v).map(c => { const real = c.v; c.v = { paused: false, play: async () => {}, pause() {}, currentTime: c.i === 1 ? 5.5 : 2 }; real.pause(); real.preload = 'auto'; real.load(); return [c.v, real, c]; });
+  await Promise.all(clips.map(([, v]) => v.readyState > 3 || new Promise(done => v.addEventListener('canplaythrough', done, { once: true }))));
   await Promise.all([...document.images].map(i => { i.loading = 'eager'; return i.decode().catch(() => {}); }));
-  const phone = document.querySelectorAll('.phone :is(.one, .two, .tap)'), ROUTE = ${JSON.stringify(ROUTE)}, CUTS = ${JSON.stringify(CUTS)};
-  w.target = () => w.to;
+  wall.CARDS[0].beat = 1; let frame = 0; const route = ${JSON.stringify(ROUTE)}, hero = wall.CARDS[0], rest = [hero.w, hero.h];
   window.render = async t => {
-    const i = Math.max(0, ROUTE.findLastIndex(r => r[0] <= t)), a = ROUTE[i], b = ROUTE[i + 1] ?? a, k = b === a ? 0 : (t - a[0]) / (b[0] - a[0]);
-    // A stretch over several stops is one long glide.
-    const g = b[1] - a[1] > 1 ? (k * k * (3 - 2 * k)) : k; w.p = a[1] + (b[1] - a[1]) * g; w.to = a[1] === b[1] ? w.p : -1; w.time = 40 + t; w.beat = Math.floor(t * 10);
-    await Promise.all(videos.map((s, n) => { const [from, at] = CUTS[w.stops.indexOf(s)], to = Math.min(s.video.duration - .05, Math.max(at, at + t - from)); s.built = Math.max(to / s.video.duration / .82, t > 18.4 ? (t - 18.4) / 1.6 : 0); if (Math.abs(s.video.currentTime - to) < .004) return; return new Promise(done => { s.video.addEventListener('seeked', done, { once: true }); s.video.currentTime = to; }); }));
-    for (const el of phone) for (const m of el.getAnimations()) { m.pause(); m.currentTime = Math.max(0, t - 15.2) * 1000; }
-    w.draw(); const last = document.querySelector('.last'); if (last) last.style.opacity = Math.max(0, Math.min(1, (t - ${LONG - .5}) / .5));
+    for (; frame < Math.round(t * 60) || !frame; frame++) {
+      for (const [at, pane] of route) if (Math.round(at * 60) === frame) wall.show(pane);
+      for (const [clock] of clips) clock.currentTime += 1 / 60; wall.draw(1 / 60);
+    }
+    // Without its button the first pane has room for bigger words.
+    if (!hero.o && hero.w === rest[0] && hero.h === rest[1]) { const z = Math.min((hero.w * .53 - 20) / hero.fw, (hero.h - 64) / hero.fh); hero.fit.style.transform = 'translate(' + (34 - 5 * z) + 'px,' + (hero.h - hero.fh * z) / 2 + 'px) scale(' + z + ')'; }
+    await Promise.all(clips.filter(([, , c]) => c.y < innerHeight && c.y + c.h > 0 && (c.o || c.h > innerHeight * .17)).map(([clock, v]) => { const to = Math.round(clock.currentTime % (v.duration - .1) * 1000) / 1000; if (Math.abs(v.currentTime - to) < .004) return; return new Promise(done => { v.addEventListener('seeked', done, { once: true }); v.currentTime = to; }); }));
+    const last = document.querySelector('.last'); if (last) last.style.opacity = Math.max(0, Math.min(1, (t - ${LONG - .5}) / .5));
     await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
   };
   return true;
@@ -93,9 +96,9 @@ const open = async () => {
     };
     await send('Runtime.enable'); await send('Page.enable');
     await send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 630, deviceScaleFactor: 1, mobile: false });
-    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }, { name: 'prefers-reduced-motion', value: 'no-preference' }] });
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
     await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
-    for (let i = 0; !await ask('!!window.walk && document.readyState === "complete"').catch(() => false); i++) { if (i > 100) throw new Error('The page never became ready'); await wait(100); }
+    for (let i = 0; !await ask('!!window.wall').catch(() => false); i++) { if (i > 100) throw new Error('The page never became ready'); await wait(100); }
     await ask(setup);
     const picture = async () => Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64');
     if (!first) { await ask('render(0)'); first = (await picture()).toString('base64'); }
@@ -105,7 +108,7 @@ const open = async () => {
 };
 
 // Some Chrome builds end a headless run after half a minute. A frame depends on nothing but its time,
-// so a new browser carries on where the last one stopped.
+// so a new browser catches up and carries on.
 const camera = () => {
   let page = null;
   return { async draw(t) {
@@ -141,5 +144,5 @@ try {
     } finally { await rm(dir, { recursive: true, force: true }); }
   }
 } finally {
-  encoder?.kill(); await Promise.all(cameras.map(one => one.close())); server.close();
+  encoder?.kill(); await Promise.all(cameras.map(one => one.close())); server.close(); await rm(copies, { recursive: true, force: true });
 }
