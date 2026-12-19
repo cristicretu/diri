@@ -914,6 +914,7 @@ daemon_client_tag_agent :: proc(
 	attachments: []string = nil,
 	all_model_ids: []string = nil, // every tagged agent, in mention order (group_chat.odin)
 ) -> bool {
+	if len(parent_thread_id) == 0 do analytics_record_chat(target_model_id) // a new chat that opens with an @mention
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, "{\"op\":\"tag_agent\",\"parent_session_id\":")

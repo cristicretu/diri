@@ -228,6 +228,7 @@ send_instant_begin :: proc(c: ^Daemon_Client, group: int, model_id, prompt, cwd:
 	c.has_state = true
 	c.dirty_version += 1
 	c.roster_version += 1
+	analytics_record_chat(model_id) // here, not at the send: that one already has an id (analytics.odin)
 	if !defer_send do si_dispatch(c, pp)
 	return pp.id
 }
