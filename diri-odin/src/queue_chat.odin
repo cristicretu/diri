@@ -4,10 +4,10 @@ package diri
 // will go. An outline waits; filled goes next (followup_queue.odin has the rules).
 //
 //   click      opens it in place: the composer's box takes its spot (composer_go.odin)
-//   right-click  Edit, Remove
 //   drag       changes the order; let go above the working line and the agent reads it now
 //   "Steer"    one word for all of them. It rests beside the first and goes to the one pointed at; with
 //              Shift held on it, it means every one. "Send" while the agent is stopped.
+//   ×          beside the one pointed at: removes it
 
 import "core:fmt"
 import "core:hash"
@@ -20,6 +20,7 @@ QCHAT_PAD_Y    :: f32(9)
 QCHAT_LH       :: f32(20)
 QCHAT_WORD_PT  :: f32(13)
 QCHAT_WORD_GAP :: f32(12)
+QCHAT_X_W      :: f32(24) // the × and the space around it
 QCHAT_STEER_Y  :: f32(16) // this far above the first one counts as over the working line
 QCHAT_REST_SEC :: 0.26    // the word stays this long after the pointer leaves
 QCHAT_DUR      :: f32(0.2)
@@ -34,6 +35,8 @@ Composer_Followup_Hit :: struct {
 	row_count: int,
 	steer_r:   Rect, // the word
 	steer_idx: int,  // whose it is
+	x_r:       Rect, // the ×, only while one is pointed at
+	x_idx:     int,
 }
 
 @(private = "file")
@@ -63,9 +66,13 @@ Qc :: struct {
 	slid_n:   int,
 	clock:    f64,
 	// the word
-	on:       [64]u8, // the message it was last moved to
+	on:       [64]u8, // the message last pointed at
 	on_n:     int,
 	left_at:  f64,
+	removed:  bool, // just now, with the ×: what slides under the pointer waits for it to move
+	rest:     bool,
+	rest_x:   f32,
+	rest_y:   f32,
 	word:     [2]Spring, // how far it still is from its place
 	word_at:  [2]f32,
 	word_on:  bool,
@@ -99,10 +106,10 @@ qc_text :: proc(q: ^Queued_Message) -> string {
 	return privacy_mode_active() ? privacy_redact_text(body, context.temp_allocator) : body
 }
 
-// What the one word may become, so the messages never move for it.
+// What the one word may become and the ×, so the messages never move for it.
 @(private = "file")
 qc_word_room :: proc(loc: Locale) -> f32 {
-	return max(measure_text(tr(loc, .Queue_Steer_All), QCHAT_WORD_PT), measure_text(tr(loc, .Tip_Send), QCHAT_WORD_PT)) + QCHAT_WORD_GAP + 8
+	return max(measure_text(tr(loc, .Queue_Steer_All), QCHAT_WORD_PT), measure_text(tr(loc, .Tip_Send), QCHAT_WORD_PT)) + QCHAT_WORD_GAP + 8 + QCHAT_X_W
 }
 
 @(private = "file")
@@ -131,6 +138,7 @@ queue_chat_draw :: proc(
 	th: ^Theme, mx, my: f32, blocked: bool, hit: ^Composer_Followup_Hit, own := true,
 ) -> (h: f32, anim: bool) {
 	hit^ = {}
+	blocked := blocked
 	spare: Qc // a split's other chats are only shown
 	s := own ? &g_qc : &spare
 	tid := live != nil ? live.id : ""
@@ -140,6 +148,11 @@ queue_chat_draw :: proc(
 	}
 	n := live != nil ? len(live.queued) : 0
 	s.row_n, s.msg_n = 0, live != nil ? len(live.messages) : 0
+	if s.removed {
+		if !s.rest do s.rest, s.rest_x, s.rest_y = true, mx, my
+		if n > 0 && abs(mx - s.rest_x) + abs(my - s.rest_y) < 5 do blocked = true
+		else do s.removed, s.rest = false, false
+	}
 	if n == 0 {
 		s.slid_n, s.drag, s.press, s.word_on, s.all = 0, false, false, false, false
 		if own do qchat_watch_shift(false)
@@ -254,39 +267,53 @@ queue_chat_draw :: proc(
 		first = i
 		break
 	}
-	if held >= 0 || first < 0 {
-		s.word_on, s.all = false, false
+	if held >= 0 {
+		s.word_on, s.all, s.on_n = false, false, 0
 		if own do qchat_watch_shift(false)
-		return h, anim || held >= 0
+		return h, true
 	}
-	at_i := first
+	on_i := -1 // the one pointed at: it has the ×, and the word unless it goes next already
 	on_id := string(s.on[:s.on_n])
-	for &q, i in live.queued do if q.id == on_id && !q.steer && !items[i].edit do at_i = i
+	for &q, i in live.queued do if q.id == on_id && !items[i].edit do on_i = i
 	word_hov := false
-	{ // keep it while the pointer is on the word or crossing to it
+	if at_i := on_i >= 0 ? on_i : first; at_i >= 0 { // keep it while the pointer is on the word or crossing to it
 		br := Rect{x + w - items[at_i].bw, items[at_i].y, items[at_i].bw, items[at_i].bh}
 		zone := Rect{br.x - qc_word_room(loc) - 8, br.y, qc_word_room(loc) + 8, br.h}
 		word_hov = !blocked && rect_contains(zone, mx, my)
+		if word_hov do on_i = at_i
 	}
-	if over >= 0 && !live.queued[over].steer {
-		at_i, s.left_at = over, 0
-		s.on_n = copy(s.on[:], live.queued[over].id)
-	} else if word_hov {
+	if over >= 0 do on_i = over
+	if over >= 0 || word_hov {
 		s.left_at = 0
-	} else if s.on_n > 0 {
+		s.on_n = copy(s.on[:], live.queued[on_i].id)
+	} else if on_i < 0 {
+		s.on_n = 0
+	} else {
 		if s.left_at == 0 do s.left_at = g_app.elapsed_sec
 		if g_app.elapsed_sec - s.left_at >= QCHAT_REST_SEC || still {
-			s.on_n, at_i = 0, first
+			s.on_n, on_i = 0, -1
 		} else {
 			anim = true
 		}
 	}
+	row :: proc(s: ^Qc, it: ^Item, i: int, right: f32) -> Rect {
+		return {right - it.bw, it.y + (i < s.slid_n ? s.slides[i].sp.value : 0), it.bw, it.bh}
+	}
+	x_at: f32 // the ×'s right edge
+	if on_i >= 0 do x_at = row(s, &items[on_i], on_i, x + w).x - 4
+	if first < 0 {
+		s.word_on, s.all = false, false
+		if own do qchat_watch_shift(false)
+		qc_remove_draw(dl, hit, th, loc, on_i, on_i >= 0 ? row(s, &items[on_i], on_i, x + w) : {}, x_at, 0, mx, my, blocked)
+		return
+	}
+	at_i := on_i >= 0 && !live.queued[on_i].steer ? on_i : first
 	waiting := 0
 	for &q in live.queued do if !q.steer do waiting += 1
 	if !word_hov || waiting < 2 || !comp.busy do s.all = false
 	label := tr(loc, !comp.busy ? .Tip_Send : s.all ? .Queue_Steer_All : .Queue_Steer)
 	ww := measure_text(label, QCHAT_WORD_PT)
-	br := Rect{x + w - items[at_i].bw, items[at_i].y + (at_i < s.slid_n ? s.slides[at_i].sp.value : 0), items[at_i].bw, items[at_i].bh}
+	br := row(s, &items[at_i], at_i, x + w)
 	to := [2]f32{br.x - QCHAT_WORD_GAP, br.y + min(br.h, 38) * 0.5 - y}
 	if s.word_on && !still {
 		for &sp, a in s.word {
@@ -303,7 +330,22 @@ queue_chat_draw :: proc(
 	if own do qchat_watch_shift(whov && waiting > 1 && comp.busy)
 	draw_text_centered_y(dl, label, to[0] - ww + s.word[0].value, Rect{x, to[1] + y + s.word[1].value - 10, w, 20}, QCHAT_WORD_PT, whov ? th.text : th.text_muted)
 	if comp.busy do tip_hov(whov, hit.steer_r, tr(loc, s.all ? .Tip_Steer_All : .Tip_Steer), s.all ? "⇧⌘↵" : at_i == first ? "⌘↵" : "")
+	if !s.all { // with Shift the word means every one, and the × would look like it did too
+		dx: f32
+		if on_i == at_i do x_at, dx = hit.steer_r.x, s.word[0].value
+		qc_remove_draw(dl, hit, th, loc, on_i, on_i >= 0 ? row(s, &items[on_i], on_i, x + w) : {}, x_at, dx, mx, my, blocked)
+	}
 	return
+}
+
+// The × beside message `i`, at row `br`, ending at `right`. `dx`: still travelling with the word.
+@(private = "file")
+qc_remove_draw :: proc(dl: ^Draw_List, hit: ^Composer_Followup_Hit, th: ^Theme, loc: Locale, i: int, br: Rect, right, dx, mx, my: f32, blocked: bool) {
+	if i < 0 || blocked do return
+	hit.x_r, hit.x_idx = Rect{right - QCHAT_X_W, br.y, QCHAT_X_W, min(br.h, 38)}, i
+	hov := rect_contains(hit.x_r, mx, my)
+	draw_ui_icon(dl, .X_Close, hit.x_r.x + QCHAT_X_W - 6 + dx, hit.x_r.y + hit.x_r.h * 0.5, 12, hov ? th.text : th.text_muted)
+	tip_hov(hov, hit.x_r, tr(loc, .Tip_Remove))
 }
 
 // Before the chat is drawn: one that was here a frame ago and is in the chat now goes there.
@@ -352,39 +394,6 @@ queue_chat_remove :: proc(app: ^App_State, live: ^Store_Thread, id: string) {
 	ordered_remove(&live.queued, i)
 }
 
-// Its right-click menu. Kept by id: the agent may take one ahead of it while the menu is open.
-@(private = "file", thread_local)
-g_qc_menu: struct {
-	id: [64]u8,
-	n:  int,
-}
-
-queue_chat_ctx_at :: proc(app: ^App_State, live: ^Store_Thread, x, y: f32) -> bool {
-	if live == nil do return false
-	hit := &app.composer_followup_hit
-	for r in hit.rows[:hit.row_count] do if rect_contains(r.r, x, y) && r.queue_idx < len(live.queued) {
-		g_qc_menu.n = copy(g_qc_menu.id[:], live.queued[r.queue_idx].id)
-		return true
-	}
-	return false
-}
-
-queue_chat_ctx_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item) -> int {
-	if qchat_find(app_active_store_thread(app), string(g_qc_menu.id[:g_qc_menu.n])) < 0 do return 0
-	out[0] = {.Queue_Edit, tr(app.locale, .Tip_Edit), false, 0}
-	out[1] = {.Queue_Remove, tr(app.locale, .Tip_Remove), true, 0}
-	return 2
-}
-
-queue_chat_ctx_run :: proc(app: ^App_State, act: Ctx_Action) {
-	live := app_active_store_thread(app)
-	id := string(g_qc_menu.id[:g_qc_menu.n])
-	i := qchat_find(live, id)
-	if i < 0 do return
-	if act == .Queue_Edit do queue_chat_edit(app, live, i)
-	else do queue_chat_remove(app, live, id)
-}
-
 // Moves one to place `to` in the list.
 queue_chat_move :: proc(app: ^App_State, live: ^Store_Thread, id: string, to: int) {
 	id := strings.clone(id, context.temp_allocator)
@@ -400,6 +409,12 @@ queue_chat_move :: proc(app: ^App_State, live: ^Store_Thread, id: string, to: in
 queue_chat_mouse_down :: proc(app: ^App_State, live: ^Store_Thread, comp: Composer_Send, x, y: f32, mods: u32) -> bool {
 	hit := &app.composer_followup_hit
 	if live == nil || hit.row_count == 0 do return false
+	if g_qc.removed do return true // the second half of a double-click
+	if rect_contains(hit.x_r, x, y) && hit.x_idx < len(live.queued) {
+		queue_chat_remove(app, live, strings.clone(live.queued[hit.x_idx].id, context.temp_allocator))
+		hit.x_r, g_qc.removed, g_qc.rest = {}, true, false
+		return true
+	}
 	if rect_contains(hit.steer_r, x, y) {
 		queue_chat_steer(app, live, hit.steer_idx, comp.busy && (g_qc.all || (mods & MOD_SHIFT) != 0))
 		return true

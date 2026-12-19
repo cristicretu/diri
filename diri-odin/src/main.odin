@@ -189,7 +189,6 @@ Ctx_Target_Kind :: enum {
 	Split_Whole,  // a split, by its map (split_motion.odin); target_idx = the split
 	File_Link,    // chat file link present in the session's diff
 	Move_Targets, // memory popover: Move to <host> target picker (machine_move.odin)
-	Queued,       // a waiting message in the chat (queue_chat.odin)
 }
 
 Ctx_File_Diff :: struct {
@@ -234,8 +233,6 @@ Ctx_Action :: enum {
 	Split_Turn,         // a whole split: side by side or stacked (split_motion.odin)
 	Split_Apart,        // a whole split: every session on its own
 	Open_In_Diff,       // chat file link present in the session's diff
-	Queue_Edit,         // queue_chat.odin: a waiting message
-	Queue_Remove,
 }
 
 CTX_MENU_MAX :: 16
@@ -3047,8 +3044,6 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 			return 1 + keep
 		}
 		return msg_actions_ctx_items(app, out)
-	case .Queued:
-		return queue_chat_ctx_items(app, out) // queue_chat.odin
 	case .File_Link:
 		if !g_ctx_file_diff.valid do return 0
 		out[0] = Ctx_Menu_Item{.Open_In_Diff, "Open in diff", false, 0}
@@ -3179,8 +3174,6 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 	case .Msg_Action_0, .Msg_Action_1, .Msg_Action_2, .Msg_Action_3, .Msg_Action_4, .Msg_Action_5:
 		if app.ctx_menu.target_kind == .Message do msg_actions_ctx_run(app, act)
 	case .Unarchive_Sessions, .Open_In_Split: // sidebar_select.odin: bulk menu only
-	case .Queue_Edit, .Queue_Remove:
-		if app.ctx_menu.target_kind == .Queued do queue_chat_ctx_run(app, act) // queue_chat.odin
 	case .Sort_By_Latest:
 		if app.ctx_menu.target_kind == .Group do sbo_group_reset(app, app.ctx_menu.target_idx)
 	case .Move_Session:
@@ -4565,10 +4558,6 @@ app_frame :: proc "c" (
 
 	ctx_items: [CTX_MENU_MAX]Ctx_Menu_Item
 	ctx_count := build_ctx_menu_items(&g_app, &ctx_items)
-	if top, on := behavior_top_overlay(&g_app.beh); on && top.id == ID_CONTEXT_MENU && g_app.ctx_menu.target_kind == .Queued && ctx_count == 0 {
-		behavior_dismiss_top(&g_app.beh) // the agent took the message while its menu was open
-		g_app.ctx_menu.target_kind = .None
-	}
 	ctx_w: f32 = 192.0
 	ctx_h := f32(max(1, ctx_count)) * 30.0 + 12.0
 	ctx_x := clamp(g_app.ctx_menu.pos_x, 8.0, max(8.0, width - ctx_w - 8.0))
@@ -5076,11 +5065,10 @@ app_frame :: proc "c" (
 						break
 					}
 				}
-				on_queued := !active_no_composer && rect_contains(chat_vp, ev.x, ev.y) && queue_chat_ctx_at(&g_app, active_live, cev.x, cev.y) // queue_chat.odin
-				msg_row := on_queued ? -1 : msg_actions_row_at(&g_app, cev.x, cev.y)
-				if on_queued || msg_row >= 0 || g_ctx_file_diff.valid {
+				msg_row := msg_actions_row_at(&g_app, cev.x, cev.y)
+				if msg_row >= 0 || g_ctx_file_diff.valid {
 					g_app.ctx_menu = Ctx_Menu_State{
-						target_kind = on_queued ? .Queued : msg_row >= 0 ? .Message : .File_Link,
+						target_kind = msg_row >= 0 ? .Message : .File_Link,
 						target_idx  = msg_row,
 						pos_x       = ev.x,
 						pos_y       = ev.y,
@@ -8287,7 +8275,7 @@ app_frame :: proc "c" (
 		cursor = .IBeam
 	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
 		cursor = g_app.note_cursor
-	} else if !blocked && (chat_link_hov || term_link_hov || sb_hit || rect_contains(sb_toggle_r, mx, my) || sidebar_nav_hovered_enabled(&g_app, sb_nav_r, mx, my, blocked) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || split_title_button_at(&g_app, active_si, sheet, hdr_h, mx, my) || (!active_no_composer && ((model_notice.change.w > 0 && rect_contains(model_notice.change, mx, my)) || rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_sched_ui.chip_r.w > 0 && rect_contains(g_sched_ui.chip_r, mx, my)) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || rect_contains(g_app.composer_followup_hit.steer_r, mx, my))) || (sb_visible && (rect_contains(active_sg.settings_r, sb_mx, sb_my) || rect_contains(active_sg.usage_r, sb_mx, sb_my) || rect_contains(active_sg.mem_r, sb_mx, sb_my)))) {
+	} else if !blocked && (chat_link_hov || term_link_hov || sb_hit || rect_contains(sb_toggle_r, mx, my) || sidebar_nav_hovered_enabled(&g_app, sb_nav_r, mx, my, blocked) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || split_title_button_at(&g_app, active_si, sheet, hdr_h, mx, my) || (!active_no_composer && ((model_notice.change.w > 0 && rect_contains(model_notice.change, mx, my)) || rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_sched_ui.chip_r.w > 0 && rect_contains(g_sched_ui.chip_r, mx, my)) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || rect_contains(g_app.composer_followup_hit.steer_r, mx, my) || rect_contains(g_app.composer_followup_hit.x_r, mx, my))) || (sb_visible && (rect_contains(active_sg.settings_r, sb_mx, sb_my) || rect_contains(active_sg.usage_r, sb_mx, sb_my) || rect_contains(active_sg.mem_r, sb_mx, sb_my)))) {
 		cursor = .Pointer
 	} else if !sb_blocked && sb_visible && !sb_drag_active(&g_app.sb_drag) && rect_contains(active_sg.list_vp_r, sb_mx, sb_my) {
 		for grp in 0 ..< active_sg.group_count {
