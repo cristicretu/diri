@@ -1572,10 +1572,24 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			pi := len(parent_id) > 0 ? store_find_thread(&d.state, parent_id) : -1
 			remote_chat_thread_target(&th, obj, pi >= 0 ? &d.state.threads[pi] : nil)
 		}
+		if schema, serr := result_schema_arg(obj); len(schema) > 0 || len(serr) > 0 { // session_result.odin
+			if len(serr) == 0 && len(th.host) > 0 do serr = "result_schema isn't available for a session on a host yet."
+			if len(serr) > 0 {
+				store_thread_destroy(&th)
+				rb := strings.builder_make(context.temp_allocator)
+				strings.write_string(&rb, `{"ev":"mcp_result","ok":false,"error":`)
+				json_write_str(&rb, serr)
+				strings.write_byte(&rb, '}')
+				daemon_send_line(client_fd, strings.to_string(rb))
+				return
+			}
+			th.result_schema = strings.clone(schema)
+		}
 		inject_at(&d.state.threads, 0, th)
 		created_id := strings.clone(d.state.threads[0].id, context.temp_allocator)
 		if len(prompt) > 0 && kind == "chat" {
-			framed := len(caller) > 0 ? fam_frame_message(.Message, fam_session_title(d, caller), caller, prompt) : "" // who it is from (group_chat.odin)
+			asked := result_prompt(prompt, d.state.threads[0].result_schema)
+			framed := len(caller) > 0 ? fam_frame_message(.Message, fam_session_title(d, caller), caller, asked) : (len(asked) > len(prompt) ? asked : "") // who it is from (group_chat.odin)
 			daemon_launch_thread_turn(d, 0, spec, prompt, cwd, nil, true, cli_prompt_override = framed, turn_by = caller)
 		} else {
 			daemon_save_state(d)
@@ -1614,6 +1628,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "relay_taken": // diri_wait_for_session returned this reply to the agent that asked (group_chat.odin)
 		group_relay_taken(&d.state, json_obj_str(obj, "thread_id", ""), json_obj_str(obj, "child_session_id", ""))
+
+	case "submit_result":
+		daemon_submit_result_op(d, client_fd, obj) // session_result.odin
 
 	case "report_to_parent":
 		parent_id := json_obj_str(obj, "parent_session_id", "")
@@ -2287,6 +2304,7 @@ daemon_notify_completion_on_finish :: proc(d: ^Daemon, child_id: string, stopped
 	mid := strings.clone(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID, context.temp_allocator)
 
 	notice := daemon_format_completion_notice(cid, title, outcome, detail, context.temp_allocator)
+	if len(th.result_schema) > 0 do notice = fmt.tprintf("%s\n%s", notice, result_with_reply(th, ""))
 	// Deliver to either a terminal caller (via fam_post) or a chat caller (as an agent-only relay
 	// message that wakes the caller via daemon_relay_pump).
 	if fam_post(d, caller_id, cid, notice, .Finished) do return true
@@ -2311,13 +2329,13 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 		th = &d.state.threads[tidx]
 		msg = &th.messages[job.msg_idx]
 	} else if !(th.notify_completion_sent && th.notify_caller_id == th.parent_id) {
-		if relay, failed := daemon_child_reply_kind(th, job, msg); relay && !job.stopped_by_user && (len(strings.trim_space(msg.text)) > 0 || failed) {
+		if relay, failed := daemon_child_reply_kind(th, job, msg); relay && !job.stopped_by_user && (len(strings.trim_space(msg.text)) > 0 || failed || len(th.result_schema) > 0) {
 		// Untagged: only the parent's agent asked, so only it gets the reply. Nothing is drawn in the
 		// person's chat, and a turn the person ran in the child's own chat isn't sent up at all.
 		parent_id_copy := strings.clone(th.parent_id, context.temp_allocator)
 		child_id_copy := strings.clone(th.id, context.temp_allocator)
 		child_mid_copy := strings.clone(th.model_id, context.temp_allocator)
-		reply_txt := strings.clone(msg.text, context.temp_allocator)
+		reply_txt := strings.clone(result_with_reply(th, msg.text), context.temp_allocator)
 		err_txt := strings.clone(failed ? clip_utf8(th.last_error, RELAY_ERROR_MAX) : "", context.temp_allocator)
 		prompt_preview := ""
 		reply_sender := "You"

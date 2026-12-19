@@ -40,7 +40,6 @@ fam_result :: proc(fd: i32, session_id := "", err := "") {
 	daemon_send_line(fd, strings.to_string(sb))
 }
 
-@(private = "file")
 fam_reply_ok :: proc(reply: string) -> (o: json.Object, err: string) {
 	if len(reply) == 0 do return nil, "Terminals aren't available in this daemon"
 	v, perr := json.parse(transmute([]u8)reply, allocator = context.temp_allocator)
@@ -280,9 +279,9 @@ fam_turn_finished :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job) {
 	if len(th.parent_id) == 0 || th.turn_by != th.parent_id do return
 	if job.stopped_by_user || th.limit.resume_at > 0 do return
 	if job.msg_idx < 0 || job.msg_idx >= len(th.messages) do return
-	if len(strings.trim_space(th.messages[job.msg_idx].text)) == 0 do return
+	if len(strings.trim_space(th.messages[job.msg_idx].text)) == 0 && len(th.result_schema) == 0 do return
 	if store_find_thread(&d.state, th.parent_id) >= 0 do return // a chat: daemon_finish_job adds the message
-	_ = fam_post(d, th.parent_id, th.id, th.messages[job.msg_idx].text, .Finished)
+	_ = fam_post(d, th.parent_id, th.id, result_with_reply(th, th.messages[job.msg_idx].text), .Finished)
 }
 
 // report_to_parent when the parent is a terminal. False otherwise.
@@ -498,17 +497,26 @@ fam_mcp_dispatch :: proc(srv: ^Mcp_Server, tool: string, args: json.Object, allo
 		for {
 			virtual.arena_free_all(&scratch)
 			if mcp_wait_cancelled(srv) do return fail("Cancelled", allocator)
-			o, err := fam_mcp_ask(srv, "term_read", id, `,"max_chars":16000`)
+			res, done, err := fam_mcp_wait_poll(srv, id, waited >= timeout_s, allocator)
 			if len(err) > 0 do return fail(err, allocator)
-			// A question needs a person: waiting longer wouldn't end it.
-			stop := json_obj_str(o, "status", "") == "needs_input"
-			if !json_obj_bool(o, "busy", false) || stop do return fam_mcp_read_json(o, true, allocator, settled = !stop), false, true
-			if waited >= timeout_s do return fam_mcp_read_json(o, true, allocator, settled = false, timed_out = true), false, true
+			if done do return res, false, true
 			diri_sleep_ms(250)
 			waited += 0.25
 		}
 	}
 	return "", false, false
+}
+
+// One look at a terminal someone waits for. `done`: it has finished, it needs a person, or (`last`) the
+// time is up.
+fam_mcp_wait_poll :: proc(srv: ^Mcp_Server, id: string, last: bool, allocator: mem.Allocator) -> (res: string, done: bool, err: string) {
+	o, e := fam_mcp_ask(srv, "term_read", id, `,"max_chars":16000`)
+	if len(e) > 0 do return "", false, e
+	// A question needs a person: waiting longer wouldn't end it.
+	stop := json_obj_str(o, "status", "") == "needs_input"
+	if !json_obj_bool(o, "busy", false) || stop do return fam_mcp_read_json(o, true, allocator, settled = !stop), true, ""
+	if last do return fam_mcp_read_json(o, true, allocator, settled = false, timed_out = true), true, ""
+	return "", false, ""
 }
 
 @(private = "file")
@@ -561,9 +569,11 @@ fam_mcp_set_parent :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.A
 
 // The caller has just read a child's reply: don't type it into the caller's prompt as well.
 fam_mcp_seen :: proc(srv: ^Mcp_Server, args: json.Object) {
-	if !term_id_is_terminal(srv.caller_session_id) do return
-	child := strings.trim_space(json_obj_str(args, "session_id", ""))
-	if len(child) == 0 do return
+	fam_mcp_seen_id(srv, strings.trim_space(json_obj_str(args, "session_id", "")))
+}
+
+fam_mcp_seen_id :: proc(srv: ^Mcp_Server, child: string) {
+	if !term_id_is_terminal(srv.caller_session_id) || len(child) == 0 do return
 	x := strings.builder_make(context.temp_allocator)
 	strings.write_string(&x, `,"from":`)
 	json_write_str(&x, child)
@@ -578,7 +588,7 @@ fam_mcp_result :: proc(line: string) -> (id, err: string) {
 
 // Ops the daemon always answers with mcp_result: a state frame from some other change isn't it.
 fam_mcp_has_result :: proc(op_json: string) -> bool {
-	for op in ([]string{"open_session", "tag_agent", "set_parent", "report_to_parent", "split_pane", "open_tool_tab", "open_browser_url"}) {
+	for op in ([]string{"open_session", "tag_agent", "set_parent", "report_to_parent", "submit_result", "split_pane", "open_tool_tab", "open_browser_url"}) {
 		if strings.has_prefix(op_json, fmt.tprintf(`{{"op":"%s"`, op)) do return true
 	}
 	return false
