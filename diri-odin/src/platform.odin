@@ -359,6 +359,7 @@ when NATIVE_PLATFORM {
 		diri_pacing_input_delay_ms :: proc(link_fps: i32, link_running: bool, display_fps: i32, ms_since_frame: f64) -> f64 ---
 		diri_pacing_wake_immediate :: proc(link_running: bool, display_fps: i32, ms_since_frame: f64) -> bool ---
 		diri_os_open_url         :: proc(url: cstring) ---
+		diri_os_default_browser_name :: proc(out_buf: [^]u8, cap: i32) -> i32 --- // 0 = not known
 		diri_os_clipboard_use_private :: proc(on: bool) ---
 		diri_os_clipboard_has_content :: proc() -> bool ---
 		diri_os_popup_edit_menu  :: proc(x, y: f32, flags: i32) ---

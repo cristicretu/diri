@@ -76,6 +76,7 @@ int32_t diri_os_browser_take_link(char *out, int32_t cap) { (void)out; (void)cap
 void diri_os_focus_take(void) {} // no web page can have the keys
 void diri_os_focus_return(void) {}
 int32_t diri_os_browser_obscure(int32_t s) { (void)s; return -1; }
+int32_t diri_os_default_browser_name(char *out, int32_t cap) { (void)out; (void)cap; return 0; }
 bool diri_os_browser_read_page(int32_t s) { (void)s; return false; } // no web view: title and address only
 int32_t diri_os_browser_page_poll(int32_t s, char *out, int32_t cap) { (void)s; (void)out; (void)cap; return -1; }
 bool diri_os_browser_picker_start(int32_t s, int32_t mode, const char *save_dir) { (void)s; (void)mode; (void)save_dir; return false; }

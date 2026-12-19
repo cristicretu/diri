@@ -410,6 +410,8 @@ void diri_os_set_anim_fps(int32_t fps);
 void diri_os_open_url(const char *url);
 #ifdef __APPLE__
 void diri_os_open_url_background(const char *url);
+// The name of the app that opens web links ("Safari"). Returns its length, 0 when not known.
+int32_t diri_os_default_browser_name(char *out, int32_t cap);
 #endif
 void diri_os_clipboard_use_private(bool on);
 bool diri_os_clipboard_has_content(void);
