@@ -294,7 +294,7 @@ DIRI_APPLE_TEAM_ID=YOURTEAMID DIRI_BUILD_NUMBER=2 \
 ```
 
 The scripts never upload, invite testers, or overwrite an existing archive.
-The committed app icon is generated from the code-native Diri terminal mark;
-run `xcrun swift scripts/render-app-icon.swift` only when updating that artwork.
+The app icon is the Mac app's, `../diri-odin/assets/diri.icon`; Xcode compiles it
+into every size and into the Dark, Clear and Tinted styles.
 A successful unsigned build is not proof of signing, TestFlight acceptance,
 camera permission behavior, or real cellular/Tailscale connectivity.
