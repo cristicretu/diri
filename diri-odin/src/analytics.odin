@@ -611,8 +611,16 @@ analytics_record_session :: proc(kind: Analytics_Session_Kind, agent: Tui_Agent_
 	analytics_save()
 }
 
+@(thread_local)
+g_analytics_test_chats: int // tests only: how many chats this test would have counted
+
+// One call per new chat. The places a chat starts: send_instant_begin (the composer), and
+// daemon_client_send_prompt / daemon_client_tag_agent when they are given no thread id.
 analytics_record_chat :: proc(model_id: string) {
-	when ODIN_TEST do return
+	when ODIN_TEST {
+		g_analytics_test_chats += 1
+		return
+	}
 	if !g_analytics.live do return
 	analytics_record_session(.Chat, analytics_agent_from_provider(model_spec_by_id(model_id).provider))
 }
@@ -826,6 +834,37 @@ test_analytics_no_send_in_tests :: proc(t: ^testing.T) {
 	analytics_tick(1e9)
 	testing.expect(t, !g_analytics.in_flight)
 	testing.expect(t, analytics_sharing_on(), "the switch shows the default when nothing is loaded")
+}
+
+// New chats get their id in the app before they are sent, so counting only sends without an id
+// reported zero chats for everyone from 2.0.0 on.
+@(test)
+test_analytics_counts_each_new_chat_once :: proc(t: ^testing.T) {
+	c: Daemon_Client
+	daemon_client_init(&c, "", "", "")
+	c.expected = true // the daemon is still starting: sends are held, then go out
+	defer daemon_client_destroy(&c)
+	fds: [2]posix.FD
+	testing.expect(t, posix.pipe(&fds) == .OK)
+	defer posix.close(fds[0])
+
+	n0 := g_analytics_test_chats
+	id := strings.clone(send_instant_begin(&c, 0, "claude-haiku-4-5", "hello", "", nil, .Default, false))
+	defer delete(id)
+	testing.expect_value(t, g_analytics_test_chats - n0, 1)
+	testing.expect(t, send_instant_hold_followup(&c, id, "and this"))
+	c.fd = i32(fds[1])
+	send_instant_tick(&c) // the first prompt and the follow-up go out with the id
+	testing.expect(t, send_instant_find(&c, id).phase == .Sent)
+	send_instant_retry(&c, send_instant_find(&c, id))
+	_ = daemon_client_send_prompt(&c, id, 0, "claude-haiku-4-5", "later", "")
+	_ = daemon_client_tag_agent(&c, id, 0, "claude-haiku-4-5", "user", "look at this", "")
+	testing.expect_value(t, g_analytics_test_chats - n0, 1)
+
+	_ = daemon_client_tag_agent(&c, "", 0, "claude-haiku-4-5", "user", "a new chat", "")
+	testing.expect_value(t, g_analytics_test_chats - n0, 2)
+	_ = daemon_client_send_prompt(&c, "", 0, "claude-haiku-4-5", "a new chat", "")
+	testing.expect_value(t, g_analytics_test_chats - n0, 3)
 }
 
 @(test)
