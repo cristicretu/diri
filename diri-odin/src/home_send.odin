@@ -374,7 +374,7 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	// The words: laid out as they land, then scaled and moved with the bubble.
 	n0 := dl.count
 	ink[3] *= alpha
-	if len(user_bubble_body(m.raw)) != len(m.raw) { // with what it quotes
+	if !user_bubble_plain(m.raw) { // with what it quotes
 		look := th^
 		look.text = ink
 		user_bubble_draw_content(dl, m.br, m.raw, m.text, m.atts, 0, m.tx, m.ty, m.max_w, m.pt, m.lh, m.fold, &look)

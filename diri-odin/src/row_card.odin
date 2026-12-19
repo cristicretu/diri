@@ -533,7 +533,7 @@ rc_facts_for_draft :: proc(app: ^App_State, i: int) -> (f: Rc_Facts) {
 	f.branch = string(d.branch_buf[:d.branch_len])
 	f.new_worktree = d.worktree
 	// The rest of the draft after the line used as its title.
-	body := strings.trim_space(inline_runes_to_text(user_bubble_body(hd_text(d))))
+	body := strings.trim_space(inline_runes_to_text(user_bubble_body(prompt_preview(hd_text(d)))))
 	if nl := strings.index_byte(body, '\n'); nl >= 0 do f.preview = strings.trim_space(body[nl + 1:])
 	return
 }

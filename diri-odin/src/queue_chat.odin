@@ -102,7 +102,7 @@ qchat_pointer_y :: proc() -> f32 {return g_qc.y}
 
 @(private = "file")
 qc_text :: proc(q: ^Queued_Message) -> string {
-	body := prompt_strip_side(q.prompt)
+	body := inline_quotes_to_runes(inline_refs_to_runes(prompt_strip_side(q.prompt), q.attachments[:])) // numbers, as in the chat
 	if len(q.attachments) > 0 do body = fmt.tprintf("%s  +%d", body, len(q.attachments))
 	return privacy_mode_active() ? privacy_redact_text(body, context.temp_allocator) : body
 }

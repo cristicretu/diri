@@ -1204,7 +1204,7 @@ fv_send_quote_to_composer :: proc(app: ^App_State, rel_path: string, line_start,
 			select_agent(app, src)
 		}
 	}
-	if !composer_quote_add(md, loc, true, prefix) do return false // once its chat is shown: each has its own draft (thread_drafts.odin)
+	if !composer_quote_add(md, loc, true, prefix, app) do return false // once its chat is shown: each has its own draft (thread_drafts.odin)
 	trimmed_note := strings.trim_space(note)
 	if len(trimmed_note) > 0 {
 		f := &app.composer_field

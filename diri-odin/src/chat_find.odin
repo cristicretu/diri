@@ -376,13 +376,23 @@ find_plain_md :: proc(src: string, allocator := context.temp_allocator) -> strin
 
 // A sent message as it reads in its bubble: quoted replies, then what was typed.
 find_plain_user :: proc(text: string, allocator := context.temp_allocator) -> string {
-	if len(text) > 0 && text[0] == '>' {
+	if user_bubble_quotes(text) != 0 || (len(text) > 0 && text[0] == '>') {
 		qs, body := prompt_split_quotes(text)
+		body = strings.trim_left(body, " \t\r\n")
+		rest := ""
+		if text[0] == '>' do body, rest = uq_part(body)
 		sb := strings.builder_make(allocator)
-		for q in qs {
-			strings.write_string(&sb, find_plain_md(q))
+		for q in qs do strings.write_string(&sb, find_plain_md(q))
+		if user_bubble_quotes(body) != 0 {
+			for p in uq_parts(body) {
+				strings.write_string(&sb, p.n > 0 ? find_plain_md(p.text) : text_lf(p.text))
+				if p.n == 0 do strings.write_byte(&sb, '\n')
+			}
+		} else {
+			strings.write_string(&sb, text_lf(body))
+			if len(rest) > 0 do strings.write_byte(&sb, '\n')
 		}
-		strings.write_string(&sb, text_lf(strings.trim_left(body, " \t\r\n")))
+		if len(rest) > 0 do strings.write_string(&sb, find_plain_user(rest, context.temp_allocator))
 		return strings.to_string(sb)
 	}
 	return strings.clone(text_lf(text), allocator)
@@ -589,7 +599,7 @@ find_chat_sync :: proc(live: ^Store_Thread) {
 		if same && !q_new do continue
 		if !same {
 			delete(fm.plain)
-			fm.plain = m.from_user ? find_plain_user(m.text, context.allocator) : find_plain_md(m.text, context.allocator)
+			fm.plain = m.from_user ? find_plain_user(m.att_refs >= ATT_REFS_V3 ? inline_quotes_to_runes(m.text) : m.text, context.allocator) : find_plain_md(m.text, context.allocator)
 			fm.ptr, fm.n, fm.user, fm.valid = raw_data(m.text), len(m.text), m.from_user, true
 		}
 		clear(&fm.offs)

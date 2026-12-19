@@ -755,7 +755,9 @@ draw_ff_input_message :: proc(
 		// Optional Attachment Preview Strip at top of composer (thumbnails for images, crisp pills for files)
 		att_offset: f32 = 0.0
 		if field == &g_app.composer_field {
-			att_offset = composer_quotes_draw(dl, box, th, mx, my, blocked) // Reply / Quote cards
+			others := 0
+			for p in attachments do if composer_inline_key_for(p) >= 0 do others += 1
+			att_offset = composer_quotes_draw(dl, box, th, mx, my, blocked, others) // Reply / Quote cards
 			att_offset += composer_paste_chips_draw(dl, box, att_offset, th, mx, my, blocked) // Large paste chips
 			att_offset += composer_secrets_draw(dl, box, att_offset, th, mx, my, blocked) // Pasted API key / secret chips
 		}
@@ -784,7 +786,7 @@ draw_ff_input_message :: proc(
 					pax += pw + 8.0
 				}
 			}
-			any_linked := is_comp && g_cinline.hover_key >= INLINE_TOK_COMPOSER && placed_n > 1
+			any_linked := is_comp && g_cinline.hover_key >= INLINE_TOK_COMPOSER && placed_n + g_cq.n > 1
 			for ai in 0 ..< vis_cnt {
 				p := attachments[ai]
 				is_img := attachment_is_image(p)
@@ -836,7 +838,7 @@ draw_ff_input_message :: proc(
 					draw_text_ellipsized(dl, att_base_name(p), pr.x + 24.0 + num_w, pr, max(12.0, pr.w - 44.0 - num_w), 11.5, tc, .Regular)
 				}
 				// Corner index badge matching the inline numeric anchor in the text.
-				if ikey >= 0 && !lifted do inline_draw_thumb_badge(dl, pr, ai + 1, true, dimmed ? 0.65 : 1.0)
+				if ikey >= 0 && !lifted do inline_draw_thumb_badge(dl, pr, composer_inline_num(ikey), true, dimmed ? 0.65 : 1.0)
 
 				if !lifted {
 					rhov := !blocked && rect_contains(rem_r, mx, my)

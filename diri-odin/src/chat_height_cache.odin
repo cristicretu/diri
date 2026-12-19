@@ -336,7 +336,7 @@ chat_msg_height_key_cached :: proc(c: ^Chat_Height_Cache, mi: int, m: ^Store_Mes
 	h = mix(h, m.from_user ? 2 : 3)
 	if m.from_user do h = mix(h, g_cmd_names_rev) // a command's badge is wider than its word (command_pill.odin)
 	h = mix(h, m.user_open ? 19 : 23) // user_fold.odin
-	h = mix(h, u64(transmute(u32)m.fold.h))
+	h = mix(h, u64(transmute(u32)m.fold.h) | u64(m.quotes_open) << 32)
 	h = mix(h, live_run ? 5 : 7)
 	h = mix(h, steps_open ? 11 : 13)
 	h = mix(h, u64(len(m.asked)) * 17) // answered-question rows (ask_ui.odin)

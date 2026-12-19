@@ -152,7 +152,7 @@ td_has_chips :: proc(app: ^App_State) -> bool {return app == &g_app}
 @(private = "file")
 td_offset_out :: proc(app: ^App_State, raw: string, off: int) -> int {
 	if off < 0 do return -1
-	return len(composer_inline_export(app, raw[:clamp(off, 0, len(raw))]))
+	return len(composer_inline_export(app, raw[:clamp(off, 0, len(raw))], .Mark))
 }
 
 // And back.
@@ -162,7 +162,7 @@ td_offset_in :: proc(app: ^App_State, raw: string, off: int) -> int {
 	i, e := 0, 0
 	for i < len(raw) && e < off {
 		if _, ok := inline_tok_at(raw, i); ok {
-			e += len(composer_inline_export(app, raw[i:i + 4]))
+			e += len(composer_inline_export(app, raw[i:i + 4], .Mark))
 			i += 4
 		} else {
 			e += 1
@@ -193,7 +193,7 @@ td_capture :: proc(app: ^App_State, home: bool, old := -1) -> (e: Thread_Draft) 
 		if same do e.body.pastes, s.d[old].body.pastes = s.d[old].body.pastes, e.body.pastes
 	}
 	if !home {
-		e.body.text = strings.clone(composer_inline_export(app, raw), h)
+		e.body.text = strings.clone(composer_inline_export(app, raw, .Mark), h)
 		e.cursor = td_offset_out(app, raw, field_cursor(f))
 		if f.cursor_active do e.anchor = td_offset_out(app, raw, f.sel_anchor)
 		e.atts = make([dynamic]string, 0, len(app.composer_attachments), h)
@@ -257,16 +257,21 @@ td_clear_composer :: proc(app: ^App_State, home: bool) {
 @(private = "file")
 td_load :: proc(app: ^App_State, i: int) {
 	e := &app.thread_drafts.d[i]
-	if td_has_chips(app) do stash_parts_apply(&e.body)
 	e.closed = false
-	if strings.has_prefix(e.key, TD_HOME) do return
+	if strings.has_prefix(e.key, TD_HOME) {
+		if td_has_chips(app) do stash_parts_apply(&e.body)
+		return
+	}
 	f := &app.composer_field
 	if len(e.atts) > 0 {
-		composer_load_prompt(app, e.body.text, e.atts[:])
+		quotes: u32
+		for q in e.body.quotes do if q.n > 0 && q.n <= INLINE_QUOTE_MAX do quotes |= 1 << u32(q.n)
+		composer_load_prompt(app, e.body.text, e.atts[:], len(e.body.quotes) > 0 ? quotes : nil) // none beside it: they are in the text
 	} else if len(e.body.text) > 0 {
 		_ = field_append_text(f, e.body.text, true)
 	}
 	if strings.has_prefix(e.key, TD_PANE) && len(e.body.quotes) == 0 do composer_quotes_absorb(app) // it was a home draft: its quotes are in its text
+	if td_has_chips(app) do stash_parts_apply(&e.body)
 	raw := field_str(f)
 	if len(raw) == 0 do return
 	f.cursor = clamp(td_offset_in(app, raw, e.cursor), 0, f.len)
@@ -320,12 +325,12 @@ thread_draft_bind :: proc(app: ^App_State) {
 	if td_empty(&extra) do return
 	f := &app.composer_field // and follows the chat's own draft when it has one
 	for a in extra.atts do _ = composer_add_attachment(app, a, false)
-	if td_has_chips(app) do stash_parts_apply(&extra.body)
 	if txt := strings.trim_space(extra.body.text); len(txt) > 0 {
 		f.cursor, f.sel_anchor = f.len, -1
 		if f.len > 0 do _ = field_append_text(f, "\n\n", true)
 		_ = field_append_text(f, txt, true)
 	}
+	if td_has_chips(app) do stash_parts_apply(&extra.body)
 }
 
 // submit_prompt, start and end. The send reads the composer while it creates and shows sessions, so
@@ -412,13 +417,39 @@ thread_draft_from_home :: proc(app: ^App_State, from, to: Td_Key, text: string, 
 	s.dirty = true
 }
 
-// What is kept under `key`: its text, with images as "[Image N]", and their files.
+// What is kept under `key`: its text, with images as "[Image N]" and quotes in place, and their files.
 thread_draft_words :: proc(app: ^App_State, key: Td_Key) -> (text: string, atts: []string, ok: bool) {
 	key := key
 	i := key.len > 0 ? td_find(&app.thread_drafts, td_str(&key)) : -1
 	if i < 0 do return
 	e := &app.thread_drafts.d[i]
-	return e.body.text, e.atts[:], true
+	text = e.body.text
+	#reverse for &q in e.body.quotes do if q.n <= 0 { // from before they had a place: first, in order
+		words := len(q.prefix) > 0 ? strings.concatenate({q.prefix, "\n", q.text}, context.temp_allocator) : q.text
+		text = inline_quote_put(text, 0, 0, words, 0)
+	}
+	for &q in e.body.quotes {
+		mark := inline_ref_text(.Quote, q.n)
+		at := strings.index(text, mark)
+		if q.n <= 0 || at < 0 do continue
+		words := len(q.prefix) > 0 ? strings.concatenate({q.prefix, "\n", q.text}, context.temp_allocator) : q.text
+		text = inline_quote_put(text, at, at + len(mark), words, q.n)
+	}
+	return text, e.atts[:], true
+}
+
+thread_draft_quotes_drop :: proc(app: ^App_State, key: Td_Key) {
+	key := key
+	i := key.len > 0 ? td_find(&app.thread_drafts, td_str(&key)) : -1
+	if i < 0 do return
+	e := &app.thread_drafts.d[i]
+	for &q in e.body.quotes {
+		delete(q.text, td_alloc())
+		delete(q.who, td_alloc())
+		delete(q.prefix, td_alloc())
+	}
+	clear(&e.body.quotes)
+	app.thread_drafts.dirty = true
 }
 
 // The first line of an unsent draft, for a split pane that isn't focused. "" = none.
@@ -427,7 +458,7 @@ thread_draft_preview :: proc(app: ^App_State, key: Td_Key) -> string {
 	i := key.len > 0 ? td_find(&app.thread_drafts, td_str(&key)) : -1
 	if i < 0 do return ""
 	e := &app.thread_drafts.d[i]
-	s := strings.trim_space(e.body.text)
+	s := strings.trim_space(inline_drop_quote_marks(e.body.text, e.body.quotes[:]))
 	if len(s) == 0 && len(e.body.quotes) > 0 do s = strings.trim_space(e.body.quotes[0].text)
 	if len(s) == 0 && len(e.body.pastes) > 0 do s = paste_format_label(len(e.body.pastes[0]), paste_count_lines(e.body.pastes[0]))
 	if len(s) == 0 && len(e.atts) > 0 do s = att_base_name(e.atts[0])
@@ -462,7 +493,7 @@ td_composer_sig :: proc(app: ^App_State) -> u64 {
 	}
 	for a in app.composer_attachments do h = td_hash(transmute([]u8)a, h)
 	if td_has_chips(app) {
-		n := [?]u64{u64(g_cq.n), u64(uintptr(raw_data(g_cq.ser))), u64(g_paste_chips.n), g_ctx_chips.gen}
+		n := [?]u64{u64(g_cq.n), u64(g_paste_chips.n), g_ctx_chips.gen}
 		h = td_hash(([^]u8)(&n)[:size_of(n)], h)
 		for i in 0 ..< g_paste_chips.n do h = h * 31 + u64(uintptr(raw_data(g_paste_chips.chips[i].text)))
 	}

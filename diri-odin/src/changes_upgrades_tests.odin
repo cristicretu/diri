@@ -217,10 +217,11 @@ test_workspace_file_guard_and_quote_formatting :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_cq.n, 1)
 	testing.expect_value(t, g_cq.q[0].who, "src/demo.odin:2-3")
 	testing.expect(t, strings.contains(g_cq.q[0].text, "line2\nline3"), "quote includes code")
-	composed := composer_quotes_compose("please simplify this")
+	composed := composer_inline_export(app, field_str(&app.composer_field))
 	testing.expect(t, strings.contains(composed, "> `src/demo.odin:2-3`\n"), "composed prompt carries file:range")
 	testing.expect(t, strings.contains(composed, "> line2\n> line3"), "composed prompt carries code")
-	testing.expect_value(t, field_str(&app.composer_field), "please simplify this")
+	testing.expect_value(t, composer_inline_typed(field_str(&app.composer_field)), " \nplease simplify this")
+	testing.expect(t, strings.has_suffix(composed, "\n\nplease simplify this"), "the note follows what it is about")
 }
 
 // ── 4. Git commit/push/PR state derivation & argv building tests ────────────

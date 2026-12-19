@@ -1221,6 +1221,29 @@ test_family_send_keeps_the_parents_task :: proc(t: ^testing.T) {
 	testing.expect(t, !p.messages[1].mention.pending && p.messages[1].mention.relay, "the parent's agent is owed it")
 }
 
+// Its quotes and files have one numbering in both chats, also with no file at all.
+@(test)
+test_family_send_numbers_quotes :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_ = family_begin(&l)
+	defer live_test_end(&l)
+	_ = live_test_written(&l)
+	family_op(&l, "family_send", `"parent_session_id":"t-par","child_session_id":"t-live","prompt":"Read\n\n> [1]\n> Use 8 px.\n\nand [File 2]","attachments":["/tmp/a.md"]`)
+	family_op(&l, "family_send", `"parent_session_id":"t-par","child_session_id":"t-live","prompt":"No,\n\n> [1]\n> Use 6 px."`)
+	for th in l.d.state.threads[:2] {
+		n := 0
+		for &m in th.messages do if m.from_user && strings.contains(m.text, "> [1]\n") {
+			testing.expect_value(t, m.att_refs, ATT_REFS_V3)
+			testing.expect_value(t, user_msg_quote_mask(&m), u32(1 << 1))
+			if len(m.attachments) > 0 do testing.expect_value(t, user_msg_ref_mask(&m), u32(1))
+			n += 1
+		}
+		for &q in th.queued do if strings.contains(q.prompt, "> [1]\n") do n += 1
+		testing.expect_value(t, n, 2)
+	}
+}
+
 // Only the chat that opened it may write to it this way, and only words.
 @(test)
 test_family_send_refuses :: proc(t: ^testing.T) {

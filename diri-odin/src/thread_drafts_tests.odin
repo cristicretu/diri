@@ -51,6 +51,11 @@ td_app_free :: proc(app: ^App_State) {
 td_type :: proc(app: ^App_State, s: string) {_ = field_append_text(&app.composer_field, s, true)}
 
 @(private = "file")
+td_trim :: proc(app: ^App_State) {
+	app.composer_field.len = len(strings.trim_right_space(td_text(app)))
+}
+
+@(private = "file")
 td_text :: proc(app: ^App_State) -> string {return field_str(&app.composer_field)}
 
 @(private = "file")
@@ -359,8 +364,10 @@ test_thread_draft_chips_quotes_images :: proc(t: ^testing.T) {
 		_ = composer_paste_chip_add(big)
 	}
 	check :: proc(t: ^testing.T, app: ^App_State, img, big: string, loc := #caller_location) {
-		testing.expect_value(t, composer_inline_export(app, td_text(app)), "compare #42 with [Image 1] today", loc)
-		testing.expect_value(t, app.composer_field.cursor, len("compare #42 with ") + 4, loc)
+		testing.expect_value(t, composer_inline_export(app, td_text(app)), "compare #42 with [Image 1]\n\n> [2]\n> main.odin:12\n> picked words\n\ntoday", loc)
+		testing.expect_value(t, app.composer_field.cursor, len("compare #42 with ") + 8, loc)
+		testing.expect_value(t, app.composer_field.len, len("compare #42 with  today") + 8, loc) // spaces and all
+		testing.expect_value(t, g_cq.q[0].who, "Claude", loc)
 		testing.expect_value(t, len(app.composer_attachments), 1, loc)
 		testing.expect_value(t, g_cq.n, 1, loc)
 		testing.expect_value(t, g_cq.q[0].prefix, "main.odin:12", loc)
@@ -398,8 +405,10 @@ test_thread_draft_chips_quotes_images :: proc(t: ^testing.T) {
 	_ = composer_quote_add("<button>", "example.com", true)
 	select_agent(app, 0)
 	testing.expect_value(t, g_cq.n, 2)
-	testing.expect_value(t, composer_inline_export(app, td_text(app)), "compare #42 with [Image 1] today")
+	testing.expect_value(t, composer_inline_export(app, td_text(app)), "compare #42 with [Image 1]\n\n> [2]\n> main.odin:12\n> picked words\n\ntoday\n\n> [3]\n> <button>")
 	composer_quote_remove(1)
+	td_trim(app)
+	app.composer_field.cursor = len("compare #42 with ") + 8
 	check(t, app, img, big)
 	start_new_chat_home(app, 0)
 

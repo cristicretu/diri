@@ -1,5 +1,6 @@
 package diri
 
+import "core:math/bits"
 import "core:fmt"
 import "core:math"
 import "core:strings"
@@ -421,11 +422,11 @@ g_att_img_waits: u64
 // zoom_key identifies the message for attachment_zoom.odin (the attachment's index is added); 0: not clickable.
 // ref_mask bits mark 0-based attachments the text refers to (inline_images.odin):
 // those show a corner index badge ("1", "2", ...) and bidirectionally hover-link with the bubble.
-draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w: f32, th: ^Theme, zoom_key: u64 = 0, ref_mask: u32 = 0) -> Rect {
+draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w: f32, th: ^Theme, zoom_key: u64 = 0, ref_mask: u32 = 0, quotes: u32 = 0) -> Rect {
 	L := user_att_layout(atts, max_w, ref_mask)
 	if L.count == 0 do return {}
 	outline := th.dark ? Color{1, 1, 1, 0.10} : Color{0, 0, 0, 0.10}
-	placed_n := 0
+	placed_n := int(bits.count_ones(quotes)) // these have numbers in the same count
 	for k in 0 ..< L.count do if att_is_numbered(ref_mask, L.items[k].idx) do placed_n += 1
 	min_x := right_x
 	for k in 0 ..< L.count {
@@ -434,7 +435,7 @@ draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w:
 		min_x = min(min_x, r.x)
 		p := atts[it.idx]
 		placed := att_is_numbered(ref_mask, it.idx)
-		idx1 := it.idx + 1
+		idx1 := inline_att_num(it.idx, quotes)
 		if placed && zoom_key != 0 do sent_inline_record(dl, r, zoom_key, idx1)
 		linked := placed && zoom_key != 0 && sent_inline_is_linked(zoom_key, idx1)
 		dimmed := placed && zoom_key != 0 && sent_inline_is_dimmed(zoom_key, idx1, placed_n)

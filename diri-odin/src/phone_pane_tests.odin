@@ -268,7 +268,7 @@ test_phone_side_panes_context_and_pin_composer_chip :: proc(t: ^testing.T) {
 	focus_split_pane(&g_app, 0, 1) // focus phone pane first
 	ok_pin := phone_attach_pin_to_composer(&g_app, pp, Phone_Pin{active = true, is_region = false, nx = 0.42, ny = 0.65})
 	testing.expect(t, ok_pin, "pin attaches to sibling chat composer")
-	composed_pin := composer_quotes_compose("check alignment")
+	composed_pin := composer_inline_export(&g_app, field_str(&g_app.composer_field))
 	testing.expect(t, strings.contains(composed_pin, "mirror:412") && strings.contains(composed_pin, "(0.42, 0.65)"), composed_pin)
 	testing.expect_value(t, g_app.active_agent, chat_idx)
 	testing.expect_value(t, g_app.beh.focused_id, ID_COMPOSER_INPUT)

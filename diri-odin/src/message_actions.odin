@@ -68,6 +68,7 @@ Msg_Actions :: struct {
 	edit_mi:      int,
 	edit_tid:     [64]u8,
 	edit_tid_len: int,
+	edit_quotes:  u32, // numbers the prompt's quotes have (inline_images.odin)
 	edit_draft:   [FIELD_CAP]u8, // composer draft before Edit (restored on cancel)
 	edit_draft_n: int,
 	edit_pastes:  Composer_Paste_Chips, // and its pasted text
@@ -601,7 +602,6 @@ clip_set :: proc(s: string) {
 msg_edit_begin :: proc(app: ^App_State, tid: string, mi: int, text: string) {
 	a := &g_msg_act
 	if a.edit_mi < 0 {
-		composer_quotes_flatten(app) // the stashed draft keeps its quotes as markdown
 		cur := field_str(&app.composer_field)
 		n := min(len(cur), len(a.edit_draft))
 		copy(a.edit_draft[:n], cur[:n])
@@ -609,11 +609,14 @@ msg_edit_begin :: proc(app: ^App_State, tid: string, mi: int, text: string) {
 		a.edit_pastes, g_paste_chips = g_paste_chips, {}
 	}
 	a.edit_mi = mi
+	a.edit_quotes = 0
+	if st := app_active_store_thread(app); st != nil && st.id == tid && mi < len(st.messages) do a.edit_quotes = user_msg_quote_mask(&st.messages[mi])
 	n := min(len(tid), len(a.edit_tid))
 	copy(a.edit_tid[:n], tid[:n])
 	a.edit_tid_len = n
 	field_clear(&app.composer_field)
 	composer_paste_clear()
+	composer_inline_sync(app) // the draft's attachments and quotes wait for it to come back
 	_ = field_append_text(&app.composer_field, composer_take_pasted(text), true)
 	composer_quotes_absorb(app)
 	app.beh.focused_id = ID_COMPOSER_INPUT
@@ -635,7 +638,23 @@ msg_edit_draft_back :: proc(app: ^App_State) {
 	g_paste_chips, a.edit_pastes = a.edit_pastes, {}
 	if a.edit_draft_n > 0 do _ = field_append_text(&app.composer_field, string(a.edit_draft[:a.edit_draft_n]), true)
 	a.edit_draft_n = 0
-	composer_quotes_absorb(app)
+	composer_inline_sync(app) // with its attachments and quotes
+}
+
+// What "[Image N]" and "[File N]" in the prompt being edited name. False when none is.
+Msg_Edit_Refs :: struct {
+	atts:     []string,
+	att_refs: int,
+	quotes:   u32, // the numbers its quotes had when the edit began
+}
+
+msg_edit_refs :: proc(app: ^App_State) -> (refs: Msg_Edit_Refs, ok: bool) {
+	a := &g_msg_act
+	if a.edit_mi < 0 do return
+	st := app_active_store_thread(app)
+	if st == nil || st.id != string(a.edit_tid[:a.edit_tid_len]) || a.edit_mi >= len(st.messages) do return
+	m := &st.messages[a.edit_mi]
+	return {m.attachments[:], m.att_refs, a.edit_quotes}, true
 }
 
 msg_edit_escape :: proc(app: ^App_State) -> bool {
@@ -680,7 +699,7 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 		case .Sel_Quote:
 			who := ""
 			if st != nil do who = model_spec_by_id(st.model_id).label
-			_ = composer_quote_add(txt, who, true) // composer_quotes.odin
+			_ = composer_quote_add(txt, who, true, app = app) // composer_quotes.odin
 			app.beh.focused_id = ID_COMPOSER_INPUT
 		case .Sel_Copy:
 			clip_set(txt)
@@ -738,7 +757,7 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 		_ = daemon_client_branch_thread(&app.client, st.id, .Rewind, mi, restore_files = true)
 	case .Reply:
 		txt := reply_run_text(st.messages[:], mi, st.id, st.model_id, group_live_idx(st))
-		_ = composer_quote_add(txt, model_spec_by_id(len(m.model_id) > 0 ? m.model_id : st.model_id).label, false) // composer_quotes.odin
+		_ = composer_quote_add(txt, model_spec_by_id(len(m.model_id) > 0 ? m.model_id : st.model_id).label, false, app = app) // composer_quotes.odin
 		app.beh.focused_id = ID_COMPOSER_INPUT
 	case .Read_Aloud:
 		txt := reply_run_text(st.messages[:], mi, st.id, st.model_id, group_live_idx(st))

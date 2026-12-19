@@ -1449,13 +1449,21 @@ mcp_tool_read_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 		json_write_str(&sb, m.model_id)
 		strings.write_string(&sb, ",\"text\":")
 		json_write_str(&sb, txt)
-		if len(m.attachments) > 0 { // "[Image N]" or "[File N]" in the text is the Nth
+		if len(m.attachments) > 0 { // "[Image N]" or "[File N]" in the text is the Nth, or the one with number N where quotes have some
 			strings.write_string(&sb, ",\"attachments\":[")
 			for p, k in m.attachments {
 				if k > 0 do strings.write_byte(&sb, ',')
 				json_write_str(&sb, p)
 			}
 			strings.write_byte(&sb, ']')
+			if quotes := user_msg_quote_mask(m); quotes != 0 {
+				strings.write_string(&sb, ",\"attachment_numbers\":[")
+				for k in 0 ..< len(m.attachments) {
+					if k > 0 do strings.write_byte(&sb, ',')
+					strings.write_int(&sb, inline_att_num(k, quotes))
+				}
+				strings.write_byte(&sb, ']')
+			}
 		}
 		if include_steps {
 			strings.write_string(&sb, ",\"steps\":[")

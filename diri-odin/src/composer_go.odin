@@ -16,6 +16,7 @@ package diri
 // In a split the focused pane's chat does the same, with its own scroll (cgo_scroll, cgo_hold_still).
 
 import "core:fmt"
+import "core:math/bits"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -284,7 +285,7 @@ cgo_go :: proc(app: ^App_State, to: Cgo_Place) {
 @(private = "file")
 cgo_compose :: proc(app: ^App_State) -> string {
 	composer_inline_sync(app)
-	p := composer_quotes_compose(composer_inline_export(app, field_str(&app.composer_field)))
+	p := composer_inline_export(app, field_str(&app.composer_field))
 	p = composer_paste_compose(composer_context_compose(p))
 	return g_secret_chips.n > 0 ? composer_secrets_compose(p) : p
 }
@@ -384,16 +385,24 @@ cgo_enter :: proc(app: ^App_State, live: ^Store_Thread, comp: Composer_Send, mod
 	home := answer ? "" : strings.clone(composer_inline_export(app, field_str(&app.composer_field)), context.temp_allocator)
 	sb := strings.builder_make(context.temp_allocator)
 	atts := make([dynamic]string, 0, 8, context.temp_allocator)
+	// Each note's numbers come after those of the notes before it. The words it is under need none.
+	used :: proc(sb: ^strings.Builder, atts: int) -> int {return atts + int(bits.count_ones(inline_quote_mask(strings.to_string(sb^))))}
 	for &p in parts {
 		e := &s.d[p.di]
 		if strings.builder_len(sb) > 0 do strings.write_string(&sb, "\n\n")
-		strings.write_string(&sb, quotes_to_markdown({cgo_quote(live, &p.place)}, ""))
-		strings.write_string(&sb, strings.trim_space(inline_refs_shift(e.body.text, e.atts[:], len(atts))))
+		by := used(&sb, len(atts))
+		strings.write_string(&sb, inline_quote_put("", 0, 0, cgo_quote(live, &p.place), 0))
+		words, _, _ := thread_draft_words(app, td_key_make(e.key)) // the quotes in it written out
+		words = strings.trim_space(inline_refs_shift(words, e.atts[:], by))
+		if len(words) > 0 do strings.write_string(&sb, "\n\n")
+		strings.write_string(&sb, words)
+		thread_draft_quotes_drop(app, td_key_make(e.key))
 		for a in e.atts do append(&atts, strings.clone(a, context.temp_allocator))
 	}
 	if len(strings.trim_space(home)) > 0 {
+		by := used(&sb, len(atts))
 		strings.write_string(&sb, "\n\n")
-		strings.write_string(&sb, inline_refs_shift(home, app.composer_attachments[:], len(atts)))
+		strings.write_string(&sb, inline_refs_shift(home, app.composer_attachments[:], by))
 	}
 	for a in app.composer_attachments do append(&atts, strings.clone(a, context.temp_allocator))
 	for &p in parts do stash_parts_apply(&s.d[p.di].body)
@@ -737,7 +746,7 @@ cgo_note_text :: proc(app: ^App_State, p: ^Cgo_Place) -> string {
 	tid := string(g_cgo.tid[:g_cgo.tid_n])
 	for &e in app.thread_drafts.d {
 		if q, ok := cgo_parse(e.key, tid); ok && !e.closed && cgo_same(&q, p) {
-			s := strings.trim_space(e.body.text)
+			s := strings.trim_space(inline_draft_to_runes(e.body.text, e.atts[:], e.body.quotes[:]))
 			if len(s) > 0 do return s
 			return thread_draft_preview(app, td_key_make(e.key))
 		}
@@ -1078,7 +1087,9 @@ cgo_chat_end :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, q0, k0, k1: i32,
 		hov := !blocked && rect_contains(r, mx, my)
 		draw_rect(dl, r, Color{}, COMPOSER_RADIUS, hov ? th.text_muted : th.border_strong, 1)
 		in_ := clip_push(dl, r)
+		ictx := inline_ctx_set(inline_ctx_make(th))
 		_ = draw_text_wrapped(dl, cgo_note_text(app, &gp.place), r.x + COMPOSER_TEXT_PAD_L, r.y + CGO_NOTE_Y, composer_text_w(g.col_w), COMPOSER_FONT_PT, COMPOSER_LINE_H, th.text)
+		inline_ctx_restore(ictx)
 		dl.clip = in_
 	}
 	// What a click would answer: a soft patch behind the words. It comes once the pointer rests, so

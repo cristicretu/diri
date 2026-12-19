@@ -25,6 +25,7 @@ Stash_Quote :: struct {
 	who:       string,
 	prefix:    string, // the line it leads with when sent (a diff comment's file:line)
 	selection: bool,
+	n:         int, // its "[Quote N]" in the text; 0: the text has none, it goes first
 }
 
 Stash_Context :: struct {
@@ -158,6 +159,7 @@ stash_parts_write :: proc(sb: ^strings.Builder, e: ^Prompt_Stash_Entry, pastes :
 				strings.write_string(sb, `,"prefix":`)
 				json_write_str(sb, q.prefix)
 			}
+			if q.n > 0 do fmt.sbprintf(sb, `,"n":%d`, q.n)
 			strings.write_string(sb, q.selection ? `,"selection":true}` : `,"selection":false}`)
 		}
 		strings.write_byte(sb, ']')
@@ -249,6 +251,7 @@ stash_parts_read :: proc(o: json.Object, e: ^Prompt_Stash_Entry) {
 				prefix    = strings.clone(json_obj_str(qo, "prefix", ""), h),
 				who       = strings.clone(json_obj_str(qo, "who", ""), h),
 				selection = json_obj_bool(qo, "selection", false),
+				n         = json_obj_int(qo, "n", 0),
 			})
 		}
 	}
@@ -341,6 +344,7 @@ stash_parts_capture :: proc(e: ^Prompt_Stash_Entry, txt: string, quotes := true,
 			who       = strings.clone(q.who, h),
 			prefix    = strings.clone(q.prefix, h),
 			selection = q.selection,
+			n         = composer_inline_num(q.key),
 		})
 	}
 	if pastes do for i in 0 ..< g_paste_chips.n {
@@ -368,7 +372,8 @@ stash_parts_capture :: proc(e: ^Prompt_Stash_Entry, txt: string, quotes := true,
 stash_capture_composer :: proc(app: ^App_State) -> (entry: Prompt_Stash_Entry, ok: bool) {
 	if !composer_has_stashable_draft(app) do return {}, false
 	h := runtime.heap_allocator()
-	txt := field_str(&app.composer_field)
+	composer_inline_sync(app)
+	txt := composer_inline_mark_quotes(field_str(&app.composer_field))
 	g_stash.seq += 1
 	now := diri_now_unix()
 	entry = Prompt_Stash_Entry{
@@ -408,7 +413,7 @@ prompt_stash_save :: proc(app: ^App_State) -> bool {
 	return true
 }
 
-// Puts `e`'s quotes, pasted text and context chips into the composer.
+// Puts `e`'s quotes, pasted text and context chips into the composer, which has its text already.
 stash_parts_apply :: proc(e: ^Prompt_Stash_Entry) {
 	for &c in e.contexts {
 		composer_context_add(Context_Chip{
@@ -424,8 +429,19 @@ stash_parts_apply :: proc(e: ^Prompt_Stash_Entry) {
 			pr_state    = c.pr_state,
 		})
 	}
-	for &q in e.quotes {
-		_ = composer_quote_add(q.text, q.who, q.selection, q.prefix)
+	if len(e.quotes) > 0 {
+		txt := field_str(&g_app.composer_field)
+		#reverse for &q in e.quotes { // those with no place end up first, in order
+			mark := inline_ref_text(.Quote, q.n)
+			at := q.n > 0 ? strings.index(txt, mark) : -1
+			key := composer_quote_new(q.text, q.who, q.selection, q.prefix)
+			if key == 0 do continue
+			b := inline_tok_bytes(key)
+			if at >= 0 do txt = strings.concatenate({txt[:at], string(b[:]), txt[at + len(mark):]}, context.temp_allocator)
+			else do txt = strings.concatenate({string(b[:]), len(txt) > 0 ? " " : "", txt}, context.temp_allocator)
+		}
+		composer_inline_set_text(&g_app, txt)
+		composer_inline_sync(&g_app)
 	}
 	for p in e.pastes {
 		_ = composer_paste_chip_add(p)
@@ -453,10 +469,10 @@ prompt_stash_restore :: proc(app: ^App_State, idx: int) -> bool {
 	composer_context_clear()
 	mention_popup_close(&app.mention_popup)
 
-	stash_parts_apply(&target)
 	if len(target.text) > 0 {
 		_ = field_append_text(&app.composer_field, target.text, true)
 	}
+	stash_parts_apply(&target)
 	stash_entry_free(&target)
 
 	g_stash.open = false
@@ -491,7 +507,7 @@ prompt_stash_close :: proc() {
 // ── Preview labels (plain sentence-case, anti-slop) ──────────────────────────
 
 prompt_stash_entry_preview :: proc(e: ^Prompt_Stash_Entry, allocator := context.temp_allocator) -> string {
-	s := strings.trim_space(e.text)
+	s := strings.trim_space(inline_drop_quote_marks(e.text, e.quotes[:]))
 	if len(s) > 0 {
 		if nl := strings.index_byte(s, '\n'); nl >= 0 do s = strings.trim_space(s[:nl])
 		if len(s) > 0 do return strings.clone(s, allocator)

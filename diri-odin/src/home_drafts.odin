@@ -15,6 +15,7 @@ package diri
 // Drafts persist in ~/.diri-odin/layout.json ("drafts": [{"project","text","model","wt","branch"}]).
 // Cost: per frame, one pass over the used drafts (path compare) and a byte compare of the composer.
 
+import "core:math/bits"
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
@@ -147,7 +148,7 @@ home_draft_remove :: proc(app: ^App_State, i: int, undo := false) {
 // ── Composer <-> draft ──────────────────────────────────────────────────────
 
 // Copies the composer, attachments, model and checkout choice into draft `i` (only what changed).
-// Attachment tokens are exported to "[Image N]" / "[File N]" so raw PUA runes never leak into labels or JSON.
+// Tokens are exported as they would be sent, "[Image N]" / "[File N]" or the quoted words, so raw PUA runes never leak into labels or JSON.
 @(private = "file")
 hd_store :: proc(app: ^App_State, i: int) {
 	d := &app.home_drafts.d[i]
@@ -156,7 +157,7 @@ hd_store :: proc(app: ^App_State, i: int) {
 		composer_inline_sync(app)
 		raw = field_str(&app.composer_field)
 	}
-	txt := composer_quotes_compose(composer_inline_export(app, raw)) // no copy without tokens or quotes
+	txt := composer_inline_export(app, raw) // no copy without tokens
 	if len(txt) > HOME_DRAFT_TEXT do txt = txt[:HOME_DRAFT_TEXT]
 	if txt != hd_text(d) {
 		d.text_len = copy(d.text_buf[:], txt)
@@ -373,7 +374,8 @@ home_draft_from_pane :: proc(app: ^App_State, serial: u32, g: int, shown: bool) 
 	d := &app.home_drafts.d[i]
 	fresh := d.text_len == 0 && d.att_count == 0
 	if fresh do d.serial = serial
-	text = inline_refs_shift(text, atts, d.att_count) // its attachments are numbered after the ones there
+	// What it has a number for comes after what is there.
+	text = inline_refs_shift(text, atts, d.att_count + int(bits.count_ones(inline_quote_mask(hd_text(d)))))
 	if d.text_len > 0 && len(text) > 0 do d.text_len += copy(d.text_buf[d.text_len:], "\n\n")
 	d.text_len += copy(d.text_buf[d.text_len:], text)
 	for a in atts {
@@ -381,7 +383,8 @@ home_draft_from_pane :: proc(app: ^App_State, serial: u32, g: int, shown: bool) 
 		ws_set(d.att_buf[d.att_count][:], &d.att_len[d.att_count], a)
 		d.att_count += 1
 	}
-	if fresh do thread_draft_rename(app, key, td_key_home(string(d.path_buf[:d.path_len]))) // pasted text, quotes and chips
+	thread_draft_quotes_drop(app, key) // in `text` now
+	if fresh do thread_draft_rename(app, key, td_key_home(string(d.path_buf[:d.path_len]))) // pasted text and chips
 	app.home_drafts.rev += 1
 }
 
@@ -551,7 +554,7 @@ home_draft_emit_row :: proc(app: ^App_State, sg: ^Sidebar_Geom, grp: int, collap
 // Draft row label: the composer's first line, else "Untitled".
 home_draft_label :: proc(app: ^App_State, i: int) -> string {
 	d := &app.home_drafts.d[i]
-	s := strings.trim_space(inline_runes_to_text(user_bubble_body(hd_text(d)))) // typed text, never raw PUA runes
+	s := strings.trim_space(inline_runes_to_text(user_bubble_body(prompt_preview(hd_text(d))))) // typed text, never raw PUA runes
 	if nl := strings.index_byte(s, '\n'); nl >= 0 do s = strings.trim_space(s[:nl])
 	return len(s) > 0 ? s : tr(app.locale, .Draft_Untitled)
 }
