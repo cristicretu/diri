@@ -492,7 +492,6 @@ tool_drawer_measure :: proc(d: Tool_Detail, w: f32, sp: Wl_Spec) -> f32 {
 
 // ── Drawing ──────────────────────────────────────────────────────────────────
 
-@(private = "file")
 td_draw_action_link :: proc(dl: ^Draw_List, label: string, right_x, cy, h, pt: f32, th: ^Theme, mx, my: f32, blocked: bool, clip: Rect, hit: Tool_Drawer_Hit) -> f32 {
 	tw := measure_text(label, pt)
 	bw := tw + 12.0
@@ -507,7 +506,6 @@ td_draw_action_link :: proc(dl: ^Draw_List, label: string, right_x, cy, h, pt: f
 	return r.x - 4.0
 }
 
-@(private = "file")
 td_draw_copy_btn :: proc(dl: ^Draw_List, right_x, cy, h: f32, th: ^Theme, mx, my: f32, blocked: bool, clip: Rect, hit: Tool_Drawer_Hit, now_s: f64) -> f32 {
 	r := Rect{right_x - 22.0, cy + (h - 20.0) * 0.5, 22.0, 20.0}
 	hov := !blocked && rect_contains(r, mx, my) && rect_contains(clip, mx, my)

@@ -276,7 +276,7 @@ write_message :: proc(sb: ^strings.Builder, th: ^Store_Thread, i: int, seq: u64)
 	strings.write_string(sb, `{"id":`)
 	phone_json_str(sb, id)
 	strings.write_string(sb, m.from_user ? `,"role":"user","text":` : `,"role":"agent","text":`)
-	phone_json_str(sb, m.from_user ? prompt_strip_side(m.text) : m.text) // that block is for the agent (side_panes.odin)
+	phone_json_str(sb, m.from_user ? prompt_strip_side(m.text) : m.text == TURN_STOPPED_TEXT ? "Stopped" : m.text) // that block is for the agent (side_panes.odin)
 	if !m.from_user {
 		strings.write_string(sb, `,"model":`)
 		phone_json_str(sb, model_spec_by_id(len(m.model_id) > 0 ? m.model_id : th.model_id).label)

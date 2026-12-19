@@ -17,6 +17,7 @@ CA_SPRITE_STEPS :: 40
 
 Ca_Motion :: struct {
 	opacity, dx, dy: f32,
+	angle:           f32, // radians, around its middle
 }
 Ca_Curve :: proc(u, arg: f32) -> Ca_Motion // u = 0..1 through the cycle
 
@@ -29,6 +30,7 @@ Ca_Sprite :: struct {
 	curve:           Ca_Curve,
 	travel:          Rect,
 	opacity, dx, dy: [CA_SPRITE_STEPS + 1]f32,
+	angle:           [CA_SPRITE_STEPS + 1]f32,
 }
 
 Ca_Sprite_Out :: struct { // DiriSprite in platform.h
@@ -40,6 +42,7 @@ Ca_Sprite_Out :: struct { // DiriSprite in platform.h
 	clip, fade:       [4]f32,
 	key:              u64,
 	opacity, dx, dy:  ^f32,
+	angle:            ^f32,
 	steps, glyph:     i32,
 	period:           f32,
 }
@@ -62,13 +65,14 @@ ca_sprite_record :: proc(dl: ^Draw_List, q0: i32, key: u64, period: f32, curve: 
 	s := &g_ca_sprites[g_ca_sprite_count]
 	g_ca_sprite_count += 1
 	s.q, s.dl, s.key, s.period, s.curve, s.arg = dl.count - 1, uintptr(dl), key, period, curve, arg
-	x0, y0, x1, y1: f32
+	x0, y0, x1, y1, turns: f32
 	for i in 0 ..= CA_SPRITE_STEPS {
 		m := curve(f32(i) / CA_SPRITE_STEPS, arg)
-		s.opacity[i], s.dx[i], s.dy[i] = m.opacity, m.dx, m.dy
+		s.opacity[i], s.dx[i], s.dy[i], s.angle[i] = m.opacity, m.dx, m.dy, m.angle
+		if m.angle != 0 do turns = 0.21 // a square turned an eighth reaches this much further
 		x0, y0, x1, y1 = min(x0, m.dx), min(y0, m.dy), max(x1, m.dx), max(y1, m.dy)
 	}
-	s.travel = Rect{q.x + x0, q.y + y0, q.w + x1 - x0, q.h + y1 - y0}
+	s.travel = Rect{q.x + x0 - turns * q.w, q.y + y0 - turns * q.h, q.w * (1 + 2 * turns) + x1 - x0, q.h * (1 + 2 * turns) + y1 - y0}
 }
 
 @(private = "file")
@@ -78,6 +82,7 @@ ca_sprite_apply :: proc(q: ^Quad, period: f32, curve: Ca_Curve, arg: f32) {
 	q.a *= m.opacity
 	q.x += m.dx
 	q.y += m.dy
+	if m.angle != 0 && q.kind == 1 do q.kind, q.corner_radius = 1.25, m.angle // shader.metal
 }
 
 // ca_marks_moved for sprites: follow the quad onto the tile, scaled, or stay as drawn if it went.
@@ -116,7 +121,7 @@ ca_sprites_finish :: proc(main: ^Draw_List, can_host: bool) {
 		out[n] = Ca_Sprite_Out {
 			x = q.x, y = q.y, w = q.w, h = q.h, tx = s.travel.x, ty = s.travel.y, tw = s.travel.w, th = s.travel.h,
 			r = col[0], g = col[1], b = col[2], a = q.a, radius = q.corner_radius, u0 = q.u0, v0 = q.v0, u1 = q.u1, v1 = q.v1,
-			clip = quad_clip(q), fade = quad_fade(q), key = s.key, opacity = &s.opacity[0], dx = &s.dx[0], dy = &s.dy[0],
+			clip = quad_clip(q), fade = quad_fade(q), key = s.key, opacity = &s.opacity[0], dx = &s.dx[0], dy = &s.dy[0], angle = &s.angle[0],
 			steps = CA_SPRITE_STEPS, glyph = q.kind == 1 ? 1 : 0, period = s.period,
 		}
 		n += 1
@@ -131,6 +136,15 @@ ca_sprites_finish :: proc(main: ^Draw_List, can_host: bool) {
 LOGO_BREATH_S :: f32(1.96)
 ca_curve_breathe :: proc(u, _: f32) -> Ca_Motion {
 	return {opacity = 0.42 + 0.58 * (0.5 + 0.5 * math.sin(u * math.TAU))}
+}
+
+// The logo of an agent at work: once a second it turns one notch, after which it looks the same, so the
+// loop has no seam (turn_pages.odin). arg = the notch in radians.
+LOGO_TURN_S :: f32(1)
+ca_curve_turn :: proc(u, arg: f32) -> Ca_Motion {
+	t := min(1, u * LOGO_TURN_S / 0.34)
+	k := t - 1
+	return {opacity = 1, angle = arg * k * k * (2.1 * k + 1.1)} // from one notch behind, a little past it, and to rest
 }
 
 TYPING_DOT_S :: f32(1.31)
@@ -188,6 +202,7 @@ test_ca_sprites_host_or_draw :: proc(t: ^testing.T) {
 	col := Color{1, 1, 1, 0.5}
 	testing.expect(t, ca_uncovered(&dl, Rect{97, 97, 12, 12}, 1, &col) && abs(col[0] - 0.5) < 0.001 && col[3] == 0.5, "dimmed colour")
 	// Every loop meets its own start.
+	testing.expect(t, abs(ca_curve_turn(0, 1).angle + 1) < 0.001 && ca_curve_turn(1, 1).angle == 0, "one notch")
 	for c in ([]Ca_Curve{ca_curve_breathe, ca_curve_typing}) {
 		a, b := c(0, 31), c(1, 31)
 		testing.expect(t, abs(a.opacity - b.opacity) < 0.001 && abs(a.dy - b.dy) < 0.01, "no jump")
