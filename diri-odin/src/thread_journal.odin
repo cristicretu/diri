@@ -389,7 +389,7 @@ journal_daemon_boot :: proc(d: ^Daemon, dir := "") -> Journal_Apply_Result {
 	journal_daemon_taken_back(d, &res)
 	if len(res.interrupted) > 0 do journal_sync(j.threads_fd, .Fsync, &j.stats)
 	for &th in d.state.threads do if th.closed_bg do j.bg_count += 1
-	journal_daemon_settle_bg(d) // closed while working, and the agent did not survive the restart
+	journal_daemon_settle_bg(d) // closed while working: gone with the restart, or stopped now
 	j.replay_ms = time.duration_milliseconds(time.tick_since(t0))
 	if res.changed {
 		dlog("journal restored %d sessions and %d messages (%d interrupted, %d taken-back follow-ups removed) in %.1f ms", res.threads_added, res.msgs_added + res.msgs_updated, len(res.interrupted), len(res.taken_back), j.replay_ms)
@@ -1327,11 +1327,12 @@ journal_default_dir :: proc(allocator := context.temp_allocator) -> string {
 // prompt, ids) to threads.jsonl before it leaves the sidebar. History and search keep it, ⌘⇧T
 // reopens it after any restart (the in-memory ⌘Z stack is only the fast path).
 //
-// A session closed while its agent works is not stopped: it is hidden from the apps
-// (`closed_bg`), keeps streaming into the journal, and moves to closed when the turn ends.
-// Only Stop kills an agent.
+// A session closed while its agent works is stopped, as Stop does, and what was queued is dropped.
+// While the agent winds down it is hidden from the apps (`closed_bg`) and nothing new starts in it;
+// it moves to closed when the process is gone. To let an agent finish out of the way, settle it.
 
 JOURNAL_CLOSED_FILE :: "closed.jsonl"
+JOURNAL_CLOSE_KILL_S :: 6 // a closed session's agent still there after this is killed; longer than the drivers' cancel graces
 
 @(private = "file")
 journal_thread_state_json :: proc(th: ^Store_Thread) -> string {
@@ -1392,15 +1393,35 @@ journal_push_undo :: proc(d: ^Daemon, orig_idx: int, th: Store_Thread) {
 	append(&d.closed_undo, Closed_Thread_Entry{orig_idx = orig_idx, thread = th})
 }
 
-// Closes threads[i]. Returns true when it stays in d.state.threads (agent still working).
+// Stops the agent of threads[i] for good: its queued messages are dropped first, so none starts after it.
+@(private = "file")
+journal_daemon_stop_closed :: proc(d: ^Daemon, i: int) {
+	th := &d.state.threads[i]
+	for &q in th.queued {
+		journal_daemon_unqueued(d, th.id, &q)
+		queued_message_destroy(&q)
+	}
+	clear(&th.queued)
+	th.updated_at = diri_now_unix() // JOURNAL_CLOSE_KILL_S counts from here
+	daemon_stop_thread(d, th.id)
+}
+
+// What closing `th` would stop: its agent's turn or work it left running, not a process that is only ending.
+journal_daemon_close_stops :: proc(d: ^Daemon, th: ^Store_Thread) -> bool {
+	ji := daemon_find_job(d, th.id)
+	if ji < 0 || d.jobs[ji].exited || d.jobs[ji].stopped_by_user do return false
+	return live_main_busy(&d.jobs[ji]) || live_may_lose(th, &d.jobs[ji])
+}
+
+// Closes threads[i]. Returns true when it stays in d.state.threads (its agent is being stopped).
 journal_daemon_close_at :: proc(d: ^Daemon, i: int) -> (kept: bool) {
 	th := &d.state.threads[i]
 	if th.closed_bg do return true
 	working := daemon_find_job(d, th.id) >= 0
+	if working do journal_daemon_stop_closed(d, i)
 	journal_daemon_close_record(d, th, working)
 	if working {
 		th.closed_bg = true
-		th.updated_at = diri_now_unix()
 		d.journal.bg_count += 1
 		append(&d.journal.bg_order, strings.clone(th.id))
 		return true
@@ -1422,7 +1443,7 @@ journal_daemon_close_thread :: proc(d: ^Daemon, tid: string) -> bool {
 	return true
 }
 
-// A session closed while working whose agent is done: now it is an ordinary closed session.
+// A session closed while working whose agent is gone: now it is an ordinary closed session.
 journal_daemon_settle_bg :: proc(d: ^Daemon) {
 	if d.journal.bg_count <= 0 do return
 	n := 0
@@ -1434,7 +1455,13 @@ journal_daemon_settle_bg :: proc(d: ^Daemon) {
 			i += 1
 			continue
 		}
-		if daemon_find_job(d, th.id) >= 0 {
+		if ji := daemon_find_job(d, th.id); ji >= 0 {
+			job := &d.jobs[ji]
+			if !job.stopped_by_user {
+				journal_daemon_stop_closed(d, i) // taken over from a Diri that let it run on, or a host still running it
+			} else if !job.exited && job.pid > 0 && diri_now_unix() - th.updated_at > JOURNAL_CLOSE_KILL_S {
+				diri_proc_kill_group_hard(job.pid) // ignored the stop, or its turn ended and its subagents ran on
+			}
 			n += 1
 			i += 1
 			continue
@@ -1451,7 +1478,7 @@ journal_daemon_settle_bg :: proc(d: ^Daemon) {
 	if changed do daemon_save_state(d)
 }
 
-// ⌘⇧T. A session still working in the background comes back first; then the ⌘Z stack
+// ⌘⇧T. A session whose agent is still being stopped comes back first; then the ⌘Z stack
 // (returns false so the caller pops it); with an empty stack, the newest closed session on disk.
 journal_daemon_restore_closed :: proc(d: ^Daemon) -> bool {
 	best := -1

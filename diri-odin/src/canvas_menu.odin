@@ -285,8 +285,7 @@ canvas_key_delete :: proc(app: ^App_State) {
 	if n == 0 do return
 	g_canvas.quiet = true
 	if sbc_settle_asks(app, ids[:n]) do return // sidebar_close.odin
-	sbsel_bulk_delete(app, ids[:n])
-	sbsel_clear(app)
+	if sbsel_bulk_delete(app, ids[:n]) do sbsel_clear(app)
 }
 
 // ⌘W: close the targets, asking first where the sidebar asks.

@@ -120,7 +120,7 @@ daemon_reorder_queued :: proc(d: ^Daemon, tidx: int, queue_id: string, delta: in
 daemon_pop_and_launch_queued :: proc(d: ^Daemon, tidx: int, qidx: int, is_steer: bool, live_only := false) -> bool {
 	if tidx < 0 || tidx >= len(d.state.threads) do return false
 	th := &d.state.threads[tidx]
-	if qidx < 0 || qidx >= len(th.queued) do return false
+	if th.closed_bg || qidx < 0 || qidx >= len(th.queued) do return false // nothing starts in a closed chat
 
 	spec := model_spec_by_id(len(th.queued[qidx].model_id) > 0 ? th.queued[qidx].model_id : (len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID))
 	spec.effort = effort_clamp(spec, th.queued[qidx].effort)
