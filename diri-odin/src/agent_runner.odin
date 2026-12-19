@@ -378,7 +378,7 @@ prompt_with_attachments :: proc(user_prompt: string, attachments: []string) -> s
 		strings.write_string(&ab, user_prompt)
 		strings.write_string(&ab, "\n\n")
 	}
-	// Numbered, so "[Image N]" in the prompt names the Nth file (inline_images.odin).
+	// Numbered, so "[Image N]" and "[File N]" in the prompt name the Nth entry (inline_images.odin).
 	strings.write_string(&ab, "[Attached files]\n")
 	for p, i in attachments {
 		if len(p) == 0 do continue

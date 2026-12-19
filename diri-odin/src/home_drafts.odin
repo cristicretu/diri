@@ -147,7 +147,7 @@ home_draft_remove :: proc(app: ^App_State, i: int, undo := false) {
 // ── Composer <-> draft ──────────────────────────────────────────────────────
 
 // Copies the composer, attachments, model and checkout choice into draft `i` (only what changed).
-// Inline image tokens are exported to "[Image N]" so raw PUA runes never leak into labels or JSON.
+// Attachment tokens are exported to "[Image N]" / "[File N]" so raw PUA runes never leak into labels or JSON.
 @(private = "file")
 hd_store :: proc(app: ^App_State, i: int) {
 	d := &app.home_drafts.d[i]
@@ -373,9 +373,7 @@ home_draft_from_pane :: proc(app: ^App_State, serial: u32, g: int, shown: bool) 
 	d := &app.home_drafts.d[i]
 	fresh := d.text_len == 0 && d.att_count == 0
 	if fresh do d.serial = serial
-	for k := len(atts); k > 0 && d.att_count > 0; k -= 1 { // its images are numbered after the ones there
-		text, _ = strings.replace_all(text, fmt.tprintf("[Image %d]", k), fmt.tprintf("[Image %d]", k + d.att_count), context.temp_allocator)
-	}
+	text = inline_refs_shift(text, atts, d.att_count) // its attachments are numbered after the ones there
 	if d.text_len > 0 && len(text) > 0 do d.text_len += copy(d.text_buf[d.text_len:], "\n\n")
 	d.text_len += copy(d.text_buf[d.text_len:], text)
 	for a in atts {

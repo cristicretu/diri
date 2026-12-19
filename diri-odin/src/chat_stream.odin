@@ -192,7 +192,7 @@ chat_draw_stream :: proc(
 			max_bw := user_bubble_max_w(v.col_w)
 			// Attachments: thumbnails + file chips in a row above the bubble (msg_header.odin)
 			att_h, u_bub_h, lh, used_w := chat_user_block_h(m, v.col_w, v.sm.body_pt)
-			u_ref_mask := m.att_refs >= ATT_REFS_V1 ? inline_ref_mask(m.text, m.attachments[:]) : 0
+			u_ref_mask := user_msg_ref_mask(m)
 			att_r := draw_user_attachments(dl, m.attachments[:], v.col_x + v.col_w, cy, max_bw, th, ZOOM_KEY_CHAT | v.zoom << 40 | u64(mi) << 8, u_ref_mask)
 			cy += att_h
 			bw, text_dx := user_bubble_fit(used_w, 14.0, USER_BUBBLE_R, max_bw) // msg_header.odin

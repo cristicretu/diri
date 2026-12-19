@@ -395,7 +395,7 @@ sched_intercept_submit :: proc(app: ^App_State, prompt_in: string) -> bool {
 	det := sched_composer_detect(app)
 	if det == nil || sched_composer_text(app) != prompt_in do return false
 	th := app_active_store_thread(app)
-	task := sched_det_task()
+	task := inline_runes_to_text(sched_det_task()) // attachments by their path (inline_images.odin)
 	name := ""
 	model := model_current(app).id
 	gidx := app.new_chat_group

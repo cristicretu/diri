@@ -330,25 +330,6 @@ cgo_box_empty :: proc(app: ^App_State) -> bool {
 	return app.composer_field.len == 0 && app.composer_field.marked_len == 0 && len(app.composer_attachments) == 0 && g_paste_chips.n == 0 && g_secret_chips.n == 0
 }
 
-// "[Image 2]" counts from the files before it.
-@(private = "file")
-cgo_renumber :: proc(s: string, by: int) -> string {
-	if by == 0 do return s
-	sb := strings.builder_make(context.temp_allocator)
-	rest := s
-	for {
-		i := strings.index(rest, "[Image ")
-		if i < 0 do break
-		j := i + 7
-		for j < len(rest) && rest[j] >= '0' && rest[j] <= '9' do j += 1
-		strings.write_string(&sb, rest[:i + 7])
-		if n, ok := strconv.parse_int(rest[i + 7:j]); ok do strings.write_int(&sb, n + by)
-		rest = rest[j:]
-	}
-	strings.write_string(&sb, rest)
-	return strings.to_string(sb)
-}
-
 // The words at home are the typed answer to a question that is open.
 @(private = "file")
 cgo_answering :: proc(app: ^App_State, live: ^Store_Thread) -> bool {
@@ -407,12 +388,12 @@ cgo_enter :: proc(app: ^App_State, live: ^Store_Thread, comp: Composer_Send, mod
 		e := &s.d[p.di]
 		if strings.builder_len(sb) > 0 do strings.write_string(&sb, "\n\n")
 		strings.write_string(&sb, quotes_to_markdown({cgo_quote(live, &p.place)}, ""))
-		strings.write_string(&sb, strings.trim_space(cgo_renumber(e.body.text, len(atts))))
+		strings.write_string(&sb, strings.trim_space(inline_refs_shift(e.body.text, e.atts[:], len(atts))))
 		for a in e.atts do append(&atts, strings.clone(a, context.temp_allocator))
 	}
 	if len(strings.trim_space(home)) > 0 {
 		strings.write_string(&sb, "\n\n")
-		strings.write_string(&sb, cgo_renumber(home, len(atts)))
+		strings.write_string(&sb, inline_refs_shift(home, app.composer_attachments[:], len(atts)))
 	}
 	for a in app.composer_attachments do append(&atts, strings.clone(a, context.temp_allocator))
 	for &p in parts do stash_parts_apply(&s.d[p.di].body)

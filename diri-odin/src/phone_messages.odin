@@ -259,8 +259,7 @@ write_atts :: proc(sb: ^strings.Builder, tid, mid: string, atts: []string, serve
 	for a, i in atts {
 		if i > 0 do strings.write_byte(sb, ',')
 		strings.write_string(sb, `{"name":`)
-		k := strings.last_index_byte(a, '/')
-		phone_json_str(sb, a[k + 1:])
+		phone_json_str(sb, att_base_name(a))
 		if served && len(phone_image_type(a)) > 0 do fmt.sbprintf(sb, `,"url":"/api/session/%s/attachment/%s/%d"`, tid, mid, i)
 		strings.write_byte(sb, '}')
 	}

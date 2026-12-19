@@ -642,7 +642,7 @@ draw_ff_multiline_input :: proc(
 			}
 		}
 
-		// A selected image is tinted like selected text, over the picture (inline_images.odin).
+		// A selected attachment is tinted like selected text, over its chip (inline_images.odin).
 		if has_sel && len(marked) == 0 && focused && inline_has_tok(seg) {
 			baseline := line_box.y + line_h * 0.5 + pt * 0.35
 			for p := max(ln.start, sel_lo); p < min(ln.end, sel_hi); p += 1 {
@@ -680,6 +680,13 @@ composer_att_remove_hovered :: proc(hit: ^Composer_Attachment_Hit, mx, my: f32) 
 		if rect_contains(hit.remove_rects[i], mx, my) do return true
 	}
 	return false
+}
+
+// A tile in the composer's attachment strip: a thumbnail, or a file's icon and name.
+composer_att_tile_w :: proc(p: string, numbered: bool) -> f32 {
+	if attachment_is_image(p) do return 44.0
+	if attachment_is_video(p) do return 52.0
+	return clamp(measure_text(att_base_name(p), 11.5, .Regular) + 46.0 + (numbered ? ATT_NUM_W : 0), 72.0, 168.0)
 }
 
 // Fluid Functionalism InputMessage (maJBA chat composer with attachments strip, multiline wrap,
@@ -736,7 +743,7 @@ draw_ff_input_message :: proc(
 		if field == &g_app.composer_field {
 			goal_beam_frame(field) // goal_beam.odin: a draft that contains "/goal"
 			goal_beam_draw(dl, box, rad, .Md, th)
-			// Images in the text (inline_images.odin): in step with the list, drawn with this theme.
+			// Attachments in the text (inline_images.odin): in step with the list, drawn with this theme.
 			composer_inline_sync(&g_app)
 			composer_inline_frame(mx, my, blocked)
 		}
@@ -760,45 +767,34 @@ draw_ff_input_message :: proc(
 			max_x := box.x + box.w - 14.0
 			vis_cnt := min(len(attachments), 8)
 			is_comp := field == &g_app.composer_field
-			// Pre-pass: count placed image thumbnails and pick up strip hover before drawing so
+			// Pre-pass: count the placed tiles and pick up strip hover before drawing so
 			// sibling dimming and highlight are in sync on the same frame.
-			placed_imgs := 0
+			placed_n := 0
 			if is_comp {
 				pax := ax
 				for ai in 0 ..< vis_cnt {
 					p := attachments[ai]
-					base := p
-					if sl := strings.last_index_byte(p, '/'); sl >= 0 && sl + 1 < len(p) do base = p[sl + 1:]
-					is_img := attachment_is_image(p)
-					is_vid := !is_img && attachment_is_video(p)
-					pw: f32 = is_img ? 44.0 : (is_vid ? 52.0 : clamp(measure_text(base, 11.5, .Regular) + 46.0, 72.0, 168.0))
+					ikey := composer_inline_key_for(p)
+					pw := composer_att_tile_w(p, ikey >= 0)
 					if pax + pw > max_x do break
-					if is_img {
-						if ikey := composer_inline_key_for(p); ikey >= 0 {
-							placed_imgs += 1
-							if !blocked && rect_contains(Rect{pax, ay, pw, 36.0}, mx, my) {
-								g_cinline.hover_key = ikey
-							}
-						}
+					if ikey >= 0 {
+						placed_n += 1
+						if !blocked && rect_contains(Rect{pax, ay, pw, 36.0}, mx, my) do g_cinline.hover_key = ikey
 					}
 					pax += pw + 8.0
 				}
 			}
-			any_linked := is_comp && g_cinline.hover_key >= INLINE_TOK_COMPOSER && placed_imgs > 1
+			any_linked := is_comp && g_cinline.hover_key >= INLINE_TOK_COMPOSER && placed_n > 1
 			for ai in 0 ..< vis_cnt {
 				p := attachments[ai]
-				base := p
-				if sl := strings.last_index_byte(p, '/'); sl >= 0 && sl + 1 < len(p) {
-					base = p[sl + 1:]
-				}
 				is_img := attachment_is_image(p)
 				is_vid := !is_img && attachment_is_video(p)
 				is_media := is_img || is_vid
-				pill_w: f32 = is_img ? 44.0 : (is_vid ? 52.0 : clamp(measure_text(base, 11.5, .Regular) + 46.0, 72.0, 168.0))
+				ikey := is_comp ? composer_inline_key_for(p) : -1
+				pill_w := composer_att_tile_w(p, ikey >= 0)
 				if ax + pill_w > max_x do break
 				pr := Rect{ax, ay, pill_w, 36.0}
-				// An image with a place in the text lights up with it: pointer on either one (no vertical shift).
-				ikey := is_comp && is_img ? composer_inline_key_for(p) : -1
+				// One with a place in the text lights up with it: pointer on either one (no vertical shift).
 				linked := ikey >= 0 && ikey == g_cinline.hover_key
 				vid_hov := is_vid && !blocked && rect_contains(pr, mx, my)
 				dimmed := any_linked && !linked && ikey >= 0
@@ -809,6 +805,7 @@ draw_ff_input_message :: proc(
 				// Remove 'x' badge
 				rem_r := is_media ? Rect{pr.x + pr.w - 13.0, pr.y - 3.0, 16.0, 16.0} : Rect{pr.x + pr.w - 20.0, pr.y + 10.0, 16.0, 16.0}
 				lifted := false
+				img_alpha: f32 = dimmed ? 0.48 : 1.0
 
 				if is_media {
 					ir := rect_inset(pr, 1.0)
@@ -816,7 +813,6 @@ draw_ff_input_message :: proc(
 					cp := strings.clone_to_cstring(p, context.temp_allocator)
 					st := diri_os_image_slot(cp, &iw, &ih, &u0, &v0, &u1, &v1)
 					lifted = is_comp && zoom_thumb(dl, ir, p, ZOOM_KEY_COMPOSER | u64(ai), true, 9.0, rem_r, is_vid)
-					img_alpha: f32 = dimmed ? 0.48 : 1.0
 					if lifted {
 						// attachment_zoom.odin: open full-window; its slot stays empty
 					} else if st == 1 {
@@ -831,14 +827,16 @@ draw_ff_input_message :: proc(
 						ic[3] *= img_alpha
 						draw_ui_icon(dl, .File_06, pr.x + pr.w * 0.5, pr.y + pr.h * 0.5, 13.0, ic)
 					}
-					// Corner index badge matching the inline numeric anchor in the text.
-					if is_img && ikey >= 0 && !lifted {
-						inline_draw_thumb_badge(dl, pr, ai + 1, true, dimmed ? 0.65 : 1.0)
-					}
 				} else {
-					draw_ui_icon(dl, .File_06, pr.x + 14.0, pr.y + 18.0, 12.5, th.text_muted)
-					draw_text_ellipsized(dl, base, pr.x + 24.0, pr, max(12.0, pr.w - 44.0), 11.5, th.text_secondary, .Regular)
+					num_w := ikey >= 0 ? ATT_NUM_W : 0
+					ic, tc := th.text_muted, linked ? th.text : th.text_secondary
+					ic[3] *= img_alpha
+					tc[3] *= img_alpha
+					draw_ui_icon(dl, att_icon(p), pr.x + 14.0 + num_w, pr.y + 18.0, 12.5, ic)
+					draw_text_ellipsized(dl, att_base_name(p), pr.x + 24.0 + num_w, pr, max(12.0, pr.w - 44.0 - num_w), 11.5, tc, .Regular)
 				}
+				// Corner index badge matching the inline numeric anchor in the text.
+				if ikey >= 0 && !lifted do inline_draw_thumb_badge(dl, pr, ai + 1, true, dimmed ? 0.65 : 1.0)
 
 				if !lifted {
 					rhov := !blocked && rect_contains(rem_r, mx, my)
