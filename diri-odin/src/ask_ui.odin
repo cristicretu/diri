@@ -42,7 +42,10 @@ Ask_UI :: struct {
 	advance_at: f64, // elapsed_sec deadline of a pending auto-advance; 0 = none
 	sent:       bool,
 	hit:        FF_Ask_Hit, // last frame's hit rects
+	room:       f32, // from the top of the chat to what the cards sit on, this frame (0 = not known)
 }
+
+ASK_UI_MAX_SHARE :: f32(0.6) // of the room above the composer: the rest shows what the question is about
 
 g_ask_ui: Ask_UI
 
@@ -430,6 +433,7 @@ ask_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 		return true
 	case .Up, .Down:
 		if !empty || len(q.options) == 0 do return false
+		if ff_ask_scroll_in_row(&u.anim, &u.hit, ev.key == .Down) do return true
 		ff_ask_move_highlight(&u.anim, min(len(q.options), FF_ASK_MAX_OPTS), ev.key == .Down)
 		return true
 	case .Left:
@@ -502,8 +506,14 @@ ask_ui_handle_text :: proc(app: ^App_State, ev: Event) -> bool {
 	}
 	oi, ok := ff_ask_digit_from_text(ev)
 	if !ok || oi >= len(q.options) do return false // no number shown, so it is text
+	if oi != u.anim.highlight do u.anim.reveal = 1 // the one being read stays where it is
 	ask_ui_pick(app, live, p, oi)
 	return true
+}
+
+// The wheel over the question card, when its options do not all fit.
+ask_ui_wheel :: proc(x, y, dy: f32, phase: i32) -> bool {
+	return ff_ask_wheel(&g_ask_ui.anim, &g_ask_ui.hit, x, y, dy, phase) // ff_ask_card.odin
 }
 
 ask_ui_click :: proc(app: ^App_State, mx, my: f32) -> bool {
@@ -524,6 +534,7 @@ ask_ui_click :: proc(app: ^App_State, mx, my: f32) -> bool {
 		_ = ask_ui_advance(app, live, p)
 		return true
 	}
+	if !rect_contains(u.hit.list_r, mx, my) do return true
 	for i in 0 ..< u.hit.opt_n {
 		if rect_contains(u.hit.opt_r[i], mx, my) {
 			ask_ui_pick(app, live, p, i)
@@ -581,14 +592,22 @@ ask_ui_build_spec :: proc(u: ^Ask_UI, p: ^Pending_Ask, loc: Locale, compact: boo
 		submit_ready = len(ask_ui_answer_for(u, q, qi)) > 0,
 		submit_key   = "⌘↵",
 		compact      = compact,
+		wrap_titles  = true,
 	}
 }
 
-ask_card_height :: proc(p: ^Pending_Ask, w: f32, loc: Locale = .EN, compact: bool = false) -> f32 {
+// The tallest the card may be above what is docked under it.
+@(private = "file")
+ask_ui_max_h :: proc(u: ^Ask_UI, approval_h: f32) -> f32 {
+	return u.room > 0 ? max(1.0, (u.room - approval_h) * ASK_UI_MAX_SHARE) : 0
+}
+
+ask_card_height :: proc(p: ^Pending_Ask, w: f32, loc: Locale = .EN, compact: bool = false, max_h: f32 = 0) -> f32 {
 	u := &g_ask_ui
 	if p == nil || len(p.questions) == 0 do return 0
 	opts: [FF_ASK_MAX_OPTS]FF_Ask_Option
 	spec := ask_ui_build_spec(u, p, loc, compact, &opts)
+	spec.max_h = max_h
 	return ff_ask_card_height(&spec, w)
 }
 
@@ -597,7 +616,7 @@ ask_dock_pad :: proc(app: ^App_State, comp_w: f32) -> f32 {
 	ap := approval_dock_pad(app, comp_w) // approvals_ui.odin: tool approvals dock under the question
 	_, p := ask_ui_pending(app)
 	if p == nil do return ap
-	return ap + ask_card_height(p, max(160.0, comp_w), app.locale, app.size_tier == .Compact) + 8.0
+	return ap + ask_card_height(p, max(160.0, comp_w), app.locale, app.size_tier == .Compact, ask_ui_max_h(&g_ask_ui, ap)) + 8.0
 }
 
 // Draws the card above the composer stack. `below_in` is what already sits between the card and
@@ -617,6 +636,7 @@ draw_ask_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_in: f
 	spec := ask_ui_build_spec(u, p, app.locale, compact, &opts)
 	spec.submit_ready |= spec.multi && len(ask_ui_words(app, live)) > 0 // Next sends them too
 	spec.hide_keys = ask_keys_owner(app) != .Question
+	spec.max_h = ask_ui_max_h(u, appr_h)
 	w := max(160.0, comp_r.w)
 	h := ff_ask_card_height(&spec, w)
 	r := Rect{comp_r.x, comp_r.y - below_h - 8.0 - h, w, h}

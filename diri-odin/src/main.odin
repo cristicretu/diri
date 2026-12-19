@@ -4551,6 +4551,7 @@ app_frame :: proc "c" (
 		qt_h := composer_queue_tray_height(len(active_live.queued))
 		ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact)
 		chat_above_pad = (qt_h > 0 ? qt_h + 6.0 : 0.0) + (ap_h > 0 ? ap_h + 8.0 : 0.0)
+		g_ask_ui.room = max(1, (active_si >= 0 ? g_app.split_vis.pane_vp_rects[g_app.splits[active_si].focused].h : comp_r.y - sheet.y - hdr_h) - chat_above_pad)
 		chat_above_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
 		if active_si < 0 {
 			chat_above_pad += sub_dock_pad(active_live) // subagent_dock.odin
@@ -5095,6 +5096,7 @@ app_frame :: proc "c" (
 			}
 			if g_app.beh.overlay_count == 0 && words_tables_wheel(cev, &g_app.words_sel, g_app.words_wi.scroll_off) do continue // words_table_scroll.odin: sideways over a wide table or code block
 			if g_app.beh.overlay_count == 0 && queue_tray_wheel(&g_app, ev.x, ev.y, ev.dy) do continue // followup_queue.odin
+			if g_app.beh.overlay_count == 0 && !active_no_composer && ask_ui_wheel(ev.x, ev.y, ev.dy, ev.phase) do continue // ask_ui.odin
 			if g_app.beh.overlay_count == 0 && !active_no_composer && sub_dock_scroll(ev.x, ev.y, ev.dy, ev.phase) do continue // subagent_dock.odin
 			if g_app.beh.overlay_count == 0 && tool_drawer_wheel(cev.x, cev.y, ev.dy) do continue // tool_inspector.odin: scroll inside expanded tool drawer
 			if g_app.beh.overlay_count == 0 {

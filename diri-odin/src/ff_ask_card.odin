@@ -61,6 +61,8 @@ FF_Ask_Spec :: struct {
 	submit_ready:     bool,
 	submit_key:       string,              // e.g. "⌘↵"
 	compact:          bool,                // follows Size_Tier.Compact when true
+	wrap_titles:      bool,                // option titles wrap (false: one line, cut with "…")
+	max_h:            f32,                 // tallest the card may be: past it the options scroll inside (0 = no limit)
 	hide_keys:        bool,                // digits would not pick here (composer has text, another card has the keys): no numbers
 }
 
@@ -68,11 +70,16 @@ FF_Ask_Anim :: struct {
 	hover:     Fluid_Hover,
 	arrow_t:   [FF_ASK_MAX_OPTS]Spring, // 0 = digit, 1 = solid circular submit arrow
 	highlight: int,                      // keyboard-highlighted option index, -1 = none
-	last_hov:  int,                      // last pointer-hovered row (-1 = none)
+	last_mx:   f32,                      // where the pointer was: rows also move under it while it rests
+	last_my:   f32,
+	scroll:    Scroll_Area,              // the options, when the card is shorter than they are
+	last_off:  f32,                      // where they were last drawn
+	reveal:    int,                      // a key moved the highlight: 1 = down, -1 = up, 0 = in view already
 }
 
 FF_Ask_Hit :: struct {
 	card_r:           Rect,
+	list_r:           Rect, // the options' window: what is scrolled out of it is not there to click
 	opt_r:            [FF_ASK_MAX_OPTS]Rect,
 	opt_n:            int,
 	preview_toggle_r: Rect,
@@ -85,13 +92,16 @@ ff_ask_anim_reset :: proc(a: ^FF_Ask_Anim) {
 	a.hover = {}
 	a.arrow_t = {}
 	a.highlight = -1
-	a.last_hov = -1
+	a.scroll = {}
+	a.last_off = 0
+	a.reveal = 0
 }
 
 // ── Layout metrics (exact qa9aa pill geometry) ───────────────────────────────
 
 FF_ASK_CARD_RADIUS    :: f32(22.0) // matches composer pill card (draw_ff_input_message)
 FF_ASK_ROW_RADIUS     :: f32(18.0) // concentric with card radius + 8px inset
+FF_ASK_LIST_MIN_H     :: f32(72.0) // a card too tall for its window still shows this much of the options
 FF_ASK_ROW_BLEED      :: f32(12.0) // -mx-3 inside px-5 -> 8px inset from card edge
 
 @(private = "file")
@@ -142,14 +152,55 @@ ff_ask_use_stacked :: proc(spec: ^FF_Ask_Spec, w: f32) -> bool {
 	return false
 }
 
+FF_ASK_OPT_TITLE_LH :: f32(19.0)
+FF_ASK_OPT_DESC_LH  :: f32(16.0)
+
+// An option's text has no line limit: measured (dl == nil) or drawn in full. Returns its height.
 @(private = "file")
-ff_ask_opt_h :: proc(o: FF_Ask_Option, stacked, compact: bool, desc_w: f32) -> f32 {
-	if !stacked || len(o.description) == 0 {
-		return compact ? 34.0 : 40.0
+ff_ask_opt_text :: proc(dl: ^Draw_List, text: string, x, y, w, pt, lh: f32, color: Color = {}) -> f32 {
+	lines: [256]Wrapped_Line
+	n := wrap_text_lines(text, w, pt, .Regular, lines[:])
+	if dl != nil {
+		for ln, i in lines[:n] {
+			draw_text(dl, text[ln.start:ln.end], x, y + (f32(i) + 0.5) * lh + pt * 0.35, pt, color, .Regular)
+		}
 	}
-	n, _ := measure_text_wrapped(o.description, max(40.0, desc_w), compact ? 11.5 : 12.0, 16.0, .Regular)
-	lines := clamp(n, 1, 2)
-	return (compact ? 32.0 : 38.0) + f32(lines) * 16.0
+	return f32(max(n, 1)) * lh
+}
+
+// Space between the right end of a row and its number chip.
+@(private = "file")
+ff_ask_chip_pad :: proc(o: FF_Ask_Option, stacked: bool) -> f32 {
+	return stacked && len(o.description) > 0 ? 10.0 : 6.0
+}
+
+// Width of an option's text in a card `w` wide: from the card title's left edge to the chip.
+@(private = "file")
+ff_ask_opt_text_w :: proc(o: FF_Ask_Option, stacked, compact: bool, w: f32) -> f32 {
+	rin := ff_ask_row_inset(compact)
+	row_w := max(40.0, w - rin * 2.0)
+	return max(20.0, row_w - (ff_ask_pad_x(compact) - rin) - ff_ask_chip_pad(o, stacked) - ff_ask_chip_slot(compact) - 10.0)
+}
+
+@(private = "file")
+ff_ask_opt_h :: proc(spec: ^FF_Ask_Spec, o: FF_Ask_Option, stacked: bool, w: f32) -> f32 {
+	tw := ff_ask_opt_text_w(o, stacked, spec.compact, w)
+	more: f32 = 0 // title lines after the first
+	if spec.wrap_titles do more = ff_ask_opt_text(nil, o.title, 0, 0, tw, ff_ask_body_pt(spec.compact), FF_ASK_OPT_TITLE_LH) - FF_ASK_OPT_TITLE_LH
+	if !stacked || len(o.description) == 0 {
+		return (spec.compact ? 34.0 : 40.0) + more
+	}
+	return (spec.compact ? 32.0 : 38.0) + more + ff_ask_opt_text(nil, o.description, 0, 0, tw, spec.compact ? 11.5 : 12.0, FF_ASK_OPT_DESC_LH)
+}
+
+// Height of all the options, scrolled out of view or not.
+@(private = "file")
+ff_ask_list_h :: proc(spec: ^FF_Ask_Spec, w: f32) -> (h: f32) {
+	stacked := ff_ask_use_stacked(spec, w)
+	for i in 0 ..< min(len(spec.options), FF_ASK_MAX_OPTS) {
+		h += ff_ask_opt_h(spec, spec.options[i], stacked, w) + (i > 0 ? 2.0 : 0.0)
+	}
+	return
 }
 
 @(private = "file")
@@ -343,6 +394,15 @@ ff_ask_draw_preview :: proc(dl: ^Draw_List, spec: ^FF_Ask_Spec, box: Rect, th: ^
 
 ff_ask_card_height :: proc(spec: ^FF_Ask_Spec, w: f32) -> f32 {
 	if spec == nil do return 0
+	h := ff_ask_full_height(spec, w)
+	if spec.max_h <= 0 || h <= spec.max_h do return h
+	list_h := ff_ask_list_h(spec, w)
+	return max(spec.max_h, h - list_h + min(list_h, FF_ASK_LIST_MIN_H))
+}
+
+// The card with every option in view.
+@(private = "file")
+ff_ask_full_height :: proc(spec: ^FF_Ask_Spec, w: f32) -> f32 {
 	px := ff_ask_pad_x(spec.compact)
 	iw := max(40.0, w - px * 2.0)
 	h: f32 = spec.compact ? 12.0 : 14.0
@@ -371,12 +431,7 @@ ff_ask_card_height :: proc(spec: ^FF_Ask_Spec, w: f32) -> f32 {
 	n := min(len(spec.options), FF_ASK_MAX_OPTS)
 	if n > 0 {
 		h += spec.compact ? 8.0 : 10.0
-		stacked := ff_ask_use_stacked(spec, w)
-		desc_w := max(40.0, iw - ff_ask_chip_slot(spec.compact) - 12.0)
-		for i in 0 ..< n {
-			h += ff_ask_opt_h(spec.options[i], stacked, spec.compact, desc_w)
-			if i + 1 < n do h += 2.0
-		}
+		h += ff_ask_list_h(spec, w)
 	}
 
 	if ff_ask_has_footer(spec) {
@@ -502,36 +557,57 @@ draw_ff_ask_card :: proc(
 		stacked := ff_ask_use_stacked(spec, r.w)
 		slot := ff_ask_chip_slot(spec.compact)
 		bpt := ff_ask_body_pt(spec.compact)
-		desc_w := max(40.0, iw - slot - 12.0)
+		step_dt := clamp(dt, 0.001, 0.05)
 
 		// Precompute row rects so Fluid_Hover targets the active row before rows draw.
-		hov_idx := -1
-		ry := y
+		row_w := max(40.0, r.w - rin * 2.0)
+		ry: f32 = 0
 		for i in 0 ..< n {
-			rh := ff_ask_opt_h(spec.options[i], stacked, spec.compact, desc_w)
-			row := Rect{r.x + rin, ry, max(40.0, r.w - rin * 2.0), rh}
-			hit.opt_r[i] = row
-			if !blocked && rect_contains(row, mx, my) do hov_idx = i
+			rh := ff_ask_opt_h(spec, spec.options[i], stacked, r.w)
+			hit.opt_r[i] = Rect{r.x + rin, ry, row_w, rh}
 			ry += rh + 2.0
 		}
+		list_h := ry - 2.0
+		hit.list_r = Rect{r.x + rin, y, row_w, list_h - max(0, ff_ask_full_height(spec, r.w) - r.h)}
+		scrolls := list_h > hit.list_r.h + 1.0
+		off: f32 = 0
+		if anim_st != nil {
+			sa := &anim_st.scroll
+			sa.content_h = list_h
+			if anim_st.reveal != 0 && anim_st.highlight >= 0 && anim_st.highlight < n {
+				ff_ask_reveal(sa, hit.opt_r[anim_st.highlight], hit.list_r.h, anim_st.reveal)
+			}
+			anim_st.reveal = 0
+			scroll_area_clamp(sa, hit.list_r.h)
+			animating |= scroll_area_step(sa, hit.list_r.h, step_dt) // scroll_physics.odin
+			off = scroll_shown(sa)
+			anim_st.hover.y.value -= off - anim_st.last_off // the pill scrolls with its row
+			anim_st.last_off = off
+		}
+		hov_idx := -1
+		for i in 0 ..< n {
+			hit.opt_r[i].y += y - off
+			if !blocked && rect_contains(hit.list_r, mx, my) && rect_contains(hit.opt_r[i], mx, my) do hov_idx = i
+		}
+		list_clip, list_fade := dl.clip, dl.fade
+		if scrolls {
+			_ = clip_push(dl, hit.list_r)
+			_ = scroll_fade_push(dl, hit.list_r, off, list_h) // scroll_fade.odin
+		}
 
-		// Unified active index: mouse hover takes precedence while pointer is on a row,
-		// otherwise keyboard highlight drives the exact same gliding pill and arrow.
+		// Unified active index: the pointer or the keyboard, whichever moved last, drives the same
+		// gliding pill and arrow. Rows that scroll under a resting pointer are not a pointer move.
 		active_idx := hov_idx
 		if anim_st != nil {
-			if hov_idx >= 0 {
-				if hov_idx != anim_st.last_hov do anim_st.highlight = -1 // pointer moved to a row
-			} else if anim_st.highlight >= 0 && anim_st.highlight < n {
-				active_idx = anim_st.highlight
-			}
-			anim_st.last_hov = hov_idx
+			if hov_idx >= 0 && hov_idx != anim_st.highlight && (mx != anim_st.last_mx || my != anim_st.last_my) do anim_st.highlight = -1
+			if anim_st.highlight >= 0 && anim_st.highlight < n do active_idx = anim_st.highlight
+			anim_st.last_mx, anim_st.last_my = mx, my
 
 			if active_idx >= 0 {
 				fluid_hover_target(&anim_st.hover, hit.opt_r[active_idx], true)
 			} else {
 				fluid_hover_target(&anim_st.hover, {}, false)
 			}
-			step_dt := clamp(dt, 0.001, 0.05)
 			animating |= fluid_hover_step(&anim_st.hover, step_dt)
 			// Draw single gliding hover pill under selected pills and row content.
 			rad := min(FF_ASK_ROW_RADIUS, anim_st.hover.h.value * 0.5)
@@ -567,26 +643,28 @@ draw_ff_ask_card :: proc(
 			}
 
 			// Right-side chip slot (28x28 default, 24x24 compact).
-			// Centered cleanly inside single-line and 2-line stacked pills so concentric spacing
-			// matches top, bottom, and right edges evenly.
-			chip_pad_r: f32 = (stacked && len(o.description) > 0) ? 10.0 : 6.0
-			chip_x := row.x + row.w - chip_pad_r - slot
+			// Centered in the row so concentric spacing matches top, bottom, and right edges evenly.
+			chip_x := row.x + row.w - ff_ask_chip_pad(o, stacked) - slot
 			chip_cy := row.y + row.h * 0.5
 			chip_r := Rect{chip_x, chip_cy - slot * 0.5, slot, slot}
 
 			// Option text body.
 			tx := row.x + text_pad_l
-			max_tw := max(20.0, chip_r.x - 10.0 - tx)
+			max_tw := ff_ask_opt_text_w(o, stacked, spec.compact, r.w)
 			fg := (o.selected || is_active) ? th.text : th.text_secondary
 
 			if stacked && len(o.description) > 0 {
 				line1 := Rect{tx, row.y + (spec.compact ? 7.0 : 9.0), max_tw, 20.0}
-				draw_text_ellipsized(dl, o.title, tx, line1, max_tw, bpt, fg, .Regular)
-				dy := line1.y + 19.0
-				dh := max(16.0, row.y + row.h - dy - 6.0)
-				dold := clip_push(dl, Rect{tx, dy, max_tw, dh})
-				_ = draw_text_wrapped(dl, o.description, tx, dy, max_tw, spec.compact ? 11.5 : 12.0, 16.0, th.text_muted, .Regular)
-				dl.clip = dold
+				dy := line1.y + FF_ASK_OPT_TITLE_LH
+				if spec.wrap_titles {
+					dy = line1.y + ff_ask_opt_text(dl, o.title, tx, line1.y + 0.5, max_tw, bpt, FF_ASK_OPT_TITLE_LH, fg)
+				} else {
+					draw_text_ellipsized(dl, o.title, tx, line1, max_tw, bpt, fg, .Regular)
+				}
+				_ = ff_ask_opt_text(dl, o.description, tx, dy, max_tw, spec.compact ? 11.5 : 12.0, FF_ASK_OPT_DESC_LH, th.text_muted)
+			} else if spec.wrap_titles && len(o.description) == 0 {
+				th_h := ff_ask_opt_text(nil, o.title, 0, 0, max_tw, bpt, FF_ASK_OPT_TITLE_LH)
+				_ = ff_ask_opt_text(dl, o.title, tx, row.y + (row.h - th_h) * 0.5, max_tw, bpt, FF_ASK_OPT_TITLE_LH, fg)
 			} else {
 				tw := measure_text(o.title, bpt, .Regular)
 				if len(o.description) > 0 && tw + 16.0 < max_tw {
@@ -632,7 +710,11 @@ draw_ff_ask_card :: proc(
 				}
 			}
 		}
-		y = ry - 2.0
+		dl.clip, dl.fade = list_clip, list_fade
+		if scrolls && anim_st != nil { // in the gap between the rows and the card's edge
+			animating |= draw_overlay_scrollbar(dl, Rect{r.x, y, r.w, hit.list_r.h}, &anim_st.scroll, mx, my, th, step_dt)
+		}
+		y += hit.list_r.h
 	}
 
 	// ── Footer (only when Back or multi-select Continue/Finish is needed) ────
@@ -691,6 +773,54 @@ ff_ask_move_highlight :: proc(a: ^FF_Ask_Anim, n: int, down: bool) {
 	} else {
 		a.highlight = (a.highlight + (down ? 1 : n - 1)) % n
 	}
+	a.reveal = down ? 1 : -1
+}
+
+// Scrolls `row` (its y counted from the top of the list) into a `view` tall window, clear of the
+// faded edges. A row taller than that shows the end it was reached from.
+@(private = "file")
+ff_ask_reveal :: proc(sa: ^Scroll_Area, row: Rect, view: f32, dir: int) {
+	scroll_area_still(sa)
+	if row.h > view {
+		sa.offset = dir > 0 ? row.y : row.y + row.h - view
+		return
+	}
+	gap := min(SCROLL_FADE_SIZE, (view - row.h) * 0.5)
+	sa.offset = clamp(sa.offset, row.y + row.h + gap - view, row.y - gap)
+}
+
+// Up and Down read through a highlighted option taller than the list before they leave it.
+ff_ask_scroll_in_row :: proc(a: ^FF_Ask_Anim, hit: ^FF_Ask_Hit, down: bool) -> bool {
+	if a.highlight < 0 || a.highlight >= hit.opt_n do return false
+	row, list := hit.opt_r[a.highlight], hit.list_r
+	if row.h <= list.h do return false
+	rest := down ? row.y + row.h - list.y - list.h : list.y - row.y
+	if rest <= 1.0 do return false
+	was := a.scroll.offset
+	scroll_area_still(&a.scroll)
+	step := min(rest + SCROLL_FADE_SIZE, list.h - FF_ASK_OPT_DESC_LH * 2.0)
+	a.scroll.offset += down ? step : -step
+	scroll_area_clamp(&a.scroll, list.h)
+	ff_ask_rows_moved(hit, a.scroll.offset - was)
+	return true
+}
+
+// The wheel over a card whose options do not all fit. False: nothing to scroll here.
+ff_ask_wheel :: proc(a: ^FF_Ask_Anim, hit: ^FF_Ask_Hit, x, y, dy: f32, phase: i32) -> bool {
+	if hit.card_r.w <= 0 || !rect_contains(hit.card_r, x, y) || a.scroll.content_h <= hit.list_r.h + 1.0 do return false
+	was := scroll_shown(&a.scroll)
+	scroll_area_wheel(&a.scroll, dy, hit.list_r.h, phase)
+	if d := scroll_shown(&a.scroll) - was; d != 0 {
+		ff_ask_rows_moved(hit, d)
+		a.highlight = -1 // Enter must not pick an option that went out of view
+	}
+	return true
+}
+
+// A click later in the same frame finds the rows where they are now.
+@(private = "file")
+ff_ask_rows_moved :: proc(hit: ^FF_Ask_Hit, d: f32) {
+	for &o in hit.opt_r[:hit.opt_n] do o.y -= d
 }
 
 // Extracts a 0-based option index from a single-character digit Text event ('1'..'9').
@@ -735,6 +865,24 @@ test_ff_ask_card_layout_and_navigation :: proc(t: ^testing.T) {
 	spec_l := FF_Ask_Spec{header = "Gmail read", title = "Allow these reads?", options = long_opts[:]}
 	testing.expect(t, ff_ask_use_stacked(&spec_l, 520))
 	testing.expect(t, !ff_ask_use_stacked(&spec, 520))
+
+	// A row is as tall as its text: 1, 2 and 4 line descriptions, and a label that wraps.
+	for d, i in ([3]string{"a", "a\nb", "a\nb\nc\nd"}) {
+		lines := [3]f32{1, 2, 4}
+		testing.expect_value(t, ff_ask_opt_h(&spec_l, {title = "Deny", description = d}, true, 520), 38 + lines[i] * 16)
+	}
+	spec_w := spec_l
+	spec_w.wrap_titles = true
+	testing.expect_value(t, ff_ask_opt_h(&spec_w, {title = "One\nTwo", description = "a"}, true, 520), f32(38 + 19 + 16))
+	testing.expect_value(t, ff_ask_opt_h(&spec_l, {title = "One\nTwo", description = "a"}, true, 520), f32(38 + 16))
+	// Past max_h the options give way, down to FF_ASK_LIST_MIN_H; a card that fits is not changed.
+	full := ff_ask_card_height(&spec_l, 520)
+	spec_l.max_h = full + 1
+	testing.expect_value(t, ff_ask_card_height(&spec_l, 520), full)
+	spec_l.max_h = full - 20
+	testing.expect_value(t, ff_ask_card_height(&spec_l, 520), full - 20)
+	spec_l.max_h = 1
+	testing.expect_value(t, ff_ask_card_height(&spec_l, 520), full - ff_ask_list_h(&spec_l, 520) + FF_ASK_LIST_MIN_H)
 
 	// Keyboard highlight wraps cleanly up and down.
 	anim: FF_Ask_Anim
