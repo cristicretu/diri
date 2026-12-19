@@ -3,6 +3,7 @@ package diri
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "../sysport/posix"
 
@@ -59,8 +60,10 @@ test_win_setup_reads_the_settings :: proc(t: ^testing.T) {
 @(test)
 test_win_setup_key_and_known_hosts :: proc(t: ^testing.T) {
 	when ODIN_OS != .Windows {
-		sync_home := test_home_save()
-		defer test_home_restore(sync_home)
+		sync.mutex_lock(&g_dterm_test_mu) // HOME is the whole process's
+		defer sync.mutex_unlock(&g_dterm_test_mu)
+		home := test_home_save()
+		defer test_home_restore(home)
 		defer free_all(context.temp_allocator)
 		dir := fmt.tprintf("/tmp/diri-win-setup-%d", posix.getpid())
 		_ = os.make_directory_all(dir)
