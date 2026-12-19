@@ -111,6 +111,10 @@
      "host": {
       "type": "string",
       "description": "Run the chat on this host (a name from diri_list_hosts) in its checkout of the project. Chat kind only; the agent uses that host's own login."
+     },
+     "result_schema": {
+      "type": "object",
+      "description": "Chat only: JSON Schema its result must match."
      }
     }
    }
@@ -163,6 +167,9 @@
      "parent_session_id": {
       "type": "string",
       "description": "Parent session ID (defaults to the calling session)."
+     },
+     "result_schema": {
+      "type": "object"
      }
     }
    }
@@ -355,26 +362,28 @@
   },
   {
    "name": "diri_wait_for_session",
-   "description": "Block cleanly polling the Diri daemon socket until the target session finishes its active turn, then return its final response.",
+   "description": "Wait until a session finishes its turn, then return its final reply. session_ids: until any finishes; call again with remaining.",
    "inputSchema": {
     "type": "object",
     "properties": {
      "session_id": {
-      "type": "string",
-      "description": "Session ID to wait for."
+      "type": "string"
+     },
+     "session_ids": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
      },
      "timeout_s": {
       "type": "number",
-      "description": "Maximum wait duration in seconds (default 300)."
+      "description": "Default 300."
      },
      "poll_ms": {
       "type": "integer",
-      "description": "Poll interval in milliseconds (default 120)."
+      "description": "Default 120."
      }
-    },
-    "required": [
-     "session_id"
-    ]
+    }
    }
   },
   {
@@ -433,6 +442,19 @@
     },
     "required": [
      "summary"
+    ]
+   }
+  },
+  {
+   "name": "diri_submit_result",
+   "description": "Hand in the typed result your prompt asked for.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "result": {}
+    },
+    "required": [
+     "result"
     ]
    }
   },

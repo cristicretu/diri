@@ -27,6 +27,7 @@ Opens a session: a chat, an agent in a terminal, a plain terminal, a browser pag
 | `base` | string | Not working yet, like `worktree`. |
 | `split` | `none`, `left`, `right`, `bottom` | Optionally open the new session directly in a split pane. |
 | `host` | string | Run the chat on this host (a name from diri_list_hosts) in its checkout of the project. Chat kind only; the agent uses that host's own login. |
+| `result_schema` | object | Chat only: JSON Schema its result must match. |
 
 ### `diri_open_sessions`
 
@@ -42,6 +43,7 @@ Opens several chats at once, each under the session that asked. Give a list, or 
 | `title` | string | Title for every session; {n} is the index. |
 | `cwd` | string | Working directory (the project on this Mac). |
 | `parent_session_id` | string | Parent session ID (defaults to the calling session). |
+| `result_schema` | object |  |
 
 ### `diri_list_sessions`
 
@@ -79,13 +81,14 @@ Sends a message to another session.
 
 ### `diri_wait_for_session`
 
-Waits until a session finishes its turn, then returns its answer.
+Waits until a session finishes its turn, then returns its answer. Given several sessions, it returns as soon as any of them finishes.
 
 | Argument | Type | Notes |
 | --- | --- | --- |
-| `session_id` | string | **Required.** Session ID to wait for. |
-| `timeout_s` | number | Maximum wait duration in seconds (default 300). |
-| `poll_ms` | integer | Poll interval in milliseconds (default 120). |
+| `session_id` | string |  |
+| `session_ids` | string array |  |
+| `timeout_s` | number | Default 300. |
+| `poll_ms` | integer | Default 120. |
 
 ### `diri_close_session`
 
@@ -144,6 +147,14 @@ Sends a result, an update or a problem to the session that started this one.
 | `status` | `update`, `done`, `blocked`, `failed` | Completion status (default done). |
 | `details` | string | Optional supporting details. |
 | `parent_session_id` | string | Explicit parent session ID override. |
+
+### `diri_submit_result`
+
+Hands in a result in the shape the parent session asked for. Diri checks the shape and says what to fix.
+
+| Argument | Type | Notes |
+| --- | --- | --- |
+| `result` | any | **Required.** |
 
 ### `diri_set_parent`
 

@@ -189,6 +189,10 @@ group_relative :: proc(d: ^Daemon, th: ^Store_Thread, by: string) -> bool {
 // is only asking something.
 group_task_from :: proc(th: ^Store_Thread, by: string) {
 	if len(by) > 0 && by != th.parent_id do return
+	if len(by) > 0 && len(th.result) > 0 { // new work: the last result isn't its answer (session_result.odin)
+		delete(th.result)
+		th.result = ""
+	}
 	if th.task_by == by do return
 	delete(th.task_by)
 	th.task_by = strings.clone(by)
