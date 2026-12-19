@@ -86,6 +86,7 @@ Chat_Height_Slot :: struct {
 	entries:       [dynamic]Chat_Height_Entry,
 	fast:          Chat_Height_Fast,
 	laid_w:        f32,
+	laid_inset:    f32,
 	laid_sm:       Size_Metrics,
 	img_gen:       u32,
 	used:          u64,
@@ -97,6 +98,7 @@ Chat_Height_Cache :: struct {
 	entries:       [dynamic]Chat_Height_Entry,
 	frame:         u32, // counts chat_place
 	laid_w:        f32, // what the chat's whole height was last measured for (chat_place)
+	laid_inset:    f32, // the column can keep its width while only this changes
 	laid_sm:       Size_Metrics,
 	img_gen:       u32, // the images its heights know of (chat_images_arrived)
 	fast:          Chat_Height_Fast,
@@ -132,7 +134,7 @@ chat_height_cache_bind :: proc(c: ^Chat_Height_Cache, thread_id: string, msg_cou
 			delete(slot.fast.rail_items)
 			slot.entries = c.entries
 			slot.fast = c.fast
-			slot.laid_w = c.laid_w
+			slot.laid_w, slot.laid_inset = c.laid_w, c.laid_inset
 			slot.laid_sm = c.laid_sm
 			slot.img_gen = c.img_gen
 			c.entries = nil
@@ -157,7 +159,7 @@ chat_height_cache_bind :: proc(c: ^Chat_Height_Cache, thread_id: string, msg_cou
 					delete(c.fast.rail_items)
 					c.entries = s.entries
 					c.fast = s.fast
-					c.laid_w = s.laid_w
+					c.laid_w, c.laid_inset = s.laid_w, s.laid_inset
 					c.laid_sm = s.laid_sm
 					c.img_gen = s.img_gen
 					s.entries = nil

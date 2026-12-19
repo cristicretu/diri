@@ -201,17 +201,17 @@ test_chat_holds_the_line_being_read_while_the_window_resizes :: proc(t: ^testing
 	most, last = sat_resize("chat-reply", "13.9", 12)
 	testing.expectf(t, most < 1.5, "the paragraph at the top of the view moved %.1f pt over 20 steps narrower and 20 wider (%.1f at the end)", most, last)
 
-	// In one go, from a width where the reply isn't indented or only a little, to one where it is fully
-	// (chat_column.odin): the place is looked up in the text as it was wrapped before.
-	for w := f32(950); w <= 1010; w += 12 {
+	// From a width where the reply isn't indented or only a little, to one where it is more (the column can
+	// stay as wide as it was) or fully (chat_column.odin): the place is looked up as it was wrapped before.
+	for to in ([2]f32{-12, -100}) do for w := f32(950); w <= 1010; w += 4 {
 		g_sat.w = w
 		for _ in 0 ..< 3 do sat_frame()
 		if !testing.expect(t, sat_read_at(600, 300, "13.9", top + 2), "reading the middle of a reply") do return
 		y0, _ := sat_text_y("13.9")
-		g_sat.w = 900
+		g_sat.w = w + to
 		sat_frame()
 		y, ok := sat_text_y("13.9")
-		testing.expectf(t, ok && abs(y - y0) < 1.5, "from %.0f pt to 900: the paragraph at the top went from %.1f to %.1f (shown %v)", w, y0, y, ok)
+		testing.expectf(t, ok && abs(y - y0) < 1.5, "from %.0f pt to %.0f: the paragraph at the top went from %.1f to %.1f (shown %v)", w, w + to, y0, y, ok)
 	}
 	g_sat.w = 960
 	for _ in 0 ..< 3 do sat_frame()
