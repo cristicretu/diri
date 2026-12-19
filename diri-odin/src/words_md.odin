@@ -940,7 +940,7 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 			if end, path := codex_file_citation(s[i:]); end > 0 {
 				flush_lit(doc, s, lit_start, i, base_flags, link_url)
 				if len(path) > 0 {
-					name := path[strings.last_index_byte(path, '/') + 1:]
+					name := path[strings.last_index_any(path, "/\\") + 1:]
 					words_push_span(doc, len(name) > 0 ? name : path, base_flags + {.Link}, path)
 				}
 				i += end
@@ -966,6 +966,10 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 			if depth == 0 && j + 1 < len(s) && s[j + 1] == '(' {
 				k := j + 2
 				pdepth := 1
+				// CommonMark `[a](<path (1).png>)`: parentheses inside `<...>` don't count.
+				if k < len(s) && s[k] == '<' {
+					if gt := strings.index_byte(s[k:], '>'); gt > 0 && strings.index_byte(s[k:k + gt], '\n') < 0 do k += gt + 1
+				}
 				for k < len(s) && pdepth > 0 {
 					if s[k] == '(' do pdepth += 1
 					else if s[k] == ')' do pdepth -= 1
@@ -3098,6 +3102,14 @@ test_words_md_blocks_inline_and_streaming :: proc(t: ^testing.T) {
 		testing.expect_value(t, links[2], "Setup preview=/Users/me/Barbut/Board setup.png")
 		testing.expect_value(t, links[3], "Live tracking preview=/Users/me/Barbut/Board tracking.png")
 	}
+	paren := words_parse("[Step](</tmp/Step 1) Setup.png>) and :codex-file-citation{path=\"C:\\Users\\me\\report.pdf\"}", false)
+	got_paren, got_win := false, false
+	for sp in paren.spans {
+		if .Link in sp.flags && sp.text == "Step" && sp.url == "/tmp/Step 1) Setup.png" do got_paren = true
+		if .Link in sp.flags && sp.text == "report.pdf" && sp.url == "C:\\Users\\me\\report.pdf" do got_win = true
+	}
+	testing.expect(t, got_paren, "a `)` inside <...> stays in the link target")
+	testing.expect(t, got_win, "a Windows citation is named after the file")
 	testing.expect_value(t, raw_left, 0)
 	unclosed := false
 	for sp in cdoc.spans do if strings.contains(sp.text, ":codex-file-citation{path=\"/a/b.pdf\"") do unclosed = true
