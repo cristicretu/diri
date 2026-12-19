@@ -973,7 +973,7 @@ Close_Row :: struct {
 }
 
 // Closing from the phone is closing the tab on the Mac: a chat goes to the history, a note's file
-// stays, and while the app runs ⌘Z brings any of them back.
+// stays, and while the app runs ⌘Z brings them back. What runs in a terminal ends.
 @(private = "file")
 kill :: proc(res: ^Phone_Response, id: string, surface: Phone_Surface) {
 	if surface == .Chat {

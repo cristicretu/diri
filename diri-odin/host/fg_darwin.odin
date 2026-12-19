@@ -53,13 +53,17 @@ fg_pid_argv :: proc(pid: i32) -> (exe: string, argv: []string) {
 }
 
 fg_child_in_group :: proc(pgid: i32) -> i32 {
-	kids: [64]i32
-	nb := fg_proc_listchildpids(pgid, &kids[0], size_of(kids))
 	found: i32 = 0
-	for k in 0 ..< clamp(int(nb), 0, len(kids)) {
-		if kids[k] <= 0 do continue
+	for k in fg_children(pgid) {
 		bi: darwin.proc_bsdinfo
-		if darwin.proc_pidinfo(posix.pid_t(kids[k]), .BSDINFO, 0, &bi, size_of(bi)) == size_of(bi) && i32(bi.pbi_pgid) == pgid do found = kids[k]
+		if darwin.proc_pidinfo(posix.pid_t(k), .BSDINFO, 0, &bi, size_of(bi)) == size_of(bi) && i32(bi.pbi_pgid) == pgid do found = k
 	}
 	return found
+}
+
+fg_children :: proc(pid: i32) -> []i32 {
+	kids := make([]i32, 512, context.temp_allocator)
+	n := clamp(int(fg_proc_listchildpids(pid, raw_data(kids), i32(len(kids) * size_of(i32)))), 0, len(kids))
+	for n > 0 && kids[n - 1] <= 0 do n -= 1
+	return kids[:n]
 }
