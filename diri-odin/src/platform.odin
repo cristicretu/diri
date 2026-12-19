@@ -238,7 +238,17 @@ link_opens_in_background :: proc(mods: u32) -> bool {
 	return ODIN_OS == .Darwin && (mods & MOD_CMD) != 0
 }
 
+// Tests read the address a click would have opened here; nothing opens on the developer's Mac.
+g_test_opened_link: struct {
+	buf: [1024]u8,
+	n:   int,
+}
+
 open_clicked_link :: proc(url: string, mods: u32) {
+	when ODIN_TEST {
+		g_test_opened_link.n = copy(g_test_opened_link.buf[:], url)
+		return
+	}
 	c_url := strings.clone_to_cstring(url, context.temp_allocator)
 	when ODIN_OS == .Darwin {
 		if link_opens_in_background(mods) {

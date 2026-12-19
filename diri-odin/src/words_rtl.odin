@@ -419,6 +419,22 @@ bidi_split_word :: proc(
 	out: ^[dynamic]Bidi_Atom,
 ) -> (total_w: f32) {
 	if len(tok) == 0 do return 0
+	if g_words_cmds && !tmpl.is_link && tmpl.kind == .Prose { // a web address in a sent message (web_links.odin)
+		if la, lb, ok := web_link_in_word(tok); ok {
+			total_w = bidi_split_word(tok[:la], tmpl, check_file_ref, typeset, th, out)
+			a := tmpl
+			a.text = tok[la:lb]
+			a.draw_text = a.text
+			a.url = a.text
+			a.is_link = true
+			a.bidi = .LTR
+			a.col = theme_tok(th, .Link)
+			a.w = measure_text(a.text, a.size_pt, a.style)
+			a.advance = a.w
+			append(out, a)
+			return total_w + a.w + bidi_split_word(tok[lb:], tmpl, check_file_ref, typeset, th, out)
+		}
+	}
 	start_len := len(out)
 
 	if !bidi_has_rtl_candidate(tok) {
