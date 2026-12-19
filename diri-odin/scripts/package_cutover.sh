@@ -162,25 +162,32 @@ python3 -I - "${ZIP}" <<'PY'
 import os, posixpath, stat, sys, zipfile
 path = sys.argv[1]
 size = os.path.getsize(path)
-assert size <= 512 << 20, f"the zip is {size} bytes; 1.0 takes at most 512 MiB"
+if not size <= 512 << 20:
+    sys.exit(f"the zip is {size} bytes; 1.0 takes at most 512 MiB")
 with zipfile.ZipFile(path) as archive:
     entries = archive.infolist()
-    assert not archive.comment and len(entries) < 65535, "the zip needs ZIP64 or has a comment"
-    assert sum(e.file_size for e in entries) <= 1 << 30, "the zip expands past 1 GiB"
+    if archive.comment or len(entries) >= 65535:
+        sys.exit("the zip needs ZIP64 or has a comment")
+    if not sum(e.file_size for e in entries) <= 1 << 30:
+        sys.exit("the zip expands past 1 GiB")
     tops = {e.filename.split("/")[0] for e in entries}
-    assert tops - {"__MACOSX"} == {"diri.app"}, f"unexpected top level: {tops}"
+    if tops - {"__MACOSX"} != {"diri.app"}:
+        sys.exit(f"unexpected top level: {tops}")
     links = {}
     for e in entries:
-        assert "\\" not in e.filename and ".." not in e.filename.split("/"), e.filename
+        if "\\" in e.filename or ".." in e.filename.split("/"):
+            sys.exit(e.filename)
         if stat.S_ISLNK(e.external_attr >> 16):
             target = archive.read(e).decode()
             full = posixpath.normpath(posixpath.join(posixpath.dirname(e.filename), target))
-            assert not target.startswith("/") and full.startswith("diri.app/"), f"{e.filename} -> {target}"
+            if target.startswith("/") or not full.startswith("diri.app/"):
+                sys.exit(f"{e.filename} -> {target}")
             links[e.filename] = target
     for e in entries:
         parts = e.filename.rstrip("/").split("/")
         for i in range(1, len(parts)):
-            assert "/".join(parts[:i]) not in links, f"{e.filename} is written through a link"
+            if "/".join(parts[:i]) in links:
+                sys.exit(f"{e.filename} is written through a link")
 print(f"==> Zip passes 1.0's archive checks ({len(entries)} entries, {len(links)} links inside the bundle)")
 PY
 
