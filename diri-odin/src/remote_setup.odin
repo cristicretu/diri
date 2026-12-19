@@ -276,8 +276,9 @@ foreign setup_platform { // daemon_posix.c, daemon_win32.c
 remote_find_mac :: proc(host: string, online: bool) -> (mac: Wake_Mac, ok: bool) {
 	if !remote_valid_target(host) do return
 	if online {
-		out, code, ran := phone_run(remote_ssh_argv(host, fmt.tprintf(`exec /bin/sh -c '%s'`, MAC_SCRIPT)), "", 1 << 16, 20_000)
-		if ran && code != 255 {
+		errs: string
+		out, code, ran := phone_run(remote_ssh_argv(host, fmt.tprintf(`exec /bin/sh -c '%s'`, MAC_SCRIPT)), "", 1 << 16, 20_000, nil, &errs)
+		if ran && (code == 0 || remote_ssh_let_in(code, remote_ssh_words(errs))) {
 			if mac, ok = first_mac(out); ok do return
 			out, _, ran = phone_run(remote_ssh_argv(host, remote_windows_command(remote_windows_mac_script())), "", 1 << 16, 30_000)
 			if mac, ok = first_mac(ran ? out : ""); ok do return

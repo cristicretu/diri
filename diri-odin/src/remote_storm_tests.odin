@@ -57,6 +57,8 @@ case "$host" in
       "sh -c"*)
         case "$host" in
           wingit*) echo "DIRI-NEED MINGW64_NT-10.0-26100 x86_64"; exit 0 ;;
+          winsplit*) # cmd.exe cuts the script at its | signs; Git's sh gets the first piece
+            printf "/usr/bin/bash: -c: line 2: unexpected EOF while looking for matching \140)'\nThe system cannot find the path specified.\n" >&2; exit 255 ;;
         esac
         echo "'sh' is not recognized as an internal or external command," >&2; exit 1 ;;
       *EncodedCommand*)
@@ -666,6 +668,16 @@ test_remote_ssh_words :: proc(t: ^testing.T) {
 	testing.expect_value(t, remote_ssh_words("#< CLIXML\r\n<Objs Version=\"1.1.0.1\">x</Objs>"), "")
 }
 
+@(test)
+test_remote_ssh_let_in :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testing.expect(t, remote_ssh_let_in(1, ""))
+	testing.expect(t, remote_ssh_let_in(255, "The system cannot find the path specified."))
+	testing.expect(t, !remote_ssh_let_in(0, ""))
+	testing.expect(t, !remote_ssh_let_in(-1, ""))
+	for words in ([]string{"", "ssh: connect to host pc port 22: Connection refused", "Host key verification failed.", "me@pc: Permission denied (publickey).", "Connection closed by 192.0.2.7 port 22"}) do testing.expect(t, !remote_ssh_let_in(255, words), words)
+}
+
 @(private = "file")
 storm_old_server :: proc(f: ^Storm_Fixture) {
 	_ = os.write_entire_file(strings.concatenate({f.root, "/oldserver"}, context.temp_allocator), transmute([]u8)string(OLD_SERVER_NOTICE))
@@ -678,7 +690,7 @@ test_remote_old_server_connects :: proc(t: ^testing.T) {
 	if !ok do return
 	defer storm_destroy(&f)
 	storm_old_server(&f)
-	for name in ([]string{"forge", "winbox", "wingit"}) {
+	for name in ([]string{"forge", "winbox", "wingit", "winsplit"}) {
 		_ = os.remove_all(strings.concatenate({f.home, "/.diri-odin-host/bin"}, context.temp_allocator))
 		cn := remote_conn_start(name)
 		testing.expectf(t, storm_wait(cn, .Online, 30_000), "%s online (err=%s)", name, remote_conn_err(cn))

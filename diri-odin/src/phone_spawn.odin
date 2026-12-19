@@ -52,8 +52,9 @@ known_host :: proc(host: string) -> bool {
 @(private = "file")
 host_script :: proc(host, script, arg, windows: string) -> (string, bool) {
 	q, _ := strings.replace_all(arg, "'", `'\''`, context.temp_allocator)
-	out, code, ok := phone_run(remote_ssh_argv(host, fmt.tprintf(`exec /bin/sh -c '%s' sh '%s'`, script, q)), "", 1 << 20, 20_000, &g_phone.stopping)
-	if ok && code != 0 && code != 3 && code != 255 && len(strings.trim_space(out)) == 0 {
+	errs: string
+	out, code, ok := phone_run(remote_ssh_argv(host, fmt.tprintf(`exec /bin/sh -c '%s' sh '%s'`, script, q)), "", 1 << 20, 20_000, &g_phone.stopping, &errs)
+	if ok && code != 3 && remote_ssh_let_in(code, remote_ssh_words(errs)) && len(strings.trim_space(out)) == 0 {
 		out, code, ok = phone_run(remote_ssh_argv(host, remote_windows_command(windows)), "", 1 << 20, 30_000, &g_phone.stopping)
 	}
 	return out, ok && code == 0

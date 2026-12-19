@@ -634,20 +634,28 @@ upload :: proc(cn: ^Remote_Conn, a: Remote_Artifact, windows := false) -> (ok: b
 	return false, len(msg) > 0 ? msg : "upload failed"
 }
 
-// Whether ssh got as far as running the command, and the command failed: ssh says 255 for what went
-// wrong on its side. Call before reap_ssh, once its output has ended.
+// Whether an ssh that failed with `code` had got as far as running the command. 255 is ssh's own code
+// for not getting there, but cmd.exe gives it too, for a script it can't read: then ssh itself has
+// said nothing about the way there. `words`: remote_ssh_words.
+remote_ssh_let_in :: proc(code: int, words: string) -> bool {
+	if code != 255 do return code > 0
+	if len(words) == 0 do return false
+	at, _ := remote_setup_step(false, {}, words) // remote_setup.odin
+	return at == .Ready
+}
+
+// The exit code of an ssh whose output has ended; -1 = it hasn't ended. Call before reap_ssh.
 @(private = "file")
-ssh_ran_and_failed :: proc(cn: ^Remote_Conn) -> bool {
+ssh_exit_code :: proc(cn: ^Remote_Conn) -> int {
 	st: c.int
 	for _ in 0 ..< 200 {
 		if posix.waitpid(cn.ssh_pid, &st, {.NOHANG}) == cn.ssh_pid {
 			cn.ssh_pid = 0
-			code := posix.WEXITSTATUS(st)
-			return code != 0 && code != 255
+			return int(posix.WEXITSTATUS(st))
 		}
 		time.sleep(10 * time.Millisecond)
 	}
-	return false
+	return -1
 }
 
 // Asks a host that didn't run the script whether it is a Windows one, and has the helper put there.
@@ -675,8 +683,9 @@ windows_prepare :: proc(cn: ^Remote_Conn, arts: []Remote_Artifact) -> (ok: bool,
 			p, ok = remote_windows_parse_probe(line)
 		}
 	}
-	if ended do cn.not_windows = ssh_ran_and_failed(cn)
-	_ = reap_ssh(cn)
+	code := ended ? ssh_exit_code(cn) : -1
+	msg := reap_ssh(cn, words = ended)
+	if ended do cn.not_windows = remote_ssh_let_in(code, msg)
 	if !said do return false, false, ""
 	if !ok do return false, true, "The user folder on this PC has a name Diri can't use"
 	if p.arch != "AMD64" && p.arch != "ARM64" {
@@ -783,8 +792,10 @@ remote_link_open :: proc(cn: ^Remote_Conn) -> (ok: bool, err: string) {
 		}
 		// No answer to the script from a host that is there: cmd or PowerShell got it. (A helper that
 		// Windows no longer starts, removed or of an older build, ends up here too.)
-		silent := len(marker) == 0 && !cn.not_windows && time.duration_seconds(time.tick_since(asked_at)) < 29 && ssh_ran_and_failed(cn)
+		silent := len(marker) == 0 && !cn.not_windows && time.duration_seconds(time.tick_since(asked_at)) < 29
+		code := silent ? ssh_exit_code(cn) : -1
 		msg := reap_ssh(cn, words = true)
+		silent = silent && remote_ssh_let_in(code, msg)
 		f := strings.fields(marker, context.temp_allocator)
 		plat := len(f) >= 3 ? remote_platform_key(f[1], f[2]) : ""
 		if silent || strings.has_prefix(plat, "windows-") {
