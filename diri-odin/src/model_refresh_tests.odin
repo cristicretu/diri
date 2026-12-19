@@ -379,8 +379,9 @@ test_model_dropdowns_reach_every_model :: proc(t: ^testing.T) {
 
 	// Events, a new source's model.
 	ev := &app.events_view
-	saved_flow, saved_list := ev.flow, ev.list_vp_r
-	defer {ev.flow, ev.list_vp_r = saved_flow, saved_list; ev.menu = {}}
+	saved_list := ev.list_vp_r
+	saved_flow := new_clone(ev.flow) // large: next to another value in one assignment it takes the compiler 8 GB
+	defer {ev.flow = saved_flow^; free(saved_flow); ev.list_vp_r = saved_list; ev.menu = {}}
 	events_flow_open(&ev.flow, .Webhook, &app.client)
 	ev.list_vp_r = {16, 60, W - 32, H - 76}
 	ev.flow.model_r = {200, 300, 220, 30}
