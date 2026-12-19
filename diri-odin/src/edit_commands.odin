@@ -191,6 +191,7 @@ snap_restore :: proc(f: ^Text_Field, s: Field_Snap) {
 	f.cursor_active = true
 	f.marked_len = 0
 	f.stick_bottom = (f.cursor == f.len)
+	f.shown_caret = -1 // the view goes to the caret
 }
 
 @(private = "file")

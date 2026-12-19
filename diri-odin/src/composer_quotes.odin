@@ -49,7 +49,12 @@ Composer_Quotes :: struct {
 	x_r:    [CQ_CAP]Rect,
 	tog_r:  [CQ_CAP]Rect,
 	hit_key: [CQ_CAP]int,
+	hit_y:  [CQ_CAP]f32, // its row's top, from the top of the box's text
 	hit_n:  int,
+	hold:   int, // key of the one whose chevron was just pressed: its row stays at hold_y
+	hold_y: f32,
+	hold_caret: bool, // and the caret in view, as it was
+	caret_seen: bool, // the caret's line is in view
 }
 
 g_cq: Composer_Quotes
@@ -339,7 +344,9 @@ composer_quotes_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		composer_quote_remove(cq_index(key), app)
 	} else {
 		g_cq.open = g_cq.open == key ? 0 : key
-		app.composer_field.stick_bottom = false // it opens where it is
+		for k in 0 ..< g_cq.hit_n do if g_cq.hit_key[k] == key do g_cq.hold_y = g_cq.hit_y[k]
+		g_cq.hold, g_cq.hold_caret = key, g_cq.caret_seen
+		app.composer_field.stick_bottom = false
 	}
 	app.beh.focused_id = ID_COMPOSER_INPUT
 	return true
@@ -371,8 +378,22 @@ composer_block_size :: proc(q: ^Composer_Quote, w: f32) -> (shown, full: f32) {
 	return g_cq.open == q.key ? q.full_h : min(q.full_h, CQ_BLOCK_H), q.full_h
 }
 
-// Draws it in its row `r`, between the lines of the text (composer_blocks.odin). `tint`: it is selected.
-composer_block_draw :: proc(dl: ^Draw_List, key: int, r: Rect, th: ^Theme, tint: Maybe(Color)) {
+// After a chevron was pressed: its quote's row stays where it was in the box `h` high. Where that would hide a
+// caret that was in view, the text moves just enough to show it, unless the chevron would go.
+composer_quotes_hold :: proc(rows: ^Composer_Rows, scroll: ^f32, h, caret_top, caret_bot: f32) {
+	for b in rows.blocks[:rows.n] do if b.key == g_cq.hold {
+		top := composer_rows_top(rows, b.line)
+		scroll^ = top - g_cq.hold_y
+		top += CQ_BLOCK_PAD + 1.5 + inline_tok_h(COMPOSER_FONT_PT) + 4.0 // the chevron (uq_block_draw)
+		bot := top + inline_tok_w(COMPOSER_FONT_PT)
+		if !g_cq.hold_caret || max(bot, caret_bot) - min(top, caret_top) > h do return
+		scroll^ = clamp(scroll^, max(bot, caret_bot) - h, min(top, caret_top))
+	}
+}
+
+// Draws it in its row `r`, between the lines of the text (composer_blocks.odin); `at`: the row's top, from the
+// top of the text's view. `tint`: it is selected.
+composer_block_draw :: proc(dl: ^Draw_List, key: int, r: Rect, at: f32, th: ^Theme, tint: Maybe(Color)) {
 	q := composer_quote_for(key)
 	if q == nil || g_cq.hit_n == CQ_CAP || dl.clip.w < 0 do return // -1: nothing of it is in view
 	shown, full := composer_block_size(q, r.w)
@@ -398,6 +419,7 @@ composer_block_draw :: proc(dl: ^Draw_List, key: int, r: Rect, th: ^Theme, tint:
 	}
 	k := g_cq.hit_n
 	g_cq.hit_key[k] = key
+	g_cq.hit_y[k] = at
 	g_cq.x_r[k] = rect_intersect(xr, seen)
 	g_cq.tog_r[k] = tog.w > 0 ? rect_intersect(tog, seen) : {}
 	g_cq.hit_n += 1

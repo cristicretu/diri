@@ -731,6 +731,7 @@ field_clear :: proc(f: ^Text_Field) {
 	f.marked_len = 0
 	f.scroll_y = 0
 	f.stick_bottom = true
+	f.shown_caret = -1 // what comes next is followed, even where the caret lands on the same byte
 }
 
 @(private = "file")

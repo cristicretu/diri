@@ -401,15 +401,27 @@ test_inline_quotes_render :: proc(t: ^testing.T) {
 		cur := f.cursor
 		x, y := mid(g_cq.tog_r[0])
 		iq_frames(x, y, click = true)
-		iq_frames(REST.x, REST.y, "composer-long-open")
+		iq_frames(REST.x, REST.y)
 		testing.expect_value(t, g_cq.open, g_cq.q[0].key)
 		testing.expect_value(t, f.cursor, cur)
 		open := composer_desired_height(f, 700, false)
 		testing.expect(t, open > shut + 40)
 		testing.expect_value(t, open, composer_box_h(COMPOSER_MAX_TEXT_H, composer_btn_h(g_app.size_tier)) + COMPOSER_META_TOTAL)
 		testing.expect(t, composer_max_scroll_y(f, g_composer_footer.text_r) > 20) // the rest scrolls
-		testing.expect_value(t, f.scroll_y, 0) // it opened where it was
+		testing.expect_value(t, f.scroll_y, 0) // it opened where it was: there is no room for the caret too
+		testing.expect(t, !g_cq.caret_seen)
 		x, y = mid(g_cq.tog_r[0]) // the box grew upwards
+		iq_type(" Then Status.") // writing goes to the caret
+		iq_frames(REST.x, REST.y, "composer-long-open")
+		testing.expect(t, g_cq.caret_seen)
+		testing.expect_value(t, f.scroll_y, composer_max_scroll_y(f, g_composer_footer.text_r))
+		field_move_cursor(f, cur, false)
+		field_delete_range(f, cur, f.len)
+		f.scroll_y, f.stick_bottom = 0, false // and the wheel goes back to the chevron
+		iq_frames(REST.x, REST.y)
+		f.scroll_y, f.stick_bottom = 0, false
+		iq_frames(REST.x, REST.y)
+		testing.expect_value(t, f.scroll_y, 0)
 		iq_frames(x, y, click = true)
 		testing.expect_value(t, g_cq.open, 0)
 		testing.expect_value(t, composer_desired_height(f, 700, false), shut)
@@ -439,6 +451,114 @@ test_inline_quotes_render :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, g_cq.n, 4)
 	testing.expect(t, strings.has_prefix(iq_out(), "Yes.\n\n> [1]\n> Point 2 of the plan."))
+
+	// Opening one keeps its chevron in place; a caret that was in view stays in view when both have room.
+	WORDS :: "Hosts and Alerts use 8 px now. Status still has 6 px, and the rule says 8 px for every panel in settings. Accounts was right from the start, so it stays as it is. I would change Status next, and then look at the two panels under it, which have the same gap but come from another file."
+	iq_reset()
+	iq_type("1\n2\n3\n4")
+	_ = composer_quote_add(WORDS, "Opus 5.5", true)
+	iq_type("Yes, go ahead.")
+	for _ in 0 ..< 2 {
+		iq_frames(REST.x, REST.y, "composer-fits")
+		testing.expect(t, g_cq.caret_seen)
+		{
+			x, y := mid(g_cq.tog_r[0])
+			iq_frames(x, y, click = true)
+		}
+		iq_frames(REST.x, REST.y, "composer-fits-open")
+		testing.expect_value(t, g_cq.open, g_cq.q[0].key)
+		testing.expect(t, composer_max_scroll_y(f, g_composer_footer.text_r) > 10)
+		testing.expect(t, g_cq.caret_seen)
+		testing.expect(t, g_cq.tog_r[0].h > 19, "the whole chevron is in view")
+		{
+			x, y := mid(g_cq.tog_r[0])
+			iq_frames(x, y, click = true)
+		}
+		testing.expect_value(t, g_cq.open, 0)
+		testing.expect(t, g_cq.caret_seen)
+		toggle_dark_mode(&g_app)
+	}
+
+	// Only one is open at a time: opening the second closes the first above it, and its chevron stays put.
+	iq_reset()
+	_ = composer_quote_add(WORDS, "Opus 5.5", true)
+	iq_type("a")
+	_ = composer_quote_add(WORDS, "Opus 5.5", true)
+	iq_type("b\nc\nd\ne\nf\ng\nh\ni")
+	g_cq.open = g_cq.q[0].key
+	iq_frames(REST.x, REST.y)
+	row := g_cq.q[1].key
+	wheel :: proc(f: ^Text_Field, to: f32) {f.scroll_y, f.stick_bottom = to, false}
+	tog_of :: proc(key: int) -> Rect {
+		for k in 0 ..< g_cq.hit_n do if g_cq.hit_key[k] == key do return g_cq.tog_r[k]
+		return {}
+	}
+	wheel(f, 100)
+	iq_frames(REST.x, REST.y)
+	testing.expect(t, !g_cq.caret_seen)
+	was := tog_of(row)
+	if testing.expect(t, was.h > 0) {
+		x, y := mid(was)
+		iq_frames(x, y, click = true)
+		testing.expect_value(t, g_cq.open, row)
+		testing.expectf(t, abs(tog_of(row).y - was.y) < 0.6, "%v, then %v", was, tog_of(row))
+	}
+
+	// Quoting, pasting, undo, redo and coming back to a draft all end at the caret, wherever the wheel was.
+	seen :: proc(t: ^testing.T, what: string, loc := #caller_location) {
+		iq_frames(REST.x, REST.y)
+		testing.expectf(t, composer_max_scroll_y(&g_app.composer_field, g_composer_footer.text_r) > 10, "%s: the box scrolls", what, loc = loc)
+		testing.expectf(t, g_cq.caret_seen, "%s: caret %d, scroll %v", what, g_app.composer_field.cursor, g_app.composer_field.scroll_y, loc = loc)
+	}
+	away :: proc(t: ^testing.T, to: f32, loc := #caller_location) {
+		wheel(&g_app.composer_field, to)
+		iq_frames(REST.x, REST.y)
+		testing.expect(t, !g_cq.caret_seen, "the wheel goes away from the caret", loc = loc)
+	}
+	h := field_history_for(f, thread_draft_undo_key(&g_app))
+	for at in ([2]int{f.len, 5}) { // at the end, and behind the first quote's "a"
+		field_move_cursor(f, at, false)
+		far: f32 = at == f.len ? 0 : 1e6
+		seen(t, "moved")
+		away(t, far)
+		field_history_sync(h, g_app.elapsed_sec)
+		_ = composer_quote_add("A third point.", "Opus 5.5", true)
+		seen(t, "quoted")
+		away(t, far)
+		field_history_sync(h, g_app.elapsed_sec + 10)
+		iq_type("x")
+		seen(t, "typed")
+		field_history_sync(h, g_app.elapsed_sec + 20)
+		away(t, far)
+		testing.expect(t, field_history_undo(h, g_app.elapsed_sec + 30))
+		seen(t, "undone")
+		away(t, far)
+		testing.expect(t, field_history_redo(h, g_app.elapsed_sec + 40))
+		seen(t, "redone")
+		iq_key(.Backspace)
+		// Cut the quote and paste it back.
+		field_move_cursor(f, f.cursor - 4, true)
+		clip := strings.clone(composer_inline_copy(field_selected_text(f)))
+		defer delete(clip)
+		_ = field_delete_selection(f)
+		seen(t, "cut")
+		away(t, far)
+		iq_type(composer_inline_paste(clip))
+		seen(t, "pasted")
+		testing.expect_value(t, g_cq.n, 3)
+		// Another page and back. The caret is on the byte it was on, so nothing moved but the page.
+		away(t, far)
+		cur := f.cursor
+		start_new_chat_home(&g_app, 0)
+		iq_frames(REST.x, REST.y)
+		testing.expect_value(t, f.len, 0)
+		for ai in 0 ..< g_app.agent_count do if agent_id(&g_app.agents[ai]) == "t-iq" do select_agent(&g_app, ai)
+		seen(t, "restored")
+		testing.expect_value(t, f.cursor, cur)
+		testing.expect_value(t, g_cq.n, 3)
+		composer_quote_remove(at == 5 ? 1 : 2)
+		iq_frames(REST.x, REST.y)
+	}
 }
 
 @(private = "file")

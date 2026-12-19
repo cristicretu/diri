@@ -558,20 +558,26 @@ draw_ff_multiline_input :: proc(
 	// Follow the caret only when it moved or the text changed, so the wheel can scroll away from it.
 	caret_moved := caret_full_pos != field.shown_caret || len(full) != field.shown_len
 	field.shown_caret, field.shown_len = caret_full_pos, len(full)
+	caret_top := composer_rows_top(&rows, caret_line_idx)
+	caret_bot := caret_top + line_h
+	if caret_moved do field.stick_bottom = caret_full_pos == len(full) // whatever moved it: the end holds only while it is there
 	if field.stick_bottom || max_scroll <= 0 {
 		field.scroll_y = max_scroll
 	} else if !caret_moved {
+		if rows.n > 0 do composer_quotes_hold(&rows, &field.scroll_y, r.h, caret_top, caret_bot) // one was just opened or closed
 		field.scroll_y = clamp(field.scroll_y, 0.0, max_scroll)
 	} else {
 		// Keep active caret line smoothly inside the visible composer viewport!
-		caret_top := composer_rows_top(&rows, caret_line_idx)
-		caret_bot := caret_top + line_h
 		if caret_top < field.scroll_y {
 			field.scroll_y = caret_top
 		} else if caret_bot > field.scroll_y + r.h {
 			field.scroll_y = caret_bot - r.h
 		}
 		field.scroll_y = clamp(field.scroll_y, 0.0, max_scroll)
+	}
+	if field == &g_app.composer_field {
+		g_cq.hold = 0
+		g_cq.caret_seen = caret_top >= field.scroll_y - 0.5 && caret_bot <= field.scroll_y + r.h + 0.5
 	}
 	shown_scroll_y := composer_smooth_scroll_y(field, max_scroll, caret_moved)
 
@@ -591,7 +597,7 @@ draw_ff_multiline_input :: proc(
 			if ly > r.y + r.h + 2.0 || ly + b.h < r.y - 2.0 do continue
 			tint: Maybe(Color)
 			if has_sel && focused && sel_lo <= ln.start && sel_hi >= ln.end do tint = sel_col
-			composer_block_draw(dl, b.key, Rect{r.x, ly, avail_w, b.h}, th, tint)
+			composer_block_draw(dl, b.key, Rect{r.x, ly, avail_w, b.h}, ly - r.y, th, tint)
 			continue
 		}
 		if ly + line_h < r.y - 2.0 || ly > r.y + r.h + 2.0 do continue
