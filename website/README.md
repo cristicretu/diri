@@ -21,17 +21,28 @@ Open http://localhost:4177. Requires Node.js; there is nothing to install. Set `
 
 `nav.js` runs before the first paint and fetches a page when you hover its link. `scripts/inline-icons.mjs` puts the icons inside the CSS and HTML, and holds the cache times and the rules that let Chrome draw a page ahead. Keep anything in the header or sidebar from arriving after the first paint.
 
-## App pictures
+## The walk
 
-The home page has no pictures of the app. `home.js` and `home.css` draw its parts in HTML and they work: answer Claude in the window at the top and the headline, the sidebar and the iPhone further down follow. The agent's name in the headline picks the agent. Take colours, shapes, words and behaviour from the app (`diri-odin/src/`), never invent new ones, and use made-up projects only.
+The home page is one walk with the dog, from dawn to night. Scrolling moves a camera along a ridge where Diri's windows stand, and the window you reach plays a recording of the real app from its start. `home.js` holds all of it: the land drawn in dots with WebGL, where the camera stands at each stop (`size`), and what plays (`act`). One recording plays at a time, the next one is fetched once the first is playing, and nothing runs when the walk is off screen, the tab is hidden or someone pressed pause.
 
-The first state of the two chats is also written into `index.html`, so the page is complete before any script runs. When you change `CHATS.address` or `CHATS.receipts` in `home.js`, change the same chat in `index.html`. The dotted scenes from `scene.js` belong to the top and the bottom of the page only, and the top one moves only while an agent works.
+With reduced motion, or without scripts, the same sections stand one under the other with a picture each, so every stop needs its heading, its sentence and its picture in `index.html`.
 
-Everything in `assets/app/` is the real Mac and iPhone app showing made-up projects, once per theme. Each picture comes in 1x, 2x and larger files named by pixel width, so `srcset` can match the screen. Render the Mac app at 4x, scale down, and encode with `cwebp -near_lossless 60 -z 9`: ordinary lossy WebP washes out coloured text. Never use real session titles, prompts or project names.
+## Recordings and pictures of the app
+
+`media/` makes them from the app's own frames, without opening a window. `npm run media` does everything (about five minutes, and it needs Odin, Xcode's tools, `ffmpeg` and `cwebp`).
+
+- `media/scenes.odin` is what happens: a hand that moves, clicks and types, written down, one scene per recording.
+- `media/day.py` is the made-up day the app opens on. Never use real session titles, prompts or project names.
+- `media/record.sh shoot <scene> <dark|light> <wide|narrow>` records one scene without loss into `diri-odin/build/media/`.
+- `media/encode.sh [scene]` writes `assets/clips/` (an `.mp4`, its first frame as `.webp`, and a `-still.webp` for reduced motion) and the Changes picture in `assets/app/`.
+
+Run it again when the app changes the way it looks. `pages` is recorded at three pixels to a point because the camera goes close to it; its times are in `close` in `home.js`.
+
+Pictures in `assets/app/` come in 1x, 2x and larger files named by pixel width, so `srcset` can match the screen. Encode them with `cwebp -near_lossless 60 -z 9`: ordinary lossy WebP washes out coloured text.
 
 ## Share video
 
-`assets/share.mp4` plays when someone shares diri.sh in Messages, Slack or Discord (`og:video`); X shows `assets/social-card.jpg` (`npm run og:home` photographs the top of the home page). `npm run og:video` draws the video again from `og/video/` with headless Chrome and `ffmpeg`. The build fingerprints `social-card.jpg`, `share.mp4` and `og/*.jpg` so social caches pick up updates immediately. The page there takes its colours from `style.css`, its parts from `og/video/parts.css` and its landscape from `scene.js`, so run it after changing the top of the home page. `render(t)` in `video.js` draws any moment, the timings are at its top, and anything that has to start over does so behind the phone, so the loop has no jump. To watch it, run `npm run dev` and open http://localhost:4177/og/video/?play in dark mode.
+`assets/share.mp4` plays when someone shares diri.sh in Messages, Slack or Discord (`og:video`); X shows `assets/social-card.jpg`. Both are the walk itself, filmed by `scripts/share.mjs` with headless Chrome and `ffmpeg`: `npm run og:video` and `npm run og:home`. Run them after changing the home page. The route and its times are at the top of the script, and `--frames 0,3.2 --out dir` saves single moments. The build fingerprints `social-card.jpg`, `share.mp4` and `og/*.jpg` so social caches pick up updates immediately.
 
 ## Downloads
 

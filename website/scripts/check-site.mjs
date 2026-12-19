@@ -19,7 +19,8 @@ const data = JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]
 assert.equal(data['@context'], 'https://schema.org');
 assert.ok(data['@graph'].some(item => item['@type'] === 'WebSite' && item.url === 'https://diri.sh/'));
 assert.ok(data['@graph'].some(item => item['@type'] === 'SoftwareApplication' && item.name === 'Diri'));
-assert.ok((html.match(/<dt>|<h[23] id="feature-/g) || []).length >= 14, 'Feature copy must be in the initial HTML');
+assert.ok((html.match(/<h2 id="feature-/g) || []).length >= 6, 'Feature copy must be in the initial HTML');
+for (const name of ['pages', 'panes', 'family', 'model', 'line']) for (const theme of ['dark', 'light']) for (const size of ['narrow', ...(/pages|panes|family/.test(name) ? ['wide'] : [])]) await stat(resolve(root, `assets/clips/${name}-${theme}-${size}.mp4`));
 const robots = await read('robots.txt');
 assert.match(robots, /Allow: \//);
 assert.match(robots, /Sitemap: https:\/\/diri\.sh\/sitemap\.xml/);
