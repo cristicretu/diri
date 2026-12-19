@@ -489,13 +489,50 @@ remote_nonce :: proc() -> string {
 
 // ── Link lifecycle (thread) ──────────────────────────────────────────────────
 
+// What ssh had to say, without the notices it also prints on connections that work: the first line
+// left is the reason a failed one failed. "" = only notices.
+remote_ssh_words :: proc(text: string) -> string {
+	NOTICES := [?]string{
+		"** ", // a server without post-quantum key exchange (OpenSSH 10.1 and later)
+		"Warning: Permanently added ",
+		"#< CLIXML", "<Objs ", // PowerShell's own progress records
+	}
+	sb := strings.builder_make(context.temp_allocator)
+	rest := text
+	next: for raw in strings.split_lines_iterator(&rest) {
+		line := strings.trim_space(raw)
+		if len(line) == 0 do continue
+		for n in NOTICES do if strings.has_prefix(line, n) do continue next
+		if strings.builder_len(sb) > 0 do strings.write_byte(&sb, '\n')
+		strings.write_string(&sb, line)
+	}
+	return strings.to_string(sb)
+}
+
+// `words`: the connection failed, so ssh gets a moment to finish saying why (a notice may be all
+// that has arrived). A master connection it left running can hold the pipe open: never wait for its end alone.
 @(private = "file")
-reap_ssh :: proc(cn: ^Remote_Conn) -> string {
+reap_ssh :: proc(cn: ^Remote_Conn, words := false) -> string {
 	msg := ""
 	if cn.ssh_err_fd >= 0 {
-		buf: [2048]u8
-		n := posix.read(cn.ssh_err_fd, &buf[0], len(buf))
-		if n > 0 do msg = strings.clone(strings.trim_space(string(buf[:n])), context.temp_allocator)
+		if words {
+			buf: [8192]u8
+			n := 0
+			deadline := time.tick_add(time.tick_now(), 500 * time.Millisecond)
+			for n < len(buf) {
+				got := posix.read(cn.ssh_err_fd, &buf[n], c.size_t(len(buf) - n))
+				if got > 0 {
+					n += int(got)
+					continue
+				}
+				if got == 0 || (posix.errno() != .EAGAIN && posix.errno() != .EINTR) do break
+				left := time.duration_milliseconds(time.tick_diff(time.tick_now(), deadline))
+				if left <= 0 do break
+				pfd := posix.pollfd{fd = cn.ssh_err_fd, events = {.IN}}
+				_ = posix.poll(&pfd, 1, c.int(left) + 1)
+			}
+			msg = remote_ssh_words(string(buf[:n]))
+		}
 		posix.close(cn.ssh_err_fd)
 		cn.ssh_err_fd = -1
 	}
@@ -587,7 +624,7 @@ upload :: proc(cn: ^Remote_Conn, a: Remote_Artifact, windows := false) -> (ok: b
 			break
 		}
 	}
-	msg := reap_ssh(cn)
+	msg := reap_ssh(cn, words = true)
 	switch result {
 	case "DIRI-INSTALLED":
 		return true, ""
@@ -741,13 +778,13 @@ remote_link_open :: proc(cn: ^Remote_Conn) -> (ok: bool, err: string) {
 				}
 				append(&cn.inq.buf, ..buf[:n])
 			}
-			msg := reap_ssh(cn)
+			msg := reap_ssh(cn, words = true)
 			return false, len(msg) > 0 ? msg : "host helper did not answer"
 		}
 		// No answer to the script from a host that is there: cmd or PowerShell got it. (A helper that
 		// Windows no longer starts, removed or of an older build, ends up here too.)
 		silent := len(marker) == 0 && !cn.not_windows && time.duration_seconds(time.tick_since(asked_at)) < 29 && ssh_ran_and_failed(cn)
-		msg := reap_ssh(cn)
+		msg := reap_ssh(cn, words = true)
 		f := strings.fields(marker, context.temp_allocator)
 		plat := len(f) >= 3 ? remote_platform_key(f[1], f[2]) : ""
 		if silent || strings.has_prefix(plat, "windows-") {

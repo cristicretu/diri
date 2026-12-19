@@ -207,7 +207,7 @@ remote_setup_step :: proc(online: bool, stats: Remote_Stats, err: string) -> (at
 		for a in any_of do if strings.contains(s, a) do return true
 		return false
 	}
-	if has(err, "Host key verification failed", "REMOTE HOST IDENTIFICATION", "@@@@") do return .Trusted, true
+	if has(err, "Host key verification failed", "host key is known for", "REMOTE HOST IDENTIFICATION", "@@@@") do return .Trusted, true
 	if has(err, "Permission denied", "Too many authentication failures") do return .Key, true
 	// ssh itself, about the way there. Everything else was said after it was let in.
 	for p in ([]string{"ssh: ", "Connection ", "kex_exchange", "banner exchange", "Timeout", "ssh connection failed", "could not start ssh", "invalid host name"}) {

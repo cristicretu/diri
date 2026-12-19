@@ -266,7 +266,7 @@ remote_wake_retry_ms :: proc() -> int {
 
 // Whether ssh's error says the machine is up and answered: waiting longer won't help then.
 remote_err_answered :: proc(err: string) -> bool {
-	for s in ([]string{"Permission denied", "Host key verification failed", "REMOTE HOST IDENTIFICATION", "@@@@", "Too many authentication failures", "no matching"}) {
+	for s in ([]string{"Permission denied", "Host key verification failed", "host key is known for", "REMOTE HOST IDENTIFICATION", "@@@@", "Too many authentication failures", "no matching"}) {
 		if strings.contains(err, s) do return true
 	}
 	return false

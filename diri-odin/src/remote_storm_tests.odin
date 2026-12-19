@@ -37,8 +37,16 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
+[ -f "$d/oldserver" ] && cat "$d/oldserver" >&2
 host="$1"; shift
 case "$host" in
+  hush*) exit 255 ;;
+  slow*) sleep 0.2; echo "me@$host: Permission denied (publickey)." >&2; exit 255 ;;
+  stranger*) printf 'No ED25519 host key is known for %s and you have requested strict checking.\r\nHost key verification failed.\r\n' "$host" >&2; exit 255 ;;
+  changed*) printf '@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\r\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\nHost key verification failed.\r\n' >&2; exit 255 ;;
+  full*) case "$*" in
+      *DIRI-INSTALLED*) echo "cat: write error: No space left on device" >&2; exit 1 ;;
+    esac ;;
   unreachable*) echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255 ;;
   sleeping*) [ -f "$d/awake" ] || { echo "ssh: connect to host $host port 22: Host is down" >&2; exit 255; } ;;
   refuses*) echo "me@$host: Permission denied (publickey)." >&2; exit 255 ;;
@@ -98,6 +106,7 @@ storm_counter: int
 @(private = "file")
 storm_make :: proc(t: ^testing.T) -> (f: Storm_Fixture, ok: bool) {
 	context.allocator = runtime.heap_allocator()
+	diri_posix_ignore_sigpipe() // as the app does: an ssh that ends early leaves an upload with nobody to read it
 	sync.mutex_lock(&g_fixture_mu)
 	defer if !ok do sync.mutex_unlock(&g_fixture_mu)
 	cwd, _ := os.get_working_directory(context.temp_allocator)
@@ -640,4 +649,81 @@ test_remote_failing_shell_is_not_windows :: proc(t: ^testing.T) {
 	tries := 0
 	if data, err := os.read_entire_file_from_path(strings.concatenate({f.root, "/encoded"}, context.temp_allocator), context.temp_allocator); err == nil do tries = strings.count(string(data), "\n")
 	testing.expect_value(t, tries, 1)
+}
+
+// ── Notices on a connection that works ───────────────────────────────────────
+
+// What a current ssh prints on every connection to an older server, such as the one in Windows.
+OLD_SERVER_NOTICE :: "** WARNING: connection is not using a post-quantum key exchange algorithm.\r\n** This session may be vulnerable to \"store now, decrypt later\" attacks.\r\n** The server may need to be upgraded. See https://openssh.com/pq.html\r\n"
+
+@(test)
+test_remote_ssh_words :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testing.expect_value(t, remote_ssh_words(""), "")
+	testing.expect_value(t, remote_ssh_words(OLD_SERVER_NOTICE), "")
+	testing.expect_value(t, remote_ssh_words("Warning: Permanently added 'pc' (ED25519) to the list of known hosts.\r\n" + OLD_SERVER_NOTICE + "me@pc: Permission denied (publickey).\r\n"), "me@pc: Permission denied (publickey).")
+	testing.expect_value(t, remote_ssh_words("one\r\n" + OLD_SERVER_NOTICE + "\r\ntwo\n"), "one\ntwo")
+	testing.expect_value(t, remote_ssh_words("#< CLIXML\r\n<Objs Version=\"1.1.0.1\">x</Objs>"), "")
+}
+
+@(private = "file")
+storm_old_server :: proc(f: ^Storm_Fixture) {
+	_ = os.write_entire_file(strings.concatenate({f.root, "/oldserver"}, context.temp_allocator), transmute([]u8)string(OLD_SERVER_NOTICE))
+}
+
+@(test)
+test_remote_old_server_connects :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+	storm_old_server(&f)
+	for name in ([]string{"forge", "winbox", "wingit"}) {
+		_ = os.remove_all(strings.concatenate({f.home, "/.diri-odin-host/bin"}, context.temp_allocator))
+		cn := remote_conn_start(name)
+		testing.expectf(t, storm_wait(cn, .Online, 30_000), "%s online (err=%s)", name, remote_conn_err(cn))
+		testing.expect_value(t, remote_conn_err(cn), "")
+		testing.expect_value(t, cn.stat_uploads, 1)
+		remote_conn_stop(cn)
+	}
+	out, code, ran := phone_run(remote_ssh_argv("forge", "echo fine"), "", 1 << 16, 10_000)
+	testing.expect(t, ran && code == 0)
+	testing.expect_value(t, out, "fine\n")
+}
+
+// Each way to fail keeps its own words, and the setup page stops at the right step.
+@(test)
+test_remote_old_server_keeps_the_real_reason :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+	storm_old_server(&f)
+	Case :: struct {
+		host, err: string,
+		at:        Remote_Setup_Step,
+	}
+	for c in ([]Case{
+		{"unreachable", "ssh: connect to host unreachable port 22: Connection refused", .Answers},
+		{"sleeping", "ssh: connect to host sleeping port 22: Host is down", .Answers},
+		{"hush", "ssh connection failed", .Answers}, // only the notice
+		{"stranger", "No ED25519 host key is known for stranger and you have requested strict checking.", .Trusted},
+		{"changed", "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@", .Trusted},
+		{"refuses", "me@refuses: Permission denied (publickey).", .Key},
+		{"slow", "me@slow: Permission denied (publickey).", .Key}, // well after the notice
+		{"grumpy", "This account is currently not available.", .Ready},
+		{"full", "cat: write error: No space left on device", .Ready},
+		{"winps", REMOTE_WIN_SHELL_MSG, .Ready},
+	}) {
+		cn := remote_conn_start(c.host)
+		for _ in 0 ..< 1500 {
+			if len(remote_conn_err(cn)) > 0 do break
+			time.sleep(10 * time.Millisecond)
+		}
+		err := remote_first_line(remote_conn_err(cn))
+		testing.expect_value(t, err, c.err)
+		at, stuck := remote_setup_step(false, {}, err)
+		testing.expectf(t, at == c.at && stuck, "%s stops at %v", c.host, at)
+		remote_conn_stop(cn)
+	}
 }
