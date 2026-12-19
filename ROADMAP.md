@@ -1,39 +1,153 @@
+<!-- Change the words here, then run: python3 docs/images/roadmap/draw.py. It redraws the lines and puts the pictures back. -->
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 543px)" srcset="docs/images/roadmap/start-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/roadmap/start.svg#still">
+  <source media="(max-width: 543px)" srcset="docs/images/roadmap/start-s.svg">
+  <img align="left" src="docs/images/roadmap/start.svg" alt="">
+</picture>
+
 # Roadmap
 
 Diri runs the agents you already use and adds only what they can't do alone.
 They're good enough now that the bottleneck is you: how many you can keep track
 of, and how much context you can hold. Everything below removes that bottleneck.
 
-This is direction, not a release calendar. Specific work is tracked in
-[Issues](https://github.com/cristicretu/diri/issues).
+This is direction, not a release calendar. Solid lines have shipped.
+Dotted ones haven't been started: vote for one, or offer to build it.
 
-## Next
+<br clear="all">
 
-- **Notes.** Write a PRD in a note, break it into to-dos, and send any to-do to
-  an agent. Agents write notes back. You stay at the level of the plan while
-  the agents do the work.
-- **Windows.** A native Windows build is in progress, alongside macOS and the
-  Linux beta.
-- **Bigger swarms.** Today you can run dozens of agents in parallel. The goal is
-  hundreds, with status, review, and coordination that still fit in one head.
+<!-- next -->
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 543px)" srcset="docs/images/roadmap/notes-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/roadmap/notes.svg#still">
+  <source media="(max-width: 543px)" srcset="docs/images/roadmap/notes-s.svg">
+  <img align="left" src="docs/images/roadmap/notes.svg" alt="">
+</picture>
+
+## Notes
+
+Write a plan with to-dos.
+
+Agents write notes back.
+
+Send to-dos to agents. [Vote](https://github.com/cristicretu/diri/issues/1555)
+
+You stay at the level of the plan while the agents do the work.
+
+<br clear="all">
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 543px)" srcset="docs/images/roadmap/windows-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/roadmap/windows.svg#still">
+  <source media="(max-width: 543px)" srcset="docs/images/roadmap/windows-s.svg">
+  <img align="left" src="docs/images/roadmap/windows.svg" alt="">
+</picture>
+
+## Windows
+
+Runs on x86_64 PCs.
+
+Installs with no warning. [Vote](https://github.com/cristicretu/diri/issues/1556)
+
+A native app, alongside macOS and Linux.
+
+<br clear="all">
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 543px)" srcset="docs/images/roadmap/bigger-swarms-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/roadmap/bigger-swarms.svg#still">
+  <source media="(max-width: 543px)" srcset="docs/images/roadmap/bigger-swarms-s.svg">
+  <img align="left" src="docs/images/roadmap/bigger-swarms.svg" alt="">
+</picture>
+
+## Bigger swarms
+
+Dozens of agents in parallel.
+
+Every session on one canvas.
+
+Agents steer agents. [Follow](https://github.com/cristicretu/diri/pull/1514)
+
+Hundreds in parallel. [Vote](https://github.com/cristicretu/diri/issues/1557)
+
+With status, review, and coordination that still fit in one head.
+
+<br clear="all">
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 543px)" srcset="docs/images/roadmap/projects-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/roadmap/projects.svg#still">
+  <source media="(max-width: 543px)" srcset="docs/images/roadmap/projects-s.svg">
+  <img align="left" src="docs/images/roadmap/projects.svg" alt="">
+</picture>
+
+## Projects
+
+Chats in their own worktree.
+
+Worktrees ready to run. [Vote](https://github.com/cristicretu/diri/issues/1558)
+
+More than one repo. [Vote](https://github.com/cristicretu/diri/issues/1559)
+
+For work that spans repos, with nothing to set up first.
+
+<br clear="all">
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 543px)" srcset="docs/images/roadmap/side-questions-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/roadmap/side-questions.svg#still">
+  <source media="(max-width: 543px)" srcset="docs/images/roadmap/side-questions-s.svg">
+  <img align="left" src="docs/images/roadmap/side-questions.svg" alt="">
+</picture>
+
+## Side questions
+
+Fork a chat at any message.
+
+Ask without forking. [Vote](https://github.com/cristicretu/diri/issues/1560)
+
+Ask about the work without adding to the chat it came from.
+
+<br clear="all">
+
+<!-- /next -->
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 543px)" srcset="docs/images/roadmap/always-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/roadmap/always.svg#still">
+  <source media="(max-width: 543px)" srcset="docs/images/roadmap/always-s.svg">
+  <img align="left" src="docs/images/roadmap/always.svg" alt="">
+</picture>
 
 ## Always
 
-- **Sessions never die.** Persistence, Engine upgrades, and recovery that hold
-  up under updates, reconnects, crashes, and memory pressure.
-- **Every agent, done properly.** Launch, resume, and status detection for each
-  agent, tested against real terminal fixtures.
-- **Your machines.** Local or any SSH host you control, with no tmux, no sudo,
-  and no hosted relay.
-- **Releases you can trust.** Green CI, provenance and supply-chain checks,
-  signed and notarized builds, and the Homebrew tap.
+**Sessions never die.** Persistence and recovery that hold up under updates,
+reconnects, crashes, and memory pressure.
+
+**Every agent, done properly.** Launch, resume, and status detection for each
+agent, tested against real terminal fixtures. Missing yours?
+[Ask for it](https://github.com/cristicretu/diri/issues/new?template=agent_request.yml).
+
+**Your machines.** Local or any SSH host you control, with no tmux, no sudo,
+and no hosted relay.
+
+**Releases you can trust.** Green CI, provenance and supply-chain checks,
+signed and notarized builds, and Homebrew.
+
+<br clear="all">
 
 ## Boundaries
 
 No Diri account and no hosted relay for your sessions. Diagnostics are covered
-by the [privacy notice](PRIVACY.md) and can be turned off. Agent processes run
-with your user permissions; diri does not sandbox them.
+by the [privacy notice](PRIVACY.md) and can be turned off. Agents run with your
+user permissions. On a Mac you can run them in a sandbox instead.
 
-For proposals, describe the workflow and the smallest useful improvement in
-[Discussions](https://github.com/cristicretu/diri/discussions) or a
-[feature request](https://github.com/cristicretu/diri/issues/new?template=feature_request.yml).
+## Something else
+
+See [what people have asked for](https://github.com/cristicretu/diri/issues?q=is%3Aissue+is%3Aopen+sort%3Areactions-%2B1-desc),
+most votes first. To propose something new, describe the workflow and the
+smallest useful improvement in [Discussions](https://github.com/cristicretu/diri/discussions)
+or a [feature request](https://github.com/cristicretu/diri/issues/new?template=feature_request.yml).
