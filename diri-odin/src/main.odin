@@ -6306,9 +6306,6 @@ app_frame :: proc "c" (
 				}
 				if handled_split_hdr do continue
 			}
-			if !is_home && !active_no_composer && active_si < 0 && cvoice_header_click(&g_app, active_tid, ev.x, ev.y) {
-				continue
-			}
 			if !is_home && !active_no_composer && active_si < 0 && cua_computer_click(&g_app, active_tid, ev.x, ev.y) {
 				continue
 			}
@@ -7893,7 +7890,6 @@ app_frame :: proc "c" (
 				bc_right := ws_btn_r.w > 0 ? ws_btn_r.x - 10.0 : toolbar_right(sheet, width, sb_toggle_r)
 				bc_right = privacy_toolbar_draw(&dl, &g_app, bc_right, sheet.y, hdr_h, &th, mx, my, blocked) // privacy_mode.odin
 				if !active_no_composer && active_si < 0 {
-					bc_right = cvoice_draw_header_btn(&dl, &g_app, &th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked)
 					bc_right = cua_computer_draw_header_btn(&dl, &th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked)
 				}
 				// Subtle provenance taint pill + Reset trust button in header when thread is tainted by an external event!
