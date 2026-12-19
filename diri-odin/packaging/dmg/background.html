@@ -1,31 +1,34 @@
 <!doctype html>
-<!-- The DMG window's background, drawn at 2x. render_background.sh turns it into background.png
-     and background@2x.png. The dot field and the peach-to-pink dots are the welcome intro's
-     (src/welcome_intro.odin); the lit row points from Diri to Applications. Keep the icon
-     centres in step with settings.py. -->
-<html><body style="margin:0;background:#0f0f0f"><canvas id=c style="width:640px;height:400px;display:block"></canvas>
+<!-- The picture behind the DMG window. render_background.sh turns it into background.png and
+     background@2x.png. Diri's ribbon d, as in docs/images/readme/draw.py: Diri sits in its bowl and
+     the flick runs into Applications. Keep DIRI and APPS in step with settings.py.
+     Two things Finder does with a picture decide the colours (read from Finder on macOS 27):
+     - It writes the names in black, in dark mode too. So nothing dark goes under a name.
+     - It never scales the picture, and is white beyond it. So the ground is plain white, and a
+       larger window shows no edge. -->
+<html><body style="margin:0;background:#fff"><svg id="s" width="700" height="400" style="display:block" fill="none" stroke-width="5.6" stroke-linecap="round" stroke-linejoin="round"></svg>
 <script>
-const W = 640, H = 400, P = 20, CY = 190
-const c = document.getElementById('c'), S = 2
-c.width = W * S; c.height = H * S
-const g = c.getContext('2d'); g.scale(S, S)
-g.fillStyle = '#0f0f0f'; g.fillRect(0, 0, W, H)
-const peach = [248, 203, 160], pink = [229, 146, 170]
-const lit = new Map()
-for (let x = 240; x <= 340; x += P) lit.set(`${x},${CY}`, (x - 240) / 140)
-lit.set(`360,${CY - P}`, 0.86); lit.set(`380,${CY}`, 1); lit.set(`360,${CY + P}`, 0.86)
-for (let y = P / 2; y < H; y += P) for (let x = P; x < W; x += P) {
-  const k = lit.get(`${x},${y}`)
-  g.beginPath()
-  if (k === undefined) { g.fillStyle = 'rgba(255,255,255,0.07)'; g.arc(x, y, 1.1, 0, 7) }
-  else {
-    const [r, gg, b] = peach.map((a, i) => Math.round(a + (pink[i] - a) * k))
-    g.fillStyle = `rgba(${r},${gg},${b},${0.45 + 0.55 * k})`; g.arc(x, y, 2 + 2.2 * k, 0, 7)
-  }
-  g.fill()
+const EMBER = ['#ffb36b', '#ff8f5a', '#f2613d', '#e5455a', '#d93a6a', '#b0549a', '#8a78d8'], PITCH = 9
+const DIRI = [200, 205], APPS = [570, 244]
+const S = .86, X = DIRI[0] + 128, Y = DIRI[1] + 11 // the d's size, its stem, and the middle of its bowl
+const q = (a, b) => [X + (a - 640) * S, Y + (b - 640) * S]
+const line = [[X, -10]]
+const to = (...c) => { // a straight line to one point, or a curve through two handles
+  const a = line.at(-1), p = c.length > 1 ? [a, ...c] : [a, a, c[0], c[0]]
+  for (let i = 1; i <= 16; i++) { const t = i / 16, u = 1 - t; line.push([0, 1].map(k => u**3*p[0][k] + 3*u*u*t*p[1][k] + 3*u*t*t*p[2][k] + t**3*p[3][k])) }
 }
-g.fillStyle = '#8c8c8c'
-g.font = '13px -apple-system, system-ui'
-g.textAlign = 'center'
-g.fillText('Drag Diri into Applications', W / 2, 334)
+to([X, q(0, 520)[1] - 10])
+to([X, q(0, 590)[1]], q(645, 635), q(632, 690)); to(q(612, 790), q(520, 806), q(458, 792))
+to(q(356, 770), q(326, 676), q(342, 598)); to(q(360, 512), q(452, 470), q(532, 492))
+to(q(632, 518), [APPS[0] - 170, APPS[1] + 4], [APPS[0] - 20, APPS[1] + 4])
+for (let n = 0; n < 7; n++) {
+  const o = (n - 3) * PITCH, at = line.map((p, i) => {
+    const a = line[Math.max(0, i - 1)], b = line[Math.min(line.length - 1, i + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1
+    return [p[0] + (b[1] - a[1]) / l * o, p[1] - (b[0] - a[0]) / l * o]
+  })
+  // One curve through the middles of the steps: Chrome leaves hairline gaps between straight ones.
+  let path = `M${at[0]}`
+  for (let i = 1; i < at.length - 1; i++) path += `Q${at[i]} ${at[i].map((v, k) => (v + at[i + 1][k]) / 2)}`
+  s.innerHTML += `<path stroke="${EMBER[n]}" d="${path}L${at.at(-1)}"/>`
+}
 </script></body></html>
