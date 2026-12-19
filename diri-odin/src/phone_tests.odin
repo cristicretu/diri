@@ -903,3 +903,42 @@ test_phone_triage_subagents_and_usage :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(uj, `"costUsd":1.2500`))
 	testing.expect(t, strings.contains(uj, `"Claude Code"`))
 }
+
+// A prompt sent beside other panes ends in a <side-panes> block for the agent: the phone gets the
+// person's own words, and from them can tell a message that is only pictures.
+@(test)
+test_phone_messages_leave_out_side_panes :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("side-panes")
+	defer scratch_end(dir)
+	g_phone_data_dir = dir
+	defer {
+		g_phone_data_dir = ""
+		phone_files_reset()
+		phone_logs_reset()
+	}
+	side :: "\n\n<side-panes>\nOpen beside this chat (diri_whoami reads more):\n- Chat (right): \"Release notes\", session io-b\n</side-panes>"
+	d: Daemon
+	d.state_path = fmt.tprintf("%s/state.json", dir)
+	defer store_state_destroy(&d.state)
+	th := Store_Thread{id = strings.clone("t-side"), title = strings.clone("Side"), model_id = strings.clone(DEFAULT_MODEL_ID), cwd = strings.clone(dir)}
+	sent := Store_Message{jid = strings.clone("m1"), from_user = true, text = strings.clone("[Image 1]" + side)}
+	append(&sent.attachments, strings.clone("/x/a.png"))
+	append(&th.messages, sent)
+	append(&th.messages, Store_Message{jid = strings.clone("m2"), text = strings.clone("The tag is" + side)}) // a reply is shown as written
+	append(&th.queued, Queued_Message{id = strings.clone("q1"), prompt = strings.clone("And this" + side)})
+	append(&d.state.threads, th)
+
+	page, ok := phone_messages_page_json(&d, "t-side")
+	testing.expect(t, ok)
+	testing.expect(t, strings.contains(page, `"role":"user","text":"[Image 1]"`), page)
+	testing.expect(t, strings.contains(page, `"role":"user","text":"And this"`), page)
+	testing.expect_value(t, strings.count(page, "Open beside this chat"), 1)
+
+	pump := test_pump_start(&d)
+	defer test_pump_stop(pump)
+	res := phone_test_dispatch("GET", "/api/session/t-side/transcript")
+	defer delete(res.body)
+	testing.expect_value(t, res.status, 200)
+	testing.expect(t, strings.contains(string(res.body[:]), `{"role":"user","text":"[Image 1]"`), string(res.body[:]))
+}

@@ -205,13 +205,13 @@ phone_chat_copy :: proc(d: ^Daemon, q: ^Phone_Chat_Snap) {
 			continue
 		}
 		o.user, o.worked, o.atts = m.from_user, m.worked_secs, len(m.attachments)
-		o.text = strings.clone(phone_clip(m.text, PHONE_CHAT_BYTES), al)
+		o.text = strings.clone(phone_clip(m.from_user ? prompt_strip_side(m.text) : m.text, PHONE_CHAT_BYTES), al)
 		for s in m.steps do if k := subagent_record_kind(s); k == 0 || k == 'S' do o.steps += 1
 		o.asked = make([]Message_Ask_Answer, len(m.asked), al)
 		for a, j in m.asked do o.asked[j] = {question = strings.clone(a.question, al), answer = strings.clone(a.answer, al), denied = a.denied}
 	}
 	q.queued = make([]string, len(th.queued), al)
-	for &m, i in th.queued do q.queued[i] = strings.clone(phone_clip(m.prompt, 400), al)
+	for &m, i in th.queued do q.queued[i] = strings.clone(phone_clip(prompt_strip_side(m.prompt), 400), al)
 	q.approvals = len(th.tool_approvals)
 	front := ""
 	if q.approvals > 0 {
