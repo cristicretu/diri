@@ -4,6 +4,7 @@ package diri
 // will go. An outline waits; filled goes next (followup_queue.odin has the rules).
 //
 //   click      opens it in place: the composer's box takes its spot (composer_go.odin)
+//   right-click  Edit, Remove
 //   drag       changes the order; let go above the working line and the agent reads it now
 //   "Steer"    one word for all of them. It rests beside the first and goes to the one pointed at; with
 //              Shift held on it, it means every one. "Send" while the agent is stopped.
@@ -341,6 +342,47 @@ queue_chat_steer :: proc(app: ^App_State, live: ^Store_Thread, idx: int, all := 
 		daemon_client_steer_queued(&app.client, live.id, live.queued[idx].id)
 	}
 	chat_follow_on_send(app, live.id, len(live.messages))
+}
+
+queue_chat_remove :: proc(app: ^App_State, live: ^Store_Thread, id: string) {
+	i := qchat_find(live, id)
+	if i < 0 || !daemon_client_connected(&app.client) do return
+	_ = daemon_client_remove_queued(&app.client, live.id, id)
+	queued_message_destroy(&live.queued[i])
+	ordered_remove(&live.queued, i)
+}
+
+// Its right-click menu. Kept by id: the agent may take one ahead of it while the menu is open.
+@(private = "file", thread_local)
+g_qc_menu: struct {
+	id: [64]u8,
+	n:  int,
+}
+
+queue_chat_ctx_at :: proc(app: ^App_State, live: ^Store_Thread, x, y: f32) -> bool {
+	if live == nil do return false
+	hit := &app.composer_followup_hit
+	for r in hit.rows[:hit.row_count] do if rect_contains(r.r, x, y) && r.queue_idx < len(live.queued) {
+		g_qc_menu.n = copy(g_qc_menu.id[:], live.queued[r.queue_idx].id)
+		return true
+	}
+	return false
+}
+
+queue_chat_ctx_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item) -> int {
+	if qchat_find(app_active_store_thread(app), string(g_qc_menu.id[:g_qc_menu.n])) < 0 do return 0
+	out[0] = {.Queue_Edit, tr(app.locale, .Tip_Edit), false, 0}
+	out[1] = {.Queue_Remove, tr(app.locale, .Tip_Remove), true, 0}
+	return 2
+}
+
+queue_chat_ctx_run :: proc(app: ^App_State, act: Ctx_Action) {
+	live := app_active_store_thread(app)
+	id := string(g_qc_menu.id[:g_qc_menu.n])
+	i := qchat_find(live, id)
+	if i < 0 do return
+	if act == .Queue_Edit do queue_chat_edit(app, live, i)
+	else do queue_chat_remove(app, live, id)
 }
 
 // Moves one to place `to` in the list.

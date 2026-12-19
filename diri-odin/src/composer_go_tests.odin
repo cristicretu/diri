@@ -397,6 +397,80 @@ test_waiting_messages_in_the_chat :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(w, `"op":"steer_queued","thread_id":"g-a","queue_id":"q-1"`) && strings.count(w, "steer_queued") == 1, "%q", w)
 }
 
+// Right-click on a waiting message: Edit and Remove. ⌘⌫ in an emptied one removes it too.
+@(test)
+test_waiting_message_menu :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved: string
+	home: string
+	peer := cg_begin(t, "composer-queue-menu", &saved, &home)
+	defer cg_end(&saved, home, peer)
+	if peer < 0 do return
+	qs := []string{"Then update the changelog", "Rename the settings page", "Run the tests on Linux too", "Open a pull request"}
+	cg_push(peer, home, qs)
+	cg_open()
+	fh := &g_app.composer_followup_hit
+	live := cg_live()
+	if !testing.expect_value(t, fh.row_count, 4) do return
+	sc_shot("menu-before")
+	_ = ac_drain(peer)
+
+	menu :: proc(idx: int) -> (x, y: f32) {
+		r := g_app.composer_followup_hit.rows[idx].r
+		x, y = r.x + 30, r.y + 12
+		sc_frame(Event{kind = .Right_Mouse_Down, x = x, y = y})
+		sc_settle(20)
+		return
+	}
+
+	// Remove takes the one clicked and no other.
+	x, y := menu(1)
+	testing.expect(t, behavior_is_open(&g_app.beh, ID_CONTEXT_MENU))
+	sc_frame(Event{kind = .Mouse_Move, x = x + 30, y = y + 50})
+	sc_settle(2)
+	sc_shot("menu-open")
+	cg_click(x + 30, y + 50)
+	w := ac_drain(peer)
+	testing.expectf(t, strings.count(w, "remove_queued") == 1 && strings.contains(w, `"queue_id":"q-2"`), "%q", w)
+	testing.expect_value(t, qchat_find(live, "q-2"), -1)
+	testing.expect_value(t, len(live.queued), 3)
+	testing.expect(t, !behavior_is_open(&g_app.beh, ID_CONTEXT_MENU) && !cgo_away(&g_app))
+	sc_shot("menu-removed")
+
+	// Edit opens it in place. ⌘⌫ clears the words, and with none left removes the message.
+	x, y = menu(1)
+	cg_click(x + 30, y + 20)
+	testing.expect(t, cgo_away(&g_app))
+	testing.expect_value(t, ac_composer(), "Run the tests on Linux too")
+	sc_key(.Backspace, MOD_CMD)
+	testing.expect(t, cgo_away(&g_app) && len(ac_composer()) == 0)
+	sc_key(.Backspace)
+	testing.expect(t, !strings.contains(ac_drain(peer), "remove_queued"), "⌫ alone does not")
+	sc_key(.Backspace, MOD_CMD)
+	testing.expect(t, strings.contains(ac_drain(peer), `"op":"remove_queued","thread_id":"g-a","queue_id":"q-3"`))
+	testing.expect(t, !cgo_away(&g_app))
+	testing.expect_value(t, len(live.queued), 2)
+
+	// The agent takes the first while the last one's menu is open: it still means the last.
+	x, y = menu(1)
+	ordered := live.queued[0]
+	ordered_remove(&live.queued, 0)
+	queued_message_destroy(&ordered)
+	sc_settle(2)
+	cg_click(x + 30, y + 50)
+	testing.expect(t, strings.contains(ac_drain(peer), `"queue_id":"q-4"`))
+
+	// It takes the one whose menu is open: the menu goes.
+	cg_push(peer, home, qs[:1])
+	_, _ = menu(0)
+	testing.expect(t, behavior_is_open(&g_app.beh, ID_CONTEXT_MENU))
+	cg_push(peer, home, {})
+	testing.expect(t, !behavior_is_open(&g_app.beh, ID_CONTEXT_MENU))
+}
+
 // The question stays above the composer while the box is in the chat, and a message sent from there is
 // not its answer.
 @(test)

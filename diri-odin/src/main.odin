@@ -189,6 +189,7 @@ Ctx_Target_Kind :: enum {
 	Split_Whole,  // a split, by its map (split_motion.odin); target_idx = the split
 	File_Link,    // chat file link present in the session's diff
 	Move_Targets, // memory popover: Move to <host> target picker (machine_move.odin)
+	Queued,       // a waiting message in the chat (queue_chat.odin)
 }
 
 Ctx_File_Diff :: struct {
@@ -233,6 +234,8 @@ Ctx_Action :: enum {
 	Split_Turn,         // a whole split: side by side or stacked (split_motion.odin)
 	Split_Apart,        // a whole split: every session on its own
 	Open_In_Diff,       // chat file link present in the session's diff
+	Queue_Edit,         // queue_chat.odin: a waiting message
+	Queue_Remove,
 }
 
 CTX_MENU_MAX :: 16
@@ -3044,6 +3047,8 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 			return 1 + keep
 		}
 		return msg_actions_ctx_items(app, out)
+	case .Queued:
+		return queue_chat_ctx_items(app, out) // queue_chat.odin
 	case .File_Link:
 		if !g_ctx_file_diff.valid do return 0
 		out[0] = Ctx_Menu_Item{.Open_In_Diff, "Open in diff", false, 0}
@@ -3174,6 +3179,8 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 	case .Msg_Action_0, .Msg_Action_1, .Msg_Action_2, .Msg_Action_3, .Msg_Action_4, .Msg_Action_5:
 		if app.ctx_menu.target_kind == .Message do msg_actions_ctx_run(app, act)
 	case .Unarchive_Sessions, .Open_In_Split: // sidebar_select.odin: bulk menu only
+	case .Queue_Edit, .Queue_Remove:
+		if app.ctx_menu.target_kind == .Queued do queue_chat_ctx_run(app, act) // queue_chat.odin
 	case .Sort_By_Latest:
 		if app.ctx_menu.target_kind == .Group do sbo_group_reset(app, app.ctx_menu.target_idx)
 	case .Move_Session:
@@ -4558,6 +4565,10 @@ app_frame :: proc "c" (
 
 	ctx_items: [CTX_MENU_MAX]Ctx_Menu_Item
 	ctx_count := build_ctx_menu_items(&g_app, &ctx_items)
+	if top, on := behavior_top_overlay(&g_app.beh); on && top.id == ID_CONTEXT_MENU && g_app.ctx_menu.target_kind == .Queued && ctx_count == 0 {
+		behavior_dismiss_top(&g_app.beh) // the agent took the message while its menu was open
+		g_app.ctx_menu.target_kind = .None
+	}
 	ctx_w: f32 = 192.0
 	ctx_h := f32(max(1, ctx_count)) * 30.0 + 12.0
 	ctx_x := clamp(g_app.ctx_menu.pos_x, 8.0, max(8.0, width - ctx_w - 8.0))
@@ -5065,10 +5076,11 @@ app_frame :: proc "c" (
 						break
 					}
 				}
-				msg_row := msg_actions_row_at(&g_app, cev.x, cev.y)
-				if msg_row >= 0 || g_ctx_file_diff.valid {
+				on_queued := !active_no_composer && rect_contains(chat_vp, ev.x, ev.y) && queue_chat_ctx_at(&g_app, active_live, cev.x, cev.y) // queue_chat.odin
+				msg_row := on_queued ? -1 : msg_actions_row_at(&g_app, cev.x, cev.y)
+				if on_queued || msg_row >= 0 || g_ctx_file_diff.valid {
 					g_app.ctx_menu = Ctx_Menu_State{
-						target_kind = msg_row >= 0 ? .Message : .File_Link,
+						target_kind = on_queued ? .Queued : msg_row >= 0 ? .Message : .File_Link,
 						target_idx  = msg_row,
 						pos_x       = ev.x,
 						pos_y       = ev.y,
@@ -5844,6 +5856,7 @@ app_frame :: proc "c" (
 					if len(txt) > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 || g_secret_chips.n > 0 do submit_prompt(&g_app, txt, false)
 					continue
 				}
+				if ev.key == .Backspace && (ev.mods & MOD_CMD) != 0 && cgo_remove_emptied(&g_app, active_live) do continue // composer_go.odin
 				if ev.key == .Backspace && (composer_secrets_backspace(&g_app) || composer_paste_chips_backspace(&g_app) || composer_quotes_backspace(&g_app)) do continue // empty input: drop last secret / paste chip / quote
 				if voice_on_user_typing(&g_app.voice) {
 					voice_stop_all(&g_app.voice)
