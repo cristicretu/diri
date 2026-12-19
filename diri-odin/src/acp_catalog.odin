@@ -49,7 +49,7 @@ ACP_AGENTS := [?]Acp_Agent_Manifest{
 	{id = "qwen-code", name = "Qwen Code", bins = {"qwen"}, args = {"--acp"}, install = "npm install -g @qwen-code/qwen-code", logo = .None},
 	{id = "amp-acp", name = "Amp", bins = {"amp-acp"}, args = {}, install = "Download amp-acp from the ACP registry", logo = .Amp},
 	{id = "hermes", name = "Hermes", bins = {"hermes"}, args = {"acp"}, install = "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash", logo = .None, dirs = {".hermes/bin"}},
-	{id = "kimi-code", name = "Kimi Code", bins = {"kimi-code"}, args = {"acp"}, install = "npm install -g @moonshot-ai/kimi-code", logo = .None},
+	{id = "kimi-code", name = "Kimi Code", bins = {"kimi", "kimi-code"}, args = {"acp"}, install = "npm install -g @moonshot-ai/kimi-code", logo = .None, dirs = {".kimi-code/bin"}},
 	{id = "auggie", name = "Auggie", bins = {"auggie"}, args = {"--acp"}, install = "npm install -g @augmentcode/auggie", logo = .None},
 	{id = "factory-droid", name = "Factory Droid", bins = {"droid"}, args = {"exec", "--output-format", "acp-daemon"}, install = "npm install -g droid", logo = .None, dirs = {".factory/bin"}},
 	{id = "mistral-vibe", name = "Mistral Vibe", bins = {"vibe-acp"}, args = {}, install = "uv tool install mistral-vibe", logo = .None},
@@ -219,6 +219,34 @@ test_acp_catalog_detects_installed_agents_by_stat :: proc(t: ^testing.T) {
 	testing.expect_value(t, model_spec_by_id("acp:opencode").label, "OpenCode")
 	testing.expect_value(t, model_spec_by_id("acp:cursor").provider, Agent_Provider.Grok)
 	testing.expect_value(t, model_spec_by_id("acp:grok-build").provider, Agent_Provider.Grok)
+}
+
+// The npm package @moonshot-ai/kimi-code installs its command as `kimi`.
+@(test)
+test_acp_catalog_finds_kimi_code_by_either_command :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := fmt.tprintf("%s/diri-acp-kimi-%d-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), os.get_pid(), diri_now_unix())
+	_ = os.make_directory_all(dir)
+	defer os.remove_all(dir)
+	acp_test_lock_dirs(dir)
+	defer acp_test_unlock_dirs()
+
+	// The fallback alone first, then both: `kimi` wins once it is there.
+	for name in ([?]string{"kimi-code", "kimi"}) {
+		p := fmt.tprintf("%s/%s", dir, name)
+		_ = os.write_entire_file(p, "#!/bin/sh\n")
+		_ = os.chmod(p, os.Permissions_Read_All + os.Permissions_Execute_All + {.Write_User})
+
+		entries := make([dynamic]Model_Entry, 0, 4, context.temp_allocator)
+		testing.expect_value(t, acp_catalog_probe(&entries), Model_Provider_Status.Ok)
+		if testing.expect_value(t, len(entries), 1) do testing.expect_value(t, entries[0].id, "acp:kimi-code")
+
+		argv := make([dynamic]cstring, 0, 8, context.temp_allocator)
+		acp_append_argv(&argv, "acp:kimi-code")
+		if !testing.expect_value(t, len(argv), 4) do return
+		testing.expect_value(t, string(argv[2]), p)
+		testing.expect_value(t, string(argv[3]), "acp")
+	}
 }
 
 // Tests that set g_acp_search_dirs_override run one at a time (the test runner is parallel).

@@ -33,7 +33,7 @@ Once one of these is installed, its logo appears beside the model's name when yo
 | Qwen Code | `qwen` | `npm install -g @qwen-code/qwen-code` |
 | [Amp](/agents/amp/) | `amp-acp` | From the ACP registry |
 | [Hermes](/agents/hermes/) | `hermes` | `curl -fsSL https://hermes-agent.nousresearch.com/install.sh \| bash` |
-| [Kimi Code](/agents/kimi/) | `kimi-code` | `npm install -g @moonshot-ai/kimi-code` |
+| [Kimi Code](/agents/kimi/) | `kimi` | `npm install -g @moonshot-ai/kimi-code` |
 | Auggie | `auggie` | `npm install -g @augmentcode/auggie` |
 | [Factory Droid](/agents/droid/) | `droid` | `npm install -g droid` |
 | Mistral Vibe | `vibe-acp` | `uv tool install mistral-vibe` |
