@@ -4,8 +4,13 @@ import { rank } from '../docs-search.js';
 
 const VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const SITE = 'https://diri.sh';
+// Allowed origins for the read-only docs MCP server. Agents and browsers
+// from these origins may query; everything else gets a 403.
+const ALLOWED_ORIGINS = [SITE, 'https://www.diri.sh'];
+const corsFor = origin => (ALLOWED_ORIGINS.includes(origin)
+  ? { 'Access-Control-Allow-Origin': origin }
+  : { 'Access-Control-Allow-Origin': 'null' });
 const CORS = {
-  'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Accept, Mcp-Protocol-Version, Mcp-Session-Id',
 };
@@ -28,7 +33,7 @@ const TOOLS = [
   },
 ];
 
-const json = (body, status = 200, headers = {}) => new Response(body === null ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...CORS, ...headers } });
+const json = (body, status = 200, headers = {}, cors = {}) => new Response(body === null ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...cors, ...headers } });
 const ok = (id, result) => ({ jsonrpc: '2.0', id, result });
 const fail = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
 const text = (value, isError = false) => ({ content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }], isError });
@@ -87,19 +92,22 @@ async function handle(message, env, request) {
 }
 
 export async function onRequest({ request, env }) {
-  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+  const origin = request.headers.get('origin') ?? '';
+  const cors = corsFor(origin);
+  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
   if (request.method === 'GET') {
     // No server-initiated stream. Browsers get a pointer instead of a bare 405.
-    if ((request.headers.get('Accept') || '').includes('text/event-stream')) return new Response(null, { status: 405, headers: { Allow: 'POST', ...CORS } });
-    return json({ name: 'diri-docs', transport: 'streamable-http', docs: `${SITE}/docs/mcp/#docs-mcp`, tools: TOOLS.map(tool => tool.name) });
+    if ((request.headers.get('Accept') || '').includes('text/event-stream')) return new Response(null, { status: 405, headers: { Allow: 'POST', ...cors } });
+    return json({ name: 'diri-docs', transport: 'streamable-http', docs: `${SITE}/docs/mcp/#docs-mcp`, tools: TOOLS.map(tool => tool.name) }, 200, {}, cors);
   }
-  if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST, GET, OPTIONS', ...CORS } });
+  if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST, GET, OPTIONS', ...cors } });
   let body;
-  try { body = await request.json(); } catch { return json(fail(null, -32700, 'Parse error'), 400); }
+  try { body = await request.json(); } catch { return json(fail(null, -32700, 'Parse error'), 400, {}, cors); }
+  if (ALLOWED_ORIGINS.indexOf(origin) < 0) return json(fail(null, -32603, 'origin not allowed'), 403, {}, cors);
   if (Array.isArray(body)) {
     const replies = (await Promise.all(body.map(message => handle(message, env, request)))).filter(Boolean);
-    return replies.length ? json(replies) : json(null, 202);
+    return replies.length ? json(replies) : json(null, 202, {}, cors);
   }
   const reply = await handle(body, env, request);
-  return reply ? json(reply) : json(null, 202);
+  return reply ? json(reply, 200, {}, cors) : json(null, 202, {}, cors);
 }
