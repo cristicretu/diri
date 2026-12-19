@@ -148,6 +148,20 @@ try:
         cores, load, total, avail = r.get("H"), r.get("I"), r.get("Q"), r.get("Q")
         assert cores > 0 and total > 0 and (avail > 0 or sys.platform == "darwin"), (cores, total, avail)  # macOS: unknown
 
+    if not ssh:
+        @check("a sign-in is written for this account only")
+        def _():
+            body = b'{"claudeAiOauth":{"accessToken":"made-up"}}'
+            link.send(SYNC_AUTH, struct.pack("<I", 9) + s("claude") + s("e2e") + s(body)); r = link.wait(AUTH_SYNCED)
+            assert r.get("I") == 9 and r.get("B") == 1, r.str()
+            path = os.path.join(home, ".diri-odin-host", "auth", "claude", "e2e", ".credentials.json")
+            with open(path, "rb") as f: assert f.read() == body
+            if WIN:
+                acl = subprocess.run(["powershell", "-NoProfile", "-Command", "$a=Get-Acl -LiteralPath '%s';$a.AreAccessRulesProtected;$a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])|%%{$_.IdentityReference.Value}" % path], capture_output=True, text=True).stdout.split()
+                me = subprocess.run(["powershell", "-NoProfile", "-Command", "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"], capture_output=True, text=True).stdout.strip()
+                assert acl[0] == "True" and set(acl[1:]) == {me, "S-1-5-18", "S-1-5-32-544"}, "%d entries" % len(acl)
+            else: assert os.stat(path).st_mode & 0o777 == 0o600
+
     @check("ending a session ends its programs")
     def _():
         mark = os.path.join(home, "beat")

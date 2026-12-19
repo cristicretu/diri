@@ -21,7 +21,7 @@ foreign term {
 	diri_stdio_fd          :: proc(which: i32) -> posix.FD ---
 	diri_fd_set_blocking   :: proc(fd: posix.FD, blocking: i32) ---
 	diri_exe_path          :: proc(out: [^]u8, cap: i32) -> i32 ---
-	diri_atomic_write_file :: proc(path: cstring, data: [^]u8, len: i32) -> i32 ---
+	diri_atomic_write_private :: proc(path: cstring, data: [^]u8, len: i32) -> i32 ---
 	diri_pty_spawn_env     :: proc(argv, env: [^]cstring, cwd: cstring, cols, rows: i32, pid: ^posix.pid_t, fd: ^posix.FD) -> i32 ---
 	diri_pty_resize        :: proc(fd: posix.FD, cols, rows: i32) -> i32 ---
 	diri_pty_fg_pgid       :: proc(fd: posix.FD) -> i32 ---
@@ -89,7 +89,7 @@ uds_connect :: proc(path: string) -> posix.FD {
 
 write_file_0600 :: proc(path: string, data: []u8) -> bool {
 	if is_symlink(path) do return false
-	return diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(data), i32(len(data))) == 0
+	return diri_atomic_write_private(strings.clone_to_cstring(path, context.temp_allocator), raw_data(data), i32(len(data))) == 0
 }
 
 // "C:/…/claude.cmd" for "claude" using the given PATH; names with a folder pass through.

@@ -4,8 +4,10 @@
 #include "win_io.h"
 #include "plat_thread.h"
 
+#include <aclapi.h>
 #include <afunix.h>
 #include <errno.h>
+#include <sddl.h>
 #include <shellapi.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,7 +46,27 @@ int32_t diri_exe_path(char *out, int32_t cap) {
     return n;
 }
 
-int32_t diri_atomic_write_file(const char *path, const uint8_t *data, int32_t len) {
+// Only this account, the system and administrators may open `w`, whatever its folder hands down: what
+// 0600 is elsewhere.
+static bool make_private(const wchar_t *w) {
+    HANDLE t = NULL;
+    union { TOKEN_USER u; uint8_t b[256]; } me;
+    DWORD n;
+    wchar_t *sid = NULL, sddl[300];
+    PSECURITY_DESCRIPTOR sd = NULL;
+    BOOL has = FALSE, dflt;
+    PACL acl = NULL;
+    bool ok = OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t) && GetTokenInformation(t, TokenUser, &me, sizeof me, &n) && ConvertSidToStringSidW(me.u.User.Sid, &sid);
+    if (ok) swprintf(sddl, 300, L"D:P(A;;FA;;;%ls)(A;;FA;;;SY)(A;;FA;;;BA)", sid);
+    ok = ok && ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL) && GetSecurityDescriptorDacl(sd, &has, &acl, &dflt) && has &&
+         SetNamedSecurityInfoW((wchar_t *)w, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, acl, NULL) == ERROR_SUCCESS;
+    if (sd) LocalFree(sd);
+    if (sid) LocalFree(sid);
+    if (t) CloseHandle(t);
+    return ok;
+}
+
+static int32_t write_atomic(const char *path, const uint8_t *data, int32_t len, bool priv) {
     static volatile LONG nonce;
     if (!path || !path[0]) return -1;
     char tmp[4096];
@@ -52,6 +74,11 @@ int32_t diri_atomic_write_file(const char *path, const uint8_t *data, int32_t le
     int32_t fd = dpx_open(tmp, O_WR | O_CRT | O_TRN, 0);
     if (fd < 0) return -1;
     bool ok = true, full = false;
+    if (priv) { // while it is still empty
+        wchar_t *w = win_wide_path(tmp);
+        ok = w && make_private(w);
+        free(w);
+    }
     for (int32_t at = 0; ok && at < len;) {
         int64_t n = dpx_write(fd, data + at, (size_t)(len - at));
         if (n <= 0) { ok = false; full = GetLastError() == ERROR_DISK_FULL; } else at += (int32_t)n;
@@ -62,6 +89,8 @@ int32_t diri_atomic_write_file(const char *path, const uint8_t *data, int32_t le
     dpx_unlink(tmp);
     return full ? -2 : -1;
 }
+int32_t diri_atomic_write_file(const char *path, const uint8_t *data, int32_t len) { return write_atomic(path, data, len, false); }
+int32_t diri_atomic_write_private(const char *path, const uint8_t *data, int32_t len) { return write_atomic(path, data, len, true); }
 
 static bool uds_addr(const char *path, struct sockaddr_un *a) {
     memset(a, 0, sizeof *a);

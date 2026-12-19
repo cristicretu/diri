@@ -1,7 +1,7 @@
 """The remote-host helper's protocol (rproto/rproto.odin) from the app's side, for the checks next to it."""
 import queue, struct, subprocess, threading, time
 
-HELLO, HELLO_OK, PING, PONG, LIST, SESSIONS, SPAWN, SPAWNED, ATTACH, ATTACHED, DATA, RESIZE, DETACH, KILL, EXITED, ERROR, REPO_FIND, REPO_FOUND, FG, STATS_REQ, STATS = range(1, 22)
+HELLO, HELLO_OK, PING, PONG, LIST, SESSIONS, SPAWN, SPAWNED, ATTACH, ATTACHED, DATA, RESIZE, DETACH, KILL, EXITED, ERROR, REPO_FIND, REPO_FOUND, FG, STATS_REQ, STATS, SYNC_AUTH, AUTH_SYNCED = range(1, 24)
 RETURN_SHELL, PIPE_STDIN, PLAIN = 1, 2, 4
 
 
