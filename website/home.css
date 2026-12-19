@@ -22,7 +22,7 @@ nav a svg { width: 19px; height: 19px; flex: none; }
 .stars { font-variant-numeric: tabular-nums; }
 
 .js, .js body { height: 100%; overflow: hidden; overscroll-behavior: none; }
-.js body { user-select: none; -webkit-user-select: none; touch-action: pinch-zoom; } .js:not(.ready) body { visibility: hidden; }
+.js body { position: absolute; left: 0; top: 0; transform-origin: 0 0; user-select: none; -webkit-user-select: none; touch-action: pinch-zoom; } .js:not(.ready) body { visibility: hidden; }
 .js canvas { position: absolute; inset: 0; z-index: 20; pointer-events: none; }
 .js .pane { position: absolute; left: 0; top: 0; transform-origin: 0 0; cursor: pointer; will-change: transform; }
 :is(.ring, .shade) { position: absolute; left: 0; top: 0; border-radius: 16px; pointer-events: none; visibility: hidden; }

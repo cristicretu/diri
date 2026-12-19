@@ -51,7 +51,7 @@ const setup = `(async () => {
   wall.CARDS[0].beat = 1; let frame = 0; const route = ${JSON.stringify(ROUTE)}, hero = wall.CARDS[0], rest = [hero.w, hero.h];
   window.render = async t => {
     for (; frame < Math.round(t * 60) || !frame; frame++) {
-      for (const [at, pane] of route) if (Math.round(at * 60) === frame) wall.show(pane);
+      for (const [at, pane] of route) if (Math.round(at * 60) === frame) wall.show(pane, pane < 0);
       for (const [clock] of clips) clock.currentTime += 1 / 60; wall.draw(1 / 60);
     }
     // Without its button the first pane has room for bigger words.
