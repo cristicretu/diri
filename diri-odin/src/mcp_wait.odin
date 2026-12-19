@@ -180,7 +180,11 @@ wait_inbox_news :: proc(inbox: ^Wait_Inbox, th: ^Store_Thread) -> Wait_News {
 }
 
 // What the agent is told when its wait ends early.
-wait_inbox_note :: proc(news: Wait_News) -> string {
+wait_inbox_note :: proc(news: Wait_News, many := false) -> string {
+	if many {
+		if news == .Queued do return "You have a new message. It is held until your turn ends, so end your turn now to read it. The remaining sessions are still working; the reply of each one you started comes to you as a new message."
+		return "You have a new message. The remaining sessions are still working; answer the message. The reply of each one you started comes to you as a new message."
+	}
 	if news == .Queued {
 		return "You have a new message. It is held until your turn ends, so end your turn now to read it. This session is still working; when it finishes, its reply comes to you as a new message."
 	}

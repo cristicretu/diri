@@ -405,6 +405,8 @@ Store_Thread :: struct {
 	live_pid:                i32,  // local daemon agent process pid (transient, never saved; memory_pressure.odin)
 	turn_by:                 string, // session that started the latest turn; "" = the person, a schedule or an event (term_family.odin)
 	task_by:                 string, // who gave its agent the work it is on: "" = the person, or its parent session (group_chat.odin)
+	result_schema:           string, // JSON Schema its result must match, "" = none asked for (session_result.odin)
+	result:                  string, // the JSON it handed in, "" = not yet
 	notify_on_completion:    bool,   // diri_open_session(notify_on_completion=true): wake notify_caller_id when run finishes
 	notify_caller_id:        string, // caller session id to notify when this child session finishes
 	notify_completion_sent:  bool,   // idempotency guard: true once completion notice has been queued
@@ -496,6 +498,8 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.acp_sid)
 	delete(t.turn_by)
 	delete(t.task_by)
+	delete(t.result_schema)
+	delete(t.result)
 	delete(t.notify_caller_id)
 	pending_ask_destroy(&t.pending_ask)
 	approvals_thread_destroy(t)
@@ -859,6 +863,14 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			strings.write_string(sb, ",\"task_by\":")
 			json_write_str(sb, t.task_by)
 		}
+		if len(t.result_schema) > 0 {
+			strings.write_string(sb, ",\"result_schema\":")
+			json_write_str(sb, t.result_schema)
+		}
+		if len(t.result) > 0 {
+			strings.write_string(sb, ",\"result\":")
+			json_write_str(sb, t.result)
+		}
 		if t.notify_on_completion {
 			strings.write_string(sb, ",\"notify_on_completion\":true")
 		}
@@ -1210,6 +1222,8 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						cwd_fixed               = json_obj_bool(tobj, "cwd_fixed", false),
 						turn_by                 = strings.clone(json_obj_str(tobj, "turn_by", "")),
 						task_by                 = strings.clone(json_obj_str(tobj, "task_by", "")),
+						result_schema           = strings.clone(json_obj_str(tobj, "result_schema", "")),
+						result                  = strings.clone(json_obj_str(tobj, "result", "")),
 						notify_on_completion    = json_obj_bool(tobj, "notify_on_completion", false),
 						notify_caller_id        = strings.clone(json_obj_str(tobj, "notify_caller_id", "")),
 						notify_completion_sent  = json_obj_bool(tobj, "notify_completion_sent", false),
@@ -2243,6 +2257,8 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		case "cwd_fixed":               th.cwd_fixed, vok = sjp_val_bool(p, false)
 		case "turn_by":                 vok = sjp_val_str(p, &th.turn_by)
 		case "task_by":                 vok = sjp_val_str(p, &th.task_by)
+		case "result_schema":           vok = sjp_val_str(p, &th.result_schema)
+		case "result":                  vok = sjp_val_str(p, &th.result)
 		case "notify_on_completion":    th.notify_on_completion, vok = sjp_val_bool(p, false)
 		case "notify_caller_id":        vok = sjp_val_str(p, &th.notify_caller_id)
 		case "notify_completion_sent":  th.notify_completion_sent, vok = sjp_val_bool(p, false)
@@ -3134,6 +3150,8 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 		code_mode              = true,
 		turn_by                = strings.clone("t-parent"),
 		task_by                = strings.clone("t-parent"),
+		result_schema          = strings.clone(`{"type":"object"}`),
+		result                 = strings.clone(`{"ok":true}`),
 		notify_on_completion   = true,
 		notify_caller_id       = strings.clone("t-caller"),
 		notify_completion_sent = true,
