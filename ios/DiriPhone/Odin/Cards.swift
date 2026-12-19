@@ -4,6 +4,8 @@ import UIKit
 @MainActor
 class CardView: UIView, Sized {
     var onResize: () -> Void = {}
+    /// What the screen has above the composer, for the card and the chat behind it.
+    var room = CGFloat.greatestFiniteMagnitude { didSet { if room != oldValue { setNeedsLayout() } } }
     fileprivate let box = BorderedView()
 
     override init(frame: CGRect) {
@@ -230,6 +232,7 @@ final class QuestionCard: CardView {
     private let header = UILabel(Odin.font(11.5, .medium), Odin.Ink.muted), question = UILabel(Odin.font(13.5), Odin.Ink.text, lines: 0)
     private let close = OdinButton(.close, 13, label: "Dismiss")
     private let back = CardView.pill("Back", .plain), onward = CardView.pill("Next", .primary)
+    private let list = OptionList()
     private var options: [OptionRow] = []
     private var step = 0
     private var picked: [Int: Set<String>] = [:]
@@ -246,7 +249,7 @@ final class QuestionCard: CardView {
         back.onTap = { [weak self] in Haptics.play(.pick); self?.go(-1) }
         onward.onTap = { [weak self] in self?.go(1) }
         onward.accessibilityIdentifier = "question-next"
-        for view in [header, question, close, back, onward] as [UIView] { box.addSubview(view) }
+        for view in [list, header, question, close, back, onward] as [UIView] { box.addSubview(view) }
         show()
     }
 
@@ -257,14 +260,16 @@ final class QuestionCard: CardView {
         let place = ask.questions.count > 1 ? "\(step + 1) of \(ask.questions.count)" : nil
         header.text = [current.header, place].compactMap { $0 }.joined(separator: " · ")
         question.text = current.question
+        list.contentOffset = .zero
         options.forEach { $0.removeFromSuperview() }
         options = current.options.map { option in
             let row = OptionRow(option, many: many)
             row.chosen = picked[step]?.contains(option.label) == true
             row.onTap = { [weak self] in self?.pick(option.label) }
-            box.addSubview(row)
+            list.addSubview(row)
             return row
         }
+        list.awaited = options.first(where: \.chosen)
         refresh()
     }
 
@@ -316,35 +321,119 @@ final class QuestionCard: CardView {
         return collect()
     }
 
+    /// The whole card when it takes at most 60% of the room, as on the desktop;
+    /// past that the options scroll. A question that leaves no room for a few
+    /// lines of them scrolls too.
+    static func fit(head: CGFloat, question: CGFloat, options: CGFloat, foot: CGFloat, room: CGFloat) -> (height: CGFloat, questionScrolls: Bool) {
+        let share = room * 0.6, few = Odin.pt(60)
+        let full = head + question + options + foot
+        if full <= share { return (full, false) }
+        let least = head + question + min(options, few) + foot
+        if least <= room { return (max(share, least), false) }
+        // Text this tall gets what room there is, for an option to show under the question.
+        return (max(share, min(head + min(question + options, few * 2) + foot, max(room, head + few + foot))), true)
+    }
+
     override fileprivate func arrange(_ width: CGFloat, apply: Bool) -> CGFloat {
-        let side = Odin.pt(14)
+        let side = Odin.pt(14), reach = Odin.pt(26)
         var y = Odin.pt(12)
         let line = header.text?.isEmpty == false ? ceil(header.font.lineHeight) : 0
         if apply {
-            let reach = Odin.pt(26)
             close.frame = CGRect(x: width - reach - Odin.pt(8), y: Odin.pt(6), width: reach, height: reach)
             header.frame = CGRect(x: side, y: y, width: close.frame.minX - side, height: line)
         }
         if line > 0 { y += line + Odin.pt(5) }
         let room = width - side * 2 - (line > 0 || close.isHidden ? 0 : Odin.pt(22))
-        let height = ceil(question.sizeThatFits(CGSize(width: room, height: .greatestFiniteMagnitude)).height)
-        if apply { question.frame = CGRect(x: side, y: y, width: room, height: height) }
-        y += height + Odin.pt(6)
-        for row in options {
-            let height = row.height(width - Odin.pt(12))
-            if apply { row.frame = CGRect(x: Odin.pt(6), y: y, width: width - Odin.pt(12), height: height) }
+        let asked = ceil(question.sizeThatFits(CGSize(width: room, height: .greatestFiniteMagnitude)).height) + Odin.pt(6)
+        let heights = options.map { $0.height(width - Odin.pt(12)) }
+        let tall = Odin.pt(33), edge = Odin.pt(10)
+        let foot = many || step > 0 ? Odin.pt(6) + tall + edge : Odin.pt(6)
+        let (height, scrolls) = Self.fit(head: y, question: asked, options: heights.reduce(0, +), foot: foot, room: self.room)
+        guard apply else { return height }
+
+        let holder: UIView = scrolls ? list : box
+        if question.superview !== holder { holder.addSubview(question) }
+        question.frame = CGRect(x: side, y: scrolls ? 0 : y, width: room, height: asked - Odin.pt(6))
+        // Nothing scrolls under the close button.
+        let top = scrolls ? max(y, close.isHidden ? 0 : close.frame.maxY) : y + asked
+        list.place(options, heights, from: scrolls ? asked : 0, inset: Odin.pt(6), in: CGRect(x: 0, y: top, width: width, height: max(0, height - foot - top)))
+
+        y = height - edge - tall
+        let size = Self.width(onward)
+        onward.frame = CGRect(x: width - edge - size, y: y, width: size, height: tall)
+        let backSize = Self.width(back)
+        back.frame = CGRect(x: (onward.isHidden ? width - edge : onward.frame.minX - Odin.pt(6)) - backSize, y: y, width: backSize, height: tall)
+        return height
+    }
+}
+
+/// The options of a question, which scroll when the card cannot hold them all.
+/// Text dissolves at an edge that has more behind it.
+private final class OptionList: UIScrollView {
+    /// Comes into view with the next layout: the answer given before.
+    var awaited: OptionRow?
+    private let edges = CAGradientLayer()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        accessibilityIdentifier = "question-options"
+        contentInsetAdjustmentBehavior = .never
+        withoutEdgeEffects()
+        layer.mask = edges
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    /// A drag that starts on an option scrolls; a button would keep the touch.
+    override func touchesShouldCancel(in view: UIView) -> Bool { true }
+
+    func place(_ rows: [OptionRow], _ heights: [CGFloat], from start: CGFloat, inset: CGFloat, in space: CGRect) {
+        // A new width rewraps the options, and the question moving in or out
+        // shifts them; the one at the top stays there.
+        let before = rows.first?.frame.minY ?? start
+        let moved = space.width != frame.width || start != before
+        let anchor = !moved || contentOffset.y <= 0 || contentOffset.y < before ? nil : ChatAnchor.find(rows.map { ($0.frame.minY, $0.frame.height) }, top: contentOffset.y)
+        frame = space
+        var y = start
+        for (row, height) in zip(rows, heights) {
+            row.frame = CGRect(x: inset, y: y, width: space.width - inset * 2, height: height)
             y += height
         }
-        guard many || step > 0 else { return y + Odin.pt(6) }
-        y += Odin.pt(6)
-        let tall = Odin.pt(33), edge = Odin.pt(10)
-        if apply {
-            let size = Self.width(onward)
-            onward.frame = CGRect(x: width - edge - size, y: y, width: size, height: tall)
-            let backSize = Self.width(back)
-            back.frame = CGRect(x: (onward.isHidden ? width - edge : onward.frame.minX - Odin.pt(6)) - backSize, y: y, width: backSize, height: tall)
-        }
-        return y + tall + edge
+        contentSize = CGSize(width: space.width, height: y)
+        isScrollEnabled = y > space.height + 1
+        if let anchor, anchor.index < rows.count { contentOffset.y = rows[anchor.index].frame.minY + anchor.fraction * rows[anchor.index].frame.height }
+        // Part way through the question: no further than the first option.
+        if moved, anchor == nil, contentOffset.y > start { contentOffset.y = start }
+        // Set only when past the end: setting it stops a scroll under way.
+        let end = max(0, y - space.height)
+        if contentOffset.y > end, !isTracking { contentOffset.y = end }
+        if let awaited { reveal(awaited, animated: false) }
+        awaited = nil
+    }
+
+    /// Scrolls no further than it takes to see the whole row clear of the
+    /// faded edges, or the start of one taller than the list.
+    func reveal(_ row: UIView, animated: Bool) {
+        let gap = min(Self.fade, max(0, (bounds.height - row.frame.height) / 2))
+        let top = row.frame.minY - gap
+        let y = row.frame.height > bounds.height ? row.frame.minY : min(max(contentOffset.y, row.frame.maxY + gap - bounds.height), top)
+        setContentOffset(CGPoint(x: 0, y: min(max(0, y), max(0, contentSize.height - bounds.height))), animated: animated)
+    }
+
+    private static var fade: CGFloat { Odin.pt(22) }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.height > 0 else { return }
+        let above = min(max(0, contentOffset.y / Self.fade), 1)
+        let below = min(max(0, (contentSize.height - bounds.maxY) / Self.fade), 1)
+        let share = min(Self.fade / bounds.height, 0.5)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        edges.frame = bounds
+        edges.locations = [0, share, 1 - share, 1] as [NSNumber]
+        edges.colors = [1 - above, 1, 1, 1 - below].map { UIColor.black.withAlphaComponent($0).cgColor }
+        CATransaction.commit()
     }
 }
 
@@ -384,6 +473,12 @@ private final class OptionRow: OdinButton, Sized {
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
         paintMark()
+    }
+
+    /// VoiceOver reads the options in order, seen or not.
+    override func accessibilityElementDidBecomeFocused() {
+        super.accessibilityElementDidBecomeFocused()
+        (superview as? OptionList)?.reveal(self, animated: true)
     }
 
     private var lead: CGFloat { Odin.pt(8 + 15 + 10) }

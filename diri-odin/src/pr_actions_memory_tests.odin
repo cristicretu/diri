@@ -397,6 +397,7 @@ test_pr_actions_and_memory_png :: proc(t: ^testing.T) {
 	saved_art_cache := g_pr_art_cache
 	saved_art_exp := g_pr_art_expanded
 	saved_viewer_modal := g_pr_art_viewer
+	saved_voice := g_app.voice
 	defer {
 		g_app.active_agent = saved_active
 		g_app.agent_count = saved_agents_n
@@ -409,6 +410,7 @@ test_pr_actions_and_memory_png :: proc(t: ^testing.T) {
 		g_pr_art_cache = saved_art_cache
 		g_pr_art_expanded = saved_art_exp
 		g_pr_art_viewer = saved_viewer_modal
+		g_app.voice = saved_voice
 	}
 
 	// Setup a representative active local git session with an open PR authored by someone else.
@@ -468,6 +470,7 @@ test_pr_actions_and_memory_png :: proc(t: ^testing.T) {
 		g_pr_approve = {}
 		pr_approve_sync_pr(&g_pr_approve, pr_url, 1294)
 		lx, ly := f32(28), f32(34)
+		_ = voice_set_speak_mode(&g_app.voice, .Per_Chat)
 		pop_l := ws_pop_build(&g_app, lx, ly, 0, 0)
 		pr_l := Rect{lx, ly, WS_POP_W, pop_l.h}
 		draw_surface(&dl, pr_l, 4, 14.0, &th, 2)
@@ -479,6 +482,7 @@ test_pr_actions_and_memory_png :: proc(t: ^testing.T) {
 		g_pr_approve.stage = .Armed
 		g_pr_approve.armed_at = 10.0
 		rx, ry := f32(356), f32(34)
+		_, _ = voice_toggle_thread_speak(&g_app.voice, "t-pr-demo") // the read-aloud switch, on
 		pop_r := ws_pop_build(&g_app, rx, ry, 0, 0)
 		pr_r := Rect{rx, ry, WS_POP_W, pop_r.h}
 		draw_surface(&dl, pr_r, 4, 14.0, &th, 2)

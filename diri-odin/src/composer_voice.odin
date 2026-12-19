@@ -51,13 +51,11 @@ Composer_Voice :: struct {
 	cancel_r:    Rect,
 	done_r:      Rect,
 	settings_r:  Rect,
-	// Read-aloud: which assistant message is being spoken + per-chat header speaker button
+	// Read-aloud: which assistant message is being spoken
 	read_tid:     [64]u8,
 	read_tid_len: int,
 	read_mi:      int,
 	read_spoke_at: f64, // app clock when TTS was last speaking (a moment's grace before clearing)
-	hdr_btn_r:    Rect,
-	hdr_btn_vis:  bool,
 }
 
 g_cvoice := Composer_Voice{read_mi = -1}
@@ -521,65 +519,11 @@ cvoice_toggle_thread_speak :: proc(app: ^App_State, tid: string) -> bool {
 	return now_on
 }
 
-@(private = "file")
-cvoice_hdr_tip :: proc(loc: Locale, on: bool) -> string {
-	switch loc {
-	case .EN: return on ? "Mute this chat" : "Read this chat aloud"
-	case .ES: return on ? "Silenciar este chat" : "Leer este chat en voz alta"
-	case .ZH: return on ? "静音此对话" : "朗读此对话"
-	}
-	return on ? "Mute this chat" : "Read this chat aloud"
-}
-
-// Per-chat speaker button in the chat header (mirrors Diri 1.0's title-bar read-aloud toggle).
-// Hidden when Read replies aloud is set to Off. Returns the updated left edge for the header trail.
-cvoice_draw_header_btn :: proc(
-	dl: ^Draw_List,
-	app: ^App_State,
-	th: ^Theme,
-	tid: string,
-	right_edge, hdr_y, hdr_h, mx, my: f32,
-	blocked: bool,
-) -> f32 {
-	g_cvoice.hdr_btn_vis = false
-	g_cvoice.hdr_btn_r = {}
-	when !HAS_VOICE do return right_edge
-	if len(tid) == 0 || app.voice.speak_mode == .Off do return right_edge
-
-	sz: f32 = 26.0
-	r := Rect{right_edge - sz, hdr_y + (hdr_h - sz) * 0.5, sz, sz}
-	g_cvoice.hdr_btn_r = r
-	g_cvoice.hdr_btn_vis = true
-
-	on := voice_thread_reads_aloud(&app.voice, tid)
-	speaking := on && cvoice_reading_thread(tid) && app.voice.tts_phase == .Speaking
-	hov := !blocked && rect_contains(r, mx, my)
-	if speaking {
-		draw_rect(dl, r, th.active_fill, 7.0, th.border, 1.0)
-	} else if on {
-		draw_rect(dl, r, hov ? th.active_fill : th.hover_fill, 7.0, th.border, 1.0)
-	} else if hov {
-		draw_rect(dl, r, th.hover_fill, 7.0)
-	}
-	col := (on || hov) ? th.text : th.text_muted
-	draw_ui_icon(dl, .Volume_Max, r.x + sz * 0.5, r.y + sz * 0.5, 13.0, col)
-	if !on {
-		for k in 0 ..< 5 {
-			f := f32(k) / 4.0
-			sx := r.x + 7.5 + f * 11.0
-			sy := r.y + 7.5 + f * 11.0
-			draw_rect(dl, Rect{sx - 1.0, sy - 1.0, 2.0, 2.0}, col, 1.0)
-		}
-	}
-	tip(r, cvoice_hdr_tip(app.locale, on), "", 67, blocked)
-	return r.x - 6.0
-}
-
-cvoice_header_click :: proc(app: ^App_State, tid: string, x, y: f32) -> bool {
-	when !HAS_VOICE do return false
-	if !g_cvoice.hdr_btn_vis || !rect_contains(g_cvoice.hdr_btn_r, x, y) do return false
-	_ = cvoice_toggle_thread_speak(app, tid)
-	return true
+// The workspace popover's switch row for the focused chat (ws_popover.odin).
+CVOICE_CHAT_LABEL := [Locale]string{
+	.EN = "Read this chat aloud",
+	.ES = "Leer este chat en voz alta",
+	.ZH = "朗读此对话",
 }
 
 cvoice_set_auto_speak :: proc(app: ^App_State, on: bool) {

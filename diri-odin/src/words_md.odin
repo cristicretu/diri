@@ -692,13 +692,30 @@ is_ascii_space :: proc(b: u8) -> bool {
 
 // Tight byte scan: true if slice contains NO Markdown inline trigger bytes
 is_plain_inline_fast :: proc(s: string) -> bool {
-	for i := 0; i < len(s); i += 1 {
+	n := len(s)
+	for i := 0; i < n; i += 1 {
 		switch s[i] {
-		case '*', '_', '~', '`', '[', '!', '<', '$', '\\', 'h':
+		case '*', '_', '~', '`', '[', '!', '<', '$', '\\':
 			return false
+		case 'h':
+			if i + 7 < n && s[i + 1] == 't' && s[i + 2] == 't' && s[i + 3] == 'p' &&
+			   (s[i + 4] == ':' || (s[i + 4] == 's' && s[i + 5] == ':')) {
+				return false
+			}
 		}
 	}
 	return true
+}
+
+// True when a single-line trimmed slice cannot open any block construct and has no inline syntax.
+@(private = "file")
+is_plain_single_para :: proc(trimmed: string) -> bool {
+	if len(trimmed) == 0 do return false
+	switch trimmed[0] {
+	case '#', '`', '~', '$', '\\', '<', '!', '[', '-', '*', '_', '>', '+', '0' ..= '9':
+		return false
+	}
+	return is_plain_inline_fast(trimmed)
 }
 
 words_push_span :: proc(doc: ^Words_Doc, text: string, flags: Words_Inline_Flags, url: string = "") {
@@ -764,7 +781,8 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 			}
 		}
 
-		// 1c. Inline LaTeX math `$E = mc^2$` (not `$$` and not `$100` currency with trailing space)
+		// 1c. Inline LaTeX math `$E = mc^2$` (not `$$` and not `$100` currency with trailing space).
+		// A `$` followed by a digit starts a price, it never closes math: "$790/mo ... saves ~$425".
 		if b == '$' && (i + 1 < len(s) && s[i + 1] != '$' && !is_ascii_space(s[i + 1])) {
 			j := i + 1
 			found := -1
@@ -774,7 +792,8 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 					continue
 				}
 				if s[j] == '$' {
-					if j > i + 1 && !is_ascii_space(s[j - 1]) {
+					next_is_digit := j + 1 < len(s) && s[j + 1] >= '0' && s[j + 1] <= '9'
+					if j > i + 1 && !is_ascii_space(s[j - 1]) && !next_is_digit {
 						found = j
 					}
 					break
@@ -896,15 +915,7 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 		if b == 'h' && .Link not_in base_flags && (strings.has_prefix(s[i:], "https://") || strings.has_prefix(s[i:], "http://")) {
 			prev_ok := (i == 0 || is_ascii_space(s[i - 1]) || s[i - 1] == '(' || s[i - 1] == '<')
 			if prev_ok {
-				end := i
-				for end < len(s) && !is_ascii_space(s[end]) && s[end] != ')' && s[end] != '>' && s[end] != '"' {
-					end += 1
-				}
-				// Strip trailing punctuation like `.` `,` `;`
-				for end > i + 8 && (s[end - 1] == '.' || s[end - 1] == ',' || s[end - 1] == ';' || s[end - 1] == ':') {
-					end -= 1
-				}
-				if end > i + 8 {
+				if end := web_link_end(s, i); end > 0 { // web_links.odin
 					flush_lit(doc, s, lit_start, i, base_flags, link_url)
 					url := s[i:end]
 					words_push_span(doc, url, base_flags + {.Link}, url)
@@ -1414,24 +1425,28 @@ append_table_row_cells :: proc(doc: ^Words_Doc, line: string, cols: int, streami
 // Sent prompts are typed, so their line breaks are meant (bubble_text.odin).
 words_parse :: proc(raw_src: string, streaming: bool = false, allocator := context.temp_allocator, hard_breaks := false) -> Words_Doc {
 	doc := Words_Doc{
-		blocks           = make([dynamic]Words_Block, 0, 16, allocator),
-		spans            = make([dynamic]Words_Span, 0, 32, allocator),
-		code_lines       = make([dynamic]string, 0, 16, allocator),
-		table_cells      = make([dynamic]string, 0, 8, allocator),
-		table_cell_spans = make([dynamic]Words_Span_Range, 0, 8, allocator),
-		table_aligns     = make([dynamic]Words_Align, 0, 4, allocator),
+		blocks = make([dynamic]Words_Block, 0, 8, allocator),
+		spans  = make([dynamic]Words_Span, 0, 16, allocator),
 	}
+	doc.code_lines.allocator = allocator
+	doc.table_cells.allocator = allocator
+	doc.table_cell_spans.allocator = allocator
+	doc.table_aligns.allocator = allocator
 	if len(raw_src) == 0 do return doc
 
 	src := words_repair_streaming(raw_src, streaming, allocator)
 
 	// Split lines cleanly as slices into `src` (zero copy!)
-	lines := make([dynamic]string, 0, 32, allocator)
+	lines := make([dynamic]string, 0, 16, allocator)
 	{
 		pos := 0
 		for pos < len(src) {
 			ls := pos
-			for pos < len(src) && src[pos] != '\n' do pos += 1
+			if nl := strings.index_byte(src[pos:], '\n'); nl >= 0 {
+				pos += nl
+			} else {
+				pos = len(src)
+			}
 			le := pos
 			if le > ls && src[le - 1] == '\r' do le -= 1
 			append(&lines, src[ls:le])
@@ -1440,14 +1455,23 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 	}
 
 	li := 0
+	para_first := ""
+	para_has := false
+	para_multi := false
 	para_sb: strings.Builder
-	strings.builder_init(&para_sb, allocator)
 
-	flush_para :: proc(doc: ^Words_Doc, sb: ^strings.Builder, allocator: type_of(context.temp_allocator)) {
-		if strings.builder_len(sb^) == 0 do return
-		// Clone joined paragraph text into arena so spans stay valid after builder reset
-		txt := strings.clone(strings.trim_space(strings.to_string(sb^)), allocator)
-		strings.builder_reset(sb)
+	flush_para :: proc(doc: ^Words_Doc, first: ^string, has, multi: ^bool, sb: ^strings.Builder, allocator: type_of(context.temp_allocator)) {
+		if !has^ do return
+		txt: string
+		if multi^ {
+			txt = strings.clone(strings.trim_space(strings.to_string(sb^)), allocator)
+			strings.builder_reset(sb)
+			multi^ = false
+		} else {
+			txt = strings.trim_space(first^)
+		}
+		first^ = ""
+		has^ = false
 		if len(txt) == 0 do return
 		s0 := len(doc.spans)
 		words_parse_inline_into(doc, txt, {})
@@ -1464,7 +1488,7 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 
 		// Blank line closes paragraph
 		if len(trimmed) == 0 {
-			flush_para(&doc, &para_sb, allocator)
+			flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
 			li += 1
 			continue
 		}
@@ -1475,7 +1499,7 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 			cnt := 0
 			for cnt < len(trimmed) && trimmed[cnt] == ch do cnt += 1
 			if cnt >= 3 && (ch == '~' || strings.index_byte(trimmed[cnt:], '`') < 0) {
-				flush_para(&doc, &para_sb, allocator)
+				flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
 				lang := strings.trim_space(trimmed[cnt:])
 				// First word of info string is language
 				if sp := strings.index_byte(lang, ' '); sp >= 0 do lang = lang[:sp]
@@ -1548,14 +1572,14 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 			close_tok := is_bracket ? "\\]" : "$$"
 			rest := strings.trim_space(trimmed[2:])
 			if len(rest) > 0 && strings.has_suffix(rest, close_tok) {
-				flush_para(&doc, &para_sb, allocator)
+				flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
 				tex := strings.trim_space(rest[:len(rest) - 2])
 				append(&doc.blocks, Words_Block{kind = .Math_Block, lang = "latex", url = tex})
 				li += 1
 				continue
 			}
 			// Multi-line math block
-			flush_para(&doc, &para_sb, allocator)
+			flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
 			msb: strings.Builder
 			strings.builder_init(&msb, allocator)
 			if len(rest) > 0 do strings.write_string(&msb, rest)
@@ -1584,7 +1608,7 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 		// 1b-det. Collapsible HTML `<details><summary>...</summary>...</details>` block
 		if len(trimmed) >= 8 && trimmed[0] == '<' && (trimmed[1] == 'd' || trimmed[1] == 'D') &&
 		   strings.has_prefix(strings.to_lower(trimmed, context.temp_allocator), "<details") && strings.index_byte(trimmed, '>') >= 0 {
-			flush_para(&doc, &para_sb, allocator)
+			flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
 			summary_txt := "Details"
 			default_open := strings.contains(strings.to_lower(trimmed, context.temp_allocator), "open")
 			body_sb := strings.builder_make(allocator)
@@ -1626,7 +1650,7 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 		// 1c. Standalone Markdown Image `![alt](url)`
 		if strings.has_prefix(trimmed, "![") && strings.has_suffix(trimmed, ")") {
 			if rb := strings.index(trimmed, "]("); rb > 1 {
-				flush_para(&doc, &para_sb, allocator)
+				flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
 				alt := strings.trim_space(trimmed[2:rb])
 				url := strings.trim_space(trimmed[rb + 2:len(trimmed) - 1])
 				// Strip optional `"title"` after URL
@@ -1640,7 +1664,7 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 		// 1d. Footnote definition `[^1]: This is the footnote text.`
 		if strings.has_prefix(trimmed, "[^") {
 			if cl := strings.index(trimmed, "]:"); cl > 2 {
-				flush_para(&doc, &para_sb, allocator)
+				flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
 				lbl := trimmed[2:cl]
 				body := strings.trim_space(trimmed[cl + 2:])
 				s0 := len(doc.spans)
@@ -1658,7 +1682,7 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 
 		// 2. ATX Heading (`#` .. `######`)
 		if lvl, htxt, is_h := parse_heading_line(trimmed); is_h {
-			flush_para(&doc, &para_sb, allocator)
+			flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
 			s0 := len(doc.spans)
 			words_parse_inline_into(&doc, htxt, {})
 			append(&doc.blocks, Words_Block{
@@ -1673,7 +1697,7 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 
 		// 3. Thematic Break (`---`, `***`, `___`)
 		if is_thematic_break(trimmed) {
-			flush_para(&doc, &para_sb, allocator)
+			flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
 			append(&doc.blocks, Words_Block{kind = .Thematic_Break})
 			li += 1
 			continue
@@ -1681,7 +1705,7 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 
 		// 4. Blockquote (`> ...`, with true nested depth splitting `> > ...`!)
 		if trimmed[0] == '>' {
-			flush_para(&doc, &para_sb, allocator)
+			flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
 			count_quote_depth :: proc(s: string) -> (depth: u8, body: string) {
 				rem := strings.trim_left_space(s)
 				d: u8 = 0
@@ -1723,7 +1747,7 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 		if strings.index_byte(trimmed, '|') >= 0 && li + 1 < len(lines) {
 			a0 := len(doc.table_aligns)
 			if cols, is_tbl := parse_table_sep(lines[li + 1], &doc.table_aligns); is_tbl {
-				flush_para(&doc, &para_sb, allocator)
+				flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
 				c0 := len(doc.table_cells)
 				append_table_row_cells(&doc, line, cols)
 				rows := 1
@@ -1748,7 +1772,7 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 
 		// 6. List Item (unordered / ordered / GFM task list)
 		if ind, ord, num, task, body, is_li := parse_list_item_line(line); is_li {
-			flush_para(&doc, &para_sb, allocator)
+			flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
 			s0 := len(doc.spans)
 			words_parse_inline_into(&doc, body, {})
 			append(&doc.blocks, Words_Block{
@@ -1765,12 +1789,22 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 		}
 
 		// 7. Paragraph line (collects consecutive plain lines; single-line fast-path!)
-		if strings.builder_len(para_sb) > 0 do strings.write_byte(&para_sb, hard_breaks ? '\n' : ' ')
-		strings.write_string(&para_sb, line)
+		if !para_has {
+			para_first = line
+			para_has = true
+		} else {
+			if !para_multi {
+				if para_sb.buf == nil do strings.builder_init(&para_sb, allocator)
+				strings.write_string(&para_sb, para_first)
+				para_multi = true
+			}
+			strings.write_byte(&para_sb, hard_breaks ? '\n' : ' ')
+			strings.write_string(&para_sb, line)
+		}
 		li += 1
 	}
 
-	flush_para(&doc, &para_sb, allocator)
+	flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
 	return doc
 }
 
@@ -1784,6 +1818,26 @@ words_span_font :: proc(flags: Words_Inline_Flags, base_style: Font_Style) -> Fo
 	if bold do return base_style == .Bold ? .Bold : .Semibold
 	if ital do return .Italic
 	return base_style
+}
+
+// Draws single-line text when its measured width `tw` is already known, avoiding
+// draw_text_ellipsized's redundant measure_text and g_text_fit thrashing when it fits.
+@(private = "file")
+words_draw_tok_fit :: #force_inline proc(
+	dl: ^Draw_List,
+	text: string,
+	tw, x, y, max_w, box_h, size_pt: f32,
+	color: Color,
+	style: Font_Style,
+) {
+	if len(text) == 0 || max_w <= 0 do return
+	if tw <= max_w {
+		old := clip_push(dl, Rect{x, y, max_w, box_h})
+		draw_text(dl, text, x, y + box_h * 0.5 + size_pt * 0.35, size_pt, color, style)
+		dl.clip = old
+		return
+	}
+	draw_text_ellipsized(dl, text, x, Rect{x, y, max_w, box_h}, max_w, size_pt, color, style)
 }
 
 // Word-wraps & optionally draws mixed-style Words_Span runs seamlessly across lines!
@@ -2020,8 +2074,9 @@ words_layout_or_draw_spans :: proc(
 				} else {
 					draw_rect(dl, pill_r, th.hover_fill, 4.5, th.border, 1.0)
 				}
+				code_inner_w := max(0, pw - pad_x * 2.0)
 				if can_sel {
-					if b0, b1, hx0, hx1, hit := words_run_selection_slice(Rect{cx + pad_x, cy, max(0, pw - pad_x * 2.0), line_h}, cy + (wi != nil ? wi.scroll_off : 0), sp.text, fpt, .Mono, sel); hit {
+					if b0, b1, hx0, hx1, hit := words_run_selection_slice(Rect{cx + pad_x, cy, code_inner_w, line_h}, cy + (wi != nil ? wi.scroll_off : 0), sp.text, fpt, .Mono, sel); hit {
 						// Expand to full pill edges when selection reaches the pill boundary so no 3.5px gap forms!
 						sx_l := (b0 == 0) ? cx : hx0
 						sx_r := (b1 == len(sp.text)) ? (cx + pw) : hx1
@@ -2035,13 +2090,13 @@ words_layout_or_draw_spans :: proc(
 						}
 					}
 				}
-				draw_text_ellipsized(dl, sp.text, cx + pad_x, pill_r, max(0, pw - pad_x * 2.0), fpt, is_link ? col : th.text, .Mono)
+				words_draw_tok_fit(dl, sp.text, tw, cx + pad_x, pill_r.y, code_inner_w, pill_r.h, fpt, is_link ? col : th.text, .Mono)
 				if is_link {
 					// Typeset links share the text colour; the underline is what says "click me".
-					if typeset do draw_rect(dl, Rect{cx + pad_x, pill_r.y + pill_r.h - 2.0, max(0, min(measure_text(sp.text, fpt, .Mono), pw - pad_x * 2.0)), 1.0}, Color{col.r, col.g, col.b, 0.35})
+					if typeset do draw_rect(dl, Rect{cx + pad_x, pill_r.y + pill_r.h - 2.0, max(0, min(tw, code_inner_w)), 1.0}, Color{col.r, col.g, col.b, 0.35})
 					words_record_link(wi, pill_r, link_url)
 				}
-				words_record_run(wi, Rect{cx + pad_x, cy, max(0, pw - pad_x * 2.0), line_h}, sp.text, fpt, .Mono)
+				words_record_run(wi, Rect{cx + pad_x, cy, code_inner_w, line_h}, sp.text, fpt, .Mono)
 			}
 			cx += pw
 			used_w = max(used_w, cx - x)
@@ -2112,19 +2167,36 @@ words_layout_or_draw_spans :: proc(
 				}
 				// A path with a line number in prose ("Foo.m:23", "src/a.ts:4") is a file link.
 				tok_link, tok_url, tok_col := is_link, link_url, col
-				if !is_link && !is_ws && wi != nil && !is_code && !is_cmd && len(tok) > 3 {
+				// A web address in a sent message, without the punctuation around it (web_links.odin).
+				la, lb, is_web := 0, len(tok), false
+				if g_words_cmds && !is_link && !is_ws && !is_cmd {
+					if a, b, ok := web_link_in_word(tok); ok {
+						la, lb, is_web = a, b, true
+						tok_link, tok_url, tok_col = true, tok[a:b], theme_tok(th, .Link)
+					}
+				}
+				if !tok_link && !is_ws && wi != nil && !is_code && !is_cmd && len(tok) > 3 {
 					if u := file_ref_url(tok, false); len(u) > 0 {
 						tok_link, tok_url = true, u
 						tok_col = typeset ? th.text : theme_tok(th, .Link)
 					}
 				}
 				// Spaces draw nothing; at a line's right edge an ellipsized space would draw a stray dot.
-				if !is_ws && !is_cmd do draw_text_ellipsized(dl, tok, cx, tr_r, avail + 2.0, fpt, tok_col, fstyle)
+				link_x, link_w := cx, min(tw, avail)
+				if is_web && tw <= avail + 2.0 && (la > 0 || lb < len(tok)) {
+					x0, x1 := measure_text(tok[:la], fpt, fstyle), measure_text(tok[:lb], fpt, fstyle)
+					link_x, link_w = cx + x0, x1 - x0
+					words_draw_tok_fit(dl, tok[:la], x0, cx, tr_r.y, avail + 2.0, tr_r.h, fpt, col, fstyle)
+					words_draw_tok_fit(dl, tok[la:lb], link_w, link_x, tr_r.y, avail + 2.0 - x0, tr_r.h, fpt, tok_col, fstyle)
+					words_draw_tok_fit(dl, tok[lb:], tw - x1, cx + x1, tr_r.y, avail + 2.0 - x1, tr_r.h, fpt, col, fstyle)
+				} else if !is_ws && !is_cmd {
+					words_draw_tok_fit(dl, tok, tw, cx, tr_r.y, avail + 2.0, tr_r.h, fpt, tok_col, fstyle)
+				}
 				if tok_link {
 					u_alpha: f32 = typeset ? 0.35 : 0.48
 					u_y := typeset ? (cy + line_h - 2.0) : (cy + line_h - 3.0)
-					draw_rect(dl, Rect{cx, u_y, min(tw, avail), 1.0}, Color{tok_col.r, tok_col.g, tok_col.b, u_alpha})
-					words_record_link(wi, tr_r, tok_url)
+					draw_rect(dl, Rect{link_x, u_y, link_w, 1.0}, Color{tok_col.r, tok_col.g, tok_col.b, u_alpha})
+					words_record_link(wi, is_web ? Rect{link_x, cy, link_w, line_h} : tr_r, tok_url)
 				}
 				if is_strike {
 					s_y := typeset ? (cy + line_h * 0.56) : (cy + line_h * 0.52)
@@ -2302,6 +2374,22 @@ words_layout_or_draw_whole :: proc(
 	at := 0, // where raw_src starts in the whole text (words_segments.odin)
 ) -> f32 {
 	if len(raw_src) == 0 do return 0
+	// Zero-alloc fast path for single-line plain paragraphs (no newlines, no block/inline syntax).
+	if strings.index_byte(raw_src, '\n') < 0 && strings.index_byte(raw_src, '\r') < 0 {
+		trimmed := strings.trim_space(raw_src)
+		if len(trimmed) == 0 do return 0
+		if is_plain_single_para(trimmed) {
+			doc_rtl := doc_rtl_override >= 0 ? (doc_rtl_override != 0) : words_doc_is_rtl(trimmed)
+			sp := [1]Words_Span{{text = trimmed}}
+			rtl := words_spans_is_rtl(sp[:], doc_rtl)
+			uw: f32 = w
+			bw_out: ^f32 = bubble != nil ? &uw : nil
+			bub_align_w := bubble != nil ? bubble.align_w : f32(0)
+			h := words_layout_or_draw_spans(dl, sp[:], x, start_y, w, sm.body_pt, 21.0, .Regular, th.text, th, wi, sel, bw_out, false, 0, rtl, rtl, bub_align_w)
+			if bubble != nil do bubble.used_w = max(bubble.used_w, min(w, uw))
+			return max(0, h + 10.0)
+		}
+	}
 	doc := words_parse(raw_src, streaming, context.temp_allocator, bubble != nil)
 	doc_rtl := doc_rtl_override >= 0 ? (doc_rtl_override != 0) : words_doc_is_rtl(raw_src)
 	bub_align_w := bubble != nil ? bubble.align_w : f32(0)
@@ -2896,6 +2984,18 @@ test_words_md_blocks_inline_and_streaming :: proc(t: ^testing.T) {
 	testing.expect(t, has_kbd, "<kbd> must parse as Kbd span")
 	testing.expect(t, has_math, "$E = mc^2$ must parse as Math span")
 	testing.expect(t, has_fn, "[^1] must parse as Footnote span")
+
+	// 6b. Two prices on one line stay prose: the second `$` opens a price, it does not close math.
+	prices := "gives about $790/mo over the last 7 days, so the \"100→50 docs saves ~$425\" figure, $5-$10 and $x$."
+	pdoc := words_parse(prices, false)
+	math_spans := 0
+	for sp in pdoc.spans {
+		if .Math in sp.flags {
+			math_spans += 1
+			testing.expect_value(t, sp.text, "x")
+		}
+	}
+	testing.expect_value(t, math_spans, 1)
 
 	has_img := false
 	has_nested_q := false

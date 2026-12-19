@@ -12,6 +12,8 @@
 #import <Cocoa/Cocoa.h>
 #import <Metal/Metal.h>
 #include <math.h>
+#include <os/lock.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -92,7 +94,8 @@ static float            g_mouse_active = 0.0f;
 static id<MTLRenderPipelineState> g_pipe_down = nil;
 static id<MTLRenderPipelineState> g_pipe_blur = nil;
 static id<MTLRenderPipelineState> g_pipe_surf = nil;
-static bool g_pipes_tried = false;
+static os_unfair_lock g_pipe_lock = OS_UNFAIR_LOCK_INIT;
+static _Atomic int g_pipes_state = 0; // 0 = uninitialized, 1 = ready, -1 = failed
 
 static id<MTLTexture> g_snap_tex = nil;
 static id<MTLTexture> g_blur_scratch = nil;
@@ -119,37 +122,54 @@ static id<MTLTexture> ensure_tex(id<MTLDevice> dev, id<MTLTexture> cur, NSUInteg
 }
 
 void diri_glass_prepare_pipelines(id<MTLDevice> dev) {
-    if (g_pipes_tried || !dev) return;
-    g_pipes_tried = true;
+    if (!dev || atomic_load_explicit(&g_pipes_state, memory_order_acquire) != 0) return;
+    os_unfair_lock_lock(&g_pipe_lock);
+    if (atomic_load_explicit(&g_pipes_state, memory_order_relaxed) != 0) {
+        os_unfair_lock_unlock(&g_pipe_lock);
+        return;
+    }
+    int final_state = -1;
     dispatch_data_t data = dispatch_data_create(DIRI_LGLASS_METALLIB, DIRI_LGLASS_METALLIB_LEN, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
     id<MTLLibrary> lib = [dev newLibraryWithData:data error:NULL];
-    if (!lib) return;
+    if (lib) {
+        id<MTLFunction> pass_vs = [lib newFunctionWithName:@"lglass_pass_vs"];
+        id<MTLFunction> down_fs = [lib newFunctionWithName:@"lglass_down_fs"];
+        id<MTLFunction> blur_fs = [lib newFunctionWithName:@"lglass_blur_fs"];
+        id<MTLFunction> surf_vs = [lib newFunctionWithName:@"lglass_surface_vs"];
+        id<MTLFunction> surf_fs = [lib newFunctionWithName:@"lglass_surface_fs"];
+        if (pass_vs && down_fs && blur_fs && surf_vs && surf_fs) {
+            MTLRenderPipelineDescriptor *pd_down = [[MTLRenderPipelineDescriptor alloc] init];
+            pd_down.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            pd_down.vertexFunction = pass_vs;
+            pd_down.fragmentFunction = down_fs;
 
-    id<MTLFunction> pass_vs = [lib newFunctionWithName:@"lglass_pass_vs"];
-    id<MTLFunction> down_fs = [lib newFunctionWithName:@"lglass_down_fs"];
-    id<MTLFunction> blur_fs = [lib newFunctionWithName:@"lglass_blur_fs"];
-    id<MTLFunction> surf_vs = [lib newFunctionWithName:@"lglass_surface_vs"];
-    id<MTLFunction> surf_fs = [lib newFunctionWithName:@"lglass_surface_fs"];
-    if (!pass_vs || !down_fs || !blur_fs || !surf_vs || !surf_fs) return;
+            MTLRenderPipelineDescriptor *pd_blur = [[MTLRenderPipelineDescriptor alloc] init];
+            pd_blur.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            pd_blur.vertexFunction = pass_vs;
+            pd_blur.fragmentFunction = blur_fs;
 
-    MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
-    pd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            MTLRenderPipelineDescriptor *pd_surf = [[MTLRenderPipelineDescriptor alloc] init];
+            pd_surf.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            pd_surf.vertexFunction = surf_vs;
+            pd_surf.fragmentFunction = surf_fs;
+            pd_surf.colorAttachments[0].blendingEnabled = YES;
+            pd_surf.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
+            pd_surf.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            pd_surf.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+            pd_surf.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
 
-    pd.vertexFunction = pass_vs;
-    pd.fragmentFunction = down_fs;
-    g_pipe_down = [dev newRenderPipelineStateWithDescriptor:pd error:NULL];
-
-    pd.fragmentFunction = blur_fs;
-    g_pipe_blur = [dev newRenderPipelineStateWithDescriptor:pd error:NULL];
-
-    pd.vertexFunction = surf_vs;
-    pd.fragmentFunction = surf_fs;
-    pd.colorAttachments[0].blendingEnabled = YES;
-    pd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
-    pd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-    pd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
-    pd.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-    g_pipe_surf = [dev newRenderPipelineStateWithDescriptor:pd error:NULL];
+            MTLRenderPipelineDescriptor *descs[3] = { pd_down, pd_blur, pd_surf };
+            id<MTLRenderPipelineState> psos[3] = { nil, nil, nil };
+            if (diri_metal_build_cached_psos(dev, "lglass", DIRI_LGLASS_METALLIB, DIRI_LGLASS_METALLIB_LEN, descs, psos, 3)) {
+                g_pipe_down = psos[0];
+                g_pipe_blur = psos[1];
+                g_pipe_surf = psos[2];
+                final_state = 1;
+            }
+        }
+    }
+    atomic_store_explicit(&g_pipes_state, final_state, memory_order_release);
+    os_unfair_lock_unlock(&g_pipe_lock);
 }
 
 void diri_glass_release(void) {
@@ -246,7 +266,7 @@ bool diri_os_glass_capture_window(const char *path) {
 }
 
 int32_t diri_glass_surface_count(void) {
-    if (g_pipes_tried && (!g_pipe_down || !g_pipe_blur || !g_pipe_surf)) return 0;
+    if (atomic_load_explicit(&g_pipes_state, memory_order_acquire) == -1) return 0;
     return g_surface_count;
 }
 
@@ -404,7 +424,7 @@ int32_t diri_glass_encode_backdrops(
     if (g_surface_count <= 0 || !dev || !quad_pipe || !quad_buf || logical_w < 2.0f || logical_h < 2.0f) {
         return 0;
     }
-    if (!g_pipes_tried) diri_glass_prepare_pipelines(dev);
+    if (atomic_load_explicit(&g_pipes_state, memory_order_acquire) == 0) diri_glass_prepare_pipelines(dev);
     if (!g_pipe_down || !g_pipe_blur || !g_pipe_surf) return 0;
 
     // Partition sorted glass surfaces into the minimum number of backdrop depth batches (typically

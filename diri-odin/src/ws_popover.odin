@@ -9,7 +9,8 @@ import "core:testing"
 //   1. remote host (remote sessions only: where the files live)
 //   2. branch, PR, Create PR, Changes (chats and terminals in a local git checkout)
 //   3. Open in <editor>, Open in Finder (local sessions with a folder)
-//   4. links found in the session
+//   4. read this chat aloud (chats, unless reading aloud is off in Settings)
+//   5. links found in the session
 // The button's glyph says what the popover holds: branch when it shows a branch, else folder
 // (or server for a remote session). With nothing to show, the button is hidden.
 
@@ -67,6 +68,7 @@ Ws_Pop :: struct {
 	ed_r:          Rect,
 	fi_r:          Rect,
 	files_r:       Rect,
+	speak_r:       Rect, // zero when the switch does not apply
 	links_y:       f32, // first link row
 	link_vis:      int,
 	link_total:    int,
@@ -179,6 +181,12 @@ ws_pop_build :: proc(app: ^App_State, x, y: f32, link_vis, link_total: int) -> (
 			p.files_r = row(x, cy)
 			cy += WS_POP_ROW
 		}
+	}
+	// Never opens the popover by itself: the header shows no button just for this.
+	if HAS_VOICE && row_kind(a) == .Chat && a.id_len > 0 && app.voice.speak_mode != .Off && ws_pop_plan_any(p.plan) {
+		section(&p, &cy, y)
+		p.speak_r = row(x, cy)
+		cy += WS_POP_ROW
 	}
 	if p.plan.links {
 		section(&p, &cy, y)
@@ -417,6 +425,16 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 		draw_text_ellipsized(dl, "Browse files", r.x + 28, r, r.w - 38, 12.5, hov ? th.text : th.text_secondary, .Regular)
 	}
 
+	if p.speak_r.h > 0 {
+		r := p.speak_r
+		hov := rect_contains(r, mx, my)
+		if hov do draw_rect(dl, r, th.hover_fill, 8.0)
+		draw_ui_icon(dl, .Volume_Max, r.x + 14, r.y + 14, 13.0, hov ? th.text : th.text_muted)
+		sw := Rect{r.x + r.w - 36, r.y + 6, 28, 16}
+		draw_text_ellipsized(dl, CVOICE_CHAT_LABEL[app.locale], r.x + 28, r, sw.x - r.x - 36, 12.5, hov ? th.text : th.text_secondary, .Regular)
+		draw_settings_switch(dl, sw, voice_thread_reads_aloud(&app.voice, agent_id(&app.agents[app.active_agent])), hov, th)
+	}
+
 	if p.plan.links {
 		lbl_r := Rect{x + 12, p.links_y - 24, pr.w - 24, 22}
 		draw_text_ellipsized(dl, "Links", lbl_r.x, lbl_r, 170, 11.0, th.text_muted, .Medium)
@@ -468,6 +486,10 @@ ws_pop_click :: proc(app: ^App_State, p: ^Ws_Pop, pr: Rect, arts: []Captured_Art
 		diff_view_open(app, p.cwd, false)
 		if diff_agent_idx(app) >= 0 do diff_view_set_mode(app, .Files)
 		return true
+	}
+	if p.speak_r.h > 0 && rect_contains(p.speak_r, x, y) {
+		_ = cvoice_toggle_thread_speak(app, agent_id(&app.agents[app.active_agent]))
+		return false // stays open so the switch is seen to move
 	}
 	if p.plan.git {
 		if p.pr_r.h > 0 && rect_contains(p.pr_r, x, y) && wi.pr_url_len > 0 {
@@ -568,6 +590,7 @@ test_ws_pop_layout_hides_empty_sections :: proc(t: ^testing.T) {
 	app.ws_inspect.editor_label_len = copy(app.ws_inspect.editor_label_buf[:], "Open in Zed")
 	app.ws_inspect.editor_id_len = copy(app.ws_inspect.editor_id_buf[:], "zed")
 
+	app.voice.speak_mode = .Off
 	p := ws_pop_build(app, 0, 0, 0, 0)
 	testing.expect_value(t, p.ed_r.y, f32(6))
 	testing.expect_value(t, p.fi_r.y, f32(6) + WS_POP_ROW)
@@ -585,4 +608,21 @@ test_ws_pop_layout_hides_empty_sections :: proc(t: ^testing.T) {
 	g := ws_pop_build(app, 0, 0, 0, 0)
 	testing.expect_value(t, g.git_y, f32(6))
 	testing.expect(t, g.ed_r.y > g.git_y)
+	testing.expect_value(t, g.speak_r, Rect{}) // off in Settings: no switch
+
+	when HAS_VOICE {
+		// The read-aloud switch sits between the open actions and the links; a click flips it in place.
+		app.voice.speak_mode = .Per_Chat
+		s := ws_pop_build(app, 0, 0, 2, 2)
+		testing.expect(t, s.speak_r.y > s.files_r.y && s.links_y > s.speak_r.y + s.speak_r.h)
+		testing.expect_value(t, s.div_n, 3)
+		pr := Rect{0, 0, WS_POP_W, s.h}
+		testing.expect(t, !ws_pop_click(app, &s, pr, nil, s.speak_r.x + 20, s.speak_r.y + 10, 0), "the popover stays open")
+		testing.expect(t, voice_thread_reads_aloud(&app.voice, "t0"))
+		testing.expect(t, !ws_pop_click(app, &s, pr, nil, s.speak_r.x + 20, s.speak_r.y + 10, 0))
+		testing.expect(t, !voice_thread_reads_aloud(&app.voice, "t0"))
+		// Notes have nothing to read aloud.
+		app.agents[0].data = Note_Data{}
+		testing.expect_value(t, ws_pop_build(app, 0, 0, 0, 0).speak_r, Rect{})
+	}
 }

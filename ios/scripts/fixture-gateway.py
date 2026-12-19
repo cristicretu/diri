@@ -19,6 +19,9 @@ purpose, for the app's reliability tests:
     /fixture/slow  {"path": "/api/project/icon", "seconds": 3, "times": 1}
                    the next requests to a path answer late
     /fixture/drop-streams     every open event stream ends, as in a restart
+    /fixture/tall-ask {"id": "s_palette", "of": "many"}
+                   the agent asks with more text than a phone can show: "many"
+                   options on two questions, or "one" that is very long
     /fixture/quiet {"id": "s_receipts", "title": "…"}
                    a session changes and no event says so (a lost event)
     /fixture/many  {"count": 400}   that many more sessions
@@ -356,6 +359,22 @@ def laptop_state():
             "notes": {}, "takesNotes": True}
 
 
+def tall_ask(of):
+    """Options whose text is taller than a phone, as agents write them."""
+    why = ("The header loads the menu code on the first hover, focus or tap. Pages stay around 11 KB until someone opens "
+           "a menu, and the first tap is kept, so no menu opens empty.")
+    if of == "one":
+        return {"id": "ask_one", "questions": [{"header": "Header", "question": "How should the header load its menus?",
+                "multiSelect": False, "options": [{"label": "Load on first use", "description": " ".join([why] * 12) + " That is all."}]}]}
+    names = ["Load on first use", "Load everywhere", "Load after the page", "Load on fast connections", "Only on product pages",
+             "Only for signed-in people", "Keep the old scripts", "Decide later"]
+    return {"id": "ask_many", "questions": [
+        {"header": "Header", "question": "How should the header load its menus on every page type, from the home page to checkout?",
+         "multiSelect": False, "options": [{"label": name, "description": why} for name in names]},
+        {"header": "Pages", "question": "Which pages should change first?", "multiSelect": True,
+         "options": [{"label": f"Group {i + 1}", "description": why} for i in range(8)]}]}
+
+
 def icon_png(side=64):
     """A shopfront: an orange square with a striped awning."""
     def pixel(x, y):
@@ -364,10 +383,24 @@ def icon_png(side=64):
         if 30 <= y < 52 and 14 <= x < 50 and not (36 <= x < 45 and y >= 36):
             return (255, 255, 255)
         return (226, 98, 38)
+    return png(side, pixel)
+
+
+def png(side, pixel):
     rows = b"".join(b"\0" + bytes(c for x in range(side) for c in pixel(x, y)) for y in range(side))
     chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def shot_png(n, side=160):
+    """A made-up screenshot: a window with a coloured bar and lines of text. The colour goes by `n`."""
+    bar = [(64, 120, 242), (236, 112, 60), (44, 160, 104), (150, 96, 220)][n % 4]
+    def pixel(x, y):
+        if y < 36:
+            return bar
+        return (196, 200, 208) if (y - 52) % 24 < 8 and 16 <= x < 144 - (y * 7) % 60 and y >= 52 else (250, 250, 252)
+    return png(side, pixel)
 
 
 LONG_REPLY = """Here is where the time goes. The list asks for every row, sorts them, and only then keeps the first page, so the
@@ -463,6 +496,40 @@ class Fixture:
                 "surface": "chat", "model": {"id": "claude-opus-5-5", "label": "Opus 5.5"}, "paged": paged})
             self.state["messages"][sid] = long_chat()
             self.row(sid)
+
+    def add_pictures(self):
+        """A chat whose messages carry pictures, most of them with no words."""
+        if self.session("s_pictures"):
+            return
+        t, sid = now(), "s_pictures"
+        self.state["sessions"].insert(0, {
+            "id": sid, "kind": {"claudeCode": {}}, "cwd": "/Users/sam/code/storefront", "projectID": "p_store",
+            "title": "Tidy the settings page", "status": {"idle": {}}, "createdAt": t - 90 * MINUTE, "updatedAt": t,
+            "lastSeenAt": t, "pinned": False, "surface": "chat", "model": {"id": "claude-opus-5-5", "label": "Opus 5.5"}})
+        log = self.state["messages"][sid] = []
+
+        def says(text, *names, state="done"):
+            mid = f"m_{len(log) + 1}"
+            # Only pictures of a sent message have an address, as on a real Mac.
+            files = [{"name": name, **({"url": f"/api/session/{sid}/attachment/{mid}/{i}"}
+                                       if state == "done" and name.endswith(".png") else {})} for i, name in enumerate(names)]
+            log.append({"id": mid, "role": "user", "text": text, "startedAt": t - 60 * MINUTE, "state": state,
+                        **({"attachments": files} if files else {})})
+
+        def answers(text):
+            log.append({"id": f"m_{len(log) + 1}", "role": "agent", "model": "Opus 5.5", "text": text, "steps": [],
+                        "startedAt": t - 60 * MINUTE, "workedSeconds": 40, "state": "done"})
+
+        says("[Image 1]", "menu.png")
+        answers("The menu is cut off at the top. I moved it down by its own height.")
+        says("[Image 1] [Image 2]\n[Image 3]", "menu.png", "footer.png", "wide.png")
+        answers("All three line up now.")
+        says("Make [Image 1] look like [Image 2]", "menu.png", "footer.png")
+        says("", "from-phone.png")
+        says("[Image 1]", "gone.png")
+        answers("I can't open that last one.")
+        says("[Image 1]", "menu.png", state="queued")
+        self.row(sid)
 
     def agent_turn(self, sid, text, pause=0.25, chunk=4, wait=2):
         """A short made-up turn, so sending something looks alive."""
@@ -657,6 +724,12 @@ class Handler(BaseHTTPRequestHandler):
                     f.rules.setdefault(body["path"], []).extend([("slow", float(body.get("seconds", 3)))] * int(body.get("times", 1)))
             elif parts[1] == "drop-streams":
                 f.streams += 1
+            elif parts[1] == "tall-ask":
+                with f.lock:
+                    ask = tall_ask(body.get("of", "many"))
+                    f.session(body["id"]).update(ask=ask, status={"needsInput": {"_0": "question"}}, updatedAt=now(),
+                                                 needsInput={"kind": "question", "summary": ask["questions"][0]["question"]})
+                    f.changed(body["id"])
             elif parts[1] == "quiet":
                 with f.lock:
                     f.session(body["id"])["title"] = body["title"]
@@ -673,6 +746,9 @@ class Handler(BaseHTTPRequestHandler):
             elif parts[1] == "long":  # a long chat, whole or paged like a real Mac
                 with f.lock:
                     f.add_long()
+            elif parts[1] == "pictures":  # a chat with messages that are only pictures
+                with f.lock:
+                    f.add_pictures()
             elif parts[1] == "stream":  # a long reply arrives a few words at a time
                 f.agent_turn(body.get("sid", "s_long"), " ".join(LONG_REPLY for _ in range(int(body.get("repeat", 3)))),
                              pause=float(body.get("pause", 0.05)), chunk=int(body.get("chunk", 3)), wait=0)
@@ -1041,6 +1117,9 @@ class Handler(BaseHTTPRequestHandler):
                     return {"ok": True, "once": True}
                 f.state["sent"].add(body.get("id"))
                 message = {"id": f"m_{len(log) + 1}", "role": "user", "text": body.get("text", ""), "startedAt": now(), "state": "done"}
+                if body.get("attachments"):
+                    message["attachments"] = [{"name": f"{name}.png", "url": f"/api/session/{sid}/attachment/{message['id']}/{i}"}
+                                              for i, name in enumerate(body["attachments"])]
                 log.append(message)
                 f.changed(sid, message)
                 f.agent_turn(sid, "Done. I made the change where you asked and ran the tests again; everything passes.")
@@ -1065,6 +1144,11 @@ class Handler(BaseHTTPRequestHandler):
                 end = next((i for i, m in enumerate(log) if m["id"] == query.get("before")), len(log))
                 start = max(0, end - int(query.get("limit", 40)))
                 return {"messages": copy.deepcopy(log[start:end]), "hasMore": start > 0, "seq": f.state["seq"], **extra}
+            case ("GET", ["attachment", mid, n]):
+                files = next((m.get("attachments") or [] for m in log if m["id"] == mid), [])
+                if int(n) >= len(files) or files[int(n)]["name"] == "gone.png":
+                    return {"error": "no such picture"}, 404
+                return lambda: self.picture(shot_png(int(n)))
             case ("GET", ["messages", "stream"]):
                 return lambda: self.sse([], sid=sid)
             case ("POST", ["plan"]):

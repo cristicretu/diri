@@ -83,8 +83,10 @@ term_is_wide_rune :: proc(r: rune) -> bool {
 	return false
 }
 
-term_rune_width :: proc(r: rune) -> int {
+term_rune_width :: #force_inline proc(r: rune) -> int #no_bounds_check {
 	if r >= 0x20 && r < 0x7F do return 1
+	if r >= 0x4E00 && r <= 0x9FFF do return 2
+	if r >= 0x0300 && r <= 0x036F do return 0
 	if r >= 0 && r < TERM_WIDTH_TABLE_END {
 		if !intrinsics.atomic_load_explicit(&g_rune_width_ready, .Acquire) do term_rune_width_build()
 		return int(g_rune_width_bmp[r])
@@ -95,12 +97,12 @@ term_rune_width :: proc(r: rune) -> int {
 TERM_WIDTH_TABLE_END :: 0x20000
 
 // term_rune_width for a caller that called term_rune_width_prepare: no flag check per rune.
-term_rune_width_prepared :: #force_inline proc(r: rune) -> int {
+term_rune_width_prepared :: #force_inline proc(r: rune) -> int #no_bounds_check {
 	if r >= 0 && r < TERM_WIDTH_TABLE_END do return int(g_rune_width_bmp[r])
 	return term_rune_width_slow(r)
 }
 
-term_rune_width_prepare :: proc() {
+term_rune_width_prepare :: #force_inline proc() {
 	if !intrinsics.atomic_load_explicit(&g_rune_width_ready, .Acquire) do term_rune_width_build()
 }
 

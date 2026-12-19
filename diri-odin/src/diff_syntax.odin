@@ -473,6 +473,7 @@ syn_tokenize_line :: proc(lang: Syn_Lang, line: string, state_in: Syn_State, out
 		return .None
 	}
 
+	seen_non_prefix := i > 0
 	for i < n {
 		c := line[i]
 		nx := i + 1 < n ? line[i + 1] : 0
@@ -482,6 +483,7 @@ syn_tokenize_line :: proc(lang: Syn_Lang, line: string, state_in: Syn_State, out
 			return state
 		}
 		if syn_has_block_comments(lang) && c == '/' && nx == '*' {
+			seen_non_prefix = true
 			if k := strings.index(line[i + 2:], "*/"); k >= 0 {
 				syn_push(out, i, i + 2 + k + 2, .Comment)
 				i += 2 + k + 2
@@ -491,6 +493,7 @@ syn_tokenize_line :: proc(lang: Syn_Lang, line: string, state_in: Syn_State, out
 			return .Block_Comment
 		}
 		if lang == .Lua && c == '-' && strings.has_prefix(line[i:], "--[[") {
+			seen_non_prefix = true
 			if k := strings.index(line[i + 4:], "]]"); k >= 0 {
 				syn_push(out, i, i + 4 + k + 2, .Comment)
 				i += 4 + k + 2
@@ -501,6 +504,7 @@ syn_tokenize_line :: proc(lang: Syn_Lang, line: string, state_in: Syn_State, out
 		}
 		// Strings
 		if c == '"' || c == '\'' || c == '`' {
+			seen_non_prefix = true
 			if (lang == .Python || lang == .Swift) && i + 2 < n && line[i + 1] == c && line[i + 2] == c && c != '`' {
 				if k := strings.index(line[i + 3:], line[i:i + 3]); k >= 0 {
 					syn_push(out, i, i + 3 + k + 3, .String)
@@ -546,6 +550,7 @@ syn_tokenize_line :: proc(lang: Syn_Lang, line: string, state_in: Syn_State, out
 		// Numbers
 		if syn_is_digit(c) || (c == '.' && syn_is_digit(nx)) {
 			if i == 0 || !syn_is_ident(line[i - 1]) {
+				seen_non_prefix = true
 				j := i + 1
 				for j < n && (syn_is_ident(line[j]) || (line[j] == '.' && j + 1 < n && syn_is_digit(line[j + 1]))) do j += 1 // not 2.pow() or 0..n
 				syn_push(out, i, j, .Number)
@@ -562,15 +567,10 @@ syn_tokenize_line :: proc(lang: Syn_Lang, line: string, state_in: Syn_State, out
 			if class == .Plain {
 				k := j
 				if lang == .Config || lang == .Css {
-					for k < n && (line[k] == ' ' || line[k] == '\t') do k += 1
-					first_word := true
-					for p in 0 ..< i {
-						if line[p] != ' ' && line[p] != '\t' && line[p] != '-' {
-							first_word = false
-							break
-						}
+					if !seen_non_prefix {
+						for k < n && (line[k] == ' ' || line[k] == '\t') do k += 1
+						if k < n && (line[k] == ':' || line[k] == '=') do class = .Attr
 					}
-					if first_word && k < n && (line[k] == ':' || line[k] == '=') do class = .Attr
 				} else if c == '$' {
 					class = .Attr
 				} else {
@@ -583,18 +583,21 @@ syn_tokenize_line :: proc(lang: Syn_Lang, line: string, state_in: Syn_State, out
 					}
 				}
 			}
+			seen_non_prefix = true
 			syn_push(out, i, j, class)
 			i = j
 			continue
 		}
 		// Odin/Swift/C directives and attributes: #partial, @(test), #include
 		if (c == '#' && (lang == .Odin || lang == .C || lang == .Swift)) || (c == '@' && lang == .Odin) {
+			seen_non_prefix = true
 			j := i + 1
 			for j < n && syn_is_ident(line[j]) do j += 1
 			syn_push(out, i, j, .Keyword)
 			i = j
 			continue
 		}
+		if c != ' ' && c != '\t' && c != '-' do seen_non_prefix = true
 		i += 1
 	}
 	return state
@@ -634,4 +637,23 @@ test_syn_tokenize :: proc(t: ^testing.T) {
 	testing.expect_value(t, syn_lang_for_path("a/B.TSX"), Syn_Lang.JS)
 	testing.expect_value(t, syn_lang_for_path("Makefile"), Syn_Lang.Shell)
 	testing.expect_value(t, syn_lang_for_path("README"), Syn_Lang.None)
+
+	// Config & CSS first-word Attr detection (O(1) tracking parity).
+	clear(&spans)
+	cfg1 := "  - host_name: foo: bar=baz"
+	_ = syn_tokenize_line(.Config, cfg1, .None, &spans)
+	testing.expect_value(t, find(spans[:], cfg1, "host_name"), Syn_Class.Attr)
+	testing.expect_value(t, find(spans[:], cfg1, "foo"), Syn_Class.Plain)
+	testing.expect_value(t, find(spans[:], cfg1, "bar"), Syn_Class.Plain)
+
+	clear(&spans)
+	css1 := "  background-color: var(--bg);"
+	_ = syn_tokenize_line(.Css, css1, .None, &spans)
+	testing.expect_value(t, find(spans[:], css1, "background-color"), Syn_Class.Attr)
+	testing.expect_value(t, find(spans[:], css1, "var"), Syn_Class.Plain)
+
+	clear(&spans)
+	css2 := "/* comment */ width: 10px;"
+	_ = syn_tokenize_line(.Css, css2, .None, &spans)
+	testing.expect_value(t, find(spans[:], css2, "width"), Syn_Class.Plain)
 }

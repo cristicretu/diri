@@ -238,7 +238,17 @@ link_opens_in_background :: proc(mods: u32) -> bool {
 	return ODIN_OS == .Darwin && (mods & MOD_CMD) != 0
 }
 
+// Tests read the address a click would have opened here; nothing opens on the developer's Mac.
+g_test_opened_link: struct {
+	buf: [1024]u8,
+	n:   int,
+}
+
 open_clicked_link :: proc(url: string, mods: u32) {
+	when ODIN_TEST {
+		g_test_opened_link.n = copy(g_test_opened_link.buf[:], url)
+		return
+	}
 	c_url := strings.clone_to_cstring(url, context.temp_allocator)
 	when ODIN_OS == .Darwin {
 		if link_opens_in_background(mods) {
@@ -329,6 +339,7 @@ when NATIVE_PLATFORM {
 		diri_os_media_time       :: proc() -> f64 ---
 		diri_os_frame_time       :: proc() -> f64 ---
 		diri_os_pixel_scale      :: proc() -> f32 ---
+		diri_os_atlas_gen        :: proc() -> u32 ---
 		diri_os_headless_images_async :: proc() ---
 		diri_os_headless_images_hold  :: proc(on: bool) --- // images stay "loading" until it is off again
 		diri_os_headless_gpu_ms  :: proc(quad_count: i32, logical_w, logical_h, sx, sy, sw, sh: f32, reps: i32) -> f64 ---

@@ -112,6 +112,8 @@ static void atlas_reset(void) {
     if (g_gfx) gfx_upload(0, 0, 0, PLAT_ATLAS, PLAT_ATLAS, NULL);
 }
 
+uint32_t diri_os_atlas_gen(void) { return g_gen; }
+
 // The entry for `key`: found (*hit) or free to fill.
 static GlyphEntry *glyph_slot(uint64_t key, bool *hit) {
     if (g_glyph_count > TABLE_CAP * 3 / 4) atlas_reset();

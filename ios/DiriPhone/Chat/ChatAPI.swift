@@ -110,6 +110,18 @@ struct ChatMessage: Codable, Hashable, Identifiable, Sendable {
     var isQueued: Bool { state == "queued" }
     var isUser: Bool { role == "user" }
     var isStreaming: Bool { state == "streaming" }
+
+    /// The text to show. Empty when it only points at the message's own
+    /// pictures ("[Image 1] [Image 2]"): those stand alone, without a bubble.
+    var shownText: String {
+        let files = attachments ?? []
+        guard files.contains(where: { $0.url != nil }) else { return text }
+        let rest = text.replacing(#/\[Image ([1-9][0-9]{0,3})\]/#) { match in
+            guard let number = Int(match.1), number <= files.count, files[number - 1].url != nil else { return String(match.0) }
+            return ""
+        }
+        return rest.allSatisfy(\.isWhitespace) ? "" : text
+    }
 }
 
 struct ChatTodo: Codable, Hashable, Sendable {

@@ -230,3 +230,93 @@ test_text_unit_range_and_composer_hit :: proc(t: ^testing.T) {
 	mid := composer_index_at_point(&f, r, 100 + measure_text("hello wo", COMPOSER_FONT_PT, .Regular) + 1, 55)
 	testing.expect_value(t, mid, 8)
 }
+
+@(test)
+test_field_history_sync_in_place_coalesce_and_parity :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_clip_test_mu)
+	defer sync.mutex_unlock(&g_clip_test_mu)
+	defer edit_history_reset_all()
+	edit_history_reset_all()
+
+	f := new(Text_Field)
+	defer free(f)
+	h := field_history_for(f, 77)
+
+	// 1. Initial sync captures empty baseline.
+	field_history_sync(h, 1.0)
+	testing.expect_value(t, len(h.undo), 0)
+
+	// 2. Coalesced typing run at end of field reuses seen_buf in place and creates one undo checkpoint.
+	// Note: edit_observe_event calls field_history_sync BEFORE each event, so t_change is the previous
+	// sync_t — sync before each edit phase to match real app timing.
+	for ch, i in ([]string{"h", "e", "l", "l", "o"}) {
+		field_history_sync(h, 1.0 + f64(i) * 0.1)
+		_ = field_append_text(f, ch, true)
+	}
+	field_history_sync(h, 1.5)
+	testing.expect_value(t, field_str(f), "hello")
+	testing.expect_value(t, len(h.undo), 1)
+	testing.expect_value(t, h.undo[0].text, "")
+
+	// 3. Pause past coalesce window starts a new undo group (word break / second phrase).
+	for ch, i in ([]string{" ", "w", "o", "r", "l", "d"}) {
+		field_history_sync(h, 5.0 + f64(i) * 0.1)
+		_ = field_append_text(f, ch, true)
+	}
+	field_history_sync(h, 5.6)
+	testing.expect_value(t, field_str(f), "hello world")
+	testing.expect_value(t, len(h.undo), 2)
+	testing.expect_value(t, h.undo[1].text, "hello")
+
+	// 4. Coalesced tail backspace starts a delete group (direction change) and collapses into one step.
+	for i in 0 ..< 3 {
+		field_history_sync(h, 5.8 + f64(i) * 0.1)
+		_ = field_handle_event(f, Event{kind = .Key_Down, key = .Backspace})
+	}
+	field_history_sync(h, 6.1)
+	testing.expect_value(t, field_str(f), "hello wo")
+	testing.expect_value(t, len(h.undo), 3)
+	testing.expect_value(t, h.undo[2].text, "hello world")
+
+	// 5. Large paste (delta > 4) always pushes a new undo checkpoint.
+	field_history_sync(h, 6.2)
+	_ = field_append_text(f, "rld pasted chunk", true)
+	field_history_sync(h, 6.25)
+	testing.expect_value(t, field_str(f), "hello world pasted chunk")
+	testing.expect_value(t, len(h.undo), 4)
+	testing.expect_value(t, h.undo[3].text, "hello wo")
+
+	// 6. Same-length in-place byte replacement must be detected and create an undo checkpoint.
+	field_history_sync(h, 6.3)
+	b := field_bytes(f)
+	copy(b[0:5], "HELLO")
+	field_history_sync(h, 6.35)
+	testing.expect_value(t, field_str(f), "HELLO world pasted chunk")
+	testing.expect_value(t, len(h.undo), 5)
+	testing.expect_value(t, h.undo[4].text, "hello world pasted chunk")
+
+	// 7. Full undo/redo walk verifies exact parity across every checkpoint.
+	testing.expect(t, field_history_undo(h, 6.4))
+	testing.expect_value(t, field_str(f), "hello world pasted chunk")
+	testing.expect(t, field_history_undo(h, 6.5))
+	testing.expect_value(t, field_str(f), "hello wo")
+	testing.expect(t, field_history_undo(h, 6.6))
+	testing.expect_value(t, field_str(f), "hello world")
+	testing.expect(t, field_history_undo(h, 6.7))
+	testing.expect_value(t, field_str(f), "hello")
+	testing.expect(t, field_history_undo(h, 6.8))
+	testing.expect_value(t, field_str(f), "")
+	testing.expect(t, !field_history_undo(h, 6.9))
+
+	testing.expect(t, field_history_redo(h, 7.0))
+	testing.expect_value(t, field_str(f), "hello")
+	testing.expect(t, field_history_redo(h, 7.1))
+	testing.expect_value(t, field_str(f), "hello world")
+	testing.expect(t, field_history_redo(h, 7.2))
+	testing.expect_value(t, field_str(f), "hello wo")
+	testing.expect(t, field_history_redo(h, 7.3))
+	testing.expect_value(t, field_str(f), "hello world pasted chunk")
+	testing.expect(t, field_history_redo(h, 7.4))
+	testing.expect_value(t, field_str(f), "HELLO world pasted chunk")
+	testing.expect(t, !field_history_redo(h, 7.5))
+}

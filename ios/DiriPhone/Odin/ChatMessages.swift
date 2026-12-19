@@ -19,6 +19,8 @@ final class UserTurn: TurnView {
 
     private let bubble = BorderedView(), text = ProseText(), note = UILabel(Odin.font(12), Odin.Ink.muted)
     private let action = OdinButton(), other = OdinButton()
+    /// Holds the pictures, so VoiceOver reads them as one when no words do.
+    private let strip = UIView()
     private var pictures: [UIImageView] = []
     private var content = Content(text: "")
     private var paths: [String] = []
@@ -30,6 +32,9 @@ final class UserTurn: TurnView {
         super.init(frame: frame)
         bubble.backgroundColor = Odin.Ink.surface2
         bubble.layer.cornerRadius = Odin.pt(18)
+        addSubview(strip)
+        strip.accessibilityTraits = .image
+        strip.accessibilityIdentifier = "message-pictures"
         addSubview(bubble)
         bubble.addSubview(text)
         addSubview(note)
@@ -80,7 +85,7 @@ final class UserTurn: TurnView {
                 view.clipsToBounds = true
                 view.layer.cornerRadius = Odin.pt(14)
                 view.layer.cornerCurve = .continuous
-                addSubview(view)
+                strip.addSubview(view)
                 Task { [load] in
                     let image = await load(path)
                     if view.superview != nil { view.image = image }
@@ -88,6 +93,8 @@ final class UserTurn: TurnView {
                 return view
             }
         }
+        strip.isAccessibilityElement = content.text.isEmpty && !paths.isEmpty
+        strip.accessibilityLabel = paths.count == 1 ? "Picture" : "\(paths.count) pictures"
         setNeedsLayout()
     }
 
@@ -138,10 +145,11 @@ final class UserTurn: TurnView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        var right = bounds.width
-        for view in pictures.reversed() {
-            view.frame = CGRect(x: right - Odin.pt(64), y: 0, width: Odin.pt(64), height: Odin.pt(64))
-            right = view.frame.minX - Odin.pt(8)
+        let side = Odin.pt(64), gap = Odin.pt(8)
+        let wide = max(0, (side + gap) * CGFloat(pictures.count) - gap)
+        strip.frame = CGRect(x: bounds.width - wide, y: 0, width: wide, height: pictures.isEmpty ? 0 : side)
+        for (index, view) in pictures.enumerated() {
+            view.frame = CGRect(x: (side + gap) * CGFloat(index), y: 0, width: side, height: side)
         }
         let size = UserTurn.fit(string, content, bounds.width)
         bubble.frame = CGRect(x: bounds.width - size.width, y: UserTurn.above(content), width: size.width, height: size.height)

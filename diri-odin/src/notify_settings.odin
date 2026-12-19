@@ -856,7 +856,7 @@ test_notify_picker_and_preview_interaction :: proc(t: ^testing.T) {
 			qc_vl, _ := draw_one(app, quads, cap_q, pane, dlg, &th_l, vp.x + 20, g_notify_settings.voice_menu_r.y + NOTIFY_PICK_PAD + NOTIFY_PICK_ROW_H + NOTIFY_PICK_DIV_H + 8, 0.0)
 			_ = diri_os_headless_render_png(fmt_cstr_t(png, "/03-voice-picker-light.png"), qc_vl, w, h, &bg_l[0])
 
-			// Closed state with Per chat + Alba, Read replies aloud menu open (dark + light), and chat header speaker states.
+			// Closed state with Per chat + Alba, Read replies aloud menu open (dark + light).
 			saved_voice := app.voice
 			saved_pst := g_pocket.install_state
 			saved_chk := g_pocket.checked_disk
@@ -878,27 +878,6 @@ test_notify_picker_and_preview_interaction :: proc(t: ^testing.T) {
 			qc_sl, _ := draw_one(app, quads, cap_q, pane, dlg, &th_l, sr.x + 20, sr.y + sr.h + 4 + NOTIFY_PICK_PAD + NOTIFY_PICK_ROW_H + 8, 0.0)
 			_ = diri_os_headless_render_png(fmt_cstr_t(png, "/03-speak-mode-light.png"), qc_sl, w, h, &bg_l[0])
 			g_notify_settings.speak_menu_open = false
-
-			// Render chat header bar showing per-chat speaker OFF (default) vs ON (toggled for this chat).
-			{
-				hw, hh := f32(640), f32(140)
-				dl_h := Draw_List{quads = quads, cap = cap_q}
-				draw_rect(&dl_h, Rect{0, 0, hw, hh}, th.surfaces[1], 0)
-				// Top strip: OFF (muted default in Per chat)
-				row1 := Rect{24, 20, hw - 48, 42}
-				draw_rect(&dl_h, row1, th.surfaces[2], 10, th.border, 1)
-				draw_text_centered_y(&dl_h, "Refactor voice bridge", row1.x + 14, row1, 13.0, th.text, .Medium)
-				draw_text_right(&dl_h, "Per chat · off by default", Rect{row1.x, row1.y, row1.w - 48, row1.h}, 0, 11.5, th.text_muted, .Regular)
-				_ = cvoice_draw_header_btn(&dl_h, app, &th, "t-demo-off", row1.x + row1.w - 10, row1.y, row1.h, 0, 0, false)
-				// Bottom strip: ON (toggled on for this conversation)
-				_, _ = voice_toggle_thread_speak(&app.voice, "t-demo-on")
-				row2 := Rect{24, 78, hw - 48, 42}
-				draw_rect(&dl_h, row2, th.surfaces[2], 10, th.border, 1)
-				draw_text_centered_y(&dl_h, "Refactor voice bridge", row2.x + 14, row2, 13.0, th.text, .Medium)
-				draw_text_right(&dl_h, "Toggled on for this chat", Rect{row2.x, row2.y, row2.w - 48, row2.h}, 0, 11.5, th.text_secondary, .Regular)
-				_ = cvoice_draw_header_btn(&dl_h, app, &th, "t-demo-on", row2.x + row2.w - 10, row2.y, row2.h, 0, 0, false)
-				_ = diri_os_headless_render_png(fmt_cstr_t(png, "/04-header-speaker-states.png"), dl_h.count, hw, hh, &bg[0])
-			}
 
 			app.voice = saved_voice
 			g_pocket.install_state = saved_pst

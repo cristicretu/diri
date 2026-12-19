@@ -3,9 +3,13 @@ package diri
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:time"
+import "core:unicode"
+import "core:unicode/utf8"
 
 // Find in chat / terminal (chat_find.odin). The matching pieces are tested directly; the bar,
 // its keys, highlights and scrolling go through the real app_frame (headless Metal) on a fixture
@@ -427,4 +431,506 @@ test_find_key_leaves_web_pages_alone :: proc(t: ^testing.T) {
 	// A focused web page keeps ⌘F / ⌘G; otherwise they reach the app's key handling.
 	testing.expect_value(t, diri_key_equivalent_route(i32(Key_Code.F), MOD_CMD, 'f', true), 0)
 	testing.expect_value(t, diri_key_equivalent_route(i32(Key_Code.G), MOD_CMD, 'g', true), 0)
+}
+
+@(private = "file")
+find_fold_ref :: proc(r: rune) -> rune {
+	if r < 0x80 {
+		if r >= 'A' && r <= 'Z' do return r + 32
+		return r
+	}
+	return unicode.to_lower(r)
+}
+
+@(private = "file")
+find_ranges_reference :: proc(s: string, qr: []rune, out: ^[dynamic][2]int) {
+	if len(qr) == 0 do return
+	i := 0
+	for i < len(s) {
+		j, k := i, 0
+		for k < len(qr) && j < len(s) {
+			r, n := utf8.decode_rune_in_string(s[j:])
+			if find_fold_ref(r) != qr[k] do break
+			j += n
+			k += 1
+		}
+		if k == len(qr) {
+			append(out, [2]int{i, j})
+			i = j
+			continue
+		}
+		_, n := utf8.decode_rune_in_string(s[i:])
+		i += max(n, 1)
+	}
+}
+
+@(private = "file")
+find_term_scan_reference :: proc(ts: ^Term_Session, qr: []rune, out: ^[dynamic]Find_Term_Match) {
+	clear(out)
+	if len(qr) == 0 do return
+	sc := term_active_screen(ts)
+	sb := ts.use_alt ? 0 : len(ts.sb_lines)
+	runes := make([dynamic]rune, 0, max(sc.cols, 16), context.temp_allocator)
+	cols := make([dynamic]i32, 0, max(sc.cols, 16), context.temp_allocator)
+	ends := make([dynamic]i32, 0, max(sc.cols, 16), context.temp_allocator)
+	for row in 0 ..< sb + sc.rows {
+		cells: []Term_Cell
+		if row < sb {
+			cells = ts.sb_lines[row][:]
+		} else {
+			y := row - sb
+			if (y + 1) * sc.cols > len(sc.cells) do break
+			cells = sc.cells[y * sc.cols:(y + 1) * sc.cols]
+		}
+		clear(&runes)
+		clear(&cols)
+		clear(&ends)
+		for c, x in cells {
+			if c.wide_cont do continue
+			ch := c.ch
+			if ch == 0 do ch = ' '
+			append(&runes, find_fold_ref(ch))
+			append(&cols, i32(x))
+			append(&ends, i32(x + (c.wide_lead ? 2 : 1)))
+		}
+		i := 0
+		for i + len(qr) <= len(runes) {
+			k := 0
+			for k < len(qr) && runes[i + k] == qr[k] do k += 1
+			if k == len(qr) {
+				append(out, Find_Term_Match{row = i64(row), c0 = cols[i], c1 = ends[i + k - 1]})
+				i += k
+			} else {
+				i += 1
+			}
+		}
+	}
+}
+
+@(test)
+test_find_ranges_parity_ascii_and_unicode :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	long_q := strings.repeat("Ab1!", 70, context.temp_allocator) // 280 runes (> 256 stack fast path)
+	long_hay := fmt.tprintf("prefix %s suffix", long_q)
+	cases := [?][2]string{
+		{"Parser parser PARSER pars", "parser"},
+		{"aaaaaaa", "aa"},
+		{"0123-4567 0123-4567", "0123-"},
+		{"   multiple   spaces   ", "   "},
+		{"Ärger, ärger und ÄRGER", "äRG"},
+		{"Привет мир ПРИВЕТ", "привет"},
+		{"Kelvin and kelvin and KELVIN", "kelvin"}, // U+212A Kelvin sign folds to 'k'
+		{"İstanbul and istanbul", "istanbul"},      // U+0130 dotted I folds to 'i'
+		{"日本語テスト日本語", "テスト"},
+		{"mixed 🎉 emoji and Parser 123!", "parser"},
+		{"mixed 🎉 emoji and Parser 123!", "🎉"},
+		{long_hay, long_q},
+		{"", "abc"},
+		{"abc", ""},
+	}
+	got := make([dynamic][2]int, context.temp_allocator)
+	ref := make([dynamic][2]int, context.temp_allocator)
+	for c in cases {
+		clear(&got)
+		clear(&ref)
+		qr := fq(c[1])
+		find_ranges(c[0], qr, &got)
+		find_ranges_reference(c[0], qr, &ref)
+		testing.expectf(t, len(got) == len(ref), "count mismatch for %q in %q: got %d ref %d", c[1], c[0], len(got), len(ref))
+		for i in 0 ..< min(len(got), len(ref)) {
+			testing.expectf(t, got[i] == ref[i], "range %d mismatch for %q: got %v ref %v", i, c[1], got[i], ref[i])
+		}
+	}
+}
+
+@(test)
+test_find_term_scan_and_incremental_parity :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+
+	ts := term_session_create(48, 8)
+	defer term_session_destroy(ts)
+
+	// Mix ASCII, spaces, wide CJK chars, and non-ASCII case folding.
+	for i in 0 ..< 80 {
+		switch i % 5 {
+		case 0: term_feed(ts, transmute([]u8)fmt.tprintf("line %03d: Parser and PARSER here\r\n", i))
+		case 1: term_feed(ts, transmute([]u8)fmt.tprintf("line %03d: 日本語Parser中文test\r\n", i))
+		case 2: term_feed(ts, transmute([]u8)fmt.tprintf("line %03d: Ärger über ÄRGER\r\n", i))
+		case 3: term_feed(ts, transmute([]u8)fmt.tprintf("line %03d: path/to/file:42\r\n", i))
+		case 4:
+			crlf := "\r\n"
+			term_feed(ts, transmute([]u8)crlf)
+		}
+	}
+
+	got := make([dynamic]Find_Term_Match, context.temp_allocator)
+	ref := make([dynamic]Find_Term_Match, context.temp_allocator)
+	for q in ([?]string{"parser", "日本語", "語par", "ärger", ":42", "   ", "p"}) {
+		find_term_scan(ts, fq(q), &got)
+		find_term_scan_reference(ts, fq(q), &ref)
+		testing.expectf(t, len(got) == len(ref), "term scan count mismatch for %q: got %d ref %d", q, len(got), len(ref))
+		for i in 0 ..< min(len(got), len(ref)) {
+			testing.expectf(t, got[i] == ref[i], "term match %d mismatch for %q: got %v ref %v", i, q, got[i], ref[i])
+		}
+	}
+
+	// Incremental scrollback cache parity across appends, resize, alt screen, and query changes.
+	saved := g_find
+	saved_sec := g_app.elapsed_sec
+	defer { g_find = saved; g_app.elapsed_sec = saved_sec }
+	g_find = {}
+	g_find.open, g_find.kind, g_find.term, g_find.cur = true, .Term, ts, -1
+	g_find.field.ext = g_find.store[:]
+	_ = field_append_text(&g_find.field, "parser", false)
+	defer chat_find_close(nil)
+
+	check_sync :: proc(t: ^testing.T, ts: ^Term_Session, q: string, label: string) {
+		g_app.elapsed_sec += 1.0
+		_ = chat_find_term_on(ts)
+		ref := make([dynamic]Find_Term_Match, context.temp_allocator)
+		find_term_scan_reference(ts, fq(q), &ref)
+		testing.expectf(t, len(g_find.tmatches) == len(ref), "%s: count got %d ref %d", label, len(g_find.tmatches), len(ref))
+		for i in 0 ..< min(len(g_find.tmatches), len(ref)) {
+			testing.expectf(t, g_find.tmatches[i] == ref[i], "%s[%d]: got %v ref %v", label, i, g_find.tmatches[i], ref[i])
+		}
+	}
+
+	check_sync(t, ts, "parser", "initial")
+	for i in 80 ..< 110 {
+		term_feed(ts, transmute([]u8)fmt.tprintf("appended %d: Parser 中文\r\n", i))
+	}
+	check_sync(t, ts, "parser", "after append")
+
+	// Grow height (pulls rows from scrollback) and shrink back.
+	term_session_resize(ts, 48, 16)
+	check_sync(t, ts, "parser", "after grow")
+	term_session_resize(ts, 48, 8)
+	check_sync(t, ts, "parser", "after shrink")
+
+	// Alt screen switch and back.
+	alt_on := "\x1b[?1049hAlt Parser line\r\n"
+	alt_off := "\x1b[?1049l"
+	term_feed(ts, transmute([]u8)alt_on)
+	check_sync(t, ts, "parser", "alt screen")
+	term_feed(ts, transmute([]u8)alt_off)
+	check_sync(t, ts, "parser", "back to primary")
+
+	// Query change invalidates scrollback cache.
+	g_find.field.len = 0
+	g_find.field.cursor = 0
+	_ = field_append_text(&g_find.field, "ärger", false)
+	check_sync(t, ts, "ärger", "query change")
+}
+
+@(test)
+test_chat_find_cache_and_view_parity :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+
+	saved := g_find
+	defer { chat_find_close(nil); g_find = saved }
+	g_find = {}
+
+	live: Store_Thread
+	live.id = "t-cache-parity"
+	live.messages = make([dynamic]Store_Message, 200, context.temp_allocator)
+	for i in 0 ..< 200 {
+		live.messages[i] = Store_Message{
+			from_user = (i % 2 == 0),
+			text      = fmt.tprintf("Message %d mentions parser and Parser in layout.", i),
+		}
+	}
+
+	g_find.open, g_find.kind, g_find.cur = true, .Chat, -1
+	g_find.id_len = copy(g_find.id_buf[:], live.id)
+	g_find.field.ext = g_find.store[:]
+	_ = field_append_text(&g_find.field, "parser", false)
+
+	wi := new(Words_Interact, context.temp_allocator)
+	quads1 := make([]Quad, 8192, context.temp_allocator)
+	quads2 := make([]Quad, 8192, context.temp_allocator)
+	th := theme_dark()
+	vp := Rect{0, 0, 800, 600}
+	scroll := Scroll_Area{offset = 1000, content_h = 20000}
+	saved_zoom := g_app.ui_zoom
+	g_app.ui_zoom = 1.0
+	defer g_app.ui_zoom = saved_zoom
+	app := &g_app
+
+	run_frame :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, wi: ^Words_Interact, vp: Rect, scroll: ^Scroll_Area, th: ^Theme, dy: f32) {
+		words_interact_reset(wi, scroll.offset, vp)
+		_ = chat_find_chat_begin(app, live)
+		// Sparse msg_y (only 20 messages laid out out of 200)
+		for mi in 10 ..< 30 {
+			y_doc := f32(mi) * 100.0
+			chat_find_note_msg(mi, y_doc)
+			run_lo := wi.run_count
+			seg_lo := wi.seg_count
+			sy := y_doc - scroll.offset + dy
+			words := [?]string{"Message", " ", "mentions", " ", "parser", " ", "and", " ", "Parser", " ", "in", " ", "layout."}
+			cx: f32 = 20
+			for w in words {
+				rw := measure_text(w, 13.0, .Regular)
+				wi.runs[wi.run_count] = Words_Text_Run{
+					r       = Rect{cx, sy, rw, 20},
+					y_doc   = y_doc,
+					text    = w,
+					size_pt = 13.0,
+					style   = .Regular,
+					vis_x0  = 0,
+					vis_x1  = 800,
+				}
+				wi.run_count += 1
+				cx += rw
+			}
+			chat_find_note_runs(mi, wi, run_lo, seg_lo)
+		}
+		_, _, _ = chat_find_chat_end(dl, app, live, wi, vp, scroll, th)
+	}
+
+	// Frame 1 (cold cache) vs Frame 2 (warm cache): must emit identical quads!
+	dl1 := Draw_List{quads = raw_data(quads1), cap = i32(len(quads1)), clip = vp}
+	run_frame(&dl1, app, &live, wi, vp, &scroll, &th, 0)
+	// Verify view_lo / view_hi against O(M^2) reference
+	ref_lo, ref_hi := max(int), -1
+	for y, i in g_find.msg_y {
+		if y < 0 do continue
+		next := scroll.content_h
+		for j in i + 1 ..< len(g_find.msg_y) do if g_find.msg_y[j] >= 0 { next = g_find.msg_y[j]; break }
+		if y < scroll.offset + vp.h && next > scroll.offset {
+			ref_lo = min(ref_lo, i)
+			ref_hi = max(ref_hi, i)
+		}
+	}
+	testing.expect_value(t, g_find.view_lo, ref_lo)
+	testing.expect_value(t, g_find.view_hi, ref_hi)
+	testing.expect(t, dl1.count > 0, "highlight quads emitted")
+
+	dl2 := Draw_List{quads = raw_data(quads2), cap = i32(len(quads2)), clip = vp}
+	run_frame(&dl2, app, &live, wi, vp, &scroll, &th, 0)
+	testing.expect_value(t, dl2.count, dl1.count)
+	for i in 0 ..< min(dl1.count, dl2.count) {
+		testing.expectf(t, quads1[i] == quads2[i], "cached frame quad %d differs from cold frame", i)
+	}
+
+	// Vertical scroll frame (warm cache, shifted screen y): compare against freshly invalidated cache.
+	dl_scroll_warm := Draw_List{quads = raw_data(quads1), cap = i32(len(quads1)), clip = vp}
+	scroll.offset = 1042
+	run_frame(&dl_scroll_warm, app, &live, wi, vp, &scroll, &th, 0)
+	// Change query away and back to invalidate piece cache cleanly via public state.
+	g_find.field.len = 0
+	g_find.field.cursor = 0
+	_ = field_append_text(&g_find.field, "layout", false)
+	dl_tmp := Draw_List{quads = raw_data(quads2), cap = i32(len(quads2)), clip = vp}
+	run_frame(&dl_tmp, app, &live, wi, vp, &scroll, &th, 0)
+	g_find.field.len = 0
+	g_find.field.cursor = 0
+	_ = field_append_text(&g_find.field, "parser", false)
+	dl_scroll_cold := Draw_List{quads = raw_data(quads2), cap = i32(len(quads2)), clip = vp}
+	run_frame(&dl_scroll_cold, app, &live, wi, vp, &scroll, &th, 0)
+	testing.expect_value(t, dl_scroll_warm.count, dl_scroll_cold.count)
+	for i in 0 ..< min(dl_scroll_warm.count, dl_scroll_cold.count) {
+		testing.expectf(t, quads1[i] == quads2[i], "scrolled cached quad %d differs from cold frame", i)
+	}
+}
+
+@(test)
+test_chat_find_perf_bench :: proc(t: ^testing.T) {
+	if os.get_env("DIRI_SEARCH_BENCH", context.temp_allocator) != "1" do return
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+
+	saved := g_find
+	saved_sec := g_app.elapsed_sec
+	defer { chat_find_close(nil); g_find = saved; g_app.elapsed_sec = saved_sec }
+
+	// 1. chat_find_chat_end: 120 frames with ⌘F open on a 2,000-message chat
+	g_find = {}
+	live: Store_Thread
+	live.id = "t-bench-2k"
+	n_msgs :: 2000
+	live.messages = make([dynamic]Store_Message, n_msgs)
+	defer {
+		for m in live.messages do delete(m.text)
+		delete(live.messages)
+	}
+	for i in 0 ..< n_msgs {
+		live.messages[i] = Store_Message{
+			from_user = (i % 2 == 0),
+			text      = fmt.aprintf("Turn %d: checking the table parser output and the Parser state machine for edge cases.", i),
+		}
+	}
+
+	g_find.open, g_find.kind, g_find.cur = true, .Chat, -1
+	g_find.id_len = copy(g_find.id_buf[:], live.id)
+	g_find.field.ext = g_find.store[:]
+	_ = field_append_text(&g_find.field, "parser", false)
+
+	wi := new(Words_Interact)
+	defer free(wi)
+	quads := make([]Quad, 32768)
+	defer delete(quads)
+	th := theme_dark()
+	vp := Rect{0, 0, 1000, 760}
+	scroll := Scroll_Area{offset = 195000, content_h = 200000}
+	saved_zoom := g_app.ui_zoom
+	g_app.ui_zoom = 1.0
+	defer g_app.ui_zoom = saved_zoom
+	app := &g_app
+
+	// Prebuild realistic full-line runs (25 visible messages x 8 wrapped lines = 200 distinct runs, 50 matches/frame).
+	n_vis :: 25
+	lines_per_msg :: 8
+	vis_lines := make([]string, n_vis * lines_per_msg)
+	vis_widths := make([]f32, n_vis * lines_per_msg)
+	defer {
+		for s in vis_lines do delete(s)
+		delete(vis_lines)
+		delete(vis_widths)
+	}
+	for vi in 0 ..< n_vis {
+		mi := 1950 + vi
+		for li in 0 ..< lines_per_msg {
+			idx := vi * lines_per_msg + li
+			if li % 4 == 1 {
+				vis_lines[idx] = fmt.aprintf("Turn %d.%d: verify the table parser state and Parser fallback path for edge case %d", mi, li, idx)
+			} else {
+				vis_lines[idx] = fmt.aprintf("Turn %d.%d: layout caches the measured column widths and skips unchanged segments cleanly (%d)", mi, li, idx)
+			}
+			vis_widths[idx] = measure_text(vis_lines[idx], 13.0, .Regular)
+		}
+	}
+
+	populate_chat_frame :: proc(app: ^App_State, live: ^Store_Thread, wi: ^Words_Interact, vp: Rect, scroll: ^Scroll_Area, vis_lines: []string, vis_widths: []f32) {
+		words_interact_reset(wi, scroll.offset, vp)
+		_ = chat_find_chat_begin(app, live)
+		// Sparse msg_y across 2,000 messages (every 20th historical anchor + 25 visible messages)
+		for mi := 0; mi < 1950; mi += 20 {
+			chat_find_note_msg(mi, f32(mi) * 100.0)
+		}
+		for vi in 0 ..< n_vis {
+			mi := 1950 + vi
+			y_doc := f32(mi) * 100.0
+			chat_find_note_msg(mi, y_doc)
+			run_lo, seg_lo := wi.run_count, wi.seg_count
+			for li in 0 ..< lines_per_msg {
+				idx := vi * lines_per_msg + li
+				ly := y_doc + f32(li) * 20.0
+				wi.runs[wi.run_count] = Words_Text_Run{
+					r       = Rect{24, ly - scroll.offset, vis_widths[idx], 20},
+					y_doc   = ly,
+					text    = vis_lines[idx],
+					size_pt = 13.0,
+					style   = .Regular,
+					vis_x0  = 0,
+					vis_x1  = 1000,
+				}
+				wi.run_count += 1
+			}
+			chat_find_note_runs(mi, wi, run_lo, seg_lo)
+		}
+	}
+
+	// Warmup 1 frame (builds find_chat_sync plain texts)
+	{
+		populate_chat_frame(app, &live, wi, vp, &scroll, vis_lines, vis_widths)
+		dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads)), clip = vp}
+		_, _, _ = chat_find_chat_end(&dl, app, &live, wi, vp, &scroll, &th)
+		g_find.reveal = 0
+		free_all(context.temp_allocator)
+	}
+
+	n_frames :: 120
+	frame_ms: [n_frames]f64
+	t_chat_total := time.now()
+	for fi in 0 ..< n_frames {
+		scroll.offset = 195000 + f32(fi % 16) * 2.0
+		populate_chat_frame(app, &live, wi, vp, &scroll, vis_lines, vis_widths)
+		dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads)), clip = vp}
+		t0 := time.now()
+		_, _, _ = chat_find_chat_end(&dl, app, &live, wi, vp, &scroll, &th)
+		frame_ms[fi] = time.duration_milliseconds(time.since(t0))
+		free_all(context.temp_allocator)
+	}
+	chat_120_ms := time.duration_milliseconds(time.since(t_chat_total))
+	slice.sort(frame_ms[:])
+	chat_end_p50 := frame_ms[n_frames / 2]
+	chat_end_p95 := frame_ms[(n_frames * 95) / 100]
+	chat_find_close(nil)
+
+	// 2. find_term_scan & incremental find_term_sync on a 10,000-row x 120-col terminal
+	ts := term_session_create(120, 40)
+	defer term_session_destroy(ts)
+	n_sb :: 10000
+	reserve(&ts.sb_lines, n_sb + 32)
+	make_term_row :: proc(row_idx: int) -> [dynamic]Term_Cell {
+		cells := make([dynamic]Term_Cell, 120)
+		s: string
+		if row_idx % 25 == 7 {
+			s = fmt.tprintf("[%05d] WARN worker_pool: replaying table Parser state after cache flush (elapsed=12.4ms, ok=true)                ", row_idx)
+		} else {
+			s = fmt.tprintf("[%05d] INFO http_server: handled GET /api/v1/sessions/status 200 OK bytes=4096 latency=1.2ms worker=04                  ", row_idx)
+		}
+		for i in 0 ..< 120 {
+			ch: rune = i < len(s) ? rune(s[i]) : ' '
+			cells[i] = Term_Cell{ch = ch}
+		}
+		return cells
+	}
+	for r in 0 ..< n_sb {
+		append(&ts.sb_lines, make_term_row(r))
+		if r % 256 == 0 do free_all(context.temp_allocator)
+	}
+	free_all(context.temp_allocator)
+
+	// Full find_term_scan (20 iterations)
+	qr_dyn := make([dynamic]rune)
+	defer delete(qr_dyn)
+	find_fold_query("parser", &qr_dyn)
+	tmatches := make([dynamic]Find_Term_Match, 0, 512)
+	defer delete(tmatches)
+	find_term_scan(ts, qr_dyn[:], &tmatches) // warmup
+	testing.expect_value(t, len(tmatches), 400)
+
+	n_t :: 20
+	scan_ms: [n_t]f64
+	for i in 0 ..< n_t {
+		t0 := time.now()
+		find_term_scan(ts, qr_dyn[:], &tmatches)
+		scan_ms[i] = time.duration_milliseconds(time.since(t0))
+		free_all(context.temp_allocator)
+	}
+	slice.sort(scan_ms[:])
+	term_scan_p50 := scan_ms[n_t / 2]
+
+	// Incremental find_term_sync (chat_find_term_on after 10 new scrollback lines appended, 20 iterations)
+	g_find = {}
+	g_find.open, g_find.kind, g_find.term, g_find.cur = true, .Term, ts, -1
+	g_find.field.ext = g_find.store[:]
+	_ = field_append_text(&g_find.field, "parser", false)
+	g_app.elapsed_sec = 10.0
+	_ = chat_find_term_on(ts) // initial full scan
+
+	inc_ms: [n_t]f64
+	for i in 0 ..< n_t {
+		append(&ts.sb_lines, make_term_row(n_sb + i))
+		ts.content_seq += 1
+		g_app.elapsed_sec += 1.0
+		t0 := time.now()
+		_ = chat_find_term_on(ts)
+		inc_ms[i] = time.duration_milliseconds(time.since(t0))
+		free_all(context.temp_allocator)
+	}
+	slice.sort(inc_ms[:])
+	term_inc_p50 := inc_ms[n_t / 2]
+	chat_find_close(nil)
+
+	fmt.printf("BENCH_FIND_JSON: {{\"chat_end_p50_ms\":%.4f,\"chat_end_p95_ms\":%.4f,\"chat_120_total_ms\":%.3f,\"term_scan_p50_ms\":%.4f,\"term_inc_sync_p50_ms\":%.4f}}\n",
+		chat_end_p50, chat_end_p95, chat_120_ms, term_scan_p50, term_inc_p50)
 }

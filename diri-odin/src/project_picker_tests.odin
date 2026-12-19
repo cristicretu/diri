@@ -150,6 +150,8 @@ test_project_picker_filter :: proc(t: ^testing.T) {
 		for r in g_folders.recents do delete(r)
 		delete(g_folders.recents)
 		g_folders = saved_folders
+		delete(g_pp.cands)
+		delete(g_pp.matched)
 		g_pp = {}
 		g_mark_pattern = saved_pattern
 		g_app.beh = {}
@@ -330,5 +332,166 @@ test_project_picker_filter :: proc(t: ^testing.T) {
 		pt_settle(50)
 		pt_shot(dark ? "settings-dark" : "settings-light")
 		pt_frame(pt_key(.Escape))
+	}
+}
+
+@(test)
+test_project_picker_narrowing_parity :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+
+	saved_folders := g_folders
+	saved_pp := g_pp
+	g_folders = {}
+	g_pp = {}
+	defer {
+		folder_index_destroy(&g_folders.index)
+		for r in g_folders.recents do delete(r)
+		delete(g_folders.recents)
+		g_folders = saved_folders
+		delete(g_pp.cands)
+		delete(g_pp.matched)
+		g_pp = saved_pp
+	}
+
+	home := fmt.aprintf("%s/../build/test-homes/pp-narrow-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(home)
+	defer { wl_remove_tree(home); delete(home) }
+
+	rec_ok := fmt.aprintf("%s/recent-live", home)
+	defer delete(rec_ok)
+	_ = os.make_directory_all(rec_ok)
+	rec_dead := fmt.aprintf("%s/recent-gone", home)
+	defer delete(rec_dead)
+
+	g_folders.load_tried = true
+	g_folders.recents_ready = true
+	g_folders.home = home
+	g_folders.gen = 1
+	g_folders.index.root = strings.clone(home)
+	g_folders.index.built_unix = diri_now_unix()
+	folder_index_add(&g_folders.index, home, 0, FOLDER_REPO_NONE, 0)
+
+	// Populate a synthetic multi-depth folder tree with git repos and similar prefixes.
+	roots := [?]string{"work", "personal", "archive", "sandbox", "tools"}
+	subs := [?]string{"api", "app", "service", "gateway", "client", "worker", "docs", "scripts", "infra", "core"}
+	for r in roots {
+		rp := fmt.tprintf("%s/%s", home, r)
+		folder_index_add(&g_folders.index, rp, 1, FOLDER_REPO_NONE, 0)
+		for s, si in subs {
+			sp := fmt.tprintf("%s/%s/%s", home, r, s)
+			flags := u8(FOLDER_FLAG_GIT) if si % 2 == 0 else 0
+			folder_index_add(&g_folders.index, sp, 2, FOLDER_REPO_NONE, flags)
+			for k in 0 ..< 12 {
+				lp := fmt.tprintf("%s/%s/%s/mod-%02d-src", home, r, s, k)
+				folder_index_add(&g_folders.index, lp, 3, FOLDER_REPO_NONE, 0)
+			}
+		}
+	}
+	append(&g_folders.recents, strings.clone(rec_ok))
+	append(&g_folders.recents, strings.clone(rec_dead))
+
+	app := new(App_State)
+	defer free(app)
+	app.locale = .EN
+	app.group_count = 2
+	app.groups[0].name_len = copy(app.groups[0].name_buf[:], "api-main")
+	app.groups[0].path_len = copy(app.groups[0].path_buf[:], fmt.tprintf("%s/work/api", home))
+	app.groups[1].name_len = copy(app.groups[1].name_buf[:], "gateway")
+	app.groups[1].path_len = copy(app.groups[1].path_buf[:], fmt.tprintf("%s/work/gateway", home))
+
+	pp_open(app, Rect{40, 40, 140, 28}, 1200, 800)
+
+	Row_Snap :: struct {
+		kind:  Project_Target_Kind,
+		label: string,
+		path:  string,
+		hl_n:  int,
+	}
+	snapshot_rows :: proc(alloc: runtime.Allocator) -> []Row_Snap {
+		out := make([]Row_Snap, g_pp.row_count, alloc)
+		for i in 0 ..< g_pp.row_count {
+			r := g_pp.rows[i]
+			out[i] = Row_Snap{
+				kind  = pp_row_kind(r),
+				label = strings.clone(pp_row_label(r), alloc),
+				path  = strings.clone(pp_row_path(r), alloc),
+				hl_n  = r.hl.n,
+			}
+		}
+		return out
+	}
+
+	// Sequence exercises prefix typing, multi-token narrowing, backspace, clearing, middle edits, and gen bumps.
+	Step :: struct {
+		q:        string,
+		bump_gen: bool,
+	}
+	steps := [?]Step{
+		{"a", false},
+		{"ap", false},
+		{"api", false},
+		{"api ", false},
+		{"api m", false},
+		{"api mod", false},
+		{"api mod0", false},
+		{"api mod", false}, // backspace
+		{"api", false},     // backspace
+		{"a", false},       // backspace
+		{"", false},        // clear
+		{"r", false},
+		{"rec", false},
+		{"recent", false},  // checks cached os.is_dir(recents): recent-live kept, recent-gone filtered
+		{"work", true},     // index gen bump invalidates narrowing & recents cache
+		{"work s", false},
+		{"work sr", false},
+		{"xwork sr", false}, // non-prefix edit
+	}
+
+	for st, si in steps {
+		field_clear(&g_pp.field)
+		if len(st.q) > 0 do _ = field_handle_event(&g_pp.field, pt_text(st.q))
+		if st.bump_gen {
+			g_folders.gen += 1
+			extra := fmt.tprintf("%s/work/src-late", home)
+			folder_index_add(&g_folders.index, extra, 2, FOLDER_REPO_NONE, FOLDER_FLAG_GIT)
+		}
+		pp_sync(app)
+		narrowed := snapshot_rows(context.temp_allocator)
+
+		// Compare against a fresh full unnarrowed build on the exact same state.
+		saved_cache_valid := g_pp.cache_valid
+		saved_cache_gen := g_pp.cache_gen
+		saved_matched := make([]u32, len(g_pp.matched), context.temp_allocator)
+		copy(saved_matched, g_pp.matched[:])
+
+		g_pp.cache_valid = false
+		g_pp.key = 0
+		pp_sync(app)
+		full := snapshot_rows(context.temp_allocator)
+
+		testing.expectf(t, len(narrowed) == len(full), "step %d (%q): row count %d != %d", si, st.q, len(narrowed), len(full))
+		for i in 0 ..< min(len(narrowed), len(full)) {
+			testing.expectf(t, narrowed[i].kind == full[i].kind && narrowed[i].label == full[i].label && narrowed[i].path == full[i].path && narrowed[i].hl_n == full[i].hl_n,
+				"step %d (%q) row %d: narrowed=%v full=%v", si, st.q, i, narrowed[i], full[i])
+		}
+		if st.q == "recent" {
+			has_live, has_dead := false, false
+			for r in narrowed {
+				if r.path == rec_ok do has_live = true
+				if r.path == rec_dead do has_dead = true
+			}
+			testing.expect(t, has_live, "existing recent folder offered")
+			testing.expect(t, !has_dead, "deleted recent folder excluded")
+		}
+
+		// Restore narrowed cache state so the next step tests chained narrowing.
+		g_pp.cache_valid = saved_cache_valid
+		g_pp.cache_gen = saved_cache_gen
+		clear(&g_pp.matched)
+		append(&g_pp.matched, ..saved_matched)
 	}
 }
