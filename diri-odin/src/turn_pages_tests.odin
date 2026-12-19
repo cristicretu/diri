@@ -1,0 +1,741 @@
+package diri
+
+import "base:runtime"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:slice"
+import "core:strings"
+import "core:sync"
+import "core:testing"
+
+@(test)
+test_turn_pages_words :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	v, r := tp_describe("Run the export tests and check lint", true)
+	testing.expect_value(t, v, "Running")
+	testing.expect_value(t, r, "the export tests and checking lint")
+	v, r = tp_describe("Run the export tests", false)
+	testing.expect_value(t, v, "Ran")
+	v, r = tp_describe("pnpm test --filter api", true)
+	testing.expect(t, v == "" && r == "pnpm test --filter api", "a command stays as it is")
+
+	Case :: struct {tail, want: string, bad: bool}
+	for c in ([]Case{
+		{" Test Files  6 passed (6)\n      Tests  42 passed (42)\n   Duration  9.7s", "42 passed", false},
+		{"Tests:       1 failed, 41 passed, 42 total\nTime: 3 s", "1 of 42 failed", true},
+		{"test result: ok. 12 passed; 0 failed; 0 ignored", "12 passed", false},
+		{"====== 3 failed, 9 passed in 0.12s ======", "3 of 12 failed", true},
+		{"Done in 4s", "", false},
+		{"the build passed", "", false},
+	}) {
+		got, bad := tp_test_result(c.tail)
+		testing.expectf(t, got == c.want && bad == c.bad, "%q: %q %v", c.tail, got, bad)
+	}
+	testing.expect_value(t, tp_strip_line_no("    12→const a = 1"), "const a = 1")
+	testing.expect_value(t, tp_strip_line_no("2024 was a year"), "2024 was a year")
+}
+
+@(private = "file")
+tt_thread :: proc() -> ^Store_Thread {
+	return &g_app.client.state.threads[store_find_thread(&g_app.client.state, "s-a")]
+}
+
+@(private = "file")
+tt_changed :: proc() {
+	g_app.client.dirty_version += 1
+	sync_app_from_daemon(&g_app)
+}
+
+@(private = "file")
+tt_step :: proc(label: string, kind: Step_Kind, status: Step_Status, d: Tool_Detail, ago_ms: i64 = 0) -> int {
+	th := tt_thread()
+	mi := len(th.messages) - 1
+	m := &th.messages[mi]
+	si := len(m.steps)
+	meta := Step_Meta{kind = kind, status = status, add = d.add, del = d.del}
+	_ = msg_step_append(m, label, meta)
+	dd := d
+	dd.msg_idx, dd.step_idx, dd.kind, dd.status = mi, si, kind, status
+	dd.started_ms = live_now_ms() - ago_ms
+	tool_detail_upsert(th.id, dd)
+	tt_changed()
+	return si
+}
+
+@(private = "file")
+tt_end :: proc(si: int, status: Step_Status, out: string, dur: i64 = 0) {
+	th := tt_thread()
+	mi := len(th.messages) - 1
+	m := &th.messages[mi]
+	meta := m.step_meta[si]
+	meta.status = status
+	msg_step_meta_set(m, si, meta)
+	tool_detail_upsert(th.id, {msg_idx = mi, step_idx = si, status = status, output = out, duration_ms = dur, exit_code = status == .Failed ? 1 : 0, has_exit = true})
+	tt_changed()
+}
+
+@(private = "file")
+tt_begin :: proc(prompt: string) {
+	th := tt_thread()
+	append(&th.messages, Store_Message{from_user = true, text = strings.clone(prompt), model_id = strings.clone("claude-opus-5-5"), started_at = diri_now_unix()})
+	th.running = true
+	tt_changed()
+}
+
+@(private = "file")
+tt_reply :: proc(ago: i64 = 0) {
+	th := tt_thread()
+	append(&th.messages, Store_Message{model_id = strings.clone("claude-opus-5-5"), started_at = diri_now_unix() - ago})
+	tt_changed()
+}
+
+@(private = "file")
+tt_say :: proc(s: string) {
+	th := tt_thread()
+	store_message_append_text(&th.messages[len(th.messages) - 1], s)
+	tt_changed()
+}
+
+@(private = "file")
+tt_finish :: proc(secs: int) {
+	th := tt_thread()
+	th.messages[len(th.messages) - 1].worked_secs = secs
+	th.running = false
+	tt_changed()
+}
+
+// Where the first word of the last reply is drawn.
+@(private = "file")
+tt_text_at :: proc(word: string) -> [2]f32 {
+	wi := &g_app.words_wi
+	#reverse for &r in wi.runs[:wi.run_count] do if strings.has_prefix(r.text, word) do return {r.r.x, r.r.y}
+	return {}
+}
+
+@(private = "file")
+tt_move :: proc(x, y: f32) {sc_frame(Event{kind = .Mouse_Move, x = x, y = y})}
+
+@(private = "file")
+tt_click :: proc(x, y: f32) {
+	tt_move(x, y)
+	sc_frame(Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)})
+	sc_frame(Event{kind = .Mouse_Up, x = x, y = y})
+}
+
+@(private = "file")
+TT_FILE :: `     1→import { query } from './db'
+     2→
+     3→const SIZE = 500
+     4→
+     5→export async function exportRows(rows: Row[], opts: Options) {
+     6→  const columns = opts.columns ?? defaultColumns(rows)
+     7→  const out: string[] = []
+     8→  for (const row of rows) {
+     9→    out.push(columns.map((c) => cell(row[c.key])).join(','))
+    10→  }
+    11→  return out.join('\n')
+    12→}
+    13→
+    14→// Everything below runs once per file.
+    15→export function header(columns: Column[]) {
+    16→  return columns.map((c) => c.title).join(',')
+    17→}
+    18→
+    19→export function fileName(opts: Options) {
+    20→  return opts.name + '.csv'
+    21→}
+`
+
+// A whole turn through the real app_frame (headless Metal): each step is a page in one place, a page
+// brought to the front stays there, and nothing moves when the answer takes the pages' place.
+// DIRI_PAGES_PNG=<dir> also writes the frames.
+@(test)
+test_turn_pages_frames :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/turn-pages-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	png, has_png := os.lookup_env("DIRI_PAGES_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer if has_png do delete(png)
+	os.set_env("HOME", home)
+	diri_os_wake_owner_only(true)
+	defer {
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(g_app.ui_view.entries)
+		g_app.ui_view = {}
+		g_app.beh.overlay_count = 0
+		composer_blur_frame_begin()
+		g_app.dark_mode = true
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	acp_test_pin_none()
+	defer acp_test_unlock_dirs()
+	if !sc_reset(t, home) do return
+	g_frame_now = diri_os_frame_time()
+	g_frame_test_dt = 1.0 / 60
+	g_marks_still, g_marks_still_fixed = false, true
+	defer {
+		g_marks_still_fixed = false
+		g_frame_test_dt = 0
+		g_app.clock_start_s = diri_os_media_time() - g_app.elapsed_sec
+	}
+	light, _ := os.lookup_env("DIRI_PAGES_LIGHT", context.temp_allocator)
+	if len(light) > 0 do g_app.dark_mode = false
+
+	tt_begin("Exports over 10,000 rows time out for two customers. Find out why and fix it.")
+	sc_settle()
+	th := tt_thread()
+	testing.expect(t, turn_pages_on(th, len(th.messages)), "a page stands where the reply will be")
+	sc_shot("01-thinking")
+
+	tt_reply(4)
+	sc_settle(3)
+	r1 := tt_step("Read src/export.ts", .Read, .Running, {tool_name = "Read", file_path = "/w/src/export.ts"})
+	tt_end(r1, .Done, TT_FILE, 40)
+	r2 := tt_step("Read src/batch.ts", .Read, .Running, {tool_name = "Read", file_path = "/w/src/batch.ts"})
+	tt_end(r2, .Done, TT_FILE, 40)
+	sc_settle(50)
+	sc_shot("02-reading")
+
+	c0 := tt_step("Run the export tests", .Command, .Running, {tool_name = "Bash", command = "pnpm vitest run test/export.test.ts"}, 14_000)
+	tt_end(c0, .Failed, " RUN  v3.1.2\n\n x exports 50,000 rows in time\n\n Tests  1 failed, 41 passed (42)", 14_000)
+	say := tt_step("The rows are sorted again for every batch, so the time grows with the square of the row count.", .Narration, .Done, {tool_name = "Narration", output = "The rows are sorted again for every batch."})
+	_ = say
+	e := tt_step("Edited src/batch.ts", .Edit, .Running, {tool_name = "Edit", file_path = "/w/src/batch.ts", old_text = "export async function batchOf(rows) {\n  const sorted = sortRows(rows, opts.by)\n  return sorted\n}", new_text = "export async function batchOf(rows) {\n  if (!opts.sorted) rows = sortR"})
+	sc_settle(20)
+	sc_shot("03-writing")
+	tool_detail_upsert("s-a", {msg_idx = len(th.messages) - 1, step_idx = e, new_text = "export async function batchOf(rows) {\n  if (!opts.sorted) rows = sortRows(rows, opts.by)\n  return rows\n}", add = 2, del = 2, status = .Done})
+	tt_end(e, .Done, "ok", 900)
+
+	long := tt_step("Time the export with 50,000 rows", .Command, .Running, {tool_name = "Bash", command = "node scripts/time-export.mjs --rows 50000"}, 23_000)
+	two := tt_step("Run the whole suite", .Command, .Running, {tool_name = "Bash", command = "pnpm vitest run"}, 9_000)
+	sc_settle(30)
+	sc_shot("04-two-at-once")
+
+	// Over the edges the pages slide apart; a click brings one forward and it stays.
+	pr := turn_pages_test_pile()
+	// Rushing up across the edges leaves them closed; resting there opens them, and a slip off keeps them open.
+	for k in 0 ..< 14 { // 840 points a second
+		tt_move(pr.x + 200, pr.y + pr.h + 60 - f32(k) * 14)
+		testing.expectf(t, abs(turn_pages_test_pile().h - pr.h) < 0.5, "crossing the edges moved the pile: %.1f -> %.1f", pr.h, turn_pages_test_pile().h)
+	}
+	for _ in 0 ..< 20 {
+		sc_settle(1)
+		testing.expect(t, abs(turn_pages_test_pile().h - pr.h) < 0.5, "and nothing opens afterwards")
+	}
+	tt_move(pr.x + 200, pr.y + TP_PAGE_H + 6)
+	sc_settle(30)
+	open_h := turn_pages_test_pile().h
+	testing.expectf(t, open_h > pr.h + 40, "resting on the edges opens them: %.1f -> %.1f", pr.h, open_h)
+	tt_move(pr.x + 200, pr.y + 40)
+	sc_settle(3)
+	tt_move(pr.x + 200, pr.y + TP_PAGE_H + 6)
+	sc_settle(12)
+	testing.expect(t, abs(turn_pages_test_pile().h - open_h) < 0.5, "slipping off for an instant keeps them open")
+	sc_shot("05-spread")
+	pr = turn_pages_test_pile()
+	tool_detail_upsert("s-b", {msg_idx = 0, step_idx = 0, output = "another agent at work", status = .Running})
+	sc_frame()
+	testing.expect(t, !turn_pages_moving(), "what another chat does moves nothing here")
+	key0 := turn_pages_test_front()
+	tt_click(pr.x + 200, pr.y + TP_PAGE_H + 4.5 * TP_FOOT_H)
+	tt_move(40, 300)
+	sc_settle(40)
+	key1 := turn_pages_test_front()
+	testing.expectf(t, key1 != key0, "the page clicked is in front (%d, %d)", key0, key1)
+	sc_shot("06-pinned")
+	sc_key(.Escape)
+	sc_settle(20)
+	testing.expect(t, turn_pages_test_front() == key0, "Esc goes back to the live page")
+
+	tt_end(two, .Done, " Test Files  6 passed (6)\n      Tests  42 passed (42)\n   Duration  9.74s", 9_000)
+	tt_end(long, .Done, "50000 rows in 6.1 s", 24_000)
+	tt_say("The export no longer times out: 50,000 rows take 6.1 s.")
+	sc_settle(60)
+	sc_shot("07-answer-starts")
+	tt_say("\n\nEvery batch sorted all the rows again. Now `exportRows` sorts them once and each batch takes its slice, in `batch.ts`.\n\nAll 42 tests pass.")
+	sc_settle(90)
+	sc_shot("08-answer")
+	at0 := tt_text_at("longer")
+	testing.expect(t, at0.y > 0, "the answer is on screen")
+	tt_finish(102)
+	for i in 0 ..< 40 {
+		sc_frame()
+		if i == 5 do sc_shot("09-finishing")
+		at := tt_text_at("longer")
+		testing.expectf(t, abs(at.x - at0.x) < 0.01 && abs(at.y - at0.y) < 0.6, "frame %d: the answer moved from %v to %v", i, at0, at)
+		if testing.failed(t) do break
+	}
+	testing.expect(t, !turn_pages_moving(), "at rest once the turn is over")
+	sc_shot("10-done")
+
+	// Under the answer on hover: Copy and the time. Everything else is in the right-click menu.
+	tt_move(at0.x + 4, at0.y + 9)
+	sc_settle(40)
+	sc_shot("23-hover-row")
+	if testing.expect_value(t, g_msg_act.hit_count, 2) {
+		testing.expect_value(t, g_msg_act.hits[0].act, Msg_Action.Copy)
+		testing.expect_value(t, g_msg_act.hits[1].act, Msg_Action.Time)
+		tr := g_msg_act.hits[1].r
+		acts: [8]Msg_Action
+		n := msg_actions_ctx_entries(&g_app, g_msg_act.hits[0].mi, &acts)
+		for want in ([?]Msg_Action{.Copy, .Retry, .Fork, .Reply, .Read_Aloud}) {
+			testing.expectf(t, slice.contains(acts[:n], want), "%v is in the right-click menu", want)
+		}
+		tt_move(tr.x + 10, tr.y + 12)
+		sc_settle(60)
+		sc_shot("24-hover-time")
+	}
+	tt_move(40, 300)
+	sc_settle(40)
+
+	// The answer's numbers and files have a page behind them.
+	p42 := tt_text_at("42")
+	tt_move(p42.x + 8, p42.y + 9)
+	sc_settle(40)
+	sc_shot("11-proof")
+	testing.expect(t, turn_pages_test_proof() > 0, "42 shows the run it came from")
+	tt_move(40, 300)
+	sc_settle(40)
+
+	sc_key(.Left)
+	sc_settle(30)
+	sc_shot("12-leaf")
+	testing.expect(t, turn_pages_test_front() >= 0, "← turns to the page before")
+	sc_key(.Escape)
+	sc_settle(30)
+	testing.expect(t, tt_text_at("longer") == at0 || abs(tt_text_at("longer").y - at0.y) < 0.6, "and the answer is back where it was")
+
+	// Stopped: the pages stay.
+	tt_begin("Push it")
+	tt_reply(20)
+	_ = tt_step("Push the branch", .Command, .Running, {tool_name = "Bash", command = "git push -u origin faster-exports"}, 12_000)
+	sc_settle(40)
+	th = tt_thread()
+	append(&th.tool_approvals, Tool_Approval{id = strings.clone("ap-1"), tool = strings.clone("Bash"), title = strings.clone("Run a command"), detail = strings.clone("git push -u origin faster-exports"), preview = strings.clone("git push -u origin faster-exports"), rule_label = strings.clone("git push")})
+	tt_changed()
+	for i in 0 ..< 40 {
+		sc_frame()
+		if i == 9 || i == 15 do sc_shot(fmt.tprintf("13-to-card-%d", i))
+	}
+	sc_shot("14-waiting")
+	clear(&th.tool_approvals)
+	tt_changed()
+	for i in 0 ..< 40 {
+		sc_frame()
+		if i == 10 do sc_shot("15-from-card")
+	}
+	turn_retry_ingest("s-a", live_now_ms() + 9000)
+	sc_settle(30)
+	sc_shot("16-lost")
+	turn_retry_over()
+	store_message_append_text(&th.messages[len(th.messages) - 1], TURN_STOPPED_TEXT)
+	tt_finish(22)
+	sc_settle(40)
+	sc_shot("17-stopped")
+	testing.expect(t, turn_pages_on(th, len(th.messages) - 1), "a stopped turn keeps its pages")
+
+	// The same in a chat long enough to scroll: the end is in view and the words still don't move.
+	tt_begin("And the changelog?")
+	tt_reply(5)
+	_ = tt_step("Read CHANGELOG.md", .Read, .Done, {tool_name = "Read", file_path = "/w/CHANGELOG.md", output = TT_FILE})
+	for k in 0 ..< 9 {
+		tt_say(k == 0 ? "Zebra starts here and goes on for a while, so that the chat is longer than the window." : "\n\nAnother paragraph that takes a line or two of the answer, because long answers are where the view follows the end.")
+		sc_settle(20)
+	}
+	sc_settle(60)
+	was := tt_text_at("Zebra")
+	testing.expect(t, was.y != 0 && g_app.chat_scroll.offset > 1, "the chat scrolls")
+	tt_finish(9)
+	for i in 0 ..< 40 {
+		sc_frame()
+		at := tt_text_at("Zebra")
+		testing.expectf(t, abs(at.y - was.y) < 0.6, "long chat, frame %d: moved from %v to %v", i, was, at)
+		if testing.failed(t) do break
+	}
+	// What the person answered is a page of its own, and nothing is left under the reply.
+	tt_begin("Handle the large files too")
+	tt_reply(30)
+	_ = tt_step("Read src/export.ts", .Read, .Done, {tool_name = "Read", file_path = "/w/src/export.ts", output = TT_FILE})
+	q := tt_step("Using AskUserQuestion", .Other, .Running, {tool_name = "AskUserQuestion"})
+	tt_end(q, .Done, "Answered")
+	no := tt_step("Push the branch", .Command, .Running, {tool_name = "Bash", command = "git push -u origin faster-exports"})
+	th = tt_thread()
+	am := &th.messages[len(th.messages) - 1]
+	append(&am.asked, Message_Ask_Answer{header = strings.clone("Run git status"), answer = strings.clone("Allowed"), approval = true})
+	append(&am.asked, Message_Ask_Answer{header = strings.clone("Large files"), question = strings.clone("What should a file over 500,000 rows do?"), answer = strings.clone("Split it"), step = q + 1})
+	append(&am.asked, Message_Ask_Answer{header = strings.clone("Run git push"), answer = strings.clone("Denied: not yet"), denied = true, approval = true})
+	tt_end(no, .Denied, "Denied: not yet")
+	sc_settle(60)
+	sc_shot("19-denied")
+	testing.expect_value(t, ask_answered_rows(nil, am, 0, 0, 400, nil, .EN, true), f32(0)) // the pages say it
+	testing.expect(t, ask_answered_rows(nil, am, 0, 0, 400, nil, .EN, false) == 2 * ASK_ROW_H + 8, "a split shows the answer and the refusal, not what was allowed")
+	testing.expect_value(t, ask_label_steps(am, am.steps[:], nil, .EN)[q], "You answered Split it")
+	testing.expect_value(t, ask_label_steps(am, am.steps[:], nil, .EN)[no], "Didn't push the branch")
+	sc_key(.Left)
+	sc_settle(30)
+	sc_shot("20-answered")
+	testing.expect_value(t, turn_pages_test_front(), q)
+	sc_key(.Escape)
+	tt_say("Files over 500,000 rows are split now. I left the push to you.")
+	sc_settle(40)
+	tt_finish(31)
+	sc_settle(40)
+	sc_shot("21-answered-done")
+	th = tt_thread()
+	am = &th.messages[len(th.messages) - 1]
+	am.steps_expanded, am.steps_user_toggled = true, true
+	chat_height_ui_rev_bump()
+	tt_changed()
+	sc_settle(40)
+	sc_shot("22-answered-open")
+
+	sc_shot("18-long-done")
+}
+
+// In a long chat the pages are the last thing above the composer, with no room under them.
+@(test)
+test_turn_pages_edges_at_the_end :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/turn-pages-end-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	png, has_png := os.lookup_env("DIRI_PAGES_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer if has_png do delete(png)
+	os.set_env("HOME", home)
+	diri_os_wake_owner_only(true)
+	defer {
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(g_app.ui_view.entries)
+		g_app.ui_view = {}
+		g_app.beh.overlay_count = 0
+		composer_blur_frame_begin()
+		g_app.dark_mode = true
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	acp_test_pin_none()
+	defer acp_test_unlock_dirs()
+	if !sc_reset(t, home) do return
+	g_frame_now = diri_os_frame_time()
+	g_frame_test_dt = 1.0 / 60
+	g_marks_still, g_marks_still_fixed = false, true
+	defer {
+		g_marks_still_fixed = false
+		g_frame_test_dt = 0
+		g_app.clock_start_s = diri_os_media_time() - g_app.elapsed_sec
+	}
+	light, _ := os.lookup_env("DIRI_PAGES_LIGHT", context.temp_allocator)
+	if len(light) > 0 do g_app.dark_mode = false
+
+	for _ in 0 ..< 4 {
+		tt_begin("Try the export again")
+		tt_reply()
+		tt_say("Exports of 50,000 rows now take 1.9 s instead of 31.4 s, so neither customer should time out.\n\nEvery batch was sorting all the rows again. `exportRows` now sorts them once, and `batch.ts` only takes its slice.\n\nAll 42 tests pass.")
+		tt_finish(61)
+		sc_settle(30)
+	}
+	tt_begin("And once more")
+	sc_settle(20)
+	tt_reply(31)
+	r := tt_step("Read src/export.ts", .Read, .Running, {tool_name = "Read", file_path = "/w/src/export.ts"})
+	tt_end(r, .Done, TT_FILE, 40)
+	for name in ([?]string{"Find sortRows", "Time the export with 50,000 rows", "Check the branch"}) {
+		k := tt_step(name, .Command, .Running, {tool_name = "Bash", command = "node scripts/time-export.mjs"})
+		tt_end(k, .Done, "50000 rows in 31.4 s", 1600)
+	}
+	e := tt_step("Edited src/batch.ts", .Edit, .Running, {tool_name = "Edit", file_path = "/w/src/batch.ts", new_text = ""})
+	_ = e
+	sc_settle(60)
+	sc_shot("30-end")
+	// They open the same way after a click in the chat (it leaves an empty selection behind), and when
+	// the person has scrolled up a little, where the composer would cover what opens.
+	pr := turn_pages_test_pile()
+	comp := pr.y + pr.h + 30
+	for how, k in ([?]string{"at rest", "after a click", "scrolled up a little"}) {
+		tt_move(pr.x + 200, pr.y - 60)
+		sc_settle(40)
+		if k == 1 {
+			tt_click(pr.x + 200, pr.y - 60)
+			sc_text("a") // typing goes to the composer and leaves the empty selection where it was
+			testing.expect_value(t, g_app.beh.focused_id, ID_COMPOSER_INPUT)
+			testing.expect(t, g_app.words_sel.active, "the case this is about")
+			sc_key(.Backspace)
+		}
+		if k == 2 {
+			sc_frame(Event{kind = .Scroll, x = pr.x + 200, y = pr.y - 60, dy = 24})
+			sc_settle(40)
+		}
+		was := turn_pages_test_pile()
+		y := was.y + TP_PAGE_H + 12
+		tt_move(pr.x + 200, y)
+		sc_settle(60)
+		tt_move(pr.x + 201, y)
+		sc_settle(40)
+		now := turn_pages_test_pile()
+		testing.expectf(t, now.h > was.h + 40, "%s: resting on the edges opens them: %.1f -> %.1f", how, was.h, now.h)
+		testing.expectf(t, now.y + now.h <= comp, "%s: all of it above the composer: %.1f, %.1f", how, now.y + now.h, comp)
+		sc_shot(fmt.tprintf("31-end-%d", k))
+	}
+}
+
+// A turn stopped before it wrote anything says so in its line. The "(Stopped)" kept in its record is never
+// shown or copied: in the chat, in a split, or under a later message.
+@(test)
+test_stopped_reply_has_no_marker :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/stopped-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	png, has_png := os.lookup_env("DIRI_PAGES_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer if has_png do delete(png)
+	os.set_env("HOME", home)
+	diri_os_wake_owner_only(true)
+	defer {
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(g_app.ui_view.entries)
+		g_app.ui_view = {}
+		g_app.beh.overlay_count = 0
+		composer_blur_frame_begin()
+		g_app.dark_mode = true
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	acp_test_pin_none()
+	defer acp_test_unlock_dirs()
+	if !sc_reset(t, home) do return
+	g_frame_now = diri_os_frame_time()
+	g_frame_test_dt = 1.0 / 60
+	g_marks_still, g_marks_still_fixed = false, true
+	defer {
+		g_marks_still_fixed = false
+		g_frame_test_dt = 0
+		g_app.clock_start_s = diri_os_media_time() - g_app.elapsed_sec
+	}
+	light, _ := os.lookup_env("DIRI_PAGES_LIGHT", context.temp_allocator)
+	if len(light) > 0 do g_app.dark_mode = false
+
+	shown :: proc() -> bool {
+		for &r in g_app.words_wi.runs[:g_app.words_wi.run_count] do if strings.contains(r.text, "Stopped)") do return true
+		return false
+	}
+	tt_begin("Try the export again")
+	tt_reply(12)
+	_ = tt_step("Read src/export.ts", .Read, .Done, {tool_name = "Read", file_path = "/w/src/export.ts", output = TT_FILE})
+	tt_say(TURN_STOPPED_TEXT)
+	tt_finish(12)
+	sc_settle(40)
+	sc_shot("40-stopped-steps")
+	testing.expect(t, !shown(), "right after Stop")
+	tt_begin("Never mind, only the header")
+	tt_reply()
+	tt_say(TURN_STOPPED_TEXT)
+	tt_finish(0)
+	sc_settle(40)
+	sc_shot("41-stopped-at-once")
+	testing.expect(t, !shown(), "stopped before any step")
+	tt_begin("Is the header right now?")
+	tt_reply()
+	tt_say("Yes. It names every column.")
+	tt_finish(3)
+	sc_settle(40)
+	sc_shot("42-stopped-above")
+	testing.expect(t, !shown(), "above a later reply")
+	st := tt_thread()
+	for mi in ([?]int{1, 3}) {
+		testing.expect_value(t, reply_run_text(st.messages[:], mi, st.id, st.model_id), "")
+		acts: [8]Msg_Action
+		for a in acts[:msg_actions_ctx_entries(&g_app, mi, &acts)] do testing.expectf(t, a != .Copy, "message %d has nothing to copy", mi)
+	}
+	testing.expect(t, split_open_draft(&g_app, .Row), "split")
+	sc_settle(40)
+	sc_shot("43-stopped-split")
+	testing.expect(t, !shown(), "in a split")
+}
+
+// "Worked for" opens into the same pages, oldest first; a click opens one under its words, and what was
+// clicked stays under the pointer. Also for an earlier reply, while the next turn works.
+@(test)
+test_worked_for_opens_into_pages :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/worked-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	png, has_png := os.lookup_env("DIRI_PAGES_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer if has_png do delete(png)
+	os.set_env("HOME", home)
+	diri_os_wake_owner_only(true)
+	defer {
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(g_app.ui_view.entries)
+		g_app.ui_view = {}
+		g_app.beh.overlay_count = 0
+		composer_blur_frame_begin()
+		g_app.dark_mode = true
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	acp_test_pin_none()
+	defer acp_test_unlock_dirs()
+	if !sc_reset(t, home) do return
+	g_frame_now = diri_os_frame_time()
+	g_frame_test_dt = 1.0 / 60
+	g_marks_still, g_marks_still_fixed = false, true
+	defer {
+		g_marks_still_fixed = false
+		g_frame_test_dt = 0
+		g_app.clock_start_s = diri_os_media_time() - g_app.elapsed_sec
+	}
+	light, _ := os.lookup_env("DIRI_PAGES_LIGHT", context.temp_allocator)
+	if len(light) > 0 do g_app.dark_mode = false
+
+	tt_begin("Try the export again")
+	tt_reply(61)
+	k := tt_step("The export stops at 30 seconds, so the question is what takes that long. I'll read how i", .Thinking, .Done, {tool_name = "Thinking", output = "The export stops at 30 seconds, so the question is what takes that long. I'll read how it writes rows first, then time it with a big file."})
+	for f in ([?]string{"export", "csv", "batch"}) {
+		k = tt_step(fmt.tprintf("Read src/%s.ts", f), .Read, .Running, {tool_name = "Read", file_path = fmt.tprintf("/w/src/%s.ts", f)})
+		tt_end(k, .Done, TT_FILE, 40)
+	}
+	k = tt_step("Time the export with 50,000 rows", .Command, .Running, {tool_name = "Bash", command = "node scripts/time-export.mjs --rows 50000"})
+	tt_end(k, .Done, "batch 1/100   0.29 s\nbatch 50/100  0.31 s\n50000 rows in 31.4 s", 16000)
+	_ = tt_step("Each batch sorts all the rows again, so 100 batches sort 50,000 rows 100 times. I'll sort once, before the first batch.", .Narration, .Done, {tool_name = "Narration", output = "Each batch sorts all the rows again, so 100 batches sort 50,000 rows 100 times. I'll sort once, before the first batch."})
+	edit := tt_step("Edited src/batch.ts", .Edit, .Running, {tool_name = "Edit", file_path = "/w/src/batch.ts", old_text = "export async function batchOf(rows) {\n  const sorted = sortRows(rows, opts.by)\n  return sorted\n}", new_text = "export async function batchOf(rows) {\n  return rows\n}", add = 1, del = 2})
+	tt_end(edit, .Done, "ok", 900)
+	k = tt_step("Run the export tests", .Command, .Running, {tool_name = "Bash", command = "pnpm vitest run"})
+	tt_end(k, .Failed, " Test Files  1 failed | 5 passed (6)\n      Tests  1 failed | 41 passed (42)", 4000)
+	tt_say("Exports of 50,000 rows now take 1.9 s instead of 31.4 s.\n\nAll 42 tests pass.")
+	tt_finish(61)
+	sc_settle(40)
+	head := g_app.steps_hits[g_app.steps_hit_count - 1].toggle_r
+	ans := tt_text_at("Exports")
+	click :: proc(x, y: f32) {
+		tt_click(x, y)
+	}
+	click(head.x + 20, head.y + 10)
+	for i in 0 ..< 10 {
+		sc_frame()
+		if i % 3 == 0 do sc_shot(fmt.tprintf("50-opening-%d", i / 3))
+	}
+	sc_settle(40)
+	sc_shot("51-open")
+	testing.expect(t, !turn_pages_moving(), "at rest once open")
+	n, hit := turn_open_test_rows()
+	testing.expect_value(t, n, 6)
+	testing.expect(t, abs(g_app.steps_hits[g_app.steps_hit_count - 1].toggle_r.y - head.y) < 0.6, "the line stays put")
+	_, hit = turn_open_test_rows(edit)
+	click(hit.x + 60, hit.y + 12)
+	sc_settle(40)
+	_, hit2 := turn_open_test_rows(edit)
+	testing.expectf(t, abs(hit2.y - hit.y) < 0.6, "the one clicked stays put: %.1f -> %.1f", hit.y, hit2.y)
+	testing.expect(t, g_tool_drawer_hit_count >= 1, "Open is there")
+	tt_move(40, 300)
+	sc_settle(10)
+	sc_shot("52-one-open")
+	click(hit.x + 60, hit.y + 12)
+	sc_settle(40)
+	click(head.x + 20, head.y + 10)
+	sc_settle(40)
+	testing.expectf(t, abs(tt_text_at("Exports").y - ans.y) < 0.6, "closed, the answer is back: %v -> %v", ans, tt_text_at("Exports"))
+	n, _ = turn_open_test_rows()
+	testing.expect_value(t, n, 0)
+
+	// The same, two turns later and at work.
+	tt_begin("And the changelog?")
+	tt_reply(5)
+	for i in 0 ..< 20 {
+		k = tt_step(fmt.tprintf("Check part %d", i + 1), .Command, .Running, {tool_name = "Bash", command = "true"})
+		tt_end(k, .Done, "ok", 100)
+	}
+	tt_say("It names every change.")
+	tt_finish(9)
+	tt_begin("Thanks. Now the docs.")
+	tt_reply(3)
+	_ = tt_step("Read docs/export.md", .Read, .Running, {tool_name = "Read", file_path = "/w/docs/export.md"})
+	sc_settle(60)
+	head = g_app.steps_hits[g_app.steps_hit_count - 1].toggle_r
+	click(head.x + 20, head.y + 10)
+	sc_settle(60)
+	sc_shot("53-earlier-at-work")
+	_, hit = turn_open_test_rows(-1)
+	testing.expect(t, hit.w > 0, "a line for the earlier steps")
+	testing.expectf(t, abs(g_app.steps_hits[g_app.steps_hit_count - 1].toggle_r.y - head.y) < 0.6, "the line stays put: %.1f -> %.1f", head.y, g_app.steps_hits[g_app.steps_hit_count - 1].toggle_r.y)
+	click(hit.x + 60, hit.y + 12)
+	sc_settle(60)
+	_, hit = turn_open_test_rows(-1)
+	testing.expect(t, hit.w == 0, "and then they are all there")
+	_, hit = turn_open_test_rows(0)
+	testing.expect(t, hit.w > 0, "from the first one")
+	sc_shot("54-all")
+}
+
+// What was answered is saved with the step that asked, and older records still find theirs.
+@(test)
+test_asked_saved_with_its_step :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = context.temp_allocator
+	m: Store_Message
+	append(&m.steps, "Using AskUserQuestion", "Read a.ts", "Using AskUserQuestion")
+	append(&m.asked, Message_Ask_Answer{question = "One?", answer = "Yes", step = 1}, Message_Ask_Answer{header = "Run ls", answer = "Allowed", approval = true}, Message_Ask_Answer{question = "Two?", answer = "Allowed", step = 3})
+	sb := strings.builder_make()
+	strings.write_string(&sb, `{"x":1`)
+	ask_write_message_json(&sb, &m)
+	strings.write_byte(&sb, '}')
+	v, err := json.parse(transmute([]u8)strings.to_string(sb))
+	testing.expect(t, err == .None, strings.to_string(sb))
+	b := Store_Message{steps = m.steps}
+	ask_parse_message_json(v.(json.Object), &b)
+	testing.expect_value(t, len(b.asked), 3)
+	testing.expect_value(t, ask_step_answer(&b, 0), "Yes")
+	testing.expect_value(t, ask_step_answer(&b, 1), "")
+	testing.expect_value(t, ask_step_answer(&b, 2), "Allowed") // an answer that only sounds like an approval
+	old := Store_Message{steps = m.steps}
+	append(&old.asked, Message_Ask_Answer{header = "Run ls", answer = "Allowed"}, Message_Ask_Answer{question = "Two?", answer = "No"})
+	testing.expect_value(t, ask_step_answer(&old, 2), "No")
+	testing.expect_value(t, ask_answered_rows(nil, &old, 0, 0, 400, nil, .EN, true), f32(0))
+}

@@ -451,6 +451,13 @@ vertex VSOut diri_vs(
         // A hair past the half pixel, so letters of one word never round to different sides of it.
         float2 base = floor(float2(q.x, q.y) * u.scale + 0.502) / u.scale;
         pos = base + c * float2(q.w, q.h);
+        // Kind 1.25: a glyph turned by corner_radius radians around its middle (the agent's logo while
+        // it works, turn_pages.odin). Not snapped to pixels while it turns.
+        if (q.kind > 1.2 && q.kind < 1.3) {
+            float2 o = (c - 0.5) * float2(q.w, q.h);
+            float sn = sin(q.corner_radius), cs = cos(q.corner_radius);
+            pos = float2(q.x + q.w * 0.5, q.y + q.h * 0.5) + float2(o.x * cs - o.y * sn, o.x * sn + o.y * cs);
+        }
     } else {
         float pad = (q.kind > 1.5 && !seg && !ring_sdf) ? (q.shadow_blur * 2.5 + 2.0) : 1.0;
         pos = float2(q.x - pad, q.y - pad) + c * float2(q.w + pad * 2.0, q.h + pad * 2.0);

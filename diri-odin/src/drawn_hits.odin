@@ -49,6 +49,7 @@ drawn_hits_forget :: proc(app: ^App_State) {
 	setup_card_frame_begin()
 	words_tables_frame_begin()
 	g_limit_switch_r = {}
+	turn_pages_forget()
 }
 
 // Start of drawing.

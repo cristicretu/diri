@@ -32,6 +32,11 @@ Stream_Event :: struct {
 	step_label:         string,
 	step_meta:          Step_Meta, // step_label's kind; Unknown = read from the label
 	thinking_text:      string,    // full reasoning / extended thinking text when emitted
+	thinking_delta:     string,    // a piece of it as it streams (turn_stream.odin)
+	input_delta:        string,    // a piece of a tool call's JSON as it is typed (turn_stream.odin)
+	block_start:        int,       // content block opened by this line, from 1; 0 = none
+	input_tool:         string,    // and its tool name
+	retry_ms:           i64,       // the CLI lost the connection and tries again after this long
 	tool_uses:          [8]Stream_Tool_Use,
 	tool_use_count:     int,
 	tool_results:       [8]Stream_Tool_Result,
@@ -65,7 +70,6 @@ attachment_is_video :: proc(path: string) -> bool {
 		strings.has_suffix(low, ".mkv")
 }
 
-@(private = "file")
 short_rel_path :: proc(path: string) -> string {
 	p := strings.trim_space(path)
 	if len(p) == 0 do return ""
@@ -701,6 +705,8 @@ parse_provider_stream_line :: proc(
 		}
 		if subagent_route_claude(obj, &ev, allocator) do return ev, true // subagents.odin
 		switch typ {
+		case "system":
+			if json_obj_str(obj, "subtype", "") == "api_retry" do ev.retry_ms = max(1, json_obj_i64(obj, "retry_delay_ms", 1000))
 		case "stream_event":
 			if inner_v, has_ev := obj["event"]; has_ev {
 				if inner, is_io := inner_v.(json.Object); is_io {
@@ -713,6 +719,10 @@ parse_provider_stream_line :: proc(
 									if txt := json_obj_str(dobj, "text", ""); len(txt) > 0 {
 										ev.text_delta = strings.clone(txt, allocator)
 									}
+								} else if dtyp == "input_json_delta" {
+									ev.input_delta = strings.clone(json_obj_str(dobj, "partial_json", ""), allocator)
+								} else if dtyp == "thinking_delta" {
+									ev.thinking_delta = strings.clone(json_obj_str(dobj, "thinking", ""), allocator)
 								}
 							}
 						}
@@ -722,8 +732,10 @@ parse_provider_stream_line :: proc(
 						ev.new_block = true
 						if cbv, has_cb := inner["content_block"]; has_cb {
 							if cb, is_cbo := cbv.(json.Object); is_cbo {
+								ev.block_start = json_obj_int(inner, "index", 0) + 1
 								if json_obj_str(cb, "type", "") == "tool_use" {
 									tname := json_obj_str(cb, "name", "")
+									ev.input_tool = strings.clone(tname, allocator)
 									tid := json_obj_str(cb, "id", "")
 									lbl := format_claude_tool_step(tname, nil, false, allocator)
 									lbl = subagent_launch_label(tname, tid, nil, false, lbl, allocator)

@@ -287,7 +287,7 @@ typedef struct {
     float u0, v0, u1, v1;     // glyph atlas, when glyph
     float clip[4], fade[4];   // the quad's: x y w h, and y0 y1 size ab (w or size 0 = none)
     uint64_t key;
-    const float *opacity, *dx, *dy;
+    const float *opacity, *dx, *dy, *angle; // angle: radians, clockwise around its middle
     int32_t steps, glyph;
     float period;
 } DiriSprite;

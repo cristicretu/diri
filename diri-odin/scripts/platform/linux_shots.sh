@@ -120,6 +120,11 @@ for theme in dark light; do
     stop
 done
 
+# Two raw pictures alike to the eye: no value more than 2 of 255 apart. A mark moving behind the blur shifts it by 1.
+alike() { python3 -c 'import sys
+a, b = [open(p, "rb").read() for p in sys.argv[1:]]
+sys.exit(not a or len(a) != len(b) or max(abs(x - y) for x, y in zip(a, b)) > 2)' "$1" "$2"; }
+
 # The blur a graphics card gets, here in software: behind the names, and a page under the composer and the header.
 for theme in dark light; do
     DIRI_BLUR=1 start "linux-blur-$theme" left "$theme" || continue
@@ -130,7 +135,7 @@ for theme in dark light; do
         xdotool windowsize --sync "$win" 1080 720; xdotool key --window "$win" ctrl+n; sleep 1; xdotool type --window "$win" --delay 12 "Take your time"; xdotool key --window "$win" Return; sleep 3
         at 400 690; xdotool click 1; sleep 2; shot "linux-blur-working"; sleep 0.3; shot "linux-blur-working-later"
         check "the marks move beside the blur" '! cmp -s <(convert "$out/linux-blur-working.png" rgb:-) <(convert "$out/linux-blur-working-later.png" rgb:-)'
-        check "the blur stays as it was" 'cmp -s <(convert "$out/linux-blur-working.png" -crop 500x400+300+60 rgb:-) <(convert "$out/linux-blur-working-later.png" -crop 500x400+300+60 rgb:-)'
+        check "the blur stays as it was" 'alike <(convert "$out/linux-blur-working.png" -crop 500x400+300+60 rgb:-) <(convert "$out/linux-blur-working-later.png" -crop 500x400+300+60 rgb:-)'
     fi
     stop
 done

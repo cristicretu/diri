@@ -94,6 +94,9 @@ FF_Ask_Hit :: struct {
 	field_r:          Rect,
 }
 
+// Where the last card drawn put the first line of its code (turn_pages.odin).
+g_ff_ask_code_at: [2]f32
+
 ff_ask_anim_reset :: proc(a: ^FF_Ask_Anim) {
 	a.hover = {}
 	a.arrow_t = {}
@@ -369,6 +372,7 @@ ff_ask_draw_preview :: proc(dl: ^Draw_List, spec: ^FF_Ask_Spec, box: Rect, th: ^
 		for i in 0 ..< min(vis, len(ls)) {
 			lbl := ly + FF_ASK_PREVIEW_LINE_H * 0.5 + code_pt * 0.35
 			cx := inner_x
+			if i == 0 do g_ff_ask_code_at = {cx, lbl}
 			if i == 0 && len(spec.preview_prefix) > 0 {
 				cx += draw_text(dl, spec.preview_prefix, cx, lbl, code_pt, th.text_muted, .Mono)
 			}

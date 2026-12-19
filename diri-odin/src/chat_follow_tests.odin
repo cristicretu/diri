@@ -334,13 +334,13 @@ test_chat_follow_send_stream_and_read :: proc(t: ^testing.T) {
 		if testing.expect(t, g_app.steps_hit_count > 0 && cf_at_bottom(), "a steps row at the end") {
 			r0 := hit()
 			cf_click(r0.x + 40, r0.y + r0.h * 0.5)
-			cf_settle(5)
+			cf_settle(25) // it opens and closes over a quarter of a second
 			r1 := hit()
 			testing.expect(t, msg_steps_is_open(&th.messages[len(th.messages) - 1], false), "opened")
 			testing.expectf(t, abs(r1.y - r0.y) < 0.6, "the row stays put when opened: %.1f -> %.1f", r0.y, r1.y)
 			cf_shot("08-steps-opened")
 			cf_click(r1.x + 40, r1.y + r1.h * 0.5)
-			cf_settle(5)
+			cf_settle(25) // it opens and closes over a quarter of a second
 			r2 := hit()
 			testing.expectf(t, abs(r2.y - r0.y) < 0.6, "and when closed: %.1f -> %.1f", r0.y, r2.y)
 			testing.expect(t, cf_at_bottom() && chat_following(&g_app.chat_follow), "closed: at the end and following")

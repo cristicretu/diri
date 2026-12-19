@@ -444,7 +444,7 @@ rc_facts_for_agent :: proc(app: ^App_State, idx: int, section: Sbg_Section, cwd_
 			for k := len(dt.messages) - 1; k >= 0; k -= 1 {
 				m := &dt.messages[k]
 				if m.from_user do continue
-				if p := rc_preview_line(m.text, prev_buf); len(p) > 0 {
+				if p := rc_preview_line(reply_visible_text(m), prev_buf); len(p) > 0 {
 					f.preview = p
 					break
 				}
@@ -454,6 +454,7 @@ rc_facts_for_agent :: proc(app: ^App_State, idx: int, section: Sbg_Section, cwd_
 			for k := len(msgs) - 1; k >= 0; k -= 1 {
 				m := &msgs[k]
 				if m.from_user || m.has_key do continue
+				if t := string(m.text_buf[:m.text_len]); t == STEERED_TEXT || t == TURN_STOPPED_TEXT do continue
 				if p := rc_preview_line(string(m.text_buf[:m.text_len]), prev_buf); len(p) > 0 {
 					f.preview = p
 					break

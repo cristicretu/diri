@@ -39,6 +39,8 @@ Message_Ask_Answer :: struct {
 	question: string,
 	answer:   string,
 	denied:   bool, // a declined tool approval (approvals.odin)
+	approval: bool, // about running a tool, not a question
+	step:     int,  // 1 + the step that asked the question; 0 = not known
 }
 
 Pending_Ask :: struct {
@@ -186,9 +188,29 @@ ask_write_message_json :: proc(sb: ^strings.Builder, m: ^Store_Message) {
 		strings.write_string(sb, ",\"a\":")
 		json_write_str(sb, a.answer)
 		if a.denied do strings.write_string(sb, ",\"d\":true")
+		if a.approval do strings.write_string(sb, ",\"p\":true")
+		if a.step > 0 do fmt.sbprintf(sb, ",\"s\":%d", a.step)
 		strings.write_byte(sb, '}')
 	}
 	strings.write_byte(sb, ']')
+}
+
+// The step that put a question to the person.
+ask_step_is :: proc(label: string) -> bool {
+	return label == "Using AskUserQuestion" || label == "Using request_user_input" || label == "AskUserQuestion"
+}
+
+// Records from before `approval` was kept say it in their answer.
+ask_is_approval :: proc(a: ^Message_Ask_Answer) -> bool {
+	return a.approval || a.denied || a.step == 0 && (a.answer == "Allowed" || a.answer == "Always allowed here")
+}
+
+// Whether `a` is what the person answered to step `key`. An old record belongs to the last question asked.
+ask_answers_step :: proc(m: ^Store_Message, a: ^Message_Ask_Answer, key: int) -> bool {
+	if ask_is_approval(a) do return false
+	if a.step > 0 do return a.step == key + 1
+	#reverse for s, i in m.steps do if ask_step_is(s) do return i == key
+	return false
 }
 
 ask_parse_thread_json :: proc(tobj: json.Object, th: ^Store_Thread) {
@@ -232,6 +254,8 @@ ask_parse_message_json :: proc(mobj: json.Object, msg: ^Store_Message) {
 			question = strings.clone(q),
 			answer   = strings.clone(a),
 			denied   = json_obj_bool(o, "d", false),
+			approval = json_obj_bool(o, "p", false),
+			step     = max(0, json_obj_int(o, "s", 0)),
 		})
 	}
 }
@@ -359,8 +383,13 @@ ask_job_send_prompt :: proc(job: ^Daemon_Job, prompt: string, key := "") -> bool
 @(private = "file")
 ask_set_messages_asked :: proc(msg: ^Store_Message, pairs: []Message_Ask_Answer) {
 	// Appends: tool approvals settled earlier in the turn keep their rows (approvals.odin).
+	step := 0
+	#reverse for s, i in msg.steps do if ask_step_is(s) {
+		step = i + 1
+		break
+	}
 	for &a in pairs {
-		append(&msg.asked, Message_Ask_Answer{header = strings.clone(a.header), question = strings.clone(a.question), answer = strings.clone(a.answer)})
+		append(&msg.asked, Message_Ask_Answer{header = strings.clone(a.header), question = strings.clone(a.question), answer = strings.clone(a.answer), step = step})
 	}
 }
 

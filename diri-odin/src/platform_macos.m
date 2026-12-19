@@ -4771,8 +4771,8 @@ void diri_os_sprites_set(const DiriSprite *sprites, int32_t n) {
         next[@(k)] = box;
         uint64_t curve = 1469598103934665603ull;
         for (int32_t j = 0; j <= s->steps; j++) {
-            uint32_t b[3]; memcpy(&b[0], &s->opacity[j], 4); memcpy(&b[1], &s->dx[j], 4); memcpy(&b[2], &s->dy[j], 4);
-            for (int q = 0; q < 3; q++) curve = (curve ^ b[q]) * 1099511628211ull;
+            uint32_t b[4]; memcpy(&b[0], &s->opacity[j], 4); memcpy(&b[1], &s->dx[j], 4); memcpy(&b[2], &s->dy[j], 4); memcpy(&b[3], &s->angle[j], 4);
+            for (int q = 0; q < 4; q++) curve = (curve ^ b[q]) * 1099511628211ull;
         }
         LayerLook look;
         memset(&look, 0, sizeof look);
@@ -4799,6 +4799,8 @@ void diri_os_sprites_set(const DiriSprite *sprites, int32_t n) {
             CAKeyframeAnimation *o = sprite_anim(@"opacity", s->opacity, s->steps, s->a, s->period, begin);
             CAKeyframeAnimation *x = sprite_anim(@"transform.translation.x", s->dx, s->steps, z, s->period, begin);
             CAKeyframeAnimation *y = sprite_anim(@"transform.translation.y", s->dy, s->steps, z, s->period, begin);
+            CAKeyframeAnimation *r = sprite_anim(@"transform.rotation.z", s->angle, s->steps, 1, s->period, begin);
+            if (r) [l addAnimation:r forKey:@"r"];
             if (o) [l addAnimation:o forKey:@"o"];
             if (x) [l addAnimation:x forKey:@"x"];
             if (y) [l addAnimation:y forKey:@"y"];

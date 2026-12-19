@@ -434,7 +434,7 @@ list_chats :: proc(d: ^Daemon, l: ^Phone_List) {
 		if view.snoozed_until > now do fmt.sbprintf(&sb, `,"snoozedUntil":%d`, view.snoozed_until * 1000)
 		if !chat_needs(&sb, &th) do strings.write_string(&sb, busy ? `,"status":{"working":{}}` : `,"status":{"idle":{}}`)
 		#reverse for &m in th.messages do if !m.from_user && len(m.text) > 0 {
-			kv_str(&sb, "preview", phone_preview(m.text, 200))
+			kv_str(&sb, "preview", phone_preview(m.text == TURN_STOPPED_TEXT ? "Stopped" : m.text, 200))
 			break
 		}
 		if busy {
