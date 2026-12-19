@@ -27,6 +27,10 @@ Open http://localhost:4177. Requires Node.js; there is nothing to install. Set `
 
 Keep it fast: a pane and its recording are sheets as big as the window that are moved, scaled and clipped, never resized, so the browser does no layout while things move. `write` places an open pane's words once per window size, `paint` draws a pane whose size changed, and a pane that has arrived is skipped. A new pane needs a section in `index.html` and an entry in `CARDS`, `FIG`, `SEQ` and the layouts (`ENDS`, `TEND`), in the same order.
 
+Left alone, the page opens each pane once, nine seconds apart, and then stays on the wall. The first press, scroll or key ends that for good. On the wall one recording plays at a time: the one under the pointer, or the first in view.
+
+In a tall window an open pane's picture goes under its button (`tall` in `home.js`). Below 375 × 740, or 1000 × 560 in a wide window, the page is laid out at that size and scaled down.
+
 With reduced motion nothing plays by itself and panes open at once. Without scripts, or if `home.js` doesn't load, the panes stand one under the other, so each needs its heading, sentence and picture in the HTML.
 
 ## Recordings and pictures of the app
