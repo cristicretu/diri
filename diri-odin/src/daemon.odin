@@ -1020,6 +1020,11 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 		model_id = len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID
 	}
 	spec := model_spec_by_id(model_id)
+	if len(spec.id) == 0 {
+		// explicit model_id not found: fall back to default rather than store a blank model id
+		model_id = DEFAULT_MODEL_ID
+		spec = model_spec_by_id(model_id)
+	}
 	if e, ok_e := effort_parse(json_obj_str(obj, "effort", "")); ok_e do spec.effort = effort_clamp(spec, e)
 	req_extra, has_req_extra, _ := agent_extra_args_from_json(obj, "extra_args", context.temp_allocator)
 	req_cwd := json_obj_str(obj, "cwd", "")
@@ -1203,6 +1208,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		mid := json_obj_str(obj, "model_id", "")
 		if len(mid) > 0 {
 			spec := model_spec_by_id(mid)
+			if len(spec.id) == 0 do return
 			delete(d.state.prefs.default_model)
 			d.state.prefs.default_model = strings.clone(spec.id)
 			if ti := store_find_thread(&d.state, tid); ti >= 0 {
