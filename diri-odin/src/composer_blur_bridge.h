@@ -1,5 +1,6 @@
 // Progressive bottom blur behind the floating chat composer:
-// composer_blur.odin <-> composer_blur_bridge.m <-> platform_macos.m. Main thread only.
+// composer_blur.odin <-> composer_blur_bridge.m <-> platform_macos.m, and plat/plat_blur.h on Linux
+// and Windows. Main thread only.
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>

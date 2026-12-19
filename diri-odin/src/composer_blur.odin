@@ -4,7 +4,7 @@ import "core:sync"
 import "core:testing"
 
 // ── Progressive bottom blur behind the floating chat composer ────────────────
-// On macOS (Metal), the scrolling conversation continues past the visible viewport behind the
+// On every system (composer_blur.metal; plat/blur.shader on Linux and Windows), the scrolling conversation continues past the visible viewport behind the
 // floating composer stack and footer down to the bottom of the sheet. Only the bottom strip of
 // panes whose messages actually reach the blur band is rendered into a tiny 1x-logical premultiplied
 // texture, downsampled to 0.5x, blurred with a separable 17-texel Gaussian, and composited in-place
@@ -48,15 +48,13 @@ g_composer_blur_regions: [COMPOSER_BLUR_MAX]Composer_Blur_Region
 g_composer_blur_count: int
 g_composer_blur_off: bool // renderer "before" comparison and tests
 
-when ODIN_OS == .Darwin {
-	foreign import composer_blur_lib { PLATFORM_LIB }
-	@(default_calling_convention = "c")
-	foreign composer_blur_lib {
-		diri_os_composer_blur_set     :: proc(regions: ^Composer_Blur_Region, count: i32) ---
-		diri_os_composer_blur_release :: proc() ---
-		diri_os_composer_blur_bytes   :: proc() -> i32 ---
-		diri_os_composer_blur_ready   :: proc() -> bool ---
-	}
+foreign import composer_blur_lib { PLATFORM_LIB }
+@(default_calling_convention = "c")
+foreign composer_blur_lib {
+	diri_os_composer_blur_set     :: proc(regions: ^Composer_Blur_Region, count: i32) ---
+	diri_os_composer_blur_release :: proc() ---
+	diri_os_composer_blur_bytes   :: proc() -> i32 ---
+	diri_os_composer_blur_ready   :: proc() -> bool --- // false: no blur here; Linux and Windows drawing in software
 }
 
 composer_blur_frame_begin :: proc() {
@@ -64,25 +62,19 @@ composer_blur_frame_begin :: proc() {
 }
 
 composer_blur_frame_end :: proc() {
-	when ODIN_OS == .Darwin {
-		if g_composer_blur_count > 0 {
-			diri_os_composer_blur_set(&g_composer_blur_regions[0], i32(g_composer_blur_count))
-		} else {
-			diri_os_composer_blur_set(nil, 0)
-		}
+	if g_composer_blur_count > 0 {
+		diri_os_composer_blur_set(&g_composer_blur_regions[0], i32(g_composer_blur_count))
+	} else {
+		diri_os_composer_blur_set(nil, 0)
 	}
 }
 
 composer_blur_enabled :: proc(canvas_on: bool = false) -> bool {
 	if canvas_on || g_composer_blur_off do return false
-	when ODIN_OS == .Darwin {
-		when ODIN_TEST {
-			return true
-		} else {
-			return diri_os_composer_blur_ready()
-		}
+	when ODIN_TEST {
+		return true
 	} else {
-		return false
+		return diri_os_composer_blur_ready()
 	}
 }
 

@@ -120,6 +120,21 @@ for theme in dark light; do
     stop
 done
 
+# The blur a graphics card gets, here in software: behind the names, and a page under the composer and the header.
+for theme in dark light; do
+    DIRI_BLUR=1 start "linux-blur-$theme" left "$theme" || continue
+    at 400 690; xdotool click 1; sleep 1; shot "linux-blur-$theme-picker"; xdotool key --window "$win" Escape; sleep 0.5
+    at 520 690; xdotool click 1; sleep 1; shot "linux-blur-$theme-permissions"; xdotool key --window "$win" Escape; sleep 0.5
+    xdotool windowsize --sync "$win" 900 520; sleep 1; at 560 250; xdotool click 4; sleep 1; shot "linux-blur-$theme-scrolled"
+    if [[ "$theme" == dark ]]; then # only the marks are drawn again, over the same blur
+        xdotool windowsize --sync "$win" 1080 720; xdotool key --window "$win" ctrl+n; sleep 1; xdotool type --window "$win" --delay 12 "Take your time"; xdotool key --window "$win" Return; sleep 3
+        at 400 690; xdotool click 1; sleep 2; shot "linux-blur-working"; sleep 0.3; shot "linux-blur-working-later"
+        check "the marks move beside the blur" '! cmp -s <(convert "$out/linux-blur-working.png" rgb:-) <(convert "$out/linux-blur-working-later.png" rgb:-)'
+        check "the blur stays as it was" 'cmp -s <(convert "$out/linux-blur-working.png" -crop 500x400+300+60 rgb:-) <(convert "$out/linux-blur-working-later.png" -crop 500x400+300+60 rgb:-)'
+    fi
+    stop
+done
+
 # A desktop with its buttons on the left, and a 2x screen.
 export GSETTINGS_BACKEND=keyfile DESKTOP_WAS="$XDG_CURRENT_DESKTOP" XDG_CURRENT_DESKTOP=GNOME
 for side in left right; do

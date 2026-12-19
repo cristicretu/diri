@@ -748,6 +748,24 @@ static double g_loops_ms;           // when they were last drawn
 static bool g_loops_due;            // the frame asked for is only theirs
 static struct { int32_t n, pw, ph; uint32_t gen; float clear[4]; bool ok; } g_built; // the app's last frame, still in g_quads
 
+// The blur's regions, as the app laid them out with the frame in g_quads.
+DiriComposerBlurRegion g_blur[DIRI_COMPOSER_BLUR_MAX];
+int32_t g_blur_n;
+void diri_os_composer_blur_set(const DiriComposerBlurRegion *r, int32_t n) {
+    static int32_t idle;
+    g_blur_n = n < 0 || !r ? 0 : n > DIRI_COMPOSER_BLUR_MAX ? DIRI_COMPOSER_BLUR_MAX : n;
+    if (g_blur_n) memcpy(g_blur, r, sizeof *r * (size_t)g_blur_n);
+    idle = g_blur_n ? 0 : idle < 61 ? idle + 1 : 61;
+    if (idle == 60) gfx_blur_drop();
+}
+void diri_os_composer_blur_release(void) { gfx_blur_drop(); }
+int32_t diri_os_composer_blur_bytes(void) { return gfx_blur_bytes(); }
+bool diri_os_composer_blur_ready(void) { // DIRI_BLUR=1 blurs in software too, 0 never
+    static int8_t want = -1;
+    if (want < 0) { const char *e = getenv("DIRI_BLUR"); want = !e || !*e ? 2 : *e != '0'; }
+    return want == 2 ? gfx_blurs() : want;
+}
+
 bool diri_os_marks_supported(void) { return g_window_loop; }
 void diri_os_marks_set(const DiriMark *m, int32_t n) {
     g_mark_n = n < 0 ? 0 : n > MAX_LOOPS ? MAX_LOOPS : n;
