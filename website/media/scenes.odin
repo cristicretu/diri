@@ -623,7 +623,7 @@ computer :: proc() {
 	hold(1.5)
 	m.on = true
 	hold(0.9)
-	outs := [6]string{"Checkout\nWhere should it go?\n\nHome, 3 Orchard Lane", "New address\n\nName, Street, Town, Postcode", "Ada Lind\n14 Harbour Street\nMillbrook\nMB2 4QT", "Where should it go?\n\nHome\nWork (selected)", "Check your order\n\nWork, 14 Harbour Street\nTotal $76.00", "Thank you\n\nOrder 1042"}
+	outs := [6]string{"Where to?\n\nHome, 3 Orchard Lane", "New address\n\nName, Street, Town, Postcode", "Ada Lind\n14 Harbour Street\nMillbrook\nMB2 4QT", "Where to?\n\nStudio, 14 Harbour Street", "Citrus on Blue, $48\n\nStudio, 14 Harbour Street", "Order 1042\n\nIt's on its way."}
 	for a, i in ([]string{"Clicked Check out", "Clicked Add another address", "Filled in the address", "Clicked Save address", "Clicked Continue", "Clicked Place order"}) {
 		n := step(a, .Other, {tool_name = "cua_act"})
 		hold(0.25)
