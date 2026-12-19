@@ -7051,7 +7051,8 @@ app_frame :: proc "c" (
 	setup_card_frame_begin() // setup_card.odin
 	sheet_mx, sheet_my := mx, my
 	tip_mx, tip_my := g_tip.mx, g_tip.my
-	if canvas_live_is_small() || split_hold_live(&g_app) { // or on a pane in hand
+	sheet_input_hidden := canvas_live_is_small() || split_hold_live(&g_app)
+	if sheet_input_hidden { // on the canvas plane, or on a pane in hand
 		mx, my = -1e6, -1e6 // the pointer is on the plane, not on the session's controls
 		g_tip.mx, g_tip.my = -1e6, -1e6
 		g_caret_hidden = true
@@ -8091,10 +8092,13 @@ app_frame :: proc "c" (
 		}
 	}
 
-	if canvas_on {
+	if sheet_input_hidden {
 		mx, my = sheet_mx, sheet_my
 		g_tip.mx, g_tip.my = tip_mx, tip_my
 		g_caret_hidden = false
+	}
+
+	if canvas_on {
 		canvas_place_live(&dl, live_q0, &g_app)
 		if canvas_live_is_small() {
 			vis_browser_slots = {-1, -1, -1, -1} // a page's native view can't shrink with its tile
