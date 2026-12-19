@@ -174,6 +174,11 @@ test_update_row_frames :: proc(t: ^testing.T) {
 	settle :: proc(f: ^F) -> bool {
 		more := true
 		for _ in 0 ..< 40 do more = frame(f)
+		// The scrollbar fades out by the clock, so its few frames can fall here: only what never stops counts.
+		for _ in 0 ..< 200 {
+			if !more do break
+			more = frame(f)
+		}
 		return more
 	}
 	click :: proc(f: ^F, r: Rect) {
