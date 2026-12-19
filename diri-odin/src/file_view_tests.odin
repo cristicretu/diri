@@ -177,6 +177,7 @@ test_files_pane_through_app_frame :: proc(t: ^testing.T) {
 		g_app.client.state = {}
 		g_app.client.has_state = false
 		g_dv.mode = .Changes
+		g_dv.list_hidden = false
 	}
 	png, has_png := os.lookup_env("DIRI_FILES_PNG", context.allocator)
 	g_fvt.png = has_png ? png : ""
@@ -377,6 +378,47 @@ test_files_pane_through_app_frame :: proc(t: ^testing.T) {
 	fvt_shot("changes-tree-dark")
 	diff_view_set_mode(&g_app, .Files)
 	fvt_settle(10)
+
+	// The list hides and comes back from the same button, in both modes, and a relaunch keeps it.
+	{
+		click_toggle :: proc() {
+			r := g_dv.list_tog_r
+			fvt_click(r.x + r.w * 0.5, r.y + r.h * 0.5)
+		}
+		tog, body_w := g_dv.list_tog_r, g_fv.body_r.w
+		testing.expect(t, tog.w > 0 && g_fv.side_r.w > 0, "the list and its toggle show")
+		g_fv.focus = .Filter
+		click_toggle()
+		testing.expect(t, g_dv.list_hidden && g_fv.side_r.w == 0 && g_fv.filter_r.w == 0, "the list is hidden")
+		testing.expect(t, g_fv.body_r.w > body_w + 200, "the file takes its room")
+		testing.expect_value(t, g_dv.list_tog_r, tog)
+		testing.expect_value(t, g_fv.focus, Fv_Focus.Editor)
+		fvt_shot("files-list-hidden-dark")
+		diff_view_set_mode(&g_app, .Changes)
+		fvt_settle(6)
+		testing.expect(t, g_dv.list_r.w == 0 && g_dv.body_r.w > 0, "Changes follows")
+		fvt_shot("changes-list-hidden-dark")
+		sb := strings.builder_make(context.temp_allocator)
+		layout_serialize(&g_app, &sb)
+		testing.expect(t, strings.contains(strings.to_string(sb), `"files_list_hidden":true`), "saved")
+		g_dv.list_hidden = false
+		layout_restore_from_bytes(&g_app, sb.buf[:])
+		testing.expect(t, g_dv.list_hidden, "restored")
+		fvt_settle(6)
+		click_toggle()
+		testing.expect(t, !g_dv.list_hidden && g_dv.list_r.w > 0, "the Changes list is back")
+		diff_view_set_mode(&g_app, .Files)
+		fvt_settle(6)
+		// Looking for a file while the list is hidden brings it back.
+		click_toggle()
+		g_fv.focus = .Tree
+		fvt_type("w")
+		testing.expect(t, !g_dv.list_hidden && g_fv.side_r.w > 0, "typing a file name shows the list")
+		fvt_key(.Escape)
+		g_fv.focus = .Editor
+		fvt_settle(3)
+		fvt_shot("files-list-shown-dark")
+	}
 
 	// Frame time while scrolling a 20k-line file.
 	big := strings.builder_make(context.temp_allocator)
