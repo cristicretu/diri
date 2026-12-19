@@ -281,6 +281,67 @@ test_sidebar_close_and_reorder_frames :: proc(t: ^testing.T) {
 	sc_shot("06-settings")
 	_, _ = behavior_dismiss_top(&g_app.beh)
 
+	// 5b. With the setting off only a close that would stop a working chat asks.
+	if !sc_reset(t, home) do return
+	g_app.sbc.confirm = false
+	work :: proc(ids: ..string) {for id in ids do g_app.agents[find_agent_idx_by_id(&g_app, id)].turn = .Working}
+	asks :: proc(t: ^testing.T, rows: string, loc := #caller_location) { // and Esc leaves everything as it was
+		testing.expect(t, sbc_confirm_on_top(&g_app), "asks", loc = loc)
+		sc_key(.Escape)
+		testing.expect(t, !sbc_confirm_on_top(&g_app), loc = loc)
+		testing.expect_value(t, sc_rows(), rows, loc = loc)
+	}
+	work("s-a", "s-c")
+	for dark in ([2]bool{true, false}) {
+		g_app.dark_mode = dark
+		sc_key(.W, MOD_CMD)
+		sc_settle()
+		sc_shot(dark ? "14-stop-one-dark" : "14-stop-one-light")
+		asks(t, "abcdefgh")
+		sc_click("s-b", MOD_CMD)
+		sc_click("s-c", MOD_CMD)
+		sc_key(.W, MOD_CMD)
+		sc_settle()
+		sc_shot(dark ? "15-stop-many-dark" : "15-stop-many-light")
+		asks(t, "abcdefgh")
+		sbsel_clear(&g_app)
+	}
+	g_app.dark_mode = true
+	x, y = sc_at("s-c")
+	sc_frame(Event{kind = .Middle_Click, x = x, y = y})
+	asks(t, "abcdefgh")
+	g_app.ctx_menu = Ctx_Menu_State{target_kind = .Agent, target_idx = find_agent_idx_by_id(&g_app, "s-c")}
+	execute_ctx_action(&g_app, .Close_Session)
+	asks(t, "abcdefgh")
+	for act in ([]Ctx_Action{.Close_All_Sessions, .Remove_Project}) {
+		g_app.ctx_menu = Ctx_Menu_State{target_kind = .Group, target_idx = 0}
+		execute_ctx_action(&g_app, act)
+		sc_settle()
+		if act == .Remove_Project do sc_shot("16-stop-remove-project")
+		asks(t, "abcdefgh")
+	}
+	one: [1]Sbsel_Id // ⌫ on a settled chat that still works
+	sbsel_id_set(&one[0], "s-c")
+	_ = sbsel_bulk_archive(&g_app, one[:])
+	testing.expect(t, !sbc_confirm_on_top(&g_app), "settling never asks for one")
+	testing.expect(t, !sbsel_bulk_delete(&g_app, one[:]))
+	testing.expect(t, sbc_confirm_on_top(&g_app))
+	sc_key(.Escape)
+	testing.expect(t, find_agent_idx_by_id(&g_app, "s-c") >= 0)
+	// Idle ones close at once; a working one after Return.
+	sc_click("s-b")
+	sc_key(.W, MOD_CMD)
+	testing.expect(t, !sbc_confirm_on_top(&g_app) && find_agent_idx_by_id(&g_app, "s-b") < 0, "an idle chat closes without a question")
+	sc_click("s-a")
+	sc_key(.W, MOD_CMD)
+	sc_key(.Enter)
+	testing.expect(t, find_agent_idx_by_id(&g_app, "s-a") < 0, "stopped and closed")
+	g_app.ctx_menu = Ctx_Menu_State{target_kind = .Group, target_idx = 0}
+	execute_ctx_action(&g_app, .Remove_Project)
+	sc_key(.Enter)
+	testing.expect_value(t, g_app.group_count, 1)
+	testing.expect_value(t, sc_rows(), "gh")
+
 	// 6. Dragging rows inside a project.
 	if !sc_reset(t, home) do return
 	sg = sc_geom()

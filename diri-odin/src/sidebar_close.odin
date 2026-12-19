@@ -5,9 +5,9 @@ import "core:strings"
 
 // ── Closing sessions ─────────────────────────────────────────────────────────
 // One path for every close a person asks for: ⌘W, middle-click, the row menu and ⌫. It acts on the
-// whole sidebar selection when there is one, asks first when Settings › General says so, and then shows
-// the session that was open before instead of the new-session view. A shell that ends by itself lands
-// the same way (term_end.odin).
+// whole sidebar selection when there is one, asks first when Settings › General says so or when it would
+// stop a working chat, and then shows the session that was open before instead of the new-session view.
+// A shell that ends by itself lands the same way (term_end.odin).
 //
 // Where it lands: another pane of the same split, else the session viewed last, else the nearest one in
 // the sidebar (above, or below when it was the top one). Settled and snoozed sessions are put away, so
@@ -26,6 +26,7 @@ Sidebar_Close_State :: struct {
 	ids_n:   int,
 	draft1:  int, // a draft instead, + 1
 	settle:  bool, // settle `ids` instead of closing them
+	remove:  bool, // remove the project of `ids`
 	ok_r:    Rect,
 	no_r:    Rect,
 }
@@ -173,20 +174,43 @@ sbc_next_without_group :: proc(app: ^App_State, g: int, keep_drafts := false) ->
 
 sbc_close :: proc(app: ^App_State, ids: []Sbsel_Id) {
 	if len(ids) == 0 do return
+	if sbc_stop_asks(app, ids) do return
 	if app.sbc.confirm {
-		app.sbc.ids_n = copy(app.sbc.ids[:], ids)
-		app.sbc.draft1, app.sbc.settle = 0, false
-		sbc_ask(app)
+		sbc_ask_ids(app, ids)
 		return
 	}
 	_ = sbsel_bulk_close(app, ids)
 	sbsel_clear(app)
 }
 
+@(private = "file")
+sbc_ask_ids :: proc(app: ^App_State, ids: []Sbsel_Id, settle := false, remove := false) {
+	st := &app.sbc
+	st.ids_n = copy(st.ids[:], ids)
+	st.draft1, st.settle, st.remove = 0, settle, remove
+	sbc_ask(app)
+}
+
+// Closing a chat stops its agent.
+@(private = "file")
+sbc_stops :: proc(app: ^App_State, i: int) -> bool {
+	return row_kind(&app.agents[i]) == .Chat && row_working(&app.agents[i])
+}
+
+// Closing `ids`: true when a chat among them is working and the question is up instead, whatever the setting.
+sbc_stop_asks :: proc(app: ^App_State, ids: []Sbsel_Id) -> bool {
+	for &d in ids {
+		if i := find_agent_idx_by_id(app, sbsel_id_str(&d)); i >= 0 && sbc_stops(app, i) {
+			sbc_ask_ids(app, ids)
+			return true
+		}
+	}
+	return false
+}
+
 // Settling `ids`: true when it is many and the question is up instead. The caller then leaves them, and the
 // selection, as they are. Sessions settled already do not count.
 sbc_settle_asks :: proc(app: ^App_State, ids: []Sbsel_Id) -> bool {
-	st := &app.sbc
 	live: [MAX_AGENTS]Sbsel_Id
 	n := 0
 	for &d in ids {
@@ -196,22 +220,24 @@ sbc_settle_asks :: proc(app: ^App_State, ids: []Sbsel_Id) -> bool {
 		n += 1
 	}
 	if n < SETTLE_ASK_FROM do return false
-	st.ids_n = copy(st.ids[:], live[:n])
-	st.draft1, st.settle = 0, true
-	sbc_ask(app)
+	sbc_ask_ids(app, live[:n], settle = true)
 	return true
 }
 
-// The project menu's Close all sessions, with the question on.
-sbc_ask_group :: proc(app: ^App_State, g: int) {
+// The project menu's Close all sessions and Remove project: true when the question is up instead.
+sbc_group_asks :: proc(app: ^App_State, g: int, remove := false) -> bool {
 	ids: [MAX_AGENTS]Sbsel_Id
 	n := 0
+	stops := false
 	for i in 0 ..< app.agent_count {
-		if app.agents[i].group != g || app.agents[i].archived || len(agent_id(&app.agents[i])) == 0 do continue
+		if app.agents[i].group != g || (app.agents[i].archived && !remove) || len(agent_id(&app.agents[i])) == 0 do continue
 		sbsel_id_set(&ids[n], agent_id(&app.agents[i]))
 		n += 1
+		stops |= sbc_stops(app, i)
 	}
-	sbc_close(app, ids[:n])
+	if n == 0 || (!stops && (remove || !app.sbc.confirm)) do return false
+	sbc_ask_ids(app, ids[:n], remove = remove)
+	return true
 }
 
 sbc_close_one :: proc(app: ^App_State, idx: int) {
@@ -229,7 +255,7 @@ sbc_close_draft :: proc(app: ^App_State, i: int) {
 	if i < 0 || i >= MAX_HOME_DRAFTS || !app.home_drafts.d[i].used do return
 	if app.sbc.confirm && len(strings.trim_space(hd_text(&app.home_drafts.d[i]))) > 0 {
 		app.sbc.ids_n = 0
-		app.sbc.draft1, app.sbc.settle = i + 1, false
+		app.sbc.draft1, app.sbc.settle, app.sbc.remove = i + 1, false, false
 		sbc_ask(app)
 		return
 	}
@@ -305,10 +331,15 @@ Sbc_Str :: enum u8 {
 	Title_Many,
 	Title_Draft,
 	Title_Settle,
+	Title_Stop,
+	Title_Remove,
 	Busy_One,
 	Busy_Some,
+	Busy_Stop,
 	Cancel,
 	Close,
+	Stop_Close,
+	Stop_Remove,
 	Discard,
 	Settle,
 }
@@ -326,6 +357,11 @@ SBC_STRINGS := [Locale][Sbc_Str]string{
 		.Discard     = "Discard",
 		.Title_Settle = "Settle %d sessions?",
 		.Settle      = "Settle",
+		.Title_Stop  = "Still working. Stop it and close?",
+		.Title_Remove = "Remove this project?",
+		.Busy_Stop   = "%d still working and will stop.",
+		.Stop_Close  = "Stop and close",
+		.Stop_Remove = "Stop and remove",
 	},
 	.ES = {
 		.Setting     = "Preguntar antes de cerrar una sesión",
@@ -339,6 +375,11 @@ SBC_STRINGS := [Locale][Sbc_Str]string{
 		.Discard     = "Descartar",
 		.Title_Settle = "¿Dar por resueltas %d sesiones?",
 		.Settle      = "Dar por resueltas",
+		.Title_Stop  = "Sigue trabajando. ¿Detener y cerrar?",
+		.Title_Remove = "¿Quitar este proyecto?",
+		.Busy_Stop   = "Se detendrá el trabajo en %d.",
+		.Stop_Close  = "Detener y cerrar",
+		.Stop_Remove = "Detener y quitar",
 	},
 	.ZH = {
 		.Setting     = "关闭会话前询问",
@@ -352,26 +393,41 @@ SBC_STRINGS := [Locale][Sbc_Str]string{
 		.Discard     = "丢弃",
 		.Title_Settle = "了结 %d 个会话？",
 		.Settle      = "了结",
+		.Title_Stop  = "仍在工作。停止并关闭？",
+		.Title_Remove = "移除此项目？",
+		.Busy_Stop   = "%d 个仍在工作，将被停止。",
+		.Stop_Close  = "停止并关闭",
+		.Stop_Remove = "停止并移除",
 	},
 }
 
 sbc_tr :: proc(loc: Locale, s: Sbc_Str) -> string {return SBC_STRINGS[loc][s]}
 
-// Titles of what would close (one line), and how many are still working.
+// What the question says: its title, what it is about, what is still working, and the answer.
 @(private = "file")
-sbc_facts :: proc(app: ^App_State) -> (title, name: string, busy: int) {
+sbc_facts :: proc(app: ^App_State) -> (title, name, line, ok: string) {
 	st := &app.sbc
-	if st.draft1 > 0 do return sbc_tr(app.locale, .Title_Draft), home_draft_label(app, st.draft1 - 1), 0
-	first := -1
+	loc := app.locale
+	if st.draft1 > 0 do return sbc_tr(loc, .Title_Draft), home_draft_label(app, st.draft1 - 1), "", sbc_tr(loc, .Discard)
+	first, busy, stops := -1, 0, 0
 	for k in 0 ..< st.ids_n {
 		i := find_agent_idx_by_id(app, sbsel_id_str(&st.ids[k]))
 		if i < 0 do continue
 		if first < 0 do first = i
 		if row_working(&app.agents[i]) || resolve_agent_status(&app.agents[i]) == .Working do busy += 1
+		if !st.settle && sbc_stops(app, i) do stops += 1
 	}
-	if st.ids_n > 1 do return fmt.tprintf(SBC_STRINGS[app.locale][st.settle ? .Title_Settle : .Title_Many], st.ids_n), "", busy
-	if first >= 0 do name = agent_title(&app.agents[first], app.locale)
-	return sbc_tr(app.locale, .Title_One), name, busy
+	ok = sbc_tr(loc, st.settle ? .Settle : stops > 0 ? .Stop_Close : .Close)
+	if stops > 0 do line = fmt.tprintf(SBC_STRINGS[loc][.Busy_Stop], stops)
+	else if busy > 0 do line = fmt.tprintf(SBC_STRINGS[loc][.Busy_Some], busy)
+	if st.remove {
+		if first >= 0 do name = group_label(&app.groups[app.agents[first].group], loc)
+		return sbc_tr(loc, .Title_Remove), name, line, sbc_tr(loc, .Stop_Remove)
+	}
+	if st.ids_n > 1 do return fmt.tprintf(SBC_STRINGS[loc][st.settle ? .Title_Settle : .Title_Many], st.ids_n), "", line, ok
+	if first >= 0 do name = agent_title(&app.agents[first], loc)
+	if stops > 0 do return sbc_tr(loc, .Title_Stop), name, "", ok
+	return sbc_tr(loc, .Title_One), name, busy > 0 ? sbc_tr(loc, .Busy_One) : "", ok
 }
 
 @(private = "file")
@@ -384,17 +440,17 @@ sbc_ask :: proc(app: ^App_State) {
 // Once per frame, so the dialog follows the window.
 sbc_confirm_layout :: proc(app: ^App_State, width, height: f32) {
 	if !behavior_is_open(&app.beh, ID_CLOSE_CONFIRM) do return
-	_, name, busy := sbc_facts(app)
+	_, name, line, _ := sbc_facts(app)
 	w := min(width - 48, 340)
 	h: f32 = 20 + 22 + 18 + 30 + 18
 	if len(name) > 0 do h += 22
-	if busy > 0 do h += 20
+	if len(line) > 0 do h += 20
 	behavior_set_overlay_bounds(&app.beh, ID_CLOSE_CONFIRM, Rect{(width - w) * 0.5, (height - h) * 0.42, w, h})
 }
 
 sbc_confirm_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, r: Rect, width, height, sc, mx, my: f32, top: bool) {
 	st := &app.sbc
-	title, name, busy := sbc_facts(app)
+	title, name, line, ok := sbc_facts(app)
 	draw_rect(dl, Rect{0, 0, width, height}, th.backdrop)
 	dr := rect_scale_center(r, sc)
 	draw_surface(dl, dr, 5, 16.0, th, 3)
@@ -408,11 +464,9 @@ sbc_confirm_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, r: Rect, w
 		draw_text_ellipsized(dl, name, x, Rect{x, y, tw, 20}, tw, 13.0, th.text_secondary, .Regular)
 		y += 22
 	}
-	if busy > 0 {
-		line := st.ids_n > 1 ? fmt.tprintf(SBC_STRINGS[app.locale][.Busy_Some], busy) : sbc_tr(app.locale, .Busy_One)
+	if len(line) > 0 {
 		draw_text_ellipsized(dl, line, x, Rect{x, y, tw, 20}, tw, 13.0, th.text_secondary, .Regular)
 	}
-	ok := sbc_tr(app.locale, st.draft1 > 0 ? .Discard : st.settle ? .Settle : .Close)
 	no := sbc_tr(app.locale, .Cancel)
 	ok_w := max(72, measure_text(ok, 12.5, .Regular) + 30)
 	no_w := max(72, measure_text(no, 12.5, .Regular) + 30)
@@ -432,7 +486,14 @@ sbc_confirm_yes :: proc(app: ^App_State) {
 		st.draft1 = 0
 		return
 	}
-	if st.settle do _ = sbsel_bulk_archive(app, st.ids[:st.ids_n]) // one ⌘Z brings them back
+	if st.remove {
+		for &d in st.ids[:st.ids_n] {
+			if i := find_agent_idx_by_id(app, sbsel_id_str(&d)); i >= 0 {
+				remove_project_group(app, app.agents[i].group)
+				break
+			}
+		}
+	} else if st.settle do _ = sbsel_bulk_archive(app, st.ids[:st.ids_n]) // one ⌘Z brings them back
 	else do _ = sbsel_bulk_close(app, st.ids[:st.ids_n])
 	st.ids_n = 0
 	sbsel_clear(app)

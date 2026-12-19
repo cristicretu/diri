@@ -319,6 +319,7 @@ daemon_submit :: proc(
 	prompt_at := -1, // answers a reply already in the chat (daemon_relay_turn, group_chat.odin)
 	before := "", // if it has to wait: in front of this queued message (followup_queue.odin)
 ) -> Send_Choice {
+	if d.state.threads[tidx].closed_bg do return .Queue // closed, its agent is being stopped: nothing starts there
 	if len(by) == 0 && prompt_at < 0 do d.state.threads[tidx].relay_held = false // the person (or a schedule) speaks again
 	th := &d.state.threads[tidx]
 	// A message from its parent or a child says who it is from (group_chat.odin).

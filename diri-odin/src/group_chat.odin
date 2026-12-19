@@ -115,6 +115,8 @@ group_settle_child_turn :: proc(s: ^Store_State, child_id: string, text: string,
 	if bi < 0 do return false
 	m := &s.threads[pi].messages[bi]
 	group_settle_block(m, text, worked_secs, err)
+	delete(m.mention.child_title)
+	m.mention.child_title = strings.clone(s.threads[ci].title)
 	// An agent tagged it: that agent gets the reply, or the failure. The person's own tags only show.
 	m.mention.relay = m.mention.reply_to_sender != "You" && (len(strings.trim_space(text)) > 0 || len(err) > 0)
 	s.threads[pi].updated_at = diri_now_unix()
@@ -208,6 +210,7 @@ group_relay_post :: proc(d: ^Daemon, to, from, from_model, text: string, kind: F
 			sender_model_id  = strings.clone(from_model),
 			reply_to_sender  = strings.clone(kind == .Message ? GROUP_FROM_MESSAGE : ""),
 			child_thread_id  = strings.clone(from),
+			child_title      = strings.clone(fam_session_title(d, from)),
 			parent_thread_id = strings.clone(to),
 			is_cross_agent   = true,
 			relay            = true,
@@ -241,8 +244,8 @@ group_relay_text :: proc(s: ^Store_State, tidx: int, allocator := context.temp_a
 		else do strings.write_string(&sb, "\n\n")
 		n += 1
 		cid := m.mention.child_thread_id
-		title := ""
-		if ci := store_find_thread(s, cid); ci >= 0 do title = s.threads[ci].title
+		title := m.mention.child_title // kept with the reply: the session may be closed by now
+		if len(title) == 0 do if ci := store_find_thread(s, cid); ci >= 0 do title = s.threads[ci].title
 		cut := len(txt) > GROUP_RELAY_MAX
 		if cut {
 			end := GROUP_RELAY_MAX
@@ -417,7 +420,7 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 		// Reuse this parent's child for the model, else spawn an indented child.
 		cidx := -1
 		for &et, ei in d.state.threads {
-			if et.parent_id == parent_id_owned && et.model_id == spec.id { cidx = ei; break }
+			if et.parent_id == parent_id_owned && et.model_id == spec.id && !et.closed_bg { cidx = ei; break }
 		}
 		is_new := cidx < 0
 		if is_new {

@@ -124,6 +124,7 @@ Message_Mention_Info :: struct {
 	reply_to_sender:  string, // e.g. "@Claude" or "@Opus"
 	reply_to_preview: string, // Compact single-line snippet of the prompt/reply quoted
 	child_thread_id:  string, // Spawned/linked child session ID (clickable!)
+	child_title:      string, // its title when it replied ("" = written before this was kept)
 	parent_thread_id: string, // Owning parent session ID
 	is_cross_agent:   bool,
 	// Group chat (group_chat.odin): a tagged agent's reply block is posted when the agent starts,
@@ -861,6 +862,7 @@ message_mention_info_clone :: proc(src: ^Message_Mention_Info, allocator := cont
 		reply_to_sender  = strings.clone(src.reply_to_sender, allocator),
 		reply_to_preview = strings.clone(src.reply_to_preview, allocator),
 		child_thread_id  = strings.clone(src.child_thread_id, allocator),
+		child_title      = strings.clone(src.child_title, allocator),
 		parent_thread_id = strings.clone(src.parent_thread_id, allocator),
 		is_cross_agent   = src.is_cross_agent,
 		pending          = src.pending,
@@ -878,6 +880,7 @@ message_mention_info_destroy :: proc(info: ^Message_Mention_Info) {
 	delete(info.reply_to_sender)
 	delete(info.reply_to_preview)
 	delete(info.child_thread_id)
+	delete(info.child_title)
 	delete(info.parent_thread_id)
 	delete(info.error_text)
 	info^ = {}
@@ -898,6 +901,10 @@ message_mention_info_write_json :: proc(sb: ^strings.Builder, info: ^Message_Men
 	json_write_str(sb, info.child_thread_id)
 	strings.write_string(sb, ",\"parent_thread_id\":")
 	json_write_str(sb, info.parent_thread_id)
+	if len(info.child_title) > 0 {
+		strings.write_string(sb, ",\"child_title\":")
+		json_write_str(sb, info.child_title)
+	}
 	if info.pending do strings.write_string(sb, ",\"pending\":true")
 	if info.failed do strings.write_string(sb, ",\"failed\":true")
 	if info.relay do strings.write_string(sb, ",\"relay\":true")
@@ -917,6 +924,7 @@ message_mention_info_from_json :: proc(obj: json.Object, allocator := context.al
 		reply_to_sender  = strings.clone(json_obj_str(obj, "reply_to_sender", ""), allocator),
 		reply_to_preview = strings.clone(json_obj_str(obj, "reply_to_preview", ""), allocator),
 		child_thread_id  = strings.clone(json_obj_str(obj, "child_thread_id", ""), allocator),
+		child_title      = strings.clone(json_obj_str(obj, "child_title", ""), allocator),
 		parent_thread_id = strings.clone(json_obj_str(obj, "parent_thread_id", ""), allocator),
 		pending          = json_obj_bool(obj, "pending", false),
 		failed           = json_obj_bool(obj, "failed", false),

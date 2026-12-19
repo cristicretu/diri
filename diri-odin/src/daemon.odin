@@ -1277,12 +1277,21 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "delete_thread":
 		tid := json_obj_str(obj, "thread_id", "")
-		// Never deletes, never stops a working agent: on disk, in history, ⌘⇧T (thread_journal.odin).
-		if journal_daemon_close_thread(d, tid) {
+		// Never deletes: on disk, in history, ⌘⇧T. A working agent is stopped (thread_journal.odin).
+		stopped, dropped := false, 0
+		if ti := store_find_thread(&d.state, tid); ti >= 0 && daemon_find_job(d, tid) >= 0 {
+			stopped = journal_daemon_close_stops(d, &d.state.threads[ti])
+			dropped = len(d.state.threads[ti].queued)
+		}
+		closed := journal_daemon_close_thread(d, tid)
+		if closed {
 			for rid in d.closed_redo do delete(rid)
 			clear(&d.closed_redo)
 			daemon_save_state(d)
 			daemon_broadcast_state(d)
+		}
+		if json_obj_bool(obj, "result", false) { // diri_close_session
+			daemon_send_line(client_fd, fmt.tprintf(`{{"ev":"mcp_result","ok":%v,"stopped":%v,"dropped":%d}}`, closed, stopped, dropped))
 		}
 
 	case "journal_reopen": // history / search: a closed or lost conversation (thread_journal.odin)
@@ -1318,7 +1327,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		if len(d.closed_redo) > 0 {
 			rid := pop(&d.closed_redo)
 			defer delete(rid)
-			if journal_daemon_close_thread(d, rid) {
+			// Working again since it was reopened: only a close that can ask first stops it.
+			ti := store_find_thread(&d.state, rid)
+			if ti >= 0 && !journal_daemon_close_stops(d, &d.state.threads[ti]) && journal_daemon_close_thread(d, rid) {
 				daemon_save_state(d)
 				daemon_broadcast_state(d)
 			}
@@ -1427,7 +1438,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			i := 0
 			for i < len(d.state.threads) {
 				if d.state.threads[i].group_idx == gidx && !d.state.threads[i].archived && !d.state.threads[i].closed_bg {
-					if journal_daemon_close_at(d, i) do i += 1 // closed, not stopped (thread_journal.odin)
+					if journal_daemon_close_at(d, i) do i += 1 // closed, its agent being stopped (thread_journal.odin)
 					removed = true
 				} else {
 					i += 1
@@ -1445,7 +1456,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			i := 0
 			for i < len(d.state.threads) {
 				if d.state.threads[i].group_idx == gidx {
-					if journal_daemon_close_at(d, i) { // still working: finishes without its project
+					if journal_daemon_close_at(d, i) { // its agent is being stopped
 						d.state.threads[i].group_idx = -1
 						i += 1
 					}
@@ -1640,6 +1651,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 						sender_model_id  = strings.clone(sender_mid),
 						reply_to_sender  = strings.clone(GROUP_FROM_REPORT),
 						child_thread_id  = strings.clone(child_id),
+						child_title      = strings.clone(fam_session_title(d, child_id)),
 						parent_thread_id = strings.clone(parent_id),
 						is_cross_agent   = true,
 					},
@@ -2317,6 +2329,7 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 		parent_id_copy := strings.clone(th.parent_id, context.temp_allocator)
 		child_id_copy := strings.clone(th.id, context.temp_allocator)
 		child_mid_copy := strings.clone(th.model_id, context.temp_allocator)
+		child_title := strings.clone(th.title, context.temp_allocator)
 		reply_txt := strings.clone(msg.text, context.temp_allocator)
 		err_txt := strings.clone(failed ? clip_utf8(th.last_error, RELAY_ERROR_MAX) : "", context.temp_allocator)
 		prompt_preview := ""
@@ -2351,6 +2364,7 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 					reply_to_sender  = strings.clone(reply_sender),
 					reply_to_preview = strings.clone(prompt_preview),
 					child_thread_id  = strings.clone(child_id_copy),
+					child_title      = strings.clone(child_title),
 					parent_thread_id = strings.clone(parent_id_copy),
 					is_cross_agent   = true,
 					relay            = relay, // daemon_relay_pump (group_chat.odin)
