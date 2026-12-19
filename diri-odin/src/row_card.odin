@@ -421,10 +421,10 @@ rc_facts_for_agent :: proc(app: ^App_State, idx: int, section: Sbg_Section, cwd_
 	f.title = agent_title(a, app.locale)
 	woke := idx < MAX_AGENTS && c.woke[idx]
 	f.status = sbg_slot_kind(resolve_agent_status(a), woke)
-	if section == .Settled || section == .Snoozed || section == .Archived {
+	if section == .Settled || section == .Archived {
 		f.status = f.status == .Working ? .Working : .None
 	}
-	if section == .Snoozed && idx < MAX_AGENTS {
+	if section == .Settled && idx < MAX_AGENTS && c.snoozed_until[idx] > diri_now_unix() { // put off on the phone
 		f.snoozed = true
 		f.snoozed_until = c.snoozed_until[idx]
 	}
@@ -673,7 +673,7 @@ row_card_frame :: proc(dl: ^Draw_List, app: ^App_State, sg: ^Sidebar_Geom, th: ^
 	sb_visible := (app.sidebar_open && app.sidebar_open_sp.value > 0.85) || (!app.sidebar_open && app.peek_sp.value > 0.7)
 	cand: u64
 	cand_ri := -1
-	if !blocked && sb_visible && !sb_drag_floating(&app.sb_drag) && rect_contains(sg.list_vp_r, mx, my) {
+	if !blocked && sb_visible && !sb_drag_floating(&app.sb_drag) && sbg_list_hit(sg, mx, my) {
 		for ri in 0 ..< sg.row_count {
 			row := sg.rows[ri]
 			if row.kind != .Agent && row.kind != .Split && row.kind != .Draft do continue

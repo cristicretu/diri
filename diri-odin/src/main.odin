@@ -87,6 +87,8 @@ Closed_Local_Entry :: struct {
 	split:      Split_Tab, // the split it was in (splits.odin, split_undo_restore)
 	split_wait: bool,      // reopened, not yet listed by the daemon
 	tick:       u32,       // splits.odin, undo_tick_next
+	shelf:      bool,           // a chat put in Closed (sidebar_close.odin): its row is still there
+	view:       Ui_Thread_View, // and how it was listed before
 }
 
 Sidebar_Group :: struct {
@@ -205,7 +207,6 @@ Ctx_Action :: enum {
 	New_Session,
 	New_Terminal,
 	Pin_Session,
-	Archive_Session,
 	Move_Up,
 	Move_Down,
 	Stop_Run,
@@ -214,7 +215,6 @@ Ctx_Action :: enum {
 	Close_All_Sessions,
 	Remove_Project,
 	Mark_Unread,
-	Snooze_Session, // sidebar_g.odin (Wake when snoozed)
 	Settle_Session, // sidebar_g.odin (Un-settle when settled)
 	Msg_Action_0, // message actions: Msg_Action_0 + i runs the i-th entry of msg_actions_ctx_entries
 	Msg_Action_1,
@@ -1384,6 +1384,7 @@ session_opened :: proc(app: ^App_State, idx: int, changed: bool) {
 
 select_agent :: proc(app: ^App_State, idx: int) {
 	if idx < 0 || idx >= app.agent_count do return
+	sbg_reopen(app, idx) // sidebar_g.odin: a closed chat opens again
 	thread_draft_leave(app, td_key_agent(app, idx)) // thread_drafts.odin
 	home_draft_leave(app)
 	prev_si, _ := find_split_for_agent(app, app.active_agent)
@@ -2568,6 +2569,31 @@ agent_row_remove :: proc(app: ^App_State, idx: int) {
 	if sb_drag_is_session(&app.sb_drag) do split_drag_end(app) // the rows under it moved
 }
 
+undo_closed_push :: proc(app: ^App_State, e: Closed_Local_Entry, keep_redo := false) {
+	if app.undo_closed_count >= MAX_UNDO_CLOSED {
+		if !app.undo_closed[0].shelf { // past undoing: now it is gone
+			evicted := app.undo_closed[0].agent
+			sandbox_on_session_archived(agent_id(&evicted))
+			row_release(app, &evicted)
+		}
+		for i in 0 ..< MAX_UNDO_CLOSED - 1 do app.undo_closed[i] = app.undo_closed[i + 1]
+		app.undo_closed_count = MAX_UNDO_CLOSED - 1
+	}
+	app.undo_closed[app.undo_closed_count] = e
+	app.undo_closed_count += 1
+	if !keep_redo do app.redo_closed_count = 0
+}
+
+// The next ⌘Z would open chats that are open again already, or gone: nothing left to undo there.
+undo_drop_stale :: proc(app: ^App_State) {
+	for app.undo_closed_count > 0 {
+		e := &app.undo_closed[app.undo_closed_count - 1]
+		if !e.shelf do return
+		if i := find_agent_idx_by_id(app, agent_id(&e.agent)); i >= 0 && sbg_settled_now(app, i) do return
+		app.undo_closed_count -= 1
+	}
+}
+
 close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 	if idx < 0 || idx >= app.agent_count do return
 	if remote_on_close(app, idx) && record_undo { // remote.odin: ends it on the host; no undo for it
@@ -2578,18 +2604,7 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 	if record_undo {
 		saved := app.agents[idx]
 		saved.turn = .Idle
-		if app.undo_closed_count >= MAX_UNDO_CLOSED {
-			evicted := app.undo_closed[0].agent
-			sandbox_on_session_archived(agent_id(&evicted))
-			row_release(app, &evicted)
-			for i in 0 ..< MAX_UNDO_CLOSED - 1 {
-				app.undo_closed[i] = app.undo_closed[i + 1]
-			}
-			app.undo_closed_count = MAX_UNDO_CLOSED - 1
-		}
-		app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = idx, agent = saved, split = split_undo_note(app, idx), tick = undo_tick_next(app)}
-		app.undo_closed_count += 1
-		app.redo_closed_count = 0
+		undo_closed_push(app, Closed_Local_Entry{orig_idx = idx, agent = saved, split = split_undo_note(app, idx), tick = undo_tick_next(app)})
 		dterm_client_mark_closed(app, &saved, true)
 	} else if row_kind(&app.agents[idx]) == .Phone {
 		row_release(app, &app.agents[idx])
@@ -2610,6 +2625,7 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 }
 
 undo_close_session :: proc(app: ^App_State) -> bool {
+	undo_drop_stale(app)
 	if app.undo_closed_count <= 0 {
 		if daemon_client_connected(&app.client) {
 			return daemon_client_restore_closed(&app.client)
@@ -2618,6 +2634,14 @@ undo_close_session :: proc(app: ^App_State) -> bool {
 	}
 	app.undo_closed_count -= 1
 	entry := app.undo_closed[app.undo_closed_count]
+	if entry.shelf { // back from Closed, where it was
+		i := find_agent_idx_by_id(app, agent_id(&entry.agent))
+		sbg_put_back(app, i, entry.view, entry.agent.pinned)
+		_ = split_undo_restore(app, &entry.split, agent_id(&entry.agent))
+		select_agent(app, i)
+		redo_closed_push(app, entry)
+		return true
+	}
 	if app.group_count > 0 {
 		entry.agent.group = clamp(entry.agent.group, 0, app.group_count - 1)
 	}
@@ -2658,15 +2682,18 @@ undo_close_session :: proc(app: ^App_State) -> bool {
 		select_agent(app, ins)
 	}
 
+	redo_closed_push(app, Closed_Local_Entry{orig_idx = ins, agent = entry.agent, split = entry.split, split_wait = entry.split.active && row_kind(&entry.agent) == .Chat && daemon_client_connected(&app.client)})
+	return true
+}
+
+@(private = "file")
+redo_closed_push :: proc(app: ^App_State, e: Closed_Local_Entry) {
 	if app.redo_closed_count >= MAX_UNDO_CLOSED {
-		for i in 0 ..< MAX_UNDO_CLOSED - 1 {
-			app.redo_closed[i] = app.redo_closed[i + 1]
-		}
+		for i in 0 ..< MAX_UNDO_CLOSED - 1 do app.redo_closed[i] = app.redo_closed[i + 1]
 		app.redo_closed_count = MAX_UNDO_CLOSED - 1
 	}
-	app.redo_closed[app.redo_closed_count] = Closed_Local_Entry{orig_idx = ins, agent = entry.agent, split = entry.split, split_wait = entry.split.active && row_kind(&entry.agent) == .Chat && daemon_client_connected(&app.client)}
+	app.redo_closed[app.redo_closed_count] = e
 	app.redo_closed_count += 1
-	return true
 }
 
 redo_close_session :: proc(app: ^App_State) -> bool {
@@ -2678,6 +2705,12 @@ redo_close_session :: proc(app: ^App_State) -> bool {
 	}
 	app.redo_closed_count -= 1
 	entry := app.redo_closed[app.redo_closed_count]
+	if entry.shelf {
+		i := find_agent_idx_by_id(app, agent_id(&entry.agent))
+		if i < 0 || sbg_closed_now(app, i) do return false
+		sbc_shelve(app, i, keep_redo = true)
+		return true
+	}
 
 	target := -1
 	if tid := agent_id(&entry.agent); len(tid) > 0 {
@@ -2928,15 +2961,21 @@ toggle_archive_session :: proc(app: ^App_State, idx: int) {
 
 close_all_sessions_in_project :: proc(app: ^App_State, gidx: int) -> int {
 	if gidx < 0 || gidx >= app.group_count do return 0
+	ids: [MAX_AGENTS]Sbsel_Id
+	n := 0
+	for i in 0 ..< app.agent_count {
+		if a := &app.agents[i]; a.group == gidx && !a.archived && len(agent_id(a)) > 0 && !sbg_closed_now(app, i) {
+			sbsel_id_set(&ids[n], agent_id(a))
+			n += 1
+		}
+	}
+	closed := n > 0 ? sbsel_bulk_close(app, ids[:n]) : 0
+	// Rows with no session behind them have nothing to keep.
 	next := sbc_next_without_group(app, gidx, keep_drafts = true)
 	defer sbc_land(app, &next)
-	if daemon_client_connected(&app.client) {
-		daemon_client_close_group_threads(&app.client, gidx)
-	}
-	closed := 0
 	i := 0
 	for i < app.agent_count {
-		if app.agents[i].group == gidx && !app.agents[i].archived {
+		if app.agents[i].group == gidx && !app.agents[i].archived && len(agent_id(&app.agents[i])) == 0 {
 			thread_draft_closed(app, td_key_agent(app, i), true) // thread_drafts.odin
 			sandbox_on_session_archived(agent_id(&app.agents[i]))
 			row_release(app, &app.agents[i])
@@ -3031,11 +3070,10 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 			out[n] = Ctx_Menu_Item{.Rename_Session, tr(app.locale, .Ctx_Rename), false, 0}
 			n += 1
 		}
-		// Time-sorted folders have no manual order: Snooze / Settle take Move up / down's place.
 		sbg_ctx_items(app, idx, out, &n)
 		move_ctx_items(app, idx, out[:], &n) // machine_move.odin
 		if si, pi := find_split_for_agent(app, idx); si >= 0 do split_ctx_items(app, si, pi, out[:], &n) // split_motion.odin
-		out[n] = Ctx_Menu_Item{.Close_Session, tr(app.locale, .Ctx_Close_Session), true, 0}
+		out[n] = Ctx_Menu_Item{.Close_Session, tr(app.locale, len(agent_id(a)) > 0 && sbg_closed_now(app, idx) ? .Ctx_To_History : .Ctx_Close_Session), true, 0}
 		n += 1
 	case .Group:
 		gidx := app.ctx_menu.target_idx
@@ -3054,7 +3092,7 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 		}
 		has_sessions := false
 		for i in 0 ..< app.agent_count {
-			if app.agents[i].group == gidx && !app.agents[i].archived {
+			if app.agents[i].group == gidx && !app.agents[i].archived && !sbg_closed_now(app, i) {
 				has_sessions = true
 				break
 			}
@@ -3103,10 +3141,6 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 		if app.ctx_menu.target_kind == .Agent {
 			toggle_pin_session(app, app.ctx_menu.target_idx)
 		}
-	case .Archive_Session: // folded into Settle (sidebar_g.odin)
-		if app.ctx_menu.target_kind == .Agent {
-			sbg_ctx_settle(app, app.ctx_menu.target_idx)
-		}
 	case .Move_Up:
 		if app.ctx_menu.target_kind == .Agent {
 			move_session_in_project(app, app.ctx_menu.target_idx, -1)
@@ -3125,10 +3159,8 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 		}
 	case .Rename_Session:
 		if app.ctx_menu.target_kind == .Agent do _ = rename_start(app, app.ctx_menu.target_idx)
-	case .Snooze_Session:
-		if app.ctx_menu.target_kind == .Agent do sbg_ctx_snooze(app, app.ctx_menu.target_idx)
-	case .Settle_Session:
-		if app.ctx_menu.target_kind == .Agent do sbg_ctx_settle(app, app.ctx_menu.target_idx)
+	case .Settle_Session: // Open again
+		if app.ctx_menu.target_kind == .Agent do sbg_reopen(app, app.ctx_menu.target_idx)
 	case .Msg_Action_0, .Msg_Action_1, .Msg_Action_2, .Msg_Action_3, .Msg_Action_4, .Msg_Action_5:
 		if app.ctx_menu.target_kind == .Message do msg_actions_ctx_run(app, act)
 	case .Unarchive_Sessions, .Open_In_Split: // sidebar_select.odin: bulk menu only
@@ -3812,25 +3844,41 @@ draw_sidebar_contents :: proc(
 	ambient_anim = false
 	is_floating := sb_drag_floating(&app.sb_drag)
 	{
-		lv_old := clip_push(dl, sg.list_vp_r)
+		vp, fade := sbg_list_clip(app, sg) // sidebar_g.odin: below Closed's name while it stays at the top
+		lv_old := clip_push(dl, vp)
 		defer dl.clip = lv_old
-		sb_fade := scroll_fade_push(dl, sg.list_vp_r, app.sidebar_scroll.offset, app.sidebar_scroll.content_h)
+		sb_fade := dl.fade
+		dl.fade = fade
+		lmx, lmy := mx, my // the pointer, for the rows
+		if !sbg_list_hit(sg, mx, my) do lmx, lmy = LAYER_AWAY, LAYER_AWAY
 
 		if !is_floating {
 			draw_fluid_hover(dl, &app.sb_hover, th.hover_fill)
 		}
 		fast_anim |= sbd_step(app, sg, mx, my, dt) // sidebar_drop_settle.odin
 
-		// 1. Scope row, project folder headers, "Show more" rows and shelf headers (sidebar_g.odin)
-		vp_top := sg.list_vp_r.y - 4.0
-		vp_bot := sg.list_vp_r.y + sg.list_vp_r.h + 4.0
-		sbg_draw_chrome(dl, sg, app, th, sm, mx, my, blocked, is_floating, vp_top, vp_bot)
+		// 1. Project folder headers, projects with nothing open, "more" rows, Closed (sidebar_g.odin)
+		vp_top := vp.y - 4.0
+		vp_bot := vp.y + vp.h + 4.0
+		if g := &sg.sbg; !g.closed_bar && !g.closed_stuck && !g.closed_low && !g.closed_moving do sbg_draw_closed(dl, sg, app, th, sm, lmx, lmy, blocked, is_floating)
+		sbg_draw_chrome(dl, sg, app, th, sm, lmx, lmy, blocked, is_floating, vp_top, vp_bot)
 
-		for g in sg.sbg.splits[:sg.sbg.split_n] do sbg_draw_split(dl, sg, g, app, th, blocked || is_floating ? -1e6 : mx, my, vp_top, vp_bot) // sidebar_g.odin
+		for g in sg.sbg.splits[:sg.sbg.split_n] do sbg_draw_split(dl, sg, g, app, th, blocked || is_floating ? -1e6 : lmx, lmy, vp_top, vp_bot) // sidebar_g.odin
 
 		// 2. Non-dragged rows (gliding smoothly out of the way in real time like Dia!)
+		sheet, sheet_fade := sbg_closed_sheet(app, sg)
 		for ri in 0 ..< sg.row_count {
 			row := sg.rows[ri]
+			// Closed on its way: its rows are drawn from its name down, the list's above it.
+			in_sheet := sg.sbg.closed_moving && sg.sbg.meta[ri].section == .Settled
+			row_clip, row_fade := dl.clip, dl.fade
+			defer dl.clip, dl.fade = row_clip, row_fade
+			vp_top, vp_bot := vp_top, vp_bot
+			if in_sheet {
+				dl.clip, dl.fade = lv_old, sheet_fade
+				_ = clip_push(dl, sheet)
+				vp_top, vp_bot = sheet.y - 4, sheet.y + sheet.h + 4
+			}
 			icon_cx := row.r.x + 16.0
 			mid_y := row.r.y + row.r.h * 0.5
 			txt_x := row.r.x + 32.0
@@ -3847,16 +3895,15 @@ draw_sidebar_contents :: proc(
 				draw_text_ellipsized(dl, tr(app.locale, .New_Row), txt_x, row.r, txt_max, sm.body_pt - 0.5, th.text_secondary, .Regular)
 				tip(Rect{row.r.x, row.r.y, sg.sbg.sched_r.w > 0 ? sg.sbg.sched_r.x - row.r.x : sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.x - row.r.x : row.r.w, row.r.h}, tr(app.locale, .Tip_New_Session), keys_symbols(.Session_New), 0, blocked || is_floating)
 			case .Agent:
-				ambient_anim |= sbg_draw_agent_row_slot(dl, sg, ri, app, th, sm, mx, my, blocked, is_floating, vp_top, vp_bot)
+				ambient_anim |= sbg_draw_agent_row_slot(dl, sg, ri, app, th, sm, lmx, lmy, blocked, is_floating, vp_top, vp_bot)
 			case .Split:
 				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot || split_row_lifted(app, row) do continue
 				ambient_anim |= sbg_draw_draft_pane_row(dl, row, sg.sbg.meta[ri], app, th, sm) // sidebar_g.odin
 			case .Draft:
-				home_draft_draw_row(dl, sg, ri, app, th, sm, mx, my, blocked, is_floating, vp_top, vp_bot)
+				home_draft_draw_row(dl, sg, ri, app, th, sm, lmx, lmy, blocked, is_floating, vp_top, vp_bot)
 			}
 		}
 
-		ad_draw_grains(dl, sg, app, th, sm) // archive_dissolve.odin: grains falling into the Settled count
 		dl.fade = sb_fade // lifted rows and the scrollbar stay crisp
 		// 3. Dia-style lifted floating session (when inside sidebar!) OR floating project group rendered ON TOP!
 		//    (When detached past the safe zone, the mini preview card renders at the top layer outside sidebar clip!)
@@ -3865,6 +3912,8 @@ draw_sidebar_contents :: proc(
 
 		scrollbar_paint(dl, sg.list_vp_r, &app.sidebar_scroll, th)
 	}
+	if g := &sg.sbg; g.closed_bar || g.closed_stuck || g.closed_low || g.closed_moving do sbg_draw_closed(dl, sg, app, th, sm, mx, my, blocked, is_floating)
+	ad_draw_grains(dl, sg, app, th, sm) // archive_dissolve.odin: grains falling into the Closed count
 
 	// Footer: [Today · $XX.XX · X.XM]   [Settings gear] (No placeholder name, no dark mode toggle!)
 	u_open := behavior_is_open(&app.beh, ID_USAGE_POPOVER)
@@ -4825,7 +4874,7 @@ app_frame :: proc "c" (
 				drop := sbd_drop(&g_app, &sg, ev.x, ev.y) // sidebar_drop_settle.odin
 				split_hold_drop_list(&g_app, &sg, ev.y) // split_hold.odin: it joins or leaves a split
 				if drop == .Settle {
-					g_app.sb_drag = {} // the row is back in its place, crumbling into Settled
+					g_app.sb_drag = {} // the row is back in its place, crumbling into Closed
 				} else {
 					// Un-settled by the drop or reordered: the row springs into its slot.
 					if drop == .None {
@@ -4902,7 +4951,7 @@ app_frame :: proc "c" (
 				behavior_dismiss_top(&g_app.beh)
 			}
 			if g_app.beh.overlay_count == 0 do sbsel_pointer_down(&g_app, &sg, sb_interactive, ev.x, ev.y, 0) // sidebar_select.odin: kept on a selected row
-			if g_app.beh.overlay_count == 0 && sb_interactive && rect_contains(sg.list_vp_r, ev.x, ev.y) {
+			if g_app.beh.overlay_count == 0 && sb_interactive && sbg_list_hit(&sg, ev.x, ev.y) {
 				opened_ctx := false
 				if g, on := sbg_map_at(&sg, ev.x, ev.y); on { // a split's map: the whole of it
 					g_app.ctx_menu = Ctx_Menu_State{target_kind = .Split_Whole, target_idx = g.si, pos_x = ev.x, pos_y = ev.y}
@@ -4931,7 +4980,7 @@ app_frame :: proc "c" (
 				}
 				if !opened_ctx {
 					for grp in 0 ..< sg.group_count {
-						if rect_contains(sg.group_hdr_r[grp], ev.x, ev.y) || rect_contains(sg.group_plus_r[grp], ev.x, ev.y) {
+						if rect_contains(sg.group_hdr_r[grp], ev.x, ev.y) || rect_contains(sg.sbg.quiet_r[grp], ev.x, ev.y) {
 							g_app.ctx_menu = Ctx_Menu_State{
 								target_kind = .Group,
 								target_idx  = grp,
@@ -6105,13 +6154,14 @@ app_frame :: proc "c" (
 				}
 				continue
 			}
+			if sb_interactive && sbg_closed_click(&g_app, &sg, ev.x, ev.y) do continue // sidebar_g.odin
 			if sb_interactive && rect_contains(sg.list_vp_r, ev.x, ev.y) {
 				if scroll_area_pointer_down(&g_app.sidebar_scroll, sg.list_vp_r, ev.x, ev.y) {
 					continue
 				}
-				if sbg_handle_click(&g_app, &sg, ev.x, ev.y) do continue // scope, row actions, show more, shelves
+				if sbg_handle_click(&g_app, &sg, ev.x, ev.y) do continue // scope, Close, projects with nothing open, more
 				handled_sb := false
-				// 1. Project header '+' button or draggable project header
+				// 1. The word New on a project's name, or the draggable name
 				for grp in 0 ..< sg.group_count {
 					if rect_contains(sg.group_plus_r[grp], ev.x, ev.y) {
 						g_app.picker_group = grp
@@ -6652,6 +6702,9 @@ app_frame :: proc "c" (
 
 	sb_moving := scroll_area_step(&g_app.sidebar_scroll, active_sg.list_vp_r.h, dt) || g_app.sidebar_scroll.over != 0 // scroll_physics.odin
 	anim |= sb_moving
+	closed_relayout, closed_moving := sbg_closed_frame(&g_app, active_sg, dt) // sidebar_g.odin
+	anim |= closed_moving
+	sb_moving |= closed_relayout
 	sb_moving |= sb_anchor_frame(&g_app, active_sg) // sidebar_anchor.odin
 	g_app.sbg.kicked = {}
 	if sidebar_reveal_step(&g_app, active_sg) || sb_moving { // session_rename.odin
@@ -6662,7 +6715,7 @@ app_frame :: proc "c" (
 
 	// Smooth top/bottom edge auto-scroll during sidebar drag (with live cross-project & sibling reorder!)
 	if sb_drag_lifted(&g_app.sb_drag) {
-		vel := drag_edge_autoscroll_velocity(active_sg.list_vp_r, g_app.mouse_y)
+		vel := sbg_closed_hit(active_sg, g_app.mouse_x, g_app.mouse_y) ? 0 : drag_edge_autoscroll_velocity(active_sg.list_vp_r, g_app.mouse_y)
 		if vel != 0.0 {
 			max_s := max(0.0, g_app.sidebar_scroll.content_h - active_sg.list_vp_r.h)
 			new_off := clamp(g_app.sidebar_scroll.offset + vel * dt, 0.0, max_s)
@@ -6849,7 +6902,7 @@ app_frame :: proc "c" (
 	sb_hit_r: Rect
 	sb_hit := false
 	sb_visible := (g_app.sidebar_open && g_app.sidebar_open_sp.value > 0.85) || (!g_app.sidebar_open && g_app.peek_sp.value > 0.7)
-	if !sb_blocked && sb_visible && !sb_drag_floating(&g_app.sb_drag) && rect_contains(active_sg.list_vp_r, sb_mx, sb_my) {
+	if !sb_blocked && sb_visible && !sb_drag_floating(&g_app.sb_drag) && sbg_list_hit(active_sg, sb_mx, sb_my) {
 		for ri in 0 ..< active_sg.row_count {
 			if rect_contains(active_sg.rows[ri].r, sb_mx, sb_my) {
 				if !(active_sg.rows[ri].kind == .Agent && ad_dissolving(active_sg.rows[ri].agent_idx)) { // archive_dissolve.odin
@@ -8120,7 +8173,12 @@ app_frame :: proc "c" (
 				cursor = .Pointer
 				break
 			}
+			if rect_contains(active_sg.sbg.quiet_r[grp], sb_mx, sb_my) do cursor = .Pointer
 		}
+		g := &active_sg.sbg
+		if rect_contains(g.quiet_more_r, sb_mx, sb_my) || rect_contains(g.closed_more_r, sb_mx, sb_my) || sbg_closed_hit(active_sg, sb_mx, sb_my) do cursor = .Pointer
+	} else if !sb_blocked && sb_visible && sbg_closed_hit(active_sg, sb_mx, sb_my) {
+		cursor = .Pointer
 	} else if !blocked && is_home {
 		if rect_contains(lg.project_pill_r, mx, my) || rect_contains(lg.machine_pill_r, mx, my) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, mx, my)) {
 			cursor = .Pointer
@@ -9640,9 +9698,7 @@ test_sidebar_reorder_projects_sessions_close_and_context_menu :: proc(t: ^testin
 	testing.expect_value(t, agent_title(&app.agents[1], .EN), "s0")
 	testing.expect_value(t, app.active_agent, 1)
 
-	// 3. Context menu for running session s1 (index 0): Stop running, Pin, Close session. The sidebar
-	//    is time-sorted (sidebar_g.odin), so Move up/down are gone; Snooze/Settle need a thread id (none here).
-	//    Archive is folded into Settle.
+	// 3. Context menu for running session s1 (index 0): Stop running, Pin, Close session.
 	app.ctx_menu = Ctx_Menu_State{target_kind = .Agent, target_idx = 0}
 	items: [CTX_MENU_MAX]Ctx_Menu_Item
 	cnt := build_ctx_menu_items(app, &items)
@@ -10038,15 +10094,15 @@ test_close_all_pin_archive_and_drag_autoscroll :: proc(t: ^testing.T) {
 	testing.expect_value(t, sg1.rows[2].agent_idx, 1)
 	testing.expect_value(t, sg1.rows[3].agent_idx, 0)
 
-	// 2. An archived session 1 (older state) -> pin cleared, listed under the collapsed Settled shelf.
+	// 2. An archived session 1 (older state) -> pin cleared, listed in Closed, which is shut.
 	toggle_archive_session(app, 1)
 	testing.expect_value(t, app.agents[1].archived, true)
 	testing.expect_value(t, app.agents[1].pinned, false)
 	sg2 := compute_sidebar_geom_in_box(app, 0, 52, 240, 0, 900, clip)
 	testing.expect_value(t, sg2.row_count, 4) // Search, New_Chat, agent 0, agent 2
 
-	// Opening Settled reveals session 1.
-	app.sbg.shelf_open[1] = true
+	// Opening Closed reveals session 1.
+	app.sbg.closed_open = true
 	sg3 := compute_sidebar_geom_in_box(app, 0, 52, 240, 0, 900, clip)
 	testing.expect_value(t, sg3.row_count, 5)
 	testing.expect_value(t, sg3.rows[4].agent_idx, 1)

@@ -675,4 +675,26 @@ test_split_hold_frames :: proc(t: ^testing.T) {
 		testing.expect_value(t, hf_order(), "cb")
 		hf_whole(t, "a pair turned")
 	}
+
+	// ── A split in a folded project ──
+	g_app.splits = {}
+	g_app.split_past_n = 0
+	split_motion_clear(&g_app.split_vis)
+	if !sc_reset(t, home) do return
+	sc_click("s-b")
+	testing.expect(t, split_put(&g_app, idx("s-c"), idx("s-b"), .Right))
+	sc_click("s-g")
+	sc_click("s-h")
+	sc_settle(30)
+	testing.expect_value(t, tree(), "a b c d e f g h ")
+	g_app.groups[g_app.agents[idx("s-b")].group].collapsed = true
+	g_app.sbc.hist_n = 0
+	sbg_mark_dirty(&g_app, true)
+	sc_settle(30)
+	testing.expect_value(t, tree(), "g h ")
+	g_app.agents[idx("s-c")].turn = .Working
+	sbg_mark_dirty(&g_app, true)
+	sc_settle(30)
+	testing.expectf(t, tree() == "b c g h ", "one at work: both stay, in their order: %s", tree())
+	sc_shot("hold-44-folded")
 }

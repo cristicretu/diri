@@ -64,6 +64,8 @@ ss_close :: proc(app: ^App_State, i: int) {
 
 @(test)
 test_split_background_pane_leaves_scroll_alone :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(6)
 	defer ss_free(app)
 	shown := ss_split(app, 0, 0, 1, 2)
@@ -76,6 +78,8 @@ test_split_background_pane_leaves_scroll_alone :: proc(t: ^testing.T) {
 
 @(test)
 test_split_close_keeps_other_panes_scrolled :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	// A pane that is not the focused one closes.
 	{
 		app := ss_app(3)
@@ -104,6 +108,8 @@ test_split_close_keeps_other_panes_scrolled :: proc(t: ^testing.T) {
 
 @(test)
 test_split_full_leaves_the_dragged_session_where_it_was :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(9)
 	defer ss_free(app)
 	ss_split(app, 0, 0, 1, 2, 3, 4, 5)
@@ -117,6 +123,8 @@ test_split_full_leaves_the_dragged_session_where_it_was :: proc(t: ^testing.T) {
 
 @(test)
 test_split_add_keeps_dragged_sizes :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(3)
 	defer ss_free(app)
 	sp := ss_split(app, 0, 0, 1)
@@ -133,6 +141,8 @@ test_split_add_keeps_dragged_sizes :: proc(t: ^testing.T) {
 
 @(test)
 test_split_session_closes_beside_a_draft :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	// [t0 | new session], typing in the new session, when t0 leaves the split.
 	for how in 0 ..< 2 {
 		app := ss_app(3)
@@ -159,6 +169,8 @@ test_split_session_closes_beside_a_draft :: proc(t: ^testing.T) {
 
 @(test)
 test_close_behind_a_new_session_stays_there :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(3)
 	defer ss_free(app)
 	app.active_agent = 1
@@ -172,6 +184,8 @@ test_close_behind_a_new_session_stays_there :: proc(t: ^testing.T) {
 
 @(test)
 test_undo_close_puts_the_pane_back :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(4)
 	defer ss_free(app)
 	sp := ss_split(app, 0, 0, 1, 2)
@@ -198,6 +212,8 @@ test_undo_close_puts_the_pane_back :: proc(t: ^testing.T) {
 
 @(test)
 test_split_pair_comes_apart_where_it_was_scrolled :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	for how in 0 ..< 2 {
 		app := ss_app(2)
 		defer ss_free(app)
@@ -217,6 +233,8 @@ test_split_pair_comes_apart_where_it_was_scrolled :: proc(t: ^testing.T) {
 
 @(test)
 test_split_draft_words_outlive_the_split :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	// Typed in a new-session pane, then looked at the session beside it, which closes (0), leaves (1), or
 	// closes from another session (2). The project has words of its own in the last round.
 	for how in 0 ..< 4 {
@@ -254,6 +272,8 @@ test_split_draft_words_outlive_the_split :: proc(t: ^testing.T) {
 
 @(test)
 test_split_drafts_stay_when_their_sessions_close :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(4)
 	defer ss_free(app)
 	app.active_agent = 3
@@ -272,6 +292,8 @@ test_split_drafts_stay_when_their_sessions_close :: proc(t: ^testing.T) {
 
 @(test)
 test_split_draft_follows_its_project :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(1)
 	defer ss_free(app)
 	app.group_count = 3
@@ -293,6 +315,8 @@ find_pane :: proc(sp: ^Split_Tab, i: int) -> bool {
 // Any run of splits, closes, drops, ⌘Zs and focus changes leaves one consistent picture.
 @(test)
 test_split_random_steps_stay_consistent :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	seed := u32(7)
 	next :: proc(s: ^u32, n: int) -> int {
 		s^ = s^ * 1664525 + 1013904223
@@ -388,6 +412,8 @@ ss_order :: proc(app: ^App_State, si: int) -> string {
 
 @(test)
 test_split_pane_close_undo :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(4)
 	defer ss_free(app)
 	ss_split(app, 0, 0, 1, 2)
@@ -425,6 +451,8 @@ test_split_pane_close_undo :: proc(t: ^testing.T) {
 
 @(test)
 test_split_draft_pane_close_keeps_words :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(2)
 	defer ss_free(app)
 	app.active_agent = 0
@@ -454,6 +482,8 @@ test_split_draft_pane_close_keeps_words :: proc(t: ^testing.T) {
 
 @(test)
 test_split_agent_panes_wait_and_leave_the_person :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(3)
 	defer ss_free(app)
 	defer daemon_client_panes_destroy(&app.client)
@@ -486,6 +516,8 @@ test_split_agent_panes_wait_and_leave_the_person :: proc(t: ^testing.T) {
 
 @(test)
 test_split_drag_survives_a_row_going :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(3)
 	defer ss_free(app)
 	app.active_agent = 0

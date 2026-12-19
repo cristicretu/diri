@@ -38,6 +38,13 @@ sf_carry :: proc(fx, fy, x, y: f32, drop := true) {
 	sc_settle(40)
 }
 
+// Sessions that are not in Closed.
+@(private = "file")
+sf_listed :: proc() -> (n: int) {
+	for i in 0 ..< g_app.agent_count do if !sbg_closed_now(&g_app, i) do n += 1
+	return
+}
+
 // Middle of the sidebar row for pane `pi` of the split on screen.
 @(private = "file")
 sf_row :: proc(pi: int) -> (x, y: f32) {
@@ -118,19 +125,19 @@ test_split_mouse_and_keys_frames :: proc(t: ^testing.T) {
 
 	// Middle-click on a row, a pane's title, its ✕, and ⌘W: the session closes, its neighbour takes over,
 	// and ⇧⌘T brings it back in its place.
-	n := g_app.agent_count
+	n := sf_listed()
 	x, y = sf_row(1)
 	sf_middle(x, y)
 	testing.expect_value(t, sf_panes(), "a[d]")
-	testing.expect_value(t, g_app.agent_count, n - 1)
+	testing.expect_value(t, sf_listed(), n - 1)
 	sf_middle(g_app.split_vis.pane_rects[0].x + 120, g_app.split_vis.pane_rects[0].y + 20)
 	testing.expect_value(t, sf_panes(), "[d]")
-	testing.expect_value(t, g_app.agent_count, n - 2)
+	testing.expect_value(t, sf_listed(), n - 2)
 	sc_key(.T, MOD_CMD | MOD_SHIFT)
 	testing.expect_value(t, sf_panes(), "[a]d")
 	sc_key(.W, MOD_CMD) // two panes: the session closes and the other one fills the window
 	testing.expect_value(t, sf_panes(), "[d]")
-	testing.expect_value(t, g_app.agent_count, n - 2)
+	testing.expect_value(t, sf_listed(), n - 2)
 	sc_key(.T, MOD_CMD | MOD_SHIFT)
 	sc_key(.T, MOD_CMD | MOD_SHIFT)
 	testing.expect_value(t, sf_panes(), "a[c]d")
@@ -140,11 +147,12 @@ test_split_mouse_and_keys_frames :: proc(t: ^testing.T) {
 	sc_frame(Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)})
 	sc_frame(Event{kind = .Mouse_Up, x = x, y = y})
 	sc_settle(3)
-	testing.expect_value(t, g_app.agent_count, n - 1)
+	testing.expect_value(t, sf_listed(), n - 1)
 	sc_key(.T, MOD_CMD | MOD_SHIFT)
 	testing.expect_value(t, sf_panes(), "a[c]d")
-	testing.expect_value(t, g_app.agent_count, n)
+	testing.expect_value(t, sf_listed(), n)
 
+	n = g_app.agent_count
 	// Remove from split keeps the session.
 	si := split_active_index(&g_app)
 	split_pane_close(&g_app, si, 1)

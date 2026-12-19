@@ -155,7 +155,7 @@ ft_copy :: proc(loc: Locale, id: Feature_Tip_Id) -> (title, sub: string) {
 			switch id {
 			case .Pinch_Canvas:  return "Pinch for all sessions", len(zoom) > 0 ? f("Two fingers out, or %s", zoom) : "Two fingers out"
 			case .Launch_Ring:   return f("Hold %s to pick", ring), "Chat, shell, note, browser"
-			case .Sidebar_Swipe: return "Swipe a row to settle", "Right: unread. Left: settle"
+			case .Sidebar_Swipe: return "Swipe a row to close", "Right: unread. Left: close"
 			case .Scheduled:     return "Schedule a prompt", "For work that repeats"
 			case .Computer_Use:  return "Let agents use apps", "Browser or desktop apps"
 			case .Split_Shell:   return "Shell beside a chat", f("%s, and agents see it", shell)
@@ -185,7 +185,7 @@ ft_copy :: proc(loc: Locale, id: Feature_Tip_Id) -> (title, sub: string) {
 			switch id {
 			case .Pinch_Canvas:  return "Zoom out to all sessions", f("Press %s anytime", zoom)
 			case .Launch_Ring:   return f("Hold %s to pick", ring), "Chat, shell, note, browser"
-			case .Sidebar_Swipe: return "Swipe a row to settle", "Right: unread. Left: settle"
+			case .Sidebar_Swipe: return "Swipe a row to close", "Right: unread. Left: close"
 			case .Scheduled:     return "Schedule a prompt", "For work that repeats"
 			case .Computer_Use:  return "Let agents use apps", "Browser or desktop apps"
 			case .Split_Shell:   return "Shell beside a chat", f("%s, and agents see it", shell)
