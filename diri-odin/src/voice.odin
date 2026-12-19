@@ -1425,11 +1425,12 @@ voice_speak_via_external_blocking :: proc(
 		if len(strings.trim_space(custom_cmd)) == 0 do return false
 		r_pipe, w_pipe, perr := os.pipe()
 		if perr != nil do return false
+		// argv-only execution: run custom_cmd directly with no shell, so shell
+		// metacharacters cannot be injected through the configured command.
 		proc_handle, serr := proc_start(os.Process_Desc{
-			command = {"/bin/sh", "-c", custom_cmd},
+			command = {custom_cmd},
 			stdin   = r_pipe,
 		})
-		_ = os.close(r_pipe)
 		if serr != nil {
 			_ = os.close(w_pipe)
 			return false
