@@ -4,7 +4,7 @@
     DIRI_WINDOWS_HOST=pc scripts/windows_host_check.py [STAGE...] [--tests BINARY]
 
 DIRI_WINDOWS_HOST is an ssh target that `ssh` reaches without asking anything. Without it nothing runs.
-Stages, in order (all but the last two when none is named):
+Stages, in order (all but the last three when none is named):
   local     this computer only: ssh finds the target's settings with the HOME the check uses
   probe     read-only on the PC: the app's PowerShell question through its SSH server
   install   the app's own way in: the helper goes to %USERPROFILE%\\.diri-odin-host\\bin, checksum checked
@@ -12,17 +12,20 @@ Stages, in order (all but the last two when none is named):
   scripts   what the phone and the setup page ask: agents, folders, the network address
   app       the app without a window: a host, a terminal, one chat turn with the PC's own `claude`
   left      read-only: what is on the PC now
+  agents    installs Claude Code on the PC if it isn't there, as the app's button does, then one chat signed in
+            as this Mac is: it SENDS this account's Claude sign-in to the PC
   wake      the PC is OFF: sends the packet, then waits for it as the app does (up to 5 minutes).
             DIRI_WINDOWS_WAKE_ADDR and _PORT: the router's. DIRI_WINDOWS_WAKE_MAC unless `scripts` found it.
-  remove    deletes .diri-odin-host on the PC (refused while sessions run) and the check's folder here
+  remove    deletes .diri-odin-host on the PC (refused while sessions run), with any sign-in sent there, and
+            the check's folder here. Claude Code stays; it says where
 
 BINARY is the app's tests, built in diri-odin/ after ./build.sh with:
   odin test src -define:ODIN_TEST_NAMES=diri.test_remote_windows_real_host -keep-executable -out:BINARY ...
 (the other flags are in .github/workflows/odin-platforms.yml).
 
 It prints markers, exit codes, sizes and timings, and never names, addresses, folders or what a program
-wrote. No sign-in of this computer is sent: the check has a HOME of its own, and the app's part is set
-to the PC's logins. ssh itself still reads the account's real ~/.ssh, and isn't allowed to add to it
+wrote. No sign-in of this computer is sent but by `agents`: the check has a HOME of its own, and `app`
+is set to the PC's logins. ssh itself still reads the account's real ~/.ssh, and isn't allowed to add to it
 (UpdateHostKeys=no)."""
 import base64, json, os, re, shutil, stat, struct, subprocess, sys, time
 
@@ -30,7 +33,7 @@ sys.dont_write_bytecode = True
 import host_link
 from host_link import KILL, PIPE_STDIN, PLAIN, RESIZE, RETURN_SHELL, STATS, STATS_REQ, s
 
-STAGES = ["local", "probe", "install", "sessions", "scripts", "app", "left", "wake", "remove"]
+STAGES = ["local", "probe", "install", "sessions", "scripts", "app", "left", "agents", "wake", "remove"]
 ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 HERE = "/tmp/diri-windows-check-%d" % os.getuid() if hasattr(os, "getuid") else os.path.join(os.environ["TEMP"], "diri-windows-check")
 HOME = os.path.join(HERE, "home")
@@ -120,7 +123,7 @@ def sessions():
         l.type(a, "echo ('w=' + [Console]::WindowWidth)\r"); l.sees(a, "w=133")
 
     def front():
-        l.until("the shell's name", lambda: l.fg.get(SID + "a", "").lower() in ("pwsh", "powershell"))
+        l.until("the shell's name", lambda: l.fg.get(SID + "a", "").lower().rsplit("/", 1)[-1] in ("pwsh", "powershell"))
 
     def ticker(): start("b", ps("0..3000|%{\"tick $_.\";Start-Sleep -Milliseconds 100}")); l.sees(SID + "b", "tick 3.", 120)
 
@@ -235,6 +238,10 @@ def left():
     m = re.search(r"LEFT (folder=\w+ files=\d+ bytes=\d+ processes=(\d+))", out)
     need(code == 0 and m, "no answer (exit %d)" % code)
     say("left", m.group(1))
+    code, out = ask("""$f="$env:USERPROFILE\\.local\\bin\\claude.exe"
+if(Test-Path $f){"CLAUDE version=$((& $f --version) -replace ' .*') bytes=$((Get-Item $f).Length)"}else{'CLAUDE none'}""")
+    c = re.search(r"CLAUDE (none|version=[\w.-]* bytes=\d+)", out)
+    say("left", "Claude Code: %s" % ("unknown" if not c else "none" if c.group(1) == "none" else "%USERPROFILE%\\.local\\bin\\claude.exe " + c.group(1)))
     return int(m.group(2))
 
 
@@ -262,7 +269,7 @@ os.chmod(SSH, 0o700)
 for stage in [x for x in STAGES if x in args] if args else STAGES[:7]:
     at = time.time()
     try:
-        if stage in ("probe", "install", "scripts", "app", "wake"): tests(stage)
+        if stage in ("probe", "install", "scripts", "app", "agents", "wake"): tests(stage)
         else: globals()[stage]()
     except (Failed, host_link.Ended) as e: sys.exit("%-8s FAILED: %s" % (stage, e))
     except subprocess.TimeoutExpired: sys.exit("%-8s FAILED: no answer in time" % stage)

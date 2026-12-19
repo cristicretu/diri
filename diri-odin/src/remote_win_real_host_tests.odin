@@ -9,9 +9,12 @@ package diri
 
 import "base:runtime"
 import "core:fmt"
+import "core:encoding/json"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "../sysport/posix"
 import "core:time"
 
 @(private = "file")
@@ -86,6 +89,8 @@ test_remote_windows_real_host :: proc(t: ^testing.T) {
 		scripts(t, host)
 	case "app":
 		when ODIN_OS == .Darwin do app_stage(t, host)
+	case "agents":
+		when ODIN_OS == .Darwin do agents_stage(t, host)
 	case "wake":
 		wake_stage(t, host)
 	case:
@@ -240,25 +245,108 @@ app_stage :: proc(t: ^testing.T, host: string) {
 	clear(&g_remote.list_seen)
 	if testing.failed(t) do return
 
-	// One turn of the host's own `claude`. Without one there, or signed out, it has to say so.
+	// Without a `claude` there, or signed out, it has to say so.
+	reply, missing := chat_turn(t, host, "app")
+	testing.expect(t, reply || missing)
+	}
+}
+
+// One chat turn through the daemon's code.
+@(private = "file")
+chat_turn :: proc(t: ^testing.T, host, stage: string) -> (reply, missing: bool) {
 	d: Daemon
 	store_state_init(&d.state)
 	defer store_state_destroy(&d.state)
 	defer remote_chat_shutdown()
 	append(&d.state.threads, Store_Thread{id = strings.clone("t-wincheck"), model_id = strings.clone(DEFAULT_MODEL_ID), host = strings.clone(host)})
-	t0 = time.tick_now()
+	t0 := time.tick_now()
 	daemon_launch_thread_turn(&d, 0, model_spec_by_id(DEFAULT_MODEL_ID), "Reply with exactly the word PONG and nothing else.", "", nil, false)
 	for len(d.jobs) > 0 && ms(t0) < 180_000 {
 		daemon_poll_jobs(&d)
 		time.sleep(10 * time.Millisecond)
 	}
 	th := &d.state.threads[0]
-	reply := len(th.messages) > 1 ? strings.contains(th.messages[1].text, "PONG") : false
-	missing := strings.contains(th.last_error, "isn't installed on this computer")
-	fmt.printfln("WIN app chat ended=%v reply=%v cli_missing=%v other_error_bytes=%d ms=%d", len(d.jobs) == 0, reply, missing, missing ? 0 : len(th.last_error), ms(t0))
+	reply = len(th.messages) > 1 ? strings.contains(th.messages[1].text, "PONG") : false
+	missing = strings.contains(th.last_error, "isn't installed on this computer")
+	fmt.printfln("WIN %s chat ended=%v reply=%v cli_missing=%v other_error_bytes=%d ms=%d", stage, len(d.jobs) == 0, reply, missing, missing ? 0 : len(th.last_error), ms(t0))
 	testing.expect(t, len(d.jobs) == 0)
-	testing.expect(t, reply || missing)
+	return
+}
+
+// Claude Code installed as the button does it, found without a new connection, and one chat signed in
+// as this Mac is. Asked for by name only: it sends this account's Claude sign-in to the host.
+@(private = "file")
+agents_stage :: proc(t: ^testing.T, host: string) {
+	when ODIN_OS == .Darwin {
+	if !testing.expect(t, strings.contains(os.get_env("HOME", context.temp_allocator), "diri-windows-check"), "needs a HOME of its own") do return
+	cn := remote_conn_start(host)
+	found :: proc(cn: ^Remote_Conn, limit_ms: int) -> (claude, answered: bool) {
+		for t0 := time.tick_now(); ms(t0) < limit_ms; {
+			s := remote_conn_stats(cn)
+			if s.have && s.h.agents_ready do return !remote_agent_missing(s, .Claude), true
+			remote_conn_hold(cn, 60_000)
+			remote_conn_push(cn, Remote_Cmd{kind = .Stats})
+			remote_conn_wake(cn)
+			time.sleep(500 * time.Millisecond)
+		}
+		return
 	}
+	ok := online(cn, 60_000)
+	was, answered := found(cn, 60_000)
+	connects := cn.stat_connects
+	fmt.printfln("WIN agents online=%v answered=%v claude_before=%v", ok, answered, was)
+	if testing.expect(t, ok && answered) && !was {
+		t0 := time.tick_now()
+		err := remote_install_run(host, .Claude, true)
+		fmt.printfln("WIN agents installed=%v reason_bytes=%d ms=%d", len(err) == 0, len(err), ms(t0))
+		if testing.expect(t, len(err) == 0) {
+			remote_look_again(cn)
+			now, again := found(cn, 60_000)
+			fmt.printfln("WIN agents found=%v same_connection=%v", now, cn.stat_connects == connects)
+			testing.expect(t, now && again && cn.stat_connects == connects)
+		}
+	}
+	remote_conn_stop(cn)
+	if testing.failed(t) do return
+
+	// The sign-in is read as the app reads it. A test build never does unless told to.
+	g_remote_auth_keychain_override = mac_claude_sign_in
+	defer g_remote_auth_keychain_override = nil
+	g_accounts.loaded = true
+	res := remote_auth_resolve(&g_accounts, host, .Claude)
+	left := i64(0)
+	if v, jerr := json.parse(res.data, allocator = context.temp_allocator); jerr == .None {
+		if o, is := v.(json.Object); is {
+			if inner, has := o["claudeAiOauth"].(json.Object); has do o = inner
+			#partial switch x in o["expiresAt"] {
+			case json.Integer: left = i64(x) / 1000 - diri_now_unix()
+			case json.Float:   left = i64(x) / 1000 - diri_now_unix()
+			}
+		}
+	}
+	fmt.printfln("WIN agents sign_in=%v minutes_left=%d", res.mode, left / 60)
+	mem.zero_slice(res.data)
+	if !testing.expect(t, res.mode == .Synced, "this Mac isn't signed in to Claude Code") do return
+	// Renewed over there, it would stop working here.
+	if !testing.expect(t, left > 30 * 60, "the sign-in is about to run out: use Claude Code here once first") do return
+	reply, _ := chat_turn(t, host, "agents")
+	testing.expect(t, reply)
+	}
+}
+
+// remote_auth.odin's question to the Keychain, with the account's own HOME: it finds the keychain there.
+@(private = "file")
+mac_claude_sign_in :: proc(service: string, allocator := context.temp_allocator) -> ([]u8, bool) {
+	when ODIN_OS == .Darwin {
+		pw := posix.getpwuid(posix.getuid())
+		if pw == nil do return nil, false
+		home := fmt.tprintf("HOME=%s", pw.pw_dir)
+		st, out, _, err := proc_exec(os.Process_Desc{command = {"/usr/bin/env", home, "/usr/bin/security", "find-generic-password", "-s", service, "-w"}}, allocator)
+		if err != nil || !st.exited || st.exit_code != 0 do return nil, false
+		trimmed := strings.trim_space(string(out))
+		return transmute([]u8)trimmed, len(trimmed) > 0
+	}
+	return nil, false
 }
 
 // The computer is off. The packet goes out both ways, and the link keeps trying for its five minutes.
