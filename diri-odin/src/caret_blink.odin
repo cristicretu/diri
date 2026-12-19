@@ -74,6 +74,7 @@ caret_frame_begin_at :: proc(cb: ^Caret_Blink, events: []Event, now: f64, window
 }
 
 caret_frame_begin :: proc(events: []Event) {
+	g_caret_hidden = false
 	caret_frame_begin_at(&g_caret, events, g_frame_now, diri_os_window_is_key())
 }
 

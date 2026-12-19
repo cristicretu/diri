@@ -698,3 +698,140 @@ test_split_hold_frames :: proc(t: ^testing.T) {
 	testing.expectf(t, tree() == "b c g h ", "one at work: both stay, in their order: %s", tree())
 	sc_shot("hold-44-folded")
 }
+
+@(private = "file")
+hf_has_composer_caret :: proc(quads: []Quad, tr: Rect) -> bool {
+	if tr.w <= 0 || tr.h <= 0 do return false
+	for i := len(quads) - 1; i >= 0; i -= 1 {
+		c := quads[i]
+		if c.kind < 0.5 && abs(c.w - 1.5) < 0.05 && abs(c.h - 18.0) < 0.5 &&
+		   c.x >= tr.x - 1.5 && c.x <= tr.x + tr.w + 1.5 && c.y >= tr.y - 4.0 && c.y <= tr.y + tr.h + 4.0 &&
+		   c.a > 0.01 {
+			if c.clip_w > 0 && c.clip_h > 0 {
+				if c.x + c.w <= c.clip_x || c.x >= c.clip_x + c.clip_w || c.y + c.h <= c.clip_y || c.y >= c.clip_y + c.clip_h {
+					continue
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// Holding a split pane (or dragging a session over the sheet) hides the caret while the pane is in
+// hand, and must restore g_caret_hidden so the composer caret returns as soon as the drag ends.
+@(test)
+test_split_hold_restores_composer_caret :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/split-hold-caret-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+
+	prev_tested := g_composer_smooth_tested
+	prev_hidden := g_caret_hidden
+	png, has_png := os.lookup_env("DIRI_SIDEBAR_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer {
+		g_sc.png = ""
+		if has_png do delete(png)
+	}
+	diri_os_wake_owner_only(true)
+	os.set_env("HOME", home)
+	g_sc.talk = true
+	defer {
+		g_composer_smooth_tested = prev_tested
+		g_caret_hidden = prev_hidden
+		field_clear(&g_app.composer_field)
+		g_sc.talk = false
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(g_app.ui_view.entries)
+		g_app.ui_view = {}
+		g_app.splits = {}
+		g_app.split_left_n, g_app.split_past_n = 0, 0
+		split_motion_clear(&g_app.split_vis)
+		split_hold_end(&g_app)
+		composer_smooth_reset()
+	}
+
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	if !sc_reset(t, home) do return
+
+	for smooth in ([2]bool{true, false}) {
+		g_composer_smooth_tested = smooth
+		composer_smooth_reset()
+		field_clear(&g_app.composer_field)
+		g_caret_hidden = false
+		g_app.dark_mode = true
+		g_app.splits = {}
+		g_app.split_left_n, g_app.split_past_n = 0, 0
+		split_motion_clear(&g_app.split_vis)
+		split_hold_end(&g_app)
+
+		sc_click("s-a")
+		g_app.beh.focused_id = ID_COMPOSER_INPUT
+		g_caret.reset_at = diri_os_media_time()
+		sc_frame()
+		testing.expectf(t, hf_has_composer_caret(g_sc.quads[:g_sc.qc], g_composer_footer.text_r),
+			"smooth=%v: composer caret visible before split hold", smooth)
+
+		// Drag s-b from the sidebar onto the sheet (stages split_hold_live), then release to create a split.
+		x, y := sc_at("s-b")
+		hf_down(x, y)
+		hf_move(x, y, 900, 400)
+		sc_frame()
+		testing.expectf(t, split_hold_live(&g_app), "smooth=%v: split hold is live while dragging", smooth)
+		testing.expectf(t, !hf_has_composer_caret(g_sc.quads[:g_sc.qc], g_composer_footer.text_r),
+			"smooth=%v: caret hidden while pane is in hand", smooth)
+		testing.expectf(t, !g_caret_hidden, "smooth=%v: g_caret_hidden restored at end of frame", smooth)
+
+		hf_up(900, 400)
+		sc_settle(20)
+		g_app.beh.focused_id = ID_COMPOSER_INPUT
+		g_caret.reset_at = diri_os_media_time()
+		sc_frame()
+		testing.expectf(t, !g_caret_hidden, "smooth=%v: g_caret_hidden false after drop", smooth)
+		testing.expectf(t, hf_has_composer_caret(g_sc.quads[:g_sc.qc], g_composer_footer.text_r),
+			"smooth=%v: composer caret returns in split after drop", smooth)
+
+		if smooth {
+			ev := Event{kind = .Text, text_len = len("Check the login race")}
+			copy(ev.text[:], "Check the login race")
+			sc_frame(ev)
+			sc_settle(8)
+			g_caret.reset_at = diri_os_media_time()
+			sc_frame()
+			sc_shot("caret-split-typed")
+			testing.expectf(t, hf_has_composer_caret(g_sc.quads[:g_sc.qc], g_composer_footer.text_r),
+				"smooth=true: composer caret visible after typing in split")
+			field_clear(&g_app.composer_field)
+		}
+
+		// Switch back to a single chat: caret must still be visible.
+		sc_click("s-c")
+		g_app.beh.focused_id = ID_COMPOSER_INPUT
+		g_caret.reset_at = diri_os_media_time()
+		sc_frame()
+		if smooth do sc_shot("caret-single-empty-dark")
+		testing.expectf(t, hf_has_composer_caret(g_sc.quads[:g_sc.qc], g_composer_footer.text_r),
+			"smooth=%v: composer caret visible in single chat after split hold", smooth)
+
+		if smooth {
+			g_app.dark_mode = false
+			g_caret.reset_at = diri_os_media_time()
+			sc_frame()
+			sc_shot("caret-single-empty-light")
+			g_app.dark_mode = true
+		}
+	}
+}
