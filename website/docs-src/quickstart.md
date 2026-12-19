@@ -25,7 +25,7 @@ You can change all of this later in Settings. To see the screens again, choose *
 1. Press <kbd>⌘</kbd><kbd>T</kbd>, or click **New** in the sidebar. If you chose terminals in the welcome, use **New** for this one.
 2. Click the project name above the headline and choose a folder. **Choose folder...** adds one that isn't listed.
 3. If the folder is a git repository, choose **Local** to work in the folder itself, or **New worktree** to give the agent its own copy on a new branch. [Changes and branches](/docs/worktrees/) explains both.
-4. Click the model button in the box to pick an agent, a model and an effort level.
+4. Click the model's name in the box to choose another model and how hard it should think. The logos beside it are your other agents.
 5. Type a task and press <kbd>Return</kbd>.
 
 A good first task is small and easy to check:
@@ -39,7 +39,7 @@ The session appears in the sidebar under its project, and the agent's steps and 
 
 ## Decide how much it may do
 
-The permissions control in the box sets what the agent does without asking. New chats start in **Auto**, where Claude asks only before risky actions. Other agents run everything in **Auto**, so choose **Ask first** for Codex or Gemini if you want to approve edits and commands.
+The word beside the model, such as **Auto**, sets what the agent does without asking. Click it to change it. New chats start in **Auto**, where Claude asks only before risky actions. Other agents run everything in **Auto**, so choose **Ask first** for Codex or Gemini if you want to approve edits and commands.
 
 When an agent wants approval, a card appears above the box. Press <kbd>Return</kbd> to allow it once or <kbd>Esc</kbd> to deny it. See [Chats](/docs/chats/).
 

@@ -4,11 +4,21 @@ description: Choose a model, send messages while an agent works, answer approval
 ---
 ## Model and effort
 
-Click the model button in the message box. Pick an agent, then a model, then how hard it should think. The levels depend on the model, and **Default** uses the agent's own setting. Only models from agents installed on your Mac can be used.
+Click the model's name in the message box. The agent's other models appear above it, and the logos beside it are your other agents. Point at a logo to see its models.
+
+Point at a model and a line appears beside its name. Click a spot on the line to take that model at that level of thinking, or click the name to keep the level shown. The levels depend on the model, Diri remembers the one you chose for each, and **Default** uses the agent's own setting.
+
+From the keyboard, type to search every agent's models. <kbd>↑</kbd> <kbd>↓</kbd> move between models, <kbd>←</kbd> <kbd>→</kbd> change the level, <kbd>Tab</kbd> goes to the next agent and <kbd>Return</kbd> takes the model.
+
+With Claude, **Code Mode** stands beside the model's name. Turn it on and Claude runs its tools from code, several at a time. It is set when a chat starts, so a chat that began without it doesn't show it.
+
+Only agents installed on your Mac are listed. If you are signed out of one, its list says so, and clicking that line starts the sign-in.
 
 The small meter beside the button shows how full the conversation's context is.
 
 ## Permissions
+
+Click the word beside the model, such as **Auto**, to change what the agent does without asking. Only the modes that agent has are listed.
 
 | Mode | What it does |
 | --- | --- |
@@ -17,7 +27,7 @@ The small meter beside the button shows how full the conversation's context is.
 | **Ask first** | Asks before edits and commands. Works with Claude, Codex and Gemini |
 | **Plan** | Reads and plans, changes nothing |
 
-New chats start in **Auto**. To change that for one project, open the permissions menu and choose **Use for new chats in** your project. To change it everywhere, use **New chats start in** in Settings › General.
+New chats start in **Auto**. To change that for one project, choose a mode, then click the word again and pick the line at the top, such as **Use Plan for new chats in storefront**. The line is there only when the project starts its chats in another mode. To change it everywhere, use **New chats start in** in Settings › General.
 
 ## Approvals
 

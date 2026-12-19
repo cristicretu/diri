@@ -33,7 +33,7 @@ Diri finds Gemini CLI by itself. There is nothing to turn on.
 
 ### In a chat
 
-Press <kbd>⌘</kbd><kbd>N</kbd>, pick a project, and choose **Gemini CLI** in the model picker, under the **⋯** at the end of the list. It appears there once `gemini` is installed. Type what you want done and press <kbd>↩</kbd>. Choose **New worktree** first if it should work on its own copy of the project.
+Press <kbd>⌘</kbd><kbd>N</kbd>, pick a project, and choose **Gemini CLI** in the model picker, where its logo stands beside the model’s name. It appears there once `gemini` is installed. Type what you want done and press <kbd>↩</kbd>. Choose **New worktree** first if it should work on its own copy of the project.
 
 ### In a terminal
 
