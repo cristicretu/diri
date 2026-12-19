@@ -19,6 +19,9 @@ purpose, for the app's reliability tests:
     /fixture/slow  {"path": "/api/project/icon", "seconds": 3, "times": 1}
                    the next requests to a path answer late
     /fixture/drop-streams     every open event stream ends, as in a restart
+    /fixture/tall-ask {"id": "s_palette", "of": "many"}
+                   the agent asks with more text than a phone can show: "many"
+                   options on two questions, or "one" that is very long
     /fixture/quiet {"id": "s_receipts", "title": "…"}
                    a session changes and no event says so (a lost event)
     /fixture/many  {"count": 400}   that many more sessions
@@ -356,6 +359,22 @@ def laptop_state():
             "notes": {}, "takesNotes": True}
 
 
+def tall_ask(of):
+    """Options whose text is taller than a phone, as agents write them."""
+    why = ("The header loads the menu code on the first hover, focus or tap. Pages stay around 11 KB until someone opens "
+           "a menu, and the first tap is kept, so no menu opens empty.")
+    if of == "one":
+        return {"id": "ask_one", "questions": [{"header": "Header", "question": "How should the header load its menus?",
+                "multiSelect": False, "options": [{"label": "Load on first use", "description": " ".join([why] * 12) + " That is all."}]}]}
+    names = ["Load on first use", "Load everywhere", "Load after the page", "Load on fast connections", "Only on product pages",
+             "Only for signed-in people", "Keep the old scripts", "Decide later"]
+    return {"id": "ask_many", "questions": [
+        {"header": "Header", "question": "How should the header load its menus on every page type, from the home page to checkout?",
+         "multiSelect": False, "options": [{"label": name, "description": why} for name in names]},
+        {"header": "Pages", "question": "Which pages should change first?", "multiSelect": True,
+         "options": [{"label": f"Group {i + 1}", "description": why} for i in range(8)]}]}
+
+
 def icon_png(side=64):
     """A shopfront: an orange square with a striped awning."""
     def pixel(x, y):
@@ -657,6 +676,12 @@ class Handler(BaseHTTPRequestHandler):
                     f.rules.setdefault(body["path"], []).extend([("slow", float(body.get("seconds", 3)))] * int(body.get("times", 1)))
             elif parts[1] == "drop-streams":
                 f.streams += 1
+            elif parts[1] == "tall-ask":
+                with f.lock:
+                    ask = tall_ask(body.get("of", "many"))
+                    f.session(body["id"]).update(ask=ask, status={"needsInput": {"_0": "question"}}, updatedAt=now(),
+                                                 needsInput={"kind": "question", "summary": ask["questions"][0]["question"]})
+                    f.changed(body["id"])
             elif parts[1] == "quiet":
                 with f.lock:
                     f.session(body["id"])["title"] = body["title"]

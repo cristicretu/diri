@@ -627,13 +627,14 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             todoBar.frame = CGRect(x: left + inset, y: top, width: column - inset * 2, height: todoHeight)
             top += todoHeight + Odin.pt(6)
         }
+        let height = composer.height(column)
         if let card = card?.view {
             let inset = Odin.pt(6)
-            let height = card.height(column - inset * 2)
-            card.frame = CGRect(x: left + inset, y: top, width: column - inset * 2, height: height)
-            top += height + Odin.pt(6)
+            card.room = view.bounds.height - top - inset - height - bottom
+            let tall = card.height(column - inset * 2)
+            card.frame = CGRect(x: left + inset, y: top, width: column - inset * 2, height: tall)
+            top += tall + Odin.pt(6)
         }
-        let height = composer.height(column)
         composer.frame = CGRect(x: left, y: top, width: column, height: height)
         let dockHeight = top + height + bottom
         dock.frame = CGRect(x: 0, y: view.bounds.height - dockHeight, width: view.bounds.width, height: dockHeight)
