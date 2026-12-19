@@ -15,6 +15,7 @@ extern "C" {
 #endif
 
 #include "../platform.h" // C: plat_d3d.cpp calls diri_os_request_render
+#include "../composer_blur_bridge.h"
 
 #define PLAT_ATLAS 2048
 #define PLAT_IMG_ATLAS 4096
@@ -50,6 +51,13 @@ bool gfx_images(int32_t size);     // the RGBA texture is size x size from now o
 // part (pixels x y w h, from the top left): only that differs from the frame before; NULL: anything may.
 void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const int32_t part[4]);
 bool gfx_read(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, uint8_t *rgba);
+// The blur behind the composer, the header and the pickers (plat_blur.h). gfx_frame and gfx_read draw
+// g_blur's regions, which count the quads they are given.
+extern DiriComposerBlurRegion g_blur[DIRI_COMPOSER_BLUR_MAX];
+extern int32_t g_blur_n;
+bool gfx_blurs(void);              // false: the window is drawn in software, where a blur costs too much
+void gfx_blur_drop(void);          // frees its pictures
+int32_t gfx_blur_bytes(void);
 
 // ── Window ───────────────────────────────────────────────────────────────────
 void win_wake(void);                       // any thread: the main loop looks at its queues

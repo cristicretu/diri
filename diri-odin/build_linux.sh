@@ -12,8 +12,10 @@ opt="-o:minimal"; release="-define:DIRI_RELEASE=false"
 [[ "${1:-}" == "--test" ]] && shift && test=1 || test=0
 tag="${DIRI_BUILD_TAG:-g$(git rev-parse --short HEAD 2>/dev/null || echo local)}"
 
-# The shader as a C string.
-{ echo 'static const char *const k_quad_shader ='; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/    "/' -e 's/$/\\n"/' src/plat/quad.shader; echo ';'; } > "$out/quad_shader_src.h"
+# The shaders as C strings.
+for s in quad blur; do
+    { echo "static const char *const k_${s}_shader ="; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/    "/' -e 's/$/\\n"/' "src/plat/$s.shader"; echo ';'; } > "$out/${s}_shader_src.h"
+done
 
 cflags=(-std=gnu11 -O2 -g1 -ffunction-sections -Wall -Wextra -Wno-unused-function -I"$out" -I"$(odin root)/vendor/stb/src"
     -DDIRI_VERSION="\"${DIRI_VERSION:-2.0.0}\"" -DDIRI_BUILD="\"$tag\"" -DDIRI_BUILD_LABEL="\"$([[ "$release" == *true ]] || echo "dev $tag")\""

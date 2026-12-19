@@ -18,7 +18,7 @@ struct CBlurAxisU {
     float2 step;     // (1/w, 0) for H, (0, 1/h) for V
     float2 uv_max;   // used_size / alloc_size (clamp taps to valid region)
     float  scale;    // blur spread multiplier (1.0 = default)
-    float  pad_;
+    float  sigma;    // > 0: a true Gaussian of this many texels instead
 };
 
 // Matches CBlurCompU in composer_blur_bridge.m: 4-byte float members only, logical points.
@@ -37,6 +37,7 @@ struct CBlurCompU {
     float bg_r, bg_g, bg_b; // effective sheet color for the progressive color-gradient blend
     float dark_mode;
     float top_strength;  // 0 = bottom composer blur; (0..1] = top header progressive blur
+    float veil;          // > 0: even blur and wash over the whole rect, at this opacity
 };
 
 struct PassOut {
@@ -83,6 +84,20 @@ fragment float4 cblur_axis_fs(
     texture2d<float> src [[texture(0)]]
 ) {
     float2 uv = in.uv * u.uv_max;
+    if (u.sigma > 0.0) {
+        // Every texel out to 3 sigma, two to a fetch.
+        float k = -0.5 / (u.sigma * u.sigma);
+        float4 sum = src.sample(cblur_smp, uv);
+        float total = 1.0;
+        int reach = min(int(ceil(u.sigma * 3.0)), 48);
+        for (int i = 1; i <= reach; i += 2) {
+            float a = exp(k * float(i * i)), b = exp(k * float((i + 1) * (i + 1)));
+            float2 off = u.step * (float(i) + b / (a + b));
+            sum += (src.sample(cblur_smp, uv + off) + src.sample(cblur_smp, uv - off)) * (a + b);
+            total += 2.0 * (a + b);
+        }
+        return sum / total;
+    }
     float4 acc = src.sample(cblur_smp, uv) * G_W0;
     float2 d = u.step * u.scale;
     for (int i = 0; i < 3; i++) {
@@ -144,6 +159,15 @@ fragment float4 cblur_comp_fs(
     float2 th_sz = max(float2(u.tex_h_w, u.tex_h_h), float2(1.0));
     float2 uv_a = rel / ta_sz;
     float2 uv_h = rel / th_sz;
+
+    // Behind the model and permission names (model_line.odin): opaque, so the sharp page is gone, from
+    // early on, while the blur is still slight.
+    if (u.veil > 0.0) {
+        float4 b = tex_h.sample(cblur_smp, uv_h);
+        float3 base = float3(u.bg_r, u.bg_g, u.bg_b);
+        float3 rgb = mix(b.rgb + base * (1.0 - b.a), base, 0.5 * u.veil) + cblur_dither(in.position.xy) / 255.0;
+        return float4(max(rgb, 0.0), 1.0) * (cov * smoothstep(0.0, 0.2, u.veil));
+    }
 
     // True progressive blur across the whole dock (bottom composer or mirrored top header):
     //   sharp boundary -> light 1.2pt blur -> gentle 2.5pt blur -> ~4.5pt creamy optical blur.

@@ -330,7 +330,7 @@ when ODIN_OS == .Darwin {
 				roving_count = i32(len(model_catalog_slice())),
 				roving_index = i32(model_row_by_id(model_selected_id())),
 			})
-			model_picker_open_reset(&g_app)
+			model_line_open(0, 0)
 			sc_settle()
 		}
 

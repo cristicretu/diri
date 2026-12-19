@@ -11,6 +11,15 @@ FRAME_DT_MAX :: f32(0.05) // a frame that took longer moves springs this much an
 g_cursor_now: Cursor_Kind // the pointer's shape this frame
 g_frame_now: f64 // this frame's time in seconds, on diri_os_frame_time's clock
 
+// Headless frames follow each other in under a millisecond. A test of what the pointer's speed does
+// sets this, and each frame is that long.
+g_frame_test_dt: f64 // tests only
+
+frame_time_now :: proc() -> f64 {
+	when ODIN_TEST do if g_frame_test_dt > 0 do return g_frame_now + g_frame_test_dt
+	return diri_os_frame_time()
+}
+
 frame_clock_begin :: proc(app: ^App_State, now: f64) {
 	g_frame_now = now
 	g_frame_wake_s = 0

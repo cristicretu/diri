@@ -317,7 +317,6 @@ test_pi_visual_screenshots :: proc(t: ^testing.T) {
 	for sub_view in ([?]bool{false, true}) {
 		sel := sub_view ? "acp:pi/anthropic/claude-sonnet-4-5" : "acp:pi"
 		model_picker_open_scoped(cat, sel, .High)
-		g_picker.open = spring_init(1)
 		g_picker.slide = spring_init(1)
 		th := theme_dark()
 		dl := Draw_List{quads = quads, cap = qcap, clip = pvp}
@@ -325,8 +324,8 @@ test_pi_visual_screenshots :: proc(t: ^testing.T) {
 		draw_rect(&dl, pvp, bg)
 		pw, ph := model_picker_size(cat)
 		pr := Rect{20, 20, pw, ph}
-		trigger := Rect{20, pr.y + pr.h + 6, 120, 26}
-		_ = model_picker_draw_popup(&dl, pr, trigger, cat, sel, 0, 0, &th, 13.0, 0, true)
+		draw_surface(&dl, pr, 3, 14.0, &th, 2)
+		_ = draw_model_picker(&dl, pr, cat, sel, 0, 0, &th, 13.0, 0)
 		bg[3] = 1
 		cp := strings.clone_to_cstring(fmt.tprintf("%s/pi-picker-%s.png", out_dir, sub_view ? "models" : "root"), context.temp_allocator)
 		_ = diri_os_headless_render_png(cp, dl.count, pvp.w, pvp.h, &bg[0])

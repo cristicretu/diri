@@ -31,9 +31,7 @@ GLASS_ID_CMD_PALETTE  :: u32(5)
 GLASS_ID_POPOVER      :: u32(6)
 GLASS_ID_ZOOM_TOAST   :: u32(7)
 GLASS_ID_SIDEBAR      :: u32(8)
-GLASS_ID_MODEL_PICKER  :: u32(9)
 GLASS_ID_CONTEXT_MENU  :: u32(10)
-GLASS_ID_PERM_MENU     :: u32(11)
 GLASS_ID_MENTION       :: u32(12)
 GLASS_ID_MODE_TOAST    :: u32(13)
 GLASS_ID_SELECTION_BAR :: u32(14)
@@ -555,10 +553,10 @@ glass_demo_apply_step :: proc(step: int) -> (name: string, ok: bool) {
 		g_app.composer_field.len = n
 		g_app.composer_field.cursor = n
 		g_app.composer_field.sel_anchor = n
-		model_picker_open_reset(&g_app)
+		model_line_open(0, 0)
 		_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_MODE_MENU, kind = .Dropdown, roving_count = i32(len(model_catalog_slice())), roving_index = i32(model_row_by_id(model_selected_id()))})
-		g_picker.open.value = 1.0
-		g_picker.open.target = 1.0
+		g_mln.open.value = 1.0
+		g_mln.open.target = 1.0
 		return "09_dark_model_picker_glass", true
 	case 9:
 		g_app.dark_mode = true
@@ -982,17 +980,17 @@ test_glass_single_pass_painters_order :: proc(t: ^testing.T) {
 
 	// 1. Composer + Model Picker: both emit in painter's order (composer q_at < picker q_at < total qc).
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_MODE_MENU, kind = .Dropdown, roving_count = 1})
-	g_picker.open.value = 1.0
-	g_picker.open.target = 1.0
+	g_mln.open.value = 1.0
+	g_mln.open.target = 1.0
 	_ = app_frame(nil, 0, 1280, 820, 1.0 / 60.0, raw_data(quads), i32(len(quads)), &qc, &bg, &dark, &ime)
 
 	comp_q := i32(-1)
-	pick_q := i32(-1)
+	pick_q := i32(-1) // the backdrop the model names stand on
 	for i in 0 ..< g_glass.surf_count {
 		s := g_glass.surfaces[i]
 		if s.id == GLASS_ID_COMPOSER do comp_q = s.q_at
-		if s.id == GLASS_ID_MODEL_PICKER do pick_q = s.q_at
 	}
+	for reg in g_composer_blur_regions[:g_composer_blur_count] do if reg.veil > 0 do pick_q = reg.q0
 	testing.expect(t, comp_q >= 0 && pick_q > comp_q && pick_q < qc, "Model Picker must render strictly after Composer in painter's order")
 
 	// 2. Composer + Cmd+K: Cmd+K renders strictly after Composer (and its dimmer quad) in painter's order.

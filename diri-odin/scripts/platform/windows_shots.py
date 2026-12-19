@@ -31,7 +31,7 @@ class IU(ctypes.Union): _fields_ = [("mi", MI), ("ki", KI)]
 class INPUT(ctypes.Structure): _fields_ = [("type", w.DWORD), ("u", IU)]
 def send(*items): u.SendInput(len(items), (INPUT * len(items))(*items), ctypes.sizeof(INPUT))
 def keyi(vk=0, scan=0, flags=0): return INPUT(1, IU(ki=KI(vk, scan, flags, 0, 0)))
-VK = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12, "enter": 0x0D, "esc": 0x1B, ",": 0xBC, "space": 0x20, "up": 0x26, "down": 0x28}
+VK = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12, "enter": 0x0D, "esc": 0x1B, ",": 0xBC, "space": 0x20, "up": 0x26, "down": 0x28, "right": 0x27}
 def press(combo, pause=1.0):
     vks = [VK.get(p) or ord(p.upper()) for p in combo.split("+")]
     send(*[keyi(v, u.MapVirtualKeyW(v, 0)) for v in vks]); time.sleep(0.03)
@@ -41,6 +41,7 @@ def typed(text, pause=0.5):
     time.sleep(pause)
 def move(x, y, pause=0.4): u.SetCursorPos(int(x), int(y)); send(INPUT(0, IU(mi=MI(1, 0, 0, 1, 0, 0)))); time.sleep(pause)
 def button(down, flags=(4, 2)): send(INPUT(0, IU(mi=MI(0, 0, 0, flags[down], 0, 0)))); time.sleep(0.05)
+def wheel(n): send(INPUT(0, IU(mi=MI(0, 0, (n * 120) & 0xFFFFFFFF, 0x800, 0, 0)))); time.sleep(0.4)
 def click(n=1):
     for _ in range(n): button(True); button(False)
     time.sleep(0.8)
@@ -120,6 +121,27 @@ for theme in ("dark", "light"):
             move(x + a - 20, y + 18); shot(n + "-close-hover"); park()
         press("ctrl+b"); shot(n + "-closed"); stop()
 
+for theme in ("dark", "light"): # the model's name and the permission in the composer, opened; then in a narrow window
+    n = "windows-picker-" + theme
+    if not start(n, "left", theme): stop(); continue
+    x, y, a, b = seen_rect(win)
+    move(x + 443, y + b - 31); click(); shot(n)
+    for key in ("up", "up", "right", "right", "right", "right", "right"): press(key, 0.1)
+    time.sleep(0.5); shot(n + "-sonnet"); press("enter"); shot(n + "-taken")
+    check("the picker takes a model", "claude-sonnet-5-5" in read(os.path.join(home, ".diri-odin", "state.json")))
+    move(x + 563, y + b - 31); click(); shot("windows-permissions-" + theme); press("esc", 0.5)
+    u.SetWindowPos(w.HWND(win), None, 40, 20, 774, 740, 0); time.sleep(1)
+    x, y, a, b = seen_rect(win); move(x + 335, y + b - 31); click(); shot(n + "-narrow"); stop()
+os.environ["DIRI_BLUR"] = "1" # the blur a graphics card gets, here in software: behind the names, and a page under the composer and the header
+for theme in ("dark", "light"):
+    n = "windows-blur-" + theme
+    if not start(n, "left", theme): stop(); continue
+    x, y, a, b = seen_rect(win)
+    move(x + 443, y + b - 31); click(); shot(n + "-picker"); press("esc", 0.5)
+    move(x + 563, y + b - 31); click(); shot(n + "-permissions"); press("esc", 0.5)
+    u.SetWindowPos(w.HWND(win), None, 40, 20, 914, 534, 0); time.sleep(1)
+    x, y, a, b = seen_rect(win); move(x + 560, y + 250); wheel(1); time.sleep(1); shot(n + "-scrolled"); stop()
+del os.environ["DIRI_BLUR"]
 if start("windows-working", "left", "dark"): # an agent that thinks: only its marks move
     press("ctrl+n"); typed("Take your time"); press("enter", 5); park(); time.sleep(2)
     was = cpu(); time.sleep(5); used = cpu() - was

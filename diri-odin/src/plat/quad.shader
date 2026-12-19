@@ -22,7 +22,11 @@ precision highp int;
 #endif
 
 #ifdef HLSL
-cbuffer U : register(b0) { float2 viewport; float scale; float img_k; }; // img_k: image uvs are of a 4096 atlas; the texture starts smaller
+cbuffer U : register(b0) {
+    float2 viewport; float scale; float img_k; // img_k: image uvs are of a 4096 atlas; the texture starts smaller
+    float4 cut; // where a blur takes over (plat_blur.h): from y down, over a height; from y up, over a height
+    float2 origin; // the point at the top left
+};
 struct Quad {
     float4 rect : TEXCOORD0; float4 color : TEXCOORD1; float4 border : TEXCOORD2; float4 shape : TEXCOORD3;
     float4 uv : TEXCOORD4; float4 clip : TEXCOORD5; float4 fade : TEXCOORD6; uint vid : SV_VertexID;
@@ -43,6 +47,10 @@ uniform vec4 u_view; // width, height, scale, and img_k: image uvs are of a 4096
 #define viewport u_view.xy
 #define scale u_view.z
 #define img_k u_view.w
+uniform vec4 u_cut; // where a blur takes over (plat_blur.h): from y down, over a height; from y up, over a height
+uniform vec4 u_origin; // xy: the point at the top left
+#define cut u_cut
+#define origin u_origin.xy
 #ifdef VERTEX
 #define VARY out
 layout(location = 0) in vec4 a_rect;
@@ -108,7 +116,8 @@ V vs_main(Quad q) {
     float2 c = float2(q.vid & 1, q.vid >> 1);
     float2 p = corner_at(q.rect, q.shape, c);
     V o;
-    o.pos = float4(p.x / viewport.x * 2.0 - 1.0, 1.0 - p.y / viewport.y * 2.0, 0.0, 1.0);
+    float2 v = (p - origin) / viewport;
+    o.pos = float4(v.x * 2.0 - 1.0, 1.0 - v.y * 2.0, 0.0, 1.0);
     o.at = float4(p - q.rect.xy - q.rect.zw * 0.5, p);
     o.uv = float4(uv_at(q.rect, q.shape, q.uv, c), q.rect.zw * 0.5);
     o.color = q.color; o.border = q.border; o.shape = q.shape; o.clip = q.clip; o.fade = q.fade;
@@ -119,7 +128,8 @@ V vs_main(Quad q) {
 void main() {
     vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1);
     vec2 p = corner_at(a_rect, a_shape, c);
-    gl_Position = vec4(p.x / viewport.x * 2.0 - 1.0, 1.0 - p.y / viewport.y * 2.0, 0.0, 1.0);
+    vec2 v = (p - origin) / viewport;
+    gl_Position = vec4(v.x * 2.0 - 1.0, 1.0 - v.y * 2.0, 0.0, 1.0);
     v_at = vec4(p - a_rect.xy - a_rect.zw * 0.5, p);
     v_uv = vec4(uv_at(a_rect, a_shape, a_uv, c), a_rect.zw * 0.5);
     v_color = a_color; v_border = a_border; v_shape = a_shape; v_clip = a_clip; v_fade = a_fade;
@@ -771,6 +781,8 @@ STATIC float4 masked(float4 c, float2 p, float4 clip, float4 fade) {
         float t0 = saturate((p.y - fade.x) / fade.z), t1 = saturate((fade.y - p.y) / fade.z);
         c = c * ((1.0 - floor(fade.w / 256.0) / 255.0 * (1.0 - t0)) * (1.0 - fmod(fade.w, 256.0) / 255.0 * (1.0 - t1)));
     }
+    if (cut.y > 0.0) c = c * saturate((cut.x + cut.y - p.y) / cut.y);
+    if (cut.w > 0.0) c = c * saturate((p.y - cut.z + cut.w) / cut.w);
     return c;
 }
 

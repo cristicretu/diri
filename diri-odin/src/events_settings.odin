@@ -43,8 +43,10 @@ Events_Menu :: struct {
 	open:   bool,
 	anchor: Rect,
 	r:      Rect,
-	items:  [24]Events_Menu_Item,
+	items:  [256]Events_Menu_Item, // every model or project; a menu taller than the page scrolls
 	count:  int,
+	full_h: f32, // the rows' height, when it is more than r.h the menu scrolls
+	scroll: f32,
 	target: int, // source / route index the menu acts on (unused for Add source)
 	is_add: bool,
 }
@@ -217,7 +219,9 @@ menu_open_at :: proc(ev: ^Events_View_State, anchor: Rect, pane: Rect, right_ali
 	x := right_align ? anchor.x + anchor.w - w : anchor.x
 	y := anchor.y + anchor.h + 4.0
 	if y + h > pane.y + pane.h - 8.0 do y = max(pane.y + 8.0, anchor.y - h - 4.0)
-	ev.menu.r = Rect{x, y, w, h}
+	ev.menu.r = Rect{x, y, w, min(h, pane.y + pane.h - 8.0 - y)}
+	ev.menu.full_h = h
+	ev.menu.scroll = 0
 	ev.menu.anchor = anchor
 	iy := y + 6
 	for i in 0 ..< ev.menu.count {
@@ -442,10 +446,18 @@ events_draw_menu :: proc(dl: ^Draw_List, ev_ui: ^Events_View_State, snap: ^Event
 	loc := g_app.locale
 	m := &ev_ui.menu
 	draw_surface(dl, m.r, 4, 12.0, th, 2)
+	old_clip, old_fade := dl.clip, dl.fade
+	defer dl.clip, dl.fade = old_clip, old_fade
+	if m.full_h > m.r.h {
+		_ = clip_push(dl, m.r)
+		_ = scroll_fade_push(dl, m.r, m.scroll, m.full_h)
+	}
 	for i in 0 ..< m.count {
 		it := m.items[i]
+		it.r.y -= m.scroll
+		if it.r.y + it.r.h < m.r.y || it.r.y > m.r.y + m.r.h do continue
 		if it.sep_before do draw_rect(dl, Rect{m.r.x + 12, it.r.y - 5.0, m.r.w - 24, 1}, th.border)
-		ih := interactive && rect_contains(it.r, mx, my)
+		ih := interactive && rect_contains(m.r, mx, my) && rect_contains(it.r, mx, my)
 		if ih {
 			cursor_pointer = true
 			draw_rect(dl, it.r, th.hover_fill, 8.0)
@@ -521,7 +533,8 @@ events_view_handle_click :: proc(
 		ev_ui.menu = {}
 		for i in 0 ..< m.count {
 			it := m.items[i]
-			if !rect_contains(it.r, mx, my) do continue
+			it.r.y -= m.scroll
+			if !rect_contains(m.r, mx, my) || !rect_contains(it.r, mx, my) do continue
 			events_run_menu_action(it, m.target, daemon)
 			return true
 		}

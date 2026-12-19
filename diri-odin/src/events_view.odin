@@ -437,6 +437,10 @@ events_approval_handle_click :: proc(
 }
 
 events_view_handle_scroll :: proc(ev_ui: ^Events_View_State, mx, my, dy: f32, phase: i32 = 0) -> bool {
+	if m := &ev_ui.menu; m.open && rect_contains(m.r, mx, my) {
+		m.scroll = clamp(m.scroll - dy, 0, max(0, m.full_h - m.r.h))
+		return true
+	}
 	if ev_ui.list_vp_r.w > 0 && rect_contains(ev_ui.list_vp_r, mx, my) {
 		scroll_area_wheel(&ev_ui.scroll, dy, ev_ui.list_vp_r.h, phase)
 		return true

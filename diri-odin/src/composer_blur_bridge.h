@@ -1,5 +1,6 @@
 // Progressive bottom blur behind the floating chat composer:
-// composer_blur.odin <-> composer_blur_bridge.m <-> platform_macos.m. Main thread only.
+// composer_blur.odin <-> composer_blur_bridge.m <-> platform_macos.m, and plat/plat_blur.h on Linux
+// and Windows. Main thread only.
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
@@ -22,6 +23,8 @@ typedef struct {
     float   blur_scale;     // Gaussian spread multiplier (1.0 = default)
     float   dark_mode;
     float   top_strength;   // 0 = bottom composer blur; (0..1] = top header progressive blur
+    float   veil;           // > 0: the whole draw rect, evenly blurred and washed, at this opacity
+    int32_t veil_q0;        // veil: captures [veil_q0, q0) and composites at q0 == q1
 } DiriComposerBlurRegion;
 
 void    diri_os_composer_blur_set(const DiriComposerBlurRegion *regions, int32_t count);

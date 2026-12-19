@@ -43,6 +43,8 @@ Chat_Height_Entry :: struct {
 	step_len: int,
 	step_h:   u64,
 	step_ver: u64,
+	w:        f32, // the main chat: the column it was laid out in
+	inset:    f32,
 }
 
 // Markdown images laid out as their "Loading image…" row so far (words_md.odin). A message that
@@ -84,6 +86,7 @@ Chat_Height_Slot :: struct {
 	entries:       [dynamic]Chat_Height_Entry,
 	fast:          Chat_Height_Fast,
 	laid_w:        f32,
+	laid_inset:    f32,
 	laid_sm:       Size_Metrics,
 	img_gen:       u32,
 	used:          u64,
@@ -95,11 +98,14 @@ Chat_Height_Cache :: struct {
 	entries:       [dynamic]Chat_Height_Entry,
 	frame:         u32, // counts chat_place
 	laid_w:        f32, // what the chat's whole height was last measured for (chat_place)
+	laid_inset:    f32, // the column can keep its width while only this changes
 	laid_sm:       Size_Metrics,
 	img_gen:       u32, // the images its heights know of (chat_images_arrived)
 	fast:          Chat_Height_Fast,
 	pool:          [CHAT_HEIGHT_POOL_MAX]Chat_Height_Slot,
 	pool_clock:    u64,
+	slide:         bool, // the sidebar is moving: only messages near..far are laid out to the new width
+	near, far:     int,
 }
 
 // One per split pane: a chat in a split skips its off-screen messages the same way.
@@ -128,7 +134,7 @@ chat_height_cache_bind :: proc(c: ^Chat_Height_Cache, thread_id: string, msg_cou
 			delete(slot.fast.rail_items)
 			slot.entries = c.entries
 			slot.fast = c.fast
-			slot.laid_w = c.laid_w
+			slot.laid_w, slot.laid_inset = c.laid_w, c.laid_inset
 			slot.laid_sm = c.laid_sm
 			slot.img_gen = c.img_gen
 			c.entries = nil
@@ -153,7 +159,7 @@ chat_height_cache_bind :: proc(c: ^Chat_Height_Cache, thread_id: string, msg_cou
 					delete(c.fast.rail_items)
 					c.entries = s.entries
 					c.fast = s.fast
-					c.laid_w = s.laid_w
+					c.laid_w, c.laid_inset = s.laid_w, s.laid_inset
 					c.laid_sm = s.laid_sm
 					c.img_gen = s.img_gen
 					s.entries = nil
@@ -362,6 +368,8 @@ chat_height_cache_put :: proc(c: ^Chat_Height_Cache, mi: int, e: Chat_Height_Ent
 	dst.total_h = e.total_h
 	dst.rec_h = e.rec_h
 	dst.text_y = e.text_y
+	dst.w = e.w
+	dst.inset = e.inset
 	dst.waiting = e.waiting
 	dst.img_gen = e.waiting ? diri_os_image_gen() : 0
 }

@@ -213,7 +213,7 @@ test_effort_step_cycles_supported_levels_and_skips_unsupported :: proc(t: ^testi
 	for w in want_up {
 		got, ok := effort_step(opus, 1)
 		testing.expect(t, ok && got == w, "step up matches level")
-		testing.expect_value(t, effort_selected(.Claude), w)
+		testing.expect_value(t, effort_for_spec(opus), w)
 	}
 	// Already at Max -> increase is no-op.
 	_, ch = effort_step(opus, 1)

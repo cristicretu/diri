@@ -2,6 +2,7 @@
 // GL rather than Vulkan: one draw call gains nothing from it, and GL is on every desktop.
 
 #include "plat.h"
+#include "plat_blur.h"
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -10,7 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "quad_shader_src.h" // build_linux.sh makes it from quad.shader: k_quad_shader
+#include "quad_shader_src.h" // build_linux.sh makes them from the .shader files: k_quad_shader, k_blur_shader
+#include "blur_shader_src.h"
 
 void *plat_native_display(int32_t *platform); // plat_linux.c: the X display, or NULL for none
 
@@ -19,7 +21,9 @@ static EGLContext g_ctx;
 static EGLSurface g_surf = EGL_NO_SURFACE;
 static EGLConfig g_cfg;
 static GLuint g_prog, g_vao, g_vbo, g_tex[2], g_fbo, g_rbo;
-static GLint g_u_view;
+static GLint g_u_view, g_u_cut, g_u_origin;
+static uint64_t g_puts;  // writes to the textures so far
+static bool g_software;  // Mesa draws on the processor
 static int32_t g_img_size;
 static bool g_has_age;
 static PFNEGLSWAPBUFFERSWITHDAMAGEKHRPROC g_swap_part;
@@ -33,9 +37,9 @@ int32_t plat_gl_visual(void) {
     return v;
 }
 
-static GLuint shader(GLenum kind, const char *head) {
+static GLuint shader(GLenum kind, const char *head, const char *body) {
     GLuint s = glCreateShader(kind);
-    const char *src[2] = {head, k_quad_shader};
+    const char *src[2] = {head, body};
     glShaderSource(s, 2, src, NULL);
     glCompileShader(s);
     GLint ok = 0;
@@ -46,6 +50,23 @@ static GLuint shader(GLenum kind, const char *head) {
         fprintf(stderr, "diri: shader: %s\n", log);
     }
     return s;
+}
+
+static GLuint program(const char *vs, const char *fs, const char *body) { // 0: it doesn't work here
+    GLuint p = glCreateProgram(), v = shader(GL_VERTEX_SHADER, vs, body), f = shader(GL_FRAGMENT_SHADER, fs, body);
+    glAttachShader(p, v);
+    glAttachShader(p, f);
+    glLinkProgram(p);
+    glDeleteShader(v);
+    glDeleteShader(f);
+    GLint ok = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (ok) return p;
+    char log[2048];
+    glGetProgramInfoLog(p, sizeof log, NULL, log);
+    fprintf(stderr, "diri: shader link: %s\n", log);
+    glDeleteProgram(p);
+    return 0;
 }
 
 static bool display_open(void) {
@@ -75,6 +96,7 @@ static GLuint texture(int i, GLsizei size) { // bound to its unit
 
 bool gfx_images(int32_t size) {
     if (!g_current) return false;
+    g_puts++;
     GLuint old = g_tex[1], from = 0;
     g_tex[1] = texture(1, size);
     if (old) {
@@ -91,6 +113,10 @@ bool gfx_images(int32_t size) {
 }
 
 bool gfx_staged(void) { return false; } // the device is made before anything is laid out
+
+static void quads_from(int32_t first) { // the next draw's quads start here (ES 3.0 has no base instance)
+    for (GLuint i = 0; i < 7; i++) glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, sizeof(DiriQuad), (void *)((uintptr_t)first * sizeof(DiriQuad) + i * 16));
+}
 
 bool gfx_init(void) {
     if (g_prog) return true;
@@ -116,21 +142,15 @@ bool gfx_init(void) {
     if (g_ctx == EGL_NO_CONTEXT || !eglMakeCurrent(g_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, g_ctx)) return false;
     g_current = true;
 
-    g_prog = glCreateProgram();
-    glAttachShader(g_prog, shader(GL_VERTEX_SHADER, "#version 300 es\n#define VERTEX\n"));
-    glAttachShader(g_prog, shader(GL_FRAGMENT_SHADER, "#version 300 es\n"));
-    glLinkProgram(g_prog);
-    GLint ok = 0;
-    glGetProgramiv(g_prog, GL_LINK_STATUS, &ok);
-    if (!ok) {
-        char log[2048];
-        glGetProgramInfoLog(g_prog, sizeof log, NULL, log);
-        fprintf(stderr, "diri: shader link: %s\n", log);
-        g_prog = 0;
-        return false;
-    }
+    const char *name = (const char *)glGetString(GL_RENDERER);
+    g_software = name && (strstr(name, "llvmpipe") || strstr(name, "softpipe"));
+
+    g_prog = program("#version 300 es\n#define VERTEX\n", "#version 300 es\n", k_quad_shader);
+    if (!g_prog) return false;
     glUseProgram(g_prog);
     g_u_view = glGetUniformLocation(g_prog, "u_view");
+    g_u_cut = glGetUniformLocation(g_prog, "u_cut");
+    g_u_origin = glGetUniformLocation(g_prog, "u_origin");
     glUniform1i(glGetUniformLocation(g_prog, "atlas"), 0);
     glUniform1i(glGetUniformLocation(g_prog, "images"), 1);
 
@@ -140,9 +160,9 @@ bool gfx_init(void) {
     glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
     for (GLuint i = 0; i < 7; i++) {
         glEnableVertexAttribArray(i);
-        glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, sizeof(DiriQuad), (void *)(uintptr_t)(i * 16));
         glVertexAttribDivisor(i, 1);
     }
+    quads_from(0);
 
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     g_tex[0] = texture(0, PLAT_ATLAS); // the images' texture comes with the first image
@@ -159,45 +179,205 @@ bool gfx_attach(void *window) {
     g_has_age = ext && strstr(ext, "EGL_EXT_buffer_age");
     if (ext && strstr(ext, "EGL_KHR_swap_buffers_with_damage")) g_swap_part = (PFNEGLSWAPBUFFERSWITHDAMAGEKHRPROC)(void *)eglGetProcAddress("eglSwapBuffersWithDamageKHR");
     else if (ext && strstr(ext, "EGL_EXT_swap_buffers_with_damage")) g_swap_part = (PFNEGLSWAPBUFFERSWITHDAMAGEKHRPROC)(void *)eglGetProcAddress("eglSwapBuffersWithDamageEXT");
-    const char *name = (const char *)glGetString(GL_RENDERER);
-    if (name && (strstr(name, "llvmpipe") || strstr(name, "softpipe"))) g_gfx_min_frame_ms = 16;
+    if (g_software) g_gfx_min_frame_ms = 16;
     return true;
 }
 
 void gfx_upload(int32_t tex, int32_t x, int32_t y, int32_t w, int32_t h, const void *px) {
     if (!g_current) return;
+    g_puts++;
     void *zero = px ? NULL : calloc((size_t)w * (size_t)h, tex ? 4 : 1);
     glActiveTexture(GL_TEXTURE0 + (GLenum)tex);
     glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, tex ? GL_RGBA : GL_RED, GL_UNSIGNED_BYTE, px ? px : zero);
     free(zero);
 }
 
-static void draw(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph) {
+// ── Blur (plat_blur.h) ───────────────────────────────────────────────────────
+
+typedef struct { GLuint tex, fbo; int32_t w, h; } Pic;
+static struct { GLuint down, axis, comp; GLint down_u, axis_u, comp_u; bool tried; } g_bp;
+static Pic g_blur_a[DIRI_COMPOSER_BLUR_MAX], g_blur_h[DIRI_COMPOSER_BLUR_MAX], g_blur_tmp;
+static BlurSlot g_blur_slot[DIRI_COMPOSER_BLUR_MAX];
+static GLenum g_blur_fmt = GL_RGBA16F; // 8 bits shows steps in a wide, dark blur; but ES 3.0 need not draw to 16
+static float g_view[4];
+
+bool gfx_blurs(void) { return g_current && !g_software; }
+
+static void pic_drop(Pic *p) {
+    if (p->tex) { glDeleteTextures(1, &p->tex); glDeleteFramebuffers(1, &p->fbo); }
+    *p = (Pic){0};
+}
+static bool pic_make(Pic *p, GLenum fmt, int32_t w, int32_t h) {
+    if (p->tex && p->w == w && p->h == h) return true;
+    pic_drop(p);
+    glGenTextures(1, &p->tex);
+    glGenFramebuffers(1, &p->fbo);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, p->tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, fmt, w, h);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindFramebuffer(GL_FRAMEBUFFER, p->fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, p->tex, 0);
+    p->w = w;
+    p->h = h;
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) return true;
+    pic_drop(p);
+    return false;
+}
+static bool pic_soft(Pic *p, int32_t w, int32_t h) {
+    if (pic_make(p, g_blur_fmt, w, h)) return true;
+    if (g_blur_fmt == GL_RGBA8) return false;
+    g_blur_fmt = GL_RGBA8;
+    return pic_make(p, g_blur_fmt, w, h);
+}
+static void slot_drop(int32_t i) {
+    pic_drop(&g_blur_a[i]);
+    pic_drop(&g_blur_h[i]);
+    g_blur_slot[i].ok = false;
+}
+void gfx_blur_drop(void) {
+    if (!g_current) return;
+    for (int32_t i = 0; i < DIRI_COMPOSER_BLUR_MAX; i++) slot_drop(i);
+    pic_drop(&g_blur_tmp);
+}
+int32_t gfx_blur_bytes(void) {
+    int32_t deep = g_blur_fmt == GL_RGBA8 ? 4 : 8, n = g_blur_tmp.w * g_blur_tmp.h * deep;
+    for (int32_t i = 0; i < DIRI_COMPOSER_BLUR_MAX; i++) n += g_blur_a[i].w * g_blur_a[i].h * 4 + g_blur_h[i].w * g_blur_h[i].h * deep;
+    return n;
+}
+
+static bool blur_programs(void) {
+    if (!g_bp.tried) {
+        g_bp.tried = true;
+        const char *vs = "#version 300 es\n#define VERTEX\n";
+        g_bp.down = program(vs, "#version 300 es\n#define DOWN\n", k_blur_shader);
+        g_bp.axis = program(vs, "#version 300 es\n#define AXIS\n", k_blur_shader);
+        g_bp.comp = program(vs, "#version 300 es\n#define COMP\n", k_blur_shader);
+        GLuint all[3] = {g_bp.down, g_bp.axis, g_bp.comp};
+        for (int i = 0; i < 3; i++) {
+            if (!all[i]) continue;
+            glUseProgram(all[i]);
+            glUniform1i(glGetUniformLocation(all[i], "sharp"), 2);
+            glUniform1i(glGetUniformLocation(all[i], "soft"), 3);
+        }
+        g_bp.down_u = glGetUniformLocation(g_bp.down, "u");
+        g_bp.axis_u = glGetUniformLocation(g_bp.axis, "u");
+        g_bp.comp_u = glGetUniformLocation(g_bp.comp, "u");
+        glUseProgram(g_prog);
+    }
+    return g_bp.down && g_bp.axis && g_bp.comp;
+}
+
+static void blur_into(const Pic *to, int32_t w, int32_t h, GLuint prog, GLint at, const BlurUniforms *u, const Pic *from) {
+    glBindFramebuffer(GL_FRAMEBUFFER, to->fbo);
+    glViewport(0, to->h - h, w, h);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glUseProgram(prog);
+    glUniform4fv(at, 6, u->u[0]);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, from->tex);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+// The regions' pictures, for the quads in g_vbo. Leaves the program and the quads' start as they were.
+static void blur_pictures(const DiriQuad *q, int32_t n) {
+    for (int32_t i = g_blur_n; i < DIRI_COMPOSER_BLUR_MAX; i++) slot_drop(i);
+    if (!g_blur_n || !blur_programs()) return;
+    for (int32_t i = 0; i < g_blur_n; i++) {
+        const DiriComposerBlurRegion *r = &g_blur[i];
+        BlurSlot *s = &g_blur_slot[i];
+        int32_t w, h;
+        if (!blur_size(r, n, &w, &h)) { s->ok = false; continue; }
+        uint64_t hash = blur_hash(r, q, g_puts);
+        if (s->ok && s->hash == hash && s->w == w && s->h == h) continue;
+        int32_t hw = w / 2, hh = h / 2, tw = g_blur_tmp.w > hw ? g_blur_tmp.w : hw, th = g_blur_tmp.h > hh ? g_blur_tmp.h : hh;
+        s->ok = pic_soft(&g_blur_h[i], hw, hh) && pic_soft(&g_blur_tmp, tw, th) && pic_make(&g_blur_a[i], GL_RGBA8, w, h);
+        if (!s->ok) continue;
+        s->hash = hash;
+        s->w = w;
+        s->h = h;
+
+        glBindFramebuffer(GL_FRAMEBUFFER, g_blur_a[i].fbo);
+        glViewport(0, 0, w, h);
+        glClearColor(0, 0, 0, 0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        int32_t uw = (int32_t)ceilf(r->strip[2]), uh = (int32_t)ceilf(r->strip[3]), from = blur_from(r);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(BLUR_RIM, h - BLUR_RIM - uh, uw, uh);
+        float u[12];
+        blur_quads_view(r, s, g_view[3], u);
+        glUseProgram(g_prog);
+        glUniform4fv(g_u_view, 1, u);
+        glUniform4fv(g_u_cut, 1, u + 4);
+        glUniform4fv(g_u_origin, 1, u + 8);
+        quads_from(from);
+        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, r->q1 - from);
+        glDisable(GL_SCISSOR_TEST);
+
+        BlurUniforms b = blur_down(s);
+        blur_into(&g_blur_h[i], hw, hh, g_bp.down, g_bp.down_u, &b, &g_blur_a[i]);
+        b = blur_axis(r, s, false, tw, th);
+        blur_into(&g_blur_tmp, hw, hh, g_bp.axis, g_bp.axis_u, &b, &g_blur_h[i]);
+        b = blur_axis(r, s, true, tw, th);
+        blur_into(&g_blur_h[i], hw, hh, g_bp.axis, g_bp.axis_u, &b, &g_blur_tmp);
+    }
+    glUseProgram(g_prog);
+    quads_from(0);
+}
+
+static void blur_span(int32_t from, int32_t to, const float cut[4]) {
+    glUniform4fv(g_u_cut, 1, cut);
+    quads_from(from);
+    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, to - from);
+}
+static void blur_over(int32_t i) {
+    if (!g_blur_slot[i].ok) return;
+    BlurUniforms b = blur_comp(&g_blur[i], &g_blur_slot[i], g_view[0], g_view[1]);
+    glUseProgram(g_bp.comp);
+    glUniform4fv(g_bp.comp_u, 6, b.u[0]);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, g_blur_a[i].tex);
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D, g_blur_h[i].tex);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glUseProgram(g_prog);
+}
+
+// part: only there (GL's y, from the bottom), and the rest stays as it was; NULL: everywhere.
+static void draw(GLuint to, const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const EGLint part[4]) {
+    float view[4] = {lw, lh, scale, g_img_size ? (float)PLAT_IMG_ATLAS / (float)g_img_size : 1};
+    memcpy(g_view, view, sizeof view);
+    if (n > 0) {
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)sizeof(DiriQuad) * n, q, GL_STREAM_DRAW);
+        blur_pictures(q, n);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, to);
     glViewport(0, 0, pw, ph);
+    if (part) { glEnable(GL_SCISSOR_TEST); glScissor(part[0], part[1], part[2], part[3]); }
     glClearColor(bg[0], bg[1], bg[2], bg[3]);
     glClear(GL_COLOR_BUFFER_BIT);
-    if (n <= 0) return;
-    glUniform4f(g_u_view, lw, lh, scale, g_img_size ? (float)PLAT_IMG_ATLAS / (float)g_img_size : 1);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)sizeof(DiriQuad) * n, q, GL_STREAM_DRAW);
-    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n);
+    if (n > 0) {
+        glUniform4fv(g_u_view, 1, view);
+        glUniform4f(g_u_origin, 0, 0, 0, 0);
+        blur_walk(g_blur, g_blur_n, n, blur_span, blur_over);
+    }
+    if (part) glDisable(GL_SCISSOR_TEST);
 }
 
 void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const int32_t part[4]) {
     static int64_t frame, whole; // whole: the last one that could differ anywhere
     frame++;
     if (!part) whole = frame;
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
     // The buffer holds the frame drawn `age` swaps ago. When only `part` has changed since, only
     // `part` is drawn: a spinner costs its own pixels, not the window's.
     EGLint age = 0;
     bool few = part && g_has_age && eglQuerySurface(g_dpy, g_surf, EGL_BUFFER_AGE_EXT, &age) && age > 0 && frame - age >= whole;
-    if (few) {
-        glEnable(GL_SCISSOR_TEST);
-        glScissor(part[0], ph - part[1] - part[3], part[2], part[3]);
-    }
-    draw(q, n, lw, lh, scale, bg, pw, ph);
-    if (few) glDisable(GL_SCISSOR_TEST);
     EGLint rect[4] = {part ? part[0] : 0, part ? ph - part[1] - part[3] : 0, part ? part[2] : 0, part ? part[3] : 0};
+    draw(0, q, n, lw, lh, scale, bg, pw, ph, few ? rect : NULL);
     if (!part || !g_swap_part || !g_swap_part(g_dpy, g_surf, rect, 1)) eglSwapBuffers(g_dpy, g_surf);
 }
 
@@ -213,7 +393,7 @@ bool gfx_read(const DiriQuad *q, int32_t n, float lw, float lh, float scale, con
     }
     bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
     if (ok) {
-        draw(q, n, lw, lh, scale, bg, pw, ph);
+        draw(g_fbo, q, n, lw, lh, scale, bg, pw, ph, NULL);
         size_t row = (size_t)pw * 4;
         uint8_t *t = malloc(row * (size_t)ph);
         glReadPixels(0, 0, pw, ph, GL_RGBA, GL_UNSIGNED_BYTE, t);

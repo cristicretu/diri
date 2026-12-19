@@ -144,7 +144,6 @@ acp_list_for :: proc(agent: string) -> ^Acp_Model_List {
 	return l
 }
 
-@(private = "file")
 acp_models_path :: proc(agent: string) -> string {
 	return fmt.tprintf("%s/agent-models/%s.json", diri_ensure_data_dir(), agent)
 }

@@ -63,7 +63,7 @@ test_agent_models_frames :: proc(t: ^testing.T) {
 	open :: proc() {
 		g_app.beh.overlay_count = 0
 		_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_MODE_MENU, kind = .Dropdown, roving_count = i32(len(model_catalog_slice())), roving_index = i32(model_row_by_id(model_selected_id()))})
-		model_picker_open_reset(&g_app)
+		model_line_open(0, 0)
 		sc_settle()
 	}
 	typed :: proc(s: string) {
@@ -74,13 +74,13 @@ test_agent_models_frames :: proc(t: ^testing.T) {
 	}
 	open()
 	sc_shot("01-claude")
-	model_picker_highlight(model_catalog_slice(), "acp:goose")
+	for _ in 0 ..< 12 do if g_mln.tab != "acp:goose" do sc_key(.Tab) // Goose has a logo like any provider
+	testing.expect_value(t, g_mln.tab, "acp:goose")
+	testing.expect_value(t, g_mln.at, 0) // Goose itself, then its models
 	sc_settle(20)
 	sc_shot("02-goose")
-	sc_key(.Right) // into Goose's own models: back row, then the first of them
-	sc_key(.Down)
-	testing.expect_value(t, g_picker.at, 2)
-	testing.expect_value(t, g_picker.agent, "acp:goose")
+	sc_key(.Up)
+	testing.expect_value(t, g_mln.at, 1)
 	typed("qwe")
 	sc_shot("03-search")
 	sc_key(.Enter)
@@ -88,22 +88,21 @@ test_agent_models_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_app.beh.overlay_count, 0)
 	testing.expect_value(t, model_current(&g_app).label, "Qwen 4 Coder")
 	sc_shot("04-picked")
-	// It opens where the choice is; Escape clears the search first, then closes.
+	// It opens on the choice, nearest the composer; Escape clears the search first, then closes.
 	open()
-	testing.expect(t, g_picker.scroll > 0 && g_picker.agent == "acp:goose")
+	testing.expect(t, g_mln.at == 0 && g_mln.tab == "acp:goose" && model_line_highlighted() == "acp:goose/local/qwen")
 	sc_shot("05-opened-at-choice")
 	typed("nothing like it")
 	sc_shot("06-no-match")
 	sc_key(.Enter)
 	testing.expect_value(t, g_app.beh.overlay_count, 1)
 	sc_key(.Escape)
-	testing.expect(t, g_app.beh.overlay_count == 1 && g_picker.qn == 0)
+	testing.expect(t, g_app.beh.overlay_count == 1 && g_mln.qn == 0)
 	sc_key(.Escape)
 	testing.expect_value(t, g_app.beh.overlay_count, 0)
-	// The agent alone, with the keyboard: back out of its models, then Enter on it.
+	// The agent alone: the next one up.
 	open()
-	sc_key(.Left)
-	testing.expect_value(t, g_picker.agent, "")
+	sc_key(.Up)
 	sc_key(.Enter)
 	testing.expect_value(t, model_selected_id(), "acp:goose")
 	g_app.dark_mode = false
