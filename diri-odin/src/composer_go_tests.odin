@@ -324,6 +324,39 @@ test_notes_with_quotes_share_one_numbering :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(ac_drain(peer), `"op":"edit_queued"`))
 }
 
+// An agent's name in quoted words doesn't send joined notes to that agent; one that was typed does.
+@(test)
+test_notes_go_to_an_agent_only_when_typed :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved: string
+	home: string
+	peer := cg_begin(t, "composer-go-mention", &saved, &home)
+	defer cg_end(&saved, home, peer)
+	if peer < 0 do return
+	testing.expect_value(t, len(mention_extract_targets("ask @codex about it", context.temp_allocator)), 1)
+	cg_push(peer, home, nil, running = false, reply = "You could ask @codex about this.")
+	cg_open()
+	for typed in ([2]bool{false, true}) {
+		// The name is in the line the note answers, and in a quote in the note.
+		if !cg_click_unit(t, "You could ask @codex") do return
+		testing.expect(t, composer_quote_add("Or let @codex review it.", "Opus", true))
+		ac_type(typed ? " yes, @codex can do it" : " no, do it here")
+		b := cgo_box_r({})
+		cg_click(b.x - 30, b.y)
+		testing.expect(t, cgo_has_notes() && !cgo_away(&g_app))
+		_ = ac_drain(peer)
+		sc_key(.Enter)
+		w := ac_drain(peer)
+		testing.expectf(t, strings.contains(w, `"op":"tag_agent"`) == typed, "typed=%v: %q", typed, w)
+		testing.expectf(t, strings.contains(w, `"op":"send"`) == !typed, "typed=%v: %q", typed, w)
+		testing.expectf(t, strings.contains(w, `> You could ask @codex about this.\n\n> [1]\n> Or let @codex review it.\n\n`), "with every quote: %q", w)
+		sc_settle(4)
+	}
+}
+
 @(test)
 test_waiting_messages_in_the_chat :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu)
