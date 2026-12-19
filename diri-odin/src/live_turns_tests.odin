@@ -178,6 +178,50 @@ test_live_claude_steer_spares_subagents :: proc(t: ^testing.T) {
 	testing.expect_value(t, live_choose(d, &d.state.threads[0], spec, "", true), Send_Choice.Restart)
 }
 
+// What Claude 2.1.352 sends for a command and a monitor left running, beside a subagent.
+@(test)
+test_live_claude_names_its_commands :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, _ = live_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	feed(&l, replay("m-one"), `{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a1","task_type":"local_agent","description":"Read the docs","start_time":1797711680000},{"task_id":"b2pp6afq0","run_id":"r","task_type":"local_bash","description":"Build the Mac app","start_time":1797711689983},{"task_id":"b1hvserkn","task_type":"local_bash","description":" Release\nchecks ","start_time":1797711691405},{"task_id":"b3","task_type":"local_bash"}]}`)
+	feed(&l, says("Started."), TURN_OVER)
+	th := &d.state.threads[0]
+	live_sync_thread(d, th)
+	testing.expect(t, !th.running && th.background)
+	left := th.commands
+	want := [?]Live_Command{{"Build the Mac app", 1797711689}, {"Release checks", 1797711691}, {"", 0}}
+	for w in want {
+		c, ok := live_command_next(&left)
+		testing.expect(t, ok)
+		testing.expect_value(t, c, w)
+	}
+	_, more := live_command_next(&left)
+	testing.expect(t, !more)
+
+	// An update of the app keeps them.
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"x":1`)
+	live_handoff_write(&sb, &d.jobs[0])
+	strings.write_byte(&sb, '}')
+	v, err := json.parse(sb.buf[:], allocator = context.temp_allocator)
+	testing.expect(t, err == nil, strings.to_string(sb))
+	back: Daemon_Job
+	live_handoff_read(v.(json.Object), &back)
+	defer live_destroy(&back.live)
+	testing.expect_value(t, back.live.commands, d.jobs[0].live.commands)
+
+	// Never saved, and gone when they end.
+	disk := strings.builder_make(context.temp_allocator)
+	store_state_write_json(&disk, &d.state, false)
+	testing.expect(t, !strings.contains(strings.to_string(disk), "Build the Mac app"))
+	feed(&l, `{"type":"system","subtype":"background_tasks_changed","tasks":[]}`)
+	live_sync_thread(d, &d.state.threads[0])
+	testing.expect_value(t, d.state.threads[0].commands, "")
+}
+
 // Resumed after a Stop, Claude first reports on the subagents that were stopped.
 @(test)
 test_live_claude_resume_after_stop :: proc(t: ^testing.T) {

@@ -28,6 +28,7 @@ FAM_STOP_ALL :: FAM_ROWS_MAX // what `hl` is on "Stop all"
 Fam_Ref :: struct {
 	key:    u64, // hash of the session's id, 0 = a subagent
 	mi, ri: int,
+	cmd:    bool, // a command: only there to read
 	st:     Fam_State,
 	r:      Rect, // the line
 	name_r: Rect,
@@ -161,7 +162,7 @@ fam_line_pad :: proc(app: ^App_State, th: ^Store_Thread) -> f32 {
 	if fam_page_on(app) do return 0 // the chat waits, not the subagent whose page this is
 	c := fam_count(fam_items(app, th))
 	asides, _ := fam_ask_asides(app, th)
-	if c.sessions + c.subagents + c.stopped + asides > 0 do g.pad = FAM_LINE_H + FAM_LINE_GAP
+	if c.sessions + c.subagents + c.commands + c.stopped + asides > 0 do g.pad = FAM_LINE_H + FAM_LINE_GAP
 	return g.pad
 }
 
@@ -216,7 +217,7 @@ fam_line_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, comp
 	else if asides > 1 do tail = fam_fmt_n(tr(app.locale, .Fam_Questions), asides)
 	tail_w := len(tail) > 0 ? min(measure_text(tail, FAM_PT, .Regular), box.w * (len(segs) > 0 ? 0.6 : 1)) : 0
 	stopped := false
-	if c := fam_count(items); c.sessions + c.subagents == 0 && c.stopped > 0 do stopped = true
+	if c := fam_count(items); c.sessions + c.subagents + c.commands == 0 && c.stopped > 0 do stopped = true
 	room := box.w
 	if tail_w > 0 do room -= tail_w + 16
 	go_on := tr(app.locale, .Fam_Continue)
@@ -275,11 +276,13 @@ fam_lines_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, she
 	}
 	line := g.line_r
 	if line.w <= 0 do line = Rect{comp_r.x + FAM_INSET - 6, area.y + area.h - FAM_LINE_H, 100, FAM_LINE_H}
-	ns := 0
-	for it in items do if it.agent >= 0 do ns += 1
-	mixed := ns > 0 && ns < len(items)
+	group_of :: proc(it: Fam_Item) -> int {return it.cmd ? 2 : it.agent >= 0 ? 0 : 1}
+	in_group: [3]int
+	for it in items do in_group[group_of(it)] += 1
+	groups := 0
+	for n in in_group do if n > 0 do groups += 1
 	content := f32(len(items)) * FAM_ROW
-	if mixed do content += FAM_LABEL_H * 2 + 8
+	if groups > 1 do content += FAM_LABEL_H * f32(groups) + 8 * f32(groups - 1)
 	top := area.y + 8
 	vp := Rect{comp_r.x, max(top, line.y - content), comp_r.w, min(content, max(FAM_ROW, line.y - top))}
 	g.vp = vp
@@ -298,22 +301,22 @@ fam_lines_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, she
 	// Where each line stands, from the composer up.
 	g.row_n = len(items)
 	y := vp.y + content - off
-	sessions_y, subs_y: f32
+	label_y: [3]f32
 	for it, k in items {
-		if mixed && k == ns {
-			sessions_y = y - FAM_LABEL_H
-			y = sessions_y - 8
+		if k > 0 && group_of(it) != group_of(items[k - 1]) {
+			label_y[group_of(items[k - 1])] = y - FAM_LABEL_H
+			y -= FAM_LABEL_H + 8
 		}
 		y -= FAM_ROW
-		g.rows[k] = Fam_Ref{mi = it.mi, ri = it.ri, st = it.st, r = Rect{comp_r.x, y, comp_r.w, FAM_ROW}}
+		g.rows[k] = Fam_Ref{mi = it.mi, ri = it.ri, cmd = it.cmd, st = it.st, r = Rect{comp_r.x, y, comp_r.w, FAM_ROW}}
 		if it.agent >= 0 do g.rows[k].key = fam_key(agent_id(&app.agents[it.agent]))
 	}
-	subs_y = y - FAM_LABEL_H
+	label_y[group_of(items[len(items) - 1])] = y - FAM_LABEL_H
 
 	inside := g.open && mx >= vp.x && mx < vp.x + vp.w && my >= vp.y && my < line.y + line.h
 	if g.open && !fresh && (mx != g.at.x || my != g.at.y) && mx > LAYER_AWAY {
 		g.hl = -1
-		if inside && my < vp.y + vp.h do for k in 0 ..< g.row_n do if rect_contains(g.rows[k].r, mx, my) do g.hl = k
+		if inside && my < vp.y + vp.h do for k in 0 ..< g.row_n do if !g.rows[k].cmd && rect_contains(g.rows[k].r, mx, my) do g.hl = k
 	}
 	g.at = {mx, my}
 
@@ -363,9 +366,9 @@ fam_lines_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, she
 		else if it.st == .Failed do ncol = sub_error_color(th)
 		if end - note_x > 40 do draw_text_ellipsized(dl, fam_note(app, live, it), note_x, r, end - note_x, FAM_PT, ncol, .Regular)
 	}
-	if mixed {
-		draw_text_centered_y(dl, tr(app.locale, .Fam_Sessions), x, Rect{x, sessions_y, 200, FAM_LABEL_H}, 13, th.text_muted, .Regular)
-		draw_text_centered_y(dl, tr(app.locale, .Fam_Subagents), x, Rect{x, subs_y, 200, FAM_LABEL_H}, 13, th.text_muted, .Regular)
+	labels := [3]Str_Id{.Fam_Sessions, .Fam_Subagents, .Fam_Commands}
+	if groups > 1 do for n, i in in_group do if n > 0 {
+		draw_text_centered_y(dl, tr(app.locale, labels[i]), x, Rect{x, label_y[i], 200, FAM_LABEL_H}, 13, th.text_muted, .Regular)
 	}
 	dl.clip, dl.fade = old_clip, old_fade
 	mln_fade(dl, start, o, 0)
@@ -418,7 +421,7 @@ fam_line_press :: proc(app: ^App_State, x, y: f32) -> bool {
 @(private = "file")
 fam_take :: proc(app: ^App_State, k: int) {
 	g := &g_fam
-	if k < 0 || k >= g.row_n do return
+	if k < 0 || k >= g.row_n || g.rows[k].cmd do return
 	f := g.rows[k]
 	g.open = false
 	ai := fam_ref_agent(app, f)
@@ -494,7 +497,9 @@ fam_lines_key :: proc(app: ^App_State, ev: Event) -> bool {
 			g.open = false // down from the first is back to the composer
 			return true
 		}
-		g.hl = min(k, g.row_n - 1)
+		for k < g.row_n && g.rows[k].cmd do k += 1 // the commands are the last ones
+		if k < g.row_n do g.hl = k
+		if g.hl < 0 do return true
 		g.glow = spring_init(f32(g.hl))
 		if g.hl >= 0 {
 			r := g.rows[g.hl].r
