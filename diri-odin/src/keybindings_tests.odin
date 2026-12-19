@@ -33,6 +33,15 @@ old_shortcut :: proc(ev: Event, dialog: bool) -> (cmd: Key_Cmd, early: bool) {
 		case .Down:  return .Pane_Down, true
 		}
 	}
+	if m == MOD_CMD | MOD_ALT | MOD_SHIFT && !dialog { // split_hold.odin, added after the table: move the pane that way
+		#partial switch ev.key {
+		case .Left:  return .Pane_Move_Left, true
+		case .Right: return .Pane_Move_Right, true
+		case .Up:    return .Pane_Move_Up, true
+		case .Down:  return .Pane_Move_Down, true
+		}
+	}
+	if m == MOD_CMD | MOD_SHIFT && !dialog && ev.key == .Enter do return .Pane_Big, true // split_motion.odin, added after the table
 	if m == MOD_CTRL && ev.key == .Tab do return .Session_Mru_Next, true
 	if m == MOD_CTRL | MOD_SHIFT && ev.key == .Tab do return .Session_Mru_Previous, true
 	if m == MOD_CTRL | MOD_SHIFT && !dialog { // added after the table: chat turn nav & reasoning effort

@@ -26,7 +26,6 @@ sba_each :: proc(app: ^App_State, sg: ^Sidebar_Geom, data: rawptr, visit: proc(d
 		row := sg.rows[ri]
 		#partial switch row.kind {
 		case .Agent: if row.agent_idx >= 0 do visit(data, text_hash(agent_id(&app.agents[row.agent_idx])), row.r)
-		case .Split: if row.agent_idx >= 0 do visit(data, text_hash(agent_id(&app.agents[row.agent_idx])) ~ 1, row.r)
 		}
 	}
 	for grp in 0 ..< sg.group_count {

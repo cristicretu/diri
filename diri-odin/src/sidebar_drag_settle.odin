@@ -13,7 +13,9 @@ package diri
 // into. ok = false when neither is laid out.
 sb_settle_target :: proc(app: ^App_State, sg: ^Sidebar_Geom, d: ^Sidebar_Drag_State) -> (x, y: f32, ok: bool) {
 	switch d.kind {
-	case .Agent, .Split:
+	case .Split:
+		for &g in sg.sbg.splits[:sg.sbg.split_n] do if g.si == d.split_idx do return g.r.x, g.r.y, true
+	case .Agent:
 		if d.src_idx < 0 || d.src_idx >= app.agent_count do return
 		rr, listed := sidebar_find_agent_rect(sg, d.src_idx)
 		// Just un-settled: its old row under Closed is still laid out until the next rebuild.
@@ -22,6 +24,8 @@ sb_settle_target :: proc(app: ^App_State, sg: ^Sidebar_Geom, d: ^Sidebar_Drag_St
 		if grp := app.agents[d.src_idx].group; grp >= 0 && grp < sg.group_count && sg.sbg.folder_vis[grp] {
 			return sg.group_hdr_r[grp].x, sg.group_hdr_r[grp].y, true
 		}
+	case .Draft:
+		for row in sg.rows[:sg.row_count] do if split_row_held(app, d, row) do return row.r.x, row.r.y, true // split_hold.odin
 	case .Group:
 		if d.src_idx >= 0 && d.src_idx < sg.group_count do return sg.group_hdr_r[d.src_idx].x, sg.group_lbl_y[d.src_idx], true
 	}
@@ -77,10 +81,13 @@ sb_draw_lifted :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, d: ^S
 	in_hand := d == &app.sb_drag // the stack under a dragged selection belongs to this one
 	switch d.kind {
 	case .Split:
-		return split_drag_draw_ghost(dl, app, d, in_hand, th, sm, mx, my) // split_drag.odin
+		return split_drag_draw_ghost(dl, sg, app, d, th, sm) // split_hold.odin
 	case .Agent:
 		if d.src_idx < 0 || d.src_idx >= app.agent_count do return
 		return sbg_draw_lifted_row(dl, sg, app, d.src_idx, r, lift, in_hand, th, sm, mx, my)
+	case .Draft:
+		split_draw_draft_row(dl, app, d, r, lift, th, sm) // split_hold.odin
+		return
 	case .Group:
 	}
 	if d.src_idx < 0 || d.src_idx >= sg.group_count do return

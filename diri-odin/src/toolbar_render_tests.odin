@@ -154,13 +154,6 @@ test_toolbar_render :: proc(t: ^testing.T) {
 	layout_restore_from_bytes(&g_app, transmute([]u8)string(`{"version":1,"splits":[{"focused":0,"panes":[{"k":"chat","id":"t-a"},{"k":"chat","id":"t-b"}],"tree":{"d":"row","r":0.5,"a":{"p":0},"b":{"p":1}}}]}`))
 	select_agent(&g_app, find_agent_idx_by_id(&g_app, "t-a"))
 	for _ in 0 ..< 20 do tr_frame()
-	sb := g_app.split_vis.split_btn_r
-	if sb.w > 0 {
-		cx, cy := sb.x + sb.w * 0.5, sb.y + sb.h * 0.5
-		click := [3]Event{{kind = .Mouse_Move, x = cx, y = cy}, {kind = .Mouse_Down, x = cx, y = cy}, {kind = .Mouse_Up, x = cx, y = cy}}
-		tr_frame(click[:])
-		for _ in 0 ..< 40 do tr_frame()
-		tr_png(t, out, "mac-left-split-menu")
-	}
+	tr_png(t, out, "mac-left-split")
 	free_all(context.temp_allocator)
 }

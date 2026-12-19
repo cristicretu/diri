@@ -4,12 +4,12 @@ import "core:fmt"
 
 // The sheet's toolbar row: what the session is, what it is doing, and where its work lives.
 //
-//   [toggle]  ◆ project / parent / Title   Running odin test · 2m 14s        ⑂ branch +42 −8 #1162  [⫴]
+//   [toggle]  ◆ project / parent / Title   Running odin test · 2m 14s        ⑂ branch +42 −8 #1162
 //
 // The mark is the session's kind, or the working mark while the agent runs. The trail is the
 // breadcrumb (breadcrumb.odin). The activity shows whole or not at all. The branch is a control
 // people can read; it opens the workspace popover (ws_popover.odin). In a split it sits on the
-// focused pane's header, and the split button (Columns) takes the toolbar's right end.
+// focused pane's header, before the pane's ✕.
 // There is no rule under the row: the conversation fades out beneath it once scrolled.
 
 TOOLBAR_MARK_W :: f32(16) // the crumb pads its own text: the mark sits closer to its title than to anything before it
@@ -37,18 +37,21 @@ toolbar_right :: proc(sheet: Rect, width: f32, toggle: Rect) -> f32 {
 	return r
 }
 
-// The split button: the toolbar's right end, only while a split is shown.
-toolbar_split_btn_rect :: proc(sheet: Rect, width: f32, toggle: Rect, cy: f32) -> Rect {
+// The right end of the toolbar row: where the top right pane of a split has its ✕.
+toolbar_corner_rect :: proc(sheet: Rect, width: f32, toggle: Rect, cy: f32) -> Rect {
 	r := toolbar_right(sheet, width, toggle)
 	return Rect{r - TOOLBAR_BTN, cy - TOOLBAR_BTN * 0.5, TOOLBAR_BTN, TOOLBAR_BTN}
 }
 
-// Right end of a split pane's header: the top-right pane stops before the split button.
-toolbar_pane_right :: proc(pr, sheet, split_btn: Rect) -> f32 {
-	r := pr.x + pr.w - 8
-	if pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do r = min(r, split_btn.x - 4)
-	return r
+// The ✕ of a split's pane, at the right of its title.
+toolbar_pane_close :: proc(pr, sheet, corner: Rect) -> Rect {
+	if corner.w > 0 && pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do return corner
+	cy := pr.y + toolbar_row_center_y() - sheet.y
+	return Rect{pr.x + pr.w - 8 - TOOLBAR_BTN, cy - TOOLBAR_BTN * 0.5, TOOLBAR_BTN, TOOLBAR_BTN}
 }
+
+// Right end of a split pane's title.
+toolbar_pane_right :: proc(pr, sheet, corner: Rect) -> f32 {return toolbar_pane_close(pr, sheet, corner).x - 4}
 
 Toolbar_Git :: struct {
 	ok:     bool,
@@ -131,13 +134,6 @@ toolbar_draw_branch :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov, open:
 	tip_hov(hov && !open, r, tr(app.locale, .Tip_Workspace))
 }
 
-toolbar_draw_split_btn :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov, open: bool, th: ^Theme) {
-	if r.w <= 0 do return
-	if hov || open do draw_rect(dl, r, th.hover_fill, 7.0)
-	draw_ui_icon(dl, .Columns_02, r.x + r.w * 0.5, r.y + r.h * 0.5, 15.0, (hov || open) ? th.text : th.text_muted)
-	tip_hov(hov && !open, r, tr(app.locale, .Tip_Split_Menu))
-}
-
 // Mark, trail and activity for one session's header row. `right` is where the row must stop.
 toolbar_pane_header :: proc(
 	dl: ^Draw_List,
@@ -158,11 +154,16 @@ toolbar_pane_header :: proc(
 	if working {
 		// Animates in the drawn scene (mark_patterns.odin): no frames requested.
 		draw_working_mark(dl, x + 7, cy, app.elapsed_sec, focused ? th.text_secondary : th.text_muted)
+	} else if slot < MAX_SPLIT_PANES {
+		split_draw_mark(dl, app, ai, x + 7, cy, th, focused ? th.text : th.text_muted) // split_motion.odin
 	} else {
 		draw_kind_icon(dl, app, ai, x + 7, cy, th, focused ? th.text : th.text_muted) // canvas.odin
 	}
 	x += TOOLBAR_MARK_W
-	anim |= bc_draw(dl, app, slot, ai, x, y, h, max(0, right - x), th, mx, my, blocked, !focused, dt, with_project) // breadcrumb.odin
+	// A long name at the top of a split stops short, so there is always window to take hold of beside it.
+	room := right - x
+	if slot < MAX_SPLIT_PANES && y <= app.split_vis.sheet.y + 0.5 do room -= SPLIT_TITLE_GAP
+	anim |= bc_draw(dl, app, slot, ai, x, y, h, max(0, room), th, mx, my, blocked, !focused, dt, with_project) // breadcrumb.odin
 	if !working || agent_activity_card_shown(app, ai) do return
 
 	// The activity shows whole or not at all; the elapsed time is the first thing to go.
@@ -228,18 +229,19 @@ split_focus_toward :: proc(app: ^App_State, si, dx, dy: int) -> bool {
 	return true
 }
 
-// Where the workspace control and the split button sit this frame. In a split the control follows
+// Where the workspace control and the corner of the toolbar row are this frame. In a split the control follows
 // the focused pane's header; call after split_compute_pane_layout.
-toolbar_layout :: proc(app: ^App_State, sheet: Rect, width: f32, toggle: Rect, cy: f32, active_si: int) -> (ws_btn, split_btn: Rect) {
+toolbar_layout :: proc(app: ^App_State, sheet: Rect, width: f32, toggle: Rect, cy: f32, active_si: int) -> (ws_btn, corner: Rect) {
 	right := toolbar_right(sheet, width, toggle)
 	max_w := sheet.w * 0.4
 	if active_si >= 0 {
-		split_btn = toolbar_split_btn_rect(sheet, width, toggle, cy)
+		corner = toolbar_corner_rect(sheet, width, toggle, cy)
 		sp := &app.splits[active_si]
 		if sp.focused < 0 || sp.focused >= sp.pane_count || sp.panes[sp.focused] < 0 do return
 		pr := app.split_vis.pane_rects[sp.focused]
 		cy := pr.y + (cy - sheet.y)
-		right = toolbar_pane_right(pr, sheet, split_btn)
+		if app.split_vis.pane_folded[sp.focused] do return
+		right = split_title_right(&app.split_vis, sp, pr, sheet, corner) // split_motion.odin
 		max_w = max(0, right - pr.x) * 0.45
 		ws_btn = toolbar_branch_rect(app, right, cy, max_w)
 		return

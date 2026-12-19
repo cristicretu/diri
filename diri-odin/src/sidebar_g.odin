@@ -117,9 +117,21 @@ Sbg_Row_Meta :: struct {
 	depth:     u8,
 	last:      bool,
 	in_folder: bool,
+	beside:    bool, // listed at this depth for the split it shares with a child, not as a child itself
 }
 
+// The rows of one split, listed together.
+Sbg_Split :: struct {
+	si, ri, n: int, // its rows are ri ..< ri + n
+	r:     Rect,
+	map_r: Rect, // the small map at the right of its first row
+}
+
+SBG_MAP_W :: f32(44) // what the map takes from the first row
+
 Sbg_Geom :: struct {
+	splits:         [MAX_SPLITS]Sbg_Split,
+	split_n:        int,
 	scope_r:        Rect, // project filter button at the right end of the New row
 	folder_vis:     [MAX_GROUPS]bool,
 	folder_hidden:  [MAX_GROUPS]i32,
@@ -997,35 +1009,27 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 	emit :: proc(app: ^App_State, sg: ^Sidebar_Geom, emitted: ^[MAX_SPLITS]bool, it: Sbg_Item, in_folder: bool, x, w: f32, y: ^f32, row_h, row_step, top_y, scroll: f32) {
 		idx := int(it.idx)
 		rr := Rect{x, y^, w, row_h}
-		si, _ := find_split_for_agent(app, idx)
+		if si := split_row_of(app, idx); si >= 0 { // split_hold.odin
+			if emitted[si] || !sbg_split_here(app, si, idx) do return
+			emitted[si] = true
+			sbg_emit_split(app, sg, si, it, in_folder, x, w, y, row_h, row_step, top_y, scroll)
+			return
+		}
 		// A very long list: the first rows and the ones near the viewport are laid out, the rest only
 		// take their space.
 		near := rr.y + rr.h > sg.list_vp_r.y - 200 && rr.y < sg.list_vp_r.y + sg.list_vp_r.h + 200
 		if sg.row_count >= (near ? len(sg.rows) : len(sg.rows) - 80) {
-			if si >= 0 {
-				if emitted[si] do return
-				emitted[si] = true
-			} else {
-				sbg_note_row_y(app, idx, rr.y - top_y + scroll)
-			}
+			sbg_note_row_y(app, idx, rr.y - top_y + scroll)
 			y^ += row_step
 			return
 		}
 		ri := sg.row_count
-		if si >= 0 {
-			if emitted[si] do return
-			emitted[si] = true
-			sg.rows[ri] = Sidebar_Hit_Row{.Split, split_first_agent(app, si), si, rr}
-		} else {
-			sg.rows[ri] = Sidebar_Hit_Row{.Agent, idx, -1, rr}
-		}
+		sg.rows[ri] = Sidebar_Hit_Row{.Agent, idx, -1, rr}
 		sg.row_close_r[ri] = {}
 		sg.sbg.meta[ri] = Sbg_Row_Meta{section = it.section, depth = it.depth, last = it.last, in_folder = in_folder}
 		sg.sbg.act_r[ri] = {}
-		if si < 0 {
-			sg.sbg.act_r[ri] = sbg_close_word_rect(app, idx, it.section, rr)
-			sbg_note_row_y(app, idx, rr.y - top_y + scroll)
-		}
+		sg.sbg.act_r[ri] = sbg_close_word_rect(app, idx, it.section, rr)
+		sbg_note_row_y(app, idx, rr.y - top_y + scroll)
 		sg.row_count += 1
 		y^ += row_step
 	}
@@ -1037,9 +1041,11 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 	top_secs := [2]Sbg_Section{.Ungrouped, .Pinned}
 	for sec in top_secs {
 		s0, sl := int(c.sec_start[sec]), int(c.sec_len[sec])
+		rows0, splits0 := sg.row_count, g.split_n
 		for k in s0 ..< s0 + sl {
 			emit(app, sg, &emitted_split, c.items[k], false, inner_x, inner_w, &y, row_h, row_step, top_y, scroll)
 		}
+		if g.split_n > splits0 do sbg_relast(sg, rows0)
 		if sl > 0 do y += 6
 	}
 
@@ -1069,6 +1075,7 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 		collapsed := app.groups[grp].collapsed
 		y = home_draft_emit_row(app, sg, grp, collapsed, inner_x, inner_w, y, row_h, row_step) // draft first
 		g0 := int(c.grp_start[grp])
+		rows0, splits0 := sg.row_count, g.split_n
 		for k in g0 ..< g0 + gl {
 			it := c.items[k]
 			show := !collapsed || sbg_keeps_row(app, int(it.idx), prev)
@@ -1080,6 +1087,7 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 				g.folder_hidden[grp] += 1
 			}
 		}
+		if g.split_n > splits0 do sbg_relast(sg, rows0)
 		sg.group_end_y[grp] = y
 	}
 
@@ -1132,11 +1140,175 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 	return y - closed_dy + 8
 }
 
+// A split is listed where its leading session is; when that one isn't listed, where the first of the others is.
+@(private = "file")
+sbg_split_here :: proc(app: ^App_State, si, idx: int) -> bool {
+	lead := split_lead(app, si) // split_hold.odin
+	if lead == idx || lead < 0 || split_row_of(app, lead) != si do return true
+	c := &app.sbg
+	#partial switch c.section[lead] {
+	case .Ungrouped, .Pinned:
+		return false
+	case .Active:
+		g := app.agents[lead].group
+		if g < 0 || g >= MAX_GROUPS || c.parent[lead] >= 0 do return true
+		if app.groups[g].collapsed && !sbg_keeps_row(app, lead, sbc_previous(app)) do return true
+		for k in int(c.grp_start[g]) ..< int(c.grp_start[g] + c.grp_len[g]) do if int(c.items[k].idx) == lead do return false
+	}
+	return true
+}
+
+// Where each row of a split goes in its tree. The split stands where `it` is, as deep; a pane whose parent is
+// right above it goes under that, and one that only shares the split is no child of anybody's.
+@(private = "file")
+sbg_split_depths :: proc(app: ^App_State, it: Sbg_Item, panes: []int, out: ^[SX_PANES]Sbg_Row_Meta) {
+	c := &app.sbg
+	for p, k in panes {
+		out[k].depth, out[k].beside = it.depth, it.depth > 0 && p != int(it.idx)
+		if p < 0 || p >= MAX_AGENTS do continue
+		par := int(c.parent[p])
+		if par < 0 do continue
+		if it.depth > 0 && par == int(c.parent[it.idx]) do out[k].beside = false
+		for j := k - 1; j >= 0; j -= 1 {
+			if panes[j] == par {
+				out[k].depth, out[k].beside = out[j].depth + 1, false
+				break
+			}
+			if panes[j] < 0 || out[j].beside || int(c.parent[panes[j]]) < 0 || out[j].depth == it.depth do break // another tree in between
+		}
+	}
+}
+
+// The line beside children ends at the last one listed: rows of a split can be in another order than their tree.
+@(private = "file")
+sbg_relast :: proc(sg: ^Sidebar_Geom, from: int) {
+	for ri in from ..< sg.row_count {
+		m := &sg.sbg.meta[ri]
+		if m.depth == 0 do continue
+		m.last = true
+		for j in ri + 1 ..< sg.row_count {
+			o := sg.sbg.meta[j]
+			if o.depth < m.depth do break
+			if o.depth == m.depth && !o.beside {
+				m.last = false
+				break
+			}
+		}
+	}
+}
+
+// The rows of a split, one a pane, in the order they are read on screen.
+@(private = "file")
+sbg_emit_split :: proc(app: ^App_State, sg: ^Sidebar_Geom, si: int, it: Sbg_Item, in_folder: bool, x, w: f32, y: ^f32, row_h, row_step, top_y, scroll: f32) {
+	panes: [SX_PANES]int
+	n := split_rows(app, si, &panes)
+	y0 := y^
+	room := sg.row_count + n <= len(sg.rows) - 40
+	first := sg.row_count
+	tree: [SX_PANES]Sbg_Row_Meta
+	sbg_split_depths(app, it, panes[:n], &tree)
+	for p, k in panes[:n] {
+		rr := Rect{x, y^, k == 0 ? w - SBG_MAP_W : w, row_h}
+		y^ += row_step
+		if p >= 0 do sbg_note_row_y(app, p, rr.y - top_y + scroll)
+		if !room do continue
+		ri := sg.row_count
+		sg.rows[ri] = Sidebar_Hit_Row{p >= 0 ? .Agent : .Split, p, si, rr}
+		sg.row_close_r[ri] = {}
+		sg.sbg.meta[ri] = Sbg_Row_Meta{section = it.section, in_folder = in_folder, depth = tree[k].depth, beside = tree[k].beside}
+		sg.sbg.act_r[ri] = {}
+		if p >= 0 do sg.sbg.act_r[ri] = sbg_close_word_rect(app, p, it.section, rr)
+		sg.row_count += 1
+	}
+	if !room || sg.sbg.split_n >= MAX_SPLITS do return
+	sg.sbg.splits[sg.sbg.split_n] = {si = si, ri = first, n = n, r = {x, y0, w, f32(n) * row_step - 2}, map_r = {x + w - 5 - 34, y0 + (row_h - 26) * 0.5, 34, 26}}
+	sg.sbg.split_n += 1
+}
+
+// The split whose map is at a point.
+sbg_map_at :: proc(sg: ^Sidebar_Geom, x, y: f32) -> (g: Sbg_Split, ok: bool) {
+	for s in sg.sbg.splits[:sg.sbg.split_n] do if rect_contains(s.map_r, x, y) do return s, true
+	return {}, false
+}
+
+// The ground the rows of a split share, and its map: the panes to scale, the one with the focus bright.
+sbg_draw_split :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, g: Sbg_Split, app: ^App_State, th: ^Theme, mx, my, vp_top, vp_bot: f32) {
+	if split_drag_floating(&app.sb_drag) && app.sb_drag.split_idx == g.si do return // in hand (split_hold.odin)
+	if split_drag_floating(&app.sb_settle) && app.sb_settle.split_idx == g.si do return
+	// It goes with its rows while they glide.
+	y_of :: proc(sg: ^Sidebar_Geom, app: ^App_State, ri: int) -> f32 {
+		row, m := sg.rows[ri], sg.sbg.meta[ri]
+		if row.kind != .Agent do return row.r.y
+		a := &app.agents[row.agent_idx]
+		return row.r.y + a.y_off_sp.value + ((m.in_folder && a.group >= 0 && a.group < app.group_count) ? app.groups[a.group].y_off_sp.value : 0)
+	}
+	if g.n == 0 do return
+	top, last := y_of(sg, app, g.ri), y_of(sg, app, g.ri + g.n - 1)
+	r := Rect{g.r.x, min(top, last), g.r.w, abs(last - top) + sg.rows[g.ri].r.h}
+	if r.y + r.h < vp_top || r.y > vp_bot do return
+	fill := th.hover_fill
+	fill[3] *= 0.6
+	draw_rect(dl, r, fill, 16)
+	m := g.map_r
+	m.y += r.y - g.r.y
+	if rect_contains(m, mx, my) do draw_rect(dl, m, th.hover_fill, 7)
+	split_draw_map(dl, app, g.si, Rect{m.x + 4, m.y + 4, m.w - 8, m.h - 8}, th, -1e6, -1e6)
+}
+
+// The row of a pane that has no session yet.
+sbg_draw_draft_pane_row :: proc(dl: ^Draw_List, row: Sidebar_Hit_Row, m: Sbg_Row_Meta, app: ^App_State, th: ^Theme, sm: Size_Metrics) -> bool {
+	sp := &app.splits[row.split_idx]
+	r := row.r
+	sel := app.active_agent < 0 && sp.focused == -1 - row.agent_idx && split_active_index(app) == row.split_idx
+	if sel do draw_rect(dl, r, th.active_fill, r.h * 0.5)
+	tx := r.x + 32
+	if m.depth > 0 { // as deep as the child it is beside, its mark where that one has a logo
+		tx = sbg_draw_elbow(dl, r, m, sel, th)
+		draw_plus_icon(dl, tx + 6, r.y + r.h * 0.5, sel ? th.text : th.text_muted, 4)
+		tx += 17
+	} else do draw_plus_icon(dl, r.x + 16, r.y + r.h * 0.5, sel ? th.text : th.text_muted, 4.5)
+	draw_text_ellipsized(dl, tr(app.locale, .Split_New_Session), tx, r, max(0, r.x + r.w - 12 - tx), sm.body_pt - 0.5, sel ? th.text : th.text_secondary, .Regular)
+	return false
+}
+
+// A split in small. In a title bar (split_motion.odin) its parts can be pressed; the one under the pointer lights.
+split_draw_map :: proc(dl: ^Draw_List, app: ^App_State, si: int, r: Rect, th: ^Theme, mx, my: f32) -> (hit: int) {
+	hit = -1
+	t := split_shown_tree(app, si)
+	lay := sx_solve(&t, r.w, r.h, {}, true)
+	sp := &app.splits[si]
+	shown := split_active_index(app) == si
+	for p in 0 ..< SX_PANES {
+		if !lay.has[p] do continue
+		q := lay.r[p]
+		c := Rect{r.x + q.x + 0.5, r.y + q.y + 0.5, max(2, q.w - 1), max(2, q.h - 1)}
+		col := dl != nil ? th.text : Color{}
+		col[3] = (p == sp.focused && p != SX_HELD) ? (shown ? f32(0.72) : 0.46) : 0.2
+		ai := p == SX_HELD ? app.sb_drag.src_idx : p < sp.pane_count ? sp.panes[p] : -1
+		if dl != nil && ai >= 0 && ai < app.agent_count {
+			#partial switch resolve_agent_status(&app.agents[ai]) {
+			case .Pending_Approval, .Awaiting_Input, .Plan_Ready: col = th.status_waiting
+			case .Failed: col = sbg_failed_color(th)
+			}
+		}
+		if rect_contains(Rect{r.x + q.x, r.y + q.y, q.w, q.h}, mx, my) {
+			hit = p
+			col[3] = min(1, col[3] + 0.2)
+		}
+		if dl != nil do draw_rect(dl, c, col, 1.5)
+	}
+	return
+}
+
 // A folded project still lists this row. Its work and news are as of the last rebuild, so a row does not
 // appear under the pointer (sbg_ensure).
 @(private = "file")
 sbg_keeps_row :: proc(app: ^App_State, idx, prev: int) -> bool {
-	return app.sbg.play[idx] || idx == prev || is_agent_visible(app, idx)
+	keeps :: proc(app: ^App_State, idx, prev: int) -> bool {return app.sbg.play[idx] || idx == prev || is_agent_visible(app, idx)}
+	if keeps(app, idx, prev) do return true
+	// The rows of a split stay together.
+	if si := split_row_of(app, idx); si >= 0 do for p in app.splits[si].panes[:app.splits[si].pane_count] do if p >= 0 && p < app.agent_count && keeps(app, p, prev) do return true
+	return false
 }
 
 @(private = "file")
@@ -1505,7 +1677,10 @@ sbg_draw_agent_row_slot :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app:
 	dy := g_off + a.y_off_sp.value
 	rr := row.r
 	rr.y += dy
-	if is_floating && app.sb_drag.kind != .Group && (app.sb_drag.src_idx == idx || sbd_previewing(app, idx)) {
+	if row.split_idx >= 0 && split_drag_floating(&app.sb_drag) && app.sb_drag.split_idx == row.split_idx do return false // the whole split is in hand
+	if row.split_idx >= 0 && split_drag_floating(&app.sb_settle) && app.sb_settle.split_idx == row.split_idx do return false
+	here := row.split_idx >= 0 && split_hold_is_card(app) // its pane is in hand: the row says where it would be
+	if is_floating && !here && app.sb_drag.kind != .Group && (app.sb_drag.src_idx == idx || sbd_previewing(app, idx)) {
 		if rr.y + rr.h >= vp_top && rr.y <= vp_bot do sbd_draw_slot(dl, rr, idx, app, th)
 		return false
 	}
@@ -1610,6 +1785,16 @@ sbg_slot_color :: proc(kind: Sbg_Slot_Kind, th: ^Theme) -> Color {
 	return th.text_muted
 }
 
+// The line from a row's parent to it. Returns where its text starts.
+sbg_draw_elbow :: proc(dl: ^Draw_List, r: Rect, m: Sbg_Row_Meta, emph: bool, th: ^Theme) -> f32 {
+	ex := r.x + 32 + 5 + f32(m.depth - 1) * 14
+	lc := emph ? th.border_strong : th.border
+	lc[3] = clamp(lc[3] * 1.3, 0.14, 0.55)
+	if !m.beside || !m.last do draw_rect(dl, Rect{ex, r.y - 1, 1, m.last ? (r.h * 0.5 + 1) : (r.h + 2)}, lc, 0.5)
+	if !m.beside do draw_rect(dl, Rect{ex, r.y + r.h * 0.5, 7, 1}, lc, 0.5)
+	return ex + 12
+}
+
 // Room a child row has for its agent's logo, between the elbow and the title.
 sbg_child_mark_w :: proc(app: ^App_State, idx: int) -> f32 {
 	kind := row_kind(&app.agents[idx])
@@ -1658,12 +1843,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 	tx := r.x + 32
 	if m.depth > 0 {
 		// Child thread: tree elbow under the parent's title.
-		ex := r.x + 32 + 5 + f32(m.depth - 1) * 14
-		lc := emph ? th.border_strong : th.border
-		lc[3] = clamp(lc[3] * 1.3, 0.14, 0.55)
-		draw_rect(dl, Rect{ex, r.y - 1, 1, m.last ? (r.h * 0.5 + 1) : (r.h + 2)}, lc, 0.5)
-		draw_rect(dl, Rect{ex, mid, 7, 1}, lc, 0.5)
-		tx = ex + 12
+		tx = sbg_draw_elbow(dl, r, m, emph, th)
 		// Who it is: agents opened side by side are often different ones.
 		if mw := sbg_child_mark_w(app, idx); mw > 0 {
 			if row_kind(a) == .Terminal do term_row_draw_icon(dl, app, idx, tx + 6, mid, emph ? th.text : th.text_muted, row_a, th)
@@ -1740,7 +1920,9 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 	}
 	tcol = dim(tcol, row_a)
 	tmax := max(0, (r.x + r.w - 12 - slot_w) - tx)
-	draw_text_ellipsized(dl, agent_title(a, app.locale), tx, r, tmax, sm.body_pt - 0.5, tcol, .Regular)
+	title := agent_title(a, app.locale)
+	if split_row_of(app, idx) >= 0 do title = split_short_name(app, idx, title, tmax, sm.body_pt - 0.5, .Regular) // split_motion.odin
+	draw_text_ellipsized(dl, title, tx, r, tmax, sm.body_pt - 0.5, tcol, .Regular)
 	return
 }
 

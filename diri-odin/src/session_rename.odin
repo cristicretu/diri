@@ -379,10 +379,6 @@ sidebar_reveal_step :: proc(app: ^App_State, sg: ^Sidebar_Geom) -> bool {
 	r: Rect
 	for row in sg.rows[:sg.row_count] {
 		hit := row.kind == .Agent && row.agent_idx == app.sb_reveal_idx
-		if row.kind == .Split {
-			sp := &app.splits[row.split_idx]
-			for p in sp.panes[:sp.pane_count] do hit |= p == app.sb_reveal_idx
-		}
 		if hit do r = row.r
 	}
 	if r.h <= 0 do return false

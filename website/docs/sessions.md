@@ -50,11 +50,15 @@ Hold <kbd>⌘</kbd> and click rows to select them, or hold <kbd>⇧</kbd> for a 
 
 ## Splits
 
-Press <kbd>⌘</kbd><kbd>D</kbd> to split to the right and <kbd>⇧</kbd><kbd>⌘</kbd><kbd>D</kbd> to split below. <kbd>⌘</kbd><kbd>J</kbd> adds a terminal to the right. You can also drag a row from the sidebar onto any side of any part, or onto the window's edge to place it along the whole split. <kbd>Esc</kbd> cancels the drag. A split holds up to six sessions: chats, terminals, notes and browser pages in any mix.
+Press <kbd>⌘</kbd><kbd>D</kbd> to split to the right and <kbd>⇧</kbd><kbd>⌘</kbd><kbd>D</kbd> to split below. <kbd>⌘</kbd><kbd>J</kbd> adds a terminal to the right. You can also drag a row from the sidebar onto any side of any part, or onto the window's edge to place it along the whole split. A split holds up to six sessions: chats, terminals, notes and browser pages in any mix.
+
+To move a part, drag it by its name. The other parts make room as you go, so you see the result before you let go. Drop it in the sidebar to give the session a row of its own. You can also drag the rows of a split up and down in the sidebar to change their places. <kbd>Esc</kbd> cancels a drag and <kbd>⌘</kbd><kbd>Z</kbd> undoes it.
+
+Double-click a name to make that part big, and again to show them all. Right-click the small map beside a split in the sidebar to stack the parts, put them side by side or take the split apart.
 
 Drag a divider to resize, and double-click it to make the sizes equal. <kbd>⌘</kbd><kbd>[</kbd> and <kbd>⌘</kbd><kbd>]</kbd> move between the parts.
 
-To close the session in a part, press <kbd>⌘</kbd><kbd>W</kbd>, middle-click its title, or click the ✕ on its row in the sidebar. <kbd>⇧</kbd><kbd>⌘</kbd><kbd>T</kbd> brings it back in the same place. To take it out and keep it open, right-click its row and choose **Remove from split**.
+To close the session in a part, press <kbd>⌘</kbd><kbd>W</kbd>, middle-click its name, or click the ✕ beside it. <kbd>⇧</kbd><kbd>⌘</kbd><kbd>T</kbd> brings it back in the same place. To take it out and keep it open, right-click its row and choose **Take out of split**.
 
 ## Sessions started by an agent
 

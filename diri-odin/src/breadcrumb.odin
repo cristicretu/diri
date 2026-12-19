@@ -166,6 +166,7 @@ bc_layout :: proc(steps: []Bc_Crumb, text_ws: []f32, x, y, h, max_w: f32, m: Bc_
 			c.text_w = max(0, w - m.pad - m.gap - m.sep - m.pad_sep)
 		}
 		c.cut = text_ws[i] > c.text_w + 0.5
+		if !c.cut do c.text_w = max(c.text_w, text_ws[i]) + 0.5 // it fits: rounding must not cost it its last letters
 		emit(out, c)
 		cx += w
 	}
@@ -233,7 +234,9 @@ bc_draw_crumb :: proc(dl: ^Draw_List, c: ^Bc_Crumb, m: Bc_Metrics, th: ^Theme, l
 	switch c.kind {
 	case .Current:
 		col := dimmed ? th.text_muted : th.text
-		draw_text_ellipsized(dl, c.label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, .Medium)
+		label := c.label
+		if c.cut && c.agent >= 0 && int(c.agent) < g_app.agent_count do label = split_short_name(&g_app, int(c.agent), label, c.text_w, m.text_pt, .Medium) // split_motion.odin
+		draw_text_ellipsized(dl, label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, .Medium)
 		return
 	case .Project, .Ancestor:
 		col := bc_mix(th.text_muted, th.text, link_t)
@@ -509,7 +512,7 @@ bc_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, s
 }
 
 // Static trail for panes without a session yet (split draft: project › New session).
-bc_draw_static :: proc(dl: ^Draw_List, x, y, h, max_w: f32, project_lbl, current_lbl: string, th: ^Theme, tier: Size_Tier, dimmed: bool) -> Rect {
+bc_draw_static :: proc(dl: ^Draw_List, x, y, h, max_w: f32, project_lbl, current_lbl: string, th: ^Theme, tier: Size_Tier, dimmed: bool, name: ^Rect = nil, mx: f32 = -1e6, my: f32 = -1e6) -> Rect {
 	m := bc_metrics(tier)
 	steps := [2]Bc_Crumb{{kind = .Project, agent = -1, label = project_lbl}, {kind = .Current, agent = -1, label = current_lbl}}
 	tws := [2]f32{measure_text(project_lbl, m.text_pt, .Regular), measure_text(current_lbl, m.text_pt, .Medium)}
@@ -517,6 +520,11 @@ bc_draw_static :: proc(dl: ^Draw_List, x, y, h, max_w: f32, project_lbl, current
 	bc_layout(steps[:], tws[:], x, y, h, max_w, m, &lay)
 	old := clip_push(dl, Rect{x, y, max_w, h})
 	defer dl.clip = old
+	if name != nil && lay.n > 0 { // it can be taken hold of: it lights as the other names do
+		last := lay.crumbs[lay.n - 1].r
+		name^ = {x - TOOLBAR_MARK_W - 4, last.y, last.x + last.w - x + TOOLBAR_MARK_W + 4, last.h} // with its icon and project
+		if rect_contains(name^, mx, my) do draw_rect(dl, last, th.hover_fill, 7)
+	}
 	for i in 0 ..< lay.n do bc_draw_crumb(dl, &lay.crumbs[i], m, th, 0, dimmed)
 	return lay.n > 0 ? lay.crumbs[0].r : {}
 }

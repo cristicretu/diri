@@ -64,6 +64,8 @@ ss_close :: proc(app: ^App_State, i: int) {
 
 @(test)
 test_split_background_pane_leaves_scroll_alone :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(6)
 	defer ss_free(app)
 	shown := ss_split(app, 0, 0, 1, 2)
@@ -76,6 +78,8 @@ test_split_background_pane_leaves_scroll_alone :: proc(t: ^testing.T) {
 
 @(test)
 test_split_close_keeps_other_panes_scrolled :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	// A pane that is not the focused one closes.
 	{
 		app := ss_app(3)
@@ -104,6 +108,8 @@ test_split_close_keeps_other_panes_scrolled :: proc(t: ^testing.T) {
 
 @(test)
 test_split_full_leaves_the_dragged_session_where_it_was :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(9)
 	defer ss_free(app)
 	ss_split(app, 0, 0, 1, 2, 3, 4, 5)
@@ -117,6 +123,8 @@ test_split_full_leaves_the_dragged_session_where_it_was :: proc(t: ^testing.T) {
 
 @(test)
 test_split_add_keeps_dragged_sizes :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(3)
 	defer ss_free(app)
 	sp := ss_split(app, 0, 0, 1)
@@ -133,6 +141,8 @@ test_split_add_keeps_dragged_sizes :: proc(t: ^testing.T) {
 
 @(test)
 test_split_session_closes_beside_a_draft :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	// [t0 | new session], typing in the new session, when t0 leaves the split.
 	for how in 0 ..< 2 {
 		app := ss_app(3)
@@ -159,6 +169,8 @@ test_split_session_closes_beside_a_draft :: proc(t: ^testing.T) {
 
 @(test)
 test_close_behind_a_new_session_stays_there :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(3)
 	defer ss_free(app)
 	app.active_agent = 1
@@ -172,6 +184,8 @@ test_close_behind_a_new_session_stays_there :: proc(t: ^testing.T) {
 
 @(test)
 test_undo_close_puts_the_pane_back :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(4)
 	defer ss_free(app)
 	sp := ss_split(app, 0, 0, 1, 2)
@@ -198,6 +212,8 @@ test_undo_close_puts_the_pane_back :: proc(t: ^testing.T) {
 
 @(test)
 test_split_pair_comes_apart_where_it_was_scrolled :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	for how in 0 ..< 2 {
 		app := ss_app(2)
 		defer ss_free(app)
@@ -217,6 +233,8 @@ test_split_pair_comes_apart_where_it_was_scrolled :: proc(t: ^testing.T) {
 
 @(test)
 test_split_draft_words_outlive_the_split :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	// Typed in a new-session pane, then looked at the session beside it, which closes (0), leaves (1), or
 	// closes from another session (2). The project has words of its own in the last round.
 	for how in 0 ..< 4 {
@@ -254,6 +272,8 @@ test_split_draft_words_outlive_the_split :: proc(t: ^testing.T) {
 
 @(test)
 test_split_drafts_stay_when_their_sessions_close :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(4)
 	defer ss_free(app)
 	app.active_agent = 3
@@ -272,6 +292,8 @@ test_split_drafts_stay_when_their_sessions_close :: proc(t: ^testing.T) {
 
 @(test)
 test_split_draft_follows_its_project :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(1)
 	defer ss_free(app)
 	app.group_count = 3
@@ -293,6 +315,8 @@ find_pane :: proc(sp: ^Split_Tab, i: int) -> bool {
 // Any run of splits, closes, drops, ⌘Zs and focus changes leaves one consistent picture.
 @(test)
 test_split_random_steps_stay_consistent :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	seed := u32(7)
 	next :: proc(s: ^u32, n: int) -> int {
 		s^ = s^ * 1664525 + 1013904223
@@ -303,7 +327,7 @@ test_split_random_steps_stay_consistent :: proc(t: ^testing.T) {
 		defer ss_free(app)
 		app.active_agent = 0
 		for step in 0 ..< 60 {
-			op := next(&seed, 13)
+			op := next(&seed, 15)
 			i := next(&seed, app.agent_count)
 			si := split_active_index(app)
 			switch op {
@@ -327,9 +351,20 @@ test_split_random_steps_stay_consistent :: proc(t: ^testing.T) {
 				if k := next(&seed, 4); app.splits[k].active do split_pane_close(app, k, next(&seed, app.splits[k].pane_count))
 			case 10: // a drop anywhere in the workspace
 				sheet := Rect{0, 0, 1200, 800}
+				app.split_vis.sheet = sheet
 				if si >= 0 do split_compute_pane_layout(&app.splits[si], &app.split_vis, sheet, 44, 100)
-				d := split_drop_target(app, sheet, f32(next(&seed, 1200)), f32(next(&seed, 800)), i)
-				if d.side != .None do testing.expect(t, split_put(app, i, d.anchor, d.side, d.whole, true, d.draft), "a place that was shown is there")
+				row := Rect{0, 0, 200, 30}
+				app.sb_drag = {phase = Sidebar_Drag_Out{}, kind = .Agent, src_idx = i, orig_idx = i, block_w = row.w, block_h = row.h}
+				sg := new(Sidebar_Geom, context.temp_allocator)
+				for _ in 0 ..< 1 + next(&seed, 3) do split_hold_move(app, sg, f32(next(&seed, 1200)), f32(next(&seed, 800)), true)
+				if next(&seed, 4) == 0 do split_drag_settle(app, sg)
+				else if !split_drag_drop(app, sg, app.split_vis.hold.x, app.split_vis.hold.y) do split_drag_settle(app, sg)
+				app.sb_drag = {}
+				split_solo_tick(app)
+			case 13:
+				_ = split_move_toward(app, next(&seed, 2) == 0 ? 1 : -1, 0)
+			case 14:
+				_ = split_move_toward(app, 0, next(&seed, 2) == 0 ? 1 : -1)
 			case 11: // an agent puts a pane beside another session
 				was, home := ss_id(app, app.active_agent), app.split_home_draft
 				moves := was == ss_id(app, i) || (si >= 0 && find_pane(&app.splits[si], i))
@@ -377,6 +412,8 @@ ss_order :: proc(app: ^App_State, si: int) -> string {
 
 @(test)
 test_split_pane_close_undo :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(4)
 	defer ss_free(app)
 	ss_split(app, 0, 0, 1, 2)
@@ -405,12 +442,6 @@ test_split_pane_close_undo :: proc(t: ^testing.T) {
 	testing.expect(t, sbsel_undo(app))
 	testing.expect_value(t, app.splits[0].pane_count, 3)
 
-	// Unsplit is one step.
-	split_unsplit_keep_focused(app, 0)
-	testing.expect(t, !app.splits[0].active)
-	testing.expect(t, sbsel_undo(app))
-	testing.expect_value(t, ss_order(app, 0), " t0 t1 t2")
-
 	// The split changed since: the pane goes beside what is left of it.
 	split_pane_close(app, 0, 2)
 	_ = split_put(app, 3, 0, .Left)
@@ -420,6 +451,8 @@ test_split_pane_close_undo :: proc(t: ^testing.T) {
 
 @(test)
 test_split_draft_pane_close_keeps_words :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(2)
 	defer ss_free(app)
 	app.active_agent = 0
@@ -448,53 +481,9 @@ test_split_draft_pane_close_keeps_words :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_split_drop_target :: proc(t: ^testing.T) {
-	app := ss_app(9)
-	defer ss_free(app)
-	sheet := Rect{200, 0, 1000, 800}
-	app.active_agent = 0
-	// One session on screen: its four sides.
-	for c in ([4]struct{x, y: f32, side: Split_Drop_Side, r: Rect}{
-		{300, 400, .Left, {200, 0, 500, 800}},
-		{1100, 400, .Right, {700, 0, 500, 800}},
-		{700, 60, .Above, {200, 0, 1000, 400}},
-		{700, 760, .Below, {200, 400, 1000, 400}},
-	}) {
-		d := split_drop_target(app, sheet, c.x, c.y, 3)
-		testing.expect_value(t, d.side, c.side)
-		testing.expect_value(t, d.r, c.r)
-		testing.expect_value(t, d.anchor, 0)
-	}
-	testing.expect_value(t, split_drop_target(app, sheet, 300, 400, 0).side, Split_Drop_Side.None) // onto itself
-	testing.expect_value(t, split_drop_target(app, sheet, 100, 400, 3).side, Split_Drop_Side.None) // the sidebar
-
-	sp := ss_split(app, 0, 0, 1)
-	split_compute_pane_layout(sp, &app.split_vis, sheet, 44, 100)
-	d := split_drop_target(app, sheet, 950, 750, 3)
-	testing.expect_value(t, d, Split_Drop{side = .Below, anchor = 1, r = {700, 400, 500, 400}})
-	d = split_drop_target(app, sheet, 700, 790, 3) // the workspace's edge: the whole split
-	testing.expect(t, d.whole && d.side == .Below)
-	testing.expect_value(t, d.r, Rect{200, 400, 1000, 400})
-
-	// A focused ⌘D pane takes drops too.
-	testing.expect(t, split_open_draft(app, .Row))
-	split_compute_pane_layout(sp, &app.split_vis, sheet, 44, 100)
-	pr := app.split_vis.pane_rects[sp.focused]
-	d = split_drop_target(app, sheet, pr.x + pr.w * 0.5, pr.y + pr.h * 0.9, 3)
-	testing.expect(t, d.side == .Below && d.draft != 0)
-	testing.expect(t, split_put(app, 3, d.anchor, d.side, d.whole, true, d.draft))
-	testing.expect_value(t, ss_order(app, 0), " t0 + t3 t1")
-
-	// Full: nowhere to go, unless it is one of the six.
-	ss_split(app, 0, 0, 1, 2, 3, 4, 5)
-	app.active_agent = 0
-	split_compute_pane_layout(sp, &app.split_vis, sheet, 44, 100)
-	testing.expect(t, split_drop_target(app, sheet, 700, 400, 6).full)
-	testing.expect(t, split_drop_target(app, sheet, 220 + 1000.0 / 6, 400, 0).side != .None)
-}
-
-@(test)
 test_split_agent_panes_wait_and_leave_the_person :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(3)
 	defer ss_free(app)
 	defer daemon_client_panes_destroy(&app.client)
@@ -527,6 +516,8 @@ test_split_agent_panes_wait_and_leave_the_person :: proc(t: ^testing.T) {
 
 @(test)
 test_split_drag_survives_a_row_going :: proc(t: ^testing.T) {
+	test_app_wide_lock() // drafts pass through the one text box
+	defer test_app_wide_unlock()
 	app := ss_app(3)
 	defer ss_free(app)
 	app.active_agent = 0

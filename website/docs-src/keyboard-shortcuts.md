@@ -35,6 +35,8 @@ In a search list, <kbd>↑</kbd> <kbd>↓</kbd> move, <kbd>Return</kbd> opens an
 | --- | --- |
 | <kbd>⌘</kbd><kbd>D</kbd> | Split right |
 | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>D</kbd> | Split below |
+| <kbd>⌥</kbd><kbd>⇧</kbd><kbd>⌘</kbd> and an arrow key | Move the part of a split that way |
+| <kbd>⇧</kbd><kbd>⌘</kbd><kbd>Return</kbd> | Make the part of a split big, or show them all |
 | <kbd>⌘</kbd><kbd>W</kbd> | Close the session |
 | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>T</kbd> | Reopen the last closed session |
 

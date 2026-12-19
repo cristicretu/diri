@@ -40,6 +40,7 @@ Home_Draft :: struct {
 	worktree:   bool,
 	branch_buf: [CHECKOUT_BRANCH_CAP]u8,
 	branch_len: int,
+	serial:     u32, // the pane it was, for ⌘Z (split_hold.odin)
 }
 
 Home_Drafts :: struct {
@@ -49,6 +50,15 @@ Home_Drafts :: struct {
 	gone:    Home_Draft, // the last one discarded with text in it, for ⌘Z
 	gone_c0: int,        // closed sessions on the undo stack then
 	gone_tick: u32,      // splits.odin, undo_tick_next
+	went:    [16]u32, // panes that became drafts, the newest first, for ⌘Z (split_hold.odin)
+	pane:    struct { // what the last draft that became a pane was set to, for when it comes back
+		serial:     u32,
+		model_buf:  [96]u8,
+		model_len:  int,
+		worktree:   bool,
+		branch_buf: [CHECKOUT_BRANCH_CAP]u8,
+		branch_len: int,
+	},
 }
 
 // ── Lookup ──────────────────────────────────────────────────────────────────
@@ -340,6 +350,8 @@ home_draft_enter :: proc(app: ^App_State) {
 home_draft_from_pane :: proc(app: ^App_State, serial: u32, g: int, shown: bool) {
 	key := td_key_pane(serial)
 	text, atts, has := thread_draft_words(app, key)
+	copy(app.home_drafts.went[1:], app.home_drafts.went[:])
+	app.home_drafts.went[0] = serial
 	i := home_draft_find(app, g)
 	if i >= 0 && app.home_drafts.d[i].pending {
 		home_draft_remove(app, i)
@@ -350,10 +362,17 @@ home_draft_from_pane :: proc(app: ^App_State, serial: u32, g: int, shown: bool) 
 		if !has && !shown do return
 		i = hd_alloc(app, g)
 		if i < 0 do return
+		d := &app.home_drafts.d[i]
+		d.serial = serial
+		if p := &app.home_drafts.pane; p.serial == serial {
+			d.model_buf, d.model_len, d.worktree = p.model_buf, p.model_len, p.worktree
+			d.branch_buf, d.branch_len = p.branch_buf, p.branch_len
+		}
 	}
 	if !has do return
 	d := &app.home_drafts.d[i]
 	fresh := d.text_len == 0 && d.att_count == 0
+	if fresh do d.serial = serial
 	for k := len(atts); k > 0 && d.att_count > 0; k -= 1 { // its images are numbered after the ones there
 		text, _ = strings.replace_all(text, fmt.tprintf("[Image %d]", k), fmt.tprintf("[Image %d]", k + d.att_count), context.temp_allocator)
 	}
@@ -369,8 +388,8 @@ home_draft_from_pane :: proc(app: ^App_State, serial: u32, g: int, shown: bool) 
 }
 
 // ⌘D pane `serial` is going, its split may stay: its words become project `g`'s draft, also when that one is
-// on screen.
-home_draft_take_pane :: proc(app: ^App_State, serial: u32, g: int) {
+// on screen. `keep`: it stays a draft even while empty.
+home_draft_take_pane :: proc(app: ^App_State, serial: u32, g: int, keep := false) {
 	on := hd_on_home(app) && app.new_chat_group == g
 	if on {
 		if _, _, has := thread_draft_words(app, td_key_pane(serial)); !has do return
@@ -380,8 +399,53 @@ home_draft_take_pane :: proc(app: ^App_State, serial: u32, g: int) {
 		composer_clear_attachments(app)
 		app.home_drafts.cur1 = 0
 	}
-	home_draft_from_pane(app, serial, g, false)
+	home_draft_from_pane(app, serial, g, keep)
 	if on do start_new_chat_home(app, g)
+}
+
+// The other way: draft `i` goes on as ⌘D pane `serial`, with its words. The caller has the pane.
+home_draft_to_pane :: proc(app: ^App_State, i: int, serial: u32) {
+	if i < 0 || i >= MAX_HOME_DRAFTS || !app.home_drafts.d[i].used do return
+	if home_draft_selected(app, i) {
+		thread_draft_leave(app)
+		home_draft_stash(app)
+		field_clear(&app.composer_field)
+	}
+	d := &app.home_drafts.d[i]
+	p := &app.home_drafts.pane
+	p^ = {serial = serial, model_buf = d.model_buf, model_len = d.model_len, worktree = d.worktree, branch_buf = d.branch_buf, branch_len = d.branch_len}
+	atts: [HOME_DRAFT_MAX_ATTS]string
+	for k in 0 ..< d.att_count do atts[k] = string(d.att_buf[k][:d.att_len[k]])
+	thread_draft_from_home(app, td_key_home(string(d.path_buf[:d.path_len])), td_key_pane(serial), hd_text(d), atts[:d.att_count]) // thread_drafts.odin
+	d^ = {}
+	if app.home_drafts.cur1 == i + 1 do app.home_drafts.cur1 = 0
+	app.home_drafts.rev += 1
+}
+
+// The draft on the plain ⌘T view; one is made when nobody opened it. -1 = it can't be told which, or it was just sent.
+home_draft_shown :: proc(app: ^App_State) -> int {
+	if !hd_on_home(app) do return -1
+	i := hd_current(app)
+	if i < 0 {
+		if home_draft_find(app, app.new_chat_group) >= 0 do return -1
+		i = hd_alloc(app, app.new_chat_group)
+		if i < 0 do return -1
+		app.home_drafts.cur1 = i + 1
+		hd_store(app, i)
+	}
+	return app.home_drafts.d[i].pending ? -1 : i
+}
+
+// Pane `serial` became a draft, or its words joined the one there was; no session took it.
+home_draft_went :: proc(app: ^App_State, serial: u32) -> bool {
+	for s in app.home_drafts.went do if s == serial do return serial != 0
+	return false
+}
+
+// The draft that was pane `serial`.
+home_draft_of_pane :: proc(app: ^App_State, serial: u32) -> int {
+	if serial != 0 do for &d, i in app.home_drafts.d do if d.used && !d.pending && d.serial == serial do return i
+	return -1
 }
 
 // A send, terminal, note or browser is starting from the ⌘T view: the draft becomes that session.
@@ -450,13 +514,27 @@ home_draft_undo :: proc(app: ^App_State) -> bool {
 
 // Does project `grp`'s folder need to show for its draft alone?
 home_draft_shows_folder :: proc(app: ^App_State, grp: int) -> bool {
-	return app.sbg.scope == 0 && home_draft_find(app, grp) >= 0
+	if app.sbg.scope != 0 do return false
+	room, _ := split_hold_draft_room(app, grp)
+	return room || home_draft_find(app, grp) >= 0
 }
 
 // Emits the draft row of `grp` (-1 = no project) at `y`. Returns the new y.
 home_draft_emit_row :: proc(app: ^App_State, sg: ^Sidebar_Geom, grp: int, collapsed: bool, x, w, y, row_h, row_step: f32) -> f32 {
 	i := home_draft_find(app, grp)
-	if i < 0 || sg.row_count >= len(sg.rows) do return y
+	if sg.row_count >= len(sg.rows) do return y
+	if i < 0 { // a draft's pane in hand, or the page a session is being brought to
+		room, si := split_hold_draft_room(app, grp) // split_hold.odin
+		if !room || collapsed || (app.sbg.scope != 0 && app.sbg.scope != grp + 1) do return y
+		if si >= 0 {
+			sg.rows[sg.row_count] = Sidebar_Hit_Row{.Split, -1, si, {x, y, w, row_h}}
+			sg.row_close_r[sg.row_count], sg.sbg.act_r[sg.row_count] = {}, {}
+			sg.sbg.meta[sg.row_count] = Sbg_Row_Meta{section = grp < 0 ? .Ungrouped : .Active, in_folder = grp >= 0}
+			sg.row_count += 1
+		}
+		return y + row_step
+	}
+	if split_hold_draft_placed(app, grp) do return y // listed with the split it would join
 	d := &app.home_drafts.d[i]
 	if d.pending && !hd_on_home(app) do return y // already became its session this frame
 	if grp >= 0 && app.sbg.scope != 0 && app.sbg.scope != grp + 1 do return y
@@ -488,7 +566,7 @@ home_draft_draw_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app: ^Ap
 	if (is_floating && app.sb_drag.kind == .Group && g == app.sb_drag.src_idx) || sb_settling(app, .Group, g) do return
 	rr := row.r
 	if g >= 0 && g < app.group_count do rr.y += app.groups[g].y_off_sp.value
-	if rr.y + rr.h < vp_top || rr.y > vp_bot do return
+	if rr.y + rr.h < vp_top || rr.y > vp_bot || split_row_lifted(app, row) do return
 	sel := home_draft_selected(app, i)
 	hov := !blocked && !is_floating && rect_contains(rr, mx, my)
 	if sel do draw_rect(dl, rr, th.active_fill, rr.h * 0.5)

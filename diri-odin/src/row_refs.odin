@@ -87,7 +87,7 @@ row_refs_tick :: proc(app: ^App_State) {
 
 	if st := &app.sb_settle; true {
 		i := ref_follow(app, &g_refs.settle, st.src_idx, st.phase != nil, st.kind == .Group)
-		if i < 0 && st.phase != nil do st^ = {}
+		if i < 0 && st.phase != nil && st.kind != .Draft do st^ = {}
 		else do st.src_idx = i
 	}
 

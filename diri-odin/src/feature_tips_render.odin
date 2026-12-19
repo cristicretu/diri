@@ -6,13 +6,13 @@ import "core:slice"
 import "core:strings"
 
 // `diri-odin --render-feature-tips OUT [1x]`:
-// Renders Corner Pocket feature tips headlessly through real app_frame and Draw_List:
-//   app-dark-pinch.png          1280×800 dark, left sidebar, Pinch-to-Canvas tip in top-right
-//   app-light-pinch.png         1280×800 light, left sidebar, Pinch-to-Canvas tip in top-right
-//   app-dark-right-sidebar.png  1280×800 dark, right sidebar, tip clears right sidebar
+// Renders feature tips headlessly through real app_frame and Draw_List:
+//   app-dark-pinch.png          1280×800 dark, left sidebar, Pinch-to-Canvas tip above the sidebar's footer
+//   app-light-pinch.png         1280×800 light, left sidebar, Pinch-to-Canvas tip above the sidebar's footer
+//   app-dark-right-sidebar.png  1280×800 dark, right sidebar
 //   app-dark-hover.png          1280×800 dark, pointer hovering the card
-//   gallery-dark.png            all 6 Corner Pocket tips side-by-side (dark)
-//   gallery-light.png           all 6 Corner Pocket tips side-by-side (light)
+//   gallery-dark.png            all 6 tips side-by-side (dark)
+//   gallery-light.png           all 6 tips side-by-side (light)
 //   pinch-strip-dark.png        6 keyframes across one Pinch-to-Canvas cycle (dark)
 //   seq/pinch-NN.png            48 frames of the Pinch-to-Canvas card (for a GIF)
 
@@ -49,8 +49,11 @@ ftr_png :: proc(name: string) {
 }
 
 @(private = "file")
+ftr_h :: proc(id: Feature_Tip_Id, w: f32) -> f32 {return ft_height(.EN, id, w)}
+
+@(private = "file")
 ftr_gallery :: proc(dark: bool, name: string) {
-	W, H :: f32(660), f32(256)
+	W, H :: f32(520), f32(270)
 	th := theme_build(.Neutral, dark, false)
 	dl := Draw_List{quads = ftr.quads, cap = ftr.cap}
 	draw_rect(&dl, Rect{0, 0, W, H}, th.surfaces[0], 0)
@@ -63,8 +66,8 @@ ftr_gallery :: proc(dark: bool, name: string) {
 		.Computer_Use,
 		.Split_Shell,
 	}
-	col_w := f32(304)
-	row_h := f32(68)
+	col_w := f32(236)
+	row_h := f32(74)
 	gap_x := f32(20)
 	gap_y := f32(12)
 	x0 := (W - (col_w * 2 + gap_x)) * 0.5
@@ -82,10 +85,9 @@ ftr_gallery :: proc(dark: bool, name: string) {
 			drawn_tip  = id,
 			vis        = spring_init(1.0),
 			anim_phase = ft_rest_phase(id),
-			card_r     = Rect{cx, cy + 4, col_w, FT_CARD_H},
-			close_r    = Rect{cx + col_w - FT_CLOSE_SZ - 6, cy + 10, FT_CLOSE_SZ, FT_CLOSE_SZ},
+			card_r     = Rect{cx, cy + 4, col_w, ftr_h(id, col_w)},
 		}
-		feature_tips_draw(&dl, &g_app, &th, -100, -100, false)
+		ft_draw_at(&dl, g_ftips.card_r, .EN, &th, false)
 		g_ftips = saved
 	}
 
@@ -106,11 +108,11 @@ ftr_pinch_strip :: proc(dark: bool, name: string) {
 	dl := Draw_List{quads = ftr.quads, cap = ftr.cap}
 	draw_rect(&dl, Rect{0, 0, W, H}, th.surfaces[0], 0)
 
-	cw := f32(280)
+	cw := f32(236)
 	gap_x := f32(18)
 	gap_y := f32(14)
 	x0 := (W - (cw * 2 + gap_x)) * 0.5
-	y0 := (H - (FT_CARD_H * 2 + gap_y)) * 0.5
+	y0 := (H - (ftr_h(.Pinch_Canvas, cw) * 2 + gap_y)) * 0.5
 
 	// Render 4 key phases (single -> pinching -> 2×2 canvas -> spreading) cleanly 2×2
 	four := [4]f32{0.06, 0.30, 0.54, 0.82}
@@ -119,7 +121,7 @@ ftr_pinch_strip :: proc(dark: bool, name: string) {
 		col := i % 2
 		row := i / 2
 		cx := x0 + f32(col) * (cw + gap_x)
-		cy := y0 + f32(row) * (FT_CARD_H + gap_y)
+		cy := y0 + f32(row) * (ftr_h(.Pinch_Canvas, cw) + gap_y)
 		saved := g_ftips
 		g_ftips = Feature_Tips{
 			has_active = true,
@@ -127,10 +129,9 @@ ftr_pinch_strip :: proc(dark: bool, name: string) {
 			drawn_tip  = .Pinch_Canvas,
 			vis        = spring_init(1.0),
 			anim_phase = ph,
-			card_r     = Rect{cx, cy, cw, FT_CARD_H},
-			close_r    = Rect{cx + cw - FT_CLOSE_SZ - 6, cy + 6, FT_CLOSE_SZ, FT_CLOSE_SZ},
+			card_r     = Rect{cx, cy, cw, ftr_h(.Pinch_Canvas, cw)},
 		}
-		feature_tips_draw(&dl, &g_app, &th, -100, -100, false)
+		ft_draw_at(&dl, g_ftips.card_r, .EN, &th, false)
 		g_ftips = saved
 	}
 
@@ -146,9 +147,9 @@ ftr_pinch_strip :: proc(dark: bool, name: string) {
 ftr_pinch_seq :: proc(dark: bool) {
 	W, H :: f32(340), f32(116)
 	th := theme_build(.Neutral, dark, false)
-	cw := f32(276)
+	cw := f32(236)
 	cx := (W - cw) * 0.5
-	cy := (H - FT_CARD_H) * 0.5
+	cy := (H - ftr_h(.Pinch_Canvas, cw)) * 0.5
 	frames :: 48
 	for i in 0 ..< frames {
 		dl := Draw_List{quads = ftr.quads, cap = ftr.cap}
@@ -160,10 +161,9 @@ ftr_pinch_seq :: proc(dark: bool) {
 			drawn_tip  = .Pinch_Canvas,
 			vis        = spring_init(1.0),
 			anim_phase = f32(i) / f32(frames),
-			card_r     = Rect{cx, cy, cw, FT_CARD_H},
-			close_r    = Rect{cx + cw - FT_CLOSE_SZ - 6, cy + 6, FT_CLOSE_SZ, FT_CLOSE_SZ},
+			card_r     = Rect{cx, cy, cw, ftr_h(.Pinch_Canvas, cw)},
 		}
-		feature_tips_draw(&dl, &g_app, &th, -100, -100, false)
+		ft_draw_at(&dl, g_ftips.card_r, .EN, &th, false)
 		g_ftips = saved
 		bg := th.surfaces[0]
 		bg[3] = 1
@@ -242,7 +242,7 @@ feature_tips_render_main :: proc(args: []string) -> int {
 	for _ in 0 ..< 8 do ftr_frame(nil, 1.0 / 60.0)
 	ftr_png("app-dark-right-sidebar")
 
-	// 4b. Wide window (1560×860), dark, left sidebar: sits in bottom-right gutter beside composer
+	// 4b. Wide window (1560×860), dark, left sidebar
 	g_app.sidebar_side = .Left
 	g_app.sidebar_side_sp = spring_init(0)
 	ftr.w, ftr.h = 1560, 860

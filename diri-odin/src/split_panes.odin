@@ -146,7 +146,7 @@ split_open_draft :: proc(app: ^App_State, dir: Split_Dir) -> bool {
 			return false
 		}
 		sp.pane_count += 1
-		split_even_if_tight(sp, app.split_vis.sheet)
+		split_motion_enter(app, u64(serial), dir == .Row ? .Right : .Below)
 		app.split_vis.resizing_div = -1
 		split_tree_canonicalize(sp, &app.split_vis)
 		_, npi := split_find_draft(app, serial)
@@ -171,6 +171,7 @@ split_open_draft :: proc(app: ^App_State, dir: Split_Dir) -> bool {
 	sp.nodes[1] = Split_Node{dir = .Leaf, pane = 0}
 	sp.nodes[2] = Split_Node{dir = .Leaf, pane = 1}
 	sp.node_count = 3
+	sp.lead = split_key(sp, 0)
 	app.split_vis.pane_scrolls = {}
 	restore_split_scroll_positions(app, free_si)
 	split_focus_draft(app, free_si, 1)
@@ -256,15 +257,12 @@ split_draft_pane_layout :: proc(app: ^App_State, pr: Rect, hdr_h: f32, live_fiel
 
 // The full ⌘T view of an unfocused draft pane, drawn at rest (no hover, no caret). Clicking
 // anywhere in the pane focuses it (split click handling), which makes it the live ⌘T view.
-@(private = "file")
-split_draw_draft_body :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, pi: int, hdr_h: f32, th: ^Theme) {
-	pr := app.split_vis.pane_rects[pi]
+split_draw_draft_body :: proc(dl: ^Draw_List, app: ^App_State, pr: Rect, g: int, unsent: string, hdr_h: f32, th: ^Theme) {
 	old := clip_push(dl, Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)})
 	defer dl.clip = old
 	// Geometry uses the current ⌘T project so the checkout cache (git HEAD read on path change)
 	// never thrashes between panes; a draft in another project shows its own project pill only.
 	col_x, col_w, home_top_y, _, comp_r, lg := split_draft_pane_layout(app, pr, hdr_h, false)
-	g := sp.draft_group[pi]
 	same_project := g == app.new_chat_group
 	grp_lbl := (g >= 0 && g < app.group_count) ? group_label(&app.groups[g], app.locale) : tr(app.locale, .No_Project)
 	ppr := lg.project_pill_r
@@ -293,7 +291,6 @@ split_draw_draft_body :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, p
 
 	ime: [4]f32
 	m := model_current(app)
-	unsent := thread_draft_preview(app, td_key_pane(sp.draft_serial[pi])) // thread_drafts.odin
 	_, _, _, _ = draw_ff_input_message(dl, comp_r, &g_draft_empty_field, len(unsent) > 0 ? unsent : tr(app.locale, .Composer_Placeholder), model_trigger_label(m), m.logo_id, false, false, false, 1.0, th, app.size_tier, -1, -1, true, &ime, chip = model_chip(m))
 }
 
@@ -306,18 +303,21 @@ split_pane_header_x :: proc(pr, sheet, sb_toggle_r: Rect) -> f32 {
 }
 
 // One crisp 1pt divider per seam (grip pill on hover / drag). Headers have no underline.
-split_draw_dividers :: proc(dl: ^Draw_List, sp: ^Split_Tab, vis: ^Split_Visual_State, hov_div: int, th: ^Theme) {
+split_draw_dividers :: proc(dl: ^Draw_List, sp: ^Split_Tab, vis: ^Split_Visual_State, th: ^Theme) {
 	for di in 0 ..< sp.pane_count - 1 {
-		act := vis.resizing_div == di
-		hov := hov_div == di
 		ln := vis.seam_line[di]
+		if ln.w <= 0 || ln.h <= 0 do continue
+		act := vis.grab.n > 0 && vis.grab.on[di]
+		hov := vis.hov_n > 0 && vis.hov[di]
 		draw_rect(dl, ln, (act || hov) ? th.border_strong : th.border)
 		if !act && !hov do continue
 		gcol := act ? th.text_muted : th.border_strong
 		if vis.seam_col[di] {
-			draw_rect(dl, Rect{ln.x + (ln.w - 44.0) * 0.5, ln.y - 1.0, 44.0, 3.0}, gcol, 1.5)
+			w := min(44, ln.w * 0.5)
+			draw_rect(dl, Rect{ln.x + (ln.w - w) * 0.5, ln.y - 1.0, w, 3.0}, gcol, 1.5)
 		} else {
-			draw_rect(dl, Rect{ln.x - 1.0, ln.y + (ln.h - 44.0) * 0.5, 3.0, 44.0}, gcol, 1.5)
+			h := min(44, ln.h * 0.5)
+			draw_rect(dl, Rect{ln.x - 1.0, ln.y + (ln.h - h) * 0.5, 3.0, h}, gcol, 1.5)
 		}
 	}
 }
@@ -332,12 +332,13 @@ split_draw_draft_pane :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, p
 	grp_lbl := (g >= 0 && g < app.group_count) ? group_label(&app.groups[g], app.locale) : tr(app.locale, .No_Project)
 	title := tr(app.locale, .Split_New_Session)
 	bc_x := split_pane_header_x(pr, sheet, sb_toggle_r)
-	bc_right := toolbar_pane_right(pr, sheet, vis.split_btn_r)
+	bc_right := split_title_right(vis, sp, pr, sheet, vis.corner_r)
 	draw_plus_icon(dl, bc_x + 7.0, pr.y + hdr_cy_off, is_foc ? th.text : th.text_muted, 4.5)
 	bc_x += 20.0
-	draw_ff_breadcrumb(dl, bc_x, pr.y, hdr_h, max(0, bc_right - bc_x), grp_lbl, title, th, app.size_tier, mx, my, blocked, !is_foc)
+	if pr.y <= sheet.y + 0.5 do bc_right -= SPLIT_TITLE_GAP
+	_ = bc_draw_static(dl, bc_x, pr.y, hdr_h, max(0, bc_right - bc_x), grp_lbl, title, th, app.size_tier, !is_foc, &vis.draft_name[pi], blocked ? -1e6 : mx, my)
 
-	if !is_foc do split_draw_draft_body(dl, app, sp, pi, hdr_h, th)
+	if !is_foc do split_draw_draft_body(dl, app, pr, g, thread_draft_preview(app, td_key_pane(sp.draft_serial[pi])), hdr_h, th)
 }
 
 split_resize_cursor :: proc(vis: ^Split_Visual_State, sidebar_resize: bool, hov_div: int) -> Cursor_Kind {
