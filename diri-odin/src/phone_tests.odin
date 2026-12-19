@@ -326,6 +326,8 @@ test_phone_row_actions_in_the_app :: proc(t: ^testing.T) {
 	phone_app_tick(app)
 	testing.expect(t, len(app.client.phone_rows) == 0 && app.agent_count == 2)
 	act(app, "close", "t-1")
+	testing.expect(t, app.agent_count == 2 && sbg_settled_now(app, 0), "a chat is kept, in Closed")
+	act(app, "close", "t-1") // once more: to History
 	testing.expect(t, app.agent_count == 1 && agent_id(&app.agents[0]) == "t-2")
 }
 

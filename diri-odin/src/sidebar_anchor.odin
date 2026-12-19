@@ -16,7 +16,7 @@ Sb_Anchor :: struct {
 	rows:   [SB_ANCHOR_ROWS]Sb_Anchor_Row, // top to bottom
 	n:      int,
 	offset: f32,
-	pin:    bool, // a header or Show more was clicked: rows[0] is it, and it stays under the pointer
+	pin:    bool, // a header was clicked: rows[0] is it, and it stays under the pointer
 }
 
 // Every row and header with its place: rows in order, then headers.
@@ -33,10 +33,10 @@ sba_each :: proc(app: ^App_State, sg: ^Sidebar_Geom, data: rawptr, visit: proc(d
 		if sg.group_hdr_r[grp].w <= 0 do continue
 		key := text_hash(sbg_group_key(app, grp))
 		visit(data, key ~ 2, sg.group_hdr_r[grp])
-		if sg.sbg.more_r[grp].w > 0 do visit(data, key ~ 3, sg.sbg.more_r[grp])
 	}
-	for r, i in sg.sbg.shelf_r do if r.w > 0 do visit(data, 4 + u64(i), r)
-	if sg.sbg.settled_more_r.w > 0 do visit(data, 6, sg.sbg.settled_more_r)
+	g := &sg.sbg
+	for grp in 0 ..< sg.group_count do if g.quiet_r[grp].w > 0 do visit(data, text_hash(sbg_group_key(app, grp)) ~ 3, g.quiet_r[grp])
+	if app.sbg.closed_open && !g.closed_stuck && !g.closed_low && g.closed_r.w > 0 do visit(data, 4, g.closed_r)
 }
 
 @(private = "file")
@@ -87,7 +87,7 @@ sb_anchor_frame :: proc(app: ^App_State, sg: ^Sidebar_Geom) -> bool {
 	sa := &app.sidebar_scroll
 	if sg.list_vp_r.w <= 0 || sg.list_vp_r.h <= 0 || sa.over != 0 do return false
 	// At the top, what is new shows up at the top.
-	if sb_drag_floating(&app.sb_drag) || sb_drag_settling(&app.sb_settle) || sa.offset != a.offset || a.n == 0 || sa.offset <= 0 {
+	if app.sbg.closed_move || sb_drag_floating(&app.sb_drag) || sb_drag_settling(&app.sb_settle) || sa.offset != a.offset || a.n == 0 || sa.offset <= 0 {
 		sba_pick(app, sg)
 		return false
 	}

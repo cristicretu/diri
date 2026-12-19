@@ -12,15 +12,15 @@ import "core:strings"
 //   ⇧-click a tile         add it to the selection, or take it out
 //   ⇧-drag on open water   select every tile the rectangle touches
 //   drag a selected tile   move the whole selection
-//   ⌫                      settle the selected tiles (all settled already: close them)
+//   ⌫                      close the selected tiles, as ⌘W does
 //   ⌘W / middle-click      close them, asking first as the sidebar does
 //   ⌘A                     select every tile
 //   ⌘K                     the menu's items for the selection, by name
 //
 // An island's menu (on its name or the water between its tiles): a new session in that project,
-// settle every session in it that is done, and collapse it to its name.
+// close every session in it that is done, and collapse it to its name.
 //
-// Acting from the canvas never moves the camera: a session closed or settled leaves a gap that
+// Acting from the canvas never moves the camera: a session closed leaves a gap that
 // fades (Canvas_Ghost), the other tiles keep their places, and the session that becomes active is
 // not flown to.
 
@@ -33,9 +33,9 @@ Canvas_Str :: enum u8 {
 }
 
 CANVAS_STRINGS := [Locale][Canvas_Str]string{
-	.EN = {.Settle_Done = "Settle all done", .Collapse = "Collapse", .Expand = "Expand"},
-	.ES = {.Settle_Done = "Archivar las terminadas", .Collapse = "Contraer", .Expand = "Expandir"},
-	.ZH = {.Settle_Done = "归档全部已完成", .Collapse = "折叠", .Expand = "展开"},
+	.EN = {.Settle_Done = "Close all done", .Collapse = "Collapse", .Expand = "Expand"},
+	.ES = {.Settle_Done = "Cerrar las terminadas", .Collapse = "Contraer", .Expand = "Expandir"},
+	.ZH = {.Settle_Done = "关闭全部已完成", .Collapse = "折叠", .Expand = "展开"},
 }
 
 @(private = "file")
@@ -239,7 +239,7 @@ isle_done :: proc(app: ^App_State, g: int, out: []Sbsel_Id) -> int {
 		ai := int(c.tiles[i].agent)
 		a := &app.agents[ai]
 		st := resolve_agent_status(a)
-		if row_working(a) || (st != .Idle && st != .Completed) || sbg_is_settled(app, ai) do continue
+		if row_working(a) || (st != .Idle && st != .Completed) || sbg_closed_now(app, ai) do continue
 		sbsel_id_set(&out[n], agent_id(a))
 		n += 1
 	}
@@ -270,7 +270,7 @@ canvas_island_ctx_run :: proc(app: ^App_State, act: Ctx_Action) {
 		g_canvas.quiet = false // the new session is where you go
 	case .Settle_Done:
 		ids: [MAX_AGENTS]Sbsel_Id
-		if n := isle_done(app, g, ids[:]); n > 0 && !sbc_settle_asks(app, ids[:n]) do _ = sbsel_bulk_archive(app, ids[:n]) // one ⌘Z brings them back
+		if n := isle_done(app, g, ids[:]); n > 0 do sbc_close(app, ids[:n]) // one ⌘Z brings them back
 	case .Collapse_Island:
 		canvas_isle_set_collapsed(app, g, !canvas_isle_is_collapsed(app, g))
 	}
@@ -278,15 +278,13 @@ canvas_island_ctx_run :: proc(app: ^App_State, act: Ctx_Action) {
 
 // ── Keys ─────────────────────────────────────────────────────────────────────
 
-// ⌫: settle the targets; when all of them are settled already, close them (the sidebar's ⌫).
+// ⌫: closes the targets (the sidebar's ⌫).
 canvas_key_delete :: proc(app: ^App_State) {
 	ids: [MAX_AGENTS]Sbsel_Id
 	n := targets(app, ids[:])
 	if n == 0 do return
 	g_canvas.quiet = true
-	if sbc_settle_asks(app, ids[:n]) do return // sidebar_close.odin
-	sbsel_bulk_delete(app, ids[:n])
-	sbsel_clear(app)
+	sbc_close_bare(app, ids[:n]) // sidebar_close.odin
 }
 
 // ⌘W: close the targets, asking first where the sidebar asks.

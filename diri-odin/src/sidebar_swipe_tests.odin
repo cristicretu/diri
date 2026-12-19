@@ -35,19 +35,19 @@ test_sb_swipe_visual_and_commit :: proc(t: ^testing.T) {
 	testing.expect_value(t, sb_swipe_visual(sb_swipe_follow(raw, -SB_SWIPE_SLACK - 10, 80, 100), 80, 100), f32(90))
 	testing.expect_value(t, sb_swipe_follow(0, 400, 80, 0), f32(400)) // no action: the rubber band takes it
 	// Letting go at the stop runs the action; short of it does nothing.
-	testing.expect_value(t, sb_swipe_commit(-80, 80, 100, .Settle, .Mark_Unread), Sb_Swipe_Act.Settle)
-	testing.expect_value(t, sb_swipe_commit(100, 80, 100, .Settle, .Mark_Read), Sb_Swipe_Act.Mark_Read)
-	testing.expect_value(t, sb_swipe_commit(-79, 80, 100, .Settle, .Mark_Unread), Sb_Swipe_Act.None)
-	testing.expect_value(t, sb_swipe_commit(90, 80, 0, .Settle, .None), Sb_Swipe_Act.None)
+	testing.expect_value(t, sb_swipe_commit(-80, 80, 100, .Close, .Mark_Unread), Sb_Swipe_Act.Close)
+	testing.expect_value(t, sb_swipe_commit(100, 80, 100, .Close, .Mark_Read), Sb_Swipe_Act.Mark_Read)
+	testing.expect_value(t, sb_swipe_commit(-79, 80, 100, .Close, .Mark_Unread), Sb_Swipe_Act.None)
+	testing.expect_value(t, sb_swipe_commit(90, 80, 0, .Close, .None), Sb_Swipe_Act.None)
 	// A flick: from halfway on, what it was about to reach counts. Only with the way it was going.
-	rel :: proc(raw, vel: f32) -> Sb_Swipe_Act {return sb_swipe_release(raw, vel, 80, 100, .Settle, .Mark_Read)}
-	testing.expect_value(t, rel(-45, -400), Sb_Swipe_Act.Settle)
+	rel :: proc(raw, vel: f32) -> Sb_Swipe_Act {return sb_swipe_release(raw, vel, 80, 100, .Close, .Mark_Read)}
+	testing.expect_value(t, rel(-45, -400), Sb_Swipe_Act.Close)
 	testing.expect_value(t, rel(-45, -300), Sb_Swipe_Act.None) // would stop at 75
 	testing.expect_value(t, rel(-39, -5000), Sb_Swipe_Act.None) // not halfway
 	testing.expect_value(t, rel(60, 500), Sb_Swipe_Act.Mark_Read)
 	testing.expect_value(t, rel(60, -2000), Sb_Swipe_Act.None) // thrown back
-	testing.expect_value(t, rel(-80, 2000), Sb_Swipe_Act.Settle) // at the stop already: it runs, as before
-	testing.expect_value(t, sb_swipe_release(60, 5000, 80, 0, .Settle, .None), Sb_Swipe_Act.None) // nothing that way
+	testing.expect_value(t, rel(-80, 2000), Sb_Swipe_Act.Close) // at the stop already: it runs, as before
+	testing.expect_value(t, sb_swipe_release(60, 5000, 80, 0, .Close, .None), Sb_Swipe_Act.None) // nothing that way
 }
 
 // `step_s`: time between the events. 40 ms is a slow drag; 8 ms a quick one, as a trackpad reports it.

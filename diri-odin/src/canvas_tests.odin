@@ -911,15 +911,17 @@ canvas_menu_and_selection_act_like_the_sidebar :: proc(t: ^testing.T) {
 	for canvas_tick(app, 1.0 / 120) {}
 	items: [CTX_MENU_MAX]Ctx_Menu_Item
 
-	// ⌘A, ⌫: five or more ask first, and nothing has moved until that is answered.
+	// ⌘A, ⌫: these are terminals, which would end, so it asks first and nothing has moved until then.
 	_ = canvas_event(app, Event{kind = .Key_Down, key = .A, mods = MOD_CMD}, fr)
 	testing.expect_value(t, canvas_sel_count(app), 6)
 	_ = canvas_event(app, Event{kind = .Key_Down, key = .Backspace}, fr)
-	testing.expect(t, sbc_confirm_on_top(app) && app.sbc.settle && app.sbc.ids_n == 6)
-	for ai in 0 ..< 6 do testing.expectf(t, !sbg_settled_now(app, ai), "%d still there", ai)
+	testing.expect(t, sbc_confirm_on_top(app) && app.sbc.ids_n == 6)
+	testing.expect_value(t, app.agent_count, 7)
 	testing.expect(t, sbc_confirm_key(app, Event{kind = .Key_Down, key = .Escape}))
 	testing.expect(t, !sbc_confirm_on_top(app))
 	testing.expect_value(t, canvas_sel_count(app), 6)
+	sbsel_clear(app)
+	for i in 0 ..< app.agent_count do app.agents[i].data = Chat_Data{} // chats from here on: closed, they are kept
 	sbsel_clear(app)
 
 	// ⇧-click adds a tile to the selection (and takes it out again); nothing lands.
@@ -943,25 +945,24 @@ canvas_menu_and_selection_act_like_the_sidebar :: proc(t: ^testing.T) {
 	testing.expect(t, canvas_take_menu(), "a menu was asked for")
 	testing.expect_value(t, app.ctx_menu.target_kind, Ctx_Target_Kind.Agent)
 	n := build_ctx_menu_items(app, &items)
-	testing.expect(t, has_item(items[:n], .Settle_Session, "Settle 3 sessions"))
 	testing.expect(t, has_item(items[:n], .Close_Session, "Close 3 sessions"))
 
 	// ⌘K offers the same items, by name.
 	cmds: [48]Cmd_Entry
 	app.ctx_menu = {}
 	app.sbsel.ctx_bulk = false
-	cn := canvas_cmd_append(app, "settle", &cmds, 0)
-	testing.expect(t, cn == 1 && cmds[0].kind == .Canvas_Action && cmds[0].label == "Settle 3 sessions")
+	cn := canvas_cmd_append(app, "close 3", &cmds, 0)
+	testing.expect(t, cn == 1 && cmds[0].kind == .Canvas_Action && cmds[0].label == "Close 3 sessions")
 
-	// Settling them from the menu: they leave the plane and fade where they were; nothing else moves.
+	// Closing them from the menu: they leave the plane and fade where they were; nothing else moves.
 	before: [8]Rect
 	for i in 0 ..< g_canvas.n do before[g_canvas.tiles[i].agent] = g_canvas.tiles[i].r
 	x, y = tile_center(3)
 	_ = canvas_event(app, Event{kind = .Right_Mouse_Down, x = x, y = y}, fr)
 	_ = canvas_take_menu()
 	n = build_ctx_menu_items(app, &items)
-	execute_ctx_action(app, .Settle_Session)
-	for ai in ([]int{1, 3, 4}) do testing.expectf(t, sbg_settled_now(app, ai), "%d settled", ai)
+	execute_ctx_action(app, .Close_Session)
+	for ai in ([]int{1, 3, 4}) do testing.expectf(t, sbg_settled_now(app, ai), "%d closed", ai)
 	testing.expect_value(t, app.sbsel.count, 0)
 	sbg_ensure(app, {})
 	_ = canvas_tick(app, 1.0 / 120)
@@ -980,7 +981,7 @@ canvas_menu_and_selection_act_like_the_sidebar :: proc(t: ^testing.T) {
 	_ = canvas_take_menu()
 	testing.expect_value(t, app.ctx_menu.target_idx, 5)
 	n = build_ctx_menu_items(app, &items)
-	testing.expect(t, has_item(items[:n], .Rename_Session) && has_item(items[:n], .Settle_Session, "Settle") && has_item(items[:n], .Close_Session, "Close session"))
+	testing.expect(t, has_item(items[:n], .Rename_Session) && has_item(items[:n], .Close_Session, "Close session"))
 	app.ctx_menu = {}
 
 	// ⇧-drag over open water selects what the rectangle touches.
@@ -1008,7 +1009,7 @@ canvas_menu_and_selection_act_like_the_sidebar :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.sbsel.count, 0)
 	testing.expect(t, g_canvas.open)
 
-	// ⌫ settles the chosen tile.
+	// ⌫ closes the chosen tile.
 	g_canvas.cam = canvas_cam_fit(g_canvas.bounds, sheet, 48, 1)
 	x, y = tile_center(0)
 	_ = canvas_event(app, Event{kind = .Mouse_Down, x = x, y = y, mods = MOD_SHIFT}, fr)
@@ -1016,7 +1017,7 @@ canvas_menu_and_selection_act_like_the_sidebar :: proc(t: ^testing.T) {
 	_ = canvas_event(app, Event{kind = .Key_Down, key = .Backspace}, fr)
 	testing.expect(t, sbg_settled_now(app, 0))
 
-	// An island's menu: a new session there, settle what is done, collapse.
+	// An island's menu: a new session there, close what is done, collapse.
 	sbg_ensure(app, {})
 	for i := 0; canvas_tick(app, 1.0 / 120) && i < 600; i += 1 {}
 	wi := -1
@@ -1028,7 +1029,7 @@ canvas_menu_and_selection_act_like_the_sidebar :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.ctx_menu.target_kind, Ctx_Target_Kind.Island)
 	testing.expect_value(t, app.ctx_menu.target_idx, 1)
 	n = build_ctx_menu_items(app, &items)
-	testing.expect(t, has_item(items[:n], .New_Session) && has_item(items[:n], .Settle_Done, "Settle all done") && has_item(items[:n], .Collapse_Island, "Collapse"))
+	testing.expect(t, has_item(items[:n], .New_Session) && has_item(items[:n], .Settle_Done, "Close all done") && has_item(items[:n], .Collapse_Island, "Collapse"))
 	web := 0
 	for i in 0 ..< g_canvas.n do if g_canvas.tiles[i].group == 1 do web += 1
 	keep_r := g_canvas.tiles[canvas_tile_of(2)].r

@@ -36,8 +36,16 @@ scroll_fade_alpha_at :: proc(y: f32, f: Scroll_Fade) -> f32 {
 }
 
 scroll_fade_make :: proc(vp: Rect, offset, content_h: f32) -> Scroll_Fade {
-	size := min(SCROLL_FADE_SIZE, vp.h * 0.5)
-	top, bot := scroll_fade_strengths(offset, content_h, vp.h)
+	off := clamp(offset, 0, max(0, content_h - vp.h))
+	if content_h - vp.h <= 0.5 do return {}
+	return scroll_fade_ends(vp, off, content_h - vp.h - off, SCROLL_FADE_SIZE)
+}
+
+// The same, told how much there is past each end: for a list that shares its box with something that stays.
+scroll_fade_ends :: proc(vp: Rect, above, below, size: f32) -> Scroll_Fade {
+	if size <= 0 do return {}
+	top, bot := clamp(above / size, 0, 1), clamp(below / size, 0, 1)
+	size := min(size, vp.h * 0.5)
 	qt := u32(top * 255 + 0.5)
 	qb := u32(bot * 255 + 0.5)
 	if qt == 0 && qb == 0 do return {}
