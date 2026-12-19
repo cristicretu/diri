@@ -364,11 +364,16 @@ text_only_pictures :: proc(s: string, atts: []string, att_refs := ATT_REFS_V1) -
 
 // The text a sent message is drawn from: "[Image N]" becomes attachment N's anchor when the
 // message was written with references and attachment N is an image. Anything else is unchanged.
+// Only pictures, sent beside other panes: the bubble is just the caption naming those (side_panes.odin).
 user_msg_display_text :: proc(m: ^Store_Message) -> string {
 	if m == nil do return ""
 	out := m.text
 	if m.att_refs >= ATT_REFS_V1 && len(m.attachments) > 0 {
-		out = inline_refs_to_runes(out, m.attachments[:])
+		if body, side := prompt_split_side(out); len(side) > 0 && text_only_pictures(body, m.attachments[:]) {
+			out = side
+		} else {
+			out = inline_refs_to_runes(out, m.attachments[:])
+		}
 	}
 	if privacy_mode_active() {
 		out = privacy_redact_text(out, context.temp_allocator)

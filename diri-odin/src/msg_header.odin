@@ -369,6 +369,10 @@ user_bubble_max_w :: #force_inline proc(col_w: f32) -> f32 {
 	return min(col_w * 0.80, 680.0)
 }
 
+// Counts thumbnails drawn while their picture was still loading, so what is kept of a drawing
+// knows to draw again once it arrives (canvas.odin). Their size never depends on it.
+g_att_img_waits: u64
+
 // Draws the attachment row with its top-right corner at (right_x, y). Returns the row rect.
 // zoom_key identifies the message for attachment_zoom.odin (the attachment's index is added); 0: not clickable.
 // ref_mask bits mark 0-based image attachments referenced inline by "[Image N]" (inline_images.odin):
@@ -405,7 +409,9 @@ draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w:
 				copy(cbuf[:], p)
 				cbuf[len(p)] = 0
 				iw, ih, u0, v0, u1, v1: f32
-				if diri_os_image_slot(cstring(&cbuf[0]), &iw, &ih, &u0, &v0, &u1, &v1) == 1 {
+				st := diri_os_image_slot(cstring(&cbuf[0]), &iw, &ih, &u0, &v0, &u1, &v1)
+				if st == 0 do g_att_img_waits += 1
+				if st == 1 {
 					cu0, cv0, cu1, cv1 := zoom_cover_uv_for(dr, iw, ih, u0, v0, u1, v1)
 					draw_image_rect(dl, dr, cu0, cv0, cu1, cv1, USER_THUMB_R, alpha = img_alpha)
 					if it.is_vid do zoom_draw_play_badge(dl, dr, false, img_alpha)

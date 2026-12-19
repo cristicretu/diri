@@ -103,6 +103,8 @@ Canvas_Mini :: struct {
 	id:         u64,
 	used:       u64,
 	glyphs:     bool, // the text itself is kept (else only its lines)
+	waiting:    bool, // drawn while a picture in it was still loading …
+	img_gen:    u32, // … when the images stood here (diri_os_image_gen)
 	quads:      [dynamic]Quad, // exact painter's order (non-glyphs + glyphs when glyphs==true, else non-glyphs)
 	base_quads: [dynamic]Quad, // non-glyphs only when glyphs==true, for O(1) far-zoom skip
 	bars:       [dynamic]Quad, // the text as lines
@@ -2304,10 +2306,13 @@ canvas_draw_mini :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_M
 	live := row_kind(&app.agents[ai]) == .Chat ? tile_store_thread(app, tile_idx, ai) : nil
 	key := mini_key(app, tfp, sm, ai, vp, live)
 	mi := tile_mini_find(tile_idx, id)
-	if mi < 0 || c.minis[mi].key != key || (need_glyphs && !c.minis[mi].glyphs) {
+	img_gen := diri_os_image_gen()
+	if mi < 0 || c.minis[mi].key != key || (need_glyphs && !c.minis[mi].glyphs) || (c.minis[mi].waiting && c.minis[mi].img_gen != img_gen) {
 		if c.scratch == nil do c.scratch = make([]Quad, CANVAS_SCRATCH)
 		sdl := Draw_List{quads = raw_data(c.scratch), cap = i32(len(c.scratch)), clip = vp}
+		waits := g_words_img_waits + g_att_img_waits
 		mini_build(&sdl, app, th, sm, ai, fr, live, tfp)
+		waiting := g_words_img_waits + g_att_img_waits != waits
 		src := c.scratch[:sdl.count]
 		if mi >= 0 do mini_drop(mi)
 		quads := make([dynamic]Quad, 0, need_glyphs ? len(src) : min(len(src), 64))
@@ -2363,7 +2368,7 @@ canvas_draw_mini :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_M
 		for &b in bars do if b.w < 1 do b.w = 1
 		total_q := len(quads) + len(bars)
 		mini_make_room(total_q)
-		append(&c.minis, Canvas_Mini{key = key, id = id, glyphs = need_glyphs, quads = quads, base_quads = base_quads, bars = bars})
+		append(&c.minis, Canvas_Mini{key = key, id = id, glyphs = need_glyphs, waiting = waiting, img_gen = img_gen, quads = quads, base_quads = base_quads, bars = bars})
 		c.mini_quads += total_q
 		mi = len(c.minis) - 1
 		if tile_idx >= 0 && tile_idx < c.n do c.tiles[tile_idx].mini_slot = i32(mi)

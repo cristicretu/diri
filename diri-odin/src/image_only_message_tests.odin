@@ -234,3 +234,82 @@ test_image_only_message_in_chat_and_split :: proc(t: ^testing.T) {
 	}
 	toggle_dark_mode(&g_app)
 }
+
+// Sent beside another pane, the prompt ends in a <side-panes> block: the bubble keeps its caption
+// and nothing that stands for the pictures.
+@(test)
+test_image_only_message_beside_panes :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	if !diri_os_headless_init(2.0, 1.0) do return
+	side :: "<side-panes>\nOpen beside this chat (diri_whoami reads more):\n- Chat (right): \"Release notes\", session io-b\n</side-panes>"
+	sm := size_metrics(.Default)
+	only := io_msg("[Image 1]\n\n" + side, {"/x/a.png"})
+	testing.expect_value(t, user_msg_display_text(&only), side)
+	_, bh, _, _ := chat_user_block_h(&only, 600, sm.body_pt)
+	testing.expect_value(t, bh, SIDE_CAPTION_LH + 18.0)
+	_, sbh, _, _ := split_user_bubble_size(user_msg_display_text(&only), 600, sm.body_pt)
+	testing.expect_value(t, sbh, SIDE_CAPTION_LH + 2 * SPLIT_BUBBLE_PAD_Y)
+
+	words := io_msg("see [Image 1]\n\n" + side, {"/x/a.png"})
+	testing.expect(t, inline_has_tok(user_msg_display_text(&words)), "words keep the picture's number")
+	gone := io_msg("[Image 2]\n\n" + side, {"/x/a.png"})
+	testing.expect_value(t, user_msg_display_text(&gone), gone.text) // names nothing: as typed
+}
+
+// A tile drawn while its picture was loading is drawn again when the picture arrives.
+@(test)
+test_canvas_picture_arrives_late :: proc(t: ^testing.T) {
+	test_app_wide_lock()
+	defer test_app_wide_unlock()
+	defer free_all(context.temp_allocator)
+	if !diri_os_headless_init(2.0, 1.0) do return
+	png, rerr := os.read_entire_file(fmt.tprintf("%s/../../docs/images/status-diagnostics.png", #directory), context.temp_allocator)
+	if !testing.expect(t, rerr == nil) do return
+	dir := fmt.tprintf("%s/../build/test-homes", #directory)
+	_ = os.make_directory_all(dir)
+	path := fmt.tprintf("%s/late-%d.png", dir, os.get_pid()) // a path no other test has loaded
+	if !testing.expect(t, os.write_entire_file(path, png) == nil) do return
+	defer os.remove(path)
+
+	app := new(App_State)
+	defer free(app)
+	app.active_agent = -1
+	app.agent_count = 1
+	a := &app.agents[0]
+	a.group = -1
+	a.id_len = copy(a.id_buf[:], "io-late")
+	a.title_len = copy(a.title_buf[:], "Late")
+	live := Store_Thread{id = "io-late", model_id = "claude-opus-5-5"}
+	live.messages = make([dynamic]Store_Message, context.temp_allocator)
+	append(&live.messages, io_msg("[Image 1]", {path}))
+	app.client.state.threads = make([dynamic]Store_Thread, context.temp_allocator)
+	append(&app.client.state.threads, live)
+	app.client.has_state = true
+	canvas_close()
+	defer canvas_close()
+	defer diri_os_headless_images_hold(false)
+
+	pictures :: proc(app: ^App_State) -> (n: int) {
+		th := theme_dark()
+		sheet := Rect{260, 10, 1000, 780}
+		fr := canvas_frame_make(sheet, Rect{0, 0, 250, 800}, 1270, 800, 40, 30, 300)
+		qcap: i32
+		dl := Draw_List{quads = diri_os_headless_quad_buf(&qcap)}
+		dl.cap = qcap
+		_ = canvas_draw_mini(&dl, app, &th, size_metrics(.Default), 0, sheet, 1, fr, -1, 0, 1)
+		for q in dl.quads[:dl.count] do if q.kind == 3 do n += 1
+		return
+	}
+	diri_os_headless_images_hold(true)
+	testing.expect_value(t, pictures(app), 0)
+	built := g_canvas.stat_built
+	testing.expect_value(t, pictures(app), 0)
+	testing.expect_value(t, g_canvas.stat_built, built) // still loading: the kept one is used
+	diri_os_headless_images_hold(false) // it arrives
+	testing.expect_value(t, pictures(app), 1)
+	built = g_canvas.stat_built
+	testing.expect_value(t, pictures(app), 1)
+	testing.expect_value(t, g_canvas.stat_built, built) // and it settles
+}

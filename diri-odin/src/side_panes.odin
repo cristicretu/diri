@@ -410,13 +410,14 @@ side_all_caption_lines :: proc(text: string, allocator := context.temp_allocator
 	return out[:]
 }
 
-// Height and width the caption adds to a bubble (0 without a block).
+// Height and width the caption adds to a bubble (0 without a block). Under no words it needs no gap.
 side_caption_measure :: proc(text: string, max_w, body_pt: f32) -> (w, h: f32) {
 	lines := side_all_caption_lines(text)
 	if len(lines) == 0 do return 0, 0
 	pt := side_caption_pt(body_pt)
 	for l in lines do w = max(w, min(max_w, measure_text(l, pt)))
-	return w, SIDE_CAPTION_GAP + f32(len(lines)) * SIDE_CAPTION_LH
+	words := prompt_strip_context(prompt_strip_pasted(prompt_strip_secrets(prompt_strip_side(text))))
+	return w, (len(words) > 0 ? SIDE_CAPTION_GAP : 0) + f32(len(lines)) * SIDE_CAPTION_LH
 }
 
 // Draws the caption lines at (x, y), muted, one line each.
