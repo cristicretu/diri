@@ -127,11 +127,11 @@ try {
     await writeFile(png, await cameras[0].draw(CARD)); await once(spawn('sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '84', png, '--out', out], { stdio: 'ignore' }), 'exit'); await rm(png);
     console.log(`assets/social-card.jpg: ${((await stat(out)).size / 1024).toFixed(1)} KB`);
   } else {
-    // Four browsers draw a quarter each, and the frames go to the encoder in order.
+    // Four browsers each take the next frame, and the frames go to the encoder in order.
     const count = Math.round(LONG * FPS), out = resolve(root, 'assets/share.mp4'), dir = await mkdtemp(join(tmpdir(), 'diri-share-frames-')), draft = join(dir, 'share.mp4');
     try {
       await writeFile(join(dir, '00000.png'), await cameras[0].draw(0)); for (let i = 1; i < 4; i++) cameras.push(camera());
-      await Promise.all(cameras.map(async (one, n) => { for (let i = Math.floor(count * n / 4); i < Math.floor(count * (n + 1) / 4); i++) await writeFile(join(dir, `${String(i).padStart(5, '0')}.png`), await one.draw(i / FPS)); }));
+      let next = 1; await Promise.all(cameras.map(async one => { while (next < count) { const i = next++; await writeFile(join(dir, `${String(i).padStart(5, '0')}.png`), await one.draw(i / FPS)); } }));
       encoder = spawn(ffmpeg, ['-v', 'error', '-y', '-framerate', FPS, '-i', join(dir, '%05d.png'), '-an',
         '-vf', 'scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int,format=yuv420p',
         '-c:v', 'libx264', '-profile:v', 'high', '-preset', 'veryslow', '-tune', 'animation', '-crf', 26, '-g', FPS * 2,
