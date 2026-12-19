@@ -128,7 +128,7 @@ test_steer_keys_and_clicks_through_app_frame :: proc(t: ^testing.T) {
 		up_ev := [1]Event{{kind = .Scroll, x = 760, y = 300, dy = 260}} // the chat runs under the list
 		frame(up_ev[:])
 		for _ in 0 ..< 60 do frame()
-		lr := g_app.composer_followup_hit.rows[4].row_r
+		lr := g_app.composer_followup_hit.rows[4].r
 		at := [1]Event{{kind = .Mouse_Move, x = lr.x + 200, y = lr.y + 14}}
 		frame(at[:])
 		qcap, qc: i32
@@ -144,19 +144,14 @@ test_steer_keys_and_clicks_through_app_frame :: proc(t: ^testing.T) {
 	for _ in 0 ..< 20 do frame()
 	_ = ac_drain(peer)
 
-	// At rest a queued message has no buttons; pointing at it shows "Send now", which then stays put
-	// as the pointer reaches it.
+	// One word beside the first waiting message, there without pointing at anything.
 	fh := &g_app.composer_followup_hit
-	if !testing.expectf(t, fh.row_count == 1 && fh.rows[0].steer_r.w == 0, "the queued message is only its text (%d rows)", fh.row_count) do return
-	row := fh.rows[0].row_r
-	on_row := [1]Event{{kind = .Mouse_Move, x = row.x + 20, y = row.y + row.h * 0.5}}
-	frame(on_row[:])
-	if !testing.expect(t, fh.rows[0].steer_r.w > 0, "pointing at it shows Send now") do return
-	r := fh.rows[0].steer_r
-	x, y := r.x + r.w * 0.75, r.y + r.h * 0.5
+	if !testing.expectf(t, fh.row_count == 1 && fh.steer_r.w > 0, "the queued message and its word (%d rows)", fh.row_count) do return
+	r := fh.steer_r
+	x, y := r.x + r.w * 0.5, r.y + r.h * 0.5
 	mv := [1]Event{{kind = .Mouse_Move, x = x, y = y}}
 	frame(mv[:])
-	testing.expect_value(t, fh.rows[0].steer_r, r)
+	testing.expect_value(t, fh.steer_r, r)
 	dn := [1]Event{{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)}}
 	frame(dn[:])
 	up := [1]Event{{kind = .Mouse_Up, x = x, y = y}}
@@ -172,7 +167,7 @@ test_steer_keys_and_clicks_through_app_frame :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(w, `"op":"send"`) && strings.contains(w, `"mode":"steer"`) && strings.contains(w, "and the tests"), "⌘↩ steers the draft: %q", w)
 	testing.expect_value(t, g_app.composer_field.len, 0)
 
-	// ⌘⇧↩ steers the oldest queued message.
+	// ⌘⇧↩ steers every queued message.
 	key(.Enter, CMD | MOD_SHIFT)
 	w = ac_drain(peer)
 	testing.expectf(t, strings.contains(w, `"op":"steer_queued","thread_id":"t-steer"`), "⌘⇧↩ steers the queued message: %q", w)

@@ -280,13 +280,11 @@ Composer_Send :: struct {
 	busy:     bool, // Enter queues or steers; otherwise it just sends
 	stop:     bool, // the round button stops
 	no_steer: bool, // a steer could only wait
-	mode:     Followup_Mode, // what Enter would do while busy
 }
 
 thread_composer :: proc(app: ^App_State, th: ^Store_Thread, spec: Model_Spec) -> (c: Composer_Send) {
 	if th == nil do return
 	c.no_steer = thread_enter_waits(th, spec, true)
-	c.mode = app.followup_mode == .Steer && !c.no_steer ? .Steer : .Queue
 	c.busy = th.running || thread_enter_waits(th, spec, false)
 	empty := app.composer_field.len == 0 && len(app.composer_attachments) == 0
 	c.stop = c.busy || (empty && group_any_typing(app, th)) // Stop also stops tagged agents (group_chat.odin)
@@ -307,10 +305,8 @@ thread_subagents_live :: proc(th: ^Store_Thread, mi: int) -> bool {
 
 // ── Sending ──────────────────────────────────────────────────────────────────
 
-// The setting behind a plain Enter, or what the sender asked for.
-send_wants_steer :: proc(d: ^Daemon, mode: Maybe(Followup_Mode) = nil) -> bool {
-	return (mode.? or_else d.state.prefs.followup_mode) == .Steer
-}
+// Enter waits for the turn to end; ⌘Enter asks to go now.
+send_wants_steer :: proc(mode: Maybe(Followup_Mode) = nil) -> bool {return (mode.? or_else .Queue) == .Steer}
 
 // The one way a message for an existing thread leaves. `steer`: don't wait for the turn to end.
 daemon_submit :: proc(

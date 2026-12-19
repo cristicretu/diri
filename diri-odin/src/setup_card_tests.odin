@@ -648,7 +648,7 @@ test_setup_card_screenshots_png :: proc(t: ^testing.T) {
 			_, _, mode_r, _ := draw_ff_input_message(
 				&dl, comp_r, &g_app.composer_field, "Ask anything", spec.label, spec.logo_id,
 				false, false, false, 1.0, &th, .Default, -1e6, -1e6, false, &ime,
-				nil, nil, &g_app.voice, &g_app.composer_voice_hit, .Queue, 0, &g_app.composer_followup_hit, false,
+				nil, nil, &g_app.voice, &g_app.composer_voice_hit,
 			)
 			composer_footer_draw(&dl, &g_app, mode_r, comp_r, live, false, spec.provider, &th, -1e6, -1e6, false)
 			return dl, bg

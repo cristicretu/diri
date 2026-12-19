@@ -55,9 +55,5 @@ test_send_mode_on_the_wire :: proc(t: ^testing.T) {
 		testing.expect(t, len(s.want) > 0 ? strings.contains(line, s.want) : !strings.contains(line, `"mode"`), line)
 	}
 
-	d: Daemon
-	testing.expect(t, !send_wants_steer(&d) && send_wants_steer(&d, .Steer), "the setting says queue")
-	d.state.prefs.followup_mode = .Steer
-	testing.expect(t, send_wants_steer(&d) && !send_wants_steer(&d, .Queue), "the setting says steer")
-	testing.expect(t, followup_other(.Queue) == .Steer && followup_other(.Steer) == .Queue)
+	testing.expect(t, !send_wants_steer() && !send_wants_steer(.Queue) && send_wants_steer(.Steer), "Enter waits, ⌘Enter goes now")
 }

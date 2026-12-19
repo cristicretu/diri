@@ -112,20 +112,11 @@ outbound_action_parse :: proc(s: string) -> Outbound_Action {
 }
 
 Followup_Mode :: enum {
-	Queue, // Default: Enter queues while running, ⌘Enter steers!
-	Steer, // Enter steers immediately while running, ⌘Enter queues!
+	Queue, // Enter while the agent works: goes when it is done
+	Steer, // ⌘Enter: goes now
 }
 
-// What ⌘Enter does: the opposite of plain Enter.
-followup_other :: proc(m: Followup_Mode) -> Followup_Mode {
-	switch m {
-	case .Queue: return .Steer
-	case .Steer: return .Queue
-	}
-	return .Queue
-}
-
-// A send's "mode". nil = follow the setting; the key is then left out, or says "auto".
+// A send's "mode". nil = queue; the key is then left out, or says "auto".
 send_mode_wire :: proc(m: Followup_Mode) -> string {
 	switch m {
 	case .Queue: return "queue"
@@ -157,7 +148,7 @@ Store_Prefs :: struct {
 	locale:                Locale,
 	alerts_on:             bool,
 	sounds_on:             bool,
-	followup_mode:         Followup_Mode,
+	followup_mode:         Followup_Mode, // read and kept for older versions; nothing follows it
 	default_model:         string,
 	last_active_thread_id: string,
 	auto_speak:            bool, // compat mirror: true when speak_mode == "all_chats"

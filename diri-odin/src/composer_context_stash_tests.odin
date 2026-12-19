@@ -463,7 +463,7 @@ test_context_chips_stash_png :: proc(t: ^testing.T) {
 		_, _, mode_r, _ := draw_ff_input_message(
 			&dl, comp_r, &g_app.composer_field, "Ask anything", "Claude Opus 5.5", spec.logo_id,
 			false, true, false, 1.0, &th, .Default, mx, my, false, &ime,
-			nil, nil, &g_app.voice, &g_app.composer_voice_hit, .Queue, 0, &g_app.composer_followup_hit, false,
+			nil, nil, &g_app.voice, &g_app.composer_voice_hit,
 		)
 		composer_footer_draw(&dl, &g_app, mode_r, comp_r, live, false, spec.provider, &th, mx, my, false)
 		if draw_mention {

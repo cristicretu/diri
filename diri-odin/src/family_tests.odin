@@ -501,3 +501,81 @@ fx_lit :: proc() -> int {
 	for ai in 0 ..< g_app.agent_count do if fam_key(agent_id(&g_app.agents[ai])) == g_fam.rows[2].key do return ai
 	return 0
 }
+
+// The box that goes to a line (composer_go.odin) beside the waiting line and a subagent's page.
+@(test)
+test_family_and_the_box_in_the_chat :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // swaps HOME and app-wide state: one at a time
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/family-box-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	png, has_png := os.lookup_env("DIRI_GO_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer if has_png do delete(png)
+	diri_os_wake_owner_only(true)
+	os.set_env("HOME", home)
+	defer {
+		cgo_go(&g_app, {})
+		field_clear(&g_app.composer_field)
+		thread_drafts_destroy(&g_app)
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		g_app.active_agent = -1
+		_ = cgo_frame(&g_app, nil, false, 0, 0, 0)
+		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(g_app.ui_view.entries)
+		g_app.ui_view = {}
+		g_fam, g_fam_page = {}, {}
+		ask_ui_reset(&g_fam_ask.u)
+		g_fam_ask = {}
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	if !sc_reset(t, home) do return
+	peer := ac_connect(&g_app.client)
+	defer ac_disconnect(&g_app.client, peer)
+	fx_push(peer, home, {subs = true})
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, fx_id("-1")))
+	sc_settle(20)
+
+	// Up with nothing typed is the waiting line's while there is one.
+	sc_key(.Up)
+	testing.expect(t, g_fam.open && !cgo_away(&g_app), "up opens the names")
+	sc_key(.Escape)
+	sc_settle(20)
+
+	// At a line, the arrows are the box's.
+	us := cgo_all_units(&g_app)
+	if !testing.expect(t, len(us) >= 1, "a line to go to: the finished reply's, the one at work is on a page") do return
+	cgo_go(&g_app, cgo_unit_place(&g_app, &us[len(us) - 1]))
+	sc_settle(20)
+	testing.expect(t, cgo_away(&g_app) && g_fam.line_r.w > 0, "the waiting line stays")
+	sc_shot("fam-box-away")
+	sc_key(.Up)
+	testing.expect(t, !g_fam.open && cgo_away(&g_app), "up stays in the chat")
+	ac_type("Why this one?")
+	sc_settle(3)
+
+	// A subagent's page covers the chat: the box is at its end again, the words wait at their line.
+	fam_page_open(&g_app, fx_sub_mi(), 0, {}, 13)
+	sc_settle(30)
+	testing.expect(t, fam_page_on(&g_app) && !cgo_away(&g_app), "home")
+	testing.expect_value(t, len(cgo_all_units(&g_app)), 0)
+	testing.expect_value(t, ac_composer(), "")
+	sc_shot("fam-box-page")
+	vp := g_fam_page.vp
+	press(Rect{vp.x, vp.y + vp.h * 0.5, vp.w, 20})
+	testing.expect(t, !cgo_away(&g_app), "nothing under the page can be pressed")
+	fam_page_close(&g_app)
+	sc_settle(30)
+	testing.expect(t, cgo_has_notes(), "the note is still there")
+	sc_shot("fam-box-back")
+}

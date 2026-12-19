@@ -400,7 +400,7 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 	}
 	posted_prompt := false
 	if main_too {
-		posted_prompt = .Queue != daemon_submit(d, pidx, model_spec_by_id(parent_model), prompt, req_cwd, atts, send_wants_steer(d))
+		posted_prompt = .Queue != daemon_submit(d, pidx, model_spec_by_id(parent_model), prompt, req_cwd, atts, send_wants_steer())
 		pidx = store_find_thread(&d.state, parent_id_owned)
 	}
 	result_sid := parent_id_owned

@@ -363,6 +363,16 @@ user_bubble_body :: proc(text_in: string) -> string {
 	return strings.trim_left(body, " \t\r\n")
 }
 
+UQ_PART_GAP :: f32(12)
+
+// The words under a bubble's first quotes, and what follows from the next quote on (a message written
+// in several places, composer_go.odin).
+uq_part :: proc(body: string) -> (head, rest: string) {
+	i := strings.index(body, "\n\n> ")
+	if i < 0 do return body, ""
+	return strings.trim_right(body[:i], " \t\r\n"), body[i + 2:]
+}
+
 @(private = "file")
 uq_quotes_h :: proc(qs: []string, w: f32) -> f32 {
 	h: f32 = 0
@@ -385,9 +395,15 @@ user_bubble_measure :: proc(text_in: string, max_w, size_pt, line_h: f32, style:
 	qs, body := prompt_split_quotes(text)
 	body = strings.trim_left(body, " \t\r\n")
 	total_h = uq_quotes_h(qs, max_w)
+	rest: string
+	body, rest = uq_part(body)
 	if len(body) > 0 {
 		_, bh := user_text_measure(body, max_w, size_pt, line_h)
 		total_h += UQ_GAP + bh
+	}
+	if len(rest) > 0 {
+		_, rh := user_bubble_measure(rest, max_w, size_pt, line_h, style)
+		total_h += UQ_PART_GAP + rh
 	}
 	return max_w, total_h
 }

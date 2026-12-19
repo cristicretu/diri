@@ -128,7 +128,6 @@ ask_ui_take :: proc(app: ^App_State, u: ^Ask_UI, qi: int) {
 
 // What is in the composer for the question on screen. "" when the text there is not the card's, or
 // a tool approval is up: then it is a note for that.
-@(private = "file")
 ask_ui_words :: proc(app: ^App_State, live: ^Store_Thread) -> string {
 	if !g_ask_ui.mine || !ask_ui_composer_is(app, live.id) do return ""
 	if _, a := approval_ui_pending(app); a != nil do return ""
@@ -375,6 +374,7 @@ ask_ui_tick :: proc(app: ^App_State) -> bool {
 
 // Composer submit while a question is open: the text answers the current question.
 ask_ui_intercept_submit :: proc(app: ^App_State, text: string) -> bool {
+	if cgo_sending() do return false // composer_go.odin
 	if approval_ui_intercept_submit(app, text) do return true // approvals_ui.odin
 	live, p := ask_ui_pending(app)
 	if p == nil do return false

@@ -38,7 +38,7 @@ test_goal_beam_png :: proc(t: ^testing.T) {
 		box_h := composer_desired_height(&app.composer_field, W - 80, false)
 		r := Rect{40, H - 38 - box_h, W - 80, box_h}
 		ime: [4]f32
-		_, _, _, _ = draw_ff_input_message(&dl, r, &app.composer_field, "", "Claude Opus 5.5", spec.logo_id, false, true, false, 1, &th, .Default, -1, -1, false, &ime, nil, nil, &app.voice, &app.composer_voice_hit, .Queue, 0, &app.composer_followup_hit, false)
+		_, _, _, _ = draw_ff_input_message(&dl, r, &app.composer_field, "", "Claude Opus 5.5", spec.logo_id, false, true, false, 1, &th, .Default, -1, -1, false, &ime, nil, nil, &app.voice, &app.composer_voice_hit)
 		field_clear(&app.composer_field)
 		bg := th.surfaces[0]
 		bg[3] = 1

@@ -3,8 +3,6 @@ package diri
 import "core:sync"
 import "core:testing"
 
-@(private = "file")
-g_sm_test_mu: sync.Mutex
 
 @(private = "file")
 sm_make_test_line :: proc(dl: ^Draw_List, x0, y: f32, n: int, glyph_w: f32 = 8.0, glyph_h: f32 = 14.0) {
@@ -31,7 +29,7 @@ sm_make_test_line :: proc(dl: ^Draw_List, x0, y: f32, n: int, glyph_w: f32 = 8.0
 
 @(test)
 test_stream_soft_mask_glides_and_rests_at_zero_hz :: proc(t: ^testing.T) {
-	sync.mutex_guard(&g_sm_test_mu)
+	sync.mutex_guard(&g_dterm_test_mu) // the stream mask is app-wide state, and app frames in other tests use it
 	saved_tested := g_stream_mask_tested
 	saved_off := g_stream_mask_off
 	saved_rf := g_stream_mask_reduce_fixed
@@ -95,7 +93,7 @@ test_stream_soft_mask_glides_and_rests_at_zero_hz :: proc(t: ^testing.T) {
 
 @(test)
 test_stream_soft_mask_settled_kind_1_active_kind_25_and_hidden_ahead :: proc(t: ^testing.T) {
-	sync.mutex_guard(&g_sm_test_mu)
+	sync.mutex_guard(&g_dterm_test_mu) // the stream mask is app-wide state, and app frames in other tests use it
 	saved_tested := g_stream_mask_tested
 	saved_off := g_stream_mask_off
 	saved_rf := g_stream_mask_reduce_fixed
@@ -144,7 +142,7 @@ test_stream_soft_mask_settled_kind_1_active_kind_25_and_hidden_ahead :: proc(t: 
 
 @(test)
 test_stream_soft_mask_reduce_motion_zeroes_blur :: proc(t: ^testing.T) {
-	sync.mutex_guard(&g_sm_test_mu)
+	sync.mutex_guard(&g_dterm_test_mu) // the stream mask is app-wide state, and app frames in other tests use it
 	saved_tested := g_stream_mask_tested
 	saved_off := g_stream_mask_off
 	saved_rf := g_stream_mask_reduce_fixed
@@ -181,7 +179,7 @@ test_stream_soft_mask_reduce_motion_zeroes_blur :: proc(t: ^testing.T) {
 
 @(test)
 test_stream_soft_mask_thread_switch_does_not_replay_long_message :: proc(t: ^testing.T) {
-	sync.mutex_guard(&g_sm_test_mu)
+	sync.mutex_guard(&g_dterm_test_mu) // the stream mask is app-wide state, and app frames in other tests use it
 	saved_tested := g_stream_mask_tested
 	saved_off := g_stream_mask_off
 	defer {
@@ -206,7 +204,7 @@ test_stream_soft_mask_thread_switch_does_not_replay_long_message :: proc(t: ^tes
 
 @(test)
 test_stream_soft_mask_pause_flushes_cleanly :: proc(t: ^testing.T) {
-	sync.mutex_guard(&g_sm_test_mu)
+	sync.mutex_guard(&g_dterm_test_mu) // the stream mask is app-wide state, and app frames in other tests use it
 	saved_tested := g_stream_mask_tested
 	saved_off := g_stream_mask_off
 	defer {
@@ -289,7 +287,7 @@ sm_stream_past_clip :: proc(pass_bottom: bool) -> (rises, last_unrevealed: int, 
 
 @(test)
 test_stream_soft_mask_tail_below_clip_does_not_flash :: proc(t: ^testing.T) {
-	sync.mutex_guard(&g_sm_test_mu)
+	sync.mutex_guard(&g_dterm_test_mu) // the stream mask is app-wide state, and app frames in other tests use it
 	saved_tested := g_stream_mask_tested
 	saved_off := g_stream_mask_off
 	saved_rf := g_stream_mask_reduce_fixed
@@ -318,7 +316,7 @@ test_stream_soft_mask_tail_below_clip_does_not_flash :: proc(t: ^testing.T) {
 // to the end. It still glides in on the next frame instead of popping in whole.
 @(test)
 test_stream_soft_mask_line_below_clip_for_a_frame_still_glides :: proc(t: ^testing.T) {
-	sync.mutex_guard(&g_sm_test_mu)
+	sync.mutex_guard(&g_dterm_test_mu) // the stream mask is app-wide state, and app frames in other tests use it
 	saved_tested := g_stream_mask_tested
 	saved_off := g_stream_mask_off
 	defer {

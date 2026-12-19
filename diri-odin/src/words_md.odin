@@ -77,7 +77,7 @@ Words_Block :: struct {
 	span_count:   int,
 	line_start:   int,  // Code_Fence: range inside Words_Doc.code_lines
 	line_count:   int,
-	at:           int,  // Code_Fence, Details: where it starts in the text
+	at:           int,  // Code_Fence, Visual, Table, Details: where it starts in the text
 	table_cols:   int,  // Table: column count
 	table_rows:   int,  // Table: total rows (row 0 = header)
 	cell_start:   int,  // Table: range inside Words_Doc.table_cells
@@ -90,6 +90,7 @@ WORDS_MAX_LINKS :: 128
 WORDS_MAX_COPY  :: 32
 WORDS_MAX_RUNS  :: 2048
 WORDS_MAX_SEGS  :: 256
+WORDS_MAX_WHOLE :: 64
 
 Words_Link_Hit :: struct {
 	image: Rect, // full thumbnail bounds for zoom. r is clipped to the chat viewport.
@@ -155,7 +156,18 @@ Words_Wrap_Hit :: struct {
 	key: u64, // code_wrap_key (words_code.odin)
 }
 
+// A card in a reply (code, a table, a visual) that is answered as one thing (composer_go.odin).
+Words_Whole :: struct {
+	r:          Rect, // all of it, also what is out of view
+	run0, run1: int,
+	at:         int, // where it starts in the message's text, from 1
+	code:       bool,
+	src:        string, // how it begins, on one line
+}
+
 Words_Interact :: struct {
+	wholes:      [WORDS_MAX_WHOLE]Words_Whole,
+	whole_count: int,
 	links:      [WORDS_MAX_LINKS]Words_Link_Hit,
 	link_count: int,
 	copies:     [WORDS_MAX_COPY]Words_Copy_Hit,
@@ -174,6 +186,7 @@ Words_Interact :: struct {
 
 words_interact_reset :: proc(wi: ^Words_Interact, scroll_off: f32, clip_vp: Rect) {
 	wi.link_count = 0
+	wi.whole_count = 0
 	wi.copy_count = 0
 	wi.wrap_count = 0
 	wi.run_count = 0
@@ -209,6 +222,13 @@ words_record_copy :: proc(wi: ^Words_Interact, r: Rect, txt: string, key: u64) {
 	if vis.w <= 0 || vis.h <= 0 do return
 	wi.copies[wi.copy_count] = Words_Copy_Hit{r = vis, text = words_arena_intern(wi, txt), key = key, y_doc = r.y + wi.scroll_off}
 	wi.copy_count += 1
+}
+
+// Everything recorded since run `run0` belongs to the card at `r`. Drawn only: a card out of view has none.
+words_record_whole :: proc(wi: ^Words_Interact, r: Rect, run0, at: int, code: bool, src: string) {
+	if wi == nil || wi.whole_count >= WORDS_MAX_WHOLE do return
+	wi.wholes[wi.whole_count] = {r, run0, wi.run_count, at + 1, code, words_arena_intern(wi, src)}
+	wi.whole_count += 1
 }
 
 words_record_wrap :: proc(wi: ^Words_Interact, r: Rect, key: u64) {
@@ -1543,6 +1563,7 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 						fence_open = !closed,
 						line_start = l0,
 						line_count = len(doc.code_lines) - l0,
+						at         = int(uintptr(raw_data(trimmed)) - uintptr(raw_data(src))),
 					})
 				} else if is_mermaid_fence {
 					append(&doc.blocks, Words_Block{
@@ -1765,6 +1786,7 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 					table_rows  = rows,
 					cell_start  = c0,
 					align_start = a0,
+					at          = int(uintptr(raw_data(trimmed)) - uintptr(raw_data(src))),
 				})
 				continue
 			}
@@ -2432,13 +2454,18 @@ words_layout_or_draw_whole :: proc(
 			wkey := code_wrap_key(at + blk.at)
 			cb_h := 34.0 + 18.0 + f32(max(1, code_block_rows(wkey, clines, cpt, w))) * clh
 			if dl != nil && (!blk_cull || (y + cb_h >= dl.clip.y - 4.0 && y <= dl.clip.y + dl.clip.h + 4.0)) {
+				run0 := wi != nil ? wi.run_count : 0
 				draw_words_code_block(dl, Rect{x, y, w, cb_h}, blk.lang, clines, blk.fence_open, copied, copy_lbl, copied_lbl, th, mx, my, blocked, cpt, wi, sel, bi, wkey)
+				if wi != nil do words_record_whole(wi, Rect{x, y, w, cb_h}, run0, at + blk.at, true, cgo_begins(clines))
 			}
 			y += cb_h + 12.0
 
 		case .Visual:
 			clines := doc.code_lines[blk.line_start:blk.line_start + blk.line_count]
-			y += visual_layout_or_draw(dl, clines, blk.fence_open, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, wide, first && bi == 0)
+			run0 := wi != nil ? wi.run_count : 0
+			vh := visual_layout_or_draw(dl, clines, blk.fence_open, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, wide, first && bi == 0)
+			if dl != nil && wi != nil && wi.run_count > run0 do words_record_whole(wi, Rect{x, y, w, vh - 12.0}, run0, at + blk.at, false, "")
+			y += vh
 
 		case .Mermaid:
 			clines := doc.code_lines[blk.line_start:blk.line_start + blk.line_count]
@@ -2631,6 +2658,7 @@ words_layout_or_draw_whole :: proc(
 				}
 			}
 			h := words_layout_or_draw_spans(dl, spans, lx, y, lw, sm.body_pt, 21.0, .Regular, th.text, th, wi, sel, bw_out, false, 0, rtl, rtl, li_align)
+			if len(spans) == 0 do h = 21.0 // its number is there, its words are still coming
 			if bw_out != nil do uw += li_gutter
 			next_is_list := (bi + 1 < len(doc.blocks) && doc.blocks[bi + 1].kind == .List_Item)
 			y += h + (next_is_list ? 4.0 : 10.0)
@@ -2770,6 +2798,8 @@ words_layout_or_draw_whole :: proc(
 			// 3. Draw rounded table surface, header tint, crisp grid hairlines, and rich inline spans!
 			if dl != nil {
 				tr := Rect{tbl_x, y, vis_w, tbl_h}
+				run0 := wi != nil ? wi.run_count : 0
+				defer if wi != nil && wi.run_count > run0 do words_record_whole(wi, tr, run0, at + blk.at, false, cgo_begins(doc.table_cells[blk.cell_start:min(len(doc.table_cells), blk.cell_start + rows * cols)]))
 				draw_surface(dl, tr, 2, 10.0, th, 0)
 				old := clip_push(dl, tr)
 				// Links and selectable text scrolled out of the table can't be hit.

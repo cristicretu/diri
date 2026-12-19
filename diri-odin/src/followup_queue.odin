@@ -1,6 +1,6 @@
 package diri
 
-// Follow-ups waiting behind a running agent: the queue in the daemon, its list above the composer.
+// Follow-ups waiting behind a running agent: the queue in the daemon. queue_chat.odin draws it.
 //
 //   Waiting   sent while the agent is in a turn. Goes when every message before it has gone.
 //   Next      Steer was asked for and there is no way into the turn right now. Ahead of every
@@ -10,13 +10,12 @@ package diri
 //             first one shows Send now. Sending anything starts it again; the rest follow after that turn.
 //
 //   Waiting --Steer--> sent into the turn | Next          (daemon_queue_steer)
-//   any     --Edit---> composer, and back to its place    (queue_edit_*)
+//   any     --Edit---> the same message with other words  (daemon_edit_queued; in a split queue_edit_*)
 //   Next    --Stop---> Waiting, and the queue is Held     (daemon_queue_on_stop)
 //
 // Whether a message can go at all is send_choose's call (live_turns.odin).
 
 import "core:fmt"
-import "core:hash"
 import "core:strings"
 
 // ── Daemon ───────────────────────────────────────────────────────────────────
@@ -115,7 +114,33 @@ daemon_reorder_queued :: proc(d: ^Daemon, tidx: int, queue_id: string, delta: in
 	return true
 }
 
-// Sends one queued message. False = it stays in the tray: the agent is in a turn, or ending that turn
+// Other words for a waiting message. It keeps its place.
+queued_message_set :: proc(q: ^Queued_Message, prompt: string, attachments: []string) {
+	text := strings.clone(prompt)
+	atts := make([dynamic]string, 0, len(attachments))
+	for a in attachments do if len(a) > 0 do append(&atts, strings.clone(a))
+	delete(q.prompt)
+	for a in q.attachments do delete(a)
+	delete(q.attachments)
+	q.prompt, q.attachments = text, atts
+}
+
+daemon_edit_queued :: proc(d: ^Daemon, tidx: int, queue_id, prompt: string, attachments: []string) -> bool {
+	if tidx < 0 || tidx >= len(d.state.threads) || (len(prompt) == 0 && len(attachments) == 0) do return false
+	th := &d.state.threads[tidx]
+	for &q in th.queued do if q.id == queue_id {
+		journal_daemon_unqueued(d, th.id, &q) // thread_journal.odin
+		queued_message_set(&q, prompt, attachments)
+		journal_daemon_queued(d, th, &q)
+		th.updated_at = diri_now_unix()
+		daemon_save_state(d)
+		daemon_broadcast_state(d)
+		return true
+	}
+	return false
+}
+
+// Sends one queued message. False = it keeps waiting: the agent is in a turn, or ending that turn
 // would end its subagents (send_choose, live_turns.odin). `live_only`: not if it means a new process.
 daemon_pop_and_launch_queued :: proc(d: ^Daemon, tidx: int, qidx: int, is_steer: bool, live_only := false) -> bool {
 	if tidx < 0 || tidx >= len(d.state.threads) do return false
@@ -236,276 +261,4 @@ queue_edit_take :: proc(tid: string) -> string {
 	before := strings.clone(g_queue_edit.before, context.temp_allocator)
 	queue_edit_clear()
 	return before
-}
-
-// ── The list above the composer ──────────────────────────────────────────────
-//
-// What you wrote and the agent has not read yet, joined to the box you wrote it in. No heading: at
-// rest it is only the messages. The row under the pointer offers what can be done with it; a click on
-// its text edits it. The newest is in view, older ones are a scroll away.
-
-QUEUE_ROWS  :: 5
-QUEUE_ROW_H :: f32(28.0)
-QUEUE_PAD   :: f32(5.0)
-QUEUE_INSET :: f32(14.0) // narrower than the box, so it reads as tucked behind it
-QUEUE_PT    :: f32(13.0)
-QUEUE_CAP   :: f32(12.0)
-
-Composer_Queue_Row_Hit :: struct {
-	queue_idx:   int,
-	row_r:       Rect,
-	steer_r:     Rect, // "Send now" / "Send first"
-	move_up_r:   Rect,
-	move_down_r: Rect,
-	remove_r:    Rect,
-}
-
-Composer_Followup_Hit :: struct {
-	tray_r:    Rect,
-	rows:      [QUEUE_ROWS + 1]Composer_Queue_Row_Hit, // one more while scrolled between two
-	row_count: int,
-}
-
-@(private = "file")
-Queue_Slide :: struct {
-	key: u64,
-	y:   f32, // where the row belongs, up from the composer
-	sp:  Spring, // how far it still is from there
-}
-
-@(private = "file", thread_local) // tests draw on several threads
-g_queue_list: struct {
-	tid:    [64]u8,
-	tid_n:  int,
-	n:      int,
-	held:   bool,
-	rows:   int, // what fits
-	up:     f32, // scrolled up from the newest
-	slides: [24]Queue_Slide,
-	slid_n: int,
-	clock:  f64,
-}
-
-// Each frame, before anything asks for the height. `space`: from the chat's top to the composer.
-queue_tray_sync :: proc(app: ^App_State, th: ^Store_Thread, space: f32) {
-	q := &g_queue_list
-	tid := th != nil ? th.id : ""
-	if string(q.tid[:q.tid_n]) != tid[:min(len(tid), len(q.tid))] {
-		q^ = {}
-		q.tid_n = copy(q.tid[:], tid)
-	}
-	n := th != nil ? len(th.queued) : 0
-	q.held = th != nil && th.queue_held
-	q.rows = clamp(int(space * 0.4 / QUEUE_ROW_H), 2, QUEUE_ROWS)
-	if n > q.n { // just written: show it, and at once, it came from the keyboard
-		q.up = 0
-		q.slid_n = 0
-	}
-	q.n = n
-	q.up = clamp(q.up, 0, f32(max(0, n - q.rows)) * QUEUE_ROW_H)
-	// Emptied the box: what is typed next is a new message.
-	if len(tid) > 0 && g_queue_edit.tid == tid && app.composer_field.len == 0 && app.composer_field.marked_len == 0 && len(app.composer_attachments) == 0 && g_paste_chips.n == 0 {
-		queue_edit_clear()
-	}
-}
-
-queue_tray_wheel :: proc(app: ^App_State, x, y, dy: f32) -> bool {
-	q := &g_queue_list
-	r := app.composer_followup_hit.tray_r
-	if q.n <= queue_rows_shown(q.n) || r.w <= 0 || !rect_contains(r, x, y) do return false
-	q.up = clamp(q.up + dy, 0, f32(q.n - queue_rows_shown(q.n)) * QUEUE_ROW_H)
-	return true
-}
-
-@(private = "file")
-queue_rows_shown :: proc(n: int) -> int {
-	return min(n, g_queue_list.rows > 0 ? g_queue_list.rows : QUEUE_ROWS)
-}
-
-composer_queue_tray_height :: proc(queued_count: int) -> f32 {
-	if queued_count <= 0 do return 0.0
-	return QUEUE_PAD * 2 + f32(queue_rows_shown(queued_count)) * QUEUE_ROW_H
-}
-
-// What row `i` offers. Nothing when it already goes as early as it can.
-@(private = "file")
-queue_row_action :: proc(q: ^Queued_Message, i: int, comp: Composer_Send) -> (label: Str_Id, ok: bool) {
-	if !comp.busy do return .Queue_Send_Now, true
-	if q.steer do return {}, false
-	if !comp.no_steer do return .Queue_Send_Now, true
-	return .Queue_Send_First, i > 0
-}
-
-@(thread_local)
-g_queue_motion: bool // tests draw rows at rest unless they ask for the slide
-
-// Rows glide to a new place (one was sent, removed or put first), so the eye can follow which.
-@(private = "file")
-queue_slide :: proc(old: []Queue_Slide, id: string, y, dt: f32, still: bool) -> (s: Queue_Slide, moving: bool) {
-	s = Queue_Slide{key = hash.fnv64a(transmute([]u8)id), y = y}
-	if still do return
-	for o in old do if o.key == s.key {
-		s.sp = o.sp
-		s.sp.value += o.y - y
-		moving = spring_step(&s.sp, dt, 0.18, eps = SPRING_EPS_PX)
-		return
-	}
-	return
-}
-
-draw_composer_queue_tray :: proc(
-	dl: ^Draw_List,
-	comp_r: Rect,
-	queued: []Queued_Message,
-	comp: Composer_Send,
-	th: ^Theme,
-	mx, my: f32,
-	blocked: bool,
-	out_hit: ^Composer_Followup_Hit,
-) -> (anim: bool) {
-	if out_hit != nil {
-		out_hit.tray_r = {}
-		out_hit.row_count = 0
-	}
-	n := len(queued)
-	if n == 0 do return
-	st := &g_queue_list
-	loc := g_app.locale
-	dt := f32(clamp(g_app.elapsed_sec - st.clock, 0, 0.05))
-	st.clock = g_app.elapsed_sec
-	still := diri_os_reduce_motion()
-	when ODIN_TEST do still = !g_queue_motion
-
-	h := composer_queue_tray_height(n)
-	tray_glass := glass_enabled() && !glass_workspace_covered()
-	tray_gap: f32 = tray_glass ? 8.0 : 0.0
-	tray_inset: f32 = tray_glass ? 4.0 : QUEUE_INSET
-	tray_r := Rect{comp_r.x + tray_inset, comp_r.y - h - tray_gap, max(120.0, comp_r.w - tray_inset * 2), h}
-	if out_hit != nil do out_hit.tray_r = tray_r
-
-	qt_tok: Glass_Token
-	clip0 := dl.clip
-	fill := composer_box_fill(th, true)
-	if tray_glass {
-		tray_rad := min(18.0, h * 0.5)
-		qt_tok = glass_surface_begin(dl, GLASS_ID_QUEUE_TRAY, tray_r, tray_rad, interactive = true, merge_group = 1)
-		clip0 = clip_push(dl, tray_r)
-	} else {
-		// Its lower end runs under the composer, which is drawn after it.
-		under := Rect{tray_r.x, tray_r.y, tray_r.w, h + 18.0}
-		clip0 = clip_push(dl, Rect{under.x, under.y, under.w, h + 1.0})
-		draw_rect(dl, under, fill, 14.0, th.border, 1.0)
-	}
-	defer {
-		dl.clip = clip0
-		if tray_glass do glass_surface_end(dl, qt_tok)
-	}
-
-	list := Rect{tray_r.x, tray_r.y + QUEUE_PAD, tray_r.w, h - QUEUE_PAD * 2}
-	text_x := tray_r.x + 14.0
-
-	content_h := f32(n) * QUEUE_ROW_H
-	max_up := content_h - list.h
-	up := clamp(st.up, 0, max_up)
-	clip1 := clip_push(dl, list)
-	defer dl.clip = clip1
-	fade0 := dl.fade
-	defer dl.fade = fade0
-	if max_up > 0.5 {
-		top, bot := scroll_fade_strengths(max_up - up, content_h, list.h, QUEUE_ROW_H)
-		dl.fade = Scroll_Fade{list.y, list.y + list.h, QUEUE_ROW_H, f32(u32(top * 255 + 0.5) * 256 + u32(bot * 255 + 0.5))}
-	}
-
-	old := st.slides
-	old_n := st.slid_n
-	st.slid_n = 0
-	for i in 0 ..< min(n, len(st.slides)) {
-		moving: bool
-		st.slides[i], moving = queue_slide(old[:old_n], queued[i].id, -f32(n - i) * QUEUE_ROW_H, dt, still)
-		st.slid_n += 1
-		anim |= moving
-	}
-	over := !blocked && rect_contains(list, mx, my)
-	// The one put first passes over the others, on a plate of its own, so it is drawn last.
-	for pass in 0 ..< 2 do for i in 0 ..< n {
-		q := &queued[i]
-		rel := f32(n - i) * QUEUE_ROW_H
-		shift := i < st.slid_n ? st.slides[i].sp.value : 0
-		moving := shift != 0
-		if (shift > 0) != (pass == 1) do continue
-		rel -= shift
-		row_r := Rect{text_x - 9.0, list.y + list.h - rel + up, tray_r.x + tray_r.w - 5.0 - (text_x - 9.0), QUEUE_ROW_H}
-		if row_r.y + row_r.h <= list.y || row_r.y >= list.y + list.h do continue
-		hov := over && !moving && rect_contains(row_r, mx, my)
-		if shift > 0 do draw_rect(dl, row_r, fill, 8.0)
-		if hov || shift > 0 do draw_rect(dl, row_r, th.hover_fill, 8.0)
-
-		right := row_r.x + row_r.w - 4.0
-		rem_r, up_r, down_r, up_hit, down_hit, act_r: Rect
-		icons_left := right
-		if hov {
-			rem_r = Rect{right - 22.0, row_r.y + 3.0, 22.0, 22.0}
-			xhov := rect_contains(rem_r, mx, my)
-			if xhov do draw_rect(dl, rem_r, th.active_fill, 6.0)
-			draw_ui_icon(dl, .X_Close, rem_r.x + 11.0, rem_r.y + 11.0, 11.0, xhov ? th.text : th.text_muted)
-			icons_left = rem_r.x
-
-			if n >= 2 {
-				can_down := i + 1 < n
-				down_r = Rect{rem_r.x - 24.0, row_r.y + 3.0, 22.0, 22.0}
-				dhov := can_down && rect_contains(down_r, mx, my)
-				if dhov do draw_rect(dl, down_r, th.active_fill, 6.0)
-				dcol := dhov ? th.text : th.text_muted
-				if !can_down do dcol[3] *= 0.30
-				draw_ui_icon(dl, .Chevron_Down, down_r.x + 11.0, down_r.y + 11.0, 11.5, dcol)
-				if can_down {
-					down_hit = down_r
-					tip_hov(dhov, down_r, tr(loc, .Queue_Move_Down))
-				}
-
-				can_up := i > 0
-				up_r = Rect{down_r.x - 22.0, row_r.y + 3.0, 22.0, 22.0}
-				uhov := can_up && rect_contains(up_r, mx, my)
-				if uhov do draw_rect(dl, up_r, th.active_fill, 6.0)
-				ucol := uhov ? th.text : th.text_muted
-				if !can_up do ucol[3] *= 0.30
-				draw_ui_icon(dl, .Chevron_Up, up_r.x + 11.0, up_r.y + 11.0, 11.5, ucol)
-				if can_up {
-					up_hit = up_r
-					tip_hov(uhov, up_r, tr(loc, .Queue_Move_Up))
-				}
-
-				icons_left = up_r.x
-			}
-		}
-		// Stopped: the one thing left to decide is in sight without pointing at anything.
-		if act, ok := queue_row_action(q, i, comp); ok && (hov || (st.held && i == 0)) {
-			s := tr(loc, act)
-			w := measure_text(s, QUEUE_CAP) + 16.0
-			act_right := hov ? icons_left - 4.0 : right - 26.0
-			act_r = Rect{act_right - w, row_r.y + 3.0, w, 22.0}
-			if hov && rect_contains(act_r, mx, my) do draw_rect(dl, act_r, th.active_fill, 6.0)
-			draw_text_centered_y(dl, s, act_r.x + 8.0, act_r, QUEUE_CAP, th.text)
-		}
-
-		pv := q.prompt
-		if nl := strings.index_byte(pv, '\n'); nl >= 0 do pv = strings.trim_space(pv[:nl])
-		if len(q.attachments) > 0 do pv = fmt.tprintf("%s  +%d", pv, len(q.attachments))
-		end := act_r.w > 0 ? act_r.x : (hov ? icons_left : row_r.x + row_r.w)
-		draw_text_ellipsized(dl, pv, text_x, row_r, max(20.0, end - 8.0 - text_x), QUEUE_PT, hov ? th.text : th.text_secondary)
-
-		// A row on the move takes no click: a double click would act on the one that slid in.
-		if out_hit != nil && !moving && out_hit.row_count < len(out_hit.rows) {
-			out_hit.rows[out_hit.row_count] = {
-				queue_idx   = i,
-				row_r       = rect_intersect(row_r, list),
-				steer_r     = act_r,
-				move_up_r   = up_hit,
-				move_down_r = down_hit,
-				remove_r    = rem_r,
-			}
-			out_hit.row_count += 1
-		}
-	}
-	return
 }

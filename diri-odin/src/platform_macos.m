@@ -3216,6 +3216,9 @@ static void perform_titlebar_double_click(NSWindow *win) {
 // The key of the shortcut held now: only its release is sent (DIRI_EV_KEY_UP), so typing costs nothing.
 static int g_shortcut_keycode = -1;
 static uint32_t g_prev_mod_flags = 0;
+static bool g_watch_shift = false;
+// Shift sends no key of its own: while watched, it arrives as a mouse move with the new modifiers.
+void diri_os_watch_shift(bool on) { g_watch_shift = on; }
 
 static int32_t key_phase_of(NSEvent *e) {
     if (!e || e.type != NSEventTypeKeyDown) return 0;
@@ -7187,7 +7190,14 @@ void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn f
             uint32_t mods = translate_mods(e.modifierFlags);
             bool ctrl_released = (g_prev_mod_flags & 2) != 0 && (mods & 2) == 0;
             bool cmd_released = (g_prev_mod_flags & 8) != 0 && (mods & 8) == 0 && g_shortcut_keycode >= 0;
+            bool shift_changed = g_watch_shift && ((g_prev_mod_flags ^ mods) & 1) != 0;
             g_prev_mod_flags = mods;
+            if (shift_changed && v && v.window == e.window) {
+                NSPoint p = [v localPt:e];
+                DiriEvent ev = { .kind = DIRI_EV_MOUSE_MOVE, .x = (float)p.x, .y = (float)p.y, .mods = mods, .timestamp_s = e.timestamp };
+                [v pushEvent:ev];
+                [v renderNow:now_ms()];
+            }
             if ((ctrl_released || cmd_released) && v && (!e.window || e.window == v.window)) {
                 if (cmd_released) g_shortcut_keycode = -1;
                 DiriEvent ev = { .kind = DIRI_EV_KEY_UP, .key = DIRI_KEY_UNKNOWN, .mods = mods, .phase = DIRI_KEY_PHASE_MOD_RELEASE, .timestamp_s = e.timestamp };

@@ -1061,6 +1061,7 @@ draw_message_scroller_overlay :: proc(
 	}
 
 	show_jump := (max_off > MSG_FOLLOW_THRESHOLD) && !ms.at_live_edge
+	if ms == &g_app.msg_scroller && cgo_over(ms.jump_btn_r) do show_jump = false // composer_go.odin: the box is there
 	ms.jump_vis_sp.target = show_jump ? 1.0 : 0.0
 	anim |= spring_step(&ms.jump_vis_sp, dt, 0.14)
 

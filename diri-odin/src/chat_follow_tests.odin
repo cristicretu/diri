@@ -398,7 +398,19 @@ cf_expect_still :: proc(t: ^testing.T, label: string) {
 		for y in ([?]f32{70, 150, 260, 380, 500, g_app.words_wi.clip_vp.y + g_app.words_wi.clip_vp.h - 6}) {
 			if user_fold_hovered(x, y) do continue // "Show more" is meant to change the height (user_fold.odin)
 			off, h := g_app.chat_scroll.offset, g_app.chat_scroll.content_h
+			follow := chat_following(&g_app.chat_follow)
 			lo, hi := cf_click(x, y, 8)
+			if cgo_away(&g_app) { // on a reply's words: the box came to them (composer_go.odin). Put back, the chat is as it was.
+				cgo_go(&g_app, {})
+				cf_settle(5)
+				testing.expectf(t, abs(g_app.chat_scroll.content_h - h) < 0.01, "%s: opened at %.0f,%.0f and closed, the height is %.1f, was %.1f", label, x, y, g_app.chat_scroll.content_h, h)
+				testing.expectf(t, chat_following(&g_app.chat_follow) == follow, "%s: opened at %.0f,%.0f and closed, following: %v", label, x, y, !follow)
+				if !follow do testing.expectf(t, abs(g_app.chat_scroll.offset - off) < 120, "%s: opened at %.0f,%.0f and closed, the chat went %.1f -> %.1f", label, x, y, off, g_app.chat_scroll.offset)
+				else do testing.expectf(t, cf_at_bottom(), "%s: opened at %.0f,%.0f and closed, it is at its end", label, x, y)
+				g_app.chat_scroll.offset = off
+				cf_settle(2)
+				continue
+			}
 			testing.expectf(t, hi - lo < 0.01, "%s: a click at %.0f,%.0f drew the chat between %.1f and %.1f", label, x, y, lo, hi)
 			testing.expectf(t, abs(g_app.chat_scroll.offset - off) < 0.01, "%s: a click at %.0f,%.0f moved the chat %.1f -> %.1f", label, x, y, off, g_app.chat_scroll.offset)
 			testing.expectf(t, abs(g_app.chat_scroll.content_h - h) < 0.01, "%s: a click at %.0f,%.0f changed the height %.1f -> %.1f", label, x, y, h, g_app.chat_scroll.content_h)
