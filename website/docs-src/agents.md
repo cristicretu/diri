@@ -19,7 +19,7 @@ The model list comes from the version you have installed, so updating the agent 
 
 ## Other agents you can chat with
 
-Once one of these is installed, it appears under the <kbd>⋯</kbd> at the end of the model picker. Diri shows up to eight at a time.
+Once one of these is installed, its logo appears beside the model's name when you open the model picker. To hide one, turn it off in **Settings › Agents**.
 
 | Agent | Command | Install |
 | --- | --- | --- |

@@ -63,7 +63,7 @@ function agentMarkdown(agent, agents) {
 
   const startChat = `### In a chat
 
-Press <kbd>⌘</kbd><kbd>N</kbd>, pick a project, and choose **${agent.chatName}** in the model picker${agent.chat === 'other' ? ', under the **⋯** at the end of the list' : ''}. ${agent.chat === 'other' ? `It appears there once \`${agent.chatCommand || agent.command}\` is installed. ` : ''}Type what you want done and press <kbd>↩</kbd>. Choose **New worktree** first if it should work on its own copy of the project.`;
+Press <kbd>⌘</kbd><kbd>N</kbd>, pick a project, and choose **${agent.chatName}** in the model picker${agent.chat === 'other' ? ', where its logo stands beside the model’s name' : ''}. ${agent.chat === 'other' ? `It appears there once \`${agent.chatCommand || agent.command}\` is installed. ` : ''}Type what you want done and press <kbd>↩</kbd>. Choose **New worktree** first if it should work on its own copy of the project.`;
   const button = agent.startName || agent.name;
   const startTerminal = `### In a terminal
 
