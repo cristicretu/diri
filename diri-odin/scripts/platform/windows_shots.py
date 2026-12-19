@@ -127,8 +127,11 @@ for theme in ("dark", "light"): # the model's name and the permission in the com
     x, y, a, b = seen_rect(win)
     move(x + 443, y + b - 31); click(); shot(n)
     for key in ("up", "up", "right", "right", "right", "right", "right"): press(key, 0.1)
-    time.sleep(0.5); shot(n + "-sonnet"); press("enter"); shot(n + "-taken")
-    check("the picker takes a model", "claude-sonnet-5-5" in read(os.path.join(home, ".diri-odin", "state.json")))
+    time.sleep(0.5); shot(n + "-sonnet"); press("enter", 0); began = time.time()
+    took = lambda: "claude-sonnet-5-5" in read(os.path.join(home, ".diri-odin", "state.json"))
+    while not took() and time.time() - began < 10: time.sleep(0.1) # a CI machine can fall seconds behind the keys
+    print("the model was saved after %.1f s" % (time.time() - began), flush=True); time.sleep(1); shot(n + "-taken")
+    check("the picker takes a model", took())
     move(x + 563, y + b - 31); click(); shot("windows-permissions-" + theme); press("esc", 0.5)
     u.SetWindowPos(w.HWND(win), None, 40, 20, 774, 740, 0); time.sleep(1)
     x, y, a, b = seen_rect(win); move(x + 335, y + b - 31); click(); shot(n + "-narrow"); stop()
