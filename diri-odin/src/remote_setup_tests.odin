@@ -198,9 +198,37 @@ test_setup_page_and_wake_button :: proc(t: ^testing.T) {
 	remote_setup_found("tower", {0, 0x1b, 0x2c, 0x3d, 0x4e, 0x60}, true)
 	testing.expect_value(t, g_remote.hosts[0].mac, "00:1b:2c:3d:4e:60")
 
-	// Connected, agents found.
+	// Connected, and nothing there to work with: the page and the row offer to install it.
 	cn.state = .Online
 	cn.host_os, cn.host_arch = "windows", "x86_64"
+	defer clear(&g_rinstalls)
+	cn.stats = {have = true, rtt_ms = 9, h = rp.Host_Stats{cores = 16, mem_total = 32 << 30, mem_avail = 20 << 30, disk_free = 400 << 30, disk_total = 931 << 30, uptime_s = 7200, agents_ready = true}}
+	g_rsetup.focus = nil
+	settle(&f)
+	shot(&f, png, "11-install-offer")
+	testing.expect(t, g_rsetup.agent_r[.Claude].w > 0 && g_rsetup.agent_r[.Codex].w > 0)
+	append(&g_rinstalls, Remote_Install{host = "tower", agent = .Claude}) // as remote_install_start leaves it
+	settle(&f)
+	shot(&f, png, "12-installing")
+	testing.expect(t, g_rsetup.agent_r[.Claude].w == 0 && g_rsetup.agent_r[.Codex].w > 0)
+	frame(&f, Event{kind = .Key_Down, key = .Escape})
+	settle(&f)
+	testing.expect(t, g_rset.install_r[0].w == 0)
+	shot(&f, png, "13-row-installing")
+	g_rinstalls[0].failed = true
+	g_rinstalls[0].err = "The remote name could not be resolved: 'claude.ai'"
+	settle(&f)
+	testing.expect(t, g_rset.install_r[0].w > 0) // to try again
+	note, failed := remote_install_note(.EN, "tower", cn.stats)
+	testing.expect(t, failed && strings.contains(note, "Claude Code") && strings.contains(note, "could not be resolved"))
+	shot(&f, png, "14-row-failed")
+	clear(&g_rinstalls)
+	settle(&f)
+	shot(&f, png, "15-row-offer")
+	click(&f, g_rset.more_r[0])
+	click(&f, g_rset.setup_r)
+
+	// Agents found.
 	cn.stats = {have = true, rtt_ms = 9, h = rp.Host_Stats{cores = 16, mem_total = 32 << 30, mem_avail = 20 << 30, disk_free = 400 << 30, disk_total = 931 << 30, uptime_s = 7200, agents = "claude 2.1.332\ncodex 0.154.0", agents_ready = true}}
 	g_rsetup.focus = nil
 	shot(&f, png, "04-done")

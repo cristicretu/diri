@@ -25,6 +25,7 @@ Remote_Settings_State :: struct {
 	count:     int,
 	row_r:     [REMOTE_SET_MAX]Rect,
 	connect_r: [REMOTE_SET_MAX]Rect,
+	install_r: [REMOTE_SET_MAX]Rect, // Install Claude Code, on a host with no agent
 	more_r:    [REMOTE_SET_MAX]Rect,
 	acc_r:     [REMOTE_SET_MAX]Rect, // clickable Accounts fact value on each host row
 	add_r:     Rect,
@@ -123,6 +124,11 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 		facts := remote_settings_facts(app, cn, st, stats, h.name)
 		row_h := 10 + HEAD_H + LINE_H + f32(len(facts)) * LINE_H + ACC_H + 6 + 8
 		help := remote_wake_missed_help(loc, i, st)
+		help_c := th.text_secondary
+		if note, failed := remote_install_note(loc, h.name, stats); len(note) > 0 {
+			help = note
+			if failed do help_c = sbg_failed_color(th)
+		}
 		help_h: f32 = 0
 		if len(help) > 0 {
 			_, help_h = measure_text_wrapped(help, pw - 38 - 12, 12.0, 17)
@@ -134,6 +140,7 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 		g_rset.row_r[i] = rr
 		g_rset.more_r[i] = more_r
 		g_rset.connect_r[i] = {}
+		g_rset.install_r[i] = {}
 		g_rset.acc_r[i] = {}
 		menu_here := (g_rset.menu_open && g_rset.menu_host == i) || (g_rset.acc_open && g_rset.acc_host == i)
 		hov := live && rect_contains(rr, mx, my)
@@ -158,7 +165,7 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 		// Why it is not connected (ssh's own words) is one hover away.
 		if st != .Online do tip_hov(live && rect_contains(Rect{tx, sr.y, sw, sr.h}, mx, my), Rect{tx, sr.y, sw, sr.h}, remote_host_tip(app, h.name), "", 500 + i)
 
-		if len(help) > 0 do draw_text_wrapped(dl, help, tx, sr.y + LINE_H, pw - 38 - 12, 12.0, 17, th.text_secondary)
+		if len(help) > 0 do draw_text_wrapped(dl, help, tx, sr.y + LINE_H, pw - 38 - 12, 12.0, 17, help_c)
 		fy := sr.y + LINE_H + 4 + help_h
 		vx := tx + label_w + 16
 		for f in facts {
@@ -192,6 +199,15 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 			cr := Rect{more_r.x - 6 - cw, more_r.y, cw, 24}
 			g_rset.connect_r[i] = cr
 			draw_ff_button(dl, cr, cl, .Ghost, th, .Compact, live && rect_contains(cr, mx, my), false, false)
+		} else if st == .Online && stats.have && stats.h.agents_ready && len(strings.trim_space(stats.h.agents)) == 0 {
+			// Nothing to work with there yet. The setup page offers the others.
+			if j := remote_install_find(h.name, .Claude); j == nil || j.failed {
+				il := fmt.tprintf(rstr(loc, .Install), REMOTE_INSTALLERS[.Claude].name)
+				iw := measure_text(il, 12.0, .Regular) + 20
+				ir := Rect{more_r.x - 6 - iw, more_r.y, iw, 24}
+				g_rset.install_r[i] = ir
+				draw_ff_button(dl, ir, il, .Ghost, th, .Compact, live && rect_contains(ir, mx, my), false, false)
+			}
 		}
 		if hov || menu_here {
 			mh := live && rect_contains(more_r, mx, my)
@@ -440,6 +456,10 @@ remote_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		if g_rset.connect_r[i].w > 0 && rect_contains(g_rset.connect_r[i], x, y) {
 			if remote_host_wake(i) do return true // remote_wake.odin
 			if cn := g_remote.conns[i]; cn != nil do remote_conn_kick(cn) // retry now, not after back-off
+			return true
+		}
+		if g_rset.install_r[i].w > 0 && rect_contains(g_rset.install_r[i], x, y) {
+			remote_install_start(g_remote.hosts[i].name, .Claude)
 			return true
 		}
 		if rect_contains(g_rset.more_r[i], x, y) {

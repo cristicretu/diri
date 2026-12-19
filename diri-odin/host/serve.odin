@@ -502,7 +502,7 @@ serve_main :: proc() -> int {
 					case .Data, .Resize, .Detach, .Kill:
 						serve_route(&s, t, payload)
 					case .Stats_Req:
-						serve_stats(&s)
+						serve_stats(&s, rp.get_u8(&r) != 0)
 					case .Sync_Auth:
 						serve_sync_auth(&s, payload)
 					case .Repo_Find:

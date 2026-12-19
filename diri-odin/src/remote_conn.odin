@@ -164,6 +164,7 @@ Remote_Conn :: struct {
 	// Waking the host (remote_wake.odin)
 	wake_until:  i64,         // atomic, tick ns: being woken until then (0 = not)
 	wake_missed: bool,        // atomic: the last wake ran out without the host answering
+	look_again:  bool,        // atomic: the next Stats_Req asks for a new look at the host's agents (remote_install.odin)
 	wake_target: Wake_Target, // under mu
 	wake_sent:   time.Tick,   // under mu: when the packet last went out
 	stat_wake_sends: int,     // tests
@@ -936,7 +937,8 @@ take_cmds :: proc(cn: ^Remote_Conn, online: bool) {
 		case .Stats:
 			delete(cmd.sid)
 			if online && cn.host_minor >= 2 {
-				append(&cn.out, 1, 0, 0, 0, u8(rp.Msg.Stats_Req))
+				if sync.atomic_exchange(&cn.look_again, false) do append(&cn.out, 2, 0, 0, 0, u8(rp.Msg.Stats_Req), 1)
+				else do append(&cn.out, 1, 0, 0, 0, u8(rp.Msg.Stats_Req))
 				cn.stats_sent = time.tick_now()
 			}
 		case .Repo_Find:

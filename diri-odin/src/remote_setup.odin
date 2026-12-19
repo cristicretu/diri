@@ -28,7 +28,9 @@ Remote_Setup_Str :: enum u8 {
 	Key_How,
 	Ready,
 	Agents,
-	Agents_How,
+	Install,        // %s = Claude Code or Codex
+	Installing,
+	Install_Failed, // %s: %s = why
 	Wake,
 	Wake_Missed,
 	Missed_Home,    // no home address is set
@@ -73,7 +75,9 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Key_How     = "Add your public key on that computer, to .ssh\\authorized_keys in your user folder. If you are an administrator there, Windows reads C:\\ProgramData\\ssh\\administrators_authorized_keys instead.",
 		.Ready       = "Ready for sessions",
 		.Agents      = "Has agents",
-		.Agents_How  = "Install the agents you want to use there.",
+		.Install     = "Install %s",
+		.Installing  = "Installing %s…",
+		.Install_Failed = "Couldn't install %s: %s",
 		.Wake        = "Wake",
 		.Wake_Missed = "No answer to Wake",
 		.Missed_Home = "Check its network cable, and Wake on LAN in its BIOS. To wake it from elsewhere, choose Set up… and add your home address.",
@@ -115,7 +119,9 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Key_How     = "Añade tu clave pública en ese equipo, en .ssh\\authorized_keys de tu carpeta de usuario. Si allí eres administrador, Windows lee C:\\ProgramData\\ssh\\administrators_authorized_keys.",
 		.Ready       = "Listo para sesiones",
 		.Agents      = "Tiene agentes",
-		.Agents_How  = "Instala allí los agentes que quieras usar.",
+		.Install     = "Instalar %s",
+		.Installing  = "Instalando %s…",
+		.Install_Failed = "No se ha podido instalar %s: %s",
 		.Wake        = "Encender",
 		.Wake_Missed = "No ha respondido",
 		.Missed_Home = "Revisa su cable de red y Wake on LAN en su BIOS. Para encenderlo desde fuera, elige Configurar… y añade la dirección de casa.",
@@ -157,7 +163,9 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Key_How     = "在那台电脑上，将你的公钥添加到用户文件夹的 .ssh\\authorized_keys。如果你是管理员，Windows 会改为读取 C:\\ProgramData\\ssh\\administrators_authorized_keys。",
 		.Ready       = "可以运行会话",
 		.Agents      = "已有智能体",
-		.Agents_How  = "在那台电脑上安装你要使用的智能体。",
+		.Install     = "安装 %s",
+		.Installing  = "正在安装 %s…",
+		.Install_Failed = "无法安装 %s：%s",
 		.Wake        = "唤醒",
 		.Wake_Missed = "唤醒后没有响应",
 		.Missed_Home = "请检查网线，以及 BIOS 中的 Wake on LAN。要从外面唤醒，请在“设置…”中添加家庭地址。",
@@ -365,6 +373,7 @@ Remote_Setup_Page :: struct {
 	save_r:   Rect,
 	copy_r:   Rect,
 	again_r:  Rect,
+	agent_r:  [Remote_Agent]Rect, // Install …
 }
 
 g_rsetup: Remote_Setup_Page
@@ -453,7 +462,7 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 		remote_setup_close(app)
 		return
 	}
-	u.field_r, u.find_r, u.save_r, u.copy_r, u.again_r = {}, {}, {}, {}, {}
+	u.field_r, u.find_r, u.save_r, u.copy_r, u.again_r, u.agent_r = {}, {}, {}, {}, {}, {}
 	if u.copied_t > 0 {
 		u.copied_t = max(0, u.copied_t - dt)
 		anim = true
@@ -501,7 +510,7 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 		case .Trusted: title, how = .Trusted, .Trusted_How
 		case .Key:     title, how = .Key, .Key_How
 		case .Ready:   title, how = .Ready, .Ready
-		case .Agents:  title, how = .Agents, .Agents_How
+		case .Agents:  title, how = .Agents, .Agents
 		case .Done:    continue
 		}
 		done := step < at
@@ -512,6 +521,33 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 		}
 		draw_text_ellipsized(dl, rstr(loc, title), px + TX, Rect{px + TX, y, pw - TX, 22}, pw - TX, 13.0, done || step == at ? th.text : th.text_muted, .Regular)
 		y += 24
+		if step == .Agents && online { // each one that is missing, also when the host has another
+			bx := px + TX
+			for it, a in REMOTE_INSTALLERS {
+				j := remote_install_find(remote_setup_host(), a)
+				running := j != nil && !j.failed
+				if !running && !remote_agent_missing(stats, a) do continue
+				if j != nil && j.failed {
+					y += draw_text_wrapped(dl, remote_install_failure(loc, j), px + TX, y, pw - TX, 12.5, 18, sbg_failed_color(th)) + 4
+				}
+				bl := fmt.tprintf(rstr(loc, running ? .Installing : .Install), it.name)
+				bw := measure_text(bl, 12.5, .Regular) + 28
+				if bx > px + TX && bx + bw > px + pw {
+					bx = px + TX
+					y += 36
+				}
+				br := Rect{bx, y + 2, bw, 30}
+				if running { // not a button: there is nothing to press until it ends
+					draw_text_ellipsized(dl, bl, bx, br, bw, 12.5, th.text_secondary, .Regular)
+				} else {
+					draw_ff_button(dl, br, bl, .Outline, th, .Compact, live && rect_contains(br, mx, my), false, false)
+					u.agent_r[a] = br
+				}
+				bx += bw + 8
+			}
+			if bx > px + TX do y += 40
+			continue
+		}
 		if step != at || !stuck do continue
 		text := step == .Ready ? remote_first_line(err) : rstr(loc, how) // it says what is wrong itself
 		y += draw_text_wrapped(dl, text, px + TX, y, pw - TX, 12.5, 18, th.text_secondary)
@@ -542,8 +578,12 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 	u.field_r[.Mac] = Rect{px, y, min(220.0, pw - fw - 8), 32}
 	draw_ff_text_input(dl, u.field_r[.Mac], &g_rsetup_fields[.Mac], "01-23-45-67-89-AB", u.focus == .Mac, th, &ime, 8.0)
 	fr := Rect{u.field_r[.Mac].x + u.field_r[.Mac].w + 8, y + 1, fw, 30}
-	draw_ff_button(dl, fr, find, .Outline, th, .Compact, live && !u.finding && rect_contains(fr, mx, my), false, u.finding)
-	if !u.finding do u.find_r = fr
+	if u.finding {
+		draw_text_ellipsized(dl, find, fr.x + 4, fr, fr.w, 12.5, th.text_secondary, .Regular)
+	} else {
+		draw_ff_button(dl, fr, find, .Outline, th, .Compact, live && rect_contains(fr, mx, my), false, false)
+		u.find_r = fr
+	}
 	y += 42
 	PORT_W :: f32(84)
 	aw := min(320.0, pw - PORT_W - 12)
@@ -614,6 +654,10 @@ remote_setup_click :: proc(app: ^App_State, x, y: f32) -> bool {
 	u.focus = nil
 	for r, f in u.field_r do if rect_contains(r, x, y) {
 		u.focus = f
+		return true
+	}
+	for r, a in u.agent_r do if r.w > 0 && rect_contains(r, x, y) {
+		remote_install_start(remote_setup_host(), a)
 		return true
 	}
 	switch {

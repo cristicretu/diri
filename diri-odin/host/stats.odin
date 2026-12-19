@@ -3,7 +3,7 @@ package main
 // Facts for Settings › Hosts (Stats_Req -> Stats). Everything is read on request from the kernel
 // and the file system; nothing runs between requests. Agent CLI versions are looked up once per
 // serve in a child process (login PATH, `<cli> --version`, a few seconds at most) and the answer
-// rides on later replies, so a request never waits on it.
+// rides on later replies, so a request never waits on it. A request can ask for a new look.
 
 import "core:c"
 import "core:strings"
@@ -23,7 +23,16 @@ Agents_Lookup :: struct {
 	buf:     [dynamic]u8,
 }
 
-serve_stats :: proc(s: ^Serve) {
+// `again`: an agent has just been installed, so what was found before doesn't count.
+serve_stats :: proc(s: ^Serve, again := false) {
+	if again && s.agents.started {
+		if !s.agents.ready && s.agents.fd >= 0 {
+			posix.kill(s.agents.pid, .SIGKILL)
+			agents_end(&s.agents)
+		}
+		clear(&s.agents.buf)
+		s.agents.started, s.agents.ready = false, false
+	}
 	h := host_stats()
 	for sid in list_sids() {
 		if m, ok := read_meta(sid); ok && !m.exited && holder_alive(sid) do h.sessions += 1

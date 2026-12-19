@@ -13,7 +13,8 @@ import "../sysport/posix"
 capture_login_env :: proc(s: ^Serve) {
 	s.env_done = true
 	has_path := false
-	extra := []string{strings.concatenate({home_dir(), "/.local/bin"}, context.temp_allocator), strings.concatenate({home_dir(), "/AppData/Roaming/npm"}, context.temp_allocator)}
+	extra := []string{"/.local/bin", "/AppData/Local/Programs/OpenAI/Codex/bin", "/AppData/Roaming/npm"} // Claude Code's, Codex's, npm's
+	for &dir in extra do dir = strings.concatenate({home_dir(), dir}, context.temp_allocator)
 	env := posix.process_environ()
 	for i := 0; env[i] != nil; i += 1 {
 		e := string(env[i])

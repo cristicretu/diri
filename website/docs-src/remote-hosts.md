@@ -8,7 +8,7 @@ lead: Add a machine you can reach over SSH and run sessions on it next to the on
 
 - Linux on x86_64 or arm64, a Mac with Apple silicon, or 64-bit Windows 10 or 11. A [Windows PC](#set-up-a-windows-pc) needs a few settings first.
 - SSH access that works without typing a password. Diri uses your Mac's own SSH setup and can't answer a prompt.
-- The agents you want to use, installed and signed in on that machine. Your sign-ins on this Mac are not copied.
+- The agents you want to use. If the machine has none, press **Install Claude Code** next to it in **Hosts**. **Set up…** in its menu also offers Codex.
 
 Try it in a terminal before you add it:
 
@@ -27,6 +27,8 @@ The first time, SSH may ask whether you trust the machine. Answer that here. If 
 The first connection copies a small helper into `~/.diri-odin-host` on that machine. It needs no administrator rights and nothing else installed.
 
 Settings, then **Hosts**, shows each machine with its processor, memory, disk, sessions and agents.
+
+Agents there use your sign-ins from this Mac: Diri copies the one a session needs when you start it. To keep them off a machine, open **Accounts** next to it and choose its own login.
 
 ## Start a session there
 

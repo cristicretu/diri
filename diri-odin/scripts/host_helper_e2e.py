@@ -148,6 +148,26 @@ try:
         cores, load, total, avail = r.get("H"), r.get("I"), r.get("Q"), r.get("Q")
         assert cores > 0 and total > 0 and (avail > 0 or sys.platform == "darwin"), (cores, total, avail)  # macOS: unknown
 
+    @check("an agent installed meanwhile is found when asked again")
+    def _():
+        def agents(again=False):
+            link.send(STATS_REQ, b"\x01" if again else b"")
+            end = time.time() + 40
+            while True:
+                r = link.wait(STATS); r.b, r.at = r.b, r.at + struct.calcsize("<HIQQQQQI")
+                found, ready = r.str(), r.get("B")
+                if ready: return found
+                assert time.time() < end, "never ready"
+                time.sleep(.5); link.send(STATS_REQ)
+        was = agents()
+        d = os.path.join(home, ".local", "bin"); os.makedirs(d, exist_ok=True)
+        exe = os.path.join(d, "codex.cmd" if WIN else "codex")
+        with open(exe, "w") as f: f.write("@echo codex-cli 9.8.7\r\n" if WIN else "#!/bin/sh\necho codex-cli 9.8.7\n")
+        os.chmod(exe, 0o700)
+        assert agents() == was, "looked without being asked"
+        now = agents(True)
+        assert "codex" in now and (was and "codex" in was or "codex 9.8.7" in now), now
+
     if not ssh:
         @check("a sign-in is written for this account only")
         def _():

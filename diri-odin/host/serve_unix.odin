@@ -63,8 +63,17 @@ capture_login_env :: proc(s: ^Serve) {
 		}
 		k := line[:eq]
 		if !valid || k == "_" || k == "SHLVL" || k == "PWD" || k == "OLDPWD" do continue
-		append(&s.login_env, strings.clone(line))
+		append(&s.login_env, strings.clone(k == "PATH" ? path_with_local(line) : line))
 	}
+}
+
+// "PATH=..." with ~/.local/bin at its end if it isn't there: agents install themselves into it, and
+// not every login shell looks there.
+path_with_local :: proc(line: string) -> string {
+	dir := strings.concatenate({home_dir(), "/.local/bin"}, context.temp_allocator)
+	rest := line[len("PATH="):]
+	for have in strings.split_iterator(&rest, ":") do if strings.trim_right(have, "/") == dir do return line
+	return strings.concatenate({line, strings.has_suffix(line, "=") || strings.has_suffix(line, ":") ? "" : ":", dir}, context.temp_allocator)
 }
 
 // Starts this program as the session's holder and hands it the Spawn frame. What it answers: "ok

@@ -18,7 +18,7 @@ import "core:strings"
 
 MAGIC :: u32(0x49524944) // "DIRI"
 MAJOR :: u16(1)
-MINOR :: u16(5) // 1: Fg frames, branch in Repo_Found; 2: Stats; 3: FLAG_PIPE_STDIN; 4: Sync_Auth; 5: FLAG_PLAIN
+MINOR :: u16(5) // 1: Fg frames, branch in Repo_Found; 2: Stats; 3: FLAG_PIPE_STDIN; 4: Sync_Auth; 5: FLAG_PLAIN, Stats_Req's byte
 MAX_FRAME :: 1 << 20
 HEADER :: 5
 
@@ -43,7 +43,7 @@ Msg :: enum u8 {
 	Repo_Find = 17, // req u32, origin key str
 	Repo_Found = 18, // req u32, path str ("" = none), branch str (minor >= 1; "" = detached / unknown)
 	Fg        = 19, // sid str, pid i32, exe str, argc u16, argv str..., cwd str (holder -> client, on change)
-	Stats_Req   = 20, // (empty) (minor >= 2; older helpers ignore it)
+	Stats_Req   = 20, // [u8 1 = look for the agents again, minor >= 5] (minor >= 2; older helpers ignore it)
 	Stats       = 21, // Host_Stats
 	Sync_Auth   = 22, // Sync_Auth_Req (minor >= 4; provisions an agent credential file on the host)
 	Auth_Synced = 23, // req u32, ok u8, err str (minor >= 4)

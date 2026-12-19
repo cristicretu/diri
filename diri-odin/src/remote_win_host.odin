@@ -122,6 +122,17 @@ remote_windows_artifact :: proc(arts: []Remote_Artifact) -> ^Remote_Artifact {
 WIN_SAY :: `$w=[Console]::OpenStandardOutput();function say($s){$x=[Text.Encoding]::UTF8.GetBytes([string]$s+[char]10);$w.Write($x,0,$x.Length)}
 `
 
+// Runs `url`, an agent's own installer, for this user only. "DIRI-DONE" once `exe` is there (under the
+// user folder), "DIRI-ERR <why>" when it isn't. Both come from a table in remote_install.odin.
+remote_windows_agent_install_script :: proc(url, exe: string) -> string {
+	return strings.concatenate({WIN_HEAD, WIN_SAY, `[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072
+$env:CODEX_NON_INTERACTIVE='1'
+try{&([scriptblock]::Create((Invoke-RestMethod -UseBasicParsing '`, url, `')))|Out-Null
+if(![IO.File]::Exists("$h\`, exe, `")){throw 'The installer finished without installing it.'}
+say 'DIRI-DONE'}catch{say ('DIRI-ERR '+(''+$_.Exception.Message -replace '\s+',' '));exit 1}
+`}, context.temp_allocator)
+}
+
 // Where each of `names` is, one path per line without its ".exe", then "ok".
 remote_windows_agents_script :: proc(names: []string) -> string {
 	sb := strings.builder_make(context.temp_allocator)
