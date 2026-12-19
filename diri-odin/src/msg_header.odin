@@ -370,7 +370,7 @@ user_bubble_max_w :: #force_inline proc(col_w: f32) -> f32 {
 }
 
 // Draws the attachment row with its top-right corner at (right_x, y). Returns the row rect.
-// zoom_key identifies the message for attachment_zoom.odin (the attachment's index is added).
+// zoom_key identifies the message for attachment_zoom.odin (the attachment's index is added); 0: not clickable.
 // ref_mask bits mark 0-based image attachments referenced inline by "[Image N]" (inline_images.odin):
 // those show a corner index badge ("1", "2", ...) and bidirectionally hover-link with the bubble.
 draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w: f32, th: ^Theme, zoom_key: u64 = 0, ref_mask: u32 = 0) -> Rect {
@@ -400,7 +400,7 @@ draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w:
 			img_alpha: f32 = dimmed ? 0.48 : 1.0
 			draw_rect(dl, dr, th.surfaces[2], USER_THUMB_R)
 			cbuf: [1024]u8
-			lifted := zoom_thumb(dl, dr, p, zoom_key | u64(it.idx), true, USER_THUMB_R, is_video = it.is_vid) // attachment_zoom.odin: open, leaves its slot
+			lifted := zoom_key != 0 && zoom_thumb(dl, dr, p, zoom_key | u64(it.idx), true, USER_THUMB_R, is_video = it.is_vid) // attachment_zoom.odin: open, leaves its slot
 			if !lifted && len(p) < len(cbuf) {
 				copy(cbuf[:], p)
 				cbuf[len(p)] = 0
@@ -551,10 +551,10 @@ test_user_attachment_layout :: proc(t: ^testing.T) {
 USER_TURN_GAP :: f32(16.0)
 
 // Height of a sent message: attachment row (+gap) and text bubble. The bubble is 0 when the
-// message is attachments only.
+// message is attachments only, or its text only names its pictures (inline_images.odin).
 chat_user_block_h :: proc(m: ^Store_Message, col_w, body_pt: f32) -> (att_h, bubble_h, lh, text_w: f32) {
 	max_bw := user_bubble_max_w(col_w)
-	has_text := len(m.text) > 0
+	has_text := len(m.text) > 0 && !user_msg_only_pictures(m)
 	att_h = user_att_block_h(m.attachments[:], max_bw, has_text)
 	lh = 20.0 // mention pills sit inside the line box; they never change line height
 	if has_text {

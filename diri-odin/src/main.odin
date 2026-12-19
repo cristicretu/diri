@@ -2514,7 +2514,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		} else {
 			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], mode, effort_for_spec(model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {}, queue_before = queue_edit_take(tid))
 			// A follow-up that lands as a bubble (not queued behind a running turn) moves there too (home_send.odin).
-			if len(tid) > 0 && live_now != nil && !live_now.running && !open_in_split && split_active_index(app) < 0 && len(user_bubble_body(prompt)) == len(prompt) {
+			if len(tid) > 0 && live_now != nil && !live_now.running && !open_in_split && split_active_index(app) < 0 && len(user_bubble_body(prompt)) == len(prompt) && !text_only_pictures(prompt, app.composer_attachments[:]) {
 				home_send_follow_start(tid, prompt, len(live_now.messages))
 			}
 		}
@@ -4045,9 +4045,12 @@ measure_chat_message :: proc(live: ^Store_Thread, mi: int, col_w: f32, sm: Size_
 			u_att_h, u_bub_h, _, _ := chat_user_block_h(m, col_w, sm.body_pt) // msg_header.odin
 			return u_att_h + u_bub_h + USER_TURN_GAP + setup_cards_height_after_msg(live, mi, rw), 0
 		}
-		u_att_h := user_att_block_h(m.attachments[:], min(col_w * 0.80, 420.0), len(strings.trim_space(m.text)) > 0)
-		_, u_bub_h, _, _ := split_user_bubble_size(user_msg_display_text(m), col_w, sm.body_pt, m.user_open, m.fold) // msg_header.odin
-		cy += u_att_h + u_bub_h + 14.0
+		u_pics := user_msg_only_pictures(m) // no bubble (inline_images.odin)
+		cy += user_att_block_h(m.attachments[:], min(col_w * 0.80, 420.0), !u_pics) + 14.0
+		if !u_pics {
+			_, u_bub_h, _, _ := split_user_bubble_size(user_msg_display_text(m), col_w, sm.body_pt, m.user_open, m.fold) // msg_header.odin
+			cy += u_bub_h
+		}
 		cy += setup_cards_height_after_msg(live, mi, rw) // setup_card.odin
 	} else {
 		r_live := live.running && mi == len(live.messages) - 1
@@ -7158,19 +7161,23 @@ app_frame :: proc "c" (
 							u_zoom := ZOOM_KEY_CHAT | u64(pi + 1) << 40 | u64(mi) << 8
 							u_ref_mask := m.att_refs >= ATT_REFS_V1 ? inline_ref_mask(m.text, m.attachments[:]) : 0
 							split_max_bw := min(p_col_w * 0.80, 420.0)
-							u_att_h := user_att_block_h(m.attachments[:], split_max_bw, len(strings.trim_space(m.text)) > 0)
+							u_pics := user_msg_only_pictures(&m) // no bubble (inline_images.odin)
+							u_att_h := user_att_block_h(m.attachments[:], split_max_bw, !u_pics)
 							_ = draw_user_attachments(&dl, m.attachments[:], p_col_x + p_col_w, cy, split_max_bw, &th, u_zoom, u_ref_mask)
 							cy += u_att_h
-							u_disp := user_msg_display_text(&m) // images in place (inline_images.odin)
-							bw, bh, wrap_w, text_dx := split_user_bubble_size(u_disp, p_col_w, chat_sm.body_pt, m.user_open, m.fold) // msg_header.odin
-							br := Rect{p_col_x + p_col_w - bw, cy, bw, bh}
-							draw_surface(&dl, br, 2, SPLIT_BUBBLE_R, &th, 0)
-							tx, ty := br.x + text_dx, br.y + SPLIT_BUBBLE_PAD_Y
-							u_fold := user_fold(u_disp, wrap_w, chat_sm.body_pt, SPLIT_BUBBLE_LH, m.user_open, m.fold)
-							u_live := is_foc && !blocked // the focused chat takes the clicks
-							cmd_names_want(&g_app, p_live, &m) // command_pill.odin
-							user_bubble_draw_content(&dl, br, m.text, u_disp, m.attachments[:], u_zoom, tx, ty, wrap_w, chat_sm.body_pt, SPLIT_BUBBLE_LH, u_fold, &th, wi_ptr, sel_ptr, is_foc ? mi : -1, u_live ? mx : -1e6, u_live ? my : -1e6) // user_fold.odin
-							cy += bh + 14.0
+							if !u_pics {
+								u_disp := user_msg_display_text(&m) // images in place (inline_images.odin)
+								bw, bh, wrap_w, text_dx := split_user_bubble_size(u_disp, p_col_w, chat_sm.body_pt, m.user_open, m.fold) // msg_header.odin
+								br := Rect{p_col_x + p_col_w - bw, cy, bw, bh}
+								draw_surface(&dl, br, 2, SPLIT_BUBBLE_R, &th, 0)
+								tx, ty := br.x + text_dx, br.y + SPLIT_BUBBLE_PAD_Y
+								u_fold := user_fold(u_disp, wrap_w, chat_sm.body_pt, SPLIT_BUBBLE_LH, m.user_open, m.fold)
+								u_live := is_foc && !blocked // the focused chat takes the clicks
+								cmd_names_want(&g_app, p_live, &m) // command_pill.odin
+								user_bubble_draw_content(&dl, br, m.text, u_disp, m.attachments[:], u_zoom, tx, ty, wrap_w, chat_sm.body_pt, SPLIT_BUBBLE_LH, u_fold, &th, wi_ptr, sel_ptr, is_foc ? mi : -1, u_live ? mx : -1e6, u_live ? my : -1e6) // user_fold.odin
+								cy += bh
+							}
+							cy += 14.0
 							cy += setup_cards_draw_after_msg(&dl, p_live, mi, p_col_x, cy, p_col_w, p_vp, &th, mx, my, blocked || !is_foc) // setup_card.odin
 						} else {
 							mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : p_live.model_id)

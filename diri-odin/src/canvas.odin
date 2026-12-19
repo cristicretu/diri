@@ -2437,7 +2437,6 @@ Mini_Msg_Info :: struct {
 
 // One message as the session draws it (main.odin's chat loop, with the same helpers), without its
 // hover controls. `dl` nil measures (filling `info` when provided); `dl` non-nil draws reusing `info`.
-@(private = "file")
 mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, inset, y: f32, sm: Size_Metrics, th: ^Theme, loc: Locale, info: ^Mini_Msg_Info = nil) -> f32 {
 	m := &live.messages[mi]
 	streaming := live.running && mi == len(live.messages) - 1
@@ -2450,6 +2449,7 @@ mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, ins
 			att_h, bh, lh, used_w = chat_user_block_h(m, col_w, sm.body_pt)
 			if info != nil do info.att_h, info.bh, info.lh, info.used_w = att_h, bh, lh, used_w
 		}
+		if dl != nil do _ = draw_user_attachments(dl, m.attachments[:], col_x + col_w, y, max_bw, th, 0, m.att_refs >= ATT_REFS_V1 ? inline_ref_mask(m.text, m.attachments[:]) : 0)
 		if dl != nil && bh > 0 {
 			bw, text_dx := user_bubble_fit(used_w, 14.0, USER_BUBBLE_R, max_bw) // msg_header.odin
 			br := Rect{col_x + col_w - bw, y + att_h, bw, bh}
