@@ -721,26 +721,22 @@ is_ascii_space :: proc(b: u8) -> bool {
 
 CODEX_FILE_CITATION :: ":codex-file-citation{"
 
-// Length of the `:codex-file-citation{...}` directive at the start of `s` (0 when it never closes)
-// and its `path` value. Values are double-quoted, so a `}` inside one does not end it.
+// Length of the `:codex-file-citation{...}` directive at the start of `s` and its `path` value.
+// Only `key="value"` pairs separated by spaces count; anything else (or no `}`) gives 0.
 codex_file_citation :: proc(s: string) -> (end: int, path: string) {
 	i := len(CODEX_FILE_CITATION)
-	key_start := i
-	for i < len(s) && s[i] != '\n' {
-		switch s[i] {
-		case '}':
-			return i + 1, path
-		case ' ', '\t':
-			key_start = i + 1
-		case '"':
-			q := strings.index_byte(s[i + 1:], '"')
-			if q < 0 do return 0, ""
-			if s[key_start:i] == "path=" do path = s[i + 1:i + 1 + q]
-			i += q + 2
-			key_start = i
-			continue
-		}
-		i += 1
+	for i < len(s) {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') do i += 1
+		if i < len(s) && s[i] == '}' do return i + 1, path
+		k := i
+		for i < len(s) && ((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') || s[i] == '_' || s[i] == '-') do i += 1
+		if i == k || i + 1 >= len(s) || s[i] != '=' || s[i + 1] != '"' do return 0, ""
+		q := strings.index_byte(s[i + 2:], '"')
+		if q < 0 do return 0, ""
+		value := s[i + 2:i + 2 + q]
+		if strings.index_byte(value, '\n') >= 0 do return 0, ""
+		if s[k:i] == "path" do path = value
+		i += 2 + q + 1
 	}
 	return 0, ""
 }
@@ -967,8 +963,9 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 				k := j + 2
 				pdepth := 1
 				// CommonMark `[a](<path (1).png>)`: parentheses inside `<...>` don't count.
+				for k < len(s) && (s[k] == ' ' || s[k] == '\t') do k += 1
 				if k < len(s) && s[k] == '<' {
-					if gt := strings.index_byte(s[k:], '>'); gt > 0 && strings.index_byte(s[k:k + gt], '\n') < 0 do k += gt + 1
+					if gt := strings.index_byte(s[k:], '>'); gt > 0 && strings.index_any(s[k + 1:k + gt], "<\n") < 0 do k += gt + 1
 				}
 				for k < len(s) && pdepth > 0 {
 					if s[k] == '(' do pdepth += 1
@@ -3110,6 +3107,21 @@ test_words_md_blocks_inline_and_streaming :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, got_paren, "a `)` inside <...> stays in the link target")
 	testing.expect(t, got_win, "a Windows citation is named after the file")
+	edge := words_parse(":codex-file-citation{path=\"/tmp/report.pdf\"\nUse {draft} here. [Draft](<unfinished) and [Report](</tmp/report.pdf>) and [Step]( </tmp/Step 1) Setup.png>)", false)
+	edge_links: [dynamic]string
+	defer delete(edge_links)
+	for sp in edge.spans do if .Link in sp.flags do append(&edge_links, fmt.tprintf("%s=%s", sp.text, sp.url))
+	edge_report, edge_step := false, false
+	for l in edge_links {
+		testing.expect(t, !strings.has_prefix(l, "/tmp/report.pdf"), "an unclosed citation is not a link")
+		if l == "Report=/tmp/report.pdf" do edge_report = true
+		if l == "Step=/tmp/Step 1) Setup.png" do edge_step = true
+	}
+	testing.expect(t, edge_report, "an unclosed `<` does not swallow the next link")
+	testing.expect(t, edge_step, "a space before `<` keeps the `)` in the target")
+	edge_text := false
+	for sp in edge.spans do if strings.contains(sp.text, "Use {draft} here.") do edge_text = true
+	testing.expect(t, edge_text, "an unclosed citation leaves the next line as text")
 	testing.expect_value(t, raw_left, 0)
 	unclosed := false
 	for sp in cdoc.spans do if strings.contains(sp.text, ":codex-file-citation{path=\"/a/b.pdf\"") do unclosed = true
