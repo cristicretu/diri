@@ -265,7 +265,7 @@ test_codex_astra_persistent_png :: proc(t: ^testing.T) {
 	open_picker :: proc() {
 		g_app.beh.overlay_count = 0
 		_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_MODE_MENU, kind = .Dropdown, roving_count = i32(len(model_catalog_slice())), roving_index = i32(model_row_by_id(model_selected_id()))})
-		model_picker_open_reset(&g_app)
+		model_line_open(0, 0)
 		sc_settle(30)
 	}
 	typed :: proc(s: string) {
@@ -279,15 +279,50 @@ test_codex_astra_persistent_png :: proc(t: ^testing.T) {
 		g_app.dark_mode = dark
 		mode := dark ? "dark" : "light"
 
-		// 1. Model picker open with GPT-6.3-Astra selected and Intelligence slider at Persistent.
+		// 1. Model picker open with GPT-6.3-Astra selected at Persistent.
 		model_select_id(&g_app, "gpt-6.3-astra")
 		effort_select(.Codex, .Persistent)
 		open_picker()
-		sc_shot(fmt.tprintf("astra-persistent-slider-%s", mode))
+		sc_shot(fmt.tprintf("astra-persistent-levels-%s", mode))
 
 		// 2. Search "astra persistent" showing GPT-6.3-Astra with inline Persistent tag.
 		open_picker()
 		typed("astra persistent")
 		sc_shot(fmt.tprintf("astra-persistent-search-%s", mode))
 	}
+}
+
+// A level belongs to the model it was picked for: the provider's other models keep theirs, and
+// setting the provider's (Settings › Agents) moves them all. The file keeps both, and one written
+// before models had their own still reads.
+@(test)
+test_effort_per_model :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	lv := Effort_Set{.Low, .Medium, .High, .Max}
+	opus := Model_Spec{id = "claude-opus-5-5", provider = .Claude, efforts = lv}
+	haiku := Model_Spec{id = "claude-haiku-4-5", provider = .Claude, efforts = lv}
+	gpt := Model_Spec{id = "gpt-6.2-sol", provider = .Codex, efforts = lv}
+	effort_clear()
+	effort_decode(`{"claude":"medium"}`)
+	testing.expect_value(t, effort_for_spec(opus), Effort_Level.Medium)
+	effort_choose(opus, .Max)
+	effort_choose(haiku, .Default)
+	effort_choose(gpt, .High)
+	testing.expect_value(t, effort_for_spec(opus), Effort_Level.Max)
+	testing.expect_value(t, effort_for_spec(haiku), Effort_Level.Default)
+	testing.expect_value(t, effort_selected(.Claude), Effort_Level.Medium)
+	text := effort_encode()
+	effort_clear()
+	testing.expect_value(t, effort_for_spec(opus), Effort_Level.Default)
+	effort_decode(text)
+	testing.expect_value(t, effort_for_spec(opus), Effort_Level.Max)
+	testing.expect_value(t, effort_for_spec(haiku), Effort_Level.Default) // Default, chosen, beats the provider's Medium
+	effort_select(.Claude, .Low)
+	testing.expect_value(t, effort_for_spec(opus), Effort_Level.Low)
+	testing.expect_value(t, effort_for_spec(haiku), Effort_Level.Low)
+	testing.expect_value(t, effort_for_spec(gpt), Effort_Level.High)
+	// Full: the oldest choice makes room.
+	for i in 0 ..< EFFORT_MODELS_CAP do effort_choose({id = fmt.tprintf("acp:x/%d", i), provider = .Acp, efforts = lv}, .High)
+	testing.expect_value(t, effort_for_spec(gpt), Effort_Level.Default)
+	effort_clear()
 }

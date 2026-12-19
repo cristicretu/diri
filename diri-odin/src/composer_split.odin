@@ -35,12 +35,13 @@ Composer_Geom :: struct {
 	attach: Rect,
 	send:   Rect,
 	model:  Rect,
+	model_room: f32, // the most its text may take
 	by:     f32, // top of the box's button row
 	btn_h:  f32,
 }
 
 // One layout for drawing and hit-testing. `r` is the whole composer block (box + meta row).
-composer_geom :: proc(r: Rect, tier: Size_Tier, model_label_w: f32) -> (g: Composer_Geom) {
+composer_geom :: proc(r: Rect, tier: Size_Tier, model_label_w: f32, sched_armed := false) -> (g: Composer_Geom) {
 	g.btn_h = composer_btn_h(tier)
 	g.box = Rect{r.x, r.y, r.w, max(g.btn_h + COMPOSER_PAD * 2, r.h - COMPOSER_META_TOTAL)}
 	g.meta = Rect{r.x, g.box.y + g.box.h + COMPOSER_META_GAP, r.w, COMPOSER_META_H}
@@ -52,17 +53,19 @@ composer_geom :: proc(r: Rect, tier: Size_Tier, model_label_w: f32) -> (g: Compo
 	right_btn_x := send_cx - mb * 0.5
 	voice_w: f32 = HAS_VOICE ? (mb + COMPOSER_META_BTN_GAP) : 0.0
 	g.attach = Rect{right_btn_x - voice_w, g.meta.y, mb, mb}
-	// Align the model logo's visual left edge (~6pt radius) with the draft text's left edge.
-	mx := r.x + COMPOSER_TEXT_PAD_L - (COMPOSER_CHIP_LOGO_X - 6.0)
+	// The model's logo starts at the draft text's left edge.
+	mx := r.x + COMPOSER_TEXT_PAD_L - (COMPOSER_CHIP_LOGO_X - MLN_LOGO * 0.5)
 	meta_right := g.attach.x - FOOTER_GAP
-	max_model_w := max(72.0, min(r.w * 0.55, meta_right - mx - FOOTER_GAP * 3 - PERM_CTRL_ICON_W - FOOTER_CHIP_COMPACT_W))
+	// Past it: the permission in a short word and the schedule's clock, with its ✕ once it is armed.
+	max_model_w := max(72.0, min(r.w * 0.55, meta_right - mx - FOOTER_GAP * 3 - PERM_CTRL_ICON_W - (sched_armed ? FOOTER_CHIP_COMPACT_W : SCHED_CHIP_COMPACT_OFF)))
+	g.model_room = max_model_w - COMPOSER_CHIP_LABEL_X - COMPOSER_CHIP_CHEV_W
 	g.model = Rect{mx, g.meta.y, clamp(COMPOSER_CHIP_LABEL_X + model_label_w + COMPOSER_CHIP_CHEV_W, 72.0, max_model_w), COMPOSER_META_H}
 	return
 }
 
 COMPOSER_CHIP_LOGO_X  :: f32(12) // model chip: logo centre from its left edge
-COMPOSER_CHIP_LABEL_X :: f32(25) // model chip: label start from its left edge
-COMPOSER_CHIP_CHEV_W  :: f32(22) // model chip: room after the label for the chevron
+COMPOSER_CHIP_LABEL_X :: f32(26) // model chip: label start from its left edge
+COMPOSER_CHIP_CHEV_W  :: f32(5)  // model chip: room after the label
 
 // Left edge of the draft, from the box's left edge.
 composer_text_inset_l :: proc(btn_h: f32) -> f32 {

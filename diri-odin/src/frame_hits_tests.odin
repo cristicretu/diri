@@ -151,27 +151,29 @@ test_hits_follow_what_moves_under_the_pointer :: proc(t: ^testing.T) {
 	n := diri_os_clipboard_get(raw_data(buf[:]), i32(len(buf)))
 	testing.expect_value(t, string(buf[:max(0, n)]), want)
 
-	// 3. The model list: the row that came under the pointer is the one highlighted.
+	// 3. The model names: the one that came under the pointer is the one highlighted.
 	g_app.beh.overlay_count = 0
 	cat := model_catalog_slice()
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_MODE_MENU, kind = .Dropdown, roving_count = i32(len(cat)), roving_index = i32(model_row_by_id(model_selected_id()))})
-	model_picker_open_reset(&g_app)
+	model_line_open(0, 0)
+	e := Event{kind = .Text, text_len = 1}
+	e.text[0] = 'e' // every provider has one: more names than fit
+	sc_frame(e)
 	sc_settle()
-	top, _ := behavior_top_overlay(&g_app.beh)
-	list_y := top.bounds.y + PICKER_PAD + PICKER_SEARCH_H + PICKER_PAD
-	x, y = top.bounds.x + 120, list_y + PICKER_ROW * 5.5
-	sc_frame(Event{kind = .Mouse_Move, x = x, y = y})
-	sc_settle(4)
-	fh_shot("models-0", x, y)
-	was := g_picker.scroll
-	for i in 1 ..= 6 {
-		sc_frame(Event{kind = .Scroll, x = x, y = y, dy = -PICKER_ROW * 0.5})
-		fh_shot(fmt.tprintf("models-%d", i), x, y)
-	}
-	testing.expectf(t, g_picker.scroll > was, "the list scrolled (%.0f of it)", g_picker.scroll - was)
-	if rows := picker_kinds_test(cat); testing.expect(t, g_picker.at >= 0 && g_picker.at < len(rows)) {
-		ry := list_y + rows[g_picker.at].y - g_picker.scroll
-		testing.expectf(t, y >= ry && y < ry + PICKER_ROW, "the highlighted row is at %.0f, the pointer at %.0f", ry, y)
+	if rows := mln_rows(cat); testing.expect(t, len(rows) > MLN_ROWS_MAX) {
+		g, _ := model_line_row(picker_pick(cat, rows[4]))
+		x, y = g.hit.x + 20, g.cy
+		sc_frame(Event{kind = .Mouse_Move, x = x, y = y})
+		sc_settle(20)
+		fh_shot("models-0", x, y)
+		was := g_mln.scroll
+		for i in 1 ..= 4 {
+			sc_frame(Event{kind = .Scroll, x = x, y = y, dy = MLN_ROW * 0.5})
+			fh_shot(fmt.tprintf("models-%d", i), x, y)
+		}
+		testing.expectf(t, g_mln.scroll > was, "the names scrolled (%.0f of it)", g_mln.scroll - was)
+		g, _ = model_line_row(model_line_highlighted())
+		testing.expectf(t, abs(y - g.cy) <= MLN_ROW * 0.5, "the highlighted name is at %.0f, the pointer at %.0f", g.cy, y)
 	}
 
 	// 4. ⌘K: the same, and Enter runs the row under the pointer.

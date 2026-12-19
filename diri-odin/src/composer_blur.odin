@@ -40,6 +40,8 @@ Composer_Blur_Region :: struct {
 	blur_scale:   f32,
 	dark_mode:    f32,
 	top_strength: f32, // 0 = bottom composer blur; (0..1] = top header progressive blur
+	veil:         f32, // > 0: the whole draw rect, evenly blurred and washed, at this opacity
+	veil_q0:      i32, // veil: captures [veil_q0, q0) and composites at q0 == q1
 }
 
 g_composer_blur_regions: [COMPOSER_BLUR_MAX]Composer_Blur_Region
@@ -278,6 +280,27 @@ composer_blur_chat_end :: proc(
 			g_composer_blur_count += 1
 		}
 	}
+}
+
+COMPOSER_VEIL_SIGMA :: f32(20)
+
+// Blurs everything drawn so far in `sheet`, evenly, and dims it a little: the names of the model picker
+// and the permission control stand on it. `k` 0 to 1 brings it in by blurring further, so the page is
+// never seen twice. Where there is no blur it only dims.
+composer_blur_veil :: proc(dl: ^Draw_List, sheet: Rect, k: f32, th: ^Theme) {
+	bg := composer_blur_bg_rgb(th)
+	if k <= 0.002 || sheet.w < 2 || sheet.h < 2 do return
+	if !composer_blur_enabled() || g_composer_blur_count >= COMPOSER_BLUR_MAX {
+		draw_rect(dl, Rect{sheet.x + 1, sheet.y + 1, sheet.w - 2, sheet.h - 2}, {bg[0], bg[1], bg[2], 0.9 * k}, 13)
+		return
+	}
+	r := [4]f32{sheet.x, sheet.y, sheet.w, sheet.h}
+	g_composer_blur_regions[g_composer_blur_count] = Composer_Blur_Region{
+		q0 = dl.count, q1 = dl.count, veil_q0 = 0, veil = k, strip = r, draw = r,
+		sheet = {sheet.x + 1.5, sheet.y + 1.5, sheet.w - 3, sheet.h - 3}, // inside the hairline round it, which stays as it is
+		sheet_radius = 12.5, bg_rgb = bg, blur_scale = max(0.5, COMPOSER_VEIL_SIGMA * k), dark_mode = th.dark ? 1 : 0,
+	}
+	g_composer_blur_count += 1
 }
 
 // True when `r` overlaps any active composer blur strip (prevents Core Animation marks from floating

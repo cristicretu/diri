@@ -16,6 +16,7 @@ CHAT_ANCHOR_TAIL :: f32(160) // a message with less than this left at the top is
 Chat_Anchor :: struct {
 	using at: Scroll_Anchor, // id: the message's number + 1
 	w:        f32, // the layout it was picked in
+	inset:    f32, // how far its reply was indented
 	sm:       Size_Metrics,
 	h:        f32, // the message's height there
 	text_y:   f32, // and where its text began
@@ -45,7 +46,7 @@ chat_anchor_note :: proc(a: ^Chat_Anchor, noted: ^bool, mi: int, y: f32, e: Chat
 	}
 	if noted^ || e.total_h <= 0 || y + e.total_h <= (y < 0 ? CHAT_ANCHOR_TAIL : 0) do return false
 	noted^ = true
-	a^ = {w = w, sm = sm, h = e.total_h, text_y = e.text_y, room = a.room, top = y}
+	a^ = {w = w, inset = e.inset, sm = sm, h = e.total_h, text_y = e.text_y, room = a.room, top = y}
 	scroll_anchor_pick(&a.at, u64(mi) + 1, offset + y, offset)
 	return false
 }
@@ -71,7 +72,7 @@ chat_anchor_hold :: proc(app: ^App_State, y: f32 = 0, mi := -1, end := false) {
 		e := c.entries[i]
 		if mi >= 0 ? i == mi : y - vp.y + sa.over < top + e.total_h {
 			sub := end ? e.total_h : 0
-			a.anchor = {w = c.laid_w, sm = c.laid_sm, h = e.total_h, text_y = e.text_y, room = a.anchor.room, top = top, once = true}
+			a.anchor = {w = e.w > 0 ? e.w : c.laid_w, inset = e.inset, sm = c.laid_sm, h = e.total_h, text_y = e.text_y, room = a.anchor.room, top = top, once = true}
 			a.anchor.at = {id = u64(i) + 1, sub = sub, screen_y = top + sub, offset = sa.offset}
 			return
 		}
@@ -96,19 +97,19 @@ para_at :: proc(text: string, w: f32, sm: Size_Metrics, th: ^Theme, y_stop: f32,
 
 // From the message's top to the pinned point, in the layout it has now.
 @(private = "file")
-anchor_sub :: proc(a: ^Chat_Anchor, m: ^Store_Message, e: Chat_Height_Entry, w, text_w, inset: f32, sm: Size_Metrics, th: ^Theme) -> f32 {
+anchor_sub :: proc(a: ^Chat_Anchor, m: ^Store_Message, e: Chat_Height_Entry, w, inset: f32, sm: Size_Metrics, th: ^Theme) -> f32 {
 	if a.sub <= 0 do return 0
 	in_text := !m.from_user && a.sub > a.text_y && len(m.text) > 0
-	if w == a.w && sm == a.sm do return in_text ? e.text_y + a.sub - a.text_y : min(a.sub, e.total_h)
+	if w == a.w && inset == a.inset && sm == a.sm do return in_text ? e.text_y + a.sub - a.text_y : min(a.sub, e.total_h)
 	if !in_text do return a.sub * e.total_h / max(a.h, 1)
 	if a.key == e.key do return a.found // the key has the width in it
 	if !a.cut {
 		top: f32
-		a.para, top, a.para_h = para_at(m.text, a.w - inset, a.sm, th, a.sub - a.text_y, -1)
+		a.para, top, a.para_h = para_at(m.text, a.w - a.inset, a.sm, th, a.sub - a.text_y, -1)
 		a.para_y = a.sub - a.text_y - top
 		a.cut = true
 	}
-	_, top, h := para_at(m.text, text_w, sm, th, 0, a.para)
+	_, top, h := para_at(m.text, w - inset, sm, th, 0, a.para)
 	a.key = e.key
 	a.found = e.text_y + top + (a.para_y > a.para_h ? h + a.para_y - a.para_h : a.para_y * h / max(a.para_h, 1)) // past it: the buttons under the text
 	return a.found
@@ -132,6 +133,7 @@ Chat_Msg_Look :: struct {
 	live: bool,
 	head: Reply_Head,
 	ends: bool,
+	old:  bool, // out of view while the sidebar slides: this is its key at the width it was last laid out in
 }
 
 // Reads the whole message, so it is worked out once a frame: the chat is placed with it, then drawn.
@@ -141,6 +143,32 @@ chat_msg_look :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat_L
 	e := &c.entries[mi]
 	if e.seen != c.frame do e.look, e.seen = msg_look(app, live, mi, cl, grp_live), c.frame
 	return e.look
+}
+
+// While the sidebar slides the column changes every frame. Only what is in view, or about to be, is laid
+// out again each time; the rest waits for the end, so a long chat slides as smoothly as a short one.
+@(private = "file")
+chat_slide_range :: proc(cl: ^Chat_Lay, live: ^Store_Thread, offset, vp_h: f32) {
+	c := cl.cache
+	sp := &g_app.sidebar_open_sp
+	c.slide = !cl.split && sp.value != sp.target
+	if !c.slide do return
+	c.fast.valid = false // its heights are of several widths until the slide ends
+	c.near, c.far = len(live.messages), -1
+	y := f32(18)
+	for i in chat_from(live) ..< len(live.messages) {
+		h := c.entries[i].total_h
+		if y + h > offset - vp_h && y < offset + vp_h * 2 do c.near, c.far = min(c.near, i), i
+		y += h
+	}
+}
+
+// Its look at the width on screen, even if it was out of view when the chat was placed.
+chat_msg_look_now :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat_Lay, grp_live: int) -> Chat_Msg_Look {
+	now := cl^
+	none: Chat_Height_Cache
+	now.cache = &none
+	return msg_look(app, live, mi, &now, grp_live)
 }
 
 @(private = "file")
@@ -155,7 +183,11 @@ msg_look :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat_Lay, g
 		return
 	}
 	k.live = mi == grp_live
-	k.key = chat_msg_height_key_cached(cl.cache, mi, m, cl.w, cl.sm.body_pt, k.live, len(m.steps) > 0 && msg_steps_is_open(m, k.live), cl.reply_inset, vis_rev)
+	w, inset := cl.w, cl.reply_inset
+	if c := cl.cache; c.slide && mi < len(c.entries) && (mi < c.near || mi > c.far) && c.entries[mi].w > 0 {
+		w, inset, k.old = c.entries[mi].w, c.entries[mi].inset, true
+	}
+	k.key = chat_msg_height_key_cached(cl.cache, mi, m, w, cl.sm.body_pt, k.live, len(m.steps) > 0 && msg_steps_is_open(m, k.live), inset, vis_rev)
 	k.key = group_height_salt(k.key, app, m, k.live && !last)
 	k.head = m.from_user ? Reply_Head.First : reply_head_kind(live.messages[:], mi, live.model_id)
 	k.ends = m.from_user ? true : reply_run_ends(live.messages[:], mi, live.id, live.model_id, grp_live)
@@ -172,9 +204,10 @@ chat_msg_height :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat
 	if reply_steered_away(m, cl.split ? live.running && last : mi == grp_live, live.id, mi) do return {}
 	k := chat_msg_look(app, live, mi, cl, grp_live)
 	if e, ok := chat_height_cache_get(cl.cache, mi, k.key); ok do return e
+	if k.old do k = chat_msg_look_now(app, live, mi, cl, grp_live) // it changed meanwhile
 	waits := g_words_img_waits
 	h, text_y := measure_chat_message(live, mi, cl.w, cl.sm, th, cl.split, cl.reply_inset, grp_live)
-	e := Chat_Height_Entry{key = k.key, total_h = h, rec_h = m.from_user && !cl.split ? h - USER_TURN_GAP : max(24.0, h), text_y = text_y, waiting = g_words_img_waits != waits}
+	e := Chat_Height_Entry{key = k.key, total_h = h, rec_h = m.from_user && !cl.split ? h - USER_TURN_GAP : max(24.0, h), text_y = text_y, waiting = g_words_img_waits != waits, w = cl.split ? 0 : cl.w, inset = cl.reply_inset}
 	if !k.live && !(live.running && last) && !m.mention.pending && !m.mention.failed {
 		chat_height_cache_put(cl.cache, mi, e)
 	}
@@ -216,12 +249,13 @@ chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^
 	if live != nil {
 		chat_height_cache_bind(c, live.id, len(live.messages))
 		c.frame = max(1, c.frame + 1)
+		chat_slide_range(cl, live, sa.offset, vp_h)
 		chat_open_fill(app, live, cl, th, vp_h, whole = !follow && a.has_saved_scroll) // chat_open.odin
 	}
 	arrived := live != nil && chat_images_arrived(app, live, cl, sa, sel, th)
-	if measure || arrived || sa.content_h <= 1.0 || c.laid_w != cl.w || c.laid_sm != cl.sm {
+	if measure || arrived || sa.content_h <= 1.0 || c.laid_w != cl.w || c.laid_inset != cl.reply_inset || c.laid_sm != cl.sm {
 		sa.content_h = measure_chat_content_height(app, a, live, cl.w, cl.sm, th, cl.split, cl.reply_inset, c, cl.table_wide)
-		c.laid_w, c.laid_sm = cl.w, cl.sm
+		c.laid_w, c.laid_inset, c.laid_sm = c.slide ? 0 : cl.w, cl.reply_inset, cl.sm // measured again when it has stopped
 	}
 	max_off := max(0.0, sa.content_h - vp_h)
 	if hold do return
@@ -261,7 +295,7 @@ chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^
 		e = chat_msg_height(app, live, mi, cl, grp_live, th)
 	}
 	g_code_wrap_text = code_wrap_text_key(live.id, &live.messages[mi]) // its wrapped code blocks (words_code.odin)
-	sub := anchor_sub(an, &live.messages[mi], e, cl.w, cl.w - cl.reply_inset, cl.reply_inset, cl.sm, th)
+	sub := anchor_sub(an, &live.messages[mi], e, cl.w, cl.reply_inset, cl.sm, th)
 	g_code_wrap_text = 0
 	to := y + sub - an.screen_y
 	// The end moves with what grew above, and is exact once the chat is drawn.

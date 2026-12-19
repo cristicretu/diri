@@ -771,7 +771,7 @@ limits_apply_broadcast :: proc(provider, line: string) -> bool {
 // Runs argv with `stdin_data` on stdin and returns stdout once a line containing `marker` arrives,
 // the process exits, or `timeout_ms` passes. stdin closes right away when `close_stdin` is set
 // (claude answers then exits); otherwise it stays open until the answer (codex app-server).
-limits_run_cli :: proc(argv: []string, env: []string, stdin_data, marker: string, close_stdin: bool, timeout_ms: i64, allocator := context.temp_allocator) -> (out: string, ok: bool) {
+limits_run_cli :: proc(argv: []string, env: []string, stdin_data, marker: string, close_stdin: bool, timeout_ms: i64, allocator := context.temp_allocator, marker2 := "") -> (out: string, ok: bool) {
 	in_r, in_w, e1 := os.pipe()
 	if e1 != nil do return "", false
 	out_r, out_w, e2 := os.pipe()
@@ -817,7 +817,7 @@ limits_run_cli :: proc(argv: []string, env: []string, stdin_data, marker: string
 		if len(buf) < 8 * 1024 * 1024 do append(&buf, ..tmp[:n])
 		// Only look at complete lines.
 		s := string(buf[:])
-		if lnl := strings.last_index_byte(s, '\n'); lnl >= 0 && strings.contains(s[:lnl], marker) do found = true
+		if lnl := strings.last_index_byte(s, '\n'); lnl >= 0 && strings.contains(s[:lnl], marker) && strings.contains(s[:lnl], marker2) do found = true
 	}
 	if in_open do os.close(in_w)
 	if found {

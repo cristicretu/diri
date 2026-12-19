@@ -283,6 +283,7 @@ layer_secret_press :: proc(app: ^App_State, ev: Event) -> bool {
 @(private = "file")
 layer_perm_press :: proc(app: ^App_State, ev: Event) -> bool {
 	if ev.kind == .Scroll || ev.kind == .Magnify do return true
+	if ev.kind == .Mouse_Up do perm_menu_release(app, ev.x, ev.y)
 	if !layer_is_press(ev.kind) do return false
 	inside := rect_contains(g_perm_ui.menu_r, ev.x, ev.y)
 	if ev.kind == .Mouse_Down && inside do perm_menu_press(app, ev.x, ev.y)

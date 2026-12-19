@@ -294,7 +294,7 @@ split_draw_draft_body :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, p
 	ime: [4]f32
 	m := model_current(app)
 	unsent := thread_draft_preview(app, td_key_pane(sp.draft_serial[pi])) // thread_drafts.odin
-	_, _, _, _ = draw_ff_input_message(dl, comp_r, &g_draft_empty_field, len(unsent) > 0 ? unsent : tr(app.locale, .Composer_Placeholder), model_trigger_label(m), m.logo_id, false, false, false, 1.0, th, app.size_tier, -1, -1, true, &ime)
+	_, _, _, _ = draw_ff_input_message(dl, comp_r, &g_draft_empty_field, len(unsent) > 0 ? unsent : tr(app.locale, .Composer_Placeholder), model_trigger_label(m), m.logo_id, false, false, false, 1.0, th, app.size_tier, -1, -1, true, &ime, chip = model_chip(m))
 }
 
 // ── Drawing ──────────────────────────────────────────────────────────────────

@@ -156,12 +156,11 @@ test_code_mode_picker_frames :: proc(t: ^testing.T) {
 	open :: proc() {
 		g_app.beh.overlay_count = 0
 		_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_MODE_MENU, kind = .Dropdown, roving_count = i32(len(model_catalog_slice())), roving_index = i32(model_row_by_id(model_selected_id()))})
-		model_picker_open_reset(&g_app)
+		model_line_open(0, 0)
 		sc_settle()
 	}
 	row :: proc() -> Rect {
-		top, _ := behavior_top_overlay(&g_app.beh)
-		return model_picker_code_mode_rect(top.bounds, model_catalog_slice())
+		return model_line_code_rect()
 	}
 	hover :: proc(r: Rect) { // the tooltip waits on the wall clock (tooltips.odin)
 		sc_frame(Event{kind = .Mouse_Move, x = r.x - 200, y = r.y})

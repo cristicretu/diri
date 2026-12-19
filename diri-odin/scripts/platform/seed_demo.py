@@ -37,11 +37,13 @@ def say(t):
     out(type="assistant", message={"role": "assistant", "content": [{"type": "text", "text": t}]}, session_id="demo")
 if "stream-json" not in sys.argv or "--input-format" not in sys.argv: sys.exit()
 out(type="system", subtype="init", session_id="demo")
+def model(value, id, name, **o): return dict(value=value, resolvedModel=id, displayName=name, supportsEffort=True, supportedEffortLevels=["low", "medium", "high", "xhigh", "max"], **o)
+MODELS = [model("opus", "claude-opus-5-5", "Opus 5.5"), model("fable", "claude-fable-5-2", "Fable 5.2"), model("sonnet", "claude-sonnet-5-5", "Sonnet 5.5"), model("haiku", "claude-haiku-5-5", "Haiku 5.5")]
 for line in sys.stdin:
     try: m = json.loads(line)
     except ValueError: continue
     if m.get("type") == "control_request":
-        out(type="control_response", response={"subtype": "success", "request_id": m.get("request_id"), "response": {}})
+        out(type="control_response", response={"subtype": "success", "request_id": m.get("request_id"), "response": {"models": MODELS} if m.get("request", {}).get("subtype") == "initialize" else {}})
     if m.get("type") != "user": continue
     out(**{**m, "isReplay": True, "parent_tool_use_id": None})
     if "Take your time" in line: time.sleep(25) # working, with nothing to show for it yet
@@ -53,6 +55,9 @@ if os.name == "nt":
     put(".local/bin/claude.cmd", '@"%s" "%%~dp0claude.py" %%*\n' % sys.executable)
 else:
     put(".local/bin/claude", '#!/bin/sh\nexec %s "%s/.local/bin/claude.py" "$@"\n' % (sys.executable, home), 0o755)
+
+put(".codex/models_cache.json", json.dumps({"fetched_at": "2026-12-01T00:00:00Z", "models": [{"slug": s, "display_name": n, "visibility": "list", "priority": i,
+    "supported_reasoning_levels": [{"effort": e} for e in ("low", "medium", "high")]} for i, (s, n) in enumerate([("gpt-6.2-sol", "GPT-6.2-Sol"), ("gpt-6.2-astra", "GPT-6.2-Astra")])]}))
 
 now = int(time.time())
 projects = ["website", "api", "mobile"]

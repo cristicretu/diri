@@ -967,6 +967,7 @@ accounts_client_apply :: proc(obj: json.Object) -> bool {
 			if ao, is_o := av.(json.Object); is_o {
 				accounts_parse_obj(&g_accounts_view.store, ao)
 				g_accounts_view.version += 1
+				models_account_changed() // model_refresh.odin
 				return true
 			}
 		}

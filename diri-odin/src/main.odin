@@ -2353,16 +2353,6 @@ toggle_full_width :: proc(app: ^App_State) {
 	persist_prefs_to_daemon(app)
 }
 
-// While the sidebar slides, chat text wraps at the narrower (sidebar-open) width, centred in
-// the moving sheet, so it reflows once instead of on every animation frame.
-chat_wrap_sheet :: proc(sheet: Rect, width, height: f32) -> Rect {
-	sp := g_app.sidebar_open_sp
-	if abs(sp.value - sp.target) < 0.001 do return sheet
-	open_w := compute_shell_layout(width, height, g_app.sidebar_side, g_app.sidebar_width, 1.0, g_app.sidebar_side_sp.value).sheet_r.w
-	w := min(sheet.w, open_w)
-	return Rect{sheet.x + (sheet.w - w) * 0.5, sheet.y, w, sheet.h}
-}
-
 // The shared conversation column and the reply indent for the author logo (chat_column.odin).
 chat_column_rect :: proc(sheet: Rect, is_home: bool) -> (col_x, col_w, reply_inset: f32) {
 	if is_home {
@@ -4168,7 +4158,7 @@ app_frame :: proc "c" (
 		when DRAW_STATS do g_frame_temp = int(runtime.global_default_temp_allocator_data.arena.total_used)
 		free_all(context.temp_allocator)
 	}
-	frame_clock_begin(&g_app, diri_os_frame_time()) // frame_clock.odin: the one clock read of a frame
+	frame_clock_begin(&g_app, frame_time_now()) // frame_clock.odin: the one clock read of a frame
 	dt := min(dt_in, FRAME_DT_MAX)
 	ca_marks_frame_begin() // ca_marks.odin
 	composer_blur_frame_begin() // composer_blur.odin
@@ -4425,7 +4415,7 @@ app_frame :: proc "c" (
 
 	active_tid := (!is_home && !active_no_composer) ? string(g_app.agents[g_app.active_agent].id_buf[:g_app.agents[g_app.active_agent].id_len]) : ""
 	chat_sheet, comp_pane_r, comp_pane_vis := cua_computer_split_sheet(sheet, active_si < 0 ? active_tid : "")
-	col_x, col_w, _ := chat_column_rect(chat_wrap_sheet(chat_sheet, width, height), is_home)
+	col_x, col_w, _ := chat_column_rect(chat_sheet, is_home)
 
 	// Defer composer_text_frame_end() for the post-event layout/draw phase; do NOT enter
 	// in-frame short-circuit before the event loop (events may edit the field in-place to same len).
@@ -4455,7 +4445,7 @@ app_frame :: proc "c" (
 	cur_model := model_current(&g_app)
 	active_live := (!is_home) ? app_active_store_thread(&g_app) : nil
 	comp := thread_composer(&g_app, active_live, cur_model) // live_turns.odin
-	comp_g := composer_geom(comp_r, g_app.size_tier, measure_text(model_trigger_label(cur_model), 12.5, .Regular)) // composer_split.odin
+	comp_g := composer_geom_chip(comp_r, g_app.size_tier, model_chip(cur_model, true)) // composer_split.odin
 	attach_btn_r := (g_composer_footer.attach_r.w > 0 && rect_contains(comp_g.meta, g_composer_footer.attach_r.x + 1, g_composer_footer.attach_r.y + 1)) ? g_composer_footer.attach_r : comp_g.attach
 	mode_btn_r := comp_g.model
 	send_btn_r := comp_g.send
@@ -4467,7 +4457,7 @@ app_frame :: proc "c" (
 
 	// Overlays: only build overlay item lists when their overlay is open (zero wasted per-frame work!)
 	mode_popup_r: Rect
-	if behavior_is_open(&g_app.beh, ID_MODE_MENU) || model_picker_showing() do mode_popup_r = model_picker_popup_rect(mode_btn_r, model_cat, width, height)
+	if behavior_is_open(&g_app.beh, ID_MODE_MENU) || model_line_showing() do mode_popup_r = model_line_bounds(mode_btn_r, sheet) // model_line.odin
 
 	picker_items: [MAX_PICKER_ITEMS]Launcher_Item
 	picker_count := behavior_is_open(&g_app.beh, ID_PROJECT_PICKER_MENU) ? launchers_build_project_picker(&g_app.launchers, g_app.locale, &picker_items) : 0
@@ -4760,7 +4750,7 @@ app_frame :: proc "c" (
 				case ID_CMD_MENU:
 					if at := cmd_row_at(cmd_r, ev.x, ev.y); at >= 0 && at < cmd_count do behavior_set_roving_index(&g_app.beh, ID_CMD_MENU, i32(at))
 				case ID_MODE_MENU:
-					model_picker_hover(mode_popup_r, model_cat, ev.x, ev.y)
+					model_line_hover(ev.x, ev.y)
 				case ID_SETTINGS_SELECT_MENU:
 					for i in 0 ..< sel_opt_count {
 						ir := Rect{set_sel_popup_r.x + 6, set_sel_popup_r.y + 6 + f32(i) * 32, set_sel_popup_r.w - 12, 30}
@@ -4815,7 +4805,10 @@ app_frame :: proc "c" (
 		case .Mouse_Up:
 			g_app.mouse_down = false
 			sidebar_nav_mouse_up(&g_app)
-			model_picker_release()
+			if pick := model_line_release(ev.x, ev.y); len(pick) > 0 && behavior_is_open(&g_app.beh, ID_MODE_MENU) {
+				select_model_id(&g_app, pick)
+				behavior_dismiss_top(&g_app.beh)
+			}
 			update_note_mouse_up(&g_app, ev.x, ev.y) // update_ready.odin
 			if feature_tips_mouse_up(&g_app, width, height, ev.x, ev.y) do continue // feature_tips.odin
 			g_app.words_sel.dragging = false
@@ -5050,7 +5043,7 @@ app_frame :: proc "c" (
 				_ = events_view_handle_scroll(&g_app.events_view, ev.x, ev.y, ev.dy, ev.phase)
 				continue
 			}
-			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && notify_settings_scroll(&g_app, ev.x, ev.y, ev.dy) {
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && (notify_settings_scroll(&g_app, ev.x, ev.y, ev.dy) || agent_defaults_settings_wheel(&g_app, ev.x, ev.y, ev.dy)) {
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && settings_tab_scrolls(g_app.settings_tab) {
@@ -5070,7 +5063,7 @@ app_frame :: proc "c" (
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
-				model_picker_wheel(mode_popup_r, model_cat, ev.x, ev.y, ev.dy)
+				model_line_wheel(ev.x, ev.y, ev.dy)
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_PROJECT_TARGET_MENU {
@@ -5591,11 +5584,9 @@ app_frame :: proc "c" (
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
-				if pick, used := model_picker_event(mode_popup_r, model_cat, ev); used {
-					if len(pick) > 0 {
-						select_model_id(&g_app, pick)
-						behavior_dismiss_top(&g_app.beh)
-					}
+				if pick, used, close := model_line_event(ev); used {
+					if len(pick) > 0 do select_model_id(&g_app, pick)
+					if len(pick) > 0 || close do behavior_dismiss_top(&g_app.beh)
 					continue
 				}
 			}
@@ -5769,7 +5760,7 @@ app_frame :: proc "c" (
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
-				_, _ = model_picker_event(mode_popup_r, model_cat, ev)
+				_, _, _ = model_line_event(ev)
 				continue
 			}
 			if active_live != nil && !active_no_composer && msg_sel_bar_key(&g_app, ev) do continue // message_actions.odin
@@ -5867,16 +5858,9 @@ app_frame :: proc "c" (
 						}
 					}
 				case ID_MODE_MENU:
-					if pick, used := model_picker_click(mode_popup_r, model_cat, ev.x, ev.y); used {
-						if len(pick) > 0 {
-							select_model_id(&g_app, pick)
-							behavior_dismiss_top(&g_app.beh)
-						}
-						break
-					}
-					if rect_contains(mode_btn_r, ev.x, ev.y) {
-						behavior_dismiss_top(&g_app.beh)
-					}
+					pick, close := model_line_click(ev.x, ev.y)
+					if len(pick) > 0 do select_model_id(&g_app, pick)
+					if len(pick) > 0 || close do behavior_dismiss_top(&g_app.beh)
 				case ID_CONTEXT_MENU:
 					for i in 0 ..< ctx_count {
 						ir := Rect{ctx_popup_r.x + 6, ctx_popup_r.y + 6 + f32(i) * 30, ctx_popup_r.w - 12, 28}
@@ -6334,14 +6318,13 @@ app_frame :: proc "c" (
 				}
 				g_app.beh.focused_id = ID_COMPOSER_INPUT
 			} else if !active_no_composer && (rect_contains(mode_btn_r, ev.x, ev.y) || (model_notice.change.w > 0 && rect_contains(model_notice.change, ev.x, ev.y))) {
-				mode_popup_r = model_picker_popup_rect(mode_btn_r, model_cat, width, height)
+				model_line_open(ev.x, ev.y, true)
+				mode_popup_r = model_line_bounds(mode_btn_r, sheet)
 				if behavior_open_overlay(&g_app.beh, Overlay_Layer{
 					id = ID_MODE_MENU, kind = .Dropdown,
 					bounds = mode_popup_r, trigger_bounds = mode_btn_r,
 					trigger_id = ID_MODE_TRIG, roving_count = i32(len(model_cat)), roving_index = i32(model_row_by_id(model_selected_id())),
 				}) {
-					model_picker_open_reset(&g_app)
-					models_refresh_maybe()
 					trigger_overlay_entrance(&g_app)
 				}
 			} else if !is_home && active_live != nil && g_app.events_view.taint_hit.reset_r.w > 0 && rect_contains(g_app.events_view.taint_hit.reset_r, ev.x, ev.y) {
@@ -6717,7 +6700,7 @@ app_frame :: proc "c" (
 	active_tid = (!is_home && !active_no_composer) ? string(g_app.agents[g_app.active_agent].id_buf[:g_app.agents[g_app.active_agent].id_len]) : ""
 	chat_sheet, comp_pane_r, comp_pane_vis = cua_computer_split_sheet(sheet, active_si < 0 ? active_tid : "")
 	composer_text_frame_begin()
-	col_x, col_w, g_app.reply_inset = chat_column_rect(chat_wrap_sheet(chat_sheet, width, height), is_home)
+	col_x, col_w, g_app.reply_inset = chat_column_rect(chat_sheet, is_home)
 	comp_h = composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
 	if active_si < 0 do comp_h = composer_shown_h(comp_h, composer_h_key(is_home, g_app.active_agent, active_si))
 	home_block_h = f32(32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0))
@@ -7304,7 +7287,7 @@ app_frame :: proc "c" (
 						&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
 						g_app.composer_attachments[:], &g_app.composer_att_hit,
 						&g_app.voice, &g_app.composer_voice_hit,
-						comp.mode, p_qcnt, &g_app.composer_followup_hit, comp.no_steer, p_blur,
+						comp.mode, p_qcnt, &g_app.composer_followup_hit, comp.no_steer, p_blur, model_chip(cur_model, true),
 					)
 					tips_composer(&g_app, pc_att_r, pc_mode_r, pc_send_r, comp, blocked)
 					composer_footer_draw(&dl, &g_app, pc_mode_r, p_comp, p_live, false, cur_model.provider, &th, mx, my, blocked) // permissions, schedule, context
@@ -7312,7 +7295,7 @@ app_frame :: proc "c" (
 					// Same shape as the focused composer (box, then the model under it) so focus moving
 					// between panes doesn't reshape them; only the controls are left out.
 					pm := model_spec_by_id(p_live != nil ? p_live.model_id : "")
-					pg := composer_geom(p_comp, g_app.size_tier, measure_text(pm.label, 12.5, .Regular)) // composer_split.odin
+					pg := composer_geom_chip(p_comp, g_app.size_tier, model_chip(pm)) // composer_split.odin
 					if p_blur {
 						draw_rect(&dl, pg.box, composer_box_fill(&th, true), COMPOSER_RADIUS, composer_box_border(&th, false, true), 1.0)
 					} else {
@@ -7323,9 +7306,7 @@ app_frame :: proc "c" (
 					tx := pg.box.x + COMPOSER_TEXT_PAD_L
 					tw := max(20, pg.box.w - COMPOSER_TEXT_PAD_L - composer_text_inset_r(pg.btn_h))
 					draw_text_ellipsized(&dl, len(p_unsent) > 0 ? p_unsent : tr(g_app.locale, .Reply_Placeholder), tx, Rect{tx, pg.by + (pg.btn_h - COMPOSER_LINE_H) * 0.5, tw, COMPOSER_LINE_H}, tw, sm.body_pt - 0.5, len(p_unsent) > 0 ? th.text : th.text_muted, .Regular)
-					draw_agent_logo(&dl, pm.logo_id, pg.model.x + COMPOSER_CHIP_LOGO_X, pg.model.y + pg.model.h * 0.5, 12.5, agent_logo_tint(pm.logo_id, &th))
-					lx := pg.model.x + COMPOSER_CHIP_LABEL_X
-					draw_text_ellipsized(&dl, pm.label, lx, Rect{lx, pg.model.y, max(20, pg.box.x + pg.box.w - lx), pg.model.h}, max(20, pg.box.x + pg.box.w - lx), 12.5, th.text_muted, .Regular)
+					draw_model_chip(&dl, pg.model, model_chip(pm), false, &th) // model_line.odin
 				}
 			}
 			split_draw_dividers(&dl, sp, &g_app.split_vis, split_seam_hov, &th) // over the panes' edges
@@ -7352,7 +7333,7 @@ app_frame :: proc "c" (
 				_ = update_note_toolbar_room(&g_app, toolbar_text_x(sheet.x, sb_toggle_r), toolbar_right(sheet, width, sb_toggle_r) - 6.0, hdr_cy, 0)
 			}
 
-			col_x, col_w, g_app.reply_inset = chat_column_rect(chat_wrap_sheet(chat_sheet, width, height), is_home)
+			col_x, col_w, g_app.reply_inset = chat_column_rect(chat_sheet, is_home)
 			comp_h = composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
 			if active_si < 0 do comp_h = composer_shown_h(comp_h, composer_h_key(is_home, g_app.active_agent, active_si))
 			comp_r = Rect{col_x, is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0), col_w, comp_h}
@@ -7488,7 +7469,7 @@ app_frame :: proc "c" (
 					m_lay := chat_lay(&g_app.chat_h_cache, col_w, chat_sm, false, g_app.reply_inset, chat_tbl_wide)
 					m_noted := false
 					m_reading := !chat_following(&g_app.chat_follow) && !chat_gliding(&g_app.chat_follow) && !g_app.chat_scroll.dragging
-					can_fast := !active_live.running && !g_search.jump_active && !g_find.frame_on && sub_dock_pad(active_live) == 0
+					can_fast := !active_live.running && !g_app.chat_h_cache.slide && !g_search.jump_active && !g_find.frame_on && sub_dock_pad(active_live) == 0
 					fast_hit := can_fast && chat_height_cache_fast_ok(&g_app.chat_h_cache, msg_from, n_msgs, col_w, g_app.reply_inset, chat_sm, find_room_val, chat_tbl_wide, g_app.size_tier, g_app.locale, chat_priv, g_app.client.dirty_version, chat_vis_rev, chat_cw_rev, chat_td_rev, chat_img_gen)
 					rail_copied := fast_hit
 					any_pending_or_carried := false
@@ -7548,7 +7529,7 @@ app_frame :: proc "c" (
 						m_live := mi == grp_live
 						_ = m_is_last
 						m_look := chat_msg_look(&g_app, active_live, mi, &m_lay, grp_live) // chat_anchor.odin
-						m_key, r_head, r_ends := m_look.key, m_look.head, m_look.ends
+						r_head, r_ends := m_look.head, m_look.ends
 						m_text_y: f32
 						if m.from_user {
 							in_reply_run = false
@@ -7556,7 +7537,7 @@ app_frame :: proc "c" (
 							run_y_start = msg_y_start
 							in_reply_run = true
 						}
-						if ce, ok := chat_height_cache_get(&g_app.chat_h_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, chat_draw_vp) {
+						if ce, ok := chat_height_cache_get(&g_app.chat_h_cache, mi, m_look.key); ok && chat_block_offscreen(cy, ce.total_h, chat_draw_vp) {
 							if !rail_copied {
 								doc_y := msg_y_start + chat_y0 - chat_vp.y
 								if m.from_user {
@@ -7573,11 +7554,12 @@ app_frame :: proc "c" (
 							cy += ce.total_h
 							continue
 						}
+						m_key := m_look.old ? chat_msg_look_now(&g_app, active_live, mi, &m_lay, grp_live).key : m_look.key
 						prev_cached_h := mi < len(g_app.chat_h_cache.entries) ? g_app.chat_h_cache.entries[mi].total_h : f32(-1)
 						m_waits := g_words_img_waits
 						defer {
 							total := cy - msg_y_start
-							me := Chat_Height_Entry{key = m_key, total_h = total, rec_h = m.from_user ? total - USER_TURN_GAP : max(24.0, total), text_y = m_text_y, waiting = g_words_img_waits != m_waits}
+							me := Chat_Height_Entry{key = m_key, total_h = total, rec_h = m.from_user ? total - USER_TURN_GAP : max(24.0, total), text_y = m_text_y, waiting = g_words_img_waits != m_waits, w = col_w, inset = g_app.reply_inset}
 							chat_height_cache_put(&g_app.chat_h_cache, mi, me)
 							if fast_hit && abs(total - prev_cached_h) > 0.01 {
 								fast_hit = false
@@ -7874,7 +7856,7 @@ app_frame :: proc "c" (
 				&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
 				g_app.composer_attachments[:], &g_app.composer_att_hit,
 				&g_app.voice, &g_app.composer_voice_hit,
-				comp.mode, qcnt, &g_app.composer_followup_hit, comp.no_steer, !is_home && composer_blur_enabled(canvas_live_is_small()),
+				comp.mode, qcnt, &g_app.composer_followup_hit, comp.no_steer, !is_home && composer_blur_enabled(canvas_live_is_small()), model_chip(cur_model, true),
 			)
 			if show_suggestion {
 				sug_tok := glass_overlay_begin(&dl, 0)
@@ -7982,7 +7964,7 @@ app_frame :: proc "c" (
 			case .Secret_Popover:
 				if composer_secrets_popover_open() || g_secret_chips.open_sp.value > 0.02 do anim |= composer_secrets_draw_popover(&dl, &g_app, comp_pop_anchor, &th, l_mx, l_my, dt, out_ime_rect)
 			case .Perm_Menu:
-				perm_ui_draw_menu(&dl, &g_app, active_live, cur_model.provider, &th, l_mx, l_my) // approvals_ui.odin
+				anim |= perm_ui_draw_menu(&dl, &g_app, active_live, cur_model.provider, sheet, sheet_drawn_rect(sheet, width, height), &th, l_mx, l_my, dt) // approvals_ui.odin
 			}
 		}
 		dl.clip = old
@@ -8190,7 +8172,7 @@ app_frame :: proc "c" (
 
 		switch ov.id {
 		case ID_MODE_MENU:
-			anim |= model_picker_draw_popup(&dl, mode_popup_r, mode_btn_r, model_cat, model_selected_id(), mx, my, &th, sm.body_pt - 1.0, dt, true) // its own entrance, not overlay_scale
+			anim |= model_line_draw(&dl, mode_btn_r, sheet, sheet_drawn_rect(sheet, width, height), mx, my, &th, dt, true) // its own entrance, not overlay_scale
 
 		case ID_CMD_MENU:
 			draw_rect(&dl, Rect{0, 0, width, height}, th.backdrop)
@@ -8634,7 +8616,9 @@ app_frame :: proc "c" (
 	}
 	g_tip.mx, g_tip.my = raw_mx, raw_my
 	// The model picker fades out after it closes.
-	if !behavior_is_open(&g_app.beh, ID_MODE_MENU) do anim |= model_picker_draw_popup(&dl, mode_popup_r, mode_btn_r, model_cat, model_selected_id(), blocked ? f32(-1e6) : raw_mx, blocked ? f32(-1e6) : raw_my, &th, sm.body_pt - 1.0, dt, false)
+	if !behavior_is_open(&g_app.beh, ID_MODE_MENU) {
+		anim |= model_line_draw(&dl, mode_btn_r, sheet, sheet_drawn_rect(sheet, width, height), LAYER_AWAY, LAYER_AWAY, &th, dt, false)
+	}
 
 	anim |= rename_frame_end(&g_app, out_ime_rect) // session_rename.odin
 	anim |= chat_find_frame_end(&g_app, out_ime_rect) // chat_find.odin
