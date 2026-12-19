@@ -1040,6 +1040,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 	steer := send_wants_steer(req_mode)
 	from_tool := json_obj_bool(obj, "tool", false) // diri_send_message: it is told what happened (agent_send.odin)
 	if from_tool {
+		if "effort" not_in obj do spec.effort = agent_send_effort(d, req_tid, spec)
 		if why := agent_send_refusal(d, req_tid, by, spec, req_cwd, has_req_extra ? req_extra : "", has_req_extra, req_mode == .Steer); len(why) > 0 {
 			agent_send_refused(client_fd, why)
 			return
@@ -1090,7 +1091,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 		to := strings.clone(d.state.threads[tidx].id, context.temp_allocator)
 		from_model := fam_sender_model(by)
 		if ci := store_find_thread(&d.state, by); ci >= 0 do from_model = d.state.threads[ci].model_id
-		waits := d.state.threads[tidx].running
+		waits := group_relay_waits(d, tidx)
 		group_relay_post(d, to, by, strings.clone(from_model, context.temp_allocator), prompt, .Message, agent_only = true)
 		daemon_save_state(d)
 		daemon_broadcast_state(d)

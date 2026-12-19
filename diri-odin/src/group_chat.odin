@@ -299,17 +299,30 @@ daemon_relay_pump :: proc(d: ^Daemon) {
 	}
 }
 
+// Who a relay turn runs as: the chat's model, at the effort its process runs at, if one is up (the
+// app keeps the person's choice); else the CLI's.
+@(private = "file")
+group_relay_spec :: proc(d: ^Daemon, th: ^Store_Thread) -> Model_Spec {
+	spec := model_spec_by_id(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID)
+	if ji := daemon_find_job(d, th.id); ji >= 0 do spec.effort = d.jobs[ji].live.effort
+	return spec
+}
+
+// Something comes before the replies `tidx`'s agent hasn't had, so they don't start a turn now.
+group_relay_waits :: proc(d: ^Daemon, tidx: int) -> bool {
+	th := &d.state.threads[tidx]
+	if th.relay_held || th.closed_bg || th.running || th.limit.resume_at > 0 || th.auto.at > 0 do return true
+	for &q in th.queued do if len(q.by) == 0 do return true // the person's message goes first and takes them
+	return live_choose(d, th, group_relay_spec(d, th), th.cwd, false) == .Queue // a turn of its own is still on
+}
+
 // Starts a turn answering the replies `tidx`'s agent hasn't had, when nothing comes first.
 daemon_relay_turn :: proc(d: ^Daemon, tidx: int) -> bool {
 	th := &d.state.threads[tidx]
 	at := group_relay_due(th)
-	if at < 0 || th.relay_held || th.closed_bg || th.running || th.limit.resume_at > 0 || th.auto.at > 0 do return false
-	for &q in th.queued do if len(q.by) == 0 do return false // the person's message goes first and takes them
-	spec := model_spec_by_id(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID)
-	// The effort its process runs at, if one is up (the app keeps the person's choice); else the CLI's.
-	if ji := daemon_find_job(d, th.id); ji >= 0 do spec.effort = d.jobs[ji].live.effort
+	if at < 0 || group_relay_waits(d, tidx) do return false
+	spec := group_relay_spec(d, th)
 	cwd := strings.clone(th.cwd, context.temp_allocator)
-	if live_choose(d, th, spec, cwd, false) == .Queue do return false // a turn of its own is still on
 	text := group_relay_text(&d.state, tidx)
 	if len(text) == 0 {
 		group_relay_taken(&d.state, th.id)
