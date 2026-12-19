@@ -86,7 +86,11 @@ exit_code :: proc(status: c.int) -> i32 {return i32(posix.WEXITSTATUS(status))}
 // serve waits on a socket named on the command line (serve_windows.odin).
 holder_link :: proc() -> (spec, reply: posix.FD) {
 	if len(os.args) < 3 do return -1, -1
-	fd := uds_connect(slashes(os.args[2]))
+	path := slashes(os.args[2])
+	// Started by Windows itself, it has the account's own environment, not the connection's: the home
+	// folder is the one the socket is in.
+	if i := strings.index(path, "/.diri-odin-host/"); i > 0 do os.set_env("USERPROFILE", path[:i])
+	fd := uds_connect(path)
 	return fd, fd
 }
 
