@@ -33,7 +33,7 @@ Write a plan with to-dos.
 
 Agents write notes back.
 
-Send to-dos to agents. [Vote](https://github.com/cristicretu/diri/issues?q=%22Send+to-dos+to+agents%22)
+Send to-dos to agents. [Vote](https://github.com/cristicretu/diri/issues/1555)
 
 You stay at the level of the plan while the agents do the work.
 
@@ -50,7 +50,7 @@ You stay at the level of the plan while the agents do the work.
 
 Runs on x86_64 PCs.
 
-Installs with no warning. [Vote](https://github.com/cristicretu/diri/issues?q=%22Sign+the+Windows+build%22)
+Installs with no warning. [Vote](https://github.com/cristicretu/diri/issues/1556)
 
 A native app, alongside macOS and Linux.
 
@@ -71,7 +71,7 @@ Every session on one canvas.
 
 Agents steer agents. [Follow](https://github.com/cristicretu/diri/pull/1514)
 
-Hundreds in parallel. [Vote](https://github.com/cristicretu/diri/issues?q=%22Hundreds+of+agents+in+parallel%22)
+Hundreds in parallel. [Vote](https://github.com/cristicretu/diri/issues/1557)
 
 With status, review, and coordination that still fit in one head.
 
@@ -88,9 +88,9 @@ With status, review, and coordination that still fit in one head.
 
 Chats in their own worktree.
 
-Worktrees ready to run. [Vote](https://github.com/cristicretu/diri/issues?q=%22Worktrees+ready+to+run%22)
+Worktrees ready to run. [Vote](https://github.com/cristicretu/diri/issues/1558)
 
-More than one repo. [Vote](https://github.com/cristicretu/diri/issues?q=%22Several+repos+in+one+project%22)
+More than one repo. [Vote](https://github.com/cristicretu/diri/issues/1559)
 
 For work that spans repos, with nothing to set up first.
 
@@ -107,7 +107,7 @@ For work that spans repos, with nothing to set up first.
 
 Fork a chat at any message.
 
-Ask without forking. [Vote](https://github.com/cristicretu/diri/issues?q=%22Ask+a+side+question%22)
+Ask without forking. [Vote](https://github.com/cristicretu/diri/issues/1560)
 
 Ask about the work without adding to the chat it came from.
 
