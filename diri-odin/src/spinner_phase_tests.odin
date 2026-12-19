@@ -121,8 +121,13 @@ test_spinner_phase_survives_hover_and_resort :: proc(t: ^testing.T) {
 		}
 	}
 
-	check :: proc(t: ^testing.T, base: []Ph_Dots, got: []Ph_Dots, keys: [2]u64, what: string) {
+	check :: proc(t: ^testing.T, base: []Ph_Dots, got: []Ph_Dots, keys: [2]u64, what: string, under: u64 = 0) {
 		for key in keys {
+			if key == under { // the row under the pointer says Close instead
+				_, there := ph_find(got, key)
+				testing.expectf(t, !there, "%s: no mark beside Close", what)
+				continue
+			}
 			b, ok0 := ph_find(base, key)
 			g, ok1 := ph_find(got, key)
 			testing.expectf(t, ok0 && ok1, "%s: loader drawn", what)
@@ -136,7 +141,7 @@ test_spinner_phase_survives_hover_and_resort :: proc(t: ^testing.T) {
 		r := sg.rows[ri].r
 		app.elapsed_sec += 0.37
 		n, _ := ph_frame(app, r.x + r.w * 0.5, r.y + r.h * 0.5, &got)
-		check(t, base[:nb], got[:n], keys, fmt.tprintf("hover row %d", ri))
+		check(t, base[:nb], got[:n], keys, fmt.tprintf("hover row %d", ri), sg.rows[ri].kind == .Agent ? ca_mark_key_for(agent_id(&app.agents[sg.rows[ri].agent_idx])) : 0)
 		n, _ = ph_frame(app, -1, -1, &got)
 		check(t, base[:nb], got[:n], keys, fmt.tprintf("leave row %d", ri))
 	}

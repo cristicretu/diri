@@ -119,7 +119,7 @@ test_ad_timeline_lets_go :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_ad_never_begins_with_the_shelf_open :: proc(t: ^testing.T) {
+test_ad_never_begins_with_closed_open :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_ad_test_mu)
 	defer sync.mutex_unlock(&g_ad_test_mu)
 	saved := g_ad
@@ -129,7 +129,7 @@ test_ad_never_begins_with_the_shelf_open :: proc(t: ^testing.T) {
 	defer free(app)
 	app.sbg.valid = true
 	app.agent_count = 1
-	app.sbg.shelf_open[1] = true
+	app.sbg.closed_open = true
 	testing.expect(t, !ad_begin(app, 0), "the open shelf shows where it went")
 	testing.expect_value(t, g_ad.n, 0)
 }

@@ -19,7 +19,9 @@ $label = if ($Release) { "" } else { "dev $tag" }
 
 foreach ($s in @("vs", "ps")) {
     Run "$sdk\fxc.exe" /nologo /O3 /T "${s}_4_0" /E "${s}_main" /D HLSL=1 /Fh "$out\quad_$s.h" /Vn "g_${s}_main" src\plat\quad.shader
-    Run "$sdk\fxc.exe" /nologo /O3 /T "${s}_4_0" /E "blur_$s" /D HLSL=1 /Fh "$out\veil_$s.h" /Vn "g_blur_$s" src\plat\veil.shader
+}
+foreach ($s in @("blur_vs", "down_ps", "axis_ps", "comp_ps")) {
+    Run "$sdk\fxc.exe" /nologo /O3 /T "$($s.Substring($s.Length - 2))_4_0" /E $s /D HLSL=1 /Fh "$out\$s.h" /Vn "g_$s" src\plat\blur.shader
 }
 Run "$sdk\rc.exe" /nologo /fo "$out\diri.res" windows\diri.rc
 

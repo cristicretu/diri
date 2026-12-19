@@ -108,6 +108,12 @@ td_find :: proc(s: ^Thread_Drafts, key: string) -> int {
 	return -1
 }
 
+// Row `idx` has words that were not sent.
+thread_draft_has :: proc(app: ^App_State, idx: int) -> bool {
+	k := td_key_agent(app, idx)
+	return k.len > 0 && td_find(&app.thread_drafts, td_str(&k)) >= 0
+}
+
 @(private = "file")
 td_free :: proc(e: ^Thread_Draft) {
 	delete(e.key, td_alloc())

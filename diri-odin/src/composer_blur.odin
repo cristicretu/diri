@@ -4,7 +4,7 @@ import "core:sync"
 import "core:testing"
 
 // ── Progressive bottom blur behind the floating chat composer ────────────────
-// On macOS (Metal), the scrolling conversation continues past the visible viewport behind the
+// On every system (composer_blur.metal; plat/blur.shader on Linux and Windows), the scrolling conversation continues past the visible viewport behind the
 // floating composer stack and footer down to the bottom of the sheet. Only the bottom strip of
 // panes whose messages actually reach the blur band is rendered into a tiny 1x-logical premultiplied
 // texture, downsampled to 0.5x, blurred with a separable 17-texel Gaussian, and composited in-place
@@ -48,16 +48,13 @@ g_composer_blur_regions: [COMPOSER_BLUR_MAX]Composer_Blur_Region
 g_composer_blur_count: int
 g_composer_blur_off: bool // renderer "before" comparison and tests
 
-// Linux and Windows draw the veil only (src/plat/veil.shader), PLAT_VEILS of them at most.
-COMPOSER_VEILS_MAX :: COMPOSER_BLUR_MAX when ODIN_OS == .Darwin else 2
-
 foreign import composer_blur_lib { PLATFORM_LIB }
 @(default_calling_convention = "c")
 foreign composer_blur_lib {
 	diri_os_composer_blur_set     :: proc(regions: ^Composer_Blur_Region, count: i32) ---
 	diri_os_composer_blur_release :: proc() ---
 	diri_os_composer_blur_bytes   :: proc() -> i32 ---
-	diri_os_composer_blur_ready   :: proc() -> bool ---
+	diri_os_composer_blur_ready   :: proc() -> bool --- // false: no blur here; Linux and Windows drawing in software
 }
 
 composer_blur_frame_begin :: proc() {
@@ -84,22 +81,11 @@ composer_blur_frame_end :: proc() {
 
 composer_blur_enabled :: proc(canvas_on: bool = false) -> bool {
 	if canvas_on || g_composer_blur_off do return false
-	when ODIN_OS == .Darwin {
-		when ODIN_TEST {
-			return true
-		} else {
-			return diri_os_composer_blur_ready()
-		}
+	when ODIN_TEST {
+		return true
 	} else {
-		return false
+		return diri_os_composer_blur_ready()
 	}
-}
-
-// The veil, which every system draws.
-composer_veil_enabled :: proc() -> bool {
-	if g_composer_blur_off do return false
-	when ODIN_TEST do return true
-	else do return diri_os_composer_blur_ready()
 }
 
 // Solid composer card surface: keeps typing crisp and opaque while floating above the
@@ -307,7 +293,7 @@ composer_blur_veil :: proc(dl: ^Draw_List, sheet: Rect, k: f32, th: ^Theme, part
 	p := part.w > 0 ? part : sheet
 	bg := composer_blur_bg_rgb(th)
 	if k <= 0.002 || sheet.w < 2 || sheet.h < 2 do return
-	if !composer_veil_enabled() || g_composer_blur_count >= COMPOSER_VEILS_MAX {
+	if !composer_blur_enabled() || g_composer_blur_count >= COMPOSER_BLUR_MAX {
 		draw_rect(dl, Rect{p.x + 1, p.y + 1, p.w - 2, p.h - 2}, {bg[0], bg[1], bg[2], 0.9 * k}, part.w > 0 ? 0 : 13)
 		return
 	}
