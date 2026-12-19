@@ -594,7 +594,7 @@ test_phone_pane_render_pngs :: proc(t: ^testing.T) {
 				&dl, comp_r, &g_app.composer_field, "Ask anything", spec.label, spec.logo_id,
 				false, true, false, 1.0, &th, .Default, -100, -100, false, &ime,
 				g_app.composer_attachments[:], &g_app.composer_att_hit,
-				&g_app.voice, &g_app.composer_voice_hit, .Queue, 0, &g_app.composer_followup_hit, false,
+				&g_app.voice, &g_app.composer_voice_hit,
 			)
 
 			// ── Right Pane: Native Phone Pane ────────────────────────────────

@@ -173,7 +173,8 @@ Tp :: struct {
 	proof_t:      f32,
 	proof_on:     bool,
 	proof_at:     f64,
-	proof_page:   Rect,
+	proof_page:   Rect, // with the way from the word to it
+	proof_card:   Rect,
 	stop_tid:     [64]u8, // Stop was pressed here for this chat
 	stop_n:       int,
 	retry:        bool, // Try now: stop, then go on
@@ -194,6 +195,12 @@ turn_pages_forget :: proc() {
 	g.hit_n, g.act = 0, .None
 	g.pile_r, g.head_r, g.act_r, g.answer_r, g.proof_page = {}, {}, {}, {}, {}
 }
+
+// An earlier page is in the finished answer's place.
+turn_pages_leafing :: proc() -> bool {return g.bound && g.phase == .Done && (g.leaf || g.leaf_t > 0)}
+
+// The step shown for a word of the answer lies over the chat here.
+turn_pages_proof_over :: proc(x, y: f32) -> bool {return g.bound && g.proof_t > 0 && rect_contains(g.proof_card, x, y)}
 
 // The frame after this one is needed.
 turn_pages_moving :: proc() -> bool {return g.bound && g.moving || views_moving}
@@ -1482,13 +1489,14 @@ turn_pages_proofs :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, 
 
 // Over everything in the chat: the page a number came from.
 turn_pages_draw_proof :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, x, w: f32, vp: Rect, th: ^Theme) {
-	g.proof_page = {}
+	g.proof_page, g.proof_card = {}, {}
 	if !g.bound || g.proof_t <= 0 || g.phase != .Done || g.proof_key < 0 || g.proof_key >= len(g.pages) do return
 	p := &g.pages[g.proof_key]
 	top := g.answer_r.y + g.answer_r.h + 4
 	if top + TP_PAGE_H + 8 > vp.y + vp.h do top = g.proof_r.y - TP_PAGE_H - 6
 	t := g.proof_t
 	r := Rect{x - TP_OUT, top - 7 * (1 - t), w + 2 * TP_OUT, TP_PAGE_H}
+	g.proof_card = r
 	g.proof_page = Rect{r.x, min(r.y, g.proof_r.y), r.w, max(r.y + r.h, g.proof_r.y + g.proof_r.h) - min(r.y, g.proof_r.y)}
 	q0 := dl.count
 	draw_shadow(dl, r, TP_R, 24, 8, Color{0, 0, 0, th.dark ? 0.4 : 0.1})

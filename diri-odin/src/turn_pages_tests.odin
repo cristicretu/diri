@@ -739,3 +739,79 @@ test_asked_saved_with_its_step :: proc(t: ^testing.T) {
 	testing.expect_value(t, ask_step_answer(&old, 2), "No")
 	testing.expect_value(t, ask_answered_rows(nil, &old, 0, 0, 400, nil, .EN, true), f32(0))
 }
+
+// The box that goes to a line (composer_go.odin) in a reply that was pages: the reply opens for it, and
+// leafing to an earlier step sends it home with its words kept.
+@(test)
+test_the_box_in_a_finished_reply :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // swaps HOME and app-wide state: one at a time
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/pages-box-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	png, has_png := os.lookup_env("DIRI_GO_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer if has_png do delete(png)
+	diri_os_wake_owner_only(true)
+	os.set_env("HOME", home)
+	defer {
+		cgo_go(&g_app, {})
+		field_clear(&g_app.composer_field)
+		thread_drafts_destroy(&g_app)
+		diri_os_wake_owner_only(false)
+		turn_pages_forget()
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		g_app.active_agent = -1
+		_ = cgo_frame(&g_app, nil, false, 0, 0, 0)
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	if !sc_reset(t, home) do return
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-a"))
+	sc_settle()
+	tt_begin("Why is the export slow?")
+	tt_reply(20)
+	a := tt_step("Read src/export.ts", .Read, .Running, {kind = .Read, file_path = "src/export.ts"})
+	tt_end(a, .Done, TT_FILE)
+	b := tt_step("Time the export", .Command, .Running, {kind = .Command, command = "node time.js"})
+	tt_end(b, .Done, "62.4 s for 20000 rows", 900)
+	tt_say("It asks the database once per row.\n\nThe export took 62.4 s for 20000 rows.\n\nI would read 500 rows at a time.")
+	sc_settle(30)
+	tt_finish(12)
+	sc_settle(80)
+
+	us := cgo_all_units(&g_app)
+	first: Cgo_Place
+	for &u in us {
+		p := cgo_unit_place(&g_app, &u)
+		if strings.has_prefix(cgo_src(&p), "It asks") do first = p
+	}
+	if !testing.expect(t, first.kind == .Line, "the answer's lines can be gone to") do return
+	at0, last0, h0 := tt_text_at("It"), tt_text_at("I"), g_app.chat_scroll.content_h
+	cgo_go(&g_app, first)
+	sc_settle(40)
+	at1, last1, h1 := tt_text_at("It"), tt_text_at("I"), g_app.chat_scroll.content_h
+	room := cgo_room("s-a", 0, 1 << 30)
+	testing.expectf(t, abs((last1.y - at1.y) - (last0.y - at0.y) - room) < 1, "the words below make room (%.1f, room %.1f)", (last1.y - at1.y) - (last0.y - at0.y), room)
+	testing.expectf(t, abs(h1 - h0 - room) < 1, "and the chat is that much longer (%.1f -> %.1f, room %.1f)", h0, h1, room)
+	sc_shot("pages-box")
+
+	ac_type("Every row?")
+	sc_settle(4)
+	field_clear(&g_app.composer_field) // Left leafs only with nothing typed
+	sc_key(.Left)
+	sc_settle(40)
+	testing.expect(t, turn_pages_leafing() && !cgo_away(&g_app), "the step is in the answer's place, the box at the end")
+	testing.expect_value(t, len(cgo_all_units(&g_app)), 0)
+	sc_shot("pages-leaf")
+	sc_key(.Escape)
+	sc_settle(60)
+	testing.expect(t, !turn_pages_leafing() && len(cgo_all_units(&g_app)) > 0, "back to the answer")
+}

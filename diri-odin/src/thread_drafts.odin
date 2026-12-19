@@ -93,7 +93,11 @@ td_key_agent :: proc(app: ^App_State, idx: int) -> Td_Key {
 
 // The surface on screen.
 td_key_shown :: proc(app: ^App_State) -> Td_Key {
-	if app.active_agent >= 0 && app.active_agent < app.agent_count do return td_key_agent(app, app.active_agent)
+	if app.active_agent >= 0 && app.active_agent < app.agent_count {
+		k := td_key_agent(app, app.active_agent)
+		cgo_key(app, &k) // composer_go.odin: the line of the chat the box is at
+		return k
+	}
 	if app.split_home_draft != 0 do return td_key_pane(app.split_home_draft)
 	if i := hd_current(app); i >= 0 {
 		d := &app.home_drafts.d[i]
@@ -207,6 +211,7 @@ td_empty :: proc(e: ^Thread_Draft) -> bool {
 // Keeps what the composer holds under `key`; an empty composer leaves no draft.
 @(private = "file")
 td_store :: proc(app: ^App_State, key: string) {
+	if cgo_key_is_queue(key) do return // composer_go.odin: a waiting message, kept in the queue
 	s := &app.thread_drafts
 	h := td_alloc()
 	old := td_find(s, key)
@@ -284,6 +289,7 @@ thread_draft_leave :: proc(app: ^App_State, next: Td_Key = {}) {
 	}
 	was := s.bound
 	ask_ui_composer_leave(app, td_str(&was)) // ask_ui.odin: a question's typed answer is not a draft
+	cgo_edit_leave(app, td_str(&was)) // composer_go.odin: an edited waiting message keeps its changes
 	s.bound = {}
 	td_store(app, td_str(&was))
 	td_clear_composer(app, strings.has_prefix(td_str(&was), TD_HOME))
@@ -345,7 +351,8 @@ thread_draft_closed :: proc(app: ^App_State, key: Td_Key, undo: bool) {
 	key := key
 	k := td_str(&key)
 	if len(k) == 0 do return
-	if td_str(&s.bound) == k do thread_draft_leave(app)
+	if td_str(&s.bound) == k || cgo_key_of_thread(td_str(&s.bound), k) do thread_draft_leave(app)
+	if !undo do thread_draft_drop_places(app, k)
 	i := td_find(s, k)
 	if i < 0 do return
 	if undo {
@@ -355,6 +362,12 @@ thread_draft_closed :: proc(app: ^App_State, key: Td_Key, undo: bool) {
 		td_remove(s, i)
 	}
 	if !s.hold do thread_drafts_save(app)
+}
+
+// The notes written along chat `tid` (composer_go.odin): sent, or closed with it.
+thread_draft_drop_places :: proc(app: ^App_State, tid: string) {
+	s := &app.thread_drafts
+	#reverse for &e, i in s.d do if cgo_key_of_thread(e.key, tid) do td_remove(s, i)
 }
 
 // The same surface under a new name: a new chat got its real id, or a home draft moved to another project.

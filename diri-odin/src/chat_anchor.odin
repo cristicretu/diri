@@ -297,6 +297,7 @@ chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^
 		e = c.entries[mi]
 	} else {
 		for i in from ..< mi do y += chat_msg_height(app, live, i, cl, grp_live, th).total_h
+		if !cl.split do y += cgo_room(live.id, from, mi) // composer_go.odin
 		e = chat_msg_height(app, live, mi, cl, grp_live, th)
 	}
 	g_code_wrap_text = code_wrap_text_key(live.id, &live.messages[mi]) // its wrapped code blocks (words_code.odin)

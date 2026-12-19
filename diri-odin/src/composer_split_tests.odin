@@ -18,7 +18,7 @@ draw_composer :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, running, focused: boo
 	if gem do gemini_banner_draw(dl, gemini_banner(live, r, 0, .EN), th, -1, -1, false)
 	ime: [4]f32
 	ph := running ? "Queue follow-up..." : (gem ? "Message..." : "Ask anything")
-	input_r, attach_r, mode_r, send_r = draw_ff_input_message(dl, r, &app.composer_field, ph, label, spec.logo_id, running, focused, false, 1, th, .Default, -1e6, -1e6, false, &ime, nil, nil, &app.voice, &app.composer_voice_hit, .Queue, 0, &app.composer_followup_hit, false)
+	input_r, attach_r, mode_r, send_r = draw_ff_input_message(dl, r, &app.composer_field, ph, label, spec.logo_id, running, focused, false, 1, th, .Default, -1e6, -1e6, false, &ime, nil, nil, &app.voice, &app.composer_voice_hit)
 	composer_footer_draw(dl, app, mode_r, r, live, false, spec.provider, th, -1e6, -1e6, false)
 	return
 }
@@ -257,9 +257,8 @@ test_composer_single_button_stable_wrap_and_tips :: proc(t: ^testing.T) {
 		testing.expect_value(t, g_tip.cand_lbl, want_lbl)
 		testing.expect_value(t, g_tip.cand_sc, key_label(want_sc))
 	}
-	check_tip(t, "", Composer_Send{busy = true, stop = true, mode = .Queue}, tr(g_app.locale, .Tip_Stop), "Esc", send_r)
-	check_tip(t, "follow up", Composer_Send{busy = true, stop = true, mode = .Queue}, tr(g_app.locale, .Tip_Queue), "↵", send_r)
-	check_tip(t, "steer now", Composer_Send{busy = true, stop = true, mode = .Steer}, tr(g_app.locale, .Tip_Steer), "↵", send_r)
+	check_tip(t, "", Composer_Send{busy = true, stop = true}, tr(g_app.locale, .Tip_Stop), "Esc", send_r)
+	check_tip(t, "follow up", Composer_Send{busy = true, stop = true}, tr(g_app.locale, .Tip_Queue), "↵", send_r)
 	check_tip(t, "", Composer_Send{}, tr(g_app.locale, .Tip_Send), "↵", send_r)
 	check_tip(t, "hello", Composer_Send{}, tr(g_app.locale, .Tip_Send), "↵", send_r)
 }

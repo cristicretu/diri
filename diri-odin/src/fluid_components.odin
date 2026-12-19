@@ -684,6 +684,9 @@ composer_att_remove_hovered :: proc(hit: ^Composer_Attachment_Hit, mx, my: f32) 
 
 // Fluid Functionalism InputMessage (maJBA chat composer with attachments strip, multiline wrap,
 // Model Switcher, Voice Mic/TTS controls & Stop button)
+// The box travels through the chat without the settings row (composer_go.odin).
+Composer_Part :: enum {All, Box, Row}
+
 draw_ff_input_message :: proc(
 	dl: ^Draw_List,
 	r: Rect,
@@ -704,211 +707,207 @@ draw_ff_input_message :: proc(
 	out_att_hit: ^Composer_Attachment_Hit = nil,
 	voice: ^Voice_State = nil,
 	out_voice_hit: ^Composer_Voice_Hit = nil,
-	followup_mode: Followup_Mode = .Queue,
-	queued_count: int = 0,
-	out_followup_hit: ^Composer_Followup_Hit = nil,
-	no_steer: bool = false,
 	solid_over_blur: bool = false,
 	chip: Model_Chip = {}, // the model with its levels (model_line.odin); else mode_label alone
+	part: Composer_Part = .All,
 ) -> (input_r, attach_r, mode_r, send_r: Rect) {
 	// composer_split.odin: the box for writing, and the settings row under it
 	g := len(chip.spec.label) > 0 ? composer_geom_chip(r, tier, chip) : composer_geom(r, tier, measure_text(mode_label, 12.5, .Regular))
 	box := g.box
 	btn_h := g.btn_h
-	level := th.dark ? 2 : 3
-	rad := COMPOSER_RADIUS
-	use_glass := glass_enabled() && !glass_workspace_covered() && field == &g_app.composer_field
-	glass_tok: Glass_Token
-	if use_glass {
-		glass_tok = glass_surface_begin(dl, GLASS_ID_COMPOSER, box, rad, interactive = true, merge_group = 1)
-	} else {
-		if th.dark {
-			draw_shadow(dl, box, rad, 10.0, 2.0, Color{0, 0, 0, 0.14})
+	send_r = g.send
+	if part != .Row {
+		level := th.dark ? 2 : 3
+		rad := COMPOSER_RADIUS
+		use_glass := part == .All && glass_enabled() && !glass_workspace_covered() && field == &g_app.composer_field
+		glass_tok: Glass_Token
+		if use_glass {
+			glass_tok = glass_surface_begin(dl, GLASS_ID_COMPOSER, box, rad, interactive = true, merge_group = 1)
 		} else {
-			draw_shadow(dl, box, rad, 14.0, 3.0, Color{0, 0, 0, 0.045})
-			draw_shadow(dl, box, rad, 3.0, 1.0, Color{0, 0, 0, 0.025})
+			if th.dark {
+				draw_shadow(dl, box, rad, 10.0, 2.0, Color{0, 0, 0, 0.14})
+			} else {
+				draw_shadow(dl, box, rad, 14.0, 3.0, Color{0, 0, 0, 0.045})
+				draw_shadow(dl, box, rad, 3.0, 1.0, Color{0, 0, 0, 0.025})
+			}
+			border := composer_box_border(th, focused, solid_over_blur)
+			draw_rect(dl, box, composer_box_fill(th, solid_over_blur), rad, border, 1.0)
 		}
-		border := composer_box_border(th, focused, solid_over_blur)
-		draw_rect(dl, box, composer_box_fill(th, solid_over_blur), rad, border, 1.0)
-	}
-	if field == &g_app.composer_field {
-		goal_beam_frame(field) // goal_beam.odin: a draft that contains "/goal"
-		goal_beam_draw(dl, box, rad, .Md, th)
-		// Images in the text (inline_images.odin): in step with the list, drawn with this theme.
-		composer_inline_sync(&g_app)
-		composer_inline_frame(mx, my, blocked)
-	}
-	old_ictx := inline_ctx_set(inline_ctx_make(th))
-	defer inline_ctx_restore(old_ictx)
-	// While its height animates, everything inside stays inside.
-	box_clip := clip_push(dl, box)
+		if field == &g_app.composer_field {
+			goal_beam_frame(field) // goal_beam.odin: a draft that contains "/goal"
+			goal_beam_draw(dl, box, rad, .Md, th)
+			// Images in the text (inline_images.odin): in step with the list, drawn with this theme.
+			composer_inline_sync(&g_app)
+			composer_inline_frame(mx, my, blocked)
+		}
+		old_ictx := inline_ctx_set(inline_ctx_make(th))
+		defer inline_ctx_restore(old_ictx)
+		// While its height animates, everything inside stays inside.
+		box_clip := clip_push(dl, box)
 
-	// Optional Attachment Preview Strip at top of composer (thumbnails for images, crisp pills for files)
-	att_offset: f32 = 0.0
-	if field == &g_app.composer_field {
-		att_offset = composer_quotes_draw(dl, box, th, mx, my, blocked) // Reply / Quote cards
-		att_offset += composer_paste_chips_draw(dl, box, att_offset, th, mx, my, blocked) // Large paste chips
-		att_offset += composer_secrets_draw(dl, box, att_offset, th, mx, my, blocked) // Pasted API key / secret chips
-	}
-	if out_att_hit != nil do out_att_hit^ = {}
-	if len(attachments) > 0 {
-		ax := box.x + 14.0
-		ay := box.y + 10.0 + att_offset
-		att_offset += COMPOSER_ATT_STRIP_H
-		max_x := box.x + box.w - 14.0
-		vis_cnt := min(len(attachments), 8)
-		is_comp := field == &g_app.composer_field
-		// Pre-pass: count placed image thumbnails and pick up strip hover before drawing so
-		// sibling dimming and highlight are in sync on the same frame.
-		placed_imgs := 0
-		if is_comp {
-			pax := ax
+		// Optional Attachment Preview Strip at top of composer (thumbnails for images, crisp pills for files)
+		att_offset: f32 = 0.0
+		if field == &g_app.composer_field {
+			att_offset = composer_quotes_draw(dl, box, th, mx, my, blocked) // Reply / Quote cards
+			att_offset += composer_paste_chips_draw(dl, box, att_offset, th, mx, my, blocked) // Large paste chips
+			att_offset += composer_secrets_draw(dl, box, att_offset, th, mx, my, blocked) // Pasted API key / secret chips
+		}
+		if out_att_hit != nil do out_att_hit^ = {}
+		if len(attachments) > 0 {
+			ax := box.x + 14.0
+			ay := box.y + 10.0 + att_offset
+			att_offset += COMPOSER_ATT_STRIP_H
+			max_x := box.x + box.w - 14.0
+			vis_cnt := min(len(attachments), 8)
+			is_comp := field == &g_app.composer_field
+			// Pre-pass: count placed image thumbnails and pick up strip hover before drawing so
+			// sibling dimming and highlight are in sync on the same frame.
+			placed_imgs := 0
+			if is_comp {
+				pax := ax
+				for ai in 0 ..< vis_cnt {
+					p := attachments[ai]
+					base := p
+					if sl := strings.last_index_byte(p, '/'); sl >= 0 && sl + 1 < len(p) do base = p[sl + 1:]
+					is_img := attachment_is_image(p)
+					is_vid := !is_img && attachment_is_video(p)
+					pw: f32 = is_img ? 44.0 : (is_vid ? 52.0 : clamp(measure_text(base, 11.5, .Regular) + 46.0, 72.0, 168.0))
+					if pax + pw > max_x do break
+					if is_img {
+						if ikey := composer_inline_key_for(p); ikey >= 0 {
+							placed_imgs += 1
+							if !blocked && rect_contains(Rect{pax, ay, pw, 36.0}, mx, my) {
+								g_cinline.hover_key = ikey
+							}
+						}
+					}
+					pax += pw + 8.0
+				}
+			}
+			any_linked := is_comp && g_cinline.hover_key >= INLINE_TOK_COMPOSER && placed_imgs > 1
 			for ai in 0 ..< vis_cnt {
 				p := attachments[ai]
 				base := p
-				if sl := strings.last_index_byte(p, '/'); sl >= 0 && sl + 1 < len(p) do base = p[sl + 1:]
+				if sl := strings.last_index_byte(p, '/'); sl >= 0 && sl + 1 < len(p) {
+					base = p[sl + 1:]
+				}
 				is_img := attachment_is_image(p)
 				is_vid := !is_img && attachment_is_video(p)
-				pw: f32 = is_img ? 44.0 : (is_vid ? 52.0 : clamp(measure_text(base, 11.5, .Regular) + 46.0, 72.0, 168.0))
-				if pax + pw > max_x do break
-				if is_img {
-					if ikey := composer_inline_key_for(p); ikey >= 0 {
-						placed_imgs += 1
-						if !blocked && rect_contains(Rect{pax, ay, pw, 36.0}, mx, my) {
-							g_cinline.hover_key = ikey
-						}
+				is_media := is_img || is_vid
+				pill_w: f32 = is_img ? 44.0 : (is_vid ? 52.0 : clamp(measure_text(base, 11.5, .Regular) + 46.0, 72.0, 168.0))
+				if ax + pill_w > max_x do break
+				pr := Rect{ax, ay, pill_w, 36.0}
+				// An image with a place in the text lights up with it: pointer on either one (no vertical shift).
+				ikey := is_comp && is_img ? composer_inline_key_for(p) : -1
+				linked := ikey >= 0 && ikey == g_cinline.hover_key
+				vid_hov := is_vid && !blocked && rect_contains(pr, mx, my)
+				dimmed := any_linked && !linked && ikey >= 0
+				bcol := (linked || vid_hov) ? th.border_strong : th.border
+				draw_rect(dl, pr, th.surfaces[1], 10.0, bcol, 1.0)
+				if linked do draw_rect(dl, rect_inset(pr, -2.0), Color{0, 0, 0, 0}, 12.0, th.focus_ring, 1.5)
+
+				// Remove 'x' badge
+				rem_r := is_media ? Rect{pr.x + pr.w - 13.0, pr.y - 3.0, 16.0, 16.0} : Rect{pr.x + pr.w - 20.0, pr.y + 10.0, 16.0, 16.0}
+				lifted := false
+
+				if is_media {
+					ir := rect_inset(pr, 1.0)
+					iw, ih, u0, v0, u1, v1: f32
+					cp := strings.clone_to_cstring(p, context.temp_allocator)
+					st := diri_os_image_slot(cp, &iw, &ih, &u0, &v0, &u1, &v1)
+					lifted = is_comp && zoom_thumb(dl, ir, p, ZOOM_KEY_COMPOSER | u64(ai), true, 9.0, rem_r, is_vid)
+					img_alpha: f32 = dimmed ? 0.48 : 1.0
+					if lifted {
+						// attachment_zoom.odin: open full-window; its slot stays empty
+					} else if st == 1 {
+						cu0, cv0, cu1, cv1 := zoom_cover_uv_for(ir, iw, ih, u0, v0, u1, v1) // fill, not stretch
+						draw_image_rect(dl, ir, cu0, cv0, cu1, cv1, 9.0, alpha = img_alpha)
+						if is_vid do zoom_draw_play_badge(dl, ir, true, img_alpha)
+					} else if is_vid {
+						draw_rect(dl, ir, th.surfaces[2], 9.0)
+						zoom_draw_play_badge(dl, ir, true, img_alpha)
+					} else {
+						ic := th.text_muted
+						ic[3] *= img_alpha
+						draw_ui_icon(dl, .File_06, pr.x + pr.w * 0.5, pr.y + pr.h * 0.5, 13.0, ic)
 					}
-				}
-				pax += pw + 8.0
-			}
-		}
-		any_linked := is_comp && g_cinline.hover_key >= INLINE_TOK_COMPOSER && placed_imgs > 1
-		for ai in 0 ..< vis_cnt {
-			p := attachments[ai]
-			base := p
-			if sl := strings.last_index_byte(p, '/'); sl >= 0 && sl + 1 < len(p) {
-				base = p[sl + 1:]
-			}
-			is_img := attachment_is_image(p)
-			is_vid := !is_img && attachment_is_video(p)
-			is_media := is_img || is_vid
-			pill_w: f32 = is_img ? 44.0 : (is_vid ? 52.0 : clamp(measure_text(base, 11.5, .Regular) + 46.0, 72.0, 168.0))
-			if ax + pill_w > max_x do break
-			pr := Rect{ax, ay, pill_w, 36.0}
-			// An image with a place in the text lights up with it: pointer on either one (no vertical shift).
-			ikey := is_comp && is_img ? composer_inline_key_for(p) : -1
-			linked := ikey >= 0 && ikey == g_cinline.hover_key
-			vid_hov := is_vid && !blocked && rect_contains(pr, mx, my)
-			dimmed := any_linked && !linked && ikey >= 0
-			bcol := (linked || vid_hov) ? th.border_strong : th.border
-			draw_rect(dl, pr, th.surfaces[1], 10.0, bcol, 1.0)
-			if linked do draw_rect(dl, rect_inset(pr, -2.0), Color{0, 0, 0, 0}, 12.0, th.focus_ring, 1.5)
-
-			// Remove 'x' badge
-			rem_r := is_media ? Rect{pr.x + pr.w - 13.0, pr.y - 3.0, 16.0, 16.0} : Rect{pr.x + pr.w - 20.0, pr.y + 10.0, 16.0, 16.0}
-			lifted := false
-
-			if is_media {
-				ir := rect_inset(pr, 1.0)
-				iw, ih, u0, v0, u1, v1: f32
-				cp := strings.clone_to_cstring(p, context.temp_allocator)
-				st := diri_os_image_slot(cp, &iw, &ih, &u0, &v0, &u1, &v1)
-				lifted = is_comp && zoom_thumb(dl, ir, p, ZOOM_KEY_COMPOSER | u64(ai), true, 9.0, rem_r, is_vid)
-				img_alpha: f32 = dimmed ? 0.48 : 1.0
-				if lifted {
-					// attachment_zoom.odin: open full-window; its slot stays empty
-				} else if st == 1 {
-					cu0, cv0, cu1, cv1 := zoom_cover_uv_for(ir, iw, ih, u0, v0, u1, v1) // fill, not stretch
-					draw_image_rect(dl, ir, cu0, cv0, cu1, cv1, 9.0, alpha = img_alpha)
-					if is_vid do zoom_draw_play_badge(dl, ir, true, img_alpha)
-				} else if is_vid {
-					draw_rect(dl, ir, th.surfaces[2], 9.0)
-					zoom_draw_play_badge(dl, ir, true, img_alpha)
+					// Corner index badge matching the inline numeric anchor in the text.
+					if is_img && ikey >= 0 && !lifted {
+						inline_draw_thumb_badge(dl, pr, ai + 1, true, dimmed ? 0.65 : 1.0)
+					}
 				} else {
-					ic := th.text_muted
-					ic[3] *= img_alpha
-					draw_ui_icon(dl, .File_06, pr.x + pr.w * 0.5, pr.y + pr.h * 0.5, 13.0, ic)
+					draw_ui_icon(dl, .File_06, pr.x + 14.0, pr.y + 18.0, 12.5, th.text_muted)
+					draw_text_ellipsized(dl, base, pr.x + 24.0, pr, max(12.0, pr.w - 44.0), 11.5, th.text_secondary, .Regular)
 				}
-				// Corner index badge matching the inline numeric anchor in the text.
-				if is_img && ikey >= 0 && !lifted {
-					inline_draw_thumb_badge(dl, pr, ai + 1, true, dimmed ? 0.65 : 1.0)
-				}
-			} else {
-				draw_ui_icon(dl, .File_06, pr.x + 14.0, pr.y + 18.0, 12.5, th.text_muted)
-				draw_text_ellipsized(dl, base, pr.x + 24.0, pr, max(12.0, pr.w - 44.0), 11.5, th.text_secondary, .Regular)
-			}
 
-			if !lifted {
-				rhov := !blocked && rect_contains(rem_r, mx, my)
-				if is_media || rhov {
-					rbg := rhov ? th.primary_bg : th.surfaces[3]
-					draw_rect(dl, rem_r, rbg, 8.0, th.border, 1.0)
+				if !lifted {
+					rhov := !blocked && rect_contains(rem_r, mx, my)
+					if is_media || rhov {
+						rbg := rhov ? th.primary_bg : th.surfaces[3]
+						draw_rect(dl, rem_r, rbg, 8.0, th.border, 1.0)
+					}
+					draw_ui_icon(dl, .X_Close, rem_r.x + 8.0, rem_r.y + 8.0, 9.5, rhov ? th.primary_fg : th.text_muted)
 				}
-				draw_ui_icon(dl, .X_Close, rem_r.x + 8.0, rem_r.y + 8.0, 9.5, rhov ? th.primary_fg : th.text_muted)
+				if out_att_hit != nil && out_att_hit.count < len(out_att_hit.remove_rects) {
+					out_att_hit.remove_rects[out_att_hit.count] = rem_r
+					out_att_hit.count += 1
+				}
+				ax += pill_w + 8.0
 			}
-			if out_att_hit != nil && out_att_hit.count < len(out_att_hit.remove_rects) {
-				out_att_hit.remove_rects[out_att_hit.count] = rem_r
-				out_att_hit.count += 1
-			}
-			ax += pill_w + 8.0
 		}
-	}
 
-	// Single right-hand button inside the box: Send (idle), Stop (running + empty), or
-	// Steer/Queue (running + draft). Keeping one slot means drafts never rewrap when a turn starts or ends.
-	_ = out_followup_hit
-	has_text := field.len > 0 || field.marked_len > 0 || len(attachments) > 0 || (field == &g_app.composer_field && (g_paste_chips.n > 0 || g_secret_chips.n > 0))
-	send_r = g.send
-	left_edge_x := send_r.x
-	text_x := box.x + composer_text_inset_l(btn_h)
+		// Single right-hand button inside the box: Send (idle), Stop (running + empty), or
+		// Steer/Queue (running + draft). Keeping one slot means drafts never rewrap when a turn starts or ends.
+		has_text := field.len > 0 || field.marked_len > 0 || len(attachments) > 0 || (field == &g_app.composer_field && (g_paste_chips.n > 0 || g_secret_chips.n > 0))
+		left_edge_x := send_r.x
+		text_x := box.x + composer_text_inset_l(btn_h)
 
-	// The draft: its first line centred on the buttons when it is one line, growing upwards from there.
-	// Laid out at the height the box is heading for, so a growing box slides the lines up rather than
-	// scrolling them (composer_split.odin).
-	text_y := box.y + att_offset + COMPOSER_PAD + (btn_h - COMPOSER_LINE_H) * 0.5
-	text_h := (box.y + box.h - COMPOSER_PAD - (btn_h - COMPOSER_LINE_H) * 0.5) - text_y
-	vis_h := text_h
-	if field == &g_app.composer_field && g_composer_h.live && abs(r.h - g_composer_h.sp.value) < 0.5 {
-		text_h = max(text_h, text_h + g_composer_h.target_h - r.h)
-	}
-	input_r = Rect{text_x, text_y, max(40, left_edge_x - COMPOSER_TEXT_GAP - text_x), max(COMPOSER_LINE_H, text_h)}
-	if field == &g_app.composer_field do g_composer_footer.text_r = input_r
-	if text_h > vis_h + 0.5 {
-		// Growing: the line on its way in rises out of a soft edge rather than from under the border.
-		vis := Rect{input_r.x, text_y, input_r.w, box.y + box.h - 4.0 - text_y}
-		grow_clip := clip_push(dl, vis)
-		grow_fade := dl.fade
-		dl.fade = Scroll_Fade{vis.y, vis.y + vis.h, min(18.0, vis.h * 0.5), 255}
-		draw_ff_multiline_input(dl, input_r, field, placeholder, focused, th, out_ime_rect)
-		dl.fade = grow_fade
-		dl.clip = grow_clip
-	} else {
-		draw_ff_multiline_input(dl, input_r, field, placeholder, focused, th, out_ime_rect)
-	}
+		// The draft: its first line centred on the buttons when it is one line, growing upwards from there.
+		// Laid out at the height the box is heading for, so a growing box slides the lines up rather than
+		// scrolling them (composer_split.odin).
+		text_y := box.y + att_offset + COMPOSER_PAD + (btn_h - COMPOSER_LINE_H) * 0.5
+		text_h := (box.y + box.h - COMPOSER_PAD - (btn_h - COMPOSER_LINE_H) * 0.5) - text_y
+		vis_h := text_h
+		if field == &g_app.composer_field && g_composer_h.live && abs(r.h - g_composer_h.sp.value) < 0.5 {
+			text_h = max(text_h, text_h + g_composer_h.target_h - r.h)
+		}
+		input_r = Rect{text_x, text_y, max(40, left_edge_x - COMPOSER_TEXT_GAP - text_x), max(COMPOSER_LINE_H, text_h)}
+		if field == &g_app.composer_field do g_composer_footer.text_r = input_r
+		if text_h > vis_h + 0.5 {
+			// Growing: the line on its way in rises out of a soft edge rather than from under the border.
+			vis := Rect{input_r.x, text_y, input_r.w, box.y + box.h - 4.0 - text_y}
+			grow_clip := clip_push(dl, vis)
+			grow_fade := dl.fade
+			dl.fade = Scroll_Fade{vis.y, vis.y + vis.h, min(18.0, vis.h * 0.5), 255}
+			draw_ff_multiline_input(dl, input_r, field, placeholder, focused, th, out_ime_rect)
+			dl.fade = grow_fade
+			dl.clip = grow_clip
+		} else {
+			draw_ff_multiline_input(dl, input_r, field, placeholder, focused, th, out_ime_rect)
+		}
 
-	// Single right-hand button: Stop while running with an empty draft (in ink so it stays calm
-	// across the turn; Esc stops even with a draft), Steer/Queue while running with a draft, or Send when idle.
-	s_hov := !blocked && rect_contains(send_r, mx, my)
-	sr := rect_scale_center(send_r, send_scale)
-	if is_running && !has_text {
-		s_bg := s_hov ? mix_rgb(th.text, surface_color(th, level), 0.12, 1.0) : th.text
-		draw_rect(dl, sr, s_bg, sr.h * 0.5)
-		sq: f32 = 9.0
-		draw_rect(dl, Rect{send_r.x + (btn_h - sq) * 0.5, send_r.y + (btn_h - sq) * 0.5, sq, sq}, surface_color(th, level), 2.0)
-	} else if has_text && field == &g_app.composer_field && sched_composer_is_armed(&g_app) {
-		draw_rect(dl, sr, th.primary_bg, sr.h * 0.5)
-		draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, th.primary_fg)
-	} else if is_running && has_text {
-		draw_rect(dl, sr, th.primary_bg, sr.h * 0.5)
-		draw_ui_icon(dl, followup_mode == .Steer ? .Corner_Up_Right : .List_Plus, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, th.primary_fg)
-	} else {
-		s_bg := has_text ? th.primary_bg : (s_hov ? th.active_fill : th.hover_fill)
-		s_fg := has_text ? th.primary_fg : th.text_muted
-		draw_rect(dl, sr, s_bg, sr.h * 0.5)
-		draw_arrow_up_icon(dl, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, s_fg)
+		// Single right-hand button: Stop while running with an empty draft (in ink so it stays calm
+		// across the turn; Esc stops even with a draft), else Send.
+		s_hov := !blocked && rect_contains(send_r, mx, my)
+		sr := rect_scale_center(send_r, send_scale)
+		if is_running && !has_text {
+			s_bg := s_hov ? mix_rgb(th.text, surface_color(th, level), 0.12, 1.0) : th.text
+			draw_rect(dl, sr, s_bg, sr.h * 0.5)
+			sq: f32 = 9.0
+			draw_rect(dl, Rect{send_r.x + (btn_h - sq) * 0.5, send_r.y + (btn_h - sq) * 0.5, sq, sq}, surface_color(th, level), 2.0)
+		} else if has_text && field == &g_app.composer_field && sched_composer_is_armed(&g_app) {
+			draw_rect(dl, sr, th.primary_bg, sr.h * 0.5)
+			draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, th.primary_fg)
+		} else {
+			s_bg := has_text ? th.primary_bg : (s_hov ? th.active_fill : th.hover_fill)
+			s_fg := has_text ? th.primary_fg : th.text_muted
+			draw_rect(dl, sr, s_bg, sr.h * 0.5)
+			draw_arrow_up_icon(dl, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, s_fg)
+		}
+		dl.clip = box_clip
+		if use_glass do glass_surface_end(dl, glass_tok)
 	}
-	dl.clip = box_clip
-	if use_glass do glass_surface_end(dl, glass_tok)
+	if part == .Box do return
 
 	// Settings row under the box: model chip on the left, "+" and mic/dictation on the right;
 	// composer_footer_draw fills the span between them (permissions, schedule, context meter).

@@ -92,7 +92,6 @@ settings_row_label :: proc(app: ^App_State, k: Settings_Select_Kind) -> (title: 
 	case .None:
 	case .Sidebar_Side: return tr(loc, .Sidebar_Side), ""
 	case .Language:     return tr(loc, .Language), ""
-	case .Followup_Mode: return tr(loc, .Followup_Label), tr(loc, .Tip_Followup)
 	case .Theme:        return tr(loc, .Theme_Mode), ""
 	case .Palette:      return tr(loc, .Theme_Palette), ""
 	case .Surface_Tint: return tr(loc, .Surface_Tint), tr(loc, .Desc_Surface_Tint)

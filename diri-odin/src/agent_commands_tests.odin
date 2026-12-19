@@ -584,7 +584,7 @@ test_slash_menu_png :: proc(t: ^testing.T) {
 			_ = field_append_text(&app.composer_field, s.draft, true)
 			r := Rect{40, H - 110, W - 80, 72}
 			ime: [4]f32
-			_, _, _, _ = draw_ff_input_message(&dl, r, &app.composer_field, "", "Claude Opus 5.5", spec.logo_id, false, true, false, 1, &th, .Default, -1, -1, false, &ime, nil, nil, &app.voice, &app.composer_voice_hit, .Queue, 0, &app.composer_followup_hit, false)
+			_, _, _, _ = draw_ff_input_message(&dl, r, &app.composer_field, "", "Claude Opus 5.5", spec.logo_id, false, true, false, 1, &th, .Default, -1, -1, false, &ime, nil, nil, &app.voice, &app.composer_voice_hit)
 			if s.menu {
 				st: Mention_Popup_State
 				q, _, _ := slash_query_at_cursor(s.draft, len(s.draft))
@@ -649,7 +649,7 @@ test_slash_menu_codex_plugins_png :: proc(t: ^testing.T) {
 			_ = field_append_text(&app.composer_field, s.draft, true)
 			r := Rect{40, H - 110, W - 80, 72}
 			ime: [4]f32
-			_, _, _, _ = draw_ff_input_message(&dl, r, &app.composer_field, "", "Codex", spec.logo_id, false, true, false, 1, &th, .Default, -1, -1, false, &ime, nil, nil, &app.voice, &app.composer_voice_hit, .Queue, 0, &app.composer_followup_hit, false)
+			_, _, _, _ = draw_ff_input_message(&dl, r, &app.composer_field, "", "Codex", spec.logo_id, false, true, false, 1, &th, .Default, -1, -1, false, &ime, nil, nil, &app.voice, &app.composer_voice_hit)
 			st: Mention_Popup_State
 			q, _, _ := slash_query_at_cursor(s.draft, len(s.draft))
 			st.candidate_count = slash_build_candidates(items[:], q, st.candidates[:])

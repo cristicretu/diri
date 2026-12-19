@@ -35,7 +35,7 @@ drawn_hits_forget :: proc(app: ^App_State) {
 	app.steps_hit_count = 0
 	app.reply_hit_count = 0
 	app.composer_voice_hit = {}
-	app.composer_followup_hit.tray_r = {}
+	app.composer_followup_hit = {}
 	app.browser_tb_geom = {}
 	visual_hits_forget()
 	g_work_log_hit_count = 0

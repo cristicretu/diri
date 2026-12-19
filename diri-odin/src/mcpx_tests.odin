@@ -1145,6 +1145,8 @@ test_mcpx_fixed_port_oauth_flow :: proc(t: ^testing.T) {
 
 @(test)
 test_mcpx_slash_and_palette :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // tests that draw the whole app draw this palette too
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
 	saved_pal := g_mcpx_pal
 	defer g_mcpx_pal = saved_pal

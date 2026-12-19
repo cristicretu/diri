@@ -43,7 +43,6 @@ Settings_Select_Kind :: enum {
 	None,
 	Sidebar_Side,
 	Language,
-	Followup_Mode,
 	Theme,
 	Palette,
 	Surface_Tint,
@@ -2515,9 +2514,11 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 			daemon_client_tag_agent(&app.client, tid, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:], group_mention_ids(mentions[:]))
 		} else {
 			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], mode, effort_for_spec(model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {}, queue_before = queue_edit_take(tid))
-			// A follow-up that lands as a bubble (not queued behind a running turn) moves there too (home_send.odin).
-			if len(tid) > 0 && live_now != nil && !live_now.running && !open_in_split && split_active_index(app) < 0 && len(user_bubble_body(prompt)) == len(prompt) && !text_only_pictures(prompt, app.composer_attachments[:]) {
-				home_send_follow_start(tid, prompt, len(live_now.messages))
+			// A follow-up moves to its bubble too, in the chat or among the waiting ones (home_send.odin).
+			if len(tid) > 0 && live_now != nil && !open_in_split && split_active_index(app) < 0 && !text_only_pictures(prompt, app.composer_attachments[:]) {
+				same := 0
+				for &q in live_now.queued do if q.prompt == prompt do same += 1
+				home_send_follow_start(tid, prompt, len(live_now.messages), same)
 			}
 		}
 		composer_clear_attachments(app)
@@ -3438,10 +3439,6 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[1] = tr(loc, .Lang_ES)
 		out[2] = tr(loc, .Lang_ZH)
 		return 3, int(g_app.locale)
-	case .Followup_Mode:
-		out[0] = tr(loc, .Followup_Queue)
-		out[1] = tr(loc, .Followup_Steer)
-		return 2, g_app.followup_mode == .Steer ? 1 : 0
 	case .Theme:
 		out[0] = tr(loc, .Theme_Light)
 		out[1] = tr(loc, .Theme_Dark)
@@ -3535,8 +3532,6 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		if want != app.sidebar_side do toggle_sidebar_side(app)
 	case .Language:
 		if idx >= 0 && idx < 3 do app.locale = Locale(idx)
-	case .Followup_Mode:
-		app.followup_mode = (idx == 1) ? .Steer : .Queue
 	case .Theme:
 		themes_set_mode_index(app, idx)
 	case .Palette:
@@ -4028,13 +4023,12 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_kinds[0] = .Language
 		sg.row_kinds[1] = .New_Session
 		sg.row_kinds[2] = .Preferred_Editor
-		sg.row_kinds[3] = .Followup_Mode
-		sg.row_kinds[4] = .New_Chat_Perm
-		sg.row_kinds[5] = .Auto_Resume_Turns
-		sg.row_kinds[6] = .Confirm_Close
-		sg.row_kinds[7] = .Feature_Tips
-		sg.row_kinds[8] = .Privacy_Mode
-		sg.row_count = 9
+		sg.row_kinds[3] = .New_Chat_Perm
+		sg.row_kinds[4] = .Auto_Resume_Turns
+		sg.row_kinds[5] = .Confirm_Close
+		sg.row_kinds[6] = .Feature_Tips
+		sg.row_kinds[7] = .Privacy_Mode
+		sg.row_count = 8
 		when HAS_CRASHES {
 			sg.row_kinds[sg.row_count] = .Share_Usage
 			sg.row_count += 1
@@ -4180,6 +4174,8 @@ measure_chat_content_height :: proc(
 		if !in_split do cy += limit_banner_h(live) // usage_limit.odin
 		cy += turn_resume_banner_h(app, live, col_w) // turn_resume.odin
 		cy += chat_error_h(app, live, col_w, sm.body_pt) // chat_error_card.odin
+		cy += queue_chat_height(live, col_w, sm.body_pt) // queue_chat.odin
+		if !in_split do cy += cgo_room(live.id, from, n) // composer_go.odin
 	} else if a != nil {
 		for &m in row_offline_msgs(a) {
 			txt := msg_text(&m, app.locale)
@@ -4483,7 +4479,7 @@ app_frame :: proc "c" (
 	// Defer composer_text_frame_end() for the post-event layout/draw phase; do NOT enter
 	// in-frame short-circuit before the event loop (events may edit the field in-place to same len).
 	defer composer_text_frame_end()
-	comp_h := composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments)) // where it is going; its spring is for drawing
+	comp_h := cgo_dock_h(&g_app, composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))) // where it is going; its spring is for drawing
 	home_block_h: f32 = 32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0)
 	home_top_y := max(sheet.y + hdr_h + 24.0, sheet.y + (sheet.h - home_block_h) * 0.44)
 	comp_y := is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0)
@@ -4511,7 +4507,7 @@ app_frame :: proc "c" (
 	comp_g := composer_geom_chip(comp_r, g_app.size_tier, model_chip(cur_model, true)) // composer_split.odin
 	attach_btn_r := (g_composer_footer.attach_r.w > 0 && rect_contains(comp_g.meta, g_composer_footer.attach_r.x + 1, g_composer_footer.attach_r.y + 1)) ? g_composer_footer.attach_r : comp_g.attach
 	mode_btn_r := comp_g.model
-	send_btn_r := comp_g.send
+	send_btn_r := cgo_away(&g_app) ? composer_geom(cgo_whole(cgo_box_r(comp_r)), g_app.size_tier, 0).send : comp_g.send // composer_go.odin
 
 	lg: Launchpad_Geom
 	if is_home {
@@ -4602,11 +4598,9 @@ app_frame :: proc "c" (
 	behavior_set_overlay_bounds(&g_app.beh, ID_WORKSPACE_POPOVER, ws_popup_r)
 
 	chat_above_pad: f32 = 0.0
-	queue_tray_sync(&g_app, is_home ? nil : active_live, comp_r.y - sheet.y - hdr_h) // followup_queue.odin
 	if !is_home && active_live != nil {
-		qt_h := composer_queue_tray_height(len(active_live.queued))
 		ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact)
-		chat_above_pad = (qt_h > 0 ? qt_h + 6.0 : 0.0) + (ap_h > 0 ? ap_h + 8.0 : 0.0)
+		chat_above_pad = ap_h > 0 ? ap_h + 8.0 : 0.0
 		g_ask_ui.room = max(1, (active_si >= 0 ? g_app.split_vis.pane_vp_rects[g_app.splits[active_si].focused].h : comp_r.y - sheet.y - hdr_h) - chat_above_pad)
 		chat_above_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
 		if active_si < 0 {
@@ -4689,6 +4683,7 @@ app_frame :: proc "c" (
 		}
 		on_peek := layer_on_peek(&g_app, ev) // layers.odin: the sidebar's card is over the sheet's own handlers
 		if !on_peek && chat_find_event(&g_app, ev) do continue // chat_find.odin: the find bar's own keys and ⌘G (its key opens it below)
+		if !on_peek && !is_home && !active_no_composer && cgo_event(&g_app, active_live, ev) do continue // composer_go.odin: the box or a waiting message is being held
 		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
 		if !on_peek && diff_view_event(&g_app, ev) do continue
 		if !on_peek && sched_event(&g_app, ev) do continue // schedules_ui.odin
@@ -5185,7 +5180,6 @@ app_frame :: proc "c" (
 				continue
 			}
 			if g_app.beh.overlay_count == 0 && words_tables_wheel(cev, &g_app.words_sel, g_app.words_wi.scroll_off) do continue // words_table_scroll.odin: sideways over a wide table or code block
-			if g_app.beh.overlay_count == 0 && queue_tray_wheel(&g_app, ev.x, ev.y, ev.dy) do continue // followup_queue.odin
 			if g_app.beh.overlay_count == 0 && !active_no_composer && ask_ui_wheel(ev.x, ev.y, ev.dy, ev.phase) do continue // ask_ui.odin
 			if g_app.beh.overlay_count == 0 && !active_no_composer && !is_home && fam_page_wheel(&g_app, ev.x, ev.y, ev.dy, ev.phase) do continue // family_zoom.odin
 			if g_app.beh.overlay_count == 0 && tool_drawer_wheel(cev.x, cev.y, ev.dy) do continue // tool_inspector.odin: scroll inside expanded tool drawer
@@ -5211,7 +5205,7 @@ app_frame :: proc "c" (
 				if scrolled_steps do continue
 				// The draft scrolls within the text rect it was last drawn in, as far as drawing lets it.
 				comp_max_sy := (!active_no_composer) ? composer_max_scroll_y(&g_app.composer_field, g_composer_footer.text_r) : 0.0
-				if !active_no_composer && comp_max_sy > 0.5 && rect_contains(comp_r, ev.x, ev.y) {
+				if !active_no_composer && comp_max_sy > 0.5 && rect_contains(cgo_box_r(comp_r), ev.x, ev.y) {
 					g_app.composer_field.scroll_y = clamp(g_app.composer_field.scroll_y - ev.dy, 0.0, comp_max_sy)
 					g_app.composer_field.stick_bottom = (g_app.composer_field.scroll_y >= comp_max_sy - 2.0)
 				} else if sb_interactive && rect_contains(sg.list_vp_r, ev.x, ev.y) {
@@ -5348,8 +5342,8 @@ app_frame :: proc "c" (
 			if settings_page_key(&g_app, ev) do continue // settings_tabs.odin: the open page's fields and menus
 			if prompt_stash_handle_key(&g_app, ev, g_app.beh.overlay_count == 0 && !active_no_composer) do continue // prompt_stash.odin
 			if sbsel_handle_key(&g_app, &sg, ev, g_app.composer_field.len == 0, active_no_composer) do continue // sidebar_select.odin
-			if !is_home && !active_no_composer && ask_ui_handle_key(&g_app, ev) do continue // ask_ui.odin
-			if !is_home && !active_no_composer && fam_composer_key(&g_app, ev) do continue // family_line.odin
+			if !is_home && !active_no_composer && !cgo_away(&g_app) && ask_ui_handle_key(&g_app, ev) do continue // ask_ui.odin
+			if !is_home && !active_no_composer && !cgo_away(&g_app) && fam_composer_key(&g_app, ev) do continue // family_line.odin
 			// ⌘X/⌘C/⌘V/⌘A/⌘Z/⌘⇧Z (keys, Edit menu, right-click menu) for whichever surface has focus.
 			if ecmd := edit_cmd_from_key(ev.key, ev.mods); ecmd != .None {
 				eres := edit_dispatch(&g_app, ecmd, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
@@ -5796,6 +5790,7 @@ app_frame :: proc "c" (
 				// text selections, question cards, and IME composition take Esc first.
 				if ev.key == .Escape && ev.mods == 0 {
 					has_comp_sel := g_app.composer_field.sel_anchor >= 0 && g_app.composer_field.sel_anchor != g_app.composer_field.cursor
+					if !chat_find_is_open() && !has_comp_sel && g_app.composer_field.marked_len == 0 && cgo_escape(&g_app) do continue // composer_go.odin
 					switch chat_escape_decide(chat_find_is_open(), has_comp_sel, comp.stop, is_home, g_app.composer_field.marked_len > 0) {
 					case .Close_Find:
 						chat_find_close(&g_app)
@@ -5809,27 +5804,34 @@ app_frame :: proc "c" (
 					case .None:
 					}
 				}
-				// Option+Up: pull most recently queued message back into composer to edit!
-				if ev.key == .Up && (ev.mods & MOD_ALT) != 0 && active_live != nil && len(active_live.queued) > 0 && (g_app.composer_field.len == 0 || g_app.composer_field.cursor == 0) {
-					if edit_queued_message_in_composer(&g_app, active_live.id, len(active_live.queued) - 1) {
-						continue
-					}
+				// ⌥↑ opens the newest waiting message; then ⌥↑ and ⌥↓ move it. Plain arrows walk the empty box.
+				if ev.key == .Up && (ev.mods & MOD_ALT) != 0 && active_live != nil && len(active_live.queued) > 0 && g_app.composer_field.len == 0 && !cgo_away(&g_app) {
+					queue_chat_edit(&g_app, active_live, len(active_live.queued) - 1)
+					continue
 				}
+				if cgo_arrow(&g_app, active_live, ev) do continue // composer_go.odin
 				if ev.key == .Enter {
 					has_draft := g_app.composer_field.len > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 || g_secret_chips.n > 0
-					// ⌘⇧Enter, or ⌘Enter with nothing typed: steer the first queued message not steered yet, leaving any draft alone.
-					if (ev.mods & MOD_CMD) != 0 && ((ev.mods & MOD_SHIFT) != 0 || !has_draft) {
-						if active_live != nil && len(active_live.queued) > 0 && daemon_client_connected(&g_app.client) {
-							daemon_client_steer_queued(&g_app.client, active_live.id, "")
-							chat_follow_on_send(&g_app, active_live.id, len(active_live.messages))
+					// ⌘⇧Enter sends every waiting message now, leaving any draft alone.
+					if (ev.mods & MOD_CMD) != 0 && (ev.mods & MOD_SHIFT) != 0 {
+						if comp.busy do queue_chat_steer(&g_app, active_live, -1, true)
+						else do queue_chat_steer(&g_app, active_live, 0)
+						continue
+					}
+					if (ev.mods & (MOD_SHIFT | MOD_ALT)) == 0 && cgo_enter(&g_app, active_live, comp, (ev.mods & MOD_CMD) != 0 ? Followup_Mode.Steer : .Queue) do continue // composer_go.odin
+					// Nothing typed: ⌘Enter sends the first waiting message now; so does Enter when the agent is stopped.
+					if !has_draft && g_cq.n == 0 && (ev.mods & (MOD_SHIFT | MOD_ALT)) == 0 && active_live != nil && len(active_live.queued) > 0 && ((ev.mods & MOD_CMD) != 0 || !comp.busy) {
+						for &q, qi in active_live.queued do if !q.steer {
+							queue_chat_steer(&g_app, active_live, qi)
+							break
 						}
 						continue
 					}
-					// ⌘Enter while running: flip follow-up mode (Steer if default Queue, Queue if default Steer)!
+					// ⌘Enter goes now; Enter while the agent works waits for it.
 					if (ev.mods & MOD_CMD) != 0 {
 						txt := field_str(&g_app.composer_field)
 						if len(txt) > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 || g_secret_chips.n > 0 {
-							submit_prompt(&g_app, txt, false, followup_other(g_app.followup_mode))
+							submit_prompt(&g_app, txt, false, .Steer)
 						}
 						continue
 					}
@@ -5868,7 +5870,7 @@ app_frame :: proc "c" (
 				continue
 			}
 			if active_live != nil && !active_no_composer && msg_sel_bar_key(&g_app, ev) do continue // message_actions.odin
-			if !is_home && !active_no_composer && ask_ui_handle_text(&g_app, ev) do continue // digit shortcuts (ask_ui.odin / approvals_ui.odin / events_view.odin)
+			if !is_home && !active_no_composer && !cgo_away(&g_app) && ask_ui_handle_text(&g_app, ev) do continue // digit shortcuts (ask_ui.odin / approvals_ui.odin / events_view.odin)
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 				if field_handle_event(&g_app.cmd_field, ev) {
 					cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
@@ -5923,7 +5925,7 @@ app_frame :: proc "c" (
 
 			_, dismissed := behavior_pointer_down(&g_app.beh, ev.x, ev.y)
 			if dismissed do continue
-			if g_app.beh.overlay_count == 0 && !active_no_composer && mention_popup_mouse_down(&g_app, comp_r, ev.x, ev.y) do continue // agent_mentions.odin
+			if g_app.beh.overlay_count == 0 && !active_no_composer && mention_popup_mouse_down(&g_app, cgo_box_r(comp_r), ev.x, ev.y) do continue // agent_mentions.odin
 			on_sheet := layer_at(&g_app, ev.x, ev.y) == .Sheet // layers.odin: else a menu's, or the peeking sidebar's
 			if on_sheet && !active_no_composer && perm_ui_mouse_down(&g_app, ev.x, ev.y, is_home) do continue // approvals_ui.odin
 			if on_sheet && !active_no_composer && prompt_stash_mouse_down(&g_app, ev.x, ev.y) do continue // prompt_stash.odin
@@ -6424,55 +6426,22 @@ app_frame :: proc "c" (
 			} else if !active_no_composer && !is_home && ask_ui_click(&g_app, ev.x, ev.y) { // ask_ui.odin
 			} else if !active_no_composer && g_app.events_view.approval_hit.card_r.w > 0 && rect_contains(g_app.events_view.approval_hit.card_r, ev.x, ev.y) {
 				_ = events_approval_handle_click(&g_app.events_view, &g_app.client, ev.x, ev.y)
-			} else if !active_no_composer && g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, ev.x, ev.y) {
-				if active_live != nil {
-					for ri in 0 ..< g_app.composer_followup_hit.row_count {
-						rh := g_app.composer_followup_hit.rows[ri]
-						if rh.queue_idx < 0 || rh.queue_idx >= len(active_live.queued) do continue
-						if rect_contains(rh.steer_r, ev.x, ev.y) {
-							if daemon_client_connected(&g_app.client) {
-								daemon_client_steer_queued(&g_app.client, active_live.id, active_live.queued[rh.queue_idx].id)
-								chat_follow_on_send(&g_app, active_live.id, len(active_live.messages))
-							}
-							break
-						} else if rh.move_up_r.w > 0 && rect_contains(rh.move_up_r, ev.x, ev.y) {
-							qid := strings.clone(active_live.queued[rh.queue_idx].id, context.temp_allocator)
-							_ = queue_reorder_slice(active_live.queued[:], rh.queue_idx, -1)
-							if daemon_client_connected(&g_app.client) {
-								_ = daemon_client_reorder_queued(&g_app.client, active_live.id, qid, -1)
-							}
-							break
-						} else if rh.move_down_r.w > 0 && rect_contains(rh.move_down_r, ev.x, ev.y) {
-							qid := strings.clone(active_live.queued[rh.queue_idx].id, context.temp_allocator)
-							_ = queue_reorder_slice(active_live.queued[:], rh.queue_idx, 1)
-							if daemon_client_connected(&g_app.client) {
-								_ = daemon_client_reorder_queued(&g_app.client, active_live.id, qid, 1)
-							}
-							break
-						} else if rect_contains(rh.remove_r, ev.x, ev.y) {
-							if daemon_client_connected(&g_app.client) {
-								daemon_client_remove_queued(&g_app.client, active_live.id, active_live.queued[rh.queue_idx].id)
-							}
-							break
-						} else if rect_contains(rh.row_r, ev.x, ev.y) {
-							_ = edit_queued_message_in_composer(&g_app, active_live.id, rh.queue_idx)
-							break
-						}
-					}
-				}
 			} else if !active_no_composer && rect_contains(send_btn_r, ev.x, ev.y) {
 				g_app.beh.active_id = ID_SEND_BTN
 				g_app.send_btn_scale.target = 0.94
 				txt := field_str(&g_app.composer_field)
 				has_draft := len(txt) > 0 || g_app.composer_field.marked_len > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 || g_secret_chips.n > 0
-				if comp.stop && !has_draft { // Stop also stops tagged agents (group_chat.odin)
+				if (has_draft || cgo_away(&g_app) || cgo_has_notes()) && cgo_enter(&g_app, active_live, comp, (ev.mods & MOD_CMD) != 0 ? Followup_Mode.Steer : .Queue) { // composer_go.odin
+				} else if comp.stop && !has_draft { // Stop also stops tagged agents (group_chat.odin)
 					stop_active_agent(&g_app)
 				} else if len(txt) > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 || g_secret_chips.n > 0 {
 					mode: Maybe(Followup_Mode)
-					if comp.busy && (ev.mods & MOD_CMD) != 0 do mode = followup_other(g_app.followup_mode)
+					if (ev.mods & MOD_CMD) != 0 do mode = .Steer
 					submit_prompt(&g_app, txt, false, mode)
 				}
-			} else if !active_no_composer && rect_contains(comp_r, ev.x, ev.y) {
+			} else if !active_no_composer && cgo_away(&g_app) && rect_contains(comp_g.box, ev.x, ev.y) && !rect_contains(cgo_box_r(comp_r), ev.x, ev.y) {
+				cgo_go(&g_app, {}) // composer_go.odin: back to the end of the chat
+			} else if !active_no_composer && rect_contains(cgo_box_r(comp_r), ev.x, ev.y) {
 				removed_att := false
 				for ai in 0 ..< g_app.composer_att_hit.count {
 					if rect_contains(g_app.composer_att_hit.remove_rects[ai], ev.x, ev.y) {
@@ -6488,6 +6457,7 @@ app_frame :: proc "c" (
 				if !removed_att {
 					g_app.beh.focused_id = ID_COMPOSER_INPUT
 					g_app.words_sel = {} // typing in the composer must not hit the selection bar's keys
+					if rect_contains(cgo_away(&g_app) ? cgo_box_r(comp_r) : comp_g.box, ev.x, ev.y) do cgo_hold(&g_app, comp_r, ev.x, ev.y) // composer_go.odin
 				}
 			} else if is_home {
 				want_split := (ev.mods & MOD_SHIFT) != 0
@@ -6564,9 +6534,9 @@ app_frame :: proc "c" (
 				if !fam_page_up && (active_si >= 0 || !g_app.msg_scroller.overflowing) && scroll_area_pointer_down(active_scroll, chat_vp, ev.x, ev.y) {
 					continue
 				}
-				handled_chat := false
+				handled_chat := queue_chat_mouse_down(&g_app, active_live, comp, cev.x, cev.y, ev.mods) // queue_chat.odin
 				// 0. Inline visual card Source/Visual toggle buttons (visual_render.odin)
-				if visual_handle_click(cev.x, cev.y) {
+				if !handled_chat && visual_handle_click(cev.x, cev.y) {
 					handled_chat = true
 				}
 				// 0b. Wrap on code blocks (words_code.odin): the block stays under the pointer, the chat grows below it
@@ -6675,6 +6645,8 @@ app_frame :: proc "c" (
 				// 3. Single-click drag, double-click word, triple-click full line selection!
 				if !handled_chat {
 					clicks := int(ev.key)
+					if clicks == 1 do cgo_mouse_down(&g_app, ev.x, ev.y) // composer_go.odin
+					else if clicks == 2 do cgo_double(&g_app)
 					if clicks == 2 {
 						_ = words_select_word_at(&g_app.words_wi, &g_app.words_sel, cev.x, cev.y)
 					} else if clicks >= 3 {
@@ -6796,7 +6768,9 @@ app_frame :: proc "c" (
 	chat_sheet, comp_pane_r, comp_pane_vis = cua_computer_split_sheet(sheet, active_si < 0 ? active_tid : "")
 	composer_text_frame_begin()
 	col_x, col_w, g_app.reply_inset = chat_column_rect(chat_sheet, is_home)
-	comp_h = composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
+	if active_si < 0 do queue_chat_frame(&g_app, (is_home || active_no_composer) ? nil : app_active_store_thread(&g_app)) // queue_chat.odin
+	anim |= cgo_frame(&g_app, (is_home || active_no_composer) ? nil : app_active_store_thread(&g_app), active_si < 0, col_x, col_w, dt) // composer_go.odin
+	comp_h = cgo_dock_h(&g_app, composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments)))
 	if active_si < 0 do comp_h = composer_shown_h(comp_h, composer_h_key(is_home, g_app.active_agent, active_si))
 	home_block_h = f32(32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0))
 	home_top_y = max(sheet.y + hdr_h + 24.0, sheet.y + (sheet.h - home_block_h) * 0.44)
@@ -6826,10 +6800,6 @@ app_frame :: proc "c" (
 		col_w = comp_r.w
 		notice_pad := gemini_banner(active_live, comp_r, 0, g_app.locale).pad
 		g_app.split_vis.pane_vp_rects[sp.focused].h = max(0, g_app.split_vis.pane_vp_rects[sp.focused].h - notice_pad)
-		if active_live != nil && len(active_live.queued) > 0 {
-			foc_q_pad := composer_queue_tray_height(len(active_live.queued)) + 6.0
-			g_app.split_vis.pane_vp_rects[sp.focused].h = max(0, g_app.split_vis.pane_vp_rects[sp.focused].h - foc_q_pad)
-		}
 		chat_vp = g_app.split_vis.pane_vp_rects[sp.focused]
 		pr := g_app.split_vis.pane_rects[sp.focused]
 		term_vp = Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}
@@ -6858,14 +6828,13 @@ app_frame :: proc "c" (
 		}
 		if is_home do col_x, col_w, home_top_y, comp_h, comp_r, lg = split_draft_home_layout(&g_app, active_si, hdr_h)
 	} else {
-		q_tray_pad := (active_live != nil && len(active_live.queued) > 0) ? (composer_queue_tray_height(len(active_live.queued)) + 6.0) : 0.0
 		ap_card_pad := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact) : 0.0
 		if ap_card_pad > 0 do ap_card_pad += 8.0
 		if !is_home do ap_card_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
 		if !is_home do ap_card_pad += gemini_banner(active_live, comp_r, 0, g_app.locale).pad
 		if !is_home do ap_card_pad += fam_line_pad(&g_app, active_live) // family_line.odin
 		if !is_home do ap_card_pad += todo_dock_pad(active_live) // agent_events_ui.odin
-		chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - (q_tray_pad + ap_card_pad) - (sheet.y + hdr_h + 1) - 12)}
+		chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - ap_card_pad - (sheet.y + hdr_h + 1) - 12)}
 		term_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
 		if term_vp.w >= 40 && term_vp.h >= 30 do g_app.last_term_vp = term_vp
 
@@ -7294,6 +7263,12 @@ app_frame :: proc "c" (
 						idle_label_tick_seconds() // the mark runs in Core Animation
 						cy += 34.0
 					}
+					if is_foc || len(p_live.queued) > 0 { // queue_chat.odin
+						p_spare: Composer_Followup_Hit
+						qh, q_anim := queue_chat_draw(&dl, p_live, is_foc ? comp : thread_composer(&g_app, p_live, model_spec_by_id(p_live.model_id)), p_col_x, cy, p_col_w, chat_sm.body_pt, &th, mx, my, blocked || !is_foc, is_foc ? &g_app.composer_followup_hit : &p_spare, is_foc)
+						cy += qh
+						anim |= q_anim
+					}
 					cy += setup_cards_draw_trailing(&dl, p_live, p_col_x, cy, p_col_w, p_vp, &th, mx, my, blocked || !is_foc) // setup_card.odin
 					cy += turn_resume_draw_banner(&dl, &g_app, p_live, p_col_x, cy, p_col_w, p_vp, &th, mx, my, blocked || !is_foc) // turn_resume.odin
 					cy += chat_error_draw(&dl, &g_app, p_live, p_col_x, cy, p_col_w, chat_sm.body_pt, p_vp, &th, mx, my, blocked) // chat_error_card.odin
@@ -7383,13 +7358,6 @@ app_frame :: proc "c" (
 
 				// Bottom composer per pane (focused pane = full interactive composer; unfocused = quiet clickable card)
 				if is_foc {
-					p_qcnt := p_live != nil ? len(p_live.queued) : 0
-					if p_live != nil && p_qcnt > 0 {
-						anim |= draw_composer_queue_tray(&dl, p_comp, p_live.queued[:], comp, &th, mx, my, blocked, &g_app.composer_followup_hit)
-					} else {
-						g_app.composer_followup_hit.tray_r = {}
-						g_app.composer_followup_hit.row_count = 0
-					}
 					p_ph := comp.busy ? tr(g_app.locale, .Followup_Placeholder) : tr(g_app.locale, .Reply_Placeholder)
 					_, pc_att_r, pc_mode_r, pc_send_r := draw_ff_input_message(
 						&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop,
@@ -7399,7 +7367,7 @@ app_frame :: proc "c" (
 						&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
 						g_app.composer_attachments[:], &g_app.composer_att_hit,
 						&g_app.voice, &g_app.composer_voice_hit,
-						comp.mode, p_qcnt, &g_app.composer_followup_hit, comp.no_steer, p_blur, model_chip(cur_model, true),
+						p_blur, model_chip(cur_model, true),
 					)
 					tips_composer(&g_app, pc_att_r, pc_mode_r, pc_send_r, comp, blocked)
 					composer_footer_draw(&dl, &g_app, pc_mode_r, p_comp, p_live, false, cur_model.provider, &th, mx, my, blocked) // permissions, schedule, context
@@ -7536,9 +7504,8 @@ app_frame :: proc "c" (
 				}
 			} else {
 				a := &g_app.agents[g_app.active_agent]
-				q_tray_h := (active_live != nil) ? composer_queue_tray_height(len(active_live.queued)) : 0.0
 				ap_card_h := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact) : 0.0
-				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 8.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w) + fam_line_pad(&g_app, active_live) + todo_dock_pad(active_live)
+				extra_above_comp := (ap_card_h > 0 ? ap_card_h + 8.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w) + fam_line_pad(&g_app, active_live) + todo_dock_pad(active_live)
 				stack_top := comp_r.y - extra_above_comp - gemini_banner(active_live, comp_r, 0, g_app.locale).pad
 				comp_stack_top = min(comp_stack_top, stack_top)
 				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, stack_top - (sheet.y + hdr_h + 1) - 12)}
@@ -7549,9 +7516,11 @@ app_frame :: proc "c" (
 				if (g_app.mention_popup.open && rect_contains(g_app.mention_popup.popup_rect, mx, my)) ||
 				   (g_stash.open && rect_contains(g_stash.popover_r, mx, my)) ||
 				   (g_perm_ui.menu_open && rect_contains(g_perm_ui.menu_r, mx, my)) ||
-				   (g_ftips.vis.value > 0.02 && rect_contains(g_ftips.card_r, mx, my)) {
+				   (g_ftips.vis.value > 0.02 && rect_contains(g_ftips.card_r, mx, my)) || cgo_covers(mx, my) {
 					mx, my = -1e6, -1e6
 				}
+				cgo_q0 := dl.count
+				cgo_k0, cgo_k1: i32
 				chat_y0 := scroll_shown(&g_app.chat_scroll)
 				find_room_val := chat_find_room(active_live, &g_app.chat_scroll, &g_app.words_sel) // chat_find.odin
 				base_y := chat_vp.y + 18.0 + find_room_val - chat_y0
@@ -7582,7 +7551,7 @@ app_frame :: proc "c" (
 					m_lay := chat_lay(&g_app.chat_h_cache, col_w, chat_sm, false, g_app.reply_inset, chat_tbl_wide)
 					m_noted := false
 					m_reading := !chat_following(&g_app.chat_follow) && !chat_gliding(&g_app.chat_follow) && !g_app.chat_scroll.dragging
-					can_fast := !active_live.running && !g_app.chat_h_cache.slide && !g_search.jump_active && !g_find.frame_on
+					can_fast := !active_live.running && !cgo_open() && !g_app.chat_h_cache.slide && !g_search.jump_active && !g_find.frame_on
 					fast_hit := can_fast && chat_height_cache_fast_ok(&g_app.chat_h_cache, msg_from, n_msgs, col_w, g_app.reply_inset, chat_sm, find_room_val, chat_tbl_wide, g_app.size_tier, g_app.locale, chat_priv, g_app.client.dirty_version, chat_vis_rev, chat_cw_rev, chat_td_rev, chat_img_gen)
 					rail_copied := fast_hit
 					any_pending_or_carried := false
@@ -7668,14 +7637,15 @@ app_frame :: proc "c" (
 								}
 							}
 							anim |= chat_anchor_note(&a.anchor, &m_noted, mi, cy + g_app.chat_scroll.over - chat_vp.y, ce, g_app.chat_scroll.offset, col_w, chat_sm, m_reading)
-							cy += ce.total_h
+							cy += ce.total_h + cgo_skip(mi, cy + ce.text_y) // composer_go.odin
 							continue
 						}
+						m_cgo: f32
 						m_key := m_look.old ? chat_msg_look_now(&g_app, active_live, mi, &m_lay, grp_live).key : m_look.key
 						prev_cached_h := mi < len(g_app.chat_h_cache.entries) ? g_app.chat_h_cache.entries[mi].total_h : f32(-1)
 						m_waits := g_words_img_waits
 						defer {
-							total := cy - msg_y_start
+							total := cy - msg_y_start - m_cgo // what is open in it is added where heights are added up (composer_go.odin)
 							me := Chat_Height_Entry{key = m_key, total_h = total, rec_h = m.from_user ? total - USER_TURN_GAP : max(24.0, total), text_y = m_text_y, waiting = g_words_img_waits != m_waits, w = col_w, inset = g_app.reply_inset}
 							chat_height_cache_put(&g_app.chat_h_cache, mi, me)
 							if fast_hit && abs(total - prev_cached_h) > 0.01 {
@@ -7701,7 +7671,7 @@ app_frame :: proc "c" (
 							u_disp := bh > 0 ? user_msg_display_text(m) : "" // images in place (inline_images.odin)
 							u_fold := bh > 0 ? user_fold(u_disp, u_wrap, chat_sm.body_pt, lh, m.user_open, m.fold) : User_Fold{} // user_fold.odin
 							// The prompt sent from the home is still on its way here (home_send.odin).
-							carried := bh > 0 && len(user_bubble_body(m.text)) == len(m.text) && home_send_take_bubble(active_live.id, mi, user_bubble_body(m.text), br, tx, br.y + 9, u_wrap, chat_sm.body_pt, lh, u_disp, m.attachments[:], u_fold)
+							carried := bh > 0 && home_send_take_bubble(active_live.id, mi, m.text, br, tx, br.y + 9, u_wrap, chat_sm.body_pt, lh, u_disp, m.attachments[:], u_fold)
 							if carried do any_pending_or_carried = true
 							if bh > 0 do cmd_names_want(&g_app, active_live, m) // command_pill.odin
 							if bh > 0 && !carried do draw_surface(&dl, br, 2, USER_BUBBLE_R, &th, 0)
@@ -7822,9 +7792,13 @@ app_frame :: proc "c" (
 								tp_run0, tp_y0 := g_app.words_wi.run_count, cy
 								sm_q0 := dl.count
 								g_code_wrap_text = code_wrap_text_key(active_live.id, m) // words_code.odin
-								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, rx, cy, rw, chat_sm, &th, false, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel, chat_tbl_wide) + 8.0
+								cgo_t, cgo_my := cgo_text_begin(&dl, &g_app.words_wi, &g_app.words_sel, mi, cy, my) // composer_go.odin
+								cgo_h := words_layout_or_draw_metal(&dl, m.text, is_live_run, rx, cy, rw, chat_sm, &th, false, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, cgo_my, blocked, &g_app.words_wi, &cgo_t.sel, chat_tbl_wide) + 8.0
+								cy += cgo_h
 								g_code_wrap_text = 0
 								stream_mask_apply(&dl, sm_q0, active_live.id, mi, len(m.text), is_live_run, text_bottom = cy - 8.0, rtl = words_doc_is_rtl_cached(m.text))
+								m_cgo = cgo_text_end(&dl, &g_app.words_wi, &cgo_t, cgo_h)
+								cy += m_cgo
 								if turn_pages_done_bound(active_live, mi) {
 									turn_pages_proofs(&dl, &g_app, active_live, Rect{rx, tp_y0, rw, cy - 8.0 - tp_y0}, tp_run0, chat_vp, &th, mx, my, blocked)
 									turn_pages_answer_aside(&dl, sm_q0)
@@ -7848,7 +7822,7 @@ app_frame :: proc "c" (
 								msg_actions_register_row(Rect{rx, msg_y_start, rw, cy - msg_y_start}, end_mi, false)
 							}
 							cy += setup_cards_draw_after_msg(&dl, active_live, mi, rx, cy, rw, chat_vp, &th, mx, my, blocked) // setup_card.odin
-							cy = msg_y_start + turn_pages_floor(&g_app, active_live, mi, cy - msg_y_start) // turn_pages.odin
+							cy = msg_y_start + turn_pages_floor(&g_app, active_live, mi, cy - msg_y_start - m_cgo) + m_cgo // turn_pages.odin; the room opened in it comes on top
 						}
 					}
 					if !rail_copied && !fast_hit && can_fast && !any_pending_or_carried {
@@ -7901,6 +7875,11 @@ app_frame :: proc "c" (
 					cy += limit_draw_banner(&dl, &g_app, active_live, col_x, cy, col_w, &th, mx, my) // usage_limit.odin
 					cy += turn_resume_draw_banner(&dl, &g_app, active_live, col_x, cy, col_w, chat_vp, &th, mx, my, blocked) // turn_resume.odin
 					cy += chat_error_draw(&dl, &g_app, active_live, col_x, cy, col_w, chat_sm.body_pt, chat_vp, &th, mx, my, blocked) // chat_error_card.odin
+					cgo_k0 = dl.count
+					qh, q_anim := queue_chat_draw(&dl, active_live, comp, col_x, cy, col_w, chat_sm.body_pt, &th, mx, my, blocked, &g_app.composer_followup_hit) // queue_chat.odin
+					cgo_k1 = dl.count
+					cy += qh
+					anim |= q_anim
 					turn_pages_draw_proof(&dl, &g_app, active_live, col_x + g_app.reply_inset, col_w - g_app.reply_inset, chat_vp, &th)
 					if turn_pages_moving() do anim = true
 				} else {
@@ -7960,6 +7939,7 @@ app_frame :: proc "c" (
 						if f_move do chat_find_scroll_main(&g_app, f_off)
 					}
 				}
+				anim |= cgo_chat_end(&dl, &g_app, chat_vp, cgo_q0, cgo_k0, cgo_k1, &th, mx, my, blocked, dt) // composer_go.odin
 				dl.fade = fade_old
 				chat_blur_vp := Rect{chat_sheet.x, chat_vp.y, chat_sheet.w, chat_vp.h}
 				composer_blur_chat_end(&dl, chat_blur, chat_q0, cy, chat_blur_vp, comp_r, sheet_drawn_rect(sheet, width, height), 14.0, sheet.y + sheet.h, stack_top, g_app.size_tier, &th, pane_top = sheet.y, scroll_y = chat_scroll_y, top_blur = chat_top_blur)
@@ -7982,21 +7962,11 @@ app_frame :: proc "c" (
 				}
 			}
 
-			// Queued messages tray docked directly above composer!
-			qcnt := (active_live != nil) ? len(active_live.queued) : 0
-			q_tray_h_draw: f32 = 0.0
-			if !is_home && active_live != nil && qcnt > 0 {
-				q_tray_h_draw = composer_queue_tray_height(qcnt)
-				anim |= draw_composer_queue_tray(&dl, comp_r, active_live.queued[:], comp, &th, mx, my, blocked, &g_app.composer_followup_hit)
-			} else {
-				g_app.composer_followup_hit.tray_r = {}
-				g_app.composer_followup_hit.row_count = 0
-			}
 			// Inline Provenance Taint Pending Approval Card docked cleanly above composer!
 			if !is_home && active_live != nil {
-				if draw_composer_approval_card(&dl, comp_r, q_tray_h_draw, g_app.client.state.pending_approvals[:], active_live.id, &g_app.events_view, &th, mx, my, blocked, out_ime_rect, dt, g_app.size_tier == .Compact, ask_keys_owner(&g_app) != .Outbound) do anim = true
+				if draw_composer_approval_card(&dl, comp_r, 0, g_app.client.state.pending_approvals[:], active_live.id, &g_app.events_view, &th, mx, my, blocked, out_ime_rect, dt, g_app.size_tier == .Compact, ask_keys_owner(&g_app) != .Outbound) do anim = true
 				ask_ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact)
-				ask_below := (q_tray_h_draw > 0 ? q_tray_h_draw + 6.0 : 0.0) + (ask_ap_h > 0 ? ask_ap_h + 8.0 : 0.0)
+				ask_below := (ask_ap_h > 0 ? ask_ap_h + 8.0 : 0.0)
 				tp_q0 := dl.count
 				if draw_ask_card(&dl, &g_app, comp_r, ask_below, &th, mx, my, blocked, dt) do anim = true // ask_ui.odin
 				turn_pages_draw_flight(&dl, tp_q0, &th) // turn_pages.odin
@@ -8024,16 +7994,51 @@ app_frame :: proc "c" (
 			if show_suggestion do ph = ""
 			if !is_home do if aph, ok := ask_ui_placeholder(&g_app); ok do ph = aph // ask_ui.odin
 			else if fph, fok := fam_placeholder(&g_app); fok do ph = fph // family_zoom.odin
-			input_r, c_att_r, drawn_mode_r, c_send_r := draw_ff_input_message(
-				&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop,
-				!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
-				behavior_is_open(&g_app.beh, ID_MODE_MENU),
-				g_app.send_btn_scale.value,
-				&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
-				g_app.composer_attachments[:], &g_app.composer_att_hit,
-				&g_app.voice, &g_app.composer_voice_hit,
-				comp.mode, qcnt, &g_app.composer_followup_hit, comp.no_steer, !is_home && composer_blur_enabled(canvas_live_is_small()), model_chip(cur_model, true),
-			)
+			input_r, c_att_r, drawn_mode_r, c_send_r: Rect
+			cgo_r, cgo_clip: Rect
+			if !is_home && active_si < 0 {
+				cgo_anim: bool
+				cgo_r, cgo_clip, cgo_anim = cgo_box_frame(&g_app, comp_r, dt) // composer_go.odin
+				anim |= cgo_anim
+			}
+			if !is_home && active_si < 0 && cgo_loose() { // the box is in the chat, or on its way
+				_, c_att_r, drawn_mode_r, _ = draw_ff_input_message(
+					&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop,
+					!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
+					behavior_is_open(&g_app.beh, ID_MODE_MENU),
+					g_app.send_btn_scale.value,
+					&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
+					g_app.composer_attachments[:], &g_app.composer_att_hit,
+					&g_app.voice, &g_app.composer_voice_hit,
+					!is_home && composer_blur_enabled(canvas_live_is_small()), model_chip(cur_model, true), .Row,
+				)
+				if cgo_away(&g_app) do cgo_dock_draw(&dl, &g_app, comp_r, ph, &th, mx, my, blocked)
+				cgo_old := clip_push(&dl, cgo_clip)
+				cgo_bg := composer_blur_bg_rgb(&th)
+				draw_rect(&dl, cgo_r, Color{cgo_bg[0], cgo_bg[1], cgo_bg[2], 1}, COMPOSER_RADIUS) // solid: it passes over words
+				input_r, _, _, c_send_r = draw_ff_input_message(
+					&dl, cgo_whole(cgo_r), &g_app.composer_field, cgo_placeholder(&g_app, ph), model_trigger_label(cur_model), cur_model.logo_id, comp.stop && !cgo_away(&g_app),
+					!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
+					behavior_is_open(&g_app.beh, ID_MODE_MENU),
+					g_app.send_btn_scale.value,
+					&th, g_app.size_tier, cgo_dragging() ? -1e6 : mx, my, blocked, out_ime_rect,
+					g_app.composer_attachments[:], &g_app.composer_att_hit,
+					&g_app.voice, &g_app.composer_voice_hit,
+					false, {}, .Box,
+				)
+				dl.clip = cgo_old
+			} else {
+				input_r, c_att_r, drawn_mode_r, c_send_r = draw_ff_input_message(
+					&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop && !cgo_has_notes(),
+					!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
+					behavior_is_open(&g_app.beh, ID_MODE_MENU),
+					g_app.send_btn_scale.value,
+					&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
+					g_app.composer_attachments[:], &g_app.composer_att_hit,
+					&g_app.voice, &g_app.composer_voice_hit,
+					!is_home && composer_blur_enabled(canvas_live_is_small()), model_chip(cur_model, true),
+				)
+			}
 			if show_suggestion {
 				sug_tok := glass_overlay_begin(&dl, 0)
 				prompt_suggestion_draw(&dl, input_r, active_live.suggestion, &th)
@@ -8115,10 +8120,7 @@ app_frame :: proc "c" (
 	// The composer's popups, over everything else in the sheet (layers.odin).
 	if layers_composer_on(&g_app) {
 		old := clip_push(&dl, sheet)
-		comp_pop_anchor := comp_r
-		if !is_home && g_app.composer_followup_hit.tray_r.h > 0 && g_app.composer_followup_hit.tray_r.y >= 220.0 {
-			comp_pop_anchor.y = g_app.composer_followup_hit.tray_r.y
-		}
+		comp_pop_anchor := cgo_box_r(comp_r)
 		for l in Layer.Mention ..= Layer.Perm_Menu {
 			if l != .Perm_Menu && l != .Family && layer_blocked(&g_app, l) do continue
 			l_mx, l_my := layer_paint(&g_app, l, raw_mx, raw_my)
@@ -8148,6 +8150,7 @@ app_frame :: proc "c" (
 	}
 	anim |= drop_frame(&dl, &g_app, &th, sheet, hdr_h, comp_r, active_si, dt) // drop_overlay.odin
 
+	cur_box := cgo_away(&g_app) ? cgo_box_r(comp_r) : comp_g.box
 	// Subtle vertical resize grip pill on hover/drag of sidebar seam
 	if g_app.resizing_sidebar || seam_hov {
 		gx := g_app.sidebar_side == .Left ? sheet.x - 5.0 : sheet.x + sheet.w + 2.0 // beside the sheet: a web page covers all of it
@@ -8267,11 +8270,11 @@ app_frame :: proc "c" (
 		cursor = .IBeam
 	} else if !overlay_covered && ckm.search && behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU) && rect_contains(ckm_field_rect(checkout_popup_r, &ckm), raw_mx, raw_my) {
 		cursor = .IBeam
-	} else if !blocked && !active_no_composer && (rect_contains(Rect{comp_g.box.x + composer_text_inset_l(comp_g.btn_h), comp_g.box.y + COMPOSER_PAD, max(0, comp_g.box.w - composer_text_inset_l(comp_g.btn_h) - composer_text_inset_r(comp_g.btn_h)), max(0, comp_g.box.h - COMPOSER_PAD * 2)}, mx, my)) {
+	} else if !blocked && !active_no_composer && (rect_contains(Rect{cur_box.x + composer_text_inset_l(comp_g.btn_h), cur_box.y + COMPOSER_PAD, max(0, cur_box.w - composer_text_inset_l(comp_g.btn_h) - composer_text_inset_r(comp_g.btn_h)), max(0, cur_box.h - COMPOSER_PAD * 2)}, mx, my)) {
 		cursor = .IBeam
 	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
 		cursor = g_app.note_cursor
-	} else if !blocked && (chat_link_hov || term_link_hov || sb_hit || rect_contains(sb_toggle_r, mx, my) || sidebar_nav_hovered_enabled(&g_app, sb_nav_r, mx, my, blocked) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || split_title_button_at(&g_app, active_si, sheet, hdr_h, mx, my) || (!active_no_composer && ((model_notice.change.w > 0 && rect_contains(model_notice.change, mx, my)) || rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_sched_ui.chip_r.w > 0 && rect_contains(g_sched_ui.chip_r, mx, my)) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, sb_mx, sb_my) || rect_contains(active_sg.usage_r, sb_mx, sb_my) || rect_contains(active_sg.mem_r, sb_mx, sb_my)))) {
+	} else if !blocked && (chat_link_hov || term_link_hov || sb_hit || rect_contains(sb_toggle_r, mx, my) || sidebar_nav_hovered_enabled(&g_app, sb_nav_r, mx, my, blocked) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || split_title_button_at(&g_app, active_si, sheet, hdr_h, mx, my) || (!active_no_composer && ((model_notice.change.w > 0 && rect_contains(model_notice.change, mx, my)) || rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_sched_ui.chip_r.w > 0 && rect_contains(g_sched_ui.chip_r, mx, my)) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || rect_contains(g_app.composer_followup_hit.steer_r, mx, my))) || (sb_visible && (rect_contains(active_sg.settings_r, sb_mx, sb_my) || rect_contains(active_sg.usage_r, sb_mx, sb_my) || rect_contains(active_sg.mem_r, sb_mx, sb_my)))) {
 		cursor = .Pointer
 	} else if !sb_blocked && sb_visible && !sb_drag_active(&g_app.sb_drag) && rect_contains(active_sg.list_vp_r, sb_mx, sb_my) {
 		for grp in 0 ..< active_sg.group_count {

@@ -711,6 +711,24 @@ daemon_client_remove_queued :: proc(c: ^Daemon_Client, thread_id, queue_id: stri
 	return daemon_client_write_line(c, strings.to_string(sb))
 }
 
+daemon_client_edit_queued :: proc(c: ^Daemon_Client, thread_id, queue_id, prompt: string, attachments: []string) -> bool {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"op\":\"edit_queued\",\"thread_id\":")
+	json_write_str(&sb, thread_id)
+	strings.write_string(&sb, ",\"queue_id\":")
+	json_write_str(&sb, queue_id)
+	strings.write_string(&sb, ",\"prompt\":")
+	json_write_str(&sb, prompt)
+	strings.write_string(&sb, ",\"attachments\":[")
+	for att, ai in attachments {
+		if ai > 0 do strings.write_byte(&sb, ',')
+		json_write_str(&sb, att)
+	}
+	strings.write_string(&sb, "]}")
+	return daemon_client_write_line(c, strings.to_string(sb))
+}
+
 daemon_client_reorder_queued :: proc(c: ^Daemon_Client, thread_id, queue_id: string, delta: int) -> bool {
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)

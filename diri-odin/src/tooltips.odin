@@ -252,16 +252,9 @@ tips_composer :: proc(app: ^App_State, attach_r, mode_r, send_r: Rect, comp: Com
 	} else if has_draft && sched_composer_is_armed(app) {
 		tip(send_r, "Schedule", "↵")
 	} else if comp.busy && has_draft {
-		tip(send_r, tr(loc, comp.mode == .Steer ? .Tip_Steer : .Tip_Queue), "↵")
+		tip(send_r, tr(loc, .Tip_Queue), "↵")
 	} else {
 		tip(send_r, tr(loc, .Tip_Send), "↵")
-	}
-	fh := &app.composer_followup_hit
-	for i in 0 ..< fh.row_count {
-		row := fh.rows[i]
-		text_w := (row.steer_r.w > 0 ? row.steer_r.x : row.remove_r.x) - row.row_r.x
-		if row.remove_r.w > 0 do tip(Rect{row.row_r.x, row.row_r.y, text_w, row.row_r.h}, tr(loc, .Tip_Edit), "", i)
-		tip(row.remove_r, tr(loc, .Tip_Remove), "", i)
 	}
 	ah := &app.composer_att_hit
 	for i in 0 ..< ah.count do tip(ah.remove_rects[i], tr(loc, .Tip_Remove), "", 100 + i)

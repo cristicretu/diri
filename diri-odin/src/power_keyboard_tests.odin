@@ -532,26 +532,25 @@ test_power_keyboard_png :: proc(t: ^testing.T) {
 			comp_w := W - 80.0
 			ch := composer_desired_height(&g_app.composer_field, comp_w, false)
 			comp_r := Rect{40.0, H - 22.0 - ch, comp_w, ch}
-			comp := Composer_Send{busy = true, stop = true, mode = .Queue, no_steer = false}
-			queue_tray_sync(&g_app, live, 500.0)
+			comp := Composer_Send{busy = true, stop = true}
 
 			mx, my := f32(-100), f32(-100)
 			for pass in 0 ..< 2 {
 				dl := Draw_List{quads = quads, cap = qcap}
 				draw_rect(&dl, Rect{0, 0, W, H}, th.surfaces[1], 0)
 				hit: Composer_Followup_Hit
-				_ = draw_composer_queue_tray(&dl, comp_r, live.queued[:], comp, &th, mx, my, false, &hit)
+				_, _ = queue_chat_draw(&dl, live, comp, comp_r.x, comp_r.y - queue_chat_height(live, comp_r.w, 14) - 10, comp_r.w, 14, &th, mx, my, false, &hit)
 				ime: [4]f32
 				g_app.mouse_x, g_app.mouse_y = mx, my
 				_, _, mode_r, _ := draw_ff_input_message(
 					&dl, comp_r, &g_app.composer_field, "Ask anything", "Claude Opus 5.5 · High", spec.logo_id,
 					true, true, false, 1.0, &th, .Default, mx, my, false, &ime,
-					nil, nil, &g_app.voice, &g_app.composer_voice_hit, .Queue, len(live.queued), &hit, false,
+					nil, nil, &g_app.voice, &g_app.composer_voice_hit,
 				)
 				composer_footer_draw(&dl, &g_app, mode_r, comp_r, live, false, spec.provider, &th, mx, my, false)
 				if pass == 0 && hit.row_count >= 3 {
-					// Hover middle row (index 1) right over Move up so all 3 rows and active ↑/↓ controls show.
-					rr := hit.rows[1].row_r
+					// Point at the second one: the word goes to it.
+					rr := hit.rows[1].r
 					mx = rr.x + rr.w - 58.0
 					my = rr.y + rr.h * 0.5
 					continue
@@ -602,7 +601,7 @@ test_power_keyboard_png :: proc(t: ^testing.T) {
 			_, _, mode_r, _ := draw_ff_input_message(
 				&dl, comp_r, &g_app.composer_field, "Ask anything", "Claude Opus 5.5 · High", spec.logo_id,
 				false, true, false, 1.0, &th, .Default, mx, my, false, &ime,
-				nil, nil, &g_app.voice, &g_app.composer_voice_hit, .Queue, 0, &g_app.composer_followup_hit, false,
+				nil, nil, &g_app.voice, &g_app.composer_voice_hit,
 			)
 			composer_footer_draw(&dl, &g_app, mode_r, comp_r, live, false, spec.provider, &th, mx, my, false)
 			_, _ = draw_mention_autocomplete_popup(&dl, &g_app.mention_popup, comp_r, &th, mx, my, 1.0 / 60.0, false)

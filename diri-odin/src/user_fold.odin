@@ -126,9 +126,17 @@ user_bubble_draw_content :: proc(
 		}
 	}
 	q0 := dl.count
-	uq_h := user_bubble_draw_quotes(dl, raw, x, y, max_w, th, wi, sel) // composer_quotes.odin
 	ictx := inline_ctx_set(inline_ctx_make(th, atts, zoom_key))
-	_, _ = user_text_layout(dl, user_bubble_body(disp), x, y + uq_h, max_w, size_pt, line_h, th.text, th, wi, sel) // bubble_text.odin
+	quoted, words, py := raw, disp, y
+	for {
+		py += user_bubble_draw_quotes(dl, quoted, x, py, max_w, th, wi, sel) // composer_quotes.odin
+		head, rest := user_bubble_body(words), ""
+		if len(words) > 0 && words[0] == '>' do head, rest = uq_part(head)
+		_, hh := user_text_layout(dl, head, x, py, max_w, size_pt, line_h, th.text, th, wi, sel) // bubble_text.odin
+		if len(rest) == 0 do break
+		py += hh + UQ_PART_GAP
+		quoted, words = rest, rest
+	}
 	inline_ctx_restore(ictx)
 	if closed {
 		if mi >= 0 do fold_lens(dl.quads[q0:dl.count], bottom, f.v)

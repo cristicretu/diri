@@ -1075,7 +1075,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 		daemon_broadcast_state(d)
 		return
 	}
-	_ = daemon_submit(d, tidx, spec, prompt, req_cwd, atts, send_wants_steer(d, req_mode), is_new_thread, by, before = json_obj_str(obj, "queue_before", ""))
+	_ = daemon_submit(d, tidx, spec, prompt, req_cwd, atts, send_wants_steer(req_mode), is_new_thread, by, before = json_obj_str(obj, "queue_before", ""))
 }
 
 // `child` (a chat or a terminal) was opened by `parent`.
@@ -1162,6 +1162,16 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 					break
 				}
 			}
+		}
+
+	case "edit_queued":
+		qid := strings.trim_space(json_obj_str(obj, "queue_id", ""))
+		if tidx := store_find_thread(&d.state, json_obj_str(obj, "thread_id", "")); tidx >= 0 && len(qid) > 0 {
+			atts := make([dynamic]string, 0, 4, context.temp_allocator)
+			if arr, is_arr := obj["attachments"].(json.Array); is_arr {
+				for v in arr do if s := json_val_str(v); len(s) > 0 do append(&atts, s)
+			}
+			_ = daemon_edit_queued(d, tidx, qid, json_obj_str(obj, "prompt", ""), atts[:]) // followup_queue.odin
 		}
 
 	case "reorder_queued":
