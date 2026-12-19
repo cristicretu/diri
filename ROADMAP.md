@@ -13,8 +13,8 @@ Diri runs the agents you already use and adds only what they can't do alone.
 They're good enough now that the bottleneck is you: how many you can keep track
 of, and how much context you can hold. Everything below removes that bottleneck.
 
-This is direction, not a release calendar. Where a line comes loose, you can
-vote on the issue or offer to build it.
+This is direction, not a release calendar. Solid lines have shipped.
+Dotted ones haven't been started: vote for one, or offer to build it.
 
 <br clear="all">
 

@@ -9,7 +9,7 @@ put back. An item is a heading, one line per step, then one last paragraph that 
 What a step links to says how far it is:
   Agents write notes back.                       shipped: the strand runs past it
   Agents steer agents. [Follow](…/pull/12)       being worked on: the strand is drawing itself
-  Send to-dos to agents. [Vote](…/issues/9)      not started: the strand comes loose
+  Send to-dos to agents. [Vote](…/issues/9)      not started: the strand turns to dots
 
 There are seven strands. Each item takes the outermost one, and the rest run on beside what Diri always does.
 GitHub puts steps 40 px apart if they fit on one line, so keep them short. On a phone the column is 294 to 477 px.
@@ -49,12 +49,10 @@ def beside(name, item, n, S):
     for y, (k, _) in zip(ys, steps):
         if k == 'now':
             pts = centre((rail, stop), *turn(y)); body += path(pts, n, w, 'opacity=".2"') + path(pts, n, w, 'class="n" pathLength="1"')
-        if k == 'next':   # the strand is three threads, and they come apart
-            near, k = y - 28, (end - rail) / 30
-            for t, (dx, dy) in enumerate([(-5, 11), (0, 1), (-8, -9)]):
-                o = (t - 1) * w / 3; reach, at = end + dx * k, y + dy * (.4 + k * .6)
-                pts = centre((rail - o, stop - 3), (rail - o, near), ((rail - o, near + 16), (rail + 2 * k, at + 6 * k), (rail + 13 * k, at + 4 * k)), ((rail + 19 * k, at + 3 * k), (reach - 7 * k, at - 2 * k), (reach, at)))
-                body += path(pts, n, max(w / 3, 1.3))
+    ahead = [y for y, (k, _) in zip(ys, steps) if k == 'next']
+    for y in ahead:   # dots down to the last of them, and a turn to each one before it
+        pts = centre((rail, stop + 8), *turn(y)) if y == ahead[-1] else centre(*turn(y))
+        body += path(pts, n, w, f'stroke-dasharray=".1 {w * 2:g}"')
     save(name, S['gutter'], h, body)
 
 # ---- ROADMAP.md
@@ -106,7 +104,7 @@ def make():
     for i in items:
         out += picture(i['slug']) + f'\n\n## {i["title"]}\n\n' + '\n\n'.join([t for _, t in i['steps']] + [i['about']]) + f'\n\n{CLEAR}\n\n'
     open(PAGE, 'w').write(re.sub(r'(<!-- next -->\n).*?(<!-- /next -->)', lambda m: m[1] + '\n' + out + m[2], text, flags=re.S))
-    print('\n'.join(f'{i["title"]}: ' + ', '.join(dict(done='shipped', now='being worked on', next='loose')[k] for k, _ in i['steps']) for i in items))
+    print('\n'.join(f'{i["title"]}: ' + ', '.join(dict(done='shipped', now='being worked on', next='not started')[k] for k, _ in i['steps']) for i in items))
     return items
 
 if __name__ == '__main__':
