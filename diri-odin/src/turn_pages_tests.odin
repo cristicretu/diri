@@ -184,6 +184,7 @@ test_turn_pages_frames :: proc(t: ^testing.T) {
 	acp_test_pin_none()
 	defer acp_test_unlock_dirs()
 	if !sc_reset(t, home) do return
+	tool_details_clear_thread("s-a") // what another test's steps left
 	g_frame_now = diri_os_frame_time()
 	g_frame_test_dt = 1.0 / 60
 	g_marks_still, g_marks_still_fixed = false, true
@@ -209,6 +210,25 @@ test_turn_pages_frames :: proc(t: ^testing.T) {
 	tt_end(r2, .Done, TT_FILE, 40)
 	sc_settle(50)
 	sc_shot("02-reading")
+	testing.expect_value(t, turn_pages_test_front_h(), TP_PAGE_H)
+
+	// A page is as tall as what it shows: a picture that was read has no lines, so only its name is there.
+	// It waits a moment before it gets shorter, and never waits to get taller.
+	pic := tt_step("Read shot.png", .Read, .Running, {tool_name = "Read", file_path = "/w/shot.png"})
+	tt_end(pic, .Done, "", 40)
+	sc_settle(10)
+	testing.expect_value(t, turn_pages_test_front_h(), TP_PAGE_H)
+	sc_settle(60)
+	sc_shot("02b-picture")
+	testing.expect_value(t, turn_pages_test_front_h(), TP_FOOT_H)
+	testing.expect(t, !turn_pages_moving(), "and then it rests")
+	one := tt_step("Check the branch", .Command, .Running, {tool_name = "Bash", command = "git branch --show-current"})
+	sc_settle(40)
+	sc_shot("02c-command")
+	tt_end(one, .Done, "faster-exports", 200)
+	sc_settle(60)
+	sc_shot("02d-one-line")
+	testing.expect_value(t, turn_pages_test_front_h(), 2 * TP_LINE_H + TP_BODY_Y)
 
 	c0 := tt_step("Run the export tests", .Command, .Running, {tool_name = "Bash", command = "pnpm vitest run test/export.test.ts"}, 14_000)
 	tt_end(c0, .Failed, " RUN  v3.1.2\n\n x exports 50,000 rows in time\n\n Tests  1 failed, 41 passed (42)", 14_000)
@@ -236,13 +256,13 @@ test_turn_pages_frames :: proc(t: ^testing.T) {
 		sc_settle(1)
 		testing.expect(t, abs(turn_pages_test_pile().h - pr.h) < 0.5, "and nothing opens afterwards")
 	}
-	tt_move(pr.x + 200, pr.y + TP_PAGE_H + 6)
+	tt_move(pr.x + 200, pr.y + turn_pages_test_front_h() + 6)
 	sc_settle(30)
 	open_h := turn_pages_test_pile().h
 	testing.expectf(t, open_h > pr.h + 40, "resting on the edges opens them: %.1f -> %.1f", pr.h, open_h)
 	tt_move(pr.x + 200, pr.y + 40)
 	sc_settle(3)
-	tt_move(pr.x + 200, pr.y + TP_PAGE_H + 6)
+	tt_move(pr.x + 200, pr.y + turn_pages_test_front_h() + 6)
 	sc_settle(12)
 	testing.expect(t, abs(turn_pages_test_pile().h - open_h) < 0.5, "slipping off for an instant keeps them open")
 	sc_shot("05-spread")
@@ -251,7 +271,7 @@ test_turn_pages_frames :: proc(t: ^testing.T) {
 	sc_frame()
 	testing.expect(t, !turn_pages_moving(), "what another chat does moves nothing here")
 	key0 := turn_pages_test_front()
-	tt_click(pr.x + 200, pr.y + TP_PAGE_H + 4.5 * TP_FOOT_H)
+	tt_click(pr.x + 200, pr.y + turn_pages_test_front_h() + 4.5 * TP_FOOT_H)
 	tt_move(40, 300)
 	sc_settle(40)
 	key1 := turn_pages_test_front()
@@ -441,6 +461,7 @@ test_turn_pages_edges_at_the_end :: proc(t: ^testing.T) {
 	acp_test_pin_none()
 	defer acp_test_unlock_dirs()
 	if !sc_reset(t, home) do return
+	tool_details_clear_thread("s-a") // what another test's steps left
 	g_frame_now = diri_os_frame_time()
 	g_frame_test_dt = 1.0 / 60
 	g_marks_still, g_marks_still_fixed = false, true
@@ -491,7 +512,7 @@ test_turn_pages_edges_at_the_end :: proc(t: ^testing.T) {
 			sc_settle(40)
 		}
 		was := turn_pages_test_pile()
-		y := was.y + TP_PAGE_H + 12
+		y := was.y + turn_pages_test_front_h() + 12
 		tt_move(pr.x + 200, y)
 		sc_settle(60)
 		tt_move(pr.x + 201, y)
@@ -539,6 +560,7 @@ test_stopped_reply_has_no_marker :: proc(t: ^testing.T) {
 	acp_test_pin_none()
 	defer acp_test_unlock_dirs()
 	if !sc_reset(t, home) do return
+	tool_details_clear_thread("s-a") // what another test's steps left
 	g_frame_now = diri_os_frame_time()
 	g_frame_test_dt = 1.0 / 60
 	g_marks_still, g_marks_still_fixed = false, true
@@ -624,6 +646,7 @@ test_worked_for_opens_into_pages :: proc(t: ^testing.T) {
 	acp_test_pin_none()
 	defer acp_test_unlock_dirs()
 	if !sc_reset(t, home) do return
+	tool_details_clear_thread("s-a") // what another test's steps left
 	g_frame_now = diri_os_frame_time()
 	g_frame_test_dt = 1.0 / 60
 	g_marks_still, g_marks_still_fixed = false, true
@@ -774,6 +797,7 @@ test_the_box_in_a_finished_reply :: proc(t: ^testing.T) {
 	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
 	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
 	if !sc_reset(t, home) do return
+	tool_details_clear_thread("s-a") // what another test's steps left
 	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-a"))
 	sc_settle()
 	tt_begin("Why is the export slow?")
