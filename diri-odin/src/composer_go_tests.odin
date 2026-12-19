@@ -536,6 +536,7 @@ test_waiting_messages_fly :: proc(t: ^testing.T) {
 	QUOTE :: `> There are three ways to fix it.\n\nwhich one is safest?`
 	cg_push(peer, home, {"Then update the changelog"})
 	cg_open()
+	SMEARS :: ODIN_OS == .Darwin // home_send.odin smears the words on their way only there
 	fly :: proc(shot: string, at: int) -> (streaks, n: int) {
 		for home_send_playing() && n < 70 {
 			sc_frame()
@@ -553,7 +554,7 @@ test_waiting_messages_fly :: proc(t: ^testing.T) {
 	live := cg_live()
 	append(&live.queued, Queued_Message{id = strings.clone("q-2"), prompt = strings.clone("Rename the settings page")})
 	s, n := fly("hop-wait", 5)
-	testing.expectf(t, s > 0 && n < 40, "it flies there (%d, %d frames)", s, n)
+	testing.expectf(t, (s > 0) == SMEARS && n < 40, "it flies there (%d, %d frames)", s, n)
 	sc_shot("hop-waiting")
 
 	// The agent takes both, and one that quotes, in the same moment.
@@ -576,7 +577,7 @@ test_waiting_messages_fly :: proc(t: ^testing.T) {
 	for &m in g_hs_more do if m.on do going += 1
 	testing.expect_value(t, going, 3)
 	s, n = fly("hop-taken", 4)
-	testing.expectf(t, s > 0 && n < 40, "and into the chat (%d, %d frames)", s, n)
+	testing.expectf(t, (s > 0) == SMEARS && n < 40, "and into the chat (%d, %d frames)", s, n)
 	sc_shot("hop-landed")
 	last := 0
 	for q in g_sc.quads[:g_sc.qc] do if q.kind == 15 do last += 1
