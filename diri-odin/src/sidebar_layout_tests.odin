@@ -14,7 +14,7 @@ GAP_W :: f32(640)
 @(private = "file")
 GAP_H :: f32(760)
 
-// Three projects: "anara" with 9 threads, "conta" collapsed, "diri" with 3.
+// Three projects: "anara" with 9 threads (Show 3 more), "conta" collapsed, "diri" with 3.
 @(private = "file")
 gap_app :: proc(side: Sidebar_Side) -> ^App_State {
 	app := new(App_State)
@@ -63,7 +63,7 @@ gap_geom :: proc(app: ^App_State) -> Sidebar_Geom {
 	return compute_sidebar_geom_in_box(app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, GAP_H, lay.sidebar_clip_r)
 }
 
-// Bottom of the last thing a project lists: its last row.
+// Bottom of the last thing a project lists: its last row, or its "Show more" row.
 @(private = "file")
 gap_group_bottom :: proc(sg: ^Sidebar_Geom, grp: int) -> f32 {
 	b := sg.group_hdr_r[grp].y + sg.group_hdr_r[grp].h
@@ -74,6 +74,7 @@ gap_group_bottom :: proc(sg: ^Sidebar_Geom, grp: int) -> f32 {
 			b = max(b, row.r.y + row.r.h)
 		}
 	}
+	if mr := sg.sbg.more_r[grp]; mr.w > 0 do b = max(b, mr.y + mr.h)
 	return b
 }
 
@@ -85,6 +86,8 @@ test_sbg_project_gap :: proc(t: ^testing.T) {
 	sg := gap_geom(app)
 	testing.expect_value(t, sg.group_count, 3)
 	for grp in 0 ..< 3 do testing.expect(t, sg.sbg.folder_vis[grp])
+	testing.expect(t, sg.sbg.more_r[0].w > 0, "anara lists Show more")
+	testing.expect(t, sg.sbg.more_r[1].w == 0, "a collapsed project has no Show more")
 	testing.expect_value(t, sg.sbg.folder_hidden[1], i32(3))
 
 	// Row gap inside a project, and the header's gap to its first row.
@@ -109,7 +112,7 @@ test_sbg_project_gap :: proc(t: ^testing.T) {
 	for ri in 0 ..< sg.row_count do if sg.rows[ri].kind == .New_Chat do new_r = sg.rows[ri].r
 	testing.expect_value(t, hdr.y - (new_r.y + new_r.h), f32(10))
 
-	// Between projects: after a row and after a collapsed header, the same clear gap.
+	// Between projects: after Show more and after a collapsed header, the same clear gap.
 	for grp in 1 ..< 3 {
 		gap := sg.group_hdr_r[grp].y - gap_group_bottom(&sg, grp - 1)
 		testing.expectf(t, gap == SBG_PROJECT_GAP, "gap before project %d is %.1f, want %.1f", grp, gap, SBG_PROJECT_GAP)

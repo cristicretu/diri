@@ -32,6 +32,7 @@ sba_each :: proc(app: ^App_State, sg: ^Sidebar_Geom, data: rawptr, visit: proc(d
 		if sg.group_hdr_r[grp].w <= 0 do continue
 		key := text_hash(sbg_group_key(app, grp))
 		visit(data, key ~ 2, sg.group_hdr_r[grp])
+		if sg.sbg.more_r[grp].w > 0 do visit(data, key ~ 5, sg.sbg.more_r[grp])
 	}
 	g := &sg.sbg
 	for grp in 0 ..< sg.group_count do if g.quiet_r[grp].w > 0 do visit(data, text_hash(sbg_group_key(app, grp)) ~ 3, g.quiet_r[grp])

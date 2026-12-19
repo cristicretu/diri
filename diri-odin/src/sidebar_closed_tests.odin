@@ -115,13 +115,38 @@ test_sidebar_closed_frames :: proc(t: ^testing.T) {
 		g_app.dark_mode = dark
 		shot :: proc(dark: bool, name: string) {sc_shot(fmt.tprintf("closed-%s-%s", dark ? "dark" : "light", name))}
 
-		// 1. Nothing closed: no line. Every open chat of a project is listed; a project without one is a name.
+		// 1. Nothing closed: no line. A project lists its first 6 open chats, then "Show N more" / "Show less";
+		// a project without open chats is a name.
 		sg := sc_geom()
 		testing.expect_value(t, sg.sbg.closed_r.w, f32(0))
 		testing.expect(t, !sg.sbg.folder_vis[8] && sg.sbg.quiet_r[8].w > 0 && sg.sbg.quiet_r[8].y > sg.group_end_y[7])
 		n := 0
 		for ri in 0 ..< sg.row_count do if sg.rows[ri].kind == .Agent && sg.rows[ri].r.y < sg.group_hdr_r[1].y do n += 1
+		testing.expect_value(t, n, SBG_FOLDER_PREVIEW)
+		testing.expect_value(t, sg.sbg.more_n[0], i32(80 - SBG_FOLDER_PREVIEW))
+		mx0, my0 := cl_mid(sg.sbg.more_r[0])
+		sc_frame(Event{kind = .Mouse_Move, x = mx0, y = my0})
+		sc_settle(10)
+		shot(dark, "00-show-more")
+		cl_click_at(mx0, my0, 10)
+		sg = sc_geom()
+		n = 0
+		for ri in 0 ..< sg.row_count do if sg.rows[ri].kind == .Agent && sg.rows[ri].r.y < sg.group_hdr_r[1].y do n += 1
 		testing.expect_value(t, n, 80)
+		testing.expect_value(t, sg.sbg.more_n[0], i32(-1))
+		g_app.sidebar_scroll.offset = max(0, sg.sbg.more_r[0].y - sg.list_vp_r.y - 260)
+		sc_settle(10)
+		sg = sc_geom()
+		lx, ly := cl_mid(sg.sbg.more_r[0])
+		sc_frame(Event{kind = .Mouse_Move, x = lx, y = ly})
+		sc_settle(10)
+		shot(dark, "00-show-less")
+		cl_click_at(lx, ly, 10)
+		g_app.sidebar_scroll.offset = 0
+		sc_frame(Event{kind = .Mouse_Move, x = 700, y = 300})
+		sc_settle(10)
+		sg = sc_geom()
+		testing.expect_value(t, sg.sbg.more_n[0], i32(80 - SBG_FOLDER_PREVIEW))
 		full_h := sg.list_vp_r.h
 
 		// 2. ⌘W puts the open chat in Closed and shows the next one. The line stands under the list.
@@ -286,12 +311,12 @@ test_sidebar_closed_frames :: proc(t: ^testing.T) {
 		a, _ := sidebar_find_agent_rect(&sg, cl_idx("c-2-0"))
 		b, _ := sidebar_find_agent_rect(&sg, cl_idx("c-2-1"))
 		testing.expect(t, a.y < b.y && a.y > sg.group_hdr_r[2].y, "on top of its project")
-		c1, _ := cl_row("c-0-10")
-		sbc_close_one(&g_app, cl_idx("c-0-10"))
+		c1, _ := cl_row("c-0-8")
+		sbc_close_one(&g_app, cl_idx("c-0-8"))
 		sc_settle(3)
 		testing.expect(t, sbsel_undo(&g_app))
 		sc_settle(30)
-		c2, listed := cl_row("c-0-10")
+		c2, listed := cl_row("c-0-8")
 		testing.expect(t, listed && abs((c2.y - c1.y) - (sc_geom().group_hdr_r[0].y - sg.group_hdr_r[0].y)) < 0.01, "where it was")
 
 		// 8. A chat closed at work is back by itself when it finishes.

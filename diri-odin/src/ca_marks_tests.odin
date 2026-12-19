@@ -189,6 +189,7 @@ test_ca_marks_follow_sidebar_rows :: proc(t: ^testing.T) {
 		}
 
 		// "Show N more": hidden rows appear below; spinners stay on their rows.
+		for g in 0 ..< app.group_count do app.sbg.show_all[g] = true
 		res = spin_frame(app)
 		spin_check(t, app, &res, fmt.tprintf("%s show more", label))
 
@@ -248,6 +249,7 @@ test_ca_marks_png_scrolled_right_sidebar :: proc(t: ^testing.T) {
 	os.make_directory(SPIN_PNG_OUT)
 	app := spin_app(4, 8, .Right)
 	defer spin_free(app)
+	for g in 0 ..< app.group_count do app.sbg.show_all[g] = true
 	app.agents[2].turn = .Working
 	app.agents[14].turn = .Working
 	app.agents[12].turn = .Working

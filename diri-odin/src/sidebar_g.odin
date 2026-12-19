@@ -23,6 +23,7 @@ import "core:time"
 // agent list changes, on a user action, or when the clock crosses the next snooze wake. Exactly one
 // redraw is requested for that wake (diri_os_request_render_after); nothing polls.
 
+SBG_FOLDER_PREVIEW  :: 6 // open chats listed per project before "Show N more"
 SBG_CLOSED_FIRST    :: 20 // Closed, open: this many, then "N more"
 SBG_QUIET_FIRST     :: 6 // projects with nothing open: this many, then "N more projects"
 SBG_AUTO_CLOSE_S    :: i64(3 * 86400) // a chat nobody touched for this long closes by itself
@@ -90,6 +91,7 @@ Sidebar_G_State :: struct {
 	closed_open:   bool, // Closed shows its chats, in the list, after the projects
 	closed_all:    bool, // all of them, past the first SBG_CLOSED_FIRST
 	quiet_all:     bool, // every project with nothing open
+	show_all:      [MAX_GROUPS]bool, // project expanded past SBG_FOLDER_PREVIEW
 	closed_move:   bool, // Closed is on its way up or down, its chats with it
 	closed_flip:   bool, // it was just opened or shut: where it goes is not worked out yet
 	closed_out:    bool, // on its way down: its chats are listed until it is there
@@ -135,6 +137,8 @@ Sbg_Geom :: struct {
 	scope_r:        Rect, // project filter button at the right end of the New row
 	folder_vis:     [MAX_GROUPS]bool,
 	folder_hidden:  [MAX_GROUPS]i32,
+	more_r:         [MAX_GROUPS]Rect,
+	more_n:         [MAX_GROUPS]i32, // > 0 = "Show N more", -1 = "Show less"
 	quiet_r:        [MAX_GROUPS]Rect, // projects with nothing open, grey, below the others
 	quiet_more_r:   Rect,
 	quiet_more_n:   i32,
@@ -975,7 +979,7 @@ SBG_SHELF_H  :: f32(32)
 SBG_MORE_H   :: f32(30)
 SBG_SCOPE_BTN :: f32(24)
 SBG_FOLDER_GAP_IN :: f32(2)  // project header to its first row: same as between rows, so a header reads with the rows below
-SBG_PROJECT_GAP   :: f32(16) // one project's last row to the next project's header
+SBG_PROJECT_GAP   :: f32(16) // one project's last row (or Show more) to the next project's header
 
 // Lays out everything below the New row. Returns the y after the last row (scrolled coordinates).
 sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_y, row_h, row_step: f32) -> f32 {
@@ -1049,8 +1053,9 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 		if sl > 0 do y += 6
 	}
 
-	// Project folders: what is open in each, newest first. Folded, a project keeps what is at work, has
-	// news or is on screen, and the session open before this one; it counts the rest.
+	// Project folders: what is open in each, newest first, first 6 shown (then "Show N more" / "Show less").
+	// Folded, a project keeps what is at work, has news or is on screen, and the session open before this one;
+	// it counts the rest.
 	sg.group_count = min(app.group_count, MAX_GROUPS)
 	prev := sbc_previous(app) // sidebar_close.odin
 	prev_folder := false
@@ -1076,15 +1081,48 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 		y = home_draft_emit_row(app, sg, grp, collapsed, inner_x, inner_w, y, row_h, row_step) // draft first
 		g0 := int(c.grp_start[grp])
 		rows0, splits0 := sg.row_count, g.split_n
-		for k in g0 ..< g0 + gl {
-			it := c.items[k]
-			show := !collapsed || sbg_keeps_row(app, int(it.idx), prev)
-			// A parent stays with a helper that does.
-			for j := k + 1; !show && j < g0 + gl && c.items[j].depth > it.depth; j += 1 do show = sbg_keeps_row(app, int(c.items[j].idx), prev)
-			if show {
-				emit(app, sg, &emitted_split, it, true, inner_x, inner_w, &y, row_h, row_step, top_y, scroll)
-			} else if it.depth == 0 {
-				g.folder_hidden[grp] += 1
+		if collapsed {
+			for k in g0 ..< g0 + gl {
+				it := c.items[k]
+				show := sbg_keeps_row(app, int(it.idx), prev)
+				// A parent stays with a helper that does.
+				for j := k + 1; !show && j < g0 + gl && c.items[j].depth > it.depth; j += 1 do show = sbg_keeps_row(app, int(c.items[j].idx), prev)
+				if show {
+					emit(app, sg, &emitted_split, it, true, inner_x, inner_w, &y, row_h, row_step, top_y, scroll)
+				} else if it.depth == 0 {
+					g.folder_hidden[grp] += 1
+				}
+			}
+		} else {
+			show_all := c.show_all[grp]
+			top := 0
+			hidden := 0
+			parent_shown := false
+			for k in g0 ..< g0 + gl {
+				it := c.items[k]
+				idx := int(it.idx)
+				if it.depth == 0 {
+					if si := split_row_of(app, idx); si >= 0 && (emitted_split[si] || !sbg_split_here(app, si, idx)) {
+						parent_shown = true
+					} else {
+						in_preview := top < SBG_FOLDER_PREVIEW
+						selected := sbg_row_selected(app, idx)
+						for j := k + 1; !selected && j < g0 + gl && c.items[j].depth > 0; j += 1 {
+							selected = sbg_row_selected(app, int(c.items[j].idx))
+						}
+						top += 1
+						if !in_preview && !selected do hidden += 1
+						parent_shown = show_all || in_preview || selected
+					}
+				}
+				if parent_shown {
+					emit(app, sg, &emitted_split, it, true, inner_x, inner_w, &y, row_h, row_step, top_y, scroll)
+				}
+			}
+			if hidden > 0 {
+				g.more_r[grp] = Rect{inner_x, y, inner_w, SBG_MORE_H}
+				g.more_n[grp] = show_all ? -1 : i32(hidden)
+				y += SBG_MORE_H + 2
 			}
 		}
 		if g.split_n > splits0 do sbg_relast(sg, rows0)
@@ -1140,6 +1178,11 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 	return y - closed_dy + 8
 }
 
+@(private = "file")
+sbg_row_selected :: proc(app: ^App_State, idx: int) -> bool {
+	return idx == app.active_agent || is_agent_visible(app, idx)
+}
+
 // A split is listed where its leading session is; when that one isn't listed, where the first of the others is.
 @(private = "file")
 sbg_split_here :: proc(app: ^App_State, si, idx: int) -> bool {
@@ -1153,7 +1196,19 @@ sbg_split_here :: proc(app: ^App_State, si, idx: int) -> bool {
 		g := app.agents[lead].group
 		if g < 0 || g >= MAX_GROUPS || c.parent[lead] >= 0 do return true
 		if app.groups[g].collapsed && !sbg_keeps_row(app, lead, sbc_previous(app)) do return true
-		for k in int(c.grp_start[g]) ..< int(c.grp_start[g] + c.grp_len[g]) do if int(c.items[k].idx) == lead do return false
+		g0, gl := int(c.grp_start[g]), int(c.grp_len[g])
+		top := 0
+		for k in g0 ..< g0 + gl {
+			it := c.items[k]
+			if int(it.idx) == lead {
+				if app.groups[g].collapsed || c.show_all[g] || top < SBG_FOLDER_PREVIEW || sbg_row_selected(app, lead) do return false
+				for j := k + 1; j < g0 + gl && c.items[j].depth > 0; j += 1 {
+					if sbg_row_selected(app, int(c.items[j].idx)) do return false
+				}
+				return true
+			}
+			if it.depth == 0 do top += 1
+		}
 	}
 	return true
 }
@@ -1488,6 +1543,10 @@ sbg_handle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> bool 
 		return true
 	}
 	for grp in 0 ..< sg.group_count {
+		if g.more_r[grp].w > 0 && rect_contains(g.more_r[grp], x, y) {
+			c.show_all[grp] = g.more_n[grp] > 0
+			return true
+		}
 		if g.quiet_r[grp].w > 0 && rect_contains(g.quiet_r[grp], x, y) {
 			start_new_chat_home(app, grp)
 			return true
@@ -1568,13 +1627,18 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 	}
 	if visible(g.sched_r, vp_top, vp_bot) do sched_button_draw(dl, app, g.sched_r, th, mx, my, hov_ok) // sched_button.odin
 
-	// Folder headers
+	// Folder headers and "Show N more" / "Show less" rows (they scroll out of view separately)
 	for grp in 0 ..< sg.group_count {
 		if !g.folder_vis[grp] do continue
 		if (is_floating && app.sb_drag.kind == .Group && app.sb_drag.src_idx == grp) || sb_settling(app, .Group, grp) do continue
 		hr := sg.group_hdr_r[grp]
 		hr.y += app.groups[grp].y_off_sp.value
 		if visible(hr, vp_top, vp_bot) do sbg_draw_folder_header(dl, sg, app, grp, hr, th, sm, mx, my, hov_ok && rect_contains(hr, mx, my), 0)
+		mr := g.more_r[grp]
+		if mr.w > 0 {
+			mr.y += app.groups[grp].y_off_sp.value
+			if visible(mr, vp_top, vp_bot) do sbg_draw_folder_more(dl, app, mr, g.more_n[grp], hov_ok && rect_contains(mr, mx, my), lbl_pt, th)
+		}
 	}
 
 	for grp in 0 ..< sg.group_count {
@@ -1598,6 +1662,16 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 	}
 	if r := g.quiet_more_r; visible(r, vp_top, vp_bot) do more(dl, app, r, .Sbg_More_Projects, g.quiet_more_n, hov_ok && rect_contains(r, mx, my), lbl_pt, th)
 	if r := g.closed_more_r; visible(r, vp_top, vp_bot) && !g.closed_moving do more(dl, app, r, .Sbg_More, g.closed_more_n, hov_ok && rect_contains(r, mx, my), lbl_pt, th)
+}
+
+@(private = "file")
+sbg_draw_folder_more :: proc(dl: ^Draw_List, app: ^App_State, mr: Rect, more_n: i32, hov: bool, pt: f32, th: ^Theme) {
+	if hov do draw_rect(dl, mr, th.hover_fill, mr.h * 0.5)
+	buf: [48]u8
+	txt := more_n > 0 ? fmt.bprintf(buf[:], tr(app.locale, .Sbg_Show_More), more_n) : tr(app.locale, .Sbg_Show_Less)
+	col := hov ? th.text : th.text_muted
+	draw_ui_icon(dl, more_n > 0 ? .Chevron_Down : .Chevron_Up, mr.x + 16, mr.y + mr.h * 0.5, 11.0, col)
+	draw_text_ellipsized(dl, txt, mr.x + 32, mr, max(0, mr.w - 40), pt, col, .Regular)
 }
 
 // The Closed line: which way it opens, its name, how many. It scrolls with the list only while open and
@@ -1940,6 +2014,11 @@ sbg_draw_floating_folder :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_St
 		if a.group != grp do continue
 		rr := Rect{row.r.x + dx, row.r.y + dy, row.r.w, row.r.h}
 		anim |= sbg_draw_row(dl, rr, row.agent_idx, sg.sbg.meta[ri], {}, row.agent_idx == app.active_agent, false, 0, app, th, sm, mx, my)
+	}
+	if mr := sg.sbg.more_r[grp]; mr.w > 0 {
+		mr.x += dx
+		mr.y += dy
+		sbg_draw_folder_more(dl, app, mr, sg.sbg.more_n[grp], false, sm.cap_pt + 0.5, th)
 	}
 	return
 }
