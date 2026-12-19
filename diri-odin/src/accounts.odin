@@ -717,27 +717,6 @@ accounts_activate :: proc(s: ^Accounts_Store, to: ^Account) -> bool {
 			_ = acc_write_private(fmt.tprintf("%s/previous-token", bdir), cur_data)
 		}
 		if !acc_write_private(live, src) do return false
-	} else if p == .Grok {
-		home := accounts_home(s)
-		live := fmt.tprintf("%s/.grok/auth.json", home)
-		cur_data, have_cur := acc_read_regular(live)
-		if from := accounts_find(s, s.active[.Grok]); from != nil && from.id != to.id && have_cur {
-			id, _ := accounts_grok_identity(cur_data)
-			if len(from.ident) == 0 || id == from.ident {
-				dir := accounts_own_slot_dir(s, from)
-				acc_mkdirs(dir)
-				_ = acc_write_private(fmt.tprintf("%s/auth.json", dir), cur_data)
-			}
-		}
-		src, ok := acc_read_regular(fmt.tprintf("%s/auth.json", accounts_slot_dir(s, to)))
-		if !ok do return false
-		acc_mkdirs(fmt.tprintf("%s/.grok", home))
-		if have_cur {
-			bdir := fmt.tprintf("%s/logins/grok", s.dir)
-			acc_mkdirs(bdir)
-			_ = acc_write_private(fmt.tprintf("%s/previous-auth.json", bdir), cur_data)
-		}
-		if !acc_write_private(live, src) do return false
 	}
 	replace_str(&s.active[p], to.id)
 	_ = accounts_save(s)
