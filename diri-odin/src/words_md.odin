@@ -2542,6 +2542,19 @@ words_layout_or_draw_whole :: proc(
 				y += cua_rec_draw_inline_card(dl, blk.url, blk.lang, x, y, w, th, wi, mx, my, blocked)
 				continue
 			}
+		// SSRF guard: only fetch remote http(s) images. Block file:// (local file read)
+		// and loopback hosts so a Markdown image cannot probe services on this machine.
+		if not strings.has_prefix(blk.url, "http://") and not strings.has_prefix(blk.url, "https://") do continue
+		rest := blk.url
+		if strings.has_prefix(rest, "https://") do rest = rest[8:]
+		else do rest = rest[7:]
+		host := rest
+		for i := 0; i < len(rest); i += 1 {
+			c := rest[i]
+			if c == '/' or c == '?' or c == '#' or c == ':' { host = rest[:i]; break }
+		}
+		if host == "localhost" or strings.has_prefix(host, "127.") do continue
+
 			curl := strings.clone_to_cstring(blk.url, context.temp_allocator)
 			nat_w, nat_h, u0, v0, u1, v1: f32
 			st := diri_os_image_slot(curl, &nat_w, &nat_h, &u0, &v0, &u1, &v1)
