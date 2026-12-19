@@ -2484,7 +2484,7 @@ mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, ins
 	}
 	cy += reply_content_pad(m, len(m.steps) > 0)
 	if len(m.steps) > 0 {
-		wa := Work_Log_Args{worked_secs = m.worked_secs, running = streaming, show_loader = head == .Continue, locale = loc, still = true}
+		wa := Work_Log_Args{worked_secs = m.worked_secs, running = streaming, show_loader = head == .Continue, locale = loc, still = true, head = turn_pages_head_words(m, loc)}
 		sh: f32
 		if dl != nil && info != nil {
 			sh = info.sh
@@ -2495,7 +2495,8 @@ mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, ins
 		if dl != nil do _ = draw_work_log(dl, Rect{rx, cy, rw, sh}, m.steps[:], m.step_meta[:], wa, nil, 0, 0, th, g_app.size_tier, -1e6, -1e6, true) // work_log.odin
 		cy += sh + 10.0
 	}
-	if len(m.text) > 0 && m.text != STEERED_TEXT {
+	if len(m.steps) == 0 do cy += turn_stopped_line(dl, m, rx, cy, rw, th, loc) // turn_pages.odin
+	if len(m.text) > 0 && m.text != STEERED_TEXT && m.text != TURN_STOPPED_TEXT {
 		cy += words_layout_or_draw_metal(dl, m.text, streaming, rx, cy, rw, sm, th, false, "", "", -1e6, -1e6, true) + 8.0
 	}
 	r_ends: bool

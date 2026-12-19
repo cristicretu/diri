@@ -495,7 +495,8 @@ phone_chat_draw_msg :: proc(m: ^Phone_Chat_Msg, cols: int, out: ^[dynamic]Phone_
 		return
 	}
 	text := strings.trim_space(m.text)
-	if len(text) > 0 {
+	stopped := text == TURN_STOPPED_TEXT
+	if len(text) > 0 && !stopped {
 		pen_flush(&p)
 		pen_markdown(&p, text)
 	}
@@ -511,8 +512,8 @@ phone_chat_draw_msg :: proc(m: ^Phone_Chat_Msg, cols: int, out: ^[dynamic]Phone_
 		}
 		p.indent = 0
 	}
-	if !m.live && (m.worked > 0 || m.steps > 0) {
-		s := m.worked > 0 ? fmt.tprintf("Worked %s", phone_duration(m.worked)) : "Done"
+	if !m.live && (m.worked > 0 || m.steps > 0 || stopped) {
+		s := m.worked > 0 ? fmt.tprintf(stopped ? "Stopped after %s" : "Worked %s", phone_duration(m.worked)) : stopped ? "Stopped" : "Done"
 		if m.steps > 0 do s = fmt.tprintf("%s · %d step%s", s, m.steps, m.steps == 1 ? "" : "s")
 		pen_text(&p, s, PC_DIM)
 		pen_flush(&p)

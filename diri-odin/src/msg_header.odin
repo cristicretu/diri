@@ -30,7 +30,7 @@ REPLY_LINE_CY   :: f32(13.0) // first-line centre below the content top (steps t
 REPLY_TEXT_PAD  :: f32(2.5)  // a 21pt text line starts this far down so its centre is on REPLY_LINE_CY
 REPLY_LEAD      :: f32(14.0) // room above the first reply of a run (the prompt's hover row lives here)
 REPLY_SWITCH_H  :: f32(30.0) // the "Switched to X" line
-REPLY_META_H    :: f32(24.0) // hover row under a settled reply (actions, model, time)
+REPLY_META_H    :: f32(24.0) // hover row under a settled reply (Copy, time)
 REPLY_META_UP   :: f32(12.0) // the row sits this far up into the reply's trailing paragraph gap
 REPLY_THINK_H   :: f32(26.0)
 REPLY_NAME_H    :: f32(24.0) // group chat author name row (its centre is level with REPLY_LINE_CY of the logo)
@@ -148,10 +148,10 @@ reply_run_bounds :: proc(msgs: []Store_Message, mi: int, thread_id, thread_model
 	return
 }
 
-// Visible prose of one message: hides the internal `(Steered)` marker on replies.
+// Visible prose of one message: hides the internal `(Steered)` and `(Stopped)` markers on replies.
 reply_visible_text :: proc(m: ^Store_Message) -> string {
 	if m.from_user do return m.text
-	if m.text == STEERED_TEXT do return ""
+	if m.text == STEERED_TEXT || m.text == TURN_STOPPED_TEXT do return ""
 	return strings.trim_space(m.text)
 }
 
@@ -205,15 +205,24 @@ draw_reply_head :: proc(dl: ^Draw_List, k: Reply_Head, y, col_x, col_w: f32, lab
 	return y + reply_head_h(k)
 }
 
+// How the logo stands while its agent works (turn_pages.odin): turned, dipping, in a state's colour.
+Reply_Mark :: struct {
+	angle, scale: f32,
+	tinted:       bool,
+	tint:         Color,
+	turn:         f32, // it turns by this much once a second
+}
+
 // The author logo in the gutter, level with the first line at `top`. `pulse` breathes it
 // while the agent works (driven by the caller's existing working animation).
-draw_reply_logo :: proc(dl: ^Draw_List, spec: Model_Spec, ts: i64, col_x, top: f32, pulse: bool, elapsed: f64, th: ^Theme, blocked: bool) {
+draw_reply_logo :: proc(dl: ^Draw_List, spec: Model_Spec, ts: i64, col_x, top: f32, pulse: bool, elapsed: f64, th: ^Theme, blocked: bool, mark: Reply_Mark = {scale = 1}) {
 	cx := col_x - REPLY_GUTTER_DX
 	cy := top + REPLY_LINE_CY
-	col := agent_logo_tint(spec.logo_id, th)
+	col := mark.tinted ? mark.tint : agent_logo_tint(spec.logo_id, th)
 	q0 := dl.count
-	draw_agent_logo(dl, spec.logo_id, cx, cy, REPLY_LOGO_PT, col)
-	if pulse do ca_sprite_record(dl, q0, ca_mark_key_for("reply-logo"), LOGO_BREATH_S, ca_curve_breathe) // ca_sprites.odin
+	draw_agent_logo(dl, spec.logo_id, cx, cy, REPLY_LOGO_PT, col, mark.angle, mark.scale)
+	if mark.turn != 0 do ca_sprite_record(dl, q0, ca_mark_key_for("reply-logo"), LOGO_TURN_S, ca_curve_turn, mark.turn) // ca_sprites.odin
+	else if pulse do ca_sprite_record(dl, q0, ca_mark_key_for("reply-logo"), LOGO_BREATH_S, ca_curve_breathe)
 	if g_reply_logo_n < len(g_reply_logos) {
 		g_reply_logos[g_reply_logo_n] = {cx, cy}
 		g_reply_logo_n += 1

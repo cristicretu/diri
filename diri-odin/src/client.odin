@@ -516,6 +516,11 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			return true
 		}
 
+	case "api_retry": // turn_stream.odin
+		turn_retry_ingest(json_obj_str(obj, "thread_id", ""), json_obj_i64(obj, "until_ms", 0))
+		c.dirty_version += 1
+		return true
+
 	case "tool_detail":
 		if tool_detail_ingest_wire(obj) {
 			c.dirty_version += 1

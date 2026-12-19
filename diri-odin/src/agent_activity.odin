@@ -321,7 +321,6 @@ activity_cut :: proc(s, prefix: string) -> (string, bool) {
 
 // Codex reports commands as run through a login shell (`/bin/zsh -lc 'pnpm test'`);
 // show only the user-facing command.
-@(private = "file")
 activity_unwrap_shell :: proc(cmd: string) -> string {
 	c := cmd
 	for w in ([]string{"/bin/zsh -lc ", "/bin/bash -lc ", "bash -lc ", "zsh -lc ", "/bin/sh -c ", "sh -c "}) {

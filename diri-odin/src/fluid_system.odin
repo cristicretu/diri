@@ -1311,13 +1311,14 @@ Logo_Kind :: enum i8 {
 }
 
 // Crisp Retina CoreGraphics Bezier brand logo for every coding agent
-draw_agent_logo :: proc(dl: ^Draw_List, logo_id: Logo_Kind, cx, cy, size_pt: f32, color: Color) {
+draw_agent_logo :: proc(dl: ^Draw_List, logo_id: Logo_Kind, cx, cy, size_pt: f32, color: Color, angle: f32 = 0, scale: f32 = 1) {
 	g: Glyph
 	if !diri_os_agent_logo(i32(logo_id), size_pt, &g) do return
 	draw_push(dl, Quad{
-		x = cx - g.w * 0.5, y = cy - g.h * 0.5, w = g.w, h = g.h,
+		x = cx - g.w * scale * 0.5, y = cy - g.h * scale * 0.5, w = g.w * scale, h = g.h * scale,
 		r = color[0], g = color[1], b = color[2], a = color[3],
-		kind = 1,
+		kind = angle == 0 && scale == 1 ? 1 : 1.25, // turned around its middle (shader.metal)
+		corner_radius = angle,
 		u0 = g.u0, v0 = g.v0, u1 = g.u1, v1 = g.v1,
 	})
 }

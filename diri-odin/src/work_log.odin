@@ -337,6 +337,7 @@ wl_is_foldable :: proc(k: Step_Kind) -> bool {
 
 // Never fold running, failed, denied, edit, or thinking steps into a quiet group summary.
 wl_is_foldable_step :: proc(label: string, m: Step_Meta) -> bool {
+	if ask_label_stands(label) do return false // what the person decided is never folded away (ask_ui.odin)
 	if !wl_is_foldable(m.kind) do return false
 	if m.status == .Running || m.status == .Failed || m.status == .Denied do return false
 	if strings.has_prefix(label, "Failed: ") || strings.has_prefix(label, "Denied: ") do return false
@@ -553,6 +554,7 @@ wl_step_icon :: proc(m: Step_Meta, label: string) -> (icon: UI_Icon, is_err: boo
 	case .Thinking: return .Lightbulb_02, false
 	case .Other, .Unknown, .Narration:
 	}
+	if ask_label_stands(label) do return .Message_Chat_Circle, false
 	return .Code_Brackets, false
 }
 
@@ -733,6 +735,8 @@ Work_Log_Args :: struct {
 	cwd:         string,
 	open_steps:  []int,
 	src_map:     []int,
+	folds:       bool,   // only its line: what opens under it is drawn by turn_open_draw (turn_pages.odin)
+	head:        string, // the line's words, when not "Worked for"
 }
 
 Work_Log_Out :: struct {
@@ -765,6 +769,7 @@ work_log_list_steps_for :: proc(steps: []string, metas: []Step_Meta, a: Work_Log
 measure_work_log :: proc(steps: []string, metas: []Step_Meta, w: f32, a: Work_Log_Args, tier: Size_Tier, open: []int) -> (total_h, content_h: f32, foldable: bool) {
 	list := work_log_list_steps_for(steps, metas, a)
 	if len(list) == 0 do return WL_HEAD_H, 0, false
+	if a.folds do return WL_HEAD_H, 0, true
 	sp := wl_spec(tier)
 	fold_limit := sp.a_lh * 2 + sp.gap_item
 	items := make([dynamic]Wl_Item, context.temp_allocator)
@@ -809,14 +814,14 @@ draw_work_log :: proc(
 	fold_limit := sp.a_lh * 2 + sp.gap_item
 	items := make([dynamic]Wl_Item, context.temp_allocator)
 	tw := wl_text_w(r.w, nil, sp)
-	capped := len(list) > 0 && wl_build_items(list, metas, &items, a_eff.expanded ? 0 : 3)
+	capped := !a.folds && len(list) > 0 && wl_build_items(list, metas, &items, a_eff.expanded ? 0 : 3)
 	content_h: f32 = 0
-	foldable := capped
-	if !capped && len(list) > 0 {
+	foldable := capped || a.folds && len(list) > 0
+	if !foldable && len(list) > 0 {
 		content_h = work_log_content_h(items[:], list, tw, sp, open, a_eff, a_eff.expanded ? 0 : fold_limit)
 		foldable = content_h > fold_limit
 	}
-	shown := len(list) > 0 && (!foldable || a_eff.expanded)
+	shown := !a.folds && len(list) > 0 && (!foldable || a_eff.expanded)
 	out.content_h = content_h
 
 	// ── Header: the step in flight (or "Worked for 6m 2s"), the run time, the chevron.
@@ -827,6 +832,8 @@ draw_work_log :: proc(
 		label = a.live_label
 		if len(label) == 0 && len(steps) > 0 do label = steps[len(steps) - 1]
 		if len(label) == 0 do label = "Working"
+	} else if len(a.head) > 0 {
+		label = a.head
 	} else {
 		label = format_worked_duration(a.worked_secs, lbuf[:])
 	}

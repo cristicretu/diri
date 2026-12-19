@@ -733,8 +733,8 @@ test_reply_run_actions_png :: proc(t: ^testing.T) {
 			msg_actions_assistant_row(&dl, &g_app, &th_data, mi, Rect{rx, run_y_start, rw, cy - run_y_start}, cy - REPLY_META_H, rx, rw, vp, &th, mx, my, false)
 		}
 	}
-	// Exactly one action bar (5 buttons + 1 timestamp = 6 hits), all belonging to mi == 3.
-	testing.expect_value(t, g_msg_act.hit_count, 6)
+	// Exactly one action bar (Copy + the time = 2 hits), all belonging to mi == 3.
+	testing.expect_value(t, g_msg_act.hit_count, 2)
 	for i in 0 ..< g_msg_act.hit_count do testing.expect_value(t, g_msg_act.hits[i].mi, 3)
 	bg := th.surfaces[0]
 	bg[3] = 1

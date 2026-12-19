@@ -642,28 +642,92 @@ draw_ask_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_in: f
 	return animating || card_anim || u.advance_at > 0
 }
 
-// ── History: answered questions under the reply that asked them ──────────────
+// ── History: what the person answered ────────────────────────────────────────
+// An answer is a step of the turn: its page (turn_pages.odin) and its line in the work log say it. Only
+// what no step tells is drawn under the reply.
 
-ASK_ROW_H :: f32(20.0)
+ASK_ROW_H :: f32(22.0)
 
-// Height of the answered rows (and draws them when dl != nil).
-ask_answered_rows :: proc(dl: ^Draw_List, m: ^Store_Message, x, y, w: f32, th: ^Theme, locale: Locale) -> f32 {
-	if len(m.asked) == 0 do return 0
-	if dl == nil do return f32(len(m.asked)) * ASK_ROW_H + 8.0
+ask_words_answered :: proc(loc: Locale) -> string {return tp_say(loc, "You answered", "Respondiste", "你回答了")}
+
+// What the person answered to step `key`, "" when they didn't.
+ask_step_answer :: proc(m: ^Store_Message, key: int, allocator := context.temp_allocator) -> string {
+	sb := strings.builder_make(allocator)
+	for &a in m.asked do if ask_answers_step(m, &a, key) && len(a.answer) > 0 {
+		if strings.builder_len(sb) > 0 do strings.write_string(&sb, ", ")
+		strings.write_string(&sb, a.answer)
+	}
+	return strings.to_string(sb)
+}
+
+// The steps as the work log names them: a question's says what was answered, a refused one that it wasn't done.
+ask_label_steps :: proc(m: ^Store_Message, steps: []string, src: []int, loc: Locale) -> []string {
+	out := steps
+	for s, i in steps {
+		key := i < len(src) ? src[i] : i
+		denied := key < len(m.step_meta) && m.step_meta[key].status == .Denied
+		if !denied && !ask_step_is(s) do continue
+		if raw_data(out) == raw_data(steps) {
+			out = make([]string, len(steps), context.temp_allocator)
+			copy(out, steps)
+		}
+		if denied {
+			out[i] = fmt.tprintf("%s %s", ask_words_denied(loc), ask_denied_what(s))
+		} else if ans := ask_step_answer(m, key); len(ans) > 0 {
+			out[i] = fmt.tprintf("%s %s", ask_words_answered(loc), ans)
+		} else {
+			out[i] = ask_words_unanswered(loc)
+		}
+	}
+	return out
+}
+
+ask_words_denied :: proc(loc: Locale) -> string {return tp_say(loc, "Didn't", "No:", "未")}
+
+// "Push the branch" → "push the branch", to go after "Didn't".
+ask_denied_what :: proc(label: string, allocator := context.temp_allocator) -> string {
+	l := strings.trim_prefix(label, "Denied: ")
+	if len(l) == 0 do return ""
+	return strings.concatenate({strings.to_lower(l[:1], context.temp_allocator), l[1:]}, allocator)
+}
+
+ask_label_stands :: proc(label: string) -> bool {
+	for loc in Locale do if strings.has_prefix(label, ask_words_answered(loc)) || label == ask_words_unanswered(loc) do return true
+	return false
+}
+
+ask_words_unanswered :: proc(loc: Locale) -> string {return tp_say(loc, "Asked you, no answer", "Te preguntó, sin respuesta", "向你提问，未回答")}
+
+@(private = "file")
+ask_row_left :: proc(m: ^Store_Message, a: ^Message_Ask_Answer, steps_shown: bool) -> bool {
+	if ask_is_approval(a) {
+		if !a.denied do return false // it ran
+		if steps_shown do for s in m.step_meta do if s.status == .Denied do return false
+		return true
+	}
+	if steps_shown do for _, i in m.steps do if ask_answers_step(m, a, i) do return false
+	return true
+}
+
+// Height of the rows (and draws them when dl != nil).
+ask_answered_rows :: proc(dl: ^Draw_List, m: ^Store_Message, x, y, w: f32, th: ^Theme, locale: Locale, steps_shown := false) -> f32 {
 	cy := y
 	for &a in m.asked {
-		row := Rect{x, cy, w, ASK_ROW_H}
-		_, red := wl_counts_colors(th)
-		draw_ui_icon(dl, a.denied ? .X_Close : .Check, x + 6.0, cy + ASK_ROW_H * 0.5, 11.0, a.denied ? red : th.text_muted)
-		label := len(a.header) > 0 ? a.header : a.question
-		lw := min(measure_text(label, 12.0, .Regular), w * 0.45)
-		draw_text_ellipsized(dl, label, x + 18.0, row, lw, 12.0, th.text_muted, .Regular)
-		ax := x + 18.0 + lw + 8.0
-		ans := len(a.answer) > 0 ? a.answer : tr(locale, .Ask_No_Answer)
-		draw_text_ellipsized(dl, ans, ax, row, max(0, x + w - ax), 12.0, th.text_secondary, .Regular)
+		if !ask_row_left(m, &a, steps_shown) do continue
+		if dl != nil {
+			row := Rect{x, cy, w, ASK_ROW_H}
+			lead, what := ask_words_answered(locale), len(a.answer) > 0 ? a.answer : tr(locale, .Ask_No_Answer)
+			if a.denied {
+				label := len(a.header) > 0 ? a.header : a.question
+				lead, what = a.answer, label
+			}
+			lw := min(measure_text(lead, 13.0), w * 0.6)
+			draw_text_ellipsized(dl, lead, x, row, lw + 1, 13.0, th.text_muted)
+			draw_text_ellipsized(dl, what, x + lw + 5, row, max(0, w - lw - 5), 13.0, th.text_secondary)
+		}
 		cy += ASK_ROW_H
 	}
-	return cy - y + 8.0
+	return cy > y ? cy - y + 8.0 : 0
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────

@@ -93,6 +93,11 @@ STATIC float2 corner_at(float4 rect, float4 shape, float2 c) {
         float2 pad = float2(3.0, ceil(shape.z) + 1.0);
         return floor(rect.xy * scale + 0.502) / scale - pad + c * (rect.zw + pad * 2.0);
     }
+    if (shape.w > 1.2 && shape.w < 1.3) { // a glyph turned by shape.x radians around its middle
+        float2 o = (c - 0.5) * rect.zw;
+        float sn = sin(shape.x), cs = cos(shape.x);
+        return rect.xy + rect.zw * 0.5 + float2(o.x * cs - o.y * sn, o.x * sn + o.y * cs);
+    }
     if (((shape.w > 0.5 && shape.w < 1.5) || shape.w > 2.5) && !beam && !seg && !ring_sdf)
         return floor(rect.xy * scale + 0.502) / scale + c * rect.zw;
     float pad = (shape.w > 1.5 && !seg && !ring_sdf) ? shape.z * 2.5 + 2.0 : 1.0;

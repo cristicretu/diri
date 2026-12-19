@@ -81,7 +81,7 @@ Msg_Actions :: struct {
 	git_tid:      [64]u8,
 	git_tid_len:  int,
 	git_ok:       bool,
-	date_buf:     [96]u8, // full-date tooltip text
+	date_buf:     [192]u8, // the time's tooltip: full date, and the model for a reply
 }
 
 g_msg_act := Msg_Actions{hov_mi = -1, copied_mi = -1, confirm_mi = -1, edit_mi = -1}
@@ -382,8 +382,8 @@ msg_actions_register_row :: proc(r: Rect, mi: int, from_user: bool) {
 	}
 }
 
-// Under a settled reply, left-aligned in its reserved row (Fluid Functionalism ChatMessage):
-// actions, then "Model · time" so replies without a logo still say who wrote them.
+// Under a settled reply, left-aligned in its reserved row: Copy and the time. The rest (Retry, Fork,
+// Reply, Read aloud) is in the right-click menu, and the model is in the time's tooltip.
 msg_actions_assistant_row :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, mi: int, block: Rect, row_y: f32, col_x, col_w: f32, vp: Rect, th: ^Theme, mx, my: f32, blocked: bool) {
 	a := &g_msg_act
 	m := &live.messages[mi]
@@ -397,16 +397,14 @@ msg_actions_assistant_row :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_
 	row := Rect{col_x - 6, row_y, col_w * 0.6, MSG_ACT_BTN}
 	alpha := row_alpha(mi, block, row, live.id, mx, my, blocked)
 	if alpha <= 0.01 do return
-	x := col_x - 6
+	x := col_x - (MSG_ACT_BTN - MSG_ACT_ICON) * 0.5 // the icon, not its button, lines up with the text
 	for i in 0 ..< n {
+		// While it is being read aloud, its stop button stays in the row.
+		if acts[i] != .Copy && !(acts[i] == .Read_Aloud && cvoice_reading(live.id, mi)) do continue
 		draw_act_btn(dl, Rect{x, row_y, MSG_ACT_BTN, MSG_ACT_BTN}, acts[i], mi, alpha, th, mx, my, blocked, live.id)
-		x += MSG_ACT_BTN + 2
+		x += MSG_ACT_BTN
 	}
-	x += 6
-	label := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : live.model_id).label
-	lw := measure_text(label, 11.0, .Regular)
-	draw_text_centered_y(dl, label, x, Rect{x, row_y, lw, MSG_ACT_BTN}, 11.0, fade(th.text_muted, alpha), .Regular)
-	x += lw
+	x = max(x + 1, col_x)
 	ts := msg_timestamp(live.messages[:], mi)
 	if ts <= 0 do return
 	t, ok := msg_local_time(ts)
@@ -414,10 +412,6 @@ msg_actions_assistant_row :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_
 	if !ok || !ok2 do return
 	b: [32]u8
 	tl := msg_time_short(t, now, b[:])
-	dot := " · "
-	dw := measure_text(dot, 11.0, .Regular)
-	draw_text_centered_y(dl, dot, x, Rect{x, row_y, dw, MSG_ACT_BTN}, 11.0, fade(th.text_muted, alpha), .Regular)
-	x += dw
 	tw := measure_text(tl, 11.0, .Regular)
 	r := Rect{x, row_y, tw, MSG_ACT_BTN}
 	draw_text_centered_y(dl, tl, x, r, 11.0, fade(th.text_muted, alpha), .Regular)
@@ -586,6 +580,11 @@ msg_actions_tooltip :: proc(app: ^App_State, mx, my: f32, blocked: bool) {
 			t, ok := msg_local_time(msg_timestamp(st.messages[:], h.mi))
 			if !ok do return
 			lbl = msg_time_full(t, a.date_buf[:])
+			if m := &st.messages[h.mi]; !m.from_user {
+				model := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : st.model_id).label
+				db: [96]u8
+				lbl = fmt.bprintf(a.date_buf[:], "%s · %s", model, msg_time_full(t, db[:]))
+			}
 		}
 		tip_hov(true, h.r, lbl)
 		return

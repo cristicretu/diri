@@ -195,6 +195,8 @@ msg_look :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat_Lay, g
 	if len(g_subagents.msgs) > 0 do k.key = subagents_height_key(k.key, live.id, mi)
 	if !m.from_user do k.key = fam_height_key(k.key, live.id, mi) // family.odin
 	if len(live.setup_cards) > 0 do k.key = setup_cards_height_key(k.key, live, mi) // setup_card.odin
+	if last do k.key = turn_pages_height_key(k.key, live, mi) // turn_pages.odin
+	if len(m.steps) > 0 do k.key = turn_open_height_key(k.key, live, mi)
 	return
 }
 

@@ -30,6 +30,7 @@ TURN_RESUME_CRASH_LOOP_MAX         :: 2                 // pause once a turn hit
 TURN_RESUME_MAX_CONCURRENT         :: 3                 // bounded concurrency cap after reboot/OOM
 
 TURN_RESUME_PROMPT_UPDATE     :: "Continue where you left off — Diri restarted to finish an update."
+TURN_RESUME_PROMPT_STOPPED    :: "Continue where you left off."
 TURN_RESUME_PROMPT_UNEXPECTED :: "Continue where you left off — this session was interrupted by a restart or crash. Check your current workspace state before repeating any finished work."
 
 Turn_Journal_Reason :: enum u8 {
@@ -109,6 +110,7 @@ Daemon_Turn_Resume :: struct {
 	pending:       [dynamic]Active_Turn_Entry, // eligible interrupted turns awaiting a concurrency slot
 	active_resumed: [dynamic]string,           // thread IDs currently running an auto-resumed turn
 	dispatching:   bool,                       // true while turn_resume_dispatch calls daemon_submit
+	after_stop:    bool,                       // Resume after the person's own Stop: nothing was interrupted (turn_pages.odin)
 	dispatch_hook: proc(d: ^Daemon, tidx: int, reason: Interrupt_Reason, manual: bool) -> bool, // tests only
 }
 
@@ -869,7 +871,7 @@ turn_resume_dispatch :: proc(d: ^Daemon, tidx: int, reason: Interrupt_Reason, ma
 	defer tr.dispatching = false
 
 	if has_sid {
-		prompt := turn_resume_prompt_for(reason)
+		prompt := tr.after_stop ? TURN_RESUME_PROMPT_STOPPED : turn_resume_prompt_for(reason)
 		_ = daemon_submit(d, tidx, spec, prompt, cwd, nil, prompt_at = last_user)
 		return true
 	}
@@ -900,6 +902,8 @@ turn_resume_manual_resume :: proc(d: ^Daemon, thread_id: string, now_override: i
 	if th.running || th.archived || th.closed_bg do return false
 	now := now_override > 0 ? now_override : diri_now_unix()
 	reason := th.turn_resume.reason
+	d.turn_resume.after_stop = th.turn_resume.status == .None && reason == .None && turn_stopped_by_person(th)
+	defer d.turn_resume.after_stop = false
 	if reason == .None do reason = .Unexpected
 
 	tr_remove_pending(&d.turn_resume, th.id)
@@ -917,6 +921,7 @@ turn_resume_manual_resume :: proc(d: ^Daemon, thread_id: string, now_override: i
 		last_resume_at  = now,
 		dismissed       = false,
 	}
+	if d.turn_resume.after_stop do th.turn_resume = {} // nothing to report: they pressed Stop and Resume themselves
 	ok := turn_resume_dispatch(d, ti, reason, true)
 	daemon_save_state(d)
 	daemon_broadcast_state(d)

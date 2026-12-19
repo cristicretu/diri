@@ -61,6 +61,7 @@ Daemon_Job :: struct {
 	codex:               ^Codex_Run, // `codex app-server` turn state (codex_server.odin); nil otherwise
 	pi:                  ^Pi_Run, // `pi --mode rpc` turn state (pi_driver.odin); nil otherwise
 	live:                Live, // messages sent into the running process, background work (live_turns.odin)
+	typing:              Turn_Typing, // the tool call or thinking being typed right now (turn_stream.odin)
 }
 
 Daemon_Title_Job :: struct {
@@ -279,6 +280,7 @@ daemon_job_destroy :: proc(j: ^Daemon_Job) {
 	delete(j.remote_host)
 	delete(j.remote_sid)
 	live_destroy(&j.live)
+	delete(j.typing.buf)
 	acp_run_free(j)
 	codex_server_run_free(j)
 	pi_run_free(j)
@@ -2120,7 +2122,8 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 		job.need_para_break = true
 	}
 
-	if len(ev.thinking_text) > 0 && !ev.subagent_only {
+	if ev.retry_ms > 0 do daemon_broadcast_retry(d, th.id, ev.retry_ms) // turn_stream.odin
+	if len(ev.thinking_text) > 0 && !ev.subagent_only && !turn_thinking_done(d, th, job, msg, ev.thinking_text) {
 		sidx := len(msg.steps)
 		first_line := clip_step_text(ev.thinking_text, 88)
 		if len(first_line) == 0 do first_line = "Thought"
@@ -2161,6 +2164,8 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 		if meta.kind == .Unknown do meta.kind = step_kind_guess(ev.step_label)
 		if msg_step_append(msg, ev.step_label, meta) do daemon_broadcast_step(d, th.id, job.msg_idx, ev.step_label, meta)
 	}
+
+	if !ev.subagent_only do turn_typing_on_event(d, th, job, msg, &ev) // turn_stream.odin
 
 	for ri in 0 ..< ev.tool_result_count {
 		daemon_apply_tool_result(d, th, job, msg, ev.tool_results[ri])

@@ -854,6 +854,7 @@ approvals_settle :: proc(d: ^Daemon, th: ^Store_Thread, qi: int, dec: Approval_D
 			question = strings.clone(a.detail),
 			answer   = strings.clone(answer),
 			denied   = denied,
+			approval = true,
 		})
 		// Record an inspectable denied timeline step + Tool_Detail for Claude denials so the
 		// blocked diff/command and user note stay visible in the work log.
