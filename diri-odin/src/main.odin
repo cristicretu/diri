@@ -4445,8 +4445,7 @@ app_frame :: proc "c" (
 		col_w = comp_r.w
 	}
 	if active_si >= 0 && is_home do col_x, col_w, home_top_y, comp_h, comp_r, _ = split_draft_home_layout(&g_app, active_si, hdr_h)
-	ws_btn_r, split_btn_r := toolbar_layout(&g_app, sheet, width, sb_toggle_r, hdr_cy, active_si) // toolbar.odin
-	g_app.split_vis.split_btn_r = split_btn_r
+	ws_btn_r := toolbar_layout(&g_app, sheet, width, sb_toggle_r, hdr_cy, active_si) // toolbar.odin
 
 	model_cat := model_catalog_slice()
 	cur_model := model_current(&g_app)
@@ -6259,8 +6258,11 @@ app_frame :: proc "c" (
 					}
 				}
 				if handled_split_hdr do continue
-				// The split button opens the split menu under it, right-aligned (toolbar.odin).
-				if sbr := g_app.split_vis.split_btn_r; sbr.w > 0 && rect_contains(sbr, ev.x, ev.y) {
+				// A pane's split button focuses that pane, then opens the split menu under it, right-aligned
+				// (toolbar.odin): the menu acts on the focused pane, so it acts on the pane clicked.
+				if btn_pi := split_pane_btn_at(&g_app.split_vis, sp, ev.x, ev.y); btn_pi >= 0 {
+					if btn_pi != sp.focused do focus_split_pane(&g_app, active_si, btn_pi)
+					sbr := g_app.split_vis.pane_btn_r[btn_pi]
 					g_app.ctx_menu = Ctx_Menu_State{target_kind = .Split, target_idx = active_si}
 					ctx_count = build_ctx_menu_items(&g_app, &ctx_items)
 					if ctx_count > 0 {
@@ -6726,8 +6728,7 @@ app_frame :: proc "c" (
 	cur_model = model_current(&g_app)
 	active_live = (!is_home && !active_no_composer) ? app_active_store_thread(&g_app) : nil
 	comp = thread_composer(&g_app, active_live, cur_model)
-	ws_btn_r, split_btn_r = toolbar_layout(&g_app, sheet, width, sb_toggle_r, hdr_cy, -1)
-	g_app.split_vis.split_btn_r = {}
+	ws_btn_r = toolbar_layout(&g_app, sheet, width, sb_toggle_r, hdr_cy, -1)
 
 	if active_si >= 0 {
 		sp := &g_app.splits[active_si]
@@ -6736,8 +6737,7 @@ app_frame :: proc "c" (
 		comp_h = composer_shown_h(composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments)), composer_h_key(is_home, g_app.active_agent, active_si))
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
-		ws_btn_r, split_btn_r = toolbar_layout(&g_app, sheet, width, sb_toggle_r, hdr_cy, active_si)
-		g_app.split_vis.split_btn_r = split_btn_r
+		ws_btn_r = toolbar_layout(&g_app, sheet, width, sb_toggle_r, hdr_cy, active_si)
 		col_x = comp_r.x
 		col_w = comp_r.w
 		notice_pad := gemini_banner(active_live, comp_r, 0, g_app.locale).pad
@@ -7033,7 +7033,7 @@ app_frame :: proc "c" (
 				// Each pane names its session; the focused one also carries the branch (toolbar.odin).
 				// Chat panes draw their header after the chat stream so scrolled content blurs softly behind it.
 				bc_x := split_pane_header_x(pr, sheet, sb_toggle_r)
-				bc_right := toolbar_pane_right(pr, sheet, g_app.split_vis.split_btn_r)
+				bc_right := toolbar_pane_right(pr, g_app.split_vis.pane_btn_r[pi])
 				if !p_is_chat {
 					if is_foc && ws_btn_on {
 						ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
@@ -7322,10 +7322,17 @@ app_frame :: proc "c" (
 				}
 			}
 			split_draw_dividers(&dl, sp, &g_app.split_vis, split_seam_hov, &th) // over the panes' edges
-			sbr := g_app.split_vis.split_btn_r
+			// Each pane's split button, under its pane's veil like the rest of its header. The one under the
+			// pointer or with its menu open is drawn over the veil below, so it reads as live on any pane.
 			split_menu_open := behavior_is_open(&g_app.beh, ID_CONTEXT_MENU) && g_app.ctx_menu.target_kind == .Split
-			toolbar_draw_split_btn(&dl, &g_app, sbr, !blocked && rect_contains(sbr, mx, my), split_menu_open, &th) // toolbar.odin
-			_ = privacy_toolbar_draw(&dl, &g_app, sbr.x - 6.0, sheet.y, hdr_h, &th, mx, my, blocked) // privacy_mode.odin
+			btn_live := blocked ? -1 : split_pane_btn_at(&g_app.split_vis, sp, mx, my)
+			if split_menu_open do btn_live = sp.focused
+			for pi in 0 ..< sp.pane_count {
+				if pi != btn_live do toolbar_draw_split_btn(&dl, &g_app, g_app.split_vis.pane_btn_r[pi], false, false, &th) // toolbar.odin
+			}
+			if cpi := toolbar_corner_pane(sp, &g_app.split_vis, sheet); cpi >= 0 {
+				_ = privacy_toolbar_draw(&dl, &g_app, g_app.split_vis.pane_btn_r[cpi].x - 6.0, sheet.y, hdr_h, &th, mx, my, blocked) // privacy_mode.odin
+			}
 			// Dim the panes that don't have focus so the active one reads at a glance. The veil is the
 			// sheet's own rounded shape clipped to each pane, so outer corners stay round and seams stay square.
 			if sp.pane_count > 1 {
@@ -7338,6 +7345,10 @@ app_frame :: proc "c" (
 					draw_rect(&dl, sheet_drawn_rect(sheet, width, height), veil, 14.0)
 				}
 				dl.clip = clip_old
+			}
+			if btn_live >= 0 && btn_live < sp.pane_count {
+				sbr := g_app.split_vis.pane_btn_r[btn_live]
+				toolbar_draw_split_btn(&dl, &g_app, sbr, !blocked && rect_contains(sbr, mx, my), split_menu_open, &th)
 			}
 		}
 		if (active_si < 0 || is_home) && !sched_on { // a focused ⌘D draft pane draws the home launchpad + composer here
@@ -8113,7 +8124,7 @@ app_frame :: proc "c" (
 		cursor = .IBeam
 	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
 		cursor = g_app.note_cursor
-	} else if !blocked && (chat_link_hov || term_link_hov || sb_hit || rect_contains(sb_toggle_r, mx, my) || sidebar_nav_hovered_enabled(&g_app, sb_nav_r, mx, my, blocked) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || rect_contains(g_app.split_vis.split_btn_r, mx, my) || (!active_no_composer && ((model_notice.change.w > 0 && rect_contains(model_notice.change, mx, my)) || rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_sched_ui.chip_r.w > 0 && rect_contains(g_sched_ui.chip_r, mx, my)) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, sb_mx, sb_my) || rect_contains(active_sg.usage_r, sb_mx, sb_my) || rect_contains(active_sg.mem_r, sb_mx, sb_my)))) {
+	} else if !blocked && (chat_link_hov || term_link_hov || sb_hit || rect_contains(sb_toggle_r, mx, my) || sidebar_nav_hovered_enabled(&g_app, sb_nav_r, mx, my, blocked) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || (active_si >= 0 && split_pane_btn_at(&g_app.split_vis, &g_app.splits[active_si], mx, my) >= 0) || (!active_no_composer && ((model_notice.change.w > 0 && rect_contains(model_notice.change, mx, my)) || rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_sched_ui.chip_r.w > 0 && rect_contains(g_sched_ui.chip_r, mx, my)) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, sb_mx, sb_my) || rect_contains(active_sg.usage_r, sb_mx, sb_my) || rect_contains(active_sg.mem_r, sb_mx, sb_my)))) {
 		cursor = .Pointer
 	} else if !sb_blocked && sb_visible && !sb_drag_active(&g_app.sb_drag) && rect_contains(active_sg.list_vp_r, sb_mx, sb_my) {
 		for grp in 0 ..< active_sg.group_count {

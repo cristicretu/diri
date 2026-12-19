@@ -332,7 +332,7 @@ split_draw_draft_pane :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, p
 	grp_lbl := (g >= 0 && g < app.group_count) ? group_label(&app.groups[g], app.locale) : tr(app.locale, .No_Project)
 	title := tr(app.locale, .Split_New_Session)
 	bc_x := split_pane_header_x(pr, sheet, sb_toggle_r)
-	bc_right := toolbar_pane_right(pr, sheet, vis.split_btn_r)
+	bc_right := toolbar_pane_right(pr, vis.pane_btn_r[pi])
 	draw_plus_icon(dl, bc_x + 7.0, pr.y + hdr_cy_off, is_foc ? th.text : th.text_muted, 4.5)
 	bc_x += 20.0
 	draw_ff_breadcrumb(dl, bc_x, pr.y, hdr_h, max(0, bc_right - bc_x), grp_lbl, title, th, app.size_tier, mx, my, blocked, !is_foc)

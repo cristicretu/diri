@@ -69,7 +69,7 @@ Split_Visual_State :: struct {
 	lag_moved:       [2]f32,          // pointer movement since the last frame
 	pane_scrolls:    [MAX_SPLIT_PANES]Scroll_Area,
 	pane_auto_scroll:[MAX_SPLIT_PANES]bool,
-	split_btn_r:     Rect, // Toolbar's split menu button (toolbar.odin); zero outside a split
+	pane_btn_r:      [MAX_SPLIT_PANES]Rect, // each pane's split menu button (toolbar.odin); zero outside a split
 	sheet:           Rect, // the workspace the panes were last laid out in
 	pane_rects:      [MAX_SPLIT_PANES]Rect,
 	pane_vp_rects:   [MAX_SPLIT_PANES]Rect,
