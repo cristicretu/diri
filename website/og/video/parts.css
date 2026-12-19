@@ -1,0 +1,172 @@
+/* Parts the share video draws that the home page no longer has. Redraw the video with today’s app, then delete this. */
+.intro h1 { margin-left: -.05em; font-size: min(14vw, 146px); line-height: .95; letter-spacing: -.05em; font-weight: 600; text-wrap: balance; }
+/* The app itself. Frames add only what the window and the phone really have. */
+.mac img { display: block; width: 100%; height: auto; border-radius: 12px; box-shadow: 0 0 0 1px var(--line-strong), var(--shadow); background: var(--sheet); }
+.phone { padding: 8px; border-radius: 15% / 7%; background: #000; box-shadow: 0 0 0 1px var(--line-strong), var(--shadow); }
+.phone img { display: block; width: 100%; height: auto; border-radius: 13% / 6%; background: var(--sheet); }
+.stage { position: relative; padding: 0 0 56px; }
+.stage .mac { width: 93%; }
+.stage .phone { position: absolute; right: 0; bottom: 0; width: 20.5%; padding: 6px; }
+.agents-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px 28px; padding-top: 64px; font-size: 16px; font-weight: 500; color: var(--body); }
+.agents-row a { display: inline-flex; align-items: center; gap: 10px; min-height: 32px; white-space: nowrap; }
+.agents-row a:hover { color: var(--ink); }
+.agents-row .agent-logo { width: 20px; height: 20px; }
+.agents-row .all { color: var(--muted); }
+@media (max-width: 1060px) { .agents-row { display: grid; grid-template-columns: repeat(4, 1fr); } }
+/* From here down the page is made of the app’s own parts at a third over their size, in its colours:
+   a session row with one state, a sent message, a tagged agent, the composer, a list of steps, a to-do. */
+.row .codex, .who .codex, .pill .codex { color: var(--ink); } .claude { color: var(--claude); } .gemini { color: var(--gemini); }
+.row { display: flex; align-items: center; gap: 13px; width: 100%; height: 46px; padding: 0 18px; border-radius: 23px; color: var(--body); font-size: 17px; text-align: left; transition: background-color 160ms ease-out, color 160ms ease-out; }
+.row > span:nth-last-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row:is([aria-current], [aria-pressed="true"]) { background: var(--selected); color: var(--ink); }
+.state { display: grid; place-items: center end; flex: none; min-width: 18px; color: var(--muted); font-size: 15px; font-variant-numeric: tabular-nums; }
+.state > * { grid-area: 1 / 1; animation: state-in 220ms var(--ease); }
+@keyframes state-in { from { opacity: 0; scale: .7; } }
+.needs { color: var(--waiting); }
+.dot { width: 9px; height: 9px; margin-right: 4px; border-radius: 50%; background: var(--running); }
+.loader { display: grid; grid-template-columns: repeat(3, 3px); gap: 2px; margin-right: 2px; color: var(--body); }
+.loader i { width: 3px; height: 3px; border-radius: 1px; background: currentColor; opacity: .18; animation: loader 1.2s ease-in-out infinite; animation-delay: calc(var(--i) * .114s - 1.2s); }
+@keyframes loader { 50% { opacity: 1; } }
+.bubble { width: fit-content; max-width: 86%; margin-left: auto; padding: 10px 19px; border-radius: 23px; background: var(--bubble); box-shadow: inset 0 0 0 1px var(--line); }
+.pill { display: inline-block; height: 27px; line-height: 27px; margin: -3px 0 -3px -3px; padding: 0 6px 0 5px; border-radius: 7px; font-weight: inherit; color: var(--ink); vertical-align: baseline; background: color-mix(in srgb, var(--who) 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--who) 15%, transparent); --who: var(--ink); }
+.pill.claude { --who: var(--claude); background: color-mix(in srgb, var(--who) 12%, transparent); }
+.pill .agent-logo { margin-right: 3px; vertical-align: -2px; }
+.who { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 16px; }
+.home code { padding: 1px 6px; border-radius: 6px; background: var(--fill); box-shadow: inset 0 0 0 1px var(--line); font: .9em var(--mono); }
+
+/* The phone’s buttons work, and the rows are the same sessions on the Mac (home.js). */
+.answer { display: grid; grid-template-columns: minmax(0, 520px) 344px; justify-content: space-between; align-items: center; margin-top: 160px; padding-right: 72px; }
+.rows { display: grid; gap: 3px; margin: 48px 0 0 -18px; padding: 0; list-style: none; }
+.side-copy { align-self: center; }
+.answer .phone { position: relative; align-self: start; }
+.answer [data-screen] { position: relative; }
+.answer [data-screen] button { position: absolute; border-radius: 14px; }
+.answer [data-screen] button:hover { background: rgb(128 128 128 / .16); }
+.answer [data-screen] .next::after { content: ''; position: absolute; inset: -5px; border-radius: 999px; border: 2px solid var(--waiting); animation: nudge 2.4s var(--ease) infinite; }
+@keyframes nudge { 0%, 30% { opacity: 0; scale: .96; } 50% { opacity: 1; scale: 1; } 100% { opacity: 0; scale: 1.08; } }
+
+.sheet { border-radius: 14px; background: var(--sheet); box-shadow: 0 0 0 1px var(--line-strong), var(--shadow); }
+.both { padding-top: 160px; }
+.sheets { position: relative; margin-top: 56px; padding-bottom: 96px; }
+.terminal { width: 74%; padding: 36px 40px; }
+.terminal pre { margin: 0; font: 17px/1.65 var(--mono); overflow: hidden; }
+.terminal pre span { display: block; }
+.terminal pre i { font-style: normal; color: var(--muted); }
+.terminal pre .ok { color: var(--running); }
+.terminal pre .added { background: color-mix(in srgb, var(--running) 18%, transparent); width: 26em; max-width: 100%; }
+.terminal pre.typing span:not(.shown) { visibility: hidden; }
+.talk { position: absolute; right: 0; bottom: 0; width: 37%; padding: 28px; background: var(--raised); font-size: 17px; line-height: 1.5; }
+.talk p + p { margin-top: 14px; }
+.talk .who { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; }
+.talk .who + p { margin-top: 4px; }
+.talk .me { width: fit-content; max-width: 88%; margin-left: auto; padding: 9px 17px; border-radius: 21px; background: var(--bubble); box-shadow: inset 0 0 0 1px var(--line); }
+.under { margin-top: 40px; }
+
+/* A chat you send the next message in. New messages push the thread up under a fixed top edge. */
+.opinion, .notes { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 96px; padding-top: 176px; }
+.chat { font-size: 18px; line-height: 1.5; }
+.thread { display: flex; flex-direction: column; justify-content: flex-end; }
+.thread > div { display: grid; gap: 28px; padding: 24px 0 32px; }
+.live .thread { height: 424px; overflow: hidden; mask: linear-gradient(transparent, #000 72px); -webkit-mask: linear-gradient(transparent, #000 72px); }
+.reply p + p { margin-top: 8px; text-wrap: pretty; }
+.reply .word { animation: word 320ms ease-out backwards; animation-delay: calc(var(--i) * 34ms); }
+@keyframes word { from { opacity: 0; } }
+.composer { display: flex; align-items: center; gap: 16px; min-height: 64px; padding: 10px 10px 10px 24px; border-radius: 32px; background: var(--bubble); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.composer p { flex: 1; }
+.composer .hint { color: var(--muted); }
+.composer.typing p::after { content: ''; display: inline-block; width: 1.5px; height: 1.15em; margin: 0 0 -.2em 1px; background: var(--ink); }
+.composer .pill { animation: pill 260ms var(--ease); }
+@keyframes pill { from { scale: .9; background: transparent; } }
+.composer button { padding: 0; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: var(--button); color: var(--button-ink); transition: background-color 160ms ease-out, color 160ms ease-out, scale 140ms var(--ease); }
+.composer button:disabled { background: var(--fill-strong); color: var(--muted); cursor: default; }
+.composer button:not(:disabled):active { scale: .94; }
+.composer svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* One session and the three it starts. Every row opens. */
+.split-up { padding-top: 176px; }
+.split-up .side-copy { max-width: 720px; }
+.tree { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); margin-top: 56px; }
+.branch { margin-left: -18px; padding-right: 32px; }
+.twigs { margin-left: 26px; }
+.twigs > div { position: relative; padding: 3px 0 0 14px; }
+.twigs > div::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 10px; border-left: 1px solid var(--line-strong); transition: clip-path 380ms var(--ease); clip-path: inset(0); }
+.twigs > div:last-child::before { bottom: 50%; }
+.twigs > div::after { content: ''; position: absolute; left: 0; top: calc(50% + 1px); width: 10px; height: 1px; background: var(--line-strong); transform-origin: 0 0; transition: scale 240ms var(--ease) 180ms; }
+.twigs .row { transition: background-color 160ms ease-out, color 160ms ease-out, opacity 300ms ease-out 160ms, translate 400ms var(--ease) 160ms; }
+.twigs > .off::before { clip-path: inset(0 0 100%); }
+.twigs > .off::after { scale: 0 1; }
+.twigs > .off .row { opacity: 0; translate: -8px 0; pointer-events: none; }
+.panes { display: grid; border-left: 1px solid var(--line); padding-left: 56px; }
+.pane { grid-area: 1 / 1; min-height: 308px; padding-top: 11px; animation: word 200ms ease-out; }
+.steps { margin: 18px 0 0; padding: 0; list-style: none; color: var(--body); font-size: 17px; }
+.steps li { position: relative; display: flex; align-items: center; gap: 13px; height: 34px; transition: opacity 260ms ease-out, translate 360ms var(--ease); }
+.steps li + li::before { content: ''; position: absolute; left: 7.5px; top: -8px; height: 16px; width: 1px; background: var(--line-strong); }
+.steps .icon { width: 16px; height: 16px; color: var(--muted); background: currentColor; }
+.steps i { width: 6px; height: 6px; margin: 0 5px; border-radius: 50%; background: var(--muted); }
+.steps .off, .result.off { opacity: 0; translate: 0 6px; }
+.result { margin-top: 20px; font-size: 18px; transition: opacity 260ms ease-out, translate 360ms var(--ease); text-wrap: pretty; }
+
+.notes { align-items: center; }
+.note { padding: 56px 60px 60px; }
+.note h3 { font-size: 32px; line-height: 1.15; letter-spacing: -.022em; font-weight: 600; }
+.note > p { margin-top: 12px; font-size: 18px; text-wrap: pretty; }
+.note ul { display: grid; margin: 24px 0 0; padding: 0; list-style: none; font-size: 18px; }
+.note li { display: flex; align-items: flex-start; gap: 10px; padding: 7px 0; }
+.note li button { position: relative; flex: none; width: 22px; height: 22px; margin-top: 3px; padding: 0; border-radius: 6px; box-shadow: inset 0 0 0 1.5px var(--line-strong); transition: background-color 140ms ease-out, scale 140ms var(--ease); }
+.note li button::after { content: ''; position: absolute; inset: -9px; }
+.note li button:active { scale: .9; }
+.note li button[aria-checked="true"] { background: var(--button); box-shadow: none; }
+.note li svg { display: block; width: 22px; height: 22px; fill: none; stroke: var(--button-ink); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 14; stroke-dashoffset: 14; transition: stroke-dashoffset 240ms var(--ease); }
+.note li button[aria-checked="true"] svg { stroke-dashoffset: 0; }
+.note .text { min-width: 2ch; outline: none; background: linear-gradient(currentColor, currentColor) 0 56% / 0 1.2px no-repeat; box-decoration-break: clone; -webkit-box-decoration-break: clone; transition: background-size 320ms var(--ease), color 200ms ease-out; }
+.note .text:empty::before { content: 'To-do'; color: var(--muted); }
+.note button[aria-checked="true"] + div .text { color: var(--muted); background-size: 100% 1.2px; }
+.by { display: inline-flex; align-items: center; gap: 6px; margin-left: 12px; vertical-align: bottom; font-size: 15px; line-height: 27px; color: var(--muted); opacity: 0; transition: opacity 300ms ease; }
+.by.shown { opacity: 1; }
+
+/* Claude fills in a sheet with the pointer Diri draws for it: same arrow, ring, outline and spring. */
+.computer, .day { padding-top: 176px; }
+.head { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 24px 96px; align-items: end; }
+.home .head p { margin-top: 0; max-width: 30em; color: var(--body); font-size: 19px; text-wrap: pretty; }
+.desk { position: relative; margin-top: 56px; }
+.desk table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; border: 1px solid var(--line); border-radius: 8px; font-size: 18px; font-variant-numeric: tabular-nums; }
+.desk :is(th, td) { height: 58px; padding: 0 22px; border: 0 solid var(--line); border-width: 1px 0 0 1px; font-weight: 400; text-align: left; }
+.desk thead th { border-top: 0; background: var(--fill); color: var(--body); font-weight: 500; }
+.desk :is(th, td):first-child { border-left: 0; }
+.desk tbody th { color: var(--muted); }
+.desk :is(th, td):last-child { width: 34%; }
+.desk td:last-child { padding: 0; }
+.desk input { width: 100%; height: 57px; padding: 0 22px; border: 0; border-radius: 4px; background: none; outline: none; }
+.desk input::placeholder { color: var(--muted); opacity: 1; }
+.desk input:focus { box-shadow: inset 0 0 0 1.5px var(--ink); }
+.desk [data-by] { position: relative; }
+.desk [data-by]::after { content: ''; position: absolute; inset: 0; border-radius: 5px; box-shadow: inset 0 0 0 2px var(--who); opacity: 0; pointer-events: none; }
+.desk .hit::after { animation: hit 490ms ease-in; }
+@keyframes hit { from { opacity: 1; } }
+.desk [data-by="claude"] { --who: var(--claude); }
+.pointer { position: absolute; left: 0; top: 0; opacity: 0; pointer-events: none; transition: opacity 200ms ease; --who: var(--claude); }
+.pointer.on { opacity: 1; }
+.pointer svg { display: block; width: 20px; height: 29px; margin: -1.3px; fill: var(--who); stroke: #fff; stroke-width: 1.4; stroke-linejoin: round; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .35)); }
+.pointer b { position: absolute; left: 16px; top: 24px; padding: 2px 7px; border-radius: 5px; background: var(--who); color: #fff; font-size: 13px; line-height: 17px; font-weight: 500; }
+.pointer i { position: absolute; left: -19px; top: -19px; box-sizing: content-box; width: 38px; height: 38px; border: 2.5px solid var(--who); border-radius: 50%; opacity: 0; }
+
+/* One day. The marks rise around the hand, and the runs below show what has happened by then. */
+.home .day .under { margin-top: 20px; max-width: 36em; }
+.ruler { container-type: inline-size; position: relative; margin-top: 104px; padding-bottom: 34px; cursor: ew-resize; touch-action: pan-y; user-select: none; -webkit-user-select: none; outline-offset: 12px; }
+.ticks { display: flex; justify-content: space-between; align-items: flex-end; height: 84px; }
+.ticks i { width: 1px; height: 100%; background: var(--ink); transform-origin: 50% 100%; transform: scaleY(.14); opacity: .22; }
+.ticks .hour { transform: scaleY(.3); opacity: .4; }
+.hours span { position: absolute; bottom: 0; left: calc(var(--at) * 100%); color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+.now { position: absolute; left: 0; transform: translateX(calc(var(--t, .354) * 100cqw)); top: -12px; height: 96px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--ink); }
+.now output { position: absolute; bottom: 100%; left: 0; padding-bottom: 6px; font-size: 34px; line-height: 1; letter-spacing: -.025em; font-weight: 600; font-variant-numeric: tabular-nums; translate: calc(var(--t, .354) * -100%) 0; }
+.runs { position: relative; height: 112px; margin: 22px 0 0; padding: 0; list-style: none; font-size: 17px; }
+.runs li { position: absolute; top: 0; left: calc(var(--at) * 100%); right: 0; }
+.runs li > i { display: block; width: calc(var(--long) / (1 - var(--at)) * 100%); height: 6px; border-radius: 3px; overflow: hidden; background: var(--fill-strong); }
+.runs .codex { color: var(--ink); }
+.runs i b { display: block; height: 100%; border-radius: 3px; background: currentColor; transform: translateX(calc(var(--done, 1) * 100% - 100%)); }
+.runs p { display: flex; align-items: center; gap: 9px; margin-top: 14px; }
+.runs .agent-logo { width: 15px; height: 15px; }
+.runs .when { gap: 8px; margin-top: 3px; color: var(--muted); font-size: 15px; white-space: nowrap; }
+.runs .when .state { min-width: 0; }
+.runs .dot { margin: 0 2px 0 0; }
+

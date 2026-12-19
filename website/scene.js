@@ -132,7 +132,8 @@ function start(canvas, name, scene) {
 
   const hero = name === 'dusk', night = name === 'night', seed = scene.seed ?? 1.3, stage = document.querySelector('.stage');
   let w = 0, h = 0, cell = 5, cols = 1, rows = 1, horizon = 0, rise = 0, cells = new Uint8Array(4);
-  let visible = true, frame = 0, last = 0, stepped = 0, beat = 0;
+  // The land moves while an agent works, and stands still when nobody does (home.js says which).
+  let visible = true, busy = false, frame = 0, last = 0, stepped = 0, beat = 0;
   let pile = 0, house = 0, west = 0, built = scene.built[0], crew = null, walker = null;
 
   // The middle hill, the same curve as mid() above, as a row of dots.
@@ -238,16 +239,17 @@ function start(canvas, name, scene) {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   };
   const tick = now => {
-    frame = visible && !still.matches && !document.hidden ? requestAnimationFrame(tick) : 0;
+    frame = busy && visible && !still.matches && !document.hidden ? requestAnimationFrame(tick) : 0;
     if (now - last < 48 || !crew) return;
     if (now - stepped > 98) { stepped = now; step(); cast(); }
     last = now; draw(now);
   };
-  const wake = () => { if (!frame && visible && !still.matches) frame = requestAnimationFrame(tick); };
+  const wake = () => { if (!frame && busy && visible && !still.matches) frame = requestAnimationFrame(tick); };
   const resized = new ResizeObserver(size);
   for (const el of [canvas, ...canvas.parentElement.querySelectorAll('.intro > *, .intro-actions > *')]) resized.observe(el);
   new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; wake(); }).observe(canvas);
   document.addEventListener('visibilitychange', wake);
+  document.addEventListener('diri:work', event => { busy = hero && event.detail; wake(); });
   still.addEventListener('change', wake);
   pale.addEventListener('change', () => { cast(); draw(last); });
   size(); wake();
