@@ -38,7 +38,7 @@ typedef struct {
     float step[2];
     float uv_max[2];
     float scale;
-    float pad_;
+    float sigma;
 } CBlurAxisU;
 
 typedef struct {
@@ -56,6 +56,7 @@ typedef struct {
     float bg_rgb[3];
     float dark_mode;
     float top_strength;
+    float veil;
 } CBlurCompU;
 
 static DiriComposerBlurRegion g_regions[DIRI_COMPOSER_BLUR_MAX];
@@ -76,14 +77,14 @@ static NSUInteger quant_up(NSUInteger v) {
     return ((v + CBLUR_TEX_QUANT - 1u) / CBLUR_TEX_QUANT) * CBLUR_TEX_QUANT;
 }
 
-static id<MTLTexture> ensure_tex(id<MTLDevice> dev, id<MTLTexture> cur, NSUInteger req_w, NSUInteger req_h) {
+static id<MTLTexture> ensure_tex(id<MTLDevice> dev, id<MTLTexture> cur, NSUInteger req_w, NSUInteger req_h, MTLPixelFormat fmt) {
     NSUInteger w = quant_up(req_w);
     NSUInteger h = quant_up(req_h);
     // Keep current texture if it fits and isn't more than 2x oversized (avoids thrashing on resize/spring).
     if (cur && cur.width >= req_w && cur.height >= req_h && cur.width <= w * 2u && cur.height <= h * 2u) {
         return cur;
     }
-    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:NO];
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt width:w height:h mipmapped:NO];
     td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
     td.storageMode = MTLStorageModePrivate;
     return [dev newTextureWithDescriptor:td];
@@ -106,6 +107,7 @@ void diri_cblur_prepare(id<MTLDevice> dev) {
     MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
     pd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
 
+    pd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float; // 8 bits shows steps in a wide, dark blur
     pd.vertexFunction = pass_vs;
     pd.fragmentFunction = down_fs;
     g_pipe_down = [dev newRenderPipelineStateWithDescriptor:pd error:NULL];
@@ -114,6 +116,7 @@ void diri_cblur_prepare(id<MTLDevice> dev) {
     g_pipe_axis = [dev newRenderPipelineStateWithDescriptor:pd error:NULL];
 
     // Composite shader blends premultiplied blurred chat over the translucent sheet.
+    pd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
     pd.vertexFunction = comp_vs;
     pd.fragmentFunction = comp_fs;
     pd.colorAttachments[0].blendingEnabled = YES;
@@ -201,7 +204,8 @@ bool diri_cblur_encode_prepasses(
 
     for (int32_t i = 0; i < g_region_count; i++) {
         const DiriComposerBlurRegion *r = &g_regions[i];
-        int32_t inst_count = r->q1 - r->q0;
+        int32_t from = r->veil > 0.0f ? r->veil_q0 : r->q0;
+        int32_t inst_count = r->q1 - from;
         if (inst_count <= 0 || r->strip[2] < 2.0f || r->strip[3] < 2.0f) continue;
 
         // 1x logical capture texture (~half Retina linear = 1/4 pixels) + 0.5x logical blur pair.
@@ -212,9 +216,9 @@ bool diri_cblur_encode_prepasses(
         if (hw < 2u) hw = 2u;
         if (hh < 2u) hh = 2u;
 
-        g_tex_a[i] = ensure_tex(dev, g_tex_a[i], aw, ah);
-        g_tex_h[i] = ensure_tex(dev, g_tex_h[i], hw, hh);
-        g_tex_scratch = ensure_tex(dev, g_tex_scratch, hw, hh);
+        g_tex_a[i] = ensure_tex(dev, g_tex_a[i], aw, ah, MTLPixelFormatBGRA8Unorm);
+        g_tex_h[i] = ensure_tex(dev, g_tex_h[i], hw, hh, MTLPixelFormatRGBA16Float);
+        g_tex_scratch = ensure_tex(dev, g_tex_scratch, hw, hh, MTLPixelFormatRGBA16Float);
         if (!g_tex_a[i] || !g_tex_h[i] || !g_tex_scratch) return false;
 
         id<MTLTexture> ta = g_tex_a[i];
@@ -260,7 +264,7 @@ bool diri_cblur_encode_prepasses(
                     vertexStart:0
                     vertexCount:4
                   instanceCount:(NSUInteger)inst_count
-                   baseInstance:(NSUInteger)r->q0];
+                   baseInstance:(NSUInteger)from];
             [enc endEncoding];
         }
 
@@ -287,6 +291,7 @@ bool diri_cblur_encode_prepasses(
         }
 
         float bscale = r->blur_scale > 0.05f ? r->blur_scale : 1.0f;
+        float sigma = r->veil > 0.0f ? r->blur_scale * 0.5f : 0.0f; // points to half-size texels
 
         // Pass 3: Horizontal 11-texel Gaussian (tex_h -> tex_scratch).
         {
@@ -303,6 +308,7 @@ bool diri_cblur_encode_prepasses(
                 .step   = { 1.0f / (float)th.width, 0.0f },
                 .uv_max = { (float)hw / (float)th.width, (float)hh / (float)th.height },
                 .scale  = bscale,
+                .sigma  = sigma,
             };
             [enc setRenderPipelineState:g_pipe_axis];
             [enc setFragmentBytes:&au length:sizeof(au) atIndex:0];
@@ -326,6 +332,7 @@ bool diri_cblur_encode_prepasses(
                 .step   = { 0.0f, 1.0f / (float)ts.height },
                 .uv_max = { (float)hw / (float)ts.width, (float)hh / (float)ts.height },
                 .scale  = bscale,
+                .sigma  = sigma,
             };
             [enc setRenderPipelineState:g_pipe_axis];
             [enc setFragmentBytes:&au length:sizeof(au) atIndex:0];
@@ -359,6 +366,7 @@ void diri_cblur_draw_composite(id<MTLRenderCommandEncoder> enc, int32_t idx, flo
         .bg_rgb       = { r->bg_rgb[0], r->bg_rgb[1], r->bg_rgb[2] },
         .dark_mode    = r->dark_mode,
         .top_strength = r->top_strength,
+        .veil         = r->veil,
     };
 
     [enc setRenderPipelineState:g_pipe_comp];

@@ -358,7 +358,7 @@ test_user_fold_heights :: proc(t: ^testing.T) {
 		testing.expect_value(t, f.shown_h, f32(USER_FOLD_LINES) * 20)
 		w, h, _ := user_fold_measure(lines(n), 400, 14, 20, false)
 		testing.expect_value(t, h, f32(USER_FOLD_LINES) * 20 + USER_FOLD_ROW_H)
-		testing.expect(t, w >= measure_text("Show more", USER_FOLD_PT), "wide enough for the row")
+		testing.expect(t, w >= measure_text(tr(g_app.locale, .User_Show_More), USER_FOLD_PT), "wide enough for the row")
 		_, h, _ = user_fold_measure(lines(n), 400, 14, 20, true)
 		testing.expect_value(t, h, f32(n) * 20 + USER_FOLD_ROW_H)
 	}

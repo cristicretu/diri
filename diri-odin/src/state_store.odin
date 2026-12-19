@@ -26,14 +26,6 @@ Model_Spec :: struct {
 	effort:   Effort_Level, // requested level for a run (set per send; catalog entries keep Default)
 }
 
-MAX_MODELS :: 40 // 5 providers * MODEL_LISTED_PER_PROVIDER
-
-Model_Str_Storage :: struct {
-	id:    [64]u8,
-	label: [64]u8,
-	short: [48]u8,
-}
-
 DEFAULT_MODEL_ID :: "claude-haiku-4-5"
 
 // The model catalog (real models reported by the installed CLIs) lives in model_catalog.odin.

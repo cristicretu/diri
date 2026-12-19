@@ -8,8 +8,8 @@ import "core:strings"
 // ── Reasoning effort ────────────────────────────────────────────────────────
 // The levels each model supports come from its CLI (Claude `initialize`, Codex
 // models_cache.json, agy effort-suffixed model variants); nothing is assumed. `Default`
-// sends no effort, so the CLI uses its own setting. The composer keeps one choice per
-// provider; a model that lacks the chosen level runs at Default.
+// sends no effort, so the CLI uses its own setting. The composer keeps a choice per model; a model
+// never given one follows its provider's (Settings › Agents). A level a model lacks runs at Default.
 
 Effort_Level :: enum u8 {
 	Default,
@@ -95,10 +95,22 @@ effort_options :: proc(spec: Model_Spec, out: ^[16]Effort_Level) -> int {
 
 // ── Composer choice (main thread), persisted in ~/.diri-odin/effort.json ────
 
+EFFORT_MODELS_CAP :: 64 // the oldest choice goes first
+
+Effort_Model :: struct {
+	id:    [160]u8,
+	n:     int,
+	level: Effort_Level,
+}
+
 when ODIN_TEST { // one app per test thread, like the model (model_catalog.odin)
+	@(private = "file", thread_local) g_effort_models: [EFFORT_MODELS_CAP]Effort_Model
+	@(private = "file", thread_local) g_effort_models_n: int
 	@(private = "file", thread_local) g_effort_sel:    [Agent_Provider]Effort_Level
 	@(private = "file", thread_local) g_effort_loaded: bool
 } else {
+	@(private = "file") g_effort_models: [EFFORT_MODELS_CAP]Effort_Model
+	@(private = "file") g_effort_models_n: int
 	@(private = "file") g_effort_sel:    [Agent_Provider]Effort_Level
 	@(private = "file") g_effort_loaded: bool
 }
@@ -115,31 +127,30 @@ effort_load :: proc() {
 	when ODIN_TEST do return
 	data, err := os.read_entire_file_from_path(effort_path(), context.temp_allocator)
 	if err != nil do return
-	val, jerr := json.parse(data, allocator = context.temp_allocator)
+	effort_decode(string(data))
+}
+
+effort_decode :: proc(text: string) {
+	val, jerr := json.parse_string(text, allocator = context.temp_allocator)
 	if jerr != .None do return
 	obj, ok := val.(json.Object)
 	if !ok do return
 	for p in Agent_Provider {
 		if e, ok_e := effort_parse(json_obj_str(obj, provider_name(p), "")); ok_e do g_effort_sel[p] = e
 	}
+	if models, has := obj["models"].(json.Array); has {
+		for v in models {
+			m, is_o := v.(json.Object)
+			if !is_o do continue
+			w := json_obj_str(m, "level", "")
+			e, ok_e := effort_parse(w)
+			if ok_e || w == "default" do effort_model_put(json_obj_str(m, "id", ""), e)
+		}
+	}
 }
 
-// The daemon outlives the app's choices: read the file again.
-effort_reload :: proc() {
-	g_effort_loaded = false
-	effort_load()
-}
-
-effort_selected :: proc(p: Agent_Provider) -> Effort_Level {
-	effort_load()
-	return g_effort_sel[p]
-}
-
-effort_select :: proc(p: Agent_Provider, e: Effort_Level) {
-	effort_load()
-	if g_effort_sel[p] == e do return
-	g_effort_sel[p] = e
-	when ODIN_TEST do return
+// The file: a level per provider, and, oldest first, the models with one of their own.
+effort_encode :: proc() -> string {
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_byte(&sb, '{')
 	first := true
@@ -151,15 +162,95 @@ effort_select :: proc(p: Agent_Provider, e: Effort_Level) {
 		strings.write_byte(&sb, ':')
 		json_write_str(&sb, effort_wire(g_effort_sel[prov]))
 	}
+	if g_effort_models_n > 0 {
+		strings.write_string(&sb, first ? `"models":[` : `,"models":[`)
+		for &m, i in g_effort_models[:g_effort_models_n] {
+			strings.write_string(&sb, i == 0 ? `{"id":` : `,{"id":`)
+			json_write_str(&sb, string(m.id[:m.n]))
+			strings.write_string(&sb, `,"level":`)
+			json_write_str(&sb, m.level == .Default ? "default" : effort_wire(m.level))
+			strings.write_byte(&sb, '}')
+		}
+		strings.write_byte(&sb, ']')
+	}
 	strings.write_string(&sb, "}\n")
-	path := effort_path()
-	tmp := fmt.tprintf("%s.tmp", path)
-	if os.write_entire_file(tmp, transmute([]u8)strings.to_string(sb)) == nil do _ = os.rename(tmp, path)
+	return strings.to_string(sb)
 }
 
-// The level a send with `spec` uses: the provider's choice when the model supports it.
+@(private = "file")
+effort_save :: proc() {
+	when ODIN_TEST do return
+	path := effort_path()
+	tmp := fmt.tprintf("%s.tmp", path)
+	if os.write_entire_file(tmp, transmute([]u8)effort_encode()) == nil do _ = os.rename(tmp, path)
+}
+
+@(private = "file")
+effort_model_at :: proc(id: string) -> int {
+	for &m, i in g_effort_models[:g_effort_models_n] do if string(m.id[:m.n]) == id do return i
+	return -1
+}
+
+@(private = "file")
+effort_model_drop :: proc(i: int) {
+	copy(g_effort_models[i:g_effort_models_n], g_effort_models[i + 1:g_effort_models_n])
+	g_effort_models_n -= 1
+}
+
+@(private = "file")
+effort_model_put :: proc(id: string, e: Effort_Level) {
+	if len(id) == 0 || len(id) > len(g_effort_models[0].id) do return
+	if i := effort_model_at(id); i >= 0 do effort_model_drop(i)
+	else if g_effort_models_n == EFFORT_MODELS_CAP do effort_model_drop(0)
+	m := &g_effort_models[g_effort_models_n]
+	m.n = copy(m.id[:], id)
+	m.level = e
+	g_effort_models_n += 1
+}
+
+effort_clear :: proc() {
+	g_effort_models_n = 0
+	g_effort_sel = {}
+}
+
+// The daemon outlives the app's choices: read the file again.
+effort_reload :: proc() {
+	when !ODIN_TEST do effort_clear() // tests have no file: what was chosen stays
+	g_effort_loaded = false
+	effort_load()
+}
+
+effort_selected :: proc(p: Agent_Provider) -> Effort_Level {
+	effort_load()
+	return g_effort_sel[p]
+}
+
+// Settings, or an agent changing its defaults: every model of `p` follows it from now on.
+effort_select :: proc(p: Agent_Provider, e: Effort_Level) {
+	effort_load()
+	changed := g_effort_sel[p] != e
+	g_effort_sel[p] = e
+	for i := g_effort_models_n - 1; i >= 0; i -= 1 {
+		m := &g_effort_models[i]
+		if model_spec_by_id(string(m.id[:m.n])).provider != p do continue
+		effort_model_drop(i)
+		changed = true
+	}
+	if changed do effort_save()
+}
+
+// The level for this model alone (the picker, the shortcuts, the phone).
+effort_choose :: proc(spec: Model_Spec, e: Effort_Level) {
+	effort_load()
+	if i := effort_model_at(spec.id); i >= 0 && g_effort_models[i].level == e do return
+	effort_model_put(spec.id, e)
+	effort_save()
+}
+
+// The level a send with `spec` uses: its own choice, else its provider's, when it supports it.
 effort_for_spec :: proc(spec: Model_Spec) -> Effort_Level {
 	e := effort_selected(spec.provider)
+	if i := effort_model_at(spec.id); i >= 0 do e = g_effort_models[i].level
 	return e in spec.efforts ? e : .Default
 }
 
@@ -195,7 +286,7 @@ effort_step :: proc(spec: Model_Spec, dir: int) -> (next: Effort_Level, changed:
 	step := dir > 0 ? 1 : -1
 	ni := clamp(idx + step, 0, n - 1)
 	if ni == idx do return opts[idx], false
-	effort_select(spec.provider, opts[ni])
+	effort_choose(spec, opts[ni])
 	return opts[ni], true
 }
 

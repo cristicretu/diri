@@ -317,23 +317,18 @@ events_flow_handle_click :: proc(ev: ^Events_View_State, daemon: ^Daemon_Client,
 		}
 	case hit(f.model_r, mx, my):
 		b := model_catalog_slice()
-		args: [24]int
-		n := 0
-		for i in 0 ..< min(len(b), len(args)) {
-			args[n] = i
-			n += 1
-		}
-		open_pick_menu(ev, f.model_r, pane, .Pick_Model, args[:n])
+		args := make([]int, len(b), context.temp_allocator)
+		for &a, i in args do a = i
+		open_pick_menu(ev, f.model_r, pane, .Pick_Model, args)
 	case hit(f.group_r, mx, my), hit(f.repo_r, mx, my):
 		anchor := hit(f.group_r, mx, my) ? f.group_r : f.repo_r
-		args: [24]int
+		args := make([]int, len(daemon.state.groups) + 1, context.temp_allocator)
 		n := 0
 		if anchor == f.group_r {
 			args[0] = -1
 			n = 1
 		}
 		for gi in 0 ..< len(daemon.state.groups) {
-			if n >= len(args) do break
 			args[n] = gi
 			n += 1
 		}

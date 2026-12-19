@@ -131,6 +131,7 @@ Chat_Msg_Look :: struct {
 	live: bool,
 	head: Reply_Head,
 	ends: bool,
+	old:  bool, // out of view while the sidebar slides: this is its key at the width it was last laid out in
 }
 
 // Reads the whole message, so it is worked out once a frame: the chat is placed with it, then drawn.
@@ -140,6 +141,31 @@ chat_msg_look :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat_L
 	e := &c.entries[mi]
 	if e.seen != c.frame do e.look, e.seen = msg_look(app, live, mi, cl, grp_live), c.frame
 	return e.look
+}
+
+// While the sidebar slides the column changes every frame. Only what is in view, or about to be, is laid
+// out again each time; the rest waits for the end, so a long chat slides as smoothly as a short one.
+@(private = "file")
+chat_slide_range :: proc(cl: ^Chat_Lay, live: ^Store_Thread, offset, vp_h: f32) {
+	c := cl.cache
+	sp := &g_app.sidebar_open_sp
+	c.slide = !cl.split && sp.value != sp.target
+	if !c.slide do return
+	c.near, c.far = len(live.messages), -1
+	y := f32(18)
+	for i in chat_from(live) ..< len(live.messages) {
+		h := c.entries[i].total_h
+		if y + h > offset - vp_h && y < offset + vp_h * 2 do c.near, c.far = min(c.near, i), i
+		y += h
+	}
+}
+
+// Its look at the width on screen, even if it was out of view when the chat was placed.
+chat_msg_look_now :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat_Lay, grp_live: int) -> Chat_Msg_Look {
+	now := cl^
+	none: Chat_Height_Cache
+	now.cache = &none
+	return msg_look(app, live, mi, &now, grp_live)
 }
 
 @(private = "file")
@@ -153,7 +179,11 @@ msg_look :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat_Lay, g
 		return
 	}
 	k.live = mi == grp_live
-	k.key = chat_msg_height_key(m, cl.w, cl.sm.body_pt, k.live, len(m.steps) > 0 && msg_steps_is_open(m, k.live), cl.reply_inset)
+	w, inset := cl.w, cl.reply_inset
+	if c := cl.cache; c.slide && mi < len(c.entries) && (mi < c.near || mi > c.far) && c.entries[mi].w > 0 {
+		w, inset, k.old = c.entries[mi].w, c.entries[mi].inset, true
+	}
+	k.key = chat_msg_height_key(m, w, cl.sm.body_pt, k.live, len(m.steps) > 0 && msg_steps_is_open(m, k.live), inset)
 	k.key = group_height_salt(k.key, app, m, k.live && !last)
 	k.head = m.from_user ? Reply_Head.First : reply_head_kind(live.messages[:], mi, live.model_id)
 	k.ends = m.from_user ? true : reply_run_ends(live.messages[:], mi, live.id, live.model_id, grp_live)
@@ -170,9 +200,10 @@ chat_msg_height :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat
 	if reply_steered_away(m, cl.split ? live.running && last : mi == grp_live, live.id, mi) do return {}
 	k := chat_msg_look(app, live, mi, cl, grp_live)
 	if e, ok := chat_height_cache_get(cl.cache, mi, k.key); ok do return e
+	if k.old do k = chat_msg_look_now(app, live, mi, cl, grp_live) // it changed meanwhile
 	waits := g_words_img_waits
 	h, text_y := measure_chat_message(live, mi, cl.w, cl.sm, th, cl.split, cl.reply_inset, grp_live)
-	e := Chat_Height_Entry{key = k.key, total_h = h, rec_h = m.from_user && !cl.split ? h - USER_TURN_GAP : max(24.0, h), text_y = text_y, waiting = g_words_img_waits != waits}
+	e := Chat_Height_Entry{key = k.key, total_h = h, rec_h = m.from_user && !cl.split ? h - USER_TURN_GAP : max(24.0, h), text_y = text_y, waiting = g_words_img_waits != waits, w = cl.split ? 0 : cl.w, inset = cl.reply_inset}
 	if !k.live && !(live.running && last) && !m.mention.pending && !m.mention.failed {
 		chat_height_cache_put(cl.cache, mi, e)
 	}
@@ -213,12 +244,13 @@ chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^
 	if live != nil {
 		chat_height_cache_bind(c, live.id, len(live.messages))
 		c.frame = max(1, c.frame + 1)
+		chat_slide_range(cl, live, sa.offset, vp_h)
 		chat_open_fill(app, live, cl, th, vp_h, whole = !follow && a.has_saved_scroll) // chat_open.odin
 	}
 	arrived := live != nil && chat_images_arrived(app, live, cl, sa, sel, th)
 	if measure || arrived || sa.content_h <= 1.0 || c.laid_w != cl.w || c.laid_sm != cl.sm {
 		sa.content_h = measure_chat_content_height(app, a, live, cl.w, cl.sm, th, cl.split, cl.reply_inset, c)
-		c.laid_w, c.laid_sm = cl.w, cl.sm
+		c.laid_w, c.laid_sm = c.slide ? 0 : cl.w, cl.sm // measured again when it has stopped
 	}
 	max_off := max(0.0, sa.content_h - vp_h)
 	if hold do return

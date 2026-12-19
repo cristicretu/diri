@@ -588,7 +588,7 @@ mention_build_candidates :: proc(query: string, out: []Mention_Candidate) -> int
 	if strings.has_prefix(q_clean, "@") do q_clean = q_clean[1:]
 	q_low := strings.to_lower(q_clean, context.temp_allocator)
 
-	tmp: [MAX_MODELS + 3]Mention_Candidate
+	tmp := make([]Mention_Candidate, len(cat) + 3, context.temp_allocator) // and the three below
 	count := 0
 
 	// Add provider-level quick handles (@Claude, @Codex, @Gemini) first when they match cleanly

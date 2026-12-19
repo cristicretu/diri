@@ -25,7 +25,7 @@ pt_launchpad :: proc(w: f32 = PT_W, h: f32 = PT_H) -> Launchpad_Geom {
 	lay := compute_shell_layout(w, h, g_app.sidebar_side, g_app.sidebar_width, 1.0, -1.0)
 	sheet := lay.sheet_r
 	hdr_h := toolbar_row_height(toolbar_row_center_y())
-	col_x, col_w, _ := chat_column_rect(chat_wrap_sheet(sheet, w, h), true)
+	col_x, col_w, _ := chat_column_rect(sheet, true)
 	comp_h := composer_desired_height(&g_app.composer_field, col_w, true, len(g_app.composer_attachments))
 	home_block_h: f32 = 32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0)
 	home_top_y := max(sheet.y + hdr_h + 24.0, sheet.y + (sheet.h - home_block_h) * 0.44)

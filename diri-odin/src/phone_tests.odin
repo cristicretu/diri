@@ -772,9 +772,11 @@ test_phone_chat_model_effort :: proc(t: ^testing.T) {
 	status: [Agent_Provider]Model_Provider_Status
 	test_bank := model_bank_build(&per, status, 1, context.temp_allocator)
 	models_bank_publish(test_bank)
+	sync.atomic_store(&g_model_bank_threads, test_bank) // the phone server's thread reads it too
 	effort_select(.Claude, .Default)
 	defer {
 		models_bank_publish(prev_bank)
+		sync.atomic_store(&g_model_bank_threads, nil)
 		effort_select(.Claude, .Default)
 		g_phone_data_dir = ""
 		phone_files_reset()

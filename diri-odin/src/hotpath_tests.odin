@@ -105,25 +105,22 @@ test_hot_overlays_have_their_place_when_they_open :: proc(t: ^testing.T) {
 	calm := hot_frame(1280).quads
 	mb := composer_geom(hot_composer_rect(), g_app.size_tier, 60).model
 	click := [2]Event{{kind = .Mouse_Move, x = mb.x + 12, y = mb.y + mb.h * 0.5}, {kind = .Mouse_Down, x = mb.x + 12, y = mb.y + mb.h * 0.5}}
-	_, h0 := model_picker_size(model_catalog_slice()) // the list may finish loading during the click
 	_ = hot_frame(1280, click[:])
 	if !testing.expect(t, behavior_is_open(&g_app.beh, ID_MODE_MENU), "the model button opens the picker") do return
 	top, _ = behavior_top_overlay(&g_app.beh)
-	w, h := model_picker_size(model_catalog_slice())
-	testing.expect_value(t, top.bounds.w, w)
-	testing.expectf(t, top.bounds.h == min(HOT_H - 80, h) || top.bounds.h == min(HOT_H - 80, h0), "picker height %.1f, want %.1f or %.1f", top.bounds.h, h0, h)
+	testing.expect(t, top.bounds.h > MLN_ROW * 2 && top.bounds.y + top.bounds.h <= HOT_H, "its place is known on that frame")
 	hot_settle(1280)
 	_ = hot_frame(1280, esc[:])
 	fading := hot_frame(1280).quads
-	testing.expectf(t, model_picker_showing() && fading > calm + 10, "still drawn while it fades (%d quads, %d without it)", fading, calm)
+	testing.expectf(t, model_line_showing() && fading > calm + 10, "still drawn while it fades (%d quads, %d without it)", fading, calm)
 	hot_settle(1280)
-	testing.expect(t, !model_picker_showing(), "then gone")
+	testing.expect(t, !model_line_showing(), "then gone")
 }
 
 @(private = "file")
 hot_composer_rect :: proc() -> Rect {
 	lay := compute_shell_layout(1280, HOT_H, g_app.sidebar_side, g_app.sidebar_width, 1, -1)
-	x, w, _ := chat_column_rect(chat_wrap_sheet(lay.sheet_r, 1280, HOT_H), false)
+	x, w, _ := chat_column_rect(lay.sheet_r, false)
 	h := composer_desired_height(&g_app.composer_field, w, false, 0)
 	return Rect{x, lay.sheet_r.y + lay.sheet_r.h - h - 18, w, h}
 }
@@ -294,5 +291,46 @@ test_hot_rules_group_as_a_scan_would :: proc(t: ^testing.T) {
 		got := perm_rules_by_project(rules)
 		testing.expect_value(t, len(got), n)
 		for k, i in plain do testing.expect_value(t, got[i], k)
+	}
+}
+
+// In a narrow window the chat widens along with the sidebar, instead of all at once after it. What is out
+// of view is laid out once, when it has stopped.
+@(test)
+test_hot_chat_follows_the_sidebar :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home, ok := hot_test_begin(t)
+	defer hot_test_end(home)
+	if !ok do return
+	for W in ([]f32{640, 760}) {
+		hot_open(6, 2, 200, W)
+		for _ in 0 ..< 40 do _ = hot_frame(W)
+		entries := &g_app.chat_h_cache.entries
+		for open in ([]bool{false, true}) {
+			g_app.sidebar_open = open
+			g_app.sidebar_open_sp.target = open ? 1 : 0
+			first := entries[0].w
+			inset, relaid := g_app.reply_inset, 0
+			for f in 0 ..< 60 {
+				was := entries[0].w
+				_ = hot_frame(W)
+				lay := compute_shell_layout(W, HOT_H, g_app.sidebar_side, g_app.sidebar_width, g_app.sidebar_open_sp.value, g_app.sidebar_side_sp.value)
+				_, w, _ := chat_column_rect(lay.sheet_r, false)
+				testing.expectf(t, abs(entries[len(entries) - 1].w - w) < 0.01, "%v open=%v frame %d: the chat is %.1f wide, its column %.1f", W, open, f, entries[len(entries) - 1].w, w)
+				testing.expectf(t, abs(g_app.reply_inset - inset) < 25, "%v open=%v frame %d: replies jump from %.1f to %.1f", W, open, f, inset, g_app.reply_inset)
+				inset = g_app.reply_inset
+				if entries[0].w != was do relaid += 1
+			}
+			testing.expect_value(t, g_app.sidebar_open_sp.value, g_app.sidebar_open_sp.target)
+			testing.expect_value(t, relaid, 1)
+			testing.expect(t, entries[0].w != first)
+			for e, i in entries do testing.expectf(t, e.w == entries[0].w, "message %d is laid out at the end", i)
+			testing.expect(t, abs(g_app.chat_scroll.offset + g_app.last_chat_vp_h - g_app.chat_scroll.content_h) < 1, "still at the end of the chat")
+		}
 	}
 }

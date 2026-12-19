@@ -10,7 +10,8 @@ import "core:testing"
 //
 // The reply author's logo hangs in a gutter left of the column, so reply text starts on
 // the same edge as the composer. When the lane is too narrow to leave that gutter, the
-// logo moves inside the column and reply content is indented by REPLY_INSET instead.
+// logo moves inside the column and reply content is indented by up to REPLY_INSET instead,
+// little by little, so nothing jumps while the sidebar slides or the window is resized.
 
 CHAT_COL_MAX         :: f32(640) // shared column, = the reply text measure when the logo hangs (~95 chars at 14.5pt)
 CHAT_HOME_COL_MAX    :: f32(600)
@@ -33,9 +34,10 @@ chat_lane_column :: proc(lane_x, lane_w, max_w, min_w, margin: f32) -> (col_x, c
 	return lane_x + (lane_w - w) * 0.5, w
 }
 
-// 0 when the logo can hang left of the column, otherwise the indent that makes room for it.
+// 0 when the logo can hang left of the column, otherwise the indent that makes room for it: all of it
+// at the narrowest margin.
 chat_reply_inset :: proc(lane_x, col_x: f32) -> f32 {
-	return col_x - lane_x >= REPLY_GUTTER_FIT ? 0 : REPLY_INSET
+	return REPLY_INSET * clamp((REPLY_GUTTER_FIT - (col_x - lane_x)) / (REPLY_GUTTER_FIT - CHAT_COL_MARGIN), 0, 1)
 }
 
 @(test)
@@ -50,7 +52,7 @@ test_chat_column_widths_and_gutter :: proc(t: ^testing.T) {
 		{1700, 640, 0},
 		{1200, 640, 0},
 		{740, 640, 0},   // 50pt margins: still room for the gutter
-		{720, 640, 26},  // 40pt margins: logo moves inside
+		{716, 640, 13},  // 38pt margins: logo halfway inside
 		{700, 636, 26},  // narrower than the column: 32pt margins
 		{300, 260, 26},  // floor
 	}

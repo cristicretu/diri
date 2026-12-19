@@ -18,6 +18,8 @@ Chat_Height_Entry :: struct {
 	seen:    u32,
 	waiting: bool, // laid out with an image still missing: good until the next image arrives
 	img_gen: u32,
+	w:       f32, // the main chat: the column it was laid out in
+	inset:   f32,
 }
 
 // Markdown images laid out as their "Loading image…" row so far (words_md.odin). A message that
@@ -33,6 +35,8 @@ Chat_Height_Cache :: struct {
 	laid_w:        f32, // what the chat's whole height was last measured for (chat_place)
 	laid_sm:       Size_Metrics,
 	img_gen:       u32, // the images its heights know of (chat_images_arrived)
+	slide:         bool, // the sidebar is moving: only messages near..far are laid out to the new width
+	near, far:     int,
 }
 
 // One per split pane: a chat in a split skips its off-screen messages the same way.

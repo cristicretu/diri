@@ -509,12 +509,12 @@ test_opencode_visual_frames :: proc(t: ^testing.T) {
 	open_picker :: proc() {
 		g_app.beh.overlay_count = 0
 		_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_MODE_MENU, kind = .Dropdown, roving_count = i32(len(model_catalog_slice())), roving_index = i32(model_row_by_id(model_selected_id()))})
-		model_picker_open_reset(&g_app)
+		model_line_open(0, 0)
 		sc_settle()
 	}
-	popup :: proc() -> Rect {
-		top, _ := behavior_top_overlay(&g_app.beh)
-		return top.bounds
+	line :: proc() -> Rect {
+		g, _ := model_line_row(model_selected_id())
+		return g.line
 	}
 	typed :: proc(s: string) {
 		ev := Event{kind = .Text, text_len = i32(len(s))}
@@ -528,43 +528,41 @@ test_opencode_visual_frames :: proc(t: ^testing.T) {
 	effort_select(.Acp, .High)
 	testing.expect_value(t, model_trigger_label(model_current(&g_app)), "Claude Opus 4.6 · High")
 
-	// 1. Model picker open inside OpenCode with Intelligence slider visible + hover preview
+	// 1. Model picker open inside OpenCode on the model's line + hover preview
 	open_picker()
-	cat := model_catalog_slice()
-	tr := model_picker_slider_rect(popup(), cat)
-	if !testing.expect(t, tr.w > 0, "OpenCode model shows Intelligence slider") do return
-	// Hover over the slider to show step dots + preview bubble for Max
+	tr := line()
+	if !testing.expect(t, tr.w > 0, "OpenCode model shows its levels") do return
+	// Hover over its end: Max is named
 	sc_frame(Event{kind = .Mouse_Move, x = tr.x + tr.w - 8, y = tr.y + tr.h * 0.5})
 	sc_settle(20)
-	sc_shot("01-picker-slider-dark")
+	sc_shot("01-picker-line-dark")
 
 	// Click on the right end -> selects Max
 	sc_frame(Event{kind = .Mouse_Down, x = tr.x + tr.w - 8, y = tr.y + tr.h * 0.5, key = Key_Code(1)})
 	sc_frame(Event{kind = .Mouse_Up, x = tr.x + tr.w - 8, y = tr.y + tr.h * 0.5})
 	sc_settle(20)
-	testing.expect_value(t, effort_selected(.Acp), Effort_Level.Max)
+	testing.expect_value(t, effort_for_spec(model_current(&g_app)), Effort_Level.Max)
 	testing.expect_value(t, model_trigger_label(model_current(&g_app)), "Claude Opus 4.6 · Max")
 
 	// Reset to High for Light mode comparison
 	effort_select(.Acp, .High)
 	g_app.dark_mode = false
 	open_picker()
-	tr_l := model_picker_slider_rect(popup(), cat)
+	tr_l := line()
 	sc_frame(Event{kind = .Mouse_Move, x = tr_l.x + tr_l.w - 8, y = tr_l.y + tr_l.h * 0.5})
 	sc_settle(20)
-	sc_shot("02-picker-slider-light")
+	sc_shot("02-picker-line-light")
 
 	// 2. Search "gpt xhigh" across providers -> OpenCode GPT-5.4 shows Extra high tag and applies it on Enter
 	g_app.dark_mode = true
 	open_picker()
-	sc_key(.Left) // back to all providers
 	typed("gpt-5.4 xhigh")
 	sc_settle(10)
 	sc_shot("03-search-level-dark")
 	sc_key(.Enter)
 	sc_settle(10)
 	testing.expect_value(t, model_selected_id(), "acp:opencode/anthropic/gpt-5.4")
-	testing.expect_value(t, effort_selected(.Acp), Effort_Level.XHigh)
+	testing.expect_value(t, effort_for_spec(model_current(&g_app)), Effort_Level.XHigh)
 	testing.expect_value(t, model_trigger_label(model_current(&g_app)), "GPT-5.4 · Extra high")
 
 	// 3. Closed picker: composer pill with OpenCode icon + Claude Opus 4.6 · High

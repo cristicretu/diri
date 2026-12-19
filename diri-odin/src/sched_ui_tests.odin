@@ -25,7 +25,7 @@ overlaps :: proc(a, b: Rect) -> bool {
 // composer `comp_w` wide (composer_split.odin). `right` is the "+" + mic cluster on the right.
 @(private = "file")
 footer_at :: proc(c: Footer_Case, comp_w: f32) -> (attach, model, right: Rect, out: Footer_Out) {
-	g := composer_geom(Rect{0, 0, comp_w, 120}, .Default, c.model_w)
+	g := composer_geom(Rect{0, 0, comp_w, 120}, .Default, c.model_w, sched_armed = c.chip_compact == 0)
 	model = g.model
 	right = Rect{g.attach.x, g.meta.y, comp_w - g.attach.x, g.meta.h}
 	out = composer_footer_layout(Footer_In{

@@ -558,7 +558,7 @@ test_grok_build_visual_png :: proc(t: ^testing.T) {
 		roving_count = i32(len(model_catalog_slice())),
 		roving_index = i32(model_row_by_id("grok-4.5")),
 	})
-	model_picker_open_reset(&g_app)
+	model_line_open(0, 0)
 	settle(&f)
 	shot(&f, png, "01-model-picker-dark")
 

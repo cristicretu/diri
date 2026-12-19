@@ -10,6 +10,7 @@ package diri
 // - the "Always allowed" view under Settings > General.
 
 import "core:fmt"
+import "core:math"
 import "core:strings"
 
 Perm_UI :: struct {
@@ -25,9 +26,19 @@ Perm_UI :: struct {
 	ctrl_r:      Rect,
 	menu_open:   bool,
 	menu_r:      Rect,
-	row_r:       [4]Rect,
+	rows:        [PERM_ROWS_MAX]Perm_Mode, // the names, the one in use first (it stays where the control is)
+	row_n:       int,
+	row_r:       [PERM_ROWS_MAX]Rect,
 	proj_r:      Rect,
-	hl:          int,
+	hl:          int, // into rows, row_n = the project's line; -1 = the one in use
+	open:        Spring,
+	glow:        Spring, // the highlight, in rows: it passes over the names between
+	fly:         Spring, // 1 → 0: the name just taken on its way to the composer, from row fly_k
+	fly_k:       int,
+	flying:      bool,
+	at:          [2]f32, // pointer, last frame: a name is highlighted by moving onto it
+	pressed:     [2]f32,
+	carry:       bool, // the press that opened it is still down
 	draft:       Perm_Mode, // home composer: mode for the next new chat
 	// Settings list
 	rule_x_r:    [64]Rect,
@@ -37,7 +48,9 @@ Perm_UI :: struct {
 
 g_perm_ui: Perm_UI
 
-@(rodata) PERM_MENU_MODES := [4]Perm_Mode{.Full, .Auto, .Ask, .Plan}
+// Bottom to top: each goes further on its own than the one under it.
+@(rodata) PERM_MENU_MODES := [4]Perm_Mode{.Plan, .Ask, .Auto, .Full}
+PERM_ROWS_MAX :: 5 // and an older chat's own (Auto-accept edits)
 
 // ── Approval card ────────────────────────────────────────────────────────────
 
@@ -296,46 +309,34 @@ perm_ui_label :: proc(app: ^App_State, live: ^Store_Thread, prov: Agent_Provider
 	return eff, perm_mode_label(eff)
 }
 
-PERM_CTRL_ICON_W :: f32(28.0)
+// The word is the control, like the model's name beside it (model_line.odin). Pressing it blurs the page
+// and the other modes rise above, each with what it means, while the one in use stays where it is.
+PERM_CTRL_ICON_W :: f32(34.0) // where the footer is short of room: the mode in one short word
+PERM_LABEL_X     :: f32(5.0)
 
-perm_ui_control_w :: proc(lbl: string) -> f32 {return measure_text(lbl, 12.5, .Regular) + 34.0}
+perm_ui_control_w :: proc(lbl: string) -> f32 {return PERM_LABEL_X + measure_text(lbl, MLN_PT, .Regular) + 5.0}
 
-// The icon a mode shrinks to when the composer footer is short of room.
-perm_mode_icon :: proc(m: Perm_Mode) -> UI_Icon {
-	switch m {
-	case .Unset, .Auto_Edit: return .Edit_03
-	case .Auto:              return .Check
-	case .Ask:               return .Message_Chat_Circle
-	case .Full:              return .Alert_Circle
-	case .Plan:              return .Book_Open
+@(private = "file")
+perm_short_label :: proc(m: Perm_Mode) -> string {
+	#partial switch m {
+	case .Ask:       return "Ask"
+	case .Auto_Edit: return "Edit"
+	case .Full:      return "Full"
 	}
-	return .Edit_03
+	return perm_mode_label(m)
 }
 
-// Draws the control in the slot the composer footer gave it (composer_footer.odin): the label
-// with a chevron, or only the mode's icon when the footer is short of room.
-perm_ui_draw_control :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, icon_only: bool, live: ^Store_Thread, prov: Agent_Provider, th: ^Theme, mx, my: f32, blocked: bool) {
+// Draws the control in the slot the composer footer gave it (composer_footer.odin).
+perm_ui_draw_control :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, short: bool, live: ^Store_Thread, prov: Agent_Provider, th: ^Theme, mx, my: f32, blocked: bool) {
 	u := &g_perm_ui
 	u.ctrl_r = {}
 	if r.w <= 0 do return
 	eff, lbl := perm_ui_label(app, live, prov)
 	u.ctrl_r = r
 	hov := !blocked && rect_contains(r, mx, my)
-	if hov || u.menu_open do draw_rect(dl, r, th.hover_fill, 7.0)
-	col := (hov || u.menu_open) ? th.text : th.text_secondary
-	if icon_only {
-		draw_ui_icon(dl, perm_mode_icon(eff), r.x + r.w * 0.5, r.y + r.h * 0.5, 13.0, col)
-		if !u.menu_open do tip(r, fmt.tprintf("Permissions: %s", lbl), "", 73, blocked)
-		return
-	}
-	draw_text_ellipsized(dl, lbl, r.x + 12.0, r, r.w - 24.0, 12.5, col, .Regular)
-	draw_ui_icon(dl, .Chevron_Down, r.x + r.w - 13.0, r.y + r.h * 0.5, 10.0, th.text_muted)
-	if !u.menu_open do tip(r, "Permissions", "", 73, blocked)
+	if !u.flying do draw_text_ellipsized(dl, short ? perm_short_label(eff) : lbl, r.x + PERM_LABEL_X, r, r.w - PERM_LABEL_X, MLN_PT, (hov || u.menu_open) ? th.text : th.text_secondary, .Regular)
+	if !u.menu_open do tip(r, short ? fmt.tprintf("Permissions: %s", lbl) : "Permissions", "", 73, blocked)
 }
-
-PERM_MENU_W     :: f32(300.0)
-PERM_MENU_ROW_H :: f32(46.0)
-PERM_MENU_PROJ_H :: f32(34.0)
 
 @(private = "file")
 perm_menu_project :: proc(app: ^App_State, live: ^Store_Thread) -> int {
@@ -344,54 +345,107 @@ perm_menu_project :: proc(app: ^App_State, live: ^Store_Thread) -> int {
 	return live.group_idx
 }
 
-// The open menu, drawn last (above the chat). Anchored above the control.
-perm_ui_draw_menu :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, prov: Agent_Provider, th: ^Theme, mx, my: f32) {
+// The names for this agent. A mode it doesn't have isn't offered: it would run as one of the others.
+@(private = "file")
+perm_menu_rows :: proc(u: ^Perm_UI, cur: Perm_Mode, prov: Agent_Provider) {
+	u.rows[0], u.row_n = cur, 1
+	for m in PERM_MENU_MODES do if m != cur && perm_mode_supported(prov, m) {
+		u.rows[u.row_n] = m
+		u.row_n += 1
+	}
+}
+
+// Drawn last, above the chat; also while it fades out after closing.
+perm_ui_draw_menu :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, prov: Agent_Provider, sheet: Rect, th: ^Theme, mx, my, dt: f32) -> (anim: bool) {
 	u := &g_perm_ui
-	if !u.menu_open || u.ctrl_r.w <= 0 {
-		u.menu_open = false
-		return
+	if u.ctrl_r.w <= 0 do u.menu_open, u.flying, u.open = false, false, {}
+	if u.menu_open do u.flying = false
+	if !u.menu_open && u.open.value < 0.01 && !u.flying {
+		u.open, u.carry = {}, false
+		return false
 	}
-	gi := perm_menu_project(app, live)
-	h := 6.0 + 4 * PERM_MENU_ROW_H + 6.0
-	if gi >= 0 do h += 7.0 + PERM_MENU_PROJ_H
-	r := Rect{u.ctrl_r.x, u.ctrl_r.y - 6.0 - h, PERM_MENU_W, h}
-	u.menu_r = r
-	pm_glass := glass_enabled() && !glass_workspace_covered()
-	pm_tok: Glass_Token
-	if pm_glass {
-		pm_tok = glass_surface_begin(dl, GLASS_ID_PERM_MENU, r, 12.0)
-	} else {
-		draw_surface(dl, r, 4, 12.0, th, 2)
-	}
-	defer if pm_glass do glass_surface_end(dl, pm_tok)
-	old := clip_push(dl, r)
-	defer dl.clip = old
-	cur := perm_ui_current(app, live)
-	for m, i in PERM_MENU_MODES {
-		row := Rect{r.x + 6, r.y + 6 + f32(i) * PERM_MENU_ROW_H, r.w - 12, PERM_MENU_ROW_H - 2}
-		u.row_r[i] = row
-		hov := rect_contains(row, mx, my) || u.hl == i
-		if hov do draw_rect(dl, row, th.hover_fill, 9.0)
-		supported := perm_mode_supported(prov, m)
-		draw_text_ellipsized(dl, perm_mode_label(m), row.x + 12, Rect{row.x, row.y + 5, row.w, 18}, row.w - 44, 13.0, supported ? th.text : th.text_muted, .Regular)
-		desc := perm_mode_menu_note(prov, m)
-		draw_text_ellipsized(dl, desc, row.x + 12, Rect{row.x, row.y + 22, row.w, 16}, row.w - 44, 11.5, th.text_muted, .Regular)
-		if m == cur do draw_ui_icon(dl, .Check, row.x + row.w - 16, row.y + 14, 11.0, th.text_secondary)
-	}
+	still: bool
+	when !ODIN_TEST do still = diri_os_reduce_motion()
+	fresh := u.open.value == 0
+	u.open.target = u.menu_open ? 1 : 0
+	anim = spring_step(&u.open, dt, u.menu_open ? MLN_OPEN_S : MLN_CLOSE_S)
+	o := clamp(u.open.value, 0, 1)
+
+	cur, _ := perm_ui_label(app, live, prov)
+	if u.menu_open || u.row_n == 0 do perm_menu_rows(u, cur, prov) // while it closes the names stay as they were
+	t := u.ctrl_r
+	cy := t.y + t.h * 0.5
+	x, right := t.x + PERM_LABEL_X, sheet.x + sheet.w - 16
+	// What each means stands in a column of its own, so the four can be read against each other.
+	wide: f32 = 0
+	for m in u.rows[:u.row_n] do wide = max(wide, measure_text(perm_mode_label(m), MLN_PT, .Regular))
+	note_x := x + wide + 22
+	notes := right - note_x >= 120
+	end := note_x
+	if notes do for m in u.rows[:u.row_n] do end = max(end, note_x + measure_text(perm_mode_description(m), MLN_PT, .Regular))
+	row_w := min(end + 10, right) - t.x
+	for k in 0 ..< u.row_n do u.row_r[k] = Rect{t.x, cy - (f32(k) + 0.5) * MLN_ROW, row_w, MLN_ROW}
 	u.proj_r = {}
+	top := u.row_r[u.row_n - 1].y
+	gi := perm_menu_project(app, live)
+	raw := perm_ui_current(app, live)
 	if gi >= 0 {
-		sy := r.y + 6 + 4 * PERM_MENU_ROW_H + 3
-		draw_rect(dl, Rect{r.x + 12, sy, r.w - 24, 1}, th.border)
-		row := Rect{r.x + 6, sy + 4, r.w - 12, PERM_MENU_PROJ_H - 2}
-		u.proj_r = row
 		g := &app.client.state.groups[gi]
-		is_default := (g.perm_mode != .Unset ? g.perm_mode : perm_mode_resolved(app.client.state.perm_default)) == cur
-		name := len(g.name) > 0 ? g.name : g.path
-		lbl := is_default ? fmt.tprintf("Default for new chats in %s", name) : fmt.tprintf("Use for new chats in %s", name)
-		hov := !is_default && (rect_contains(row, mx, my) || u.hl == 4)
-		if hov do draw_rect(dl, row, th.hover_fill, 9.0)
-		draw_text_ellipsized(dl, lbl, row.x + 12, row, row.w - 24, 12.5, is_default ? th.text_muted : th.text_secondary, .Regular)
+		if (g.perm_mode != .Unset ? g.perm_mode : perm_mode_resolved(app.client.state.perm_default)) != raw {
+			u.proj_r = Rect{t.x, top - 10 - MLN_ROW, row_w, MLN_ROW}
+			top = u.proj_r.y
+		}
 	}
+	u.menu_r = Rect{t.x, top, row_w, t.y + t.h - top}
+
+	if u.menu_open && (mx != u.at.x || my != u.at.y) && !fresh {
+		for k in 0 ..< u.row_n do if rect_contains(u.row_r[k], mx, my) do u.hl = k == 0 ? -1 : k
+		if u.proj_r.w > 0 && rect_contains(u.proj_r, mx, my) do u.hl = u.row_n
+	}
+	u.at = {mx, my}
+	hot := clamp(u.hl, 0, u.row_n) // the project's line is about the mode in use
+
+	// What the composer's row says goes first: the names stand on the same spot.
+	bg := composer_blur_bg_rgb(th)
+	draw_rect(dl, Rect{t.x, t.y, max(0, right + 4 - t.x), t.h}, {bg[0], bg[1], bg[2], min(1, o * 4)})
+	composer_blur_veil(dl, sheet, o, th)
+	u.glow.target = f32(hot)
+	if fresh || still do u.glow.value, u.glow.vel = u.glow.target, 0
+	anim |= spring_step(&u.glow, dt, MLN_GLOW_S)
+
+	if u.flying {
+		u.flying = spring_step(&u.fly, dt, MLN_FLY_S, 0, 0.004) && !still
+		anim = true
+	}
+	rise := still || u.fly_k > 0 ? 0 : 1 - o // after one is taken the others fade where they are
+	for m, k in u.rows[:u.row_n] {
+		lit := mln_lit(u.glow.value, k)
+		r := u.row_r[k]
+		if !u.menu_open && k == u.fly_k && u.fly_k > 0 {
+			// The one that was taken goes down to where the composer says it.
+			r.y = t.y + (t.h - MLN_ROW) * 0.5 - f32(k) * MLN_ROW * u.fly.value
+			draw_text_centered_y(dl, perm_mode_label(m), x, r, MLN_PT, mln_mix(th.text_secondary, th.text, u.fly.value), .Regular)
+		} else {
+			start := dl.count
+			r.y += k == 0 ? 0 : rise * 6
+			draw_text_centered_y(dl, perm_mode_label(m), x, r, MLN_PT, mln_mix(th.text_secondary, th.text, lit), .Regular)
+			mln_fade(dl, start, k == 0 && u.menu_open ? 1 : o, 0)
+		}
+		if !notes do continue
+		r.y = u.row_r[k].y + (k == 0 ? 0 : rise * 6)
+		start := dl.count
+		draw_text_ellipsized(dl, perm_mode_description(m), note_x, r, right - note_x, MLN_PT, mln_mix(th.text_muted, th.text_secondary, lit), .Regular)
+		mln_fade(dl, start, o, 0)
+	}
+	if u.proj_r.w > 0 {
+		g := &app.client.state.groups[gi]
+		start := dl.count
+		r := u.proj_r
+		r.y += rise * 6
+		draw_text_ellipsized(dl, fmt.tprintf("Use %s for new chats in %s", perm_mode_label(cur), len(g.name) > 0 ? g.name : g.path), x, r, right - x, MLN_PT, u.hl == u.row_n ? th.text : th.text_muted, .Regular)
+		mln_fade(dl, start, o, 0)
+	}
+	return
 }
 
 @(private = "file")
@@ -418,24 +472,42 @@ perm_ui_make_project_default :: proc(app: ^App_State) {
 	g_perm_ui.menu_open = false
 }
 
-// A press inside the open menu (layers.odin).
-perm_menu_press :: proc(app: ^App_State, mx, my: f32) {
+// Takes row `k`: the mode, or the project's line. The one in use just closes it.
+@(private = "file")
+perm_menu_take :: proc(app: ^App_State, k: int) {
 	u := &g_perm_ui
-	for i in 0 ..< 4 {
-		if rect_contains(u.row_r[i], mx, my) {
-			perm_ui_pick(app, PERM_MENU_MODES[i])
-			return
-		}
-	}
-	if u.proj_r.w > 0 && rect_contains(u.proj_r, mx, my) do perm_ui_make_project_default(app)
+	u.fly_k = 0
+	if k > 0 && k < u.row_n do u.fly_k, u.fly, u.flying = k, {value = 1}, true
+	if k == u.row_n && u.proj_r.w > 0 do perm_ui_make_project_default(app)
+	else if k > 0 && k < u.row_n do perm_ui_pick(app, u.rows[k])
+	else do u.menu_open = false
+}
+
+@(private = "file")
+perm_menu_at :: proc(mx, my: f32) -> int {
+	u := &g_perm_ui
+	for k in 0 ..< u.row_n do if rect_contains(u.row_r[k], mx, my) do return k
+	return u.proj_r.w > 0 && rect_contains(u.proj_r, mx, my) ? u.row_n : -1
+}
+
+// A press inside the open menu (layers.odin).
+perm_menu_press :: proc(app: ^App_State, mx, my: f32) {perm_menu_take(app, max(0, perm_menu_at(mx, my)))}
+
+// The button let go: a press on the control that was carried to a name takes it.
+perm_menu_release :: proc(app: ^App_State, mx, my: f32) {
+	u := &g_perm_ui
+	carry := u.carry && math.hypot(mx - u.pressed.x, my - u.pressed.y) >= MLN_SEED
+	u.carry = false
+	if k := perm_menu_at(mx, my); carry && k > 0 do perm_menu_take(app, k)
 }
 
 // The control, then the request card.
 perm_ui_mouse_down :: proc(app: ^App_State, mx, my: f32, is_home: bool) -> bool {
 	u := &g_perm_ui
 	if u.ctrl_r.w > 0 && rect_contains(u.ctrl_r, mx, my) {
-		u.menu_open = true
+		u.menu_open, u.carry, u.fly_k, u.flying = true, true, 0, false
 		u.hl = -1
+		u.at, u.pressed = {mx, my}, {mx, my}
 		return true
 	}
 	return !is_home && approval_ui_click(app, mx, my)
@@ -444,17 +516,16 @@ perm_ui_mouse_down :: proc(app: ^App_State, mx, my: f32, is_home: bool) -> bool 
 perm_menu_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	u := &g_perm_ui
 	if !u.menu_open do return false
-	n := u.proj_r.w > 0 ? 5 : 4
+	n := u.row_n + (u.proj_r.w > 0 ? 1 : 0)
 	#partial switch ev.key {
 	case .Escape:
-		u.menu_open = false
-	case .Up:
-		u.hl = u.hl <= 0 ? n - 1 : u.hl - 1
-	case .Down:
-		u.hl = (u.hl + 1) % n
+		u.menu_open, u.fly_k = false, 0
+	case .Up, .Down:
+		k := clamp(max(u.hl, 0) + (ev.key == .Up ? 1 : -1), 0, max(0, n - 1))
+		u.hl = k == 0 ? -1 : k
+		u.glow = spring_init(f32(k)) // a key's step is there at once
 	case .Enter:
-		if u.hl >= 0 && u.hl < 4 do perm_ui_pick(app, PERM_MENU_MODES[u.hl])
-		else if u.hl == 4 do perm_ui_make_project_default(app)
+		perm_menu_take(app, max(u.hl, 0))
 	case:
 		return false
 	}

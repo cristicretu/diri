@@ -907,10 +907,11 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 		}
 		if len(q.effort) > 0 {
 			spec := model_spec_by_id(target)
+			effort_reload() // the app may have written it since
 			if q.effort == "default" {
-				effort_select(spec.provider, .Default)
+				effort_choose(spec, .Default)
 			} else if e, ok_e := effort_parse(q.effort); ok_e {
-				effort_select(spec.provider, effort_clamp(spec, e))
+				effort_choose(spec, effort_clamp(spec, e))
 			} else {
 				return
 			}

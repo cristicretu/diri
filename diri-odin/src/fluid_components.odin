@@ -694,9 +694,10 @@ draw_ff_input_message :: proc(
 	out_followup_hit: ^Composer_Followup_Hit = nil,
 	no_steer: bool = false,
 	solid_over_blur: bool = false,
+	chip: Model_Chip = {}, // the model with its levels (model_line.odin); else mode_label alone
 ) -> (input_r, attach_r, mode_r, send_r: Rect) {
 	// composer_split.odin: the box for writing, and the settings row under it
-	g := composer_geom(r, tier, measure_text(mode_label, 12.5, .Regular))
+	g := len(chip.spec.label) > 0 ? composer_geom_chip(r, tier, chip) : composer_geom(r, tier, measure_text(mode_label, 12.5, .Regular))
 	box := g.box
 	btn_h := g.btn_h
 	level := th.dark ? 2 : 3
@@ -898,12 +899,14 @@ draw_ff_input_message :: proc(
 	// composer_footer_draw fills the span between them (permissions, schedule, context meter).
 	mode_r = g.model
 	m_hov := !blocked && rect_contains(mode_r, mx, my)
-	if m_hov || mode_open do draw_rect(dl, mode_r, th.hover_fill, 7.0)
 	mcy := mode_r.y + mode_r.h * 0.5
 	label_x := mode_r.x + COMPOSER_CHIP_LABEL_X
-	draw_agent_logo(dl, model_logo_id, mode_r.x + COMPOSER_CHIP_LOGO_X, mcy, 12.5, agent_logo_tint(model_logo_id, th))
-	draw_text_ellipsized(dl, mode_label, label_x, mode_r, max(0, mode_r.x + mode_r.w - COMPOSER_CHIP_CHEV_W - label_x), 12.5, (m_hov || mode_open) ? th.text : th.text_secondary, .Regular)
-	draw_chevron_down(dl, mode_r.x + mode_r.w - 11, mcy, th.text_muted, mode_open)
+	if len(chip.spec.label) > 0 {
+		draw_model_chip(dl, mode_r, chip, m_hov || mode_open, th) // model_line.odin
+	} else {
+		draw_agent_logo(dl, model_logo_id, mode_r.x + COMPOSER_CHIP_LOGO_X, mcy, 12.5, agent_logo_tint(model_logo_id, th))
+		draw_text_ellipsized(dl, mode_label, label_x, mode_r, max(0, mode_r.x + mode_r.w - COMPOSER_CHIP_CHEV_W - label_x), 12.5, (m_hov || mode_open) ? th.text : th.text_secondary, .Regular)
+	}
 
 	mb := COMPOSER_META_H
 	mic_slot := Rect{send_r.x + btn_h * 0.5 - mb * 0.5, g.meta.y, mb, mb}
