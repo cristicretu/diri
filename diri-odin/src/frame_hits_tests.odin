@@ -240,13 +240,13 @@ test_drawn_hits_are_forgotten_with_what_drew_them :: proc(t: ^testing.T) {
 		drawn_hits_begin(app, -1, 1280, 800)
 		g_limit_switch_r = here
 		g_ae_ui.todo_toggle_r = here
-		g_sub_dock.summary_r = here
+		g_fam.line_r = here
 		app.composer_voice_hit = {}
 		app.browser_tb_geom = {}
 		app.reply_hit_count = 2
 	}
 	left :: proc(app: ^App_State) -> bool {
-		return g_limit_switch_r.w > 0 || g_ae_ui.todo_toggle_r.w > 0 || g_sub_dock.summary_r.w > 0 || app.reply_hit_count > 0
+		return g_limit_switch_r.w > 0 || g_ae_ui.todo_toggle_r.w > 0 || g_fam.line_r.w > 0 || app.reply_hit_count > 0
 	}
 	draw(app, here)
 	drawn_hits_check(app, -1, 1280, 800)

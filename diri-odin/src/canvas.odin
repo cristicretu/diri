@@ -1294,6 +1294,7 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 		if busy || app.onboarding.active do return true
 		if !c.open {
 			if !rect_contains(fr.vp, ev.x, ev.y) do return false
+			if fam_zoom_pinch(app, ev) do return true // family_zoom.odin: out of an agent's chat is its parent's
 			smart := phase & CANVAS_MAG_SMART != 0
 			if !smart && ev.dx >= 0 do return true // pinching in on a session: nothing further in
 			if !canvas_can_open(app) || !canvas_open_here(app, fr) do return true
@@ -2728,6 +2729,7 @@ canvas_apply_pending :: proc(app: ^App_State, fr: Canvas_Frame) {
 	k, ok := g_canvas_pending.?
 	if !ok do return
 	g_canvas_pending = nil
+	if k == .Out && fam_zoom_out(app) do return // family_zoom.odin: a level at a time
 	canvas_key(app, k, fr)
 }
 

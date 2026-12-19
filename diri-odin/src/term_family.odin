@@ -267,6 +267,7 @@ fam_turn_by :: proc(d: ^Daemon, th: ^Store_Thread, by: string, steer: bool) -> s
 }
 
 fam_turn_started :: proc(th: ^Store_Thread, by: string) {
+	th.stopped = false
 	if th.turn_by == by do return
 	old := th.turn_by
 	th.turn_by = strings.clone(by)

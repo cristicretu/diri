@@ -386,6 +386,7 @@ Store_Thread :: struct {
 	pending_ask:             Pending_Ask, // question waiting for the person (ask_user.odin)
 	closed_bg:               bool, // closed while its agent works: hidden from apps, finishes into history (thread_journal.odin)
 	relay_held:              bool, // the person stopped it: replies for its agent wait for their next message (group_chat.odin)
+	stopped:                 bool, // the person stopped its last turn (family.odin)
 	relay_check:             bool, // daemon only, never saved: look for replies to give its agent (daemon_relay_pump)
 	limit:                   Thread_Limit, // paused for a usage limit (usage_limit.odin)
 	auto:                    Auto_Resume,  // its agent was killed: continues by itself (auto_resume.odin)
@@ -705,7 +706,7 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 }
 
 message_has_mention :: #force_inline proc(m: ^Store_Message) -> bool {
-	return m.mention.is_cross_agent || len(m.mention.child_thread_id) > 0 || len(m.mention.reply_to_sender) > 0
+	return m.mention.is_cross_agent || len(m.mention.child_thread_id) > 0 || len(m.mention.reply_to_sender) > 0 || m.mention.direct
 }
 
 store_message_write_json :: proc(sb: ^strings.Builder, m: ^Store_Message) {
@@ -854,6 +855,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			json_write_str(sb, t.origin)
 		}
 		if t.relay_held do strings.write_string(sb, ",\"relay_held\":true")
+		if t.stopped do strings.write_string(sb, ",\"stopped\":true")
 		if t.cwd_fixed do strings.write_string(sb, ",\"cwd_fixed\":true")
 		if len(t.turn_by) > 0 {
 			strings.write_string(sb, ",\"turn_by\":")
@@ -1219,6 +1221,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						origin                  = strings.clone(json_obj_str(tobj, "origin", "")),
 						closed_bg               = json_obj_bool(tobj, "closed_bg", false),
 						relay_held              = json_obj_bool(tobj, "relay_held", false),
+						stopped                 = json_obj_bool(tobj, "stopped", false),
 						cwd_fixed               = json_obj_bool(tobj, "cwd_fixed", false),
 						turn_by                 = strings.clone(json_obj_str(tobj, "turn_by", "")),
 						task_by                 = strings.clone(json_obj_str(tobj, "task_by", "")),
@@ -1867,6 +1870,7 @@ sjp_parse_mention :: proc(p: ^Store_Json_Parser, out: ^Message_Mention_Info) -> 
 		case "error_text":       vok = sjp_val_str(p, &out.error_text)
 		case "relay":            out.relay, vok = sjp_val_bool(p, false)
 		case "agent_only":       out.agent_only, vok = sjp_val_bool(p, false)
+		case "direct":           out.direct, vok = sjp_val_bool(p, false)
 		case:                    vok = sjp_skip_value(p)
 		}
 		if !vok do return false
@@ -2254,6 +2258,7 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		case "origin":                  vok = sjp_val_str(p, &th.origin)
 		case "closed_bg":               th.closed_bg, vok = sjp_val_bool(p, false)
 		case "relay_held":              th.relay_held, vok = sjp_val_bool(p, false)
+		case "stopped":                 th.stopped, vok = sjp_val_bool(p, false)
 		case "cwd_fixed":               th.cwd_fixed, vok = sjp_val_bool(p, false)
 		case "turn_by":                 vok = sjp_val_str(p, &th.turn_by)
 		case "task_by":                 vok = sjp_val_str(p, &th.task_by)
@@ -3144,6 +3149,7 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 		origin                 = strings.clone("git@example:api.git"),
 		cwd_fixed              = true,
 		relay_held             = true,
+		stopped                = true,
 		acp_agent              = strings.clone("acp-1"),
 		acp_sid                = strings.clone("asid-1"),
 		perm_mode              = .Plan,
