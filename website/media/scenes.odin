@@ -580,6 +580,64 @@ window :: proc() {
 	still()
 }
 
+// A task with a time in it becomes a schedule.
+@(private = "file")
+schedule :: proc() {
+	start_new_chat_home(&g_app, 0)
+	hold(1.5)
+	m.on = true
+	hold(0.6)
+	typ("every weekday at 9, check CI and fix flaky tests")
+	hold(0.45)
+	c := g_sched_ui.chip_r
+	enter(c.x + c.w + 120, c.y + 110)
+	to(c.x + c.w * 0.5, c.y + c.h * 0.5, 0.6)
+	hold(0.2)
+	click()
+	hold(0.3)
+	to(m.x + 90, m.y + 90, 0.5)
+	leave()
+	hold(0.6)
+	still()
+	hold(1.6)
+}
+
+// An agent goes through a page in the background; each step can be watched beside the chat.
+@(private = "file")
+computer :: proc() {
+	open_chat("address")
+	hold(0.5)
+	see :: proc(n: int, action: string) {
+		th := thread()
+		path := fmt.tprintf("%s/%d.png", os.get_env("MEDIA_CHECKOUT", context.temp_allocator), n)
+		cua_live_store_push(&g_cua_live, {
+			thread_id = strings.clone(th.id), surface = strings.clone("tab:1"), host = strings.clone(""),
+			url = strings.clone("http://localhost:3000/checkout"), title = strings.clone("Checkout"), action = strings.clone(action),
+			image_path = strings.clone(path), step = n, ts_ms = live_now_ms(),
+		})
+	}
+	ask("Go through checkout on localhost:3000 and send an order to a second address")
+	see(1, "Opened localhost:3000")
+	cua_computer_toggle(thread().id)
+	reply(3)
+	hold(1.5)
+	m.on = true
+	hold(0.9)
+	outs := [6]string{"Checkout\nWhere should it go?\n\nHome, 3 Orchard Lane", "New address\n\nName, Street, Town, Postcode", "Ada Lind\n14 Harbour Street\nMillbrook\nMB2 4QT", "Where should it go?\n\nHome\nWork (selected)", "Check your order\n\nWork, 14 Harbour Street\nTotal $76.00", "Thank you\n\nOrder 1042"}
+	for a, i in ([]string{"Clicked Check out", "Clicked Add another address", "Filled in the address", "Clicked Save address", "Clicked Continue", "Clicked Place order"}) {
+		n := step(a, .Other, {tool_name = "cua_act"})
+		hold(0.25)
+		see(i + 2, a)
+		step_end(n, outs[i], 250)
+		hold(0.85)
+		if i == 4 do still()
+	}
+	say("It works. I added a second address, picked it, and order 1042 went there.", 0.034)
+	finish(11)
+	hold(1.6)
+	still("end")
+}
+
 @(test)
 test_website_media :: proc(t: ^testing.T) {
 	context.allocator = runtime.default_allocator()
@@ -645,6 +703,8 @@ test_website_media :: proc(t: ^testing.T) {
 	case "family": family()
 	case "closing": closing()
 	case "window": window()
+	case "schedule": schedule()
+	case "computer": computer()
 	}
 	if m.name != "window" do home_again()
 	if m.out != nil do os.close(m.out)

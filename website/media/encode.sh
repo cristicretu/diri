@@ -40,7 +40,7 @@ if [ "${1:-}" = -one ]; then
 fi
 for theme in dark light; do
   for id in pages-$theme-wide pages-$theme-narrow panes-$theme-wide panes-$theme-narrow family-$theme-wide family-$theme-narrow \
-    model-$theme-narrow line-$theme-narrow closing-$theme-wide window-$theme-wide; do
+    model-$theme-narrow line-$theme-narrow schedule-$theme-wide computer-$theme-wide closing-$theme-wide window-$theme-wide; do
     case $id in ${1:-}*) echo "$id";; esac
   done
 done | xargs -P 4 -L 1 "$here/encode.sh" -one

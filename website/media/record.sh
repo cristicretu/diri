@@ -2,6 +2,7 @@
 # Draws the website's clips and pictures of the app, without a window.
 #   media/record.sh build                      compiles the scenes beside a copy of diri-odin/src
 #   media/record.sh shoot <scene> <theme> <wide|narrow>    one scene, as a lossless master and its stills
+#   node media/checkout.mjs ../diri-odin/build/media/checkout    the web pages the "computer" scene goes through
 #   media/record.sh all                        every scene, three at a time (four minutes)
 # Everything but the finished files stays in diri-odin/build/media (not in git).
 set -euo pipefail
@@ -33,7 +34,7 @@ shoot)
   enc=$!
   cd "$out"; code=0
   HOME=$home MEDIA_SCENE=$scene MEDIA_THEME=$theme MEDIA_SCALE=$s MEDIA_W=$w MEDIA_H=$h MEDIA_NARROW=$([ "$size" = narrow ] && echo 1 || true) \
-    MEDIA_OUT=$pipe MEDIA_STILLS=$home MEDIA_POINTERS=$out/pointers.bin MEDIA_MODELS=$here/models.json "$out/scenes" > "$out/$id.log" 2>&1 || code=$?
+    MEDIA_OUT=$pipe MEDIA_CHECKOUT=$out/checkout MEDIA_STILLS=$home MEDIA_POINTERS=$out/pointers.bin MEDIA_MODELS=$here/models.json "$out/scenes" > "$out/$id.log" 2>&1 || code=$?
   grep MEDIA "$out/$id.log" || { tail -20 "$out/$id.log"; echo "$id: exit $code"; kill $enc 2>/dev/null || true; exit 1; }
   wait $enc
   for f in "$home"/*.bgra; do
@@ -46,6 +47,7 @@ all)
   for theme in dark light; do
     for scene in pages panes family window closing; do echo "$scene $theme wide"; done
     for scene in pages panes family model line; do echo "$scene $theme narrow"; done
+    for scene in schedule computer; do echo "$scene $theme wide"; done
   done | xargs -P 3 -L 1 "$here/record.sh" shoot
   ;;
 esac
