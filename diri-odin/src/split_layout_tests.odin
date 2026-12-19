@@ -94,6 +94,8 @@ test_split_tree_insert_remove_ratio :: proc(t: ^testing.T) {
 
 @(test)
 test_split_cmd_d_draft_panes :: proc(t: ^testing.T) {
+	test_app_wide_lock()
+	defer test_app_wide_unlock()
 	app := test_app(3)
 	defer free(app)
 
@@ -145,6 +147,8 @@ test_split_cmd_d_draft_panes :: proc(t: ^testing.T) {
 
 @(test)
 test_layout_encode_decode_round_trip :: proc(t: ^testing.T) {
+	test_app_wide_lock()
+	defer test_app_wide_unlock()
 	a := test_app(4)
 	defer free(a)
 	testing.expect(t, split_open_draft(a, .Row))   // [t0 | draft]
@@ -193,6 +197,8 @@ test_layout_encode_decode_round_trip :: proc(t: ^testing.T) {
 
 @(test)
 test_layout_restore_missing_sessions :: proc(t: ^testing.T) {
+	test_app_wide_lock()
+	defer test_app_wide_unlock()
 	app := test_app(3)
 	defer free(app)
 	doc := `{"version":1,"splits":[
