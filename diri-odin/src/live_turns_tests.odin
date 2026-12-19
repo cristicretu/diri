@@ -1026,6 +1026,32 @@ test_live_claude_prompt_suggestion :: proc(t: ^testing.T) {
 	testing.expect(t, job.stdin_fd < 0 && !job.live.await_suggestion)
 }
 
+// A Claude started while you typed (daemon_prewarm.odin) has already said something, and only then is
+// the message read. The line that says so must not be joined to what was said before.
+@(test)
+test_warm_claude_keeps_its_first_line :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	th, job := live_test_begin(&l)
+	defer live_test_end(&l)
+	hear :: proc(l: ^Live_Test, job: ^Daemon_Job, s: string) {
+		from := len(job.out_buf)
+		append(&job.out_buf, s)
+		daemon_read_job_lines(&l.d, job, from)
+	}
+	append(&job.out_buf, `{"type":"control_response","response":{"subtype":"success","request_id":"diri-init","response":{}}}` + "\n" + `{"type":`)
+	daemon_read_job_lines(&l.d, job, 0) // taken over, as daemon_launch_thread_turn does
+	testing.expect_value(t, string(job.out_buf[:]), `{"type":`)
+	clear(&job.out_buf)
+	hear(&l, job, replay("m-one")[:20])
+	testing.expect(t, !job.live.ready)
+	hear(&l, job, strings.concatenate({replay("m-one")[20:], "\n"}, context.temp_allocator))
+	testing.expect(t, job.live.ready && len(job.out_buf) == 0, "it has read the message")
+	hear(&l, job, strings.concatenate({says("Done."), "\n", TURN_OVER, "\n"}, context.temp_allocator))
+	testing.expect(t, job.live.turn_ended, "the turn ends")
+	testing.expect_value(t, th.messages[1].text, "Done.")
+}
+
 @(private = "file")
 queue_prompts :: proc(th: ^Store_Thread) -> string {
 	out := make([dynamic]string, context.temp_allocator)
