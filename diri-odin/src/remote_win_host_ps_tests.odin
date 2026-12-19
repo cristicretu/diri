@@ -76,7 +76,8 @@ test_win_host_scripts_install_and_find_the_helper :: proc(t: ^testing.T) {
 
 @(test)
 test_win_host_scripts_answer_the_phone :: proc(t: ^testing.T) {
-	tmp, _ := strings.replace_all(os.get_env("TEMP", context.temp_allocator), "/", "\\", context.temp_allocator)
+	// Not TEMP: it may say "RUNNER~1", and the script answers with the folder's whole name.
+	tmp, _ := strings.replace_all(fmt.tprintf("%s\\AppData\\Local\\Temp", os.get_env("USERPROFILE", context.temp_allocator)), "/", "\\", context.temp_allocator)
 	home := fmt.tprintf("%s\\diri phone é %d", tmp, posix.getpid())
 	_ = os.make_directory_all(fmt.tprintf("%s\\work\\näme's", home))
 	_ = os.make_directory_all(fmt.tprintf("%s\\work\\.hidden", home))
