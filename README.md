@@ -1,58 +1,171 @@
-<a href="https://diri.sh">
-  <picture>
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/hero-light.webp">
-    <img src="docs/images/readme/hero-dark.webp" width="1280" alt="Diri. Leave it running. The Mac app shows a chat with Claude beside the changes it made, and the same chat is open on an iPhone.">
-  </picture>
-</a>
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 543px)" srcset="docs/images/readme/hero-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 1279px)" srcset="docs/images/readme/hero-m.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/hero.svg#still">
+  <source media="(max-width: 543px)" srcset="docs/images/readme/hero-s.svg">
+  <source media="(max-width: 1279px)" srcset="docs/images/readme/hero-m.svg">
+  <img align="top" src="docs/images/readme/hero.svg" alt="Every agent, fast. Seven coloured lines run down the page, draw the d of Diri's icon and carry on below the picture.">
+</picture>
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 1279px)" srcset="docs/images/readme/start-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/start.svg#still">
+  <source media="(max-width: 1279px)" srcset="docs/images/readme/start-s.svg">
+  <img align="left" src="docs/images/readme/start.svg" alt="">
+</picture>
 
 # Diri
 
-Diri runs the real Claude Code, Codex, Gemini and 18 other coding agents, on
-your own accounts, in one native app that opens in 80 ms. Free and open source.
+The real Claude Code, Codex, Gemini and 18 other coding agents, on your own
+accounts, in one native app. Free and open source.
 
-[Website](https://diri.sh) · [Quickstart](https://diri.sh/docs/quickstart/) ·
-[Docs](https://diri.sh/docs/) · [Guides](https://diri.sh/guides/) ·
-[What's new](https://diri.sh/whats-new/)
+[Website](https://diri.sh) · [Docs](https://diri.sh/docs/) · [Guides](https://diri.sh/guides/) · [What's new](https://diri.sh/whats-new/)
+
+<br clear="all">
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 1279px)" srcset="docs/images/readme/install-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/install.svg#still">
+  <source media="(max-width: 1279px)" srcset="docs/images/readme/install-s.svg">
+  <img align="left" src="docs/images/readme/install.svg" alt="">
+</picture>
+<picture>
+  <source media="(max-width: 1279px)" srcset="docs/images/readme/none.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/install-out.svg#still">
+  <img align="right" src="docs/images/readme/install-out.svg" alt="">
+</picture>
 
 ## Install
 
-- **Mac** (macOS 14 or newer, Apple silicon or Intel): the DMG from [diri.sh](https://diri.sh), or from the newest `odin-v` release on [Releases](https://github.com/cristicretu/diri/releases). Or `brew install --cask diri`.
-- **Linux** (x86_64 or arm64, glibc 2.35 or newer) and **Windows** (x86_64): the AppImage, Debian package or setup file from the same release.
-- **iPhone beta** (iOS 17 or newer): [TestFlight](https://testflight.apple.com/join/82BeaW5c)
+[Mac](https://diri.sh), macOS 14 or newer
 
-## Chats and real terminals
+`brew install --cask diri`
+
+[Linux](https://github.com/cristicretu/diri/releases/latest), AppImage or .deb
+
+[Windows](https://github.com/cristicretu/diri/releases/latest), setup file
+
+[iPhone beta](https://testflight.apple.com/join/82BeaW5c), iOS 17 or newer
+
+[Quickstart](https://diri.sh/docs/quickstart/)
+
+[Build it yourself](#build-it)
+
+<br clear="all">
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/split-light.webp">
-  <img src="docs/images/readme/split-dark.webp" width="1280" alt="Claude Code fixing a Linux build in a terminal, beside a chat where Codex was tagged to review Claude's change.">
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 543px)" srcset="docs/images/readme/page-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 1279px)" srcset="docs/images/readme/page-m.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/page.svg#still">
+  <source media="(max-width: 543px)" srcset="docs/images/readme/page-s.svg">
+  <source media="(max-width: 1279px)" srcset="docs/images/readme/page-m.svg">
+  <img align="right" src="docs/images/readme/page.svg" alt="">
 </picture>
 
-Run Claude Code in a terminal the way you always have, or use Diri's own chat.
-In a chat you can type `@Codex` to get a second opinion on what Claude did.
+Mac builds are for Apple silicon and Intel. Linux needs glibc 2.35 or newer, on
+x86_64 or arm64. Windows is x86_64.
 
-## Your agents on your iPhone
+## One step, one page
+
+A reply shows one step at a time, in one place: the file it reads, the edit, the
+tests. The last page is the answer.
+
+Prefer a terminal? Run Claude Code the way you always have. In a chat you can
+type `@Codex` to get a second opinion on what Claude did.
+
+<br clear="all">
+
+<a href="https://diri.sh/docs/chats/">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce) and (max-width: 543px)" srcset="docs/images/readme/pages-s.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/pages.webp">
+    <source type="image/avif" media="(max-width: 543px)" srcset="docs/images/readme/pages-s.avif">
+    <source type="image/avif" srcset="docs/images/readme/pages.avif">
+    <img align="top" width="100%" src="docs/images/readme/pages.webp" alt="Diri on a Mac. Someone asks why an export times out. Claude reads two files, edits one, runs 42 tests and answers, each step in the same place.">
+  </picture>
+</a>
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/answer-light.webp">
-  <img src="docs/images/readme/answer-dark.webp" width="1280" alt="Answer from your iPhone. Two sessions on the Mac need you, and the phone asks whether Claude may run a database command.">
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 1279px)" srcset="docs/images/readme/team-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/team.svg#still">
+  <source media="(max-width: 1279px)" srcset="docs/images/readme/team-s.svg">
+  <img align="right" src="docs/images/readme/team.svg" alt="">
 </picture>
 
-Approve a command, reply, or start something new. The phone talks to your Mac
-over your own [Tailscale](https://tailscale.com) network.
+## Agents start agents
 
-## See every session at once
+One chat splits up a big job, waits for the others and
+[checks their work](https://diri.sh/docs/mcp/). Their questions come to the chat
+you're in.
 
-Pinch out on a session, or press ⌥⌘-, and it shrinks into a tile on a canvas
-of every session, grouped by project. Tiles that need you pulse at the edge.
-Zoom in and the tiles show live chats and terminals. Pinch in or click
-to go back into one.
+<br clear="all">
+
+<a href="https://diri.sh/guides/agent-teams/">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce) and (max-width: 543px)" srcset="docs/images/readme/family-s.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/family.webp">
+    <source type="image/avif" media="(max-width: 543px)" srcset="docs/images/readme/family-s.avif">
+    <source type="image/avif" srcset="docs/images/readme/family.avif">
+    <img align="top" width="100%" src="docs/images/readme/family.webp" alt="One chat has started four others, for search, sync, settings and import. Settings asks a question in the first chat, and it's answered there.">
+  </picture>
+</a>
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 1279px)" srcset="docs/images/readme/speed-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/speed.svg#still">
+  <source media="(max-width: 1279px)" srcset="docs/images/readme/speed-s.svg">
+  <img align="right" src="docs/images/readme/speed.svg" alt="">
+</picture>
+
+## Opens in 80 ms
+
+A chat opens in 32 ms. A key is on the screen in 25 ms. Scrolling stays at 120
+frames a second. [Measured](diri-odin/docs/bench.md) on an M4 Max with a 120 Hz
+screen.
+
+<br clear="all">
+
+<a href="diri-odin/docs/bench.md">
+  <picture>
+    <source media="(max-width: 543px)" srcset="docs/images/readme/fast-s.svg">
+    <img align="top" width="100%" src="docs/images/readme/fast.svg" alt="Diri opens in 80 ms, a chat opens in 32 ms, a key is on screen in 25 ms and a frame while scrolling takes 8.3 ms.">
+  </picture>
+</a>
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 1279px)" srcset="docs/images/readme/away-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/away.svg#still">
+  <source media="(max-width: 1279px)" srcset="docs/images/readme/away-s.svg">
+  <img align="right" src="docs/images/readme/away.svg" alt="">
+</picture>
+
+## Walk away
+
+Your Mac keeps working. Approve a command, reply or start something new
+[from your iPhone](https://diri.sh/docs/iphone/), over your own
+[Tailscale](https://tailscale.com) network.
+
+<br clear="all">
+
+<a href="https://diri.sh/guides/iphone/">
+  <picture>
+    <source media="(max-width: 543px)" srcset="docs/images/readme/phone-s.webp">
+    <img align="top" width="100%" src="docs/images/readme/phone.webp" alt="An iPhone with a question from Codex: which photos should dim in dark mode?">
+  </picture>
+</a>
+
+<picture>
+  <source media="(max-width: 1279px)" srcset="docs/images/readme/none.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/more.svg#still">
+  <img align="right" src="docs/images/readme/more.svg" alt="">
+</picture>
 
 ## Also in Diri
 
-- **[Run it later.](https://diri.sh/docs/scheduled-tasks/)** Type `every weekday at 9, check CI` and Diri saves it as a schedule. Agents can also start when something happens in Slack, GitHub, Linear, Sentry or Vercel. Diri can wake a sleeping Mac to run on time.
-- **[Split up a big job.](https://diri.sh/docs/mcp/)** An agent can start other agents, wait for them and check their work.
+- **[Run it later.](https://diri.sh/docs/scheduled-tasks/)** Type `every weekday at 9, check CI` and it becomes a schedule. Slack, GitHub, Linear, Sentry or Vercel can start an agent too. Diri can wake a sleeping Mac to run on time.
 - **[Keep work apart.](https://diri.sh/docs/worktrees/)** Give a session its own Git worktree, then read the diff beside the chat. Diri removes the worktree when the work is merged.
-- **[Use other apps.](https://diri.sh/docs/computer-use/)** Agents click and type in Mac apps in the background. Watch each step beside the chat and scrub back through them.
+- **[Use other apps.](https://diri.sh/docs/computer-use/)** Agents click and type in Mac apps in the background. Watch each step and scrub back through them.
+- **See every session.** Pinch out, or press ⌥⌘-, for a canvas of every session by project. Zoom in and the tiles show live chats and terminals.
 - **[Share a note.](https://diri.sh/docs/notes/)** Write the plan once. Agents read it and tick things off.
 - **[Use another machine.](https://diri.sh/docs/remote-hosts/)** Run agents on a server over SSH, or move a running session there with its branch, uncommitted changes and conversation.
 - **[Find anything.](https://diri.sh/docs/sessions/)** ⌘F searches a chat or a terminal's whole history. ⌘Y finds an old conversation.
@@ -63,15 +176,37 @@ OpenCode, Pi and Amp. Anything else runs in a terminal.
 
 ## Build it
 
-- **App:** [`diri-odin/`](diri-odin/), in Odin and Metal. Run `./build.sh` there (`./build_linux.sh` on Linux, `./build_windows.ps1` on Windows).
+- **App:** [`diri-odin/`](diri-odin/), in Odin and Metal. Run `./build.sh` there, `./build_linux.sh` on Linux or `./build_windows.ps1` on Windows.
 - **iPhone app:** [`ios/`](ios/), in Swift. See its [build steps](ios/README.md#build).
 - **Website:** [`website/`](website/). Run `npm run dev` there.
 
-Bug fixes, clearer docs and support for new agents are welcome. Start with the
-[contributor guide](CONTRIBUTING.md).
+<br clear="all">
 
-[Report a bug](https://github.com/cristicretu/diri/issues/new?template=bug_report.yml) ·
-[Discuss an idea](https://github.com/cristicretu/diri/discussions) ·
-[Roadmap](ROADMAP.md) · [Privacy](PRIVACY.md) · [Security](SECURITY.md)
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 1279px)" srcset="docs/images/readme/end-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/end.svg#still">
+  <source media="(max-width: 1279px)" srcset="docs/images/readme/end-s.svg">
+  <img align="right" src="docs/images/readme/end.svg" alt="">
+</picture>
 
-Copyright 2026 Cristian Crețu and the Diri contributors. [AGPL-3.0](LICENSE), with [notices](NOTICE).
+## Take part
+
+[Contribute](CONTRIBUTING.md)
+
+[Report a bug](https://github.com/cristicretu/diri/issues/new?template=bug_report.yml)
+
+[Discuss an idea](https://github.com/cristicretu/diri/discussions)
+
+[Roadmap](ROADMAP.md)
+
+[Privacy](PRIVACY.md)
+
+[Security](SECURITY.md)
+
+[License](LICENSE)
+
+<br clear="all">
+
+Bug fixes, clearer docs and support for new agents are welcome.
+
+Copyright 2026 Cristian Crețu and the Diri contributors. Licensed under [AGPL-3.0](LICENSE), with [notices](NOTICE).
