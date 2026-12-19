@@ -7,14 +7,16 @@ import "core:fmt"
 import "core:strings"
 import "core:time"
 import "../sysport/posix"
+import rp "../rproto"
 
 // The SSH server gives the connection the user's whole environment; there is no login shell to ask.
 // The folders agents install themselves into come last in PATH, for installers that don't add them.
 capture_login_env :: proc(s: ^Serve) {
 	s.env_done = true
 	has_path := false
-	extra := []string{"/.local/bin", "/AppData/Local/Programs/OpenAI/Codex/bin", "/AppData/Roaming/npm"} // Claude Code's, Codex's, npm's
-	for &dir in extra do dir = strings.concatenate({home_dir(), dir}, context.temp_allocator)
+	dirs := rp.WIN_AGENT_DIRS
+	extra := dirs[:]
+	for &dir in extra do dir = strings.concatenate({home_dir(), "/", dir}, context.temp_allocator)
 	env := posix.process_environ()
 	for i := 0; env[i] != nil; i += 1 {
 		e := string(env[i])

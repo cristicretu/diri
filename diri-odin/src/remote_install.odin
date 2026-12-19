@@ -1,80 +1,190 @@
 package diri
 
-// Installs an agent on a connected host: the vendor's own installer, for that user only, over an ssh
-// of its own. Offered on the host's row when it has no agent, and on its setup page for each one that
-// is missing. When it is done the helper is asked to look again; the link and its sessions stay up.
+// Agents on a host, from here. The list is acp_catalog.odin's, with the four in HOST_AGENTS before it:
+// each entry has the command its maker gives for macOS and Linux, and the one for Windows. Only what
+// installs for one user without an administrator is run; the others say why not.
+//
+// Each runs over an ssh of its own, one at a time per host. When one is done the helper is asked to
+// look again; the link and its sessions stay up. Signing in follows the host's accounts where Diri has
+// them (remote_auth.odin); for the others their own sign-in opens in a terminal there.
 
 import "base:runtime"
 import "core:fmt"
 import "core:strings"
 import "core:sync"
 
-Remote_Agent :: enum u8 {
-	Claude,
-	Codex,
+// Those Diri runs by itself on this computer, so the catalog doesn't have them, and Amp's own command.
+@(private = "file")
+HOST_AGENTS := [?]Acp_Agent_Manifest{
+	{id = "claude", name = "Claude Code", bins = {"claude"}, logo = .Claude, install = "curl -fsSL https://claude.ai/install.sh | bash", win = "irm https://claude.ai/install.ps1 | iex"},
+	{id = "codex", name = "Codex", bins = {"codex"}, logo = .Codex, install = "curl -fsSL https://chatgpt.com/codex/install.sh | sh", win = "irm https://chatgpt.com/codex/install.ps1 | iex"},
+	{id = "agy", name = "Antigravity", bins = {"agy"}, logo = .Gemini, install = "curl -fsSL https://antigravity.google/cli/install.sh | bash", win = "irm https://antigravity.google/cli/install.ps1 | iex"},
+	{id = "amp", name = "Amp", bins = {"amp"}, logo = .Amp, install = "curl -fsSL https://ampcode.com/install.sh | bash", win = "irm https://ampcode.com/install.ps1 | iex", login = {"amp", "login"}},
 }
 
-Remote_Agent_Installer :: struct {
-	name:    string, // the product's
-	cli:     string, // as the helper reports it
-	win_url: string, // PowerShell
-	win_exe: string, // where it ends up, under the user folder
-	url:     string, // Linux and macOS
-	shell:   string, // that runs it
+Host_Agent_Set :: bit_set[0 ..< 64; u64]
+
+// By place in the list: that is how the sets above mean them.
+host_agent_at :: proc(i: int) -> ^Acp_Agent_Manifest {
+	if i < 0 do return nil
+	if i < len(HOST_AGENTS) do return &HOST_AGENTS[i]
+	k := i - len(HOST_AGENTS)
+	return k < len(ACP_AGENTS) && ACP_AGENTS[k].host != "-" ? &ACP_AGENTS[k] : nil
 }
 
-@(rodata)
-REMOTE_INSTALLERS := [Remote_Agent]Remote_Agent_Installer{
-	.Claude = {"Claude Code", "claude", "https://claude.ai/install.ps1", `.local\bin\claude.exe`, "https://claude.ai/install.sh", "bash"},
-	.Codex  = {"Codex", "codex", "https://chatgpt.com/codex/install.ps1", `AppData\Local\Programs\OpenAI\Codex\bin\codex.exe`, "https://chatgpt.com/codex/install.sh", "sh"},
+host_agent_count :: proc() -> int {
+	return len(HOST_AGENTS) + len(ACP_AGENTS)
 }
+
+host_agent_index :: proc(id: string) -> int {
+	for i in 0 ..< host_agent_count() do if m := host_agent_at(i); m != nil && m.id == id do return i
+	return -1
+}
+
+host_agent_cli :: proc(m: ^Acp_Agent_Manifest) -> string {
+	return len(m.host) > 0 ? m.host : m.bins[0]
+}
+
+// How a terminal knows it, for its icon and its account.
+host_agent_kind :: proc(m: ^Acp_Agent_Manifest) -> Tui_Agent_Kind {
+	for k in Tui_Agent_Kind do if string(term_manifest_binary(k)) == host_agent_cli(m) do return k
+	return .Generic
+}
+
+// Diri sends the host this computer's sign-in, or the account chosen for it.
+host_agent_synced :: proc(m: ^Acp_Agent_Manifest) -> bool {
+	#partial switch host_agent_kind(m) {
+	case .Claude, .Codex, .Antigravity, .Grok: return true
+	}
+	return false
+}
+
+// ── What a host has, and what can be put there ───────────────────────────────
+
+Host_Tool :: enum u8 {Npm, Uv, Brew}
+
+Host_Agents_Seen :: struct {
+	have:    Host_Agent_Set,
+	tools:   bit_set[Host_Tool; u8],
+	windows: bool,
+}
+
+// Prints where each of $1 is, with the login shell's PATH, as an agent started there gets it, then "ok".
+REMOTE_AGENTS_SCRIPT :: HOST_PATH + `for b in $1; do command -v "$b"; done; echo ok`
+@(private = "file")
+HOST_PATH :: `p=$("${SHELL:-/bin/sh}" -lc "command env" 2>/dev/null | sed -n "s/^PATH=//p" | tail -1); PATH="$p:$HOME/.local/bin:$PATH"; export PATH; `
+
+@(private = "file")
+TOOL_CLI := [Host_Tool]string{.Npm = "npm", .Uv = "uv", .Brew = "brew"}
+
+host_agents_command :: proc(windows: bool) -> string {
+	names := make([dynamic]string, 0, 64, context.temp_allocator)
+	for n in TOOL_CLI do append(&names, n)
+	for i in 0 ..< host_agent_count() do if m := host_agent_at(i); m != nil do append(&names, host_agent_cli(m))
+	if windows do return remote_windows_command(remote_windows_agents_script(names[:]))
+	return fmt.tprintf(`exec /bin/sh -c '%s' sh '%s'`, REMOTE_AGENTS_SCRIPT, strings.join(names[:], " ", context.temp_allocator))
+}
+
+host_agents_parse :: proc(out: string, windows: bool) -> (seen: Host_Agents_Seen, ok: bool) {
+	seen.windows = windows
+	rest := out
+	for raw in strings.split_lines_iterator(&rest) {
+		line := strings.trim_space(raw)
+		if line == "ok" {
+			ok = true
+			break
+		}
+		base := line[strings.last_index_byte(line, '/') + 1:]
+		for n, t in TOOL_CLI do if strings.equal_fold(n, base) do seen.tools += {t}
+		for i in 0 ..< host_agent_count() do if m := host_agent_at(i); m != nil && strings.equal_fold(host_agent_cli(m), base) do seen.have += {i}
+	}
+	return
+}
+
+// Background thread.
+remote_host_agents :: proc(host: string, windows: bool) -> (seen: Host_Agents_Seen, err: string) {
+	if !remote_valid_target(host) do return {}, "invalid host name"
+	errs: string
+	out, _, ran := phone_run(remote_ssh_argv(host, host_agents_command(windows)), "", 1 << 18, 40_000, nil, &errs)
+	ok: bool
+	seen, ok = host_agents_parse(out, windows)
+	if !ok do err = ran ? remote_install_result("", errs, true) : "it took too long"
+	return
+}
+
+Host_Route :: enum u8 {None, Script, Npm, Uv, Brew}
+
+// What kind of command it is. `arg`: the script's address, or the package.
+host_route :: proc(command: string) -> (r: Host_Route, arg: string) {
+	w := strings.fields(command, context.temp_allocator)
+	url :: proc(s: string) -> bool {
+		if !strings.has_prefix(s, "https://") do return false
+		for c in transmute([]u8)s do if strings.index_byte("'\"`$;&|<>()\\", c) >= 0 || c <= ' ' do return false
+		return true
+	}
+	switch {
+	case len(w) == 5 && w[0] == "curl" && w[1] == "-fsSL" && w[3] == "|" && (w[4] == "sh" || w[4] == "bash") && url(w[2]): return .Script, w[2]
+	case len(w) == 4 && w[0] == "irm" && w[2] == "|" && w[3] == "iex" && url(w[1]): return .Script, w[1]
+	case len(w) == 4 && w[0] == "npm" && w[1] == "install" && w[2] == "-g": return .Npm, w[3]
+	case len(w) == 4 && w[0] == "uv" && w[1] == "tool" && w[2] == "install": return .Uv, w[3]
+	case len(w) == 3 && w[0] == "brew" && w[1] == "install": return .Brew, w[2]
+	}
+	return .None, ""
+}
+
+// Why it can't be installed there from here; .None = it can.
+host_agent_no :: proc(m: ^Acp_Agent_Manifest, s: Host_Agents_Seen) -> Host_No {
+	if s.windows && m.win_no != .None do return m.win_no
+	r, _ := host_route(s.windows ? m.win : m.install)
+	switch r {
+	case .None:   return .Route
+	case .Script: return .None
+	case .Npm:    return .Npm in s.tools ? .None : .Npm
+	case .Uv:     return .Uv in s.tools ? .None : .Uv
+	case .Brew:   return .Brew in s.tools ? .None : .Brew
+	}
+	return .Route
+}
+
+// ── Installing ───────────────────────────────────────────────────────────────
 
 REMOTE_INSTALL_MS :: 15 * 60_000 // a few hundred MB on a slow line
 
+Remote_Install_State :: enum u8 {Waiting, Running, Failed}
+
 Remote_Install :: struct {
-	host:   string, // heap
-	agent:  Remote_Agent,
-	failed: bool,
-	err:    string, // heap
+	host:    string, // heap
+	agent:   int,
+	windows: bool,
+	state:   Remote_Install_State,
+	err:     string, // heap
 }
 
-g_rinstalls: [dynamic]Remote_Install // main thread; running, or failed and not tried again
+g_rinstalls: [dynamic]Remote_Install // main thread; a failed one until it is tried again
 
-// The helper has looked, and this agent isn't there.
-remote_agent_missing :: proc(s: Remote_Stats, a: Remote_Agent) -> bool {
-	if !s.have || !s.h.agents_ready do return false
-	rest := s.h.agents
-	for line in strings.split_lines_iterator(&rest) {
-		name, _, _ := strings.partition(strings.trim_space(line), " ")
-		if name == REMOTE_INSTALLERS[a].cli do return false
-	}
-	return true
-}
-
-remote_install_find :: proc(host: string, a: Remote_Agent) -> ^Remote_Install {
-	for &j in g_rinstalls do if j.agent == a && j.host == host do return &j
+remote_install_find :: proc(host: string, agent: int) -> ^Remote_Install {
+	for &j in g_rinstalls do if j.agent == agent && j.host == host do return &j
 	return nil
 }
 
 // What the host's row says about it: the one under way, or else the one that failed.
-remote_install_note :: proc(loc: Locale, host: string, s: Remote_Stats) -> (text: string, failed: bool) {
+remote_install_note :: proc(loc: Locale, host: string) -> (text: string, failed: bool) {
 	for &j in g_rinstalls {
 		if j.host != host do continue
-		if !j.failed do return fmt.tprintf(rstr(loc, .Installing), REMOTE_INSTALLERS[j.agent].name), false
-		if s.have && s.h.agents_ready && !remote_agent_missing(s, j.agent) do continue // there by now
-		text, failed = remote_install_failure(loc, &j), true
+		if j.state == .Running do return fmt.tprintf(rstr(loc, .Installing), host_agent_at(j.agent).name), false
+		if j.state == .Failed do text, failed = remote_install_failure(loc, &j), true
 	}
 	return
 }
 
 remote_install_failure :: proc(loc: Locale, j: ^Remote_Install) -> string {
-	return fmt.tprintf(rstr(loc, .Install_Failed), REMOTE_INSTALLERS[j.agent].name, j.err)
+	return fmt.tprintf(rstr(loc, .Install_Failed), host_agent_at(j.agent).name, j.err)
 }
 
 @(private = "file")
-forget :: proc(host: string, a: Remote_Agent) {
+forget :: proc(host: string, agent: int) {
 	for j, i in g_rinstalls {
-		if j.agent != a || j.host != host do continue
+		if j.agent != agent || j.host != host do continue
 		delete(j.host, runtime.heap_allocator())
 		delete(j.err, runtime.heap_allocator())
 		ordered_remove(&g_rinstalls, i)
@@ -82,24 +192,38 @@ forget :: proc(host: string, a: Remote_Agent) {
 	}
 }
 
+remote_install_forget_failed :: proc(host: string) {
+	for i := len(g_rinstalls) - 1; i >= 0; i -= 1 do if g_rinstalls[i].host == host && g_rinstalls[i].state == .Failed do forget(host, g_rinstalls[i].agent)
+}
+
 @(private = "file")
 Job :: struct {
 	host:    string,
-	agent:   Remote_Agent,
+	agent:   int,
 	windows: bool,
 	err:     string, // "" = installed
 }
 
-remote_install_start :: proc(host: string, a: Remote_Agent) {
-	cn := remote_host_conn(host)
-	if cn == nil || remote_conn_state(cn) != .Online do return
-	if j := remote_install_find(host, a); j != nil && !j.failed do return
-	forget(host, a)
+remote_install_start :: proc(host: string, agent: int, windows: bool) {
+	if host_agent_at(agent) == nil do return
+	if j := remote_install_find(host, agent); j != nil && j.state != .Failed do return
+	forget(host, agent)
 	if g_rinstalls.allocator.procedure == nil do g_rinstalls.allocator = runtime.heap_allocator()
-	append(&g_rinstalls, Remote_Install{host = strings.clone(host, runtime.heap_allocator()), agent = a})
-	j := new(Job, runtime.heap_allocator())
-	j^ = {strings.clone(host, runtime.heap_allocator()), a, remote_conn_is_windows(cn), ""}
-	diri_os_dispatch_async_bg(install_work, install_done, j)
+	append(&g_rinstalls, Remote_Install{host = strings.clone(host, runtime.heap_allocator()), agent = agent, windows = windows})
+	next(host)
+}
+
+@(private = "file")
+next :: proc(host: string) {
+	for j in g_rinstalls do if j.host == host && j.state == .Running do return
+	for &r in g_rinstalls {
+		if r.host != host || r.state != .Waiting do continue
+		r.state = .Running
+		j := new(Job, runtime.heap_allocator())
+		j^ = {strings.clone(host, runtime.heap_allocator()), r.agent, r.windows, ""}
+		diri_os_dispatch_async_bg(install_work, install_done, j)
+		return
+	}
 }
 
 @(private = "file")
@@ -121,16 +245,22 @@ install_done :: proc "c" (p: rawptr) {
 		delete(j.err)
 		free(j)
 	}
-	if len(j.err) > 0 {
-		if r := remote_install_find(j.host, j.agent); r != nil {
-			r.failed = true
-			r.err = strings.clone(j.err)
-		}
-	} else {
-		forget(j.host, j.agent)
-		remote_look_again(remote_host_conn(j.host))
-	}
+	remote_install_ended(j.host, j.agent, j.err)
+	next(j.host)
 	diri_os_request_render()
+}
+
+remote_install_ended :: proc(host: string, agent: int, err: string) {
+	if len(err) > 0 {
+		if r := remote_install_find(host, agent); r != nil {
+			r.state = .Failed
+			r.err = strings.clone(err, runtime.heap_allocator())
+		}
+		return
+	}
+	forget(host, agent)
+	remote_pick_installed(host, agent) // remote_pick.odin
+	remote_look_again(remote_host_conn(host))
 }
 
 // The helper looks for agents once per connection unless it is asked again.
@@ -145,17 +275,18 @@ remote_look_again :: proc(cn: ^Remote_Conn) {
 }
 
 // Background thread. "" = it is installed; else why not, in the installer's own words where it has any.
-remote_install_run :: proc(host: string, a: Remote_Agent, windows: bool) -> string {
+remote_install_run :: proc(host: string, agent: int, windows: bool) -> string {
 	if !remote_valid_target(host) do return "invalid host name"
 	errs: string
-	out, _, ran := phone_run(remote_ssh_argv(host, remote_install_command(a, windows)), "", 1 << 20, REMOTE_INSTALL_MS, nil, &errs)
+	out, _, ran := phone_run(remote_ssh_argv(host, remote_install_command(host_agent_at(agent), windows)), "", 1 << 20, REMOTE_INSTALL_MS, nil, &errs)
 	return remote_install_result(out, errs, ran)
 }
 
-remote_install_command :: proc(a: Remote_Agent, windows: bool) -> string {
-	it := REMOTE_INSTALLERS[a]
-	if windows do return remote_windows_command(remote_windows_agent_install_script(it.win_url, it.win_exe))
-	return fmt.tprintf(`exec /bin/sh -c 'f=$(mktemp) || exit 1; curl -fsSL %s -o "$f" && CODEX_NON_INTERACTIVE=1 %s "$f" </dev/null >&2 && echo DIRI-DONE; r=$?; rm -f "$f"; exit $r'`, it.url, it.shell)
+remote_install_command :: proc(m: ^Acp_Agent_Manifest, windows: bool) -> string {
+	if windows do return remote_windows_command(remote_windows_agent_install_script(m.win, host_agent_cli(m)))
+	route, arg := host_route(m.install)
+	if route == .Script do return fmt.tprintf(`exec /bin/sh -c '%sf=$(mktemp) || exit 1; curl -fsSL %s -o "$f" && CODEX_NON_INTERACTIVE=1 CONFIGURE=false %s "$f" </dev/null >&2 && echo DIRI-DONE; r=$?; rm -f "$f"; exit $r'`, HOST_PATH, arg, strings.has_suffix(m.install, "| sh") ? "sh" : "bash")
+	return fmt.tprintf(`exec /bin/sh -c '%s%s </dev/null >&2 && echo DIRI-DONE'`, HOST_PATH, m.install)
 }
 
 remote_install_result :: proc(out, errs: string, ran: bool) -> string {

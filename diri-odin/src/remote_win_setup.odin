@@ -296,6 +296,7 @@ Remote_Setup_Ask :: enum u8 {
 	Host_Key, // the host's
 	Trust,
 	Settings,
+	Agents,   // what is on the host (remote_install.odin)
 }
 
 Remote_Setup_Answer :: struct {
@@ -305,12 +306,15 @@ Remote_Setup_Answer :: struct {
 	text:  string, // a key, a known_hosts line, or why not
 	ok:    bool,
 	facts: Remote_Wake_Facts,
+	windows: bool,
+	seen:  Host_Agents_Seen,
 }
 
 // The answer goes to remote_setup_answered. All strings are the heap's.
 remote_setup_ask :: proc(what: Remote_Setup_Ask, host: string, text := "", set: Maybe(Remote_Wake_Setting) = nil) {
 	j := new(Remote_Setup_Answer, runtime.heap_allocator())
 	j^ = {host = strings.clone(host, runtime.heap_allocator()), what = what, set = set, text = strings.clone(text, runtime.heap_allocator())}
+	if cn := remote_host_conn(host); cn != nil do j.windows = remote_conn_is_windows(cn)
 	diri_os_dispatch_async_bg(ask_work, ask_done, j)
 }
 
@@ -326,10 +330,16 @@ ask_work :: proc "c" (p: rawptr) {
 	case .Host_Key: said = remote_host_key_line(j.host)
 	case .Trust:    j.ok = remote_trust_line(j.host, j.text)
 	case .Settings: j.facts, said = remote_wake_settings(j.host, j.set)
+	case .Agents:   j.seen, said = remote_host_agents(j.host, j.windows)
 	}
 	delete(j.text)
 	j.text = strings.clone(said)
-	if j.what != .Trust do j.ok = j.what == .Settings ? j.facts.have : len(said) > 0
+	switch j.what {
+	case .Trust:
+	case .Settings: j.ok = j.facts.have
+	case .Agents:   j.ok = len(said) == 0
+	case .Key, .Make_Key, .Host_Key: j.ok = len(said) > 0
+	}
 	free_all(context.temp_allocator)
 }
 

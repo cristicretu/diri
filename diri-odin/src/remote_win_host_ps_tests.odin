@@ -97,6 +97,20 @@ test_win_host_scripts_answer_the_phone :: proc(t: ^testing.T) {
 	}
 }
 
+// An agent's own command: found afterwards, failing with its own words, ending the shell it runs in.
+@(test)
+test_win_host_agent_install_script :: proc(t: ^testing.T) {
+	tmp, _ := strings.replace_all(os.get_env("TEMP", context.temp_allocator), "/", "\\", context.temp_allocator)
+	home := fmt.tprintf("%s\\diri agent %d", tmp, posix.getpid())
+	_ = os.make_directory_all(home)
+	defer os.remove_all(home)
+	run :: proc(t: ^testing.T, home, command, cli: string) -> string {return run_there(t, home, remote_windows_agent_install_script(command, cli))}
+	testing.expect_value(t, run(t, home, "Write-Host hello; exit 0", "cmd"), "DIRI-DONE")
+	testing.expect_value(t, run(t, home, "Write-Host hello; exit 0", "no-such-agent"), "DIRI-ERR hello")
+	testing.expect_value(t, run(t, home, "Write-Host 'one'; Write-Host 'error: disk is full'; Write-Host 'bye'; exit 1", "no-such-agent"), "DIRI-ERR error: disk is full")
+	testing.expect_value(t, run(t, home, "throw 'no such file'", "no-such-agent"), "DIRI-ERR no such file")
+}
+
 // The lines for an administrator at the PC are only read here, never run: they change the machine.
 @(test)
 test_win_setup_scripts_in_powershell :: proc(t: ^testing.T) {

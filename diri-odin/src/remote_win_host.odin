@@ -13,6 +13,7 @@ import "core:encoding/base64"
 import "core:fmt"
 import "core:strings"
 import "core:unicode/utf16"
+import rp "../rproto"
 
 REMOTE_WIN_SHELL_MSG :: "This PC opens PowerShell for SSH connections, which Diri can't work through. Set its SSH default shell back to Command Prompt, then connect again."
 
@@ -47,14 +48,16 @@ remote_windows_command :: proc(script: string) -> string {
 @(private = "file")
 WIN_HEAD :: `$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
 $h=$env:USERPROFILE;if(!$h){$h=[Environment]::GetFolderPath('UserProfile')}
-$d="$h\.diri-odin-host\bin"
+`
+@(private = "file")
+WIN_FILES :: WIN_HEAD + `$d="$h\.diri-odin-host\bin"
 function sum($p){$i=[IO.File]::OpenRead($p);try{[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($i)).Replace('-','').ToLower()}finally{$i.Close()}}
 function b($s){[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($s))}
 `
 
 // Prints "DIRI-WIN <arch> <ready 0|1> <default shell, base64> <helper's path, base64>".
 remote_windows_probe_script :: proc(build, sha: string) -> string {
-	return strings.concatenate({WIN_HEAD, `$f="$d\diri-odin-host-`, build, `.exe"
+	return strings.concatenate({WIN_FILES, `$f="$d\diri-odin-host-`, build, `.exe"
 $a=$env:PROCESSOR_ARCHITEW6432;if(!$a){$a=$env:PROCESSOR_ARCHITECTURE}
 $r=0;if([IO.File]::Exists($f) -and (sum $f) -eq '`, sha, `'){$r=1}
 $s='cmd.exe';try{$v=(Get-ItemProperty 'HKLM:\SOFTWARE\OpenSSH').DefaultShell;if($v){$s=$v}}catch{}
@@ -65,7 +68,7 @@ $s='cmd.exe';try{$v=(Get-ItemProperty 'HKLM:\SOFTWARE\OpenSSH').DefaultShell;if(
 // Reads exactly `size` bytes from stdin, checks them and puts them in place. Stdin is opened as a file:
 // [Console]::OpenStandardInput() stops for good after some 64 KB from Windows' SSH server.
 remote_windows_install_script :: proc(a: Remote_Artifact, size: int, nonce: string) -> string {
-	return strings.concatenate({WIN_HEAD, fmt.tprintf(`$t="$d\.tmp-%s";$f="$d\diri-odin-host-%s.exe";$n=%d
+	return strings.concatenate({WIN_FILES, fmt.tprintf(`$t="$d\.tmp-%s";$f="$d\diri-odin-host-%s.exe";$n=%d
 [void][IO.Directory]::CreateDirectory($d)
 $p=[Console].Assembly.GetType('Microsoft.Win32.Win32Native').GetMethod('GetStdHandle',[Reflection.BindingFlags]'NonPublic,Static').Invoke($null,@(-10))
 $i=New-Object IO.FileStream((New-Object Microsoft.Win32.SafeHandles.SafeFileHandle($p,$false)),'Read',1,$false);$o=[IO.File]::Create($t);$b=New-Object byte[] 65536
@@ -122,15 +125,26 @@ remote_windows_artifact :: proc(arts: []Remote_Artifact) -> ^Remote_Artifact {
 WIN_SAY :: `$w=[Console]::OpenStandardOutput();function say($s){$x=[Text.Encoding]::UTF8.GetBytes([string]$s+[char]10);$w.Write($x,0,$x.Length)}
 `
 
-// Runs `url`, an agent's own installer, for this user only. "DIRI-DONE" once `exe` is there (under the
-// user folder), "DIRI-ERR <why>" when it isn't. Both come from a table in remote_install.odin.
-remote_windows_agent_install_script :: proc(url, exe: string) -> string {
-	return strings.concatenate({WIN_HEAD, WIN_SAY, `[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072
-$env:CODEX_NON_INTERACTIVE='1'
-try{&([scriptblock]::Create((Invoke-RestMethod -UseBasicParsing '`, url, `')))|Out-Null
-if(![IO.File]::Exists("$h\`, exe, `")){throw 'The installer finished without installing it.'}
-say 'DIRI-DONE'}catch{say ('DIRI-ERR '+(''+$_.Exception.Message -replace '\s+',' '));exit 1}
+// The command an agent's maker gives for Windows, in a PowerShell of its own: some of them end the
+// shell they run in. "DIRI-DONE" once `cli` can be found, else "DIRI-ERR <why>": what stopped it, or
+// what it said last. `command` and `cli` come from the table (remote_install.odin).
+remote_windows_agent_install_script :: proc(command, cli: string) -> string {
+	// No double quotes: PowerShell 5 doesn't pass them on.
+	inner := strings.concatenate({`$ProgressPreference='SilentlyContinue';[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072;$env:CODEX_NON_INTERACTIVE='1';$env:CONFIGURE='false';try{`, strings.has_prefix(command, "npm ") ? strings.concatenate({"npm.cmd", command[len("npm"):]}, context.temp_allocator) : command, `}catch{'DIRI-WHY '+$_.Exception.Message;exit 1}`}, context.temp_allocator)
+	quoted, _ := strings.replace_all(inner, "'", "''", context.temp_allocator)
+	return strings.concatenate({WIN_HEAD, WIN_SAY, win_agent_path(), "Set-Location $env:TEMP\n$ErrorActionPreference='Continue'\n$q=@(powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -InputFormat None -OutputFormat Text -Command '", quoted, `' 2>&1|ForEach-Object{([string]$_ -replace '\x1b\[[0-9;?]*[A-Za-z]','').Trim()}|Where-Object{$_})
+if(Get-Command '`, cli, `' -CommandType Application -ErrorAction SilentlyContinue){say 'DIRI-DONE';exit 0}
+$l=@($q|Where-Object{$_ -like 'DIRI-WHY *'}|ForEach-Object{$_.Substring(9)})+@($q|Where-Object{$_ -match '^(npm )?err(or|!)|failed|denied|cannot|not supported'})+@($q|Select-Object -Last 1)+'The installer finished without installing it.'
+say ('DIRI-ERR '+($l[0] -replace '\s+',' '));exit 1
 `}, context.temp_allocator)
+}
+
+// Puts the folders agents install themselves into on $env:PATH.
+@(private = "file")
+win_agent_path :: proc() -> string {
+	dirs := rp.WIN_AGENT_DIRS
+	list := strings.join(dirs[:], "','", context.temp_allocator)
+	return strings.concatenate({"foreach($x in '", list, "'){$env:PATH+=\";$h\\$($x.Replace('/','\\'))\"}\n"}, context.temp_allocator)
 }
 
 // Where each of `names` is, one path per line without its ".exe", then "ok".
@@ -138,7 +152,8 @@ remote_windows_agents_script :: proc(names: []string) -> string {
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, WIN_HEAD)
 	strings.write_string(&sb, WIN_SAY)
-	strings.write_string(&sb, "$env:PATH+=\";$h\\.local\\bin;$h\\AppData\\Roaming\\npm\"\nforeach($b in ")
+	strings.write_string(&sb, win_agent_path())
+	strings.write_string(&sb, "foreach($b in ")
 	for n, i in names {
 		if i > 0 do strings.write_byte(&sb, ',')
 		fmt.sbprintf(&sb, "'%s'", n)

@@ -31,8 +31,7 @@ Remote_Setup_Str :: enum u8 {
 	Key_How,
 	Ready,
 	Agents,
-	Install,        // %s = Claude Code or Codex
-	Installing,
+	Installing,     // %s = an agent
 	Install_Failed, // %s: %s = why
 	Wake,
 	Wake_Missed,
@@ -96,6 +95,19 @@ Remote_Setup_Str :: enum u8 {
 	Look_Again,
 	Adapter_Cable,
 	Guide,
+	// the agents to install (remote_pick.odin)
+	Pick_Menu,
+	Pick_Title,     // %s = host
+	Pick_Do,
+	Pick_Running,
+	Pick_Waiting,
+	Installed,
+	Sign_In,
+	Look_Failed,    // %s = why
+	No_Admin,
+	No_Wsl,
+	No_Tool,        // %s = Node.js
+	No_Route,
 }
 
 @(rodata)
@@ -113,7 +125,6 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Key_How     = "Add this computer's public key to .ssh/authorized_keys in your user folder there.",
 		.Ready       = "Ready for sessions",
 		.Agents      = "Has agents",
-		.Install     = "Install %s",
 		.Installing  = "Installing %s…",
 		.Install_Failed = "Couldn't install %s: %s",
 		.Wake        = "Wake",
@@ -139,7 +150,7 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Sleep       = "Sleep",
 		.Sleep_How   = "Set it to Never when plugged in. Sessions pause while the computer sleeps.",
 		.Router      = "Router",
-		.Router_How  = "Forward UDP port %d to the computer.",
+		.Router_How  = "Forward UDP port %d to port 9 at your network's broadcast address. The guide shows how.",
 		.Test        = "Test",
 		.Test_How    = "Shut the computer down, then press Wake in Hosts.",
 		.Copy        = "Copy",
@@ -177,6 +188,18 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Look_Again  = "Check again",
 		.Adapter_Cable = "Use a cable.",
 		.Guide       = "Open the guide",
+		.Pick_Menu   = "Install agents…",
+		.Pick_Title  = "Install agents on %s",
+		.Pick_Do     = "Install",
+		.Pick_Running = "Installing…",
+		.Pick_Waiting = "Waiting…",
+		.Installed   = "Installed",
+		.Sign_In     = "Sign in…",
+		.Look_Failed = "Couldn't look at what is there: %s",
+		.No_Admin    = "Its installer needs an administrator",
+		.No_Wsl      = "Runs on Windows only in WSL",
+		.No_Tool     = "Needs %s on that computer",
+		.No_Route    = "No installer for that system",
 	},
 	.ES = {
 		.Menu        = "Configurar…",
@@ -191,7 +214,6 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Key_How     = "Añade la clave pública de este equipo a .ssh/authorized_keys en tu carpeta de usuario allí.",
 		.Ready       = "Listo para sesiones",
 		.Agents      = "Tiene agentes",
-		.Install     = "Instalar %s",
 		.Installing  = "Instalando %s…",
 		.Install_Failed = "No se ha podido instalar %s: %s",
 		.Wake        = "Encender",
@@ -217,7 +239,7 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Sleep       = "Suspensión",
 		.Sleep_How   = "Ponla en Nunca con el equipo enchufado. Las sesiones se pausan mientras está suspendido.",
 		.Router      = "Router",
-		.Router_How  = "Redirige el puerto UDP %d al equipo.",
+		.Router_How  = "Redirige el puerto UDP %d al puerto 9 de la dirección de difusión de tu red. La guía explica cómo.",
 		.Test        = "Prueba",
 		.Test_How    = "Apaga el equipo y pulsa Encender en Hosts.",
 		.Copy        = "Copiar",
@@ -255,6 +277,18 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Look_Again  = "Comprobar de nuevo",
 		.Adapter_Cable = "Usa un cable.",
 		.Guide       = "Abrir la guía",
+		.Pick_Menu   = "Instalar agentes…",
+		.Pick_Title  = "Instalar agentes en %s",
+		.Pick_Do     = "Instalar",
+		.Pick_Running = "Instalando…",
+		.Pick_Waiting = "En espera…",
+		.Installed   = "Instalado",
+		.Sign_In     = "Iniciar sesión…",
+		.Look_Failed = "No se ha podido ver qué hay: %s",
+		.No_Admin    = "Su instalador necesita un administrador",
+		.No_Wsl      = "En Windows solo funciona en WSL",
+		.No_Tool     = "Necesita %s en ese equipo",
+		.No_Route    = "No hay instalador para ese sistema",
 	},
 	.ZH = {
 		.Menu        = "设置…",
@@ -269,7 +303,6 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Key_How     = "将这台电脑的公钥添加到对方用户文件夹的 .ssh/authorized_keys。",
 		.Ready       = "可以运行会话",
 		.Agents      = "已有智能体",
-		.Install     = "安装 %s",
 		.Installing  = "正在安装 %s…",
 		.Install_Failed = "无法安装 %s：%s",
 		.Wake        = "唤醒",
@@ -295,7 +328,7 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Sleep       = "睡眠",
 		.Sleep_How   = "接通电源时设为“从不”。电脑睡眠时会话会暂停。",
 		.Router      = "路由器",
-		.Router_How  = "将 UDP 端口 %d 转发到这台电脑。",
+		.Router_How  = "将 UDP 端口 %d 转发到你的网络广播地址的端口 9。指南中有说明。",
 		.Test        = "测试",
 		.Test_How    = "将电脑关机，然后在“主机”中点按“唤醒”。",
 		.Copy        = "复制",
@@ -333,6 +366,18 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Look_Again  = "重新检查",
 		.Adapter_Cable = "使用网线。",
 		.Guide       = "打开指南",
+		.Pick_Menu   = "安装智能体…",
+		.Pick_Title  = "在 %s 上安装智能体",
+		.Pick_Do     = "安装",
+		.Pick_Running = "正在安装…",
+		.Pick_Waiting = "等待中…",
+		.Installed   = "已安装",
+		.Sign_In     = "登录…",
+		.Look_Failed = "无法查看已有内容：%s",
+		.No_Admin    = "安装程序需要管理员权限",
+		.No_Wsl      = "在 Windows 上只能在 WSL 中运行",
+		.No_Tool     = "那台电脑需要 %s",
+		.No_Route    = "没有适用于该系统的安装程序",
 	},
 }
 
@@ -544,7 +589,16 @@ Remote_Setup_Page :: struct {
 	look_r:   Rect,
 	guide_r:  Rect,
 	add_r:    Rect, // Connect a host…
-	agent_r:  [Remote_Agent]Rect, // Install …
+	picks_r:  Rect, // Install agents…
+	// the pick list (remote_pick.odin)
+	pick:        bool,
+	pick_direct: bool, // opened from the list of hosts
+	seen_is:     Remote_Setup_Know,
+	seen:        Host_Agents_Seen,
+	ticked:      Host_Agent_Set,
+	pick_r:      [64]Rect,
+	login_r:     [64]Rect,
+	pick_do_r:   Rect,
 }
 
 g_rsetup: Remote_Setup_Page
@@ -559,6 +613,7 @@ remote_setup_title :: proc(loc: Locale) -> string {
 	if g_rsetup.host_len == 0 do return rstr(loc, .New_Title)
 	name := remote_setup_host()
 	if privacy_mode_active() do name = fmt.tprintf("Host %d", remote_host_index(name) + 1)
+	if g_rsetup.pick do return remote_pick_title(loc, name)
 	return fmt.tprintf(rstr(loc, .Title), name)
 }
 
@@ -597,6 +652,10 @@ remote_setup_open_new :: proc(app: ^App_State) {
 }
 
 remote_setup_close :: proc(app: ^App_State) {
+	if g_rsetup.pick {
+		remote_pick_close(app)
+		return
+	}
 	g_rsetup.open = false
 	app.settings_scroll.offset = 0
 }
@@ -660,6 +719,9 @@ remote_setup_answered :: proc(a: ^Remote_Setup_Answer) {
 		u.hkey_is = .No // used
 		u.hkey_bad = !a.ok
 		if cn := remote_host_conn(a.host); cn != nil && a.ok do remote_conn_kick(cn)
+	case .Agents:
+		u.seen, u.seen_is = a.seen, a.ok ? .Yes : .No
+		u.set_errn = copy(u.set_err[:], a.text)
 	case .Settings:
 		set, changed := a.set.?
 		if changed do u.setting = nil
@@ -798,7 +860,8 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 		remote_setup_close(app)
 		return
 	}
-	u.field_r, u.find_r, u.save_r, u.copy_r, u.again_r, u.agent_r = {}, {}, {}, {}, {}, {}
+	u.field_r, u.find_r, u.save_r, u.copy_r, u.again_r, u.picks_r = {}, {}, {}, {}, {}, {}
+	u.pick_r, u.login_r, u.pick_do_r = {}, {}, {}
 	u.make_r, u.trust_r, u.set_r, u.look_r, u.guide_r, u.add_r = {}, {}, {}, {}, {}, {}
 	if u.copied_t > 0 {
 		u.copied_t = max(0, u.copied_t - dt)
@@ -821,6 +884,8 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 
 	sa := &app.settings_scroll
 	vp := settings_general_vp(pane)
+	foot := u.pick && online && remote_pick_wanted() != {}
+	if foot do vp.h -= REMOTE_PICK_FOOT
 	px := pane.x + 28
 	pw := max(260.0, pane.w - 56)
 	live := is_top && rect_contains(vp, mx, my)
@@ -834,6 +899,15 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 		return y + 26
 	}
 
+	if u.pick {
+		if online do want(&u.seen_is, .Agents)
+		y = online || u.seen_is == .Yes ? remote_pick_draw(dl, app, px, y, pw, th, live, mx, my) : y + draw_text_wrapped(dl, remote_host_state_label(app, remote_setup_host(), remote_host_state(remote_setup_host())), px, y, pw, 12.5, 18, th.text_secondary)
+		dl.fade = old_fade
+		dl.clip = old_clip
+		anim |= remote_setup_scroll(dl, app, y, vp, th, mx, my, dt)
+		if foot do remote_pick_foot(dl, loc, pane, px, th, is_top, mx, my)
+		return
+	}
 	if fresh {
 		y = draw_line(dl, px, y, pw, th, loc, live, mx, my) + 14
 		l := rtr(loc, .Connect_Host)
@@ -870,31 +944,14 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 		}
 		draw_text_ellipsized(dl, rstr(loc, title), px + TX, Rect{px + TX, y, pw - TX, 22}, pw - TX, 13.0, done || step == at ? th.text : th.text_muted, .Regular)
 		y += 24
-		if step == .Agents && online { // each one that is missing, also when the host has another
-			bx := px + TX
-			for it, a in REMOTE_INSTALLERS {
-				j := remote_install_find(remote_setup_host(), a)
-				running := j != nil && !j.failed
-				if !running && !remote_agent_missing(stats, a) do continue
-				if j != nil && j.failed {
-					y += draw_text_wrapped(dl, remote_install_failure(loc, j), px + TX, y, pw - TX, 12.5, 18, sbg_failed_color(th)) + 4
-				}
-				bl := fmt.tprintf(rstr(loc, running ? .Installing : .Install), it.name)
-				bw := measure_text(bl, 12.5, .Regular) + 28
-				if bx > px + TX && bx + bw > px + pw {
-					bx = px + TX
-					y += 36
-				}
-				br := Rect{bx, y + 2, bw, 30}
-				if running { // not a button: there is nothing to press until it ends
-					draw_text_ellipsized(dl, bl, bx, br, bw, 12.5, th.text_secondary, .Regular)
-				} else {
-					draw_ff_button(dl, br, bl, .Outline, th, .Compact, live && rect_contains(br, mx, my), false, false)
-					u.agent_r[a] = br
-				}
-				bx += bw + 8
+		if step == .Agents && online {
+			if note, failed := remote_install_note(loc, remote_setup_host()); len(note) > 0 {
+				y += draw_text_wrapped(dl, note, px + TX, y, pw - TX, 12.5, 18, failed ? sbg_failed_color(th) : th.text_secondary) + 4
 			}
-			if bx > px + TX do y += 40
+			l := rstr(loc, .Pick_Menu)
+			u.picks_r = Rect{px + TX, y + 2, measure_text(l, 12.5, .Regular) + 28, 30}
+			draw_ff_button(dl, u.picks_r, l, .Outline, th, .Compact, live && rect_contains(u.picks_r, mx, my), false, false)
+			y += 40
 			continue
 		}
 		if step != at || !stuck do continue
@@ -1009,6 +1066,13 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 
 	dl.fade = old_fade
 	dl.clip = old_clip
+	anim |= remote_setup_scroll(dl, app, y, vp, th, mx, my, dt)
+	return
+}
+
+@(private = "file")
+remote_setup_scroll :: proc(dl: ^Draw_List, app: ^App_State, y: f32, vp: Rect, th: ^Theme, mx, my, dt: f32) -> (anim: bool) {
+	sa := &app.settings_scroll
 	sa.content_h = y + 16 - vp.y + scroll_shown(sa)
 	if over := max(0, sa.content_h - vp.h); sa.offset > over {
 		sa.offset = over
@@ -1025,13 +1089,10 @@ remote_setup_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		remote_setup_close(app)
 		return true
 	}
+	if u.pick do return remote_pick_click(app, x, y)
 	u.focus = nil
 	for r, f in u.field_r do if rect_contains(r, x, y) {
 		u.focus = f
-		return true
-	}
-	for r, a in u.agent_r do if r.w > 0 && rect_contains(r, x, y) {
-		remote_install_start(remote_setup_host(), a)
 		return true
 	}
 	for r, s in u.set_r do if r.w > 0 && rect_contains(r, x, y) {
@@ -1052,6 +1113,8 @@ remote_setup_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		return true
 	}
 	switch {
+	case rect_contains(u.picks_r, x, y):
+		remote_pick_open(app, remote_host_index(remote_setup_host()), false)
 	case rect_contains(u.find_r, x, y):
 		u.finding = true
 		u.note = nil

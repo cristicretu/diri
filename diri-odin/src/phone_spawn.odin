@@ -76,7 +76,7 @@ phone_agents :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 			append(&bins, string(term_manifest_binary(k)))
 		}
 		// The login shell's PATH, as an agent started there gets it.
-		out, ok := host_script(host, `p=$("${SHELL:-/bin/sh}" -lc "command env" 2>/dev/null | sed -n "s/^PATH=//p" | tail -1); PATH="$p:$HOME/.local/bin:$PATH"; for b in $1; do command -v "$b"; done; echo ok`, strings.to_string(names), remote_windows_agents_script(bins[:]))
+		out, ok := host_script(host, REMOTE_AGENTS_SCRIPT, strings.to_string(names), remote_windows_agents_script(bins[:]))
 		if !ok {
 			phone_error(res, 502, fmt.tprintf("couldn't reach %s", host))
 			return

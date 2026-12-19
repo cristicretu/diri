@@ -205,28 +205,63 @@ test_setup_page_and_wake_button :: proc(t: ^testing.T) {
 	cn.stats = {have = true, rtt_ms = 9, h = rp.Host_Stats{cores = 16, mem_total = 32 << 30, mem_avail = 20 << 30, disk_free = 400 << 30, disk_total = 931 << 30, uptime_s = 7200, agents_ready = true}}
 	g_rsetup.focus = nil
 	settle(&f)
+	testing.expect(t, g_rsetup.picks_r.w > 0)
 	shot(&f, png, "11-install-offer")
-	testing.expect(t, g_rsetup.agent_r[.Claude].w > 0 && g_rsetup.agent_r[.Codex].w > 0)
-	append(&g_rinstalls, Remote_Install{host = "tower", agent = .Claude}) // as remote_install_start leaves it
-	settle(&f)
-	shot(&f, png, "12-installing")
-	testing.expect(t, g_rsetup.agent_r[.Claude].w == 0 && g_rsetup.agent_r[.Codex].w > 0)
 	frame(&f, Event{kind = .Key_Down, key = .Escape})
 	settle(&f)
-	testing.expect(t, g_rset.install_r[0].w == 0)
-	shot(&f, png, "13-row-installing")
-	g_rinstalls[0].failed = true
-	g_rinstalls[0].err = "The remote name could not be resolved: 'claude.ai'"
+	testing.expect(t, g_rset.install_r[0].w > 0)
+	shot(&f, png, "12-row-offer")
+
+	// The list, from the row: what is there, what can be ticked, what can't and why.
+	CLAUDE, CODEX, OPEN, PI, KIRO := host_agent_index("claude"), host_agent_index("codex"), host_agent_index("opencode"), host_agent_index("pi"), host_agent_index("kiro")
+	seen :: proc(have: Host_Agent_Set, text := "") {
+		a := Remote_Setup_Answer{host = "tower", what = .Agents, ok = len(text) == 0, text = text, windows = true, seen = {have = have, tools = {.Npm}, windows = true}}
+		remote_setup_answered(&a)
+	}
+	click(&f, g_rset.install_r[0])
+	testing.expect(t, g_rsetup.open && g_rsetup.pick)
+	g_rsetup.seen_is = .Asking
 	settle(&f)
-	testing.expect(t, g_rset.install_r[0].w > 0) // to try again
-	note, failed := remote_install_note(.EN, "tower", cn.stats)
-	testing.expect(t, failed && strings.contains(note, "Claude Code") && strings.contains(note, "could not be resolved"))
-	shot(&f, png, "14-row-failed")
+	shot(&f, png, "13-pick-looking")
+	seen({}, "the connection closed")
+	settle(&f)
+	testing.expect(t, g_rsetup.look_r.w > 0)
+	shot(&f, png, "14-pick-look-failed")
+	seen({OPEN})
+	settle(&f)
+	testing.expect(t, g_rsetup.pick_r[CLAUDE].w > 0 && g_rsetup.pick_r[OPEN].w == 0 && g_rsetup.pick_r[KIRO].w == 0)
+	testing.expect(t, g_rsetup.login_r[OPEN].w > 0 && g_rsetup.pick_do_r.w == 0)
+	shot(&f, png, "15-pick")
+	for i in ([]int{CLAUDE, CODEX, PI}) do click(&f, g_rsetup.pick_r[i])
+	testing.expect(t, g_rsetup.ticked == {CLAUDE, CODEX, PI} && g_rsetup.pick_do_r.w > 0)
+	click(&f, g_rsetup.pick_r[PI])
+	testing.expect(t, remote_pick_wanted() == {CLAUDE, CODEX})
+	shot(&f, png, "16-pick-ticked")
+	g_rsetup.ticked = {}
+	append(&g_rinstalls, Remote_Install{host = "tower", agent = CLAUDE, windows = true, state = .Running}, Remote_Install{host = "tower", agent = CODEX, windows = true}) // as Install leaves them
+	settle(&f)
+	testing.expect(t, g_rsetup.pick_r[CLAUDE].w == 0 && g_rsetup.pick_r[CODEX].w == 0 && g_rsetup.pick_do_r.w == 0)
+	shot(&f, png, "17-pick-installing")
+	g_rinstalls[0].state, g_rinstalls[0].err = .Failed, "The remote name could not be resolved: 'claude.ai'"
+	ordered_remove(&g_rinstalls, 1)
+	remote_pick_installed("tower", CODEX)
+	settle(&f)
+	testing.expect(t, g_rsetup.pick_r[CLAUDE].w > 0 && g_rsetup.pick_r[CODEX].w == 0) // to try again
+	shot(&f, png, "18-pick-one-failed")
 	clear(&g_rinstalls)
+	remote_pick_installed("tower", CLAUDE)
 	settle(&f)
-	shot(&f, png, "15-row-offer")
+	shot(&f, png, "19-pick-done")
+	frame(&f, Event{kind = .Key_Down, key = .Escape})
+	settle(&f)
+	testing.expect(t, !g_rsetup.open) // back to the list of hosts, where it was opened
 	click(&f, g_rset.more_r[0])
 	click(&f, g_rset.setup_r)
+	click(&f, g_rsetup.picks_r)
+	testing.expect(t, g_rsetup.pick)
+	frame(&f, Event{kind = .Key_Down, key = .Escape})
+	settle(&f)
+	testing.expect(t, g_rsetup.open && !g_rsetup.pick) // and to the setup page
 
 	// A Windows PC's wake settings, each put right by its own button.
 	facts := Remote_Wake_Facts{have = true, cable = true, admin = true, mac = {0, 0x1b, 0x2c, 0x3d, 0x4e, 0x60}, settings = {.Magic = .Wrong, .Device = .Right, .Fast = .Wrong, .Sleep = .Wrong}}
@@ -308,7 +343,7 @@ test_setup_page_and_wake_button :: proc(t: ^testing.T) {
 	// The same on the page of a host that never answered, and not on one that only has to be on.
 	cn.state, cn.host_os = .Offline, ""
 	cn.err = "ssh: connect to host tower port 22: Operation timed out"
-	seen := cn.last_seen
+	was_seen := cn.last_seen
 	cn.last_seen, g_remote.hosts[0].last_seen = 0, 0
 	click(&f, g_rset.more_r[0])
 	click(&f, g_rset.setup_r)
@@ -319,7 +354,7 @@ test_setup_page_and_wake_button :: proc(t: ^testing.T) {
 	cn.last_seen = 1
 	settle(&f)
 	testing.expect(t, g_rsetup.copy_r[.Line].w == 0)
-	cn.last_seen = seen
+	cn.last_seen = was_seen
 
 	// Its host key, on a first meeting; a changed one is left to ssh's own words.
 	cn.err = "Host key verification failed."

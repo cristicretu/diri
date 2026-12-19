@@ -456,8 +456,9 @@ remote_argv_for :: proc(agent: Tui_Agent_Kind) -> []string {
 }
 
 // Starts `agent` (a shell when .Shell) on host `hi` in project `group_idx`; returns the new row.
+// `command`: instead of the agent by its name alone.
 // Works while the host is offline: the spawn is queued and runs when the link comes up.
-remote_spawn :: proc(app: ^App_State, hi: int, agent: Tui_Agent_Kind, group_idx: int, parent_id := "", select := true) -> int {
+remote_spawn :: proc(app: ^App_State, hi: int, agent: Tui_Agent_Kind, group_idx: int, parent_id := "", select := true, command: []string = nil, title := "") -> int {
 	if hi < 0 || hi >= len(g_remote.hosts) || app.agent_count >= MAX_AGENTS do return -1
 	project := ""
 	if group_idx >= 0 && group_idx < app.group_count {
@@ -467,11 +468,11 @@ remote_spawn :: proc(app: ^App_State, hi: int, agent: Tui_Agent_Kind, group_idx:
 	sid := remote_new_sid()
 	r := Remote_Record{
 		sid = sid, host = strings.clone(g_remote.hosts[hi].name), agent = agent, project = strings.clone(project),
-		title = strings.clone(tui_agent_display_name(agent)), parent = strings.clone(parent_id), ts = diri_now_unix(),
+		title = strings.clone(len(title) > 0 ? title : tui_agent_display_name(agent)), parent = strings.clone(parent_id), ts = diri_now_unix(),
 	}
 	append(&g_remote.records, r)
 	frame := make([dynamic]u8)
-	argv := remote_argv_for(agent)
+	argv := len(command) > 0 ? command : remote_argv_for(agent)
 	env := make([dynamic]string, 0, 4, context.temp_allocator)
 	append(&env, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Diri")
 	remote_auth_prepare_tui(g_remote.conns[hi], g_remote.hosts[hi].name, agent, &env)

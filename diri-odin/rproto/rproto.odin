@@ -629,3 +629,19 @@ read_auth_synced :: proc(payload: []u8) -> (req: u32, ok_flag: bool, err: string
 	err = get_str(&r)
 	return req, ok_flag, err, r.ok
 }
+
+// Where agents' own installers put their commands on Windows, under the user folder. A session that
+// was open before doesn't have them on its PATH, so the helper and the app's scripts add them.
+WIN_AGENT_DIRS :: [?]string{
+	".local/bin", // Claude Code, Goose, uv's
+	"AppData/Local/Programs/OpenAI/Codex/bin",
+	"AppData/Roaming/npm",
+	"AppData/Local/agy/bin",
+	"AppData/Local/cursor-agent",
+	"AppData/Local/devin/cli/bin",
+	"AppData/Local/hermes/bin",
+	".grok/bin",
+	".kimi-code/bin",
+	".amp/bin",
+	"bin", // Factory Droid
+}
