@@ -51,7 +51,7 @@ def beside(name, item, n, S):
             pts = centre((rail, stop), *turn(y)); body += path(pts, n, w, 'opacity=".2"') + path(pts, n, w, 'class="n" pathLength="1"')
     ahead = [y for y, (k, _) in zip(ys, steps) if k == 'next']
     for y in ahead:   # dots down to the last of them, and a turn to each one before it
-        pts = centre((rail, stop + 8), *turn(y)) if y == ahead[-1] else centre(*turn(y))
+        pts = centre((rail, stop + 8), *turn(y)) if y == ahead[-1] else [p for p in centre(*turn(y)) if p[0] > rail + w * 1.6]
         body += path(pts, n, w, f'stroke-dasharray=".1 {w * 2:g}"')
     save(name, S['gutter'], h, body)
 
