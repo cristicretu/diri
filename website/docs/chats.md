@@ -47,7 +47,7 @@ When an agent asks you to choose, press the number of an option, or use <kbd>↑
 
 ## Send while it works
 
-You can keep writing during a run. By default your message waits just above the box and goes out when the agent finishes. Point at a waiting message to send it now or remove it, or click its text to edit it. If you stop the agent, nothing more goes out until you press **Send now** or write something.
+You can keep writing during a run. By default your message waits just above the box and goes out when the agent finishes. Point at a waiting message and click **Steer** to send it now or × to remove it, or click its text to edit it. If you stop the agent, nothing more goes out until you press **Send now** or write something.
 
 - <kbd>⌘</kbd><kbd>Return</kbd> sends this message straight into the run.
 - <kbd>⇧</kbd><kbd>⌘</kbd><kbd>Return</kbd> sends the oldest waiting message now.

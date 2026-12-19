@@ -397,6 +397,94 @@ test_waiting_messages_in_the_chat :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(w, `"op":"steer_queued","thread_id":"g-a","queue_id":"q-1"`) && strings.count(w, "steer_queued") == 1, "%q", w)
 }
 
+// Pointing at a waiting message shows an × that removes it. ⌘⌫ in an emptied one does too.
+@(test)
+test_waiting_message_remove :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved: string
+	home: string
+	peer := cg_begin(t, "composer-queue-remove", &saved, &home)
+	defer cg_end(&saved, home, peer)
+	if peer < 0 do return
+	qs := []string{"Then update the changelog", "Rename the settings page", "Run the tests on Linux too", "Open a pull request", CG_LONG}
+	cg_push(peer, home, qs)
+	cg_open()
+	fh := &g_app.composer_followup_hit
+	live := cg_live()
+	if !testing.expect_value(t, fh.row_count, 5) do return
+	testing.expect(t, fh.x_r.w == 0, "nothing at rest")
+	sc_shot("x-rest")
+	_ = ac_drain(peer)
+
+	point :: proc(x, y: f32) {
+		sc_frame(Event{kind = .Mouse_Move, x = x, y = y})
+		sc_settle(20)
+	}
+	row :: proc(idx: int) -> (x, y: f32) {
+		r := g_app.composer_followup_hit.rows[idx].r
+		return r.x + 30, r.y + 12
+	}
+
+	// It stays while the pointer crosses the word to it, and is clear of the word.
+	point(row(1))
+	testing.expect(t, fh.x_r.w > 0 && fh.x_idx == 1)
+	testing.expect(t, fh.x_r.x + fh.x_r.w <= fh.steer_r.x)
+	sc_shot("x-hover")
+	point(fh.steer_r.x + 12, fh.steer_r.y + 12)
+	testing.expect(t, fh.x_r.w > 0 && fh.x_idx == 1 && fh.steer_idx == 1)
+	point(fh.x_r.x + 18, fh.x_r.y + 19)
+	testing.expect(t, fh.x_r.w > 0 && fh.x_idx == 1)
+	sc_shot("x-on")
+	cg_click(fh.x_r.x + 18, fh.x_r.y + 19)
+	w := ac_drain(peer)
+	testing.expectf(t, strings.count(w, `"op"`) == 1 && strings.contains(w, `"op":"remove_queued","thread_id":"g-a","queue_id":"q-2"`), "%q", w)
+	testing.expect_value(t, len(live.queued), 4)
+	testing.expect(t, !cgo_away(&g_app))
+	testing.expect(t, fh.x_r.w == 0, "a second click in the same place removes nothing")
+	cg_click(g_app.mouse_x, g_app.mouse_y)
+	testing.expect(t, !strings.contains(ac_drain(peer), `"op"`), "nor sends one")
+	testing.expect(t, !cgo_away(&g_app))
+	testing.expect_value(t, len(live.queued), 4)
+	sc_shot("x-removed")
+
+	// A long one leaves room for it.
+	point(row(3))
+	testing.expect_value(t, fh.x_idx, 3)
+	testing.expect(t, fh.x_r.x >= cgo_box_r({}).x, "inside the column")
+	sc_shot("x-long")
+
+	// With Shift on the word there is no ×; away from them there is none either.
+	sc_frame(Event{kind = .Mouse_Move, x = fh.steer_r.x + 12, y = fh.steer_r.y + 12, mods = MOD_SHIFT})
+	sc_frame(Event{kind = .Mouse_Move, x = fh.steer_r.x + 13, y = fh.steer_r.y + 12, mods = MOD_SHIFT})
+	testing.expect(t, fh.x_r.w == 0)
+	point(fh.rows[0].r.x - 300, fh.rows[0].r.y - 60)
+	testing.expect(t, fh.x_r.w == 0)
+
+	// One that goes next already has no word, but can still be removed.
+	live.queued[0].steer = true
+	sc_settle(2)
+	point(row(0))
+	testing.expect(t, fh.x_r.w > 0 && fh.x_idx == 0 && fh.steer_idx == 1)
+	sc_shot("x-next")
+	cg_click(fh.x_r.x + 18, fh.x_r.y + 19)
+	testing.expect(t, strings.contains(ac_drain(peer), `"op":"remove_queued","thread_id":"g-a","queue_id":"q-1"`))
+
+	// ⌘⌫ clears the words of one being edited, and with none left removes it.
+	queue_chat_edit(&g_app, live, qchat_find(live, "q-3"))
+	sc_settle(3)
+	testing.expect_value(t, ac_composer(), "Run the tests on Linux too")
+	sc_key(.Backspace, MOD_CMD)
+	testing.expect(t, cgo_away(&g_app) && len(ac_composer()) == 0)
+	sc_key(.Backspace)
+	testing.expect(t, !strings.contains(ac_drain(peer), "remove_queued"), "⌫ alone does not")
+	sc_key(.Backspace, MOD_CMD)
+	testing.expect(t, strings.contains(ac_drain(peer), `"op":"remove_queued","thread_id":"g-a","queue_id":"q-3"`))
+	testing.expect(t, !cgo_away(&g_app))
+}
+
 // The question stays above the composer while the box is in the chat, and a message sent from there is
 // not its answer.
 @(test)

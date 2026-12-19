@@ -330,22 +330,24 @@ cgo_answering :: proc(app: ^App_State, live: ^Store_Thread) -> bool {
 	return pending_ask_active(&live.pending_ask) && len(ask_ui_words(app, live)) > 0
 }
 
+// Enter or ⌘⌫ with nothing left of the waiting message being edited: it is removed.
+cgo_remove_emptied :: proc(app: ^App_State, live: ^Store_Thread) -> bool {
+	g := &g_cgo
+	if app != &g_app || live == nil || g.place.kind != .Queue || !cgo_box_empty(app) || g_cq.n > 0 do return false
+	id := strings.clone(cgo_src(&g.place), context.temp_allocator)
+	g.edit_drop = true
+	cgo_go(app, {})
+	queue_chat_remove(app, live, id)
+	return true
+}
+
 // Enter or the send button. False: an ordinary message, sent the ordinary way.
 cgo_enter :: proc(app: ^App_State, live: ^Store_Thread, comp: Composer_Send, mode: Maybe(Followup_Mode)) -> bool {
 	if app != &g_app || live == nil || split_active_index(app) >= 0 do return false
 	g := &g_cgo
 	if g.place.kind == .Queue {
+		if cgo_remove_emptied(app, live) do return true
 		id := strings.clone(cgo_src(&g.place), context.temp_allocator)
-		if cgo_box_empty(app) && g_cq.n == 0 {
-			g.edit_drop = true
-			cgo_go(app, {})
-			if i := qchat_find(live, id); i >= 0 && daemon_client_connected(&app.client) {
-				_ = daemon_client_remove_queued(&app.client, live.id, id)
-				queued_message_destroy(&live.queued[i])
-				ordered_remove(&live.queued, i)
-			}
-			return true
-		}
 		cgo_go(app, {})
 		if mode == .Steer || !comp.busy do queue_chat_steer(app, live, qchat_find(live, id))
 		return true
