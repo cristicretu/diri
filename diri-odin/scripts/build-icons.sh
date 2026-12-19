@@ -3,14 +3,15 @@
 #
 #   assets/diri.icon      -> assets/Assets.car, assets/icon.icns, assets/icon.png, windows/diri.ico
 #   assets/diri-dev.icon  -> assets/dev-Assets.car, assets/dev-icon.icns
+#   draw-icon.mjs         -> the layers inside both .icon files, and the website's favicon.svg,
+#                            favicon-96.png and apple-touch-icon.png
 #
 # Assets.car carries the layered icon macOS 26+ renders natively (light, dark,
 # tinted, clear). Without it the system re-skins the legacy .icns into a
 # generic glass tile. The .icns is the pre-26 fallback; icon.png is a flat
 # 1024px copy for Linux and anything else that wants a plain image.
 #
-# The iPhone app compiles assets/diri.icon itself (ios/project.yml). The layers inside both
-# .icon files come from draw-icon.mjs.
+# The iPhone app compiles assets/diri.icon itself (ios/project.yml).
 #
 # The outputs are committed so build.sh and CI need no Xcode 26+;
 # rerun this (with Xcode 26 or newer selected) after editing either .icon.
@@ -29,6 +30,8 @@ fi
 
 scratch="$(mktemp -d)"
 trap 'rm -rf "${scratch}"' EXIT
+
+node "${workspace_dir}/scripts/draw-icon.mjs" "${scratch}/touch.svg"
 
 # build <name> <car destination> <icns destination>
 build() {
@@ -88,4 +91,9 @@ for s, p in zip(sizes, pictures):
 open(sys.argv[2], "wb").write(head + b"".join(pictures))
 PY
 
-echo "Regenerated icon artifacts in ${assets} and windows/"
+# The website.
+website="${workspace_dir}/../website"
+sips -s format png -z 96 96 "${website}/favicon.svg" --out "${website}/favicon-96.png" >/dev/null
+sips -s format png -z 180 180 "${scratch}/touch.svg" --out "${website}/apple-touch-icon.png" >/dev/null
+
+echo "Regenerated icon artifacts in ${assets}, windows/ and website/"
