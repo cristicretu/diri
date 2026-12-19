@@ -127,6 +127,7 @@ sat_chat :: proc(home: string) -> bool {
 				if p > 1 do strings.write_string(&b, `\n\n`)
 				fmt.sbprintf(&b, "Step %d.%d keeps a small table of open blocks and closes them when the indentation drops.", mi, p)
 				for _ in 0 ..< p % 4 do strings.write_string(&b, " Each line is measured once, and the wrapped height is kept for that width, so scrolling back does not lay it out again.")
+				if mi == 13 do for _ in 0 ..< p do strings.write_string(&b, " Every time.") // lines that end all over: some wrap at one width only
 			}
 			strings.write_string(&b, `"}`)
 		}
@@ -199,6 +200,22 @@ test_chat_holds_the_line_being_read_while_the_window_resizes :: proc(t: ^testing
 	if !testing.expect(t, sat_read_at(600, 300, "13.9", top + 2), "reading the middle of a reply") do return
 	most, last = sat_resize("chat-reply", "13.9", 12)
 	testing.expectf(t, most < 1.5, "the paragraph at the top of the view moved %.1f pt over 20 steps narrower and 20 wider (%.1f at the end)", most, last)
+
+	// In one go, from a width where the reply isn't indented or only a little, to one where it is fully
+	// (chat_column.odin): the place is looked up in the text as it was wrapped before.
+	for w := f32(950); w <= 1010; w += 12 {
+		g_sat.w = w
+		for _ in 0 ..< 3 do sat_frame()
+		if !testing.expect(t, sat_read_at(600, 300, "13.9", top + 2), "reading the middle of a reply") do return
+		y0, _ := sat_text_y("13.9")
+		g_sat.w = 900
+		sat_frame()
+		y, ok := sat_text_y("13.9")
+		testing.expectf(t, ok && abs(y - y0) < 1.5, "from %.0f pt to 900: the paragraph at the top went from %.1f to %.1f (shown %v)", w, y0, y, ok)
+	}
+	g_sat.w = 960
+	for _ in 0 ..< 3 do sat_frame()
+	if !testing.expect(t, sat_read_at(600, 300, "13.9", top + 2), "reading the middle of a reply") do return
 
 	// Resized while another chat was open.
 	y0, _ := sat_text_y("13.9")

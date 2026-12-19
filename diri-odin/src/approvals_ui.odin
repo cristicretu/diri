@@ -356,7 +356,7 @@ perm_menu_rows :: proc(u: ^Perm_UI, cur: Perm_Mode, prov: Agent_Provider) {
 }
 
 // Drawn last, above the chat; also while it fades out after closing.
-perm_ui_draw_menu :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, prov: Agent_Provider, sheet: Rect, th: ^Theme, mx, my, dt: f32) -> (anim: bool) {
+perm_ui_draw_menu :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, prov: Agent_Provider, sheet, drawn: Rect, th: ^Theme, mx, my, dt: f32) -> (anim: bool) {
 	u := &g_perm_ui
 	if u.ctrl_r.w <= 0 do u.menu_open, u.flying, u.open = false, false, {}
 	if u.menu_open do u.flying = false
@@ -408,7 +408,7 @@ perm_ui_draw_menu :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, 
 	// What the composer's row says goes first: the names stand on the same spot.
 	bg := composer_blur_bg_rgb(th)
 	draw_rect(dl, Rect{t.x, t.y, max(0, right + 4 - t.x), t.h}, {bg[0], bg[1], bg[2], min(1, o * 4)})
-	composer_blur_veil(dl, sheet, o, th)
+	composer_blur_veil(dl, drawn, o, th)
 	u.glow.target = f32(hot)
 	if fresh || still do u.glow.value, u.glow.vel = u.glow.target, 0
 	anim |= spring_step(&u.glow, dt, MLN_GLOW_S)

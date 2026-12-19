@@ -77,7 +77,7 @@ Model_Line :: struct {
 	held_row: int,
 	held_at:  f64,
 	trigger:  Rect,
-	sheet:    Rect,
+	sheet:    Rect, // the pane, as far as the window shows it
 	glow:     Spring, // the highlight, in rows: it passes over the names between
 	fly:      Mln_Fly,
 }
@@ -1039,7 +1039,8 @@ mln_query_changed :: proc(cat: []Model_Spec) {
 // ── Drawing ─────────────────────────────────────────────────────────────────
 
 // Every frame while open, and with open = false after it closes until it has faded. True: it moves.
-model_line_draw :: proc(dl: ^Draw_List, trigger, sheet: Rect, mx, my: f32, th: ^Theme, dt: f32, open: bool) -> (anim: bool) {
+// `drawn` is the pane as it is drawn, which off macOS goes past the window's edges: all of it is blurred.
+model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32, th: ^Theme, dt: f32, open: bool) -> (anim: bool) {
 	p := &g_mln
 	p.trigger = trigger
 	if !open && !p.shown do return false
@@ -1072,7 +1073,7 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet: Rect, mx, my: f32, th: ^
 	l := mln_layout(cat, rows)
 	mln_clamp(&l, len(rows))
 	if f.k > 0 || f.n > 0 do if !open do l.x, l.y0, p.scroll, l.vp, l.own = f.l.x, f.l.y0, f.l.scroll, f.l.vp, f.l.own
-	composer_blur_veil(dl, sheet, o, th)
+	composer_blur_veil(dl, drawn, o, th)
 	p.glow.target = f32(p.at)
 	if still do p.glow.value = p.glow.target
 	anim |= spring_step(&p.glow, dt, MLN_GLOW_S)

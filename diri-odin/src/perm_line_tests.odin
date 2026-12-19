@@ -182,7 +182,10 @@ test_perm_line_frames :: proc(t: ^testing.T) {
 	set(.Unset)
 
 	// Every width: inside the window.
-	for w := f32(640); w <= 1300; w += 60 {
+	saved_chrome := g_chrome
+	defer g_chrome = saved_chrome
+	for kind in ([2]Chrome_Style{.Mac, .Linux}) do for w := f32(640); w <= 1300; w += 60 {
+		g_chrome = chrome_default(kind)
 		u.menu_open, u.hl = true, -1
 		for _ in 0 ..< 20 {
 			dark: bool
@@ -190,8 +193,8 @@ test_perm_line_frames :: proc(t: ^testing.T) {
 			diri_os_headless_frame_tick()
 			_ = app_frame(nil, 0, w, 600, 1.0 / 60, g_sc.quads, g_sc.qcap, &g_sc.qc, &g_sc.bg, &dark, &ime)
 		}
-		if u.ctrl_r.w > 0 do testing.expectf(t, u.menu_r.x + u.menu_r.w <= w && u.menu_r.y >= 0, "%.0f: %v", w, u.menu_r)
-		if w == 640 && len(g_sc.png) > 0 {
+		if u.ctrl_r.w > 0 do testing.expectf(t, u.menu_r.x + u.menu_r.w <= w - 16 && u.menu_r.y >= 0, "%v %.0f: %v", kind, w, u.menu_r)
+		if kind == .Mac && w == 640 && len(g_sc.png) > 0 {
 			bg := g_sc.bg
 			bg[3] = 1
 			_ = diri_os_headless_render_png(strings.clone_to_cstring(fmt.tprintf("%s/10-narrow.png", g_sc.png), context.temp_allocator), g_sc.qc, w, 600, &bg[0])
