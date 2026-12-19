@@ -81,6 +81,14 @@ remote_host_accounts_summary :: proc(loc: Locale, s: ^Accounts_Store, host: stri
 	return strings.join(parts[:], " · ", context.temp_allocator)
 }
 
+// What to check when a wake got no answer; "" = nothing to say. The packet itself is never confirmed.
+remote_wake_missed_help :: proc(loc: Locale, hi: int, st: Remote_Host_State) -> string {
+	if st != .Offline || !remote_host_can_wake(hi) || !remote_conn_wake_missed(g_remote.conns[hi]) do return ""
+	h := &g_remote.hosts[hi]
+	if len(h.wake_addr) == 0 do return rstr(loc, .Missed_Home)
+	return fmt.tprintf(rstr(loc, .Missed_Away), h.wake_port > 0 ? h.wake_port : WAKE_PORT)
+}
+
 remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: ^Theme, mx, my: f32, is_top: bool, dt: f32) -> (anim: bool) {
 	if g_rsetup.open {
 		remote_settings_refresh(app) // the page shows how connecting goes: keep at it
@@ -114,6 +122,13 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 		stats := remote_conn_stats(cn)
 		facts := remote_settings_facts(app, cn, st, stats, h.name)
 		row_h := 10 + HEAD_H + LINE_H + f32(len(facts)) * LINE_H + ACC_H + 6 + 8
+		help := remote_wake_missed_help(loc, i, st)
+		help_h: f32 = 0
+		if len(help) > 0 {
+			_, help_h = measure_text_wrapped(help, pw - 38 - 12, 12.0, 17)
+			help_h += 4
+			row_h += help_h
+		}
 		rr := Rect{px, y, pw, row_h}
 		more_r := Rect{rr.x + rr.w - 34, rr.y + 9, 26, 24}
 		g_rset.row_r[i] = rr
@@ -143,7 +158,8 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 		// Why it is not connected (ssh's own words) is one hover away.
 		if st != .Online do tip_hov(live && rect_contains(Rect{tx, sr.y, sw, sr.h}, mx, my), Rect{tx, sr.y, sw, sr.h}, remote_host_tip(app, h.name), "", 500 + i)
 
-		fy := sr.y + LINE_H + 4
+		if len(help) > 0 do draw_text_wrapped(dl, help, tx, sr.y + LINE_H, pw - 38 - 12, 12.0, 17, th.text_secondary)
+		fy := sr.y + LINE_H + 4 + help_h
 		vx := tx + label_w + 16
 		for f in facts {
 			r := Rect{tx, fy, label_w, LINE_H}

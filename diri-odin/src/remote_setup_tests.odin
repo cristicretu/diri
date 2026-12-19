@@ -228,9 +228,16 @@ test_setup_page_and_wake_button :: proc(t: ^testing.T) {
 	shot(&f, png, "08-waking")
 	remote_wake_end(cn, true)
 	settle(&f)
-	testing.expect_value(t, remote_host_state_label(&g_app, "tower", .Offline), "Didn't wake up")
+	testing.expect_value(t, remote_host_state_label(&g_app, "tower", .Offline), "No answer to Wake")
+	testing.expect_value(t, remote_wake_missed_help(.EN, 0, .Offline), rstr(.EN, .Missed_Home))
+	testing.expect_value(t, remote_wake_missed_help(.EN, 0, .Online), "")
 	testing.expect(t, g_rset.connect_r[0].w > 0)
 	shot(&f, png, "09-missed")
+	g_remote.hosts[0].wake_addr = strings.clone("home.example")
+	g_remote.hosts[0].wake_port = 4009
+	testing.expect(t, strings.contains(remote_wake_missed_help(.EN, 0, .Offline), "port 4009"))
+	settle(&f)
+	shot(&f, png, "10-missed-away")
 	time.sleep(50 * time.Millisecond) // the background send, which had nowhere to go
 	}
 }

@@ -66,6 +66,8 @@ Diri can turn on a computer that supports Wake on LAN. Use a network cable: most
 
 Diri only wakes a computer when you press **Wake**.
 
+If nothing answers, check the network cable and the BIOS setting. If you are away from home, check the router too.
+
 On your home network this is all you need. To wake the computer from somewhere else, enter your home address on the same page, and set your router to forward that UDP port to the computer. Some routers forget a computer that is off, so try it before you rely on it.
 
 The forwarded port only wakes the computer. To connect to it from elsewhere, put both on Tailscale and use its Tailscale name. Tailscale can't wake a computer that is off.
