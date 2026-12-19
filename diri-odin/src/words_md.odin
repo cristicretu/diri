@@ -719,6 +719,32 @@ is_ascii_space :: proc(b: u8) -> bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
+CODEX_FILE_CITATION :: ":codex-file-citation{"
+
+// Length of the `:codex-file-citation{...}` directive at the start of `s` (0 when it never closes)
+// and its `path` value. Values are double-quoted, so a `}` inside one does not end it.
+codex_file_citation :: proc(s: string) -> (end: int, path: string) {
+	i := len(CODEX_FILE_CITATION)
+	key_start := i
+	for i < len(s) && s[i] != '\n' {
+		switch s[i] {
+		case '}':
+			return i + 1, path
+		case ' ', '\t':
+			key_start = i + 1
+		case '"':
+			q := strings.index_byte(s[i + 1:], '"')
+			if q < 0 do return 0, ""
+			if s[key_start:i] == "path=" do path = s[i + 1:i + 1 + q]
+			i += q + 2
+			key_start = i
+			continue
+		}
+		i += 1
+	}
+	return 0, ""
+}
+
 // Tight byte scan: true if slice contains NO Markdown inline trigger bytes
 is_plain_inline_fast :: proc(s: string) -> bool {
 	n := len(s)
@@ -726,6 +752,8 @@ is_plain_inline_fast :: proc(s: string) -> bool {
 		switch s[i] {
 		case '*', '_', '~', '`', '[', '!', '<', '$', '\\':
 			return false
+		case ':':
+			if strings.has_prefix(s[i:], CODEX_FILE_CITATION) do return false
 		case 'h':
 			if i + 7 < n && s[i + 1] == 't' && s[i + 2] == 't' && s[i + 3] == 'p' &&
 			   (s[i + 4] == ':' || (s[i + 4] == 's' && s[i + 5] == ':')) {
@@ -906,6 +934,21 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 			continue
 		}
 
+		// 2b. Codex's file citation `:codex-file-citation{path="/a/b.pdf" purpose="output"}` -> a link
+		// named after the file. Without a closing `}` it stays text.
+		if b == ':' && .Link not_in base_flags && strings.has_prefix(s[i:], CODEX_FILE_CITATION) {
+			if end, path := codex_file_citation(s[i:]); end > 0 {
+				flush_lit(doc, s, lit_start, i, base_flags, link_url)
+				if len(path) > 0 {
+					name := path[strings.last_index_byte(path, '/') + 1:]
+					words_push_span(doc, len(name) > 0 ? name : path, base_flags + {.Link}, path)
+				}
+				i += end
+				lit_start = i
+				continue
+			}
+		}
+
 		// 3. Inline link `[label](url)`
 		if b == '[' && .Link not_in base_flags {
 			// Find matching `]`
@@ -932,6 +975,8 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 					flush_lit(doc, s, lit_start, i, base_flags, link_url)
 					label := s[i + 1:j]
 					url := strings.trim_space(s[j + 2:k])
+					// CommonMark `[a](<path with spaces.png>)`: the brackets are not part of the target.
+					if len(url) >= 2 && url[0] == '<' && url[len(url) - 1] == '>' do url = url[1:len(url) - 1]
 					words_parse_inline_into(doc, label, base_flags + {.Link}, url)
 					i = k + 1
 					lit_start = i
@@ -3034,6 +3079,29 @@ test_words_md_blocks_inline_and_streaming :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect_value(t, math_spans, 1)
+
+	// 6c. Codex's reply: a file citation becomes a link named after the file, and `<...>` link
+	// targets (paths with spaces) lose their brackets so the click opens the file.
+	codex := "Print this sheet.\n\n:codex-file-citation{path=\"/Users/me/Barbut/output/pdf/Barbut-markers.pdf\" purpose=\"output\"}\n\n[Open tracker](http://127.0.0.1:8786/) · [Setup preview](</Users/me/Barbut/Board setup.png>) · [Live tracking preview](</Users/me/Barbut/Board tracking.png>)\n\nNot closed :codex-file-citation{path=\"/a/b.pdf\"\n"
+	cdoc := words_parse(codex, false)
+	links: [dynamic]string
+	defer delete(links)
+	raw_left := 0
+	for sp in cdoc.spans {
+		if .Link in sp.flags do append(&links, fmt.tprintf("%s=%s", sp.text, sp.url))
+		if strings.contains(sp.text, "codex-file-citation{path=\"/Users") do raw_left += 1
+	}
+	testing.expect_value(t, len(links), 4)
+	if len(links) == 4 {
+		testing.expect_value(t, links[0], "Barbut-markers.pdf=/Users/me/Barbut/output/pdf/Barbut-markers.pdf")
+		testing.expect_value(t, links[1], "Open tracker=http://127.0.0.1:8786/")
+		testing.expect_value(t, links[2], "Setup preview=/Users/me/Barbut/Board setup.png")
+		testing.expect_value(t, links[3], "Live tracking preview=/Users/me/Barbut/Board tracking.png")
+	}
+	testing.expect_value(t, raw_left, 0)
+	unclosed := false
+	for sp in cdoc.spans do if strings.contains(sp.text, ":codex-file-citation{path=\"/a/b.pdf\"") do unclosed = true
+	testing.expect(t, unclosed, "an unclosed citation stays text")
 
 	has_img := false
 	has_nested_q := false
