@@ -26,7 +26,8 @@ basicConstraints = critical, CA:false
 CONF
 openssl req -x509 -newkey rsa:2048 -keyout "$tmp/k.key" -out "$tmp/c.crt" \
     -days 3650 -nodes -config "$tmp/cert.conf" 2>/dev/null
-openssl pkcs12 -export -inkey "$tmp/k.key" -in "$tmp/c.crt" -out "$tmp/id.p12" \
-    -passout pass:dirijor -name "Dirijor Dev" 2>/dev/null
-security import "$tmp/id.p12" -k ~/Library/Keychains/login.keychain-db -P dirijor -A
+	passphrase="$(openssl rand -hex 16)"
+	openssl pkcs12 -export -inkey "$tmp/k.key" -in "$tmp/c.crt" -out "$tmp/id.p12" \
+		-passout pass:"$passphrase" -name "Dirijor Dev" 2>/dev/null
+	security import "$tmp/id.p12" -k ~/Library/Keychains/login.keychain-db -P "$passphrase" -A
 echo "Created 'Dirijor Dev' code-signing identity. Rebuild the app to use it."
