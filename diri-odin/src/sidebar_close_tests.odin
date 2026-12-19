@@ -104,8 +104,9 @@ sc_drag :: proc(id: string, dy: f32, shot := "", out := false) {
 	sc_settle(4)
 	if len(shot) > 0 do sc_shot(shot)
 	if out {
-		sc_frame(Event{kind = .Mouse_Move, x = 700, y = -5})
-		sc_frame(Event{kind = .Mouse_Up, x = 700, y = -5})
+		// Off the window. Within 12 of the sheet still drops on it, and off a Mac the sheet starts at 0.
+		sc_frame(Event{kind = .Mouse_Move, x = 700, y = -20})
+		sc_frame(Event{kind = .Mouse_Up, x = 700, y = -20})
 	} else {
 		sc_frame(Event{kind = .Mouse_Up, x = x, y = y + dy})
 	}
