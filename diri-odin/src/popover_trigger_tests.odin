@@ -97,7 +97,7 @@ test_menu_buttons_toggle_their_menus :: proc(t: ^testing.T) {
 	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
 	if !sc_reset(t, home) do return
 
-	// Sidebar: the project filter, a row's snooze button, a project's icon tile and its "+".
+	// Sidebar: the project filter, a project's icon tile and its "+".
 	sg := sc_geom()
 	pt_check(t, "scope", ID_SBG_MENU, sg.sbg.scope_r, 700, 300)
 	sg = sc_geom()
@@ -106,15 +106,6 @@ test_menu_buttons_toggle_their_menus :: proc(t: ^testing.T) {
 	sc_frame(Event{kind = .Mouse_Move, x = sg.group_plus_r[0].x + 12, y = sg.group_plus_r[0].y + 12})
 	sc_settle(3)
 	pt_check(t, "project-plus", ID_PROJECT_PICKER_MENU, sg.group_plus_r[0], 700, 300)
-	bx, by := sc_at("s-b")
-	sc_frame(Event{kind = .Mouse_Move, x = bx, y = by})
-	sc_settle(3)
-	sg = sc_geom()
-	snooze: Rect
-	for ri in 0 ..< sg.row_count {
-		if sg.rows[ri].kind == .Agent && agent_id(&g_app.agents[sg.rows[ri].agent_idx]) == "s-b" do snooze = sg.sbg.act_r[ri][0]
-	}
-	pt_check(t, "snooze", ID_SBG_MENU, snooze, 700, 300)
 	pt_check(t, "usage", ID_USAGE_POPOVER, sc_geom().usage_r, 700, 300)
 	if has_png do pt_usage_shot()
 
@@ -126,7 +117,7 @@ test_menu_buttons_toggle_their_menus :: proc(t: ^testing.T) {
 		sc_frame(Event{kind = .Right_Mouse_Down, x = x, y = y})
 		sc_settle(10)
 	}
-	bx, by = sc_at("s-b")
+	bx, by := sc_at("s-b")
 	right_click(bx, by)
 	testing.expect(t, ctx_open(), "a right click on a row opens its menu")
 	right_click(bx, by)

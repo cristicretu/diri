@@ -69,9 +69,9 @@ test_sidebar_drop_settle_frames :: proc(t: ^testing.T) {
 		sg := sc_geom()
 		testing.expect(t, !sg.sbg.folder_vis[1], "a project with nothing active is not shown")
 
-		// 1. c dropped on the Settled row settles.
+		// 1. c dropped on Closed closes.
 		c := find_agent_idx_by_id(&g_app, "s-c")
-		sx, sy := sd_mid(sg.sbg.shelf_r[1])
+		sx, sy := sd_mid(sg.sbg.closed_r)
 		sync.mutex_lock(&g_ad_test_mu) // g_ad is app-wide
 		g_ad_motion = true
 		sd_drag_to("s-c", sx, sy, theme, "01-over-settled", after = 2)
@@ -84,8 +84,8 @@ test_sidebar_drop_settle_frames :: proc(t: ^testing.T) {
 		testing.expect(t, !ad_dissolving(c), "and is gone")
 		sc_shot(fmt.tprintf("drop-%s-02-settled", theme))
 
-		// 2. With Settled open, g dropped on the list goes back to its project, which shows again.
-		g_app.sbg.shelf_open[1] = true
+		// 2. With Closed open, g dropped on the list goes back to its project, which shows again.
+		g_app.sbg.closed_open = true
 		sbg_mark_dirty(&g_app, false)
 		sc_settle()
 		sg = sc_geom()
@@ -101,11 +101,13 @@ test_sidebar_drop_settle_frames :: proc(t: ^testing.T) {
 
 		// 3. h let go back on its own shelf, or outside the sidebar: still settled.
 		sg = sc_geom()
-		sx, sy = sd_mid(sg.sbg.shelf_r[1])
+		sx, sy = sd_mid(sg.sbg.closed_r)
 		sd_drag_to("s-h", sx, sy - 4)
 		testing.expect(t, sbg_settled_now(&g_app, h), "dropped on its shelf: still settled")
 		sd_drag_to("s-h", 700, 300)
-		testing.expect(t, sbg_settled_now(&g_app, h), "dropped outside: still settled")
+		testing.expect(t, !sbg_settled_now(&g_app, h), "dropped on the workspace: open again, beside the open session")
+		sbc_close_one(&g_app, h)
+		sc_settle()
 		testing.expect(t, g_app.sbd.zone_sp.value < 0.01 && g_app.sbd.glow_sp.value < 0.01, "nothing left lit")
 
 		// 4. Unsettling into a collapsed project folder keeps the release spring in the list
@@ -118,7 +120,7 @@ test_sidebar_drop_settle_frames :: proc(t: ^testing.T) {
 		sd_drag_to("s-c", zx, zy, after = 0)
 		testing.expect(t, !sbg_settled_now(&g_app, c), "dropped on list with collapsed folder: un-settled")
 		settle, settling := g_app.sb_drag.phase.(Sidebar_Drag_Settling)
-		testing.expect(t, settling && settle.y_sp.target < sg.sbg.shelf_r[1].y, "release spring does not aim back into Settled")
+		testing.expect(t, settling && settle.y_sp.target < sg.sbg.closed_r.y, "release spring does not aim back into Settled")
 		sc_settle()
 	}
 }

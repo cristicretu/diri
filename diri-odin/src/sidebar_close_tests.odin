@@ -113,7 +113,6 @@ sc_drag :: proc(id: string, dy: f32, shot := "", out := false) {
 
 // Starts over with sessions a..f in one project (a newest) and g, h in a second one; a is open.
 sc_reset :: proc(t: ^testing.T, home: string) -> bool {
-	store_state_destroy(&g_app.client.state)
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"version":1,"prefs":{{"onboarding_completed":true,"dark_mode":true,"ui_zoom":1.0,"sidebar_width":260.0,"alerts_on":false,"sounds_on":false,"default_model":"claude-opus-5-5","last_active_thread_id":"s-a"}},"groups":[{{"name":"parser","path":"%s/parser"}},{{"name":"website","path":"%s/website"}}],"threads":[`, home, home)
 	titles := [8]string{"Fix the login race", "Retry on 429", "Cache the font atlas", "Drop old migrations", "Profile cold start", "Trim the bundle", "Pricing page copy", "Broken footer links"}
@@ -123,8 +122,14 @@ sc_reset :: proc(t: ^testing.T, home: string) -> bool {
 		fmt.sbprintf(&b, `{{"id":"s-%c","group_idx":%d,"title":"%s","cwd":"%s","model_id":"claude-opus-5-5","last_provider":"claude","running":false,"updated_at":%d,"messages":[]}}`, rune('a' + i), i < 6 ? 0 : 1, ti, home, now - i64(i) * 3600)
 	}
 	strings.write_string(&b, "]}")
+	return sc_load(t, home, strings.to_string(b), "s-a")
+}
+
+// Starts over from a state.json, with `open` on screen.
+sc_load :: proc(t: ^testing.T, home, state, open: string) -> bool {
+	store_state_destroy(&g_app.client.state)
 	path := fmt.tprintf("%s/.diri-odin/state.json", home)
-	if !testing.expect(t, os.write_entire_file(path, transmute([]u8)strings.to_string(b)) == nil) do return false
+	if !testing.expect(t, os.write_entire_file(path, transmute([]u8)state) == nil) do return false
 	for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
 	delete(g_app.ui_view.entries)
 	app_init()
@@ -133,7 +138,7 @@ sc_reset :: proc(t: ^testing.T, home: string) -> bool {
 	sync_app_from_daemon(&g_app)
 	g_app.onboarding.active = false
 	g_app.ui_view.path = ""
-	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-a"))
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, open))
 	sc_settle()
 	return true
 }
@@ -332,7 +337,7 @@ test_sidebar_close_and_reorder_frames :: proc(t: ^testing.T) {
 	testing.expect(t, sc_rows()[:6] != "befadc")
 	testing.expect(t, !sbo_group_is_ordered(&g_app, 0))
 
-	// 7. Opening a session from the sidebar, then ⌘A and ⌫: edits its draft, settles nothing.
+	// 7. Opening a session from the sidebar, then ⌘A and ⌫: edits its draft, closes nothing.
 	if !sc_reset(t, home) do return
 	DRAFT :: "Retry only the idempotent requests"
 	sc_click("s-b")
@@ -374,46 +379,20 @@ test_sidebar_close_and_reorder_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_app.sbsel.count, 0)
 	testing.expect_value(t, field_selected_text(&g_app.composer_field), "ok")
 
-	// 8. Rows selected on purpose: ⌘A takes the rest, ⌫ settles them, one ⌘Z brings them back.
+	// 8. Rows selected on purpose: ⌘A takes the rest, ⌫ closes them, one ⌘Z brings them back.
 	if !sc_reset(t, home) do return
 	sc_click("s-b", MOD_CMD)
 	sc_key(.A, MOD_CMD)
 	testing.expect_value(t, g_app.sbsel.units, 8)
-	sc_key(.Backspace) // five or more: asks first
-	sc_settle()
-	sc_shot("13-ask-settle")
-	testing.expect(t, sbc_confirm_on_top(&g_app))
-	testing.expect_value(t, sc_settled(), "")
-	sc_key(.Backspace) // still held: not an answer
-	testing.expect(t, sbc_confirm_on_top(&g_app))
-	sc_key(.Escape)
-	testing.expect_value(t, sc_settled(), "")
-	testing.expect_value(t, g_app.sbsel.units, 8) // as it was
-	sc_key(.Backspace)
-	sc_key(.Enter)
+	sc_key(.Backspace) // chats end nothing: no question
 	testing.expect(t, !sbc_confirm_on_top(&g_app))
 	testing.expect_value(t, sc_settled(), "abcdefgh")
+	testing.expect_value(t, sc_rows(), "")
+	sc_shot("13-all-closed")
 	sc_key(.Z, MOD_CMD)
 	testing.expect_value(t, sc_settled(), "")
-	// The row menu asks too, from five on; four go at once.
-	four := [4]string{"s-b", "s-c", "s-d", "s-e"}
-	sbsel_clear(&g_app)
-	sc_click("s-a")
-	for id in four do sc_click(id, MOD_CMD)
-	g_app.sbsel.ctx_n = copy(g_app.sbsel.ctx[:], g_app.sbsel.ids[:g_app.sbsel.count])
-	g_app.sbsel.ctx_bulk = true
-	testing.expect(t, sbsel_ctx_run(&g_app, .Settle_Session))
-	testing.expect(t, sbc_confirm_on_top(&g_app))
-	testing.expect_value(t, sc_settled(), "")
-	sc_key(.Escape)
-	sc_click("s-a", MOD_CMD)
-	testing.expect_value(t, g_app.sbsel.units, 4)
-	sc_key(.Backspace)
-	testing.expect(t, !sbc_confirm_on_top(&g_app))
-	testing.expect_value(t, sc_settled(), "bcde")
-	sc_key(.Z, MOD_CMD)
-	testing.expect_value(t, sc_settled(), "")
-	// A lone ⌫ settles the row just clicked; held, it stops there.
+	testing.expect_value(t, sc_rows(), "abcdefgh") // each where it was
+	// A lone ⌫ closes the row just clicked; held, it stops there.
 	sc_click("s-c")
 	sc_key(.Backspace)
 	for _ in 0 ..< 5 do sc_frame(Event{kind = .Key_Down, key = .Backspace, phase = KEY_PHASE_HELD | KEY_PHASE_REPEAT})

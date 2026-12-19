@@ -2,7 +2,7 @@ package diri
 
 // Two-finger trackpad swipes on sidebar session rows (macOS; other platforms send no scroll phase,
 // so this never starts there). Swipe right marks the row unread, or read if it is unread; swipe left
-// settles it (moves a settled row back to the list, wakes a snoozed one). The row follows the
+// closes it (opens a closed one again). The row follows the
 // fingers up to a stop just wide enough for the action's name, which shows in the gap it leaves and
 // brightens at the stop: letting go there runs it, as does a flick past halfway that would have got
 // there, and the trackpad taps when it gets there (a
@@ -39,9 +39,8 @@ Sb_Swipe_Act :: enum u8 {
 	None,
 	Mark_Unread,
 	Mark_Read,
-	Settle,
-	Unsettle,
-	Wake,
+	Close,
+	Reopen,
 }
 
 Sb_Swipe :: struct {
@@ -116,11 +115,9 @@ sb_swipe_release :: proc(raw, vel, stop_l, stop_r: f32, left, right: Sb_Swipe_Ac
 sb_swipe_acts :: proc(app: ^App_State, idx: int, sec: Sbg_Section) -> (left, right: Sb_Swipe_Act) {
 	#partial switch sec {
 	case .Settled, .Archived:
-		left = .Unsettle
-	case .Snoozed:
-		left = .Wake
+		left = .Reopen
 	case:
-		left = .Settle
+		left = .Close
 	}
 	if app.agents[idx].unread != .No do right = .Mark_Read
 	else if status_can_mark_unread(app, idx) do right = .Mark_Unread
@@ -142,12 +139,10 @@ sb_swipe_label :: proc(app: ^App_State, act: Sb_Swipe_Act) -> string {
 		return tr(app.locale, .Ctx_Mark_Unread)
 	case .Mark_Read:
 		return tr(app.locale, .Ctx_Mark_Read)
-	case .Settle:
-		return tr(app.locale, .Sbg_Ctx_Settle)
-	case .Unsettle:
+	case .Close:
+		return tr(app.locale, .Sbg_Close)
+	case .Reopen:
 		return tr(app.locale, .Sbg_Ctx_Unsettle)
-	case .Wake:
-		return tr(app.locale, .Sbg_Ctx_Wake)
 	case .None:
 	}
 	return ""
@@ -161,12 +156,10 @@ sb_swipe_run :: proc(app: ^App_State, idx: int, act: Sb_Swipe_Act) {
 		status_mark_unread(app, idx)
 	case .Mark_Read:
 		mark_agent_seen(app, idx)
-	case .Settle:
-		sbg_settle(app, idx, true)
-	case .Unsettle:
-		sbg_unsettle(app, idx, true)
-	case .Wake:
-		sbg_wake(app, idx, true)
+	case .Close:
+		sbc_close_one(app, idx)
+	case .Reopen:
+		sbg_reopen(app, idx)
 	case .None:
 	}
 }
@@ -184,7 +177,7 @@ sb_swipe_event :: proc(app: ^App_State, sg: ^Sidebar_Geom, ev: Event, list_ok: b
 		s.mode, s.idx, s.acc_x, s.acc_y, s.raw, s.ate, s.armed, s.preview_hold = .Scrolling, -1, 0, 0, 0, false, false, 0
 		s.travel = 0
 		vel_reset(&s.vel)
-		if !list_ok || !rect_contains(sg.list_vp_r, ev.x, ev.y) || sb_drag_active(&app.sb_drag) do return false
+		if !list_ok || !sbg_list_hit(sg, ev.x, ev.y) || sb_drag_active(&app.sb_drag) do return false
 		for ri in 0 ..< sg.row_count {
 			row := sg.rows[ri]
 			if row.kind != .Agent || !rect_contains(row.r, ev.x, ev.y) do continue
@@ -250,7 +243,7 @@ sb_swipe_reduce_motion :: proc() -> bool {
 }
 
 // Demonstrates the swipe on the active (or first) sidebar row without changing session state:
-// slides left to reveal "Settle", holds briefly, then springs home.
+// slides left to reveal "Close", holds briefly, then springs home.
 sb_swipe_preview :: proc(app: ^App_State) {
 	idx := (app.active_agent >= 0 && app.active_agent < app.agent_count) ? app.active_agent : (app.agent_count > 0 ? 0 : -1)
 	if idx < 0 do return
@@ -264,7 +257,7 @@ sb_swipe_preview :: proc(app: ^App_State) {
 	s.mode = .Idle
 	s.idx = idx
 	s.shown_idx = idx
-	s.left, s.right = .Settle, .Mark_Unread
+	s.left, s.right = .Close, .Mark_Unread
 	s.stop_l = sb_swipe_stop_for(app, s.left, row_w)
 	s.stop_r = sb_swipe_stop_for(app, s.right, row_w)
 	s.off = spring_init(0)

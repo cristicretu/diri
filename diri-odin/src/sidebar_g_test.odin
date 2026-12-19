@@ -82,14 +82,23 @@ test_sbg_settle_and_unsettle :: proc(t: ^testing.T) {
 	testing.expect_value(t, v.settled_at, i64(0))
 	testing.expect_value(t, v.unsettled_at, i64(2000))
 
-	// Settled mid-run: that run finishing keeps it settled, the next run un-settles it.
+	// Closed mid-run: it carries on, and is back when that run finishes.
 	v = Ui_Thread_View{settled_at = 1000, settled_working = true}
 	_ = sbg_step(&v, Sbg_Facts{status = .Working, working = true, run_started = 900}, 1100)
 	testing.expect_value(t, v.settled_at, i64(1000))
-	_ = sbg_step(&v, Sbg_Facts{status = .Completed, run_started = 900}, 1200)
-	testing.expect_value(t, v.settled_at, i64(1000))
+	testing.expect(t, sbg_step(&v, Sbg_Facts{status = .Completed, run_started = 900}, 1200))
+	testing.expect_value(t, v.settled_at, i64(0))
 	testing.expect(t, !v.settled_working)
-	_ = sbg_step(&v, Sbg_Facts{status = .Working, working = true}, 1300)
+
+	// Or when it asks something new. A question it already had doesn't bring it back, the next one does.
+	v = Ui_Thread_View{settled_at = 1000, settled_working = true}
+	testing.expect(t, sbg_step(&v, Sbg_Facts{status = .Pending_Approval, working = true, run_started = 900}, 1100))
+	testing.expect_value(t, v.settled_at, i64(0))
+	v = Ui_Thread_View{settled_at = 1000, snooze_q = true}
+	testing.expect(t, !sbg_step(&v, Sbg_Facts{status = .Awaiting_Input}, 1100))
+	testing.expect(t, sbg_step(&v, Sbg_Facts{status = .Idle}, 1200)) // answered from the phone
+	testing.expect_value(t, v.settled_at, i64(1000))
+	testing.expect(t, sbg_step(&v, Sbg_Facts{status = .Awaiting_Input}, 1300))
 	testing.expect_value(t, v.settled_at, i64(0))
 
 	// A woke thread that is settled no longer shows Woke.
@@ -98,78 +107,16 @@ test_sbg_settle_and_unsettle :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_sbg_folder_dot_priority :: proc(t: ^testing.T) {
-	testing.expect_value(t, sbg_dot_for(.Pending_Approval, false), Sbg_Dot.Attention)
-	testing.expect_value(t, sbg_dot_for(.Awaiting_Input, false), Sbg_Dot.Attention)
-	testing.expect_value(t, sbg_dot_for(.Failed, false), Sbg_Dot.Failed)
-	testing.expect_value(t, sbg_dot_for(.Completed, false), Sbg_Dot.Unread)
-	testing.expect_value(t, sbg_dot_for(.Working, false), Sbg_Dot.Working)
-	testing.expect_value(t, sbg_dot_for(.Idle, false), Sbg_Dot.None)
-	testing.expect_value(t, sbg_dot_for(.Idle, true), Sbg_Dot.Attention)
-	testing.expect(t, Sbg_Dot.Attention > Sbg_Dot.Failed && Sbg_Dot.Failed > Sbg_Dot.Unread && Sbg_Dot.Unread > Sbg_Dot.Working)
-}
-
-@(test)
-test_sbg_wake_and_age_labels :: proc(t: ^testing.T) {
+test_sbg_age_labels :: proc(t: ^testing.T) {
 	buf: [32]u8
 	now := i64(1_000_000 * 60)
-	testing.expect_value(t, sbg_wake_label(buf[:], now, SBG_INDEFINITE, .EN), "∞")
-	testing.expect_value(t, sbg_wake_label(buf[:], now, now - 5, .EN), "now")
-	testing.expect_value(t, sbg_wake_label(buf[:], now, now + 45 * 60, .EN), "45m")
-	testing.expect_value(t, sbg_wake_label(buf[:], now, now + 61 * 60, .EN), "2h")
-	testing.expect_value(t, sbg_wake_label(buf[:], now, now + 3 * 3600, .EN), "3h")
-	testing.expect_value(t, sbg_wake_label(buf[:], now, now + 25 * 3600, .EN), "2d")
 	testing.expect_value(t, sbg_age_label(buf[:], now, now - 30, .EN), "now")
 	testing.expect_value(t, sbg_age_label(buf[:], now, now - 3 * 3600, .EN), "3h")
 	testing.expect_value(t, sbg_age_label(buf[:], now, now - 3 * 86400, .EN), "3d")
 }
 
 @(test)
-test_sbg_snooze_presets :: proc(t: ^testing.T) {
-	// Find a Saturday and a Sunday in local time near a fixed instant (timezone independent).
-	base := i64(1_765_000_000)
-	sat, sun: i64
-	for d in 0 ..< 7 {
-		x := sbg_local_at(base, d, 12, 0)
-		switch sbg_local(x).wday {
-		case 6: sat = x
-		case 0: sun = x
-		}
-	}
-	p: [SBG_MAX_PRESETS]Sbg_Preset
-
-	// Saturday 10:30: durations, this evening, tomorrow, next week (Monday is two days away), indefinitely.
-	n := sbg_snooze_presets(sbg_local_at(sat, 0, 10, 30), .EN, &p)
-	testing.expect_value(t, n, 6)
-	want := [6]string{"In 1 hour", "In 3 hours", "This evening", "Tomorrow", "Next week", "Indefinitely"}
-	for i in 0 ..< min(n, 6) do testing.expect_value(t, sbg_preset_label(&p[i]), want[i])
-	testing.expect_value(t, sbg_preset_when(&p[0]), "11:30 AM")
-	testing.expect_value(t, sbg_preset_when(&p[2]), "6:00 PM")
-	testing.expect_value(t, sbg_preset_when(&p[3]), "9:00 AM")
-	testing.expect_value(t, sbg_preset_when(&p[4]), "Mon 9:00 AM")
-	testing.expect_value(t, p[5].until, SBG_INDEFINITE)
-	testing.expect_value(t, sbg_preset_when(&p[5]), "")
-
-	// Saturday 17:30: sorted by wake time, so this evening (18:00) comes before in 1 hour (18:30).
-	n = sbg_snooze_presets(sbg_local_at(sat, 0, 17, 30), .EN, &p)
-	testing.expect_value(t, sbg_preset_label(&p[0]), "This evening")
-	testing.expect_value(t, sbg_preset_label(&p[1]), "In 1 hour")
-
-	// Saturday 22:30: this evening has passed (left out); in 3 hours lands tomorrow and names the day.
-	n = sbg_snooze_presets(sbg_local_at(sat, 0, 22, 30), .EN, &p)
-	testing.expect_value(t, n, 5)
-	testing.expect_value(t, sbg_preset_label(&p[1]), "In 3 hours")
-	testing.expect_value(t, sbg_preset_when(&p[1]), "Sun 1:30 AM")
-
-	// Sunday: Monday 9:00 is tomorrow 9:00, so the two collapse into one "Tomorrow" row.
-	n = sbg_snooze_presets(sbg_local_at(sun, 0, 10, 0), .EN, &p)
-	testing.expect_value(t, n, 5)
-	testing.expect_value(t, sbg_preset_label(&p[3]), "Tomorrow")
-	testing.expect_value(t, sbg_preset_label(&p[4]), "Indefinitely")
-}
-
-@(test)
-test_sbg_partition_folders_and_show_more :: proc(t: ^testing.T) {
+test_sbg_partition_and_folders :: proc(t: ^testing.T) {
 	app := new(App_State)
 	defer free(app)
 	defer sbg_test_free_views(&app.ui_view)
@@ -192,7 +139,7 @@ test_sbg_partition_folders_and_show_more :: proc(t: ^testing.T) {
 	_ = ui_view_put(&app.ui_view, "b0", Ui_Thread_View{settled_at = now - 5})
 	sbg_rebuild(app, now)
 	c := &app.sbg
-	testing.expect_value(t, c.section[9], Sbg_Section.Snoozed)
+	testing.expect_value(t, c.section[9], Sbg_Section.Settled) // put off on the phone
 	testing.expect_value(t, c.section[10], Sbg_Section.Settled)
 	testing.expect_value(t, c.section[11], Sbg_Section.Pinned)
 	testing.expect_value(t, c.sec_top[.Active], i32(9))
@@ -204,38 +151,23 @@ test_sbg_partition_folders_and_show_more :: proc(t: ^testing.T) {
 	clip := Rect{0, 0, 260, 1400}
 	sg := compute_sidebar_geom_in_box(app, 0, 52, 260, 0, 1400, clip)
 	testing.expect(t, sg.sbg.folder_vis[0])
-	testing.expect(t, !sg.sbg.folder_vis[1])
-	// 9 active: 6 previewed + the open one (a0) = 7 listed; 2 hidden behind "Show 2 more".
+	testing.expect(t, !sg.sbg.folder_vis[1] && sg.sbg.quiet_r[1].w > 0, "a name, below the others")
+	testing.expect(t, sg.sbg.quiet_r[1].y > sg.group_end_y[0])
 	listed := 0
 	for ri in 0 ..< sg.row_count {
 		if sg.rows[ri].kind == .Agent && sg.sbg.meta[ri].in_folder do listed += 1
 	}
-	testing.expect_value(t, listed, 7)
-	testing.expect_value(t, sg.sbg.more_n[0], i32(2))
-	testing.expect_value(t, sg.sbg.shelf_n[0], i32(1))
-	testing.expect_value(t, sg.sbg.shelf_n[1], i32(1))
+	testing.expect_value(t, listed, 9) // all that is open
+	testing.expect_value(t, sg.sbg.closed_n, i32(2))
+	testing.expect(t, sg.sbg.closed_bar && sg.sbg.closed_r.y >= sg.list_vp_r.y + sg.list_vp_r.h, "Closed stands under the list")
 	testing.expect_value(t, sg.rows[2].agent_idx, 11) // pinned row comes before the folders
 
-	// "Show 2 more" lists everything and turns into "Show less".
-	mr := sg.sbg.more_r[0]
-	testing.expect(t, sbg_handle_click(app, &sg, mr.x + 20, mr.y + 5))
-	sg = compute_sidebar_geom_in_box(app, 0, 52, 260, 0, 1400, clip)
-	listed = 0
-	for ri in 0 ..< sg.row_count {
-		if sg.rows[ri].kind == .Agent && sg.sbg.meta[ri].in_folder do listed += 1
-	}
-	testing.expect_value(t, listed, 9)
-	testing.expect_value(t, sg.sbg.more_n[0], i32(-1))
-
-	// Collapsed: only the open thread stays; the count and dot cover the other 8.
-	app.sbg.show_all[0] = false
+	// Folded: the open thread and the one that asks stay, and it counts the other 7.
 	app.groups[0].collapsed = true
 	app.agents[3].needs_attention = true
 	app.agents[3].unread = .Reply
 	sg = compute_sidebar_geom_in_box(app, 0, 52, 260, 0, 1400, clip)
-	testing.expect_value(t, sg.sbg.folder_hidden[0], i32(8))
-	testing.expect(t, sg.sbg.folder_dot[0] != .None)
-	testing.expect_value(t, sg.sbg.more_r[0].w, f32(0))
+	testing.expect_value(t, sg.sbg.folder_hidden[0], i32(7))
 
 	// Scope to project 1: project 0's threads leave the list; its empty folder still shows.
 	app.groups[0].collapsed = false
@@ -286,7 +218,7 @@ test_sbg_child_settles_and_snoozes_alone :: proc(t: ^testing.T) {
 	sbg_settle(app, 1)
 	sg := layout(app, clip)
 	testing.expect_value(t, app.sbg.section[1], Sbg_Section.Settled)
-	testing.expect_value(t, sg.sbg.shelf_n[1], i32(1))
+	testing.expect_value(t, sg.sbg.closed_n, i32(1))
 	testing.expect_value(t, app.sbg.section[0], Sbg_Section.Active)
 	testing.expect_value(t, app.sbg.parent[2], i16(0)) // its sibling stays
 
@@ -297,8 +229,8 @@ test_sbg_child_settles_and_snoozes_alone :: proc(t: ^testing.T) {
 
 	sbg_snooze(app, 1, now + 3600)
 	sg = layout(app, clip)
-	testing.expect_value(t, app.sbg.section[1], Sbg_Section.Snoozed)
-	testing.expect_value(t, sg.sbg.shelf_n[0], i32(1))
+	testing.expect_value(t, app.sbg.section[1], Sbg_Section.Settled)
+	testing.expect_value(t, sg.sbg.closed_n, i32(1))
 	sbg_wake(app, 1)
 	_ = layout(app, clip)
 	testing.expect_value(t, app.sbg.parent[1], i16(0))
@@ -345,15 +277,10 @@ test_sbg_ui_state_round_trip :: proc(t: ^testing.T) {
 	testing.expect_value(t, got2, Ui_Thread_View{last_viewed_at = 5})
 }
 
-// Owner: status rows show only the indicator (no word, no elapsed time); other rows keep their age.
+// Owner: status rows show only the indicator (no word, no time); other rows show nothing.
 // The status name moves to the indicator's tooltip, and each static dot colour stays distinct.
 @(test)
 test_sbg_status_slot_dots_only :: proc(t: ^testing.T) {
-	testing.expect_value(t, sbg_slot_shows(.None), Sbg_Slot_Show.Age)
-	for k in Sbg_Slot_Kind {
-		if k == .None do continue
-		testing.expect_value(t, sbg_slot_shows(k), Sbg_Slot_Show.Indicator)
-	}
 	testing.expect_value(t, sbg_slot_tip(.Approval), Str_Id.Tip_St_Approval)
 	testing.expect_value(t, sbg_slot_tip(.Failed), Str_Id.Tip_St_Failed)
 	testing.expect_value(t, sbg_slot_tip(.Done), Str_Id.Tip_St_Done)
@@ -411,11 +338,11 @@ test_sbd_drop_settles_and_brings_back :: proc(t: ^testing.T) {
 
 	// a1 onto the Settled row.
 	lift(app, &sg, 1)
-	testing.expect(t, sbd_follow_limit(app, &sg, 900) < sg.sbg.shelf_r[1].y)
+	testing.expect(t, sbd_follow_limit(app, &sg, 900) < sg.sbg.closed_r.y)
 	app.sb_drag.kind = .Split
 	testing.expect_value(t, sbd_follow_limit(app, &sg, 900), f32(900)) // split pills are not settle targets
 	app.sb_drag.kind = .Agent
-	sx, sy := mid(sg.sbg.shelf_r[1])
+	sx, sy := mid(sg.sbg.closed_r)
 	testing.expect_value(t, sbd_target(app, &sg, sx, sy), Sbd_Target.Settle)
 	zx, zy := mid(sbd_zone(&sg))
 	testing.expect_value(t, sbd_target(app, &sg, zx, zy), Sbd_Target.None) // an active row has nowhere to go back to
@@ -423,13 +350,13 @@ test_sbd_drop_settles_and_brings_back :: proc(t: ^testing.T) {
 	app.sb_drag = {}
 	sg = compute_sidebar_geom_in_box(app, 0, 52, 260, 0, 900, clip)
 	testing.expect_value(t, app.sbg.section[1], Sbg_Section.Settled)
-	testing.expect_value(t, sg.sbg.shelf_n[1], i32(2))
+	testing.expect_value(t, sg.sbg.closed_n, i32(2))
 
 	// Open Settled and lift b0: over its own shelf nothing happens.
-	app.sbg.shelf_open[1] = true
+	app.sbg.closed_open = true
 	sg = compute_sidebar_geom_in_box(app, 0, 52, 260, 0, 900, clip)
 	lift(app, &sg, 2)
-	sx, sy = mid(sg.sbg.shelf_r[1])
+	sx, sy = mid(sg.sbg.closed_r)
 	testing.expect_value(t, sbd_target(app, &sg, sx, sy), Sbd_Target.None)
 	testing.expect_value(t, sbd_drop(app, &sg, sx, sy), Sbd_Target.None)
 	testing.expect_value(t, app.sbg.section[2], Sbg_Section.Settled)

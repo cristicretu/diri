@@ -10,12 +10,17 @@ import "core:strings"
 // the same way (term_end.odin).
 //
 // Where it lands: another pane of the same split, else the session viewed last, else the nearest one in
-// the sidebar (above, or below when it was the top one). Settled and snoozed sessions are put away, so
-// they are never opened by a close; the new-session view shows only when nothing else is left.
+// the sidebar (above, or below when it was the top one). Closed chats are put away, so they are never
+// opened by a close; the new-session view shows only when nothing else is left.
+//
+// A chat that is closed goes to Closed, under the list (sidebar_g.odin): nothing in it ends, a click opens
+// it again, and work it was doing carries on. Closing it there puts it in History, as every close did
+// before. Terminals, notes, browsers and sessions on another machine have nothing to come back to once
+// closed, so they end; ⌘Z brings back either kind.
 
 SBC_HIST :: 32
 ID_CLOSE_CONFIRM :: Widget_Id(189)
-SETTLE_ASK_FROM :: 5 // settling this many at once asks first, whatever the setting
+CLOSE_ASK_FROM :: 5 // ⌫ on this many rows asks first, whatever the setting, when some of them would end
 
 Sidebar_Close_State :: struct {
 	hist:    [SBC_HIST]Sbsel_Id, // sessions in the order they were last open, newest first
@@ -25,7 +30,6 @@ Sidebar_Close_State :: struct {
 	ids:     [MAX_AGENTS]Sbsel_Id,
 	ids_n:   int,
 	draft1:  int, // a draft instead, + 1
-	settle:  bool, // settle `ids` instead of closing them
 	ok_r:    Rect,
 	no_r:    Rect,
 }
@@ -69,9 +73,8 @@ sbc_next :: proc(app: ^App_State, ids: []Sbsel_Id) -> (next: Sbsel_Id) {
 	can :: proc(app: ^App_State, ids: []Sbsel_Id, i: int) -> bool {
 		if i < 0 || i >= app.agent_count || i == app.active_agent do return false
 		id := agent_id(&app.agents[i])
-		if len(id) == 0 || sbc_in(ids, id) || row_dup_hidden(&app.agents[i]) || sbg_settled_now(app, i) do return false
-		v, _ := ui_view_get(&app.ui_view, id)
-		return v.snoozed_until <= diri_now_unix()
+		if len(id) == 0 || sbc_in(ids, id) || row_dup_hidden(&app.agents[i]) do return false
+		return !sbg_closed_now(app, i)
 	}
 
 	// The rest of its split stays on screen.
@@ -119,6 +122,18 @@ sbc_next :: proc(app: ^App_State, ids: []Sbsel_Id) -> (next: Sbsel_Id) {
 		}
 	}
 	return
+}
+
+@(private = "file")
+sbc_prev_ok :: proc(app: ^App_State, i: int) -> bool {
+	return i >= 0 && i != app.active_agent && !sbg_closed_now(app, i)
+}
+
+// The session that was open before this one, or -1.
+sbc_previous :: proc(app: ^App_State) -> int {
+	st := &app.sbc
+	for h in 0 ..< min(st.hist_n, 3) do if i := find_agent_idx_by_id(app, sbsel_id_str(&st.hist[h])); sbc_prev_ok(app, i) do return i
+	return -1
 }
 
 @(private = "file")
@@ -175,7 +190,7 @@ sbc_close :: proc(app: ^App_State, ids: []Sbsel_Id) {
 	if len(ids) == 0 do return
 	if app.sbc.confirm {
 		app.sbc.ids_n = copy(app.sbc.ids[:], ids)
-		app.sbc.draft1, app.sbc.settle = 0, false
+		app.sbc.draft1 = 0
 		sbc_ask(app)
 		return
 	}
@@ -183,35 +198,55 @@ sbc_close :: proc(app: ^App_State, ids: []Sbsel_Id) {
 	sbsel_clear(app)
 }
 
-// Settling `ids`: true when it is many and the question is up instead. The caller then leaves them, and the
-// selection, as they are. Sessions settled already do not count.
-sbc_settle_asks :: proc(app: ^App_State, ids: []Sbsel_Id) -> bool {
-	st := &app.sbc
-	live: [MAX_AGENTS]Sbsel_Id
-	n := 0
-	for &d in ids {
-		i := find_agent_idx_by_id(app, sbsel_id_str(&d))
-		if i < 0 || sbg_settled_now(app, i) do continue
-		live[n] = d
-		n += 1
-	}
-	if n < SETTLE_ASK_FROM do return false
-	st.ids_n = copy(st.ids[:], live[:n])
-	st.draft1, st.settle = 0, true
-	sbc_ask(app)
-	return true
+// Row `idx` is kept when it is closed: a chat, on this machine.
+sbc_shelves :: proc(app: ^App_State, idx: int) -> bool {
+	a := &app.agents[idx]
+	return row_kind(a) == .Chat && len(agent_id(a)) > 0 && !remote_agent_is(a)
 }
 
-// The project menu's Close all sessions, with the question on.
+// Puts chat `idx` in Closed. What is on screen, its split and ⌘Z behave as when a session leaves the list
+// (close_session_at), but its row, its run and the words typed in it stay.
+sbc_shelve :: proc(app: ^App_State, idx: int, keep_redo := false) {
+	a := &app.agents[idx]
+	was, _ := ui_view_get(&app.ui_view, agent_id(a))
+	undo_closed_push(app, Closed_Local_Entry{orig_idx = idx, agent = a^, split = split_undo_note(app, idx), tick = undo_tick_next(app), shelf = true, view = was}, keep_redo)
+	shown := split_active_index(app)
+	save_current_scroll_positions(app)
+	if app.active_agent == idx {
+		thread_draft_leave(app)
+		_ = app_set_active(app, -1)
+		app.words_sel = {}
+	}
+	if si, pi := find_split_for_agent(app, idx); si >= 0 {
+		split_drop_pane(&app.splits[si], pi, si == shown ? &app.split_vis : nil)
+		split_settle(app, si, si == shown)
+	}
+	sbg_settle(app, idx, true)
+}
+
+// The project menu's Close all.
 sbc_ask_group :: proc(app: ^App_State, g: int) {
 	ids: [MAX_AGENTS]Sbsel_Id
 	n := 0
 	for i in 0 ..< app.agent_count {
-		if app.agents[i].group != g || app.agents[i].archived || len(agent_id(&app.agents[i])) == 0 do continue
+		if app.agents[i].group != g || app.agents[i].archived || len(agent_id(&app.agents[i])) == 0 || sbg_closed_now(app, i) do continue
 		sbsel_id_set(&ids[n], agent_id(&app.agents[i]))
 		n += 1
 	}
 	sbc_close(app, ids[:n])
+}
+
+// ⌫: one key with nothing held, so it asks before it ends many terminals at once.
+sbc_close_bare :: proc(app: ^App_State, ids: []Sbsel_Id) {
+	ends := false
+	for &d in ids do if i := find_agent_idx_by_id(app, sbsel_id_str(&d)); i >= 0 && !sbc_shelves(app, i) do ends = true
+	if !ends || len(ids) < CLOSE_ASK_FROM || app.sbc.confirm {
+		sbc_close(app, ids)
+		return
+	}
+	app.sbc.ids_n = copy(app.sbc.ids[:], ids)
+	app.sbc.draft1 = 0
+	sbc_ask(app)
 }
 
 sbc_close_one :: proc(app: ^App_State, idx: int) {
@@ -229,7 +264,7 @@ sbc_close_draft :: proc(app: ^App_State, i: int) {
 	if i < 0 || i >= MAX_HOME_DRAFTS || !app.home_drafts.d[i].used do return
 	if app.sbc.confirm && len(strings.trim_space(hd_text(&app.home_drafts.d[i]))) > 0 {
 		app.sbc.ids_n = 0
-		app.sbc.draft1, app.sbc.settle = i + 1, false
+		app.sbc.draft1 = i + 1
 		sbc_ask(app)
 		return
 	}
@@ -268,7 +303,7 @@ sbc_close_key :: proc(app: ^App_State, sg: ^Sidebar_Geom) {
 // Middle-click in the sidebar list: closes the row under the pointer, or the selection it is part of. On a
 // split that is the pane under the pointer.
 sbc_middle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) {
-	if !rect_contains(sg.list_vp_r, x, y) do return
+	if !sbg_list_hit(sg, x, y) do return
 	units: [192]Sbsel_Unit
 	nu := sbsel_units(sg, units[:])
 	for ri in 0 ..< sg.row_count {
@@ -297,20 +332,18 @@ sbc_middle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) {
 	}
 }
 
-// ── Ask before closing, or settling many ──────────────────────────────────────────────────────
+// ── Ask before closing ──────────────────────────────────────────────────────
 
 Sbc_Str :: enum u8 {
 	Setting,
 	Title_One,
 	Title_Many,
 	Title_Draft,
-	Title_Settle,
 	Busy_One,
 	Busy_Some,
 	Cancel,
 	Close,
 	Discard,
-	Settle,
 }
 
 SBC_STRINGS := [Locale][Sbc_Str]string{
@@ -324,8 +357,6 @@ SBC_STRINGS := [Locale][Sbc_Str]string{
 		.Cancel      = "Cancel",
 		.Close       = "Close",
 		.Discard     = "Discard",
-		.Title_Settle = "Settle %d sessions?",
-		.Settle      = "Settle",
 	},
 	.ES = {
 		.Setting     = "Preguntar antes de cerrar una sesión",
@@ -337,8 +368,6 @@ SBC_STRINGS := [Locale][Sbc_Str]string{
 		.Cancel      = "Cancelar",
 		.Close       = "Cerrar",
 		.Discard     = "Descartar",
-		.Title_Settle = "¿Dar por resueltas %d sesiones?",
-		.Settle      = "Dar por resueltas",
 	},
 	.ZH = {
 		.Setting     = "关闭会话前询问",
@@ -350,8 +379,6 @@ SBC_STRINGS := [Locale][Sbc_Str]string{
 		.Cancel      = "取消",
 		.Close       = "关闭",
 		.Discard     = "丢弃",
-		.Title_Settle = "了结 %d 个会话？",
-		.Settle      = "了结",
 	},
 }
 
@@ -369,7 +396,7 @@ sbc_facts :: proc(app: ^App_State) -> (title, name: string, busy: int) {
 		if first < 0 do first = i
 		if row_working(&app.agents[i]) || resolve_agent_status(&app.agents[i]) == .Working do busy += 1
 	}
-	if st.ids_n > 1 do return fmt.tprintf(SBC_STRINGS[app.locale][st.settle ? .Title_Settle : .Title_Many], st.ids_n), "", busy
+	if st.ids_n > 1 do return fmt.tprintf(SBC_STRINGS[app.locale][.Title_Many], st.ids_n), "", busy
 	if first >= 0 do name = agent_title(&app.agents[first], app.locale)
 	return sbc_tr(app.locale, .Title_One), name, busy
 }
@@ -412,7 +439,7 @@ sbc_confirm_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, r: Rect, w
 		line := st.ids_n > 1 ? fmt.tprintf(SBC_STRINGS[app.locale][.Busy_Some], busy) : sbc_tr(app.locale, .Busy_One)
 		draw_text_ellipsized(dl, line, x, Rect{x, y, tw, 20}, tw, 13.0, th.text_secondary, .Regular)
 	}
-	ok := sbc_tr(app.locale, st.draft1 > 0 ? .Discard : st.settle ? .Settle : .Close)
+	ok := sbc_tr(app.locale, st.draft1 > 0 ? .Discard : .Close)
 	no := sbc_tr(app.locale, .Cancel)
 	ok_w := max(72, measure_text(ok, 12.5, .Regular) + 30)
 	no_w := max(72, measure_text(no, 12.5, .Regular) + 30)
@@ -432,8 +459,7 @@ sbc_confirm_yes :: proc(app: ^App_State) {
 		st.draft1 = 0
 		return
 	}
-	if st.settle do _ = sbsel_bulk_archive(app, st.ids[:st.ids_n]) // one ⌘Z brings them back
-	else do _ = sbsel_bulk_close(app, st.ids[:st.ids_n])
+	_ = sbsel_bulk_close(app, st.ids[:st.ids_n])
 	st.ids_n = 0
 	sbsel_clear(app)
 }

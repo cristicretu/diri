@@ -54,9 +54,11 @@ state_edge_track :: proc(app: ^App_State) {
 	if !g.held do g.t = app.elapsed_sec
 	for i in 0 ..< min(app.agent_count, MAX_AGENTS) {
 		a := &app.agents[i]
-		done := resolve_agent_status(a) == .Completed
+		status := resolve_agent_status(a)
+		done := status == .Completed
 		m := &g.mem[i]
 		key := ca_mark_key_for(agent_id(a))
+		row_mark_note(i, key, status, g.t) // row_marks.odin
 		if m.key != key {
 			m^ = {key = key, done = done, at = -1} // new here: no run for what was already done
 			continue

@@ -1,12 +1,12 @@
 package diri
 
 // ── Drag to settle, drag back ────────────────────────────────────────────────
-// A session dragged onto the Settled row lights it, and letting go there settles it as its Settle
-// button does (the row crumbles in its place, archive_dissolve.odin). A settled session dragged up out
-// of the open Settled list previews its landing slot live in its project (opening a hidden folder, or
+// A session dragged onto the Closed line lights it, and letting go there closes it as its word Close
+// does (the row crumbles in its place, archive_dissolve.odin). A closed session dragged up out
+// of the open Closed list previews its landing slot live in its project (opening a hidden folder, or
 // lighting a collapsed folder header); letting go there un-settles it into that slot. Let go anywhere
-// else and the drag ends as before. A drag that carries the selection (sidebar_select.odin) settles or
-// un-settles all of it.
+// else and the drag ends as before. A drag that carries the selection (sidebar_select.odin) closes or
+// opens all of it.
 
 Sbd_Target :: enum u8 {
 	None,
@@ -15,7 +15,7 @@ Sbd_Target :: enum u8 {
 }
 
 Sbd_State :: struct {
-	glow_sp:          Spring, // the Settled row lit under the pointer
+	glow_sp:          Spring, // the Closed line lit under the pointer
 	zone_sp:          Spring, // the live landing slot / collapsed folder highlight
 	preview_unsettle: bool,   // dragged settled row(s) are projected into their project slot
 }
@@ -25,14 +25,14 @@ sbd_target :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> Sbd_Target 
 	d := &app.sb_drag
 	if d.kind != .Agent || !sb_drag_lifted(d) || !app.sbg.valid do return .None
 	idx := d.src_idx
-	if idx < 0 || idx >= app.agent_count || app.agents[idx].archived || !rect_contains(sg.list_vp_r, x, y) do return .None
+	if idx < 0 || idx >= app.agent_count || app.agents[idx].archived do return .None
 	if sbg_settled_now(app, idx) {
 		if z := sbd_zone(sg); z.h > 0 && rect_contains(z, x, y) do return .Unsettle
 		return .None
 	}
 	#partial switch app.sbg.section[idx] {
 	case .Ungrouped, .Pinned, .Active:
-		if r := sg.sbg.shelf_r[1]; r.w > 0 && rect_contains(r, x, y) do return .Settle
+		if sbg_closed_hit(sg, x, y) do return .Settle
 	}
 	return .None
 }
@@ -53,9 +53,9 @@ sbd_previewing :: proc(app: ^App_State, idx: int) -> bool {
 	return false
 }
 
-// The list a settled row goes back to: under the New row, above the shelves, on screen.
+// The list a settled row goes back to: under the New row, above Closed, on screen.
 sbd_zone :: proc(sg: ^Sidebar_Geom) -> Rect {
-	shelf := sg.sbg.shelf_r[0].w > 0 ? sg.sbg.shelf_r[0] : sg.sbg.shelf_r[1]
+	shelf := sg.sbg.closed_r
 	if shelf.w <= 0 do return {}
 	top := sg.list_vp_r.y + 2
 	for ri in 0 ..< sg.row_count {
@@ -86,20 +86,23 @@ sbd_drop :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> Sbd_Target {
 	} else {
 		sbsel_id_set(&one[0], agent_id(&app.agents[app.sb_drag.src_idx]))
 	}
+	if t == .Settle {
+		app.sb_drag = {}
+		sbc_close(app, ids) // sidebar_close.odin
+	}
 	for &d in ids {
 		idx := find_agent_idx_by_id(app, sbsel_id_str(&d))
 		if idx < 0 do continue
-		if t == .Settle && !sbg_settled_now(app, idx) do sbg_settle(app, idx, true)
 		if t == .Unsettle && sbg_settled_now(app, idx) do sbg_unsettle(app, idx, true)
 	}
 	if st.drag_multi {
 		st.drag_multi = false
-		sbsel_clear(app)
+		if !sbc_confirm_on_top(app) do sbsel_clear(app)
 	}
 	return t
 }
 
-// The Settled row's light, 0..1 (sbg_draw_chrome).
+// The Closed line's light, 0..1 (sbg_draw_chrome).
 sbd_glow :: proc(app: ^App_State) -> f32 {
 	return clamp(app.sbd.glow_sp.value, 0, 1)
 }
@@ -151,11 +154,11 @@ sbd_draw_slot :: proc(dl: ^Draw_List, r: Rect, idx: int, app: ^App_State, th: ^T
 	draw_rect(dl, r, fill, r.h * 0.5, border, 1.0)
 }
 
-// How far down the lifted row may go: a row that can be settled stops above the Settled row, so the
+// How far down the lifted row may go: a row that can be settled stops above the Closed line, so the
 // row it is held over stays readable (sbg_drag_follow).
 sbd_follow_limit :: proc(app: ^App_State, sg: ^Sidebar_Geom, hi: f32) -> f32 {
 	d := &app.sb_drag
-	r := sg.sbg.shelf_r[1]
+	r := sg.sbg.closed_r
 	if d.kind == .Split || sb_drag_out(d) || r.w <= 0 || !app.sbg.valid || d.src_idx < 0 || d.src_idx >= app.agent_count do return hi
 	if sbg_settled_now(app, d.src_idx) do return hi
 	#partial switch app.sbg.section[d.src_idx] {

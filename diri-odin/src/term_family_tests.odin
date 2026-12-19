@@ -482,7 +482,7 @@ test_fam_sidebar_png :: proc(t: ^testing.T) {
 			if shot == "parent-settled" {
 				app.active_agent = 3
 				sbg_settle(app, p)
-				app.sbg.shelf_open[1] = true
+				app.sbg.closed_open = true
 			}
 			qcap: i32
 			quads := diri_os_headless_quad_buf(&qcap)

@@ -9,9 +9,9 @@ import "../sysport/posix"
 
 // `diri-odin --render-archive-dissolve OUT [light] [time]`: sessions settled from the sidebar,
 // headless, through the real app_frame. HOME is OUT/home.
-//   before.png, after.png   the same moment, 0.16 s after Settle: today's move and the dissolve
-//   one/f-NNNN.png          one row settled from its hover button, 60 fps
-//   three/f-NNNN.png        three selected rows settled with ⌫, 60 fps
+//   before.png, after.png   the same moment, 0.16 s after Close: today's move and the dissolve
+//   one/f-NNNN.png          one row closed from its hover word, 60 fps
+//   three/f-NNNN.png        three selected rows closed with ⌫, 60 fps
 //   slow/f-NN.png           one row every 1/30 s, for a frame strip
 //   haptics.txt             the trackpad taps, against the frame each lands on (haptics.odin)
 //   time                    GPU time per frame in a 1728 x 1117 window, no PNGs
@@ -126,13 +126,13 @@ archive_dissolve_render_main :: proc(args: []string) -> int {
 	if timing do return ar_time()
 	haptic_render_begin(out) // haptics.txt: the taps, against the frames that show them
 
-	// The same moment with and without: hover the row, Settle, 0.16 s later.
+	// The same moment with and without: hover the row, Close, 0.16 s later.
 	one := ar_idx("t-ad-3")
 	settle_one :: proc(idx: int) {
 		r := ar_row(idx)
 		ar_hover(r.x + r.w - 20, r.y + r.h * 0.5)
 		ar_idle(8)
-		ar_click(r.x + r.w - 20, r.y + r.h * 0.5) // the row's Settle button
+		ar_click(r.x + r.w - 20, r.y + r.h * 0.5) // the row's word Close
 	}
 	unsettle :: proc(ids: []string) {
 		ar_hover(900, 400)
@@ -188,7 +188,7 @@ archive_dissolve_render_main :: proc(args: []string) -> int {
 	ar_idle(30)
 	unsettle({"t-ad-3"})
 
-	// Three, selected and settled together with ⌫.
+	// Three, selected and closed together with ⌫.
 	wl_mkdir_all(fmt.tprintf("%s/three", out))
 	n = 0
 	ids := []string{"t-ad-2", "t-ad-4", "t-ad-5"}
@@ -203,7 +203,7 @@ archive_dissolve_render_main :: proc(args: []string) -> int {
 	}
 	sel: [3]Sbsel_Id
 	for id, i in ids do sbsel_id_set(&sel[i], id)
-	_ = sbsel_bulk_archive(&g_app, sel[:])
+	_ = sbsel_bulk_close(&g_app, sel[:])
 	for _ in 0 ..< 76 {
 		ar_frame()
 		ar_png(fmt.tprintf("three/f-%04d", n)); n += 1
