@@ -93,6 +93,10 @@ test_remote_windows_real_host :: proc(t: ^testing.T) {
 		when ODIN_OS == .Darwin do agents_stage(t, host)
 	case "wake":
 		wake_stage(t, host)
+	case "settings":
+		settings_stage(t, host)
+	case "line":
+		line_stage(t, host)
 	case:
 		testing.expect(t, false, "no such stage")
 	}
@@ -381,4 +385,31 @@ wake_stage :: proc(t: ^testing.T, host: string) {
 	say_link("wake", cn, t0)
 	fmt.printfln("WIN wake sent_again=%d missed=%v", cn.stat_wake_sends, remote_conn_wake_missed(cn))
 	testing.expect(t, remote_conn_state(cn) == .Online)
+}
+
+// Reads the wake settings as the setup page does, after changing DIRI_WINDOWS_SET if it is given.
+@(private = "file")
+settings_stage :: proc(t: ^testing.T, host: string) {
+	set: Maybe(Remote_Wake_Setting)
+	name := os.get_env("DIRI_WINDOWS_SET", context.temp_allocator)
+	for s in Remote_Wake_Setting do if fmt.tprint(s) == name do set = s
+	if !testing.expect(t, (set != nil) == (len(name) > 0)) do return
+	t0 := time.tick_now()
+	f, err := remote_wake_settings(host, set)
+	fmt.printfln("WIN settings set=%s read=%v reason_bytes=%d admin=%v cable=%v mac=%v ms=%d", len(name) > 0 ? name : "none", f.have, len(err), f.admin, f.cable, f.mac != {}, ms(t0))
+	for s in Remote_Wake_Setting do fmt.printfln("WIN settings %v=%v raw=%d", s, f.settings[s], f.raw[s])
+	testing.expect(t, f.have && len(err) == 0)
+	if s, has := set.?; has do testing.expect(t, f.settings[s] == .Right)
+}
+
+// The line a person runs at the PC, with the key it already has (DIRI_WINDOWS_KEY), and once more.
+@(private = "file")
+line_stage :: proc(t: ^testing.T, host: string) {
+	line := remote_windows_open_line(os.get_env("DIRI_WINDOWS_KEY", context.temp_allocator))
+	if !testing.expect(t, len(line) > 0, "no key") do return
+	for round in ([]string{"first", "second"}) {
+		out, code := ask(host, round, line)
+		fmt.printfln("WIN line names_the_pc=%v fingerprint=%v", strings.contains(out, "In Diri, connect to:"), strings.contains(out, "SHA256:"))
+		testing.expect(t, code == 0 && strings.contains(out, "In Diri, connect to:"))
+	}
 }

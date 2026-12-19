@@ -4,7 +4,7 @@
     DIRI_WINDOWS_HOST=pc scripts/windows_host_check.py [STAGE...] [--tests BINARY]
 
 DIRI_WINDOWS_HOST is an ssh target that `ssh` reaches without asking anything. Without it nothing runs.
-Stages, in order (all but the last three when none is named):
+Stages, in order (the first seven when none is named):
   local     this computer only: ssh finds the target's settings with the HOME the check uses
   probe     read-only on the PC: the app's PowerShell question through its SSH server
   install   the app's own way in: the helper goes to %USERPROFILE%\\.diri-odin-host\\bin, checksum checked
@@ -14,10 +14,15 @@ Stages, in order (all but the last three when none is named):
   left      read-only: what is on the PC now
   agents    installs Claude Code on the PC if it isn't there, as the app's button does, then one chat signed in
             as this Mac is: it SENDS this account's Claude sign-in to the PC
+  settings  read-only: the wake settings, as the setup page reads them
+  wake-set  CHANGES the PC: turns fast startup on and the adapter's magic packet off, then lets the app put
+            each right. What was there is written down first, and put back at the end
+  line      CHANGES the PC: runs the setup page's line twice, with the key that gets in already
   wake      the PC is OFF: sends the packet, then waits for it as the app does (up to 5 minutes).
             DIRI_WINDOWS_WAKE_ADDR and _PORT: the router's. DIRI_WINDOWS_WAKE_MAC unless `scripts` found it.
-  remove    deletes .diri-odin-host on the PC (refused while sessions run), with any sign-in sent there, and
-            the check's folder here. Claude Code stays; it says where
+  remove    puts back what wake-set or line changed, if they didn't. Deletes .diri-odin-host on the PC
+            (refused while sessions run), with any sign-in sent there, and the check's folder here. Claude
+            Code, OpenSSH Server and the key stay; it says where
 
 BINARY is the app's tests, built in diri-odin/ after ./build.sh with:
   odin test src -define:ODIN_TEST_NAMES=diri.test_remote_windows_real_host -keep-executable -out:BINARY ...
@@ -33,7 +38,7 @@ sys.dont_write_bytecode = True
 import host_link
 from host_link import KILL, PIPE_STDIN, PLAIN, RESIZE, RETURN_SHELL, STATS, STATS_REQ, s
 
-STAGES = ["local", "probe", "install", "sessions", "scripts", "app", "left", "agents", "wake", "remove"]
+STAGES = ["local", "probe", "install", "sessions", "scripts", "app", "left", "agents", "settings", "wake-set", "line", "wake", "remove"]
 ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 HERE = "/tmp/diri-windows-check-%d" % os.getuid() if hasattr(os, "getuid") else os.path.join(os.environ["TEMP"], "diri-windows-check")
 HOME = os.path.join(HERE, "home")
@@ -68,10 +73,10 @@ def ask(script, limit=90):
     return r.returncode, r.stdout.decode("utf-8", "replace")
 
 
-def tests(stage):
+def tests(stage, **more):
     """A stage that is the app's own code (src/remote_win_real_host_tests.odin)."""
     need(binary and os.path.exists(binary), "needs --tests BINARY (see --help)")
-    env = dict(os.environ, HOME=HOME, DIRI_WINDOWS_HOST=target, DIRI_WINDOWS_HOST_STAGE=stage, DIRI_WINDOWS_HOST_SSH=SSH)
+    env = dict(os.environ, HOME=HOME, DIRI_WINDOWS_HOST=target, DIRI_WINDOWS_HOST_STAGE=stage, DIRI_WINDOWS_HOST_SSH=SSH, **more)
     p = subprocess.Popen([binary], cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     lines = []
     for line in p.stdout:
@@ -242,11 +247,74 @@ def left():
 if(Test-Path $f){"CLAUDE version=$((& $f --version) -replace ' .*') bytes=$((Get-Item $f).Length)"}else{'CLAUDE none'}""")
     c = re.search(r"CLAUDE (none|version=[\w.-]* bytes=\d+)", out)
     say("left", "Claude Code: %s" % ("unknown" if not c else "none" if c.group(1) == "none" else "%USERPROFILE%\\.local\\bin\\claude.exe " + c.group(1)))
+    code, out = ask("""$f="$env:ProgramData\\ssh\\administrators_authorized_keys";"SSH service=$((Get-Service sshd -EA 0).StartType) keys=$(if(Test-Path $f){@(Get-Content $f|Where-Object{$_ -match '^\\S+ \\S+'}).Count}else{0}) diri_rule=$([bool](Get-NetFirewallRule -Name Diri-SSH -EA 0))\"""")
+    c = re.search(r"SSH (service=\w* keys=\d+ diri_rule=\w+)", out)
+    say("left", "OpenSSH Server: " + (c.group(1) if c else "unknown"))
     return int(m.group(2))
+
+
+ADAPTER = """$a=$null;foreach($r in (Get-NetRoute -DestinationPrefix '0.0.0.0/0' -EA 0|Sort-Object {$_.RouteMetric+$_.InterfaceMetric})){$x=Get-NetAdapter -InterfaceIndex $r.ifIndex -EA 0;if($x -and $x.HardwareInterface){$a=$x;break}}
+function wk{Get-NetAdapterAdvancedProperty -Name $a.Name -EA 0|Where-Object{'*WakeOnMagicPacket','S5WakeOnLan' -contains $_.RegistryKeyword}}
+$k='HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power'
+"""
+WAS = os.path.join(HERE, "settings-were.json")
+
+
+def settings_now():
+    """What the stages that change the PC touch, as Windows has it."""
+    code, out = ask(ADAPTER + """$p=@(wk|ForEach-Object{"$($_.RegistryKeyword)=$(@($_.RegistryValue)[0])"}) -join ','
+"NOW fast=$((Get-ItemProperty $k).HiberbootEnabled) wake=$p rule=$([int][bool](Get-NetFirewallRule -Name Diri-SSH -EA 0)) sshd=$((Get-Service sshd).StartType)\"""")
+    m = re.search(r"NOW fast=(\d*) wake=([\w*=,]*) rule=([01]) sshd=(\w+)", out)
+    need(code == 0 and m, "no answer (exit %d)" % code)
+    return {"fast": m.group(1), "wake": m.group(2), "rule": m.group(3), "sshd": m.group(4)}
+
+
+def remember():
+    was = settings_now()
+    if not os.path.exists(WAS):
+        with open(WAS, "w") as f: json.dump(was, f)
+    say("settings", "before: " + " ".join("%s=%s" % x for x in was.items()))
+
+
+def put_back():
+    if not os.path.exists(WAS): return
+    with open(WAS) as f: was = json.load(f)
+    now, script = settings_now(), ADAPTER + "$ErrorActionPreference='Stop'\n"
+    if now["fast"] != was["fast"]: script += "Set-ItemProperty $k HiberbootEnabled %d\n" % int(was["fast"]) if was["fast"] else "Remove-ItemProperty $k HiberbootEnabled\n"
+    for word, value in (x.split("=") for x in was["wake"].split(",") if x and x not in now["wake"].split(",")):
+        script += "wk|Where-Object{$_.RegistryKeyword -eq '%s'}|Set-NetAdapterAdvancedProperty -RegistryValue %d -NoRestart\n" % (word, int(value))
+    if now["rule"] == "1" and was["rule"] == "0": script += "Remove-NetFirewallRule -Name Diri-SSH\n"
+    if now != was: need(ask(script)[0] == 0, "couldn't put the PC's settings back: " + json.dumps(was))
+    now = settings_now()
+    say("settings", "after:  " + " ".join("%s=%s" % x for x in now.items()))
+    need(now == was, "the PC's settings aren't what they were: " + json.dumps(was))
+    os.remove(WAS)
+
+
+def wake_set():
+    remember()
+    try:
+        # The adapter isn't restarted, so the connection stays.
+        code, _ = ask(ADAPTER + "$ErrorActionPreference='Stop'\nSet-ItemProperty $k HiberbootEnabled 1\nwk|Set-NetAdapterAdvancedProperty -RegistryValue 0 -NoRestart")
+        need(code == 0, "exit %d" % code)
+        say("wake-set", "made wrong: " + " ".join("%s=%s" % x for x in settings_now().items()))
+        for name in ("Fast", "Magic"): tests("settings", DIRI_WINDOWS_SET=name)
+    finally: put_back()
+
+
+def line():
+    files = re.findall(r"^identityfile (.*)$", subprocess.run(["ssh", "-G", "--", target], capture_output=True, text=True).stdout, re.M)
+    keys = [p for p in (os.path.expanduser(f) + ".pub" for f in files) if os.path.exists(p)]
+    need(keys, "no public key here")
+    remember()
+    try:
+        with open(keys[0]) as f: tests("line", DIRI_WINDOWS_KEY=f.read().strip())
+    finally: put_back()
 
 
 def remove():
     need(left() == 0, "sessions still run there")
+    put_back()
     r = subprocess.run(ssh_argv("rmdir /s /q " + FOLDER), stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
     say("remove", "exit=%d" % r.returncode)
     left()
@@ -269,8 +337,8 @@ os.chmod(SSH, 0o700)
 for stage in [x for x in STAGES if x in args] if args else STAGES[:7]:
     at = time.time()
     try:
-        if stage in ("probe", "install", "scripts", "app", "agents", "wake"): tests(stage)
-        else: globals()[stage]()
+        if stage in ("probe", "install", "scripts", "app", "agents", "settings", "wake"): tests(stage)
+        else: globals()[stage.replace("-", "_")]()
     except (Failed, host_link.Ended) as e: sys.exit("%-8s FAILED: %s" % (stage, e))
     except subprocess.TimeoutExpired: sys.exit("%-8s FAILED: no answer in time" % stage)
     say(stage, "done (%.1f s)" % (time.time() - at))
