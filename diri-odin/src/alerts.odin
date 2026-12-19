@@ -603,6 +603,7 @@ alerts_tick :: proc(app: ^App_State) {
 			if kind == .None do continue
 			a := &app.agents[i]
 			if kind == .Finished && limit_agent_quiet(app, i) do continue // usage_limit.odin says it, without a sound
+			if kind == .Finished && alert_stopped(app, i) do continue // the person stopped it, perhaps from another chat
 			if kind == .Finished && alert_run_failed(app, i) do kind = .Failed
 			if kind == .Finished && sched_agent_is_run(app, i) do continue // schedules_ui.odin: a finished run waits in the sidebar
 			d := notify_decide(Notify_View{
@@ -728,6 +729,12 @@ alert_build_sound_cue :: proc(tr: ^Alert_Tracker, app: ^App_State, name: string,
 }
 
 // A finished run that ended in an error (chat error, or a terminal agent's non-zero exit).
+alert_stopped :: proc(app: ^App_State, i: int) -> bool {
+	if row_kind(&app.agents[i]) != .Chat do return false
+	dt := app_store_thread_for_agent(app, i)
+	return dt != nil && dt.stopped
+}
+
 alert_run_failed :: proc(app: ^App_State, i: int) -> bool {
 	a := &app.agents[i]
 	if a.status_failed_at > 0 do return true

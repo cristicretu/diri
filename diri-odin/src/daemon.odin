@@ -491,6 +491,7 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 	ji := daemon_find_job(d, thread_id)
 	if ji >= 0 {
 		d.jobs[ji].stopped_by_user = true
+		if ti := store_find_thread(&d.state, thread_id); ti >= 0 && d.state.threads[ti].running do d.state.threads[ti].stopped = true
 		if len(d.jobs[ji].remote_host) > 0 {
 			remote_chat_kill(d.jobs[ji].remote_host, d.jobs[ji].remote_sid)
 			d.jobs[ji].exited = true
@@ -1590,7 +1591,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		if len(prompt) > 0 && kind == "chat" {
 			asked := result_prompt(prompt, d.state.threads[0].result_schema)
 			framed := len(caller) > 0 ? fam_frame_message(.Message, fam_session_title(d, caller), caller, asked) : (len(asked) > len(prompt) ? asked : "") // who it is from (group_chat.odin)
-			daemon_launch_thread_turn(d, 0, spec, prompt, cwd, nil, true, cli_prompt_override = framed, turn_by = caller)
+			daemon_launch_thread_turn(d, 0, spec, prompt, cwd, nil, true, user_mention = fam_from_mention(&d.state.threads[0], caller), cli_prompt_override = framed, turn_by = caller)
 		} else {
 			daemon_save_state(d)
 			daemon_broadcast_state(d)
@@ -1625,6 +1626,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "tag_agent":
 		if fam_tag_agent_op(d, client_fd, obj) do return // tagged from a terminal (term_family.odin)
 		daemon_tag_agent_op(d, client_fd, obj) // group_chat.odin
+
+	case "family_send", "family_continue": // family_daemon.odin
+		daemon_fam_op(d, op, obj)
 
 	case "relay_taken": // diri_wait_for_session returned this reply to the agent that asked (group_chat.odin)
 		group_relay_taken(&d.state, json_obj_str(obj, "thread_id", ""), json_obj_str(obj, "child_session_id", ""))

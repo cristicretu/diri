@@ -192,6 +192,7 @@ msg_look :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat_Lay, g
 	k.ends = m.from_user ? true : reply_run_ends(live.messages[:], mi, live.id, live.model_id, grp_live)
 	if !m.from_user do k.key = reply_meta_key(reply_head_key(k.key, k.head), k.ends)
 	if len(g_subagents.msgs) > 0 do k.key = subagents_height_key(k.key, live.id, mi)
+	if !m.from_user do k.key = fam_height_key(k.key, live.id, mi) // family.odin
 	if len(live.setup_cards) > 0 do k.key = setup_cards_height_key(k.key, live, mi) // setup_card.odin
 	return
 }
@@ -200,7 +201,9 @@ msg_look :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat_Lay, g
 chat_msg_height :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat_Lay, grp_live: int, th: ^Theme) -> Chat_Height_Entry {
 	m := &live.messages[mi]
 	last := mi == len(live.messages) - 1
-	if reply_steered_away(m, cl.split ? live.running && last : mi == grp_live, live.id, mi) do return {}
+	if reply_steered_away(m, cl.split ? live.running && last : mi == grp_live, live.id, mi) {
+		return {total_h = cl.split ? 0 : fam_result_h(live, mi)} // family.odin
+	}
 	k := chat_msg_look(app, live, mi, cl, grp_live)
 	if e, ok := chat_height_cache_get(cl.cache, mi, k.key); ok do return e
 	if k.old do k = chat_msg_look_now(app, live, mi, cl, grp_live) // it changed meanwhile
@@ -284,7 +287,7 @@ chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^
 	grp_live := cl.split ? -1 : group_live_idx(live)
 	from := chat_from(live)
 	e: Chat_Height_Entry
-	if !cl.split && !live.running && sub_dock_pad(live) == 0 &&
+	if !cl.split && !live.running &&
 	   chat_height_cache_fast_ok(c, from, len(live.messages), cl.w, cl.reply_inset, cl.sm, c.fast.find_room, cl.table_wide, app.size_tier, app.locale, privacy_mode_active(), app.client.dirty_version, visual_state_rev(), code_wrap_rev(), tool_details_rev(), diri_os_image_gen()) &&
 	   mi >= from && mi < len(c.entries) {
 		y += c.entries[mi].y_off

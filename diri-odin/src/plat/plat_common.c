@@ -829,6 +829,7 @@ static void build_frame(float lw, float lh, float bg[4], int32_t *count, bool ag
     const DiriEvent *events = diri_evq_take(&g_events, &n);
     uint32_t gen = g_gen;
     bool dark = false;
+    g_plat_veil_n = 0; // a frame that ends early has none
     g_in_frame = true;
     g_want_anim = g_plat_frame_fn(events, n, lw, lh, dt, g_quads, PLAT_MAX_QUADS, count, bg, &dark, g_ime);
     g_in_frame = false;
@@ -838,6 +839,40 @@ static void build_frame(float lw, float lh, float bg[4], int32_t *count, bool ag
     static bool redraw;
     redraw = g_gen != gen && !redraw;
     if (redraw) g_dirty = true;
+}
+
+// ── The blurred page under the names (composer_blur.odin) ────────────────────
+
+PlatVeil g_plat_veils[PLAT_VEILS];
+int32_t g_plat_veil_n;
+bool g_plat_veils_fail;
+
+bool diri_os_composer_blur_ready(void) { return !g_plat_veils_fail; }
+void diri_os_composer_blur_release(void) { g_plat_veil_n = 0; } // the backends let go with the next frame
+int32_t diri_os_composer_blur_bytes(void) { return 0; }
+void diri_os_composer_blur_set(const DiriComposerBlurRegion *r, int32_t count) {
+    g_plat_veil_n = 0;
+    for (int32_t i = 0; i < count && g_plat_veil_n < PLAT_VEILS; i++)
+        if (r[i].veil > 0 && r[i].strip[2] >= 2 && r[i].strip[3] >= 2) g_plat_veils[g_plat_veil_n++].r = r[i];
+}
+
+// Once the app's quads are there: what each veil is made from.
+static void veils_keys(int32_t n, float lw, float lh) {
+    for (int32_t i = 0; i < g_plat_veil_n; i++) {
+        PlatVeil *v = &g_plat_veils[i];
+        if (v->r.q0 > n) v->r.q0 = n;
+        float at[7] = {v->r.strip[0], v->r.strip[1], v->r.strip[2], v->r.strip[3], v->r.blur_scale, lw, lh};
+        uint64_t h = 0xcbf29ce484222325ull ^ (uint64_t)v->r.q0;
+        for (int32_t k = 0; k < 7; k++) { uint32_t w; memcpy(&w, &at[k], 4); h = (h ^ w) * 0x100000001b3ull; }
+        const uint8_t *p = (const uint8_t *)g_quads;
+        for (size_t k = 0, len = sizeof(DiriQuad) * (size_t)v->r.q0; k + 8 <= len; k += 8) {
+            uint64_t w;
+            memcpy(&w, p + k, 8);
+            h = (h ^ w) * 0x9e3779b185ebca87ull;
+            h ^= h >> 29;
+        }
+        v->key = h | 1; // 0: nothing made yet
+    }
 }
 
 bool plat_render(int32_t pw, int32_t ph) {
@@ -883,6 +918,7 @@ bool plat_render(int32_t pw, int32_t ph) {
     g_built.gen = g_gen;
     g_built.ok = true;
     memcpy(g_built.clear, clear, sizeof clear);
+    veils_keys(count, lw, lh);
     gfx_frame(g_quads, loops_add(count, diri_os_media_time(), pw, ph, part), lw, lh, g_scale, clear, pw, ph, NULL);
     double t2 = plat_now_ms(), wait = g_plat_frame_wait_ms, waited_in = wait - waited_before;
     g_plat_frame_wait_ms = 0;
@@ -1108,6 +1144,7 @@ bool diri_os_headless_render_png(const char *path, int32_t n, float lw, float lh
     uint8_t *px = malloc((size_t)w * (size_t)h * 4);
     float a = bg[3], back = g_keep_alpha ? 0 : 0.08f; // opaque over a backdrop, as on macOS
     float clear[4] = {bg[0] * a + back * (1 - a), bg[1] * a + back * (1 - a), bg[2] * a + back * (1 - a), g_keep_alpha ? a : 1};
+    veils_keys(n, lw, lh);
     bool ok = px && g_gfx && gfx_read(g_quads, n, lw, lh, g_scale, clear, w, h, px) && stbi_write_png(path, w, h, 4, px, w * 4) != 0;
     free(px);
     return ok;

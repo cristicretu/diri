@@ -15,6 +15,7 @@ extern "C" {
 #endif
 
 #include "../platform.h" // C: plat_d3d.cpp calls diri_os_request_render
+#include "../composer_blur_bridge.h"
 
 #define PLAT_ATLAS 2048
 #define PLAT_IMG_ATLAS 4096
@@ -50,6 +51,17 @@ bool gfx_images(int32_t size);     // the RGBA texture is size x size from now o
 // part (pixels x y w h, from the top left): only that differs from the frame before; NULL: anything may.
 void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const int32_t part[4]);
 bool gfx_read(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, uint8_t *rgba);
+
+// The blurred page under the names (composer_blur_veil). The frame's quads up to q0 are drawn small,
+// blurred, and laid over the sheet before quad q0. Nothing is kept while there is none.
+#define PLAT_VEILS 2 // COMPOSER_VEILS_MAX in composer_blur.odin
+typedef struct {
+    DiriComposerBlurRegion r;
+    uint64_t key; // of all it is made from: the same key is the same picture
+} PlatVeil;
+extern PlatVeil g_plat_veils[PLAT_VEILS]; // plat_common.c; by q0, all within the app's quads
+extern int32_t g_plat_veil_n;
+extern bool g_plat_veils_fail; // the driver can't: the app dims the page instead
 
 // ── Window ───────────────────────────────────────────────────────────────────
 void win_wake(void);                       // any thread: the main loop looks at its queues

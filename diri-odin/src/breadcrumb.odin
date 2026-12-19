@@ -412,7 +412,8 @@ bc_handle_click :: proc(app: ^App_State, active_si: int, is_home: bool, x, y: f3
 	case .Ancestor:
 		idx := int(c.agent)
 		if !bc_agent_ok(app, idx, s.ids[ci]) do return true
-		select_agent(app, idx)
+		if active_si < 0 do fam_zoom_to(app, idx, -1) // family_zoom.odin
+		else do select_agent(app, idx)
 	case .Ellipsis:
 		bc_open_menu(app, slot, c.r)
 	}

@@ -40,9 +40,7 @@ drawn_hits_forget :: proc(app: ^App_State) {
 	visual_hits_forget()
 	g_work_log_hit_count = 0
 	g_subagents.hit_count = 0
-	g_sub_dock.reply_count = 0
-	g_sub_dock.hit_count = 0
-	g_sub_dock.summary_r = {}
+	fam_hits_forget() // family_line.odin
 	tool_drawer_reset_hits()
 	msg_actions_forget()
 	ae_ui_reset_hits()

@@ -58,6 +58,7 @@ mention_add_file_candidates :: proc(query, root: string, out: []Mention_Candidat
 @(private = "file")
 mention_kind_section_label :: proc(loc: Locale, kind: Mention_Candidate_Kind) -> string {
 	switch kind {
+	case .Family:  return tr(loc, .Fam_Sessions)
 	case .Agent:   return tr(loc, .Mention_Agents)
 	case .Thread:  return tr(loc, .Mention_Threads)
 	case .Project: return tr(loc, .Mention_Projects)

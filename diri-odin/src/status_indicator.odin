@@ -381,6 +381,8 @@ status_sync_chat :: proc(app: ^App_State, a: ^Agent_Thread, dt: ^Store_Thread, v
 		a.unread = .No
 	case v.forced_unread && max(a.status_completed_at, a.status_failed_at) > 0:
 		a.unread = .Marked
+	case dt.stopped: // the person stopped it: there is no answer to read
+		a.unread = .No
 	case thread_completion_unread(a.status_completed_at, v.last_viewed_at):
 		a.unread = .Reply
 	case:

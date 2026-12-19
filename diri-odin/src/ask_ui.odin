@@ -49,7 +49,6 @@ ASK_UI_MAX_SHARE :: f32(0.6) // of the room above the composer: the rest shows w
 
 g_ask_ui: Ask_UI
 
-@(private = "file")
 ask_ui_reset :: proc(u: ^Ask_UI) {
 	for &c in u.custom {
 		delete(c)
@@ -513,7 +512,7 @@ ask_ui_handle_text :: proc(app: ^App_State, ev: Event) -> bool {
 
 // The wheel over the question card, when its options do not all fit.
 ask_ui_wheel :: proc(x, y, dy: f32, phase: i32) -> bool {
-	return ff_ask_wheel(&g_ask_ui.anim, &g_ask_ui.hit, x, y, dy, phase) // ff_ask_card.odin
+	return ff_ask_wheel(&g_ask_ui.anim, &g_ask_ui.hit, x, y, dy, phase) || fam_ask_wheel(x, y, dy, phase) // ff_ask_card.odin
 }
 
 ask_ui_click :: proc(app: ^App_State, mx, my: f32) -> bool {
@@ -546,7 +545,6 @@ ask_ui_click :: proc(app: ^App_State, mx, my: f32) -> bool {
 
 // ── Layout + drawing ─────────────────────────────────────────────────────────
 
-@(private = "file")
 ask_ui_build_spec :: proc(u: ^Ask_UI, p: ^Pending_Ask, loc: Locale, compact: bool, opts_buf: ^[FF_ASK_MAX_OPTS]FF_Ask_Option) -> FF_Ask_Spec {
 	qi := clamp(u.q_index, 0, len(p.questions) - 1)
 	q := &p.questions[qi]
@@ -597,7 +595,6 @@ ask_ui_build_spec :: proc(u: ^Ask_UI, p: ^Pending_Ask, loc: Locale, compact: boo
 }
 
 // The tallest the card may be above what is docked under it.
-@(private = "file")
 ask_ui_max_h :: proc(u: ^Ask_UI, approval_h: f32) -> f32 {
 	return u.room > 0 ? max(1.0, (u.room - approval_h) * ASK_UI_MAX_SHARE) : 0
 }
@@ -615,7 +612,7 @@ ask_card_height :: proc(p: ^Pending_Ask, w: f32, loc: Locale = .EN, compact: boo
 ask_dock_pad :: proc(app: ^App_State, comp_w: f32) -> f32 {
 	ap := approval_dock_pad(app, comp_w) // approvals_ui.odin: tool approvals dock under the question
 	_, p := ask_ui_pending(app)
-	if p == nil do return ap
+	if p == nil do return ap > 0 ? ap : fam_ask_pad(app, comp_w) // family_ask.odin: a question of an agent it sent
 	return ap + ask_card_height(p, max(160.0, comp_w), app.locale, app.size_tier == .Compact, ask_ui_max_h(&g_ask_ui, ap)) + 8.0
 }
 
@@ -629,7 +626,7 @@ draw_ask_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_in: f
 	u.hit = {}
 	animating := appr_anim || ask_ui_tick(app)
 	live, p := ask_ui_pending(app)
-	if p == nil do return animating
+	if p == nil do return animating || fam_ask_draw(dl, app, comp_r, below_h, th, mx, my, blocked || appr_h > 0, dt)
 
 	compact := app.size_tier == .Compact
 	opts: [FF_ASK_MAX_OPTS]FF_Ask_Option

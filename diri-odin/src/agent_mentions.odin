@@ -25,6 +25,7 @@ MAX_MENTION_CANDIDATES :: 16
 MENTION_POPUP_MAX      :: 64 // rows the popup can hold: @/# pickers use up to 16, commands all
 
 Mention_Candidate_Kind :: enum u8 {
+	Family, // agents this chat sent: picking one writes to it (family_line.odin)
 	Agent,
 	Thread,
 	Project,
@@ -75,6 +76,7 @@ Mention_Agent :: struct {
 Mention_Thread :: struct {
 	id_buf: [64]u8,
 	id_len: int,
+	family: bool, // an agent this chat sent
 }
 
 Mention_Path :: struct {
@@ -137,6 +139,10 @@ Message_Mention_Info :: struct {
 	// For the parent's agent only, never drawn in the chat: what a session it opened (not tagged)
 	// reported, replied or asked. Only tagged agents speak in the person's timeline (group_chat.odin).
 	agent_only:       bool,
+	// Between the person, or the parent's agent, and one session (family_daemon.odin): in the parent's
+	// chat, words for `child_thread_id` and the block they are answered in; in the session's own chat
+	// (no child_thread_id), words of its parent's agent.
+	direct:           bool,
 }
 
 Sidebar_Tree_Entry :: struct {
@@ -157,9 +163,9 @@ mention_candidate_subtitle :: proc(c: ^Mention_Candidate) -> string {
 }
 
 mention_candidate_kind :: proc(c: ^Mention_Candidate) -> Mention_Candidate_Kind {
-	switch _ in c.payload {
+	switch p in c.payload {
 	case Mention_Agent:   return .Agent
-	case Mention_Thread:  return .Thread
+	case Mention_Thread:  return p.family ? .Family : .Thread
 	case Mention_Project: return .Project
 	case Mention_File:    return .File
 	case Mention_PR:      return .PR
@@ -696,12 +702,16 @@ mention_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: 
 	n_other = mention_add_file_candidates(q, mention_project_root(), others[:], n_other) // mention_picker.odin
 	keep_agents := n_other > 0 ? min(n_agents, MENTION_AGENTS_WITH_FILES) : n_agents
 	cnt := 0
+	if st == &g_app.mention_popup && len(strings.trim_space(text[:trig])) == 0 do cnt = mention_add_family_candidates(&g_app, q, st.candidates[:], 0) // family_line.odin
+	family := cnt
 	for i in 0 ..< keep_agents {
+		if cnt >= MAX_MENTION_CANDIDATES do break
 		st.candidates[cnt] = agents_all[i]
 		cnt += 1
 	}
 	for i in 0 ..< n_other {
 		if cnt >= MAX_MENTION_CANDIDATES do break
+		if mention_in_family(st.candidates[:family], &others[i]) do continue
 		st.candidates[cnt] = others[i]
 		cnt += 1
 	}
@@ -768,6 +778,7 @@ mention_apply_completion :: proc(f: ^Text_Field, st: ^Mention_Popup_State, candi
 	case Mention_File:
 		handle = strings.concatenate({"@", mention_path(&p)}, context.temp_allocator)
 	case Mention_Thread:
+		if p.family do return mention_address_family(f, st, string(p.id_buf[:p.id_len]))
 		handle = composer_context_attach_thread(string(p.id_buf[:p.id_len]), handle)
 	case Mention_Project:
 		handle = composer_context_attach_project(handle, mention_path(&p))
@@ -868,6 +879,7 @@ message_mention_info_clone :: proc(src: ^Message_Mention_Info, allocator := cont
 		error_text       = strings.clone(src.error_text, allocator),
 		relay            = src.relay,
 		agent_only       = src.agent_only,
+		direct           = src.direct,
 	}
 }
 
@@ -902,6 +914,7 @@ message_mention_info_write_json :: proc(sb: ^strings.Builder, info: ^Message_Men
 	if info.failed do strings.write_string(sb, ",\"failed\":true")
 	if info.relay do strings.write_string(sb, ",\"relay\":true")
 	if info.agent_only do strings.write_string(sb, ",\"agent_only\":true")
+	if info.direct do strings.write_string(sb, ",\"direct\":true")
 	if len(info.error_text) > 0 {
 		strings.write_string(sb, ",\"error_text\":")
 		json_write_str(sb, info.error_text)
@@ -923,6 +936,7 @@ message_mention_info_from_json :: proc(obj: json.Object, allocator := context.al
 		error_text       = strings.clone(json_obj_str(obj, "error_text", ""), allocator),
 		relay            = json_obj_bool(obj, "relay", false),
 		agent_only       = json_obj_bool(obj, "agent_only", false),
+		direct           = json_obj_bool(obj, "direct", false),
 	}
 }
 

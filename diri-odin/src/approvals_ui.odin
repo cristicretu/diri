@@ -81,7 +81,6 @@ approval_ui_option_count :: proc(a: ^Tool_Approval) -> int {
 	return len(a.rule_label) > 0 ? 3 : 2
 }
 
-@(private = "file")
 approval_ui_build_spec :: proc(live: ^Store_Thread, a: ^Tool_Approval, compact: bool, opts_buf: ^[3]FF_Ask_Option) -> FF_Ask_Spec {
 	n := 0
 	opts_buf[n] = FF_Ask_Option{title = cua_ask_allow_label(a)}

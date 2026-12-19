@@ -1232,3 +1232,96 @@ test_queue_list_png :: proc(t: ^testing.T) {
 	}
 	queue_tray_sync(app, nil, 600)
 }
+
+// ── The person and an agent their chat sent (family_daemon.odin) ─────────────
+
+// "t-live" becomes the child of "t-par", working on what that chat's agent gave it.
+@(private = "file")
+family_begin :: proc(l: ^Live_Test) -> (parent: ^Store_Thread) {
+	_, _ = live_test_begin(l)
+	append(&l.d.state.threads, Store_Thread{id = strings.clone("t-par"), title = strings.clone("Redesign"), model_id = strings.clone("claude-opus-5-5"), group_idx = -1})
+	ch := &l.d.state.threads[0]
+	ch.parent_id, ch.task_by, ch.turn_by = strings.clone("t-par"), strings.clone("t-par"), strings.clone("t-par")
+	return &l.d.state.threads[1]
+}
+
+@(private = "file")
+family_op :: proc(l: ^Live_Test, op, body: string) {
+	v, err := json.parse(transmute([]u8)fmt.tprintf(`{{"op":"%s",%s}}`, op, body), allocator = context.temp_allocator)
+	if err == .None do daemon_fam_op(&l.d, op, v.(json.Object))
+}
+
+// Words for a working child reach it, show in both chats, and its result is still its parent's.
+@(test)
+test_family_send_keeps_the_parents_task :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_ = family_begin(&l)
+	defer live_test_end(&l)
+	feed(&l, replay("m-one"), says("Looking."))
+	_ = live_test_written(&l)
+	family_op(&l, "family_send", `"parent_session_id":"t-par","child_session_id":"t-live","prompt":"Use metric"`)
+
+	w := live_test_written(&l)
+	testing.expect(t, strings.contains(w, "Use metric"), w)
+	p, ch := &l.d.state.threads[1], &l.d.state.threads[0]
+	if !testing.expect_value(t, len(p.messages), 2) do return
+	testing.expect_value(t, p.messages[0].text, "Use metric")
+	testing.expect(t, p.messages[0].from_user && p.messages[0].mention.direct && p.messages[0].mention.child_thread_id == "t-live")
+	testing.expect(t, p.messages[1].mention.pending && p.messages[1].mention.direct, "its answer comes back under it")
+	testing.expect_value(t, ch.task_by, "t-par")
+	mine := false
+	for &m in ch.messages do if m.from_user && m.text == "Use metric" do mine = !fam_is_from_parent(&m)
+	testing.expect(t, mine, "in its own chat it is from the person")
+
+	// What came of it is still the parent's.
+	ch.running = false
+	ch.turn_by = len(ch.turn_by) == 0 ? strings.clone("t-par") : ch.turn_by
+	_ = group_settle_child_turn(&l.d.state, "t-live", "Done, in grams.", 4, "")
+	testing.expect(t, !p.messages[1].mention.pending && p.messages[1].mention.relay, "the parent's agent is owed it")
+}
+
+// Only the chat that opened it may write to it this way, and only words.
+@(test)
+test_family_send_refuses :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_ = family_begin(&l)
+	defer live_test_end(&l)
+	_ = live_test_written(&l)
+	for body in ([]string{
+		`"parent_session_id":"t-other","child_session_id":"t-live","prompt":"hi"`,
+		`"parent_session_id":"t-par","child_session_id":"t-live","prompt":"  "`,
+		`"parent_session_id":"t-par","child_session_id":"t-gone","prompt":"hi"`,
+		`"parent_session_id":"t-live","child_session_id":"t-par","prompt":"hi"`, // not a child
+	}) {
+		family_op(&l, "family_send", body)
+		testing.expect_value(t, live_test_written(&l), "")
+		testing.expect_value(t, len(l.d.state.threads[1].messages), 0)
+	}
+	family_op(&l, "family_continue", `"child_session_id":"t-live"`)
+	testing.expect_value(t, live_test_written(&l), "") // it is working: nothing to go on with
+}
+
+// Stopped is remembered until its next turn, and through a restart.
+@(test)
+test_family_stopped_until_the_next_turn :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	s: Store_State
+	store_state_init(&s)
+	defer store_state_destroy(&s)
+	append(&s.threads, Store_Thread{id = strings.clone("t-1"), title = strings.clone("One"), parent_id = strings.clone("t-0"), stopped = true, group_idx = -1})
+	append(&s.threads[0].messages, Store_Message{from_user = true, text = strings.clone("Brief"), mention = fam_from_mention(&s.threads[0], "t-0")})
+	sb := strings.builder_make(context.temp_allocator)
+	store_state_write_json(&sb, &s)
+	val, err := json.parse(transmute([]u8)strings.to_string(sb), allocator = context.temp_allocator)
+	testing.expect(t, err == .None)
+	back: Store_State
+	store_state_init(&back)
+	defer store_state_destroy(&back)
+	store_state_parse_obj(val.(json.Object), &back)
+	testing.expect(t, back.threads[0].stopped)
+	testing.expect(t, fam_is_from_parent(&back.threads[0].messages[0]), "the brief still says who it is from")
+	fam_turn_started(&back.threads[0], "")
+	testing.expect(t, !back.threads[0].stopped)
+}

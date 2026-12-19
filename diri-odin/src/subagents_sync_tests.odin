@@ -186,32 +186,6 @@ test_phone_messages_include_tool_details_todos_and_plan :: proc(t: ^testing.T) {
 	testing.expect(t, ev_after != nil && len(ev_after.plan) == 0, "plan cleared by phone dismiss")
 }
 
-@(test)
-test_subagent_inspector_navigation :: proc(t: ^testing.T) {
-	defer free_all(context.temp_allocator)
-	th := Store_Thread{id = strings.clone("t-sub-nav")}
-	defer store_thread_destroy(&th)
-	m := Store_Message{from_user = false}
-	append(&m.steps, subagent_make_record('S', {"s1", "100", "0", "research", "Explore API"}, context.allocator))
-	append(&th.messages, m)
-
-	d := &g_sub_dock
-	d^ = {}
-	d.open = true
-	d.sheet_r = Rect{0, 0, 460, 300}
-	d.hits[0] = Sub_Dock_Hit{r = Rect{10, 10, 440, 54}, mi = 0, ri = 0}
-	d.hit_count = 1
-
-	testing.expect(t, sub_dock_mouse_down(&th, 100, 30), "clicking row opens inspector")
-	testing.expect(t, d.inspecting && d.inspect_mi == 0 && d.inspect_ri == 0)
-
-	testing.expect(t, sub_dock_escape(), "first escape returns from inspector to list")
-	testing.expect(t, !d.inspecting && d.open)
-
-	testing.expect(t, sub_dock_escape(), "second escape closes sheet")
-	testing.expect(t, !d.open)
-}
-
 // Headless Metal Retina captures:
 //   odin test src ... -define:SUB_SYNC_PNG_OUT=<dir> -define:ODIN_TEST_NAMES=test_subagents_sync_png
 SUB_SYNC_PNG_OUT :: #config(SUB_SYNC_PNG_OUT, "")
@@ -304,21 +278,10 @@ test_subagents_sync_png :: proc(t: ^testing.T) {
 		testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), qc, W, H, &bg[0]), path)
 	}
 
-	// Open sheet in list mode first (with "1 done" expanded so both Codex subagents show).
 	render_shot(t, quads, qcap, "00-prime", true)
-	g_sub_dock.open = true
-	g_sub_dock.open_t = 1
-	g_sub_dock.src_mi = -1
-	g_sub_dock.done_open = true
-	g_sub_dock.inspecting = false
-	render_shot(t, quads, qcap, "01-subagent-sheet-list-dark", true)
-	render_shot(t, quads, qcap, "02-subagent-sheet-list-light", false)
-
-	// Switch to full in-sheet Subagent Detail Inspector for cx-sub-1 (9 steps + full markdown report!).
-	g_sub_dock.inspecting = true
-	g_sub_dock.inspect_mi = 1
-	g_sub_dock.inspect_ri = 0
-	g_sub_dock.scroll.offset = 0
-	render_shot(t, quads, qcap, "03-subagent-detail-inspector-dark", true)
-	render_shot(t, quads, qcap, "04-subagent-detail-inspector-light", false)
+	// The page of a subagent: 9 steps and its whole report (family_zoom.odin).
+	g_fam_page = {open = true, thread = fam_key("t-sub-inspect"), mi = 1, ri = 0}
+	defer g_fam_page = {}
+	render_shot(t, quads, qcap, "01-subagent-page-dark", true)
+	render_shot(t, quads, qcap, "02-subagent-page-light", false)
 }

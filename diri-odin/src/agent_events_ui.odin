@@ -86,6 +86,7 @@ todo_dock_counts :: proc(todos: []Agent_Todo) -> (done, in_prog, total: int, act
 }
 
 todo_dock_visible :: proc(live: ^Store_Thread) -> (ev: ^Agent_Thread_Events, ok: bool) {
+	if fam_page_on(&g_app) do return // a subagent\'s page: the plan is the chat\'s (family_zoom.odin)
 	if live == nil do return nil, false
 	ae_ui_bind(live.id)
 	ev = agent_events_for_thread(live.id)
