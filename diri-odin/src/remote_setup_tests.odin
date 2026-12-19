@@ -351,7 +351,7 @@ test_setup_page_and_wake_button :: proc(t: ^testing.T) {
 	settle(&f)
 	testing.expect(t, g_rsetup.copy_r[.Line].w > 0)
 	shot(&f, png, "34-never-answered")
-	cn.last_seen = 1
+	cn.last_seen = diri_now_unix() - 7200
 	settle(&f)
 	testing.expect(t, g_rsetup.copy_r[.Line].w == 0)
 	cn.last_seen = was_seen
