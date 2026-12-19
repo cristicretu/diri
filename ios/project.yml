@@ -24,6 +24,10 @@ targets:
     platform: iOS
     sources:
       - path: DiriPhone
+      # The app icon, shared with the Mac app. Xcode finds it by the name below.
+      - path: ../diri-odin/assets/diri.icon
+        type: file
+        buildPhase: resources
     info:
       path: DiriPhone/Info.plist
       properties:
@@ -81,7 +85,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.dirijor.ios
         DEVELOPMENT_TEAM: A56RVNJ69X
         TARGETED_DEVICE_FAMILY: "1,2"
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_APPICON_NAME: diri
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
 
   DiriPhoneTests:

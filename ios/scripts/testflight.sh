@@ -11,10 +11,8 @@ sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
 [[ "${sdk_version%%.*}" -ge 26 ]] || fail "Select Xcode 26 or later. App Store Connect requires iOS SDK 26+."
 
 plutil -lint DiriPhone/PrivacyInfo.xcprivacy ExportOptions.plist
-icon="DiriPhone/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
-[[ -f "$icon" ]] || fail "Missing app icon. Run: xcrun swift scripts/render-app-icon.swift"
-icon_info="$(sips -g pixelWidth -g pixelHeight -g hasAlpha "$icon")"
-[[ "$icon_info" == *"pixelWidth: 1024"* && "$icon_info" == *"pixelHeight: 1024"* && "$icon_info" == *"hasAlpha: no"* ]] || fail "The app icon must be 1024×1024 with no alpha channel."
+icon="../diri-odin/assets/diri.icon/icon.json"
+[[ -f "$icon" ]] || fail "Missing app icon: ../diri-odin/assets/diri.icon"
 xcodegen generate
 plutil -lint DiriPhone/Info.plist
 
