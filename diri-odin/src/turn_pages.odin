@@ -153,6 +153,7 @@ Tp :: struct {
 	pile_r:       Rect,
 	head_r:       Rect,
 	act_r:        Rect,
+	more_r:       Rect, // "Show more", while the pointer is on the card
 	answer_r:     Rect,
 	act:          Tp_Act,
 	hits:         [16]Tp_Hit,
@@ -198,8 +199,10 @@ turn_pages_frame_begin :: proc(dt: f32) {
 turn_pages_forget :: proc() {
 	for v in views do v.hit_n = 0
 	g.hit_n, g.act = 0, .None
-	g.pile_r, g.head_r, g.act_r, g.answer_r, g.proof_page = {}, {}, {}, {}, {}
+	g.pile_r, g.head_r, g.act_r, g.more_r, g.answer_r, g.proof_page = {}, {}, {}, {}, {}, {}
 }
+
+turn_pages_hover_pointer :: proc(x, y: f32) -> bool {return g.bound && g.more_r.w > 0 && rect_contains(g.more_r, x, y)}
 
 // An earlier page is in the finished answer's place.
 turn_pages_leafing :: proc() -> bool {return g.bound && g.phase == .Done && (g.leaf || g.leaf_t > 0)}
@@ -452,7 +455,7 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 				k = 1 - 0.028 * f32(d - outs)
 			}
 		} else {
-			ft = p.key == TP_TEXT ? 0 : 1
+			ft = p.key == TP_TEXT || tp_is_said(p) ? 0 : 1
 		}
 		if calm do o, ft = d == 0 ? 1 : 0, 0
 		ty := calm && d > 0 ? -6 : y
@@ -533,6 +536,10 @@ tp_is_full :: proc() -> bool {
 	return p.key == g.pin && !p.run && p.key < TP_TEXT
 }
 
+// What the agent said between two steps. Its card is those words, all of them, once.
+@(private = "file")
+tp_is_said :: proc(p: ^Tp_Page) -> bool {return p.kind == .Narration && p.key != TP_TEXT && !p.ask}
+
 // All of what tp_body read.
 @(private = "file")
 tp_body_h :: proc(p: ^Tp_Page, w: f32) -> f32 {
@@ -553,6 +560,7 @@ tp_fit_h :: proc(live: ^Store_Thread, p: ^Tp_Page, w: f32, vp_h: f32 = 0) -> f32
 		_, _, rows := tp_tick_rows(p, w)
 		ch += f32(max(1, rows)) * TP_LINE_H // there from the start, for the first second
 	}
+	if tp_is_said(p) do return ch + 2 * TP_TEXT_Y
 	if ch <= 0 do return TP_FOOT_H
 	return min(ch + TP_BODY_Y, full ? max(TP_PAGE_H, min(360, vp_h - 160)) : TP_PAGE_H)
 }
@@ -961,7 +969,7 @@ turn_pages_floor :: proc(app: ^App_State, live: ^Store_Thread, mi: int, total: f
 		g.floor_h = 0
 		return total
 	}
-	pile := f32(TP_TOP + TP_PAGE_H + 3 * TP_EDGE + 24 + 14)
+	pile := TP_TOP + (g.leaf_t > 0 ? max(TP_PAGE_H, g.h) : TP_PAGE_H) + 3 * TP_EDGE + 24 + 14
 	if g.phase != .Done && g.pin < 0 && !g.wide && !g.moving do g.floor_h = max(g.floor_h, total)
 	want := min(g.floor_h, max(pile, total + 40)) // a long text that became a page, or a short answer after one, leaves no hole
 	if g.leaf_t > 0 do want = max(want, pile)
@@ -1115,7 +1123,7 @@ tp_draw_pile :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, x, to
 	g.pile_r = Rect{px, top, W, g.h + g.tail + 4}
 	g.drawn_h = g.h
 	g.room = vp.y + vp.h - (top + g.h) - 16
-	g.hit_n = 0
+	g.hit_n, g.more_r = 0, {}
 	sheet := surface_color(th, 1)
 	// Pages that are leaving, then the pile from the back to the front.
 	for &s in g.slots {
@@ -1165,7 +1173,18 @@ tp_draw_page :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, p: ^T
 	if s.ft > 0.01 && p.key != TP_TEXT || s.ft > 0.01 && !front {
 		hov := !front && !blocked && rect_contains(Rect{r.x, r.y + r.h - TP_FOOT_H, r.w, TP_FOOT_H}, mx, my)
 		q1 := dl.count
-		tp_draw_words(dl, app, p, Rect{r.x + TP_OUT, r.y + r.h - TP_FOOT_H, r.w - 2 * TP_OUT, TP_FOOT_H - 1}, hov, th)
+		foot := Rect{r.x + TP_OUT, r.y + r.h - TP_FOOT_H, r.w - 2 * TP_OUT, TP_FOOT_H - 1}
+		if front && !blocked && !g.leaf && g.phase != .Done && g.phase != .Waiting && rect_contains(r, mx, my) {
+			if tp_has_more(live, p, foot.w) {
+				full := tp_is_full()
+				lbl := tr(app.locale, full ? .Sbg_Show_Less : .User_Show_More)
+				lw := measure_text(lbl, 13)
+				g.more_r = Rect{foot.x + foot.w - lw - 6, foot.y, lw + 12, foot.h}
+				draw_text_centered_y(dl, lbl, foot.x + foot.w - lw, foot, 13, rect_contains(g.more_r, mx, my) ? th.text : th.text_secondary)
+				foot.w -= lw + 16
+			}
+		}
+		tp_draw_words(dl, app, p, foot, hov, th)
 		for &q in dl.quads[q1:dl.count] do q.a *= s.ft
 	}
 	if a < 1 do for &q in dl.quads[q0:dl.count] do q.a *= a
@@ -1213,7 +1232,7 @@ tp_draw_words :: proc(dl: ^Draw_List, app: ^App_State, p: ^Tp_Page, r: Rect, hov
 tp_draw_body :: proc(dl: ^Draw_List, live: ^Store_Thread, p: ^Tp_Page, r: Rect, th: ^Theme) {
 	full := tp_is_full()
 	tp_body(live, p, full)
-	win := Rect{r.x + TP_OUT, r.y + 10, r.w - 2 * TP_OUT, max(1, r.h - TP_BODY_Y)}
+	win := Rect{r.x + TP_OUT, r.y + 10, r.w - 2 * TP_OUT, max(1, r.h - (tp_is_said(p) ? 20 : TP_BODY_Y))}
 	old := clip_push(dl, win)
 	defer dl.clip = old
 	old_fade := dl.fade
@@ -1233,7 +1252,7 @@ tp_draw_body :: proc(dl: ^Draw_List, live: ^Store_Thread, p: ^Tp_Page, r: Rect, 
 		for ln, i in buf[:n] {
 			ly := win.y + f32(i) * 21 - off
 			if ly + 21 < win.y || ly > win.y + win.h do continue
-			draw_text(dl, g.body_prose[ln.start:ln.end], win.x, ly + 15.5, 13.5, th.text_muted)
+			draw_text(dl, g.body_prose[ln.start:ln.end], win.x, ly + 15.5, 13.5, tp_is_said(p) ? th.text : th.text_muted)
 		}
 		return
 	}
@@ -1325,6 +1344,19 @@ tp_draw_asked :: proc(dl: ^Draw_List, win: Rect, full: bool, th: ^Theme) {
 @(private = "file")
 tp_ticks_on :: proc(p: ^Tp_Page) -> bool {
 	return p.run && p.kind != .Read && p.kind != .Edit && len(g.body) <= 1 && p.start_ms > 0
+}
+
+// The card holds more than it shows, and a click opens it. Its body is the one read last.
+@(private = "file")
+tp_has_more :: proc(live: ^Store_Thread, p: ^Tp_Page, w: f32) -> bool {
+	if p.run || p.key >= TP_TEXT || tp_is_said(p) do return false
+	if p.kind == .Read && p.n > 1 || tp_body_h(p, w) > TP_PAGE_H - TP_BODY_Y do return true
+	if p.ask || p.kind == .Read || p.kind == .Edit || p.kind == .Thinking do return false
+	d, _ := tool_detail_get(live.id, g.mi, p.last)
+	if strings.count(strings.trim_right_space(d.output), "\n") >= 3 do return true
+	if strings.index_byte(strings.trim_space(activity_unwrap_shell(d.command)), '\n') > 0 do return true
+	if len(g.body) > 1 && g.body[1].mark == '.' do return true // open, the command takes several lines
+	return len(g.body) > 0 && measure_text(g.body[0].text, TP_PT, .Mono) > w - 14
 }
 
 // How many marks fit a row, the first row shown and how many are.
@@ -1676,6 +1708,10 @@ turn_pages_event :: proc(app: ^App_State, live: ^Store_Thread, ev, cev: Event, v
 			if d == 0 {
 				if h.key == g.pin && cev.y > h.r.y + h.r.h - TP_FOOT_H do g.pin = -1
 				else if h.key == TP_TEXT do return false // selecting the words
+				else if tp_is_said(&g.pages[g.front]) { // all of it is there: a click only puts it back
+					if g.pin < 0 do return true
+					g.pin = -1
+				}
 				else if g.pin < 0 do g.pin = h.key
 				else do return true
 			} else {
@@ -1739,7 +1775,7 @@ turn_pages_done_bound :: proc(live: ^Store_Thread, mi: int) -> bool {return tp_i
 // The reply's height changes with its pages.
 turn_pages_height_key :: proc(key: u64, live: ^Store_Thread, mi: int) -> u64 {
 	if !tp_is_bound(live, mi) || g.phase == .Off do return key
-	h := u64(transmute(u32)(g.phase == .Done ? 0 : g.h + g.tail)) << 32 | u64(transmute(u32)(g.floor_h + (g.leaf_t > 0 ? 0.5 : 0)))
+	h := u64(transmute(u32)(g.phase == .Done && g.leaf_t == 0 ? 0 : g.h + g.tail)) << 32 | u64(transmute(u32)(g.floor_h + (g.leaf_t > 0 ? 0.5 : 0)))
 	return (key ~ h ~ u64(g.phase)) * 0x100000001b3 | 1
 }
 
@@ -2083,6 +2119,7 @@ turn_open_event :: proc(app: ^App_State, live: ^Store_Thread, ev, cev: Event, vp
 
 // For tests: where the pile is, and which page is in front.
 turn_pages_test_pile :: proc() -> Rect {return g.pile_r}
+turn_pages_test_more :: proc() -> Rect {return g.more_r}
 turn_pages_test_front_h :: proc() -> f32 {return g.h}
 turn_pages_test_front :: proc() -> int {return g.front >= 0 && g.front < len(g.pages) ? g.pages[g.front].key : -1}
 turn_pages_test_proof :: proc() -> f32 {return g.proof_page.h}

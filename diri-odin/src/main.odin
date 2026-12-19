@@ -8311,6 +8311,7 @@ app_frame :: proc "c" (
 	if !blocked && cursor == .Arrow && zoom_hovering_thumb(mx, my) do cursor = .Pointer // attachment_zoom.odin
 	if !blocked && cursor == .Arrow && update_note_back_hover(mx, my) do cursor = .Pointer // update_ready.odin: "Updated" opens What's New
 	if !blocked && cursor == .Arrow && feature_tips_hover_pointer(mx, my) do cursor = .Pointer // feature_tips.odin
+	if !blocked && cursor == .Arrow && turn_pages_hover_pointer(mx, my) do cursor = .Pointer // turn_pages.odin: "Show more"
 	if !blocked && cursor == .Arrow && setup_card_hover_pointer(mx, my) do cursor = .Pointer // setup_card.odin
 	if !blocked && active_is_browser && rect_contains(term_vp, mx, my) {
 		if bt := app_browser_for_agent(&g_app, g_app.active_agent); bt != nil {

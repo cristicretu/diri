@@ -424,6 +424,49 @@ test_turn_pages_frames :: proc(t: ^testing.T) {
 	sc_shot("22-answered-open")
 
 	sc_shot("18-long-done")
+
+	// What the agent says between steps is there once and whole, however long.
+	tt_begin("Make the icon feel like glass")
+	tt_reply(40)
+	SAID :: "Good call. The current version is a flat drawing that ignores what macOS 27 gives icons: layers of glass, light and real depth. I'll look at how Apple's own icons are drawn on this Mac, then rebuild the ribbon from glass layers. "
+	_ = tt_step(SAID, .Narration, .Done, {tool_name = "Narration", output = SAID})
+	sc_settle(60)
+	sc_shot("60-said")
+	short := turn_pages_test_front_h()
+	_ = tt_step(SAID + SAID + SAID, .Narration, .Done, {tool_name = "Narration", output = SAID + SAID + SAID})
+	sc_settle(60)
+	sc_shot("61-said-long")
+	testing.expectf(t, turn_pages_test_front_h() > max(TP_PAGE_H, short + 60), "all of a long one shows: %.1f, then %.1f", short, turn_pages_test_front_h())
+	pr = turn_pages_test_pile()
+	tt_move(pr.x + 200, pr.y + 20)
+	sc_settle(5)
+	testing.expect_value(t, turn_pages_test_more(), Rect{})
+
+	// A card that holds more than it shows says so under the pointer, and opens and closes there.
+	out := tt_step("List the icon's layers", .Command, .Running, {tool_name = "Bash", command = "for f in Assets/*.icon; do echo $f; ls $f; done"})
+	tt_end(out, .Done, "Back.svg\nGlow.svg\nRibbon.svg\nShade.svg\nLight.svg\nEdge.svg\nicon.json", 900)
+	tt_move(40, 300)
+	sc_settle(60)
+	testing.expect_value(t, turn_pages_test_more(), Rect{})
+	pr = turn_pages_test_pile()
+	tt_move(pr.x + 200, pr.y + 20)
+	sc_settle(5)
+	more := turn_pages_test_more()
+	sc_shot("62-more")
+	if testing.expect(t, more.w > 0, "Show more is there") {
+		closed := turn_pages_test_front_h()
+		tt_click(more.x + 10, more.y + 10)
+		sc_settle(40)
+		tt_move(pr.x + 200, pr.y + 20)
+		sc_settle(5)
+		sc_shot("63-less")
+		testing.expectf(t, turn_pages_test_front_h() > closed, "it opened: %.1f -> %.1f", closed, turn_pages_test_front_h())
+		more = turn_pages_test_more()
+		testing.expect(t, more.w > 0, "Show less is there")
+		tt_click(more.x + 10, more.y + 10)
+		sc_settle(60)
+		testing.expect_value(t, turn_pages_test_front_h(), closed)
+	}
 }
 
 // In a long chat the pages are the last thing above the composer, with no room under them.
