@@ -1035,7 +1035,7 @@ transcript :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, surface:
 				if len(m.text) == 0 && i == n - 1 do continue // nothing said yet
 				if strings.builder_len(q.json) > len(`{"available":true,"turns":[`) do strings.write_byte(&q.json, ',')
 				strings.write_string(&q.json, m.from_user ? `{"role":"user","text":` : `{"role":"agent","text":`)
-				phone_json_str(&q.json, m.text)
+				phone_json_str(&q.json, m.from_user ? prompt_strip_side(m.text) : m.text)
 				if m.from_user do strings.write_string(&q.json, `,"turn":null}`)
 				else do fmt.sbprintf(&q.json, `,"turn":%d}`, turn)
 			}

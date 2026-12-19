@@ -60,6 +60,59 @@ final class ChatTests: XCTestCase {
         }
     }
 
+    // MARK: - Pictures
+
+    private func message(_ text: String, _ urls: [String?]) -> ChatMessage {
+        ChatMessage(id: "m", role: "user", text: text, attachments: urls.map { .init(name: "a", url: $0) })
+    }
+
+    func testTextThatOnlyPointsAtPicturesIsNotShown() {
+        for (text, urls) in [("[Image 1]", ["/1"]), (" [Image 1]\n\n[Image 2] ", ["/1", "/2"]), ("[Image 1][Image 1]", ["/1"]),
+                             ("[Image 1]", ["/1", "/2"]), ("[Image 1]", ["/1", nil]), ("", ["/1"]), (" \n", ["/1"])] as [(String, [String?])] {
+            XCTAssertEqual(message(text, urls).shownText, "", "\(text) \(urls)")
+        }
+    }
+
+    func testAnyOtherTextIsShownAsWritten() {
+        for (text, urls) in [("Fix [Image 1]", ["/1"]), ("[Image 1].", ["/1"]), ("> quoted\n\n[Image 1]", ["/1"]),
+                             ("[Image 2]", ["/1"]), ("[Image 1] [Image 2]", ["/1", nil]), ("[Image 0]", ["/1"]), ("[Image 01]", ["/1"]),
+                             ("[image 1]", ["/1"]), ("[Image 99999999999999999999]", ["/1"]),
+                             // A queued message's pictures have no address: without its text nothing would show.
+                             ("[Image 1]", [nil]), ("[Image 1]", [])] as [(String, [String?])] {
+            XCTAssertEqual(message(text, urls).shownText, text, "\(text) \(urls)")
+        }
+        XCTAssertEqual(ChatMessage(id: "m", role: "user", text: "[Image 1]").shownText, "[Image 1]")
+    }
+
+    @MainActor
+    func testPicturesStandAlone() throws {
+        func turn(_ content: UserTurn.Content) -> UserTurn {
+            let turn = UserTurn(frame: CGRect(x: 0, y: 0, width: 360, height: UserTurn.height(content, 360)))
+            turn.set(content)
+            turn.layoutIfNeeded()
+            return turn
+        }
+        func strip(_ turn: UserTurn) throws -> UIView {
+            try XCTUnwrap(turn.subviews.first { $0.accessibilityIdentifier == "message-pictures" })
+        }
+        let one = turn(.init(text: "", pictures: ["/1"])), two = turn(.init(text: "", pictures: ["/1", "/2"]))
+        let words = turn(.init(text: "Fix this", pictures: ["/1"]))
+        XCTAssertEqual(one.bounds.height, Odin.pt(64), "the picture and nothing under it")
+        XCTAssertEqual(two.bounds.height, Odin.pt(64))
+        XCTAssertGreaterThan(words.bounds.height, Odin.pt(64 + 8))
+        XCTAssertTrue(one.subviews.contains { $0 is BorderedView && $0.isHidden })
+        XCTAssertTrue(words.subviews.contains { $0 is BorderedView && !$0.isHidden })
+        XCTAssertEqual(try strip(one).frame, CGRect(x: 360 - Odin.pt(64), y: 0, width: Odin.pt(64), height: Odin.pt(64)))
+        XCTAssertEqual(try strip(two).subviews.map(\.frame.minX), [0, Odin.pt(64) + Odin.pt(8)], "first on the left")
+        XCTAssertEqual(try strip(one).accessibilityLabel, "Picture")
+        XCTAssertEqual(try strip(two).accessibilityLabel, "2 pictures")
+        XCTAssertTrue(try strip(one).isAccessibilityElement)
+        XCTAssertFalse(try strip(words).isAccessibilityElement, "the words speak for themselves")
+        // The same view, used again for another message.
+        two.set(.init(text: "Only words"))
+        XCTAssertFalse(try strip(two).isAccessibilityElement)
+    }
+
     // MARK: - Diff
 
     func testDiffLinesKeepTheirNumbers() {

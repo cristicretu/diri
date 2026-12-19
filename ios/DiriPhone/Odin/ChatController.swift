@@ -196,7 +196,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         for (index, entry) in entries.enumerated() {
             if entry.message.isUser {
                 let queued = entry.message.isQueued
-                let content = UserTurn.Content(text: entry.message.text, pictures: (entry.message.attachments ?? []).compactMap(\.url),
+                let content = UserTurn.Content(text: entry.message.shownText, pictures: (entry.message.attachments ?? []).compactMap(\.url),
                                                note: queued ? "Queued" : nil, dim: queued, action: queued ? "Remove" : nil)
                 add(entry.id, .user(content, run: queued ? .unqueue(entry.message) : .none, remove: .none), spacing: index == 0 ? 0 : 24)
             } else {
