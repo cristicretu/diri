@@ -63,6 +63,7 @@ layout_signature :: proc(app: ^App_State) -> u64 {
 	fnv_mix(&h, u64(app.split_home_draft))
 	fnv_mix(&h, u64(app.new_chat_group + 2))
 	fnv_mix(&h, app.sidebar_open ? 1 : 0)
+	fnv_mix(&h, g_dv.list_hidden ? 1 : 0)
 	fnv_mix(&h, u64(app.home_drafts.rev))
 	fnv_mix(&h, u64(app.checkout.choices_rev))
 	fnv_mix(&h, sbg_tree_saved_sig(app)) // sidebar_tree.odin: collapsed parent rows
@@ -257,6 +258,7 @@ layout_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
 	home_draft_write_json(app, sb) // home_drafts.odin: ,"drafts":[...] when any
 	checkout_write_json(&app.checkout, sb) // checkout.odin: ,"checkouts":[...] when any
 	sbg_tree_write_json(app, sb) // sidebar_tree.odin: ,"collapsed_trees":[...] when any
+	if g_dv.list_hidden do strings.write_string(sb, `,"files_list_hidden":true`) // diff_view.odin
 	canvas_write_json(app, sb) // canvas.odin: the overview last left and where each tile is
 	strings.write_string(sb, "}\n")
 }
@@ -505,6 +507,9 @@ layout_restore :: proc(app: ^App_State, root: json.Object) {
 
 	checkout_read_json(&app.checkout, root) // checkout.odin: the branch each project starts from
 	home_draft_read_json(app, root) // before the ⌘T restore below enters its draft
+	if hv, has := root["files_list_hidden"]; has {
+		if b, is_b := hv.(json.Boolean); is_b do g_dv.list_hidden = bool(b)
+	}
 	sbg_tree_read_json(app, root) // sidebar_tree.odin: collapsed parent rows
 	if co, is_obj := root["canvas"].(json.Object); is_obj { // canvas.odin
 		canvas_read_json(co)
