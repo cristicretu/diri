@@ -6,11 +6,8 @@ import "core:sync"
 import "core:testing"
 
 @(private = "file")
-ft_test_mu: sync.Mutex
-
-@(private = "file")
 ft_test_reset :: proc() -> (saved_tips: Feature_Tips, saved_clk: f64, saved_unix: i64, saved_red: bool) {
-	sync.mutex_lock(&ft_test_mu)
+	sync.mutex_lock(&g_dterm_test_mu) // every frame drawn by another test reads the tip too
 	saved_tips = g_ftips
 	saved_clk = g_ftips_clock
 	saved_unix = g_ftips_unix
@@ -31,7 +28,7 @@ ft_test_restore :: proc(saved_tips: Feature_Tips, saved_clk: f64, saved_unix: i6
 	g_ftips_clock = saved_clk
 	g_ftips_unix = saved_unix
 	g_ftips_force_reduce = saved_red
-	sync.mutex_unlock(&ft_test_mu)
+	sync.mutex_unlock(&g_dterm_test_mu)
 }
 
 @(test)

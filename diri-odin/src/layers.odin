@@ -14,6 +14,7 @@ Layer :: enum {
 	Mention, // the "@" and "/" picker over the composer (mention_picker.odin)
 	Stash, // stashed prompts (prompt_stash.odin)
 	Secret_Popover, // pasted API key / secret chip review popover (composer_secrets.odin)
+	Family, // the names over the waiting line (family_line.odin)
 	Perm_Menu, // the permission mode menu (approvals_ui.odin)
 	Sidebar_Peek, // the closed sidebar's card at the window's edge
 	Overlays, // menus, ⌘K, Settings: their own stack, last opened on top (ui_behavior.odin)
@@ -46,7 +47,7 @@ layer_grab :: proc(l: Layer) -> Layer_Grab {
 	switch l {
 	case .Mention, .Stash, .Secret_Popover, .Sidebar_Peek:
 		return .Rect
-	case .Sheet, .Perm_Menu, .Overlays, .History, .Mru_Switcher, .Ring, .Whats_New, .Theme_Editor, .Zoom, .Mcp_Palette, .Mcp_Ask:
+	case .Sheet, .Family, .Perm_Menu, .Overlays, .History, .Mru_Switcher, .Ring, .Whats_New, .Theme_Editor, .Zoom, .Mcp_Palette, .Mcp_Ask:
 		return .Window
 	}
 	return .Window
@@ -58,6 +59,7 @@ layer_is_open :: proc(app: ^App_State, l: Layer) -> bool {
 	case .Mention:        return app.mention_popup.open && app.mention_popup.candidate_count > 0 && layers_composer_on(app)
 	case .Stash:          return g_stash.open && layers_composer_on(app)
 	case .Secret_Popover: return composer_secrets_popover_open() && layers_composer_on(app)
+	case .Family:         return g_fam.open && layers_composer_on(app)
 	case .Perm_Menu:      return g_perm_ui.menu_open && layers_composer_on(app)
 	case .Sidebar_Peek: return !app.sidebar_open && app.sidebar_peeking
 	case .Overlays:     return app.beh.overlay_count > 0
@@ -125,7 +127,10 @@ layers_hide_pages :: proc(app: ^App_State) -> bool {
 
 // ── Painting ─────────────────────────────────────────────────────────────────
 
-layers_frame_begin :: proc() {g_layers.painted_n = 0}
+layers_frame_begin :: proc() {
+	g_layers.painted_n = 0
+	fam_frame_begin() // family_line.odin
+}
 
 // Call before drawing `l`. Returns the pointer to hover it with, which its tooltips use too.
 layer_paint :: proc(app: ^App_State, l: Layer, x, y: f32) -> (mx, my: f32) {
@@ -177,6 +182,9 @@ layers_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bool {
 		case .Secret_Popover:
 			if layer_secret_press(app, ev) do return true
 			continue
+		case .Family:
+			if fam_lines_event(app, ev) do return true
+			continue
 		case .Perm_Menu:
 			if layer_perm_press(app, ev) do return true
 			continue
@@ -226,6 +234,7 @@ layers_open_event :: proc(app: ^App_State, ev: Event, drawn_y: f32) -> bool {
 // nothing is open over them.
 layers_popup_key :: proc(app: ^App_State, ev: Event) -> bool {
 	if layer_is_open(app, .Perm_Menu) && !layer_blocked(app, .Perm_Menu) && perm_menu_handle_key(app, ev) do return true
+	if layer_is_open(app, .Family) && !layer_blocked(app, .Family) && fam_lines_key(app, ev) do return true
 	if layer_is_open(app, .Secret_Popover) && !layer_blocked(app, .Secret_Popover) && composer_secrets_popover_key(app, ev) do return true
 	if layer_is_open(app, .Stash) && !layer_blocked(app, .Stash) && prompt_stash_popover_key(app, ev) do return true
 	if !layer_is_open(app, .Mention) || layer_blocked(app, .Mention) do return false

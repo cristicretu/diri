@@ -336,7 +336,7 @@ daemon_submit :: proc(
 	// Replies posted here for this agent go in front of what it is sent (group_chat.odin).
 	relayed := prompt_at >= 0 ? prompt : group_relay_prompt(&d.state, tidx, len(cli_prompt) > 0 ? cli_prompt : prompt)
 	if choice == .Live {
-		if live_send(d, tidx, spec, prompt, cwd, atts, turn_by, relayed, prompt_at) {
+		if live_send(d, tidx, spec, prompt, cwd, atts, turn_by, relayed, prompt_at, by) {
 			th = &d.state.threads[tidx]
 			if prompt_at < 0 do group_task_from(th, by)
 			group_relay_taken(&d.state, th.id)
@@ -352,14 +352,14 @@ daemon_submit :: proc(
 	} else {
 		if prompt_at < 0 do group_task_from(th, by)
 		group_relay_taken(&d.state, th.id)
-		daemon_launch_thread_turn(d, tidx, spec, prompt, cwd, atts, is_new, cli_prompt_override = relayed, turn_by = turn_by, prompt_at = prompt_at)
+		daemon_launch_thread_turn(d, tidx, spec, prompt, cwd, atts, is_new, user_mention = prompt_at < 0 ? fam_from_mention(th, by) : {}, cli_prompt_override = relayed, turn_by = turn_by, prompt_at = prompt_at)
 	}
 	return choice
 }
 
 // Writes the message to the running process and shows it in the chat. False = nothing was sent.
 @(private = "file")
-live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, atts: []string, turn_by, cli_prompt: string, prompt_at := -1) -> bool {
+live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, atts: []string, turn_by, cli_prompt: string, prompt_at := -1, by := "") -> bool {
 	th := &d.state.threads[tidx]
 	ji := daemon_find_job(d, th.id)
 	if ji < 0 do return false
@@ -399,7 +399,7 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 	delete(l.suggestion)
 	l.suggestion = ""
 	fam_turn_started(th, turn_by)
-	m.idx = daemon_append_turn(d, th, spec, prompt, cwd, atts, {}, false, prompt_at)
+	m.idx = daemon_append_turn(d, th, spec, prompt, cwd, atts, prompt_at < 0 ? fam_from_mention(th, by) : {}, false, prompt_at)
 	th.running = true
 	l.idle = false
 	l.idle_ms = 0

@@ -600,8 +600,7 @@ subagents_parent_steps_meta :: proc(m: ^Store_Message, thread_id: string, mi: in
 subagents_height_key :: proc(key: u64, thread_id: string, mi: int) -> u64 {
 	sm := sub_slot(subagent_msg_key(thread_id, mi), false)
 	if sm == nil do return key
-	cov: u64 = sub_dock_covers(thread_id, mi) ? 0x9E37 : 0 // the reply line comes and goes with the dock
-	return ((key ~ u64(sm.rev) ~ cov) * 0x100000001b3) | 1
+	return ((key ~ u64(sm.rev)) * 0x100000001b3) | 1
 }
 
 subagents_frame_begin :: proc() {
@@ -614,12 +613,6 @@ subagents_frame_begin :: proc() {
 }
 
 subagents_handle_click :: proc(x, y: f32) -> bool {
-	for i in 0 ..< g_sub_dock.reply_count {
-		h := g_sub_dock.reply_hits[i]
-		if !rect_contains(h.r, x, y) do continue
-		sub_dock_open_from(h.mi) // subagent_dock.odin
-		return true
-	}
 	for i in 0 ..< g_subagents.hit_count {
 		h := g_subagents.hits[i]
 		if !rect_contains(h.r, x, y) do continue
@@ -669,13 +662,9 @@ steps_follow_update :: proc(sm: ^Subagent_Msg, scroll_y: ^f32, max_s: f32, live:
 
 // ── Layout + draw ────────────────────────────────────────────────────────────
 
-SUB_ROW_H :: f32(26.0)
-SUB_CHILD_ROW_H :: f32(22.0)
 
-// Draws (dl != nil) or measures (dl == nil) the line a reply keeps for the subagents it started:
-// their faces and "3 subagents ›", which opens the dock's sheet (subagent_dock.odin) for them.
-// The subagents themselves live in the dock above the composer, so they don't scroll away.
-// Returns the line's height (0 when the message launched no subagents).
+// Draws (dl != nil) or measures (dl == nil) the sentences a reply keeps for the sessions it opened
+// and the subagents it sent (family.odin). Returns their height, 0 when there are none.
 subagents_draw :: proc(
 	dl: ^Draw_List,
 	m: ^Store_Message,
@@ -688,9 +677,11 @@ subagents_draw :: proc(
 	blocked: bool,
 	provider: Agent_Provider = .Claude,
 ) -> (h: f32, animating: bool) {
-	sm := subagents_for(m, thread_id, mi)
-	if sm == nil || len(sm.rows) == 0 || sub_dock_covers(thread_id, mi) do return 0, false
-	return sub_reply_line_draw(dl, sm, thread_id, mi, x, y, w, live, provider, th, mx, my, blocked), false
+	return fam_sent_rows(dl, m, thread_id, mi, x, y, w, live, th, mx, my, blocked), false
+}
+
+sub_error_color :: proc(th: ^Theme) -> Color {
+	return th.dark ? rgba_hex(0xF87171) : rgba_hex(0xDC2626)
 }
 
 subagent_title :: proc(r: ^Subagent_Row) -> string {

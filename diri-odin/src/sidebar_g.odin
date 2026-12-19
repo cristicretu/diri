@@ -1610,6 +1610,12 @@ sbg_slot_color :: proc(kind: Sbg_Slot_Kind, th: ^Theme) -> Color {
 	return th.text_muted
 }
 
+// Room a child row has for its agent's logo, between the elbow and the title.
+sbg_child_mark_w :: proc(app: ^App_State, idx: int) -> f32 {
+	kind := row_kind(&app.agents[idx])
+	return kind == .Terminal || (kind == .Chat && app.sbg.logo[idx] != .None) ? 17 : 0
+}
+
 // Draws one thread row: optional tree elbow, left identity slot, title, and at the right end its mark
 // (row_marks.odin), which hover swaps for the word Close. A row with nothing to say ends with its title.
 sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Rect, sel, hov: bool, lifted: f32, app: ^App_State, th: ^Theme, sm: Size_Metrics, mx, my: f32) -> (anim: bool) {
@@ -1658,6 +1664,12 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 		draw_rect(dl, Rect{ex, r.y - 1, 1, m.last ? (r.h * 0.5 + 1) : (r.h + 2)}, lc, 0.5)
 		draw_rect(dl, Rect{ex, mid, 7, 1}, lc, 0.5)
 		tx = ex + 12
+		// Who it is: agents opened side by side are often different ones.
+		if mw := sbg_child_mark_w(app, idx); mw > 0 {
+			if row_kind(a) == .Terminal do term_row_draw_icon(dl, app, idx, tx + 6, mid, emph ? th.text : th.text_muted, row_a, th)
+			else do draw_agent_logo(dl, c.logo[idx], tx + 6, mid, 11.5, dim(agent_logo_tint(c.logo[idx], th), row_a))
+			tx += mw
+		}
 	}
 	icon_col := emph ? th.text : th.text_muted
 	if sbg_tree_draw_toggle(dl, app, idx, r, m.depth, hov, emph, th) {

@@ -63,6 +63,10 @@ FF_Ask_Spec :: struct {
 	compact:          bool,                // follows Size_Tier.Compact when true
 	wrap_titles:      bool,                // option titles wrap (false: one line, cut with "…")
 	max_h:            f32,                 // tallest the card may be: past it the options scroll inside (0 = no limit)
+	from_name:        string,              // the agent that asks, named after `header` as a door into its chat (family_ask.odin)
+	from_tail:        string,              // after that name
+	field:            bool,                // a row under the options for typed words, drawn by the caller at hit.field_r
+	dismiss_key:      string,              // what the × tooltip names; "-" = no key (default Esc)
 	hide_keys:        bool,                // digits would not pick here (composer has text, another card has the keys): no numbers
 }
 
@@ -86,6 +90,8 @@ FF_Ask_Hit :: struct {
 	dismiss_r:        Rect,
 	back_r:           Rect,
 	submit_r:         Rect,
+	from_r:           Rect, // spec.from_name
+	field_r:          Rect,
 }
 
 ff_ask_anim_reset :: proc(a: ^FF_Ask_Anim) {
@@ -392,6 +398,9 @@ ff_ask_draw_preview :: proc(dl: ^Draw_List, spec: ^FF_Ask_Spec, box: Rect, th: ^
 	return toggle_r
 }
 
+// The row for typed words, and the gap over it.
+ff_ask_field_h :: proc(spec: ^FF_Ask_Spec) -> f32 {return (spec.compact ? 34.0 : 40.0) + (len(spec.options) > 0 ? 2.0 : 8.0)}
+
 ff_ask_card_height :: proc(spec: ^FF_Ask_Spec, w: f32) -> f32 {
 	if spec == nil do return 0
 	h := ff_ask_full_height(spec, w)
@@ -433,6 +442,7 @@ ff_ask_full_height :: proc(spec: ^FF_Ask_Spec, w: f32) -> f32 {
 		h += spec.compact ? 8.0 : 10.0
 		h += ff_ask_list_h(spec, w)
 	}
+	if spec.field do h += ff_ask_field_h(spec)
 
 	if ff_ask_has_footer(spec) {
 		h += (spec.compact ? 8.0 : 10.0) + 32.0 + (spec.compact ? 10.0 : 12.0)
@@ -490,7 +500,7 @@ draw_ff_ask_card :: proc(
 			if d_hov do draw_rect(dl, hit.dismiss_r, th.hover_fill, 12.0)
 			draw_ui_icon(dl, .X_Close, hit.dismiss_r.x + 12.0, hit.dismiss_r.y + 12.0, 11.5, d_hov ? th.text : th.text_muted)
 			if len(spec.dismiss_tip) > 0 {
-				tip(hit.dismiss_r, spec.dismiss_tip, "Esc", tip_base + 19, blocked)
+				tip(hit.dismiss_r, spec.dismiss_tip, spec.dismiss_key == "-" ? "" : "Esc", tip_base + 19, blocked)
 			}
 			right = hit.dismiss_r.x - 8.0
 		}
@@ -501,6 +511,17 @@ draw_ff_ask_card :: proc(
 		}
 		if len(spec.header) > 0 {
 			draw_text_ellipsized(dl, spec.header, x, Rect{x, y, max(0, right - x), 18.0}, max(0, right - x), cap_pt, th.text_muted, .Regular)
+			if len(spec.from_name) > 0 {
+				nx := x + measure_text(spec.header, cap_pt, .Regular)
+				tw := measure_text(spec.from_tail, cap_pt, .Regular)
+				nw := measure_text(spec.from_name, cap_pt, .Medium)
+				if nw + tw > right - nx do tw = 0 // the name matters more than where it sits
+				nw = clamp(right - nx - tw, 0, nw)
+				hit.from_r = Rect{nx - 3.0, y - 2.0, nw + 6.0, 22.0}
+				f_hov := !blocked && rect_contains(hit.from_r, mx, my)
+				draw_text_ellipsized(dl, spec.from_name, nx, Rect{nx, y, nw + 2.0, 18.0}, nw + 2.0, cap_pt, f_hov ? mix_rgb(th.status_waiting, th.text, 0.35, 1) : th.status_waiting, .Medium)
+				if tw > 0 do draw_text_centered_y(dl, spec.from_tail, nx + nw, Rect{nx, y, right - nx, 18.0}, cap_pt, th.text_muted, .Regular)
+			}
 		}
 		y += 18.0 + (spec.compact ? 4.0 : 6.0)
 	}
@@ -715,6 +736,13 @@ draw_ff_ask_card :: proc(
 			animating |= draw_overlay_scrollbar(dl, Rect{r.x, y, r.w, hit.list_r.h}, &anim_st.scroll, mx, my, th, step_dt)
 		}
 		y += hit.list_r.h
+	}
+
+	if spec.field {
+		fh := ff_ask_field_h(spec)
+		rh: f32 = spec.compact ? 34.0 : 40.0
+		hit.field_r = Rect{r.x + rin, y + fh - rh, max(40.0, r.w - rin * 2.0), rh}
+		y += fh
 	}
 
 	// ── Footer (only when Back or multi-select Continue/Finish is needed) ────

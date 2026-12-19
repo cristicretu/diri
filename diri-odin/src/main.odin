@@ -2472,6 +2472,8 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 
 		cwd := chat_send_cwd(live_now, base_cwd)
 		mentions := mention_extract_targets(prompt_in, context.temp_allocator) // typed text only, not quotes
+		if len(mentions) == 0 && fam_submit(app, prompt) do return // family_zoom.odin: for an agent this chat sent
+		if len(tid) > 0 && g_fam_page.open do g_fam_page.open = false
 		new_tid := ""
 		if len(tid) == 0 && len(mentions) == 0 {
 			pw_tid := home_prewarm_take_tid(app)
@@ -4152,7 +4154,7 @@ measure_chat_content_height :: proc(
 		cl := chat_lay(cache != nil ? cache : &none, col_w, sm, in_split, reply_inset, table_wide)
 		grp_live := in_split ? -1 : group_live_idx(live)
 		from := chat_from(live)
-		if cache != nil && !in_split && !live.running && sub_dock_pad(live) == 0 &&
+		if cache != nil && !in_split && !live.running &&
 		   chat_height_cache_fast_ok(cache, from, n, col_w, reply_inset, sm, cache.fast.find_room, table_wide, app.size_tier, app.locale, privacy_mode_active(), app.client.dirty_version, visual_state_rev(), code_wrap_rev(), tool_details_rev(), diri_os_image_gen()) {
 			cy += cache.fast.total_h
 		} else {
@@ -4384,6 +4386,7 @@ app_frame :: proc "c" (
 	}
 
 	perf_lap(.Poll)
+	fam_frame_start(&g_app) // family_zoom.odin: the chat a name opened, before anything is laid out
 
 	// Welcome to Diri: first run, or Help › Welcome to Diri (welcome.odin).
 	welcome_tick(&g_app)
@@ -4596,7 +4599,7 @@ app_frame :: proc "c" (
 		g_ask_ui.room = max(1, (active_si >= 0 ? g_app.split_vis.pane_vp_rects[g_app.splits[active_si].focused].h : comp_r.y - sheet.y - hdr_h) - chat_above_pad)
 		chat_above_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
 		if active_si < 0 {
-			chat_above_pad += sub_dock_pad(active_live) // subagent_dock.odin
+			chat_above_pad += fam_line_pad(&g_app, active_live) // family_line.odin
 			chat_above_pad += todo_dock_pad(active_live) // agent_events_ui.odin
 		}
 	}
@@ -4654,6 +4657,7 @@ app_frame :: proc "c" (
 		if layers_event(&g_app, ev, width, height) do continue // layers.odin: whatever floats over the sheet, topmost first
 		if keys_capture_event(&g_app, ev) do continue // keys_settings.odin: Settings › Keyboard is waiting for a key
 		if rename_event(&g_app, ev) do continue // session_rename.odin: the name being edited comes first
+		if fam_ask_field_event(&g_app, ev) do continue // family_ask.odin: so does an answer being typed in its card
 		if layers_open_event(&g_app, ev, cev.y) do continue // layers.odin: a thumbnail, ⌘T, ⌘Y
 		if canvas_event(&g_app, ev, cfr) { // canvas.odin: pinch, pan and keys over the plane of sessions
 			if canvas_take_menu() { // canvas_menu.odin: a tile's or an island's menu, opened as the sidebar opens its own
@@ -4706,6 +4710,7 @@ app_frame :: proc "c" (
 			if scroll_area_pointer_move(&g_app.sidebar_scroll, sg.list_vp_r, ev.y) {
 				continue
 			}
+			if scroll_area_pointer_move(&g_fam_page.scroll, g_fam_page.vp, ev.y) do continue // family_zoom.odin
 			if scroll_area_pointer_move(&g_app.chat_scroll, chat_vp, ev.y) {
 				chat_follow_on_scrollbar_drag(&g_app) // chat_follow.odin
 				continue
@@ -4934,6 +4939,7 @@ app_frame :: proc "c" (
 			scroll_area_pointer_up(&g_app.settings_scroll)
 			chat_sb_was_dragging := g_app.chat_scroll.dragging
 			scroll_area_pointer_up(&g_app.chat_scroll)
+			scroll_area_pointer_up(&g_fam_page.scroll)
 			chat_follow_on_scrollbar_release(&g_app, chat_sb_was_dragging, chat_vp.h)
 			for pi in 0 ..< MAX_SPLIT_PANES {
 				scroll_area_pointer_up(&g_app.split_vis.pane_scrolls[pi])
@@ -5142,7 +5148,7 @@ app_frame :: proc "c" (
 			if g_app.beh.overlay_count == 0 && words_tables_wheel(cev, &g_app.words_sel, g_app.words_wi.scroll_off) do continue // words_table_scroll.odin: sideways over a wide table or code block
 			if g_app.beh.overlay_count == 0 && queue_tray_wheel(&g_app, ev.x, ev.y, ev.dy) do continue // followup_queue.odin
 			if g_app.beh.overlay_count == 0 && !active_no_composer && ask_ui_wheel(ev.x, ev.y, ev.dy, ev.phase) do continue // ask_ui.odin
-			if g_app.beh.overlay_count == 0 && !active_no_composer && sub_dock_scroll(ev.x, ev.y, ev.dy, ev.phase) do continue // subagent_dock.odin
+			if g_app.beh.overlay_count == 0 && !active_no_composer && !is_home && fam_page_wheel(&g_app, ev.x, ev.y, ev.dy, ev.phase) do continue // family_zoom.odin
 			if g_app.beh.overlay_count == 0 && tool_drawer_wheel(cev.x, cev.y, ev.dy) do continue // tool_inspector.odin: scroll inside expanded tool drawer
 			if g_app.beh.overlay_count == 0 {
 				// 1. Scroll inside expanded ThinkingSteps 312px bounded rail if hovered!
@@ -5288,13 +5294,14 @@ app_frame :: proc "c" (
 			}
 			if layers_popup_key(&g_app, ev) do continue // layers.odin: the composer's open menu or picker
 			if project_style_handle_key(&g_app, ev) do continue // project_style.odin
-			if ev.key == .Escape && g_app.beh.overlay_count == 0 && !active_no_composer && sub_dock_escape() do continue // subagent_dock.odin
+			if ev.key == .Escape && g_app.beh.overlay_count == 0 && !active_no_composer && !is_home && fam_page_escape(&g_app) do continue // family_zoom.odin
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
 			if active_live != nil && !active_no_composer && msg_sel_bar_key(&g_app, ev) do continue // message_actions.odin
 			if settings_page_key(&g_app, ev) do continue // settings_tabs.odin: the open page's fields and menus
 			if prompt_stash_handle_key(&g_app, ev, g_app.beh.overlay_count == 0 && !active_no_composer) do continue // prompt_stash.odin
 			if sbsel_handle_key(&g_app, &sg, ev, g_app.composer_field.len == 0, active_no_composer) do continue // sidebar_select.odin
 			if !is_home && !active_no_composer && ask_ui_handle_key(&g_app, ev) do continue // ask_ui.odin
+			if !is_home && !active_no_composer && fam_composer_key(&g_app, ev) do continue // family_line.odin
 			// ⌘X/⌘C/⌘V/⌘A/⌘Z/⌘⇧Z (keys, Edit menu, right-click menu) for whichever surface has focus.
 			if ecmd := edit_cmd_from_key(ev.key, ev.mods); ecmd != .None {
 				eres := edit_dispatch(&g_app, ecmd, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
@@ -5872,7 +5879,7 @@ app_frame :: proc "c" (
 			on_sheet := layer_at(&g_app, ev.x, ev.y) == .Sheet // layers.odin: else a menu's, or the peeking sidebar's
 			if on_sheet && !active_no_composer && perm_ui_mouse_down(&g_app, ev.x, ev.y, is_home) do continue // approvals_ui.odin
 			if on_sheet && !active_no_composer && prompt_stash_mouse_down(&g_app, ev.x, ev.y) do continue // prompt_stash.odin
-			if on_sheet && !is_home && !active_no_composer && sub_dock_mouse_down(app_active_store_thread(&g_app), ev.x, ev.y) do continue // subagent_dock.odin
+			if on_sheet && !is_home && !active_no_composer && (fam_line_press(&g_app, ev.x, ev.y) || fam_ask_press(&g_app, ev) || fam_page_press(&g_app, ev.x, ev.y)) do continue // family_line.odin
 			if on_sheet && !is_home && todo_dock_mouse_down(app_active_store_thread(&g_app), ev.x, ev.y) do continue // agent_events_ui.odin
 			if on_sheet && !is_home && plan_card_mouse_down(&g_app, ev.x, ev.y) do continue // agent_events_ui.odin
 			if g_app.beh.overlay_count == 0 do sbsel_pointer_down(&g_app, &sg, sb_interactive, ev.x, ev.y, ev.mods) // sidebar_select.odin: a click outside clears
@@ -6200,7 +6207,7 @@ app_frame :: proc "c" (
 							case .New_Chat:
 								start_new_chat_home(&g_app)
 							case .Agent:
-								if rename_double_click(&g_app, row.agent_idx, ev, row.r.x + 32 + (sg.sbg.meta[ri].depth > 0 ? 17 + f32(sg.sbg.meta[ri].depth - 1) * 14 : 0), row.r.x + row.r.w - 60, rename_pt(&g_app)) {
+								if rename_double_click(&g_app, row.agent_idx, ev, row.r.x + 32 + (sg.sbg.meta[ri].depth > 0 ? 17 + f32(sg.sbg.meta[ri].depth - 1) * 14 + sbg_child_mark_w(&g_app, row.agent_idx) : 0), row.r.x + row.r.w - 60, rename_pt(&g_app)) {
 									// session_rename.odin
 								} else if rect_contains(sg.row_close_r[ri], ev.x, ev.y) {
 									close_session_at(&g_app, row.agent_idx)
@@ -6516,11 +6523,12 @@ app_frame :: proc "c" (
 					_ = term_handle_mouse_down(ts, term_vp, ev, max(1, int(ev.key)))
 				}
 			} else if !is_home && !active_no_composer && rect_contains(chat_vp, ev.x, ev.y) {
-				if active_si < 0 && msg_scroller_handle_event(&g_app.msg_scroller, ev, chat_vp, &g_app.chat_scroll, &g_app.chat_follow, g_app.beh.overlay_count > 0) {
+				fam_page_up := fam_page_on(&g_app) // the chat under it has no rail or scrollbar
+				if active_si < 0 && !fam_page_up && msg_scroller_handle_event(&g_app.msg_scroller, ev, chat_vp, &g_app.chat_scroll, &g_app.chat_follow, g_app.beh.overlay_count > 0) {
 					continue
 				}
 				active_scroll := chat_active_scroll(&g_app)
-				if (active_si >= 0 || !g_app.msg_scroller.overflowing) && scroll_area_pointer_down(active_scroll, chat_vp, ev.x, ev.y) {
+				if !fam_page_up && (active_si >= 0 || !g_app.msg_scroller.overflowing) && scroll_area_pointer_down(active_scroll, chat_vp, ev.x, ev.y) {
 					continue
 				}
 				handled_chat := false
@@ -6607,6 +6615,7 @@ app_frame :: proc "c" (
 					chat_follow_hold(&g_app, ev.y)
 					handled_chat = true
 				}
+				if !handled_chat && fam_door_click(&g_app, cev.x, cev.y) do handled_chat = true // family.odin: a name opens its agent
 				if !handled_chat && subagents_handle_click(cev.x, cev.y) { // subagents.odin
 					chat_height_ui_rev_bump()
 					chat_follow_hold(&g_app, ev.y)
@@ -6620,7 +6629,7 @@ app_frame :: proc "c" (
 							target_cid := string(rh.child_tid_buf[:rh.child_tid_len])
 							for ai in 0 ..< g_app.agent_count {
 								if agent_id(&g_app.agents[ai]) == target_cid {
-									select_agent(&g_app, ai)
+									fam_zoom_to(&g_app, ai, 1, rh.r, 13) // family_zoom.odin
 									handled_chat = true
 									break
 								}
@@ -6647,6 +6656,7 @@ app_frame :: proc "c" (
 	g_haptic_pointer = false // haptics.odin: what happens outside the events isn't the pointer's
 
 	perf_lap(.Events)
+	fam_memo_reset() // family_line.odin
 	// ── Step All Springs & Compute Animated Geometry ─────────────────────────
 	canvas_apply_pending(&g_app, cfr) // canvas.odin: ⌥⌘- / ⌥⌘= / ⌥⌘0 and the palette
 	th := theme_current(&g_app)
@@ -6817,7 +6827,7 @@ app_frame :: proc "c" (
 		if ap_card_pad > 0 do ap_card_pad += 8.0
 		if !is_home do ap_card_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
 		if !is_home do ap_card_pad += gemini_banner(active_live, comp_r, 0, g_app.locale).pad
-		if !is_home do ap_card_pad += sub_dock_pad(active_live) // subagent_dock.odin
+		if !is_home do ap_card_pad += fam_line_pad(&g_app, active_live) // family_line.odin
 		if !is_home do ap_card_pad += todo_dock_pad(active_live) // agent_events_ui.odin
 		chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - (q_tray_pad + ap_card_pad) - (sheet.y + hdr_h + 1) - 12)}
 		term_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
@@ -7477,7 +7487,7 @@ app_frame :: proc "c" (
 				a := &g_app.agents[g_app.active_agent]
 				q_tray_h := (active_live != nil) ? composer_queue_tray_height(len(active_live.queued)) : 0.0
 				ap_card_h := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact) : 0.0
-				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 8.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w) + sub_dock_pad(active_live) + todo_dock_pad(active_live)
+				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 8.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w) + fam_line_pad(&g_app, active_live) + todo_dock_pad(active_live)
 				stack_top := comp_r.y - extra_above_comp - gemini_banner(active_live, comp_r, 0, g_app.locale).pad
 				comp_stack_top = min(comp_stack_top, stack_top)
 				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, stack_top - (sheet.y + hdr_h + 1) - 12)}
@@ -7506,7 +7516,6 @@ app_frame :: proc "c" (
 					g_app.steps_hit_count = 0
 					g_app.reply_hit_count = 0
 					subagents_frame_begin() // subagents.odin
-					g_sub_dock.reply_count = 0 // subagent_dock.odin
 					last_had_steps := false
 					chat_height_cache_bind(&g_app.chat_h_cache, active_live.id, len(active_live.messages))
 					grp_live := group_live_idx(active_live) // main agent's streaming reply; tagged agents have their own blocks (group_chat.odin)
@@ -7522,7 +7531,7 @@ app_frame :: proc "c" (
 					m_lay := chat_lay(&g_app.chat_h_cache, col_w, chat_sm, false, g_app.reply_inset, chat_tbl_wide)
 					m_noted := false
 					m_reading := !chat_following(&g_app.chat_follow) && !chat_gliding(&g_app.chat_follow) && !g_app.chat_scroll.dragging
-					can_fast := !active_live.running && !g_app.chat_h_cache.slide && !g_search.jump_active && !g_find.frame_on && sub_dock_pad(active_live) == 0
+					can_fast := !active_live.running && !g_app.chat_h_cache.slide && !g_search.jump_active && !g_find.frame_on
 					fast_hit := can_fast && chat_height_cache_fast_ok(&g_app.chat_h_cache, msg_from, n_msgs, col_w, g_app.reply_inset, chat_sm, find_room_val, chat_tbl_wide, g_app.size_tier, g_app.locale, chat_priv, g_app.client.dirty_version, chat_vis_rev, chat_cw_rev, chat_td_rev, chat_img_gen)
 					rail_copied := fast_hit
 					any_pending_or_carried := false
@@ -7565,7 +7574,11 @@ app_frame :: proc "c" (
 						if reply_steered_away(m, mi == grp_live, active_live.id, mi) { // msg_header.odin
 							if !fast_hit && mi < len(g_app.chat_h_cache.entries) {
 								g_app.chat_h_cache.entries[mi].y_off = cy - base_y
-								g_app.chat_h_cache.entries[mi].total_h = 0
+								g_app.chat_h_cache.entries[mi].total_h = fam_result_h(active_live, mi)
+							}
+							if fh := fam_result_h(active_live, mi); fh > 0 { // family.odin: what a session it opened brought back
+								if cy + fh > chat_draw_vp.y && cy < chat_draw_vp.y + chat_draw_vp.h do fam_result_draw(&dl, active_live, mi, col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, &th, mx, my, blocked)
+								cy += fh
 							}
 							continue
 						}
@@ -7644,6 +7657,7 @@ app_frame :: proc "c" (
 							if bh > 0 && !carried {
 								user_bubble_draw_content(&dl, br, m.text, u_disp, m.attachments[:], ZOOM_KEY_CHAT | u64(mi) << 8, tx, br.y + 9, u_wrap, chat_sm.body_pt, lh, u_fold, &th, &g_app.words_wi, &g_app.words_sel, mi, blocked ? -1e6 : mx, blocked ? -1e6 : my)
 							}
+							if bh > 0 && m.mention.direct do fam_bubble_name(&dl, &g_app, m, br, col_x, &th, mx, my, blocked) // family.odin
 							cy += bh + USER_TURN_GAP
 							msg_actions_user_row(&dl, &g_app, active_live, mi, br, &th, mx, my, blocked)
 							cy += setup_cards_draw_after_msg(&dl, active_live, mi, col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, chat_vp, &th, mx, my, blocked) // setup_card.odin
@@ -7659,13 +7673,14 @@ app_frame :: proc "c" (
 							// Group-chat author: logo in the left gutter on the first reply of a run (msg_header.odin)
 							rx, rw := col_x + g_app.reply_inset, col_w - g_app.reply_inset // chat_column.odin
 							mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : active_live.model_id)
-							cy = draw_reply_head(&dl, r_head, cy, col_x, col_w, mspec.label, g_app.locale, &th)
+							m_name := fam_block_name(&g_app, m, mspec.label) // family.odin
+							cy = draw_reply_head(&dl, r_head, cy, col_x, col_w, m_name, g_app.locale, &th)
 							r_live := m_live || m.mention.pending
 							if r_head != .Continue {
 								// Steady while live: the ticking "· 4s" and the sidebar's working mark (Core Animation) show the work (idle_ticks.odin)
 								draw_reply_logo(&dl, mspec, r_live ? 0 : msg_timestamp(active_live.messages[:], mi), rx, r_head == .Named ? cy - REPLY_NAME_H : cy, false, g_app.elapsed_sec, &th, blocked)
 							}
-							if r_head == .Named do group_register_name_hit(&g_app, m, col_x, cy, mspec.label)
+							if r_head == .Named do group_register_name_hit(&g_app, m, col_x, cy, m_name)
 							cy += reply_content_pad(m, len(m.steps) > 0)
 
 							// iMessage-style cross-agent reply attribution bar (click jumps to child session!)
@@ -7749,7 +7764,7 @@ app_frame :: proc "c" (
 							cy += setup_cards_draw_after_msg(&dl, active_live, mi, rx, cy, rw, chat_vp, &th, mx, my, blocked) // setup_card.odin
 						}
 					}
-					if !rail_copied && !fast_hit && can_fast && !any_pending_or_carried && sub_dock_pad(active_live) == 0 {
+					if !rail_copied && !fast_hit && can_fast && !any_pending_or_carried {
 						f := &g_app.chat_h_cache.fast
 						f.valid = true
 						f.from = msg_from
@@ -7851,14 +7866,22 @@ app_frame :: proc "c" (
 				dl.fade = fade_old
 				chat_blur_vp := Rect{chat_sheet.x, chat_vp.y, chat_sheet.w, chat_vp.h}
 				composer_blur_chat_end(&dl, chat_blur, chat_q0, cy, chat_blur_vp, comp_r, sheet_drawn_rect(sheet, width, height), 14.0, sheet.y + sheet.h, stack_top, g_app.size_tier, &th, pane_top = sheet.y, scroll_y = chat_scroll_y, top_blur = chat_top_blur)
-				if active_live != nil do msg_actions_selection_bar(&dl, &g_app, chat_vp, &th, mx, my, blocked)
+				fam_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, stack_top - sheet.y - hdr_h - 1)}
+				if active_live != nil {
+					anim |= fam_page_draw(&dl, &g_app, active_live, chat_q0, fam_vp, col_x, col_w, &th, mx, my, blocked, dt) // family_zoom.odin
+					anim |= fam_zoom_draw(&dl, chat_q0, fam_vp, dt)
+				}
+				if active_live != nil && !fam_page_on(&g_app) do msg_actions_selection_bar(&dl, &g_app, chat_vp, &th, mx, my, blocked)
 				dl.clip = vp_old
 				if active_live != nil && chat_find_targets(active_live) do chat_find_bar_draw(&dl, &g_app, chat_vp, &th)
 				// Codex-inspired Preview Rail (hover pyramid + gliding preview card) + Jump-to-Latest (`↓`)!
-				ms_anim, _ := draw_message_scroller_overlay(&dl, &g_app.msg_scroller, chat_vp, &g_app.chat_scroll, &th, mx, my, blocked, dt, chat_gliding(&g_app.chat_follow))
-				anim |= ms_anim
-				if !g_app.msg_scroller.overflowing {
-					anim |= draw_overlay_scrollbar(&dl, chat_vp, &g_app.chat_scroll, mx, my, &th, dt)
+				// A subagent's page has its own scrollbar.
+				if active_live == nil || !fam_page_on(&g_app) {
+					ms_anim, _ := draw_message_scroller_overlay(&dl, &g_app.msg_scroller, chat_vp, &g_app.chat_scroll, &th, mx, my, blocked, dt, chat_gliding(&g_app.chat_follow))
+					anim |= ms_anim
+					if !g_app.msg_scroller.overflowing {
+						anim |= draw_overlay_scrollbar(&dl, chat_vp, &g_app.chat_scroll, mx, my, &th, dt)
+					}
 				}
 			}
 
@@ -7880,12 +7903,12 @@ app_frame :: proc "c" (
 				if draw_ask_card(&dl, &g_app, comp_r, ask_below, &th, mx, my, blocked, dt) do anim = true // ask_ui.odin
 				stack := ask_below + ask_dock_pad(&g_app, comp_r.w)
 				if active_live.gemini_retrying || len(active_live.last_error) > 0 {
-					notice_below := stack + (active_si < 0 ? sub_dock_pad(active_live) : 0)
+					notice_below := stack + (active_si < 0 ? fam_line_pad(&g_app, active_live) : 0)
 					gemini_banner_draw(&dl, gemini_banner(active_live, comp_r, notice_below, g_app.locale), &th, mx, my, blocked)
 				}
 				if active_si < 0 {
-					sub_p := sub_dock_pad(active_live)
-					if sub_dock_draw(&dl, active_live, comp_r, comp_r.y - stack - SUB_DOCK_GAP, chat_vp.y + 8, cur_model.provider, &th, mx, my, blocked) do anim = true // subagent_dock.odin
+					sub_p := fam_line_pad(&g_app, active_live)
+					fam_line_draw(&dl, &g_app, active_live, comp_r, comp_r.y - stack, &th, mx, my, blocked) // family_line.odin
 					if todo_dock_draw(&dl, active_live, comp_r, stack + sub_p, &th, g_app.size_tier, mx, my, blocked) do anim = true // agent_events_ui.odin
 				}
 			} else {
@@ -7901,6 +7924,7 @@ app_frame :: proc "c" (
 			show_suggestion := !is_home && !blocked && !comp.stop && prompt_suggestion_visible(&g_app, active_live)
 			if show_suggestion do ph = ""
 			if !is_home do if aph, ok := ask_ui_placeholder(&g_app); ok do ph = aph // ask_ui.odin
+			else if fph, fok := fam_placeholder(&g_app); fok do ph = fph // family_zoom.odin
 			input_r, c_att_r, drawn_mode_r, c_send_r := draw_ff_input_message(
 				&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop,
 				!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
@@ -7944,7 +7968,13 @@ app_frame :: proc "c" (
 				bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, row_kind(a) == .Diff ? 400 : 160) // update_ready.odin
 				if row_kind(a) == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
 				// The project leads the trail only when the sidebar, which names it, is hidden.
+				fam_q0 := dl.count
 				anim |= toolbar_pane_header(&dl, &g_app, BC_MAIN_SLOT, g_app.active_agent, bc_x, bc_right, sheet.y, hdr_h, true, !g_app.sidebar_open, &th, mx, my, blocked, dt) // toolbar.odin
+				if fam_page_on(&g_app) { // family_zoom.odin
+					fam_zoom_title(&dl, fam_q0, fam_page_header(&dl, &g_app, active_live, fam_q0, bc_x + TOOLBAR_MARK_W, bc_right, sheet.y, hdr_h, &th, mx, my, blocked), &th)
+				} else if bn := g_bc.slots[BC_MAIN_SLOT].lay.n; bn > 0 {
+					fam_zoom_title(&dl, fam_q0, g_bc.slots[BC_MAIN_SLOT].lay.crumbs[bn - 1].r, &th)
+				}
 
 				// The branch, readable, opens the workspace popover (ws_popover.odin)
 				ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
@@ -8004,7 +8034,7 @@ app_frame :: proc "c" (
 			comp_pop_anchor.y = g_app.composer_followup_hit.tray_r.y
 		}
 		for l in Layer.Mention ..= Layer.Perm_Menu {
-			if l != .Perm_Menu && layer_blocked(&g_app, l) do continue
+			if l != .Perm_Menu && l != .Family && layer_blocked(&g_app, l) do continue
 			l_mx, l_my := layer_paint(&g_app, l, raw_mx, raw_my)
 			#partial switch l {
 			case .Mention:
@@ -8016,6 +8046,8 @@ app_frame :: proc "c" (
 				if g_stash.open || g_stash.open_sp.value > 0.02 do anim |= prompt_stash_draw_popover(&dl, &g_app, comp_pop_anchor, &th, l_mx, l_my, dt)
 			case .Secret_Popover:
 				if composer_secrets_popover_open() || g_secret_chips.open_sp.value > 0.02 do anim |= composer_secrets_draw_popover(&dl, &g_app, comp_pop_anchor, &th, l_mx, l_my, dt, out_ime_rect)
+			case .Family:
+				if !is_home && active_si < 0 do anim |= fam_lines_draw(&dl, &g_app, active_live, sheet_drawn_rect(sheet, width, height), Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, comp_r.y - sheet.y - hdr_h - 1}, comp_r, &th, l_mx, l_my, dt) // family_line.odin
 			case .Perm_Menu:
 				anim |= perm_ui_draw_menu(&dl, &g_app, active_live, cur_model.provider, sheet, sheet_drawn_rect(sheet, width, height), &th, l_mx, l_my, dt) // approvals_ui.odin
 			}
@@ -8024,6 +8056,7 @@ app_frame :: proc "c" (
 		g_tip.mx, g_tip.my = mx, my
 	} else {
 		g_perm_ui.menu_open = false
+		g_fam.open = false
 		prompt_stash_close()
 		composer_secrets_close_popover()
 	}
@@ -8119,7 +8152,7 @@ app_frame :: proc "c" (
 		}
 	}
 
-	msg_rail_hov := !blocked && !is_home && !active_is_term && active_si < 0 &&
+	msg_rail_hov := !blocked && !is_home && !active_is_term && active_si < 0 && !fam_page_on(&g_app) &&
 		((g_app.msg_scroller.overflowing && (g_app.msg_scroller.scrubbing || rect_contains(g_app.msg_scroller.rail_rect, mx, my))) ||
 		 (g_app.msg_scroller.jump_vis_sp.value > 0.25 && rect_contains(g_app.msg_scroller.jump_btn_r, mx, my)))
 
@@ -8679,6 +8712,7 @@ app_frame :: proc "c" (
 	}
 
 	anim |= rename_frame_end(&g_app, out_ime_rect) // session_rename.odin
+	fam_ask_frame_end(&g_app, out_ime_rect) // family_ask.odin
 	anim |= chat_find_frame_end(&g_app, out_ime_rect) // chat_find.odin
 	for l in Layer.History ..= Layer.Mcp_Ask { // layers.odin
 		l_mx, l_my := layer_paint(&g_app, l, raw_mx, raw_my)
