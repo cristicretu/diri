@@ -190,17 +190,61 @@ Tp :: struct {
 @(private = "file")
 g: Tp
 
+// Each chat in a split has pages of its own. `g` is the one being worked on; the others wait here, and
+// turn_pages_pick puts a chat's own in `g`'s place. Between frames `g` is the focused chat's.
+@(private = "file")
+others: [dynamic]^Tp
+
 turn_pages_frame_begin :: proc(dt: f32) {
-	g.stepped, g.dt = false, dt
-	g.gen += 1
-	g.moving = false
+	begin :: proc(p: ^Tp, dt: f32) {
+		p.stepped, p.dt = false, dt
+		p.gen += 1
+		p.moving = false
+	}
+	for o in others {
+		if !o.stepped do o.bound = false // its chat left the split
+		begin(o, dt)
+	}
+	begin(&g, dt)
 	views_moving = false
 }
 
 turn_pages_forget :: proc() {
+	forget :: proc(p: ^Tp) {
+		p.hit_n, p.act = 0, .None
+		p.pile_r, p.head_r, p.act_r, p.more_r, p.answer_r, p.proof_page = {}, {}, {}, {}, {}, {}
+	}
 	for v in views do v.hit_n = 0
-	g.hit_n, g.act = 0, .None
-	g.pile_r, g.head_r, g.act_r, g.more_r, g.answer_r, g.proof_page = {}, {}, {}, {}, {}, {}
+	for o in others do forget(o)
+	forget(&g)
+}
+
+// What follows is about this chat's pages. A chat that has none changes nothing.
+turn_pages_pick :: proc(tid: string) {
+	if len(tid) == 0 || g.bound && string(g.tid[:g.tid_len]) == tid do return
+	for o in others do if o.bound && string(o.tid[:o.tid_len]) == tid {
+		swap_big(&g, o)
+		return
+	}
+}
+
+// A pane's chat gets pages of its own; the ones in `g` are kept for theirs.
+@(private = "file")
+tp_pick_own :: proc(tid: string) {
+	turn_pages_pick(tid)
+	if !g.bound || string(g.tid[:g.tid_len]) == tid do return
+	free: ^Tp
+	for o in others do if !o.bound {
+		free = o
+		break
+	}
+	if free == nil {
+		if cap(others) == 0 do others = make([dynamic]^Tp, 0, MAX_SPLIT_PANES, runtime.heap_allocator())
+		free = new(Tp, runtime.heap_allocator())
+		append(&others, free)
+	}
+	free.dt, free.gen, free.stepped, free.moving, free.stop_n, free.retry = g.dt, g.gen, false, false, 0, false
+	swap_big(&g, free)
 }
 
 turn_pages_hover_pointer :: proc(x, y: f32) -> bool {return g.bound && g.more_r.w > 0 && rect_contains(g.more_r, x, y)}
@@ -212,7 +256,10 @@ turn_pages_leafing :: proc() -> bool {return g.bound && g.phase == .Done && (g.l
 turn_pages_proof_over :: proc(x, y: f32) -> bool {return g.bound && g.proof_t > 0 && rect_contains(g.proof_card, x, y)}
 
 // The frame after this one is needed.
-turn_pages_moving :: proc() -> bool {return g.bound && g.moving || views_moving}
+turn_pages_moving :: proc() -> bool {
+	for o in others do if o.bound && o.moving do return true
+	return g.bound && g.moving || views_moving
+}
 
 tp_say :: proc(loc: Locale, en, es, zh: string) -> string {
 	#partial switch loc {
@@ -228,7 +275,10 @@ tp_dur :: proc(secs: int) -> string {
 }
 
 // Stop was pressed: what the reply said so far stays, so its text can't tell.
-turn_pages_stop_pressed :: proc(tid: string) {g.stop_n = copy(g.stop_tid[:], tid)}
+turn_pages_stop_pressed :: proc(tid: string) {
+	turn_pages_pick(tid)
+	g.stop_n = copy(g.stop_tid[:], tid)
+}
 
 // ── Reading the reply ────────────────────────────────────────────────────────
 
@@ -240,7 +290,7 @@ tp_is_bound :: proc(live: ^Store_Thread, mi: int) -> bool {
 // Whose reply it is, "" when no chat has pages.
 turn_pages_owner :: proc() -> string {return g.bound ? string(g.tid[:g.tid_len]) : ""}
 
-// The chat with the focus. In a split the pages can be in a chat beside it.
+// The chat with the focus: the pointer and the approval card are its own.
 @(private = "file")
 tp_focused :: proc(app: ^App_State, tid: string) -> bool {
 	live := app_active_store_thread(app)
@@ -357,8 +407,15 @@ tp_wide_step :: proc(app: ^App_State) {
 	g.moving = true
 }
 
-// Once a frame, before anything of the chat is measured. `rw` is the reply's width.
-turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm: Size_Metrics, th: ^Theme) {
+// Once a frame for each chat on screen, before anything of it is measured. `rw` is the reply's width.
+// `pane`: one of a split's chats, which have pages side by side.
+turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm: Size_Metrics, th: ^Theme, pane := false) {
+	if live != nil {
+		if pane do tp_pick_own(live.id)
+		else do turn_pages_pick(live.id)
+	} else if pane {
+		return
+	}
 	if g.stepped do return
 	g.stepped = true
 	if live == nil || len(live.messages) == 0 {
@@ -373,6 +430,7 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 		tp_bind(live, mi)
 		fresh = true
 	}
+	if pane && !tp_focused(app, live.id) do g.proof_on, g.proof_t, g.press, g.slid, g.inside = false, 0, false, false, false // the pointer is another chat's
 	was := g.phase
 	g.phase = phase
 	if phase == .Off do return
@@ -1411,7 +1469,7 @@ tp_draw_ticks :: proc(dl: ^Draw_List, p: ^Tp_Page, r: Rect, th: ^Theme) {
 tp_fly_step :: proc(app: ^App_State, live: ^Store_Thread, was: Tp_Phase, fresh: bool) {
 	if g.phase == .Waiting {
 		if was != .Waiting && !fresh && !tp_still() {
-			if _, ap := approval_ui_pending(app); ap != nil && ap.tool == "Bash" && g.pile_r.w > 0 {
+			if _, ap := approval_ui_pending(app); ap != nil && tp_focused(app, live.id) && ap.tool == "Bash" && g.pile_r.w > 0 {
 				cmd := strings.trim_space(len(ap.preview) > 0 ? ap.preview : ap.detail)
 				if nl := strings.index_byte(cmd, '\n'); nl > 0 do cmd = cmd[:nl]
 				g.fly_cmd_n = copy(g.fly_cmd[:], cmd)
@@ -1645,6 +1703,7 @@ turn_pages_leaf :: proc(app: ^App_State, live: ^Store_Thread, n: int) -> bool {
 
 // Events over the pages, after everything that floats. True: used up.
 turn_pages_event :: proc(app: ^App_State, live: ^Store_Thread, ev, cev: Event, vp: Rect) -> bool {
+	if live != nil do turn_pages_pick(live.id)
 	if !g.bound || live == nil || live.id != string(g.tid[:g.tid_len]) || app.beh.overlay_count > 0 do return false
 	in_vp := rect_contains(vp, ev.x, ev.y)
 	pile := g.phase == .Done && !g.leaf ? g.answer_r : g.pile_r

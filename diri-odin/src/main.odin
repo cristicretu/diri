@@ -4141,6 +4141,7 @@ measure_chat_content_height :: proc(
 	if live != nil {
 		n := len(live.messages)
 		none: Chat_Height_Cache
+		if in_split do turn_pages_pick(live.id) // turn_pages.odin
 		cl := chat_lay(cache != nil ? cache : &none, col_w, sm, in_split, reply_inset, table_wide)
 		grp_live := group_live_idx(live)
 		from := chat_from(live)
@@ -6786,6 +6787,7 @@ app_frame :: proc "c" (
 		g_app.split_vis.corner_r = corner_r
 		col_x = comp_r.x
 		col_w = comp_r.w
+		if active_live != nil do turn_pages_pick(active_live.id) // turn_pages.odin: the focus may have moved
 		f_inset := split_pane_inset(&g_app.split_vis, sp.focused) // chat_stream.odin
 		f_col_x, f_col_w := split_body_x(&g_app.split_vis, sp.focused) + f_inset, g_app.split_vis.pane_body_w[sp.focused] - f_inset
 		f_is_chat := sp.panes[sp.focused] >= 0 && sp.panes[sp.focused] < g_app.agent_count && row_kind(&g_app.agents[sp.panes[sp.focused]]) == .Chat
@@ -6801,7 +6803,6 @@ app_frame :: proc "c" (
 		// or width change (NEVER overwrite exact rendered content_h on daemon sync ticks — avoids 1-frame jump).
 		need_split_measure := (g_app.active_agent != pre_ev_agent) || g_app.resizing_sidebar || g_app.split_vis.resizing_div >= 0 || split_motion_busy(&g_app.split_vis) || fw_anim
 		anim |= split_motion_busy(&g_app.split_vis)
-		tp_pi := split_pages_pane(&g_app, sp) // chat_stream.odin
 		for pi in 0 ..< sp.pane_count {
 			ai := sp.panes[pi]
 			if ai < 0 || ai >= g_app.agent_count || row_kind(&g_app.agents[ai]) != .Chat do continue
@@ -6814,10 +6815,8 @@ app_frame :: proc "c" (
 			anim |= scroll_area_step(p_scroll, p_vp.h, dt) // scroll_physics.odin
 			if coasting && !pa.saved_follow do pa.saved_follow = chat_follow_near_bottom(p_scroll.offset, p_scroll.content_h, p_vp.h)
 			p_inset := split_pane_inset(&g_app.split_vis, pi) // chat_stream.odin
-			if pi == tp_pi {
-				g_app.last_chat_vp_h = p_vp.h
-				turn_pages_sync(&g_app, p_live, g_app.split_vis.pane_body_w[pi] - p_inset, p_vp.h, chat_sm, &th) // turn_pages.odin
-			}
+			g_app.last_chat_vp_h = p_vp.h
+			turn_pages_sync(&g_app, p_live, g_app.split_vis.pane_body_w[pi] - p_inset, p_vp.h, chat_sm, &th, pane = true) // turn_pages.odin
 			turn_open_sync(&g_app, p_live, g_app.split_vis.pane_body_w[pi] - p_inset)
 			p_lay := chat_lay(&g_split_h_cache[pi], g_app.split_vis.pane_body_w[pi], chat_sm, true, p_inset, chat_table_room(g_app.split_vis.pane_rects[pi]))
 			chat_place(&g_app, pa, p_live, &p_lay, p_scroll, pi == sp.focused ? &g_app.words_sel : nil, p_vp.h, &th, pa.saved_follow && !p_scroll.dragging, false, need_split_measure || g_app.split_vis.pane_auto_scroll[pi]) // chat_anchor.odin
@@ -6825,6 +6824,7 @@ app_frame :: proc "c" (
 			pa.saved_scroll_offset = p_scroll.offset
 			pa.has_saved_scroll = true
 		}
+		if active_live != nil && !active_no_composer do g_app.last_chat_vp_h = g_app.split_vis.pane_vp_rects[sp.focused].h
 		if is_home do col_x, col_w, home_top_y, comp_h, comp_r, lg = split_draft_home_layout(&g_app, active_si, hdr_h)
 	} else {
 		ap_card_pad := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact) : 0.0
@@ -7577,6 +7577,7 @@ app_frame :: proc "c" (
 				ask_below := (ask_ap_h > 0 ? ask_ap_h + 8.0 : 0.0)
 				tp_q0 := dl.count
 				if draw_ask_card(&dl, &g_app, comp_r, ask_below, &th, mx, my, blocked, dt) do anim = true // ask_ui.odin
+				turn_pages_pick(active_live.id) // a split drew every chat's
 				turn_pages_draw_flight(&dl, tp_q0, &th) // turn_pages.odin
 				stack := ask_below + ask_dock_pad(&g_app, comp_r.w)
 				if active_live.gemini_retrying || len(active_live.last_error) > 0 {

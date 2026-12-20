@@ -1143,3 +1143,96 @@ test_plan_card_in_a_split :: proc(t: ^testing.T) {
 	_ = limit_draw_banner(nil, &g_app, nil, 0, 0, 100, mine, nil, 0, 0, true, false)
 	testing.expect_value(t, g_limit_switch_r, here)
 }
+
+// Two chats at work beside each other: both show their steps as pages, whichever has the focus.
+@(test)
+test_turn_pages_in_both_chats_of_a_split :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	s: Tt_Split
+	defer tt_split_end(&s)
+	if !tt_split_begin(t, &s, "turn-pages-both", "s-b") do return
+	thread :: proc(id: string) -> ^Store_Thread {return &g_app.client.state.threads[store_find_thread(&g_app.client.state, id)]}
+	step :: proc(id: string, k: int, path, cmd: string, status: Step_Status) {
+		th := thread(id)
+		mi := len(th.messages) - 1
+		kind := k % 2 == 0 ? Step_Kind.Read : Step_Kind.Command
+		_ = msg_step_append(&th.messages[mi], k % 2 == 0 ? fmt.tprintf("Read %s", path) : "Run the tests", Step_Meta{kind = kind, status = status})
+		d := Tool_Detail{msg_idx = mi, step_idx = k, kind = kind, status = status, started_ms = live_now_ms() - 900}
+		if k % 2 == 0 do d.tool_name, d.file_path, d.output = "Read", path, TT_FILE
+		else do d.tool_name, d.command, d.output = "Bash", cmd, "8 pass"
+		tool_detail_upsert(id, d)
+	}
+	heights :: proc() -> (h: [2]f32) {
+		for pi in 0 ..< 2 do h[pi] = g_app.split_vis.pane_scrolls[pi].content_h
+		return
+	}
+	paged :: proc(id: string) -> bool {
+		turn_pages_pick(id)
+		th := thread(id)
+		return turn_pages_on(th, len(th.messages) - 1)
+	}
+	for id, i in ([]string{"s-a", "s-b"}) {
+		th := thread(id)
+		tool_details_clear_thread(id)
+		append(&th.messages, Store_Message{from_user = true, text = strings.clone(i == 0 ? "Exports over 10,000 rows time out. Find out why and fix it." : "Retry when the API answers 429."), model_id = strings.clone("claude-opus-5-5"), started_at = diri_now_unix()})
+		append(&th.messages, Store_Message{model_id = strings.clone("claude-opus-5-5"), started_at = diri_now_unix() - 4})
+		th.running = true
+		for k in 0 ..< 4 do step(id, k, i == 0 ? "src/export.ts" : "src/client.ts", i == 0 ? "bun test export" : "bun test client", k == 3 ? .Running : .Done)
+	}
+	tt_changed()
+	sc_settle(80)
+	sc_shot("both-1-left")
+	testing.expect(t, paged("s-a") && paged("s-b"), "both chats show pages")
+	before := heights()
+
+	// The focus goes over: neither chat's layout changes.
+	focus_split_pane(&g_app, s.si, 1 - s.cpi)
+	for _ in 0 ..< 60 {
+		sc_frame()
+		now := heights()
+		testing.expectf(t, abs(now[0] - before[0]) < 0.5 && abs(now[1] - before[1]) < 0.5, "the focus moved a chat: %v -> %v", before, now)
+	}
+	sc_shot("both-2-right")
+	testing.expect(t, paged("s-a") && paged("s-b"), "and both still do")
+
+	// A page picked in one stays there, and the other keeps its own.
+	front :: proc(id: string) -> int {turn_pages_pick(id); return turn_pages_test_front()}
+	a0, b0 := front("s-a"), front("s-b")
+	pane := g_app.split_vis.pane_rects[1 - s.cpi]
+	pr := turn_pages_test_pile()
+	testing.expectf(t, pr.x >= pane.x && pr.x + pr.w <= pane.x + pane.w, "its pages are in its pane (%v in %v)", pr, pane)
+	tt_move(pr.x + 200, pr.y + turn_pages_test_front_h() + 6)
+	sc_settle(30)
+	tt_click(pr.x + 200, pr.y + turn_pages_test_front_h() + 1.5 * TP_FOOT_H)
+	sc_settle(40)
+	b1 := front("s-b")
+	testing.expect(t, b1 != b0 && front("s-a") == a0, "a click turns only the focused chat's pages")
+	focus_split_pane(&g_app, s.si, s.cpi)
+	sc_settle(40)
+	testing.expect(t, front("s-b") == b1 && front("s-a") == a0, "each keeps its place")
+
+	// The chat without the focus goes on and finishes, while the other still works.
+	step("s-b", 4, "src/retry.ts", "", .Running)
+	tt_changed()
+	sc_settle(40)
+	b := thread("s-b")
+	store_message_append_text(&b.messages[len(b.messages) - 1], "It waits for as long as the answer says, then tries again.")
+	b.messages[len(b.messages) - 1].worked_secs = 61
+	b.running = false
+	tt_changed()
+	sc_settle(80)
+	sc_shot("both-3-one-done")
+	testing.expect(t, !paged("s-b") && paged("s-a"), "its answer is there, and the other chat still shows pages")
+
+	// Both measure at the height they are drawn at.
+	th := theme_build(.Neutral, true, false)
+	for pi in 0 ..< 2 {
+		vis := &g_app.split_vis
+		ai := g_app.splits[s.si].panes[pi]
+		got := measure_chat_content_height(&g_app, &g_app.agents[ai], app_store_thread_for_agent(&g_app, ai), vis.pane_body_w[pi], size_metrics_chat(g_app.size_tier), &th, true, split_pane_inset(vis, pi), nil, chat_table_room(vis.pane_rects[pi]))
+		testing.expectf(t, abs(got - vis.pane_scrolls[pi].content_h) < 0.5, "pane %d: measured %.1f, drew %.1f", pi, got, vis.pane_scrolls[pi].content_h)
+	}
+}
