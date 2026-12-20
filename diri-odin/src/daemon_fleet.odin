@@ -14,9 +14,10 @@ package diri
 //   - above FLEET_PACE_JOBS agents their output is taken at most every FLEET_PACE_MS, so one wakeup
 //     serves many. Apps, the CLI and MCP are still answered at once;
 //   - a burst of starts, steers or finishes shares one state event and one state.json
-//     (daemon_state_soon, daemon_save_soon), at the end of the loop turn. With few agents that is
-//     the same millisecond as before. Nothing typed depends on it: prompts and turn ends are in the
-//     journal, synced, before their agent runs (thread_journal.odin).
+//     (daemon_state_soon, daemon_save_soon), at the end of the loop turn. Above FLEET_PACE_JOBS
+//     agents a save may wait longer, up to FLEET_SAVE_WAIT_MAX. What a crash in that time costs:
+//     text and prompts are in the journal, synced, before their agent runs (thread_journal.odin),
+//     but a turn that had just ended may be taken up again, and a queued message sent twice.
 //
 // Why a later state event is still right: it carries whole messages, so it includes any text sent
 // before it, and an app that gets text for a message it doesn't know yet ignores it.
@@ -87,12 +88,13 @@ due_in :: proc(f: ^Fleet_Due, most: time.Duration) -> time.Duration {
 // (-1: nothing waits).
 fleet_flush :: proc(d: ^Daemon) -> (wait_ms: i32) {
 	wait := time.Duration(-1)
+	save_most := len(d.jobs) > FLEET_PACE_JOBS ? FLEET_SAVE_WAIT_MAX : 0
 	if d.fleet.turns.due {
-		if left := due_in(&d.fleet.turns, FLEET_SAVE_WAIT_MAX); left > 0 do wait = left
+		if left := due_in(&d.fleet.turns, save_most); left > 0 do wait = left
 		else do tr_flush(d, true)
 	}
 	if d.fleet.save.due {
-		if left := due_in(&d.fleet.save, FLEET_SAVE_WAIT_MAX); left > 0 do wait = wait < 0 ? left : min(wait, left)
+		if left := due_in(&d.fleet.save, save_most); left > 0 do wait = wait < 0 ? left : min(wait, left)
 		else do daemon_save_state(d)
 	}
 	if d.fleet.state.due {
@@ -128,11 +130,15 @@ test_fleet_shares_one_state_event :: proc(t: ^testing.T) {
 	testing.expect(t, !d.fleet.state.due && !d.fleet.save.due, "one of each, and nothing left waiting")
 
 	// The last one took long: the next waits, and the loop is told when to come back for it.
+	resize(&d.jobs, FLEET_PACE_JOBS + 1)
 	d.fleet.save = {due = true, at = time.tick_now(), cost = time.Second}
 	ms := fleet_flush(&d)
 	testing.expect(t, ms > 0 && ms <= 250, "wakes up for it")
 	testing.expect(t, d.fleet.save.due, "still due")
-	d.fleet.save.due = false
+	resize(&d.jobs, FLEET_PACE_JOBS) // with few agents a save never waits past the loop turn
+	testing.expect_value(t, fleet_flush(&d), i32(-1))
+	testing.expect(t, !d.fleet.save.due)
+	delete(d.jobs)
 	delete(d.clients)
 }
 

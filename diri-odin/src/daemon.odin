@@ -3352,8 +3352,10 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 
 		free_all(context.temp_allocator)
 	}
-	if d.fleet.turns.due do tr_flush(&d, true)
-	if d.fleet.save.due do daemon_save_state(&d)
+	if !g_dlife_rehomed { // its replacement already reads and writes these files
+		if d.fleet.turns.due do tr_flush(&d, true)
+		if d.fleet.save.due do daemon_save_state(&d)
+	}
 	events_outbound_drain(&d, 3 * time.Second) // --daemon-stop waits 5 s
 	_ = daemon_out_flush(&d) // a shutdown reply should still reach its CLI
 

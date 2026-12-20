@@ -323,6 +323,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 		turn_resume_unmark_update(d)
 		return "the sessions couldn't be saved (is the disk full?)", false
 	}
+	tr_flush(d, true) // what the next daemon reads about turns that were cut off
 	_ = daemon_greet_tick(d, all = true) // the next daemon takes every connection for greeted
 	daemon_out_drain_before_exec(d) // daemon_out.odin; leftovers travel as "tx"
 	dterm_handoff_park() // dterm_daemon.odin: the terminal thread saves and stops (unparked if exec fails)
@@ -1212,7 +1213,11 @@ test_handoff_exec_failure_keeps_old_daemon :: proc(t: ^testing.T) {
 
 	g_handoff_exec_override = "/nonexistent/diri-odin"
 	defer g_handoff_exec_override = ""
+	d.fleet.on = true // inside the loop, where writes wait for its end: an exec never gets there
+	d.fleet.turns.due = true
 	err, noop := daemon_handoff_exec(&d, fake)
+	testing.expect(t, !d.fleet.turns.due && !d.fleet.save.due, "everything is on disk before the exec")
+	d.fleet.on = false
 	testing.expect(t, len(err) > 0 && !noop, "exec failure is reported")
 	testing.expect(t, !os.exists(fmt.tprintf("%s.handoff-%d.json", state, diri_getpid())), "handoff file removed")
 	testing.expect_value(t, len(d.jobs), 1)

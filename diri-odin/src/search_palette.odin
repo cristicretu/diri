@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:sync"
+import "core:testing"
 
 // ═════════════════════════════════════════════════════════════════════════════
 // SEARCH IN THE ⌘K PALETTE: "Threads" (titles, existing), "Messages" (every Diri
@@ -73,7 +74,8 @@ Search_State :: struct {
 
 	// Palette layout
 	was_open:       bool,
-	idx_live:       bool, // search just opened: take unfinished replies too
+	idx_live_left:  int, // search just opened: take unfinished replies too, for this many more chats
+	idx_at:         int, // where the last pass stopped
 
 	// Opening results
 	pending_open_tid:  [96]u8,
@@ -151,13 +153,11 @@ search_frame_tick :: proc(app: ^App_State) {
 	open := behavior_is_open(&app.beh, ID_CMD_MENU)
 	// Message indexing: on roster changes (state / done), plus continuation of a big first pass.
 	// Replies still being written wait for their end, or for search to open (search_hold_reply).
-	if open && !g_search.was_open do g_search.idx_live, g_search.idx_more = true, true
+	if open && (!g_search.was_open || app.client.loaded_version != g_search.seen_loaded) do g_search.idx_live_left, g_search.idx_more = len(app.client.state.threads), true
 	if !g_search.idx_in_flight && app.client.has_state && (app.client.roster_version != g_search.seen_roster || app.client.loaded_version != g_search.seen_loaded || g_search.idx_more) {
 		g_search.seen_roster = app.client.roster_version
 		g_search.seen_loaded = app.client.loaded_version
-		live := g_search.idx_live
-		g_search.idx_live = false
-		if search_collect_index_job(app, live) {
+		if search_collect_index_job(app) {
 			g_search.idx_in_flight = true
 			diri_os_dispatch_async_bg(search_bg_index_work, search_bg_index_done, nil)
 		}
@@ -210,25 +210,35 @@ search_hold_reply :: proc(th: ^Store_Thread, searching: bool) -> bool {
 }
 
 // Diffs every thread against its indexed signature and copies only what changed.
-search_collect_index_job :: proc(app: ^App_State, searching := false) -> bool {
+search_collect_index_job :: proc(app: ^App_State) -> bool {
 	job := &g_search.idx_job
 	search_job_clear(job)
 	g_search.idx_more = false
 	threads := app.client.state.threads[:]
 	budget_msgs := SEARCH_INDEX_BUDGET_MSGS
 	budget_bytes := SEARCH_INDEX_BUDGET_BYTES
-	for &th in threads {
+	// Each pass goes on where the last one stopped: replies that grow all the time would otherwise
+	// take every pass, and the chats after them none.
+	first := g_search.idx_at < len(threads) ? g_search.idx_at : 0
+	g_search.idx_at = 0
+	live_left := g_search.idx_live_left
+	g_search.idx_live_left = 0
+	for k in 0 ..< len(threads) {
+		at := (first + k) % len(threads)
+		th := &threads[at]
 		if len(th.id) == 0 || th.load_from > 0 do continue // still arriving (state_tail.odin)
 		n := len(th.messages)
 		sig, has := g_search.sigs[th.id]
-		if search_hold_reply(&th, searching) {
-			if has && sig.msg_count >= n do continue // indexed while search was open: next at its end
+		if search_hold_reply(th, k < live_left) {
+			if has && sig.msg_count == n do continue // indexed while search was open: next at its end
 			n -= 1
 		}
 		last_len := n > 0 ? len(th.messages[n - 1].text) : 0
 		if has && sig.msg_count == n && sig.last_len == last_len && sig.title == th.title do continue
 		if budget_msgs <= 0 || budget_bytes <= 0 {
 			g_search.idx_more = true
+			g_search.idx_at = at
+			g_search.idx_live_left = max(0, live_left - k)
 			break
 		}
 		from := 0
@@ -977,4 +987,63 @@ daemon_handle_resume_session :: proc(d: ^Daemon, obj: json.Object) {
 		msgs[:],
 		json_obj_str(obj, "model", ""),
 	)
+}
+
+// Opening search takes in what hundreds of agents have written so far, all of them, over as many
+// passes as it needs; while it is closed their replies wait.
+@(test)
+test_search_takes_every_unfinished_reply_when_it_opens :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	threads := &app.client.state.threads
+	defer {
+		for &th in threads do store_thread_destroy(&th)
+		delete(threads^)
+		search_job_clear(&g_search.idx_job)
+		delete(g_search.idx_job.threads)
+		delete(g_search.idx_job.deleted)
+		g_search.idx_job = {}
+		for k, sig in g_search.sigs {
+			delete(sig.title)
+			delete(k)
+		}
+		delete(g_search.sigs)
+		g_search.sigs = nil
+		g_search.idx_more, g_search.idx_at, g_search.idx_live_left = false, 0, 0
+	}
+	for i in 0 ..< 500 {
+		th := Store_Thread{id = fmt.aprintf("t%d", i), title = strings.clone("Chat"), running = true}
+		append(&th.messages, Store_Message{from_user = true, text = strings.clone("go")}, Store_Message{text = strings.clone("so far")})
+		append(threads, th)
+	}
+	passes :: proc(app: ^App_State) -> (n: int) {
+		for n = 1; n < 20; n += 1 {
+			_ = search_collect_index_job(app)
+			for &th in app.client.state.threads { // the agents go on writing
+				m := &th.messages[len(th.messages) - 1]
+				old := m.text
+				m.text = strings.concatenate({old, "."})
+				delete(old)
+			}
+			if !g_search.idx_more do break
+		}
+		return
+	}
+	count :: proc(msgs: int) -> (n: int) {
+		for _, sig in g_search.sigs do if sig.msg_count == msgs do n += 1
+		return
+	}
+	testing.expect(t, passes(app) < 20)
+	testing.expect_value(t, count(1), 500) // the prompts, not what is being written
+	g_search.idx_live_left, g_search.idx_more = len(threads), true
+	testing.expect(t, passes(app) < 20)
+	testing.expect_value(t, count(2), 500)
+
+	th := &threads[0] // the prompt was edited: one message less, and an agent at it again
+	store_message_destroy(&th.messages[1])
+	store_message_destroy(&th.messages[0])
+	resize(&th.messages, 0)
+	append(&th.messages, Store_Message{text = strings.clone("new")})
+	_ = passes(app)
+	testing.expect_value(t, g_search.sigs["t0"].msg_count, 0)
 }

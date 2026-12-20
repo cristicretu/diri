@@ -17,9 +17,9 @@ package diri
 
 import "core:bytes"
 import "core:strings"
-import "core:sys/posix"
 import "core:testing"
 import "core:time"
+import "../sysport/posix"
 
 GREET_WAIT :: 30 * time.Millisecond
 GREET_LINE :: `{"op":"greet"}`
@@ -78,6 +78,9 @@ daemon_greet_tick :: proc(d: ^Daemon, all := false) -> (wait_ms: i32) {
 		if !c.waiting || c.out_dead do continue
 		left := GREET_WAIT - time.tick_since(c.came)
 		if all || left <= 0 {
+			// The loop was busy, not the client: what it said is there, and is read next.
+			fds, ready := [1]i32{c.fd}, [1]u8{}
+			if !all && diri_fd_poll(raw_data(fds[:]), 1, 0, raw_data(ready[:])) > 0 && ready[0] != 0 do continue
 			greet_now(d, c)
 			continue
 		}
@@ -139,6 +142,11 @@ test_a_new_connection_is_greeted_by_what_it_says_first :: proc(t: ^testing.T) {
 			if rest do daemon_greet_after(d, fd)
 		} else {
 			d.clients[0].came._nsec -= i64(GREET_WAIT)
+			l := STATE_GET_LINE + "\n"
+			diri_fd_write_all(i32(sv[1]), raw_data(l), i32(len(l)))
+			testing.expect(t, daemon_greet_tick(d) < 0 && d.clients[0].waiting, "it spoke while the daemon was busy")
+			got: [64]u8
+			diri_fd_read_nonblock(fd, raw_data(got[:]), len(got))
 		}
 		testing.expect_value(t, daemon_greet_tick(d), -1)
 		daemon_broadcast_line(d, `{"ev":"over"}`)

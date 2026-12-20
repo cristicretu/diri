@@ -306,6 +306,7 @@ client_history_apply :: proc(c: ^Daemon_Client, obj: json.Object) -> bool {
 	if th.load_from > 0 && th.blank == 0 && chain_same(store_messages_chain(STATE_CHAIN_START, th.messages[:from]), th.load_hash) {
 		th.load_from, th.load_hash = 0, STATE_CHAIN_START
 	}
+	if to == len(th.messages) do c.roster_version += 1 // its newest message: the sidebar's marks come from it
 	if th.load_from == 0 do c.loaded_version += 1
 	delete(c.streamed_thread_id)
 	c.streamed_thread_id = strings.clone(tid)

@@ -756,6 +756,7 @@ spt_fake_serve :: proc(f: ^Spt_Fake) {
 		if fd < 0 do return
 		rx: [dynamic]u8
 		line, ok := mcp_uds_read_line(fd, &rx, 2000)
+		if ok && line == GREET_QUIET_LINE do line, ok = mcp_uds_read_line(fd, &rx, 2000)
 		delete(rx)
 		if !ok {
 			diri_fd_close(fd)
