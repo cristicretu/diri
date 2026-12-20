@@ -23,6 +23,7 @@ Rig :: struct {
 	old:   bool, // atomic: answers like a daemon from before the tool was told what happened
 	noisy: bool, // atomic: answers with other lines, never a result
 	done:  bool, // atomic
+	mu:    sync.Mutex, // held by rig_serve while handling a client connection
 	serve: ^thread.Thread,
 }
 
@@ -34,6 +35,7 @@ rig_serve :: proc(r: ^Rig) {
 			time.sleep(2 * time.Millisecond)
 			continue
 		}
+		sync.mutex_lock(&r.mu)
 		append(&r.d.clients, Daemon_Client_Conn{fd = fd})
 		_ = daemon_send_line(fd, daemon_build_state_event(&r.d))
 		rx: [dynamic]u8
@@ -51,6 +53,7 @@ rig_serve :: proc(r: ^Rig) {
 		clear(&r.d.clients)
 		diri_fd_close(fd)
 		free_all(context.temp_allocator)
+		sync.mutex_unlock(&r.mu)
 	}
 }
 
@@ -117,6 +120,8 @@ rig_send :: proc(r: ^Rig, from, to, text: string, steer: bool) -> string {
 	srv := Mcp_Server{sock_path = r.sock, caller_session_id = from}
 	line := fmt.tprintf(`{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"diri_send_message","arguments":{{"session_id":"%s","prompt":"%s"%s}}}}}}`, to, text, steer ? `,"steer":true` : "")
 	reply, _ := mcp_handle_jsonrpc_line(&srv, line, context.temp_allocator)
+	sync.mutex_lock(&r.mu)
+	sync.mutex_unlock(&r.mu)
 	return reply
 }
 
@@ -223,9 +228,11 @@ test_agent_steer_that_cannot_go_is_not_queued :: proc(t: ^testing.T) {
 	testing.expect(t, len(th.queued) == 0 && len(th.messages) == 2, "nothing was kept")
 
 	// Closed after the tool looked: no new chat appears in its place.
+	sync.mutex_lock(&r.mu)
 	n := len(r.d.state.threads)
 	daemon_handle_client_line(&r.d, -1, `{"op":"send","tool":true,"thread_id":"t-gone","prompt":"hi","sender_session_id":"t-parent"}`)
 	testing.expect_value(t, len(r.d.state.threads), n)
+	sync.mutex_unlock(&r.mu)
 }
 
 @(test)
@@ -298,7 +305,8 @@ test_agent_steer_refuses_a_terminal_tab :: proc(t: ^testing.T) {
 	testing.expect(t, refused(rep, "diri_send_keys"), rep)
 }
 
-// The composer set to Steer is about what the person types: an agent that didn't ask to steer waits.
+// Legacy followup_mode = .Steer in state does not let an agent cut in: without `steer` it waits
+// (and sends explicit "mode":"queue" for older daemons).
 @(test)
 test_agent_send_ignores_the_composer_setting :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
@@ -314,7 +322,7 @@ test_agent_send_ignores_the_composer_setting :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, rig_written(r), "")
 	testing.expect_value(t, len(r.d.state.threads[0].queued), 2)
-	testing.expect(t, send_wants_steer(&r.d), "the person's own messages still steer")
+	testing.expect(t, !send_wants_steer() && send_wants_steer(.Steer), "Enter waits; explicit steer steers")
 }
 
 // A child at an effort of its own is steered in its turn, not restarted or refused over the effort.
