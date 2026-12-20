@@ -149,6 +149,41 @@ test_sbg_collapsed_parent_moved_under_another_opens :: proc(t: ^testing.T) {
 	testing.expect_value(t, exp_kids(&sg), 8)
 }
 
+// Whether anything is painted inside `r`.
+@(private = "file")
+exp_painted :: proc(dl: ^Draw_List, r: Rect) -> bool {
+	for i in 0 ..< int(dl.count) {
+		q := dl.quads[i]
+		cx, cy := q.x + q.w * 0.5, q.y + q.h * 0.5
+		if rect_contains(r, cx, cy) do return true
+	}
+	return false
+}
+
+@(test)
+test_sbg_show_more_drawn_with_header_scrolled_away :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	app := exp_app()
+	defer exp_free(app)
+	th := theme_build(.Neutral, true, false)
+	sm := size_metrics(app.size_tier)
+	sg := exp_geom(app)
+	app.sidebar_scroll.offset = sg.group_hdr_r[0].y + SBG_FOLDER_H - sg.list_vp_r.y + 40
+	for want in ([2]i32{3, -1}) {
+		sg = exp_geom(app)
+		testing.expect(t, sg.group_hdr_r[0].y + SBG_FOLDER_H < sg.list_vp_r.y, "header is out of view")
+		mr := sg.sbg.more_r[0]
+		testing.expect_value(t, sg.sbg.more_n[0], want)
+		// Tall enough for the whole list: only the header is out of view.
+		quads := make([]Quad, 4096, context.temp_allocator)
+		dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads))}
+		// Hovered, so its fill is painted: text needs the font atlas, which this test does not load.
+		sbg_draw_chrome(&dl, &sg, app, &th, sm, mr.x + 40, mr.y + mr.h * 0.5, false, false, sg.list_vp_r.y, 4000)
+		testing.expect(t, exp_painted(&dl, mr), want > 0 ? "Show more is drawn" : "Show less is drawn")
+		testing.expect(t, sbg_handle_click(app, &sg, mr.x + 40, mr.y + mr.h * 0.5))
+	}
+}
+
 // PNGs (synthetic rows): odin test ... -define:SBG_EXPAND_PNG_OUT=<dir>
 SBG_EXPAND_PNG_OUT :: #config(SBG_EXPAND_PNG_OUT, "")
 
@@ -159,15 +194,20 @@ test_sbg_expand_png :: proc(t: ^testing.T) {
 	testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless")
 	os.make_directory(SBG_EXPAND_PNG_OUT)
 	for dark in ([2]bool{true, false}) {
-		for shot in ([]string{"expanded", "collapsed"}) {
+		for shot in ([]string{"expanded", "collapsed", "more", "less"}) {
 			app := exp_app()
 			defer exp_free(app)
 			app.active_agent = 3
 			if shot == "collapsed" do sbg_tree_toggle(app, 0)
+			if shot == "less" do app.sbg.show_all[0] = true
 			mx, my: f32 = -1, -1
 			sg := exp_geom(app)
-			r := sbg_tree_toggle_rect(sg.rows[exp_listed(&sg, 0)].r)
-			mx, my = r.x + 12, r.y + r.h * 0.5
+			if shot == "more" || shot == "less" {
+				app.sidebar_scroll.offset = sg.sbg.more_r[0].y - sg.list_vp_r.y - 240
+			} else {
+				r := sbg_tree_toggle_rect(sg.rows[exp_listed(&sg, 0)].r)
+				mx, my = r.x + 12, r.y + r.h * 0.5
+			}
 			sg = exp_geom(app)
 			app.sidebar_scroll.content_h = sg.content_h
 			qcap: i32

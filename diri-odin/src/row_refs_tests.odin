@@ -69,7 +69,7 @@ test_row_refs_follow_their_session_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, rr_menu_on(), "s-c")
 	rr_new_session("s-n")
 	sc_settle(3)
-	testing.expect_value(t, sc_rows(), "nabcdefgh")
+	testing.expect_value(t, sc_rows(), "nabcdegh") // f folds under "Show more"
 	testing.expect_value(t, rr_menu_on(), "s-c")
 	rr_close("s-c")
 	sc_settle(3)

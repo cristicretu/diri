@@ -157,17 +157,36 @@ test_sbg_partition_and_folders :: proc(t: ^testing.T) {
 	for ri in 0 ..< sg.row_count {
 		if sg.rows[ri].kind == .Agent && sg.sbg.meta[ri].in_folder do listed += 1
 	}
-	testing.expect_value(t, listed, 9) // all that is open
+	// First 6 plus the open oldest thread (a0), and "Show 2 more" for the rest.
+	testing.expect_value(t, listed, 7)
+	testing.expect_value(t, sg.sbg.more_n[0], i32(2))
+	testing.expect(t, sg.sbg.more_r[0].w > 0)
 	testing.expect_value(t, sg.sbg.closed_n, i32(2))
 	testing.expect(t, sg.sbg.closed_bar && sg.sbg.closed_r.y >= sg.list_vp_r.y + sg.list_vp_r.h, "Closed stands under the list")
 	testing.expect_value(t, sg.rows[2].agent_idx, 11) // pinned row comes before the folders
 
-	// Folded: the open thread and the one that asks stay, and it counts the other 7.
+	// Clicking "Show 2 more" lists all 9 and switches to "Show less"; clicking again collapses back.
+	mr := sg.sbg.more_r[0]
+	testing.expect(t, sbg_handle_click(app, &sg, mr.x + 12, mr.y + 12))
+	sg = compute_sidebar_geom_in_box(app, 0, 52, 260, 0, 1400, clip)
+	listed = 0
+	for ri in 0 ..< sg.row_count {
+		if sg.rows[ri].kind == .Agent && sg.sbg.meta[ri].in_folder do listed += 1
+	}
+	testing.expect_value(t, listed, 9)
+	testing.expect_value(t, sg.sbg.more_n[0], i32(-1))
+	mr = sg.sbg.more_r[0]
+	testing.expect(t, sbg_handle_click(app, &sg, mr.x + 12, mr.y + 12))
+	sg = compute_sidebar_geom_in_box(app, 0, 52, 260, 0, 1400, clip)
+	testing.expect_value(t, sg.sbg.more_n[0], i32(2))
+
+	// Folded: the open thread and the one that asks stay, and it counts the other 7 (no Show more).
 	app.groups[0].collapsed = true
 	app.agents[3].needs_attention = true
 	app.agents[3].unread = .Reply
 	sg = compute_sidebar_geom_in_box(app, 0, 52, 260, 0, 1400, clip)
 	testing.expect_value(t, sg.sbg.folder_hidden[0], i32(7))
+	testing.expect_value(t, sg.sbg.more_r[0].w, f32(0))
 
 	// Scope to project 1: project 0's threads leave the list; its empty folder still shows.
 	app.groups[0].collapsed = false

@@ -8287,7 +8287,7 @@ app_frame :: proc "c" (
 				cursor = .Pointer
 				break
 			}
-			if rect_contains(active_sg.sbg.quiet_r[grp], sb_mx, sb_my) do cursor = .Pointer
+			if rect_contains(active_sg.sbg.quiet_r[grp], sb_mx, sb_my) || rect_contains(active_sg.sbg.more_r[grp], sb_mx, sb_my) do cursor = .Pointer
 		}
 		g := &active_sg.sbg
 		if rect_contains(g.quiet_more_r, sb_mx, sb_my) || rect_contains(g.closed_more_r, sb_mx, sb_my) || sbg_closed_hit(active_sg, sb_mx, sb_my) do cursor = .Pointer
