@@ -23,6 +23,10 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private let todoBar = TodoBar()
     private var showTodos = false
     private var card: (key: String, view: CardView)?
+    /// The card of the agent's questions, which takes answers typed in the composer.
+    private var asking: QuestionCard? {
+        card?.key.hasPrefix("ask:") == true && session?.ask?.isTerminalMenu == false ? card?.view as? QuestionCard : nil
+    }
     /// Every turn, measured; views exist only for those near the screen.
     private var rows: [Row] = []
     private var shown: [String: (view: TurnView, version: Int)] = [:]
@@ -97,7 +101,12 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         dock.addSubview(composer)
 
         composer.text = store.draft
-        composer.onEdit = { [weak self] in self?.store.draft = $0 }
+        composer.onEdit = { [weak self] text in
+            guard let self else { return }
+            // The card's text is never the chat's draft.
+            if asking?.progress.holds != true { store.draft = text }
+            asking?.edit(text)
+        }
         composer.onResize = { [weak self] in self?.animateDock() }
         composer.onSend = { [weak self] in self?.send(steer: $0) }
         composer.onStop = { [weak self] in
@@ -116,6 +125,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         voice.onChange = { [weak self] in self?.showVoice() }
         voice.onDraft = { [weak self] in
             guard let self else { return }
+            asking?.letGo()
             composer.text = store.draft
         }
         voice.onError = { [weak self] in self?.say(VoiceProblem(errorDescription: $0)) }
@@ -260,7 +270,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         if features.contains("chatModel"), models == nil { loadModels() }
         composer.placeholder = session?.approval != nil ? "Reply to deny with a note"
             : session?.ask?.isTerminalMenu == false ? "Type your own answer..." : working ? "Queue follow-up..." : "Message..."
-        if composer.text != store.draft { composer.text = store.draft }
+        let text = asking?.progress.holds == true ? asking?.progress.box : nil
+        if composer.text != text ?? store.draft { composer.text = text ?? store.draft }
         view.setNeedsLayout()
         if grewAbove {
             view.layoutIfNeeded()
@@ -293,13 +304,30 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                         self?.attempt { try await $0.decide(decision, approval: approval.id, sessionID: $1) }
                     }
                 })
-            } else if let ask = session.ask {
-                wanted = ("ask:" + ask.id, { [weak self] in
-                    QuestionCard(ask, onAnswer: { answers in
-                        self?.attempt { try await $0.answer(ask, answers, sessionID: $1) }
-                    }, onClose: ask.isTerminalMenu ? nil : {
+            } else if let ask = session.ask, !ask.questions.isEmpty {
+                wanted = ("ask:" + ask.id, { [weak self, store] in
+                    var progress = store.question?.ask == ask.id ? store.question!.progress : .init()
+                    // Text already in the composer is the person's. A Diri 1.0 menu takes only its options.
+                    progress.holds = store.draft.isEmpty && !ask.isTerminalMenu
+                    weak var card: QuestionCard?
+                    let made = QuestionCard(ask, progress: progress, onAnswer: { [weak self] answers in
+                        let unsent = card?.progress.unsent ?? ""
+                        self?.attempt {
+                            try await $0.answer(ask, answers, sessionID: $1)
+                            // Words typed for a question answered with a pick were not sent: they are not lost.
+                            if !unsent.isEmpty { store.draft = store.draft.isEmpty ? unsent : store.draft + "\n" + unsent }
+                        }
+                    }, onClose: ask.isTerminalMenu ? nil : { [weak self] in
                         self?.attempt { try await $0.dismiss(ask: ask.id, sessionID: $1) }
                     })
+                    card = made
+                    made.onChange = { [weak self] progress in
+                        store.question = (ask.id, progress)
+                        guard let self, progress.holds, self.composer.text != progress.box else { return }
+                        self.composer.text = progress.box
+                    }
+                    store.question = (ask.id, made.progress)
+                    return made
                 })
             }
         }
@@ -313,6 +341,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 )
             })
         }
+        // Another question, or none: what someone did with the last one goes.
+        if let session, session.ask?.id != store.question?.ask { store.question = nil }
         guard wanted?.key != card?.key else { return }
         let old = card?.view
         if let wanted {
@@ -492,10 +522,17 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             attempt(with: words) { try await $0.decide(.deny, approval: approval.id, note: words, sessionID: $1) }
             return
         }
+        if let asking, session?.ask != nil, !words.isEmpty {
+            // Still waiting for the Mac to take the answers.
+            guard asking.isUserInteractionEnabled else { return }
+            if !asking.progress.holds { store.draft = "" }
+            asking.send(words)
+            return
+        }
         if let ask = session?.ask, !ask.isTerminalMenu, !words.isEmpty {
             Haptics.play(.yes)
             composer.text = ""
-            let answers = (card?.view as? QuestionCard)?.answers(own: words) ?? ask.questions.map { (question: $0.question, labels: [String](), text: Optional(words)) }
+            let answers = ask.questions.map { (question: $0.question, labels: [String](), text: Optional(words)) }
             attempt(with: words) { try await $0.answer(ask, answers, sessionID: $1) }
             return
         }
@@ -577,6 +614,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private func takeBack(_ id: String) {
         Haptics.play(.light)
         store.discard(id)
+        asking?.letGo()
         composer.text = store.draft
     }
 
@@ -600,6 +638,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 say(error)
                 card?.view.isUserInteractionEnabled = true
                 card?.view.alpha = 1
+                asking?.reopen()
             }
         }
     }

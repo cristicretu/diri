@@ -25,6 +25,9 @@ purpose, for the app's reliability tests:
     /fixture/quiet {"id": "s_receipts", "title": "…"}
                    a session changes and no event says so (a lost event)
     /fixture/many  {"count": 400}   that many more sessions
+    /fixture/ask   {"id": "s_palette", "ask": {...}}   the agent asks again; no
+                   "ask" asks three questions, "ask": null withdraws it
+    GET /fixture/answers      what the app sent to /answer, oldest first
     GET /fixture/log          how many requests each path answered with 200
 
 `--also-port N` serves a second Mac ("Laptop") on port N, with sessions of its
@@ -340,6 +343,16 @@ def build_state(settled=0, laptop=False):
     }
     return {"projects": projects, "sessions": sessions, "messages": messages, "meta": meta, "seq": 1, "sent": set(),
             "notes": {"s_note": {"markdown": NOTE, "version": "v1"}}, "takesNotes": True}
+
+
+THREE_QUESTIONS = {"id": "ask_3", "questions": [
+    {"header": "Photos", "question": "Which photos should dim in dark mode?", "multiSelect": False, "options": [
+        {"label": "All of them", "description": "Same 85% brightness everywhere"},
+        {"label": "Only bright ones", "description": "Measure each photo when it is uploaded"}]},
+    {"header": "Code", "question": "Which code blocks get the dark theme?", "multiSelect": True, "options": [
+        {"label": "Inline code"}, {"label": "Code blocks"}, {"label": "Diffs"}]},
+    {"header": "Switch", "question": "When should the reading view switch?", "multiSelect": False, "options": [
+        {"label": "With the system"}, {"label": "At sunset"}]}]}
 
 
 def laptop_state():
@@ -743,6 +756,20 @@ class Handler(BaseHTTPRequestHandler):
                             "createdAt": t - 900 * MINUTE, "updatedAt": t - (600 + i) * MINUTE, "lastSeenAt": t,
                             "pinned": False, "surface": "chat"})
                 f.publish("sidebar", {})
+            elif parts[1] == "ask":
+                with f.lock:
+                    s = f.session(body["id"])
+                    ask = body.get("ask", THREE_QUESTIONS)
+                    if ask:
+                        s.update(ask=ask, status={"needsInput": {"_0": "question"}}, updatedAt=now(),
+                                 needsInput={"kind": "question", "summary": ask["questions"][0]["question"]})
+                    else:
+                        s.update(status={"idle": {}}, updatedAt=now())
+                        for key in ("ask", "needsInput"):
+                            s.pop(key, None)
+                    f.changed(body["id"])
+            elif parts[1] == "answers":
+                return self.reply(f.state.get("answers", []))
             elif parts[1] == "long":  # a long chat, whole or paged like a real Mac
                 with f.lock:
                     f.add_long()
@@ -1173,6 +1200,7 @@ class Handler(BaseHTTPRequestHandler):
                              if allowed else "All right, I won't touch staging. I'll test against a local copy instead.")
                 return {"ok": True}
             case ("POST", ["answer"]):
+                f.state.setdefault("answers", []).append(body)
                 if (s.get("ask") or {}).get("id") != body.get("id"):
                     return {"error": "already answered"}, 409
                 for a in body.get("answers", []):

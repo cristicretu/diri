@@ -471,6 +471,293 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertTrue(option.waitForNonExistence(timeout: 10))
     }
 
+    /// Three questions, answered in words one at a time: each goes with its
+    /// own question, and comes back when you go back to it.
+    func testTypedAnswersGoOneQuestionAtATime() throws {
+        try mac("reset")
+        addTeardownBlock { try? self.mac("reset") }
+        try mac("ask", #"{"id": "s_palette"}"#)
+        let app = try launch(["-session", "s_palette"])
+        let field = app.descendants(matching: .any)["composer-field"].firstMatch
+        XCTAssertTrue(on(app, "Photos · 1 of 3"))
+        type("Only the hero photos", into: field, app)
+        app.buttons["composer-send"].tap()
+        XCTAssertTrue(on(app, "Code · 2 of 3"), "on to the next question")
+        XCTAssertEqual(text(field), "")
+        XCTAssertTrue(try answers().isEmpty, "nothing sent yet")
+        keep(app)
+        app.buttons["Back"].tap()
+        XCTAssertTrue(on(app, "Photos · 1 of 3"))
+        XCTAssertEqual(text(field), "Only the hero photos", "the answer is back, ready to edit")
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "the keyboard stays up")
+        keep(app)
+        app.buttons["composer-send"].tap() // unchanged: kept
+        XCTAssertTrue(on(app, "Code · 2 of 3"))
+        option("Code blocks", app).tap()
+        option("Diffs", app).tap()
+        app.buttons["question-next"].tap()
+        XCTAssertTrue(on(app, "Switch · 3 of 3"))
+        add("Fri", to: field) // not sent: stays with this question
+        app.buttons["Back"].tap()
+        XCTAssertTrue(on(app, "Code · 2 of 3"))
+        XCTAssertEqual(text(field), "", "the picks, and nothing typed")
+        XCTAssertTrue(option("Diffs", app).isSelected)
+        app.buttons["Back"].tap()
+        XCTAssertEqual(text(field), "Only the hero photos")
+        add(" and avatars", to: field) // edited: replaces the answer
+        app.buttons["composer-send"].tap()
+        XCTAssertTrue(on(app, "Code · 2 of 3"))
+        app.buttons["question-next"].tap()
+        XCTAssertTrue(on(app, "Switch · 3 of 3"))
+        XCTAssertEqual(text(field), "Fri", "what was typed here comes back, not yet an answer")
+        XCTAssertTrue(try answers().isEmpty)
+        add("day", to: field)
+        app.buttons["composer-send"].tap()
+        XCTAssertTrue(option("At sunset", app).waitForNonExistence(timeout: 10))
+        XCTAssertEqual(try answers(), [Posted(id: "ask_3", answers: [
+            .init(question: Posted.photos, labels: [], text: "Only the hero photos and avatars"),
+            .init(question: Posted.code, labels: ["Code blocks", "Diffs"]),
+            .init(question: Posted.when, labels: [], text: "Friday"),
+        ])])
+        XCTAssertEqual(text(field), "")
+    }
+
+    /// A typed answer shown again is replaced by a pick, withdrawn when emptied,
+    /// sent by Next as edited, and never left behind as a message.
+    func testATypedAnswerShownAgain() throws {
+        try mac("reset")
+        addTeardownBlock { try? self.mac("reset") }
+        try mac("ask", #"{"id": "s_palette"}"#)
+        let app = try launch(["-session", "s_palette"])
+        let field = app.descendants(matching: .any)["composer-field"].firstMatch
+        XCTAssertTrue(on(app, "Photos · 1 of 3"))
+        type("Hero only", into: field, app)
+        app.buttons["composer-send"].tap()
+        add("Diffs, not inline", to: field)
+        app.buttons["composer-send"].tap()
+        XCTAssertTrue(on(app, "Switch · 3 of 3"))
+        app.buttons["Back"].tap()
+        // Next on a question answered in words sends what is in the box.
+        XCTAssertEqual(text(field), "Diffs, not inline")
+        XCTAssertTrue(app.buttons["question-next"].isEnabled)
+        add(" either", to: field)
+        app.buttons["question-next"].tap()
+        XCTAssertTrue(on(app, "Switch · 3 of 3"))
+        app.buttons["Back"].tap()
+        XCTAssertEqual(text(field), "Diffs, not inline either")
+        // Emptied: that answer is withdrawn, so it is never sent unseen.
+        clear(field)
+        XCTAssertEqual(text(field), "")
+        XCTAssertFalse(app.buttons["question-next"].isEnabled)
+        option("Inline code", app).tap()
+        app.buttons["question-next"].tap()
+        app.buttons["Back"].tap()
+        app.buttons["Back"].tap()
+        XCTAssertTrue(on(app, "Photos · 1 of 3"))
+        XCTAssertEqual(text(field), "Hero only")
+        // A pick replaces the typed answer and takes it out of the composer.
+        option("All of them", app).tap()
+        XCTAssertTrue(on(app, "Code · 2 of 3"))
+        XCTAssertEqual(text(field), "")
+        app.buttons["Back"].tap()
+        XCTAssertEqual(text(field), "", "the pick is the answer now")
+        XCTAssertTrue(option("All of them", app).isSelected)
+        // Another chat and back: the text is not that chat's draft, and comes back with the card.
+        app.buttons["composer-send"].tap() // nothing to send: stays
+        option("All of them", app).tap()
+        XCTAssertTrue(on(app, "Code · 2 of 3"))
+        add("Every block", to: field)
+        open("s_receipts", app)
+        open("s_palette", app)
+        XCTAssertTrue(on(app, "Code · 2 of 3"))
+        XCTAssertEqual(text(field), "Every block")
+        keep(app)
+        // Withdrawn while another chat is shown: nothing is left behind.
+        open("s_receipts", app)
+        try mac("ask", #"{"id": "s_palette", "ask": null}"#)
+        open("s_palette", app)
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        XCTAssertTrue(option("Inline code", app).waitForNonExistence(timeout: 5))
+        XCTAssertEqual(text(field), "", "the card's words left with it")
+        XCTAssertEqual(try answers(), [], "and nothing was sent")
+    }
+
+    /// Words already in the composer are the person's; the card's own words
+    /// leave with it however it goes.
+    func testTheCardsWordsLeaveWithIt() throws {
+        try mac("reset")
+        addTeardownBlock { try? self.mac("reset") }
+        try mac("ask", #"{"id": "s_palette", "ask": null}"#)
+        let app = try launch(["-session", "s_palette"])
+        let field = app.descendants(matching: .any)["composer-field"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        type("Also check the icons", into: field, app)
+        try mac("ask", #"{"id": "s_palette"}"#)
+        XCTAssertTrue(on(app, "Photos · 1 of 3"))
+        option("All of them", app).tap()
+        XCTAssertTrue(on(app, "Code · 2 of 3"))
+        XCTAssertEqual(text(field), "Also check the icons", "never moved")
+        app.buttons["Back"].tap()
+        XCTAssertEqual(text(field), "Also check the icons")
+        app.buttons["Dismiss"].tap()
+        XCTAssertTrue(option("All of them", app).waitForNonExistence(timeout: 10))
+        XCTAssertEqual(text(field), "Also check the icons", "or deleted")
+        XCTAssertEqual(try answers(), [Posted(id: "ask_3", dismiss: true)])
+        settle(app)
+
+        // Dismissed: the card's words go too.
+        clear(field)
+        try mac("ask", #"{"id": "s_palette"}"#)
+        XCTAssertTrue(on(app, "Photos · 1 of 3"))
+        add("Hero only", to: field)
+        app.buttons["composer-send"].tap()
+        app.buttons["Back"].tap()
+        XCTAssertEqual(text(field), "Hero only")
+        app.buttons["Dismiss"].tap()
+        XCTAssertTrue(option("All of them", app).waitForNonExistence(timeout: 10))
+        XCTAssertEqual(text(field), "")
+        settle(app)
+
+        // Replaced by another question: the words go, and the new one starts at its start.
+        try mac("ask", #"{"id": "s_palette"}"#)
+        XCTAssertTrue(on(app, "Photos · 1 of 3"))
+        add("Hero only", to: field)
+        app.buttons["composer-send"].tap()
+        app.buttons["Back"].tap()
+        XCTAssertEqual(text(field), "Hero only")
+        try mac("ask", #"{"id": "s_palette", "ask": {"id": "ask_4", "questions": [{"question": "Keep the old palette?", "options": [{"label": "Yes"}, {"label": "No"}]}]}}"#)
+        XCTAssertTrue(option("Yes", app).waitForExistence(timeout: 10))
+        XCTAssertEqual(text(field), "")
+        // A single question still takes typed words at once.
+        add("Only for print", to: field)
+        app.buttons["composer-send"].tap()
+        XCTAssertTrue(option("Yes", app).waitForNonExistence(timeout: 10))
+        XCTAssertEqual(try answers().last, Posted(id: "ask_4", answers: [.init(question: "Keep the old palette?", labels: [], text: "Only for print")]))
+        XCTAssertEqual(text(field), "")
+    }
+
+    /// Ticks and words on a multiple-choice question go as one answer, and words passed over
+    /// for a pick come back to the composer after the card.
+    func testWordsAndPicksAreSentTogether() throws {
+        try mac("reset")
+        addTeardownBlock { try? self.mac("reset") }
+        try mac("ask", #"{"id": "s_palette"}"#)
+        let app = try launch(["-session", "s_palette"])
+        let field = app.descendants(matching: .any)["composer-field"].firstMatch
+        XCTAssertTrue(on(app, "Photos · 1 of 3"))
+        type("Hero only, maybe", into: field, app)
+        option("All of them", app).tap()
+        XCTAssertTrue(on(app, "Code · 2 of 3"))
+        XCTAssertEqual(text(field), "", "the words stay with question 1")
+        option("Diffs", app).tap()
+        add("and the gutter", to: field)
+        option("Code blocks", app).tap()
+        XCTAssertEqual(text(field), "and the gutter", "ticking keeps the words")
+        keep(app)
+        app.buttons["question-next"].tap()
+        XCTAssertTrue(on(app, "Switch · 3 of 3"))
+        app.buttons["Back"].tap()
+        XCTAssertEqual(text(field), "Code blocks, Diffs, and the gutter", "the whole answer, ready to edit")
+        keep(app)
+        app.buttons["question-next"].tap()
+        XCTAssertTrue(on(app, "Switch · 3 of 3"))
+        option("At sunset", app).tap()
+        XCTAssertTrue(option("At sunset", app).waitForNonExistence(timeout: 10))
+        XCTAssertEqual(try answers(), [Posted(id: "ask_3", answers: [
+            .init(question: Posted.photos, labels: ["All of them"]),
+            .init(question: Posted.code, labels: [], text: "Code blocks, Diffs, and the gutter"),
+            .init(question: Posted.when, labels: ["At sunset"]),
+        ])])
+        XCTAssertTrue(wait(for: field, toRead: "Hero only, maybe"), "words not sent are given back")
+        keep(app)
+    }
+
+    /// No connection for the last answer: the card stays, with the words.
+    func testATypedAnswerThatCannotBeSentIsKept() throws {
+        try mac("reset")
+        addTeardownBlock { try? self.mac("reset") }
+        try mac("ask", #"{"id": "s_palette"}"#)
+        let app = try launch(["-session", "s_palette"])
+        let field = app.descendants(matching: .any)["composer-field"].firstMatch
+        XCTAssertTrue(on(app, "Photos · 1 of 3"))
+        option("All of them", app).tap()
+        XCTAssertTrue(on(app, "Code · 2 of 3"))
+        option("Diffs", app).tap()
+        app.buttons["question-next"].tap()
+        XCTAssertTrue(on(app, "Switch · 3 of 3"))
+        type("After dinner", into: field, app)
+        try mac("down", #"{"seconds": 4}"#)
+        app.buttons["composer-send"].tap()
+        XCTAssertTrue(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'After dinner'"), object: field)],
+                                       timeout: 15) == .completed, "the words are back in the composer")
+        keep(app)
+        XCTAssertTrue(app.alerts.buttons["OK"].waitForExistence(timeout: 5), "the reason is said")
+        app.alerts.buttons["OK"].tap()
+        XCTAssertTrue(option("At sunset", app).isHittable, "the card stays")
+        sleep(5)
+        app.buttons["composer-send"].tap()
+        XCTAssertTrue(option("At sunset", app).waitForNonExistence(timeout: 20))
+        XCTAssertEqual(try answers(), [Posted(id: "ask_3", answers: [
+            .init(question: Posted.photos, labels: ["All of them"]),
+            .init(question: Posted.code, labels: ["Diffs"]),
+            .init(question: Posted.when, labels: [], text: "After dinner"),
+        ])])
+    }
+
+    /// The made-up agent's turn after a dismissed question ends a few seconds
+    /// later and would put the session back to idle under the next question.
+    private func settle(_ app: XCUIApplication) {
+        sleep(5)
+    }
+
+    private func on(_ app: XCUIApplication, _ header: String) -> Bool {
+        app.staticTexts[header].waitForExistence(timeout: 10)
+    }
+
+    private func option(_ label: String, _ app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+    }
+
+    private func text(_ field: XCUIElement) -> String {
+        let value = field.value as? String ?? ""
+        return value == field.placeholderValue ? "" : value
+    }
+
+    private func type(_ words: String, into field: XCUIElement, _ app: XCUIApplication) {
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        if app.buttons["Continue"].waitForExistence(timeout: 1.5) { app.buttons["Continue"].tap() }
+        add(words, to: field)
+    }
+
+    private func clear(_ field: XCUIElement) {
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: text(field).count))
+        XCTAssertTrue(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            MainActor.assumeIsolated { self.text(field).isEmpty }
+        }, object: nil)], timeout: 8) == .completed)
+    }
+
+    /// Types at the end of the field and waits for the app to have every key.
+    private func add(_ words: String, to field: XCUIElement) {
+        let before = text(field)
+        field.typeText(words)
+        XCTAssertTrue(wait(for: field, toRead: before + words), "typed: \(before + words)")
+    }
+
+    private func open(_ session: String, _ app: XCUIApplication) {
+        app.buttons["show-sessions"].firstMatch.tap()
+        let row = app.descendants(matching: .any)["session-row-" + session].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+    }
+
+    /// What the app sent to the made-up Mac's /answer, oldest first.
+    private func answers() throws -> [Posted] {
+        let link = try XCTUnwrap(ProcessInfo.processInfo.environment["DIRI_SHOTS_URL"].flatMap(URLComponents.init(string:)))
+        let url = try XCTUnwrap(URL(string: "http://\(link.host ?? ""):\(link.port ?? 80)/fixture/answers"))
+        return try JSONDecoder().decode([Posted].self, from: Data(contentsOf: url))
+    }
+
     func testARefusedMessageShowsTheMacsSentence() throws {
         let app = try launch(["-session", "d1_busy"])
         let field = app.descendants(matching: .any)["composer-field"].firstMatch
@@ -524,4 +811,20 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["terminal-text"].firstMatch.waitForExistence(timeout: 10), "it opens as a terminal, not a chat")
         keep(app)
     }
+}
+
+/// A body the app posted to /answer.
+private struct Posted: Decodable, Equatable {
+    struct Answer: Decodable, Equatable {
+        var question: String
+        var labels: [String]
+        var text: String?
+    }
+
+    static let photos = "Which photos should dim in dark mode?", code = "Which code blocks get the dark theme?",
+               when = "When should the reading view switch?"
+
+    var id: String
+    var answers: [Answer]?
+    var dismiss: Bool?
 }
