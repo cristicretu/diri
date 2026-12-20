@@ -504,7 +504,10 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 			diri_proc_kill_group(d.jobs[ji].pid)
 		}
 	}
-	if ti := store_find_thread(&d.state, thread_id); ti >= 0 do limit_daemon_let_go(d, ti) // usage_limit.odin
+	if ti := store_find_thread(&d.state, thread_id); ti >= 0 {
+		auto_resume_let_go(&d.state.threads[ti])
+		limit_daemon_let_go(d, ti) // usage_limit.odin
+	}
 	turn_resume_on_stop(d, thread_id) // turn_resume.odin: explicit user Stop never auto-resumes
 	group_stop_children(d, thread_id) // tagged agents replying in this conversation (group_chat.odin)
 	// Replies still coming for its agent wait for the person's next message (group_chat.odin).
@@ -2497,7 +2500,10 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		}
 		// Auto-drain next queued message ONLY after a natural turn completion
 		// (never immediately after user clicked Stop — queued items stay safely in the tray!).
-		if !job.stopped_by_user && len(th.queued) > 0 && th.limit.resume_at == 0 && th.auto.at == 0 {
+		// After a failure too they stay: each would most likely fail the same way, one after another,
+		// and none be answered. They go on after the next turn that works.
+		failed := job.exit_code != 0 || len(th.last_error) > 0
+		if !job.stopped_by_user && !failed && len(th.queued) > 0 && th.limit.resume_at == 0 && th.auto.at == 0 {
 			drain_tid = strings.clone(th.id, context.temp_allocator)
 		}
 	}
@@ -2961,6 +2967,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			when !ODIN_TEST do d1_takeover_boot(&d, d1m_dir(), true) // diri1_takeover.odin
 		}
 		limit_daemon_boot(&d) // usage_limit.odin
+		auto_resume_boot(&d)  // auto_resume.odin
 		_ = approvals_daemon_boot(&d)
 		approvals_acp_install() // ACP permission requests become approval cards (approvals_acp.odin)
 	}

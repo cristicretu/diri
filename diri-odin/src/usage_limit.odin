@@ -592,6 +592,7 @@ limit_format_time :: proc(buf: []u8, at, now: i64) -> string {
 
 limit_write_thread_json :: proc(sb: ^strings.Builder, t: ^Store_Thread) {
 	l := &t.limit
+	if t.auto.network && t.auto.at > 0 do fmt.sbprintf(sb, ",\"network_at\":%d,\"network_n\":%d", t.auto.at, t.auto.n) // auto_resume.odin
 	if l.resume_at > 0 {
 		fmt.sbprintf(sb, ",\"limit_at\":%d", l.resume_at)
 		if l.reset_known do strings.write_string(sb, ",\"limit_known\":true")
@@ -607,6 +608,7 @@ limit_write_thread_json :: proc(sb: ^strings.Builder, t: ^Store_Thread) {
 limit_parse_thread_json :: proc(obj: json.Object, t: ^Store_Thread) {
 	l := &t.limit
 	l.resume_at = json_obj_i64(obj, "limit_at", 0)
+	if at := json_obj_i64(obj, "network_at", 0); at > 0 do t.auto = {at = at, n = json_obj_int(obj, "network_n", 0), network = true}
 	l.reset_known = json_obj_bool(obj, "limit_known", false)
 	l.switching = json_obj_bool(obj, "limit_switch", false)
 	l.resumed_at = json_obj_i64(obj, "limit_resumed", 0)

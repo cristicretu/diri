@@ -395,6 +395,76 @@ def sc_ping(env, b):
     return "pong pid %d" % p.pid
 
 
+# ── The agent can't reach its model ──────────────────────────────────────────
+
+# Answers every message while FAKE_DIR/offline isn't there. While it is, it fails the way the real
+# CLI does once its own retries are used up.
+OFFLINE_CLAUDE = r'''#!/usr/bin/env python3
+import json, os, sys, time
+D = os.environ["FAKE_DIR"]
+if "--input-format" not in sys.argv: print("Fake title"); sys.exit(0)
+first = json.loads(sys.stdin.readline())
+text = first["message"]["content"]
+if not isinstance(text, str): text = " ".join(b.get("text", "") for b in text)
+word = text.split("\n")[-1].strip()[:60]
+open(os.path.join(D, "asked"), "a").write(word + "\n")
+def out(o): sys.stdout.write(json.dumps(o, separators=(",", ":")) + "\n"); sys.stdout.flush()
+out({"type": "system", "subtype": "init", "session_id": "sess-off"})
+time.sleep(0.3)
+if os.path.exists(os.path.join(D, "offline")):
+    say = open(os.path.join(D, "offline")).read()
+    out({"type": "assistant", "message": {"model": "<synthetic>", "role": "assistant", "content": [{"type": "text", "text": say}]}, "session_id": "sess-off"})
+    out({"type": "result", "subtype": "success", "is_error": True, "result": say, "session_id": "sess-off"})
+    sys.exit(1)
+out({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "answer to " + word}}})
+out({"type": "result", "subtype": "success", "is_error": False, "result": "", "session_id": "sess-off"})
+'''
+
+
+def asked(env):
+    try:
+        return open(os.path.join(env.fake, "asked")).read().splitlines()
+    except OSError:
+        return []
+
+
+def sc_outage_keeps_the_queue(env, b):
+    """The connection goes while messages wait their turn. They keep waiting, the chat goes on by
+    itself when the connection is back, and each message is then answered once, in order."""
+    seed(env, 2)
+    open(os.path.join(env.home, ".local", "bin", "claude"), "w").write(OFFLINE_CLAUDE)
+    off = os.path.join(env.fake, "offline")
+    open(off, "w").write("API Error: Unable to connect to API (ENOTFOUND)")
+    env.env["DIRI_TEST_NETWORK_RETRY_S"] = "2"
+    spawn(env, b)
+    c, _ = connect_state(env, 10)
+    h.send_prompt(c, "", "first", cwd=env.work)
+    tid = h.thread_id_for(c, "first")
+    for w in ("second", "third", "fourth"):
+        c.send({"op": "send", "thread_id": tid, "prompt": w, "model_id": "", "cwd": env.work, "group_idx": 0, "queue": True})
+    end = time.time() + 5
+    while time.time() < end:
+        c.pump(0.2)
+        if len(asked(env)) >= 4:
+            break
+    burned = [w for w in asked(env) if w in ("second", "third", "fourth")]
+    assert not burned, "sent into the outage, never answered: %s" % ", ".join(burned)
+    os.remove(off)
+    def answered():
+        c.send({"op": "get_state"})
+        c.pump(0.2)
+        return all(any("answer to " + w in t for t in texts(c, tid)) for w in ("second", "third", "fourth"))
+    c.wait(answered, 20, "every waiting message answered")
+    order = [w for w in asked(env) if w in ("second", "third", "fourth")]
+    assert order == ["second", "third", "fourth"], "once each, in order: %s" % order
+    c.close()
+    return "%d tries" % len(asked(env))
+
+
+def texts(c, tid):
+    return [m.get("text", "") for m in (c.thread(tid) or {}).get("messages", [])]
+
+
 SCENARIOS = [
     ("ping", sc_ping),
     ("sigkill_idle", sc_sigkill_idle),
@@ -413,6 +483,7 @@ SCENARIOS = [
     ("crash_loop", sc_crash_on_start_loop),
     ("sigterm_logout", sc_sigterm_logout),
     ("sigstop_hung", sc_sigstop_hung),
+    ("outage_keeps_the_queue", sc_outage_keeps_the_queue),
 ]
 
 
