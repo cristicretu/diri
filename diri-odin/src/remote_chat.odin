@@ -259,12 +259,9 @@ remote_chat_eof_tick :: proc(job: ^Daemon_Job) -> bool {
 	return true
 }
 
-// Cached remote `diri-cua` binary path per SSH host (populated lazily via `diri-cua bootstrap`).
-g_rchat_cua_bins: map[string]string
-
-// Ensures `diri-cua` is bootstrapped on `host` and returns provider CLI flags that inject
+// Returns provider CLI flags that inject
 // `diri-computer-use` MCP into a remote chat turn (Claude inline --mcp-config JSON or Codex -c).
-// Fails soft (returns nil) if offline or unsupported so remote chats never fail to start.
+// Fails soft (returns nil) if offline, unsupported or not known yet, so remote chats never fail to start or wait.
 remote_chat_cua_extra_args :: proc(
 	host: string,
 	provider: Agent_Provider,
@@ -275,20 +272,8 @@ remote_chat_cua_extra_args :: proc(
 	if len(host) == 0 || !remote_valid_target(host) || len(g_remote_chat_env) > 0 do return nil
 	if provider != .Claude && provider != .Codex do return nil
 
-	remote_bin, cached := g_rchat_cua_bins[host]
-	if !cached {
-		local_cua, found := computer_use_discover_binary("", context.temp_allocator)
-		if !found || len(local_cua) == 0 || !computer_use_is_native_binary(local_cua) do return nil
-		st, stdout_b, _, perr := proc_exec(
-			os.Process_Desc{command = {local_cua, "bootstrap", host}},
-			context.temp_allocator,
-		)
-		if perr != nil || !st.exited || st.exit_code != 0 do return nil
-		path := strings.trim_space(string(stdout_b))
-		if len(path) == 0 || !strings.has_prefix(path, "/") do return nil
-		g_rchat_cua_bins[strings.clone(host)] = strings.clone(path)
-		remote_bin = g_rchat_cua_bins[host]
-	}
+	remote_bin := remote_cua_path(host) // remote_cua.odin
+	if len(remote_bin) == 0 do return nil
 
 	extra := make([dynamic]string, 0, 6, allocator)
 	switch provider {

@@ -938,7 +938,7 @@ daemon_launch_thread_turn :: proc(
 }
 
 // The same CLI turn on th.host (remote_chat.odin): injects remote `diri-computer-use` MCP
-// (bootstrapped onto the host on first use) so remote Claude/Codex chats drive the host seamlessly.
+// (put on the host in the background on first use) so remote Claude/Codex chats drive the host seamlessly.
 daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prompt: string, msg_idx: int, now: i64) {
 	if spec.provider == .Acp { // acp_driver.odin runs local agents only
 		th.running = false
