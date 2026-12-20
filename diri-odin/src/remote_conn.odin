@@ -129,6 +129,7 @@ Remote_Conn :: struct {
 	ssh_err_fd:  posix.FD,
 	link:        posix.FD,
 	out:         [dynamic]u8,
+	out_head:    int,
 	inq:         rp.Queue,
 	last_rx:     time.Tick,
 	next_ping:   time.Tick,
@@ -343,18 +344,31 @@ remote_spawn_proc :: proc(argv: []string) -> (pid: posix.pid_t, io_fd: posix.FD,
 	posix_spawnattr_setflags(&at, REMOTE_SPAWN_FLAGS)
 	cargv := make([]cstring, len(argv) + 1, context.temp_allocator)
 	for a, i in argv do cargv[i] = strings.clone_to_cstring(a, context.temp_allocator)
-	envs, _ := os.environ(context.temp_allocator)
-	cenv := make([dynamic]cstring, 0, len(envs) + len(g_remote_cfg.extra_env) + 1, context.temp_allocator)
-	for e in envs {
-		skip := false
-		for x in g_remote_cfg.extra_env {
-			if eq := strings.index_byte(x, '='); eq > 0 && strings.has_prefix(e, x[:eq + 1]) do skip = true
+	envp: [^]cstring
+	if len(g_remote_cfg.extra_env) == 0 {
+		envp = posix.process_environ()
+	} else {
+		envs, _ := os.environ(context.temp_allocator)
+		prefixes := make([]string, len(g_remote_cfg.extra_env), context.temp_allocator)
+		for x, i in g_remote_cfg.extra_env {
+			if eq := strings.index_byte(x, '='); eq > 0 do prefixes[i] = x[:eq + 1]
 		}
-		if !skip do append(&cenv, strings.clone_to_cstring(e, context.temp_allocator))
+		cenv := make([dynamic]cstring, 0, len(envs) + len(g_remote_cfg.extra_env) + 1, context.temp_allocator)
+		for e in envs {
+			skip := false
+			for p in prefixes {
+				if len(p) > 0 && strings.has_prefix(e, p) {
+					skip = true
+					break
+				}
+			}
+			if !skip do append(&cenv, strings.clone_to_cstring(e, context.temp_allocator))
+		}
+		for x in g_remote_cfg.extra_env do append(&cenv, strings.clone_to_cstring(x, context.temp_allocator))
+		append(&cenv, nil)
+		envp = raw_data(cenv)
 	}
-	for x in g_remote_cfg.extra_env do append(&cenv, strings.clone_to_cstring(x, context.temp_allocator))
-	append(&cenv, nil)
-	r := posix.posix_spawn(&pid, cargv[0], &fa, &at, raw_data(cargv), raw_data(cenv))
+	r := posix.posix_spawn(&pid, cargv[0], &fa, &at, raw_data(cargv), envp)
 	posix_spawn_file_actions_destroy(&fa)
 	posix_spawnattr_destroy(&at)
 	posix.close(sv[1])
@@ -544,12 +558,22 @@ reap_ssh :: proc(cn: ^Remote_Conn, words := false) -> string {
 	if cn.ssh_pid > 0 {
 		posix.kill(cn.ssh_pid, .SIGTERM)
 		st: c.int
-		for _ in 0 ..< 100 {
-			if posix.waitpid(cn.ssh_pid, &st, {.NOHANG}) != 0 do break
-			time.sleep(10 * time.Millisecond)
+		deadline := time.tick_add(time.tick_now(), 1000 * time.Millisecond)
+		nap := 250 * time.Microsecond
+		reaped := false
+		for {
+			if posix.waitpid(cn.ssh_pid, &st, {.NOHANG}) != 0 {
+				reaped = true
+				break
+			}
+			if time.tick_diff(time.tick_now(), deadline) <= 0 do break
+			time.sleep(nap)
+			nap = min(nap * 2, 10 * time.Millisecond)
 		}
-		posix.kill(cn.ssh_pid, .SIGKILL)
-		posix.waitpid(cn.ssh_pid, &st, {.NOHANG})
+		if !reaped {
+			posix.kill(cn.ssh_pid, .SIGKILL)
+			posix.waitpid(cn.ssh_pid, &st, {.NOHANG})
+		}
 		cn.ssh_pid = 0
 	}
 	return msg
@@ -604,9 +628,9 @@ write_all_fd :: proc(fd: posix.FD, data: []u8) -> bool {
 // Upload one artifact through a second ssh; true when the host verified and installed it.
 @(private = "file")
 upload :: proc(cn: ^Remote_Conn, a: Remote_Artifact, windows := false) -> (ok: bool, err: string) {
-	if remote_sha256_file(a.path) != a.sha do return false, "local helper artifact is corrupt (sha256 mismatch); rebuild it"
 	data, rerr := os.read_entire_file_from_path(a.path, context.temp_allocator)
 	if rerr != nil do return false, "helper artifact missing"
+	if remote_sha256_hex(data) != a.sha do return false, "local helper artifact is corrupt (sha256 mismatch); rebuild it"
 	script := windows ? remote_windows_command(remote_windows_install_script(a, len(data), remote_nonce())) : remote_install_script(a, remote_nonce())
 	pid, fd, efd, sok := remote_spawn_proc(remote_ssh_argv(cn.name, script))
 	if !sok do return false, "could not start ssh"
@@ -649,12 +673,16 @@ remote_ssh_let_in :: proc(code: int, words: string) -> bool {
 @(private = "file")
 ssh_exit_code :: proc(cn: ^Remote_Conn) -> int {
 	st: c.int
-	for _ in 0 ..< 200 {
+	deadline := time.tick_add(time.tick_now(), 2000 * time.Millisecond)
+	nap := 250 * time.Microsecond
+	for {
 		if posix.waitpid(cn.ssh_pid, &st, {.NOHANG}) == cn.ssh_pid {
 			cn.ssh_pid = 0
 			return int(posix.WEXITSTATUS(st))
 		}
-		time.sleep(10 * time.Millisecond)
+		if time.tick_diff(time.tick_now(), deadline) <= 0 do break
+		time.sleep(nap)
+		nap = min(nap * 2, 10 * time.Millisecond)
 	}
 	return -1
 }
@@ -726,10 +754,10 @@ remote_link_open :: proc(cn: ^Remote_Conn) -> (ok: bool, err: string) {
 		if !sok do return false, "could not start ssh"
 		cn.ssh_pid, cn.link, cn.ssh_err_fd = pid, fd, efd
 		cn.stat_connects += 1
-		clear(&cn.out)
+		out_reset(cn)
 		rp.write_hello(&cn.out, arts[0].build)
 		write_all_fd(fd, cn.out[:])
-		clear(&cn.out)
+		out_reset(cn)
 		rp.queue_destroy(&cn.inq)
 		marker := ""
 		asked_at := time.tick_now()
@@ -967,7 +995,11 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 		} else {
 			data = data[s.seq - seq:]
 		}
-		append(&s.pending.buf, ..data)
+		if !s.exited && rp.queue_len(&s.pending) == 0 && s.mux_fd >= 0 && len(data) > 0 {
+			n := posix.write(s.mux_fd, raw_data(data), c.size_t(len(data)))
+			if n > 0 do data = data[int(n):]
+		}
+		if len(data) > 0 do append(&s.pending.buf, ..data)
 		s.seq = end
 		if rp.queue_len(&s.pending) > REMOTE_PENDING_MAX {
 			// The app stopped reading (App Nap): drop the backlog and reseed from the holder's ring.
@@ -1082,6 +1114,31 @@ Remote_Link_End :: enum u8 {
 	Stopped,
 }
 
+@(private = "file")
+out_pending :: proc(cn: ^Remote_Conn) -> []u8 {
+	return cn.out[cn.out_head:]
+}
+
+@(private = "file")
+out_consume :: proc(cn: ^Remote_Conn, n: int) {
+	cn.out_head += n
+	if cn.out_head >= len(cn.out) {
+		clear(&cn.out)
+		cn.out_head = 0
+	} else if cn.out_head > 64 * 1024 && cn.out_head * 2 > len(cn.out) {
+		rest := len(cn.out) - cn.out_head
+		copy(cn.out[:rest], cn.out[cn.out_head:])
+		resize(&cn.out, rest)
+		cn.out_head = 0
+	}
+}
+
+@(private = "file")
+out_reset :: proc(cn: ^Remote_Conn) {
+	clear(&cn.out)
+	cn.out_head = 0
+}
+
 // Moves bytes between the link and the sessions until the link dies, stop is requested, or (lazy
 // links) there has been nothing to do for REMOTE_IDLE_MS.
 remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
@@ -1117,19 +1174,21 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 	for s in cn.sess do send_attach(cn, s)
 	nonce: u64 = 0
 	buf: [64 * 1024]u8
+	pfds := make([dynamic]posix.pollfd, 0, max(8, 2 + len(cn.sess)))
+	defer delete(pfds)
 	for !sync.atomic_load(&cn.stop) {
 		free_all(context.temp_allocator)
 		take_cmds(cn, true)
 		if cn.lazy {
-			if remote_conn_wanted(cn) || len(cn.out) > 0 {
+			if remote_conn_wanted(cn) || len(out_pending(cn)) > 0 {
 				busy_at = time.tick_now()
 			} else if time.duration_milliseconds(time.tick_since(busy_at)) >= f64(idle_ms) {
 				return .Idle
 			}
 		}
-		pfds := make([dynamic]posix.pollfd, 0, 2 + len(cn.sess), context.temp_allocator)
+		clear(&pfds)
 		ev: posix.Poll_Event = {.IN}
-		if len(cn.out) > 0 do ev += {.OUT}
+		if len(out_pending(cn)) > 0 do ev += {.OUT}
 		append(&pfds, posix.pollfd{fd = cn.link, events = ev})
 		append(&pfds, posix.pollfd{fd = cn.wake_r, events = {.IN}})
 		for s in cn.sess {
@@ -1140,7 +1199,7 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 			if rp.queue_len(&s.pending) > 0 do e += {.OUT}
 			append(&pfds, posix.pollfd{fd = s.mux_fd, events = e})
 		}
-		wait := time.tick_diff(time.tick_now(), cn.next_ping)
+		wait := time.tick_diff(now, cn.next_ping)
 		ms := max(0, int(time.duration_milliseconds(wait))) + 1
 		if cn.lazy do ms = min(ms, idle_ms + 1)
 		posix.poll(raw_data(pfds), posix.nfds_t(len(pfds)), c.int(ms))
@@ -1148,14 +1207,25 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 			for posix.read(cn.wake_r, &buf[0], 256) > 0 {}
 		}
 		if pfds[0].revents & {.IN, .HUP, .ERR} != {} {
-			n := posix.read(cn.link, &buf[0], len(buf))
-			if n == 0 do return .Dropped
-			if n < 0 && posix.errno() != .EAGAIN && posix.errno() != .EINTR do return .Dropped
-			if n > 0 {
+			got_rx := false
+			link_eof := false
+			for _ in 0 ..< 8 {
+				n := posix.read(cn.link, &buf[0], len(buf))
+				if n > 0 {
+					append(&cn.inq.buf, ..buf[:n])
+					got_rx = true
+					if int(n) < len(buf) do break
+					continue
+				}
+				if n == 0 || (posix.errno() != .EAGAIN && posix.errno() != .EINTR) {
+					link_eof = true
+				}
+				break
+			}
+			if got_rx {
 				cn.last_rx = time.tick_now()
 				cn.ping_out = {} // any frame proves the link is alive
 				sync.atomic_store(&cn.last_seen, diri_now_unix())
-				append(&cn.inq.buf, ..buf[:n])
 				for {
 					t, payload, used, st := rp.next_frame(rp.queue_bytes(&cn.inq))
 					if st == .Too_Big do return .Dropped
@@ -1164,6 +1234,7 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 					rp.queue_consume(&cn.inq, used)
 				}
 			}
+			if link_eof do return .Dropped
 		}
 		// App -> host input, host -> app output.
 		for i := len(cn.sess) - 1; i >= 0; i -= 1 {
@@ -1174,10 +1245,21 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 				continue
 			}
 			if re & {.IN, .HUP, .ERR} != {} && !s.exited {
-				n := posix.read(s.mux_fd, &buf[0], len(buf))
-				if n > 0 {
-					rp.write_data(&cn.out, s.sid, 0, buf[:n])
-				} else if n == 0 || (posix.errno() != .EAGAIN && posix.errno() != .EINTR) {
+				mux_eof := false
+				for _ in 0 ..< 4 {
+					if len(out_pending(cn)) > 4 << 20 do break
+					n := posix.read(s.mux_fd, &buf[0], len(buf))
+					if n > 0 {
+						rp.write_data(&cn.out, s.sid, 0, buf[:n])
+						if int(n) < len(buf) do break
+						continue
+					}
+					if n == 0 || (posix.errno() != .EAGAIN && posix.errno() != .EINTR) {
+						mux_eof = true
+					}
+					break
+				}
+				if mux_eof {
 					// The app closed the terminal (tab closed or app quitting): detach, keep running.
 					if s.attached do rp.write_sid(&cn.out, .Detach, s.sid)
 					drop_sess(cn, i)
@@ -1210,14 +1292,14 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 			if cn.ping_out == {} do cn.ping_out = now
 			cn.next_ping = time.tick_add(now, time.Duration(ping_ms) * time.Millisecond)
 		}
-		if len(cn.out) > 0 {
-			n := posix.write(cn.link, raw_data(cn.out[:]), c.size_t(len(cn.out)))
+		if rem := out_pending(cn); len(rem) > 0 {
+			n := posix.write(cn.link, raw_data(rem), c.size_t(len(rem)))
 			if n > 0 {
-				remove_range(&cn.out, 0, int(n))
+				out_consume(cn, int(n))
 			} else if n < 0 && posix.errno() != .EAGAIN && posix.errno() != .EINTR {
 				return .Dropped
 			}
-			if len(cn.out) > 16 << 20 do return .Dropped // link wedged
+			if len(out_pending(cn)) > 16 << 20 do return .Dropped // link wedged
 		}
 	}
 	return .Stopped
