@@ -18,10 +18,11 @@ It publishes the Mac half first and Linux and Windows when they are ready:
    the Odin checks (`linux`, `macos`, `windows` in `odin-platforms.yml`) passed on the commit being
    built. Pending checks are waited for; failed ones stop it unless `--allow-red`.
 2. A clean worktree of origin/main at that fixed commit, in a temp folder (`DIRI_RELEASE_WORK`,
-   default `$TMPDIR/diri-release-<version>`), never your checkout.
-3. It pushes the `odin-v2.0.5` tag at that commit, so `odin-release.yml` builds Linux and Windows
-   while the Mac builds and notarizes (`package_cutover.sh --everyone`, see
-   [cutover.md](cutover.md)).
+   default `$TMPDIR/diri-release-<version>`), never your checkout. The Mac starts to build and
+   notarize there (`package_cutover.sh --odin`, see [cutover.md](cutover.md)) while pending checks
+   finish; if they fail, the build is stopped and nothing is pushed.
+3. Once the checks pass, it pushes the `odin-v2.0.5` tag at that commit, so `odin-release.yml`
+   builds Linux and Windows.
 4. Mac, as soon as it is notarized: the `odin-v2.0.5` release, `diri-appcast.xml` on `odin-latest`
    (Diri 2 Macs), `appcast-v2.json` on `updates` (Diri 1.0 Macs), the `v2.0.5` release for Homebrew,
    then `check_release_channels.py`. If the workflow finished first, its draft gets the Mac files

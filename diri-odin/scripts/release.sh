@@ -20,10 +20,12 @@
 #  1. Checks: gh signed in, notes, 1.0 app, version above the newest odin-v release, neither
 #     odin-vX.Y.Z nor vX.Y.Z exists, and the Odin checks (linux, macos, windows) passed on the
 #     commit being built; pending checks are waited for.
-#  2. A new worktree of origin/main at that fixed commit, in a temp folder (never your checkout).
-#  3. The odin-vX.Y.Z tag is pushed to that commit, so odin-release.yml builds Linux and Windows
-#     (~12 min) while this Mac builds, signs and notarizes (~6 min, package_cutover.sh --odin: the slim
-#     build; Diri 1.0 stays pinned to 2.0.4 and Sparkle takes it on from there, docs/cutover.md).
+#  2. A new worktree of origin/main at that fixed commit, in a temp folder (never your checkout). This
+#     Mac starts to build, sign and notarize there (~4 min, package_cutover.sh --odin: the slim build;
+#     Diri 1.0 stays pinned to 2.0.4 and Sparkle takes it on from there, docs/cutover.md) while the
+#     checks above finish. Nothing leaves this Mac but Apple's notarization until they have passed.
+#  3. Once they have, the odin-vX.Y.Z tag is pushed to that commit, so odin-release.yml builds Linux
+#     and Windows (~7 min).
 #  4. Mac, as soon as it is notarized: the odin-vX.Y.Z release (or the draft the workflow made, if it
 #     was first), 1.0's feeds copied forward and the release made GitHub's latest, diri-appcast.xml
 #     on odin-latest (the moment Mac installs are offered it), the vX.Y.Z release for Homebrew,
@@ -76,6 +78,7 @@ OUT="${WORK}/out"
 mkdir -p "${WORK}"
 exec > >(tee -a "${WORK}/release.log") 2>&1
 START=$(date +%s)
+MAC_BUILD="" # the Mac build's process, while it runs
 stamp() { local s=$(( $(date +%s) - START )); printf '%d:%02d' $((s / 60)) $((s % 60)); }
 
 # Publishing goes through here: with --dry-run it is printed, never run.
@@ -169,7 +172,11 @@ check_main_green() {
         fi
         if [[ -z "${red}" && -z "${DRY}" && "${waited}" -lt 3600 ]]; then
             [[ "${waited}" -gt 0 ]] || say "Odin checks on ${csha:0:12} are still running (https://github.com/${REPO}/actions/runs/${id}); waiting"
-            sleep 30; waited=$(( waited + 30 )); continue
+            if [[ -n "${MAC_BUILD}" ]] && ! kill -0 "${MAC_BUILD}" 2>/dev/null; then # no need to wait for a build that failed
+                wait "${MAC_BUILD}" || mac_failed
+                MAC_BUILD=""
+            fi
+            sleep 10; waited=$(( waited + 10 )); continue
         fi
         [[ -n "${red}" ]] || red="still running after ${waited} s"
         if [[ -n "${ALLOW_RED}" ]]; then
@@ -227,7 +234,7 @@ release_desktop() {
         fi
         [[ -z "${DRY}" ]] || { echo "  run ${id:-?} is ${status:-not started}; a real run would wait for it"; return 0; }
         [[ "${waited}" -lt 3600 ]] || desktop_failed "${id:-}" "odin-release.yml did not finish within an hour"
-        sleep 30; waited=$(( waited + 30 ))
+        sleep 10; waited=$(( waited + 10 ))
     done
     [[ "${conclusion}" == success ]] || desktop_failed "${id}" "odin-release.yml ended in ${conclusion}"
     say "[$(stamp)] odin-release.yml passed (run ${id})"
@@ -313,8 +320,6 @@ if [[ "${MODE}" == desktop ]]; then
     exit 0
 fi
 
-check_main_green
-
 # --- 2. The checkout ---------------------------------------------------------------------------
 
 if git -C "${REPO_DIR}" worktree list --porcelain | grep -qxF "worktree ${SRC}"; then
@@ -325,24 +330,21 @@ git -C "${REPO_DIR}" worktree add -q --detach "${SRC}" "${SHA}"
 cleanup() { git -C "${REPO_DIR}" worktree remove --force "${SRC}" 2>/dev/null || true; }
 say "Clean checkout of ${SHA:0:12} in ${SRC}"
 
-# --- 3. The tag: Linux and Windows start building now ------------------------------------------
-
-if [[ "${MODE}" == full ]]; then
-    say "[$(stamp)] Pushing ${TAG} at ${SHA:0:12}: odin-release.yml builds Linux and Windows meanwhile"
-    publish git -C "${REPO_DIR}" push -q origin "${SHA}:refs/tags/${TAG}"
-fi
-
+TAGGED=""; [[ "${MODE}" != resume ]] || TAGGED=1
 mac_failed() {
     echo
     echo "The Mac build failed; nothing is released. The log is ${WORK}/release.log, the checkout ${SRC}."
-    if [[ "${MODE}" == full && -z "${DRY}" ]]; then
+    if [[ -n "${TAGGED}" ]]; then
         echo "${TAG} is pushed, so Linux and Windows keep building into a draft (invisible until published)."
+        echo "Fix it, then: scripts/release.sh ${VERSION} --notes ${NOTES} --resume"
+    else
+        echo "${TAG} isn't pushed. Fix it, then run the same command again."
     fi
-    echo "Fix it, then: scripts/release.sh ${VERSION} --notes ${NOTES} --resume"
     exit 1
 }
 
-# --- 4. Mac ------------------------------------------------------------------------------------
+# The Mac app builds while the checks finish. It has a process group of its own, so that checks that
+# fail, or Ctrl+C, end all of it.
 
 DMG="${OUT}/${BASE}.dmg"; ZIP="${OUT}/${BASE}.zip"
 if [[ -n "${DRY}" && -n "${SKIP_BUILD:-}" ]]; then
@@ -351,8 +353,32 @@ if [[ -n "${DRY}" && -n "${SKIP_BUILD:-}" ]]; then
 else
     say "[$(stamp)] Building, signing and notarizing the Mac app (package_cutover.sh ${VERSION} --odin)"
     notarize=1; [[ -z "${DRY}" ]] || notarize="" # a dry run signs but doesn't notarize
+    set -m
     (cd "${SRC}/diri-odin" && NOTARIZE="${notarize}" DIRI1_APP="${DIRI1_APP}" DIRI_CUTOVER_OUT="${OUT}" \
-        scripts/package_cutover.sh "${VERSION}" --odin) || mac_failed
+        exec scripts/package_cutover.sh "${VERSION}" --odin) </dev/null &
+    MAC_BUILD=$!
+    set +m
+    trap '[[ -z "${MAC_BUILD}" ]] || kill -- "-${MAC_BUILD}" 2>/dev/null || true' EXIT
+    trap 'exit 130' INT TERM HUP
+fi
+
+check_main_green
+
+# --- 3. The tag: Linux and Windows start building now ------------------------------------------
+
+if [[ "${MODE}" == full ]]; then
+    say "[$(stamp)] Pushing ${TAG} at ${SHA:0:12}: odin-release.yml builds Linux and Windows meanwhile"
+    publish git -C "${REPO_DIR}" push -q origin "${SHA}:refs/tags/${TAG}"
+    [[ -n "${DRY}" ]] || TAGGED=1
+fi
+
+# --- 4. Mac ------------------------------------------------------------------------------------
+
+if [[ -z "${DRY}" || -z "${SKIP_BUILD:-}" ]]; then
+    if [[ -n "${MAC_BUILD}" ]]; then
+        wait "${MAC_BUILD}" || mac_failed
+        MAC_BUILD=""
+    fi
     need=("${DMG}" "${ZIP}" "${OUT}/SHA256SUMS" "${OUT}/go-back-to-diri-1.sh")
     [[ -n "${DRY}" ]] || need+=("${OUT}/diri-appcast.xml")
     for f in "${need[@]}"; do [[ -s "${f}" ]] || { echo "error: package_cutover.sh left out ${f}" >&2; mac_failed; }; done
