@@ -470,15 +470,24 @@ foreign setup_platform { // daemon_posix.c, daemon_win32.c
 }
 
 // Background thread.
-remote_find_mac :: proc(host: string, online: bool) -> (mac: Wake_Mac, ok: bool) {
+remote_find_mac :: proc(host: string, online: bool, host_os := "") -> (mac: Wake_Mac, ok: bool) {
 	if !remote_valid_target(host) do return
 	if online {
-		errs: string
-		out, code, ran := phone_run(remote_ssh_argv(host, fmt.tprintf(`exec /bin/sh -c '%s'`, MAC_SCRIPT)), "", 1 << 16, 20_000, nil, &errs)
-		if ran && (code == 0 || remote_ssh_let_in(code, remote_ssh_words(errs))) {
-			if mac, ok = first_mac(out); ok do return
-			out, _, ran = phone_run(remote_ssh_argv(host, remote_windows_command(remote_windows_mac_script())), "", 1 << 16, 30_000)
+		if host_os == "windows" {
+			// Known Windows host: skip the Unix sh probe and ask PowerShell directly (saves 1 SSH RTT).
+			out, _, ran := phone_run(remote_ssh_argv(host, remote_windows_command(remote_windows_mac_script())), "", 1 << 16, 30_000)
 			if mac, ok = first_mac(ran ? out : ""); ok do return
+		} else {
+			errs: string
+			out, code, ran := phone_run(remote_ssh_argv(host, fmt.tprintf(`exec /bin/sh -c '%s'`, MAC_SCRIPT)), "", 1 << 16, 20_000, nil, &errs)
+			if ran && (code == 0 || remote_ssh_let_in(code, remote_ssh_words(errs))) {
+				if mac, ok = first_mac(out); ok do return
+				// Only fall back to PowerShell when the host OS is not already known to be Unix.
+				if host_os != "linux" && host_os != "darwin" {
+					out, _, ran = phone_run(remote_ssh_argv(host, remote_windows_command(remote_windows_mac_script())), "", 1 << 16, 30_000)
+					if mac, ok = first_mac(ran ? out : ""); ok do return
+				}
+			}
 		}
 	}
 	ssh := len(g_remote_cfg.ssh_path) > 0 ? g_remote_cfg.ssh_path : SSH_BIN
@@ -503,10 +512,11 @@ remote_find_mac :: proc(host: string, online: bool) -> (mac: Wake_Mac, ok: bool)
 
 @(private = "file")
 Find_Job :: struct {
-	host:   string,
-	online: bool,
-	mac:    Wake_Mac,
-	ok:     bool,
+	host:    string,
+	host_os: string,
+	online:  bool,
+	mac:     Wake_Mac,
+	ok:      bool,
 }
 
 @(private = "file")
@@ -514,7 +524,7 @@ find_work :: proc "c" (p: rawptr) {
 	context = runtime.default_context()
 	context.allocator = runtime.heap_allocator()
 	j := (^Find_Job)(p)
-	j.mac, j.ok = remote_find_mac(j.host, j.online)
+	j.mac, j.ok = remote_find_mac(j.host, j.online, j.host_os)
 	free_all(context.temp_allocator)
 }
 
@@ -525,6 +535,7 @@ find_done :: proc "c" (p: rawptr) {
 	j := (^Find_Job)(p)
 	defer {
 		delete(j.host)
+		delete(j.host_os)
 		free(j)
 	}
 	remote_setup_found(j.host, j.mac, j.ok)
@@ -607,6 +618,72 @@ Remote_Setup_Page :: struct {
 
 g_rsetup: Remote_Setup_Page
 g_rsetup_fields: [Remote_Setup_Field]Text_Field // apart: too big to be copied with the page
+
+// Derived strings cached across frames (apart from Remote_Setup_Page to avoid large struct copies).
+@(private = "file")
+g_rsetup_cache: struct {
+	open_key_buf:  [1600]u8,
+	open_key_len:  int,
+	open_line_buf: [4096]u8,
+	open_line_len: int,
+	wake_settings: [Remote_Wake_Setting]Remote_Wake_Fact,
+	wake_valid:    bool,
+	wake_line_buf: [2048]u8,
+	wake_line_len: int,
+	hkey_src_buf:  [512]u8,
+	hkey_src_len:  int,
+	hkey_fp_buf:   [64]u8,
+	hkey_fp_len:   int,
+}
+
+@(private = "file")
+cached_open_line :: proc(key: string) -> string {
+	c := &g_rsetup_cache
+	if c.open_line_len > 0 && c.open_key_len == len(key) && string(c.open_key_buf[:c.open_key_len]) == key {
+		return string(c.open_line_buf[:c.open_line_len])
+	}
+	s := remote_windows_open_line(key)
+	if len(key) <= len(c.open_key_buf) && len(s) <= len(c.open_line_buf) {
+		c.open_key_len = copy(c.open_key_buf[:], key)
+		c.open_line_len = copy(c.open_line_buf[:], s)
+		return string(c.open_line_buf[:c.open_line_len])
+	}
+	c.open_line_len = 0
+	return s
+}
+
+@(private = "file")
+cached_wake_line :: proc(f: Remote_Wake_Facts) -> string {
+	c := &g_rsetup_cache
+	if c.wake_valid && c.wake_settings == f.settings {
+		return string(c.wake_line_buf[:c.wake_line_len])
+	}
+	s := remote_windows_wake_line(f)
+	if len(s) <= len(c.wake_line_buf) {
+		c.wake_settings = f.settings
+		c.wake_line_len = copy(c.wake_line_buf[:], s)
+		c.wake_valid = true
+		return string(c.wake_line_buf[:c.wake_line_len])
+	}
+	c.wake_valid = false
+	return s
+}
+
+@(private = "file")
+cached_host_fingerprint :: proc(hkey: string) -> string {
+	c := &g_rsetup_cache
+	if c.hkey_fp_len > 0 && c.hkey_src_len == len(hkey) && string(c.hkey_src_buf[:c.hkey_src_len]) == hkey {
+		return string(c.hkey_fp_buf[:c.hkey_fp_len])
+	}
+	fp := remote_fingerprint(hkey)
+	if len(hkey) <= len(c.hkey_src_buf) && len(fp) <= len(c.hkey_fp_buf) {
+		c.hkey_src_len = copy(c.hkey_src_buf[:], hkey)
+		c.hkey_fp_len = copy(c.hkey_fp_buf[:], fp)
+		return string(c.hkey_fp_buf[:c.hkey_fp_len])
+	}
+	c.hkey_fp_len = 0
+	return fp
+}
 
 remote_setup_host :: proc() -> string {
 	return string(g_rsetup.host_buf[:g_rsetup.host_len])
@@ -756,12 +833,24 @@ remote_setup_answered :: proc(a: ^Remote_Setup_Answer) {
 @(private = "file")
 copy_box :: proc(dl: ^Draw_List, which: Remote_Setup_Copy, text: string, x, y, w: f32, th: ^Theme, loc: Locale, live: bool, mx, my: f32) -> f32 {
 	u := &g_rsetup
-	r := Rect{x, y, min(w, measure_text(text, 11.5, .Mono) + 40), 28}
+	// 11.5pt Mono glyphs are ~6.9px wide (>4px even for narrow glyphs): a long script always fills `w`
+	// and only its visible prefix ever reaches `draw_text_ellipsized`.
+	vis := text
+	max_chars := max(128, int(w / 4.0) + 32)
+	box_w := w
+	if len(text) > max_chars {
+		cut := max_chars
+		for cut < len(text) && (text[cut] & 0xc0) == 0x80 do cut += 1
+		vis = text[:cut]
+	} else {
+		box_w = min(w, measure_text(text, 11.5, .Mono) + 40)
+	}
+	r := Rect{x, y, box_w, 28}
 	u.copy_r[which] = r
 	hov := live && rect_contains(r, mx, my)
 	copied := u.copied_t > 0 && u.copied == which
 	draw_rect(dl, r, hov ? th.hover_fill : Color{0, 0, 0, 0}, 7.0, hov ? th.border_strong : th.border, 1.0)
-	draw_text_ellipsized(dl, text, r.x + 10, r, r.w - 36, 11.5, th.text, .Mono)
+	draw_text_ellipsized(dl, vis, r.x + 10, r, r.w - 36, 11.5, th.text, .Mono)
 	draw_ui_icon(dl, copied ? .Check : .Copy_01, r.x + r.w - 15, r.y + 14, 12.0, hov || copied ? th.text : th.text_muted)
 	tip_hov(hov, r, rstr(loc, .Copy), "", 9640 + int(which))
 	return y + 28
@@ -789,7 +878,7 @@ draw_line :: proc(dl: ^Draw_List, x, top, w: f32, th: ^Theme, loc: Locale, live:
 	}
 	y += 6
 	if u.key_is == .Yes {
-		y = copy_box(dl, .Line, remote_windows_open_line(string(u.key_buf[:u.key_len])), x, y, w, th, loc, live, mx, my) + 6
+		y = copy_box(dl, .Line, cached_open_line(string(u.key_buf[:u.key_len])), x, y, w, th, loc, live, mx, my) + 6
 	} else {
 		draw_text_ellipsized(dl, rstr(loc, .Looking), x, Rect{x, y, w, 28}, w, 12.5, th.text_muted, .Regular)
 		y += 34
@@ -854,7 +943,7 @@ draw_settings :: proc(dl: ^Draw_List, px, top, pw, tx: f32, th: ^Theme, loc: Loc
 	if wrong && !u.facts.admin {
 		y += 6
 		y += draw_text_wrapped(dl, rstr(loc, .Not_Admin), px, y, pw, 12.5, 18, th.text_secondary) + 6
-		y = copy_box(dl, .Fix, remote_windows_wake_line(u.facts), px, y, pw, th, loc, live, mx, my) + 6
+		y = copy_box(dl, .Fix, cached_wake_line(u.facts), px, y, pw, th, loc, live, mx, my) + 6
 		l := rstr(loc, .Look_Again)
 		u.look_r = Rect{px, y, measure_text(l, 12.5, .Regular) + 28, 30}
 		draw_ff_button(dl, u.look_r, l, .Outline, th, .Compact, live && rect_contains(u.look_r, mx, my), false, false)
@@ -866,8 +955,9 @@ draw_settings :: proc(dl: ^Draw_List, px, top, pw, tx: f32, th: ^Theme, loc: Loc
 remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Theme, mx, my: f32, is_top: bool, dt: f32) -> (anim: bool) {
 	u := &g_rsetup
 	loc := app.locale
-	hi := remote_host_index(remote_setup_host())
+	host := remote_setup_host()
 	fresh := u.host_len == 0 // no host yet
+	hi := fresh ? -1 : remote_host_index(host)
 	if hi < 0 && !fresh {
 		remote_setup_close(app)
 		return
@@ -880,8 +970,9 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 		anim = true
 	}
 	cn := fresh ? nil : g_remote.conns[hi]
-	online := !fresh && remote_host_state(remote_setup_host()) == .Online
-	stats := remote_conn_stats(cn)
+	st := cn != nil ? remote_conn_state(cn) : .Offline
+	online := !fresh && st == .Online
+	stats := online ? remote_conn_stats(cn) : Remote_Stats{}
 	err, host_os := "", ""
 	if cn != nil {
 		err = remote_conn_err(cn)
@@ -913,7 +1004,7 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 
 	if u.pick {
 		if online do want(&u.seen_is, .Agents)
-		y = online || u.seen_is == .Yes ? remote_pick_draw(dl, app, px, y, pw, th, live, mx, my) : y + draw_text_wrapped(dl, remote_host_state_label(app, remote_setup_host(), remote_host_state(remote_setup_host())), px, y, pw, 12.5, 18, th.text_secondary)
+		y = online || u.seen_is == .Yes ? remote_pick_draw(dl, app, px, y, pw, th, live, mx, my) : y + draw_text_wrapped(dl, remote_host_state_label(app, host, st), px, y, pw, 12.5, 18, th.text_secondary)
 		dl.fade = old_fade
 		dl.clip = old_clip
 		anim |= remote_setup_scroll(dl, app, y, vp, th, mx, my, dt)
@@ -936,7 +1027,7 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 	}
 
 	// What Diri sees
-	if stuck && !online && remote_host_state(remote_setup_host()) == .Offline && !remote_conn_waking(cn) {
+	if stuck && !online && st == .Offline && !remote_conn_waking(cn) {
 		al := rstr(loc, .Again)
 		aw := measure_text(al, 12.0, .Regular) + 20
 		u.again_r = Rect{px + pw - aw + 10, y - 2, aw, 24}
@@ -981,7 +1072,7 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 				y += 22
 			} else if u.hkey_is == .Yes && !changed {
 				y += draw_text_wrapped(dl, rstr(loc, .Trust_How), px + TX, y, pw - TX, 12.5, 18, th.text_secondary) + 2
-				y += draw_text_wrapped(dl, remote_fingerprint(string(u.hkey_buf[:u.hkey_len])), px + TX, y, pw - TX, 12.0, 18, th.text, .Mono) + 6
+				y += draw_text_wrapped(dl, cached_host_fingerprint(string(u.hkey_buf[:u.hkey_len])), px + TX, y, pw - TX, 12.0, 18, th.text, .Mono) + 6
 				l := rstr(loc, .Trust)
 				u.trust_r = Rect{px + TX, y, measure_text(l, 12.5, .Regular) + 28, 30}
 				draw_ff_button(dl, u.trust_r, l, .Outline, th, .Compact, live && rect_contains(u.trust_r, mx, my), false, false)
@@ -1030,7 +1121,7 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 	u.field_r[.Addr] = Rect{px, y, aw, 32}
 	u.field_r[.Port] = Rect{px + aw + 12, y, PORT_W, 32}
 	draw_ff_text_input(dl, u.field_r[.Addr], &g_rsetup_fields[.Addr], "home.example.com", u.focus == .Addr, th, &ime, 8.0)
-	draw_ff_text_input(dl, u.field_r[.Port], &g_rsetup_fields[.Port], fmt.tprintf("%d", WAKE_PORT), u.focus == .Port, th, &ime, 8.0)
+	draw_ff_text_input(dl, u.field_r[.Port], &g_rsetup_fields[.Port], "9", u.focus == .Port, th, &ime, 8.0)
 	y += 40
 	if note, has := u.note.?; has {
 		y += draw_text_wrapped(dl, rstr(loc, note), px, y, pw, 12.5, 18, note == .Mac_None ? th.text_secondary : sbg_failed_color(th)) + 8
@@ -1140,7 +1231,12 @@ remote_setup_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		u.note = nil
 		j := new(Find_Job, runtime.heap_allocator())
 		j.host = strings.clone(remote_setup_host(), runtime.heap_allocator())
-		j.online = remote_host_state(j.host) == .Online
+		if cn := remote_host_conn(j.host); cn != nil {
+			j.online = remote_conn_state(cn) == .Online
+			sync.mutex_lock(&cn.mu)
+			j.host_os = strings.clone(cn.host_os, runtime.heap_allocator())
+			sync.mutex_unlock(&cn.mu)
+		}
 		diri_os_dispatch_async_bg(find_work, find_done, j)
 	case rect_contains(u.save_r, x, y):
 		_ = remote_setup_save()

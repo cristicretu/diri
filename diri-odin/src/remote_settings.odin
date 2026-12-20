@@ -119,13 +119,14 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 	y := g_rset.add_r.y + g_rset.add_r.h + 14
 	g_rset.count = 0
 	now := diri_now_unix()
+	priv := privacy_mode_active()
 	label_w: f32 = 0
 	for k in ([]Remote_Str{.F_System, .F_Cpu, .F_Memory, .F_Disk, .F_Sessions, .F_Agents, .F_Accounts}) do label_w = max(label_w, measure_text(rtr(loc, k), 12.0, .Regular))
 	for h, i in g_remote.hosts {
 		if i >= REMOTE_SET_MAX do break
 		cn := g_remote.conns[i]
-		st := remote_host_state(h.name)
-		stats := remote_conn_stats(cn)
+		st := cn != nil ? remote_conn_state(cn) : .Offline
+		stats := st == .Online ? remote_conn_stats(cn) : Remote_Stats{}
 		facts := remote_settings_facts(app, cn, st, stats, h.name)
 		row_h := 10 + HEAD_H + LINE_H + f32(len(facts)) * LINE_H + ACC_H + 6 + 8
 		help := remote_wake_missed_help(loc, i, st)
@@ -155,7 +156,7 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 		draw_ui_icon(dl, .Server, rr.x + 18, head.y + head.h * 0.5 + 1.0, 14.0, st == .Online ? th.text_secondary : th.text_muted)
 		tx := rr.x + 38
 		tw := rr.w - 38 - 140
-		host_lbl := privacy_mode_active() ? fmt.tprintf("Host %d", i + 1) : h.name
+		host_lbl := priv ? fmt.tprintf("Host %d", i + 1) : h.name
 		draw_text_ellipsized(dl, host_lbl, tx, Rect{tx, head.y, tw, head.h}, tw, 13.0, th.text, .Medium)
 
 		// Status in words: latency when connected, last seen when not.
@@ -185,7 +186,7 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 		acc_lbl_r := Rect{tx, fy, label_w, ACC_H}
 		draw_text_ellipsized(dl, rtr(loc, .F_Accounts), tx, acc_lbl_r, label_w, 12.0, th.text_muted, .Regular)
 		acc_val := remote_host_accounts_summary(loc, &g_accounts_view.store, h.name)
-		if privacy_mode_active() do acc_val = privacy_redact_text(acc_val, context.temp_allocator)
+		if priv do acc_val = privacy_redact_text(acc_val, context.temp_allocator)
 		acc_max_w := max(60.0, rr.x + rr.w - 12 - vx)
 		acc_tw := min(measure_text(acc_val, 12.0, .Regular), acc_max_w - 26)
 		acc_btn := Rect{vx - 6, fy, acc_tw + 26, ACC_H}
@@ -397,8 +398,10 @@ remote_settings_refresh :: proc(app: ^App_State) {
 	for cn in g_remote.conns {
 		remote_conn_hold(cn, REMOTE_HOLD_MS) // the page is open: keep hosts connected while it is
 		if cn == nil || remote_conn_state(cn) != .Online do continue
-		s := remote_conn_stats(cn)
-		if !s.have || !s.h.agents_ready do every = 2.0
+		sync.mutex_lock(&cn.mu)
+		ready := cn.stats.have && cn.stats.h.agents_ready
+		sync.mutex_unlock(&cn.mu)
+		if !ready do every = 2.0
 	}
 	since := time.duration_seconds(time.tick_diff(g_rset.asked_at, now))
 	if reopened || g_rset.asked_at == {} || since >= every {
