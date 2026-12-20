@@ -200,6 +200,7 @@ Mcpx_As :: struct {
 	issuer, authorize, token, register: string,
 	scopes:      string, // what the resource said it needs, space separated
 	resource:    string, // RFC 9728 resource identifier from PRM (fallback: server URL)
+	offline:     bool,   // it offers offline_access
 	auth_method: string, // DCR token_endpoint_auth_method ("none" or "client_secret_post")
 }
 
@@ -293,6 +294,9 @@ mcpx_discover :: proc(server_url: string, auth_headers: []string = nil) -> (as: 
 		as.token = strings.clone(json_obj_str(m, "token_endpoint"), context.temp_allocator)
 		as.register = strings.clone(json_obj_str(m, "registration_endpoint"), context.temp_allocator)
 		as.auth_method = pick_dcr_auth_method(m)
+		if sa, is_a := m["scopes_supported"].(json.Array); is_a {
+			for x in sa do if xs, is_s := x.(json.String); is_s && xs == "offline_access" do as.offline = true
+		}
 		if len(as.authorize) > 0 && len(as.token) > 0 do return as, true
 	}
 	// The 2025-03-26 fallback: endpoints at the server's origin.
@@ -302,14 +306,57 @@ mcpx_discover :: proc(server_url: string, auth_headers: []string = nil) -> (as: 
 	return as, true
 }
 
+// `scope` and offline_access, when the provider offers it: some (Ory Hydra) give a refresh token only
+// for that, and without one the sign-in ends with its first token. Nothing to add to = the provider's
+// own default, which naming one scope would replace.
+mcpx_scope_lasting :: proc(scope: string, offered: bool) -> string {
+	if !offered || len(strings.trim_space(scope)) == 0 do return scope
+	for s in strings.fields(scope, context.temp_allocator) do if s == "offline_access" || s == "offline" do return scope
+	return strings.concatenate({scope, " offline_access"}, context.temp_allocator)
+}
+
+// A client registered for named scopes may ask for those only, so it is kept apart from others.
+mcpx_client_key :: proc(issuer, redirect, scope: string) -> string {
+	if len(scope) == 0 do return strings.concatenate({issuer, " ", redirect}, context.temp_allocator)
+	return strings.concatenate({issuer, " ", redirect, " ", scope}, context.temp_allocator)
+}
+
+// The client Diri registered with this provider before, or a new one. Temp strings.
+@(private = "file")
+client_for :: proc(s: ^Mcpx_Service, as: Mcpx_As, redirect, scope: string, fixed_port: bool) -> (id, secret, redir: string, ok: bool) {
+	// Some providers reject 127.0.0.1 and accept localhost.
+	tries := [2]string{redirect, mcpx_redirect_uri_localhost()}
+	n := fixed_port ? 1 : 2
+	for r in tries[:n] {
+		key := mcpx_client_key(as.issuer, r, scope)
+		sync.mutex_guard(&s.mu)
+		for c in s.secrets.clients do if c.key == key {
+			return strings.clone(c.client_id, context.temp_allocator), strings.clone(c.client_secret, context.temp_allocator), r, true
+		}
+	}
+	if len(as.register) == 0 do return
+	for r in tries[:n] {
+		cid, csec := mcpx_register(as.register, r, as.auth_method, scope) or_continue
+		sync.mutex_guard(&s.mu)
+		append(&s.secrets.clients, Mcpx_Client{key = strings.clone(mcpx_client_key(as.issuer, r, scope)), client_id = strings.clone(cid), client_secret = strings.clone(csec)})
+		_ = mcpx_secrets_save(s.dir, &s.secrets)
+		return cid, csec, r, true
+	}
+	return
+}
+
 // Step 3: registers Diri as a client. Temp strings.
-mcpx_register :: proc(endpoint, redirect: string, auth_method := "none") -> (client_id, client_secret: string, ok: bool) {
+mcpx_register :: proc(endpoint, redirect: string, auth_method := "none", scope := "") -> (client_id, client_secret: string, ok: bool) {
 	method := len(auth_method) > 0 ? auth_method : "none"
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"client_name":"Diri","redirect_uris":[`)
 	json_write_str(&sb, redirect)
 	strings.write_string(&sb, `],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":`)
 	json_write_str(&sb, method)
+	if len(scope) > 0 {
+		strings.write_string(&sb, `,"scope":`)
+		json_write_str(&sb, scope)
+	}
 	strings.write_byte(&sb, '}')
 	r := mcpx_http("POST", endpoint, {"Content-Type: application/json", "Accept: application/json"}, strings.to_string(sb), 20)
 	defer mcpx_http_resp_destroy(&r)
@@ -560,43 +607,22 @@ mcpx_oauth_begin_ex :: proc(id: string, listen_now: bool) -> (url: string, cb_po
 	}
 
 	as, _ := mcpx_discover(srv.url)
-	if len(client_id) == 0 {
-		find_cached :: proc(s: ^Mcpx_Service, issuer, redir: string) -> (cid, csec: string) {
-			key := strings.concatenate({issuer, " ", redir}, context.temp_allocator)
-			sync.mutex_lock(&s.mu)
-			defer sync.mutex_unlock(&s.mu)
-			for c in s.secrets.clients do if c.key == key {
-				return strings.clone(c.client_id, context.temp_allocator), strings.clone(c.client_secret, context.temp_allocator)
-			}
-			return "", ""
-		}
-		client_id, client_secret = find_cached(s, as.issuer, redirect)
-		if len(client_id) == 0 && cb_port == 0 {
-			alt := mcpx_redirect_uri_localhost()
-			if cid2, csec2 := find_cached(s, as.issuer, alt); len(cid2) > 0 {
-				client_id, client_secret, redirect = cid2, csec2, alt
-			}
-		}
-		if len(client_id) == 0 {
-			if len(as.register) == 0 do return "", cb_port, fmt.tprintf("%s needs a client ID to sign in.", srv.name)
-			cid, csec, rok := mcpx_register(as.register, redirect, as.auth_method)
-			if !rok && cb_port == 0 {
-				// Some providers reject 127.0.0.1 and accept localhost.
-				alt := mcpx_redirect_uri_localhost()
-				if cid2, csec2, rok2 := mcpx_register(as.register, alt, as.auth_method); rok2 {
-					cid, csec, rok, redirect = cid2, csec2, true, alt
-				}
-			}
-			if !rok do return "", cb_port, fmt.tprintf("%s didn't let Diri register for sign-in. It may need a client ID.", srv.name)
-			client_id, client_secret = cid, csec
-			key := strings.concatenate({as.issuer, " ", redirect}, context.temp_allocator)
-			sync.mutex_lock(&s.mu)
-			append(&s.secrets.clients, Mcpx_Client{key = strings.clone(key), client_id = strings.clone(cid), client_secret = strings.clone(csec)})
-			_ = mcpx_secrets_save(s.dir, &s.secrets)
-			sync.mutex_unlock(&s.mu)
-		}
-	}
 	scope := len(srv.scopes) > 0 ? srv.scopes : as.scopes
+	if len(client_id) == 0 { // one given to Diri asks for what it always did: it may not be allowed more
+		lasting := mcpx_scope_lasting(scope, as.offline)
+		cid, csec, redir: string
+		got := false
+		if lasting != scope {
+			cid, csec, redir, got = client_for(s, as, redirect, lasting, cb_port > 0)
+			if got do scope = lasting
+		}
+		if !got do cid, csec, redir, got = client_for(s, as, redirect, "", cb_port > 0)
+		if !got {
+			if len(as.register) == 0 do return "", cb_port, fmt.tprintf("%s needs a client ID to sign in.", srv.name)
+			return "", cb_port, fmt.tprintf("%s didn't let Diri register for sign-in. It may need a client ID.", srv.name)
+		}
+		client_id, client_secret, redirect = cid, csec, redir
+	}
 	verifier := random_token(32)
 	state := random_token(16)
 	resource := len(as.resource) > 0 ? as.resource : srv.url
