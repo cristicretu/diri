@@ -81,13 +81,19 @@ int64_t diri_awake_ms(void) { ULONGLONG t = 0; QueryUnbiasedInterruptTime(&t); r
 
 // daemon_posix.c
 int32_t diri_net_route(void) {
-    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(443)};
-    a.sin_addr.s_addr = htonl(0x01010101);
-    SOCKET s = socket(AF_INET, SOCK_DGRAM, 0);
-    if (s == INVALID_SOCKET) return 1;
-    int32_t ok = connect(s, (struct sockaddr *)&a, sizeof a) == 0;
-    closesocket(s);
-    return ok;
+    struct sockaddr_in a4 = {.sin_family = AF_INET, .sin_port = htons(443)};
+    struct sockaddr_in6 a6 = {.sin6_family = AF_INET6, .sin6_port = htons(443)};
+    a4.sin_addr.s_addr = htonl(0x01010101);
+    static const uint8_t to6[16] = {0x26, 0x06, 0x47, 0x00, 0x47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x11, 0x11};
+    memcpy(&a6.sin6_addr, to6, 16);
+    for (int i = 0; i < 2; i++) {
+        SOCKET s = socket(i ? AF_INET6 : AF_INET, SOCK_DGRAM, 0);
+        if (s == INVALID_SOCKET) continue;
+        int ok = connect(s, i ? (struct sockaddr *)&a6 : (struct sockaddr *)&a4, i ? (int)sizeof a6 : (int)sizeof a4) == 0;
+        closesocket(s);
+        if (ok) return 1;
+    }
+    return 0;
 }
 
 // Windows daemons rely on the pipe probe alone.

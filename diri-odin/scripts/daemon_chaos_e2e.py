@@ -415,6 +415,7 @@ if os.path.exists(os.path.join(D, "offline")):
     say = open(os.path.join(D, "offline")).read()
     out({"type": "assistant", "message": {"model": "<synthetic>", "role": "assistant", "content": [{"type": "text", "text": say}]}, "session_id": "sess-off"})
     out({"type": "result", "subtype": "success", "is_error": True, "result": say, "session_id": "sess-off"})
+    if os.path.exists(os.path.join(D, "lingers")): time.sleep(6)  # its reply is over, its process isn't
     sys.exit(1)
 out({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "answer to " + word}}})
 out({"type": "result", "subtype": "success", "is_error": False, "result": "", "session_id": "sess-off"})
@@ -426,6 +427,64 @@ def asked(env):
         return open(os.path.join(env.fake, "asked")).read().splitlines()
     except OSError:
         return []
+
+
+def sc_outage_agent_lingers(env, b):
+    open(os.path.join(env.fake, "lingers"), "w").close()
+    return sc_outage_keeps_the_queue(env, b)
+
+
+def sc_outage_daemon_killed(env, b):
+    """The daemon dies during the wait: the next one goes on with it."""
+    seed(env, 2)
+    open(os.path.join(env.home, ".local", "bin", "claude"), "w").write(OFFLINE_CLAUDE)
+    off = os.path.join(env.fake, "offline")
+    open(off, "w").write("API Error: Unable to connect to API (ENOTFOUND)")
+    env.env["DIRI_TEST_NETWORK_RETRY_S"] = "3"
+    p = spawn(env, b)
+    c, _ = connect_state(env, 10)
+    h.send_prompt(c, "", "first", cwd=env.work)
+    tid = h.thread_id_for(c, "first")
+    c.send({"op": "send", "thread_id": tid, "prompt": "second", "model_id": "", "cwd": env.work, "group_idx": 0, "queue": True})
+    c.wait(lambda: "Diri continues" in (c.thread(tid) or {}).get("last_error", ""), 10, "it says it goes on by itself")
+    c.close()
+    os.kill(p.pid, signal.SIGKILL)
+    p.wait()
+    os.remove(off)
+    spawn(env, b)
+    c, _ = connect_state(env, 10)
+    def answered():
+        c.send({"op": "get_state"})
+        c.pump(0.2)
+        return any("answer to second" in t for t in texts(c, tid))
+    c.wait(answered, 20, "the waiting message answered")
+    assert asked(env).count("second") == 1, "sent twice: %s" % asked(env)
+    c.close()
+
+
+def sc_outage_close_reopen(env, b):
+    """Closed while it waits for the connection: it doesn't go on, not even after a restart, and not
+    when it is opened again either."""
+    seed(env, 2)
+    open(os.path.join(env.home, ".local", "bin", "claude"), "w").write(OFFLINE_CLAUDE)
+    open(os.path.join(env.fake, "offline"), "w").write("API Error: Unable to connect to API (ENOTFOUND)")
+    env.env["DIRI_TEST_NETWORK_RETRY_S"] = "2"
+    spawn(env, b)
+    c, _ = connect_state(env, 10)
+    h.send_prompt(c, "", "first", cwd=env.work)
+    tid = h.thread_id_for(c, "first")
+    c.wait(lambda: "Diri continues" in (c.thread(tid) or {}).get("last_error", ""), 10, "it says it goes on by itself")
+    c.send({"op": "delete_thread", "thread_id": tid})
+    c.wait(lambda: c.thread(tid) is None, 5, "closed")
+    n = len(asked(env))
+    c.send({"op": "journal_reopen", "thread_id": tid})
+    c.wait(lambda: c.thread(tid) is not None, 5, "open again")
+    end = time.time() + 4
+    while time.time() < end:
+        c.pump(0.2)
+    assert len(asked(env)) == n, "it went on though it was closed"
+    assert "Diri continues" not in c.thread(tid).get("last_error", ""), "it still says it goes on"
+    c.close()
 
 
 def sc_outage_keeps_the_queue(env, b):
@@ -442,10 +501,10 @@ def sc_outage_keeps_the_queue(env, b):
     tid = h.thread_id_for(c, "first")
     for w in ("second", "third", "fourth"):
         c.send({"op": "send", "thread_id": tid, "prompt": w, "model_id": "", "cwd": env.work, "group_idx": 0, "queue": True})
-    end = time.time() + 5
+    end = time.time() + (11 if os.path.exists(os.path.join(env.fake, "lingers")) else 5)
     while time.time() < end:
         c.pump(0.2)
-        if len(asked(env)) >= 4:
+        if "fourth" in asked(env):
             break
     burned = [w for w in asked(env) if w in ("second", "third", "fourth")]
     assert not burned, "sent into the outage, never answered: %s" % ", ".join(burned)
@@ -484,6 +543,9 @@ SCENARIOS = [
     ("sigterm_logout", sc_sigterm_logout),
     ("sigstop_hung", sc_sigstop_hung),
     ("outage_keeps_the_queue", sc_outage_keeps_the_queue),
+    ("outage_agent_lingers", sc_outage_agent_lingers),
+    ("outage_close_reopen", sc_outage_close_reopen),
+    ("outage_daemon_killed", sc_outage_daemon_killed),
 ]
 
 

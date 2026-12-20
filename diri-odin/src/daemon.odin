@@ -26,6 +26,7 @@ Daemon_Tool_Step_Ref :: struct {
 
 Daemon_Job :: struct {
 	thread_id:       string,
+	failed:          bool, // the last turn its agent ended, ended in an error
 	thread_at:       int, // where that thread was last (store_find_thread_near)
 	msg_idx:         int,
 	provider:        Agent_Provider,
@@ -505,7 +506,10 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 		}
 	}
 	if ti := store_find_thread(&d.state, thread_id); ti >= 0 {
-		auto_resume_let_go(&d.state.threads[ti])
+		if auto_resume_let_go(&d.state.threads[ti]) {
+			daemon_save_state(d)
+			daemon_broadcast_state(d)
+		}
 		limit_daemon_let_go(d, ti) // usage_limit.odin
 	}
 	turn_resume_on_stop(d, thread_id) // turn_resume.odin: explicit user Stop never auto-resumes
@@ -2213,6 +2217,7 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 		daemon_broadcast_delta(d, th.id, job.msg_idx, ev.fallback_full_text)
 	}
 
+	if ev.is_done || len(ev.error_text) > 0 do job.failed = len(ev.error_text) > 0
 	if len(ev.error_text) > 0 {
 		delete(th.last_error)
 		th.last_error = strings.clone(ev.error_text)
@@ -2500,10 +2505,9 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		}
 		// Auto-drain next queued message ONLY after a natural turn completion
 		// (never immediately after user clicked Stop — queued items stay safely in the tray!).
-		// After a failure too they stay: each would most likely fail the same way, one after another,
-		// and none be answered. They go on after the next turn that works.
-		failed := job.exit_code != 0 || len(th.last_error) > 0
-		if !job.stopped_by_user && !failed && len(th.queued) > 0 && th.limit.resume_at == 0 && th.auto.at == 0 {
+		// With the connection gone they stay too: each would fail the same way, one after another, and
+		// none be answered (auto_resume.odin).
+		if !job.stopped_by_user && !auto_resume_holds_queue(th, job) && len(th.queued) > 0 && th.limit.resume_at == 0 && th.auto.at == 0 {
 			drain_tid = strings.clone(th.id, context.temp_allocator)
 		}
 	}

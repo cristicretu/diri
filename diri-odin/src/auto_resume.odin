@@ -36,7 +36,7 @@ NETWORK_LOOK   :: i64(10) // seconds between looks while there is no way out
 @(private = "file")
 network_wait :: proc(n: int) -> i64 {
 	waits := NETWORK_WAITS
-	when ODIN_OS != .Windows { // scripts/daemon_chaos_e2e.py
+	when ODIN_OS != .Windows && !ODIN_TEST { // scripts/daemon_chaos_e2e.py
 		if v, ok := strconv.parse_i64(os.get_env("DIRI_TEST_NETWORK_RETRY_S", context.temp_allocator)); ok do return v
 	}
 	return waits[min(n, len(waits) - 1)]
@@ -68,10 +68,23 @@ auto_resume_died :: proc(code: i32) -> bool {
 	return false
 }
 
+@(private = "file")
+auto_resume_lost :: proc(th: ^Store_Thread, job: ^Daemon_Job) -> bool {
+	return (job.failed || job.exit_code != 0) && !auto_resume_died(job.exit_code) && auto_resume_lost_connection(th.last_error)
+}
+
+// Whether what waits behind this turn keeps waiting: the chat goes on by itself, or the person sends
+// it. What another agent asked of a chat that won't go on is sent, so its failure is heard of.
+auto_resume_holds_queue :: proc(th: ^Store_Thread, job: ^Daemon_Job) -> bool {
+	if th.auto.at > 0 do return true
+	return auto_resume_lost(th, job) && len(th.queued) > 0 && len(th.queued[0].by) == 0 && len(th.parent_id) == 0
+}
+
 // When a turn ends, after usage_limit.odin had its say and before state is saved and broadcast.
 auto_resume_on_finish :: proc(th: ^Store_Thread, job: ^Daemon_Job, now: i64) {
 	if job.stopped_by_user || job.limit.hit do return
-	network := !auto_resume_died(job.exit_code) && auto_resume_lost_connection(th.last_error)
+	if th.closed_bg do return
+	network := auto_resume_lost(th, job)
 	if !network && !auto_resume_died(job.exit_code) do return
 	if len(th.parent_id) > 0 || len(th.turn_by) > 0 || len(th.host) > 0 do return // whoever asked was told already
 	if job.provider != .Claude && job.provider != .Codex do return
@@ -105,7 +118,11 @@ auto_resume_tick :: proc(d: ^Daemon) {
 		if ti < 0 do continue
 		th := &d.state.threads[ti]
 		th.auto.at = 0
-		if th.running || th.archived || th.closed_bg do continue
+		if th.running || th.archived || th.closed_bg {
+			th.auto.at = now
+			if auto_resume_let_go(th) do daemon_save_state(d)
+			continue
+		}
 		n, network := th.auto.n, th.auto.network
 		_ = daemon_submit(d, ti, model_spec_by_id(th.model_id), network ? NETWORK_PROMPT : AUTO_RESUME_PROMPT, "", nil)
 		if ti = store_find_thread(&d.state, id); ti >= 0 do d.state.threads[ti].auto.n = n + 1
@@ -117,9 +134,18 @@ auto_resume_boot :: proc(d: ^Daemon) {
 	for &th in d.state.threads do if th.auto.at > 0 do g_auto_resume_due = 1
 }
 
-// The person stopped the chat or took its error away: it waits for them.
-auto_resume_let_go :: proc(th: ^Store_Thread) {
+// The person stopped the chat, closed it or took its error away: it waits for them. True if it was
+// going to continue.
+auto_resume_let_go :: proc(th: ^Store_Thread) -> bool {
+	was := th.auto
 	th.auto = {}
+	if was.at == 0 do return false
+	if was.network && strings.has_suffix(th.last_error, "\n" + NETWORK_NOTE) {
+		said := strings.clone(th.last_error[:len(th.last_error) - len(NETWORK_NOTE) - 1])
+		delete(th.last_error)
+		th.last_error = said
+	}
+	return true
 }
 
 // Any new turn ends the wait; one that someone sent starts the count again.
@@ -140,6 +166,8 @@ test_auto_resume_only_after_a_death_nobody_asked_for :: proc(t: ^testing.T) {
 	}
 	OFF :: "API Error: Unable to connect to API (ENOTFOUND)"
 	testing.expect(t, planned({exit_code = 1}, error = OFF, wait = 10), "the network went")
+	testing.expect(t, planned({failed = true}, error = OFF, wait = 10), "its process stays")
+	testing.expect(t, !planned({}, error = OFF, wait = 10), "answered since")
 	testing.expect(t, planned({exit_code = 1}, n = 3, error = OFF, wait = 900), "and stays away")
 	testing.expect(t, !planned({exit_code = 1}, n = len(NETWORK_WAITS), error = OFF, wait = 3600), "not forever")
 	testing.expect(t, !planned({exit_code = 1, stopped_by_user = true}, error = OFF, wait = 10), "Stop")
@@ -158,4 +186,31 @@ test_auto_resume_only_after_a_death_nobody_asked_for :: proc(t: ^testing.T) {
 	testing.expect(t, !planned({exit_code = 137}, AUTO_RESUME_MAX), "not forever")
 	testing.expect(t, !planned({exit_code = 137}, 0, "t-parent"), "a child's parent hears about it")
 	testing.expect(t, !planned({exit_code = 137}, 0, "", ""), "no conversation to continue")
+}
+
+@(test)
+test_a_lost_connection_holds_the_queue :: proc(t: ^testing.T) {
+	OFF :: "API Error: Unable to connect to API (ENOTFOUND)"
+	holds :: proc(job: Daemon_Job, error: string, by := "", parent := "") -> bool {
+		j := job
+		th := Store_Thread{last_error = error, parent_id = parent}
+		q := [1]Queued_Message{{by = by}}
+		th.queued = {}
+		append(&th.queued, q[0])
+		defer delete(th.queued)
+		return auto_resume_holds_queue(&th, &j)
+	}
+	testing.expect(t, holds({exit_code = 1}, OFF))
+	testing.expect(t, holds({failed = true}, OFF))
+	testing.expect(t, !holds({exit_code = 1}, "Agent exited with code 1"), "another failure: the next may work")
+	testing.expect(t, !holds({}, "Claude couldn't switch models and answered with the one before."))
+	testing.expect(t, !holds({exit_code = 1}, OFF, parent = "t-p"), "its parent hears of each")
+	testing.expect(t, !holds({exit_code = 1}, OFF, by = "t-other"))
+	testing.expect(t, !holds({}, OFF), "answered since")
+
+	th := Store_Thread{auto = {at = 5, network = true}, last_error = strings.clone(OFF + "\n" + NETWORK_NOTE)}
+	defer delete(th.last_error)
+	testing.expect(t, auto_resume_let_go(&th) && th.auto.at == 0)
+	testing.expect_value(t, th.last_error, OFF)
+	testing.expect(t, !auto_resume_let_go(&th))
 }
