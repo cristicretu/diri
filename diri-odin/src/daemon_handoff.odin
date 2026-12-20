@@ -308,6 +308,10 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	if build == d.build_id && !force do return "", true
 	if save_kept_any() && !save_kept_retry(now = true) && save_kept_holds() do return "some changes aren't saved yet (is the disk full?)", false
 	if dlife_rehome(d, exe, build) do return "", false // daemon_life.odin: nothing runs, so restart in a launchd job of its own
+	// Windows has no exec: the daemon can't become the new build with agents and terminals still
+	// attached, and trying parks the terminals only to undo it. It restarts on the new build once
+	// nothing runs (dlife_rehome, above) and keeps serving until then.
+	when ODIN_OS == .Windows do return "agents or terminals are running; the new build takes over once they finish", false
 	_ = ver // an older target drains what it can't read; see the header comment
 
 	// Parse every complete line now so the new daemon starts from a line boundary.
