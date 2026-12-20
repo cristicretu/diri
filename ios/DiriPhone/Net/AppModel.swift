@@ -49,6 +49,9 @@ final class AppModel {
         return CommandLine.arguments[index + 1]
     }()
     var banner: String?
+    /// Incremented whenever an external open (notification tap, `diri://session/<id>`) targets
+    /// a session, so the shell closes the sidebar even if that session is already selected.
+    var sessionOpenNonce = 0
     /// Notifications from the Macs; set once at launch by the app delegate.
     @ObservationIgnored var push: PushCenter?
     /// Told about the gateway list changing, and about a gateway just before it is forgotten.
@@ -600,6 +603,20 @@ final class AppModel {
             found.append((gateway.id, client))
         }
         return found
+    }
+
+    /// Selects a session and requests bringing it to the front of the phone's sidebar.
+    func openSession(_ id: String) {
+        selectedSessionID = id
+        sessionOpenNonce += 1
+    }
+
+    /// True when at least one paired Mac answered `/api/health` and did not advertise `feature`.
+    func hasAnsweredGatewayWithout(_ feature: String) -> Bool {
+        gateways.contains { gateway in
+            guard let known = features[gateway.id] else { return false }
+            return !known.contains(feature)
+        }
     }
 
     /// The ids of every paired Mac, in the order they are listed.

@@ -90,6 +90,9 @@ phone_daemon_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.Object
 			push_forget_all()
 			if phone_running() do phone_auth_changed()
 		}
+	case "phone_push_prune": // phone_push.odin: APNs said this token is dead (410)
+		push_prune_target(json_obj_str(obj, "id", ""), json_obj_str(obj, "token", ""))
+		return
 	}
 	g_phone_told = sync.atomic_load(&g_phone.state)
 	sb := strings.builder_make(context.temp_allocator)

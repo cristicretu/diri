@@ -494,6 +494,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
                 self?.setNotifications(!on, push)
             }
             notify.state = on ? .on : .off
+            notify.subtitle = push.statusMessage
             notify.accessibilityIdentifier = "settings-notify"
             parts.append(notify)
         }
@@ -503,6 +504,13 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
     }
 
     private func setNotifications(_ on: Bool, _ push: PushCenter) {
+        push.onFailure = { [weak self] message in
+            guard let self, presentedViewController == nil else { return }
+            Haptics.play(.refused)
+            let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .cancel))
+            present(alert, animated: true)
+        }
         Task { [weak self] in
             guard await push.setOn(on) != on, let self else { return }
             Haptics.play(.refused)

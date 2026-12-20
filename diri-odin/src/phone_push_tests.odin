@@ -11,6 +11,18 @@ import "core:testing"
 g_push_test_mu: sync.Mutex // g_push and its folder are global
 
 @(private = "file")
+TOK_A :: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+@(private = "file")
+TOK_B :: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+@(private = "file")
+TOK_C :: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+@(private = "file")
+push_tok_n :: proc(n: int) -> string {
+	return fmt.tprintf("%064x", n + 1)
+}
+
+@(private = "file")
 push_scratch :: proc(name: string) -> string {
 	dir := fmt.aprintf("%s/diri-push-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), name, os.get_pid())
 	os.remove_all(dir)
@@ -41,7 +53,7 @@ push_call :: proc(method, target: string, body := "") -> Phone_Response {
 }
 
 @(private = "file")
-saved_ids :: proc(dir: string) -> []string {
+saved_targets :: proc(dir: string) -> []Push_Target {
 	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/phone-push.json", dir), context.temp_allocator)
 	if err != nil do return nil
 	list: [dynamic]Push_Target
@@ -50,8 +62,16 @@ saved_ids :: proc(dir: string) -> []string {
 		delete(list)
 	}
 	push_targets_decode(&list, string(data))
-	out := make([]string, len(list), context.temp_allocator)
-	for t, i in list do out[i] = strings.clone(t.push_id, context.temp_allocator)
+	out := make([]Push_Target, len(list), context.temp_allocator)
+	for t, i in list {
+		out[i] = Push_Target{
+			id       = strings.clone(t.id, context.temp_allocator),
+			token    = strings.clone(t.token, context.temp_allocator),
+			sandbox  = t.sandbox,
+			name     = strings.clone(t.name, context.temp_allocator),
+			added_at = t.added_at,
+		}
+	}
 	return out
 }
 
@@ -61,23 +81,40 @@ test_push_router_registers_and_removes_a_phone :: proc(t: ^testing.T) {
 	dir := push_scratch("router")
 	defer push_scratch_end(dir)
 
-	res := push_call("POST", "/api/push", `{"push_id":"phone_one_1","secret":"0123456789abcdef0123","name":"Tudor's iPhone"}`)
+	upper := strings.to_upper(TOK_A, context.temp_allocator)
+	body := fmt.tprintf(`{{"id":"phone_one_1","token":"%s","sandbox":true,"name":"Tudor's iPhone"}}`, upper)
+	res := push_call("POST", "/api/push", body)
 	testing.expect_value(t, res.status, 200)
 	testing.expect(t, push_has_targets())
-	ids := saved_ids(dir)
-	testing.expect_value(t, len(ids), 1)
-	if len(ids) == 1 do testing.expect_value(t, ids[0], "phone_one_1")
+	saved := saved_targets(dir)
+	testing.expect_value(t, len(saved), 1)
+	if len(saved) == 1 {
+		testing.expect_value(t, saved[0].id, "phone_one_1")
+		testing.expect_value(t, saved[0].token, TOK_A) // normalized lowercase
+		testing.expect_value(t, saved[0].sandbox, true)
+	}
 
+	// Owner-only 0600 permissions on phone-push.json on Unix.
+	when ODIN_OS != .Windows {
+		st, serr := os.stat(fmt.tprintf("%s/phone-push.json", dir), context.temp_allocator)
+		testing.expect(t, serr == nil && st.mode == {.Read_User, .Write_User})
+	}
 
-	for bad in ([]string{`{"push_id":"x","secret":"0123456789abcdef0123"}`, `{"push_id":"phone_one_1","secret":"short"}`, `not json`, `{"push_id":"bad id!!","secret":"0123456789abcdef0123"}`}) {
+	for bad in ([]string{
+		fmt.tprintf(`{{"id":"x","token":"%s"}}`, TOK_A),
+		`{"id":"phone_one_1","token":"short"}`,
+		fmt.tprintf(`{{"id":"phone_one_1","token":"%s","sandbox":"yes"}}`, TOK_A),
+		`not json`,
+		fmt.tprintf(`{{"id":"bad id!!","token":"%s"}}`, TOK_A),
+	}) {
 		testing.expect_value(t, push_call("POST", "/api/push", bad).status, 400)
 	}
 	testing.expect_value(t, push_call("GET", "/api/push").status, 404)
 
-	testing.expect_value(t, push_call("DELETE", "/api/push", `{"push_id":"phone_one_1"}`).status, 200)
+	testing.expect_value(t, push_call("DELETE", "/api/push", `{"id":"phone_one_1"}`).status, 200)
 	testing.expect(t, !push_has_targets())
-	testing.expect_value(t, len(saved_ids(dir)), 0)
-	testing.expect_value(t, push_call("DELETE", "/api/push", `{"push_id":"phone_one_1"}`).status, 200) // already gone is fine
+	testing.expect_value(t, len(saved_targets(dir)), 0)
+	testing.expect_value(t, push_call("DELETE", "/api/push", `{"id":"phone_one_1"}`).status, 200) // already gone is fine
 	testing.expect_value(t, push_call("DELETE", "/api/push", `{}`).status, 400)
 
 	// Health tells new phones the Mac can notify them.
@@ -85,7 +122,7 @@ test_push_router_registers_and_removes_a_phone :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_push_targets_replace_cap_and_reload :: proc(t: ^testing.T) {
+test_push_targets_replace_dedup_cap_and_reload :: proc(t: ^testing.T) {
 	sync.mutex_guard(&g_push_test_mu)
 	dir := push_scratch("targets")
 	defer push_scratch_end(dir)
@@ -95,34 +132,76 @@ test_push_targets_replace_cap_and_reload :: proc(t: ^testing.T) {
 		push_targets_clear(&list)
 		delete(list)
 	}
-	push_targets_add(&list, "phone_aaaa", "secret-one-0123456", "A", 1)
-	push_targets_add(&list, "phone_aaaa", "secret-two-0123456", "A again", 2)
+	push_targets_add(&list, "phone_aaaa", TOK_A, false, "A", 1)
+	push_targets_add(&list, "phone_aaaa", TOK_B, true, "A again", 2)
 	testing.expect_value(t, len(list), 1)
-	testing.expect_value(t, list[0].secret, "secret-two-0123456")
-	for i in 0 ..< PUSH_TARGETS_MAX + 2 do push_targets_add(&list, fmt.tprintf("phone_%04d", i), "secret-many-012345", "", i64(10 + i))
-	testing.expect_value(t, len(list), PUSH_TARGETS_MAX)
-	for tg in list do testing.expect(t, tg.push_id != "phone_aaaa" && tg.push_id != "phone_0000" && tg.push_id != "phone_0001") // oldest went first
+	testing.expect_value(t, list[0].token, TOK_B)
+	testing.expect_value(t, list[0].sandbox, true)
 
-	// A name never grows the file without bound, and a bad entry is skipped on load.
-	push_targets_add(&list, "phone_long", "secret-long-012345", strings.repeat("é", 200, context.temp_allocator), 99)
-	for tg in list do if tg.push_id == "phone_long" do testing.expect(t, len(tg.name) <= 80)
+	// Re-enabling push on the same iPhone creates a new id with the same APNs token: replaces old entry.
+	push_targets_add(&list, "phone_bbbb", TOK_B, false, "A re-enabled", 3)
+	testing.expect_value(t, len(list), 1)
+	testing.expect_value(t, list[0].id, "phone_bbbb")
+
+	for i in 0 ..< PUSH_TARGETS_MAX + 2 do push_targets_add(&list, fmt.tprintf("phone_%04d", i), push_tok_n(i), false, "", i64(10 + i))
+	testing.expect_value(t, len(list), PUSH_TARGETS_MAX)
+	for tg in list do testing.expect(t, tg.id != "phone_bbbb" && tg.id != "phone_0000" && tg.id != "phone_0001") // oldest went first
+
+	// A name never grows the file without bound, and a bad/legacy entry is skipped on load.
+	push_targets_add(&list, "phone_long", TOK_C, false, strings.repeat("é", 200, context.temp_allocator), 99)
+	for tg in list do if tg.id == "phone_long" do testing.expect(t, len(tg.name) <= 80)
 	back: [dynamic]Push_Target
 	defer {
 		push_targets_clear(&back)
 		delete(back)
 	}
-	push_targets_decode(&back, `{"v":1,"targets":[{"push_id":"phone_good1","secret":"0123456789abcdef0","added_at":5},{"push_id":"no","secret":"x"},7]}`)
+	push_targets_decode(&back, fmt.tprintf(`{{"v":2,"targets":[{{"id":"phone_good1","token":"%s","sandbox":false,"added_at":5}},{{"push_id":"legacy_row","secret":"old"}},{{"id":"no","token":"x"}},7]}}`, TOK_A))
 	testing.expect_value(t, len(back), 1)
 
 	// Registering through the gateway survives a restart (the next read comes from disk).
-	testing.expect_value(t, push_call("POST", "/api/push", `{"push_id":"phone_disk1","secret":"0123456789abcdef0123"}`).status, 200)
+	testing.expect_value(t, push_call("POST", "/api/push", fmt.tprintf(`{{"id":"phone_disk1","token":"%s"}}`, TOK_A)).status, 200)
 	push_reset()
 	testing.expect(t, push_has_targets())
 }
 
 @(test)
+test_push_410_prune_persists_without_resurrection_or_clobbering_fresh_token :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_push_test_mu)
+	dir := push_scratch("prune")
+	defer push_scratch_end(dir)
+
+	testing.expect_value(t, push_call("POST", "/api/push", fmt.tprintf(`{{"id":"phone_dead1","token":"%s"}}`, TOK_A)).status, 200)
+	testing.expect_value(t, push_call("POST", "/api/push", fmt.tprintf(`{{"id":"phone_live1","token":"%s"}}`, TOK_B)).status, 200)
+
+	// 410 with a stale token does NOT remove a device that has already rotated to a newer token.
+	testing.expect(t, !push_prune_target("phone_live1", TOK_C))
+	testing.expect_value(t, push_target_count(), 2)
+
+	// 410 matching (id, token) removes it on disk so reloading after restart never resurrects it.
+	testing.expect(t, push_prune_target("phone_dead1", TOK_A))
+	push_reset()
+	saved := saved_targets(dir)
+	testing.expect_value(t, len(saved), 1)
+	if len(saved) == 1 do testing.expect_value(t, saved[0].id, "phone_live1")
+
+	// App-side 410 queues a daemon prune op and drops the target in memory immediately.
+	push_record_410("phone_live1", TOK_B)
+	testing.expect(t, sync.atomic_load(&g_push.has_prunes))
+	op_json := push_prune_op_json("phone_live1", TOK_B)
+	v, err := json.parse(transmute([]u8)op_json, allocator = context.temp_allocator)
+	testing.expect(t, err == .None)
+	o := v.(json.Object)
+	testing.expect_value(t, json_obj_str(o, "op", ""), "phone_push_prune")
+	testing.expect_value(t, json_obj_str(o, "id", ""), "phone_live1")
+	testing.expect_value(t, json_obj_str(o, "token", ""), TOK_B)
+}
+
+@(test)
 test_push_sends_only_when_away_and_caps_bursts :: proc(t: ^testing.T) {
-	targets := []Push_Target{{push_id = "phone_aaaa", secret = "s1-0123456789abcd"}, {push_id = "phone_bbbb", secret = "s2-0123456789abcd"}}
+	targets := []Push_Target{
+		{id = "phone_aaaa", token = TOK_A, sandbox = false},
+		{id = "phone_bbbb", token = TOK_B, sandbox = true},
+	}
 	r: Push_Rate
 
 	testing.expect(t, push_away(false, 0))
@@ -138,8 +217,8 @@ test_push_sends_only_when_away_and_caps_bursts :: proc(t: ^testing.T) {
 	// Away: one request per phone.
 	sends := push_compose(targets, &r, true, 1, .EN, .Needs_Input, "t1", "Fix the build", "req_1")
 	testing.expect_value(t, len(sends), 2)
-	testing.expect_value(t, sends[1].push_id, "phone_bbbb")
-	testing.expect_value(t, sends[1].secret, "s2-0123456789abcd")
+	testing.expect_value(t, sends[1].id, "phone_bbbb")
+	testing.expect_value(t, sends[1].token, TOK_B)
 
 	// Ten sessions at once: three, then one summary pointing at the first, then quiet.
 	got: [Push_Verdict]int
@@ -172,24 +251,24 @@ test_push_sends_only_when_away_and_caps_bursts :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_push_relay_body_says_only_what_the_banner_says :: proc(t: ^testing.T) {
-	body := push_relay_body("phone_aaaa", "t1", `Deploy "chat"`, alert_body(.EN, .Needs_Input), .Needs_Input, "toolu_req_9")
+test_push_signer_body_says_only_what_the_banner_says :: proc(t: ^testing.T) {
+	body := push_signer_body(TOK_A, true, "t1", `Deploy "chat"`, alert_body(.EN, .Needs_Input), "toolu_req_9")
 	v, err := json.parse(transmute([]u8)body, allocator = context.temp_allocator)
 	testing.expect(t, err == .None)
 	o := v.(json.Object)
-	testing.expect_value(t, json_obj_str(o, "push_id", ""), "phone_aaaa")
+	testing.expect_value(t, json_obj_str(o, "token", ""), TOK_A)
+	testing.expect_value(t, json_obj_bool(o, "sandbox", false), true)
 	testing.expect_value(t, json_obj_str(o, "session_id", ""), "t1")
 	testing.expect_value(t, json_obj_str(o, "title", ""), `Deploy "chat"`)
 	testing.expect_value(t, json_obj_str(o, "body", ""), "Needs your input")
-	testing.expect_value(t, json_obj_str(o, "kind", ""), "needs_input")
 	testing.expect_value(t, json_obj_str(o, "approval_id", ""), "toolu_req_9")
 	testing.expect_value(t, len(o), 6)
 
-	no_aid := push_relay_body("phone_aaaa", "t1", "x", "y", .Needs_Input, "")
+	no_aid := push_signer_body(TOK_A, false, "t1", "x", "y", "")
 	testing.expect(t, !strings.contains(no_aid, "approval_id"))
 
 	// Long titles are cut on a character boundary.
-	long := push_relay_body("phone_aaaa", "t1", strings.repeat("日本", 100, context.temp_allocator), strings.repeat("b", 500, context.temp_allocator), .Needs_Input, "")
+	long := push_signer_body(TOK_A, false, "t1", strings.repeat("日本", 100, context.temp_allocator), strings.repeat("b", 500, context.temp_allocator), "")
 	lv, lerr := json.parse(transmute([]u8)long, allocator = context.temp_allocator)
 	testing.expect(t, lerr == .None)
 	lo := lv.(json.Object)
@@ -207,7 +286,7 @@ test_push_relay_body_says_only_what_the_banner_says :: proc(t: ^testing.T) {
 	testing.expect_value(t, push_approval_id(&st, "t1"), "toolu_req_9")
 	testing.expect_value(t, push_approval_id(&st, "t2"), "")
 	fresh: Push_Rate
-	sends := push_compose([]Push_Target{{push_id = "phone_aaaa", secret = "s"}}, &fresh, true, 0, .EN, .Needs_Input, "t1", "Clean up", push_approval_id(&st, "t1"))
+	sends := push_compose([]Push_Target{{id = "phone_aaaa", token = TOK_A}}, &fresh, true, 0, .EN, .Needs_Input, "t1", "Clean up", push_approval_id(&st, "t1"))
 	testing.expect_value(t, len(sends), 1)
 	testing.expect(t, !strings.contains(sends[0].body, "rm -rf"))
 	testing.expect(t, !strings.contains(sends[0].body, "Bash"))
@@ -229,7 +308,7 @@ test_push_approval_ref_names_one_request :: proc(t: ^testing.T) {
 	testing.expect_value(t, approval_find_ref(&th, fmt.tprintf("codex-1@%d", a)), -1)
 	for bad in ([]string{"codex-1@", "codex-1@1x", "@5", "codex-2@5", "codex-1@99999999999999999999999"}) do testing.expect_value(t, approval_find_ref(&th, bad), -1)
 
-	// The number survives the trip to the app, which is what the notification is built from.
+	// The number survives both JSON helpers and state_store's fast snapshot parser.
 	sb := strings.builder_make(context.temp_allocator)
 	approvals_write_thread_json(&sb, &th, true)
 	v, err := json.parse(transmute([]u8)fmt.tprintf("{{%s}}", strings.to_string(sb)[1:]), allocator = context.temp_allocator)
@@ -240,12 +319,17 @@ test_push_approval_ref_names_one_request :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(back.tool_approvals), 1)
 	if len(back.tool_approvals) == 1 do testing.expect_value(t, back.tool_approvals[0].seq, b)
 
-	st: Store_State
-	append(&st.threads, back)
-	defer delete(st.threads)
-	testing.expect_value(t, push_approval_id(&st, "t1"), fmt.tprintf("codex-1@%d", b))
-	back = {} // st owns it now; the deferred destroy sees an empty thread
-	defer store_thread_destroy(&st.threads[0])
+	// Fast snapshot parser round-trip (state_store.odin).
+	snap_st: Store_State
+	defer store_state_destroy(&snap_st)
+	snap_json := fmt.tprintf(`{{"version":2,"groups":[],"threads":[{{"id":"t1","title":"T"%s}}]}}`, strings.to_string(sb))
+	snap_ok := store_state_parse_json(transmute([]u8)snap_json, &snap_st)
+	testing.expect(t, snap_ok)
+	testing.expect_value(t, len(snap_st.threads), 1)
+	if len(snap_st.threads) == 1 && len(snap_st.threads[0].tool_approvals) == 1 {
+		testing.expect_value(t, snap_st.threads[0].tool_approvals[0].seq, b)
+		testing.expect_value(t, push_approval_id(&snap_st, "t1"), fmt.tprintf("codex-1@%d", b))
+	}
 }
 
 @(test)
@@ -259,16 +343,16 @@ test_push_label_never_carries_a_title :: proc(t: ^testing.T) {
 	}
 	append(&st.groups, Store_Group{name = "unriddle", path = "/Users/x/Repos/unriddle/"})
 	// Runs in a private subdirectory of the project: the project folder goes out, not the cwd.
-	append(&st.threads, Store_Thread{id = strings.clone("t-chat"), group_idx = 0, title = strings.clone(clean_provisional_title(prompt)), cwd = strings.clone("/Users/x/Repos/unriddle/secret-customer-acme"), last_provider = strings.clone("codex")})
-	append(&st.threads, Store_Thread{id = strings.clone("t-tag"), group_idx = -1, title = strings.clone("Codex · inspect private-file"), cwd = strings.clone(""), last_provider = strings.clone("")})
-	append(&st.threads, Store_Thread{id = strings.clone("t-loose"), group_idx = -1, title = strings.clone("x"), cwd = strings.clone("/Users/x/private-dir"), last_provider = strings.clone("codex")})
+	append(&st.threads, Store_Thread{id = strings.clone("t-chat"), group_idx = 0, title = strings.clone(clean_provisional_title(prompt)), cwd = strings.clone("/Users/x/Repos/unriddle/secret-customer-acme"), last_provider = .Codex})
+	append(&st.threads, Store_Thread{id = strings.clone("t-tag"), group_idx = -1, title = strings.clone("Codex · inspect private-file"), cwd = strings.clone(""), last_provider = nil})
+	append(&st.threads, Store_Thread{id = strings.clone("t-loose"), group_idx = -1, title = strings.clone("x"), cwd = strings.clone("/Users/x/private-dir"), last_provider = .Codex})
 
 	a := new(Agent_Thread)
 	defer free(a)
 	set_id :: proc(a: ^Agent_Thread, id: string) {
 		a.id_len = copy(a.id_buf[:], id)
 	}
-	a.kind = .Chat
+	a.data = Chat_Data{}
 	set_id(a, "t-chat")
 	testing.expect_value(t, push_session_label(&st, a), "Codex · unriddle")
 	set_id(a, "t-tag") // a tagged child: its title is the tag text
@@ -279,20 +363,21 @@ test_push_label_never_carries_a_title :: proc(t: ^testing.T) {
 	testing.expect_value(t, push_session_label(&st, a), "Diri")
 
 	// A terminal's title is whatever the program set: only the agent and its folder go out.
-	a.kind = .Terminal
-	a.term_agent = .Claude
+	td := Terminal_Data{agent = .Claude}
+	td.cwd_len = copy(td.cwd_buf[:], "/Users/x/private-dir")
+	a.data = td
 	a.title_len = copy(a.title_buf[:], prompt)
-	a.term_group_path_len = copy(a.term_group_path_buf[:], "/Users/x/Repos/site")
+	a.project_path_len = copy(a.project_path_buf[:], "/Users/x/Repos/site")
 	testing.expect_value(t, push_session_label(&st, a), "Claude Code · site")
-	a.term_agent = .Shell
-	a.term_group_path_len = 0
-	a.term_cwd_len = copy(a.term_cwd_buf[:], "/Users/x/private-dir") // not in a project: its cwd stays off the lock screen
+	td.agent = .Shell
+	a.data = td
+	a.project_path_len = 0
 	testing.expect_value(t, push_session_label(&st, a), "Terminal")
 
 	for i in 0 ..< 2 {
 		set_id(a, i == 0 ? "t-chat" : "t-tag")
-		a.kind = .Chat
-		body := push_relay_body("phone_one_1", "t-chat", push_session_label(&st, a), "Needs your input", .Needs_Input, "")
+		a.data = Chat_Data{}
+		body := push_signer_body(TOK_A, false, "t-chat", push_session_label(&st, a), "Needs your input", "")
 		testing.expect(t, !strings.contains(body, "billing") && !strings.contains(body, "private-file"))
 	}
 }
@@ -306,10 +391,10 @@ test_push_registry_follows_the_file :: proc(t: ^testing.T) {
 
 	testing.expect(t, !push_has_targets())
 	// The daemon (another process) registers a phone: the app sees it without a restart.
-	one := []Push_Target{{push_id = "phone_other1", secret = "0123456789abcdef0123", name = "A"}}
+	one := []Push_Target{{id = "phone_other1", token = TOK_A, name = "A"}}
 	_ = os.write_entire_file(path, transmute([]u8)push_targets_encode(one))
 	testing.expect(t, push_has_targets())
-	two := []Push_Target{one[0], {push_id = "phone_other2", secret = "0123456789abcdef0123", name = "Bee"}}
+	two := []Push_Target{one[0], {id = "phone_other2", token = TOK_B, name = "Bee"}}
 	_ = os.write_entire_file(path, transmute([]u8)push_targets_encode(two))
 	testing.expect_value(t, push_target_count(), 2)
 	// ...and unregisters it.
@@ -323,32 +408,32 @@ test_push_forget_all_and_failed_writes :: proc(t: ^testing.T) {
 	dir := push_scratch("forget")
 	defer push_scratch_end(dir)
 
-	testing.expect_value(t, push_call("POST", "/api/push", `{"push_id":"phone_keep1","secret":"0123456789abcdef0123"}`).status, 200)
+	testing.expect_value(t, push_call("POST", "/api/push", fmt.tprintf(`{{"id":"phone_keep1","token":"%s"}}`, TOK_A)).status, 200)
 	// A write that fails changes nothing: the phone stays registered in memory and on disk.
 	_ = os.chmod(dir, {.Read_User, .Execute_User})
-	testing.expect_value(t, push_call("DELETE", "/api/push", `{"push_id":"phone_keep1"}`).status, 500)
-	testing.expect_value(t, push_call("POST", "/api/push", `{"push_id":"phone_new01","secret":"0123456789abcdef0123"}`).status, 500)
+	testing.expect_value(t, push_call("DELETE", "/api/push", `{"id":"phone_keep1"}`).status, 500)
+	testing.expect_value(t, push_call("POST", "/api/push", fmt.tprintf(`{{"id":"phone_new01","token":"%s"}}`, TOK_B)).status, 500)
 	_ = os.chmod(dir, {.Read_User, .Write_User, .Execute_User})
-	ids := saved_ids(dir)
-	testing.expect_value(t, len(ids), 1)
+	saved := saved_targets(dir)
+	testing.expect_value(t, len(saved), 1)
 	{
 		sync.mutex_guard(&g_push.mu)
 		testing.expect_value(t, len(g_push.targets), 1)
-		if len(g_push.targets) == 1 do testing.expect_value(t, g_push.targets[0].push_id, "phone_keep1")
+		if len(g_push.targets) == 1 do testing.expect_value(t, g_push.targets[0].id, "phone_keep1")
 	}
 	// The retry does the work.
-	testing.expect_value(t, push_call("DELETE", "/api/push", `{"push_id":"phone_keep1"}`).status, 200)
+	testing.expect_value(t, push_call("DELETE", "/api/push", `{"id":"phone_keep1"}`).status, 200)
 	testing.expect(t, !push_has_targets())
 
 	// Phone access off, a new code or a removed phone: everyone is forgotten.
-	testing.expect_value(t, push_call("POST", "/api/push", `{"push_id":"phone_gone1","secret":"0123456789abcdef0123"}`).status, 200)
+	testing.expect_value(t, push_call("POST", "/api/push", fmt.tprintf(`{{"id":"phone_gone1","token":"%s"}}`, TOK_A)).status, 200)
 	push_forget_all()
 	testing.expect(t, !push_has_targets())
 	testing.expect(t, !os.exists(fmt.tprintf("%s/phone-push.json", dir)))
 
 	// Revoked between admitting the request and saving: nothing is saved.
 	g_push_test_admitted = false
-	testing.expect_value(t, push_call("POST", "/api/push", `{"push_id":"phone_late1","secret":"0123456789abcdef0123"}`).status, 401)
+	testing.expect_value(t, push_call("POST", "/api/push", fmt.tprintf(`{{"id":"phone_late1","token":"%s"}}`, TOK_A)).status, 401)
 	g_push_test_admitted = true
 	testing.expect(t, !push_has_targets())
 	testing.expect(t, !os.exists(fmt.tprintf("%s/phone-push.json", dir)))
@@ -371,4 +456,17 @@ test_push_follows_the_phone_access_switch :: proc(t: ^testing.T) {
 	testing.expect(t, push_access_on(state))
 	_ = os.write_entire_file(fmt.tprintf("%s/phone.json", dir), transmute([]u8)string(`not json`))
 	testing.expect(t, !push_access_on(state))
+}
+
+@(test)
+test_push_endpoint_url_default_and_override :: proc(t: ^testing.T) {
+	old := os.get_env("DIRI_PUSH_URL", context.temp_allocator)
+	defer {
+		if len(old) > 0 do _ = os.set_env("DIRI_PUSH_URL", old)
+		else do _ = os.unset_env("DIRI_PUSH_URL")
+	}
+	_ = os.unset_env("DIRI_PUSH_URL")
+	testing.expect_value(t, push_endpoint_url(), "https://push.diri.sh/v1/send")
+	_ = os.set_env("DIRI_PUSH_URL", "https://my-push.example.workers.dev/")
+	testing.expect_value(t, push_endpoint_url(), "https://my-push.example.workers.dev/v1/send")
 }

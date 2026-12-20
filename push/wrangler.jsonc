@@ -1,7 +1,6 @@
-// Diri push relay. See README.md for the one-time setup (D1 database, APNs
-// secrets) before `wrangler deploy`.
+// Diri stateless APNs signer. See README.md for the one-time setup (3 APNs
+// secrets) before `wrangler deploy`. No database, KV, or R2.
 {
-  "$schema": "node_modules/wrangler/config-schema.json",
   "name": "diri-push",
   "main": "src/index.ts",
   "compatibility_date": "2026-08-15",
@@ -9,14 +8,10 @@
   // Uncomment once the diri.sh zone is on the account (README, Deploy).
   // "routes": [{ "pattern": "push.diri.sh", "custom_domain": true }],
   "observability": { "enabled": true },
-  "d1_databases": [
-    {
-      "binding": "DB",
-      "database_name": "diri-push",
-      // Replace with the id printed by `wrangler d1 create diri-push`.
-      "database_id": "00000000-0000-0000-0000-000000000000",
-      "migrations_dir": "migrations"
-    }
+  // Free per-location rate limiting: caps both per-IP and per-device-token sends.
+  "ratelimits": [
+    { "name": "IP_RATE_LIMITER", "namespace_id": "2001", "simple": { "limit": 60, "period": 60 } },
+    { "name": "TOKEN_RATE_LIMITER", "namespace_id": "2002", "simple": { "limit": 30, "period": 60 } }
   ],
   "vars": {
     "APNS_TOPIC": "dev.dirijor.ios"

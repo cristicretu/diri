@@ -24,7 +24,7 @@ struct DiriPhoneApp: App {
             .onOpenURL { url in
                 if let id = SessionLink.id(from: url) {
                     deepLinkedStream = nil
-                    model.selectedSessionID = id
+                    model.openSession(id)
                 } else if let endpoint = LiveStreamEndpoint.parse(url.absoluteString) {
                     RecentLiveStreams.record(endpoint)
                     deepLinkedStream = endpoint

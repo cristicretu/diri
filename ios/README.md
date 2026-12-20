@@ -258,23 +258,28 @@ The glyphs, colours and ordering are unchanged.
 ## Notifications
 
 **Notify me when a session needs you**, in the settings menu, is off until
-turned on. Turning it on asks iOS for permission, registers this phone with the
-push relay (`https://push.diri.sh`, which holds the Apple push key), and gives
-every paired Mac whose `/api/health` lists `push` the relay's `push_id` and
-secret through `POST /api/push`. Turning it off sends `DELETE /api/push` and
-forgets the registration; forgetting a Mac does the same for that Mac.
+turned on. Turning it on asks iOS for permission, receives this phone's 64-hex
+APNs device token from Apple, and registers `{id, token, sandbox, name}`
+directly with every paired Mac whose `/api/health` lists `push` through
+`POST /api/push`. Turning it off sends `DELETE /api/push` and forgets the
+registration locally; forgetting a Mac does the same for that Mac. There is no
+cloud device database: each Mac owns its own `phone-push.json` (`0600`) and
+sends alerts through the stateless APNs signer (`https://push.diri.sh/v1/send`,
+overrideable with `DIRI_PUSH_URL`).
 
-A notification about a permission prompt (`DIRI_APPROVAL`, with `session_id`
-and `approval_id`) offers **Allow once** and **Deny**. Both need the phone
-unlocked and answer through `POST /api/session/<id>/approval` on the Mac that
-has the session. Tapping any notification opens its session. While that
-session is on screen, no banner is shown.
+Tapping any notification opens its session (`diri://session/<id>`) so you can
+inspect the exact command before allowing it. A notification about a permission
+prompt (`DIRI_APPROVAL`, with `session_id` and `approval_id`) also offers
+**Deny** (requiring the phone to be unlocked), which answers in parallel across
+paired Macs through `POST /api/session/<id>/approval`. Blind **Allow once** is
+intentionally not offered on the lock screen because notifications omit command
+and tool text for privacy. While that session is already on screen, no banner
+is shown.
 
-A simulator build is not signed for push, so `-pushToken <hex>` stands in for
-Apple's token and `-pushRelay <url>` points at a local relay; the fixture
-gateway answers `/v1/devices` too. `PushFlowTests` covers the opt-in, tapping a
-notification and allowing from it. The last two wait for a notification sent
-with `xcrun simctl push booted dev.dirijor.ios <payload.apns>`:
+A simulator build is not signed for push, so `-pushToken <64-hex>` stands in
+for Apple's token. `PushFlowTests` covers the opt-in, tapping a notification
+and denying from it. The last two wait for a notification sent with
+`xcrun simctl push booted dev.dirijor.ios <payload.apns>`:
 
 ```sh
 python3 scripts/fixture-gateway.py --port 7391 &

@@ -1,25 +1,14 @@
 {
-  "name": "diri-push-worker",
+  "name": "diri-push",
   "private": true,
   "version": "0.1.0",
-  "description": "Diri push relay Worker (Cloudflare Workers + D1 + APNs). See README.md.",
+  "description": "Stateless APNs signer for Diri iPhone notifications (Cloudflare Worker). See README.md.",
   "type": "module",
-  "packageManager": "pnpm@12.4.1",
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "scripts": {
-    "test": "vitest run",
-    "typecheck": "tsc",
-    "check": "tsc && vitest run && wrangler deploy --dry-run --outdir .wrangler/dry-run",
-    "deploy": "wrangler deploy",
-    "migrate": "wrangler d1 migrations apply diri-push --remote"
-  },
-  "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "0.22.0",
-    "@cloudflare/workers-types": "^5.20260927.1",
-    "typescript": "^7.0.2",
-    "vitest": "4.1.12",
-    "wrangler": "4.124.0"
+    "test": "node --test test/*.test.ts",
+    "deploy": "npx --yes wrangler@4.124.0 deploy"
   }
 }

@@ -1,12 +1,13 @@
 import XCTest
 
-/// Opt-in, against `scripts/fixture-gateway.py`, which also stands in for the
-/// push relay. A simulator build is not signed for push, so `-pushToken` gives
-/// the app a token, and the notification itself is sent from the Mac with
-/// `xcrun simctl push booted dev.dirijor.ios <payload>` while
-/// `testAnsweringFromTheNotification` waits (`TEST_RUNNER_DIRI_PUSH_WAIT=1`).
+/// Opt-in, against `scripts/fixture-gateway.py`. A simulator build is not signed
+/// for push, so `-pushToken` gives the app a 64-hex token, and the notification
+/// itself is sent from the Mac with `xcrun simctl push booted dev.dirijor.ios <payload>`
+/// while `testDenyingFromTheNotification` waits (`TEST_RUNNER_DIRI_PUSH_WAIT=1`).
 @MainActor
 final class PushFlowTests: XCTestCase {
+    private static let fixtureToken = String(repeating: "ab", count: 32)
+
     private func fixture() throws -> (link: String, base: String) {
         guard let link = ProcessInfo.processInfo.environment["DIRI_SHOTS_URL"],
               let parts = URLComponents(string: link), let host = parts.host
@@ -15,9 +16,9 @@ final class PushFlowTests: XCTestCase {
     }
 
     private func launch() throws -> XCUIApplication {
-        let (link, base) = try fixture()
+        let (link, _) = try fixture()
         let app = XCUIApplication()
-        app.launchArguments = ["-endpoint", link, "-pushRelay", base, "-pushToken", "abcd1234"]
+        app.launchArguments = ["-endpoint", link, "-pushToken", Self.fixtureToken]
         app.launch()
         return app
     }
@@ -48,12 +49,13 @@ final class PushFlowTests: XCTestCase {
             if !phones.isEmpty { break }
             Thread.sleep(forTimeInterval: 0.5)
         }
-        XCTAssertEqual(phones.first?["push_id"] as? String, "p_fixture")
+        XCTAssertEqual(phones.first?["token"] as? String, Self.fixtureToken)
+        XCTAssertFalse((phones.first?["id"] as? String ?? "").isEmpty)
         XCTAssertFalse((phones.first?["name"] as? String ?? "").isEmpty)
     }
 
-    /// Waits for the notification sent from the Mac, opens its actions and allows once.
-    func testAnsweringFromTheNotification() throws {
+    /// Waits for the notification sent from the Mac, opens its actions and denies.
+    func testDenyingFromTheNotification() throws {
         guard ProcessInfo.processInfo.environment["DIRI_PUSH_WAIT"] != nil else { throw XCTSkip("Set TEST_RUNNER_DIRI_PUSH_WAIT=1 and send the push.") }
         let app = try launch()
         let base = try fixture().base
@@ -67,18 +69,18 @@ final class PushFlowTests: XCTestCase {
         add(shot)
 
         banner.press(forDuration: 1.0)
-        let allow = springboard.buttons["Allow once"]
-        XCTAssertTrue(allow.waitForExistence(timeout: 5), "no Allow once action")
+        let deny = springboard.buttons["Deny"]
+        XCTAssertTrue(deny.waitForExistence(timeout: 5), "no Deny action")
+        XCTAssertFalse(springboard.buttons["Allow once"].exists, "blind Allow once must not be offered")
         let actions = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         actions.name = "actions"
         actions.lifetime = .keepAlways
         add(actions)
-        allow.tap()
+        deny.tap()
 
         let end = Date().addingTimeInterval(15)
         var answered = 0
         while Date() < end {
-            // The app escapes the id, so the path is matched loosely.
             answered = try get("\(base)/fixture/log").filter { $0.key.hasSuffix("/approval") && $0.key.contains("migrate") }
                 .compactMap { $0.value as? Int }.reduce(0, +)
             if answered > 0 { break }

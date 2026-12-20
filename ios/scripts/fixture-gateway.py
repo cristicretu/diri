@@ -771,8 +771,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.connection.close()
                 return None
             return self.reply({"error": "the Mac is busy"}, rule[1])
-        if method == "POST" and parts == ["v1", "devices"]:  # stands in for the push relay
-            return self.reply({"push_id": "p_fixture", "secret": "fixture-secret"})
         if self.headers.get("X-Diri-Token") != TOKEN:
             return self.reply({"error": "not paired"}, 401)
         with f.lock:
@@ -821,11 +819,11 @@ class Handler(BaseHTTPRequestHandler):
             case ("POST", ["api", "sidebar", "move"]):
                 return {"ok": True}
             case ("POST", ["api", "push"]) if new:
-                f.phones = [p for p in f.phones if p["push_id"] != body.get("push_id")] + [
-                    {"push_id": body.get("push_id"), "name": body.get("name")}]
+                f.phones = [p for p in f.phones if p["id"] != body.get("id") and p["token"] != body.get("token")] + [
+                    {"id": body.get("id"), "token": body.get("token"), "sandbox": bool(body.get("sandbox")), "name": body.get("name")}]
                 return {"ok": True}
             case ("DELETE", ["api", "push"]) if new:
-                f.phones = [p for p in f.phones if p["push_id"] != body.get("push_id")]
+                f.phones = [p for p in f.phones if p["id"] != body.get("id")]
                 return {"ok": True}
             case ("GET", ["api", "models"]) if new:
                 return {"default": "claude-opus-5-5", "models": [

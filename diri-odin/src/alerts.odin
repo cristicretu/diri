@@ -564,6 +564,7 @@ alert_deliver :: proc(tr: ^Alert_Tracker, br: ^Notify_Bridge, loc: Locale, kind:
 
 // Once per frame, after the daemon sync and terminal poll.
 alerts_tick :: proc(app: ^App_State) {
+	push_flush_prunes(&app.client) // phone_push.odin: persist dead APNs tokens through the daemon
 	tr := &g_alerts
 	br := alert_bridge(tr)
 	if !tr.os_ready && app.prefs_synced_once {

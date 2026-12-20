@@ -1,363 +1,351 @@
-import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { collapseId, JWT_LIFETIME_MS, resetJwtCache } from "../src/apns";
-import { createHandler, type Env, MAX_BODY_BYTES, SENDS_PER_MINUTE } from "../src/index";
+// Run with `node --test test/*.test.ts` (Node 24 strips the types; no dependencies).
 
-const BASE = "https://push.test";
+import assert from "node:assert/strict";
+import { beforeEach, test } from "node:test";
 
-interface Captured {
-  url: string;
-  headers: Record<string, string>;
-  body: unknown;
-}
+import {
+  createHandler,
+  type Env,
+  JWT_LIFETIME_MS,
+  MAX_BODY_BYTES,
+  type RateLimiter,
+  resetJwtCache,
+} from "../src/index.ts";
 
-let pem = "";
+const ORIGIN = "https://push.diri.sh";
+const TOKEN = "a".repeat(64);
+const TOKEN_UPPER = "A".repeat(64);
+
+let keyPem = "";
 let publicKey: CryptoKey;
 
-function b64(bytes: ArrayBuffer): string {
-  let binary = "";
-  for (const b of new Uint8Array(bytes)) binary += String.fromCharCode(b);
-  return btoa(binary);
-}
-
-function fromB64url(s: string): Uint8Array {
-  const padded = s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4);
-  const binary = atob(padded);
-  return Uint8Array.from(binary, (c) => c.charCodeAt(0));
-}
-
-beforeAll(async () => {
-  const pair = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
-    "sign",
-    "verify",
-  ])) as CryptoKeyPair;
-  const der = (await crypto.subtle.exportKey("pkcs8", pair.privateKey)) as ArrayBuffer;
-  pem = `-----BEGIN PRIVATE KEY-----\n${b64(der).replace(/(.{64})/g, "$1\n")}\n-----END PRIVATE KEY-----\n`;
+async function ensureKey(): Promise<void> {
+  if (keyPem) return;
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   publicKey = pair.publicKey;
-});
+  const der = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
+  let binary = "";
+  for (const b of der) binary += String.fromCharCode(b);
+  const b64 = btoa(binary).match(/.{1,64}/g)!.join("\n");
+  keyPem = `-----BEGIN PRIVATE KEY-----\n${b64}\n-----END PRIVATE KEY-----`;
+}
 
-beforeEach(() => resetJwtCache());
-
-function setup(apns: (c: Captured) => Response = () => new Response(null, { status: 200 })) {
-  const calls: Captured[] = [];
-  let now = 1_800_000_000_000;
-  const handler = createHandler({
-    fetch: async (input, init) => {
-      const headers: Record<string, string> = {};
-      new Headers(init?.headers).forEach((v, k) => {
-        headers[k] = v;
-      });
-      const captured = { url: String(input), headers, body: JSON.parse(String(init?.body)) };
-      calls.push(captured);
-      return apns(captured);
-    },
-    now: () => now,
-  });
-  const testEnv: Env = { ...(env as unknown as Env), APNS_KEY_P8: pem };
+function makeLimiter(limit: number): RateLimiter & { counts: Map<string, number> } {
+  const counts = new Map<string, number>();
   return {
-    calls,
-    advance: (ms: number) => {
-      now += ms;
+    counts,
+    async limit({ key }) {
+      const next = (counts.get(key) ?? 0) + 1;
+      counts.set(key, next);
+      return { success: next <= limit };
     },
-    call: (path: string, init: RequestInit = {}, e: Env = testEnv) => handler(new Request(`${BASE}${path}`, init), e),
-    env: testEnv,
   };
 }
 
-function post(body: unknown, secret?: string): RequestInit {
-  const headers: Record<string, string> = { "content-type": "application/json" };
-  if (secret) headers.authorization = `Bearer ${secret}`;
-  return { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) };
+async function baseEnv(overrides: Partial<Env> = {}): Promise<Env> {
+  await ensureKey();
+  return {
+    IP_RATE_LIMITER: makeLimiter(60),
+    TOKEN_RATE_LIMITER: makeLimiter(30),
+    APNS_TOPIC: "dev.dirijor.ios",
+    APNS_KEY_P8: keyPem,
+    APNS_KEY_ID: "KEY1234567",
+    APNS_TEAM_ID: "A56RVNJ69X",
+    ...overrides,
+  };
 }
 
-function newToken(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+function post(body: unknown, headers: Record<string, string> = {}): Request {
+  return new Request(`${ORIGIN}/v1/send`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "cf-connecting-ip": "203.0.113.10",
+      ...headers,
+    },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
 }
 
-async function register(t: ReturnType<typeof setup>, token = newToken(), pushEnv = "production") {
-  const res = await t.call("/v1/devices", post({ token, env: pushEnv }));
-  expect(res.status).toBe(200);
-  const body = (await res.json()) as { push_id: string; secret: string };
-  return { ...body, token };
+function b64urlDecode(s: string): Uint8Array {
+  const padded = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4);
+  const bin = atob(padded);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
 }
 
-const message = (pushId: string, extra: Record<string, unknown> = {}) => ({
-  push_id: pushId,
-  session_id: "dt46b406a1725f4860",
-  title: "Fix the reader",
-  body: "Wants to run a command",
-  kind: "needs_input",
-  ...extra,
+beforeEach(() => {
+  resetJwtCache();
 });
 
-async function rowCount(pushId: string): Promise<number> {
-  const row = await env.DB.prepare("SELECT COUNT(*) AS n FROM devices WHERE push_id = ?").bind(pushId).first<{ n: number }>();
-  return row?.n ?? 0;
-}
+test("healthz answers 200 ok; unknown paths answer 404; non-POST on /v1/send answers 405", async () => {
+  const env = await baseEnv();
+  const handle = createHandler({ fetch: async () => new Response(), now: () => 1_700_000_000_000 });
 
-describe("register", () => {
-  it("returns a push id and secret and stores only the secret's hash", async () => {
-    const t = setup();
-    const { push_id, secret, token } = await register(t);
-    expect(push_id).toMatch(/^[A-Za-z0-9_-]{22}$/);
-    expect(secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    const row = await env.DB.prepare("SELECT * FROM devices WHERE push_id = ?").bind(push_id).first<Record<string, unknown>>();
-    expect(row?.token).toBe(token);
-    expect(row?.env).toBe("production");
-    expect(row?.secret_hash).toMatch(/^[0-9a-f]{64}$/);
-    expect(JSON.stringify(row)).not.toContain(secret);
+  const hz = await handle(new Request(`${ORIGIN}/healthz`), env);
+  assert.equal(hz.status, 200);
+  assert.deepEqual(await hz.json(), { ok: true });
+
+  for (const path of ["/", "/v1/devices", "/v1/devices/abc"]) {
+    const res = await handle(new Request(`${ORIGIN}${path}`, { method: "POST" }), env);
+    assert.equal(res.status, 404, path);
+  }
+
+  const wrongMethod = await handle(new Request(`${ORIGIN}/v1/send`, { method: "GET" }), env);
+  assert.equal(wrongMethod.status, 405);
+});
+
+test("sends exact APNs headers, active interruption-level, and ES256 JWT to production and sandbox", async () => {
+  const env = await baseEnv();
+  const seen: { url: string; headers: Headers; body: Record<string, unknown> }[] = [];
+  const now = 1_700_000_000_000;
+  const handle = createHandler({
+    fetch: async (url, init) => {
+      seen.push({
+        url,
+        headers: new Headers(init?.headers),
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      });
+      return new Response(null, { status: 200 });
+    },
+    now: () => now,
   });
 
-  it("replaces an earlier registration of the same token", async () => {
-    const t = setup();
-    const first = await register(t);
-    const second = await register(t, first.token.toUpperCase(), "sandbox");
-    expect(await rowCount(first.push_id)).toBe(0);
-    expect(await rowCount(second.push_id)).toBe(1);
+  // Production approval notification (uppercase token normalized to lowercase).
+  const res1 = await handle(
+    post({
+      token: TOKEN_UPPER,
+      sandbox: false,
+      session_id: "r:0123456789ab",
+      title: "Claude Code · storefront",
+      body: "Needs your input",
+      approval_id: "codex-1@1700000000001",
+    }),
+    env,
+  );
+  assert.equal(res1.status, 200);
+  assert.deepEqual(await res1.json(), { ok: true });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].url, `https://api.push.apple.com/3/device/${TOKEN}`);
+  assert.equal(seen[0].headers.get("apns-topic"), "dev.dirijor.ios");
+  assert.equal(seen[0].headers.get("apns-push-type"), "alert");
+  assert.equal(seen[0].headers.get("apns-priority"), "10");
+  assert.match(seen[0].headers.get("apns-collapse-id") ?? "", /^[0-9a-f]{32}$/);
+  assert.deepEqual(seen[0].body, {
+    aps: {
+      alert: { title: "Claude Code · storefront", body: "Needs your input" },
+      sound: "default",
+      "thread-id": "r:0123456789ab",
+      category: "DIRI_APPROVAL",
+      "interruption-level": "active",
+    },
+    session_id: "r:0123456789ab",
+    approval_id: "codex-1@1700000000001",
   });
 
-  it("refuses bad tokens and envs", async () => {
-    const t = setup();
-    expect((await t.call("/v1/devices", post({ token: "abc", env: "production" }))).status).toBe(400);
-    expect((await t.call("/v1/devices", post({ token: "z".repeat(64), env: "production" }))).status).toBe(400);
-    expect((await t.call("/v1/devices", post({ token: newToken(), env: "staging" }))).status).toBe(400);
+  // Verify the ES256 JWT signature with the P-256 public key.
+  const auth = seen[0].headers.get("authorization") ?? "";
+  assert.ok(auth.startsWith("bearer "));
+  const jwt = auth.slice("bearer ".length);
+  const [h, p, s] = jwt.split(".");
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(b64urlDecode(h))), { alg: "ES256", kid: "KEY1234567" });
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(b64urlDecode(p))), {
+    iss: "A56RVNJ69X",
+    iat: Math.floor(now / 1000),
+  });
+  const okSig = await crypto.subtle.verify(
+    { name: "ECDSA", hash: "SHA-256" },
+    publicKey,
+    b64urlDecode(s),
+    new TextEncoder().encode(`${h}.${p}`),
+  );
+  assert.equal(okSig, true);
+
+  // Sandbox summary notification (no approval_id -> DIRI_SESSION, different collapse id).
+  const res2 = await handle(
+    post({
+      token: TOKEN,
+      sandbox: true,
+      session_id: "r:0123456789ab",
+      title: "4 sessions need you",
+      body: "Needs your input",
+    }),
+    env,
+  );
+  assert.equal(res2.status, 200);
+  assert.equal(seen[1].url, `https://api.sandbox.push.apple.com/3/device/${TOKEN}`);
+  assert.notEqual(seen[1].headers.get("apns-collapse-id"), seen[0].headers.get("apns-collapse-id"));
+  assert.deepEqual(seen[1].body, {
+    aps: {
+      alert: { title: "4 sessions need you", body: "Needs your input" },
+      sound: "default",
+      "thread-id": "r:0123456789ab",
+      category: "DIRI_SESSION",
+      "interruption-level": "active",
+    },
+    session_id: "r:0123456789ab",
   });
 });
 
-describe("send", () => {
-  it("posts the exact APNs request", async () => {
-    const t = setup();
-    const { push_id, secret, token } = await register(t);
-    const res = await t.call("/v1/send", post(message(push_id, { approval_id: "appr:12.3" }), secret));
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true });
-    expect(t.calls).toHaveLength(1);
-    const [c] = t.calls;
-    expect(c.url).toBe(`https://apns.test/3/device/${token}`);
-    expect(c.headers["apns-topic"]).toBe("dev.dirijor.ios");
-    expect(c.headers["apns-push-type"]).toBe("alert");
-    expect(c.headers["apns-priority"]).toBe("10");
-    expect(c.headers["apns-collapse-id"]).toBe(await collapseId("dt46b406a1725f4860", "appr:12.3"));
-    expect(c.headers["apns-collapse-id"]).toMatch(/^[0-9a-f]{32}$/);
-    expect(c.headers.authorization).toMatch(/^bearer [\w-]+\.[\w-]+\.[\w-]+$/);
-    expect(c.body).toEqual({
-      aps: {
-        alert: { title: "Fix the reader", body: "Wants to run a command" },
-        sound: "default",
-        "thread-id": "dt46b406a1725f4860",
-        category: "DIRI_APPROVAL",
-        "interruption-level": "time-sensitive",
-      },
-      session_id: "dt46b406a1725f4860",
-      approval_id: "appr:12.3",
+test("reuses the ES256 JWT within lifetime and refreshes after 50 minutes", async () => {
+  const env = await baseEnv();
+  let clock = 1_700_000_000_000;
+  const auths: string[] = [];
+  const handle = createHandler({
+    fetch: async (_url, init) => {
+      auths.push(new Headers(init?.headers).get("authorization") ?? "");
+      return new Response(null, { status: 200 });
+    },
+    now: () => clock,
+  });
+
+  const payload = { token: TOKEN, session_id: "s1", title: "Diri", body: "Needs your input" };
+  await handle(post(payload), env);
+  clock += JWT_LIFETIME_MS - 1_000;
+  await handle(post(payload), env);
+  assert.equal(auths[0], auths[1]);
+
+  clock += 2_000;
+  await handle(post(payload), env);
+  assert.notEqual(auths[1], auths[2]);
+});
+
+test("maps APNs 410 and 400 BadDeviceToken/DeviceTokenNotForTopic/Unregistered to 410 gone", async () => {
+  const env = await baseEnv();
+  const payload = { token: TOKEN, session_id: "s1", title: "Diri", body: "Needs your input" };
+
+  for (const [status, body] of [
+    [410, '{"reason":"Unregistered"}'],
+    [400, '{"reason":"BadDeviceToken"}'],
+    [400, '{"reason":"DeviceTokenNotForTopic"}'],
+    [400, '{"reason":"Unregistered"}'],
+  ] as const) {
+    const handle = createHandler({
+      fetch: async () => new Response(body, { status }),
+      now: () => 1_700_000_000_000,
     });
-  });
+    const res = await handle(post(payload), env);
+    assert.equal(res.status, 410, `${status} ${body}`);
+    assert.deepEqual(await res.json(), { gone: true });
+  }
 
-  it("uses DIRI_SESSION and no approval_id without an approval", async () => {
-    const t = setup();
-    const { push_id, secret } = await register(t);
-    await t.call("/v1/send", post(message(push_id, { kind: "finished" }), secret));
-    const body = t.calls[0].body as { aps: { category: string }; approval_id?: string };
-    expect(body.aps.category).toBe("DIRI_SESSION");
-    expect(body.approval_id).toBeUndefined();
+  // Other APNs errors or network failure -> 502.
+  const otherErr = createHandler({
+    fetch: async () => new Response('{"reason":"TooManyRequests"}', { status: 429 }),
+    now: () => 1_700_000_000_000,
   });
+  const r502 = await otherErr(post(payload), env);
+  assert.equal(r502.status, 502);
+  assert.deepEqual(await r502.json(), { error: "apns", detail: "TooManyRequests" });
 
-  it("gives a summary a different collapse id from the actionable push for the same session", async () => {
-    const t = setup();
-    const { push_id, secret } = await register(t);
-    await t.call("/v1/send", post(message(push_id, { approval_id: "codex-1@3" }), secret));
-    await t.call("/v1/send", post(message(push_id), secret));
-    const [actionable, summary] = t.calls.map((c) => c.headers["apns-collapse-id"]);
-    expect(actionable).toMatch(/^[0-9a-f]{32}$/);
-    expect(summary).toMatch(/^[0-9a-f]{32}$/);
-    expect(actionable).not.toBe(summary);
-    const long = "x".repeat(128);
-    await t.call("/v1/send", post(message(push_id, { session_id: long, approval_id: "a" }), secret));
-    await t.call("/v1/send", post(message(push_id, { session_id: long }), secret));
-    const [longActionable, longSummary] = t.calls.slice(2).map((c) => c.headers["apns-collapse-id"]);
-    expect(longActionable).toHaveLength(32);
-    expect(longActionable).not.toBe(longSummary);
+  const down = createHandler({
+    fetch: async () => {
+      throw new TypeError("network");
+    },
+    now: () => 1_700_000_000_000,
   });
-
-  it("accepts remote terminal session ids", async () => {
-    const t = setup();
-    const { push_id, secret } = await register(t);
-    const res = await t.call("/v1/send", post(message(push_id, { session_id: "r:0123456789ab" }), secret));
-    expect(res.status).toBe(200);
-    expect((t.calls[0].body as { session_id: string }).session_id).toBe("r:0123456789ab");
-  });
-
-  it("signs a valid ES256 provider token with the key id and team", async () => {
-    const t = setup();
-    const { push_id, secret } = await register(t);
-    await t.call("/v1/send", post(message(push_id), secret));
-    const jwt = t.calls[0].headers.authorization.slice("bearer ".length);
-    const [h, c, s] = jwt.split(".");
-    expect(JSON.parse(new TextDecoder().decode(fromB64url(h)))).toEqual({ alg: "ES256", kid: "TESTKEY123" });
-    expect(JSON.parse(new TextDecoder().decode(fromB64url(c)))).toEqual({ iss: "TESTTEAM12", iat: 1_800_000_000 });
-    const ok = await crypto.subtle.verify(
-      { name: "ECDSA", hash: "SHA-256" },
-      publicKey,
-      fromB64url(s),
-      new TextEncoder().encode(`${h}.${c}`),
-    );
-    expect(ok).toBe(true);
-  });
-
-  it("reuses the provider token and refreshes it after 40 minutes", async () => {
-    const t = setup();
-    const { push_id, secret } = await register(t);
-    await t.call("/v1/send", post(message(push_id), secret));
-    t.advance(JWT_LIFETIME_MS - 1000);
-    await t.call("/v1/send", post(message(push_id), secret));
-    t.advance(2000);
-    await t.call("/v1/send", post(message(push_id), secret));
-    const tokens = t.calls.map((c) => c.headers.authorization);
-    expect(tokens[0]).toBe(tokens[1]);
-    expect(tokens[2]).not.toBe(tokens[1]);
-  });
-
-  it("sends sandbox devices to the sandbox host by default", async () => {
-    const t = setup();
-    const { push_id, secret, token } = await register(t, newToken(), "sandbox");
-    const e = { ...t.env, APNS_ORIGIN: undefined };
-    await t.call("/v1/send", post(message(push_id), secret), e);
-    expect(t.calls[0].url).toBe(`https://api.sandbox.push.apple.com/3/device/${token}`);
-  });
-
-  it("answers 404 the same for a wrong secret and an unknown device", async () => {
-    const t = setup();
-    const { push_id } = await register(t);
-    const wrong = await t.call("/v1/send", post(message(push_id), "x".repeat(43)));
-    const unknown = await t.call("/v1/send", post(message("A".repeat(22)), "x".repeat(43)));
-    const missing = await t.call("/v1/send", post(message(push_id)));
-    for (const res of [wrong, unknown, missing]) {
-      expect(res.status).toBe(404);
-      expect(await res.json()).toEqual({ error: "not_found" });
-    }
-    expect(t.calls).toHaveLength(0);
-  });
-
-  it("deletes the device when APNs says the token is gone", async () => {
-    for (const reply of [
-      () => new Response(JSON.stringify({ reason: "Unregistered" }), { status: 410 }),
-      () => new Response(JSON.stringify({ reason: "BadDeviceToken" }), { status: 400 }),
-      () => new Response(JSON.stringify({ reason: "DeviceTokenNotForTopic" }), { status: 400 }),
-    ]) {
-      const t = setup(reply);
-      const { push_id, secret } = await register(t);
-      const res = await t.call("/v1/send", post(message(push_id), secret));
-      expect(res.status).toBe(410);
-      expect(await res.json()).toEqual({ gone: true });
-      expect(await rowCount(push_id)).toBe(0);
-    }
-  });
-
-  it("reports other APNs failures as 502 and keeps the device", async () => {
-    const t = setup(() => new Response(JSON.stringify({ reason: "TooManyRequests" }), { status: 429 }));
-    const { push_id, secret } = await register(t);
-    const res = await t.call("/v1/send", post(message(push_id), secret));
-    expect(res.status).toBe(502);
-    expect(await res.json()).toEqual({ error: "apns", detail: "TooManyRequests" });
-    expect(await rowCount(push_id)).toBe(1);
-  });
-
-  it("limits each device to 30 sends a minute", async () => {
-    const t = setup();
-    const { push_id, secret } = await register(t);
-    for (let i = 0; i < SENDS_PER_MINUTE; i++) {
-      expect((await t.call("/v1/send", post(message(push_id), secret))).status).toBe(200);
-    }
-    expect((await t.call("/v1/send", post(message(push_id), secret))).status).toBe(429);
-    t.advance(60_000);
-    expect((await t.call("/v1/send", post(message(push_id), secret))).status).toBe(200);
-    expect(t.calls).toHaveLength(SENDS_PER_MINUTE + 1);
-  });
-
-  it("validates the message", async () => {
-    const t = setup();
-    const { push_id, secret } = await register(t);
-    for (const bad of [
-      { session_id: "a b" },
-      { session_id: "x".repeat(129) },
-      { title: "t".repeat(121) },
-      { body: "b".repeat(241) },
-      { body: "line\u0000" },
-      { kind: "other" },
-      { approval_id: "bad id" },
-    ]) {
-      expect((await t.call("/v1/send", post(message(push_id, bad), secret))).status).toBe(400);
-    }
-    expect((await t.call("/v1/send", post(message(push_id, { title: "é".repeat(120) }), secret))).status).toBe(200);
-  });
-
-  it("answers 503 until the APNs secrets are set", async () => {
-    const t = setup();
-    const { push_id, secret } = await register(t);
-    const res = await t.call("/v1/send", post(message(push_id), secret), { ...t.env, APNS_KEY_P8: undefined });
-    expect(res.status).toBe(503);
-  });
+  const rDown = await down(post(payload), env);
+  assert.equal(rDown.status, 502);
+  assert.deepEqual(await rDown.json(), { error: "apns", detail: "unreachable" });
 });
 
-describe("unregister", () => {
-  it("deletes the device with its secret only", async () => {
-    const t = setup();
-    const { push_id, secret } = await register(t);
-    const bearer = (s: string) => ({ method: "DELETE", headers: { authorization: `Bearer ${s}` } });
-    expect((await t.call(`/v1/devices/${push_id}`, bearer("y".repeat(43)))).status).toBe(404);
-    expect(await rowCount(push_id)).toBe(1);
-    expect((await t.call(`/v1/devices/${push_id}`, bearer(secret))).status).toBe(204);
-    expect(await rowCount(push_id)).toBe(0);
-    expect((await t.call(`/v1/devices/${push_id}`, bearer(secret))).status).toBe(404);
+test("enforces strict validation on token, sandbox, ids, text, content-type, and streamed 2 KiB cap", async () => {
+  const env = await baseEnv();
+  let fetched = 0;
+  const handle = createHandler({
+    fetch: async () => {
+      fetched++;
+      return new Response(null, { status: 200 });
+    },
+    now: () => 1_700_000_000_000,
   });
+
+  const valid = { token: TOKEN, session_id: "s1", title: "Diri", body: "Needs your input" };
+
+  // Non-JSON content type
+  const plain = new Request(`${ORIGIN}/v1/send`, {
+    method: "POST",
+    headers: { "content-type": "text/plain" },
+    body: JSON.stringify(valid),
+  });
+  assert.equal((await handle(plain, env)).status, 400);
+
+  // Bad JSON / array
+  assert.equal((await handle(post("not json"), env)).status, 400);
+  assert.equal((await handle(post("[]"), env)).status, 400);
+
+  // Bad fields
+  const cases: [Record<string, unknown>, string][] = [
+    [{ ...valid, token: "abcd" }, "bad_token"],
+    [{ ...valid, token: "g".repeat(64) }, "bad_token"],
+    [{ ...valid, token: "a".repeat(66) }, "bad_token"],
+    [{ ...valid, sandbox: "true" }, "bad_sandbox"],
+    [{ ...valid, session_id: "" }, "bad_session_id"],
+    [{ ...valid, session_id: "bad id" }, "bad_session_id"],
+    [{ ...valid, title: "" }, "bad_title"],
+    [{ ...valid, title: "a".repeat(121) }, "bad_title"],
+    [{ ...valid, title: "line\nbreak" }, "bad_title"],
+    [{ ...valid, body: "" }, "bad_body"],
+    [{ ...valid, body: "b".repeat(241) }, "bad_body"],
+    [{ ...valid, body: "nul\u0000byte" }, "bad_body"],
+    [{ ...valid, approval_id: "bad id" }, "bad_approval_id"],
+  ];
+  for (const [payload, code] of cases) {
+    const res = await handle(post(payload), env);
+    assert.equal(res.status, 400, code);
+    assert.deepEqual(await res.json(), { error: code });
+  }
+
+  // Streamed body over 2 KiB cap (no content-length header) is cancelled early and answers 413.
+  let cancelled = false;
+  let chunks = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      chunks++;
+      controller.enqueue(new Uint8Array(600).fill(0x20));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const big = new Request(`${ORIGIN}/v1/send`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: stream,
+    // @ts-expect-error Node fetch requires duplex for streamed Request bodies
+    duplex: "half",
+  });
+  const rBig = await handle(big, env);
+  assert.equal(rBig.status, 413);
+  assert.equal(cancelled, true);
+  assert.ok(chunks <= Math.ceil(MAX_BODY_BYTES / 600) + 1);
+  assert.equal(fetched, 0);
 });
 
-describe("requests", () => {
-  it("caps bodies at 4 KiB", async () => {
-    const t = setup();
-    const big = JSON.stringify({ token: newToken(), env: "production", pad: "x".repeat(MAX_BODY_BYTES) });
-    expect((await t.call("/v1/devices", post(big))).status).toBe(413);
-    const { push_id, secret } = await register(t);
-    const bigSend = JSON.stringify({ ...message(push_id), pad: "x".repeat(MAX_BODY_BYTES) });
-    expect((await t.call("/v1/send", post(bigSend, secret))).status).toBe(413);
+test("enforces both IP and hashed-token rate limits and fails closed when unconfigured", async () => {
+  const ipLimiter = makeLimiter(2);
+  const tokenLimiter = makeLimiter(1);
+  const env = await baseEnv({ IP_RATE_LIMITER: ipLimiter, TOKEN_RATE_LIMITER: tokenLimiter });
+  const handle = createHandler({
+    fetch: async () => new Response(null, { status: 200 }),
+    now: () => 1_700_000_000_000,
   });
 
-  it("stops reading a streamed body without a length once it passes 4 KiB", async () => {
-    const t = setup();
-    let pulled = 0;
-    let cancelled = false;
-    const chunk = new TextEncoder().encode("x".repeat(1024));
-    const body = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        pulled++;
-        if (pulled > 100) controller.close();
-        else controller.enqueue(chunk);
-      },
-      cancel() {
-        cancelled = true;
-      },
-    });
-    const res = await t.call("/v1/devices", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body,
-      duplex: "half",
-    } as RequestInit);
-    expect(res.status).toBe(413);
-    expect(cancelled).toBe(true);
-    expect(pulled).toBeLessThan(10);
-  });
+  const base = { token: TOKEN, session_id: "s1", title: "Diri", body: "Needs your input" };
+  assert.equal((await handle(post(base), env)).status, 200);
+  // Same token hits token limiter (and key is sha256 hex, never the raw token).
+  assert.equal((await handle(post(base), env)).status, 429);
+  assert.equal(tokenLimiter.counts.has(TOKEN), false);
+  for (const k of tokenLimiter.counts.keys()) assert.match(k, /^[0-9a-f]{64}$/);
+  // Third request from same IP hits IP limiter before parsing JSON.
+  assert.equal((await handle(post({ ...base, token: "b".repeat(64) }), env)).status, 429);
 
-  it("takes JSON only, and answers unknown paths and methods", async () => {
-    const t = setup();
-    const text = { method: "POST", headers: { "content-type": "text/plain" }, body: "{}" };
-    expect((await t.call("/v1/devices", text)).status).toBe(400);
-    expect((await t.call("/v1/devices", post("{not json"))).status).toBe(400);
-    expect((await t.call("/v1/devices", post("[1]"))).status).toBe(400);
-    expect((await t.call("/v1/devices", { method: "GET" })).status).toBe(405);
-    expect((await t.call("/v1/send", { method: "GET" })).status).toBe(405);
-    expect((await t.call("/v1/devices/abc", { method: "GET" })).status).toBe(405);
-    expect((await t.call("/nope")).status).toBe(404);
-  });
+  // Missing APNs secrets -> 503.
+  const noApns = await baseEnv({ APNS_KEY_P8: "" });
+  assert.equal((await handle(post(base), noApns)).status, 503);
+
+  // Missing rate limiter binding -> fails closed 503.
+  const noLimiter = await baseEnv({ IP_RATE_LIMITER: undefined });
+  assert.equal((await handle(post(base), noLimiter)).status, 503);
 });

@@ -1,59 +1,115 @@
-// Diri push relay: the phone registers its APNs device token, the Mac sends
-// "a session needs you" through it. See README.md for the contract.
+// Diri stateless APNs signer: signs and forwards "a session needs you"
+// notifications from a user's Mac to Apple Push Notification service.
+// Zero database, zero KV, zero R2, zero npm dependencies. See README.md.
 
-import { type ApnsDeps, apnsConfigured, type PushEnv, sendToApns } from "./apns";
-import { type Env, error, json } from "./env";
-
-export type { Env };
-
-export const MAX_BODY_BYTES = 4096;
-export const SENDS_PER_MINUTE = 30;
-const WINDOW_MS = 60_000;
-
-const TOKEN_RE = /^[0-9a-fA-F]{64,200}$/;
-const PUSH_ID_RE = /^[A-Za-z0-9_-]{22}$/;
-const SESSION_ID_RE = /^[A-Za-z0-9_:-]{1,128}$/;
-const APPROVAL_ID_RE = /^[A-Za-z0-9_.:@-]{1,128}$/;
-const KINDS = new Set(["needs_input", "finished", "failed"]);
-
-interface DeviceRow {
-  push_id: string;
-  token: string;
-  env: PushEnv;
-  secret_hash: string;
+export interface RateLimiter {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-function randomBase64url(bytes: number): string {
-  const buf = new Uint8Array(bytes);
-  crypto.getRandomValues(buf);
+export interface Env {
+  IP_RATE_LIMITER?: RateLimiter;
+  TOKEN_RATE_LIMITER?: RateLimiter;
+  /** Bundle id the iPhone app ships under. */
+  APNS_TOPIC?: string;
+  /** Secrets. Unset means sends answer 503 until the owner adds them. */
+  APNS_KEY_P8?: string;
+  APNS_KEY_ID?: string;
+  APNS_TEAM_ID?: string;
+  /** Tests only: replaces api.push.apple.com / api.sandbox.push.apple.com. */
+  APNS_ORIGIN?: string;
+}
+
+export interface Deps {
+  fetch: (input: string, init?: RequestInit) => Promise<Response>;
+  now: () => number;
+}
+
+export const MAX_BODY_BYTES = 2048;
+/** APNs wants a token no older than 60 min and refreshed no more than every 20 min. */
+export const JWT_LIFETIME_MS = 50 * 60 * 1000;
+
+const TOKEN_RE = /^[0-9a-fA-F]{64}$/;
+const SESSION_ID_RE = /^[A-Za-z0-9_:-]{1,128}$/;
+const APPROVAL_ID_RE = /^[A-Za-z0-9_.:@-]{1,128}$/;
+const CONTROL_RE = /[\u0000-\u001f\u007f]/;
+
+interface CachedJwt {
+  key: string;
+  token: string;
+  issuedAt: number;
+}
+
+let cachedJwt: CachedJwt | null = null;
+
+export function resetJwtCache(): void {
+  cachedJwt = null;
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", "cache-control": "no-store" },
+  });
+}
+
+function error(status: number, code: string, detail?: string): Response {
+  return json(detail ? { error: code, detail } : { error: code }, status);
+}
+
+function base64url(bytes: Uint8Array): string {
   let binary = "";
-  for (const b of buf) binary += String.fromCharCode(b);
+  for (const b of bytes) binary += String.fromCharCode(b);
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 async function sha256Hex(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function sameHex(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
+function pemToDer(pem: string): Uint8Array {
+  const body = pem
+    .replace(/-----BEGIN [A-Z ]+-----/, "")
+    .replace(/-----END [A-Z ]+-----/, "")
+    .replace(/\s+/g, "");
+  const binary = atob(body);
+  const der = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) der[i] = binary.charCodeAt(i);
+  return der;
 }
 
-function codePoints(s: string): number {
+async function providerToken(env: Env, now: number): Promise<string> {
+  const pem = env.APNS_KEY_P8 ?? "";
+  const keyId = env.APNS_KEY_ID ?? "";
+  const teamId = env.APNS_TEAM_ID ?? "";
+  const cacheKey = `${keyId}:${teamId}:${await sha256Hex(pem)}`;
+  if (cachedJwt && cachedJwt.key === cacheKey && now - cachedJwt.issuedAt < JWT_LIFETIME_MS) {
+    return cachedJwt.token;
+  }
+  const key = await crypto.subtle.importKey(
+    "pkcs8",
+    pemToDer(pem),
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"],
+  );
+  const enc = new TextEncoder();
+  const header = base64url(enc.encode(JSON.stringify({ alg: "ES256", kid: keyId })));
+  const claims = base64url(enc.encode(JSON.stringify({ iss: teamId, iat: Math.floor(now / 1000) })));
+  const input = `${header}.${claims}`;
+  // WebCrypto returns r||s, which is already the JOSE signature format.
+  const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, enc.encode(input));
+  const token = `${input}.${base64url(new Uint8Array(sig))}`;
+  cachedJwt = { key: cacheKey, token, issuedAt: now };
+  return token;
+}
+
+function validText(v: unknown, max: number): v is string {
+  if (typeof v !== "string" || v.length === 0 || CONTROL_RE.test(v)) return false;
   let n = 0;
-  for (const _ of s) n++;
-  return n;
+  for (const _ of v) if (++n > max) return false;
+  return true;
 }
-
-function hasControl(s: string): boolean {
-  return /[\u0000-\u001f\u007f]/.test(s);
-}
-
-type Body = { ok: true; value: Record<string, unknown> } | { ok: false; response: Response };
 
 // Stops reading, and cancels the stream, as soon as the body passes the cap.
 async function readCapped(request: Request, cap: number): Promise<Uint8Array | null> {
@@ -73,11 +129,9 @@ async function readCapped(request: Request, cap: number): Promise<Uint8Array | n
   }
 }
 
-async function readJson(request: Request): Promise<Body> {
+async function readJson(request: Request): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; response: Response }> {
   const type = request.headers.get("content-type") ?? "";
-  if (!type.toLowerCase().startsWith("application/json")) {
-    return { ok: false, response: error(400, "json_only") };
-  }
+  if (!type.toLowerCase().startsWith("application/json")) return { ok: false, response: error(400, "json_only") };
   const declared = Number(request.headers.get("content-length") ?? 0);
   if (declared > MAX_BODY_BYTES) return { ok: false, response: error(413, "too_large") };
   const bytes = await readCapped(request, MAX_BODY_BYTES);
@@ -94,118 +148,101 @@ async function readJson(request: Request): Promise<Body> {
   return { ok: true, value: value as Record<string, unknown> };
 }
 
-function bearer(request: Request): string {
-  const header = request.headers.get("authorization") ?? "";
-  const match = /^Bearer\s+(\S+)$/i.exec(header);
-  return match ? match[1] : "";
+async function checkLimit(limiter: RateLimiter | undefined, key: string): Promise<Response | null> {
+  if (!limiter) return error(503, "rate_limit_unavailable");
+  try {
+    const res = await limiter.limit({ key });
+    return res.success ? null : error(429, "rate_limited");
+  } catch {
+    return error(503, "rate_limit_unavailable");
+  }
 }
 
-const NOT_FOUND = () => error(404, "not_found");
+async function send(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const ipLimited = await checkLimit(env.IP_RATE_LIMITER, request.headers.get("cf-connecting-ip") || "unknown");
+  if (ipLimited) return ipLimited;
 
-// Unknown device and wrong secret answer the same, after the same hashing work.
-async function authorize(env: Env, pushId: string, secret: string): Promise<DeviceRow | null> {
-  const presented = await sha256Hex(secret);
-  const row = PUSH_ID_RE.test(pushId)
-    ? await env.DB.prepare("SELECT push_id, token, env, secret_hash FROM devices WHERE push_id = ?")
-        .bind(pushId)
-        .first<DeviceRow>()
-    : null;
-  const expected = row?.secret_hash ?? "0".repeat(64);
-  const match = sameHex(presented, expected);
-  return row && secret && match ? row : null;
-}
-
-async function register(request: Request, env: Env, now: number): Promise<Response> {
-  const body = await readJson(request);
-  if (!body.ok) return body.response;
-  const { token, env: pushEnv } = body.value;
-  if (typeof token !== "string" || !TOKEN_RE.test(token)) return error(400, "bad_token");
-  if (pushEnv !== "sandbox" && pushEnv !== "production") return error(400, "bad_env");
-  const normalized = token.toLowerCase();
-  const pushId = randomBase64url(16);
-  const secret = randomBase64url(32);
-  const secretHash = await sha256Hex(secret);
-  await env.DB.batch([
-    env.DB.prepare("DELETE FROM devices WHERE token = ?").bind(normalized),
-    env.DB.prepare(
-      "INSERT INTO devices (push_id, token, env, secret_hash, created_at) VALUES (?, ?, ?, ?, ?)",
-    ).bind(pushId, normalized, pushEnv, secretHash, now),
-  ]);
-  return json({ push_id: pushId, secret });
-}
-
-function validText(v: unknown, max: number): v is string {
-  return typeof v === "string" && codePoints(v) <= max && !hasControl(v);
-}
-
-async function send(request: Request, env: Env, deps: ApnsDeps): Promise<Response> {
   const body = await readJson(request);
   if (!body.ok) return body.response;
   const v = body.value;
-  const pushId = typeof v.push_id === "string" ? v.push_id : "";
-  const device = await authorize(env, pushId, bearer(request));
-  if (!device) return NOT_FOUND();
 
+  if (typeof v.token !== "string" || !TOKEN_RE.test(v.token)) return error(400, "bad_token");
+  if (v.sandbox !== undefined && typeof v.sandbox !== "boolean") return error(400, "bad_sandbox");
   if (typeof v.session_id !== "string" || !SESSION_ID_RE.test(v.session_id)) return error(400, "bad_session_id");
   if (!validText(v.title, 120)) return error(400, "bad_title");
   if (!validText(v.body, 240)) return error(400, "bad_body");
-  if (typeof v.kind !== "string" || !KINDS.has(v.kind)) return error(400, "bad_kind");
   if (v.approval_id !== undefined && (typeof v.approval_id !== "string" || !APPROVAL_ID_RE.test(v.approval_id))) {
     return error(400, "bad_approval_id");
   }
-  if (!apnsConfigured(env)) return error(503, "not_configured");
+  if (!env.APNS_KEY_P8 || !env.APNS_KEY_ID || !env.APNS_TEAM_ID) return error(503, "not_configured");
 
-  const now = deps.now();
-  const counted = await env.DB.prepare(
-    `UPDATE devices SET
-       window_count = CASE WHEN ?1 - window_start >= ?2 THEN 1 ELSE window_count + 1 END,
-       window_start = CASE WHEN ?1 - window_start >= ?2 THEN ?1 ELSE window_start END
-     WHERE push_id = ?3
-     RETURNING window_count`,
-  )
-    .bind(now, WINDOW_MS, device.push_id)
-    .first<{ window_count: number }>();
-  if (!counted) return NOT_FOUND();
-  if (counted.window_count > SENDS_PER_MINUTE) return error(429, "rate_limited");
+  const token = v.token.toLowerCase();
+  const tokenLimited = await checkLimit(env.TOKEN_RATE_LIMITER, await sha256Hex(token));
+  if (tokenLimited) return tokenLimited;
 
-  const outcome = await sendToApns(env, deps, device, {
-    sessionId: v.session_id,
-    title: v.title,
-    body: v.body,
-    approvalId: typeof v.approval_id === "string" ? v.approval_id : undefined,
-  });
-  if (outcome.kind === "gone") {
-    await env.DB.prepare("DELETE FROM devices WHERE push_id = ?").bind(device.push_id).run();
+  const approvalId = typeof v.approval_id === "string" ? v.approval_id : undefined;
+  const origin = env.APNS_ORIGIN ?? (v.sandbox ? "https://api.sandbox.push.apple.com" : "https://api.push.apple.com");
+  const jwt = await providerToken(env, deps.now());
+  const collapse = (await sha256Hex(`${v.session_id}\n${approvalId ?? "summary"}`)).slice(0, 32);
+
+  const payload: Record<string, unknown> = {
+    aps: {
+      alert: { title: v.title, body: v.body },
+      sound: "default",
+      "thread-id": v.session_id,
+      category: approvalId ? "DIRI_APPROVAL" : "DIRI_SESSION",
+      "interruption-level": "active",
+    },
+    session_id: v.session_id,
+  };
+  if (approvalId) payload.approval_id = approvalId;
+
+  let response: Response;
+  try {
+    response = await deps.fetch(`${origin}/3/device/${token}`, {
+      method: "POST",
+      headers: {
+        authorization: `bearer ${jwt}`,
+        "apns-topic": env.APNS_TOPIC || "dev.dirijor.ios",
+        "apns-push-type": "alert",
+        "apns-priority": "10",
+        "apns-collapse-id": collapse,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    return error(502, "apns", "unreachable");
+  }
+
+  if (response.status === 200) {
+    await response.body?.cancel();
+    return json({ ok: true });
+  }
+  let reason = "";
+  try {
+    const parsed = (await response.json()) as { reason?: unknown };
+    if (typeof parsed.reason === "string") reason = parsed.reason.slice(0, 64);
+  } catch {
+    reason = "";
+  }
+  if (
+    response.status === 410 ||
+    (response.status === 400 && (reason === "BadDeviceToken" || reason === "DeviceTokenNotForTopic" || reason === "Unregistered"))
+  ) {
     return json({ gone: true }, 410);
   }
-  if (outcome.kind === "failed") return error(502, "apns", outcome.reason);
-  await env.DB.prepare("UPDATE devices SET last_sent_at = ? WHERE push_id = ?").bind(now, device.push_id).run();
-  return json({ ok: true });
+  return error(502, "apns", reason || `status_${response.status}`);
 }
 
-async function unregister(request: Request, env: Env, pushId: string): Promise<Response> {
-  const device = await authorize(env, pushId, bearer(request));
-  if (!device) return NOT_FOUND();
-  await env.DB.prepare("DELETE FROM devices WHERE push_id = ?").bind(device.push_id).run();
-  return new Response(null, { status: 204 });
-}
-
-export function createHandler(deps: ApnsDeps) {
+export function createHandler(deps: Deps) {
   return async (request: Request, env: Env): Promise<Response> => {
-    const url = new URL(request.url);
-    const path = url.pathname;
-    if (path === "/v1/devices") {
-      return request.method === "POST" ? register(request, env, deps.now()) : error(405, "method_not_allowed");
-    }
+    const path = new URL(request.url).pathname;
+    if (path === "/healthz") return json({ ok: true });
     if (path === "/v1/send") {
       return request.method === "POST" ? send(request, env, deps) : error(405, "method_not_allowed");
     }
-    if (path.startsWith("/v1/devices/")) {
-      const pushId = path.slice("/v1/devices/".length);
-      return request.method === "DELETE" ? unregister(request, env, pushId) : error(405, "method_not_allowed");
-    }
-    if (path === "/healthz") return json({ ok: true });
-    return NOT_FOUND();
+    return error(404, "not_found");
   };
 }
 
@@ -213,4 +250,4 @@ const handle = createHandler({ fetch: (input, init) => fetch(input, init), now: 
 
 export default {
   fetch: (request: Request, env: Env) => handle(request, env),
-} satisfies ExportedHandler<Env>;
+};
