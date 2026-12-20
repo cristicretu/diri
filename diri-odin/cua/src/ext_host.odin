@@ -254,9 +254,10 @@ when ODIN_OS == .Darwin {
 // ── Host ─────────────────────────────────────────────────────────────────────
 
 Host_Client :: struct {
-	fd:  posix.FD,
-	rx:  [dynamic]u8,
-	gone: bool,
+	fd:      posix.FD,
+	rx:      [dynamic]u8,
+	rx_head: int,
+	gone:    bool,
 }
 
 @(private = "file")
@@ -282,6 +283,7 @@ Ext_Host :: struct {
 	clients:      [dynamic]Host_Client,
 	pending:      [dynamic]Host_Pending,
 	in_rx:        [dynamic]u8,
+	in_rx_head:   int,
 }
 
 ext_host_record_binary :: proc(h: ^Ext_Host, path := "") {
@@ -520,9 +522,11 @@ ext_host_from_ext :: proc(h: ^Ext_Host, payload: string) {
 // A frame from a client: answered here (status) or passed to the extension.
 ext_host_from_client :: proc(h: ^Ext_Host, c: ^Host_Client, payload: string) -> bool {
 	op := ""
-	if v, err := json.parse(transmute([]u8)payload, allocator = context.temp_allocator); err == .None {
-		if o, ok := v.(json.Object); ok {
-			if s, sok := o["op"].(json.String); sok do op = s
+	if len(payload) <= 4096 && (strings.contains(payload, `"status"`) || strings.contains(payload, `"reload_host"`)) {
+		if v, err := json.parse(transmute([]u8)payload, allocator = context.temp_allocator); err == .None {
+			if o, ok := v.(json.Object); ok {
+				if s, sok := o["op"].(json.String); sok do op = s
+			}
 		}
 	}
 	if op == "status" {
@@ -546,7 +550,7 @@ ext_host_from_client :: proc(h: ^Ext_Host, c: ^Host_Client, payload: string) -> 
 // Runs until the extension closes stdin. Returns the exit code.
 ext_host_run :: proc(h: ^Ext_Host) -> int {
 	posix.signal(.SIGPIPE, auto_cast posix.SIG_IGN)
-	tmp: [16384]u8
+	tmp: [65536]u8
 	pfds := make([dynamic]posix.pollfd, 0, 8, context.allocator)
 	defer delete(pfds)
 	for {
@@ -564,7 +568,7 @@ ext_host_run :: proc(h: ^Ext_Host) -> int {
 			if n <= 0 do return 0 // browser closed the port
 			append(&h.in_rx, ..tmp[:n])
 			for {
-				payload, ok, bad := ext_frame_take(&h.in_rx)
+				payload, ok, bad := ext_frame_take_head(&h.in_rx, &h.in_rx_head)
 				if bad do return 1
 				if !ok do break
 				ext_host_from_ext(h, payload)
@@ -588,7 +592,7 @@ ext_host_run :: proc(h: ^Ext_Host) -> int {
 			}
 			append(&c.rx, ..tmp[:n])
 			for {
-				payload, ok, bad := ext_frame_take(&c.rx)
+				payload, ok, bad := ext_frame_take_head(&c.rx, &c.rx_head)
 				if bad {
 					c.gone = true
 					break

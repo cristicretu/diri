@@ -30,6 +30,7 @@ Ext_Conn :: struct {
 	fd:          Ext_Fd,
 	open:        bool,
 	rx:          [dynamic]u8,
+	rx_head:     int,
 	browser:     string,
 	version:     string,
 	profile:     string, // e.g. "Research", "Work", "You"
@@ -40,7 +41,11 @@ Ext_Conn :: struct {
 }
 
 Ext_Pool :: struct {
-	conns: [dynamic]Ext_Conn,
+	conns:           [dynamic]Ext_Conn,
+	scanned_dir_buf: [512]u8,
+	scanned_dir_len: int,
+	scanned_mtime:   i64,
+	scanned_valid:   bool,
 }
 
 @(thread_local) g_ext_pool: Ext_Pool // one MCP worker per process; thread-local keeps tests apart
@@ -80,6 +85,29 @@ ext_disconnect :: proc() {
 	g_ext_profiles_opened = nil
 }
 
+// O(1) cursor-based frame taker: avoids O(N) memmove on every frame by advancing `head^`
+// and only compacting when the consumed prefix is large or the buffer drains completely.
+ext_frame_take_head :: proc(buf: ^[dynamic]u8, head: ^int, allocator := context.temp_allocator) -> (payload: string, ok: bool, bad: bool) {
+	h := head^
+	avail := len(buf) - h
+	if avail < 4 do return "", false, false
+	n := int(buf[h]) | int(buf[h + 1]) << 8 | int(buf[h + 2]) << 16 | int(buf[h + 3]) << 24
+	if n < 0 || n > EXT_MAX_FRAME do return "", false, true
+	if avail < 4 + n do return "", false, false
+	payload = strings.clone(string(buf[h + 4:h + 4 + n]), allocator)
+	head^ = h + 4 + n
+	if head^ == len(buf) {
+		clear(buf)
+		head^ = 0
+	} else if head^ >= 65536 && head^ * 2 >= len(buf) {
+		rem := len(buf) - head^
+		copy(buf[:rem], buf[head^:])
+		resize(buf, rem)
+		head^ = 0
+	}
+	return payload, true, false
+}
+
 @(private = "file")
 ext_conn_roundtrip :: proc(c: ^Ext_Conn, req: string, timeout_ms: int) -> (json.Value, bool) {
 	if c == nil || !c.open do return nil, false
@@ -89,9 +117,9 @@ ext_conn_roundtrip :: proc(c: ^Ext_Conn, req: string, timeout_ms: int) -> (json.
 		return nil, false
 	}
 	start := time.tick_now()
-	tmp: [16384]u8
+	tmp: [65536]u8
 	for {
-		if payload, ok, bad := ext_frame_take(&c.rx); ok {
+		if payload, ok, bad := ext_frame_take_head(&c.rx, &c.rx_head); ok {
 			v, err := json.parse(transmute([]u8)payload, allocator = context.temp_allocator)
 			if err != .None do return nil, false
 			return v, true
@@ -117,14 +145,17 @@ ext_conn_roundtrip :: proc(c: ^Ext_Conn, req: string, timeout_ms: int) -> (json.
 @(private = "file")
 ext_prune_closed :: proc() {
 	i := 0
+	pruned := false
 	for i < len(g_ext_pool.conns) {
 		if !g_ext_pool.conns[i].open {
 			ext_conn_close(&g_ext_pool.conns[i])
 			ordered_remove(&g_ext_pool.conns, i)
+			pruned = true
 			continue
 		}
 		i += 1
 	}
+	if pruned do g_ext_pool.scanned_valid = false
 }
 
 @(private = "file")
@@ -175,14 +206,37 @@ ext_profile_info_text :: proc(profile, profile_dir, browser: string, allocator :
 }
 
 // Discovers and connects to every live native host socket in ext_bridge_dir().
+// Caches the directory scan behind ext_bridge_dir()'s mtime_ns so hot calls only run one stat().
 // If any connected host reports `host_stale: true` (Diri was upgraded while the browser stayed open),
 // asks it once to reload cleanly so Chrome respawns the new binary without manual extension reloads.
 ext_connect :: proc() -> bool {
 	ext_prune_closed()
+	dir := ext_bridge_dir(context.temp_allocator)
+	fi, st_err := os.stat(dir, context.temp_allocator)
+	if st_err != nil {
+		g_ext_pool.scanned_valid = false
+		return len(g_ext_pool.conns) > 0
+	}
+	dir_mtime := time.time_to_unix_nano(fi.modification_time)
+	now_ns := time.time_to_unix_nano(time.now())
+	subsec := (dir_mtime % 1_000_000_000) != 0
+	mtime_reliable := dir_mtime > 0
+	when ODIN_OS == .Darwin {
+		mtime_reliable = mtime_reliable && (subsec || (now_ns - dir_mtime) > 1_100_000_000)
+	} else {
+		mtime_reliable = mtime_reliable && ((subsec && (now_ns - dir_mtime) > 50_000_000) || (now_ns - dir_mtime) > 1_100_000_000)
+	}
+	scanned_dir := string(g_ext_pool.scanned_dir_buf[:g_ext_pool.scanned_dir_len])
+	if g_ext_pool.scanned_valid && mtime_reliable && scanned_dir == dir && g_ext_pool.scanned_mtime == dir_mtime {
+		return len(g_ext_pool.conns) > 0
+	}
+
 	reloaded := false
 	ext_reloaded := false // an extension restarts slower than a host
+	unconnected := 0
 	for pass in 0 ..< 2 {
-		for p in ext_socket_candidates(ext_bridge_dir()) {
+		unconnected = 0
+		for p in ext_socket_candidates(dir) {
 			already := false
 			for &ex in g_ext_pool.conns {
 				if ex.open && ex.sock_path == p {
@@ -195,6 +249,7 @@ ext_connect :: proc() -> bool {
 			fd, refused := ext_dial(p)
 			if !ext_fd_valid(fd) {
 				if refused do _ = os.remove(p)
+				else do unconnected += 1
 				continue
 			}
 			c := Ext_Conn{sock_path = strings.clone(p), fd = fd, open = true}
@@ -228,11 +283,24 @@ ext_connect :: proc() -> bool {
 					}
 				}
 			}
+			unconnected += 1
 			ext_conn_close(&c)
 		}
 		if !reloaded do break
 		time.sleep((ext_reloaded ? 1500 : 400) * time.Millisecond)
 		reloaded = false
+	}
+	if unconnected == 0 && len(dir) <= len(g_ext_pool.scanned_dir_buf) {
+		if post_fi, post_err := os.stat(dir, context.temp_allocator); post_err == nil {
+			copy(g_ext_pool.scanned_dir_buf[:len(dir)], dir)
+			g_ext_pool.scanned_dir_len = len(dir)
+			g_ext_pool.scanned_mtime = time.time_to_unix_nano(post_fi.modification_time)
+			g_ext_pool.scanned_valid = true
+		} else {
+			g_ext_pool.scanned_valid = false
+		}
+	} else {
+		g_ext_pool.scanned_valid = false
 	}
 	return len(g_ext_pool.conns) > 0
 }
@@ -696,17 +764,8 @@ ext_is_paste_step :: proc(o: json.Object) -> (is_paste: bool, plain_only: bool) 
 	return false, false
 }
 
-// Attaches system clipboard contents to any Cmd+V / Ctrl+V step in `actions_json` so
-// background extension tabs can dispatch a real ClipboardEvent('paste') + insert without stealing focus.
-ext_enrich_paste_steps :: proc(actions_json: string, allocator := context.temp_allocator) -> string {
-	if !strings.contains(actions_json, "key") && !strings.contains(actions_json, "press") {
-		return actions_json
-	}
-	v, perr := json.parse(transmute([]u8)actions_json, allocator = context.temp_allocator)
-	if perr != .None do return actions_json
-	arr, ok := v.(json.Array)
-	if !ok do return actions_json
-
+@(private = "file")
+ext_enrich_paste_array :: proc(arr: json.Array) -> bool {
 	has_paste := false
 	for item in arr {
 		o := item.(json.Object) or_continue
@@ -717,11 +776,12 @@ ext_enrich_paste_steps :: proc(actions_json: string, allocator := context.temp_a
 			}
 		}
 	}
-	if !has_paste do return actions_json
+	if !has_paste do return false
 
 	clip_text, clip_html := cua_clipboard_read(context.temp_allocator)
-	if len(clip_text) == 0 && len(clip_html) == 0 do return actions_json
+	if len(clip_text) == 0 && len(clip_html) == 0 do return false
 
+	modified := false
 	for item in arr {
 		o, ok_o := item.(json.Object)
 		if !ok_o do continue
@@ -730,7 +790,22 @@ ext_enrich_paste_steps :: proc(actions_json: string, allocator := context.temp_a
 		if _, exists := o["clipboard"]; exists do continue
 		if len(clip_text) > 0 do o["clipboard"] = json.String(clip_text)
 		if !plain_only && len(clip_html) > 0 do o["clipboard_html"] = json.String(clip_html)
+		modified = true
 	}
+	return modified
+}
+
+// Attaches system clipboard contents to any Cmd+V / Ctrl+V step in `actions_json` so
+// background extension tabs can dispatch a real ClipboardEvent('paste') + insert without stealing focus.
+ext_enrich_paste_steps :: proc(actions_json: string, allocator := context.temp_allocator) -> string {
+	if !strings.contains(actions_json, "key") && !strings.contains(actions_json, "press") {
+		return actions_json
+	}
+	v, perr := json.parse(transmute([]u8)actions_json, allocator = context.temp_allocator)
+	if perr != .None do return actions_json
+	arr, ok := v.(json.Array)
+	if !ok do return actions_json
+	if !ext_enrich_paste_array(arr) do return actions_json
 	raw, merr := json.marshal(arr, allocator = allocator)
 	if merr != nil do return actions_json
 	return string(raw)
@@ -757,16 +832,8 @@ ext_basename :: proc(path: string) -> string {
 	return path
 }
 
-// Attaches base64 file_data to `upload` steps (files <= 6 MiB) so background tabs on
-// Gmail/Slack/Linear can paste inline images or drop attachments without a hidden <input type="file">
-// and without ever triggering a native OS NSOpenPanel dialog.
-ext_enrich_upload_steps :: proc(actions_json: string, allocator := context.temp_allocator) -> string {
-	if !strings.contains(actions_json, `"upload"`) do return actions_json
-	v, perr := json.parse(transmute([]u8)actions_json, allocator = context.temp_allocator)
-	if perr != .None do return actions_json
-	arr, ok := v.(json.Array)
-	if !ok do return actions_json
-
+@(private = "file")
+ext_enrich_upload_array :: proc(arr: json.Array) -> bool {
 	modified := false
 	for item in arr {
 		o, ok_o := item.(json.Object)
@@ -803,10 +870,63 @@ ext_enrich_upload_steps :: proc(actions_json: string, allocator := context.temp_
 			modified = true
 		}
 	}
-	if !modified do return actions_json
+	return modified
+}
+
+// Attaches base64 file_data to `upload` steps (files <= 6 MiB) so background tabs on
+// Gmail/Slack/Linear can paste inline images or drop attachments without a hidden <input type="file">
+// and without ever triggering a native OS NSOpenPanel dialog.
+ext_enrich_upload_steps :: proc(actions_json: string, allocator := context.temp_allocator) -> string {
+	if !strings.contains(actions_json, `"upload"`) do return actions_json
+	v, perr := json.parse(transmute([]u8)actions_json, allocator = context.temp_allocator)
+	if perr != .None do return actions_json
+	arr, ok := v.(json.Array)
+	if !ok do return actions_json
+	if !ext_enrich_upload_array(arr) do return actions_json
 	raw, merr := json.marshal(arr, allocator = allocator)
 	if merr != nil do return actions_json
 	return string(raw)
+}
+
+// Parses `actions_json` once for ext_act: counts steps, detects download-capable ops and spatial
+// queries, and applies paste/upload enrichments without redundant json.parse / json.marshal passes.
+@(private = "file")
+ext_prepare_actions :: proc(actions_json: string, fast_batch: bool, allocator := context.temp_allocator) -> (enriched: string, step_count: int, watch_dl: bool, has_spatial: bool) {
+	v, perr := json.parse(transmute([]u8)actions_json, allocator = context.temp_allocator)
+	if perr != .None {
+		wd := !fast_batch && (strings.contains(actions_json, `"click"`) || strings.contains(actions_json, `"key"`) || strings.contains(actions_json, `"goto"`))
+		return actions_json, 0, wd, false
+	}
+	arr, ok := v.(json.Array)
+	if !ok {
+		return actions_json, 0, false, false
+	}
+	step_count = len(arr)
+	may_paste := false
+	may_upload := false
+	for item in arr {
+		o := item.(json.Object) or_continue
+		op := ext_obj_str(o, "op")
+		if !fast_batch && (op == "click" || op == "key" || op == "goto") {
+			watch_dl = true
+		}
+		if !may_paste && (strings.equal_fold(op, "key") || strings.equal_fold(op, "press")) {
+			may_paste = true
+		}
+		if !may_upload && strings.equal_fold(op, "upload") {
+			may_upload = true
+		}
+		if !has_spatial && ext_step_has_spatial(o) {
+			has_spatial = true
+		}
+	}
+	modified := false
+	if may_paste && ext_enrich_paste_array(arr) do modified = true
+	if may_upload && ext_enrich_upload_array(arr) do modified = true
+	if !modified do return actions_json, step_count, watch_dl, has_spatial
+	raw, merr := json.marshal(arr, allocator = allocator)
+	if merr != nil do return actions_json, step_count, watch_dl, has_spatial
+	return string(raw), step_count, watch_dl, has_spatial
 }
 
 // ── Native Downloads Watcher (zero extra browser permissions) ────────────────
@@ -832,15 +952,39 @@ cua_is_partial_download :: proc(name: string) -> bool {
 	return strings.has_suffix(name, ".crdownload") || strings.has_suffix(name, ".download") || strings.has_suffix(name, ".part")
 }
 
+@(private = "file")
+CUA_DL_SENTINEL_MTIME :: "__diri_dir_mtime__"
+@(private = "file")
+CUA_DL_SENTINEL_TS :: "__diri_ts_ns__"
+
 cua_downloads_snapshot :: proc(allocator := context.temp_allocator) -> map[string]i64 {
-	m := make(map[string]i64, 32, allocator)
 	dir := cua_downloads_dir(context.temp_allocator)
-	if len(dir) == 0 do return m
+	if len(dir) == 0 do return make(map[string]i64, 4, allocator)
+	fi, st_err := os.stat(dir, context.temp_allocator)
+	if st_err != nil do return make(map[string]i64, 4, allocator)
+	dir_mtime := time.time_to_unix_nano(fi.modification_time)
+	now_ns := time.time_to_unix_nano(time.now())
+	// O(1) directory-mtime fast-path: a single stat() instead of scanning thousands of files.
+	// Falls back to a full map only if the directory was modified within a coarse filesystem tick.
+	subsec := (dir_mtime % 1_000_000_000) != 0
+	fast_ok := dir_mtime > 0
+	when ODIN_OS == .Darwin {
+		fast_ok = fast_ok && (subsec || (now_ns - dir_mtime) > 1_100_000_000)
+	} else {
+		fast_ok = fast_ok && ((subsec && (now_ns - dir_mtime) > 50_000_000) || (now_ns - dir_mtime) > 1_100_000_000)
+	}
+	if fast_ok {
+		m := make(map[string]i64, 4, allocator)
+		m[CUA_DL_SENTINEL_MTIME] = dir_mtime
+		m[CUA_DL_SENTINEL_TS] = now_ns
+		return m
+	}
+	m := make(map[string]i64, 32, allocator)
 	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
 	if err != nil do return m
-	for fi in entries {
-		if fi.type == .Directory || strings.has_prefix(fi.name, ".") do continue
-		m[strings.clone(fi.name, allocator)] = time.time_to_unix_nano(fi.modification_time)
+	for e in entries {
+		if e.type == .Directory || strings.has_prefix(e.name, ".") do continue
+		m[strings.clone(e.name, allocator)] = time.time_to_unix_nano(e.modification_time)
 	}
 	return m
 }
@@ -849,17 +993,39 @@ cua_downloads_diff :: proc(before: map[string]i64, allocator := context.temp_all
 	dir := cua_downloads_dir(context.temp_allocator)
 	if len(dir) == 0 do return nil
 
+	prev_dir_mtime, has_sentinel := before[CUA_DL_SENTINEL_MTIME]
+	threshold := i64(0)
+	if has_sentinel {
+		fi, st_err := os.stat(dir, context.temp_allocator)
+		if st_err != nil do return nil
+		cur_mtime := time.time_to_unix_nano(fi.modification_time)
+		if cur_mtime == prev_dir_mtime do return nil
+		threshold = before[CUA_DL_SENTINEL_TS]
+		if cur_mtime > prev_dir_mtime && cur_mtime < threshold {
+			threshold = cur_mtime
+		}
+	}
+
 	// If a browser just started writing a .crdownload/.download file, wait briefly for rename to finish.
+	// Reuse the last directory read so we never scan twice when no partial download is in flight.
+	entries: []os.File_Info
 	for attempt in 0 ..< 8 {
-		entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+		err: os.Error
+		entries, err = os.read_all_directory_by_path(dir, context.temp_allocator)
 		if err != nil do return nil
 		has_partial := false
 		for fi in entries {
 			if fi.type == .Directory || strings.has_prefix(fi.name, ".") do continue
 			if cua_is_partial_download(fi.name) {
 				mt := time.time_to_unix_nano(fi.modification_time)
-				prev_mt, existed := before[fi.name]
-				if !existed || mt > prev_mt {
+				is_new := false
+				if has_sentinel {
+					is_new = mt >= threshold
+				} else {
+					prev_mt, existed := before[fi.name]
+					is_new = !existed || mt > prev_mt
+				}
+				if is_new {
 					has_partial = true
 					break
 				}
@@ -869,14 +1035,18 @@ cua_downloads_diff :: proc(before: map[string]i64, allocator := context.temp_all
 		time.sleep(150 * time.Millisecond)
 	}
 
-	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
-	if err != nil do return nil
 	out := make([dynamic]Cua_Download_Entry, 0, 4, allocator)
 	for fi in entries {
 		if fi.type == .Directory || strings.has_prefix(fi.name, ".") || cua_is_partial_download(fi.name) do continue
 		mt := time.time_to_unix_nano(fi.modification_time)
-		prev_mt, existed := before[fi.name]
-		if !existed || mt > prev_mt {
+		is_new := false
+		if has_sentinel {
+			is_new = mt >= threshold
+		} else {
+			prev_mt, existed := before[fi.name]
+			is_new = !existed || mt > prev_mt
+		}
+		if is_new {
 			append(&out, Cua_Download_Entry{
 				name  = strings.clone(fi.name, allocator),
 				path  = strings.clone(fi.fullpath, allocator),
@@ -1099,30 +1269,6 @@ ext_rewrite_spatial_actions_with_graph :: proc(
 	return string(raw), -1, ""
 }
 
-@(private = "file")
-ext_actions_have_spatial :: proc(actions_json: string) -> bool {
-	if !strings.contains(actions_json, "same_row") &&
-	   !strings.contains(actions_json, "right_of") &&
-	   !strings.contains(actions_json, "left_of") &&
-	   !strings.contains(actions_json, "below") &&
-	   !strings.contains(actions_json, "above") &&
-	   !strings.contains(actions_json, "inside") &&
-	   !strings.contains(actions_json, "near") &&
-	   !strings.contains(actions_json, `"icon"`) &&
-	   !strings.contains(actions_json, `"anchor"`) {
-		return false
-	}
-	v, perr := json.parse(transmute([]u8)actions_json, allocator = context.temp_allocator)
-	if perr != .None do return false
-	arr, ok := v.(json.Array)
-	if !ok do return false
-	for item in arr {
-		o := item.(json.Object) or_continue
-		if ext_step_has_spatial(o) do return true
-	}
-	return false
-}
-
 // Lines a click adds to the result when the page ignored it (background.js, followClick).
 STEP_NOTE_PREFIX :: "note: "
 
@@ -1133,14 +1279,13 @@ ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: 
 	if c == nil do return "", strings.clone(cerr, allocator)
 	t := ext_ab_tab(surface, tab, c)
 	url_before := strings.clone(t.last_url, context.temp_allocator)
-	watch_dl := !fast_batch && (strings.contains(actions_json, `"click"`) || strings.contains(actions_json, `"key"`) || strings.contains(actions_json, `"goto"`))
+	enriched, steps, watch_dl, has_spatial := ext_prepare_actions(actions_json, fast_batch, context.temp_allocator)
 	dl_before: map[string]i64
 	if watch_dl do dl_before = cua_downloads_snapshot(context.temp_allocator)
-	enriched := ext_enrich_upload_steps(ext_enrich_paste_steps(actions_json, context.temp_allocator), context.temp_allocator)
 
 	prior_executed := 0
 	prior_ms := 0
-	if ext_actions_have_spatial(enriched) {
+	if has_spatial {
 		g, gok := ext_capture_scene_graph(c, surface, tab, context.temp_allocator)
 		if !gok {
 			return "", strings.clone("could not build browser extension DOM scene graph (reload Diri extension if outdated)", allocator)
@@ -1183,10 +1328,6 @@ ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: 
 	// Sync Cmd+C / Cmd+X copy text back to the real macOS pasteboard!
 	if copied := ext_obj_str(r.obj, "copied"); len(copied) > 0 {
 		_ = cua_clipboard_write(copied)
-	}
-	steps := 0
-	if v, perr := json.parse(transmute([]u8)actions_json, allocator = context.temp_allocator); perr == .None {
-		if a, ok := v.(json.Array); ok do steps = len(a)
 	}
 	snap_raw := ext_obj_str(r.obj, "text")
 	body := ""
