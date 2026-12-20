@@ -1385,6 +1385,7 @@ journal_daemon_close_record :: proc(d: ^Daemon, th: ^Store_Thread, working: bool
 
 @(private = "file")
 journal_push_undo :: proc(d: ^Daemon, orig_idx: int, th: Store_Thread) {
+	tool_details_rest(th.id) // its tool output is on disk, and comes back with it
 	if len(d.closed_undo) >= 16 { // the full thread is on disk: dropping the memory copy loses nothing
 		store_thread_destroy(&d.closed_undo[0].thread)
 		ordered_remove(&d.closed_undo, 0)

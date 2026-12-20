@@ -2988,6 +2988,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	_ = agents_live_sweep(&d)
 	sock_ino := daemon_sock_inode(sock_path)
 	last_sock_check := time.tick_now()
+	last_details_rest := time.tick_now()
 	dlife_begin(&d) // daemon_life.odin: start line, and how the previous daemon ended
 	defer dlife_end(&d)
 	when !ODIN_TEST do crash_test_from_env("daemon") // crash_reports.odin: end-to-end test only
@@ -3279,6 +3280,10 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 				g_dlife_exit_reason = "the app is closed and nothing is running (daemon_rest.odin)"
 				break
 			}
+		}
+		if time.tick_diff(last_details_rest, now_tick) >= time.Minute {
+			last_details_rest = now_tick
+			tool_details_rest()
 		}
 
 		free_all(context.temp_allocator)
