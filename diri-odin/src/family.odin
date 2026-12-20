@@ -224,6 +224,7 @@ Fam_Seg :: struct {
 	text:   string,
 	bright: bool,
 	door:   bool, // a name that opens its agent
+	br:     bool, // starts a line
 	agent:  int,
 	mi, ri: int,
 }
@@ -315,18 +316,26 @@ fam_waiting :: proc(app: ^App_State, th: ^Store_Thread, items_in: []Fam_Item) ->
 	return out[:]
 }
 
-// Lays the sentence out in `w`, names unbroken, and draws it unless dl is nil. Returns its height.
+// Lays the sentence out in `w`, names unbroken and what follows a name (its comma) on the name's line,
+// and draws it unless dl is nil. Returns its height.
 fam_sentence :: proc(dl: ^Draw_List, segs: []Fam_Seg, x0, y0, w, pt, lh: f32, th: ^Theme, mx, my: f32, blocked: bool) -> f32 {
 	x, y := x0, y0
-	for s in segs {
+	for s, i in segs {
 		sw := measure_text(s.text, pt, .Regular)
 		text := s.text
-		if x > x0 && x + sw > x0 + w + 0.5 {
+		tail: f32
+		if s.door do for j in i + 1 ..< len(segs) {
+			if segs[j].door || segs[j].br do break
+			last := j + 1 == len(segs) || segs[j + 1].door || segs[j + 1].br
+			tail += measure_text(last ? strings.trim_right_space(segs[j].text) : segs[j].text, pt, .Regular)
+		}
+		held := i > 0 && !s.door && x > x0 && !s.br // its room was kept by the name before it
+		if x > x0 && (s.br || (!held && x + sw + tail > x0 + w + 0.5)) {
 			x, y = x0, y + lh
 			text = strings.trim_left_space(text)
 			sw = measure_text(text, pt, .Regular)
 		}
-		sw = min(sw, w)
+		sw = min(sw, max(0, w - tail))
 		if dl != nil {
 			r := Rect{x, y, sw + 2, lh}
 			col := s.bright ? th.text : th.text_muted
@@ -498,9 +507,12 @@ fam_sent_rows :: proc(dl: ^Draw_List, m: ^Store_Message, thread_id: string, mi: 
 		more(&names, len(sm.rows) - FAM_SENT_MAX, loc)
 		n := len(sm.rows)
 		after := fam_lead(&segs, n == 1 ? tr(loc, .Fam_Sent_One) : fam_fmt_first_n(tr(loc, .Fam_Sent_Many), n))
+		rows := false // long names are a list, a line each
+		if len(names) > 1 do for s in names do if s.door && measure_text(s.text, FAM_ROW_PT, .Regular) > w * 0.5 do rows = true
 		for s, i in names {
-			if i > 0 do append(&segs, Fam_Seg{text = tr(loc, .Wl_Comma)}) // titles are phrases: an "and" would read as part of one
+			if i > 0 && !rows do append(&segs, Fam_Seg{text = tr(loc, .Wl_Comma)}) // titles are phrases: an "and" would read as part of one
 			append(&segs, s)
+			segs[len(segs) - 1].br = rows
 		}
 		if len(after) > 0 do append(&segs, Fam_Seg{text = after})
 		if failed > 0 do append(&segs, Fam_Seg{text = " · "}, Fam_Seg{text = fam_fmt_n(tr(loc, .Sub_Dock_Failed), failed), bright = true})
