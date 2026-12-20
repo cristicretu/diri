@@ -135,6 +135,7 @@ test_setup_page_and_wake_button :: proc(t: ^testing.T) {
 	}
 	shot :: proc(f: ^F, png, name: string) {
 		if len(png) == 0 do return
+		frame(f, Event{kind = .Mouse_Move, x = -1, y = -1})
 		for dark in ([]bool{false, true}) {
 			g_app.dark_mode = dark
 			settle(f)
@@ -308,6 +309,7 @@ test_setup_page_and_wake_button :: proc(t: ^testing.T) {
 	shot(&f, png, "24-settings-right")
 	facts.settings[.Fast], facts.settings[.Sleep], facts.admin = .Wrong, .Wrong, false
 	answer(facts)
+	g_app.settings_scroll.offset = 1e6
 	settle(&f)
 	testing.expect(t, g_rsetup.set_r[.Fast].w == 0 && g_rsetup.copy_r[.Fix].w > 0 && g_rsetup.look_r.w > 0)
 	shot(&f, png, "25-not-an-administrator")
@@ -335,10 +337,11 @@ test_setup_page_and_wake_button :: proc(t: ^testing.T) {
 	}
 	click(&f, g_rset.new_r)
 	testing.expect(t, g_rsetup.open && g_rsetup.host_len == 0)
-	testing.expect(t, g_rsetup.key_is == .No && g_rsetup.make_r.w > 0 && g_rsetup.copy_r[.Line].w == 0)
+	testing.expect(t, g_rsetup.key_is == .No && g_rsetup.make_r.w > 0 && g_rsetup.copy_r[.Line].w == 0 && g_rsetup.add_r.w == 0)
 	shot(&f, png, "30-no-key")
 	say_key(.Make_Key, false)
 	settle(&f)
+	testing.expect(t, g_rsetup.add_r.w == 0)
 	shot(&f, png, "31-no-key-made")
 	say_key(.Key, true)
 	settle(&f)

@@ -101,6 +101,7 @@ Remote_Setup_Str :: enum u8 {
 	Pick_Do,
 	Pick_Running,
 	Pick_Waiting,
+	Pick_Failed,    // %s = why
 	Installed,
 	Sign_In,
 	Look_Failed,    // %s = why
@@ -165,15 +166,15 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.No_Key      = "This computer has no SSH key to sign in with. Creating one adds a key without a passphrase.",
 		.Make_Key    = "Create a key",
 		.Key_Failed  = "Couldn't create a key. Run ssh-keygen in a terminal.",
-		.Trust_How   = "Trust it if this is the fingerprint the PC showed:",
+		.Trust_How   = "Trust it if this matches the computer's fingerprint:",
 		.Trust       = "Trust",
 		.Trust_Failed = "Couldn't save it. Run this once in a terminal and answer yes:",
 		.Looking     = "Looking…",
 		.Magic       = "Network adapter listens for Wake",
-		.Magic_How   = "Turns on Wake on Magic Packet for the network adapter, in its driver settings.",
+		.Magic_How   = "Turns on Wake on Magic Packet in the adapter's driver settings.",
 		.Magic_Do    = "Turn on",
 		.Device      = "Network adapter may wake the PC",
-		.Device_How  = "Lets the network adapter wake the PC, in its power settings.",
+		.Device_How  = "Turns on wake in the adapter's power settings.",
 		.Device_Do   = "Allow",
 		.Fast_Off    = "Fast startup is off",
 		.Fast_Off_How = "With fast startup, many PCs don't wake after a shutdown. This turns it off for everyone who uses the PC.",
@@ -193,9 +194,10 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Pick_Do     = "Install",
 		.Pick_Running = "Installing…",
 		.Pick_Waiting = "Waiting…",
+		.Pick_Failed = "Couldn't install: %s",
 		.Installed   = "Installed",
 		.Sign_In     = "Sign in…",
-		.Look_Failed = "Couldn't look at what is there: %s",
+		.Look_Failed = "Couldn't check what's installed: %s",
 		.No_Admin    = "Its installer needs an administrator",
 		.No_Wsl      = "Runs on Windows only in WSL",
 		.No_Tool     = "Needs %s on that computer",
@@ -254,15 +256,15 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.No_Key      = "Este equipo no tiene una clave SSH con la que entrar. Al crearla se guarda sin contraseña.",
 		.Make_Key    = "Crear una clave",
 		.Key_Failed  = "No se ha podido crear una clave. Ejecuta ssh-keygen en un terminal.",
-		.Trust_How   = "Confía en él si esta es la huella que ha mostrado el PC:",
+		.Trust_How   = "Confía en él si coincide con la huella del equipo:",
 		.Trust       = "Confiar",
 		.Trust_Failed = "No se ha podido guardar. Ejecuta esto una vez en un terminal y responde yes:",
 		.Looking     = "Buscando…",
 		.Magic       = "El adaptador de red espera la señal de encendido",
-		.Magic_How   = "Activa Wake on Magic Packet en la configuración del controlador del adaptador de red.",
+		.Magic_How   = "Activa Wake on Magic Packet en la configuración del controlador del adaptador.",
 		.Magic_Do    = "Activar",
 		.Device      = "El adaptador de red puede encender el PC",
-		.Device_How  = "Permite que el adaptador de red reactive el PC, en su administración de energía.",
+		.Device_How  = "Activa la reactivación en la administración de energía del adaptador.",
 		.Device_Do   = "Permitir",
 		.Fast_Off    = "El inicio rápido está desactivado",
 		.Fast_Off_How = "Con el inicio rápido, muchos PC no se encienden tras apagarlos. Se desactiva para todos los que usan el PC.",
@@ -282,9 +284,10 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Pick_Do     = "Instalar",
 		.Pick_Running = "Instalando…",
 		.Pick_Waiting = "En espera…",
+		.Pick_Failed = "No se ha podido instalar: %s",
 		.Installed   = "Instalado",
 		.Sign_In     = "Iniciar sesión…",
-		.Look_Failed = "No se ha podido ver qué hay: %s",
+		.Look_Failed = "No se ha podido comprobar qué hay instalado: %s",
 		.No_Admin    = "Su instalador necesita un administrador",
 		.No_Wsl      = "En Windows solo funciona en WSL",
 		.No_Tool     = "Necesita %s en ese equipo",
@@ -343,15 +346,15 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.No_Key      = "这台电脑还没有可用于登录的 SSH 密钥。创建时会生成一个不带密码的密钥。",
 		.Make_Key    = "创建密钥",
 		.Key_Failed  = "无法创建密钥。请在终端中运行 ssh-keygen。",
-		.Trust_How   = "如果与电脑上显示的指纹一致，请信任它：",
+		.Trust_How   = "如果与这台电脑的指纹一致，请信任它：",
 		.Trust       = "信任",
 		.Trust_Failed = "无法保存。请在终端中运行一次并回答 yes：",
 		.Looking     = "正在查找…",
 		.Magic       = "网络适配器会等待唤醒信号",
-		.Magic_How   = "在网络适配器的驱动设置中开启 Wake on Magic Packet。",
+		.Magic_How   = "在网卡驱动设置中开启 Wake on Magic Packet。",
 		.Magic_Do    = "开启",
 		.Device      = "网络适配器可以唤醒电脑",
-		.Device_How  = "在网络适配器的电源设置中允许它唤醒电脑。",
+		.Device_How  = "在网卡的电源设置中允许唤醒。",
 		.Device_Do   = "允许",
 		.Fast_Off    = "快速启动已关闭",
 		.Fast_Off_How = "开启快速启动时，许多电脑关机后无法唤醒。此更改对这台电脑的所有用户生效。",
@@ -371,9 +374,10 @@ REMOTE_SETUP_STRINGS := [Locale][Remote_Setup_Str]string{
 		.Pick_Do     = "安装",
 		.Pick_Running = "正在安装…",
 		.Pick_Waiting = "等待中…",
+		.Pick_Failed = "无法安装：%s",
 		.Installed   = "已安装",
 		.Sign_In     = "登录…",
-		.Look_Failed = "无法查看已有内容：%s",
+		.Look_Failed = "无法检查已安装的内容：%s",
 		.No_Admin    = "安装程序需要管理员权限",
 		.No_Wsl      = "在 Windows 上只能在 WSL 中运行",
 		.No_Tool     = "那台电脑需要 %s",
@@ -752,12 +756,13 @@ remote_setup_answered :: proc(a: ^Remote_Setup_Answer) {
 @(private = "file")
 copy_box :: proc(dl: ^Draw_List, which: Remote_Setup_Copy, text: string, x, y, w: f32, th: ^Theme, loc: Locale, live: bool, mx, my: f32) -> f32 {
 	u := &g_rsetup
-	r := Rect{x, y, min(w, measure_text(text, 12.0, .Regular) + 40), 28}
+	r := Rect{x, y, min(w, measure_text(text, 11.5, .Mono) + 40), 28}
 	u.copy_r[which] = r
 	hov := live && rect_contains(r, mx, my)
+	copied := u.copied_t > 0 && u.copied == which
 	draw_rect(dl, r, hov ? th.hover_fill : Color{0, 0, 0, 0}, 7.0, hov ? th.border_strong : th.border, 1.0)
-	draw_text_ellipsized(dl, text, r.x + 10, r, r.w - 36, 12.0, th.text, .Regular)
-	draw_ui_icon(dl, u.copied_t > 0 && u.copied == which ? .Check : .Copy_01, r.x + r.w - 15, r.y + 14, 12.0, hov ? th.text : th.text_muted)
+	draw_text_ellipsized(dl, text, r.x + 10, r, r.w - 36, 11.5, th.text, .Mono)
+	draw_ui_icon(dl, copied ? .Check : .Copy_01, r.x + r.w - 15, r.y + 14, 12.0, hov || copied ? th.text : th.text_muted)
 	tip_hov(hov, r, rstr(loc, .Copy), "", 9640 + int(which))
 	return y + 28
 }
@@ -833,14 +838,21 @@ draw_settings :: proc(dl: ^Draw_List, px, top, pw, tx: f32, th: ^Theme, loc: Loc
 		r := Rect{px + tx, y + 2, measure_text(l, 12.5, .Regular) + 28, 30}
 		if any_busy && busy == s {
 			draw_text_ellipsized(dl, rstr(loc, .Changing), r.x, Rect{r.x, r.y, pw - tx, r.h}, pw - tx, 12.5, th.text_secondary, .Regular)
+		} else if any_busy {
+			draw_rect(dl, r, Color{0, 0, 0, 0}, r.h * 0.5, th.border, 1.0)
+			draw_text_center(dl, l, r, 12.0, th.text_muted, .Regular)
 		} else {
-			draw_ff_button(dl, r, l, .Outline, th, .Compact, live && !any_busy && rect_contains(r, mx, my), false, false)
-			if !any_busy do u.set_r[s] = r
+			draw_ff_button(dl, r, l, .Outline, th, .Compact, live && rect_contains(r, mx, my), false, false)
+			u.set_r[s] = r
 		}
 		y += 40
 	}
-	if u.restart do y += draw_text_wrapped(dl, rstr(loc, .Restart), px + tx, y, pw - tx, 12.5, 18, th.text) + 8
+	if u.restart {
+		y += 6
+		y += draw_text_wrapped(dl, rstr(loc, .Restart), px, y, pw, 12.5, 18, th.text) + 8
+	}
 	if wrong && !u.facts.admin {
+		y += 6
 		y += draw_text_wrapped(dl, rstr(loc, .Not_Admin), px, y, pw, 12.5, 18, th.text_secondary) + 6
 		y = copy_box(dl, .Fix, remote_windows_wake_line(u.facts), px, y, pw, th, loc, live, mx, my) + 6
 		l := rstr(loc, .Look_Again)
@@ -909,19 +921,25 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 		return
 	}
 	if fresh {
-		y = draw_line(dl, px, y, pw, th, loc, live, mx, my) + 14
-		l := rtr(loc, .Connect_Host)
-		u.add_r = Rect{px, y, measure_text(l, 12.5, .Regular) + 28, 30}
-		draw_ff_button(dl, u.add_r, l, .Outline, th, .Compact, live && rect_contains(u.add_r, mx, my), false, false)
+		y = draw_line(dl, px, y, pw, th, loc, live, mx, my)
+		if u.key_is == .Yes {
+			y += 14
+			l := rtr(loc, .Connect_Host)
+			u.add_r = Rect{px, y, measure_text(l, 12.5, .Regular) + 28, 30}
+			draw_ff_button(dl, u.add_r, l, .Outline, th, .Compact, live && rect_contains(u.add_r, mx, my), false, false)
+			y += 30
+		}
 		dl.fade = old_fade
 		dl.clip = old_clip
+		anim |= remote_setup_scroll(dl, app, y, vp, th, mx, my, dt)
 		return
 	}
 
 	// What Diri sees
 	if stuck && !online && remote_host_state(remote_setup_host()) == .Offline && !remote_conn_waking(cn) {
 		al := rstr(loc, .Again)
-		u.again_r = Rect{px + pw - measure_text(al, 12.0, .Regular) - 20, y - 2, measure_text(al, 12.0, .Regular) + 20, 24}
+		aw := measure_text(al, 12.0, .Regular) + 20
+		u.again_r = Rect{px + pw - aw + 10, y - 2, aw, 24}
 		draw_ff_button(dl, u.again_r, al, .Ghost, th, .Compact, live && rect_contains(u.again_r, mx, my), false, false)
 	}
 	y = heading(dl, rstr(loc, .Connect), px, y, pw, th)
@@ -963,7 +981,7 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 				y += 22
 			} else if u.hkey_is == .Yes && !changed {
 				y += draw_text_wrapped(dl, rstr(loc, .Trust_How), px + TX, y, pw - TX, 12.5, 18, th.text_secondary) + 2
-				y += draw_text_wrapped(dl, remote_fingerprint(string(u.hkey_buf[:u.hkey_len])), px + TX, y, pw - TX, 12.5, 18, th.text) + 6
+				y += draw_text_wrapped(dl, remote_fingerprint(string(u.hkey_buf[:u.hkey_len])), px + TX, y, pw - TX, 12.0, 18, th.text, .Mono) + 6
 				l := rstr(loc, .Trust)
 				u.trust_r = Rect{px + TX, y, measure_text(l, 12.5, .Regular) + 28, 30}
 				draw_ff_button(dl, u.trust_r, l, .Outline, th, .Compact, live && rect_contains(u.trust_r, mx, my), false, false)
@@ -1026,15 +1044,17 @@ remote_setup_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Them
 
 	known := online && u.facts_is == .Yes
 	if online && u.facts_is == .Asking {
+		y += 6
 		draw_text_ellipsized(dl, rstr(loc, .Looking), px, Rect{px, y, pw, 22}, pw, 12.5, th.text_muted, .Regular)
 		y += 26
 	} else if known {
-		y = draw_settings(dl, px, y + 2, pw, TX, th, loc, live, mx, my)
+		y = draw_settings(dl, px, y + 10, pw, TX, th, loc, live, mx, my)
 	}
 
 	// What only someone there can check
 	gl := rstr(loc, .Guide)
-	u.guide_r = Rect{px + pw - measure_text(gl, 12.0, .Regular) - 20, y + 10, measure_text(gl, 12.0, .Regular) + 20, 24}
+	gw := measure_text(gl, 12.0, .Regular) + 20
+	u.guide_r = Rect{px + pw - gw + 10, y + 10, gw, 24}
 	draw_ff_button(dl, u.guide_r, gl, .Ghost, th, .Compact, live && rect_contains(u.guide_r, mx, my), false, false)
 	y = heading(dl, rstr(loc, .By_Hand), px, y + 12, pw, th)
 	Item :: struct {

@@ -137,7 +137,7 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 		help_h: f32 = 0
 		if len(help) > 0 {
 			_, help_h = measure_text_wrapped(help, pw - 38 - 12, 12.0, 17)
-			help_h += 4
+			help_h += 6
 			row_h += help_h
 		}
 		rr := Rect{px, y, pw, row_h}
@@ -170,7 +170,7 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 		// Why it is not connected (ssh's own words) is one hover away.
 		if st != .Online do tip_hov(live && rect_contains(Rect{tx, sr.y, sw, sr.h}, mx, my), Rect{tx, sr.y, sw, sr.h}, remote_host_tip(app, h.name), "", 500 + i)
 
-		if len(help) > 0 do draw_text_wrapped(dl, help, tx, sr.y + LINE_H, pw - 38 - 12, 12.0, 17, help_c)
+		if len(help) > 0 do draw_text_wrapped(dl, help, tx, sr.y + LINE_H + 3, pw - 38 - 12, 12.0, 17, help_c)
 		fy := sr.y + LINE_H + 4 + help_h
 		vx := tx + label_w + 16
 		for f in facts {

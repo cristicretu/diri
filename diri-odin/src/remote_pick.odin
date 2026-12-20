@@ -106,7 +106,7 @@ remote_pick_draw :: proc(dl: ^Draw_List, app: ^App_State, px, top, pw: f32, th: 
 		case have && !host_agent_synced(m): // its own sign-in, in a terminal there
 			l := rstr(loc, .Sign_In)
 			w := measure_text(l, 12.0, .Regular) + 20
-			lr := Rect{px + pw - w, cy - 12, w, 24}
+			lr := Rect{px + pw - w + 10, cy - 12, w, 24}
 			u.login_r[i] = lr
 			draw_ff_button(dl, lr, l, .Ghost, th, .Compact, live && rect_contains(lr, mx, my), false, false)
 		case have: right = rstr(loc, .Installed)
@@ -119,7 +119,7 @@ remote_pick_draw :: proc(dl: ^Draw_List, app: ^App_State, px, top, pw: f32, th: 
 			draw_text_ellipsized(dl, right, px + pw - w, Rect{px + pw - w, y, w + 1, ROW}, w + 1, 12.0, th.text_muted, .Regular)
 		}
 		y += ROW
-		if j != nil && j.state == .Failed do y += draw_text_wrapped(dl, remote_install_failure(loc, j), tx, y - 2, px + pw - tx, 12.0, 17, sbg_failed_color(th)) + 6
+		if j != nil && j.state == .Failed do y += draw_text_wrapped(dl, fmt.tprintf(rstr(loc, .Pick_Failed), j.err), tx, y - 2, px + pw - tx, 12.0, 17, sbg_failed_color(th)) + 6
 	}
 	return
 }
@@ -129,7 +129,7 @@ REMOTE_PICK_FOOT :: f32(54)
 // Under the list, which is longer than the page: in sight as soon as something is ticked.
 remote_pick_foot :: proc(dl: ^Draw_List, loc: Locale, pane: Rect, px: f32, th: ^Theme, live: bool, mx, my: f32) {
 	l := rstr(loc, .Pick_Do)
-	r := Rect{px, pane.y + pane.h - REMOTE_PICK_FOOT + 10, measure_text(l, 13.0, .Regular) + 32, 30}
+	r := Rect{px, pane.y + pane.h - REMOTE_PICK_FOOT + 12, measure_text(l, 13.0, .Regular) + 32, 30}
 	g_rsetup.pick_do_r = r
 	draw_rect(dl, Rect{pane.x, pane.y + pane.h - REMOTE_PICK_FOOT, pane.w, 1}, th.border)
 	draw_ff_button(dl, r, l, .Primary, th, .Compact, live && rect_contains(r, mx, my), false, false)
