@@ -4867,6 +4867,7 @@ app_frame :: proc "c" (
 
 		case .Mouse_Up:
 			g_app.mouse_down = false
+			if sbc_confirm_release(&g_app, ev.x, ev.y) do continue // sidebar_close.odin
 			sidebar_nav_mouse_up(&g_app)
 			if pick := model_line_release(ev.x, ev.y); len(pick) > 0 && behavior_is_open(&g_app.beh, ID_MODE_MENU) {
 				select_model_id(&g_app, pick)
@@ -5981,7 +5982,7 @@ app_frame :: proc "c" (
 						}
 					}
 				case ID_CLOSE_CONFIRM:
-					sbc_confirm_click(&g_app, ev.x, ev.y)
+					sbc_confirm_press(&g_app, ev.x, ev.y) // Mouse_Up answers it
 				case ID_SBG_MENU:
 					sbg_menu_click(&g_app, ev.x, ev.y)
 				case ID_PROJECT_STYLE:
@@ -8631,7 +8632,7 @@ app_frame :: proc "c" (
 			if cm_glass do glass_surface_end(&dl, cm_tok)
 
 		case ID_CLOSE_CONFIRM:
-			anim |= sbc_confirm_draw(&dl, &g_app, &th, ov.bounds, width, height, sc, mx, my, is_top && sbc_confirm_on_top(&g_app), dt)
+			anim |= sbc_confirm_draw(&dl, &g_app, &th, ov.bounds, width, height, sc, mx, my, dt)
 
 		case ID_SBG_MENU:
 			sbg_menu_draw(&dl, &g_app, &th, ov.roving_index, sc)

@@ -44,6 +44,7 @@ GLASS_ID_ROW_CARD      :: u32(21)
 GLASS_ID_FIND_BAR       :: u32(22)
 GLASS_ID_MRU_SWITCHER   :: u32(23)
 GLASS_ID_SECRET_POPOVER :: u32(24)
+GLASS_ID_DIALOG         :: u32(25)
 
 Glass_Mode :: enum i32 {
 	Off     = 0,

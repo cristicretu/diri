@@ -22,6 +22,8 @@ SBC_HIST :: 32
 ID_CLOSE_CONFIRM :: Widget_Id(189)
 CLOSE_ASK_FROM :: 5 // ⌫ on this many rows asks first, whatever the setting, when some of them would end
 
+Sbc_Press :: enum u8 {None, Ok, No, Skip}
+
 Sidebar_Close_State :: struct {
 	hist:    [SBC_HIST]Sbsel_Id, // sessions in the order they were last open, newest first
 	hist_n:  int,
@@ -33,6 +35,7 @@ Sidebar_Close_State :: struct {
 	group:   bool, // a whole project: its rows with no session behind them go too
 	skip:    bool, // Don't ask again is ticked
 	check:   Ff_Check,
+	press:   Sbc_Press, // held down; it counts when let go there
 	ok_r:    Rect,
 	no_r:    Rect,
 	skip_r:  Rect, // zero while the setting is off: nothing left to turn off
@@ -368,8 +371,14 @@ Sbc_Str :: enum u8 {
 	Title_One,
 	Title_Many,
 	Title_Draft,
-	Busy_One,
-	Busy_Some,
+	Note_Closed_One,  // where it goes, or how to get it back
+	Note_Closed_Some,
+	Note_Busy_One,
+	Note_Busy_Some,
+	Note_Keys_One,
+	Note_Keys_Some,
+	Note_Host_One,
+	Note_Host_Some,
 	Cancel,
 	Close,
 	Discard,
@@ -378,65 +387,153 @@ Sbc_Str :: enum u8 {
 
 SBC_STRINGS := [Locale][Sbc_Str]string{
 	.EN = {
-		.Setting     = "Ask before closing a session",
-		.Title_One   = "Close this session?",
-		.Title_Many  = "Close %d sessions?",
-		.Title_Draft = "Discard this draft?",
-		.Busy_One    = "It's still working.",
-		.Busy_Some   = "%d still working.",
-		.Cancel      = "Cancel",
-		.Close       = "Close",
-		.Discard     = "Discard",
-		.Skip        = "Don't ask again",
+		.Setting          = "Ask before closing a session",
+		.Title_One        = "Close “%s”?",
+		.Title_Many       = "Close %d sessions?",
+		.Title_Draft      = "Discard this draft?",
+		.Note_Closed_One  = "You can reopen it from Closed.",
+		.Note_Closed_Some = "You can reopen them from Closed.",
+		.Note_Busy_One    = "It will keep working in Closed.",
+		.Note_Busy_Some   = "Unfinished work carries on in Closed.",
+		.Note_Keys_One    = "You can reopen it with %s.",
+		.Note_Keys_Some   = "You can reopen them with %s.",
+		.Note_Host_One    = "It ends on %s and can’t be reopened.",
+		.Note_Host_Some   = "Those on other machines can’t be reopened.",
+		.Cancel           = "Cancel",
+		.Close            = "Close",
+		.Discard          = "Discard",
+		.Skip             = "Don’t ask again",
 	},
 	.ES = {
-		.Setting     = "Preguntar antes de cerrar una sesión",
-		.Title_One   = "¿Cerrar esta sesión?",
-		.Title_Many  = "¿Cerrar %d sesiones?",
-		.Title_Draft = "¿Descartar este borrador?",
-		.Busy_One    = "Todavía está trabajando.",
-		.Busy_Some   = "%d todavía trabajando.",
-		.Cancel      = "Cancelar",
-		.Close       = "Cerrar",
-		.Discard     = "Descartar",
-		.Skip        = "No volver a preguntar",
+		.Setting          = "Preguntar antes de cerrar una sesión",
+		.Title_One        = "¿Cerrar «%s»?",
+		.Title_Many       = "¿Cerrar %d sesiones?",
+		.Title_Draft      = "¿Descartar este borrador?",
+		.Note_Closed_One  = "Puedes reabrirla desde Cerrados.",
+		.Note_Closed_Some = "Puedes reabrirlas desde Cerrados.",
+		.Note_Busy_One    = "Seguirá trabajando en Cerrados.",
+		.Note_Busy_Some   = "El trabajo pendiente sigue en Cerrados.",
+		.Note_Keys_One    = "Puedes reabrirla con %s.",
+		.Note_Keys_Some   = "Puedes reabrirlas con %s.",
+		.Note_Host_One    = "Termina en %s y no se puede reabrir.",
+		.Note_Host_Some   = "Las de otras máquinas no se pueden reabrir.",
+		.Cancel           = "Cancelar",
+		.Close            = "Cerrar",
+		.Discard          = "Descartar",
+		.Skip             = "No volver a preguntar",
 	},
 	.ZH = {
-		.Setting     = "关闭会话前询问",
-		.Title_One   = "关闭此会话？",
-		.Title_Many  = "关闭 %d 个会话？",
-		.Title_Draft = "丢弃此草稿？",
-		.Busy_One    = "它仍在工作。",
-		.Busy_Some   = "%d 个仍在工作。",
-		.Cancel      = "取消",
-		.Close       = "关闭",
-		.Discard     = "丢弃",
-		.Skip        = "不再询问",
+		.Setting          = "关闭会话前询问",
+		.Title_One        = "关闭“%s”？",
+		.Title_Many       = "关闭 %d 个会话？",
+		.Title_Draft      = "丢弃此草稿？",
+		.Note_Closed_One  = "可以从“已关闭”中重新打开。",
+		.Note_Closed_Some = "可以从“已关闭”中重新打开。",
+		.Note_Busy_One    = "它会在“已关闭”中继续工作。",
+		.Note_Busy_Some   = "未完成的工作会在“已关闭”中继续。",
+		.Note_Keys_One    = "可以用 %s 重新打开。",
+		.Note_Keys_Some   = "可以用 %s 重新打开。",
+		.Note_Host_One    = "它会在 %s 上结束，无法重新打开。",
+		.Note_Host_Some   = "其他机器上的会话无法重新打开。",
+		.Cancel           = "取消",
+		.Close            = "关闭",
+		.Discard          = "丢弃",
+		.Skip             = "不再询问",
 	},
 }
 
 sbc_tr :: proc(loc: Locale, s: Sbc_Str) -> string {return SBC_STRINGS[loc][s]}
 
-// Titles of what would close (one line), and how many are still working.
+// An alert: what it is about in bold, one line on what happens to it, the box that turns the question off,
+// and two buttons that share the width. Close sits on the right and answers Return, as the main button of
+// every dialog here does; it is not red, because what it closes can be opened again.
+SBC_W :: f32(280)
+SBC_PAD :: f32(16)
+SBC_TITLE_PT :: f32(14)
+SBC_TITLE_LH :: f32(19)
+SBC_TITLE_LINES :: 2
+SBC_NOTE_PT :: f32(12.5)
+SBC_NOTE_LH :: f32(17)
+SBC_BTN_H :: f32(32)
+
+// The session's name in the question, cut short where the whole would not fit, so it still ends in its quote.
 @(private = "file")
-sbc_facts :: proc(app: ^App_State) -> (title, name: string, busy: int) {
-	st := &app.sbc
-	if st.draft1 > 0 do return sbc_tr(app.locale, .Title_Draft), home_draft_label(app, st.draft1 - 1), 0
-	first := -1
-	for k in 0 ..< st.ids_n {
-		i := find_agent_idx_by_id(app, sbsel_id_str(&st.ids[k]))
-		if i < 0 do continue
-		if first < 0 do first = i
-		if row_working(&app.agents[i]) || resolve_agent_status(&app.agents[i]) == .Working do busy += 1
+sbc_title_one :: proc(loc: Locale, name: string, tw: f32) -> string {
+	lines: [SBC_TITLE_LINES + 1]Wrapped_Line
+	fits :: proc(s: string, tw: f32, lines: []Wrapped_Line) -> bool {
+		return wrap_text_lines(s, tw, SBC_TITLE_PT, .Semibold, lines) <= SBC_TITLE_LINES
 	}
-	if st.ids_n > 1 do return fmt.tprintf(SBC_STRINGS[app.locale][.Title_Many], st.ids_n), "", busy
-	if first >= 0 do name = agent_title(&app.agents[first], app.locale)
-	return sbc_tr(app.locale, .Title_One), name, busy
+	full := fmt.tprintf(SBC_STRINGS[loc][.Title_One], name)
+	if fits(full, tw, lines[:]) do return full
+	short :: proc(loc: Locale, name: string) -> string {
+		return fmt.tprintf(SBC_STRINGS[loc][.Title_One], fmt.tprintf("%s…", strings.trim_right_space(name)))
+	}
+	lo, hi := 0, len(name) // lo bytes fit, hi don't
+	for hi - lo > 1 {
+		mid := (lo + hi) / 2
+		cut := mid
+		for cut > lo && name[cut] & 0xC0 == 0x80 do cut -= 1 // not inside a letter
+		if cut == lo {
+			lo = mid
+			continue
+		}
+		if fits(short(loc, name[:cut]), tw, lines[:]) do lo = mid
+		else do hi = mid
+	}
+	for lo > 0 && name[lo] & 0xC0 == 0x80 do lo -= 1
+	if sp := strings.last_index_byte(name[:lo], ' '); name[lo] != ' ' && sp > lo / 2 do lo = sp // at a word, when one ends near
+	return short(loc, name[:lo])
+}
+
+@(private = "file")
+sbc_words :: proc(app: ^App_State, tw: f32) -> (title, note: string) {
+	st, loc := &app.sbc, app.locale
+	if st.draft1 > 0 do return sbc_tr(loc, .Title_Draft), home_draft_label(app, st.draft1 - 1)
+	first, busy, ends, remote := -1, 0, 0, 0
+	for &d in st.ids[:st.ids_n] {
+		i := find_agent_idx_by_id(app, sbsel_id_str(&d))
+		if i < 0 do continue
+		a := &app.agents[i]
+		if first < 0 do first = i
+		if row_working(a) || resolve_agent_status(a) == .Working do busy += 1
+		if remote_agent_is(a) do remote += 1
+		else if !sbc_shelves(app, i) do ends += 1
+	}
+	if first < 0 do return
+	one := st.ids_n == 1
+	if one do title = sbc_title_one(loc, agent_title(&app.agents[first], loc), tw)
+	else do title = fmt.tprintf(SBC_STRINGS[loc][.Title_Many], st.ids_n)
+	switch {
+	case remote > 0:
+		note = one ? fmt.tprintf(SBC_STRINGS[loc][.Note_Host_One], remote_agent_host(&app.agents[first])) : sbc_tr(loc, .Note_Host_Some)
+	case ends > 0:
+		if keys := keys_label(.Session_Reopen); len(keys) > 0 && ends <= MAX_UNDO_CLOSED {
+			note = fmt.tprintf(SBC_STRINGS[loc][one ? .Note_Keys_One : .Note_Keys_Some], keys)
+		}
+	case busy > 0:
+		note = sbc_tr(loc, one ? .Note_Busy_One : .Note_Busy_Some)
+	case:
+		note = sbc_tr(loc, one ? .Note_Closed_One : .Note_Closed_Some)
+	}
+	return
+}
+
+// Centred lines; the last one ends in … when there is more. Draws nothing without `dl`.
+@(private = "file")
+sbc_lines :: proc(dl: ^Draw_List, text: string, x, y, w, pt, lh: f32, most: int, col: Color, style: Font_Style) -> f32 {
+	lines: [SBC_TITLE_LINES + 1]Wrapped_Line
+	n := wrap_text_lines(text, w, pt, style, lines[:min(most + 1, len(lines))])
+	show := min(n, most)
+	if dl != nil do for ln, i in lines[:show] {
+		box := Rect{x - 4, y + f32(i) * lh, w + 8, lh} // draw_text_center keeps 4 on each side
+		draw_text_center(dl, i == most - 1 && n > most ? text[ln.start:] : text[ln.start:ln.end], box, pt, col, style)
+	}
+	return f32(show) * lh
 }
 
 @(private = "file")
 sbc_ask :: proc(app: ^App_State) {
-	app.sbc.group, app.sbc.skip, app.sbc.check = false, false, {}
+	app.sbc.group, app.sbc.skip, app.sbc.check, app.sbc.press = false, false, {}, .None
 	app.sbc.ok_r, app.sbc.no_r, app.sbc.skip_r = {}, {}, {}
 	if behavior_open_overlay(&app.beh, Overlay_Layer{id = ID_CLOSE_CONFIRM, kind = .Modal, initial_focus_id = ID_CLOSE_CONFIRM}) {
 		trigger_overlay_entrance(app)
@@ -459,52 +556,58 @@ sbc_confirm_layout :: proc(app: ^App_State, width, height: f32) {
 		_, _ = behavior_dismiss_top(&app.beh)
 		return
 	}
-	_, name, busy := sbc_facts(app)
-	w := min(width - 48, 340)
-	h: f32 = 20 + 22 + 18 + 30 + 18
-	if len(name) > 0 do h += 22
-	if busy > 0 do h += 20
-	if app.sbc.confirm do h += 30
+	w := min(width - 48, SBC_W)
+	h := sbc_paint(nil, app, nil, Rect{0, 0, w, 0}, 0, 0, 0)
 	behavior_set_overlay_bounds(&app.beh, ID_CLOSE_CONFIRM, Rect{(width - w) * 0.5, (height - h) * 0.42, w, h})
 }
 
-sbc_confirm_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, r: Rect, width, height, sc, mx, my: f32, top: bool, dt: f32) -> (anim: bool) {
+// Lays the dialog out from the top of `r` and draws it when there is a `dl`. Returns its height.
+@(private = "file")
+sbc_paint :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, r: Rect, mx, my, dt: f32, anim: ^bool = nil) -> f32 {
 	st := &app.sbc
-	title, name, busy := sbc_facts(app)
+	x, tw := r.x + 20, r.w - 40
+	title, note := sbc_words(app, tw)
+	y := r.y + 20
+	text, second: Color
+	if th != nil do text, second = th.text, th.text_secondary
+	y += sbc_lines(dl, title, x, y, tw, SBC_TITLE_PT, SBC_TITLE_LH, SBC_TITLE_LINES, text, .Semibold)
+	if len(note) > 0 {
+		y += 4
+		y += sbc_lines(dl, note, x, y, tw, SBC_NOTE_PT, SBC_NOTE_LH, 2, second, .Regular)
+	}
+	y += 15
+	skip_r: Rect
+	if st.confirm {
+		label := sbc_tr(app.locale, .Skip)
+		lw := min(measure_text(label, SBC_NOTE_PT, .Regular), tw - 23)
+		bx := r.x + (r.w - 23 - lw) * 0.5
+		skip_r = Rect{bx - 6, y - 5, 23 + lw + 12, 26}
+		if dl != nil {
+			anim^ |= ff_checkbox(dl, Rect{bx, y, 16, 16}, &st.check, st.skip, rect_contains(skip_r, mx, my), false, th, dt)
+			draw_text_ellipsized(dl, label, bx + 23, Rect{bx + 23, y - 1, lw + 1, 18}, lw + 1, SBC_NOTE_PT, text, .Regular)
+		}
+		y += 16 + 18
+	}
+	if dl != nil {
+		bw := (r.w - SBC_PAD * 2 - 8) * 0.5
+		st.skip_r = skip_r
+		st.no_r = Rect{r.x + SBC_PAD, y, bw, SBC_BTN_H}
+		st.ok_r = Rect{st.no_r.x + bw + 8, y, bw, SBC_BTN_H}
+		no_on, ok_on := rect_contains(st.no_r, mx, my), rect_contains(st.ok_r, mx, my)
+		draw_ff_button(dl, st.no_r, sbc_tr(app.locale, .Cancel), .Secondary, th, .Compact, no_on, no_on && st.press == .No, false)
+		draw_ff_button(dl, st.ok_r, sbc_tr(app.locale, st.draft1 > 0 ? .Discard : .Close), .Primary, th, .Compact, ok_on, ok_on && st.press == .Ok, false)
+	}
+	return y + SBC_BTN_H + SBC_PAD - r.y
+}
+
+sbc_confirm_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, r: Rect, width, height, sc, mx, my: f32, dt: f32) -> (anim: bool) {
 	draw_rect(dl, Rect{0, 0, width, height}, th.backdrop)
 	dr := rect_scale_center(r, sc)
-	draw_surface(dl, dr, 5, 16.0, th, 3)
+	if glass_enabled() do glass_surface_end(dl, glass_surface_begin(dl, GLASS_ID_DIALOG, dr, 16.0))
+	else do draw_surface(dl, dr, 5, 16.0, th, 3)
 	old := clip_push(dl, dr)
 	defer dl.clip = old
-	x, tw := r.x + 20, r.w - 40
-	y := r.y + 18
-	draw_text_ellipsized(dl, title, x, Rect{x, y, tw, 22}, tw, 15.0, th.text, .Medium)
-	y += 24
-	if len(name) > 0 {
-		draw_text_ellipsized(dl, name, x, Rect{x, y, tw, 20}, tw, 13.0, th.text_secondary, .Regular)
-		y += 22
-	}
-	if busy > 0 {
-		line := st.ids_n > 1 ? fmt.tprintf(SBC_STRINGS[app.locale][.Busy_Some], busy) : sbc_tr(app.locale, .Busy_One)
-		draw_text_ellipsized(dl, line, x, Rect{x, y, tw, 20}, tw, 13.0, th.text_secondary, .Regular)
-		y += 20
-	}
-	st.skip_r = {}
-	if app.sbc.confirm {
-		label := sbc_tr(app.locale, .Skip)
-		st.skip_r = Rect{x - 6, y + 6, min(16 + 8 + measure_text(label, 13.0, .Regular) + 12, tw + 12), 28}
-		anim = ff_checkbox(dl, Rect{x, y + 12, 16, 16}, &st.check, st.skip, top && rect_contains(st.skip_r, mx, my), false, th, dt)
-		draw_text_ellipsized(dl, label, x + 24, Rect{x + 24, y + 10, tw - 24, 20}, tw - 24, 13.0, th.text_secondary, .Regular)
-	}
-	ok := sbc_tr(app.locale, st.draft1 > 0 ? .Discard : .Close)
-	no := sbc_tr(app.locale, .Cancel)
-	ok_w := max(72, measure_text(ok, 12.5, .Regular) + 30)
-	no_w := max(72, measure_text(no, 12.5, .Regular) + 30)
-	by := r.y + r.h - 18 - 30
-	st.ok_r = Rect{r.x + r.w - 18 - ok_w, by, ok_w, 30}
-	st.no_r = Rect{st.ok_r.x - 8 - no_w, by, no_w, 30}
-	draw_ff_button(dl, st.no_r, no, .Outline, th, .Compact, top && rect_contains(st.no_r, mx, my), false, false)
-	draw_ff_button(dl, st.ok_r, ok, .Primary, th, .Compact, top && rect_contains(st.ok_r, mx, my), false, false)
+	_ = sbc_paint(dl, app, th, r, mx, my, dt, &anim)
 	return
 }
 
@@ -538,14 +641,28 @@ sbc_confirm_on_top :: proc(app: ^App_State) -> bool {
 	return ok && top.id == ID_CLOSE_CONFIRM
 }
 
-sbc_confirm_click :: proc(app: ^App_State, x, y: f32) {
-	if rect_contains(app.sbc.ok_r, x, y) {
-		sbc_confirm_yes(app)
-	} else if rect_contains(app.sbc.no_r, x, y) {
-		_, _ = behavior_dismiss_top(&app.beh)
-	} else if rect_contains(app.sbc.skip_r, x, y) {
-		app.sbc.skip = !app.sbc.skip
+@(private = "file")
+sbc_confirm_at :: proc(app: ^App_State, x, y: f32) -> Sbc_Press {
+	st := &app.sbc
+	if rect_contains(st.ok_r, x, y) do return .Ok
+	if rect_contains(st.no_r, x, y) do return .No
+	if rect_contains(st.skip_r, x, y) do return .Skip
+	return .None
+}
+
+sbc_confirm_press :: proc(app: ^App_State, x, y: f32) {app.sbc.press = sbc_confirm_at(app, x, y)}
+
+// A button counts when it is let go, so sliding off one takes the press back. True when it did something.
+sbc_confirm_release :: proc(app: ^App_State, x, y: f32) -> bool {
+	p := app.sbc.press
+	app.sbc.press = .None
+	if p == .None || !sbc_confirm_on_top(app) || sbc_confirm_at(app, x, y) != p do return false
+	#partial switch p {
+	case .Ok:   sbc_confirm_yes(app)
+	case .No:   _, _ = behavior_dismiss_top(&app.beh)
+	case .Skip: app.sbc.skip = !app.sbc.skip
 	}
+	return true
 }
 
 // While the question is up it takes every key: Return answers it, Esc leaves things as they are.

@@ -105,7 +105,15 @@ test_close_asks_first_frames :: proc(t: ^testing.T) {
 	sc_key(.Enter)
 	testing.expect(t, !ask_up())
 	testing.expect_value(t, sc_rows(), "abdefgh")
+	// Close counts when it is let go: sliding off it takes the press back.
 	ask_row_x(t, "s-d")
+	ok := g_app.sbc.ok_r
+	sc_frame(Event{kind = .Mouse_Down, x = ok.x + 9, y = ok.y + 9, key = Key_Code(1)})
+	sc_frame(Event{kind = .Mouse_Move, x = ok.x + 9, y = ok.y - 20})
+	sc_frame(Event{kind = .Mouse_Up, x = ok.x + 9, y = ok.y - 20})
+	sc_settle(3)
+	testing.expect(t, ask_up(), "let go off the button")
+	testing.expect_value(t, sc_rows(), "abdefgh")
 	ask_press_rect(g_app.sbc.ok_r)
 	testing.expect_value(t, sc_rows(), "abefgh")
 	sc_key(.Z, MOD_CMD)
