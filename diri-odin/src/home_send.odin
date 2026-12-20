@@ -348,9 +348,11 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	m.now, m.now_x, m.now_y = box, x, y
 	bord := th.border
 	ink := th.text
-	if m.wait_look { // over the chat it is solid; an outline once it is in its place
+	dashed := waited && !m.from_filled && !m.reduce ? 1 - hs_smooth(k) : 0 // it waited in dashes (queue_chat.odin)
+	if m.wait_look { // over the chat it is solid; a dashed outline once it is in its place
 		set := m.reduce ? 1 : hs_smooth(clamp(t / HS_DUR * 2 - 1, 0, 1))
 		fill_a *= 1 - set
+		dashed = set
 		bord = th.border_strong
 		ink = mix_rgb(th.text, th.text_secondary, set, th.text[3] + (th.text_secondary[3] - th.text[3]) * set)
 	}
@@ -360,7 +362,14 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	r0 := waited ? SPLIT_BUBBLE_R : f32(22)
 	old_clip := dl.clip
 	dl.clip = {}
-	if box_a > 0.002 do draw_rect(dl, box, fill, r0 + ((m.wait_look ? SPLIT_BUBBLE_R : USER_BUBBLE_R) - r0) * hs_smooth(k), bord, 1)
+	if box_a > 0.002 {
+		rad := r0 + ((m.wait_look ? SPLIT_BUBBLE_R : USER_BUBBLE_R) - r0) * hs_smooth(k)
+		dash := qchat_edge(th)
+		dash[3] *= box_a * dashed
+		bord[3] *= 1 - dashed
+		draw_rect(dl, box, fill, rad, bord, 1)
+		draw_dashed_outline(dl, box, rad, dash)
+	}
 
 	// The words: laid out as they land, then scaled and moved with the bubble.
 	n0 := dl.count
