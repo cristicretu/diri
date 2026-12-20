@@ -407,13 +407,14 @@ test_push_forget_all_and_failed_writes :: proc(t: ^testing.T) {
 	sync.mutex_guard(&g_push_test_mu)
 	dir := push_scratch("forget")
 	defer push_scratch_end(dir)
+	defer g_push_test_fail_write = false
 
 	testing.expect_value(t, push_call("POST", "/api/push", fmt.tprintf(`{{"id":"phone_keep1","token":"%s"}}`, TOK_A)).status, 200)
 	// A write that fails changes nothing: the phone stays registered in memory and on disk.
-	_ = os.chmod(dir, {.Read_User, .Execute_User})
+	g_push_test_fail_write = true
 	testing.expect_value(t, push_call("DELETE", "/api/push", `{"id":"phone_keep1"}`).status, 500)
 	testing.expect_value(t, push_call("POST", "/api/push", fmt.tprintf(`{{"id":"phone_new01","token":"%s"}}`, TOK_B)).status, 500)
-	_ = os.chmod(dir, {.Read_User, .Write_User, .Execute_User})
+	g_push_test_fail_write = false
 	saved := saved_targets(dir)
 	testing.expect_value(t, len(saved), 1)
 	{
@@ -425,18 +426,27 @@ test_push_forget_all_and_failed_writes :: proc(t: ^testing.T) {
 	testing.expect_value(t, push_call("DELETE", "/api/push", `{"id":"phone_keep1"}`).status, 200)
 	testing.expect(t, !push_has_targets())
 
+	// A real atomic write failure: blocking phone-push.json with a non-empty directory fails on
+	// every OS (EISDIR from rename on Unix, ERROR_ACCESS_DENIED from MoveFileExW on Windows).
+	path := fmt.tprintf("%s/phone-push.json", dir)
+	_ = os.remove(path)
+	_ = os.make_directory_all(fmt.tprintf("%s/blocker", path))
+	testing.expect_value(t, push_call("POST", "/api/push", fmt.tprintf(`{{"id":"phone_block","token":"%s"}}`, TOK_B)).status, 500)
+	testing.expect(t, !push_has_targets())
+	os.remove_all(path)
+
 	// Phone access off, a new code or a removed phone: everyone is forgotten.
 	testing.expect_value(t, push_call("POST", "/api/push", fmt.tprintf(`{{"id":"phone_gone1","token":"%s"}}`, TOK_A)).status, 200)
 	push_forget_all()
 	testing.expect(t, !push_has_targets())
-	testing.expect(t, !os.exists(fmt.tprintf("%s/phone-push.json", dir)))
+	testing.expect(t, !os.exists(path))
 
 	// Revoked between admitting the request and saving: nothing is saved.
 	g_push_test_admitted = false
 	testing.expect_value(t, push_call("POST", "/api/push", fmt.tprintf(`{{"id":"phone_late1","token":"%s"}}`, TOK_A)).status, 401)
 	g_push_test_admitted = true
 	testing.expect(t, !push_has_targets())
-	testing.expect(t, !os.exists(fmt.tprintf("%s/phone-push.json", dir)))
+	testing.expect(t, !os.exists(path))
 }
 
 @(test)

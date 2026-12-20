@@ -252,6 +252,9 @@ push_targets_clone :: proc(list: []Push_Target) -> [dynamic]Push_Target {
 	return out
 }
 
+// Tests: force push_commit_locked to fail before touching the file.
+g_push_test_fail_write := false
+
 // Call with g_push.mu held. The list in memory changes only once the file has: a failed write
 // leaves both as they were, so a retry does the work again. Written with owner-only 0600 mode.
 @(private = "file")
@@ -259,7 +262,9 @@ push_commit_locked :: proc(next: ^[dynamic]Push_Target) -> bool {
 	dir := push_dir()
 	if !os.exists(dir) do _ = diri_posix_mkdir_0700(strings.clone_to_cstring(dir, context.temp_allocator))
 	body := push_targets_encode(next[:])
-	if diri_atomic_write_file(strings.clone_to_cstring(push_file(), context.temp_allocator), raw_data(body), i32(len(body))) != 0 {
+	fail := false
+	when ODIN_TEST do fail = g_push_test_fail_write
+	if fail || diri_atomic_write_file(strings.clone_to_cstring(push_file(), context.temp_allocator), raw_data(body), i32(len(body))) != 0 {
 		push_targets_clear(next)
 		delete(next^)
 		next^ = nil
@@ -325,6 +330,7 @@ push_reset :: proc() {
 	sync.atomic_store(&g_push.has_prunes, false)
 	g_push.loaded = false
 	g_push.rate = {}
+	g_push_test_fail_write = false
 }
 
 // ── Gateway ──────────────────────────────────────────────────────────────────
