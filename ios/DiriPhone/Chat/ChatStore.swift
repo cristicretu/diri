@@ -20,32 +20,85 @@ final class ChatStore {
         var id: String { message.id }
     }
 
-    struct Outgoing: Identifiable, Equatable {
-        enum State: Equatable { case sending, waiting, uncertain, refused(String) }
+    struct Outgoing: Identifiable, Equatable, Codable {
+        enum State: Equatable, Codable { case sending, waiting, uncertain, refused(String) }
         let id: String
         let text: String
         var attachments: [String] = []
         var steer = false
         var state: State
+        /// Messages here with the same words that are not this one.
+        var others: Set<String>? = nil
     }
 
     let sessionID: String
     private(set) var phase: Phase = .loading
     private(set) var entries: [Entry] = []
-    private(set) var outbox: [Outgoing] = []
+    private(set) var outbox: [Outgoing] = [] { didSet { if outbox != oldValue { keep() } } }
     private(set) var todos: [ChatTodo] = []
     private(set) var plan: String?
     private(set) var features: Set<String> = []
     private(set) var hasEarlier = false
     private var loadingEarlier = false
-    var draft = ""
+    var draft = "" { didSet { if draft != oldValue { keep() } } }
 
     private unowned let model: AppModel
     private var seq: UInt64 = 0
+    private let saved: UserDefaults
+    private var gone = false
 
-    init(sessionID: String, model: AppModel) {
+    init(sessionID: String, model: AppModel, saved: UserDefaults = .standard) {
         self.sessionID = sessionID
         self.model = model
+        self.saved = saved
+        if let kept = Unsent.all(saved)[sessionID] { // property observers are quiet in here
+            draft = kept.draft
+            outbox = kept.outbox
+            for index in outbox.indices where outbox[index].state == .sending { outbox[index].state = .waiting }
+        }
+        let left = outbox.filter { $0.state == .waiting }.map(\.id)
+        if !left.isEmpty { Task { [weak self] in await self?.resume(left) } }
+    }
+
+    // MARK: - Kept while the app is closed
+
+    /// What was typed or sent here and the Mac does not have yet. iOS ends the
+    /// app whenever it likes, and takes everything in memory with it.
+    struct Unsent: Codable {
+        static let key = "chat.unsent"
+        var draft = ""
+        var outbox: [Outgoing] = []
+        var at = Date()
+
+        static func all(_ saved: UserDefaults) -> [String: Unsent] {
+            let all = saved.data(forKey: key).flatMap { try? JSONDecoder().decode([String: Unsent].self, from: $0) } ?? [:]
+            return all.filter { $0.value.at > .now - 30 * 24 * 3600 }
+        }
+    }
+
+    private func keep() {
+        guard !gone else { return }
+        var all = Unsent.all(saved)
+        all[sessionID] = draft.isEmpty && outbox.isEmpty ? nil : Unsent(draft: draft, outbox: outbox)
+        saved.set(all.isEmpty ? nil : try? JSONEncoder().encode(all), forKey: Unsent.key)
+    }
+
+    /// Messages that were on their way when the app was closed. A chat on the
+    /// Mac keeps every message's id, so one that did arrive is not sent twice;
+    /// a terminal can't tell, so there the person decides.
+    private func resume(_ ids: [String]) async {
+        while model.client(for: sessionID) == nil || model.session(sessionID) == nil {
+            try? await Task.sleep(for: .seconds(1))
+        }
+        for _ in 0 ..< 5 where features.isEmpty { // empty too when the Mac did not answer
+            features = await model.features(for: sessionID)
+            if features.isEmpty { try? await Task.sleep(for: .seconds(1)) }
+        }
+        let sure = keepsIDs
+        for id in ids {
+            guard let index = outbox.firstIndex(where: { $0.id == id }) else { continue }
+            if sure { await deliver(id) } else { outbox[index].state = .uncertain }
+        }
     }
 
     // MARK: - Reading
@@ -141,13 +194,24 @@ final class ChatStore {
 
     /// Drops outbox rows the Mac now shows as messages of its own.
     private func confirmSent() {
-        let recent = entries.suffix(6).filter(\.message.isUser).map(\.message.text)
-        outbox.removeAll {
-            switch $0.state {
-            case .sending, .uncertain: recent.contains($0.text)
-            case .waiting, .refused: false
-            }
+        let here = Set(entries.suffix(40).map(\.id))
+        outbox.removeAll { here.contains($0.id) }
+        // The message keeps the id it was sent under. By its words, a second
+        // "continue" would pass for the first and never be sent.
+        guard !keepsIDs else { return }
+        for entry in entries.suffix(6) where entry.message.isUser {
+            guard let index = outbox.firstIndex(where: {
+                ($0.state == .sending || $0.state == .uncertain) && $0.text == entry.message.text && $0.others?.contains(entry.id) != true
+            }) else { continue }
+            let item = outbox.remove(at: index)
+            for index in outbox.indices where outbox[index].text == item.text { outbox[index].others = (outbox[index].others ?? []).union([entry.id]) }
         }
+    }
+
+    private var keepsIDs: Bool { features.contains("sendOnce") && model.session(sessionID)?.surface == .chat }
+
+    private func same(_ text: String) -> Set<String> {
+        Set(entries.suffix(40).filter { $0.message.isUser && $0.message.text == text }.map(\.id))
     }
 
     // MARK: - Sending
@@ -168,7 +232,7 @@ final class ChatStore {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty else { return }
         draft = ""
-        let item = Outgoing(id: UUID().uuidString, text: text, attachments: attachments, steer: steer, state: .sending)
+        let item = Outgoing(id: UUID().uuidString, text: text, attachments: attachments, steer: steer, state: .sending, others: same(text))
         outbox.append(item)
         Task { await deliver(item.id) }
     }
@@ -177,14 +241,14 @@ final class ChatStore {
     /// draft is left alone.
     func sendSpoken(_ text: String, id: String) {
         guard !text.isEmpty, !outbox.contains(where: { $0.id == id }) else { return }
-        outbox.append(Outgoing(id: id, text: text, state: .sending))
+        outbox.append(Outgoing(id: id, text: text, state: .sending, others: same(text)))
         Task { await deliver(id) }
     }
 
     /// With a Mac that delivers each id once, a lost reply is simply retried.
     /// Without that promise the person decides: it may have arrived.
     func deliver(_ id: String) async {
-        while let index = outbox.firstIndex(where: { $0.id == id }) {
+        while !gone, let index = outbox.firstIndex(where: { $0.id == id }) {
             outbox[index].state = .sending
             guard let client = model.client(for: sessionID) else {
                 // No Mac answering right now: wait for one rather than sit at "sending".
@@ -213,6 +277,9 @@ final class ChatStore {
         }
     }
 
+    /// The app is gone: nothing more is sent or kept from here (tests).
+    func forget() { gone = true }
+
     func discard(_ id: String) {
         guard let item = outbox.first(where: { $0.id == id }) else { return }
         outbox.removeAll { $0.id == id }
@@ -225,6 +292,11 @@ final class ChatStore {
 final class ChatRegistry {
     static let shared = ChatRegistry()
     private var stores: [String: ChatStore] = [:]
+
+    /// Chats with messages still to send, without waiting to be opened.
+    func resume(model: AppModel) {
+        for (id, kept) in ChatStore.Unsent.all(.standard) where !kept.outbox.isEmpty { _ = store(for: id, model: model) }
+    }
 
     func store(for sessionID: String, model: AppModel) -> ChatStore {
         if let store = stores[sessionID] { return store }

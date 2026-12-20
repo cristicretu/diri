@@ -149,6 +149,84 @@ final class ReliabilityTests: XCTestCase {
         XCTAssertEqual(FakeMac.hits("/api/sessions"), fetches)
     }
 
+    // MARK: - What was typed
+
+    private func chat() async throws -> (AppModel, UserDefaults) {
+        let model = model()
+        try await until("the list") { model.sessions.count == 2 }
+        let saved = try XCTUnwrap(UserDefaults(suiteName: "unsent-\(UUID().uuidString)"))
+        return (model, saved)
+    }
+
+    func testWhatWasSentOfflineSurvivesTheAppClosing() async throws {
+        FakeMac.features = ["messages", "sendOnce"]
+        let send = "/api/session/s_a/send"
+        FakeMac.fail(send, times: 1000, status: 0)
+        let (model, saved) = try await chat()
+        _ = await model.features(for: "s_a")
+        var first: ChatStore? = ChatStore(sessionID: "s_a", model: model, saved: saved)
+        let reading = Task { [store = first!] in await store.run() }
+        try await until("the chat") { first?.features.isEmpty == false }
+        first?.draft = "ship it"
+        first?.send()
+        first?.draft = "half a thou"
+        try await until("a try") { FakeMac.hits(send) > 0 && first?.outbox.first?.state == .waiting }
+        let id = first?.outbox.first?.id
+        reading.cancel()
+        first?.forget() // the app was closed
+        first = nil
+
+        FakeMac.heal(send)
+        let second = ChatStore(sessionID: "s_a", model: model, saved: saved)
+        XCTAssertEqual(second.draft, "half a thou")
+        XCTAssertEqual(second.outbox.map(\.text), ["ship it"])
+        try await until("the message", timeout: 6) { FakeMac.bodies(send).last?["id"] as? String == id && FakeMac.accepted(send) == 1 }
+        XCTAssertEqual(FakeMac.bodies(send).last?["text"] as? String, "ship it")
+        // The Mac shows it: nothing is left to keep.
+        FakeMac.messages = #"{"id":"\#(id ?? "")","role":"user","text":"ship it"}"#
+        let again = Task { await second.run() }
+        defer { again.cancel() }
+        try await until("the row") { second.outbox.isEmpty }
+        second.draft = ""
+        XCTAssertNil(saved.data(forKey: ChatStore.Unsent.key))
+    }
+
+    func testTheSameWordsTwiceAreTwoMessages() async throws {
+        for features in [["messages", "sendOnce"], ["messages"]] {
+            FakeMac.reset()
+            FakeMac.features = features
+            FakeMac.messages = #"{"id":"m1","role":"user","text":"continue"},{"id":"m2","role":"agent","text":"Done."}"#
+            FakeMac.fail("/api/session/s_a/send", times: 1, status: -1) // no answer yet
+            let (model, saved) = try await chat()
+            let store = ChatStore(sessionID: "s_a", model: model, saved: saved)
+            var reading = Task { await store.run() }
+            try await until("the chat") { store.entries.count == 2 }
+            store.draft = "continue"
+            store.send()
+            reading.cancel()
+            let asked = FakeMac.hits("/api/session/s_a/messages")
+            reading = Task { await store.run() }
+            try await until("the chat again") { FakeMac.hits("/api/session/s_a/messages") > asked }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(store.outbox.map(\.text), ["continue"], "taken for the one before it \(features)")
+            reading.cancel()
+            store.forget()
+        }
+    }
+
+    func testKeysBehindALostBatchAreNotTyped() async throws {
+        let input = "/api/session/s_a/input"
+        FakeMac.fail(input, times: 1, status: 0)
+        let terminal = TerminalSession(sessionID: "s_a", client: FakeMac.client())
+        terminal.send(Array("rm -r ./build".utf8))
+        terminal.send(Array("-old\r".utf8))
+        try await until("the problem") { terminal.inputProblem == .lost }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(FakeMac.hits(input), 1, "typed the end of a command without its beginning")
+        terminal.send(Array("ls".utf8))
+        try await until("new keys") { FakeMac.accepted(input) == 1 }
+    }
+
     private func until(_ what: String, timeout: TimeInterval = 3, _ condition: () -> Bool) async throws {
         let end = Date().addingTimeInterval(timeout)
         while !condition() {
@@ -173,6 +251,9 @@ final class FakeMac: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) private static var _sessions: [String] = []
     /// What every chat holds, as `/messages` answers it; none by default.
     nonisolated(unsafe) private static var _messages: String?
+    nonisolated(unsafe) private static var _features = ["messages"]
+    nonisolated(unsafe) private static var _bodies: [String: [Data]] = [:]
+    nonisolated(unsafe) private static var _accepted: [String: Int] = [:]
     nonisolated(unsafe) private static var rules: [String: [Int]] = [:]
     nonisolated(unsafe) private static var counts: [String: Int] = [:]
     nonisolated(unsafe) private static var streams: [FakeMac] = []
@@ -201,8 +282,24 @@ final class FakeMac: URLProtocol, @unchecked Sendable {
         set { lock.withLock { _messages = newValue } }
     }
 
+    static var features: [String] {
+        get { lock.withLock { _features } }
+        set { lock.withLock { _features = newValue } }
+    }
+
+    /// What was posted to `path`, refused or not, and how many were taken.
+    static func bodies(_ path: String) -> [[String: Any]] {
+        lock.withLock { _bodies[path] ?? [] }.compactMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    }
+
+    static func accepted(_ path: String) -> Int { lock.withLock { _accepted[path] ?? 0 } }
+
+    static func heal(_ path: String) { lock.withLock { rules[path] = nil } }
+
     static func reset() {
         messages = nil
+        features = ["messages"]
+        lock.withLock { (_bodies, _accepted) = ([:], [:]) }
         let open = lock.withLock {
             _sessions = [row("s_a", "A"), row("s_b", "B")]
             rules = [:]
@@ -213,7 +310,7 @@ final class FakeMac: URLProtocol, @unchecked Sendable {
         for stream in open { stream.client?.urlProtocolDidFinishLoading(stream) }
     }
 
-    /// The next `times` requests to `path` answer `status`; 0 is a dropped link.
+    /// The next `times` requests to `path` answer `status`; 0 is a dropped link, -1 no answer at all.
     static func fail(_ path: String, times: Int, status: Int) {
         lock.withLock { rules[path, default: []] += Array(repeating: status, count: times) }
     }
@@ -247,13 +344,25 @@ final class FakeMac: URLProtocol, @unchecked Sendable {
             let rule = Self.rules[path]?.isEmpty == false ? Self.rules[path]!.removeFirst() : nil
             return (rule, Self._sessions)
         }
+        if let stream = request.httpBodyStream {
+            stream.open()
+            var data = Data(), buffer = [UInt8](repeating: 0, count: 4096)
+            while case let count = stream.read(&buffer, maxLength: buffer.count), count > 0 { data.append(buffer, count: count) }
+            stream.close()
+            Self.lock.withLock { Self._bodies[path, default: []].append(data) }
+        }
+        if rule == -1 { return }
         if let rule {
             if rule == 0 { return client!.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost)) }
             return answer(rule, Data(#"{"error":"busy"}"#.utf8))
         }
         switch path {
+        case _ where path.hasSuffix("/send") || path.hasSuffix("/input"):
+            Self.lock.withLock { Self._accepted[path, default: 0] += 1 }
+            answer(200, Data(#"{"ok":true}"#.utf8))
         case "/api/health":
-            answer(200, Data(#"{"ok":true,"host":"Studio","daemon":"connected","features":["messages"]}"#.utf8))
+            let features = Self.features.map { "\"\($0)\"" }.joined(separator: ",")
+            answer(200, Data(#"{"ok":true,"host":"Studio","daemon":"connected","features":[\#(features)]}"#.utf8))
         case "/api/sessions":
             answer(200, Data(#"{"host":"Studio","sessions":[\#(list.joined(separator: ","))],"projects":[{"id":"/c/app","name":"app","root":"/c/app"}]}"#.utf8))
         case "/api/events":
