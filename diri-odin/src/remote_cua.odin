@@ -11,7 +11,6 @@ import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:thread"
-import "base:runtime"
 
 REMOTE_CUA_FILE     :: "remote-cua.json"
 REMOTE_CUA_RETRY_MS :: i64(10 * 60 * 1000) // after a host that didn't answer
@@ -26,6 +25,7 @@ Remote_Cua :: struct {
 @(private = "file")
 g_rcua: struct {
 	mu:     sync.Mutex,
+	disk:   sync.Mutex, // around a save, taken before `mu`: the loop never waits for the disk
 	hosts:  map[string]Remote_Cua,
 	loaded: bool,
 }
@@ -52,6 +52,8 @@ remote_cua_load :: proc() {
 
 @(private = "file")
 remote_cua_save :: proc(file: string) {
+	sync.mutex_guard(&g_rcua.disk)
+	sync.mutex_lock(&g_rcua.mu)
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"version":1,"hosts":{`)
 	n := 0
@@ -64,6 +66,7 @@ remote_cua_save :: proc(file: string) {
 		n += 1
 	}
 	strings.write_string(&sb, "}}\n")
+	sync.mutex_unlock(&g_rcua.mu)
 	body := strings.to_string(sb)
 	diri_atomic_write_file(strings.clone_to_cstring(file, context.temp_allocator), raw_data(body), i32(len(body)))
 }
@@ -76,7 +79,7 @@ Remote_Cua_Ask :: struct {
 @(private = "file")
 remote_cua_ask :: proc(a: Remote_Cua_Ask) {
 	st, out, _, err := proc_exec(os.Process_Desc{command = {a.bin, "bootstrap", a.host}}, context.temp_allocator)
-	path := ""
+	path, moved := "", false
 	if err == nil && st.exited && st.exit_code == 0 do path = strings.trim_space(string(out))
 	sync.mutex_lock(&g_rcua.mu)
 	if e, ok := &g_rcua.hosts[a.host]; ok {
@@ -87,11 +90,12 @@ remote_cua_ask :: proc(a: Remote_Cua_Ask) {
 			if path != e.path {
 				delete(e.path)
 				e.path = strings.clone(path)
-				remote_cua_save(a.file)
+				moved = true
 			}
 		}
 	}
 	sync.mutex_unlock(&g_rcua.mu)
+	if moved do remote_cua_save(a.file)
 	delete(a.host)
 	delete(a.bin)
 	delete(a.file)
@@ -107,7 +111,7 @@ remote_cua_path :: proc(host: string) -> string {
 	if !e.asking && e.next >= 0 && diri_awake_ms() >= e.next {
 		if bin, found := computer_use_discover_binary("", context.temp_allocator); found && computer_use_is_native_binary(bin) {
 			ask := Remote_Cua_Ask{host = strings.clone(host), bin = strings.clone(bin), file = strings.clone(remote_cua_file())}
-			e.asking = thread.create_and_start_with_poly_data(ask, remote_cua_ask, init_context = runtime.default_context(), self_cleanup = true) != nil
+			e.asking = thread.create_and_start_with_poly_data(ask, remote_cua_ask, self_cleanup = true) != nil
 		}
 	}
 	return strings.clone(e.path, context.temp_allocator)
