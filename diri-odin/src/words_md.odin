@@ -724,6 +724,7 @@ CODEX_FILE_CITATION :: ":codex-file-citation{"
 // Length of the `:codex-file-citation{...}` directive at the start of `s` and its `path` value.
 // Only `key="value"` pairs separated by spaces count; anything else (or no `}`) gives 0.
 codex_file_citation :: proc(s: string) -> (end: int, path: string) {
+	if !strings.has_prefix(s, CODEX_FILE_CITATION) do return 0, ""
 	i := len(CODEX_FILE_CITATION)
 	for i < len(s) {
 		for i < len(s) && (s[i] == ' ' || s[i] == '\t') do i += 1
@@ -734,9 +735,10 @@ codex_file_citation :: proc(s: string) -> (end: int, path: string) {
 		q := strings.index_byte(s[i + 2:], '"')
 		if q < 0 do return 0, ""
 		value := s[i + 2:i + 2 + q]
-		if strings.index_byte(value, '\n') >= 0 do return 0, ""
+		if strings.index_any(value, "\r\n") >= 0 do return 0, ""
 		if s[k:i] == "path" do path = value
 		i += 2 + q + 1
+		if i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != '}' do return 0, ""
 	}
 	return 0, ""
 }
@@ -935,7 +937,7 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 		if b == ':' && .Link not_in base_flags && strings.has_prefix(s[i:], CODEX_FILE_CITATION) {
 			if end, path := codex_file_citation(s[i:]); end > 0 {
 				flush_lit(doc, s, lit_start, i, base_flags, link_url)
-				if len(path) > 0 {
+				if len(strings.trim_space(path)) > 0 {
 					name := path[strings.last_index_any(path, "/\\") + 1:]
 					words_push_span(doc, len(name) > 0 ? name : path, base_flags + {.Link}, path)
 				}
@@ -963,12 +965,16 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 				k := j + 2
 				pdepth := 1
 				// CommonMark `[a](<path (1).png>)`: parentheses inside `<...>` don't count.
+				angle_dest := false
 				for k < len(s) && (s[k] == ' ' || s[k] == '\t') do k += 1
 				if k < len(s) && s[k] == '<' {
-					if gt := strings.index_byte(s[k:], '>'); gt > 0 && strings.index_any(s[k + 1:k + gt], "<\n") < 0 {
+					if gt := strings.index_byte(s[k:], '>'); gt > 0 && strings.index_any(s[k + 1:k + gt], "<\r\n") < 0 {
 						e := k + gt + 1
 						for e < len(s) && (s[e] == ' ' || s[e] == '\t') do e += 1
-						if e < len(s) && s[e] == ')' do k = e // the `>` must end the destination
+						if e < len(s) && s[e] == ')' {
+							k = e // the `>` must end the destination
+							angle_dest = true
+						}
 					}
 				}
 				for k < len(s) && pdepth > 0 {
@@ -981,7 +987,7 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 					label := s[i + 1:j]
 					url := strings.trim_space(s[j + 2:k])
 					// CommonMark `[a](<path with spaces.png>)`: the brackets are not part of the target.
-					if len(url) >= 2 && url[0] == '<' && url[len(url) - 1] == '>' do url = url[1:len(url) - 1]
+					if angle_dest && len(url) >= 2 && url[0] == '<' && url[len(url) - 1] == '>' do url = url[1:len(url) - 1]
 					words_parse_inline_into(doc, label, base_flags + {.Link}, url)
 					i = k + 1
 					lit_start = i
@@ -3132,6 +3138,26 @@ test_words_md_blocks_inline_and_streaming :: proc(t: ^testing.T) {
 	unclosed := false
 	for sp in cdoc.spans do if strings.contains(sp.text, ":codex-file-citation{path=\"/a/b.pdf\"") do unclosed = true
 	testing.expect(t, unclosed, "an unclosed citation stays text")
+
+	// Strict attribute spacing, empty/blank path, and malformed `<...>` destinations.
+	strict := words_parse(":codex-file-citation{path=\"/a/b.pdf\"purpose=\"output\"} :codex-file-citation{path=\"\"} :codex-file-citation{path=\"   \"} :codex-file-citation{path=\"/tmp/dir/\"} [Bad](</tmp/a>b>)", false)
+	strict_no_space_text := false
+	strict_dir_link := false
+	strict_bad_angle := false
+	strict_link_count := 0
+	for sp in strict.spans {
+		if .Link in sp.flags {
+			strict_link_count += 1
+			if sp.text == "/tmp/dir/" && sp.url == "/tmp/dir/" do strict_dir_link = true
+			if sp.text == "Bad" && sp.url == "</tmp/a>b>" do strict_bad_angle = true
+		} else if strings.contains(sp.text, ":codex-file-citation{path=\"/a/b.pdf\"purpose=\"output\"}") {
+			strict_no_space_text = true
+		}
+	}
+	testing.expect(t, strict_no_space_text, "missing space between citation attributes stays text")
+	testing.expect(t, strict_dir_link, "trailing-slash citation falls back to full path")
+	testing.expect(t, strict_bad_angle, "malformed <...> destination is not unwrapped")
+	testing.expect_value(t, strict_link_count, 2)
 
 	has_img := false
 	has_nested_q := false
