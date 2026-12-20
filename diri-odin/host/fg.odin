@@ -5,26 +5,20 @@ package main
 // once per FG_DEBOUNCE_MS, and sent only when it changed: an idle holder stays blocked in poll.
 
 import "core:strings"
-import "core:sys/posix"
+import "../sysport/posix"
 import "core:time"
 import rp "../rproto"
 
 FG_DEBOUNCE_MS :: 300
 FG_JOBS_MS     :: 2_000 // with jobs in the background, look again: one can end without a word
 
-foreign import fg_libc "system:c"
-@(default_calling_convention = "c")
-foreign fg_libc {
-	@(link_name = "tcgetpgrp") fg_tcgetpgrp :: proc(fd: posix.FD) -> posix.pid_t ---
-}
-
-FG_SHELLS :: []string{"sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "xonsh"}
+FG_SHELLS :: []string{"sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "xonsh", "pwsh", "powershell", "cmd"}
 
 fg_is_shell :: proc(exe: string) -> bool {
 	b := exe
-	if i := strings.last_index_byte(b, '/'); i >= 0 do b = b[i + 1:]
+	if i := strings.last_index_any(b, "/\\"); i >= 0 do b = b[i + 1:]
 	b = strings.trim_prefix(b, "-")
-	for s in FG_SHELLS do if s == b do return true
+	for s in FG_SHELLS do if env_same(s, b) do return true
 	return false
 }
 
@@ -35,6 +29,7 @@ fg_now_ms :: proc() -> i64 {
 // After PTY output or client input: schedule one trailing check (no-op while one is pending).
 // Trailing, so a program the shell execs right after printing is what gets seen.
 holder_fg_note :: proc(h: ^Holder) {
+	if h.fg_due != 0 && h.fg_jobs == 0 do return
 	due := max(fg_now_ms() + FG_DEBOUNCE_MS, h.fg_checked + FG_DEBOUNCE_MS)
 	if h.fg_due == 0 || due < h.fg_due do h.fg_due = due
 }
@@ -110,21 +105,25 @@ fg_inspect :: proc(master: posix.FD) -> (pid: i32, exe: string, argv: []string, 
 // runs in the shell's own group nor a helper on another terminal is. The app has the same count for
 // local terminals (src/term_running.odin: term_jobs).
 fg_jobs :: proc(shell, fg: i32, depth := 0) -> (n: int) {
-	if shell <= 0 || depth > 8 || !fg_is_shell(fg_pid_exe(shell)) do return
-	own, session := posix.getpgid(posix.pid_t(shell)), posix.getsid(posix.pid_t(shell))
-	seen := make([dynamic]posix.pid_t, context.temp_allocator)
-	next: for k in fg_children(shell) {
-		g := posix.getpgid(posix.pid_t(k))
-		if g <= 0 || g == own || posix.getsid(posix.pid_t(k)) != session do continue
-		if i32(g) == fg {
-			n += fg_jobs(k, fg, depth + 1)
-			continue
+	when ODIN_OS != .Windows {
+		if shell <= 0 || depth > 8 || !fg_is_shell(fg_pid_exe(shell)) do return
+		own, session := posix.getpgid(posix.pid_t(shell)), posix.getsid(posix.pid_t(shell))
+		seen := make([dynamic]posix.pid_t, context.temp_allocator)
+		next: for k in fg_children(shell) {
+			g := posix.getpgid(posix.pid_t(k))
+			if g <= 0 || g == own || posix.getsid(posix.pid_t(k)) != session do continue
+			if i32(g) == fg {
+				n += fg_jobs(k, fg, depth + 1)
+				continue
+			}
+			for s in seen do if s == g do continue next
+			if strings.contains(fg_pid_exe(k), FG_PROMPT_HELPER) do continue
+			append(&seen, g)
 		}
-		for s in seen do if s == g do continue next
-		if strings.contains(fg_pid_exe(k), FG_PROMPT_HELPER) do continue
-		append(&seen, g)
+		return n + len(seen)
+	} else {
+		return 0
 	}
-	return n + len(seen)
 }
 
 FG_PROMPT_HELPER :: "gitstatusd" // Powerlevel10k's, one for every shell

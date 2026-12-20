@@ -15,7 +15,8 @@ package diri
 // ~/.diri-odin-host/bin/diri-odin-host-<build> when present with a known sha256, else prints the
 // platform; we then upload the matching artifact to a nonce temp file, verify its sha256 on the
 // host, chmod 700 and rename it into place, and retry. Builds are never overwritten in place
-// under another id; `serve` deletes builds no live holder references.
+// under another id; `serve` deletes builds no live holder references. A host that doesn't run the
+// script may be a Windows one: remote_win_host.odin has the same steps for it.
 //
 // Liveness: a Ping every 5 s; a ping unanswered for 7 s (and no frame for 12 s) = dead link. Time
 // the thread spent suspended (Mac asleep, App Nap) is never counted as silence: after a gap the
@@ -29,6 +30,9 @@ package diri
 // never cut it short. Lazy links (the app's per-host links, remote.odin) connect only while there
 // is something to do: an attached session, queued work, or a hold (Settings › Hosts open), and
 // drop the ssh REMOTE_IDLE_MS after the last of it.
+//
+// Waking (remote_wake.odin): after the user wakes a host, its link is wanted and tries every
+// REMOTE_WAKE_RETRY_MS for REMOTE_WAKE_WINDOW_MS, whatever failed before.
 //
 // Idle cost per host: one blocked thread; while connected, one wakeup per 5 s ping, one ssh.
 
@@ -125,6 +129,7 @@ Remote_Conn :: struct {
 	ssh_err_fd:  posix.FD,
 	link:        posix.FD,
 	out:         [dynamic]u8,
+	out_head:    int,
 	inq:         rp.Queue,
 	last_rx:     time.Tick,
 	next_ping:   time.Tick,
@@ -157,6 +162,16 @@ Remote_Conn :: struct {
 	next_try:   time.Tick, // thread: no connect attempt before this
 	ping_out:   time.Tick, // thread: when the unanswered ping went out ({} = none)
 	stat_idle_drops: int,  // tests: links dropped for having nothing to do
+	// Waking the host (remote_wake.odin)
+	wake_until:  i64,         // atomic, tick ns: being woken until then (0 = not)
+	wake_missed: bool,        // atomic: the last wake ran out without the host answering
+	look_again:  bool,        // atomic: the next Stats_Req asks for a new look at the host's agents (remote_install.odin)
+	wake_target: Wake_Target, // under mu
+	wake_sent:   time.Tick,   // under mu: when the packet last went out
+	stat_wake_sends: int,     // tests
+	// A Windows host (remote_win_host.odin), thread-only
+	win_exec:    string, // how the helper is started there ("" = not a Windows host, or not known yet)
+	not_windows: bool,   // asked once, and it isn't one
 }
 
 // Overridable for tests (fake ssh, artifact dir). Empty = defaults.
@@ -171,6 +186,10 @@ Remote_Config :: struct {
 	stable_ms:       int,   // 0 = REMOTE_STABLE_MS
 	idle_ms:         int,   // 0 = REMOTE_IDLE_MS
 	offline_s:       int,   // 0 = REMOTE_CHAT_OFFLINE_S
+	wake_window_ms:  int,   // 0 = REMOTE_WAKE_WINDOW_MS
+	wake_retry_ms:   int,   // 0 = REMOTE_WAKE_RETRY_MS
+	wake_resend_ms:  int,   // 0 = REMOTE_WAKE_RESEND_MS
+	wake_no_broadcast: bool, // tests: nothing reaches the local network
 }
 g_remote_cfg: Remote_Config
 
@@ -182,6 +201,15 @@ remote_set_state :: proc(cn: ^Remote_Conn, s: Remote_Host_State) {
 
 remote_conn_state :: proc(cn: ^Remote_Conn) -> Remote_Host_State {
 	return sync.atomic_load(&cn.state)
+}
+
+// A Windows host, as far as its helper has said. Where this is false for a host not reached yet, what
+// needs a shell there fails on its own.
+remote_conn_is_windows :: proc(cn: ^Remote_Conn) -> bool {
+	if cn == nil do return false
+	sync.mutex_lock(&cn.mu)
+	defer sync.mutex_unlock(&cn.mu)
+	return cn.host_os == "windows"
 }
 
 remote_set_err :: proc(cn: ^Remote_Conn, msg: string) {
@@ -252,6 +280,8 @@ remote_conn_stop :: proc(cn: ^Remote_Conn) {
 	delete(cn.name)
 	delete(cn.host_os)
 	delete(cn.host_arch)
+	delete(cn.wake_target.addr)
+	delete(cn.win_exec)
 	free(cn)
 }
 
@@ -314,18 +344,31 @@ remote_spawn_proc :: proc(argv: []string) -> (pid: posix.pid_t, io_fd: posix.FD,
 	posix_spawnattr_setflags(&at, REMOTE_SPAWN_FLAGS)
 	cargv := make([]cstring, len(argv) + 1, context.temp_allocator)
 	for a, i in argv do cargv[i] = strings.clone_to_cstring(a, context.temp_allocator)
-	envs, _ := os.environ(context.temp_allocator)
-	cenv := make([dynamic]cstring, 0, len(envs) + len(g_remote_cfg.extra_env) + 1, context.temp_allocator)
-	for e in envs {
-		skip := false
-		for x in g_remote_cfg.extra_env {
-			if eq := strings.index_byte(x, '='); eq > 0 && strings.has_prefix(e, x[:eq + 1]) do skip = true
+	envp: [^]cstring
+	if len(g_remote_cfg.extra_env) == 0 {
+		envp = posix.process_environ()
+	} else {
+		envs, _ := os.environ(context.temp_allocator)
+		prefixes := make([]string, len(g_remote_cfg.extra_env), context.temp_allocator)
+		for x, i in g_remote_cfg.extra_env {
+			if eq := strings.index_byte(x, '='); eq > 0 do prefixes[i] = x[:eq + 1]
 		}
-		if !skip do append(&cenv, strings.clone_to_cstring(e, context.temp_allocator))
+		cenv := make([dynamic]cstring, 0, len(envs) + len(g_remote_cfg.extra_env) + 1, context.temp_allocator)
+		for e in envs {
+			skip := false
+			for p in prefixes {
+				if len(p) > 0 && strings.has_prefix(e, p) {
+					skip = true
+					break
+				}
+			}
+			if !skip do append(&cenv, strings.clone_to_cstring(e, context.temp_allocator))
+		}
+		for x in g_remote_cfg.extra_env do append(&cenv, strings.clone_to_cstring(x, context.temp_allocator))
+		append(&cenv, nil)
+		envp = raw_data(cenv)
 	}
-	for x in g_remote_cfg.extra_env do append(&cenv, strings.clone_to_cstring(x, context.temp_allocator))
-	append(&cenv, nil)
-	r := posix.posix_spawn(&pid, cargv[0], &fa, &at, raw_data(cargv), raw_data(cenv))
+	r := posix.posix_spawn(&pid, cargv[0], &fa, &at, raw_data(cargv), envp)
 	posix_spawn_file_actions_destroy(&fa)
 	posix_spawnattr_destroy(&at)
 	posix.close(sv[1])
@@ -397,7 +440,7 @@ remote_load_artifacts :: proc(allocator := context.temp_allocator) -> []Remote_A
 	rest := string(data)
 	for line in strings.split_lines_iterator(&rest) {
 		f := strings.split(line, "\t", context.temp_allocator)
-		if len(f) != 4 || !rp.valid_build(f[1]) || !rp.valid_build(f[2]) || strings.index_byte(f[3], '/') >= 0 do continue
+		if len(f) != 4 || !rp.valid_build(f[1]) || !rp.valid_build(f[2]) || strings.index_any(f[3], "/\\") >= 0 || f[3] == ".." do continue
 		append(&out, Remote_Artifact{
 			platform = strings.clone(f[0], allocator), build = strings.clone(f[1], allocator), sha = strings.clone(f[2], allocator),
 			path = strings.concatenate({dir, "/", f[3]}, allocator),
@@ -412,6 +455,9 @@ remote_platform_key :: proc(sysname, machine: string) -> string {
 	switch strings.to_lower(strings.trim_space(sysname), context.temp_allocator) {
 	case "linux": os_k = "linux"
 	case "darwin": os_k = "darwin"
+	case:
+		// Git for Windows, MSYS2 and Cygwin: "MINGW64_NT-10.0-26100"
+		for k in ([]string{"mingw", "msys", "cygwin"}) do if strings.has_prefix(strings.to_lower(strings.trim_space(sysname), context.temp_allocator), k) do return "windows-amd64"
 	}
 	arch := ""
 	switch strings.trim_space(machine) {
@@ -434,11 +480,14 @@ remote_exec_script :: proc(arts: []Remote_Artifact) -> string {
 	sb := strings.builder_make(context.temp_allocator)
 	build := len(arts) > 0 ? arts[0].build : "0000000000000000"
 	fmt.sbprintf(&sb, `sh -c 'd="$HOME/.diri-odin-host/bin"; f="$d/diri-odin-host-%s"; if [ -x "$f" ]; then s=$( (sha256sum "$f" || shasum -a 256 "$f") 2>/dev/null | cut -c1-64); case "$s" in `, build)
-	for a, i in arts {
-		if i > 0 do strings.write_byte(&sb, '|')
+	n := 0
+	for a in arts {
+		if strings.has_prefix(a.platform, "windows-") do continue // never started by this script
+		if n > 0 do strings.write_byte(&sb, '|')
 		strings.write_string(&sb, a.sha)
+		n += 1
 	}
-	if len(arts) == 0 do strings.write_string(&sb, "none")
+	if n == 0 do strings.write_string(&sb, "none")
 	strings.write_string(&sb, `) echo DIRI-READY; exec "$f" serve;; esac; fi; echo "DIRI-NEED $(uname -s) $(uname -m)"'`)
 	return strings.to_string(sb)
 }
@@ -455,13 +504,50 @@ remote_nonce :: proc() -> string {
 
 // ── Link lifecycle (thread) ──────────────────────────────────────────────────
 
+// What ssh had to say, without the notices it also prints on connections that work: the first line
+// left is the reason a failed one failed. "" = only notices.
+remote_ssh_words :: proc(text: string) -> string {
+	NOTICES := [?]string{
+		"** ", // a server without post-quantum key exchange (OpenSSH 10.1 and later)
+		"Warning: Permanently added ",
+		"#< CLIXML", "<Objs ", // PowerShell's own progress records
+	}
+	sb := strings.builder_make(context.temp_allocator)
+	rest := text
+	next: for raw in strings.split_lines_iterator(&rest) {
+		line := strings.trim_space(raw)
+		if len(line) == 0 do continue
+		for n in NOTICES do if strings.has_prefix(line, n) do continue next
+		if strings.builder_len(sb) > 0 do strings.write_byte(&sb, '\n')
+		strings.write_string(&sb, line)
+	}
+	return strings.to_string(sb)
+}
+
+// `words`: the connection failed, so ssh gets a moment to finish saying why (a notice may be all
+// that has arrived). A master connection it left running can hold the pipe open: never wait for its end alone.
 @(private = "file")
-reap_ssh :: proc(cn: ^Remote_Conn) -> string {
+reap_ssh :: proc(cn: ^Remote_Conn, words := false) -> string {
 	msg := ""
 	if cn.ssh_err_fd >= 0 {
-		buf: [2048]u8
-		n := posix.read(cn.ssh_err_fd, &buf[0], len(buf))
-		if n > 0 do msg = strings.clone(strings.trim_space(string(buf[:n])), context.temp_allocator)
+		if words {
+			buf: [8192]u8
+			n := 0
+			deadline := time.tick_add(time.tick_now(), 500 * time.Millisecond)
+			for n < len(buf) {
+				got := posix.read(cn.ssh_err_fd, &buf[n], c.size_t(len(buf) - n))
+				if got > 0 {
+					n += int(got)
+					continue
+				}
+				if got == 0 || (posix.errno() != .EAGAIN && posix.errno() != .EINTR) do break
+				left := time.duration_milliseconds(time.tick_diff(time.tick_now(), deadline))
+				if left <= 0 do break
+				pfd := posix.pollfd{fd = cn.ssh_err_fd, events = {.IN}}
+				_ = posix.poll(&pfd, 1, c.int(left) + 1)
+			}
+			msg = remote_ssh_words(string(buf[:n]))
+		}
 		posix.close(cn.ssh_err_fd)
 		cn.ssh_err_fd = -1
 	}
@@ -472,12 +558,22 @@ reap_ssh :: proc(cn: ^Remote_Conn) -> string {
 	if cn.ssh_pid > 0 {
 		posix.kill(cn.ssh_pid, .SIGTERM)
 		st: c.int
-		for _ in 0 ..< 100 {
-			if posix.waitpid(cn.ssh_pid, &st, {.NOHANG}) != 0 do break
-			time.sleep(10 * time.Millisecond)
+		deadline := time.tick_add(time.tick_now(), 1000 * time.Millisecond)
+		nap := 250 * time.Microsecond
+		reaped := false
+		for {
+			if posix.waitpid(cn.ssh_pid, &st, {.NOHANG}) != 0 {
+				reaped = true
+				break
+			}
+			if time.tick_diff(time.tick_now(), deadline) <= 0 do break
+			time.sleep(nap)
+			nap = min(nap * 2, 10 * time.Millisecond)
 		}
-		posix.kill(cn.ssh_pid, .SIGKILL)
-		posix.waitpid(cn.ssh_pid, &st, {.NOHANG})
+		if !reaped {
+			posix.kill(cn.ssh_pid, .SIGKILL)
+			posix.waitpid(cn.ssh_pid, &st, {.NOHANG})
+		}
 		cn.ssh_pid = 0
 	}
 	return msg
@@ -531,11 +627,12 @@ write_all_fd :: proc(fd: posix.FD, data: []u8) -> bool {
 
 // Upload one artifact through a second ssh; true when the host verified and installed it.
 @(private = "file")
-upload :: proc(cn: ^Remote_Conn, a: Remote_Artifact) -> (ok: bool, err: string) {
-	if remote_sha256_file(a.path) != a.sha do return false, "local helper artifact is corrupt (sha256 mismatch); rebuild it"
+upload :: proc(cn: ^Remote_Conn, a: Remote_Artifact, windows := false) -> (ok: bool, err: string) {
 	data, rerr := os.read_entire_file_from_path(a.path, context.temp_allocator)
 	if rerr != nil do return false, "helper artifact missing"
-	pid, fd, efd, sok := remote_spawn_proc(remote_ssh_argv(cn.name, remote_install_script(a, remote_nonce())))
+	if remote_sha256_hex(data) != a.sha do return false, "local helper artifact is corrupt (sha256 mismatch); rebuild it"
+	script := windows ? remote_windows_command(remote_windows_install_script(a, len(data), remote_nonce())) : remote_install_script(a, remote_nonce())
+	pid, fd, efd, sok := remote_spawn_proc(remote_ssh_argv(cn.name, script))
 	if !sok do return false, "could not start ssh"
 	cn.ssh_pid, cn.link, cn.ssh_err_fd = pid, fd, efd
 	cn.stat_uploads += 1
@@ -552,7 +649,7 @@ upload :: proc(cn: ^Remote_Conn, a: Remote_Artifact) -> (ok: bool, err: string) 
 			break
 		}
 	}
-	msg := reap_ssh(cn)
+	msg := reap_ssh(cn, words = true)
 	switch result {
 	case "DIRI-INSTALLED":
 		return true, ""
@@ -560,6 +657,85 @@ upload :: proc(cn: ^Remote_Conn, a: Remote_Artifact) -> (ok: bool, err: string) 
 		return false, "upload corrupted in transit (sha256 mismatch on the host)"
 	}
 	return false, len(msg) > 0 ? msg : "upload failed"
+}
+
+// Whether an ssh that failed with `code` had got as far as running the command. 255 is ssh's own code
+// for not getting there, but cmd.exe gives it too, for a script it can't read: then ssh itself has
+// said nothing about the way there. `words`: remote_ssh_words.
+remote_ssh_let_in :: proc(code: int, words: string) -> bool {
+	if code != 255 do return code > 0
+	if len(words) == 0 do return false
+	at, _ := remote_setup_step(false, {}, words) // remote_setup.odin
+	return at == .Ready
+}
+
+// The exit code of an ssh whose output has ended; -1 = it hasn't ended. Call before reap_ssh.
+@(private = "file")
+ssh_exit_code :: proc(cn: ^Remote_Conn) -> int {
+	st: c.int
+	deadline := time.tick_add(time.tick_now(), 2000 * time.Millisecond)
+	nap := 250 * time.Microsecond
+	for {
+		if posix.waitpid(cn.ssh_pid, &st, {.NOHANG}) == cn.ssh_pid {
+			cn.ssh_pid = 0
+			return int(posix.WEXITSTATUS(st))
+		}
+		if time.tick_diff(time.tick_now(), deadline) <= 0 do break
+		time.sleep(nap)
+		nap = min(nap * 2, 10 * time.Millisecond)
+	}
+	return -1
+}
+
+// Asks a host that didn't run the script whether it is a Windows one, and has the helper put there.
+// With ok, cn.win_exec starts it. asked = false: no answer to go by; whatever was wrong before stands.
+@(private = "file")
+windows_prepare :: proc(cn: ^Remote_Conn, arts: []Remote_Artifact) -> (ok: bool, asked: bool, err: string) {
+	art := remote_windows_artifact(arts)
+	if art == nil do return false, false, ""
+	pid, fd, efd, sok := remote_spawn_proc(remote_ssh_argv(cn.name, remote_windows_command(remote_windows_probe_script(art.build, art.sha))))
+	if !sok do return false, false, ""
+	cn.ssh_pid, cn.link, cn.ssh_err_fd = pid, fd, efd
+	shutdown(c.int(fd), 1)
+	q: rp.Queue
+	defer rp.queue_destroy(&q)
+	p: Remote_Win_Probe
+	said, ended := false, false
+	for !said {
+		line, lok := read_line(fd, &q, 60_000) // a PC that has just started takes its time over PowerShell
+		if !lok {
+			ended = true
+			break
+		}
+		if strings.has_prefix(line, "DIRI-WIN ") {
+			said = true
+			p, ok = remote_windows_parse_probe(line)
+		}
+	}
+	code := ended ? ssh_exit_code(cn) : -1
+	msg := reap_ssh(cn, words = ended)
+	if ended do cn.not_windows = remote_ssh_let_in(code, msg)
+	if !said do return false, false, ""
+	if !ok do return false, true, "The user folder on this PC has a name Diri can't use"
+	if p.arch != "AMD64" && p.arch != "ARM64" {
+		cn.fatal = true
+		return false, true, "32-bit Windows is not supported"
+	}
+	serve := remote_windows_serve_command(p)
+	if len(serve) == 0 {
+		cn.fatal = true
+		return false, true, REMOTE_WIN_SHELL_MSG
+	}
+	if !p.ready {
+		uok, uerr := upload(cn, art^, windows = true)
+		if !uok {
+			if strings.has_prefix(uerr, "local helper") do cn.fatal = true
+			return false, true, uerr
+		}
+	}
+	delete(cn.win_exec)
+	cn.win_exec = strings.clone(serve)
+	return true, true, ""
 }
 
 // Bootstrap + handshake. On success cn.link carries frames and Hello_Ok was received.
@@ -574,16 +750,17 @@ remote_link_open :: proc(cn: ^Remote_Conn) -> (ok: bool, err: string) {
 		return false, "the remote helper is not built (run diri-odin/host/build.sh)"
 	}
 	for attempt in 0 ..< 3 {
-		pid, fd, efd, sok := remote_spawn_proc(remote_ssh_argv(cn.name, remote_exec_script(arts)))
+		pid, fd, efd, sok := remote_spawn_proc(remote_ssh_argv(cn.name, len(cn.win_exec) > 0 ? cn.win_exec : remote_exec_script(arts)))
 		if !sok do return false, "could not start ssh"
 		cn.ssh_pid, cn.link, cn.ssh_err_fd = pid, fd, efd
 		cn.stat_connects += 1
-		clear(&cn.out)
+		out_reset(cn)
 		rp.write_hello(&cn.out, arts[0].build)
 		write_all_fd(fd, cn.out[:])
-		clear(&cn.out)
+		out_reset(cn)
 		rp.queue_destroy(&cn.inq)
 		marker := ""
+		asked_at := time.tick_now()
 		for {
 			line, lok := read_line(fd, &cn.inq, 30_000)
 			if !lok do break
@@ -639,15 +816,28 @@ remote_link_open :: proc(cn: ^Remote_Conn) -> (ok: bool, err: string) {
 				}
 				append(&cn.inq.buf, ..buf[:n])
 			}
-			msg := reap_ssh(cn)
+			msg := reap_ssh(cn, words = true)
 			return false, len(msg) > 0 ? msg : "host helper did not answer"
 		}
-		msg := reap_ssh(cn)
+		// No answer to the script from a host that is there: cmd or PowerShell got it. (A helper that
+		// Windows no longer starts, removed or of an older build, ends up here too.)
+		silent := len(marker) == 0 && !cn.not_windows && time.duration_seconds(time.tick_since(asked_at)) < 29
+		code := silent ? ssh_exit_code(cn) : -1
+		msg := reap_ssh(cn, words = true)
+		silent = silent && remote_ssh_let_in(code, msg)
+		f := strings.fields(marker, context.temp_allocator)
+		plat := len(f) >= 3 ? remote_platform_key(f[1], f[2]) : ""
+		if silent || strings.has_prefix(plat, "windows-") {
+			if attempt == 2 do break
+			delete(cn.win_exec)
+			cn.win_exec = ""
+			wok, asked, werr := windows_prepare(cn, arts)
+			if wok do continue
+			if asked do return false, werr
+		}
 		if !strings.has_prefix(marker, "DIRI-NEED") {
 			return false, len(msg) > 0 ? remote_first_line(msg) : "ssh connection failed"
 		}
-		f := strings.fields(marker, context.temp_allocator)
-		plat := len(f) >= 3 ? remote_platform_key(f[1], f[2]) : ""
 		art: ^Remote_Artifact
 		for &a in arts do if a.platform == plat do art = &a
 		if len(plat) == 0 || art == nil {
@@ -775,7 +965,8 @@ take_cmds :: proc(cn: ^Remote_Conn, online: bool) {
 		case .Stats:
 			delete(cmd.sid)
 			if online && cn.host_minor >= 2 {
-				append(&cn.out, 1, 0, 0, 0, u8(rp.Msg.Stats_Req))
+				if sync.atomic_exchange(&cn.look_again, false) do append(&cn.out, 2, 0, 0, 0, u8(rp.Msg.Stats_Req), 1)
+				else do append(&cn.out, 1, 0, 0, 0, u8(rp.Msg.Stats_Req))
 				cn.stats_sent = time.tick_now()
 			}
 		case .Repo_Find:
@@ -804,7 +995,11 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 		} else {
 			data = data[s.seq - seq:]
 		}
-		append(&s.pending.buf, ..data)
+		if !s.exited && rp.queue_len(&s.pending) == 0 && s.mux_fd >= 0 && len(data) > 0 {
+			n := posix.write(s.mux_fd, raw_data(data), c.size_t(len(data)))
+			if n > 0 do data = data[int(n):]
+		}
+		if len(data) > 0 do append(&s.pending.buf, ..data)
 		s.seq = end
 		if rp.queue_len(&s.pending) > REMOTE_PENDING_MAX {
 			// The app stopped reading (App Nap): drop the backlog and reseed from the holder's ring.
@@ -919,6 +1114,31 @@ Remote_Link_End :: enum u8 {
 	Stopped,
 }
 
+@(private = "file")
+out_pending :: proc(cn: ^Remote_Conn) -> []u8 {
+	return cn.out[cn.out_head:]
+}
+
+@(private = "file")
+out_consume :: proc(cn: ^Remote_Conn, n: int) {
+	cn.out_head += n
+	if cn.out_head >= len(cn.out) {
+		clear(&cn.out)
+		cn.out_head = 0
+	} else if cn.out_head > 64 * 1024 && cn.out_head * 2 > len(cn.out) {
+		rest := len(cn.out) - cn.out_head
+		copy(cn.out[:rest], cn.out[cn.out_head:])
+		resize(&cn.out, rest)
+		cn.out_head = 0
+	}
+}
+
+@(private = "file")
+out_reset :: proc(cn: ^Remote_Conn) {
+	clear(&cn.out)
+	cn.out_head = 0
+}
+
 // Moves bytes between the link and the sessions until the link dies, stop is requested, or (lazy
 // links) there has been nothing to do for REMOTE_IDLE_MS.
 remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
@@ -954,19 +1174,21 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 	for s in cn.sess do send_attach(cn, s)
 	nonce: u64 = 0
 	buf: [64 * 1024]u8
+	pfds := make([dynamic]posix.pollfd, 0, max(8, 2 + len(cn.sess)))
+	defer delete(pfds)
 	for !sync.atomic_load(&cn.stop) {
 		free_all(context.temp_allocator)
 		take_cmds(cn, true)
 		if cn.lazy {
-			if remote_conn_wanted(cn) || len(cn.out) > 0 {
+			if remote_conn_wanted(cn) || len(out_pending(cn)) > 0 {
 				busy_at = time.tick_now()
 			} else if time.duration_milliseconds(time.tick_since(busy_at)) >= f64(idle_ms) {
 				return .Idle
 			}
 		}
-		pfds := make([dynamic]posix.pollfd, 0, 2 + len(cn.sess), context.temp_allocator)
+		clear(&pfds)
 		ev: posix.Poll_Event = {.IN}
-		if len(cn.out) > 0 do ev += {.OUT}
+		if len(out_pending(cn)) > 0 do ev += {.OUT}
 		append(&pfds, posix.pollfd{fd = cn.link, events = ev})
 		append(&pfds, posix.pollfd{fd = cn.wake_r, events = {.IN}})
 		for s in cn.sess {
@@ -977,7 +1199,7 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 			if rp.queue_len(&s.pending) > 0 do e += {.OUT}
 			append(&pfds, posix.pollfd{fd = s.mux_fd, events = e})
 		}
-		wait := time.tick_diff(time.tick_now(), cn.next_ping)
+		wait := time.tick_diff(now, cn.next_ping)
 		ms := max(0, int(time.duration_milliseconds(wait))) + 1
 		if cn.lazy do ms = min(ms, idle_ms + 1)
 		posix.poll(raw_data(pfds), posix.nfds_t(len(pfds)), c.int(ms))
@@ -985,14 +1207,25 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 			for posix.read(cn.wake_r, &buf[0], 256) > 0 {}
 		}
 		if pfds[0].revents & {.IN, .HUP, .ERR} != {} {
-			n := posix.read(cn.link, &buf[0], len(buf))
-			if n == 0 do return .Dropped
-			if n < 0 && posix.errno() != .EAGAIN && posix.errno() != .EINTR do return .Dropped
-			if n > 0 {
+			got_rx := false
+			link_eof := false
+			for _ in 0 ..< 8 {
+				n := posix.read(cn.link, &buf[0], len(buf))
+				if n > 0 {
+					append(&cn.inq.buf, ..buf[:n])
+					got_rx = true
+					if int(n) < len(buf) do break
+					continue
+				}
+				if n == 0 || (posix.errno() != .EAGAIN && posix.errno() != .EINTR) {
+					link_eof = true
+				}
+				break
+			}
+			if got_rx {
 				cn.last_rx = time.tick_now()
 				cn.ping_out = {} // any frame proves the link is alive
 				sync.atomic_store(&cn.last_seen, diri_now_unix())
-				append(&cn.inq.buf, ..buf[:n])
 				for {
 					t, payload, used, st := rp.next_frame(rp.queue_bytes(&cn.inq))
 					if st == .Too_Big do return .Dropped
@@ -1001,6 +1234,7 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 					rp.queue_consume(&cn.inq, used)
 				}
 			}
+			if link_eof do return .Dropped
 		}
 		// App -> host input, host -> app output.
 		for i := len(cn.sess) - 1; i >= 0; i -= 1 {
@@ -1011,10 +1245,21 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 				continue
 			}
 			if re & {.IN, .HUP, .ERR} != {} && !s.exited {
-				n := posix.read(s.mux_fd, &buf[0], len(buf))
-				if n > 0 {
-					rp.write_data(&cn.out, s.sid, 0, buf[:n])
-				} else if n == 0 || (posix.errno() != .EAGAIN && posix.errno() != .EINTR) {
+				mux_eof := false
+				for _ in 0 ..< 4 {
+					if len(out_pending(cn)) > 4 << 20 do break
+					n := posix.read(s.mux_fd, &buf[0], len(buf))
+					if n > 0 {
+						rp.write_data(&cn.out, s.sid, 0, buf[:n])
+						if int(n) < len(buf) do break
+						continue
+					}
+					if n == 0 || (posix.errno() != .EAGAIN && posix.errno() != .EINTR) {
+						mux_eof = true
+					}
+					break
+				}
+				if mux_eof {
 					// The app closed the terminal (tab closed or app quitting): detach, keep running.
 					if s.attached do rp.write_sid(&cn.out, .Detach, s.sid)
 					drop_sess(cn, i)
@@ -1024,7 +1269,13 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 			if rp.queue_len(&s.pending) > 0 {
 				q := rp.queue_bytes(&s.pending)
 				n := posix.write(s.mux_fd, raw_data(q), c.size_t(len(q)))
-				if n > 0 do rp.queue_consume(&s.pending, int(n))
+				if n > 0 {
+					rp.queue_consume(&s.pending, int(n))
+				} else if n < 0 && posix.errno() != .EAGAIN && posix.errno() != .EINTR {
+					if s.attached do rp.write_sid(&cn.out, .Detach, s.sid)
+					drop_sess(cn, i)
+					continue
+				}
 			}
 			if s.close_after && rp.queue_len(&s.pending) == 0 && !s.exited {
 				s.exited = true
@@ -1047,14 +1298,14 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 			if cn.ping_out == {} do cn.ping_out = now
 			cn.next_ping = time.tick_add(now, time.Duration(ping_ms) * time.Millisecond)
 		}
-		if len(cn.out) > 0 {
-			n := posix.write(cn.link, raw_data(cn.out[:]), c.size_t(len(cn.out)))
+		if rem := out_pending(cn); len(rem) > 0 {
+			n := posix.write(cn.link, raw_data(rem), c.size_t(len(rem)))
 			if n > 0 {
-				remove_range(&cn.out, 0, int(n))
+				out_consume(cn, int(n))
 			} else if n < 0 && posix.errno() != .EAGAIN && posix.errno() != .EINTR {
 				return .Dropped
 			}
-			if len(cn.out) > 16 << 20 do return .Dropped // link wedged
+			if len(out_pending(cn)) > 16 << 20 do return .Dropped // link wedged
 		}
 	}
 	return .Stopped
@@ -1068,11 +1319,13 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 		free_all(context.temp_allocator)
 		take_cmds(cn, false)
 		if sync.atomic_exchange(&cn.kick, false) {
+			cn.not_windows = false
 			// A user action: try now, and give a fatal error (e.g. a rebuilt helper) another chance.
 			cn.fails = 0
 			cn.fatal = false
 			cn.next_try = {}
 		}
+		waking := remote_wake_turn(cn) // remote_wake.odin
 		if cn.lazy {
 			remote_prune_closed_sess(cn)
 			if !remote_conn_wanted(cn) {
@@ -1082,6 +1335,7 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 			}
 		}
 		if cn.fatal {
+			remote_wake_end(cn, false)
 			remote_set_state(cn, .Offline)
 			remote_conn_wait(cn, -1) // only a user action retries
 			continue
@@ -1094,15 +1348,25 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 				continue
 			}
 		}
-		if cn.fails >= 3 {
+		if waking {
+			remote_set_state(cn, .Connecting)
+		} else if cn.fails >= 3 {
 			remote_set_state(cn, .Offline)
 		} else {
 			remote_set_state(cn, cn.ever_online ? .Reconnecting : .Connecting)
 		}
 		ok, err := remote_link_open(cn)
 		if !ok {
-			cn.fails += 1
 			remote_set_err(cn, err)
+			if waking && !cn.fatal {
+				if remote_err_answered(err) {
+					remote_wake_end(cn, false) // it is up and refuses us: say why
+				} else {
+					cn.next_try = time.tick_add(time.tick_now(), time.Duration(remote_wake_retry_ms()) * time.Millisecond)
+					continue
+				}
+			}
+			cn.fails += 1
 			wait := remote_backoff_ms(cn.fails)
 			for s in cn.sess do if s.chat do wait = min(wait, REMOTE_BACKOFF_CHAT_CAP_MS)
 			cn.next_try = time.tick_add(time.tick_now(), time.Duration(wait) * time.Millisecond)
@@ -1110,6 +1374,8 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 			continue
 		}
 		cn.ever_online = true
+		sync.atomic_store(&cn.wake_missed, false)
+		remote_wake_end(cn, false)
 		remote_set_err(cn, "")
 		remote_set_state(cn, .Online)
 		up := time.tick_now()
@@ -1175,7 +1441,7 @@ remote_conn_hold :: proc(cn: ^Remote_Conn, ms: int) {
 
 // Thread: does this link have anything to do?
 remote_conn_wanted :: proc(cn: ^Remote_Conn) -> bool {
-	if !cn.lazy do return true
+	if !cn.lazy || remote_conn_waking(cn) do return true
 	for s in cn.sess do if !s.exited do return true
 	if len(cn.spawns) > 0 || len(cn.kills) > 0 || len(cn.repo_reqs) > 0 || len(cn.repo_sent) > 0 do return true
 	return sync.atomic_load(&cn.hold_until) > time.tick_now()._nsec

@@ -27,6 +27,7 @@ extern "C" {
 static inline HANDLE fd_handle(int32_t fd) { return (HANDLE)(intptr_t)fd; }
 static inline SOCKET fd_sock(int32_t fd) { return (SOCKET)(intptr_t)fd; }
 bool fd_is_socket(int32_t fd);
+static inline void nonblock(int32_t fd, bool on) { u_long v = on; ioctlsocket(fd_sock(fd), FIONBIO, &v); }
 
 wchar_t *win_wide(const char *utf8);                    // malloc'd; NULL for NULL
 wchar_t *win_wide_path(const char *utf8);               // the same, with backslashes; /dev/null is NUL
@@ -47,12 +48,14 @@ typedef struct {
     HANDLE in, out, err;
     void *pty;           // HPCON
     bool detached, own;  // own: kept for win_proc_wait and win_proc_kill_tree, ends with us
+    bool must_leave_job; // detached: fail rather than start inside a job that ends it with us
     const char *const *env_default; // NAME=VALUE added only when the environment has no NAME
 } WinStart;
 int32_t win_start(const WinStart *s);
 int32_t win_proc_wait(int32_t pid, int32_t wait_ms, int32_t *exit_code); // 1 ended, 0 running, -1 not ours
 HANDLE win_proc_handle(int32_t pid);                    // a duplicate, or NULL
 bool win_proc_kill_tree(int32_t pid);
+HANDLE win_nul(bool out);                               // an inheritable NUL
 
 #ifdef __cplusplus
 }

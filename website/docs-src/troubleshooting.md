@@ -40,11 +40,12 @@ lead: Find the message you see, then try the fix next to it.
 | Message | What to do |
 | --- | --- |
 | **Can't reach devbox** | Hold the pointer over it to see the reason from SSH. Then run `ssh devbox` in a terminal. It has to connect without asking you anything. |
+| **No answer to Wake** | Check the computer's network cable, its BIOS and, away from home, your router. See [Wake a computer that is off](/docs/remote-hosts/#wake-a-computer-that-is-off). |
 | **devbox is offline · Reconnecting…** | Wait. Your session keeps running there. Check that the machine is on and your network works. |
 | **This session ended on devbox** | The program ended or the machine restarted. Click **Start again**. |
 | **Not on devbox** | Diri found no copy of this repository there. Clone it in your home folder on that machine. |
 | An agent **runs on this Mac only** | Chats on remote machines work with Claude, Codex and Gemini. Run the other agent in a terminal there. |
-| A system **is not supported** | Use Linux on x86_64 or arm64, or a Mac with Apple silicon. |
+| A system **is not supported** | Use Linux on x86_64 or arm64, a Mac with Apple silicon, or 64-bit Windows. |
 
 ## iPhone
 

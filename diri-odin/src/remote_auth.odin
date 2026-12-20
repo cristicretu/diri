@@ -359,7 +359,7 @@ remote_auth_provider_for_tui :: proc(k: Tui_Agent_Kind) -> (Agent_Provider, bool
 	#partial switch k {
 	case .Claude: return .Claude, true
 	case .Codex:  return .Codex, true
-	case .Gemini: return .Gemini, true
+	case .Gemini, .Antigravity: return .Gemini, true // the token is Antigravity's
 	case .Grok, .Cursor: return .Grok, true
 	}
 	return .Claude, false

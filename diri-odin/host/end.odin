@@ -1,3 +1,4 @@
+#+build !windows
 package main
 
 // Closing a terminal ends what runs in it. A shell at its prompt is hung up. With a program in the

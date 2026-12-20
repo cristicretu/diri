@@ -7,6 +7,7 @@ package diri
 
 import "base:runtime"
 import "core:fmt"
+import "core:net"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -27,6 +28,7 @@ if [ "$1" = "-G" ]; then
   exit 0
 fi
 echo c >> "$d/spawns"
+case "$*" in *EncodedCommand*) echo e >> "$d/encoded" ;; esac
 while [ $# -gt 0 ]; do
   case "$1" in
     -o|-p|-l|-i|-F|-J) shift 2 ;;
@@ -35,9 +37,52 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
+[ -f "$d/oldserver" ] && cat "$d/oldserver" >&2
 host="$1"; shift
 case "$host" in
+  hush*) exit 255 ;;
+  slow*) sleep 0.2; echo "me@$host: Permission denied (publickey)." >&2; exit 255 ;;
+  stranger*) printf 'No ED25519 host key is known for %s and you have requested strict checking.\r\nHost key verification failed.\r\n' "$host" >&2; exit 255 ;;
+  changed*) printf '@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\r\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\nHost key verification failed.\r\n' >&2; exit 255 ;;
+  full*) case "$*" in
+      *DIRI-INSTALLED*) echo "cat: write error: No space left on device" >&2; exit 1 ;;
+    esac ;;
   unreachable*) echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255 ;;
+  sleeping*) [ -f "$d/awake" ] || { echo "ssh: connect to host $host port 22: Host is down" >&2; exit 255; } ;;
+  refuses*) echo "me@$host: Permission denied (publickey)." >&2; exit 255 ;;
+  grumpy*) echo "This account is currently not available." >&2; exit 1 ;;
+  win*) # cmd.exe answers; what PowerShell would do is done here
+    bin="$HOME/.diri-odin-host/bin"
+    case "$*" in
+      "sh -c"*)
+        case "$host" in
+          wingit*) echo "DIRI-NEED MINGW64_NT-10.0-26100 x86_64"; exit 0 ;;
+          winsplit*) # cmd.exe cuts the script at its | signs; Git's sh gets the first piece
+            printf "/usr/bin/bash: -c: line 2: unexpected EOF while looking for matching \140)'\nThe system cannot find the path specified.\n" >&2; exit 255 ;;
+        esac
+        echo "'sh' is not recognized as an internal or external command," >&2; exit 1 ;;
+      *EncodedCommand*)
+        s=$(printf %s "${*##* }" | base64 -d | tr -d '\000')
+        val() { printf '%s' "$s" | tr '\r;' '\n\n' | sed -n "s/.*$1.*/\\1/p" | head -1; }
+        case "$s" in
+          *DIRI-INSTALLED*)
+            echo i >> "$d/installs"
+            n=$(val '\$n=\([0-9]*\)'); want=$(val "sum \$t) -eq '\([0-9a-f]*\)'"); b=$(val 'diri-odin-host-\([0-9a-f]*\)\.exe')
+            mkdir -p "$bin"; head -c "$n" > "$bin/t"
+            if [ "$(shasum -a 256 "$bin/t" | cut -c1-64)" = "$want" ]; then chmod 700 "$bin/t"; mv "$bin/t" "$bin/diri-odin-host-$b.exe"; echo DIRI-INSTALLED; else echo DIRI-BADSUM; fi ;;
+          *DIRI-WIN*)
+            b=$(val 'diri-odin-host-\([0-9a-f]*\)'); r=0; [ -x "$bin/diri-odin-host-$b.exe" ] && r=1
+            sh=cmd.exe; case "$host" in winps*) sh='C:\Program Files\PowerShell\7\pwsh.exe' ;; esac
+            echo "a line of noise"
+            echo "DIRI-WIN AMD64 $r $(printf %s "$sh" | base64) $(printf %s "C:\Users\a b\.diri-odin-host\bin\diri-odin-host-$b.exe" | base64 | tr -d '\n')" ;;
+        esac
+        exit 0 ;;
+      *"serve ready")
+        f="$bin/$(printf %s "$*" | sed 's/.*[\\/]\(diri-odin-host-[0-9a-f]*\.exe\).*/\1/')"
+        [ -x "$f" ] || { echo "The system cannot find the path specified." >&2; exit 1; }
+        exec "$f" serve ready ;;
+    esac
+    exit 1 ;;
 esac
 case "$*" in
   *DIRI-INSTALLED*)
@@ -63,6 +108,7 @@ storm_counter: int
 @(private = "file")
 storm_make :: proc(t: ^testing.T) -> (f: Storm_Fixture, ok: bool) {
 	context.allocator = runtime.heap_allocator()
+	diri_posix_ignore_sigpipe() // as the app does: an ssh that ends early leaves an upload with nobody to read it
 	sync.mutex_lock(&g_fixture_mu)
 	defer if !ok do sync.mutex_unlock(&g_fixture_mu)
 	cwd, _ := os.get_working_directory(context.temp_allocator)
@@ -101,7 +147,7 @@ storm_make :: proc(t: ^testing.T) -> (f: Storm_Fixture, ok: bool) {
 	helper, _ := os.read_entire_file_from_path(bin, context.temp_allocator)
 	_ = os.write_entire_file(strings.concatenate({art, "/diri-odin-host-darwin-arm64"}, context.temp_allocator), helper)
 	_ = os.write_entire_file(strings.concatenate({art, "/manifest.tsv"}, context.temp_allocator),
-		transmute([]u8)fmt.tprintf("darwin-arm64\t%s\t%s\tdiri-odin-host-darwin-arm64\n", build, sha))
+		transmute([]u8)fmt.tprintf("darwin-arm64\t%s\t%s\tdiri-odin-host-darwin-arm64\nwindows-amd64\t%s\t%s\tdiri-odin-host-darwin-arm64\n", build, sha, build, sha)) // the fake Windows host runs it too
 	ssh := strings.concatenate({f.root, "/ssh"}, context.temp_allocator)
 	_ = os.write_entire_file(ssh, transmute([]u8)string(STORM_SSH))
 	posix.chmod(strings.clone_to_cstring(ssh, context.temp_allocator), posix.S_IRWXU)
@@ -320,6 +366,123 @@ test_remote_hash_mismatch_reports_then_recovers :: proc(t: ^testing.T) {
 	remote_conn_stop(cn)
 }
 
+// ── Waking (remote_wake.odin) ────────────────────────────────────────────────
+
+// A listener on this computer stands in for the host's wake address; nothing is broadcast.
+@(private = "file")
+wake_listener :: proc(t: ^testing.T) -> (sock: net.UDP_Socket, target: Wake_Target, ok: bool) {
+	err: net.Network_Error
+	sock, err = net.make_bound_udp_socket(net.IP4_Loopback, 0)
+	if !testing.expect(t, err == nil) do return
+	_ = net.set_blocking(sock, false)
+	ep, _ := net.bound_endpoint(sock)
+	mac, _ := wake_parse_mac("00:1b:2c:3d:4e:5f")
+	g_remote_cfg.wake_no_broadcast = true
+	g_remote_cfg.wake_retry_ms = 60
+	g_remote_cfg.wake_resend_ms = 250
+	return sock, {mac, "127.0.0.1", ep.port}, true
+}
+
+@(private = "file")
+wake_heard :: proc(sock: net.UDP_Socket) -> (n: int) {
+	buf: [256]u8
+	for {
+		got, _, err := net.recv_udp(sock, buf[:])
+		if err != nil || got != WAKE_PACKET_LEN do return
+		n += 1
+	}
+}
+
+@(test)
+test_remote_wake_keeps_trying_then_connects :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+	sock, target, lok := wake_listener(t)
+	if !lok do return
+	defer net.close(sock)
+	g_remote_cfg.wake_window_ms = 60_000
+	// The ordinary back-off would not come round in this test's time.
+	g_remote_cfg.backoff_base_ms = 60_000
+	g_remote_cfg.backoff_cap_ms = 60_000
+
+	cn := remote_conn_start("sleeping-pc", lazy = true)
+	defer remote_conn_stop(cn)
+	time.sleep(200 * time.Millisecond)
+	testing.expect_value(t, storm_spawns(&f), 0) // never by itself
+	testing.expect_value(t, wake_heard(sock), 0)
+
+	remote_conn_begin_wake(cn, target)
+	for cn.stat_connects < 6 && remote_conn_waking(cn) do time.sleep(10 * time.Millisecond)
+	for _ in 0 ..< 100 {
+		if cn.stat_wake_sends >= 2 do break
+		time.sleep(20 * time.Millisecond)
+	}
+	testing.expect(t, cn.stat_connects >= 6) // well past the three failures that mean offline
+	testing.expect(t, remote_conn_waking(cn))
+	testing.expect_value(t, remote_conn_state(cn), Remote_Host_State.Connecting)
+	testing.expect(t, cn.stat_wake_sends >= 2)
+	testing.expect(t, wake_heard(sock) >= 2)
+
+	_ = os.write_entire_file(strings.concatenate({f.root, "/awake"}, context.temp_allocator), []u8{})
+	testing.expectf(t, storm_wait(cn, .Online, 30_000), "online once it is up (err=%s)", remote_conn_err(cn))
+	testing.expect(t, !remote_conn_waking(cn))
+	testing.expect(t, !remote_conn_wake_missed(cn))
+	sends := cn.stat_wake_sends
+	time.sleep(400 * time.Millisecond)
+	testing.expect_value(t, cn.stat_wake_sends, sends) // nothing more is sent
+}
+
+@(test)
+test_remote_wake_runs_out :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+	sock, target, lok := wake_listener(t)
+	if !lok do return
+	defer net.close(sock)
+	g_remote_cfg.wake_window_ms = 500
+
+	cn := remote_conn_start("sleeping-pc", lazy = true)
+	defer remote_conn_stop(cn)
+	remote_conn_begin_wake(cn, target)
+	for _ in 0 ..< 300 {
+		if remote_conn_wake_missed(cn) do break
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect(t, remote_conn_wake_missed(cn))
+	testing.expect(t, storm_wait(cn, .Idle, 5_000)) // nothing else wants it
+	n := storm_spawns(&f)
+	time.sleep(500 * time.Millisecond)
+	testing.expect_value(t, storm_spawns(&f), n)
+
+	remote_conn_begin_wake(cn, target) // the next try starts clean
+	testing.expect(t, !remote_conn_wake_missed(cn))
+}
+
+@(test)
+test_remote_wake_stops_when_refused :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+	sock, target, lok := wake_listener(t)
+	if !lok do return
+	defer net.close(sock)
+	cn := remote_conn_start("refuses-pc")
+	defer remote_conn_stop(cn)
+	remote_conn_begin_wake(cn, target)
+	for _ in 0 ..< 500 {
+		if !remote_conn_waking(cn) do break
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect(t, !remote_conn_waking(cn)) // it is up: the rest of the five minutes is no use
+	testing.expect(t, !remote_conn_wake_missed(cn))
+	testing.expect(t, strings.contains(remote_conn_err(cn), "Permission denied"))
+}
+
 // ── Duplicate hosts ──────────────────────────────────────────────────────────
 
 @(test)
@@ -359,6 +522,9 @@ test_remote_duplicate_hosts_merged :: proc(t: ^testing.T) {
 		append(&g_remote.list_seen, 0)
 	}
 	add("forge", "cristi@forge:22", 100)        // oldest, no sessions
+	g_remote.hosts[0].mac = strings.clone("00:1b:2c:3d:4e:5f")
+	g_remote.hosts[0].wake_addr = strings.clone("home.example.net")
+	g_remote.hosts[0].wake_port = 40009
 	add("gpu-box", "me@gpu-box:22", 150)
 	add("cristi@forge", "cristi@forge:22", 200) // newer, but it has the sessions
 	add("root@forge", "root@forge:22", 300)     // another user: another destination
@@ -386,11 +552,190 @@ test_remote_duplicate_hosts_merged :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_remote.machine, 2) // still the same machine
 	testing.expect_value(t, remote_dedupe_apply(), 0) // idempotent
 
+	// How to wake the machine moved to the kept entry, which didn't know.
+	testing.expect_value(t, g_remote.hosts[1].mac, "00:1b:2c:3d:4e:5f")
+	testing.expect_value(t, g_remote.hosts[1].wake_addr, "home.example.net")
+	testing.expect_value(t, g_remote.hosts[1].wake_port, 40009)
+
 	// The merge survives a restart: dest and aliases are in hosts.json.
 	js := remote_hosts_json(g_remote.hosts[:])
 	back := remote_parse_hosts(transmute([]u8)js, context.temp_allocator)
 	testing.expect_value(t, len(back), 3)
 	testing.expect_value(t, back[1].dest, "cristi@forge:22")
+	testing.expect_value(t, back[1].mac, "00:1b:2c:3d:4e:5f")
 	testing.expect_value(t, len(back[1].aliases), 1)
 	if len(back[1].aliases) == 1 do testing.expect_value(t, back[1].aliases[0], "forge")
+}
+
+// ── A Windows host: no `sh`, the helper put there by PowerShell and started by its path ──
+
+@(test)
+test_remote_windows_host_connects :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+
+	cn := remote_conn_start("winbox")
+	testing.expectf(t, storm_wait(cn, .Online, 30_000), "online (err=%s)", remote_conn_err(cn))
+	testing.expect_value(t, cn.stat_uploads, 1)
+	testing.expect_value(t, storm_spawns(&f), 4) // the script, the question, the helper, the link
+	testing.expect(t, !cn.not_windows)
+
+	// The link drops: the next one is a single ssh.
+	posix.kill(cn.ssh_pid, .SIGKILL)
+	for _ in 0 ..< 500 {
+		if cn.stat_connects >= 3 do break
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect(t, storm_wait(cn, .Online, 30_000))
+	testing.expect_value(t, storm_spawns(&f), 5)
+
+	// The helper is gone (another Diri cleaned up): asked again, put back.
+	bin := strings.concatenate({f.home, "/.diri-odin-host/bin"}, context.temp_allocator)
+	_ = os.remove_all(bin)
+	posix.kill(cn.ssh_pid, .SIGKILL)
+	for _ in 0 ..< 3000 {
+		if cn.stat_uploads >= 2 do break
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect_value(t, cn.stat_uploads, 2)
+	testing.expectf(t, storm_wait(cn, .Online, 30_000), "back online (err=%s)", remote_conn_err(cn))
+	remote_conn_stop(cn)
+}
+
+// Git for Windows on PATH: `sh` runs the script, and names a system it can't be installed on.
+@(test)
+test_remote_windows_host_with_git_sh :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+	cn := remote_conn_start("wingit")
+	testing.expectf(t, storm_wait(cn, .Online, 30_000), "online (err=%s)", remote_conn_err(cn))
+	testing.expect_value(t, cn.stat_uploads, 1)
+	remote_conn_stop(cn)
+}
+
+@(test)
+test_remote_windows_host_with_powershell_default :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+	cn := remote_conn_start("winps")
+	for _ in 0 ..< 1500 {
+		if len(remote_conn_err(cn)) > 0 do break
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect_value(t, remote_conn_err(cn), REMOTE_WIN_SHELL_MSG)
+	testing.expect_value(t, cn.stat_uploads, 0)
+	remote_conn_stop(cn)
+}
+
+// A host that fails every command keeps its own words, and is asked about Windows once.
+@(test)
+test_remote_failing_shell_is_not_windows :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+	cn := remote_conn_start("grumpy")
+	for _ in 0 ..< 1500 {
+		if cn.stat_connects >= 4 do break
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect_value(t, remote_conn_err(cn), "This account is currently not available.")
+	testing.expect(t, cn.not_windows)
+	remote_conn_stop(cn)
+	tries := 0
+	if data, err := os.read_entire_file_from_path(strings.concatenate({f.root, "/encoded"}, context.temp_allocator), context.temp_allocator); err == nil do tries = strings.count(string(data), "\n")
+	testing.expect_value(t, tries, 1)
+}
+
+// ── Notices on a connection that works ───────────────────────────────────────
+
+// What a current ssh prints on every connection to an older server, such as the one in Windows.
+OLD_SERVER_NOTICE :: "** WARNING: connection is not using a post-quantum key exchange algorithm.\r\n** This session may be vulnerable to \"store now, decrypt later\" attacks.\r\n** The server may need to be upgraded. See https://openssh.com/pq.html\r\n"
+
+@(test)
+test_remote_ssh_words :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testing.expect_value(t, remote_ssh_words(""), "")
+	testing.expect_value(t, remote_ssh_words(OLD_SERVER_NOTICE), "")
+	testing.expect_value(t, remote_ssh_words("Warning: Permanently added 'pc' (ED25519) to the list of known hosts.\r\n" + OLD_SERVER_NOTICE + "me@pc: Permission denied (publickey).\r\n"), "me@pc: Permission denied (publickey).")
+	testing.expect_value(t, remote_ssh_words("one\r\n" + OLD_SERVER_NOTICE + "\r\ntwo\n"), "one\ntwo")
+	testing.expect_value(t, remote_ssh_words("#< CLIXML\r\n<Objs Version=\"1.1.0.1\">x</Objs>"), "")
+}
+
+@(test)
+test_remote_ssh_let_in :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testing.expect(t, remote_ssh_let_in(1, ""))
+	testing.expect(t, remote_ssh_let_in(255, "The system cannot find the path specified."))
+	testing.expect(t, !remote_ssh_let_in(0, ""))
+	testing.expect(t, !remote_ssh_let_in(-1, ""))
+	for words in ([]string{"", "ssh: connect to host pc port 22: Connection refused", "Host key verification failed.", "me@pc: Permission denied (publickey).", "Connection closed by 192.0.2.7 port 22"}) do testing.expect(t, !remote_ssh_let_in(255, words), words)
+}
+
+@(private = "file")
+storm_old_server :: proc(f: ^Storm_Fixture) {
+	_ = os.write_entire_file(strings.concatenate({f.root, "/oldserver"}, context.temp_allocator), transmute([]u8)string(OLD_SERVER_NOTICE))
+}
+
+@(test)
+test_remote_old_server_connects :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+	storm_old_server(&f)
+	for name in ([]string{"forge", "winbox", "wingit", "winsplit"}) {
+		_ = os.remove_all(strings.concatenate({f.home, "/.diri-odin-host/bin"}, context.temp_allocator))
+		cn := remote_conn_start(name)
+		testing.expectf(t, storm_wait(cn, .Online, 30_000), "%s online (err=%s)", name, remote_conn_err(cn))
+		testing.expect_value(t, remote_conn_err(cn), "")
+		testing.expect_value(t, cn.stat_uploads, 1)
+		remote_conn_stop(cn)
+	}
+	out, code, ran := phone_run(remote_ssh_argv("forge", "echo fine"), "", 1 << 16, 10_000)
+	testing.expect(t, ran && code == 0)
+	testing.expect_value(t, out, "fine\n")
+}
+
+// Each way to fail keeps its own words, and the setup page stops at the right step.
+@(test)
+test_remote_old_server_keeps_the_real_reason :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+	storm_old_server(&f)
+	Case :: struct {
+		host, err: string,
+		at:        Remote_Setup_Step,
+	}
+	for c in ([]Case{
+		{"unreachable", "ssh: connect to host unreachable port 22: Connection refused", .Answers},
+		{"sleeping", "ssh: connect to host sleeping port 22: Host is down", .Answers},
+		{"hush", "ssh connection failed", .Answers}, // only the notice
+		{"stranger", "No ED25519 host key is known for stranger and you have requested strict checking.", .Trusted},
+		{"changed", "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@", .Trusted},
+		{"refuses", "me@refuses: Permission denied (publickey).", .Key},
+		{"slow", "me@slow: Permission denied (publickey).", .Key}, // well after the notice
+		{"grumpy", "This account is currently not available.", .Ready},
+		{"full", "cat: write error: No space left on device", .Ready},
+		{"winps", REMOTE_WIN_SHELL_MSG, .Ready},
+	}) {
+		cn := remote_conn_start(c.host)
+		for _ in 0 ..< 1500 {
+			if len(remote_conn_err(cn)) > 0 do break
+			time.sleep(10 * time.Millisecond)
+		}
+		err := remote_first_line(remote_conn_err(cn))
+		testing.expect_value(t, err, c.err)
+		at, stuck := remote_setup_step(false, {}, err)
+		testing.expectf(t, at == c.at && stuck, "%s stops at %v", c.host, at)
+		remote_conn_stop(cn)
+	}
 }

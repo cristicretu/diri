@@ -58,6 +58,7 @@ Remote_Str :: enum {
 	Last_Seen,   // %s state, %s ago
 	Up,          // %s span
 	Cores_Load,  // %d cores, %s load
+	Cores,       // %d cores
 	Mem_Used,    // %s used, %s total
 	Mem_Total,   // %s total
 	Disk_Free,   // %s free, %s total
@@ -70,6 +71,10 @@ Remote_Str :: enum {
 	Just_Now,
 	Cant_Reach,    // host state after repeated failures
 	Not_Connected, // lazy link with nothing to do
+	// remote_wake.odin
+	Waking,
+	Tip_Waking, // %s
+	Wake,
 }
 
 @(rodata)
@@ -113,6 +118,7 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Last_Seen = "%s · last seen %s",
 		.Up = "up %s",
 		.Cores_Load = "%d cores · load %s",
+		.Cores = "%d cores",
 		.Mem_Used = "%s of %s used",
 		.Mem_Total = "%s",
 		.Disk_Free = "%s free of %s",
@@ -125,6 +131,9 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Just_Now = "just now",
 		.Cant_Reach = "Can't reach",
 		.Not_Connected = "Not connected",
+		.Waking = "Waking…",
+		.Tip_Waking = "Waking %s",
+		.Wake = "Wake",
 	},
 	.ES = {
 		.Connect_Host = "Conectar un host…",
@@ -165,6 +174,7 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Last_Seen = "%s · visto %s",
 		.Up = "activo %s",
 		.Cores_Load = "%d núcleos · carga %s",
+		.Cores = "%d núcleos",
 		.Mem_Used = "%s de %s en uso",
 		.Mem_Total = "%s",
 		.Disk_Free = "%s libres de %s",
@@ -177,6 +187,9 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Just_Now = "ahora mismo",
 		.Cant_Reach = "No se puede conectar",
 		.Not_Connected = "Sin conectar",
+		.Waking = "Encendiendo…",
+		.Tip_Waking = "Encendiendo %s",
+		.Wake = "Encender",
 	},
 	.ZH = {
 		.Connect_Host = "连接主机…",
@@ -217,6 +230,7 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Last_Seen = "%s · 上次在线 %s",
 		.Up = "已运行 %s",
 		.Cores_Load = "%d 核 · 负载 %s",
+		.Cores = "%d 核",
 		.Mem_Used = "已用 %s / 共 %s",
 		.Mem_Total = "%s",
 		.Disk_Free = "可用 %s / 共 %s",
@@ -229,6 +243,9 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Just_Now = "刚刚",
 		.Cant_Reach = "无法连接",
 		.Not_Connected = "未连接",
+		.Waking = "正在唤醒",
+		.Tip_Waking = "正在唤醒 %s",
+		.Wake = "唤醒",
 	},
 }
 
@@ -540,6 +557,13 @@ remote_state_label :: proc(app: ^App_State, s: Remote_Host_State) -> string {
 	return ""
 }
 
+// The same for one host: "Waking…" while it is being woken.
+remote_host_state_label :: proc(app: ^App_State, host: string, s: Remote_Host_State) -> string {
+	if s != .Online && remote_conn_waking(remote_host_conn(host)) do return rtr(app.locale, .Waking)
+	if (s == .Offline || s == .Idle) && remote_conn_wake_missed(remote_host_conn(host)) do return rstr(app.locale, .Wake_Missed) // remote_setup.odin
+	return remote_state_label(app, s)
+}
+
 // States that need no word: connected, or idle (connects when something needs the host).
 remote_state_quiet :: proc(s: Remote_Host_State) -> bool {
 	return s == .Online || s == .Idle
@@ -569,7 +593,7 @@ remote_palette_draw_row :: proc(dl: ^Draw_List, app: ^App_State, e: Cmd_Entry, i
 		// Connected (or idle, connecting on demand) is the normal state: no word. Selected, the row
 		// says what Enter does.
 		if !remote_state_quiet(st) {
-			detail = remote_state_label(app, st)
+			detail = remote_host_state_label(app, h.name, st)
 			dcol = remote_state_color(st, th)
 			tip(ir, remote_host_tip(app, h.name), "", 300 + row.idx)
 		} else if sel {
@@ -618,6 +642,7 @@ remote_row_badge :: proc(dl: ^Draw_List, app: ^App_State, idx: int, r: Rect, rig
 // One line: where it runs and, when it is not connected, why.
 remote_host_tip :: proc(app: ^App_State, host: string) -> string {
 	st := remote_host_state(host)
+	if st != .Online && remote_conn_waking(remote_host_conn(host)) do return fmt.tprintf(rtr(app.locale, .Tip_Waking), host)
 	switch st {
 	case .Online, .Idle:
 		return fmt.tprintf(rtr(app.locale, .Tip_On), host)
@@ -673,7 +698,7 @@ remote_scope_menu_draw_item :: proc(dl: ^Draw_List, app: ^App_State, k: int, ir:
 		on = g_remote.scope_machine == k + 1
 		draw_ui_icon(dl, .Server, ir.x + 17, cy, 13.0, remote_state_quiet(st) ? th.text_muted : remote_state_color(st, th))
 		if !remote_state_quiet(st) && !on {
-			sl := remote_state_label(app, st)
+			sl := remote_host_state_label(app, h, st)
 			draw_text_right(dl, sl, ir, 10, 11.5, remote_state_color(st, th), .Regular)
 		}
 	}

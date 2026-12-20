@@ -302,19 +302,21 @@ settings_open_sub :: proc(app: ^App_State, sub: Settings_Sub) {
 	if sub == .Backup do backup_ui_sync()
 }
 
-// A view only lives while General is the open page.
+// A view only lives while its page is the open one.
 settings_sub_sync :: proc(app: ^App_State) {
-	if app.settings_tab != .General || !behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) do g_set_gen.sub = .None
+	open := behavior_is_open(&app.beh, ID_SETTINGS_DIALOG)
+	if app.settings_tab != .General || !open do g_set_gen.sub = .None
+	if app.settings_tab != .Hosts || !open do g_rsetup.open = false // remote_setup.odin
 }
 
 // The pane title: the page's, or a back arrow and the open view's.
 settings_title_draw :: proc(dl: ^Draw_List, title: string, px, y, w: f32, th: ^Theme, mx, my: f32, live: bool) {
 	g_set_gen.back_r = {}
-	if g_set_gen.sub == .None {
+	sub := g_rsetup.open ? remote_setup_title(g_app.locale) : settings_sub_title(g_set_gen.sub)
+	if len(sub) == 0 {
 		draw_text_ellipsized(dl, title, px, Rect{px, y, w, 24}, w, 17.0, th.text, .Medium)
 		return
 	}
-	sub := settings_sub_title(g_set_gen.sub)
 	g_set_gen.back_r = Rect{px - 6, y - 2, 28 + measure_text(sub, 17.0, .Medium) + 8, 28}
 	hov := live && rect_contains(g_set_gen.back_r, mx, my)
 	if hov do draw_rect(dl, g_set_gen.back_r, th.hover_fill, 8.0)

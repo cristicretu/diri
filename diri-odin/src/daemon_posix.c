@@ -13,6 +13,11 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -1256,4 +1261,107 @@ void diri_daemon_life_arm(const char *marker_path, int32_t pid) {
         sa.sa_flags = SA_RESETHAND | SA_ONSTACK; // a stack overflow leaves no room on the thread's own
         sigaction(sigs[i], &sa, NULL);
     }
+}
+
+// ── Waking a host (remote_wake.odin) ─────────────────────────────────────────
+
+static int udp_socket(int family) {
+    int fd = socket(family, SOCK_DGRAM, 0);
+    if (fd >= 0) fcntl(fd, F_SETFD, FD_CLOEXEC);
+    return fd;
+}
+
+int32_t diri_udp_broadcast(const uint8_t *data, int32_t n, int32_t port) {
+    if (!data || n <= 0 || port <= 0 || port > 65535) return 0;
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list) != 0) return 0;
+    int32_t sent = 0;
+    for (struct ifaddrs *i = list; i; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !i->ifa_broadaddr || i->ifa_broadaddr->sa_family != AF_INET) continue;
+        if (!(i->ifa_flags & IFF_UP) || !(i->ifa_flags & IFF_BROADCAST) || (i->ifa_flags & IFF_LOOPBACK)) continue;
+        struct sockaddr_in from, to;
+        memcpy(&from, i->ifa_addr, sizeof from);
+        memcpy(&to, i->ifa_broadaddr, sizeof to);
+        if (to.sin_addr.s_addr == 0) continue;
+        int fd = udp_socket(AF_INET);
+        if (fd < 0) break;
+        int on = 1;
+        setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, sizeof on);
+        from.sin_port = 0;
+        to.sin_port = htons((uint16_t)port);
+        // From this network's own address, so it leaves by this network whatever the default route is.
+        if (bind(fd, (struct sockaddr *)&from, sizeof from) == 0 &&
+            sendto(fd, data, (size_t)n, 0, (struct sockaddr *)&to, sizeof to) == n) sent++;
+        close(fd);
+    }
+    freeifaddrs(list);
+    return sent;
+}
+
+int32_t diri_host_ip4(const char *host, char *out, int32_t cap) {
+    if (!host || !host[0] || !out || cap <= 1) return 0;
+    struct in_addr direct;
+    if (inet_pton(AF_INET, host, &direct) == 1) {
+        const char *s = inet_ntop(AF_INET, &direct, out, (socklen_t)cap);
+        return s ? (int32_t)strlen(s) : 0;
+    }
+    struct addrinfo want = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *found = NULL;
+    if (getaddrinfo(host, NULL, &want, &found) != 0) return 0;
+    const char *s = inet_ntop(AF_INET, &((struct sockaddr_in *)(void *)found->ai_addr)->sin_addr, out, (socklen_t)cap);
+    freeaddrinfo(found);
+    return s ? (int32_t)strlen(s) : 0;
+}
+
+int32_t diri_udp_send(const char *host, int32_t port, const uint8_t *data, int32_t n) {
+    if (!host || !host[0] || !data || n <= 0 || port <= 0 || port > 65535) return -2;
+    // Fast path for numeric IPv4 / IPv6 literals: avoids getaddrinfo/mDNS resolver overhead.
+    struct in_addr v4;
+    if (inet_pton(AF_INET, host, &v4) == 1) {
+        int s = udp_socket(AF_INET);
+        if (s == -1) return -2;
+        int on = 1;
+        setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const void *)&on, sizeof on);
+        struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr = v4};
+        int32_t r = sendto(s, (const void *)data, (size_t)n, 0, (struct sockaddr *)&to, sizeof to) == n ? 0 : -2;
+        close(s);
+        return r;
+    }
+    struct in6_addr v6;
+    if (inet_pton(AF_INET6, host, &v6) == 1) {
+        int s = udp_socket(AF_INET6);
+        if (s == -1) return -2;
+        struct sockaddr_in6 to = {.sin6_family = AF_INET6, .sin6_port = htons((uint16_t)port), .sin6_addr = v6};
+        int32_t r = sendto(s, (const void *)data, (size_t)n, 0, (struct sockaddr *)&to, sizeof to) == n ? 0 : -2;
+        close(s);
+        return r;
+    }
+    char service[8];
+    snprintf(service, sizeof service, "%d", port);
+    struct addrinfo want = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_DGRAM}, *found = NULL;
+    if (getaddrinfo(host, service, &want, &found) != 0) return -1;
+    int32_t r = -2;
+    int s4 = -1, s6 = -1;
+    for (struct addrinfo *a = found; a; a = a->ai_next) { // every address: which one answers can't be known
+        int s = -1;
+        if (a->ai_family == AF_INET) {
+            if (s4 < 0) {
+                s4 = udp_socket(AF_INET);
+                int on = 1; // the address may be a network's broadcast address
+                if (s4 >= 0) setsockopt(s4, SOL_SOCKET, SO_BROADCAST, (const void *)&on, sizeof on);
+            }
+            s = s4;
+        } else if (a->ai_family == AF_INET6) {
+            if (s6 < 0) s6 = udp_socket(AF_INET6);
+            s = s6;
+        } else {
+            s = udp_socket(a->ai_family);
+        }
+        if (s == -1) continue;
+        if (sendto(s, (const void *)data, (size_t)n, 0, a->ai_addr, a->ai_addrlen) == n) r = 0;
+        if (s != s4 && s != s6) close(s);
+    }
+    if (s4 >= 0) close(s4);
+    if (s6 >= 0) close(s6);
+    freeaddrinfo(found);
+    return r;
 }

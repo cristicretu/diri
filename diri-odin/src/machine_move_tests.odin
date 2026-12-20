@@ -26,6 +26,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 host="$1"; shift
+# An older server: a current ssh says so on every connection that works.
+printf '%s\r\n' '** WARNING: connection is not using a post-quantum key exchange algorithm.' '** This session may be vulnerable to "store now, decrypt later" attacks.' '** The server may need to be upgraded. See https://openssh.com/pq.html' >&2
 case "$host" in
   unreachable*) echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255 ;;
 esac

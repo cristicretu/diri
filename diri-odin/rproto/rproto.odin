@@ -18,7 +18,7 @@ import "core:strings"
 
 MAGIC :: u32(0x49524944) // "DIRI"
 MAJOR :: u16(1)
-MINOR :: u16(4) // 1: Fg frames, branch in Repo_Found; 2: Stats; 3: FLAG_PIPE_STDIN; 4: Sync_Auth
+MINOR :: u16(5) // 1: Fg frames, branch in Repo_Found; 2: Stats; 3: FLAG_PIPE_STDIN; 4: Sync_Auth; 5: FLAG_PLAIN, Stats_Req's byte
 MAX_FRAME :: 1 << 20
 HEADER :: 5
 
@@ -43,7 +43,7 @@ Msg :: enum u8 {
 	Repo_Find = 17, // req u32, origin key str
 	Repo_Found = 18, // req u32, path str ("" = none), branch str (minor >= 1; "" = detached / unknown)
 	Fg        = 19, // sid str, pid i32, exe str, argc u16, argv str..., cwd str (holder -> client, on change)
-	Stats_Req   = 20, // (empty) (minor >= 2; older helpers ignore it)
+	Stats_Req   = 20, // [u8 1 = look for the agents again, minor >= 5] (minor >= 2; older helpers ignore it)
 	Stats       = 21, // Host_Stats
 	Sync_Auth   = 22, // Sync_Auth_Req (minor >= 4; provisions an agent credential file on the host)
 	Auth_Synced = 23, // req u32, ok u8, err str (minor >= 4)
@@ -63,6 +63,10 @@ FLAG_RETURN_SHELL :: u8(1) // when the agent exits, the holder starts a login sh
 // The agent's stdin is a pipe fed with the session's input, not the PTY: a chat CLI reads
 // stream-json from it (Claude refuses stream-json input from a terminal). Output stays on the PTY.
 FLAG_PIPE_STDIN :: u8(2)
+// Nobody watches this program: its output is read by Diri (a chat's JSON) and has to arrive as it was
+// written. A PTY does that, so only a Windows host acts on it: the program gets pipes there, because a
+// console there redraws what goes through it. Helpers from before minor 5 ignore it.
+FLAG_PLAIN :: u8(4)
 
 // ── Writer ───────────────────────────────────────────────────────────────────
 
@@ -241,6 +245,7 @@ write_sid :: proc(buf: ^[dynamic]u8, t: Msg, sid: string) {
 }
 
 write_data :: proc(buf: ^[dynamic]u8, sid: string, seq: u64, data: []u8) {
+	reserve(buf, len(buf) + HEADER + 4 + len(sid) + 8 + 4 + len(data))
 	w, s := begin(buf, .Data)
 	put_str(w, sid)
 	put_u64(w, seq)
@@ -374,6 +379,12 @@ valid_sid :: proc(s: string) -> bool {
 	return true
 }
 
+// "/home/me", and on a Windows machine "C:/Users/me".
+is_abs :: proc(p: string) -> bool {
+	if strings.has_prefix(p, "/") do return true
+	return len(p) >= 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '/' || p[2] == '\\')
+}
+
 // Build ids are interpolated into the bootstrap script and file names: lowercase hex only.
 valid_build :: proc(s: string) -> bool {
 	if len(s) < 8 || len(s) > 64 do return false
@@ -421,7 +432,15 @@ origin_key :: proc(url: string, allocator := context.allocator) -> string {
 	path = strings.trim_suffix(path, ".git")
 	path = strings.trim_right(path, "/")
 	if len(host) == 0 || len(path) == 0 do return ""
-	return strings.concatenate({strings.to_lower(host, context.temp_allocator), "/", path}, allocator)
+	has_upper := false
+	for ch in transmute([]u8)host {
+		if ch >= 'A' && ch <= 'Z' {
+			has_upper = true
+			break
+		}
+	}
+	lhost := has_upper ? strings.to_lower(host, context.temp_allocator) : host
+	return strings.concatenate({lhost, "/", path}, allocator)
 }
 
 // The [remote "origin"] url in a git config file's text.
@@ -457,11 +476,11 @@ repo_origin_for_dir :: proc(dir: string, allocator := context.allocator) -> stri
 			s := strings.trim_space(string(data))
 			if strings.has_prefix(s, "gitdir:") {
 				gd := strings.trim_space(s[7:])
-				if len(gd) > 0 && gd[0] != '/' do gd = strings.concatenate({d, "/", gd}, context.temp_allocator)
+				if len(gd) > 0 && !is_abs(gd) do gd = strings.concatenate({d, "/", gd}, context.temp_allocator)
 				// .../.git/worktrees/<name> -> commondir
 				if cd, e2 := os.read_entire_file_from_path(strings.concatenate({gd, "/commondir"}, context.temp_allocator), context.temp_allocator); e2 == nil {
 					c := strings.trim_space(string(cd))
-					if len(c) > 0 && c[0] != '/' do c = strings.concatenate({gd, "/", c}, context.temp_allocator)
+					if len(c) > 0 && !is_abs(c) do c = strings.concatenate({gd, "/", c}, context.temp_allocator)
 					return origin_from_git_dir(c, allocator)
 				}
 				return origin_from_git_dir(gd, allocator)
@@ -618,4 +637,20 @@ read_auth_synced :: proc(payload: []u8) -> (req: u32, ok_flag: bool, err: string
 	ok_flag = get_u8(&r) != 0
 	err = get_str(&r)
 	return req, ok_flag, err, r.ok
+}
+
+// Where agents' own installers put their commands on Windows, under the user folder. A session that
+// was open before doesn't have them on its PATH, so the helper and the app's scripts add them.
+WIN_AGENT_DIRS :: [?]string{
+	".local/bin", // Claude Code, Goose, uv's
+	"AppData/Local/Programs/OpenAI/Codex/bin",
+	"AppData/Roaming/npm",
+	"AppData/Local/agy/bin",
+	"AppData/Local/cursor-agent",
+	"AppData/Local/devin/cli/bin",
+	"AppData/Local/hermes/bin",
+	".grok/bin",
+	".kimi-code/bin",
+	".amp/bin",
+	"bin", // Factory Droid
 }

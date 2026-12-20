@@ -98,7 +98,7 @@ remote_fmt_ago :: proc(loc: Locale, secs: i64) -> string {
 }
 
 remote_fmt_system :: proc(os_name, arch: string) -> string {
-	o := os_name == "darwin" ? "macOS" : (os_name == "linux" ? "Linux" : os_name)
+	o := os_name == "darwin" ? "macOS" : (os_name == "linux" ? "Linux" : (os_name == "windows" ? "Windows" : os_name))
 	a := arch == "amd64" ? "x86_64" : arch
 	return strings.concatenate({o, " ", a}, context.temp_allocator)
 }

@@ -4,9 +4,9 @@
 
 ## What the machine needs
 
-- Linux on x86_64 or arm64, or a Mac with Apple silicon.
+- Linux on x86_64 or arm64, a Mac with Apple silicon, or 64-bit Windows 10 or 11. A [Windows PC](#set-up-a-windows-pc) needs a few settings first.
 - SSH access that works without typing a password. Diri uses your Mac's own SSH setup and can't answer a prompt.
-- The agents you want to use, installed and signed in on that machine. Your sign-ins on this Mac are not copied.
+- The agents you want to use. Diri can [install them](#install-agents) for you.
 
 Try it in a terminal before you add it:
 
@@ -26,6 +26,8 @@ The first connection copies a small helper into `~/.diri-odin-host` on that mach
 
 Settings, then **Hosts**, shows each machine with its processor, memory, disk, sessions and agents.
 
+Agents there use your sign-ins from this Mac: Diri copies the one a session needs when you start it. To keep them off a machine, open **Accounts** next to it and choose its own login.
+
 ## Start a session there
 
 On the new session page, open the checkout menu and pick the machine under **Run on**. Diri looks for a copy of the same repository in your home folder there and uses it. If you see **Not on devbox**, clone the project on that machine first. Otherwise the session starts in the home folder.
@@ -35,6 +37,62 @@ Chats there work with Claude, Codex and Gemini models. Every other agent can run
 Remote sessions have a small server icon in the sidebar. The sidebar's filter menu can show one machine at a time.
 
 A few things stay on your Mac: files attached to a chat, computer use, and Diri's own tools for agents. In a remote chat, Codex and Gemini can't stop to ask you, so **Ask first** lets them read but not make changes.
+
+## Install agents
+
+In Settings, then **Hosts**, choose **Set up…** from the machine's menu and press **Install agents…**. A machine with no agents shows the button in the list too. Tick the ones you want and press **Install**.
+
+Diri runs each agent's own installer, for your user only and without an administrator. An agent that can't be installed that way is greyed out and says why. Some need Node.js or uv on the machine first.
+
+Claude Code, Codex, Antigravity and Grok Build use your sign-ins from this Mac. For the others press **Sign in…** next to the agent: its own sign-in opens in a terminal on that machine, and you finish it from here.
+
+## Set up a Windows PC
+
+Windows itself is enough: you don't need WSL. One step happens at the PC, the rest in Diri.
+
+1. In Settings, then **Hosts**, press **Set up a Windows PC…** and copy the line it shows.
+2. On the PC, open PowerShell as administrator, paste the line and run it. You can run it again later if you need to.
+3. It ends by showing a name such as `you@my-pc.local`. In Diri, press **Connect a host…** and type that name.
+4. The first time, open the PC's menu in **Hosts** and choose **Set up…** to see its fingerprint. If it matches the one the PC showed, press **Trust**.
+
+The line adds **OpenSSH Server** from Windows and starts it with the PC. It lets computers on the same network connect on port 22, and adds your Mac's public SSH key to your account. Administrators' keys go to `C:\ProgramData\ssh\administrators_authorized_keys`, other people's to `.ssh\authorized_keys` in their user folder.
+
+**Set up…** shows which of these steps work and what to do about the first one that doesn't.
+
+If you'd rather not run the line, do the same by hand: add **OpenSSH Server** in **Settings > System > Optional features**, set **OpenSSH SSH Server** to start automatically in **Services** and start it, then add your Mac's public key to the file named above. Only administrators and the system may have access to the administrators' file.
+
+Keep Command Prompt as the shell Windows opens for SSH. It is the default. If someone changed it to PowerShell, Diri can't start sessions there and says so.
+
+Moving a session to or from a Windows PC doesn't work yet.
+
+## Wake a computer that is off
+
+Diri can turn on a computer that supports Wake on LAN. Use a network cable: most computers can't be woken over Wi-Fi.
+
+1. In the computer's BIOS, turn on **Wake on LAN**. Diri can't do this one for you.
+2. In Diri, open the machine's menu in **Hosts** and choose **Set up…** while the computer is on. For a Windows PC, Diri fills in the network address. For others press **Find**, or type it.
+3. On a Windows PC, the same page shows the settings that matter: the network adapter listens for Wake and may wake the PC, fast startup is off, and the PC stays awake when plugged in. Press the button under each one that isn't right. If your account there isn't an administrator, the page shows a line to run at the PC instead.
+4. Shut the computer down and press **Wake** in **Hosts**. Diri connects when it has started. If you turned on Wake for the network adapter, restart the PC once first.
+
+Diri only wakes a computer when you press **Wake**.
+
+If nothing answers, check the network cable and the BIOS setting. If you are away from home, check the router too.
+
+### Wake it from somewhere else
+
+The steps above are enough on your home network. From elsewhere, enter your home address in **Set up…**, then add a port forwarding rule in your router:
+
+1. In the router's DHCP settings, give the computer a fixed address.
+2. Forward **UDP** port 9 to port 9 at your network's broadcast address. That is usually the computer's address with 255 as the last number, such as `192.168.1.255`. Forwarding to the computer's own address often fails, because the router forgets a computer that is off.
+3. Make sure the rule is switched on.
+
+If your internet provider blocks port 9, forward another outside port, such as 40009, to inside port 9. Enter the outside port in Diri.
+
+Shut the computer down and try it from another network, such as your phone's, before you rely on it.
+
+The forwarded port only wakes the computer. To connect to it from elsewhere, put both on Tailscale and use its Tailscale name. Tailscale can't wake a computer that is off.
+
+Shutting a computer down ends the sessions on it. They pause while it sleeps, so set sleep to **Never** when plugged in.
 
 ## When the connection drops
 

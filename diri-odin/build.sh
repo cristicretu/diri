@@ -147,7 +147,7 @@ done
 build_tag="${DIRI_BUILD_TAG:-g$(git rev-parse --short HEAD 2>/dev/null || echo local)}"
 
 # Remote host helper (host/build.sh): rebuilt when its sources change; bundled into the app.
-if [[ ! -f build/host/manifest.tsv ]] || [[ -n "$(find host rproto move \( -name '*.odin' -o -name build.sh \) -newer build/host/manifest.tsv 2>/dev/null)" ]]; then
+if [[ ! -f build/host/manifest.tsv ]] || [[ -n "$(find host rproto move sysport/posix src/plat \( -name '*.odin' -o -name build.sh -o -name '*_win32.c' -o -name 'windows_*.c' \) -newer build/host/manifest.tsv 2>/dev/null)" ]]; then
     also host/build.sh
 fi
 

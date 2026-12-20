@@ -98,7 +98,9 @@ settings_tab_scrolls :: proc(tab: Settings_Tab) -> bool {
 	switch tab {
 	case .General, .Appearance, .Computer_Use, .Keyboard, .Mcp, .Sandboxes:
 		return true
-	case .Usage, .Events, .Notifications, .About, .Hosts, .Accounts, .Phone:
+	case .Hosts:
+		return g_rsetup.open // remote_setup.odin
+	case .Usage, .Events, .Notifications, .About, .Accounts, .Phone:
 		return false
 	}
 	return false
@@ -127,7 +129,7 @@ settings_page_key :: proc(app: ^App_State, ev: Event) -> bool {
 	case .Notifications:
 		return esc && notify_settings_escape(app)
 	case .Hosts:
-		return esc && remote_settings_escape()
+		return remote_setup_key(app, ev) || (esc && remote_settings_escape())
 	case .Mcp:
 		return mcpx_settings_key(app, ev) || (esc && mcpx_settings_escape(app))
 	case .Sandboxes:
@@ -149,7 +151,9 @@ settings_page_text :: proc(app: ^App_State, ev: Event) -> bool {
 		return mcpx_settings_text(app, ev)
 	case .Sandboxes:
 		return sandbox_settings_text(app, ev)
-	case .Appearance, .Usage, .Notifications, .About, .Hosts, .Accounts, .Phone, .Computer_Use, .Keyboard:
+	case .Hosts:
+		return remote_setup_text(app, ev)
+	case .Appearance, .Usage, .Notifications, .About, .Accounts, .Phone, .Computer_Use, .Keyboard:
 		return false
 	}
 	return false
