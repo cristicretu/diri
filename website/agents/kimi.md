@@ -2,14 +2,12 @@
 
 > Run several Kimi sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
 
-You can use Kimi in Diri in two ways: as a chat, or in a terminal with its own interface. Both run the Kimi programs you installed and the account you signed in to.
-
-Chats look for a command called `kimi-code`. In a terminal, Diri recognises `kimi`.
+You can use Kimi in Diri in two ways: as a chat, or in a terminal with its own interface. Both run the `kimi` you installed and the account you signed in to.
 
 | | |
 | --- | --- |
 | Chat in Diri | Yes, as **Kimi Code** in the model picker |
-| Command Diri looks for | `kimi`, `kimi-code` for chats |
+| Command Diri looks for | `kimi` |
 | Status in a terminal | Working, done, and when it needs you |
 | Models | The one set in Kimi itself |
 | Permission modes | Full access and Plan. Auto works the same as Full access, and Ask first works the same as Plan |
@@ -33,7 +31,7 @@ Diri finds Kimi by itself. There is nothing to turn on.
 
 ### In a chat
 
-Press <kbd>⌘</kbd><kbd>N</kbd>, pick a project, and choose **Kimi Code** in the model picker, where its logo stands beside the model’s name. It appears there once `kimi-code` is installed. Type what you want done and press <kbd>↩</kbd>. Choose **New worktree** first if it should work on its own copy of the project.
+Press <kbd>⌘</kbd><kbd>N</kbd>, pick a project, and choose **Kimi Code** in the model picker, where its logo stands beside the model’s name. It appears there once `kimi` is installed. Type what you want done and press <kbd>↩</kbd>. Choose **New worktree** first if it should work on its own copy of the project.
 
 ### In a terminal
 

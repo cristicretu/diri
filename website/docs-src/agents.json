@@ -188,11 +188,9 @@
       "chat": "other",
       "status": "full",
       "chatName": "Kimi Code",
-      "chatCommand": "kimi-code",
       "install": "npm install -g @moonshot-ai/kimi-code",
       "url": "https://moonshotai.github.io/kimi-code/en/guides/getting-started.html",
-      "signIn": "Start Kimi in a terminal, then use `/login`.",
-      "note": "Chats look for a command called `kimi-code`. In a terminal, Diri recognises `kimi`."
+      "signIn": "Start Kimi in a terminal, then use `/login`."
     },
     {
       "id": "kiro",
