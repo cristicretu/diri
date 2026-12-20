@@ -60,7 +60,9 @@ test_memory_icon_in_the_sidebar_footer :: proc(t: ^testing.T) {
 	defer if has_png do delete(png)
 	diri_os_wake_owner_only(true)
 	os.set_env("HOME", home)
-	saved_mem, saved_usage, saved_hosts := g_mem_pressure, g_app.usage_today, g_remote.hosts
+	saved_mem := g_mem_pressure
+	saved_usage := g_app.usage_today
+	saved_hosts := g_remote.hosts
 	g_remote.hosts = nil
 	append(&g_remote.hosts, Remote_Host_Entry{name = strings.clone("forge")})
 	defer {
@@ -68,7 +70,9 @@ test_memory_icon_in_the_sidebar_footer :: proc(t: ^testing.T) {
 		for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
 		delete(g_remote.hosts[0].name)
 		delete(g_remote.hosts)
-		g_mem_pressure, g_app.usage_today, g_remote.hosts = saved_mem, saved_usage, saved_hosts
+		g_mem_pressure = saved_mem
+		g_app.usage_today = saved_usage
+		g_remote.hosts = saved_hosts
 		g_app.locale = .EN
 		store_state_destroy(&g_app.client.state)
 		g_app.client.state = {}

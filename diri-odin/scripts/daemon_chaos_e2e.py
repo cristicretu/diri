@@ -8,9 +8,10 @@ and checks that it answers, every session is still there, and nothing was left w
 Uses daemon_handoff_e2e.py's scratch Env (own --sock/--state/HOME, fake `claude`), so it never
 touches ~/.diri-odin or a real account.
 
-usage: daemon_chaos_e2e.py BIN [--only NAME] [--root DIR] [--rounds N]
+usage: daemon_chaos_e2e.py BIN [--only NAME] [--root DIR] [--rounds N] [--jobs N]   (N at once)
 """
 
+import concurrent.futures
 import glob
 import json
 import os
@@ -278,7 +279,7 @@ def sc_double_start(env, b):
     """The app and a reconnect (or two app windows, or the phone gateway) start a daemon at the
     same moment. Exactly one must serve, and a client of it must never lose it."""
     seed(env, 60)
-    rounds = 8
+    rounds = 4
     for r in range(rounds):
         procs = [spawn(env, b, "race-%d" % i) for i in range(4)]
         c, _ = connect_state(env, 10)
@@ -407,6 +408,7 @@ SCENARIOS = [
     ("stale_marker_reused_pid", sc_stale_marker_reused_pid),
     ("stale_handoff_file", sc_stale_handoff_file),
     ("double_start", sc_double_start),
+    ("double_start_2", sc_double_start),
     ("big_state", sc_slow_disk_big_state),
     ("crash_loop", sc_crash_on_start_loop),
     ("sigterm_logout", sc_sigterm_logout),
@@ -423,28 +425,35 @@ def main():
     only = args[args.index("--only") + 1].split(",") if "--only" in args else None
     root = args[args.index("--root") + 1] if "--root" in args else "/tmp/diri-chaos"
     rounds = int(args[args.index("--rounds") + 1]) if "--rounds" in args else 1
-    failed = 0
-    for r in range(rounds):
-        for name, fn in SCENARIOS:
-            if only and name not in only:
-                continue
-            env = h.Env(root, name, (b, b))
-            env.env["DIRI_DAEMON_NO_LAUNCHD"] = "1"
-            # Only the fake agents: the real ones on this Mac's PATH must never run here.
-            env.env["PATH"] = os.path.join(env.home, ".local", "bin") + ":/usr/bin:/bin:/usr/sbin:/sbin"
-            env.env["DIRI_NO_LOGIN_SHELL"] = "1"
-            t0 = time.time()
-            try:
-                note = fn(env, b)
-                print("ok    %-26s %5.1fs  %s" % (name, time.time() - t0, note or ""), flush=True)
-            except AssertionError as e:
-                failed += 1
-                print("FAIL  %-26s %5.1fs  %s" % (name, time.time() - t0, e), flush=True)
-                tail = log_text(env).strip().splitlines()[-6:]
-                for line in tail:
-                    print("        | " + line[:200])
-            finally:
-                finish(env)
+    jobs = int(args[args.index("--jobs") + 1]) if "--jobs" in args else 1
+
+    def run(job):
+        name, fn = job
+        failed = 0
+        env = h.Env(root, name, (b, b))
+        env.env["DIRI_DAEMON_NO_LAUNCHD"] = "1"
+        # Only the fake agents: the real ones on this Mac's PATH must never run here.
+        env.env["PATH"] = os.path.join(env.home, ".local", "bin") + ":/usr/bin:/bin:/usr/sbin:/sbin"
+        env.env["DIRI_NO_LOGIN_SHELL"] = "1"
+        t0 = time.time()
+        try:
+            note = fn(env, b)
+            print("ok    %-26s %5.1fs  %s" % (name, time.time() - t0, note or ""), flush=True)
+        except AssertionError as e:
+            failed += 1
+            print("FAIL  %-26s %5.1fs  %s" % (name, time.time() - t0, e), flush=True)
+            tail = log_text(env).strip().splitlines()[-6:]
+            for line in tail:
+                print("        | " + line[:200])
+        finally:
+            finish(env)
+        return failed
+
+    todo = [(n, f) for n, f in SCENARIOS if not only or n in only]
+    # The longest first, so that nothing waits for it at the end.
+    todo.sort(key=lambda job: not job[0].startswith("double_start"))
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        failed = sum(sum(pool.map(run, todo)) for _ in range(rounds))
     print("%d failed" % failed)
     return 1 if failed else 0
 

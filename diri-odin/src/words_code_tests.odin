@@ -88,6 +88,7 @@ test_code_diff_rows :: proc(t: ^testing.T) {
 
 @(private = "file")
 draw_md :: proc(quads: []Quad, md: string, w: f32, th: ^Theme, wi: ^Words_Interact = nil, sel: ^Words_Selection = nil, clip := Rect{0, 0, 2000, 2000}, y: f32 = 0) -> Draw_List {
+	when ODIN_OS == .Darwin do _ = diri_os_headless_init(2.0, 1.0) // run alone, nothing else has made the atlas
 	dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads)), clip = clip}
 	words_tables_frame_begin()
 	if wi != nil do words_interact_reset(wi, 0, clip)
@@ -98,6 +99,7 @@ draw_md :: proc(quads: []Quad, md: string, w: f32, th: ^Theme, wi: ^Words_Intera
 // Off macOS the tests run without a window, and text then draws no glyphs to look at.
 @(private = "file")
 draws_glyphs :: proc(quads: []Quad) -> bool {
+	when ODIN_OS == .Darwin do if !diri_os_headless_init(2.0, 1.0) do return false // run alone, nothing else has made the atlas
 	dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads))}
 	_ = draw_text(&dl, "abc", 10, 20, 12, Color{1, 1, 1, 1}, .Mono)
 	when ODIN_OS == .Darwin do assert(dl.count > 0)

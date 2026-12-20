@@ -117,6 +117,16 @@ if [[ "${DIRI_PGO:-0}" == "1" ]] || ! has_archs build/platform_macos.a || [[ ! -
 fi
 if [[ "${DIRI_PLATFORM_ONLY:-0}" == "1" ]]; then exit 0; fi
 
+# The tests, in groups side by side (scripts/platform/run_tests.py). Two threads in each: the
+# groups already fill the machine, and timing tests fail on a crowded one.
+if [[ "${1:-}" == "--test" ]]; then
+    host/build.sh # the remote tests start it
+    odin build src -build-mode:test -o:minimal -minimum-os-version:14.0 -out:build/diri-tests \
+        -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_THREADS=2 "-define:DIRI_BUILD_TAG=g$(git rev-parse --short HEAD 2>/dev/null || echo local)" \
+        -extra-linker-flags:"-framework Cocoa -framework CoreAudio -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework ImageIO -lsqlite3"
+    exec python3 scripts/platform/run_tests.py build/diri-tests macos
+fi
+
 opt_flag="-o:minimal"
 debug_flag=""
 build_app=0

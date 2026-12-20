@@ -295,7 +295,7 @@ scan :: proc(l: ^Session_Look, out: []Preview_Server) -> int {
 		s.title_len = tl
 		n += 1
 	}
-	for i in 1 ..< n do for k := i; k > 0 && out[k].port < out[k - 1].port; k -= 1 do out[k], out[k - 1] = out[k - 1], out[k]
+	for i in 1 ..< n do for k := i; k > 0 && out[k].port < out[k - 1].port; k -= 1 do swap_big(&out[k], &out[k - 1])
 	remember(l.id, out[:n])
 	return n
 }

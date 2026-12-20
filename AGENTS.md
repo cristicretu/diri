@@ -31,14 +31,14 @@ Diri 1.0 installs still update from the GitHub release feeds (`appcast.json`,
 From `diri-odin/`:
 
 ```sh
-./build.sh                    # macOS
+./build.sh --test             # macOS
 ./build_linux.sh --test       # Linux
 ./build_windows.ps1 -Test     # Windows
 ```
 
-On macOS run the tests with `odin test src` and the flags in
-`.github/workflows/odin-platforms.yml`. Check the other platforms compile with
-`odin check src -target:linux_amd64 -no-entry-point` and `-target:windows_amd64`.
+Without `--test` each builds the app. `odin test src` with `-define:ODIN_TEST_NAMES=diri.test_x`
+runs one test. `scripts/big_copies.py` finds lines that would take the compiler minutes; CI runs it.
+Check the other platforms compile with `odin check src -target:linux_amd64 -no-entry-point` and `-target:windows_amd64`.
 From the repository root, `./scripts/check.sh` runs the shell, feed and license checks.
 
 Tests must not need a developer's real SSH host, accounts or Diri state; point `HOME` at a

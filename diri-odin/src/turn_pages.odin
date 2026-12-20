@@ -1848,10 +1848,10 @@ to_view :: proc(live: ^Store_Thread, mi: int, make_one: bool) -> ^To_View {
 		v = new(To_View, runtime.heap_allocator())
 		append(&views, v)
 	}
-	g, v.tp = v.tp, g
+	swap_big(&g, &v.tp)
 	tp_bind(live, mi)
 	g.phase = .Done
-	g, v.tp = v.tp, g
+	swap_big(&g, &v.tp)
 	v.t, v.all, v.total, v.moving, v.hold, v.hit_n = 0, false, 0, false, false, 0
 	for &o in v.open do o.key, o.open, o.h, o.body_key = -1, false, 0, 0
 	return v
@@ -1905,8 +1905,8 @@ to_from :: proc(v: ^To_View) -> int {
 to_step :: proc(app: ^App_State, live: ^Store_Thread, v: ^To_View, w, dt: f32) {
 	m := &live.messages[v.tp.mi]
 	open := msg_steps_is_open(m, false)
-	g, v.tp = v.tp, g
-	defer g, v.tp = v.tp, g
+	swap_big(&g, &v.tp)
+	defer swap_big(&g, &v.tp)
 	g.dt, g.moving = dt, false
 	tp_build(live, m, "", app, true)
 	g.pile_r.w = w + 2 * TP_OUT
@@ -1985,8 +1985,8 @@ turn_open_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, mi:
 	total := turn_open_h(app, live, mi, w)
 	v := to_view(live, mi, false)
 	if v == nil || total <= 0 do return total
-	g, v.tp = v.tp, g
-	defer g, v.tp = v.tp, g
+	swap_big(&g, &v.tp)
+	defer swap_big(&g, &v.tp)
 	px, W := x - TP_OUT, w + 2 * TP_OUT
 	top := y + WL_HEAD_GAP * v.t
 	from := to_from(v)

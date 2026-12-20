@@ -614,7 +614,8 @@ test_zoom_click_hits_drawn_thumb_not_its_badge :: proc(t: ^testing.T) {
 	hidden := zoom_thumb(&dl, Rect{10, 10, 40, 40}, "/x/a.png", ZOOM_KEY_COMPOSER | 0, true, 9, Rect{40, 6, 16, 16})
 	testing.expect(t, !hidden)
 	_ = zoom_thumb(&dl, Rect{10, 120, 40, 40}, "/x/b.png", ZOOM_KEY_COMPOSER | 1, true, 9) // clipped away
-	g_zoom.prev, g_zoom.prev_n, g_zoom.cur_n = g_zoom.cur, g_zoom.cur_n, 0
+	g_zoom.prev = g_zoom.cur
+	g_zoom.prev_n, g_zoom.cur_n = g_zoom.cur_n, 0
 	testing.expect_value(t, g_zoom.prev_n, 1)
 	testing.expect(t, zoom_thumb_at(20, 20) != nil)
 	testing.expect(t, zoom_thumb_at(45, 12) == nil) // remove badge

@@ -475,6 +475,8 @@ static bool            g_atlas_volatile = false;
 static bool            g_img_volatile = false;
 static bool            g_has_color_glyphs_in_img_atlas = false;
 static dispatch_group_t g_pso_save_group = nil;
+static dispatch_queue_t g_pso_save_queue = nil;
+static _Atomic bool     g_pso_save_stop;
 static dispatch_once_t  g_pso_save_group_once;
 
 static inline uint32_t glyph_table_slot(uint64_t key) {
@@ -832,8 +834,10 @@ static void atlas_save_cache(void) {
 
 static void atlas_save_cache_atexit(void) {
     atlas_save_cache();
+    // Metal aborts when the process goes away under a save: let the one in flight end, start no other.
+    atomic_store(&g_pso_save_stop, true);
     if (g_pso_save_group) {
-        dispatch_group_wait(g_pso_save_group, dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC));
+        dispatch_group_wait(g_pso_save_group, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
     }
 }
 
@@ -4196,7 +4200,7 @@ bool diri_metal_build_cached_psos(
         }
     }
 
-    if (!pso_loaded && pso_path[0] && all_ok &&
+    if (!pso_loaded && pso_path[0] && all_ok && !getenv("DIRI_NO_PSO_SAVE") && // the tests: each has a new HOME to fill
         [dev respondsToSelector:@selector(newBinaryArchiveWithDescriptor:error:)]) {
         NSString *dst_str = [NSString stringWithUTF8String:pso_path];
         NSString *tmp_str = [NSString stringWithFormat:@"%s.tmp.%d", pso_path, (int)getpid()];
@@ -4206,9 +4210,15 @@ bool diri_metal_build_cached_psos(
             c.binaryArchives = nil;
             [pd_copies addObject:c];
         }
-        dispatch_once(&g_pso_save_group_once, ^{ g_pso_save_group = dispatch_group_create(); });
-        dispatch_group_async(g_pso_save_group, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        // One at a time: Metal double-frees when two archives are serialized at once, which took the
+        // process down on a launch with no cache (the first after an update).
+        dispatch_once(&g_pso_save_group_once, ^{
+            g_pso_save_group = dispatch_group_create();
+            g_pso_save_queue = dispatch_queue_create("diri.pso-save", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+        });
+        dispatch_group_async(g_pso_save_group, g_pso_save_queue, ^{
             @autoreleasepool {
+                if (atomic_load(&g_pso_save_stop)) return;
                 MTLBinaryArchiveDescriptor *bad = [[MTLBinaryArchiveDescriptor alloc] init];
                 NSError *aerr = nil;
                 id<MTLBinaryArchive> arch = [dev newBinaryArchiveWithDescriptor:bad error:&aerr];
