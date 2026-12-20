@@ -12,6 +12,7 @@ import "core:time"
 // every chat. The loop picks the answer up (events_outbound_pump). Until then an approved reply stays
 // pending on disk, so a service that dies meanwhile asks about it again.
 
+OUTBOUND_UNSURE :: "No answer. It may have arrived, so check before you try again."
 OUTBOUND_NO_URL :: "Missing target URL for outbound reply"
 
 Outbound_Job :: struct {
@@ -66,6 +67,7 @@ outbound_post :: proc(url, auth, extra, body: string) -> (status: i32, resp: str
 
 // Slack and Linear answer 200 to what they refuse, and say so inside.
 outbound_taken :: proc(kind: Outbound_Action, status: i32, resp: string) -> (taken: bool, why: string) {
+	if status == -4 do return false, OUTBOUND_UNSURE // timed out
 	if status < 200 || status >= 300 do return false, resp
 	if kind != .Slack_Reply && kind != .Linear_Comment do return true, resp
 	val, err := json.parse(transmute([]u8)resp, allocator = context.temp_allocator)
@@ -76,7 +78,12 @@ outbound_taken :: proc(kind: Outbound_Action, status: i32, resp: string) -> (tak
 		return false, strings.concatenate({"Slack refused it: ", json_obj_str(root, "error", "no reason given")}, context.temp_allocator)
 	}
 	errs, _ := root["errors"].(json.Array)
-	if len(errs) == 0 do return true, resp
+	if len(errs) == 0 {
+		data, _ := root["data"].(json.Object)
+		made, _ := data["commentCreate"].(json.Object)
+		if json_obj_bool(made, "success", true) do return true, resp
+		return false, "Linear refused it: no reason given"
+	}
 	first, _ := errs[0].(json.Object)
 	return false, strings.concatenate({"Linear refused it: ", json_obj_str(first, "message", "no reason given")}, context.temp_allocator)
 }
@@ -123,10 +130,16 @@ events_outbound_pump :: proc(d: ^Daemon) {
 	}
 }
 
-// Before this process ends or becomes the new version: the outcome of what is on its way.
-events_outbound_drain :: proc(d: ^Daemon) {
-	for len(g_outbound) > 0 {
+// Before this process ends or becomes the new version: the outcome of what is on its way. What has
+// none by then asks the person again, and says it may have arrived.
+events_outbound_drain :: proc(d: ^Daemon, limit := 15 * time.Second) {
+	from := time.tick_now()
+	for len(g_outbound) > 0 && time.tick_since(from) < limit {
 		events_outbound_pump(d)
 		if len(g_outbound) > 0 do time.sleep(10 * time.Millisecond)
+	}
+	for len(g_outbound) > 0 {
+		j := pop(&g_outbound) // its thread still reads it: never freed
+		if len(j.approval_id) > 0 do _, _ = events_approval_sent(d, j.approval_id, false, 0, OUTBOUND_UNSURE)
 	}
 }

@@ -3287,7 +3287,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 
 		free_all(context.temp_allocator)
 	}
-	events_outbound_drain(&d)
+	events_outbound_drain(&d, 3 * time.Second) // --daemon-stop waits 5 s
 	_ = daemon_out_flush(&d) // a shutdown reply should still reach its CLI
 
 	if sock_ino == 0 || daemon_sock_matches(sock_path, sock_ino) {

@@ -2783,7 +2783,10 @@ events_approve_pending_action :: proc(d: ^Daemon, approval_id: string, edited_dr
 	pidx := store_find_pending_approval(&d.state, approval_id)
 	if pidx < 0 do return false, "Pending approval not found", false
 	pa := &d.state.pending_approvals[pidx]
-	if events_outbound_busy(approval_id) do return true, "", false // clicked again while it is being sent
+	if events_outbound_busy(approval_id) { // clicked again while it is being sent
+		if has_edit && edited_draft != pa.draft_text do return false, "It is already being sent", false
+		return true, "", false
+	}
 	switch pa.status {
 	case .Approved:         return true, "", false // already sent
 	case .Dismissed:        return false, "This reply was dismissed", false
@@ -2796,6 +2799,7 @@ events_approve_pending_action :: proc(d: ^Daemon, approval_id: string, edited_dr
 	if client_fd >= 0 && d.events.mock_http_post == nil {
 		daemon_save_state(d) // the edited words
 		events_outbound_start(d, client_fd, pa.id, pa.source_name, pa.action_kind, pa.channel_or_url, pa.thread_ts_or_ref, pa.draft_text)
+		daemon_broadcast_state(d)
 		return true, "", true
 	}
 	sent_ok, http_st, resp_msg := events_execute_outbound_reply(
@@ -2816,7 +2820,11 @@ events_approval_sent :: proc(d: ^Daemon, approval_id: string, sent_ok: bool, htt
 	} else {
 		pa.status = .Failed
 		delete(pa.error_msg)
-		pa.error_msg = http_st >= 200 && http_st < 300 ? strings.clone(resp_msg) : fmt.aprintf("HTTP %d: %s", http_st, len(resp_msg) > 0 ? resp_msg : "request failed")
+		if http_st > 0 && (http_st < 200 || http_st >= 300) {
+			pa.error_msg = fmt.aprintf("HTTP %d: %s", http_st, len(resp_msg) > 0 ? resp_msg : "request failed")
+		} else {
+			pa.error_msg = strings.clone(len(resp_msg) > 0 ? resp_msg : OUTBOUND_UNSURE)
+		}
 	}
 	_ = events_record_log(
 		&d.events,
