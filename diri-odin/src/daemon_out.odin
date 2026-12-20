@@ -105,6 +105,7 @@ daemon_out_reap :: proc(d: ^Daemon) {
 		if d.clients[i].out_dead {
 			cua_ask_client_gone(d, d.clients[i].fd) // cua_ask.odin
 			mcpx_ask_client_gone(d, d.clients[i].fd) // mcpx_ask.odin
+			events_outbound_client_gone(d.clients[i].fd)
 			diri_fd_close(d.clients[i].fd)
 			delete(d.clients[i].rx_buf)
 			delete(d.clients[i].tx)

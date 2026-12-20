@@ -311,6 +311,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 
 	// Parse every complete line now so the new daemon starts from a line boundary.
 	for &j in d.jobs do daemon_drain_job_pipes(d, &j)
+	events_outbound_drain(d) // its threads end with this process
 	turn_resume_mark_all_update(d) // turn_resume.odin: planned update restart
 	daemon_save_state(d)
 	daemon_out_drain_before_exec(d) // daemon_out.odin; leftovers travel as "tx"
