@@ -61,6 +61,7 @@ REC_RING_MS :: 400 // how long a click stays marked after it lands
 Recorder_State :: struct {
 	mu:              sync.Mutex,
 	drain_mu:        sync.Mutex, // one capture at a time, so frames stay in order; taken before `mu`
+	bg_cond:         sync.Cond,
 	root:            string,
 	active:          bool,
 	id:              string,
@@ -167,6 +168,7 @@ recorder_stop_bg_thread :: proc(r: ^Recorder_State) {
 	if r.bg_thread == nil do return
 	sync.mutex_lock(&r.mu)
 	r.bg_stop = true
+	sync.cond_broadcast(&r.bg_cond)
 	sync.mutex_unlock(&r.mu)
 	thread.join(r.bg_thread)
 	thread.destroy(r.bg_thread)
@@ -268,21 +270,31 @@ recorder_drain_ext_screencast :: proc(r: ^Recorder_State, stop: bool) -> int {
 	frames, on := ext_screencast_drain(r.surface, stop, context.temp_allocator)
 	r.screencast_on = on
 	if len(frames) == 0 do return 0
+	// Decode base64 JPEGs outside r.mu to minimize lock hold duration.
+	Decoded_Frame :: struct {
+		raw:   []u8,
+		ts_ms: i64,
+	}
+	decoded := make([dynamic]Decoded_Frame, 0, len(frames), context.temp_allocator)
+	for f in frames {
+		raw, dec_err := base64.decode(f.data, allocator = context.temp_allocator)
+		if dec_err != nil || len(raw) == 0 do continue
+		append(&decoded, Decoded_Frame{raw = raw, ts_ms = f.ts_ms})
+	}
+	if len(decoded) == 0 do return 0
 	poster_c := len(r.poster_path) > 0 ? strings.clone_to_cstring(r.poster_path, context.temp_allocator) : nil
 	written := 0
 	sync.mutex_guard(&r.mu)
-	for f, i in frames {
-		raw, dec_err := base64.decode(f.data, allocator = context.temp_allocator)
-		if dec_err != nil || len(raw) == 0 do continue
-		rel_wall := f.ts_ms > 0 ? max(i64(0), f.ts_ms - i64(r.started_at)) : recorder_elapsed_ms(r)
+	for df, i in decoded {
+		rel_wall := df.ts_ms > 0 ? max(i64(0), df.ts_ms - i64(r.started_at)) : recorder_elapsed_ms(r)
 		pts := recorder_video_pts_ms_at(r, rel_wall)
-		if cua_rec_append_jpeg(r.writer, raw_data(raw), i32(len(raw)), pts, -1, -1, false, poster_c) {
+		if cua_rec_append_jpeg(r.writer, raw_data(df.raw), i32(len(df.raw)), pts, -1, -1, false, poster_c) {
 			r.frames += 1
 			written += 1
 		}
-		if i == len(frames) - 1 {
+		if i == len(decoded) - 1 {
 			delete(r.last_jpeg)
-			r.last_jpeg = slice.clone(raw)
+			r.last_jpeg = slice.clone(df.raw)
 		}
 	}
 	return written
@@ -409,7 +421,14 @@ recorder_bg_worker :: proc(r: ^Recorder_State) {
 			}
 		}
 		free_all(context.temp_allocator)
-		time.sleep(max(every - time.tick_since(began), 5 * time.Millisecond))
+		wait_dur := max(every - time.tick_since(began), 5 * time.Millisecond)
+		sync.mutex_lock(&r.mu)
+		if !r.bg_stop && r.active && r.writer != nil {
+			_ = sync.cond_wait_with_timeout(&r.bg_cond, &r.mu, wait_dur)
+		}
+		stop_after := r.bg_stop || !r.active || r.writer == nil
+		sync.mutex_unlock(&r.mu)
+		if stop_after do break
 	}
 	free_all(context.temp_allocator)
 }
