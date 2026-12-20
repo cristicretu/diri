@@ -535,6 +535,7 @@ final class CodeView: UIView, Sized {
     override func layoutSubviews() {
         super.layoutSubviews()
         box.frame = bounds
+        guard bounds.width > 0 else { return }
         let head = Odin.pt(34), side = Odin.pt(14), wrapped = wrapped, overflows = shown?.overflows(bounds.width) == true
         copyButton.sizeToFit()
         let width = copyButton.titleLabel!.intrinsicContentSize.width + Odin.pt(14)
@@ -548,9 +549,9 @@ final class CodeView: UIView, Sized {
         let wrapWidth = wrapButton.titleLabel!.intrinsicContentSize.width + Odin.pt(14)
         // As far apart as the buttons reach, so neither takes the other's taps.
         wrapButton.frame = CGRect(x: copyButton.frame.minX - wrapButton.reach - wrapWidth, y: copyButton.frame.minY, width: wrapWidth, height: copyButton.frame.height)
-        language.frame = CGRect(x: side, y: 0, width: (wrapButton.isHidden ? copyButton : wrapButton).frame.minX - side, height: head)
+        language.frame = CGRect(x: side, y: 0, width: max(0, (wrapButton.isHidden ? copyButton : wrapButton).frame.minX - side), height: head)
         line.frame = CGRect(x: 0, y: head, width: bounds.width, height: 1)
-        scroll.frame = CGRect(x: 0, y: head + 1, width: bounds.width, height: bounds.height - head - 1)
+        scroll.frame = CGRect(x: 0, y: head + 1, width: bounds.width, height: max(0, bounds.height - head - 1))
         if wrapped, overflows, let wrap = shown?.wrap(bounds.width) {
             numbers.isHidden = wrap.gutter == 0
             if numbers.attributedText != wrap.numbers { numbers.attributedText = wrap.numbers }
