@@ -212,10 +212,14 @@ holder_reap :: proc(h: ^Holder) {
 }
 
 holder_kill :: proc(h: ^Holder) {
+	session: posix.pid_t
 	procs: [dynamic]End_Proc
 	if end_program_runs(h) { // end.odin
-		append(&procs, End_Proc{i32(h.child), strings.clone(fg_pid_exe(i32(h.child)))})
-		end_tree(&procs)
+		session = posix.getsid(h.child)
+		if exe := fg_pid_exe(i32(h.child)); len(exe) > 0 && session > 0 {
+			append(&procs, End_Proc{i32(h.child), strings.clone(exe)})
+			end_tree(&procs, session)
+		}
 	}
 	if len(procs) > 0 {
 		for p in procs do posix.kill(posix.pid_t(p.pid), .SIGTERM) // once each: a second one means "now" to some
@@ -229,7 +233,7 @@ holder_kill :: proc(h: ^Holder) {
 		holder_close_client(h)
 		posix.close(h.listen)
 		posix.close(h.master)
-		end_wait_and_kill(h.child, &procs)
+		end_wait_and_kill(h.child, session, &procs)
 	}
 	posix._exit(0)
 }

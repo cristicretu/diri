@@ -284,7 +284,7 @@ term_prog_classify :: proc(exe_path: string, argv: []string) -> (p: Term_Prog) {
 		p.icon = .Terminal
 		set_name(&p, strings.trim_prefix(name, "-"))
 		label_put(&p, term_prog_name(&p))
-		p.runs_len = copy(p.runs_buf[:], term_shell_runs(argv))
+		p.runs_len = copy(p.runs_buf[:], clip_utf8(term_shell_runs(argv), len(p.runs_buf)))
 		return
 	}
 

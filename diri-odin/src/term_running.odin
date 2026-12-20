@@ -12,6 +12,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:unicode/utf8"
 import "../sysport/posix"
 
 TERM_END_KILL_MS :: 6_000
@@ -146,8 +147,9 @@ dterm_running_reply :: proc(o: json.Object) -> string {
 
 @(private = "file")
 Term_Ending :: struct {
-	procs: [dynamic]Agent_Live, // pid and start time: a pid that came round again is left alone
-	at:    i64, // when what is left is killed
+	procs:   [dynamic]Agent_Live, // pid and start time: a pid that came round again is left alone
+	session: i32, // terminal session id: detached (setsid) children live in another session
+	at:      i64, // when what is left is killed
 }
 
 @(private = "file")
@@ -161,13 +163,19 @@ tree_add :: proc(out: ^[dynamic]Agent_Live, pid: i32) {
 	append(out, Agent_Live{pid, start})
 }
 
-// The processes in `out` and all they started.
+// The processes in `out` and all they started, staying within `session`.
 @(private = "file")
-tree_grow :: proc(out: ^[dynamic]Agent_Live) {
-	for i := 0; i < len(out) && len(out) < TERM_TREE_MAX; i += 1 {
-		kids: [512]i32
-		n := tn_proc_listchildpids(out[i].pid, &kids[0], size_of(kids))
-		for k in kids[:clamp(int(n), 0, len(kids))] do if k > 1 do tree_add(out, k)
+tree_grow :: proc(out: ^[dynamic]Agent_Live, session: i32) {
+	when ODIN_OS != .Windows {
+		for i := 0; i < len(out) && len(out) < TERM_TREE_MAX; i += 1 {
+			kids: [512]i32
+			n := tn_proc_listchildpids(out[i].pid, &kids[0], size_of(kids))
+			for k in kids[:clamp(int(n), 0, len(kids))] {
+				if k <= 1 do continue
+				if session > 0 && i32(posix.getsid(posix.pid_t(k))) != session do continue
+				tree_add(out, k)
+			}
+		}
 	}
 }
 
@@ -176,9 +184,11 @@ dterm_end_tree :: proc(pid: i32) {
 	when ODIN_OS == .Windows {
 		diri_proc_kill_group(pid) // ends the whole tree at once
 	} else {
-		e := Term_Ending{at = dterm_now_ms() + TERM_END_KILL_MS}
+		session := i32(posix.getsid(posix.pid_t(pid)))
+		if session <= 0 do return
+		e := Term_Ending{session = session, at = dterm_now_ms() + TERM_END_KILL_MS}
 		tree_add(&e.procs, pid)
-		tree_grow(&e.procs)
+		tree_grow(&e.procs, session)
 		if len(e.procs) == 0 {
 			delete(e.procs)
 			return
@@ -196,20 +206,24 @@ dterm_ending_due :: proc() -> (due: i64) {
 
 // `all`: the daemon is stopping or handing over, so there is no later.
 dterm_ending_tick :: proc(now: i64, all := false) {
-	for i := len(g_term_ending) - 1; i >= 0; i -= 1 {
-		e := &g_term_ending[i]
-		if !all && now < e.at do continue
-		for k := len(e.procs) - 1; k >= 0; k -= 1 {
-			if diri_proc_start_us(e.procs[k].pid) != e.procs[k].start_us do unordered_remove(&e.procs, k)
+	when ODIN_OS != .Windows {
+		for i := len(g_term_ending) - 1; i >= 0; i -= 1 {
+			e := &g_term_ending[i]
+			if !all && now < e.at do continue
+			for k := len(e.procs) - 1; k >= 0; k -= 1 {
+				if diri_proc_start_us(e.procs[k].pid) != e.procs[k].start_us do unordered_remove(&e.procs, k)
+			}
+			tree_grow(&e.procs, e.session) // what the ones that ignored it started since
+			for a in e.procs {
+				if diri_proc_start_us(a.pid) == a.start_us do _ = posix.kill(posix.pid_t(a.pid), .SIGKILL)
+			}
+			delete(e.procs)
+			unordered_remove(&g_term_ending, i)
 		}
-		tree_grow(&e.procs) // what the ones that ignored it started since
-		for a in e.procs do diri_proc_kill_group_hard(a.pid)
-		delete(e.procs)
-		unordered_remove(&g_term_ending, i)
-	}
-	if len(g_term_ending) == 0 && cap(g_term_ending) > 0 {
-		delete(g_term_ending)
-		g_term_ending = {}
+		if len(g_term_ending) == 0 && cap(g_term_ending) > 0 {
+			delete(g_term_ending)
+			g_term_ending = {}
+		}
 	}
 }
 
@@ -327,4 +341,105 @@ test_dterm_end_tree_kills_what_ignores_it :: proc(t: ^testing.T) {
 		}
 		testing.expect_value(t, diri_proc_start_us(kid), 0)
 	}
+}
+
+// A detached child that called setsid() lives in its own session and must survive when another job
+// in the terminal triggers a tree kill (both SIGTERM and SIGKILL).
+@(test)
+test_dterm_end_tree_spares_detached_setsid_child :: proc(t: ^testing.T) {
+	when ODIN_OS != .Windows {
+		defer free_all(context.temp_allocator)
+		test_app_wide_lock()
+		defer test_app_wide_unlock()
+		det_file := fmt.tprintf("/tmp/diri-end-det-%d", diri_getpid())
+		job_file := fmt.tprintf("/tmp/diri-end-job-%d", diri_getpid())
+		defer {
+			_ = os.remove(det_file)
+			_ = os.remove(job_file)
+		}
+		// Job control is off at first so python3 is not a pgid leader and os.setsid() succeeds while
+		// remaining a direct child of the PTY shell; then set -m starts a stubborn job in its own pgid.
+		script := fmt.tprintf(
+			`trap '' TERM HUP; python3 -c 'import os, sys, time; os.setsid(); open(sys.argv[1], "w").write(str(os.getpid()) + "\n"); time.sleep(60)' %s & ` +
+			`while [ ! -s %s ]; do sleep 0.02; done; set -m; (while :; do sleep 0.1; done) & echo $! > %s; wait; while :; do sleep 0.1; done`,
+			det_file, det_file, job_file,
+		)
+		argv := []cstring{"/bin/bash", "-c", strings.clone_to_cstring(script, context.temp_allocator), nil}
+		pid, mfd: i32 = -1, -1
+		if !testing.expect_value(t, diri_pty_spawn(raw_data(argv), "", 80, 24, &pid, &mfd), 0) do return
+		read_pid :: proc(path: string) -> i32 {
+			data, err := os.read_entire_file_from_path(path, context.temp_allocator)
+			if err != nil || len(data) <= 1 do return 0
+			n := 0
+			for c in data do if c >= '0' && c <= '9' do n = n * 10 + int(c - '0')
+			return i32(n)
+		}
+		det_pid, job_pid: i32
+		for _ in 0 ..< 250 {
+			if det_pid <= 1 do det_pid = read_pid(det_file)
+			if job_pid <= 1 do job_pid = read_pid(job_file)
+			if det_pid > 1 && job_pid > 1 do break
+			diri_sleep_ms(20)
+		}
+		defer if det_pid > 1 do _ = posix.kill(posix.pid_t(det_pid), .SIGKILL)
+		if !testing.expect(t, det_pid > 1 && job_pid > 1, "both detached and same-session children started") do return
+		session := posix.getsid(posix.pid_t(pid))
+		testing.expect(t, posix.getsid(posix.pid_t(job_pid)) == session, "job is in terminal session")
+		testing.expect(t, posix.getsid(posix.pid_t(det_pid)) != session, "detached child is in another session")
+		det_start := diri_proc_start_us(det_pid)
+		testing.expect(t, det_start != 0, "detached child alive before end")
+
+		dterm_end_tree(pid)
+		diri_fd_close(mfd)
+		diri_sleep_ms(200)
+		due := dterm_ending_due()
+		testing.expect(t, due > 0)
+		dterm_ending_tick(due)
+		code: i32
+		for _ in 0 ..< 200 {
+			if diri_proc_wait_nonblock(pid, &code) != 0 && diri_proc_start_us(job_pid) == 0 do break
+			diri_sleep_ms(20)
+		}
+		testing.expect_value(t, diri_proc_start_us(job_pid), 0)
+		diri_sleep_ms(100)
+		testing.expect_value(t, diri_proc_start_us(det_pid), det_start)
+	}
+}
+
+@(test)
+test_sbc_utf8_and_remove_group_regressions :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	app := new(App_State)
+	defer free(app)
+	// 1. 32+ byte non-ASCII process name must truncate on a valid UTF-8 rune boundary.
+	long_utf8 := "测试进程名称超过三十二字节长度" // 15 CJK chars = 45 bytes
+	runs := []Term_Run{{name = long_utf8}}
+	testing.expect(t, sbc_note_runs(app, runs))
+	got := string(app.sbc.run_buf[:app.sbc.run_len])
+	testing.expect(t, len(got) > 0 && len(got) <= len(app.sbc.run_buf))
+	testing.expect(t, utf8.valid_string(got), "run_buf must stay valid UTF-8")
+	p := term_prog_classify("/bin/sh", {"/bin/sh", long_utf8})
+	testing.expect(t, utf8.valid_string(string(p.runs_buf[:p.runs_len])), "runs_buf must stay valid UTF-8")
+
+	// 2. "End and remove" still removes the group if all its rows exit while the dialog is open,
+	//    and resets st.remove to false after confirming.
+	app.group_count = 2
+	app.groups[0].name_len = copy(app.groups[0].name_buf[:], "first")
+	app.groups[1].name_len = copy(app.groups[1].name_buf[:], "second")
+	app.agent_count = 1
+	app.agents[0].group = 1
+	app.agents[0].id_len = copy(app.agents[0].id_buf[:], "t-1")
+	one: [1]Sbsel_Id
+	sbsel_id_set(&one[0], "t-1")
+	sbc_ask_ids(app, one[:], remove = true, remove_group = 1)
+	// Row exits while modal is open.
+	app.agent_count = 0
+	title, name, _, ok := sbc_facts(app)
+	testing.expect_value(t, title, "Remove this project?")
+	testing.expect_value(t, name, "second")
+	testing.expect_value(t, ok, "End and remove")
+	testing.expect(t, sbc_confirm_key(app, Event{kind = .Key_Down, key = .Enter}))
+	testing.expect_value(t, app.group_count, 1)
+	testing.expect_value(t, app.sbc.remove, false)
+	testing.expect_value(t, app.sbc.remove_group, -1)
 }

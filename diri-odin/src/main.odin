@@ -2744,7 +2744,7 @@ redo_close_session :: proc(app: ^App_State) -> bool {
 	one: [1]Sbsel_Id
 	sbsel_id_set(&one[0], agent_id(&app.agents[target]))
 	if sbc_note_running(app, one[:]) { // started since ⌘Z
-		sbc_close(app, one[:])
+		sbc_ask_ids(app, one[:])
 		return false
 	}
 

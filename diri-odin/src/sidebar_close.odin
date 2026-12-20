@@ -28,16 +28,17 @@ Sidebar_Close_State :: struct {
 	hist_n:  int,
 	confirm: bool, // Settings › General › Ask before closing a session
 	// What the open question is about.
-	ids:     [MAX_AGENTS]Sbsel_Id,
-	ids_n:   int,
-	draft1:  int, // a draft instead, + 1
-	remove:  bool, // remove the project of `ids`
-	run_n:    int, // terminals among `ids` with a program or background jobs running, as of the question
-	run_buf:  [32]u8, // the first one's program
-	run_len:  int,
-	run_jobs: int, // or the first one's background jobs, when no program is in front
-	ok_r:    Rect,
-	no_r:    Rect,
+	ids:          [MAX_AGENTS]Sbsel_Id,
+	ids_n:        int,
+	draft1:       int, // a draft instead, + 1
+	remove:       bool, // remove the project of `ids`
+	remove_group: int, // project index to remove (kept in case all rows exit while the question is open)
+	run_n:        int, // terminals among `ids` with a program or background jobs running, as of the question
+	run_buf:      [32]u8, // the first one's program
+	run_len:      int,
+	run_jobs:     int, // or the first one's background jobs, when no program is in front
+	ok_r:         Rect,
+	no_r:         Rect,
 }
 
 // Once per frame: one id compare when nothing changed.
@@ -200,32 +201,37 @@ sbc_next_without_group :: proc(app: ^App_State, g: int, keep_drafts := false) ->
 
 sbc_close :: proc(app: ^App_State, ids: []Sbsel_Id) {
 	if len(ids) == 0 do return
-	if sbc_note_running(app, ids) || app.sbc.confirm {
+	runs := term_rows_running(app, ids)
+	if sbc_note_runs(app, runs) || app.sbc.confirm {
 		sbc_ask_ids(app, ids)
 		return
 	}
-	_ = sbsel_bulk_close(app, ids)
+	_ = sbsel_bulk_close(app, ids, runs)
 	sbsel_clear(app)
 }
 
-@(private = "file")
-sbc_ask_ids :: proc(app: ^App_State, ids: []Sbsel_Id, remove := false) {
+sbc_ask_ids :: proc(app: ^App_State, ids: []Sbsel_Id, remove := false, remove_group := -1) {
 	st := &app.sbc
 	st.ids_n = copy(st.ids[:], ids)
-	st.draft1, st.remove = 0, remove
+	st.draft1, st.remove, st.remove_group = 0, remove, remove_group
 	sbc_ask(app)
+}
+
+// Records the first running terminal from `runs`, for the question. True when something runs.
+sbc_note_runs :: proc(app: ^App_State, runs: []Term_Run) -> bool {
+	st := &app.sbc
+	st.run_n, st.run_len, st.run_jobs = 0, 0, 0
+	for r in runs {
+		if !term_runs(r) do continue
+		if st.run_n == 0 do st.run_len, st.run_jobs = copy(st.run_buf[:], clip_utf8(r.name, len(st.run_buf))), r.jobs
+		st.run_n += 1
+	}
+	return st.run_n > 0
 }
 
 // Looks up what runs in the terminals among `ids`, for the question. True when something does.
 sbc_note_running :: proc(app: ^App_State, ids: []Sbsel_Id) -> bool {
-	st := &app.sbc
-	st.run_n, st.run_len, st.run_jobs = 0, 0, 0
-	for r in term_rows_running(app, ids) {
-		if !term_runs(r) do continue
-		if st.run_n == 0 do st.run_len, st.run_jobs = copy(st.run_buf[:], r.name), r.jobs
-		st.run_n += 1
-	}
-	return st.run_n > 0
+	return sbc_note_runs(app, term_rows_running(app, ids))
 }
 
 // Row `idx` is kept when it is closed: a chat, on this machine.
@@ -267,7 +273,7 @@ sbc_group_asks :: proc(app: ^App_State, g: int, remove := false) -> bool {
 	}
 	runs := sbc_note_running(app, ids[:n])
 	if n == 0 || (!runs && (remove || !app.sbc.confirm)) do return false
-	sbc_ask_ids(app, ids[:n], remove)
+	sbc_ask_ids(app, ids[:n], remove, remove ? g : -1)
 	return true
 }
 
@@ -298,7 +304,7 @@ sbc_close_draft :: proc(app: ^App_State, i: int) {
 	if i < 0 || i >= MAX_HOME_DRAFTS || !app.home_drafts.d[i].used do return
 	if app.sbc.confirm && len(strings.trim_space(hd_text(&app.home_drafts.d[i]))) > 0 {
 		app.sbc.ids_n = 0
-		app.sbc.draft1, app.sbc.remove, app.sbc.run_n = i + 1, false, 0
+		app.sbc.draft1, app.sbc.remove, app.sbc.remove_group, app.sbc.run_n = i + 1, false, -1, 0
 		sbc_ask(app)
 		return
 	}
@@ -458,7 +464,8 @@ sbc_facts :: proc(app: ^App_State) -> (title, name, line, ok: string) {
 	if st.run_n > 0 do line = fmt.tprintf(SBC_STRINGS[loc][.Busy_End], st.run_n)
 	else if busy > 0 do line = fmt.tprintf(SBC_STRINGS[loc][.Busy_Some], busy)
 	if st.remove {
-		if first >= 0 do name = group_label(&app.groups[app.agents[first].group], loc)
+		g := first >= 0 ? app.agents[first].group : st.remove_group
+		if g >= 0 && g < app.group_count do name = group_label(&app.groups[g], loc)
 		return sbc_tr(loc, .Title_Remove), name, line, ok
 	}
 	if st.ids_n > 1 do return fmt.tprintf(SBC_STRINGS[loc][.Title_Many], st.ids_n), "", line, ok
@@ -529,14 +536,16 @@ sbc_confirm_yes :: proc(app: ^App_State) {
 		return
 	}
 	if st.remove {
+		g := st.remove_group
 		for &d in st.ids[:st.ids_n] {
 			if i := find_agent_idx_by_id(app, sbsel_id_str(&d)); i >= 0 {
-				remove_project_group(app, app.agents[i].group)
+				g = app.agents[i].group
 				break
 			}
 		}
+		if g >= 0 && g < app.group_count do remove_project_group(app, g)
 	} else do _ = sbsel_bulk_close(app, st.ids[:st.ids_n])
-	st.ids_n = 0
+	st.ids_n, st.remove, st.remove_group = 0, false, -1
 	sbsel_clear(app)
 }
 

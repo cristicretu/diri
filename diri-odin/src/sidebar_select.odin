@@ -408,9 +408,9 @@ sbsel_idx :: proc(app: ^App_State, d: ^Sbsel_Id) -> int {
 // Closes `ids`: chats go to Closed, terminals with something running end, the rest leave the list
 // (sidebar_close.odin). Rows that are in Closed already are left there when others are closed with them;
 // closed on their own, they go to History.
-sbsel_bulk_close :: proc(app: ^App_State, ids: []Sbsel_Id) -> int {
+sbsel_bulk_close :: proc(app: ^App_State, ids: []Sbsel_Id, prechecked: []Term_Run = nil) -> int {
 	st := &app.sbsel
-	running := term_rows_running(app, ids)
+	running := len(prechecked) == len(ids) ? prechecked : term_rows_running(app, ids)
 	sbc_keep_drafts(app, ids) // sidebar_close.odin
 	next := sbc_next(app, ids)
 	st.batch += 1
