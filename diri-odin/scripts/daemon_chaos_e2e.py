@@ -25,8 +25,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import daemon_handoff_e2e as h  # noqa: E402
 
 # How long a start may take before a person would call Diri broken. GitHub's macOS runners are
-# shared VMs that took 7.8 s for big_state while this Mac takes 3.2 s, so CI gets more room.
-START_BUDGET_S = 12.0 if os.environ.get("CI") else 5.0
+# shared VMs, so CI gets more room. (On an M-series Mac big_state takes 0.4 s, the rest 0.05 s.)
+START_BUDGET_S = 5.0 if os.environ.get("CI") else 2.0
 
 
 def seed(env, threads=40, running_tid=None):
