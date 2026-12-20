@@ -302,6 +302,7 @@ test_inline_quotes_render :: proc(t: ^testing.T) {
 	os.set_env("HOME", home)
 	defer {
 		iq_reset()
+		app_set_active(&g_app, -1)
 		diri_os_wake_owner_only(false)
 		store_state_destroy(&g_app.client.state)
 		g_app.client.state = {}

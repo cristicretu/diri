@@ -37,9 +37,11 @@ live_test_begin :: proc(l: ^Live_Test) -> (th: ^Store_Thread, job: ^Daemon_Job) 
 
 @(private = "file")
 live_test_end :: proc(l: ^Live_Test) {
-	if fd := l.d.jobs[0].stdin_fd; fd > 0 do posix.close(posix.FD(fd))
+	if len(l.d.jobs) > 0 {
+		if fd := l.d.jobs[0].stdin_fd; fd > 0 do posix.close(posix.FD(fd))
+		l.d.jobs[0].stdin_fd = -1
+	}
 	posix.close(l.in_r)
-	l.d.jobs[0].stdin_fd = -1
 	for &j in l.d.jobs do daemon_job_destroy(&j)
 	delete(l.d.jobs)
 	store_state_destroy(&l.d.state)
@@ -1228,9 +1230,12 @@ test_family_send_numbers_quotes :: proc(t: ^testing.T) {
 	l: Live_Test
 	_ = family_begin(&l)
 	defer live_test_end(&l)
+	feed(&l, replay("m-one"), says("Looking.")) // live turn ready: steers go over the test pipe, never spawning claude
 	_ = live_test_written(&l)
 	family_op(&l, "family_send", `"parent_session_id":"t-par","child_session_id":"t-live","prompt":"Read\n\n> [1]\n> Use 8 px.\n\nand [File 2]","attachments":["/tmp/a.md"]`)
 	family_op(&l, "family_send", `"parent_session_id":"t-par","child_session_id":"t-live","prompt":"No,\n\n> [1]\n> Use 6 px."`)
+	testing.expect_value(t, len(l.d.jobs), 1)
+	testing.expect_value(t, l.d.jobs[0].pid, i32(0))
 	for th in l.d.state.threads[:2] {
 		n := 0
 		for &m in th.messages do if m.from_user && strings.contains(m.text, "> [1]\n") {
