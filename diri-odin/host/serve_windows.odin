@@ -101,12 +101,31 @@ start_through_windows :: proc(exe, path: string) -> bool {
 	if diri_proc_spawn_env(cstrings({"powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script}), nil, nil, &pid, &in_fd, &out_fd) != 0 do return false
 	posix.close(in_fd)
 	defer posix.close(out_fd)
-	st: i32
-	for _ in 0 ..< 200 { // 20 s: a first PowerShell start is slow
-		if posix.waitpid(pid, &st, {.NOHANG}) == pid do return posix.WEXITSTATUS(st) == 0
-		time.sleep(100 * time.Millisecond)
+	// Drain out_fd until EOF (PowerShell exit) or 20 s budget: avoids both the 100 ms polling
+	// latency and any pipe-full deadlock if PowerShell writes verbose/error output.
+	buf: [4096]u8
+	start := time.tick_now()
+	timed_out := false
+	for {
+		left := 20_000 - int(time.duration_milliseconds(time.tick_since(start)))
+		if left <= 0 {
+			timed_out = true
+			break
+		}
+		if !wait_readable(out_fd, left) {
+			timed_out = true
+			break
+		}
+		n := posix.read(out_fd, &buf[0], len(buf))
+		if n < 0 && (posix.errno() == .EAGAIN || posix.errno() == .EINTR) do continue
+		if n <= 0 do break
 	}
-	posix.kill(pid, .SIGKILL)
-	posix.waitpid(pid, &st, {})
+	st: i32
+	if timed_out {
+		posix.kill(pid, .SIGKILL)
+		posix.waitpid(pid, &st, {})
+		return false
+	}
+	if posix.waitpid(pid, &st, {}) == pid do return posix.WEXITSTATUS(st) == 0
 	return false
 }

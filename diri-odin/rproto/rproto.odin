@@ -245,6 +245,7 @@ write_sid :: proc(buf: ^[dynamic]u8, t: Msg, sid: string) {
 }
 
 write_data :: proc(buf: ^[dynamic]u8, sid: string, seq: u64, data: []u8) {
+	reserve(buf, len(buf) + HEADER + 4 + len(sid) + 8 + 4 + len(data))
 	w, s := begin(buf, .Data)
 	put_str(w, sid)
 	put_u64(w, seq)
@@ -431,7 +432,15 @@ origin_key :: proc(url: string, allocator := context.allocator) -> string {
 	path = strings.trim_suffix(path, ".git")
 	path = strings.trim_right(path, "/")
 	if len(host) == 0 || len(path) == 0 do return ""
-	return strings.concatenate({strings.to_lower(host, context.temp_allocator), "/", path}, allocator)
+	has_upper := false
+	for ch in transmute([]u8)host {
+		if ch >= 'A' && ch <= 'Z' {
+			has_upper = true
+			break
+		}
+	}
+	lhost := has_upper ? strings.to_lower(host, context.temp_allocator) : host
+	return strings.concatenate({lhost, "/", path}, allocator)
 }
 
 // The [remote "origin"] url in a git config file's text.

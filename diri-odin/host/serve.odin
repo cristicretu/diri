@@ -49,13 +49,33 @@ serve_drop_conn :: proc(s: ^Serve, i: int) {
 Meta :: struct {
 	agent, title, cwd, origin, build: string,
 	created:                          i64,
+	pid:                              i32,
 	exited:                           bool,
 	code:                             i32,
 }
 
-read_meta :: proc(sid: string) -> (m: Meta, ok: bool) {
-	data, err := os.read_entire_file_from_path(meta_path(sid), context.temp_allocator)
-	if err != nil do return m, false
+read_meta_in :: proc(sdir, sid: string) -> (m: Meta, ok: bool) {
+	data: []u8
+	when ODIN_OS != .Windows {
+		sbuf: [2048]u8
+		n, overflow, rok := read_small_meta_raw(sdir, sid, sbuf[:])
+		if !rok do return m, false
+		if overflow {
+			path := strings.concatenate({sdir, "/", sid, ".meta"}, context.temp_allocator)
+			d, err := os.read_entire_file_from_path(path, context.temp_allocator)
+			if err != nil do return m, false
+			data = d
+		} else {
+			d := make([]u8, n, context.temp_allocator)
+			copy(d, sbuf[:n])
+			data = d
+		}
+	} else {
+		path := strings.concatenate({sdir, "/", sid, ".meta"}, context.temp_allocator)
+		d, err := os.read_entire_file_from_path(path, context.temp_allocator)
+		if err != nil do return m, false
+		data = d
+	}
 	rest := string(data)
 	for line in strings.split_lines_iterator(&rest) {
 		eq := strings.index_byte(line, '=')
@@ -68,12 +88,35 @@ read_meta :: proc(sid: string) -> (m: Meta, ok: bool) {
 		case "origin": m.origin = v
 		case "build": m.build = v
 		case "created": m.created = parse_i64(v)
+		case "pid": m.pid = i32(parse_i64(v))
 		case "exit":
 			m.exited = true
 			m.code = i32(parse_i64(v))
 		}
 	}
 	return m, true
+}
+
+// Fast zero-alloc check for serve_stats: only needs to know whether `.meta` exists and has `exit=`.
+meta_exited_in :: proc(sdir, sid: string) -> (exited: bool, ok: bool) {
+	when ODIN_OS != .Windows {
+		sbuf: [2048]u8
+		n, overflow, rok := read_small_meta_raw(sdir, sid, sbuf[:])
+		if !rok do return false, false
+		if !overflow {
+			rest := string(sbuf[:n])
+			for line in strings.split_lines_iterator(&rest) {
+				if strings.has_prefix(line, "exit=") do return true, true
+			}
+			return false, true
+		}
+	}
+	m, mok := read_meta_in(sdir, sid)
+	return m.exited, mok
+}
+
+read_meta :: proc(sid: string) -> (m: Meta, ok: bool) {
+	return read_meta_in(sock_dir(), sid)
 }
 
 parse_i64 :: proc(s: string) -> i64 {
@@ -86,35 +129,34 @@ parse_i64 :: proc(s: string) -> i64 {
 	return neg ? -v : v
 }
 
+holder_alive_in :: proc(sdir, sid: string) -> bool {
+	return uds_probe_in(sdir, sid)
+}
+
 holder_alive :: proc(sid: string) -> bool {
-	fd := uds_connect(sock_path(sid))
-	if fd < 0 do return false
-	posix.close(fd)
-	return true
+	return uds_probe(sock_path(sid))
+}
+
+serve_holder_alive :: proc(s: ^Serve, sdir, sid: string) -> bool {
+	if serve_conn_index(s, sid) >= 0 do return true
+	return holder_alive_in(sdir, sid)
 }
 
 list_sids :: proc() -> [dynamic]string {
-	out := make([dynamic]string, context.temp_allocator)
-	fis, err := os.read_directory_by_path(sock_dir(), -1, context.temp_allocator)
-	if err != nil do return out
-	for fi in fis {
-		if !strings.has_suffix(fi.name, ".meta") do continue
-		sid := fi.name[:len(fi.name) - 5]
-		if rp.valid_sid(sid) do append(&out, sid)
-	}
-	return out
+	return list_sids_in(sock_dir())
 }
 
 serve_list :: proc(s: ^Serve) {
-	sids := list_sids()
+	sdir := sock_dir()
+	sids := list_sids_in(sdir)
 	w, st := rp.begin(&s.out, .Sessions)
 	count_at := len(s.out)
 	rp.put_u32(w, 0)
 	n: u32 = 0
 	for sid in sids {
-		m, ok := read_meta(sid)
+		m, ok := read_meta_in(sdir, sid)
 		if !ok do continue
-		alive := !m.exited && holder_alive(sid)
+		alive := !m.exited && serve_holder_alive(s, sdir, sid)
 		code := m.code
 		if !m.exited && !alive do code = -1 // holder gone (reboot / killed): no exit fact
 		rp.put_session(w, rp.Session_Info{
@@ -170,7 +212,7 @@ serve_spawn :: proc(s: ^Serve, sp: rp.Spawn_Req) {
 		serve_spawned(s, sp.req, sp.sid, "invalid session id")
 		return
 	}
-	if holder_alive(sp.sid) {
+	if serve_conn_index(s, sp.sid) >= 0 || holder_alive(sp.sid) {
 		serve_spawned(s, sp.req, sp.sid, "") // idempotent: a retried spawn finds its holder
 		return
 	}
@@ -219,24 +261,20 @@ serve_attach :: proc(s: ^Serve, payload: []u8) {
 	append(&s.conns, Conn{sid = strings.clone(sid), fd = fd})
 }
 
-// Forward a client frame (Data / Resize / Detach / Kill) to its holder.
-serve_route :: proc(s: ^Serve, t: rp.Msg, payload: []u8) {
+// Forward a client frame (Data / Resize / Detach / Kill) to its holder without copying.
+serve_route :: proc(s: ^Serve, t: rp.Msg, payload, raw_frame: []u8) {
 	r := rp.reader(payload)
 	sid := rp.get_str(&r)
 	if !r.ok || !rp.valid_sid(sid) do return
-	frame := make([dynamic]u8, context.temp_allocator)
-	w, st := rp.begin(&frame, t)
-	append(w.buf, ..payload)
-	rp.end(w, st)
 	i := serve_conn_index(s, sid)
 	if i >= 0 {
-		write_all(s.conns[i].fd, frame[:])
+		write_all(s.conns[i].fd, raw_frame)
 		if t == .Detach || t == .Kill do serve_drop_conn(s, i)
 		return
 	}
 	if t == .Kill {
 		if fd := uds_connect(sock_path(sid)); fd >= 0 {
-			write_all(fd, frame[:])
+			write_all(fd, raw_frame)
 			posix.close(fd)
 		} else {
 			// Holder already gone: forget the session.
@@ -265,35 +303,41 @@ repo_branch :: proc(dir: string) -> string {
 	return t[len("ref: refs/heads/"):]
 }
 
+Repo_Dir :: struct {
+	path:  string,
+	depth: int,
+}
+
 find_repo :: proc(key: string) -> string {
 	if len(key) == 0 do return ""
-	Dir :: struct {
-		path:  string,
-		depth: int,
-	}
-	queue := make([dynamic]Dir, context.temp_allocator)
-	append(&queue, Dir{home_dir(), 0})
+	// Level-by-level BFS (depth 0..=3): check every candidate at depth k for `.git` before
+	// expanding non-git directories of depth k into depth k+1, so finding a repo at depth 1 or 2
+	// avoids opening and enumerating sibling subtrees at that depth.
+	curr := make([dynamic]Repo_Dir, 0, 256, context.temp_allocator)
+	next := make([dynamic]Repo_Dir, 0, 256, context.temp_allocator)
+	expand := make([dynamic]string, 0, 256, context.temp_allocator)
+	append(&curr, Repo_Dir{home_dir(), 0})
 	visited := 0
-	for qi := 0; qi < len(queue) && visited < 20000; qi += 1 {
-		d := queue[qi]
-		fis, err := os.read_directory_by_path(d.path, -1, context.temp_allocator)
-		if err != nil do continue
-		has_git := false
-		for fi in fis do if fi.name == ".git" { has_git = true; break }
-		if has_git && d.depth > 0 {
-			if rp.repo_origin_for_dir(d.path, context.temp_allocator) == key do return d.path
-			continue
-		}
-		if d.depth >= 3 do continue
-		for fi in fis {
-			visited += 1
-			if fi.type != .Directory || len(fi.name) == 0 || fi.name[0] == '.' do continue
-			switch fi.name {
-			case "node_modules", "target", "build", "dist", "go", "snap", "Library", "AppData":
-				continue
+	for depth := 0; depth <= 3 && len(curr) > 0 && visited < 20000; depth += 1 {
+		clear(&expand)
+		for d in curr {
+			if depth > 0 {
+				ge := probe_git_entry(d.path)
+				if ge != .None {
+					orig := ge == .Dir ? probe_git_dir_origin(d.path) : rp.repo_origin_for_dir(d.path, context.temp_allocator)
+					if orig == key do return d.path
+					continue
+				}
 			}
-			append(&queue, Dir{strings.concatenate({d.path, "/", fi.name}, context.temp_allocator), d.depth + 1})
+			if depth < 3 do append(&expand, d.path)
 		}
+		if depth >= 3 do break
+		clear(&next)
+		for dir in expand {
+			if visited >= 20000 do break
+			find_repo_enqueue_subdirs(dir, depth + 1, &next, &visited)
+		}
+		curr, next = next, curr
 	}
 	return ""
 }
@@ -422,10 +466,12 @@ serve_main :: proc() -> int {
 	s := Serve{self = self_path(os.args[0])}
 	inq: rp.Queue
 	buf: [64 * 1024]u8
+	pfds: [dynamic]posix.pollfd
+	defer delete(pfds)
 	greeted := false
 	for {
 		free_all(context.temp_allocator)
-		pfds := make([]posix.pollfd, 1 + len(s.conns), context.temp_allocator)
+		resize(&pfds, 1 + len(s.conns))
 		pfds[0] = {fd = in_fd, events = {.IN}}
 		for c, i in s.conns do pfds[1 + i] = {fd = c.fd, events = {.IN}}
 		if posix.poll(raw_data(pfds), posix.nfds_t(len(pfds)), -1) < 0 {
@@ -436,20 +482,41 @@ serve_main :: proc() -> int {
 		for i := len(s.conns) - 1; i >= 0; i -= 1 {
 			if pfds[1 + i].revents == {} do continue
 			cn := &s.conns[i]
-			n := posix.read(cn.fd, &buf[0], len(buf))
-			if n <= 0 {
-				if n < 0 && (posix.errno() == .EAGAIN || posix.errno() == .EINTR) do continue
-				// Holder closed the attach (revoked by another client, or gone).
-				rp.write_sid(&s.out, .Detach, cn.sid)
-				serve_drop_conn(&s, i)
-				continue
-			}
-			append(&cn.inq.buf, ..buf[:n])
-			for {
-				_, _, used, st := rp.next_frame(rp.queue_bytes(&cn.inq))
-				if st != .Ok do break
-				append(&s.out, ..rp.queue_bytes(&cn.inq)[:used])
-				rp.queue_consume(&cn.inq, used)
+			budget := 256 * 1024
+			for budget > 0 {
+				n := posix.read(cn.fd, &buf[0], len(buf))
+				if n <= 0 {
+					if n < 0 && (posix.errno() == .EAGAIN || posix.errno() == .EINTR) do break
+					// Holder closed the attach (revoked by another client, or gone).
+					rp.write_sid(&s.out, .Detach, cn.sid)
+					serve_drop_conn(&s, i)
+					break
+				}
+				budget -= int(n)
+				if rp.queue_len(&cn.inq) == 0 {
+					total_used := 0
+					for {
+						_, _, used, st := rp.next_frame(buf[total_used:n])
+						if st != .Ok do break
+						total_used += used
+					}
+					if total_used > 0 do append(&s.out, ..buf[:total_used])
+					if total_used < int(n) do append(&cn.inq.buf, ..buf[total_used:n])
+				} else {
+					append(&cn.inq.buf, ..buf[:n])
+					q := rp.queue_bytes(&cn.inq)
+					total_used := 0
+					for {
+						_, _, used, st := rp.next_frame(q[total_used:])
+						if st != .Ok do break
+						total_used += used
+					}
+					if total_used > 0 {
+						append(&s.out, ..q[:total_used])
+						rp.queue_consume(&cn.inq, total_used)
+					}
+				}
+				if int(n) < len(buf) do break
 			}
 		}
 		if pfds[0].revents != {} {
@@ -500,7 +567,7 @@ serve_main :: proc() -> int {
 					case .Attach:
 						serve_attach(&s, payload)
 					case .Data, .Resize, .Detach, .Kill:
-						serve_route(&s, t, payload)
+						serve_route(&s, t, payload, rp.queue_bytes(&inq)[:used])
 					case .Stats_Req:
 						serve_stats(&s, rp.get_u8(&r) != 0)
 					case .Sync_Auth:

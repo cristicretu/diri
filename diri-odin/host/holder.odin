@@ -18,6 +18,12 @@ import rp "../rproto"
 
 HOLDER_RING :: 512 * 1024
 CLIENT_OUT_MAX :: 4 << 20
+PENDING_MAX :: 8
+
+Pending_Conn :: struct {
+	fd:  posix.FD,
+	cin: rp.Queue,
+}
 
 Holder :: struct {
 	sid:       string,
@@ -32,6 +38,7 @@ Holder :: struct {
 	client:    posix.FD,
 	cin:       rp.Queue,
 	cout:      rp.Queue,
+	pending:   [dynamic]Pending_Conn,
 	exited:    bool,
 	code:      i32,
 	shell_on:  bool, // the return-to-shell login shell is (or was) running
@@ -59,20 +66,33 @@ holder_ring_start :: proc(h: ^Holder) -> u64 {
 }
 
 holder_ring_push :: proc(h: ^Holder, data: []u8) {
-	for b in data {
-		h.ring[h.head % HOLDER_RING] = b
-		h.head += 1
+	if len(data) == 0 do return
+	src := data
+	if len(src) >= HOLDER_RING {
+		skip := len(src) - HOLDER_RING
+		h.head += u64(skip)
+		src = src[skip:]
 	}
+	off := int(h.head & (HOLDER_RING - 1))
+	first := min(len(src), HOLDER_RING - off)
+	copy(h.ring[off:off + first], src[:first])
+	if first < len(src) {
+		copy(h.ring[:len(src) - first], src[first:])
+	}
+	h.head += u64(len(src))
 }
 
 // Bytes [from, h.head) as Data frames into the client queue.
 holder_queue_range :: proc(h: ^Holder, from: u64) {
+	if from >= h.head do return
+	total := int(h.head - from)
+	frames := (total + 64 * 1024 - 1) / (64 * 1024) + 1
+	reserve(&h.cout.buf, len(h.cout.buf) + total + frames * (rp.HEADER + 16 + len(h.sid)))
 	seq := from
-	chunk: [32 * 1024]u8
 	for seq < h.head {
-		n := min(int(h.head - seq), len(chunk))
-		for i in 0 ..< n do chunk[i] = h.ring[(seq + u64(i)) % HOLDER_RING]
-		rp.write_data(&h.cout.buf, h.sid, seq, chunk[:n])
+		off := int(seq & (HOLDER_RING - 1))
+		n := min(int(h.head - seq), min(64 * 1024, HOLDER_RING - off))
+		rp.write_data(&h.cout.buf, h.sid, seq, h.ring[off:off + n])
 		seq += u64(n)
 	}
 }
@@ -84,16 +104,46 @@ holder_close_client :: proc(h: ^Holder) {
 	rp.queue_destroy(&h.cout)
 }
 
+holder_close_pending :: proc(h: ^Holder, idx: int) {
+	posix.close(h.pending[idx].fd)
+	rp.queue_destroy(&h.pending[idx].cin)
+	ordered_remove(&h.pending, idx)
+}
+
+holder_close_all_pending :: proc(h: ^Holder) {
+	for &p in h.pending {
+		posix.close(p.fd)
+		rp.queue_destroy(&p.cin)
+	}
+	clear(&h.pending)
+}
+
+holder_drain_client_frames :: proc(h: ^Holder) {
+	for h.client >= 0 {
+		t, payload, used, st := rp.next_frame(rp.queue_bytes(&h.cin))
+		if st == .Too_Big {
+			holder_close_client(h)
+			break
+		}
+		if st != .Ok do break
+		holder_on_frame(h, t, payload)
+		if h.client >= 0 do rp.queue_consume(&h.cin, used)
+	}
+}
+
 holder_flush :: proc(h: ^Holder) {
 	if h.client < 0 do return
-	q := rp.queue_bytes(&h.cout)
-	if len(q) == 0 do return
-	n := write_some(h.client, q)
-	if n < 0 {
-		holder_close_client(h)
-		return
+	for {
+		q := rp.queue_bytes(&h.cout)
+		if len(q) == 0 do return
+		n := write_some(h.client, q)
+		if n < 0 {
+			holder_close_client(h)
+			return
+		}
+		if n == 0 do break
+		rp.queue_consume(&h.cout, n)
 	}
-	rp.queue_consume(&h.cout, n)
 	// A client that stopped reading is dropped, never waited on: PTY reads must not block.
 	// It re-attaches from the last sequence it parsed.
 	if rp.queue_len(&h.cout) > CLIENT_OUT_MAX do holder_close_client(h)
@@ -240,6 +290,7 @@ holder_main :: proc() -> int {
 	mkdir_0700(sock_dir())
 	h.listen = uds_listen(sock_path(h.sid))
 	if h.listen < 0 do return fail(reply, "socket")
+	set_nonblock(h.listen)
 
 	ended := holder_watch_ends()
 	if ended < 0 do return fail(reply, "pipe")
@@ -262,31 +313,51 @@ holder_main :: proc() -> int {
 	rd: [64 * 1024]u8
 	for {
 		free_all(context.temp_allocator)
-		pfds: [4]posix.pollfd
+		pfds: [4 + PENDING_MAX]posix.pollfd
 		pfds[0] = {fd = h.listen, events = {.IN}}
 		pfds[1] = {fd = h.child > 0 ? h.master : -1, events = {.IN}}
 		pfds[2] = {fd = ended, events = {.IN}}
 		pfds[3] = {fd = h.client, events = {.IN}}
 		if h.client >= 0 && rp.queue_len(&h.cout) > 0 do pfds[3].events += {.OUT}
-		if posix.poll(&pfds[0], 4, holder_fg_timeout(h)) < 0 {
+		np := len(h.pending)
+		for p, pi in h.pending do pfds[4 + pi] = {fd = p.fd, events = {.IN}}
+		if posix.poll(&pfds[0], posix.nfds_t(4 + np), holder_fg_timeout(h)) < 0 {
 			if posix.errno() == .EINTR do continue
 			return 5
+		}
+		if h.client >= 0 && pfds[3].revents & {.OUT} != {} {
+			holder_flush(h)
 		}
 		if pfds[2].revents != {} {
 			for posix.read(ended, &rd[0], 64) > 0 {}
 			holder_reap(h)
 		}
 		if pfds[1].revents != {} && h.child > 0 {
-			n := posix.read(h.master, &rd[0], len(rd))
-			if n > 0 {
+			total := 0
+			master_eof := false
+			for total < len(rd) {
+				n := posix.read(h.master, &rd[total], c.size_t(len(rd) - total))
+				if n > 0 {
+					total += int(n)
+					continue
+				}
+				if n == 0 {
+					master_eof = true
+				} else if e := posix.errno(); e != .EINTR && e != .EAGAIN {
+					master_eof = true
+				}
+				break
+			}
+			if total > 0 {
 				seq := h.head
-				holder_ring_push(h, rd[:n])
+				holder_ring_push(h, rd[:total])
 				holder_fg_note(h)
 				if h.client >= 0 {
-					rp.write_data(&h.cout.buf, h.sid, seq, rd[:n])
+					rp.write_data(&h.cout.buf, h.sid, seq, rd[:total])
 					holder_flush(h)
 				}
-			} else if n == 0 || (posix.errno() != .EINTR && posix.errno() != .EAGAIN) {
+			}
+			if master_eof {
 				// Slave side closed: the child is exiting. Collect it (bounded wait).
 				for _ in 0 ..< 200 {
 					if h.child <= 0 do break
@@ -297,32 +368,84 @@ holder_main :: proc() -> int {
 				}
 			}
 		}
-		if pfds[0].revents != {} {
-			fd := posix.accept(h.listen, nil, nil)
-			if fd >= 0 {
-				// One controller: a new attach revokes the previous one.
-				holder_close_client(h)
-				set_cloexec(fd)
-				set_nonblock(fd)
-				h.client = fd
-			}
-		}
 		if h.client >= 0 && pfds[3].revents & {.IN, .HUP, .ERR} != {} {
 			n := posix.read(h.client, &rd[0], len(rd))
 			if n <= 0 {
 				if n == 0 || (posix.errno() != .EAGAIN && posix.errno() != .EINTR) do holder_close_client(h)
 			} else {
 				append(&h.cin.buf, ..rd[:n])
-				for h.client >= 0 {
-					t, payload, used, st := rp.next_frame(rp.queue_bytes(&h.cin))
-					if st == .Too_Big {
-						holder_close_client(h)
-						break
-					}
-					if st != .Ok do break
-					holder_on_frame(h, t, payload)
-					if h.client >= 0 do rp.queue_consume(&h.cin, used)
+				holder_drain_client_frames(h)
+			}
+		}
+		for pi := np - 1; pi >= 0; pi -= 1 {
+			if pfds[4 + pi].revents & {.IN, .HUP, .ERR} == {} do continue
+			p := &h.pending[pi]
+			n := posix.read(p.fd, &rd[0], len(rd))
+			if n <= 0 {
+				if n == 0 || (posix.errno() != .EAGAIN && posix.errno() != .EINTR) do holder_close_pending(h, pi)
+				continue
+			}
+			append(&p.cin.buf, ..rd[:n])
+			promoted := false
+			closed := false
+			for {
+				t, payload, used, st := rp.next_frame(rp.queue_bytes(&p.cin))
+				if st == .Too_Big {
+					holder_close_pending(h, pi)
+					closed = true
+					break
 				}
+				if st != .Ok do break
+				#partial switch t {
+				case .Hello:
+					hello, ok := rp.read_hello(payload)
+					if !ok || rp.hello_compatible(hello) != .None {
+						errbuf := make([dynamic]u8, context.temp_allocator)
+						rp.write_error(&errbuf, .Version, "holder protocol mismatch")
+						_ = write_some(p.fd, errbuf[:])
+						holder_close_pending(h, pi)
+						closed = true
+					} else {
+						rp.queue_consume(&p.cin, used)
+					}
+				case .Attach:
+					r := rp.reader(payload)
+					sid := rp.get_str(&r)
+					if !r.ok || sid != h.sid {
+						holder_close_pending(h, pi)
+						closed = true
+					} else {
+						// One controller: only a real Attach revokes the previous client.
+						holder_close_client(h)
+						h.client = p.fd
+						h.cin = p.cin
+						ordered_remove(&h.pending, pi)
+						holder_on_frame(h, .Attach, payload)
+						if h.client >= 0 {
+							rp.queue_consume(&h.cin, used)
+							holder_drain_client_frames(h)
+						}
+						promoted = true
+					}
+				case .Kill:
+					holder_kill(h)
+				case:
+					holder_close_pending(h, pi)
+					closed = true
+				}
+				if promoted || closed do break
+			}
+		}
+		if pfds[0].revents != {} {
+			for {
+				fd := posix.accept(h.listen, nil, nil)
+				if fd < 0 do break
+				set_cloexec(fd)
+				set_nonblock(fd)
+				// Keep new connections pending until an actual Attach/Kill frame arrives,
+				// so liveness probes (connect + immediate close) never revoke a live client.
+				if len(h.pending) >= PENDING_MAX do holder_close_pending(h, 0)
+				append(&h.pending, Pending_Conn{fd = fd})
 			}
 		}
 		holder_fg_check(h)

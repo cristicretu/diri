@@ -8,6 +8,7 @@ import "core:c"
 import "core:os"
 import "core:strings"
 import "../sysport/posix"
+import rp "../rproto"
 
 HOST_OS :: "windows"
 EXE :: ".exe"
@@ -85,6 +86,60 @@ uds_connect :: proc(path: string) -> posix.FD {
 	fd := diri_uds_connect(strings.clone_to_cstring(path, context.temp_allocator))
 	if fd >= 0 do diri_fd_set_blocking(fd, 1)
 	return fd
+}
+
+uds_probe :: proc(path: string) -> bool {
+	fd := diri_uds_connect(strings.clone_to_cstring(path, context.temp_allocator))
+	if fd < 0 do return false
+	posix.close(fd)
+	return true
+}
+
+uds_probe_in :: proc(sdir, sid: string) -> bool {
+	return uds_probe(strings.concatenate({sdir, "/", sid, ".sock"}, context.temp_allocator))
+}
+
+list_sids_in :: proc(sdir: string) -> [dynamic]string {
+	out := make([dynamic]string, context.temp_allocator)
+	fis, err := os.read_directory_by_path(sdir, -1, context.temp_allocator)
+	if err != nil do return out
+	for fi in fis {
+		if !strings.has_suffix(fi.name, ".meta") do continue
+		sid := fi.name[:len(fi.name) - 5]
+		if rp.valid_sid(sid) do append(&out, sid)
+	}
+	return out
+}
+
+Git_Entry :: enum u8 {
+	None,
+	Dir,
+	Other,
+}
+
+probe_git_entry :: proc(dir: string) -> Git_Entry {
+	gp := strings.concatenate({dir, "/.git"}, context.temp_allocator)
+	fi, err := os.lstat(gp, context.temp_allocator)
+	if err != nil do return .None
+	return fi.type == .Directory ? .Dir : .Other
+}
+
+probe_git_dir_origin :: proc(dir: string) -> string {
+	return rp.origin_from_git_dir(strings.concatenate({dir, "/.git"}, context.temp_allocator), context.temp_allocator)
+}
+
+find_repo_enqueue_subdirs :: proc(dir: string, next_depth: int, queue: ^[dynamic]Repo_Dir, visited: ^int) {
+	fis, err := os.read_directory_by_path(dir, -1, context.temp_allocator)
+	if err != nil do return
+	for fi in fis {
+		visited^ += 1
+		if fi.type != .Directory || len(fi.name) == 0 || fi.name[0] == '.' do continue
+		switch fi.name {
+		case "node_modules", "target", "build", "dist", "go", "snap", "Library", "AppData":
+			continue
+		}
+		append(queue, Repo_Dir{strings.concatenate({dir, "/", fi.name}, context.temp_allocator), next_depth})
+	}
 }
 
 write_file_0600 :: proc(path: string, data: []u8) -> bool {

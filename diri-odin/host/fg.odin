@@ -29,6 +29,7 @@ fg_now_ms :: proc() -> i64 {
 // After PTY output or client input: schedule one trailing check (no-op while one is pending).
 // Trailing, so a program the shell execs right after printing is what gets seen.
 holder_fg_note :: proc(h: ^Holder) {
+	if h.fg_due != 0 && h.fg_jobs == 0 do return
 	due := max(fg_now_ms() + FG_DEBOUNCE_MS, h.fg_checked + FG_DEBOUNCE_MS)
 	if h.fg_due == 0 || due < h.fg_due do h.fg_due = due
 }

@@ -29,37 +29,75 @@ build_id=$({ cat host/*.odin rproto/rproto.odin move/*.odin sysport/posix/*.odin
 # File names only in source locations: the same sources give the same bytes from any checkout, so
 # two Diri builds with one build id never replace each other's helper on a host.
 def="-define:BUILD_ID=${build_id} $flags"
-manifest="$out/manifest.tsv.tmp"
-: > "$manifest"
+manifest="$out/manifest.tsv.tmp.$$"
+tmp_dir="$out/.build-tmp.$$"
+rm -rf "$tmp_dir" "$manifest"
+mkdir -p "$tmp_dir"
+cleanup() {
+    rm -rf "$tmp_dir" "$manifest"
+}
+trap cleanup EXIT
 
-add() { # platform file
+add_entry() { # platform file
     local sha
     sha=$(shasum -a 256 "$out/$2" | cut -d' ' -f1)
-    printf '%s\t%s\t%s\t%s\n' "$1" "$build_id" "$sha" "$2" >> "$manifest"
+    printf '%s\t%s\t%s\t%s\n' "$1" "$build_id" "$sha" "$2" > "$tmp_dir/$1.tsv"
 }
+
+pids=()
+order=()
 
 # The macOS helper needs Apple's linker, so only a Mac builds it. Linux and Windows copies of Diri
 # then have no helper for macOS hosts, and connecting to one fails with a message saying so.
 if [[ "$host_os" == Darwin ]]; then
-    odin build host $def $macos_min -out:"$out/diri-odin-host-darwin-arm64"
-    add darwin-arm64 diri-odin-host-darwin-arm64
+    order+=("darwin-arm64")
+    (
+        odin build host $def $macos_min -out:"$out/diri-odin-host-darwin-arm64"
+        add_entry darwin-arm64 diri-odin-host-darwin-arm64
+    ) &
+    pids+=($!)
 fi
 
 if command -v zig >/dev/null 2>&1; then
     for pair in "amd64 x86_64" "arm64 aarch64"; do
         set -- $pair
-        odin build host $def -target:linux_$1 -build-mode:obj -out:"$out/host-linux-$1.o"
-        zig cc -target "$2-linux-musl" -static -s -o "$out/diri-odin-host-linux-$1" "$out/host-linux-$1.o"
-        rm -f "$out/host-linux-$1.o"
-        add "linux-$1" "diri-odin-host-linux-$1"
+        arch="$1"
+        zig_arch="$2"
+        order+=("linux-$arch")
+        (
+            odin build host $def -target:"linux_$arch" -build-mode:obj -out:"$out/host-linux-$arch.o"
+            zig cc -target "$zig_arch-linux-musl" -static -s -o "$out/diri-odin-host-linux-$arch" "$out/host-linux-$arch.o"
+            rm -f "$out/host-linux-$arch.o"
+            add_entry "linux-$arch" "diri-odin-host-linux-$arch"
+        ) &
+        pids+=($!)
     done
-    odin build host $def -target:windows_amd64 -build-mode:obj -out:"$out/host-windows-amd64.obj"
-    zig cc $win_flags -o "$out/diri-odin-host-windows-amd64.exe" "$out/host-windows-amd64.obj" $win_c host/windows_float.c $win_libs
-    rm -f "$out/host-windows-amd64.obj" "$out/diri-odin-host-windows-amd64.pdb"
-    add windows-amd64 diri-odin-host-windows-amd64.exe
+    order+=("windows-amd64")
+    (
+        odin build host $def -target:windows_amd64 -build-mode:obj -out:"$out/host-windows-amd64.obj"
+        zig cc $win_flags -o "$out/diri-odin-host-windows-amd64.exe" "$out/host-windows-amd64.obj" $win_c host/windows_float.c $win_libs
+        rm -f "$out/host-windows-amd64.obj" "$out/diri-odin-host-windows-amd64.pdb"
+        add_entry windows-amd64 diri-odin-host-windows-amd64.exe
+    ) &
+    pids+=($!)
 else
     [[ "$host_os" == Darwin ]] || { echo "error: zig is required for the Linux and Windows helpers" >&2; exit 1; }
     echo "warning: zig not found, Linux and Windows helpers not built" >&2
 fi
+
+fail=0
+for pid in "${pids[@]}"; do
+    if ! wait "$pid"; then
+        fail=1
+    fi
+done
+if [[ "$fail" -ne 0 ]]; then
+    exit 1
+fi
+
+: > "$manifest"
+for plat in "${order[@]}"; do
+    cat "$tmp_dir/$plat.tsv" >> "$manifest"
+done
 mv "$manifest" "$out/manifest.tsv"
 echo "==> diri-odin-host ${build_id} -> $out"

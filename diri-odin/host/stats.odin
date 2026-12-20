@@ -34,19 +34,21 @@ serve_stats :: proc(s: ^Serve, again := false) {
 		s.agents.started, s.agents.ready = false, false
 	}
 	h := host_stats()
-	for sid in list_sids() {
-		if m, ok := read_meta(sid); ok && !m.exited && holder_alive(sid) do h.sessions += 1
+	sdir := sock_dir()
+	for sid in list_sids_in(sdir) {
+		if exited, ok := meta_exited_in(sdir, sid); ok && !exited && serve_holder_alive(s, sdir, sid) do h.sessions += 1
 	}
-	agents_poll(&s.agents)
+	agents_poll(s, again)
 	h.agents = string(s.agents.buf[:])
 	h.agents_ready = s.agents.ready
 	rp.write_stats(&s.out, h)
 }
 
-agents_poll :: proc(a: ^Agents_Lookup) {
+agents_poll :: proc(s: ^Serve, again := false) {
+	a := &s.agents
 	if !a.started {
 		a.started = true
-		agents_start(a)
+		agents_start(s, again)
 		return
 	}
 	if a.ready || a.fd < 0 do return
@@ -75,16 +77,20 @@ agents_end :: proc(a: ^Agents_Lookup) {
 	a.ready = true
 }
 
-// One "name version" per line for the agent CLIs on `env`'s PATH.
+// One "name version" per line for the agent CLIs on `env`'s PATH (probed in parallel).
 agents_report :: proc(env: []string) -> string {
 	path_env := ""
 	for e in env do if strings.has_prefix(e, "PATH=") do path_env = e[5:]
 	if len(path_env) == 0 do path_env = getenv("PATH")
+	exes: [len(STATS_AGENTS)]string
+	for name, i in STATS_AGENTS {
+		exes[i] = which(name, path_env)
+	}
+	outputs := agents_ask_versions(exes[:], env)
 	sb := strings.builder_make(context.temp_allocator)
-	for name in STATS_AGENTS {
-		exe := which(name, path_env)
-		if len(exe) == 0 do continue
-		v := agents_version(agents_ask_version(exe, env))
+	for name, i in STATS_AGENTS {
+		if len(exes[i]) == 0 do continue
+		v := agents_version(outputs[i])
 		if len(v) > 0 {
 			strings.write_string(&sb, name)
 			strings.write_byte(&sb, ' ')

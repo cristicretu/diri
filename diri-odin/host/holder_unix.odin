@@ -168,6 +168,7 @@ holder_kill :: proc(h: ^Holder) {
 	posix.unlink(strings.clone_to_cstring(meta_path(h.sid), context.temp_allocator))
 	if len(procs) > 0 {
 		holder_close_client(h)
+		holder_close_all_pending(h)
 		posix.close(h.listen)
 		posix.close(h.master)
 		end_wait_and_kill(h.child, session, &procs)

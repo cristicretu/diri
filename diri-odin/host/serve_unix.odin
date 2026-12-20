@@ -18,11 +18,14 @@ capture_login_env :: proc(s: ^Serve) {
 	argv := []cstring{cshell, "-l", "-c", "env", nil}
 	pid := posix.fork()
 	if pid == 0 {
-		dn := posix.open("/dev/null", {.RDWR})
-		posix.dup2(dn, 0)
+		if dn := posix.open("/dev/null", {.RDWR}); dn >= 0 {
+			posix.dup2(dn, 0)
+			posix.dup2(dn, 2)
+			if dn > 2 do posix.close(dn)
+		}
 		posix.dup2(p[1], 1)
-		posix.dup2(dn, 2)
 		posix.close(p[0])
+		if p[1] > 2 do posix.close(p[1])
 		posix.setsid()
 		posix.execv(cshell, raw_data(argv))
 		posix._exit(127)
@@ -91,6 +94,8 @@ serve_start_holder :: proc(s: ^Serve, sid: string, frame: []u8) -> string {
 		posix.dup2(outp[1], 1)
 		posix.close(inp[1])
 		posix.close(outp[0])
+		if inp[0] > 2 do posix.close(inp[0])
+		if outp[1] > 2 do posix.close(outp[1])
 		posix.execv(cself, raw_data(argv))
 		posix._exit(127)
 	}
