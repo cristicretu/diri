@@ -684,7 +684,12 @@ sub_error_color :: proc(th: ^Theme) -> Color {
 	return th.dark ? rgba_hex(0xF87171) : rgba_hex(0xDC2626)
 }
 
+SUB_TITLE_MAX :: 60 // a longer description is the start of a prompt
+
+// Gemini and Codex give no short description, so theirs is the prompt. A role of several words
+// ("Large Feature PR Reviewer") was written for this task and names it better.
 subagent_title :: proc(r: ^Subagent_Row) -> string {
+	if len(r.desc) > SUB_TITLE_MAX && strings.contains(strings.trim_space(r.typ), " ") do return r.typ
 	if len(r.desc) > 0 do return r.desc
 	if len(r.typ) > 0 do return r.typ
 	return tr(g_app.locale, .Sub_Untitled)
