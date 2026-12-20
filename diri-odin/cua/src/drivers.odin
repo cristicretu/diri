@@ -192,6 +192,8 @@ foreign cua_shims {
 	cua_hal_hid_typing_idle_sec    :: proc() -> f64 ---
 	cua_hal_wait_hid_typing_quiet  :: proc(quiet_ms, max_wait_ms: i32) -> bool ---
 	cua_hal_is_security_prompt_pid :: proc(pid: i32) -> bool ---
+	cua_hal_is_screen_locked       :: proc() -> bool ---
+	cua_hal_locked_on_screen_siblings :: proc(pid: i32, target_window_id: u32, out_target_onscreen: ^bool) -> i32 ---
 	cua_hal_focus_watch_begin      :: proc(prior_pid, target_pid: i32) -> u64 ---
 	cua_hal_focus_watch_end        :: proc(watch_id: u64, out_taken, out_restored: ^bool) ---
 
@@ -244,6 +246,8 @@ foreign cua_shims {
 	cua_hal_post_key_named         :: proc(pid: i32, window_id: u32, key_name: cstring, mods: u32, physical_keycode_only: bool, method_out: [^]u8, method_cap: i32) -> bool ---
 	cua_hal_post_text              :: proc(pid: i32, utf8_text: cstring) -> bool ---
 	cua_hal_post_text_ex           :: proc(pid: i32, window_id: u32, utf8_text: cstring, physical_keycode_only: bool, method_out: [^]u8, method_cap: i32) -> bool ---
+	cua_hal_post_key_locked_only   :: proc(pid: i32, window_id: u32, key_name: cstring, mods: u32, physical_keycode_only: bool, method_out: [^]u8, method_cap: i32) -> i32 ---
+	cua_hal_post_text_locked_only  :: proc(pid: i32, window_id: u32, utf8_text: cstring, physical_keycode_only: bool, method_out: [^]u8, method_cap: i32) -> i32 ---
 	cua_hal_post_swipe             :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
 	cua_hal_post_swipe_ex          :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16, inertia: bool) -> bool ---
 	cua_hal_post_drag              :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
@@ -1483,6 +1487,8 @@ registry_exec_action :: proc(
 	act: Action,
 	harvested_out: ^[dynamic]string = nil,
 	cached_info: ^Surface_Info = nil,
+	batch_locked_input := false,
+	used_locked_out: ^bool = nil,
 ) -> (ok: bool, err_msg: string) {
 	info: Surface_Info
 	found: bool
@@ -1499,6 +1505,41 @@ registry_exec_action :: proc(
 		if blocked, reason := self_guard_check_surface(info, context.temp_allocator); blocked {
 			trace_delivery("self_guard_refused")
 			return false, reason
+		}
+		if locked_input_should_enforce(info) {
+			st := locked_input_probe_window(info.pid, info.window_id)
+			if st.locked {
+				op_kind, has_elem, opt_in := action_classify_locked_input(act, batch_locked_input)
+				dec := decide_locked_input(st.locked, opt_in, op_kind, has_elem, st.target_onscreen, st.sibling_count)
+				if !dec.allow {
+					trace_delivery(dec.reason_code_str)
+					return false, dec.detail
+				}
+				if dec.keys_only {
+					if used_locked_out != nil do used_locked_out^ = true
+					phys_keys := info.kind == .Iphone_Mirror
+					#partial switch la in act {
+					case Act_Key:
+						if info.kind == .Desktop_Window || info.kind == .Iphone_Mirror {
+							if allowed, reason := cua_desktop_destructive_key_allowed(reg, info, la.key, la.mods, la.force_user_window, context.temp_allocator); !allowed {
+								trace_delivery("ownership_guard_refused")
+								return false, reason
+							}
+						}
+						res := locked_input_deliver_key(info.pid, info.window_id, la.key, la.mods, phys_keys)
+						if len(res.method) > 0 do trace_delivery(res.method)
+						trace_verified(false)
+						return res.ok, res.err
+					case Act_Fill:
+						res := locked_input_deliver_fill(info.pid, info.window_id, la, phys_keys)
+						if len(res.method) > 0 do trace_delivery(res.method)
+						trace_verified(false)
+						return res.ok, res.err
+					}
+					trace_delivery("screen_locked")
+					return false, "screen_locked: action is not supported on the keys-only locked-screen path"
+				}
+			}
 		}
 	}
 

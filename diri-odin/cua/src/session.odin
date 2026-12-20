@@ -385,6 +385,7 @@ session_act_batch :: proc(
 	stop_on_change := false,
 	allocator := context.allocator,
 	skip_final_observe := false,
+	batch_locked_input := false,
 ) -> Batch_Report {
 	t0 := time.now()
 	report: Batch_Report
@@ -412,10 +413,12 @@ session_act_batch :: proc(
 	}
 
 	audio_only := batch_is_audio_control_only(actions)
+	initial_locked := have_batch_info && locked_input_should_enforce(batch_info) && locked_input_is_screen_locked()
+	batch_used_locked := false
 
 	// Ensure we have at least one snapshot so @refs can resolve (skip for pure audio/control batches
-	// like `op: "mute"` so we never stall waiting for mirror video frames or Vision OCR).
-	if s.seq == 0 && !audio_only {
+	// like `op: "mute"` and skip when screen-locked so locked-screen delivery never performs AX readback).
+	if s.seq == 0 && !audio_only && !initial_locked {
 		if _, oerr := registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator); len(oerr) > 0 {
 			report.error_msg = strings.clone(oerr, allocator)
 			return report
@@ -461,9 +464,21 @@ session_act_batch :: proc(
 			continue
 		}
 		snap := session_curr_snapshot(s)
+		// If an earlier step in this batch ran under screen-lock keys-only delivery and the Mac
+		// unlocked before the next mutating step, abort cleanly instead of bleeding into the user's session.
+		if batch_used_locked && action_is_mutating(act) && have_batch_info {
+			mid_st := locked_input_probe_window(batch_info.pid, batch_info.window_id)
+			cont := decide_locked_input_continue(mid_st)
+			if !cont.allow {
+				report.stopped_early = true
+				report.error_msg = strings.clone(cont.detail, allocator)
+				break
+			}
+		}
+		step_locked_mode := initial_locked || batch_used_locked
 		v_opts := action_verify_opts(act)
-		want_verify := len(v_opts.verify_state) > 0 || v_opts.auto_rewind
-		want_learn := len(v_opts.state_name) > 0
+		want_verify := !step_locked_mode && (len(v_opts.verify_state) > 0 || v_opts.auto_rewind)
+		want_learn := !step_locked_mode && len(v_opts.state_name) > 0
 
 		// Pre-step visual checkpoint (Reflex) or <0.3ms frame_hash snapshot (fallback)
 		// when self-verification or auto-rewind is requested on this step.
@@ -508,7 +523,7 @@ session_act_batch :: proc(
 		// Arm ScreenCaptureKit DamageSignal right before executing the desktop/mirror action
 		// so post-action settles wake immediately on the first repainted frame (fixed timeout is ceiling).
 		step_dmg_tok: u64 = 0
-		if !reg.mock_only && batch_wid != 0 && (is_mirror || is_desktop) {
+		if !reg.mock_only && !step_locked_mode && batch_wid != 0 && (is_mirror || is_desktop) {
 			if _, is_hover := act.(Act_Hover); !is_hover {
 				step_dmg_tok = damage_settle_arm(batch_wid)
 			}
@@ -518,15 +533,16 @@ session_act_batch :: proc(
 		piped_harvest := is_h_pre && len(h_act.into) > 0
 		pipe_tmp_rows := make([dynamic]string, 0, 0, context.temp_allocator)
 		info_ptr: ^Surface_Info = have_batch_info ? &batch_info : nil
-		ok, aerr := registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr)
-		if !ok && strings.has_prefix(aerr, "no element matches ") {
+		step_used_locked := false
+		ok, aerr := registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr, batch_locked_input, &step_used_locked)
+		if !ok && !step_locked_mode && !step_used_locked && strings.has_prefix(aerr, "no element matches ") {
 			// If the cached snapshot was filtered by a prior `cua_find`/`cua_observe(find:...)`,
 			// refresh the full unfiltered snapshot once so semantic selectors for other controls
 			// in the same window resolve cleanly.
 			if s.snapshot_is_filtered {
 				if _, oerr := registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator); len(oerr) == 0 {
 					snap = session_curr_snapshot(s)
-					ok, aerr = registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr)
+					ok, aerr = registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr, batch_locked_input, &step_used_locked)
 				}
 			}
 			// If a semantic-name action still missed (e.g. target sits past a dense 400-row table
@@ -535,12 +551,16 @@ session_act_batch :: proc(
 				if qname := strings.trim_space(action_semantic_query_name(act)); len(qname) > 0 {
 					if _, oerr := registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator, qname, false); len(oerr) == 0 {
 						snap = session_curr_snapshot(s)
-						ok, aerr = registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr)
+						ok, aerr = registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr, batch_locked_input, &step_used_locked)
 					}
 				}
 			}
 		}
+		if step_used_locked {
+			batch_used_locked = true
+		}
 		if !ok {
+			if step_used_locked do report.stopped_early = true
 			report.error_msg = strings.clone(aerr, allocator)
 			break
 		}
@@ -565,6 +585,8 @@ session_act_batch :: proc(
 		report.executed += 1
 
 		// Post-action Human Eye-Hand Micro-Critic (5ms ocr_delta / AXValue / 0.36ms canvas_inspect).
+		// Strictly skipped during locked-screen keys-only delivery (no AX/OCR readback).
+		if !batch_used_locked && !initial_locked {
 		#partial switch ca in act {
 		case Act_Fill:
 			if ca.critic {
@@ -600,6 +622,7 @@ session_act_batch :: proc(
 					}
 				}
 			}
+		}
 		}
 
 		// Self-verifying post-step receipt: classify visual state, retry once if stuck
@@ -707,7 +730,7 @@ session_act_batch :: proc(
 		}
 		last_was_home = is_home
 
-		if stop_on_change && report.executed < len(actions) {
+		if stop_on_change && report.executed < len(actions) && !batch_used_locked && !initial_locked {
 			prev_hash := snap != nil ? snap.hash : 0
 			if is_mirror && !is_wait {
 				ceil := is_home ? 300 : 140
@@ -764,6 +787,21 @@ session_act_batch :: proc(
 
 	if len(obs_state_tmp) > 0 {
 		report.observed_state = strings.clone(obs_state_tmp, allocator)
+	}
+
+	// Strict keys-only locked-screen delivery: never perform AX/OCR readback after typing/keys.
+	if batch_used_locked || initial_locked {
+		if len(report.error_msg) == 0 {
+			report.diff_text = strings.clone("locked_input: keys-only delivery (AX readback skipped)", allocator)
+		}
+		if len(s.focus_note) > 0 {
+			report.foreground = strings.clone(s.focus_note, allocator)
+			delete(s.focus_note)
+			s.focus_note = ""
+		}
+		report.harvested = harvested[:]
+		report.elapsed_ms = time.duration_milliseconds(time.since(t0))
+		return report
 	}
 
 	if (skip_final_observe || last_was_piped_harvest || audio_only) && len(report.error_msg) == 0 {

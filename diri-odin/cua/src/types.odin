@@ -280,7 +280,9 @@ Act_Fill :: struct {
 	ref:          u16,
 	text:         string,
 	submit:       bool,
-	paste:        bool, // opt-in clipboard paste fast-path (~20ms) with clipboard restore & HID fallback
+	paste:            bool, // opt-in clipboard paste fast-path (~20ms) with clipboard restore & HID fallback
+	locked_input:     bool, // opt-in keys-only typing when macOS is screen-locked
+	has_locked_input: bool, // true when per-action locked_input was explicitly set
 	mode:         Fill_Mode,
 	sref:         string,
 	role:         string,
@@ -299,6 +301,8 @@ Act_Key :: struct {
 	key:               string, // "Enter", "Escape", "Tab", "Backspace", "a", "f5", etc.
 	mods:              u8,     // 1=shift, 2=ctrl, 4=alt, 8=cmd
 	force_user_window: bool,   // explicitly allow destructive Cmd+W / Cmd+Q on a human-owned window
+	locked_input:      bool,   // opt-in keys-only key press when macOS is screen-locked
+	has_locked_input:  bool,   // true when per-action locked_input was explicitly set
 	verify_state:      string,
 	auto_rewind:       bool,
 	state_name:        string,

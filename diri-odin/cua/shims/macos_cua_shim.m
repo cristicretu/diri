@@ -5545,6 +5545,323 @@ bool cua_hal_post_text(int32_t pid, const char *utf8_text) {
     return cua_hal_post_text_ex(pid, 0, utf8_text, false, NULL, 0);
 }
 
+// ── Strict Keys-Only Locked-Screen Delivery (Zero AX / Zero Pointer / Re-Checked) ─
+
+static int32_t cua_locked_recheck_guard(int32_t pid, uint32_t window_id) {
+    if (pid <= 0 || window_id == 0 || cua_hal_is_security_prompt_pid(pid)) {
+        return CUA_LOCKED_DELIVER_POLICY_REFUSED;
+    }
+    if (!cua_hal_is_screen_locked()) {
+        return CUA_LOCKED_DELIVER_UNLOCKED_ABORT;
+    }
+    bool target_onscreen = false;
+    int32_t siblings = cua_hal_locked_on_screen_siblings(pid, window_id, &target_onscreen);
+    if (siblings < 0 || !target_onscreen) {
+        return CUA_LOCKED_DELIVER_OFFSCREEN_ABORT;
+    }
+    if (siblings > 0) {
+        return CUA_LOCKED_DELIVER_SIBLING_ABORT;
+    }
+    return CUA_LOCKED_DELIVER_OK;
+}
+
+static int32_t cua_locked_flush_unicode_chunk(int32_t pid, uint32_t window_id, const UniChar *chunk, NSUInteger *chunk_n) {
+    if (!chunk_n || *chunk_n == 0) return CUA_LOCKED_DELIVER_OK;
+    int32_t g = cua_locked_recheck_guard(pid, window_id);
+    if (g != CUA_LOCKED_DELIVER_OK) {
+        *chunk_n = 0;
+        return g;
+    }
+    flush_unicode_chunk(pid, chunk, chunk_n);
+    return CUA_LOCKED_DELIVER_OK;
+}
+
+int32_t cua_hal_post_key_locked_only(
+    int32_t pid,
+    uint32_t window_id,
+    const char *key_name,
+    uint32_t mods,
+    bool physical_keycode_only,
+    char *method_out,
+    int32_t method_cap
+) {
+    copy_lit(method_out, method_cap, "");
+    int32_t g = cua_locked_recheck_guard(pid, window_id);
+    if (g != CUA_LOCKED_DELIVER_OK) return g;
+
+    if (physical_keycode_only || cua_sl_pid_needs_key_prime(pid, NULL)) {
+        cua_prime_window_cached(pid, window_id, true, physical_keycode_only ? (8 * 1000) : (15 * 1000));
+    } else if (cua_sl_pid_is_chromium_family(pid, NULL)) {
+        cua_prime_window_cached(pid, window_id, false, 12 * 1000);
+    }
+
+    // Re-check immediately before key-down in case the session unlocked or a sibling opened during prime.
+    g = cua_locked_recheck_guard(pid, window_id);
+    if (g != CUA_LOCKED_DELIVER_OK) return g;
+
+    uint16_t kc = resolve_key_name(key_name, !physical_keycode_only);
+    bool ok = cua_hal_post_key_internal(pid, kc, mods, physical_keycode_only);
+    if (!ok) return CUA_LOCKED_DELIVER_FAILED;
+    copy_lit(method_out, method_cap, physical_keycode_only ? "skylight_locked_key_physical" : "skylight_locked_key");
+    return CUA_LOCKED_DELIVER_OK;
+}
+
+int32_t cua_hal_post_text_locked_only(
+    int32_t pid,
+    uint32_t window_id,
+    const char *utf8_text,
+    bool physical_keycode_only,
+    char *method_out,
+    int32_t method_cap
+) {
+    copy_lit(method_out, method_cap, "");
+    int32_t g = cua_locked_recheck_guard(pid, window_id);
+    if (g != CUA_LOCKED_DELIVER_OK) return g;
+    if (!utf8_text || !utf8_text[0]) {
+        copy_lit(method_out, method_cap, "skylight_locked_text_noop");
+        return CUA_LOCKED_DELIVER_OK;
+    }
+
+    if (physical_keycode_only || cua_sl_pid_needs_key_prime(pid, NULL)) {
+        cua_prime_window_cached(pid, window_id, true, physical_keycode_only ? (8 * 1000) : (15 * 1000));
+    } else if (cua_sl_pid_is_chromium_family(pid, NULL)) {
+        cua_prime_window_cached(pid, window_id, false, 12 * 1000);
+    }
+
+    @autoreleasepool {
+        NSString *s = [NSString stringWithUTF8String:utf8_text];
+        if (!s) return CUA_LOCKED_DELIVER_FAILED;
+        NSUInteger len = s.length;
+
+        if (!physical_keycode_only) {
+            NSRunningApplication *ra_chk = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            if (cua_sl_pid_needs_physical_keys(pid, ra_chk.bundleIdentifier.UTF8String)) {
+                physical_keycode_only = true;
+            }
+        }
+
+        if (physical_keycode_only) {
+            bool is_mirror = cua_pid_is_iphone_mirror(pid);
+            bool shift_held = false;
+            NSUInteger burst_chars = 0;
+            unichar prev_ch = 0;
+            for (NSUInteger i = 0; i < len; i++) {
+                unichar ch = [s characterAtIndex:i];
+                if (ch == '\r' && (i + 1) < len && [s characterAtIndex:(i + 1)] == '\n') continue;
+
+                // Re-verify lock + sole on-screen window right before every key-down.
+                g = cua_locked_recheck_guard(pid, window_id);
+                if (g != CUA_LOCKED_DELIVER_OK) {
+                    if (shift_held) {
+                        cua_post_modifier_flags_changed(pid, 56 /* kVK_Shift */, 0, false, true);
+                    }
+                    return g;
+                }
+
+                if (ch >= 0xD800 && ch <= 0xDBFF && (i + 1) < len) {
+                    UniChar low = [s characterAtIndex:(i + 1)];
+                    i++;
+                    if (is_mirror) continue;
+                    if (shift_held) {
+                        cua_post_modifier_flags_changed(pid, 56 /* kVK_Shift */, 0, false, true);
+                        shift_held = false;
+                        usleep(1000);
+                    }
+                    UniChar pair[2] = { ch, low };
+                    NSUInteger pair_n = 2;
+                    flush_unicode_chunk(pid, pair, &pair_n);
+                    if (cua_motor_biometric()) {
+                        usleep(cua_typing_interval_us(prev_ch, ch, is_mirror));
+                    }
+                    prev_ch = ch;
+                    continue;
+                }
+                switch (ch) {
+                    case 0x2018: case 0x2019: case 0x2032: ch = '\''; break;
+                    case 0x201C: case 0x201D: case 0x2033: ch = '"';  break;
+                    case 0x2013: case 0x2014: case 0x2212: ch = '-';  break;
+                    case 0x00A0: case 0x2009: case 0x202F: ch = ' ';  break;
+                    default: break;
+                }
+                if (ch == 0x2026) {
+                    if (shift_held) {
+                        cua_post_modifier_flags_changed(pid, 56, 0, false, true);
+                        shift_held = false;
+                        usleep(1000);
+                    }
+                    uint16_t dot_kc = 0; bool dot_sh = false;
+                    if (lookup_us_keycode_for_char('.', &dot_kc, &dot_sh)) {
+                        for (int d = 0; d < 3; d++) {
+                            g = cua_locked_recheck_guard(pid, window_id);
+                            if (g != CUA_LOCKED_DELIVER_OK) return g;
+                            CGEventRef dn = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)dot_kc, true);
+                            CGEventRef up = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)dot_kc, false);
+                            if (dn && up) {
+                                CGEventSetFlags(dn, 0); CGEventSetFlags(up, 0);
+                                cua_sl_post_event_to_pid(pid, dn, true);
+                                usleep(cua_motor_biometric()
+                                    ? (useconds_t)((is_mirror ? 16.0 : 12.0) * 1000.0 + cua_rand01() * 20.0 * 1000.0)
+                                    : 900);
+                                cua_sl_post_event_to_pid(pid, up, true);
+                            }
+                            if (dn) CFRelease(dn);
+                            if (up) CFRelease(up);
+                            usleep(cua_motor_biometric()
+                                ? cua_typing_interval_us(prev_ch, '.', is_mirror)
+                                : 1200);
+                            prev_ch = '.';
+                        }
+                    }
+                    continue;
+                }
+                uint16_t kc = 0;
+                bool shift = false;
+                if (lookup_us_keycode_for_char(ch, &kc, &shift)) {
+                    if (shift != shift_held) {
+                        cua_post_modifier_flags_changed(pid, 56 /* kVK_Shift */, shift ? kCGEventFlagMaskShift : 0, shift, true);
+                        shift_held = shift;
+                        usleep(1200);
+                    }
+                    CGEventFlags fl = shift ? kCGEventFlagMaskShift : 0;
+                    CGEventRef down = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)kc, true);
+                    CGEventRef up   = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)kc, false);
+                    if (down && up) {
+                        CGEventSetFlags(down, fl);
+                        CGEventSetFlags(up, fl);
+                        cua_sl_post_event_to_pid(pid, down, true);
+                        usleep(cua_motor_biometric()
+                            ? (useconds_t)((is_mirror ? 16.0 : 12.0) * 1000.0 + cua_rand01() * 24.0 * 1000.0)
+                            : (is_mirror ? 1500 : 900));
+                        cua_sl_post_event_to_pid(pid, up, true);
+                    }
+                    if (down) CFRelease(down);
+                    if (up) CFRelease(up);
+                    usleep(cua_motor_biometric() ? cua_typing_interval_us(prev_ch, ch, is_mirror)
+                                                 : (is_mirror ? 3000 : 1300));
+                    prev_ch = ch;
+                    if (is_mirror) {
+                        burst_chars++;
+                        if (burst_chars >= 20) {
+                            burst_chars = 0;
+                            usleep(24 * 1000);
+                        }
+                    }
+                } else {
+                    if (shift_held) {
+                        cua_post_modifier_flags_changed(pid, 56 /* kVK_Shift */, 0, false, true);
+                        shift_held = false;
+                        usleep(1000);
+                    }
+                    if (is_mirror) {
+                        if (cua_post_mirror_multilingual_char(pid, ch)) {
+                            if (cua_motor_biometric()) {
+                                usleep(cua_typing_interval_us(prev_ch, ch, is_mirror));
+                            }
+                            prev_ch = ch;
+                            burst_chars += 2;
+                            if (burst_chars >= 20) {
+                                burst_chars = 0;
+                                usleep(24 * 1000);
+                            }
+                        }
+                        continue;
+                    }
+                    UniChar u = ch;
+                    CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
+                    CGEventRef up   = CGEventCreateKeyboardEvent(NULL, 0, false);
+                    if (down && up) {
+                        CGEventSetFlags(down, 0);
+                        CGEventSetFlags(up, 0);
+                        CGEventKeyboardSetUnicodeString(down, 1, &u);
+                        CGEventKeyboardSetUnicodeString(up, 1, &u);
+                        cua_sl_post_event_to_pid(pid, down, true);
+                        cua_sl_post_event_to_pid(pid, up, true);
+                    }
+                    if (down) CFRelease(down);
+                    if (up) CFRelease(up);
+                    if (cua_motor_biometric()) {
+                        usleep(cua_typing_interval_us(prev_ch, ch, is_mirror));
+                    }
+                    prev_ch = ch;
+                }
+            }
+            if (shift_held) {
+                cua_post_modifier_flags_changed(pid, 56 /* kVK_Shift */, 0, false, true);
+            }
+            copy_lit(method_out, method_cap, "skylight_locked_text_physical");
+            return CUA_LOCKED_DELIVER_OK;
+        }
+
+        uint32_t nl_mods = 0;
+        NSRunningApplication *ra_txt = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        NSString *bid_txt = ra_txt.bundleIdentifier ?: @"";
+        if ([bid_txt isEqualToString:@"com.apple.MobileSMS"]) {
+            nl_mods = 4;
+        } else if ([bid_txt isEqualToString:@"com.tinyspeck.slackmacgap"] ||
+                   [bid_txt isEqualToString:@"com.hnc.Discord"] ||
+                   [bid_txt isEqualToString:@"net.whatsapp.WhatsApp"] ||
+                   [bid_txt isEqualToString:@"ru.keepcoder.Telegram"]) {
+            nl_mods = 1;
+        }
+
+        if (cua_motor_biometric()) {
+            unichar prev_ch = 0;
+            for (NSUInteger i = 0; i < len; i++) {
+                UniChar ch = [s characterAtIndex:i];
+                if (ch == '\r' && (i + 1) < len && [s characterAtIndex:(i + 1)] == '\n') continue;
+                g = cua_locked_recheck_guard(pid, window_id);
+                if (g != CUA_LOCKED_DELIVER_OK) return g;
+                if (ch == '\n' || ch == '\r' || ch == '\t') {
+                    (void)cua_hal_post_key(pid, (ch == '\t') ? 48 : 36, (ch == '\t') ? 0 : nl_mods);
+                    usleep(cua_typing_interval_us(prev_ch, ch, false));
+                    prev_ch = ch;
+                    continue;
+                }
+                if (ch >= 0xD800 && ch <= 0xDBFF && (i + 1) < len) {
+                    UniChar pair[2] = { ch, [s characterAtIndex:(i + 1)] };
+                    NSUInteger pair_n = 2;
+                    flush_unicode_chunk(pid, pair, &pair_n);
+                    i++;
+                    usleep(cua_typing_interval_us(prev_ch, ch, false));
+                    prev_ch = ch;
+                    continue;
+                }
+                UniChar one = ch;
+                NSUInteger one_n = 1;
+                flush_unicode_chunk(pid, &one, &one_n);
+                usleep(cua_typing_interval_us(prev_ch, ch, false));
+                prev_ch = ch;
+            }
+            copy_lit(method_out, method_cap, "skylight_locked_text_human");
+            return CUA_LOCKED_DELIVER_OK;
+        }
+
+        UniChar chunk[16];
+        NSUInteger chunk_n = 0;
+        for (NSUInteger i = 0; i < len; i++) {
+            UniChar ch = [s characterAtIndex:i];
+            if (ch == '\r' && (i + 1) < len && [s characterAtIndex:(i + 1)] == '\n') continue;
+            if (ch == '\n' || ch == '\r' || ch == '\t') {
+                g = cua_locked_flush_unicode_chunk(pid, window_id, chunk, &chunk_n);
+                if (g != CUA_LOCKED_DELIVER_OK) return g;
+                g = cua_locked_recheck_guard(pid, window_id);
+                if (g != CUA_LOCKED_DELIVER_OK) return g;
+                (void)cua_hal_post_key(pid, (ch == '\t') ? 48 : 36, (ch == '\t') ? 0 : nl_mods);
+                continue;
+            }
+            chunk[chunk_n++] = ch;
+            if (chunk_n == 16) {
+                g = cua_locked_flush_unicode_chunk(pid, window_id, chunk, &chunk_n);
+                if (g != CUA_LOCKED_DELIVER_OK) return g;
+            }
+        }
+        g = cua_locked_flush_unicode_chunk(pid, window_id, chunk, &chunk_n);
+        if (g != CUA_LOCKED_DELIVER_OK) return g;
+        copy_lit(method_out, method_cap, "skylight_locked_text_batched");
+        return CUA_LOCKED_DELIVER_OK;
+    }
+}
+
 static bool cua_hal_post_drag_internal(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, uint32_t mods, bool is_swipe) {
     if (pid <= 0 || cua_hal_is_security_prompt_pid(pid)) return false;
     CGRect bounds = CGRectZero;

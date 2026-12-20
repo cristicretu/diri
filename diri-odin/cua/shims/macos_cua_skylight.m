@@ -810,6 +810,58 @@ bool cua_hal_is_security_prompt_pid(int32_t pid) {
     return cua_sl_pid_meta_get(pid, 0, NULL, &e) && e.is_security_prompt;
 }
 
+// ── Screen-Lock Session Detection & On-Screen Same-PID Sibling Inspection ───
+
+bool cua_hal_is_screen_locked(void) {
+    @autoreleasepool {
+        CFDictionaryRef dict = CGSessionCopyCurrentDictionary();
+        if (!dict) return false;
+        bool locked = false;
+        NSDictionary *ns = (__bridge NSDictionary *)dict;
+        id val = ns[@"CGSSessionScreenIsLocked"];
+        if (val && [val respondsToSelector:@selector(boolValue)]) {
+            locked = [val boolValue];
+        }
+        CFRelease(dict);
+        return locked;
+    }
+}
+
+// Inspects WindowServer's on-screen window list across EVERY layer and size for `pid`
+// (excluding only desktop wallpaper/icon elements) so floating palettes, sheets, Find
+// bars, popovers, and tiny panels owned by the same PID are never missed while locked.
+// Sets `*out_target_onscreen` true iff `target_window_id` is present for `pid`, and
+// returns the count of OTHER on-screen windows for `pid` (or -1 if the query fails).
+int32_t cua_hal_locked_on_screen_siblings(int32_t pid, uint32_t target_window_id, bool *out_target_onscreen) {
+    if (out_target_onscreen) *out_target_onscreen = false;
+    if (pid <= 0 || target_window_id == 0) return -1;
+    @autoreleasepool {
+        CFArrayRef list = CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+            kCGNullWindowID
+        );
+        if (!list) return -1;
+        bool target_seen = false;
+        int32_t siblings = 0;
+        CFIndex n = CFArrayGetCount(list);
+        for (CFIndex i = 0; i < n; i++) {
+            NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, i);
+            int32_t owner_pid = [info[(id)kCGWindowOwnerPID] intValue];
+            if (owner_pid != pid) continue;
+            uint32_t wid = [info[(id)kCGWindowNumber] unsignedIntValue];
+            if (wid == 0) continue;
+            if (wid == target_window_id) {
+                target_seen = true;
+            } else {
+                siblings++;
+            }
+        }
+        CFRelease(list);
+        if (out_target_onscreen) *out_target_onscreen = target_seen;
+        return siblings;
+    }
+}
+
 // ── HID Typing-Quiet Gate (Zero Permissions Needed; Ignores PID-Posted Input) ─
 
 double cua_hal_hid_typing_idle_sec(void) {
