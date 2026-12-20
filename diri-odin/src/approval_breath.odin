@@ -11,7 +11,7 @@ import "core:math"
 // Cost. One quad per waiting row. The breath is slow and faint, so it needs few frames: one timed
 // redraw every 1/15 s (BREATH_FPS), not the display link. A covered or minimized window gets no
 // timed wakes (platform_macos.m), so it pauses there. A minute after the last agent started waiting
-// it holds at its brightest and asks for nothing, until another one waits: each redraw is the whole
+// it holds at its brightest and asks for nothing, until another one waits (or one scrolls back into view): each redraw is the whole
 // window, and a question can stay open all day. With nothing waiting nothing is drawn and nothing
 // wakes. Reduce Motion: the light is on and still.
 
