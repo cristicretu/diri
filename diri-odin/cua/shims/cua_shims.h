@@ -63,8 +63,9 @@ enum {
     CUA_FLAG_OCR_DERIVED   = 1 << 6,
     CUA_FLAG_EXPANDED      = 1 << 7,
     CUA_FLAG_SELECTED      = 1 << 8,
-    CUA_FLAG_SECURE        = 1 << 9,
-    CUA_FLAG_WINDOW_CHROME = 1 << 10,
+    CUA_FLAG_SECURE         = 1 << 9,
+    CUA_FLAG_WINDOW_CHROME  = 1 << 10,
+    CUA_FLAG_MENU_COLLAPSED = 1 << 11,
 };
 
 // Structured action delivery outcomes (stolen from agent-desktop + cua-driver).
@@ -147,6 +148,15 @@ int32_t cua_hal_read_ax_tree(
     int32_t cap,
     int32_t max_depth,
     int32_t timeout_ms
+);
+int32_t cua_hal_read_ax_tree_ex(
+    int32_t pid,
+    uint32_t window_id,
+    CuaRawNode *out,
+    int32_t cap,
+    int32_t max_depth,
+    int32_t timeout_ms,
+    const char *query
 );
 bool    cua_hal_ax_press(int32_t pid, uint64_t native_id);
 bool    cua_hal_ax_set_value(int32_t pid, uint64_t native_id, const char *value);

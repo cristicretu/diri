@@ -35,9 +35,10 @@ Agent_Session :: struct {
 	snaps:         [2]Ui_Snapshot,
 	curr_idx:      int,
 
-	focus_note:    string, // set when an app came to the front during the running batch (heap)
-	vision_mode:   bool,   // sticky when cua_observe(mode:"vision") was requested on a desktop window
-	atlas:         Scroll_Atlas, // bounded virtual scroll working memory (32 pages / 2,048 entries)
+	focus_note:           string, // set when an app came to the front during the running batch (heap)
+	vision_mode:          bool,   // sticky when cua_observe(mode:"vision") was requested on a desktop window
+	snapshot_is_filtered: bool,   // true when curr snapshot came from a queried/filtered observe
+	atlas:                Scroll_Atlas, // bounded virtual scroll working memory (32 pages / 2,048 entries)
 	last_used_at:  time.Time,
 	last_snap_at:  time.Time,
 }
@@ -220,6 +221,7 @@ session_commit_snapshot :: proc(
 	url_or_app: string,
 	raw_nodes: []Ui_Node,
 	max_nodes: int,
+	find := "",
 ) -> (prev: ^Ui_Snapshot, curr: ^Ui_Snapshot) {
 	prev_idx := s.curr_idx
 	next_idx := s.seq == 0 ? 0 : (1 - s.curr_idx)
@@ -239,7 +241,7 @@ session_commit_snapshot :: proc(
 		title      = strings.clone(title, a),
 		url_or_app = strings.clone(url_or_app, a),
 	}
-	compact_nodes_into_snapshot(raw_nodes, dst, max_nodes, a)
+	compact_nodes_into_snapshot(raw_nodes, dst, max_nodes, a, find)
 	content_same := false
 	if s.seq >= 2 && s.tree_revision > 0 {
 		prev_snap := &s.snaps[prev_idx]
@@ -252,6 +254,7 @@ session_commit_snapshot :: proc(
 	}
 	dst.revision = s.tree_revision
 	s.curr_idx = next_idx
+	s.snapshot_is_filtered = len(strings.trim_space(find)) > 0
 	scroll_atlas_index_snapshot(&s.atlas, dst)
 
 	if s.seq >= 2 {
@@ -361,6 +364,18 @@ session_note_focus :: proc(s: ^Agent_Session, note: string) {
 
 // Executes an atomic batch of actions on `surface_id`, emitting cursor telemetry
 // for each step, settling cleanly, and returning a compact structural diff.
+@(private = "file")
+action_semantic_query_name :: proc(act: Action) -> string {
+	#partial switch a in act {
+	case Act_Click:  if a.ref == 0 do return a.name
+	case Act_Fill:   if a.ref == 0 do return a.name
+	case Act_Hover:  if a.ref == 0 do return a.name
+	case Act_Clear:  if a.ref == 0 do return a.name
+	case Act_Select: if a.ref == 0 do return a.name
+	}
+	return ""
+}
+
 session_act_batch :: proc(
 	reg: ^Surface_Registry,
 	sm: ^Session_Manager,
@@ -493,6 +508,27 @@ session_act_batch :: proc(
 		pipe_tmp_rows := make([dynamic]string, 0, 0, context.temp_allocator)
 		info_ptr: ^Surface_Info = have_batch_info ? &batch_info : nil
 		ok, aerr := registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr)
+		if !ok && strings.has_prefix(aerr, "no element matches ") {
+			// If the cached snapshot was filtered by a prior `cua_find`/`cua_observe(find:...)`,
+			// refresh the full unfiltered snapshot once so semantic selectors for other controls
+			// in the same window resolve cleanly.
+			if s.snapshot_is_filtered {
+				if _, oerr := registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator); len(oerr) == 0 {
+					snap = session_curr_snapshot(s)
+					ok, aerr = registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr)
+				}
+			}
+			// If a semantic-name action still missed (e.g. target sits past a dense 400-row table
+			// that saturated the 256-node unfiltered cap), run a targeted in-traversal query walk!
+			if !ok && strings.has_prefix(aerr, "no element matches ") {
+				if qname := strings.trim_space(action_semantic_query_name(act)); len(qname) > 0 {
+					if _, oerr := registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator, qname, false); len(oerr) == 0 {
+						snap = session_curr_snapshot(s)
+						ok, aerr = registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr)
+					}
+				}
+			}
+		}
 		if !ok {
 			report.error_msg = strings.clone(aerr, allocator)
 			break

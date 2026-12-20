@@ -432,28 +432,113 @@ static uint8_t uia_map_role(CONTROLTYPEID ct) {
     }
 }
 
+#define UIA_MAX_QUERY_TERMS 16
+#define UIA_QUERY_TERM_CAP  96
+
+static int32_t uia_parse_query(const char *query, char terms[UIA_MAX_QUERY_TERMS][UIA_QUERY_TERM_CAP]) {
+    if (!query || !query[0]) return 0;
+    int32_t cnt = 0;
+    const char *p = query;
+    while (*p && cnt < UIA_MAX_QUERY_TERMS) {
+        const char *bar = strchr(p, '|');
+        const char *seg_end = bar ? bar : (p + strlen(p));
+        const char *s = p;
+        const char *e = seg_end;
+        while (s < e && isspace((unsigned char)*s)) s++;
+        while (e > s && isspace((unsigned char)*(e - 1))) e--;
+        if (e > s) {
+            size_t len = (size_t)(e - s);
+            if (len >= UIA_QUERY_TERM_CAP) len = UIA_QUERY_TERM_CAP - 1;
+            for (size_t i = 0; i < len; i++) {
+                terms[cnt][i] = (char)tolower((unsigned char)s[i]);
+            }
+            terms[cnt][len] = '\0';
+            cnt++;
+        }
+        if (!bar) break;
+        p = bar + 1;
+    }
+    return cnt;
+}
+
+static const char *uia_role_search_keywords(uint8_t role) {
+    switch (role) {
+    case CUA_ROLE_BUTTON:      return "btn button";
+    case CUA_ROLE_LINK:        return "link a";
+    case CUA_ROLE_TEXT_FIELD:  return "input textfield textbox searchbox textarea edit";
+    case CUA_ROLE_CHECKBOX:    return "check checkbox radio radiobutton";
+    case CUA_ROLE_SELECT:      return "select combobox dropdown popup";
+    case CUA_ROLE_TAB:         return "tab";
+    case CUA_ROLE_MENU_ITEM:   return "menu menuitem";
+    case CUA_ROLE_IMAGE:       return "img image";
+    case CUA_ROLE_STATIC_TEXT: return "text statictext";
+    case CUA_ROLE_SCROLL_AREA: return "scroll scrollarea";
+    case CUA_ROLE_SLIDER:      return "slider spinbutton";
+    case CUA_ROLE_SWITCH:      return "switch";
+    case CUA_ROLE_TABLE:       return "table outline list datagrid";
+    case CUA_ROLE_ROW:         return "row listitem dataitem";
+    case CUA_ROLE_CELL:        return "cell gridcell";
+    case CUA_ROLE_MENU:        return "menugrp menu menubar";
+    case CUA_ROLE_DISCLOSURE:  return "toggle disclosure treeitem";
+    case CUA_ROLE_DIALOG:      return "dialog sheet popover window";
+    default:                   return "el generic";
+    }
+}
+
 typedef struct {
-    IUIAutomationTreeWalker  *walker;
+    IUIAutomationTreeWalker   *walker;
     IUIAutomationCacheRequest *cache_req;
-    CuaRawNode               *out;
-    int32_t                   cap;
-    int32_t                   count;
-    int32_t                   max_depth;
-    ULONGLONG                 deadline;
-    float                     win_x, win_y, win_w, win_h;
+    CuaRawNode                *out;
+    int32_t                    cap;
+    int32_t                    count;
+    int32_t                    max_depth;
+    ULONGLONG                  deadline;
+    float                      win_x, win_y, win_w, win_h;
+    int32_t                    query_term_count;
+    char                       query_terms[UIA_MAX_QUERY_TERMS][UIA_QUERY_TERM_CAP];
+    int32_t                    nodes_visited;
+    int32_t                    max_visited;
 } UiaWalkCtx;
 
-static void uia_walk(UiaWalkCtx *ctx, IUIAutomationElement *elem, uint16_t parent_idx, int32_t depth) {
-    if (!elem || ctx->count >= ctx->cap || depth > ctx->max_depth) return;
-    if (GetTickCount64() > ctx->deadline) return;
-
-    BOOL offscreen = FALSE;
-    if (depth > 0 && SUCCEEDED(IUIAutomationElement_get_CachedIsOffscreen(elem, &offscreen)) && offscreen) {
-        return;
+static bool uia_node_matches_query(
+    const UiaWalkCtx *ctx,
+    uint8_t role,
+    const char *label,
+    const char *value,
+    const char *auto_id
+) {
+    if (ctx->query_term_count <= 0) return true;
+    const char *role_kw = uia_role_search_keywords(role);
+    for (int32_t i = 0; i < ctx->query_term_count; i++) {
+        const char *term = ctx->query_terms[i];
+        if (ascii_icontains(label, term) ||
+            ascii_icontains(value, term) ||
+            ascii_icontains(auto_id, term) ||
+            ascii_icontains(role_kw, term)) {
+            return true;
+        }
     }
+    return false;
+}
+
+static void uia_walk(UiaWalkCtx *ctx, IUIAutomationElement *elem, uint16_t parent_idx, int32_t depth, bool in_menu_bar) {
+    if (!elem || ctx->count >= ctx->cap || depth > ctx->max_depth) return;
+    if (ctx->nodes_visited >= ctx->max_visited) return;
+    if (GetTickCount64() > ctx->deadline) return;
+    ctx->nodes_visited++;
+
+    bool has_query = (ctx->query_term_count > 0);
+    BOOL offscreen = FALSE;
+    IUIAutomationElement_get_CachedIsOffscreen(elem, &offscreen);
 
     CONTROLTYPEID ct = 0;
     IUIAutomationElement_get_CachedControlType(elem, &ct);
+    bool is_menu_bar = (ct == UIA_MenuBarControlTypeId);
+    bool is_menu_node = (ct == UIA_MenuItemControlTypeId || ct == UIA_MenuControlTypeId);
+    if (!has_query && depth > 0 && offscreen && !in_menu_bar && !is_menu_bar) {
+        return;
+    }
+
     uint8_t role = uia_map_role(ct);
 
     BSTR bname = NULL;
@@ -462,6 +547,14 @@ static void uia_walk(UiaWalkCtx *ctx, IUIAutomationElement *elem, uint16_t paren
         wide_to_utf8(bname, label, (int32_t)sizeof(label));
         SysFreeString(bname);
         clean_text_inplace(label);
+    }
+
+    BSTR bauto = NULL;
+    char auto_id[64] = {0};
+    if (SUCCEEDED(IUIAutomationElement_get_CachedAutomationId(elem, &bauto)) && bauto) {
+        wide_to_utf8(bauto, auto_id, (int32_t)sizeof(auto_id));
+        SysFreeString(bauto);
+        clean_text_inplace(auto_id);
     }
 
     RECT br = {0};
@@ -539,9 +632,27 @@ static void uia_walk(UiaWalkCtx *ctx, IUIAutomationElement *elem, uint16_t paren
         VariantClear(&var);
     }
 
+    // Collapse closed menus on default unfiltered reads (trycua/cua #4892):
+    // emit top-level MenuBar titles only and never expand closed submenus unless open or queried.
+    bool collapse_children = false;
+    if (!has_query && is_menu_node) {
+        bool is_open = ((flags & CUA_FLAG_EXPANDED) != 0) ||
+                       ((flags & CUA_FLAG_SELECTED) != 0) ||
+                       (ct == UIA_MenuControlTypeId && !in_menu_bar && !offscreen && nw > 0.0f && nh > 0.0f);
+        if (!is_open) {
+            collapse_children = true;
+            if (in_menu_bar || ct == UIA_MenuControlTypeId) {
+                flags |= CUA_FLAG_MENU_COLLAPSED;
+            }
+        }
+    }
+
     uint16_t cur_idx = parent_idx;
-    bool keep = (depth > 0) && ((role != CUA_ROLE_GENERIC) || label[0] || value[0]) && (nw > 0.0f || nh > 0.0f);
-    if (keep && ctx->count < ctx->cap) {
+    bool is_wrapper = is_menu_bar && !label[0];
+    bool keep = (depth > 0) && (!is_wrapper) &&
+                ((role != CUA_ROLE_GENERIC) || label[0] || value[0]) &&
+                (has_query || in_menu_bar || nw > 0.0f || nh > 0.0f);
+    if (keep && ctx->count < ctx->cap && uia_node_matches_query(ctx, role, label, value, auto_id)) {
         uint64_t nid = g_uia_next_id++;
         if (nid == 0) nid = g_uia_next_id++;
 
@@ -554,6 +665,7 @@ static void uia_walk(UiaWalkCtx *ctx, IUIAutomationElement *elem, uint16_t paren
         nd.x = nx; nd.y = ny; nd.w = nw; nd.h = nh;
         copy_str(nd.label, (int32_t)sizeof(nd.label), label);
         copy_str(nd.value, (int32_t)sizeof(nd.value), value);
+        copy_str(nd.automation_id, (int32_t)sizeof(nd.automation_id), auto_id);
         cur_idx = (uint16_t)ctx->count;
         ctx->out[ctx->count++] = nd;
 
@@ -570,13 +682,19 @@ static void uia_walk(UiaWalkCtx *ctx, IUIAutomationElement *elem, uint16_t paren
         }
     }
 
-    if (depth >= ctx->max_depth || ctx->count >= ctx->cap || GetTickCount64() > ctx->deadline) return;
+    if (collapse_children || depth >= ctx->max_depth || ctx->count >= ctx->cap ||
+        ctx->nodes_visited >= ctx->max_visited || GetTickCount64() > ctx->deadline) {
+        return;
+    }
 
     IUIAutomationElement *child = NULL;
     if (SUCCEEDED(IUIAutomationTreeWalker_GetFirstChildElementBuildCache(ctx->walker, elem, ctx->cache_req, &child)) && child) {
         int32_t siblings = 0;
-        while (child && ctx->count < ctx->cap && siblings < 256 && GetTickCount64() <= ctx->deadline) {
-            uia_walk(ctx, child, cur_idx, depth + 1);
+        int32_t max_siblings = has_query ? 4096 : 256;
+        int32_t next_depth = depth + (is_wrapper ? 0 : 1);
+        while (child && ctx->count < ctx->cap && siblings < max_siblings &&
+               ctx->nodes_visited < ctx->max_visited && GetTickCount64() <= ctx->deadline) {
+            uia_walk(ctx, child, cur_idx, next_depth, is_menu_bar);
             IUIAutomationElement *next = NULL;
             HRESULT hr = IUIAutomationTreeWalker_GetNextSiblingElementBuildCache(ctx->walker, child, ctx->cache_req, &next);
             IUIAutomationElement_Release(child);
@@ -588,13 +706,14 @@ static void uia_walk(UiaWalkCtx *ctx, IUIAutomationElement *elem, uint16_t paren
     }
 }
 
-int32_t cua_hal_read_ax_tree(
+int32_t cua_hal_read_ax_tree_ex(
     int32_t pid,
     uint32_t window_id,
     CuaRawNode *out,
     int32_t cap,
     int32_t max_depth,
-    int32_t timeout_ms
+    int32_t timeout_ms,
+    const char *query
 ) {
     if (!out || cap <= 0) return 0;
     HWND hwnd = wid_to_hwnd(window_id);
@@ -610,6 +729,7 @@ int32_t cua_hal_read_ax_tree(
     IUIAutomationCacheRequest_put_TreeScope(req, TreeScope_Element);
     IUIAutomationCacheRequest_AddProperty(req, UIA_ControlTypePropertyId);
     IUIAutomationCacheRequest_AddProperty(req, UIA_NamePropertyId);
+    IUIAutomationCacheRequest_AddProperty(req, UIA_AutomationIdPropertyId);
     IUIAutomationCacheRequest_AddProperty(req, UIA_BoundingRectanglePropertyId);
     IUIAutomationCacheRequest_AddProperty(req, UIA_IsOffscreenPropertyId);
     IUIAutomationCacheRequest_AddProperty(req, UIA_IsKeyboardFocusablePropertyId);
@@ -656,13 +776,26 @@ int32_t cua_hal_read_ax_tree(
     ctx.win_y = (float)wr.top;
     ctx.win_w = (float)(wr.right - wr.left);
     ctx.win_h = (float)(wr.bottom - wr.top);
+    ctx.query_term_count = uia_parse_query(query, ctx.query_terms);
+    ctx.max_visited = ctx.query_term_count > 0 ? 8192 : 2048;
 
-    uia_walk(&ctx, root, 0xFFFF, 0);
+    uia_walk(&ctx, root, 0xFFFF, 0, false);
 
     IUIAutomationTreeWalker_Release(walker);
     IUIAutomationElement_Release(root);
     IUIAutomationCacheRequest_Release(req);
     return ctx.count;
+}
+
+int32_t cua_hal_read_ax_tree(
+    int32_t pid,
+    uint32_t window_id,
+    CuaRawNode *out,
+    int32_t cap,
+    int32_t max_depth,
+    int32_t timeout_ms
+) {
+    return cua_hal_read_ax_tree_ex(pid, window_id, out, cap, max_depth, timeout_ms, NULL);
 }
 
 // ── Zero-Focus-Steal UIA Actions ─────────────────────────────────────────────

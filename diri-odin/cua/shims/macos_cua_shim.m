@@ -612,7 +612,7 @@ static uint8_t map_ax_role(NSString *role, NSString *subrole) {
     if ([role isEqualToString:@"AXPopUpButton"] || [role isEqualToString:@"AXComboBox"] || [role isEqualToString:@"AXMenuButton"]) return CUA_ROLE_SELECT;
     if ([role isEqualToString:@"AXTab"] || [role isEqualToString:@"AXTabButton"]) return CUA_ROLE_TAB;
     if ([role isEqualToString:@"AXMenuItem"] || [role isEqualToString:@"AXMenuBarItem"]) return CUA_ROLE_MENU_ITEM;
-    if ([role isEqualToString:@"AXMenu"]) return CUA_ROLE_MENU;
+    if ([role isEqualToString:@"AXMenu"] || [role isEqualToString:@"AXMenuBar"]) return CUA_ROLE_MENU;
     if ([role isEqualToString:@"AXImage"]) return CUA_ROLE_IMAGE;
     if ([role isEqualToString:@"AXStaticText"] || [role isEqualToString:@"AXHeading"]) return CUA_ROLE_STATIC_TEXT;
     if ([role isEqualToString:@"AXScrollArea"]) return CUA_ROLE_SCROLL_AREA;
@@ -697,6 +697,82 @@ static void init_batch_attr_arrays(void) {
     });
 }
 
+#define CUA_AX_MAX_QUERY_TERMS 16
+#define CUA_AX_QUERY_TERM_CAP  96
+
+static bool cua_ascii_icontains(const char *hay, const char *needle_lower) {
+    if (!hay || !needle_lower || !needle_lower[0]) return false;
+    size_t nl = strlen(needle_lower);
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nl && p[i] && (char)tolower((unsigned char)p[i]) == needle_lower[i]) i++;
+        if (i == nl) return true;
+    }
+    return false;
+}
+
+static int32_t cua_ax_parse_query(
+    const char *query,
+    char terms[CUA_AX_MAX_QUERY_TERMS][CUA_AX_QUERY_TERM_CAP],
+    bool non_ascii[CUA_AX_MAX_QUERY_TERMS]
+) {
+    if (!query || !query[0]) return 0;
+    int32_t cnt = 0;
+    const char *p = query;
+    while (*p && cnt < CUA_AX_MAX_QUERY_TERMS) {
+        const char *bar = strchr(p, '|');
+        const char *seg_end = bar ? bar : (p + strlen(p));
+        const char *s = p;
+        const char *e = seg_end;
+        while (s < e && isspace((unsigned char)*s)) s++;
+        while (e > s && isspace((unsigned char)*(e - 1))) e--;
+        if (e > s) {
+            size_t len = (size_t)(e - s);
+            if (len >= CUA_AX_QUERY_TERM_CAP) len = CUA_AX_QUERY_TERM_CAP - 1;
+            bool has_hi = false;
+            for (size_t i = 0; i < len; i++) {
+                unsigned char c = (unsigned char)s[i];
+                if (c >= 0x80) {
+                    has_hi = true;
+                    terms[cnt][i] = (char)c;
+                } else {
+                    terms[cnt][i] = (char)tolower(c);
+                }
+            }
+            terms[cnt][len] = '\0';
+            non_ascii[cnt] = has_hi;
+            cnt++;
+        }
+        if (!bar) break;
+        p = bar + 1;
+    }
+    return cnt;
+}
+
+static const char *cua_role_search_keywords(uint8_t role) {
+    switch (role) {
+    case CUA_ROLE_BUTTON:      return "btn button";
+    case CUA_ROLE_LINK:        return "link a";
+    case CUA_ROLE_TEXT_FIELD:  return "input textfield textbox searchbox textarea";
+    case CUA_ROLE_CHECKBOX:    return "check checkbox radio radiobutton";
+    case CUA_ROLE_SELECT:      return "select combobox dropdown popup";
+    case CUA_ROLE_TAB:         return "tab";
+    case CUA_ROLE_MENU_ITEM:   return "menu menuitem";
+    case CUA_ROLE_IMAGE:       return "img image";
+    case CUA_ROLE_STATIC_TEXT: return "text statictext";
+    case CUA_ROLE_SCROLL_AREA: return "scroll scrollarea";
+    case CUA_ROLE_SLIDER:      return "slider spinbutton";
+    case CUA_ROLE_SWITCH:      return "switch";
+    case CUA_ROLE_TABLE:       return "table outline list";
+    case CUA_ROLE_ROW:         return "row";
+    case CUA_ROLE_CELL:        return "cell gridcell";
+    case CUA_ROLE_MENU:        return "menugrp menu menubar";
+    case CUA_ROLE_DISCLOSURE:  return "toggle disclosure";
+    case CUA_ROLE_DIALOG:      return "dialog sheet popover";
+    default:                   return "el generic";
+    }
+}
+
 typedef struct {
     int32_t        pid;
     uint64_t       proc_start;
@@ -710,7 +786,45 @@ typedef struct {
     int32_t        count;
     int32_t        max_depth;
     double         deadline_sec;
+    int32_t        query_term_count;
+    char           query_terms[CUA_AX_MAX_QUERY_TERMS][CUA_AX_QUERY_TERM_CAP];
+    bool           query_non_ascii[CUA_AX_MAX_QUERY_TERMS];
+    int32_t        nodes_visited;
+    int32_t        max_visited;
 } AxWalkCtx;
+
+static bool cua_nsstring_matches_term(NSString *s, const char *term_lower, bool non_ascii) {
+    if (!s || s.length == 0 || !term_lower || !term_lower[0]) return false;
+    if (!non_ascii) {
+        const char *utf8 = [s UTF8String];
+        return utf8 && cua_ascii_icontains(utf8, term_lower);
+    }
+    NSString *ns_term = [NSString stringWithUTF8String:term_lower];
+    if (!ns_term || ns_term.length == 0) return false;
+    return [s rangeOfString:ns_term options:NSCaseInsensitiveSearch].location != NSNotFound;
+}
+
+static bool ax_node_matches_query(
+    const AxWalkCtx *ctx,
+    uint8_t role,
+    NSString *role_s,
+    NSString *label,
+    NSString *val,
+    NSString *auto_id
+) {
+    if (ctx->query_term_count <= 0) return true;
+    const char *role_kw = cua_role_search_keywords(role);
+    for (int32_t i = 0; i < ctx->query_term_count; i++) {
+        const char *term = ctx->query_terms[i];
+        bool non_ascii = ctx->query_non_ascii[i];
+        if (cua_nsstring_matches_term(label, term, non_ascii)) return true;
+        if (cua_nsstring_matches_term(val, term, non_ascii)) return true;
+        if (cua_nsstring_matches_term(auto_id, term, non_ascii)) return true;
+        if (!non_ascii && cua_ascii_icontains(role_kw, term)) return true;
+        if (cua_nsstring_matches_term(role_s, term, non_ascii)) return true;
+    }
+    return false;
+}
 
 static void ax_walk_node(
     AxWalkCtx *ctx,
@@ -719,15 +833,18 @@ static void ax_walk_node(
     int32_t raw_depth,
     uint16_t parent_idx,
     bool in_native_menu,
+    bool parent_menu_open,
     bool in_web_area,
     int32_t node_limit
 ) {
     if (!el || ctx->count >= node_limit || ctx->count >= ctx->cap) return;
     if (logical_depth > ctx->max_depth || raw_depth > 80) return;
+    if (ctx->nodes_visited >= ctx->max_visited) return;
     if (CACurrentMediaTime() > ctx->deadline_sec) return;
     if (ctx->skip && CFEqual(el, ctx->skip)) return;
     if (ctx->skip2 && CFEqual(el, ctx->skip2)) return;
     if (ctx->skip3 && CFEqual(el, ctx->skip3)) return;
+    ctx->nodes_visited++;
 
     // Per-node short IPC slice so a hung element cannot burn the entire walk deadline.
     double rem = ctx->deadline_sec - CACurrentMediaTime();
@@ -760,17 +877,22 @@ static void ax_walk_node(
     bool selected       = cf_to_bool(CFArrayGetValueAtIndex(vals, BAT_SELECTED), false);
     bool expanded       = cf_to_bool(CFArrayGetValueAtIndex(vals, BAT_EXPANDED), false) ||
                           cf_to_bool(CFArrayGetValueAtIndex(vals, BAT_DISCLOSING), false);
-    NSString *ax_id     = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_IDENTIFIER));
+    NSString *auto_id   = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_IDENTIFIER));
     CFTypeRef url_ref   = CFArrayGetValueAtIndex(vals, BAT_URL);
     CGRect r = CGRectZero;
     bool has_rect = cf_pos_size_to_rect(CFArrayGetValueAtIndex(vals, BAT_POS), CFArrayGetValueAtIndex(vals, BAT_SIZE), &r);
 
+    bool has_query = (ctx->query_term_count > 0);
     bool is_web_area_el = (role_s && [role_s isEqualToString:@"AXWebArea"]);
     bool is_text_area_el = (role_s && [role_s isEqualToString:@"AXTextArea"]);
     bool next_web = in_web_area || is_web_area_el;
-    bool next_menu = in_native_menu || (!next_web && role_s &&
-                     ([role_s isEqualToString:@"AXMenuBar"] || [role_s isEqualToString:@"AXMenu"] ||
-                      [role_s isEqualToString:@"AXMenuBarItem"] || [role_s isEqualToString:@"AXMenuItem"]));
+    bool is_menu_bar = (!next_web && role_s && [role_s isEqualToString:@"AXMenuBar"]);
+    bool is_menu_bar_item = (!next_web && role_s && [role_s isEqualToString:@"AXMenuBarItem"]);
+    bool is_menu = (!next_web && role_s && [role_s isEqualToString:@"AXMenu"]);
+    bool is_menu_item = (!next_web && role_s && [role_s isEqualToString:@"AXMenuItem"]);
+    bool is_popup_btn = (!next_web && role_s &&
+                         ([role_s isEqualToString:@"AXPopUpButton"] || [role_s isEqualToString:@"AXMenuButton"]));
+    bool next_menu = in_native_menu || is_menu_bar || is_menu_bar_item || is_menu || is_menu_item;
 
     bool is_secure = (subrole_s && [subrole_s isEqualToString:@"AXSecureTextField"]);
     uint8_t role = map_ax_role(role_s, subrole_s);
@@ -824,9 +946,11 @@ static void ax_walk_node(
     // can hoist their child text directly onto the button label and avoid empty `@31 btn` nodes!
     CFArrayRef children_arr = NULL;
     bool release_children = false;
+    bool menu_collapsed = false;
+    bool child_menu_open = false;
     bool is_list_container = (!next_web && role_s &&
                               ([role_s isEqualToString:@"AXTable"] || [role_s isEqualToString:@"AXOutline"]));
-    if (is_list_container) {
+    if (is_list_container && !has_query) {
         CFTypeRef vrows = NULL;
         if (AXUIElementCopyAttributeValue(el, kAXVisibleRowsAttribute, &vrows) == kAXErrorSuccess && vrows) {
             if (CFGetTypeID(vrows) == CFArrayGetTypeID() && CFArrayGetCount((CFArrayRef)vrows) > 0) {
@@ -837,9 +961,15 @@ static void ax_walk_node(
             }
         }
     }
-    if (!children_arr && next_menu && !next_web) {
-        bool menu_open = selected || (role == CUA_ROLE_MENU && has_rect && r.size.width > 1.0 && r.size.height > 1.0);
-        if (menu_open) {
+    if (!children_arr && is_menu_bar) {
+        // Always descend 1 level into AXMenuBar to emit top-level menu bar titles only.
+        if (vn >= BAT_COUNT_FULL) {
+            CFTypeRef ch = CFArrayGetValueAtIndex(vals, BAT_CHILDREN);
+            if (ch && ch != kCFNull && CFGetTypeID(ch) == CFArrayGetTypeID()) {
+                children_arr = (CFArrayRef)ch;
+            }
+        }
+        if (!children_arr) {
             CFTypeRef ch = NULL;
             if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &ch) == kAXErrorSuccess && ch) {
                 if (CFGetTypeID(ch) == CFArrayGetTypeID()) {
@@ -850,10 +980,46 @@ static void ax_walk_node(
                 }
             }
         }
+    } else if (!children_arr && next_menu && !next_web) {
+        // Collapse closed menus on default unfiltered reads (trycua/cua #4892):
+        // never expand closed AXMenuBarItem / AXMenu / AXMenuItem submenus unless
+        // AXSelected / AXExpanded / visible-open, or a search query is active.
+        bool menu_open = false;
+        if (is_menu_bar_item) {
+            menu_open = selected || expanded;
+        } else if (is_menu) {
+            menu_open = parent_menu_open || selected || expanded ||
+                        (has_rect && r.size.width > 1.0 && r.size.height > 1.0);
+        } else {
+            menu_open = selected || expanded;
+        }
+        if (menu_open || has_query) {
+            child_menu_open = is_menu_bar_item ? menu_open : false;
+            CFTypeRef ch = NULL;
+            if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &ch) == kAXErrorSuccess && ch) {
+                if (CFGetTypeID(ch) == CFArrayGetTypeID()) {
+                    children_arr = (CFArrayRef)ch;
+                    release_children = true;
+                } else {
+                    CFRelease(ch);
+                }
+            }
+        } else if (is_menu_bar_item || is_menu) {
+            menu_collapsed = true;
+        }
     } else if (!children_arr && vn >= BAT_COUNT_FULL) {
         CFTypeRef ch = CFArrayGetValueAtIndex(vals, BAT_CHILDREN);
         if (ch && ch != kCFNull && CFGetTypeID(ch) == CFArrayGetTypeID()) {
-            children_arr = (CFArrayRef)ch;
+            // Closed AXPopUpButton / AXMenuButton: never expand hidden AXMenu children
+            // on default unfiltered reads unless expanded/selected or query is active.
+            if (is_popup_btn && !has_query && !expanded && !selected) {
+                CFArrayRef raw_ch = (CFArrayRef)ch;
+                if (CFArrayGetCount(raw_ch) > 0) {
+                    menu_collapsed = true;
+                }
+            } else {
+                children_arr = (CFArrayRef)ch;
+            }
         }
     }
 
@@ -893,13 +1059,16 @@ static void ax_walk_node(
 
     // Anonymous web/group wrapper check: skip logical depth so deep Electron/Chromium
     // and Mac Catalyst (iOSContentGroup) trees don't exhaust max_depth before real controls.
-    bool is_wrapper = (role == CUA_ROLE_GENERIC) && (label.length == 0) && (val.length == 0) &&
-                      (!role_s || [role_s isEqualToString:@"AXGroup"] || [role_s isEqualToString:@"AXGenericElement"] ||
-                       [role_s isEqualToString:@"AXSplitGroup"] || [role_s isEqualToString:@"AXLayoutArea"]);
+    // Also treat unlabeled AXMenuBar as a transparent container so only top-level titles emit.
+    bool is_wrapper = (is_menu_bar && label.length == 0) ||
+                      ((role == CUA_ROLE_GENERIC) && (label.length == 0) && (val.length == 0) &&
+                       (!role_s || [role_s isEqualToString:@"AXGroup"] || [role_s isEqualToString:@"AXGenericElement"] ||
+                        [role_s isEqualToString:@"AXSplitGroup"] || [role_s isEqualToString:@"AXLayoutArea"]));
 
     bool interesting = (!is_wrapper) && ((role != CUA_ROLE_GENERIC) || (label.length > 0) || (val.length > 0));
+    bool matches_query = interesting && ax_node_matches_query(ctx, role, role_s, label, val, auto_id);
     uint16_t my_idx = parent_idx;
-    if (interesting && ctx->count < node_limit && ctx->count < ctx->cap) {
+    if (matches_query && ctx->count < node_limit && ctx->count < ctx->cap) {
         float vw = (ctx->win_rect.size.width > 1.0f) ? (float)ctx->win_rect.size.width : 1280.0f;
         float vh = (ctx->win_rect.size.height > 1.0f) ? (float)ctx->win_rect.size.height : 800.0f;
 
@@ -914,6 +1083,7 @@ static void ax_walk_node(
         if (expanded) flags |= CUA_FLAG_EXPANDED;
         if (is_secure) flags |= CUA_FLAG_SECURE;
         if (is_chrome) flags |= CUA_FLAG_WINDOW_CHROME;
+        if (menu_collapsed) flags |= CUA_FLAG_MENU_COLLAPSED;
         if ((role == CUA_ROLE_CHECKBOX || role == CUA_ROLE_SWITCH) && ([val isEqualToString:@"1"] || [val isEqualToString:@"true"])) {
             flags |= CUA_FLAG_CHECKED;
         }
@@ -934,8 +1104,8 @@ static void ax_walk_node(
         }
         copy_cstr(node->label, sizeof(node->label), label);
         copy_cstr(node->value, sizeof(node->value), is_secure ? @"••••" : val);
-        if (ax_id.length > 0) {
-            copy_cstr(node->automation_id, sizeof(node->automation_id), ax_id);
+        if (auto_id.length > 0) {
+            copy_cstr(node->automation_id, sizeof(node->automation_id), auto_id);
         }
         if (role == CUA_ROLE_LINK) {
             NSString *ax_url = cf_to_url_string(url_ref);
@@ -949,12 +1119,14 @@ static void ax_walk_node(
 
     if (children_arr && !skip_hoisted_children) {
         CFIndex cn = CFArrayGetCount(children_arr);
-        if (is_list_container && cn > 24) cn = 24;
+        if (is_list_container && !has_query && cn > 24) cn = 24;
         int32_t next_logical = logical_depth + (is_wrapper ? 0 : 1);
-        // SiblingShares: for non-web containers with <=16 children, reserve up to 8 nodes per
+        // SiblingShares: for unfiltered non-web containers with <=16 children, reserve up to 4 nodes per
         // remaining sibling so deep early lists never starve trailing Save/Cancel buttons.
-        bool use_shares = (!next_web && cn > 1 && cn <= 16 && (node_limit - ctx->count) > (int32_t)cn);
+        // Disabled during queried walks because non-matching nodes cost zero budget.
+        bool use_shares = (!has_query && !next_web && cn > 1 && cn <= 16 && (node_limit - ctx->count) > (int32_t)cn);
         for (CFIndex i = 0; i < cn && ctx->count < node_limit && ctx->count < ctx->cap; i++) {
+            if (ctx->nodes_visited >= ctx->max_visited) break;
             if (CACurrentMediaTime() > ctx->deadline_sec) break;
             int32_t child_limit = node_limit;
             if (use_shares) {
@@ -966,7 +1138,7 @@ static void ax_walk_node(
                 }
             }
             AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(children_arr, i);
-            ax_walk_node(ctx, child, next_logical, raw_depth + 1, my_idx, next_menu, next_web, child_limit);
+            ax_walk_node(ctx, child, next_logical, raw_depth + 1, my_idx, next_menu, child_menu_open, next_web, child_limit);
         }
     }
     if (release_children && children_arr) CFRelease(children_arr);
@@ -1275,13 +1447,14 @@ static AXUIElementRef ax_window_for_id(AXUIElementRef app, int32_t pid, uint32_t
     return ax_window_for_id_ex(app, pid, 0, window_id, NULL);
 }
 
-int32_t cua_hal_read_ax_tree(
+int32_t cua_hal_read_ax_tree_ex(
     int32_t pid,
     uint32_t window_id,
     CuaRawNode *out,
     int32_t cap,
     int32_t max_depth,
-    int32_t timeout_ms
+    int32_t timeout_ms,
+    const char *query
 ) {
     if (!out || cap <= 0 || pid <= 0 || !AXIsProcessTrusted()) return 0;
     init_batch_attr_arrays();
@@ -1303,9 +1476,9 @@ int32_t cua_hal_read_ax_tree(
         if (exact) {
             win_ref = exact;
             root = exact;
-        } else if (AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &win_ref) == kAXErrorSuccess && win_ref) {
+        } else if (window_id != 0 && AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &win_ref) == kAXErrorSuccess && win_ref) {
             root = (AXUIElementRef)win_ref;
-        } else if (AXUIElementCopyAttributeValue(app, kAXMainWindowAttribute, &win_ref) == kAXErrorSuccess && win_ref) {
+        } else if (window_id != 0 && AXUIElementCopyAttributeValue(app, kAXMainWindowAttribute, &win_ref) == kAXErrorSuccess && win_ref) {
             root = (AXUIElementRef)win_ref;
         }
 
@@ -1319,6 +1492,7 @@ int32_t cua_hal_read_ax_tree(
         }
 
         AxWalkCtx ctx;
+        memset(&ctx, 0, sizeof(ctx));
         ctx.pid = pid;
         ctx.proc_start = proc_start;
         ctx.window_id = window_id;
@@ -1331,6 +1505,10 @@ int32_t cua_hal_read_ax_tree(
         ctx.count = 0;
         ctx.max_depth = (max_depth > 0) ? max_depth : 18;
         ctx.deadline_sec = CACurrentMediaTime() + ((timeout_ms > 0 ? timeout_ms : 350) / 1000.0);
+        ctx.query_term_count = cua_ax_parse_query(query, ctx.query_terms, ctx.query_non_ascii);
+        bool has_query = (ctx.query_term_count > 0);
+        ctx.nodes_visited = 0;
+        ctx.max_visited = has_query ? 8192 : 2048;
 
         // Walk attached modal AXSheet (e.g. Save / Print / Alert sheet) FIRST so its buttons
         // ("Delete", "Don't Save", "Cancel", "Save") are never starved by large document trees.
@@ -1345,8 +1523,8 @@ int32_t cua_hal_read_ax_tree(
             }
         }
         if (sheet) {
-            int32_t sh_limit = (cap > 64) ? 48 : (cap / 2);
-            ax_walk_node(&ctx, sheet, 0, 0, 0, false, false, sh_limit);
+            int32_t sh_limit = has_query ? cap : ((cap > 64) ? 48 : (cap / 2));
+            ax_walk_node(&ctx, sheet, 0, 0, 0, false, false, false, sh_limit);
             ctx.skip3 = sheet;
         }
 
@@ -1375,8 +1553,8 @@ int32_t cua_hal_read_ax_tree(
             }
         }
         if (toolbar) {
-            int32_t tb_limit = (cap > 36) ? 28 : (cap / 2);
-            ax_walk_node(&ctx, toolbar, 0, 0, 0, false, false, tb_limit);
+            int32_t tb_limit = has_query ? cap : ((cap > 36) ? 28 : (cap / 2));
+            ax_walk_node(&ctx, toolbar, 0, 0, 0, false, false, false, tb_limit);
             ctx.skip2 = toolbar;
         }
 
@@ -1390,15 +1568,15 @@ int32_t cua_hal_read_ax_tree(
                     CFRelease(hit);
                 }
             }
-            int32_t web_limit = is_chromium ? (cap > 24 ? cap - 16 : cap) : (cap > 80 ? (ctx.count + (cap - ctx.count) / 2) : cap);
-            ax_walk_node(&ctx, web, 0, 0, 0, false, true, web_limit);
+            int32_t web_limit = has_query ? cap : (is_chromium ? (cap > 24 ? cap - 16 : cap) : (cap > 80 ? (ctx.count + (cap - ctx.count) / 2) : cap));
+            ax_walk_node(&ctx, web, 0, 0, 0, false, false, true, web_limit);
             ctx.skip = web;
         }
-        ax_walk_node(&ctx, root, 0, 0, 0, false, false, cap);
-        // If a Chromium/CEF/Electron/Gecko app only exposed window chrome (<= 4 nodes),
-        // its WebView was likely still mounting during cold launch; evict it from g_ax_enabled
-        // so the next observe re-triggers AXManualAccessibility / AXEnhancedUserInterface.
-        if (ctx.count <= 4) {
+        ax_walk_node(&ctx, root, 0, 0, 0, false, false, false, cap);
+        // If a Chromium/CEF/Electron/Gecko app only exposed window chrome (<= 4 nodes)
+        // on an unfiltered read, its WebView was likely still mounting during cold launch;
+        // evict it from g_ax_enabled so the next observe re-triggers AXManualAccessibility.
+        if (!has_query && ctx.count <= 4) {
             pthread_mutex_lock(&g_ax_en_mu);
             for (uint32_t i = 0; i < CUA_AX_ENABLED_CAP; i++) {
                 if (g_ax_enabled[i].pid == pid && g_ax_enabled[i].start == proc_start) {
@@ -1416,6 +1594,17 @@ int32_t cua_hal_read_ax_tree(
         CFRelease(app);
         return ctx.count;
     }
+}
+
+int32_t cua_hal_read_ax_tree(
+    int32_t pid,
+    uint32_t window_id,
+    CuaRawNode *out,
+    int32_t cap,
+    int32_t max_depth,
+    int32_t timeout_ms
+) {
+    return cua_hal_read_ax_tree_ex(pid, window_id, out, cap, max_depth, timeout_ms, NULL);
 }
 
 // ── Legacy AX Wrappers + New Verified AX Action Ladders ──────────────────────
