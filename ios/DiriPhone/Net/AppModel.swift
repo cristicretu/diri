@@ -159,6 +159,7 @@ final class AppModel {
     private func setGateways(_ list: [Gateway]) {
         gateways = list
         notes.forget(gatewaysExcept: Set(list.map(\.id)))
+        ChatRegistry.shared.forget(gatewaysExcept: Set(list.map(\.id)))
         if persists { GatewayStore.save(list, to: store) }
         restart()
     }
@@ -561,6 +562,14 @@ final class AppModel {
     /// that owns the session, whichever gateway is live.
     func client(for sessionID: String) -> DiriClient? {
         sessionOwner[sessionID].flatMap { clients[$0] } ?? liveClient
+    }
+
+    func gateway(of sessionID: String) -> String? { sessionOwner[sessionID] }
+
+    /// That Mac's list is here and the session isn't on it.
+    func isClosed(_ sessionID: String, on gateway: String?) -> Bool {
+        guard let gateway, let list = payloads[gateway] else { return false }
+        return !list.sessions.contains { $0.id == sessionID }
     }
 
     private var features: [String: Set<String>] = [:]

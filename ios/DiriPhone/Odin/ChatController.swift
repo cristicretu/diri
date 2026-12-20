@@ -208,7 +208,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             var content = UserTurn.Content(text: item.text, dim: true)
             var run = Row.Tap.none, remove = Row.Tap.none
             switch item.state {
-            case .sending: break
+            case .sending, .sent: break
             case .waiting:
                 content.note = "Waiting for \(session.map(model.computerName) ?? "your Mac")"
                 content.action = "Remove"
@@ -488,15 +488,15 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         let words = composer.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let approval = session?.approval, !words.isEmpty {
             Haptics.play(.stop)
-            clearDraft()
-            attempt { try await $0.decide(.deny, approval: approval.id, note: words, sessionID: $1) }
+            composer.text = ""
+            attempt(with: words) { try await $0.decide(.deny, approval: approval.id, note: words, sessionID: $1) }
             return
         }
         if let ask = session?.ask, !ask.isTerminalMenu, !words.isEmpty {
             Haptics.play(.yes)
-            clearDraft()
+            composer.text = ""
             let answers = (card?.view as? QuestionCard)?.answers(own: words) ?? ask.questions.map { (question: $0.question, labels: [String](), text: Optional(words)) }
-            attempt { try await $0.answer(ask, answers, sessionID: $1) }
+            attempt(with: words) { try await $0.answer(ask, answers, sessionID: $1) }
             return
         }
         store.draft = composer.text
@@ -512,11 +512,6 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private func showVoice() {
         composer.showVoice(on: voice.isOn, line: voice.line(agent: session?.model?.label ?? session?.effectiveKind.displayName ?? "the agent"),
                            reading: voice.reading)
-    }
-
-    private func clearDraft() {
-        store.draft = ""
-        composer.text = ""
     }
 
     // MARK: - Model
@@ -590,10 +585,15 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         attempt { try await $0.client(for: $1)?.unqueue(message.id, sessionID: $1) }
     }
 
-    private func attempt(_ work: @escaping @MainActor (AppModel, String) async throws -> Void) {
+    /// `words` typed for it come back into the field if they don't arrive.
+    private func attempt(with words: String = "", _ work: @escaping @MainActor (AppModel, String) async throws -> Void) {
+        let held = words.isEmpty ? nil : store.hold(words)
         Task {
+            var arrived = false
+            defer { if let held { store.release(held, arrived: arrived) } }
             do {
                 try await work(model, sessionID)
+                arrived = true
             } catch let failure as DiriClient.Failure where failure.isAlreadyAnswered {
                 // The list that follows shows the answer given on the Mac.
             } catch {

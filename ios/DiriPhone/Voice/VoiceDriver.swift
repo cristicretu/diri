@@ -158,7 +158,7 @@ final class VoiceDriver {
             if let item = outbox.first(where: { $0.id == id }) {
                 switch item.state {
                 case .refused, .uncertain: post(.notDelivered(pending))
-                case .sending, .waiting: break
+                case .sending, .sent, .waiting: break
                 }
             } else {
                 post(.delivered(pending))
