@@ -133,18 +133,21 @@ rect_center :: proc(r: Rect) -> (f32, f32) {
 }
 
 Ui_Node :: struct {
-	ref:       u16, // Ephemeral @1..@N assigned after compaction
-	parent:    u16,
-	role:      Node_Role,
-	flags:     Node_Flags,
-	bounds:    Rect,
-	label:     string,
-	value:     string,
-	native_id: u64, // CDP backendNodeId, AX element token, or synthetic hash
+	ref:           u16, // Ephemeral @1..@N assigned after compaction
+	parent:        u16,
+	role:          Node_Role,
+	flags:         Node_Flags,
+	bounds:        Rect,
+	label:         string,
+	value:         string,
+	automation_id: string, // macOS AXIdentifier / UIA AutomationId when present
+	url:           string, // AXURL on Link nodes when present
+	native_id:     u64,    // CDP backendNodeId, AX element token, or synthetic hash
 }
 
 Ui_Snapshot :: struct {
 	seq:        u64,
+	revision:   u64, // Monotonic ui_tree_revision; unchanged when snapshot content hash is unchanged
 	surface_id: string,
 	kind:       Surface_Kind,
 	title:      string,

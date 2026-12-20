@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:mem"
 import "core:strconv"
 import "core:strings"
+import "core:testing"
 import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -26,6 +27,7 @@ Agent_Session :: struct {
 	rgba:         u32,
 	last_x, last_y: f32,
 	seq:          u64,
+	tree_revision: u64, // Monotonic revision bumped only when snapshot content changes
 
 	// Ping-pong snapshot arenas (hard memory ceiling, zero leak by design)
 	arena_backing: [2][]u8,
@@ -238,6 +240,17 @@ session_commit_snapshot :: proc(
 		url_or_app = strings.clone(url_or_app, a),
 	}
 	compact_nodes_into_snapshot(raw_nodes, dst, max_nodes, a)
+	content_same := false
+	if s.seq >= 2 && s.tree_revision > 0 {
+		prev_snap := &s.snaps[prev_idx]
+		content_same = prev_snap.hash == dst.hash && prev_snap.title == dst.title && prev_snap.url_or_app == dst.url_or_app
+	}
+	if !content_same {
+		now_ns := time.to_unix_nanoseconds(time.now())
+		now_us := now_ns > 0 ? u64(now_ns / 1000) : u64(0)
+		s.tree_revision = max(s.tree_revision + 1, now_us)
+	}
+	dst.revision = s.tree_revision
 	s.curr_idx = next_idx
 	scroll_atlas_index_snapshot(&s.atlas, dst)
 
@@ -245,6 +258,19 @@ session_commit_snapshot :: proc(
 		return &s.snaps[prev_idx], dst
 	}
 	return nil, dst
+}
+
+// Guards actions against stale UI trees by comparing expected_rev with the session's
+// monotonic tree_revision (0 = caller did not request revision gating).
+session_check_revision :: proc(sess: ^Agent_Session, expected_rev: u64) -> (ok: bool, err_msg: string) {
+	if expected_rev == 0 do return true, ""
+	if sess == nil || sess.tree_revision == 0 {
+		return false, "stale_tree: no snapshot observed yet"
+	}
+	if sess.tree_revision != expected_rev {
+		return false, fmt.tprintf("stale_tree: expected rev=%d, current rev=%d; observe again", expected_rev, sess.tree_revision)
+	}
+	return true, ""
 }
 
 session_record_motion :: proc(sm: ^Session_Manager, s: ^Agent_Session, kind: Motion_Kind, to_x, to_y: f32, target: Rect, label: string) -> Motion_Event {
@@ -356,10 +382,8 @@ session_act_batch :: proc(
 		}
 		surface_id = rsid
 	}
-	batch_wid: u32 = 0
-	if info, ok_i := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator); ok_i {
-		batch_wid = info.window_id
-	}
+	batch_info, have_batch_info := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator)
+	batch_wid: u32 = have_batch_info ? batch_info.window_id : 0
 	// Keep the warm 120 Hz SCStream open across consecutive batches on the same window_id
 	// (closed cleanly on `session_release_slot` / idle reap / process exit) so `ocr_delta`
 	// keeps its 0.4ms dirty-tile cache and never hits macOS SCStream close/reopen stalls.
@@ -467,7 +491,8 @@ session_act_batch :: proc(
 		h_act, is_h_pre := act.(Act_Harvest_List)
 		piped_harvest := is_h_pre && len(h_act.into) > 0
 		pipe_tmp_rows := make([dynamic]string, 0, 0, context.temp_allocator)
-		ok, aerr := registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested)
+		info_ptr: ^Surface_Info = have_batch_info ? &batch_info : nil
+		ok, aerr := registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr)
 		if !ok {
 			report.error_msg = strings.clone(aerr, allocator)
 			break
@@ -614,6 +639,11 @@ session_act_batch :: proc(
 		w_act, is_wait := act.(Act_Wait_Idle)
 		st_act, is_scroll_to := act.(Act_Scroll_To)
 		_, is_harvest := act.(Act_Harvest_List)
+		_, is_goto := act.(Act_Goto)
+		_, is_menu := act.(Act_Menu)
+		if is_wait || is_goto || is_menu {
+			have_batch_info = false
+		}
 		last_was_wait = is_wait || is_harvest
 		last_was_piped_harvest = piped_harvest
 		last_committed_fresh = is_mirror && ((is_wait && (len(w_act.text) > 0 || len(w_act.not_text) > 0)) || (is_scroll_to && len(st_act.name) > 0) || is_harvest)
@@ -743,4 +773,56 @@ session_act_batch :: proc(
 	}
 	report.elapsed_ms = time.duration_milliseconds(time.since(t0))
 	return report
+}
+
+when ODIN_TEST {
+	@(test)
+	test_session_revision_and_ax_id_url :: proc(t: ^testing.T) {
+		sm: Session_Manager
+		session_manager_init(&sm, enable_overlay = false)
+		defer session_manager_destroy(&sm)
+
+		s, err := session_acquire(&sm, "mock:rev", "a1")
+		testing.expect_value(t, err, "")
+
+		// Unobserved session fails non-zero revision check.
+		ok0, _ := session_check_revision(s, 1)
+		testing.expect(t, !ok0)
+		ok_any, _ := session_check_revision(s, 0)
+		testing.expect(t, ok_any)
+
+		nodes1 := [2]Ui_Node{
+			{role = .Button, flags = {.Enabled, .Focusable}, bounds = {0.1, 0.1, 0.2, 0.05}, label = "Save", automation_id = "btn_save", native_id = 1},
+			{role = .Link,   flags = {.Enabled, .Focusable}, bounds = {0.1, 0.2, 0.3, 0.05}, label = "Docs", url = "https://diri.sh/docs", native_id = 2},
+		}
+		_, snap1 := session_commit_snapshot(s, .Desktop_Window, "Editor", "TestApp", nodes1[:], 64)
+		testing.expect(t, snap1.revision > 0)
+		rev1 := snap1.revision
+
+		// Tree output surfaces id=, -> url, and rev= cleanly.
+		tree1 := format_snapshot_tree(snap1, context.temp_allocator)
+		testing.expect(t, strings.contains(tree1, fmt.tprintf("rev=%d", rev1)), tree1)
+		testing.expect(t, strings.contains(tree1, "id=btn_save"), tree1)
+		testing.expect(t, strings.contains(tree1, "-> https://diri.sh/docs"), tree1)
+
+		// Matching revision passes.
+		ok1, _ := session_check_revision(s, rev1)
+		testing.expect(t, ok1)
+
+		// Re-observing identical content keeps revision stable!
+		_, snap2 := session_commit_snapshot(s, .Desktop_Window, "Editor", "TestApp", nodes1[:], 64)
+		testing.expect_value(t, snap2.revision, rev1)
+
+		// Changing content bumps revision strictly monotonically (> rev1).
+		nodes2 := nodes1
+		nodes2[0].label = "Saved"
+		_, snap3 := session_commit_snapshot(s, .Desktop_Window, "Editor", "TestApp", nodes2[:], 64)
+		testing.expect(t, snap3.revision > rev1)
+
+		// Stale revision guard now rejects rev1 and accepts snap3.revision.
+		ok_stale, err_stale := session_check_revision(s, rev1)
+		testing.expect(t, !ok_stale && strings.contains(err_stale, "stale_tree"), err_stale)
+		ok_fresh, _ := session_check_revision(s, snap3.revision)
+		testing.expect(t, ok_fresh)
+	}
 }

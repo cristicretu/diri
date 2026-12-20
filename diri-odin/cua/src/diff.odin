@@ -91,6 +91,8 @@ snapshot_compute_hash :: proc(snap: ^Ui_Snapshot) -> u64 {
 		h = fnv1a_u64(h, u64(transmute(u16)n.flags))
 		h = fnv1a_str(h, n.label)
 		h = fnv1a_str(h, n.value)
+		if len(n.automation_id) > 0 do h = fnv1a_str(h, n.automation_id)
+		if len(n.url) > 0 do h = fnv1a_str(h, n.url)
 	}
 	return h
 }
@@ -249,6 +251,8 @@ compact_nodes_into_snapshot :: proc(
 		c := n
 		c.label = utf8_truncate_bytes(strings.trim_space(c.label), 120)
 		c.value = utf8_truncate_bytes(strings.trim_space(c.value), 120)
+		c.automation_id = utf8_truncate_bytes(strings.trim_space(c.automation_id), 63)
+		c.url = utf8_truncate_bytes(strings.trim_space(c.url), 127)
 		append(&kept, c)
 	}
 
@@ -267,6 +271,8 @@ compact_nodes_into_snapshot :: proc(
 		n.ref = u16(i + 1)
 		n.label = len(n.label) > 0 ? strings.clone(n.label, arena_alloc) : ""
 		n.value = len(n.value) > 0 ? strings.clone(n.value, arena_alloc) : ""
+		n.automation_id = len(n.automation_id) > 0 ? strings.clone(n.automation_id, arena_alloc) : ""
+		n.url = len(n.url) > 0 ? strings.clone(n.url, arena_alloc) : ""
 		final_nodes[i] = n
 	}
 
@@ -461,6 +467,14 @@ format_node_line :: proc(sb: ^strings.Builder, prefix: string, n: Ui_Node) {
 		strings.write_string(sb, n.value)
 		strings.write_byte(sb, '"')
 	}
+	if len(n.automation_id) > 0 {
+		strings.write_string(sb, " id=")
+		strings.write_string(sb, n.automation_id)
+	}
+	if len(n.url) > 0 {
+		strings.write_string(sb, " -> ")
+		strings.write_string(sb, n.url)
+	}
 	if .Focused in n.flags do strings.write_string(sb, " focused")
 	if .Checked in n.flags do strings.write_string(sb, " checked")
 	if .Selected in n.flags do strings.write_string(sb, " selected")
@@ -476,13 +490,24 @@ format_node_line :: proc(sb: ^strings.Builder, prefix: string, n: Ui_Node) {
 format_snapshot_tree :: proc(snap: ^Ui_Snapshot, allocator := context.allocator, find := "", interactive_only := false) -> string {
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
-	fmt.sbprintf(&sb, "[%s] %s | %s | seq=%d nodes=%d\n",
-		snap.surface_id,
-		len(snap.title) > 0 ? snap.title : "(untitled)",
-		snap.url_or_app,
-		snap.seq,
-		len(snap.nodes),
-	)
+	if snap.revision > 0 {
+		fmt.sbprintf(&sb, "[%s] %s | %s | seq=%d rev=%d nodes=%d\n",
+			snap.surface_id,
+			len(snap.title) > 0 ? snap.title : "(untitled)",
+			snap.url_or_app,
+			snap.seq,
+			snap.revision,
+			len(snap.nodes),
+		)
+	} else {
+		fmt.sbprintf(&sb, "[%s] %s | %s | seq=%d nodes=%d\n",
+			snap.surface_id,
+			len(snap.title) > 0 ? snap.title : "(untitled)",
+			snap.url_or_app,
+			snap.seq,
+			len(snap.nodes),
+		)
+	}
 	terms := make([dynamic]string, 0, 4, context.temp_allocator)
 	for t in strings.split(find, "|", context.temp_allocator) {
 		tt := strings.to_lower(strings.trim_space(t), context.temp_allocator)
@@ -495,9 +520,12 @@ format_snapshot_tree :: proc(snap: ^Ui_Snapshot, allocator := context.allocator,
 			hit := false
 			ll := strings.to_lower(n.label, context.temp_allocator)
 			lv := strings.to_lower(n.value, context.temp_allocator)
+			lid := len(n.automation_id) > 0 ? strings.to_lower(n.automation_id, context.temp_allocator) : ""
+			lu := len(n.url) > 0 ? strings.to_lower(n.url, context.temp_allocator) : ""
 			lr := node_role_short(n.role)
 			for tt in terms {
-				if strings.contains(ll, tt) || strings.contains(lv, tt) || strings.contains(lr, tt) {
+				if strings.contains(ll, tt) || strings.contains(lv, tt) || strings.contains(lr, tt) ||
+				   (len(lid) > 0 && strings.contains(lid, tt)) || (len(lu) > 0 && strings.contains(lu, tt)) {
 					hit = true
 					break
 				}
@@ -532,6 +560,10 @@ format_snapshot_diff :: proc(
 
 	if prev.hash == curr.hash && prev.title == curr.title && prev.url_or_app == curr.url_or_app {
 		stats.same = true
+		if curr.revision > 0 {
+			return fmt.aprintf("[%s] no changes | seq=%d rev=%d nodes=%d\n",
+				curr.surface_id, curr.seq, curr.revision, len(curr.nodes), allocator = allocator), stats
+		}
 		return fmt.aprintf("[%s] no changes | seq=%d nodes=%d\n",
 			curr.surface_id, curr.seq, len(curr.nodes), allocator = allocator), stats
 	}
@@ -544,17 +576,25 @@ format_snapshot_diff :: proc(
 
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
-	fmt.sbprintf(&sb, "[%s] diff %d->%d | %s\n",
-		curr.surface_id, prev.seq, curr.seq,
-		len(curr.title) > 0 ? curr.title : curr.url_or_app,
-	)
+	if curr.revision > 0 {
+		fmt.sbprintf(&sb, "[%s] diff %d->%d rev=%d | %s\n",
+			curr.surface_id, prev.seq, curr.seq, curr.revision,
+			len(curr.title) > 0 ? curr.title : curr.url_or_app,
+		)
+	} else {
+		fmt.sbprintf(&sb, "[%s] diff %d->%d | %s\n",
+			curr.surface_id, prev.seq, curr.seq,
+			len(curr.title) > 0 ? curr.title : curr.url_or_app,
+		)
+	}
 
 	for n in curr.nodes {
 		k := node_identity_key(n)
 		if old_idx, ok := prev_map[k]; ok {
 			curr_seen[old_idx] = true
 			old := prev.nodes[old_idx]
-			if old.label != n.label || old.value != n.value || old.flags != n.flags || old.ref != n.ref {
+			if old.label != n.label || old.value != n.value || old.flags != n.flags || old.ref != n.ref ||
+			   old.automation_id != n.automation_id || old.url != n.url {
 				format_node_line(&sb, "~ ", n)
 				stats.changed += 1
 			}
