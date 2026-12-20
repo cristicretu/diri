@@ -45,7 +45,9 @@ final class ChatStore {
 
     /// A note or an answer on its way to the Mac. It goes back into the field
     /// if it doesn't get there, or if the app was closed meanwhile.
-    private var held = "" { didSet { if held != oldValue { keep() } } }
+    private var held: [Held] = [] { didSet { if held != oldValue { keep() } } }
+    struct Held: Codable, Equatable { let id: UUID; let words: String }
+    private var gateway: String?
 
     private let model: AppModel
     private var seq: UInt64 = 0
@@ -57,7 +59,8 @@ final class ChatStore {
         self.model = model
         self.saved = saved
         if let kept = Unsent.all(saved)[sessionID] { // property observers are quiet in here
-            draft = Self.joined(kept.held, kept.draft)
+            draft = kept.held.map(\.words).reversed().reduce(kept.draft) { Self.joined($1, $0) }
+            gateway = kept.gateway
             outbox = kept.outbox
             for index in outbox.indices where outbox[index].state == .sending { outbox[index].state = .waiting }
         }
@@ -72,7 +75,7 @@ final class ChatStore {
     struct Unsent: Codable {
         static let key = "chat.unsent"
         var draft = ""
-        var held = ""
+        var held: [Held] = []
         var outbox: [Outgoing] = []
         var gateway: String?
         var at = Date()
@@ -91,7 +94,7 @@ final class ChatStore {
         guard !gone else { return }
         var all = Unsent.all(saved)
         let left = outbox.filter { $0.state != .sent }
-        let gateway = model.gateway(of: sessionID) ?? all[sessionID]?.gateway
+        gateway = model.gateway(of: sessionID) ?? gateway
         all[sessionID] = draft.isEmpty && held.isEmpty && left.isEmpty ? nil : Unsent(draft: draft, held: held, outbox: left, gateway: gateway)
         Unsent.write(all, saved)
     }
@@ -101,14 +104,24 @@ final class ChatStore {
     }
 
     /// Takes the field's words for a note or an answer.
-    func hold(_ words: String) {
-        held = Self.joined(held, words)
+    func hold(_ words: String) -> UUID {
+        let item = Held(id: UUID(), words: words)
+        held.append(item)
         draft = ""
+        return item.id
     }
 
-    func release(arrived: Bool) {
-        if !arrived { draft = Self.joined(held, draft) }
-        held = ""
+    func release(_ id: UUID, arrived: Bool) {
+        guard let item = held.first(where: { $0.id == id }) else { return }
+        if !arrived { draft = Self.joined(item.words, draft) }
+        held.removeAll { $0.id == id }
+    }
+
+    /// The Mac takes a message as the answer while an agent asks something.
+    /// One written before the question must not be that answer.
+    private var isAsked: Bool {
+        let session = model.session(sessionID)
+        return session?.approval != nil || session?.ask != nil
     }
 
     /// Messages that were on their way when the app was closed. A chat on the
@@ -117,20 +130,17 @@ final class ChatStore {
     private func resume(_ ids: [String]) async {
         while model.client(for: sessionID) == nil || model.session(sessionID) == nil {
             // Closed on the Mac meanwhile: there is nowhere to send it.
-            if gone || model.isClosed(sessionID, on: Unsent.all(saved)[sessionID]?.gateway) { return }
+            if gone || model.isClosed(sessionID, on: gateway) { return }
             try? await Task.sleep(for: .seconds(1))
         }
         for _ in 0 ..< 5 where features.isEmpty { // empty too when the Mac did not answer
             features = await model.features(for: sessionID)
             if features.isEmpty { try? await Task.sleep(for: .seconds(1)) }
         }
-        // The Mac takes a message as the answer while an agent asks something,
-        // and this one was written before the question.
-        let session = model.session(sessionID)
-        let sure = keepsIDs && session?.approval == nil && session?.ask == nil
+        let sure = keepsIDs
         for id in ids {
             guard let index = outbox.firstIndex(where: { $0.id == id }) else { continue }
-            if sure { await deliver(id) } else { outbox[index].state = .uncertain }
+            if sure { await deliver(id, again: true) } else { outbox[index].state = .uncertain }
         }
     }
 
@@ -143,6 +153,7 @@ final class ChatStore {
             if Task.isCancelled { return }
             try? await Task.sleep(for: .milliseconds(150))
         }
+        gateway = model.gateway(of: sessionID) ?? gateway
         features = await model.features(for: sessionID)
         var delay: Duration = .seconds(1)
         while !Task.isCancelled {
@@ -282,8 +293,12 @@ final class ChatStore {
 
     /// With a Mac that delivers each id once, a lost reply is simply retried.
     /// Without that promise the person decides: it may have arrived.
-    func deliver(_ id: String) async {
+    func deliver(_ id: String, again: Bool = false) async {
+        var again = again
         while !gone, let index = outbox.firstIndex(where: { $0.id == id }) {
+            if again, isAsked { outbox[index].state = .uncertain; return }
+            again = true
+            if model.isClosed(sessionID, on: gateway) { outbox[index].state = .refused("This chat was closed."); return }
             outbox[index].state = .sending
             guard model.session(sessionID) != nil, let client = model.client(for: sessionID) else {
                 // No Mac answering right now: wait for one rather than sit at "sending".
@@ -298,9 +313,10 @@ final class ChatStore {
                 )
                 guard let index = outbox.firstIndex(where: { $0.id == id }) else { return }
                 outbox[index].state = .sent
-                // No copy of it from the stream by now: the page settles it.
+                // Not on the Mac's page either: it was used as an answer.
                 try? await Task.sleep(for: .seconds(3))
-                if keepsIDs, features.contains("messages"), outbox.contains(where: { $0.id == id }), !gone { _ = await load(client) }
+                guard !gone, keepsIDs, outbox.contains(where: { $0.id == id }), let page = try? await client.messages(sessionID: sessionID) else { return }
+                if !page.messages.contains(where: { $0.id == id }) { outbox.removeAll { $0.id == id } }
                 return
             } catch {
                 guard let index = outbox.firstIndex(where: { $0.id == id }) else { return }

@@ -587,10 +587,10 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
 
     /// `words` typed for it come back into the field if they don't arrive.
     private func attempt(with words: String = "", _ work: @escaping @MainActor (AppModel, String) async throws -> Void) {
-        if !words.isEmpty { store.hold(words) }
+        let held = words.isEmpty ? nil : store.hold(words)
         Task {
             var arrived = false
-            defer { if !words.isEmpty { store.release(arrived: arrived) } }
+            defer { if let held { store.release(held, arrived: arrived) } }
             do {
                 try await work(model, sessionID)
                 arrived = true

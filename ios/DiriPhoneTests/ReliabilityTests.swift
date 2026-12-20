@@ -234,16 +234,40 @@ final class ReliabilityTests: XCTestCase {
         let (model, saved) = try await chat()
         let store = ChatStore(sessionID: "s_a", model: model, saved: saved)
         store.draft = "use pnpm"
-        store.hold("use pnpm")
+        let first = store.hold("use pnpm")
         XCTAssertEqual(store.draft, "", "the field would fill again while it is on its way")
         store.draft = "and"
         XCTAssertEqual(ChatStore(sessionID: "s_a", model: model, saved: saved).draft, "use pnpm\nand", "lost when the app closes")
-        store.release(arrived: false)
-        XCTAssertEqual(store.draft, "use pnpm\nand")
-        store.hold("use pnpm\nand")
-        store.release(arrived: true)
+        let second = store.hold("and")
+        store.release(second, arrived: true)
+        XCTAssertEqual(store.draft, "", "one arriving is not both")
+        store.draft = "also"
+        store.release(first, arrived: false)
+        XCTAssertEqual(store.draft, "use pnpm\nalso")
+        store.release(store.hold("use pnpm\nalso"), arrived: true)
         XCTAssertEqual(store.draft, "")
         XCTAssertNil(saved.data(forKey: ChatStore.Unsent.key))
+    }
+
+    /// Written before the question, and the Mac would take it as the answer.
+    func testAWaitingMessageDoesNotAnswerALaterQuestion() async throws {
+        FakeMac.features = ["messages", "sendOnce"]
+        let send = "/api/session/s_a/send"
+        FakeMac.fail(send, times: 1, status: 0)
+        let (model, saved) = try await chat()
+        _ = await model.features(for: "s_a")
+        let store = ChatStore(sessionID: "s_a", model: model, saved: saved)
+        let reading = Task { await store.run() }
+        defer { reading.cancel(); store.forget() }
+        try await until("the chat") { !store.features.isEmpty }
+        store.draft = "yes, go on"
+        store.send()
+        try await until("the first try") { store.outbox.first?.state == .waiting }
+        let asking = FakeMac.row("s_a", "A").dropLast() + #","approval":{"id":"ap","tool":"Bash","title":"rm -r build"}}"#
+        FakeMac.push("session.updated", #"{"seq":3,"params":{"session":\#(asking)}}"#)
+        try await until("the question") { model.session("s_a")?.approval != nil }
+        try await until("the person to be asked", timeout: 6) { store.outbox.first?.state == .uncertain }
+        XCTAssertEqual(FakeMac.hits(send), 1)
     }
 
     func testUnpairingForgetsWhatWasTyped() async throws {
