@@ -452,8 +452,10 @@ def main():
     todo = [(n, f) for n, f in SCENARIOS if not only or n in only]
     # The longest first, so that nothing waits for it at the end.
     todo.sort(key=lambda job: not job[0].startswith("double_start"))
+    alone = [job for job in todo if job[0] == "big_state"]  # it is timed: nothing may run beside it
+    todo = [job for job in todo if job not in alone]
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
-        failed = sum(sum(pool.map(run, todo)) for _ in range(rounds))
+        failed = sum(sum(map(run, alone)) + sum(pool.map(run, todo)) for _ in range(rounds))
     print("%d failed" % failed)
     return 1 if failed else 0
 

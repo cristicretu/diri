@@ -55,7 +55,8 @@ def run(tests, limit):
     env, home = dict(os.environ, DIRI_NO_PSO_SAVE="1"), tempfile.mkdtemp(prefix="dt")
     if system != "windows": env["HOME"] = home
     fd, log = tempfile.mkstemp(prefix="dt")  # a file: a child left behind would keep a pipe open
-    p = subprocess.Popen([binary, "-tests:" + ",".join(tests)], stdout=fd, stderr=fd, stdin=subprocess.DEVNULL, env=env, start_new_session=system != "windows")
+    # SIGPIPE stays ignored, as Python has it and as the app and its daemon do from the start.
+    p = subprocess.Popen([binary, "-tests:" + ",".join(tests)], stdout=fd, stderr=fd, stdin=subprocess.DEVNULL, env=env, start_new_session=system != "windows", restore_signals=False)
     os.close(fd)
     end, done, code = time.time() + limit, 0, None
     while code is None and time.time() < end and not (done and time.time() > done + 10):
