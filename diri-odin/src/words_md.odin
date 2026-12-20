@@ -1927,6 +1927,26 @@ words_draw_tok_fit :: #force_inline proc(
 	draw_text_ellipsized(dl, text, x, Rect{x, y, max_w, box_h}, max_w, size_pt, color, style)
 }
 
+// How much of inline code goes on a row `w` wide: up to `end`, of which the spaces after `vis` are
+// not drawn (they stay in the text, so a copy is exact). Breaks between words, or inside one that is
+// longer than the row.
+words_code_piece :: proc(s: string, w, pt: f32) -> (end, vis: int) {
+	if measure_text(s, pt, .Mono) <= w do return len(s), len(s)
+	fit, _ := text_fit_prefix(s, w, pt, .Mono)
+	if fit >= len(s) do return len(s), len(s)
+	if fit == 0 { // not even one character fits
+		_, n := utf8.decode_rune_in_string(s)
+		return n, n
+	}
+	vis = fit
+	if s[fit] != ' ' do for vis > 0 && s[vis - 1] != ' ' do vis -= 1
+	for vis > 0 && s[vis - 1] == ' ' do vis -= 1
+	if vis == 0 do return fit, fit
+	end = vis
+	for end < len(s) && s[end] == ' ' do end += 1
+	return end, vis
+}
+
 // Word-wraps & optionally draws mixed-style Words_Span runs seamlessly across lines!
 // Records clickable link rects & selectable text runs into `wi`, and draws native text selection highlights!
 words_layout_or_draw_spans :: proc(
@@ -2138,55 +2158,64 @@ words_layout_or_draw_spans :: proc(
 			continue
 		}
 
-		// 4. Inline code pill `` `code` ``
+		// 4. Inline code pill `` `code` ``, one pill a row when it is wider than a line
 		if is_code {
 			tw := measure_text(sp.text, fpt, .Mono)
 			pad_x: f32 = typeset ? max(3.0, math.round(fpt * 0.3)) : 3.5
-			pw := min(max_w, tw + pad_x * 2.0)
-			if cx > x && (cx - x) + pw > max_w {
-				flush_sel_slot(dl, sel_slot, line_has_sel, line_sel_x0, line_sel_x1, cy, line_h, sel_col)
-				line_has_sel = false
-				cx = x
-				cy += line_h
-				line_count += 1
-				sel_slot = reserve_sel_slot(dl, can_sel)
-			}
-			if dl != nil && (!has_vclip || (cy + line_h >= clip_y0 && cy <= clip_y1)) {
-				pill_h := typeset ? min(line_h - 2.0, fpt + max(2.0, math.round(fpt * 0.2))) : max(17.0, line_h - 3.0)
-				pill_y := cy + math.round((line_h - pill_h) * 0.5)
-				pill_r := Rect{cx, pill_y, pw, pill_h}
-				if typeset {
-					code_bg := Color{th.text[0], th.text[1], th.text[2], 0.07}
-					draw_rect(dl, pill_r, code_bg, 4.0)
-				} else {
-					draw_rect(dl, pill_r, th.hover_fill, 4.5, th.border, 1.0)
+			wrap_now := cx > x && (cx - x) + min(max_w, tw + pad_x * 2.0) > max_w
+			rest := sp.text
+			for cont := false; len(rest) > 0; cont = true {
+				if wrap_now || cont {
+					flush_sel_slot(dl, sel_slot, line_has_sel, line_sel_x0, line_sel_x1, cy, line_h, sel_col)
+					line_has_sel = false
+					cx = x
+					cy += line_h
+					line_count += 1
+					sel_slot = reserve_sel_slot(dl, can_sel)
+					wrap_now = false
 				}
-				code_inner_w := max(0, pw - pad_x * 2.0)
-				if can_sel {
-					if b0, b1, hx0, hx1, hit := words_run_selection_slice(Rect{cx + pad_x, cy, code_inner_w, line_h}, cy + (wi != nil ? wi.scroll_off : 0), sp.text, fpt, .Mono, sel); hit {
-						// Expand to full pill edges when selection reaches the pill boundary so no 3.5px gap forms!
-						sx_l := (b0 == 0) ? cx : hx0
-						sx_r := (b1 == len(sp.text)) ? (cx + pw) : hx1
-						if !line_has_sel {
-							line_sel_x0 = sx_l
-							line_sel_x1 = sx_r
-							line_has_sel = true
-						} else {
-							line_sel_x0 = min(line_sel_x0, sx_l)
-							line_sel_x1 = max(line_sel_x1, sx_r)
+				end, vis := words_code_piece(rest, max_w - pad_x * 2.0, fpt)
+				piece, shown := rest[:end], rest[:vis]
+				rest = rest[end:]
+				if len(shown) < len(sp.text) do tw = measure_text(shown, fpt, .Mono)
+				pw := min(max_w, tw + pad_x * 2.0)
+				if dl != nil && (!has_vclip || (cy + line_h >= clip_y0 && cy <= clip_y1)) {
+					pill_h := typeset ? min(line_h - 2.0, fpt + max(2.0, math.round(fpt * 0.2))) : max(17.0, line_h - 3.0)
+					pill_y := cy + math.round((line_h - pill_h) * 0.5)
+					pill_r := Rect{cx, pill_y, pw, pill_h}
+					if typeset {
+						code_bg := Color{th.text[0], th.text[1], th.text[2], 0.07}
+						draw_rect(dl, pill_r, code_bg, 4.0)
+					} else {
+						draw_rect(dl, pill_r, th.hover_fill, 4.5, th.border, 1.0)
+					}
+					code_inner_w := max(0, pw - pad_x * 2.0)
+					if can_sel {
+						if b0, b1, hx0, hx1, hit := words_run_selection_slice(Rect{cx + pad_x, cy, code_inner_w, line_h}, cy + (wi != nil ? wi.scroll_off : 0), piece, fpt, .Mono, sel); hit {
+							// Expand to full pill edges when selection reaches the pill boundary so no 3.5px gap forms!
+							sx_l := (b0 == 0) ? cx : hx0
+							sx_r := (b1 >= len(shown)) ? (cx + pw) : hx1
+							if !line_has_sel {
+								line_sel_x0 = sx_l
+								line_sel_x1 = sx_r
+								line_has_sel = true
+							} else {
+								line_sel_x0 = min(line_sel_x0, sx_l)
+								line_sel_x1 = max(line_sel_x1, sx_r)
+							}
 						}
 					}
+					words_draw_tok_fit(dl, shown, tw, cx + pad_x, pill_r.y, code_inner_w, pill_r.h, fpt, is_link ? col : th.text, .Mono)
+					if is_link {
+						// Typeset links share the text colour; the underline is what says "click me".
+						if typeset do draw_rect(dl, Rect{cx + pad_x, pill_r.y + pill_r.h - 2.0, max(0, min(tw, code_inner_w)), 1.0}, Color{col.r, col.g, col.b, 0.35})
+						words_record_link(wi, pill_r, link_url)
+					}
+					words_record_run(wi, Rect{cx + pad_x, cy, code_inner_w, line_h}, piece, fpt, .Mono, cont = cont)
 				}
-				words_draw_tok_fit(dl, sp.text, tw, cx + pad_x, pill_r.y, code_inner_w, pill_r.h, fpt, is_link ? col : th.text, .Mono)
-				if is_link {
-					// Typeset links share the text colour; the underline is what says "click me".
-					if typeset do draw_rect(dl, Rect{cx + pad_x, pill_r.y + pill_r.h - 2.0, max(0, min(tw, code_inner_w)), 1.0}, Color{col.r, col.g, col.b, 0.35})
-					words_record_link(wi, pill_r, link_url)
-				}
-				words_record_run(wi, Rect{cx + pad_x, cy, code_inner_w, line_h}, sp.text, fpt, .Mono)
+				cx += pw
+				used_w = max(used_w, cx - x)
 			}
-			cx += pw
-			used_w = max(used_w, cx - x)
 			after_break = false
 			continue
 		}
