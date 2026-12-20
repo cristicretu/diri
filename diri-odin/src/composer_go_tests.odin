@@ -3,6 +3,7 @@ package diri
 
 import "base:runtime"
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -599,6 +600,74 @@ test_composer_note_follows_a_resize :: proc(t: ^testing.T) {
 		n, nok := cg_unit("Two sign-ins refresh")
 		next, xok := cg_unit("There are three ways")
 		testing.expectf(t, nok && xok && next.y0 - n.y1 > 55, "%v: and the note under its own (%.1f, %.1f)", size, n.y1, next.y0)
+	}
+}
+
+// A waiting message is outlined in dashes, the same all the way round; one that goes next is filled.
+@(test)
+test_waiting_messages_are_dashed :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	for r in ([?]Rect{{10, 10, 300, 38}, {10.5, 3.25, 131.4, 58}, {0, 0, 40, 28}}) {
+		total := dashed_outline_len(r, 14, 1)
+		last, _, _ := dashed_outline_at(r, 14, 1, 0)
+		for i in 1 ..= 400 {
+			p, d, _ := dashed_outline_at(r, 14, 1, total * f32(i) / 400)
+			gone := math.hypot(p.x - last.x, p.y - last.y)
+			testing.expectf(t, gone > total / 400 * 0.9 && gone < total / 400 * 1.01, "%v: an even step at %d (%.3f of %.3f)", r, i, gone, total / 400)
+			testing.expect(t, abs(math.hypot(d.x, d.y) - 1) < 0.001)
+			last = p
+		}
+	}
+	quads: [128]Quad
+	dl := Draw_List{quads = raw_data(quads[:]), cap = len(quads)}
+	draw_dashed_outline(&dl, {10, 10, 211, 38}, 14, {1, 1, 1, 1})
+	testing.expect(t, dl.count > 0)
+	dl.count = 0
+	_ = clip_push(&dl, {0, 0, 300, 0}) // no room to show anything: the corners stay in too
+	empty := dl.clip
+	draw_dashed_outline(&dl, {10, 10, 211, 38}, 14, {1, 1, 1, 1})
+	testing.expect_value(t, dl.count, 0)
+	testing.expect_value(t, dl.clip, empty)
+
+	saved: string
+	home: string
+	peer := cg_begin(t, "waiting-dashed", &saved, &home)
+	defer cg_end(&saved, home, peer)
+	if peer < 0 do return
+	dark := g_app.dark_mode
+	defer g_app.dark_mode = dark
+	solid :: proc(r: Rect) -> (n: int) { // borders drawn whole, right on the message
+		for q in g_sc.quads[:g_sc.qc] do if q.kind == 0 && q.border_width > 0 && abs(q.x - r.x) + abs(q.y - r.y) + abs(q.w - r.w) + abs(q.h - r.h) < 0.1 do n += 1
+		return
+	}
+	for look in ([2]string{"dark", "light"}) {
+		g_app.dark_mode = look == "dark"
+		cg_push(peer, home, {"Then update the changelog"})
+		cg_open()
+		sc_frame(Event{kind = .Mouse_Move, x = 4, y = 4})
+		sc_settle(30)
+		sc_shot(fmt.tprintf("waiting-one-%s", look))
+		hit := &g_app.composer_followup_hit
+		if !testing.expect_value(t, hit.row_count, 1) do return
+		testing.expect_value(t, solid(hit.rows[0].r), 0)
+
+		cg_push(peer, home, {"Then update the changelog", CG_LONG})
+		cg_live().queued[0].steer = true
+		sc_settle(30)
+		sc_shot(fmt.tprintf("waiting-next-%s", look))
+		if !testing.expect_value(t, hit.row_count, 2) do return
+		testing.expect_value(t, solid(hit.rows[0].r), 1)
+		testing.expect_value(t, solid(hit.rows[1].r), 0)
+
+		cg_live().queued[0].steer = false
+		r := hit.rows[1].r
+		sc_frame(Event{kind = .Mouse_Move, x = r.x + r.w * 0.5, y = r.y + r.h * 0.5})
+		sc_settle(30)
+		testing.expect_value(t, hit.steer_idx, 1)
+		sc_shot(fmt.tprintf("waiting-hover-%s", look))
 	}
 }
 

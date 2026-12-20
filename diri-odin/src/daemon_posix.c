@@ -25,6 +25,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <sys/un.h>
@@ -625,6 +626,11 @@ int32_t diri_proc_stop_owned(int32_t pid) {
 }
 
 // Atomic write (0600 + fsync + rename) so state.json is NEVER half-written even on power loss!
+// 0, or why not: -2 when the disk has no room, -1 for anything else. `path` is untouched then.
+static int32_t write_failed(int err) {
+    return err == ENOSPC || err == EDQUOT ? -2 : -1;
+}
+
 int32_t diri_atomic_write_file(const char *path, const uint8_t *data, int32_t len) {
     if (!path || !path[0]) return -1;
     char tmp[4096];
@@ -632,25 +638,83 @@ int32_t diri_atomic_write_file(const char *path, const uint8_t *data, int32_t le
     snprintf(tmp, sizeof(tmp), "%s.tmp.%d.%u", path, (int)getpid(), nonce);
 
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if (fd < 0) return -1;
+    if (fd < 0) return write_failed(errno);
 
-    int32_t written = 0;
-    while (written < len) {
+    int err = 0;
+    for (int32_t written = 0; !err && written < len;) {
         ssize_t n = write(fd, data + written, (size_t)(len - written));
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            close(fd);
-            unlink(tmp);
-            return -1;
-        }
-        written += (int32_t)n;
+        if (n > 0) written += (int32_t)n;
+        else if (n == 0) err = ENOSPC;
+        else if (errno != EINTR) err = errno;
     }
-    fsync(fd);
-    close(fd);
+    // Some disks only find out here that the data has nowhere to go. Other errors: a filesystem
+    // that can't fsync at all.
+    if (!err && fsync(fd) != 0 && (errno == ENOSPC || errno == EDQUOT || errno == EIO)) err = errno;
+    if (close(fd) != 0 && !err && errno != EINTR) err = errno;
+    if (!err && rename(tmp, path) != 0) err = errno;
+    if (!err) return 0;
+    unlink(tmp);
+    return write_failed(err);
+}
 
-    if (rename(tmp, path) != 0) {
-        unlink(tmp);
-        return -1;
+// Bytes free next to `path`, or -1 when that can't be known.
+int64_t diri_file_room(const char *path) {
+    char dir[4096];
+    if (!path || snprintf(dir, sizeof(dir), "%s", path) >= (int)sizeof(dir)) return -1;
+    char *slash = strrchr(dir, '/');
+    if (slash) *slash = 0;
+    struct statvfs v;
+    if (statvfs(slash ? (dir[0] ? dir : "/") : ".", &v) != 0) return -1;
+    return (int64_t)v.f_bavail * (int64_t)v.f_frsize;
+}
+
+// ── Records at the end of a file (thread_journal.odin) ───────────────────────
+//
+// A write the disk cut short leaves a piece of a record. Left there, the next record would continue
+// its line and both would be lost: the piece is taken back, or ended before the next record.
+
+static _Atomic uint64_t g_torn[16]; // by fd; past 1024 the piece is only taken back
+
+void diri_append_torn(int32_t fd, int32_t on) {
+    if (fd < 0 || fd >= 1024) return;
+    uint64_t bit = 1ULL << (fd % 64);
+    if (on) g_torn[fd / 64] |= bit; else g_torn[fd / 64] &= ~bit;
+}
+
+// `data` ends with its newline. 0, -2 when the disk has no room, -1 for anything else.
+static int32_t append_record(int32_t fd, const uint8_t *data, int32_t len);
+
+// The app and the daemon both append. The lock keeps one from taking back a cut piece while the
+// other writes after it. Given up after a few ms: a frozen process must not freeze the other.
+int32_t diri_append_record(int32_t fd, const uint8_t *data, int32_t len) {
+    if (fd < 0) return -1;
+    int locked = 0;
+    for (int i = 0; i < 50 && !(locked = flock(fd, LOCK_EX | LOCK_NB) == 0) && errno == EWOULDBLOCK; i++) usleep(100);
+    int32_t rc = append_record(fd, data, len);
+    if (locked) flock(fd, LOCK_UN);
+    return rc;
+}
+
+static int32_t append_record(int32_t fd, const uint8_t *data, int32_t len) {
+    if (fd < 1024 && (g_torn[fd / 64] >> (fd % 64) & 1)) {
+        ssize_t n;
+        do n = write(fd, "\n", 1); while (n < 0 && errno == EINTR);
+        if (n != 1) return n < 0 ? write_failed(errno) : -2;
+        diri_append_torn(fd, 0);
+    }
+    int32_t at = 0;
+    while (at < len) {
+        ssize_t n = write(fd, data + at, (size_t)(len - at));
+        if (n > 0) { at += (int32_t)n; continue; }
+        int err = n == 0 ? ENOSPC : errno;
+        if (err == EINTR) continue;
+        if (at > 0) {
+            // Only when the piece is still the end of the file: the app and the daemon both append.
+            struct stat st;
+            off_t end = lseek(fd, 0, SEEK_CUR);
+            if (end < at || fstat(fd, &st) != 0 || st.st_size != end || ftruncate(fd, end - at) != 0) diri_append_torn(fd, 1);
+        }
+        return write_failed(err);
     }
     return 0;
 }
@@ -669,8 +733,13 @@ void diri_file_keep_prev(const char *path) {
     struct stat st;
     // Only a file worth keeping: one that a crash already emptied would replace a good .prev.
     if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size == 0) return;
-    unlink(prev);
-    (void)link(path, prev);
+    // Linked first and moved into place: a full disk must not cost the one that is there.
+    char next[4096];
+    if (snprintf(next, sizeof(next), "%s.next", prev) >= (int)sizeof(next)) return;
+    unlink(next);
+    if (link(path, next) != 0) return;
+    (void)rename(next, prev);
+    unlink(next); // still there when both were the same file already
 }
 
 int32_t diri_atomic_write_file_keep_prev(const char *path, const uint8_t *data, int32_t len) {

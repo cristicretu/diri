@@ -366,6 +366,8 @@ test_store_problem_words :: proc(t: ^testing.T) {
 	if !testing.expect(t, err == .None, strings.to_string(sb)) do return
 	testing.expect_value(t, strings.count(strings.to_string(sb), `{"file":"store-words.json.unreadable","is":"unreadable"}`), 1)
 	store_problems_take(v.(json.Object)) // known already
+	testing.expect(t, !strings.contains(strings.to_string(sb), "unsaved"), "only while something can't be saved")
+	for loc in Locale do for is in ([]Save_Trouble{.Full, .Blocked}) do testing.expect(t, len(save_trouble_text(is, loc)) > 0)
 	again := strings.builder_make(context.temp_allocator)
 	store_problems_write(&again)
 	testing.expect_value(t, strings.count(strings.to_string(again), "store-words"), 1)
@@ -382,12 +384,13 @@ test_store_notice_png :: proc(t: ^testing.T) {
 	os.make_directory(STORE_PNG_OUT)
 	qcap: i32
 	quads := diri_os_headless_quad_buf(&qcap)
-	W, H :: f32(760), f32(176)
+	W, H :: f32(760), f32(274)
 	for loc in Locale do for dark in ([2]bool{false, true}) {
 		th := theme_build(.Neutral, dark, false)
 		dl := Draw_List{quads = quads, cap = qcap, count = 0}
 		draw_rect(&dl, Rect{0, 0, W, H}, th.surfaces[0], 0)
 		for is, i in Store_Problem do notice_capsule_draw(&dl, &th, Rect{0, 0, W, H}, 24 + f32(i) * 49, store_problem_text(is, is == .Corrupt ? "layout.json.unreadable" : "state.json", loc), 8)
+		for is, i in ([]Save_Trouble{.Full, .Blocked}) do notice_capsule_draw(&dl, &th, Rect{0, 0, W, H}, 24 + f32(len(Store_Problem) + i) * 49, save_trouble_text(is, loc), 8)
 		bg := th.surfaces[0]
 		bg[3] = 1
 		path := fmt.tprintf("%s/notice-%v%s.png", STORE_PNG_OUT, loc, dark ? "-dark" : "")

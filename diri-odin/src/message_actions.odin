@@ -70,12 +70,12 @@ Msg_Actions :: struct {
 	edit_tid_len: int,
 	edit_draft:   [FIELD_CAP]u8, // composer draft before Edit (restored on cancel)
 	edit_draft_n: int,
+	edit_pastes:  Composer_Paste_Chips, // and its pasted text
 	edit_x_r:     Rect,
 	// Fork: select the new thread once the daemon broadcasts it, then prefill the composer
 	pend_tid:     [64]u8,
 	pend_tid_len: int,
-	pend_text:    [FIELD_CAP]u8,
-	pend_text_n:  int,
+	pend_text:    string, // heap
 	pend_t:       f32,
 	// Revert availability (git work tree), cached per thread
 	git_tid:      [64]u8,
@@ -243,9 +243,9 @@ msg_actions_tick :: proc(app: ^App_State, dt: f32) -> (animating: bool) {
 		for ai in 0 ..< app.agent_count {
 			if agent_id(&app.agents[ai]) == want {
 				select_agent(app, ai)
-				if a.pend_text_n > 0 {
+				if len(a.pend_text) > 0 {
 					field_clear(&app.composer_field)
-					_ = field_append_text(&app.composer_field, string(a.pend_text[:a.pend_text_n]), true)
+					_ = field_append_text(&app.composer_field, composer_take_pasted(a.pend_text), true)
 					composer_quotes_absorb(app)
 				}
 				app.beh.focused_id = ID_COMPOSER_INPUT
@@ -606,13 +606,15 @@ msg_edit_begin :: proc(app: ^App_State, tid: string, mi: int, text: string) {
 		n := min(len(cur), len(a.edit_draft))
 		copy(a.edit_draft[:n], cur[:n])
 		a.edit_draft_n = n
+		a.edit_pastes, g_paste_chips = g_paste_chips, {}
 	}
 	a.edit_mi = mi
 	n := min(len(tid), len(a.edit_tid))
 	copy(a.edit_tid[:n], tid[:n])
 	a.edit_tid_len = n
 	field_clear(&app.composer_field)
-	_ = field_append_text(&app.composer_field, text, true)
+	composer_paste_clear()
+	_ = field_append_text(&app.composer_field, composer_take_pasted(text), true)
 	composer_quotes_absorb(app)
 	app.beh.focused_id = ID_COMPOSER_INPUT
 }
@@ -621,7 +623,16 @@ msg_edit_cancel :: proc(app: ^App_State) {
 	a := &g_msg_act
 	if a.edit_mi < 0 do return
 	a.edit_mi = -1
+	msg_edit_draft_back(app)
+}
+
+// The draft Edit took out of the box.
+@(private = "file")
+msg_edit_draft_back :: proc(app: ^App_State) {
+	a := &g_msg_act
 	field_clear(&app.composer_field)
+	composer_paste_clear()
+	g_paste_chips, a.edit_pastes = a.edit_pastes, {}
 	if a.edit_draft_n > 0 do _ = field_append_text(&app.composer_field, string(a.edit_draft[:a.edit_draft_n]), true)
 	a.edit_draft_n = 0
 	composer_quotes_absorb(app)
@@ -655,8 +666,7 @@ msg_edit_submit :: proc(app: ^App_State, prompt: string) -> bool {
 	atts := st.messages[mi].attachments[:]
 	_ = daemon_client_branch_thread(&app.client, st.id, .Rewind, mi, prompt, "", model_current(app).id, atts)
 	a.edit_mi = -1
-	a.edit_draft_n = 0
-	field_clear(&app.composer_field)
+	msg_edit_draft_back(app)
 	return true
 }
 
@@ -664,7 +674,7 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 	a := &g_msg_act
 	st := app_active_store_thread(app)
 	if act == .Sel_Quote || act == .Sel_Copy || act == .Sel_Read {
-		txt := inline_runes_to_text(words_extract_selected_text(&app.words_wi, &app.words_sel, context.temp_allocator)) // "[Image N]" (inline_images.odin)
+		txt := chat_selected_text(app) // words_keep.odin
 		if len(txt) == 0 do return
 		switch act {
 		case .Sel_Quote:
@@ -714,13 +724,8 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 		copy(a.pend_tid[:n], new_id[:n])
 		a.pend_tid_len = n
 		a.pend_t = 0
-		a.pend_text_n = 0
-		if m.from_user {
-			pt := prompt_strip_side(m.text)
-			k := min(len(pt), len(a.pend_text))
-			copy(a.pend_text[:k], pt[:k])
-			a.pend_text_n = k
-		}
+		delete(a.pend_text)
+		a.pend_text = m.from_user ? strings.clone(prompt_strip_side(m.text)) : ""
 	case .Revert:
 		if thread_working(st) || !a.git_ok do return
 		if a.confirm_mi != mi {

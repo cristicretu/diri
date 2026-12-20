@@ -624,7 +624,7 @@ live_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	l := &job.live
 	if job.exited || l.way == .None do return
 	now := live_now_ms()
-	if l.replay_ms > 0 && now > l.replay_ms {
+	if l.replay_ms > 0 && now > l.replay_ms && !job.remote_replay {
 		l.replay_ms = 0
 		for &m in l.msgs do m.replay = false
 		if l.fresh && !l.idle && live_unread(job) == 0 do live_settle(d, job, true)

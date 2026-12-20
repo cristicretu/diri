@@ -54,6 +54,7 @@ drawn_hits_forget :: proc(app: ^App_State) {
 
 // Start of drawing.
 drawn_hits_begin :: proc(app: ^App_State, split: int, w, h: f32) {
+	words_keep_sync(app) // the selected text stays (words_keep.odin)
 	drawn_hits_forget(app)
 	g_drawn_for = drawn_for_now(app, split, w, h)
 }

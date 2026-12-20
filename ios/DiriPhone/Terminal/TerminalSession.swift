@@ -272,8 +272,9 @@ final class TerminalSession {
             guard let self else { return }
             if let problem {
                 self.inputProblem = problem
-                // Whatever was typed behind it would be refused the same way.
-                if case .refused = problem { self.outbox = [] }
+                // Whatever was typed behind it goes too: without its beginning
+                // a command is another command.
+                self.outbox = []
             }
             self.sending = false
             self.flush()

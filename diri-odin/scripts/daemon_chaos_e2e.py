@@ -16,6 +16,7 @@ import glob
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -103,7 +104,8 @@ def finish(env):
 
 
 def log_text(env):
-    env.log.flush()
+    if not env.log.closed:
+        env.log.flush()
     return open(os.path.join(env.root, "daemon.log"), errors="replace").read()
 
 
@@ -395,6 +397,92 @@ def sc_ping(env, b):
     return "pong pid %d" % p.pid
 
 
+# ── A disk that fills up ─────────────────────────────────────────────────────
+#
+# HOME, the state and the journal are on a small disk image of their own, so the real disk is
+# never filled. The stand-in agent's marker files and the log stay off it.
+
+class SmallDisk:
+    def __init__(self, env, mb=24):
+        self.env = env
+        self.img = env.root + ".dmg"
+        self.mnt = os.path.join(env.root, "disk")
+        if os.path.exists(self.img):
+            os.remove(self.img)
+        subprocess.run(["hdiutil", "create", "-quiet", "-size", "%dm" % mb, "-fs", "APFS", "-volname", "diri-chaos", self.img], check=True)
+        os.mkdir(self.mnt)
+        subprocess.run(["hdiutil", "attach", "-quiet", "-nobrowse", "-owners", "on", "-mountpoint", self.mnt, self.img], check=True)
+        os.rename(env.home, env.home + ".off")
+        home = os.path.join(self.mnt, "h")
+        subprocess.run(["cp", "-R", env.home + ".off", home], check=True)
+        env.home = home
+        env.state = os.path.join(self.mnt, "d", "state.json")
+        os.mkdir(os.path.dirname(env.state))
+        env.env["HOME"] = home
+        env.env["PATH"] = os.path.join(home, ".local", "bin") + ":/usr/bin:/bin:/usr/sbin:/sbin"
+        h.refuse_real_daemon(env.state, env.home)
+
+    def fill(self):
+        """Leaves no room at all: big pieces first, then down to single bytes."""
+        f = os.open(os.path.join(self.mnt, "filler"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        n = 1 << 20
+        while n:
+            try:
+                os.write(f, b"x" * n)
+                os.fsync(f)
+            except OSError:
+                n //= 2
+        os.close(f)
+        try:
+            with open(os.path.join(self.mnt, "probe"), "wb") as p:
+                p.write(b"y" * 65536)
+                p.flush()
+                os.fsync(p.fileno())
+        except OSError:
+            return
+        finally:
+            try:
+                os.remove(os.path.join(self.mnt, "probe"))
+            except OSError:
+                pass
+        raise AssertionError("the test disk isn't full")
+
+    def free(self):
+        os.remove(os.path.join(self.mnt, "filler"))
+
+    def gone(self):
+        for _ in range(20):
+            if subprocess.run(["hdiutil", "detach", "-quiet", "-force", self.mnt]).returncode == 0:
+                break
+            time.sleep(0.5)
+        os.remove(self.img)
+
+
+def on_small_disk(fn):
+    def run(env, b):
+        disk = SmallDisk(env)
+        try:
+            return fn(env, b, disk)
+        finally:
+            finish(env)
+            disk.gone()
+    run.__doc__ = fn.__doc__
+    return run
+
+
+def disk_json(env):
+    try:
+        return json.load(open(env.state))
+    except (OSError, ValueError):
+        return None
+
+
+def told(c):
+    """Whether the app was told that changes aren't being saved."""
+    for ev in reversed(c.events):
+        if ev.get("ev") == "state":
+            return bool(ev.get("unsaved"))
+    return False
 # ── The agent can't reach its model ──────────────────────────────────────────
 
 # Answers every message while FAKE_DIR/offline isn't there. While it is, it fails the way the real
@@ -524,6 +612,157 @@ def texts(c, tid):
     return [m.get("text", "") for m in (c.thread(tid) or {}).get("messages", [])]
 
 
+def wait_saved(env, tid, want, timeout, what):
+    """state.json on disk holds `want` in that chat, with nobody doing anything."""
+    end = time.time() + timeout
+    while time.time() < end:
+        st = disk_json(env)
+        for th in (st or {}).get("threads", []):
+            if th["id"] == tid and any(want in m.get("text", "") for m in th.get("messages", [])):
+                return
+        time.sleep(0.05)
+    raise AssertionError("%s: not on the disk %gs later" % (what, timeout))
+
+
+WHOLE = "".join("w%d " % i for i in range(40))
+
+
+@on_small_disk
+def sc_disk_fills_midturn(env, b, disk):
+    """The disk fills while a reply streams. The old state stays whole, the app is told, and once
+    there is room again the reply is saved with nobody doing anything."""
+    tids = seed(env, 5)
+    p = spawn(env, b)
+    c, _ = connect_state(env, 10)
+    h.send_prompt(c, "", "SCEN_QUIT go", cwd=env.work)
+    tid = h.thread_id_for(c, "SCEN_QUIT")
+    env.marker(1)
+    disk.fill()
+    env.go(1)
+    env.go(2)
+    h.wait_done(c, tid)
+    st = disk_json(env)
+    assert st and set(tids) <= {t["id"] for t in st["threads"]}, "the save on disk is still whole"
+    c.wait(lambda: told(c), 5, "word that nothing is being saved")
+    disk.free()
+    wait_saved(env, tid, WHOLE, 10, "the finished reply, once there was room")
+    c.wait(lambda: not told(c), 5, "word that saving works again")
+    c.close()
+    os.kill(p.pid, signal.SIGKILL)
+    p.wait()
+    spawn(env, b)
+    c, dt = connect_state(env, START_BUDGET_S)
+    assert WHOLE in texts(c, tid), "the reply survived: %r" % texts(c, tid)
+    assert set(tids) <= thread_ids(c)
+    c.close()
+    return "restart %.2fs" % dt
+
+
+@on_small_disk
+def sc_disk_full_before_start(env, b, disk):
+    """Diri starts with no room at all. It works, keeps the old chats, and saves later."""
+    tids = seed(env, 5)
+    before = open(env.state, "rb").read()
+    disk.fill()
+    p = spawn(env, b)
+    c, _ = connect_state(env, 10)
+    assert set(tids) <= thread_ids(c)
+    env.go(1)
+    env.go(2)
+    h.send_prompt(c, "", "SCEN_QUIT go", cwd=env.work)
+    tid = h.thread_id_for(c, "SCEN_QUIT")
+    h.wait_done(c, tid)
+    assert open(env.state, "rb").read() == before, "a full disk changed the saved state"
+    disk.free()
+    wait_saved(env, tid, WHOLE, 10, "the chat, once there was room")
+    # And what is written from here on is kept by the journal too.
+    h.send_prompt(c, "", "SCEN_QUIT again", cwd=env.work)
+    tid2 = h.thread_id_for(c, "SCEN_QUIT again")
+    h.wait_done(c, tid2)
+    c.close()
+    os.kill(p.pid, signal.SIGKILL)
+    p.wait()
+    log = open(os.path.join(os.path.dirname(env.state), "journal", "threads.jsonl")).read()
+    assert "SCEN_QUIT again" in log, "the journal works again without a restart"
+    spawn(env, b)
+    c, dt = connect_state(env, START_BUDGET_S)
+    assert WHOLE in texts(c, tid) and WHOLE in texts(c, tid2)
+    c.close()
+    return "restart %.2fs" % dt
+
+
+@on_small_disk
+def sc_disk_full_journal(env, b, disk):
+    """The journal's records are whole after the disk was full: a piece of one must not swallow the
+    next, and what couldn't be written while it was full comes later."""
+    seed(env, 3)
+    p = spawn(env, b)
+    c, _ = connect_state(env, 10)
+    disk.fill()
+    env.go(1)
+    env.go(2)
+    sent = []
+    for i in range(6):
+        h.send_prompt(c, "", "SCEN_QUIT full %d " % i + "long " * (300 * (i + 1)), cwd=env.work)
+        sent.append(h.thread_id_for(c, "SCEN_QUIT full %d " % i))
+        h.wait_done(c, sent[-1])
+    disk.free()
+    h.send_prompt(c, "", "SCEN_QUIT after", cwd=env.work)
+    after = h.thread_id_for(c, "SCEN_QUIT after")
+    h.wait_done(c, after)
+    time.sleep(2)
+    c.close()
+    os.kill(p.pid, signal.SIGKILL)
+    p.wait()
+    jdir = os.path.join(os.path.dirname(env.state), "journal")
+    for name in ("threads.jsonl", "stream.jsonl"):
+        for n, line in enumerate(open(os.path.join(jdir, name)).read().splitlines()):
+            try:
+                json.loads(line)
+            except ValueError:
+                raise AssertionError("%s line %d is cut short, or two records in one: %.60r" % (name, n + 1, line))
+    # The worst case: the state files are lost and only the journal is left.
+    for f in (env.state, env.state + ".prev"):
+        if os.path.exists(f):
+            os.remove(f)
+    spawn(env, b)
+    c, dt = connect_state(env, START_BUDGET_S)
+    for tid in sent + [after]:
+        assert WHOLE in texts(c, tid), "a chat from the journal alone: %s" % tid
+    c.close()
+    return "restart %.2fs" % dt
+
+
+def sc_folder_read_only(env, b):
+    """Diri's folder can't be written for a while. Same promises as a full disk."""
+    tids = seed(env, 5)
+    os.makedirs(os.path.join(env.root, "d"))
+    old, env.state = env.state, os.path.join(env.root, "d", "state.json")
+    os.rename(old, env.state)
+    p = spawn(env, b)
+    c, _ = connect_state(env, 10)
+    d = os.path.dirname(env.state)
+    os.chflags(d, stat.UF_IMMUTABLE)  # Diri puts back the folder's own permissions, but not this
+    try:
+        env.go(1)
+        env.go(2)
+        h.send_prompt(c, "", "SCEN_QUIT go", cwd=env.work)
+        tid = h.thread_id_for(c, "SCEN_QUIT")
+        h.wait_done(c, tid)
+        c.wait(lambda: told(c), 5, "word that nothing is being saved")
+    finally:
+        os.chflags(d, 0)
+    wait_saved(env, tid, WHOLE, 10, "the chat, once the folder could be written")
+    c.close()
+    os.kill(p.pid, signal.SIGKILL)
+    p.wait()
+    spawn(env, b)
+    c, dt = connect_state(env, START_BUDGET_S)
+    assert WHOLE in texts(c, tid) and set(tids) <= thread_ids(c)
+    c.close()
+    return "restart %.2fs" % dt
+
+
 SCENARIOS = [
     ("ping", sc_ping),
     ("sigkill_idle", sc_sigkill_idle),
@@ -542,6 +781,10 @@ SCENARIOS = [
     ("crash_loop", sc_crash_on_start_loop),
     ("sigterm_logout", sc_sigterm_logout),
     ("sigstop_hung", sc_sigstop_hung),
+    ("disk_fills_midturn", sc_disk_fills_midturn),
+    ("disk_full_before_start", sc_disk_full_before_start),
+    ("disk_full_journal", sc_disk_full_journal),
+    ("folder_read_only", sc_folder_read_only),
     ("outage_keeps_the_queue", sc_outage_keeps_the_queue),
     ("outage_agent_lingers", sc_outage_agent_lingers),
     ("outage_close_reopen", sc_outage_close_reopen),
@@ -578,6 +821,9 @@ def main():
             tail = log_text(env).strip().splitlines()[-6:]
             for line in tail:
                 print("        | " + line[:200])
+        except (OSError, subprocess.CalledProcessError) as e:
+            failed += 1
+            print("FAIL  %-26s %5.1fs  %r" % (name, time.time() - t0, e), flush=True)
         finally:
             finish(env)
         return failed

@@ -58,16 +58,40 @@ int32_t diri_atomic_write_file(const char *path, const uint8_t *data, int32_t le
     snprintf(tmp, sizeof tmp, "%s.tmp.%lu.%ld", path, GetCurrentProcessId(), InterlockedIncrement(&nonce));
     int32_t fd = dpx_open(tmp, O_WR | O_CRT | O_TRN, 0);
     if (fd < 0) return -1;
-    bool ok = true;
+    bool ok = true, full = false;
     for (int32_t at = 0; ok && at < len;) {
         int64_t n = dpx_write(fd, data + at, (size_t)(len - at));
-        if (n <= 0) ok = false; else at += (int32_t)n;
+        if (n <= 0) { ok = false; full = GetLastError() == ERROR_DISK_FULL; } else at += (int32_t)n;
     }
     dpx_fsync(fd);
     dpx_close(fd);
     if (ok && dpx_rename(tmp, path) == 0) return 0;
     dpx_unlink(tmp);
-    return -1;
+    return full ? -2 : -1;
+}
+
+int64_t diri_file_room(const char *path) { (void)path; return -1; }
+
+// The shared note in daemon_posix.c applies; here a piece is always ended, never taken back.
+static volatile LONG g_torn[1024];
+void diri_append_torn(int32_t fd, int32_t on) { if (fd >= 0 && fd < 1024) InterlockedExchange(&g_torn[fd], on); }
+
+int32_t diri_append_record(int32_t fd, const uint8_t *data, int32_t len) {
+    if (fd < 0) return -1;
+    if (fd < 1024 && g_torn[fd]) {
+        if (dpx_write(fd, "\n", 1) != 1) return GetLastError() == ERROR_DISK_FULL ? -2 : -1;
+        diri_append_torn(fd, 0);
+    }
+    for (int32_t at = 0; at < len;) {
+        int64_t n = dpx_write(fd, data + at, (size_t)(len - at));
+        if (n <= 0) {
+            bool full = GetLastError() == ERROR_DISK_FULL;
+            if (at > 0) diri_append_torn(fd, 1);
+            return full ? -2 : -1;
+        }
+        at += (int32_t)n;
+    }
+    return 0;
 }
 
 void diri_file_keep_prev(const char *path) { (void)path; }

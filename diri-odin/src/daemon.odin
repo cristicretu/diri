@@ -53,6 +53,9 @@ Daemon_Job :: struct {
 	remote_host:         string,
 	remote_sid:          string,
 	offline_since:       i64,
+	offline_said:        bool, // the chat says its host can't be reached
+	remote_seen:         bool, // the host sent output: the turn runs there, connection or not
+	remote_replay:       bool, // picked up after a restart: its first output starts the reply over
 	remote_eof_at:       time.Tick, // `result` seen: stdin is "closed" (remote_chat.odin)
 	remote_eof_kill:     bool,
 	drain_only:          bool, // adopted from a handoff this build can't read: drain + reap only (daemon_handoff.odin)
@@ -91,6 +94,7 @@ Daemon :: struct {
 	agents_live_sig: u64, // agents_live.odin: the agent set agents.live last listed
 	title_jobs:     [dynamic]Daemon_Title_Job,
 	prewarm:        Daemon_Prewarm, // standby local Claude process while user types a new chat (daemon_prewarm.odin)
+	save_trouble:   Save_Trouble, // what the apps were told (save_keep.odin)
 	rest:           Daemon_Rest, // quits when the app is closed and nothing is left to do (daemon_rest.odin)
 	queue_pump_ms:  i64, // followup_queue.odin
 	reap_pids:      [dynamic]i32,                  // Superseded steer PIDs reaped asynchronously without blocking
@@ -99,6 +103,7 @@ Daemon :: struct {
 	events:         Event_Engine,                 // Pine-inspired Reactive Event Engine
 	next_seq:       i64,
 	quit_requested: bool,
+	sleep:          Sleep_Watch, // sleep_watch.odin
 	exe_path:       string, // realpath of this daemon's binary (daemon_handoff.odin)
 	build_id:       string, // LC_UUID of this daemon's binary
 	journal:        Daemon_Journal, // durable conversation journal (thread_journal.odin)
@@ -354,7 +359,7 @@ daemon_save_events_config :: proc(d: ^Daemon) {
 
 daemon_save_state :: proc(d: ^Daemon) {
 	if len(d.state_path) > 0 {
-		store_state_save_atomic(d.state_path, &d.state, true) // `running` stays true on disk while a turn runs
+		store_state_save_atomic(d.state_path, &d.state, true, keep = true) // `running` stays true on disk while a turn runs
 	}
 }
 
@@ -945,7 +950,7 @@ daemon_launch_thread_turn :: proc(
 }
 
 // The same CLI turn on th.host (remote_chat.odin): injects remote `diri-computer-use` MCP
-// (bootstrapped onto the host on first use) so remote Claude/Codex chats drive the host seamlessly.
+// (put on the host in the background on first use) so remote Claude/Codex chats drive the host seamlessly.
 daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prompt: string, msg_idx: int, now: i64) {
 	if spec.provider == .Acp { // acp_driver.odin runs local agents only
 		th.running = false
@@ -2108,6 +2113,10 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 			}
 			return
 		}
+		if line == REMOTE_CHAT_GAP {
+			remote_chat_on_gap(d, job)
+			return
+		}
 	}
 	if job.provider == .Claude && (live_claude_line(d, job, line) || ask_daemon_claude_line(d, job, line)) do return
 	if limit_daemon_on_line(d, job, line) do return // usage_limit.odin: a limit is not reply text or an error
@@ -2247,6 +2256,10 @@ daemon_drain_job_pipes :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		for {
 			n := diri_fd_read_nonblock(job.stdout_fd, raw_data(tmp[:]), i32(len(tmp)))
 			if n > 0 {
+				if len(job.remote_host) > 0 {
+					job.remote_seen = true
+					if job.remote_replay do remote_chat_replay_starts(d, job)
+				}
 				scan := len(job.out_buf)
 				append(&job.out_buf, ..tmp[:n])
 				daemon_read_job_lines(d, job, scan)
@@ -2448,6 +2461,7 @@ daemon_set_worked :: proc(job: ^Daemon_Job, msg: ^Store_Message) {
 }
 
 daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
+	if len(job.remote_host) > 0 do if ti := store_find_thread(&d.state, job.thread_id); ti >= 0 do remote_chat_note_clear(&d.state.threads[ti], job)
 	if job.live.idle do return live_finish(d, job) // its turn ended earlier (live_turns.odin)
 	cua_turn_end(job, job.model_id, job.stopped_by_user ? "stopped" : (job.exit_code != 0 ? "error" : "ok")) // cua_trace.odin
 	acp_job_before_finish(d, job) // acp_driver.odin
@@ -2852,7 +2866,7 @@ daemon_poll_jobs :: proc(d: ^Daemon) {
 				j.exited = true
 				j.exit_code = 0
 				if j.stdout_fd >= 0 {diri_fd_close(j.stdout_fd); j.stdout_fd = -1}
-			} else if done, code, msg := remote_chat_poll(j.remote_host, j.remote_sid, &j.offline_since); done {
+			} else if done, code, msg := remote_chat_poll(j.remote_host, j.remote_sid, &j.offline_since, j.remote_seen); done {
 				j.exited = true
 				j.exit_code = code
 				if len(msg) > 0 && len(j.err_buf) == 0 do append(&j.err_buf, ..transmute([]u8)msg)
@@ -2862,6 +2876,8 @@ daemon_poll_jobs :: proc(d: ^Daemon) {
 					diri_fd_close(j.stdout_fd)
 					j.stdout_fd = -1
 				}
+			} else {
+				remote_chat_offline_note(d, j)
 			}
 		} else if !d.jobs[ji].exited {
 			ec: i32 = 0
@@ -2959,6 +2975,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		_ = store_state_open(state_path, &d.state)
 		daemon_repair_legacy_messages(&d)
 		daemon_handoff_resume(&d) // adopts agents from an upgrade handoff, if any
+		remote_kills_boot(d.state_path) // remote_kills.odin
 		_ = remote_turns_adopt(&d) // remote_chat_adopt.odin: turns still running on their hosts
 		journal_daemon_boot(&d)   // threads missing from state.json come back (thread_journal.odin)
 		_, _, _ = turn_resume_daemon_boot(&d) // turn_resume.odin: reconcile interrupted turns
@@ -2999,6 +3016,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	_ = agents_live_sweep(&d)
 	sock_ino := daemon_sock_inode(sock_path)
 	last_sock_check := time.tick_now()
+	last_details_rest := time.tick_now()
 	dlife_begin(&d) // daemon_life.odin: start line, and how the previous daemon ended
 	defer dlife_end(&d)
 	when !ODIN_TEST do crash_test_from_env("daemon") // crash_reports.odin: end-to-end test only
@@ -3026,6 +3044,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	for !d.quit_requested {
 		if dterm_sigterm_seen() { // shutdown or logout: save and go (dterm_daemon.odin)
 			daemon_save_state(&d)
+			if save_kept_any() do _ = save_kept_retry(now = true)
 			if len(g_dlife_exit_reason) == 0 do g_dlife_exit_reason = "signal 15 (SIGTERM: logout, restart, launchctl or kill)"
 			break
 		}
@@ -3091,6 +3110,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		timeout_ms: i32 = (len(d.jobs) > 0 || len(d.title_jobs) > 0 || len(d.events.pending_debounces) > 0 || len(d.schedules.gates) > 0) ? 25 : 250
 		if out_pending do timeout_ms = 250 // POLLOUT wakes the loop when a lagging client can take more
 		daemon_out_poll(&d, poll_fds[:nfds], c_start, timeout_ms, poll_ready[:nfds]) // daemon_out.odin
+		daemon_sleep_tick(&d, diri_now_unix(), diri_awake_ms()) // the wait above is where a sleep falls; sleep_watch.odin
 
 		// 1. Accept any new GUI / TUI clients
 		if poll_ready[0] != 0 {
@@ -3180,6 +3200,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		fam_daemon_tick(&d) // term_family.odin: terminals as sessions
 		mcpx_proactive_refresh_tick() // mcpx_oauth.odin: proactive OAuth token background refresh
 		remote_chat_gc(d.jobs[:])
+		remote_kills_tick(d.state_path) // remote_kills.odin
 
 		// 3b. Non-blocking reap of superseded steer child PIDs (zero zombies!)
 		ri := 0
@@ -3264,6 +3285,11 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			setup_cards_reconcile_events(&d)
 		}
 
+		if is := save_trouble(); is != d.save_trouble { // save_keep.odin: the app says so while it lasts
+			d.save_trouble = is
+			daemon_broadcast_state(&d)
+		}
+
 		// 6. Flush client output queues; close dead / runaway clients (daemon_out.odin)
 		out_pending = daemon_out_flush(&d)
 		daemon_out_reap(&d)
@@ -3290,6 +3316,10 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 				g_dlife_exit_reason = "the app is closed and nothing is running (daemon_rest.odin)"
 				break
 			}
+		}
+		if time.tick_diff(last_details_rest, now_tick) >= time.Minute {
+			last_details_rest = now_tick
+			tool_details_rest()
 		}
 
 		free_all(context.temp_allocator)

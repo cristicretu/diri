@@ -709,7 +709,7 @@ words_layout_or_draw_spans_bidi :: proc(
 	sel_col := theme_tok(th, .Selection)
 	_, _, _, _, sel_ok := words_selection_bounds(sel)
 	can_sel := dl != nil && sel_ok
-	has_vclip := dl != nil && !can_sel && dl.clip.w > 0 && dl.clip.h > 0
+	has_vclip := dl != nil && dl.clip.w > 0 && dl.clip.h > 0
 	clip_y0: f32 = has_vclip ? dl.clip.y - 4.0 : 0.0
 	clip_y1: f32 = has_vclip ? dl.clip.y + dl.clip.h + 4.0 : 0.0
 	eff_align_w := align_w > 0 ? min(align_w, max_w) : max_w

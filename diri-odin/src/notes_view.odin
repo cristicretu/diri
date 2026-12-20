@@ -1,5 +1,6 @@
 package diri
 
+import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:strings"
@@ -265,6 +266,7 @@ note_focus_block :: proc(ed: ^Note_Editor_State, idx: int, edit_detail: bool = f
 	ed.active_block_idx = idx
 	ed.editing_detail = edit_detail && (b.kind == .Toggle)
 	src := ed.editing_detail ? b.detail : b.text
+	ed.active_field.grow = true // a block cut to the field would be saved cut
 	note_set_field_text(&ed.active_field, src, cursor_pos < 0)
 	if cursor_pos >= 0 {
 		ed.active_field.cursor = clamp(cursor_pos, 0, ed.active_field.len)
@@ -308,10 +310,11 @@ note_save_now :: proc(ed: ^Note_Editor_State) -> bool {
 note_editor_open :: proc(ed: ^Note_Editor_State, note_id: string, title_fallback := "Untitled note", project_path := "") {
 	if ed == nil do return
 	if ed.loaded {
-		if ed.dirty do _ = note_save_now(ed)
+		if ed.dirty && !note_save_now(ed) do note_doc_keep(&ed.doc, &ed.base, ed.disk_stamp)
 		note_doc_destroy(&ed.doc)
 	}
 	note_editor_free_ui(ed)
+	if ed.active_field.grow do delete(ed.active_field.ext, runtime.heap_allocator())
 	ed^ = Note_Editor_State{
 		active_block_idx  = -1,
 		hovered_block_idx = -1,
@@ -360,10 +363,11 @@ note_editor_free_ui :: proc(ed: ^Note_Editor_State) {
 note_editor_destroy :: proc(ed: ^Note_Editor_State) {
 	if ed == nil do return
 	if ed.loaded {
-		if ed.dirty do _ = note_save_now(ed)
+		if ed.dirty && !note_save_now(ed) do note_doc_keep(&ed.doc, &ed.base, ed.disk_stamp)
 		note_doc_destroy(&ed.doc)
 	}
 	note_editor_free_ui(ed)
+	if ed.active_field.grow do delete(ed.active_field.ext, runtime.heap_allocator())
 	ed^ = Note_Editor_State{
 		active_block_idx  = -1,
 		hovered_block_idx = -1,
@@ -972,10 +976,10 @@ note_editor_handle_event :: proc(
 				note_commit_active_field(ed)
 				note_mark_dirty(ed, elapsed_sec)
 				c := field_cursor(&ed.active_field)
-				if c <= ed.slash.slash_byte_pos || ed.slash.slash_byte_pos >= ed.active_field.len || ed.active_field.buf[ed.slash.slash_byte_pos] != '/' {
+				if c <= ed.slash.slash_byte_pos || ed.slash.slash_byte_pos >= ed.active_field.len || field_bytes(&ed.active_field)[ed.slash.slash_byte_pos] != '/' {
 					ed.slash.open = false
 				} else {
-					q := string(ed.active_field.buf[ed.slash.slash_byte_pos + 1:c])
+					q := string(field_bytes(&ed.active_field)[ed.slash.slash_byte_pos + 1:c])
 					qn := min(len(q), len(ed.slash.query))
 					copy(ed.slash.query[:qn], q[:qn])
 					ed.slash.query_len = qn
@@ -1005,7 +1009,7 @@ note_editor_handle_event :: proc(
 				note_mark_dirty(ed, elapsed_sec)
 				c := field_cursor(&ed.active_field)
 				if c > ed.slash.slash_byte_pos {
-					q := string(ed.active_field.buf[ed.slash.slash_byte_pos + 1:c])
+					q := string(field_bytes(&ed.active_field)[ed.slash.slash_byte_pos + 1:c])
 					// Allow `/callout ` shortcut to pass through seamlessly
 					if txt == " " {
 						if k, rest, chk, lang, matched := note_try_markdown_shortcut(field_str(&ed.active_field)); matched {
@@ -1392,7 +1396,7 @@ note_editor_handle_event :: proc(
 			if typed == "/" && cur_b.kind != .Code_Block && cur_b.kind != .Table && cur_b.kind != .Math_Equation {
 				c := field_cursor(&ed.active_field)
 				slash_pos := c - 1
-				at_word_start := (slash_pos == 0) || (slash_pos > 0 && (ed.active_field.buf[slash_pos - 1] == ' ' || ed.active_field.buf[slash_pos - 1] == '\n'))
+				at_word_start := (slash_pos == 0) || (slash_pos > 0 && (field_bytes(&ed.active_field)[slash_pos - 1] == ' ' || field_bytes(&ed.active_field)[slash_pos - 1] == '\n'))
 				if at_word_start {
 					br := (ed.active_block_idx < ed.block_rect_count) ? ed.geom[ed.active_block_idx].block : Rect{vp.x + 80, vp.y + 120, 300, 28}
 					note_slash_open(ed, ed.active_block_idx, slash_pos, br.x + 12.0, br.y + br.h + 4.0)
@@ -1445,8 +1449,12 @@ draw_note_editable_field :: proc(
 ) -> f32 {
 	txt := field_str(f)
 	marked := field_marked(f)
-	lines: [64]Wrapped_Line
-	n := note_wrap_lines_with_trailing(txt, max_w, size_pt, style, lines[:])
+	lines := make([]Wrapped_Line, 64, context.temp_allocator)
+	n := note_wrap_lines_with_trailing(txt, max_w, size_pt, style, lines)
+	for n == len(lines) { // every line of a long block, not the first ones
+		lines = make([]Wrapped_Line, len(lines) * 4, context.temp_allocator)
+		n = note_wrap_lines_with_trailing(txt, max_w, size_pt, style, lines)
+	}
 	total_h := f32(max(1, n)) * line_h
 
 	if dl == nil do return total_h
@@ -1475,6 +1483,7 @@ draw_note_editable_field :: proc(
 	for i in 0 ..< n {
 		ln := lines[i]
 		ly := y + f32(i) * line_h
+		if i != caret_line && (ly + line_h < dl.clip.y || ly > dl.clip.y + dl.clip.h) do continue
 		line_s := txt[ln.start:ln.end]
 
 		// Selection highlight behind glyphs
