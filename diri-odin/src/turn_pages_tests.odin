@@ -883,6 +883,77 @@ test_the_box_in_a_finished_reply :: proc(t: ^testing.T) {
 	testing.expect(t, !turn_pages_leafing() && len(cgo_all_units(&g_app)) > 0, "back to the answer")
 }
 
+// "s-a" in a split, with the focus: beside a browser, or beside the chat `beside`.
+@(private = "file")
+Tt_Split :: struct {
+	saved:          string,
+	home, png:      string,
+	bslot, si, cpi: int,
+}
+
+@(private = "file")
+tt_split_begin :: proc(t: ^testing.T, s: ^Tt_Split, name: string, beside := "") -> bool {
+	s.saved, s.bslot = test_home_save(), -1
+	s.home = fmt.aprintf("%s/../build/test-homes/%s-%d", #directory, name, os.get_pid())
+	wl_remove_tree(s.home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", s.home))
+	s.png, _ = os.lookup_env("DIRI_PAGES_PNG", context.allocator)
+	g_sc.png = s.png
+	os.set_env("HOME", s.home)
+	diri_os_wake_owner_only(true)
+	acp_test_pin_none()
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return false
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	if !sc_reset(t, s.home) do return false
+	tool_details_clear_thread("s-a")
+	g_frame_now = diri_os_frame_time()
+	g_frame_test_dt = 1.0 / 60
+	g_marks_still, g_marks_still_fixed = false, true
+
+	other := find_agent_idx_by_id(&g_app, beside)
+	if len(beside) == 0 {
+		other = create_browser_session(&g_app, 0, "") // no URL: no web view is made
+		if !testing.expect(t, other >= 0, "browser row") do return false
+		s.bslot = row_browser_slot(&g_app.agents[other]) or_else -1
+	}
+	chat := find_agent_idx_by_id(&g_app, "s-a")
+	select_agent(&g_app, chat)
+	sc_settle(3)
+	if !testing.expect(t, split_put(&g_app, other, chat, .Right, true), "the other pane joins the chat") do return false
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-a"))
+	sc_settle(10)
+	s.si = split_active_index(&g_app)
+	if !testing.expect(t, s.si >= 0, "split") do return false
+	sp := &g_app.splits[s.si]
+	s.cpi = sp.focused
+	return testing.expect(t, sp.panes[s.cpi] == find_agent_idx_by_id(&g_app, "s-a"), "the chat has the focus")
+}
+
+@(private = "file")
+tt_split_end :: proc(s: ^Tt_Split) {
+	g_marks_still_fixed = false
+	g_frame_test_dt = 0
+	g_app.clock_start_s = diri_os_media_time() - g_app.elapsed_sec
+	acp_test_unlock_dirs()
+	if s.bslot >= 0 do g_app.browser_used[s.bslot] = false
+	g_app.splits = {}
+	diri_os_wake_owner_only(false)
+	store_state_destroy(&g_app.client.state)
+	g_app.client.state = {}
+	g_app.client.has_state = false
+	for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+	delete(g_app.ui_view.entries)
+	g_app.ui_view = {}
+	g_app.beh.overlay_count = 0
+	composer_blur_frame_begin()
+	g_app.dark_mode = true
+	g_sc.png = ""
+	delete(s.png)
+	wl_remove_tree(s.home)
+	delete(s.home)
+	test_home_restore(s.saved)
+}
+
 // A chat in a split beside a browser shows its steps as pages too, inside its pane, and is placed at the
 // height it is drawn at (the pane's chat is measured like the single one: chat_stream.odin).
 @(test)
@@ -891,62 +962,10 @@ test_turn_pages_in_a_split :: proc(t: ^testing.T) {
 	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
 	context.allocator = runtime.default_allocator()
-	saved := test_home_save()
-	defer test_home_restore(saved)
-	home := fmt.aprintf("%s/../build/test-homes/turn-pages-split-%d", #directory, os.get_pid())
-	wl_remove_tree(home)
-	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
-	defer {wl_remove_tree(home); delete(home)}
-	png, has_png := os.lookup_env("DIRI_PAGES_PNG", context.allocator)
-	g_sc.png = has_png ? png : ""
-	defer if has_png do delete(png)
-	os.set_env("HOME", home)
-	diri_os_wake_owner_only(true)
-	bslot := -1
-	defer {
-		if bslot >= 0 do g_app.browser_used[bslot] = false
-		g_app.splits = {}
-		diri_os_wake_owner_only(false)
-		store_state_destroy(&g_app.client.state)
-		g_app.client.state = {}
-		g_app.client.has_state = false
-		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
-		delete(g_app.ui_view.entries)
-		g_app.ui_view = {}
-		g_app.beh.overlay_count = 0
-		composer_blur_frame_begin()
-		g_app.dark_mode = true
-	}
-	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
-	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
-	acp_test_pin_none()
-	defer acp_test_unlock_dirs()
-	if !sc_reset(t, home) do return
-	tool_details_clear_thread("s-a")
-	g_frame_now = diri_os_frame_time()
-	g_frame_test_dt = 1.0 / 60
-	g_marks_still, g_marks_still_fixed = false, true
-	defer {
-		g_marks_still_fixed = false
-		g_frame_test_dt = 0
-		g_app.clock_start_s = diri_os_media_time() - g_app.elapsed_sec
-	}
-
-	chat := find_agent_idx_by_id(&g_app, "s-a")
-	bi := create_browser_session(&g_app, 0, "") // no URL: no web view is made
-	if !testing.expect(t, bi >= 0, "browser row") do return
-	bslot = row_browser_slot(&g_app.agents[bi]) or_else -1
-	chat = find_agent_idx_by_id(&g_app, "s-a")
-	select_agent(&g_app, chat)
-	sc_settle(3)
-	if !testing.expect(t, split_put(&g_app, bi, chat, .Right, true), "the browser joins the chat") do return
-	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-a"))
-	sc_settle(6)
-	si := split_active_index(&g_app)
-	if !testing.expect(t, si >= 0, "split") do return
-	sp := &g_app.splits[si]
-	cpi := sp.focused
-	if !testing.expect(t, sp.panes[cpi] == find_agent_idx_by_id(&g_app, "s-a"), "the chat has the focus") do return
+	s: Tt_Split
+	defer tt_split_end(&s)
+	if !tt_split_begin(t, &s, "turn-pages-split") do return
+	si, cpi := s.si, s.cpi
 
 	// Measured the way the pane is placed, and drawn at that height.
 	parity :: proc(t: ^testing.T, cpi: int, what: string) {
@@ -995,4 +1014,132 @@ test_turn_pages_in_a_split :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_app.steps_hit_count, 0)
 	for r in g_msg_act.rows[:g_msg_act.row_count] do testing.expectf(t, false, "a row of actions in a pane without the focus: %v", r.r)
 	parity(t, cpi, "not focused")
+}
+
+// The browser gets the focus while the chat beside it works: the chat goes on, and its answer comes.
+@(test)
+test_turn_pages_go_on_without_the_focus :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	s: Tt_Split
+	defer tt_split_end(&s)
+	if !tt_split_begin(t, &s, "turn-pages-blur") do return
+	tt_begin("Exports time out. Fix it.")
+	sc_settle()
+	th := tt_thread()
+	tt_reply(4)
+	r := tt_step("Read src/export.ts", .Read, .Running, {tool_name = "Read", file_path = "/w/src/export.ts"})
+	tt_end(r, .Done, TT_FILE, 40)
+	sc_settle(50)
+	testing.expect(t, turn_pages_on(th, len(th.messages) - 1), "its steps are pages")
+	key0 := turn_pages_test_front()
+
+	focus_split_pane(&g_app, s.si, 1 - s.cpi)
+	sc_settle(10)
+	r = tt_step("Run the export test", .Command, .Running, {tool_name = "Bash", command = "bun test export"})
+	sc_settle(50)
+	testing.expect(t, turn_pages_test_front() != key0, "the new step comes to the front")
+	tt_end(r, .Done, "12 pass", 900)
+	tt_say("The export reads every row before it writes the first one.")
+	tt_finish(61)
+	sc_settle(80)
+	sc_shot("split-03-done-without-focus")
+	testing.expect(t, !turn_pages_on(th, len(th.messages) - 1), "the answer is there without a click on the chat")
+	testing.expect_value(t, g_app.steps_hit_count, 0)
+}
+
+// Pages and the opened steps take the pointer in a split's focused chat.
+@(test)
+test_turn_pages_click_in_a_split :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	s: Tt_Split
+	defer tt_split_end(&s)
+	if !tt_split_begin(t, &s, "turn-pages-click") do return
+	tt_begin("Exports time out. Fix it.")
+	sc_settle()
+	th := tt_thread()
+	tt_reply(4)
+	for k in 0 ..< 6 {
+		if k % 2 == 0 do tt_end(tt_step("Read src/export.ts", .Read, .Running, {tool_name = "Read", file_path = "/w/src/export.ts"}), .Done, TT_FILE, 40)
+		else do tt_end(tt_step("Run the export test", .Command, .Running, {tool_name = "Bash", command = "bun test export"}), .Done, "12 pass", 900)
+	}
+	sc_settle(60)
+	pr := turn_pages_test_pile()
+	key0 := turn_pages_test_front()
+	tt_move(pr.x + 200, pr.y + turn_pages_test_front_h() + 6)
+	sc_settle(30)
+	testing.expectf(t, turn_pages_test_pile().h > pr.h + 10, "resting on the edges opens them: %.1f -> %.1f", pr.h, turn_pages_test_pile().h)
+	pr = turn_pages_test_pile()
+	tt_click(pr.x + 200, pr.y + turn_pages_test_front_h() + 1.5 * TP_FOOT_H)
+	sc_settle(40)
+	testing.expect(t, turn_pages_test_front() != key0, "the page clicked is in front")
+
+	tt_say("The export reads every row before it writes the first one.")
+	tt_finish(61)
+	sc_settle(80)
+	if !testing.expect(t, g_app.steps_hit_count > 0, "its line is there") do return
+	head := g_app.steps_hits[g_app.steps_hit_count - 1].toggle_r
+	tt_click(head.x + 20, head.y + head.h * 0.5)
+	sc_settle(60)
+	n, _ := turn_open_test_rows()
+	testing.expectf(t, n > 1 && msg_steps_is_open(&th.messages[len(th.messages) - 1], false), "a click on it opens the steps (%d)", n)
+	content := g_app.split_vis.pane_scrolls[s.cpi].content_h
+	_, row := turn_open_test_rows(1)
+	if !testing.expect(t, row.w > 0, "a step's row") do return
+	tt_click(row.x + 60, row.y + row.h * 0.5)
+	sc_settle(60)
+	sc_shot("split-04-step-open")
+	testing.expectf(t, g_app.split_vis.pane_scrolls[s.cpi].content_h > content + 10, "and a click on a step opens it (%.1f -> %.1f)", content, g_app.split_vis.pane_scrolls[s.cpi].content_h)
+}
+
+// Two chats beside each other, each with a plan: the buttons that work are the focused chat's.
+@(test)
+test_plan_card_in_a_split :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	s: Tt_Split
+	defer tt_split_end(&s)
+	if !tt_split_begin(t, &s, "plan-split", "s-b") do return
+	for id in ([]string{"s-a", "s-b"}) {
+		e := [1]Agent_Event{{kind = .Plan, plan = fmt.tprintf("# Plan %s\n\n1. Do it.\n", id)}}
+		agent_events_apply(id, e[:])
+	}
+	defer {
+		agent_events_clear_plan("s-a")
+		agent_events_clear_plan("s-b")
+	}
+	plan :: proc(id: string) -> bool {return len(agent_events_for_thread(id).plan) > 0}
+	sc_settle(10)
+	sc_shot("split-05-plans")
+	mine, other := g_app.split_vis.pane_rects[s.cpi], g_app.split_vis.pane_rects[1 - s.cpi]
+	r := g_ae_ui.plan_approve_r
+	if !testing.expectf(t, r.w > 0 && r.x >= mine.x && r.x + r.w <= mine.x + mine.w, "Approve is the focused chat's (%v in %v)", r, mine) do return
+
+	// The same button in the other pane: the click only brings the focus there.
+	tt_click(r.x - mine.x + other.x + r.w * 0.5, r.y + r.h * 0.5)
+	sc_settle(10)
+	testing.expect(t, plan("s-a") && plan("s-b"), "nothing is approved by it")
+	testing.expect_value(t, g_app.splits[s.si].focused, 1 - s.cpi)
+	r = g_ae_ui.plan_approve_r
+	testing.expectf(t, r.x >= other.x && r.x + r.w <= other.x + other.w, "now it is the other chat's (%v in %v)", r, other)
+
+	focus_split_pane(&g_app, s.si, s.cpi)
+	sc_settle(10)
+	r = g_ae_ui.plan_approve_r
+	tt_click(r.x + r.w * 0.5, r.y + r.h * 0.5)
+	testing.expect(t, !plan("s-a") && plan("s-b"), "Approve takes the focused chat's plan and no other")
+
+	// "Switch to <account>" over a paused chat: a chat without the focus leaves the button alone.
+	here := Rect{1, 2, 3, 4}
+	g_limit_switch_r = here
+	defer g_limit_switch_r = {}
+	_ = limit_draw_banner(nil, &g_app, nil, 0, 0, 100, mine, nil, 0, 0, true, false)
+	testing.expect_value(t, g_limit_switch_r, here)
 }

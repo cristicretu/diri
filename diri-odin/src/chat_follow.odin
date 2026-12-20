@@ -144,6 +144,10 @@ chat_follow_on_scrollbar_release :: proc(app: ^App_State, was_dragging: bool, vp
 // below it; following resumes only if the end is still in view once the new height is known.
 chat_follow_hold :: proc(app: ^App_State, y: f32 = 0) {
 	if y > 0 do chat_anchor_hold(app, y) // chat_anchor.odin
+	if split_active_index(app) >= 0 {
+		chat_follow_pane_hold(app)
+		return
+	}
 	if _, sent := app.chat_follow.mode.(Chat_Sent); sent do return
 	app.chat_follow.mode = Chat_Settle{}
 }
@@ -152,6 +156,7 @@ chat_follow_hold :: proc(app: ^App_State, y: f32 = 0) {
 // follows again only if its end is still in view once it is laid out.
 chat_follow_pane_hold :: proc(app: ^App_State) {
 	if split_active_index(app) < 0 || app.active_agent < 0 || app.active_agent >= app.agent_count do return
+	if row_kind(&app.agents[app.active_agent]) != .Chat do return
 	app.agents[app.active_agent].saved_follow = false
 	app.chat_follow.pane_settle = true
 }

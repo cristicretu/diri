@@ -409,9 +409,9 @@ chat_draw_stream :: proc(
 		}
 		idle_label_tick_seconds() // idle_ticks.odin; the breathing logo runs in Core Animation
 	}
-	cy += plan_card_draw(dl, live, v.col_x + v.inset, cy, v.col_w - v.inset, v.sm, th, mx, my, blocked, app.elapsed_sec) // agent_events_ui.odin
+	cy += plan_card_draw(dl, live, v.col_x + v.inset, cy, v.col_w - v.inset, v.sm, th, mx, my, blocked, app.elapsed_sec, v.vp, focused) // agent_events_ui.odin
 	cy += setup_cards_draw_trailing(dl, live, v.col_x + v.inset, cy, v.col_w - v.inset, v.vp, th, mx, my, blocked) // setup_card.odin
-	cy += limit_draw_banner(dl, app, live, v.col_x, cy, v.col_w, th, mx, my) // usage_limit.odin
+	cy += limit_draw_banner(dl, app, live, v.col_x, cy, v.col_w, v.vp, th, mx, my, blocked, focused) // usage_limit.odin
 	cy += turn_resume_draw_banner(dl, app, live, v.col_x, cy, v.col_w, v.vp, th, mx, my, blocked) // turn_resume.odin
 	cy += chat_error_draw(dl, app, live, v.col_x, cy, v.col_w, v.sm.body_pt, v.vp, th, mx, my, blocked) // chat_error_card.odin
 	cgo_k0 = dl.count
@@ -431,4 +431,18 @@ chat_draw_stream :: proc(
 split_pane_inset :: proc(vis: ^Split_Visual_State, pi: int) -> f32 {
 	if pi < 0 || pi >= MAX_SPLIT_PANES do return 0
 	return chat_reply_inset(vis.pane_rects[pi].x, split_body_x(vis, pi)) // chat_column.odin, split_motion.odin
+}
+
+// Which pane's chat has its steps as pages (there is one set of them, turn_pages.odin): the focused one.
+// With a browser, a terminal or Files focused they stay with the chat that had them, and go on there.
+split_pages_pane :: proc(app: ^App_State, sp: ^Split_Tab) -> int {
+	first := -1
+	owner := turn_pages_owner()
+	is_chat :: proc(app: ^App_State, ai: int) -> bool {return ai >= 0 && ai < app.agent_count && row_kind(&app.agents[ai]) == .Chat}
+	if is_chat(app, sp.panes[sp.focused]) do return sp.focused
+	for pi in 0 ..< sp.pane_count do if is_chat(app, sp.panes[pi]) {
+		if live := app_store_thread_for_agent(app, sp.panes[pi]); live != nil && live.id == owner do return pi
+		if first < 0 do first = pi
+	}
+	return first
 }

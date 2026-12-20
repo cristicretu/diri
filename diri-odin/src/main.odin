@@ -4674,7 +4674,7 @@ app_frame :: proc "c" (
 		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
 		if !on_peek && diff_view_event(&g_app, ev) do continue
 		if !on_peek && sched_event(&g_app, ev) do continue // schedules_ui.odin
-		if !on_peek && !is_home && !active_no_composer && active_si < 0 && active_live != nil && layer_at(&g_app, ev.x, ev.y) == .Sheet && (turn_open_event(&g_app, active_live, ev, cev, chat_vp) || turn_pages_event(&g_app, active_live, ev, cev, chat_vp)) do continue // turn_pages.odin
+		if !on_peek && !is_home && !active_no_composer && active_live != nil && layer_at(&g_app, ev.x, ev.y) == .Sheet && !(active_si >= 0 && ev.kind == .Mouse_Down && split_hover_seams(&g_app.split_vis, ev.x, ev.y, (ev.mods & MOD_ALT) != 0) > 0) && (turn_open_event(&g_app, active_live, ev, cev, chat_vp) || turn_pages_event(&g_app, active_live, ev, cev, chat_vp)) do continue // turn_pages.odin
 		#partial switch ev.kind {
 		case .Mouse_Move:
 			g_app.mouse_x = ev.x
@@ -6801,6 +6801,7 @@ app_frame :: proc "c" (
 		// or width change (NEVER overwrite exact rendered content_h on daemon sync ticks — avoids 1-frame jump).
 		need_split_measure := (g_app.active_agent != pre_ev_agent) || g_app.resizing_sidebar || g_app.split_vis.resizing_div >= 0 || split_motion_busy(&g_app.split_vis) || fw_anim
 		anim |= split_motion_busy(&g_app.split_vis)
+		tp_pi := split_pages_pane(&g_app, sp) // chat_stream.odin
 		for pi in 0 ..< sp.pane_count {
 			ai := sp.panes[pi]
 			if ai < 0 || ai >= g_app.agent_count || row_kind(&g_app.agents[ai]) != .Chat do continue
@@ -6813,10 +6814,11 @@ app_frame :: proc "c" (
 			anim |= scroll_area_step(p_scroll, p_vp.h, dt) // scroll_physics.odin
 			if coasting && !pa.saved_follow do pa.saved_follow = chat_follow_near_bottom(p_scroll.offset, p_scroll.content_h, p_vp.h)
 			p_inset := split_pane_inset(&g_app.split_vis, pi) // chat_stream.odin
-			if pi == sp.focused {
+			if pi == tp_pi {
+				g_app.last_chat_vp_h = p_vp.h
 				turn_pages_sync(&g_app, p_live, g_app.split_vis.pane_body_w[pi] - p_inset, p_vp.h, chat_sm, &th) // turn_pages.odin
-				turn_open_sync(&g_app, p_live, g_app.split_vis.pane_body_w[pi] - p_inset)
 			}
+			turn_open_sync(&g_app, p_live, g_app.split_vis.pane_body_w[pi] - p_inset)
 			p_lay := chat_lay(&g_split_h_cache[pi], g_app.split_vis.pane_body_w[pi], chat_sm, true, p_inset, chat_table_room(g_app.split_vis.pane_rects[pi]))
 			chat_place(&g_app, pa, p_live, &p_lay, p_scroll, pi == sp.focused ? &g_app.words_sel : nil, p_vp.h, &th, pa.saved_follow && !p_scroll.dragging, false, need_split_measure || g_app.split_vis.pane_auto_scroll[pi]) // chat_anchor.odin
 			g_app.split_vis.pane_auto_scroll[pi] = false

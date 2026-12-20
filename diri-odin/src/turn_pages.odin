@@ -194,6 +194,7 @@ turn_pages_frame_begin :: proc(dt: f32) {
 	g.stepped, g.dt = false, dt
 	g.gen += 1
 	g.moving = false
+	views_moving = false
 }
 
 turn_pages_forget :: proc() {
@@ -234,6 +235,16 @@ turn_pages_stop_pressed :: proc(tid: string) {g.stop_n = copy(g.stop_tid[:], tid
 @(private = "file")
 tp_is_bound :: proc(live: ^Store_Thread, mi: int) -> bool {
 	return g.bound && live != nil && mi == g.mi && live.id == string(g.tid[:g.tid_len])
+}
+
+// Whose reply it is, "" when no chat has pages.
+turn_pages_owner :: proc() -> string {return g.bound ? string(g.tid[:g.tid_len]) : ""}
+
+// The chat with the focus. In a split the pages can be in a chat beside it.
+@(private = "file")
+tp_focused :: proc(app: ^App_State, tid: string) -> bool {
+	live := app_active_store_thread(app)
+	return live != nil && live.id == tid
 }
 
 // The reply is drawn as pages.
@@ -280,7 +291,7 @@ tp_phase_of :: proc(app: ^App_State, live: ^Store_Thread) -> Tp_Phase {
 	}
 	if !last.from_user && group_live_idx(live) != n - 1 do return .Off
 	if !last.from_user && !turn_pages_folds(last) do return .Off
-	if _, a := approval_ui_pending(app); a != nil do return .Waiting
+	if tp_focused(app, live.id) do if _, a := approval_ui_pending(app); a != nil do return .Waiting
 	if pending_ask_active(&live.pending_ask) do return .Waiting
 	if i, _ := events_find_active_approval_for_thread(app.client.state.pending_approvals[:], live.id); i >= 0 do return .Waiting
 	if until, _ := turn_retry_at(live.id); until > 0 do return .Lost
@@ -329,14 +340,18 @@ TP_WIDE_NEAR    :: f32(96)  // this close to the chat's end, opening them goes t
 tp_wide_step :: proc(app: ^App_State) {
 	dx, dy := app.mouse_x - g.wide_x, app.mouse_y - g.wide_y
 	g.wide_x, g.wide_y = app.mouse_x, app.mouse_y
+	if g.wide_want && !tp_focused(app, turn_pages_owner()) do g.wide_want, g.wide_at = false, g_frame_now // another pane has the pointer now
 	if g.wide_want && (app.mouse_x < g.pile_r.x || app.mouse_x > g.pile_r.x + g.pile_r.w) do g.wide_want, g.wide_at = false, g_frame_now // left over the sidebar
 	if g.wide_want == g.wide do return
 	if g.wide_want && math.sqrt(dx * dx + dy * dy) > TP_WIDE_SLOW * max(g.dt, 0.004) do g.wide_at = g_frame_now
 	if g_frame_now - g.wide_at >= (g.wide_want ? TP_WIDE_OPEN_S : TP_WIDE_CLOSE_S) {
 		g.wide = g.wide_want
 		// Scrolled up a little, what opens would be under the composer: go to the end with it.
-		cf, sa := &app.chat_follow, &app.chat_scroll
-		if _, reading := cf.mode.(Chat_Read); g.wide && reading && chat_follow_distance(sa.offset, sa.content_h, app.last_chat_vp_h) < TP_WIDE_NEAR do chat_follow_glide(cf, sa, max(0, sa.content_h - app.last_chat_vp_h), true)
+		cf, sa := &app.chat_follow, chat_active_scroll(app)
+		if split_active_index(app) >= 0 { // a pane follows by its row's `saved_follow`
+			a := &app.agents[app.active_agent]
+			if g.wide && chat_follow_distance(sa.offset, sa.content_h, app.last_chat_vp_h) < TP_WIDE_NEAR do a.saved_follow = true
+		} else if _, reading := cf.mode.(Chat_Read); g.wide && reading && chat_follow_distance(sa.offset, sa.content_h, app.last_chat_vp_h) < TP_WIDE_NEAR do chat_follow_glide(cf, sa, max(0, sa.content_h - app.last_chat_vp_h), true)
 		chat_height_ui_rev_bump()
 	}
 	g.moving = true
@@ -577,7 +592,7 @@ tp_build :: proc(live: ^Store_Thread, m: ^Store_Message, text: string, app: ^App
 	loc := app.locale
 	running := live.running && !done
 	ab: [32]u8
-	act, _ := agent_activity_display(app, app.active_agent, ab[:])
+	act, _ := agent_activity_display(app, find_agent_idx_by_id(app, live.id), ab[:])
 	steps_n := m != nil ? len(m.steps) : 0
 	key := (tp_event_sig(live, m) ~ u64(len(text) > 0 ? 1 : 0) << 1 ~ u64(running ? 1 : 0)) * 0x100000001b3 + u64(loc) + u64(steps_n == 0 ? len(act) : 0)
 	if len(text) > 0 do key ~= u64(len(text)) << 24 // the words growing change no page
@@ -1930,9 +1945,8 @@ to_step :: proc(app: ^App_State, live: ^Store_Thread, v: ^To_View, w, dt: f32) {
 	if !open && v.t == 0 do g.bound = false
 }
 
-// Before the chat is laid out.
+// Before the chat is laid out: once a frame for each chat on screen.
 turn_open_sync :: proc(app: ^App_State, live: ^Store_Thread, w: f32) {
-	views_moving = false
 	dt := g.dt
 	for v in views {
 		if !v.tp.bound || live == nil || string(v.tp.tid[:v.tp.tid_len]) != live.id do continue
