@@ -159,20 +159,21 @@ test_composer_smooth_caret_glide_typing_and_reduce_motion :: proc(t: ^testing.T)
 	testing.expect(t, math.abs(cq.x - r.x) < 0.05, "empty caret starts at r.x")
 	testing.expect(t, !wants, "settled empty caret does not spin at 120 Hz")
 
-	// 2. Type first character 'H': caret glides smoothly from r.x toward target, and 'H' fades in from > 0 alpha.
+	// 2. Type first character 'H': glyph appears at full opacity immediately (instant ink),
+	//    while the caret eases out quickly (>50% on frame 1 @ 120 Hz) with zero ease-in lag.
 	_ = field_append_text(&g_app.composer_field, "H", true)
 	now += f64(dt)
 	ev_txt := [1]Event{{kind = .Text}}
 	qc, wants, _, _, ime = cs_draw_composer_frame(quads, qcap, r, &th, dt, now, true, true, ev_txt[:])
 	cq, ok = cs_find_caret_quad(quads[:qc], r)
 	testing.expect(t, ok, "caret drawn while gliding after typing H")
-	testing.expect(t, wants, "gliding caret + typing reveal requests 120 Hz")
-	testing.expect(t, cq.x > r.x + 0.5 && cq.x < ime[0] - 0.5, "caret is mid-glide between r.x and logical IME x")
+	testing.expect(t, wants, "gliding caret requests 120 Hz")
+	testing.expect(t, cq.x > r.x + (ime[0] - r.x) * 0.50 && cq.x < ime[0] - 0.5, "caret clears half the char on frame 1 with ease-out glide")
 	testing.expect(t, math.abs(cq.a - 0.80) < 0.02, "caret stays solid full opacity while gliding")
 
-	// Verify the newly typed 'H' glyph quad starts visibly eased (frame-0 ~0.18 alpha, zero blank flash).
+	// Verify the newly typed 'H' glyph quad renders at full opacity immediately (no slow fade-in).
 	found_glyph := false
-	glyph_a0: f32 = 1.0
+	glyph_a0: f32 = 0.0
 	for q in quads[:qc] {
 		if q.kind > 0.5 && q.kind < 1.5 {
 			found_glyph = true
@@ -181,9 +182,9 @@ test_composer_smooth_caret_glide_typing_and_reduce_motion :: proc(t: ^testing.T)
 		}
 	}
 	testing.expect(t, found_glyph, "typed glyph quad emitted")
-	testing.expect(t, glyph_a0 >= COMPOSER_TYPE_ALPHA_MIN - 0.02 && glyph_a0 < 0.50, "typed glyph starts eased in cleanly")
+	testing.expect(t, glyph_a0 >= 0.99, "typed glyph renders at full opacity immediately")
 
-	// Step several 120 Hz frames: caret glides monotonically toward target and glyph alpha rises toward 1.0.
+	// Step a few 120 Hz frames: caret glides monotonically toward target and settles quickly (~50–67 ms).
 	prev_x := cq.x
 	for _ in 0 ..< 4 {
 		now += f64(dt)
@@ -193,24 +194,16 @@ test_composer_smooth_caret_glide_typing_and_reduce_motion :: proc(t: ^testing.T)
 		testing.expect(t, cq.x >= prev_x, "caret moves monotonically toward target")
 		prev_x = cq.x
 	}
-	glyph_a_mid: f32 = 0
-	for q in quads[:qc] {
-		if q.kind > 0.5 && q.kind < 1.5 {
-			glyph_a_mid = q.a
-			break
-		}
-	}
-	testing.expect(t, glyph_a_mid > glyph_a0 + 0.15, "typed glyph alpha increases smoothly")
 
-	// After 25 frames (~208 ms): both caret glide and typing reveal have fully settled -> 0 Hz!
-	for _ in 0 ..< 25 {
+	// After 10 frames (~83 ms total): caret glide has fully settled -> 0 Hz!
+	for _ in 0 ..< 6 {
 		now += f64(dt)
 		qc, wants, _, _, ime = cs_draw_composer_frame(quads, qcap, r, &th, dt, now)
 	}
 	cq, ok = cs_find_caret_quad(quads[:qc], r)
 	testing.expect(t, ok)
 	testing.expect(t, math.abs(cq.x - ime[0]) < 0.05, "caret settled to exact logical x")
-	testing.expect(t, !wants, "returns to 0 Hz once glide and reveal settle")
+	testing.expect(t, !wants, "returns to 0 Hz quickly once glide settles")
 
 	// 3. Newline: caret glides smoothly in both X and Y to line 2.
 	y_line1 := cq.y
@@ -221,17 +214,7 @@ test_composer_smooth_caret_glide_typing_and_reduce_motion :: proc(t: ^testing.T)
 	testing.expect(t, ok && wants)
 	testing.expect(t, cq.y > y_line1 + 1.0 && cq.y < ime[1] - 1.0, "caret glides smoothly vertically onto line 2")
 
-	// 4. Bulk paste (> 8 bytes): does NOT create typing fade reveals (all pasted glyphs at full opacity).
-	for _ in 0 ..< 25 {
-		now += f64(dt)
-		qc, _, _, _, _ = cs_draw_composer_frame(quads, qcap, r, &th, dt, now)
-	}
-	_ = field_append_text(&g_app.composer_field, "pasted paragraph text here", true)
-	now += f64(dt)
-	qc, _, _, _, _ = cs_draw_composer_frame(quads, qcap, r, &th, dt, now)
-	testing.expect_value(t, g_cs.reveal_count, 0)
-
-	// 5. Context switch (changing active_agent): caret snaps immediately to new target with no glide.
+	// 4. Context switch (changing active_agent): caret snaps immediately to new target with no glide.
 	g_app.active_agent = 2
 	field_clear(&g_app.composer_field)
 	_ = field_append_text(&g_app.composer_field, "Different session draft", true)
@@ -242,7 +225,7 @@ test_composer_smooth_caret_glide_typing_and_reduce_motion :: proc(t: ^testing.T)
 	testing.expect(t, math.abs(cq.x - ime[0]) < 0.05 && math.abs(cq.y - ime[1]) < 0.05, "context switch snaps caret immediately")
 	testing.expect(t, !wants, "context switch does not animate caret from previous chat")
 
-	// 6. Idle settle past CARET_BLINK_STOP_SEC: 0 Hz and 0 wake requests.
+	// 5. Idle settle past CARET_BLINK_STOP_SEC: 0 Hz and 0 wake requests.
 	now += CARET_BLINK_STOP_SEC + 1.0
 	req_wake: bool
 	qc, wants, _, req_wake, _ = cs_draw_composer_frame(quads, qcap, r, &th, dt, now)
@@ -252,7 +235,7 @@ test_composer_smooth_caret_glide_typing_and_reduce_motion :: proc(t: ^testing.T)
 	testing.expect(t, !wants, "settled idle caret needs no 120 Hz")
 	testing.expect(t, !req_wake, "settled idle caret schedules no timed wakes")
 
-	// 7. Reduce Motion: caret snaps immediately on typing, no typing reveal.
+	// 6. Reduce Motion: caret snaps immediately on typing.
 	g_composer_smooth_reduce = true
 	_ = field_append_text(&g_app.composer_field, "!", true)
 	now += f64(dt)
@@ -261,7 +244,6 @@ test_composer_smooth_caret_glide_typing_and_reduce_motion :: proc(t: ^testing.T)
 	testing.expect(t, ok)
 	testing.expect(t, math.abs(cq.x - ime[0]) < 0.05, "Reduce Motion snaps caret immediately")
 	testing.expect(t, !wants, "Reduce Motion requests no smooth animation")
-	testing.expect_value(t, g_cs.reveal_count, 0)
 }
 
 @(test)
@@ -308,22 +290,22 @@ test_composer_smooth_scroll_caret_vs_wheel :: proc(t: ^testing.T) {
 	_, _, _, _, _ = cs_draw_composer_frame(quads, qcap, r, &th, dt, now)
 	bottom := g_app.composer_field.scroll_y
 	testing.expect(t, bottom > 50.0, "draft overflows composer viewport")
-	testing.expect(t, math.abs(g_cs.scroll_sp.value - bottom) < 0.2)
+	testing.expect(t, math.abs(g_cs.scroll_y - bottom) < 0.2)
 
-	// Simulated wheel scroll up: visual scroll snaps 1:1 with zero spring lag!
+	// Simulated wheel scroll up: visual scroll snaps 1:1 with zero lag!
 	g_app.composer_field.stick_bottom = false
 	g_app.composer_field.scroll_y = bottom - 60.0
 	now += f64(dt)
 	_, _, _, _, _ = cs_draw_composer_frame(quads, qcap, r, &th, dt, now)
-	testing.expect(t, math.abs(g_cs.scroll_sp.value - (bottom - 60.0)) < 0.2, "wheel scroll is 1:1 instant")
+	testing.expect(t, math.abs(g_cs.scroll_y - (bottom - 60.0)) < 0.2, "wheel scroll is 1:1 instant")
 
-	// Caret moves (typing a char at bottom): logical scroll jumps to bottom while visual scroll glides smoothly!
+	// Caret moves (typing a char at bottom): logical scroll jumps to bottom while visual scroll eases out smoothly!
 	_ = field_append_text(&g_app.composer_field, "!", true)
 	now += f64(dt)
 	_, wants, _, _, _ := cs_draw_composer_frame(quads, qcap, r, &th, dt, now)
 	testing.expect(t, wants, "caret-follow scroll animates smoothly")
 	testing.expect(t, g_app.composer_field.scroll_y >= bottom - 0.5, "logical scroll_y updated immediately")
-	testing.expect(t, g_cs.scroll_sp.value > bottom - 60.0 + 1.0 && g_cs.scroll_sp.value < bottom - 1.0, "visual scroll glides smoothly toward bottom")
+	testing.expect(t, g_cs.scroll_y > bottom - 60.0 + 1.0 && g_cs.scroll_y < bottom - 1.0, "visual scroll glides smoothly toward bottom")
 }
 
 // Optional visual verification: set DIRI_SMOOTH_CARET_SHOTS=/path/to/dir to render 2x Metal
