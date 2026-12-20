@@ -5627,7 +5627,7 @@ app_frame :: proc "c" (
 						behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
 					}
 				} else {
-					sel_txt := inline_runes_to_text(words_extract_selected_text(&g_app.words_wi, &g_app.words_sel, context.temp_allocator)) // "[Image N]" (inline_images.odin)
+					sel_txt := chat_selected_text(&g_app) // words_keep.odin
 					if len(sel_txt) > 0 {
 						diri_os_clipboard_set(raw_data(sel_txt), i32(len(sel_txt)))
 					}
@@ -5647,7 +5647,7 @@ app_frame :: proc "c" (
 					}
 					continue
 				}
-				sel_txt := inline_runes_to_text(words_extract_selected_text(&g_app.words_wi, &g_app.words_sel, context.temp_allocator)) // "[Image N]" (inline_images.odin)
+				sel_txt := chat_selected_text(&g_app) // words_keep.odin
 				if len(sel_txt) > 0 {
 					diri_os_clipboard_set(raw_data(sel_txt), i32(len(sel_txt)))
 				} else if g_app.beh.focused_id == ID_COMPOSER_INPUT && g_app.composer_field.len > 0 {
@@ -7305,7 +7305,7 @@ app_frame :: proc "c" (
 					if add := chat_open_step(&g_app, p_live, &p_lay, &th); add > 0 {
 						p_scroll.content_h += add
 						if is_foc {
-							words_sel_shift(&g_app.words_sel, add)
+							words_keep_shift(&g_app, add)
 							split_turns_shift(add)
 						}
 						if !pa.saved_follow {
@@ -7921,7 +7921,7 @@ app_frame :: proc "c" (
 					lay := chat_lay(&g_app.chat_h_cache, col_w, chat_sm, false, g_app.reply_inset, chat_table_room(chat_vp))
 					if add := chat_open_step(&g_app, active_live, &lay, &th); add > 0 {
 						g_app.chat_scroll.content_h += add
-						words_sel_shift(&g_app.words_sel, add)
+						words_keep_shift(&g_app, add)
 						for &it in g_app.msg_scroller.items do it.y_doc += add
 						if !chat_following(&g_app.chat_follow) {
 							g_app.chat_scroll.offset += add
