@@ -522,6 +522,7 @@ when NATIVE_PLATFORM {
 		diri_proc_start_us         :: proc(pid: i32) -> i64 --- // agents_live.odin
 		diri_proc_kill_group_hard  :: proc(pid: i32) ---
 		diri_awake_ms              :: proc() -> i64 --- // daemon_watchdog.odin
+		diri_net_route             :: proc() -> i32 --- // auto_resume.odin
 		diri_lock_file_wait        :: proc(path: cstring, wait_ms: i32) -> i32 --- // daemon_run
 		diri_unlink_file           :: proc(path: cstring) ---
 		diri_now_unix              :: proc() -> i64 ---

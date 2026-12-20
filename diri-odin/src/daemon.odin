@@ -26,6 +26,7 @@ Daemon_Tool_Step_Ref :: struct {
 
 Daemon_Job :: struct {
 	thread_id:       string,
+	failed:          bool, // the last turn its agent ended, ended in an error
 	thread_at:       int, // where that thread was last (store_find_thread_near)
 	msg_idx:         int,
 	provider:        Agent_Provider,
@@ -509,7 +510,13 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 			diri_proc_kill_group(d.jobs[ji].pid)
 		}
 	}
-	if ti := store_find_thread(&d.state, thread_id); ti >= 0 do limit_daemon_let_go(d, ti) // usage_limit.odin
+	if ti := store_find_thread(&d.state, thread_id); ti >= 0 {
+		if auto_resume_let_go(&d.state.threads[ti]) {
+			daemon_save_state(d)
+			daemon_broadcast_state(d)
+		}
+		limit_daemon_let_go(d, ti) // usage_limit.odin
+	}
 	turn_resume_on_stop(d, thread_id) // turn_resume.odin: explicit user Stop never auto-resumes
 	group_stop_children(d, thread_id) // tagged agents replying in this conversation (group_chat.odin)
 	// Replies still coming for its agent wait for the person's next message (group_chat.odin).
@@ -2221,6 +2228,7 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 		daemon_broadcast_delta(d, th.id, job.msg_idx, ev.fallback_full_text)
 	}
 
+	if ev.is_done || len(ev.error_text) > 0 do job.failed = len(ev.error_text) > 0
 	if len(ev.error_text) > 0 {
 		delete(th.last_error)
 		th.last_error = strings.clone(ev.error_text)
@@ -2513,7 +2521,9 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		}
 		// Auto-drain next queued message ONLY after a natural turn completion
 		// (never immediately after user clicked Stop — queued items stay safely in the tray!).
-		if !job.stopped_by_user && len(th.queued) > 0 && th.limit.resume_at == 0 && th.auto.at == 0 {
+		// With the connection gone they stay too: each would fail the same way, one after another, and
+		// none be answered (auto_resume.odin).
+		if !job.stopped_by_user && !auto_resume_holds_queue(th, job) && len(th.queued) > 0 && th.limit.resume_at == 0 && th.auto.at == 0 {
 			drain_tid = strings.clone(th.id, context.temp_allocator)
 		}
 	}
@@ -2994,6 +3004,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			when !ODIN_TEST do d1_takeover_boot(&d, d1m_dir(), true) // diri1_takeover.odin
 		}
 		limit_daemon_boot(&d) // usage_limit.odin
+		auto_resume_boot(&d)  // auto_resume.odin
 		_ = approvals_daemon_boot(&d)
 		approvals_acp_install() // ACP permission requests become approval cards (approvals_acp.odin)
 	}

@@ -303,7 +303,7 @@ daemon_relay_pump :: proc(d: ^Daemon) {
 daemon_relay_turn :: proc(d: ^Daemon, tidx: int) -> bool {
 	th := &d.state.threads[tidx]
 	at := group_relay_due(th)
-	if at < 0 || th.relay_held || th.closed_bg || th.running || th.limit.resume_at > 0 do return false
+	if at < 0 || th.relay_held || th.closed_bg || th.running || th.limit.resume_at > 0 || th.auto.at > 0 do return false
 	for &q in th.queued do if len(q.by) == 0 do return false // the person's message goes first and takes them
 	spec := model_spec_by_id(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID)
 	// The effort its process runs at, if one is up (the app keeps the person's choice); else the CLI's.

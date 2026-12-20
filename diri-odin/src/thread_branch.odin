@@ -76,6 +76,7 @@ store_thread_rewind :: proc(t: ^Store_Thread, keep: int) {
 	delete(t.acp_sid); t.acp_sid = ""
 	t.last_provider = nil
 	delete(t.last_error); t.last_error = ""
+	t.auto = {}
 	t.parent_synced_msg_count = min(t.parent_synced_msg_count, k)
 	t.updated_at = diri_now_unix()
 }

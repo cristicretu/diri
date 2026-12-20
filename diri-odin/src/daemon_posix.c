@@ -10,6 +10,7 @@
 #include <pty.h>
 #include <sys/syscall.h>
 #endif
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -29,6 +30,7 @@
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <netinet/in.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -764,6 +766,24 @@ int32_t diri_lock_file_wait(const char *path, int32_t wait_ms) {
     }
     close(fd);
     return -1;
+}
+
+// Whether this machine has a way out to the internet. Asks the routing table, over IPv4 and IPv6,
+// and sends nothing: connecting a UDP socket only picks a route.
+int32_t diri_net_route(void) {
+    struct sockaddr_in a4 = {.sin_family = AF_INET, .sin_port = htons(443)};
+    struct sockaddr_in6 a6 = {.sin6_family = AF_INET6, .sin6_port = htons(443)};
+    inet_pton(AF_INET, "1.1.1.1", &a4.sin_addr);
+    inet_pton(AF_INET6, "2606:4700:4700::1111", &a6.sin6_addr);
+    const struct { const struct sockaddr *to; socklen_t len; } ways[] = {{(struct sockaddr *)&a4, sizeof a4}, {(struct sockaddr *)&a6, sizeof a6}};
+    for (int i = 0; i < 2; i++) {
+        int fd = socket(ways[i].to->sa_family, SOCK_DGRAM, 0);
+        if (fd < 0) continue;
+        int ok = connect(fd, ways[i].to, ways[i].len) == 0;
+        close(fd);
+        if (ok) return 1;
+    }
+    return 0;
 }
 
 // Milliseconds the machine has been awake: stops while it sleeps (daemon_watchdog.odin).

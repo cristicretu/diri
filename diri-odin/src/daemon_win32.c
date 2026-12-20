@@ -103,6 +103,23 @@ int32_t diri_atomic_write_file_keep_prev(const char *path, const uint8_t *data, 
 
 int64_t diri_awake_ms(void) { ULONGLONG t = 0; QueryUnbiasedInterruptTime(&t); return (int64_t)(t / 10000); }
 
+// daemon_posix.c
+int32_t diri_net_route(void) {
+    struct sockaddr_in a4 = {.sin_family = AF_INET, .sin_port = htons(443)};
+    struct sockaddr_in6 a6 = {.sin6_family = AF_INET6, .sin6_port = htons(443)};
+    a4.sin_addr.s_addr = htonl(0x01010101);
+    static const uint8_t to6[16] = {0x26, 0x06, 0x47, 0x00, 0x47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x11, 0x11};
+    memcpy(&a6.sin6_addr, to6, 16);
+    for (int i = 0; i < 2; i++) {
+        SOCKET s = socket(i ? AF_INET6 : AF_INET, SOCK_DGRAM, 0);
+        if (s == INVALID_SOCKET) continue;
+        int ok = connect(s, i ? (struct sockaddr *)&a6 : (struct sockaddr *)&a4, i ? (int)sizeof a6 : (int)sizeof a4) == 0;
+        closesocket(s);
+        if (ok) return 1;
+    }
+    return 0;
+}
+
 // Windows daemons rely on the pipe probe alone.
 int32_t diri_lock_file_wait(const char *path, int32_t wait_ms) { (void)path; (void)wait_ms; return -2; }
 

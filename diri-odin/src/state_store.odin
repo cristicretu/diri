@@ -2271,6 +2271,8 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		case "notify_completion_sent":  th.notify_completion_sent, vok = sjp_val_bool(p, false)
 		// limit_parse_thread_json
 		case "limit_at":                th.limit.resume_at, vok = sjp_val_i64(p, 0)
+		case "network_at":              th.auto.at, vok = sjp_val_i64(p, 0); th.auto.network = true
+		case "network_n":               th.auto.n, vok = sjp_val_int(p, 0)
 		case "limit_known":             th.limit.reset_known, vok = sjp_val_bool(p, false)
 		case "limit_switch":            th.limit.switching, vok = sjp_val_bool(p, false)
 		case "limit_resumed":           th.limit.resumed_at, vok = sjp_val_i64(p, 0)

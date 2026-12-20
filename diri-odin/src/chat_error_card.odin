@@ -465,6 +465,7 @@ daemon_handle_dismiss_error :: proc(d: ^Daemon, obj: json.Object) {
 	if len(th.last_error) == 0 || th.last_error != json_obj_str(obj, "error", "") do return
 	delete(th.last_error)
 	th.last_error = ""
+	_ = auto_resume_let_go(th)
 	daemon_save_state(d)
 	daemon_broadcast_state(d)
 }
