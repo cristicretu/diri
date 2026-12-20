@@ -299,7 +299,7 @@ test_inline_tokens_edit_like_one_character :: proc(t: ^testing.T) {
 	testing.expect(t, composer_add_attachment(&g_app, a))
 	ii_type(" and ")
 	testing.expect(t, composer_add_attachment(&g_app, b))
-	testing.expect(t, composer_add_attachment(&g_app, notes)) // a file: listed, no place in the text
+	testing.expect(t, composer_add_attachment(&g_app, notes, false)) // listed, no place in the text
 	composer_inline_sync(&g_app)
 	testing.expect_value(t, len(g_app.composer_attachments), 3)
 	testing.expect_value(t, strings.count(field_str(f), "\xf4\x8f"), 2)
@@ -399,7 +399,7 @@ test_inline_prompt_serialization :: proc(t: ^testing.T) {
 	ii_reset_composer()
 	defer ii_reset_composer()
 
-	testing.expect(t, composer_add_attachment(&g_app, notes))
+	testing.expect(t, composer_add_attachment(&g_app, notes, false))
 	ii_type("first ")
 	testing.expect(t, composer_add_attachment(&g_app, b))
 	ii_type(" then ")
@@ -802,7 +802,7 @@ test_inline_removed_image_is_gone_end_to_end :: proc(t: ^testing.T) {
 		ti := store_find_thread(&d.state, tid)
 		if !testing.expectf(t, ti >= 0, "%s: the daemon has the chat", tag) do continue
 		um := &d.state.threads[ti].messages[0]
-		testing.expectf(t, um.from_user && um.text == want_prompt && um.att_refs == ATT_REFS_V1, "%s: stored %q (%d)", tag, um.text, um.att_refs)
+		testing.expectf(t, um.from_user && um.text == want_prompt && um.att_refs == ATT_REFS_LATEST, "%s: stored %q (%d)", tag, um.text, um.att_refs)
 		testing.expectf(t, len(um.attachments) == len(want), "%s: %d stored attachments", tag, len(um.attachments))
 		for p, i in want do if i < len(um.attachments) do testing.expectf(t, um.attachments[i] == p, "%s: stored attachment %d", tag, i + 1)
 		_ = daemon_client_apply_line(&app.client, daemon_build_state_event(&d))
@@ -965,7 +965,7 @@ test_inline_home_draft_round_trip :: proc(t: ^testing.T) {
 	testing.expect(t, composer_add_attachment(app, a))
 	_ = field_append_text(&app.composer_field, " with ", true)
 	testing.expect(t, composer_add_attachment(app, b))
-	testing.expect(t, composer_add_attachment(app, notes))
+	testing.expect(t, composer_add_attachment(app, notes, false))
 	_ = field_append_text(&app.composer_field, "\nsecond line with ", true)
 	home_draft_frame_sync(app)
 

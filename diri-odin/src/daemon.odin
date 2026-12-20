@@ -691,7 +691,7 @@ daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prom
 		for att in attachments {
 			if len(att) > 0 do append(&user_msg.attachments, strings.clone(att))
 		}
-		if len(user_msg.attachments) > 0 do user_msg.att_refs = ATT_REFS_V1 // inline_images.odin
+		if len(user_msg.attachments) > 0 do user_msg.att_refs = ATT_REFS_LATEST // inline_images.odin
 		append(&th.messages, user_msg)
 		prompt_at = len(th.messages) - 1
 	}

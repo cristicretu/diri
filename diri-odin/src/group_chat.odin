@@ -478,7 +478,7 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 				},
 			}
 			for att in atts do append(&pmsg.attachments, strings.clone(att))
-			if len(pmsg.attachments) > 0 do pmsg.att_refs = ATT_REFS_V1 // inline_images.odin
+			if len(pmsg.attachments) > 0 do pmsg.att_refs = ATT_REFS_LATEST // inline_images.odin
 			append(&pth.messages, pmsg)
 		}
 		group_post_block(pth, child_id, spec.id, sender_lbl, preview_owned, diri_now_unix())

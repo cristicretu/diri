@@ -325,15 +325,49 @@ att_is_video_path :: proc(p: string) -> bool {
 	return false
 }
 
-att_base_name :: proc(p: string) -> string {
+// Strip trailing path separators ("/" or "\\") without collapsing a bare root ("/" or "\\").
+att_path_trim :: proc(p: string) -> string {
+	s := strings.trim_space(p)
+	for len(s) > 1 && (s[len(s) - 1] == '/' || s[len(s) - 1] == '\\') {
+		s = s[:len(s) - 1]
+	}
+	return s
+}
+
+// Trailing separator to append to a folder path: match whichever separator appears last.
+att_folder_sep :: proc(p: string) -> string {
+	return strings.last_index_byte(p, '\\') > strings.last_index_byte(p, '/') ? "\\" : "/"
+}
+
+att_base_name :: proc(path: string) -> string {
+	p := path
+	for len(p) > 1 && (p[len(p) - 1] == '/' || p[len(p) - 1] == '\\') {
+		p = p[:len(p) - 1]
+	}
 	for i := len(p) - 1; i >= 0; i -= 1 {
-		if p[i] == '/' && i + 1 < len(p) do return p[i + 1:]
+		if (p[i] == '/' || p[i] == '\\') && i + 1 < len(p) do return p[i + 1:]
 	}
 	return p
 }
 
-// Right-aligned wrap layout of the attachment row within `max_w`.
-user_att_layout :: proc(atts: []string, max_w: f32) -> (L: User_Att_Layout) {
+// A folder's path is kept with a trailing "/" or "\\" (composer_add_attachment).
+att_is_folder :: proc(p: string) -> bool {
+	return len(p) > 1 && (p[len(p) - 1] == '/' || p[len(p) - 1] == '\\')
+}
+
+att_icon :: proc(p: string) -> UI_Icon {
+	return att_is_folder(p) ? .Folder : .File_06
+}
+
+// Room a file tile's icon and name leave for its number, in the message box and in a sent message.
+ATT_NUM_W :: f32(13.0)
+
+att_is_numbered :: proc(ref_mask: u32, idx: int) -> bool {
+	return idx < 32 && ref_mask & (u32(1) << u32(idx)) != 0
+}
+
+// Right-aligned wrap layout of the attachment row within `max_w`. `ref_mask`: the numbered ones.
+user_att_layout :: proc(atts: []string, max_w: f32, ref_mask: u32 = 0) -> (L: User_Att_Layout) {
 	n := min(len(atts), USER_ATT_MAX)
 	if n == 0 do return
 	has_media := false
@@ -350,7 +384,8 @@ user_att_layout :: proc(atts: []string, max_w: f32) -> (L: User_Att_Layout) {
 		img := att_is_image_path(atts[i])
 		vid := !img && att_is_video_path(atts[i])
 		media := img || vid
-		w := img ? USER_THUMB : (vid ? min(USER_VIDEO_W, max_w) : clamp(measure_text(att_base_name(atts[i]), 12.0, .Regular) + 40.0, 80.0, min(220.0, max_w)))
+		num_w := att_is_numbered(ref_mask, i) ? ATT_NUM_W : 0
+		w := img ? USER_THUMB : (vid ? min(USER_VIDEO_W, max_w) : clamp(measure_text(att_base_name(atts[i]), 12.0, .Regular) + 40.0 + num_w, 80.0, min(220.0, max_w)))
 		if x > 0 && x + w > max_w {
 			flush(&L, line_start, x - USER_ATT_GAP)
 			line_start = L.count
@@ -368,9 +403,9 @@ user_att_layout :: proc(atts: []string, max_w: f32) -> (L: User_Att_Layout) {
 }
 
 // Vertical space the attachment row takes above the bubble (0 when none).
-user_att_block_h :: proc(atts: []string, max_w: f32, has_text: bool) -> f32 {
+user_att_block_h :: proc(atts: []string, max_w: f32, has_text: bool, ref_mask: u32 = 0) -> f32 {
 	if len(atts) == 0 do return 0
-	L := user_att_layout(atts, max_w)
+	L := user_att_layout(atts, max_w, ref_mask)
 	return L.h + (has_text ? USER_ATT_GAP : 0)
 }
 
@@ -384,33 +419,28 @@ g_att_img_waits: u64
 
 // Draws the attachment row with its top-right corner at (right_x, y). Returns the row rect.
 // zoom_key identifies the message for attachment_zoom.odin (the attachment's index is added); 0: not clickable.
-// ref_mask bits mark 0-based image attachments referenced inline by "[Image N]" (inline_images.odin):
+// ref_mask bits mark 0-based attachments the text refers to (inline_images.odin):
 // those show a corner index badge ("1", "2", ...) and bidirectionally hover-link with the bubble.
 draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w: f32, th: ^Theme, zoom_key: u64 = 0, ref_mask: u32 = 0) -> Rect {
-	L := user_att_layout(atts, max_w)
+	L := user_att_layout(atts, max_w, ref_mask)
 	if L.count == 0 do return {}
 	outline := th.dark ? Color{1, 1, 1, 0.10} : Color{0, 0, 0, 0.10}
-	placed_imgs := 0
-	if ref_mask != 0 {
-		for k in 0 ..< L.count {
-			it := L.items[k]
-			if it.is_img && it.idx < 32 && (ref_mask & (u32(1) << u32(it.idx))) != 0 do placed_imgs += 1
-		}
-	}
+	placed_n := 0
+	for k in 0 ..< L.count do if att_is_numbered(ref_mask, L.items[k].idx) do placed_n += 1
 	min_x := right_x
 	for k in 0 ..< L.count {
 		it := L.items[k]
 		r := Rect{right_x + it.r.x, y + it.r.y, it.r.w, it.r.h}
 		min_x = min(min_x, r.x)
 		p := atts[it.idx]
+		placed := att_is_numbered(ref_mask, it.idx)
+		idx1 := it.idx + 1
+		if placed && zoom_key != 0 do sent_inline_record(dl, r, zoom_key, idx1)
+		linked := placed && zoom_key != 0 && sent_inline_is_linked(zoom_key, idx1)
+		dimmed := placed && zoom_key != 0 && sent_inline_is_dimmed(zoom_key, idx1, placed_n)
+		img_alpha: f32 = dimmed ? 0.48 : 1.0
 		if it.is_img || it.is_vid {
-			placed := it.is_img && it.idx < 32 && (ref_mask & (u32(1) << u32(it.idx))) != 0
-			idx1 := it.idx + 1
-			if placed && zoom_key != 0 do sent_inline_record(dl, r, zoom_key, idx1)
-			linked := placed && zoom_key != 0 && sent_inline_is_linked(zoom_key, idx1)
-			dimmed := placed && zoom_key != 0 && sent_inline_is_dimmed(zoom_key, idx1, placed_imgs)
 			dr := r // stationary on hover: highlight with border & focus ring without shifting layout
-			img_alpha: f32 = dimmed ? 0.48 : 1.0
 			draw_rect(dl, dr, th.surfaces[2], USER_THUMB_R)
 			cbuf: [1024]u8
 			lifted := zoom_key != 0 && zoom_thumb(dl, dr, p, zoom_key | u64(it.idx), true, USER_THUMB_R, is_video = it.is_vid) // attachment_zoom.odin: open, leaves its slot
@@ -437,9 +467,15 @@ draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w:
 			if linked do draw_rect(dl, rect_inset(dr, -2.0), Color{0, 0, 0, 0}, USER_THUMB_R + 2.0, th.focus_ring, 1.5)
 			if placed && !lifted do inline_draw_thumb_badge(dl, dr, idx1, false, dimmed ? 0.65 : 1.0)
 		} else {
-			draw_rect(dl, r, th.surfaces[2], 12.0, outline, 1.0)
-			draw_ui_icon(dl, .File_06, r.x + 15.0, r.y + r.h * 0.5, 12.5, th.text_muted)
-			draw_text_ellipsized(dl, att_base_name(p), r.x + 28.0, r, max(12.0, r.w - 38.0), 12.0, th.text_secondary, .Regular)
+			num_w := placed ? ATT_NUM_W : 0
+			ic, tc := th.text_muted, linked ? th.text : th.text_secondary
+			ic[3] *= img_alpha
+			tc[3] *= img_alpha
+			draw_rect(dl, r, th.surfaces[2], 12.0, linked ? th.border_strong : outline, 1.0)
+			draw_ui_icon(dl, att_icon(p), r.x + 15.0 + num_w, r.y + r.h * 0.5, 12.5, ic)
+			draw_text_ellipsized(dl, att_base_name(p), r.x + 28.0 + num_w, r, max(12.0, r.w - 38.0 - num_w), 12.0, tc, .Regular)
+			if linked do draw_rect(dl, rect_inset(r, -2.0), Color{0, 0, 0, 0}, 14.0, th.focus_ring, 1.5)
+			if placed do inline_draw_thumb_badge(dl, r, idx1, true, dimmed ? 0.65 : 1.0)
 		}
 	}
 	return Rect{min_x, y, right_x - min_x, L.h}
@@ -566,11 +602,11 @@ test_user_attachment_layout :: proc(t: ^testing.T) {
 USER_TURN_GAP :: f32(16.0)
 
 // Height of a sent message: attachment row (+gap) and text bubble. The bubble is 0 when the
-// message is attachments only, or its text only names its pictures (inline_images.odin).
+// message is attachments only, or its text only names them (inline_images.odin).
 chat_user_block_h :: proc(m: ^Store_Message, col_w, body_pt: f32) -> (att_h, bubble_h, lh, text_w: f32) {
 	max_bw := user_bubble_max_w(col_w)
-	has_text := len(m.text) > 0 && !user_msg_only_pictures(m)
-	att_h = user_att_block_h(m.attachments[:], max_bw, has_text)
+	has_text := len(m.text) > 0 && !user_msg_only_atts(m)
+	att_h = user_att_block_h(m.attachments[:], max_bw, has_text, user_msg_ref_mask(m))
 	lh = 20.0 // mention pills sit inside the line box; they never change line height
 	if has_text {
 		used_w, th_h, _ := user_fold_measure(user_msg_display_text(m), max(60.0, max_bw - 28.0), body_pt, lh, m.user_open, m.fold) // images in place (inline_images.odin)

@@ -49,7 +49,7 @@ test_image_only_message_text :: proc(t: ^testing.T) {
 	}
 	for c in cases {
 		m := io_msg(c.text, c.atts, c.refs)
-		testing.expectf(t, user_msg_only_pictures(&m) == c.want, "%q with %v (refs %d): want %v", c.text, c.atts, c.refs, c.want)
+		testing.expectf(t, user_msg_only_atts(&m) == c.want, "%q with %v (refs %d): want %v", c.text, c.atts, c.refs, c.want)
 	}
 }
 

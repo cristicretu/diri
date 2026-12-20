@@ -182,7 +182,7 @@ Store_Message :: struct {
 	steps:              [dynamic]string,
 	step_meta:          [dynamic]Step_Meta, // each step's kind, parallel to steps, may be shorter (work_log.odin)
 	attachments:        [dynamic]string,
-	att_refs:           int, // ATT_REFS_V1: "[Image N]" in text is attachment N, drawn in place (inline_images.odin); 0 = text as typed
+	att_refs:           int, // ATT_REFS_V*: which of "[Image N]" and "[File N]" in text is attachment N, drawn in place (inline_images.odin); 0 = text as typed
 	started_at:         i64,
 	worked_secs:        int,
 	mention:            Message_Mention_Info,

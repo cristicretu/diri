@@ -430,7 +430,7 @@ thread_draft_preview :: proc(app: ^App_State, key: Td_Key) -> string {
 	s := strings.trim_space(e.body.text)
 	if len(s) == 0 && len(e.body.quotes) > 0 do s = strings.trim_space(e.body.quotes[0].text)
 	if len(s) == 0 && len(e.body.pastes) > 0 do s = paste_format_label(len(e.body.pastes[0]), paste_count_lines(e.body.pastes[0]))
-	if len(s) == 0 && len(e.atts) > 0 do s = e.atts[0][strings.last_index_byte(e.atts[0], '/') + 1:]
+	if len(s) == 0 && len(e.atts) > 0 do s = att_base_name(e.atts[0])
 	if nl := strings.index_byte(s, '\n'); nl >= 0 do s = strings.trim_space(s[:nl])
 	return s
 }

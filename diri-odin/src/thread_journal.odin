@@ -281,7 +281,7 @@ journal_gui_record_send :: proc(c: ^Daemon_Client, jid, thread_id: string, group
 	}
 	line := journal_user_line({
 		tid = thread_id, jid = jid, text = prompt, model = model_id, attachments = attachments,
-		att_refs = len(attachments) > 0 ? ATT_REFS_V1 : 0, group_path = gpath, group_idx = group_idx, cwd = cwd, parent = parent,
+		att_refs = len(attachments) > 0 ? ATT_REFS_LATEST : 0, group_path = gpath, group_idx = group_idx, cwd = cwd, parent = parent,
 		host = remote.host, rcwd = remote.remote_cwd, origin = remote.origin, ts = diri_now_unix(),
 	})
 	// write(2) now (survives any crash of either process); fsync off the main thread.
@@ -490,7 +490,7 @@ journal_daemon_queued :: proc(d: ^Daemon, th: ^Store_Thread, q: ^Queued_Message)
 	if th.group_idx >= 0 && th.group_idx < len(d.state.groups) do gpath = d.state.groups[th.group_idx].path
 	line := journal_user_line({
 		tid = th.id, jid = jid, text = q.prompt, model = q.model_id, attachments = q.attachments[:],
-		att_refs = len(q.attachments) > 0 ? ATT_REFS_V1 : 0, group_path = gpath, group_idx = th.group_idx, cwd = len(q.cwd) > 0 ? q.cwd : th.cwd, parent = th.parent_id,
+		att_refs = len(q.attachments) > 0 ? ATT_REFS_LATEST : 0, group_path = gpath, group_idx = th.group_idx, cwd = len(q.cwd) > 0 ? q.cwd : th.cwd, parent = th.parent_id,
 		host = th.host, rcwd = th.remote_cwd, origin = th.origin, ts = diri_now_unix(),
 	})
 	jd_threads(&d.journal, line, .Fsync)

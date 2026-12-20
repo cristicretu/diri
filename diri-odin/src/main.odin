@@ -1876,19 +1876,24 @@ browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, ac
 	}
 }
 
-// `place`: an image also goes in the text at the caret (inline_images.odin).
+// `place`: it also goes in the text at the caret (inline_images.odin). A folder's path is kept with a
+// trailing separator ("/" or "\\"): that is how its tile, and the agent, know it is one.
 composer_add_attachment :: proc(app: ^App_State, path: string, place := true) -> bool {
 	if app == nil || len(path) == 0 || len(app.composer_attachments) >= 8 do return false
 	p := strings.trim_space(path)
-	if len(p) == 0 || p == "/" do return false
+	if len(p) == 0 || p == "/" || p == "\\" do return false
 	cp := strings.clone_to_cstring(p, context.temp_allocator)
 	probe := diri_os_probe_path(cp)
 	if probe < 0 do return false // Missing or iCloud dataless placeholder
+	if probe == 2 && !strings.has_suffix(p, "/") && !strings.has_suffix(p, "\\") {
+		p = strings.concatenate({p, att_folder_sep(p)}, context.temp_allocator)
+	}
+	norm := att_path_trim(p)
 	for ex in app.composer_attachments {
-		if ex == p do return false
+		if ex == p || att_path_trim(ex) == norm do return false
 	}
 	append(&app.composer_attachments, strings.clone(p))
-	if place && att_is_image_path(p) do _ = composer_inline_insert(app, p)
+	if place do _ = composer_inline_insert(app, p)
 	return true
 }
 
@@ -2410,7 +2415,7 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 	queue_edit_begin(thread_id, th.queued[:], qidx) // followup_queue.odin
 	// Load queued prompt + attachments back into composer cleanly!
 	ask_ui_composer_taken(app) // ask_ui.odin: an open question's card leaves it alone
-	composer_load_prompt(app, prompt_copy, q.attachments[:]) // "[Image N]" back in place (inline_images.odin)
+	composer_load_prompt(app, prompt_copy, q.attachments[:]) // its attachments back in place (inline_images.odin)
 	composer_quotes_absorb(app) // leading blockquotes back to quote cards (composer_quotes.odin)
 	if daemon_client_connected(&app.client) && len(qid) > 0 {
 		daemon_client_remove_queued(&app.client, thread_id, qid)
@@ -2441,10 +2446,14 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	if from_box && msg_edit_waits(app) do return // message_actions.odin
 	// Ending an edit below puts the draft back into the box, under a prompt that still points there.
 	if g_msg_act.edit_mi >= 0 do prompt_in_raw = strings.clone(prompt_in_raw, context.temp_allocator)
-	prompt_in := composer_inline_export(app, prompt_in_raw) // images in the text become "[Image N]" (inline_images.odin)
-	if ask_ui_intercept_submit(app, prompt_in) do return // answers an open agent question (ask_ui.odin)
+	// An answer, an edit of a sent prompt and a schedule go out without this box's attachments: their
+	// text names each one by its path (inline_images.odin).
+	with_paths := inline_runes_to_text(prompt_in_raw)
+	if ask_ui_intercept_submit(app, with_paths) do return // answers an open agent question (ask_ui.odin)
+	// Anything else: attachments in the text become "[Image N]" / "[File N]".
+	prompt_in := g_msg_act.edit_mi >= 0 ? with_paths : composer_inline_export(app, prompt_in_raw)
 	if mcpx_intercept_submit(app, prompt_in) do return // /mcp quick-connect palette (mcpx_palette.odin)
-	if sched_intercept_submit(app, prompt_in) do return // makes a schedule (schedules_ui.odin)
+	if sched_intercept_submit(app, prompt_in_raw) do return // makes a schedule (schedules_ui.odin)
 	prompt := composer_quotes_compose(prompt_in) // Reply / Quote cards lead as blockquotes (composer_quotes.odin)
 	prompt = composer_context_compose(prompt) // @thread / @project / #PR refs (composer_context.odin)
 	prompt = composer_paste_compose(prompt) // large pasted-text chips (composer_paste.odin)
@@ -2524,7 +2533,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		} else {
 			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], mode, effort_for_spec(model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {}, queue_before = queue_edit_take(tid))
 			// A follow-up moves to its bubble too, in the chat or among the waiting ones (home_send.odin).
-			if len(tid) > 0 && live_now != nil && !open_in_split && split_active_index(app) < 0 && !text_only_pictures(prompt, app.composer_attachments[:]) {
+			if len(tid) > 0 && live_now != nil && !open_in_split && split_active_index(app) < 0 && !text_only_atts(prompt, app.composer_attachments[:]) {
 				same := 0
 				for &q in live_now.queued do if q.prompt == prompt do same += 1
 				home_send_follow_start(tid, prompt, len(live_now.messages), same)
@@ -9880,6 +9889,6 @@ test_composer_attachment_rejects_root_and_parses_paths :: proc(t: ^testing.T) {
 	added := composer_attach_files_from_blob(app, blob)
 	testing.expect_value(t, added, 2)
 	testing.expect_value(t, len(app.composer_attachments), 2)
-	testing.expect_value(t, app.composer_attachments[0], "/tmp")
+	testing.expect_value(t, app.composer_attachments[0], "/tmp/") // a folder
 	testing.expect_value(t, app.composer_attachments[1], "/etc/hosts")
 }
