@@ -40,6 +40,7 @@ Daemon_Fleet :: struct {
 	jobs_at:    time.Tick, // when agents' output was last taken
 	state:      Fleet_Due,
 	save:       Fleet_Due,
+	turns:      Fleet_Due, // interrupted_turns.json (turn_resume.odin)
 }
 
 Fleet_Due :: struct {
@@ -86,8 +87,12 @@ due_in :: proc(f: ^Fleet_Due, most: time.Duration) -> time.Duration {
 // (-1: nothing waits).
 fleet_flush :: proc(d: ^Daemon) -> (wait_ms: i32) {
 	wait := time.Duration(-1)
+	if d.fleet.turns.due {
+		if left := due_in(&d.fleet.turns, FLEET_SAVE_WAIT_MAX); left > 0 do wait = left
+		else do tr_flush(d, true)
+	}
 	if d.fleet.save.due {
-		if left := due_in(&d.fleet.save, FLEET_SAVE_WAIT_MAX); left > 0 do wait = left
+		if left := due_in(&d.fleet.save, FLEET_SAVE_WAIT_MAX); left > 0 do wait = wait < 0 ? left : min(wait, left)
 		else do daemon_save_state(d)
 	}
 	if d.fleet.state.due {

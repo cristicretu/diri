@@ -91,7 +91,7 @@ Daemon :: struct {
 	state_path:     string,
 	state:          Store_State,
 	clients:        [dynamic]Daemon_Client_Conn,
-	tail_sent:      map[string]State_Chain, // what the last broadcast said each chat's messages hash to
+	tail_sent:      map[string]State_Sent, // what the last broadcast said each chat's messages hash to
 	jobs:           [dynamic]Daemon_Job,
 	fleet:          Daemon_Fleet, // daemon_fleet.odin
 	agents_live_sig: u64, // agents_live.odin: the agent set agents.live last listed
@@ -313,8 +313,10 @@ daemon_broadcast_line :: proc(d: ^Daemon, line: string) {
 }
 
 daemon_build_state_event :: proc(d: ^Daemon, allocator := context.temp_allocator, tail: ^State_Tail = nil) -> string {
+	@(static) last: [2]int // the size of the last one: a state grown by doubling leaves twice its size behind
 	sb: strings.Builder
-	strings.builder_init(&sb, allocator)
+	strings.builder_init(&sb, 0, last[int(tail != nil)] * 9 / 8 + 4096, allocator)
+	defer last[int(tail != nil)] = strings.builder_len(sb)
 	strings.write_string(&sb, "{\"ev\":\"state\",\"state\":")
 	for &t in d.state.threads do live_sync_thread(d, &t) // live_turns.odin
 	store_state_write_json(&sb, &d.state, true, for_clients = true, tail = tail)
@@ -329,7 +331,7 @@ daemon_broadcast_state :: proc(d: ^Daemon) {
 	full, tail: string
 	for &c in d.clients {
 		if c.tail {
-			if len(tail) == 0 do tail = daemon_build_state_event(d, tail = &State_Tail{&d.tail_sent})
+			if len(tail) == 0 do tail = daemon_build_state_event(d, tail = &State_Tail{sent = &d.tail_sent})
 			_ = daemon_send_line(c.fd, tail)
 		} else {
 			if len(full) == 0 do full = daemon_build_state_event(d)
@@ -2221,7 +2223,7 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 	} else if ev.is_done && len(ev.final_result_text) > 0 {
 		// Unconditionally replace ephemeral streaming text with the authoritative final result!
 		clean_final := strings.trim_space(ev.final_result_text)
-		if len(clean_final) > 0 {
+		if len(clean_final) > 0 && clean_final != msg.text { // streamed whole: the apps have it
 			delete(msg.text)
 			msg.text = strings.clone(clean_final)
 			daemon_broadcast_replace_text(d, th.id, job.msg_idx, msg.text)
@@ -2854,6 +2856,7 @@ daemon_repair_legacy_messages :: proc(d: ^Daemon) {
 daemon_poll_jobs :: proc(d: ^Daemon) {
 	ji := 0
 	full := fleet_full_turn(d) // daemon_fleet.odin
+	exits := !d.fleet.on || (full && diri_proc_any_exited() != 0)
 	for ji < len(d.jobs) {
 		if !full && !d.jobs[ji].ready && d.jobs[ji].stdout_fd >= 0 {
 			ji += 1
@@ -2892,7 +2895,7 @@ daemon_poll_jobs :: proc(d: ^Daemon) {
 			} else {
 				remote_chat_offline_note(d, j)
 			}
-		} else if !d.jobs[ji].exited {
+		} else if !d.jobs[ji].exited && (exits || d.jobs[ji].stdout_fd < 0) {
 			ec: i32 = 0
 			wr := diri_proc_wait_nonblock(d.jobs[ji].pid, &ec)
 			if wr != 0 {
@@ -2954,6 +2957,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if g_daemon_lock_fd >= 0 do diri_fd_close(g_daemon_lock_fd)
 		g_daemon_lock_fd = -1
 	}
+	temp_arena_use_pages() // bg_temp.odin
 	shell_env_prewarm()
 	crash_arm(dl_private_dir(state_path, sock_path), "daemon") // crash_reports.odin
 
@@ -2975,6 +2979,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		for &c in d.clients {
 			diri_fd_close(c.fd)
 			delete(c.rx_buf)
+			delete(c.tx)
 		}
 		delete(d.clients)
 		state_tail_sent_destroy(&d)
@@ -3138,7 +3143,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			for {
 				cfd := diri_uds_accept(d.listen_fd)
 				if cfd < 0 do break
-				append(&d.clients, Daemon_Client_Conn{fd = cfd})
+				append(&d.clients, Daemon_Client_Conn{fd = cfd, tx = daemon_out_queue()})
 				ev := daemon_build_state_event(&d, context.temp_allocator)
 				daemon_send_line(cfd, ev)
 				eev := daemon_build_events_state_event(&d, "events_state", context.temp_allocator)
@@ -3353,6 +3358,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 
 		free_all(context.temp_allocator)
 	}
+	if d.fleet.turns.due do tr_flush(&d, true)
 	if d.fleet.save.due do daemon_save_state(&d)
 	events_outbound_drain(&d, 3 * time.Second) // --daemon-stop waits 5 s
 	_ = daemon_out_flush(&d) // a shutdown reply should still reach its CLI

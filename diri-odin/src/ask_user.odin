@@ -405,6 +405,7 @@ ask_clear_thread :: proc(d: ^Daemon, th: ^Store_Thread, broadcast: bool) {
 
 // Returns true when the line was a control message (never a transcript line).
 ask_daemon_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bool {
+	if strings.has_prefix(line, `{"type":"stream_event"`) do return false // nearly every line, and none of the kinds below
 	is_ctrl := strings.contains(line, `"type":"control_request"`)
 	is_cancel := strings.contains(line, `"type":"control_cancel_request"`)
 	is_result := strings.contains(line, `"type":"result"`)

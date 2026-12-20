@@ -479,8 +479,14 @@ tr_find_entry :: proc(entries: []Active_Turn_Entry, thread_id: string) -> int {
 	return -1
 }
 
-@(private = "file")
-tr_flush :: proc(d: ^Daemon) {
+// Inside the daemon's loop a burst of starts shares one write (daemon_fleet.odin), but the count of a
+// turn being resumed is on disk before its agent runs: it is what ends a crash loop.
+tr_flush :: proc(d: ^Daemon, now := false) {
+	if d.fleet.on && !now && !d.turn_resume.dispatching {
+		d.fleet.turns.due = true
+		return
+	}
+	fleet_doing(&d.fleet.turns)
 	path := tr_ensure_path(d)
 	if len(path) == 0 do return
 	_ = turn_resume_journal_save(path, d.turn_resume.entries[:])

@@ -18,6 +18,9 @@ DAEMON_OUT_KEEP :: 1 << 20 // an emptied queue bigger than this gives its memory
 g_daemon_out_batch: bool // queue only; daemon_out_flush writes at the end of the loop turn (daemon_fleet.odin)
 g_daemon_out: ^Daemon // set by daemon_run; nil in the app, the CLI and MCP (plain blocking writes)
 
+// A queue can reach DAEMON_OUT_MAX; its memory goes back to the system when it is done (bg_temp.odin).
+daemon_out_queue :: proc() -> [dynamic]u8 {return make([dynamic]u8, 0, 0, bg_page_allocator())}
+
 @(private = "file")
 out_client :: proc(fd: i32) -> ^Daemon_Client_Conn {
 	if g_daemon_out == nil || fd < 0 do return nil
@@ -92,7 +95,11 @@ daemon_out_flush :: proc(d: ^Daemon) -> (pending: bool) {
 		if c.tx_pos == len(c.tx) {
 			c.tx_pos = 0
 			clear(&c.tx)
-			if cap(c.tx) > DAEMON_OUT_KEEP do _, _ = shrink(&c.tx)
+			if cap(c.tx) > DAEMON_OUT_KEEP {
+				alloc := c.tx.allocator
+				delete(c.tx)
+				c.tx = make([dynamic]u8, 0, 0, alloc)
+			}
 		} else {
 			if c.tx_pos > DAEMON_OUT_KEEP && c.tx_pos > len(c.tx) / 2 {
 				remove_range(&c.tx, 0, c.tx_pos)

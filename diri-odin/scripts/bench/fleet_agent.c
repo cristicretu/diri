@@ -24,13 +24,15 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 1 << 16);
     printf("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"fleet-%d\"}\n", getpid());
     int n = (int)(rate * secs), tool = 0;
-    char *seg = calloc((size_t)n + 1, 96), *end = seg; // the text since the last tool call: the final answer
+    int pad = (int)env_num("FLEET_PAD", 0); // extra letters per piece, for long replies
+    char *seg = calloc((size_t)n + 1, 96 + (size_t)pad), *end = seg; // the text since the last tool call: the final answer
     unsigned long long t0 = now_us(), step = (unsigned long long)(1e6 / rate);
     t0 += (unsigned long long)getpid() * 7919ull % step; // agents don't write in lockstep
     for (int i = 0; i < n; i++) {
         unsigned long long due = t0 + (unsigned long long)i * step, t = now_us();
         if (due > t) usleep((useconds_t)(due - t));
         int len = sprintf(end, "#%d@%llu the ledger total is right. ", i, now_us());
+        for (int k = 0; k < pad; k++) end[len++] = k % 8 == 7 ? ' ' : 'a' + (i + k) % 26;
         printf("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"%s\"}}}\n", end);
         end += len;
         if (tool_every > 0 && i % tool_every == tool_every - 1 && i < n - 1) {

@@ -65,8 +65,8 @@ test_state_tail_app_matches_daemon :: proc(t: ^testing.T) {
 	testing.expect_value(t, st_json(&c.state), st_json(&d.state))
 
 	// Nothing changed: no messages travel, and none are asked for again.
-	_ = daemon_client_apply_line(&c, daemon_build_state_event(&d, tail = &State_Tail{&d.tail_sent}))
-	idle := daemon_build_state_event(&d, tail = &State_Tail{&d.tail_sent})
+	_ = daemon_client_apply_line(&c, daemon_build_state_event(&d, tail = &State_Tail{sent = &d.tail_sent}))
+	idle := daemon_build_state_event(&d, tail = &State_Tail{sent = &d.tail_sent})
 	testing.expectf(t, len(idle) < 6000, "an unchanged state is small (%d bytes)", len(idle))
 	_ = daemon_client_apply_line(&c, idle)
 	testing.expect_value(t, st_fetch(&d, &c), 0)
@@ -84,7 +84,7 @@ test_state_tail_app_matches_daemon :: proc(t: ^testing.T) {
 		th := &d.state.threads[rand.int_max(len(d.state.threads))]
 		n := len(th.messages)
 		switch rand.int_max(8) {
-		case 0, 1, 2: append(&th.messages, st_msg(n % 2 == 0, n, 5 + rand.int_max(300)))
+		case 0, 1, 2: append(&th.messages, st_msg(n % 2 == 0, n, rand.int_max(6) == 0 ? 4000 : 5 + rand.int_max(300)))
 		case 3: // streamed text reaches both
 			if n == 0 do break
 			m := &th.messages[n - 1]
@@ -112,7 +112,7 @@ test_state_tail_app_matches_daemon :: proc(t: ^testing.T) {
 				break
 			}
 		}
-		_ = daemon_client_apply_line(&c, daemon_build_state_event(&d, tail = &State_Tail{&d.tail_sent}))
+		_ = daemon_client_apply_line(&c, daemon_build_state_event(&d, tail = &State_Tail{sent = &d.tail_sent}))
 		if round % 3 == 0 {
 			refetch += st_fetch(&d, &c)
 			if !testing.expectf(t, st_json(&c.state) == st_json(&d.state), "same after change %d", round) do return
@@ -130,4 +130,64 @@ test_state_tail_app_matches_daemon :: proc(t: ^testing.T) {
 	defer daemon_client_destroy(&e)
 	_ = daemon_client_apply_line(&e, daemon_build_state_event(&d))
 	testing.expect_value(t, st_json(&e.state), st_json(&d.state))
+}
+
+// A long reply reached the app piece by piece: a state says what it hashes to and leaves it out. What
+// the app has wrong is asked for, and only that.
+@(test)
+test_state_leaves_out_a_long_reply_the_app_has :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	d: Daemon
+	store_state_init(&d.state)
+	defer {store_state_destroy(&d.state); state_tail_sent_destroy(&d)}
+	c: Daemon_Client
+	daemon_client_init(&c, "", "", "")
+	defer daemon_client_destroy(&c)
+	th := Store_Thread{id = strings.clone("t"), title = strings.clone("Chat"), model_id = strings.clone("claude-opus-5-5"), group_idx = -1, live_from = -1, steer_ok = true}
+	for i in 0 ..< 200 do append(&th.messages, st_msg(i % 2 == 0, i, 800))
+	append(&d.state.threads, th)
+	m := &d.state.threads[0].messages[199]
+	_ = daemon_client_apply_line(&c, daemon_build_state_event(&d, tail = &State_Tail{sent = &d.tail_sent}))
+	testing.expect(t, st_fetch(&d, &c) > 5)
+
+	more := strings.repeat("more ", 8000, context.temp_allocator)
+	grown := strings.concatenate({m.text, more})
+	delete(m.text)
+	m.text = grown
+	_ = daemon_client_apply_line(&c, fmt.tprintf(`{{"ev":"delta","thread_id":"t","msg_idx":199,"text":"%s"}}`, more))
+	ev := daemon_build_state_event(&d, tail = &State_Tail{sent = &d.tail_sent})
+	testing.expectf(t, len(ev) < 6000, "the reply is not sent again (%d bytes)", len(ev))
+	_ = daemon_client_apply_line(&c, ev)
+	testing.expect_value(t, st_fetch(&d, &c), 0)
+	testing.expect_value(t, st_json(&c.state), st_json(&d.state))
+
+	m.worked_secs = 90 // something no piece of text said
+	_ = daemon_client_apply_line(&c, daemon_build_state_event(&d, tail = &State_Tail{sent = &d.tail_sent}))
+	testing.expect(t, len(c.state.threads[0].messages[199].text) == len(m.text) && c.state.threads[0].blank == 0, "the reply stays on screen meanwhile")
+	testing.expect_value(t, st_fetch(&d, &c), 1) // not the 199 messages before it
+	testing.expect_value(t, st_json(&c.state), st_json(&d.state))
+}
+
+// Hundreds of chats with long replies: one state stays far below what an app's connection may hold.
+@(test)
+test_state_has_a_largest_size :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	d: Daemon
+	store_state_init(&d.state)
+	defer store_state_destroy(&d.state)
+	c: Daemon_Client
+	daemon_client_init(&c, "", "", "")
+	defer daemon_client_destroy(&c)
+	for ti in 0 ..< 60 {
+		th := Store_Thread{id = fmt.aprintf("t%d", ti), title = strings.clone("Chat"), model_id = strings.clone("claude-opus-5-5"), group_idx = -1, live_from = -1, steer_ok = true}
+		for i in 0 ..< 2 do append(&th.messages, st_msg(true, i, i * 60000))
+		append(&d.state.threads, th)
+	}
+	first := daemon_build_state_event(&d, tail = &State_Tail{})
+	testing.expectf(t, len(first) < STATE_MAX_BYTES + (1 << 20), "%d bytes", len(first))
+	_ = daemon_client_apply_line(&c, first)
+	testing.expect(t, st_fetch(&d, &c) > 0, "the rest is asked for")
+	testing.expect_value(t, st_json(&c.state), st_json(&d.state))
 }

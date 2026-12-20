@@ -404,7 +404,7 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 			o := v.(json.Object) or_continue
 			fd := handoff_adopt_fd(json_obj_int(o, "fd", -1))
 			if fd < 0 do continue
-			c := Daemon_Client_Conn{fd = fd, is_app = json_obj_bool(o, "app", false)}
+			c := Daemon_Client_Conn{fd = fd, tx = daemon_out_queue(), is_app = json_obj_bool(o, "app", false)}
 			if known {
 				hx_read(json_obj_str(o, "rx", ""), &c.rx_buf)
 				hx_read(json_obj_str(o, "tx", ""), &c.tx)

@@ -73,6 +73,7 @@ Search_State :: struct {
 
 	// Palette layout
 	was_open:       bool,
+	idx_live:       bool, // search just opened: take unfinished replies too
 
 	// Opening results
 	pending_open_tid:  [96]u8,
@@ -147,18 +148,22 @@ search_frame_tick :: proc(app: ^App_State) {
 	}
 	if !g_search.ready do return
 
+	open := behavior_is_open(&app.beh, ID_CMD_MENU)
 	// Message indexing: on roster changes (state / done), plus continuation of a big first pass.
+	// Replies still being written wait for their end, or for search to open (search_hold_reply).
+	if open && !g_search.was_open do g_search.idx_live, g_search.idx_more = true, true
 	if !g_search.idx_in_flight && app.client.has_state && (app.client.roster_version != g_search.seen_roster || app.client.loaded_version != g_search.seen_loaded || g_search.idx_more) {
 		g_search.seen_roster = app.client.roster_version
 		g_search.seen_loaded = app.client.loaded_version
-		if search_collect_index_job(app) {
+		live := g_search.idx_live
+		g_search.idx_live = false
+		if search_collect_index_job(app, live) {
 			g_search.idx_in_flight = true
 			diri_os_dispatch_async_bg(search_bg_index_work, search_bg_index_done, nil)
 		}
 	}
 
 	// Palette opened: refresh transcripts (cheap mtime pass) if it has been a while.
-	open := behavior_is_open(&app.beh, ID_CMD_MENU)
 	if open && !g_search.was_open {
 		search_start_transcript_scan(app.elapsed_sec)
 	}
@@ -197,8 +202,15 @@ search_job_clear :: proc(job: ^Search_Index_Job) {
 	clear(&job.deleted)
 }
 
+// Every agent that started or stopped used to index again what all the others had written so far:
+// with 500 working, half a core for as long as they worked.
+search_hold_reply :: proc(th: ^Store_Thread, searching: bool) -> bool {
+	n := len(th.messages)
+	return !searching && th.running && n > 0 && !th.messages[n - 1].from_user
+}
+
 // Diffs every thread against its indexed signature and copies only what changed.
-search_collect_index_job :: proc(app: ^App_State) -> bool {
+search_collect_index_job :: proc(app: ^App_State, searching := false) -> bool {
 	job := &g_search.idx_job
 	search_job_clear(job)
 	g_search.idx_more = false
@@ -208,8 +220,12 @@ search_collect_index_job :: proc(app: ^App_State) -> bool {
 	for &th in threads {
 		if len(th.id) == 0 || th.load_from > 0 do continue // still arriving (state_tail.odin)
 		n := len(th.messages)
-		last_len := n > 0 ? len(th.messages[n - 1].text) : 0
 		sig, has := g_search.sigs[th.id]
+		if search_hold_reply(&th, searching) {
+			if has && sig.msg_count >= n do continue // indexed while search was open: next at its end
+			n -= 1
+		}
+		last_len := n > 0 ? len(th.messages[n - 1].text) : 0
 		if has && sig.msg_count == n && sig.last_len == last_len && sig.title == th.title do continue
 		if budget_msgs <= 0 || budget_bytes <= 0 {
 			g_search.idx_more = true

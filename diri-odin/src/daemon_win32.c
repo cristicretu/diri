@@ -355,6 +355,7 @@ int32_t diri_proc_spawn_argv(const char *const *argv, const char *cwd, int32_t *
 int32_t diri_proc_spawn_argv_stdin(const char *const *argv, const char *cwd, int32_t *pid, int32_t *in_fd, int32_t *out_fd, int32_t *err_fd) { return spawn_pipes(argv, cwd, pid, in_fd, out_fd, err_fd); }
 
 int32_t diri_proc_wait_nonblock(int32_t pid, int32_t *code) { return pid <= 0 ? -1 : win_proc_wait(pid, 0, code); }
+int32_t diri_proc_any_exited(void) { return 1; } // asking about one process is cheap here
 void diri_proc_kill_group(int32_t pid) { if (pid > 0) win_proc_kill_tree(pid); }
 int32_t diri_proc_stop_owned(int32_t pid) { (void)pid; return 0; }
 

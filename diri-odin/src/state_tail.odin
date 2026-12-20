@@ -31,9 +31,17 @@ STATE_GET_LINE :: `{"op":"get_state","tail":true}`
 STATE_TAIL_BYTES :: 24 << 10
 STATE_TAIL_MAX :: 12 // messages
 STATE_PAGE_BYTES :: 96 << 10
+STATE_LONG_BYTES :: 16 << 10 // a reply longer than this is sent once, as it is written
+STATE_MAX_BYTES :: 8 << 20 // of messages in one state; the rest of the chats are asked for, those on screen first
 
 State_Tail :: struct {
-	sent: ^map[string]State_Chain, // what the last broadcast said each chat hashes to; nil = send every tail
+	sent: ^map[string]State_Sent, // what the last broadcast said of each chat; nil = send every tail
+	bytes: int, // written so far in this state
+}
+
+State_Sent :: struct {
+	all: State_Chain,
+	n:   int, // messages
 }
 
 // What the daemon said about a chat's messages in the last state (client side).
@@ -129,14 +137,19 @@ state_tail_write :: proc(sb: ^strings.Builder, t: ^Store_Thread, tail: ^State_Ta
 	prefix := store_messages_chain(STATE_CHAIN_START, t.messages[:from])
 	all := store_messages_chain(prefix, t.messages[from:])
 	if tail.sent != nil {
-		if was, ok := tail.sent[t.id]; ok && was == all {
-			from, prefix = len(t.messages), all
-		} else if ok {
-			tail.sent[t.id] = all
-		} else {
-			tail.sent[strings.clone(t.id)] = all
-		}
+		was, ok := tail.sent[t.id]
+		now := State_Sent{all, len(t.messages)}
+		if ok do tail.sent[t.id] = now
+		else do tail.sent[strings.clone(t.id)] = now
+		// A long reply: the apps got its text piece by piece. Every agent that started or stopped used
+		// to send all of it again, and with many of them one state grew past what an app's connection
+		// may hold (DAEMON_OUT_MAX). The app checks its copy against the hash and asks for the
+		// messages if it differs.
+		long := ok && was.n == now.n && now.n > 0 && len(t.messages[now.n - 1].text) >= STATE_LONG_BYTES
+		if long || (ok && was.all == all) do from, prefix = now.n, all
 	}
+	if tail.bytes > STATE_MAX_BYTES do from, prefix = len(t.messages), all
+	for &m in t.messages[from:] do tail.bytes += message_bytes(&m)
 	fmt.sbprintf(sb, `,"msg_from":%d,"msg_prefix":"%x","msg_all":"%x","refs_prefix":"%x","refs_all":"%x"`, from, prefix.msgs, all.msgs, prefix.refs.?, all.refs.?)
 	return
 }
@@ -289,7 +302,11 @@ client_history_apply :: proc(c: ^Daemon_Client, obj: json.Object) -> bool {
 	th.load_from = from
 	th.load_hash = json_obj_chain(obj, "prefix", "refs_prefix")
 	th.blank = min(th.blank, from)
-	if from == 0 do c.loaded_version += 1
+	// One changed message near the end: what is before it was there all along, so it isn't fetched again.
+	if th.load_from > 0 && th.blank == 0 && chain_same(store_messages_chain(STATE_CHAIN_START, th.messages[:from]), th.load_hash) {
+		th.load_from, th.load_hash = 0, STATE_CHAIN_START
+	}
+	if th.load_from == 0 do c.loaded_version += 1
 	delete(c.streamed_thread_id)
 	c.streamed_thread_id = strings.clone(tid)
 	c.last_line_delta = true // draws a frame only if that chat is on screen

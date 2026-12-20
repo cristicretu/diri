@@ -462,11 +462,11 @@ test_state_tail_notices_att_refs :: proc(t: ^testing.T) {
 		}
 		cb_send(&c, daemon_build_state_event(&d, tail = &State_Tail{}), old_daemon)
 		testing.expect(t, fetch(&d, &c, old_daemon) > 0, "older messages come in pages")
-		cb_send(&c, daemon_build_state_event(&d, tail = &State_Tail{&d.tail_sent}), old_daemon)
+		cb_send(&c, daemon_build_state_event(&d, tail = &State_Tail{sent = &d.tail_sent}), old_daemon)
 		testing.expect_value(t, fetch(&d, &c, old_daemon), 0)
 
 		d.state.threads[0].messages[0].att_refs = ATT_REFS_V1
-		cb_send(&c, daemon_build_state_event(&d, tail = &State_Tail{&d.tail_sent}), old_daemon)
+		cb_send(&c, daemon_build_state_event(&d, tail = &State_Tail{sent = &d.tail_sent}), old_daemon)
 		got := fetch(&d, &c, old_daemon)
 		testing.expectf(t, (got > 0) == !old_daemon, "fetched %d pages (old daemon: %v)", got, old_daemon)
 		testing.expect_value(t, c.state.threads[0].messages[0].att_refs, old_daemon ? 0 : ATT_REFS_V1)

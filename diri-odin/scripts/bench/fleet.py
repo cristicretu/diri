@@ -19,6 +19,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--work", required=True); ap.add_argument("--diri", default="build/diri-odin")
 ap.add_argument("--agents", type=int, default=500); ap.add_argument("--rate", type=float, default=20)
 ap.add_argument("--secs", type=float, default=20); ap.add_argument("--tool-every", type=int, default=100)
+ap.add_argument("--pad", type=int, default=0, help="extra letters in every piece: 250 makes a 100 KB reply in 20 s")
 ap.add_argument("--nofile", type=int, default=256, help="open files the daemon may start with (256 is what launchd gives)")
 ap.add_argument("--json"); ap.add_argument("--profile", help="write a `sample` of the streaming daemon here")
 a = ap.parse_args()
@@ -48,7 +49,7 @@ json.dump({"version": 1, "prefs": {"onboarding_completed": True, "default_model"
                         "messages": [{"from_user": True, "model_id": MODEL, "text": "hi", "steps": []}, {"from_user": False, "model_id": MODEL, "text": "Hello.", "steps": []}]}
                        for i, t in enumerate(ids)]}, open(f"{a.work}/state.json", "w"))
 env = {"HOME": f"{a.work}/home", "TMPDIR": f"{a.work}/home/tmp", "PATH": f"{a.work}/bin:/usr/bin:/bin", "USER": "bench", "SHELL": "/bin/sh", "DIRI_DAEMON_NO_LAUNCHD": "1", "DIRI_TELEMETRY": "0", "DO_NOT_TRACK": "1",
-       "ANTHROPIC_API_KEY": "sk-bench-dummy", "FLEET_RATE": str(a.rate), "FLEET_SECS": str(a.secs), "FLEET_TOOL_EVERY": str(a.tool_every)}
+       "ANTHROPIC_API_KEY": "sk-bench-dummy", "FLEET_RATE": str(a.rate), "FLEET_SECS": str(a.secs), "FLEET_TOOL_EVERY": str(a.tool_every), "FLEET_PAD": str(a.pad)}
 sockp = f"/tmp/fleet-{os.getpid()}.sock"
 daemon = subprocess.Popen(["/bin/sh", "-c", f"ulimit -Sn {a.nofile}; exec \"$0\" \"$@\"", a.diri, "--daemon", "--sock", sockp, "--state", f"{a.work}/state.json"],
                           env=env, stdout=open(f"{a.work}/daemon.out", "w"), stderr=subprocess.STDOUT)
@@ -73,7 +74,7 @@ class Client:
         while True:
             try: b = self.s.recv(1 << 20)
             except OSError: return
-            if not b: return
+            if not b: out["dropped"] = True; return
             t = now_us(); self.bytes += len(b); buf += b
             *lines, buf = buf.split(b"\n")
             for l in lines:
