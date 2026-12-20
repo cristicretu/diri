@@ -21,6 +21,8 @@ Fx :: struct {
 	long:     bool, // the chat and its subagents' work run past the window
 	stopped:  bool, // every child was stopped
 	subs:     bool,
+	prompts:  bool, // its subagents came with whole prompts
+	roles:    bool, // and with a role each
 	few:      bool, // three children only
 	many:     int, // this many more children, with long names
 	light:    bool,
@@ -30,6 +32,14 @@ Fx :: struct {
 
 @(private = "file")
 FX_KIDS := [7][3]string{{"pr", "Pull request", "gpt-6.2-sol"}, {"recipes", "Recipes", "claude-opus-5-5"}, {"cooking", "Cooking mode", "claude-opus-5-5"}, {"shopping", "Shopping list", "gemini-4-neon"}, {"meal", "Meal plan", "claude-sonnet-5-5"}, {"pantry", "Pantry", "claude-opus-5-5"}, {"settings", "Settings", "gpt-6.2-sol"}}
+
+@(private = "file")
+FX_PROMPTS := [4][2]string{
+	{"Recipes and Search Reviewer", "Review these 5 open changes to recipes and search by reading their descriptions and full diffs in `/Users/fennel/work/changes`"},
+	{"Draft Timer Reviewer", "Review these 3 draft changes to the timer by reading their descriptions and diffs in `/Users/fennel/work/changes`"},
+	{"Large Feature Reviewer", "Review these 2 large draft features by reading their descriptions and diffs in `/Users/fennel/work/changes`"},
+	{"Conflicting Changes Reviewer", "Review these 3 conflicting changes by reading their descriptions and diffs in `/Users/fennel/work/changes`"},
+}
 
 @(private = "file")
 has :: proc(l: []string, s: string) -> bool {
@@ -76,7 +86,11 @@ fx_push :: proc(peer: i32, home: string, fx: Fx) {
 			subagent_make_record('C', {"x2", "", "Search screens"}, context.temp_allocator),
 		}
 		strings.write_string(&b, `,"steps":[`)
-		for r, i in recs {
+		if fx.prompts do for p, i in FX_PROMPTS {
+			if i > 0 do strings.write_byte(&b, ',')
+			json_write_str(&b, subagent_make_record('S', {fmt.tprintf("p%d", i), fmt.tprint(now - 280), "0", fx.roles ? p[0] : "subagent", p[1]}, context.temp_allocator))
+		}
+		else do for r, i in recs {
 			if i > 0 do strings.write_byte(&b, ',')
 			json_write_str(&b, r)
 		}
@@ -144,6 +158,21 @@ open_title :: proc() -> string {return g_app.active_agent < 0 ? "" : agent_title
 door :: proc(tail: string) -> Rect {
 	for d in g_fam_doors[:g_fam_door_n] do if d.agent >= 0 && strings.has_suffix(agent_id(&g_app.agents[d.agent]), tail) do return d.r
 	return {}
+}
+
+// A comma stays on the line of the name before it, however narrow the column.
+@(test)
+test_family_sentence_commas :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	name := measure_text("Pantry", 13.5, .Regular)
+	comma := measure_text(",", 13.5, .Regular)
+	segs := []Fam_Seg{{text = "Pantry", door = true}, {text = ", "}, {text = "Pantry", door = true}}
+	th: Theme
+	testing.expect_value(t, fam_sentence(nil, segs, 0, 0, name + comma, 13.5, 22, &th, 0, 0, true), f32(44))
+	testing.expect_value(t, fam_sentence(nil, segs, 0, 0, name + comma * 0.5, 13.5, 22, &th, 0, 0, true), f32(44)) // the name gives way
+	testing.expect_value(t, fam_sentence(nil, segs, 0, 0, name * 3, 13.5, 22, &th, 0, 0, true), f32(22))
 }
 
 @(test)
@@ -457,6 +486,32 @@ test_family_frames :: proc(t: ^testing.T) {
 	g_ca_marks_force = false
 	sc_key(.Escape)
 	sc_settle(60)
+
+	// 13b2. Subagents that came with whole prompts go by their roles, in a sentence. Without roles the
+	// prompts are a list, a line each with nothing between them.
+	{
+		subs :: proc(out: ^[dynamic]Fam_Door) {
+			clear(out)
+			for d in g_fam_doors[:g_fam_door_n] do if d.agent < 0 && d.mi >= 0 do append(out, d)
+		}
+		ds := make([dynamic]Fam_Door)
+		defer delete(ds)
+		fx_push(peer, home, {alone = true, subs = true, prompts = true, roles = true})
+		sc_settle(40)
+		subs(&ds)
+		sc_shot("fam-24-roles")
+		if testing.expect_value(t, len(ds), 4) {
+			testing.expect(t, ds[1].r.y == ds[0].r.y, "short names share a line")
+			testing.expect(t, ds[0].r.w < 260, "the role, not the prompt")
+		}
+		fx_push(peer, home, {alone = true, subs = true, prompts = true})
+		sc_settle(40)
+		subs(&ds)
+		sc_shot("fam-25-prompts")
+		if testing.expect_value(t, len(ds), 4) {
+			for i in 1 ..< 4 do testing.expect_value(t, ds[i].r.y - ds[i - 1].r.y, FAM_ROW_LH)
+		}
+	}
 
 	// 13c. Commands left running are named too, and say nothing to press. They are gone with the chat's work.
 	{
