@@ -208,7 +208,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             var content = UserTurn.Content(text: item.text, dim: true)
             var run = Row.Tap.none, remove = Row.Tap.none
             switch item.state {
-            case .sending: break
+            case .sending, .sent: break
             case .waiting:
                 content.note = "Waiting for \(session.map(model.computerName) ?? "your Mac")"
                 content.action = "Remove"
@@ -585,18 +585,12 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         attempt { try await $0.client(for: $1)?.unqueue(message.id, sessionID: $1) }
     }
 
-    /// `words` typed for it stay this chat's draft until the Mac has them, and
-    /// come back into the field when it could not be reached.
+    /// `words` typed for it come back into the field if they don't arrive.
     private func attempt(with words: String = "", _ work: @escaping @MainActor (AppModel, String) async throws -> Void) {
-        if !words.isEmpty { store.draft = words }
+        if !words.isEmpty { store.hold(words) }
         Task {
             var arrived = false
-            defer {
-                if !words.isEmpty {
-                    if !arrived { composer.text = composer.text.isEmpty ? words : words + "\n" + composer.text }
-                    store.draft = composer.text
-                }
-            }
+            defer { if !words.isEmpty { store.release(arrived: arrived) } }
             do {
                 try await work(model, sessionID)
                 arrived = true

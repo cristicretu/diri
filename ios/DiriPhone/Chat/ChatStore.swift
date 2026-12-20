@@ -21,7 +21,8 @@ final class ChatStore {
     }
 
     struct Outgoing: Identifiable, Equatable, Codable {
-        enum State: Equatable, Codable { case sending, waiting, uncertain, refused(String) }
+        /// `sent`: the Mac took it, and its own copy is about to show.
+        enum State: Equatable, Codable { case sending, sent, waiting, uncertain, refused(String) }
         let id: String
         let text: String
         var attachments: [String] = []
@@ -42,7 +43,11 @@ final class ChatStore {
     private var loadingEarlier = false
     var draft = "" { didSet { if draft != oldValue { keep() } } }
 
-    private unowned let model: AppModel
+    /// A note or an answer on its way to the Mac. It goes back into the field
+    /// if it doesn't get there, or if the app was closed meanwhile.
+    private var held = "" { didSet { if held != oldValue { keep() } } }
+
+    private let model: AppModel
     private var seq: UInt64 = 0
     private let saved: UserDefaults
     private var gone = false
@@ -52,7 +57,7 @@ final class ChatStore {
         self.model = model
         self.saved = saved
         if let kept = Unsent.all(saved)[sessionID] { // property observers are quiet in here
-            draft = kept.draft
+            draft = Self.joined(kept.held, kept.draft)
             outbox = kept.outbox
             for index in outbox.indices where outbox[index].state == .sending { outbox[index].state = .waiting }
         }
@@ -67,20 +72,43 @@ final class ChatStore {
     struct Unsent: Codable {
         static let key = "chat.unsent"
         var draft = ""
+        var held = ""
         var outbox: [Outgoing] = []
+        var gateway: String?
         var at = Date()
 
         static func all(_ saved: UserDefaults) -> [String: Unsent] {
             let all = saved.data(forKey: key).flatMap { try? JSONDecoder().decode([String: Unsent].self, from: $0) } ?? [:]
             return all.filter { $0.value.at > .now - 30 * 24 * 3600 }
         }
+
+        static func write(_ all: [String: Unsent], _ saved: UserDefaults) {
+            saved.set(all.isEmpty ? nil : try? JSONEncoder().encode(all), forKey: key)
+        }
     }
 
     private func keep() {
         guard !gone else { return }
         var all = Unsent.all(saved)
-        all[sessionID] = draft.isEmpty && outbox.isEmpty ? nil : Unsent(draft: draft, outbox: outbox)
-        saved.set(all.isEmpty ? nil : try? JSONEncoder().encode(all), forKey: Unsent.key)
+        let left = outbox.filter { $0.state != .sent }
+        let gateway = model.gateway(of: sessionID) ?? all[sessionID]?.gateway
+        all[sessionID] = draft.isEmpty && held.isEmpty && left.isEmpty ? nil : Unsent(draft: draft, held: held, outbox: left, gateway: gateway)
+        Unsent.write(all, saved)
+    }
+
+    private static func joined(_ first: String, _ second: String) -> String {
+        first.isEmpty || second.isEmpty ? first + second : first + "\n" + second
+    }
+
+    /// Takes the field's words for a note or an answer.
+    func hold(_ words: String) {
+        held = Self.joined(held, words)
+        draft = ""
+    }
+
+    func release(arrived: Bool) {
+        if !arrived { draft = Self.joined(held, draft) }
+        held = ""
     }
 
     /// Messages that were on their way when the app was closed. A chat on the
@@ -88,13 +116,18 @@ final class ChatStore {
     /// a terminal can't tell, so there the person decides.
     private func resume(_ ids: [String]) async {
         while model.client(for: sessionID) == nil || model.session(sessionID) == nil {
+            // Closed on the Mac meanwhile: there is nowhere to send it.
+            if gone || model.isClosed(sessionID, on: Unsent.all(saved)[sessionID]?.gateway) { return }
             try? await Task.sleep(for: .seconds(1))
         }
         for _ in 0 ..< 5 where features.isEmpty { // empty too when the Mac did not answer
             features = await model.features(for: sessionID)
             if features.isEmpty { try? await Task.sleep(for: .seconds(1)) }
         }
-        let sure = keepsIDs
+        // The Mac takes a message as the answer while an agent asks something,
+        // and this one was written before the question.
+        let session = model.session(sessionID)
+        let sure = keepsIDs && session?.approval == nil && session?.ask == nil
         for id in ids {
             guard let index = outbox.firstIndex(where: { $0.id == id }) else { continue }
             if sure { await deliver(id) } else { outbox[index].state = .uncertain }
@@ -162,6 +195,8 @@ final class ChatStore {
             return Entry(message: message, blocks: MarkdownBlock.parse(message.text))
         }
         confirmSent()
+        // Taken and not here: used as an answer, or further up than this page.
+        if keepsIDs { outbox.removeAll { $0.state == .sent } }
     }
 
     private func apply(_ event: DiriClient.ChatEvent) {
@@ -201,7 +236,7 @@ final class ChatStore {
         guard !keepsIDs else { return }
         for entry in entries.suffix(6) where entry.message.isUser {
             guard let index = outbox.firstIndex(where: {
-                ($0.state == .sending || $0.state == .uncertain) && $0.text == entry.message.text && $0.others?.contains(entry.id) != true
+                [.sending, .sent, .uncertain].contains($0.state) && $0.text == entry.message.text && $0.others?.contains(entry.id) != true
             }) else { continue }
             let item = outbox.remove(at: index)
             for index in outbox.indices where outbox[index].text == item.text { outbox[index].others = (outbox[index].others ?? []).union([entry.id]) }
@@ -250,7 +285,7 @@ final class ChatStore {
     func deliver(_ id: String) async {
         while !gone, let index = outbox.firstIndex(where: { $0.id == id }) {
             outbox[index].state = .sending
-            guard let client = model.client(for: sessionID) else {
+            guard model.session(sessionID) != nil, let client = model.client(for: sessionID) else {
                 // No Mac answering right now: wait for one rather than sit at "sending".
                 outbox[index].state = features.contains("sendOnce") ? .waiting : .uncertain
                 guard features.contains("sendOnce") else { return }
@@ -261,6 +296,11 @@ final class ChatStore {
                 try await client.sendMessage(
                     outbox[index].text, to: sessionID, id: id, steer: outbox[index].steer, attachments: outbox[index].attachments
                 )
+                guard let index = outbox.firstIndex(where: { $0.id == id }) else { return }
+                outbox[index].state = .sent
+                // No copy of it from the stream by now: the page settles it.
+                try? await Task.sleep(for: .seconds(3))
+                if keepsIDs, features.contains("messages"), outbox.contains(where: { $0.id == id }), !gone { _ = await load(client) }
                 return
             } catch {
                 guard let index = outbox.firstIndex(where: { $0.id == id }) else { return }
@@ -277,7 +317,7 @@ final class ChatStore {
         }
     }
 
-    /// The app is gone: nothing more is sent or kept from here (tests).
+    /// Nothing more is sent or kept from here.
     func forget() { gone = true }
 
     func discard(_ id: String) {
@@ -295,7 +335,21 @@ final class ChatRegistry {
 
     /// Chats with messages still to send, without waiting to be opened.
     func resume(model: AppModel) {
-        for (id, kept) in ChatStore.Unsent.all(.standard) where !kept.outbox.isEmpty { _ = store(for: id, model: model) }
+        let all = ChatStore.Unsent.all(.standard)
+        ChatStore.Unsent.write(all, .standard) // without what got too old
+        for (id, kept) in all where !kept.outbox.isEmpty { _ = store(for: id, model: model) }
+    }
+
+    /// A Mac was unpaired: its chats' words go with it.
+    func forget(gatewaysExcept kept: Set<String>, saved: UserDefaults = .standard) {
+        let all = ChatStore.Unsent.all(saved)
+        let left = kept.isEmpty ? [:] : all.filter { $0.value.gateway.map(kept.contains) ?? true }
+        guard left.count != all.count else { return }
+        for id in all.keys where left[id] == nil {
+            stores[id]?.forget()
+            stores[id] = nil
+        }
+        ChatStore.Unsent.write(left, saved)
     }
 
     func store(for sessionID: String, model: AppModel) -> ChatStore {

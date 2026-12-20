@@ -214,6 +214,48 @@ final class ReliabilityTests: XCTestCase {
         }
     }
 
+    func testAMessageTheMacTookAsAnAnswerDoesNotStay() async throws {
+        FakeMac.features = ["messages", "sendOnce"]
+        FakeMac.messages = #"{"id":"m2","role":"agent","text":"Done."}"#
+        let (model, saved) = try await chat()
+        let store = ChatStore(sessionID: "s_a", model: model, saved: saved)
+        let reading = Task { await store.run() }
+        defer { reading.cancel(); store.forget() }
+        try await until("the chat") { store.entries.count == 1 }
+        store.draft = "yes"
+        store.send()
+        try await until("the Mac to take it") { store.outbox.first?.state == .sent }
+        XCTAssertNil(saved.data(forKey: ChatStore.Unsent.key), "sent again at the next launch")
+        try await until("the row to go", timeout: 6) { store.outbox.isEmpty }
+        XCTAssertEqual(FakeMac.accepted("/api/session/s_a/send"), 1)
+    }
+
+    func testANoteThatDidNotArriveComesBackOnce() async throws {
+        let (model, saved) = try await chat()
+        let store = ChatStore(sessionID: "s_a", model: model, saved: saved)
+        store.draft = "use pnpm"
+        store.hold("use pnpm")
+        XCTAssertEqual(store.draft, "", "the field would fill again while it is on its way")
+        store.draft = "and"
+        XCTAssertEqual(ChatStore(sessionID: "s_a", model: model, saved: saved).draft, "use pnpm\nand", "lost when the app closes")
+        store.release(arrived: false)
+        XCTAssertEqual(store.draft, "use pnpm\nand")
+        store.hold("use pnpm\nand")
+        store.release(arrived: true)
+        XCTAssertEqual(store.draft, "")
+        XCTAssertNil(saved.data(forKey: ChatStore.Unsent.key))
+    }
+
+    func testUnpairingForgetsWhatWasTyped() async throws {
+        let (model, saved) = try await chat()
+        ChatStore(sessionID: "s_a", model: model, saved: saved).draft = "private"
+        let registry = ChatRegistry()
+        registry.forget(gatewaysExcept: ["g"], saved: saved)
+        XCTAssertNotNil(saved.data(forKey: ChatStore.Unsent.key))
+        registry.forget(gatewaysExcept: ["other"], saved: saved)
+        XCTAssertNil(saved.data(forKey: ChatStore.Unsent.key))
+    }
+
     func testKeysBehindALostBatchAreNotTyped() async throws {
         let input = "/api/session/s_a/input"
         FakeMac.fail(input, times: 1, status: 0)
