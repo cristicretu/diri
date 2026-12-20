@@ -9,6 +9,9 @@
 #                  protected-resource and authorization-server metadata, /register (RFC 7591),
 #                  /authorize (approves at once, PKCE S256 required), /token (code and refresh).
 #                  Each sign-in is a new person: user-1, user-2, …
+#   --offline      with --oauth: a refresh token only comes with the offline_access scope, and a client
+#                  may only ask for it if it registered with it (as Ory Hydra does)
+#   --plain-register  /register refuses a request that names scopes
 #
 # Tools: echo {message}, whoami, ask (asks the client a question back), change_tools (adds one
 # and says the list changed).
@@ -28,12 +31,16 @@ args = sys.argv[1:]
 MODE = args[args.index("--mode") + 1] if "--mode" in args else "http"
 OAUTH = "--oauth" in args
 SSE_REPLIES = "--sse" in args
+OFFLINE = "--offline" in args
+PLAIN_REGISTER = "--plain-register" in args
 FIXED_CLIENT = args[args.index("--fixed-client") + 1] if "--fixed-client" in args else ""
 
 lock = threading.Lock()
 stats = {"initialize": 0, "registrations": 0, "tools_list": 0, "calls": 0, "refreshes": 0}
 sessions = set()
 clients = {}  # client_id -> redirect uris
+client_scopes = {}  # client_id -> the scopes it registered with
+asked = {}  # code -> scopes
 if FIXED_CLIENT and "|" in FIXED_CLIENT:
     _cid, _redir = FIXED_CLIENT.split("|", 1)
     clients[_cid] = [_redir]
@@ -204,6 +211,8 @@ class H(BaseHTTPRequestHandler):
             meta = {"issuer": o, "authorization_endpoint": o + "/authorize", "token_endpoint": o + "/token", "code_challenge_methods_supported": ["S256"]}
             if not FIXED_CLIENT:
                 meta["registration_endpoint"] = o + "/register"
+            if OFFLINE:
+                meta["scopes_supported"] = ["read", "write", "offline_access"]
             return self.send_json(200, meta)
         if u.path == "/authorize":
             cid = q.get("client_id")
@@ -212,11 +221,15 @@ class H(BaseHTTPRequestHandler):
                   and redirect in clients[cid] and q.get("resource") and q.get("state"))
             if not ok:
                 return self.send_json(400, {"error": "invalid_request"})
+            scopes = q.get("scope", "").split()
+            if OFFLINE and "offline_access" in scopes and "offline_access" not in client_scopes.get(cid, []):
+                return self.send_json(400, {"error": "invalid_scope"})
             with lock:
                 users[0] += 1
                 user = "user-%d" % users[0]
             code = secrets.token_urlsafe(16)
             codes[code] = (q["code_challenge"], redirect, cid, user, q["resource"])
+            asked[code] = scopes
             loc = redirect + "?" + urllib.parse.urlencode({"code": code, "state": q["state"]})
             return self.empty(302, {"Location": loc})
         if u.path == "/admin/stats":
@@ -262,14 +275,19 @@ class H(BaseHTTPRequestHandler):
             req = json.loads(raw)
             if req.get("token_endpoint_auth_method") != "none" or not req.get("redirect_uris"):
                 return self.send_json(400, {"error": "invalid_client_metadata"})
+            if PLAIN_REGISTER and "scope" in req:
+                return self.send_json(400, {"error": "invalid_client_metadata"})
             cid = "client-" + secrets.token_hex(4)
+            client_scopes[cid] = req.get("scope", "").split()
             clients[cid] = list(req["redirect_uris"])
             with lock:
                 stats["registrations"] += 1
             return self.send_json(201, {"client_id": cid, "redirect_uris": req["redirect_uris"]})
         if u.path == "/token":
             f = dict(urllib.parse.parse_qsl(raw.decode()))
+            lasting = True
             if f.get("grant_type") == "authorization_code":
+                lasting = not OFFLINE or "offline_access" in asked.pop(f.get("code", ""), [])
                 c = codes.pop(f.get("code", ""), None)
                 if not c:
                     return self.send_json(400, {"error": "invalid_grant"})
@@ -286,8 +304,11 @@ class H(BaseHTTPRequestHandler):
                 return self.send_json(400, {"error": "unsupported_grant_type"})
             at, rt = "at-" + secrets.token_hex(8), "rt-" + secrets.token_hex(8)
             tokens[at] = user
-            refresh[rt] = user
-            return self.send_json(200, {"access_token": at, "refresh_token": rt, "token_type": "Bearer", "expires_in": 3600})
+            res = {"access_token": at, "token_type": "Bearer", "expires_in": 3600}
+            if lasting:
+                refresh[rt] = user
+                res["refresh_token"] = rt
+            return self.send_json(200, res)
         if u.path == "/admin/forget-sessions":
             sessions.clear()
             return self.empty(204)

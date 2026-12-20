@@ -1143,6 +1143,65 @@ test_mcpx_fixed_port_oauth_flow :: proc(t: ^testing.T) {
 	testing.expect(t, !bad && txt == "user-1", txt)
 }
 
+// A provider that gives a refresh token only for offline_access: an expired token is renewed without
+// a second sign-in, and a client ID saved before Diri asked for it is not used to ask.
+@(test)
+test_mcpx_sign_in_outlives_its_token :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_mcpx_test_mu)
+	defer sync.mutex_unlock(&g_mcpx_test_mu)
+	defer free_all(context.temp_allocator)
+	dir := scratch("offline")
+	defer delete(dir)
+	defer os.remove_all(dir)
+	fake, ok := fake_start(t, dir, "--mode", "http", "--oauth", "--offline")
+	defer fake_stop(&fake)
+	plain, ok2 := fake_start(t, dir, "--mode", "http", "--oauth", "--offline", "--plain-register")
+	defer fake_stop(&plain)
+	if !testing.expect(t, ok && ok2, "fake oauth server didn't start") do return
+
+	mcpx_boot(dir)
+	defer mcpx_shutdown()
+	d: Daemon
+	op(&d, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"name":"Lasting","url":"%s/mcp","auth":"oauth"}}}}`, fake.base))
+	{ // what an older Diri left: a client registered without naming scopes
+		if !testing.expect(t, sync.atomic_load(&g_mcpx.gw.port) != 0 || mcpx_gateway_start_from_thread()) do return
+		old, _, rok := mcpx_register(fmt.tprintf("%s/register", fake.base), mcpx_redirect_uri())
+		testing.expect(t, rok)
+		context.allocator = runtime.heap_allocator()
+		sync.mutex_lock(&g_mcpx.mu)
+		append(&g_mcpx.secrets.clients, Mcpx_Client{key = strings.clone(mcpx_client_key(fake.base, mcpx_redirect_uri(), "")), client_id = strings.clone(old)})
+		sync.mutex_unlock(&g_mcpx.mu)
+	}
+	if !sign_in(t, &d, "lasting") do return
+	txt, bad := call("t-agent-1", "lasting", "whoami")
+	testing.expect(t, !bad && txt == "user-1", txt)
+	r := mcpx_http("POST", fmt.tprintf("%s/admin/expire-tokens", fake.base), nil, "", 10)
+	mcpx_http_resp_destroy(&r)
+	txt, bad = call("t-agent-1", "lasting", "whoami")
+	testing.expect(t, !bad && txt == "user-1", txt) // user-2 would be a new sign-in
+
+	// Signing in again registers nothing new.
+	if !sign_in(t, &d, "lasting") do return
+	testing.expect_value(t, json_obj_i64(fake_stats(&fake), "registrations"), 2)
+
+	// A provider that won't register named scopes still signs in, as before.
+	op(&d, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"name":"Plain","url":"%s/mcp","auth":"oauth"}}}}`, plain.base))
+	if !sign_in(t, &d, "plain") do return
+	txt, bad = call("t-agent-1", "plain", "whoami")
+	testing.expect(t, !bad && txt == "user-1", txt)
+}
+
+@(test)
+test_mcpx_offline_scope :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testing.expect_value(t, mcpx_scope_lasting("read write", true), "read write offline_access")
+	testing.expect_value(t, mcpx_scope_lasting("read write", false), "read write") // not offered
+	testing.expect_value(t, mcpx_scope_lasting("", true), "") // the provider's own default stays
+	testing.expect_value(t, mcpx_scope_lasting("read offline_access", true), "read offline_access")
+	testing.expect_value(t, mcpx_scope_lasting("offline read", true), "offline read") // Hydra's other name for it
+	testing.expect_value(t, mcpx_scope_lasting("offline_files", true), "offline_files offline_access")
+}
+
 @(test)
 test_mcpx_slash_and_palette :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu) // tests that draw the whole app draw this palette too
