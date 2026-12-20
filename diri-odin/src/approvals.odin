@@ -219,6 +219,7 @@ Tool_Approval :: struct {
 	input:        string, // raw tool input JSON, echoed back on allow (daemon only, not sent to apps)
 	msg_idx:      int,
 	created_at:   i64,
+	slept:        i64, // seconds of it the computer slept (sleep_watch.odin)
 	acp:          bool, // asked by an ACP agent (Gemini, others): answered through approval_hook.odin
 }
 
@@ -679,6 +680,7 @@ approvals_write_thread_json :: proc(sb: ^strings.Builder, t: ^Store_Thread, for_
 			json_write_str(sb, a.input)
 		}
 		if a.acp do strings.write_string(sb, ",\"acp\":true")
+		if !for_clients && a.slept > 0 do fmt.sbprintf(sb, ",\"slept\":%d", a.slept)
 		fmt.sbprintf(sb, ",\"msg_idx\":%d,\"at\":%d}", a.msg_idx, a.created_at)
 	}
 	strings.write_byte(sb, ']')
@@ -705,6 +707,7 @@ approvals_parse_thread_json :: proc(tobj: json.Object, th: ^Store_Thread) {
 			input        = strings.clone(json_obj_str(o, "input", "")),
 			msg_idx      = json_obj_int(o, "msg_idx", -1),
 			created_at   = json_obj_i64(o, "at", 0),
+			slept        = json_obj_i64(o, "slept", 0),
 			acp          = json_obj_bool(o, "acp", false),
 		})
 	}
@@ -1168,7 +1171,7 @@ approvals_daemon_tick :: proc(d: ^Daemon, now: i64 = 0) {
 		th := &d.state.threads[tidx]
 		i := 0
 		for i < len(th.tool_approvals) {
-			if th.tool_approvals[i].created_at > 0 && t - th.tool_approvals[i].created_at >= APPROVAL_TIMEOUT_SEC {
+			if th.tool_approvals[i].created_at > 0 && t - th.tool_approvals[i].created_at - th.tool_approvals[i].slept >= APPROVAL_TIMEOUT_SEC {
 				approvals_settle(d, th, i, .Timeout)
 				changed = true
 			} else {

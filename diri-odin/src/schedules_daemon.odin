@@ -27,6 +27,7 @@ import "core:time"
 //   on time      within SCHED_GRACE_S of the due time
 //   late         the newest missed occurrence runs once (never N times) if it is within
 //                SCHED_CATCH_UP_S, and the run says why: the Mac was asleep, Diri wasn't running
+//                late ones start one at a time, SCHED_LATE_GAP_S apart and after waking
 //   missed       older than that: recorded, not run
 //   skipped      the previous run's session is still working (one run at a time per schedule)
 // A schedule keeps one conversation, as in Diri 1.0: the first run opens a normal thread tagged
@@ -41,6 +42,7 @@ import "core:time"
 
 SCHED_FILE          :: "schedules.jsonl"
 SCHED_GRACE_S       :: i64(90)
+SCHED_LATE_GAP_S    :: i64(10)
 SCHED_CATCH_UP_S    :: i64(12 * 3600)
 SCHED_RUNS_KEPT     :: 50
 SCHED_COMPACT_BYTES :: 512 * 1024
@@ -101,7 +103,7 @@ Sched_Gate_Job :: struct {
 	pid:        i32,
 	stdout_fd:  i32,
 	stderr_fd:  i32,
-	started:    time.Tick,
+	started_ms:    i64, // awake clock
 	timeout_ms: i64,
 }
 
@@ -141,10 +143,9 @@ Sched_Engine :: struct {
 	seq:          i64,
 	next_check:   i64, // earliest next_due of an active schedule; 0 = none
 	boot_at:      i64,
-	last_wall:    i64,
-	last_mono:    time.Tick,
-	sleep_from:   i64,
+	sleep_from:   i64, // the last sleep (sleep_watch.odin)
 	sleep_to:     i64,
+	late_after:   i64, // the next late run starts no sooner
 	running_n:    int,
 	finish_check: i64,
 	dirty:        bool,
@@ -967,7 +968,7 @@ sched_gate_start :: proc(d: ^Daemon, si: int, due, now: i64, why: Sched_Why, mis
 		pid        = pid,
 		stdout_fd  = out_fd,
 		stderr_fd  = err_fd,
-		started    = time.tick_now(),
+		started_ms = diri_awake_ms(),
 		timeout_ms = timeout_ms,
 	})
 }
@@ -980,7 +981,7 @@ sched_poll_gates :: proc(d: ^Daemon, now: i64) {
 		sched_gate_drain_fd(&g.stderr_fd)
 		ec: i32 = 0
 		waited := diri_proc_wait_nonblock(g.pid, &ec)
-		elapsed_ms := i64(time.duration_milliseconds(time.tick_since(g.started)))
+		elapsed_ms := diri_awake_ms() - g.started_ms
 		if waited == 0 && elapsed_ms < g.timeout_ms {
 			gi += 1
 			continue
@@ -1006,7 +1007,7 @@ sched_poll_gates :: proc(d: ^Daemon, now: i64) {
 	}
 }
 
-sched_handle_due :: proc(d: ^Daemon, si: int, now: i64) {
+sched_handle_due :: proc(d: ^Daemon, si: int, now: i64) -> (started: bool) {
 	e := &d.schedules
 	s := &e.list[si]
 	latest := s.next_due
@@ -1029,14 +1030,17 @@ sched_handle_due :: proc(d: ^Daemon, si: int, now: i64) {
 	} else if len(strings.trim_space(s.gate_script)) > 0 {
 		sched_gate_start(d, si, latest, now, why, missed)
 		s = &e.list[si]
+		started = true
 	} else {
 		_ = sched_fire(d, si, latest, now, why, missed)
 		s = &e.list[si]
+		started = true
 	}
 	s.last_due = latest
 	sched_trim_runs(s)
 	e.dirty = true
 	e.wake_dirty = true
+	return
 }
 
 // One-line result for the review list: the reply's first non-empty line.
@@ -1098,19 +1102,6 @@ sched_check_finished :: proc(d: ^Daemon, now: i64) {
 sched_tick :: proc(d: ^Daemon) {
 	e := &d.schedules
 	now := sched_now(e)
-	mono := time.tick_now()
-	if e.last_wall > 0 && e.now_override == 0 {
-		// The monotonic clock stops while the Mac sleeps; the wall clock doesn't.
-		wall_d := now - e.last_wall
-		mono_d := i64(time.duration_seconds(time.tick_diff(e.last_mono, mono)))
-		if wall_d - mono_d > 20 {
-			e.sleep_from = e.last_wall
-			e.sleep_to = now
-		}
-	}
-	e.last_wall = now
-	e.last_mono = mono
-
 	if len(e.gates) > 0 {
 		sched_poll_gates(d, now)
 	}
@@ -1122,9 +1113,14 @@ sched_tick :: proc(d: ^Daemon) {
 		for i := 0; i < len(d.schedules.list); i += 1 {
 			s := &d.schedules.list[i]
 			if s.paused || s.next_due <= 0 || s.next_due > now do continue
-			sched_handle_due(d, i, now)
+			// What came due during a sleep would all start in the same second, before the network is
+			// back: late runs go one at a time.
+			late := now - s.next_due > SCHED_GRACE_S
+			if late && now < e.late_after do continue
+			if sched_handle_due(d, i, now) && late do e.late_after = now + SCHED_LATE_GAP_S
 		}
 		sched_recompute(e)
+		if e.next_check > 0 && e.next_check < now do e.next_check = now + 1
 	}
 	if e.wake_dirty || (e.wake_sync_at > 0 && now - e.wake_sync_at > 600 && sched_any_wake(e)) {
 		e.wake_dirty = false
