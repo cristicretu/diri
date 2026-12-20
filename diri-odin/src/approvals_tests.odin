@@ -391,7 +391,13 @@ test_approval_persistence_restart_handoff_timeout :: proc(t: ^testing.T) {
 		// Not stale yet; an hour later it is.
 		approvals_daemon_tick(&d, 1000 + APPROVAL_TIMEOUT_SEC - 1)
 		testing.expect_value(t, len(d.state.threads[0].tool_approvals), 1)
-		approvals_daemon_tick(&d, 1000 + APPROVAL_TIMEOUT_SEC)
+		// A night with the lid closed isn't an hour of waiting.
+		night := i64(9 * 3600)
+		daemon_sleep_tick(&d, 1100, 0)
+		daemon_sleep_tick(&d, 1100 + night, 1000)
+		approvals_daemon_tick(&d, 1000 + night)
+		testing.expect_value(t, len(d.state.threads[0].tool_approvals), 1)
+		approvals_daemon_tick(&d, 1000 + night + APPROVAL_TIMEOUT_SEC)
 		testing.expect_value(t, len(d.state.threads[0].tool_approvals), 0)
 		row := d.state.threads[0].messages[1].asked[0]
 		testing.expect_value(t, row.answer, "Denied: no answer within an hour")

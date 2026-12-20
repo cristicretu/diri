@@ -98,6 +98,7 @@ Daemon :: struct {
 	events:         Event_Engine,                 // Pine-inspired Reactive Event Engine
 	next_seq:       i64,
 	quit_requested: bool,
+	sleep:          Sleep_Watch, // sleep_watch.odin
 	exe_path:       string, // realpath of this daemon's binary (daemon_handoff.odin)
 	build_id:       string, // LC_UUID of this daemon's binary
 	journal:        Daemon_Journal, // durable conversation journal (thread_journal.odin)
@@ -3018,6 +3019,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			if len(g_dlife_exit_reason) == 0 do g_dlife_exit_reason = "signal 15 (SIGTERM: logout, restart, launchctl or kill)"
 			break
 		}
+		daemon_sleep_tick(&d, diri_now_unix(), diri_awake_ms()) // sleep_watch.odin
 		nfds: i32 = 0
 		poll_fds[nfds] = d.listen_fd
 		nfds += 1

@@ -435,6 +435,12 @@ test_sched_catch_up_reasons_and_window :: proc(t: ^testing.T) {
 	d.schedules.sleep_to = utc(2026, 12, 8, 9, 40)
 	d.schedules.now_override = utc(2026, 12, 8, 9, 40)
 	sched_tick(d)
+	testing.expect_value(t, g_test_launches, 1) // one at a time
+	d.schedules.now_override += 5
+	sched_tick(d)
+	testing.expect_value(t, g_test_launches, 1)
+	d.schedules.now_override += 5
+	sched_tick(d)
 	testing.expect_value(t, len(a.runs), 1)
 	testing.expect_value(t, a.runs[0].why, Sched_Why.Asleep)
 	testing.expect_value(t, a.runs[0].state, Sched_Run_State.Running)
@@ -868,4 +874,30 @@ test_sched_run_paused_for_a_limit_is_not_done :: proc(t: ^testing.T) {
 	sched_tick(d)
 	testing.expect_value(t, s.runs[0].state, Sched_Run_State.Done)
 	testing.expect_value(t, s.runs[0].result, "Finished the rest.")
+}
+
+// The whole way from the clocks: a night asleep, then five schedules came due. Nothing starts in
+// the first seconds, then one at a time, and each says the Mac was asleep.
+@(test)
+test_sched_waking_starts_them_one_at_a_time :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := scratch_dir("wake")
+	defer os.remove_all(dir)
+	evening, morning := utc(2026, 12, 7, 23, 0), utc(2026, 12, 8, 9, 40)
+	d := test_daemon(dir, evening)
+	defer test_daemon_free(d)
+	g_test_launches = 0
+	for h in 4 ..< 9 do _ = op(d, fmt.tprintf(`{{"op":"sched_upsert","when":"every day at 0%d:00","prompt":"p%d"}`, h, h))
+	daemon_sleep_tick(d, evening, 1000)
+	sched_tick(d)
+
+	daemon_sleep_tick(d, morning, 3000) // two seconds awake, ten hours and forty minutes later
+	for s in 0 ..< i64(60) {
+		d.schedules.now_override = morning + s
+		sched_tick(d)
+		if s < SCHED_LATE_GAP_S do testing.expect_value(t, g_test_launches, 0)
+		testing.expect(t, g_test_launches <= int(s / SCHED_LATE_GAP_S), "one at a time")
+	}
+	testing.expect_value(t, g_test_launches, 5)
+	for &s in d.schedules.list do testing.expect_value(t, s.runs[0].why, Sched_Why.Asleep)
 }

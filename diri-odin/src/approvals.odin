@@ -219,6 +219,7 @@ Tool_Approval :: struct {
 	input:        string, // raw tool input JSON, echoed back on allow (daemon only, not sent to apps)
 	msg_idx:      int,
 	created_at:   i64,
+	slept:        i64, // seconds of it the computer slept (sleep_watch.odin)
 	acp:          bool, // asked by an ACP agent (Gemini, others): answered through approval_hook.odin
 }
 
@@ -1168,7 +1169,7 @@ approvals_daemon_tick :: proc(d: ^Daemon, now: i64 = 0) {
 		th := &d.state.threads[tidx]
 		i := 0
 		for i < len(th.tool_approvals) {
-			if th.tool_approvals[i].created_at > 0 && t - th.tool_approvals[i].created_at >= APPROVAL_TIMEOUT_SEC {
+			if th.tool_approvals[i].created_at > 0 && t - th.tool_approvals[i].created_at - th.tool_approvals[i].slept >= APPROVAL_TIMEOUT_SEC {
 				approvals_settle(d, th, i, .Timeout)
 				changed = true
 			} else {
