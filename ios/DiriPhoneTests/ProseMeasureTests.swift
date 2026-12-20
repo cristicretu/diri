@@ -102,6 +102,13 @@ final class ProseMeasureTests: XCTestCase {
         XCTAssertTrue(ink("<ul><li>left</li></ul>") { _ in CGRect(x: 0, y: 0, width: gutter, height: line) })
         XCTAssertTrue(ink("<ol><li>שלום</li></ol>") { width in CGRect(x: width - gutter, y: 0, width: gutter, height: line) })
         XCTAssertFalse(ink("<ol><li>שלום</li></ol>") { _ in CGRect(x: 0, y: 0, width: gutter, height: line) })
+        // Three-digit numbers widen the gutter so the marker does not overlap text.
+        let wide = Prose.cell(MarkdownBlock.cell("<ol start=\"100\"><li>hundred</li></ol>"), weight: .regular)
+        let style = wide.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        let markerWidth = ("100." as NSString).size(withAttributes: [.font: Odin.font(13)]).width
+        XCTAssertGreaterThan(style?.headIndent ?? 0, markerWidth)
+        XCTAssertEqual(Measure.size(wide, width: Prose.naturalWidth(wide) + 2).height,
+                       Measure.size(wide, width: 10_000).height)
     }
 
     func testAPartIsSetOnce() {

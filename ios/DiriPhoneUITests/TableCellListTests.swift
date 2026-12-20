@@ -53,9 +53,6 @@ final class TableCellListTests: XCTestCase {
         sleep(1)
         XCTAssertTrue(onCall.isHittable, "and scrolls into view")
         if let dir = env["DIRI_SHOTS_DIR"] {
-            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("table-wide.png"))
-        }
-        if let dir = env["DIRI_SHOTS_DIR"] {
             try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
             try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("table-lists.png"))
         }

@@ -130,12 +130,23 @@ enum MarkdownBlock: Hashable, Sendable {
         var lists: [(ordered: Bool, next: Int)] = []
         // A list just closed: text after it starts a new line, this many levels in.
         var after: Int?
+        var hadSpace = false
         func add(_ bytes: ArraySlice<UInt8>) {
-            let words = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !words.isEmpty else { return }
+            let raw = String(decoding: bytes, as: UTF8.self)
+            let words = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !words.isEmpty else {
+                if !raw.isEmpty { hadSpace = true }
+                return
+            }
+            let leadingSpace = raw.first?.isWhitespace == true
             if let level = after { pieces.append(.item(level: level, marker: nil)) }
             after = nil
-            pieces.append(.text(words))
+            if case let .text(prev)? = pieces.last {
+                pieces[pieces.count - 1] = .text(prev + (hadSpace || leadingSpace ? " " : "") + words)
+            } else {
+                pieces.append(.text(words))
+            }
+            hadSpace = raw.last?.isWhitespace == true
         }
         var chunk = 0, i = 0
         while i < s.count {
@@ -181,9 +192,9 @@ enum MarkdownBlock: Hashable, Sendable {
                 // Past three levels lists share the third; an item outside any list is a bullet.
                 let level = min(max(lists.count, 1), 3)
                 var marker = "•"
-                if !lists.isEmpty, lists[level - 1].ordered {
-                    marker = "\(lists[level - 1].next)."
-                    lists[level - 1].next += 1
+                if !lists.isEmpty, lists[lists.count - 1].ordered {
+                    marker = "\(lists[lists.count - 1].next)."
+                    lists[lists.count - 1].next += 1
                 }
                 pieces.append(.item(level: level, marker: marker))
                 after = nil
