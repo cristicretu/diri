@@ -3958,6 +3958,13 @@ void *diri_os_headless_submit_async(int32_t slot, int32_t quad_count, float logi
     }
 }
 
+// Whether the GPU is through with the frame, so its slot may be handed out again.
+bool diri_os_headless_async_done(void *handle) {
+    if (!handle) return false;
+    id<MTLCommandBuffer> cb = (__bridge id<MTLCommandBuffer>)((DiriHeadlessAsync *)handle)->cb;
+    return cb.status >= MTLCommandBufferStatusCompleted;
+}
+
 bool diri_os_headless_async_finish(void *handle, uint8_t *out_bgra, int32_t out_cap_bytes, int32_t *out_w, int32_t *out_h, const char *png_path) {
     if (!handle) return false;
     DiriHeadlessAsync *h = (DiriHeadlessAsync *)handle;
