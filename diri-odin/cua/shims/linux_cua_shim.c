@@ -1,6 +1,10 @@
 // Linux HAL shim for diri-cua:
 //   - Headless Chromium / Chrome / Brave / Edge / Playwright / Puppeteer discovery
-//   - Wayland (Hyprland / Sway / grim / wlrctl / ydotool / wl-clipboard) + X11/Xvfb (xdotool / xwininfo / import / scrot / xclip / xsel)
+//   - Unified `LinuxRoutes` compositor routing:
+//       * Umbriel Wayland IPC socket (`UMBRIEL_SOCKET`)
+//       * niri scrollable-tiling Wayland (`niri msg -j windows/workspaces/outputs` + `niri msg action ...` + multi-output capture)
+//       * KDE KWin Wayland (`org.kde.KWin.ScreenShot2` D-Bus / `qdbus` / `spectacle` + `kdotool`/AT-SPI2 fallback)
+//       * Hyprland / Sway / GNOME Wayland + X11/Xvfb (`grim` / `wlrctl` / `ydotool` / `xdotool` / `xwininfo` / `import` / `scrot`)
 //   - AT-SPI2 semantic accessibility tree & actions (via lightweight python3 Atspi/pyatspi probe when available; graceful fallback)
 //   - Tesseract OCR fallback when installed
 // Compiles cleanly with `zig cc -target x86_64-linux-musl` or `aarch64-linux-musl` with zero
@@ -20,8 +24,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -265,6 +271,7 @@ static int32_t run_argv_io_timeout(
     return (int32_t)len;
 }
 
+static int32_t run_argv_capture(char *const argv[], const char *display, uint8_t **out_buf, size_t max_bytes) __attribute__((unused));
 static int32_t run_argv_capture(char *const argv[], const char *display, uint8_t **out_buf, size_t max_bytes) {
     return run_argv_io_timeout(argv, display, NULL, 0, 5000, out_buf, max_bytes);
 }
@@ -276,15 +283,241 @@ static bool run_argv_ok(char *const argv[], const char *display) {
     return n >= 0;
 }
 
-static bool has_wayland_input_tool(char *out, size_t cap) {
-    if (find_in_path("wlrctl", out, cap)) return true;
-    if (find_in_path("ydotool", out, cap)) return true;
+static bool has_wayland_wm_tool(void) {
+    char tool[256];
+    return find_in_path("niri", tool, sizeof(tool)) ||
+           find_in_path("hyprctl", tool, sizeof(tool)) ||
+           find_in_path("swaymsg", tool, sizeof(tool)) ||
+           find_in_path("kdotool", tool, sizeof(tool));
+}
+
+// ── Unified Linux Wayland / X11 Compositor Router (`LinuxRoutes`) ────────────
+
+typedef enum {
+    LINUX_COMP_NONE = 0,
+    LINUX_COMP_UMBRIEL,   // Dedicated Umbriel Wayland IPC socket (`UMBRIEL_SOCKET`)
+    LINUX_COMP_NIRI,      // niri scrollable-tiling Wayland (`NIRI_SOCKET` / `niri`)
+    LINUX_COMP_HYPRLAND,  // Hyprland Wayland (`HYPRLAND_INSTANCE_SIGNATURE` / `hyprctl`)
+    LINUX_COMP_SWAY,      // Sway Wayland (`SWAYSOCK` / `swaymsg`)
+    LINUX_COMP_KWIN,      // KDE Plasma KWin Wayland (`org.kde.KWin.ScreenShot2`)
+    LINUX_COMP_GNOME,     // GNOME Shell Wayland (`XDG_CURRENT_DESKTOP=GNOME`)
+    LINUX_COMP_WAYLAND,   // Generic wlroots / Wayland
+    LINUX_COMP_X11,       // X11 / Xvfb
+} LinuxCompositor;
+
+typedef enum {
+    LINUX_WM_NONE = 0,
+    LINUX_WM_UMBRIEL,
+    LINUX_WM_NIRI,
+    LINUX_WM_HYPRLAND,
+    LINUX_WM_SWAY,
+    LINUX_WM_KWIN,
+    LINUX_WM_GNOME,
+    LINUX_WM_X11,
+} LinuxWmRoute;
+
+typedef enum {
+    LINUX_CAP_NONE = 0,
+    LINUX_CAP_UMBRIEL,
+    LINUX_CAP_NIRI,
+    LINUX_CAP_GRIM,
+    LINUX_CAP_KWIN_DBUS,
+    LINUX_CAP_GNOME_DBUS,
+    LINUX_CAP_X11_IMPORT,
+    LINUX_CAP_X11_SCROT,
+} LinuxCaptureRoute;
+
+typedef enum {
+    LINUX_IN_NONE = 0,
+    LINUX_IN_UMBRIEL,
+    LINUX_IN_YDOTOOL,
+    LINUX_IN_WLRCTL,
+    LINUX_IN_XDOTOOL,
+} LinuxInputRoute;
+
+typedef struct {
+    LinuxCompositor   compositor;
+    LinuxWmRoute      wm;
+    LinuxCaptureRoute capture;
+    LinuxInputRoute   input;
+    bool              has_wayland;
+    bool              has_x11;
+    bool              has_umbriel;
+    char              wayland_display[64];
+    char              x11_display[64];
+    char              umbriel_socket[256];
+    char              niri_socket[256];
+} LinuxRoutes;
+
+static const char *detect_umbriel_socket(char *buf, size_t cap) {
+    const char *env = getenv("UMBRIEL_SOCKET");
+    if (!env || !env[0]) {
+        if (buf && cap > 0) buf[0] = '\0';
+        return NULL;
+    }
+    const char *path = env;
+    if (strncmp(path, "unix://", 7) == 0) path += 7;
+    if (!path[0] || access(path, F_OK) != 0) {
+        if (buf && cap > 0) buf[0] = '\0';
+        return NULL;
+    }
+    copy_str(buf, (int32_t)cap, path);
+    return buf;
+}
+
+static bool env_contains_ci(const char *val, const char *needle) {
+    if (!val || !val[0] || !needle || !needle[0]) return false;
+    return strcasestr(val, needle) != NULL;
+}
+
+static bool find_qdbus_bin(char *out, size_t cap) {
+    if (find_in_path("qdbus6", out, cap)) return true;
+    if (find_in_path("qdbus", out, cap)) return true;
+    if (find_in_path("qdbus-qt6", out, cap)) return true;
+    if (find_in_path("qdbus-qt5", out, cap)) return true;
     return false;
 }
 
-static bool has_wayland_wm_tool(void) {
+static void linux_detect_routes(LinuxRoutes *r) {
+    memset(r, 0, sizeof(*r));
+    r->has_umbriel = detect_umbriel_socket(r->umbriel_socket, sizeof(r->umbriel_socket)) != NULL;
+    r->has_wayland = detect_wayland(r->wayland_display, sizeof(r->wayland_display)) != NULL;
+    r->has_x11 = detect_display(r->x11_display, sizeof(r->x11_display)) != NULL;
+
+    const char *niri_env = getenv("NIRI_SOCKET");
+    if (niri_env && niri_env[0]) copy_str(r->niri_socket, (int32_t)sizeof(r->niri_socket), niri_env);
+
+    const char *desktop = getenv("XDG_CURRENT_DESKTOP");
+    const char *session = getenv("DESKTOP_SESSION");
+    const char *hypr_sig = getenv("HYPRLAND_INSTANCE_SIGNATURE");
+    const char *sway_sock = getenv("SWAYSOCK");
+    const char *kde_full = getenv("KDE_FULL_SESSION");
+
+    bool env_niri  = (r->niri_socket[0] != '\0') || env_contains_ci(desktop, "niri") || env_contains_ci(session, "niri");
+    bool env_hypr  = (hypr_sig && hypr_sig[0]) || env_contains_ci(desktop, "hyprland") || env_contains_ci(session, "hyprland");
+    bool env_sway  = (sway_sock && sway_sock[0]) || env_contains_ci(desktop, "sway") || env_contains_ci(session, "sway");
+    bool env_kde   = (kde_full && kde_full[0]) || env_contains_ci(desktop, "kde") || env_contains_ci(desktop, "plasma") ||
+                     env_contains_ci(session, "plasma") || env_contains_ci(session, "kde");
+    bool env_gnome = env_contains_ci(desktop, "gnome") || env_contains_ci(desktop, "ubuntu") ||
+                     env_contains_ci(desktop, "pop") || env_contains_ci(session, "gnome");
+
     char tool[256];
-    return find_in_path("hyprctl", tool, sizeof(tool)) || find_in_path("swaymsg", tool, sizeof(tool));
+    bool has_niri      = find_in_path("niri", tool, sizeof(tool));
+    bool has_hyprctl   = find_in_path("hyprctl", tool, sizeof(tool));
+    bool has_swaymsg   = find_in_path("swaymsg", tool, sizeof(tool));
+    bool has_grim      = find_in_path("grim", tool, sizeof(tool));
+    bool has_ydotool   = find_in_path("ydotool", tool, sizeof(tool));
+    bool has_wlrctl    = find_in_path("wlrctl", tool, sizeof(tool));
+    bool has_xdotool   = find_in_path("xdotool", tool, sizeof(tool));
+    bool has_import    = find_in_path("import", tool, sizeof(tool));
+    bool has_scrot     = find_in_path("scrot", tool, sizeof(tool));
+    bool has_qdbus     = find_qdbus_bin(tool, sizeof(tool));
+    bool has_gdbus     = find_in_path("gdbus", tool, sizeof(tool));
+    bool has_spectacle = find_in_path("spectacle", tool, sizeof(tool));
+    bool has_gshot     = find_in_path("gnome-screenshot", tool, sizeof(tool));
+    bool has_py3       = find_in_path("python3", tool, sizeof(tool));
+
+    // Precedence: Umbriel -> niri -> Hyprland -> Sway -> KWin -> GNOME -> Generic Wayland -> X11.
+    if (r->has_umbriel) {
+        r->compositor = LINUX_COMP_UMBRIEL;
+    } else if (env_niri && (has_niri || r->niri_socket[0] != '\0')) {
+        r->compositor = LINUX_COMP_NIRI;
+    } else if (r->has_wayland && env_hypr && has_hyprctl) {
+        r->compositor = LINUX_COMP_HYPRLAND;
+    } else if (r->has_wayland && env_sway && has_swaymsg) {
+        r->compositor = LINUX_COMP_SWAY;
+    } else if (r->has_wayland && env_kde) {
+        r->compositor = LINUX_COMP_KWIN;
+    } else if (r->has_wayland && env_gnome) {
+        r->compositor = LINUX_COMP_GNOME;
+    } else if (r->has_wayland) {
+        // SSH / minimal env fallback when desktop vars are absent: preserve Hyprland -> Sway order.
+        if (has_hyprctl)      r->compositor = LINUX_COMP_HYPRLAND;
+        else if (has_swaymsg) r->compositor = LINUX_COMP_SWAY;
+        else if (has_niri)    r->compositor = LINUX_COMP_NIRI;
+        else                  r->compositor = LINUX_COMP_WAYLAND;
+    } else if (r->has_x11) {
+        r->compositor = LINUX_COMP_X11;
+    } else {
+        r->compositor = LINUX_COMP_NONE;
+    }
+
+    LinuxCaptureRoute x11_cap = has_import ? LINUX_CAP_X11_IMPORT
+                              : (has_scrot ? LINUX_CAP_X11_SCROT : LINUX_CAP_NONE);
+
+    switch (r->compositor) {
+    case LINUX_COMP_UMBRIEL:
+        r->wm = LINUX_WM_UMBRIEL;
+        r->capture = LINUX_CAP_UMBRIEL;
+        r->input = LINUX_IN_UMBRIEL;
+        break;
+    case LINUX_COMP_NIRI:
+        r->wm = LINUX_WM_NIRI;
+        r->capture = (has_grim || has_niri) ? LINUX_CAP_NIRI : (r->has_x11 ? x11_cap : LINUX_CAP_NONE);
+        r->input = has_ydotool ? LINUX_IN_YDOTOOL
+                 : (has_wlrctl ? LINUX_IN_WLRCTL
+                 : ((r->has_x11 && has_xdotool) ? LINUX_IN_XDOTOOL : LINUX_IN_NONE));
+        break;
+    case LINUX_COMP_HYPRLAND:
+        r->wm = LINUX_WM_HYPRLAND;
+        r->capture = has_grim ? LINUX_CAP_GRIM : (r->has_x11 ? x11_cap : LINUX_CAP_NONE);
+        r->input = has_ydotool ? LINUX_IN_YDOTOOL
+                 : (has_wlrctl ? LINUX_IN_WLRCTL
+                 : ((r->has_x11 && has_xdotool) ? LINUX_IN_XDOTOOL : LINUX_IN_NONE));
+        break;
+    case LINUX_COMP_SWAY:
+        r->wm = LINUX_WM_SWAY;
+        r->capture = has_grim ? LINUX_CAP_GRIM : (r->has_x11 ? x11_cap : LINUX_CAP_NONE);
+        r->input = has_ydotool ? LINUX_IN_YDOTOOL
+                 : (has_wlrctl ? LINUX_IN_WLRCTL
+                 : ((r->has_x11 && has_xdotool) ? LINUX_IN_XDOTOOL : LINUX_IN_NONE));
+        break;
+    case LINUX_COMP_KWIN:
+        r->wm = LINUX_WM_KWIN;
+        r->capture = (has_qdbus || has_gdbus || has_spectacle || has_py3) ? LINUX_CAP_KWIN_DBUS
+                   : (has_grim ? LINUX_CAP_GRIM : (r->has_x11 ? x11_cap : LINUX_CAP_NONE));
+        r->input = has_ydotool ? LINUX_IN_YDOTOOL
+                 : (has_wlrctl ? LINUX_IN_WLRCTL
+                 : ((r->has_x11 && has_xdotool) ? LINUX_IN_XDOTOOL : LINUX_IN_NONE));
+        break;
+    case LINUX_COMP_GNOME:
+        r->wm = LINUX_WM_GNOME;
+        r->capture = (has_gdbus || has_gshot) ? LINUX_CAP_GNOME_DBUS
+                   : (has_grim ? LINUX_CAP_GRIM : (r->has_x11 ? x11_cap : LINUX_CAP_NONE));
+        r->input = has_ydotool ? LINUX_IN_YDOTOOL
+                 : (has_wlrctl ? LINUX_IN_WLRCTL
+                 : ((r->has_x11 && has_xdotool) ? LINUX_IN_XDOTOOL : LINUX_IN_NONE));
+        break;
+    case LINUX_COMP_WAYLAND:
+        r->wm = (r->has_x11 && has_xdotool) ? LINUX_WM_X11 : LINUX_WM_NONE;
+        r->capture = has_grim ? LINUX_CAP_GRIM : (r->has_x11 ? x11_cap : LINUX_CAP_NONE);
+        r->input = has_ydotool ? LINUX_IN_YDOTOOL
+                 : (has_wlrctl ? LINUX_IN_WLRCTL
+                 : ((r->has_x11 && has_xdotool) ? LINUX_IN_XDOTOOL : LINUX_IN_NONE));
+        break;
+    case LINUX_COMP_X11:
+        r->wm = has_xdotool ? LINUX_WM_X11 : LINUX_WM_NONE;
+        r->capture = x11_cap;
+        r->input = has_xdotool ? LINUX_IN_XDOTOOL : LINUX_IN_NONE;
+        break;
+    default:
+        break;
+    }
+}
+
+static const char *linux_compositor_name(LinuxCompositor c) __attribute__((unused));
+static const char *linux_compositor_name(LinuxCompositor c) {
+    switch (c) {
+    case LINUX_COMP_UMBRIEL:  return "umbriel";
+    case LINUX_COMP_NIRI:     return "niri";
+    case LINUX_COMP_HYPRLAND: return "hyprland";
+    case LINUX_COMP_SWAY:     return "sway";
+    case LINUX_COMP_KWIN:     return "kwin";
+    case LINUX_COMP_GNOME:    return "gnome";
+    case LINUX_COMP_WAYLAND:  return "wayland";
+    case LINUX_COMP_X11:      return "x11";
+    default:                  return "none";
+    }
 }
 
 // ── Wayland Window Registry Cache ────────────────────────────────────────────
@@ -293,9 +526,11 @@ static bool has_wayland_wm_tool(void) {
 
 typedef struct {
     bool          valid;
-    bool          is_hypr; // false = sway
+    LinuxWmRoute  wm;
     CuaWindowInfo info;
-    char          native_handle[64]; // Hyprland "0x..." address or Sway con_id
+    char          native_handle[64]; // Hyprland "0x..." address, Sway con_id, niri id, KWin uuid, Umbriel id
+    char          output_name[64];   // Multi-output compositor output name (e.g. "DP-1", "HDMI-A-1")
+    bool          tile_visible;      // niri: true when tile_pos_in_workspace_view is non-null or floating
 } WlWindowEntry;
 
 static WlWindowEntry g_wl_cache[WL_CACHE_CAP];
@@ -308,6 +543,137 @@ static const WlWindowEntry *wl_find_cached(uint32_t wid) {
         }
     }
     return NULL;
+}
+
+static const WlWindowEntry *wl_find_cached_by_pid(int32_t pid) {
+    if (pid <= 0) return NULL;
+    for (int32_t i = 0; i < g_wl_cache_count; i++) {
+        if (g_wl_cache[i].valid && g_wl_cache[i].info.pid == pid) {
+            return &g_wl_cache[i];
+        }
+    }
+    return NULL;
+}
+
+static void json_escape_str(char *dst, size_t cap, const char *src) {
+    if (!dst || cap == 0) return;
+    size_t n = 0;
+    if (!src) { dst[0] = '\0'; return; }
+    for (const unsigned char *p = (const unsigned char *)src; *p && n + 6 < cap; p++) {
+        unsigned char c = *p;
+        if (c == '"' || c == '\\') {
+            dst[n++] = '\\';
+            dst[n++] = (char)c;
+        } else if (c == '\n') {
+            dst[n++] = '\\'; dst[n++] = 'n';
+        } else if (c == '\r') {
+            dst[n++] = '\\'; dst[n++] = 'r';
+        } else if (c == '\t') {
+            dst[n++] = '\\'; dst[n++] = 't';
+        } else if (c < 0x20) {
+            int w = snprintf(dst + n, cap - n, "\\u%04x", (unsigned)c);
+            if (w > 0) n += (size_t)w;
+        } else {
+            dst[n++] = (char)c;
+        }
+    }
+    dst[n] = '\0';
+}
+
+static int32_t b64_decode_alloc(const char *src, size_t src_len, uint8_t **out_buf) {
+    if (out_buf) *out_buf = NULL;
+    if (!src || src_len == 0) return 0;
+    static const int8_t T[256] = {
+        ['A']=0,['B']=1,['C']=2,['D']=3,['E']=4,['F']=5,['G']=6,['H']=7,
+        ['I']=8,['J']=9,['K']=10,['L']=11,['M']=12,['N']=13,['O']=14,['P']=15,
+        ['Q']=16,['R']=17,['S']=18,['T']=19,['U']=20,['V']=21,['W']=22,['X']=23,
+        ['Y']=24,['Z']=25,['a']=26,['b']=27,['c']=28,['d']=29,['e']=30,['f']=31,
+        ['g']=32,['h']=33,['i']=34,['j']=35,['k']=36,['l']=37,['m']=38,['n']=39,
+        ['o']=40,['p']=41,['q']=42,['r']=43,['s']=44,['t']=45,['u']=46,['v']=47,
+        ['w']=48,['x']=49,['y']=50,['z']=51,['0']=52,['1']=53,['2']=54,['3']=55,
+        ['4']=56,['5']=57,['6']=58,['7']=59,['8']=60,['9']=61,['+']=62,['/']=63,
+    };
+    size_t max_out = (src_len / 4) * 3 + 4;
+    uint8_t *buf = (uint8_t *)malloc(max_out);
+    if (!buf) return 0;
+    size_t out_n = 0;
+    uint32_t acc = 0;
+    int bits = 0;
+    for (size_t i = 0; i < src_len; i++) {
+        unsigned char ch = (unsigned char)src[i];
+        if (ch == '=' || ch == '\r' || ch == '\n' || ch == ' ' || ch == '\t') continue;
+        if (ch != 'A' && T[ch] == 0) continue;
+        acc = (acc << 6) | (uint32_t)T[ch];
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            buf[out_n++] = (uint8_t)((acc >> bits) & 0xFFU);
+        }
+    }
+    if (out_n == 0) {
+        free(buf);
+        return 0;
+    }
+    if (out_buf) *out_buf = buf; else free(buf);
+    return (int32_t)out_n;
+}
+
+static bool json_find_nested_obj(const char *obj, const char *end, const char *key, const char **out_start, const char **out_end) {
+    char pat[96];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = obj;
+    while (p < end) {
+        const char *m = strstr(p, pat);
+        if (!m || m >= end) return false;
+        const char *q = m + strlen(pat);
+        while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
+        if (q >= end || *q != ':') { p = m + 1; continue; }
+        q++;
+        while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
+        if (q >= end || *q != '{') return false;
+        const char *s = q;
+        int depth = 0;
+        bool in_str = false;
+        while (q < end) {
+            if (*q == '"' && (q == s || *(q - 1) != '\\')) in_str = !in_str;
+            else if (!in_str) {
+                if (*q == '{') depth++;
+                else if (*q == '}') {
+                    depth--;
+                    if (depth == 0) {
+                        *out_start = s;
+                        *out_end = q + 1;
+                        return true;
+                    }
+                }
+            }
+            q++;
+        }
+        return false;
+    }
+    return false;
+}
+
+static bool json_find_float(const char *obj, const char *end, const char *key, float *out) {
+    char pat[96];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = obj;
+    while (p < end) {
+        const char *m = strstr(p, pat);
+        if (!m || m >= end) return false;
+        const char *q = m + strlen(pat);
+        while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
+        if (q >= end || *q != ':') { p = m + 1; continue; }
+        q++;
+        while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
+        if (q >= end) return false;
+        if (*q == '-' || isdigit((unsigned char)*q)) {
+            *out = strtof(q, NULL);
+            return true;
+        }
+        return false;
+    }
+    return false;
 }
 
 // Minimal JSON field extractors for hyprctl / swaymsg output (no external JSON lib).
@@ -368,20 +734,28 @@ static bool json_find_int(const char *obj, const char *end, const char *key, lon
 static bool json_find_pair(const char *obj, const char *end, const char *key, float *a, float *b) {
     char pat[96];
     snprintf(pat, sizeof(pat), "\"%s\"", key);
-    const char *m = strstr(obj, pat);
-    if (!m || m >= end) return false;
-    const char *q = strchr(m + strlen(pat), '[');
-    if (!q || q >= end) return false;
-    q++;
-    char *ep = NULL;
-    float v1 = strtof(q, &ep);
-    if (!ep || ep >= end) return false;
-    const char *comma = strchr(ep, ',');
-    if (!comma || comma >= end) return false;
-    float v2 = strtof(comma + 1, NULL);
-    *a = v1;
-    *b = v2;
-    return true;
+    const char *p = obj;
+    while (p < end) {
+        const char *m = strstr(p, pat);
+        if (!m || m >= end) return false;
+        const char *q = m + strlen(pat);
+        while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
+        if (q >= end || *q != ':') { p = m + 1; continue; }
+        q++;
+        while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
+        if (q >= end || *q != '[') return false;
+        q++;
+        char *ep = NULL;
+        float v1 = strtof(q, &ep);
+        if (!ep || ep == q || ep >= end) return false;
+        const char *comma = strchr(ep, ',');
+        if (!comma || comma >= end) return false;
+        float v2 = strtof(comma + 1, NULL);
+        *a = v1;
+        *b = v2;
+        return true;
+    }
+    return false;
 }
 
 static bool json_find_bool(const char *obj, const char *end, const char *key, bool def_val) {
@@ -459,9 +833,11 @@ static int32_t wl_list_hyprland(CuaWindowInfo *out, int32_t cap) {
             }
             out[count++] = info;
             WlWindowEntry *ce = &g_wl_cache[g_wl_cache_count++];
+            memset(ce, 0, sizeof(*ce));
             ce->valid = true;
-            ce->is_hypr = true;
+            ce->wm = LINUX_WM_HYPRLAND;
             ce->info = info;
+            ce->tile_visible = true;
             copy_str(ce->native_handle, (int32_t)sizeof(ce->native_handle), addr);
         }
         p = end;
@@ -536,31 +912,898 @@ static int32_t wl_list_sway(CuaWindowInfo *out, int32_t cap) {
         }
         out[count++] = info;
         WlWindowEntry *ce = &g_wl_cache[g_wl_cache_count++];
+        memset(ce, 0, sizeof(*ce));
         ce->valid = true;
-        ce->is_hypr = false;
+        ce->wm = LINUX_WM_SWAY;
         ce->info = info;
+        ce->tile_visible = true;
         copy_str(ce->native_handle, (int32_t)sizeof(ce->native_handle), cols[0]);
     }
     free(lines);
     return count;
 }
 
+// ── Umbriel Wayland IPC Socket Backend (`UMBRIEL_SOCKET`) ────────────────────
+
+static int32_t umbriel_rpc(
+    const char *sock_path,
+    const char *req_json,
+    int32_t timeout_ms,
+    uint8_t **out_buf,
+    size_t max_bytes
+) {
+    if (out_buf) *out_buf = NULL;
+    if (!sock_path || !sock_path[0] || !req_json) return -1;
+    if (timeout_ms <= 0) timeout_ms = 2500;
+
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    if (strlen(sock_path) >= sizeof(addr.sun_path)) return -1;
+    addr.sun_family = AF_UNIX;
+    strcpy(addr.sun_path, sock_path);
+
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+
+    int64_t deadline = now_ms_monotonic() + (int64_t)timeout_ms;
+    int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    if (rc < 0 && errno != EINPROGRESS) {
+        close(fd);
+        return -1;
+    }
+    if (rc < 0) {
+        for (;;) {
+            int64_t left = deadline - now_ms_monotonic();
+            if (left <= 0) { close(fd); return -1; }
+            struct pollfd pfd = { .fd = fd, .events = POLLOUT, .revents = 0 };
+            int pr = poll(&pfd, 1, (int)(left > 250 ? 250 : left));
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                close(fd);
+                return -1;
+            }
+            if (pr == 0) continue;
+            int so_err = 0;
+            socklen_t sl = sizeof(so_err);
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &sl) != 0 || so_err != 0) {
+                close(fd);
+                return -1;
+            }
+            break;
+        }
+    }
+
+    // Write request + '\n'.
+    size_t req_len = strlen(req_json);
+    char *wire = (char *)malloc(req_len + 2);
+    if (!wire) { close(fd); return -1; }
+    memcpy(wire, req_json, req_len);
+    wire[req_len] = '\n';
+    size_t wire_len = req_len + 1;
+    size_t off = 0;
+    while (off < wire_len) {
+        int64_t left = deadline - now_ms_monotonic();
+        if (left <= 0) { free(wire); close(fd); return -1; }
+        struct pollfd pfd = { .fd = fd, .events = POLLOUT, .revents = 0 };
+        int pr = poll(&pfd, 1, (int)(left > 250 ? 250 : left));
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            free(wire); close(fd); return -1;
+        }
+        if (pr == 0) continue;
+        ssize_t w = write(fd, wire + off, wire_len - off);
+        if (w < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+            free(wire); close(fd); return -1;
+        }
+        off += (size_t)w;
+    }
+    free(wire);
+
+    size_t cap = 4096, len = 0;
+    uint8_t *buf = (uint8_t *)malloc(cap);
+    if (!buf) { close(fd); return -1; }
+
+    for (;;) {
+        int64_t left = deadline - now_ms_monotonic();
+        if (left <= 0) { free(buf); close(fd); return -1; }
+        struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
+        int pr = poll(&pfd, 1, (int)(left > 250 ? 250 : left));
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) continue;
+
+        if (len + 4096 > cap) {
+            size_t ncap = cap * 2;
+            if (ncap > max_bytes + 1) ncap = max_bytes + 1;
+            if (ncap <= cap) break;
+            uint8_t *nb = (uint8_t *)realloc(buf, ncap);
+            if (!nb) break;
+            buf = nb; cap = ncap;
+        }
+        size_t want = cap - len - 1;
+        if (want == 0) break;
+        ssize_t r = read(fd, buf + len, want);
+        if (r < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+            break;
+        }
+        if (r == 0) break;
+        size_t prev_len = len;
+        len += (size_t)r;
+        // Stop on newline for JSON-lines responses (unless payload is raw binary JPEG).
+        bool is_raw_jpeg = (len >= 2 && buf[0] == 0xFF && buf[1] == 0xD8);
+        if (!is_raw_jpeg && memchr(buf + prev_len, '\n', (size_t)r) != NULL) break;
+    }
+    close(fd);
+    buf[len] = '\0';
+    if (len == 0) {
+        free(buf);
+        return -1;
+    }
+    if (out_buf) *out_buf = buf; else free(buf);
+    return (int32_t)len;
+}
+
+static bool umbriel_resp_ok(const uint8_t *buf, int32_t n) {
+    if (!buf || n <= 0) return false;
+    const char *s = (const char *)buf;
+    const char *end = s + n;
+    if (strstr(s, "\"error\"") && !strstr(s, "\"error\":null") && !strstr(s, "\"error\":\"\"")) {
+        return false;
+    }
+    return json_find_bool(s, end, "ok", true);
+}
+
+static int32_t umbriel_list_windows(const LinuxRoutes *routes, CuaWindowInfo *out, int32_t cap) {
+    if (!routes->has_umbriel || !out || cap <= 0) return 0;
+    uint8_t *buf = NULL;
+    int32_t n = umbriel_rpc(routes->umbriel_socket, "{\"op\":\"list_windows\"}", 2000, &buf, 256 * 1024);
+    if (n <= 0 || !buf) return 0;
+
+    g_wl_cache_count = 0;
+    int32_t count = 0;
+    const char *s = (const char *)buf;
+    const char *arr = strchr(s, '[');
+    const char *p = arr ? arr : s;
+    const char *end_all = s + n;
+
+    while (p < end_all && count < cap && g_wl_cache_count < WL_CACHE_CAP) {
+        const char *open_b = strchr(p, '{');
+        if (!open_b || open_b >= end_all) break;
+        int depth = 0;
+        bool in_str = false;
+        const char *q = open_b;
+        while (q < end_all) {
+            if (*q == '"' && (q == open_b || *(q - 1) != '\\')) in_str = !in_str;
+            else if (!in_str) {
+                if (*q == '{') depth++;
+                else if (*q == '}') {
+                    depth--;
+                    if (depth == 0) break;
+                }
+            }
+            q++;
+        }
+        if (depth != 0) break;
+        const char *obj_end = q + 1;
+
+        long long id_v = 0, pid_v = 0;
+        float x = 0, y = 0, w = 0, h = 0;
+        char app[128] = {0}, title[256] = {0}, handle[64] = {0}, output[64] = {0};
+        (void)json_find_int(open_b, obj_end, "id", &id_v);
+        if (id_v == 0) (void)json_find_int(open_b, obj_end, "window_id", &id_v);
+        (void)json_find_int(open_b, obj_end, "pid", &pid_v);
+        (void)json_find_float(open_b, obj_end, "x", &x);
+        (void)json_find_float(open_b, obj_end, "y", &y);
+        if (!json_find_float(open_b, obj_end, "width", &w)) (void)json_find_float(open_b, obj_end, "w", &w);
+        if (!json_find_float(open_b, obj_end, "height", &h)) (void)json_find_float(open_b, obj_end, "h", &h);
+        if (!json_find_str(open_b, obj_end, "app_id", app, (int32_t)sizeof(app))) {
+            (void)json_find_str(open_b, obj_end, "app", app, (int32_t)sizeof(app));
+        }
+        (void)json_find_str(open_b, obj_end, "title", title, (int32_t)sizeof(title));
+        (void)json_find_str(open_b, obj_end, "output", output, (int32_t)sizeof(output));
+        if (!json_find_str(open_b, obj_end, "handle", handle, (int32_t)sizeof(handle)) && id_v > 0) {
+            snprintf(handle, sizeof(handle), "%lld", id_v);
+        }
+
+        if (w >= 40.0f && h >= 30.0f) {
+            CuaWindowInfo info;
+            memset(&info, 0, sizeof(info));
+            uint32_t wid = id_v > 0 ? (uint32_t)id_v
+                         : (uint32_t)(fnv1a_str64(title[0] ? title : app) & 0x7FFFFFFFU);
+            if (wid < 100) wid += 100;
+            info.window_id = wid;
+            info.pid = (int32_t)pid_v;
+            info.x = x; info.y = y; info.w = w; info.h = h;
+            info.is_onscreen = json_find_bool(open_b, obj_end, "visible", true);
+            if (!app[0] && pid_v > 0) cua_hal_app_name((int32_t)pid_v, app, (int32_t)sizeof(app));
+            copy_str(info.app_name, (int32_t)sizeof(info.app_name), app[0] ? app : "Umbriel");
+            copy_str(info.title, (int32_t)sizeof(info.title), title[0] ? title : info.app_name);
+            copy_str(info.bundle_id, (int32_t)sizeof(info.bundle_id), info.app_name);
+            if (strcasestr(info.app_name, "chrom") || strcasestr(info.title, "chromium")) {
+                info.is_chromium = true;
+            }
+            out[count++] = info;
+            WlWindowEntry *ce = &g_wl_cache[g_wl_cache_count++];
+            memset(ce, 0, sizeof(*ce));
+            ce->valid = true;
+            ce->wm = LINUX_WM_UMBRIEL;
+            ce->info = info;
+            ce->tile_visible = true;
+            copy_str(ce->native_handle, (int32_t)sizeof(ce->native_handle), handle);
+            copy_str(ce->output_name, (int32_t)sizeof(ce->output_name), output);
+        }
+        p = obj_end;
+    }
+    free(buf);
+    return count;
+}
+
+static int32_t umbriel_capture_jpeg(
+    const LinuxRoutes *routes,
+    const CuaWindowInfo *info,
+    int32_t max_dim,
+    int32_t quality,
+    uint8_t **out_bytes,
+    int32_t *out_w,
+    int32_t *out_h
+) {
+    if (!routes->has_umbriel || !info) return 0;
+    char req[256];
+    snprintf(req, sizeof(req),
+        "{\"op\":\"screenshot\",\"window_id\":%u,\"x\":%d,\"y\":%d,\"width\":%d,\"height\":%d,\"max_dim\":%d,\"quality\":%d,\"format\":\"jpeg\"}",
+        info->window_id, (int)info->x, (int)info->y, (int)info->w, (int)info->h, max_dim, quality);
+    uint8_t *buf = NULL;
+    int32_t n = umbriel_rpc(routes->umbriel_socket, req, 5000, &buf, 8 * 1024 * 1024);
+    if (n <= 0 || !buf) return 0;
+
+    // Raw binary JPEG fast path.
+    if (n >= 2 && buf[0] == 0xFF && buf[1] == 0xD8) {
+        if (out_bytes) *out_bytes = buf; else free(buf);
+        if (out_w) *out_w = (int32_t)info->w;
+        if (out_h) *out_h = (int32_t)info->h;
+        return n;
+    }
+
+    // JSON envelope with base64 `"data"` / `"jpeg"` / `"image"`.
+    const char *s = (const char *)buf;
+    const char *end = s + n;
+    const char *field = strstr(s, "\"data\"");
+    if (!field) field = strstr(s, "\"jpeg\"");
+    if (!field) field = strstr(s, "\"image\"");
+    if (!field) { free(buf); return 0; }
+    const char *colon = strchr(field, ':');
+    if (!colon || colon >= end) { free(buf); return 0; }
+    const char *q1 = strchr(colon + 1, '"');
+    if (!q1 || q1 >= end) { free(buf); return 0; }
+    q1++;
+    const char *q2 = strchr(q1, '"');
+    if (!q2 || q2 <= q1 || q2 > end) { free(buf); return 0; }
+
+    long long rw = 0, rh = 0;
+    (void)json_find_int(s, end, "width", &rw);
+    (void)json_find_int(s, end, "height", &rh);
+
+    uint8_t *jpg = NULL;
+    int32_t jlen = b64_decode_alloc(q1, (size_t)(q2 - q1), &jpg);
+    free(buf);
+    if (jlen <= 0 || !jpg) return 0;
+    if (out_bytes) *out_bytes = jpg; else free(jpg);
+    if (out_w) *out_w = rw > 0 ? (int32_t)rw : (int32_t)info->w;
+    if (out_h) *out_h = rh > 0 ? (int32_t)rh : (int32_t)info->h;
+    return jlen;
+}
+
+static bool umbriel_post_mouse(const LinuxRoutes *routes, uint32_t wid, int px, int py, bool is_right, bool is_double) {
+    char req[256];
+    snprintf(req, sizeof(req),
+        "{\"op\":\"click\",\"window_id\":%u,\"x\":%d,\"y\":%d,\"button\":\"%s\",\"clicks\":%d}",
+        wid, px, py, is_right ? "right" : "left", is_double ? 2 : 1);
+    uint8_t *buf = NULL;
+    int32_t n = umbriel_rpc(routes->umbriel_socket, req, 2000, &buf, 4096);
+    bool ok = umbriel_resp_ok(buf, n);
+    if (buf) free(buf);
+    return ok;
+}
+
+static bool umbriel_hover(const LinuxRoutes *routes, uint32_t wid, int px, int py) {
+    char req[160];
+    snprintf(req, sizeof(req), "{\"op\":\"move\",\"window_id\":%u,\"x\":%d,\"y\":%d}", wid, px, py);
+    uint8_t *buf = NULL;
+    int32_t n = umbriel_rpc(routes->umbriel_socket, req, 2000, &buf, 4096);
+    bool ok = umbriel_resp_ok(buf, n);
+    if (buf) free(buf);
+    return ok;
+}
+
+static bool umbriel_post_scroll(const LinuxRoutes *routes, uint32_t wid, int px, int py, float dx, float dy) {
+    char req[220];
+    snprintf(req, sizeof(req),
+        "{\"op\":\"scroll\",\"window_id\":%u,\"x\":%d,\"y\":%d,\"dx\":%.2f,\"dy\":%.2f}",
+        wid, px, py, dx, dy);
+    uint8_t *buf = NULL;
+    int32_t n = umbriel_rpc(routes->umbriel_socket, req, 2000, &buf, 4096);
+    bool ok = umbriel_resp_ok(buf, n);
+    if (buf) free(buf);
+    return ok;
+}
+
+static bool umbriel_post_key(const LinuxRoutes *routes, uint32_t wid, const char *key_name, uint32_t mods) {
+    char k_esc[128], req[256];
+    json_escape_str(k_esc, sizeof(k_esc), key_name ? key_name : "");
+    snprintf(req, sizeof(req), "{\"op\":\"key\",\"window_id\":%u,\"key\":\"%s\",\"mods\":%u}", wid, k_esc, mods);
+    uint8_t *buf = NULL;
+    int32_t n = umbriel_rpc(routes->umbriel_socket, req, 2000, &buf, 4096);
+    bool ok = umbriel_resp_ok(buf, n);
+    if (buf) free(buf);
+    return ok;
+}
+
+static bool umbriel_post_text(const LinuxRoutes *routes, uint32_t wid, const char *utf8_text) {
+    size_t slen = strlen(utf8_text);
+    size_t esc_cap = slen * 6 + 32;
+    char *esc = (char *)malloc(esc_cap);
+    if (!esc) return false;
+    json_escape_str(esc, esc_cap, utf8_text);
+    size_t req_cap = strlen(esc) + 96;
+    char *req = (char *)malloc(req_cap);
+    if (!req) { free(esc); return false; }
+    snprintf(req, req_cap, "{\"op\":\"type\",\"window_id\":%u,\"text\":\"%s\"}", wid, esc);
+    free(esc);
+    uint8_t *buf = NULL;
+    int32_t n = umbriel_rpc(routes->umbriel_socket, req, 3000, &buf, 4096);
+    free(req);
+    bool ok = umbriel_resp_ok(buf, n);
+    if (buf) free(buf);
+    return ok;
+}
+
+static bool umbriel_post_drag(const LinuxRoutes *routes, uint32_t wid, int x0, int y0, int x1, int y1, uint16_t dur_ms) {
+    char req[256];
+    snprintf(req, sizeof(req),
+        "{\"op\":\"drag\",\"window_id\":%u,\"x0\":%d,\"y0\":%d,\"x1\":%d,\"y1\":%d,\"duration_ms\":%u}",
+        wid, x0, y0, x1, y1, (unsigned)dur_ms);
+    uint8_t *buf = NULL;
+    int32_t n = umbriel_rpc(routes->umbriel_socket, req, 3000, &buf, 4096);
+    bool ok = umbriel_resp_ok(buf, n);
+    if (buf) free(buf);
+    return ok;
+}
+
+static int32_t umbriel_frontmost_pid(const LinuxRoutes *routes) {
+    uint8_t *buf = NULL;
+    int32_t n = umbriel_rpc(routes->umbriel_socket, "{\"op\":\"active_window\"}", 1500, &buf, 4096);
+    if (n <= 0 || !buf) return 0;
+    long long pid = 0;
+    bool ok = json_find_int((const char *)buf, (const char *)buf + n, "pid", &pid);
+    free(buf);
+    return (ok && pid > 0) ? (int32_t)pid : 0;
+}
+
+static bool umbriel_activate_pid(const LinuxRoutes *routes, int32_t pid) {
+    char req[128];
+    snprintf(req, sizeof(req), "{\"op\":\"focus\",\"pid\":%d}", pid);
+    uint8_t *buf = NULL;
+    int32_t n = umbriel_rpc(routes->umbriel_socket, req, 1500, &buf, 4096);
+    bool ok = umbriel_resp_ok(buf, n);
+    if (buf) free(buf);
+    return ok;
+}
+
+static bool umbriel_close_window(const LinuxRoutes *routes, uint32_t wid) {
+    char req[128];
+    snprintf(req, sizeof(req), "{\"op\":\"close\",\"window_id\":%u}", wid);
+    uint8_t *buf = NULL;
+    int32_t n = umbriel_rpc(routes->umbriel_socket, req, 1500, &buf, 4096);
+    bool ok = umbriel_resp_ok(buf, n);
+    if (buf) free(buf);
+    return ok;
+}
+
+// ── niri Scrollable-Tiling Wayland Compositor Adapter ────────────────────────
+
+#define NIRI_MAX_OUTPUTS    16
+#define NIRI_MAX_WORKSPACES 64
+
+typedef struct {
+    char  name[64];
+    float x, y, w, h;
+} NiriOutputGeom;
+
+typedef struct {
+    long long id;
+    char      output[64];
+    bool      is_active;
+} NiriWorkspaceInfo;
+
+static int32_t niri_parse_outputs(const char *json, NiriOutputGeom *out, int32_t cap) {
+    if (!json || !out || cap <= 0) return 0;
+    const char *p = strchr(json, '{');
+    if (!p) return 0;
+    p++;
+    int32_t count = 0;
+    while (*p && count < cap) {
+        while (*p && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',')) p++;
+        if (*p != '"') break;
+        p++;
+        char key[64] = {0};
+        size_t kn = 0;
+        while (*p && *p != '"' && kn + 1 < sizeof(key)) key[kn++] = *p++;
+        if (*p != '"') break;
+        p++;
+        while (*p && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ':')) p++;
+        if (*p != '{') break;
+        const char *obj_s = p;
+        int depth = 0;
+        bool in_str = false;
+        while (*p) {
+            if (*p == '"' && (p == obj_s || *(p - 1) != '\\')) in_str = !in_str;
+            else if (!in_str) {
+                if (*p == '{') depth++;
+                else if (*p == '}') {
+                    depth--;
+                    if (depth == 0) { p++; break; }
+                }
+            }
+            p++;
+        }
+        if (depth != 0) break;
+        const char *obj_e = p;
+        const char *log_s = NULL, *log_e = NULL;
+        if (json_find_nested_obj(obj_s, obj_e, "logical", &log_s, &log_e)) {
+            NiriOutputGeom g;
+            memset(&g, 0, sizeof(g));
+            copy_str(g.name, (int32_t)sizeof(g.name), key);
+            (void)json_find_float(log_s, log_e, "x", &g.x);
+            (void)json_find_float(log_s, log_e, "y", &g.y);
+            (void)json_find_float(log_s, log_e, "width", &g.w);
+            (void)json_find_float(log_s, log_e, "height", &g.h);
+            if (g.w > 0.0f && g.h > 0.0f) {
+                out[count++] = g;
+            }
+        }
+    }
+    return count;
+}
+
+static int32_t niri_parse_workspaces(const char *json, NiriWorkspaceInfo *out, int32_t cap) {
+    if (!json || !out || cap <= 0) return 0;
+    const char *p = json;
+    int32_t count = 0;
+    while (*p && count < cap) {
+        const char *open_b = strchr(p, '{');
+        if (!open_b) break;
+        int depth = 0;
+        bool in_str = false;
+        const char *q = open_b;
+        while (*q) {
+            if (*q == '"' && (q == open_b || *(q - 1) != '\\')) in_str = !in_str;
+            else if (!in_str) {
+                if (*q == '{') depth++;
+                else if (*q == '}') {
+                    depth--;
+                    if (depth == 0) break;
+                }
+            }
+            q++;
+        }
+        if (depth != 0) break;
+        const char *end = q + 1;
+        NiriWorkspaceInfo ws;
+        memset(&ws, 0, sizeof(ws));
+        if (json_find_int(open_b, end, "id", &ws.id)) {
+            (void)json_find_str(open_b, end, "output", ws.output, (int32_t)sizeof(ws.output));
+            ws.is_active = json_find_bool(open_b, end, "is_active", false);
+            out[count++] = ws;
+        }
+        p = end;
+    }
+    return count;
+}
+
+// Pure-C niri state parser combining `niri msg -j outputs`, `workspaces`, and `windows`
+// into global multi-output compositor geometry.
+static int32_t niri_parse_state(
+    const char *outputs_json,
+    const char *workspaces_json,
+    const char *windows_json,
+    CuaWindowInfo *out,
+    int32_t cap
+) {
+    if (!windows_json || !out || cap <= 0) return 0;
+
+    NiriOutputGeom outputs[NIRI_MAX_OUTPUTS];
+    int32_t n_outputs = niri_parse_outputs(outputs_json, outputs, NIRI_MAX_OUTPUTS);
+
+    NiriWorkspaceInfo workspaces[NIRI_MAX_WORKSPACES];
+    int32_t n_ws = niri_parse_workspaces(workspaces_json, workspaces, NIRI_MAX_WORKSPACES);
+
+    g_wl_cache_count = 0;
+    int32_t count = 0;
+    const char *p = windows_json;
+    while (*p && count < cap && g_wl_cache_count < WL_CACHE_CAP) {
+        const char *open_b = strchr(p, '{');
+        if (!open_b) break;
+        int depth = 0;
+        bool in_str = false;
+        const char *q = open_b;
+        while (*q) {
+            if (*q == '"' && (q == open_b || *(q - 1) != '\\')) in_str = !in_str;
+            else if (!in_str) {
+                if (*q == '{') depth++;
+                else if (*q == '}') {
+                    depth--;
+                    if (depth == 0) break;
+                }
+            }
+            q++;
+        }
+        if (depth != 0) break;
+        const char *end = q + 1;
+
+        long long id_v = 0, pid_v = 0, ws_id = 0;
+        char app[128] = {0}, title[256] = {0};
+        (void)json_find_int(open_b, end, "id", &id_v);
+        (void)json_find_int(open_b, end, "pid", &pid_v);
+        (void)json_find_int(open_b, end, "workspace_id", &ws_id);
+        (void)json_find_str(open_b, end, "app_id", app, (int32_t)sizeof(app));
+        (void)json_find_str(open_b, end, "title", title, (int32_t)sizeof(title));
+        bool is_floating = json_find_bool(open_b, end, "is_floating", false);
+
+        // Resolve workspace -> output -> global logical origin.
+        const char *out_name = "";
+        bool ws_active = true;
+        float ox = 0.0f, oy = 0.0f, ow = 1920.0f, oh = 1080.0f;
+        for (int32_t wi = 0; wi < n_ws; wi++) {
+            if (workspaces[wi].id == ws_id) {
+                out_name = workspaces[wi].output;
+                ws_active = workspaces[wi].is_active;
+                break;
+            }
+        }
+        if (out_name[0]) {
+            for (int32_t oi = 0; oi < n_outputs; oi++) {
+                if (strcmp(outputs[oi].name, out_name) == 0) {
+                    ox = outputs[oi].x; oy = outputs[oi].y;
+                    ow = outputs[oi].w; oh = outputs[oi].h;
+                    break;
+                }
+            }
+        } else if (n_outputs > 0) {
+            out_name = outputs[0].name;
+            ox = outputs[0].x; oy = outputs[0].y;
+            ow = outputs[0].w; oh = outputs[0].h;
+        }
+
+        // Extract tiled geometry from `"layout": {...}`.
+        float tile_x = 0.0f, tile_y = 0.0f;
+        float off_x = 0.0f, off_y = 0.0f;
+        float win_w = 0.0f, win_h = 0.0f;
+        float tile_w = 0.0f, tile_h = 0.0f;
+        bool has_tile_pos = false;
+        const char *lay_s = NULL, *lay_e = NULL;
+        if (json_find_nested_obj(open_b, end, "layout", &lay_s, &lay_e)) {
+            has_tile_pos = json_find_pair(lay_s, lay_e, "tile_pos_in_workspace_view", &tile_x, &tile_y);
+            (void)json_find_pair(lay_s, lay_e, "window_offset_in_tile", &off_x, &off_y);
+            (void)json_find_pair(lay_s, lay_e, "window_size", &win_w, &win_h);
+            (void)json_find_pair(lay_s, lay_e, "tile_size", &tile_w, &tile_h);
+        }
+
+        float w = win_w >= 40.0f ? win_w : (tile_w >= 40.0f ? tile_w : ow);
+        float h = win_h >= 30.0f ? win_h : (tile_h >= 30.0f ? tile_h : oh);
+        float x = ox + (has_tile_pos ? tile_x : 0.0f) + off_x;
+        float y = oy + (has_tile_pos ? tile_y : 0.0f) + off_y;
+
+        if (id_v > 0 && w >= 40.0f && h >= 30.0f) {
+            CuaWindowInfo info;
+            memset(&info, 0, sizeof(info));
+            info.window_id = (uint32_t)id_v;
+            info.pid = (int32_t)pid_v;
+            info.x = x; info.y = y; info.w = w; info.h = h;
+            info.is_onscreen = ws_active && (has_tile_pos || is_floating);
+            info.is_off_space = !ws_active;
+            if (!app[0] && pid_v > 0) cua_hal_app_name((int32_t)pid_v, app, (int32_t)sizeof(app));
+            copy_str(info.app_name, (int32_t)sizeof(info.app_name), app[0] ? app : "niri");
+            copy_str(info.title, (int32_t)sizeof(info.title), title[0] ? title : info.app_name);
+            copy_str(info.bundle_id, (int32_t)sizeof(info.bundle_id), info.app_name);
+            if (strcasestr(info.app_name, "chrom") || strcasestr(info.title, "chromium")) {
+                info.is_chromium = true;
+            }
+            out[count++] = info;
+
+            WlWindowEntry *ce = &g_wl_cache[g_wl_cache_count++];
+            memset(ce, 0, sizeof(*ce));
+            ce->valid = true;
+            ce->wm = LINUX_WM_NIRI;
+            ce->info = info;
+            ce->tile_visible = has_tile_pos || is_floating;
+            snprintf(ce->native_handle, sizeof(ce->native_handle), "%lld", id_v);
+            copy_str(ce->output_name, (int32_t)sizeof(ce->output_name), out_name);
+        }
+        p = end;
+    }
+    return count;
+}
+
+static int32_t wl_list_niri(CuaWindowInfo *out, int32_t cap) {
+    char niri[256];
+    if (!find_in_path("niri", niri, sizeof(niri))) return 0;
+
+    char *argv_win[] = { niri, "msg", "-j", "windows", NULL };
+    uint8_t *win_buf = NULL;
+    int32_t wn = run_argv_io_timeout(argv_win, NULL, NULL, 0, 2000, &win_buf, 512 * 1024);
+    if (wn <= 0 || !win_buf) return 0;
+
+    char *argv_ws[] = { niri, "msg", "-j", "workspaces", NULL };
+    uint8_t *ws_buf = NULL;
+    (void)run_argv_io_timeout(argv_ws, NULL, NULL, 0, 1500, &ws_buf, 128 * 1024);
+
+    char *argv_out[] = { niri, "msg", "-j", "outputs", NULL };
+    uint8_t *out_buf = NULL;
+    (void)run_argv_io_timeout(argv_out, NULL, NULL, 0, 1500, &out_buf, 128 * 1024);
+
+    int32_t count = niri_parse_state(
+        (const char *)out_buf, (const char *)ws_buf, (const char *)win_buf, out, cap);
+    if (out_buf) free(out_buf);
+    if (ws_buf) free(ws_buf);
+    free(win_buf);
+    return count;
+}
+
+static int32_t niri_frontmost_pid(void) {
+    char niri[256];
+    if (!find_in_path("niri", niri, sizeof(niri))) return 0;
+    char *argv[] = { niri, "msg", "-j", "focused-window", NULL };
+    uint8_t *buf = NULL;
+    int32_t n = run_argv_io_timeout(argv, NULL, NULL, 0, 1200, &buf, 8192);
+    if (n <= 0 || !buf) return 0;
+    long long pid = 0;
+    bool ok = json_find_int((const char *)buf, (const char *)buf + n, "pid", &pid);
+    free(buf);
+    return (ok && pid > 0) ? (int32_t)pid : 0;
+}
+
+static bool niri_activate_pid(int32_t pid) {
+    char niri[256];
+    if (pid <= 0 || !find_in_path("niri", niri, sizeof(niri))) return false;
+    const WlWindowEntry *e = wl_find_cached_by_pid(pid);
+    if (!e || e->wm != LINUX_WM_NIRI) {
+        CuaWindowInfo tmp[WL_CACHE_CAP];
+        (void)wl_list_niri(tmp, WL_CACHE_CAP);
+        e = wl_find_cached_by_pid(pid);
+    }
+    if (!e || e->wm != LINUX_WM_NIRI || !e->native_handle[0]) return false;
+    char *argv[] = { niri, "msg", "action", "focus-window", "--id", (char *)e->native_handle, NULL };
+    return run_argv_ok(argv, NULL);
+}
+
+static bool niri_close_window(const WlWindowEntry *wl_e) {
+    char niri[256];
+    if (!wl_e || !wl_e->native_handle[0] || !find_in_path("niri", niri, sizeof(niri))) return false;
+    char *argv[] = { niri, "msg", "action", "close-window", "--id", (char *)wl_e->native_handle, NULL };
+    return run_argv_ok(argv, NULL);
+}
+
+// ── KDE KWin Wayland Adapter (`org.kde.KWin.ScreenShot2` + `kdotool`) ────────
+
+static int32_t wl_list_kwin(CuaWindowInfo *out, int32_t cap) {
+    if (!out || cap <= 0) return 0;
+    char kdo[256];
+    if (find_in_path("kdotool", kdo, sizeof(kdo))) {
+        char *argv[] = { kdo, "search", "--name", "", NULL };
+        uint8_t *buf = NULL;
+        int32_t n = run_argv_io_timeout(argv, NULL, NULL, 0, 2000, &buf, 32768);
+        if (n > 0 && buf) {
+            g_wl_cache_count = 0;
+            int32_t count = 0;
+            char *save = NULL;
+            for (char *uuid = strtok_r((char *)buf, "\r\n", &save);
+                 uuid && count < cap && g_wl_cache_count < WL_CACHE_CAP;
+                 uuid = strtok_r(NULL, "\r\n", &save)) {
+                if (!uuid[0]) continue;
+                CuaWindowInfo info;
+                memset(&info, 0, sizeof(info));
+                uint32_t wid = (uint32_t)(fnv1a_str64(uuid) & 0x7FFFFFFFU);
+                if (wid < 100) wid += 100;
+                info.window_id = wid;
+                info.is_onscreen = true;
+
+                // Geometry: "Position: X,Y\nGeometry: WxH"
+                char *gargv[] = { kdo, "getwindowgeometry", uuid, NULL };
+                uint8_t *gbuf = NULL;
+                if (run_argv_io_timeout(gargv, NULL, NULL, 0, 1200, &gbuf, 1024) > 0 && gbuf) {
+                    const char *gs = (const char *)gbuf;
+                    const char *pos = strstr(gs, "Position:");
+                    if (pos) (void)sscanf(pos + 9, " %f,%f", &info.x, &info.y);
+                    const char *geo = strstr(gs, "Geometry:");
+                    if (geo) (void)sscanf(geo + 9, " %fx%f", &info.w, &info.h);
+                    free(gbuf);
+                }
+                if (info.w < 40.0f || info.h < 30.0f) continue;
+
+                char *pargv[] = { kdo, "getwindowpid", uuid, NULL };
+                uint8_t *pbuf = NULL;
+                if (run_argv_io_timeout(pargv, NULL, NULL, 0, 1000, &pbuf, 128) > 0 && pbuf) {
+                    info.pid = atoi((const char *)pbuf);
+                    free(pbuf);
+                }
+                char *nargv[] = { kdo, "getwindowname", uuid, NULL };
+                uint8_t *nbuf = NULL;
+                if (run_argv_io_timeout(nargv, NULL, NULL, 0, 1000, &nbuf, 512) > 0 && nbuf) {
+                    char *s = (char *)nbuf;
+                    size_t sl = strlen(s);
+                    while (sl > 0 && (s[sl - 1] == '\n' || s[sl - 1] == '\r')) s[--sl] = '\0';
+                    copy_str(info.title, (int32_t)sizeof(info.title), s);
+                    free(nbuf);
+                }
+                char *cargv[] = { kdo, "getwindowclassname", uuid, NULL };
+                uint8_t *cbuf = NULL;
+                if (run_argv_io_timeout(cargv, NULL, NULL, 0, 1000, &cbuf, 256) > 0 && cbuf) {
+                    char *s = (char *)cbuf;
+                    size_t sl = strlen(s);
+                    while (sl > 0 && (s[sl - 1] == '\n' || s[sl - 1] == '\r')) s[--sl] = '\0';
+                    copy_str(info.app_name, (int32_t)sizeof(info.app_name), s);
+                    free(cbuf);
+                }
+                if (!info.app_name[0] && info.pid > 0) {
+                    cua_hal_app_name(info.pid, info.app_name, (int32_t)sizeof(info.app_name));
+                }
+                if (!info.app_name[0]) copy_str(info.app_name, (int32_t)sizeof(info.app_name), "KWin");
+                if (!info.title[0]) copy_str(info.title, (int32_t)sizeof(info.title), info.app_name);
+                copy_str(info.bundle_id, (int32_t)sizeof(info.bundle_id), info.app_name);
+                if (strcasestr(info.app_name, "chrom") || strcasestr(info.title, "chromium")) {
+                    info.is_chromium = true;
+                }
+                out[count++] = info;
+                WlWindowEntry *ce = &g_wl_cache[g_wl_cache_count++];
+                memset(ce, 0, sizeof(*ce));
+                ce->valid = true;
+                ce->wm = LINUX_WM_KWIN;
+                ce->info = info;
+                ce->tile_visible = true;
+                copy_str(ce->native_handle, (int32_t)sizeof(ce->native_handle), uuid);
+            }
+            free(buf);
+            if (count > 0) return count;
+        }
+    }
+
+    // Fallback: query KWin active screen geometry via `qdbus` / `qdbus6` + AT-SPI2 frames.
+    char py[256];
+    if (find_in_path("python3", py, sizeof(py))) {
+        static const char *atspi_wins_py =
+            "import sys\n"
+            "try:\n"
+            "  import gi; gi.require_version('Atspi','2.0'); from gi.repository import Atspi\n"
+            "except Exception:\n"
+            "  sys.exit(0)\n"
+            "d = Atspi.get_desktop(0)\n"
+            "if not d: sys.exit(0)\n"
+            "for i in range(d.get_child_count()):\n"
+            "  app = d.get_child_at_index(i)\n"
+            "  if not app: continue\n"
+            "  pid = 0\n"
+            "  try: pid = app.get_process_id()\n"
+            "  except Exception: pass\n"
+            "  aname = (app.get_name() or 'Wayland').replace('\\t',' ').replace('\\n',' ')\n"
+            "  for j in range(min(app.get_child_count(), 16)):\n"
+            "    win = app.get_child_at_index(j)\n"
+            "    if not win: continue\n"
+            "    try:\n"
+            "      ci = win.get_component_iface()\n"
+            "      if not ci: continue\n"
+            "      r = ci.get_extents(Atspi.CoordType.SCREEN)\n"
+            "      if r.width < 40 or r.height < 30: continue\n"
+            "      t = (win.get_name() or aname).replace('\\t',' ').replace('\\n',' ')\n"
+            "      print(f'{pid}\\t{r.x}\\t{r.y}\\t{r.width}\\t{r.height}\\t{aname}\\t{t}')\n"
+            "    except Exception: pass\n";
+        char *argv_py[] = { py, "-c", (char *)atspi_wins_py, NULL };
+        uint8_t *lines = NULL;
+        int32_t ln = run_argv_io_timeout(argv_py, NULL, NULL, 0, 1500, &lines, 32768);
+        if (ln > 0 && lines) {
+            g_wl_cache_count = 0;
+            int32_t count = 0;
+            char *save = NULL;
+            for (char *line = strtok_r((char *)lines, "\n", &save);
+                 line && count < cap && g_wl_cache_count < WL_CACHE_CAP;
+                 line = strtok_r(NULL, "\n", &save)) {
+                char *cols[7] = {0};
+                int nc = 0;
+                char *c = line;
+                while (nc < 7) {
+                    cols[nc++] = c;
+                    char *tab = strchr(c, '\t');
+                    if (!tab) break;
+                    *tab = '\0';
+                    c = tab + 1;
+                }
+                if (nc < 7) continue;
+                CuaWindowInfo info;
+                memset(&info, 0, sizeof(info));
+                char key[320];
+                snprintf(key, sizeof(key), "kwin:%s:%s:%s", cols[0], cols[5], cols[6]);
+                uint32_t wid = (uint32_t)(fnv1a_str64(key) & 0x7FFFFFFFU);
+                if (wid < 100) wid += 100;
+                info.window_id = wid;
+                info.pid = atoi(cols[0]);
+                info.x = (float)atof(cols[1]);
+                info.y = (float)atof(cols[2]);
+                info.w = (float)atof(cols[3]);
+                info.h = (float)atof(cols[4]);
+                info.is_onscreen = true;
+                copy_str(info.app_name, (int32_t)sizeof(info.app_name), cols[5]);
+                copy_str(info.title, (int32_t)sizeof(info.title), cols[6]);
+                copy_str(info.bundle_id, (int32_t)sizeof(info.bundle_id), cols[5]);
+                if (strcasestr(info.app_name, "chrom") || strcasestr(info.title, "chromium")) {
+                    info.is_chromium = true;
+                }
+                out[count++] = info;
+                WlWindowEntry *ce = &g_wl_cache[g_wl_cache_count++];
+                memset(ce, 0, sizeof(*ce));
+                ce->valid = true;
+                ce->wm = LINUX_WM_KWIN;
+                ce->info = info;
+                ce->tile_visible = true;
+                snprintf(ce->native_handle, sizeof(ce->native_handle), "%u", wid);
+            }
+            free(lines);
+            return count;
+        }
+    }
+    return 0;
+}
+
+static int32_t kwin_frontmost_pid(void) {
+    char kdo[256];
+    if (!find_in_path("kdotool", kdo, sizeof(kdo))) return 0;
+    char *argv[] = { kdo, "getactivewindow", "getwindowpid", NULL };
+    uint8_t *buf = NULL;
+    int32_t n = run_argv_io_timeout(argv, NULL, NULL, 0, 1000, &buf, 128);
+    if (n <= 0 || !buf) return 0;
+    int32_t pid = atoi((const char *)buf);
+    free(buf);
+    return pid > 0 ? pid : 0;
+}
+
+static bool kwin_activate_pid(int32_t pid) {
+    char kdo[256];
+    if (pid <= 0 || !find_in_path("kdotool", kdo, sizeof(kdo))) return false;
+    const WlWindowEntry *e = wl_find_cached_by_pid(pid);
+    if (!e || e->wm != LINUX_WM_KWIN) {
+        CuaWindowInfo tmp[WL_CACHE_CAP];
+        (void)wl_list_kwin(tmp, WL_CACHE_CAP);
+        e = wl_find_cached_by_pid(pid);
+    }
+    if (!e || e->wm != LINUX_WM_KWIN || !e->native_handle[0]) return false;
+    char *argv[] = { kdo, "windowactivate", (char *)e->native_handle, NULL };
+    return run_argv_ok(argv, NULL);
+}
+
+static bool kwin_close_window(const WlWindowEntry *wl_e) {
+    char kdo[256];
+    if (!wl_e || !wl_e->native_handle[0] || !find_in_path("kdotool", kdo, sizeof(kdo))) return false;
+    char *argv[] = { kdo, "windowclose", (char *)wl_e->native_handle, NULL };
+    return run_argv_ok(argv, NULL);
+}
+
 // ── Permissions & System Info ────────────────────────────────────────────────
 
 CuaPermissions cua_hal_check_permissions(void) {
     CuaPermissions p = {0};
-    char disp[64], wl[64], tool[256], br[512];
-    bool has_x11 = detect_display(disp, sizeof(disp)) != NULL;
-    bool has_wl = detect_wayland(wl, sizeof(wl)) != NULL;
-    bool has_xdotool = find_in_path("xdotool", tool, sizeof(tool));
-    bool has_x11_cap = find_in_path("import", tool, sizeof(tool)) || find_in_path("scrot", tool, sizeof(tool));
-    bool has_wl_in = has_wayland_input_tool(tool, sizeof(tool));
-    bool has_wl_cap = find_in_path("grim", tool, sizeof(tool));
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+    char br[512];
     bool has_browser = cua_hal_default_browser_path(br, (int32_t)sizeof(br)) > 0;
 
-    p.accessibility = has_browser || (has_x11 && has_xdotool) || (has_wl && (has_wl_in || has_wayland_wm_tool()));
-    p.screen_recording = has_browser || (has_x11 && has_x11_cap) || (has_wl && has_wl_cap);
-    p.skylight = (has_x11 && has_xdotool) || (has_wl && has_wl_in);
+    p.accessibility = has_browser || r.has_umbriel || r.wm != LINUX_WM_NONE || r.input != LINUX_IN_NONE;
+    p.screen_recording = has_browser || r.has_umbriel || r.capture != LINUX_CAP_NONE;
+    p.skylight = r.has_umbriel || r.input != LINUX_IN_NONE;
     return p;
 }
 
@@ -577,10 +1820,9 @@ uint64_t cua_hal_process_rss_bytes(void) {
 }
 
 bool cua_hal_skylight_available(void) {
-    char disp[64], wl[64], tool[256];
-    if (detect_display(disp, sizeof(disp)) != NULL && find_in_path("xdotool", tool, sizeof(tool))) return true;
-    if (detect_wayland(wl, sizeof(wl)) != NULL && has_wayland_input_tool(tool, sizeof(tool))) return true;
-    return false;
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+    return r.has_umbriel || r.input != LINUX_IN_NONE;
 }
 
 double cua_hal_hid_typing_idle_sec(void) { return 999.0; }
@@ -674,21 +1916,63 @@ static bool x11_fill_window_info(uint32_t wid, const char *disp, CuaWindowInfo *
 int32_t cua_hal_list_windows(CuaWindowInfo *out, int32_t cap) {
     if (!out || cap <= 0) return 0;
 
-    char wl[64];
-    if (detect_wayland(wl, sizeof(wl))) {
-        int32_t wn = wl_list_hyprland(out, cap);
-        if (wn > 0) return wn;
-        wn = wl_list_sway(out, cap);
-        if (wn > 0) return wn;
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+
+    switch (r.wm) {
+    case LINUX_WM_UMBRIEL: {
+        int32_t n = umbriel_list_windows(&r, out, cap);
+        if (n > 0) return n;
+        break;
+    }
+    case LINUX_WM_NIRI: {
+        int32_t n = wl_list_niri(out, cap);
+        if (n > 0) return n;
+        break;
+    }
+    case LINUX_WM_HYPRLAND: {
+        int32_t n = wl_list_hyprland(out, cap);
+        if (n > 0) return n;
+        break;
+    }
+    case LINUX_WM_SWAY: {
+        int32_t n = wl_list_sway(out, cap);
+        if (n > 0) return n;
+        break;
+    }
+    case LINUX_WM_KWIN: {
+        int32_t n = wl_list_kwin(out, cap);
+        if (n > 0) return n;
+        break;
+    }
+    case LINUX_WM_GNOME: {
+        int32_t n = wl_list_kwin(out, cap); // AT-SPI2 desktop frame enumeration works on GNOME too
+        if (n > 0) return n;
+        break;
+    }
+    default:
+        break;
     }
 
-    char disp[64], xdot[256];
-    if (!detect_display(disp, sizeof(disp))) return 0;
+    // Secondary Wayland WM fallback if primary route returned 0.
+    if (r.has_wayland) {
+        if (r.wm != LINUX_WM_HYPRLAND) {
+            int32_t wn = wl_list_hyprland(out, cap);
+            if (wn > 0) return wn;
+        }
+        if (r.wm != LINUX_WM_SWAY) {
+            int32_t wn = wl_list_sway(out, cap);
+            if (wn > 0) return wn;
+        }
+    }
+
+    char xdot[256];
+    if (!r.has_x11) return 0;
     if (!find_in_path("xdotool", xdot, sizeof(xdot))) return 0;
 
     char *argv[] = { xdot, "search", "--onlyvisible", "--name", "", NULL };
     uint8_t *buf = NULL;
-    int32_t n = run_argv_io_timeout(argv, disp, NULL, 0, 3000, &buf, 32768);
+    int32_t n = run_argv_io_timeout(argv, r.x11_display, NULL, 0, 3000, &buf, 32768);
     if (n <= 0 || !buf) return 0;
 
     int32_t count = 0;
@@ -699,7 +1983,7 @@ int32_t cua_hal_list_windows(CuaWindowInfo *out, int32_t cap) {
         uint32_t wid = (uint32_t)strtoul(tok, NULL, 10);
         if (wid == 0) continue;
         CuaWindowInfo info;
-        if (x11_fill_window_info(wid, disp, &info)) {
+        if (x11_fill_window_info(wid, r.x11_display, &info)) {
             out[count++] = info;
         }
     }
@@ -714,8 +1998,9 @@ bool cua_hal_get_window_info(uint32_t window_id, CuaWindowInfo *out) {
         *out = wl_e->info;
         return true;
     }
-    char wl[64];
-    if (detect_wayland(wl, sizeof(wl)) && has_wayland_wm_tool()) {
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+    if (r.has_umbriel || (r.has_wayland && (r.wm != LINUX_WM_NONE || has_wayland_wm_tool()))) {
         CuaWindowInfo tmp[WL_CACHE_CAP];
         (void)cua_hal_list_windows(tmp, WL_CACHE_CAP);
         wl_e = wl_find_cached(window_id);
@@ -724,9 +2009,8 @@ bool cua_hal_get_window_info(uint32_t window_id, CuaWindowInfo *out) {
             return true;
         }
     }
-    char disp[64];
-    if (!detect_display(disp, sizeof(disp))) return false;
-    return x11_fill_window_info(window_id, disp, out);
+    if (!r.has_x11) return false;
+    return x11_fill_window_info(window_id, r.x11_display, out);
 }
 
 // ── AT-SPI2 Semantic Accessibility Tree & Actions (Zero Link-Time Deps) ──────
@@ -1087,24 +2371,30 @@ int32_t cua_hal_ax_hover(int32_t pid, uint32_t window_id, uint64_t native_id, fl
     int px = (int)(info.x + info.w * norm_x);
     int py = (int)(info.y + info.h * norm_y);
 
-    char wl[64], tool[256];
-    if (detect_wayland(wl, sizeof(wl))) {
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+    if (r.input == LINUX_IN_UMBRIEL && umbriel_hover(&r, window_id, px, py)) {
+        return CUA_ACT_OK_UNVERIFIED;
+    }
+
+    char tool[256];
+    if (r.has_wayland) {
         if (find_in_path("ydotool", tool, sizeof(tool))) {
             char xs[32], ys[32];
             snprintf(xs, sizeof(xs), "%d", px);
             snprintf(ys, sizeof(ys), "%d", py);
             char *argv[] = { tool, "mousemove", "--absolute", "-x", xs, "-y", ys, NULL };
-            return run_argv_ok(argv, NULL) ? CUA_ACT_OK_UNVERIFIED : CUA_ACT_FAILED;
+            if (run_argv_ok(argv, NULL)) return CUA_ACT_OK_UNVERIFIED;
         }
     }
 
-    char disp[64], xdot[256];
-    if (!detect_display(disp, sizeof(disp)) || !find_in_path("xdotool", xdot, sizeof(xdot))) return CUA_ACT_FAILED;
+    char xdot[256];
+    if (!r.has_x11 || !find_in_path("xdotool", xdot, sizeof(xdot))) return CUA_ACT_FAILED;
     char xs[32], ys[32];
     snprintf(xs, sizeof(xs), "%d", px);
     snprintf(ys, sizeof(ys), "%d", py);
     char *argv[] = { xdot, "mousemove", "--sync", xs, ys, NULL };
-    return run_argv_ok(argv, disp) ? CUA_ACT_OK_UNVERIFIED : CUA_ACT_FAILED;
+    return run_argv_ok(argv, r.x11_display) ? CUA_ACT_OK_UNVERIFIED : CUA_ACT_FAILED;
 }
 
 int32_t cua_hal_ax_read_value(int32_t pid, uint64_t native_id, char *buf, int32_t cap) {
@@ -1132,34 +2422,367 @@ bool cua_hal_close_window_or_app(int32_t pid, uint32_t window_id, bool close_app
         copy_str(err_out, err_cap, "failed to terminate process");
         return false;
     }
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+    if (r.wm == LINUX_WM_UMBRIEL && window_id > 0 && umbriel_close_window(&r, window_id)) {
+        return true;
+    }
     const WlWindowEntry *wl_e = wl_find_cached(window_id);
     if (wl_e) {
         char tool[256];
-        if (wl_e->is_hypr && find_in_path("hyprctl", tool, sizeof(tool))) {
-            char sel[96];
-            snprintf(sel, sizeof(sel), "address:%s", wl_e->native_handle);
-            char *argv[] = { tool, "dispatch", "closewindow", sel, NULL };
-            if (run_argv_ok(argv, NULL)) return true;
-        } else if (!wl_e->is_hypr && find_in_path("swaymsg", tool, sizeof(tool))) {
-            char sel[96];
-            snprintf(sel, sizeof(sel), "[con_id=%s] kill", wl_e->native_handle);
-            char *argv[] = { tool, sel, NULL };
-            if (run_argv_ok(argv, NULL)) return true;
+        switch (wl_e->wm) {
+        case LINUX_WM_UMBRIEL:
+            if (r.has_umbriel && umbriel_close_window(&r, window_id)) return true;
+            break;
+        case LINUX_WM_NIRI:
+            if (niri_close_window(wl_e)) return true;
+            break;
+        case LINUX_WM_HYPRLAND:
+            if (find_in_path("hyprctl", tool, sizeof(tool))) {
+                char sel[96];
+                snprintf(sel, sizeof(sel), "address:%s", wl_e->native_handle);
+                char *argv[] = { tool, "dispatch", "closewindow", sel, NULL };
+                if (run_argv_ok(argv, NULL)) return true;
+            }
+            break;
+        case LINUX_WM_SWAY:
+            if (find_in_path("swaymsg", tool, sizeof(tool))) {
+                char sel[96];
+                snprintf(sel, sizeof(sel), "[con_id=%s] kill", wl_e->native_handle);
+                char *argv[] = { tool, sel, NULL };
+                if (run_argv_ok(argv, NULL)) return true;
+            }
+            break;
+        case LINUX_WM_KWIN:
+            if (kwin_close_window(wl_e)) return true;
+            break;
+        default:
+            break;
         }
     }
-    char disp[64], xdot[256], wid_s[32];
-    if (window_id > 0 && detect_display(disp, sizeof(disp)) && find_in_path("xdotool", xdot, sizeof(xdot))) {
+    char xdot[256], wid_s[32];
+    if (window_id > 0 && r.has_x11 && find_in_path("xdotool", xdot, sizeof(xdot))) {
         snprintf(wid_s, sizeof(wid_s), "%u", window_id);
         char *argv[] = { xdot, "windowclose", wid_s, NULL };
-        if (run_argv_ok(argv, disp)) return true;
+        if (run_argv_ok(argv, r.x11_display)) return true;
     }
     copy_str(err_out, err_cap, "could not close window");
     return false;
 }
 
-// ── Window Capture (Wayland grim + X11 import/scrot) & Tesseract OCR ─────────
+// ── Window Capture (Umbriel / niri / KWin ScreenShot2 / GNOME / grim / X11) ──
 
 static int32_t g_tmp_seq = 0;
+
+static int32_t read_file_alloc_max(const char *path, size_t max_bytes, uint8_t **out_bytes) {
+    if (out_bytes) *out_bytes = NULL;
+    if (!path || !path[0]) return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || (size_t)sz > max_bytes) {
+        fclose(f);
+        return 0;
+    }
+    uint8_t *buf = (uint8_t *)malloc((size_t)sz);
+    if (!buf || fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
+        if (buf) free(buf);
+        fclose(f);
+        return 0;
+    }
+    fclose(f);
+    if (out_bytes) *out_bytes = buf; else free(buf);
+    return (int32_t)sz;
+}
+
+static int32_t convert_image_file_to_jpeg(const char *src_path, int32_t max_dim, int32_t quality, uint8_t **out_bytes) {
+    if (out_bytes) *out_bytes = NULL;
+    if (!src_path || !src_path[0]) return 0;
+
+    // If file is already JPEG (0xFF 0xD8), read directly.
+    FILE *peek = fopen(src_path, "rb");
+    if (!peek) return 0;
+    uint8_t hdr[2] = {0, 0};
+    bool is_jpg = (fread(hdr, 1, 2, peek) == 2 && hdr[0] == 0xFF && hdr[1] == 0xD8);
+    fclose(peek);
+    if (is_jpg) {
+        return read_file_alloc_max(src_path, 6 * 1024 * 1024, out_bytes);
+    }
+
+    char q_s[16], geom[32], tool[256];
+    snprintf(q_s, sizeof(q_s), "%d", quality);
+    snprintf(geom, sizeof(geom), "%dx%d>", max_dim, max_dim);
+
+    if (find_in_path("convert", tool, sizeof(tool))) {
+        char *argv[] = { tool, (char *)src_path, "-resize", geom, "-quality", q_s, "jpeg:-", NULL };
+        uint8_t *buf = NULL;
+        int32_t n = run_argv_io_timeout(argv, NULL, NULL, 0, 5000, &buf, 6 * 1024 * 1024);
+        if (n > 0 && buf) {
+            if (out_bytes) *out_bytes = buf; else free(buf);
+            return n;
+        }
+    }
+    if (find_in_path("python3", tool, sizeof(tool))) {
+        static const char *conv_py =
+            "import sys, io\n"
+            "from PIL import Image\n"
+            "im = Image.open(sys.argv[1]).convert('RGB')\n"
+            "md = int(sys.argv[2])\n"
+            "if md > 0: im.thumbnail((md, md))\n"
+            "buf = io.BytesIO()\n"
+            "im.save(buf, format='JPEG', quality=int(sys.argv[3]))\n"
+            "sys.stdout.buffer.write(buf.getvalue())\n";
+        char md_s[16];
+        snprintf(md_s, sizeof(md_s), "%d", max_dim);
+        char *argv[] = { tool, "-c", (char *)conv_py, (char *)src_path, md_s, q_s, NULL };
+        uint8_t *buf = NULL;
+        int32_t n = run_argv_io_timeout(argv, NULL, NULL, 0, 5000, &buf, 6 * 1024 * 1024);
+        if (n > 0 && buf) {
+            if (out_bytes) *out_bytes = buf; else free(buf);
+            return n;
+        }
+    }
+    return 0;
+}
+
+static int32_t niri_capture_window_jpeg(
+    const CuaWindowInfo *info,
+    const WlWindowEntry *wl_e,
+    int32_t max_dim,
+    int32_t quality,
+    uint8_t **out_bytes,
+    int32_t *out_w,
+    int32_t *out_h
+) {
+    char q_s[16], grim[256], niri[256];
+    snprintf(q_s, sizeof(q_s), "%d", quality);
+
+    // 1. Tiled window / multi-output capture via `grim` using niri's logical coordinates.
+    if (find_in_path("grim", grim, sizeof(grim))) {
+        if (info->w >= 40.0f && info->h >= 30.0f && (!wl_e || wl_e->tile_visible)) {
+            char region[96];
+            snprintf(region, sizeof(region), "%d,%d %dx%d", (int)info->x, (int)info->y, (int)info->w, (int)info->h);
+            char *argv[] = { grim, "-g", region, "-t", "jpeg", "-q", q_s, "-", NULL };
+            uint8_t *buf = NULL;
+            int32_t n = run_argv_io_timeout(argv, NULL, NULL, 0, 5000, &buf, 6 * 1024 * 1024);
+            if (n > 0 && buf) {
+                if (out_bytes) *out_bytes = buf; else free(buf);
+                if (out_w) *out_w = (int32_t)info->w;
+                if (out_h) *out_h = (int32_t)info->h;
+                return n;
+            }
+        }
+        // Multi-output fallback: capture the window's specific niri output (`grim -o <output>`).
+        if (wl_e && wl_e->output_name[0]) {
+            char *argv[] = { grim, "-o", (char *)wl_e->output_name, "-t", "jpeg", "-q", q_s, "-", NULL };
+            uint8_t *buf = NULL;
+            int32_t n = run_argv_io_timeout(argv, NULL, NULL, 0, 5000, &buf, 6 * 1024 * 1024);
+            if (n > 0 && buf) {
+                if (out_bytes) *out_bytes = buf; else free(buf);
+                if (out_w) *out_w = (int32_t)info->w;
+                if (out_h) *out_h = (int32_t)info->h;
+                return n;
+            }
+        }
+    }
+
+    // 2. Native niri action screenshot fallback (`niri msg action screenshot-window`).
+    if (wl_e && wl_e->native_handle[0] && find_in_path("niri", niri, sizeof(niri))) {
+        char tmp_path[128];
+        snprintf(tmp_path, sizeof(tmp_path), "/tmp/diri-cua-niri-%d-%d.png", (int)getpid(), ++g_tmp_seq);
+        char *argv[] = {
+            niri, "msg", "action", "screenshot-window",
+            "--id", (char *)wl_e->native_handle,
+            "--path", tmp_path, NULL
+        };
+        if (run_argv_ok(argv, NULL)) {
+            int32_t n = convert_image_file_to_jpeg(tmp_path, max_dim, quality, out_bytes);
+            unlink(tmp_path);
+            if (n > 0) {
+                if (out_w) *out_w = (int32_t)info->w;
+                if (out_h) *out_h = (int32_t)info->h;
+                return n;
+            }
+        }
+        unlink(tmp_path);
+    }
+    return 0;
+}
+
+// KDE KWin Wayland capture via `org.kde.KWin.ScreenShot2` D-Bus FD interface,
+// with fallbacks to `spectacle -b -n -o` and Plasma 5 `qdbus` `/Screenshot`.
+static int32_t kwin_capture_window_jpeg(
+    const CuaWindowInfo *info,
+    int32_t max_dim,
+    int32_t quality,
+    uint8_t **out_bytes,
+    int32_t *out_w,
+    int32_t *out_h
+) {
+    char py[256];
+    if (find_in_path("python3", py, sizeof(py))) {
+        static const char *kwin_ss2_py =
+            "import os, sys, io\n"
+            "x, y, w, h, md, q = map(int, sys.argv[1:7])\n"
+            "try:\n"
+            "  import gi; gi.require_version('Gio','2.0'); from gi.repository import Gio, GLib\n"
+            "except Exception:\n"
+            "  sys.exit(1)\n"
+            "bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)\n"
+            "r_fd, w_fd = os.pipe()\n"
+            "fd_list = Gio.UnixFDList.new()\n"
+            "idx = fd_list.append(w_fd)\n"
+            "os.close(w_fd)\n"
+            "opts = {'include-cursor': GLib.Variant('b', False), 'include-decoration': GLib.Variant('b', False)}\n"
+            "try:\n"
+            "  if w >= 40 and h >= 30:\n"
+            "    res, _ = bus.call_with_unix_fd_list_sync(\n"
+            "      'org.kde.KWin.ScreenShot2', '/org/kde/KWin/ScreenShot2', 'org.kde.KWin.ScreenShot2',\n"
+            "      'CaptureArea', GLib.Variant('(iiuua{sv}h)', (x, y, w, h, opts, idx)),\n"
+            "      GLib.VariantType('(a{sv})'), Gio.DBusCallFlags.NONE, 4000, fd_list, None)\n"
+            "  else:\n"
+            "    res, _ = bus.call_with_unix_fd_list_sync(\n"
+            "      'org.kde.KWin.ScreenShot2', '/org/kde/KWin/ScreenShot2', 'org.kde.KWin.ScreenShot2',\n"
+            "      'CaptureWorkspace', GLib.Variant('(a{sv}h)', (opts, idx)),\n"
+            "      GLib.VariantType('(a{sv})'), Gio.DBusCallFlags.NONE, 4000, fd_list, None)\n"
+            "except Exception:\n"
+            "  os.close(r_fd)\n"
+            "  sys.exit(1)\n"
+            "meta = res.unpack()[0]\n"
+            "iw, ih, stride = int(meta.get('width', w)), int(meta.get('height', h)), int(meta.get('stride', w * 4))\n"
+            "chunks = []\n"
+            "while True:\n"
+            "  b = os.read(r_fd, 65536)\n"
+            "  if not b: break\n"
+            "  chunks.append(b)\n"
+            "os.close(r_fd)\n"
+            "raw = b''.join(chunks)\n"
+            "if len(raw) < stride * ih or iw <= 0 or ih <= 0: sys.exit(1)\n"
+            "from PIL import Image\n"
+            "im = Image.frombytes('RGBA', (iw, ih), raw, 'raw', 'BGRA', stride, 1).convert('RGB')\n"
+            "if md > 0: im.thumbnail((md, md))\n"
+            "out = io.BytesIO()\n"
+            "im.save(out, format='JPEG', quality=q)\n"
+            "sys.stdout.buffer.write(out.getvalue())\n";
+        char xs[16], ys[16], ws[16], hs[16], mds[16], qs[16];
+        snprintf(xs, sizeof(xs), "%d", (int)info->x);
+        snprintf(ys, sizeof(ys), "%d", (int)info->y);
+        snprintf(ws, sizeof(ws), "%d", (int)info->w);
+        snprintf(hs, sizeof(hs), "%d", (int)info->h);
+        snprintf(mds, sizeof(mds), "%d", max_dim);
+        snprintf(qs, sizeof(qs), "%d", quality);
+        char *argv[] = { py, "-c", (char *)kwin_ss2_py, xs, ys, ws, hs, mds, qs, NULL };
+        uint8_t *buf = NULL;
+        int32_t n = run_argv_io_timeout(argv, NULL, NULL, 0, 5000, &buf, 6 * 1024 * 1024);
+        if (n > 2 && buf && buf[0] == 0xFF && buf[1] == 0xD8) {
+            if (out_bytes) *out_bytes = buf; else free(buf);
+            if (out_w) *out_w = (int32_t)info->w;
+            if (out_h) *out_h = (int32_t)info->h;
+            return n;
+        }
+        if (buf) free(buf);
+    }
+
+    // Fallback 2: KDE `spectacle` (native ScreenShot2 client).
+    char spec[256];
+    if (find_in_path("spectacle", spec, sizeof(spec))) {
+        char tmp_path[128];
+        snprintf(tmp_path, sizeof(tmp_path), "/tmp/diri-cua-kwin-%d-%d.jpg", (int)getpid(), ++g_tmp_seq);
+        char *argv[] = { spec, "-b", "-n", "-a", "-o", tmp_path, NULL };
+        if (run_argv_ok(argv, NULL)) {
+            int32_t n = convert_image_file_to_jpeg(tmp_path, max_dim, quality, out_bytes);
+            unlink(tmp_path);
+            if (n > 0) {
+                if (out_w) *out_w = (int32_t)info->w;
+                if (out_h) *out_h = (int32_t)info->h;
+                return n;
+            }
+        }
+        unlink(tmp_path);
+    }
+
+    // Fallback 3: `qdbus6` / `qdbus` Plasma 5 `org.kde.KWin /Screenshot`.
+    char qdbus[256];
+    if (find_qdbus_bin(qdbus, sizeof(qdbus))) {
+        char *argv[] = { qdbus, "org.kde.KWin", "/Screenshot", "screenshotFullscreen", NULL };
+        uint8_t *pbuf = NULL;
+        int32_t pn = run_argv_io_timeout(argv, NULL, NULL, 0, 4000, &pbuf, 1024);
+        if (pn > 0 && pbuf) {
+            char *path = (char *)pbuf;
+            size_t pl = strlen(path);
+            while (pl > 0 && (path[pl - 1] == '\n' || path[pl - 1] == '\r' || path[pl - 1] == ' ')) path[--pl] = '\0';
+            if (path[0] == '/') {
+                int32_t n = convert_image_file_to_jpeg(path, max_dim, quality, out_bytes);
+                unlink(path);
+                free(pbuf);
+                if (n > 0) {
+                    if (out_w) *out_w = (int32_t)info->w;
+                    if (out_h) *out_h = (int32_t)info->h;
+                    return n;
+                }
+            } else {
+                free(pbuf);
+            }
+        }
+    }
+    return 0;
+}
+
+static int32_t gnome_capture_window_jpeg(
+    const CuaWindowInfo *info,
+    int32_t max_dim,
+    int32_t quality,
+    uint8_t **out_bytes,
+    int32_t *out_w,
+    int32_t *out_h
+) {
+    char tmp_path[128];
+    snprintf(tmp_path, sizeof(tmp_path), "/tmp/diri-cua-gnome-%d-%d.png", (int)getpid(), ++g_tmp_seq);
+
+    char gdbus[256];
+    if (find_in_path("gdbus", gdbus, sizeof(gdbus))) {
+        char xs[16], ys[16], ws[16], hs[16];
+        snprintf(xs, sizeof(xs), "%d", (int)info->x);
+        snprintf(ys, sizeof(ys), "%d", (int)info->y);
+        snprintf(ws, sizeof(ws), "%d", (int)info->w);
+        snprintf(hs, sizeof(hs), "%d", (int)info->h);
+        char *argv[] = {
+            gdbus, "call", "--session",
+            "--dest", "org.gnome.Shell.Screenshot",
+            "--object-path", "/org/gnome/Shell/Screenshot",
+            "--method", "org.gnome.Shell.Screenshot.ScreenshotArea",
+            xs, ys, ws, hs, "false", tmp_path, NULL
+        };
+        if (run_argv_ok(argv, NULL)) {
+            int32_t n = convert_image_file_to_jpeg(tmp_path, max_dim, quality, out_bytes);
+            unlink(tmp_path);
+            if (n > 0) {
+                if (out_w) *out_w = (int32_t)info->w;
+                if (out_h) *out_h = (int32_t)info->h;
+                return n;
+            }
+        }
+        unlink(tmp_path);
+    }
+
+    char gshot[256];
+    if (find_in_path("gnome-screenshot", gshot, sizeof(gshot))) {
+        char *argv[] = { gshot, "-w", "-f", tmp_path, NULL };
+        if (run_argv_ok(argv, NULL)) {
+            int32_t n = convert_image_file_to_jpeg(tmp_path, max_dim, quality, out_bytes);
+            unlink(tmp_path);
+            if (n > 0) {
+                if (out_w) *out_w = (int32_t)info->w;
+                if (out_h) *out_h = (int32_t)info->h;
+                return n;
+            }
+        }
+        unlink(tmp_path);
+    }
+    return 0;
+}
 
 int32_t cua_hal_capture_window_jpeg(
     uint32_t window_id,
@@ -1184,9 +2807,39 @@ int32_t cua_hal_capture_window_jpeg(
     char q_s[16];
     snprintf(q_s, sizeof(q_s), "%d", q);
 
-    // 1. Wayland capture via `grim`
-    char wl[64], grim[256];
-    if (detect_wayland(wl, sizeof(wl)) && find_in_path("grim", grim, sizeof(grim))) {
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+    const WlWindowEntry *wl_e = wl_find_cached(window_id);
+
+    // Primary capture route chosen by LinuxRoutes.
+    switch (r.capture) {
+    case LINUX_CAP_UMBRIEL: {
+        int32_t n = umbriel_capture_jpeg(&r, &info, mdim, q, out_bytes, out_w, out_h);
+        if (n > 0) return n;
+        break;
+    }
+    case LINUX_CAP_NIRI: {
+        int32_t n = niri_capture_window_jpeg(&info, wl_e, mdim, q, out_bytes, out_w, out_h);
+        if (n > 0) return n;
+        break;
+    }
+    case LINUX_CAP_KWIN_DBUS: {
+        int32_t n = kwin_capture_window_jpeg(&info, mdim, q, out_bytes, out_w, out_h);
+        if (n > 0) return n;
+        break;
+    }
+    case LINUX_CAP_GNOME_DBUS: {
+        int32_t n = gnome_capture_window_jpeg(&info, mdim, q, out_bytes, out_w, out_h);
+        if (n > 0) return n;
+        break;
+    }
+    default:
+        break;
+    }
+
+    // Wayland capture fallback via `grim` (Hyprland / Sway / generic wlroots).
+    char grim[256];
+    if (r.has_wayland && find_in_path("grim", grim, sizeof(grim))) {
         char region[96];
         snprintf(region, sizeof(region), "%d,%d %dx%d", (int)info.x, (int)info.y, (int)info.w, (int)info.h);
         char *argv[] = { grim, "-g", region, "-t", "jpeg", "-q", q_s, "-", NULL };
@@ -1200,15 +2853,15 @@ int32_t cua_hal_capture_window_jpeg(
         }
     }
 
-    // 2. X11 / Xvfb capture via ImageMagick `import`
-    char disp[64], imp[256], wid_s[32], geom[32];
-    if (!detect_display(disp, sizeof(disp))) return 0;
+    // X11 / Xvfb capture via ImageMagick `import`.
+    char imp[256], wid_s[32], geom[32];
+    if (!r.has_x11) return 0;
     if (find_in_path("import", imp, sizeof(imp))) {
         snprintf(wid_s, sizeof(wid_s), "%u", window_id);
         snprintf(geom, sizeof(geom), "%dx%d>", mdim, mdim);
         char *argv[] = { imp, "-window", wid_s, "-resize", geom, "-quality", q_s, "jpeg:-", NULL };
         uint8_t *buf = NULL;
-        int32_t n = run_argv_io_timeout(argv, disp, NULL, 0, 6000, &buf, 6 * 1024 * 1024);
+        int32_t n = run_argv_io_timeout(argv, r.x11_display, NULL, 0, 6000, &buf, 6 * 1024 * 1024);
         if (n > 0 && buf) {
             if (out_bytes) *out_bytes = buf; else free(buf);
             if (out_w) *out_w = (int32_t)info.w;
@@ -1217,33 +2870,20 @@ int32_t cua_hal_capture_window_jpeg(
         }
     }
 
-    // 3. X11 fallback via `scrot`
+    // X11 fallback via `scrot`.
     char scrot[256];
     if (find_in_path("scrot", scrot, sizeof(scrot))) {
         char tmp_path[128], area[96];
         snprintf(tmp_path, sizeof(tmp_path), "/tmp/diri-cua-cap-%d-%d.jpg", (int)getpid(), ++g_tmp_seq);
         snprintf(area, sizeof(area), "%d,%d,%d,%d", (int)info.x, (int)info.y, (int)info.w, (int)info.h);
         char *argv[] = { scrot, "-a", area, "-q", q_s, "-o", tmp_path, NULL };
-        bool ok = run_argv_ok(argv, disp);
-        if (ok) {
-            FILE *f = fopen(tmp_path, "rb");
-            if (f) {
-                fseek(f, 0, SEEK_END);
-                long sz = ftell(f);
-                fseek(f, 0, SEEK_SET);
-                if (sz > 0 && sz <= 6 * 1024 * 1024) {
-                    uint8_t *buf = (uint8_t *)malloc((size_t)sz);
-                    if (buf && fread(buf, 1, (size_t)sz, f) == (size_t)sz) {
-                        fclose(f);
-                        unlink(tmp_path);
-                        if (out_bytes) *out_bytes = buf; else free(buf);
-                        if (out_w) *out_w = (int32_t)info.w;
-                        if (out_h) *out_h = (int32_t)info.h;
-                        return (int32_t)sz;
-                    }
-                    if (buf) free(buf);
-                }
-                fclose(f);
+        if (run_argv_ok(argv, r.x11_display)) {
+            int32_t n = read_file_alloc_max(tmp_path, 6 * 1024 * 1024, out_bytes);
+            unlink(tmp_path);
+            if (n > 0) {
+                if (out_w) *out_w = (int32_t)info.w;
+                if (out_h) *out_h = (int32_t)info.h;
+                return n;
             }
         }
         unlink(tmp_path);
@@ -1543,7 +3183,7 @@ int32_t cua_hal_extract_pdf_text(const char *path_or_url, uint8_t **out_text, in
     return n;
 }
 
-// ── Targeted Input (Wayland wlrctl/ydotool + X11 xdotool) ────────────────────
+// ── Targeted Input (Umbriel IPC + Wayland ydotool/wlrctl + X11 xdotool) ──────
 
 bool cua_hal_post_mouse_ex(
     int32_t pid,
@@ -1562,9 +3202,18 @@ bool cua_hal_post_mouse_ex(
     int px = (int)(info.x + info.w * norm_x);
     int py = (int)(info.y + info.h * norm_y);
 
-    // 1. Wayland path (ydotool / wlrctl)
-    char wl[64], tool[256];
-    if (detect_wayland(wl, sizeof(wl))) {
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+
+    // 1. Dedicated Umbriel IPC socket backend.
+    if (r.input == LINUX_IN_UMBRIEL && umbriel_post_mouse(&r, window_id, px, py, is_right, is_double)) {
+        copy_str(method_out, method_cap, "wayland_umbriel");
+        return true;
+    }
+
+    // 2. Wayland path (ydotool / wlrctl)
+    char tool[256];
+    if (r.has_wayland) {
         if (find_in_path("ydotool", tool, sizeof(tool))) {
             char xs[32], ys[32];
             snprintf(xs, sizeof(xs), "%d", px);
@@ -1593,9 +3242,9 @@ bool cua_hal_post_mouse_ex(
         }
     }
 
-    // 2. X11 / Xvfb path via xdotool (targeted --window first to avoid focus steal)
-    char disp[64], xdot[256];
-    if (!detect_display(disp, sizeof(disp)) || !find_in_path("xdotool", xdot, sizeof(xdot))) return false;
+    // 3. X11 / Xvfb path via xdotool (targeted --window first to avoid focus steal)
+    char xdot[256];
+    if (!r.has_x11 || !find_in_path("xdotool", xdot, sizeof(xdot))) return false;
     char wid_s[32], rx_s[32], ry_s[32], xs[32], ys[32], btn[8], rep[8];
     snprintf(wid_s, sizeof(wid_s), "%u", window_id);
     snprintf(rx_s, sizeof(rx_s), "%d", (int)(info.w * norm_x));
@@ -1610,13 +3259,13 @@ bool cua_hal_post_mouse_ex(
             xdot, "mousemove", "--window", wid_s, "--sync", rx_s, ry_s,
             "click", "--window", wid_s, "--repeat", rep, btn, NULL
         };
-        if (run_argv_ok(argv_bg, disp)) {
+        if (run_argv_ok(argv_bg, r.x11_display)) {
             copy_str(method_out, method_cap, "x11_xdotool_window");
             return true;
         }
     }
     char *argv[] = { xdot, "mousemove", "--sync", xs, ys, "click", "--repeat", rep, btn, NULL };
-    bool ok = run_argv_ok(argv, disp);
+    bool ok = run_argv_ok(argv, r.x11_display);
     if (ok) copy_str(method_out, method_cap, "x11_xdotool");
     return ok;
 }
@@ -1635,12 +3284,20 @@ bool cua_hal_post_mouse(int32_t pid, uint32_t window_id, float norm_x, float nor
 }
 
 bool cua_hal_post_scroll(int32_t pid, uint32_t window_id, float norm_x, float norm_y, float dx, float dy) {
-    (void)pid; (void)dx;
+    (void)pid;
     CuaWindowInfo info;
     if (!cua_hal_get_window_info(window_id, &info)) return false;
 
-    char wl[64], tool[256];
-    if (detect_wayland(wl, sizeof(wl))) {
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+    if (r.input == LINUX_IN_UMBRIEL) {
+        int px = (int)(info.x + info.w * norm_x);
+        int py = (int)(info.y + info.h * norm_y);
+        if (umbriel_post_scroll(&r, window_id, px, py, dx, dy)) return true;
+    }
+
+    char tool[256];
+    if (r.has_wayland) {
         if (find_in_path("wlrctl", tool, sizeof(tool))) {
             char dys[32];
             snprintf(dys, sizeof(dys), "%d", (int)dy);
@@ -1649,8 +3306,8 @@ bool cua_hal_post_scroll(int32_t pid, uint32_t window_id, float norm_x, float no
         }
     }
 
-    char disp[64], xdot[256];
-    if (!detect_display(disp, sizeof(disp)) || !find_in_path("xdotool", xdot, sizeof(xdot))) return false;
+    char xdot[256];
+    if (!r.has_x11 || !find_in_path("xdotool", xdot, sizeof(xdot))) return false;
     char wid_s[32], rx_s[32], ry_s[32], btn[8], rep[8];
     snprintf(wid_s, sizeof(wid_s), "%u", window_id);
     snprintf(rx_s, sizeof(rx_s), "%d", (int)(info.w * norm_x));
@@ -1666,13 +3323,13 @@ bool cua_hal_post_scroll(int32_t pid, uint32_t window_id, float norm_x, float no
             xdot, "mousemove", "--window", wid_s, "--sync", rx_s, ry_s,
             "click", "--window", wid_s, "--repeat", rep, btn, NULL
         };
-        if (run_argv_ok(argv_bg, disp)) return true;
+        if (run_argv_ok(argv_bg, r.x11_display)) return true;
     }
     char xs[32], ys[32];
     snprintf(xs, sizeof(xs), "%d", (int)(info.x + info.w * norm_x));
     snprintf(ys, sizeof(ys), "%d", (int)(info.y + info.h * norm_y));
     char *argv[] = { xdot, "mousemove", "--sync", xs, ys, "click", "--repeat", rep, btn, NULL };
-    return run_argv_ok(argv, disp);
+    return run_argv_ok(argv, r.x11_display);
 }
 
 bool cua_hal_post_key(int32_t pid, uint16_t keycode, uint32_t mods) {
@@ -1709,10 +3366,18 @@ bool cua_hal_post_key_named(
     int32_t method_cap
 ) {
     (void)pid; (void)physical_keycode_only;
-    char disp[64], xdot[256], wid_s[32], combo[128];
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+
+    if (r.input == LINUX_IN_UMBRIEL && umbriel_post_key(&r, window_id, key_name, mods)) {
+        copy_str(method_out, method_cap, "wayland_umbriel");
+        return true;
+    }
+
+    char xdot[256], wid_s[32], combo[128];
 
     // X11 targeted --window key delivery (zero focus steal!)
-    if (detect_display(disp, sizeof(disp)) && find_in_path("xdotool", xdot, sizeof(xdot))) {
+    if (r.has_x11 && find_in_path("xdotool", xdot, sizeof(xdot))) {
         combo[0] = '\0';
         if (mods & 1) strcat(combo, "shift+");
         if (mods & 2) strcat(combo, "ctrl+");
@@ -1723,10 +3388,10 @@ bool cua_hal_post_key_named(
         if (window_id > 0) {
             snprintf(wid_s, sizeof(wid_s), "%u", window_id);
             char *argv[] = { xdot, "key", "--window", wid_s, combo, NULL };
-            ok = run_argv_ok(argv, disp);
+            ok = run_argv_ok(argv, r.x11_display);
         } else {
             char *argv[] = { xdot, "key", combo, NULL };
-            ok = run_argv_ok(argv, disp);
+            ok = run_argv_ok(argv, r.x11_display);
         }
         if (ok) {
             copy_str(method_out, method_cap, window_id > 0 ? "x11_xdotool_window" : "x11_xdotool");
@@ -1735,8 +3400,8 @@ bool cua_hal_post_key_named(
     }
 
     // Wayland fallback via wlrctl keyboard type
-    char wl[64], tool[256];
-    if (detect_wayland(wl, sizeof(wl)) && find_in_path("wlrctl", tool, sizeof(tool))) {
+    char tool[256];
+    if (r.has_wayland && find_in_path("wlrctl", tool, sizeof(tool))) {
         if (mods == 0 && key_name && strlen(key_name) == 1) {
             char *argv[] = { tool, "keyboard", "type", (char *)key_name, NULL };
             if (run_argv_ok(argv, NULL)) {
@@ -1759,8 +3424,16 @@ bool cua_hal_post_text_ex(
     (void)pid; (void)physical_keycode_only;
     if (!utf8_text || !utf8_text[0]) return true;
 
-    char wl[64], tool[256];
-    if (detect_wayland(wl, sizeof(wl))) {
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+
+    if (r.input == LINUX_IN_UMBRIEL && umbriel_post_text(&r, window_id, utf8_text)) {
+        copy_str(method_out, method_cap, "wayland_umbriel");
+        return true;
+    }
+
+    char tool[256];
+    if (r.has_wayland) {
         if (find_in_path("wlrctl", tool, sizeof(tool))) {
             char *argv[] = { tool, "keyboard", "type", (char *)utf8_text, NULL };
             if (run_argv_ok(argv, NULL)) {
@@ -1777,16 +3450,16 @@ bool cua_hal_post_text_ex(
         }
     }
 
-    char disp[64], xdot[256], wid_s[32];
-    if (!detect_display(disp, sizeof(disp)) || !find_in_path("xdotool", xdot, sizeof(xdot))) return false;
+    char xdot[256], wid_s[32];
+    if (!r.has_x11 || !find_in_path("xdotool", xdot, sizeof(xdot))) return false;
     bool ok = false;
     if (window_id > 0) {
         snprintf(wid_s, sizeof(wid_s), "%u", window_id);
         char *argv[] = { xdot, "type", "--window", wid_s, "--delay", "2", "--", (char *)utf8_text, NULL };
-        ok = run_argv_ok(argv, disp);
+        ok = run_argv_ok(argv, r.x11_display);
     } else {
         char *argv[] = { xdot, "type", "--delay", "2", "--", (char *)utf8_text, NULL };
-        ok = run_argv_ok(argv, disp);
+        ok = run_argv_ok(argv, r.x11_display);
     }
     if (ok) copy_str(method_out, method_cap, window_id > 0 ? "x11_xdotool_window" : "x11_xdotool");
     return ok;
@@ -1797,18 +3470,29 @@ bool cua_hal_post_text(int32_t pid, const char *utf8_text) {
 }
 
 bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms) {
-    (void)pid; (void)duration_ms;
-    char disp[64], xdot[256];
-    if (!detect_display(disp, sizeof(disp)) || !find_in_path("xdotool", xdot, sizeof(xdot))) return false;
+    (void)pid;
     CuaWindowInfo info;
     if (!cua_hal_get_window_info(window_id, &info)) return false;
+    int px0 = (int)(info.x + info.w * x0);
+    int py0 = (int)(info.y + info.h * y0);
+    int px1 = (int)(info.x + info.w * x1);
+    int py1 = (int)(info.y + info.h * y1);
+
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+    if (r.input == LINUX_IN_UMBRIEL && umbriel_post_drag(&r, window_id, px0, py0, px1, py1, duration_ms)) {
+        return true;
+    }
+
+    char xdot[256];
+    if (!r.has_x11 || !find_in_path("xdotool", xdot, sizeof(xdot))) return false;
     char sx0[32], sy0[32], sx1[32], sy1[32];
-    snprintf(sx0, sizeof(sx0), "%d", (int)(info.x + info.w * x0));
-    snprintf(sy0, sizeof(sy0), "%d", (int)(info.y + info.h * y0));
-    snprintf(sx1, sizeof(sx1), "%d", (int)(info.x + info.w * x1));
-    snprintf(sy1, sizeof(sy1), "%d", (int)(info.y + info.h * y1));
+    snprintf(sx0, sizeof(sx0), "%d", px0);
+    snprintf(sy0, sizeof(sy0), "%d", py0);
+    snprintf(sx1, sizeof(sx1), "%d", px1);
+    snprintf(sy1, sizeof(sy1), "%d", py1);
     char *argv[] = { xdot, "mousemove", "--sync", sx0, sy0, "mousedown", "1", "mousemove", "--sync", sx1, sy1, "mouseup", "1", NULL };
-    return run_argv_ok(argv, disp);
+    return run_argv_ok(argv, r.x11_display);
 }
 
 bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, uint32_t mods) {
@@ -2039,8 +3723,24 @@ bool    cua_hal_rim_gpu_alive(void) { return false; }
 // ── Focus / App Info / Launch ────────────────────────────────────────────────
 
 int32_t cua_hal_frontmost_pid(void) {
-    char wl[64], tool[256];
-    if (detect_wayland(wl, sizeof(wl)) && find_in_path("hyprctl", tool, sizeof(tool))) {
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+
+    if (r.wm == LINUX_WM_UMBRIEL) {
+        int32_t pid = umbriel_frontmost_pid(&r);
+        if (pid > 0) return pid;
+    }
+    if (r.wm == LINUX_WM_NIRI) {
+        int32_t pid = niri_frontmost_pid();
+        if (pid > 0) return pid;
+    }
+    if (r.wm == LINUX_WM_KWIN) {
+        int32_t pid = kwin_frontmost_pid();
+        if (pid > 0) return pid;
+    }
+
+    char tool[256];
+    if (r.has_wayland && find_in_path("hyprctl", tool, sizeof(tool))) {
         char *argv[] = { tool, "activewindow", "-j", NULL };
         uint8_t *buf = NULL;
         int32_t n = run_argv_io_timeout(argv, NULL, NULL, 0, 1000, &buf, 8192);
@@ -2051,11 +3751,11 @@ int32_t cua_hal_frontmost_pid(void) {
             if (ok && pid > 0) return (int32_t)pid;
         }
     }
-    char disp[64], xdot[256];
-    if (detect_display(disp, sizeof(disp)) && find_in_path("xdotool", xdot, sizeof(xdot))) {
+    char xdot[256];
+    if (r.has_x11 && find_in_path("xdotool", xdot, sizeof(xdot))) {
         char *argv[] = { xdot, "getactivewindow", "getwindowpid", NULL };
         uint8_t *buf = NULL;
-        int32_t n = run_argv_io_timeout(argv, disp, NULL, 0, 1000, &buf, 256);
+        int32_t n = run_argv_io_timeout(argv, r.x11_display, NULL, 0, 1000, &buf, 256);
         if (n > 0 && buf) {
             int32_t pid = atoi((const char *)buf);
             free(buf);
@@ -2067,27 +3767,34 @@ int32_t cua_hal_frontmost_pid(void) {
 
 bool cua_hal_activate_pid(int32_t pid) {
     if (pid <= 0) return false;
-    char wl[64], tool[256];
-    if (detect_wayland(wl, sizeof(wl)) && find_in_path("hyprctl", tool, sizeof(tool))) {
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+
+    if (r.wm == LINUX_WM_UMBRIEL && umbriel_activate_pid(&r, pid)) return true;
+    if (r.wm == LINUX_WM_NIRI && niri_activate_pid(pid)) return true;
+    if (r.wm == LINUX_WM_KWIN && kwin_activate_pid(pid)) return true;
+
+    char tool[256];
+    if (r.has_wayland && find_in_path("hyprctl", tool, sizeof(tool))) {
         char sel[64];
         snprintf(sel, sizeof(sel), "pid:%d", pid);
         char *argv[] = { tool, "dispatch", "focuswindow", sel, NULL };
         if (run_argv_ok(argv, NULL)) return true;
     }
-    char disp[64], xdot[256];
-    if (detect_display(disp, sizeof(disp)) && find_in_path("xdotool", xdot, sizeof(xdot))) {
+    char xdot[256];
+    if (r.has_x11 && find_in_path("xdotool", xdot, sizeof(xdot))) {
         char pid_s[32];
         snprintf(pid_s, sizeof(pid_s), "%d", pid);
         char *sargv[] = { xdot, "search", "--onlyvisible", "--pid", pid_s, NULL };
         uint8_t *buf = NULL;
-        if (run_argv_io_timeout(sargv, disp, NULL, 0, 1500, &buf, 4096) > 0 && buf) {
+        if (run_argv_io_timeout(sargv, r.x11_display, NULL, 0, 1500, &buf, 4096) > 0 && buf) {
             uint32_t wid = (uint32_t)strtoul((const char *)buf, NULL, 10);
             free(buf);
             if (wid > 0) {
                 char wid_s[32];
                 snprintf(wid_s, sizeof(wid_s), "%u", wid);
                 char *aargv[] = { xdot, "windowactivate", wid_s, NULL };
-                return run_argv_ok(aargv, disp);
+                return run_argv_ok(aargv, r.x11_display);
             }
         }
     }
