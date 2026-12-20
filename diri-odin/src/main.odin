@@ -4312,7 +4312,6 @@ app_frame :: proc "c" (
 				copy(g_app.agents[ai].title_buf[:tn], lbl[:tn])
 				g_app.agents[ai].title_len = tn
 			}
-			if bt.is_loading do term_ambient_anim = true
 		}
 	}
 
