@@ -101,9 +101,19 @@ qchat_dragging :: proc() -> bool {return g_qc.drag}
 qchat_pointer_y :: proc() -> f32 {return g_qc.y}
 
 @(private = "file")
+qc_ends_with_quote :: proc(s: string) -> bool {
+	t := strings.trim_right(s, " \t\r\n")
+	if len(t) == 0 do return false
+	line := t[strings.last_index_byte(t, '\n') + 1:]
+	return strings.has_prefix(line, ">")
+}
+
 qc_text :: proc(q: ^Queued_Message) -> string {
-	body := prompt_strip_side(q.prompt)
-	if len(q.attachments) > 0 do body = fmt.tprintf("%s  +%d", body, len(q.attachments))
+	body := inline_quotes_to_runes(inline_refs_to_runes(prompt_strip_side(q.prompt), q.attachments[:])) // numbers, as in the chat
+	if len(q.attachments) > 0 {
+		if qc_ends_with_quote(body) do body = fmt.tprintf("%s\n+%d", strings.trim_right(body, "\r\n"), len(q.attachments))
+		else do body = fmt.tprintf("%s  +%d", body, len(q.attachments))
+	}
 	return privacy_mode_active() ? privacy_redact_text(body, context.temp_allocator) : body
 }
 

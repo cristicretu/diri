@@ -193,7 +193,7 @@ chat_draw_stream :: proc(
 			// Attachments: thumbnails + file chips in a row above the bubble (msg_header.odin)
 			att_h, u_bub_h, lh, used_w := chat_user_block_h(m, v.col_w, v.sm.body_pt)
 			u_ref_mask := user_msg_ref_mask(m)
-			att_r := draw_user_attachments(dl, m.attachments[:], v.col_x + v.col_w, cy, max_bw, th, ZOOM_KEY_CHAT | v.zoom << 40 | u64(mi) << 8, u_ref_mask)
+			att_r := draw_user_attachments(dl, m.attachments[:], v.col_x + v.col_w, cy, max_bw, th, ZOOM_KEY_CHAT | v.zoom << 40 | u64(mi) << 8, u_ref_mask, user_msg_quote_mask(m))
 			cy += att_h
 			bw, text_dx := user_bubble_fit(used_w, 14.0, USER_BUBBLE_R, max_bw) // msg_header.odin
 			bh := u_bub_h
@@ -221,7 +221,7 @@ chat_draw_stream :: proc(
 				if mi + 1 < n_msgs && !live.messages[mi + 1].from_user {
 					paired = live.messages[mi + 1].text
 				}
-				msg_scroller_record_item(v.rail, mi, msg_y_start + chat_y0 - v.vp.y, att_h + bh, prompt_strip_side(m.text), paired)
+				msg_scroller_record_item(v.rail, mi, msg_y_start + chat_y0 - v.vp.y, att_h + bh, prompt_preview(prompt_strip_side(m.text)), paired)
 			}
 		} else {
 			// Group-chat author: logo in the left gutter on the first reply of a run (msg_header.odin)

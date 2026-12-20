@@ -128,12 +128,12 @@ si_make_thread :: proc(p: ^Provisional_Send) -> Store_Thread {
 	}
 	um := Store_Message{from_user = true, model_id = strings.clone(p.model_id), text = strings.clone(p.prompt)}
 	for a in p.attachments do append(&um.attachments, strings.clone(a))
-	if len(um.attachments) > 0 do um.att_refs = ATT_REFS_LATEST // inline_images.odin
+	um.att_refs = att_refs_for(um.text, len(um.attachments)) // inline_images.odin
 	append(&th.messages, um)
 	if !failed {
 		append(&th.messages, Store_Message{model_id = strings.clone(p.model_id), text = strings.clone(""), started_at = p.created_unix})
 	}
-	for f in p.followups do append(&th.messages, Store_Message{from_user = true, model_id = strings.clone(p.model_id), text = strings.clone(f)})
+	for f in p.followups do append(&th.messages, Store_Message{from_user = true, model_id = strings.clone(p.model_id), text = strings.clone(f), att_refs = att_refs_for(f, 0)})
 	return th
 }
 

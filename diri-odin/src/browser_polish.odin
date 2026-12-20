@@ -485,7 +485,7 @@ browser_attach_picker_payload :: proc(app: ^App_State, bt: ^Browser_Tab_State, p
 		}
 	}
 	added := false
-	if len(quote_md) > 0 do added |= composer_quote_add(quote_md, who, true)
+	if len(quote_md) > 0 do added |= composer_quote_add(quote_md, who, true, app = app)
 	if len(p.image_path) > 0 do added |= composer_add_attachment(app, p.image_path)
 	if !added do return false
 	app.beh.focused_id = ID_COMPOSER_INPUT

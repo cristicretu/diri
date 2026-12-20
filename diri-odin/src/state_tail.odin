@@ -247,7 +247,7 @@ state_tail_merge :: proc(th: ^Store_Thread, old: ^Store_Thread) {
 			o := &old.messages[oi]
 			if o.from_user != m.from_user || o.started_at != m.started_at do continue
 			m.steps_user_toggled, m.steps_expanded, m.steps_scroll_y = o.steps_user_toggled, o.steps_expanded, o.steps_scroll_y
-			if m.text == o.text do m.user_open, m.fold = o.user_open, o.fold // an edited prompt starts short again
+			if m.text == o.text do m.user_open, m.quotes_open, m.fold = o.user_open, o.quotes_open, o.fold // an edited prompt starts short again
 		}
 	}
 	from := th.wire.from
@@ -294,10 +294,10 @@ client_history_apply :: proc(c: ^Daemon_Client, obj: json.Object) -> bool {
 	for v, i in arr {
 		mo, _ := v.(json.Object)
 		m := &th.messages[from + i]
-		toggled, expanded, scroll, user_open, fold := m.steps_user_toggled, m.steps_expanded, m.steps_scroll_y, m.user_open, m.fold
+		toggled, expanded, scroll, user_open, quotes_open, fold := m.steps_user_toggled, m.steps_expanded, m.steps_scroll_y, m.user_open, m.quotes_open, m.fold
 		store_message_destroy(m)
 		m^ = store_message_from_json(mo)
-		m.steps_user_toggled, m.steps_expanded, m.steps_scroll_y, m.user_open, m.fold = toggled, expanded, scroll, user_open, fold
+		m.steps_user_toggled, m.steps_expanded, m.steps_scroll_y, m.user_open, m.quotes_open, m.fold = toggled, expanded, scroll, user_open, quotes_open, fold
 	}
 	th.load_from = from
 	th.load_hash = json_obj_chain(obj, "prefix", "refs_prefix")

@@ -44,7 +44,7 @@ tl_clip :: proc(s: string) {diri_os_clipboard_set(raw_data(s), i32(len(s)))}
 // What the box would send.
 @(private = "file")
 tl_sent :: proc() -> string {
-	return composer_paste_compose(composer_quotes_compose(strings.clone(field_str(&g_app.composer_field), context.temp_allocator)))
+	return composer_paste_compose(composer_inline_export(&g_app, strings.clone(field_str(&g_app.composer_field), context.temp_allocator)))
 }
 
 @(test)

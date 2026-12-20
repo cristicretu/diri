@@ -533,7 +533,7 @@ mention_query_at_cursor :: proc(text: string, cursor_byte: int) -> (query: strin
 	for i >= 0 {
 		b := text[i]
 		if b == '@' {
-			if i > 0 && !is_mention_boundary_before(text[i - 1]) {
+			if i > 0 && !is_mention_boundary_before(text[i - 1]) && !quote_tok_at(text, i - 4) {
 				return "", -1, false
 			}
 			q := text[i + 1:pos]

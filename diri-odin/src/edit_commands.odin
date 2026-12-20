@@ -191,6 +191,7 @@ snap_restore :: proc(f: ^Text_Field, s: Field_Snap) {
 	f.cursor_active = true
 	f.marked_len = 0
 	f.stick_bottom = (f.cursor == f.len)
+	f.shown_caret = -1 // the view goes to the caret
 }
 
 @(private = "file")
@@ -439,10 +440,12 @@ composer_index_at_point :: proc(f: ^Text_Field, r: Rect, x, y: f32) -> int {
 	scratch: [dynamic]Composer_Wrapped_Line
 	scratch.allocator = context.temp_allocator
 	lines := composer_wrap_slice_for_field(f, txt, composer_wrap_w(r.w), COMPOSER_FONT_PT, &scratch)
-	li := clamp(int((y - r.y + f.scroll_y) / COMPOSER_LINE_H), 0, len(lines) - 1)
+	rows := composer_rows(f, txt, lines, composer_wrap_w(r.w)) // composer_blocks.odin
+	li := composer_rows_at(&rows, y - r.y + f.scroll_y)
 	ln := lines[li]
 	if y < r.y - f.scroll_y do return 0
 	lx := x - r.x
+	if composer_rows_block(&rows, li) != nil do return lx < composer_wrap_w(r.w) * 0.5 ? ln.start : ln.end // beside the quote
 	if lx <= 0 do return ln.start
 	prev_w: f32 = 0
 	i := ln.start
@@ -467,16 +470,19 @@ text_unit_range :: proc(s: string, i: int, clicks: int) -> (lo, hi: int) {
 	p := clamp(i, 0, len(s))
 	if clicks >= 3 {
 		lo, hi = p, p
-		for lo > 0 && s[lo - 1] != '\n' do lo -= 1
-		for hi < len(s) && s[hi] != '\n' do hi += 1
+		for lo > 0 && s[lo - 1] != '\n' && !quote_tok_at(s, lo - 4) do lo -= 1
+		for hi < len(s) && s[hi] != '\n' && !quote_tok_at(s, hi) do hi += 1
 		return
 	}
-	if p == len(s) && p > 0 do p -= 1
 	if len(s) == 0 do return 0, 0
+	if quote_tok_at(s, p) || p == len(s) || s[p] == '\n' { // past the end of the line's words
+		if p == 0 || s[p - 1] == '\n' || quote_tok_at(s, p - 4) do return p, p
+		p -= 1
+	}
 	word := is_word_byte(s[p])
 	lo, hi = p, p
-	for lo > 0 && is_word_byte(s[lo - 1]) == word && s[lo - 1] != '\n' do lo -= 1
-	for hi < len(s) && is_word_byte(s[hi]) == word && s[hi] != '\n' do hi += 1
+	for lo > 0 && is_word_byte(s[lo - 1]) == word && s[lo - 1] != '\n' && !quote_tok_at(s, lo - 4) do lo -= 1
+	for hi < len(s) && is_word_byte(s[hi]) == word && s[hi] != '\n' && !quote_tok_at(s, hi) do hi += 1
 	return
 }
 
@@ -506,9 +512,16 @@ composer_pointer_event :: proc(app: ^App_State, ev: Event, surface: Edit_Surface
 			g_edit.drag_field = nil
 			return
 		}
+		if composer_quotes_button_hovered(ev.x, ev.y) { // a quote's ✕ or chevron: the caret stays where it is
+			g_edit.drag_field = nil
+			return
+		}
 		idx := composer_index_at_point(f, g_edit.hit_r, ev.x, ev.y)
 		clicks := int(ev.key)
-		if clicks >= 2 {
+		if at := clicks >= 2 ? composer_block_at_point(f, g_edit.hit_r, ev.y) : -1; at >= 0 {
+			pointer_select(f, at, at + 4)
+			g_edit.drag_field = nil
+		} else if clicks >= 2 {
 			lo, hi := text_unit_range(field_str(f), idx, clicks)
 			pointer_select(f, lo, hi)
 			g_edit.drag_field = nil

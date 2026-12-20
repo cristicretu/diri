@@ -243,6 +243,120 @@ test_composer_goes_to_a_line :: proc(t: ^testing.T) {
 	sc_shot("go-back")
 }
 
+// Notes with quotes and files of their own go out as one message with one numbering, also when it waits.
+@(test)
+test_notes_with_quotes_share_one_numbering :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved: string
+	home: string
+	peer := cg_begin(t, "composer-go-quotes", &saved, &home)
+	defer cg_end(&saved, home, peer)
+	defer composer_clear_attachments(&g_app)
+	if peer < 0 do return
+	cg_push(peer, home, nil, running = false)
+	cg_open()
+	img, doc := fmt.aprintf("%s/web/a.png", home), fmt.aprintf("%s/web/b.md", home) // frames free the temporary ones
+	defer {delete(img); delete(doc)}
+	for p in ([2]string{img, doc}) do testing.expect(t, os.write_entire_file(p, []u8{1, 2, 3}) == nil)
+
+	// Home: a reply alone, which has no number of its own.
+	testing.expect(t, composer_quote_add("Last point.", "Opus", true))
+	ac_type("also this")
+	if !cg_click_unit(t, "There are three ways") do return
+	testing.expect_value(t, g_cq.n, 0)
+	ac_type("see ")
+	testing.expect(t, composer_add_attachment(&g_app, img))
+	ac_type(" and ")
+	testing.expect(t, composer_quote_add("First point.", "Opus", true))
+	ac_type("which?")
+	if !cg_click_unit(t, "const t = await pending") do return
+	testing.expect(t, composer_quote_add("Ask @codex [Image 1].", "Opus", true))
+	ac_type("or ")
+	testing.expect(t, composer_add_attachment(&g_app, doc))
+	b := cgo_box_r({})
+	cg_click(b.x - 30, b.y)
+	testing.expect(t, !cgo_away(&g_app))
+	testing.expect_value(t, g_cq.n, 1)
+	sc_shot("go-quotes")
+	_ = ac_drain(peer)
+	sc_key(.Enter)
+	w := ac_drain(peer)
+	SENT :: `> There are three ways to fix it.\n\nsee [Image 1] and\n\n> [2]\n> First point.\n\nwhich?\n\n> ` + "```" + `ts\n> async function token() {\n>   pending ??= refresh(stored)\n>   const t = await pending\n>   pending = null\n>   return t\n> }\n> ` + "```" + `\n\n> [3]\n> Ask @codex [Image 1].\n\nor [File 4]\n\n> Last point.\n\nalso this`
+	testing.expectf(t, strings.count(w, `"op":"send"`) == 1 && strings.contains(w, SENT), "one numbering: %q", w)
+	testing.expect_value(t, g_cq.n, 0)
+	testing.expect(t, !cgo_has_notes())
+
+	// The agent's list has the same numbers, and the bubble is as tall as what it draws.
+	sent, _ := strings.replace_all(SENT, `\n`, "\n")
+	defer delete(sent)
+	testing.expect(t, strings.has_suffix(prompt_with_attachments(sent, {img, doc}), fmt.tprintf("[Attached files]\n1. %s\n4. %s", img, doc)))
+	m := Store_Message{from_user = true, text = sent, att_refs = att_refs_for(sent, 2)}
+	append(&m.attachments, img, doc)
+	defer delete(m.attachments)
+	disp := user_msg_display_text(&m)
+	testing.expect_value(t, user_bubble_quotes(disp), u32(1 << 2 | 1 << 3))
+	head, rest := uq_part(user_bubble_body(disp))
+	testing.expect(t, strings.has_suffix(head, "which?") && strings.has_prefix(rest, "> ```ts"), "a numbered quote stays with the words it is in")
+	plain := find_plain_user(disp)
+	testing.expect(t, strings.contains(plain, "Ask @codex [Image 1].") && !strings.contains(plain, "> "), plain)
+	testing.expect_value(t, strings.trim_space(uq_typed_lines(sent)), strings.trim_space(uq_typed_lines("see [Image 1] and\n\n\nwhich?\n\n\n\nor [File 4]\n\n\nalso this")))
+
+	// In the chat, and waiting behind the agent.
+	waiting := fmt.tprintf(`%s","attachments":["%s","%s"],"x":"`, SENT, img, doc)
+	cg_push(peer, home, {waiting}, extra = fmt.tprintf(`,{{"from_user":true,"att_refs":3,"user_open":true,"attachments":["%s","%s"],"text":"%s"}}`, img, doc, SENT))
+	for _ in 0 ..< 2 {
+		sc_settle(20)
+		sc_shot(g_app.dark_mode ? "quotes-joined-dark" : "quotes-joined-light")
+		toggle_dark_mode(&g_app)
+	}
+	live := cg_live()
+	if !testing.expect_value(t, len(live.queued), 1) do return
+	testing.expect_value(t, live.queued[0].prompt, sent)
+
+	// Opening the waiting one and leaving it as it was sends nothing.
+	_ = ac_drain(peer)
+	cgo_go(&g_app, cgo_queue_place("q-1"))
+	testing.expect(t, g_cq.n > 0)
+	cgo_go(&g_app, {})
+	testing.expect(t, !strings.contains(ac_drain(peer), `"op":"edit_queued"`))
+}
+
+// An agent's name in quoted words doesn't send joined notes to that agent; one that was typed does.
+@(test)
+test_notes_go_to_an_agent_only_when_typed :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved: string
+	home: string
+	peer := cg_begin(t, "composer-go-mention", &saved, &home)
+	defer cg_end(&saved, home, peer)
+	if peer < 0 do return
+	testing.expect_value(t, len(mention_extract_targets("ask @codex about it", context.temp_allocator)), 1)
+	cg_push(peer, home, nil, running = false, reply = "You could ask @codex about this.")
+	cg_open()
+	for typed in ([2]bool{false, true}) {
+		// The name is in the line the note answers, and in a quote in the note.
+		if !cg_click_unit(t, "You could ask @codex") do return
+		testing.expect(t, composer_quote_add("Or let @codex review it.", "Opus", true))
+		ac_type(typed ? " yes, @codex can do it" : " no, do it here")
+		b := cgo_box_r({})
+		cg_click(b.x - 30, b.y)
+		testing.expect(t, cgo_has_notes() && !cgo_away(&g_app))
+		_ = ac_drain(peer)
+		sc_key(.Enter)
+		w := ac_drain(peer)
+		testing.expectf(t, strings.contains(w, `"op":"tag_agent"`) == typed, "typed=%v: %q", typed, w)
+		testing.expectf(t, strings.contains(w, `"op":"send"`) == !typed, "typed=%v: %q", typed, w)
+		testing.expectf(t, strings.contains(w, `> You could ask @codex about this.\n\n> [1]\n> Or let @codex review it.\n\n`), "with every quote: %q", w)
+		sc_settle(4)
+	}
+}
+
 @(test)
 test_waiting_messages_in_the_chat :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu)

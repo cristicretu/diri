@@ -136,7 +136,7 @@ clean_provisional_title :: proc(prompt: string, allocator := context.temp_alloca
 	saw_pr := false
 	saw_url := false
 
-	rest := strings.trim_space(prompt_strip_context(prompt_strip_pasted(prompt_strip_secrets(prompt_strip_side(prompt)))))
+	rest := strings.trim_space(prompt_preview(prompt_strip_context(prompt_strip_pasted(prompt_strip_secrets(prompt_strip_side(prompt))))))
 	i := 0
 	prev_sp := true
 	for i < len(rest) && strings.builder_len(sb) < 56 {
@@ -710,7 +710,7 @@ daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prom
 		for att in attachments {
 			if len(att) > 0 do append(&user_msg.attachments, strings.clone(att))
 		}
-		if len(user_msg.attachments) > 0 do user_msg.att_refs = ATT_REFS_LATEST // inline_images.odin
+		user_msg.att_refs = att_refs_for(user_msg.text, len(user_msg.attachments)) // inline_images.odin
 		append(&th.messages, user_msg)
 		prompt_at = len(th.messages) - 1
 	}

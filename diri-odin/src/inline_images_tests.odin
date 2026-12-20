@@ -802,7 +802,7 @@ test_inline_removed_image_is_gone_end_to_end :: proc(t: ^testing.T) {
 		ti := store_find_thread(&d.state, tid)
 		if !testing.expectf(t, ti >= 0, "%s: the daemon has the chat", tag) do continue
 		um := &d.state.threads[ti].messages[0]
-		testing.expectf(t, um.from_user && um.text == want_prompt && um.att_refs == ATT_REFS_LATEST, "%s: stored %q (%d)", tag, um.text, um.att_refs)
+		testing.expectf(t, um.from_user && um.text == want_prompt && um.att_refs == ATT_REFS_V2, "%s: stored %q (%d)", tag, um.text, um.att_refs)
 		testing.expectf(t, len(um.attachments) == len(want), "%s: %d stored attachments", tag, len(um.attachments))
 		for p, i in want do if i < len(um.attachments) do testing.expectf(t, um.attachments[i] == p, "%s: stored attachment %d", tag, i + 1)
 		_ = daemon_client_apply_line(&app.client, daemon_build_state_event(&d))
@@ -1054,7 +1054,7 @@ test_inline_selection_toolbar_exports_refs :: proc(t: ^testing.T) {
 
 	// Floating selection toolbar Quote must convert PUA runes to "[Image 1]".
 	msg_actions_run(app, .Sel_Quote, -1)
-	quoted := composer_quotes_compose("")
+	quoted := composer_inline_export(app, field_str(&app.composer_field))
 	testing.expect(t, !inline_has_tok(quoted), "Sel_Quote must never leak raw PUA runes")
 	testing.expect(t, strings.contains(quoted, "[Image 1]"), "Sel_Quote exports [Image 1]")
 

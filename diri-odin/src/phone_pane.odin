@@ -1510,7 +1510,7 @@ phone_attach_pin_to_composer :: proc(app: ^App_State, pp: ^Phone_Pane_State, pin
 		}
 	}
 
-	added := composer_quote_add(quote_md, who, true)
+	added := composer_quote_add(quote_md, who, true, app = app)
 	if len(img_path) > 0 {
 		added |= composer_add_attachment(app, img_path)
 	}

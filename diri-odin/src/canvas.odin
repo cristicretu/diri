@@ -2455,7 +2455,7 @@ mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, ins
 			att_h, bh, lh, used_w = chat_user_block_h(m, col_w, sm.body_pt)
 			if info != nil do info.att_h, info.bh, info.lh, info.used_w = att_h, bh, lh, used_w
 		}
-		if dl != nil do _ = draw_user_attachments(dl, m.attachments[:], col_x + col_w, y, max_bw, th, 0, user_msg_ref_mask(m))
+		if dl != nil do _ = draw_user_attachments(dl, m.attachments[:], col_x + col_w, y, max_bw, th, 0, user_msg_ref_mask(m), user_msg_quote_mask(m))
 		if dl != nil && bh > 0 {
 			bw, text_dx := user_bubble_fit(used_w, 14.0, USER_BUBBLE_R, max_bw) // msg_header.odin
 			br := Rect{col_x + col_w - bw, y + att_h, bw, bh}

@@ -357,7 +357,7 @@ test_prompt_stash_save_restore_delete_persistence_and_cap :: proc(t: ^testing.T)
 	// Restore entry 0 and verify text + quote + paste chip + context chips all came back!
 	testing.expect(t, prompt_stash_restore(&g_app, 0), "restore stashed prompt")
 	testing.expect_value(t, prompt_stash_count(), 0)
-	testing.expect_value(t, field_str(&g_app.composer_field), "Follow up on @Fix-auth-timeout and #99")
+	testing.expect_value(t, composer_inline_export(&g_app, field_str(&g_app.composer_field)), "Follow up on @Fix-auth-timeout and #99\n\n> [1]\n> Quoted reply line")
 	testing.expect_value(t, g_cq.n, 1)
 	testing.expect_value(t, g_cq.q[0].text, "Quoted reply line")
 	testing.expect_value(t, g_cq.q[0].who, "Opus")

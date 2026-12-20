@@ -37,9 +37,11 @@ live_test_begin :: proc(l: ^Live_Test) -> (th: ^Store_Thread, job: ^Daemon_Job) 
 
 @(private = "file")
 live_test_end :: proc(l: ^Live_Test) {
-	if fd := l.d.jobs[0].stdin_fd; fd > 0 do posix.close(posix.FD(fd))
+	if len(l.d.jobs) > 0 {
+		if fd := l.d.jobs[0].stdin_fd; fd > 0 do posix.close(posix.FD(fd))
+		l.d.jobs[0].stdin_fd = -1
+	}
 	posix.close(l.in_r)
-	l.d.jobs[0].stdin_fd = -1
 	for &j in l.d.jobs do daemon_job_destroy(&j)
 	delete(l.d.jobs)
 	store_state_destroy(&l.d.state)
@@ -1219,6 +1221,32 @@ test_family_send_keeps_the_parents_task :: proc(t: ^testing.T) {
 	ch.turn_by = len(ch.turn_by) == 0 ? strings.clone("t-par") : ch.turn_by
 	_ = group_settle_child_turn(&l.d.state, "t-live", "Done, in grams.", 4, "")
 	testing.expect(t, !p.messages[1].mention.pending && p.messages[1].mention.relay, "the parent's agent is owed it")
+}
+
+// Its quotes and files have one numbering in both chats, also with no file at all.
+@(test)
+test_family_send_numbers_quotes :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_ = family_begin(&l)
+	defer live_test_end(&l)
+	feed(&l, replay("m-one"), says("Looking.")) // live turn ready: steers go over the test pipe, never spawning claude
+	_ = live_test_written(&l)
+	family_op(&l, "family_send", `"parent_session_id":"t-par","child_session_id":"t-live","prompt":"Read\n\n> [1]\n> Use 8 px.\n\nand [File 2]","attachments":["/tmp/a.md"]`)
+	family_op(&l, "family_send", `"parent_session_id":"t-par","child_session_id":"t-live","prompt":"No,\n\n> [1]\n> Use 6 px."`)
+	testing.expect_value(t, len(l.d.jobs), 1)
+	testing.expect_value(t, l.d.jobs[0].pid, i32(0))
+	for th in l.d.state.threads[:2] {
+		n := 0
+		for &m in th.messages do if m.from_user && strings.contains(m.text, "> [1]\n") {
+			testing.expect_value(t, m.att_refs, ATT_REFS_V3)
+			testing.expect_value(t, user_msg_quote_mask(&m), u32(1 << 1))
+			if len(m.attachments) > 0 do testing.expect_value(t, user_msg_ref_mask(&m), u32(1))
+			n += 1
+		}
+		for &q in th.queued do if strings.contains(q.prompt, "> [1]\n") do n += 1
+		testing.expect_value(t, n, 2)
+	}
 }
 
 // Only the chat that opened it may write to it this way, and only words.

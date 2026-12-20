@@ -2416,7 +2416,7 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 	// Load queued prompt + attachments back into composer cleanly!
 	ask_ui_composer_taken(app) // ask_ui.odin: an open question's card leaves it alone
 	composer_load_prompt(app, prompt_copy, q.attachments[:]) // its attachments back in place (inline_images.odin)
-	composer_quotes_absorb(app) // leading blockquotes back to quote cards (composer_quotes.odin)
+	composer_quotes_absorb(app) // its quotes too (composer_quotes.odin)
 	if daemon_client_connected(&app.client) && len(qid) > 0 {
 		daemon_client_remove_queued(&app.client, thread_id, qid)
 	}
@@ -2449,20 +2449,21 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	// An answer, an edit of a sent prompt and a schedule go out without this box's attachments: their
 	// text names each one by its path (inline_images.odin).
 	with_paths := inline_runes_to_text(prompt_in_raw)
+	typed := composer_inline_typed(prompt_in_raw) // without the quoted words
 	if ask_ui_intercept_submit(app, with_paths) do return // answers an open agent question (ask_ui.odin)
-	// Anything else: attachments in the text become "[Image N]" / "[File N]".
-	prompt_in := g_msg_act.edit_mi >= 0 ? with_paths : composer_inline_export(app, prompt_in_raw)
+	// Anything else: attachments in the text become "[Image N]" / "[File N]" and
+	// quotes their words.
+	prompt_in := composer_inline_export(app, prompt_in_raw)
 	if mcpx_intercept_submit(app, prompt_in) do return // /mcp quick-connect palette (mcpx_palette.odin)
 	if sched_intercept_submit(app, prompt_in_raw) do return // makes a schedule (schedules_ui.odin)
-	prompt := composer_quotes_compose(prompt_in) // Reply / Quote cards lead as blockquotes (composer_quotes.odin)
-	prompt = composer_context_compose(prompt) // @thread / @project / #PR refs (composer_context.odin)
+	prompt := composer_context_compose(prompt_in) // @thread / @project / #PR refs (composer_context.odin)
 	prompt = composer_paste_compose(prompt) // large pasted-text chips (composer_paste.odin)
 	prompt = composer_secrets_compose(prompt) // auto-secure secret chips -> path refs (composer_secrets.odin)
-	composer_quotes_clear()
 	composer_context_clear()
 	composer_paste_clear()
 	composer_secrets_clear()
 	if len(prompt) > 0 && msg_edit_submit(app, prompt) do return // editing a sent prompt (message_actions.odin)
+	composer_quotes_clear()
 	if len(prompt) == 0 && len(app.composer_attachments) == 0 do return
 	if len(prompt) == 0 do prompt = "Review the attached files."
 	prompt = side_panes_attach(app, prompt) // what the split shows beside this chat (side_panes.odin)
@@ -2497,7 +2498,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		}
 
 		cwd := chat_send_cwd(live_now, base_cwd)
-		mentions := mention_extract_targets(prompt_in, context.temp_allocator) // typed text only, not quotes
+		mentions := mention_extract_targets(cgo_sending() ? uq_typed_lines(typed) : typed, context.temp_allocator) // not quotes
 		if len(mentions) == 0 && fam_submit(app, prompt) do return // family_zoom.odin: for an agent this chat sent
 		if len(tid) > 0 && g_fam_page.open do g_fam_page.open = false
 		new_tid := ""
@@ -5851,7 +5852,7 @@ app_frame :: proc "c" (
 					continue
 				}
 				if ev.key == .Backspace && (ev.mods & MOD_CMD) != 0 && cgo_remove_emptied(&g_app, active_live) do continue // composer_go.odin
-				if ev.key == .Backspace && (composer_secrets_backspace(&g_app) || composer_paste_chips_backspace(&g_app) || composer_quotes_backspace(&g_app)) do continue // empty input: drop last secret / paste chip / quote
+				if ev.key == .Backspace && (composer_secrets_backspace(&g_app) || composer_paste_chips_backspace(&g_app)) do continue // empty input: drop last secret / paste chip
 				if voice_on_user_typing(&g_app.voice) {
 					voice_stop_all(&g_app.voice)
 				}
@@ -6770,6 +6771,7 @@ app_frame :: proc "c" (
 	active_tid = (!is_home && !active_no_composer) ? string(g_app.agents[g_app.active_agent].id_buf[:g_app.agents[g_app.active_agent].id_len]) : ""
 	chat_sheet, comp_pane_r, comp_pane_vis = cua_computer_split_sheet(sheet, active_si < 0 ? active_tid : "")
 	composer_text_frame_begin()
+	if len(g_cinline.entries) > 0 do composer_inline_sync(&g_app) // before the box is measured: a quote that left or came back changes its rows
 	col_x, col_w, g_app.reply_inset = chat_column_rect(chat_sheet, is_home)
 	if active_si < 0 do queue_chat_frame(&g_app, (is_home || active_no_composer) ? nil : app_active_store_thread(&g_app)) // queue_chat.odin
 	if active_si < 0 do anim |= cgo_frame(&g_app, (is_home || active_no_composer) ? nil : app_active_store_thread(&g_app), true, col_x, col_w, dt) // composer_go.odin; a split's comes with its layout
@@ -7886,7 +7888,7 @@ app_frame :: proc "c" (
 		cursor = .Pointer
 	} else if !blocked && sched_on && rect_contains(sheet, mx, my) && !rect_contains(sb_toggle_r, mx, my) {
 		cursor = sched_page_cursor(&g_app, mx, my)
-	} else if !blocked && (privacy_toolbar_hover(mx, my) || composer_secrets_hover_pointer(mx, my)) {
+	} else if !blocked && (privacy_toolbar_hover(mx, my) || composer_secrets_hover_pointer(mx, my) || (!active_no_composer && composer_quotes_button_hovered(mx, my))) {
 		cursor = .Pointer
 	} else if !blocked && bc_pointer_at(&g_app, active_si, is_home, mx, my) {
 		cursor = .Pointer

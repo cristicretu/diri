@@ -370,7 +370,8 @@ thread_set_provider_sid :: proc(t: ^Store_Thread, provider: Agent_Provider, sid:
 
 // The prompt plus a numbered list of attached file paths, so every agent can open them. Store_Message.text
 // keeps the clean prompt. Temp-allocated when anything is added.
-prompt_with_attachments :: proc(user_prompt: string, attachments: []string) -> string {
+// `full`: the whole prompt, when `user_prompt` is a cut of it.
+prompt_with_attachments :: proc(user_prompt: string, attachments: []string, full := "") -> string {
 	if len(attachments) == 0 do return user_prompt
 	ab: strings.Builder
 	strings.builder_init(&ab, context.temp_allocator)
@@ -378,11 +379,13 @@ prompt_with_attachments :: proc(user_prompt: string, attachments: []string) -> s
 		strings.write_string(&ab, user_prompt)
 		strings.write_string(&ab, "\n\n")
 	}
-	// Numbered, so "[Image N]" and "[File N]" in the prompt name the Nth entry (inline_images.odin).
+	// Numbered, so "[Image N]" and "[File N]" in the prompt name entry N. A quote has a number too, which
+	// the list skips (inline_images.odin).
+	quotes := inline_quote_mask(len(full) > 0 ? full : user_prompt)
 	strings.write_string(&ab, "[Attached files]\n")
 	for p, i in attachments {
 		if len(p) == 0 do continue
-		fmt.sbprintf(&ab, "%d. %s\n", i + 1, p)
+		fmt.sbprintf(&ab, "%d. %s\n", inline_att_num(i, quotes), p)
 	}
 	return strings.trim_right(strings.to_string(ab), "\n")
 	}
@@ -417,7 +420,7 @@ handoff_write_turns :: proc(sb: ^strings.Builder, t: ^Store_Thread, from: int, u
 		role := m.from_user ? "User" : (len(m.model_id) > 0 ? model_spec_by_id(m.model_id).label : "Assistant")
 		// The files go after the clip, so a long message never loses them.
 		clipped := clip(text, min(left, newer < HANDOFF_NEW_COUNT ? HANDOFF_NEW_BYTES : HANDOFF_OLD_BYTES))
-		fmt.sbprintf(&one, "%s: %s\n", role, prompt_with_attachments(clipped, m.attachments[:]))
+		fmt.sbprintf(&one, "%s: %s\n", role, prompt_with_attachments(clipped, m.attachments[:], text))
 		if !m.from_user && len(m.steps) > 0 { // what it did, not only what it said
 			strings.write_string(&one, "(It did: ")
 			first := max(0, len(m.steps) - 12)

@@ -61,7 +61,7 @@ daemon_fam_op :: proc(d: ^Daemon, op: string, obj: json.Object) {
 			},
 		}
 		for a in atts do append(&msg.attachments, strings.clone(a))
-		if len(msg.attachments) > 0 do msg.att_refs = ATT_REFS_LATEST // inline_images.odin
+		msg.att_refs = att_refs_for(prompt, len(msg.attachments)) // inline_images.odin
 		append(&pth.messages, msg)
 		preview := prompt
 		if len(preview) > 72 do preview = clip_utf8(preview, 72)

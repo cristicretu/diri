@@ -16,7 +16,7 @@ slash_query_at_cursor :: proc(text: string, cursor_byte: int) -> (query: string,
 	for i > 0 && cmd_name_byte(text[i - 1]) do i -= 1
 	if i < 1 || text[i - 1] != '/' do return "", 0, false
 	start = i - 1
-	if start > 0 && text[start - 1] > ' ' do return "", 0, false
+	if start > 0 && text[start - 1] > ' ' && !quote_tok_at(text, start - 4) do return "", 0, false
 	return text[i:pos], start, true
 }
 
