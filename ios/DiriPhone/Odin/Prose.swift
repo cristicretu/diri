@@ -45,6 +45,10 @@ enum ProsePart: Hashable {
 
 extension NSAttributedString.Key {
     static let codeChip = NSAttributedString.Key("odin.codeChip")
+    /// A table cell list item's bullet or number, drawn in the gutter before its line.
+    static let cellMarker = NSAttributedString.Key("odin.cellMarker")
+    /// A table cell's widened gutter width, when numbered markers exceed `Prose.cellGutter`.
+    static let cellGutter = NSAttributedString.Key("odin.cellGutter")
 }
 
 @MainActor
@@ -122,6 +126,72 @@ enum Prose {
             result.append(piece)
         }
         return result
+    }
+
+    /// Where a table cell's list puts its markers, and how far each level of
+    /// nesting moves the text in.
+    static var cellGutter: CGFloat { Odin.pt(20) }
+    static var cellLevel: CGFloat { Odin.pt(16) }
+
+    /// A table cell. A list in one (`MarkdownBlock.cell`) sets a paragraph a
+    /// line, indented to its level, with its marker drawn in the gutter
+    /// (ChipLayout) rather than written, so a copy gives the items' text a
+    /// line each.
+    static func cell(_ text: AttributedString, weight: UIFont.Weight) -> NSAttributedString {
+        guard text.runs.contains(where: { $0[CellMarker.self] != nil }) else { return inline(text, size: 13, weight: weight) }
+        let rtl = rightToLeft(String(text.characters))
+        let markerFont = Odin.font(13)
+        let widest = text.runs.compactMap { $0[CellMarker.self] }.filter { !$0.isEmpty && $0 != "•" }
+            .map { ($0 as NSString).size(withAttributes: [.font: markerFont]).width }.max() ?? 0
+        let gutter = max(cellGutter, ceil(widest) + Odin.pt(6))
+        let result = NSMutableAttributedString()
+        var start = text.startIndex
+        while start < text.endIndex {
+            let end = text.characters[start...].firstIndex(of: "\n") ?? text.endIndex
+            // An empty line's attributes are on its line break.
+            let head = text[start ..< text.characters.index(after: start)].runs.first?.attributes ?? AttributeContainer()
+            let level = head[CellLevel.self] ?? 0
+            let style = NSMutableParagraphStyle()
+            style.baseWritingDirection = rtl ? .rightToLeft : .leftToRight
+            style.firstLineHeadIndent = level > 0 ? gutter + cellLevel * CGFloat(level - 1) : 0
+            style.headIndent = style.firstLineHeadIndent
+            if head[CellMarker.self] != nil, result.length > 0 { style.paragraphSpacingBefore = Odin.pt(2) }
+            // Without the marker its first letter would be a run of its own, and code there two chips.
+            var words = AttributedString(text[start ..< end])
+            words[CellMarker.self] = nil
+            words[CellLevel.self] = nil
+            let line = inline(words, size: 13, weight: weight, style: style)
+            if end < text.endIndex {
+                let font = Odin.font(13, weight)
+                line.append(NSAttributedString(string: "\n", attributes: [
+                    .font: font, .foregroundColor: Odin.Ink.text, .paragraphStyle: style,
+                    .baselineOffset: (style.minimumLineHeight - font.lineHeight) / 2,
+                ]))
+            }
+            if let marker = head[CellMarker.self], !marker.isEmpty, line.length > 0 {
+                line.addAttribute(.cellMarker, value: marker, range: NSRange(location: 0, length: 1))
+                if gutter > cellGutter { line.addAttribute(.cellGutter, value: gutter, range: NSRange(location: 0, length: 1)) }
+            }
+            result.append(line)
+            start = end < text.endIndex ? text.characters.index(after: end) : end
+        }
+        return result
+    }
+
+    /// A cell's widest line with its indent, which TextKit leaves out of a
+    /// used rect when every line has one.
+    static func naturalWidth(_ cell: NSAttributedString) -> CGFloat {
+        var indent = CGFloat.greatestFiniteMagnitude
+        cell.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: cell.length)) { value, _, _ in
+            indent = min(indent, (value as? NSParagraphStyle)?.headIndent ?? 0)
+        }
+        return Measure.size(cell, width: 10_000).width + (cell.length > 0 ? indent : 0)
+    }
+
+    /// Whether text reads right to left, by its first letter.
+    private static func rightToLeft(_ text: String) -> Bool {
+        guard let letter = text.unicodeScalars.first(where: { $0.properties.isAlphabetic }) else { return false }
+        return (0x0590 ... 0x08FF).contains(letter.value) || (0xFB1D ... 0xFDFF).contains(letter.value) || (0xFE70 ... 0xFEFF).contains(letter.value)
     }
 
     /// Enough colour to read a snippet by: words of the language, strings,
@@ -285,11 +355,11 @@ final class SetPart {
             let count = header.count
             cells = ([header] + body).enumerated().map { index, row in
                 (0 ..< count).map { column in
-                    Prose.inline(column < row.count ? row[column] : "", size: 13, weight: index == 0 ? .semibold : .regular)
+                    Prose.cell(column < row.count ? row[column] : "", weight: index == 0 ? .semibold : .regular)
                 }
             }
             columns = (0 ..< count).map { column in
-                min(Odin.pt(200), cells.map { Measure.size($0[column], width: 10_000).width + 2 }.max() ?? 0)
+                min(Odin.pt(200), cells.map { Prose.naturalWidth($0[column]) + 2 }.max() ?? 0)
             }
             rows = cells.map { row in (zip(row, columns).map { Measure.size($0, width: $1).height }.max() ?? 0) + Odin.pt(14) }
         case .rule: text = NSAttributedString()
@@ -396,7 +466,29 @@ private final class ChipLayout: NSLayoutManager {
                     context.restoreGState()
                 }
             }
+            storage.enumerateAttribute(.cellMarker, in: characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)) { value, range, _ in
+                guard let marker = value as? String, let style = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle else { return }
+                let gutter = storage.attribute(.cellGutter, at: range.location, effectiveRange: nil) as? CGFloat ?? Prose.cellGutter
+                self.drawMarker(marker, gutter: gutter, style: style, line: self.lineFragmentUsedRect(forGlyphAt: self.glyphIndexForCharacter(at: range.location), effectiveRange: nil),
+                                width: container.size.width, origin: origin)
+            }
         }
+    }
+
+    /// A cell list item's bullet or number, in the gutter before its first
+    /// line: left of the text, or right of it when the text reads right to left.
+    @MainActor
+    private func drawMarker(_ marker: String, gutter: CGFloat, style: NSParagraphStyle, line: CGRect, width: CGFloat, origin: CGPoint) {
+        let rtl = style.baseWritingDirection == .rightToLeft, bullet = marker == "•"
+        // Right to left, the period sits left of the digits, as on the Mac.
+        let shown = rtl && !bullet ? "." + marker.dropLast() : marker
+        let attributes: [NSAttributedString.Key: Any] = [.font: Odin.font(13), .foregroundColor: Odin.Ink.muted]
+        let size = (shown as NSString).size(withAttributes: attributes)
+        let edge = rtl ? width - style.headIndent : style.headIndent, inset = bullet ? Prose.cellGutter - Odin.pt(5) : gutter
+        let x = rtl ? edge + inset - size.width : edge - inset
+        // Lines are a fixed height with their text centred in it.
+        let y = line.maxY - style.minimumLineHeight / 2 - size.height / 2
+        (shown as NSString).draw(at: CGPoint(x: origin.x + x, y: origin.y + y), withAttributes: attributes)
     }
 }
 

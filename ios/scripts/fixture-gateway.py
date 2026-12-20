@@ -29,6 +29,8 @@ purpose, for the app's reliability tests:
                    "ask" asks three questions, "ask": null withdraws it
     GET /fixture/answers      what the app sent to /answer, oldest first
     /fixture/code             a chat whose code blocks have long lines
+    /fixture/tables {"stream": false}  a chat whose tables hold lists and
+                   line breaks as inline HTML; streamed if asked
     /fixture/stream {"sid": "s_long", "text": "…"}
                    a reply arrives a few words at a time
     GET /fixture/log          how many requests each path answered with 200
@@ -419,6 +421,23 @@ def shot_png(n, side=160):
     return png(side, pixel)
 
 
+TABLES_REPLY = """Both webhooks are wired up now. Where each rule lives:
+
+| Area | Rules |
+|---|---|
+| Sync | <ul><li>A change fires no `records/update` event, so the nightly sweep stays.</li><li>One change can fire several webhooks; keep the **first**.</li></ul> |
+| Retries | <ol start="2"><li>Wait 30 seconds.</li><li>Check the outbox<ul><li>sent: stop</li><li>missing: send again</li></ul></li></ol> |
+| Owner | Payments team<br>Backup: Platform |
+
+Per provider:
+
+| Provider | Events | Signing | Retries | Owner |
+|---|---|---|---|---|
+| Stripe | <ul><li>`charge.refunded`</li><li>`invoice.paid`</li></ul> | HMAC, rotated monthly | 3 tries over an hour | Payments team |
+| Shopify | `orders/create` | HMAC per shop | none, polled nightly | Platform<br>on call: Lee |
+
+Nothing else changed."""
+
 LONG_REPLY = """Here is where the time goes. The list asks for every row, sorts them, and only then keeps the first page, so the
 cost grows with the history rather than with the screen. I moved the cut before the sort.
 
@@ -610,6 +629,20 @@ class Fixture:
              "workedSeconds": 3, "state": "done", "steps": []},
         ]
         self.row("s_code")
+
+    def add_tables(self):
+        if self.session("s_tables"):
+            return
+        t = now()
+        self.state["sessions"].insert(0, {
+            "id": "s_tables", "kind": {"claudeCode": {}}, "cwd": "/Users/sam/code/storefront", "projectID": "p_store",
+            "title": "Webhook rules", "status": {"idle": {}}, "createdAt": t - 30 * MINUTE, "updatedAt": t, "lastSeenAt": t,
+            "pinned": False, "surface": "chat", "model": {"id": "claude-opus-5-5", "label": "Opus 5.5"}})
+        self.state["messages"]["s_tables"] = [
+            {"id": "m_1", "role": "user", "text": "Where do the webhook rules live?", "startedAt": t - 30 * MINUTE, "state": "done"},
+            {"id": "m_2", "role": "agent", "model": "Opus 5.5", "text": TABLES_REPLY, "startedAt": t - 29 * MINUTE,
+             "workedSeconds": 50, "state": "done", "steps": []}]
+        self.row("s_tables")
 
     def agent_turn(self, sid, text, pause=0.25, chunk=4, wait=2):
         """A short made-up turn, so sending something looks alive."""
@@ -846,6 +879,11 @@ class Handler(BaseHTTPRequestHandler):
             elif parts[1] == "code":  # a chat of code blocks with long lines
                 with f.lock:
                     f.add_code()
+            elif parts[1] == "tables":  # lists and line breaks in table cells
+                with f.lock:
+                    f.add_tables()
+                if body.get("stream"):
+                    f.agent_turn("s_tables", TABLES_REPLY, pause=0.05, chunk=2, wait=0)
             elif parts[1] == "stream":  # a long reply arrives a few words at a time
                 f.agent_turn(body.get("sid", "s_long"), body.get("text") or " ".join(LONG_REPLY for _ in range(int(body.get("repeat", 3)))),
                              pause=float(body.get("pause", 0.05)), chunk=int(body.get("chunk", 3)), wait=0)

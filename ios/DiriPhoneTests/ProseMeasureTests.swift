@@ -37,6 +37,80 @@ final class ProseMeasureTests: XCTestCase {
         }
     }
 
+    /// A table with lists in its cells: every cell measures as its view
+    /// lays it out, at several text sizes, and its column fits its widest line.
+    func testTableCellListsMeasureAsDrawn() {
+        let saved = Odin.scale
+        defer { Odin.scale = saved }
+        let table = TableCellTests.sample + "| Two | a<br/>b <ol start=\"9\"><li>x</li><li>y<ul><li>deeper, and long enough to wrap in its column</li></ul></li></ol> |\n"
+            + "| כלל | <ul><li>שלום עולם</li><li>עוד שורה</li></ul> |\n"
+        for scale in [1.0, 1.2, 1.6] as [CGFloat] {
+            Odin.scale = scale
+            guard let part = ProsePart.split(MarkdownBlock.parse(table)).first, case .table = part else { return XCTFail("no table") }
+            let set = SetPart.of(part)
+            for row in set.cells {
+                for (cell, width) in zip(row, set.columns) {
+                    XCTAssertEqual(Measure.size(cell, width: width).height, viewHeight(cell, width), "\(cell.string) at \(scale)")
+                }
+            }
+            // A column is as wide as an indented item's line, so it does not wrap.
+            let short = Prose.cell(MarkdownBlock.cell("<ul><li>short</li><li>items</li></ul>"), weight: .regular)
+            XCTAssertEqual(Measure.size(short, width: Prose.naturalWidth(short) + 2).height,
+                           Measure.size(short, width: 10_000).height, "at \(scale)")
+        }
+    }
+
+    /// A copy of a cell gives each item's text on its own line, without
+    /// markers or tags; the markers are drawn.
+    func testTableCellListCopiesItsText() {
+        let cell = Prose.cell(TableCellTests.cells(TableCellTests.sample)[3], weight: .regular)
+        XCTAssertEqual(cell.string, "Before:\nA change fires no x/update, so a sweep is needed.\nOne change fires several.\nafter")
+        var markers: [String] = []
+        cell.enumerateAttribute(.cellMarker, in: NSRange(location: 0, length: cell.length)) { value, _, _ in
+            if let value = value as? String { markers.append(value) }
+        }
+        XCTAssertEqual(markers, ["•", "•"])
+    }
+
+    /// An item that starts with code is one chip, padded only after its last letter.
+    func testTableCellItemStartingWithCodeIsOneChip() {
+        let cell = Prose.cell(MarkdownBlock.cell("<ul><li>`charge.refunded`</li></ul>"), weight: .regular)
+        var kerned: [Int] = []
+        cell.enumerateAttribute(.kern, in: NSRange(location: 0, length: cell.length)) { value, range, _ in
+            if value != nil { kerned.append(range.location) }
+        }
+        XCTAssertEqual(kerned, [cell.length - 1])
+    }
+
+    /// Markers sit in the gutter before the text: on the left, or on the
+    /// right when the cell reads right to left.
+    func testTableCellMarkersAreDrawnBesideTheText() {
+        func ink(_ markdown: String, in side: (CGFloat) -> CGRect) -> Bool {
+            let view = ProseText()
+            view.attributedText = Prose.cell(MarkdownBlock.cell(markdown), weight: .regular)
+            view.frame = CGRect(x: 0, y: 0, width: 200, height: viewHeight(view.attributedText, 200))
+            view.layoutIfNeeded()
+            let image = UIGraphicsImageRenderer(bounds: view.bounds).image { view.layer.render(in: $0.cgContext) }
+            guard let data = image.cgImage?.dataProvider?.data, let bytes = CFDataGetBytePtr(data), let cg = image.cgImage else { return false }
+            let rect = side(view.bounds.width).applying(CGAffineTransform(scaleX: image.scale, y: image.scale))
+            for y in Int(rect.minY) ..< min(cg.height, Int(rect.maxY)) {
+                for x in Int(rect.minX) ..< min(cg.width, Int(rect.maxX)) where bytes[y * cg.bytesPerRow + x * 4 + 3] > 0 { return true }
+            }
+            return false
+        }
+        let gutter = Prose.cellGutter, line = Odin.pt(18)
+        XCTAssertTrue(ink("<ul><li>left</li></ul>") { _ in CGRect(x: 0, y: 0, width: gutter, height: line) })
+        XCTAssertTrue(ink("<ol><li>שלום</li></ol>") { width in CGRect(x: width - gutter, y: 0, width: gutter, height: line) })
+        XCTAssertFalse(ink("<ol><li>שלום</li></ol>") { _ in CGRect(x: 0, y: 0, width: gutter, height: line) })
+        // Three-digit numbers widen the gutter so the marker does not overlap text.
+        let wide = Prose.cell(MarkdownBlock.cell("<ol start=\"100\"><li>hundred</li></ol>"), weight: .regular)
+        let style = wide.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        let markerWidth = ("100." as NSString).size(withAttributes: [.font: Odin.font(13)]).width
+        XCTAssertGreaterThan(style?.headIndent ?? 0, markerWidth)
+        XCTAssertEqual(Measure.size(wide, width: Prose.naturalWidth(wide) + 2).height,
+                       Measure.size(wide, width: 10_000).height)
+    }
+
     func testAPartIsSetOnce() {
         let part = ProsePart.split(MarkdownBlock.parse("Hello `there`")).first!
         XCTAssertTrue(SetPart.of(part) === SetPart.of(part))
