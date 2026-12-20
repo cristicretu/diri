@@ -965,7 +965,11 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 				// CommonMark `[a](<path (1).png>)`: parentheses inside `<...>` don't count.
 				for k < len(s) && (s[k] == ' ' || s[k] == '\t') do k += 1
 				if k < len(s) && s[k] == '<' {
-					if gt := strings.index_byte(s[k:], '>'); gt > 0 && strings.index_any(s[k + 1:k + gt], "<\n") < 0 do k += gt + 1
+					if gt := strings.index_byte(s[k:], '>'); gt > 0 && strings.index_any(s[k + 1:k + gt], "<\n") < 0 {
+						e := k + gt + 1
+						for e < len(s) && (s[e] == ' ' || s[e] == '\t') do e += 1
+						if e < len(s) && s[e] == ')' do k = e // the `>` must end the destination
+					}
 				}
 				for k < len(s) && pdepth > 0 {
 					if s[k] == '(' do pdepth += 1
@@ -3107,18 +3111,20 @@ test_words_md_blocks_inline_and_streaming :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, got_paren, "a `)` inside <...> stays in the link target")
 	testing.expect(t, got_win, "a Windows citation is named after the file")
-	edge := words_parse(":codex-file-citation{path=\"/tmp/report.pdf\"\nUse {draft} here. [Draft](<unfinished) and [Report](</tmp/report.pdf>) and [Step]( </tmp/Step 1) Setup.png>)", false)
+	edge := words_parse(":codex-file-citation{path=\"/tmp/report.pdf\"\nUse {draft} here. [Draft](<unfinished) and [Report](</tmp/report.pdf>) and [Late](/tmp/late.pdf) (score > 0) and [Step]( </tmp/Step 1) Setup.png>)", false)
 	edge_links: [dynamic]string
 	defer delete(edge_links)
 	for sp in edge.spans do if .Link in sp.flags do append(&edge_links, fmt.tprintf("%s=%s", sp.text, sp.url))
-	edge_report, edge_step := false, false
+	edge_report, edge_step, edge_late := false, false, false
 	for l in edge_links {
 		testing.expect(t, !strings.has_prefix(l, "/tmp/report.pdf"), "an unclosed citation is not a link")
 		if l == "Report=/tmp/report.pdf" do edge_report = true
+		if l == "Late=/tmp/late.pdf" do edge_late = true
 		if l == "Step=/tmp/Step 1) Setup.png" do edge_step = true
 	}
 	testing.expect(t, edge_report, "an unclosed `<` does not swallow the next link")
 	testing.expect(t, edge_step, "a space before `<` keeps the `)` in the target")
+	testing.expect(t, edge_late, "a later `>` in prose does not close an unclosed `<`")
 	edge_text := false
 	for sp in edge.spans do if strings.contains(sp.text, "Use {draft} here.") do edge_text = true
 	testing.expect(t, edge_text, "an unclosed citation leaves the next line as text")
