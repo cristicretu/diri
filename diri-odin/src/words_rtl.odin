@@ -363,6 +363,7 @@ Bidi_Atom :: struct {
 	body_pt:   f32, // .Command: size of the text around it
 	is_link:   bool,
 	is_strike: bool,
+	cont:      bool, // .Code: carries on from the row above
 	bidi:      Bidi_Kind,
 	level:     u8,
 	vis_x:     f32,
@@ -655,7 +656,7 @@ bidi_resolve_and_order_line :: proc(atoms: []Bidi_Atom, base_rtl: bool, vis_orde
 		if lvl > max_lvl do max_lvl = lvl
 		if (lvl & 1) == 1 && atoms[idx].kind == .Prose && atoms[idx].bidi == .Neutral {
 			atoms[idx].draw_text = bidi_mirror_string(atoms[idx].text)
-		} else {
+		} else if atoms[idx].kind != .Code { // a code row leaves out the spaces it wrapped at
 			atoms[idx].draw_text = atoms[idx].text
 		}
 	}
@@ -855,12 +856,12 @@ words_layout_or_draw_spans_bidi :: proc(
 						}
 					}
 				}
-				draw_text_ellipsized(dl, a.text, a.vis_x + a.pad_x, pill_r, inner_w, a.size_pt, a.is_link ? a.col : th.text, .Mono)
+				draw_text_ellipsized(dl, a.draw_text, a.vis_x + a.pad_x, pill_r, inner_w, a.size_pt, a.is_link ? a.col : th.text, .Mono)
 				if a.is_link {
-					if typeset do draw_rect(dl, Rect{a.vis_x + a.pad_x, pill_r.y + pill_r.h - 2.0, max(0, min(measure_text(a.text, a.size_pt, .Mono), inner_w)), 1.0}, Color{a.col.r, a.col.g, a.col.b, 0.35})
+					if typeset do draw_rect(dl, Rect{a.vis_x + a.pad_x, pill_r.y + pill_r.h - 2.0, max(0, min(measure_text(a.draw_text, a.size_pt, .Mono), inner_w)), 1.0}, Color{a.col.r, a.col.g, a.col.b, 0.35})
 					words_record_link(wi, pill_r, a.url)
 				}
-				words_record_run(wi, Rect{a.vis_x + a.pad_x, cy, inner_w, line_h}, a.text, a.size_pt, .Mono, run_rtl, base_rtl)
+				words_record_run(wi, Rect{a.vis_x + a.pad_x, cy, inner_w, line_h}, a.text, a.size_pt, .Mono, run_rtl, base_rtl, cont = a.cont)
 
 			case .Command:
 				in_r := Rect{a.vis_x + a.pad_x, cy, max(0, a.w - a.pad_x * 2.0), line_h}
@@ -1068,21 +1069,34 @@ words_layout_or_draw_spans_bidi :: proc(
 				line_count += 1
 			}
 			code_dir: Bidi_Kind = words_text_is_rtl(sp.text, false) ? .RTL : .LTR
-			append(&line_atoms, Bidi_Atom{
-				kind      = .Code,
-				text      = sp.text,
-				draw_text = sp.text,
-				url       = link_url,
-				style     = .Mono,
-				size_pt   = fpt,
-				col       = col,
-				w         = pw,
-				advance   = pw,
-				pad_x     = pad_x,
-				is_link   = is_link,
-				bidi      = code_dir,
-			})
-			line_w += pw
+			rest := sp.text
+			for cont := false; len(rest) > 0; cont = true {
+				if cont {
+					flush_line(dl, &line_atoms, &vis_order, x, cy, max_w, eff_align_w, line_h, th, wi, sel, sel_col, can_sel, has_vclip, clip_y0, clip_y1, typeset, base_rtl, align_right, &used_w)
+					line_w = 0
+					cy += line_h
+					line_count += 1
+				}
+				end, vis := words_code_piece(rest, max_w - pad_x * 2.0, fpt) // words_md.odin
+				if vis < len(sp.text) do pw = min(max_w, measure_text(rest[:vis], fpt, .Mono) + pad_x * 2.0)
+				append(&line_atoms, Bidi_Atom{
+					kind      = .Code,
+					text      = rest[:end],
+					draw_text = rest[:vis],
+					url       = link_url,
+					style     = .Mono,
+					size_pt   = fpt,
+					col       = col,
+					w         = pw,
+					advance   = pw,
+					pad_x     = pad_x,
+					is_link   = is_link,
+					cont      = cont,
+					bidi      = code_dir,
+				})
+				line_w += pw
+				rest = rest[end:]
+			}
 			after_break = false
 			continue
 		}
