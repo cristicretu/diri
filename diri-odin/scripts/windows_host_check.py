@@ -282,8 +282,9 @@ def put_back():
     with open(WAS) as f: was = json.load(f)
     now, script = settings_now(), ADAPTER + "$ErrorActionPreference='Stop'\n"
     if now["fast"] != was["fast"]: script += "Set-ItemProperty $k HiberbootEnabled %d\n" % int(was["fast"]) if was["fast"] else "Remove-ItemProperty $k HiberbootEnabled\n"
-    for word, value in (x.split("=") for x in was["wake"].split(",") if x and x not in now["wake"].split(",")):
-        script += "wk|Where-Object{$_.RegistryKeyword -eq '%s'}|Set-NetAdapterAdvancedProperty -RegistryValue %d -NoRestart\n" % (word, int(value))
+    for word, value in (x.split("=", 1) for x in was["wake"].split(",") if "=" in x and x not in now["wake"].split(",")):
+        if value.isdigit():
+            script += "wk|Where-Object{$_.RegistryKeyword -eq '%s'}|Set-NetAdapterAdvancedProperty -RegistryValue %d -NoRestart\n" % (word, int(value))
     if now["rule"] == "1" and was["rule"] == "0": script += "Remove-NetFirewallRule -Name Diri-SSH\n"
     if now != was: need(ask(script)[0] == 0, "couldn't put the PC's settings back: " + json.dumps(was))
     now = settings_now()
@@ -318,7 +319,7 @@ def wake_set():
 
 def line():
     files = re.findall(r"^identityfile (.*)$", subprocess.run(["ssh", "-G", "--", target], capture_output=True, text=True).stdout, re.M)
-    keys = [p for p in (os.path.expanduser(f) + ".pub" for f in files) if os.path.exists(p)]
+    keys = [p for p in (os.path.expanduser(f.strip().strip('"')) + ".pub" for f in files) if os.path.exists(p)]
     need(keys, "no public key here")
     remember()
     try:

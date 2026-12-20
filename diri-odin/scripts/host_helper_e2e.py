@@ -54,7 +54,7 @@ try:
             link.send(RESIZE, s("shell1") + struct.pack("<HH", 133, 41)); time.sleep(1)
             link.type("shell1", "echo ('w=' + [Console]::WindowWidth)" + CR); link.sees("shell1", "w=133")
         else:
-            link.type("shell1", "echo sum=$((40+2))" + CR); link.sees("shell1", "sum=42")
+            link.type("shell1", "echo sum''=42" + CR); link.sees("shell1", "sum=42")
             link.send(RESIZE, s("shell1") + struct.pack("<HH", 133, 41))
             link.type("shell1", "stty size" + CR); link.sees("shell1", "41 133")
 

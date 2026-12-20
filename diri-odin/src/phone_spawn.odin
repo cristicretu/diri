@@ -47,10 +47,35 @@ known_host :: proc(host: string) -> bool {
 	return false
 }
 
+// Octal-escapes bytes outside safe path characters so `arg` never contains cmd.exe or sh
+// metacharacters (&, |, <, >, %, ^, quotes, $) even before we know whether the host runs cmd.exe.
+// Uses \0OOO (POSIX printf "%b" syntax) so adjacent digits cannot be absorbed into the octal escape.
+phone_host_sh_escape :: proc(s: string, allocator := context.temp_allocator) -> string {
+	sb := strings.builder_make(0, len(s) + 8, allocator)
+	for b in transmute([]u8)s {
+		switch b {
+		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '.', '_', '/', '~', '+', '-':
+			strings.write_byte(&sb, b)
+		case:
+			fmt.sbprintf(&sb, "\\0%03o", b)
+		}
+	}
+	return strings.to_string(sb)
+}
+
+// Lists subdirectories of $1 (encoded with phone_host_sh_escape). Deliberately avoids &&, ||, &, |,
+// <, >, ^ and single quotes so if a Windows SSH host hands this line to cmd.exe before falling back
+// to PowerShell, cmd.exe fails on `exec` with exit code 1 instead of executing `|| exit 3` or splitting commands.
+PHONE_DIRS_UNIX_SCRIPT :: `p=$(printf "%b" "$1"); case "$p" in "~") cd ;; "~/"*) if cd; then cd -- "./${p#"~/"}"; else false; fi ;; /*) cd -- "$p" ;; *) false ;; esac; if [ $? -ne 0 ]; then exit 3; fi; pwd; for d in */; do if [ -d "$d" ]; then echo "${d%/}"; fi; done; exit 0`
+
 // Runs a fixed script on a host the app knows, with one argument. Never a shell string from the phone.
 // A host that is there but has no `sh` gets `windows`, the same question for PowerShell.
 @(private = "file")
-host_script :: proc(host, script, arg, windows: string) -> (string, bool) {
+host_script :: proc(host, script, arg, windows: string, direct_windows := false) -> (string, bool) {
+	if direct_windows {
+		out, code, ok := phone_run(remote_ssh_argv(host, remote_windows_command(windows)), "", 1 << 20, 30_000, &g_phone.stopping)
+		return out, ok && code == 0
+	}
 	q, _ := strings.replace_all(arg, "'", `'\''`, context.temp_allocator)
 	errs: string
 	out, code, ok := phone_run(remote_ssh_argv(host, fmt.tprintf(`exec /bin/sh -c '%s' sh '%s'`, script, q)), "", 1 << 20, 20_000, &g_phone.stopping, &errs)
@@ -234,7 +259,8 @@ phone_directories :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 			phone_error(res, 400, "that isn't a folder path")
 			return
 		}
-		out, ok := host_script(host, `case "$1" in "~") cd ;; "~/"*) cd && cd "./${1#"~/"}" ;; /*) cd "$1" ;; *) exit 3 ;; esac || exit 3; pwd; for d in */; do [ -d "$d" ] && echo "${d%/}"; done; exit 0`, path, remote_windows_folders_script(path))
+		win_drive := rp.is_abs(path) && !strings.has_prefix(path, "/")
+		out, ok := host_script(host, PHONE_DIRS_UNIX_SCRIPT, phone_host_sh_escape(path), remote_windows_folders_script(path), direct_windows = win_drive)
 		if !ok {
 			phone_error(res, 502, fmt.tprintf("couldn't open that folder on %s", host))
 			return

@@ -2,8 +2,10 @@ package diri
 
 import "core:encoding/base64"
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:testing"
+import "../sysport/posix"
 
 @(private = "file")
 BUILD :: "00112233aabbccdd"
@@ -72,4 +74,32 @@ test_win_host_platform_keys :: proc(t: ^testing.T) {
 	arts := []Remote_Artifact{{platform = "linux-amd64", build = BUILD, sha = "aaaaaaaaaaaaaaaa"}, {platform = "windows-amd64", build = BUILD, sha = SHA}}
 	s := remote_exec_script(arts)
 	testing.expect(t, strings.contains(s, "aaaaaaaaaaaaaaaa") && !strings.contains(s, SHA))
+}
+
+// phone_directories's Unix script and argument encoding must never contain cmd.exe command
+// separators or quoting breakers (&, |, <, >, ^, quotes, %) before a Windows host is identified.
+@(test)
+test_phone_dirs_unix_script_safe_for_cmd_and_sh :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testing.expect(t, strings.index_any(PHONE_DIRS_UNIX_SCRIPT, "&|<>^'") < 0)
+	for bad in ([]string{"~&calc", "~|whoami", "~&&echo hi", `~/a'b"c`, "~/R&D/%20/0123", "~/$(id)/`id`"}) {
+		esc := phone_host_sh_escape(bad)
+		testing.expectf(t, strings.index_any(esc, "&|<>^%'\"$` ") < 0, "%q -> %q", bad, esc)
+	}
+	when ODIN_OS != .Windows {
+		root := fmt.tprintf("/tmp/diri-phone-dirs-%d", posix.getpid())
+		sub := fmt.tprintf(`%s/a & b's %%20 "é" 7`, root)
+		_ = os.make_directory_all(fmt.tprintf("%s/child1", sub))
+		_ = os.make_directory_all(fmt.tprintf("%s/.hidden", sub))
+		defer os.remove_all(root)
+		cmd := fmt.tprintf(`exec /bin/sh -c '%s' sh '%s'`, PHONE_DIRS_UNIX_SCRIPT, phone_host_sh_escape(sub))
+		out, code, ok := phone_run({"/bin/sh", "-c", cmd}, "", 1 << 16, 10_000)
+		testing.expect(t, ok && code == 0)
+		lines := strings.split_lines(strings.trim_space(out), context.temp_allocator)
+		testing.expect(t, len(lines) == 2 && strings.has_suffix(lines[0], `/a & b's %20 "é" 7`) && lines[1] == "child1")
+		// Missing folder returns exit 3 so host_script does not needlessly fall back to Windows.
+		miss := fmt.tprintf(`exec /bin/sh -c '%s' sh '%s'`, PHONE_DIRS_UNIX_SCRIPT, phone_host_sh_escape(fmt.tprintf("%s/nope", root)))
+		_, code2, ok2 := phone_run({"/bin/sh", "-c", miss}, "", 1 << 16, 10_000)
+		testing.expect(t, ok2 && code2 == 3)
+	}
 }

@@ -397,6 +397,7 @@ test_setup_page_and_wake_button :: proc(t: ^testing.T) {
 	remote_wake_end(cn, true)
 	settle(&f)
 	testing.expect_value(t, remote_host_state_label(&g_app, "tower", .Offline), "No answer to Wake")
+	testing.expect_value(t, remote_host_state_label(&g_app, "tower", .Idle), "No answer to Wake") // lazy host after wake window expires
 	testing.expect_value(t, remote_wake_missed_help(.EN, 0, .Offline), rstr(.EN, .Missed_Home))
 	testing.expect_value(t, remote_wake_missed_help(.EN, 0, .Online), "")
 	testing.expect(t, g_rset.connect_r[0].w > 0)

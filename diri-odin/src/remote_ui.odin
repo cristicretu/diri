@@ -560,7 +560,7 @@ remote_state_label :: proc(app: ^App_State, s: Remote_Host_State) -> string {
 // The same for one host: "Waking…" while it is being woken.
 remote_host_state_label :: proc(app: ^App_State, host: string, s: Remote_Host_State) -> string {
 	if s != .Online && remote_conn_waking(remote_host_conn(host)) do return rtr(app.locale, .Waking)
-	if s == .Offline && remote_conn_wake_missed(remote_host_conn(host)) do return rstr(app.locale, .Wake_Missed) // remote_setup.odin
+	if (s == .Offline || s == .Idle) && remote_conn_wake_missed(remote_host_conn(host)) do return rstr(app.locale, .Wake_Missed) // remote_setup.odin
 	return remote_state_label(app, s)
 }
 
