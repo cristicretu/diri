@@ -7120,6 +7120,7 @@ app_frame :: proc "c" (
 					page_r := (bt != nil && bt.vp_preset != .Fill) ? b_geom.page_r : seam_page_rect(b_geom.webview_r, sheet) // clear of the dividers (seams.odin)
 					if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !p_away && page_r.w > 16.0 && page_r.h > 16.0 {
 						diri_os_browser_set_frame(bt.native_slot, page_r.x, page_r.y, page_r.w, page_r.h, true)
+						tip_page_shown(page_r)
 						if vis_browser_n < 4 {
 							vis_browser_slots[vis_browser_n] = bt.native_slot
 							vis_browser_n += 1
@@ -7384,6 +7385,7 @@ app_frame :: proc "c" (
 				page_r := b_geom.page_r
 				if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !browser_obscured && page_r.w > 16.0 && page_r.h > 16.0 {
 					diri_os_browser_set_frame(bt.native_slot, page_r.x, page_r.y, page_r.w, page_r.h, true)
+					tip_page_shown(page_r)
 					if vis_browser_n < 4 {
 						vis_browser_slots[vis_browser_n] = bt.native_slot
 						vis_browser_n += 1

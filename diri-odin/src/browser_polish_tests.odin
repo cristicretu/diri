@@ -475,3 +475,59 @@ test_browser_polish_png :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// Each toolbar button's tooltip over a loaded page. The page is drawn last, as in the app, where it
+// is a native view above everything else: a tooltip placed over it would be missing here too.
+@(test)
+test_browser_tooltips_png :: proc(t: ^testing.T) {
+	when BROWSER_POLISH_PNG_OUT == "" do return
+	test_app_wide_lock()
+	defer test_app_wide_unlock()
+	testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless init")
+	_ = os.make_directory_all(BROWSER_POLISH_PNG_OUT)
+	qcap: i32
+	quads := diri_os_headless_quad_buf(&qcap)
+
+	saved_tip, saved_loc := g_tip, g_app.locale
+	bt := new(Browser_Tab_State)
+	defer {
+		g_tip, g_app.locale = saved_tip, saved_loc
+		free(bt)
+	}
+	g_app.locale = .EN
+	tip_browser_name_set("Helium")
+	browser_tab_init(bt, "http://localhost:3000/settings")
+	bt.can_go_back, bt.can_go_forward = true, true
+	bt.vp_preset = .Tablet // shows Rotate
+
+	W, H :: f32(760), f32(300)
+	pane := Rect{8, 49, W - 16, H - 57}
+	g := compute_browser_toolbar_geom(pane, .Default, true)
+	buttons := [8]struct{name: string, r: Rect}{
+		{"back", g.back_r}, {"forward", g.fwd_r}, {"reload", g.reload_r}, {"pick", g.pick_r},
+		{"screenshot", g.region_r}, {"size", g.vp_r}, {"rotate", g.rotate_r}, {"open", g.ext_r},
+	}
+	for dark in ([2]bool{true, false}) {
+		th := theme_build(.Neutral, dark, false)
+		bg := th.surfaces[0]
+		bg[3] = 1
+		for b in buttons {
+			mx, my := b.r.x + b.r.w * 0.5, b.r.y + b.r.h * 0.5
+			g_tip = {}
+			tip_frame_begin(mx, my)
+			dl := Draw_List{quads = quads, cap = qcap, clip = Rect{0, 0, W, H}}
+			draw_rect(&dl, Rect{0, 0, W, H}, bg, 0)
+			draw_surface(&dl, Rect{8, 8, W - 16, H - 16}, 1, 14.0, &th, 0)
+			draw_text(&dl, "Settings", 24, 33, 13, th.text, .Medium)
+			geom, _ := draw_browser_toolbar(&dl, pane, bt, true, &th, .Default, mx, my, false, 0)
+			tip_page_shown(geom.webview_r)
+			_ = tip_frame_end(0, 1.0 / 60, false)
+			_ = tip_frame_end(TIP_DELAY + 0.05, 1.0 / 60, false)
+			for _ in 0 ..< 40 do _ = tip_frame_end(TIP_DELAY + 0.5, 1.0 / 60, false)
+			draw_tip(&dl, W, H, &th)
+			bp_draw_mock_page(&dl, geom.webview_r, &th, false)
+			path := fmt.ctprintf("%s/tooltip-%s-%s.png", BROWSER_POLISH_PNG_OUT, b.name, dark ? "dark" : "light")
+			testing.expect(t, diri_os_headless_render_png(path, dl.count, W, H, &bg[0]), string(path))
+		}
+	}
+}

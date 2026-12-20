@@ -5456,6 +5456,21 @@ static void open_url(const char *url, bool background) {
 void diri_os_open_url(const char *url) { open_url(url, false); }
 void diri_os_open_url_background(const char *url) { open_url(url, true); }
 
+// The name of the app that opens web links, as the person knows it. 0 = none found.
+int32_t diri_os_default_browser_name(char *out, int32_t cap) {
+    if (!out || cap <= 1) return 0;
+    @autoreleasepool {
+        NSURL *app = [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:[NSURL URLWithString:@"https://example.com"]];
+        if (!app) return 0;
+        NSBundle *b = [NSBundle bundleWithURL:app];
+        id name = [b objectForInfoDictionaryKey:@"CFBundleDisplayName"];
+        if (![name isKindOfClass:NSString.class] || [name length] == 0) name = [b objectForInfoDictionaryKey:@"CFBundleName"];
+        if (![name isKindOfClass:NSString.class] || [name length] == 0) name = app.lastPathComponent.stringByDeletingPathExtension;
+        if (![name getCString:out maxLength:(NSUInteger)cap encoding:NSUTF8StringEncoding]) return 0;
+        return (int32_t)strlen(out);
+    }
+}
+
 // Every pasteboard read/write goes through diri_pb(). Tests swap in a private, uniquely named
 // pasteboard so they never touch the user's general pasteboard.
 static NSPasteboard *g_private_pb = nil;
