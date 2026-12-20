@@ -81,13 +81,20 @@ def note(kind, text): print(("::%s::%s" % (kind, text)) if os.environ.get("GITHU
 again, named, together, began = [], [], [], time.time()  # to run again; of those, the ones a group named; groups that fail only together
 todo = [n for n in names if n not in known]
 groups = [todo[i:i + GROUP] for i in range(0, len(todo), GROUP)]
-workers = min(8, (os.cpu_count() or 2) + 2)  # they wait more than they work
+workers = min(16, (os.cpu_count() or 2) * 2)  # they wait more than they work; one test at a time in each, as they share the app's state
 with concurrent.futures.ThreadPoolExecutor(workers) as pool:
     def group(g):
         t0 = time.time(); code, out = run(g, 180); bad = []
         if isinstance(code, int) and code: bad = [n for n in g if re.search(r"^ - \w+\.%s\b" % n, out, re.M)]
         # It died, hung or didn't end, and no test is to blame: what only goes wrong together must not pass alone.
         twice = code != 0 and not bad and run(g, 180)[0] != 0
+        if twice and isinstance(code, int):  # a crash is quick to find: the shortest start of the group that still dies ends with the test that does
+            lo, hi = 0, len(g)
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                if run(g[:mid], 180)[0] == 0: lo = mid
+                else: hi = mid
+            g = g[:hi]
         return g, code, out, time.time() - t0, bad, twice
     for g, code, out, took, bad, twice in pool.map(group, groups):
         if took > 30: print("%.0f s: %s … %s" % (took, g[0], g[-1]), flush=True)
@@ -96,7 +103,7 @@ with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         what = "hung" if code is None else "passed but did not end" if code == "stuck" else "failed (exit %d)" % code
         print("a group %s%s: %s" % (what, " twice" if twice else "", span))
         print(errors(out) if bad else "\n".join("     " + l[:200] for l in out.splitlines()[-6:]), flush=True)
-        if twice: together.append("%s %s" % (span, what))
+        if twice: together.append("%s %s" % (span if len(g) > 1 else g[0], what))
         elif not bad: note("warning", "%s %s, and passed the second time" % (span, what))
         named += bad
         if bad or (twice and code != "stuck"): again += bad or g

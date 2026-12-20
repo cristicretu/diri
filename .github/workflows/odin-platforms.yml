@@ -152,6 +152,8 @@ jobs:
           ../build/cua/diri-cua --version
           ../build/cua/diri-cua list-tools | grep -q "cua_open"
           ../build/cua/diri-cua call check_permissions '{}'
+          # A cold Chrome on a busy runner can take longer than the 20 s diri-cua gives it: start it once before.
+          timeout 60 google-chrome --headless=new --no-sandbox --disable-gpu --dump-dom about:blank >/dev/null 2>&1 || true
           timeout 60 python3 - <<'PY'
           import http.server, json, os, socketserver, subprocess, threading
 
