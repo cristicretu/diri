@@ -33,12 +33,28 @@ Remote_Win_Probe :: struct {
 
 // Runs `script` in the PowerShell every Windows has. -InputFormat None leaves stdin alone.
 remote_windows_command :: proc(script: string) -> string {
-	wide := make([]u16, len(script) * 2 + 1, context.temp_allocator)
-	n := utf16.encode_string(wide, script)
-	bytes := make([]u8, n * 2, context.temp_allocator)
-	for u, i in wide[:n] {
-		bytes[2 * i] = u8(u)
-		bytes[2 * i + 1] = u8(u >> 8)
+	raw := transmute([]u8)script
+	ascii := true
+	for c in raw {
+		if c >= 0x80 {
+			ascii = false
+			break
+		}
+	}
+	bytes: []u8
+	if ascii {
+		bytes = make([]u8, len(raw) * 2, context.temp_allocator)
+		for c, i in raw {
+			bytes[2 * i] = c
+		}
+	} else {
+		wide := make([]u16, len(script) * 2 + 1, context.temp_allocator)
+		n := utf16.encode_string(wide, script)
+		bytes = make([]u8, n * 2, context.temp_allocator)
+		for u, i in wide[:n] {
+			bytes[2 * i] = u8(u)
+			bytes[2 * i + 1] = u8(u >> 8)
+		}
 	}
 	enc, _ := base64.encode(bytes, allocator = context.temp_allocator)
 	return strings.concatenate({"powershell -NoProfile -NonInteractive -InputFormat None -OutputFormat Text -EncodedCommand ", enc}, context.temp_allocator)
@@ -60,7 +76,7 @@ remote_windows_probe_script :: proc(build, sha: string) -> string {
 	return strings.concatenate({WIN_FILES, `$f="$d\diri-odin-host-`, build, `.exe"
 $a=$env:PROCESSOR_ARCHITEW6432;if(!$a){$a=$env:PROCESSOR_ARCHITECTURE}
 $r=0;if([IO.File]::Exists($f) -and (sum $f) -eq '`, sha, `'){$r=1}
-$s='cmd.exe';try{$v=(Get-ItemProperty 'HKLM:\SOFTWARE\OpenSSH').DefaultShell;if($v){$s=$v}}catch{}
+$s=[Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\SOFTWARE\OpenSSH','DefaultShell',$null);if(!$s){$s='cmd.exe'}
 [Console]::Out.WriteLine("DIRI-WIN $a $r $(b $s) $(b $f)")
 `}, context.temp_allocator)
 }
@@ -153,12 +169,17 @@ remote_windows_agents_script :: proc(names: []string) -> string {
 	strings.write_string(&sb, WIN_HEAD)
 	strings.write_string(&sb, WIN_SAY)
 	strings.write_string(&sb, win_agent_path())
-	strings.write_string(&sb, "foreach($b in ")
-	for n, i in names {
-		if i > 0 do strings.write_byte(&sb, ',')
-		fmt.sbprintf(&sb, "'%s'", n)
+	if len(names) > 0 {
+		strings.write_string(&sb, "foreach($c in (Get-Command ")
+		for n, i in names {
+			if i > 0 do strings.write_byte(&sb, ',')
+			strings.write_byte(&sb, '\'')
+			strings.write_string(&sb, n)
+			strings.write_byte(&sb, '\'')
+		}
+		strings.write_string(&sb, " -CommandType Application -EA 0)){say (($c.Source -replace '\\.[A-Za-z0-9]+$','').Replace('\\','/'))}\n")
 	}
-	strings.write_string(&sb, "){$c=Get-Command $b -CommandType Application -ErrorAction SilentlyContinue|Select-Object -First 1;if($c){say (($c.Source -replace '\\.[A-Za-z0-9]+$','').Replace('\\','/'))}}\nsay 'ok'\n")
+	strings.write_string(&sb, "say 'ok'\n")
 	return strings.to_string(sb)
 }
 
