@@ -252,6 +252,44 @@ void cua_hal_warm_ocr_async(void);
 // so wait(text) polling skips redundant Vision OCR when the mirrored video frame is unchanged.
 uint64_t cua_hal_window_frame_hash(uint32_t window_id, float crop_x, float crop_y, float crop_w, float crop_h);
 
+// ── ScreenCaptureKit DamageSignal (first-repaint settle) ─────────────────────
+
+enum {
+    CUA_DAMAGE_UNAVAILABLE = -1,
+    CUA_DAMAGE_TIMEOUT     =  0,
+    CUA_DAMAGE_CHANGED     =  1,
+};
+
+typedef struct {
+    bool     active;
+    bool     stream_ready;
+    bool     permission_granted;
+    bool     armed;
+    uint32_t window_id;
+    uint64_t armed_token;
+    uint64_t latest_digest;
+    uint64_t frame_count;
+    uint32_t dirty_rect_count;
+    int64_t  last_activity_ms;
+    int64_t  last_change_ms;
+} CuaDamageStats;
+
+// Lazily starts a lightweight 256px-wide ScreenCaptureKit SCStream damage watcher
+// in the background only when Screen Recording is already granted (never prompts TCC).
+// window_id == 0 monitors the main display excluding our own cursor overlay windows.
+bool     cua_hal_damage_warm(uint32_t window_id);
+// Arms first-repaint detection and returns a non-zero token when the watcher is warm,
+// or 0 if Screen Recording is not granted / stream is not warm yet (falls back cleanly).
+uint64_t cua_hal_damage_arm(uint32_t window_id);
+// Blocks until the first repainted frame after `token` arrives, or `timeout_ms` expires.
+int32_t  cua_hal_damage_wait(uint32_t window_id, uint64_t token, int32_t timeout_ms);
+// Reads current watcher state for diagnostics / tests.
+bool     cua_hal_damage_stats(uint32_t window_id, CuaDamageStats *out);
+// Stops all active DamageSignal streams immediately.
+void     cua_hal_damage_shutdown(void);
+// Overrides idle auto-stop timeout (default 30000 ms).
+void     cua_hal_damage_set_idle_timeout_ms(int32_t idle_ms);
+
 // Captures a single window as a resized JPEG (optional Set-of-Marks boxes). Caller frees with cua_hal_free_bytes.
 int32_t cua_hal_capture_window_jpeg(
     uint32_t window_id,

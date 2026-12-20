@@ -2296,3 +2296,17 @@ bool cua_hal_is_pid_audio_muted(int32_t pid) {
     (void)pid;
     return false;
 }
+
+bool cua_hal_damage_warm(uint32_t window_id) { (void)window_id; return false; }
+uint64_t cua_hal_damage_arm(uint32_t window_id) { (void)window_id; return 0; }
+int32_t cua_hal_damage_wait(uint32_t window_id, uint64_t token, int32_t timeout_ms) {
+    (void)window_id; (void)token; (void)timeout_ms;
+    return CUA_DAMAGE_UNAVAILABLE;
+}
+bool cua_hal_damage_stats(uint32_t window_id, CuaDamageStats *out) {
+    if (out) memset(out, 0, sizeof(*out));
+    (void)window_id;
+    return false;
+}
+void cua_hal_damage_shutdown(void) {}
+void cua_hal_damage_set_idle_timeout_ms(int32_t idle_ms) { (void)idle_ms; }

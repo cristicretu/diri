@@ -163,6 +163,8 @@ main :: proc() {
 	defer recorder_destroy(&rec)
 	defer watch_registry_destroy(&watches)
 	defer stream_shutdown_all()
+	defer cua_live_shm_shutdown()
+	defer cua_hal_damage_shutdown()
 
 	// Each chat runs its own `diri-cua mcp`; Diri passes the agent's icon colour so the cursor
 	// matches the sidebar (Claude coral, Gemini blue). Monochrome brands get the neutral colour.

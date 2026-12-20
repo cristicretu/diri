@@ -6640,3 +6640,657 @@ void cua_hal_wait_pid_ms(int32_t pid, int32_t timeout_ms) {
         usleep(10 * 1000);
     }
 }
+
+// ── ScreenCaptureKit DamageSignal (First-Repaint Settle) ─────────────────────
+//
+// Lightweight per-window / per-display SCStream damage watcher:
+//   - Downscaled 256px wide, showsCursor = NO, queueDepth = 3, 32BGRA
+//   - Excludes our own cursor overlay windows (by construction for window filters,
+//     and via owningApplication.processID == getpid() for display filters)
+//   - Started lazily in background ONLY when CGPreflightScreenCaptureAccess() is
+//     already true (never triggers a macOS TCC Screen Recording prompt)
+//   - Auto-stops cleanly after 30s idle (configurable via cua_hal_damage_set_idle_timeout_ms)
+//   - Computes quantized 64-bit FNV-1a digest + SCStreamFrameInfoDirtyRects check
+//     and wakes pthread_cond waiters immediately on the first repainted frame.
+
+#define CUA_DAMAGE_MAX_WATCHERS 8
+#define CUA_DAMAGE_TARGET_WIDTH 256
+
+static int64_t cua_damage_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
+}
+
+static uint64_t cua_damage_hash_bgra_buffer(CVPixelBufferRef px) {
+    if (!px) return 0;
+    if (CVPixelBufferLockBaseAddress(px, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+        return 0;
+    }
+    const uint8_t *base = (const uint8_t *)CVPixelBufferGetBaseAddress(px);
+    size_t w = CVPixelBufferGetWidth(px);
+    size_t h = CVPixelBufferGetHeight(px);
+    size_t bpr = CVPixelBufferGetBytesPerRow(px);
+    uint64_t digest = 14695981039346656037ULL;
+    if (base && w > 0 && h > 0 && bpr >= w * 4) {
+        for (size_t y = 0; y < h; y++) {
+            const uint8_t *row = base + y * bpr;
+            for (size_t x = 0; x < w; x++) {
+                const uint8_t *p = row + x * 4; // 32BGRA: B, G, R, A
+                uint64_t q = ((uint64_t)(p[2] >> 3) << 10) |
+                             ((uint64_t)(p[1] >> 3) << 5)  |
+                             ((uint64_t)(p[0] >> 3));
+                digest = (digest ^ q) * 1099511628211ULL;
+            }
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(px, kCVPixelBufferLock_ReadOnly);
+    return digest ? digest : 1ULL;
+}
+
+@interface CuaDamageOutput : NSObject <SCStreamOutput, SCStreamDelegate>
+@property (assign) int      slotIndex;
+@property (assign) uint64_t generation;
+@end
+
+typedef struct {
+    bool             active;
+    bool             starting;
+    bool             stream_ready;
+    bool             has_baseline;
+    bool             armed;
+    bool             triggered;
+    uint32_t         window_id;
+    uint64_t         generation;
+    uint64_t         armed_token;
+    uint64_t         triggered_token;
+    uint64_t         armed_digest;
+    uint64_t         armed_frame_count;
+    uint64_t         latest_digest;
+    uint64_t         frame_count;
+    uint32_t         dirty_rect_count;
+    int32_t          waiters;
+    int64_t          last_activity_ms;
+    int64_t          last_change_ms;
+    void            *stream_ref; // retained SCStream*
+    void            *output_ref; // retained CuaDamageOutput*
+} CuaDamageSlot;
+
+static pthread_mutex_t g_damage_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_damage_cond = PTHREAD_COND_INITIALIZER;
+static CuaDamageSlot   g_damage_slots[CUA_DAMAGE_MAX_WATCHERS];
+static uint64_t        g_damage_next_gen = 1;
+static uint64_t        g_damage_next_token = 1;
+static atomic_int      g_damage_idle_timeout_ms = 30000;
+static dispatch_queue_t  g_damage_ctrl_q = nil;
+static dispatch_queue_t  g_damage_frame_q = nil;
+static dispatch_source_t g_damage_idle_timer = nil;
+
+static void cua_damage_ensure_queues(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        g_damage_ctrl_q = dispatch_queue_create("com.diri.cua.damage.ctrl", DISPATCH_QUEUE_SERIAL);
+        g_damage_frame_q = dispatch_queue_create("com.diri.cua.damage.frames", DISPATCH_QUEUE_SERIAL);
+    });
+}
+
+static void cua_damage_stop_slot_locked(CuaDamageSlot *s, SCStream **out_stream, CuaDamageOutput **out_output) {
+    if (out_stream) *out_stream = nil;
+    if (out_output) *out_output = nil;
+    if (!s) return;
+    if (s->stream_ref) {
+        SCStream *st = (__bridge_transfer SCStream *)s->stream_ref;
+        s->stream_ref = NULL;
+        if (out_stream) *out_stream = st;
+    }
+    if (s->output_ref) {
+        CuaDamageOutput *out = (__bridge_transfer CuaDamageOutput *)s->output_ref;
+        s->output_ref = NULL;
+        if (out_output) *out_output = out;
+    }
+    s->active = false;
+    s->starting = false;
+    s->stream_ready = false;
+    s->has_baseline = false;
+    s->armed = false;
+    s->triggered = false;
+    s->window_id = 0;
+    s->generation = ++g_damage_next_gen;
+    pthread_cond_broadcast(&g_damage_cond);
+}
+
+static void cua_damage_release_stream_async(SCStream *stream, CuaDamageOutput *output) {
+    if (!stream) return;
+    (void)output; // kept alive until stop completes
+    [stream stopCaptureWithCompletionHandler:^(NSError *err) {
+        (void)err;
+        (void)output;
+    }];
+}
+
+static void cua_damage_check_idle_locked_and_stop(void) {
+    int32_t idle_ms = atomic_load(&g_damage_idle_timeout_ms);
+    if (idle_ms < 50) idle_ms = 50;
+    int64_t now_ms = cua_damage_now_ms();
+
+    SCStream *to_stop[CUA_DAMAGE_MAX_WATCHERS];
+    CuaDamageOutput *to_rel[CUA_DAMAGE_MAX_WATCHERS];
+    int stop_n = 0;
+    bool any_active = false;
+
+    pthread_mutex_lock(&g_damage_mu);
+    for (int i = 0; i < CUA_DAMAGE_MAX_WATCHERS; i++) {
+        CuaDamageSlot *s = &g_damage_slots[i];
+        if (!s->active) continue;
+        if (!s->starting && s->waiters == 0 && (now_ms - s->last_activity_ms) >= (int64_t)idle_ms) {
+            SCStream *st = nil;
+            CuaDamageOutput *out = nil;
+            cua_damage_stop_slot_locked(s, &st, &out);
+            if (st) {
+                to_stop[stop_n] = st;
+                to_rel[stop_n] = out;
+                stop_n++;
+            }
+        } else {
+            any_active = true;
+        }
+    }
+    if (!any_active && g_damage_idle_timer) {
+        dispatch_source_cancel(g_damage_idle_timer);
+        g_damage_idle_timer = nil;
+    }
+    pthread_mutex_unlock(&g_damage_mu);
+
+    for (int i = 0; i < stop_n; i++) {
+        cua_damage_release_stream_async(to_stop[i], to_rel[i]);
+    }
+}
+
+static void cua_damage_ensure_idle_timer_locked(void) {
+    if (g_damage_idle_timer) return;
+    cua_damage_ensure_queues();
+    int32_t idle_ms = atomic_load(&g_damage_idle_timeout_ms);
+    int64_t tick_ms = idle_ms / 3;
+    if (tick_ms < 50) tick_ms = 50;
+    if (tick_ms > 5000) tick_ms = 5000;
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, g_damage_ctrl_q);
+    dispatch_source_set_timer(
+        timer,
+        dispatch_time(DISPATCH_TIME_NOW, tick_ms * NSEC_PER_MSEC),
+        (uint64_t)tick_ms * NSEC_PER_MSEC,
+        (uint64_t)(tick_ms / 4) * NSEC_PER_MSEC
+    );
+    dispatch_source_set_event_handler(timer, ^{
+        cua_damage_check_idle_locked_and_stop();
+    });
+    g_damage_idle_timer = timer;
+    dispatch_resume(timer);
+}
+
+@implementation CuaDamageOutput
+
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
+    (void)stream;
+    if (type != SCStreamOutputTypeScreen || !sampleBuffer || !CMSampleBufferIsValid(sampleBuffer)) {
+        return;
+    }
+
+    uint32_t dirty_cnt = 0;
+    double dirty_area = 0.0;
+    bool has_dirty_info = false;
+
+    CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
+    if (attachments && CFArrayGetCount(attachments) > 0) {
+        NSDictionary *dict = (__bridge NSDictionary *)CFArrayGetValueAtIndex(attachments, 0);
+        if (dict) {
+            NSNumber *statusNum = dict[SCStreamFrameInfoStatus];
+            if (statusNum) {
+                SCFrameStatus st = (SCFrameStatus)statusNum.integerValue;
+                if (st != SCFrameStatusComplete) {
+                    return;
+                }
+            }
+            NSArray *dirtyRects = dict[SCStreamFrameInfoDirtyRects];
+            if (dirtyRects) {
+                has_dirty_info = true;
+                for (id item in dirtyRects) {
+                    CGRect r = CGRectZero;
+                    bool parsed = false;
+                    if ([item isKindOfClass:[NSDictionary class]]) {
+                        parsed = CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)item, &r);
+                    } else if ([item isKindOfClass:[NSValue class]]) {
+                        r = [item rectValue];
+                        parsed = true;
+                    }
+                    if (parsed && r.size.width > 0.0 && r.size.height > 0.0) {
+                        dirty_cnt++;
+                        dirty_area += (double)r.size.width * (double)r.size.height;
+                    }
+                }
+            }
+        }
+    }
+
+    int idx = self.slotIndex;
+    uint64_t gen = self.generation;
+    if (idx < 0 || idx >= CUA_DAMAGE_MAX_WATCHERS) return;
+
+    // Fast skip when compositor explicitly reports 0 dirty rects after baseline is captured.
+    if (has_dirty_info && dirty_cnt == 0) {
+        pthread_mutex_lock(&g_damage_mu);
+        bool skip = (g_damage_slots[idx].active && g_damage_slots[idx].generation == gen && g_damage_slots[idx].has_baseline);
+        pthread_mutex_unlock(&g_damage_mu);
+        if (skip) return;
+    }
+
+    CVImageBufferRef px = CMSampleBufferGetImageBuffer(sampleBuffer);
+    if (!px) return;
+    uint64_t digest = cua_damage_hash_bgra_buffer(px);
+    if (digest == 0) return;
+
+    int64_t now_ms = cua_damage_now_ms();
+    pthread_mutex_lock(&g_damage_mu);
+    CuaDamageSlot *s = &g_damage_slots[idx];
+    if (s->active && s->generation == gen) {
+        s->latest_digest = digest;
+        s->frame_count += 1;
+        s->dirty_rect_count = dirty_cnt;
+        s->has_baseline = true;
+        s->stream_ready = true;
+        if (s->armed && !s->triggered) {
+            bool digest_changed = (s->armed_digest != 0 && digest != s->armed_digest);
+            bool dirty_changed  = (dirty_cnt > 0 && dirty_area >= 256.0 && s->frame_count > s->armed_frame_count);
+            if (digest_changed || dirty_changed) {
+                s->triggered = true;
+                s->triggered_token = s->armed_token;
+                s->last_change_ms = now_ms;
+                pthread_cond_broadcast(&g_damage_cond);
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_damage_mu);
+}
+
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+    (void)stream;
+    (void)error;
+    int idx = self.slotIndex;
+    uint64_t gen = self.generation;
+    if (idx < 0 || idx >= CUA_DAMAGE_MAX_WATCHERS) return;
+    pthread_mutex_lock(&g_damage_mu);
+    CuaDamageSlot *s = &g_damage_slots[idx];
+    if (s->active && s->generation == gen) {
+        SCStream *st = nil;
+        CuaDamageOutput *out = nil;
+        cua_damage_stop_slot_locked(s, &st, &out);
+        (void)st;
+        (void)out;
+    }
+    pthread_mutex_unlock(&g_damage_mu);
+}
+
+@end
+
+static void cua_damage_start_bg(int slot_idx, uint32_t window_id, uint64_t gen) {
+    cua_damage_ensure_queues();
+    pid_t self_pid = getpid();
+    dispatch_async(g_damage_ctrl_q, ^{
+        if (!CGPreflightScreenCaptureAccess()) {
+            pthread_mutex_lock(&g_damage_mu);
+            CuaDamageSlot *s = &g_damage_slots[slot_idx];
+            if (s->active && s->generation == gen) {
+                cua_damage_stop_slot_locked(s, NULL, NULL);
+            }
+            pthread_mutex_unlock(&g_damage_mu);
+            return;
+        }
+        [SCShareableContent getShareableContentExcludingDesktopWindows:NO
+                                                   onScreenWindowsOnly:NO
+                                                     completionHandler:^(SCShareableContent *content, NSError *error) {
+            if (error || !content) {
+                pthread_mutex_lock(&g_damage_mu);
+                CuaDamageSlot *s = &g_damage_slots[slot_idx];
+                if (s->active && s->generation == gen) {
+                    cua_damage_stop_slot_locked(s, NULL, NULL);
+                }
+                pthread_mutex_unlock(&g_damage_mu);
+                return;
+            }
+
+            SCContentFilter *filter = nil;
+            double src_w = 1280.0;
+            double src_h = 800.0;
+
+            if (window_id != 0) {
+                SCWindow *target = nil;
+                for (SCWindow *w in content.windows) {
+                    if (w.windowID == window_id) {
+                        target = w;
+                        break;
+                    }
+                }
+                if (target) {
+                    filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:target];
+                    if (target.frame.size.width > 16.0 && target.frame.size.height > 16.0) {
+                        src_w = target.frame.size.width;
+                        src_h = target.frame.size.height;
+                    }
+                }
+            } else {
+                SCDisplay *disp = content.displays.firstObject;
+                if (disp) {
+                    NSMutableArray<SCWindow *> *excluded = [NSMutableArray array];
+                    for (SCWindow *w in content.windows) {
+                        if (w.owningApplication && w.owningApplication.processID == self_pid) {
+                            [excluded addObject:w];
+                        }
+                    }
+                    filter = [[SCContentFilter alloc] initWithDisplay:disp excludingWindows:excluded];
+                    if (disp.width > 16 && disp.height > 16) {
+                        src_w = (double)disp.width;
+                        src_h = (double)disp.height;
+                    }
+                }
+            }
+
+            if (!filter) {
+                pthread_mutex_lock(&g_damage_mu);
+                CuaDamageSlot *s = &g_damage_slots[slot_idx];
+                if (s->active && s->generation == gen) {
+                    cua_damage_stop_slot_locked(s, NULL, NULL);
+                }
+                pthread_mutex_unlock(&g_damage_mu);
+                return;
+            }
+
+            SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+            size_t dst_w = CUA_DAMAGE_TARGET_WIDTH;
+            size_t dst_h = (size_t)fmax(64.0, fmin(512.0, round((double)dst_w * src_h / fmax(src_w, 1.0))));
+            dst_h &= ~(size_t)1;
+            if (dst_h < 64) dst_h = 64;
+            cfg.width = dst_w;
+            cfg.height = dst_h;
+            cfg.showsCursor = NO;
+            cfg.queueDepth = 3;
+            cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+            cfg.minimumFrameInterval = CMTimeMake(1, 60);
+            cfg.scalesToFit = YES;
+            cfg.capturesAudio = NO;
+
+            CuaDamageOutput *output = [[CuaDamageOutput alloc] init];
+            output.slotIndex = slot_idx;
+            output.generation = gen;
+
+            SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:output];
+            NSError *addErr = nil;
+            BOOL added = [stream addStreamOutput:output
+                                            type:SCStreamOutputTypeScreen
+                              sampleHandlerQueue:g_damage_frame_q
+                                           error:&addErr];
+            if (!added || addErr) {
+                pthread_mutex_lock(&g_damage_mu);
+                CuaDamageSlot *s = &g_damage_slots[slot_idx];
+                if (s->active && s->generation == gen) {
+                    cua_damage_stop_slot_locked(s, NULL, NULL);
+                }
+                pthread_mutex_unlock(&g_damage_mu);
+                return;
+            }
+
+            // Publish stream/output references before startCapture so shutdown/eviction can always stop cleanly.
+            bool still_valid = false;
+            pthread_mutex_lock(&g_damage_mu);
+            CuaDamageSlot *s = &g_damage_slots[slot_idx];
+            if (s->active && s->generation == gen) {
+                s->stream_ref = (__bridge_retained void *)stream;
+                s->output_ref = (__bridge_retained void *)output;
+                still_valid = true;
+            }
+            pthread_mutex_unlock(&g_damage_mu);
+
+            if (!still_valid) return;
+
+            [stream startCaptureWithCompletionHandler:^(NSError *startErr) {
+                pthread_mutex_lock(&g_damage_mu);
+                CuaDamageSlot *sl = &g_damage_slots[slot_idx];
+                SCStream *stop_st = nil;
+                CuaDamageOutput *stop_out = nil;
+                if (sl->active && sl->generation == gen) {
+                    sl->starting = false;
+                    if (startErr) {
+                        cua_damage_stop_slot_locked(sl, &stop_st, &stop_out);
+                    } else {
+                        sl->stream_ready = true;
+                        sl->last_activity_ms = cua_damage_now_ms();
+                    }
+                }
+                pthread_mutex_unlock(&g_damage_mu);
+                if (stop_st) {
+                    cua_damage_release_stream_async(stop_st, stop_out);
+                }
+            }];
+        }];
+    });
+}
+
+static int cua_damage_find_or_alloc_slot_locked(uint32_t window_id, int64_t now_ms, SCStream **evict_st, CuaDamageOutput **evict_out, bool *need_start, uint64_t *out_gen) {
+    *evict_st = nil;
+    *evict_out = nil;
+    *need_start = false;
+    *out_gen = 0;
+
+    int free_idx = -1;
+    int lru_idx = -1;
+    int64_t lru_ms = INT64_MAX;
+    for (int i = 0; i < CUA_DAMAGE_MAX_WATCHERS; i++) {
+        CuaDamageSlot *s = &g_damage_slots[i];
+        if (s->active && s->window_id == window_id) {
+            s->last_activity_ms = now_ms;
+            *out_gen = s->generation;
+            return i;
+        }
+        if (!s->active && free_idx < 0) free_idx = i;
+        if (s->active && s->waiters == 0 && s->last_activity_ms < lru_ms) {
+            lru_ms = s->last_activity_ms;
+            lru_idx = i;
+        }
+    }
+
+    int idx = (free_idx >= 0) ? free_idx : lru_idx;
+    if (idx < 0) return -1;
+
+    CuaDamageSlot *s = &g_damage_slots[idx];
+    if (s->active) {
+        cua_damage_stop_slot_locked(s, evict_st, evict_out);
+    }
+    memset(s, 0, sizeof(*s));
+    s->active = true;
+    s->starting = true;
+    s->window_id = window_id;
+    s->generation = ++g_damage_next_gen;
+    s->last_activity_ms = now_ms;
+    cua_damage_ensure_idle_timer_locked();
+    *need_start = true;
+    *out_gen = s->generation;
+    return idx;
+}
+
+bool cua_hal_damage_warm(uint32_t window_id) {
+    // Never prompt Screen Recording TCC if not already granted.
+    if (!CGPreflightScreenCaptureAccess()) return false;
+
+    int64_t now_ms = cua_damage_now_ms();
+    SCStream *evict_st = nil;
+    CuaDamageOutput *evict_out = nil;
+    bool need_start = false;
+    uint64_t gen = 0;
+
+    pthread_mutex_lock(&g_damage_mu);
+    int idx = cua_damage_find_or_alloc_slot_locked(window_id, now_ms, &evict_st, &evict_out, &need_start, &gen);
+    pthread_mutex_unlock(&g_damage_mu);
+
+    if (evict_st) cua_damage_release_stream_async(evict_st, evict_out);
+    if (idx < 0) return false;
+    if (need_start) cua_damage_start_bg(idx, window_id, gen);
+    return true;
+}
+
+uint64_t cua_hal_damage_arm(uint32_t window_id) {
+    // Strictly never trigger a Screen Recording TCC prompt.
+    if (!CGPreflightScreenCaptureAccess()) return 0;
+
+    int64_t now_ms = cua_damage_now_ms();
+    SCStream *evict_st = nil;
+    CuaDamageOutput *evict_out = nil;
+    bool need_start = false;
+    uint64_t gen = 0;
+    uint64_t token = 0;
+
+    pthread_mutex_lock(&g_damage_mu);
+    int idx = cua_damage_find_or_alloc_slot_locked(window_id, now_ms, &evict_st, &evict_out, &need_start, &gen);
+    if (idx >= 0) {
+        CuaDamageSlot *s = &g_damage_slots[idx];
+        if (s->stream_ready && s->has_baseline) {
+            token = ++g_damage_next_token;
+            s->armed = true;
+            s->triggered = false;
+            s->armed_token = token;
+            s->triggered_token = 0;
+            s->armed_digest = s->latest_digest;
+            s->armed_frame_count = s->frame_count;
+            s->last_activity_ms = now_ms;
+        }
+    }
+    pthread_mutex_unlock(&g_damage_mu);
+
+    if (evict_st) cua_damage_release_stream_async(evict_st, evict_out);
+    if (need_start && idx >= 0) cua_damage_start_bg(idx, window_id, gen);
+    return token;
+}
+
+int32_t cua_hal_damage_wait(uint32_t window_id, uint64_t token, int32_t timeout_ms) {
+    if (token == 0 || !CGPreflightScreenCaptureAccess()) return CUA_DAMAGE_UNAVAILABLE;
+    if (timeout_ms <= 0) timeout_ms = 1;
+
+    int64_t start_ms = cua_damage_now_ms();
+    int64_t deadline_ms = start_ms + (int64_t)timeout_ms;
+
+    pthread_mutex_lock(&g_damage_mu);
+    int idx = -1;
+    for (int i = 0; i < CUA_DAMAGE_MAX_WATCHERS; i++) {
+        if (g_damage_slots[i].active && g_damage_slots[i].window_id == window_id) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx < 0) {
+        pthread_mutex_unlock(&g_damage_mu);
+        return CUA_DAMAGE_UNAVAILABLE;
+    }
+
+    CuaDamageSlot *s = &g_damage_slots[idx];
+    uint64_t gen = s->generation;
+    if (s->armed_token != token && s->triggered_token != token) {
+        pthread_mutex_unlock(&g_damage_mu);
+        return CUA_DAMAGE_UNAVAILABLE;
+    }
+
+    s->waiters += 1;
+    int32_t result = CUA_DAMAGE_TIMEOUT;
+    for (;;) {
+        if (!s->active || s->generation != gen) {
+            result = CUA_DAMAGE_UNAVAILABLE;
+            break;
+        }
+        if (s->triggered && s->triggered_token == token) {
+            result = CUA_DAMAGE_CHANGED;
+            break;
+        }
+        int64_t rem_ms = deadline_ms - cua_damage_now_ms();
+        if (rem_ms <= 0) {
+            result = CUA_DAMAGE_TIMEOUT;
+            break;
+        }
+        struct timespec rel;
+        rel.tv_sec = (time_t)(rem_ms / 1000LL);
+        rel.tv_nsec = (long)((rem_ms % 1000LL) * 1000000LL);
+        (void)pthread_cond_timedwait_relative_np(&g_damage_cond, &g_damage_mu, &rel);
+    }
+
+    if (s->waiters > 0) s->waiters -= 1;
+    if (s->active && s->generation == gen) {
+        s->last_activity_ms = cua_damage_now_ms();
+        if (s->armed_token == token) {
+            s->armed = false;
+        }
+    }
+    pthread_mutex_unlock(&g_damage_mu);
+    return result;
+}
+
+bool cua_hal_damage_stats(uint32_t window_id, CuaDamageStats *out) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    out->permission_granted = CGPreflightScreenCaptureAccess();
+    out->window_id = window_id;
+
+    pthread_mutex_lock(&g_damage_mu);
+    for (int i = 0; i < CUA_DAMAGE_MAX_WATCHERS; i++) {
+        CuaDamageSlot *s = &g_damage_slots[i];
+        if (!s->active || s->window_id != window_id) continue;
+        out->active = s->active;
+        out->stream_ready = s->stream_ready && s->has_baseline;
+        out->armed = s->armed;
+        out->armed_token = s->armed_token;
+        out->latest_digest = s->latest_digest;
+        out->frame_count = s->frame_count;
+        out->dirty_rect_count = s->dirty_rect_count;
+        out->last_activity_ms = s->last_activity_ms;
+        out->last_change_ms = s->last_change_ms;
+        pthread_mutex_unlock(&g_damage_mu);
+        return true;
+    }
+    pthread_mutex_unlock(&g_damage_mu);
+    return false;
+}
+
+void cua_hal_damage_shutdown(void) {
+    SCStream *to_stop[CUA_DAMAGE_MAX_WATCHERS];
+    CuaDamageOutput *to_rel[CUA_DAMAGE_MAX_WATCHERS];
+    int stop_n = 0;
+
+    pthread_mutex_lock(&g_damage_mu);
+    if (g_damage_idle_timer) {
+        dispatch_source_cancel(g_damage_idle_timer);
+        g_damage_idle_timer = nil;
+    }
+    for (int i = 0; i < CUA_DAMAGE_MAX_WATCHERS; i++) {
+        CuaDamageSlot *s = &g_damage_slots[i];
+        if (!s->active) continue;
+        SCStream *st = nil;
+        CuaDamageOutput *out = nil;
+        cua_damage_stop_slot_locked(s, &st, &out);
+        if (st) {
+            to_stop[stop_n] = st;
+            to_rel[stop_n] = out;
+            stop_n++;
+        }
+    }
+    pthread_mutex_unlock(&g_damage_mu);
+
+    for (int i = 0; i < stop_n; i++) {
+        cua_damage_release_stream_async(to_stop[i], to_rel[i]);
+    }
+}
+
+void cua_hal_damage_set_idle_timeout_ms(int32_t idle_ms) {
+    if (idle_ms < 50) idle_ms = 50;
+    atomic_store(&g_damage_idle_timeout_ms, idle_ms);
+    pthread_mutex_lock(&g_damage_mu);
+    if (g_damage_idle_timer) {
+        dispatch_source_cancel(g_damage_idle_timer);
+        g_damage_idle_timer = nil;
+        cua_damage_ensure_idle_timer_locked();
+    }
+    pthread_mutex_unlock(&g_damage_mu);
+}
