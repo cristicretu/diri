@@ -22,14 +22,21 @@ sleep_watch :: proc(w: ^Sleep_Watch, wall, awake: i64) -> (slept: i64) {
 	return slept >= SLEEP_MIN_S ? slept : 0
 }
 
-// Each loop turn, before anything looks at how long something has waited.
+// Each loop turn, right after its wait and before anything looks at how long something has waited.
 daemon_sleep_tick :: proc(d: ^Daemon, wall, awake: i64) {
 	from := d.sleep.wall
 	slept := sleep_watch(&d.sleep, wall, awake)
+	e := &d.schedules
+	if wall < from { // the clock was set back: a moment it named may be hours away now
+		e.late_after = min(e.late_after, wall + SCHED_LATE_GAP_S)
+		sched_recompute(e)
+	}
 	if slept == 0 do return
 	dlog("awake again after %d min", slept / 60)
-	d.schedules.sleep_from, d.schedules.sleep_to = from, wall
-	d.schedules.late_after = wall + SCHED_LATE_GAP_S
+	// A Mac that woke for a moment in the night was asleep all of it.
+	if e.sleep_to == 0 || from - e.sleep_to > SCHED_GRACE_S do e.sleep_from = from
+	e.sleep_to = wall
+	e.late_after = wall + SCHED_LATE_GAP_S
 	for &th in d.state.threads do for &a in th.tool_approvals do a.slept += slept
 }
 

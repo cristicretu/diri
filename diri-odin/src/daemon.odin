@@ -3019,7 +3019,6 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			if len(g_dlife_exit_reason) == 0 do g_dlife_exit_reason = "signal 15 (SIGTERM: logout, restart, launchctl or kill)"
 			break
 		}
-		daemon_sleep_tick(&d, diri_now_unix(), diri_awake_ms()) // sleep_watch.odin
 		nfds: i32 = 0
 		poll_fds[nfds] = d.listen_fd
 		nfds += 1
@@ -3082,6 +3081,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		timeout_ms: i32 = (len(d.jobs) > 0 || len(d.title_jobs) > 0 || len(d.events.pending_debounces) > 0 || len(d.schedules.gates) > 0) ? 25 : 250
 		if out_pending do timeout_ms = 250 // POLLOUT wakes the loop when a lagging client can take more
 		daemon_out_poll(&d, poll_fds[:nfds], c_start, timeout_ms, poll_ready[:nfds]) // daemon_out.odin
+		daemon_sleep_tick(&d, diri_now_unix(), diri_awake_ms()) // the wait above is where a sleep falls; sleep_watch.odin
 
 		// 1. Accept any new GUI / TUI clients
 		if poll_ready[0] != 0 {

@@ -1010,7 +1010,7 @@ sched_poll_gates :: proc(d: ^Daemon, now: i64) {
 	}
 }
 
-sched_handle_due :: proc(d: ^Daemon, si: int, now: i64) {
+sched_handle_due :: proc(d: ^Daemon, si: int, now: i64) -> (started: bool) {
 	e := &d.schedules
 	s := &e.list[si]
 	latest := s.next_due
@@ -1033,14 +1033,17 @@ sched_handle_due :: proc(d: ^Daemon, si: int, now: i64) {
 	} else if len(strings.trim_space(s.gate_script)) > 0 {
 		sched_gate_start(d, si, latest, now, why, missed)
 		s = &e.list[si]
+		started = true
 	} else {
 		_ = sched_fire(d, si, latest, now, why, missed)
 		s = &e.list[si]
+		started = true
 	}
 	s.last_due = latest
 	sched_trim_runs(s)
 	e.dirty = true
 	e.wake_dirty = true
+	return
 }
 
 // One-line result for the review list: the reply's first non-empty line.
@@ -1115,14 +1118,12 @@ sched_tick :: proc(d: ^Daemon) {
 			if s.paused || s.next_due <= 0 || s.next_due > now do continue
 			// What came due during a sleep would all start in the same second, before the network is
 			// back: late runs go one at a time.
-			if now - s.next_due > SCHED_GRACE_S {
-				if now < e.late_after do continue
-				e.late_after = now + SCHED_LATE_GAP_S
-			}
-			sched_handle_due(d, i, now)
+			late := now - s.next_due > SCHED_GRACE_S
+			if late && now < e.late_after do continue
+			if sched_handle_due(d, i, now) && late do e.late_after = now + SCHED_LATE_GAP_S
 		}
 		sched_recompute(e)
-		if e.next_check > 0 && e.next_check < now do e.next_check = max(now + 1, e.late_after)
+		if e.next_check > 0 && e.next_check < now do e.next_check = now + 1
 	}
 	if e.wake_dirty || (e.wake_sync_at > 0 && now - e.wake_sync_at > 600 && sched_any_wake(e)) {
 		e.wake_dirty = false

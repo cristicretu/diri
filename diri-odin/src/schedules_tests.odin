@@ -901,3 +901,29 @@ test_sched_waking_starts_them_one_at_a_time :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_test_launches, 5)
 	for &s in d.schedules.list do testing.expect_value(t, s.runs[0].why, Sched_Why.Asleep)
 }
+
+// The clock was two hours ahead on waking and is put right while a late run still waits: nothing is
+// held for two hours.
+@(test)
+test_sched_clock_set_back_holds_nothing :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := scratch_dir("setback")
+	defer os.remove_all(dir)
+	evening, right := utc(2026, 12, 7, 23, 0), utc(2026, 12, 8, 9, 40)
+	d := test_daemon(dir, evening)
+	defer test_daemon_free(d)
+	g_test_launches = 0
+	_ = op(d, `{"op":"sched_upsert","when":"every day at 08:00","prompt":"late"}`)
+	_ = op(d, `{"op":"sched_upsert","when":"every day at 09:41","prompt":"on time"}`)
+	daemon_sleep_tick(d, evening, 1000)
+	daemon_sleep_tick(d, right + 7200, 2000)
+	d.schedules.now_override = right + 7200
+	sched_tick(d)
+	testing.expect_value(t, g_test_launches, 0)
+	for s in 1 ..< i64(80) {
+		daemon_sleep_tick(d, right + s, 2000 + s * 1000)
+		d.schedules.now_override = right + s
+		sched_tick(d)
+	}
+	testing.expect_value(t, g_test_launches, 2)
+}

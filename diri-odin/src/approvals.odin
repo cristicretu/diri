@@ -680,6 +680,7 @@ approvals_write_thread_json :: proc(sb: ^strings.Builder, t: ^Store_Thread, for_
 			json_write_str(sb, a.input)
 		}
 		if a.acp do strings.write_string(sb, ",\"acp\":true")
+		if !for_clients && a.slept > 0 do fmt.sbprintf(sb, ",\"slept\":%d", a.slept)
 		fmt.sbprintf(sb, ",\"msg_idx\":%d,\"at\":%d}", a.msg_idx, a.created_at)
 	}
 	strings.write_byte(sb, ']')
@@ -706,6 +707,7 @@ approvals_parse_thread_json :: proc(tobj: json.Object, th: ^Store_Thread) {
 			input        = strings.clone(json_obj_str(o, "input", "")),
 			msg_idx      = json_obj_int(o, "msg_idx", -1),
 			created_at   = json_obj_i64(o, "at", 0),
+			slept        = json_obj_i64(o, "slept", 0),
 			acp          = json_obj_bool(o, "acp", false),
 		})
 	}

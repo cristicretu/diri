@@ -397,6 +397,14 @@ test_approval_persistence_restart_handoff_timeout :: proc(t: ^testing.T) {
 		daemon_sleep_tick(&d, 1100 + night, 1000)
 		approvals_daemon_tick(&d, 1000 + night)
 		testing.expect_value(t, len(d.state.threads[0].tool_approvals), 1)
+		// Nor after an update the next morning.
+		slept := d.state.threads[0].tool_approvals[0].slept
+		testing.expect(t, slept > night - 60 && store_state_save_atomic(path, &d.state, true))
+		again: Store_State
+		store_state_init(&again)
+		defer store_state_destroy(&again)
+		store_state_load(path, &again)
+		testing.expect_value(t, again.threads[0].tool_approvals[0].slept, slept)
 		approvals_daemon_tick(&d, 1000 + night + APPROVAL_TIMEOUT_SEC)
 		testing.expect_value(t, len(d.state.threads[0].tool_approvals), 0)
 		row := d.state.threads[0].messages[1].asked[0]
