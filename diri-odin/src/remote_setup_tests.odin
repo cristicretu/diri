@@ -94,13 +94,21 @@ test_setup_page_and_wake_button :: proc(t: ^testing.T) {
 	os.set_env("HOME", home)
 	diri_os_wake_owner_only(true)
 
-	saved_rem, saved_set, saved_setup, saved_av, saved_cfg := g_remote, g_rset, g_rsetup, g_accounts_view, g_remote_cfg
+	saved_rem := g_remote
+	saved_set := g_rset
+	saved_setup := g_rsetup
+	saved_av := g_accounts_view
+	saved_cfg := g_remote_cfg
 	defer {
 		diri_os_wake_owner_only(false)
 		for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
 		g_app.settings_tab = .General
 		g_app.dark_mode = true
-		g_remote, g_rset, g_rsetup, g_accounts_view, g_remote_cfg = saved_rem, saved_set, saved_setup, saved_av, saved_cfg
+		g_remote = saved_rem
+		g_rset = saved_set
+		g_rsetup = saved_setup
+		g_accounts_view = saved_av
+		g_remote_cfg = saved_cfg
 	}
 	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
 
