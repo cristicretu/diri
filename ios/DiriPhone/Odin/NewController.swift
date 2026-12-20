@@ -403,7 +403,7 @@ final class NewController: UIViewController {
             options.effort = chosenEffort
             options.permission = permission.rawValue
             options.id = startID
-            options.attachments = composer.takeAttachments()
+            options.attachments = composer.attachments
         }
         start(kind: kind, prompt: composer.text, options: options)
     }
@@ -420,6 +420,7 @@ final class NewController: UIViewController {
                                        worktree: wt, branch: branch, base: base,
                                        start: options ?? .init(surface: self.features.contains("models") ? "terminal" : nil))
         } done: {
+            _ = self.composer.takeAttachments()
             if prompt != nil { UserDefaults.standard.removeObject(forKey: Keys.draft) }
         }
     }

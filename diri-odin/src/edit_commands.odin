@@ -181,6 +181,7 @@ snap_take :: proc(f: ^Text_Field) -> Field_Snap {
 
 @(private = "file")
 snap_restore :: proc(f: ^Text_Field, s: Field_Snap) {
+	field_reserve(f, len(s.text))
 	b := field_bytes(f)
 	n := min(len(s.text), len(b))
 	copy(b[:n], s.text[:n])
@@ -570,7 +571,7 @@ edit_observe_event :: proc(app: ^App_State, ev: Event, env: Edit_Env) {
 
 @(private = "file")
 chat_selection_text :: proc(app: ^App_State) -> string {
-	return inline_runes_to_text(words_extract_selected_text(&app.words_wi, &app.words_sel, context.temp_allocator)) // "[Image N]" (inline_images.odin)
+	return chat_selected_text(app) // words_keep.odin
 }
 
 @(private = "file")
@@ -713,9 +714,7 @@ edit_dispatch :: proc(app: ^App_State, cmd: Edit_Cmd, env: Edit_Env) -> (res: Ed
 		case .Paste:
 			// Finder files and screenshots on the pasteboard become attachments, large text becomes a chip.
 			save_dir := fmt.tprintf("%s/pasted-images", diri_data_dir(context.temp_allocator))
-			fbuf: [4096]u8
-			fn := diri_os_clipboard_extract_files(strings.clone_to_cstring(save_dir, context.temp_allocator), raw_data(fbuf[:]), i32(len(fbuf)))
-			if fn > 0 && composer_attach_files_from_blob(app, string(fbuf[:fn])) > 0 {
+			if composer_attach_paths(app, clip_files(strings.clone_to_cstring(save_dir, context.temp_allocator))) {
 				app.beh.focused_id = ID_COMPOSER_INPUT
 				res.handled = true
 				return
@@ -726,7 +725,12 @@ edit_dispatch :: proc(app: ^App_State, cmd: Edit_Cmd, env: Edit_Env) -> (res: Ed
 				return
 			}
 		case .Paste_Inline:
-			// ⌘⇧V / Ctrl+Shift+V: bypasses large-paste auto-chipping and inserts raw text inline.
+			// ⌘⇧V / Ctrl+Shift+V: the text goes in as it is, unless the box can't hold it.
+			if f == &app.composer_field && composer_paste_as_file(app, true) {
+				app.beh.focused_id = ID_COMPOSER_INPUT
+				res.handled = true
+				return
+			}
 		case .Undo, .Redo:
 			ok, _ := edit_field_apply(f, cmd, allow_nl, h, now)
 			if ok {

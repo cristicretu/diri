@@ -38,7 +38,7 @@ Dictation :: struct {
 	err:         [256]u8,
 	err_len:     int,
 	denied_perm: i32, // 2 = Microphone, 3 = Speech Recognition (deep-link target for "Settings")
-	last_tr:     [2048]u8, // latest cumulative transcript from the recognizer
+	last_tr:     [FIELD_CAP]u8, // latest cumulative transcript from the recognizer
 	last_tr_len: int,
 	consumed:    int, // transcript bytes already folded into `base` (user edited mid-dictation)
 }
@@ -302,7 +302,7 @@ cvoice_done :: proc(app: ^App_State) {
 	dict_finish(d)
 	if !g_cvoice.sim {
 		diri_os_stt_stop()
-		tbuf: [2048]u8
+		tbuf := make([]u8, FIELD_CAP, context.temp_allocator) // all that was said so far, not the last words
 		fin := false
 		if tn := diri_os_stt_poll_transcript(raw_data(tbuf[:]), i32(len(tbuf)), &fin); tn > 0 {
 			dict_apply_transcript(d, &app.composer_field, string(tbuf[:tn]))
@@ -350,7 +350,7 @@ cvoice_escape :: proc(app: ^App_State) -> bool {
 cvoice_tick :: proc(app: ^App_State, dt: f32) -> (animating: bool) {
 	d := &g_cvoice.dict
 	if !g_cvoice.sim && (d.phase == .Starting || d.phase == .Recording) {
-		tbuf: [2048]u8
+		tbuf := make([]u8, FIELD_CAP, context.temp_allocator) // all that was said so far, not the last words
 		fin := false
 		tn := diri_os_stt_poll_transcript(raw_data(tbuf[:]), i32(len(tbuf)), &fin)
 		ebuf: [256]u8

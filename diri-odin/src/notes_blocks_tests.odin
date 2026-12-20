@@ -104,7 +104,7 @@ test_note_table_rows_are_as_tall_as_their_wrapped_cells :: proc(t: ^testing.T) {
 	// Dragged widths win; too wide for the column means the grid is wider than the space.
 	tg: Note_Table_Geom
 	defer note_table_geom_destroy(&tg)
-	w: [8]u16
+	w: [NOTE_TBL_MAX_COLS]u16
 	w[0], w[1] = 300, 500
 	note_table_relayout(&tg, NT_SPEC_TABLE, w, 400, pt, lh, &th)
 	testing.expect_value(t, tg.col_w[0], f32(300))

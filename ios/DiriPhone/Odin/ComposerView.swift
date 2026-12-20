@@ -404,9 +404,11 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         onResize()
     }
 
+    var attachments: [String] { pictures.compactMap(\.upload) }
+
     /// The uploaded ids, leaving the field empty.
     func takeAttachments() -> [String] {
-        let ids = pictures.compactMap(\.upload)
+        let ids = attachments
         pictures = []
         thumbs.values.forEach { $0.removeFromSuperview() }
         thumbs = [:]

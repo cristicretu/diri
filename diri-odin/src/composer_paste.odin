@@ -86,10 +86,11 @@ paste_chip_free :: proc(c: ^Composer_Paste_Chip) {
 
 composer_paste_chip_add :: proc(text: string) -> bool {
 	if len(text) == 0 || len(text) > PASTE_MAX do return false
-	if g_paste_chips.n >= PASTE_CHIP_CAP {
-		paste_chip_free(&g_paste_chips.chips[0])
-		copy(g_paste_chips.chips[:PASTE_CHIP_CAP - 1], g_paste_chips.chips[1:])
-		g_paste_chips.chips[PASTE_CHIP_CAP - 1] = {}
+	text := text
+	if g_paste_chips.n >= PASTE_CHIP_CAP { // full: the last one holds this paste too
+		last := &g_paste_chips.chips[PASTE_CHIP_CAP - 1]
+		text = strings.concatenate({last.text, strings.has_suffix(last.text, "\n") ? "\n" : "\n\n", text}, context.temp_allocator)
+		paste_chip_free(last)
 		g_paste_chips.n -= 1
 	}
 	lines := paste_count_lines(text)
@@ -137,28 +138,25 @@ composer_paste_text :: proc(app: ^App_State, text: string, force_inline: bool = 
 	if composer_paste_should_chip(len(text), force_inline) || (!force_inline && len(text) >= room) {
 		return true, composer_paste_chip_add(text)
 	}
-	if len(text) > room {
-		// Inline paste requested, but text exceeds FIELD_CAP: insert what fits into the field.
-		if room <= 0 do return false, false
-		cut := utf8_prefix_len(text, room)
-		return false, field_append_text(&app.composer_field, text[:cut], true)
-	}
+	if len(text) > room do return true, composer_paste_chip_add(text) // inline was asked for, but the box can't hold it
 	return false, field_append_text(&app.composer_field, text, true)
 }
 
 // True when clipboard text was auto-chipped (detected secrets, large paste >= 32 KiB, or larger
-// than field room). When `force_inline` is true (⌘⇧V / Ctrl+Shift+V), returns false so the caller
-// pastes inline.
+// than field room), or was too long to take at all, which it says. `force_inline` (⌘⇧V / Ctrl+Shift+V)
+// chips only what the field can't hold; false = the caller pastes inline.
 composer_paste_as_file :: proc(app: ^App_State, force_inline: bool = false) -> bool {
-	if force_inline do return false
 	room := FIELD_CAP - app.composer_field.len + len(field_selected_text(&app.composer_field))
 	n := int(diri_os_clipboard_text_len())
-	if n <= 0 || n > PASTE_MAX do return false
-	buf := make([]u8, n + 1)
-	defer delete(buf)
-	got := int(diri_os_clipboard_get(raw_data(buf), i32(len(buf))))
-	if got <= 0 do return false
-	txt := string(buf[:got])
+	if n <= 0 || force_inline && n < room do return false
+	if n > PASTE_MAX {
+		app_notice(.Paste_Too_Long)
+		return true
+	}
+	txt := clip_text(context.allocator)
+	defer delete(txt)
+	if len(txt) == 0 do return false
+	if force_inline do return composer_paste_chip_add(txt)
 	if composer_secrets_intercept_paste(app, txt, false) do return true
 	if n < PASTE_CHIP_THRESHOLD && n < room do return false
 	return composer_paste_chip_add(txt)
@@ -187,9 +185,16 @@ composer_paste_compose :: proc(prompt: string, allocator := context.temp_allocat
 // Splits trailing `<pasted-text label="...">...</pasted-text>` blocks off a sent prompt so the
 // chat bubble stays compact while the agent receives every pasted byte.
 prompt_split_pasted :: proc(text: string, allocator := context.temp_allocator) -> (body: string, labels: []string) {
+	body, labels, _ = prompt_take_pasted(text, allocator)
+	return
+}
+
+// The same, with what each block holds (slices of `text`).
+prompt_take_pasted :: proc(text: string, allocator := context.temp_allocator) -> (body: string, labels, pastes: []string) {
 	trimmed := strings.trim_right(text, " \t\r\n")
-	if !strings.has_suffix(trimmed, PASTE_TAG_CLOSE) do return text, nil
+	if !strings.has_suffix(trimmed, PASTE_TAG_CLOSE) do return text, nil, nil
 	found := make([dynamic]string, 0, 2, allocator)
+	held := make([dynamic]string, 0, 2, allocator)
 	cur := trimmed
 	for strings.has_suffix(cur, PASTE_TAG_CLOSE) {
 		open := strings.last_index(cur, PASTE_TAG_OPEN)
@@ -204,14 +209,31 @@ prompt_split_pasted :: proc(text: string, allocator := context.temp_allocator) -
 			if q1 := strings.index_byte(rest, '"'); q1 >= 0 do lbl = rest[:q1]
 		}
 		append(&found, lbl)
+		append(&held, strings.trim_prefix(cur[open + gt + 1:len(cur) - len(PASTE_TAG_CLOSE)], "\n"))
 		cur = strings.trim_right(cur[:open], " \t\r\n")
 	}
-	if len(found) == 0 do return text, nil
+	if len(found) == 0 do return text, nil, nil
 	// Reverse into original paste order.
 	for i, j := 0, len(found) - 1; i < j; i, j = i + 1, j - 1 {
 		found[i], found[j] = found[j], found[i]
+		held[i], held[j] = held[j], held[i]
 	}
-	return cur, found[:]
+	return cur, found[:], held[:]
+}
+
+// A prompt going back into the box to be edited: pasted text as chips again, and words the box can't
+// hold as one more. Returns what goes in the box.
+composer_take_pasted :: proc(prompt: string) -> string {
+	body, labels, pastes := prompt_take_pasted(prompt)
+	if len(body) > FIELD_CAP {
+		_ = composer_paste_chip_add(body)
+		body = ""
+	}
+	for p, i in pastes {
+		bare := strings.trim_suffix(p, "\n") // the one composer_paste_compose adds
+		_ = composer_paste_chip_add(paste_format_label(len(bare), paste_count_lines(bare)) == labels[i] ? bare : p)
+	}
+	return body
 }
 
 prompt_strip_pasted :: proc(text: string) -> string {

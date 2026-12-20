@@ -143,6 +143,7 @@ note_move_to_trash :: proc(id: string, dir := "") -> bool {
 	if !ok do return false
 	tdir := strings.concatenate({note_resolve_dir(dir), "/.trash"}, context.temp_allocator)
 	note_ensure_dir(tdir)
+	save_note_drop(src)
 	dst := strings.concatenate({tdir, "/", id, ".json"}, context.temp_allocator)
 	return os.rename(src, dst) == nil
 }

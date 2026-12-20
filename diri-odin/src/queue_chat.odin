@@ -1,7 +1,8 @@
 package diri
 
 // Messages waiting behind a running agent, drawn in the chat under the working line, in the order they
-// will go. An outline waits; filled goes next (followup_queue.odin has the rules).
+// will go. A dashed outline waits: it isn't sent yet, and Steer can still send it now. Filled goes next:
+// it was steered already, so it looks as it will in the chat (followup_queue.odin has the rules).
 //
 //   click      opens it in place: the composer's box takes its spot (composer_go.odin)
 //   drag       changes the order; let go above the working line and the agent reads it now
@@ -104,6 +105,13 @@ qc_text :: proc(q: ^Queued_Message) -> string {
 	body := prompt_strip_side(q.prompt)
 	if len(q.attachments) > 0 do body = fmt.tprintf("%s  +%d", body, len(q.attachments))
 	return privacy_mode_active() ? privacy_redact_text(body, context.temp_allocator) : body
+}
+
+// The dashes' colour: more than a whole border's, as the gaps take some of it away.
+qchat_edge :: proc(th: ^Theme) -> Color {
+	c := th.border_strong
+	c[3] = min(c[3] * 1.8, 1)
+	return c
 }
 
 // What the one word may become and the ×, so the messages never move for it.
@@ -253,8 +261,9 @@ queue_chat_draw :: proc(
 		if filled {
 			draw_surface(dl, br, 2, SPLIT_BUBBLE_R, th, 0)
 		} else {
-			edge := lit ? th.text_muted : th.border_strong
-			draw_rect(dl, br, i == held ? surface_color(th, 1) : Color{}, SPLIT_BUBBLE_R, edge, 1)
+			edge := lit ? th.text_muted : qchat_edge(th)
+			if i == held do draw_rect(dl, br, surface_color(th, 1), SPLIT_BUBBLE_R)
+			draw_dashed_outline(dl, br, SPLIT_BUBBLE_R, edge)
 		}
 		ink := th^
 		if !filled && !lit && !hov && i != held do ink.text = th.text_secondary

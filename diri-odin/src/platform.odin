@@ -515,6 +515,9 @@ when NATIVE_PLATFORM {
 		diri_atomic_write_file     :: proc(path: cstring, data: [^]u8, len: i32) -> i32 ---
 		diri_atomic_write_file_keep_prev :: proc(path: cstring, data: [^]u8, len: i32) -> i32 --- // store_file.odin
 		diri_file_keep_prev        :: proc(path: cstring) --- // store_file.odin
+		diri_file_room             :: proc(path: cstring) -> i64 --- // save_keep.odin
+		diri_append_record         :: proc(fd: i32, data: [^]u8, len: i32) -> i32 --- // thread_journal.odin
+		diri_append_torn           :: proc(fd: i32, on: i32) ---
 		diri_proc_start_us         :: proc(pid: i32) -> i64 --- // agents_live.odin
 		diri_proc_kill_group_hard  :: proc(pid: i32) ---
 		diri_awake_ms              :: proc() -> i64 --- // daemon_watchdog.odin

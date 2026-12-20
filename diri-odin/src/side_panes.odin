@@ -759,6 +759,11 @@ side_panes_tick :: proc(app: ^App_State) {
 		delete(p.sid)
 		ordered_remove(&g_side_pending, i)
 	}
+	// One timed wake is kept, the earliest: if another one took its place, this asks again.
+	if len(g_side_pending) > 0 {
+		left := f64(SIDE_PAGE_WAIT_S) - (app.elapsed_sec - g_side_pending[0].at)
+		diri_os_request_render_after(max(left, 0) * 1000 + 5)
+	}
 }
 
 // ── Changes: the diff lines in question ──────────────────────────────────────

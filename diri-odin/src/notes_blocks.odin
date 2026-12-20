@@ -15,7 +15,6 @@ import "core:strings"
 
 NOTE_UNDO_MAX :: 64
 NOTE_PRESS_SLOP :: f32(4.0)
-NOTE_PASTE_MAX :: 256 * 1024
 
 Note_Block_At :: struct {
 	idx:     int,
@@ -387,11 +386,11 @@ note_group_replace :: proc(doc: ^Note_Doc, lo, hi: int, src: []Note_Block) -> (e
 
 note_clipboard_text :: proc(allocator := context.temp_allocator) -> string {
 	n := int(diri_os_clipboard_text_len())
-	if n <= 0 do return ""
-	buf := make([]u8, min(n, NOTE_PASTE_MAX) + 1, allocator)
-	got := int(diri_os_clipboard_get(raw_data(buf), i32(len(buf))))
-	if got <= 0 do return ""
-	return string(buf[:got])
+	if n > PASTE_MAX {
+		app_notice(.Paste_Too_Long)
+		return ""
+	}
+	return clip_text(allocator)
 }
 
 @(private = "file")
