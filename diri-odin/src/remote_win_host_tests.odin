@@ -32,6 +32,8 @@ test_win_host_commands_fit_and_are_plain :: proc(t: ^testing.T) {
 		for i in 0 ..< len(script) do testing.expect(t, back[2 * i] == script[i] && back[2 * i + 1] == 0)
 		testing.expect(t, !strings.contains(script, "{{") && !strings.contains(script, "%!"))
 	}
+	inst := remote_windows_install_script(a, 123456, "ffffffffffffffff")
+	testing.expect(t, strings.contains(inst, "try{") && strings.contains(inst, "catch{}") && strings.contains(inst, "[Console]::OpenStandardInput()") && strings.contains(inst, "finally{$o.Close()}"))
 }
 
 @(test)

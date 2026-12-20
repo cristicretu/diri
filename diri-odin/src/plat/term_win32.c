@@ -121,7 +121,11 @@ int32_t diri_uds_listen(const char *path) {
     SOCKET s = socket(AF_UNIX, SOCK_STREAM, 0);
     if (s == INVALID_SOCKET) return -1;
     SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0);
-    if (bind(s, (struct sockaddr *)&a, sizeof a) != 0 || listen(s, 128) != 0) { closesocket(s); return -1; }
+    if (bind(s, (struct sockaddr *)&a, sizeof a) != 0) { closesocket(s); return -1; }
+    wchar_t *w = win_wide_path(path);
+    bool priv_ok = w && make_private(w);
+    free(w);
+    if (!priv_ok || listen(s, 128) != 0) { closesocket(s); dpx_unlink(path); return -1; }
     nonblock((int32_t)s, true);
     return (int32_t)s;
 }

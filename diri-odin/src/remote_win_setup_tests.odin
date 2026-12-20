@@ -32,6 +32,11 @@ test_win_setup_lines_are_one_line :: proc(t: ^testing.T) {
 		testing.expect(t, !strings.contains(l, "%!"))
 	}
 	testing.expect(t, strings.contains(line, WIN_SETUP_KEY) && !strings.contains(line, "example.com"))
+	// Both admin and non-admin authorized_keys get explicit protected ACLs so OpenSSH StrictModes accepts them.
+	testing.expect(t, strings.contains(line, "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"))
+	testing.expect(t, strings.contains(line, "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;$s)"))
+	testing.expect(t, strings.contains(line, `icacls $f /setowner "*$s"`))
+	testing.expect(t, strings.contains(line, "ssh_host_ed25519_key.pub") && strings.contains(line, "'ecdsa','rsa'"))
 	testing.expect(t, strings.contains(fix, "HiberbootEnabled 0") && strings.contains(fix, "-RegistryValue 1"))
 	testing.expect(t, !strings.contains(fix, "deviceenablewake") && !strings.contains(fix, "standby")) // right, or unknown
 	testing.expect(t, len(remote_windows_command(line)) < 8000)
@@ -62,6 +67,8 @@ test_win_setup_key_and_known_hosts :: proc(t: ^testing.T) {
 	when ODIN_OS != .Windows {
 		sync.mutex_lock(&g_dterm_test_mu) // HOME is the whole process's
 		defer sync.mutex_unlock(&g_dterm_test_mu)
+		sync.mutex_lock(&g_fixture_mu) // g_remote_cfg
+		defer sync.mutex_unlock(&g_fixture_mu)
 		home := test_home_save()
 		defer test_home_restore(home)
 		defer free_all(context.temp_allocator)
@@ -102,5 +109,25 @@ test_win_setup_key_and_known_hosts :: proc(t: ^testing.T) {
 		testing.expect_value(t, string(data), strings.concatenate({"other ", WIN_SETUP_KEY, "\n", line, "\n"}, context.temp_allocator))
 		_, code, _ := phone_run({"/usr/bin/ssh-keygen", "-F", "[127.0.0.1]:1", "-f", known}, "", 1 << 12, 5_000)
 		testing.expect_value(t, code, 0) // and ssh finds it
+
+		// Invalid or multiline known_hosts entries are rejected; a missing .ssh folder is created safely.
+		testing.expect(t, !remote_trust_line("tower", ""))
+		testing.expect(t, !remote_trust_line("tower", fmt.tprintf("%s\nevil %s", line, WIN_SETUP_KEY)))
+		testing.expect(t, !remote_trust_line("tower", "not-a-key"))
+		fresh_home := fmt.tprintf("%s/fresh", dir)
+		_ = os.make_directory_all(fresh_home)
+		os.set_env("HOME", fresh_home)
+		testing.expect(t, remote_trust_line("tower", line))
+		fresh_ssh := fmt.tprintf("%s/.ssh", fresh_home)
+		testing.expect(t, posix.stat(strings.clone_to_cstring(fresh_ssh, context.temp_allocator), &st) == .OK && st.st_mode & (posix.S_IRWXG + posix.S_IRWXO) == {})
+
+		// Host key picker prefers ed25519 > ecdsa > rsa, ignoring comments.
+		rsa := "192.0.2.1 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDMockKeyDataForTestingOnly1234567890"
+		ecdsa := "192.0.2.1 ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABB"
+		ed := "192.0.2.1 " + WIN_SETUP_KEY
+		testing.expect_value(t, remote_pick_host_key_line(fmt.tprintf("# comment\n%s\n%s\n%s\n", rsa, ecdsa, ed)), ed)
+		testing.expect_value(t, remote_pick_host_key_line(fmt.tprintf("# comment\n%s\n%s\n", rsa, ecdsa)), ecdsa)
+		testing.expect_value(t, remote_pick_host_key_line(fmt.tprintf("# comment\n%s\n", rsa)), rsa)
+		testing.expect_value(t, remote_pick_host_key_line("# only a comment\n"), "")
 	}
 }

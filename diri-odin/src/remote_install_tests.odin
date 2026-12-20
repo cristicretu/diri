@@ -15,6 +15,10 @@ test_host_agents_table_is_complete :: proc(t: ^testing.T) {
 	all := Host_Agents_Seen{tools = {.Npm, .Uv, .Brew}}
 	seen: [dynamic]string
 	seen.allocator = context.temp_allocator
+	unix_urls: [dynamic]string
+	unix_urls.allocator = context.temp_allocator
+	win_urls: [dynamic]string
+	win_urls.allocator = context.temp_allocator
 	for i in 0 ..< host_agent_count() {
 		m := host_agent_at(i)
 		if m == nil do continue
@@ -25,10 +29,20 @@ test_host_agents_table_is_complete :: proc(t: ^testing.T) {
 		testing.expect_value(t, host_agent_index(m.id), i)
 		all.windows = false
 		testing.expect(t, host_agent_no(m, all) == .None, m.id)
-		testing.expect(t, strings.contains(remote_install_command(m, false), "DIRI-DONE"), m.id)
+		ucmd := remote_install_command(m, false)
+		testing.expect(t, strings.contains(ucmd, "DIRI-DONE"), m.id)
+		if r, url := host_route(m.install); r == .Script {
+			for other in unix_urls do testing.expectf(t, other != url, "%s shares installer URL %s", m.id, url)
+			append(&unix_urls, url)
+			testing.expect(t, strings.contains(ucmd, fmt.tprintf(`"%s"`, url)), m.id)
+		}
 		all.windows = true
 		no := host_agent_no(m, all)
 		testing.expect(t, no == m.win_no && (len(m.win) > 0) == (no == .None), m.id)
+		if r, url := host_route(m.win); r == .Script {
+			for other in win_urls do testing.expectf(t, other != url, "%s shares Windows installer URL %s", m.id, url)
+			append(&win_urls, url)
+		}
 		for c in ([]string{m.install, m.win}) do testing.expect(t, !strings.contains(c, "sudo") && !strings.contains(c, "RunAs"), m.id)
 		testing.expect(t, len(m.login) == 0 || m.login[0] == cli, m.id)
 		if no != .None do continue
@@ -36,11 +50,22 @@ test_host_agents_table_is_complete :: proc(t: ^testing.T) {
 		testing.expectf(t, len(cmd) < 8000, "%s: %d characters", m.id, len(cmd))
 		testing.expect(t, !strings.contains(m.win, "\"") && !strings.contains(m.win, "'"), m.id)
 	}
+	cursor := host_agent_at(host_agent_index("cursor"))
+	testing.expect(t, cursor != nil)
+	if cursor != nil {
+		r, u := host_route(cursor.install)
+		testing.expect(t, r == .Script && u == "https://cursor.com/install", cursor.install)
+		wr, wu := host_route(cursor.win)
+		testing.expect(t, wr == .Script && wu == "https://cursor.com/install?win32=true", cursor.win)
+	}
 	testing.expect(t, len(host_agents_command(true)) < 8000)
 	testing.expect(t, host_agent_synced(host_agent_at(host_agent_index("agy"))) && !host_agent_synced(host_agent_at(host_agent_index("opencode"))))
-	for bad in ([]string{"", "Download it", "curl -fsSL http://x.example/i.sh | sh", "curl -fsSL https://x.example/$(id) | sh", "irm https://x.example/a';b | iex"}) {
+	for bad in ([]string{"", "Download it", "curl -fsSL http://x.example/i.sh | sh", "curl -fsSL https://x.example/$(id) | sh", "irm https://x.example/a';b | iex", "npm install -g foo;id", "npm install -g 'a'", "npm install -g --flag", "uv tool install $(id)", "brew install a|b"}) {
 		r, _ := host_route(bad)
 		testing.expect(t, r == .None, bad)
+		m := Acp_Agent_Manifest{id = "bad", bins = {"bad"}, install = bad, win = bad}
+		testing.expect_value(t, remote_install_command(&m, false), "")
+		testing.expect_value(t, remote_install_command(&m, true), "")
 	}
 }
 

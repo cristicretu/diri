@@ -122,12 +122,22 @@ host_route :: proc(command: string) -> (r: Host_Route, arg: string) {
 		for c in transmute([]u8)s do if strings.index_byte("'\"`$;&|<>()\\", c) >= 0 || c <= ' ' do return false
 		return true
 	}
+	pkg :: proc(s: string) -> bool {
+		if len(s) == 0 || s[0] == '-' do return false
+		for c in transmute([]u8)s {
+			switch c {
+			case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '@', '.', '_', '/', '-':
+			case: return false
+			}
+		}
+		return true
+	}
 	switch {
 	case len(w) == 5 && w[0] == "curl" && w[1] == "-fsSL" && w[3] == "|" && (w[4] == "sh" || w[4] == "bash") && url(w[2]): return .Script, w[2]
 	case len(w) == 4 && w[0] == "irm" && w[2] == "|" && w[3] == "iex" && url(w[1]): return .Script, w[1]
-	case len(w) == 4 && w[0] == "npm" && w[1] == "install" && w[2] == "-g": return .Npm, w[3]
-	case len(w) == 4 && w[0] == "uv" && w[1] == "tool" && w[2] == "install": return .Uv, w[3]
-	case len(w) == 3 && w[0] == "brew" && w[1] == "install": return .Brew, w[2]
+	case len(w) == 4 && w[0] == "npm" && w[1] == "install" && w[2] == "-g" && pkg(w[3]): return .Npm, w[3]
+	case len(w) == 4 && w[0] == "uv" && w[1] == "tool" && w[2] == "install" && pkg(w[3]): return .Uv, w[3]
+	case len(w) == 3 && w[0] == "brew" && w[1] == "install" && pkg(w[2]): return .Brew, w[2]
 	}
 	return .None, ""
 }
@@ -277,16 +287,29 @@ remote_look_again :: proc(cn: ^Remote_Conn) {
 // Background thread. "" = it is installed; else why not, in the installer's own words where it has any.
 remote_install_run :: proc(host: string, agent: int, windows: bool) -> string {
 	if !remote_valid_target(host) do return "invalid host name"
+	cmd := remote_install_command(host_agent_at(agent), windows)
+	if len(cmd) == 0 do return "no installer for that system"
 	errs: string
-	out, _, ran := phone_run(remote_ssh_argv(host, remote_install_command(host_agent_at(agent), windows)), "", 1 << 20, REMOTE_INSTALL_MS, nil, &errs)
+	out, _, ran := phone_run(remote_ssh_argv(host, cmd), "", 1 << 20, REMOTE_INSTALL_MS, nil, &errs)
 	return remote_install_result(out, errs, ran)
 }
 
 remote_install_command :: proc(m: ^Acp_Agent_Manifest, windows: bool) -> string {
-	if windows do return remote_windows_command(remote_windows_agent_install_script(m.win, host_agent_cli(m)))
+	if m == nil do return ""
+	if windows {
+		route, _ := host_route(m.win)
+		if route == .None do return ""
+		return remote_windows_command(remote_windows_agent_install_script(m.win, host_agent_cli(m)))
+	}
 	route, arg := host_route(m.install)
-	if route == .Script do return fmt.tprintf(`exec /bin/sh -c '%sf=$(mktemp) || exit 1; curl -fsSL %s -o "$f" && CODEX_NON_INTERACTIVE=1 CONFIGURE=false %s "$f" </dev/null >&2 && echo DIRI-DONE; r=$?; rm -f "$f"; exit $r'`, HOST_PATH, arg, strings.has_suffix(m.install, "| sh") ? "sh" : "bash")
-	return fmt.tprintf(`exec /bin/sh -c '%s%s </dev/null >&2 && echo DIRI-DONE'`, HOST_PATH, m.install)
+	switch route {
+	case .Script: return fmt.tprintf(`exec /bin/sh -c '%sf=$(mktemp) || exit 1; curl -fsSL "%s" -o "$f" && CODEX_NON_INTERACTIVE=1 CONFIGURE=false %s "$f" </dev/null >&2 && echo DIRI-DONE; r=$?; rm -f "$f"; exit $r'`, HOST_PATH, arg, strings.has_suffix(m.install, "| sh") ? "sh" : "bash")
+	case .Npm:    return fmt.tprintf(`exec /bin/sh -c '%snpm install -g %s </dev/null >&2 && echo DIRI-DONE'`, HOST_PATH, arg)
+	case .Uv:     return fmt.tprintf(`exec /bin/sh -c '%suv tool install %s </dev/null >&2 && echo DIRI-DONE'`, HOST_PATH, arg)
+	case .Brew:   return fmt.tprintf(`exec /bin/sh -c '%sbrew install %s </dev/null >&2 && echo DIRI-DONE'`, HOST_PATH, arg)
+	case .None:   return ""
+	}
+	return ""
 }
 
 remote_install_result :: proc(out, errs: string, ran: bool) -> string {

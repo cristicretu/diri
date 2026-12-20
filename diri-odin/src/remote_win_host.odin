@@ -66,14 +66,14 @@ $s='cmd.exe';try{$v=(Get-ItemProperty 'HKLM:\SOFTWARE\OpenSSH').DefaultShell;if(
 }
 
 // Reads exactly `size` bytes from stdin, checks them and puts them in place. Stdin is opened as a file:
-// [Console]::OpenStandardInput() stops for good after some 64 KB from Windows' SSH server.
+// [Console]::OpenStandardInput() stops for good after some 64 KB from Windows' SSH server. Falls back
+// to OpenStandardInput() if Win32Native isn't present (e.g. PowerShell 7 / .NET Core).
 remote_windows_install_script :: proc(a: Remote_Artifact, size: int, nonce: string) -> string {
 	return strings.concatenate({WIN_FILES, fmt.tprintf(`$t="$d\.tmp-%s";$f="$d\diri-odin-host-%s.exe";$n=%d
 [void][IO.Directory]::CreateDirectory($d)
-$p=[Console].Assembly.GetType('Microsoft.Win32.Win32Native').GetMethod('GetStdHandle',[Reflection.BindingFlags]'NonPublic,Static').Invoke($null,@(-10))
-$i=New-Object IO.FileStream((New-Object Microsoft.Win32.SafeHandles.SafeFileHandle($p,$false)),'Read',1,$false);$o=[IO.File]::Create($t);$b=New-Object byte[] 65536
-while($n -gt 0){{$k=$i.Read($b,0,[Math]::Min($n,$b.Length));if($k -le 0){{break}};$o.Write($b,0,$k);$n-=$k}}
-$o.Close()
+$i=$null;try{{$p=[Console].Assembly.GetType('Microsoft.Win32.Win32Native').GetMethod('GetStdHandle',[Reflection.BindingFlags]'NonPublic,Static').Invoke($null,@(-10));if($p){{$i=New-Object IO.FileStream((New-Object Microsoft.Win32.SafeHandles.SafeFileHandle($p,$false)),'Read',1,$false)}}}}catch{{}};if(!$i){{$i=[Console]::OpenStandardInput()}}
+$o=[IO.File]::Create($t);$b=New-Object byte[] 65536
+try{{while($n -gt 0){{$k=$i.Read($b,0,[Math]::Min($n,$b.Length));if($k -le 0){{break}};$o.Write($b,0,$k);$n-=$k}}}}finally{{$o.Close()}}
 if((sum $t) -eq '%s'){{if([IO.File]::Exists($f)){{[IO.File]::Delete($f)}};[IO.File]::Move($t,$f);$m='DIRI-INSTALLED'}}else{{[IO.File]::Delete($t);$m='DIRI-BADSUM'}}
 [Console]::Out.WriteLine($m)
 `, nonce, a.build, size, a.sha)}, context.temp_allocator)

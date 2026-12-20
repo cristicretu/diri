@@ -78,6 +78,8 @@ test_setup_page_and_wake_button :: proc(t: ^testing.T) {
 	} else {
 	sync.mutex_lock(&g_dterm_test_mu)
 	defer sync.mutex_unlock(&g_dterm_test_mu)
+	sync.mutex_lock(&g_fixture_mu) // g_remote_cfg
+	defer sync.mutex_unlock(&g_fixture_mu)
 	defer free_all(context.temp_allocator)
 	context.allocator = runtime.default_allocator()
 	saved_home := test_home_save()
@@ -140,7 +142,7 @@ test_setup_page_and_wake_button :: proc(t: ^testing.T) {
 	g_app.onboarding.active = false
 	g_remote = {booted = true, no_persist = true}
 	g_remote.hosts_path = fmt.tprintf("%s/.diri-odin/hosts.json", home)
-	g_remote_cfg.wake_no_broadcast = true // and no address outside: nothing is sent anywhere
+	g_remote_cfg = {wake_no_broadcast = true} // and no address outside: nothing is sent anywhere
 	g_rset, g_rsetup, g_accounts_view = {}, {}, {version = 1}
 
 	fds: [2]posix.FD

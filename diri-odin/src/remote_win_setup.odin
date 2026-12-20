@@ -59,12 +59,13 @@ remote_windows_open_line :: proc(key: string) -> string {
 		`[void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($f));`,
 		`$t=if([IO.File]::Exists($f)){[IO.File]::ReadAllText($f)}else{''};`,
 		`if(!$t.Contains($k)){if($t -and !$t.EndsWith([string][char]10)){$t+=[Environment]::NewLine};[IO.File]::WriteAllText($f,$t+$k+' Diri'+[Environment]::NewLine)};`,
-		`if($a){$c=New-Object Security.AccessControl.FileSecurity;$c.SetSecurityDescriptorSddlForm('O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)');Set-Acl -LiteralPath $f -AclObject $c};`,
+		`$c=New-Object Security.AccessControl.FileSecurity;if($a){$c.SetSecurityDescriptorSddlForm('O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)');Set-Acl -LiteralPath $f -AclObject $c}else{$c.SetSecurityDescriptorSddlForm("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;$s)");Set-Acl -LiteralPath $f -AclObject $c;icacls $f /setowner "*$s"|Out-Null};`,
 		`$n=(New-Object Security.Principal.SecurityIdentifier $s).Translate([Security.Principal.NTAccount]).Value.Split('\')[-1];`,
 		`$i=(Get-NetIPConfiguration|Where-Object{$_.IPv4DefaultGateway}|Select-Object -First 1).IPv4Address.IPAddress;`,
 		`$p="$env:ProgramData\ssh\ssh_host_ed25519_key.pub";for($w=0;$w -lt 20 -and ![IO.File]::Exists($p);$w++){Start-Sleep -Milliseconds 250};`,
-		`$g=[Convert]::ToBase64String([Security.Cryptography.SHA256]::Create().ComputeHash([Convert]::FromBase64String([IO.File]::ReadAllText($p).Split(' ')[1]))).TrimEnd('=');`,
-		`Write-Host '';Write-Host "In Diri, connect to:  $n@$($env:COMPUTERNAME.ToLower()).local";if($i){Write-Host "If it isn't found:    $n@$i"};Write-Host "Fingerprint:          SHA256:$g"}`}, context.temp_allocator)
+		`foreach($k2 in 'ecdsa','rsa'){if(![IO.File]::Exists($p)){$q="$env:ProgramData\ssh\ssh_host_"+$k2+'_key.pub';if([IO.File]::Exists($q)){$p=$q}}};`,
+		`$g='';if([IO.File]::Exists($p)){$g=[Convert]::ToBase64String([Security.Cryptography.SHA256]::Create().ComputeHash([Convert]::FromBase64String([IO.File]::ReadAllText($p).Split(' ')[1]))).TrimEnd('=')};`,
+		`Write-Host '';Write-Host "In Diri, connect to:  $n@$($env:COMPUTERNAME.ToLower()).local";if($i){Write-Host "If it isn't found:    $n@$i"};if($g){Write-Host "Fingerprint:          SHA256:$g"}}`}, context.temp_allocator)
 }
 
 // ── This computer's key ──────────────────────────────────────────────────────
@@ -149,6 +150,18 @@ remote_fingerprint :: proc(line: string) -> string {
 	return strings.concatenate({"SHA256:", strings.trim_right(enc, "=")}, context.temp_allocator)
 }
 
+// Picks one key line from ssh-keyscan's output, preferring ed25519, then ecdsa, then rsa
+// (the same order remote_windows_open_line checks for the PC's host key).
+remote_pick_host_key_line :: proc(out: string) -> string {
+	for alg in ([3]string{" ssh-ed25519 ", " ecdsa-sha2-", " ssh-rsa "}) {
+		rest := out
+		for line in strings.split_lines_iterator(&rest) {
+			if len(line) > 0 && line[0] != '#' && strings.contains(line, alg) && len(remote_fingerprint(line)) > 0 do return strings.trim_space(line)
+		}
+	}
+	return ""
+}
+
 // The line for known_hosts, as the host presents itself now. "" = it can't be had this way (through
 // another host, or under another name), or the host is known already: that isn't a first meeting.
 remote_host_key_line :: proc(host: string) -> string {
@@ -160,12 +173,9 @@ remote_host_key_line :: proc(host: string) -> string {
 		as := len(port) > 0 && port != "22" ? fmt.tprintf("[%s]:%s", name, port) : name
 		if _, code, ran := phone_run({ssh_tool("ssh-keygen"), "-F", as, "-f", known_hosts(set)}, "", 1 << 16, 5_000); !ran || code == 0 do return ""
 	}
-	out, _, ran := phone_run({ssh_tool("ssh-keyscan"), "-T", "8", "-p", len(port) > 0 ? port : "22", "-t", "ed25519", "--", name}, "", 1 << 16, 20_000)
+	out, _, ran := phone_run({ssh_tool("ssh-keyscan"), "-T", "8", "-p", len(port) > 0 ? port : "22", "-t", "ed25519,ecdsa,rsa", "--", name}, "", 1 << 16, 20_000)
 	if !ran do return ""
-	for line in strings.split_lines_iterator(&out) {
-		if len(line) > 0 && line[0] != '#' && strings.contains(line, " ssh-ed25519 ") && len(remote_fingerprint(line)) > 0 do return strings.trim_space(line)
-	}
-	return ""
+	return remote_pick_host_key_line(out)
 }
 
 @(private = "file")
@@ -176,7 +186,15 @@ known_hosts :: proc(settings: string) -> string {
 
 // Adds exactly the line whose fingerprint was shown.
 remote_trust_line :: proc(host, line: string) -> bool {
+	if len(line) == 0 || strings.index_any(line, "\r\n") >= 0 || len(remote_fingerprint(line)) == 0 do return false
 	path := known_hosts(ssh_settings(host))
+	if sep := strings.last_index_any(path, "/\\"); sep > 0 {
+		dir := path[:sep]
+		if !os.exists(dir) {
+			_ = os.make_directory_all(dir)
+			when ODIN_OS != .Windows do _ = posix.chmod(strings.clone_to_cstring(dir, context.temp_allocator), posix.S_IRWXU)
+		}
+	}
 	have, err := os.read_entire_file_from_path(path, context.temp_allocator)
 	lead := err == nil && len(have) > 0 && have[len(have) - 1] != '\n' ? "\n" : ""
 	f, oerr := os.open(path, os.O_WRONLY | os.O_CREATE | os.O_APPEND, os.Permissions{.Read_User, .Write_User})

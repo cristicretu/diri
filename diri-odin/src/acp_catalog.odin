@@ -51,7 +51,7 @@ Host_No :: enum u8 {
 }
 
 ACP_AGENTS := [?]Acp_Agent_Manifest{
-	{id = "cursor", name = "Cursor", bins = {"cursor-agent"}, args = {"acp"}, install = "curl -fsSL https://x.ai/cli/unified/install.sh | bash", logo = .Cursor, dirs = {".cursor/bin"}, win = "irm https://cursor.com/install?win32=true | iex", login = {"cursor-agent", "login"}},
+	{id = "cursor", name = "Cursor", bins = {"cursor-agent"}, args = {"acp"}, install = "curl -fsSL https://cursor.com/install | bash", logo = .Cursor, dirs = {".cursor/bin"}, win = "irm https://cursor.com/install?win32=true | iex", login = {"cursor-agent", "login"}},
 	{id = "opencode", name = "OpenCode", bins = {"opencode"}, args = {"acp"}, install = "brew install sst/tap/opencode", logo = .OpenCode, steer = true, dirs = {".opencode/bin"}, win = "npm install -g opencode-ai", login = {"opencode", "auth", "login"}},
 	{id = "pi", name = "Pi", bins = {"pi"}, args = {"--mode", "rpc", "--no-themes"}, install = "npm install -g @earendil-works/pi-coding-agent", logo = .Pi, steer = true, dirs = {".local/bin", ".npm-global/bin"}, win = "npm install -g @earendil-works/pi-coding-agent"},
 	{id = "gemini-cli", name = "Gemini CLI", bins = {"gemini"}, args = {"--acp"}, install = "npm install -g @google/gemini-cli", logo = .Gemini, win = "npm install -g @google/gemini-cli"},
