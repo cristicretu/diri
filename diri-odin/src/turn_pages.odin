@@ -28,6 +28,7 @@ TP_TOP    :: WL_HEAD_H + WL_HEAD_GAP
 TP_TEXT_Y :: f32(11) // a page's border and inset: where its text starts
 TP_EDGE   :: f32(7)
 TP_FLY_S  :: f32(0.38)
+TP_PROSE_TAIL :: 4096 // bytes of a thought a closed page wraps
 
 // The finished reply's text starts here below its "Worked for" line, where the last page had it.
 TP_DONE_GAP :: TP_TOP + TP_TEXT_Y - WL_HEAD_H
@@ -987,7 +988,12 @@ tp_body :: proc(live: ^Store_Thread, p: ^Tp_Page, full: bool) {
 		}
 	case .Thinking, .Narration:
 		// A thought nobody sees the words of: marks for the seconds, as under a silent command.
-		g.body_prose = strings.clone(len(d.output) > 0 || p.kind == .Thinking ? d.output : p.what, a)
+		said := d.output
+		if len(said) > TP_PROSE_TAIL { // the page shows the end of a long thought; wrapping all of it would stop short of the end
+			said = said[len(said) - TP_PROSE_TAIL:]
+			if sp := strings.index_byte(said, ' '); sp >= 0 do said = said[sp + 1:]
+		}
+		g.body_prose = strings.clone(len(said) > 0 || p.kind == .Thinking ? said : p.what, a)
 		if full do g.body_prose = strings.clone(len(d.output) > 0 ? d.output : p.what, a)
 	case:
 		cmd := activity_unwrap_shell(d.command)

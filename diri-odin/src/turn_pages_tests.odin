@@ -1236,3 +1236,145 @@ test_turn_pages_in_both_chats_of_a_split :: proc(t: ^testing.T) {
 		testing.expectf(t, abs(got - vis.pane_scrolls[pi].content_h) < 0.5, "pane %d: measured %.1f, drew %.1f", pi, got, vis.pane_scrolls[pi].content_h)
 	}
 }
+
+// A Gemini turn through the real ACP driver and app_frame: a long think after the last tool call keeps
+// moving on its page as the thought streams in, and its step is named after the first line, cut at a
+// word. DIRI_PAGES_PNG=<dir> writes a frame per chunk (gem-NN).
+@(test)
+test_turn_pages_gemini_thought :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/turn-pages-gem-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	png, has_png := os.lookup_env("DIRI_PAGES_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer if has_png do delete(png)
+	os.set_env("HOME", home)
+	diri_os_wake_owner_only(true)
+	defer {
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(g_app.ui_view.entries)
+		g_app.ui_view = {}
+		g_app.beh.overlay_count = 0
+		composer_blur_frame_begin()
+		g_app.dark_mode = true
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	acp_test_pin_none()
+	defer acp_test_unlock_dirs()
+	if !sc_reset(t, home) do return
+	tool_details_clear_thread("s-a")
+	g_frame_now = diri_os_frame_time()
+	g_frame_test_dt = 1.0 / 60
+	g_marks_still, g_marks_still_fixed = false, true
+	defer {
+		g_marks_still_fixed = false
+		g_frame_test_dt = 0
+		g_app.clock_start_s = diri_os_media_time() - g_app.elapsed_sec
+	}
+	light, _ := os.lookup_env("DIRI_PAGES_LIGHT", context.temp_allocator)
+	if len(light) > 0 do g_app.dark_mode = false
+
+	cth := tt_thread()
+	delete(cth.model_id)
+	cth.model_id = strings.clone("gemini-4-neon-high")
+	cth.last_provider = Agent_Provider.Gemini
+	tt_begin("Read the release notes for the last five versions and tell me what changed the most")
+	cth = tt_thread()
+	append(&cth.messages, Store_Message{model_id = strings.clone("gemini-4-neon-high"), started_at = diri_now_unix() - 12})
+	tt_changed()
+	mi := len(tt_thread().messages) - 1
+
+	// The daemon side: the same thread id and message index, so the details it writes are the client's.
+	d: Daemon
+	d.listen_fd = -1
+	store_state_init(&d.state)
+	defer {
+		for &j in d.jobs do daemon_job_destroy(&j)
+		delete(d.jobs)
+		store_state_destroy(&d.state)
+	}
+	append(&d.state.threads, Store_Thread{id = strings.clone("s-a"), model_id = strings.clone("gemini-4-neon-high"), cwd = strings.clone("/tmp")})
+	for _ in 0 ..= mi do append(&d.state.threads[0].messages, Store_Message{})
+	append(&d.jobs, Daemon_Job{thread_id = strings.clone("s-a"), msg_idx = mi, provider = .Gemini, model_id = strings.clone("gemini-4-neon-high"), pid = -1, stdout_fd = -1, stderr_fd = -1, stdin_fd = -1})
+	job := &d.jobs[0]
+	acp_job_begin(&d, job, "go", "", "/tmp")
+	job.acp.provider = .Gemini
+	job.acp.phase = Acp_Prompt{id = 3, quiet_ms = 7}
+	job.acp.session_id = strings.clone("s")
+
+	U :: proc(d: ^Daemon, job: ^Daemon_Job, upd: string) {
+		daemon_process_job_line(d, job, fmt.tprintf(`{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","update":%s}}}}`, upd))
+		// What the client gets: the daemon's steps on the reply.
+		src := &d.state.threads[0].messages[job.msg_idx]
+		dst := &tt_thread().messages[job.msg_idx]
+		for s in dst.steps do delete(s)
+		clear(&dst.steps)
+		clear(&dst.step_meta)
+		for s, i in src.steps {
+			append(&dst.steps, strings.clone(s))
+			msg_step_meta_set(dst, i, step_meta_at(src.steps[:], src.step_meta[:], i))
+		}
+		delete(dst.text)
+		dst.text = strings.clone(src.text)
+		tt_changed()
+	}
+	U(&d, job, `{"sessionUpdate":"tool_call","toolCallId":"a","kind":"fetch","title":"Fetch","rawInput":{"url":"https://example.com/releases"}}`)
+	U(&d, job, `{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"}`)
+	U(&d, job, `{"sessionUpdate":"tool_call","toolCallId":"b","kind":"execute","title":"Run","rawInput":{"command":"curl -sL https://example.com/releases.xml | head -n 100"}}`)
+	U(&d, job, `{"sessionUpdate":"tool_call_update","toolCallId":"b","status":"completed"}`)
+	U(&d, job, `{"sessionUpdate":"tool_call","toolCallId":"c","kind":"read","title":"Read","locations":[{"path":"/tmp/notes/output.txt"}]}`)
+	U(&d, job, `{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed"}`)
+	sc_settle(40)
+
+	THOUGHT :: [?]string{
+		"**Comparing five releases of notes against each other to find the one change that",
+		" mattered most**\n\n",
+		"The notes run from 1.6 to 2.0. ",
+		"Most entries are small: a setting renamed, a crash on quit, ",
+		"a faster search. ",
+		"The size of an entry says little, so I am counting what each change touched instead. ",
+		"1.7 and 1.8 both reworked sync, ",
+		"and 1.8 says the old format is still read, ",
+		"which means nothing broke for people who stayed on 1.7. ",
+		"1.9 is mostly fixes. ",
+		"2.0 replaces the whole editor and drops two settings ",
+		"that 1.6 introduced, so anyone who used them sees a different app. ",
+		"That is the biggest change for a user, ",
+		"even though the sync work in 1.7 and 1.8 was more code. ",
+		"I will lead with 2.0, ",
+		"then sync, then the smaller fixes grouped by area.",
+	}
+	for chunk, i in THOUGHT {
+		U(&d, job, fmt.tprintf(`{{"sessionUpdate":"agent_thought_chunk","messageId":"m1","content":{{"type":"text","text":%q}}}}`, chunk))
+		sc_settle(24)
+		sc_shot(fmt.tprintf("gem-%02d", i))
+	}
+	m := &tt_thread().messages[mi]
+	if testing.expect(t, len(m.steps) >= 4) {
+		last := len(m.steps) - 1
+		testing.expect_value(t, m.steps[last], "Comparing five releases of notes against each other to find the one…")
+		testing.expect_value(t, step_meta_at(m.steps[:], m.step_meta[:], last).kind, Step_Kind.Thinking)
+		det, ok := tool_detail_get("s-a", mi, last)
+		testing.expect(t, ok && strings.has_suffix(det.output, "grouped by area."), "the whole thought is in the step's detail")
+		testing.expect(t, !strings.contains(det.output, "**"), "without the bold marks")
+	}
+
+	U(&d, job, `{"sessionUpdate":"agent_message_chunk","messageId":"m2","content":{"type":"text","text":"2.0 changed the most: it replaced the editor and removed two settings from 1.6."}}`)
+	sc_settle(60)
+	sc_shot("gem-answer")
+	tt_finish(41)
+	sc_settle(60)
+	sc_shot("gem-done")
+}

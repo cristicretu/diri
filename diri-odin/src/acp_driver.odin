@@ -15,7 +15,8 @@ package diri
 //
 // session/update -> the thread's existing model:
 //   agent_message_chunk          text delta
-//   agent_thought_chunk          one step per thought block (its first line)
+//   agent_thought_chunk          one Thinking step per thought block: its first line names it, and
+//                                the whole thought streams into its detail (the page shows it as it comes)
 //   tool_call / tool_call_update one step per call, relabelled in place as it updates;
 //                                "Failed: ..." when it fails; diffs name the edited file
 //   plan                         todos (agent_events.odin) + an "Updated plan" step
@@ -39,6 +40,7 @@ ACP_CANCEL_GRACE_MS  :: 3000
 ACP_CLOSE_GRACE_MS   :: 2000
 ACP_MAX_TOOLS        :: 128
 ACP_THOUGHT_LABEL    :: 72
+ACP_THOUGHT_MAX      :: 64 * 1024 // what one thought keeps; the detail keeps its last 32 KB
 
 // Where the conversation with the agent is. One request is out at a time, and each step holds the
 // id of the one it waits for, so an answer to anything else is never taken for it.
@@ -119,6 +121,7 @@ Acp_Run :: struct {
 	error:          string,
 	killed:         bool,
 	thought_step:   int, // step index of the open thought block, -1 = none
+	thought_msg:    int, // the message that step is in
 	thought:        [dynamic]u8,
 	tools:          [dynamic]Acp_Tool,
 	perms:          [dynamic]Acp_Pending_Perm,
@@ -1053,9 +1056,12 @@ acp_end_thought :: proc(r: ^Acp_Run) {
 }
 
 @(private = "file")
-acp_thought_label :: proc(text: string) -> string {
-	s, _ := strings.remove_all(text, "**", context.temp_allocator)
-	return acp_clip(s, ACP_THOUGHT_LABEL)
+acp_thought_label :: proc(said: string) -> string {
+	line := acp_clip(said, len(said)) // the first line
+	if len(line) <= ACP_THOUGHT_LABEL do return line
+	cut := acp_clip(line, ACP_THOUGHT_LABEL)
+	if sp := strings.last_index_byte(cut, ' '); sp > ACP_THOUGHT_LABEL / 2 do cut = cut[:sp] // a whole word
+	return fmt.tprintf("%s…", strings.trim_right(cut, " ,;:.-"))
 }
 
 @(private = "file")
@@ -1205,22 +1211,30 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 		txt := acp_text_of(upd)
 		if len(txt) == 0 do return
 		if len(msg.text) > 0 do job.need_para_break = true
-		if r.thought_step >= 0 && len(r.thought) >= ACP_THOUGHT_LABEL * 2 do return // label is settled
+		if r.thought_step >= 0 && r.thought_msg != job.msg_idx do acp_end_thought(r)
+		// All of it goes to the step's detail as it arrives, so half a minute of thinking reads as
+		// thinking, not as a stuck first line.
+		if len(r.thought) >= ACP_THOUGHT_MAX do return
 		append(&r.thought, ..transmute([]u8)txt)
-		label := acp_thought_label(string(r.thought[:]))
+		said, _ := strings.remove_all(string(r.thought[:]), "**", context.temp_allocator)
+		label := acp_thought_label(said)
 		if len(label) == 0 do return
+		meta := Step_Meta{kind = .Thinking}
 		if r.thought_step >= 0 && r.thought_step < len(msg.steps) {
 			if msg.steps[r.thought_step] != label {
 				delete(msg.steps[r.thought_step])
 				msg.steps[r.thought_step] = strings.clone(label)
-				daemon_broadcast_replace_step(d, th.id, job.msg_idx, r.thought_step, label)
+				daemon_broadcast_replace_step(d, th.id, job.msg_idx, r.thought_step, label, meta)
 			}
 		} else {
-			r.thought_step = len(msg.steps)
+			r.thought_step, r.thought_msg = len(msg.steps), job.msg_idx
 			append(&msg.steps, strings.clone(label))
-			msg_step_meta_set(msg, r.thought_step, {kind = .Narration})
-			daemon_broadcast_step(d, th.id, job.msg_idx, label, {kind = .Narration})
+			msg_step_meta_set(msg, r.thought_step, meta)
+			daemon_broadcast_step(d, th.id, job.msg_idx, label, meta)
 		}
+		det := Tool_Detail{msg_idx = job.msg_idx, step_idx = r.thought_step, tool_name = "Thinking", kind = .Thinking, output = strings.trim_space(said)}
+		tool_detail_upsert(th.id, det, false)
+		if merged, ok := tool_detail_get(th.id, job.msg_idx, r.thought_step); ok do daemon_broadcast_tool_detail(d, th.id, merged)
 
 	case "tool_call", "tool_call_update":
 		id := json_obj_str(upd, "toolCallId", "")
