@@ -243,11 +243,12 @@ enum { P_IN = 1, P_PRI = 2, P_OUT = 4, P_ERR = 8, P_HUP = 16, P_NVAL = 32 };
 int32_t dpx_poll(PxPoll *p, uint32_t n, int32_t timeout_ms) {
     WSAPOLLFD buf_small[64], *w = n <= 64 ? buf_small : malloc(n * sizeof *w);
     uint32_t at_small[64], *at = n <= 64 ? at_small : malloc(n * sizeof *at);
+    uint32_t oth_small[64], *oth = n <= 64 ? oth_small : malloc(n * sizeof *oth);
     uint32_t socks = 0, others = 0;
     for (uint32_t i = 0; i < n; i++) {
         p[i].revents = 0;
         if (p[i].fd < 0) continue;
-        if (!fd_is_socket(p[i].fd)) { others++; continue; }
+        if (!fd_is_socket(p[i].fd)) { oth[others++] = i; continue; }
         w[socks] = (WSAPOLLFD){.fd = fd_sock(p[i].fd), .events = (SHORT)((p[i].events & P_IN ? POLLRDNORM : 0) | (p[i].events & P_OUT ? POLLWRNORM : 0))};
         at[socks++] = i;
     }
@@ -257,9 +258,9 @@ int32_t dpx_poll(PxPoll *p, uint32_t n, int32_t timeout_ms) {
     HANDLE timer = NULL; // naps of 1..12 ms that Sleep would round up to the 15.6 ms tick
     for (;;) {
         // Pipes and files (a command's output, proc_exec.odin) can't be waited on with sockets: look,
-        // and look again after a little longer each time.
-        if (others) for (uint32_t i = 0; i < n; i++) {
-            if (p[i].fd < 0 || fd_is_socket(p[i].fd)) continue;
+        // and look again after a little longer each time (no repeat fd_is_socket syscalls per loop).
+        for (uint32_t k = 0; k < others; k++) {
+            uint32_t i = oth[k];
             DWORD avail = 0;
             DWORD type = GetFileType(fd_handle(p[i].fd));
             if (type == FILE_TYPE_UNKNOWN && GetLastError() != NO_ERROR) p[i].revents = P_NVAL;
@@ -296,6 +297,7 @@ int32_t dpx_poll(PxPoll *p, uint32_t n, int32_t timeout_ms) {
     if (timer) CloseHandle(timer);
     if (w != buf_small) free(w);
     if (at != at_small) free(at);
+    if (oth != oth_small) free(oth);
     return hits;
 }
 
@@ -680,7 +682,7 @@ static int env_order(const void *a, const void *b) {
     return CompareStringOrdinal(x, ex ? (int)(ex - x) : -1, y, ey ? (int)(ey - y) : -1, TRUE) - CSTR_EQUAL;
 }
 
-static void env_set(wchar_t ***env, size_t *n, wchar_t *entry, bool remove) { // takes entry
+static void env_set(wchar_t ***env, size_t *n, size_t *cap, wchar_t *entry, bool remove) { // takes entry
     wchar_t *eq = wcschr(entry + 1, '=');
     size_t len = eq ? (size_t)(eq - entry) : wcslen(entry);
     size_t k = 0;
@@ -690,21 +692,30 @@ static void env_set(wchar_t ***env, size_t *n, wchar_t *entry, bool remove) { //
     }
     *n = k;
     if (remove) { free(entry); return; }
-    *env = realloc(*env, (*n + 2) * sizeof **env);
+    if (*n + 2 > *cap) {
+        size_t nc = *cap ? *cap * 2 : 128;
+        while (nc < *n + 2) nc *= 2;
+        *env = realloc(*env, nc * sizeof **env);
+        *cap = nc;
+    }
     (*env)[(*n)++] = entry;
 }
 
 int32_t win_start(const WinStart *s) {
     // The environment: ours or the one given, then `env NAME=VALUE ... program`, which the callers
     // use to add to it, is done here.
-    wchar_t **env = calloc(1, sizeof *env);
-    size_t env_n = 0;
+    size_t env_cap = 128, env_n = 0;
+    wchar_t **env = malloc(env_cap * sizeof *env);
+    env[0] = NULL;
     if (s->env) {
-        for (const char *const *e = s->env; *e; e++) if (strchr(*e, '=')) env_set(&env, &env_n, win_wide(*e), false);
+        for (const char *const *e = s->env; *e; e++) if (strchr(*e, '=')) env_set(&env, &env_n, &env_cap, win_wide(*e), false);
     } else {
         wchar_t *block = GetEnvironmentStringsW();
         for (wchar_t *p = block; *p; p += wcslen(p) + 1) {
-            env = realloc(env, (env_n + 2) * sizeof *env);
+            if (env_n + 2 > env_cap) {
+                env_cap *= 2;
+                env = realloc(env, env_cap * sizeof *env);
+            }
             env[env_n++] = _wcsdup(p);
         }
         FreeEnvironmentStringsW(block);
@@ -713,10 +724,10 @@ int32_t win_start(const WinStart *s) {
     const char *prog = s->path ? s->path : argv[0];
     if (strcmp(prog, "/usr/bin/env") == 0 || strcmp(prog, "env") == 0) {
         for (argv++; *argv; argv++) {
-            if (strcmp(*argv, "-u") == 0 && argv[1]) env_set(&env, &env_n, win_wide(*++argv), true);
+            if (strcmp(*argv, "-u") == 0 && argv[1]) env_set(&env, &env_n, &env_cap, win_wide(*++argv), true);
             else if (strcmp(*argv, "-i") == 0) { while (env_n) free(env[--env_n]); }
             else if (strcmp(*argv, "--") == 0) { argv++; break; }
-            else if (strchr(*argv, '=')) env_set(&env, &env_n, win_wide(*argv), false);
+            else if (strchr(*argv, '=')) env_set(&env, &env_n, &env_cap, win_wide(*argv), false);
             else break;
         }
         prog = *argv;
@@ -726,7 +737,7 @@ int32_t win_start(const WinStart *s) {
             wchar_t *w = win_wide(*e), *eq = wcschr(w + 1, '=');
             env[env_n] = NULL;
             if (eq) { *eq = 0; bool have = env_find((const wchar_t *const *)env, w) != NULL; *eq = '=';
-                      if (!have) { env_set(&env, &env_n, w, false); continue; } }
+                      if (!have) { env_set(&env, &env_n, &env_cap, w, false); continue; } }
             free(w);
         }
     }
@@ -1028,12 +1039,15 @@ int32_t dpx_posix_spawn(int32_t *pid, const char *path, PxActions *a, int16_t *a
 char **dpx_environ_utf8(void) { // read once for each start; the caller's list lives until the next call on this thread
     static _Thread_local char **list;
     if (list) { for (char **p = list; *p; p++) free(*p); free(list); }
-    size_t n = 0;
-    list = calloc(1, sizeof *list);
+    size_t n = 0, cap = 128;
+    list = malloc(cap * sizeof *list);
     wchar_t *block = GetEnvironmentStringsW();
     for (wchar_t *p = block; *p; p += wcslen(p) + 1) {
         if (*p == '=') continue; // cmd.exe's per-drive folders
-        list = realloc(list, (n + 2) * sizeof *list);
+        if (n + 2 > cap) {
+            cap *= 2;
+            list = realloc(list, cap * sizeof *list);
+        }
         list[n++] = win_utf8(p, -1);
     }
     list[n] = NULL;

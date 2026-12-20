@@ -37,33 +37,52 @@ int32_t diri_exe_path(char *out, int32_t cap) {
     wchar_t w[4096];
     if (!out || cap <= 1 || !GetModuleFileNameW(NULL, w, 4096)) return 0;
     for (wchar_t *p = w; *p; p++) if (*p == '\\') *p = '/';
-    char *s = win_utf8(w, -1);
-    int32_t n = (int32_t)strlen(s);
-    if (n >= cap) n = 0;
-    memcpy(out, s, (size_t)n);
-    out[n] = 0;
-    free(s);
-    return n;
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, out, cap, NULL, NULL);
+    if (n <= 1) { out[0] = 0; return 0; }
+    return (int32_t)(n - 1);
 }
 
 // Only this account, the system and administrators may open `w`, whatever its folder hands down: what
-// 0600 is elsewhere.
-static bool make_private(const wchar_t *w) {
+// 0600 is elsewhere. Built once per process (the token user never changes) and reused across all
+// private atomic writes and UDS listeners.
+static INIT_ONCE g_priv_once = INIT_ONCE_STATIC_INIT;
+static PSECURITY_DESCRIPTOR g_priv_sd;
+static PACL g_priv_acl;
+
+static BOOL CALLBACK priv_init(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once; (void)param; (void)ctx;
     HANDLE t = NULL;
     union { TOKEN_USER u; uint8_t b[256]; } me;
     DWORD n;
     wchar_t *sid = NULL, sddl[300];
     PSECURITY_DESCRIPTOR sd = NULL;
-    BOOL has = FALSE, dflt;
+    BOOL has = FALSE, dflt = FALSE;
     PACL acl = NULL;
-    bool ok = OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t) && GetTokenInformation(t, TokenUser, &me, sizeof me, &n) && ConvertSidToStringSidW(me.u.User.Sid, &sid);
+    bool ok = OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t) &&
+              GetTokenInformation(t, TokenUser, &me, sizeof me, &n) &&
+              ConvertSidToStringSidW(me.u.User.Sid, &sid);
     if (ok) swprintf(sddl, 300, L"D:P(A;;FA;;;%ls)(A;;FA;;;SY)(A;;FA;;;BA)", sid);
-    ok = ok && ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL) && GetSecurityDescriptorDacl(sd, &has, &acl, &dflt) && has &&
-         SetNamedSecurityInfoW((wchar_t *)w, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, acl, NULL) == ERROR_SUCCESS;
-    if (sd) LocalFree(sd);
+    ok = ok && ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL) &&
+         GetSecurityDescriptorDacl(sd, &has, &acl, &dflt) && has;
     if (sid) LocalFree(sid);
     if (t) CloseHandle(t);
-    return ok;
+    if (ok) {
+        g_priv_sd = sd;
+        g_priv_acl = acl;
+    } else if (sd) {
+        LocalFree(sd);
+    }
+    return TRUE;
+}
+
+static bool priv_ready(void) {
+    InitOnceExecuteOnce(&g_priv_once, priv_init, NULL, NULL);
+    return g_priv_sd != NULL && g_priv_acl != NULL;
+}
+
+static bool make_private(const wchar_t *w) {
+    if (!priv_ready()) return false;
+    return SetNamedSecurityInfoW((wchar_t *)w, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, g_priv_acl, NULL) == ERROR_SUCCESS;
 }
 
 static int32_t write_atomic(const char *path, const uint8_t *data, int32_t len, bool priv) {
@@ -71,13 +90,23 @@ static int32_t write_atomic(const char *path, const uint8_t *data, int32_t len, 
     if (!path || !path[0]) return -1;
     char tmp[4096];
     snprintf(tmp, sizeof tmp, "%s.tmp.%lu.%ld", path, GetCurrentProcessId(), InterlockedIncrement(&nonce));
-    int32_t fd = dpx_open(tmp, O_WR | O_CRT | O_TRN, 0);
-    if (fd < 0) return -1;
+    int32_t fd = -1;
     bool ok = true, full = false;
-    if (priv) { // while it is still empty
+    if (priv) {
+        // Apply the cached protected DACL atomically on file creation (no race window, no extra
+        // SetNamedSecurityInfoW open/write-DACL/close round-trip).
         wchar_t *w = win_wide_path(tmp);
-        ok = w && make_private(w);
+        if (w && priv_ready()) {
+            SECURITY_ATTRIBUTES sa = {sizeof sa, g_priv_sd, FALSE};
+            HANDLE h = CreateFileW(w, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (h != INVALID_HANDLE_VALUE) fd = (int32_t)(intptr_t)h;
+            else full = GetLastError() == ERROR_DISK_FULL;
+        }
         free(w);
+        if (fd < 0) return full ? -2 : -1;
+    } else {
+        fd = dpx_open(tmp, O_WR | O_CRT | O_TRN, 0);
+        if (fd < 0) return -1;
     }
     for (int32_t at = 0; ok && at < len;) {
         int64_t n = dpx_write(fd, data + at, (size_t)(len - at));
@@ -536,15 +565,13 @@ static void procs_lock_fresh(void) { // takes g_procs_mu; the caller unlocks
     CloseHandle(snap);
 }
 
-// Children of `parent` in the list as it is (procs_lock_fresh held), without their start times.
-static int32_t procs_kids(uint32_t parent, Proc *out, int32_t cap) {
+// Child PIDs of `parent` in the list as it is (procs_lock_fresh held), without their start times.
+static int32_t procs_kids(uint32_t parent, uint32_t *out, int32_t cap) {
     int32_t n = 0;
     for (int32_t i = 0; i < g_procs_n && n < cap; i++) {
         const ProcRow *r = &g_procs[i];
         if (r->parent != parent || r->pid == 0 || _wcsicmp(r->name, L"conhost.exe") == 0) continue;
-        out[n] = (Proc){.pid = r->pid, .parent = parent};
-        wcsncpy(out[n].name, r->name, 63);
-        n++;
+        out[n++] = r->pid;
     }
     return n;
 }
@@ -563,34 +590,46 @@ static bool proc_parent(uint32_t pid, uint32_t *parent) {
 int32_t diri_pty_fg_pgid(int32_t fd) {
     int32_t pid = 0;
     plat_lock(&g_pty_mu);
-    for (int i = 0; i < 256; i++) if (g_ptys[i] && g_ptys[i]->fd == fd) pid = g_ptys[i]->pid;
+    for (int i = 0; i < 256; i++) if (g_ptys[i] && g_ptys[i]->fd == fd) { pid = g_ptys[i]->pid; break; }
     plat_unlock(&g_pty_mu);
     if (pid <= 0) return pid;
-    // Refreshed (if stale) once here; each level then reads the list as it is, copying a
-    // level's children out so start times are read outside the lock.
-    procs_lock_fresh();
-    plat_unlock(&g_procs_mu);
+    uint64_t mine = 0;
+    bool have_mine = false;
     for (int depth = 0; pid > 0 && depth < 8; depth++) {
-        Proc kids[64];
-        plat_lock(&g_procs_mu);
-        int32_t n = procs_kids((uint32_t)pid, kids, 64), best = -1;
+        uint32_t kids[64];
+        if (depth == 0) procs_lock_fresh();
+        else plat_lock(&g_procs_mu);
+        int32_t n = procs_kids((uint32_t)pid, kids, 64);
         plat_unlock(&g_procs_mu);
-        for (int32_t i = 0; i < n; i++) kids[i].start = start_time(kids[i].pid);
-        uint64_t mine = start_time((uint32_t)pid);
-        for (int32_t i = 0; i < n; i++) if (kids[i].start >= mine && (best < 0 || kids[i].start > kids[best].start)) best = i; // an older "child" had a parent whose pid came round
+        if (n == 0) break;
+        if (!have_mine) {
+            mine = start_time((uint32_t)pid);
+            have_mine = true;
+        }
+        int32_t best = -1;
+        uint64_t best_start = 0;
+        for (int32_t i = 0; i < n; i++) {
+            uint64_t st = start_time(kids[i]);
+            if (st >= mine && (best < 0 || st > best_start)) { // an older "child" had a parent whose pid came round
+                best = i;
+                best_start = st;
+            }
+        }
         if (best < 0) break;
-        pid = (int32_t)kids[best].pid;
+        pid = (int32_t)kids[best];
+        mine = best_start;
     }
     return pid;
 }
 
 int32_t diri_proc_children(int32_t ppid, void *buf, int32_t size) {
-    Proc kids[128];
+    int32_t cap = size / 4;
+    if (cap <= 0) return 0;
+    if (cap > 128) cap = 128;
     procs_lock_fresh();
-    int32_t n = procs_kids((uint32_t)ppid, kids, 128), cap = size / 4; // pids only: no start times
+    int32_t n = procs_kids((uint32_t)ppid, (uint32_t *)buf, cap); // pids only: no start times
     plat_unlock(&g_procs_mu);
-    for (int32_t i = 0; i < n && i < cap; i++) ((int32_t *)buf)[i] = (int32_t)kids[i].pid;
-    return n < cap ? n : cap;
+    return n;
 }
 
 static bool image_path(int32_t pid, wchar_t *out, DWORD cap) {
@@ -600,17 +639,19 @@ static bool image_path(int32_t pid, wchar_t *out, DWORD cap) {
     return ok;
 }
 
-// "C:\...\node.exe" -> "node"
+// "C:\...\node.exe" -> "node" (zero heap allocations)
 static int32_t image_name(const wchar_t *path, char *out, int32_t cap) {
+    if (!out || cap <= 0) return 0;
     const wchar_t *base = wcsrchr(path, '\\');
-    char *s = win_utf8(base ? base + 1 : path, -1);
-    char *dot = strrchr(s, '.');
-    if (dot && _stricmp(dot, ".exe") == 0) *dot = 0;
-    int32_t n = (int32_t)strlen(s);
+    base = base ? base + 1 : path;
+    size_t wlen = wcslen(base);
+    if (wlen > 4 && _wcsicmp(base + wlen - 4, L".exe") == 0) wlen -= 4;
+    char tmp[256];
+    int n = WideCharToMultiByte(CP_UTF8, 0, base, (int)wlen, tmp, (int)sizeof tmp - 1, NULL, NULL);
+    if (n < 0) n = 0;
     if (n >= cap) n = cap - 1;
-    memcpy(out, s, (size_t)n);
+    memcpy(out, tmp, (size_t)n);
     out[n] = 0;
-    free(s);
     return n;
 }
 
@@ -622,15 +663,11 @@ int32_t diri_pty_fg_process_name(int32_t fd, char *out, int32_t cap) {
 
 int32_t proc_pidpath(int32_t pid, char *out, uint32_t cap) {
     wchar_t w[2048];
-    if (!image_path(pid, w, 2048)) return 0;
+    if (!out || cap <= 1 || !image_path(pid, w, 2048)) return 0;
     for (wchar_t *p = w; *p; p++) if (*p == '\\') *p = '/';
-    char *s = win_utf8(w, -1);
-    size_t n = strlen(s);
-    if (n >= cap) n = 0;
-    memcpy(out, s, n);
-    out[n] = 0;
-    free(s);
-    return (int32_t)n;
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL);
+    if (n <= 1) { out[0] = 0; return 0; }
+    return (int32_t)(n - 1);
 }
 
 // A string of another process's start-up block: its folder or its command line.
@@ -659,12 +696,10 @@ int32_t diri_proc_args(int32_t pid, uint8_t *out, int32_t cap) {
     int argc = 0;
     int32_t n = 0;
     wchar_t **argv = CommandLineToArgvW(line, &argc);
-    for (int i = 0; argv && i < argc; i++) {
+    for (int i = 0; argv && i < argc && n < cap; i++) {
         if (i == 0 || (argv[i][0] && argv[i][1] == ':')) for (wchar_t *p = argv[i]; *p; p++) if (*p == '\\') *p = '/';
-        char *s = win_utf8(argv[i], -1);
-        int32_t len = (int32_t)strlen(s) + 1;
-        if (n + len <= cap) { memcpy(out + n, s, (size_t)len); n += len; }
-        free(s);
+        int got = WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, (char *)(out + n), cap - n, NULL, NULL);
+        if (got > 0) n += got;
     }
     if (argv) LocalFree(argv);
     free(line);
@@ -685,22 +720,31 @@ int32_t proc_pidinfo(int32_t pid, int32_t flavor, int64_t arg, void *buf, int32_
         size_t len = wcslen(w);
         if (len > 3 && w[len - 1] == '\\') w[len - 1] = 0;
         for (wchar_t *p = w; *p; p++) if (*p == '\\') *p = '/';
-        char *s = win_utf8(w, -1);
-        snprintf(buf, 4096, "%s", s);
-        free(s);
+        int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, (char *)buf, 4096, NULL, NULL);
+        if (n <= 0) ((char *)buf)[0] = 0;
         free(w);
         return size;
     }
     if (flavor != 3) return 0;
+    // Open the process handle ONCE for alive check, creation time, and image path (3x fewer kernel handle cycles).
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, (DWORD)pid);
+    if (!h) return 0;
+    bool alive = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+    FILETIME c = {0}, e, k, u;
     wchar_t w[2048];
-    uint64_t t = start_time((uint32_t)pid);
-    if (!t || !image_path(pid, w, 2048) || dpx_kill(pid, 0) != 0) return 0;
+    DWORD wcap = 2048;
+    bool ok = alive && GetProcessTimes(h, &c, &e, &k, &u) && QueryFullProcessImageNameW(h, 0, w, &wcap);
+    CloseHandle(h);
+    uint64_t t = ((uint64_t)c.dwHighDateTime << 32) | c.dwLowDateTime;
+    if (!ok || !t) return 0;
     BsdInfo *b = buf;
     memset(b, 0, sizeof *b);
     b->status = 2;
     b->pid = b->pgid = (uint32_t)pid;
-    image_name(w, b->comm, sizeof b->comm);
-    image_name(w, b->name, sizeof b->name);
+    int32_t nlen = image_name(w, b->name, sizeof b->name);
+    int32_t clen = nlen < (int32_t)sizeof b->comm - 1 ? nlen : (int32_t)sizeof b->comm - 1;
+    memcpy(b->comm, b->name, (size_t)clen);
+    b->comm[clen] = 0;
     uint32_t parent = 0;
     if (proc_parent((uint32_t)pid, &parent)) b->ppid = parent; // a scan asks this of many pids: one shared list
     t -= 116444736000000000ULL;
