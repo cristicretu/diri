@@ -4236,7 +4236,7 @@ app_frame :: proc "c" (
 	turn_pages_frame_begin(dt) // turn_pages.odin
 	turn_open_tick(&g_app)
 	stream_mask_frame_begin(dt) // stream_soft_mask.odin: continuous 120Hz Soft Mask frontier
-	composer_smooth_frame_begin(dt) // composer_smooth.odin: smooth caret glide, blink & typing reveal
+	composer_smooth_frame_begin(dt) // composer_smooth.odin: smooth caret glide & blink
 	perf_frame_begin(events, event_count)
 	g_app.win_w = width
 	g_app.win_h = height
@@ -8497,7 +8497,7 @@ app_frame :: proc "c" (
 	glass_frame_end(g_ss.on || wave_covers() || canvas_live_is_small()) // glass_experiment.odin
 	anim |= glass_demo_anim || glass_key_anim
 	anim |= stream_mask_frame_end() // stream_soft_mask.odin: 120 Hz while any streaming feather settles, 0 Hz at rest
-	anim |= composer_smooth_frame_end() // composer_smooth.odin: 120 Hz while caret glides/blinks or typed glyphs fade, 0 Hz at rest
+	anim |= composer_smooth_frame_end() // composer_smooth.odin: 120 Hz while caret glides or blinks, 0 Hz at rest
 	anim |= visual_frame_end() // visual_render.odin: 120 Hz while streaming inline visuals glide in, 0 Hz at rest
 	marks_anim := ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
 	out_quad_count^ = dl.count
