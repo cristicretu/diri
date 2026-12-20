@@ -87,6 +87,8 @@ typedef struct {
     float    x, y, w, h; // Normalized 0..1 relative to window/surface viewport
     char     label[160];
     char     value[160];
+    char     automation_id[64];
+    char     url[128];
 } CuaRawNode;
 
 typedef struct {

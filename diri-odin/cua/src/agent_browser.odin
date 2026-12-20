@@ -8,6 +8,14 @@ import "core:strconv"
 import "core:strings"
 import "core:time"
 
+when ODIN_OS == .Darwin {
+	@(default_calling_convention = "c")
+	foreign {
+		cua_hal_spawn_detached :: proc(argv: [^]cstring) -> i32 ---
+		cua_hal_wait_pid_ms    :: proc(pid: i32, timeout_ms: i32) ---
+	}
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // AGENT BROWSER BRIDGE
 //
@@ -51,12 +59,14 @@ Ab_Tab :: struct {
 }
 
 Agent_Browser :: struct {
-	port:       int,
-	browser_ws: string, // cached browser-level CDP ws url (avoids /json/version every open)
-	attached:   bool,   // using DIRI_CUA_CDP_PORT: someone else's browser, never close it
-	process:    os.Process,
-	launched:   bool,
-	tabs:       [dynamic]Ab_Tab,
+	port:         int,
+	browser_ws:   string,   // cached browser-level CDP ws url (avoids /json/version every open)
+	browser_conn: Cdp_Conn, // persistent browser-level CDP WebSocket
+	attached:     bool,     // using DIRI_CUA_CDP_PORT: someone else's browser, never close it
+	process:      os.Process,
+	spawned_pid:  i32,      // macOS posix_spawn child PID (fork-free, AppKit thread-safe)
+	launched:     bool,
+	tabs:         [dynamic]Ab_Tab,
 }
 
 g_ab: Agent_Browser
@@ -175,10 +185,53 @@ ab_parse_devtools_port :: proc(text: string) -> int {
 	return v
 }
 
-ab_read_port_file :: proc(profile: string) -> int {
+ab_read_port_file_ex :: proc(profile: string, allocator := context.temp_allocator) -> (port: int, ws_path: string) {
 	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/DevToolsActivePort", profile), context.temp_allocator)
-	if err != nil do return 0
-	return ab_parse_devtools_port(string(data))
+	if err != nil do return 0, ""
+	text := string(data)
+	port = ab_parse_devtools_port(text)
+	if port <= 0 do return 0, ""
+	if nl := strings.index_byte(text, '\n'); nl >= 0 {
+		rest := text[nl + 1:]
+		if nl2 := strings.index_byte(rest, '\n'); nl2 >= 0 do rest = rest[:nl2]
+		line2 := strings.trim_space(rest)
+		if strings.has_prefix(line2, "/devtools/") {
+			ws_path = strings.clone(line2, allocator)
+		}
+	}
+	return port, ws_path
+}
+
+ab_read_port_file :: proc(profile: string) -> int {
+	p, _ := ab_read_port_file_ex(profile)
+	return p
+}
+
+@(private = "file")
+ab_connect_browser_ws :: proc(ws: string) -> bool {
+	if len(ws) == 0 do return false
+	if g_ab.browser_conn.open && g_ab.browser_ws == ws do return true
+	if g_ab.browser_conn.open || g_ab.browser_conn.rx_buf != nil {
+		cdp_close(&g_ab.browser_conn)
+	}
+	conn, ok := cdp_connect(ws, 1200)
+	if !ok do return false
+	g_ab.browser_conn = conn
+	if g_ab.browser_ws != ws {
+		delete(g_ab.browser_ws)
+		g_ab.browser_ws = strings.clone(ws)
+	}
+	return true
+}
+
+@(private = "file")
+ab_browser_conn_ensure :: proc(port: int) -> bool {
+	if g_ab.browser_conn.open do return true
+	if len(g_ab.browser_ws) > 0 && ab_connect_browser_ws(g_ab.browser_ws) do return true
+	if port > 0 && ab_alive(port) && len(g_ab.browser_ws) > 0 {
+		return ab_connect_browser_ws(g_ab.browser_ws)
+	}
+	return false
 }
 
 ab_alive :: proc(port: int) -> bool {
@@ -200,6 +253,7 @@ ab_alive :: proc(port: int) -> bool {
 
 // Finds a running agent browser without launching one.
 ab_find_running :: proc() -> int {
+	if g_ab.port > 0 && g_ab.browser_conn.open do return g_ab.port
 	if g_ab.port > 0 && ab_alive(g_ab.port) do return g_ab.port
 	if p := os.get_env("DIRI_CUA_CDP_PORT", context.temp_allocator); len(p) > 0 {
 		port := cdp_resolve_port()
@@ -210,7 +264,14 @@ ab_find_running :: proc() -> int {
 		}
 		return 0
 	}
-	port := ab_read_port_file(ab_profile_dir())
+	port, ws_path := ab_read_port_file_ex(ab_profile_dir())
+	if port > 0 && len(ws_path) > 0 {
+		ws := fmt.tprintf("ws://127.0.0.1:%d%s", port, ws_path)
+		if ab_connect_browser_ws(ws) {
+			g_ab.port = port
+			return port
+		}
+	}
 	if ab_alive(port) {
 		g_ab.port = port
 		return port
@@ -251,45 +312,67 @@ ab_ensure :: proc() -> (port: int, err: string) {
 	port_file := fmt.tprintf("%s/DevToolsActivePort", profile)
 	_ = os.remove(port_file) // stale from a crashed run; we checked it is not alive
 
-	devnull, _ := os.open(cua_devnull_path(), {.Read, .Write})
-	child_env: []string
-	when ODIN_OS == .Linux {
-		// Prevent headless Chromium from blocking 25s on systemd/D-Bus portal activation
-		// or probing X11/Wayland sockets on headless Linux VPSs & CI runners.
-		if cur_env, eerr := os.environ(context.temp_allocator); eerr == nil {
-			filtered := make([dynamic]string, 0, len(cur_env) + 1, context.temp_allocator)
-			for kv in cur_env {
-				if strings.has_prefix(kv, "DBUS_SESSION_BUS_ADDRESS=") ||
-				   strings.has_prefix(kv, "DISPLAY=") ||
-				   strings.has_prefix(kv, "WAYLAND_DISPLAY=") {
-					continue
-				}
-				append(&filtered, kv)
-			}
-			append(&filtered, "DBUS_SESSION_BUS_ADDRESS=disabled:")
-			child_env = filtered[:]
+	when ODIN_OS == .Darwin {
+		// Use fork-free kernel-atomic posix_spawn on macOS: Odin's os.process_start
+		// uses fork() + execve(), which deadlocks intermittently when called from a
+		// worker thread while NSApplication/ObjC is initializing on the main thread.
+		launch_args := ab_launch_args(bin, profile)
+		cargv := make([]cstring, len(launch_args) + 1, context.temp_allocator)
+		for arg, idx in launch_args {
+			cargv[idx] = strings.clone_to_cstring(arg, context.temp_allocator)
 		}
+		cargv[len(launch_args)] = nil
+		spid := cua_hal_spawn_detached(raw_data(cargv))
+		if spid <= 0 do return 0, fmt.tprintf("could not start %s", bin)
+		g_ab.spawned_pid = spid
+		g_ab.launched = true
+	} else {
+		devnull, _ := os.open(cua_devnull_path(), {.Read, .Write})
+		child_env: []string
+		when ODIN_OS == .Linux {
+			// Prevent headless Chromium from blocking 25s on systemd/D-Bus portal activation
+			// or probing X11/Wayland sockets on headless Linux VPSs & CI runners.
+			if cur_env, eerr := os.environ(context.temp_allocator); eerr == nil {
+				filtered := make([dynamic]string, 0, len(cur_env) + 1, context.temp_allocator)
+				for kv in cur_env {
+					if strings.has_prefix(kv, "DBUS_SESSION_BUS_ADDRESS=") ||
+					   strings.has_prefix(kv, "DISPLAY=") ||
+					   strings.has_prefix(kv, "WAYLAND_DISPLAY=") {
+						continue
+					}
+					append(&filtered, kv)
+				}
+				append(&filtered, "DBUS_SESSION_BUS_ADDRESS=disabled:")
+				child_env = filtered[:]
+			}
+		}
+		proc_h, perr := os.process_start(os.Process_Desc{
+			command = ab_launch_args(bin, profile),
+			env     = child_env,
+			stdin   = devnull,
+			stdout  = devnull,
+			stderr  = devnull,
+		})
+		if devnull != nil do os.close(devnull)
+		if perr != nil do return 0, fmt.tprintf("could not start %s", bin)
+		g_ab.process = proc_h
+		g_ab.launched = true
 	}
-	proc_h, perr := os.process_start(os.Process_Desc{
-		command = ab_launch_args(bin, profile),
-		env     = child_env,
-		stdin   = devnull,
-		stdout  = devnull,
-		stderr  = devnull,
-	})
-	if devnull != nil do os.close(devnull)
-	if perr != nil do return 0, fmt.tprintf("could not start %s", bin)
-	g_ab.process = proc_h
-	g_ab.launched = true
 
 	deadline := time.tick_now()
 	for time.duration_milliseconds(time.tick_since(deadline)) < 20_000 {
-		if p := ab_read_port_file(profile); p > 0 && ab_alive(p) {
-			g_ab.port = p
-			coord_browser_register_client(profile)
-			return p, ""
+		if p, ws_path := ab_read_port_file_ex(profile); p > 0 {
+			connected := false
+			if len(ws_path) > 0 {
+				connected = ab_connect_browser_ws(fmt.tprintf("ws://127.0.0.1:%d%s", p, ws_path))
+			}
+			if connected || ab_alive(p) {
+				g_ab.port = p
+				coord_browser_register_client(profile)
+				return p, ""
+			}
 		}
-		time.sleep(25 * time.Millisecond)
+		time.sleep(15 * time.Millisecond)
 	}
 	return 0, "the agent browser did not start within 20 s"
 }
@@ -332,13 +415,19 @@ ab_tab_for_surface :: proc(surface_id: string) -> ^Ab_Tab {
 	return nil
 }
 
-ab_tab_connect :: proc(t: ^Ab_Tab) -> bool {
+ab_tab_connect_ex :: proc(t: ^Ab_Tab, enable_page := true) -> bool {
 	if t.conn.open do return true
 	conn, ok := cdp_connect(t.ws_url, AB_SOCKET_TIMEOUT_MS)
 	if !ok do return false
 	t.conn = conn
-	_, _ = cdp_call(&t.conn, "Page.enable", "{}", context.temp_allocator)
+	if enable_page {
+		_, _ = cdp_call(&t.conn, "Page.enable", "{}", context.temp_allocator)
+	}
 	return true
+}
+
+ab_tab_connect :: proc(t: ^Ab_Tab) -> bool {
+	return ab_tab_connect_ex(t, true)
 }
 
 ab_clear_xframes :: proc(t: ^Ab_Tab) {
@@ -364,8 +453,9 @@ ab_call :: proc(t: ^Ab_Tab, method: string, params := "{}") -> (string, bool) {
 		if !ab_tab_connect(t) do return "", false
 		res, ok := cdp_call(&t.conn, method, params, context.temp_allocator)
 		if ok do return res, true
-		// A reply with an error keeps the socket usable; a dead socket does not.
-		if attempt == 0 && !ab_socket_healthy(t) {
+		// A JSON-RPC error reply (e.g. execution context destroyed during navigation)
+		// leaves `t.conn.open == true`, so do NOT drop/reconnect the live WebSocket!
+		if attempt == 0 && !t.conn.open {
 			trace_retry()
 			ab_tab_drop_conn(t)
 			continue
@@ -375,11 +465,21 @@ ab_call :: proc(t: ^Ab_Tab, method: string, params := "{}") -> (string, bool) {
 	return "", false
 }
 
-@(private = "file")
-ab_socket_healthy :: proc(t: ^Ab_Tab) -> bool {
-	if !t.conn.open do return false
-	_, ok := cdp_call(&t.conn, "Runtime.evaluate", `{"expression":"1","returnByValue":true}`, context.temp_allocator)
-	return ok
+// Pipelined CDP batch on the tab's persistent socket; reconnects once on a dead socket.
+ab_call_batch :: proc(t: ^Ab_Tab, cmds: []Cdp_Cmd) -> (string, bool) {
+	trace_scope_default(.Script)
+	for attempt in 0 ..< 2 {
+		if !ab_tab_connect(t) do return "", false
+		res, ok := cdp_call_batch(&t.conn, cmds, context.temp_allocator)
+		if ok do return res, true
+		if attempt == 0 && !t.conn.open {
+			trace_retry()
+			ab_tab_drop_conn(t)
+			continue
+		}
+		return "", false
+	}
+	return "", false
 }
 
 // Runtime.evaluate returning a string value (optionally inside a cross-origin frame's executionContextId).
@@ -454,21 +554,23 @@ ab_eval_value :: proc(raw: string) -> (value: string, ok: bool) {
 ab_settle :: proc(t: ^Ab_Tab, cap_ms: int, quiet_ms: int) {
 	trace_scope(.Load) // trace.odin
 	start := time.tick_now()
+	min_wait := len(t.xframes) > 0 ? min(quiet_ms, 10) : 0
 	for {
 		left := cap_ms - int(time.duration_milliseconds(time.tick_since(start)))
 		if left <= 0 do return
 		// Plain substitution: fmt treats the JS braces as format syntax.
 		expr, _ := strings.replace_all(AB_SETTLE_JS, "__CAP__", fmt.tprintf("%d", left), context.temp_allocator)
 		expr, _ = strings.replace_all(expr, "__QUIET__", fmt.tprintf("%d", quiet_ms), context.temp_allocator)
+		expr, _ = strings.replace_all(expr, "__MINW__", fmt.tprintf("%d", min_wait), context.temp_allocator)
 		if v, ok := ab_eval(t, expr, true); ok && v == "settled" do return
-		time.sleep(20 * time.Millisecond)
+		time.sleep(2 * time.Millisecond)
 	}
 }
 
 // Leaving the page (link, form submit) flips __diriLeaving so settle keeps
 // waiting instead of returning on the old document.
 AB_SETTLE_JS :: `new Promise((res) => {
-  const cap = __CAP__, quiet = __QUIET__, t0 = performance.now();
+  const cap = __CAP__, quiet = __QUIET__, minW = __MINW__, t0 = performance.now();
   if (!window.__diriHooked) {
     window.__diriHooked = true;
     addEventListener('beforeunload', () => { window.__diriLeaving = true; });
@@ -477,33 +579,66 @@ AB_SETTLE_JS :: `new Promise((res) => {
   }
   const P = window.__diriPend;
   const later = (P && P.st) || setTimeout;
-  let last = performance.now();
-  const mo = new MutationObserver(() => { last = performance.now(); });
-  mo.observe(document, { subtree: true, childList: true, characterData: true });
+  const hasMo = !!(P && P.__mo);
+  let localLast = t0;
+  let mo = null;
+  if (!hasMo) {
+    mo = new MutationObserver((muts) => {
+      for (const m of muts) {
+        const tg = m.target;
+        if (tg && (tg.id === '__diri_cua_cursor' || tg.id === '__diri_som')) continue;
+        if (m.addedNodes.length === 1 && m.addedNodes[0].id && (m.addedNodes[0].id === '__diri_cua_cursor' || m.addedNodes[0].id === '__diri_som')) continue;
+        localLast = performance.now();
+        break;
+      }
+    });
+    mo.observe(document, { subtree: true, childList: true, characterData: true });
+  }
+  const finish = (tag) => { if (mo) mo.disconnect(); res(tag); };
+  let ticks = 0;
   const tick = () => {
     const now = performance.now();
-    if (now - t0 >= cap) { mo.disconnect(); res('timeout'); return; }
+    if (now - t0 >= cap) { finish('timeout'); return; }
     let busy = !!window.__diriLeaving || document.readyState !== 'complete';
     let need = quiet;
+    let last = hasMo ? Math.max(P.lastMut || 0, P.loaded || 0) : localLast;
     if (P) {
       // Pending fetches, and short timers for 1.5 s after load, mean the
-      // page is still building itself; once idle, 25 ms of quiet is enough.
+      // page is still building itself; once idle, 8 ms of quiet is enough.
       const sinceLoad = now - (P.loaded || now);
       busy = busy || P.f > 0 || (P.timers() > 0 && sinceLoad < 1500);
-      need = Math.min(quiet, 25);
+      need = Math.min(quiet, 8);
     }
-    if (!busy && now - last >= need) { mo.disconnect(); res('settled'); return; }
-    later.call(window, tick, 8);
+    // Always yield at least 1 macrotask turn (ticks > 0) so queued postMessage /
+    // setTimeout(0) callbacks from a just-finished action run before we settle.
+    if (!busy && ticks > 0 && (now - t0 >= minW) && (now - last >= need)) { finish('settled'); return; }
+    ticks++;
+    later.call(window, tick, 2);
   };
   tick();
 })`
 
 // Installed in every document of tabs we open, before page scripts run:
-// counts in-flight fetch/XHR and pending short setTimeouts so settling can
-// tell "still rendering" from "done" without a fixed sleep.
+// counts in-flight fetch/XHR, pending short setTimeouts, and DOM mutation
+// timestamps so settling knows instantly when a page is idle without sleeping.
 AB_PENDING_JS :: `(() => {
   if (window.__diriPend) return;
-  const P = window.__diriPend = { f: 0, loaded: 0, logs: [] };
+  const P = window.__diriPend = { f: 0, loaded: 0, lastMut: performance.now(), logs: [] };
+  const startMo = () => {
+    if (P.__mo || !document.documentElement) return;
+    P.__mo = new MutationObserver((muts) => {
+      for (const m of muts) {
+        const tg = m.target;
+        if (tg && (tg.id === '__diri_cua_cursor' || tg.id === '__diri_som')) continue;
+        if (m.addedNodes.length === 1 && m.addedNodes[0].id && (m.addedNodes[0].id === '__diri_cua_cursor' || m.addedNodes[0].id === '__diri_som')) continue;
+        P.lastMut = performance.now();
+        break;
+      }
+    });
+    P.__mo.observe(document.documentElement, { subtree: true, childList: true, characterData: true });
+  };
+  if (document.documentElement) startMo();
+  else addEventListener('DOMContentLoaded', startMo, { once: true });
   const push = (kind, msg) => {
     const s = String(msg || '').replace(/\s+/g, ' ').trim().slice(0, 240);
     if (!s) return;
@@ -544,7 +679,7 @@ AB_PENDING_JS :: `(() => {
     this.addEventListener('loadend', () => { P.f--; if (this.status >= 400 || this.status === 0) push('net', String(this.__dm || 'GET').toUpperCase() + ' ' + (this.__du || '') + ' -> ' + (this.status || 'failed')); }, { once: true });
     return os.apply(this, arguments);
   };
-  addEventListener('load', () => { P.loaded = performance.now(); });
+  addEventListener('load', () => { P.loaded = performance.now(); startMo(); });
 })()`
 
 // ── Snapshot ────────────────────────────────────────────────────────────────
@@ -654,10 +789,12 @@ AB_SNAPSHOT_JS :: `(() => {
     return s;
   };
   const seen = new WeakSet();
+  let hasIframe = false;
   const walk = (e) => {
     if (!e || seen.has(e) || out.length > 6000 || SKIP[e.tagName] || !shown(e)) return;
     seen.add(e);
     if (e.tagName === 'IFRAME') {
+      hasIframe = true;
       try { const d = e.contentDocument; if (d && d.body) { walk(d.body); return; } } catch {}
       const r = e.getBoundingClientRect();
       if (r.width >= 32 && r.height >= 24) out.push('@' + ref(e) + ' iframe ' + q(cut(clean(e.getAttribute('title') || e.getAttribute('aria-label') || e.getAttribute('src') || 'embedded frame'), 80)));
@@ -732,14 +869,16 @@ AB_SNAPSHOT_JS :: `(() => {
     walk(document.body);
   }
   window.__diriRefN = n;
+  if (!hasIframe && document.getElementsByTagName('iframe').length > 0) hasIframe = true;
   if (document.contentType === 'application/pdf' || (out.length === 0 && document.querySelector('embed[type="application/pdf"]'))) out.push('__DIRI_PDF__');
-  return document.title + '\n' + location.href + '\n' + out.join('\n');
+  return document.title + '\n' + location.href + '\t' + (hasIframe ? '1' : '0') + '\n' + out.join('\n');
 })()`
 
 Ab_Snapshot :: struct {
-	title: string,
-	url:   string,
-	lines: string, // newline-separated body
+	title:       string,
+	url:         string,
+	lines:       string, // newline-separated body
+	has_iframes: bool,
 }
 
 @(private = "file")
@@ -778,15 +917,41 @@ ab_url_origin :: proc(url: string) -> string {
 }
 
 @(private = "file")
-ab_append_oopif_targets :: proc(t: ^Ab_Tab, next_idx: ^int) {
+ab_append_oopif_targets :: proc(t: ^Ab_Tab, out: ^[dynamic]Ab_XFrame, next_idx: ^int) {
 	port := g_ab.port > 0 ? g_ab.port : ab_find_running()
 	if port <= 0 || len(t.target_id) == 0 do return
-	body, _, ok := cdp_http_request("127.0.0.1", port, "GET", "/json/list", "", "", 500, context.temp_allocator)
-	if !ok || len(body) == 0 do return
-	val, perr := json.parse(transmute([]u8)body, allocator = context.temp_allocator)
-	if perr != .None do return
-	arr, is_arr := val.(json.Array)
-	if !is_arr do return
+
+	arr: json.Array
+	have_arr := false
+	from_cdp := false
+
+	// Prefer Target.getTargets over the already-open persistent browser_conn (0 TCP handshakes!).
+	if ab_browser_conn_ensure(port) {
+		if raw, rok := cdp_call(&g_ab.browser_conn, "Target.getTargets", "{}", context.temp_allocator); rok && len(raw) > 0 {
+			if val, perr := json.parse(transmute([]u8)raw, allocator = context.temp_allocator); perr == .None {
+				if root, ok_r := val.(json.Object); ok_r {
+					if res, ok_res := root["result"].(json.Object); ok_res {
+						if ti, ok_ti := res["targetInfos"].(json.Array); ok_ti {
+							arr = ti
+							have_arr = true
+							from_cdp = true
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Fallback to HTTP /json/list if browser_conn was unavailable.
+	if !have_arr {
+		body, _, ok := cdp_http_request("127.0.0.1", port, "GET", "/json/list", "", "", 500, context.temp_allocator)
+		if !ok || len(body) == 0 do return
+		val, perr := json.parse(transmute([]u8)body, allocator = context.temp_allocator)
+		if perr != .None do return
+		a, is_arr := val.(json.Array)
+		if !is_arr do return
+		arr = a
+	}
 
 	// Track all ancestor target IDs starting at this tab (supports nested cross-origin OOPIFs).
 	ancestors := make([dynamic]string, 0, 8, context.temp_allocator)
@@ -797,9 +962,10 @@ ab_append_oopif_targets :: proc(t: ^Ab_Tab, next_idx: ^int) {
 			obj, is_obj := item.(json.Object)
 			if !is_obj do continue
 			if cdp_json_str(obj, "type") != "iframe" do continue
-			tid := cdp_json_str(obj, "id")
+			tid := from_cdp ? cdp_json_str(obj, "targetId") : cdp_json_str(obj, "id")
 			pid := cdp_json_str(obj, "parentId")
-			ws := cdp_json_str(obj, "webSocketDebuggerUrl")
+			if len(pid) == 0 && from_cdp do pid = cdp_json_str(obj, "parentFrameId")
+			ws := from_cdp ? fmt.tprintf("ws://127.0.0.1:%d/devtools/page/%s", port, tid) : cdp_json_str(obj, "webSocketDebuggerUrl")
 			u := cdp_json_str(obj, "url")
 			if len(tid) == 0 || len(pid) == 0 || len(ws) == 0 do continue
 			is_descendant := false
@@ -808,13 +974,13 @@ ab_append_oopif_targets :: proc(t: ^Ab_Tab, next_idx: ^int) {
 			}
 			if !is_descendant do continue
 			already := false
-			for existing in t.xframes {
+			for existing in out^ {
 				if existing.frame_id == tid { already = true; break }
 			}
 			if already do continue
 			idx := next_idx^
 			next_idx^ += 1
-			append(&t.xframes, Ab_XFrame{
+			append(out, Ab_XFrame{
 				idx      = idx,
 				frame_id = strings.clone(tid),
 				origin   = strings.clone(ab_url_origin(u)),
@@ -829,7 +995,8 @@ ab_append_oopif_targets :: proc(t: ^Ab_Tab, next_idx: ^int) {
 
 @(private = "file")
 ab_append_xorigin_frames :: proc(t: ^Ab_Tab, snap: ^Ab_Snapshot) {
-	ab_clear_xframes(t)
+	old_xframes := t.xframes
+	new_xframes := make([dynamic]Ab_XFrame, 0, max(len(old_xframes), 4))
 	next_idx := 1
 	if raw, ok := ab_call(t, "Page.getFrameTree", "{}"); ok && len(raw) > 0 {
 		if val, perr := json.parse(transmute([]u8)raw, allocator = context.temp_allocator); perr == .None {
@@ -843,7 +1010,7 @@ ab_append_xorigin_frames :: proc(t: ^Ab_Tab, snap: ^Ab_Snapshot) {
 						if kids, has_c := ft["childFrames"].(json.Array); has_c {
 							for k in kids {
 								if ko, ok_k := k.(json.Object); ok_k {
-									ab_collect_xframes_from_tree(ko, root_origin, &t.xframes, &next_idx)
+									ab_collect_xframes_from_tree(ko, root_origin, &new_xframes, &next_idx)
 								}
 							}
 						}
@@ -852,15 +1019,38 @@ ab_append_xorigin_frames :: proc(t: ^Ab_Tab, snap: ^Ab_Snapshot) {
 			}
 		}
 	}
-	// Also discover Site-Isolation OOPIF targets (type="iframe" in /json/list) omitted by Page.getFrameTree.
-	ab_append_oopif_targets(t, &next_idx)
+	// Also discover Site-Isolation OOPIF targets omitted by Page.getFrameTree.
+	ab_append_oopif_targets(t, &new_xframes, &next_idx)
+
+	// Reuse open OOPIF WebSocket connections (and isolated-world context IDs) for unchanged frames!
+	for &nf in new_xframes {
+		for &of in old_xframes {
+			if len(of.frame_id) > 0 && of.frame_id == nf.frame_id && of.ws_url == nf.ws_url {
+				nf.conn = of.conn
+				if len(nf.ws_url) == 0 && of.context_id > 0 {
+					nf.context_id = of.context_id
+				}
+				of.conn = {}
+				break
+			}
+		}
+	}
+	for &of in old_xframes {
+		if of.conn.open || of.conn.rx_buf != nil do cdp_close(&of.conn)
+		delete(of.frame_id)
+		delete(of.origin)
+		delete(of.ws_url)
+	}
+	delete(old_xframes)
+	t.xframes = new_xframes
+
 	if len(t.xframes) == 0 do return
 
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, snap.lines)
 	for &xf in t.xframes {
-		if len(xf.ws_url) == 0 {
+		if len(xf.ws_url) == 0 && xf.context_id <= 0 {
 			wraw, wok := ab_call(t, "Page.createIsolatedWorld", fmt.tprintf(`{{"frameId":%s,"worldName":"diri_cua"}}`, ab_json_quote(xf.frame_id)))
 			if !wok do continue
 			if wv, werr := json.parse(transmute([]u8)wraw, allocator = context.temp_allocator); werr == .None {
@@ -873,6 +1063,23 @@ ab_append_xorigin_frames :: proc(t: ^Ab_Tab, snap: ^Ab_Snapshot) {
 			if xf.context_id <= 0 do continue
 		}
 		fraw, fok := ab_xframe_eval(t, &xf, AB_SNAPSHOT_JS)
+		if !fok && len(xf.ws_url) == 0 && xf.context_id > 0 {
+			// Stale isolated world after frame navigation: recreate once.
+			xf.context_id = 0
+			wraw, wok := ab_call(t, "Page.createIsolatedWorld", fmt.tprintf(`{{"frameId":%s,"worldName":"diri_cua"}}`, ab_json_quote(xf.frame_id)))
+			if wok {
+				if wv, werr := json.parse(transmute([]u8)wraw, allocator = context.temp_allocator); werr == .None {
+					if wo, ok_wo := wv.(json.Object); ok_wo {
+						if wr, ok_wr := wo["result"].(json.Object); ok_wr {
+							xf.context_id = ext_obj_int(wr, "executionContextId")
+						}
+					}
+				}
+				if xf.context_id > 0 {
+					fraw, fok = ab_xframe_eval(t, &xf, AB_SNAPSHOT_JS)
+				}
+			}
+		}
 		if !fok || len(fraw) == 0 do continue
 		fsnap := ab_split_snapshot(fraw)
 		if len(strings.trim_space(fsnap.lines)) == 0 do continue
@@ -888,7 +1095,11 @@ ab_snapshot :: proc(t: ^Ab_Tab) -> (snap: Ab_Snapshot, ok: bool) {
 		raw, eok := ab_eval(t, AB_SNAPSHOT_JS)
 		if eok {
 			s := ab_split_snapshot(raw)
-			ab_append_xorigin_frames(t, &s)
+			if s.has_iframes {
+				ab_append_xorigin_frames(t, &s)
+			} else if len(t.xframes) > 0 {
+				ab_clear_xframes(t)
+			}
 			return s, true
 		}
 		if attempt < 2 {
@@ -914,6 +1125,13 @@ ab_split_snapshot :: proc(raw: string) -> Ab_Snapshot {
 		s.lines = rest[nl + 1:]
 	} else {
 		s.url = rest
+	}
+	if strings.has_suffix(s.url, "\t1") {
+		s.url = s.url[:len(s.url) - 2]
+		s.has_iframes = true
+	} else if strings.has_suffix(s.url, "\t0") {
+		s.url = s.url[:len(s.url) - 2]
+		s.has_iframes = false
 	}
 	return s
 }
@@ -1107,11 +1325,11 @@ ab_open :: proc(url: string, find: string, max_chars: int, allocator := context.
 	// an attached headed browser always keeps background:true so the user's tab stays put.
 	tprev := trace_switch_to(.Browser)
 	headless_own := !g_ab.attached
-	info, ok := cdp_spawn_background_tab("about:blank", port, context.temp_allocator, g_ab.browser_ws, headless_own)
+	info, ok := cdp_spawn_background_tab("about:blank", port, context.temp_allocator, g_ab.browser_ws, headless_own, &g_ab.browser_conn)
 	if !ok && len(g_ab.browser_ws) > 0 {
 		delete(g_ab.browser_ws)
 		g_ab.browser_ws = ""
-		info, ok = cdp_spawn_background_tab("about:blank", port, context.temp_allocator, "", headless_own)
+		info, ok = cdp_spawn_background_tab("about:blank", port, context.temp_allocator, "", headless_own, &g_ab.browser_conn)
 	}
 	trace_leave(tprev)
 	if !ok || len(info.ws_url) == 0 do return "", "", "the agent browser refused to open a tab"
@@ -1119,11 +1337,46 @@ ab_open :: proc(url: string, find: string, max_chars: int, allocator := context.
 	if sl := strings.last_index_byte(tid, '/'); sl >= 0 do tid = tid[sl + 1:]
 	t := ab_tab_register(tid, info.ws_url, true)
 
-	// The init script only applies with the Page domain enabled.
-	_, _ = ab_call(t, "Page.enable")
-	_, _ = ab_call(t, "Page.addScriptToEvaluateOnNewDocument", fmt.tprintf(`{{"source":%s}}`, ab_json_quote(AB_PENDING_JS)))
+	// Connect tab without a redundant Page.enable RTT, then pipeline
+	// Page.enable + Page.addScriptToEvaluateOnNewDocument + Page.navigate in ONE RTT!
+	if !ab_tab_connect_ex(t, false) do return "", t.surface_id, "could not connect to browser tab"
+
+	init_src := AB_PENDING_JS
+	install_cursor := !cdp_cursor_disabled()
+	if install_cursor {
+		init_src = fmt.tprintf("%s;\n%s", AB_PENDING_JS, CDP_CURSOR_HELPER_JS)
+	}
+	init_params := fmt.tprintf(`{{"source":%s}}`, ab_json_quote(init_src))
+
 	if len(url) > 0 && url != "about:blank" {
-		if nerr := ab_navigate(t, url); len(nerr) > 0 do return "", t.surface_id, nerr
+		u := ab_normalize_url(url)
+		nsb: strings.Builder
+		strings.builder_init(&nsb, context.temp_allocator)
+		strings.write_string(&nsb, `{"url":`)
+		write_json_string(&nsb, u)
+		strings.write_byte(&nsb, '}')
+		cmds := [3]Cdp_Cmd{
+			{"Page.enable", "{}"},
+			{"Page.addScriptToEvaluateOnNewDocument", init_params},
+			{"Page.navigate", strings.to_string(nsb)},
+		}
+		raw, nok := cdp_call_batch(&t.conn, cmds[:], context.temp_allocator)
+		if !nok do return "", t.surface_id, fmt.tprintf("could not open %s", u)
+		if install_cursor do t.conn.cursor_on_new_doc = true
+		if strings.contains(raw, `"errorText"`) {
+			if v, jerr := json.parse(transmute([]u8)raw, allocator = context.temp_allocator); jerr == .None {
+				root, _ := v.(json.Object)
+				res, _ := root["result"].(json.Object)
+				if e := cdp_json_str(res, "errorText"); len(e) > 0 do return "", t.surface_id, fmt.tprintf("could not open %s: %s", u, e)
+			}
+		}
+		ab_settle(t, 8000, 80)
+	} else {
+		cmds := [2]Cdp_Cmd{
+			{"Page.enable", "{}"},
+			{"Page.addScriptToEvaluateOnNewDocument", init_params},
+		}
+		_, _ = cdp_call_batch(&t.conn, cmds[:], context.temp_allocator)
 	}
 	ab_show_presence_cursor(t, 0.5, 0.28)
 	snap, sok := ab_snapshot(t)
@@ -1157,12 +1410,18 @@ ab_is_web_target :: proc(s: string) -> bool {
 	return strings.contains(host, ".") || strings.has_prefix(host, "localhost")
 }
 
-ab_navigate :: proc(t: ^Ab_Tab, url: string) -> string {
+@(private = "file")
+ab_normalize_url :: proc(url: string) -> string {
 	u := url
 	if !strings.contains(u, "://") && !strings.has_prefix(u, "about:") && !strings.has_prefix(u, "data:") {
 		local := strings.has_prefix(u, "localhost") || strings.has_prefix(u, "127.") || strings.has_prefix(u, "0.0.0.0") || strings.has_prefix(u, "[::1]")
 		u = fmt.tprintf("%s://%s", local ? "http" : "https", u)
 	}
+	return u
+}
+
+ab_navigate :: proc(t: ^Ab_Tab, url: string) -> string {
+	u := ab_normalize_url(url)
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, `{"url":`)
@@ -1378,8 +1637,31 @@ ab_act :: proc(surface_id: string, actions: []Action, find: string, max_chars: i
 	}
 	dl_before: map[string]i64
 	if watch_dl do dl_before = cua_downloads_snapshot(context.temp_allocator)
-	for act in actions {
-		if e := ab_exec(t, act); len(e) > 0 {
+	for idx := 0; idx < len(actions); idx += 1 {
+		act := actions[idx]
+		// Fuse `[Act_Fill, Act_Key("Enter")]` into one pipelined CDP batch (saves 1 RTT)
+		// when no per-step frame callback is active.
+		if (g_ab_step_frame_cb == nil || fast_batch) && idx + 1 < len(actions) {
+			if fill, is_fill := act.(Act_Fill); is_fill && !fill.submit && !strings.contains(fill.text, "\n") {
+				if key, is_key := actions[idx + 1].(Act_Key); is_key && key.mods == 0 {
+					kl := strings.to_lower(key.key, context.temp_allocator)
+					if kl == "enter" || kl == "return" {
+						fused := fill
+						fused.submit = true
+						is_last := (idx + 1 == len(actions) - 1)
+						if e := ab_exec(t, fused, is_last); len(e) > 0 {
+							step_err = e
+							break
+						}
+						executed += 2
+						idx += 1
+						continue
+					}
+				}
+			}
+		}
+		is_last := (idx == len(actions) - 1)
+		if e := ab_exec(t, act, is_last); len(e) > 0 {
 			step_err = e
 			break
 		}
@@ -1494,7 +1776,7 @@ ab_locate_expr :: proc(t: ^Ab_Tab, target_js: string, label: string, kind := Mot
 		} else if wait_ms <= 0 || int(time.duration_milliseconds(time.tick_since(start))) >= wait_ms {
 			return 0, 0, fmt.tprintf("%s is not on the page any more; observe again", label)
 		}
-		time.sleep(35 * time.Millisecond)
+		time.sleep(15 * time.Millisecond)
 	}
 }
 
@@ -1548,8 +1830,7 @@ ab_cdp_modifiers :: proc(mods: u8) -> int {
 }
 
 @(private = "file")
-ab_press :: proc(t: ^Ab_Tab, name: string, mods: u8) -> string {
-	k := ab_key_info(name)
+ab_key_down_params :: proc(k: Ab_Key, mods: u8) -> string {
 	m := ab_cdp_modifiers(mods)
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
@@ -1575,24 +1856,79 @@ ab_press :: proc(t: ^Ab_Tab, name: string, mods: u8) -> string {
 		}
 	}
 	strings.write_byte(&sb, '}')
-	if _, ok := ab_call(t, "Input.dispatchKeyEvent", strings.to_string(sb)); !ok do return "key press failed"
-	up := fmt.tprintf(`{{"type":"keyUp","key":%q,"code":%q,"windowsVirtualKeyCode":%d,"modifiers":%d}}`, k.key, k.code, k.vk, m)
-	_, _ = ab_call(t, "Input.dispatchKeyEvent", up)
+	return strings.to_string(sb)
+}
+
+@(private = "file")
+ab_key_up_params :: proc(k: Ab_Key, mods: u8) -> string {
+	m := ab_cdp_modifiers(mods)
+	return fmt.tprintf(`{{"type":"keyUp","key":%q,"code":%q,"windowsVirtualKeyCode":%d,"modifiers":%d}}`, k.key, k.code, k.vk, m)
+}
+
+@(private = "file")
+ab_press :: proc(t: ^Ab_Tab, name: string, mods: u8) -> string {
+	k := ab_key_info(name)
+	cmds := [2]Cdp_Cmd{
+		{"Input.dispatchKeyEvent", ab_key_down_params(k, mods)},
+		{"Input.dispatchKeyEvent", ab_key_up_params(k, mods)},
+	}
+	if _, ok := ab_call_batch(t, cmds[:]); !ok do return "key press failed"
 	return ""
 }
 
 @(private = "file")
 ab_click_at :: proc(t: ^Ab_Tab, x, y: f64, right, double: bool) -> string {
 	btn := right ? "right" : "left"
-	_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f}}`, x, y))
 	clicks := double ? 2 : 1
+	cmds: [5]Cdp_Cmd
+	n := 0
+	cmds[n] = {"Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f}}`, x, y)}
+	n += 1
 	for c in 1 ..= clicks {
-		if _, ok := ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mousePressed","x":%.1f,"y":%.1f,"button":"%s","clickCount":%d}}`, x, y, btn, c)); !ok {
-			return "click failed"
-		}
-		_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseReleased","x":%.1f,"y":%.1f,"button":"%s","clickCount":%d}}`, x, y, btn, c))
+		cmds[n] = {"Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mousePressed","x":%.1f,"y":%.1f,"button":"%s","clickCount":%d}}`, x, y, btn, c)}
+		n += 1
+		cmds[n] = {"Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseReleased","x":%.1f,"y":%.1f,"button":"%s","clickCount":%d}}`, x, y, btn, c)}
+		n += 1
 	}
+	if _, ok := ab_call_batch(t, cmds[:n]); !ok do return "click failed"
 	return ""
+}
+
+// Fuses locate + scrollIntoView + cursor bbox + fill preparation into ONE CDP eval!
+@(private = "file")
+ab_locate_and_prep_fill :: proc(t: ^Ab_Tab, target_js, label, mode_str, text: string, wait_ms := 1500) -> (status: string, err: string) {
+	expr := fmt.tprintf(
+		`(() => {{ const e = %s; if (!e) return 'missing'; const doc = e.ownerDocument || document; const win = doc.defaultView || window; e.scrollIntoView({{block:'center',inline:'center'}}); const r = e.getBoundingClientRect(); let ox = 0, oy = 0, cw = e.ownerDocument && e.ownerDocument.defaultView; while (cw && cw !== window && cw.frameElement) {{ const fe = cw.frameElement; const fr = fe.getBoundingClientRect(); ox += fr.left + (fe.clientLeft || 0); oy += fr.top + (fe.clientTop || 0); cw = cw.parent; }} const geom = (ox + r.left + r.width / 2) + ',' + (oy + r.top + r.height / 2) + ',' + r.width + ',' + r.height + ',' + innerWidth + ',' + innerHeight + ',' + (ox + r.left) + ',' + (oy + r.top); const md = %q; const val = %s; if (e.tagName === 'SELECT') {{ e.focus(); const o = [...e.options].find(o => o.value === val || o.text.trim() === val || o.text.trim().toLowerCase() === val.toLowerCase()); if (o) {{ e.value = o.value; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'done|' + geom; }} return 'no-option|' + geom; }} const ty = e.tagName === 'INPUT' ? (e.type || 'text').toLowerCase() : ''; if (e.tagName === 'INPUT' && /^(date|time|datetime-local|month|week|range|color)$/.test(ty)) {{ e.focus({{preventScroll:true}}); const d = Object.getOwnPropertyDescriptor((win.HTMLInputElement || HTMLInputElement).prototype, 'value'); if (d && d.set) d.set.call(e, val); else e.value = val; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'done|' + geom; }} if (doc !== document && (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA')) {{ e.focus({{preventScroll:true}}); const proto = e.tagName === 'TEXTAREA' ? (win.HTMLTextAreaElement || HTMLTextAreaElement).prototype : (win.HTMLInputElement || HTMLInputElement).prototype; const d = Object.getOwnPropertyDescriptor(proto, 'value'); const next = md === 'start' ? val + e.value : (md === 'end' ? e.value + val : val); if (d && d.set) d.set.call(e, next); else e.value = next; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'done|' + geom; }} if (e.isContentEditable) {{ const PRES = '.gmail_signature_prefix,.gmail_signature,[data-smartmail="gmail_signature"],.gmail_quote,.gmail_extra,.gmail_attr,blockquote.gmail_quote,blockquote[type="cite"],#AppleMailSignature,#Signature,#divRplyFwdMsg,.protonmail_signature_block,.protonmail_quote,[data-signature],[data-testid*="signature" i],[class*="email-signature" i],[class*="mail-signature" i]'; const isSep = (n) => {{ if (!n) return false; if (n.nodeType === 3) {{ const s = (n.data || '').replace(/\u00a0/g, ' ').trim(); return s === '' || s === '--'; }} if (n.nodeType === 1) {{ if (n.tagName === 'BR') return n.getAttribute('clear') === 'all'; if (n.matches && n.matches('.gmail_signature_prefix')) return true; const s = (n.textContent || '').replace(/\u00a0/g, ' ').trim(); if (s === '--' && !n.querySelector('img,a,input,textarea')) return true; }} return false; }}; const hit = e.querySelector(PRES); let b = (hit && hit !== e) ? hit : null; if (b) {{ while (b.parentNode && b.parentNode !== e) {{ let hb = false; for (let p = b.previousSibling; p; p = p.previousSibling) {{ if (!isSep(p) && !(p.nodeType === 1 && p.tagName === 'BR')) {{ hb = true; break; }} }} if (hb) break; b = b.parentNode; }} while (b.previousSibling && isSep(b.previousSibling)) b = b.previousSibling; }} const inside = doc.activeElement === e || (doc.activeElement && e.contains(doc.activeElement)); if (!inside) e.focus({{preventScroll:true}}); const sl = win.getSelection(); if (b && sl) {{ const beforeB = (nd) => nd && nd !== b && !(b.contains && b.contains(nd)) && !!(nd.compareDocumentPosition(b) & 4); if (md === 'replace') {{ const del = doc.createRange(); del.setStart(e, 0); del.setEndBefore(b); del.deleteContents(); const slot = doc.createElement('div'); slot.appendChild(doc.createElement('br')); b.parentNode.insertBefore(slot, b); if (!(b.nodeType === 1 && b.tagName === 'BR')) {{ const gap = doc.createElement('div'); gap.setAttribute('data-diri-sig-gap', '1'); gap.appendChild(doc.createElement('br')); b.parentNode.insertBefore(gap, b); }} const r = doc.createRange(); r.setStart(slot, 0); r.collapse(true); sl.removeAllRanges(); sl.addRange(r); return 'preserved|' + geom; }} if (md === 'insert' && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode) && beforeB(sl.anchorNode)) return 'preserved|' + geom; if (md === 'start') {{ const r = doc.createRange(); if (e.firstChild && e.firstChild !== b && beforeB(e.firstChild)) r.setStart(e.firstChild, 0); else {{ const slot = doc.createElement('div'); slot.appendChild(doc.createElement('br')); e.insertBefore(slot, e.firstChild || b); r.setStart(slot, 0); }} r.collapse(true); sl.removeAllRanges(); sl.addRange(r); return 'preserved|' + geom; }} let an = b.previousSibling; while (an && an.nodeType === 1 && an.getAttribute && an.getAttribute('data-diri-sig-gap') === '1') an = an.previousSibling; const r = doc.createRange(); if (an && beforeB(an)) {{ if (an.nodeType === 3) r.setStart(an, an.data.length); else {{ r.selectNodeContents(an); r.collapse(false); }} }} else {{ const slot = doc.createElement('div'); slot.appendChild(doc.createElement('br')); b.parentNode.insertBefore(slot, b); r.setStart(slot, 0); }} r.collapse(true); sl.removeAllRanges(); sl.addRange(r); return 'preserved|' + geom; }} }} if (md === 'replace') {{ e.focus(); if (e.select) e.select(); else doc.execCommand('selectAll'); return 'ok|' + geom; }} if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ if (doc.activeElement !== e) e.focus({{preventScroll:true}}); const n = e.value.length; if (md === 'start') {{ try {{ e.setSelectionRange(0, 0); }} catch {{}} }} else if (md === 'end') {{ try {{ e.setSelectionRange(n, n); }} catch {{}} }} }} else if (e.isContentEditable) {{ const inside = doc.activeElement === e || (doc.activeElement && e.contains(doc.activeElement)); if (!inside) e.focus({{preventScroll:true}}); const sl = win.getSelection(); if (sl && !(md === 'insert' && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode))) {{ const r = doc.createRange(); r.selectNodeContents(e); r.collapse(md === 'start'); sl.removeAllRanges(); sl.addRange(r); }} }} return 'ok|' + geom; }})()`,
+		target_js, mode_str, ab_json_quote(text),
+	)
+	start := time.tick_now()
+	for {
+		v, ok := ab_eval(t, expr)
+		if !ok do return "", "page is loading; try again"
+		if v != "missing" {
+			bar := strings.index_byte(v, '|')
+			if bar < 0 do return v, ""
+			st := v[:bar]
+			parts := strings.split(v[bar + 1:], ",", context.temp_allocator)
+			if len(parts) >= 6 {
+				x := strconv.parse_f64(parts[0]) or_else 0
+				y := strconv.parse_f64(parts[1]) or_else 0
+				w := strconv.parse_f64(parts[2]) or_else 0
+				h := strconv.parse_f64(parts[3]) or_else 0
+				vw := max(strconv.parse_f64(parts[4]) or_else 1280, 1)
+				vh := max(strconv.parse_f64(parts[5]) or_else 900, 1)
+				rx := len(parts) >= 8 ? (strconv.parse_f64(parts[6]) or_else (x - w * 0.5)) : (x - w * 0.5)
+				ry := len(parts) >= 8 ? (strconv.parse_f64(parts[7]) or_else (y - h * 0.5)) : (y - h * 0.5)
+				trect := Rect{x = f32(rx / vw), y = f32(ry / vh), w = f32(w / vw), h = f32(h / vh)}
+				ab_cursor(t, .Fill, x / vw, y / vh, label, trect)
+			}
+			return st, ""
+		}
+		if wait_ms <= 0 || int(time.duration_milliseconds(time.tick_since(start))) >= wait_ms {
+			return "", fmt.tprintf("%s is not on the page any more; observe again", label)
+		}
+		time.sleep(15 * time.Millisecond)
+	}
 }
 
 AB_SCENE_NODES_JS :: `(() => {
@@ -1725,7 +2061,7 @@ ab_resolve_spatial_ref :: proc(
 
 // Executes one step. Input goes through CDP Input.* (trusted events) into
 // the headless tab: no window, cursor or focus on the user's desktop moves.
-ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
+ab_exec :: proc(t: ^Ab_Tab, act: Action, is_last := false) -> string {
 	switch a in act {
 	case Act_Click:
 		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
@@ -1741,7 +2077,7 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 				w := len(parts) == 2 ? (strconv.parse_f64(parts[0]) or_else 1280) : 1280
 				h := len(parts) == 2 ? (strconv.parse_f64(parts[1]) or_else 900) : 900
 				if e := ab_click_at(t, f64(sm.node.center_x) * w, f64(sm.node.center_y) * h, a.right, a.double); len(e) > 0 do return e
-				ab_settle(t, 1500, 15)
+				if !is_last do ab_settle(t, 1500, 15)
 				return ""
 			}
 		}
@@ -1752,7 +2088,7 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 				if xf == nil do return fmt.tprintf("@%s frame not available; observe again", ref)
 				v, ok := ab_xframe_eval(t, xf, fmt.tprintf(`(() => {{ const e = %s; if (!e) return 'missing'; e.scrollIntoView({{block:'center'}}); e.focus(); e.click(); return 'ok'; }})()`, ab_ref_js(lref)))
 				if !ok || v == "missing" do return fmt.tprintf("@%s is not on the page any more; observe again", ref)
-				ab_settle(t, 500, 15)
+				if !is_last do ab_settle(t, 500, 15)
 				return ""
 			}
 		}
@@ -1767,8 +2103,8 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 		}
 		target_js := has_ref ? ab_ref_js(ref) : ab_semantic_js(a.role, a.name, a.nth)
 		lbl := has_ref ? fmt.tprintf("@%s", strings.trim_prefix(ref, "@")) : fmt.tprintf("%s %q", a.role, a.name)
-		// If cross-origin frames are attached, probe top doc quickly first so OOPIF clicks don't burn 1500ms waiting.
-		probe_ms := (has_sem && len(t.xframes) > 0) ? 120 : 1500
+		// If cross-origin frames are attached, probe top doc once (0 ms wait) then immediately try xframes!
+		probe_ms := (has_sem && len(t.xframes) > 0) ? 0 : 1500
 		x, y, lerr := ab_locate_expr(t, target_js, lbl, .Click, probe_ms)
 		if lerr == "zero-size" {
 			_, _ = ab_eval(t, fmt.tprintf(`(() => {{ const e = %s; if (e) e.click(); return ''; }})()`, target_js))
@@ -1778,14 +2114,20 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 			for &xf in t.xframes {
 				v, ok := ab_xframe_eval(t, &xf, fmt.tprintf(`(() => {{ const e = %s; if (!e) return 'missing'; e.scrollIntoView({{block:'center'}}); e.focus(); e.click(); return 'ok'; }})()`, target_js))
 				if ok && v == "ok" {
-					ab_settle(t, 500, 15)
+					if !is_last do ab_settle(t, 500, 15)
 					return ""
 				}
+			}
+			// Not in top doc or xframes yet: wait briefly in case an async modal/control is mounting.
+			x, y, lerr = ab_locate_expr(t, target_js, lbl, .Click, 1200)
+			if lerr == "zero-size" {
+				_, _ = ab_eval(t, fmt.tprintf(`(() => {{ const e = %s; if (e) e.click(); return ''; }})()`, target_js))
+				return ""
 			}
 		}
 		if len(lerr) > 0 do return lerr
 		if e := ab_click_at(t, x, y, a.right, a.double); len(e) > 0 do return e
-		ab_settle(t, 1500, 15)
+		if !is_last do ab_settle(t, 1500, 15)
 		return ""
 
 	case Act_Fill:
@@ -1821,21 +2163,15 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 		if has_ref || has_sem {
 			target_js := has_ref ? ab_ref_js(ref) : ab_semantic_js(a.role, a.name, a.nth)
 			lbl := has_ref ? fmt.tprintf("@%s", strings.trim_prefix(ref, "@")) : fmt.tprintf("%s %q", a.role, a.name)
-			probe_ms := (has_sem && len(t.xframes) > 0) ? 120 : 1500
-			_, _, lerr := ab_locate_expr(t, target_js, lbl, .Fill, probe_ms)
-			if len(lerr) > 0 && lerr != "zero-size" {
-				if has_sem && len(t.xframes) > 0 {
-					for &xf in t.xframes {
-						v, ok := ab_xframe_eval(t, &xf, fmt.tprintf(
-							`(() => {{ const e = %s; if (!e) return 'missing'; e.focus(); const val = %s; if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ const proto = e.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; const d = Object.getOwnPropertyDescriptor(proto, 'value'); const next = %q === 'start' ? val + e.value : (%q === 'end' ? e.value + val : val); if (d && d.set) d.set.call(e, next); else e.value = next; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'ok'; }} return 'ok'; }})()`,
-							target_js, ab_json_quote(a.text), mode_str, mode_str,
-						))
-						if ok && v == "ok" do return ""
-					}
-				}
-				return lerr
-			}
+			probe_ms := (has_sem && len(t.xframes) > 0) ? 0 : 1500
 			if len(a.select_text) > 0 {
+				_, _, lerr := ab_locate_expr(t, target_js, lbl, .Fill, probe_ms)
+				if len(lerr) > 0 && lerr != "zero-size" {
+					if has_sem && len(t.xframes) > 0 {
+						_, _, lerr = ab_locate_expr(t, target_js, lbl, .Fill, 1200)
+					}
+					if len(lerr) > 0 && lerr != "zero-size" do return lerr
+				}
 				sel_js := fmt.tprintf(
 					`((el, needle, wantNth) => {{ if (!el) return 'missing'; const doc = el.ownerDocument || document; const win = doc.defaultView || window; el.scrollIntoView({{block:'center'}}); el.focus({{preventScroll:true}}); if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {{ const v = String(el.value || ''); let pos = -1, from = 0; for (let k = 0; k <= wantNth; k++) {{ pos = v.indexOf(needle, from); if (pos < 0) return 'not-found'; from = pos + needle.length; }} try {{ el.setSelectionRange(pos, pos + needle.length); }} catch {{}} return 'selected'; }} if (el.isContentEditable) {{ const tw = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT); const segs = []; let full = '', nd; while ((nd = tw.nextNode())) {{ const st = nd.data || ''; if (!st.length) continue; segs.push({{node:nd, start:full.length, end:full.length + st.length}}); full += st; }} let pos = -1, from = 0; for (let k = 0; k <= wantNth; k++) {{ pos = full.indexOf(needle, from); if (pos < 0) return 'not-found'; from = pos + needle.length; }} const endPos = pos + needle.length; let sn = null, so = 0, en = null, eo = 0; for (const sg of segs) {{ if (!sn && pos >= sg.start && pos < sg.end) {{ sn = sg.node; so = pos - sg.start; }} if (endPos > sg.start && endPos <= sg.end) {{ en = sg.node; eo = endPos - sg.start; break; }} }} const sl = win.getSelection(); if (!sn || !en || !sl) return 'not-found'; const r = doc.createRange(); r.setStart(sn, so); r.setEnd(en, eo); sl.removeAllRanges(); sl.addRange(r); return 'selected'; }} return 'not-found'; }})(%s, %s, %d)`,
 					target_js, ab_json_quote(a.select_text), a.nth,
@@ -1845,18 +2181,36 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 				if sv == "missing" do return fmt.tprintf("%s is not on the page any more; observe again", lbl)
 				if sv != "selected" do return fmt.tprintf("select_text %q not found", a.select_text)
 				if len(a.text) > 0 {
+					if a.submit {
+						k := ab_key_info("Enter")
+						cmds := [3]Cdp_Cmd{
+							{"Input.insertText", fmt.tprintf(`{{"text":%s}}`, ab_json_quote(a.text))},
+							{"Input.dispatchKeyEvent", ab_key_down_params(k, 0)},
+							{"Input.dispatchKeyEvent", ab_key_up_params(k, 0)},
+						}
+						if _, iok := ab_call_batch(t, cmds[:]); !iok do return "fill failed"
+						return ""
+					}
 					if _, iok := ab_call(t, "Input.insertText", fmt.tprintf(`{{"text":%s}}`, ab_json_quote(a.text))); !iok do return "fill failed"
 				}
 				if a.submit do return ab_press(t, "Enter", 0)
 				return ""
 			}
-			prep := fmt.tprintf(
-				`(() => {{ const e = %s; if (!e) return 'missing'; const doc = e.ownerDocument || document; const win = doc.defaultView || window; e.scrollIntoView({{block:'center'}}); const md = %q; const val = %s; if (e.tagName === 'SELECT') {{ e.focus(); const o = [...e.options].find(o => o.value === val || o.text.trim() === val || o.text.trim().toLowerCase() === val.toLowerCase()); if (o) {{ e.value = o.value; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'done'; }} return 'no-option'; }} const ty = e.tagName === 'INPUT' ? (e.type || 'text').toLowerCase() : ''; if (e.tagName === 'INPUT' && /^(date|time|datetime-local|month|week|range|color)$/.test(ty)) {{ e.focus({{preventScroll:true}}); const d = Object.getOwnPropertyDescriptor((win.HTMLInputElement || HTMLInputElement).prototype, 'value'); if (d && d.set) d.set.call(e, val); else e.value = val; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'done'; }} if (doc !== document && (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA')) {{ e.focus({{preventScroll:true}}); const proto = e.tagName === 'TEXTAREA' ? (win.HTMLTextAreaElement || HTMLTextAreaElement).prototype : (win.HTMLInputElement || HTMLInputElement).prototype; const d = Object.getOwnPropertyDescriptor(proto, 'value'); const next = md === 'start' ? val + e.value : (md === 'end' ? e.value + val : val); if (d && d.set) d.set.call(e, next); else e.value = next; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'done'; }} if (e.isContentEditable) {{ const PRES = '.gmail_signature_prefix,.gmail_signature,[data-smartmail="gmail_signature"],.gmail_quote,.gmail_extra,.gmail_attr,blockquote.gmail_quote,blockquote[type="cite"],#AppleMailSignature,#Signature,#divRplyFwdMsg,.protonmail_signature_block,.protonmail_quote,[data-signature],[data-testid*="signature" i],[class*="email-signature" i],[class*="mail-signature" i]'; const isSep = (n) => {{ if (!n) return false; if (n.nodeType === 3) {{ const s = (n.data || '').replace(/\u00a0/g, ' ').trim(); return s === '' || s === '--'; }} if (n.nodeType === 1) {{ if (n.tagName === 'BR') return n.getAttribute('clear') === 'all'; if (n.matches && n.matches('.gmail_signature_prefix')) return true; const s = (n.textContent || '').replace(/\u00a0/g, ' ').trim(); if (s === '--' && !n.querySelector('img,a,input,textarea')) return true; }} return false; }}; const hit = e.querySelector(PRES); let b = (hit && hit !== e) ? hit : null; if (b) {{ while (b.parentNode && b.parentNode !== e) {{ let hb = false; for (let p = b.previousSibling; p; p = p.previousSibling) {{ if (!isSep(p) && !(p.nodeType === 1 && p.tagName === 'BR')) {{ hb = true; break; }} }} if (hb) break; b = b.parentNode; }} while (b.previousSibling && isSep(b.previousSibling)) b = b.previousSibling; }} const inside = doc.activeElement === e || (doc.activeElement && e.contains(doc.activeElement)); if (!inside) e.focus({{preventScroll:true}}); const sl = win.getSelection(); if (b && sl) {{ const beforeB = (nd) => nd && nd !== b && !(b.contains && b.contains(nd)) && !!(nd.compareDocumentPosition(b) & 4); if (md === 'replace') {{ const del = doc.createRange(); del.setStart(e, 0); del.setEndBefore(b); del.deleteContents(); const slot = doc.createElement('div'); slot.appendChild(doc.createElement('br')); b.parentNode.insertBefore(slot, b); if (!(b.nodeType === 1 && b.tagName === 'BR')) {{ const gap = doc.createElement('div'); gap.setAttribute('data-diri-sig-gap', '1'); gap.appendChild(doc.createElement('br')); b.parentNode.insertBefore(gap, b); }} const r = doc.createRange(); r.setStart(slot, 0); r.collapse(true); sl.removeAllRanges(); sl.addRange(r); return 'preserved'; }} if (md === 'insert' && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode) && beforeB(sl.anchorNode)) return 'preserved'; if (md === 'start') {{ const r = doc.createRange(); if (e.firstChild && e.firstChild !== b && beforeB(e.firstChild)) r.setStart(e.firstChild, 0); else {{ const slot = doc.createElement('div'); slot.appendChild(doc.createElement('br')); e.insertBefore(slot, e.firstChild || b); r.setStart(slot, 0); }} r.collapse(true); sl.removeAllRanges(); sl.addRange(r); return 'preserved'; }} let an = b.previousSibling; while (an && an.nodeType === 1 && an.getAttribute && an.getAttribute('data-diri-sig-gap') === '1') an = an.previousSibling; const r = doc.createRange(); if (an && beforeB(an)) {{ if (an.nodeType === 3) r.setStart(an, an.data.length); else {{ r.selectNodeContents(an); r.collapse(false); }} }} else {{ const slot = doc.createElement('div'); slot.appendChild(doc.createElement('br')); b.parentNode.insertBefore(slot, b); r.setStart(slot, 0); }} r.collapse(true); sl.removeAllRanges(); sl.addRange(r); return 'preserved'; }} }} if (md === 'replace') {{ e.focus(); if (e.select) e.select(); else doc.execCommand('selectAll'); return 'ok'; }} if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ if (doc.activeElement !== e) e.focus({{preventScroll:true}}); const n = e.value.length; if (md === 'start') {{ try {{ e.setSelectionRange(0, 0); }} catch {{}} }} else if (md === 'end') {{ try {{ e.setSelectionRange(n, n); }} catch {{}} }} }} else if (e.isContentEditable) {{ const inside = doc.activeElement === e || (doc.activeElement && e.contains(doc.activeElement)); if (!inside) e.focus({{preventScroll:true}}); const sl = win.getSelection(); if (sl && !(md === 'insert' && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode))) {{ const r = doc.createRange(); r.selectNodeContents(e); r.collapse(md === 'start'); sl.removeAllRanges(); sl.addRange(r); }} }} return 'ok'; }})()`,
-				target_js, mode_str, ab_json_quote(a.text),
-			)
-			v, ok := ab_eval(t, prep)
-			if !ok do return "page is loading; try again"
-			if v == "missing" do return fmt.tprintf("%s is not on the page any more; observe again", lbl)
+			// Fused locate + scrollIntoView + cursor bbox + prep in ONE CDP round-trip!
+			v, lerr := ab_locate_and_prep_fill(t, target_js, lbl, mode_str, a.text, probe_ms)
+			if len(lerr) > 0 {
+				if has_sem && len(t.xframes) > 0 {
+					for &xf in t.xframes {
+						xv, xok := ab_xframe_eval(t, &xf, fmt.tprintf(
+							`(() => {{ const e = %s; if (!e) return 'missing'; e.focus(); const val = %s; if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ const proto = e.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; const d = Object.getOwnPropertyDescriptor(proto, 'value'); const next = %q === 'start' ? val + e.value : (%q === 'end' ? e.value + val : val); if (d && d.set) d.set.call(e, next); else e.value = next; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'ok'; }} return 'ok'; }})()`,
+							target_js, ab_json_quote(a.text), mode_str, mode_str,
+						))
+						if xok && xv == "ok" do return ""
+					}
+					v, lerr = ab_locate_and_prep_fill(t, target_js, lbl, mode_str, a.text, 1200)
+				}
+				if len(lerr) > 0 do return lerr
+			}
 			if v == "no-option" do return fmt.tprintf("no option %q", a.text)
 			if v == "done" {
 				if a.submit do return ab_press(t, "Enter", 0)
@@ -1888,8 +2242,11 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 		}
 		if len(a.text) == 0 {
 			if a.mode == .Replace {
-				if _, ok := ab_call(t, "Input.dispatchKeyEvent", `{"type":"rawKeyDown","key":"Backspace","code":"Backspace","windowsVirtualKeyCode":8}`); !ok do return "fill failed"
-				_, _ = ab_call(t, "Input.dispatchKeyEvent", `{"type":"keyUp","key":"Backspace","code":"Backspace","windowsVirtualKeyCode":8}`)
+				bcmds := [2]Cdp_Cmd{
+					{"Input.dispatchKeyEvent", `{"type":"rawKeyDown","key":"Backspace","code":"Backspace","windowsVirtualKeyCode":8}`},
+					{"Input.dispatchKeyEvent", `{"type":"keyUp","key":"Backspace","code":"Backspace","windowsVirtualKeyCode":8}`},
+				}
+				if _, ok := ab_call_batch(t, bcmds[:]); !ok do return "fill failed"
 			}
 		} else {
 			is_chat := false
@@ -1911,6 +2268,15 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 						if perr := ab_press(t, "Enter", 1); len(perr) > 0 do return perr
 					}
 				}
+			} else if a.submit {
+				k := ab_key_info("Enter")
+				cmds := [3]Cdp_Cmd{
+					{"Input.insertText", fmt.tprintf(`{{"text":%s}}`, ab_json_quote(a.text))},
+					{"Input.dispatchKeyEvent", ab_key_down_params(k, 0)},
+					{"Input.dispatchKeyEvent", ab_key_up_params(k, 0)},
+				}
+				if _, ok := ab_call_batch(t, cmds[:]); !ok do return "fill failed"
+				return ""
 			} else {
 				if _, ok := ab_call(t, "Input.insertText", fmt.tprintf(`{{"text":%s}}`, ab_json_quote(a.text))); !ok do return "fill failed"
 			}
@@ -1948,11 +2314,9 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
 		target := has_ref ? ab_ref_js(ref) : "null"
 		_, _ = ab_eval(t, fmt.tprintf(
-			`(() => {{ const dx = %.0f, dy = %.0f; const start = %s; const canS = (el) => {{ if (!el || el === document.body || el === document.documentElement) return false; const cs = getComputedStyle(el); return (dy !== 0 && /^(auto|scroll|overlay)$/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 2) || (dx !== 0 && /^(auto|scroll|overlay)$/.test(cs.overflowX) && el.scrollWidth > el.clientWidth + 2); }}; if (start) {{ let c = start; for (let g = 0; g < 32 && c; g++) {{ if (canS(c)) {{ c.scrollBy(dx, dy); return ''; }} c = c.parentElement || (c.getRootNode && c.getRootNode().host) || null; }} start.scrollBy(dx, dy); return ''; }} const se = document.scrollingElement || document.documentElement; if (se && ((dy > 0 && se.scrollTop + se.clientHeight < se.scrollHeight - 1) || (dy < 0 && se.scrollTop > 1))) {{ window.scrollBy(dx, dy); return ''; }} let best = null, bs = 0; for (const el of document.querySelectorAll('*')) {{ if (canS(el)) {{ const r = el.getBoundingClientRect(); const ar = r.width * r.height; if (ar > 4000 && ar > bs) {{ bs = ar; best = el; }} }} }} (best || window).scrollBy(dx, dy); return ''; }})()`,
+			`new Promise((res) => {{ const dx = %.0f, dy = %.0f; const start = %s; const canS = (el) => {{ if (!el || el === document.body || el === document.documentElement) return false; const cs = getComputedStyle(el); return (dy !== 0 && /^(auto|scroll|overlay)$/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 2) || (dx !== 0 && /^(auto|scroll|overlay)$/.test(cs.overflowX) && el.scrollWidth > el.clientWidth + 2); }}; let sc = null; if (start) {{ let c = start; for (let g = 0; g < 32 && c; g++) {{ if (canS(c)) {{ sc = c; break; }} c = c.parentElement || (c.getRootNode && c.getRootNode().host) || null; }} if (!sc) sc = start; }} else {{ const se = document.scrollingElement || document.documentElement; if (se && ((dy > 0 && se.scrollTop + se.clientHeight < se.scrollHeight - 1) || (dy < 0 && se.scrollTop > 1))) {{ sc = window; }} else {{ let best = null, bs = 0; for (const el of document.querySelectorAll('*')) {{ if (canS(el)) {{ const r = el.getBoundingClientRect(); const ar = r.width * r.height; if (ar > 4000 && ar > bs) {{ bs = ar; best = el; }} }} }} sc = best || window; }} }} let done = false; const fin = () => {{ if (done) return; done = true; res(''); }}; const evTarget = (sc === window) ? document : sc; const px = (sc === window) ? window.scrollX : sc.scrollLeft; const py = (sc === window) ? window.scrollY : sc.scrollTop; evTarget.addEventListener('scroll', fin, {{ once: true }}); sc.scrollBy(dx, dy); const nx = (sc === window) ? window.scrollX : sc.scrollLeft; const ny = (sc === window) ? window.scrollY : sc.scrollTop; if (nx === px && ny === py) {{ evTarget.removeEventListener('scroll', fin); fin(); return; }} requestAnimationFrame(() => requestAnimationFrame(() => {{ evTarget.removeEventListener('scroll', fin); fin(); }})); }})`,
 			a.dx, dy, target,
-		))
-		// Yield briefly so Chromium dispatches async `scroll` events (virtualized tables/lists mount new rows before the next batched step).
-		time.sleep(30 * time.Millisecond)
+		), true)
 		return ""
 
 	case Act_Swipe:
@@ -2131,7 +2495,7 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 			time.sleep(time.Duration(step_ms) * time.Millisecond)
 		}
 		_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseReleased","x":%.1f,"y":%.1f,"button":"left","clickCount":1,"modifiers":%d}}`, x1, y1, cdp_mods))
-		ab_settle(t, 400, 15)
+		if !is_last do ab_settle(t, 400, 15)
 		return ""
 
 	case Act_Hover:
@@ -2333,10 +2697,19 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 		if len(a.text) > 0 {
 			start := time.tick_now()
 			limit := a.timeout_ms > 80 ? int(a.timeout_ms) : 5000
-			probe := fmt.tprintf(`(document.body ? document.body.innerText : '').toLowerCase().includes(%s.toLowerCase()) ? 'yes' : 'no'`, ab_json_quote(a.text))
-			for int(time.duration_milliseconds(time.tick_since(start))) < limit {
-				if v, ok := ab_eval(t, probe); ok && v == "yes" do return ""
-				time.sleep(50 * time.Millisecond)
+			needle := ab_json_quote(strings.to_lower(a.text, context.temp_allocator))
+			for {
+				left := limit - int(time.duration_milliseconds(time.tick_since(start)))
+				if left <= 0 do break
+				wait_js := fmt.tprintf(
+					`new Promise((res) => {{ const needle = %s, cap = %d; const hit = () => (document.body ? document.body.innerText : '').toLowerCase().includes(needle); if (hit()) {{ res('yes'); return; }} const P = window.__diriPend; const later = (P && P.st) || setTimeout; let done = false; let tid = 0; const mo = new MutationObserver(() => {{ if (!done && hit()) {{ done = true; mo.disconnect(); clearTimeout(tid); res('yes'); }} }}); mo.observe(document.documentElement || document, {{ subtree: true, childList: true, characterData: true }}); tid = later.call(window, () => {{ if (!done) {{ done = true; mo.disconnect(); res(hit() ? 'yes' : 'no'); }} }}, cap); }})`,
+					needle, left,
+				)
+				if v, ok := ab_eval(t, wait_js, true); ok {
+					if v == "yes" do return ""
+					break
+				}
+				time.sleep(10 * time.Millisecond)
 			}
 			return fmt.tprintf("%q did not appear within %d ms", a.text, limit)
 		}
@@ -2391,7 +2764,7 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 						sel_expr, fd,
 					))
 					if rok && res == "ok" {
-						ab_settle(t, 500, 30)
+						if !is_last do ab_settle(t, 500, 30)
 						return ""
 					}
 				}
@@ -2422,7 +2795,7 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 					fd, sel_expr,
 				))
 				if rok && res == "ok" {
-					ab_settle(t, 500, 30)
+					if !is_last do ab_settle(t, 500, 30)
 					return ""
 				}
 			}
@@ -2450,7 +2823,7 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 		_, _ = ab_call(t, "Runtime.callFunctionOn", fmt.tprintf(`{{"objectId":%s,"functionDeclaration":"function(){{ this.__diriChg = false; this.addEventListener('change', () => {{ this.__diriChg = true; }}, {{once:true}}); }}"}}`, ab_json_quote(oid)))
 		if _, sok := ab_call(t, "DOM.setFileInputFiles", strings.to_string(sb)); !sok do return "setFileInputFiles failed"
 		_, _ = ab_call(t, "Runtime.callFunctionOn", fmt.tprintf(`{{"objectId":%s,"functionDeclaration":"function(){{ if (!this.__diriChg) {{ this.dispatchEvent(new Event('input', {{bubbles:true}})); this.dispatchEvent(new Event('change', {{bubbles:true}})); }} delete this.__diriChg; }}"}}`, ab_json_quote(oid)))
-		ab_settle(t, 500, 30)
+		if !is_last do ab_settle(t, 500, 30)
 		return ""
 
 	case Act_Dialog:
@@ -2481,15 +2854,27 @@ ab_json_quote :: proc(s: string) -> string {
 	return strings.to_string(sb)
 }
 
+@(private = "file")
+ab_close_target_fast :: proc(port: int, target_id: string) {
+	if len(target_id) == 0 do return
+	if g_ab.browser_conn.open {
+		params := fmt.tprintf(`{{"targetId":%s}}`, ab_json_quote(target_id))
+		if _, ok := cdp_call(&g_ab.browser_conn, "Target.closeTarget", params, context.temp_allocator); ok {
+			return
+		}
+	}
+	if port > 0 {
+		_, _, _ = cdp_http_request("127.0.0.1", port, "GET", fmt.tprintf("/json/close/%s", target_id), "", "", 500, context.temp_allocator)
+	}
+}
+
 ab_close :: proc(surface_id: string) -> (ok: bool, err: string) {
 	port := g_ab.port > 0 ? g_ab.port : ab_find_running()
 	for i := 0; i < len(g_ab.tabs); i += 1 {
 		if g_ab.tabs[i].surface_id != surface_id do continue
 		t := &g_ab.tabs[i]
 		ab_tab_drop_conn(t)
-		if port > 0 && len(t.target_id) > 0 {
-			_, _, _ = cdp_http_request("127.0.0.1", port, "GET", fmt.tprintf("/json/close/%s", t.target_id), "", "", 500, context.temp_allocator)
-		}
+		ab_close_target_fast(port, t.target_id)
 		delete(t.surface_id)
 		delete(t.target_id)
 		delete(t.ws_url)
@@ -2512,7 +2897,7 @@ ab_shutdown :: proc() {
 	for &t in g_ab.tabs {
 		ab_tab_drop_conn(&t)
 		if t.opened && port > 0 {
-			_, _, _ = cdp_http_request("127.0.0.1", port, "GET", fmt.tprintf("/json/close/%s", t.target_id), "", "", 500, context.temp_allocator)
+			ab_close_target_fast(port, t.target_id)
 		}
 		delete(t.surface_id)
 		delete(t.target_id)
@@ -2525,9 +2910,8 @@ ab_shutdown :: proc() {
 	}
 	delete(g_ab.tabs)
 	g_ab.tabs = nil
-	delete(g_ab.browser_ws)
 
-	if port > 0 && !g_ab.attached && !coord_browser_has_other_clients(profile) && ab_alive(port) {
+	if port > 0 && !g_ab.attached && !coord_browser_has_other_clients(profile) && (g_ab.browser_conn.open || ab_alive(port)) {
 		busy := false
 		for info in cdp_list_tabs(port, context.temp_allocator) {
 			if info.app_or_url != "about:blank" {
@@ -2537,15 +2921,29 @@ ab_shutdown :: proc() {
 		}
 		if !busy do ab_close_browser(port)
 	}
+	if g_ab.browser_conn.open || g_ab.browser_conn.rx_buf != nil {
+		cdp_close(&g_ab.browser_conn)
+	}
+	delete(g_ab.browser_ws)
 	coord_browser_unregister_client()
 	if g_ab.launched {
-		_, _ = os.process_wait(g_ab.process, 3 * time.Second)
+		when ODIN_OS == .Darwin {
+			if g_ab.spawned_pid > 0 {
+				cua_hal_wait_pid_ms(g_ab.spawned_pid, 3000)
+			}
+		} else {
+			_, _ = os.process_wait(g_ab.process, 3 * time.Second)
+		}
 	}
 	g_ab = {}
 }
 
 @(private = "file")
 ab_close_browser :: proc(port: int) {
+	if g_ab.browser_conn.open {
+		_, _ = cdp_call(&g_ab.browser_conn, "Browser.close", "{}", context.temp_allocator)
+		return
+	}
 	body, _, ok := cdp_http_request("127.0.0.1", port, "GET", "/json/version", "", "", 400, context.temp_allocator)
 	if !ok do return
 	v, perr := json.parse(transmute([]u8)body, allocator = context.temp_allocator)

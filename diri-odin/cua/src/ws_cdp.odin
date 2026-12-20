@@ -174,6 +174,7 @@ cdp_http_request :: proc(
 	if derr != nil do return "", 0, false
 	defer net.close(sock)
 
+	_ = net.set_option(sock, .TCP_Nodelay, true)
 	_ = net.set_option(sock, .Receive_Timeout, time.Duration(timeout_ms) * time.Millisecond)
 	_ = net.set_option(sock, .Send_Timeout, time.Duration(timeout_ms) * time.Millisecond)
 
@@ -270,12 +271,23 @@ Cdp_Conn :: struct {
 	sock:               net.TCP_Socket,
 	next_id:            int,
 	rx_buf:             [dynamic]u8,
+	rx_head:            int,
 	open:               bool,
 	auto_dialog_armed:  bool,
 	auto_dialog_accept: bool,
 	auto_dialog_text:   string,
 	last_dialog_type:   string,
 	last_dialog_msg:    string,
+	nav_loading:        bool,
+	last_load_seq:      u64,
+	cursor_installed:   bool,
+	cursor_on_new_doc:  bool,
+	cursor_load_seq:    u64,
+}
+
+Cdp_Cmd :: struct {
+	method: string,
+	params: string,
 }
 
 cdp_connect :: proc(ws_url: string, timeout_ms := 1500) -> (conn: Cdp_Conn, ok: bool) {
@@ -291,6 +303,7 @@ cdp_connect :: proc(ws_url: string, timeout_ms := 1500) -> (conn: Cdp_Conn, ok: 
 
 	sock, derr := net.dial_tcp(ep)
 	if derr != nil do return {}, false
+	_ = net.set_option(sock, .TCP_Nodelay, true)
 	_ = net.set_option(sock, .Receive_Timeout, time.Duration(timeout_ms) * time.Millisecond)
 	_ = net.set_option(sock, .Send_Timeout, time.Duration(timeout_ms) * time.Millisecond)
 
@@ -361,6 +374,370 @@ cdp_arm_dialog :: proc(conn: ^Cdp_Conn, accept: bool, prompt_text: string) {
 	conn.auto_dialog_text = strings.clone(prompt_text)
 }
 
+@(private = "file")
+cdp_send_all :: proc(sock: net.TCP_Socket, data: []u8) -> bool {
+	sent := 0
+	for sent < len(data) {
+		n, serr := net.send_tcp(sock, data[sent:])
+		if serr != nil || n <= 0 do return false
+		sent += n
+	}
+	return true
+}
+
+@(private = "file")
+cdp_random_mask :: proc() -> [4]u8 {
+	v := rand.uint32()
+	return [4]u8{u8(v & 0xFF), u8((v >> 8) & 0xFF), u8((v >> 16) & 0xFF), u8((v >> 24) & 0xFF)}
+}
+
+@(private = "file")
+cdp_compact_rx :: proc(conn: ^Cdp_Conn) {
+	if conn.rx_head >= len(conn.rx_buf) {
+		clear(&conn.rx_buf)
+		conn.rx_head = 0
+	} else if conn.rx_head > 4096 {
+		rem := len(conn.rx_buf) - conn.rx_head
+		copy(conn.rx_buf[:rem], conn.rx_buf[conn.rx_head:])
+		resize(&conn.rx_buf, rem)
+		conn.rx_head = 0
+	}
+}
+
+// Zero-copy view decoder for unmasked server->client WS frames inside cdp_wait_reply.
+@(private = "file")
+ws_decode_frame_view :: proc(
+	data: []u8,
+	allocator := context.temp_allocator,
+) -> (frame: Ws_Frame, consumed: int, ok: bool) {
+	if len(data) < 2 do return {}, 0, false
+
+	frame.fin = (data[0] & 0x80) != 0
+	frame.opcode = Ws_Opcode(data[0] & 0x0F)
+	masked := (data[1] & 0x80) != 0
+	plen := u64(data[1] & 0x7F)
+
+	off := 2
+	if plen == 126 {
+		if len(data) < 4 do return {}, 0, false
+		plen = (u64(data[2]) << 8) | u64(data[3])
+		off = 4
+	} else if plen == 127 {
+		if len(data) < 10 do return {}, 0, false
+		plen = 0
+		for i := 0; i < 8; i += 1 {
+			plen = (plen << 8) | u64(data[2 + i])
+		}
+		off = 10
+	}
+
+	mask_key: [4]u8
+	if masked {
+		if len(data) < off + 4 do return {}, 0, false
+		copy(mask_key[:], data[off:off + 4])
+		off += 4
+	}
+
+	if plen > 16 * 1024 * 1024 do return {}, 0, false
+	total := off + int(plen)
+	if len(data) < total do return {}, 0, false
+
+	if masked {
+		payload := make([]u8, int(plen), allocator)
+		for i := 0; i < int(plen); i += 1 {
+			payload[i] = data[off + i] ~ mask_key[i & 3]
+		}
+		frame.payload = payload
+	} else {
+		frame.payload = data[off:total]
+	}
+	return frame, total, true
+}
+
+@(private = "file")
+Cdp_Frame_Kind :: enum {
+	Unknown,
+	Reply_Result,
+	Reply_Error,
+	Event,
+}
+
+@(private = "file")
+cdp_skip_ws :: proc(b: []u8, pos: int) -> int {
+	i := pos
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') {
+		i += 1
+	}
+	return i
+}
+
+// Fast zero-alloc classifier for standard Chrome DevTools JSON frames:
+//   `{"id":N,"result":...}` / `{"id":N,"error":...}` / `{"method":"...","params":...}`
+@(private = "file")
+cdp_fast_classify_frame :: proc(payload: []u8) -> (kind: Cdp_Frame_Kind, got_id: int, method: string) {
+	got_id = -1
+	n := len(payload)
+	i := cdp_skip_ws(payload, 0)
+	if i >= n || payload[i] != '{' do return .Unknown, -1, ""
+	i = cdp_skip_ws(payload, i + 1)
+
+	// Reply starting with `"id":`
+	if i + 4 <= n && string(payload[i:i + 4]) == `"id"` {
+		i = cdp_skip_ws(payload, i + 4)
+		if i >= n || payload[i] != ':' do return .Unknown, -1, ""
+		i = cdp_skip_ws(payload, i + 1)
+		if i >= n || payload[i] < '0' || payload[i] > '9' do return .Unknown, -1, ""
+		id_val := 0
+		for i < n && payload[i] >= '0' && payload[i] <= '9' {
+			id_val = id_val * 10 + int(payload[i] - '0')
+			i += 1
+		}
+		got_id = id_val
+		i = cdp_skip_ws(payload, i)
+		if i < n && payload[i] == ',' {
+			i = cdp_skip_ws(payload, i + 1)
+			if i + 8 <= n && string(payload[i:i + 8]) == `"result"` {
+				j := cdp_skip_ws(payload, i + 8)
+				if j < n && payload[j] == ':' do return .Reply_Result, got_id, ""
+			}
+			if i + 7 <= n && string(payload[i:i + 7]) == `"error"` {
+				j := cdp_skip_ws(payload, i + 7)
+				if j < n && payload[j] == ':' do return .Reply_Error, got_id, ""
+			}
+		}
+		return .Unknown, got_id, ""
+	}
+
+	// Event starting with `"method":`
+	if i + 8 <= n && string(payload[i:i + 8]) == `"method"` {
+		i = cdp_skip_ws(payload, i + 8)
+		if i >= n || payload[i] != ':' do return .Unknown, -1, ""
+		i = cdp_skip_ws(payload, i + 1)
+		if i >= n || payload[i] != '"' do return .Unknown, -1, ""
+		start := i + 1
+		i = start
+		for i < n && payload[i] != '"' {
+			if payload[i] == '\\' do return .Unknown, -1, ""
+			i += 1
+		}
+		if i >= n do return .Unknown, -1, ""
+		return .Event, -1, string(payload[start:i])
+	}
+
+	return .Unknown, -1, ""
+}
+
+@(private = "file")
+cdp_handle_dialog_event :: proc(conn: ^Cdp_Conn, obj: json.Object, mask_key: [4]u8) {
+	if pv, has_p := obj["params"].(json.Object); has_p {
+		delete(conn.last_dialog_type)
+		delete(conn.last_dialog_msg)
+		conn.last_dialog_type = strings.clone(cdp_json_str(pv, "type"))
+		conn.last_dialog_msg = strings.clone(cdp_json_str(pv, "message"))
+	}
+	if conn.auto_dialog_armed {
+		conn.auto_dialog_armed = false
+		hid := conn.next_id
+		conn.next_id += 1
+		sb: strings.Builder
+		strings.builder_init(&sb, context.temp_allocator)
+		fmt.sbprintf(&sb, `{{"id":%d,"method":"Page.handleJavaScriptDialog","params":{{"accept":%s`, hid, conn.auto_dialog_accept ? "true" : "false")
+		if len(conn.auto_dialog_text) > 0 {
+			strings.write_string(&sb, `,"promptText":`)
+			write_json_string(&sb, conn.auto_dialog_text)
+		}
+		strings.write_string(&sb, `}}`)
+		hbytes := ws_encode_frame(.Text, transmute([]u8)strings.to_string(sb), true, mask_key, context.temp_allocator)
+		_ = cdp_send_all(conn.sock, hbytes)
+	}
+}
+
+@(private = "file")
+cdp_track_event :: proc(conn: ^Cdp_Conn, method: string, payload: []u8, mask_key: [4]u8) {
+	switch method {
+	case "Page.frameStartedLoading":
+		conn.nav_loading = true
+		conn.last_load_seq += 1
+	case "Page.frameNavigated":
+		conn.last_load_seq += 1
+	case "Page.frameStoppedLoading", "Page.loadEventFired":
+		conn.nav_loading = false
+		conn.last_load_seq += 1
+	case "Page.javascriptDialogOpening":
+		val, perr := json.parse(payload, allocator = context.temp_allocator)
+		if perr == .None {
+			if obj, is_obj := val.(json.Object); is_obj {
+				cdp_handle_dialog_event(conn, obj, mask_key)
+			}
+		}
+	}
+}
+
+@(private = "file")
+cdp_wait_reply :: proc(
+	conn: ^Cdp_Conn,
+	req_id: int,
+	mask_key: [4]u8,
+	allocator := context.temp_allocator,
+) -> (result_json: string, ok: bool) {
+	tmp: [16384]u8
+	// Loop until the reply arrives or the socket's receive timeout fires; large
+	// snapshots and async events can take many reads.
+	for _ in 0 ..< 1_000_000 {
+		for {
+			avail := conn.rx_buf[conn.rx_head:]
+			f, consumed, decoded := ws_decode_frame_view(avail, context.temp_allocator)
+			if !decoded do break
+
+			payload := f.payload
+			opcode := f.opcode
+
+			if opcode == .Ping {
+				pong := ws_encode_frame(.Pong, payload, true, mask_key, context.temp_allocator)
+				_ = cdp_send_all(conn.sock, pong)
+				conn.rx_head += consumed
+				cdp_compact_rx(conn)
+				continue
+			}
+			if opcode == .Close {
+				conn.rx_head += consumed
+				cdp_compact_rx(conn)
+				conn.open = false
+				return "", false
+			}
+			if opcode != .Text {
+				conn.rx_head += consumed
+				cdp_compact_rx(conn)
+				continue
+			}
+
+			kind, got_id, method_name := cdp_fast_classify_frame(payload)
+			switch kind {
+			case .Reply_Result:
+				if got_id == req_id {
+					out := strings.clone(string(payload), allocator)
+					conn.rx_head += consumed
+					cdp_compact_rx(conn)
+					return out, true
+				}
+				conn.rx_head += consumed
+				cdp_compact_rx(conn)
+				continue
+			case .Reply_Error:
+				conn.rx_head += consumed
+				cdp_compact_rx(conn)
+				if got_id == req_id do return "", false
+				continue
+			case .Event:
+				cdp_track_event(conn, method_name, payload, mask_key)
+				conn.rx_head += consumed
+				cdp_compact_rx(conn)
+				continue
+			case .Unknown:
+				if got_id >= 0 && got_id != req_id {
+					conn.rx_head += consumed
+					cdp_compact_rx(conn)
+					continue
+				}
+				// Fallback full parse for non-standard key ordering
+				val, perr := json.parse(payload, allocator = context.temp_allocator)
+				if perr != .None {
+					conn.rx_head += consumed
+					cdp_compact_rx(conn)
+					continue
+				}
+				obj, is_obj := val.(json.Object)
+				if !is_obj {
+					conn.rx_head += consumed
+					cdp_compact_rx(conn)
+					continue
+				}
+				if id_v, has_id := obj["id"]; has_id {
+					parsed_id := -1
+					if iv, ok_i := id_v.(json.Integer); ok_i {
+						parsed_id = int(iv)
+					} else if fv, ok_f := id_v.(json.Float); ok_f {
+						parsed_id = int(fv)
+					}
+					if parsed_id == req_id {
+						_, has_err := obj["error"]
+						out := has_err ? "" : strings.clone(string(payload), allocator)
+						conn.rx_head += consumed
+						cdp_compact_rx(conn)
+						return out, !has_err
+					}
+				} else {
+					ev_method := cdp_json_str(obj, "method")
+					if ev_method == "Page.javascriptDialogOpening" {
+						cdp_handle_dialog_event(conn, obj, mask_key)
+					} else if len(ev_method) > 0 {
+						cdp_track_event(conn, ev_method, payload, mask_key)
+					}
+				}
+				conn.rx_head += consumed
+				cdp_compact_rx(conn)
+			}
+		}
+
+		n, rerr := net.recv_tcp(conn.sock, tmp[:])
+		if n <= 0 || rerr != nil {
+			conn.open = false
+			break
+		}
+		append(&conn.rx_buf, ..tmp[:n])
+	}
+	return "", false
+}
+
+// Fire-and-forget CDP command send (does not block waiting for a reply; its reply ID
+// is cleanly skipped by subsequent `cdp_call` / `cdp_call_batch` calls).
+cdp_send_noreply :: proc(
+	conn: ^Cdp_Conn,
+	method: string,
+	params_json := "{}",
+) -> bool {
+	if conn == nil || !conn.open do return false
+
+	req_id := conn.next_id
+	conn.next_id += 1
+
+	msg := fmt.tprintf(`{{"id":%d,"method":"%s","params":%s}}`, req_id, method, len(params_json) > 0 ? params_json : "{}")
+	frame_bytes := ws_encode_frame(.Text, transmute([]u8)msg, true, cdp_random_mask(), context.temp_allocator)
+	if !cdp_send_all(conn.sock, frame_bytes) {
+		conn.open = false
+		return false
+	}
+	return true
+}
+
+// Sends a batch of CDP commands pipelined in one TCP write and waits ONLY for the
+// final command's reply ID.
+cdp_call_batch :: proc(
+	conn: ^Cdp_Conn,
+	cmds: []Cdp_Cmd,
+	allocator := context.temp_allocator,
+) -> (result_json: string, ok: bool) {
+	if conn == nil || !conn.open do return "", false
+	if len(cmds) == 0 do return "", true
+
+	mask_key := cdp_random_mask()
+	batch_buf := make([dynamic]u8, 0, len(cmds) * 192, context.temp_allocator)
+	last_id := 0
+	for cmd in cmds {
+		req_id := conn.next_id
+		conn.next_id += 1
+		last_id = req_id
+		msg := fmt.tprintf(`{{"id":%d,"method":"%s","params":%s}}`, req_id, cmd.method, len(cmd.params) > 0 ? cmd.params : "{}")
+		frame_bytes := ws_encode_frame(.Text, transmute([]u8)msg, true, mask_key, context.temp_allocator)
+		append(&batch_buf, ..frame_bytes)
+	}
+	if !cdp_send_all(conn.sock, batch_buf[:]) {
+		conn.open = false
+		return "", false
+	}
+	return cdp_wait_reply(conn, last_id, mask_key, allocator)
+}
+
 // Sends a CDP command (`method`, raw JSON `params_json`) and waits for the matching `id` reply.
 cdp_call :: proc(
 	conn: ^Cdp_Conn,
@@ -374,90 +751,13 @@ cdp_call :: proc(
 	conn.next_id += 1
 
 	msg := fmt.tprintf(`{{"id":%d,"method":"%s","params":%s}}`, req_id, method, len(params_json) > 0 ? params_json : "{}")
-	mask_key := [4]u8{
-		u8(rand.uint32() & 0xFF),
-		u8(rand.uint32() & 0xFF),
-		u8(rand.uint32() & 0xFF),
-		u8(rand.uint32() & 0xFF),
-	}
+	mask_key := cdp_random_mask()
 	frame_bytes := ws_encode_frame(.Text, transmute([]u8)msg, true, mask_key, context.temp_allocator)
-	if _, serr := net.send_tcp(conn.sock, frame_bytes); serr != nil {
+	if !cdp_send_all(conn.sock, frame_bytes) {
+		conn.open = false
 		return "", false
 	}
-
-	tmp: [16384]u8
-	// Loop until the reply arrives or the socket's receive timeout fires; large
-	// snapshots and async events can take many reads.
-	for _ in 0 ..< 1_000_000 {
-		// Try decoding buffered frames first
-		for {
-			f, consumed, decoded := ws_decode_frame(conn.rx_buf[:], context.temp_allocator)
-			if !decoded do break
-
-			rem := len(conn.rx_buf) - consumed
-			if rem > 0 {
-				copy(conn.rx_buf[:rem], conn.rx_buf[consumed:])
-			}
-			resize(&conn.rx_buf, rem)
-
-			if f.opcode == .Ping {
-				pong := ws_encode_frame(.Pong, f.payload, true, mask_key, context.temp_allocator)
-				_, _ = net.send_tcp(conn.sock, pong)
-				continue
-			}
-			if f.opcode == .Close {
-				return "", false
-			}
-			if f.opcode != .Text do continue
-
-			// Check if this JSON message matches our request ID (ignore async CDP events)
-			val, perr := json.parse(f.payload, allocator = context.temp_allocator)
-			if perr != .None do continue
-			obj, is_obj := val.(json.Object)
-			if !is_obj do continue
-			if id_v, has_id := obj["id"]; has_id {
-				got_id := -1
-				if iv, ok_i := id_v.(json.Integer); ok_i {
-					got_id = int(iv)
-				} else if fv, ok_f := id_v.(json.Float); ok_f {
-					got_id = int(fv)
-				}
-				if got_id == req_id {
-					if _, has_err := obj["error"]; has_err {
-						return "", false
-					}
-					return strings.clone(string(f.payload), allocator), true
-				}
-			} else if cdp_json_str(obj, "method") == "Page.javascriptDialogOpening" {
-				if pv, has_p := obj["params"].(json.Object); has_p {
-					delete(conn.last_dialog_type)
-					delete(conn.last_dialog_msg)
-					conn.last_dialog_type = strings.clone(cdp_json_str(pv, "type"))
-					conn.last_dialog_msg = strings.clone(cdp_json_str(pv, "message"))
-				}
-				if conn.auto_dialog_armed {
-					conn.auto_dialog_armed = false
-					hid := conn.next_id
-					conn.next_id += 1
-					sb: strings.Builder
-					strings.builder_init(&sb, context.temp_allocator)
-					fmt.sbprintf(&sb, `{{"id":%d,"method":"Page.handleJavaScriptDialog","params":{{"accept":%s`, hid, conn.auto_dialog_accept ? "true" : "false")
-					if len(conn.auto_dialog_text) > 0 {
-						strings.write_string(&sb, `,"promptText":`)
-						write_json_string(&sb, conn.auto_dialog_text)
-					}
-					strings.write_string(&sb, `}}`)
-					hbytes := ws_encode_frame(.Text, transmute([]u8)strings.to_string(sb), true, mask_key, context.temp_allocator)
-					_, _ = net.send_tcp(conn.sock, hbytes)
-				}
-			}
-		}
-
-		n, rerr := net.recv_tcp(conn.sock, tmp[:])
-		if n <= 0 || rerr != nil do break
-		append(&conn.rx_buf, ..tmp[:n])
-	}
-	return "", false
+	return cdp_wait_reply(conn, req_id, mask_key, allocator)
 }
 
 // ── Chrome Tab Discovery & CDP AX Tree Parsing ───────────────────────────────
@@ -684,9 +984,12 @@ cdp_exec_action :: proc(
 				if cx, cy, hok := cdp_parse_box_center(box_raw); hok {
 					btn := a.right ? "right" : "left"
 					clicks := a.double ? 2 : 1
-					_, _ = cdp_call(&conn, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f}}`, cx, cy))
-					_, _ = cdp_call(&conn, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mousePressed","x":%.1f,"y":%.1f,"button":"%s","clickCount":%d}}`, cx, cy, btn, clicks))
-					_, _ = cdp_call(&conn, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseReleased","x":%.1f,"y":%.1f,"button":"%s","clickCount":%d}}`, cx, cy, btn, clicks))
+					cmds := [3]Cdp_Cmd{
+						{"Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f}}`, cx, cy)},
+						{"Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mousePressed","x":%.1f,"y":%.1f,"button":"%s","clickCount":%d}}`, cx, cy, btn, clicks)},
+						{"Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseReleased","x":%.1f,"y":%.1f,"button":"%s","clickCount":%d}}`, cx, cy, btn, clicks)},
+					}
+					_, _ = cdp_call_batch(&conn, cmds[:])
 					return true, ""
 				}
 			}
@@ -701,8 +1004,11 @@ cdp_exec_action :: proc(
 		// Raw normalized coordinate click (assumes 1280x800 if layout metrics unavailable)
 		cx := a.x * 1280.0
 		cy := a.y * 800.0
-		_, _ = cdp_call(&conn, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mousePressed","x":%.1f,"y":%.1f,"button":"left","clickCount":1}}`, cx, cy))
-		_, _ = cdp_call(&conn, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseReleased","x":%.1f,"y":%.1f,"button":"left","clickCount":1}}`, cx, cy))
+		cmds := [2]Cdp_Cmd{
+			{"Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mousePressed","x":%.1f,"y":%.1f,"button":"left","clickCount":1}}`, cx, cy)},
+			{"Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseReleased","x":%.1f,"y":%.1f,"button":"left","clickCount":1}}`, cx, cy)},
+		}
+		_, _ = cdp_call_batch(&conn, cmds[:])
 		return true, ""
 
 	case Act_Fill:
@@ -727,8 +1033,11 @@ cdp_exec_action :: proc(
 					strings.write_string(&sb, `}]}`)
 					_, _ = cdp_call(&conn, "Runtime.callFunctionOn", strings.to_string(sb))
 					if a.submit {
-						_, _ = cdp_call(&conn, "Input.dispatchKeyEvent", `{"type":"keyDown","key":"Enter","code":"Enter","windowsVirtualKeyCode":13}`)
-						_, _ = cdp_call(&conn, "Input.dispatchKeyEvent", `{"type":"keyUp","key":"Enter","code":"Enter","windowsVirtualKeyCode":13}`)
+						kcmds := [2]Cdp_Cmd{
+							{"Input.dispatchKeyEvent", `{"type":"keyDown","key":"Enter","code":"Enter","windowsVirtualKeyCode":13}`},
+							{"Input.dispatchKeyEvent", `{"type":"keyUp","key":"Enter","code":"Enter","windowsVirtualKeyCode":13}`},
+						}
+						_, _ = cdp_call_batch(&conn, kcmds[:])
 					}
 					return true, ""
 				}
@@ -748,13 +1057,16 @@ cdp_exec_action :: proc(
 		strings.write_string(&sb, `{"type":"keyDown","key":`)
 		write_json_string(&sb, a.key)
 		fmt.sbprintf(&sb, `,"modifiers":%d}}`, a.mods)
-		_, _ = cdp_call(&conn, "Input.dispatchKeyEvent", strings.to_string(sb))
 		sb2: strings.Builder
 		strings.builder_init(&sb2, context.temp_allocator)
 		strings.write_string(&sb2, `{"type":"keyUp","key":`)
 		write_json_string(&sb2, a.key)
 		fmt.sbprintf(&sb2, `,"modifiers":%d}}`, a.mods)
-		_, _ = cdp_call(&conn, "Input.dispatchKeyEvent", strings.to_string(sb2))
+		kcmds := [2]Cdp_Cmd{
+			{"Input.dispatchKeyEvent", strings.to_string(sb)},
+			{"Input.dispatchKeyEvent", strings.to_string(sb2)},
+		}
+		_, _ = cdp_call_batch(&conn, kcmds[:])
 		return true, ""
 
 	case Act_Scroll:
@@ -847,10 +1159,114 @@ cdp_extract_object_id :: proc(raw_json: string) -> (string, bool) {
 	return oid, len(oid) > 0
 }
 
+@(private = "file")
+g_cdp_no_cursor_checked: bool
+@(private = "file")
+g_cdp_no_cursor: bool
+
+cdp_cursor_disabled :: proc() -> bool {
+	if !g_cdp_no_cursor_checked {
+		g_cdp_no_cursor_checked = true
+		v := os.get_env("DIRI_CUA_NO_CURSOR", context.temp_allocator)
+		g_cdp_no_cursor = len(v) > 0 && v != "0" && v != "false"
+	}
+	return g_cdp_no_cursor
+}
+
+// Installed once per document (via Page.addScriptToEvaluateOnNewDocument or on first cursor call)
+// so subsequent cursor updates are ~90-byte fire-and-forget CDP frames (0 ms wait).
+CDP_CURSOR_HELPER_JS :: `if(!window.__diriCursorMove){window.__diriCursorMove=(__r,__g,__b,__nx,__ny,__ck,__md,__tx,__ty,__tw,__th,__lbl)=>{
+let host=document.getElementById('__diri_cua_cursor');
+if(!host){
+host=document.createElement('div');
+host.id='__diri_cua_cursor';
+host.style.cssText='position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
+host.setAttribute('aria-hidden','true');
+const sh=host.attachShadow({mode:'open'});
+sh.innerHTML='<style>' +
+'@keyframes dblink{0%,100%{opacity:1}50%{opacity:.28}}' +
+'.wrap{position:fixed;inset:0;opacity:1}' +
+'.p{position:fixed;top:0;left:0;will-change:transform;display:flex;align-items:flex-start;gap:4px}' +
+'.ic{position:relative;width:18px;height:22px}' +
+'.ar,.ib,.gb{position:absolute;top:0;left:0;filter:drop-shadow(0 1px 2px rgba(0,0,0,.32));transition:transform 160ms cubic-bezier(.22,1,.36,1),opacity 160ms ease}' +
+'.ar{transform-origin:1px 1px}.ib{opacity:0;transform:scale(.65);transform-origin:6px 10px}.gb{opacity:0;transform:scale(.65);transform-origin:9px 9px}' +
+'.p.typing .ar,.p.grab .ar{opacity:0;transform:scale(.55)}' +
+'.p.typing .ib{opacity:1;transform:scale(1);animation:dblink 1.05s ease-in-out .22s infinite}' +
+'.p.grab .gb{opacity:1;transform:scale(1)}' +
+'.pill{font:600 10.5px/1.2 -apple-system,system-ui,sans-serif;color:#fff;padding:2px 6px;border-radius:4px;margin-top:15px;white-space:nowrap}' +
+'.pill:empty{display:none}' +
+'.ring{position:fixed;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:999px;border:2px solid currentColor;opacity:0;pointer-events:none}' +
+'.box{position:fixed;border:1.5px solid currentColor;border-radius:5px;opacity:0;pointer-events:none}' +
+'.arc{position:fixed;inset:0;width:100vw;height:100vh;overflow:visible}' +
+'</style>' +
+'<div class="wrap"><div class="box"></div><svg class="arc"><path fill="none" stroke-width="1.5" stroke-linecap="round" opacity="0"/></svg><div class="ring"></div><div class="p"><span class="ic">' +
+'<svg class="ar" width="16" height="22" viewBox="0 0 16 22"><path d="M1 1v17l4.2-3.8L8 20.6l2.7-1.2L8 13.2h5.6L1 1z" fill="currentColor" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/></svg>' +
+'<svg class="ib" width="12" height="20" viewBox="0 0 12 20"><path d="M1.5 1.5h9v1.8H6.9v13.4h3.6v1.8h-9v-1.8h3.6V3.3H1.5V1.5z" fill="currentColor" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/></svg>' +
+'<svg class="gb" width="18" height="18" viewBox="0 0 18 18"><path d="M4.6 8.2V5.3a1.25 1.25 0 0 1 2.5 0v1.6h.3V4.5a1.25 1.25 0 0 1 2.5 0v2.4h.3V5.1a1.25 1.25 0 0 1 2.5 0v2.1h.3V6.3a1.15 1.15 0 0 1 2.3 0v4.9c0 3-2 5.2-5 5.2H7.9c-2.2 0-3.7-1.3-4.6-3.3l-1.5-3.2a1.15 1.15 0 0 1 2-1.1l.8 1.2V8.2z" fill="currentColor" stroke="#fff" stroke-width="1.35" stroke-linejoin="round"/></svg>' +
+'</span><span class="pill"></span></div></div>';
+host.__pos=null;
+(document.documentElement||document.body).appendChild(host);
+}
+const sh=host.shadowRoot;
+const wrap=sh.querySelector('.wrap'),p=sh.querySelector('.p'),ar=sh.querySelector('.ar');
+const pill=sh.querySelector('.pill'),ring=sh.querySelector('.ring'),box=sh.querySelector('.box'),arcPath=sh.querySelector('.arc path');
+const col='rgb('+__r+','+__g+','+__b+')';
+const vw=window.innerWidth||1280,vh=window.innerHeight||900;
+const x=Math.round(vw*__nx),y=Math.round(vh*__ny);
+p.style.color=col;pill.style.background=col;pill.textContent=__lbl||'';
+const prev=host.__pos;host.__pos={x,y};
+wrap.getAnimations().forEach((a)=>a.cancel());
+wrap.animate([{opacity:1,offset:0},{opacity:1,offset:0.995},{opacity:0,offset:1}],{duration:180000,fill:'forwards'});
+let dur=0;
+if(!prev){p.style.transform='translate3d('+x+'px,'+y+'px,0)';}
+else{
+const dx=x-prev.x,dy=y-prev.y,d=Math.hypot(dx,dy);
+if(d<4){p.style.transform='translate3d('+x+'px,'+y+'px,0)';}
+else{
+dur=Math.max(110,Math.min(240,Math.round(95+42*Math.log2(d/24+1))));
+const ux=dx/d,uy=dy/d,nxv=-uy,nyv=ux,side=nyv>0.15?-1:1,bow=Math.min(d*0.15,72)*side;
+const c1x=prev.x+ux*d*0.26+nxv*bow,c1y=prev.y+uy*d*0.26+nyv*bow;
+const c2x=x-ux*d*0.22+nxv*bow*0.72,c2y=y-uy*d*0.22+nyv*bow*0.72;
+const frames=[];
+for(let i=0;i<=16;i++){
+const t=i/16,s=t*t*t*(10+t*(-15+6*t)),inv=1-s;
+const px=inv*inv*inv*prev.x+3*inv*inv*s*c1x+3*inv*s*s*c2x+s*s*s*x;
+const py=inv*inv*inv*prev.y+3*inv*inv*s*c1y+3*inv*s*s*c2y+s*s*s*y;
+frames.push({transform:'translate3d('+px.toFixed(1)+'px,'+py.toFixed(1)+'px,0)'});
+}
+p.getAnimations().forEach((a)=>a.cancel());
+p.animate(frames,{duration:dur,fill:'forwards'});
+p.style.transform='translate3d('+x+'px,'+y+'px,0)';
+if(d>28){
+arcPath.setAttribute('d','M'+prev.x.toFixed(1)+','+prev.y.toFixed(1)+' C'+c1x.toFixed(1)+','+c1y.toFixed(1)+' '+c2x.toFixed(1)+','+c2y.toFixed(1)+' '+x.toFixed(1)+','+y.toFixed(1));
+arcPath.setAttribute('stroke',col);
+arcPath.getAnimations().forEach((a)=>a.cancel());
+arcPath.animate([{opacity:0.30},{opacity:0}],{duration:dur+160,easing:'ease-out',fill:'forwards'});
+}
+}
+}
+const morphDelay=__md==='typing'?Math.round(dur*0.70):0;
+for(const ic of sh.querySelectorAll('.ar,.ib,.gb'))ic.style.transitionDelay=morphDelay+'ms';
+p.classList.toggle('typing',__md==='typing');
+p.classList.toggle('grab',__md==='grab');
+if(__ck){
+const hitDelay=Math.round(dur*0.88);
+ar.animate([{transform:'scale(1)'},{transform:'scale(0.88)',offset:0.35},{transform:'scale(1)'}],{duration:190,delay:hitDelay});
+ring.style.color=col;ring.style.left=x+'px';ring.style.top=y+'px';
+ring.animate([{opacity:0.85,transform:'scale(.3)'},{opacity:0,transform:'scale(1.38)'}],{duration:280,delay:hitDelay,easing:'ease-out'});
+}
+if(__tw>0.001&&__th>0.001){
+box.style.color=col;box.style.left=Math.round(__tx*vw-2)+'px';box.style.top=Math.round(__ty*vh-2)+'px';
+box.style.width=Math.round(__tw*vw+4)+'px';box.style.height=Math.round(__th*vh+4)+'px';
+box.animate([{opacity:0.68},{opacity:0}],{duration:550,easing:'ease-in'});
+}
+};}`
+
 // Injects a tiny, GPU-composited Shadow-DOM multiplayer agent cursor inside the
 // specific Chrome tab — smooth CSS spring glide + click ripple + auto-fade idle (0% CPU).
+// Non-blocking (fire-and-forget CDP send, 0 ms wait); skipped entirely when DIRI_CUA_NO_CURSOR is set.
 cdp_inject_cursor_motion :: proc(conn: ^Cdp_Conn, ev: ^Motion_Event) {
-	if conn == nil || ev == nil do return
+	if conn == nil || !conn.open || ev == nil || cdp_cursor_disabled() do return
 	r := (ev.rgba >> 24) & 0xFF
 	g := (ev.rgba >> 16) & 0xFF
 	b := (ev.rgba >> 8) & 0xFF
@@ -859,125 +1275,30 @@ cdp_inject_cursor_motion :: proc(conn: ^Cdp_Conn, ev: ^Motion_Event) {
 	if ev.kind == .Fill do mode = "typing"
 	else if ev.kind == .Drag || ev.kind == .Swipe do mode = "grab"
 
-	head := fmt.tprintf(
-		"const __r=%d,__g=%d,__b=%d,__nx=%.4f,__ny=%.4f,__ck=%s,__md=%q,__tx=%.4f,__ty=%.4f,__tw=%.4f,__th=%.4f,__lbl=",
-		r, g, b, ev.to_x, ev.to_y, is_click ? "true" : "false", mode,
-		ev.target.x, ev.target.y, ev.target.w, ev.target.h,
-	)
-	body :: `;(() => {
-		let host = document.getElementById('__diri_cua_cursor');
-		if (!host) {
-			host = document.createElement('div');
-			host.id = '__diri_cua_cursor';
-			host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
-			host.setAttribute('aria-hidden', 'true');
-			const sh = host.attachShadow({mode:'open'});
-			sh.innerHTML = '<style>' +
-				'@keyframes dblink{0%,100%{opacity:1}50%{opacity:.28}}' +
-				'.wrap{position:fixed;inset:0;opacity:1}' +
-				'.p{position:fixed;top:0;left:0;will-change:transform;display:flex;align-items:flex-start;gap:4px}' +
-				'.ic{position:relative;width:18px;height:22px}' +
-				'.ar,.ib,.gb{position:absolute;top:0;left:0;filter:drop-shadow(0 1px 2px rgba(0,0,0,.32));transition:transform 160ms cubic-bezier(.22,1,.36,1),opacity 160ms ease}' +
-				'.ar{transform-origin:1px 1px}.ib{opacity:0;transform:scale(.65);transform-origin:6px 10px}.gb{opacity:0;transform:scale(.65);transform-origin:9px 9px}' +
-				'.p.typing .ar,.p.grab .ar{opacity:0;transform:scale(.55)}' +
-				'.p.typing .ib{opacity:1;transform:scale(1);animation:dblink 1.05s ease-in-out .22s infinite}' +
-				'.p.grab .gb{opacity:1;transform:scale(1)}' +
-				'.pill{font:600 10.5px/1.2 -apple-system,system-ui,sans-serif;color:#fff;padding:2px 6px;border-radius:4px;margin-top:15px;white-space:nowrap}' +
-				'.pill:empty{display:none}' +
-				'.ring{position:fixed;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:999px;border:2px solid currentColor;opacity:0;pointer-events:none}' +
-				'.box{position:fixed;border:1.5px solid currentColor;border-radius:5px;opacity:0;pointer-events:none}' +
-				'.arc{position:fixed;inset:0;width:100vw;height:100vh;overflow:visible}' +
-				'</style>' +
-				'<div class="wrap">' +
-				'<div class="box"></div>' +
-				'<svg class="arc"><path fill="none" stroke-width="1.5" stroke-linecap="round" opacity="0"/></svg>' +
-				'<div class="ring"></div>' +
-				'<div class="p"><span class="ic">' +
-				'<svg class="ar" width="16" height="22" viewBox="0 0 16 22"><path d="M1 1v17l4.2-3.8L8 20.6l2.7-1.2L8 13.2h5.6L1 1z" fill="currentColor" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/></svg>' +
-				'<svg class="ib" width="12" height="20" viewBox="0 0 12 20"><path d="M1.5 1.5h9v1.8H6.9v13.4h3.6v1.8h-9v-1.8h3.6V3.3H1.5V1.5z" fill="currentColor" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/></svg>' +
-				'<svg class="gb" width="18" height="18" viewBox="0 0 18 18"><path d="M4.6 8.2V5.3a1.25 1.25 0 0 1 2.5 0v1.6h.3V4.5a1.25 1.25 0 0 1 2.5 0v2.4h.3V5.1a1.25 1.25 0 0 1 2.5 0v2.1h.3V6.3a1.15 1.15 0 0 1 2.3 0v4.9c0 3-2 5.2-5 5.2H7.9c-2.2 0-3.7-1.3-4.6-3.3l-1.5-3.2a1.15 1.15 0 0 1 2-1.1l.8 1.2V8.2z" fill="currentColor" stroke="#fff" stroke-width="1.35" stroke-linejoin="round"/></svg>' +
-				'</span><span class="pill"></span></div></div>';
-			host.__pos = null;
-			document.documentElement.appendChild(host);
-		}
-		const sh = host.shadowRoot;
-		const wrap = sh.querySelector('.wrap'), p = sh.querySelector('.p'), ar = sh.querySelector('.ar');
-		const pill = sh.querySelector('.pill'), ring = sh.querySelector('.ring'), box = sh.querySelector('.box'), arcPath = sh.querySelector('.arc path');
-		const col = 'rgb(' + __r + ',' + __g + ',' + __b + ')';
-		const vw = window.innerWidth || 1280, vh = window.innerHeight || 900;
-		const x = Math.round(vw * __nx), y = Math.round(vh * __ny);
-		p.style.color = col; pill.style.background = col; pill.textContent = __lbl || '';
-		const prev = host.__pos;
-		host.__pos = { x, y };
-		wrap.getAnimations().forEach((a) => a.cancel());
-		wrap.animate([{ opacity: 1, offset: 0 }, { opacity: 1, offset: 0.995 }, { opacity: 0, offset: 1 }], { duration: 180000, fill: 'forwards' });
-		let dur = 0;
-		if (!prev) {
-			p.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
-		} else {
-			const dx = x - prev.x, dy = y - prev.y, d = Math.hypot(dx, dy);
-			if (d < 4) {
-				p.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
-			} else {
-				dur = Math.max(110, Math.min(240, Math.round(95 + 42 * Math.log2(d / 24 + 1))));
-				const ux = dx / d, uy = dy / d, nxv = -uy, nyv = ux;
-				const side = nyv > 0.15 ? -1 : 1;
-				const bow = Math.min(d * 0.15, 72) * side;
-				const c1x = prev.x + ux * d * 0.26 + nxv * bow, c1y = prev.y + uy * d * 0.26 + nyv * bow;
-				const c2x = x - ux * d * 0.22 + nxv * bow * 0.72, c2y = y - uy * d * 0.22 + nyv * bow * 0.72;
-				const frames = [];
-				for (let i = 0; i <= 16; i++) {
-					const t = i / 16, s = t * t * t * (10 + t * (-15 + 6 * t)), inv = 1 - s;
-					const px = inv * inv * inv * prev.x + 3 * inv * inv * s * c1x + 3 * inv * s * s * c2x + s * s * s * x;
-					const py = inv * inv * inv * prev.y + 3 * inv * inv * s * c1y + 3 * inv * s * s * c2y + s * s * s * y;
-					frames.push({ transform: 'translate3d(' + px.toFixed(1) + 'px,' + py.toFixed(1) + 'px,0)' });
-				}
-				p.getAnimations().forEach((a) => a.cancel());
-				p.animate(frames, { duration: dur, fill: 'forwards' });
-				p.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
-				if (d > 28) {
-					arcPath.setAttribute('d', 'M' + prev.x.toFixed(1) + ',' + prev.y.toFixed(1) + ' C' + c1x.toFixed(1) + ',' + c1y.toFixed(1) + ' ' + c2x.toFixed(1) + ',' + c2y.toFixed(1) + ' ' + x.toFixed(1) + ',' + y.toFixed(1));
-					arcPath.setAttribute('stroke', col);
-					arcPath.getAnimations().forEach((a) => a.cancel());
-					arcPath.animate([{ opacity: 0.30 }, { opacity: 0 }], { duration: dur + 160, easing: 'ease-out', fill: 'forwards' });
-				}
-			}
-		}
-		// Morph Arrow -> I-beam on arrival for typing, immediately on lift-off for arrow/grab.
-		const morphDelay = __md === 'typing' ? Math.round(dur * 0.70) : 0;
-		for (const ic of sh.querySelectorAll('.ar,.ib,.gb')) ic.style.transitionDelay = morphDelay + 'ms';
-		p.classList.toggle('typing', __md === 'typing');
-		p.classList.toggle('grab', __md === 'grab');
-		if (__ck) {
-			const hitDelay = Math.round(dur * 0.88);
-			ar.animate([{ transform: 'scale(1)' }, { transform: 'scale(0.88)', offset: 0.35 }, { transform: 'scale(1)' }], { duration: 190, delay: hitDelay });
-			ring.style.color = col; ring.style.left = x + 'px'; ring.style.top = y + 'px';
-			ring.animate([{ opacity: 0.85, transform: 'scale(.3)' }, { opacity: 0, transform: 'scale(1.38)' }], { duration: 280, delay: hitDelay, easing: 'ease-out' });
-		}
-		if (__tw > 0.001 && __th > 0.001) {
-			box.style.color = col;
-			box.style.left = Math.round(__tx * vw - 2) + 'px';
-			box.style.top = Math.round(__ty * vh - 2) + 'px';
-			box.style.width = Math.round(__tw * vw + 4) + 'px';
-			box.style.height = Math.round(__th * vh + 4) + 'px';
-			box.animate([{ opacity: 0.68 }, { opacity: 0 }], { duration: 550, easing: 'ease-in' });
-		}
-	})()`
-
 	pill_lbl := (len(ev.agent_name) == 0 || ev.agent_name == DEFAULT_AGENT_ID) ? ext_label() : ev.agent_name
+
 	expr_sb: strings.Builder
 	strings.builder_init(&expr_sb, context.temp_allocator)
-	strings.write_string(&expr_sb, "(() => {")
-	strings.write_string(&expr_sb, head)
+	need_install := !conn.cursor_on_new_doc && (!conn.cursor_installed || conn.cursor_load_seq != conn.last_load_seq)
+	if need_install {
+		strings.write_string(&expr_sb, CDP_CURSOR_HELPER_JS)
+		strings.write_byte(&expr_sb, ';')
+		conn.cursor_installed = true
+		conn.cursor_load_seq = conn.last_load_seq
+	}
+	fmt.sbprintf(
+		&expr_sb,
+		"window.__diriCursorMove&&window.__diriCursorMove(%d,%d,%d,%.3f,%.3f,%d,%q,%.3f,%.3f,%.3f,%.3f,",
+		r, g, b, ev.to_x, ev.to_y, is_click ? 1 : 0, mode,
+		ev.target.x, ev.target.y, ev.target.w, ev.target.h,
+	)
 	write_json_string(&expr_sb, pill_lbl)
-	strings.write_string(&expr_sb, body)
-	strings.write_string(&expr_sb, "})()")
-	expr := strings.to_string(expr_sb)
+	strings.write_byte(&expr_sb, ')')
 
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, `{"expression":`)
-	write_json_string(&sb, expr)
+	write_json_string(&sb, strings.to_string(expr_sb))
 	strings.write_string(&sb, `,"silent":true}`)
-	_, _ = cdp_call(conn, "Runtime.evaluate", strings.to_string(sb))
+	_ = cdp_send_noreply(conn, "Runtime.evaluate", strings.to_string(sb))
 }

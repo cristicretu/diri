@@ -64,14 +64,16 @@ Cua_Window_Info :: struct {
 }
 
 Cua_Raw_Node :: struct {
-	native_id:  u64,
-	parent_idx: u16,
-	flags:      u16,
-	role:       u8,
-	_pad:       u8,
-	x, y, w, h: f32,
-	label:      [160]u8,
-	value:      [160]u8,
+	native_id:     u64,
+	parent_idx:    u16,
+	flags:         u16,
+	role:          u8,
+	_pad:          u8,
+	x, y, w, h:    f32,
+	label:         [160]u8,
+	value:         [160]u8,
+	automation_id: [64]u8,
+	url:           [128]u8,
 }
 
 Cua_Sim_Info :: struct {
@@ -371,14 +373,18 @@ raw_nodes_to_ui :: proc(raw: []Cua_Raw_Node, allocator := context.temp_allocator
 	out := make([]Ui_Node, len(raw), allocator)
 	for i := 0; i < len(raw); i += 1 {
 		r := raw[i]
+		aid := cstr_buf_to_string(r.automation_id[:])
+		url := cstr_buf_to_string(r.url[:])
 		out[i] = Ui_Node{
-			parent    = r.parent_idx,
-			role      = Node_Role(min(int(r.role), int(Node_Role.Dialog))),
-			flags     = transmute(Node_Flags)r.flags,
-			bounds    = Rect{r.x, r.y, r.w, r.h},
-			label     = strings.clone(cstr_buf_to_string(r.label[:]), allocator),
-			value     = strings.clone(cstr_buf_to_string(r.value[:]), allocator),
-			native_id = r.native_id,
+			parent        = r.parent_idx,
+			role          = Node_Role(min(int(r.role), int(Node_Role.Dialog))),
+			flags         = transmute(Node_Flags)r.flags,
+			bounds        = Rect{r.x, r.y, r.w, r.h},
+			label         = strings.clone(cstr_buf_to_string(r.label[:]), allocator),
+			value         = strings.clone(cstr_buf_to_string(r.value[:]), allocator),
+			automation_id = len(aid) > 0 ? strings.clone(aid, allocator) : "",
+			url           = len(url) > 0 ? strings.clone(url, allocator) : "",
+			native_id     = r.native_id,
 		}
 	}
 	return out
@@ -420,6 +426,8 @@ registry_destroy :: proc(reg: ^Surface_Registry) {
 		for n in m.nodes {
 			delete(n.label)
 			delete(n.value)
+			delete(n.automation_id)
+			delete(n.url)
 		}
 		delete(m.nodes)
 	}
@@ -677,7 +685,7 @@ cua_native_has_save_sheet_window :: proc(pid: i32, window_id: u32) -> bool {
 
 @(private = "file")
 cua_native_read_close_nodes :: proc(pid: i32, window_id: u32, allocator := context.temp_allocator) -> []Ui_Node {
-	raw: [96]Cua_Raw_Node
+	raw := make([]Cua_Raw_Node, 96, context.temp_allocator)
 	n := cua_hal_read_ax_tree(pid, window_id, &raw[0], i32(len(raw)), 10, 200)
 	primary := n > 0 ? raw_nodes_to_ui(raw[:n], allocator) : nil
 	if has_sh, disc := cua_detect_save_sheet(primary); has_sh && disc != nil {
@@ -692,7 +700,7 @@ cua_native_read_close_nodes :: proc(pid: i32, window_id: u32, allocator := conte
 		is_modal := w.layer == 3 || (w.layer >= 8 && w.layer <= 10)
 		title := cua_normalize_sheet_label(cstr_buf_to_string(w.title[:]), context.temp_allocator)
 		if !is_modal && title != "save" && title != "save..." do continue
-		mraw: [96]Cua_Raw_Node
+		mraw := make([]Cua_Raw_Node, 96, context.temp_allocator)
 		mn := cua_hal_read_ax_tree(pid, w.window_id, &mraw[0], i32(len(mraw)), 10, 200)
 		if mn <= 0 do continue
 		mnodes := raw_nodes_to_ui(mraw[:mn], allocator)
@@ -926,6 +934,8 @@ registry_add_mock :: proc(
 		c := n
 		c.label = strings.clone(n.label)
 		c.value = strings.clone(n.value)
+		c.automation_id = len(n.automation_id) > 0 ? strings.clone(n.automation_id) : ""
+		c.url = len(n.url) > 0 ? strings.clone(n.url) : ""
 		append(&m.nodes, c)
 	}
 	append(&reg.mocks, m)
@@ -1230,7 +1240,7 @@ registry_observe_with_stats :: proc(
 			sess.vision_mode = false
 		}
 		use_vision := mode == .Vision || (mode == .Diff && sess.vision_mode)
-		raw_buf: [MAX_NODES]Cua_Raw_Node
+		raw_buf := make([]Cua_Raw_Node, MAX_NODES, context.temp_allocator)
 		cnt: i32 = 0
 		if !use_vision {
 			cnt = cua_hal_read_ax_tree(info.pid, info.window_id, &raw_buf[0], MAX_NODES, 24, 450)
@@ -1267,7 +1277,7 @@ registry_observe_with_stats :: proc(
 				}
 			}
 			if !got_ocr && (use_vision || content_cnt < 3) {
-				ocr_buf: [MAX_NODES]Cua_Raw_Node
+				ocr_buf := make([]Cua_Raw_Node, MAX_NODES, context.temp_allocator)
 				ocr_cnt := cua_hal_capture_window_ocr(info.window_id, 1280, 900, &ocr_buf[0], MAX_NODES)
 				if ocr_cnt > 0 {
 					ocr_nodes = raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator)
@@ -1292,7 +1302,7 @@ registry_observe_with_stats :: proc(
 	case .Iphone_Mirror:
 		cua_sync_mirror_audio_for_surface(reg, surface_id)
 		cx, cy, cw, ch, chrome := iphone_mirror_resolve_layout(info, mode, context.temp_allocator)
-		ocr_buf: [MAX_NODES]Cua_Raw_Node
+		ocr_buf := make([]Cua_Raw_Node, MAX_NODES, context.temp_allocator)
 		// Capture Device Hub / iPhone Mirroring at Retina scale; the macOS shim trims away
 		// Device Hub's empty dark canvas margin before Vision OCR so small bio handles/emails
 		// read crisply while keeping the OCR bitmap compact and fast.
@@ -1313,7 +1323,7 @@ registry_observe_with_stats :: proc(
 		}
 
 	case .Ios_Simulator:
-		raw_buf: [MAX_NODES]Cua_Raw_Node
+		raw_buf := make([]Cua_Raw_Node, MAX_NODES, context.temp_allocator)
 		cudid := strings.clone_to_cstring(info.udid, context.temp_allocator)
 		cnt := cua_sim_observe_ocr(cudid, &raw_buf[0], MAX_NODES)
 		trace_delivery("vision_ocr", false)
@@ -1455,8 +1465,16 @@ registry_exec_action :: proc(
 	snap: ^Ui_Snapshot,
 	act: Action,
 	harvested_out: ^[dynamic]string = nil,
+	cached_info: ^Surface_Info = nil,
 ) -> (ok: bool, err_msg: string) {
-	info, found := registry_resolve_surface(reg, sm, sess.surface_id, context.temp_allocator)
+	info: Surface_Info
+	found: bool
+	if cached_info != nil {
+		info = cached_info^
+		found = true
+	} else {
+		info, found = registry_resolve_surface(reg, sm, sess.surface_id, context.temp_allocator)
+	}
 	if !found do return false, fmt.tprintf("surface not found: %s", sess.surface_id)
 	trace_app(info.app_or_url)
 
@@ -1753,7 +1771,7 @@ registry_exec_action :: proc(
 			// When there is no cached snapshot yet, check Fast OCR first (~35ms, with confusable matching)
 			// before falling back to Accurate OCR (~250ms) so warm list targets resolve immediately.
 			if snap == nil {
-				fast_buf: [MAX_NODES]Cua_Raw_Node
+				fast_buf := make([]Cua_Raw_Node, MAX_NODES, context.temp_allocator)
 				fast_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &fast_buf[0], MAX_NODES)
 				if fast_cnt > 0 {
 					filtered := mirror_filter_soft_keyboard(raw_nodes_to_ui(fast_buf[:fast_cnt], context.temp_allocator), context.temp_allocator)
@@ -1769,7 +1787,7 @@ registry_exec_action :: proc(
 			// the previous Fast OCR snapshot misread a glyph (e.g. "1" vs "l" in a handle) or
 			// captured right before a row settled. Zero cost when Fast OCR already matched above!
 			{
-				acc_buf: [MAX_NODES]Cua_Raw_Node
+				acc_buf := make([]Cua_Raw_Node, MAX_NODES, context.temp_allocator)
 				acc_cnt := cua_hal_capture_window_ocr_region(info.window_id, 2200, 2000, cx, cy, cw, ch, &acc_buf[0], MAX_NODES)
 				if acc_cnt > 0 {
 					filtered := mirror_filter_soft_keyboard(raw_nodes_to_ui(acc_buf[:acc_cnt], context.temp_allocator), context.temp_allocator)
@@ -1810,7 +1828,7 @@ registry_exec_action :: proc(
 					}
 				}
 				if !got_ui {
-					ocr_buf: [MAX_NODES]Cua_Raw_Node
+					ocr_buf := make([]Cua_Raw_Node, MAX_NODES, context.temp_allocator)
 					ocr_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
 					if ocr_cnt > 0 {
 						raw_ui = raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator)
@@ -1886,7 +1904,7 @@ registry_exec_action :: proc(
 					}
 					use_reflex^ = false
 				}
-				ocr_buf: [MAX_NODES]Cua_Raw_Node
+				ocr_buf := make([]Cua_Raw_Node, MAX_NODES, context.temp_allocator)
 				ocr_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
 				if ocr_cnt <= 0 do return nil
 				return mirror_filter_soft_keyboard(raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator), context.temp_allocator)
@@ -2138,7 +2156,7 @@ registry_exec_action :: proc(
 							use_reflex_ocr = false
 						}
 					}
-					ocr_buf: [MAX_NODES]Cua_Raw_Node
+					ocr_buf := make([]Cua_Raw_Node, MAX_NODES, context.temp_allocator)
 					ocr_cnt: i32 = 0
 					if !got_reflex_nodes {
 						ocr_cnt = cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
@@ -2203,7 +2221,7 @@ registry_exec_action :: proc(
 									if snodes, sok := reflex_sidecar_ocr_delta(info.window_id, info.pid, cx, cy, cw, ch, false, MAX_NODES, context.temp_allocator); sok && len(snodes) > 0 {
 										w_nodes = snodes
 									} else {
-										wb: [MAX_NODES]Cua_Raw_Node
+										wb := make([]Cua_Raw_Node, MAX_NODES, context.temp_allocator)
 										wc := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &wb[0], MAX_NODES)
 										if wc > 0 do w_nodes = raw_nodes_to_ui(wb[:wc], context.temp_allocator)
 									}
@@ -2595,7 +2613,7 @@ iphone_mirror_resolve_layout :: proc(
 	// AX tree walk runs lock-free per window_id so concurrent Device Hub mirrors never block each other.
 	ax_nodes: []Ui_Node
 	if mode != .Vision {
-		ax_buf: [128]Cua_Raw_Node
+		ax_buf := make([]Cua_Raw_Node, 128, context.temp_allocator)
 		ax_cnt := cua_hal_read_ax_tree(info.pid, info.window_id, &ax_buf[0], i32(len(ax_buf)), 10, 120)
 		if ax_cnt > 0 {
 			ax_nodes = raw_nodes_to_ui(ax_buf[:ax_cnt], context.temp_allocator)
@@ -3863,14 +3881,8 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 		}
 		ebuf: [160]u8
 		cpath := strings.clone_to_cstring(a.path, context.temp_allocator)
-		// Prime background document window BEFORE opening the menu bar so macOS NSMenu
-		// validation sees a valid mainWindow on the very first attempt (0 focus steal).
-		if info.window_id != 0 {
-			g := coord_pid_lock(info.pid)
-			_ = cua_hal_prime_window(info.pid, info.window_id, true)
-			coord_pid_unlock(g)
-			time.sleep(25 * time.Millisecond)
-		}
+		// Try direct AXMenuBar invocation first (zero activation, zero 25ms sleep!).
+		// Only prime the background document window on retry when NSMenu validation reports disabled.
 		g := coord_pid_lock(info.pid)
 		rc := cua_hal_ax_invoke_menu(info.pid, cpath, &ebuf[0], i32(len(ebuf)))
 		coord_pid_unlock(g)
@@ -3879,19 +3891,33 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 		}
 		err_s := cstr_buf_to_string(ebuf[:])
 		if info.window_id != 0 && strings.contains(err_s, "disabled") {
-			// Dismiss any open menu, click inside document content area to establish firstResponder, and retry once.
-			_ = hid_post_key_locked(info.pid, info.window_id, "Escape", 0, false, nil, 0)
-			time.sleep(40 * time.Millisecond)
-			_ = hid_post_mouse_locked(info.pid, info.window_id, 0.25, 0.30, false, false, info.is_chromium, nil, 0)
-			time.sleep(220 * time.Millisecond)
+			gp := coord_pid_lock(info.pid)
+			_ = cua_hal_prime_window(info.pid, info.window_id, true)
+			coord_pid_unlock(gp)
+			time.sleep(25 * time.Millisecond)
 			ebuf = {}
-			g2 := coord_pid_lock(info.pid)
+			g1 := coord_pid_lock(info.pid)
 			rc = cua_hal_ax_invoke_menu(info.pid, cpath, &ebuf[0], i32(len(ebuf)))
-			coord_pid_unlock(g2)
+			coord_pid_unlock(g1)
 			if rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED {
-				return true, "", "ax_menu_primed_click", true
+				return true, "", "ax_menu_primed", true
 			}
 			err_s = cstr_buf_to_string(ebuf[:])
+			if strings.contains(err_s, "disabled") {
+				// Dismiss any open menu, click inside document content area to establish firstResponder, and retry once.
+				_ = hid_post_key_locked(info.pid, info.window_id, "Escape", 0, false, nil, 0)
+				time.sleep(40 * time.Millisecond)
+				_ = hid_post_mouse_locked(info.pid, info.window_id, 0.25, 0.30, false, false, info.is_chromium, nil, 0)
+				time.sleep(220 * time.Millisecond)
+				ebuf = {}
+				g2 := coord_pid_lock(info.pid)
+				rc = cua_hal_ax_invoke_menu(info.pid, cpath, &ebuf[0], i32(len(ebuf)))
+				coord_pid_unlock(g2)
+				if rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED {
+					return true, "", "ax_menu_primed_click", true
+				}
+				err_s = cstr_buf_to_string(ebuf[:])
+			}
 		}
 		return false, strings.clone(err_s, context.temp_allocator), "ax_menu", false
 

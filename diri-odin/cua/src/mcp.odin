@@ -1,11 +1,13 @@
 package cua
 
+import "core:bytes"
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:testing"
 import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -34,6 +36,7 @@ Mcp_Context :: struct {
 	rec:          ^Recorder_State,
 	watches:      ^Watch_Registry,
 	last_surface: string,
+	text_only:    bool,
 }
 
 mcp_set_last_surface :: proc(ctx: ^Mcp_Context, sid: string) {
@@ -713,6 +716,19 @@ mcp_dispatch_tool :: proc(
 ) -> (payload: string, is_error: bool) {
 	if out_image != nil do out_image^ = ""
 
+	// `--text-only` mode: never capture screenshots (locally or on remote hosts).
+	if ctx.text_only && tool_name == "cua_observe" {
+		ref_q := strings.trim_space(jstr(args, "ref"))
+		mode_q := strings.to_lower(strings.trim_space(jstr(args, "mode")), context.temp_allocator)
+		if len(ref_q) == 0 && mode_q == "screenshot" {
+			surface := mcp_resolve_surface_arg(ctx, args)
+			if len(surface) > 0 {
+				return fmt.aprintf("[%s] screenshots disabled (--text-only mode); use mode:\"snapshot\" or mode:\"tree\"", surface, allocator = allocator), false
+			}
+			return strings.clone("screenshots disabled (--text-only mode); use mode:\"snapshot\" or mode:\"tree\"", allocator), false
+		}
+	}
+
 	// Per-call motor profile ("max" | "biometric"). Every tool that touches input can set it;
 	// the process default comes from DIRI_CUA_MOTOR. Restore it when this call returns.
 	prev_motor := cua_hal_get_motor()
@@ -1155,6 +1171,14 @@ mcp_dispatch_tool :: proc(
 		}
 		trace_backend("desktop")
 		trace_scope(.Ax)
+		exp_rev_i := jint(args, "expected_revision", jint(args, "ui_tree_revision", 0))
+		if exp_rev_i > 0 {
+			sess_rev, lerr := session_acquire(ctx.sm, surface, agent)
+			if lerr != "" do return strings.clone(lerr, allocator), true
+			if rok, rerr := session_check_revision(sess_rev, u64(exp_rev_i)); !rok {
+				return strings.clone(rerr, allocator), true
+			}
+		}
 		rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, acts[:], stop_ch, context.temp_allocator)
 		if len(rep.error_msg) > 0 && rep.executed == 0 && !rep.ood_detected {
 			return strings.clone(rep.error_msg, allocator), true
@@ -1445,21 +1469,41 @@ write_id_json :: proc(sb: ^strings.Builder, id_val: json.Value, has_id: bool) {
 	}
 }
 
+mcp_apply_text_only :: proc(
+	text_only: bool,
+	payload: string,
+	img_b64: string,
+	allocator := context.temp_allocator,
+) -> (out_payload: string, out_img_b64: string) {
+	if !text_only || len(img_b64) == 0 {
+		return payload, img_b64
+	}
+	if len(payload) > 0 {
+		return fmt.aprintf("%s\n[image omitted: --text-only mode]", payload, allocator = allocator), ""
+	}
+	return strings.clone("[image omitted: --text-only mode]", allocator), ""
+}
+
 mcp_handle_line :: proc(
 	ctx: ^Mcp_Context,
 	line: string,
 	allocator := context.allocator,
+	defer_live: ^Cua_Live_Pending = nil,
+	append_newline := false,
 ) -> (resp: string, has_resp: bool) {
+	if defer_live != nil do defer_live^ = {}
 	trimmed := strings.trim_space(line)
 	if len(trimmed) == 0 do return "", false
 
 	val, perr := json.parse(transmute([]u8)trimmed, allocator = context.temp_allocator)
 	if perr != .None {
-		return strings.clone(`{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}`, allocator), true
+		msg := append_newline ? `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}` + "\n" : `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}`
+		return strings.clone(msg, allocator), true
 	}
 	root, is_obj := val.(json.Object)
 	if !is_obj {
-		return strings.clone(`{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}`, allocator), true
+		msg := append_newline ? `{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}` + "\n" : `{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}`
+		return strings.clone(msg, allocator), true
 	}
 
 	id_val, has_id := root["id"]
@@ -1470,7 +1514,7 @@ mcp_handle_line :: proc(
 	}
 
 	sb: strings.Builder
-	strings.builder_init(&sb, allocator)
+	strings.builder_init_len_cap(&sb, 0, 1024, allocator)
 	strings.write_string(&sb, `{"jsonrpc":"2.0","id":`)
 	write_id_json(&sb, id_val, has_id)
 
@@ -1492,6 +1536,7 @@ mcp_handle_line :: proc(
 		params, ok_p := root["params"].(json.Object)
 		if !ok_p {
 			strings.write_string(&sb, `,"error":{"code":-32602,"message":"Missing params"}}`)
+			if append_newline do strings.write_byte(&sb, '\n')
 			return strings.to_string(sb), true
 		}
 		tname := jstr(params, "name")
@@ -1509,14 +1554,24 @@ mcp_handle_line :: proc(
 			payload = fmt.tprintf("%s\n%s", payload, auto_hint)
 		}
 		recorder_observe_tool_call(ctx, tname, targs, is_err)
-		cua_live_emit_after_tool(ctx, tname, targs, payload, img_b64, is_err)
+		live_img_b64 := img_b64
+		payload, img_b64 = mcp_apply_text_only(ctx != nil && ctx.text_only, payload, img_b64, context.temp_allocator)
+		if defer_live != nil {
+			defer_live^ = cua_live_prepare_pending(ctx, tname, targs, payload, live_img_b64, is_err)
+		} else {
+			cua_live_emit_after_tool(ctx, tname, targs, payload, live_img_b64, is_err)
+		}
 		tr := trace_call_end(tname, len(payload) + len(img_b64), is_err, is_err ? payload : "")
+		reserve_sz := len(payload) + len(img_b64) + 512
+		if cap(sb.buf) < reserve_sz {
+			reserve(&sb.buf, reserve_sz)
+		}
 		strings.write_string(&sb, `,"result":{"isError":`)
 		strings.write_string(&sb, is_err ? "true" : "false")
 		strings.write_string(&sb, `,"content":[{"type":"text","text":`)
 		write_json_string(&sb, payload)
 		strings.write_byte(&sb, '}')
-		if len(img_b64) > 0 {
+		if len(img_b64) > 0 && !(ctx != nil && ctx.text_only) {
 			strings.write_string(&sb, `,{"type":"image","mimeType":"image/jpeg","data":`)
 			write_json_string(&sb, img_b64)
 			strings.write_byte(&sb, '}')
@@ -1527,16 +1582,19 @@ mcp_handle_line :: proc(
 	case:
 		strings.write_string(&sb, `,"error":{"code":-32601,"message":"Method not found"}}`)
 	}
+	if append_newline do strings.write_byte(&sb, '\n')
 	return strings.to_string(sb), true
 }
 
 mcp_run_stdio :: proc(ctx: ^Mcp_Context) {
-	buf := make([dynamic]u8, 0, 8192)
+	defer cua_live_shutdown()
+	buf := make([dynamic]u8, 0, 16384)
 	defer delete(buf)
-	tmp: [4096]u8
+	head := 0
+	tmp: [16384]u8
 
 	for {
-		if ctx != nil && ctx.sm != nil && session_active_count(ctx.sm) > 0 {
+		if head == len(buf) && ctx != nil && ctx.sm != nil && session_active_count(ctx.sm) > 0 {
 			if coord_wait_stdin_ready(5000) == 0 {
 				skip := (ctx.rec != nil && ctx.rec.active) ? ctx.rec.surface : ""
 				_ = session_release_idle(ctx.sm, 90 * time.Second, skip)
@@ -1547,27 +1605,125 @@ mcp_run_stdio :: proc(ctx: ^Mcp_Context) {
 		if n > 0 {
 			append(&buf, ..tmp[:n])
 			trace_mark_rx()
-			for {
-				nl := -1
-				for i := 0; i < len(buf); i += 1 {
-					if buf[i] == '\n' {
-						nl = i
-						break
-					}
-				}
-				if nl < 0 do break
-				line := string(buf[:nl])
-				resp, has_resp := mcp_handle_line(ctx, line, context.temp_allocator)
+			for head < len(buf) {
+				rel_nl := bytes.index_byte(buf[head:], '\n')
+				if rel_nl < 0 do break
+				nl := head + rel_nl
+				line := string(buf[head:nl])
+				head = nl + 1
+
+				pending_live: Cua_Live_Pending
+				resp, has_resp := mcp_handle_line(ctx, line, context.temp_allocator, &pending_live, true)
 				if has_resp && len(resp) > 0 {
+					// Flush the JSON-RPC response BEFORE live-stream capture/emit so the
+					// MCP caller observes 0.0 ms live-stream latency.
 					_, _ = os.write(os.stdout, transmute([]u8)resp)
-					_, _ = os.write(os.stdout, transmute([]u8)string("\n"))
 				}
-				rem := len(buf) - (nl + 1)
-				if rem > 0 do copy(buf[:rem], buf[nl + 1:])
-				resize(&buf, rem)
+				if head == len(buf) {
+					head = 0
+					clear(&buf)
+				}
+				if pending_live.valid {
+					cua_live_emit_pending(&pending_live, head < len(buf))
+				}
 				free_all(context.temp_allocator)
+			}
+			// Lazy compaction only when a partial line remains after consuming >= 4 KiB.
+			if head > 0 && head >= 4096 && head * 2 >= len(buf) {
+				rem := len(buf) - head
+				copy(buf[:rem], buf[head:])
+				resize(&buf, rem)
+				head = 0
 			}
 		}
 		if rerr != nil || n == 0 do break
 	}
+}
+
+@(test)
+test_mcp_text_only_strips_images_and_skips_screenshot :: proc(t: ^testing.T) {
+	// 1. Response-boundary image stripping preserves text and notes omission.
+	p1, img1 := mcp_apply_text_only(true, "[tab:1] screenshot 800x600", "/9j/4AAQSkZJRg==", context.temp_allocator)
+	testing.expect_value(t, img1, "")
+	testing.expect(t, strings.contains(p1, "[tab:1] screenshot 800x600"), p1)
+	testing.expect(t, strings.contains(p1, "[image omitted: --text-only mode]"), p1)
+
+	p2, img2 := mcp_apply_text_only(false, "[tab:1] screenshot 800x600", "/9j/4AAQSkZJRg==", context.temp_allocator)
+	testing.expect_value(t, img2, "/9j/4AAQSkZJRg==")
+	testing.expect_value(t, p2, "[tab:1] screenshot 800x600")
+
+	// 2. End-to-end mcp_handle_line with text_only = true skips cua_observe(mode="screenshot")
+	//    and never emits a {"type":"image",...} block, while preserving mode="tree".
+	reg: Surface_Registry
+	sm: Session_Manager
+	registry_init(&reg, mock_only = true)
+	session_manager_init(&sm, enable_overlay = false)
+	defer {
+		session_manager_destroy(&sm)
+		registry_destroy(&reg)
+	}
+	nodes := [1]Ui_Node{
+		{role = .Button, flags = {.Enabled, .Focusable}, bounds = {0.1, 0.1, 0.2, 0.08}, label = "Submit", native_id = 1},
+	}
+	registry_add_mock(&reg, "mock:textonly", .Mock_Surface, "Text Only Demo", "https://example.com", nodes[:])
+	ctx := Mcp_Context{reg = &reg, sm = &sm, text_only = true}
+	defer delete(ctx.last_surface)
+
+	r_shot, ok_shot := mcp_handle_line(
+		&ctx,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cua_observe","arguments":{"surface":"mock:textonly","mode":"screenshot"}}}`,
+		context.temp_allocator,
+	)
+	testing.expect(t, ok_shot)
+	testing.expect(t, !strings.contains(r_shot, `"type":"image"`), r_shot)
+	testing.expect(t, strings.contains(r_shot, `"isError":false`), r_shot)
+	testing.expect(t, strings.contains(r_shot, `--text-only mode`), r_shot)
+
+	r_tree, ok_tree := mcp_handle_line(
+		&ctx,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cua_observe","arguments":{"surface":"mock:textonly","mode":"tree"}}}`,
+		context.temp_allocator,
+	)
+	testing.expect(t, ok_tree)
+	testing.expect(t, !strings.contains(r_tree, `"type":"image"`), r_tree)
+	testing.expect(t, strings.contains(r_tree, "Submit"), r_tree)
+}
+
+@(test)
+test_mcp_expected_revision_guard :: proc(t: ^testing.T) {
+	reg: Surface_Registry
+	sm: Session_Manager
+	registry_init(&reg, mock_only = true)
+	session_manager_init(&sm, enable_overlay = false)
+	defer {
+		session_manager_destroy(&sm)
+		registry_destroy(&reg)
+	}
+	nodes := [1]Ui_Node{
+		{role = .Button, flags = {.Enabled, .Focusable}, bounds = {0.1, 0.1, 0.2, 0.08}, label = "Save", native_id = 1},
+	}
+	registry_add_mock(&reg, "mock:rev", .Mock_Surface, "Rev Test", "app", nodes[:])
+	ctx := Mcp_Context{reg = &reg, sm = &sm}
+	defer delete(ctx.last_surface)
+
+	_, ok_obs := mcp_handle_line(
+		&ctx,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cua_observe","arguments":{"surface":"mock:rev","mode":"tree"}}}`,
+		context.temp_allocator,
+	)
+	testing.expect(t, ok_obs)
+	sess, _ := session_acquire(&sm, "mock:rev", DEFAULT_AGENT_ID)
+	rev := sess.tree_revision
+	testing.expect(t, rev > 0, "revision should be set after observe")
+
+	stale_req := fmt.tprintf(`{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"cua_act","arguments":{{"surface":"mock:rev","expected_revision":%d,"actions":[{{"op":"click","ref":1}}]}}}}}}`, rev - 1)
+	r_stale, ok_s := mcp_handle_line(&ctx, stale_req, context.temp_allocator)
+	testing.expect(t, ok_s)
+	testing.expect(t, strings.contains(r_stale, `"isError":true`), r_stale)
+	testing.expect(t, strings.contains(r_stale, "stale_tree"), r_stale)
+
+	fresh_req := fmt.tprintf(`{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"cua_act","arguments":{{"surface":"mock:rev","expected_revision":%d,"actions":[{{"op":"click","ref":1}}]}}}}}}`, rev)
+	r_fresh, ok_f := mcp_handle_line(&ctx, fresh_req, context.temp_allocator)
+	testing.expect(t, ok_f)
+	testing.expect(t, strings.contains(r_fresh, `"isError":false`), r_fresh)
 }

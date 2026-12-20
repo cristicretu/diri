@@ -87,7 +87,7 @@ main :: proc() {
 	cua_ignore_sigpipe()
 	args := os.args
 	if len(args) < 2 {
-		fmt.println("Usage: diri-cua [--version | list-tools | call <tool> <json> | mcp | surfaces | observe | bench]")
+		fmt.println("Usage: diri-cua [--version | list-tools | call <tool> <json> | mcp [--text-only] | surfaces | observe | bench]")
 		return
 	}
 
@@ -175,6 +175,11 @@ main :: proc() {
 
 	switch cmd {
 	case "mcp":
+		for i := 2; i < len(args); i += 1 {
+			if args[i] == "--text-only" {
+				ctx.text_only = true
+			}
+		}
 		if cua_hal_gui_session_available() {
 			// AppKit (the agent cursor) needs the main thread's run loop; MCP stdio moves to a
 			// worker. The loop sleeps in the kernel while idle.
