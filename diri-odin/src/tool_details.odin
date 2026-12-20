@@ -19,6 +19,8 @@ import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
+import "core:time"
+import "core:unicode/utf8"
 
 TOOL_DETAIL_MAX_OUTPUT   :: 32 * 1024
 TOOL_DETAIL_MAX_TEXT     :: 16 * 1024
@@ -66,6 +68,8 @@ Thread_Tool_Details :: struct {
 	loaded:  bool,
 	dirty:   bool,
 	version: u64,
+	used:    time.Tick, // last read or written: the service lets go of what rests (tool_details_rest)
+	unread:  time.Tick, // since when its file can't be read
 	items:   [dynamic]Tool_Detail,
 }
 
@@ -184,9 +188,10 @@ tool_output_clean :: proc(raw: string, allocator := context.temp_allocator) -> (
 				}
 				if n == '(' || n == ')' {
 					i = min(len(body), i + 3)
-					continue
+				} else {
+					i += 2
 				}
-				i += 2
+				for i < len(body) && body[i] & 0xc0 == 0x80 do i += 1 // never half a character
 				continue
 			}
 			i += 1
@@ -430,9 +435,13 @@ td_slot_locked :: proc(tid: string, create: bool) -> ^Thread_Tool_Details {
 		if !create do return nil
 		g_tool_details = make(map[string]^Thread_Tool_Details, 16, h)
 	}
-	if slot, ok := g_tool_details[tid]; ok do return slot
+	if slot, ok := g_tool_details[tid]; ok {
+		slot.used = time.tick_now()
+		return slot
+	}
 	if !create do return nil
 	slot := new(Thread_Tool_Details, h)
+	slot.used = time.tick_now()
 	slot.items = make([dynamic]Tool_Detail, 0, 16, h)
 	g_tool_details[strings.clone(tid, h)] = slot
 	return slot
@@ -441,20 +450,28 @@ td_slot_locked :: proc(tid: string, create: bool) -> ^Thread_Tool_Details {
 @(private = "file")
 td_load_disk_locked :: proc(tid: string, slot: ^Thread_Tool_Details) {
 	if slot.loaded do return
-	slot.loaded = true
 	path := td_file_path(tid)
-	if len(path) == 0 do return
 	data, rerr := os.read_entire_file(path, context.temp_allocator)
+	if rerr != nil && len(path) > 0 && os.exists(path) {
+		// There but unreadable now (too many open files): asked again, never saved over. Set aside
+		// when it stays that way, so that what comes next can be saved.
+		if slot.unread == {} do slot.unread = time.tick_now()
+		if time.tick_since(slot.unread) < TOOL_DETAILS_REST do return
+		_ = os.rename(path, fmt.tprintf("%s.bad", path))
+	}
+	slot.loaded = true
 	if rerr != nil || len(data) == 0 do return
 	val, err := json.parse(data, allocator = context.temp_allocator)
-	if err != .None do return
 	root, is_obj := val.(json.Object)
-	if !is_obj do return
-	arr_v, has_arr := root["items"]
-	if !has_arr do return
-	arr, is_arr := arr_v.(json.Array)
-	if !is_arr do return
+	if err != .None || !is_obj {
+		_ = os.rename(path, fmt.tprintf("%s.bad", path)) // the next save would replace it
+		return
+	}
+	arr, _ := root["items"].(json.Array)
 	h := td_heap()
+	// What came while the file couldn't be read goes after it, and over it.
+	live := slot.items
+	slot.items = make([dynamic]Tool_Detail, 0, max(16, len(arr)), h)
 	for iv in arr {
 		io, is_io := iv.(json.Object)
 		if !is_io do continue
@@ -463,19 +480,21 @@ td_load_disk_locked :: proc(tid: string, slot: ^Thread_Tool_Details) {
 			tool_detail_free(&d, h)
 			continue
 		}
-		// Only insert if not already populated live in memory.
-		exists := false
-		for &ex in slot.items {
-			if ex.msg_idx == d.msg_idx && ex.step_idx == d.step_idx {
-				exists = true
-				break
-			}
-		}
-		if exists {
-			tool_detail_free(&d, h)
-			continue
-		}
 		append(&slot.items, d)
+	}
+	next: for &l in live {
+		for &ex in slot.items {
+			if ex.msg_idx != l.msg_idx || ex.step_idx != l.step_idx do continue
+			td_merge_into(&ex, l, h)
+			tool_detail_free(&l, h)
+			continue next
+		}
+		append(&slot.items, l)
+	}
+	delete(live)
+	for len(slot.items) > TOOL_DETAIL_MAX_PER_FILE {
+		tool_detail_free(&slot.items[0], h)
+		ordered_remove(&slot.items, 0)
 	}
 }
 
@@ -483,6 +502,8 @@ td_load_disk_locked :: proc(tid: string, slot: ^Thread_Tool_Details) {
 td_save_disk_locked :: proc(tid: string, slot: ^Thread_Tool_Details) {
 	path := td_file_path(tid)
 	if len(path) == 0 do return
+	td_load_disk_locked(tid, slot)
+	if !slot.loaded do return
 	dir := filepath.dir(path)
 	if len(dir) > 0 && !os.exists(dir) do _ = os.make_directory(dir)
 	sb := strings.builder_make(context.temp_allocator)
@@ -494,10 +515,13 @@ td_save_disk_locked :: proc(tid: string, slot: ^Thread_Tool_Details) {
 	}
 	strings.write_string(&sb, "]}")
 	tmp := fmt.tprintf("%s.tmp", path)
-	if os.write_entire_file(tmp, transmute([]u8)strings.to_string(sb)) == nil {
-		_ = os.rename(tmp, path)
+	text := strings.to_string(sb)
+	if !utf8.valid_string(text) do text = strings.to_valid_utf8(text, "\uFFFD", context.temp_allocator) // else it can't be read back
+	if os.write_entire_file(tmp, transmute([]u8)text) == nil && os.rename(tmp, path) == nil {
+		slot.dirty = false
+	} else {
+		_ = os.remove(tmp)
 	}
-	slot.dirty = false
 }
 
 @(private = "file")
@@ -802,22 +826,37 @@ tool_details_clear_thread :: proc(tid: string) {
 	if len(tid) == 0 do return
 	sync.mutex_lock(&g_tool_details_mu)
 	defer sync.mutex_unlock(&g_tool_details_mu)
+	td_free_locked(tid)
+}
+
+@(private = "file")
+td_free_locked :: proc(tid: string) {
 	h := td_heap()
 	if slot, ok := g_tool_details[tid]; ok {
 		for &it in slot.items do tool_detail_free(&it, h)
 		delete(slot.items)
 		free(slot, h)
-		k_owned := ""
-		for k in g_tool_details {
-			if k == tid {
-				k_owned = k
-				break
-			}
-		}
-		delete_key(&g_tool_details, tid)
-		if len(k_owned) > 0 do delete(k_owned, h)
+		k_owned, _ := delete_key(&g_tool_details, tid)
+		delete(k_owned, h)
 		g_tool_details_rev += 1
 	}
+}
+
+TOOL_DETAILS_REST :: 10 * time.Minute
+
+// The service lets go of a closed chat's records (`tid`), or of every chat's untouched for `rest`.
+// They are on disk and come back when asked for; what can't be saved stays.
+tool_details_rest :: proc(tid := "", rest := TOOL_DETAILS_REST) {
+	sync.mutex_lock(&g_tool_details_mu)
+	defer sync.mutex_unlock(&g_tool_details_mu)
+	gone := make([dynamic]string, 0, 8, context.temp_allocator)
+	for k, slot in g_tool_details {
+		if len(tid) > 0 ? k != tid : time.tick_since(slot.used) < rest do continue
+		if slot.dirty do td_save_disk_locked(k, slot)
+		if !slot.dirty do append(&gone, k)
+		else do slot.used = time.tick_now() // couldn't be saved: tried again after another rest
+	}
+	for k in gone do td_free_locked(k)
 }
 
 tool_details_clear_all :: proc() {
