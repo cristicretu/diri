@@ -46,12 +46,15 @@ Term_Prog :: struct {
 	label_len:   int,
 	bundle_buf:  [256]u8, // ".../Foo.app" when the program lives in an app bundle
 	bundle_len:  int,
+	runs_buf:    [32]u8, // at_shell: what the shell was started to run (term_running.odin)
+	runs_len:    int,
 }
 
 Term_Fg_State :: struct {
 	prog:          Term_Prog,
 	valid:         bool,
 	pid:           i32,
+	jobs:          int, // a remote shell's background jobs, as its host last said (term_running.odin)
 	gen:           u32, // bumps when the program, label or cwd changes
 	since_sec:     f64, // last check that still saw the previous program (approximate start)
 	checked_sec:   f64,
@@ -281,6 +284,7 @@ term_prog_classify :: proc(exe_path: string, argv: []string) -> (p: Term_Prog) {
 		p.icon = .Terminal
 		set_name(&p, strings.trim_prefix(name, "-"))
 		label_put(&p, term_prog_name(&p))
+		p.runs_len = copy(p.runs_buf[:], clip_utf8(term_shell_runs(argv), len(p.runs_buf)))
 		return
 	}
 
@@ -494,7 +498,6 @@ pid_pgid :: proc(pid: i32) -> i32 {
 	return i32(bi.pbi_pgid)
 }
 
-@(private = "file")
 pid_exe :: proc(pid: i32, buf: []u8) -> string {
 	n := darwin.proc_pidpath(posix.pid_t(pid), raw_data(buf), u32(len(buf)))
 	return n > 0 ? string(buf[:n]) : ""

@@ -5,9 +5,9 @@ import "core:strings"
 
 // ── Closing sessions ─────────────────────────────────────────────────────────
 // One path for every close a person asks for: ⌘W, middle-click, the row menu and ⌫. It acts on the
-// whole sidebar selection when there is one, asks first when Settings › General says so, and then shows
-// the session that was open before instead of the new-session view. A shell that ends by itself lands
-// the same way (term_end.odin).
+// whole sidebar selection when there is one, asks first when Settings › General says so or when it would
+// end what runs in a terminal, and then shows the session that was open before instead of the
+// new-session view. A shell that ends by itself lands the same way (term_end.odin).
 //
 // Where it lands: another pane of the same split, else the session viewed last, else the nearest one in
 // the sidebar (above, or below when it was the top one). Closed chats are put away, so they are never
@@ -15,8 +15,9 @@ import "core:strings"
 //
 // A chat that is closed goes to Closed, under the list (sidebar_g.odin): nothing in it ends, a click opens
 // it again, and work it was doing carries on. Closing it there puts it in History, as every close did
-// before. Terminals, notes, browsers and sessions on another machine have nothing to come back to once
-// closed, so they end; ⌘Z brings back either kind.
+// before. A terminal with a program or background jobs in it ends, for good (term_running.odin); an idle
+// shell, a note and a browser leave the list and ⌘Z brings them back, and a session on another machine
+// ends there.
 
 SBC_HIST :: 32
 ID_CLOSE_CONFIRM :: Widget_Id(189)
@@ -27,11 +28,17 @@ Sidebar_Close_State :: struct {
 	hist_n:  int,
 	confirm: bool, // Settings › General › Ask before closing a session
 	// What the open question is about.
-	ids:     [MAX_AGENTS]Sbsel_Id,
-	ids_n:   int,
-	draft1:  int, // a draft instead, + 1
-	ok_r:    Rect,
-	no_r:    Rect,
+	ids:          [MAX_AGENTS]Sbsel_Id,
+	ids_n:        int,
+	draft1:       int, // a draft instead, + 1
+	remove:       bool, // remove the project of `ids`
+	remove_group: int, // project index to remove (kept in case all rows exit while the question is open)
+	run_n:        int, // terminals among `ids` with a program or background jobs running, as of the question
+	run_buf:      [32]u8, // the first one's program
+	run_len:      int,
+	run_jobs:     int, // or the first one's background jobs, when no program is in front
+	ok_r:         Rect,
+	no_r:         Rect,
 }
 
 // Once per frame: one id compare when nothing changed.
@@ -194,14 +201,37 @@ sbc_next_without_group :: proc(app: ^App_State, g: int, keep_drafts := false) ->
 
 sbc_close :: proc(app: ^App_State, ids: []Sbsel_Id) {
 	if len(ids) == 0 do return
-	if app.sbc.confirm {
-		app.sbc.ids_n = copy(app.sbc.ids[:], ids)
-		app.sbc.draft1 = 0
-		sbc_ask(app)
+	runs := term_rows_running(app, ids)
+	if sbc_note_runs(app, runs) || app.sbc.confirm {
+		sbc_ask_ids(app, ids)
 		return
 	}
-	_ = sbsel_bulk_close(app, ids)
+	_ = sbsel_bulk_close(app, ids, runs)
 	sbsel_clear(app)
+}
+
+sbc_ask_ids :: proc(app: ^App_State, ids: []Sbsel_Id, remove := false, remove_group := -1) {
+	st := &app.sbc
+	st.ids_n = copy(st.ids[:], ids)
+	st.draft1, st.remove, st.remove_group = 0, remove, remove_group
+	sbc_ask(app)
+}
+
+// Records the first running terminal from `runs`, for the question. True when something runs.
+sbc_note_runs :: proc(app: ^App_State, runs: []Term_Run) -> bool {
+	st := &app.sbc
+	st.run_n, st.run_len, st.run_jobs = 0, 0, 0
+	for r in runs {
+		if !term_runs(r) do continue
+		if st.run_n == 0 do st.run_len, st.run_jobs = copy(st.run_buf[:], clip_utf8(r.name, len(st.run_buf))), r.jobs
+		st.run_n += 1
+	}
+	return st.run_n > 0
+}
+
+// Looks up what runs in the terminals among `ids`, for the question. True when something does.
+sbc_note_running :: proc(app: ^App_State, ids: []Sbsel_Id) -> bool {
+	return sbc_note_runs(app, term_rows_running(app, ids))
 }
 
 // Row `idx` is kept when it is closed: a chat, on this machine.
@@ -230,16 +260,21 @@ sbc_shelve :: proc(app: ^App_State, idx: int, keep_redo := false) {
 	sbg_settle(app, idx, true)
 }
 
-// The project menu's Close all.
-sbc_ask_group :: proc(app: ^App_State, g: int) {
+// The project menu's Close all and Remove project: true when the question is up instead. Removing asks
+// only about what runs in a terminal.
+sbc_group_asks :: proc(app: ^App_State, g: int, remove := false) -> bool {
 	ids: [MAX_AGENTS]Sbsel_Id
 	n := 0
 	for i in 0 ..< app.agent_count {
-		if app.agents[i].group != g || app.agents[i].archived || len(agent_id(&app.agents[i])) == 0 || sbg_closed_now(app, i) do continue
+		if app.agents[i].group != g || len(agent_id(&app.agents[i])) == 0 do continue
+		if !remove && (app.agents[i].archived || sbg_closed_now(app, i)) do continue
 		sbsel_id_set(&ids[n], agent_id(&app.agents[i]))
 		n += 1
 	}
-	sbc_close(app, ids[:n])
+	runs := sbc_note_running(app, ids[:n])
+	if n == 0 || (!runs && (remove || !app.sbc.confirm)) do return false
+	sbc_ask_ids(app, ids[:n], remove, remove ? g : -1)
+	return true
 }
 
 // ⌫: one key with nothing held, so it asks before it ends many terminals at once.
@@ -250,9 +285,8 @@ sbc_close_bare :: proc(app: ^App_State, ids: []Sbsel_Id) {
 		sbc_close(app, ids)
 		return
 	}
-	app.sbc.ids_n = copy(app.sbc.ids[:], ids)
-	app.sbc.draft1 = 0
-	sbc_ask(app)
+	_ = sbc_note_running(app, ids)
+	sbc_ask_ids(app, ids)
 }
 
 sbc_close_one :: proc(app: ^App_State, idx: int) {
@@ -270,7 +304,7 @@ sbc_close_draft :: proc(app: ^App_State, i: int) {
 	if i < 0 || i >= MAX_HOME_DRAFTS || !app.home_drafts.d[i].used do return
 	if app.sbc.confirm && len(strings.trim_space(hd_text(&app.home_drafts.d[i]))) > 0 {
 		app.sbc.ids_n = 0
-		app.sbc.draft1 = i + 1
+		app.sbc.draft1, app.sbc.remove, app.sbc.remove_group, app.sbc.run_n = i + 1, false, -1, 0
 		sbc_ask(app)
 		return
 	}
@@ -341,10 +375,17 @@ Sbc_Str :: enum u8 {
 	Title_One,
 	Title_Many,
 	Title_Draft,
+	Title_Remove,
+	Title_End,
+	Title_Job,
+	Title_Jobs,
 	Busy_One,
 	Busy_Some,
+	Busy_End,
 	Cancel,
 	Close,
+	End_Close,
+	End_Remove,
 	Discard,
 }
 
@@ -359,6 +400,13 @@ SBC_STRINGS := [Locale][Sbc_Str]string{
 		.Cancel      = "Cancel",
 		.Close       = "Close",
 		.Discard     = "Discard",
+		.Title_Remove = "Remove this project?",
+		.Title_End   = "Still running %s. End it and close?",
+		.Title_Job   = "Still running 1 background job. End it and close?",
+		.Title_Jobs  = "Still running %d background jobs. End them and close?",
+		.Busy_End    = "%d still running and will end.",
+		.End_Close   = "End and close",
+		.End_Remove  = "End and remove",
 	},
 	.ES = {
 		.Setting     = "Preguntar antes de cerrar una sesión",
@@ -370,6 +418,13 @@ SBC_STRINGS := [Locale][Sbc_Str]string{
 		.Cancel      = "Cancelar",
 		.Close       = "Cerrar",
 		.Discard     = "Descartar",
+		.Title_Remove = "¿Quitar este proyecto?",
+		.Title_End   = "%s sigue en marcha. ¿Terminarlo y cerrar?",
+		.Title_Job   = "Sigue en marcha 1 tarea en segundo plano. ¿Terminarla y cerrar?",
+		.Title_Jobs  = "Siguen en marcha %d tareas en segundo plano. ¿Terminarlas y cerrar?",
+		.Busy_End    = "Se terminará lo que sigue en marcha en %d.",
+		.End_Close   = "Terminar y cerrar",
+		.End_Remove  = "Terminar y quitar",
 	},
 	.ZH = {
 		.Setting     = "关闭会话前询问",
@@ -381,26 +436,47 @@ SBC_STRINGS := [Locale][Sbc_Str]string{
 		.Cancel      = "取消",
 		.Close       = "关闭",
 		.Discard     = "丢弃",
+		.Title_Remove = "移除此项目？",
+		.Title_End   = "%s 仍在运行。结束并关闭？",
+		.Title_Job   = "1 个后台任务仍在运行。结束并关闭？",
+		.Title_Jobs  = "%d 个后台任务仍在运行。结束并关闭？",
+		.Busy_End    = "%d 个仍在运行，将被结束。",
+		.End_Close   = "结束并关闭",
+		.End_Remove  = "结束并移除",
 	},
 }
 
 sbc_tr :: proc(loc: Locale, s: Sbc_Str) -> string {return SBC_STRINGS[loc][s]}
 
-// Titles of what would close (one line), and how many are still working.
-@(private = "file")
-sbc_facts :: proc(app: ^App_State) -> (title, name: string, busy: int) {
+// What the question says: its title, what it is about, what is still working, and the answer.
+sbc_facts :: proc(app: ^App_State) -> (title, name, line, ok: string) {
 	st := &app.sbc
-	if st.draft1 > 0 do return sbc_tr(app.locale, .Title_Draft), home_draft_label(app, st.draft1 - 1), 0
-	first := -1
+	loc := app.locale
+	if st.draft1 > 0 do return sbc_tr(loc, .Title_Draft), home_draft_label(app, st.draft1 - 1), "", sbc_tr(loc, .Discard)
+	first, busy := -1, 0
 	for k in 0 ..< st.ids_n {
 		i := find_agent_idx_by_id(app, sbsel_id_str(&st.ids[k]))
 		if i < 0 do continue
 		if first < 0 do first = i
 		if row_working(&app.agents[i]) || resolve_agent_status(&app.agents[i]) == .Working do busy += 1
 	}
-	if st.ids_n > 1 do return fmt.tprintf(SBC_STRINGS[app.locale][.Title_Many], st.ids_n), "", busy
-	if first >= 0 do name = agent_title(&app.agents[first], app.locale)
-	return sbc_tr(app.locale, .Title_One), name, busy
+	ok = sbc_tr(loc, st.remove ? .End_Remove : st.run_n > 0 ? .End_Close : .Close)
+	if st.run_n > 0 do line = fmt.tprintf(SBC_STRINGS[loc][.Busy_End], st.run_n)
+	else if busy > 0 do line = fmt.tprintf(SBC_STRINGS[loc][.Busy_Some], busy)
+	if st.remove {
+		g := first >= 0 ? app.agents[first].group : st.remove_group
+		if g >= 0 && g < app.group_count do name = group_label(&app.groups[g], loc)
+		return sbc_tr(loc, .Title_Remove), name, line, ok
+	}
+	if st.ids_n > 1 do return fmt.tprintf(SBC_STRINGS[loc][.Title_Many], st.ids_n), "", line, ok
+	if first >= 0 do name = agent_title(&app.agents[first], loc)
+	switch {
+	case st.run_n == 0: return sbc_tr(loc, .Title_One), name, busy > 0 ? sbc_tr(loc, .Busy_One) : "", ok
+	case st.run_jobs == 1: return sbc_tr(loc, .Title_Job), name, "", ok
+	case st.run_jobs > 1: return fmt.tprintf(SBC_STRINGS[loc][.Title_Jobs], st.run_jobs), name, "", ok
+	}
+	prog := string(st.run_buf[:st.run_len])
+	return fmt.tprintf(SBC_STRINGS[loc][.Title_End], prog), name == prog ? "" : name, "", ok
 }
 
 @(private = "file")
@@ -413,17 +489,17 @@ sbc_ask :: proc(app: ^App_State) {
 // Once per frame, so the dialog follows the window.
 sbc_confirm_layout :: proc(app: ^App_State, width, height: f32) {
 	if !behavior_is_open(&app.beh, ID_CLOSE_CONFIRM) do return
-	_, name, busy := sbc_facts(app)
-	w := min(width - 48, 340)
+	title, name, line, _ := sbc_facts(app)
+	w := min(width - 48, max(340, measure_text(title, 15.0, .Medium) + 42)) // the question is never cut for a long program name
 	h: f32 = 20 + 22 + 18 + 30 + 18
 	if len(name) > 0 do h += 22
-	if busy > 0 do h += 20
+	if len(line) > 0 do h += 20
 	behavior_set_overlay_bounds(&app.beh, ID_CLOSE_CONFIRM, Rect{(width - w) * 0.5, (height - h) * 0.42, w, h})
 }
 
 sbc_confirm_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, r: Rect, width, height, sc, mx, my: f32, top: bool) {
 	st := &app.sbc
-	title, name, busy := sbc_facts(app)
+	title, name, line, ok := sbc_facts(app)
 	draw_rect(dl, Rect{0, 0, width, height}, th.backdrop)
 	dr := rect_scale_center(r, sc)
 	draw_surface(dl, dr, 5, 16.0, th, 3)
@@ -437,11 +513,9 @@ sbc_confirm_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, r: Rect, w
 		draw_text_ellipsized(dl, name, x, Rect{x, y, tw, 20}, tw, 13.0, th.text_secondary, .Regular)
 		y += 22
 	}
-	if busy > 0 {
-		line := st.ids_n > 1 ? fmt.tprintf(SBC_STRINGS[app.locale][.Busy_Some], busy) : sbc_tr(app.locale, .Busy_One)
+	if len(line) > 0 {
 		draw_text_ellipsized(dl, line, x, Rect{x, y, tw, 20}, tw, 13.0, th.text_secondary, .Regular)
 	}
-	ok := sbc_tr(app.locale, st.draft1 > 0 ? .Discard : .Close)
 	no := sbc_tr(app.locale, .Cancel)
 	ok_w := max(72, measure_text(ok, 12.5, .Regular) + 30)
 	no_w := max(72, measure_text(no, 12.5, .Regular) + 30)
@@ -461,8 +535,17 @@ sbc_confirm_yes :: proc(app: ^App_State) {
 		st.draft1 = 0
 		return
 	}
-	_ = sbsel_bulk_close(app, st.ids[:st.ids_n])
-	st.ids_n = 0
+	if st.remove {
+		g := st.remove_group
+		for &d in st.ids[:st.ids_n] {
+			if i := find_agent_idx_by_id(app, sbsel_id_str(&d)); i >= 0 {
+				g = app.agents[i].group
+				break
+			}
+		}
+		if g >= 0 && g < app.group_count do remove_project_group(app, g)
+	} else do _ = sbsel_bulk_close(app, st.ids[:st.ids_n])
+	st.ids_n, st.remove, st.remove_group = 0, false, -1
 	sbsel_clear(app)
 }
 

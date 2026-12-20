@@ -487,6 +487,7 @@ Fg_Info :: struct {
 	exe:  string,
 	argv: []string,
 	cwd:  string,
+	jobs: u16, // background and paused jobs of its shells; last and optional, helpers from before it leave it out
 }
 
 FG_ARGV_MAX :: 32
@@ -500,6 +501,7 @@ write_fg :: proc(buf: ^[dynamic]u8, f: Fg_Info) {
 	put_u16(w, u16(n))
 	for a in f.argv[:n] do put_str(w, a)
 	put_str(w, f.cwd)
+	put_u16(w, f.jobs)
 	end(w, s)
 }
 
@@ -515,6 +517,7 @@ read_fg :: proc(p: []u8, allocator := context.temp_allocator) -> (f: Fg_Info, ok
 	for i in 0 ..< n do argv[i] = get_str(&r)
 	f.argv = argv
 	f.cwd = get_str(&r)
+	if r.ok && len(r.data) - r.off >= 2 do f.jobs = get_u16(&r)
 	ok = r.ok && valid_sid(f.sid)
 	return
 }

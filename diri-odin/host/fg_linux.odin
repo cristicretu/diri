@@ -30,18 +30,37 @@ fg_pid_argv :: proc(pid: i32) -> (exe: string, argv: []string) {
 	return fg_pid_exe(pid), parts
 }
 
-// /proc/<pid>/task/<pid>/children (CONFIG_PROC_CHILDREN); a child whose pgid is `pgid`.
+// A child whose pgid is `pgid`.
 fg_child_in_group :: proc(pgid: i32) -> i32 {
-	p := fg_itoa(pgid)
-	data, err := os.read_entire_file_from_path(strings.concatenate({"/proc/", p, "/task/", p, "/children"}, context.temp_allocator), context.temp_allocator)
-	if err != nil do return 0
 	found: i32 = 0
-	for f in strings.fields(string(data), context.temp_allocator) {
-		k, ok := strconv.parse_int(f)
-		if !ok do continue
-		if posix.getpgid(posix.pid_t(k)) == posix.pid_t(pgid) do found = i32(k)
-	}
+	for k in fg_children(pgid) do if posix.getpgid(posix.pid_t(k)) == posix.pid_t(pgid) do found = k
 	return found
+}
+
+// /proc/<pid>/task/*/children (CONFIG_PROC_CHILDREN): every thread, deduplicated,
+// so children spawned from worker threads are not missed.
+fg_children :: proc(pid: i32) -> []i32 {
+	p := fg_itoa(pid)
+	task_dir := strings.concatenate({"/proc/", p, "/task"}, context.temp_allocator)
+	d := posix.opendir(strings.clone_to_cstring(task_dir, context.temp_allocator))
+	if d == nil do return nil
+	defer posix.closedir(d)
+	out := make([dynamic]i32, context.temp_allocator)
+	for {
+		e := posix.readdir(d)
+		if e == nil do break
+		tid := string(cstring(&e.d_name[0]))
+		if len(tid) == 0 || tid[0] < '0' || tid[0] > '9' do continue
+		data, err := os.read_entire_file_from_path(strings.concatenate({task_dir, "/", tid, "/children"}, context.temp_allocator), context.temp_allocator)
+		if err != nil do continue
+		next: for f in strings.fields(string(data), context.temp_allocator) {
+			k, ok := strconv.parse_int(f)
+			if !ok || k <= 1 do continue
+			for prev in out do if prev == i32(k) do continue next
+			append(&out, i32(k))
+		}
+	}
+	return out[:]
 }
 
 fg_itoa :: proc(v: i32) -> string {

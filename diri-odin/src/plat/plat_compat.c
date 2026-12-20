@@ -81,22 +81,44 @@ void diri_os_proc_usage(double *cpu_ms, uint64_t *idle, uint64_t *interrupt) {
 int32_t diri_pty_fg_pgid(int32_t fd) { return (int32_t)tcgetpgrp(fd); }
 
 int32_t diri_proc_children(int32_t ppid, void *buf, int32_t size) { // pids; returns how many, as proc_listchildpids does
-    char path[96], text[4096];
-    snprintf(path, sizeof path, "/proc/%d/task/%d/children", ppid, ppid);
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return 0;
-    ssize_t n = read(fd, text, sizeof text - 1);
-    close(fd);
-    text[n > 0 ? n : 0] = 0;
     int32_t count = 0, cap = size / 4, *out = buf;
-    for (char *p = text; *p && count < cap;) {
-        char *end;
-        long v = strtol(p, &end, 10);
-        if (end == p) break;
-        out[count++] = (int32_t)v;
-        p = end;
-        while (*p == ' ') p++;
+    if (ppid <= 0 || !out || cap <= 0) return 0;
+    char task_dir[64];
+    snprintf(task_dir, sizeof task_dir, "/proc/%d/task", ppid);
+    DIR *dir = opendir(task_dir);
+    if (!dir) return 0;
+    struct dirent *de;
+    while (count < cap && (de = readdir(dir)) != NULL) {
+        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+        char path[128];
+        if ((size_t)snprintf(path, sizeof path, "/proc/%d/task/%s/children", ppid, de->d_name) >= sizeof path) continue;
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        char text[8192];
+        size_t total = 0;
+        while (total + 1 < sizeof text) {
+            ssize_t n = read(fd, text + total, sizeof text - 1 - total);
+            if (n <= 0) break;
+            total += (size_t)n;
+        }
+        close(fd);
+        text[total] = 0;
+        for (char *p = text; *p && count < cap;) {
+            char *end;
+            long v = strtol(p, &end, 10);
+            if (end == p) break;
+            p = end;
+            while (*p == ' ' || *p == '\t' || *p == '\n') p++;
+            if (v <= 1) continue;
+            int32_t pid = (int32_t)v;
+            int dup = 0;
+            for (int32_t i = 0; i < count; i++) {
+                if (out[i] == pid) { dup = 1; break; }
+            }
+            if (!dup) out[count++] = pid;
+        }
     }
+    closedir(dir);
     return count;
 }
 

@@ -405,10 +405,12 @@ sbsel_idx :: proc(app: ^App_State, d: ^Sbsel_Id) -> int {
 	return find_agent_idx_by_id(app, sbsel_id_str(d))
 }
 
-// Closes `ids`: chats go to Closed, the rest end (sidebar_close.odin). Rows that are in Closed already are
-// left there when others are closed with them; closed on their own, they go to History.
-sbsel_bulk_close :: proc(app: ^App_State, ids: []Sbsel_Id) -> int {
+// Closes `ids`: chats go to Closed, terminals with something running end, the rest leave the list
+// (sidebar_close.odin). Rows that are in Closed already are left there when others are closed with them;
+// closed on their own, they go to History.
+sbsel_bulk_close :: proc(app: ^App_State, ids: []Sbsel_Id, prechecked: []Term_Run = nil) -> int {
 	st := &app.sbsel
+	running := len(prechecked) == len(ids) ? prechecked : term_rows_running(app, ids)
 	sbc_keep_drafts(app, ids) // sidebar_close.odin
 	next := sbc_next(app, ids)
 	st.batch += 1
@@ -417,7 +419,7 @@ sbsel_bulk_close :: proc(app: ^App_State, ids: []Sbsel_Id) -> int {
 	n := 0
 	many := len(ids) > MAX_UNDO_CLOSED
 	if many do st.away_n, st.away_batch = 0, st.batch
-	for &d in ids {
+	for &d, k in ids {
 		idx := sbsel_idx(app, &d)
 		if idx < 0 || (open && sbg_closed_now(app, idx)) do continue
 		if open && sbc_shelves(app, idx) {
@@ -428,7 +430,10 @@ sbsel_bulk_close :: proc(app: ^App_State, ids: []Sbsel_Id) -> int {
 			}
 			sbc_shelve(app, idx)
 		}
-		else do close_session_at(app, idx)
+		else if term_runs(running[k]) { // ended for good: no undo entry
+			term_row_end(app, &app.agents[idx])
+			close_session_at(app, idx, false)
+		} else do close_session_at(app, idx)
 		n += 1
 		// Stamp the undo entry this close pushed (remote sessions push none) so one ⌘Z restores all.
 		if c := app.undo_closed_count; c > 0 && agent_id(&app.undo_closed[c - 1].agent) == sbsel_id_str(&d) {

@@ -577,8 +577,12 @@ dt_resize :: proc(t: ^Dterm, want_cols, want_rows: int) {
 
 @(private = "file")
 dt_end :: proc(t: ^Dterm) {
+	program := t.d1 == nil && t.running && term_runs(term_running(t.ts)) // term_running.odin
 	d1h_kill(t)
-	if t.ts != nil && t.ts.pid > 0 && !t.ts.exited do diri_proc_kill_group(t.ts.pid)
+	if t.ts != nil && t.ts.pid > 0 && !t.ts.exited {
+		if program do dterm_end_tree(t.ts.pid)
+		else do diri_proc_kill_group(t.ts.pid)
+	}
 	for i in 0 ..< len(g_dterm.terms) {
 		if g_dterm.terms[i] == t {
 			sync.mutex_lock(&g_dterm.mu)
@@ -795,6 +799,8 @@ dt_request :: proc(o: json.Object) -> string {
 		json_write_str(&sb, t != nil ? dterm_plain_text(t.ts, context.temp_allocator) : "")
 		if t != nil && t.ts.use_alt do dterm_screen_json(&sb, t.ts) // what a full-screen program shows
 		fmt.sbprintf(&sb, `,"pid":%d,"cols":%d,"rows":%d}`, dterm_child_pid(t), t != nil ? t.ts.primary.cols : 0, t != nil ? t.ts.primary.rows : 0)
+	case "term_running":
+		return dterm_running_reply(o) // term_running.odin
 	case "term_flush": // machine_backup.odin: flush index.json and every .snap before archiving
 		dterm_save_all()
 		strings.write_string(&sb, `{"ev":"term_flush","ok":true}`)
@@ -1084,6 +1090,7 @@ dt_loop :: proc(_: ^thread.Thread) {
 		}
 		if len(pending) > 0 do timeout = timeout < 0 ? 1000 : min(timeout, 1000)
 		if len(g_dterm_reap) > 0 do timeout = timeout < 0 ? 1000 : min(timeout, 1000)
+		if due := dterm_ending_due(); due > 0 do timeout = timeout < 0 ? i32(max(0, due - now)) : min(timeout, i32(max(0, due - now)))
 		timeout = phone_term_timeout(now, timeout) // phone_term.odin
 		_ = posix.poll(raw_data(pfds), posix.nfds_t(len(pfds)), timeout)
 
@@ -1200,6 +1207,7 @@ dt_loop :: proc(_: ^thread.Thread) {
 		fam_pump() // requests from the daemon's main thread, and the list it publishes
 		phone_term_tick(now) // phone_term.odin: requests from phones, and status for their list
 		if g_dterm.index_dirty do dt_write_index()
+		dterm_ending_tick(now)
 		ri := 0
 		for ri < len(g_dterm_reap) {
 			code: i32
@@ -1354,6 +1362,7 @@ dterm_service_stop :: proc(kill: bool) {
 	dt_wake()
 	thread.join(g_dterm.th)
 	thread.destroy(g_dterm.th)
+	dterm_ending_tick(0, all = true)
 	for t in g_dterm.terms do dterm_conversation_update(t) // term_conversation.odin: while the agents still run
 	dterm_save_all()
 	for t in g_dterm.terms {
@@ -1423,6 +1432,7 @@ dterm_handoff_park :: proc() {
 	g_dterm.park = true
 	dt_wake()
 	sync.sema_wait(&g_dterm.parked)
+	dterm_ending_tick(0, all = true) // the next build doesn't know about them
 }
 
 // Writes the parked terminals into the handoff file (nothing unless dterm_handoff_park ran).

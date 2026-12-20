@@ -45,6 +45,7 @@ Holder :: struct {
 	fg_exe:     string,
 	fg_argv:    [dynamic]string,
 	fg_cwd:     string,
+	fg_jobs:    u16,
 	// FLAG_PIPE_STDIN: the agent's stdin (-1 = the PTY)
 	stdin_r:    posix.FD,
 	stdin_w:    posix.FD,
@@ -211,12 +212,29 @@ holder_reap :: proc(h: ^Holder) {
 }
 
 holder_kill :: proc(h: ^Holder) {
-	if h.child > 0 {
+	session: posix.pid_t
+	procs: [dynamic]End_Proc
+	if end_program_runs(h) { // end.odin
+		session = posix.getsid(h.child)
+		if exe := fg_pid_exe(i32(h.child)); len(exe) > 0 && session > 0 {
+			append(&procs, End_Proc{i32(h.child), strings.clone(exe)})
+			end_tree(&procs, session)
+		}
+	}
+	if len(procs) > 0 {
+		for p in procs do posix.kill(posix.pid_t(p.pid), .SIGTERM) // once each: a second one means "now" to some
+	} else if h.child > 0 {
 		posix.kill(-h.child, .SIGHUP)
 		posix.kill(-h.child, .SIGTERM)
 	}
 	posix.unlink(strings.clone_to_cstring(sock_path(h.sid), context.temp_allocator))
 	posix.unlink(strings.clone_to_cstring(meta_path(h.sid), context.temp_allocator))
+	if len(procs) > 0 {
+		holder_close_client(h)
+		posix.close(h.listen)
+		posix.close(h.master)
+		end_wait_and_kill(h.child, session, &procs)
+	}
 	posix._exit(0)
 }
 

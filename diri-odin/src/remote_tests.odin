@@ -9,6 +9,7 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "../sysport/posix"
@@ -775,6 +776,88 @@ test_remote_fg_report_and_clone_lookup :: proc(t: ^testing.T) {
 	testing.expect_value(t, term_prog_name(&ts.tn.prog), "sleep")
 	testing.expect(t, !ts.tn.prog.at_shell)
 	testing.expect(t, !remote_fg_apply(ts, pid, exe, argv, "/tmp", 2.0)) // same report: no change
+}
+
+// Closing a terminal on a host ends a program that ignores being asked, a few seconds later.
+@(test)
+test_remote_close_kills_what_ignores_it :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := fixture_make(t)
+	if !ok do return
+	defer fixture_destroy(&f)
+	cn := remote_conn_start("fixture")
+	defer remote_conn_stop(cn)
+	if !testing.expect(t, wait_state(cn, .Online, 30_000)) do return
+	sid := "eeee00000002"
+	file := strings.concatenate({f.home, "/pid"}, context.temp_allocator)
+	script := strings.concatenate({"trap '' HUP TERM; echo $$ > ", file, "; exec /bin/sleep 60"}, context.temp_allocator)
+	remote_conn_push(cn, Remote_Cmd{kind = .Spawn, sid = strings.clone(sid), frame = spawn_frame(sid, {"/bin/sh", "-c", script})})
+	pid := 0
+	for _ in 0 ..< 500 {
+		data, _ := os.read_entire_file_from_path(file, context.temp_allocator)
+		pid = strconv.parse_int(strings.trim_space(string(data))) or_else 0
+		if pid > 0 do break
+		time.sleep(20 * time.Millisecond)
+	}
+	if !testing.expect(t, pid > 0, "it runs on the host") do return
+	time.sleep(300 * time.Millisecond)
+	remote_conn_push(cn, Remote_Cmd{kind = .Kill, sid = strings.clone(sid)})
+	time.sleep(1500 * time.Millisecond)
+	testing.expect(t, diri_proc_start_us(i32(pid)) != 0, "it gets time to end")
+	for _ in 0 ..< 500 {
+		if diri_proc_start_us(i32(pid)) == 0 do break
+		time.sleep(20 * time.Millisecond)
+	}
+	testing.expect_value(t, diri_proc_start_us(i32(pid)), 0)
+}
+
+// The host counts the background jobs of a shell at its prompt, says when one ended without a word, and
+// closing the terminal ends them, nohup or not.
+@(test)
+test_remote_background_jobs :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := fixture_make(t)
+	if !ok do return
+	defer fixture_destroy(&f)
+	cn := remote_conn_start("fixture")
+	defer remote_conn_stop(cn)
+	if !testing.expect(t, wait_state(cn, .Online, 30_000)) do return
+	sid := "eeee00000003"
+	remote_conn_push(cn, Remote_Cmd{kind = .Spawn, sid = strings.clone(sid), frame = spawn_frame(sid, {"/bin/bash", "--norc", "--noprofile", "-i"})})
+	sv: [2]posix.FD
+	posix.socketpair(.UNIX, .STREAM, .IP, &sv)
+	remote_fd_flags(sv[0], true)
+	remote_fd_flags(sv[1], true)
+	remote_conn_push(cn, Remote_Cmd{kind = .Attach, sid = strings.clone(sid), mux_fd = sv[1], cols = 80, rows = 24})
+	defer posix.close(sv[0])
+	type :: proc(fd: posix.FD, line: string) {_ = posix.write(fd, raw_data(line), uint(len(line)))}
+	jobs :: proc(cn: ^Remote_Conn, sid: string, want: int) -> bool {
+		for _ in 0 ..< 500 {
+			sync.mutex_lock(&cn.mu)
+			got := -1
+			for e in cn.fgs do if e.sid == sid do got = e.jobs
+			sync.mutex_unlock(&cn.mu)
+			if got == want do return true
+			time.sleep(20 * time.Millisecond)
+		}
+		return false
+	}
+	testing.expect(t, jobs(cn, sid, 0), "none at first")
+	file := strings.concatenate({f.home, "/jobs-pid"}, context.temp_allocator)
+	type(sv[0], strings.concatenate({"nohup /bin/sleep 631 >/dev/null 2>&1 & echo $! > ", file, "\n"}, context.temp_allocator))
+	testing.expect(t, jobs(cn, sid, 1), "one job")
+	type(sv[0], "/bin/sleep 2 | /bin/sleep 2 &\n")
+	testing.expect(t, jobs(cn, sid, 2), "a pipeline is one more")
+	testing.expect(t, jobs(cn, sid, 1), "it ended without a word")
+	data, _ := os.read_entire_file_from_path(file, context.temp_allocator)
+	pid := strconv.parse_int(strings.trim_space(string(data))) or_else 0
+	if !testing.expect(t, pid > 1 && diri_proc_start_us(i32(pid)) != 0) do return
+	remote_conn_push(cn, Remote_Cmd{kind = .Kill, sid = strings.clone(sid)})
+	for _ in 0 ..< 500 {
+		if diri_proc_start_us(i32(pid)) == 0 do break
+		time.sleep(20 * time.Millisecond)
+	}
+	testing.expect_value(t, diri_proc_start_us(i32(pid)), 0)
 }
 
 @(test)

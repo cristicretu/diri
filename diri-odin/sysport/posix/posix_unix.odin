@@ -36,6 +36,8 @@ getpid :: sys.getpid
 getppid :: sys.getppid
 getpwuid :: sys.getpwuid
 getrlimit :: sys.getrlimit
+getsid :: sys.getsid
+getpgid :: sys.getpgid
 getsockopt :: sys.getsockopt
 getuid :: sys.getuid
 kill :: sys.kill

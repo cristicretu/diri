@@ -91,7 +91,7 @@ test_origin_key :: proc(t: ^testing.T) {
 test_fg_roundtrip :: proc(t: ^testing.T) {
 	buf: [dynamic]u8
 	defer delete(buf)
-	write_fg(&buf, Fg_Info{sid = "abcd1234", pid = 42, exe = "/usr/bin/vim", argv = {"vim", "README.md"}, cwd = "/home/c/diri"})
+	write_fg(&buf, Fg_Info{sid = "abcd1234", pid = 42, exe = "/usr/bin/vim", argv = {"vim", "README.md"}, cwd = "/home/c/diri", jobs = 2})
 	typ, payload, used, st := next_frame(buf[:])
 	testing.expect_value(t, st, Parse.Ok)
 	testing.expect_value(t, typ, Msg.Fg)
@@ -103,6 +103,9 @@ test_fg_roundtrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(f.argv), 2)
 	testing.expect_value(t, f.argv[1], "README.md")
 	testing.expect_value(t, f.cwd, "/home/c/diri")
+	testing.expect_value(t, f.jobs, u16(2))
+	old, old_ok := read_fg(payload[:len(payload) - 2], context.temp_allocator) // a helper from before `jobs`
+	testing.expect(t, old_ok && old.jobs == 0 && old.cwd == "/home/c/diri")
 	_, bad := read_fg(payload[:len(payload) - 3], context.temp_allocator)
 	testing.expect(t, !bad)
 }

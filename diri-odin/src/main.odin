@@ -2741,6 +2741,12 @@ redo_close_session :: proc(app: ^App_State) -> bool {
 		target = entry.orig_idx
 	}
 	if target < 0 do return false
+	one: [1]Sbsel_Id
+	sbsel_id_set(&one[0], agent_id(&app.agents[target]))
+	if sbc_note_running(app, one[:]) { // started since ⌘Z
+		sbc_ask_ids(app, one[:])
+		return false
+	}
 
 	// Push back onto undo stack without wiping redo stack!
 	saved := app.agents[target]
@@ -3019,7 +3025,7 @@ remove_project_group :: proc(app: ^App_State, gidx: int) {
 		if app.agents[i].group == gidx {
 			thread_draft_closed(app, td_key_agent(app, i), false) // thread_drafts.odin
 			sandbox_on_session_archived(agent_id(&app.agents[i]))
-			row_release(app, &app.agents[i])
+			term_row_end(app, &app.agents[i])
 			agent_row_remove(app, i)
 		} else {
 			if app.agents[i].group > gidx {
@@ -3223,15 +3229,13 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 		}
 	case .Close_All_Sessions:
 		if app.ctx_menu.target_kind == .Group {
-			if app.sbc.confirm {
-				sbc_ask_group(app, app.ctx_menu.target_idx)
-			} else {
-				_ = close_all_sessions_in_project(app, app.ctx_menu.target_idx)
-			}
+			g := app.ctx_menu.target_idx
+			if !sbc_group_asks(app, g) do _ = close_all_sessions_in_project(app, g)
 		}
 	case .Remove_Project:
 		if app.ctx_menu.target_kind == .Group {
-			remove_project_group(app, app.ctx_menu.target_idx)
+			g := app.ctx_menu.target_idx
+			if !sbc_group_asks(app, g, remove = true) do remove_project_group(app, g)
 		}
 	case .Settle_Done, .Collapse_Island, .Split_Turn, .Split_Apart: // islands and whole splits only, above
 	}

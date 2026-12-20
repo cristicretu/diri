@@ -94,7 +94,7 @@ phone_app_apply :: proc(app: ^App_State, o: json.Object) {
 		if idx >= 0 {
 			one: [1]Sbsel_Id
 			sbsel_id_set(&one[0], agent_id(&app.agents[idx]))
-			_ = sbsel_bulk_close(app, one[:]) // ⌘Z brings it back
+			_ = sbsel_bulk_close(app, one[:]) // what runs in a terminal ends: the phone has asked already
 		}
 	case "new_term":
 		row, ok := o["row"].(json.Object)
