@@ -25,7 +25,7 @@ import "core:testing"
 //    not the thread's own: a finished PR there is somebody else's history), plus PRs the thread created
 //    (a `gh pr create` step followed by a PR URL), kept only if authored by the gh user.
 // 3. Watch: open/draft PRs of threads touched in the last 24 h are re-read every 2 min until they
-//    merge or close.
+//    merge or close; those of threads touched in the last 3 days every 30 min.
 //
 // Results live in ~/.diri-odin/pr-tracking.json (app-side; never the daemon's state.json). All git
 // and gh calls, and all file I/O, run off the main thread, one job at a time.
@@ -35,6 +35,7 @@ PRT_CAP :: 64
 PRT_MAX_PRS :: 4
 PRT_POLL_SECS :: 120
 PRT_RECENT_SECS :: 24 * 60 * 60
+PRT_POLL_OLD_SECS :: 30 * 60 // chats untouched for a day, for as long as the sidebar lists them (SBG_AUTO_CLOSE_S)
 PRT_GH_FIELDS :: "number,title,url,state,isDraft,headRefName,headRefOid,author,statusCheckRollup,reviewDecision,mergeable,latestReviews"
 
 // A pull request's state, as GitHub names it; an open one still a draft is told apart.
@@ -94,11 +95,17 @@ Prt_Thread :: struct {
 	msg_count:   int, // thread message count at the last resolve
 	resolved_at: i64,
 	polled_at:   i64,
+	merged_at:   f64, // when its last open pull request merged while the app watched, on the state edges' clock; 0 = not seen (never saved)
 }
 
 prt_str :: proc(buf: []u8, n: int) -> string { return string(buf[:n]) }
 prt_pr_url :: proc(p: ^Prt_PR) -> string { return string(p.url_buf[:p.url_len]) }
 prt_pr_is_active :: proc(p: ^Prt_PR) -> bool { return p.state == .Open || p.state == .Draft }
+
+prt_count_states :: proc(r: ^Prt_Thread) -> (n: [Pr_State]int) {
+	for i in 0 ..< r.pr_count do n[r.prs[i].state] += 1
+	return
+}
 
 // ── Candidate extraction (pure; tested) ──────────────────────────────────────
 
@@ -938,7 +945,10 @@ prt_job_done :: proc "c" (_: rawptr) {
 		merged_now := j.out.pr_count > 0 && j.out.prs[0].state == .Merged &&
 			(old == nil || old.pr_count == 0 || old.prs[0].state != .Merged)
 		if merged_now && daemon_client_connected(&g_app.client) do _ = daemon_client_write_line(&g_app.client, `{"op":"wtc_sweep"}`)
+		merged_at := old != nil ? old.merged_at : 0
+		if old != nil && row_pr_just_merged(old, &j.out) do merged_at = g_edge.t // row_pr.odin
 		r := prt_slot(id)
+		j.out.merged_at = merged_at
 		if j.kind == .Resolve {
 			j.out.msg_count = j.rec.msg_count
 			j.out.resolved_at = now
@@ -1007,8 +1017,15 @@ prt_dispatch_resolve :: proc(app: ^App_State, st: ^Store_Thread) {
 	prt_dispatch(.Resolve)
 }
 
+// Whether a chat last touched at `touched`, its pull request last read at `polled`, is due another look.
+prt_poll_due :: proc(now, touched, polled: i64) -> bool {
+	age := now - touched
+	if age > SBG_AUTO_CLOSE_S do return false
+	return now - polled >= (age > PRT_RECENT_SECS ? PRT_POLL_OLD_SECS : PRT_POLL_SECS)
+}
+
 // Once a second at most: load, save, resolve threads whose messages changed (the focused one
-// first, then any touched in the last 24 h), and poll open PRs every PRT_POLL_SECS.
+// first, then any touched in the last 24 h), and poll open PRs (prt_poll_due).
 prt_tick :: proc(app: ^App_State, is_home: bool) {
 	if !is_home do prt_apply_active(app)
 	if app.elapsed_sec - g_prt_last_tick < 1.0 do return
@@ -1041,12 +1058,11 @@ prt_tick :: proc(app: ^App_State, is_home: bool) {
 	}
 	for i in 0 ..< g_prt_count {
 		r := &g_prt[i]
-		if now - r.polled_at < PRT_POLL_SECS do continue
 		has_open := false
 		for pi in 0 ..< r.pr_count do has_open = has_open || prt_pr_is_active(&r.prs[pi])
 		if !has_open do continue // merged or closed: stop watching
 		ti := store_find_thread(&app.client.state, prt_str(r.id_buf[:], r.id_len))
-		if ti < 0 || now - app.client.state.threads[ti].updated_at > PRT_RECENT_SECS do continue
+		if ti < 0 || !prt_poll_due(now, app.client.state.threads[ti].updated_at, r.polled_at) do continue
 		g_prt_job.rec = r^
 		prt_dispatch(.Poll)
 		return

@@ -86,6 +86,7 @@ Rc_Facts :: struct {
 	parent:        string,
 	pr_number:     int,
 	pr_state:      Pr_State,
+	prs:           [Pr_State]int, // several: how many of each; empty = only the one above
 	ctx_used:      i64,
 	ctx_window:    i64,
 	preview:       string,
@@ -145,6 +146,10 @@ Rc_Str :: enum {
 	PR_Draft,
 	PR_Merged,
 	PR_Closed,
+	PRs,         // %d = how many, %s = the counts below
+	PRs_Merged,
+	PRs_Open,
+	PRs_Closed,
 	Terminal,
 	Note,
 	Changes,
@@ -174,6 +179,10 @@ RC_STRINGS := [Locale][Rc_Str]string {
 		.PR_Draft     = "Draft",
 		.PR_Merged    = "Merged",
 		.PR_Closed    = "Closed",
+		.PRs          = "%d PRs · %s",
+		.PRs_Merged   = "%d merged",
+		.PRs_Open     = "%d open",
+		.PRs_Closed   = "%d closed",
 		.Terminal     = "Terminal",
 		.Note         = "Note",
 		.Changes      = "Changes",
@@ -200,6 +209,10 @@ RC_STRINGS := [Locale][Rc_Str]string {
 		.PR_Draft     = "Borrador",
 		.PR_Merged    = "Fusionado",
 		.PR_Closed    = "Cerrado",
+		.PRs          = "%d PR · %s",
+		.PRs_Merged   = "%d fusionados",
+		.PRs_Open     = "%d abiertos",
+		.PRs_Closed   = "%d cerrados",
 		.Terminal     = "Terminal",
 		.Note         = "Nota",
 		.Changes      = "Cambios",
@@ -226,6 +239,10 @@ RC_STRINGS := [Locale][Rc_Str]string {
 		.PR_Draft     = "草稿",
 		.PR_Merged    = "已合并",
 		.PR_Closed    = "已关闭",
+		.PRs          = "%d 个 PR · %s",
+		.PRs_Merged   = "%d 个已合并",
+		.PRs_Open     = "%d 个打开",
+		.PRs_Closed   = "%d 个已关闭",
 		.Terminal     = "终端",
 		.Note         = "笔记",
 		.Changes      = "更改",
@@ -363,7 +380,16 @@ rc_fill :: proc(f: ^Rc_Facts, now: i64, loc: Locale, s: ^Rc_Section) {
 
 	rc_set(s, .Host, f.host)
 	if len(f.parent) > 0 do rc_set(s, .Parent, fmt.bprintf(b[:], rctr(loc, .Started_By), f.parent))
-	if f.pr_number > 0 {
+	if merged, open, closed := f.prs[.Merged], f.prs[.Open] + f.prs[.Draft], f.prs[.Closed]; merged + open + closed > 1 {
+		lb: [96]u8
+		l := strings.builder_from_bytes(lb[:])
+		words := [3]Rc_Str{.PRs_Merged, .PRs_Open, .PRs_Closed}
+		for n, i in ([3]int{merged, open, closed}) do if n > 0 {
+			if strings.builder_len(l) > 0 do strings.write_string(&l, loc == .ZH ? "，" : ", ")
+			fmt.sbprintf(&l, rctr(loc, words[i]), n)
+		}
+		rc_set(s, .PR, fmt.bprintf(b[:], rctr(loc, .PRs), merged + open + closed, strings.to_string(l)))
+	} else if f.pr_number > 0 {
 		if st := rc_pr_state(f.pr_state, loc); len(st) > 0 {
 			rc_set(s, .PR, fmt.bprintf(b[:], rctr(loc, .PR), f.pr_number, st))
 		}
@@ -466,6 +492,7 @@ rc_facts_for_agent :: proc(app: ^App_State, idx: int, section: Sbg_Section, cwd_
 			if r.pr_count > 0 {
 				f.pr_number = r.prs[0].number
 				f.pr_state = r.prs[0].state
+				if r.pr_count > 1 && r.pr_count < PRT_MAX_PRS do f.prs = prt_count_states(r) // a full record may be missing some
 			}
 		}
 	case .Terminal:
@@ -572,6 +599,7 @@ rc_fingerprint :: proc(app: ^App_State, kind: Sidebar_Item_Kind, idx, split: int
 		}
 	case .Agent:
 		one(&h, app, idx)
+		mix(&h, u64(g_prt_gen)) // its pull requests
 	case .Draft:
 		if idx >= 0 && idx < MAX_HOME_DRAFTS {
 			mix(&h, u64(app.home_drafts.d[idx].text_len))
@@ -855,6 +883,10 @@ test_rc_fields_chat :: proc(t: ^testing.T) {
 	rc_fill(&f, now, .EN, &s)
 	testing.expect_value(t, rc_text(&s, .Status), "Failed: Rate limited")
 	testing.expect_value(t, s.tone, Rc_Tone.Failed)
+	// Several pull requests: how many of each.
+	f = Rc_Facts{kind = .Chat, title = "x", pr_number = 412, pr_state = .Open, prs = #partial {.Merged = 2, .Draft = 1}}
+	rc_fill(&f, now, .EN, &s)
+	testing.expect_value(t, rc_text(&s, .PR), "3 PRs · 2 merged, 1 open")
 	// Unknown PR state: no line.
 	f = Rc_Facts{kind = .Chat, title = "x", pr_number = 3}
 	rc_fill(&f, now, .EN, &s)
