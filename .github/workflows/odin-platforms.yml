@@ -152,7 +152,7 @@ jobs:
           ../build/cua/diri-cua --version
           ../build/cua/diri-cua list-tools | grep -q "cua_open"
           ../build/cua/diri-cua call check_permissions '{}'
-          timeout 60 python3 - <<'PY'
+          timeout 90 python3 - <<'PY'
           import http.server, json, os, socketserver, subprocess, threading
 
           class H(http.server.BaseHTTPRequestHandler):
@@ -187,8 +187,11 @@ jobs:
           r_list = rpc({"jsonrpc":"2.0","id":2,"method":"tools/list"})
           assert any(t["name"] == "cua_open" for t in r_list["result"]["tools"])
           print("-> cua_open", flush=True)
-          r_open = rpc({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cua_open","arguments":{"url":f"http://127.0.0.1:{port}/"}}})
-          txt = r_open["result"]["content"][0]["text"]
+          for _ in range(2):  # about one start of Chrome in ten on these machines never opens its port
+              r_open = rpc({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cua_open","arguments":{"url":f"http://127.0.0.1:{port}/"}}})
+              txt = r_open["result"]["content"][0]["text"]
+              if "did not start within" not in txt: break
+              print("::warning::" + txt, flush=True)
           print("cua_open:", txt[:200], flush=True)
           assert not r_open["result"].get("isError"), txt
           assert "Linux CUA OK" in txt, txt

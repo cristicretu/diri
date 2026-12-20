@@ -115,7 +115,7 @@ if [[ "${DIRI_PLATFORM_ONLY:-0}" == "1" ]]; then exit 0; fi
 if [[ "${1:-}" == "--test" ]]; then
     also host/build.sh # the remote tests start it
     odin build src -build-mode:test -o:minimal -minimum-os-version:14.0 -out:build/diri-tests \
-        -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_THREADS=2 "-define:DIRI_BUILD_TAG=g$(git rev-parse --short HEAD 2>/dev/null || echo local)" \
+        -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_THREADS=1 "-define:DIRI_BUILD_TAG=g$(git rev-parse --short HEAD 2>/dev/null || echo local)" \
         -extra-linker-flags:"-framework Cocoa -framework CoreAudio -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework ImageIO -lsqlite3"
     finish
     exec python3 scripts/platform/run_tests.py build/diri-tests macos

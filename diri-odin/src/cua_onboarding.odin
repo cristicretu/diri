@@ -1133,7 +1133,7 @@ test_cua_onboarding_step_transitions :: proc(t: ^testing.T) {
 @(test)
 test_cua_onboarding_resume_roundtrip :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	p := fmt.tprintf("%s/test-cua-ob-%d.json", diri_data_dir(context.temp_allocator), os.get_pid())
+	p := fmt.tprintf("%s/test-cua-ob-%d.json", TEST_TMP, os.get_pid())
 	defer _ = os.remove(p)
 	want := Cua_Ob_Resume{active = true, step = .Screen_Recording, want_browser = true, want_desktop = true}
 	testing.expect(t, cua_ob_save_resume_at(p, want))
