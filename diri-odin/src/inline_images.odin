@@ -948,6 +948,28 @@ composer_inline_forget_quotes :: proc(parked := true) {
 	#reverse for e, i in g_cinline.entries do if e.quote && (parked || !e.parked) do ci_drop_entry(i)
 }
 
+// Bitmask of composer quote keys (0x80..0xFF) currently in g_cinline.entries.
+composer_inline_quote_key_mask :: proc() -> (mask: [2]u64) {
+	for e in g_cinline.entries {
+		if !e.quote || !inline_key_is_draft(int(e.key)) do continue
+		bit := u32(int(e.key) - INLINE_TOK_COMPOSER)
+		mask[bit >> 6] |= u64(1) << (bit & 63)
+	}
+	return
+}
+
+// Drops every quote entry whose key isn't in `keep`, parked or not. Attachments stay.
+composer_inline_forget_quotes_except :: proc(keep: [2]u64) {
+	#reverse for e, i in g_cinline.entries {
+		if !e.quote do continue
+		if inline_key_is_draft(int(e.key)) {
+			bit := u32(int(e.key) - INLINE_TOK_COMPOSER)
+			if (keep[bit >> 6] & (u64(1) << (bit & 63))) != 0 do continue
+		}
+		ci_drop_entry(i)
+	}
+}
+
 // How many numbered things are in the text.
 composer_inline_placed :: proc() -> (n: int) {
 	for e in g_cinline.entries do if !e.parked do n += 1

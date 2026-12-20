@@ -725,3 +725,180 @@ test_inline_quotes_block_editing :: proc(t: ^testing.T) {
 		testing.expect_value(t, composer_rows_at(&rows, composer_rows_top(&rows, li + 1) - 1), li)
 	}
 }
+
+@(test)
+test_inline_quotes_bind_appended_slice :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	iq_reset()
+	defer iq_reset()
+
+	// 1. Legacy quote (q.n == 0) in an appended draft prepends to the appended slice, not the existing draft.
+	iq_type("existing draft\n\n")
+	from := g_app.composer_field.len
+	iq_type("extra words")
+	legacy := Prompt_Stash_Entry{}
+	append(&legacy.quotes, Stash_Quote{text = "legacy quote", who = "Opus", n = 0})
+	defer delete(legacy.quotes)
+	stash_parts_apply(&g_app, &legacy, from)
+	testing.expect_value(t, iq_out(), "existing draft\n\n> [1]\n> legacy quote\n\nextra words")
+
+	// 2. thread_draft_bind joining an unbound draft onto a chat draft containing literal "[Quote 1]":
+	// the appended quote replaces "[Quote 1]" in the appended slice, leaving the existing draft untouched.
+	saved_td := g_app.thread_drafts
+	saved_active, saved_count := g_app.active_agent, g_app.agent_count
+	saved_a0 := g_app.agents[0]
+	saved_tid := strings.clone(app_active_thread_id(&g_app), context.temp_allocator)
+	defer {
+		thread_drafts_destroy(&g_app)
+		g_app.thread_drafts = saved_td
+		g_app.active_agent, g_app.agent_count = saved_active, saved_count
+		g_app.agents[0] = saved_a0
+		app_set_active_thread_id(&g_app, saved_tid)
+	}
+	g_app.thread_drafts = {}
+	g_app.agents[0] = {data = Chat_Data{}}
+	g_app.agents[0].id_len = copy(g_app.agents[0].id_buf[:], "t-bind")
+	g_app.agent_count, g_app.active_agent = 1, 0
+	app_set_active_thread_id(&g_app, "t-bind")
+	iq_reset()
+	thread_draft_bind(&g_app)
+	iq_type("Keep [Quote 1] literal")
+	// Leave the chat to an unbound surface (e.g. terminal/browser), add a quote + text, then return.
+	g_app.active_agent = -1
+	thread_draft_bind(&g_app)
+	_ = composer_quote_add("from browser", "Opus", true)
+	iq_type(" appended")
+	g_app.active_agent = 0
+	thread_draft_bind(&g_app)
+	testing.expect_value(t, iq_out(), "Keep [Quote 1] literal\n\n> [1]\n> from browser\n\nappended")
+
+	// 3. stash_parts_apply operates on the passed App_State, not hardcoded &g_app.
+	iq_reset()
+	iq_type("global stays untouched")
+	local_app := new(App_State)
+	defer free(local_app)
+	_ = field_append_text(&local_app.composer_field, "local ", true)
+	entry := Prompt_Stash_Entry{}
+	append(&entry.quotes, Stash_Quote{text = "local quote", n = 0})
+	defer delete(entry.quotes)
+	stash_parts_apply(local_app, &entry, local_app.composer_field.len)
+	testing.expect_value(t, field_str(&g_app.composer_field), "global stays untouched")
+	testing.expect(t, inline_has_tok(field_str(&local_app.composer_field)), "quote applied to passed app")
+}
+
+@(test)
+test_inline_quotes_queue_trailing_quote_plus_n :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = context.temp_allocator
+
+	// Numbered quote at the end of a queued prompt: "+1" must stay outside the quote block.
+	q := Queued_Message{prompt = "Fix this\n\n> [1]\n> quoted line"}
+	append(&q.attachments, "/x/a.png")
+	disp := qc_text(&q)
+	parts := uq_parts(disp)
+	if testing.expect_value(t, len(parts), 3) {
+		testing.expect_value(t, parts[0].n, 0)
+		testing.expect_value(t, parts[0].text, "Fix this")
+		testing.expect_value(t, parts[1].n, 1)
+		testing.expect_value(t, parts[1].text, "quoted line")
+		testing.expect_value(t, parts[2].n, 0)
+		testing.expect_value(t, parts[2].text, "+1")
+	}
+
+	// Legacy unnumbered quote at the end of a queued prompt: "+2" stays outside the quote.
+	q2 := Queued_Message{prompt = "> legacy line"}
+	append(&q2.attachments, "/x/a.png", "/x/b.md")
+	qs2, body2 := prompt_split_quotes(qc_text(&q2))
+	if testing.expect_value(t, len(qs2), 1) {
+		testing.expect_value(t, qs2[0], "legacy line")
+	}
+	testing.expect_value(t, strings.trim_space(body2), "+2")
+
+	// Non-quote ending keeps inline "  +1" suffix.
+	q3 := Queued_Message{prompt = "Fix [Image 1]"}
+	append(&q3.attachments, "/x/a.png")
+	testing.expect(t, strings.has_suffix(qc_text(&q3), "  +1"))
+}
+
+@(test)
+test_inline_quotes_edit_cancel_no_leak :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	img, doc := iq_file(t, "ec.png"), iq_file(t, "ec.md")
+	defer {os.remove(img); os.remove(doc)}
+	iq_reset()
+	defer iq_reset()
+
+	saved := g_app.client.state
+	had, active, count := g_app.client.has_state, g_app.active_agent, g_app.agent_count
+	agent := g_app.agents[0]
+	tid := strings.clone(app_active_thread_id(&g_app), context.temp_allocator)
+	defer {
+		app_set_active_thread_id(&g_app, tid)
+		g_app.client.state, g_app.client.has_state = saved, had
+		g_app.active_agent, g_app.agent_count, g_app.agents[0] = active, count, agent
+		g_msg_act.edit_mi = -1
+		g_msg_act.edit_keep_quotes = {}
+	}
+	g_app.client.state = {}
+	g_app.client.has_state = true
+	m := Store_Message{from_user = true, text = IQ_SENT, att_refs = ATT_REFS_V3}
+	append(&m.attachments, img, doc)
+	th := Store_Thread{id = "t-ec"}
+	append(&th.messages, m)
+	append(&g_app.client.state.threads, th)
+	defer {delete(m.attachments); delete(th.messages); delete(g_app.client.state.threads)}
+	g_app.agents[0] = {data = Chat_Data{}}
+	g_app.agents[0].id_len = copy(g_app.agents[0].id_buf[:], "t-ec")
+	g_app.agent_count, g_app.active_agent = 1, 0
+	app_set_active_thread_id(&g_app, "t-ec")
+
+	// Repeated Edit -> (delete an edit quote) -> Cancel with a draft quote never accumulates parked entries.
+	iq_type("draft ")
+	_ = composer_quote_add("mine", "Opus", false)
+	before := strings.clone(iq_out(), context.temp_allocator)
+	testing.expect_value(t, len(g_cinline.entries), 1)
+	for _ in 0 ..< 20 {
+		msg_edit_begin(&g_app, "t-ec", 0, IQ_SENT)
+		testing.expect_value(t, g_cq.n, 2)
+		composer_quote_remove(0) // park one edit quote mid-edit
+		msg_edit_cancel(&g_app)
+		testing.expect_value(t, iq_out(), before)
+		testing.expect_value(t, g_cq.n, 1)
+		testing.expect_value(t, len(g_cinline.entries), 1)
+	}
+
+	// Same with an empty draft: zero entries remain after every cancel.
+	iq_reset()
+	for _ in 0 ..< 20 {
+		msg_edit_begin(&g_app, "t-ec", 0, IQ_SENT)
+		msg_edit_cancel(&g_app)
+		testing.expect_value(t, g_cq.n, 0)
+		testing.expect_value(t, len(g_cinline.entries), 0)
+	}
+}
+
+@(test)
+test_inline_quotes_two_digit_badge_width :: proc(t: ^testing.T) {
+	testing.expect_value(t, att_num_w(0), f32(0))
+	testing.expect_value(t, att_num_w(9), ATT_NUM_W)
+	testing.expect_value(t, att_num_w(10), ATT_NUM_W_2)
+	testing.expect_value(t, att_num_w(16), ATT_NUM_W_2)
+	testing.expect(t, ATT_NUM_W_2 > ATT_NUM_W, "two-digit badges get extra horizontal room")
+
+	w1 := composer_att_tile_w("/x/notes.md", 2)
+	w2 := composer_att_tile_w("/x/notes.md", 12)
+	testing.expect_value(t, w2 - w1, ATT_NUM_W_2 - ATT_NUM_W)
+
+	// 9 quotes before a file push its sent-message tile number to 10.
+	q9 := u32(0x3FE) // bits 1..9
+	testing.expect_value(t, inline_att_num(0, q9), 10)
+	l1 := user_att_layout([]string{"/x/notes.md"}, 600, 1, 0)
+	l10 := user_att_layout([]string{"/x/notes.md"}, 600, 1, q9)
+	testing.expect_value(t, l10.items[0].r.w - l1.items[0].r.w, ATT_NUM_W_2 - ATT_NUM_W)
+}

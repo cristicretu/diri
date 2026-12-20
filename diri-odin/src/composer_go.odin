@@ -405,7 +405,7 @@ cgo_enter :: proc(app: ^App_State, live: ^Store_Thread, comp: Composer_Send, mod
 		strings.write_string(&sb, inline_refs_shift(home, app.composer_attachments[:], by))
 	}
 	for a in app.composer_attachments do append(&atts, strings.clone(a, context.temp_allocator))
-	for &p in parts do stash_parts_apply(&s.d[p.di].body)
+	for &p in parts do stash_parts_apply(app, &s.d[p.di].body)
 	composer_load_prompt(app, strings.to_string(sb), atts[:])
 	thread_draft_drop_places(app, live.id)
 	for &gp in g.gaps[:g.gap_n] do gp.note = false

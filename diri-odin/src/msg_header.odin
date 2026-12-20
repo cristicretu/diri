@@ -361,14 +361,22 @@ att_icon :: proc(p: string) -> UI_Icon {
 }
 
 // Room a file tile's icon and name leave for its number, in the message box and in a sent message.
-ATT_NUM_W :: f32(13.0)
+// 2-digit numbers (10..16, when quotes and attachments share the numbering) need extra horizontal room
+// so the corner badge doesn't crowd the file/folder icon.
+ATT_NUM_W   :: f32(13.0)
+ATT_NUM_W_2 :: f32(20.0)
+
+att_num_w :: proc(num: int) -> f32 {
+	if num <= 0 do return 0
+	return num >= 10 ? ATT_NUM_W_2 : ATT_NUM_W
+}
 
 att_is_numbered :: proc(ref_mask: u32, idx: int) -> bool {
 	return idx < 32 && ref_mask & (u32(1) << u32(idx)) != 0
 }
 
 // Right-aligned wrap layout of the attachment row within `max_w`. `ref_mask`: the numbered ones.
-user_att_layout :: proc(atts: []string, max_w: f32, ref_mask: u32 = 0) -> (L: User_Att_Layout) {
+user_att_layout :: proc(atts: []string, max_w: f32, ref_mask: u32 = 0, quotes: u32 = 0) -> (L: User_Att_Layout) {
 	n := min(len(atts), USER_ATT_MAX)
 	if n == 0 do return
 	has_media := false
@@ -385,7 +393,7 @@ user_att_layout :: proc(atts: []string, max_w: f32, ref_mask: u32 = 0) -> (L: Us
 		img := att_is_image_path(atts[i])
 		vid := !img && att_is_video_path(atts[i])
 		media := img || vid
-		num_w := att_is_numbered(ref_mask, i) ? ATT_NUM_W : 0
+		num_w := att_is_numbered(ref_mask, i) ? att_num_w(inline_att_num(i, quotes)) : 0
 		w := img ? USER_THUMB : (vid ? min(USER_VIDEO_W, max_w) : clamp(measure_text(att_base_name(atts[i]), 12.0, .Regular) + 40.0 + num_w, 80.0, min(220.0, max_w)))
 		if x > 0 && x + w > max_w {
 			flush(&L, line_start, x - USER_ATT_GAP)
@@ -404,9 +412,9 @@ user_att_layout :: proc(atts: []string, max_w: f32, ref_mask: u32 = 0) -> (L: Us
 }
 
 // Vertical space the attachment row takes above the bubble (0 when none).
-user_att_block_h :: proc(atts: []string, max_w: f32, has_text: bool, ref_mask: u32 = 0) -> f32 {
+user_att_block_h :: proc(atts: []string, max_w: f32, has_text: bool, ref_mask: u32 = 0, quotes: u32 = 0) -> f32 {
 	if len(atts) == 0 do return 0
-	L := user_att_layout(atts, max_w, ref_mask)
+	L := user_att_layout(atts, max_w, ref_mask, quotes)
 	return L.h + (has_text ? USER_ATT_GAP : 0)
 }
 
@@ -423,7 +431,7 @@ g_att_img_waits: u64
 // ref_mask bits mark 0-based attachments the text refers to (inline_images.odin):
 // those show a corner index badge ("1", "2", ...) and bidirectionally hover-link with the bubble.
 draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w: f32, th: ^Theme, zoom_key: u64 = 0, ref_mask: u32 = 0, quotes: u32 = 0) -> Rect {
-	L := user_att_layout(atts, max_w, ref_mask)
+	L := user_att_layout(atts, max_w, ref_mask, quotes)
 	if L.count == 0 do return {}
 	outline := th.dark ? Color{1, 1, 1, 0.10} : Color{0, 0, 0, 0.10}
 	placed_n := int(bits.count_ones(quotes)) // these have numbers in the same count
@@ -468,7 +476,7 @@ draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w:
 			if linked do draw_rect(dl, rect_inset(dr, -2.0), Color{0, 0, 0, 0}, USER_THUMB_R + 2.0, th.focus_ring, 1.5)
 			if placed && !lifted do inline_draw_thumb_badge(dl, dr, idx1, false, dimmed ? 0.65 : 1.0)
 		} else {
-			num_w := placed ? ATT_NUM_W : 0
+			num_w := placed ? att_num_w(idx1) : 0
 			ic, tc := th.text_muted, linked ? th.text : th.text_secondary
 			ic[3] *= img_alpha
 			tc[3] *= img_alpha
@@ -607,7 +615,7 @@ USER_TURN_GAP :: f32(16.0)
 chat_user_block_h :: proc(m: ^Store_Message, col_w, body_pt: f32) -> (att_h, bubble_h, lh, text_w: f32) {
 	max_bw := user_bubble_max_w(col_w)
 	has_text := len(m.text) > 0 && !user_msg_only_atts(m)
-	att_h = user_att_block_h(m.attachments[:], max_bw, has_text, user_msg_ref_mask(m))
+	att_h = user_att_block_h(m.attachments[:], max_bw, has_text, user_msg_ref_mask(m), user_msg_quote_mask(m))
 	lh = 20.0 // mention pills sit inside the line box; they never change line height
 	if has_text {
 		used_w, th_h, _ := user_fold_measure(user_msg_display_text(m), max(60.0, max_bw - 28.0), body_pt, lh, m.user_open, m.fold) // images in place (inline_images.odin)

@@ -414,7 +414,9 @@ prompt_stash_save :: proc(app: ^App_State) -> bool {
 }
 
 // Puts `e`'s quotes, pasted text and context chips into the composer, which has its text already.
-stash_parts_apply :: proc(e: ^Prompt_Stash_Entry) {
+// `from`: byte offset where `e`'s text begins (non-zero when joining an existing draft).
+stash_parts_apply :: proc(app: ^App_State, e: ^Prompt_Stash_Entry, from := 0) {
+	if app == nil do return
 	for &c in e.contexts {
 		composer_context_add(Context_Chip{
 			kind        = c.kind,
@@ -430,18 +432,21 @@ stash_parts_apply :: proc(e: ^Prompt_Stash_Entry) {
 		})
 	}
 	if len(e.quotes) > 0 {
-		txt := field_str(&g_app.composer_field)
-		#reverse for &q in e.quotes { // those with no place end up first, in order
+		full := field_str(&app.composer_field)
+		off := clamp(from, 0, len(full))
+		head, tail := full[:off], full[off:]
+		#reverse for &q in e.quotes { // those with no place end up first in `tail`, in order
 			mark := inline_ref_text(.Quote, q.n)
-			at := q.n > 0 ? strings.index(txt, mark) : -1
+			at := q.n > 0 ? strings.index(tail, mark) : -1
 			key := composer_quote_new(q.text, q.who, q.selection, q.prefix)
 			if key == 0 do continue
 			b := inline_tok_bytes(key)
-			if at >= 0 do txt = strings.concatenate({txt[:at], string(b[:]), txt[at + len(mark):]}, context.temp_allocator)
-			else do txt = strings.concatenate({string(b[:]), txt}, context.temp_allocator)
+			if at >= 0 do tail = strings.concatenate({tail[:at], string(b[:]), tail[at + len(mark):]}, context.temp_allocator)
+			else do tail = strings.concatenate({string(b[:]), tail}, context.temp_allocator)
 		}
-		composer_inline_set_text(&g_app, txt)
-		composer_inline_sync(&g_app)
+		txt := off > 0 ? strings.concatenate({head, tail}, context.temp_allocator) : tail
+		composer_inline_set_text(app, txt)
+		composer_inline_sync(app)
 	}
 	for p in e.pastes {
 		_ = composer_paste_chip_add(p)
@@ -472,7 +477,7 @@ prompt_stash_restore :: proc(app: ^App_State, idx: int) -> bool {
 	if len(target.text) > 0 {
 		_ = field_append_text(&app.composer_field, target.text, true)
 	}
-	stash_parts_apply(&target)
+	stash_parts_apply(app, &target)
 	stash_entry_free(&target)
 
 	g_stash.open = false

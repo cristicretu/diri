@@ -259,7 +259,7 @@ td_load :: proc(app: ^App_State, i: int) {
 	e := &app.thread_drafts.d[i]
 	e.closed = false
 	if strings.has_prefix(e.key, TD_HOME) {
-		if td_has_chips(app) do stash_parts_apply(&e.body)
+		if td_has_chips(app) do stash_parts_apply(app, &e.body)
 		return
 	}
 	f := &app.composer_field
@@ -271,7 +271,7 @@ td_load :: proc(app: ^App_State, i: int) {
 		_ = field_append_text(f, e.body.text, true)
 	}
 	if strings.has_prefix(e.key, TD_PANE) && len(e.body.quotes) == 0 do composer_quotes_absorb(app) // it was a home draft: its quotes are in its text
-	if td_has_chips(app) do stash_parts_apply(&e.body)
+	if td_has_chips(app) do stash_parts_apply(app, &e.body)
 	raw := field_str(f)
 	if len(raw) == 0 do return
 	f.cursor = clamp(td_offset_in(app, raw, e.cursor), 0, f.len)
@@ -325,12 +325,18 @@ thread_draft_bind :: proc(app: ^App_State) {
 	if td_empty(&extra) do return
 	f := &app.composer_field // and follows the chat's own draft when it has one
 	for a in extra.atts do _ = composer_add_attachment(app, a, false)
+	from := f.len
 	if txt := strings.trim_space(extra.body.text); len(txt) > 0 {
 		f.cursor, f.sel_anchor = f.len, -1
 		if f.len > 0 do _ = field_append_text(f, "\n\n", true)
+		from = f.len
 		_ = field_append_text(f, txt, true)
+	} else if len(extra.body.quotes) > 0 && f.len > 0 {
+		f.cursor, f.sel_anchor = f.len, -1
+		_ = field_append_text(f, "\n\n", true)
+		from = f.len
 	}
-	if td_has_chips(app) do stash_parts_apply(&extra.body)
+	if td_has_chips(app) do stash_parts_apply(app, &extra.body, from)
 }
 
 // submit_prompt, start and end. The send reads the composer while it creates and shows sessions, so

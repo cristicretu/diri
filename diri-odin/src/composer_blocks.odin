@@ -53,11 +53,12 @@ composer_live_text :: proc(f: ^Text_Field) -> string {
 
 @(private = "file")
 Block_Wrap :: struct {
-	hash:  u64,
-	keys:  int,
-	n:     int,
-	w, pt: f32,
-	lines: [dynamic]Composer_Wrapped_Line,
+	hash:      u64,
+	keys:      int,
+	n:         int,
+	atlas_gen: u32,
+	w, pt:     f32,
+	lines:     [dynamic]Composer_Wrapped_Line,
 }
 
 @(private = "file")
@@ -75,10 +76,12 @@ composer_wrap_around_quotes :: proc(f: ^Text_Field, full: string, max_w, pt: f32
 	keep := len(toks) == 0 && wrap_on_main_thread()
 	hash: u64
 	keys: int
+	atlas_gen: u32
 	if keep {
 		hash = text_hash(full)
+		atlas_gen = diri_os_atlas_gen()
 		for q in g_cq.q[:g_cq.n] do keys = keys * 257 + q.key
-		for &k in g_block_wrap do if k.n == len(full) && k.hash == hash && k.keys == keys && k.w == avail && k.pt == pt {
+		for &k in g_block_wrap do if k.n == len(full) && k.hash == hash && k.keys == keys && k.atlas_gen == atlas_gen && k.w == avail && k.pt == pt {
 			append(out, ..k.lines[:])
 			return
 		}
@@ -107,7 +110,7 @@ composer_wrap_around_quotes :: proc(f: ^Text_Field, full: string, max_w, pt: f32
 		if k.lines == nil do k.lines = make([dynamic]Composer_Wrapped_Line, 0, 32, runtime.heap_allocator())
 		clear(&k.lines)
 		append(&k.lines, ..out[:])
-		k.hash, k.keys, k.n, k.w, k.pt = hash, keys, len(full), avail, pt
+		k.hash, k.keys, k.n, k.atlas_gen, k.w, k.pt = hash, keys, len(full), atlas_gen, avail, pt
 	}
 }
 

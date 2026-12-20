@@ -65,14 +65,15 @@ Msg_Actions :: struct {
 	confirm_mi:   int,  // Revert asks once: second click within 3 s confirms
 	confirm_t:    f32,
 	// Composer-based edit of a user prompt
-	edit_mi:      int,
-	edit_tid:     [64]u8,
-	edit_tid_len: int,
-	edit_quotes:  u32, // numbers the prompt's quotes have (inline_images.odin)
-	edit_draft:   [FIELD_CAP]u8, // composer draft before Edit (restored on cancel)
-	edit_draft_n: int,
-	edit_pastes:  Composer_Paste_Chips, // and its pasted text
-	edit_x_r:     Rect,
+	edit_mi:          int,
+	edit_tid:         [64]u8,
+	edit_tid_len:     int,
+	edit_quotes:      u32, // numbers the prompt's quotes have (inline_images.odin)
+	edit_keep_quotes: [2]u64, // draft quote keys in g_cinline.entries before Edit began
+	edit_draft:       [FIELD_CAP]u8, // composer draft before Edit (restored on cancel)
+	edit_draft_n:     int,
+	edit_pastes:      Composer_Paste_Chips, // and its pasted text
+	edit_x_r:         Rect,
 	// Fork: select the new thread once the daemon broadcasts it, then prefill the composer
 	pend_tid:     [64]u8,
 	pend_tid_len: int,
@@ -601,7 +602,8 @@ clip_set :: proc(s: string) {
 
 msg_edit_begin :: proc(app: ^App_State, tid: string, mi: int, text: string) {
 	a := &g_msg_act
-	if a.edit_mi < 0 {
+	fresh := a.edit_mi < 0
+	if fresh {
 		cur := field_str(&app.composer_field)
 		n := min(len(cur), len(a.edit_draft))
 		copy(a.edit_draft[:n], cur[:n])
@@ -616,7 +618,14 @@ msg_edit_begin :: proc(app: ^App_State, tid: string, mi: int, text: string) {
 	a.edit_tid_len = n
 	field_clear(&app.composer_field)
 	composer_paste_clear()
-	composer_inline_sync(app) // the draft's attachments and quotes wait for it to come back
+	if fresh {
+		composer_inline_sync(app) // the draft's attachments and quotes wait for it to come back
+		a.edit_keep_quotes = composer_inline_quote_key_mask()
+	} else {
+		composer_quote_words_clear()
+		composer_inline_forget_quotes_except(a.edit_keep_quotes)
+		composer_inline_sync(app)
+	}
 	_ = field_append_text(&app.composer_field, composer_take_pasted(text), true)
 	composer_quotes_absorb(app)
 	app.beh.focused_id = ID_COMPOSER_INPUT
@@ -633,6 +642,10 @@ msg_edit_cancel :: proc(app: ^App_State) {
 @(private = "file")
 msg_edit_draft_back :: proc(app: ^App_State) {
 	a := &g_msg_act
+	keep := a.edit_keep_quotes
+	a.edit_keep_quotes = {}
+	composer_quote_words_clear()
+	composer_inline_forget_quotes_except(keep) // drop abandoned edit quotes before restoring draft
 	field_clear(&app.composer_field)
 	composer_paste_clear()
 	g_paste_chips, a.edit_pastes = a.edit_pastes, {}

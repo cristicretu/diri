@@ -699,10 +699,10 @@ composer_att_remove_hovered :: proc(hit: ^Composer_Attachment_Hit, mx, my: f32) 
 }
 
 // A tile in the composer's attachment strip: a thumbnail, or a file's icon and name.
-composer_att_tile_w :: proc(p: string, numbered: bool) -> f32 {
+composer_att_tile_w :: proc(p: string, num: int) -> f32 {
 	if attachment_is_image(p) do return 44.0
 	if attachment_is_video(p) do return 52.0
-	return clamp(measure_text(att_base_name(p), 11.5, .Regular) + 46.0 + (numbered ? ATT_NUM_W : 0), 72.0, 168.0)
+	return clamp(measure_text(att_base_name(p), 11.5, .Regular) + 46.0 + att_num_w(num), 72.0, 168.0)
 }
 
 // Fluid Functionalism InputMessage (maJBA chat composer with attachments strip, multiline wrap,
@@ -792,7 +792,8 @@ draw_ff_input_message :: proc(
 				for ai in 0 ..< vis_cnt {
 					p := attachments[ai]
 					ikey := composer_inline_key_for(p)
-					pw := composer_att_tile_w(p, ikey >= 0)
+					inum := ikey >= 0 ? composer_inline_num(ikey) : 0
+					pw := composer_att_tile_w(p, inum)
 					if pax + pw > max_x do break
 					if ikey >= 0 {
 						placed_n += 1
@@ -808,7 +809,8 @@ draw_ff_input_message :: proc(
 				is_vid := !is_img && attachment_is_video(p)
 				is_media := is_img || is_vid
 				ikey := is_comp ? composer_inline_key_for(p) : -1
-				pill_w := composer_att_tile_w(p, ikey >= 0)
+				inum := ikey >= 0 ? composer_inline_num(ikey) : 0
+				pill_w := composer_att_tile_w(p, inum)
 				if ax + pill_w > max_x do break
 				pr := Rect{ax, ay, pill_w, 36.0}
 				// One with a place in the text lights up with it: pointer on either one (no vertical shift).
@@ -845,7 +847,7 @@ draw_ff_input_message :: proc(
 						draw_ui_icon(dl, .File_06, pr.x + pr.w * 0.5, pr.y + pr.h * 0.5, 13.0, ic)
 					}
 				} else {
-					num_w := ikey >= 0 ? ATT_NUM_W : 0
+					num_w := att_num_w(inum)
 					ic, tc := th.text_muted, linked ? th.text : th.text_secondary
 					ic[3] *= img_alpha
 					tc[3] *= img_alpha
@@ -853,7 +855,7 @@ draw_ff_input_message :: proc(
 					draw_text_ellipsized(dl, att_base_name(p), pr.x + 24.0 + num_w, pr, max(12.0, pr.w - 44.0 - num_w), 11.5, tc, .Regular)
 				}
 				// Corner index badge matching the inline numeric anchor in the text.
-				if ikey >= 0 && !lifted do inline_draw_thumb_badge(dl, pr, composer_inline_num(ikey), true, dimmed ? 0.65 : 1.0)
+				if ikey >= 0 && !lifted do inline_draw_thumb_badge(dl, pr, inum, true, dimmed ? 0.65 : 1.0)
 
 				if !lifted {
 					rhov := !blocked && rect_contains(rem_r, mx, my)
