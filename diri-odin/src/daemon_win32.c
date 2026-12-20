@@ -376,6 +376,7 @@ static SOCKET udp_socket(int family) {
 }
 
 int32_t diri_udp_broadcast(const uint8_t *data, int32_t n, int32_t port) {
+    if (!data || n <= 0 || port <= 0 || port > 65535) return 0;
     SOCKET s = udp_socket(AF_INET);
     if (s == INVALID_SOCKET) return 0;
     INTERFACE_INFO list[64];
@@ -386,6 +387,7 @@ int32_t diri_udp_broadcast(const uint8_t *data, int32_t n, int32_t port) {
     int32_t sent = 0;
     for (DWORD i = 0; i < got / sizeof list[0]; i++) {
         if (!(list[i].iiFlags & IFF_UP) || !(list[i].iiFlags & IFF_BROADCAST) || (list[i].iiFlags & IFF_LOOPBACK)) continue;
+        if (list[i].iiAddress.AddressIn.sin_family != AF_INET) continue;
         s = udp_socket(AF_INET);
         if (s == INVALID_SOCKET) break;
         BOOL on = TRUE;
@@ -417,7 +419,7 @@ int32_t diri_host_ip4(const char *host, char *out, int32_t cap) {
 }
 
 int32_t diri_udp_send(const char *host, int32_t port, const uint8_t *data, int32_t n) {
-    if (!host || !host[0] || port <= 0 || port > 65535) return -2;
+    if (!host || !host[0] || !data || n <= 0 || port <= 0 || port > 65535) return -2;
     struct in_addr v4;
     if (inet_pton(AF_INET, host, &v4) == 1) {
         SOCKET s = udp_socket(AF_INET);

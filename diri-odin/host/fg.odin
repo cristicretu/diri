@@ -16,9 +16,9 @@ FG_SHELLS :: []string{"sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh",
 
 fg_is_shell :: proc(exe: string) -> bool {
 	b := exe
-	if i := strings.last_index_byte(b, '/'); i >= 0 do b = b[i + 1:]
+	if i := strings.last_index_any(b, "/\\"); i >= 0 do b = b[i + 1:]
 	b = strings.trim_prefix(b, "-")
-	for s in FG_SHELLS do if s == b do return true
+	for s in FG_SHELLS do if env_same(s, b) do return true
 	return false
 }
 

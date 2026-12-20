@@ -1272,19 +1272,21 @@ static int udp_socket(int family) {
 }
 
 int32_t diri_udp_broadcast(const uint8_t *data, int32_t n, int32_t port) {
+    if (!data || n <= 0 || port <= 0 || port > 65535) return 0;
     struct ifaddrs *list = NULL;
     if (getifaddrs(&list) != 0) return 0;
     int32_t sent = 0;
     for (struct ifaddrs *i = list; i; i = i->ifa_next) {
-        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !i->ifa_broadaddr) continue;
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !i->ifa_broadaddr || i->ifa_broadaddr->sa_family != AF_INET) continue;
         if (!(i->ifa_flags & IFF_UP) || !(i->ifa_flags & IFF_BROADCAST) || (i->ifa_flags & IFF_LOOPBACK)) continue;
+        struct sockaddr_in from, to;
+        memcpy(&from, i->ifa_addr, sizeof from);
+        memcpy(&to, i->ifa_broadaddr, sizeof to);
+        if (to.sin_addr.s_addr == 0) continue;
         int fd = udp_socket(AF_INET);
         if (fd < 0) break;
         int on = 1;
         setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, sizeof on);
-        struct sockaddr_in from, to;
-        memcpy(&from, i->ifa_addr, sizeof from);
-        memcpy(&to, i->ifa_broadaddr, sizeof to);
         from.sin_port = 0;
         to.sin_port = htons((uint16_t)port);
         // From this network's own address, so it leaves by this network whatever the default route is.
@@ -1311,7 +1313,7 @@ int32_t diri_host_ip4(const char *host, char *out, int32_t cap) {
 }
 
 int32_t diri_udp_send(const char *host, int32_t port, const uint8_t *data, int32_t n) {
-    if (!host || !host[0] || port <= 0 || port > 65535) return -2;
+    if (!host || !host[0] || !data || n <= 0 || port <= 0 || port > 65535) return -2;
     // Fast path for numeric IPv4 / IPv6 literals: avoids getaddrinfo/mDNS resolver overhead.
     struct in_addr v4;
     if (inet_pton(AF_INET, host, &v4) == 1) {

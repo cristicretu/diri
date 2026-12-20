@@ -149,6 +149,28 @@ try:
         cores, load, total, avail = r.get("H"), r.get("I"), r.get("Q"), r.get("Q")
         assert cores > 0 and total > 0 and (avail > 0 or sys.platform == "darwin"), (cores, total, avail)  # macOS: unknown
 
+    @check("stats, list, and another serve do not kick an attached session")
+    def _():
+        assert link.spawn("stream1", py("import time\nfor i in range(400): print('beat', i, flush=True); time.sleep(.1)")) == ""
+        link.sees("stream1", "beat 2")
+        if not ssh: os.makedirs(os.path.join(home, ".diri-odin-host", "bin"), exist_ok=True)
+        link.send(STATS_REQ)
+        link.send(LIST)
+        other = Link(home)
+        assert other.sessions()["stream1"]["alive"]
+        other.send(STATS_REQ); other.wait(STATS)
+        other.drop()
+        got_stats, got_list = False, False
+        end = time.time() + 15
+        while time.time() < end:
+            t, r = link.step(0.2)
+            assert t != DETACH, "holder_alive kicked an attached session: %r" % (r.str(),)
+            if t == STATS: got_stats = True
+            if t == SESSIONS: got_list = True
+            if got_stats and got_list and b"beat 12" in link.out["stream1"]: break
+        assert got_stats and got_list and b"beat 12" in link.out["stream1"], (got_stats, got_list)
+        link.send(KILL, s("stream1")); time.sleep(0.5)
+
     if not ssh:  # these write in the home folder
         @check("an agent installed meanwhile is found when asked again")
         def _():

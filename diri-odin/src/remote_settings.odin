@@ -85,7 +85,7 @@ remote_host_accounts_summary :: proc(loc: Locale, s: ^Accounts_Store, host: stri
 
 // What to check when a wake got no answer; "" = nothing to say. The packet itself is never confirmed.
 remote_wake_missed_help :: proc(loc: Locale, hi: int, st: Remote_Host_State) -> string {
-	if st != .Offline || !remote_host_can_wake(hi) || !remote_conn_wake_missed(g_remote.conns[hi]) do return ""
+	if (st != .Offline && st != .Idle) || !remote_host_can_wake(hi) || !remote_conn_wake_missed(g_remote.conns[hi]) do return ""
 	h := &g_remote.hosts[hi]
 	if len(h.wake_addr) == 0 do return rstr(loc, .Missed_Home)
 	return fmt.tprintf(rstr(loc, .Missed_Away), h.wake_port > 0 ? h.wake_port : WAKE_PORT)

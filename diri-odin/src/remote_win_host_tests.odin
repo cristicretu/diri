@@ -55,10 +55,16 @@ test_win_host_probe_and_serve_command :: proc(t: ^testing.T) {
 		testing.expect_value(t, remote_windows_serve_command(p), "")
 	}
 	// A path that could end the quotes around it is never put on a command line.
-	for bad in ([]string{"", "C:", "/home/me/x.exe", `C:\a" & calc & "\x.exe`, `C:\it's\x.exe`, `C:\%TEMP%\x.exe`}) {
+	for bad in ([]string{"", "C:", "/home/me/x.exe", `1:\x.exe`, "C:\\a\x00b\\x.exe", `C:\a" & calc & "\x.exe`, `C:\it's\x.exe`, `C:\%TEMP%\x.exe`}) {
 		_, ok = remote_windows_parse_probe(probe_line("AMD64", "1", "cmd.exe", bad))
 		testing.expectf(t, !ok, "%q", bad)
 	}
+	// Scoped npm packages and URLs must be single-quoted inside the inner PowerShell script so
+	// PowerShell never parses `@scope/pkg` as splatting syntax.
+	npm_ps := remote_windows_agent_install_script("npm install -g @google/gemini-cli", "gemini")
+	testing.expect(t, strings.contains(npm_ps, "npm.cmd install -g ''@google/gemini-cli''"), npm_ps)
+	irm_ps := remote_windows_agent_install_script("irm https://cursor.com/install?win32=true | iex", "cursor-agent")
+	testing.expect(t, strings.contains(irm_ps, "irm ''https://cursor.com/install?win32=true'' | iex"), irm_ps)
 	for bad in ([]string{"DIRI-WIN", "DIRI-WIN AMD64 1 x", "DIRI-READY", ""}) {
 		_, ok = remote_windows_parse_probe(bad)
 		testing.expect(t, !ok)

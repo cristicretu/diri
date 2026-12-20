@@ -110,10 +110,21 @@ test_win_setup_key_and_known_hosts :: proc(t: ^testing.T) {
 		_, code, _ := phone_run({"/usr/bin/ssh-keygen", "-F", "[127.0.0.1]:1", "-f", known}, "", 1 << 12, 5_000)
 		testing.expect_value(t, code, 0) // and ssh finds it
 
-		// Invalid or multiline known_hosts entries are rejected; a missing .ssh folder is created safely.
+		// Invalid, wildcard, marker, or multiline known_hosts entries are rejected; a missing .ssh folder is created safely.
 		testing.expect(t, !remote_trust_line("tower", ""))
 		testing.expect(t, !remote_trust_line("tower", fmt.tprintf("%s\nevil %s", line, WIN_SETUP_KEY)))
 		testing.expect(t, !remote_trust_line("tower", "not-a-key"))
+		testing.expect(t, !remote_trust_line("tower", "@cert-authority * " + WIN_SETUP_KEY))
+		testing.expect(t, !remote_trust_line("tower", "* " + WIN_SETUP_KEY))
+		testing.expect(t, !remote_trust_line("tower", "192.0.2.1 bad-alg AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"))
+		// known_hosts path containing spaces (quoted or unquoted) is preserved, not split at the space.
+		space_dir := fmt.tprintf("%s/Ana Pop/.ssh", dir)
+		space_kh := fmt.tprintf("%s/known_hosts", space_dir)
+		put(ssh, fmt.tprintf("#!/bin/sh\necho 'hostname 127.0.0.1'\necho 'port 1'\necho 'userknownhostsfile \"%s\" ~/.ssh/known_hosts2'\n", space_kh))
+		testing.expect(t, remote_trust_line("tower", line))
+		sdata, serr := os.read_entire_file_from_path(space_kh, context.temp_allocator)
+		testing.expect(t, serr == nil && strings.contains(string(sdata), line))
+		put(ssh, SAYS)
 		fresh_home := fmt.tprintf("%s/fresh", dir)
 		_ = os.make_directory_all(fresh_home)
 		os.set_env("HOME", fresh_home)

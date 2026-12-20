@@ -89,16 +89,17 @@ static int32_t write_atomic(const char *path, const uint8_t *data, int32_t len, 
     static volatile LONG nonce;
     if (!path || !path[0]) return -1;
     char tmp[4096];
-    snprintf(tmp, sizeof tmp, "%s.tmp.%lu.%ld", path, GetCurrentProcessId(), InterlockedIncrement(&nonce));
+    int tn = snprintf(tmp, sizeof tmp, "%s.tmp.%lu.%ld", path, GetCurrentProcessId(), InterlockedIncrement(&nonce));
+    if (tn <= 0 || tn >= (int)sizeof tmp) return -1;
     int32_t fd = -1;
     bool ok = true, full = false;
     if (priv) {
         // Apply the cached protected DACL atomically on file creation (no race window, no extra
-        // SetNamedSecurityInfoW open/write-DACL/close round-trip).
+        // SetNamedSecurityInfoW open/write-DACL/close round-trip) and refuse reparse points.
         wchar_t *w = win_wide_path(tmp);
         if (w && priv_ready()) {
             SECURITY_ATTRIBUTES sa = {sizeof sa, g_priv_sd, FALSE};
-            HANDLE h = CreateFileW(w, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+            HANDLE h = CreateFileW(w, GENERIC_WRITE, 0, &sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
             if (h != INVALID_HANDLE_VALUE) fd = (int32_t)(intptr_t)h;
             else full = GetLastError() == ERROR_DISK_FULL;
         }
@@ -210,8 +211,12 @@ int32_t diri_fd_write_all(int32_t fd, const uint8_t *buf, int32_t len) {
         int64_t n = dpx_write(fd, buf + at, (size_t)(len - at));
         if (n > 0) { at += (int32_t)n; tries = 0; continue; }
         if (n == 0 || (errno != EAGAIN && errno != EINTR) || tries++ > 50) return -1;
-        WSAPOLLFD p = {.fd = fd_sock(fd), .events = POLLWRNORM};
-        WSAPoll(&p, 1, 10);
+        if (fd_is_socket(fd)) {
+            WSAPOLLFD p = {.fd = fd_sock(fd), .events = POLLWRNORM};
+            WSAPoll(&p, 1, 10);
+        } else {
+            Sleep(10);
+        }
     }
     return 0;
 }
@@ -470,7 +475,7 @@ int32_t diri_pty_spawn_env(const char *const *argv, const char *const *env, cons
     int32_t pid = win_start(&(WinStart){.argv = argv, .env = env, .cwd = cwd, .pty = pc, .own = true});
     HANDLE proc = pid > 0 ? win_proc_handle(pid) : NULL;
     HANDLE resize_ev = proc ? CreateEventW(NULL, FALSE, FALSE, NULL) : NULL;
-    if (proc && !resize_ev) { win_proc_kill_tree(pid); CloseHandle(proc); proc = NULL; }
+    if (pid > 0 && (!proc || !resize_ev)) { win_proc_kill_tree(pid); if (proc) CloseHandle(proc); proc = NULL; }
     if (!proc) { CloseHandle(in_w); CloseHandle(out_r); ClosePseudoConsole(pc); diri_fd_close(pair[0]); diri_fd_close(pair[1]); return -1; }
     nonblock(pair[1], false);
     Pty *p = calloc(1, sizeof *p);
@@ -714,18 +719,20 @@ typedef struct {
 } BsdInfo; // sysport/darwin/darwin_other.odin
 int32_t proc_pidinfo(int32_t pid, int32_t flavor, int64_t arg, void *buf, int32_t size) {
     (void)arg;
+    if (!buf || size <= 0) return 0;
     if (flavor == 9) { // its folder
         wchar_t *w = remote_param(pid, 0x38);
         if (!w) return 0;
         size_t len = wcslen(w);
         if (len > 3 && w[len - 1] == '\\') w[len - 1] = 0;
         for (wchar_t *p = w; *p; p++) if (*p == '\\') *p = '/';
-        int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, (char *)buf, 4096, NULL, NULL);
+        int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, (char *)buf, size, NULL, NULL);
         if (n <= 0) ((char *)buf)[0] = 0;
+        else ((char *)buf)[size - 1] = 0;
         free(w);
         return size;
     }
-    if (flavor != 3) return 0;
+    if (flavor != 3 || size < (int32_t)sizeof(BsdInfo)) return 0;
     // Open the process handle ONCE for alive check, creation time, and image path (3x fewer kernel handle cycles).
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, (DWORD)pid);
     if (!h) return 0;

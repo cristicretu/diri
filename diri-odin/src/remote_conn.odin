@@ -440,7 +440,7 @@ remote_load_artifacts :: proc(allocator := context.temp_allocator) -> []Remote_A
 	rest := string(data)
 	for line in strings.split_lines_iterator(&rest) {
 		f := strings.split(line, "\t", context.temp_allocator)
-		if len(f) != 4 || !rp.valid_build(f[1]) || !rp.valid_build(f[2]) || strings.index_byte(f[3], '/') >= 0 do continue
+		if len(f) != 4 || !rp.valid_build(f[1]) || !rp.valid_build(f[2]) || strings.index_any(f[3], "/\\") >= 0 || f[3] == ".." do continue
 		append(&out, Remote_Artifact{
 			platform = strings.clone(f[0], allocator), build = strings.clone(f[1], allocator), sha = strings.clone(f[2], allocator),
 			path = strings.concatenate({dir, "/", f[3]}, allocator),
@@ -1269,7 +1269,13 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 			if rp.queue_len(&s.pending) > 0 {
 				q := rp.queue_bytes(&s.pending)
 				n := posix.write(s.mux_fd, raw_data(q), c.size_t(len(q)))
-				if n > 0 do rp.queue_consume(&s.pending, int(n))
+				if n > 0 {
+					rp.queue_consume(&s.pending, int(n))
+				} else if n < 0 && posix.errno() != .EAGAIN && posix.errno() != .EINTR {
+					if s.attached do rp.write_sid(&cn.out, .Detach, s.sid)
+					drop_sess(cn, i)
+					continue
+				}
 			}
 			if s.close_after && rp.queue_len(&s.pending) == 0 && !s.exited {
 				s.exited = true

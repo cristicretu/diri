@@ -64,7 +64,7 @@ remote_windows_open_line :: proc(key: string) -> string {
 		`$i=(Get-NetIPConfiguration|Where-Object{$_.IPv4DefaultGateway}|Select-Object -First 1).IPv4Address.IPAddress;`,
 		`$p="$env:ProgramData\ssh\ssh_host_ed25519_key.pub";for($w=0;$w -lt 20 -and ![IO.File]::Exists($p);$w++){Start-Sleep -Milliseconds 250};`,
 		`foreach($k2 in 'ecdsa','rsa'){if(![IO.File]::Exists($p)){$q="$env:ProgramData\ssh\ssh_host_"+$k2+'_key.pub';if([IO.File]::Exists($q)){$p=$q}}};`,
-		`$g='';if([IO.File]::Exists($p)){$g=[Convert]::ToBase64String([Security.Cryptography.SHA256]::Create().ComputeHash([Convert]::FromBase64String([IO.File]::ReadAllText($p).Split(' ')[1]))).TrimEnd('=')};`,
+		`$g='';try{if([IO.File]::Exists($p)){$g=[Convert]::ToBase64String([Security.Cryptography.SHA256]::Create().ComputeHash([Convert]::FromBase64String(([IO.File]::ReadAllText($p) -split '\s+')[1]))).TrimEnd('=')}}catch{};`,
 		`Write-Host '';Write-Host "In Diri, connect to:  $n@$($env:COMPUTERNAME.ToLower()).local";if($i){Write-Host "If it isn't found:    $n@$i"};if($g){Write-Host "Fingerprint:          SHA256:$g"}}`}, context.temp_allocator)
 }
 
@@ -181,13 +181,35 @@ remote_host_key_line :: proc(host: string) -> string {
 
 @(private = "file")
 known_hosts :: proc(settings: string) -> string {
-	first, _, _ := strings.partition(ssh_setting(settings, "userknownhostsfile"), " ")
+	raw := strings.trim_space(ssh_setting(settings, "userknownhostsfile"))
+	if len(raw) == 0 do return strings.concatenate({ssh_home(), "/.ssh/known_hosts"}, context.temp_allocator)
+	first := raw
+	if raw[0] == '"' {
+		if end := strings.index_byte(raw[1:], '"'); end >= 0 do first = raw[1:1 + end]
+	} else {
+		// Multiple space-separated files; preserve spaces inside a single path (e.g. C:\Users\Ana Pop\.ssh\known_hosts).
+		for i := 0; i + 1 < len(raw); i += 1 {
+			if raw[i] != ' ' do continue
+			next := raw[i + 1:]
+			is_drive := len(next) >= 3 && ((next[0] >= 'A' && next[0] <= 'Z') || (next[0] >= 'a' && next[0] <= 'z')) && next[1] == ':' && (next[2] == '/' || next[2] == '\\')
+			if next[0] == '"' || next[0] == '/' || strings.has_prefix(next, "~/") || is_drive {
+				first = raw[:i]
+				break
+			}
+		}
+	}
 	return len(first) > 0 ? ssh_path_of(first) : strings.concatenate({ssh_home(), "/.ssh/known_hosts"}, context.temp_allocator)
 }
 
 // Adds exactly the line whose fingerprint was shown.
 remote_trust_line :: proc(host, line: string) -> bool {
 	if len(line) == 0 || strings.index_any(line, "\r\n") >= 0 || len(remote_fingerprint(line)) == 0 do return false
+	parts := strings.fields(line, context.temp_allocator)
+	if len(parts) < 3 || len(parts[0]) == 0 || parts[0][0] == '@' || parts[0][0] == '#' || strings.index_any(parts[0], "*?!") >= 0 do return false
+	switch parts[1] {
+	case "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa":
+	case: return false
+	}
 	path := known_hosts(ssh_settings(host))
 	if sep := strings.last_index_any(path, "/\\"); sep > 0 {
 		dir := path[:sep]

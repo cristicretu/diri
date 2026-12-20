@@ -263,6 +263,7 @@ remote_wake_turn :: proc(cn: ^Remote_Conn) -> bool {
 // Thread: the wake is over (connected, refused, or `missed`: out of time).
 remote_wake_end :: proc(cn: ^Remote_Conn, missed: bool) {
 	if sync.atomic_exchange(&cn.wake_until, 0) == 0 do return
+	if missed && cn.fails < 3 do cn.fails = 3
 	sync.atomic_store(&cn.wake_missed, missed)
 	remote_request_render()
 }

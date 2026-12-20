@@ -112,7 +112,9 @@ remote_windows_parse_probe :: proc(line: string) -> (p: Remote_Win_Probe, ok: bo
 	case "bash", "sh", "zsh": p.shell = .Posix
 	}
 	// The path goes on a command line: a quote can't be in a Windows file name, a line break can't either.
-	if len(p.exe) < 4 || p.exe[1] != ':' || strings.index_any(p.exe, "\"'\r\n%") >= 0 do return p, false
+	drive := len(p.exe) >= 4 && ((p.exe[0] >= 'A' && p.exe[0] <= 'Z') || (p.exe[0] >= 'a' && p.exe[0] <= 'z')) && p.exe[1] == ':' && (p.exe[2] == '\\' || p.exe[2] == '/')
+	if !drive || strings.index_any(p.exe, "\"'%") >= 0 do return p, false
+	for ch in transmute([]u8)p.exe do if ch < 0x20 || ch == 0x7f do return p, false
 	return p, true
 }
 
@@ -145,8 +147,19 @@ WIN_SAY :: `$w=[Console]::OpenStandardOutput();function say($s){$x=[Text.Encodin
 // shell they run in. "DIRI-DONE" once `cli` can be found, else "DIRI-ERR <why>": what stopped it, or
 // what it said last. `command` and `cli` come from the table (remote_install.odin).
 remote_windows_agent_install_script :: proc(command, cli: string) -> string {
+	// Quote package names and URLs in single quotes so PowerShell never parses `@scope/pkg` as
+	// splatting syntax or `&` in URLs as the call operator (outer single quotes double them to `''`).
+	cmd := command
+	route, arg := host_route(command)
+	#partial switch route {
+	case .Script: cmd = fmt.tprintf("irm '%s' | iex", arg)
+	case .Npm:    cmd = fmt.tprintf("npm.cmd install -g '%s'", arg)
+	case .Uv:     cmd = fmt.tprintf("uv tool install '%s'", arg)
+	case:
+		if strings.has_prefix(command, "npm ") do cmd = strings.concatenate({"npm.cmd", command[len("npm"):]}, context.temp_allocator)
+	}
 	// No double quotes: PowerShell 5 doesn't pass them on.
-	inner := strings.concatenate({`$ProgressPreference='SilentlyContinue';[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072;$env:CODEX_NON_INTERACTIVE='1';$env:CONFIGURE='false';try{`, strings.has_prefix(command, "npm ") ? strings.concatenate({"npm.cmd", command[len("npm"):]}, context.temp_allocator) : command, `}catch{'DIRI-WHY '+$_.Exception.Message;exit 1}`}, context.temp_allocator)
+	inner := strings.concatenate({`$ProgressPreference='SilentlyContinue';[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072;$env:CODEX_NON_INTERACTIVE='1';$env:CONFIGURE='false';try{`, cmd, `}catch{'DIRI-WHY '+$_.Exception.Message;exit 1}`}, context.temp_allocator)
 	quoted, _ := strings.replace_all(inner, "'", "''", context.temp_allocator)
 	return strings.concatenate({WIN_HEAD, WIN_SAY, win_agent_path(), "Set-Location $env:TEMP\n$ErrorActionPreference='Continue'\n$q=@(powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -InputFormat None -OutputFormat Text -Command '", quoted, `' 2>&1|ForEach-Object{([string]$_ -replace '\x1b\[[0-9;?]*[A-Za-z]','').Trim()}|Where-Object{$_})
 if(Get-Command '`, cli, `' -CommandType Application -ErrorAction SilentlyContinue){say 'DIRI-DONE';exit 0}
