@@ -296,8 +296,7 @@ static void slack_connect_generation(uint64_t gen) {
                 if (gen == g_slack_gen && g_slack_session) {
                     ws = [g_slack_session webSocketTaskWithURL:wssURL];
                     g_slack_ws = ws;
-                    slack_set_status_locked(2, "");
-                    g_slack_backoff_sec = 1;
+                    // Connected, and the next wait short again, once Slack says hello.
                 }
                 pthread_mutex_unlock(&g_slack_mu);
 

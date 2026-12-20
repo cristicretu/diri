@@ -2881,6 +2881,20 @@ daemon_poll_jobs :: proc(d: ^Daemon) {
 	if len(d.jobs) > 0 do approvals_daemon_tick(d) // approvals.odin: stale requests time out
 }
 
+DAEMON_QUIET_MS :: i64(1000)
+
+// How long a loop turn may wait for something to come in. Output and requests end the wait by
+// themselves, so the short wait is only for what goes by time: text held back for a moment while
+// it streams, and an agent that closed its output and is about to exit. `full`: some agents may
+// have had no room in the poll list, so nothing wakes the loop for them.
+daemon_wait_ms :: proc(d: ^Daemon, now, busy_ms: i64, full: bool) -> i32 {
+	if len(d.title_jobs) > 0 || len(d.events.pending_debounces) > 0 || len(d.schedules.gates) > 0 do return 25
+	if len(d.jobs) == 0 do return 250
+	if full || now - busy_ms < DAEMON_QUIET_MS do return 25
+	for &j in d.jobs do if j.exited || j.stdout_fd < 0 do return 25
+	return 250
+}
+
 daemon_run :: proc(sock_path, state_path: string) -> int {
 	when ODIN_TEST {
 		if dlife_refuse_owner_path(sock_path) do return 1 // daemon_life.odin
@@ -3007,6 +3021,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	dterm_catch_sigterm()
 	daemon_launchd_sweep(sock_path) // daemon_launchd.odin: finished jobs of earlier daemons
 	out_pending := false
+	busy_ms: i64 // when something last came in (diri_awake_ms)
 
 	poll_fds: [128]i32
 	poll_ready: [128]u8
@@ -3077,9 +3092,13 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			nfds += 1
 		}
 
-		timeout_ms: i32 = (len(d.jobs) > 0 || len(d.title_jobs) > 0 || len(d.events.pending_debounces) > 0 || len(d.schedules.gates) > 0) ? 25 : 250
+		timeout_ms := daemon_wait_ms(&d, diri_awake_ms(), busy_ms, nfds >= 125)
 		if out_pending do timeout_ms = 250 // POLLOUT wakes the loop when a lagging client can take more
 		daemon_out_poll(&d, poll_fds[:nfds], c_start, timeout_ms, poll_ready[:nfds]) // daemon_out.odin
+		for r in poll_ready[:nfds] do if r != 0 {
+			busy_ms = diri_awake_ms()
+			break
+		}
 
 		// 1. Accept any new GUI / TUI clients
 		if poll_ready[0] != 0 {

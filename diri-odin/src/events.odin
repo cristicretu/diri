@@ -22,6 +22,7 @@ import "core:time"
 // ═════════════════════════════════════════════════════════════════════════════
 
 EVENTS_DEFAULT_WEBHOOK_PORT :: 7463
+EVENTS_WEBHOOK_RETRY_MS :: i64(5000) // while another app has the port
 EVENTS_RATE_LIMIT_MAX       :: 120
 EVENTS_RATE_LIMIT_WINDOW_MS :: i64(60_000)
 EVENTS_LOG_MEM_CAP          :: 256
@@ -202,6 +203,8 @@ Event_Engine :: struct {
 	cua_events_last_ms:    i64,
 	webhook_running:       bool,
 	webhook_bound_port:    int,
+	webhook_try_port:      int, // the port last asked for, and when to ask again if another app has it
+	webhook_try_ms:        i64,
 	slack_active:          bool,
 	slack_source_name:     string,
 	next_seq:              i64,
@@ -2444,7 +2447,9 @@ events_sync_lazy_transports :: proc(eng: ^Event_Engine) {
 
 	want_port := eng.config.webhook_port > 0 ? eng.config.webhook_port : EVENTS_DEFAULT_WEBHOOK_PORT
 	if need_webhook {
-		if !eng.webhook_running || eng.webhook_bound_port != want_port {
+		now := diri_awake_ms()
+		if (!eng.webhook_running || eng.webhook_bound_port != want_port) && (eng.webhook_try_port != want_port || now >= eng.webhook_try_ms) {
+			eng.webhook_try_port, eng.webhook_try_ms = want_port, now + EVENTS_WEBHOOK_RETRY_MS
 			fd := diri_webhook_server_start(i32(want_port))
 			if fd >= 0 {
 				eng.webhook_running = true
