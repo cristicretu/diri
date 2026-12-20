@@ -454,4 +454,18 @@ test_tool_details_rest_loses_nothing :: proc(t: ^testing.T) {
 		d, _ := tool_detail_get(tid, 1, i)
 		testing.expect_value(t, d.output, want)
 	}
+
+	// Broken characters don't cost the chat the rest of its output, and a damaged file is set aside.
+	tool_detail_upsert(tid, step(3, "ok \xe2\x86 end"), true)
+	tool_details_rest(tid)
+	for want, i in ([]string{"first", "second", "third", "ok \uFFFD end"}) {
+		d, _ := tool_detail_get(tid, 1, i)
+		testing.expect_value(t, d.output, want)
+	}
+	tool_details_rest(tid)
+	_ = os.write_entire_file(fmt.tprintf("%s/t-rest.json", dir), transmute([]u8)string("{\"items\":[{"))
+	tool_detail_upsert(tid, step(4, "later"), true)
+	testing.expect(t, os.exists(fmt.tprintf("%s/t-rest.json.bad", dir)))
+	clean, _, _, _ := tool_output_clean("a \x1b→ b")
+	testing.expect_value(t, clean, "a  b")
 }
