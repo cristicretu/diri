@@ -281,8 +281,12 @@ def main():
         port = srv.server_address[1]
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
-            r_open = rpc({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "cua_open", "arguments": {"url": f"http://127.0.0.1:{port}/"}}})
-            open_txt = r_open["result"]["content"][0]["text"]
+            for _ in range(2):  # about one start of Chrome in ten on these machines never opens its port
+                r_open = rpc({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "cua_open", "arguments": {"url": f"http://127.0.0.1:{port}/"}}})
+                open_txt = r_open["result"]["content"][0]["text"]
+                if "did not start within" not in open_txt:
+                    break
+                print("::warning::" + open_txt)
             print("Windows headless browser cua_open:\n" + open_txt)
             assert not r_open["result"].get("isError"), open_txt
             assert "Windows CUA OK" in open_txt, open_txt

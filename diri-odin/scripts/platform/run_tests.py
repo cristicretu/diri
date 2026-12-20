@@ -4,7 +4,7 @@ of its own. What fails in a group is run again alone: failing twice fails the ru
 reported as flaky. A group that hangs, crashes or never ends is run again whole; twice fails the run, and
 then its tests run one at a time, which may name the culprit.
 usage: run_tests.py BINARY macos|linux|windows [names]"""
-import concurrent.futures, glob, os, re, shutil, subprocess, sys, tempfile, time
+import concurrent.futures, glob, itertools, os, re, shutil, subprocess, sys, tempfile, time
 
 MISSING = "test_(d1|diri1|crash|favicon|phone_qr|ca_marks)|(update_)?wave_test_run"  # Diri 1.0, crash reports, the browser, the pairing code, Core Animation, the wave (Metal only: elsewhere diri_os_wave_lost ends it at once and the app shows)
 HELPER = ("fixture_make(", "storm_make(", "mt_host(")  # files whose tests need the remote helper built for every system (host/build.sh)
@@ -23,13 +23,17 @@ def built(text):  # the source without the `when ODIN_OS …` blocks this system
     return re.sub(r"^when ODIN_OS ([!=])= \.(\w+) \{\n(.*?)^\}", lambda m: m.group(3) if (m.group(2) == OS) == (m.group(1) == "=") else "", text, flags=re.M | re.S)
 
 
-names, left = [], 0
+TIMED = re.compile(r"perf_gate|perf_median\(|idle_probe_run\(")  # a test that measures itself: it runs after the others, alone
+names, left, timed = [], 0, set()
 for f in sorted(glob.glob(os.path.join(src, "*.odin"))):
     text = open(f, encoding="utf-8").read()
     skip = system != "macos" and any(s in text for s in HELPER + (SHELL if system == "windows" else ()))
     for n in re.findall(r"^\s*@\(test\)\s*\n(?:\s*@.*\n)*\s*(\w+) ::", built(text), re.M):
         if skip or (system != "macos" and re.match(MISSING, n)) or (system == "windows" and (n in POSIX or n.startswith("test_phone_"))): left += 1
-        else: names.append(n)
+        else:
+            names.append(n)
+            at = text.index(n + " ::")
+            if TIMED.search(text, at, text.find("\n}", at)): timed.add(n)
 if sys.argv[3:] == ["names"]: print(",".join(names)); sys.exit(0)
 
 # Tests known to fail on this system, one per line with the reason. They still run, and one that passes is named.
@@ -81,7 +85,10 @@ def note(kind, text): print(("::%s::%s" % (kind, text)) if os.environ.get("GITHU
 
 again, named, together, began = [], [], [], time.time()  # to run again; of those, the ones a group named; groups that fail only together
 todo = [n for n in names if n not in known]
-groups = [todo[i:i + GROUP] for i in range(0, len(todo), GROUP)]
+beside = [n for n in todo if n not in timed]
+groups = [beside[i:i + GROUP] for i in range(0, len(beside), GROUP)]
+timed = [n for n in todo if n in timed]
+if system == "windows": os.makedirs("/tmp", exist_ok=True)  # TEST_TMP in platform.odin
 workers = min(16, (os.cpu_count() or 2) * 2)  # they wait more than they work; one test at a time in each, as they share the app's state
 with concurrent.futures.ThreadPoolExecutor(workers) as pool:
     def group(g):
@@ -97,7 +104,7 @@ with concurrent.futures.ThreadPoolExecutor(workers) as pool:
                 else: hi = mid
             g = g[:hi]
         return g, code, out, time.time() - t0, bad, twice
-    for g, code, out, took, bad, twice in pool.map(group, groups):
+    for g, code, out, took, bad, twice in itertools.chain(pool.map(group, groups), map(group, [timed] if timed else [])):
         if took > 30: print("%.0f s: %s … %s" % (took, g[0], g[-1]), flush=True)
         if code == 0: continue
         span = ", ".join(bad) or g[0] + " … " + g[-1]
