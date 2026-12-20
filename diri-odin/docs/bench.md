@@ -755,7 +755,7 @@ Lines are clipped out of tiles and labels on the CPU, so they cost quads only ov
 
 ## Hundreds of agents, long histories (2026-12-20)
 
-Apple M4 Max, main `d49ad472f` against branch `1f8e5d2e1`, runs alternating, medians. Agents are real
+Apple M4 Max, main `d49ad472f` against that commit plus this change, runs alternating, medians. Agents are real
 processes that stand in for the Claude CLI, 20 pieces of text a second each (`scripts/bench/fleet.py`).
 Daemon only: the screen was locked, so nothing here is keystroke to glass.
 
