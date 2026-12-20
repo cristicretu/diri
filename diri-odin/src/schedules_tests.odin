@@ -1,10 +1,12 @@
 package diri
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:thread"
 import "core:time"
 import "core:time/datetime"
 import "core:time/timezone"
@@ -926,4 +928,55 @@ test_sched_clock_set_back_holds_nothing :: proc(t: ^testing.T) {
 		sched_tick(d)
 	}
 	testing.expect_value(t, g_test_launches, 2)
+}
+
+// Someone with many chats: the daemon sends all its state before it answers (schedules, events and
+// setup cards share the reader, mcp_result_await).
+@(private = "file")
+Big_State :: struct {
+	lfd:   i32,
+	state: string,
+	conns: int,
+}
+
+@(private = "file")
+big_state_serve :: proc(f: ^Big_State) {
+	for _ in 0 ..< f.conns {
+		fd: i32 = -1
+		for _ in 0 ..< 300 {
+			if fd = diri_uds_accept(f.lfd); fd >= 0 do break
+			time.sleep(10 * time.Millisecond)
+		}
+		if fd < 0 do return
+		rx: [dynamic]u8
+		_, _ = mcp_uds_read_line(fd, &rx, 2000, context.temp_allocator)
+		delete(rx)
+		// Each write is whole or the reader left; "mcp_result" inside a chat is not the answer.
+		if daemon_send_line(fd, f.state) && daemon_send_line(fd, `{"ev":"x"}`) do _ = daemon_send_line(fd, `{"ev":"mcp_result","ok":true,"schedules":[],"items":[]}`)
+		diri_fd_close(fd)
+	}
+}
+
+@(test)
+test_schedule_tools_answer_past_a_big_state :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	base := os.get_env("TMPDIR", context.temp_allocator)
+	if len(base) == 0 do base = "/tmp"
+	sock := fmt.tprintf("%s/diri-big-%d.sock", strings.trim_right(base, "/"), diri_getpid())
+	os.remove(sock)
+	f := new(Big_State)
+	defer free(f)
+	f.conns = 4
+	f.state = strings.concatenate({`{"ev":"state","state":{"text":"`, strings.repeat(`\"ev\":\"mcp_result\" `, 400_000, context.temp_allocator), `"}}`}, context.temp_allocator) // 8 MB
+	f.lfd = diri_uds_listen(strings.clone_to_cstring(sock, context.temp_allocator))
+	defer { diri_fd_close(f.lfd); os.remove(sock) }
+	if !testing.expect(t, f.lfd >= 0, "fake daemon listens") do return
+	th := thread.create_and_start_with_poly_data(f, big_state_serve, init_context = runtime.default_context())
+	defer { thread.join(th); thread.destroy(th) }
+	srv := Mcp_Server{sock_path = sock, caller_session_id = "t-1"}
+	args, _ := json.parse_string(`{"prompt":"hi","when":"in 5 minutes","integration":"linear","reason":"x","query":"linear"}`, allocator = context.temp_allocator)
+	for name in ([]string{"diri_list_schedules", "diri_schedule_agent", "diri_list_routes", "diri_integrations_search"}) {
+		res, bad := mcp_dispatch_tool(&srv, name, args.(json.Object), context.temp_allocator)
+		testing.expectf(t, !bad && !strings.contains(res, "didn't answer"), "%s: %s", name, res)
+	}
 }

@@ -7,6 +7,7 @@ import "core:mem/virtual"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
 // DIRI 2.0 NATIVE MCP SERVER (JSON-RPC 2.0 STDIO) & AUTO-INJECTION HELPERS
@@ -563,6 +564,42 @@ mcp_uds_read_line :: proc(fd: i32, rx_buf: ^[dynamic]u8, timeout_ms: i32, alloca
 			return "", false
 		}
 	}
+}
+
+// The daemon's answer to one op: its "mcp_result" line. A new connection is first sent the whole
+// state, many megabytes for someone with many chats, so other lines are dropped as they arrive. Gives
+// up after `quiet_ms` without a byte, or `max_ms` in all.
+mcp_result_await :: proc(fd: i32, allocator: mem.Allocator, quiet_ms := 3000, max_ms := 15_000) -> (line: string, ok: bool) {
+	HEAD :: 40 // "ev" comes first
+	is_result :: proc(b: []u8) -> bool {return strings.contains(string(b[:min(len(b), HEAD)]), `"ev":"mcp_result"`)}
+	rx := make([dynamic]u8, context.temp_allocator)
+	tmp: [64 * 1024]u8
+	skip := false // the rest of this line is someone else's
+	start := time.tick_now()
+	heard := start
+	for time.duration_milliseconds(time.tick_since(heard)) < f64(quiet_ms) && time.duration_milliseconds(time.tick_since(start)) < f64(max_ms) {
+		fds := [1]i32{fd}
+		ready := [1]u8{0}
+		if diri_fd_poll(raw_data(fds[:]), 1, 50, raw_data(ready[:])) <= 0 do continue
+		k := diri_fd_read_nonblock(fd, raw_data(tmp[:]), i32(len(tmp)))
+		if k < 0 do return "", false
+		if k == 0 do continue
+		heard = time.tick_now()
+		rest := tmp[:k]
+		for len(rest) > 0 {
+			nl := strings.index_byte(string(rest), '\n')
+			if !skip {
+				append(&rx, ..(nl < 0 ? rest : rest[:nl]))
+				if nl >= 0 && is_result(rx[:]) do return strings.clone(string(rx[:]), allocator), true
+				skip = len(rx) >= HEAD && !is_result(rx[:])
+			}
+			if nl < 0 do break
+			clear(&rx)
+			skip = false
+			rest = rest[nl + 1:]
+		}
+	}
+	return "", false
 }
 
 mcp_daemon_fetch_state :: proc(sock_path: string, out: ^Mcp_State_Snapshot, timeout_ms: i32 = 2500) -> (ok: bool, err_msg: string) {
