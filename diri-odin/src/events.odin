@@ -2599,20 +2599,17 @@ events_poll_cua_watch_file :: proc(d: ^Daemon, now_ms: i64) -> int {
 	return dispatched
 }
 
-events_execute_outbound_reply :: proc(
+// The request a reply is sent with, on the temp allocator. No url: nowhere to send it.
+events_build_outbound :: proc(
 	d: ^Daemon,
 	source_name: string, action_kind: Outbound_Action, channel_or_url, thread_ts_or_ref, text: string,
-	allocator := context.temp_allocator,
-) -> (ok: bool, http_status: i32, resp_msg: string) {
+) -> (url, auth, extra, body: string) {
 	eng := &d.events
 	src: ^Event_Source = nil
 	if sidx := events_find_source_by_name(&eng.config, source_name); sidx >= 0 {
 		src = &eng.config.sources[sidx]
 	}
 
-	url := ""
-	auth := ""
-	extra := ""
 	body_sb: strings.Builder
 	strings.builder_init(&body_sb, context.temp_allocator)
 
@@ -2679,36 +2676,32 @@ events_execute_outbound_reply :: proc(
 		strings.write_byte(&body_sb, '}')
 	}
 
-	if len(url) == 0 {
-		return false, -1, strings.clone("Missing target URL for outbound reply", allocator)
-	}
+	return url, auth, extra, strings.to_string(body_sb)
+}
 
-	body_str := strings.to_string(body_sb)
-	if eng.mock_http_post != nil {
-		st, r := eng.mock_http_post(url, auth, extra, body_str)
-		return (st >= 200 && st < 300), st, strings.clone(r, allocator)
+// Sends and waits for the answer, up to 15 s (tests; the service's loop uses events_outbound.odin).
+events_execute_outbound_reply :: proc(
+	d: ^Daemon,
+	source_name: string, action_kind: Outbound_Action, channel_or_url, thread_ts_or_ref, text: string,
+	allocator := context.temp_allocator,
+) -> (ok: bool, http_status: i32, resp_msg: string) {
+	url, auth, extra, body := events_build_outbound(d, source_name, action_kind, channel_or_url, thread_ts_or_ref, text)
+	if len(url) == 0 do return false, -1, strings.clone(OUTBOUND_NO_URL, allocator)
+	if d.events.mock_http_post != nil {
+		st, r := d.events.mock_http_post(url, auth, extra, body)
+		taken, why := outbound_taken(action_kind, st, r)
+		return taken, st, strings.clone(why, allocator)
 	}
-
-	resp_buf: [4096]u8
-	c_url := strings.clone_to_cstring(url, context.temp_allocator)
-	c_auth := strings.clone_to_cstring(auth, context.temp_allocator)
-	c_extra := strings.clone_to_cstring(extra, context.temp_allocator)
-	b_bytes := transmute([]u8)body_str
-	status := diri_http_post_json(c_url, c_auth, c_extra, raw_data(b_bytes), i32(len(b_bytes)), raw_data(resp_buf[:]), i32(len(resp_buf)))
-	r_str := ""
-	for i in 0 ..< len(resp_buf) {
-		if resp_buf[i] == 0 {
-			r_str = string(resp_buf[:i])
-			break
-		}
-	}
-	return (status >= 200 && status < 300), status, strings.clone(r_str, allocator)
+	st, r := outbound_post(url, auth, extra, body)
+	taken, why := outbound_taken(action_kind, st, r)
+	return taken, st, strings.clone(why, allocator)
 }
 
 events_request_reply :: proc(
 	d: ^Daemon,
 	thread_id, source_name: string, action_kind: Outbound_Action, target_label, channel_or_url, thread_ts_or_ref, draft_text: string,
 	allocator := context.temp_allocator,
+	client_fd: i32 = -1, // who is told when it is sent; result_json is then empty
 ) -> (result_json: string, ok: bool) {
 	eng := &d.events
 	now_ms := events_now_ms(eng)
@@ -2771,7 +2764,15 @@ events_request_reply :: proc(
 	}
 
 	// Untainted + Auto_Send: execute immediately
+	if client_fd >= 0 && eng.mock_http_post == nil {
+		events_outbound_start(d, client_fd, "", eff_source, action_kind, channel_or_url, thread_ts_or_ref, draft_text)
+		return "", true
+	}
 	sent_ok, http_st, resp_msg := events_execute_outbound_reply(d, eff_source, action_kind, channel_or_url, thread_ts_or_ref, draft_text, context.temp_allocator)
+	return events_reply_result_json(sent_ok, http_st, resp_msg, allocator), sent_ok
+}
+
+events_reply_result_json :: proc(sent_ok: bool, http_st: i32, resp_msg: string, allocator := context.temp_allocator) -> string {
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	strings.write_string(&sb, "{\"status\":")
@@ -2779,26 +2780,43 @@ events_request_reply :: proc(
 	fmt.sbprintf(&sb, ",\"http_status\":%d,\"response\":", http_st)
 	json_write_str(&sb, resp_msg)
 	strings.write_byte(&sb, '}')
-	return strings.to_string(sb), sent_ok
+	return strings.to_string(sb)
 }
 
-events_approve_pending_action :: proc(d: ^Daemon, approval_id: string, edited_draft: string = "", has_edit: bool = false) -> (ok: bool, err_msg: string) {
+events_approve_pending_action :: proc(d: ^Daemon, approval_id: string, edited_draft: string = "", has_edit: bool = false, client_fd: i32 = -1) -> (ok: bool, err_msg: string, later: bool) {
 	pidx := store_find_pending_approval(&d.state, approval_id)
-	if pidx < 0 do return false, "Pending approval not found"
+	if pidx < 0 do return false, "Pending approval not found", false
 	pa := &d.state.pending_approvals[pidx]
-	// Sending blocks the daemon, so a second click waits here until the first one is done.
+	if events_outbound_busy(approval_id) { // clicked again while it is being sent
+		if has_edit && edited_draft != pa.draft_text do return false, "It is already being sent", false
+		return true, "", false
+	}
 	switch pa.status {
-	case .Approved:         return true, "" // already sent
-	case .Dismissed:        return false, "This reply was dismissed"
+	case .Approved:         return true, "", false // already sent
+	case .Dismissed:        return false, "This reply was dismissed", false
 	case .Pending, .Failed: // a failed one can be tried again
 	}
 	if has_edit {
 		delete(pa.draft_text)
 		pa.draft_text = strings.clone(edited_draft)
 	}
+	if client_fd >= 0 && d.events.mock_http_post == nil {
+		daemon_save_state(d) // the edited words
+		events_outbound_start(d, client_fd, pa.id, pa.source_name, pa.action_kind, pa.channel_or_url, pa.thread_ts_or_ref, pa.draft_text)
+		daemon_broadcast_state(d)
+		return true, "", true
+	}
 	sent_ok, http_st, resp_msg := events_execute_outbound_reply(
 		d, pa.source_name, pa.action_kind, pa.channel_or_url, pa.thread_ts_or_ref, pa.draft_text, context.temp_allocator,
 	)
+	ok, err_msg = events_approval_sent(d, approval_id, sent_ok, http_st, resp_msg)
+	return
+}
+
+events_approval_sent :: proc(d: ^Daemon, approval_id: string, sent_ok: bool, http_st: i32, resp_msg: string) -> (ok: bool, err_msg: string) {
+	pidx := store_find_pending_approval(&d.state, approval_id)
+	if pidx < 0 do return sent_ok, ""
+	pa := &d.state.pending_approvals[pidx]
 	if sent_ok {
 		pa.status = .Approved
 		delete(pa.error_msg)
@@ -2806,7 +2824,11 @@ events_approve_pending_action :: proc(d: ^Daemon, approval_id: string, edited_dr
 	} else {
 		pa.status = .Failed
 		delete(pa.error_msg)
-		pa.error_msg = fmt.aprintf("HTTP %d: %s", http_st, len(resp_msg) > 0 ? resp_msg : "request failed")
+		if http_st > 0 && (http_st < 200 || http_st >= 300) {
+			pa.error_msg = fmt.aprintf("HTTP %d: %s", http_st, len(resp_msg) > 0 ? resp_msg : "request failed")
+		} else {
+			pa.error_msg = strings.clone(len(resp_msg) > 0 ? resp_msg : OUTBOUND_UNSURE)
+		}
 	}
 	_ = events_record_log(
 		&d.events,
@@ -2821,7 +2843,7 @@ events_approve_pending_action :: proc(d: ^Daemon, approval_id: string, edited_dr
 
 events_dismiss_pending_action :: proc(d: ^Daemon, approval_id: string) -> bool {
 	pidx := store_find_pending_approval(&d.state, approval_id)
-	if pidx < 0 do return false
+	if pidx < 0 || events_outbound_busy(approval_id) do return false
 	d.state.pending_approvals[pidx].status = .Dismissed
 	daemon_save_state(d)
 	daemon_broadcast_state(d)

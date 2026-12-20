@@ -306,6 +306,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	ver, build, ok := daemon_handoff_probe(exe)
 	if !ok do return fmt.tprintf("%s can't take over running agents (missing, not executable, or too old)", exe), false
 	if build == d.build_id && !force do return "", true
+	events_outbound_drain(d) // its threads end with this process
 	if save_kept_any() && !save_kept_retry(now = true) && save_kept_holds() do return "some changes aren't saved yet (is the disk full?)", false
 	if dlife_rehome(d, exe, build) do return "", false // daemon_life.odin: nothing runs, so restart in a launchd job of its own
 	// Windows has no exec: the daemon can't become the new build with agents and terminals still

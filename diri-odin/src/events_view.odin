@@ -170,6 +170,7 @@ events_find_active_approval_for_thread :: proc(approvals: []Pending_Approval, th
 	if len(thread_id) == 0 do return -1, 0
 	for &pa, i in approvals {
 		if pa.thread_id != thread_id do continue
+		if pa.sending do continue // back with the reason if it doesn't arrive
 		if pa.status == .Pending || pa.status == .Failed {
 			if first_idx < 0 do first_idx = i
 			total_pending += 1

@@ -303,6 +303,7 @@ Pending_Approval :: struct {
 	status:           Approval_Status,
 	error_msg:        string,
 	created_ms:       i64,
+	sending:          bool, // on its way now: only in what clients are told, never saved
 }
 
 pending_approval_destroy :: proc(a: ^Pending_Approval) {
@@ -540,7 +541,7 @@ store_find_pending_approval :: proc(s: ^Store_State, approval_id: string) -> int
 store_thread_has_pending_approval :: proc(s: ^Store_State, thread_id: string) -> bool {
 	if len(thread_id) == 0 do return false
 	for &pa in s.pending_approvals {
-		if pa.thread_id == thread_id && pa.status == .Pending do return true
+		if pa.thread_id == thread_id && pa.status == .Pending && !pa.sending do return true
 	}
 	return false
 }
@@ -969,6 +970,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 				strings.write_string(sb, ",\"error_msg\":")
 				json_write_str(sb, pa.error_msg)
 			}
+			if for_clients && events_outbound_busy(pa.id) do strings.write_string(sb, ",\"sending\":true")
 			fmt.sbprintf(sb, ",\"created_ms\":%d}", pa.created_ms)
 		}
 		strings.write_byte(sb, ']')
@@ -1305,6 +1307,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						status           = approval_status_from_str(json_obj_str(pao, "status", "pending")),
 						error_msg        = strings.clone(json_obj_str(pao, "error_msg", "")),
 						created_ms       = json_obj_i64(pao, "created_ms", 0),
+						sending          = json_obj_bool(pao, "sending", false),
 					})
 				}
 			}
@@ -2852,6 +2855,7 @@ sjp_parse_state_bytes :: proc(data: []u8, out: ^Store_State, check_version: bool
 										pa.status = approval_status_from_str(is_s ? s : "pending")
 									case "error_msg":        pok = sjp_val_str(&p, &pa.error_msg)
 									case "created_ms":       pa.created_ms, pok = sjp_val_i64(&p, 0)
+									case "sending":          pa.sending, pok = sjp_val_bool(&p, false)
 									case:                    pok = sjp_skip_value(&p)
 									}
 									if !pok { pending_approval_destroy(&pa); return false, .Corrupt }

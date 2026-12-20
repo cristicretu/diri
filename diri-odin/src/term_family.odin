@@ -589,7 +589,7 @@ fam_mcp_result :: proc(line: string) -> (id, err: string) {
 
 // Ops the daemon always answers with mcp_result: a state frame from some other change isn't it.
 fam_mcp_has_result :: proc(op_json: string) -> bool {
-	for op in ([]string{"open_session", "tag_agent", "set_parent", "report_to_parent", "submit_result", "split_pane", "open_tool_tab", "open_browser_url"}) {
+	for op in ([]string{"open_session", "tag_agent", "set_parent", "report_to_parent", "submit_result", "split_pane", "open_tool_tab", "open_browser_url", "events_reply"}) {
 		if strings.has_prefix(op_json, fmt.tprintf(`{{"op":"%s"`, op)) do return true
 	}
 	return false

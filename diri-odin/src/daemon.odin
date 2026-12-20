@@ -1863,8 +1863,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		ch_url := strings.trim_space(json_obj_str(obj, "channel_or_url", ""))
 		ref := strings.trim_space(json_obj_str(obj, "thread_ts_or_ref", ""))
 		draft := json_obj_str(obj, "draft_text", json_obj_str(obj, "text", ""))
-		res_j, ok_r := events_request_reply(d, tid, src_n, akind, tlabel, ch_url, ref, draft, context.temp_allocator)
+		res_j, ok_r := events_request_reply(d, tid, src_n, akind, tlabel, ch_url, ref, draft, context.temp_allocator, client_fd)
 		daemon_broadcast_events_state(d)
+		if len(res_j) == 0 do return // answered once it is sent (events_outbound.odin)
 		rb: strings.Builder
 		strings.builder_init(&rb, context.temp_allocator)
 		strings.write_string(&rb, "{\"ev\":\"mcp_result\",\"ok\":")
@@ -1878,7 +1879,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		aid := strings.trim_space(json_obj_str(obj, "approval_id", json_obj_str(obj, "id", "")))
 		_, has_ed := obj["draft_text"]
 		ed_txt := json_obj_str(obj, "draft_text", "")
-		ok_a, err_a := events_approve_pending_action(d, aid, ed_txt, has_ed)
+		ok_a, err_a, later := events_approve_pending_action(d, aid, ed_txt, has_ed, client_fd)
+		if later do return // answered once it is sent (events_outbound.odin)
 		daemon_broadcast_events_state(d)
 		rb: strings.Builder
 		strings.builder_init(&rb, context.temp_allocator)
@@ -3188,6 +3190,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			if closed {
 				cua_ask_client_gone(&d, d.clients[ci].fd) // cua_ask.odin
 				mcpx_ask_client_gone(&d, d.clients[ci].fd) // mcpx_ask.odin
+				events_outbound_client_gone(d.clients[ci].fd)
 				side_panes_client_gone(d.clients[ci].fd) // side_panes.odin
 				diri_fd_close(d.clients[ci].fd)
 				delete(d.clients[ci].rx_buf)
@@ -3316,6 +3319,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			}
 		}
 
+		events_outbound_pump(&d)
 		if daemon_rest_tick(&d, now_tick) {
 			fds, ready := [1]i32{d.listen_fd}, [1]u8{}
 			_ = diri_fd_poll(raw_data(fds[:]), 1, 0, raw_data(ready[:]))
@@ -3332,6 +3336,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 
 		free_all(context.temp_allocator)
 	}
+	events_outbound_drain(&d, 3 * time.Second) // --daemon-stop waits 5 s
 	_ = daemon_out_flush(&d) // a shutdown reply should still reach its CLI
 
 	if sock_ino == 0 || daemon_sock_matches(sock_path, sock_ino) {

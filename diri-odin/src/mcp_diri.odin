@@ -6,6 +6,7 @@ import "core:mem"
 import "core:mem/virtual"
 import "core:os"
 import "core:strings"
+import "core:time"
 import "core:testing"
 import "core:time"
 
@@ -654,7 +655,8 @@ mcp_daemon_send_op_and_capture :: proc(
 
 	// Listen briefly for either an explicit `ev:"mcp_result"` or updated `ev:"state"` broadcast
 	has_result := fam_mcp_has_result(op_json) // term_family.odin
-	for _ in 0 ..< 64 {
+	from := time.tick_now()
+	for n := 0; n < 64 || time.tick_since(from) < time.Duration(wait_ms) * time.Millisecond; n += 1 {
 		line, got := mcp_uds_read_line(fd, &rx, wait_ms, context.temp_allocator)
 		if !got do break
 		val, perr := json.parse(transmute([]u8)line)
@@ -2020,10 +2022,13 @@ mcp_events_call_daemon :: proc(srv: ^Mcp_Server, op_json: string, allocator: mem
 		}
 	}
 
-	connected, mcp_res, after_snap, _, err_msg := mcp_daemon_send_op_and_capture(srv.sock_path, op_json, 600, context.temp_allocator)
+	// A reply can take 15 s to fail, and the agent must not hear that it was sent.
+	sends := strings.has_prefix(op_json, `{"op":"events_reply"`)
+	connected, mcp_res, after_snap, _, err_msg := mcp_daemon_send_op_and_capture(srv.sock_path, op_json, sends ? 20_000 : 600, context.temp_allocator)
 	defer mcp_state_snapshot_destroy(&after_snap)
 	if !connected do return strings.clone(err_msg, allocator), true
 	if len(mcp_res) > 0 do return strings.clone(mcp_res, allocator), false
+	if sends do return strings.clone("No answer yet. It may or may not have been sent, so check before sending it again.", allocator), true
 	return strings.clone(`{"ok":true}`, allocator), false
 }
 
