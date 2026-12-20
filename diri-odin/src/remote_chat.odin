@@ -17,6 +17,7 @@ package diri
 // and counts as a clean exit.
 
 import "core:encoding/json"
+import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -102,8 +103,14 @@ remote_chat_kill :: proc(host, sid: string) {
 	}
 }
 
-// How the turn ended, once it has. A host that stays unreachable ends the turn with its error.
-remote_chat_poll :: proc(host, sid: string, offline_since: ^i64) -> (done: bool, code: i32, msg: string) {
+@(private = "file")
+remote_chat_offline_s :: proc() -> i64 {
+	return g_remote_cfg.offline_s > 0 ? i64(g_remote_cfg.offline_s) : REMOTE_CHAT_OFFLINE_S
+}
+
+// How the turn ended, once it has. A host that can't be reached ends a turn that never started, with
+// its error. One that `started` goes on there without the connection: only the host says it is over.
+remote_chat_poll :: proc(host, sid: string, offline_since: ^i64, started := false) -> (done: bool, code: i32, msg: string) {
 	for &l in g_rchat {
 		if l.host != host do continue
 		cn := l.cn
@@ -119,9 +126,9 @@ remote_chat_poll :: proc(host, sid: string, offline_since: ^i64) -> (done: bool,
 		sync.mutex_unlock(&cn.mu)
 		if done do return
 		if remote_conn_state(cn) == .Offline {
-			now := diri_now_unix()
+			now := max(diri_awake_ms() / 1000, 1) // asleep isn't waiting
 			if offline_since^ == 0 do offline_since^ = now
-			if now - offline_since^ >= REMOTE_CHAT_OFFLINE_S {
+			if !started && now - offline_since^ >= remote_chat_offline_s() {
 				err := remote_conn_err(cn)
 				return true, -1, len(err) > 0 ? err : strings.concatenate({host, " is offline"}, context.temp_allocator)
 			}
@@ -131,6 +138,51 @@ remote_chat_poll :: proc(host, sid: string, offline_since: ^i64) -> (done: bool,
 		return false, 0, ""
 	}
 	return true, -1, "No connection"
+}
+
+// Says so in the chat while its host is out of reach, and takes it back.
+remote_chat_offline_note :: proc(d: ^Daemon, job: ^Daemon_Job) {
+	away := job.offline_since != 0 && diri_awake_ms() / 1000 - job.offline_since >= remote_chat_offline_s()
+	if away == job.offline_said do return
+	ti := store_find_thread(&d.state, job.thread_id)
+	if ti < 0 do return
+	th := &d.state.threads[ti]
+	note := fmt.tprintf("%s can't be reached. The agent keeps working there, and its reply shows up here when the connection is back.", job.remote_host)
+	if away && len(th.last_error) == 0 {
+		th.last_error = strings.clone(note)
+	} else if !away && th.last_error == note {
+		delete(th.last_error)
+		th.last_error = ""
+	}
+	job.offline_said = away
+	daemon_save_state(d)
+	daemon_broadcast_state(d)
+}
+
+// The first output of a turn picked up after a restart: it starts over, so what was saved goes now
+// and not before, when the host might never have answered.
+remote_chat_replay_starts :: proc(d: ^Daemon, job: ^Daemon_Job) {
+	job.remote_replay = false
+	ti := store_find_thread(&d.state, job.thread_id)
+	if ti < 0 do return
+	th := &d.state.threads[ti]
+	if job.msg_idx < 0 || job.msg_idx >= len(th.messages) do return
+	live_empty_message(&th.messages[job.msg_idx])
+	daemon_broadcast_state(d)
+}
+
+// Written by the link into a chat's stream where the host no longer had what was said
+// (remote_conn.odin).
+REMOTE_CHAT_GAP :: `{"type":"diri_gap"}`
+
+remote_chat_on_gap :: proc(d: ^Daemon, job: ^Daemon_Job) {
+	ti := store_find_thread(&d.state, job.thread_id)
+	if ti < 0 do return
+	th := &d.state.threads[ti]
+	if job.msg_idx < 0 || job.msg_idx >= len(th.messages) do return
+	meta := Step_Meta{kind = .Narration, status = .Done}
+	said := "Some of what happened here is missing: the connection was down for too long"
+	if msg_step_append(&th.messages[job.msg_idx], said, meta) do daemon_broadcast_step(d, th.id, job.msg_idx, said, meta)
 }
 
 // Called once per daemon loop with whether any remote turn is running per host: links with no

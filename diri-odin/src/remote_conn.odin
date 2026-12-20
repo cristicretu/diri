@@ -169,6 +169,7 @@ Remote_Config :: struct {
 	backoff_cap_ms:  int,   // 0 = REMOTE_BACKOFF_CAP_MS
 	stable_ms:       int,   // 0 = REMOTE_STABLE_MS
 	idle_ms:         int,   // 0 = REMOTE_IDLE_MS
+	offline_s:       int,   // 0 = REMOTE_CHAT_OFFLINE_S
 }
 g_remote_cfg: Remote_Config
 
@@ -821,7 +822,11 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 		if start != s.seq {
 			// Ring overflowed while away (or the app restarted): reset, replay what is kept, and
 			// nudge the size so full-screen programs repaint.
-			if (s.seq != 0 || start != 0) && !s.chat do sess_note(s, "\x1bc")
+			if s.chat {
+				sess_note(s, "\n" + REMOTE_CHAT_GAP + "\n")
+			} else {
+				sess_note(s, "\x1bc")
+			}
 			s.seq = start
 			if s.rows > 2 {
 				rp.write_resize(&cn.out, s.sid, s.cols, s.rows - 1)

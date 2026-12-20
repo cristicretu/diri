@@ -10,8 +10,8 @@ package diri
 // The daemon now keeps <state dir>/remote-turns.json: one record per running remote turn
 // (thread, host, Holder sid, reply message). It is rewritten only when that set changes, never
 // per output byte. At boot, before the journal decides what was interrupted, every record whose
-// thread and reply message are still there is adopted: the reply is emptied, the daemon attaches
-// to the Holder from byte 0, and the Holder replays the whole stream (512 KiB ring), so the reply
+// thread and reply message are still there is adopted: the daemon attaches to
+// the Holder from byte 0, the reply is emptied once the host answers, and the Holder replays the whole stream (512 KiB ring), so the reply
 // is rebuilt by the ordinary line parser and the turn ends the ordinary way (exit or `result`).
 // A Holder that is gone ends the turn with the host's "Session not found" error.
 
@@ -168,7 +168,6 @@ remote_turns_adopt :: proc(d: ^Daemon) -> int {
 		job := Daemon_Job{provider = r.provider, model_id = strings.clone(r.model_id), remote_host = strings.clone(r.host)}
 		live_remote_adopt(&job, th, r.live)
 		if len(job.live.msgs) > 0 do mi = job.live.msgs[0].idx // the replay starts with the first one
-		live_empty_message(&th.messages[mi])
 		th.running = true
 		delete(th.last_error)
 		th.last_error = ""
@@ -179,6 +178,7 @@ remote_turns_adopt :: proc(d: ^Daemon) -> int {
 		job.stderr_fd = -1
 		job.started_at = r.started_at
 		job.remote_sid = strings.clone(r.sid)
+		job.remote_seen, job.remote_replay = true, true
 		job.stdin_fd = r.stdin ? i32(remote_chat_dup(fd)) : -1
 		append(&d.jobs, job)
 		n += 1

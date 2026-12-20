@@ -1379,3 +1379,120 @@ test_remote_diri1_session_starts_once :: proc(t: ^testing.T) {
 	testing.expectf(t, read_until(fd, &a2, "still-42", 15_000), "%s", string(a2[:]))
 	posix.close(fd)
 }
+
+@(private = "file")
+chat_whole_reply :: proc(t: ^testing.T, th: ^Store_Thread) {
+	sb := strings.builder_make(context.temp_allocator)
+	for i in 1 ..= 300 do fmt.sbprintf(&sb, "w%d ", i)
+	text := th.messages[1].text
+	testing.expectf(t, strings.has_prefix(text, strings.to_string(sb)), "every delta once (got %q)", text[:min(len(text), 200)])
+	testing.expectf(t, strings.has_suffix(text, "hello there]"), "whole reply (%q)", text[max(0, len(text) - 60):])
+}
+
+// The connection is away for longer than Diri waits for a host: the agent goes on there, the chat
+// says so, and the reply is whole once it is back. Then the daemon restarts in the middle of one.
+@(test)
+test_remote_chat_turn_survives_a_long_outage :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := fixture_make(t)
+	if !ok do return
+	defer fixture_destroy(&f)
+	chat_fixture(&f, FAKE_CLAUDE_OK)
+	defer chat_fixture_end()
+	g_remote_cfg.ping_ms = 200
+	g_remote_cfg.dead_ms = 1500
+	g_remote_cfg.backoff_base_ms = 50
+	g_remote_cfg.backoff_cap_ms = 100
+	g_remote_cfg.offline_s = 1
+	ssh := g_remote_cfg.ssh_path
+
+	d: Daemon
+	chat_daemon(&d, &f)
+	defer store_state_destroy(&d.state)
+	daemon_launch_thread_turn(&d, 0, model_spec_by_id("claude-opus-5-5"), "hello there", "", nil, false)
+	th := &d.state.threads[0]
+	for _ in 0 ..< 1000 {
+		daemon_poll_jobs(&d)
+		if strings.contains(th.messages[1].text, "w60 ") do break
+		time.sleep(10 * time.Millisecond)
+	}
+	if !testing.expect(t, len(d.jobs) == 1 && len(g_rchat) == 1, "streaming") do return
+	g_remote_cfg.ssh_path = "/usr/bin/false" // no way back
+	if pid := g_rchat[0].cn.ssh_pid; pid > 1 do posix.kill(-pid, .SIGKILL)
+	_ = chat_run(&d, 3500)
+	if !testing.expect_value(t, len(d.jobs), 1) do return
+	testing.expectf(t, th.running && strings.contains(th.last_error, "can't be reached"), "it says why nothing moves (%q)", th.last_error)
+	testing.expect(t, strings.contains(th.messages[1].text, "w60 "), "what it said stays")
+
+	// The daemon restarts while the host is away: the reply is still there.
+	path := strings.concatenate({f.root, "/state.json"}, context.temp_allocator)
+	d.state_path = path
+	defer d.state_path = ""
+	defer g_rturns_sig = 0
+	g_rturns_sig = 0
+	remote_turns_sync(&d)
+	remote_chat_shutdown()
+	for &j in d.jobs {
+		if j.stdout_fd >= 0 do diri_fd_close(j.stdout_fd)
+		if j.stdin_fd > 0 do diri_fd_close(j.stdin_fd)
+		j.stdout_fd, j.stdin_fd = -1, -1
+		daemon_job_destroy(&j)
+	}
+	clear(&d.jobs)
+	testing.expect_value(t, remote_turns_adopt(&d), 1)
+	_ = chat_run(&d, 2500)
+	testing.expect(t, len(d.jobs) == 1 && strings.contains(th.messages[1].text, "w60 "), "still there after a restart")
+
+	g_remote_cfg.ssh_path = ssh
+	testing.expect(t, chat_run(&d, 30_000), "back")
+	testing.expectf(t, !th.running && len(th.last_error) == 0, "no error left (%q)", th.last_error)
+	chat_whole_reply(t, th)
+}
+
+// Says one word, waits, then more than the host keeps, then the rest.
+@(private = "file")
+FAKE_CLAUDE_BIG :: `#!/bin/sh
+IFS= read -r first
+echo '{"type":"system","subtype":"init","session_id":"sess-big"}'
+echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"w60 "}}}'
+sleep 1
+awk 'BEGIN{for(i=0;i<9000;i++) printf "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"x%d \"}}}\n",i}'
+sleep 3
+echo '{"type":"result","subtype":"success","is_error":false,"result":"the whole answer","session_id":"sess-big"}'
+cat > /dev/null
+`
+
+// More was said during the outage than the host keeps (512 KB): the chat says that some is missing.
+@(test)
+test_remote_chat_says_when_some_is_missing :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := fixture_make(t)
+	if !ok do return
+	defer fixture_destroy(&f)
+	chat_fixture(&f, FAKE_CLAUDE_BIG)
+	defer chat_fixture_end()
+	g_remote_cfg.backoff_base_ms = 50
+	g_remote_cfg.backoff_cap_ms = 100
+	ssh := g_remote_cfg.ssh_path
+	d: Daemon
+	chat_daemon(&d, &f)
+	defer store_state_destroy(&d.state)
+	daemon_launch_thread_turn(&d, 0, model_spec_by_id("claude-opus-5-5"), "hi", "", nil, false)
+	th := &d.state.threads[0]
+	for _ in 0 ..< 1000 {
+		daemon_poll_jobs(&d)
+		if strings.contains(th.messages[1].text, "w60 ") do break
+		time.sleep(5 * time.Millisecond)
+	}
+	if !testing.expect(t, len(d.jobs) == 1 && len(g_rchat) == 1, "streaming") do return
+	g_remote_cfg.ssh_path = "/usr/bin/false"
+	if pid := g_rchat[0].cn.ssh_pid; pid > 1 do posix.kill(-pid, .SIGKILL)
+	_ = chat_run(&d, 2500)
+	g_remote_cfg.ssh_path = ssh
+	testing.expect(t, chat_run(&d, 30_000), "back")
+	said := 0
+	for step in th.messages[1].steps do if strings.contains(step, "missing") do said += 1
+	testing.expect_value(t, said, 1)
+	testing.expect_value(t, th.messages[1].text, "the whole answer")
+	testing.expectf(t, len(th.last_error) == 0, "%q", th.last_error)
+}
