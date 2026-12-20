@@ -1877,17 +1877,20 @@ browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, ac
 }
 
 // `place`: it also goes in the text at the caret (inline_images.odin). A folder's path is kept with a
-// "/" at its end: that is how its tile, and the agent, know it is one.
+// trailing separator ("/" or "\\"): that is how its tile, and the agent, know it is one.
 composer_add_attachment :: proc(app: ^App_State, path: string, place := true) -> bool {
 	if app == nil || len(path) == 0 || len(app.composer_attachments) >= 8 do return false
 	p := strings.trim_space(path)
-	if len(p) == 0 || p == "/" do return false
+	if len(p) == 0 || p == "/" || p == "\\" do return false
 	cp := strings.clone_to_cstring(p, context.temp_allocator)
 	probe := diri_os_probe_path(cp)
 	if probe < 0 do return false // Missing or iCloud dataless placeholder
-	if probe == 2 && !strings.has_suffix(p, "/") do p = strings.concatenate({p, "/"}, context.temp_allocator)
+	if probe == 2 && !strings.has_suffix(p, "/") && !strings.has_suffix(p, "\\") {
+		p = strings.concatenate({p, att_folder_sep(p)}, context.temp_allocator)
+	}
+	norm := att_path_trim(p)
 	for ex in app.composer_attachments {
-		if ex == p do return false
+		if ex == p || att_path_trim(ex) == norm do return false
 	}
 	append(&app.composer_attachments, strings.clone(p))
 	if place do _ = composer_inline_insert(app, p)

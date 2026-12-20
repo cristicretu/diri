@@ -560,6 +560,9 @@ ci_entry :: proc(key: int) -> int {
 @(private = "file")
 ci_att_index :: proc(app: ^App_State, path: string) -> int {
 	for a, i in app.composer_attachments do if a == path do return i
+	norm := att_path_trim(path)
+	if len(norm) == 0 do return -1
+	for a, i in app.composer_attachments do if att_path_trim(a) == norm do return i
 	return -1
 }
 
@@ -921,25 +924,33 @@ composer_load_prompt :: proc(app: ^App_State, prompt: string, atts: []string) {
 	composer_clear_attachments(app)
 	for a in atts do _ = composer_add_attachment(app, a, false)
 	prompt := composer_take_pasted(prompt) // composer_paste.odin
+	resolved := make([]string, len(atts), context.temp_allocator)
+	for a, i in atts {
+		if ai := ci_att_index(app, a); ai >= 0 do resolved[i] = app.composer_attachments[ai]
+		else do resolved[i] = a
+	}
 	text := prompt
-	if ref, ok := inline_ref_next(prompt, 0, atts); ok {
+	if ref, ok := inline_ref_next(prompt, 0, resolved); ok {
 		sb := strings.builder_make_len_cap(0, len(prompt), context.temp_allocator)
 		p := 0
 		for ok {
-			path := atts[ref.n - 1]
-			if ci_att_index(app, path) < 0 {
+			path := resolved[ref.n - 1]
+			if ai := ci_att_index(app, path); ai < 0 {
 				strings.write_string(&sb, prompt[p:ref.at])
 				strings.write_string(&sb, path)
 				p = ref.end
-			} else if composer_inline_key_for(path) < 0 {
-				if k := ci_new_key(path); k >= 0 {
-					strings.write_string(&sb, prompt[p:ref.at])
-					b := inline_tok_bytes(k)
-					strings.write_bytes(&sb, b[:])
-					p = ref.end
+			} else {
+				stored := app.composer_attachments[ai]
+				if composer_inline_key_for(stored) < 0 {
+					if k := ci_new_key(stored); k >= 0 {
+						strings.write_string(&sb, prompt[p:ref.at])
+						b := inline_tok_bytes(k)
+						strings.write_bytes(&sb, b[:])
+						p = ref.end
+					}
 				}
 			}
-			ref, ok = inline_ref_next(prompt, ref.end, atts)
+			ref, ok = inline_ref_next(prompt, ref.end, resolved)
 		}
 		strings.write_string(&sb, prompt[p:])
 		text = strings.to_string(sb)

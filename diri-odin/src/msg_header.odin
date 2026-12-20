@@ -325,18 +325,34 @@ att_is_video_path :: proc(p: string) -> bool {
 	return false
 }
 
+// Strip trailing path separators ("/" or "\\") without collapsing a bare root ("/" or "\\").
+att_path_trim :: proc(p: string) -> string {
+	s := strings.trim_space(p)
+	for len(s) > 1 && (s[len(s) - 1] == '/' || s[len(s) - 1] == '\\') {
+		s = s[:len(s) - 1]
+	}
+	return s
+}
+
+// Trailing separator to append to a folder path: match whichever separator appears last.
+att_folder_sep :: proc(p: string) -> string {
+	return strings.last_index_byte(p, '\\') > strings.last_index_byte(p, '/') ? "\\" : "/"
+}
+
 att_base_name :: proc(path: string) -> string {
 	p := path
-	if att_is_folder(p) do p = p[:len(p) - 1]
+	for len(p) > 1 && (p[len(p) - 1] == '/' || p[len(p) - 1] == '\\') {
+		p = p[:len(p) - 1]
+	}
 	for i := len(p) - 1; i >= 0; i -= 1 {
-		if p[i] == '/' && i + 1 < len(p) do return p[i + 1:]
+		if (p[i] == '/' || p[i] == '\\') && i + 1 < len(p) do return p[i + 1:]
 	}
 	return p
 }
 
-// A folder's path is kept with a "/" at its end (composer_add_attachment).
+// A folder's path is kept with a trailing "/" or "\\" (composer_add_attachment).
 att_is_folder :: proc(p: string) -> bool {
-	return len(p) > 1 && p[len(p) - 1] == '/'
+	return len(p) > 1 && (p[len(p) - 1] == '/' || p[len(p) - 1] == '\\')
 }
 
 att_icon :: proc(p: string) -> UI_Icon {

@@ -129,6 +129,38 @@ test_numbered_files_folder :: proc(t: ^testing.T) {
 	testing.expect_value(t, att_base_name(p), "shots.png")
 	testing.expect_value(t, att_icon(p), UI_Icon.Folder)
 	testing.expect_value(t, att_icon("/x/notes.md"), UI_Icon.File_06)
+
+	// Legacy unnormalized folder paths (without trailing separator) still reload as [File N] chips.
+	plain_dir := fmt.tprintf("%s/docs", dir)
+	_ = os.make_directory_all(plain_dir)
+	composer_load_prompt(&g_app, "Check [File 1] and [File 2]", []string{plain_dir, sub})
+	testing.expect_value(t, nf_export(), "Check [File 1] and [File 2]")
+	testing.expect_value(t, len(g_app.composer_attachments), 2)
+	testing.expect(t, composer_inline_key_for(g_app.composer_attachments[0]) >= 0, "plain folder chip linked")
+	testing.expect(t, composer_inline_key_for(g_app.composer_attachments[1]) >= 0, "png-named folder chip linked")
+	testing.expect(t, inline_has_tok(field_str(&g_app.composer_field)), "chips restored in text")
+}
+
+@(test)
+test_numbered_files_windows_paths :: proc(t: ^testing.T) {
+	// Windows file and folder paths using backslashes.
+	testing.expect(t, !att_is_folder(`C:\Users\alex\notes.md`))
+	testing.expect(t, att_is_folder(`C:\Users\alex\docs\`))
+	testing.expect(t, att_is_folder(`C:\Users\alex\shots.png\`))
+	testing.expect_value(t, att_base_name(`C:\Users\alex\notes.md`), "notes.md")
+	testing.expect_value(t, att_base_name(`C:\Users\alex\docs\`), "docs")
+	testing.expect_value(t, att_base_name(`C:\Users\alex\shots.png\`), "shots.png")
+	testing.expect_value(t, att_icon(`C:\Users\alex\notes.md`), UI_Icon.File_06)
+	testing.expect_value(t, att_icon(`C:\Users\alex\docs\`), UI_Icon.Folder)
+	testing.expect_value(t, att_icon(`C:\Users\alex\shots.png\`), UI_Icon.Folder)
+	testing.expect_value(t, inline_kind_of(`C:\Users\alex\shots.png\`), Inline_Kind.File)
+	testing.expect_value(t, inline_kind_of(`C:\Users\alex\photo.png`), Inline_Kind.Image)
+	testing.expect_value(t, att_path_trim(`C:\Users\alex\docs\`), `C:\Users\alex\docs`)
+	testing.expect_value(t, att_path_trim(`C:\Users\alex\docs`), `C:\Users\alex\docs`)
+	testing.expect_value(t, att_folder_sep(`C:\Users\alex\shots`), `\`)
+	testing.expect_value(t, att_folder_sep(`C:\Users\RUNNER~1\AppData\Local\Temp\diri-numbered-1/shots.png`), `/`)
+	testing.expect_value(t, att_folder_sep(`/tmp/shots.png`), `/`)
+	testing.expect_value(t, att_folder_sep(`shots`), `/`)
 }
 
 @(test)
