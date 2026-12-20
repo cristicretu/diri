@@ -655,6 +655,12 @@ turn_resume_mark_all_update :: proc(d: ^Daemon, now_override: i64 = 0) {
 	tr_flush(d)
 }
 
+// The restart didn't happen.
+turn_resume_unmark_update :: proc(d: ^Daemon) {
+	for &e in d.turn_resume.entries do e.reason = .Running
+	if len(d.turn_resume.entries) > 0 do _ = turn_resume_journal_save(d.turn_resume.journal_path, d.turn_resume.entries[:])
+}
+
 // ── Startup reconciliation & bounded auto-resume scheduler ───────────────────
 
 // Reconciles interrupted_turns.json against live jobs on daemon startup.

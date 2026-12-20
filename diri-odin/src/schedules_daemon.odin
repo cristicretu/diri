@@ -487,12 +487,9 @@ sched_build_state_json :: proc(e: ^Sched_Engine, ev_name: string, runs_n: int, a
 // ── Journal ─────────────────────────────────────────────────────────────────
 
 sched_append :: proc(e: ^Sched_Engine, line: string) {
-	if e.fd <= 0 && len(e.path) > 0 {
-		dir := e.path[:max(0, strings.last_index_byte(e.path, '/'))]
-		e.fd = journal_open(dir, SCHED_FILE)
-	}
-	if e.fd <= 0 do return
-	_ = journal_append(e.fd, line, e.no_fsync ? .None : .Fsync)
+	if len(e.path) == 0 do return
+	dir := e.path[:max(0, strings.last_index_byte(e.path, '/'))]
+	_ = append_or_keep(&e.fd, dir, SCHED_FILE, line, e.no_fsync ? .None : .Fsync)
 }
 
 sched_journal_schedule :: proc(e: ^Sched_Engine, s: ^Schedule) {

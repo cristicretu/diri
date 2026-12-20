@@ -90,6 +90,7 @@ Daemon :: struct {
 	agents_live_sig: u64, // agents_live.odin: the agent set agents.live last listed
 	title_jobs:     [dynamic]Daemon_Title_Job,
 	prewarm:        Daemon_Prewarm, // standby local Claude process while user types a new chat (daemon_prewarm.odin)
+	save_trouble:   Save_Trouble, // what the apps were told (save_keep.odin)
 	rest:           Daemon_Rest, // quits when the app is closed and nothing is left to do (daemon_rest.odin)
 	queue_pump_ms:  i64, // followup_queue.odin
 	reap_pids:      [dynamic]i32,                  // Superseded steer PIDs reaped asynchronously without blocking
@@ -353,7 +354,7 @@ daemon_save_events_config :: proc(d: ^Daemon) {
 
 daemon_save_state :: proc(d: ^Daemon) {
 	if len(d.state_path) > 0 {
-		store_state_save_atomic(d.state_path, &d.state, true) // `running` stays true on disk while a turn runs
+		store_state_save_atomic(d.state_path, &d.state, true, keep = true) // `running` stays true on disk while a turn runs
 	}
 }
 
@@ -3015,6 +3016,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	for !d.quit_requested {
 		if dterm_sigterm_seen() { // shutdown or logout: save and go (dterm_daemon.odin)
 			daemon_save_state(&d)
+			if save_kept_any() do _ = save_kept_retry(now = true)
 			if len(g_dlife_exit_reason) == 0 do g_dlife_exit_reason = "signal 15 (SIGTERM: logout, restart, launchctl or kill)"
 			break
 		}
@@ -3251,6 +3253,11 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			d.events.state_dirty = false
 			daemon_broadcast_events_state(&d)
 			setup_cards_reconcile_events(&d)
+		}
+
+		if is := save_trouble(); is != d.save_trouble { // save_keep.odin: the app says so while it lasts
+			d.save_trouble = is
+			daemon_broadcast_state(&d)
 		}
 
 		// 6. Flush client output queues; close dead / runaway clients (daemon_out.odin)

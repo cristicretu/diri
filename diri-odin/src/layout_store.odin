@@ -275,10 +275,7 @@ layout_write_work :: proc "c" (p: rawptr) {
 	defer free_all(context.temp_allocator)
 	job := (^Layout_Write_Job)(p)
 	if !store_may_write(job.path) do return // store_file.odin
-	tmp := fmt.tprintf("%s.tmp", job.path)
-	if os.write_entire_file(tmp, job.bytes) == nil {
-		_ = os.rename(tmp, job.path)
-	}
+	_ = save_or_keep(job.path, string(job.bytes)) // save_keep.odin: it holds the drafts too
 }
 
 @(private = "file")

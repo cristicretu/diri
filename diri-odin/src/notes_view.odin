@@ -310,7 +310,7 @@ note_save_now :: proc(ed: ^Note_Editor_State) -> bool {
 note_editor_open :: proc(ed: ^Note_Editor_State, note_id: string, title_fallback := "Untitled note", project_path := "") {
 	if ed == nil do return
 	if ed.loaded {
-		if ed.dirty do _ = note_save_now(ed)
+		if ed.dirty && !note_save_now(ed) do note_doc_keep(&ed.doc, &ed.base, ed.disk_stamp)
 		note_doc_destroy(&ed.doc)
 	}
 	note_editor_free_ui(ed)
@@ -363,7 +363,7 @@ note_editor_free_ui :: proc(ed: ^Note_Editor_State) {
 note_editor_destroy :: proc(ed: ^Note_Editor_State) {
 	if ed == nil do return
 	if ed.loaded {
-		if ed.dirty do _ = note_save_now(ed)
+		if ed.dirty && !note_save_now(ed) do note_doc_keep(&ed.doc, &ed.base, ed.disk_stamp)
 		note_doc_destroy(&ed.doc)
 	}
 	note_editor_free_ui(ed)

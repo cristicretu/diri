@@ -10,6 +10,7 @@ import "core:sync"
 // Saying so when one of Diri's own files couldn't be used (store_file.odin): a line at the top of the
 // window, once per launch. The daemon's files reach the app with its state, as
 // "file_problems":[{"file":"state.json","is":"newer"}], a key that is there only when there are any.
+// "unsaved":"full" (or "blocked") is there while something can't be written (save_keep.odin).
 
 Store_Problem :: enum u8 {
 	Newer,   // from a later version, left as it is
@@ -40,6 +41,9 @@ g_text: string // heap
 g_left: f32
 
 @(private = "file")
+g_daemon_trouble: Save_Trouble // what the daemon can't save (save_keep.odin), with its last state
+
+@(private = "file")
 SECS :: f32(8)
 @(private = "file")
 CAP :: 32
@@ -53,6 +57,7 @@ store_problem_note :: proc(is: Store_Problem, path: string) {
 }
 
 store_problems_write :: proc(sb: ^strings.Builder) {
+	if is := save_trouble(); is != .None do fmt.sbprintf(sb, `,"unsaved":"%s"`, is == .Full ? "full" : "blocked")
 	sync.mutex_guard(&g_mu)
 	if len(g_list) == 0 do return
 	strings.write_string(sb, `,"file_problems":[`)
@@ -66,6 +71,11 @@ store_problems_write :: proc(sb: ^strings.Builder) {
 }
 
 store_problems_take :: proc(ev: json.Object) {
+	switch json_obj_str(ev, "unsaved") {
+	case "":     g_daemon_trouble = .None
+	case "full": g_daemon_trouble = .Full
+	case:        g_daemon_trouble = .Blocked
+	}
 	arr, _ := ev["file_problems"].(json.Array)
 	for v in arr {
 		o := v.(json.Object) or_continue
@@ -81,6 +91,15 @@ store_problem_text :: proc(is: Store_Problem, file: string, loc: Locale, allocat
 	case .Newer:   return strings.clone(tr(loc, .File_Newer), allocator)
 	case .Blocked: return fmt.aprintf(tr(loc, .File_Blocked), file, allocator = allocator)
 	case .Corrupt: return fmt.aprintf(tr(loc, .File_Unreadable), file[:max(0, strings.last_index(file, ".unreadable"))], file, allocator = allocator)
+	}
+	return ""
+}
+
+save_trouble_text :: proc(is: Save_Trouble, loc: Locale) -> string {
+	switch is {
+	case .None:
+	case .Blocked: return tr(loc, .Save_Blocked)
+	case .Full:    return tr(loc, .Save_Full)
 	}
 	return ""
 }
@@ -103,6 +122,11 @@ next_text :: proc(loc: Locale) -> bool {
 }
 
 store_notice_draw :: proc(dl: ^Draw_List, th: ^Theme, sheet: Rect, top_y: f32, dt: f32, loc: Locale) -> (anim: bool) {
+	// Stays for as long as it is true, and asks for no frames of its own.
+	if is := max(save_trouble(), g_daemon_trouble); is != .None {
+		notice_capsule_draw(dl, th, sheet, top_y, save_trouble_text(is, loc), SECS)
+		return false
+	}
 	if g_left <= 0 {
 		if !next_text(loc) do return false
 		g_left = SECS
