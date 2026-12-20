@@ -464,15 +464,21 @@ def main():
     results = run_suite(a)
     if a.assert_budgets:
         failures = check_budgets(results, a.budgets, ci=a.ci)
-        # A slower build is slower every time; a busy runner is not. Only what fails three times in a row fails.
+        silent = [c for c in a.cases.split(",") if not any(k.startswith(c + ".") for k in flatten(results))]
+        if silent:
+            sys.exit(f"measured nothing: {', '.join(silent)}")
+        # A slower build is slower every time; a busy runner is not. Only what fails three times in a row
+        # fails. An idle app that asks for frames has no such excuse.
         for _ in range(2 if a.ci else 0):
-            if not failures:
+            if not failures or any(k.startswith("idle.") for k, *_ in failures):
                 break
             missed = {k for k, *_ in failures}
             print(f"\nMeasuring again: {', '.join(sorted(missed))}", flush=True)
             time.sleep(5)
             a.cases = ",".join(sorted({k.split(".")[0] for k in missed}))
-            failures = [f for f in check_budgets(run_suite(a), a.budgets, ci=True) if f[0] in missed]
+            results = run_suite(a)
+            failures = [f for f in check_budgets(results, a.budgets, ci=True) if f[0] in missed]
+            failures += [(k, "not measured", "", "") for k in missed - set(flatten(results))]
         if failures:
             sys.exit(1)
 

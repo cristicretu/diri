@@ -140,7 +140,7 @@ fi
 # workflow ran for: it runs on main only when diri-odin/ or the workflow changed.
 check_main_green() {
     local csha run id="" status conclusion jobs line red pending waited=0
-    csha="$(git -C "${REPO_DIR}" log -1 --format=%H "${SHA}" -- diri-odin .github/workflows/odin-platforms.yml)"
+    csha="$(git -C "${REPO_DIR}" log -1 --format=%H "${SHA}" -- diri-odin .github/workflows/odin-platforms.yml .github/actions/odin)"
     [[ "${csha}" == "${SHA}" ]] || say "Odin checks: ${SHA:0:12} changes nothing in diri-odin/; using ${csha:0:12}, the last commit that did"
     while :; do
         red=""; pending=""
