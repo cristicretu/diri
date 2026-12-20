@@ -28,6 +28,9 @@ purpose, for the app's reliability tests:
     /fixture/ask   {"id": "s_palette", "ask": {...}}   the agent asks again; no
                    "ask" asks three questions, "ask": null withdraws it
     GET /fixture/answers      what the app sent to /answer, oldest first
+    /fixture/code             a chat whose code blocks have long lines
+    /fixture/stream {"sid": "s_long", "text": "…"}
+                   a reply arrives a few words at a time
     GET /fixture/log          how many requests each path answered with 200
 
 `--also-port N` serves a second Mac ("Laptop") on port N, with sessions of its
@@ -428,6 +431,51 @@ let page = rows.prefix(40).sorted(by: \\.date)
 
 That brings the first page from 410 ms to 6 ms on the sample library."""
 
+CODE_DRAFT = """```text
+Subject: Receipts are fixed
+
+Hi Sam, a few of your customers got the same receipt twice last week. That is fixed now: a slow reply from the mail provider no longer sends a second copy.
+
+Nobody was charged twice. If you like, we can write to the 212 people who got two copies.
+```"""
+
+CODE_REPLY = f"""Here is the email, and the change behind it.
+
+{CODE_DRAFT}
+
+The change itself:
+
+```ts
+await mail.send(receipt, {{ idempotencyKey: `receipt-${{order.id}}`, timeout: 10_000, retryOn: ["refused", "unavailable"] }})
+```
+
+The same check runs in both places:
+
+```sh
+pnpm test billing --filter receipts --reporter verbose --bail --run-in-band
+```
+
+```sh
+pnpm test billing --filter receipts --reporter verbose --bail --run-in-band
+```
+
+A few lines that are hard to wrap:
+
+```text
+tab:\tcafé, naïve, résumé, déjà vu, über, Ærøskøbing
+全角の文字も折り返します。全角の文字も折り返します。全角の文字も折り返します。
+
+supercalifragilisticexpialidocious_and_then_some_more_words_without_any_space_at_all_to_break_on
+{" ".join(f"word{i}" for i in range(500))}
+```
+
+Blocks whose lines fit do not wrap:
+
+```sh
+pnpm install
+pnpm test
+```"""
+
 BUSY = "This conversation is running in another app on your Mac. Close it there first."
 NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri again to fix it."
 
@@ -543,6 +591,25 @@ class Fixture:
         answers("I can't open that last one.")
         says("[Image 1]", "menu.png", state="queued")
         self.row(sid)
+
+    def add_code(self):
+        if self.session("s_code"):
+            return
+        t = now()
+        self.state["sessions"].insert(0, {
+            "id": "s_code", "kind": {"claudeCode": {}}, "cwd": "/Users/sam/code/storefront", "projectID": "p_store",
+            "title": "Write to customers about receipts", "status": {"idle": {}}, "createdAt": t - 30 * MINUTE, "updatedAt": t,
+            "lastSeenAt": t, "pinned": False, "surface": "chat", "model": {"id": "claude-opus-5-5", "label": "Opus 5.5"}})
+        self.state["messages"]["s_code"] = [
+            {"id": "m_1", "role": "user", "text": "Draft an email to customers about the double receipts.",
+             "startedAt": t - 6 * MINUTE, "state": "done"},
+            {"id": "m_2", "role": "agent", "model": "Opus 5.5", "text": CODE_REPLY, "startedAt": t - 6 * MINUTE,
+             "workedSeconds": 48, "state": "done", "steps": []},
+            {"id": "m_3", "role": "user", "text": "Send me the draft again.", "startedAt": t - 2 * MINUTE, "state": "done"},
+            {"id": "m_4", "role": "agent", "model": "Opus 5.5", "text": CODE_DRAFT, "startedAt": t - 2 * MINUTE,
+             "workedSeconds": 3, "state": "done", "steps": []},
+        ]
+        self.row("s_code")
 
     def agent_turn(self, sid, text, pause=0.25, chunk=4, wait=2):
         """A short made-up turn, so sending something looks alive."""
@@ -776,8 +843,11 @@ class Handler(BaseHTTPRequestHandler):
             elif parts[1] == "pictures":  # a chat with messages that are only pictures
                 with f.lock:
                     f.add_pictures()
+            elif parts[1] == "code":  # a chat of code blocks with long lines
+                with f.lock:
+                    f.add_code()
             elif parts[1] == "stream":  # a long reply arrives a few words at a time
-                f.agent_turn(body.get("sid", "s_long"), " ".join(LONG_REPLY for _ in range(int(body.get("repeat", 3)))),
+                f.agent_turn(body.get("sid", "s_long"), body.get("text") or " ".join(LONG_REPLY for _ in range(int(body.get("repeat", 3)))),
                              pause=float(body.get("pause", 0.05)), chunk=int(body.get("chunk", 3)), wait=0)
             elif parts[1] == "log":
                 return self.reply(f.served)

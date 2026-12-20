@@ -813,6 +813,11 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                     self?.opened[id] = open
                     self?.settle()
                 }
+                turn.onWrap = { [weak self] in
+                    guard let self, let index = rows.firstIndex(where: { $0.id == id }) else { return }
+                    rows[index].measured = nil
+                    settle()
+                }
                 turn.onSelectStep = { [weak self] step in
                     self?.presentStepDetail(step)
                 }

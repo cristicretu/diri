@@ -177,12 +177,20 @@ final class AgentTurn: TurnView {
     /// whether its steps are open.
     struct Shape {
         var parts: [SetPart]
+        /// What names each code block for `CodeWrap`; nil for other parts.
+        var keys: [String?]
         /// Answers given along the way, then any error.
         var notes: [NSAttributedString]
         var steps: Int
 
         @MainActor init(_ message: ChatMessage, blocks: [MarkdownBlock]) {
             parts = ProsePart.split(blocks).map(SetPart.of)
+            var code = 0
+            keys = parts.map { set in
+                guard case .code = set.part else { return nil }
+                defer { code += 1 }
+                return "\(message.id) \(message.startedAt ?? 0) \(code)"
+            }
             notes = (message.asked ?? []).map { asked in
                 let line = Prose.inline(AttributedString(asked.question), size: 13, color: Odin.Ink.muted)
                 line.append(Prose.inline(AttributedString("  " + asked.answer), size: 13, color: asked.denied == true ? Odin.Ink.failed : Odin.Ink.text))
@@ -191,10 +199,17 @@ final class AgentTurn: TurnView {
             if let error = message.error { notes.append(Prose.inline(AttributedString(error), size: 13, color: Odin.Ink.failed)) }
             steps = message.steps?.count ?? 0
         }
+
+        @MainActor func height(_ index: Int, _ width: CGFloat) -> CGFloat {
+            parts[index].height(width, wrapped: CodeWrap.isOn(keys[index]))
+        }
     }
 
     /// The reader opened or closed the steps.
     var onToggle: (Bool) -> Void = { _ in }
+
+    /// The reader wrapped or unwrapped a code block.
+    var onWrap: () -> Void = {}
 
     var onSelectStep: (ChatMessage.Step) -> Void = { _ in }
 
@@ -256,14 +271,17 @@ final class AgentTurn: TurnView {
         }
 
         for (index, set) in shape.parts.enumerated() {
-            if index < parts.count, parts[index].set === set { continue }
+            if index < parts.count, parts[index].set === set {
+                (parts[index].view as? CodeView)?.key = shape.keys[index]
+                continue
+            }
             if index < parts.count, parts[index].set.part.kind == set.part.kind {
                 parts[index].set = set
-                fill(parts[index].view, set)
+                fill(parts[index].view, set, key: shape.keys[index])
                 continue
             }
             let view = reuse(set.part)
-            fill(view, set)
+            fill(view, set, key: shape.keys[index])
             addSubview(view)
             if index < parts.count {
                 retire(parts[index].view)
@@ -360,11 +378,15 @@ final class AgentTurn: TurnView {
         }
     }
 
-    private func fill(_ view: UIView, _ set: SetPart) {
+    private func fill(_ view: UIView, _ set: SetPart, key: String?) {
         switch set.part {
         case .text: (view as? ProseText)?.attributedText = set.text
         case .quote: (view as? QuoteView)?.set(set)
-        case .code: (view as? CodeView)?.set(set)
+        case .code:
+            guard let view = view as? CodeView else { return }
+            view.set(set)
+            view.key = key
+            view.onWrap = { [weak self] in self?.onWrap() }
         case .table: (view as? TableView)?.set(set)
         case .rule: break
         }
@@ -376,7 +398,7 @@ final class AgentTurn: TurnView {
         var y = Odin.pt(bar)
         let steps = StepsView.height(count: shape.steps)
         if open, steps > 0 { y += Odin.pt(6) + steps }
-        for (index, part) in shape.parts.enumerated() { y += Odin.pt(index == 0 ? 10 : 12) + part.height(width) }
+        for index in shape.parts.indices { y += Odin.pt(index == 0 ? 10 : 12) + shape.height(index, width) }
         for note in shape.notes { y += Odin.pt(10) + Measure.size(note, width: width).height }
         return y
     }
@@ -400,7 +422,7 @@ final class AgentTurn: TurnView {
         steps.alpha = open ? 1 : 0
         for (index, item) in parts.enumerated() {
             y += Odin.pt(index == 0 ? 10 : 12)
-            let height = item.set.height(width)
+            let height = shape?.height(index, width) ?? item.set.height(width)
             item.view.frame = CGRect(x: 0, y: y, width: width, height: height)
             y += height
         }
