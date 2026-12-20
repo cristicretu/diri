@@ -44,10 +44,11 @@ Agent_Session :: struct {
 }
 
 Session_Manager :: struct {
-	sessions:    [MAX_SESSIONS]Agent_Session,
-	motion_log:  [dynamic]Motion_Event, // Recent cursor events (bounded ring, max 64)
-	overlay_on:  bool,
-	tint:        u32, // agent's sidebar icon colour (DIRI_CUA_TINT, 0xRRGGBBAA); 0 = neutral
+	sessions:         [MAX_SESSIONS]Agent_Session,
+	virtual_displays: [MAX_VIRTUAL_DISPLAYS]Virtual_Display_Owner,
+	motion_log:       [dynamic]Motion_Event, // Recent cursor events (bounded ring, max 64)
+	overlay_on:       bool,
+	tint:             u32, // agent's sidebar icon colour (DIRI_CUA_TINT, 0xRRGGBBAA); 0 = neutral
 }
 
 session_manager_init :: proc(sm: ^Session_Manager, enable_overlay := true) {
@@ -61,6 +62,7 @@ session_manager_destroy :: proc(sm: ^Session_Manager) {
 	for i := 0; i < MAX_SESSIONS; i += 1 {
 		session_release_slot(sm, u32(i))
 	}
+	vdisp_release_all(sm)
 	for ev in sm.motion_log {
 		delete(ev.surface_id)
 		delete(ev.agent_name)
@@ -99,6 +101,7 @@ session_acquire :: proc(
 	if existing := session_find_by_surface(sm, surface_id); existing != nil {
 		if existing.agent_id == eff_agent {
 			existing.last_used_at = time.now()
+			vdisp_touch_surface(sm, surface_id)
 			return existing, ""
 		}
 		return nil, fmt.tprintf("surface %s is already leased by %s", surface_id, existing.agent_id)
@@ -150,6 +153,8 @@ session_release_slot :: proc(sm: ^Session_Manager, slot: u32) {
 		cua_hal_cursor_overlay(&hide_ev)
 	}
 	coord_lease_release(s.surface_id)
+	// Automatically tear down any virtual display owned by this session's surface.
+	_ = vdisp_release_for_surface(sm, s.surface_id)
 	// Close any warm per-window Reflex 120 Hz SCStream when this session is released.
 	if pref := surface_id_prefix(s.surface_id); pref == "mirror" || pref == "win" {
 		if colon := strings.index_byte(s.surface_id, ':'); colon > 0 {
@@ -199,6 +204,8 @@ session_release_idle :: proc(sm: ^Session_Manager, max_idle: time.Duration, skip
 			released += 1
 		}
 	}
+	// Also reap any standalone (unbound) virtual displays that have been idle longer than max_idle.
+	released += vdisp_release_idle(sm, max_idle, skip_surface)
 	return released
 }
 

@@ -184,6 +184,16 @@ Cua_Llama_Result :: struct {
 	error:      [160]u8,
 }
 
+Cua_Virtual_Display_Info :: struct {
+	display_id: u32,
+	width:      i32,
+	height:     i32,
+	origin_x:   f32,
+	origin_y:   f32,
+	hi_dpi:     bool,
+	name:       [128]u8,
+}
+
 @(default_calling_convention = "c")
 foreign cua_shims {
 	cua_hal_check_permissions      :: proc() -> Cua_Permissions ---
@@ -281,6 +291,13 @@ foreign cua_shims {
 	cua_hal_resolve_installed_app  :: proc(query: cstring, bundle_id: [^]u8, bid_cap: i32, name: [^]u8, name_cap: i32, version: [^]u8, ver_cap: i32) -> bool ---
 	cua_hal_set_pid_audio_muted    :: proc(pid: i32, muted: bool, err_buf: [^]u8, err_cap: i32) -> bool ---
 	cua_hal_is_pid_audio_muted     :: proc(pid: i32) -> bool ---
+
+	cua_hal_virtual_display_available  :: proc() -> bool ---
+	cua_hal_virtual_display_create     :: proc(width, height: i32, name: cstring, out_info: ^Cua_Virtual_Display_Info, err_buf: [^]u8, err_cap: i32) -> bool ---
+	cua_hal_virtual_display_list       :: proc(out: ^Cua_Virtual_Display_Info, cap: i32) -> i32 ---
+	cua_hal_virtual_display_remove     :: proc(display_id: u32, err_buf: [^]u8, err_cap: i32) -> bool ---
+	cua_hal_virtual_display_remove_all :: proc() ---
+	cua_hal_move_window_to_display     :: proc(pid: i32, window_id, display_id: u32, err_buf: [^]u8, err_cap: i32) -> bool ---
 
 	cua_rec_open                   :: proc(mp4_path: cstring, width, height, fps: i32) -> rawptr ---
 	cua_rec_append_jpeg            :: proc(handle: rawptr, jpeg_bytes: [^]u8, jpeg_len: i32, pts_ms: i64, cursor_x, cursor_y: f32, click_ring: bool, poster_path: cstring) -> bool ---
@@ -1028,6 +1045,7 @@ registry_list_surfaces :: proc(
 			bundle_id    = cstr_buf_to_string(w.bundle_id[:]),
 			pid          = w.pid,
 			window_id    = w.window_id,
+			display_id   = vdisp_id_for_window_rect(w.x, w.y, w.w, w.h),
 			layer        = w.layer,
 			viewport_w   = w.w,
 			viewport_h   = w.h,
@@ -1098,6 +1116,7 @@ registry_resolve_surface :: proc(
 						bundle_id    = strings.clone(cstr_buf_to_string(w.bundle_id[:]), allocator),
 						pid          = w.pid,
 						window_id    = w.window_id,
+						display_id   = vdisp_id_for_window_rect(w.x, w.y, w.w, w.h),
 						layer        = w.layer,
 						viewport_w   = w.w,
 						viewport_h   = w.h,

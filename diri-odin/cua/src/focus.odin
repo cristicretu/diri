@@ -105,6 +105,7 @@ Open_Report :: struct {
 	snapshot:   string, // initial compact AX tree when a desktop window is ready
 	app:        string,
 	pid:        i32,
+	display_id: u32,    // non-zero when hosted on a session-owned virtual display
 	via:        string,
 	foreground: string, // non-empty when an app came to the front (and whether it was undone)
 }
@@ -539,6 +540,7 @@ open_report_json :: proc(rep: Open_Report, allocator := context.allocator) -> st
 	strings.write_string(&sb, `,"app":`)
 	write_json_string(&sb, rep.app)
 	if rep.pid > 0 do fmt.sbprintf(&sb, `,"pid":%d`, rep.pid)
+	if rep.display_id > 0 do fmt.sbprintf(&sb, `,"display_id":%d`, rep.display_id)
 	strings.write_string(&sb, `,"how":`)
 	write_json_string(&sb, rep.via)
 	if len(rep.foreground) > 0 {

@@ -162,6 +162,7 @@ main :: proc() {
 	defer skills_destroy(&skills)
 	defer recorder_destroy(&rec)
 	defer watch_registry_destroy(&watches)
+	defer cua_hal_virtual_display_remove_all()
 	defer stream_shutdown_all()
 	defer cua_live_shm_shutdown()
 	defer cua_hal_damage_shutdown()
