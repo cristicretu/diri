@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Runs the tests a system has the features for, in groups side by side, each in a process and a HOME
 of its own. What fails in a group is run again alone: failing twice fails the run, passing alone is
-reported as flaky. A group that hangs or crashes is run again one test at a time, which names the culprit.
+reported as flaky. A group that hangs, crashes or never ends is run again whole; twice fails the run, and
+then its tests run one at a time, which may name the culprit.
 usage: run_tests.py BINARY macos|linux|windows [names]"""
 import concurrent.futures, glob, os, re, shutil, subprocess, sys, tempfile, time
 
@@ -50,7 +51,7 @@ def read(path, size=0):  # the end of it, or all of it
 
 
 def run(tests, limit):
-    """(exit code or None when it hung, output)"""
+    """(exit code, None when it hung or "stuck" when it passed and didn't end, output)"""
     env, home = dict(os.environ, DIRI_NO_PSO_SAVE="1"), tempfile.mkdtemp(prefix="dt")
     if system != "windows": env["HOME"] = home
     fd, log = tempfile.mkstemp(prefix="dt")  # a file: a child left behind would keep a pipe open
@@ -69,7 +70,7 @@ def run(tests, limit):
     shutil.rmtree(home, ignore_errors=True)
     try: os.remove(log)
     except OSError: pass  # Windows, when a child still holds it
-    if code is None and re.search(PASSED, text): code = 0; stuck.append("%s … %s" % (tests[0], tests[-1]))
+    if code is None and re.search(PASSED, text): code = "stuck"
     return code, text
 
 
@@ -77,31 +78,39 @@ def errors(out): return "\n".join("     " + l[:300] for l in out.splitlines() if
 def note(kind, text): print(("::%s::%s" % (kind, text)) if os.environ.get("GITHUB_ACTIONS") else text, flush=True)
 
 
-stuck, again, began = [], [], time.time()
+again, named, together, began = [], [], [], time.time()  # to run again; of those, the ones a group named; groups that fail only together
 todo = [n for n in names if n not in known]
 groups = [todo[i:i + GROUP] for i in range(0, len(todo), GROUP)]
 workers = min(8, (os.cpu_count() or 2) + 2)  # they wait more than they work
 with concurrent.futures.ThreadPoolExecutor(workers) as pool:
     def group(g):
-        t0 = time.time(); code, out = run(g, 180); return g, code, out, time.time() - t0
-    for g, code, out, took in pool.map(group, groups):
+        t0 = time.time(); code, out = run(g, 180); bad = []
+        if isinstance(code, int) and code: bad = [n for n in g if re.search(r"^ - \w+\.%s\b" % n, out, re.M)]
+        # It died, hung or didn't end, and no test is to blame: what only goes wrong together must not pass alone.
+        twice = code != 0 and not bad and run(g, 180)[0] != 0
+        return g, code, out, time.time() - t0, bad, twice
+    for g, code, out, took, bad, twice in pool.map(group, groups):
         if took > 30: print("%.0f s: %s … %s" % (took, g[0], g[-1]), flush=True)
         if code == 0: continue
-        bad = [n for n in g if re.search(r"^ - \w+\.%s\b" % n, out, re.M)] if code is not None else []
-        print("a group %s: %s" % ("hung" if code is None else "failed (exit %d)" % code, ", ".join(bad) or g[0] + " … " + g[-1]))
+        span = ", ".join(bad) or g[0] + " … " + g[-1]
+        what = "hung" if code is None else "passed but did not end" if code == "stuck" else "failed (exit %d)" % code
+        print("a group %s%s: %s" % (what, " twice" if twice else "", span))
         print(errors(out) if bad else "\n".join("     " + l[:200] for l in out.splitlines()[-6:]), flush=True)
-        again += bad or g
+        if twice: together.append("%s %s" % (span, what))
+        elif not bad: note("warning", "%s %s, and passed the second time" % (span, what))
+        named += bad
+        if bad or (twice and code != "stuck"): again += bad or g
     # Alone, so that neither another test's leftovers nor a busy machine can fail it.
     failed, flaky = [], []
     for n, (code, out) in zip(again, (pool.map if len(again) > 12 else map)(lambda n: run([n], 60), again)):
-        if code == 0: flaky.append(n); continue
+        if code == 0: flaky += [n] if n in named else []; continue
         failed.append(n)
-        print("FAIL", n, "(hung)" if code is None else "(exit %d)" % code)
+        print("FAIL", n, "(hung)" if code is None else "(exit %s)" % code)
         print(errors(out), flush=True)
     fixed = [n for n, (code, _) in zip(sorted(known), pool.map(lambda n: run([n], 30), sorted(known))) if code == 0]
-if len(flaky) <= 12:
-    for n in flaky: note("warning", "%s failed with other tests and passed alone" % n)
+for n in flaky: note("warning", "%s failed with other tests and passed alone" % n)
 for n in fixed: note("warning", "%s passes now: take it off known_failures_%s.txt" % (n, system))
 for n in failed: note("error", "%s failed twice" % n)
-print("%d passed, %d failed, %d known failures, %d left out, in %.0f s%s" % (len(todo) - len(failed), len(failed), len(known) - len(fixed), left, time.time() - began, "; passed but did not end: " + ", ".join(stuck) if stuck else ""))
-sys.exit(bool(failed))
+for g in together: note("error", "%s, twice" % g)
+print("%d passed, %d failed, %d known failures, %d left out, in %.0f s%s" % (len(todo) - len(failed), len(failed), len(known) - len(fixed), left, time.time() - began, "; %d groups failed together" % len(together) if together else ""))
+sys.exit(bool(failed or together))

@@ -837,7 +837,7 @@ static void atlas_save_cache_atexit(void) {
     // Metal aborts when the process goes away under a save: let the one in flight end, start no other.
     atomic_store(&g_pso_save_stop, true);
     if (g_pso_save_group) {
-        dispatch_group_wait(g_pso_save_group, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+        dispatch_group_wait(g_pso_save_group, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
     }
 }
 
