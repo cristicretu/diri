@@ -3,7 +3,6 @@
 # The reasons are read off the failing output, not looked into.
 test_backup_full_roundtrip_renamed_home  # paths and file modes
 test_backup_worktree_roundtrip_and_pending  # paths and file modes
-test_browser_picker_attaches_chip_and_crop_to_composer  # not looked into
 test_chat_holds_the_line_being_read_while_the_window_resizes  # not looked into
 test_checkout_remembered_survives_git_order  # paths written the POSIX way
 test_client_disconnect_closes_socket  # the write to a closed socket succeeds, and the test hangs
