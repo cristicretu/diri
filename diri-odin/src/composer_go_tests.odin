@@ -621,6 +621,16 @@ test_waiting_messages_are_dashed :: proc(t: ^testing.T) {
 			last = p
 		}
 	}
+	quads: [128]Quad
+	dl := Draw_List{quads = raw_data(quads[:]), cap = len(quads)}
+	draw_dashed_outline(&dl, {10, 10, 211, 38}, 14, {1, 1, 1, 1})
+	testing.expect(t, dl.count > 0)
+	dl.count = 0
+	_ = clip_push(&dl, {0, 0, 300, 0}) // no room to show anything: the corners stay in too
+	empty := dl.clip
+	draw_dashed_outline(&dl, {10, 10, 211, 38}, 14, {1, 1, 1, 1})
+	testing.expect_value(t, dl.count, 0)
+	testing.expect_value(t, dl.clip, empty)
 
 	saved: string
 	home: string

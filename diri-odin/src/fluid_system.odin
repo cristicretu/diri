@@ -1332,8 +1332,6 @@ draw_dashed_outline :: proc(dl: ^Draw_List, r: Rect, radius: f32, color: Color, 
 	n := max(int(math.round(total / (dash + gap))), 1)
 	step := total / f32(n)
 	on := step * dash / (dash + gap)
-	clip := dl.clip
-	defer dl.clip = clip
 	for i in 0 ..< n {
 		s := f32(i) * step
 		a, ta, ca := dashed_outline_at(r, rad, thick, s)
@@ -1352,10 +1350,7 @@ draw_dashed_outline :: proc(dl: ^Draw_List, r: Rect, radius: f32, color: Color, 
 			lo[k] = min(lo[k], p[k] - thick * 0.5 - 1)
 			hi[k] = max(hi[k], p[k] + thick * 0.5 + 1)
 		}
-		win := Rect{lo.x, lo.y, hi.x - lo.x, hi.y - lo.y}
-		if clip.w > 0 && clip.h > 0 do win = rect_intersect(win, clip)
-		if win.w <= 0 || win.h <= 0 do continue
-		dl.clip = win
+		clip := clip_push(dl, Rect{lo.x, lo.y, hi.x - lo.x, hi.y - lo.y})
 		_, _, cm := dashed_outline_at(r, rad, thick, s + on * 0.5) // a corner shorter than a dash
 		c := max(ca, cb, cm)
 		side := [2]f32{min(r.w, (rad + step) * 2), min(r.h, (rad + step) * 2)}
