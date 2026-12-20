@@ -570,7 +570,7 @@ edit_observe_event :: proc(app: ^App_State, ev: Event, env: Edit_Env) {
 
 @(private = "file")
 chat_selection_text :: proc(app: ^App_State) -> string {
-	return inline_runes_to_text(words_extract_selected_text(&app.words_wi, &app.words_sel, context.temp_allocator)) // "[Image N]" (inline_images.odin)
+	return chat_selected_text(app) // words_keep.odin
 }
 
 @(private = "file")
