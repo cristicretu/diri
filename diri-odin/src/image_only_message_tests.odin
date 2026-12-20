@@ -68,11 +68,8 @@ test_image_only_message_height :: proc(t: ^testing.T) {
 		att_h, bh, _, _ := chat_user_block_h(&live.messages[mi], 600, sm.body_pt)
 		testing.expect_value(t, att_h, mi < 2 ? USER_THUMB : USER_THUMB + USER_ATT_GAP)
 		testing.expect(t, (bh > 0) == (mi == 2), "a bubble only where there are words")
-		h, _ := measure_chat_message(&live, mi, 600, sm, &th, false, 0, -1)
-		testing.expect_value(t, h, att_h + bh + USER_TURN_GAP)
-		sh, _ := measure_chat_message(&live, mi, 600, sm, &th, true, 0, -1)
-		if mi < 2 do testing.expect_value(t, sh, USER_THUMB + 14.0)
-		else do testing.expect(t, sh > USER_THUMB + USER_ATT_GAP + 14.0 + 2 * SPLIT_BUBBLE_PAD_Y)
+		h, _ := measure_chat_message(&live, mi, 600, sm, &th, 0, -1)
+		testing.expect_value(t, h, att_h + bh + USER_TURN_GAP) // a split's chat is measured, and drawn, the same way (chat_stream.odin)
 	}
 
 	// The canvas draws the pictures too, and they take no clicks there.

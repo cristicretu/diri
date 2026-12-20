@@ -176,13 +176,7 @@ msg_look :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat_Lay, g
 	m := &live.messages[mi]
 	last := mi == len(live.messages) - 1
 	vis_rev := visual_state_rev()
-	if cl.split {
-		k.live = live.running && last
-		k.key = chat_msg_height_key_cached(cl.cache, mi, m, cl.w, cl.sm.body_pt, k.live, false, cl.reply_inset, vis_rev)
-		if len(live.setup_cards) > 0 do k.key = setup_cards_height_key(k.key, live, mi) // setup_card.odin
-		return
-	}
-	k.live = mi == grp_live
+	k.live = mi == grp_live // a split's chats are drawn like the single one (chat_stream.odin)
 	w, inset := cl.w, cl.reply_inset
 	if c := cl.cache; c.slide && mi < len(c.entries) && (mi < c.near || mi > c.far) && c.entries[mi].w > 0 {
 		w, inset, k.old = c.entries[mi].w, c.entries[mi].inset, true
@@ -204,15 +198,15 @@ msg_look :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat_Lay, g
 chat_msg_height :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat_Lay, grp_live: int, th: ^Theme) -> Chat_Height_Entry {
 	m := &live.messages[mi]
 	last := mi == len(live.messages) - 1
-	if reply_steered_away(m, cl.split ? live.running && last : mi == grp_live, live.id, mi) {
-		return {total_h = cl.split ? 0 : fam_result_h(live, mi)} // family.odin
+	if reply_steered_away(m, mi == grp_live, live.id, mi) {
+		return {total_h = fam_result_h(live, mi)} // family.odin
 	}
 	k := chat_msg_look(app, live, mi, cl, grp_live)
 	if e, ok := chat_height_cache_get(cl.cache, mi, k.key); ok do return e
 	if k.old do k = chat_msg_look_now(app, live, mi, cl, grp_live) // it changed meanwhile
 	waits := g_words_img_waits
-	h, text_y := measure_chat_message(live, mi, cl.w, cl.sm, th, cl.split, cl.reply_inset, grp_live)
-	e := Chat_Height_Entry{key = k.key, total_h = h, rec_h = m.from_user && !cl.split ? h - USER_TURN_GAP : max(24.0, h), text_y = text_y, waiting = g_words_img_waits != waits, w = cl.split ? 0 : cl.w, inset = cl.reply_inset}
+	h, text_y := measure_chat_message(live, mi, cl.w, cl.sm, th, cl.reply_inset, grp_live)
+	e := Chat_Height_Entry{key = k.key, total_h = h, rec_h = m.from_user ? h - USER_TURN_GAP : max(24.0, h), text_y = text_y, waiting = g_words_img_waits != waits, w = cl.split ? 0 : cl.w, inset = cl.reply_inset}
 	if !k.live && !(live.running && last) && !m.mention.pending && !m.mention.failed {
 		chat_height_cache_put(cl.cache, mi, e)
 	}
@@ -233,8 +227,8 @@ chat_images_arrived :: proc(app: ^App_State, live: ^Store_Thread, cl: ^Chat_Lay,
 	gen := diri_os_image_gen()
 	if c.img_gen == gen do return false
 	c.img_gen = gen
-	grp_live := cl.split ? -1 : group_live_idx(live)
-	y := (cl.split ? f32(16.0) : 18.0) - sa.offset
+	grp_live := group_live_idx(live)
+	y := chat_stream_top(cl.split) - sa.offset // chat_stream.odin
 	for i in chat_from(live) ..< len(live.messages) {
 		was := c.entries[i]
 		y += was.total_h
@@ -286,8 +280,8 @@ chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^
 	}
 	scrolled := scroll_anchor_moved(&an.at, sa.offset)
 	chat_open_reach(live, mi)
-	y := (cl.split ? f32(16.0) : 18.0) + room
-	grp_live := cl.split ? -1 : group_live_idx(live)
+	y := chat_stream_top(cl.split) + room // chat_stream.odin
+	grp_live := group_live_idx(live)
 	from := chat_from(live)
 	e: Chat_Height_Entry
 	if !cl.split && !live.running &&
@@ -297,7 +291,7 @@ chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^
 		e = c.entries[mi]
 	} else {
 		for i in from ..< mi do y += chat_msg_height(app, live, i, cl, grp_live, th).total_h
-		if !cl.split do y += cgo_room(live.id, from, mi) // composer_go.odin
+		y += cgo_room(live.id, from, mi) // composer_go.odin
 		e = chat_msg_height(app, live, mi, cl, grp_live, th)
 	}
 	g_code_wrap_text = code_wrap_text_key(live.id, &live.messages[mi]) // its wrapped code blocks (words_code.odin)
