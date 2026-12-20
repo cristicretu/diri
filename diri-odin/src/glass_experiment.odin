@@ -955,6 +955,7 @@ test_glass_single_pass_painters_order :: proc(t: ^testing.T) {
 	when ODIN_OS != .Darwin do return // glass surfaces are a Mac thing: none are drawn elsewhere
 	sync.mutex_lock(&g_dterm_test_mu)
 	defer sync.mutex_unlock(&g_dterm_test_mu)
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return // run alone, nothing else has made the atlas
 	saved_app := new(App_State)
 	saved_app^ = g_app
 	saved_glass := g_glass

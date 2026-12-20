@@ -72,7 +72,7 @@ What it usually is:
 
 To tell "stale test" from "broken app", read the PR that changed the behaviour. If the app is wrong, it's a real fix, not a test edit, and the owner decides whether to release without it.
 
-Finding a leaking test on this Mac (CI's flags; the package is `diri`):
+The whole suite on this Mac, the way CI runs it: `cd diri-odin && ./build.sh --test`. Finding a leaking test (the package is `diri`):
 
 ```sh
 cd diri-odin && DIRI_ARCHS=arm64 ./build.sh          # builds src/platform_macos.a, needed to link tests

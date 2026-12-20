@@ -15,6 +15,7 @@ BIN_A and BIN_B must be two different builds (different `--handoff-caps` build i
 
 import json
 import os
+import select
 import shutil
 import signal
 import socket
@@ -137,7 +138,7 @@ class Client:
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.s.connect(sock_path)
         self.s.setblocking(False)
-        self.buf = b""
+        self.buf = bytearray()  # bytes would be copied whole on every read
         self.closed = False
         self.texts = {}  # (thread_id, msg_idx) -> text as the app would show it
         self.state = None
@@ -156,9 +157,12 @@ class Client:
                     return
                 self.buf += chunk
             except BlockingIOError:
-                if time.time() >= end:
+                left = end - time.time()
+                if left <= 0:
                     break
-                time.sleep(0.005)
+                # Wait on the socket, not the clock: a big state comes 8 KB at a time, and a nap
+                # after each would be most of the time measured.
+                select.select([self.s], [], [], left)
         while b"\n" in self.buf:
             line, self.buf = self.buf.split(b"\n", 1)
             try:

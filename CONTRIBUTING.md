@@ -36,11 +36,9 @@ are at the [`v0.12.0`](https://github.com/cristicretu/diri/tree/v0.12.0) tag.
 ## Verify
 
 Start with the narrowest relevant test. Before handing off, run the tests on the
-platform you changed: `./build_linux.sh --test` on Linux and
-`./build_windows.ps1 -Test` on Windows. On macOS, run `odin test src` from
-`diri-odin/` with the flags CI uses (see
-[`odin-platforms.yml`](.github/workflows/odin-platforms.yml)). CI builds and
-tests all three platforms.
+platform you changed, from `diri-odin/`: `./build.sh --test` on macOS,
+`./build_linux.sh --test` on Linux and `./build_windows.ps1 -Test` on Windows.
+CI builds and tests all three platforms.
 
 From the repository root, `./scripts/check.sh` runs the shell, release-feed and
 dependency-license checks.

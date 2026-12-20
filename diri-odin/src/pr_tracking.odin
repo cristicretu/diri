@@ -449,7 +449,7 @@ prt_order_prs :: proc(prs: []Prt_PR) {
 	for i in 1 ..< len(prs) {
 		j := i
 		for j > 0 && rank(&prs[j]) < rank(&prs[j - 1]) {
-			prs[j], prs[j - 1] = prs[j - 1], prs[j]
+			swap_big(&prs[j], &prs[j - 1])
 			j -= 1
 		}
 	}
@@ -657,7 +657,8 @@ prt_resolve_bg :: proc(text, root: string, prev: ^Prt_Thread, out: ^Prt_Thread) 
 	git := workspace_find_bin("git")
 	dir := len(wt) > 0 ? wt : root
 	if len(gh) == 0 || len(dir) == 0 || !os.is_dir(dir) {
-		out.prs, out.pr_count = prev.prs, prev.pr_count // nothing new to say; keep what we knew
+		out.prs = prev.prs // nothing new to say; keep what we knew
+		out.pr_count = prev.pr_count
 		return
 	}
 	gh_ok := false
@@ -689,11 +690,14 @@ prt_resolve_bg :: proc(text, root: string, prev: ^Prt_Thread, out: ^Prt_Thread) 
 		}
 	}
 	if !gh_ok && prev.pr_count > 0 {
-		out.prs, out.pr_count = prev.prs, prev.pr_count
+		out.prs = prev.prs
+		out.pr_count = prev.pr_count
 		return
 	}
 	prt_order_prs(prs[:n])
-	out.prs, out.pr_count = prs, n
+	// One at a time: both at once moves every PR as one value (scripts/big_copies.py).
+	out.prs = prs
+	out.pr_count = n
 }
 
 // A finished PR the thread neither opened nor has the branch of is somebody else's history.

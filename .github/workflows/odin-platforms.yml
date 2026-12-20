@@ -3,41 +3,46 @@ name: Odin
 on:
   push:
     branches: [main, feat/diri-odin, "odin/**"]
-    paths: ["diri-odin/**", ".github/workflows/odin-platforms.yml"]
+    paths: ["diri-odin/**", ".github/workflows/odin-platforms.yml", ".github/actions/odin/**"]
   # No paths filter on PRs: linux/macos/windows are required checks, so they
-  # must report on every PR. The changes job skips them when Odin is untouched.
+  # must report on every PR. The changes job skips the work when Odin is untouched.
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A new push to a PR ends the run before it. Every commit on main keeps its own run, or a busy
+# day leaves none of them with an answer, and a release needs one.
 concurrency:
-  group: odin-${{ github.ref }}
+  group: odin-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
+# Each system builds the app and runs its tests on two machines at once. The jobs named macos,
+# linux and windows at the end wait for both: main's branch rules and release.sh ask for them by name.
 jobs:
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      pull-requests: read
     outputs:
       odin: ${{ steps.diff.outputs.odin }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
       - id: diff
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+          FILES: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then echo "odin=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          if git diff --name-only "$BASE...HEAD" | grep -qE '^(diri-odin/|\.github/workflows/odin-platforms\.yml$)'; then
-            echo "odin=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "odin=false" >> "$GITHUB_OUTPUT"
+          odin=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            files="$(gh api --paginate "$FILES?per_page=100" --jq '.[] | .filename, .previous_filename // empty')"
+            # GitHub names the first 3000 files only.
+            if [ "$(wc -l <<<"$files")" -lt 3000 ] && ! grep -qE '^(diri-odin/|\.github/(workflows/odin-platforms\.yml$|actions/odin/))' <<<"$files"; then odin=false; fi
           fi
+          echo "odin=$odin" | tee -a "$GITHUB_OUTPUT"
 
-  macos:
+  macos-app:
     needs: changes
     if: needs.changes.outputs.odin == 'true'
     runs-on: macos-15
@@ -47,25 +52,29 @@ jobs:
         working-directory: diri-odin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Tools
-        run: |
-          curl -fsSL -o /tmp/odin.tgz https://github.com/odin-lang/Odin/releases/download/dev-2026-11/odin-macos-arm64-dev-2026-11.tar.gz
-          echo "fa10eee280c8786758e3ff0b8fdd9355e1c9447b1f0b8c72764e25ee4ebc3e22  /tmp/odin.tgz" | shasum -a 256 -c
-          mkdir -p "$RUNNER_TEMP/odin" && tar xzf /tmp/odin.tgz -C "$RUNNER_TEMP/odin" --strip-components=1
-          echo "$RUNNER_TEMP/odin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/odin
       - name: Build
         run: DIRI_ARCHS=arm64 ./build.sh --release
       - name: Perf budgets
         run: python3 scripts/bench/bg_perf.py --bin build/diri-odin --work "$RUNNER_TEMP/bg-perf" --cases startup,long_msgs,giant_reply,typing,idle,memory,vt --assert-budgets --ci
       - name: Daemon survives crashes, power cuts and races
-        run: python3 scripts/daemon_chaos_e2e.py build/diri-odin --root "$RUNNER_TEMP/chaos"
-      - name: Tests
-        run: |
-          mkdir -p "$RUNNER_TEMP/home"
-          HOME="$RUNNER_TEMP/home" odin test src -o:minimal -minimum-os-version:14.0 -out:"$RUNNER_TEMP/tests" \
-            "-extra-linker-flags:-framework Cocoa -framework CoreAudio -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework ImageIO -lsqlite3"
+        run: python3 scripts/daemon_chaos_e2e.py build/diri-odin --root "$RUNNER_TEMP/chaos" --jobs 3
 
-  linux:
+  macos-tests:
+    needs: changes
+    if: needs.changes.outputs.odin == 'true'
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: diri-odin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/odin
+      - name: Tests
+        run: DIRI_ARCHS=arm64 ./build.sh --test
+
+  linux-app:
     needs: changes
     if: needs.changes.outputs.odin == 'true'
     runs-on: ubuntu-24.04
@@ -75,16 +84,13 @@ jobs:
         working-directory: diri-odin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/odin
       - name: Tools
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends clang llvm libx11-dev libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri \
             libfreetype-dev libharfbuzz-dev libfontconfig-dev libsqlite3-dev xvfb openbox xdotool imagemagick xclip \
             fonts-inter fonts-noto-color-emoji fonts-dejavu-core libglib2.0-bin gsettings-desktop-schemas dconf-gsettings-backend dbus-x11
-          curl -fsSL -o /tmp/odin.tgz https://github.com/odin-lang/Odin/releases/download/dev-2026-11/odin-linux-amd64-dev-2026-11.tar.gz
-          echo "65c9f6e97d6f8a30930e151f270ce5aeaa98fe8b2ba49fe067394e2af04f7618  /tmp/odin.tgz" | sha256sum -c
-          sudo mkdir -p /opt/odin && sudo tar xzf /tmp/odin.tgz -C /opt/odin --strip-components=1
-          echo /opt/odin >> "$GITHUB_PATH"
       - name: Build
         run: ./build_linux.sh --release
       - name: Perf budgets
@@ -98,14 +104,29 @@ jobs:
           path: |
             diri-odin/build/shots/linux
             diri-odin/build/linux/diri-odin
+
+  linux-tests:
+    needs: changes
+    if: needs.changes.outputs.odin == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: diri-odin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/odin
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends clang llvm libx11-dev libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev libsqlite3-dev xvfb openbox xdotool imagemagick xclip \
+            fonts-inter fonts-noto-color-emoji fonts-dejavu-core libglib2.0-bin gsettings-desktop-schemas dconf-gsettings-backend dbus-x11
+      - name: No line that takes the compiler minutes
+        run: python3 scripts/big_copies.py
       - name: Tests
         if: ${{ !cancelled() }}
-        run: mkdir -p build/shots/linux && ./build_linux.sh --test > build/shots/linux/tests.log 2>&1 || { tail -80 build/shots/linux/tests.log; exit 1; }
-      - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: linux-tests
-          path: diri-odin/build/shots/linux/tests.log
+        run: ./build_linux.sh --test
 
   cua-linux:
     needs: changes
@@ -121,10 +142,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends clang xvfb xdotool x11-utils imagemagick xclip tesseract-ocr
-          curl -fsSL -o /tmp/odin.tgz https://github.com/odin-lang/Odin/releases/download/dev-2026-11/odin-linux-amd64-dev-2026-11.tar.gz
-          echo "65c9f6e97d6f8a30930e151f270ce5aeaa98fe8b2ba49fe067394e2af04f7618  /tmp/odin.tgz" | sha256sum -c
-          sudo mkdir -p /opt/odin && sudo tar xzf /tmp/odin.tgz -C /opt/odin --strip-components=1
-          echo /opt/odin >> "$GITHUB_PATH"
+      - uses: ./.github/actions/odin
       - name: Build diri-cua
         run: ./build.sh --release
       - name: Unit tests
@@ -134,7 +152,7 @@ jobs:
           ../build/cua/diri-cua --version
           ../build/cua/diri-cua list-tools | grep -q "cua_open"
           ../build/cua/diri-cua call check_permissions '{}'
-          timeout 60 python3 - <<'PY'
+          timeout 90 python3 - <<'PY'
           import http.server, json, os, socketserver, subprocess, threading
 
           class H(http.server.BaseHTTPRequestHandler):
@@ -169,8 +187,11 @@ jobs:
           r_list = rpc({"jsonrpc":"2.0","id":2,"method":"tools/list"})
           assert any(t["name"] == "cua_open" for t in r_list["result"]["tools"])
           print("-> cua_open", flush=True)
-          r_open = rpc({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cua_open","arguments":{"url":f"http://127.0.0.1:{port}/"}}})
-          txt = r_open["result"]["content"][0]["text"]
+          for _ in range(2):  # about one start of Chrome in ten on these machines never opens its port
+              r_open = rpc({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cua_open","arguments":{"url":f"http://127.0.0.1:{port}/"}}})
+              txt = r_open["result"]["content"][0]["text"]
+              if "did not start within" not in txt: break
+              print("::warning::" + txt, flush=True)
           print("cua_open:", txt[:200], flush=True)
           assert not r_open["result"].get("isError"), txt
           assert "Linux CUA OK" in txt, txt
@@ -196,7 +217,7 @@ jobs:
           DISPLAY=:99 ../build/cua/diri-cua call check_permissions '{}' | grep -q '"skylight":true'
           echo "Xvfb desktop permissions check PASSED"
 
-  windows:
+  windows-app:
     needs: changes
     if: needs.changes.outputs.odin == 'true'
     runs-on: windows-2025
@@ -206,13 +227,7 @@ jobs:
         working-directory: diri-odin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Tools
-        run: |
-          $ErrorActionPreference = "Stop"
-          Invoke-WebRequest https://github.com/odin-lang/Odin/releases/download/dev-2026-11/odin-windows-amd64-dev-2026-11.zip -OutFile $env:RUNNER_TEMP\odin.zip
-          if ((Get-FileHash $env:RUNNER_TEMP\odin.zip).Hash -ne "259effedf2997293c8fa4a5e497496f8ebce9f826652d9dd353a9dd2113c31fd") { throw "not the Odin we expect" }
-          Expand-Archive $env:RUNNER_TEMP\odin.zip $env:RUNNER_TEMP\odin
-          Split-Path (Get-ChildItem $env:RUNNER_TEMP\odin -Recurse -Filter odin.exe | Select-Object -First 1).FullName >> $env:GITHUB_PATH
+      - uses: ./.github/actions/odin
       - name: Build
         run: ./build_windows.ps1 -Release
       - name: Perf budgets
@@ -238,19 +253,22 @@ jobs:
             diri-odin/build/shots/windows-trace
             diri-odin/build/shots/windows-run.txt
             diri-odin/build/windows/diri-odin.exe
+
+  windows-tests:
+    needs: changes
+    if: needs.changes.outputs.odin == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: diri-odin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/odin
       - name: Tests
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        timeout-minutes: 28
-        run: |
-          New-Item -ItemType Directory -Force build/shots/windows | Out-Null
-          ./build_windows.ps1 -Test *> build/shots/windows/tests.log
-          Get-Content build/shots/windows/tests.log -Tail 80
-      - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-tests
-          path: diri-odin/build/shots/windows/tests.log
+        run: ./build_windows.ps1 -Test
+        env:
+          PYTHONUTF8: "1"
 
   cua-windows:
     needs: changes
@@ -262,16 +280,58 @@ jobs:
         working-directory: diri-odin/cua
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Tools
-        run: |
-          $ErrorActionPreference = "Stop"
-          Invoke-WebRequest https://github.com/odin-lang/Odin/releases/download/dev-2026-11/odin-windows-amd64-dev-2026-11.zip -OutFile $env:RUNNER_TEMP\odin.zip
-          if ((Get-FileHash $env:RUNNER_TEMP\odin.zip).Hash -ne "259effedf2997293c8fa4a5e497496f8ebce9f826652d9dd353a9dd2113c31fd") { throw "not the Odin we expect" }
-          Expand-Archive $env:RUNNER_TEMP\odin.zip $env:RUNNER_TEMP\odin
-          Split-Path (Get-ChildItem $env:RUNNER_TEMP\odin -Recurse -Filter odin.exe | Select-Object -First 1).FullName >> $env:GITHUB_PATH
+      - uses: ./.github/actions/odin
       - name: Build diri-cua.exe
         run: ./build.ps1 -Release
       - name: Unit tests
         run: ./build.ps1 -Test
       - name: Real Win32 UIA + PrintWindow + headless browser smoke test
         run: python tests/win_smoke.py
+
+  macos:
+    needs: [changes, macos-app, macos-tests]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          ODIN: ${{ needs.changes.outputs.odin }}
+          APP: ${{ needs.macos-app.result }}
+          TESTS: ${{ needs.macos-tests.result }}
+        run: |
+          echo "changes: $CHANGES, odin touched: $ODIN, app: $APP, tests: $TESTS"
+          [ "$CHANGES" = success ] || exit 1
+          [ "$ODIN" = false ] || { [ "$APP" = success ] && [ "$TESTS" = success ]; }
+
+  linux:
+    needs: [changes, linux-app, linux-tests]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          ODIN: ${{ needs.changes.outputs.odin }}
+          APP: ${{ needs.linux-app.result }}
+          TESTS: ${{ needs.linux-tests.result }}
+        run: |
+          echo "changes: $CHANGES, odin touched: $ODIN, app: $APP, tests: $TESTS"
+          [ "$CHANGES" = success ] || exit 1
+          [ "$ODIN" = false ] || { [ "$APP" = success ] && [ "$TESTS" = success ]; }
+
+  windows:
+    needs: [changes, windows-app, windows-tests]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          ODIN: ${{ needs.changes.outputs.odin }}
+          APP: ${{ needs.windows-app.result }}
+          TESTS: ${{ needs.windows-tests.result }}
+        run: |
+          echo "changes: $CHANGES, odin touched: $ODIN, app: $APP, tests: $TESTS"
+          [ "$CHANGES" = success ] || exit 1
+          [ "$ODIN" = false ] || { [ "$APP" = success ] && [ "$TESTS" = success ]; }
