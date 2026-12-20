@@ -14,9 +14,13 @@ Daemon_Client_Conn :: struct {
 	rx_buf:   [dynamic]u8,
 	tx:       [dynamic]u8, // daemon_out.odin: what the socket hasn't taken yet, from tx_pos on
 	tx_pos:   int,
+	tx_big:   int, // the longest line in it
 	out_dead: bool,
 	tail:     bool, // takes newest messages first (state_tail.odin)
 	is_app:   bool, // said hello: the Diri app, not an MCP or command-line client
+	waiting:  bool, // connected and said nothing yet: gets no events until it is greeted (daemon_greet.odin)
+	came:     time.Tick,
+	rx_seen:  int, // of rx_buf (rx_line_end)
 }
 
 Daemon_Tool_Step_Ref :: struct {
@@ -308,7 +312,7 @@ daemon_send_line :: proc(fd: i32, line: string) -> bool {
 daemon_broadcast_line :: proc(d: ^Daemon, line: string) {
 	// Never removes clients here (callers may be iterating them); daemon_out_reap closes the
 	// dead ones at the end of the loop turn.
-	for &c in d.clients do _ = daemon_send_line(c.fd, line)
+	for &c in d.clients do if !c.waiting do _ = daemon_send_line(c.fd, line)
 	phone_on_broadcast(d, line) // phone_net.odin
 }
 
@@ -330,6 +334,7 @@ daemon_broadcast_state :: proc(d: ^Daemon) {
 	// Built only for who is listening: apps take what changed, the rest take everything.
 	full, tail: string
 	for &c in d.clients {
+		if c.waiting do continue
 		if c.tail {
 			if len(tail) == 0 do tail = daemon_build_state_event(d, tail = &State_Tail{sent = &d.tail_sent})
 			_ = daemon_send_line(c.fd, tail)
@@ -3122,6 +3127,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if out_pending do timeout_ms = 250 // POLLOUT wakes the loop when a lagging client can take more
 		if hold_ms > 0 do timeout_ms = min(timeout_ms, hold_ms)
 		if soon_ms >= 0 do timeout_ms = min(timeout_ms, soon_ms)
+		if greet_ms := daemon_greet_tick(&d); greet_ms >= 0 do timeout_ms = min(timeout_ms, greet_ms) // daemon_greet.odin
 		daemon_out_poll(&d, poll_fds[:], c_start, timeout_ms, poll_ready[:]) // daemon_out.odin
 		daemon_sleep_tick(&d, diri_now_unix(), diri_awake_ms()) // the wait above is where a sleep falls; sleep_watch.odin
 		for r in poll_ready[:] do if r != 0 {
@@ -3143,15 +3149,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			for {
 				cfd := diri_uds_accept(d.listen_fd)
 				if cfd < 0 do break
-				append(&d.clients, Daemon_Client_Conn{fd = cfd, tx = daemon_out_queue()})
-				ev := daemon_build_state_event(&d, context.temp_allocator)
-				daemon_send_line(cfd, ev)
-				eev := daemon_build_events_state_event(&d, "events_state", context.temp_allocator)
-				daemon_send_line(cfd, eev)
-				daemon_sched_send_state(&d, cfd)
-				daemon_send_line(cfd, accounts_build_event(&g_accounts)) // accounts.odin
-				fam_daemon_send(cfd) // term_family.odin
-				cua_live_replay_to_client(cfd) // cua_live.odin
+				append(&d.clients, Daemon_Client_Conn{fd = cfd, tx = daemon_out_queue(), waiting = true, came = time.tick_now()})
 			}
 		}
 
@@ -3175,13 +3173,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 				if n > 0 {
 					append(&d.clients[ci].rx_buf, ..rx_tmp[:n])
 					for {
-						nl := -1
-						for b, bi in d.clients[ci].rx_buf {
-							if b == '\n' {
-								nl = bi
-								break
-							}
-						}
+						nl := rx_line_end(d.clients[ci].rx_buf[:], &d.clients[ci].rx_seen)
 						if nl < 0 do break
 						line := strings.clone(string(d.clients[ci].rx_buf[:nl]), context.temp_allocator)
 						if nl + 1 < len(d.clients[ci].rx_buf) {
@@ -3191,7 +3183,9 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 							clear(&d.clients[ci].rx_buf)
 						}
 						d.fleet.touched = true
-						daemon_handle_client_line(&d, d.clients[ci].fd, line)
+						greeted, rest := daemon_greet_line(&d, cfd, line) // daemon_greet.odin
+						if !greeted do daemon_handle_client_line(&d, cfd, line)
+						if rest do daemon_greet_after(&d, cfd)
 						// A broadcast inside that line may have dropped clients (this one included):
 						// find this connection again before touching d.clients[ci].
 						if ci >= len(d.clients) || d.clients[ci].fd != cfd {

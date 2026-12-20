@@ -84,7 +84,7 @@ prompt_suggestion_emit :: proc(d: ^Daemon, job: ^Daemon_Job, raw: string) {
 	fmt.sbprintf(&sb, `,"msg_idx":%d,"text":`, job.msg_idx)
 	json_write_str(&sb, s)
 	strings.write_byte(&sb, '}')
-	for &c in d.clients do _ = daemon_send_line(c.fd, strings.to_string(sb))
+	for &c in d.clients do if !c.waiting do _ = daemon_send_line(c.fd, strings.to_string(sb))
 }
 
 // ACP can send a replacement list before session/prompt returns. An empty list

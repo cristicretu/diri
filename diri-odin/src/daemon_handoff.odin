@@ -323,6 +323,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 		turn_resume_unmark_update(d)
 		return "the sessions couldn't be saved (is the disk full?)", false
 	}
+	_ = daemon_greet_tick(d, all = true) // the next daemon takes every connection for greeted
 	daemon_out_drain_before_exec(d) // daemon_out.odin; leftovers travel as "tx"
 	dterm_handoff_park() // dterm_daemon.odin: the terminal thread saves and stops (unparked if exec fails)
 
@@ -682,6 +683,7 @@ store_state_clear_running :: proc(s: ^Store_State) {
 Cli_Conn :: struct {
 	fd:  i32,
 	buf: [dynamic]u8,
+	seen: int, // of buf (rx_line_end)
 }
 
 cli_connect :: proc(sock: string) -> (Cli_Conn, bool) {
@@ -690,7 +692,9 @@ cli_connect :: proc(sock: string) -> (Cli_Conn, bool) {
 	}
 	fd := diri_uds_connect(strings.clone_to_cstring(sock, context.temp_allocator))
 	if fd < 0 do return {fd = -1}, false
-	return Cli_Conn{fd = fd, buf = make([dynamic]u8, 0, 4096, context.temp_allocator)}, true
+	c := Cli_Conn{fd = fd, buf = make([dynamic]u8, 0, 4096, context.temp_allocator)}
+	_ = cli_send(&c, GREET_QUIET_LINE) // only the answers: not every chat first (daemon_greet.odin)
+	return c, true
 }
 
 cli_close :: proc(c: ^Cli_Conn) {
@@ -708,13 +712,7 @@ cli_wait :: proc(c: ^Cli_Conn, want: []string, timeout_ms: int) -> (obj: json.Ob
 	start := time.tick_now()
 	for {
 		for {
-			nl := -1
-			for b, i in c.buf {
-				if b == '\n' {
-					nl = i
-					break
-				}
-			}
+			nl := rx_line_end(c.buf[:], &c.seen)
 			if nl < 0 do break
 			line := strings.clone(string(c.buf[:nl]), context.temp_allocator)
 			remove_range(&c.buf, 0, nl + 1)

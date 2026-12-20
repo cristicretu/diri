@@ -925,6 +925,7 @@ side_panes_fetch :: proc(srv: ^Mcp_Server, allocator: mem.Allocator) -> string {
 	strings.write_string(&sb, `,"session_id":`)
 	json_write_str(&sb, srv.caller_session_id)
 	strings.write_byte(&sb, '}')
+	_ = daemon_send_line(fd, GREET_QUIET_LINE) // daemon_greet.odin
 	if !daemon_send_line(fd, strings.to_string(sb)) do return strings.clone(SIDE_NO_WINDOW, allocator)
 	ctx := side_panes_await(fd, rid, SIDE_PULL_WAIT_MS, allocator)
 	if len(ctx) == 0 || ctx[0] != '{' do return strings.clone(SIDE_NO_WINDOW, allocator)

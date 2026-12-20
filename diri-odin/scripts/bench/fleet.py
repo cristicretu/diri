@@ -103,11 +103,16 @@ try:
     out["start_cpu_s"] = round(usage(daemon.pid)[0] - cpu_start, 2)
     t1 = now_us(); cpu0, _ = usage(daemon.pid); window = max(3, a.secs - (t1 - t0) / 1e6 - 2); end = t1 + window * 1e6
     if a.profile: subprocess.Popen(["sample", str(daemon.pid), "3", "-file", a.profile], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    ask, peak = [], 0  # a second connection, as a CLI or the MCP server is: connect to first answer
+    ask, peak = [], 0  # a second connection, as another window is: connect to the state it asked for
     while now_us() < end and daemon.poll() is None:
         s = socket.socket(socket.AF_UNIX); q = now_us()
         try:
-            s.connect(sockp); s.settimeout(20); s.recv(1); ask.append(now_us() - q)
+            s.connect(sockp); s.settimeout(20); s.sendall(b'{"op":"get_state","tail":true}\n'); got = b""
+            while b'"msg_all"' not in got:
+                b = s.recv(1 << 20)
+                if not b: raise OSError
+                got = got[-16:] + b
+            ask.append(now_us() - q)
         except OSError: ask.append(20_000_000)
         s.close(); peak = max(peak, usage(daemon.pid)[1]); time.sleep(0.25)
     cpu1, mb = usage(daemon.pid); t2 = now_us()
@@ -123,8 +128,14 @@ try:
     out |= {"finished": len(c.done), "lost_live": sum(want - len(s) for s in c.seen), "lost_saved": sum(len(last - set(map(int, re.findall(r"#(\d+)@", x)))) for x in txt),
             "mb_sent": round(c.bytes / 1e6, 1), "events": dict(c.events.most_common(8)), "daemon_alive": daemon.poll() is None, "after_mb": round(usage(daemon.pid)[1], 1)}
 finally:
+    stop = now_us()
+    subprocess.run([a.diri, "--daemon-stop", "--sock", sockp], env=env, capture_output=True, timeout=20)
+    try:
+        daemon.wait(5)
+        out["stop_ms"] = round((now_us() - stop) / 1000)
+    except Exception:
+        if os.environ.get("FLEET_SAMPLE"): subprocess.run(["sample", str(daemon.pid), "1", "-file", os.environ["FLEET_SAMPLE"]], capture_output=True)
+        daemon.kill()
+        out["stop_ms"] = None  # had to be killed
     print(json.dumps(out, indent=1))
     if a.json: json.dump(out, open(a.json, "w"))
-    subprocess.run([a.diri, "--daemon-stop", "--sock", sockp], env=env, capture_output=True, timeout=20)
-    try: daemon.wait(5)
-    except Exception: daemon.kill()

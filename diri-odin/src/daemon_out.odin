@@ -4,7 +4,7 @@ package diri
 // line is written now if the socket takes it, and the rest waits for the next loop turn. A
 // client that stops reading (a stuck app, a CLI sleeping between polls) used to block the whole
 // daemon for 0.5 s per line and was then dropped mid-line; now it only grows its own queue, and
-// is dropped when that passes DAEMON_OUT_MAX.
+// is dropped when that passes DAEMON_OUT_MAX on top of its largest line.
 //
 // Cost: nothing while every client keeps up (one write per line, as before). While one lags,
 // the loop polls every 10 ms to flush it.
@@ -67,7 +67,10 @@ daemon_out_send :: proc(c: ^Daemon_Client_Conn, line: string) -> bool {
 		append(&c.tx, ..transmute([]u8)line)
 	}
 	append(&c.tx, '\n')
-	if len(c.tx) - c.tx_pos > DAEMON_OUT_MAX {
+	// One line may be bigger than the limit by itself: all of a long history, for a client that asked
+	// for it. Who doesn't read it is dropped once that much more is waiting.
+	c.tx_big = max(c.tx_big, len(line))
+	if len(c.tx) - c.tx_pos > DAEMON_OUT_MAX + c.tx_big {
 		c.out_dead = true
 		return false
 	}
@@ -93,7 +96,7 @@ daemon_out_flush :: proc(d: ^Daemon) -> (pending: bool) {
 		// Moving what is left to the front after every write made a long queue cost its length squared.
 		c.tx_pos += n
 		if c.tx_pos == len(c.tx) {
-			c.tx_pos = 0
+			c.tx_pos, c.tx_big = 0, 0
 			clear(&c.tx)
 			if cap(c.tx) > DAEMON_OUT_KEEP {
 				alloc := c.tx.allocator
