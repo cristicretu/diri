@@ -1,5 +1,6 @@
 package diri
 
+import "base:runtime"
 import "core:math"
 import "core:strings"
 
@@ -646,6 +647,7 @@ FIELD_CAP :: 64 * 1024
 Text_Field :: struct {
 	buf:           [FIELD_CAP]u8,
 	ext:           []u8, // storage for longer text than buf holds (a schedule's prompt); owned by the caller
+	grow:          bool, // `ext` is the field's own and gets longer as the text does (field_reserve)
 	len:           int,
 	cursor:        int,
 	sel_anchor:    int, // the selection runs from here to the cursor; -1: none
@@ -656,6 +658,15 @@ Text_Field :: struct {
 	stick_bottom:  bool,
 	shown_caret:   int, // caret and text length the view last followed: a wheel scroll holds until one changes
 	shown_len:     int,
+}
+
+// Room for `n` bytes. Only a `grow` field gets more than it has; its `ext` is then the field's own.
+field_reserve :: proc(f: ^Text_Field, n: int) {
+	if !f.grow || n <= len(field_bytes(f)) do return
+	more := make([]u8, max(n, 2 * len(field_bytes(f))), runtime.heap_allocator())
+	copy(more, field_bytes(f)[:f.len])
+	delete(f.ext, runtime.heap_allocator())
+	f.ext = more
 }
 
 field_bytes :: proc(f: ^Text_Field) -> []u8 {
@@ -876,6 +887,7 @@ field_append_text :: proc(f: ^Text_Field, txt: string, allow_newlines: bool = fa
 		}
 		i += 1
 	}
+	field_reserve(f, f.len + nn)
 	buf := field_bytes(f)
 	avail := len(buf) - f.len
 	if avail <= 0 || nn <= 0 do return false

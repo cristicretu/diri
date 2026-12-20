@@ -1,5 +1,6 @@
 package diri
 
+import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:strings"
@@ -180,6 +181,7 @@ Words_Interact :: struct {
 	seg_count:  int,
 	arena:      [65536]u8,
 	arena_len:  int,
+	over:       runtime.Arena, // text past `arena`, until the next frame
 	scroll_off: f32,
 	clip_vp:    Rect,
 }
@@ -192,15 +194,18 @@ words_interact_reset :: proc(wi: ^Words_Interact, scroll_off: f32, clip_vp: Rect
 	wi.run_count = 0
 	wi.seg_count = 0
 	wi.arena_len = 0
+	if wi.over.total_used > 0 do runtime.arena_free_all(&wi.over)
 	wi.scroll_off = scroll_off
 	wi.clip_vp = clip_vp
 }
 
 words_arena_intern :: proc(wi: ^Words_Interact, s: string) -> string {
 	if len(s) == 0 do return ""
-	avail := len(wi.arena) - wi.arena_len
-	if avail <= 0 do return ""
-	n := min(len(s), avail)
+	n := len(s)
+	if n > len(wi.arena) - wi.arena_len {
+		if wi.over.backing_allocator.procedure == nil do wi.over.backing_allocator = runtime.heap_allocator()
+		return strings.clone(s, runtime.arena_allocator(&wi.over))
+	}
 	copy(wi.arena[wi.arena_len:wi.arena_len + n], s[:n])
 	out := string(wi.arena[wi.arena_len:wi.arena_len + n])
 	wi.arena_len += n
@@ -211,7 +216,7 @@ words_record_link :: proc(wi: ^Words_Interact, r: Rect, url: string, image := fa
 	if wi == nil || len(url) == 0 || wi.link_count >= WORDS_MAX_LINKS do return
 	vis := rect_intersect(r, wi.clip_vp)
 	if vis.w <= 0 || vis.h <= 0 do return
-	if image && len(url) > len(wi.arena) - wi.arena_len do return
+	if image && len(url) > len(wi.arena) do return
 	wi.links[wi.link_count] = Words_Link_Hit{r = vis, url = words_arena_intern(wi, url), image = image ? r : Rect{}}
 	wi.link_count += 1
 }

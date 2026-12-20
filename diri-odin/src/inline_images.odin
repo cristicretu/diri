@@ -865,6 +865,7 @@ composer_load_prompt :: proc(app: ^App_State, prompt: string, atts: []string) {
 	field_clear(f)
 	composer_clear_attachments(app)
 	for a in atts do _ = composer_add_attachment(app, a, false)
+	prompt := composer_take_pasted(prompt) // composer_paste.odin
 	text := prompt
 	if strings.index(prompt, "[Image ") >= 0 {
 		sb := strings.builder_make_len_cap(0, len(prompt), context.temp_allocator)
