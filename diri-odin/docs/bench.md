@@ -753,6 +753,38 @@ frame, one run.
 
 Lines are clipped out of tiles and labels on the CPU, so they cost quads only over open water.
 
+## Hundreds of agents, long histories (2026-12-20)
+
+Apple M4 Max, main `d49ad472f` against branch `1f8e5d2e1`, runs alternating, medians. Agents are real
+processes that stand in for the Claude CLI, 20 pieces of text a second each (`scripts/bench/fleet.py`).
+Daemon only: the screen was locked, so nothing here is keystroke to glass.
+
+| Agents | Runs | All writing (ms) | Text late, p50 / p95 (ms) | Daemon CPU (%) | Daemon peak (MB) |
+|---|---|---|---|---|---|
+| 5 | 5 | 123 → 115 | 0.02 / 0.04 → same | 0.3 → 0.3 | 6.8 → 5.9 |
+| 50 | 3 | 145 → 117 | 0.06 / 0.11 → **1.77 / 4.11** | 9.7 → 2.2 | 23 → 10 |
+| 100 | 5 | 582 → 174 | 0.12 / 1.56 → **1.80 / 4.12** | 27.1 → 4.3 | 75 → 14 |
+| 200 | 3 | 6,924 → 323 | 1,784 / 5,823 → 1.94 / 4.36 | 71.6 → 8.9 | 217 → 23 |
+| 500 | 5 | connection cut → 774 | - → 2.16 / 4.79 | - → 15.6 | - → 41 |
+| 1,000 | 3 | not run → 2,386 | - → 3.2 / 28 (p99 346) | - → 28.1 | - → 82 |
+
+Slower on purpose: above 32 agents their output is taken every 4 ms, so text is about 2 ms later than
+on main at 50 and 100. No text was lost in any run that stayed connected. At 500 main cuts the app's
+connection during the start (over 64 MB waiting); the agents go on and what they write is saved.
+
+Switching the daemon to another build with 500 agents writing: 66 ms, nothing lost (one run).
+
+`scripts/bench/open.py` (60 chats, 8 MB of history) and a fresh daemon with 1,500 chats, 5 rounds:
+
+| | main | branch |
+|---|---|---|
+| Connect until the newest messages are there (ms) | 106 | 4.1 |
+| The same from starting the daemon, 1,500 chats (ms) | 390 | 41 |
+| An agent lists the sessions (ms) | 2,286 | 24 |
+| An agent lists the schedules | fails: "Diri didn't answer" | 0.1 ms |
+| `--daemon-status` (ms) | 1,152 | 6.3 |
+| 70 MB of history | can't connect | opens in 16 ms (one run of 3) |
+
 ## Reproduce
 
 All commands run from `diri-odin/`, headless, on synthetic state. Nothing touches
@@ -769,6 +801,11 @@ python3 scripts/bench/tokens.py --work /tmp/tok --arena <arena> --arms bare,sdk,
 python3 scripts/bench/tools_check.py --work /tmp/tools --arena <arena>
 python3 scripts/bench/faults.py --work /tmp/faults --arena <arena> --cases kill,cut,follow,restart
 python3 scripts/bench/weight.py --work /tmp/weight --arena <arena>
+
+# Hundreds of agents at once, and what a long history costs to open:
+python3 scripts/bench/fleet.py --work /tmp/fleet --agents 500
+python3 scripts/bench/fleet.py --work /tmp/fleet --agents 500 --upgrade /path/to/another/diri-odin
+python3 scripts/bench/open.py --work /tmp/open --mb 8
 
 # On screen: builds a separate "Diri Bench.app" and drives its window without taking focus. The window
 # has to stay partly visible (macOS stops drawing covered ones); --front keeps it above the others.

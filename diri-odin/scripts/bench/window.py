@@ -27,6 +27,12 @@ exe = f"{a.app}/Contents/MacOS/diri-odin"
 home = f"{a.work}/home"; data = f"{home}/.diri-odin"; W, H = map(int, a.size.split("x")); X, Y = map(int, a.at.split(","))
 
 
+def drain(s):  # reads what the daemon says and throws it away, until the connection is closed
+    try:
+        while s.recv(1 << 20): pass
+    except OSError: pass
+
+
 class App:
     def __init__(self, env):
         self.t0 = time.time()
@@ -134,7 +140,7 @@ try:
             app.cpu(3, f"{a.agents} chats, nothing running"); app.do("combo 22 8", True); time.sleep(1)
             app.do(f"scroll {mid} 60 120"); t0 = time.time()
             def start():
-                s = socket.socket(socket.AF_UNIX); s.connect(sock); threading.Thread(target=lambda: [None for _ in iter(lambda: s.recv(1 << 20), b"")], daemon=True).start()
+                s = socket.socket(socket.AF_UNIX); s.connect(sock); threading.Thread(target=drain, args=(s,), daemon=True).start()
                 for i in range(a.agents): s.sendall((json.dumps({"op": "send", "thread_id": f"t-fleet-{i}", "group_idx": 0, "model_id": tokens.MODEL, "effort": "high", "mode": "auto", "perm_mode": "full", "prompt": "hi", "cwd": a.arena}) + "\n").encode())
                 return s
             keep = start(); app.do("watch 3000"); print(f"  that was the burst of {a.agents} starts", flush=True)
