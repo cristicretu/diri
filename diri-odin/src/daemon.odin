@@ -12,7 +12,8 @@ import "core:time"
 Daemon_Client_Conn :: struct {
 	fd:       i32,
 	rx_buf:   [dynamic]u8,
-	tx:       [dynamic]u8, // daemon_out.odin: what the socket hasn't taken yet
+	tx:       [dynamic]u8, // daemon_out.odin: what the socket hasn't taken yet, from tx_pos on
+	tx_pos:   int,
 	out_dead: bool,
 	tail:     bool, // takes newest messages first (state_tail.odin)
 	is_app:   bool, // said hello: the Diri app, not an MCP or command-line client
@@ -35,6 +36,7 @@ Daemon_Job :: struct {
 	pid:             i32,
 	stdout_fd:       i32,
 	stderr_fd:       i32,
+	ready:           bool, // this loop turn's poll found something to read (daemon_fleet.odin)
 	out_buf:         [dynamic]u8,
 	err_buf:         [dynamic]u8,
 	got_text_delta:  bool,
@@ -91,6 +93,7 @@ Daemon :: struct {
 	clients:        [dynamic]Daemon_Client_Conn,
 	tail_sent:      map[string]State_Chain, // what the last broadcast said each chat's messages hash to
 	jobs:           [dynamic]Daemon_Job,
+	fleet:          Daemon_Fleet, // daemon_fleet.odin
 	agents_live_sig: u64, // agents_live.odin: the agent set agents.live last listed
 	title_jobs:     [dynamic]Daemon_Title_Job,
 	prewarm:        Daemon_Prewarm, // standby local Claude process while user types a new chat (daemon_prewarm.odin)
@@ -321,6 +324,7 @@ daemon_build_state_event :: proc(d: ^Daemon, allocator := context.temp_allocator
 }
 
 daemon_broadcast_state :: proc(d: ^Daemon) {
+	fleet_doing(&d.fleet.state) // daemon_fleet.odin
 	// Built only for who is listening: apps take what changed, the rest take everything.
 	full, tail: string
 	for &c in d.clients {
@@ -358,6 +362,7 @@ daemon_save_events_config :: proc(d: ^Daemon) {
 }
 
 daemon_save_state :: proc(d: ^Daemon) {
+	fleet_doing(&d.fleet.save) // daemon_fleet.odin
 	if len(d.state_path) > 0 {
 		store_state_save_atomic(d.state_path, &d.state, true, keep = true) // `running` stays true on disk while a turn runs
 	}
@@ -798,8 +803,8 @@ daemon_launch_thread_turn :: proc(
 			_ = ask_job_send_prompt(job, effective_prompt, turn_key)
 			turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
 
-			daemon_save_state(d)
-			daemon_broadcast_state(d)
+			daemon_save_soon(d) // daemon_fleet.odin
+			daemon_state_soon(d)
 			if title_due(th, is_new_thread) {
 				daemon_spawn_title_job(d, th.id, prompt_strip_context(prompt_strip_pasted(prompt_strip_secrets(prompt_strip_side(prompt)))))
 			}
@@ -808,9 +813,9 @@ daemon_launch_thread_turn :: proc(
 		}
 	}
 
-	// Persist immediately and notify all connected GUI/TUI clients
-	daemon_save_state(d)
-	daemon_broadcast_state(d)
+	// Persist and notify all connected GUI/TUI clients, once for all turns started in this loop turn
+	daemon_save_soon(d) // daemon_fleet.odin
+	daemon_state_soon(d)
 
 	// Spawn async background LLM title rename (renames sidebar & header automatically!)
 	if title_due(th, is_new_thread) {
@@ -2513,9 +2518,9 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		if job.codex == nil do ask_codex_after_job(d, job)
 		journal_daemon_turn_end(d, th, job) // thread_journal.odin
 		turn_resume_on_finish(d, th.id, !job.stopped_by_user && job.exit_code == 0) // turn_resume.odin
-		daemon_save_state(d)
+		daemon_save_soon(d) // daemon_fleet.odin
 		daemon_broadcast_done(d, th, job.msg_idx)
-		daemon_broadcast_state(d)
+		daemon_state_soon(d)
 		if job.exit_code == 0 && len(job.live.suggestion) > 0 && (job.acp == nil || job.acp.stop_reason == "end_turn") {
 			prompt_suggestion_emit(d, job, job.live.suggestion)
 		}
@@ -2848,8 +2853,14 @@ daemon_repair_legacy_messages :: proc(d: ^Daemon) {
 // Drains every running turn's output and finishes the ones that ended (local pid or host).
 daemon_poll_jobs :: proc(d: ^Daemon) {
 	ji := 0
+	full := fleet_full_turn(d) // daemon_fleet.odin
 	for ji < len(d.jobs) {
-		daemon_drain_job_pipes(d, &d.jobs[ji])
+		if !full && !d.jobs[ji].ready && d.jobs[ji].stdout_fd >= 0 {
+			ji += 1
+			continue
+		}
+		if d.jobs[ji].ready || !d.fleet.on do daemon_drain_job_pipes(d, &d.jobs[ji])
+		d.jobs[ji].ready = false
 		if d.jobs[ji].acp != nil do acp_job_tick(d, &d.jobs[ji]) // acp_driver.odin
 		if d.jobs[ji].codex != nil do codex_server_job_tick(d, &d.jobs[ji]) // codex_server.odin
 		if d.jobs[ji].pi != nil do pi_job_tick(d, &d.jobs[ji]) // pi_driver.odin
@@ -3054,9 +3065,13 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	out_pending := false
 	busy_ms: i64 // when something last came in (diri_awake_ms)
 
-	poll_fds: [128]i32
-	poll_ready: [128]u8
+	poll_fds: [dynamic]i32
+	poll_ready: [dynamic]u8
+	defer {delete(poll_fds); delete(poll_ready)}
 	rx_tmp: [4096]u8
+	soon_ms: i32 = -1 // when fleet_flush wants to run again
+	d.fleet.on = true
+	defer d.fleet.on = false
 
 	for !d.quit_requested {
 		if dterm_sigterm_seen() { // shutdown or logout: save and go (dterm_daemon.odin)
@@ -3065,72 +3080,57 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			if len(g_dlife_exit_reason) == 0 do g_dlife_exit_reason = "signal 15 (SIGTERM: logout, restart, launchctl or kill)"
 			break
 		}
-		nfds: i32 = 0
-		poll_fds[nfds] = d.listen_fd
-		nfds += 1
-
-		c_start := nfds
-		for &c in d.clients {
-			if nfds < 120 {
-				poll_fds[nfds] = c.fd
-				nfds += 1
-			}
-		}
-		for &j in d.jobs {
-			if j.stdout_fd >= 0 && nfds < 126 {
-				poll_fds[nfds] = j.stdout_fd
-				nfds += 1
-			}
-			if j.stderr_fd >= 0 && nfds < 126 {
-				poll_fds[nfds] = j.stderr_fd
-				nfds += 1
+		clear(&poll_fds)
+		append(&poll_fds, d.listen_fd)
+		c_start := i32(len(poll_fds))
+		for &c in d.clients do append(&poll_fds, c.fd)
+		hold_ms := fleet_hold_ms(&d) // daemon_fleet.odin
+		if hold_ms == 0 {
+			for &j in d.jobs {
+				if j.stdout_fd >= 0 do append(&poll_fds, j.stdout_fd)
+				if j.stderr_fd >= 0 do append(&poll_fds, j.stderr_fd)
 			}
 		}
 		for &tj in d.title_jobs {
-			if tj.stdout_fd >= 0 && nfds < 125 {
-				poll_fds[nfds] = tj.stdout_fd
-				nfds += 1
-			}
-			if tj.stderr_fd >= 0 && nfds < 125 {
-				poll_fds[nfds] = tj.stderr_fd
-				nfds += 1
-			}
+			if tj.stdout_fd >= 0 do append(&poll_fds, tj.stdout_fd)
+			if tj.stderr_fd >= 0 do append(&poll_fds, tj.stderr_fd)
 		}
-		if d.prewarm.active && d.prewarm.stdout_fd >= 0 && nfds < 125 {
-			poll_fds[nfds] = d.prewarm.stdout_fd
-			nfds += 1
+		if d.prewarm.active && d.prewarm.stdout_fd >= 0 do append(&poll_fds, d.prewarm.stdout_fd)
+		if wfd := diri_webhook_server_listen_fd(); wfd >= 0 do append(&poll_fds, wfd)
+		d1_slot, phone_slot, mcpx_slot := -1, -1, -1
+		if kfd := d1_takeover_fd(&d); kfd >= 0 { // diri1_takeover.odin
+			d1_slot = len(poll_fds)
+			append(&poll_fds, kfd)
 		}
-		if wfd := diri_webhook_server_listen_fd(); wfd >= 0 && nfds < 127 {
-			poll_fds[nfds] = wfd
-			nfds += 1
+		if pfd := phone_daemon_fd(); pfd >= 0 { // phone_net.odin
+			phone_slot = len(poll_fds)
+			append(&poll_fds, pfd)
 		}
-		d1_slot: i32 = -1
-		if kfd := d1_takeover_fd(&d); kfd >= 0 && nfds < 128 { // diri1_takeover.odin
-			d1_slot = nfds
-			poll_fds[nfds] = kfd
-			nfds += 1
+		if mfd := mcpx_daemon_fd(); mfd >= 0 { // mcpx_service.odin
+			mcpx_slot = len(poll_fds)
+			append(&poll_fds, mfd)
 		}
+		nfds := i32(len(poll_fds))
+		resize(&poll_ready, len(poll_fds))
 
-		phone_slot: i32 = -1
-		if pfd := phone_daemon_fd(); pfd >= 0 && nfds < 128 { // phone_net.odin
-			phone_slot = nfds
-			poll_fds[nfds] = pfd
-			nfds += 1
-		}
-		mcpx_slot: i32 = -1
-		if mfd := mcpx_daemon_fd(); mfd >= 0 && nfds < 128 { // mcpx_service.odin
-			mcpx_slot = nfds
-			poll_fds[nfds] = mfd
-			nfds += 1
-		}
-
-		timeout_ms := daemon_wait_ms(&d, diri_awake_ms(), busy_ms, nfds >= 125)
+		timeout_ms := daemon_wait_ms(&d, diri_awake_ms(), busy_ms, false)
 		if out_pending do timeout_ms = 250 // POLLOUT wakes the loop when a lagging client can take more
-		daemon_out_poll(&d, poll_fds[:nfds], c_start, timeout_ms, poll_ready[:nfds]) // daemon_out.odin
+		if hold_ms > 0 do timeout_ms = min(timeout_ms, hold_ms)
+		if soon_ms >= 0 do timeout_ms = min(timeout_ms, soon_ms)
+		daemon_out_poll(&d, poll_fds[:], c_start, timeout_ms, poll_ready[:]) // daemon_out.odin
 		daemon_sleep_tick(&d, diri_now_unix(), diri_awake_ms()) // the wait above is where a sleep falls; sleep_watch.odin
-		for r in poll_ready[:nfds] do if r != 0 {
+		for r in poll_ready[:] do if r != 0 {
 			busy_ms = diri_awake_ms()
 			break
+		}
+		if hold_ms == 0 && len(d.jobs) > 0 {
+			d.fleet.jobs_at = time.tick_now()
+			at := int(c_start) + len(d.clients) // the same order as above
+			for &j in d.jobs {
+				j.ready = false
+				if j.stdout_fd >= 0 {j.ready = poll_ready[at] != 0; at += 1}
+				if j.stderr_fd >= 0 {j.ready = j.ready || poll_ready[at] != 0; at += 1}
+			}
 		}
 
 		// 1. Accept any new GUI / TUI clients
@@ -3163,7 +3163,9 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			}
 			closed := false
 			cfd := d.clients[ci].fd
+			turn_started := time.tick_now()
 			read_loop: for {
+				if time.tick_since(turn_started) > FLEET_CLIENT_BUDGET do break // the rest is still in the socket
 				n := diri_fd_read_nonblock(d.clients[ci].fd, raw_data(rx_tmp[:]), i32(len(rx_tmp)))
 				if n > 0 {
 					append(&d.clients[ci].rx_buf, ..rx_tmp[:n])
@@ -3183,6 +3185,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 						} else {
 							clear(&d.clients[ci].rx_buf)
 						}
+						d.fleet.touched = true
 						daemon_handle_client_line(&d, d.clients[ci].fd, line)
 						// A broadcast inside that line may have dropped clients (this one included):
 						// find this connection again before touching d.clients[ci].
@@ -3213,7 +3216,9 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		}
 
 		// 3. Poll running agent jobs
+		g_daemon_out_batch = len(d.jobs) > FLEET_PACE_JOBS // one write per client for the whole round
 		daemon_poll_jobs(&d)
+		g_daemon_out_batch = false
 		agents_live_tick(&d) // agents_live.odin
 		prewarm_tick(&d) // daemon_prewarm.odin
 		limit_daemon_tick(&d) // usage_limit.odin: resume at the reset
@@ -3307,6 +3312,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			setup_cards_reconcile_events(&d)
 		}
 
+		soon_ms = fleet_flush(&d) // daemon_fleet.odin
 		if is := save_trouble(); is != d.save_trouble { // save_keep.odin: the app says so while it lasts
 			d.save_trouble = is
 			daemon_broadcast_state(&d)
@@ -3347,6 +3353,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 
 		free_all(context.temp_allocator)
 	}
+	if d.fleet.save.due do daemon_save_state(&d)
 	events_outbound_drain(&d, 3 * time.Second) // --daemon-stop waits 5 s
 	_ = daemon_out_flush(&d) // a shutdown reply should still reach its CLI
 

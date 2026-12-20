@@ -408,8 +408,8 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 	l.idle_ms = 0
 	append(&l.msgs, m)
 	turn_resume_on_start(d, th, m.idx, spec, daemon_thread_cwd(d, th, cwd))
-	daemon_save_state(d)
-	daemon_broadcast_state(d)
+	daemon_save_soon(d) // daemon_fleet.odin
+	daemon_state_soon(d)
 	return true
 }
 
@@ -493,8 +493,8 @@ live_taken :: proc(d: ^Daemon, job: ^Daemon_Job, key: string) -> bool {
 	l.idle = false
 	l.idle_ms = 0
 	th.running = true
-	daemon_save_state(d)
-	daemon_broadcast_state(d)
+	daemon_save_soon(d)
+	daemon_state_soon(d)
 	return true
 }
 
@@ -576,9 +576,9 @@ live_settle :: proc(d: ^Daemon, job: ^Daemon_Job, next_is_new: bool) {
 	th.relay_check = true // group_chat.odin
 	if job.failed do auto_resume_on_finish(th, job, th.updated_at) // the connection went; auto_resume.odin
 	l.drain = len(th.queued) > 0 && !job.stopped_by_user && th.limit.resume_at == 0 && !auto_resume_holds_queue(th, job)
-	daemon_save_state(d)
+	daemon_save_soon(d)
 	daemon_broadcast_done(d, th, job.msg_idx)
-	daemon_broadcast_state(d)
+	daemon_state_soon(d)
 }
 
 // The process of a turn that already ended is gone: only what waited for it is left to do.
@@ -596,9 +596,9 @@ live_finish :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 	th.relay_check = true // the process held the next turn back (group_chat.odin)
 	ask_on_job_gone(d, job)
 	turn_resume_on_finish(d, th.id, !job.stopped_by_user)
-	daemon_save_state(d)
+	daemon_save_soon(d)
 	daemon_broadcast_done(d, th, job.msg_idx)
-	daemon_broadcast_state(d)
+	daemon_state_soon(d)
 	if !job.stopped_by_user && len(th.queued) > 0 && th.limit.resume_at == 0 && !auto_resume_holds_queue(th, job) do drain_tid = strings.clone(th.id, context.temp_allocator)
 	return drain_tid
 }
@@ -647,15 +647,15 @@ live_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		if job.codex != nil do codex_server_close(job)
 		else if job.pi != nil do pi_close(job)
 		else do ask_job_close_stdin(job)
-		daemon_broadcast_state(d)
+		daemon_state_soon(d)
 	}
-	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 && live_main_busy(job) {
+	if tidx := store_find_thread_near(&d.state, job.thread_id, &job.thread_at); tidx >= 0 && live_main_busy(job) {
 		th := &d.state.threads[tidx]
 		spec := model_spec_by_id(job.model_id)
 		spec.effort = l.effort
 		if ok := live_takes_input(th, job, spec, "") || !live_may_lose(th, job); ok != l.steer_was {
 			l.steer_was = ok
-			daemon_broadcast_state(d)
+			daemon_state_soon(d)
 		}
 	}
 }

@@ -124,7 +124,7 @@ daemon_handoff_write_json :: proc(d: ^Daemon, sb: ^strings.Builder) {
 		fmt.sbprintf(sb, `{{"fd":%d,"rx":`, c.fd)
 		hx_write(sb, c.rx_buf[:])
 		strings.write_string(sb, `,"tx":`)
-		hx_write(sb, c.tx[:])
+		hx_write(sb, c.tx[c.tx_pos:])
 		if c.is_app do strings.write_string(sb, `,"app":true`)
 		strings.write_byte(sb, '}')
 	}
