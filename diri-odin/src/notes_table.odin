@@ -16,7 +16,7 @@ import "core:strings"
 // bottom edge (add row) and right edge (add column), a grip on the hovered row and column (drag to
 // reorder), and a resize line on column borders.
 
-NOTE_TBL_MAX_COLS :: 8
+NOTE_TBL_MAX_COLS :: 32
 NOTE_TBL_PAD_X :: f32(10.0)
 NOTE_TBL_PAD_Y :: f32(7.0)
 NOTE_TBL_MIN_COL :: f32(64.0)
@@ -83,6 +83,18 @@ note_table_cells :: proc(row: string, out: []string) -> int {
 		rest = rest[bar + 1:]
 	}
 	return n
+}
+
+// What a pipe row holds past its first `cols` cells.
+@(private = "file")
+note_table_past :: proc(row: string, cols: int) -> string {
+	rest := row
+	for _ in 0 ..< cols {
+		bar := strings.index_byte(rest, '|')
+		if bar < 0 do return ""
+		rest = rest[bar + 1:]
+	}
+	return rest
 }
 
 note_table_col_count :: proc(text: string) -> int {
@@ -160,7 +172,7 @@ note_table_fit_widths :: proc(natural: []f32, avail, min_w: f32, out: []f32) {
 }
 
 @(private = "file")
-note_table_key :: proc(text: string, widths: [8]u16, avail, pt: f32) -> u64 {
+note_table_key :: proc(text: string, widths: [NOTE_TBL_MAX_COLS]u16, avail, pt: f32) -> u64 {
 	h := u64(0xcbf29ce484222325)
 	for i in 0 ..< len(text) do h = (h ~ u64(text[i])) * 0x100000001b3
 	for w in widths do h = (h ~ u64(w)) * 0x100000001b3
@@ -178,7 +190,7 @@ note_table_cell_text_h :: proc(cell: string, w, pt, lh: f32, header: bool, th: ^
 }
 
 // Rebuilds column widths and row heights when the text, stored widths or available width changed.
-note_table_relayout :: proc(tg: ^Note_Table_Geom, text: string, widths: [8]u16, avail, pt, lh: f32, th: ^Theme) {
+note_table_relayout :: proc(tg: ^Note_Table_Geom, text: string, widths: [NOTE_TBL_MAX_COLS]u16, avail, pt, lh: f32, th: ^Theme) {
 	key := note_table_key(text, widths, avail, pt)
 	if tg.key == key do return
 	tg.key = key
@@ -323,12 +335,16 @@ note_table_move_col_text :: proc(text: string, from, to: int, allocator := conte
 			if c > 0 do strings.write_string(&sb, " | ")
 			strings.write_string(&sb, cells[c])
 		}
+		if rest := note_table_past(line, cols); len(rest) > 0 { // more than the table shows: kept where it is
+			strings.write_string(&sb, " |")
+			strings.write_string(&sb, rest)
+		}
 	}
 	return strings.to_string(sb)
 }
 
 @(private = "file")
-note_table_move_widths :: proc(w: ^[8]u16, from, to: int) {
+note_table_move_widths :: proc(w: ^[NOTE_TBL_MAX_COLS]u16, from, to: int) {
 	if w[0] == 0 do return
 	mv := w[from]
 	if from < to {

@@ -48,7 +48,7 @@ Note_Block :: struct {
 	checked:   bool,   // Completion state for .Todo_Item
 	collapsed: bool,   // Fold state for .Toggle
 	indent:    int,    // 0..4 nesting level for lists/todos
-	col_widths: [8]u16, // .Table: column widths the user dragged to, in points; all zero = fit to content
+	col_widths: [NOTE_TBL_MAX_COLS]u16, // .Table: column widths the user dragged to, in points; all zero = fit to content
 }
 
 Note_Doc :: struct {

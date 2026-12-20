@@ -1907,6 +1907,15 @@ composer_clear_attachments :: proc(app: ^App_State) {
 	if app == &g_app || had do composer_inline_reset()
 }
 
+// Files pasted or picked. Says so when the message can't hold them all; false = there were none to take.
+composer_attach_paths :: proc(app: ^App_State, blob: string) -> bool {
+	if len(blob) == 0 do return false
+	added := composer_attach_files_from_blob(app, blob)
+	full := len(app.composer_attachments) >= 8 && added < strings.count(strings.trim_space(blob), "\n") + 1
+	if full do app_notice(.Attach_Full)
+	return full || added > 0
+}
+
 composer_attach_files_from_blob :: proc(app: ^App_State, blob: string) -> int {
 	added := 0
 	rest := blob
@@ -5559,10 +5568,7 @@ app_frame :: proc "c" (
 					attached_clip := false
 					if g_app.beh.overlay_count == 0 {
 						save_dir := fmt.tprintf("%s/pasted-images", diri_data_dir(context.temp_allocator))
-						csave := strings.clone_to_cstring(save_dir, context.temp_allocator)
-						fbuf: [4096]u8
-						fn := diri_os_clipboard_extract_files(csave, raw_data(fbuf[:]), i32(len(fbuf)))
-						if fn > 0 && composer_attach_files_from_blob(&g_app, string(fbuf[:fn])) > 0 {
+						if composer_attach_paths(&g_app, clip_files(strings.clone_to_cstring(save_dir, context.temp_allocator))) {
 							attached_clip = true
 							g_app.beh.focused_id = ID_COMPOSER_INPUT
 						}
@@ -6404,11 +6410,7 @@ app_frame :: proc "c" (
 			} else if !active_no_composer && cvoice_click(&g_app, &g_app.composer_voice_hit, ev.x, ev.y) {
 				// before "+": while dictating, "+" is hidden under the dictation controls (composer_voice.odin)
 			} else if !active_no_composer && !dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, ev.x, ev.y) {
-				fbuf: [4096]u8
-				fn := diri_os_pick_files(raw_data(fbuf[:]), i32(len(fbuf)))
-				if fn > 0 {
-					_ = composer_attach_files_from_blob(&g_app, string(fbuf[:fn]))
-				}
+				_ = composer_attach_paths(&g_app, pick_files())
 				g_app.beh.focused_id = ID_COMPOSER_INPUT
 			} else if !active_no_composer && (rect_contains(mode_btn_r, ev.x, ev.y) || (model_notice.change.w > 0 && rect_contains(model_notice.change, ev.x, ev.y))) {
 				model_line_open(ev.x, ev.y, true)

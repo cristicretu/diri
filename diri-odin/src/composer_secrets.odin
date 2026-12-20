@@ -18,7 +18,7 @@ import "core:strings"
 // ~/.diri-odin/secrets/<name>.secret without overwriting existing files, and
 // attaches only the path reference to the outgoing prompt.
 
-SECRET_CHIP_CAP       :: 16
+SECRET_CHIP_CAP       :: 256
 SECRET_SCAN_MAX       :: 64 * 1024
 SECRET_CHIP_H         :: f32(24.0)
 SECRET_CHIP_GAP       :: f32(6.0)
@@ -476,7 +476,7 @@ secret_disambiguate_label :: proc(base: string, skip_idx := -1, allocator := con
 		return false
 	}
 	if !taken(base, skip_idx) do return strings.clone(base, allocator)
-	for suffix in 2 ..= 32 {
+	for suffix in 2 ..= SECRET_CHIP_CAP + 1 {
 		cand := fmt.tprintf("%s_%d", base, suffix)
 		if !taken(cand, skip_idx) do return strings.clone(cand, allocator)
 	}
@@ -491,13 +491,7 @@ composer_secret_chip_add :: proc(label, value: string, prefix := "") -> (idx: in
 			return i, true
 		}
 	}
-	if g_secret_chips.n >= SECRET_CHIP_CAP {
-		secret_chip_free(&g_secret_chips.chips[0])
-		copy(g_secret_chips.chips[:SECRET_CHIP_CAP - 1], g_secret_chips.chips[1:])
-		g_secret_chips.chips[SECRET_CHIP_CAP - 1] = {}
-		g_secret_chips.n -= 1
-		if g_secret_chips.open1 > 0 do g_secret_chips.open1 = max(0, g_secret_chips.open1 - 1)
-	}
+	if g_secret_chips.n >= SECRET_CHIP_CAP do return -1, false
 	uniq := secret_disambiguate_label(len(label) > 0 ? label : "SECRET", -1, context.temp_allocator)
 	prev := secret_mask_preview(value, prefix, context.temp_allocator)
 	idx = g_secret_chips.n
@@ -574,7 +568,7 @@ composer_secrets_unsecured_count :: proc() -> int {
 composer_secrets_intercept_paste :: proc(app: ^App_State, text: string, force_inline := false) -> bool {
 	if app == nil || force_inline || len(text) == 0 || len(text) > SECRET_SCAN_MAX do return false
 	matches := secret_detect_spans(text, context.temp_allocator)
-	if len(matches) == 0 do return false
+	if len(matches) == 0 || g_secret_chips.n + len(matches) > SECRET_CHIP_CAP do return false // too many to hold: none is taken out of the text
 
 	// Add chips and record final labels per match.
 	labels := make([]string, len(matches), context.temp_allocator)
@@ -630,9 +624,10 @@ composer_secrets_intercept_paste :: proc(app: ^App_State, text: string, force_in
 		if cursor < len(text) do strings.write_string(&sb, text[cursor:])
 		sanitized := strings.to_string(sb)
 		room := FIELD_CAP - app.composer_field.len + len(field_selected_text(&app.composer_field))
-		if len(sanitized) > 0 && room > 0 {
-			cut := utf8_prefix_len(sanitized, room)
-			_ = field_append_text(&app.composer_field, sanitized[:cut], true)
+		if len(sanitized) > room {
+			_ = composer_paste_chip_add(sanitized)
+		} else if len(sanitized) > 0 {
+			_ = field_append_text(&app.composer_field, sanitized, true)
 		}
 	}
 
