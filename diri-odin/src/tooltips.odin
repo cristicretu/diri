@@ -312,6 +312,9 @@ test_browser_buttons_say_what_they_do :: proc(t: ^testing.T) {
 	testing.expect_value(t, offered(g, g.ext_r), "Open in default browser")
 	tip_browser_name_set("Helium")
 	testing.expect_value(t, offered(g, g.ext_r), "Open in Helium")
+	// Formatted label must survive a temp_allocator reset before tip_frame_end copies it.
+	free_all(context.temp_allocator)
+	testing.expect_value(t, g_tip.cand_lbl, "Open in Helium")
 	g_app.locale = .ES
 	testing.expect_value(t, offered(g, g.ext_r), "Abrir en Helium")
 	g_app.locale = .ZH
@@ -371,6 +374,7 @@ g_tip_browser: struct {
 	name:  [64]u8,
 	n:     int,
 	asked: bool,
+	label: [128]u8,
 }
 
 // "Open in Helium". The system is asked for the name once, the first time the button is hovered.
@@ -379,10 +383,10 @@ tip_open_external :: proc() -> string {
 	b := &g_tip_browser
 	if !b.asked {
 		b.asked = true
-		b.n = int(diri_os_default_browser_name(raw_data(b.name[:]), i32(len(b.name))))
+		b.n = clamp(int(diri_os_default_browser_name(raw_data(b.name[:]), i32(len(b.name)))), 0, len(b.name))
 	}
 	if b.n <= 0 do return tip_tr(.Tip_Open_External)
-	return fmt.tprintf(tip_tr(.Tip_Open_External_In), string(b.name[:b.n]))
+	return fmt.bprintf(b.label[:], tip_tr(.Tip_Open_External_In), string(b.name[:b.n]))
 }
 
 // Tests name the browser themselves; "" = not known.

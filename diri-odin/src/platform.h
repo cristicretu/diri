@@ -408,10 +408,10 @@ int32_t diri_os_fd_write(int32_t fd, const uint8_t *buf, int32_t len);
 void diri_os_fd_watches_rearm(void);
 void diri_os_set_anim_fps(int32_t fps);
 void diri_os_open_url(const char *url);
-#ifdef __APPLE__
-void diri_os_open_url_background(const char *url);
 // The name of the app that opens web links ("Safari"). Returns its length, 0 when not known.
 int32_t diri_os_default_browser_name(char *out, int32_t cap);
+#ifdef __APPLE__
+void diri_os_open_url_background(const char *url);
 #endif
 void diri_os_clipboard_use_private(bool on);
 bool diri_os_clipboard_has_content(void);
