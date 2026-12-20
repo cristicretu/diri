@@ -190,8 +190,7 @@ words_layout_or_draw_metal :: proc(
 	raw_src := raw_src
 	priv := privacy_mode_active()
 	if priv do raw_src = privacy_redact_text(raw_src, context.temp_allocator)
-	_, _, _, _, selecting := words_selection_bounds(sel)
-	culled := dl != nil && !selecting && dl.clip.w > 0 && dl.clip.h > 0
+	culled := dl != nil && dl.clip.w > 0 && dl.clip.h > 0
 	if g_words_seg_h == nil do g_words_seg_h = make([]Words_Seg_H, WORDS_SEG_SLOTS)
 
 	vis_rev := visual_state_rev()
@@ -438,7 +437,7 @@ words_layout_or_draw_metal :: proc(
 		}
 	}
 
-	// Process remaining segments (from `vp_n` if culled, or from 0 if selecting / not culled).
+	// Process remaining segments (from `vp_n` if culled, or from 0).
 	walk_from := culled ? vp_n : 0
 	y: f32 = walk_from > 0 ? (slot.segs[walk_from - 1].y_off + slot.segs[walk_from - 1].h) : 0
 	for i in walk_from ..< n_segs {

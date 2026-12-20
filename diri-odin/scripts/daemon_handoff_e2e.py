@@ -145,7 +145,9 @@ class Client:
         self.events = []
 
     def send(self, obj):
+        self.s.setblocking(True)  # a long line is more than the socket takes at once
         self.s.sendall((json.dumps(obj) + "\n").encode())
+        self.s.setblocking(False)
 
     def pump(self, timeout=0.05):
         end = time.time() + timeout

@@ -307,6 +307,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	if !ok do return fmt.tprintf("%s can't take over running agents (missing, not executable, or too old)", exe), false
 	if build == d.build_id && !force do return "", true
 	events_outbound_drain(d) // its threads end with this process
+	if save_kept_any() && !save_kept_retry(now = true) && save_kept_holds() do return "some changes aren't saved yet (is the disk full?)", false
 	if dlife_rehome(d, exe, build) do return "", false // daemon_life.odin: nothing runs, so restart in a launchd job of its own
 	_ = ver // an older target drains what it can't read; see the header comment
 
@@ -314,6 +315,10 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	for &j in d.jobs do daemon_drain_job_pipes(d, &j)
 	turn_resume_mark_all_update(d) // turn_resume.odin: planned update restart
 	daemon_save_state(d)
+	if save_kept_holds() {
+		turn_resume_unmark_update(d)
+		return "the sessions couldn't be saved (is the disk full?)", false
+	}
 	daemon_out_drain_before_exec(d) // daemon_out.odin; leftovers travel as "tx"
 	dterm_handoff_park() // dterm_daemon.odin: the terminal thread saves and stops (unparked if exec fails)
 
@@ -355,8 +360,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	errno := diri_exec_argv(argv[0], raw_data(argv))
 
 	// Still here: exec failed. Undo and keep serving.
-	for &e in d.turn_resume.entries do e.reason = .Running
-	if len(d.turn_resume.entries) > 0 do _ = turn_resume_journal_save(d.turn_resume.journal_path, d.turn_resume.entries[:])
+	turn_resume_unmark_update(d)
 	for fd in fds do diri_fd_set_cloexec(fd, 1)
 	dterm_handoff_unpark()
 	diri_unlink_file(cpath)
@@ -632,11 +636,16 @@ daemon_handoff_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: js
 			daemon_send_line(client_fd, fmt.tprintf(`{{"ev":"shutdown","ok":false,"running":%d}`, running))
 			return true
 		}
+		if save_kept_any() && !save_kept_retry(now = true) && !json_obj_bool(obj, "force", false) && save_kept_holds() {
+			daemon_send_line(client_fd, `{"ev":"shutdown","ok":false,"running":0,"unsaved":true}`)
+			return true
+		}
 		for &j in d.jobs {
 			j.stopped_by_user = true
 			diri_proc_kill_group(j.pid)
 		}
 		daemon_save_state(d)
+		if save_kept_any() do _ = save_kept_retry(now = true)
 		d.quit_requested = true
 		g_dlife_exit_reason = running > 0 ? fmt.aprintf("stopped from the command line, ending %d running", running) : "stopped from the command line"
 		daemon_send_line(client_fd, `{"ev":"shutdown","ok":true}`)
@@ -847,7 +856,15 @@ daemon_cli_stop :: proc(sock: string, force: bool) -> int {
 		fmt.println("Stopping the daemon ends them. Use --daemon-upgrade to switch builds without stopping them, or --daemon-stop --force to end them.")
 		return 1
 	}
-	cli_send(&c, `{"op":"shutdown","force":true}`)
+	cli_send(&c, force ? `{"op":"shutdown","force":true}` : `{"op":"shutdown"}`)
+	if o, answered, _ := cli_wait(&c, {"shutdown"}, 5000); answered && !json_obj_bool(o, "ok", false) {
+		if json_obj_bool(o, "unsaved", false) {
+			fmt.println("The daemon has changes it can't save yet (is the disk full?) and keeps running. Free up some space and try again, or use --daemon-stop --force to stop it and lose them.")
+		} else {
+			fmt.println("An agent just started, so the daemon keeps running. Use --daemon-stop --force to end it.")
+		}
+		return 1
+	}
 	if !cli_wait_closed(&c, 5000) {
 		fmt.eprintln("Daemon did not stop within 5 s.")
 		return 1
@@ -926,6 +943,10 @@ daemon_cli_upgrade :: proc(sock, state, log: string, wait, force: bool) -> int {
 	// included, so this can never end an agent even if it was taken for an old daemon.
 	cli_send(&c, `{"op":"shutdown"}`)
 	if o, got_s, _ := cli_wait(&c, {"shutdown"}, 5000); got_s && !json_obj_bool(o, "ok", false) {
+		if json_obj_bool(o, "unsaved", false) {
+			fmt.println("The daemon has changes it can't save yet (is the disk full?) and was left as it was. Free up some space and try again.")
+			return 1
+		}
 		n := json_obj_int(o, "running", 0)
 		fmt.printfln("The daemon has %d agent%s running and was left as it was. Run --daemon-upgrade again to switch builds without stopping them.", n, n == 1 ? "" : "s")
 		return 2

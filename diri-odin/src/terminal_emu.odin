@@ -1664,6 +1664,7 @@ term_dispatch_csi_bytes :: #force_no_inline proc(ts: ^Term_Session, raw: []u8, f
 			if is_def do term_screen_mark_all_clean(sc)
 			else do term_screen_mark_all_dirty(sc)
 			if p0 == 3 {
+				term_selection_shift(ts, len(ts.sb_lines))
 				for &line in ts.sb_lines do delete(line)
 				clear(&ts.sb_lines)
 				ts.scroll_offset = 0

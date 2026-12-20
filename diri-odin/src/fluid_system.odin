@@ -1,5 +1,6 @@
 package diri
 
+import "base:runtime"
 import "core:math"
 import "core:strings"
 
@@ -646,6 +647,7 @@ FIELD_CAP :: 64 * 1024
 Text_Field :: struct {
 	buf:           [FIELD_CAP]u8,
 	ext:           []u8, // storage for longer text than buf holds (a schedule's prompt); owned by the caller
+	grow:          bool, // `ext` is the field's own and gets longer as the text does (field_reserve)
 	len:           int,
 	cursor:        int,
 	sel_anchor:    int, // the selection runs from here to the cursor; -1: none
@@ -656,6 +658,15 @@ Text_Field :: struct {
 	stick_bottom:  bool,
 	shown_caret:   int, // caret and text length the view last followed: a wheel scroll holds until one changes
 	shown_len:     int,
+}
+
+// Room for `n` bytes. Only a `grow` field gets more than it has; its `ext` is then the field's own.
+field_reserve :: proc(f: ^Text_Field, n: int) {
+	if !f.grow || n <= len(field_bytes(f)) do return
+	more := make([]u8, max(n, 2 * len(field_bytes(f))), runtime.heap_allocator())
+	copy(more, field_bytes(f)[:f.len])
+	delete(f.ext, runtime.heap_allocator())
+	f.ext = more
 }
 
 field_bytes :: proc(f: ^Text_Field) -> []u8 {
@@ -876,6 +887,7 @@ field_append_text :: proc(f: ^Text_Field, txt: string, allow_newlines: bool = fa
 		}
 		i += 1
 	}
+	field_reserve(f, f.len + nn)
 	buf := field_bytes(f)
 	avail := len(buf) - f.len
 	if avail <= 0 || nn <= 0 do return false
@@ -1323,23 +1335,66 @@ draw_agent_logo :: proc(dl: ^Draw_List, logo_id: Logo_Kind, cx, cy, size_pt: f32
 	})
 }
 
-// Subtle dashed outline (the split drop preview)
-draw_dashed_outline :: proc(dl: ^Draw_List, r: Rect, color: Color, dash: f32 = 7.0, gap: f32 = 5.0, thick: f32 = 1.25) {
-	step := dash + gap
-	// Top & bottom edges
-	for x := r.x + 12.0; x < r.x + r.w - 12.0; x += step {
-		w := min(dash, (r.x + r.w - 12.0) - x)
-		if w > 1.0 {
-			draw_rect(dl, Rect{x, r.y, w, thick}, color, thick * 0.5)
-			draw_rect(dl, Rect{x, r.y + r.h - thick, w, thick}, color, thick * 0.5)
+// The border draw_rect would give `r`, in dashes: one even pattern all the way round, a whole number of
+// them, so they neither bunch up nor break where a side meets a corner.
+draw_dashed_outline :: proc(dl: ^Draw_List, r: Rect, radius: f32, color: Color, dash: f32 = 4, gap: f32 = 3, thick: f32 = 1) {
+	if r.w < 2 || r.h < 2 || color[3] <= 0.002 do return
+	rad := clamp(radius, thick, min(r.w, r.h) * 0.5)
+	total := dashed_outline_len(r, rad, thick)
+	n := max(int(math.round(total / (dash + gap))), 1)
+	step := total / f32(n)
+	on := step * dash / (dash + gap)
+	for i in 0 ..< n {
+		s := f32(i) * step
+		a, ta, ca := dashed_outline_at(r, rad, thick, s)
+		b, tb, cb := dashed_outline_at(r, rad, thick, s + on)
+		lo, hi := [2]f32{min(a.x, b.x), min(a.y, b.y)}, [2]f32{max(a.x, b.x), max(a.y, b.y)}
+		if ca < 0 && cb < 0 && ta == tb {
+			h := thick * 0.5
+			if ta.y == 0 do draw_rect(dl, Rect{lo.x, a.y - h, hi.x - lo.x, thick}, color)
+			else do draw_rect(dl, Rect{a.x - h, lo.y, thick, hi.y - lo.y}, color)
+			continue
 		}
-	}
-	// Left & right edges
-	for y := r.y + 12.0; y < r.y + r.h - 12.0; y += step {
-		h := min(dash, (r.y + r.h - 12.0) - y)
-		if h > 1.0 {
-			draw_rect(dl, Rect{r.x, y, thick, h}, color, thick * 0.5)
-			draw_rect(dl, Rect{r.x + r.w - thick, y, thick, h}, color, thick * 0.5)
+		// Round a corner: the corner's own border, seen through a window that ends where the dash does.
+		for end in ([2][2][2]f32{{a, ta}, {b, tb}}) {
+			p, t := end[0], end[1]
+			k := abs(t.x) >= abs(t.y) ? 1 : 0 // cut across the line; along the other axis leave it room
+			lo[k] = min(lo[k], p[k] - thick * 0.5 - 1)
+			hi[k] = max(hi[k], p[k] + thick * 0.5 + 1)
 		}
+		clip := clip_push(dl, Rect{lo.x, lo.y, hi.x - lo.x, hi.y - lo.y})
+		_, _, cm := dashed_outline_at(r, rad, thick, s + on * 0.5) // a corner shorter than a dash
+		c := max(ca, cb, cm)
+		side := [2]f32{min(r.w, (rad + step) * 2), min(r.h, (rad + step) * 2)}
+		right, bottom := c == 0 || c == 1, c == 1 || c == 2
+		draw_rect(dl, Rect{right ? r.x + r.w - side.x : r.x, bottom ? r.y + r.h - side.y : r.y, side.x, side.y}, {}, rad, color, thick)
+		dl.clip = clip
 	}
+}
+
+// The length of the middle of the line.
+dashed_outline_len :: proc(r: Rect, rad, thick: f32) -> f32 {
+	return 2 * (r.w - 2 * rad) + 2 * (r.h - 2 * rad) + math.TAU * (rad - thick * 0.5)
+}
+
+// `s` along the middle of the line, clockwise from the left end of the top side: where, which way it
+// runs, and the corner it is in (0 top right, then clockwise; -1 on a side).
+dashed_outline_at :: proc(r: Rect, rad, thick, s: f32) -> (p, t: [2]f32, corner: int) {
+	s := math.mod(s, dashed_outline_len(r, rad, thick))
+	ar := rad - thick * 0.5
+	arc := ar * math.PI * 0.5
+	mid := [4][2]f32{{r.x + r.w - rad, r.y + rad}, {r.x + r.w - rad, r.y + r.h - rad}, {r.x + rad, r.y + r.h - rad}, {r.x + rad, r.y + rad}}
+	dir := [4][2]f32{{1, 0}, {0, 1}, {-1, 0}, {0, -1}}
+	for i in 0 ..< 4 {
+		side := (i % 2 == 0 ? r.w : r.h) - 2 * rad
+		d, out := dir[i], dir[(i + 3) % 4]
+		if s < side do return mid[i] + out * ar - d * (side - s), d, -1
+		s -= side
+		if s < arc || i == 3 {
+			a := min(s, arc) / ar
+			return mid[i] + out * (ar * math.cos(a)) + d * (ar * math.sin(a)), d * math.cos(a) - out * math.sin(a), i
+		}
+		s -= arc
+	}
+	return
 }

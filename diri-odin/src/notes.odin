@@ -48,7 +48,7 @@ Note_Block :: struct {
 	checked:   bool,   // Completion state for .Todo_Item
 	collapsed: bool,   // Fold state for .Toggle
 	indent:    int,    // 0..4 nesting level for lists/todos
-	col_widths: [8]u16, // .Table: column widths the user dragged to, in points; all zero = fit to content
+	col_widths: [NOTE_TBL_MAX_COLS]u16, // .Table: column widths the user dragged to, in points; all zero = fit to content
 }
 
 Note_Doc :: struct {
@@ -395,14 +395,32 @@ note_doc_save :: proc(doc: ^Note_Doc, dir := "") -> bool {
 	note_doc_to_json(&sb, doc)
 
 	bytes := transmute([]u8)strings.to_string(sb)
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	return diri_atomic_write_file(cpath, raw_data(bytes), i32(len(bytes))) == 0
+	return save_note(path, string(bytes)) // save_keep.odin
 }
 
-note_doc_load :: proc(id: string, out: ^Note_Doc, dir := "") -> bool {
+// For a note nobody will try to save again (its editor is closing): save_keep.odin does.
+note_doc_keep :: proc(doc, read: ^Note_Doc, stamp: u64) {
+	path, ok := note_file_path(doc.id, note_resolve_dir(""), context.temp_allocator)
+	if !ok do return
+	sb: strings.Builder
+	strings.builder_init(&sb)
+	defer strings.builder_destroy(&sb)
+	note_doc_to_json(&sb, doc)
+	base: strings.Builder
+	strings.builder_init(&base)
+	defer strings.builder_destroy(&base)
+	note_doc_to_json(&base, read)
+	_ = save_note_or_keep(path, strings.to_string(sb), strings.to_string(base), stamp)
+}
+
+note_doc_load :: proc(id: string, out: ^Note_Doc, dir := "", disk := false) -> bool {
 	if out == nil do return false
 	path, ok := note_file_path(id, dir, context.temp_allocator)
 	if !ok do return false
+	if !disk do if kept, has := save_kept_body(path); has {
+		defer delete(kept)
+		return note_doc_parse_json(kept, out)
+	}
 	data, err := os.read_entire_file_from_path(path, context.allocator)
 	if err != nil do return false
 	defer delete(data)
@@ -428,6 +446,10 @@ note_doc_peek_version :: proc(id: string, dir := "") -> (version: u64, ok: bool)
 note_doc_stamp :: proc(id: string, dir := "") -> u64 {
 	path, ok := note_file_path(id, dir, context.temp_allocator)
 	if !ok do return 0
+	return note_path_stamp(path)
+}
+
+note_path_stamp :: proc(path: string) -> u64 {
 	info, err := os.stat(path, context.temp_allocator)
 	if err != nil do return 0
 	return u64(time.to_unix_nanoseconds(info.modification_time)) ~ (u64(info.size) << 40)
@@ -436,6 +458,7 @@ note_doc_stamp :: proc(id: string, dir := "") -> u64 {
 note_doc_delete_file :: proc(id: string, dir := "") -> bool {
 	path, ok := note_file_path(id, dir, context.temp_allocator)
 	if !ok do return false
+	save_note_drop(path)
 	if !os.exists(path) do return false
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
 	diri_unlink_file(cpath)

@@ -197,6 +197,8 @@ composer_quotes_absorb :: proc(app: ^App_State) {
 	txt := field_str(&app.composer_field)
 	if len(txt) == 0 || txt[0] != '>' do return
 	qs, body := prompt_split_quotes(txt)
+	if len(qs) > CQ_CAP do return // cards would lose some of it: it stays text
+	for q in qs do if len(strings.trim_space(q)) > CQ_TEXT_MAX + 16 do return // what cq_clip adds to a cut one
 	b := strings.clone(body, context.temp_allocator)
 	for q in qs do composer_quote_add(q, "", false)
 	field_clear(&app.composer_field)

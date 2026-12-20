@@ -386,30 +386,22 @@ term_paste_clipboard :: proc(ts: ^Term_Session) -> bool {
 	if ts == nil || ts.master_fd < 0 do return false
 
 	// 1. Check for Finder file URLs or raw clipboard image (⌘⌃⇧4 screenshot / Copy Image)
-	fbuf: [16384]u8
-	flen := diri_os_clipboard_extract_files("", raw_data(fbuf[:]), i32(len(fbuf)))
-	if flen > 0 {
-		raw := string(fbuf[:flen])
-		paths := make([dynamic]string, 0, 4, context.temp_allocator)
-		rest := raw
-		for line in strings.split_lines_iterator(&rest) {
-			tr := strings.trim_space(line)
-			if len(tr) == 0 do continue
-			cp := strings.clone_to_cstring(tr, context.temp_allocator)
-			if diri_os_probe_path(cp) > 0 {
-				append(&paths, tr)
-			}
-		}
-		if len(paths) > 0 {
-			return term_inject_dropped_paths(ts, paths[:])
-		}
+	paths := make([dynamic]string, 0, 4, context.temp_allocator)
+	rest := clip_files("")
+	for line in strings.split_lines_iterator(&rest) {
+		tr := strings.trim_space(line)
+		if len(tr) == 0 do continue
+		cp := strings.clone_to_cstring(tr, context.temp_allocator)
+		if diri_os_probe_path(cp) > 0 do append(&paths, tr)
 	}
+	if len(paths) > 0 do return term_inject_dropped_paths(ts, paths[:])
 
 	// 2. Plain text fallback
-	buf: [16384]u8
-	n := diri_os_clipboard_get(raw_data(buf[:]), i32(len(buf)))
-	if n <= 0 do return false
-	return term_write_paste(ts, string(buf[:n]), false)
+	if int(diri_os_clipboard_text_len()) > PASTE_MAX {
+		app_notice(.Paste_Too_Long)
+		return false
+	}
+	return term_write_paste(ts, clip_text(), false)
 }
 
 // ── Mouse Reporting (?1000/?1002/?1003/?1006) & Alt-Scroll (?1007) ───────────
@@ -546,6 +538,20 @@ term_has_selection :: proc(ts: ^Term_Session) -> bool {
 	if ts == nil do return false
 	_, _, ok := term_selection_normalized(ts.selection)
 	return ok
+}
+
+// The first `n` rows of history went: a selection stays on the text it was made on.
+term_selection_shift :: proc(ts: ^Term_Session, n: int) {
+	s := &ts.selection
+	if !s.active || ts.use_alt || n <= 0 do return
+	s.anchor.row -= i64(n)
+	s.head.row -= i64(n)
+	if s.anchor.row < 0 && s.head.row < 0 {
+		term_clear_selection(ts)
+		return
+	}
+	if s.anchor.row < 0 do s.anchor = {}
+	if s.head.row < 0 do s.head = {}
 }
 
 term_clear_selection :: proc(ts: ^Term_Session) {
