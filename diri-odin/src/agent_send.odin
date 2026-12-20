@@ -19,6 +19,8 @@ AGENT_DELIVERY_UNKNOWN :: "unknown" // a daemon from before this answered nothin
 
 AGENT_STEER_LATE :: "Not sent: the agent is between two turns. Try again."
 
+AGENT_STEER_UNREAD :: "Your steer wasn't read: the turn ended before it arrived."
+
 agent_send_busy :: proc(d: ^Daemon, th: ^Store_Thread) -> bool {
 	ji := daemon_find_job(d, th.id)
 	return ji >= 0 && live_main_busy(&d.jobs[ji])

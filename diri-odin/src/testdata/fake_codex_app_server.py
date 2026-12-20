@@ -158,6 +158,21 @@ def run_interrupt():
     complete("interrupted")
 
 
+def run_late_steer():
+    item("started", {"type": "agentMessage", "id": "m5", "text": ""})
+    delta("m5", "Pushing")
+    while True:
+        m = read()
+        if m.get("method") == "turn/steer":
+            # Turn completes right as the steer arrives, without echoing a userMessage item.
+            send({"id": m["id"], "result": {"turnId": turn_id()}})
+            break
+        handle(m)
+    delta("m5", " done.")
+    item("completed", {"type": "agentMessage", "id": "m5", "text": "Pushing done."})
+    complete()
+
+
 def run_limit():
     err = {"message": "You've hit your usage limit. Upgrade to Pro or try again at 3:05 PM.", "codexErrorInfo": "usageLimitExceeded"}
     note("error", turnId=turn_id(), willRetry=False, error=err)
@@ -192,6 +207,8 @@ def run_turn(text):
         run_deny()
     elif text == "interrupt":
         run_interrupt()
+    elif text == "late_steer":
+        run_late_steer()
     elif text == "limit":
         run_limit()
     elif text == "ask":

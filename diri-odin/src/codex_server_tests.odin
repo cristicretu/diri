@@ -441,3 +441,46 @@ test_prompt_suggestion_filter :: proc(t: ^testing.T) {
 	for s in ([]string{"", "…", " - ", "one\ntwo", "/clear", "x\ty"}) do testing.expect_value(t, prompt_suggestion_text(s), "")
 	testing.expect_value(t, prompt_suggestion_text("  続けて  "), "続けて")
 }
+
+// A parent steers a Codex child via diri_send_message, and the turn completes without echoing the
+// steered message: no turn/start follows, no dangling steer stays in the child, and the parent is told.
+@(test)
+test_codex_server_late_tool_steer_no_resend :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return // fake wrapper is /bin/sh
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("late-steer")
+	defer os.remove_all(dir)
+	d: Daemon
+	cxt_daemon(&d, dir, .Auto_Edit)
+	defer cxt_cleanup(&d)
+	d.state.threads[0].parent_id = strings.clone("t-parent")
+	d.state.threads[0].turn_by = strings.clone("t-parent")
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-parent"), title = strings.clone("Parent"), model_id = strings.clone("codex"), cwd = strings.clone(dir), group_idx = -1})
+
+	cxt_turn(t, &d, dir, "late_steer")
+	live_begin(&d.jobs[0], "one", model_spec_by_id("codex"))
+	streaming :: proc(d: ^Daemon) -> bool {
+		th := &d.state.threads[0]
+		return len(d.jobs) > 0 && d.jobs[0].codex != nil && len(d.jobs[0].codex.turn_id) > 0 && strings.contains(th.messages[len(th.messages) - 1].text, "Pushing")
+	}
+	if !testing.expect(t, cxt_pump(&d, streaming, 10_000), "streams") do return
+
+	// Parent sends a tool steer while the turn is running.
+	daemon_handle_client_line(&d, -1, `{"op":"send","tool":true,"thread_id":"t-cx","mode":"steer","model_id":"codex","prompt":"STOP, do not push","sender_session_id":"t-parent"}`)
+	testing.expect(t, cxt_pump(&d, nil, 10_000), "turn finishes without hanging")
+
+	wire := cxt_read(log)
+	testing.expect(t, strings.contains(wire, `"method":"turn/steer"`), wire)
+	testing.expect_value(t, strings.count(wire, `"method":"turn/start"`), 1)
+	th := &d.state.threads[0]
+	testing.expect(t, !th.running)
+	testing.expect_value(t, th.last_error, "")
+	testing.expect_value(t, len(th.messages), 2)
+	testing.expect_value(t, th.messages[1].text, "Pushing done.")
+	pth := &d.state.threads[1]
+	noted := false
+	for &m in pth.messages {
+		if m.mention.relay && m.mention.agent_only && m.text == AGENT_STEER_UNREAD do noted = true
+	}
+	testing.expect(t, noted, "parent received unread-steer notice")
+}

@@ -672,13 +672,19 @@ journal_daemon_closed :: proc(d: ^Daemon, tid: string, closed: bool) {
 // agent's session goes too (store_thread_rewind); it still holds what was cut. A Diri without this
 // record kind skips the line.
 journal_daemon_cut :: proc(d: ^Daemon, th: ^Store_Thread, keep: int, new_session: bool) {
+	journal_daemon_cut_range(d, th, keep, len(th.messages), new_session)
+}
+
+journal_daemon_cut_range :: proc(d: ^Daemon, th: ^Store_Thread, from, to: int, new_session := false) {
 	j := &d.journal
 	if !j.ready do return
+	lo := clamp(from, 0, len(th.messages))
+	hi := clamp(to, lo, len(th.messages))
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, ",\"j\":[")
 	n := 0
-	for i in clamp(keep, 0, len(th.messages)) ..< len(th.messages) {
+	for i in lo ..< hi {
 		if len(th.messages[i].jid) == 0 do continue
 		if n > 0 do strings.write_byte(&sb, ',')
 		json_write_str(&sb, th.messages[i].jid)

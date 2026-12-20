@@ -397,3 +397,199 @@ test_agent_send_gives_up_on_a_daemon_that_talks_on :: proc(t: ^testing.T) {
 	testing.expect(t, said(rep, "unknown"), rep)
 	testing.expectf(t, took < 8 * time.Second, "took %v", took) // 64 lines, 200 ms apart, are 12.8 s
 }
+
+// A late tool steer to a Codex child never starts a new turn via turn/start: whether Codex
+// finishes the turn without echoing the steer OR rejects turn/steer with a JSON-RPC error, the
+// steer is dropped and the parent is told. A person's own steer still resends as before.
+@(test)
+test_agent_steer_late_codex_never_starts_new_turn :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	setup_codex :: proc(r: ^Rig, name: string) {
+		rig_begin(r, name)
+		d := &r.d
+		delete(d.state.threads[0].model_id)
+		d.state.threads[0].model_id = strings.clone("codex")
+		job := &d.jobs[0]
+		job.provider = .Codex
+		delete(job.model_id)
+		job.model_id = strings.clone("codex")
+		job.live.way = .Codex_Turn
+		job.live.ready = true
+		job.live.msgs[0].taken = true
+		job.codex = new(Codex_Run)
+		job.codex.phase = .Turn
+		job.codex.thread_id = strings.clone("main")
+		job.codex.turn_id = strings.clone("t1")
+		job.codex.turn_open = true
+		job.codex.next_id = 10
+		job.codex.thought_step = -1
+	}
+	ended :: proc(turn: string) -> string {
+		return fmt.tprintf(`{{"method":"turn/completed","params":{{"threadId":"main","turn":{{"id":"%s","status":"completed"}}}}}}`, turn)
+	}
+	has_unread_note :: proc(pth: ^Store_Thread) -> int {
+		n := 0
+		for &m in pth.messages do if m.mention.relay && m.mention.agent_only && m.text == AGENT_STEER_UNREAD do n += 1
+		return n
+	}
+
+	// 1. Accepted-and-never-read: turn/completed arrives without echoing userMessage.
+	{
+		r := new(Rig)
+		defer free(r)
+		setup_codex(r, "cx-unread")
+		defer rig_end(r)
+		rep := rig_send(r, "t-parent", "t-child", "STOP, do not push", true)
+		testing.expect(t, said(rep, "steered"), rep)
+		w := rig_written(r)
+		testing.expect(t, strings.contains(w, `"turn/steer"`) && strings.contains(w, "STOP, do not push"), w)
+
+		job := &r.d.jobs[0]
+		daemon_process_job_line(&r.d, job, `{"method":"item/agentMessage/delta","params":{"threadId":"main","itemId":"i1","delta":"Pushed."}}`)
+		daemon_process_job_line(&r.d, job, ended("t1"))
+		if job.codex.resend_at_ms > 0 do job.codex.resend_at_ms = 1
+		job.pid = 1 << 30
+		codex_server_job_tick(&r.d, job)
+		job.pid = 0
+
+		w = rig_written(r)
+		testing.expectf(t, !strings.contains(w, `"turn/start"`), "tool steer must not resend: %s", w)
+		testing.expect(t, job.stdin_fd <= 0, "process closes cleanly")
+		testing.expect_value(t, len(r.d.state.threads[0].messages), 2)
+		testing.expect_value(t, r.d.state.threads[0].messages[1].text, "Pushed.")
+		testing.expect_value(t, has_unread_note(&r.d.state.threads[1]), 1)
+	}
+
+	// 2. Rejected with JSON-RPC error before turn/completed, while a subagent keeps the server open.
+	{
+		r := new(Rig)
+		defer free(r)
+		setup_codex(r, "cx-reject")
+		defer rig_end(r)
+		job := &r.d.jobs[0]
+		live_set_add(&job.live.children, "kid")
+		rep := rig_send(r, "t-parent", "t-child", "STOP now", true)
+		testing.expect(t, said(rep, "steered"), rep)
+		_ = rig_written(r)
+		id := job.codex.steer_ids[0]
+		daemon_process_job_line(&r.d, job, fmt.tprintf(`{{"id":%d,"error":{{"code":-32600,"message":"no active turn to steer"}}}}`, id))
+		daemon_process_job_line(&r.d, job, ended("t1"))
+		if job.codex.resend_at_ms > 0 do job.codex.resend_at_ms = 1
+		job.pid = 1 << 30
+		codex_server_job_tick(&r.d, job)
+		job.pid = 0
+
+		w := rig_written(r)
+		testing.expectf(t, !strings.contains(w, `"turn/start"`), "rejected tool steer must not resend: %s", w)
+		testing.expect(t, job.live.idle && job.stdin_fd > 0, "settled cleanly while subagent runs")
+		testing.expect_value(t, len(r.d.state.threads[0].messages), 2)
+		testing.expect_value(t, has_unread_note(&r.d.state.threads[1]), 1)
+	}
+
+	// 3. Mixed: an unread tool steer is dropped while a person's unread steer still resends via turn/start.
+	{
+		r := new(Rig)
+		defer free(r)
+		setup_codex(r, "cx-mixed")
+		defer rig_end(r)
+		rep := rig_send(r, "t-parent", "t-child", "STOP tool", true)
+		testing.expect(t, said(rep, "steered"), rep)
+		_ = rig_written(r)
+		testing.expect_value(t, daemon_submit(&r.d, 0, model_spec_by_id("codex"), "human follow-up", "", nil, true), Send_Choice.Live)
+		_ = rig_written(r)
+
+		job := &r.d.jobs[0]
+		id1, id2 := job.codex.steer_ids[0], job.codex.steer_ids[1]
+		daemon_process_job_line(&r.d, job, ended("t1"))
+		daemon_process_job_line(&r.d, job, fmt.tprintf(`{{"id":%d,"error":{{"code":-32600,"message":"no active turn to steer"}}}}`, id1))
+		daemon_process_job_line(&r.d, job, fmt.tprintf(`{{"id":%d,"error":{{"code":-32600,"message":"no active turn to steer"}}}}`, id2))
+		job.pid = 1 << 30
+		codex_server_job_tick(&r.d, job)
+		job.pid = 0
+
+		w := rig_written(r)
+		testing.expect(t, strings.contains(w, `"turn/start"`) && strings.contains(w, "human follow-up"), w)
+		testing.expect(t, !strings.contains(w, "STOP tool"), w)
+		testing.expect_value(t, len(r.d.state.threads[0].messages), 4)
+		testing.expect_value(t, r.d.state.threads[0].messages[2].text, "human follow-up")
+		testing.expect_value(t, has_unread_note(&r.d.state.threads[1]), 1)
+	}
+
+	// 4. Read mid-turn: Codex echoes userMessage before turn/completed -> steer stays, no unread note.
+	{
+		r := new(Rig)
+		defer free(r)
+		setup_codex(r, "cx-read")
+		defer rig_end(r)
+		rep := rig_send(r, "t-parent", "t-child", "STOP now", true)
+		testing.expect(t, said(rep, "steered"), rep)
+		_ = rig_written(r)
+		job := &r.d.jobs[0]
+		daemon_process_job_line(&r.d, job, `{"method":"item/started","params":{"threadId":"main","item":{"type":"userMessage","id":"u1"}}}`)
+		daemon_process_job_line(&r.d, job, `{"method":"item/agentMessage/delta","params":{"threadId":"main","itemId":"i2","delta":"Stopped."}}`)
+		daemon_process_job_line(&r.d, job, ended("t1"))
+		testing.expect_value(t, len(r.d.state.threads[0].messages), 4)
+		testing.expect_value(t, r.d.state.threads[0].messages[3].text, "Stopped.")
+		testing.expect_value(t, has_unread_note(&r.d.state.threads[1]), 0)
+	}
+
+	// 5. Post-handoff resend timer: cx_resend_unread drops an unread no_resend steer and closes without turn/start.
+	{
+		r := new(Rig)
+		defer free(r)
+		setup_codex(r, "cx-handoff")
+		defer rig_end(r)
+		rep := rig_send(r, "t-parent", "t-child", "STOP handoff", true)
+		testing.expect(t, said(rep, "steered"), rep)
+		_ = rig_written(r)
+		job := &r.d.jobs[0]
+		job.codex.turn_open = false
+		job.codex.resend_at_ms = 1
+		job.pid = 1 << 30
+		codex_server_job_tick(&r.d, job)
+		job.pid = 0
+		w := rig_written(r)
+		testing.expectf(t, !strings.contains(w, `"turn/start"`), "post-handoff tool steer must not resend: %s", w)
+		testing.expect(t, job.stdin_fd <= 0, "closed cleanly after dropping unread tool steer")
+		testing.expect_value(t, len(r.d.state.threads[0].messages), 2)
+		testing.expect_value(t, has_unread_note(&r.d.state.threads[1]), 1)
+	}
+}
+
+// Pi settling after agent_end: a tool steer is refused as late instead of opening a fresh turn;
+// a person's steer still goes into the running process.
+@(test)
+test_agent_steer_late_pi_settling_refused :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	r := new(Rig)
+	defer free(r)
+	rig_begin(r, "pi-settle")
+	defer rig_end(r)
+	d := &r.d
+	delete(d.state.threads[0].model_id)
+	d.state.threads[0].model_id = strings.clone("acp:pi")
+	job := &d.jobs[0]
+	job.provider = .Acp
+	delete(job.model_id)
+	job.model_id = strings.clone("acp:pi")
+	job.live.way = .Pi_Rpc
+	job.live.ready = true
+	job.live.msgs[0].taken = true
+	job.pi = new(Pi_Run)
+	job.pi.phase = .Settling
+	job.pi.agent_running = false
+	job.pi.thought_step = -1
+
+	rep := rig_send(r, "t-parent", "t-child", "STOP", true)
+	testing.expect(t, refused(rep, AGENT_STEER_LATE), rep)
+	testing.expect_value(t, rig_written(r), "")
+	testing.expect_value(t, len(d.state.threads[0].queued), 0)
+	testing.expect_value(t, len(d.state.threads[0].messages), 2)
+
+	// A person's steer still reuses the settling Pi process.
+	testing.expect_value(t, daemon_submit(d, 0, model_spec_by_id("acp:pi"), "human next", "", nil, true), Send_Choice.Live)
+	w := rig_written(r)
+	testing.expect(t, strings.contains(w, `"type":"prompt"`) && strings.contains(w, "human next"), w)
+}
