@@ -913,6 +913,7 @@ chat_fixture_end :: proc() {
 	for e in g_remote_chat_env do delete(e)
 	delete(g_remote_chat_env)
 	g_remote_chat_env = nil
+	remote_kills_destroy()
 }
 
 @(private = "file")
@@ -1496,3 +1497,73 @@ test_remote_chat_says_when_some_is_missing :: proc(t: ^testing.T) {
 	testing.expect_value(t, th.messages[1].text, "the whole answer")
 	testing.expectf(t, len(th.last_error) == 0, "%q", th.last_error)
 }
+
+@(private = "file")
+holders_left :: proc(f: ^Fixture) -> (n: int) {
+	fis, _ := os.read_directory_by_path(strings.concatenate({f.home, "/.diri-odin-host/s"}, context.temp_allocator), -1, context.temp_allocator)
+	for fi in fis do if strings.has_suffix(fi.name, ".sock") do n += 1
+	return
+}
+
+// Stopped while the host is away: the chat is over at once, and the agent there is told when the
+// host is back, by the next daemon if this one is gone.
+@(test)
+test_remote_chat_stop_reaches_a_host_that_was_away :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := fixture_make(t)
+	if !ok do return
+	defer fixture_destroy(&f)
+	chat_fixture(&f, FAKE_CLAUDE_FOREVER)
+	defer chat_fixture_end()
+	g_remote_cfg.backoff_base_ms = 50
+	g_remote_cfg.backoff_cap_ms = 100
+	g_remote_cfg.offline_s = 1
+	ssh := g_remote_cfg.ssh_path
+	d: Daemon
+	chat_daemon(&d, &f)
+	defer store_state_destroy(&d.state)
+	d.state_path = strings.concatenate({f.root, "/state.json"}, context.temp_allocator)
+	defer d.state_path = ""
+	defer g_rturns_sig = 0
+	g_rturns_sig = 0
+	daemon_launch_thread_turn(&d, 0, model_spec_by_id("claude-opus-5-5"), "hi", "", nil, false)
+	th := &d.state.threads[0]
+	for _ in 0 ..< 1000 {
+		daemon_poll_jobs(&d)
+		if strings.contains(th.messages[1].text, "w60 ") do break
+		time.sleep(5 * time.Millisecond)
+	}
+	if !testing.expect(t, len(d.jobs) == 1 && len(g_rchat) == 1, "streaming") do return
+	testing.expect_value(t, holders_left(&f), 1)
+	g_remote_cfg.ssh_path = "/usr/bin/false"
+	if pid := g_rchat[0].cn.ssh_pid; pid > 1 do posix.kill(-pid, .SIGKILL)
+	_ = chat_run(&d, 2500)
+	testing.expectf(t, strings.contains(th.last_error, "can't be reached"), "%q", th.last_error)
+	daemon_stop_thread(&d, "t-remote")
+	testing.expect(t, chat_run(&d, 2000), "over at once")
+	testing.expectf(t, !th.running && len(th.last_error) == 0, "nothing left of the note (%q)", th.last_error)
+	remote_kills_tick(d.state_path)
+	testing.expect_value(t, len(g_rkills), 1)
+
+	remote_chat_shutdown() // the daemon is gone
+	remote_kills_destroy()
+	g_remote_cfg.ssh_path = ssh
+	remote_kills_boot(d.state_path)
+	testing.expect_value(t, len(g_rkills), 1)
+	for _ in 0 ..< 1000 {
+		remote_chat_gc(d.jobs[:])
+		remote_kills_tick(d.state_path)
+		if len(g_rkills) == 0 do break
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect_value(t, len(g_rkills), 0)
+	testing.expect_value(t, holders_left(&f), 0)
+}
+
+@(private = "file")
+FAKE_CLAUDE_FOREVER :: `#!/bin/sh
+IFS= read -r first
+echo '{"type":"system","subtype":"init","session_id":"sess-x"}'
+echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"w60 "}}}'
+sleep 120
+`

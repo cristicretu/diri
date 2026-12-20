@@ -50,6 +50,7 @@ REMOTE_DEAD_MS :: 12000
 REMOTE_PENDING_MAX :: 8 << 20
 REMOTE_BACKOFF_BASE_MS :: 2000
 REMOTE_BACKOFF_CAP_MS :: 300_000
+REMOTE_BACKOFF_CHAT_CAP_MS :: 60_000 // while a chat waits for the host
 REMOTE_STABLE_MS :: 30_000 // a link up at least this long resets the back-off when it drops
 REMOTE_IDLE_MS :: 60_000   // lazy links: drop the ssh this long after the last thing to do
 
@@ -757,7 +758,11 @@ take_cmds :: proc(cn: ^Remote_Conn, online: bool) {
 			}
 			delete(cmd.sid)
 		case .Kill:
-			for s, i in cn.sess do if s.sid == cmd.sid { drop_sess(cn, i); break }
+			// What it said last may still be on its way to the reader: that one goes when it is read.
+			for s, i in cn.sess do if s.sid == cmd.sid {
+				if !(online && s.close_after && rp.queue_len(&s.pending) > 0) do drop_sess(cn, i)
+				break
+			}
 			if online {
 				rp.write_sid(&cn.out, .Kill, cmd.sid)
 				delete(cmd.sid)
@@ -1098,7 +1103,9 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 		if !ok {
 			cn.fails += 1
 			remote_set_err(cn, err)
-			cn.next_try = time.tick_add(time.tick_now(), time.Duration(remote_backoff_ms(cn.fails)) * time.Millisecond)
+			wait := remote_backoff_ms(cn.fails)
+			for s in cn.sess do if s.chat do wait = min(wait, REMOTE_BACKOFF_CHAT_CAP_MS)
+			cn.next_try = time.tick_add(time.tick_now(), time.Duration(wait) * time.Millisecond)
 			if cn.fails >= 3 || cn.fatal do remote_set_state(cn, .Offline)
 			continue
 		}

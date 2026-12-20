@@ -97,6 +97,9 @@ remote_chat_start :: proc(host, sid, agent, title: string, argv: []string, cwd, 
 // Ends the Holder of a finished or stopped turn.
 remote_chat_kill :: proc(host, sid: string) {
 	for &l in g_rchat do if l.host == host {
+		if remote_conn_state(l.cn) != .Online {
+			remote_kills_add(host, sid, diri_now_unix()) // remote_kills.odin: told when it is back
+		}
 		remote_conn_push(l.cn, Remote_Cmd{kind = .Kill, sid = strings.clone(sid)})
 		remote_conn_wake(l.cn)
 		return
@@ -111,6 +114,7 @@ remote_chat_offline_s :: proc() -> i64 {
 // How the turn ended, once it has. A host that can't be reached ends a turn that never started, with
 // its error. One that `started` goes on there without the connection: only the host says it is over.
 remote_chat_poll :: proc(host, sid: string, offline_since: ^i64, started := false) -> (done: bool, code: i32, msg: string) {
+	started_there := started
 	for &l in g_rchat {
 		if l.host != host do continue
 		cn := l.cn
@@ -128,7 +132,8 @@ remote_chat_poll :: proc(host, sid: string, offline_since: ^i64, started := fals
 		if remote_conn_state(cn) == .Offline {
 			now := max(diri_awake_ms() / 1000, 1) // asleep isn't waiting
 			if offline_since^ == 0 do offline_since^ = now
-			if !started && now - offline_since^ >= remote_chat_offline_s() {
+			if sync.atomic_load(&cn.fatal) do started_there = false // only the person can fix this one
+			if !started_there && now - offline_since^ >= remote_chat_offline_s() {
 				err := remote_conn_err(cn)
 				return true, -1, len(err) > 0 ? err : strings.concatenate({host, " is offline"}, context.temp_allocator)
 			}
@@ -140,6 +145,15 @@ remote_chat_poll :: proc(host, sid: string, offline_since: ^i64, started := fals
 	return true, -1, "No connection"
 }
 
+REMOTE_CHAT_AWAY :: " can't be reached."
+
+// Before the turn ends too: whatever it ended with, this isn't it.
+remote_chat_note_clear :: proc(th: ^Store_Thread, job: ^Daemon_Job) {
+	if len(job.remote_host) == 0 || !strings.has_prefix(th.last_error, fmt.tprintf("%s%s", job.remote_host, REMOTE_CHAT_AWAY)) do return
+	delete(th.last_error)
+	th.last_error = ""
+}
+
 // Says so in the chat while its host is out of reach, and takes it back.
 remote_chat_offline_note :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	away := job.offline_since != 0 && diri_awake_ms() / 1000 - job.offline_since >= remote_chat_offline_s()
@@ -147,12 +161,13 @@ remote_chat_offline_note :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	ti := store_find_thread(&d.state, job.thread_id)
 	if ti < 0 do return
 	th := &d.state.threads[ti]
-	note := fmt.tprintf("%s can't be reached. The agent keeps working there, and its reply shows up here when the connection is back.", job.remote_host)
 	if away && len(th.last_error) == 0 {
-		th.last_error = strings.clone(note)
-	} else if !away && th.last_error == note {
-		delete(th.last_error)
-		th.last_error = ""
+		why := ""
+		for &l in g_rchat do if l.host == job.remote_host do why = remote_conn_err(l.cn)
+		th.last_error = fmt.aprintf("%s%s The agent keeps working there, and its reply shows up here when the connection is back.%s%s",
+			job.remote_host, REMOTE_CHAT_AWAY, len(why) > 0 ? "\n" : "", why)
+	} else if !away {
+		remote_chat_note_clear(th, job)
 	}
 	job.offline_said = away
 	daemon_save_state(d)
@@ -168,6 +183,7 @@ remote_chat_replay_starts :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	th := &d.state.threads[ti]
 	if job.msg_idx < 0 || job.msg_idx >= len(th.messages) do return
 	live_empty_message(&th.messages[job.msg_idx])
+	if job.live.replay_ms > 0 do job.live.replay_ms = live_now_ms() + LIVE_REPLAY_MS // it starts now
 	daemon_broadcast_state(d)
 }
 
@@ -181,7 +197,7 @@ remote_chat_on_gap :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	th := &d.state.threads[ti]
 	if job.msg_idx < 0 || job.msg_idx >= len(th.messages) do return
 	meta := Step_Meta{kind = .Narration, status = .Done}
-	said := "Some of what happened here is missing: the connection was down for too long"
+	said := "Some of what happened here is missing: it was more than the host keeps"
 	if msg_step_append(&th.messages[job.msg_idx], said, meta) do daemon_broadcast_step(d, th.id, job.msg_idx, said, meta)
 }
 
@@ -193,7 +209,7 @@ remote_chat_gc :: proc(jobs: []Daemon_Job) {
 		l := &g_rchat[i]
 		busy := false
 		for &j in jobs do if j.remote_host == l.host {busy = true; break}
-		if busy {
+		if busy || remote_kills_wait_for(l.host) {
 			l.busy = true
 		} else if l.busy {
 			l.busy = false

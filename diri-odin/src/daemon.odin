@@ -2451,6 +2451,7 @@ daemon_set_worked :: proc(job: ^Daemon_Job, msg: ^Store_Message) {
 }
 
 daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
+	if len(job.remote_host) > 0 do if ti := store_find_thread(&d.state, job.thread_id); ti >= 0 do remote_chat_note_clear(&d.state.threads[ti], job)
 	if job.live.idle do return live_finish(d, job) // its turn ended earlier (live_turns.odin)
 	cua_turn_end(job, job.model_id, job.stopped_by_user ? "stopped" : (job.exit_code != 0 ? "error" : "ok")) // cua_trace.odin
 	acp_job_before_finish(d, job) // acp_driver.odin
@@ -2962,6 +2963,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		_ = store_state_open(state_path, &d.state)
 		daemon_repair_legacy_messages(&d)
 		daemon_handoff_resume(&d) // adopts agents from an upgrade handoff, if any
+		remote_kills_boot(d.state_path) // remote_kills.odin
 		_ = remote_turns_adopt(&d) // remote_chat_adopt.odin: turns still running on their hosts
 		journal_daemon_boot(&d)   // threads missing from state.json come back (thread_journal.odin)
 		_, _, _ = turn_resume_daemon_boot(&d) // turn_resume.odin: reconcile interrupted turns
@@ -3182,6 +3184,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		fam_daemon_tick(&d) // term_family.odin: terminals as sessions
 		mcpx_proactive_refresh_tick() // mcpx_oauth.odin: proactive OAuth token background refresh
 		remote_chat_gc(d.jobs[:])
+		remote_kills_tick(d.state_path) // remote_kills.odin
 
 		// 3b. Non-blocking reap of superseded steer child PIDs (zero zombies!)
 		ri := 0
