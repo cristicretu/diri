@@ -124,7 +124,7 @@ daemon_handoff_write_json :: proc(d: ^Daemon, sb: ^strings.Builder) {
 		fmt.sbprintf(sb, `{{"fd":%d,"rx":`, c.fd)
 		hx_write(sb, c.rx_buf[:])
 		strings.write_string(sb, `,"tx":`)
-		hx_write(sb, c.tx[:])
+		hx_write(sb, c.tx[c.tx_pos:])
 		if c.is_app do strings.write_string(sb, `,"app":true`)
 		strings.write_byte(sb, '}')
 	}
@@ -323,6 +323,8 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 		turn_resume_unmark_update(d)
 		return "the sessions couldn't be saved (is the disk full?)", false
 	}
+	tr_flush(d, true) // what the next daemon reads about turns that were cut off
+	_ = daemon_greet_tick(d, all = true) // the next daemon takes every connection for greeted
 	daemon_out_drain_before_exec(d) // daemon_out.odin; leftovers travel as "tx"
 	dterm_handoff_park() // dterm_daemon.odin: the terminal thread saves and stops (unparked if exec fails)
 
@@ -404,7 +406,7 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 			o := v.(json.Object) or_continue
 			fd := handoff_adopt_fd(json_obj_int(o, "fd", -1))
 			if fd < 0 do continue
-			c := Daemon_Client_Conn{fd = fd, is_app = json_obj_bool(o, "app", false)}
+			c := Daemon_Client_Conn{fd = fd, tx = daemon_out_queue(), is_app = json_obj_bool(o, "app", false)}
 			if known {
 				hx_read(json_obj_str(o, "rx", ""), &c.rx_buf)
 				hx_read(json_obj_str(o, "tx", ""), &c.tx)
@@ -682,6 +684,7 @@ store_state_clear_running :: proc(s: ^Store_State) {
 Cli_Conn :: struct {
 	fd:  i32,
 	buf: [dynamic]u8,
+	seen: int, // of buf (rx_line_end)
 }
 
 cli_connect :: proc(sock: string) -> (Cli_Conn, bool) {
@@ -690,7 +693,9 @@ cli_connect :: proc(sock: string) -> (Cli_Conn, bool) {
 	}
 	fd := diri_uds_connect(strings.clone_to_cstring(sock, context.temp_allocator))
 	if fd < 0 do return {fd = -1}, false
-	return Cli_Conn{fd = fd, buf = make([dynamic]u8, 0, 4096, context.temp_allocator)}, true
+	c := Cli_Conn{fd = fd, buf = make([dynamic]u8, 0, 4096, context.temp_allocator)}
+	_ = cli_send(&c, GREET_QUIET_LINE) // only the answers: not every chat first (daemon_greet.odin)
+	return c, true
 }
 
 cli_close :: proc(c: ^Cli_Conn) {
@@ -708,13 +713,7 @@ cli_wait :: proc(c: ^Cli_Conn, want: []string, timeout_ms: int) -> (obj: json.Ob
 	start := time.tick_now()
 	for {
 		for {
-			nl := -1
-			for b, i in c.buf {
-				if b == '\n' {
-					nl = i
-					break
-				}
-			}
+			nl := rx_line_end(c.buf[:], &c.seen)
 			if nl < 0 do break
 			line := strings.clone(string(c.buf[:nl]), context.temp_allocator)
 			remove_range(&c.buf, 0, nl + 1)
@@ -1214,7 +1213,11 @@ test_handoff_exec_failure_keeps_old_daemon :: proc(t: ^testing.T) {
 
 	g_handoff_exec_override = "/nonexistent/diri-odin"
 	defer g_handoff_exec_override = ""
+	d.fleet.on = true // inside the loop, where writes wait for its end: an exec never gets there
+	d.fleet.turns.due = true
 	err, noop := daemon_handoff_exec(&d, fake)
+	testing.expect(t, !d.fleet.turns.due && !d.fleet.save.due, "everything is on disk before the exec")
+	d.fleet.on = false
 	testing.expect(t, len(err) > 0 && !noop, "exec failure is reported")
 	testing.expect(t, !os.exists(fmt.tprintf("%s.handoff-%d.json", state, diri_getpid())), "handoff file removed")
 	testing.expect_value(t, len(d.jobs), 1)

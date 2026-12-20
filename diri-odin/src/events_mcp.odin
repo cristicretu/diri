@@ -1134,6 +1134,7 @@ evr_mcp_call :: proc(srv: ^Mcp_Server, op_json: string, allocator: mem.Allocator
 	fd := diri_uds_connect(strings.clone_to_cstring(srv.sock_path, context.temp_allocator))
 	if fd < 0 do return fmt.aprintf(`{{"code":"diri_unreachable","message":"Diri isn't running"}}`, allocator = allocator), true
 	defer diri_fd_close(fd)
+	_ = daemon_send_line(fd, GREET_QUIET_LINE) // daemon_greet.odin
 	if !daemon_send_line(fd, op_json) do return strings.clone(`{"code":"diri_unreachable","message":"Couldn't reach Diri"}`, allocator), true
 	if line, ok := mcp_result_await(fd, allocator); ok do return line, false
 	return strings.clone(`{"code":"diri_unreachable","message":"Diri didn't answer"}`, allocator), true

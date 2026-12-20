@@ -527,24 +527,23 @@ mcp_parse_state_frame :: proc(line: string, out: ^Mcp_State_Snapshot) -> bool {
 
 mcp_uds_read_line :: proc(fd: i32, rx_buf: ^[dynamic]u8, timeout_ms: i32, allocator := context.temp_allocator) -> (line: string, ok: bool) {
 	elapsed: i32 = 0
-	tmp: [4096]u8
+	tmp: [65536]u8
+	seen := 0
 	for {
 		// First check if a complete line is already buffered
-		for b, bi in rx_buf {
-			if b == '\n' {
-				raw := string(rx_buf[:bi])
-				if len(raw) > 0 && raw[len(raw) - 1] == '\r' {
-					raw = raw[:len(raw) - 1]
-				}
-				line = strings.clone(raw, allocator)
-				if bi + 1 < len(rx_buf) {
-					copy(rx_buf[:], rx_buf[bi + 1:])
-					resize(rx_buf, len(rx_buf) - (bi + 1))
-				} else {
-					clear(rx_buf)
-				}
-				return line, true
+		if bi := rx_line_end(rx_buf[:], &seen); bi >= 0 {
+			raw := string(rx_buf[:bi])
+			if len(raw) > 0 && raw[len(raw) - 1] == '\r' {
+				raw = raw[:len(raw) - 1]
 			}
+			line = strings.clone(raw, allocator)
+			if bi + 1 < len(rx_buf) {
+				copy(rx_buf[:], rx_buf[bi + 1:])
+				resize(rx_buf, len(rx_buf) - (bi + 1))
+			} else {
+				clear(rx_buf)
+			}
+			return line, true
 		}
 
 		rem := timeout_ms - elapsed
@@ -641,7 +640,8 @@ mcp_daemon_send_op_and_capture :: proc(
 	rx: [dynamic]u8
 	defer delete(rx)
 
-	// Drain initial auto-pushed state frame (daemon pushes state immediately on accept!)
+	// The state first: asked for (daemon_greet.odin), or sent unasked by an older daemon.
+	_ = daemon_send_line(fd, GREET_LINE)
 	if init_line, got := mcp_uds_read_line(fd, &rx, 250, context.temp_allocator); got {
 		if mcp_parse_state_frame(init_line, &latest_state) {
 			got_state = true

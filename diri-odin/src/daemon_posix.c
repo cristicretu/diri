@@ -581,6 +581,15 @@ int32_t diri_proc_spawn_argv_stdin(
     return proc_spawn_impl(argv, cwd, out_pid, out_stdin_fd, out_stdout_fd, out_stderr_fd);
 }
 
+// Whether any child has exited and waits to be reaped (none is reaped here). macOS looks through all
+// of a process's children for each waitpid, so asking about N agents one by one costs N squared.
+int32_t diri_proc_any_exited(void) {
+    siginfo_t si;
+    memset(&si, 0, sizeof si);
+    if (waitid(P_ALL, 0, &si, WEXITED | WNOHANG | WNOWAIT) != 0) return errno == ECHILD ? 0 : 1;
+    return si.si_pid != 0;
+}
+
 // Returns 0 if still running, 1 if exited (out_exit_code populated), -1 on error.
 int32_t diri_proc_wait_nonblock(int32_t pid, int32_t *out_exit_code) {
     if (pid <= 0) return -1;

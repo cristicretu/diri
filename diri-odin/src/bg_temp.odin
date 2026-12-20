@@ -94,6 +94,13 @@ bg_page_allocator :: proc "contextless" () -> runtime.Allocator {
 	return runtime.Allocator{procedure = bg_page_allocator_proc}
 }
 
+// The calling thread's scratch memory takes page-backed blocks from here on. The daemon's loop frees
+// its scratch every turn, but malloc kept what a busy turn had used: a daemon holding 59 MB with 100
+// agents writing long replies weighed 1.1 GB.
+temp_arena_use_pages :: proc "contextless" () {
+	runtime.global_default_temp_allocator_data.arena.backing_allocator = bg_page_allocator()
+}
+
 // Called by the C trampoline before a worker runs: its temp arena (if it has none yet) will take
 // page-backed blocks, so diri_bg_temp_release returns the memory to the system.
 @(export, link_name = "diri_bg_temp_prepare")

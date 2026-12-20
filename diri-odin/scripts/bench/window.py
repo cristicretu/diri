@@ -18,11 +18,19 @@ ap.add_argument("--cases", default="rest,type,scroll,long,new,resize,stream"); a
 ap.add_argument("--size", default="1600x1000"); ap.add_argument("--secs", type=float, default=20)
 ap.add_argument("--state", default="long", help="which make_states.py file: seeded, long, scale20; or a path")
 ap.add_argument("--front", action="store_true", help="above other windows (still without focus)")
+ap.add_argument("--agents", type=int, default=500, help="for the case fleet: this many chats working at once, each a real process (fleet_agent.c)")
+ap.add_argument("--rate", type=float, default=20, help="fleet: pieces of text a second from each")
 ap.add_argument("--no-front", action="store_true", help="never order the window in front even if covered")
 a = ap.parse_args()
 a.app, a.arena, a.work = os.path.abspath(a.app), os.path.realpath(a.arena), os.path.realpath(a.work)
 exe = f"{a.app}/Contents/MacOS/diri-odin"
 home = f"{a.work}/home"; data = f"{home}/.diri-odin"; W, H = map(int, a.size.split("x")); X, Y = map(int, a.at.split(","))
+
+
+def drain(s):  # reads what the daemon says and throws it away, until the connection is closed
+    try:
+        while s.recv(1 << 20): pass
+    except OSError: pass
 
 
 class App:
@@ -58,13 +66,18 @@ subprocess.run([sys.executable, f"{here}/make_states.py", f"{a.work}/states", a.
 shutil.copy(a.state if "/" in a.state else f"{a.work}/states/{a.state}.json", f"{data}/state.json")
 json.dump({"x": X, "y": Y, "w": W, "h": H, "zoomed": False, "fullscreen": False}, open(f"{data}/window.json", "w"))
 json.dump({"hasCompletedOnboarding": True, "bypassPermissionsModeAccepted": True, "projects": {a.arena: {"hasTrustDialogAccepted": True}}}, open(f"{home}/.claude.json", "w"))
-os.symlink(os.path.realpath(shutil.which("claude")), f"{a.work}/bin/claude")
+if "fleet" in a.cases.split(","):
+    subprocess.run(["clang", "-O2", "-o", f"{a.work}/bin/claude", f"{here}/fleet_agent.c"], check=True)
+    st = json.load(open(f"{data}/state.json")); one = next(t for t in st["threads"] if len(t["messages"]) < 10)
+    st["threads"] += [{**one, "id": f"t-fleet-{i}", "title": f"Agent {i}", "updated_at": 1796600000 - i} for i in range(a.agents)]
+    json.dump(st, open(f"{data}/state.json", "w"))
+else: os.symlink(os.path.realpath(shutil.which("claude")), f"{a.work}/bin/claude")
 srv = ThreadingHTTPServer(("127.0.0.1", 0), tokens.StreamH); srv.daemon_threads = True; srv.think = 0
 srv.read_files, srv.cwd, srv.secs = False, a.arena, a.secs; srv.handle_error = lambda *x: None
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 env = {"HOME": home, "CFFIXED_USER_HOME": home, "TMPDIR": f"{home}/tmp", "PATH": f"{a.work}/bin:/usr/bin:/bin", "USER": "bench", "DIRI_DAEMON_NO_LAUNCHD": "1",
        "DIRI_TELEMETRY": "0", "DO_NOT_TRACK": "1", "ANTHROPIC_API_KEY": "sk-bench-dummy", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{srv.server_port}",
-       "ENABLE_TOOL_SEARCH": "true", "WB_RESIZE_SHOTS": a.work, **{k: v for k, v in os.environ.items() if k.startswith(("WB_", "DIRI_PERF", "DIRI_LIQUID_GLASS"))}, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1"}
+       "FLEET_RATE": str(a.rate), "FLEET_SECS": str(a.secs), "ENABLE_TOOL_SEARCH": "true", "WB_RESIZE_SHOTS": a.work, **{k: v for k, v in os.environ.items() if k.startswith(("WB_", "DIRI_PERF", "DIRI_LIQUID_GLASS"))}, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1"}
 sock = f"{data}/daemon.sock"
 daemon = subprocess.Popen([exe, "--daemon", "--sock", sock, "--state", f"{data}/state.json"], env=env, stdout=open(f"{a.work}/daemon.out", "w"), stderr=subprocess.STDOUT)
 app = None
@@ -123,6 +136,20 @@ try:
         elif c == "new":
             for _ in range(5): app.do("combo 17 8"); app.do("combo 18 8", True)
         elif c == "resize": app.do("combo 22 8", True); app.do(f"resize {W - 500} {H - 200} 120"); app.do(f"resize {W} {H} 120")
+        elif c == "fleet":  # hundreds of chats working: type, scroll, switch and watch while they do
+            app.cpu(3, f"{a.agents} chats, nothing running"); app.do("combo 22 8", True); time.sleep(1)
+            app.do(f"scroll {mid} 60 120"); t0 = time.time()
+            def start():
+                s = socket.socket(socket.AF_UNIX); s.connect(sock); threading.Thread(target=drain, args=(s,), daemon=True).start()
+                for i in range(a.agents): s.sendall((json.dumps({"op": "send", "thread_id": f"t-fleet-{i}", "group_idx": 0, "model_id": tokens.MODEL, "effort": "high", "mode": "auto", "perm_mode": "full", "prompt": "hi", "cwd": a.arena}) + "\n").encode())
+                return s
+            keep = start(); app.do("watch 3000"); print(f"  that was the burst of {a.agents} starts", flush=True)
+            app.cpu(4, f"{a.agents} streaming, an idle chat on screen"); app.do("type 40 130"); app.do("clear", True)
+            app.do(f"scroll {mid} 60 240"); app.do(f"scroll {mid} -60 240"); app.do(f"scroll 120 {H // 2} -40 240"); app.do(f"shot {a.work}/fleet.png", True)
+            for k in (18, 19, 20, 21): app.do(f"combo {k} 8")
+            app.cpu(3, f"{a.agents} streaming, after switching"); app.do("combo 40 8"); time.sleep(0.3); app.do("type 10 130"); app.do(f"shot {a.work}/fleet-palette.png", True); app.do("combo 53 0", True)
+            while time.time() - t0 < a.secs + 8: time.sleep(0.5)
+            app.cpu(5, "all finished"); keep.close()
         elif c == "think":  # a reply that hasn't started: the logo breathes
             srv.think = 9; send("replay think", "t-1796700000-c0"); time.sleep(2); app.do("combo 18 8"); time.sleep(1)
             app.cpu(3, "waiting for a reply to start")

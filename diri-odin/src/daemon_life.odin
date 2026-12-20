@@ -173,6 +173,7 @@ dlife_rehome :: proc(d: ^Daemon, exe, build: string) -> bool {
 
 	daemon_save_state(d)
 	if save_kept_holds() do return false // it would be lost
+	tr_flush(d, true)
 	csock := strings.clone_to_cstring(d.sock_path, context.temp_allocator)
 	cstate := strings.clone_to_cstring(d.state_path, context.temp_allocator)
 	clog := strings.clone_to_cstring(fmt.tprintf("%s/daemon.log", dl_private_dir(d.state_path, d.sock_path)), context.temp_allocator)

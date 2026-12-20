@@ -489,6 +489,7 @@ sock_call :: proc(srv: ^Mcp_Server, op_line, want: string, timeout_ms: int, allo
 	fd := diri_uds_connect(strings.clone_to_cstring(srv.sock_path, context.temp_allocator))
 	if fd < 0 do return "", "Diri isn't running."
 	defer diri_fd_close(fd)
+	_ = daemon_send_line(fd, GREET_QUIET_LINE) // daemon_greet.odin
 	if !daemon_send_line(fd, op_line) do return "", "Couldn't reach Diri."
 	rx: [dynamic]u8
 	defer delete(rx)

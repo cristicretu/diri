@@ -511,6 +511,7 @@ when NATIVE_PLATFORM {
 		diri_proc_spawn_argv       :: proc(argv: [^]cstring, cwd: cstring, out_pid, out_stdout_fd, out_stderr_fd: ^i32) -> i32 ---
 		diri_proc_spawn_argv_stdin :: proc(argv: [^]cstring, cwd: cstring, out_pid, out_stdin_fd, out_stdout_fd, out_stderr_fd: ^i32) -> i32 ---
 		diri_proc_wait_nonblock    :: proc(pid: i32, out_exit_code: ^i32) -> i32 ---
+		diri_proc_any_exited       :: proc() -> i32 ---
 		diri_proc_kill_group       :: proc(pid: i32) ---
 		diri_proc_stop_owned       :: proc(pid: i32) -> i32 ---
 		diri_atomic_write_file     :: proc(path: cstring, data: [^]u8, len: i32) -> i32 ---

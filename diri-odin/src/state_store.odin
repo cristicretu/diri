@@ -2978,9 +2978,11 @@ store_state_parse_json :: proc(data: []u8, out: ^Store_State) -> bool {
 
 // `keep`: what can't be written now is written as soon as it can be (save_keep.odin).
 store_state_save_atomic :: proc(path: string, s: ^Store_State, include_running := false, keep := false) -> bool {
+	@(static) last: int
 	sb: strings.Builder
-	strings.builder_init(&sb)
+	strings.builder_init(&sb, 0, sync.atomic_load(&last) * 9 / 8 + 4096, bg_page_allocator()) // megabytes, many times a minute: never malloc's to keep (bg_temp.odin)
 	defer strings.builder_destroy(&sb)
+	defer sync.atomic_store(&last, strings.builder_len(sb))
 	// On disk, never persist `running = true` so after a Mac reboot threads load cleanly ready to resume!
 	store_state_write_json(&sb, s, include_running)
 	bytes := transmute([]u8)strings.to_string(sb)

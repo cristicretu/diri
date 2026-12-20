@@ -168,6 +168,7 @@ bench_main :: proc(args: []string) -> int {
 	case "catd":      return bench_cat_daemon(state_path, dir)
 	case "stream":    return bench_stream(state_path, secs_s)
 	case "working":   return bench_working(state_path)
+	case "fleet":     return bench_fleet() // bench_fleet.odin
 	case "partial":   return bench_partial(state_path)
 	case "soak":      return bench_soak(state_path, secs_s)
 	case "idlewake":  return bench_idlewake(state_path, sock, secs_s) // idle_probe.odin

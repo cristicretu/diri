@@ -40,6 +40,7 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:hash"
+import "core:hash/xxhash"
 import "core:mem"
 import "core:mem/virtual"
 import "core:os"
@@ -559,10 +560,11 @@ journal_daemon_flush_turn :: proc(d: ^Daemon, tid: string, tt: ^Journal_Turn) {
 	m := &th.messages[mi]
 
 	text_at := -1
-	if len(m.text) != tt.text_len || (len(m.text) > 0 && hash.fnv64a(transmute([]u8)m.text[:tt.text_len]) != tt.text_hash) {
-		text_at = 0
-		if len(m.text) >= tt.text_len && hash.fnv64a(transmute([]u8)m.text[:tt.text_len]) == tt.text_hash do text_at = tt.text_len
-	}
+	// The whole reply is checked on every flush (it may have been replaced, not only added to), so
+	// the hash has to be fast: long replies made fnv the daemon's largest cost.
+	same := len(m.text) >= tt.text_len && (tt.text_len == 0 || xxhash.XXH3_64(transmute([]u8)m.text[:tt.text_len]) == tt.text_hash)
+	if !same do text_at = 0
+	else if len(m.text) > tt.text_len do text_at = tt.text_len
 	steps_at := -1
 	for s, si in m.steps {
 		h := journal_step_hash(m, si)
@@ -584,7 +586,7 @@ journal_daemon_flush_turn :: proc(d: ^Daemon, tid: string, tt: ^Journal_Turn) {
 		fmt.sbprintf(&sb, ",\"ta\":%d,\"t\":", text_at)
 		json_write_str(&sb, m.text[text_at:])
 		tt.text_len = len(m.text)
-		tt.text_hash = hash.fnv64a(transmute([]u8)m.text)
+		tt.text_hash = len(m.text) > 0 ? xxhash.XXH3_64(transmute([]u8)m.text) : 0 // it stops the program on an empty string
 	}
 	if steps_at >= 0 {
 		fmt.sbprintf(&sb, ",\"sa\":%d,\"s\":[", steps_at)
