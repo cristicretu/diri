@@ -17,6 +17,7 @@ foreign quad_ring_test_lib {
 	diri_os_headless_quad_release    :: proc(slot: i32) ---
 	diri_os_headless_atlas_reset     :: proc() ---
 	diri_os_headless_submit_async    :: proc(slot, quad_count: i32, logical_w, logical_h: f32, bg: ^f32) -> rawptr ---
+	diri_os_headless_async_done      :: proc(handle: rawptr) -> bool ---
 	diri_os_headless_async_finish    :: proc(handle: rawptr, out_bgra: [^]u8, out_cap_bytes: i32, out_w, out_h: ^i32, png_path: cstring) -> bool ---
 }
 
@@ -229,7 +230,8 @@ test_metal_quad_ring_overlapping_canvas_frames :: proc(t: ^testing.T) {
 		q2: [^]Quad
 		qcap2: i32
 		s2 := diri_os_headless_quad_acquire(&q2, &qcap2)
-		testing.expectf(t, s2 >= 0 && s2 != s, "overlapping frame must get a different buffer slot (got %d == %d)", s2, s)
+		// The same slot is right once the GPU is done with frame k, which a fast one sometimes is.
+		testing.expectf(t, s2 >= 0 && (s2 != s || diri_os_headless_async_done(handles[k])), "overlapping frame must get a different buffer slot (got %d == %d)", s2, s)
 		_ = qr_fill_fullscreen_flash(q2, qcap2)
 		diri_os_headless_quad_release(s2)
 	}

@@ -110,8 +110,8 @@ if [[ "${DIRI_PGO:-0}" == "1" ]] || ! has_archs build/platform_macos.a || [[ ! -
 fi
 if [[ "${DIRI_PLATFORM_ONLY:-0}" == "1" ]]; then exit 0; fi
 
-# The tests, in groups side by side (scripts/platform/run_tests.py). Two threads in each: the
-# groups already fill the machine, and timing tests fail on a crowded one.
+# The tests, in groups side by side (scripts/platform/run_tests.py). One thread in each:
+# tests share the app's globals, and the groups already fill the machine.
 if [[ "${1:-}" == "--test" ]]; then
     also host/build.sh # the remote tests start it
     odin build src -build-mode:test -o:minimal -minimum-os-version:14.0 -out:build/diri-tests \
