@@ -410,21 +410,24 @@ static uint64_t ax_cache_store(
 
 static uint8_t map_ax_role(NSString *role, NSString *subrole);
 
-// Returns +1 retained AXUIElementRef if valid & matches ObservedIdentity; sets *out_stale if dead/mismatched.
-static AXUIElementRef ax_cache_resolve_ex(
+// Raw O(1) cache lookup + remote-token reconstruction without premature role rejection.
+// Used by cua_hal_ax_verify_target so role drift is reported as CUA_GUARD_ROLE_CHANGED.
+static AXUIElementRef ax_cache_resolve_raw(
     int32_t pid,
     uint64_t token,
-    uint8_t *out_role,
+    uint8_t *out_expected_role,
     uint16_t *out_flags,
     bool *out_is_web_area,
     bool *out_is_text_area,
+    uint32_t *out_cached_wid,
     bool *out_stale
 ) {
     if (out_stale) *out_stale = false;
-    if (out_role) *out_role = CUA_ROLE_GENERIC;
+    if (out_expected_role) *out_expected_role = CUA_ROLE_GENERIC;
     if (out_flags) *out_flags = 0;
     if (out_is_web_area) *out_is_web_area = false;
     if (out_is_text_area) *out_is_text_area = false;
+    if (out_cached_wid) *out_cached_wid = 0;
     if (token == 0 || pid <= 0) return NULL;
 
     CFDataRef rtok = NULL;
@@ -434,9 +437,9 @@ static AXUIElementRef ax_cache_resolve_ex(
     uint16_t expected_flags = 0;
     bool expected_web_area = false;
     bool expected_text_area = false;
+    uint32_t cached_wid = 0;
 
     pthread_mutex_lock(&g_ax_cache_mu);
-    // Scan from most-recent backwards (O(1) hit for recent tokens via modular index hint first).
     uint32_t hint = (uint32_t)((token & ~CUA_AX_EPHEMERAL_BIT) - 1) % CUA_AX_CACHE_CAP;
     int found_idx = -1;
     if (g_ax_cache[hint].token == token && g_ax_cache[hint].pid == pid) {
@@ -455,6 +458,7 @@ static AXUIElementRef ax_cache_resolve_ex(
         expected_flags     = g_ax_cache[found_idx].flags;
         expected_web_area  = g_ax_cache[found_idx].is_web_area;
         expected_text_area = g_ax_cache[found_idx].is_text_area;
+        cached_wid         = g_ax_cache[found_idx].window_id;
         if (g_ax_cache[found_idx].remote_token) rtok = (CFDataRef)CFRetain(g_ax_cache[found_idx].remote_token);
         if (g_ax_cache[found_idx].fallback_el)  fb   = (AXUIElementRef)CFRetain(g_ax_cache[found_idx].fallback_el);
     }
@@ -485,6 +489,37 @@ static AXUIElementRef ax_cache_resolve_ex(
         if (out_stale) *out_stale = true;
         return NULL;
     }
+    if (out_expected_role) *out_expected_role = expected_role;
+    if (out_flags) *out_flags = expected_flags;
+    if (out_is_web_area) *out_is_web_area = expected_web_area;
+    if (out_is_text_area) *out_is_text_area = expected_text_area;
+    if (out_cached_wid) *out_cached_wid = cached_wid;
+    return el; // +1 retained
+}
+
+// Returns +1 retained AXUIElementRef if valid & matches ObservedIdentity; sets *out_stale if dead/mismatched.
+static AXUIElementRef ax_cache_resolve_ex(
+    int32_t pid,
+    uint64_t token,
+    uint8_t *out_role,
+    uint16_t *out_flags,
+    bool *out_is_web_area,
+    bool *out_is_text_area,
+    bool *out_stale
+) {
+    if (out_stale) *out_stale = false;
+    if (out_role) *out_role = CUA_ROLE_GENERIC;
+    if (out_flags) *out_flags = 0;
+    if (out_is_web_area) *out_is_web_area = false;
+    if (out_is_text_area) *out_is_text_area = false;
+    uint8_t expected_role = CUA_ROLE_GENERIC;
+    uint16_t expected_flags = 0;
+    bool expected_web_area = false;
+    bool expected_text_area = false;
+    AXUIElementRef el = ax_cache_resolve_raw(
+        pid, token, &expected_role, &expected_flags, &expected_web_area, &expected_text_area, NULL, out_stale
+    );
+    if (!el) return NULL;
 
     // Verify element is still live and its role hasn't mutated into an unrelated widget.
     AXUIElementSetMessagingTimeout(el, 0.25f);
@@ -2429,6 +2464,304 @@ int32_t cua_hal_ax_read_value(int32_t pid, uint64_t native_id, char *buf, int32_
     }
 }
 
+static NSString *ax_norm_label_cmp(NSString *s) {
+    if (!s || s.length == 0) return @"";
+    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSArray<NSString *> *parts = [s componentsSeparatedByCharactersInSet:ws];
+    NSMutableArray<NSString *> *non_empty = [NSMutableArray arrayWithCapacity:parts.count];
+    for (NSString *p in parts) {
+        if (p.length > 0) [non_empty addObject:p];
+    }
+    return [[non_empty componentsJoinedByString:@" "] lowercaseString];
+}
+
+static bool ax_elem_is_related(AXUIElementRef hit, AXUIElementRef target) {
+    if (!hit || !target) return false;
+    if (CFEqual(hit, target)) return true;
+    // Check up to 3 parent hops from hit -> target (e.g. AXStaticText inside AXButton).
+    AXUIElementRef cur = (AXUIElementRef)CFRetain(hit);
+    for (int hop = 0; hop < 3; hop++) {
+        CFTypeRef par = NULL;
+        if (AXUIElementCopyAttributeValue(cur, kAXParentAttribute, &par) != kAXErrorSuccess || !par) break;
+        CFRelease(cur);
+        if (CFGetTypeID(par) != AXUIElementGetTypeID()) {
+            CFRelease(par);
+            return false;
+        }
+        cur = (AXUIElementRef)par;
+        if (CFEqual(cur, target)) {
+            CFRelease(cur);
+            return true;
+        }
+    }
+    CFRelease(cur);
+    // Check 1 parent hop from target -> hit (e.g. target is child cell hit-testing its row).
+    CFTypeRef tpar = NULL;
+    if (AXUIElementCopyAttributeValue(target, kAXParentAttribute, &tpar) == kAXErrorSuccess && tpar) {
+        bool eq = (CFGetTypeID(tpar) == AXUIElementGetTypeID()) && CFEqual(tpar, hit);
+        CFRelease(tpar);
+        if (eq) return true;
+    }
+    return false;
+}
+
+// O(1) single-element pre-action AX target guard.
+// Verifies live role, accessible name, normalized bounds drift, window identity,
+// and optional point hit-test in one batched Mach IPC without walking the AX tree.
+int32_t cua_hal_ax_verify_target(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    uint8_t expected_role,
+    const char *expected_label,
+    float exp_x,
+    float exp_y,
+    float exp_w,
+    float exp_h,
+    float move_thresh,
+    float resize_thresh,
+    bool check_hit_test,
+    CuaAxVerifyResult *out
+) {
+    if (!out) return CUA_GUARD_UNSUPPORTED;
+    memset(out, 0, sizeof(*out));
+    out->live_enabled = true;
+    if (pid <= 0 || native_id == 0 || !AXIsProcessTrusted()) {
+        out->status = CUA_GUARD_GONE;
+        copy_lit(out->detail, sizeof(out->detail), "missing pid, native_id, or AX permission");
+        return out->status;
+    }
+    init_batch_attr_arrays();
+    @autoreleasepool {
+        bool stale = false;
+        uint8_t cached_role = CUA_ROLE_GENERIC;
+        uint32_t cached_wid = 0;
+        AXUIElementRef el = ax_cache_resolve_raw(pid, native_id, &cached_role, NULL, NULL, NULL, &cached_wid, &stale);
+        if (!el) {
+            out->status = CUA_GUARD_GONE;
+            copy_lit(out->detail, sizeof(out->detail), stale ? "AX remote token is stale or process restarted" : "AX element not in cache");
+            return out->status;
+        }
+
+        AXUIElementSetMessagingTimeout(el, 0.2f);
+        CFArrayRef vals = NULL;
+        AXError berr = AXUIElementCopyMultipleAttributeValues(el, g_batch_attrs_menu, 0, &vals);
+        if (berr != kAXErrorSuccess || !vals || CFArrayGetCount(vals) < BAT_COUNT_NO_CHILDREN) {
+            if (vals) CFRelease(vals);
+            CFRelease(el);
+            out->status = CUA_GUARD_GONE;
+            snprintf(out->detail, sizeof(out->detail), "AX element disappeared (err=%d)", (int)berr);
+            return out->status;
+        }
+
+        NSString *role_s    = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_ROLE));
+        NSString *subrole_s = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_SUBROLE));
+        NSString *title     = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_TITLE));
+        NSString *desc      = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_DESC));
+        NSString *ph        = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_PLACEHOLDER));
+        NSString *help      = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_HELP));
+        NSString *lbl_val   = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_LABEL_VAL));
+        CFTypeRef title_ui  = CFArrayGetValueAtIndex(vals, BAT_TITLE_UI);
+        bool enabled        = cf_to_bool(CFArrayGetValueAtIndex(vals, BAT_ENABLED), true);
+        CGRect r = CGRectZero;
+        bool has_rect = cf_pos_size_to_rect(CFArrayGetValueAtIndex(vals, BAT_POS), CFArrayGetValueAtIndex(vals, BAT_SIZE), &r);
+
+        uint8_t live_role = map_ax_role(role_s, subrole_s);
+        if (live_role == CUA_ROLE_GENERIC && role_s && [role_s isEqualToString:@"AXWebArea"]) {
+            Boolean val_settable = false;
+            AXUIElementIsAttributeSettable(el, kAXValueAttribute, &val_settable);
+            if (val_settable || (desc && [desc.lowercaseString containsString:@"message body"])) {
+                live_role = CUA_ROLE_TEXT_FIELD;
+            }
+        }
+        bool is_chrome = false;
+        NSString *chrome_lbl = synthetic_chrome_label(subrole_s, &is_chrome);
+        NSString *label = nil;
+        if (lbl_val.length > 0) label = lbl_val;
+        else if (chrome_lbl.length > 0) label = chrome_lbl;
+        else if (title.length > 0) label = title;
+        else if (title_ui && title_ui != kCFNull && CFGetTypeID(title_ui) == AXUIElementGetTypeID()) {
+            AXUIElementRef tui = (AXUIElementRef)title_ui;
+            NSString *t2 = ax_copy_string_single(tui, kAXTitleAttribute);
+            if (t2.length == 0) t2 = ax_copy_string_single(tui, kAXValueAttribute);
+            if (t2.length == 0) t2 = ax_copy_string_single(tui, kAXDescriptionAttribute);
+            if (t2.length > 0) label = t2;
+        }
+        if (label.length == 0 && desc.length > 0) label = desc;
+        if (label.length == 0 && ph.length > 0) label = ph;
+        if (label.length == 0 && help.length > 0) label = help;
+
+        // Match ax_walk_node leaf-text hoisting for unlabeled interactive Catalyst/SwiftUI controls.
+        bool is_interactive = (live_role == CUA_ROLE_BUTTON || live_role == CUA_ROLE_LINK ||
+                               live_role == CUA_ROLE_ROW || live_role == CUA_ROLE_CELL ||
+                               live_role == CUA_ROLE_TAB || live_role == CUA_ROLE_MENU_ITEM);
+        if (is_interactive && label.length == 0) {
+            CFTypeRef ch = NULL;
+            if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &ch) == kAXErrorSuccess && ch) {
+                if (CFGetTypeID(ch) == CFArrayGetTypeID()) {
+                    CFArrayRef arr = (CFArrayRef)ch;
+                    CFIndex cn = CFArrayGetCount(arr);
+                    if (cn > 0 && cn <= 6) {
+                        NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:4];
+                        for (CFIndex i = 0; i < cn && i < 4; i++) {
+                            AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                            NSString *cd = ax_copy_string_single(child, kAXDescriptionAttribute);
+                            if (cd.length == 0) cd = ax_copy_string_single(child, kAXTitleAttribute);
+                            NSString *cv = ax_copy_string_single(child, kAXValueAttribute);
+                            if (cd.length > 0 && cv.length > 0 && ![cd isEqualToString:cv]) {
+                                [parts addObject:[NSString stringWithFormat:@"%@ — %@", cd, cv]];
+                            } else if (cd.length > 0) {
+                                [parts addObject:cd];
+                            } else if (cv.length > 0) {
+                                [parts addObject:cv];
+                            }
+                        }
+                        if (parts.count > 0) label = [parts componentsJoinedByString:@" · "];
+                    }
+                }
+                CFRelease(ch);
+            }
+        }
+        if (!label) label = @"";
+
+        out->live_role = live_role;
+        out->live_enabled = enabled;
+        copy_cstr(out->live_label, sizeof(out->live_label), label);
+
+        // Window identity + live bounds normalization.
+        uint32_t eff_wid = window_id ? window_id : cached_wid;
+        CGWindowID live_wid = 0;
+        if (cua_sl_ax_get_window(el, &live_wid) && live_wid != 0) {
+            out->live_window_id = (uint32_t)live_wid;
+            if (eff_wid != 0 && (uint32_t)live_wid != eff_wid) {
+                CFRelease(vals);
+                CFRelease(el);
+                out->status = CUA_GUARD_WINDOW_MISMATCH;
+                snprintf(out->detail, sizeof(out->detail), "element moved to window %u (expected %u)", (unsigned)live_wid, (unsigned)eff_wid);
+                return out->status;
+            }
+        } else {
+            out->live_window_id = eff_wid;
+        }
+
+        CGRect win_rect = CGRectZero;
+        bool has_win = (eff_wid != 0) ? cua_window_bounds(eff_wid, &win_rect) : false;
+        if (eff_wid != 0 && !has_win) {
+            CFRelease(vals);
+            CFRelease(el);
+            out->status = CUA_GUARD_GONE;
+            snprintf(out->detail, sizeof(out->detail), "target window %u no longer exists", (unsigned)eff_wid);
+            return out->status;
+        }
+        if (has_rect && has_win && win_rect.size.width > 1.0 && win_rect.size.height > 1.0) {
+            float vw = (float)win_rect.size.width;
+            float vh = (float)win_rect.size.height;
+            out->live_x = fmaxf(0.0f, fminf(1.0f, (float)(r.origin.x - win_rect.origin.x) / vw));
+            out->live_y = fmaxf(0.0f, fminf(1.0f, (float)(r.origin.y - win_rect.origin.y) / vh));
+            out->live_w = fmaxf(0.0f, fminf(1.0f, (float)r.size.width / vw));
+            out->live_h = fmaxf(0.0f, fminf(1.0f, (float)r.size.height / vh));
+        }
+
+        // 1. Check gone/collapsed (empty role + zero bounds).
+        if ((!role_s || role_s.length == 0) || (has_rect && (r.size.width <= 0.5 || r.size.height <= 0.5))) {
+            CFRelease(vals);
+            CFRelease(el);
+            out->status = CUA_GUARD_GONE;
+            copy_lit(out->detail, sizeof(out->detail), "AX element collapsed or has zero bounds");
+            return out->status;
+        }
+
+        // 2. Check role drift.
+        uint8_t want_role = (expected_role != CUA_ROLE_GENERIC) ? expected_role : cached_role;
+        if (want_role != CUA_ROLE_GENERIC && live_role != CUA_ROLE_GENERIC && live_role != want_role) {
+            CFRelease(vals);
+            CFRelease(el);
+            out->status = CUA_GUARD_ROLE_CHANGED;
+            snprintf(out->detail, sizeof(out->detail), "role changed from %u to %u", (unsigned)want_role, (unsigned)live_role);
+            return out->status;
+        }
+
+        // 3. Check accessible label drift.
+        if (expected_label && expected_label[0] != '\0') {
+            NSString *exp_ns = [NSString stringWithUTF8String:expected_label];
+            NSString *exp_norm = ax_norm_label_cmp(exp_ns);
+            NSString *live_norm = ax_norm_label_cmp(label);
+            bool label_ok = [exp_norm isEqualToString:live_norm];
+            if (!label_ok && exp_norm.length >= 100 && [live_norm hasPrefix:exp_norm]) {
+                label_ok = true; // Snapshot truncated at 120 bytes
+            }
+            if (!label_ok) {
+                CFRelease(vals);
+                CFRelease(el);
+                out->status = CUA_GUARD_RELABELLED;
+                snprintf(out->detail, sizeof(out->detail), "label changed from \"%s\" to \"%s\"", expected_label, out->live_label);
+                return out->status;
+            }
+        }
+
+        // 4. Check normalized bounds movement and resize drift.
+        float m_thresh = (move_thresh > 0.0f) ? move_thresh : 0.04f;
+        float r_thresh = (resize_thresh > 0.0f) ? resize_thresh : 0.35f;
+        if (has_rect && has_win && exp_w > 0.001f && exp_h > 0.001f) {
+            float exp_cx = exp_x + exp_w * 0.5f;
+            float exp_cy = exp_y + exp_h * 0.5f;
+            float live_cx = out->live_x + out->live_w * 0.5f;
+            float live_cy = out->live_y + out->live_h * 0.5f;
+            float pd = fmaxf(fabsf(live_cx - exp_cx), fabsf(live_cy - exp_cy));
+            float dw_abs = fabsf(out->live_w - exp_w);
+            float dh_abs = fabsf(out->live_h - exp_h);
+            float sd = fmaxf(dw_abs / fmaxf(exp_w, 0.005f), dh_abs / fmaxf(exp_h, 0.005f));
+            out->pos_delta = pd;
+            out->size_delta = sd;
+            if (pd > m_thresh) {
+                CFRelease(vals);
+                CFRelease(el);
+                out->status = CUA_GUARD_MOVED;
+                snprintf(out->detail, sizeof(out->detail), "center shifted by %.3f (> %.3f)", pd, m_thresh);
+                return out->status;
+            }
+            if (sd > r_thresh && fmaxf(dw_abs, dh_abs) > 0.015f) {
+                CFRelease(vals);
+                CFRelease(el);
+                out->status = CUA_GUARD_RESIZED;
+                snprintf(out->detail, sizeof(out->detail), "size changed by %.0f%% (> %.0f%%)", sd * 100.0f, r_thresh * 100.0f);
+                return out->status;
+            }
+        }
+
+        // 5. Optional O(1) hit-test occlusion check against the owning app.
+        if (check_hit_test && has_rect && r.size.width >= 4.0 && r.size.height >= 4.0) {
+            AXUIElementRef app = AXUIElementCreateApplication(pid);
+            if (app) {
+                AXUIElementSetMessagingTimeout(app, 0.12f);
+                AXUIElementRef hit = NULL;
+                float hx = (float)(r.origin.x + r.size.width * 0.5);
+                float hy = (float)(r.origin.y + r.size.height * 0.5);
+                if (AXUIElementCopyElementAtPosition(app, hx, hy, &hit) == kAXErrorSuccess && hit) {
+                    if (!ax_elem_is_related(hit, el)) {
+                        NSString *hit_role = ax_copy_string_single(hit, kAXRoleAttribute) ?: @"unknown";
+                        NSString *hit_lbl = ax_copy_string_single(hit, kAXTitleAttribute) ?: ax_copy_string_single(hit, kAXDescriptionAttribute) ?: @"";
+                        CFRelease(hit);
+                        CFRelease(app);
+                        CFRelease(vals);
+                        CFRelease(el);
+                        out->status = CUA_GUARD_HIT_TEST_MISMATCH;
+                        snprintf(out->detail, sizeof(out->detail), "occluded at center by %s (%s)", hit_role.UTF8String, hit_lbl.UTF8String);
+                        return out->status;
+                    }
+                    CFRelease(hit);
+                }
+                CFRelease(app);
+            }
+        }
+
+        CFRelease(vals);
+        CFRelease(el);
+        out->status = CUA_GUARD_OK;
+        return CUA_GUARD_OK;
+    }
+}
+
 // Semantically invokes an application menu path ("File > Export > PDF...") via AXMenuBar.
 int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out, int32_t err_cap) {
     copy_lit(err_out, err_cap, "");
@@ -4251,6 +4584,120 @@ uint64_t cua_hal_window_frame_hash(
             }
         }
         return h ? h : 1ULL;
+    }
+}
+
+// Extracts one crop_px x crop_px patch centered at (norm_x, norm_y) from `img`,
+// downsamples to 16x16 Rec.709 luma, and computes its 64-bit difference hash.
+static bool cua_extract_micro_crop_from_cgimage(
+    CGImageRef img,
+    float norm_x,
+    float norm_y,
+    int32_t crop_px,
+    CuaMicroCrop *out
+) {
+    if (!img || !out) return false;
+    memset(out, 0, sizeof(*out));
+    size_t full_w = CGImageGetWidth(img);
+    size_t full_h = CGImageGetHeight(img);
+    if (full_w < 16 || full_h < 16) return false;
+
+    int32_t req = (crop_px >= 16 && crop_px <= 256) ? crop_px : 64;
+    size_t min_dim = (full_w < full_h) ? full_w : full_h;
+    size_t side = ((size_t)req < min_dim) ? (size_t)req : min_dim;
+    if (side < 16) side = 16;
+
+    float nx = fmaxf(0.0f, fminf(1.0f, norm_x));
+    float ny = fmaxf(0.0f, fminf(1.0f, norm_y));
+    double cx = (double)nx * (double)full_w;
+    double cy = (double)ny * (double)full_h;
+    double x0 = floor(cx - (double)side * 0.5);
+    double y0 = floor(cy - (double)side * 0.5);
+    if (x0 < 0.0) x0 = 0.0;
+    if (y0 < 0.0) y0 = 0.0;
+    if (x0 + (double)side > (double)full_w) x0 = (double)(full_w - side);
+    if (y0 + (double)side > (double)full_h) y0 = (double)(full_h - side);
+
+    CGImageRef sub = CGImageCreateWithImageInRect(img, CGRectMake(x0, y0, (CGFloat)side, (CGFloat)side));
+    if (!sub) return false;
+
+    uint8_t rgba[16 * 16 * 4];
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(
+        rgba, 16, 16, 8, 16 * 4, cs,
+        (CGBitmapInfo)(kCGBitmapByteOrder32Big | kCGImageAlphaPremultipliedLast)
+    );
+    CGColorSpaceRelease(cs);
+    if (!ctx) {
+        CGImageRelease(sub);
+        return false;
+    }
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, 16, 16), sub);
+    CGContextRelease(ctx);
+    CGImageRelease(sub);
+
+    for (int i = 0; i < 256; i++) {
+        const uint8_t *p = rgba + i * 4;
+        out->luma[i] = (uint8_t)((54u * p[0] + 183u * p[1] + 19u * p[2]) >> 8);
+    }
+
+    // 64-bit horizontal gradient dHash (8 rows x 8 adjacent column pairs over 16x16 luma).
+    static const int cols[9] = { 0, 2, 4, 6, 8, 10, 12, 14, 15 };
+    uint64_t dh = 0;
+    int bit = 0;
+    for (int r = 0; r < 8; r++) {
+        int y = r * 2;
+        for (int c = 0; c < 8; c++) {
+            uint8_t a = out->luma[y * 16 + cols[c]];
+            uint8_t b = out->luma[y * 16 + cols[c + 1]];
+            if (a > b) dh |= (1ULL << bit);
+            bit++;
+        }
+    }
+    out->valid = true;
+    out->dhash = dh;
+    out->norm_x = nx;
+    out->norm_y = ny;
+    out->crop_w_norm = (float)side / (float)full_w;
+    out->crop_h_norm = (float)side / (float)full_h;
+    return true;
+}
+
+bool cua_hal_capture_micro_crop(uint32_t window_id, float norm_x, float norm_y, int32_t crop_px, CuaMicroCrop *out) {
+    if (!out || window_id == 0) return false;
+    memset(out, 0, sizeof(*out));
+    @autoreleasepool {
+        CGImageRef img = cua_sl_capture_window_hw(window_id);
+        if (!img) img = cua_capture_window_cgimage(window_id, 1600, 1600);
+        if (!img) return false;
+        bool ok = cua_extract_micro_crop_from_cgimage(img, norm_x, norm_y, crop_px, out);
+        CGImageRelease(img);
+        return ok;
+    }
+}
+
+int32_t cua_hal_capture_micro_crops_batch(
+    uint32_t window_id,
+    const float *norm_xs,
+    const float *norm_ys,
+    int32_t count,
+    int32_t crop_px,
+    CuaMicroCrop *out
+) {
+    if (!out || !norm_xs || !norm_ys || count <= 0 || window_id == 0) return 0;
+    @autoreleasepool {
+        CGImageRef img = cua_sl_capture_window_hw(window_id);
+        if (!img) img = cua_capture_window_cgimage(window_id, 1600, 1600);
+        if (!img) return 0;
+        int32_t ok_cnt = 0;
+        for (int32_t i = 0; i < count; i++) {
+            if (cua_extract_micro_crop_from_cgimage(img, norm_xs[i], norm_ys[i], crop_px, &out[i])) {
+                ok_cnt++;
+            }
+        }
+        CGImageRelease(img);
+        return ok_cnt;
     }
 }
 

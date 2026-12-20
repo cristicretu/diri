@@ -1220,6 +1220,90 @@ int32_t cua_hal_ax_read_value(int32_t pid, uint64_t native_id, char *buf, int32_
     return -1;
 }
 
+int32_t cua_hal_ax_verify_target(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    uint8_t expected_role,
+    const char *expected_label,
+    float exp_x,
+    float exp_y,
+    float exp_w,
+    float exp_h,
+    float move_thresh,
+    float resize_thresh,
+    bool check_hit_test,
+    CuaAxVerifyResult *out
+) {
+    (void)expected_role; (void)check_hit_test;
+    if (!out) return CUA_GUARD_UNSUPPORTED;
+    memset(out, 0, sizeof(*out));
+    out->live_enabled = true;
+    const UiaCachedNode *cn = uia_find_cached(pid, native_id);
+    if (!cn || (!cn->elem && !cn->hwnd)) {
+        out->status = CUA_GUARD_GONE;
+        copy_str(out->detail, sizeof(out->detail), "UIA cached element not found");
+        return out->status;
+    }
+    if (cn->elem) {
+        BSTR name = NULL;
+        if (FAILED(IUIAutomationElement_get_CurrentName(cn->elem, &name))) {
+            out->status = CUA_GUARD_GONE;
+            copy_str(out->detail, sizeof(out->detail), "UIA element no longer available");
+            return out->status;
+        }
+        if (name) {
+            int n = WideCharToMultiByte(CP_UTF8, 0, name, -1, out->live_label, (int)sizeof(out->live_label), NULL, NULL);
+            if (n <= 0) out->live_label[0] = '\0';
+            SysFreeString(name);
+        }
+        if (expected_label && expected_label[0] != '\0' && _stricmp(expected_label, out->live_label) != 0) {
+            out->status = CUA_GUARD_RELABELLED;
+            snprintf(out->detail, sizeof(out->detail), "label changed from \"%s\" to \"%s\"", expected_label, out->live_label);
+            return out->status;
+        }
+        RECT br = {0};
+        HWND hwnd = wid_to_hwnd(window_id);
+        RECT wr = {0};
+        if (hwnd && GetWindowRect(hwnd, &wr) && SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(cn->elem, &br))) {
+            float vw = (float)(wr.right - wr.left);
+            float vh = (float)(wr.bottom - wr.top);
+            if (vw > 1.0f && vh > 1.0f) {
+                out->live_x = (float)(br.left - wr.left) / vw;
+                out->live_y = (float)(br.top - wr.top) / vh;
+                out->live_w = (float)(br.right - br.left) / vw;
+                out->live_h = (float)(br.bottom - br.top) / vh;
+                if (exp_w > 0.001f && exp_h > 0.001f) {
+                    float m_thresh = (move_thresh > 0.0f) ? move_thresh : 0.04f;
+                    float r_thresh = (resize_thresh > 0.0f) ? resize_thresh : 0.35f;
+                    float pd = fabsf((out->live_x + out->live_w * 0.5f) - (exp_x + exp_w * 0.5f));
+                    float pdy = fabsf((out->live_y + out->live_h * 0.5f) - (exp_y + exp_h * 0.5f));
+                    if (pdy > pd) pd = pdy;
+                    float dw_abs = fabsf(out->live_w - exp_w);
+                    float dh_abs = fabsf(out->live_h - exp_h);
+                    float sd = dw_abs / (exp_w > 0.005f ? exp_w : 0.005f);
+                    float sdy = dh_abs / (exp_h > 0.005f ? exp_h : 0.005f);
+                    if (sdy > sd) sd = sdy;
+                    out->pos_delta = pd;
+                    out->size_delta = sd;
+                    if (pd > m_thresh) {
+                        out->status = CUA_GUARD_MOVED;
+                        snprintf(out->detail, sizeof(out->detail), "center shifted by %.3f", pd);
+                        return out->status;
+                    }
+                    if (sd > r_thresh && (dw_abs > 0.015f || dh_abs > 0.015f)) {
+                        out->status = CUA_GUARD_RESIZED;
+                        snprintf(out->detail, sizeof(out->detail), "size changed by %.0f%%", sd * 100.0f);
+                        return out->status;
+                    }
+                }
+            }
+        }
+    }
+    out->status = CUA_GUARD_OK;
+    return out->status;
+}
+
 int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out, int32_t err_cap) {
     (void)pid; (void)menu_path;
     copy_str(err_out, err_cap, "use UIA menu item click on Windows");
@@ -1460,6 +1544,25 @@ bool cua_hal_get_mirror_phone_rect(uint32_t window_id, float *out_x, float *out_
 
 uint64_t cua_hal_window_frame_hash(uint32_t window_id, float crop_x, float crop_y, float crop_w, float crop_h) {
     (void)window_id; (void)crop_x; (void)crop_y; (void)crop_w; (void)crop_h;
+    return 0;
+}
+
+bool cua_hal_capture_micro_crop(uint32_t window_id, float norm_x, float norm_y, int32_t crop_px, CuaMicroCrop *out) {
+    (void)window_id; (void)norm_x; (void)norm_y; (void)crop_px;
+    if (out) memset(out, 0, sizeof(*out));
+    return false;
+}
+
+int32_t cua_hal_capture_micro_crops_batch(
+    uint32_t window_id,
+    const float *norm_xs,
+    const float *norm_ys,
+    int32_t count,
+    int32_t crop_px,
+    CuaMicroCrop *out
+) {
+    (void)window_id; (void)norm_xs; (void)norm_ys; (void)crop_px;
+    if (out && count > 0) memset(out, 0, (size_t)count * sizeof(CuaMicroCrop));
     return 0;
 }
 

@@ -1274,12 +1274,12 @@ STEP_NOTE_PREFIX :: "note: "
 
 // `actions_json` is the tool call's actions array, passed through as written (with clipboard attached
 // for Cmd+V and Unified Cross-Modal Scene Graph resolution for any spatial relational queries).
-ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: int, allocator := context.allocator, fast_batch := false) -> (text: string, err: string) {
+ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: int, allocator := context.allocator, fast_batch := false, fast_path := Fast_Path_Mode.Off) -> (text: string, err: string) {
 	c, tab, cerr := ext_conn_for_surface(surface)
 	if c == nil do return "", strings.clone(cerr, allocator)
 	t := ext_ab_tab(surface, tab, c)
 	url_before := strings.clone(t.last_url, context.temp_allocator)
-	enriched, steps, watch_dl, has_spatial := ext_prepare_actions(actions_json, fast_batch, context.temp_allocator)
+	enriched, steps, watch_dl, has_spatial := ext_prepare_actions(actions_json, fast_batch || fast_path == .Guard, context.temp_allocator)
 	dl_before: map[string]i64
 	if watch_dl do dl_before = cua_downloads_snapshot(context.temp_allocator)
 
@@ -1322,7 +1322,11 @@ ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: 
 		enriched = resolved
 	}
 
-	fields := fast_batch ? fmt.tprintf(`"steps":%s,"fast_batch":true`, enriched) : fmt.tprintf(`"steps":%s`, enriched)
+	fsb := strings.builder_make(0, len(enriched) + 64, context.temp_allocator)
+	fmt.sbprintf(&fsb, `"steps":%s`, enriched)
+	if fast_batch do strings.write_string(&fsb, `,"fast_batch":true`)
+	if fast_path != .Off do fmt.sbprintf(&fsb, `,"fast_path":"%s"`, fast_path_mode_str(fast_path))
+	fields := strings.to_string(fsb)
 	r := ext_with_approval(c, "act", tab, fields, 120_000)
 	if !r.ok do return "", strings.clone(r.error, allocator)
 	// Sync Cmd+C / Cmd+X copy text back to the real macOS pasteboard!
@@ -1337,7 +1341,28 @@ ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: 
 	}
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
-	fmt.sbprintf(&sb, "%d/%d steps in %d ms\n", prior_executed + ext_obj_int(r.obj, "executed"), steps, prior_ms + ext_obj_int(r.obj, "ms"))
+	fmt.sbprintf(&sb, "%d/%d steps in %d ms", prior_executed + ext_obj_int(r.obj, "executed"), steps, prior_ms + ext_obj_int(r.obj, "ms"))
+	if gv, has_g := r.obj["guard"].(json.Object); has_g {
+		g_mode := ext_obj_str(gv, "mode")
+		g_checks := ext_obj_int(gv, "checks")
+		g_refused, _ := gv["refused"].(json.Boolean)
+		g_shadow, _ := gv["shadow_drifted"].(json.Boolean)
+		if g_mode == "guard" && !g_refused {
+			fmt.sbprintf(&sb, " | fast_path=guard checks=%d", g_checks)
+		}
+		strings.write_byte(&sb, '\n')
+		if g_refused {
+			fmt.sbprintf(&sb, "target_changed: reason=%s ref=%s detail=%s", ext_obj_str(gv, "reason"), ext_obj_str(gv, "ref"), ext_obj_str(gv, "detail"))
+			if reg_s := ext_obj_str(gv, "region"); len(reg_s) > 0 do fmt.sbprintf(&sb, " region=[%s]", reg_s)
+			strings.write_byte(&sb, '\n')
+		} else if g_shadow {
+			fmt.sbprintf(&sb, "guard_shadow: drifted reason=%s ref=%s detail=%s", ext_obj_str(gv, "reason"), ext_obj_str(gv, "ref"), ext_obj_str(gv, "detail"))
+			if reg_s := ext_obj_str(gv, "region"); len(reg_s) > 0 do fmt.sbprintf(&sb, " region=[%s]", reg_s)
+			strings.write_byte(&sb, '\n')
+		}
+	} else {
+		strings.write_byte(&sb, '\n')
+	}
 	if e := ext_obj_str(r.obj, "error"); len(e) > 0 do fmt.sbprintf(&sb, "stopped: %s\n", e)
 	if nv, ok_n := r.obj["notes"].(json.Array); ok_n {
 		for item in nv {

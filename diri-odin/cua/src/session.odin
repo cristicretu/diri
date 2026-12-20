@@ -39,6 +39,7 @@ Agent_Session :: struct {
 	vision_mode:          bool,   // sticky when cua_observe(mode:"vision") was requested on a desktop window
 	snapshot_is_filtered: bool,   // true when curr snapshot came from a queried/filtered observe
 	atlas:                Scroll_Atlas, // bounded virtual scroll working memory (32 pages / 2,048 entries)
+	coord_crops:          Coord_Crop_Cache, // lazy 16-slot micro-crop cache for raw (x, y) fast_path targets
 	last_used_at:  time.Time,
 	last_snap_at:  time.Time,
 }
@@ -169,6 +170,7 @@ session_release_slot :: proc(sm: ^Session_Manager, slot: u32) {
 	delete(s.arena_backing[0])
 	delete(s.arena_backing[1])
 	scroll_atlas_destroy(&s.atlas)
+	coord_crop_cache_destroy(&s.coord_crops)
 	s^ = {}
 }
 
@@ -229,6 +231,7 @@ session_commit_snapshot :: proc(
 	raw_nodes: []Ui_Node,
 	max_nodes: int,
 	find := "",
+	window_id := u32(0),
 ) -> (prev: ^Ui_Snapshot, curr: ^Ui_Snapshot) {
 	prev_idx := s.curr_idx
 	next_idx := s.seq == 0 ? 0 : (1 - s.curr_idx)
@@ -247,6 +250,7 @@ session_commit_snapshot :: proc(
 		kind       = kind,
 		title      = strings.clone(title, a),
 		url_or_app = strings.clone(url_or_app, a),
+		window_id  = window_id,
 	}
 	compact_nodes_into_snapshot(raw_nodes, dst, max_nodes, a, find)
 	content_same := false
@@ -260,6 +264,7 @@ session_commit_snapshot :: proc(
 		s.tree_revision = max(s.tree_revision + 1, now_us)
 	}
 	dst.revision = s.tree_revision
+	target_guard_populate_snapshot(dst, window_id, a)
 	s.curr_idx = next_idx
 	s.snapshot_is_filtered = len(strings.trim_space(find)) > 0
 	scroll_atlas_index_snapshot(&s.atlas, dst)
@@ -353,6 +358,8 @@ Batch_Report :: struct {
 	rewound:        bool,
 	// Post-action Eye-Hand Micro-Critic report (populated when `critic: true` is set):
 	critic:         Critic_Report,
+	// Pre-action Act-Time Target Guard report (populated when `fast_path: "shadow"|"guard"`):
+	guard:          Target_Guard_Report,
 	// Structured audio-control receipt (populated when `op: "mute"` runs in this batch):
 	mute_result:    Mute_Result,
 }
@@ -393,9 +400,14 @@ session_act_batch :: proc(
 	allocator := context.allocator,
 	skip_final_observe := false,
 	batch_locked_input := false,
+	fast_path := Fast_Path_Mode.Off,
 ) -> Batch_Report {
 	t0 := time.now()
 	report: Batch_Report
+	if fast_path != .Off {
+		report.guard.active = true
+		report.guard.mode = fast_path
+	}
 	surface_id := surface_id
 	if continuity_is_logical_alias(surface_id) {
 		rsid, rok, rerr := continuity_resolve_surface(reg, sm, surface_id, context.temp_allocator)
@@ -541,7 +553,8 @@ session_act_batch :: proc(
 		pipe_tmp_rows := make([dynamic]string, 0, 0, context.temp_allocator)
 		info_ptr: ^Surface_Info = have_batch_info ? &batch_info : nil
 		step_used_locked := false
-		ok, aerr := registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr, batch_locked_input, &step_used_locked)
+		guard_ptr: ^Target_Guard_Report = fast_path != .Off ? &report.guard : nil
+		ok, aerr := registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr, batch_locked_input, &step_used_locked, fast_path, guard_ptr, allocator)
 		if !ok && !step_locked_mode && !step_used_locked && strings.has_prefix(aerr, "no element matches ") {
 			// If the cached snapshot was filtered by a prior `cua_find`/`cua_observe(find:...)`,
 			// refresh the full unfiltered snapshot once so semantic selectors for other controls
@@ -549,7 +562,7 @@ session_act_batch :: proc(
 			if s.snapshot_is_filtered {
 				if _, oerr := registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator); len(oerr) == 0 {
 					snap = session_curr_snapshot(s)
-					ok, aerr = registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr, batch_locked_input, &step_used_locked)
+					ok, aerr = registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr, batch_locked_input, &step_used_locked, fast_path, guard_ptr, allocator)
 				}
 			}
 			// If a semantic-name action still missed (e.g. target sits past a dense 400-row table
@@ -558,7 +571,7 @@ session_act_batch :: proc(
 				if qname := strings.trim_space(action_semantic_query_name(act)); len(qname) > 0 {
 					if _, oerr := registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator, qname, false); len(oerr) == 0 {
 						snap = session_curr_snapshot(s)
-						ok, aerr = registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr, batch_locked_input, &step_used_locked)
+						ok, aerr = registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr, batch_locked_input, &step_used_locked, fast_path, guard_ptr, allocator)
 					}
 				}
 			}
@@ -567,7 +580,9 @@ session_act_batch :: proc(
 			batch_used_locked = true
 		}
 		if !ok {
-			if step_used_locked do report.stopped_early = true
+			if step_used_locked || report.guard.target_changed {
+				report.stopped_early = true
+			}
 			report.error_msg = strings.clone(aerr, allocator)
 			break
 		}
@@ -811,7 +826,8 @@ session_act_batch :: proc(
 		return report
 	}
 
-	if (skip_final_observe || last_was_piped_harvest || audio_only) && len(report.error_msg) == 0 {
+	fast_path_clean := fast_path == .Guard && !report.guard.target_changed && len(report.error_msg) == 0
+	if (skip_final_observe || fast_path_clean || last_was_piped_harvest || audio_only) && len(report.error_msg) == 0 {
 		if len(s.focus_note) > 0 {
 			report.foreground = strings.clone(s.focus_note, allocator)
 			delete(s.focus_note)
