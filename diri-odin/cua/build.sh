@@ -110,16 +110,17 @@ if [[ "${run_tests}" -eq 1 ]]; then
     exit "${rc}"
 fi
 
-slices=()
-for a in ${archs}; do
+slices=(); parts=()
+for a in ${archs}; do # each on a core of its own
     mkdir -p "build/bin/${a}"
     odin build src "${opt_flag}" \
         "-target:$([[ "${a}" == arm64 ]] && echo darwin_arm64 || echo darwin_amd64)" \
         -minimum-os-version:14.0 \
         -out:"build/bin/${a}/diri-cua" \
-        -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreAudio -framework CoreGraphics -framework QuartzCore -framework Metal -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia -framework CoreVideo"
-    slices+=("build/bin/${a}/diri-cua")
+        -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreAudio -framework CoreGraphics -framework QuartzCore -framework Metal -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia -framework CoreVideo" &
+    parts+=($!); slices+=("build/bin/${a}/diri-cua")
 done
+for p in "${parts[@]}"; do wait "$p"; done
 rm -f ../build/cua/diri-cua
 if [[ "${#slices[@]}" -eq 1 ]]; then cp "${slices[0]}" ../build/cua/diri-cua; else lipo -create "${slices[@]}" -output ../build/cua/diri-cua; fi
 
