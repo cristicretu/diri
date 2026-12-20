@@ -169,9 +169,10 @@ remote_host_key_line :: proc(host: string) -> string {
 	name, port := ssh_setting(set, "hostname"), ssh_setting(set, "port")
 	if len(name) == 0 || name[0] == '-' || len(ssh_setting(set, "hostkeyalias")) > 0 do return ""
 	for way in ([]string{"proxyjump", "proxycommand"}) do if v := ssh_setting(set, way); len(v) > 0 && v != "none" do return ""
-	if _, known := os.read_entire_file_from_path(known_hosts(set), context.temp_allocator); known == nil {
+	kh := known_hosts(set)
+	if os.exists(kh) {
 		as := len(port) > 0 && port != "22" ? fmt.tprintf("[%s]:%s", name, port) : name
-		if _, code, ran := phone_run({ssh_tool("ssh-keygen"), "-F", as, "-f", known_hosts(set)}, "", 1 << 16, 5_000); !ran || code == 0 do return ""
+		if _, code, ran := phone_run({ssh_tool("ssh-keygen"), "-F", as, "-f", kh}, "", 1 << 16, 5_000); !ran || code == 0 do return ""
 	}
 	out, _, ran := phone_run({ssh_tool("ssh-keyscan"), "-T", "8", "-p", len(port) > 0 ? port : "22", "-t", "ed25519,ecdsa,rsa", "--", name}, "", 1 << 16, 20_000)
 	if !ran do return ""
@@ -195,11 +196,14 @@ remote_trust_line :: proc(host, line: string) -> bool {
 			when ODIN_OS != .Windows do _ = posix.chmod(strings.clone_to_cstring(dir, context.temp_allocator), posix.S_IRWXU)
 		}
 	}
-	have, err := os.read_entire_file_from_path(path, context.temp_allocator)
-	lead := err == nil && len(have) > 0 && have[len(have) - 1] != '\n' ? "\n" : ""
-	f, oerr := os.open(path, os.O_WRONLY | os.O_CREATE | os.O_APPEND, os.Permissions{.Read_User, .Write_User})
+	f, oerr := os.open(path, os.O_RDWR | os.O_CREATE | os.O_APPEND, os.Permissions{.Read_User, .Write_User})
 	if oerr != nil do return false
 	defer os.close(f)
+	lead := ""
+	if sz, serr := os.file_size(f); serr == nil && sz > 0 {
+		last: [1]u8
+		if n, rerr := os.read_at(f, last[:], sz - 1); rerr == nil && n == 1 && last[0] != '\n' do lead = "\n"
+	}
 	_, werr := os.write_string(f, strings.concatenate({lead, line, "\n"}, context.temp_allocator))
 	return werr == nil
 }
@@ -249,7 +253,7 @@ $o=[Console]::OpenStandardOutput();function say($s){$x=[Text.Encoding]::UTF8.Get
 `, WIN_ADAPTER, "\n", change, `$m=-1;$v=-1;$mac='-';$c=0
 if($a){$mac=$a.MacAddress;$c=[int]($a.NdisPhysicalMedium -ne 9);$p=@(wk);if($p){$m=[int](@($p|Where-Object{$_.RegistryValue -notcontains '1'}).Count -eq 0)}
 if(@(powercfg /devicequery wake_armed) -contains $a.InterfaceDescription){$v=1}elseif(@(powercfg /devicequery wake_programmable) -contains $a.InterfaceDescription){$v=0}}
-$k='HKLM:\SYSTEM\CurrentControlSet\Control';$f=[int](((Get-ItemProperty "$k\Session Manager\Power" -EA 0).HiberbootEnabled -eq 1) -and ((Get-ItemProperty "$k\Power" -EA 0).HibernateEnabled -ne 0))
+$k='HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control';$f=[int](([Microsoft.Win32.Registry]::GetValue("$k\Session Manager\Power",'HiberbootEnabled',$null) -eq 1) -and ([Microsoft.Win32.Registry]::GetValue("$k\Power",'HibernateEnabled',$null) -ne 0))
 $s=-1;$q=[regex]::Matches([string](powercfg /q SCHEME_CURRENT SUB_SLEEP STANDBYIDLE),'0x([0-9a-fA-F]{8})');if($q.Count -ge 2){$s=[Convert]::ToInt64($q[$q.Count-2].Groups[1].Value,16)}
 $u=[int]([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 say "DIRI-WAKE $mac $c $u $m $v $f $s"

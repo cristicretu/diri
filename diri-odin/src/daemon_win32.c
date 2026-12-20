@@ -403,8 +403,14 @@ int32_t diri_udp_broadcast(const uint8_t *data, int32_t n, int32_t port) {
 }
 
 int32_t diri_host_ip4(const char *host, char *out, int32_t cap) {
+    if (!host || !host[0] || !out || cap <= 1) return 0;
+    struct in_addr direct;
+    if (inet_pton(AF_INET, host, &direct) == 1) {
+        const char *s = inet_ntop(AF_INET, &direct, out, (size_t)cap);
+        return s ? (int32_t)strlen(s) : 0;
+    }
     struct addrinfo want = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *found = NULL;
-    if (!host || !host[0] || getaddrinfo(host, NULL, &want, &found) != 0) return 0;
+    if (getaddrinfo(host, NULL, &want, &found) != 0) return 0;
     const char *s = inet_ntop(AF_INET, &((struct sockaddr_in *)(void *)found->ai_addr)->sin_addr, out, (size_t)cap);
     freeaddrinfo(found);
     return s ? (int32_t)strlen(s) : 0;
@@ -412,19 +418,53 @@ int32_t diri_host_ip4(const char *host, char *out, int32_t cap) {
 
 int32_t diri_udp_send(const char *host, int32_t port, const uint8_t *data, int32_t n) {
     if (!host || !host[0] || port <= 0 || port > 65535) return -2;
+    struct in_addr v4;
+    if (inet_pton(AF_INET, host, &v4) == 1) {
+        SOCKET s = udp_socket(AF_INET);
+        if (s == INVALID_SOCKET) return -2;
+        BOOL on = TRUE;
+        setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const char *)&on, sizeof on);
+        struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons((u_short)port), .sin_addr = v4};
+        int32_t r = sendto(s, (const char *)data, n, 0, (struct sockaddr *)&to, sizeof to) == n ? 0 : -2;
+        closesocket(s);
+        return r;
+    }
+    struct in6_addr v6;
+    if (inet_pton(AF_INET6, host, &v6) == 1) {
+        SOCKET s = udp_socket(AF_INET6);
+        if (s == INVALID_SOCKET) return -2;
+        struct sockaddr_in6 to = {.sin6_family = AF_INET6, .sin6_port = htons((u_short)port), .sin6_addr = v6};
+        int32_t r = sendto(s, (const char *)data, n, 0, (struct sockaddr *)&to, sizeof to) == n ? 0 : -2;
+        closesocket(s);
+        return r;
+    }
     char service[8];
     snprintf(service, sizeof service, "%d", port);
     struct addrinfo want = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_DGRAM}, *found = NULL;
     if (getaddrinfo(host, service, &want, &found) != 0) return -1;
     int32_t r = -2;
+    SOCKET s4 = INVALID_SOCKET, s6 = INVALID_SOCKET;
     for (struct addrinfo *a = found; a; a = a->ai_next) { // every address: which one answers can't be known
-        SOCKET s = udp_socket(a->ai_family);
+        SOCKET s = INVALID_SOCKET;
+        if (a->ai_family == AF_INET) {
+            if (s4 == INVALID_SOCKET) {
+                s4 = udp_socket(AF_INET);
+                BOOL on = TRUE; // the address may be a network's broadcast address
+                if (s4 != INVALID_SOCKET) setsockopt(s4, SOL_SOCKET, SO_BROADCAST, (const char *)&on, sizeof on);
+            }
+            s = s4;
+        } else if (a->ai_family == AF_INET6) {
+            if (s6 == INVALID_SOCKET) s6 = udp_socket(AF_INET6);
+            s = s6;
+        } else {
+            s = udp_socket(a->ai_family);
+        }
         if (s == INVALID_SOCKET) continue;
-        BOOL on = 1; // the address may be a network's broadcast address
-        if (a->ai_family == AF_INET) setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const void *)&on, sizeof on);
-        if (sendto(s, (const void *)data, n, 0, a->ai_addr, (int)a->ai_addrlen) == n) r = 0;
-        closesocket(s);
+        if (sendto(s, (const char *)data, n, 0, a->ai_addr, (int)a->ai_addrlen) == n) r = 0;
+        if (s != s4 && s != s6) closesocket(s);
     }
+    if (s4 != INVALID_SOCKET) closesocket(s4);
+    if (s6 != INVALID_SOCKET) closesocket(s6);
     freeaddrinfo(found);
     return r;
 }

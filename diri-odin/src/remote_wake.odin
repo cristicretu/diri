@@ -83,7 +83,15 @@ wake_parse_mac :: proc(s: string) -> (mac: Wake_Mac, ok: bool) {
 }
 
 wake_mac_string :: proc(m: Wake_Mac, allocator := context.allocator) -> string {
-	return fmt.aprintf("%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5], allocator = allocator)
+	HEX := "0123456789abcdef"
+	out := make([]u8, 17, allocator)
+	for b, i in m {
+		j := i * 3
+		out[j] = HEX[b >> 4]
+		out[j + 1] = HEX[b & 15]
+		if i < 5 do out[j + 2] = ':'
+	}
+	return string(out)
 }
 
 wake_packet :: proc(mac: Wake_Mac) -> (p: [WAKE_PACKET_LEN]u8) {

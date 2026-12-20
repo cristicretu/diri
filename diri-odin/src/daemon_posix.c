@@ -1297,8 +1297,14 @@ int32_t diri_udp_broadcast(const uint8_t *data, int32_t n, int32_t port) {
 }
 
 int32_t diri_host_ip4(const char *host, char *out, int32_t cap) {
+    if (!host || !host[0] || !out || cap <= 1) return 0;
+    struct in_addr direct;
+    if (inet_pton(AF_INET, host, &direct) == 1) {
+        const char *s = inet_ntop(AF_INET, &direct, out, (socklen_t)cap);
+        return s ? (int32_t)strlen(s) : 0;
+    }
     struct addrinfo want = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *found = NULL;
-    if (!host || !host[0] || getaddrinfo(host, NULL, &want, &found) != 0) return 0;
+    if (getaddrinfo(host, NULL, &want, &found) != 0) return 0;
     const char *s = inet_ntop(AF_INET, &((struct sockaddr_in *)(void *)found->ai_addr)->sin_addr, out, (socklen_t)cap);
     freeaddrinfo(found);
     return s ? (int32_t)strlen(s) : 0;
@@ -1306,19 +1312,54 @@ int32_t diri_host_ip4(const char *host, char *out, int32_t cap) {
 
 int32_t diri_udp_send(const char *host, int32_t port, const uint8_t *data, int32_t n) {
     if (!host || !host[0] || port <= 0 || port > 65535) return -2;
+    // Fast path for numeric IPv4 / IPv6 literals: avoids getaddrinfo/mDNS resolver overhead.
+    struct in_addr v4;
+    if (inet_pton(AF_INET, host, &v4) == 1) {
+        int s = udp_socket(AF_INET);
+        if (s == -1) return -2;
+        int on = 1;
+        setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const void *)&on, sizeof on);
+        struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr = v4};
+        int32_t r = sendto(s, (const void *)data, (size_t)n, 0, (struct sockaddr *)&to, sizeof to) == n ? 0 : -2;
+        close(s);
+        return r;
+    }
+    struct in6_addr v6;
+    if (inet_pton(AF_INET6, host, &v6) == 1) {
+        int s = udp_socket(AF_INET6);
+        if (s == -1) return -2;
+        struct sockaddr_in6 to = {.sin6_family = AF_INET6, .sin6_port = htons((uint16_t)port), .sin6_addr = v6};
+        int32_t r = sendto(s, (const void *)data, (size_t)n, 0, (struct sockaddr *)&to, sizeof to) == n ? 0 : -2;
+        close(s);
+        return r;
+    }
     char service[8];
     snprintf(service, sizeof service, "%d", port);
     struct addrinfo want = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_DGRAM}, *found = NULL;
     if (getaddrinfo(host, service, &want, &found) != 0) return -1;
     int32_t r = -2;
+    int s4 = -1, s6 = -1;
     for (struct addrinfo *a = found; a; a = a->ai_next) { // every address: which one answers can't be known
-        int s = udp_socket(a->ai_family);
+        int s = -1;
+        if (a->ai_family == AF_INET) {
+            if (s4 < 0) {
+                s4 = udp_socket(AF_INET);
+                int on = 1; // the address may be a network's broadcast address
+                if (s4 >= 0) setsockopt(s4, SOL_SOCKET, SO_BROADCAST, (const void *)&on, sizeof on);
+            }
+            s = s4;
+        } else if (a->ai_family == AF_INET6) {
+            if (s6 < 0) s6 = udp_socket(AF_INET6);
+            s = s6;
+        } else {
+            s = udp_socket(a->ai_family);
+        }
         if (s == -1) continue;
-        int on = 1; // the address may be a network's broadcast address
-        if (a->ai_family == AF_INET) setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const void *)&on, sizeof on);
         if (sendto(s, (const void *)data, (size_t)n, 0, a->ai_addr, a->ai_addrlen) == n) r = 0;
-        close(s);
+        if (s != s4 && s != s6) close(s);
     }
+    if (s4 >= 0) close(s4);
+    if (s6 >= 0) close(s6);
     freeaddrinfo(found);
     return r;
 }
