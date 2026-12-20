@@ -256,29 +256,41 @@ plan_card_draw :: proc(
 	mx, my: f32,
 	blocked: bool,
 	now_s: f64,
+	vp: Rect, // what shows of the chat: nothing outside it takes a click
+	focused := true, // a split's other chats show their plan, but the clicks and what is open are the focused one's
 ) -> f32 {
-	g_ae_ui.plan_card_r = {}
-	g_ae_ui.plan_toggle_r = {}
-	g_ae_ui.plan_copy_r = {}
-	g_ae_ui.plan_dismiss_r = {}
-	g_ae_ui.plan_approve_r = {}
-
-	ev, ok := plan_card_visible(live)
-	if !ok do return 0
+	ev: ^Agent_Thread_Events
+	mine := focused
+	if focused {
+		g_ae_ui.plan_card_r = {}
+		g_ae_ui.plan_toggle_r = {}
+		g_ae_ui.plan_copy_r = {}
+		g_ae_ui.plan_dismiss_r = {}
+		g_ae_ui.plan_approve_r = {}
+		ok: bool
+		if ev, ok = plan_card_visible(live); !ok do return 0
+	} else {
+		if live == nil do return 0
+		ev = agent_events_for_thread(live.id)
+		if ev == nil || len(ev.plan) == 0 do return 0
+		mine = string(g_ae_ui.tid_buf[:g_ae_ui.tid_len]) == live.id // it had the focus last: it stays as it was
+		if mine && g_ae_ui.plan_dismiss_v == ev.version && ev.version != 0 do return 0
+	}
+	expanded := mine && g_ae_ui.plan_expanded
 
 	pad_x: f32 = 14.0
 	body_w := max(120.0, w - pad_x * 2)
 	title, plan_body := plan_card_split(ev.plan)
 	md_h := words_layout_or_draw_metal(nil, plan_body, false, 0, 0, body_w, sm, th, false, "", "", 0, 0, true)
 	foldable := md_h > PLAN_CARD_MAX_FOLD + 24.0
-	vis_body_h := (foldable && !g_ae_ui.plan_expanded) ? PLAN_CARD_MAX_FOLD : md_h
+	vis_body_h := (foldable && !expanded) ? PLAN_CARD_MAX_FOLD : md_h
 	fold_row_h: f32 = foldable ? 26.0 : 0.0
 	total_h := PLAN_CARD_HEAD_H + 1.0 + 10.0 + vis_body_h + 8.0 + fold_row_h + 1.0 + PLAN_CARD_FOOT_H
 
 	if dl == nil do return total_h + 12.0
 
 	r := Rect{x, y, w, total_h}
-	g_ae_ui.plan_card_r = r
+	if focused do g_ae_ui.plan_card_r = rect_intersect(r, vp)
 	draw_rect(dl, r, th.surfaces[1], 10.0, th.border, 1.0)
 
 	// Header: icon + title + Copy + Dismiss
@@ -290,15 +302,14 @@ plan_card_draw :: proc(
 	// Right-side header icon buttons (Dismiss, Copy)
 	dis_r := Rect{r.x + r.w - 30.0, r.y + (PLAN_CARD_HEAD_H - 22.0) * 0.5, 22.0, 22.0}
 	cp_r := Rect{dis_r.x - 26.0, dis_r.y, 22.0, 22.0}
-	g_ae_ui.plan_dismiss_r = dis_r
-	g_ae_ui.plan_copy_r = cp_r
+	if focused do g_ae_ui.plan_dismiss_r, g_ae_ui.plan_copy_r = rect_intersect(dis_r, vp), rect_intersect(cp_r, vp)
 
 	dis_hov := !blocked && rect_contains(dis_r, mx, my)
 	if dis_hov do draw_rect(dl, dis_r, th.hover_fill, 5.0)
 	draw_ui_icon(dl, .X_Close, dis_r.x + dis_r.w * 0.5, dis_r.y + dis_r.h * 0.5, 11.0, dis_hov ? th.text : th.text_muted)
 
 	cp_hov := !blocked && rect_contains(cp_r, mx, my)
-	copied := now_s < g_ae_ui.plan_copied_s
+	copied := mine && now_s < g_ae_ui.plan_copied_s
 	if cp_hov do draw_rect(dl, cp_r, th.hover_fill, 5.0)
 	green, _ := wl_counts_colors(th)
 	draw_ui_icon(dl, copied ? .Check : .Copy_01, cp_r.x + cp_r.w * 0.5, cp_r.y + cp_r.h * 0.5, 11.5, copied ? green : (cp_hov ? th.text : th.text_muted))
@@ -317,15 +328,15 @@ plan_card_draw :: proc(
 	cy += vis_body_h + 8.0
 
 	if foldable {
-		tog_lbl := g_ae_ui.plan_expanded ? "Show less" : "Show full plan"
+		tog_lbl := expanded ? "Show less" : "Show full plan"
 		tw := measure_text(tog_lbl, cap_pt)
 		tog_r := Rect{r.x + pad_x - 4.0, cy, tw + 24.0, 22.0}
-		g_ae_ui.plan_toggle_r = tog_r
+		if focused do g_ae_ui.plan_toggle_r = rect_intersect(tog_r, vp)
 		thov := !blocked && rect_contains(tog_r, mx, my)
 		if thov do draw_rect(dl, tog_r, th.hover_fill, 5.0)
 		tcol := thov ? th.text : th.text_muted
 		draw_text(dl, tog_lbl, tog_r.x + 4.0, tog_r.y + tog_r.h * 0.5 + cap_pt * 0.35, cap_pt, tcol)
-		draw_ui_icon(dl, g_ae_ui.plan_expanded ? .Chevron_Up : .Chevron_Down, tog_r.x + tw + 13.0, tog_r.y + tog_r.h * 0.5, 10.0, tcol)
+		draw_ui_icon(dl, expanded ? .Chevron_Up : .Chevron_Down, tog_r.x + tw + 13.0, tog_r.y + tog_r.h * 0.5, 10.0, tcol)
 		cy += fold_row_h
 	}
 
@@ -336,7 +347,7 @@ plan_card_draw :: proc(
 	ap_pt := cap_pt
 	ap_w := measure_text(appr_lbl, ap_pt, .Medium) + 22.0
 	ap_r := Rect{r.x + pad_x, cy + (PLAN_CARD_FOOT_H - 26.0) * 0.5, ap_w, 26.0}
-	g_ae_ui.plan_approve_r = ap_r
+	if focused do g_ae_ui.plan_approve_r = rect_intersect(ap_r, vp)
 	ap_hov := !blocked && rect_contains(ap_r, mx, my)
 	ap_bg := th.primary_bg
 	if ap_hov do ap_bg[3] = min(1.0, ap_bg[3] * 0.88)

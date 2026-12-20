@@ -819,8 +819,8 @@ g_limit_switch_id: [64]u8
 g_limit_switch_len: int
 
 // "Usage limit · resumes at 15:00", with one action when another account of that agent is free.
-limit_draw_banner :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, x, y, w: f32, th: ^Theme, mx, my: f32) -> f32 {
-	g_limit_switch_r = {}
+limit_draw_banner :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, x, y, w: f32, vp: Rect, th: ^Theme, mx, my: f32, blocked: bool, focused := true) -> f32 {
+	if focused do g_limit_switch_r = {} // a split's other chats leave the focused one's button alone
 	if live == nil || !limit_paused(&live.limit) do return 0
 	r := Rect{x, y, w, LIMIT_BANNER_H}
 	draw_rect(dl, r, th.hover_fill, 10.0, th.border, 1.0)
@@ -831,10 +831,12 @@ limit_draw_banner :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, 
 			label := fmt.tprintf(ltr(app.locale, .Switch_To), acc.name)
 			bw := measure_text(label, 12.5, .Medium) + 20.0
 			br := Rect{r.x + r.w - bw - 6.0, r.y + 5.0, bw, r.h - 10.0}
-			if rect_contains(br, mx, my) do draw_rect(dl, br, th.active_fill, 7.0)
+			if !blocked && rect_contains(br, mx, my) do draw_rect(dl, br, th.active_fill, 7.0)
 			draw_text_centered_y(dl, label, br.x + 10.0, br, 12.5, th.text, .Medium)
-			g_limit_switch_r = br
-			g_limit_switch_len = copy(g_limit_switch_id[:], acc.id)
+			if focused {
+				g_limit_switch_r = rect_intersect(br, vp)
+				g_limit_switch_len = copy(g_limit_switch_id[:], acc.id)
+			}
 			act_w = bw + 6.0
 		}
 	}

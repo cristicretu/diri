@@ -375,7 +375,8 @@ test_chat_error_card_frames :: proc(t: ^testing.T) {
 	pa := &g_app.agents[g_app.splits[0].panes[0]]
 	th := theme_build(.Neutral, true, false)
 	p_live := app_store_thread_for_agent(&g_app, g_app.splits[0].panes[0])
-	got := measure_chat_content_height(&g_app, pa, p_live, g_app.split_vis.pane_comp_rects[0].w, size_metrics_chat(g_app.size_tier), &th, true)
+	// Measured the way the pane is placed (main.odin): its column, its reply indent, its room for tables.
+	got := measure_chat_content_height(&g_app, pa, p_live, g_app.split_vis.pane_body_w[0], size_metrics_chat(g_app.size_tier), &th, true, split_pane_inset(&g_app.split_vis, 0), nil, chat_table_room(g_app.split_vis.pane_rects[0]))
 	testing.expectf(t, abs(got - g_app.split_vis.pane_scrolls[0].content_h) < 0.5, "split: measured %.1f, drew %.1f", got, g_app.split_vis.pane_scrolls[0].content_h)
 	sc_shot("11-split-dark")
 	_ = ac_drain(peer)

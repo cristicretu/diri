@@ -4079,70 +4079,58 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 }
 
 // Height of one message, with the same spacing the chat draws it in, and where its text starts in it.
-measure_chat_message :: proc(live: ^Store_Thread, mi: int, col_w: f32, sm: Size_Metrics, th: ^Theme, in_split: bool, reply_inset: f32, grp_live: int) -> (cy, text_y: f32) {
+// A chat in a split is drawn like the single one (chat_stream.odin), so it is measured the same way.
+measure_chat_message :: proc(live: ^Store_Thread, mi: int, col_w: f32, sm: Size_Metrics, th: ^Theme, reply_inset: f32, grp_live: int) -> (cy, text_y: f32) {
 	rw := col_w - reply_inset // reply content width
 	m := &live.messages[mi]
 	if m.from_user {
-		if !in_split {
-			u_att_h, u_bub_h, _, _ := chat_user_block_h(m, col_w, sm.body_pt) // msg_header.odin
-			return u_att_h + u_bub_h + USER_TURN_GAP + setup_cards_height_after_msg(live, mi, rw), 0
-		}
-		u_pics := user_msg_only_pictures(m) // no bubble (inline_images.odin)
-		cy += user_att_block_h(m.attachments[:], min(col_w * 0.80, 420.0), !u_pics) + 14.0
-		if !u_pics {
-			_, u_bub_h, _, _ := split_user_bubble_size(user_msg_display_text(m), col_w, sm.body_pt, m.user_open, m.fold) // msg_header.odin
-			cy += u_bub_h
-		}
-		cy += setup_cards_height_after_msg(live, mi, rw) // setup_card.odin
-	} else {
-		r_live := live.running && mi == len(live.messages) - 1
-		paged := !in_split && turn_pages_on(live, mi) // turn_pages.odin
-		headed := !in_split && !paged && len(m.steps) == 0 && turn_pages_head_only(m)
-		if !in_split do cy += chat_reply_pre_h(m, reply_head_kind(live.messages[:], mi, live.model_id), paged || headed || len(m.steps) > 0) // msg_header.odin
-		if in_split do cy += 20.0
-		if !in_split && m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 && !group_is_block(m) {
-			cy += 26.0
-		}
-		if !in_split && (m.mention.pending || m.mention.failed) do cy += REPLY_THINK_H + 6.0 // group_chat_view.odin
-		psteps, pmetas := subagents_parent_steps_meta(m, live.id, mi) // subagents.odin
-		ps_n := len(psteps)
-		if paged {
-			cy += turn_pages_h()
-		} else if headed {
-			cy += WL_HEAD_H + TP_DONE_GAP
-		} else if !in_split && ps_n > 0 {
-			is_last := (mi == len(live.messages) - 1)
-			is_open := msg_steps_is_open(m, live.running && is_last)
-			wsm := sub_slot(subagent_msg_key(live.id, mi), false)
-			psteps = ask_label_steps(m, psteps, wsm != nil ? wsm.parent_src[:] : nil, g_app.locale) // ask_ui.odin
-			wa := Work_Log_Args{
-				running = live.running && is_last, expanded = is_open,
-				locale = g_app.locale,
-				thread_id = live.id, msg_idx = mi, cwd = live.cwd,
-				open_steps = wsm != nil ? wsm.open_steps[:] : nil,
-				src_map = wsm != nil ? wsm.parent_src[:] : nil,
-				folds = !(live.running && is_last) && turn_pages_folds(m),
-			}
-			sh, _, _ := measure_work_log(psteps, pmetas, rw, wa, g_app.size_tier, wsm != nil ? wsm.open_groups[:] : nil) // work_log.odin
-			cy += sh + (wa.folds ? turn_open_h(&g_app, live, mi, rw) + TP_DONE_GAP : 10.0)
-		}
-		if !in_split do cy += subagents_height(m, live.id, mi, 0, cy, rw, thread_subagents_live(live, mi), th)
-		text_y = cy
-		if in_split || !turn_pages_folds(m) do cy += turn_stopped_line(nil, m, 0, 0, rw, th, g_app.locale) // turn_pages.odin
-		if len(m.text) > 0 && m.text != STEERED_TEXT && !paged && m.text != TURN_STOPPED_TEXT {
-			is_streaming_msg := live.running && (mi == len(live.messages) - 1)
-			g_code_wrap_text = code_wrap_text_key(live.id, m) // words_code.odin
-			cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, rw, sm, th, false, "", "", 0, 0, true) + 8.0
-			g_code_wrap_text = 0
-		}
-		cy += ask_answered_rows(nil, m, 0, cy, rw, th, g_app.locale, !in_split) // ask_ui.odin
-		if !in_split {
-			r_ends := reply_run_ends(live.messages[:], mi, live.id, live.model_id, grp_live)
-			cy += reply_meta_h(r_live || !r_ends)
-		}
-		cy += setup_cards_height_after_msg(live, mi, rw) // setup_card.odin
-		if !in_split do cy = turn_pages_floor(&g_app, live, mi, cy) // turn_pages.odin
+		u_att_h, u_bub_h, _, _ := chat_user_block_h(m, col_w, sm.body_pt) // msg_header.odin
+		return u_att_h + u_bub_h + USER_TURN_GAP + setup_cards_height_after_msg(live, mi, rw), 0
 	}
+	r_live := live.running && mi == len(live.messages) - 1
+	paged := turn_pages_on(live, mi) // turn_pages.odin
+	headed := !paged && len(m.steps) == 0 && turn_pages_head_only(m)
+	cy += chat_reply_pre_h(m, reply_head_kind(live.messages[:], mi, live.model_id), paged || headed || len(m.steps) > 0) // msg_header.odin
+	if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 && !group_is_block(m) {
+		cy += 26.0
+	}
+	if m.mention.pending || m.mention.failed do cy += REPLY_THINK_H + 6.0 // group_chat_view.odin
+	psteps, pmetas := subagents_parent_steps_meta(m, live.id, mi) // subagents.odin
+	ps_n := len(psteps)
+	if paged {
+		cy += turn_pages_h()
+	} else if headed {
+		cy += WL_HEAD_H + TP_DONE_GAP
+	} else if ps_n > 0 {
+		is_last := (mi == len(live.messages) - 1)
+		is_open := msg_steps_is_open(m, live.running && is_last)
+		wsm := sub_slot(subagent_msg_key(live.id, mi), false)
+		psteps = ask_label_steps(m, psteps, wsm != nil ? wsm.parent_src[:] : nil, g_app.locale) // ask_ui.odin
+		wa := Work_Log_Args{
+			running = live.running && is_last, expanded = is_open,
+			locale = g_app.locale,
+			thread_id = live.id, msg_idx = mi, cwd = live.cwd,
+			open_steps = wsm != nil ? wsm.open_steps[:] : nil,
+			src_map = wsm != nil ? wsm.parent_src[:] : nil,
+			folds = !(live.running && is_last) && turn_pages_folds(m),
+		}
+		sh, _, _ := measure_work_log(psteps, pmetas, rw, wa, g_app.size_tier, wsm != nil ? wsm.open_groups[:] : nil) // work_log.odin
+		cy += sh + (wa.folds ? turn_open_h(&g_app, live, mi, rw) + TP_DONE_GAP : 10.0)
+	}
+	cy += subagents_height(m, live.id, mi, 0, cy, rw, thread_subagents_live(live, mi), th)
+	text_y = cy
+	if !turn_pages_folds(m) do cy += turn_stopped_line(nil, m, 0, 0, rw, th, g_app.locale) // turn_pages.odin
+	if len(m.text) > 0 && m.text != STEERED_TEXT && !paged && m.text != TURN_STOPPED_TEXT {
+		is_streaming_msg := live.running && (mi == len(live.messages) - 1)
+		g_code_wrap_text = code_wrap_text_key(live.id, m) // words_code.odin
+		cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, rw, sm, th, false, "", "", 0, 0, true) + 8.0
+		g_code_wrap_text = 0
+	}
+	cy += ask_answered_rows(nil, m, 0, cy, rw, th, g_app.locale, true) // ask_ui.odin
+	r_ends := reply_run_ends(live.messages[:], mi, live.id, live.model_id, grp_live)
+	cy += reply_meta_h(r_live || !r_ends)
+	cy += setup_cards_height_after_msg(live, mi, rw) // setup_card.odin
+	cy = turn_pages_floor(&g_app, live, mi, cy) // turn_pages.odin
 	return
 }
 
@@ -4158,12 +4146,13 @@ measure_chat_content_height :: proc(
 	cache: ^Chat_Height_Cache = nil, // heights known already (chat_anchor.odin)
 	table_wide: Words_Wide = {},
 ) -> f32 {
-	cy: f32 = in_split ? 16.0 : 18.0
+	cy: f32 = chat_stream_top(in_split) // chat_stream.odin
 	if live != nil {
 		n := len(live.messages)
 		none: Chat_Height_Cache
+		if in_split do turn_pages_pick(live.id) // turn_pages.odin
 		cl := chat_lay(cache != nil ? cache : &none, col_w, sm, in_split, reply_inset, table_wide)
-		grp_live := in_split ? -1 : group_live_idx(live)
+		grp_live := group_live_idx(live)
 		from := chat_from(live)
 		if cache != nil && !in_split && !live.running &&
 		   chat_height_cache_fast_ok(cache, from, n, col_w, reply_inset, sm, cache.fast.find_room, table_wide, app.size_tier, app.locale, privacy_mode_active(), app.client.dirty_version, visual_state_rev(), code_wrap_rev(), tool_details_rev(), diri_os_image_gen()) {
@@ -4171,20 +4160,19 @@ measure_chat_content_height :: proc(
 		} else {
 			for mi in from ..< n do cy += chat_msg_height(app, live, mi, &cl, grp_live, th).total_h
 		}
-		last_had_steps := n > 0 && !in_split && len(subagents_parent_steps(&live.messages[n - 1], live.id, n - 1)) > 0
-		if live.running && in_split do cy += 34.0
-		if live.running && !in_split && !last_had_steps {
+		last_had_steps := n > 0 && len(subagents_parent_steps(&live.messages[n - 1], live.id, n - 1)) > 0
+		if live.running && !last_had_steps {
 			lm := len(live.messages) > 0 ? &live.messages[len(live.messages) - 1] : nil
 			if lm == nil || lm.from_user do cy += reply_head_h(reply_head_for(live.messages[:], live.model_id, live.model_id))
 			if turn_pages_on(live, n) do cy += turn_pages_h() // turn_pages.odin
 			else if !turn_pages_on(live, n - 1) do cy += REPLY_THINK_H + 6.0
 		}
-		cy += setup_cards_height_trailing(live, in_split ? col_w : max(60.0, col_w - reply_inset)) // setup_card.odin
-		if !in_split do cy += limit_banner_h(live) // usage_limit.odin
+		cy += setup_cards_height_trailing(live, max(60.0, col_w - reply_inset)) // setup_card.odin
+		cy += limit_banner_h(live) // usage_limit.odin
 		cy += turn_resume_banner_h(app, live, col_w) // turn_resume.odin
 		cy += chat_error_h(app, live, col_w, sm.body_pt) // chat_error_card.odin
 		cy += queue_chat_height(live, col_w, sm.body_pt) // queue_chat.odin
-		if !in_split do cy += cgo_room(live.id, from, n) // composer_go.odin
+		cy += cgo_room(live.id, from, n) // composer_go.odin: only the chat the box is in has any
 	} else if a != nil {
 		for &m in row_offline_msgs(a) {
 			txt := msg_text(&m, app.locale)
@@ -4498,7 +4486,7 @@ app_frame :: proc "c" (
 		sp := &g_app.splits[active_si]
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
-		comp_h = composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments))
+		comp_h = cgo_dock_h(&g_app, composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments))) // composer_go.odin
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
 		col_x = comp_r.x
@@ -4695,7 +4683,7 @@ app_frame :: proc "c" (
 		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
 		if !on_peek && diff_view_event(&g_app, ev) do continue
 		if !on_peek && sched_event(&g_app, ev) do continue // schedules_ui.odin
-		if !on_peek && !is_home && !active_no_composer && active_si < 0 && active_live != nil && layer_at(&g_app, ev.x, ev.y) == .Sheet && (turn_open_event(&g_app, active_live, ev, cev, chat_vp) || turn_pages_event(&g_app, active_live, ev, cev, chat_vp)) do continue // turn_pages.odin
+		if !on_peek && !is_home && !active_no_composer && active_live != nil && layer_at(&g_app, ev.x, ev.y) == .Sheet && !(active_si >= 0 && ev.kind == .Mouse_Down && split_hover_seams(&g_app.split_vis, ev.x, ev.y, (ev.mods & MOD_ALT) != 0) > 0) && (turn_open_event(&g_app, active_live, ev, cev, chat_vp) || turn_pages_event(&g_app, active_live, ev, cev, chat_vp)) do continue // turn_pages.odin
 		#partial switch ev.kind {
 		case .Mouse_Move:
 			g_app.mouse_x = ev.x
@@ -6771,7 +6759,7 @@ app_frame :: proc "c" (
 	composer_text_frame_begin()
 	col_x, col_w, g_app.reply_inset = chat_column_rect(chat_sheet, is_home)
 	if active_si < 0 do queue_chat_frame(&g_app, (is_home || active_no_composer) ? nil : app_active_store_thread(&g_app)) // queue_chat.odin
-	anim |= cgo_frame(&g_app, (is_home || active_no_composer) ? nil : app_active_store_thread(&g_app), active_si < 0, col_x, col_w, dt) // composer_go.odin
+	if active_si < 0 do anim |= cgo_frame(&g_app, (is_home || active_no_composer) ? nil : app_active_store_thread(&g_app), true, col_x, col_w, dt) // composer_go.odin; a split's comes with its layout
 	comp_h = cgo_dock_h(&g_app, composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments)))
 	if active_si < 0 do comp_h = composer_shown_h(comp_h, composer_h_key(is_home, g_app.active_agent, active_si))
 	home_block_h = f32(32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0))
@@ -6791,7 +6779,7 @@ app_frame :: proc "c" (
 		sp := &g_app.splits[active_si]
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
-		comp_h = composer_shown_h(composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments)), composer_h_key(is_home, g_app.active_agent, active_si))
+		comp_h = composer_shown_h(cgo_dock_h(&g_app, composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments))), composer_h_key(is_home, g_app.active_agent, active_si))
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
 		split_hold_step(&g_app, hdr_h, comp_h) // split_hold.odin: the pane in hand
@@ -6800,6 +6788,11 @@ app_frame :: proc "c" (
 		g_app.split_vis.corner_r = corner_r
 		col_x = comp_r.x
 		col_w = comp_r.w
+		if active_live != nil do turn_pages_pick(active_live.id) // turn_pages.odin: the focus may have moved
+		f_inset := split_pane_inset(&g_app.split_vis, sp.focused) // chat_stream.odin
+		f_col_x, f_col_w := split_body_x(&g_app.split_vis, sp.focused) + f_inset, g_app.split_vis.pane_body_w[sp.focused] - f_inset
+		f_is_chat := sp.panes[sp.focused] >= 0 && sp.panes[sp.focused] < g_app.agent_count && row_kind(&g_app.agents[sp.panes[sp.focused]]) == .Chat
+		anim |= cgo_frame(&g_app, (is_home || active_no_composer || !f_is_chat) ? nil : active_live, true, f_col_x, f_col_w, dt) // composer_go.odin: the focused pane's lines
 		notice_pad := gemini_banner(active_live, comp_r, 0, g_app.locale).pad
 		g_app.split_vis.pane_vp_rects[sp.focused].h = max(0, g_app.split_vis.pane_vp_rects[sp.focused].h - notice_pad)
 		chat_vp = g_app.split_vis.pane_vp_rects[sp.focused]
@@ -6822,12 +6815,17 @@ app_frame :: proc "c" (
 			coasting := p_scroll.coast > 0
 			anim |= scroll_area_step(p_scroll, p_vp.h, dt) // scroll_physics.odin
 			if coasting && !pa.saved_follow do pa.saved_follow = chat_follow_near_bottom(p_scroll.offset, p_scroll.content_h, p_vp.h)
-			p_lay := chat_lay(&g_split_h_cache[pi], g_app.split_vis.pane_body_w[pi], chat_sm, true)
+			p_inset := split_pane_inset(&g_app.split_vis, pi) // chat_stream.odin
+			g_app.last_chat_vp_h = p_vp.h
+			turn_pages_sync(&g_app, p_live, g_app.split_vis.pane_body_w[pi] - p_inset, p_vp.h, chat_sm, &th, pane = true) // turn_pages.odin
+			turn_open_sync(&g_app, p_live, g_app.split_vis.pane_body_w[pi] - p_inset)
+			p_lay := chat_lay(&g_split_h_cache[pi], g_app.split_vis.pane_body_w[pi], chat_sm, true, p_inset, chat_table_room(g_app.split_vis.pane_rects[pi]))
 			chat_place(&g_app, pa, p_live, &p_lay, p_scroll, pi == sp.focused ? &g_app.words_sel : nil, p_vp.h, &th, pa.saved_follow && !p_scroll.dragging, false, need_split_measure || g_app.split_vis.pane_auto_scroll[pi]) // chat_anchor.odin
 			g_app.split_vis.pane_auto_scroll[pi] = false
 			pa.saved_scroll_offset = p_scroll.offset
 			pa.has_saved_scroll = true
 		}
+		if active_live != nil && !active_no_composer do g_app.last_chat_vp_h = g_app.split_vis.pane_vp_rects[sp.focused].h
 		if is_home do col_x, col_w, home_top_y, comp_h, comp_r, lg = split_draft_home_layout(&g_app, active_si, hdr_h)
 	} else {
 		ap_card_pad := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact) : 0.0
@@ -7069,6 +7067,7 @@ app_frame :: proc "c" (
 			sp := &g_app.splits[active_si]
 			vis := &g_app.split_vis
 			split_draw_ground(&dl, vis, sheet_drawn_rect(sheet, width, height), &th) // split_motion.odin
+			chat_stream_frame_begin(&g_app) // chat_stream.odin: the hit lists every pane's chat fills
 			for k in 0 ..< sp.pane_count {
 				pi := split_draw_order(vis, sp, k)
 				ai := sp.panes[pi]
@@ -7180,101 +7179,24 @@ app_frame :: proc "c" (
 				if !p_top_blur do toolbar_top_fade(&dl, p_scroll_y) // toolbar.odin: fallback alpha fade when top blur is inactive
 				p_mx, p_my := mx, my
 				mx, my := chat_float_mouse(p_vp, mx, my)
-				cy := p_vp.y + 16.0 + chat_find_room(p_live, p_scroll, is_foc ? &g_app.words_sel : nil) - scroll_shown(p_scroll) // chat_find.odin
+				p_cgo_q0 := dl.count
+				p_cgo_k0, p_cgo_k1: i32
+				if is_foc && cgo_covers(mx, my) do mx, my = -1e6, -1e6 // composer_go.odin: the box is over the words
+				cy := p_vp.y + chat_stream_top(true) + chat_find_room(p_live, p_scroll, is_foc ? &g_app.words_sel : nil) - scroll_shown(p_scroll) // chat_find.odin
 				if p_live != nil {
-					if is_foc {
-						words_interact_reset(&g_app.words_wi, scroll_shown(p_scroll), p_vp)
-						user_fold_begin() // user_fold.odin
-						_ = chat_find_chat_begin(&g_app, p_live) // chat_find.odin
-						split_turns_begin(p_live.id, p_vp.h) // turn_nav.odin
+					if is_foc do split_turns_begin(p_live.id, p_vp.h) // turn_nav.odin
+					p_model := is_foc ? cur_model : model_spec_by_id(p_live.model_id)
+					p_inset := split_pane_inset(vis, pi) // chat_stream.odin
+					cs := Chat_Stream{
+						live = p_live, a = pa, ai = ai, model = p_model, comp = is_foc ? comp : thread_composer(&g_app, p_live, p_model),
+						col_x = p_col_x, col_w = p_col_w, inset = p_inset, vp = p_vp, draw_vp = p_draw_vp, sm = chat_sm,
+						scroll = p_scroll, cache = &g_split_h_cache[pi],
+						wi = is_foc ? &g_app.words_wi : nil, sel = is_foc ? &g_app.words_sel : nil, split = true, zoom = u64(pi + 1),
 					}
-					wi_ptr := is_foc ? &g_app.words_wi : nil
-					sel_ptr := is_foc ? &g_app.words_sel : nil
-					p_cache := &g_split_h_cache[pi]
-					chat_height_cache_bind(p_cache, p_live.id, len(p_live.messages))
-					p_lay := chat_lay(p_cache, p_col_w, chat_sm, true)
-					p_noted := false
-					p_from := chat_from(p_live) // chat_open.odin
-					p_reading := !pa.saved_follow && !p_scroll.dragging
-					for &m, mi in p_live.messages {
-						if mi < p_from do continue
-						m_live := p_live.running && mi == len(p_live.messages) - 1
-						if reply_steered_away(&m, m_live, p_live.id, mi) do continue // msg_header.odin
-						m_key := chat_msg_look(&g_app, p_live, mi, &p_lay, -1).key // chat_anchor.odin
-						m_y := cy
-						m_text_y: f32
-						if is_foc {
-							p_doc_y := m_y + scroll_shown(p_scroll) - p_vp.y
-							chat_find_note_msg(mi, p_doc_y)
-							if m.from_user do split_turns_record(p_doc_y)
-						}
-						if ce, ok := chat_height_cache_get(p_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, p_draw_vp) {
-							anim |= chat_anchor_note(&pa.anchor, &p_noted, mi, cy + p_scroll.over - p_vp.y, ce, p_scroll.offset, p_col_w, chat_sm, p_reading)
-							cy += ce.total_h
-							continue
-						}
-						f_run0, f_seg0 := g_app.words_wi.run_count, g_app.words_wi.seg_count
-						m_waits := g_words_img_waits
-						defer {
-							me := Chat_Height_Entry{key = m_key, total_h = cy - m_y, rec_h = cy - m_y, text_y = m_text_y, waiting = g_words_img_waits != m_waits}
-							chat_height_cache_put(p_cache, mi, me)
-							anim |= chat_anchor_note(&pa.anchor, &p_noted, mi, m_y + p_scroll.over - p_vp.y, me, p_scroll.offset, p_col_w, chat_sm, p_reading)
-						}
-						defer if is_foc do chat_find_note_runs(mi, &g_app.words_wi, f_run0, f_seg0)
-						if m.from_user {
-							u_zoom := ZOOM_KEY_CHAT | u64(pi + 1) << 40 | u64(mi) << 8
-							u_ref_mask := m.att_refs >= ATT_REFS_V1 ? inline_ref_mask(m.text, m.attachments[:]) : 0
-							split_max_bw := min(p_col_w * 0.80, 420.0)
-							u_pics := user_msg_only_pictures(&m) // no bubble (inline_images.odin)
-							u_att_h := user_att_block_h(m.attachments[:], split_max_bw, !u_pics)
-							_ = draw_user_attachments(&dl, m.attachments[:], p_col_x + p_col_w, cy, split_max_bw, &th, u_zoom, u_ref_mask)
-							cy += u_att_h
-							if !u_pics {
-								u_disp := user_msg_display_text(&m) // images in place (inline_images.odin)
-								bw, bh, wrap_w, text_dx := split_user_bubble_size(u_disp, p_col_w, chat_sm.body_pt, m.user_open, m.fold) // msg_header.odin
-								br := Rect{p_col_x + p_col_w - bw, cy, bw, bh}
-								draw_surface(&dl, br, 2, SPLIT_BUBBLE_R, &th, 0)
-								tx, ty := br.x + text_dx, br.y + SPLIT_BUBBLE_PAD_Y
-								u_fold := user_fold(u_disp, wrap_w, chat_sm.body_pt, SPLIT_BUBBLE_LH, m.user_open, m.fold)
-								u_live := is_foc && !blocked // the focused chat takes the clicks
-								cmd_names_want(&g_app, p_live, &m) // command_pill.odin
-								user_bubble_draw_content(&dl, br, m.text, u_disp, m.attachments[:], u_zoom, tx, ty, wrap_w, chat_sm.body_pt, SPLIT_BUBBLE_LH, u_fold, &th, wi_ptr, sel_ptr, is_foc ? mi : -1, u_live ? mx : -1e6, u_live ? my : -1e6) // user_fold.odin
-								cy += bh
-							}
-							cy += 14.0
-							cy += setup_cards_draw_after_msg(&dl, p_live, mi, p_col_x, cy, p_col_w, p_vp, &th, mx, my, blocked || !is_foc) // setup_card.odin
-						} else {
-							mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : p_live.model_id)
-							draw_agent_logo(&dl, mspec.logo_id, p_col_x + 7.0, cy + 8.0, 12.5, agent_logo_tint(mspec.logo_id, &th))
-							draw_text_ellipsized(&dl, mspec.label, p_col_x + 20.0, Rect{p_col_x + 20.0, cy, max(20, p_col_w - 20.0), 16.0}, max(20, p_col_w - 20.0), 11.5, th.text_muted, .Regular)
-							cy += 20.0
-							m_text_y = cy - m_y
-							cy += turn_stopped_line(&dl, &m, p_col_x, cy, p_col_w, &th, g_app.locale) // turn_pages.odin
-							if len(m.text) > 0 && m.text != STEERED_TEXT && m.text != TURN_STOPPED_TEXT {
-								sm_q0 := dl.count
-								g_code_wrap_text = code_wrap_text_key(p_live.id, &m) // words_code.odin
-								cy += words_layout_or_draw_metal(&dl, m.text, m_live, p_col_x, cy, p_col_w, chat_sm, &th, false, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !is_foc, wi_ptr, sel_ptr, chat_table_room(p_vp)) + 8.0
-								g_code_wrap_text = 0
-								stream_mask_apply(&dl, sm_q0, p_live.id, mi, len(m.text), m_live, text_bottom = cy - 8.0, rtl = words_doc_is_rtl_cached(m.text))
-							}
-							cy += ask_answered_rows(&dl, &m, p_col_x, cy, p_col_w, &th, g_app.locale) // ask_ui.odin
-							cy += setup_cards_draw_after_msg(&dl, p_live, mi, p_col_x, cy, p_col_w, p_vp, &th, mx, my, blocked || !is_foc) // setup_card.odin
-						}
-					}
-					if p_live.running {
-						draw_agent_activity_row(&dl, p_col_x, cy, p_col_w, &g_app, ai, &th)
-						idle_label_tick_seconds() // the mark runs in Core Animation
-						cy += 34.0
-					}
-					if is_foc || len(p_live.queued) > 0 { // queue_chat.odin
-						p_spare: Composer_Followup_Hit
-						qh, q_anim := queue_chat_draw(&dl, p_live, is_foc ? comp : thread_composer(&g_app, p_live, model_spec_by_id(p_live.model_id)), p_col_x, cy, p_col_w, chat_sm.body_pt, &th, mx, my, blocked || !is_foc, is_foc ? &g_app.composer_followup_hit : &p_spare, is_foc)
-						cy += qh
-						anim |= q_anim
-					}
-					cy += setup_cards_draw_trailing(&dl, p_live, p_col_x, cy, p_col_w, p_vp, &th, mx, my, blocked || !is_foc) // setup_card.odin
-					cy += turn_resume_draw_banner(&dl, &g_app, p_live, p_col_x, cy, p_col_w, p_vp, &th, mx, my, blocked || !is_foc) // turn_resume.odin
-					cy += chat_error_draw(&dl, &g_app, p_live, p_col_x, cy, p_col_w, chat_sm.body_pt, p_vp, &th, mx, my, blocked) // chat_error_card.odin
+					s_anim, s_ambient: bool
+					cy, s_anim, s_ambient, p_cgo_k0, p_cgo_k1 = chat_draw_stream(&dl, &g_app, &cs, &th, mx, my, blocked) // chat_stream.odin
+					anim |= s_anim
+					ambient_anim |= s_ambient
 				} else {
 					for &m in row_offline_msgs(pa) {
 						txt := privacy_redact_text(msg_text(&m, g_app.locale), context.temp_allocator)
@@ -7302,7 +7224,7 @@ app_frame :: proc "c" (
 				}
 				p_scroll.content_h = (cy + scroll_shown(p_scroll)) - p_vp.y + 12.0
 				if p_live != nil && !p_scroll.dragging {
-					p_lay := chat_lay(&g_split_h_cache[pi], p_col_w, chat_sm, true)
+					p_lay := chat_lay(&g_split_h_cache[pi], p_col_w, chat_sm, true, split_pane_inset(vis, pi), chat_table_room(pr))
 					if add := chat_open_step(&g_app, p_live, &p_lay, &th); add > 0 {
 						p_scroll.content_h += add
 						if is_foc {
@@ -7339,15 +7261,13 @@ app_frame :: proc "c" (
 						}
 					}
 				}
+				if p_live != nil && is_foc do anim |= cgo_chat_end(&dl, &g_app, p_vp, p_cgo_q0, p_cgo_k0, p_cgo_k1, &th, mx, my, blocked, dt) // composer_go.odin
 				dl.fade = fade_old
 				dl.clip = vp_old
 				split_body_drawn(&dl, vis, sp, pi, p_q0) // split_motion.odin: lines about to break anew
 				p_stack_top := p_vp.y + p_vp.h + COMPOSER_FLOAT_GAP_SPLIT
 				composer_blur_chat_end(&dl, p_blur, p_q0, cy, p_vp, p_comp, sheet_drawn_rect(sheet, width, height), 14.0, pr.y + pr.h, p_stack_top, g_app.size_tier, &th, COMPOSER_BLUR_LEAD_SPLIT, pane_top = pr.y, scroll_y = p_scroll_y, top_blur = p_top_blur, top_lead = COMPOSER_BLUR_TOP_LEAD_SPLIT)
-				if p_live != nil && is_foc {
-					msg_actions_begin()
-					msg_actions_selection_bar(&dl, &g_app, p_vp, &th, mx, my, blocked)
-				}
+				if p_live != nil && is_foc do msg_actions_selection_bar(&dl, &g_app, p_vp, &th, mx, my, blocked) // its rows came with the chat (chat_stream.odin)
 				if p_live != nil && is_foc && chat_find_targets(p_live) do chat_find_bar_draw(&dl, &g_app, p_vp, &th)
 				anim |= draw_overlay_scrollbar(&dl, p_vp, p_scroll, mx, my, &th, dt)
 				mx, my = p_mx, p_my // the pane's header & composer below take the real pointer
@@ -7362,16 +7282,47 @@ app_frame :: proc "c" (
 				// Bottom composer per pane (focused pane = full interactive composer; unfocused = quiet clickable card)
 				if is_foc {
 					p_ph := comp.busy ? tr(g_app.locale, .Followup_Placeholder) : tr(g_app.locale, .Reply_Placeholder)
-					_, pc_att_r, pc_mode_r, pc_send_r := draw_ff_input_message(
-						&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop,
-						!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
-						behavior_is_open(&g_app.beh, ID_MODE_MENU),
-						g_app.send_btn_scale.value,
-						&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
-						g_app.composer_attachments[:], &g_app.composer_att_hit,
-						&g_app.voice, &g_app.composer_voice_hit,
-						p_blur, model_chip(cur_model, true),
-					)
+					pc_att_r, pc_mode_r, pc_send_r: Rect
+					p_cgo_r, p_cgo_clip, p_cgo_anim := cgo_box_frame(&g_app, p_comp, dt) // composer_go.odin
+					anim |= p_cgo_anim
+					if p_live != nil && cgo_loose() { // the box is in the chat, or on its way: the same as the single chat
+						_, pc_att_r, pc_mode_r, _ = draw_ff_input_message(
+							&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop,
+							!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
+							behavior_is_open(&g_app.beh, ID_MODE_MENU),
+							g_app.send_btn_scale.value,
+							&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
+							g_app.composer_attachments[:], &g_app.composer_att_hit,
+							&g_app.voice, &g_app.composer_voice_hit,
+							p_blur, model_chip(cur_model, true), .Row,
+						)
+						if cgo_away(&g_app) do cgo_dock_draw(&dl, &g_app, p_comp, p_ph, &th, mx, my, blocked)
+						p_cgo_old := clip_push(&dl, p_cgo_clip)
+						p_cgo_bg := composer_blur_bg_rgb(&th)
+						draw_rect(&dl, p_cgo_r, Color{p_cgo_bg[0], p_cgo_bg[1], p_cgo_bg[2], 1}, COMPOSER_RADIUS) // solid: it passes over words
+						_, _, _, pc_send_r = draw_ff_input_message(
+							&dl, cgo_whole(p_cgo_r), &g_app.composer_field, cgo_placeholder(&g_app, p_ph), model_trigger_label(cur_model), cur_model.logo_id, comp.stop && !cgo_away(&g_app),
+							!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
+							behavior_is_open(&g_app.beh, ID_MODE_MENU),
+							g_app.send_btn_scale.value,
+							&th, g_app.size_tier, cgo_dragging() ? -1e6 : mx, my, blocked, out_ime_rect,
+							g_app.composer_attachments[:], &g_app.composer_att_hit,
+							&g_app.voice, &g_app.composer_voice_hit,
+							false, {}, .Box,
+						)
+						dl.clip = p_cgo_old
+					} else {
+						_, pc_att_r, pc_mode_r, pc_send_r = draw_ff_input_message(
+							&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop && !cgo_has_notes(),
+							!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
+							behavior_is_open(&g_app.beh, ID_MODE_MENU),
+							g_app.send_btn_scale.value,
+							&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
+							g_app.composer_attachments[:], &g_app.composer_att_hit,
+							&g_app.voice, &g_app.composer_voice_hit,
+							p_blur, model_chip(cur_model, true),
+						)
+					}
 					tips_composer(&g_app, pc_att_r, pc_mode_r, pc_send_r, comp, blocked)
 					composer_footer_draw(&dl, &g_app, pc_mode_r, p_comp, p_live, false, cur_model.provider, &th, mx, my, blocked) // permissions, schedule, context
 				} else {
@@ -7525,366 +7476,21 @@ app_frame :: proc "c" (
 				cgo_q0 := dl.count
 				cgo_k0, cgo_k1: i32
 				chat_y0 := scroll_shown(&g_app.chat_scroll)
-				find_room_val := chat_find_room(active_live, &g_app.chat_scroll, &g_app.words_sel) // chat_find.odin
-				base_y := chat_vp.y + 18.0 + find_room_val - chat_y0
-				cy := base_y
+				cy := chat_vp.y + chat_stream_top(false) + chat_find_room(active_live, &g_app.chat_scroll, &g_app.words_sel) - chat_y0
 				msg_scroller_begin_frame(&g_app.msg_scroller)
-				msg_actions_begin()
-				reply_logos_begin() // msg_header.odin
+				chat_stream_frame_begin(&g_app) // chat_stream.odin
 
 				if active_live != nil {
-					words_interact_reset(&g_app.words_wi, chat_y0, chat_vp)
-					user_fold_begin() // user_fold.odin
-					_ = chat_find_chat_begin(&g_app, active_live) // chat_find.odin
-					g_app.steps_hit_count = 0
-					g_app.reply_hit_count = 0
-					subagents_frame_begin() // subagents.odin
-					last_had_steps := false
-					chat_height_cache_bind(&g_app.chat_h_cache, active_live.id, len(active_live.messages))
-					grp_live := group_live_idx(active_live) // main agent's streaming reply; tagged agents have their own blocks (group_chat.odin)
-					grp_inline := grp_live >= 0 && grp_live != len(active_live.messages) - 1
-					msg_from := chat_from(active_live) // chat_open.odin
-					n_msgs := len(active_live.messages)
-					chat_vis_rev := visual_state_rev()
-					chat_cw_rev := code_wrap_rev()
-					chat_td_rev := tool_details_rev()
-					chat_img_gen := diri_os_image_gen()
-					chat_priv := privacy_mode_active()
-					chat_tbl_wide := chat_table_room(chat_vp)
-					m_lay := chat_lay(&g_app.chat_h_cache, col_w, chat_sm, false, g_app.reply_inset, chat_tbl_wide)
-					m_noted := false
-					m_reading := !chat_following(&g_app.chat_follow) && !chat_gliding(&g_app.chat_follow) && !g_app.chat_scroll.dragging
-					can_fast := !active_live.running && !cgo_open() && !g_app.chat_h_cache.slide && !g_search.jump_active && !g_find.frame_on
-					fast_hit := can_fast && chat_height_cache_fast_ok(&g_app.chat_h_cache, msg_from, n_msgs, col_w, g_app.reply_inset, chat_sm, find_room_val, chat_tbl_wide, g_app.size_tier, g_app.locale, chat_priv, g_app.client.dirty_version, chat_vis_rev, chat_cw_rev, chat_td_rev, chat_img_gen)
-					rail_copied := fast_hit
-					any_pending_or_carried := false
-					loop_start := msg_from
-					if fast_hit {
-						append(&g_app.msg_scroller.items, ..g_app.chat_h_cache.fast.rail_items[:])
-						loop_start = chat_height_cache_find_first_vis(&g_app.chat_h_cache, msg_from, n_msgs, base_y, chat_draw_vp.y - CHAT_CULL_MARGIN)
-						// Back up to start of a same-author reply run so run_y_start stays exact.
-						for loop_start > msg_from && loop_start < n_msgs && !active_live.messages[loop_start].from_user && reply_head_kind(active_live.messages[:], loop_start, active_live.model_id) == .Continue {
-							loop_start -= 1
-						}
-						if m_reading && a.anchor.id != 0 && a.anchor.offset == g_app.chat_scroll.offset {
-							an_mi := int(a.anchor.id) - 1
-							if an_mi >= msg_from && an_mi < loop_start {
-								ae := g_app.chat_h_cache.entries[an_mi]
-								anim |= chat_anchor_note(&a.anchor, &m_noted, an_mi, base_y + ae.y_off + g_app.chat_scroll.over - chat_vp.y, ae, g_app.chat_scroll.offset, col_w, chat_sm, m_reading)
-							}
-						}
-						if loop_start < n_msgs {
-							cy = base_y + g_app.chat_h_cache.entries[loop_start].y_off
-						} else {
-							cy = base_y + g_app.chat_h_cache.fast.total_h
-						}
+					cs := Chat_Stream{
+						live = active_live, a = a, ai = g_app.active_agent, model = cur_model, comp = comp,
+						col_x = col_x, col_w = col_w, inset = g_app.reply_inset, vp = chat_vp, draw_vp = chat_draw_vp, sm = chat_sm,
+						scroll = &g_app.chat_scroll, cache = &g_app.chat_h_cache, follow = &g_app.chat_follow, rail = &g_app.msg_scroller,
+						wi = &g_app.words_wi, sel = &g_app.words_sel,
 					}
-					run_y_start: f32 = 0
-					in_reply_run := false
-					for mi := loop_start; mi < n_msgs; mi += 1 {
-						m := &active_live.messages[mi]
-						if fast_hit && cy > chat_draw_vp.y + chat_draw_vp.h + CHAT_CULL_MARGIN {
-							if m_reading && a.anchor.id != 0 && a.anchor.offset == g_app.chat_scroll.offset {
-								an_mi := int(a.anchor.id) - 1
-								if an_mi >= mi && an_mi < n_msgs {
-									ae := g_app.chat_h_cache.entries[an_mi]
-									anim |= chat_anchor_note(&a.anchor, &m_noted, an_mi, base_y + ae.y_off + g_app.chat_scroll.over - chat_vp.y, ae, g_app.chat_scroll.offset, col_w, chat_sm, m_reading)
-								}
-							}
-							cy = base_y + g_app.chat_h_cache.fast.total_h
-							break
-						}
-						if reply_steered_away(m, mi == grp_live, active_live.id, mi) { // msg_header.odin
-							if !fast_hit && mi < len(g_app.chat_h_cache.entries) {
-								g_app.chat_h_cache.entries[mi].y_off = cy - base_y
-								g_app.chat_h_cache.entries[mi].total_h = fam_result_h(active_live, mi)
-							}
-							if fh := fam_result_h(active_live, mi); fh > 0 { // family.odin: what a session it opened brought back
-								if cy + fh > chat_draw_vp.y && cy < chat_draw_vp.y + chat_draw_vp.h do fam_result_draw(&dl, active_live, mi, col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, &th, mx, my, blocked)
-								cy += fh
-							}
-							continue
-						}
-						if m.mention.pending || m.mention.failed do any_pending_or_carried = true
-						msg_y_start := cy
-						if !fast_hit && mi < len(g_app.chat_h_cache.entries) {
-							g_app.chat_h_cache.entries[mi].y_off = msg_y_start - base_y
-						}
-						search_note_msg_y(mi, msg_y_start + chat_y0 - chat_vp.y)
-						chat_find_note_msg(mi, msg_y_start + chat_y0 - chat_vp.y)
-						f_run0, f_seg0 := g_app.words_wi.run_count, g_app.words_wi.seg_count
-						// Off-screen messages with a known height are skipped: no parse, shaping or draw.
-						m_is_last := (mi == n_msgs - 1)
-						m_live := mi == grp_live
-						_ = m_is_last
-						m_look := chat_msg_look(&g_app, active_live, mi, &m_lay, grp_live) // chat_anchor.odin
-						r_head, r_ends := m_look.head, m_look.ends
-						m_text_y: f32
-						if m.from_user {
-							in_reply_run = false
-						} else if !in_reply_run || r_head != .Continue {
-							run_y_start = msg_y_start
-							in_reply_run = true
-						}
-						if ce, ok := chat_height_cache_get(&g_app.chat_h_cache, mi, m_look.key); ok && chat_block_offscreen(cy, ce.total_h, chat_draw_vp) {
-							if !rail_copied {
-								doc_y := msg_y_start + chat_y0 - chat_vp.y
-								if m.from_user {
-									paired := ""
-									if mi + 1 < n_msgs && !active_live.messages[mi + 1].from_user {
-										paired = active_live.messages[mi + 1].text
-									}
-									msg_scroller_record_item(&g_app.msg_scroller, mi, doc_y, ce.rec_h, m.text, paired)
-								} else {
-									if m_live && len(subagents_parent_steps(m, active_live.id, mi)) > 0 do last_had_steps = true
-								}
-							}
-							anim |= chat_anchor_note(&a.anchor, &m_noted, mi, cy + g_app.chat_scroll.over - chat_vp.y, ce, g_app.chat_scroll.offset, col_w, chat_sm, m_reading)
-							cy += ce.total_h + cgo_skip(mi, cy + ce.text_y) // composer_go.odin
-							continue
-						}
-						m_cgo: f32
-						m_key := m_look.old ? chat_msg_look_now(&g_app, active_live, mi, &m_lay, grp_live).key : m_look.key
-						prev_cached_h := mi < len(g_app.chat_h_cache.entries) ? g_app.chat_h_cache.entries[mi].total_h : f32(-1)
-						m_waits := g_words_img_waits
-						defer {
-							total := cy - msg_y_start - m_cgo // what is open in it is added where heights are added up (composer_go.odin)
-							me := Chat_Height_Entry{key = m_key, total_h = total, rec_h = m.from_user ? total - USER_TURN_GAP : max(24.0, total), text_y = m_text_y, waiting = g_words_img_waits != m_waits, w = col_w, inset = g_app.reply_inset}
-							chat_height_cache_put(&g_app.chat_h_cache, mi, me)
-							if fast_hit && abs(total - prev_cached_h) > 0.01 {
-								fast_hit = false
-								g_app.chat_h_cache.fast.valid = false
-							}
-							anim |= chat_anchor_note(&a.anchor, &m_noted, mi, msg_y_start + g_app.chat_scroll.over - chat_vp.y, me, g_app.chat_scroll.offset, col_w, chat_sm, m_reading)
-							chat_find_note_runs(mi, &g_app.words_wi, f_run0, f_seg0)
-						}
-						if m.from_user {
-							max_bw := user_bubble_max_w(col_w)
-							// Attachments: thumbnails + file chips in a row above the bubble (msg_header.odin)
-							att_h, u_bub_h, lh, used_w := chat_user_block_h(m, col_w, chat_sm.body_pt)
-							u_ref_mask := m.att_refs >= ATT_REFS_V1 ? inline_ref_mask(m.text, m.attachments[:]) : 0
-							att_r := draw_user_attachments(&dl, m.attachments[:], col_x + col_w, cy, max_bw, &th, ZOOM_KEY_CHAT | u64(mi) << 8, u_ref_mask)
-							cy += att_h
-							bw, text_dx := user_bubble_fit(used_w, 14.0, USER_BUBBLE_R, max_bw) // msg_header.odin
-							bh := u_bub_h
-							br := Rect{col_x + col_w - bw, cy, bw, bh}
-							tx := br.x + text_dx
-							if bh <= 0 do br = Rect{att_r.x, att_r.y, att_r.w, att_r.h} // attachments only: the row is the message
-							u_wrap := max(60.0, max_bw - 28.0)
-							u_disp := bh > 0 ? user_msg_display_text(m) : "" // images in place (inline_images.odin)
-							u_fold := bh > 0 ? user_fold(u_disp, u_wrap, chat_sm.body_pt, lh, m.user_open, m.fold) : User_Fold{} // user_fold.odin
-							// The prompt sent from the home is still on its way here (home_send.odin).
-							carried := bh > 0 && home_send_take_bubble(active_live.id, mi, m.text, br, tx, br.y + 9, u_wrap, chat_sm.body_pt, lh, u_disp, m.attachments[:], u_fold)
-							if carried do any_pending_or_carried = true
-							if bh > 0 do cmd_names_want(&g_app, active_live, m) // command_pill.odin
-							if bh > 0 && !carried do draw_surface(&dl, br, 2, USER_BUBBLE_R, &th, 0)
-							if bh > 0 && !carried {
-								user_bubble_draw_content(&dl, br, m.text, u_disp, m.attachments[:], ZOOM_KEY_CHAT | u64(mi) << 8, tx, br.y + 9, u_wrap, chat_sm.body_pt, lh, u_fold, &th, &g_app.words_wi, &g_app.words_sel, mi, blocked ? -1e6 : mx, blocked ? -1e6 : my)
-							}
-							if bh > 0 && m.mention.direct do fam_bubble_name(&dl, &g_app, m, br, col_x, &th, mx, my, blocked) // family.odin
-							cy += bh + USER_TURN_GAP
-							msg_actions_user_row(&dl, &g_app, active_live, mi, br, &th, mx, my, blocked)
-							cy += setup_cards_draw_after_msg(&dl, active_live, mi, col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, chat_vp, &th, mx, my, blocked) // setup_card.odin
-							if !rail_copied {
-								// Pair user prompt with next assistant reply for Preview Rail card description (beui.dev spec!)
-								paired := ""
-								if mi + 1 < n_msgs && !active_live.messages[mi + 1].from_user {
-									paired = active_live.messages[mi + 1].text
-								}
-								msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + chat_y0 - chat_vp.y, att_h + bh, prompt_strip_side(m.text), paired)
-							}
-						} else {
-							// Group-chat author: logo in the left gutter on the first reply of a run (msg_header.odin)
-							rx, rw := col_x + g_app.reply_inset, col_w - g_app.reply_inset // chat_column.odin
-							mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : active_live.model_id)
-							m_name := fam_block_name(&g_app, m, mspec.label) // family.odin
-							cy = draw_reply_head(&dl, r_head, cy, col_x, col_w, m_name, g_app.locale, &th)
-							paged := turn_pages_on(active_live, mi) // turn_pages.odin
-							headed := !paged && len(m.steps) == 0 && turn_pages_head_only(m)
-							reply_y := cy
-							r_live := m_live || m.mention.pending
-							if r_head != .Continue || paged || turn_pages_done_bound(active_live, mi) { // a resumed turn carries the turning logo too
-								// Steady while live: the ticking "· 4s" and the sidebar's working mark (Core Animation) show the work (idle_ticks.odin)
-								draw_reply_logo(&dl, mspec, r_live ? 0 : msg_timestamp(active_live.messages[:], mi), rx, r_head == .Named ? cy - REPLY_NAME_H : cy, paged && turn_pages_breathes(mspec), g_app.elapsed_sec, &th, blocked, paged ? turn_pages_mark(mspec, &th) : Reply_Mark{scale = 1})
-							}
-							if r_head == .Named do group_register_name_hit(&g_app, m, col_x, cy, m_name)
-							cy += reply_content_pad(m, paged || headed || len(m.steps) > 0)
-
-							// iMessage-style cross-agent reply attribution bar (click jumps to child session!)
-							if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 && !group_is_block(m) {
-								rbar_r, rbar_h, _ := draw_reply_quote_bar(&dl, rx, cy, rw, &m.mention, &th, mx, my, blocked)
-								if g_app.reply_hit_count < len(g_app.reply_hits) && len(m.mention.child_thread_id) > 0 {
-									rh := &g_app.reply_hits[g_app.reply_hit_count]
-									rh^ = Reply_Bar_Hit{r = rbar_r}
-									cn := min(len(m.mention.child_thread_id), len(rh.child_tid_buf))
-									copy(rh.child_tid_buf[:cn], m.mention.child_thread_id[:cn])
-									rh.child_tid_len = cn
-									g_app.reply_hit_count += 1
-								}
-								cy += rbar_h + 4.0
-							}
-
-							is_last := m_live
-							is_live_run := m_live
-							psteps, pmetas := subagents_parent_steps_meta(m, active_live.id, mi) // subagents.odin
-							tp_box: Tp_Text_Box
-							if paged {
-								last_had_steps = true
-								tp_box = turn_pages_draw(&dl, &g_app, active_live, rx, cy, rw, chat_vp, &th, mx, my, blocked)
-								cy += turn_pages_h()
-							} else if headed {
-								hd_args := Work_Log_Args{worked_secs = m.worked_secs, locale = g_app.locale, still = true, head = turn_pages_head_words(m, g_app.locale)}
-								if lh := turn_pages_done_bound(active_live, mi) ? turn_pages_leaf_head(active_live, g_app.locale) : ""; len(lh) > 0 do hd_args.head = lh
-								if turn_pages_done_bound(active_live, mi) do turn_pages_draw_leaving(&dl, &g_app, active_live, rx, reply_y, rw, chat_vp, &th)
-								_ = draw_work_log(&dl, Rect{rx, cy, rw, WL_HEAD_H}, nil, nil, hd_args, nil, 0, g_app.elapsed_sec, &th, g_app.size_tier, mx, my, blocked)
-								cy += WL_HEAD_H + TP_DONE_GAP
-							} else if len(psteps) > 0 {
-								if is_last do last_had_steps = true
-								is_open := msg_steps_is_open(m, is_live_run)
-								wl_key := subagent_msg_key(active_live.id, mi)
-								wl_sm := sub_slot(wl_key, true)
-								psteps = ask_label_steps(m, psteps, wl_sm.parent_src[:], g_app.locale) // ask_ui.odin
-								act_buf: [32]u8
-								act_lbl, act_meta: string
-								if is_live_run && !agent_activity_card_shown(&g_app, g_app.active_agent) do act_lbl, act_meta = agent_activity_display(&g_app, g_app.active_agent, act_buf[:])
-								wl_args := Work_Log_Args{
-									worked_secs = m.worked_secs, running = is_live_run, expanded = is_open, scroll_y = m.steps_scroll_y,
-									live_label = act_lbl, live_meta = act_meta, show_loader = r_head == .Continue,
-									locale = g_app.locale, still = g_marks_still,
-									thread_id = active_live.id, msg_idx = mi, cwd = active_live.cwd,
-									open_steps = wl_sm.open_steps[:], src_map = wl_sm.parent_src[:],
-									folds = !is_live_run && turn_pages_folds(m), head = turn_pages_head_words(m, g_app.locale),
-								}
-								if turn_pages_done_bound(active_live, mi) {
-									if lh := turn_pages_leaf_head(active_live, g_app.locale); len(lh) > 0 do wl_args.head = lh
-									turn_pages_draw_leaving(&dl, &g_app, active_live, rx, reply_y, rw, chat_vp, &th)
-								}
-								sh, wl_content_h, _ := measure_work_log(psteps, pmetas, rw, wl_args, g_app.size_tier, wl_sm.open_groups[:])
-								steps_sa := is_open && !wl_args.folds ? steps_list_follow(m, active_live.id, mi, wl_content_h, is_live_run) : nil
-								wl_args.scroll_y = m.steps_scroll_y
-								wl := draw_work_log(&dl, Rect{rx, cy, rw, sh}, psteps, pmetas, wl_args, wl_sm, wl_key, g_app.elapsed_sec, &th, g_app.size_tier, mx, my, blocked, steps_sa) // work_log.odin
-								tog_r, lst_r, max_sy := wl.toggle_r, wl.list_r, wl.max_scroll_y
-								if wl.animating do ambient_anim = true // one pass of the shimmer over a new step
-								_ = turn_pages_note_head(active_live, mi, tog_r) // it opens on release: pulled left, it turns the pages
-								if g_app.steps_hit_count < len(g_app.steps_hits) {
-									g_app.steps_hits[g_app.steps_hit_count] = Steps_Hit{
-										msg_idx      = mi,
-										toggle_r     = tog_r,
-										list_r       = lst_r,
-										max_scroll_y = max_sy,
-									}
-									g_app.steps_hit_count += 1
-								}
-								if is_live_run do idle_label_tick_seconds() // idle_ticks.odin: only its "· 4s" changes (a loader, if shown, runs in Core Animation)
-								if wl_args.folds do cy += turn_open_draw(&dl, &g_app, active_live, mi, rx, cy + sh, rw, chat_vp, &th, mx, my, blocked)
-								cy += sh + (wl_args.folds ? TP_DONE_GAP : 10.0)
-							}
-							if sa_h, sa_anim := subagents_draw(&dl, m, active_live.id, mi, rx, cy, rw, thread_subagents_live(active_live, mi), &th, mx, my, blocked, cur_model.provider); sa_h > 0 {
-								cy += sa_h
-								if sa_anim do ambient_anim = true
-							}
-							m_text_y = cy - msg_y_start
-							if !turn_pages_folds(m) do cy += turn_stopped_line(&dl, m, rx, cy, rw, &th, g_app.locale) // turn_pages.odin
-							if tp_box.on { // the words on the front page
-								sm_q0 := dl.count
-								tp_clip := clip_push(&dl, tp_box.clip)
-								tp_h := words_layout_or_draw_metal(&dl, m.text, is_live_run, rx, tp_box.y, rw, chat_sm, &th, false, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel)
-								stream_mask_apply(&dl, sm_q0, active_live.id, mi, len(m.text), is_live_run, text_bottom = tp_box.y + tp_h, rtl = words_doc_is_rtl_cached(m.text))
-								dl.clip = tp_clip
-							} else if len(m.text) > 0 && m.text != STEERED_TEXT && !paged && m.text != TURN_STOPPED_TEXT {
-								tp_run0, tp_y0 := g_app.words_wi.run_count, cy
-								sm_q0 := dl.count
-								g_code_wrap_text = code_wrap_text_key(active_live.id, m) // words_code.odin
-								cgo_t, cgo_my := cgo_text_begin(&dl, &g_app.words_wi, &g_app.words_sel, mi, cy, my) // composer_go.odin
-								cgo_h := words_layout_or_draw_metal(&dl, m.text, is_live_run, rx, cy, rw, chat_sm, &th, false, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, cgo_my, blocked, &g_app.words_wi, &cgo_t.sel, chat_tbl_wide) + 8.0
-								cy += cgo_h
-								g_code_wrap_text = 0
-								stream_mask_apply(&dl, sm_q0, active_live.id, mi, len(m.text), is_live_run, text_bottom = cy - 8.0, rtl = words_doc_is_rtl_cached(m.text))
-								m_cgo = cgo_text_end(&dl, &g_app.words_wi, &cgo_t, cgo_h)
-								cy += m_cgo
-								if turn_pages_done_bound(active_live, mi) {
-									turn_pages_proofs(&dl, &g_app, active_live, Rect{rx, tp_y0, rw, cy - 8.0 - tp_y0}, tp_run0, chat_vp, &th, mx, my, blocked)
-									turn_pages_answer_aside(&dl, sm_q0)
-								}
-							}
-							if turn_pages_done_bound(active_live, mi) do turn_pages_draw_leaf(&dl, &g_app, active_live, rx, reply_y, rw, chat_vp, &th, mx, my, blocked)
-							if gb_h, gb_anim := group_draw_block_body(&dl, &g_app, m, rx, cy, rw, chat_sm, &th, mx, my, blocked); gb_h > 0 {
-								cy += gb_h // a tagged agent's streaming text, its "•••", or why it couldn't reply
-								if gb_anim do ambient_anim = true
-							}
-							if grp_inline && m_live && !last_had_steps {
-								cy += draw_reply_thinking_row(&dl, &g_app, g_app.active_agent, model_spec_by_id(active_live.model_id), rx, cy, rw, false, &th, blocked) + 8.0
-								idle_label_tick_seconds() // idle_ticks.odin: "Thinking · 4s" moves once a second
-							}
-							cy += ask_answered_rows(&dl, m, rx, cy, rw, &th, g_app.locale, true) // ask_ui.odin
-							cy += reply_meta_h(r_live || !r_ends) // reserved hover row only on the last reply of a run (msg_header.odin)
-							if r_ends {
-								msg_actions_assistant_row(&dl, &g_app, active_live, mi, Rect{rx, run_y_start, rw, cy - run_y_start}, cy - REPLY_META_H, rx, rw, chat_vp, &th, mx, my, blocked)
-							} else {
-								_, end_mi := reply_run_bounds(active_live.messages[:], mi, active_live.id, active_live.model_id, grp_live)
-								msg_actions_register_row(Rect{rx, msg_y_start, rw, cy - msg_y_start}, end_mi, false)
-							}
-							cy += setup_cards_draw_after_msg(&dl, active_live, mi, rx, cy, rw, chat_vp, &th, mx, my, blocked) // setup_card.odin
-							cy = msg_y_start + turn_pages_floor(&g_app, active_live, mi, cy - msg_y_start - m_cgo) + m_cgo // turn_pages.odin; the room opened in it comes on top
-						}
-					}
-					if !rail_copied && !fast_hit && can_fast && !any_pending_or_carried {
-						f := &g_app.chat_h_cache.fast
-						f.valid = true
-						f.from = msg_from
-						f.count = n_msgs
-						f.col_w = col_w
-						f.reply_inset = g_app.reply_inset
-						f.sm = chat_sm
-						f.find_room = find_room_val
-						f.table_wide = chat_tbl_wide
-						f.size_tier = g_app.size_tier
-						f.locale = g_app.locale
-						f.privacy = chat_priv
-						f.dirty_ver = g_app.client.dirty_version
-						f.text_epoch = g_msg_text_epoch
-						f.vis_rev = chat_vis_rev
-						f.code_wrap_rev = chat_cw_rev
-						f.tool_det_rev = chat_td_rev
-						f.cmd_names_rev = g_cmd_names_rev
-						f.code_font_gen = g_code_font_gen
-						f.img_gen = chat_img_gen
-						f.ui_rev = g_chat_height_ui_rev
-						f.total_h = cy - base_y
-						clear(&f.rail_items)
-						append(&f.rail_items, ..g_app.msg_scroller.items[:])
-					}
-					if active_live.running && !last_had_steps && !grp_inline {
-						// Working line in the reply's gutter slot; before the reply exists it carries the logo.
-						lm := len(active_live.messages) > 0 ? &active_live.messages[len(active_live.messages) - 1] : nil
-						pend := lm == nil || lm.from_user
-						if pend {
-							pk := reply_head_for(active_live.messages[:], active_live.model_id, active_live.model_id)
-							cy = draw_reply_head(&dl, pk, cy, col_x, col_w, cur_model.label, g_app.locale, &th)
-						}
-						if turn_pages_on(active_live, n_msgs) { // turn_pages.odin: the reply's place, before it exists
-							tp_x := col_x + g_app.reply_inset
-							tp_spec := model_spec_by_id(active_live.model_id)
-							if pend do draw_reply_logo(&dl, tp_spec, 0, tp_x, cy, turn_pages_breathes(tp_spec), g_app.elapsed_sec, &th, blocked, turn_pages_mark(tp_spec, &th))
-							_ = turn_pages_draw(&dl, &g_app, active_live, tp_x, cy, col_w - g_app.reply_inset, chat_vp, &th, mx, my, blocked)
-							cy += turn_pages_h()
-						} else {
-							cy += draw_reply_thinking_row(&dl, &g_app, g_app.active_agent, model_spec_by_id(active_live.model_id), col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, pend, &th, blocked)
-						}
-						idle_label_tick_seconds() // idle_ticks.odin; the breathing logo runs in Core Animation
-					}
-					cy += plan_card_draw(&dl, active_live, col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, chat_sm, &th, mx, my, blocked, g_app.elapsed_sec) // agent_events_ui.odin
-					cy += setup_cards_draw_trailing(&dl, active_live, col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, chat_vp, &th, mx, my, blocked) // setup_card.odin
-					cy += limit_draw_banner(&dl, &g_app, active_live, col_x, cy, col_w, &th, mx, my) // usage_limit.odin
-					cy += turn_resume_draw_banner(&dl, &g_app, active_live, col_x, cy, col_w, chat_vp, &th, mx, my, blocked) // turn_resume.odin
-					cy += chat_error_draw(&dl, &g_app, active_live, col_x, cy, col_w, chat_sm.body_pt, chat_vp, &th, mx, my, blocked) // chat_error_card.odin
-					cgo_k0 = dl.count
-					qh, q_anim := queue_chat_draw(&dl, active_live, comp, col_x, cy, col_w, chat_sm.body_pt, &th, mx, my, blocked, &g_app.composer_followup_hit) // queue_chat.odin
-					cgo_k1 = dl.count
-					cy += qh
-					anim |= q_anim
-					turn_pages_draw_proof(&dl, &g_app, active_live, col_x + g_app.reply_inset, col_w - g_app.reply_inset, chat_vp, &th)
-					if turn_pages_moving() do anim = true
+					s_anim, s_ambient: bool
+					cy, s_anim, s_ambient, cgo_k0, cgo_k1 = chat_draw_stream(&dl, &g_app, &cs, &th, mx, my, blocked) // chat_stream.odin
+					anim |= s_anim
+					ambient_anim |= s_ambient
 				} else {
 					msgs := row_offline_msgs(a)
 					for &m, mi in msgs {
@@ -7972,6 +7578,7 @@ app_frame :: proc "c" (
 				ask_below := (ask_ap_h > 0 ? ask_ap_h + 8.0 : 0.0)
 				tp_q0 := dl.count
 				if draw_ask_card(&dl, &g_app, comp_r, ask_below, &th, mx, my, blocked, dt) do anim = true // ask_ui.odin
+				turn_pages_pick(active_live.id) // a split drew every chat's
 				turn_pages_draw_flight(&dl, tp_q0, &th) // turn_pages.odin
 				stack := ask_below + ask_dock_pad(&g_app, comp_r.w)
 				if active_live.gemini_retrying || len(active_live.last_error) > 0 {

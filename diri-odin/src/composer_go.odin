@@ -13,7 +13,7 @@ package diri
 //
 // What is written at a place is an ordinary draft (thread_drafts.odin) whose key carries the place:
 // "<thread>\x1f<mi>.<unit>\x1f<the words it is about>". So notes survive a switch of chats and a restart.
-// Only the single chat does this; in a split the box stays at its pane's end.
+// In a split the focused pane's chat does the same, with its own scroll (cgo_scroll, cgo_hold_still).
 
 import "core:fmt"
 import "core:slice"
@@ -129,6 +129,31 @@ cgo_still :: proc() -> bool {
 }
 
 cgo_src :: proc(p: ^Cgo_Place) -> string {return string(p.src[:p.src_n])}
+
+// The chat the box is in scrolls here: the sheet's, or the focused pane's in a split.
+@(private = "file")
+cgo_scroll :: proc(app: ^App_State) -> ^Scroll_Area {return chat_active_scroll(app)} // split_panes.odin
+
+// The chat stops following its end while the box is in it or in the hand. A pane follows by its row's
+// `saved_follow` (chat_follow.odin).
+@(private = "file")
+cgo_hold_still :: proc(app: ^App_State) {
+	if split_active_index(app) < 0 {
+		app.chat_follow.mode = Chat_Read{}
+	} else if app.active_agent >= 0 && app.active_agent < app.agent_count {
+		app.agents[app.active_agent].saved_follow = false
+	}
+}
+
+// The box is home again: the chat follows its end if that end is in view.
+@(private = "file")
+cgo_follow_again :: proc(app: ^App_State) {
+	if split_active_index(app) >= 0 {
+		app.chat_follow.pane_settle = true // chat_follow_pane_settle, once the pane is laid out
+	} else if _, reading := app.chat_follow.mode.(Chat_Read); reading {
+		app.chat_follow.mode = Chat_Settle{}
+	}
+}
 cgo_queue_place :: proc(id: string) -> (p: Cgo_Place) {
 	p.kind = .Queue
 	p.src_n = copy(p.src[:], id)
@@ -227,7 +252,7 @@ cgo_go :: proc(app: ^App_State, to: Cgo_Place) {
 	to := to
 	if cgo_same(&g.place, &to) do return
 	live := app_active_store_thread(app)
-	if live == nil || split_active_index(app) >= 0 do return
+	if live == nil do return
 	if g.tid_n == 0 do g.tid_n = copy(g.tid[:], live.id)
 	if to.kind == .Line do for &gp in g.gaps[:g.gap_n] do if cgo_same(&gp.place, &to) do to = gp.place // the same words, so the same draft
 	q := -1
@@ -239,7 +264,7 @@ cgo_go :: proc(app: ^App_State, to: Cgo_Place) {
 	g.fly_from, g.fly_new = from_home ? g.dock_y : g.box.y, true
 	g.place = to
 	g.see, g.settle, g.walk = to.kind != .Home, to.kind == .Home, 0
-	if to.kind == .Line do app.chat_follow.mode = Chat_Read{} // the chat holds still under the hand
+	if to.kind == .Line do cgo_hold_still(app) // the chat holds still under the hand
 	thread_draft_bind(app) // thread_drafts.odin: swaps the words
 	if to.kind != .Queue && !g.drag && !cgo_box_empty(app) do g.fly_new, g.fly = false, {} // words were waiting there: that box takes over where it is
 	if to.kind == .Queue {
@@ -343,7 +368,7 @@ cgo_remove_emptied :: proc(app: ^App_State, live: ^Store_Thread) -> bool {
 
 // Enter or the send button. False: an ordinary message, sent the ordinary way.
 cgo_enter :: proc(app: ^App_State, live: ^Store_Thread, comp: Composer_Send, mode: Maybe(Followup_Mode)) -> bool {
-	if app != &g_app || live == nil || split_active_index(app) >= 0 do return false
+	if app != &g_app || live == nil do return false
 	g := &g_cgo
 	if g.place.kind == .Queue {
 		if cgo_remove_emptied(app, live) do return true
@@ -407,7 +432,7 @@ cgo_sending :: proc() -> bool {return g_cgo.sending}
 
 // Arrows with an empty box walk it through the chat; with ⌥ they move the waiting message being edited.
 cgo_arrow :: proc(app: ^App_State, live: ^Store_Thread, ev: Event) -> bool {
-	if app != &g_app || live == nil || (ev.key != .Up && ev.key != .Down) || split_active_index(app) >= 0 do return false
+	if app != &g_app || live == nil || (ev.key != .Up && ev.key != .Down) do return false
 	g := &g_cgo
 	up := ev.key == .Up
 	if (ev.mods & MOD_ALT) != 0 && g.place.kind == .Queue {
@@ -420,7 +445,7 @@ cgo_arrow :: proc(app: ^App_State, live: ^Store_Thread, ev: Event) -> bool {
 	}
 	if ev.mods != 0 || g.covered || g.place.kind == .Queue || !cgo_box_empty(app) || g_cq.n > 0 do return false
 	if !up && g.place.kind == .Home do return false
-	if !cgo_step(app, up ? -1 : 1) && up && app.chat_scroll.offset > 1 do g.walk, g.walk_n = -1, 12
+	if !cgo_step(app, up ? -1 : 1) && up && cgo_scroll(app).offset > 1 do g.walk, g.walk_n = -1, 12
 	return true
 }
 
@@ -474,7 +499,7 @@ cgo_double :: proc(app: ^App_State) {
 // On the empty box: it can be carried to a line.
 cgo_hold :: proc(app: ^App_State, dock: Rect, x, y: f32) {
 	g := &g_cgo
-	if app != &g_app || split_active_index(app) >= 0 || app_active_store_thread(app) == nil || g.place.kind == .Queue || !cgo_box_empty(app) || g_cq.n > 0 do return
+	if app != &g_app || app_active_store_thread(app) == nil || g.place.kind == .Queue || !cgo_box_empty(app) || g_cq.n > 0 do return
 	g.hold, g.drag = true, false
 	g.press_x, g.press_y, g.hold_y = x, y, y
 	g.grab = y - cgo_box_r(dock).y
@@ -486,7 +511,7 @@ cgo_mouse_move :: proc(app: ^App_State, x, y: f32) -> bool {
 	g.hold_y = y
 	if !g.drag && abs(x - g.press_x) + abs(y - g.press_y) > 7 {
 		g.drag = true
-		app.chat_follow.mode = Chat_Read{}
+		cgo_hold_still(app)
 	}
 	if g.drag do cgo_carry(app)
 	return g.drag
@@ -832,7 +857,7 @@ cgo_frame :: proc(app: ^App_State, live: ^Store_Thread, on: bool, col_x, col_w, 
 		if bottom > 0 {
 			d: f32
 			if over := bottom - (g.vp.y + g.vp.h - 8); over > 0 do d = over
-			else if short := g.vp.y + 24 - top; short > 0 do d = -min(short, app.chat_scroll.offset)
+			else if short := g.vp.y + 24 - top; short > 0 do d = -min(short, cgo_scroll(app).offset)
 			if abs(d) > 0.5 {
 				shift += still ? d : d * min(1, dt * 14)
 				anim = true
@@ -853,12 +878,13 @@ cgo_frame :: proc(app: ^App_State, live: ^Store_Thread, on: bool, col_x, col_w, 
 		anim = true
 	}
 	if shift != 0 {
-		app.chat_scroll.offset = max(0, app.chat_scroll.offset + shift)
+		sa := cgo_scroll(app)
+		sa.offset = max(0, sa.offset + shift)
 		if app.active_agent >= 0 && app.active_agent < app.agent_count do app.agents[app.active_agent].anchor.id = 0
 	}
 	if g.settle && !anim {
 		g.settle = false
-		if _, reading := app.chat_follow.mode.(Chat_Read); reading do app.chat_follow.mode = Chat_Settle{}
+		cgo_follow_again(app)
 	}
 	g.dim.target = cgo_away(app) && !(g.place.kind == .Queue && g.drag) ? 1 : 0
 	if still do g.dim = spring_init(g.dim.target)
@@ -1045,8 +1071,8 @@ cgo_chat_end :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, q0, k0, k1: i32,
 	}
 	if g.walk != 0 { // the line above wasn't laid out; the chat has come down for it
 		g.walk_n -= 1
-		if cgo_step(app, g.walk) || g.walk_n <= 0 || app.chat_scroll.offset <= 0 do g.walk = 0
-		else do app.chat_scroll.offset = max(0, app.chat_scroll.offset - 120)
+		if cgo_step(app, g.walk) || g.walk_n <= 0 || cgo_scroll(app).offset <= 0 do g.walk = 0
+		else do cgo_scroll(app).offset = max(0, cgo_scroll(app).offset - 120)
 		anim = true
 	}
 	us := cgo_all_units(app)
@@ -1076,7 +1102,7 @@ cgo_chat_end :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, q0, k0, k1: i32,
 	}
 	// What a click would answer: a soft patch behind the words. It comes once the pointer rests, so
 	// crossing the chat lights nothing, and then glides from line to line.
-	off := app.chat_scroll.offset
+	off := cgo_scroll(app).offset
 	g.hov_for += dt
 	if off != g.hov_off { // scrolling: gone, with the text it was behind
 		g.hov.y.value += g.hov_off - off

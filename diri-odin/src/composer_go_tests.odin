@@ -923,3 +923,150 @@ test_composer_is_one_box :: proc(t: ^testing.T) {
 	testing.expect_value(t, ac_composer(), "also bump the version")
 	testing.expect_value(t, cg_boxes(b), 1)
 }
+
+// The same in a split beside a browser: the focused chat's lines can be answered where they are, the box
+// stays inside its pane, and the browser pane has none of it.
+@(test)
+test_composer_goes_to_a_line_beside_a_browser :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved: string
+	home: string
+	peer := cg_begin(t, "composer-go-split", &saved, &home)
+	defer cg_end(&saved, home, peer)
+	if peer < 0 do return
+	cg_push(peer, home, nil, running = false)
+	cg_open()
+	chat := g_app.active_agent
+	bi := create_browser_session(&g_app, 0, "") // no URL: no web view is made
+	if !testing.expect(t, bi >= 0, "browser row") do return
+	bslot := row_browser_slot(&g_app.agents[bi]) or_else -1
+	defer {
+		if bslot >= 0 do g_app.browser_used[bslot] = false
+		g_app.splits = {}
+	}
+	chat = find_agent_idx_by_id(&g_app, "g-a")
+	select_agent(&g_app, chat)
+	sc_settle(3)
+	if !testing.expect(t, split_put(&g_app, bi, chat, .Right, true), "the browser joins the chat") do return
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "g-a"))
+	sc_settle(10)
+	si := split_active_index(&g_app)
+	if !testing.expect(t, si >= 0, "split") do return
+	sp := &g_app.splits[si]
+	cpi := -1
+	for pi in 0 ..< sp.pane_count do if sp.panes[pi] == find_agent_idx_by_id(&g_app, "g-a") do cpi = pi
+	if !testing.expect(t, cpi >= 0 && sp.focused == cpi, "the chat's pane has the focus") do return
+	pane := g_app.split_vis.pane_rects[cpi]
+
+	// Its reply is laid out in places that can be answered, all inside the chat's pane.
+	us := cgo_all_units(&g_app)
+	testing.expectf(t, len(us) == 8, "the same places as the single chat (%d)", len(us))
+	for &u in us {
+		r := g_app.words_wi.runs[u.run0].r
+		testing.expectf(t, r.x >= pane.x && r.x + r.w <= pane.x + pane.w + 0.5, "unit %d.%d inside the pane (%v in %v)", u.mi, u.id, r, pane)
+	}
+	testing.expect(t, g_msg_act.row_count > 0, "its messages have their actions")
+
+	// A click on a line opens the chat there; the box sits in the pane, under the line.
+	ac_type("also bump the version")
+	next, _ := cg_unit("One refresh at a time")
+	if !cg_click_unit(t, "There are three ways") do return
+	testing.expect(t, cgo_away(&g_app), "the box left")
+	u2, _ := cg_unit("There are three ways")
+	next2, _ := cg_unit("One refresh at a time")
+	testing.expectf(t, next2.y0 > next.y0 + 45, "room opened (%.1f -> %.1f)", next.y0, next2.y0)
+	b := cgo_box_r({})
+	testing.expectf(t, b.y >= u2.y1 && b.y + b.h <= next2.y0, "the box sits in the room (%v, %.1f-%.1f)", b, u2.y1, next2.y0)
+	testing.expectf(t, b.x >= pane.x && b.x + b.w <= pane.x + pane.w + 0.5, "the box stays in the pane (%v in %v)", b, pane)
+	testing.expect_value(t, ac_composer(), "")
+	ac_type("which one is safest?")
+	sc_shot("go-split-open")
+
+	// Enter sends one message with the words it is about, then what was held at the end.
+	_ = ac_drain(peer)
+	sc_key(.Enter)
+	w := ac_drain(peer)
+	testing.expectf(t, strings.count(w, `"op":"send"`) == 1, "one send: %q", w)
+	testing.expectf(t, strings.contains(w, `> There are three ways to fix it.\n\nwhich one is safest?\n\nalso bump the version`), "the line, the answer, then the rest: %q", w)
+	testing.expect(t, !cgo_away(&g_app) && !cgo_has_notes())
+	sc_settle(4)
+
+	// The browser pane focused: nothing in it can be answered, and the chat beside it doesn't take the box.
+	focus_split_pane(&g_app, si, 1 - cpi)
+	sc_settle(4)
+	testing.expect_value(t, len(cgo_all_units(&g_app)), 0)
+	sc_key(.Up)
+	testing.expect(t, !cgo_away(&g_app), "keys in the browser pane leave the chat alone")
+}
+
+// A file named in a reply, in a chat split with a browser: a click opens it in Files, as one more pane of
+// the same split, at its line.
+@(test)
+test_file_link_in_a_split_opens_beside_it :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved: string
+	home: string
+	peer := cg_begin(t, "file-link-split", &saved, &home)
+	defer cg_end(&saved, home, peer)
+	if peer < 0 do return
+	repo := fmt.aprintf("%s/web", home) // the frames below free what is temporary
+	defer delete(repo)
+	g_fl_inline = true // file_links.odin: found on this thread, so the frame after the click has it
+	defer {
+		g_fl_inline = false
+		// Files resolves paths against the index's root: leave none for this repository, which goes away.
+		files_index_free(g_fv.idx)
+		g_fv.idx, g_fv.idx_cwd_len, g_fv.doc = nil, 0, nil
+		g_dv.mode = .Changes
+	}
+	_ = os.make_directory_all(fmt.tprintf("%s/src", repo))
+	werr := os.write_entire_file(fmt.tprintf("%s/src/session.ts", repo), transmute([]u8)string("export let pending = null\nexport async function token() {\n  return pending\n}\n"))
+	testing.expect(t, werr == nil, "the file is written")
+	_, git_ok := cp_git(repo, {"init", "-q"})
+	if !testing.expect(t, git_ok, "git init") do return
+	cg_push(peer, home, nil, running = false, reply = "The race is in src/session.ts:2, where two refreshes start at once.")
+	cg_open()
+	fv_index_load_now(repo)
+	sc_settle(4)
+	bi := create_browser_session(&g_app, 0, "") // no URL: no web view is made
+	if !testing.expect(t, bi >= 0, "browser row") do return
+	bslot := row_browser_slot(&g_app.agents[bi]) or_else -1
+	defer {
+		if bslot >= 0 do g_app.browser_used[bslot] = false
+		g_app.splits = {}
+	}
+	chat := find_agent_idx_by_id(&g_app, "g-a")
+	if !testing.expect(t, split_put(&g_app, bi, chat, .Right, true), "the browser joins the chat") do return
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "g-a"))
+	fv_index_load_now(repo) // file_view.odin: another test may have left another repository's index
+	sc_settle(10)
+	si := split_active_index(&g_app)
+	if !testing.expect(t, si >= 0 && g_app.splits[si].pane_count == 2, "chat and browser") do return
+
+	link: Rect
+	for l in g_app.words_wi.links[:g_app.words_wi.link_count] do if strings.contains(l.url, "src/session.ts") do link = l.r
+	if !testing.expectf(t, link.w > 0, "the file's name is a link in the pane (%d links)", g_app.words_wi.link_count) do return
+	cg_click(link.x + link.w * 0.5, link.y + link.h * 0.5)
+	opened := false
+	for _ in 0 ..< 60 {
+		sc_settle(1)
+		if g_fv.doc != nil && g_fv.doc.rel == "src/session.ts" {
+			opened = true
+			break
+		}
+	}
+	testing.expectf(t, opened, "src/session.ts is open in Files (doc %v)", g_fv.doc != nil)
+	si = split_active_index(&g_app)
+	if !testing.expect(t, si >= 0, "still a split") do return
+	sp := &g_app.splits[si]
+	kinds: bit_set[Session_Kind]
+	for pi in 0 ..< sp.pane_count do if sp.panes[pi] >= 0 do kinds += {row_kind(&g_app.agents[sp.panes[pi]])}
+	testing.expectf(t, sp.pane_count == 3 && kinds == {.Chat, .Browser, .Diff}, "Files is a third pane of the same split (%d panes, %v)", sp.pane_count, kinds)
+	sc_shot("file-link-split")
+}
