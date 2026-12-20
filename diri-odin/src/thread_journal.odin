@@ -860,6 +860,9 @@ jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object) {
 		jid := json_obj_str(obj, "j", "")
 		if len(jid) == 0 do return
 		turn := json_obj_bool(obj, "turn", false)
+		// The app's own record can come after the daemon's: each writes what a full disk held back
+		// when it can (save_keep.odin). It brings back neither a message taken out nor a closed chat.
+		if !turn && jr.unqueued[jid] do return
 		// The app may not know the id yet (older send path): key the thread by the message.
 		if len(tid) == 0 do tid = fmt.tprintf("t-%s", jid[2:] if len(jid) > 2 else jid)
 		t := jr_thread(jr, tid)
@@ -872,7 +875,7 @@ jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object) {
 		}
 		if t.created == 0 do t.created = ts
 		t.updated = max(t.updated, ts)
-		t.closed = false
+		if turn || ts > t.closed_at do t.closed = false
 		if v := json_obj_str(obj, "g", ""); len(v) > 0 do t.group_path = strings.clone(v, jr.alloc)
 		if v := json_obj_str(obj, "cwd", ""); len(v) > 0 do t.cwd = strings.clone(v, jr.alloc)
 		if v := json_obj_str(obj, "m", ""); len(v) > 0 do t.model = strings.clone(v, jr.alloc)

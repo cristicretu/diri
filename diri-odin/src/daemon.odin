@@ -3016,6 +3016,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	for !d.quit_requested {
 		if dterm_sigterm_seen() { // shutdown or logout: save and go (dterm_daemon.odin)
 			daemon_save_state(&d)
+			if save_kept_any() do _ = save_kept_retry(now = true)
 			if len(g_dlife_exit_reason) == 0 do g_dlife_exit_reason = "signal 15 (SIGTERM: logout, restart, launchctl or kill)"
 			break
 		}

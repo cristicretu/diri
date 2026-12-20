@@ -680,8 +680,20 @@ void diri_append_torn(int32_t fd, int32_t on) {
 }
 
 // `data` ends with its newline. 0, -2 when the disk has no room, -1 for anything else.
+static int32_t append_record(int32_t fd, const uint8_t *data, int32_t len);
+
+// The app and the daemon both append. The lock keeps one from taking back a cut piece while the
+// other writes after it. Given up after a few ms: a frozen process must not freeze the other.
 int32_t diri_append_record(int32_t fd, const uint8_t *data, int32_t len) {
     if (fd < 0) return -1;
+    int locked = 0;
+    for (int i = 0; i < 50 && !(locked = flock(fd, LOCK_EX | LOCK_NB) == 0) && errno == EWOULDBLOCK; i++) usleep(100);
+    int32_t rc = append_record(fd, data, len);
+    if (locked) flock(fd, LOCK_UN);
+    return rc;
+}
+
+static int32_t append_record(int32_t fd, const uint8_t *data, int32_t len) {
     if (fd < 1024 && (g_torn[fd / 64] >> (fd % 64) & 1)) {
         ssize_t n;
         do n = write(fd, "\n", 1); while (n < 0 && errno == EINTR);

@@ -1201,3 +1201,27 @@ test_journal_stale_snapshot_keeps_waiting_followup :: proc(t: ^testing.T) {
 	for &m in st.threads[0].messages do if m.jid == "m-3" do got += 1
 	testing.expect_value(t, got, 1)
 }
+
+// Each process writes what a full disk held back when it can, so the app's record of a message can
+// come after the daemon's word that it was taken out, or that its chat was closed.
+@(test)
+test_journal_late_app_record_brings_nothing_back :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := jt_dir("lateapp")
+	defer os.remove_all(dir)
+	gone := journal_user_line({tid = "t-l", jid = "m-2", text = "taken out", group_idx = -1, ts = 11})
+	last := journal_user_line({tid = "t-l", jid = "m-1", text = "start", group_idx = -1, ts = 10})
+	lines := []string{
+		journal_user_line({tid = "t-l", jid = "m-1", text = "start", group_idx = -1, turn = true, ts = 10}),
+		gone,
+		`{"r":"d","th":"t-l","j":"m-2","ts":12}`,
+		`{"r":"x","th":"t-l","ts":13}`,
+		last, gone,
+	}
+	_ = os.write_entire_file(fmt.tprintf("%s/%s", dir, JOURNAL_THREADS_FILE), fmt.tprintf("%s\n", strings.join(lines, "\n", context.temp_allocator)))
+	jr: Journal_Replay
+	journal_load(&jr, dir, true)
+	defer journal_replay_destroy(&jr)
+	testing.expect(t, jr.by_id["t-l"].closed, "still closed")
+	testing.expect(t, !("m-2" in jr.by_jid), "still taken out")
+}

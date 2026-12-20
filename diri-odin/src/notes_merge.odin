@@ -32,7 +32,7 @@ note_take_disk :: proc(ed: ^Note_Editor_State) -> bool {
 	stamp := note_doc_stamp(ed.doc.id)
 	if stamp == 0 || stamp == ed.disk_stamp do return false
 	theirs: Note_Doc
-	if !note_doc_load(ed.doc.id, &theirs) {
+	if !note_doc_load(ed.doc.id, &theirs, disk = true) {
 		note_doc_destroy(&theirs)
 		return false
 	}
