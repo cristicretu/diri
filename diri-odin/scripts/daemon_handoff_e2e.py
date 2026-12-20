@@ -64,6 +64,7 @@ elif "SCEN_UPGRADE" in first:
     out({"type": "control_request", "request_id": "req-up", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [{"question": "Pick a color?", "header": "Color", "options": [{"label": "Red", "description": "Warm"}, {"label": "Blue", "description": "Cool"}], "multiSelect": False}]}, "tool_use_id": "toolu_q"}})
     mark(3, wait=False)  # question pending; the answer on stdin releases it
     ans = sys.stdin.readline()
+    while ans and '"req-up"' not in ans: ans = sys.stdin.readline()  # the daemon asks things of its own too
     open(os.path.join(D, "answer.json"), "w").write(ans)
     picked = "none"
     try:
@@ -234,7 +235,10 @@ class Env:
         self.sock = os.path.join(self.root, "d.sock")
         self.state = os.path.join(self.root, "state.json")
         self.log = open(os.path.join(self.root, "daemon.log"), "ab")
-        self.env = dict(os.environ, HOME=self.home, FAKE_DIR=self.fake, DIRI_DAEMON_NO_REHOME="1")
+        # Only the fake agents: with the caller's PATH the daemon found the real `claude` first, and with
+        # its environment, the real account.
+        self.env = {"HOME": self.home, "PATH": os.path.join(self.home, ".local", "bin") + ":/usr/bin:/bin:/usr/sbin:/sbin",
+                    "SHELL": "/bin/sh", "TMPDIR": os.environ.get("TMPDIR", "/tmp"), "FAKE_DIR": self.fake, "DIRI_DAEMON_NO_REHOME": "1"}
         refuse_real_daemon(self.sock, self.state, self.home)
         self.bins = bins
         self.proc = None

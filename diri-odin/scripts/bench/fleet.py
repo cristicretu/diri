@@ -13,7 +13,7 @@ the time it was written. A client on the daemon's socket (what the app is) repor
 
 usage: fleet.py --work DIR [--diri build/diri-odin] [--agents 500] [--rate 20] [--secs 20] [--json FILE]
 """
-import argparse, collections, ctypes, json, os, re, shutil, socket, subprocess, threading, time
+import argparse, collections, ctypes, json, os, re, shutil, signal, socket, subprocess, threading, time
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--work", required=True); ap.add_argument("--diri", default="build/diri-odin")
@@ -21,6 +21,8 @@ ap.add_argument("--agents", type=int, default=500); ap.add_argument("--rate", ty
 ap.add_argument("--secs", type=float, default=20); ap.add_argument("--tool-every", type=int, default=100)
 ap.add_argument("--pad", type=int, default=0, help="extra letters in every piece: 250 makes a 100 KB reply in 20 s")
 ap.add_argument("--nofile", type=int, default=256, help="open files the daemon may start with (256 is what launchd gives)")
+ap.add_argument("--upgrade", help="another build: the daemon switches to it while all agents write")
+ap.add_argument("--kill", action="store_true", help="kill -9 every agent at once and see that the daemon notices")
 ap.add_argument("--json"); ap.add_argument("--profile", help="write a `sample` of the streaming daemon here")
 a = ap.parse_args()
 a.diri = os.path.abspath(a.diri); a.work = os.path.realpath(a.work); here = os.path.dirname(os.path.abspath(__file__))
@@ -103,6 +105,17 @@ try:
     out["start_cpu_s"] = round(usage(daemon.pid)[0] - cpu_start, 2)
     t1 = now_us(); cpu0, _ = usage(daemon.pid); window = max(3, a.secs - (t1 - t0) / 1e6 - 2); end = t1 + window * 1e6
     if a.profile: subprocess.Popen(["sample", str(daemon.pid), "3", "-file", a.profile], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if a.upgrade:  # the daemon switches to another build under working agents (daemon_handoff.odin): the same process, sockets and agents
+        c.send({"op": "daemon_upgrade", "exe": os.path.abspath(a.upgrade), "force": True}); u = now_us()
+        while not c.events["daemon_upgraded"] and now_us() - u < 60e6 and daemon.poll() is None: time.sleep(0.005)
+        out["upgrade_ms"] = round((now_us() - u) / 1000) if c.events["daemon_upgraded"] else None
+    if a.kill:  # every agent dies at once, as when the Mac runs out of memory
+        kids = subprocess.run(["pgrep", "-P", str(daemon.pid), "-f", f"{a.work}/bin/claude"], capture_output=True, text=True).stdout.split()
+        k = now_us()
+        for p in kids: os.kill(int(p), signal.SIGKILL)
+        while now_us() - k < 60e6 and subprocess.run(["pgrep", "-P", str(daemon.pid), "-f", f"{a.work}/bin/claude"], capture_output=True).stdout: time.sleep(0.02)
+        out["killed"], out["cleared_ms"] = len(kids), round((now_us() - k) / 1000)
+        time.sleep(1); st = json.load(open(f"{a.work}/state.json")); out["still_running"] = sum(t.get("running", False) for t in st["threads"])
     ask, peak = [], 0  # a second connection, as another window is: connect to the state it asked for
     while now_us() < end and daemon.poll() is None:
         s = socket.socket(socket.AF_UNIX); q = now_us()
