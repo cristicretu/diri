@@ -5,7 +5,7 @@ import "core:strings"
 
 // ── Closing sessions ─────────────────────────────────────────────────────────
 // One path for every close a person asks for: ⌘W, middle-click, the row menu and ⌫. It acts on the
-// whole sidebar selection when there is one, asks first when Settings › General says so, and then shows
+// whole sidebar selection when there is one, asks first unless Settings › General says not to, and then shows
 // the session that was open before instead of the new-session view. A shell that ends by itself lands
 // the same way (term_end.odin).
 //
@@ -25,13 +25,17 @@ CLOSE_ASK_FROM :: 5 // ⌫ on this many rows asks first, whatever the setting, w
 Sidebar_Close_State :: struct {
 	hist:    [SBC_HIST]Sbsel_Id, // sessions in the order they were last open, newest first
 	hist_n:  int,
-	confirm: bool, // Settings › General › Ask before closing a session
+	confirm: bool, // Settings › General › Ask before closing a session (on unless turned off)
 	// What the open question is about.
 	ids:     [MAX_AGENTS]Sbsel_Id,
 	ids_n:   int,
 	draft1:  int, // a draft instead, + 1
+	group:   bool, // a whole project: its rows with no session behind them go too
+	skip:    bool, // Don't ask again is ticked
+	check:   Ff_Check,
 	ok_r:    Rect,
 	no_r:    Rect,
+	skip_r:  Rect, // zero while the setting is off: nothing left to turn off
 }
 
 // Once per frame: one id compare when nothing changed.
@@ -192,9 +196,27 @@ sbc_next_without_group :: proc(app: ^App_State, g: int, keep_drafts := false) ->
 
 // ── Requests ────────────────────────────────────────────────────────────────
 
+// Whether closing `ids` takes away anything worth a question. A blank note has nothing in it, and a chat
+// that is in Closed already only moves on to History.
+@(private = "file")
+sbc_worth_asking :: proc(app: ^App_State, ids: []Sbsel_Id) -> bool {
+	for &d in ids {
+		i := find_agent_idx_by_id(app, sbsel_id_str(&d))
+		if i < 0 || (sbg_closed_now(app, i) && sbc_shelves(app, i)) do continue
+		if a := &app.agents[i]; row_kind(a) == .Note {
+			if ed := row_note(app, a); ed != nil && ed.loaded {
+				note_commit_active_field(ed)
+				if note_doc_is_blank(&ed.doc) do continue
+			}
+		}
+		return true
+	}
+	return false
+}
+
 sbc_close :: proc(app: ^App_State, ids: []Sbsel_Id) {
 	if len(ids) == 0 do return
-	if app.sbc.confirm {
+	if app.sbc.confirm && sbc_worth_asking(app, ids) {
 		app.sbc.ids_n = copy(app.sbc.ids[:], ids)
 		app.sbc.draft1 = 0
 		sbc_ask(app)
@@ -231,7 +253,7 @@ sbc_shelve :: proc(app: ^App_State, idx: int, keep_redo := false) {
 }
 
 // The project menu's Close all.
-sbc_ask_group :: proc(app: ^App_State, g: int) {
+sbc_close_group :: proc(app: ^App_State, g: int) {
 	ids: [MAX_AGENTS]Sbsel_Id
 	n := 0
 	for i in 0 ..< app.agent_count {
@@ -239,7 +261,12 @@ sbc_ask_group :: proc(app: ^App_State, g: int) {
 		sbsel_id_set(&ids[n], agent_id(&app.agents[i]))
 		n += 1
 	}
+	if !app.sbc.confirm || !sbc_worth_asking(app, ids[:n]) {
+		_ = close_all_sessions_in_project(app, g)
+		return
+	}
 	sbc_close(app, ids[:n])
+	app.sbc.group = true
 }
 
 // ⌫: one key with nothing held, so it asks before it ends many terminals at once.
@@ -346,6 +373,7 @@ Sbc_Str :: enum u8 {
 	Cancel,
 	Close,
 	Discard,
+	Skip,
 }
 
 SBC_STRINGS := [Locale][Sbc_Str]string{
@@ -359,6 +387,7 @@ SBC_STRINGS := [Locale][Sbc_Str]string{
 		.Cancel      = "Cancel",
 		.Close       = "Close",
 		.Discard     = "Discard",
+		.Skip        = "Don't ask again",
 	},
 	.ES = {
 		.Setting     = "Preguntar antes de cerrar una sesión",
@@ -370,6 +399,7 @@ SBC_STRINGS := [Locale][Sbc_Str]string{
 		.Cancel      = "Cancelar",
 		.Close       = "Cerrar",
 		.Discard     = "Descartar",
+		.Skip        = "No volver a preguntar",
 	},
 	.ZH = {
 		.Setting     = "关闭会话前询问",
@@ -381,6 +411,7 @@ SBC_STRINGS := [Locale][Sbc_Str]string{
 		.Cancel      = "取消",
 		.Close       = "关闭",
 		.Discard     = "丢弃",
+		.Skip        = "不再询问",
 	},
 }
 
@@ -405,23 +436,39 @@ sbc_facts :: proc(app: ^App_State) -> (title, name: string, busy: int) {
 
 @(private = "file")
 sbc_ask :: proc(app: ^App_State) {
+	app.sbc.group, app.sbc.skip, app.sbc.check = false, false, {}
+	app.sbc.ok_r, app.sbc.no_r, app.sbc.skip_r = {}, {}, {}
 	if behavior_open_overlay(&app.beh, Overlay_Layer{id = ID_CLOSE_CONFIRM, kind = .Modal, initial_focus_id = ID_CLOSE_CONFIRM}) {
 		trigger_overlay_entrance(app)
 	}
 }
 
+// Whether what the question is about is still there: an agent or another window can close it meanwhile.
+@(private = "file")
+sbc_still_there :: proc(app: ^App_State) -> bool {
+	st := &app.sbc
+	if st.draft1 > 0 do return app.home_drafts.d[st.draft1 - 1].used
+	for &d in st.ids[:st.ids_n] do if find_agent_idx_by_id(app, sbsel_id_str(&d)) >= 0 do return true
+	return false
+}
+
 // Once per frame, so the dialog follows the window.
 sbc_confirm_layout :: proc(app: ^App_State, width, height: f32) {
 	if !behavior_is_open(&app.beh, ID_CLOSE_CONFIRM) do return
+	if sbc_confirm_on_top(app) && !sbc_still_there(app) {
+		_, _ = behavior_dismiss_top(&app.beh)
+		return
+	}
 	_, name, busy := sbc_facts(app)
 	w := min(width - 48, 340)
 	h: f32 = 20 + 22 + 18 + 30 + 18
 	if len(name) > 0 do h += 22
 	if busy > 0 do h += 20
+	if app.sbc.confirm do h += 30
 	behavior_set_overlay_bounds(&app.beh, ID_CLOSE_CONFIRM, Rect{(width - w) * 0.5, (height - h) * 0.42, w, h})
 }
 
-sbc_confirm_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, r: Rect, width, height, sc, mx, my: f32, top: bool) {
+sbc_confirm_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, r: Rect, width, height, sc, mx, my: f32, top: bool, dt: f32) -> (anim: bool) {
 	st := &app.sbc
 	title, name, busy := sbc_facts(app)
 	draw_rect(dl, Rect{0, 0, width, height}, th.backdrop)
@@ -440,6 +487,14 @@ sbc_confirm_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, r: Rect, w
 	if busy > 0 {
 		line := st.ids_n > 1 ? fmt.tprintf(SBC_STRINGS[app.locale][.Busy_Some], busy) : sbc_tr(app.locale, .Busy_One)
 		draw_text_ellipsized(dl, line, x, Rect{x, y, tw, 20}, tw, 13.0, th.text_secondary, .Regular)
+		y += 20
+	}
+	st.skip_r = {}
+	if app.sbc.confirm {
+		label := sbc_tr(app.locale, .Skip)
+		st.skip_r = Rect{x - 6, y + 6, min(16 + 8 + measure_text(label, 13.0, .Regular) + 12, tw + 12), 28}
+		anim = ff_checkbox(dl, Rect{x, y + 12, 16, 16}, &st.check, st.skip, top && rect_contains(st.skip_r, mx, my), false, th, dt)
+		draw_text_ellipsized(dl, label, x + 24, Rect{x + 24, y + 10, tw - 24, 20}, tw - 24, 13.0, th.text_secondary, .Regular)
 	}
 	ok := sbc_tr(app.locale, st.draft1 > 0 ? .Discard : .Close)
 	no := sbc_tr(app.locale, .Cancel)
@@ -450,19 +505,31 @@ sbc_confirm_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, r: Rect, w
 	st.no_r = Rect{st.ok_r.x - 8 - no_w, by, no_w, 30}
 	draw_ff_button(dl, st.no_r, no, .Outline, th, .Compact, top && rect_contains(st.no_r, mx, my), false, false)
 	draw_ff_button(dl, st.ok_r, ok, .Primary, th, .Compact, top && rect_contains(st.ok_r, mx, my), false, false)
+	return
 }
 
 @(private = "file")
 sbc_confirm_yes :: proc(app: ^App_State) {
 	st := &app.sbc
 	_, _ = behavior_dismiss_top(&app.beh)
+	if st.skip {
+		st.skip = false
+		st.confirm = false // Settings › General turns it on again
+		persist_prefs_to_daemon(app)
+	}
 	if st.draft1 > 0 {
 		home_draft_discard(app, st.draft1 - 1)
 		st.draft1 = 0
 		return
 	}
+	g := -1
+	if st.group do for &d in st.ids[:st.ids_n] do if i := find_agent_idx_by_id(app, sbsel_id_str(&d)); i >= 0 {
+		g = app.agents[i].group // by a session in it: the projects may have moved since
+		break
+	}
 	_ = sbsel_bulk_close(app, st.ids[:st.ids_n])
-	st.ids_n = 0
+	if g >= 0 do close_empty_rows_in_project(app, g)
+	st.ids_n, st.group = 0, false
 	sbsel_clear(app)
 }
 
@@ -476,6 +543,8 @@ sbc_confirm_click :: proc(app: ^App_State, x, y: f32) {
 		sbc_confirm_yes(app)
 	} else if rect_contains(app.sbc.no_r, x, y) {
 		_, _ = behavior_dismiss_top(&app.beh)
+	} else if rect_contains(app.sbc.skip_r, x, y) {
+		app.sbc.skip = !app.sbc.skip
 	}
 }
 

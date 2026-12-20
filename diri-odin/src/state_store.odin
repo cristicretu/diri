@@ -136,7 +136,7 @@ send_mode_parse :: proc(s: string) -> Maybe(Followup_Mode) {
 Store_Prefs :: struct {
 	onboarding_completed:  bool,
 	start_in_terminal:     bool, // ⌘N opens a terminal (Settings › General › Start in)
-	confirm_close:         bool, // Settings › General › Ask before closing a session
+	confirm_close:         bool, // Settings › General › Ask before closing a session (default true)
 	dark_mode:             bool,
 	theme_preset:          Theme_Preset,
 	tint_surfaces:         bool,
@@ -428,6 +428,7 @@ store_prefs_default :: proc() -> Store_Prefs {
 		alerts_on            = true,
 		sounds_on            = true,
 		auto_resume_turns    = true,
+		confirm_close        = true,
 		default_model        = strings.clone(DEFAULT_MODEL_ID),
 	}
 }
@@ -655,7 +656,8 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	}
 	if p.theme_auto do strings.write_string(sb, ",\"theme_auto\":true")
 	if p.start_in_terminal do strings.write_string(sb, ",\"start_in_terminal\":true")
-	if p.confirm_close do strings.write_string(sb, ",\"confirm_close\":true")
+	strings.write_string(sb, ",\"confirm_close\":") // always written: on by default, and an older state.json leaves it out
+	strings.write_string(sb, p.confirm_close ? "true" : "false")
 	if p.screensaver_off do strings.write_string(sb, ",\"screensaver_off\":true")
 	if p.prompt_suggestions do strings.write_string(sb, ",\"prompt_suggestions\":true")
 	strings.write_string(sb, ",\"auto_resume_turns\":")

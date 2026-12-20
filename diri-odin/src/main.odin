@@ -539,6 +539,7 @@ app_init :: proc() {
 	g_app.alerts_on = true
 	g_app.sounds_on = true
 	g_app.auto_resume_turns = true
+	g_app.sbc.confirm = true // Settings › General › Ask before closing a session
 	g_app.notify = Notify_Prefs{sounds = NOTIFY_DEFAULT_SOUNDS}
 	g_app.active_agent = -1
 	g_app.prev_active_agent = -1
@@ -2980,7 +2981,11 @@ close_all_sessions_in_project :: proc(app: ^App_State, gidx: int) -> int {
 		}
 	}
 	closed := n > 0 ? sbsel_bulk_close(app, ids[:n]) : 0
-	// Rows with no session behind them have nothing to keep.
+	return closed + close_empty_rows_in_project(app, gidx)
+}
+
+// Rows with no session behind them have nothing to keep.
+close_empty_rows_in_project :: proc(app: ^App_State, gidx: int) -> (closed: int) {
 	next := sbc_next_without_group(app, gidx, keep_drafts = true)
 	defer sbc_land(app, &next)
 	i := 0
@@ -3214,11 +3219,7 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 		}
 	case .Close_All_Sessions:
 		if app.ctx_menu.target_kind == .Group {
-			if app.sbc.confirm {
-				sbc_ask_group(app, app.ctx_menu.target_idx)
-			} else {
-				_ = close_all_sessions_in_project(app, app.ctx_menu.target_idx)
-			}
+			sbc_close_group(app, app.ctx_menu.target_idx) // sidebar_close.odin
 		}
 	case .Remove_Project:
 		if app.ctx_menu.target_kind == .Group {
@@ -5857,6 +5858,7 @@ app_frame :: proc "c" (
 			}
 
 		case .Text, .IME_Marked:
+			if sbc_confirm_on_top(&g_app) do continue // sidebar_close.odin: nothing under the question takes it
 			g_app.sbsel.focus = false // typed text goes to the composer; the sidebar keys let go
 			if !layer_blocked(&g_app, .Secret_Popover) && composer_secrets_handle_text(&g_app, ev) do continue // composer_secrets.odin
 			if settings_page_text(&g_app, ev) do continue // settings_tabs.odin
@@ -6265,7 +6267,7 @@ app_frame :: proc "c" (
 								if rename_double_click(&g_app, row.agent_idx, ev, row.r.x + 32 + (sg.sbg.meta[ri].depth > 0 ? 17 + f32(sg.sbg.meta[ri].depth - 1) * 14 + sbg_child_mark_w(&g_app, row.agent_idx) : 0), row.r.x + row.r.w - 60, rename_pt(&g_app)) {
 									// session_rename.odin
 								} else if rect_contains(sg.row_close_r[ri], ev.x, ev.y) {
-									close_session_at(&g_app, row.agent_idx)
+									sbc_close_one(&g_app, row.agent_idx) // sidebar_close.odin
 								} else if row.agent_idx >= 0 && row.agent_idx < g_app.agent_count {
 									if g_app.agents[row.agent_idx].archived {
 										select_agent(&g_app, row.agent_idx)
@@ -8629,7 +8631,7 @@ app_frame :: proc "c" (
 			if cm_glass do glass_surface_end(&dl, cm_tok)
 
 		case ID_CLOSE_CONFIRM:
-			sbc_confirm_draw(&dl, &g_app, &th, ov.bounds, width, height, sc, mx, my, is_top && sbc_confirm_on_top(&g_app))
+			anim |= sbc_confirm_draw(&dl, &g_app, &th, ov.bounds, width, height, sc, mx, my, is_top && sbc_confirm_on_top(&g_app), dt)
 
 		case ID_SBG_MENU:
 			sbg_menu_draw(&dl, &g_app, &th, ov.roving_index, sc)

@@ -116,7 +116,7 @@ sc_drag :: proc(id: string, dy: f32, shot := "", out := false) {
 // Starts over with sessions a..f in one project (a newest) and g, h in a second one; a is open.
 sc_reset :: proc(t: ^testing.T, home: string) -> bool {
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"version":1,"prefs":{{"onboarding_completed":true,"dark_mode":true,"ui_zoom":1.0,"sidebar_width":260.0,"alerts_on":false,"sounds_on":false,"default_model":"claude-opus-5-5","last_active_thread_id":"s-a"}},"groups":[{{"name":"parser","path":"%s/parser"}},{{"name":"website","path":"%s/website"}}],"threads":[`, home, home)
+	fmt.sbprintf(&b, `{{"version":1,"prefs":{{"onboarding_completed":true,"dark_mode":true,"ui_zoom":1.0,"sidebar_width":260.0,"alerts_on":false,"sounds_on":false,"confirm_close":false,"default_model":"claude-opus-5-5","last_active_thread_id":"s-a"}},"groups":[{{"name":"parser","path":"%s/parser"}},{{"name":"website","path":"%s/website"}}],"threads":[`, home, home)
 	titles := [8]string{"Fix the login race", "Retry on 429", "Cache the font atlas", "Drop old migrations", "Profile cold start", "Trim the bundle", "Pricing page copy", "Broken footer links"}
 	now := diri_now_unix()
 	talk := strings.builder_make(context.temp_allocator)

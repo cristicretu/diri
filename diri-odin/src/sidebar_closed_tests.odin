@@ -19,7 +19,7 @@ cl_reset :: proc(t: ^testing.T, home: string) -> bool {
 	names, counts := CL_PROJECTS, CL_COUNT
 	titles := [8]string{"Fix the login race", "Retry on 429", "Work out why the nightly import skips every third row when the file has a byte order mark", "Drop old migrations", "Profile cold start", "Trim the bundle", "Pricing page copy", "Broken footer links"}
 	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"version":1,"prefs":{"onboarding_completed":true,"dark_mode":true,"ui_zoom":1.0,"sidebar_width":260.0,"alerts_on":false,"sounds_on":false,"default_model":"claude-opus-5-5"},"groups":[`)
+	strings.write_string(&b, `{"version":1,"prefs":{"onboarding_completed":true,"dark_mode":true,"ui_zoom":1.0,"sidebar_width":260.0,"alerts_on":false,"sounds_on":false,"confirm_close":false,"default_model":"claude-opus-5-5"},"groups":[`)
 	for n, i in names do fmt.sbprintf(&b, `%s{{"name":"%s","path":"%s/%s"}}`, i > 0 ? "," : "", n, home, n)
 	strings.write_string(&b, `],"threads":[`)
 	now := diri_now_unix()
