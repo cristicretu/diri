@@ -312,7 +312,7 @@ final class QuestionCard: CardView {
         self.ask = ask
         self.onAnswer = onAnswer
         self.progress = progress
-        self.progress.step = min(progress.step, ask.questions.count - 1)
+        self.progress.step = min(max(0, progress.step), max(0, ask.questions.count - 1))
         super.init(frame: .zero)
         close.isHidden = onClose == nil
         close.reach = 8

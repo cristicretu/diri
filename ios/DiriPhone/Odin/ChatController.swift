@@ -304,28 +304,30 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                         self?.attempt { try await $0.decide(decision, approval: approval.id, sessionID: $1) }
                     }
                 })
-            } else if let ask = session.ask {
+            } else if let ask = session.ask, !ask.questions.isEmpty {
                 wanted = ("ask:" + ask.id, { [weak self, store] in
                     var progress = store.question?.ask == ask.id ? store.question!.progress : .init()
                     // Text already in the composer is the person's. A Diri 1.0 menu takes only its options.
                     progress.holds = store.draft.isEmpty && !ask.isTerminalMenu
-                    let card = QuestionCard(ask, progress: progress, onAnswer: { answers in
-                        let unsent = self?.asking?.progress.unsent ?? ""
+                    weak var card: QuestionCard?
+                    let made = QuestionCard(ask, progress: progress, onAnswer: { [weak self] answers in
+                        let unsent = card?.progress.unsent ?? ""
                         self?.attempt {
                             try await $0.answer(ask, answers, sessionID: $1)
                             // Words typed for a question answered with a pick were not sent: they are not lost.
                             if !unsent.isEmpty { store.draft = store.draft.isEmpty ? unsent : store.draft + "\n" + unsent }
                         }
-                    }, onClose: ask.isTerminalMenu ? nil : {
+                    }, onClose: ask.isTerminalMenu ? nil : { [weak self] in
                         self?.attempt { try await $0.dismiss(ask: ask.id, sessionID: $1) }
                     })
-                    card.onChange = { progress in
+                    card = made
+                    made.onChange = { [weak self] progress in
                         store.question = (ask.id, progress)
                         guard let self, progress.holds, self.composer.text != progress.box else { return }
                         self.composer.text = progress.box
                     }
-                    store.question = (ask.id, card.progress)
-                    return card
+                    store.question = (ask.id, made.progress)
+                    return made
                 })
             }
         }
