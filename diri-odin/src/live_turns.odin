@@ -73,15 +73,16 @@ LIVE_QUIET_MS       :: 1500 // agy: no frame says "waiting for background work";
 
 // One message the running process was given, in order.
 Live_Msg :: struct {
-	key:     string, // Claude: the uuid (the message's journal id); Codex: "start" or "steer"; ACP: the request id
-	idx:     int,    // the reply's message index; the user's message is the one before
-	taken:   bool,   // the agent has read it
-	own:     bool,   // a turn the agent started itself
-	replay:  bool,   // picked up after a restart: its output is coming again (remote_chat_adopt.odin)
-	text:    string, // Codex: sent again when the turn ended before it was read
-	images:  string,
-	model:   string,
-	effort:  Effort_Level,
+	key:       string, // Claude: the uuid (the message's journal id); Codex: "start" or "steer"; ACP: the request id
+	idx:       int,    // the reply's message index; the user's message is the one before
+	taken:     bool,   // the agent has read it
+	own:       bool,   // a turn the agent started itself
+	replay:    bool,   // picked up after a restart: its output is coming again (remote_chat_adopt.odin)
+	no_resend: bool,   // tool steer: never resend as a new turn if the running turn ended without reading it (agent_send.odin)
+	text:      string, // Codex: sent again when the turn ended before it was read
+	images:    string,
+	model:     string,
+	effort:    Effort_Level,
 }
 
 // State of a job whose process can outlive its main turn. Zero value = it can't (older builds' jobs).
@@ -321,6 +322,7 @@ daemon_submit :: proc(
 	steer := false, is_new := false, by := "", cli_prompt := "",
 	prompt_at := -1, // answers a reply already in the chat (daemon_relay_turn, group_chat.odin)
 	before := "", // if it has to wait: in front of this queued message (followup_queue.odin)
+	no_queue := false, // .Queue then means it was not sent and not kept (agent_send.odin)
 ) -> Send_Choice {
 	if len(by) == 0 && prompt_at < 0 do d.state.threads[tidx].relay_held = false // the person (or a schedule) speaks again
 	th := &d.state.threads[tidx]
@@ -339,7 +341,7 @@ daemon_submit :: proc(
 	// Replies posted here for this agent go in front of what it is sent (group_chat.odin).
 	relayed := prompt_at >= 0 ? prompt : group_relay_prompt(&d.state, tidx, len(cli_prompt) > 0 ? cli_prompt : prompt)
 	if choice == .Live {
-		if live_send(d, tidx, spec, prompt, cwd, atts, turn_by, relayed, prompt_at, by) {
+		if live_send(d, tidx, spec, prompt, cwd, atts, turn_by, relayed, prompt_at, by, no_resend = no_queue) {
 			th = &d.state.threads[tidx]
 			if prompt_at < 0 do group_task_from(th, by)
 			group_relay_taken(&d.state, th.id)
@@ -350,6 +352,7 @@ daemon_submit :: proc(
 		if choice == .Live do choice = .Queue // it is between two turns
 	}
 	if choice == .Queue {
+		if no_queue do return choice
 		if prompt_at >= 0 do return choice // never queued: daemon_relay_pump tries again when the turn ends
 		_ = daemon_enqueue_message(d, tidx, spec, prompt, cwd, atts, by, steer && len(by) == 0, before)
 	} else {
@@ -362,7 +365,7 @@ daemon_submit :: proc(
 
 // Writes the message to the running process and shows it in the chat. False = nothing was sent.
 @(private = "file")
-live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, atts: []string, turn_by, cli_prompt: string, prompt_at := -1, by := "") -> bool {
+live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, atts: []string, turn_by, cli_prompt: string, prompt_at := -1, by := "", no_resend := false) -> bool {
 	th := &d.state.threads[tidx]
 	ji := daemon_find_job(d, th.id)
 	if ji < 0 do return false
@@ -375,8 +378,9 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 		d.journal.pending_jid = journal_new_jid()
 	}
 
+	was_busy := live_unread(job) > 0 || !l.idle
 	launch_spec := model_resolve_for_launch(spec)
-	m := Live_Msg{model = strings.clone(launch_spec.id), effort = launch_spec.effort}
+	m := Live_Msg{model = strings.clone(launch_spec.id), effort = launch_spec.effort, no_resend = no_resend && was_busy}
 	sent := false
 	switch l.way {
 	case .None:
@@ -386,13 +390,13 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 	case .Codex_Turn:
 		m.text = strings.clone(cli)
 		m.images = codex_server_images(atts)
-		sent = codex_server_live_send(job, &m, live_unread(job) > 0 || !l.idle)
+		sent = codex_server_live_send(job, &m, was_busy)
 	case .Acp_Prompt:
 		m.key, sent = acp_live_send(job, cli)
 	case .Pi_Rpc:
 		m.text = strings.clone(cli)
 		m.images = pi_pack_images(atts)
-		sent = pi_live_send(job, &m, live_unread(job) > 0 || !l.idle)
+		sent = pi_live_send(job, &m, was_busy)
 	}
 	if !sent {
 		live_msg_destroy(&m)
@@ -501,6 +505,60 @@ live_taken :: proc(d: ^Daemon, job: ^Daemon_Job, key: string) -> bool {
 live_take_all :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	if !job.live.ready do return
 	for live_unread(job) > 0 do if !live_taken(d, job, "") do break
+}
+
+// Drops unread tool steers (`no_resend`) once the running turn ended without reading them:
+// removes their unanswered message pair from the chat and tells the parent (agent_send.odin).
+live_drop_no_resend :: proc(d: ^Daemon, job: ^Daemon_Job) -> int {
+	l := &job.live
+	tidx := store_find_thread(&d.state, job.thread_id)
+	dropped := 0
+	i := 0
+	for i < len(l.msgs) {
+		m := &l.msgs[i]
+		if m.taken || m.own || !m.no_resend {
+			i += 1
+			continue
+		}
+		asst_idx := m.idx
+		live_msg_destroy(m)
+		ordered_remove(&l.msgs, i)
+		dropped += 1
+		if tidx >= 0 {
+			th := &d.state.threads[tidx]
+			if asst_idx >= 0 && asst_idx < len(th.messages) && asst_idx != job.msg_idx &&
+			   !th.messages[asst_idx].from_user && len(th.messages[asst_idx].text) == 0 && len(th.messages[asst_idx].steps) == 0 {
+				lo := asst_idx
+				if asst_idx > 0 && asst_idx - 1 > job.msg_idx && th.messages[asst_idx - 1].from_user {
+					lo = asst_idx - 1
+				}
+				hi := asst_idx + 1
+				removed := hi - lo
+				journal_daemon_cut_range(d, th, lo, hi)
+				for k := hi - 1; k >= lo; k -= 1 {
+					store_message_destroy(&th.messages[k])
+					ordered_remove(&th.messages, k)
+				}
+				if job.msg_idx >= hi do job.msg_idx -= removed
+				for &other in l.msgs do if other.idx >= hi do other.idx -= removed
+				if th.pending_ask.msg_idx >= hi do th.pending_ask.msg_idx -= removed
+				for &a in th.tool_approvals do if a.msg_idx >= hi do a.msg_idx -= removed
+				for &sc in th.setup_cards do if sc.after_msg >= hi do sc.after_msg -= removed
+			}
+		}
+	}
+	if dropped > 0 && tidx >= 0 {
+		th := &d.state.threads[tidx]
+		if len(th.parent_id) > 0 {
+			parent := strings.clone(th.parent_id, context.temp_allocator)
+			cid := strings.clone(th.id, context.temp_allocator)
+			mid := strings.clone(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID, context.temp_allocator)
+			group_relay_post(d, parent, cid, mid, AGENT_STEER_UNREAD, .Message, agent_only = true)
+		}
+		daemon_save_state(d)
+		daemon_broadcast_state(d)
+	}
+	return dropped
 }
 
 // Before output of the main agent is added to a reply. After its turn ended and with nothing asked,
@@ -893,7 +951,7 @@ live_write_msgs :: proc(sb: ^strings.Builder, job: ^Daemon_Job) {
 	strings.write_byte(sb, '[')
 	for &m, i in job.live.msgs {
 		if i > 0 do strings.write_byte(sb, ',')
-		fmt.sbprintf(sb, `{{"idx":%d,"taken":%v,"own":%v,"effort":%d,"key":`, m.idx, m.taken, m.own, int(m.effort))
+		fmt.sbprintf(sb, `{{"idx":%d,"taken":%v,"own":%v,"no_resend":%v,"effort":%d,"key":`, m.idx, m.taken, m.own, m.no_resend, int(m.effort))
 		json_write_str(sb, m.key)
 		strings.write_string(sb, `,"model":`)
 		json_write_str(sb, m.model)
@@ -912,6 +970,7 @@ live_read_msgs :: proc(o: json.Object, job: ^Daemon_Job) {
 		mo := v.(json.Object) or_continue
 		append(&job.live.msgs, Live_Msg{
 			idx = json_obj_int(mo, "idx", -1), taken = json_obj_bool(mo, "taken", true), own = json_obj_bool(mo, "own", false),
+			no_resend = json_obj_bool(mo, "no_resend", false),
 			effort = Effort_Level(clamp(json_obj_int(mo, "effort", 0), 0, int(max(Effort_Level)))),
 			key = strings.clone(json_obj_str(mo, "key", "")), model = strings.clone(json_obj_str(mo, "model", "")),
 			text = strings.clone(json_obj_str(mo, "text", "")), images = strings.clone(json_obj_str(mo, "images", "")),

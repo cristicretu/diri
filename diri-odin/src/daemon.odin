@@ -1029,7 +1029,7 @@ daemon_extract_attachments :: proc(obj: json.Object, allocator := context.temp_a
 	return atts[:]
 }
 
-daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
+daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 	prompt := strings.trim_space(text_lf(json_obj_str(obj, "prompt", ""))) // "\r\n" from MCP or remote senders (bubble_text.odin)
 	atts := daemon_extract_attachments(obj, context.temp_allocator)
 	if len(prompt) == 0 && len(atts) == 0 do return
@@ -1049,6 +1049,15 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 	req_cwd := json_obj_str(obj, "cwd", "")
 	req_mode := send_mode_parse(strings.to_lower(strings.trim_space(json_obj_str(obj, "mode", "auto")), context.temp_allocator))
 	by := json_obj_str(obj, "sender_session_id", "") // an agent's diri_send_message
+	steer := send_wants_steer(req_mode)
+	from_tool := json_obj_bool(obj, "tool", false) // diri_send_message: it is told what happened (agent_send.odin)
+	if from_tool {
+		if "effort" not_in obj do spec.effort = agent_send_effort(d, req_tid, spec)
+		if why := agent_send_refusal(d, req_tid, by, spec, req_cwd, has_req_extra ? req_extra : "", has_req_extra, req_mode == .Steer); len(why) > 0 {
+			agent_send_refused(client_fd, why)
+			return
+		}
+	}
 	journal_daemon_take_send(d, obj) // the app's journal id for this prompt (thread_journal.odin)
 
 	// Ensure thread exists (or create new at front so it appears at top of sidebar!)
@@ -1094,12 +1103,18 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 		to := strings.clone(d.state.threads[tidx].id, context.temp_allocator)
 		from_model := fam_sender_model(by)
 		if ci := store_find_thread(&d.state, by); ci >= 0 do from_model = d.state.threads[ci].model_id
+		waits := group_relay_waits(d, tidx)
 		group_relay_post(d, to, by, strings.clone(from_model, context.temp_allocator), prompt, .Message, agent_only = true)
 		daemon_save_state(d)
 		daemon_broadcast_state(d)
+		if from_tool do agent_send_result(client_fd, waits ? .Queue : .Start, false)
 		return
 	}
-	_ = daemon_submit(d, tidx, spec, prompt, req_cwd, atts, send_wants_steer(req_mode), is_new_thread, by, before = json_obj_str(obj, "queue_before", ""))
+	busy := agent_send_busy(d, &d.state.threads[tidx])
+	choice := daemon_submit(d, tidx, spec, prompt, req_cwd, atts, steer, is_new_thread, by, before = json_obj_str(obj, "queue_before", ""), no_queue = from_tool && req_mode == .Steer)
+	if !from_tool do return
+	if choice == .Queue && req_mode == .Steer do agent_send_refused(client_fd, AGENT_STEER_LATE)
+	else do agent_send_result(client_fd, choice, busy)
 }
 
 // `child` (a chat or a terminal) was opened by `parent`.
@@ -1133,7 +1148,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		daemon_send_line(client_fd, daemon_history_line(d, json_obj_str(obj, "thread_id", ""), json_obj_int(obj, "to", 0)))
 
 	case "send":
-		daemon_handle_send(d, obj)
+		daemon_handle_send(d, obj, client_fd)
 
 	case "prewarm": // daemon_prewarm.odin
 		daemon_handle_prewarm(d, obj)

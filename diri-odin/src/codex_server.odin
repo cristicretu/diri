@@ -422,16 +422,20 @@ cx_live_start :: proc(job: ^Daemon_Job, m: ^Live_Msg) -> bool {
 	return cx_send_input(job, "turn/start", m.text, m.images)
 }
 
-// Messages the ended turn never read start the next one.
+// Messages the ended turn never read start the next one. Tool steers (`no_resend`) are dropped
+// instead so a late steer never opens a fresh turn (agent_send.odin).
 @(private = "file")
-cx_resend_unread :: proc(job: ^Daemon_Job) {
+cx_resend_unread :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	r := job.codex
 	r.resend_at_ms = 0
+	_ = live_drop_no_resend(d, job)
 	for &m in job.live.msgs {
-		if m.taken do continue
+		if m.taken || m.own do continue
 		if !cx_live_start(job, &m) do return
 		return
 	}
+	if len(job.live.children) > 0 do live_settle(d, job, true)
+	else do cx_close(job)
 }
 
 // What belongs to one reply (live_point_at).
@@ -575,7 +579,7 @@ cx_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object) 
 		for s, i in r.steer_ids {
 			if s != id do continue
 			ordered_remove(&r.steer_ids, i)
-			if is_err && r.phase == .Turn do r.resend_at_ms = cx_now_ms() // the turn had just ended
+			if is_err && r.phase == .Turn && live_unread(job) > 0 do r.resend_at_ms = cx_now_ms() // the turn had just ended
 			break
 		}
 	}
@@ -1217,6 +1221,10 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 			if len(msg) == 0 do msg = "Codex could not finish this turn."
 			cx_note_error(d, job, msg, cx_error_is_limit(eo))
 		}
+		if !job.stopped_by_user {
+			_ = live_drop_no_resend(d, job)
+			if live_unread(job) == 0 do r.resend_at_ms = 0
+		}
 		switch {
 		case job.stopped_by_user || len(r.error) > 0 || job.limit.hit:
 			cx_close(job)
@@ -1538,7 +1546,7 @@ codex_server_job_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		if job.live.idle && len(job.live.children) == 0 do cx_close(job)
 	}
 	if r.resend_at_ms > 0 && now >= r.resend_at_ms && r.phase == .Turn && !r.turn_open {
-		if live_unread(job) > 0 do cx_resend_unread(job)
+		if live_unread(job) > 0 do cx_resend_unread(d, job)
 		else do r.resend_at_ms = 0
 	}
 	late := (r.phase == .Closing && now - r.close_at_ms > CODEX_SERVER_CLOSE_GRACE_MS) ||

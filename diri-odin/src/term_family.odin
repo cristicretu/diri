@@ -447,6 +447,7 @@ fam_mcp_dispatch :: proc(srv: ^Mcp_Server, tool: string, args: json.Object, allo
 		text := strings.trim_space(json_obj_str(args, "prompt", json_obj_str(args, "text", "")))
 		if len(text) == 0 do return fail("Missing required argument: prompt", allocator)
 		if id == srv.caller_session_id do return fail("diri_send_message cannot target the calling session", allocator)
+		if json_obj_bool(args, "steer", false) do return fail("Not sent. A terminal tab can't be steered: send without steer, or press esc with diri_send_keys to stop its turn.", allocator)
 		title := ""
 		if len(srv.caller_session_id) > 0 {
 			snap: Mcp_State_Snapshot
@@ -589,6 +590,7 @@ fam_mcp_result :: proc(line: string) -> (id, err: string) {
 
 // Ops the daemon always answers with mcp_result: a state frame from some other change isn't it.
 fam_mcp_has_result :: proc(op_json: string) -> bool {
+	if strings.has_prefix(op_json, `{"op":"send","tool":true`) do return true // agent_send.odin
 	for op in ([]string{"open_session", "tag_agent", "set_parent", "report_to_parent", "submit_result", "split_pane", "open_tool_tab", "open_browser_url", "events_reply"}) {
 		if strings.has_prefix(op_json, fmt.tprintf(`{{"op":"%s"`, op)) do return true
 	}

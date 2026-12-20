@@ -581,6 +581,7 @@ pi_takes_input :: proc(job: ^Daemon_Job) -> bool {
 pi_live_send :: proc(job: ^Daemon_Job, m: ^Live_Msg, busy: bool) -> bool {
 	r := job.pi
 	if !pi_takes_input(job) do return false
+	if m.no_resend && r.phase == .Settling do return false // turn already ended; don't open a new one for a tool steer (agent_send.odin)
 	id := pi_next_id(r)
 	delete(m.key)
 	m.key = id
