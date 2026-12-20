@@ -73,6 +73,14 @@ remote_pick_draw :: proc(dl: ^Draw_List, app: ^App_State, px, top, pw: f32, th: 
 	case .Yes:
 	}
 	ROW :: f32(32)
+	host := remote_setup_host()
+	sign_in_lbl := rstr(loc, .Sign_In)
+	sign_in_w: f32 = -1
+	installed_lbl := rstr(loc, .Installed)
+	installed_w: f32 = -1
+	no_w: [Host_No]f32
+	no_s: [Host_No]string
+	no_seen: bit_set[Host_No]
 	for i in 0 ..< host_agent_count() {
 		m := host_agent_at(i)
 		if m == nil do continue
@@ -80,7 +88,7 @@ remote_pick_draw :: proc(dl: ^Draw_List, app: ^App_State, px, top, pw: f32, th: 
 		cy := y + ROW * 0.5
 		have := i in u.seen.have
 		no := host_agent_no(m, u.seen)
-		j := remote_install_find(remote_setup_host(), i)
+		j := remote_install_find(host, i)
 		busy := j != nil && j.state != .Failed
 		can := !have && !busy && no == .None
 		hov := can && live && rect_contains(r, mx, my)
@@ -102,20 +110,32 @@ remote_pick_draw :: proc(dl: ^Draw_List, app: ^App_State, px, top, pw: f32, th: 
 		nw := draw_text_ellipsized(dl, m.name, tx, Rect{tx, y, 180, ROW}, 180, 13.0, col, .Regular)
 
 		right := ""
+		right_w: f32 = 0
 		switch {
 		case have && !host_agent_synced(m): // its own sign-in, in a terminal there
-			l := rstr(loc, .Sign_In)
-			w := measure_text(l, 12.0, .Regular) + 20
-			lr := Rect{px + pw - w + 10, cy - 12, w, 24}
+			if sign_in_w < 0 do sign_in_w = measure_text(sign_in_lbl, 12.0, .Regular) + 20
+			lr := Rect{px + pw - sign_in_w + 10, cy - 12, sign_in_w, 24}
 			u.login_r[i] = lr
-			draw_ff_button(dl, lr, l, .Ghost, th, .Compact, live && rect_contains(lr, mx, my), false, false)
-		case have: right = rstr(loc, .Installed)
-		case busy: right = rstr(loc, j.state == .Running ? .Pick_Running : .Pick_Waiting)
-		case no != .None: right = no_words(loc, no)
+			draw_ff_button(dl, lr, sign_in_lbl, .Ghost, th, .Compact, live && rect_contains(lr, mx, my), false, false)
+		case have:
+			right = installed_lbl
+			if installed_w < 0 do installed_w = measure_text(installed_lbl, 12.0, .Regular)
+			right_w = installed_w
+		case busy:
+			right = rstr(loc, j.state == .Running ? .Pick_Running : .Pick_Waiting)
+			right_w = measure_text(right, 12.0, .Regular)
+		case no != .None:
+			if no not_in no_seen {
+				no_seen += {no}
+				no_s[no] = no_words(loc, no)
+				no_w[no] = measure_text(no_s[no], 12.0, .Regular)
+			}
+			right = no_s[no]
+			right_w = no_w[no]
 		}
 		if len(right) > 0 {
 			room := px + pw - (tx + nw + 16)
-			w := min(measure_text(right, 12.0, .Regular), room)
+			w := min(right_w, room)
 			draw_text_ellipsized(dl, right, px + pw - w, Rect{px + pw - w, y, w + 1, ROW}, w + 1, 12.0, th.text_muted, .Regular)
 		}
 		y += ROW

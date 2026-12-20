@@ -45,14 +45,73 @@ host_agent_cli :: proc(m: ^Acp_Agent_Manifest) -> string {
 	return len(m.host) > 0 ? m.host : m.bins[0]
 }
 
+@(private = "file")
+Host_Agent_Meta :: struct {
+	kind:       Tui_Agent_Kind,
+	synced:     bool,
+	unix_route: Host_Route,
+	win_route:  Host_Route,
+}
+
+@(private = "file")
+g_host_agent_meta: [64]Host_Agent_Meta
+@(private = "file")
+g_host_agent_meta_once: sync.Once
+
+@(private = "file")
+host_agent_meta_init :: proc() {
+	n := min(host_agent_count(), len(g_host_agent_meta))
+	for i in 0 ..< n {
+		m := host_agent_at(i)
+		if m == nil do continue
+		cli := host_agent_cli(m)
+		kind := Tui_Agent_Kind.Generic
+		for k in Tui_Agent_Kind do if string(term_manifest_binary(k)) == cli {
+			kind = k
+			break
+		}
+		synced := false
+		#partial switch kind {
+		case .Claude, .Codex, .Antigravity, .Grok: synced = true
+		}
+		ur, _ := host_route(m.install)
+		wr, _ := host_route(m.win)
+		g_host_agent_meta[i] = {kind = kind, synced = synced, unix_route = ur, win_route = wr}
+	}
+}
+
+@(private = "file")
+host_agent_static_idx :: proc(m: ^Acp_Agent_Manifest) -> int {
+	p := uintptr(m)
+	h0 := uintptr(&HOST_AGENTS[0])
+	h1 := h0 + uintptr(len(HOST_AGENTS)) * size_of(Acp_Agent_Manifest)
+	if p >= h0 && p < h1 && (p - h0) % size_of(Acp_Agent_Manifest) == 0 {
+		return int((p - h0) / size_of(Acp_Agent_Manifest))
+	}
+	a0 := uintptr(&ACP_AGENTS[0])
+	a1 := a0 + uintptr(len(ACP_AGENTS)) * size_of(Acp_Agent_Manifest)
+	if p >= a0 && p < a1 && (p - a0) % size_of(Acp_Agent_Manifest) == 0 {
+		return len(HOST_AGENTS) + int((p - a0) / size_of(Acp_Agent_Manifest))
+	}
+	return -1
+}
+
 // How a terminal knows it, for its icon and its account.
 host_agent_kind :: proc(m: ^Acp_Agent_Manifest) -> Tui_Agent_Kind {
+	if idx := host_agent_static_idx(m); idx >= 0 && idx < len(g_host_agent_meta) {
+		sync.once_do(&g_host_agent_meta_once, host_agent_meta_init)
+		return g_host_agent_meta[idx].kind
+	}
 	for k in Tui_Agent_Kind do if string(term_manifest_binary(k)) == host_agent_cli(m) do return k
 	return .Generic
 }
 
 // Diri sends the host this computer's sign-in, or the account chosen for it.
 host_agent_synced :: proc(m: ^Acp_Agent_Manifest) -> bool {
+	if idx := host_agent_static_idx(m); idx >= 0 && idx < len(g_host_agent_meta) {
+		sync.once_do(&g_host_agent_meta_once, host_agent_meta_init)
+		return g_host_agent_meta[idx].synced
+	}
 	#partial switch host_agent_kind(m) {
 	case .Claude, .Codex, .Antigravity, .Grok: return true
 	}
@@ -145,7 +204,13 @@ host_route :: proc(command: string) -> (r: Host_Route, arg: string) {
 // Why it can't be installed there from here; .None = it can.
 host_agent_no :: proc(m: ^Acp_Agent_Manifest, s: Host_Agents_Seen) -> Host_No {
 	if s.windows && m.win_no != .None do return m.win_no
-	r, _ := host_route(s.windows ? m.win : m.install)
+	r: Host_Route
+	if idx := host_agent_static_idx(m); idx >= 0 && idx < len(g_host_agent_meta) {
+		sync.once_do(&g_host_agent_meta_once, host_agent_meta_init)
+		r = s.windows ? g_host_agent_meta[idx].win_route : g_host_agent_meta[idx].unix_route
+	} else {
+		r, _ = host_route(s.windows ? m.win : m.install)
+	}
 	switch r {
 	case .None:   return .Route
 	case .Script: return .None
