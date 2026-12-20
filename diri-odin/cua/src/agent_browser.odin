@@ -8,6 +8,14 @@ import "core:strconv"
 import "core:strings"
 import "core:time"
 
+when ODIN_OS == .Darwin {
+	@(default_calling_convention = "c")
+	foreign {
+		cua_hal_spawn_detached :: proc(argv: [^]cstring) -> i32 ---
+		cua_hal_wait_pid_ms    :: proc(pid: i32, timeout_ms: i32) ---
+	}
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // AGENT BROWSER BRIDGE
 //
@@ -56,6 +64,7 @@ Agent_Browser :: struct {
 	browser_conn: Cdp_Conn, // persistent browser-level CDP WebSocket
 	attached:     bool,     // using DIRI_CUA_CDP_PORT: someone else's browser, never close it
 	process:      os.Process,
+	spawned_pid:  i32,      // macOS posix_spawn child PID (fork-free, AppKit thread-safe)
 	launched:     bool,
 	tabs:         [dynamic]Ab_Tab,
 }
@@ -303,36 +312,52 @@ ab_ensure :: proc() -> (port: int, err: string) {
 	port_file := fmt.tprintf("%s/DevToolsActivePort", profile)
 	_ = os.remove(port_file) // stale from a crashed run; we checked it is not alive
 
-	devnull, _ := os.open(cua_devnull_path(), {.Read, .Write})
-	child_env: []string
-	when ODIN_OS == .Linux {
-		// Prevent headless Chromium from blocking 25s on systemd/D-Bus portal activation
-		// or probing X11/Wayland sockets on headless Linux VPSs & CI runners.
-		if cur_env, eerr := os.environ(context.temp_allocator); eerr == nil {
-			filtered := make([dynamic]string, 0, len(cur_env) + 1, context.temp_allocator)
-			for kv in cur_env {
-				if strings.has_prefix(kv, "DBUS_SESSION_BUS_ADDRESS=") ||
-				   strings.has_prefix(kv, "DISPLAY=") ||
-				   strings.has_prefix(kv, "WAYLAND_DISPLAY=") {
-					continue
-				}
-				append(&filtered, kv)
-			}
-			append(&filtered, "DBUS_SESSION_BUS_ADDRESS=disabled:")
-			child_env = filtered[:]
+	when ODIN_OS == .Darwin {
+		// Use fork-free kernel-atomic posix_spawn on macOS: Odin's os.process_start
+		// uses fork() + execve(), which deadlocks intermittently when called from a
+		// worker thread while NSApplication/ObjC is initializing on the main thread.
+		launch_args := ab_launch_args(bin, profile)
+		cargv := make([]cstring, len(launch_args) + 1, context.temp_allocator)
+		for arg, idx in launch_args {
+			cargv[idx] = strings.clone_to_cstring(arg, context.temp_allocator)
 		}
+		cargv[len(launch_args)] = nil
+		spid := cua_hal_spawn_detached(raw_data(cargv))
+		if spid <= 0 do return 0, fmt.tprintf("could not start %s", bin)
+		g_ab.spawned_pid = spid
+		g_ab.launched = true
+	} else {
+		devnull, _ := os.open(cua_devnull_path(), {.Read, .Write})
+		child_env: []string
+		when ODIN_OS == .Linux {
+			// Prevent headless Chromium from blocking 25s on systemd/D-Bus portal activation
+			// or probing X11/Wayland sockets on headless Linux VPSs & CI runners.
+			if cur_env, eerr := os.environ(context.temp_allocator); eerr == nil {
+				filtered := make([dynamic]string, 0, len(cur_env) + 1, context.temp_allocator)
+				for kv in cur_env {
+					if strings.has_prefix(kv, "DBUS_SESSION_BUS_ADDRESS=") ||
+					   strings.has_prefix(kv, "DISPLAY=") ||
+					   strings.has_prefix(kv, "WAYLAND_DISPLAY=") {
+						continue
+					}
+					append(&filtered, kv)
+				}
+				append(&filtered, "DBUS_SESSION_BUS_ADDRESS=disabled:")
+				child_env = filtered[:]
+			}
+		}
+		proc_h, perr := os.process_start(os.Process_Desc{
+			command = ab_launch_args(bin, profile),
+			env     = child_env,
+			stdin   = devnull,
+			stdout  = devnull,
+			stderr  = devnull,
+		})
+		if devnull != nil do os.close(devnull)
+		if perr != nil do return 0, fmt.tprintf("could not start %s", bin)
+		g_ab.process = proc_h
+		g_ab.launched = true
 	}
-	proc_h, perr := os.process_start(os.Process_Desc{
-		command = ab_launch_args(bin, profile),
-		env     = child_env,
-		stdin   = devnull,
-		stdout  = devnull,
-		stderr  = devnull,
-	})
-	if devnull != nil do os.close(devnull)
-	if perr != nil do return 0, fmt.tprintf("could not start %s", bin)
-	g_ab.process = proc_h
-	g_ab.launched = true
 
 	deadline := time.tick_now()
 	for time.duration_milliseconds(time.tick_since(deadline)) < 20_000 {
@@ -2902,7 +2927,13 @@ ab_shutdown :: proc() {
 	delete(g_ab.browser_ws)
 	coord_browser_unregister_client()
 	if g_ab.launched {
-		_, _ = os.process_wait(g_ab.process, 3 * time.Second)
+		when ODIN_OS == .Darwin {
+			if g_ab.spawned_pid > 0 {
+				cua_hal_wait_pid_ms(g_ab.spawned_pid, 3000)
+			}
+		} else {
+			_, _ = os.process_wait(g_ab.process, 3 * time.Second)
+		}
 	}
 	g_ab = {}
 }

@@ -1171,6 +1171,14 @@ mcp_dispatch_tool :: proc(
 		}
 		trace_backend("desktop")
 		trace_scope(.Ax)
+		exp_rev_i := jint(args, "expected_revision", jint(args, "ui_tree_revision", 0))
+		if exp_rev_i > 0 {
+			sess_rev, lerr := session_acquire(ctx.sm, surface, agent)
+			if lerr != "" do return strings.clone(lerr, allocator), true
+			if rok, rerr := session_check_revision(sess_rev, u64(exp_rev_i)); !rok {
+				return strings.clone(rerr, allocator), true
+			}
+		}
 		rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, acts[:], stop_ch, context.temp_allocator)
 		if len(rep.error_msg) > 0 && rep.executed == 0 && !rep.ood_detected {
 			return strings.clone(rep.error_msg, allocator), true
@@ -1679,4 +1687,43 @@ test_mcp_text_only_strips_images_and_skips_screenshot :: proc(t: ^testing.T) {
 	testing.expect(t, ok_tree)
 	testing.expect(t, !strings.contains(r_tree, `"type":"image"`), r_tree)
 	testing.expect(t, strings.contains(r_tree, "Submit"), r_tree)
+}
+
+@(test)
+test_mcp_expected_revision_guard :: proc(t: ^testing.T) {
+	reg: Surface_Registry
+	sm: Session_Manager
+	registry_init(&reg, mock_only = true)
+	session_manager_init(&sm, enable_overlay = false)
+	defer {
+		session_manager_destroy(&sm)
+		registry_destroy(&reg)
+	}
+	nodes := [1]Ui_Node{
+		{role = .Button, flags = {.Enabled, .Focusable}, bounds = {0.1, 0.1, 0.2, 0.08}, label = "Save", native_id = 1},
+	}
+	registry_add_mock(&reg, "mock:rev", .Mock_Surface, "Rev Test", "app", nodes[:])
+	ctx := Mcp_Context{reg = &reg, sm = &sm}
+	defer delete(ctx.last_surface)
+
+	_, ok_obs := mcp_handle_line(
+		&ctx,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cua_observe","arguments":{"surface":"mock:rev","mode":"tree"}}}`,
+		context.temp_allocator,
+	)
+	testing.expect(t, ok_obs)
+	sess, _ := session_acquire(&sm, "mock:rev", DEFAULT_AGENT_ID)
+	rev := sess.tree_revision
+	testing.expect(t, rev > 0, "revision should be set after observe")
+
+	stale_req := fmt.tprintf(`{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"cua_act","arguments":{{"surface":"mock:rev","expected_revision":%d,"actions":[{{"op":"click","ref":1}}]}}}}}}`, rev - 1)
+	r_stale, ok_s := mcp_handle_line(&ctx, stale_req, context.temp_allocator)
+	testing.expect(t, ok_s)
+	testing.expect(t, strings.contains(r_stale, `"isError":true`), r_stale)
+	testing.expect(t, strings.contains(r_stale, "stale_tree"), r_stale)
+
+	fresh_req := fmt.tprintf(`{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"cua_act","arguments":{{"surface":"mock:rev","expected_revision":%d,"actions":[{{"op":"click","ref":1}}]}}}}}}`, rev)
+	r_fresh, ok_f := mcp_handle_line(&ctx, fresh_req, context.temp_allocator)
+	testing.expect(t, ok_f)
+	testing.expect(t, strings.contains(r_fresh, `"isError":false`), r_fresh)
 }
