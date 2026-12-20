@@ -1127,6 +1127,9 @@ test_journal_popped_followup_without_turn_record_is_kept :: proc(t: ^testing.T) 
 	daemon_save_state(&d)
 
 	journal_close(&d.journal.threads_fd) // its turn record can't be written
+	delete(d.journal.dir)
+	d.journal.dir = strings.clone("/dev/null/journal")
+	defer save_kept_forget()
 	testing.expect(t, daemon_pop_and_launch_queued(&d, 0, 0, false), "launched")
 	testing.expect_value(t, len(d.state.threads[0].queued), 0)
 	for l in strings.split_lines(jt_read(fmt.tprintf("%s/threads.jsonl", jdir)), context.temp_allocator) {
@@ -1145,6 +1148,23 @@ test_journal_popped_followup_without_turn_record_is_kept :: proc(t: ^testing.T) 
 	count := 0
 	for &m in nth.messages do if m.jid == "m-b" do count += 1
 	testing.expect_value(t, count, 1)
+}
+
+// A full disk cut a record short and the next one landed on its line: the whole one still counts.
+@(test)
+test_journal_reads_a_record_after_a_cut_one :: proc(t: ^testing.T) {
+	dir := fmt.tprintf("/tmp/diri-journal-cut-%d", diri_getpid())
+	_ = os.make_directory(dir)
+	defer os.remove_all(dir)
+	a := journal_user_line({tid = "t-a", jid = "m-a", text = "first", ts = 1, group_idx = -1})
+	b := journal_user_line({tid = "t-b", jid = "m-b", text = `says {"r":"u"} in it`, ts = 2, group_idx = -1})
+	_ = os.write_entire_file(fmt.tprintf("%s/threads.jsonl", dir), fmt.tprintf("%s%s\n", a[:len(a) / 2], b))
+	jr: Journal_Replay
+	journal_load(&jr, dir, true)
+	defer journal_replay_destroy(&jr)
+	testing.expect_value(t, jr.bad, 0)
+	m, ok := jr.by_jid["m-b"]
+	testing.expect(t, ok && string(m.text[:]) == `says {"r":"u"} in it`)
 }
 
 // state.json is older than the journal (a failed save, an older copy restored): a turn that only the

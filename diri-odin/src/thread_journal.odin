@@ -93,7 +93,7 @@ journal_open :: proc(dir, name: string) -> i32 {
 			b: [1]u8
 			if posix.read(rfd, &b[0], 1) == 1 && b[0] != '\n' {
 				nl := [1]u8{'\n'}
-				_ = posix.write(fd, &nl[0], 1)
+				if posix.write(fd, &nl[0], 1) != 1 do diri_append_torn(i32(fd), 1)
 			}
 		}
 		posix.close(rfd)
@@ -120,22 +120,14 @@ journal_sync :: proc(fd: i32, mode: Journal_Sync, stats: ^Journal_Stats = nil) {
 	}
 }
 
-// One record = one write(2) of `line` plus its newline.
-journal_append :: proc(fd: i32, line: string, mode: Journal_Sync = .None, stats: ^Journal_Stats = nil) -> bool {
-	if fd < 0 || len(line) == 0 do return false
+// One record = one write(2) of `line` plus its newline. 0, -2 when the disk is full, -1 otherwise.
+journal_append :: proc(fd: i32, line: string, mode: Journal_Sync = .None, stats: ^Journal_Stats = nil) -> i32 {
+	if fd < 0 || len(line) == 0 do return -1
 	t0 := time.tick_now()
 	buf := make([]u8, len(line) + 1, context.temp_allocator)
 	copy(buf, line)
 	buf[len(line)] = '\n'
-	off := 0
-	for off < len(buf) {
-		n := posix.write(posix.FD(fd), raw_data(buf[off:]), uint(len(buf)) - uint(off))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return false
-		}
-		off += int(n)
-	}
+	if rc := diri_append_record(fd, raw_data(buf), i32(len(buf))); rc != 0 do return rc
 	if stats != nil {
 		ns := i64(time.tick_since(t0))
 		stats.records += 1
@@ -144,7 +136,13 @@ journal_append :: proc(fd: i32, line: string, mode: Journal_Sync = .None, stats:
 		stats.max_write = max(stats.max_write, ns)
 	}
 	journal_sync(fd, mode, stats)
-	return true
+	return 0
+}
+
+// The daemon's records wait for a disk that is full (save_keep.odin).
+@(private = "file")
+jd_threads :: proc(j: ^Daemon_Journal, line: string, mode: Journal_Sync = .None) {
+	_ = append_or_keep(&j.threads_fd, j.dir, JOURNAL_THREADS_FILE, line, mode, &j.stats)
 }
 
 // "m-<unix>-<hex>": unique per message, shared by the app and daemon records of one send.
@@ -272,8 +270,9 @@ journal_gui_fd :: proc(c: ^Daemon_Client) -> i32 {
 
 // Called by daemon_client_send_prompt and send_instant before the prompt leaves the app.
 journal_gui_record_send :: proc(c: ^Daemon_Client, jid, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string, remote: Remote_Chat_Target) {
-	fd := journal_gui_fd(c)
-	if fd < 0 || len(jid) == 0 do return
+	when ODIN_TEST do if len(g_journal_test_gui_dir) == 0 do return
+	_ = journal_gui_fd(c)
+	if len(g_journal_gui.dir) == 0 || len(jid) == 0 do return
 	gpath := ""
 	if c != nil && group_idx >= 0 && group_idx < len(c.state.groups) do gpath = c.state.groups[group_idx].path
 	parent := ""
@@ -286,9 +285,9 @@ journal_gui_record_send :: proc(c: ^Daemon_Client, jid, thread_id: string, group
 		host = remote.host, rcwd = remote.remote_cwd, origin = remote.origin, ts = diri_now_unix(),
 	})
 	// write(2) now (survives any crash of either process); fsync off the main thread.
-	if journal_append(fd, line, .None, &g_journal_gui.stats) {
+	if append_or_keep(&g_journal_gui.fd, g_journal_gui.dir, JOURNAL_THREADS_FILE, line, .None, &g_journal_gui.stats) {
 		when ODIN_TEST {
-			journal_sync(fd, .Fsync, &g_journal_gui.stats)
+			journal_sync(g_journal_gui.fd, .Fsync, &g_journal_gui.stats)
 		} else {
 			diri_os_dispatch_async_bg(journal_gui_fsync_work, nil, nil)
 		}
@@ -372,7 +371,7 @@ journal_daemon_boot :: proc(d: ^Daemon, dir := "") -> Journal_Apply_Result {
 	j.dir = len(dir) > 0 ? strings.clone(dir) : journal_dir_for_state(d.state_path)
 	j.threads_fd = journal_open(j.dir, JOURNAL_THREADS_FILE)
 	j.stream_fd = journal_open(j.dir, JOURNAL_STREAM_FILE)
-	j.ready = j.threads_fd >= 0
+	j.ready = len(j.dir) > 0 // a file that can't be opened now may open later: its records wait (save_keep.odin)
 	j.last_flush = time.tick_now()
 	if !j.ready do return {}
 
@@ -384,7 +383,7 @@ journal_daemon_boot :: proc(d: ^Daemon, dir := "") -> Journal_Apply_Result {
 	for &job in d.jobs do running[job.thread_id] = true
 	res := journal_apply(&jr, &d.state, running)
 	for &it in res.interrupted {
-		_ = journal_append(j.threads_fd, journal_end_line(it.tid, it.ajid, JOURNAL_INTERRUPTED, 0, true), .None, &j.stats)
+		jd_threads(&d.journal, journal_end_line(it.tid, it.ajid, JOURNAL_INTERRUPTED, 0, true))
 	}
 	journal_daemon_taken_back(d, &res)
 	if len(res.interrupted) > 0 do journal_sync(j.threads_fd, .Fsync, &j.stats)
@@ -449,9 +448,9 @@ journal_daemon_turn_begin :: proc(d: ^Daemon, th: ^Store_Thread, user_idx, asst_
 		host = th.host, rcwd = th.remote_cwd, origin = th.origin, turn = true, ts = diri_now_unix(),
 		from = um.from_user ? "" : um.mention.child_thread_id,
 	})
-	_ = journal_append(j.threads_fd, line, .Fsync, &j.stats)
+	jd_threads(&d.journal, line, .Fsync)
 	// Title so far (provisional) for history, until the generated one arrives.
-	if len(th.title) > 0 do _ = journal_append(j.threads_fd, journal_title_line(th.id, th.title), .None, &j.stats)
+	if len(th.title) > 0 do jd_threads(&d.journal, journal_title_line(th.id, th.title))
 
 	if open do journal_daemon_turn_open(d, th, asst_idx)
 }
@@ -465,7 +464,7 @@ journal_daemon_turn_open :: proc(d: ^Daemon, th: ^Store_Thread, idx: int) {
 		// Steered: the reply it replaces ends here.
 		o := old
 		journal_daemon_flush_turn(d, th.id, &o)
-		_ = journal_append(j.threads_fd, journal_end_line(th.id, o.ajid, "", 0, false), .None, &j.stats)
+		jd_threads(&d.journal, journal_end_line(th.id, o.ajid, "", 0, false))
 		jt_turn_destroy(&o)
 		j.turns[th.id] = Journal_Turn{ajid = ajid}
 	} else {
@@ -494,7 +493,7 @@ journal_daemon_queued :: proc(d: ^Daemon, th: ^Store_Thread, q: ^Queued_Message)
 		att_refs = len(q.attachments) > 0 ? ATT_REFS_V1 : 0, group_path = gpath, group_idx = th.group_idx, cwd = len(q.cwd) > 0 ? q.cwd : th.cwd, parent = th.parent_id,
 		host = th.host, rcwd = th.remote_cwd, origin = th.origin, ts = diri_now_unix(),
 	})
-	_ = journal_append(j.threads_fd, line, .Fsync, &j.stats)
+	jd_threads(&d.journal, line, .Fsync)
 }
 
 // A queued follow-up taken back before it ran: removed, cleared, or edited (the new text is queued
@@ -502,7 +501,7 @@ journal_daemon_queued :: proc(d: ^Daemon, th: ^Store_Thread, q: ^Queued_Message)
 journal_daemon_unqueued :: proc(d: ^Daemon, tid: string, q: ^Queued_Message) {
 	j := &d.journal
 	if !j.ready || len(q.jid) == 0 do return
-	_ = journal_append(j.threads_fd, journal_unqueued_line(tid, q.jid), .Fsync, &j.stats)
+	jd_threads(&d.journal, journal_unqueued_line(tid, q.jid), .Fsync)
 }
 
 journal_unqueued_line :: proc(tid, jid: string) -> string {
@@ -515,7 +514,7 @@ journal_unqueued_line :: proc(tid, jid: string) -> string {
 // Replay removed saved ghosts: their `d` records, so no replay brings them back.
 journal_daemon_taken_back :: proc(d: ^Daemon, res: ^Journal_Apply_Result) {
 	if !d.journal.ready do return
-	for &g in res.taken_back do _ = journal_append(d.journal.threads_fd, journal_unqueued_line(g.tid, g.ajid), .None, &d.journal.stats)
+	for &g in res.taken_back do jd_threads(&d.journal, journal_unqueued_line(g.tid, g.ajid))
 	if len(res.taken_back) > 0 do journal_sync(d.journal.threads_fd, .Fsync, &d.journal.stats)
 }
 
@@ -534,7 +533,7 @@ journal_daemon_sids :: proc(d: ^Daemon, th: ^Store_Thread, tt: ^Journal_Turn) {
 	names := [4]string{"claude", "codex", "gemini", "grok"}
 	for i in 0 ..< 4 {
 		if len(cur[i]) == 0 || cur[i] == tt.sids[i] do continue
-		_ = journal_append(d.journal.threads_fd, journal_sid_line(th.id, names[i], cur[i]), .None, &d.journal.stats)
+		jd_threads(&d.journal, journal_sid_line(th.id, names[i], cur[i]))
 		delete(tt.sids[i])
 		tt.sids[i] = strings.clone(cur[i])
 	}
@@ -600,7 +599,7 @@ journal_daemon_flush_turn :: proc(d: ^Daemon, tid: string, tt: ^Journal_Turn) {
 		for _, si in m.steps do tt.step_hashes[si] = journal_step_hash(m, si)
 	}
 	strings.write_byte(&sb, '}')
-	_ = journal_append(d.journal.stream_fd, strings.to_string(sb), .None, &d.journal.stats)
+	_ = append_or_keep(&d.journal.stream_fd, d.journal.dir, JOURNAL_STREAM_FILE, strings.to_string(sb), .None, &d.journal.stats)
 }
 
 // A step's label and kind: a kind arriving after its label is a change to write.
@@ -647,7 +646,7 @@ journal_daemon_turn_end :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job)
 	worked := 0
 	if mi := journal_find_msg(th, tt.ajid); mi >= 0 do worked = th.messages[mi].worked_secs
 	journal_sync(j.stream_fd, .Fsync, &j.stats)
-	_ = journal_append(j.threads_fd, journal_end_line(th.id, tt.ajid, th.last_error, worked, false), .Full, &j.stats)
+	jd_threads(&d.journal, journal_end_line(th.id, tt.ajid, th.last_error, worked, false), .Full)
 	key := th.id
 	for k, &v in j.turns {
 		if k == key {
@@ -661,12 +660,12 @@ journal_daemon_turn_end :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job)
 
 journal_daemon_title :: proc(d: ^Daemon, tid, title: string) {
 	if !d.journal.ready || len(title) == 0 do return
-	_ = journal_append(d.journal.threads_fd, journal_title_line(tid, title), .None, &d.journal.stats)
+	jd_threads(&d.journal, journal_title_line(tid, title))
 }
 
 journal_daemon_closed :: proc(d: ^Daemon, tid: string, closed: bool) {
 	if !d.journal.ready || len(tid) == 0 do return
-	_ = journal_append(d.journal.threads_fd, journal_simple_line(closed ? "x" : "o", tid), .Fsync, &d.journal.stats)
+	jd_threads(&d.journal, journal_simple_line(closed ? "x" : "o", tid), .Fsync)
 }
 
 // Before messages[keep:] leave the chat: replay would put them back at its end. `new_session` = the
@@ -688,7 +687,7 @@ journal_daemon_cut :: proc(d: ^Daemon, th: ^Store_Thread, keep: int, new_session
 	strings.write_byte(&sb, ']')
 	if n == 0 && !new_session do return
 	if new_session do strings.write_string(&sb, ",\"new\":true")
-	_ = journal_append(j.threads_fd, journal_simple_line("w", th.id, strings.to_string(sb)), .Fsync, &j.stats)
+	jd_threads(&d.journal, journal_simple_line("w", th.id, strings.to_string(sb)), .Fsync)
 }
 
 // {"op":"journal_reopen"} and ⌘⇧T after a restart: a conversation the sidebar no longer has.
@@ -733,7 +732,7 @@ journal_daemon_reopen :: proc(d: ^Daemon, tid: string) {
 	res := journal_apply(&jr, &d.state, running)
 	journal_replay_destroy(&jr)
 	for &it in res.interrupted {
-		_ = journal_append(d.journal.threads_fd, journal_end_line(it.tid, it.ajid, JOURNAL_INTERRUPTED, 0, true), .None, &d.journal.stats)
+		jd_threads(&d.journal, journal_end_line(it.tid, it.ajid, JOURNAL_INTERRUPTED, 0, true))
 	}
 	journal_daemon_taken_back(d, &res)
 	if ti := store_find_thread(&d.state, tid); ti > 0 {
@@ -1028,6 +1027,14 @@ journal_load :: proc(jr: ^Journal_Replay, dir: string, threads_only: bool) {
 			jr.lines += 1
 			val, perr := json.parse(transmute([]u8)line, allocator = la)
 			obj, is_obj := val.(json.Object)
+			if perr != .None {
+				// A record cut short by a full disk, and the next one on its line: that one is whole.
+				// (Inside a string the quotes would be escaped.)
+				if at := strings.last_index(line, `{"r":"`); at > 0 {
+					val, perr = json.parse(transmute([]u8)line[at:], allocator = la)
+					obj, is_obj = val.(json.Object)
+				}
+			}
 			if perr != .None || !is_obj {
 				jr.bad += 1
 				free_all(la)
@@ -1349,7 +1356,6 @@ journal_thread_state_json :: proc(th: ^Store_Thread) -> string {
 journal_daemon_close_record :: proc(d: ^Daemon, th: ^Store_Thread, working: bool) {
 	j := &d.journal
 	if !j.ready do return
-	if j.closed_fd <= 0 do j.closed_fd = journal_open(j.dir, JOURNAL_CLOSED_FILE)
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, "{\"r\":\"c\",\"th\":")
@@ -1357,7 +1363,7 @@ journal_daemon_close_record :: proc(d: ^Daemon, th: ^Store_Thread, working: bool
 	fmt.sbprintf(&sb, ",\"ts\":%d,\"state\":", diri_now_unix())
 	strings.write_string(&sb, journal_thread_state_json(th))
 	strings.write_byte(&sb, '}')
-	_ = journal_append(j.closed_fd, strings.to_string(sb), .Fsync, &j.stats)
+	_ = append_or_keep(&j.closed_fd, j.dir, JOURNAL_CLOSED_FILE, strings.to_string(sb), .Fsync, &j.stats)
 
 	first := ""
 	for &m in th.messages {
@@ -1380,7 +1386,7 @@ journal_daemon_close_record :: proc(d: ^Daemon, th: ^Store_Thread, working: bool
 	jw_kv(&meta, "gs", th.gemini_sid)
 	jw_kv(&meta, "ks", th.grok_sid)
 	if working do strings.write_string(&meta, ",\"bg\":true")
-	_ = journal_append(j.threads_fd, journal_simple_line("x", th.id, strings.to_string(meta)), .Fsync, &j.stats)
+	jd_threads(&d.journal, journal_simple_line("x", th.id, strings.to_string(meta)), .Fsync)
 }
 
 @(private = "file")

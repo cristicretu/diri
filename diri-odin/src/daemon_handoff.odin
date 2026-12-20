@@ -306,6 +306,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	ver, build, ok := daemon_handoff_probe(exe)
 	if !ok do return fmt.tprintf("%s can't take over running agents (missing, not executable, or too old)", exe), false
 	if build == d.build_id && !force do return "", true
+	if save_kept_any() && !save_kept_retry(now = true) do return "some changes aren't saved yet (is the disk full?)", false
 	if dlife_rehome(d, exe, build) do return "", false // daemon_life.odin: nothing runs, so restart in a launchd job of its own
 	_ = ver // an older target drains what it can't read; see the header comment
 
@@ -313,6 +314,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	for &j in d.jobs do daemon_drain_job_pipes(d, &j)
 	turn_resume_mark_all_update(d) // turn_resume.odin: planned update restart
 	daemon_save_state(d)
+	if save_kept_any() do return "the sessions couldn't be saved (is the disk full?)", false
 	daemon_out_drain_before_exec(d) // daemon_out.odin; leftovers travel as "tx"
 	dterm_handoff_park() // dterm_daemon.odin: the terminal thread saves and stops (unparked if exec fails)
 

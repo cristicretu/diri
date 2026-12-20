@@ -399,10 +399,25 @@ note_doc_save :: proc(doc: ^Note_Doc, dir := "") -> bool {
 	return diri_atomic_write_file(cpath, raw_data(bytes), i32(len(bytes))) == 0
 }
 
+// For a note nobody will try to save again (its editor is closing): save_keep.odin does.
+note_doc_keep :: proc(doc: ^Note_Doc) {
+	path, ok := note_file_path(doc.id, note_resolve_dir(""), context.temp_allocator)
+	if !ok do return
+	sb: strings.Builder
+	strings.builder_init(&sb)
+	defer strings.builder_destroy(&sb)
+	note_doc_to_json(&sb, doc)
+	_ = save_or_keep(path, strings.to_string(sb))
+}
+
 note_doc_load :: proc(id: string, out: ^Note_Doc, dir := "") -> bool {
 	if out == nil do return false
 	path, ok := note_file_path(id, dir, context.temp_allocator)
 	if !ok do return false
+	if kept, has := save_kept_body(path); has {
+		defer delete(kept)
+		return note_doc_parse_json(kept, out)
+	}
 	data, err := os.read_entire_file_from_path(path, context.allocator)
 	if err != nil do return false
 	defer delete(data)

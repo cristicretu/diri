@@ -2969,14 +2969,15 @@ store_state_parse_json :: proc(data: []u8, out: ^Store_State) -> bool {
 	return ok
 }
 
-store_state_save_atomic :: proc(path: string, s: ^Store_State, include_running := false) -> bool {
+// `keep`: what can't be written now is written as soon as it can be (save_keep.odin).
+store_state_save_atomic :: proc(path: string, s: ^Store_State, include_running := false, keep := false) -> bool {
 	sb: strings.Builder
 	strings.builder_init(&sb)
 	defer strings.builder_destroy(&sb)
 	// On disk, never persist `running = true` so after a Mac reboot threads load cleanly ready to resume!
 	store_state_write_json(&sb, s, include_running)
 	bytes := transmute([]u8)strings.to_string(sb)
-	return store_save(path, string(bytes))
+	return keep ? save_or_keep(path, string(bytes)) : store_save(path, string(bytes))
 }
 
 // For anyone but the daemon: what the file says, or false.
