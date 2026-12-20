@@ -2891,7 +2891,7 @@ daemon_wait_ms :: proc(d: ^Daemon, now, busy_ms: i64, full: bool) -> i32 {
 	if len(d.title_jobs) > 0 || len(d.events.pending_debounces) > 0 || len(d.schedules.gates) > 0 do return 25
 	if len(d.jobs) == 0 do return 250
 	if full || now - busy_ms < DAEMON_QUIET_MS do return 25
-	for &j in d.jobs do if j.exited || j.stdout_fd < 0 do return 25
+	for &j in d.jobs do if j.stdout_fd < 0 do return 25
 	return 250
 }
 

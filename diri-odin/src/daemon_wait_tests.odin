@@ -16,7 +16,7 @@ test_daemon_rests_while_agents_are_quiet :: proc(t: ^testing.T) {
 	d.jobs[1].stdout_fd = -1
 	testing.expect_value(t, daemon_wait_ms(&d, now, now - 2000, false), 25) // about to exit
 	d.jobs[1] = Daemon_Job{stdout_fd = 7, exited = true}
-	testing.expect_value(t, daemon_wait_ms(&d, now, now - 2000, false), 25)
+	testing.expect_value(t, daemon_wait_ms(&d, now, now - 2000, false), 250) // something it left running has its output
 }
 
 when ODIN_OS != .Windows {
@@ -34,7 +34,12 @@ when ODIN_OS != .Windows {
 		testing.expect(t, !eng.webhook_running)
 		first := eng.webhook_try_ms
 		testing.expect(t, first > 0)
-		events_sync_lazy_transports(&eng)
+		events_sync_lazy_transports(&eng, tick = true)
 		testing.expect_value(t, eng.webhook_try_ms, first)
+		diri_fd_close(fd) // the other app quit, and the person saves the source again: at once
+		fd = -1
+		events_sync_lazy_transports(&eng)
+		testing.expect(t, eng.webhook_running)
+		diri_webhook_server_stop()
 	}
 }

@@ -203,8 +203,7 @@ Event_Engine :: struct {
 	cua_events_last_ms:    i64,
 	webhook_running:       bool,
 	webhook_bound_port:    int,
-	webhook_try_port:      int, // the port last asked for, and when to ask again if another app has it
-	webhook_try_ms:        i64,
+	webhook_try_ms:        i64, // when the loop asks for the port again if another app has it
 	slack_active:          bool,
 	slack_source_name:     string,
 	next_seq:              i64,
@@ -2419,7 +2418,7 @@ events_poll_command_source :: proc(d: ^Daemon, src: ^Event_Source, now_ms: i64) 
 
 // ── Lazy Lifecycle & Periodic Daemon Tick ────────────────────────────────────
 
-events_sync_lazy_transports :: proc(eng: ^Event_Engine) {
+events_sync_lazy_transports :: proc(eng: ^Event_Engine, tick := false) {
 	if eng.disable_spawn_in_tests do return
 	need_webhook := false
 	need_slack := false
@@ -2448,8 +2447,8 @@ events_sync_lazy_transports :: proc(eng: ^Event_Engine) {
 	want_port := eng.config.webhook_port > 0 ? eng.config.webhook_port : EVENTS_DEFAULT_WEBHOOK_PORT
 	if need_webhook {
 		now := diri_awake_ms()
-		if (!eng.webhook_running || eng.webhook_bound_port != want_port) && (eng.webhook_try_port != want_port || now >= eng.webhook_try_ms) {
-			eng.webhook_try_port, eng.webhook_try_ms = want_port, now + EVENTS_WEBHOOK_RETRY_MS
+		if (!eng.webhook_running || eng.webhook_bound_port != want_port) && (!tick || now >= eng.webhook_try_ms) {
+			eng.webhook_try_ms = now + EVENTS_WEBHOOK_RETRY_MS
 			fd := diri_webhook_server_start(i32(want_port))
 			if fd >= 0 {
 				eng.webhook_running = true
@@ -2489,7 +2488,7 @@ events_sync_lazy_transports :: proc(eng: ^Event_Engine) {
 
 events_tick :: proc(d: ^Daemon) {
 	eng := &d.events
-	events_sync_lazy_transports(eng)
+	events_sync_lazy_transports(eng, tick = true)
 
 	// 1. Poll non-blocking loopback webhook listener
 	if eng.webhook_running {
