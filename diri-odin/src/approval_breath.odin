@@ -10,11 +10,14 @@ import "core:math"
 //
 // Cost. One quad per waiting row. The breath is slow and faint, so it needs few frames: one timed
 // redraw every 1/15 s (BREATH_FPS), not the display link. A covered or minimized window gets no
-// timed wakes (platform_macos.m), so it pauses there. With nothing waiting nothing is drawn and
-// nothing wakes. Reduce Motion: the light is on and still.
+// timed wakes (platform_macos.m), so it pauses there. A minute after the last agent started waiting
+// it holds at its brightest and asks for nothing, until another one waits (or one scrolls back into view): each redraw is the whole
+// window, and a question can stay open all day. With nothing waiting nothing is drawn and nothing
+// wakes. Reduce Motion: the light is on and still.
 
 BREATH_FPS :: 15
 BREATH_PERIOD :: f32(5.2) // seconds, a slow resting breath
+BREATH_REST_S :: f32(60) // since the last new wait
 BREATH_RISE :: f32(1.4) // a new wait fades in over this long
 BREATH_SETTLE :: f32(0.6) // the light settles out over this long once the wait is over
 BREATH_KIND :: f32(20) // shader.metal
@@ -133,6 +136,13 @@ breath_row_settle :: proc(dl: ^Draw_List, r: Rect, key: u64, th: ^Theme) {
 	}
 }
 
+@(private = "file")
+breath_rests :: proc() -> bool {
+	g := &g_breath
+	for &e in g.keys[:g.key_n] do if g.t - e.since < BREATH_REST_S do return false
+	return breath_level(g.t) > 0.99
+}
+
 // End of app_frame: moves the clocks and asks for the next breath. Returns true while a light is
 // settling (it wants every frame for its BREATH_SETTLE).
 breath_frame_end :: proc(elapsed_sec: f64) -> bool {
@@ -168,7 +178,7 @@ breath_frame_end :: proc(elapsed_sec: f64) -> bool {
 		return settling
 	}
 	g.drawn = 0
-	if g_marks_still do return settling
+	if g_marks_still || breath_rests() do return settling
 	if !g.held do g.t += step
 	if !settling do diri_os_request_render_after(1000.0 / BREATH_FPS)
 	return settling
