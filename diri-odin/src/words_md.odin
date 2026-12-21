@@ -3080,6 +3080,15 @@ words_append_ansi_lines :: proc(raw_src: string, streaming: bool, max_cols: int,
 
 // ── Unit Tests & Throughput Proof ────────────────────────────────────────────
 
+when ODIN_OS == .Darwin {
+	// Italic inside bold keeps the bold's weight: a heavier face is wider than plain italic.
+	@(test)
+	test_bold_italic_keeps_weight :: proc(t: ^testing.T) {
+		s := "I just don't see how it works"
+		testing.expect(t, measure_text(s, 14, .Bold_Italic) > measure_text(s, 14, .Italic) + 1, "bold italic is drawn heavier than italic")
+	}
+}
+
 @(test)
 test_words_md_blocks_inline_and_streaming :: proc(t: ^testing.T) {
 	// 1. Exact screenshot example: **Model:** Claude Haiku 4.5 (`claude-haiku-4-5`)

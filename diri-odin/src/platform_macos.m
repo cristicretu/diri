@@ -322,7 +322,8 @@ static CTFontRef make_ui_ct_font(float size_pt, int32_t style) { // styles 0, 1,
     NSFont *nf = nil;
     if (style == 4 || style == 5) {
         NSFont *base = [NSFont systemFontOfSize:size_pt weight:(style == 5) ? NSFontWeightSemibold : NSFontWeightRegular];
-        nf = [NSFont fontWithDescriptor:[base.fontDescriptor fontDescriptorWithSymbolicTraits:NSFontDescriptorTraitItalic] size:size_pt];
+        // The base's own traits too: italic alone would drop the semibold.
+        nf = [NSFont fontWithDescriptor:[base.fontDescriptor fontDescriptorWithSymbolicTraits:base.fontDescriptor.symbolicTraits | NSFontDescriptorTraitItalic] size:size_pt];
         if (!nf) nf = base;
     } else if (style == 9) {
         nf = [NSFont monospacedDigitSystemFontOfSize:size_pt weight:NSFontWeightRegular];
@@ -429,7 +430,7 @@ static _Atomic uint32_t g_shape_pool_used = 0;
 static _Atomic uint32_t g_shape_pool_gen = 1;
 
 // ── Disk cache helpers: MTLBinaryArchive PSO cache + mmap glyph/run atlas cache ──
-#define ATLAS_CACHE_MAGIC "DIRIATL3"
+#define ATLAS_CACHE_MAGIC "DIRIATL4"
 #define ATLAS_CACHE_MAX_ENTRIES 1024
 #define ATLAS_CACHE_MAX_ROWS 512
 #define ATLAS_RUN_CACHE_MAX 512
