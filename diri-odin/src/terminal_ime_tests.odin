@@ -207,3 +207,27 @@ test_terminal_ime_chinese_pinyin_in_pi_session :: proc(t: ^testing.T) {
 	testing.expect_value(t, ts.ime_marked_len, 0)
 	testing.expect_value(t, ime_test_drain(r), "")
 }
+
+// #1613: review comments from Changes go into an agent CLI's prompt as one paste with no Enter, and
+// never into a plain shell, where each line would run as a command.
+@(test)
+test_diff_comments_paste_into_agent_cli_only :: proc(t: ^testing.T) {
+	ts := term_session_create(80, 24, true)
+	defer term_session_destroy(ts)
+	r, w := ime_test_pipe()
+	ts.master_fd = w
+	defer {diri_fd_close(w); ts.master_fd = -1; diri_fd_close(r)}
+	diri_os_clipboard_use_private(true)
+	defer diri_os_clipboard_use_private(false)
+
+	prompt := "Review comments on the diff:\n\na.odin:3\n> x := 1\nrename this\n"
+	ts.bracketed_paste = true
+	testing.expect(t, diff_comments_to_terminal(ts, prompt))
+	testing.expect_value(t, ime_test_drain(r), "\x1b[200~Review comments on the diff:\n\na.odin:3\n> x := 1\nrename this\x1b[201~")
+
+	ts.bracketed_paste = false
+	testing.expect(t, !diff_comments_to_terminal(ts, prompt))
+	testing.expect_value(t, ime_test_drain(r), "")
+	n := int(diri_os_clipboard_text_len())
+	testing.expect_value(t, n, len(prompt))
+}
