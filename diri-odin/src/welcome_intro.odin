@@ -3,102 +3,14 @@ package diri
 import "core:math"
 import "core:os"
 
-// The first launch: a field of dots. A ripple runs out from the middle, the dots under
-// Diri's ribbon d light up and settle, a chord lands as they lock, then the field dissolves into the
-// first chapter. About 4.7 s; any key or click skips to the dissolve. Reduce Motion gets a
-// plain fade of the settled mark. The sound is synthesized here, nothing is bundled.
+// The first launch: diri.sh's ribbon (welcome_ribbon.odin) drops in from the top of the window,
+// loops into the d and runs out past the right edge, its tail landing with the chord. Then the
+// arrival (welcome_arrive.odin) carries it to the composer box. Any key or click skips straight
+// to the app. Reduce Motion gets the finished ribbon faded in. The sound is synthesized here,
+// nothing is bundled.
 
-WL_INTRO_RIPPLE :: f32(0.15) // ring leaves the centre
-WL_INTRO_LOCK :: f32(2.3) // last mark dot settles; the chord lands
+WL_INTRO_LOCK :: f32(2.3) // the tail is written; the chord lands
 WL_INTRO_DISSOLVE :: f32(3.55)
-WL_INTRO_LEN :: f32(4.75)
-WL_INTRO_REDUCED_LEN :: f32(2.6)
-
-// Diri's mark, the ribbon d from the app icon (diri/assets/diri.icon/Assets/ribbon.svg), sampled
-// onto the dot grid: each cell is how much of it the stroke covers, 1-9 ('.' = none). Generated
-// by tracing the SVG's path at 34 icon units per cell, so the stroke is a little over two dots wide.
-@(private = "file")
-WL_MARK_ROWS := [20]string{
-	".........251.....",
-	".........694.....",
-	".........694.....",
-	".........695.....",
-	".........696.....",
-	".........696.....",
-	".........696.....",
-	".........696.....",
-	"...267752696.....",
-	"..6999999896.....",
-	".69985589996.....",
-	"2995....49982....",
-	"498......69982...",
-	"696......799982..",
-	"596......8969982.",
-	"4991.....99328992",
-	".8961...699..2894",
-	".4999668994....3.",
-	"..48999995.......",
-	"....45642........",
-}
-WL_MARK_W :: 17
-WL_MARK_H :: 20
-
-// Where along the stroke each cell sits, a (pen down at the top of the stem) to z (the flick).
-// The dots settle in this order, so the mark writes itself.
-@(private = "file")
-WL_MARK_ORDER := [WL_MARK_H]string{
-	".........aaa.....",
-	".........aaa.....",
-	".........aaa.....",
-	".........bbb.....",
-	".........bbb.....",
-	".........bbb.....",
-	".........bbb.....",
-	".........ccc.....",
-	"...ssttuuccc.....",
-	"..rrstuuvccc.....",
-	".qrrstuuvvdd.....",
-	"pqqr....vwdwx....",
-	"ppp......eexxx...",
-	"ooo......eexxyy..",
-	"ooo......feeyyyz.",
-	"nnnm.....fffyyyzz",
-	".mmml...ggg..yzzz",
-	".mmlkkjihgg....z.",
-	"..llkkjihh.......",
-	"....kkjii........",
-}
-
-wl_mark_order :: proc(cx, cy: int) -> f32 {
-	c := WL_MARK_ORDER[cy][cx]
-	return c >= 'a' && c <= 'z' ? f32(c - 'a') / 25 : 0
-}
-
-// Coverage 0..1 of a mark cell.
-wl_mark_cov :: proc(cx, cy: int) -> f32 {
-	if cx < 0 || cy < 0 || cx >= WL_MARK_W || cy >= WL_MARK_H do return 0
-	c := WL_MARK_ROWS[cy][cx]
-	if c < '1' || c > '9' do return 0
-	return f32(c - '0') / 9
-}
-
-// The icon's ember glow, top of the mark to bottom: orange, coral, rose.
-wl_ember :: proc(v: f32) -> Color {
-	a := [3]f32{1.0, 0.70, 0.42}   // #FFB36B
-	b := [3]f32{0.95, 0.38, 0.24}  // #F2613D
-	c := [3]f32{0.85, 0.23, 0.42}  // #D93A6A
-	x := clamp(v, 0, 1)
-	o := x < 0.5 ? a + (b - a) * (x * 2) : b + (c - b) * (x * 2 - 1)
-	return Color{o[0], o[1], o[2], 1}
-}
-
-// Stable per-dot noise in 0..1.
-wl_hash01 :: proc(x, y: int) -> f32 {
-	h := u32(x) * 374761393 + u32(y) * 668265263
-	h = (h ~ (h >> 13)) * 1274126177
-	h = h ~ (h >> 16)
-	return f32(h & 0xffff) / 65535
-}
 
 wl_ease_out :: proc(x: f32) -> f32 {
 	c := clamp(x, 0, 1)
@@ -110,112 +22,24 @@ wl_smooth :: proc(x: f32) -> f32 {
 	return c * c * (3 - 2 * c)
 }
 
-wl_intro_len :: proc() -> f32 {
-	return wl.reduce ? WL_INTRO_REDUCED_LEN : WL_INTRO_LEN
-}
-
-// When the page underneath starts to show.
-wl_intro_reveal_at :: proc() -> f32 {
-	return wl.reduce ? 1.7 : WL_INTRO_DISSOLVE + 0.4
-}
-
 // Skipping goes straight to the app: the rows are simply there.
 wl_intro_skip :: proc() {
 	wl.intro_on = false
 	wl.audio_fade = true
 }
 
-// Draws the cover over the page (once the reveal starts) and the dots.
-wl_intro_draw :: proc(dl: ^Draw_List, th: ^Theme, w, h, t: f32, draw_mark := true, draw_veil := true) {
+// The cover over the app and the ribbon on it.
+wl_intro_draw :: proc(dl: ^Draw_List, th: ^Theme, w, h, t: f32, draw_veil := true) {
 	bg := th.surfaces[0]
 	bg[3] = 1
-	reveal := wl_intro_reveal_at()
-	veil := 1 - wl_ease_out((t - reveal) / 0.7)
-	if veil > 0 && draw_veil {
-		c := bg
-		c[3] = veil
-		draw_rect(dl, Rect{-2, -2, w + 4, h + 4}, c, 0)
+	if draw_veil do draw_rect(dl, Rect{-2, -2, w + 4, h + 4}, bg, 0)
+	if wl.reduce {
+		rib_draw_intro(dl, w, h, 0, from = -1, dur = 0.5)
+		bg[3] = 1 - wl_smooth(t / 0.6)
+		if bg[3] > 0 do draw_rect(dl, Rect{-2, -2, w + 4, h + 4}, bg, 0)
+		return
 	}
-
-	// The grid scales with the window so the dot count stays near 2300.
-	s := max(f32(20), math.round(math.sqrt(w * h / 2300)))
-	// Small windows: tighten the grid so the mark keeps a margin around it.
-	s = max(f32(8), min(s, math.floor(h * 0.62 / f32(WL_MARK_H)), math.floor(w * 0.62 / f32(WL_MARK_W))))
-	cols := int(w / s) + 2
-	rows := int(h / s) + 2
-	ox := (w - f32(cols - 1) * s) * 0.5
-	oy := (h - f32(rows - 1) * s) * 0.5
-	ccol := cols / 2
-	crow := rows / 2
-	mx0 := ccol - WL_MARK_W / 2 // mark's top-left cell, centred
-	my0 := crow - WL_MARK_H / 2
-	cx := ox + f32(ccol) * s
-	cy := oy + f32(crow) * s
-	maxd := math.sqrt(w * w + h * h) * 0.5
-	speed := maxd / 1.25
-	band := s * 4.5
-	ink := th.text
-
-	for j in 0 ..< rows {
-		for i in 0 ..< cols {
-			px := ox + f32(i) * s
-			py := oy + f32(j) * s
-			dx, dy := px - cx, py - cy
-			d := math.sqrt(dx * dx + dy * dy)
-			dn := d / maxd
-			cov := wl_mark_cov(i - mx0, j - my0)
-			in_mark := cov > 0 && draw_mark
-			n := wl_hash01(i, j)
-
-			fa, fr: f32 // field alpha and radius
-			ma: f32 // mark progress
-			if wl.reduce {
-				fa = 0.07 * wl_smooth(t / 0.6)
-				fr = s * 0.07
-				if in_mark do ma = wl_smooth(t / 0.6)
-				out := wl_smooth((t - 1.6) / 0.6)
-				fa *= 1 - out
-				ma *= 1 - out
-			} else {
-				// First ring: lights the field as it passes.
-				r1 := (t - WL_INTRO_RIPPLE) * speed
-				bump := math.exp(-((d - r1) / band) * ((d - r1) / band))
-				passed := clamp((r1 - d) / (s * 3), 0, 1)
-				// Second, softer ring when the mark locks.
-				r2 := (t - WL_INTRO_LOCK) * speed * 1.3
-				bump2 := t > WL_INTRO_LOCK ? math.exp(-((d - r2) / band) * ((d - r2) / band)) * 0.4 : 0
-				shimmer := 0.02 * math.sin(f32(i + j) * 0.55 - t * 3.2) * wl_smooth((t - WL_INTRO_LOCK) / 0.6)
-				fa = 0.075 * passed + 0.5 * bump + 0.28 * bump2 + shimmer
-				fr = s * (0.07 + 0.09 * bump + 0.05 * bump2)
-				if in_mark {
-					t0 := f32(0.95) + 1.0 * wl_mark_order(i - mx0, j - my0) + 0.05 * n
-					ma = wl_ease_out((t - t0) / 0.35)
-				}
-				// Dissolve: the field goes from the middle out, the mark a beat later.
-				fout := wl_smooth((t - (WL_INTRO_DISSOLVE + 0.1 + 0.4 * dn)) / 0.35)
-				fa *= 1 - fout
-				fr *= 1 - 0.5 * fout
-				if in_mark {
-					mout := wl_ease_out((t - (WL_INTRO_DISSOLVE + 0.22 * n)) / 0.32)
-					ma *= 1 - mout
-				}
-			}
-			// Partly covered cells get smaller dots, so the stroke's edge stays smooth.
-			full := s * (0.16 + 0.2 * cov)
-			a := fa + (1 - fa) * ma
-			r := fr + (full - fr) * ma
-			if a < 0.01 || r < 0.3 do continue
-			col := ink
-			if in_mark && !wl.reduce {
-				// The ember glow warms the settled dots, after the chord lands.
-				warm := 0.55 * wl_smooth((t - WL_INTRO_LOCK - 0.1 - 0.25 * n) / 0.7)
-				e := wl_ember(f32(j - my0) / f32(WL_MARK_H - 1))
-				for k in 0 ..< 3 do col[k] += (e[k] - col[k]) * warm
-			}
-			col[3] *= clamp(a, 0, 1)
-			draw_rect(dl, Rect{px - r, py - r, r * 2, r * 2}, col, r)
-		}
-	}
+	rib_draw_intro(dl, w, h, t)
 }
 
 // The speaker in the corner during the intro. Muted shows a dotted slash, in the intro's voice.
@@ -319,7 +143,7 @@ wl_reverb :: proc(out: []f32, rate: f32, wet: f32) {
 	}
 }
 
-// Interleaved stereo float32 at SYNTH_RATE. The timings match the dots above.
+// Interleaved stereo float32 at SYNTH_RATE. The timings match the ribbon: bells as it comes down, the chord as its tail lands.
 wl_synth_intro :: proc(allocator := context.allocator) -> []f32 {
 	rate := f32(WL_SYNTH_RATE)
 	n := int(WL_SYNTH_LEN * rate)

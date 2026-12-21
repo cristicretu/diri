@@ -161,9 +161,9 @@ wl_test_first_run_only_for_fresh_installs :: proc(t: ^testing.T) {
 	store_state_destroy(&g_app.client.state)
 }
 
-// The whole first run through the real frame: intro, then the arrival. Rows wait for their dot
-// (hidden while the mark holds), every dot lands on a real row or on the box's outline, and the
-// app ends on the new-chat page with the first line under it.
+// The whole first run through the real frame: intro, then the arrival. Rows wait for the ribbon
+// (hidden while it holds) and show top to bottom, the ribbon fits in the frame beside the app,
+// and the app ends on the new-chat page with the first line under it.
 @(test)
 wl_test_arrival_lands_rows_and_box :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu)
@@ -193,7 +193,6 @@ wl_test_arrival_lands_rows_and_box :: proc(t: ^testing.T) {
 	wl_test_frame(&f) // the hand-over
 	testing.expect(t, !g_app.onboarding.active && g_app.onboarding_completed, "the welcome hands the window to the app")
 	testing.expect(t, arrive_active(), "the arrival runs over the app")
-	testing.expect(t, len(g_arrive.dots) > 100, "the mark's dots are taken over")
 	testing.expect(t, hd_on_home(&g_app), "the new-chat page")
 	testing.expect(t, g_app.agent_count >= 5, "imports ran")
 
@@ -203,31 +202,27 @@ wl_test_arrival_lands_rows_and_box :: proc(t: ^testing.T) {
 	for i := 0; i < 240 && arrive_active(); i += 1 {
 		if !g_arrive.flying && g_arrive.seen_n > 0 {
 			s := g_arrive.seen[0]
-			if arrive_row_alpha(s.agent, s.group, s.x, s.y, true) > 0 do seen_rows_hidden = false
+			if arrive_row_alpha(s.agent, s.group, 0, s.y, true) > 0 do seen_rows_hidden = false
 		}
 		if g_arrive.flying && !saw_flight {
 			saw_flight = true
 			testing.expect(t, g_arrive.seen_n >= 5, "the sidebar's rows were seen")
 			testing.expect(t, g_arrive.box_ok, "the box was seen")
-			rows, box := 0, 0
-			for d in g_arrive.dots {
-				if d.slot >= 0 {
-					rows += 1
-					s := g_arrive.seen[d.slot]
-					testing.expect(t, d.tx == s.x && d.ty == s.y, "a row's dot lands on its icon")
-				} else {
-					box += 1
-					b := g_arrive.box
-					on_edge := abs(d.tx - b.x) < 0.5 || abs(d.tx - (b.x + b.w)) < 0.5 || abs(d.ty - b.y) < 0.5 || abs(d.ty - (b.y + b.h)) < 0.5 || (d.tx >= b.x - 0.5 && d.tx <= b.x + b.w + 0.5 && d.ty >= b.y - 0.5 && d.ty <= b.y + b.h + 0.5)
-					testing.expect(t, on_edge, "the rest land on the box")
-				}
+			ordered := true
+			for k in 1 ..< g_arrive.seen_n {
+				p, q := g_arrive.seen[k - 1], g_arrive.seen[k]
+				if q.y < p.y || q.landed <= p.landed do ordered = false
 			}
-			testing.expect(t, rows >= 5 && box > rows, "the stem goes to the rows, the bowl to the box")
+			testing.expect(t, ordered, "rows show top to bottom")
+			testing.expect(t, g_arrive.end < 2, "the trip is short")
+		}
+		if g_arrive.flying {
+			testing.expect(t, f.qc < f.cap - 2000, "the ribbon leaves the app room in the frame")
 		}
 		wl_test_frame(&f)
 	}
-	testing.expect(t, seen_rows_hidden, "rows wait for their dot")
-	testing.expect(t, saw_flight, "the dots flew")
+	testing.expect(t, seen_rows_hidden, "rows wait for the ribbon")
+	testing.expect(t, saw_flight, "the ribbon flew")
 	testing.expect(t, !arrive_active(), "the arrival ends by itself, in under four seconds")
 	testing.expect(t, arrive_row_alpha(0, 0, 0, 0, true) == 1 && arrive_group_alpha(0) == 1, "afterwards every row shows")
 	testing.expect(t, g_first.on && g_first.shown, "the first line is under the page")
@@ -239,6 +234,49 @@ wl_test_arrival_lands_rows_and_box :: proc(t: ^testing.T) {
 	if g_app.agent_count > 0 do _ = app_set_active(&g_app, 0)
 	wl_test_frame(&f)
 	testing.expect(t, !g_first.on, "the line goes once the page is left")
+}
+
+// A new Mac: nothing to bring over. The ribbon still goes to the box, and the line offers the one
+// move left, a backup from another Mac, with no source words.
+@(test)
+wl_test_first_run_on_an_empty_mac :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	defer {
+		context.allocator = runtime.default_allocator()
+		welcome_release()
+	}
+	home := wl_test_home("empty")
+	defer { wl_remove_tree(home); delete(home) }
+	wl_test_notes_reset()
+	defer wl_test_notes_reset()
+	wl_test_app(home)
+	testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless")
+	f: Wl_Test_Frame
+	f.quads = diri_os_headless_quad_buf(&f.cap)
+
+	welcome_open(&g_app, false)
+	wl.intro_t = ARRIVE_AT - 0.5 / 60
+	wl_test_frame(&f)
+	flew := false
+	for i := 0; i < 240 && arrive_active(); i += 1 {
+		if g_arrive.flying do flew = true
+		wl_test_frame(&f)
+	}
+	testing.expect(t, flew && !arrive_active(), "the ribbon went to the box and finished")
+	testing.expect_value(t, g_app.agent_count, 0)
+	testing.expect(t, g_first.on && g_first.shown, "the first line is under the page")
+	sources, restore := 0, 0
+	for k in g_first.hit_k[:g_first.hit_n] {
+		if k == .Source do sources += 1
+		if k == .Restore do restore += 1
+	}
+	testing.expect_value(t, sources, 0)
+	testing.expect_value(t, restore, 1)
 }
 
 // Imports against the fixture home: they land in the app, a second run adds nothing, a source
@@ -376,8 +414,8 @@ wl_test_replay_from_help_menu :: proc(t: ^testing.T) {
 	before := g_app.agent_count
 	wl_test_frame(&f, {Event{kind = .Key_Down, key = .Menu_Welcome}})
 	testing.expect(t, g_app.onboarding.active && wl.replay && wl.intro_on)
-	for _ in 0 ..< 30 do wl_test_frame(&f)
-	testing.expect(t, f.qc > 50, "the intro draws")
+	for _ in 0 ..< 120 do wl_test_frame(&f) // by 2 s the ribbon has come down the stem and round the bowl
+	testing.expect(t, f.qc > 100, "the intro draws")
 	// A key skips straight to the app.
 	wl_test_frame(&f, {Event{kind = .Key_Down, key = .Space}})
 	for i := 0; i < 60 && (g_app.onboarding.active || arrive_active()); i += 1 do wl_test_frame(&f)

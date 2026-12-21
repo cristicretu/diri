@@ -5,61 +5,56 @@ import "core:math"
 import "core:slice"
 
 // ═════════════════════════════════════════════════════════════════════════════
-// THE ARRIVAL: the welcome's mark becomes the app.
+// THE ARRIVAL: the welcome's ribbon becomes the app.
 //
-// The intro writes the d (welcome_intro.odin). Then, instead of a page of questions, its dots
-// leave in stroke order: the right-hand stem streams into the sidebar, one dot per row that was
-// brought over, and each row shows as its dot lands; the rest trace the composer box. A newcomer
-// is in the real app, cursor in the box, a little over three seconds after launch.
+// The intro writes the ribbon d (welcome_intro.odin, welcome_ribbon.odin). Then, instead of a
+// page of questions, the app shows underneath and the ribbon travels, its stem first, to seven
+// rings around the composer box. The rings tighten onto the box's edge and unwind into it, and
+// the rows brought over show down the sidebar meanwhile. A newcomer is in the real app, cursor
+// in the box, under five seconds after launch.
 //
 // One line then sits at the foot of the new-chat page (first_line_*): where the rows came from,
 // each source a word that takes its rows back or brings them again; a backup to restore; the
 // theme. It goes once the person leaves the page.
 //
-// Cost: about 200 rects for under a second, once. Nothing at rest; the line is a few words of
-// text while the new-chat page is open.
+// Cost: a few thousand quads for about a second and a half, once. Nothing at rest; the line is
+// a few words of text while the new-chat page is open.
 // ═════════════════════════════════════════════════════════════════════════════
 
-ARRIVE_AT :: f32(3.3) // intro time the dots leave: the mark has locked and warmed
-ARRIVE_FLY :: f32(0.46)
-ARRIVE_SWEEP :: f32(0.16) // the bowl unrolls around the box over this long
-ARRIVE_ROW_STAGGER :: f32(0.018)
-ARRIVE_HOLD_MAX :: f32(1.2) // waits this long for the import, then flies anyway
-ARRIVE_VEIL :: f32(0.34)
+ARRIVE_AT :: f32(3.3) // intro time the ribbon leaves: its tail has landed and the chord rung
+ARRIVE_GO :: f32(0.8) // the ribbon's trip to the box
+ARRIVE_TIGHTEN :: f32(0.55) // the rings start closing on the box's edge
+ARRIVE_UNWIND :: f32(0.78) // and start unwinding into it
+ARRIVE_UNWIND_LEN :: f32(0.42)
+ARRIVE_VEIL_AT :: f32(0.34)
+ARRIVE_VEIL :: f32(0.3)
+ARRIVE_ROWS_AT :: f32(0.42) // the first row shows
+ARRIVE_ROW_STAGGER :: f32(0.03)
+ARRIVE_HOLD_MAX :: f32(1.2) // waits this long for the import, then goes anyway
 ARRIVE_ROW_IN :: f32(0.18)
 ARRIVE_SEEN_MAX :: 64
-
-Arrive_Dot :: struct {
-	x0, y0, r0: f32,
-	col:        Color,
-	ord:        f32, // along the stroke, 0..1
-	tx, ty, tr: f32,
-	delay:      f32,
-	slot:       int, // the row it lands on (index into seen), or -1: the box
-}
 
 Arrive_Seen :: struct {
 	agent:  int,
 	group:  int,
-	x, y:   f32, // the row's icon
-	landed: f32, // flight time it landed; < 0 not yet
+	y:      f32,
+	landed: f32, // arrival time it shows; < 0 not yet known
 }
 
 Arrive_State :: struct {
 	on:       bool,
 	flying:   bool,
-	t:        f32, // flight time
+	t:        f32, // time since the ribbon left
 	hold:     f32,
-	intro_t:  f32, // the intro's clock, carried on for its field's dissolve
+	intro_t:  f32, // the intro's clock, carried on so the ribbon keeps breathing
 	reduce:   bool,
 	skipped:  bool,
-	dots:     [dynamic]Arrive_Dot,
 	seen:     [ARRIVE_SEEN_MAX]Arrive_Seen,
 	seen_n:   int,
 	box:      Rect,
 	box_ok:   bool,
-	end:      f32, // flight time everything has landed
-	group_at: [MAX_GROUPS]f32, // flight time each project's first row landed; < 0 not yet
+	end:      f32, // arrival time everything has landed
+	group_at: [MAX_GROUPS]f32, // arrival time each project's first row shows; < 0 not yet
 }
 
 g_arrive: Arrive_State
@@ -67,50 +62,16 @@ g_arrive: Arrive_State
 arrive_active :: proc() -> bool {return g_arrive.on}
 
 // Called by the welcome when the intro reaches ARRIVE_AT (or is skipped): the welcome closes, the
-// app draws underneath, and the mark's dots are taken over from here.
+// app draws underneath, and the ribbon is taken over from here.
 arrive_begin :: proc(app: ^App_State, th: ^Theme, w, h, intro_t: f32, skipped: bool) {
 	a := &g_arrive
-	delete(a.dots)
 	a^ = {}
 	a.on = true
 	a.intro_t = intro_t
 	a.reduce = wl.reduce
 	a.skipped = skipped
 	for &g in a.group_at do g = -1
-	if !skipped && !wl.reduce do arrive_capture_mark(th, w, h, intro_t)
 	diri_os_request_render()
-}
-
-// The mark's dots exactly as the intro drew them at `t` (same grid, same coverage, same warmth).
-@(private = "file")
-arrive_capture_mark :: proc(th: ^Theme, w, h, t: f32) {
-	s := max(f32(20), math.round(math.sqrt(w * h / 2300)))
-	s = max(f32(8), min(s, math.floor(h * 0.62 / f32(WL_MARK_H)), math.floor(w * 0.62 / f32(WL_MARK_W))))
-	cols := int(w / s) + 2
-	rows := int(h / s) + 2
-	ox := (w - f32(cols - 1) * s) * 0.5
-	oy := (h - f32(rows - 1) * s) * 0.5
-	mx0 := cols / 2 - WL_MARK_W / 2
-	my0 := rows / 2 - WL_MARK_H / 2
-	for j in 0 ..< WL_MARK_H {
-		for i in 0 ..< WL_MARK_W {
-			cov := wl_mark_cov(i, j)
-			if cov <= 0 do continue
-			n := wl_hash01(i + mx0, j + my0)
-			col := th.text
-			warm := 0.55 * wl_smooth((t - WL_INTRO_LOCK - 0.1 - 0.25 * n) / 0.7)
-			e := wl_ember(f32(j) / f32(WL_MARK_H - 1))
-			for k in 0 ..< 3 do col[k] += (e[k] - col[k]) * warm
-			append(&g_arrive.dots, Arrive_Dot{
-				x0 = ox + f32(i + mx0) * s,
-				y0 = oy + f32(j + my0) * s,
-				r0 = s * (0.16 + 0.2 * cov),
-				col = col,
-				ord = wl_mark_order(i, j),
-				slot = -1,
-			})
-		}
-	}
 }
 
 // ── Hooks the app calls while drawing ────────────────────────────────────────
@@ -123,24 +84,23 @@ arrive_note_box :: proc(r: Rect) {
 }
 
 // A sidebar row about to be drawn: how visible it is (0 = not yet). Rows are noted while the
-// mark holds, so the dots fly to where rows really are.
+// ribbon holds, so they can show top to bottom.
 arrive_row_alpha :: proc(agent, group: int, icon_x, icon_y: f32, in_view: bool) -> f32 {
 	a := &g_arrive
 	if !a.on do return 1
 	if !a.flying {
 		if in_view && a.seen_n < ARRIVE_SEEN_MAX && !arrive_seen_has(agent) {
-			a.seen[a.seen_n] = {agent = agent, group = group, x = icon_x, y = icon_y, landed = -1}
+			a.seen[a.seen_n] = {agent = agent, group = group, y = icon_y, landed = -1}
 			a.seen_n += 1
 		}
 		return a.skipped || a.reduce ? 1 : 0
 	}
-	for &s in a.seen[:a.seen_n] {
+	for s in a.seen[:a.seen_n] {
 		if s.agent != agent do continue
-		if s.landed < 0 do return 0
 		return wl_ease_out((a.t - s.landed) / ARRIVE_ROW_IN)
 	}
-	// Not one of the dots' rows (out of view, or past the first 64): shows as the last ones land.
-	return wl_ease_out((a.t - a.end + 0.1) / ARRIVE_ROW_IN)
+	// Out of view, or past the first 64: shows with the last of them.
+	return wl_ease_out((a.t - a.end + ARRIVE_ROW_IN) / ARRIVE_ROW_IN)
 }
 
 // A project's name in the sidebar shows with its first row.
@@ -150,7 +110,7 @@ arrive_group_alpha :: proc(group: int) -> f32 {
 	if !a.flying do return a.skipped || a.reduce ? 1 : 0
 	if group < 0 || group >= MAX_GROUPS do return 1
 	at := a.group_at[group]
-	if at < 0 do at = a.end - 0.1
+	if at < 0 do at = a.end - ARRIVE_ROW_IN
 	return wl_ease_out((a.t - at) / ARRIVE_ROW_IN)
 }
 
@@ -191,182 +151,108 @@ arrive_frame :: proc(app: ^App_State, dl: ^Draw_List, th: ^Theme, w, h, dt: f32)
 		// Rows are drawn once the import has run; give it a moment, never long.
 		ready := (!wl_import.running && !wl_import.waiting_for_scan) || a.hold > ARRIVE_HOLD_MAX
 		if ready && a.box_ok && a.hold > 0.05 {
-			arrive_targets()
+			arrive_plan()
 			a.flying = true
 		}
 	} else {
 		a.t += dt
 	}
 
-	// The cover the intro drew, going as the dots leave. Its field keeps dissolving under it.
-	// The app shows as the bowl reaches the box, so no dot crosses its words on the way.
-	veil := a.flying ? 1 - wl_ease_out((a.t - ARRIVE_FLY * 0.45) / ARRIVE_VEIL) : 1
-	if a.skipped || a.reduce do veil = a.flying ? 1 - wl_ease_out(a.t / 0.2) : 1
+	bg := th.surfaces[0]
+	bg[3] = 1
+	quick := a.skipped || a.reduce
+	if quick {
+		// Reduce Motion fades the ribbon into the cover, then the cover; a skip has neither.
+		gone := a.skipped ? f32(1) : wl_smooth(a.t / 0.2)
+		veil := a.skipped ? 1 - wl_ease_out(a.t / 0.2) : 1 - wl_smooth((a.t - 0.2) / 0.2)
+		if !a.flying do veil, gone = 1, 0
+		if veil > 0 {
+			c := bg
+			c[3] = veil
+			draw_rect(dl, Rect{-2, -2, w + 4, h + 4}, c, 0)
+		}
+		if gone < 1 {
+			rib_draw_intro(dl, w, h, 0, from = -1, dur = 0.5)
+			c := bg
+			c[3] = gone
+			draw_rect(dl, Rect{-2, -2, w + 4, h + 4}, c, 0)
+		}
+		if a.flying && veil <= 0 && gone >= 1 && a.t >= a.end do arrive_finish()
+		return true
+	}
+
+	// The cover the intro drew, going as the ribbon leaves for the box.
+	veil := a.flying ? 1 - wl_ease_out((a.t - ARRIVE_VEIL_AT) / ARRIVE_VEIL) : 1
 	if veil > 0 {
-		c := th.surfaces[0]
+		c := bg
 		c[3] = veil
 		draw_rect(dl, Rect{-2, -2, w + 4, h + 4}, c, 0)
-		if !a.skipped && !a.reduce do wl_intro_draw(dl, th, w, h, a.intro_t, draw_mark = false, draw_veil = false)
 	}
 
-	done := true
 	if !a.flying {
-		for d in a.dots do arrive_dot(dl, d.x0, d.y0, d.r0, d.col, 1)
-		done = false
-	} else {
-		for &d in a.dots {
-			k := wl_ease_out((a.t - d.delay) / ARRIVE_FLY)
-			if k < 1 do done = false
-			if d.slot >= 0 {
-				s := &a.seen[d.slot]
-				if k >= 1 {
-					if s.landed < 0 {
-						s.landed = a.t
-						if s.group >= 0 && s.group < MAX_GROUPS && a.group_at[s.group] < 0 do a.group_at[s.group] = a.t
-					}
-					continue
-				}
-				// Leaves with a lift, then drops onto the row.
-				mx := (d.x0 + d.tx) * 0.5
-				my := min(d.y0, d.ty) - 50
-				x, y := arrive_quad(d.x0, mx, d.tx, k), arrive_quad(d.y0, my, d.ty, k)
-				arrive_dot(dl, x, y, d.r0 + (d.tr - d.r0) * k, d.col, 1)
-			} else {
-				x := d.x0 + (d.tx - d.x0) * k
-				y := arrive_quad(d.y0, (d.y0 + d.ty) * 0.5, d.ty, k)
-				col := mix_rgb(d.col, th.text_muted, k, d.col[3])
-				// On the outline the dots are the box's border for a beat, then the border is.
-				fade := 1 - 0.55 * k
-				if k >= 1 do fade *= 1 - wl_smooth((a.t - d.delay - ARRIVE_FLY) / 0.16)
-				if fade > 0.01 do arrive_dot(dl, x, y, d.r0 + (d.tr - d.r0) * k, col, fade)
-				if k >= 1 && a.t - d.delay - ARRIVE_FLY < 0.16 do done = false
-			}
-		}
-		if a.t < a.end + ARRIVE_ROW_IN || veil > 0 do done = false
+		rib_draw_intro(dl, w, h, a.intro_t)
+		return true
 	}
-	if done && a.flying do arrive_finish()
+
+	pts: [RIB_M + 1][2]f32
+	wd := rib_width(w, h)
+	b := a.box
+	rad := min(b.h * 0.5, 18)
+	go := a.t / ARRIVE_GO
+	tight := wl_smooth((a.t - ARRIVE_TIGHTEN) / 0.35)
+	edge := mix_rgb(th.surfaces[0], th.border_strong, th.border_strong[3], 1)
+	for n in 0 ..< RIB_N {
+		// Each strand's ring sits a little further out than the one before, until they close in.
+		q := (5 + f32(n) * 4.5 + math.sin(a.intro_t * 1.4 - f32(n) * 0.55) * 1.5) * (1 - tight)
+		for i in 0 ..= RIB_M {
+			f := f32(i) / RIB_M
+			k := wl_smooth(go * 1.55 - f * 0.42 - f32(n) * 0.022)
+			from := rib_pose_d(n, i, w, h, a.intro_t)
+			to := rib_round(b.x - q, b.y - q, b.w + 2 * q, b.h + 2 * q, rad + q, f)
+			pts[i] = from + (to - from) * k
+		}
+		// Unwinding: the strand's start runs round after its end, into the box.
+		cut := wl_smooth((a.t - ARRIVE_UNWIND - f32(n) * 0.025) / ARRIVE_UNWIND_LEN)
+		// Closing in, the strands take the box's own edge, so what unwinds leaves the box as it is.
+		sw := wd * (1 - 0.35 * tight)
+		col := mix_rgb(RIB_EMBER[n], edge, wl_smooth((a.t - ARRIVE_TIGHTEN - 0.1) / 0.3), 1)
+		rib_stroke(dl, pts[:], cut * RIB_M, RIB_M, sw, col, w, h)
+	}
+	if a.t >= a.end do arrive_finish()
 	return true
-}
-
-@(private = "file")
-arrive_quad :: proc(p0, p1, p2, k: f32) -> f32 {
-	u := 1 - k
-	return u * u * p0 + 2 * u * k * p1 + k * k * p2
-}
-
-@(private = "file")
-arrive_dot :: proc(dl: ^Draw_List, x, y, r: f32, col: Color, a: f32) {
-	if r < 0.3 || a < 0.01 do return
-	c := col
-	c[3] *= a
-	draw_rect(dl, Rect{x - r, y - r, r * 2, r * 2}, c, r)
 }
 
 arrive_finish :: proc() {
 	g_arrive.on = false
-	delete(g_arrive.dots)
-	g_arrive.dots = nil
 	diri_os_request_render()
 }
 
-// Where each dot goes. The right-hand stem (the dots furthest right) goes to the rows, top to
-// bottom; the rest keep their angle around the mark and land on the box's outline in that order,
-// so no two paths cross.
+// When each row shows: top to bottom, as the ribbon passes over on its way to the box.
 @(private = "file")
-arrive_targets :: proc() {
+arrive_plan :: proc() {
 	a := &g_arrive
-	if a.skipped || a.reduce || len(a.dots) == 0 {
+	unwound := ARRIVE_UNWIND + f32(RIB_N - 1) * 0.025 + ARRIVE_UNWIND_LEN
+	if a.skipped || a.reduce {
 		for &s in a.seen[:a.seen_n] do s.landed = 0
 		for &g in a.group_at do g = 0
-		a.end = 0
+		a.end = a.skipped ? 0.2 : 0.4
 		return
 	}
-	n := min(a.seen_n, len(a.dots) / 3)
-	// The rows, top to bottom.
 	slice.sort_by(a.seen[:a.seen_n], proc(x, y: Arrive_Seen) -> bool {return x.y < y.y})
-	idx := make([]int, len(a.dots), context.temp_allocator)
-	for i in 0 ..< len(idx) do idx[i] = i
-	context.user_ptr = a
-	slice.sort_by(idx, proc(i, j: int) -> bool {
-		d := (^Arrive_State)(context.user_ptr).dots[:]
-		if d[i].x0 != d[j].x0 do return d[i].x0 > d[j].x0
-		return d[i].y0 < d[j].y0
-	})
-	stem := idx[:n]
-	slice.sort_by(stem, proc(i, j: int) -> bool {
-		d := (^Arrive_State)(context.user_ptr).dots[:]
-		return d[i].y0 < d[j].y0
-	})
-	for k in 0 ..< n {
-		d := &a.dots[stem[k]]
-		s := a.seen[k]
-		d.slot = k
-		d.tx, d.ty, d.tr = s.x, s.y, 2.2
-		d.delay = ARRIVE_ROW_STAGGER * f32(k)
+	last: f32 = ARRIVE_ROWS_AT
+	for &s, k in a.seen[:a.seen_n] {
+		s.landed = ARRIVE_ROWS_AT + ARRIVE_ROW_STAGGER * f32(k)
+		last = s.landed
+		if s.group >= 0 && s.group < MAX_GROUPS && a.group_at[s.group] < 0 do a.group_at[s.group] = s.landed
 	}
-	// Rows past the dots' count land with the last of them.
-	for k in n ..< a.seen_n do a.seen[k].landed = -1
-	rest := idx[n:]
-	cx, cy: f32
-	for i in rest do cx, cy = cx + a.dots[i].x0, cy + a.dots[i].y0
-	if len(rest) > 0 do cx, cy = cx / f32(len(rest)), cy / f32(len(rest))
-	ang :: proc(d: Arrive_Dot, cx, cy: f32) -> f32 {return math.atan2(d.x0 - cx, -(d.y0 - cy))}
-	Ctx :: struct {a: ^Arrive_State, cx, cy: f32}
-	c := Ctx{a, cx, cy}
-	context.user_ptr = &c
-	slice.sort_by(rest, proc(i, j: int) -> bool {
-		c := (^Ctx)(context.user_ptr)
-		return ang(c.a.dots[i], c.cx, c.cy) < ang(c.a.dots[j], c.cx, c.cy)
-	})
-	for i, k in rest {
-		d := &a.dots[i]
-		u := f32(k) / f32(len(rest))
-		d.tx, d.ty = arrive_on_box(a.box, u, min(a.box.h * 0.5, 16))
-		d.tr = 1.1
-		d.delay = 0.02 + ARRIVE_SWEEP * u
-	}
-	last := ARRIVE_ROW_STAGGER * f32(max(n - 1, 0))
-	a.end = max(last, 0.02 + ARRIVE_SWEEP) + ARRIVE_FLY
-	for &s in a.seen[n:a.seen_n] do s.landed = a.end
-}
-
-// A point on the rounded rect's outline, u in 0..1 clockwise from the top middle.
-arrive_on_box :: proc(b: Rect, u, rad: f32) -> (f32, f32) {
-	r := min(rad, b.h * 0.5, b.w * 0.5)
-	sw, sh := b.w - 2 * r, b.h - 2 * r
-	arc := f32(math.PI) * r * 0.5
-	total := 2 * sw + 2 * sh + 4 * arc
-	d := (u - math.floor(u)) * total
-	// top (from the middle), corner, right, corner, bottom, corner, left, corner, top (to the middle)
-	if d <= sw * 0.5 do return b.x + b.w * 0.5 + d, b.y
-	d -= sw * 0.5
-	if d <= arc do return arrive_corner(b.x + b.w - r, b.y + r, r, -math.PI * 0.5, d / r)
-	d -= arc
-	if d <= sh do return b.x + b.w, b.y + r + d
-	d -= sh
-	if d <= arc do return arrive_corner(b.x + b.w - r, b.y + b.h - r, r, 0, d / r)
-	d -= arc
-	if d <= sw do return b.x + b.w - r - d, b.y + b.h
-	d -= sw
-	if d <= arc do return arrive_corner(b.x + r, b.y + b.h - r, r, math.PI * 0.5, d / r)
-	d -= arc
-	if d <= sh do return b.x, b.y + b.h - r - d
-	d -= sh
-	if d <= arc do return arrive_corner(b.x + r, b.y + r, r, math.PI, d / r)
-	d -= arc
-	return b.x + r + d, b.y
-}
-
-@(private = "file")
-arrive_corner :: proc(cx, cy, r, a0, da: f32) -> (f32, f32) {
-	a := a0 + da
-	return cx + r * math.cos(a), cy + r * math.sin(a)
+	a.end = max(unwound, last + ARRIVE_ROW_IN)
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
 // THE FIRST LINE, at the foot of the new-chat page after a first run.
 //
 //   Brought over your work from Diri 1.0, your agent history, herdr and Rex   Restore from backup…   ● ● ● ● ● ●
+//   Coming from another Mac? Restore from backup…   ● ● ● ● ● ●            (nothing to bring over)
 //
 // A source's name takes what it brought back out of the sidebar (struck through) or brings it
 // again. Pointing at one says Diri only reads them. The dots are the theme: pointing previews it
@@ -400,10 +286,10 @@ g_first: First_Line
 FL_PT :: f32(12.5)
 FL_GAP :: f32(26)
 
-FL_COPY := [Locale][6]string{
-	.EN = {"Brought over your work from ", "", ", ", " and ", "your agent history", "Restore"},
-	.ES = {"Se trajo tu trabajo de ", "", ", ", " y ", "tu historial de agentes", "Restaurar"},
-	.ZH = {"已从 ", " 导入你的工作", "、", "和", "智能体历史", "恢复"},
+FL_COPY := [Locale][7]string{
+	.EN = {"Brought over your work from ", "", ", ", " and ", "your agent history", "Restore", "Coming from another Mac?"},
+	.ES = {"Se trajo tu trabajo de ", "", ", ", " y ", "tu historial de agentes", "Restaurar", "¿Vienes de otro Mac?"},
+	.ZH = {"已从 ", " 导入你的工作", "、", "和", "智能体历史", "恢复", "从另一台 Mac 过来？"},
 }
 
 first_line_begin :: proc() {
@@ -467,8 +353,11 @@ first_line_draw :: proc(app: ^App_State, dl: ^Draw_List, th: ^Theme, sheet: Rect
 				append(&parts, Part{text = fl_source_name(s, loc), kind = .Source, v = int(s), strike = f.off[s]})
 			}
 			if len(FL_COPY[loc][1]) > 0 do append(&parts, Part{text = FL_COPY[loc][1]})
+		} else {
+			// A new Mac with nothing to bring over: what's left is a move from another one.
+			append(&parts, Part{text = FL_COPY[loc][6]})
 		}
-		append(&parts, Part{text = WL_COPY[loc][.Backup_Choose], kind = .Restore, gap_before = len(srcs) > 0 ? FL_GAP : 0})
+		append(&parts, Part{text = WL_COPY[loc][.Backup_Choose], kind = .Restore, gap_before = len(srcs) > 0 ? FL_GAP : 7})
 		if len(bk.err) > 0 do hint = bk.err
 	case .Preview:
 		append(&parts, Part{text = wl_backup_summary()})

@@ -3922,7 +3922,7 @@ draw_sidebar_contents :: proc(
 				draw_text_ellipsized(dl, tr(app.locale, .New_Row), txt_x, row.r, txt_max, sm.body_pt - 0.5, th.text_secondary, .Regular)
 				tip(Rect{row.r.x, row.r.y, sg.sbg.sched_r.w > 0 ? sg.sbg.sched_r.x - row.r.x : sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.x - row.r.x : row.r.w, row.r.h}, tr(app.locale, .Tip_New_Session), keys_symbols(.Session_New), 0, blocked || is_floating)
 			case .Agent:
-				// A first run: each row shows as its dot lands (welcome_arrive.odin).
+				// A first run: rows show top to bottom as the ribbon passes (welcome_arrive.odin).
 				ra := arrive_row_alpha(row.agent_idx, row.agent_idx >= 0 && row.agent_idx < app.agent_count ? app.agents[row.agent_idx].group : -1, icon_cx, mid_y, row.r.y + row.r.h > vp_top && row.r.y < vp_bot)
 				if ra <= 0 do continue
 				q0 := dl.count
@@ -4499,7 +4499,7 @@ app_frame :: proc "c" (
 	home_top_y := max(sheet.y + hdr_h + 24.0, sheet.y + (sheet.h - home_block_h) * 0.44)
 	comp_y := is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0)
 	comp_r := Rect{col_x, comp_y, col_w, comp_h}
-	if is_home do arrive_note_box(comp_r) // welcome_arrive.odin: the bowl of the mark traces this box
+	if is_home do arrive_note_box(comp_r) // welcome_arrive.odin: the ribbon closes round this box
 
 	// If active session belongs to a Dia Split Tab, lay out all panes side-by-side & bind focused pane composer!
 	if active_si >= 0 {
@@ -8485,7 +8485,7 @@ app_frame :: proc "c" (
 	if g_keys.notice_t <= 0 && g_app.zoom_toast_timer <= 0 do anim |= effort_toast_draw(&dl, &th, sheet, sheet.y + hdr_h + 10.0, dt) // effort.odin
 	when !ODIN_TEST do if g_keys.notice_t <= 0 do anim |= store_notice_draw(&dl, &th, sheet, sheet.y + hdr_h + 10.0, dt, g_app.locale) // store_notice.odin
 
-	anim |= arrive_frame(&g_app, &dl, &th, width, height, dt) // welcome_arrive.odin: the mark's dots landing as rows and the box
+	anim |= arrive_frame(&g_app, &dl, &th, width, height, dt) // welcome_arrive.odin: the ribbon going to the box
 	chrome_draw(&dl, &th, width) // window_chrome.odin: over everything
 	seams_publish(&g_app, lay.resize_seam_r, active_si, blocked) // seams.odin
 	// Keep native WKWebView subviews strictly synchronized & hidden whenever covered by overlays/peek/drag!

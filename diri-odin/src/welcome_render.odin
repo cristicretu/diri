@@ -113,7 +113,7 @@ wl_render_main :: proc(out: string) -> int {
 		wl.intro_t = t
 		wl_r_shot(fmt.tprintf("intro-%.1fs", t))
 	}
-	// The arrival (welcome_arrive.odin): the mark's dots land as rows and the box, frame by frame.
+	// The arrival (welcome_arrive.odin): the ribbon goes to the box as the rows show, frame by frame.
 	wl.intro_t = ARRIVE_AT - 1.0 / 60
 	for i := 0; i < 400 && (g_app.onboarding.active || g_arrive.on); i += 1 {
 		_ = wl_r_frame(nil, 1.0 / 60)

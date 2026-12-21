@@ -7,14 +7,14 @@ import "core:strings"
 // ═════════════════════════════════════════════════════════════════════════════
 // WELCOME TO DIRI: first run, and Help › Welcome to Diri.
 //
-// A short dot-matrix intro writes the d; then its dots become the app (welcome_arrive.odin): the
-// rows that were brought over land in the sidebar and the rest trace the box you start in. There
+// diri.sh's ribbon writes the d; then it goes to the box you start in (welcome_arrive.odin) while
+// the rows that were brought over show down the sidebar. There
 // are no pages of questions. Everything has a default; one line under the new-chat page says where
 // the rows came from, offers a backup, and the theme. Chats, terminals, layout and language are in
 // Settings; feature tips teach the rest when it is useful.
 //
 //   welcome.odin          state, frame, events, the hand-over
-//   welcome_intro.odin    the intro: dots, the ribbon d, and its sound
+//   welcome_intro.odin    the intro: the ribbon d (welcome_ribbon.odin) and its sound
 //   welcome_arrive.odin   the arrival and the first line
 //   welcome_sounds.odin   small UI sounds in the intro's voice
 //   welcome_import.odin   what can come over (read-only scans) and applying it
@@ -148,7 +148,7 @@ welcome_frame :: proc(dl: ^Draw_List, events: []Event, w, h, dt: f32) -> bool {
 	for ev in events do wl_handle_event(ev, w, h)
 	th := theme_current(&g_app)
 	_ = wl_step_intro(dt)
-	// The mark has locked, or the intro was skipped: its dots become the app (welcome_arrive.odin).
+	// The mark has locked, or the intro was skipped: the ribbon goes to the box (welcome_arrive.odin).
 	if !wl.intro_on || wl.intro_t >= wl_arrive_at() {
 		wl_arrive(&th, w, h, !wl.intro_on)
 		return true
@@ -184,7 +184,7 @@ wl_toggle_mute :: proc() {
 	}
 }
 
-// When the dots leave the mark. Reduce Motion: once the still mark has shown.
+// When the ribbon leaves for the box. Reduce Motion: once the still ribbon has shown.
 wl_arrive_at :: proc() -> f32 {
 	return wl.reduce ? 1.7 : ARRIVE_AT
 }
