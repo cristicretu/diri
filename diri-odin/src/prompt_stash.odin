@@ -8,9 +8,13 @@ import "core:strings"
 
 // ── Prompt stash ─────────────────────────────────────────────────────────────
 //
-// Saves an unfinished composer draft (typed text, reply/quote cards, large pasted-text chips,
-// and inline @thread/@project/#PR context chips) so the user can switch thoughts and restore
-// it later. Persisted in ~/.diri-odin/prompt-stash.json (app-side; never daemon state.json).
+// Saves an unfinished composer draft (typed text, attachments, reply/quote cards, large pasted-text
+// chips, secrets, and inline @thread/@project/#PR context chips) so the user can switch thoughts and
+// restore it later. Persisted in ~/.diri-odin/prompt-stash.json (app-side; never daemon state.json).
+//
+// Prompt_Stash_Entry is everything the message box can hold. Whatever takes a draft out of the box
+// and brings it back (this, thread_drafts.odin, message_actions.odin) goes through it, so something new
+// the box can hold is added here and nowhere else. Secrets stay in memory: a quit drops them.
 //
 // UI stays quiet: nothing renders in the composer footer when both the draft and stash are empty,
 // and a count never shows "(0)".
@@ -44,10 +48,12 @@ Stash_Context :: struct {
 Prompt_Stash_Entry :: struct {
 	id:         string,
 	created_at: i64,
-	text:       string,
+	text:       string, // attachments as "[Image N]", quotes as "[Quote N]"
+	atts:       [dynamic]string, // attachment paths
 	quotes:     [dynamic]Stash_Quote,
 	pastes:     [dynamic]string,
 	contexts:   [dynamic]Stash_Context,
+	secrets:    [dynamic]Composer_Secret_Chip, // never written to disk
 }
 
 Prompt_Stash_State :: struct {
@@ -76,6 +82,10 @@ stash_entry_free :: proc(e: ^Prompt_Stash_Entry) {
 	h := runtime.heap_allocator()
 	delete(e.id, h)
 	delete(e.text, h)
+	for a in e.atts do delete(a, h)
+	delete(e.atts)
+	for &s in e.secrets do secret_chip_free(&s, h)
+	delete(e.secrets)
 	for &q in e.quotes {
 		delete(q.text, h)
 		delete(q.who, h)
@@ -138,15 +148,31 @@ composer_has_stashable_draft :: proc(app: ^App_State) -> bool {
 	if app == nil do return false
 	// trim_left_space stops at the first non-whitespace rune (O(1) on non-blank drafts vs O(N) trim_right_space).
 	if len(strings.trim_left_space(field_str(&app.composer_field))) > 0 do return true
-	if g_cq.n > 0 || g_paste_chips.n > 0 || g_ctx_chips.n > 0 do return true
-	return false
+	return len(app.composer_attachments) > 0 || g_cq.n > 0 || g_paste_chips.n > 0 || g_ctx_chips.n > 0 || g_secret_chips.n > 0
+}
+
+stash_entry_empty :: proc(e: ^Prompt_Stash_Entry) -> bool {
+	return !stash_entry_on_disk(e) && len(e.secrets) == 0
+}
+
+// Something is left of it without its secrets.
+stash_entry_on_disk :: proc(e: ^Prompt_Stash_Entry) -> bool {
+	return len(strings.trim_space(e.text)) > 0 || len(e.atts) > 0 || len(e.quotes) > 0 || len(e.pastes) > 0 || len(e.contexts) > 0
 }
 
 // ── JSON serialization (pure; tested) ────────────────────────────────────────
 
-// A draft's quotes, pasted text and context chips, as `,"quotes":[…],"pastes":[…],"contexts":[…]`
-// (each only when there is one). Shared with thread_drafts.odin.
+// A draft's attachments, quotes, pasted text and context chips, as
+// `,"attachments":[…],"quotes":[…],"pastes":[…],"contexts":[…]` (each only when there is one). Shared with thread_drafts.odin.
 stash_parts_write :: proc(sb: ^strings.Builder, e: ^Prompt_Stash_Entry, pastes := true) {
+	if len(e.atts) > 0 {
+		strings.write_string(sb, `,"attachments":[`)
+		for a, i in e.atts {
+			if i > 0 do strings.write_byte(sb, ',')
+			json_write_str(sb, a)
+		}
+		strings.write_byte(sb, ']')
+	}
 	if len(e.quotes) > 0 {
 		strings.write_string(sb, `,"quotes":[`)
 		for &q, qi in e.quotes {
@@ -224,8 +250,11 @@ stash_parts_write :: proc(sb: ^strings.Builder, e: ^Prompt_Stash_Entry, pastes :
 prompt_stash_serialize :: proc(entries: []Prompt_Stash_Entry, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(0, 1024, allocator)
 	strings.write_string(&sb, `{"version":1,"entries":[`)
-	for &e, ei in entries {
-		if ei > 0 do strings.write_byte(&sb, ',')
+	n := 0
+	for &e in entries {
+		if !stash_entry_on_disk(&e) do continue
+		if n > 0 do strings.write_byte(&sb, ',')
+		n += 1
 		strings.write_string(&sb, `{"id":`)
 		json_write_str(&sb, e.id)
 		fmt.sbprintf(&sb, `,"created_at":%d,"text":`, e.created_at)
@@ -242,6 +271,10 @@ stash_parts_read :: proc(o: json.Object, e: ^Prompt_Stash_Entry) {
 	e.quotes = make([dynamic]Stash_Quote, 0, 0, h)
 	e.pastes = make([dynamic]string, 0, 0, h)
 	e.contexts = make([dynamic]Stash_Context, 0, 0, h)
+	e.atts = make([dynamic]string, 0, 0, h)
+	if atts, aok := o["attachments"].(json.Array); aok {
+		for av in atts do if p := json_val_str(av); len(p) > 0 do append(&e.atts, strings.clone(p, h))
+	}
 	if qa, qok := o["quotes"].(json.Array); qok {
 		for qv in qa {
 			qo, is_qo := qv.(json.Object)
@@ -309,7 +342,7 @@ prompt_stash_parse :: proc(raw: string, out: ^[dynamic]Prompt_Stash_Entry) {
 			text       = strings.clone(json_obj_str(o, "text", ""), h),
 		}
 		stash_parts_read(o, &e)
-		if len(strings.trim_space(e.text)) == 0 && len(e.quotes) == 0 && len(e.pastes) == 0 && len(e.contexts) == 0 {
+		if stash_entry_empty(&e) {
 			stash_entry_free(&e)
 			continue
 		}
@@ -331,7 +364,7 @@ prompt_stash_persist :: proc() {
 
 // ── Save / Restore / Delete ──────────────────────────────────────────────────
 
-// Copies the composer's quotes, pasted text and context chips (those `txt` still names) into `e`.
+// Copies the composer's quotes, pasted text, secrets and context chips (those `txt` still names) into `e`.
 stash_parts_capture :: proc(e: ^Prompt_Stash_Entry, txt: string, quotes := true, pastes := true) {
 	h := runtime.heap_allocator()
 	e.quotes = make([dynamic]Stash_Quote, 0, g_cq.n, h)
@@ -350,6 +383,8 @@ stash_parts_capture :: proc(e: ^Prompt_Stash_Entry, txt: string, quotes := true,
 	if pastes do for i in 0 ..< g_paste_chips.n {
 		append(&e.pastes, strings.clone(g_paste_chips.chips[i].text, h))
 	}
+	e.secrets = make([dynamic]Composer_Secret_Chip, 0, g_secret_chips.n, h)
+	for i in 0 ..< g_secret_chips.n do append(&e.secrets, secret_chip_clone(&g_secret_chips.chips[i], h))
 	for i in 0 ..< g_ctx_chips.n {
 		c := &g_ctx_chips.chips[i]
 		if len(txt) > 0 && !strings.contains(txt, c.token) do continue
@@ -373,16 +408,45 @@ stash_capture_composer :: proc(app: ^App_State) -> (entry: Prompt_Stash_Entry, o
 	if !composer_has_stashable_draft(app) do return {}, false
 	h := runtime.heap_allocator()
 	composer_inline_sync(app)
-	txt := composer_inline_mark_quotes(field_str(&app.composer_field))
+	raw := field_str(&app.composer_field)
 	g_stash.seq += 1
 	now := diri_now_unix()
 	entry = Prompt_Stash_Entry{
 		id         = fmt.aprintf("st-%d-%d", now, g_stash.seq, allocator = h),
 		created_at = now,
-		text       = strings.clone(txt, h),
 	}
-	stash_parts_capture(&entry, txt)
+	stash_text_capture(app, &entry, raw)
+	stash_parts_capture(&entry, raw)
 	return entry, true
+}
+
+// The composer's words, with a mark wherever an attachment or a quote is, and its attachments.
+stash_text_capture :: proc(app: ^App_State, e: ^Prompt_Stash_Entry, raw: string) {
+	h := runtime.heap_allocator()
+	e.text = strings.clone(composer_inline_export(app, raw, .Mark), h)
+	e.atts = make([dynamic]string, 0, len(app.composer_attachments), h)
+	for a in app.composer_attachments do append(&e.atts, strings.clone(a, h))
+}
+
+// And back, into an empty composer. `stash_parts_apply` puts the rest there.
+stash_text_apply :: proc(app: ^App_State, e: ^Prompt_Stash_Entry) {
+	if len(e.atts) > 0 {
+		quotes: u32
+		for q in e.quotes do if q.n > 0 && q.n <= INLINE_QUOTE_MAX do quotes |= 1 << u32(q.n)
+		composer_load_prompt(app, e.text, e.atts[:], len(e.quotes) > 0 ? quotes : nil) // none beside it: they are in the text
+	} else if len(e.text) > 0 {
+		_ = field_append_text(&app.composer_field, e.text, true)
+	}
+}
+
+// Nothing left in the box.
+composer_empty :: proc(app: ^App_State) {
+	field_clear(&app.composer_field)
+	composer_clear_attachments(app)
+	composer_quotes_clear()
+	composer_paste_clear()
+	composer_secrets_clear()
+	composer_context_clear()
 }
 
 @(private = "file")
@@ -395,16 +459,13 @@ stash_push_front :: proc(entry: Prompt_Stash_Entry) {
 	inject_at(&g_stash.entries, 0, entry)
 }
 
-// Stashes the current composer draft (text + quotes + pasted chips + context chips) and clears it.
+// Stashes the current composer draft, everything in it, and clears it.
 prompt_stash_save :: proc(app: ^App_State) -> bool {
 	prompt_stash_ensure_loaded()
 	entry, ok := stash_capture_composer(app)
 	if !ok do return false
 	stash_push_front(entry)
-	field_clear(&app.composer_field)
-	composer_quotes_clear()
-	composer_paste_clear()
-	composer_context_clear()
+	composer_empty(app)
 	mention_popup_close(&app.mention_popup)
 	g_stash.open = false
 	g_stash.open_sp.target = 0
@@ -413,7 +474,7 @@ prompt_stash_save :: proc(app: ^App_State) -> bool {
 	return true
 }
 
-// Puts `e`'s quotes, pasted text and context chips into the composer, which has its text already.
+// Puts `e`'s quotes, pasted text, secrets and context chips into the composer, which has its text already.
 // `from`: byte offset where `e`'s text begins (non-zero when joining an existing draft).
 stash_parts_apply :: proc(app: ^App_State, e: ^Prompt_Stash_Entry, from := 0) {
 	if app == nil do return
@@ -451,6 +512,7 @@ stash_parts_apply :: proc(app: ^App_State, e: ^Prompt_Stash_Entry, from := 0) {
 	for p in e.pastes {
 		_ = composer_paste_chip_add(p)
 	}
+	for &s in e.secrets do composer_secret_chip_put(&s)
 }
 
 // Restores stashed entry `idx` into the composer. If the composer currently holds an unsaved draft,
@@ -467,16 +529,11 @@ prompt_stash_restore :: proc(app: ^App_State, idx: int) -> bool {
 		stash_push_front(prev)
 	}
 
-	field_clear(&app.composer_field)
+	composer_empty(app)
 	ask_ui_composer_taken(app) // ask_ui.odin: an open question's card leaves it alone
-	composer_quotes_clear()
-	composer_paste_clear()
-	composer_context_clear()
 	mention_popup_close(&app.mention_popup)
 
-	if len(target.text) > 0 {
-		_ = field_append_text(&app.composer_field, target.text, true)
-	}
+	stash_text_apply(app, &target)
 	stash_parts_apply(app, &target)
 	stash_entry_free(&target)
 
@@ -527,6 +584,8 @@ prompt_stash_entry_preview :: proc(e: ^Prompt_Stash_Entry, allocator := context.
 		if len(qs) > 0 do return strings.clone(qs, allocator)
 	}
 	if len(e.contexts) > 0 do return strings.clone(e.contexts[0].label, allocator)
+	if len(e.atts) > 0 do return strings.clone(att_base_name(e.atts[0]), allocator)
+	if len(e.secrets) > 0 do return strings.clone(secret_chip_label(&e.secrets[0]), allocator)
 	return strings.clone("Draft", allocator)
 }
 
@@ -540,6 +599,10 @@ stash_entry_meta :: proc(e: ^Prompt_Stash_Entry, now: i64, allocator := context.
 	}
 	if len(e.quotes) > 0 {
 		parts[np] = len(e.quotes) == 1 ? "1 quote" : fmt.tprintf("%d quotes", len(e.quotes))
+		np += 1
+	}
+	if len(e.atts) > 0 {
+		parts[np] = len(e.atts) == 1 ? "1 file" : fmt.tprintf("%d files", len(e.atts))
 		np += 1
 	}
 	if np == 0 && e.created_at > 0 && now >= e.created_at {

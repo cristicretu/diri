@@ -439,13 +439,51 @@ secret_zero_string :: proc(s: string) {
 	mem.zero_explicit(raw_data(s), len(s))
 }
 
-@(private = "file")
-secret_chip_free :: proc(c: ^Composer_Secret_Chip) {
+secret_chip_free :: proc(c: ^Composer_Secret_Chip, allocator := context.allocator) {
 	secret_zero_string(c.value)
-	delete(c.value)
-	delete(c.file_path)
-	delete(c.display_path)
+	delete(c.value, allocator)
+	delete(c.file_path, allocator)
+	delete(c.display_path, allocator)
 	c^ = {}
+}
+
+secret_chip_clone :: proc(c: ^Composer_Secret_Chip, allocator := context.allocator) -> Composer_Secret_Chip {
+	n := c^
+	n.value = strings.clone(c.value, allocator)
+	n.file_path = strings.clone(c.file_path, allocator)
+	n.display_path = strings.clone(c.display_path, allocator)
+	return n
+}
+
+// A copy of a chip a draft kept (prompt_stash.odin) goes in the box, unless it is there already.
+composer_secret_chip_put :: proc(c: ^Composer_Secret_Chip) {
+	if g_secret_chips.n >= SECRET_CHIP_CAP do return
+	for i in 0 ..< g_secret_chips.n {
+		o := &g_secret_chips.chips[i]
+		if o.secured == c.secured && o.value == c.value && o.display_path == c.display_path do return
+	}
+	g_secret_chips.chips[g_secret_chips.n] = secret_chip_clone(c)
+	g_secret_chips.n += 1
+}
+
+// A sent prompt back in the box: the files its secrets are in become chips again. Returns the rest.
+composer_take_secrets :: proc(prompt: string) -> string {
+	body, inner, ok := prompt_secrets_block(prompt)
+	if !ok do return prompt
+	for pass in 0 ..< 2 { // all of them, or it stays text
+		rest := inner
+		for line in strings.split_lines_iterator(&rest) {
+			l := strings.trim_space(line)
+			if len(l) == 0 do continue
+			col := strings.index(l, ": ")
+			if !strings.has_prefix(l, "- ") || col < 3 || col + 2 >= len(l) do return prompt
+			if pass == 0 do continue
+			c := Composer_Secret_Chip{secured = true, file_path = l[col + 2:], display_path = l[col + 2:]}
+			secret_chip_set_label(&c, l[2:col])
+			composer_secret_chip_put(&c)
+		}
+	}
+	return body
 }
 
 secret_chip_label :: proc(c: ^Composer_Secret_Chip) -> string {
@@ -778,14 +816,20 @@ composer_secrets_compose :: proc(prompt: string, allocator := context.temp_alloc
 	return strings.to_string(sb)
 }
 
+@(private = "file")
+prompt_secrets_block :: proc(text: string) -> (body, inner: string, ok: bool) {
+	trimmed := strings.trim_right(text, " \t\r\n")
+	if !strings.has_suffix(trimmed, SECRET_TAG_CLOSE) do return text, "", false
+	open := strings.last_index(trimmed, SECRET_TAG_OPEN)
+	if open < 0 || (open > 0 && trimmed[open - 1] != '\n') do return text, "", false
+	inner = strings.trim_space(trimmed[open + len(SECRET_TAG_OPEN):len(trimmed) - len(SECRET_TAG_CLOSE)])
+	return strings.trim_right(trimmed[:open], " \t\r\n"), inner, true
+}
+
 // Splits a trailing `<diri-secrets>...</diri-secrets>` block off a sent prompt.
 prompt_split_secrets :: proc(text: string, allocator := context.temp_allocator) -> (body: string, captions: []string) {
-	trimmed := strings.trim_right(text, " \t\r\n")
-	if !strings.has_suffix(trimmed, SECRET_TAG_CLOSE) do return text, nil
-	open := strings.last_index(trimmed, SECRET_TAG_OPEN)
-	if open < 0 do return text, nil
-	if open > 0 && trimmed[open - 1] != '\n' do return text, nil
-	inner := strings.trim_space(trimmed[open + len(SECRET_TAG_OPEN):len(trimmed) - len(SECRET_TAG_CLOSE)])
+	head, inner, ok := prompt_secrets_block(text)
+	if !ok do return text, nil
 	out := make([dynamic]string, 0, 4, allocator)
 	rest := inner
 	for line in strings.split_lines_iterator(&rest) {
@@ -800,7 +844,7 @@ prompt_split_secrets :: proc(text: string, allocator := context.temp_allocator) 
 		}
 		append(&out, fmt.aprintf("Secret · %s", l, allocator = allocator))
 	}
-	return strings.trim_right(trimmed[:open], " \t\r\n"), out[:]
+	return head, out[:]
 }
 
 prompt_strip_secrets :: proc(text: string) -> string {

@@ -410,7 +410,7 @@ sched_intercept_submit :: proc(app: ^App_State, prompt_in: string) -> bool {
 		if th == nil do return false
 		for &m in th.messages[min(th.blank, len(th.messages)):] {
 			if m.from_user && len(strings.trim_space(m.text)) > 0 {
-				task = m.text
+				task = inline_refs_to_paths(m.text, m.attachments[:], m.att_refs) // as a new task's
 				break
 			}
 		}

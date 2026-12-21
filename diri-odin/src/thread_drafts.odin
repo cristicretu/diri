@@ -43,8 +43,7 @@ Td_Key :: struct {
 
 Thread_Draft :: struct {
 	key:    string, // heap
-	body:   Prompt_Stash_Entry, // text (its images as "[Image N]"), quotes, pasted text, context chips
-	atts:   [dynamic]string, // heap: attachment paths
+	body:   Prompt_Stash_Entry, // everything in it (prompt_stash.odin)
 	cursor: int, // in body.text
 	anchor: int, // the selection's other end, or -1
 	closed: bool, // its chat was closed: off disk, kept in case ⌘Z brings the chat back
@@ -122,8 +121,6 @@ thread_draft_has :: proc(app: ^App_State, idx: int) -> bool {
 td_free :: proc(e: ^Thread_Draft) {
 	delete(e.key, td_alloc())
 	stash_entry_free(&e.body)
-	for a in e.atts do delete(a, td_alloc())
-	delete(e.atts)
 	e^ = {}
 }
 
@@ -179,7 +176,6 @@ td_capture :: proc(app: ^App_State, home: bool, old := -1) -> (e: Thread_Draft) 
 	f := &app.composer_field
 	if !home && (inline_has_tok(field_str(f)) || len(app.composer_attachments) > 0) do composer_inline_sync(app)
 	raw := field_str(f)
-	h := td_alloc()
 
 	e.anchor = -1
 	if td_has_chips(app) {
@@ -193,19 +189,16 @@ td_capture :: proc(app: ^App_State, home: bool, old := -1) -> (e: Thread_Draft) 
 		if same do e.body.pastes, s.d[old].body.pastes = s.d[old].body.pastes, e.body.pastes
 	}
 	if !home {
-		e.body.text = strings.clone(composer_inline_export(app, raw, .Mark), h)
+		stash_text_capture(app, &e.body, raw)
 		e.cursor = td_offset_out(app, raw, field_cursor(f))
 		if f.cursor_active do e.anchor = td_offset_out(app, raw, f.sel_anchor)
-		e.atts = make([dynamic]string, 0, len(app.composer_attachments), h)
-		for a in app.composer_attachments do append(&e.atts, strings.clone(a, h))
 	}
 	return
 }
 
 @(private = "file")
 td_empty :: proc(e: ^Thread_Draft) -> bool {
-	b := &e.body
-	return len(strings.trim_space(b.text)) == 0 && len(b.quotes) == 0 && len(b.pastes) == 0 && len(b.contexts) == 0 && len(e.atts) == 0
+	return stash_entry_empty(&e.body)
 }
 
 // Keeps what the composer holds under `key`; an empty composer leaves no draft.
@@ -249,6 +242,7 @@ td_clear_composer :: proc(app: ^App_State, home: bool) {
 	if td_has_chips(app) {
 		if !home do composer_quotes_clear()
 		composer_paste_clear()
+		composer_secrets_clear()
 		composer_context_clear()
 	}
 	mention_popup_close(&app.mention_popup)
@@ -269,13 +263,7 @@ td_load :: proc(app: ^App_State, i: int) {
 @(private = "file")
 td_fill :: proc(app: ^App_State, e: ^Thread_Draft) {
 	f := &app.composer_field
-	if len(e.atts) > 0 {
-		quotes: u32
-		for q in e.body.quotes do if q.n > 0 && q.n <= INLINE_QUOTE_MAX do quotes |= 1 << u32(q.n)
-		composer_load_prompt(app, e.body.text, e.atts[:], len(e.body.quotes) > 0 ? quotes : nil) // none beside it: they are in the text
-	} else if len(e.body.text) > 0 {
-		_ = field_append_text(f, e.body.text, true)
-	}
+	stash_text_apply(app, &e.body)
 	if strings.has_prefix(e.key, TD_PANE) && len(e.body.quotes) == 0 do composer_quotes_absorb(app) // it was a home draft: its quotes are in its text
 	if td_has_chips(app) do stash_parts_apply(app, &e.body)
 	raw := field_str(f)
@@ -344,7 +332,7 @@ thread_draft_bind :: proc(app: ^App_State) {
 	td_load(app, i)
 	if td_empty(&extra) do return
 	f := &app.composer_field // and follows the chat's own draft when it has one
-	for a in extra.atts do _ = composer_add_attachment(app, a, false)
+	for a in extra.body.atts do _ = composer_add_attachment(app, a, false)
 	from := f.len
 	if txt := strings.trim_space(extra.body.text); len(txt) > 0 {
 		f.cursor, f.sel_anchor = f.len, -1
@@ -435,10 +423,10 @@ thread_draft_from_home :: proc(app: ^App_State, from, to: Td_Key, text: string, 
 	delete(e.body.text, h)
 	e.body.text = strings.clone(text, h)
 	e.body.created_at = diri_now_unix()
-	for a in e.atts do delete(a, h)
-	delete(e.atts)
-	e.atts = make([dynamic]string, 0, len(atts), h)
-	for a in atts do append(&e.atts, strings.clone(a, h))
+	for a in e.body.atts do delete(a, h)
+	delete(e.body.atts)
+	e.body.atts = make([dynamic]string, 0, len(atts), h)
+	for a in atts do append(&e.body.atts, strings.clone(a, h))
 	e.cursor, e.anchor, e.closed = len(text), -1, false
 	s.dirty = true
 }
@@ -461,7 +449,7 @@ thread_draft_words :: proc(app: ^App_State, key: Td_Key) -> (text: string, atts:
 		words := len(q.prefix) > 0 ? strings.concatenate({q.prefix, "\n", q.text}, context.temp_allocator) : q.text
 		text = inline_quote_put(text, at, at + len(mark), words, q.n)
 	}
-	return text, e.atts[:], true
+	return text, e.body.atts[:], true
 }
 
 thread_draft_quotes_drop :: proc(app: ^App_State, key: Td_Key) {
@@ -487,7 +475,7 @@ thread_draft_preview :: proc(app: ^App_State, key: Td_Key) -> string {
 	s := strings.trim_space(inline_drop_quote_marks(e.body.text, e.body.quotes[:]))
 	if len(s) == 0 && len(e.body.quotes) > 0 do s = strings.trim_space(e.body.quotes[0].text)
 	if len(s) == 0 && len(e.body.pastes) > 0 do s = paste_format_label(len(e.body.pastes[0]), paste_count_lines(e.body.pastes[0]))
-	if len(s) == 0 && len(e.atts) > 0 do s = att_base_name(e.atts[0])
+	if len(s) == 0 && len(e.body.atts) > 0 do s = att_base_name(e.body.atts[0])
 	if nl := strings.index_byte(s, '\n'); nl >= 0 do s = strings.trim_space(s[:nl])
 	return s
 }
@@ -519,7 +507,7 @@ td_composer_sig :: proc(app: ^App_State) -> u64 {
 	}
 	for a in app.composer_attachments do h = td_hash(transmute([]u8)a, h)
 	if td_has_chips(app) {
-		n := [?]u64{u64(g_cq.n), u64(g_paste_chips.n), g_ctx_chips.gen}
+		n := [?]u64{u64(g_cq.n), u64(g_paste_chips.n), u64(g_secret_chips.n), g_ctx_chips.gen}
 		h = td_hash(([^]u8)(&n)[:size_of(n)], h)
 		for i in 0 ..< g_paste_chips.n do h = h * 31 + u64(uintptr(raw_data(g_paste_chips.chips[i].text)))
 	}
@@ -565,7 +553,7 @@ thread_drafts_serialize :: proc(s: ^Thread_Drafts, allocator := context.temp_all
 	n := 0
 	room := THREAD_DRAFT_PASTE_MAX
 	#reverse for &e in s.d { // newest first
-		if e.closed || strings.has_prefix(e.key, TD_PANE) do continue
+		if e.closed || strings.has_prefix(e.key, TD_PANE) || !stash_entry_on_disk(&e.body) do continue
 		pasted := 0
 		for p in e.body.pastes do pasted += len(p)
 		pastes := pasted <= room
@@ -576,14 +564,6 @@ thread_drafts_serialize :: proc(s: ^Thread_Drafts, allocator := context.temp_all
 		json_write_str(&sb, e.key)
 		fmt.sbprintf(&sb, `,"updated_at":%d,"cursor":%d,"text":`, e.body.created_at, e.cursor)
 		json_write_str(&sb, e.body.text)
-		if len(e.atts) > 0 {
-			strings.write_string(&sb, `,"attachments":[`)
-			for a, i in e.atts {
-				if i > 0 do strings.write_byte(&sb, ',')
-				json_write_str(&sb, a)
-			}
-			strings.write_byte(&sb, ']')
-		}
 		stash_parts_write(&sb, &e.body, pastes)
 		strings.write_byte(&sb, '}')
 	}
@@ -610,10 +590,6 @@ thread_drafts_parse :: proc(s: ^Thread_Drafts, raw: []u8) {
 		e.body.created_at = i64(json_obj_int(o, "updated_at", 0))
 		e.cursor = json_obj_int(o, "cursor", len(e.body.text))
 		stash_parts_read(o, &e.body)
-		e.atts = make([dynamic]string, 0, 0, h)
-		if atts, aok := o["attachments"].(json.Array); aok {
-			for av in atts do if p := json_val_str(av); len(p) > 0 do append(&e.atts, strings.clone(p, h))
-		}
 		append(&s.d, e)
 	}
 }
