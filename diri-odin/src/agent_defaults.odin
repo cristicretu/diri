@@ -565,7 +565,14 @@ agent_defaults_apply_argv :: proc(p: Agent_Provider, argv: ^[dynamic]cstring, al
 		}
 	}
 
+	// Grok's argv may already wait for the login-shell PATH (shell_env.odin): the program is after it.
+	wrapped := cli_argv_wrapped_at(argv[:], prog_idx)
+	if wrapped do prog_idx += CLI_WAIT_PATH_ARGS
+
 	// 1. Custom binary path override
+	custom_dir := ""
+	wait_file := ""
+	user_path := false // a PATH set in the agent's defaults is used as is, never waited for
 	if bp_raw := agent_defaults_binary_path(p, context.temp_allocator); len(bp_raw) > 0 && prog_idx < len(argv) && argv[prog_idx] != nil {
 		bp := agent_defaults_expand_path(bp_raw, allocator)
 		if len(bp) > 0 {
@@ -573,7 +580,11 @@ agent_defaults_apply_argv :: proc(p: Agent_Provider, argv: ^[dynamic]cstring, al
 			custom_bin = true
 			dir := filepath.dir(bp)
 			if dir == "." do dir = ""
-			path_kv := strings.clone_to_cstring(fmt.tprintf("PATH=%s", cli_composed_path(dir, true, context.temp_allocator)), allocator) // waits for the login-shell PATH (#1604)
+			custom_dir = dir
+			kv: string
+			kv, wait_file = cli_login_path_env(dir) // shell_env.odin: then the agent waits for the login-shell PATH itself (#1604)
+			if wrapped do argv[prog_idx - 1] = strings.clone_to_cstring(dir, allocator) // the wrapper's dir, first on PATH
+			path_kv := strings.clone_to_cstring(kv, allocator)
 			if has_env {
 				replaced := false
 				for i in 1 ..< prog_idx {
@@ -599,6 +610,7 @@ agent_defaults_apply_argv :: proc(p: Agent_Provider, argv: ^[dynamic]cstring, al
 	if ev_raw := agent_defaults_env_vars(p, context.temp_allocator); len(ev_raw) > 0 {
 		pairs := agent_defaults_parse_env_vars(ev_raw, context.temp_allocator)
 		for pair in pairs {
+			if pair.key == "PATH" do user_path = true
 			prefix := fmt.tprintf("%s=", pair.key)
 			kv := strings.clone_to_cstring(fmt.tprintf("%s=%s", pair.key, pair.value), allocator)
 			if has_env {
@@ -620,6 +632,11 @@ agent_defaults_apply_argv :: proc(p: Agent_Provider, argv: ^[dynamic]cstring, al
 				prog_idx += 2
 			}
 		}
+	}
+	if user_path {
+		if wrapped do remove_range(argv, prog_idx - CLI_WAIT_PATH_ARGS, prog_idx)
+	} else if custom_bin && !wrapped {
+		cli_argv_wait_login_path(argv, prog_idx, custom_dir, wait_file, allocator) // shell_env.odin
 	}
 	return custom_bin
 }

@@ -182,9 +182,12 @@ acp_append_argv :: proc(argv: ^[dynamic]cstring, model_id: string, allocator := 
 		append(argv, strings.clone_to_cstring(m.bins[0], allocator))
 	} else {
 		dir := bin[:strings.last_index_byte(bin, '/')]
+		kv, wait_file := cli_login_path_env(dir) // shell_env.odin: the login-shell PATH, without blocking the daemon
 		append(argv, cstring("/usr/bin/env"))
-		append(argv, strings.clone_to_cstring(path_env_for(dir), allocator))
+		append(argv, strings.clone_to_cstring(kv, allocator))
+		at := len(argv)
 		append(argv, strings.clone_to_cstring(bin, allocator))
+		cli_argv_wait_login_path(argv, at, dir, wait_file, allocator)
 	}
 	for a in m.args do append(argv, strings.clone_to_cstring(a, allocator))
 }

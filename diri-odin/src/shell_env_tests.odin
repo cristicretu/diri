@@ -413,5 +413,83 @@ test_agent_path_waits_for_login_shell_path :: proc(t: ^testing.T) {
 
 		acp := path_env_for("/opt/agent/bin")
 		testing.expect(t, slice.contains(strings.split(acp[len("PATH="):], ":", context.temp_allocator), profile_dir), acp)
+
+		// The daemon publishes the PATH instead: the agent starts at once and waits for it in its own
+		// process, so the daemon loop is not held up.
+		se_write_exec(fake_claude, "#!/bin/sh\necho \"PATH=$PATH\"\n")
+		publish := fmt.tprintf("%s/login-path", home)
+		prev_pub := g_shell_env_test_publish
+		defer g_shell_env_test_publish = prev_pub
+		g_shell_env_test_publish = publish
+		cmd_of :: proc(argv: [dynamic]cstring) -> []string {
+			cmd := make([dynamic]string, 0, len(argv), context.temp_allocator)
+			for a in argv do if a != nil do append(&cmd, string(a))
+			return cmd[:]
+		}
+		run_path :: proc(argv: [dynamic]cstring) -> []string {
+			cmd := make([dynamic]string, 0, len(argv), context.temp_allocator)
+			for a in argv do if a != nil do append(&cmd, string(a))
+			out, _, _ := run_capture_timed(cmd[:], "", "", nil, 5 * time.Second)
+			line := strings.trim_space(out)
+			if !strings.has_prefix(line, "PATH=") do return nil
+			return strings.split(line[len("PATH="):], ":", context.temp_allocator)
+		}
+		// What the daemon writes once the capture ends (shell_env_publish_to).
+		composed := cli_composed_path("", true, context.temp_allocator)
+
+		wargv := make([dynamic]cstring, 0, 8, context.temp_allocator)
+		append(&wargv, cstring("/usr/bin/env"), cstring("A=1"), cstring("claude"), cstring("-p"), nil)
+		testing.expect(t, cli_resolve_local_argv(&wargv, "claude", context.temp_allocator))
+		testing.expect_value(t, string(wargv[0]), "/usr/bin/env")
+		testing.expect(t, !strings.contains(string(wargv[1]), profile_dir), "no wait in the daemon")
+		testing.expect(t, cli_argv_wrapped_at(wargv[:], 3))
+		testing.expect_value(t, string(wargv[3 + CLI_WAIT_PATH_ARGS]), fake_claude)
+		testing.expect_value(t, string(wargv[4 + CLI_WAIT_PATH_ARGS]), "-p")
+
+		_ = os.write_entire_file(publish, composed)
+		got := run_path(wargv)
+		testing.expect(t, len(got) > 1 && got[0] == local_bin && slice.contains(got, profile_dir), strings.join(got, ":", context.temp_allocator))
+		// The same PATH, in the same order, as an agent started after the capture.
+		testing.expect(t, strings.join(got[1:], ":", context.temp_allocator) == composed, strings.join(got, ":", context.temp_allocator))
+
+		// A failed capture publishes nothing: the agent runs with the PATH it was started with.
+		_ = os.write_entire_file(publish, "")
+		got = run_path(wargv)
+		testing.expect(t, len(got) > 0 && got[0] == local_bin && !slice.contains(got, profile_dir), strings.join(got, ":", context.temp_allocator))
+
+		// An agent only on the login-shell PATH: no path to resolve yet, so the wrapper's exec finds it.
+		login_only := fmt.tprintf("%s/login-only", profile_dir)
+		_ = os.make_directory_all(profile_dir)
+		se_write_exec(login_only, "#!/bin/sh\necho \"PATH=$PATH\"\n")
+		largv := make([dynamic]cstring, 0, 8, context.temp_allocator)
+		append(&largv, cstring("login-only"), nil)
+		testing.expect(t, !cli_resolve_local_argv(&largv, "login-only", context.temp_allocator), "not found yet: the title job can try agy")
+		testing.expect_value(t, string(largv[2 + CLI_WAIT_PATH_ARGS]), "login-only")
+		_ = os.write_entire_file(publish, composed)
+		got = run_path(largv)
+		testing.expect(t, len(got) > 0 && got[0] == profile_dir, strings.join(got, ":", context.temp_allocator))
+
+		// ACP agents get the same wrapper, from the same check that left the shell PATH out.
+		kv, wait_file := cli_login_path_env(local_bin)
+		testing.expect_value(t, wait_file, publish)
+		testing.expect(t, !strings.contains(kv, profile_dir), kv)
+		aargv := make([dynamic]cstring, 0, 8, context.temp_allocator)
+		append(&aargv, cstring("/usr/bin/env"), strings.clone_to_cstring(kv, context.temp_allocator))
+		at := len(aargv)
+		append(&aargv, strings.clone_to_cstring(fake_claude, context.temp_allocator), nil)
+		cli_argv_wait_login_path(&aargv, at, local_bin, wait_file)
+		got = run_path(aargv)
+		testing.expect(t, len(got) > 1 && got[0] == local_bin && slice.contains(got, profile_dir), strings.join(got, ":", context.temp_allocator))
+
+		// The wrapper's own variables never reach the agent: an exported `p` or `f` stays as it was.
+		se_write_exec(fake_claude, "#!/bin/sh\necho \"$p|$f|${__diri_p-unset}\"\n")
+		vout, _, _ := run_capture_timed(cmd_of(wargv), "", "", []string{"p=keep-p", "f=keep-f", "PATH=/usr/bin:/bin"}, 5 * time.Second)
+		testing.expect_value(t, strings.trim_space(vout), "keep-p|keep-f|unset")
+
+		// Once the PATH is known nothing waits.
+		g_shell_env_test_wait_only = false
+		_, wait_file = cli_login_path_env(local_bin)
+		testing.expect_value(t, wait_file, "")
+		g_shell_env_test_wait_only = true
 	}
 }

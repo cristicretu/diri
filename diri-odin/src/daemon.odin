@@ -2978,6 +2978,21 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		g_daemon_lock_fd = -1
 	}
 	temp_arena_use_pages() // bg_temp.odin
+	// Agents started before the login-shell PATH is captured wait for this file themselves (#1604).
+	// Beside the socket: one per daemon, not in backups, and gone when the daemon stops.
+	login_path_file := fmt.aprintf("%s.login-path", sock_path) // heap: the loop frees the temp allocator
+	if !strings.has_prefix(login_path_file, "/") { // agents run in other dirs
+		if wd, err := os.get_working_directory(context.temp_allocator); err == nil {
+			abs := fmt.aprintf("%s/%s", wd, login_path_file)
+			delete(login_path_file)
+			login_path_file = abs
+		}
+	}
+	shell_env_publish_to(login_path_file)
+	defer {
+		_ = os.remove(login_path_file)
+		delete(login_path_file)
+	}
 	shell_env_prewarm()
 	crash_arm(dl_private_dir(state_path, sock_path), "daemon") // crash_reports.odin
 

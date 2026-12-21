@@ -202,11 +202,16 @@ grok_acp_argv :: proc(
 		append(&argv, cstring("stdio"))
 	} else {
 		dir := cli.path[:max(0, strings.last_index_byte(cli.path, '/'))]
+		wait_file := ""
 		if len(dir) > 0 {
+			kv: string
+			kv, wait_file = cli_login_path_env(dir) // shell_env.odin
 			append(&argv, cstring("/usr/bin/env"))
-			append(&argv, strings.clone_to_cstring(path_env_for(dir), allocator))
+			append(&argv, strings.clone_to_cstring(kv, allocator))
 		}
+		at := len(argv)
 		append(&argv, strings.clone_to_cstring(cli.path, allocator))
+		cli_argv_wait_login_path(&argv, at, dir, wait_file, allocator)
 		if cli.flavor == .Cursor_Legacy {
 			append(&argv, cstring("acp"))
 		} else {

@@ -47,6 +47,9 @@ Shell_Env_State :: struct {
 	failures:   int,
 	retry_at:   i64, // unix seconds
 	path:       string,
+	// The daemon's file for the agents' PATH (shell_env_publish_to). Written each time a capture
+	// ends, empty when it failed, so an agent started earlier can wait for it in its own process.
+	publish:    string,
 }
 
 @(private = "file") g_shell_env: Shell_Env_State
@@ -60,6 +63,7 @@ Shell_Env_State :: struct {
 @(thread_local) g_shell_env_test_no_sysdir: bool
 // Models a capture still in flight: the login-shell PATH is only returned to callers that wait.
 @(thread_local) g_shell_env_test_wait_only: bool
+@(thread_local) g_shell_env_test_publish:   string
 
 // ── Pure helpers (tested directly across all OSes) ──────────────────────────
 
@@ -220,7 +224,8 @@ shell_env_build_probe_env :: proc(allocator := context.temp_allocator) -> []stri
 }
 
 // Captures PATH from one shell binary, trying interactive-login first then plain login.
-shell_env_capture_from_shell :: proc(shell_path: string, timeout := SHELL_ENV_ATTEMPT_TIMEOUT, allocator := context.temp_allocator) -> (string, bool) {
+// Each attempt gets `timeout`; all of them together stay within `budget` (the capture's total).
+shell_env_capture_from_shell :: proc(shell_path: string, timeout := SHELL_ENV_ATTEMPT_TIMEOUT, allocator := context.temp_allocator, budget: time.Duration = 0) -> (string, bool) {
 	when ODIN_OS == .Windows {
 		return "", false
 	} else {
@@ -245,8 +250,15 @@ shell_env_capture_from_shell :: proc(shell_path: string, timeout := SHELL_ENV_AT
 			append(&attempts, []string{shell_path, "-l", "-i", "-c", script})
 			append(&attempts, []string{shell_path, "-l", "-c", script})
 		}
+		started := time.tick_now()
 		for cmd in attempts {
-			out, _, ok := run_capture_timed(cmd, "", cwd, env, timeout)
+			t := timeout
+			if budget > 0 {
+				left := budget - time.tick_since(started)
+				if left <= 0 do break
+				t = min(t, left)
+			}
+			out, _, ok := run_capture_timed(cmd, "", cwd, env, t)
 			if !ok do continue
 			if p, pok := shell_env_parse_path(out, allocator); pok do return p, true
 		}
@@ -284,7 +296,8 @@ shell_env_capture_posix :: proc(allocator := context.temp_allocator) -> (string,
 			if elapsed >= SHELL_ENV_TOTAL_BUDGET do break
 			rem := SHELL_ENV_TOTAL_BUDGET - elapsed
 			t := min(SHELL_ENV_ATTEMPT_TIMEOUT, rem)
-			if p, ok := shell_env_capture_from_shell(sh, t, allocator); ok {
+			// Within the total budget, so agents waiting for the PATH wait at most 12 s (with launchctl).
+			if p, ok := shell_env_capture_from_shell(sh, t, allocator, budget = rem); ok {
 				return p, true
 			}
 		}
@@ -320,7 +333,11 @@ shell_env_prewarm :: proc() {
 		sync.mutex_unlock(&g_shell_env.mu)
 		if skip do return
 		if th := thread.create_and_start(shell_env_prewarm_thread, init_context = runtime.default_context(), self_cleanup = true); th == nil {
-			// Best effort: background callers still capture on demand.
+			// Best effort: background callers still capture on demand. Agents waiting go on without it.
+			sync.mutex_lock(&g_shell_env.mu)
+			publish := g_shell_env.publish
+			sync.mutex_unlock(&g_shell_env.mu)
+			if len(publish) > 0 do shell_env_write_published(publish, "")
 		}
 	}
 }
@@ -365,7 +382,10 @@ shell_env_user_path :: proc(wait := false) -> string {
 			return ""
 		}
 		g_shell_env.in_flight = true
+		retry_publish := g_shell_env.publish
 		sync.mutex_unlock(&g_shell_env.mu)
+		// A retry after a failed capture: agents started now wait for it, not the old empty answer.
+		if len(retry_publish) > 0 do _ = os.remove(retry_publish)
 
 		captured, ok := shell_env_capture_posix(runtime.heap_allocator())
 
@@ -381,10 +401,97 @@ shell_env_user_path :: proc(wait := false) -> string {
 			g_shell_env.retry_at = time.to_unix_seconds(time.now()) + i64(SHELL_ENV_RETRY_COOLDOWN / time.Second)
 		}
 		p := g_shell_env.path
+		loaded := g_shell_env.loaded
+		publish := g_shell_env.publish
 		sync.cond_broadcast(&g_shell_env.cond)
 		sync.mutex_unlock(&g_shell_env.mu)
+		if len(publish) > 0 do shell_env_write_published(publish, loaded ? cli_composed_path("", false, context.temp_allocator) : "")
 		return p
 	}
+}
+
+@(private = "file")
+shell_env_write_published :: proc(file, path: string) {
+	tmp := fmt.tprintf("%s.tmp", file)
+	if os.write_entire_file(tmp, path) == nil && os.rename(tmp, file) == nil do return // never half a PATH
+	_ = os.remove(tmp)
+	_ = os.write_entire_file(file, "") // can't say it: waiting agents go on with what they have
+}
+
+// The daemon calls this before shell_env_prewarm: agents it starts before the login-shell PATH
+// is captured wait for `file` in their own process (cli_argv_wait_login_path) instead of the
+// daemon loop waiting for the capture. The file holds the whole PATH an agent would get
+// (cli_composed_path), so a waiting agent ends up with the same PATH as one started later.
+shell_env_publish_to :: proc(file: string) {
+	when ODIN_TEST || ODIN_OS == .Windows {
+		return
+	} else {
+		if v, ok := os.lookup_env("DIRI_NO_LOGIN_SHELL", context.temp_allocator); ok && len(v) > 0 do return
+		_ = os.remove(file)
+		sync.mutex_lock(&g_shell_env.mu)
+		g_shell_env.publish = strings.clone(file, runtime.heap_allocator())
+		loaded := g_shell_env.loaded
+		sync.mutex_unlock(&g_shell_env.mu)
+		if loaded do shell_env_write_published(file, cli_composed_path("", false, context.temp_allocator))
+	}
+}
+
+// The publish file, while agents should wait for it rather than the caller: the PATH isn't known
+// yet and a capture will (or already did, and failed) write the file. Once captures have failed
+// for good, or the PATH is known, the caller composes the PATH itself without waiting.
+shell_env_publish_pending :: proc() -> (string, bool) {
+	when ODIN_TEST {
+		return g_shell_env_test_publish, g_shell_env_test_wait_only && len(g_shell_env_test_publish) > 0
+	} else when ODIN_OS == .Windows {
+		return "", false
+	} else {
+		sync.mutex_lock(&g_shell_env.mu)
+		defer sync.mutex_unlock(&g_shell_env.mu)
+		if g_shell_env.loaded || len(g_shell_env.publish) == 0 || g_shell_env.failures >= SHELL_ENV_MAX_FAILURES do return "", false
+		return g_shell_env.publish, true
+	}
+}
+
+// Waits for the published PATH ($1), then runs the program with its own dir ($2) first and the
+// published PATH after it. An empty file (the capture failed) keeps the PATH it was started with.
+// Gives up after 15 s; a capture takes at most 12 (shell_env_capture_posix).
+@(private = "file")
+CLI_WAIT_PATH_SCRIPT :: `__diri_f=$1; __diri_d=$2; shift 2; __diri_n=0
+while [ ! -e "$__diri_f" ] && [ "$__diri_n" -lt 300 ]; do sleep 0.05; __diri_n=$((__diri_n+1)); done
+__diri_p=$(cat "$__diri_f" 2>/dev/null)
+if [ -n "$__diri_p" ]; then
+	if [ -n "$__diri_d" ]; then __diri_p="$__diri_d:$__diri_p"; fi
+	PATH=$__diri_p; export PATH
+fi
+unset __diri_f __diri_d __diri_n __diri_p
+exec "$@"`
+
+CLI_WAIT_PATH_NAME :: "diri-wait-path" // $0 of the wrapper; daemon_posix.c looks past it for the agent's name
+CLI_WAIT_PATH_ARGS :: 6 // /bin/sh -c <script> diri-wait-path <file> <dir>
+
+// True when argv[at] starts the wrapper cli_argv_wait_login_path adds; the program is at at + 6.
+cli_argv_wrapped_at :: proc(argv: []cstring, at: int) -> bool {
+	return at >= 0 && at + CLI_WAIT_PATH_ARGS < len(argv) && argv[at] != nil && string(argv[at]) == "/bin/sh" &&
+		argv[at + 3] != nil && string(argv[at + 3]) == CLI_WAIT_PATH_NAME
+}
+
+// Runs the program at `argv[prog_idx]` through a /bin/sh wrapper that waits for the PATH published
+// in `file` (shell_env_publish_pending), so the daemon loop keeps serving every other session while
+// the login-shell PATH is captured (#1604). `bin_dir` goes first on that PATH. Takes the file from
+// the same check that left the login-shell PATH out, so a capture ending in between can't lose it.
+cli_argv_wait_login_path :: proc(argv: ^[dynamic]cstring, prog_idx: int, bin_dir, file: string, allocator := context.temp_allocator) {
+	if len(file) == 0 || prog_idx < 0 || prog_idx >= len(argv) do return
+	inject_at(argv, prog_idx,
+		cstring("/bin/sh"), cstring("-c"), cstring(CLI_WAIT_PATH_SCRIPT), cstring(CLI_WAIT_PATH_NAME),
+		strings.clone_to_cstring(file, allocator), strings.clone_to_cstring(bin_dir, allocator))
+}
+
+// `PATH=...` for a program in `bin_dir`, and the file to wait on (cli_argv_wait_login_path) when the
+// login-shell PATH isn't known yet and the daemon will publish it; "" when the PATH is complete.
+cli_login_path_env :: proc(bin_dir: string, allocator := context.temp_allocator) -> (kv: string, wait_file: string) {
+	file, pending := shell_env_publish_pending()
+	kv = fmt.aprintf("PATH=%s", cli_composed_path(bin_dir, !pending, context.temp_allocator), allocator = allocator)
+	return kv, pending ? file : ""
 }
 
 // ── Unified CLI directory search & binary resolution ────────────────────────
@@ -711,26 +818,39 @@ cli_resolve_local_argv :: proc(argv: ^[dynamic]cstring, bin_name: string, alloca
 	if prog_idx >= len(argv) || argv[prog_idx] == nil do return false
 	if string(argv[prog_idx]) != bin_name do return false
 
-	// Waits for the login-shell PATH capture started at launch (bounded, and usually done by now).
-	// Without it an agent found in a fallback dir like ~/.local/bin starts with none of the folders
-	// the person added to PATH in their shell profile (#1604).
-	bin := cli_find_bin(bin_name, wait_shell = true, allocator = allocator)
-	if len(bin) == 0 do return false
-	argv[prog_idx] = strings.clone_to_cstring(bin, allocator)
-	dir := filepath.dir(bin)
-	if dir == "." do dir = ""
-	path_kv := strings.clone_to_cstring(fmt.tprintf("PATH=%s", cli_composed_path(dir, true, context.temp_allocator)), allocator)
+	// An agent found in a fallback dir like ~/.local/bin must still get the folders the person added
+	// to PATH in their shell profile (#1604). While the daemon is still capturing that PATH the agent
+	// waits for it in its own process (cli_argv_wait_login_path); otherwise this waits for it here.
+	wait_file, wrap := shell_env_publish_pending()
+	bin := cli_find_bin(bin_name, wait_shell = false, allocator = allocator)
+	if len(bin) == 0 && !wrap do bin = cli_find_bin(bin_name, wait_shell = true, allocator = allocator)
+	dir := ""
+	if len(bin) > 0 {
+		argv[prog_idx] = strings.clone_to_cstring(bin, allocator)
+		dir = filepath.dir(bin)
+		if dir == "." do dir = ""
+	} else if !wrap {
+		return false
+	} // else: maybe only on the login-shell PATH; the wrapper's exec finds it there once it is known
+	path_kv := strings.clone_to_cstring(fmt.tprintf("PATH=%s", cli_composed_path(dir, !wrap, context.temp_allocator)), allocator)
 	if has_env {
 		// Replace an existing PATH=... if present, otherwise insert right after `/usr/bin/env`.
+		replaced := false
 		for i in 1 ..< prog_idx {
 			if argv[i] != nil && strings.has_prefix(string(argv[i]), "PATH=") {
 				argv[i] = path_kv
-				return true
+				replaced = true
+				break
 			}
 		}
-		inject_at(argv, 1, path_kv)
+		if !replaced {
+			inject_at(argv, 1, path_kv)
+			prog_idx += 1
+		}
 	} else {
 		inject_at(argv, 0, cstring("/usr/bin/env"), path_kv)
+		prog_idx += 2
 	}
-	return true
+	if wrap do cli_argv_wait_login_path(argv, prog_idx, dir, wait_file, allocator)
+	return len(bin) > 0 // false: not found yet, though it may be on the login-shell PATH (the title job tries agy)
 }
