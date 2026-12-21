@@ -100,6 +100,21 @@ test_bg_server_frames :: proc(t: ^testing.T) {
 	time.sleep(700 * time.Millisecond) // the marks keep the app's clock
 	sc_settle(4)
 	sc_shot("bgs-06-other")
+
+	// 5. The turn ends while you watch: the dots stop where they are and all but the middle go quiet.
+	// The marks' clock is held and stepped, so every frame is the same on every run.
+	if len(g_sc.png) > 0 {
+		g_edge.held, g_edge.t = true, 100
+		defer g_edge.held = false
+		if !sc_load(t, home, bgs_state(home, true, true, false), "s-work") do return
+		sc_settle(4)
+		if !sc_load(t, home, bgs_state(home, true, true, true), "s-work") do return
+		for k in 0 ..= 9 {
+			g_edge.t = 100 + f64(k) * 0.06
+			sc_frame()
+			sc_shot(fmt.tprintf("settle/frame_%02d", k))
+		}
+	}
 }
 
 @(private = "file")
