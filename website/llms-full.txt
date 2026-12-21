@@ -1789,14 +1789,18 @@ Dictation uses Apple's speech recognition. It runs on your Mac when macOS suppor
 
 At most once a day, Diri sends:
 
-- a random number for this install
+- a random number for this install, and your Mac login name
 - which days you used Diri and how often it was opened
 - how many chats and terminals were started, and with which agents
+- how many messages you sent in chats, and how many turns agents in terminals finished
+- whether you used splits, worktrees, changes, notes, schedules or your iPhone that day
+- how many times something failed, and which kind of failure: signed out, agent not installed, usage limit, no connection, message not sent, worktree not made, or another error
+- how long Diri took to open, and how long the first word of a reply took, as rough ranges
 - the version of Diri and macOS, and the type of processor
 
 After a crash or a freeze, it sends which part of Diri's own code was running, the version, and which kind of screen was open, such as a chat or a note.
 
-Neither includes prompts, output, code, file paths, or the names of projects and machines.
+Neither includes prompts, output, code, the text of errors, file paths, or the names of projects and machines.
 
 To turn both off, open Settings, then **General**, and switch off **Share usage and crash reports**. Anything that was waiting to be sent is not sent later either.
 

@@ -36,6 +36,7 @@ Edge_Mem :: struct {
 	key:  u64,
 	done: bool,
 	at:   f64, // edge clock when it finished while we watched; -1 = it was done when first seen
+	busy: f64, // edge clock when its turn began; 0 = not in one
 }
 
 Edge :: struct {
@@ -64,6 +65,7 @@ state_edge_track :: proc(app: ^App_State) {
 			continue
 		}
 		if done && !m.done do m.at = g.t
+		usage_terminal_turn(a, &m.busy, g.t) // analytics_usage.odin
 		m.done = done
 	}
 }

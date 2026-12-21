@@ -1245,6 +1245,7 @@ resolve_launch_cwd :: proc(app: ^App_State, gidx: int) -> string {
 		if wt_path, ok := checkout_create_worktree(&app.checkout, base_path, context.temp_allocator); ok && len(wt_path) > 0 {
 			return wt_path
 		}
+		analytics_usage(.Fail_Worktree)
 	}
 	return base_path
 }
@@ -2169,6 +2170,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		open_argv_attach(ts) // open_handler.odin
 		if !term_session_spawn(ts, agent, len(g_open_cwd) > 0 ? g_open_cwd : (len(cwd) > 0 ? cwd : base_cwd)) {
 			term_session_destroy(ts)
+			if agent != .Shell do analytics_usage(.Fail_Terminal)
 			return -1
 		}
 		app.terms[slot] = ts
@@ -2202,6 +2204,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 	a.title_len = tn
 
 	if ts == nil && ensure_terminal_spawned(app, idx) == nil {
+		if agent != .Shell do analytics_usage(.Fail_Terminal)
 		close_session_at(app, idx, false)
 		return -1
 	}
@@ -2475,6 +2478,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	if len(prompt) == 0 do prompt = "Review the attached files."
 	prompt = side_panes_attach(app, prompt) // what the split shows beside this chat (side_panes.odin)
 	launchers_record_use(&app.launchers, "gui:chat")
+	analytics_usage(.Message_Chat) // analytics_usage.odin
 	split_draft_note_submit(app)
 	home_draft_note_start(app)
 	if daemon_client_connected(&app.client) || offline {
@@ -2537,8 +2541,10 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 			// already sent by send_instant_start, or held until its worktree exists
 		} else if len(mentions) > 0 {
 			tgt := mentions[0]
+			if live_now != nil && !live_now.running do usage_turn_start(tid)
 			daemon_client_tag_agent(&app.client, tid, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:], group_mention_ids(mentions[:]))
 		} else {
+			if live_now != nil && !live_now.running do usage_turn_start(tid) // not one its agent is already on
 			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], mode, effort_for_spec(model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {}, queue_before = queue_edit_take(tid))
 			// A follow-up moves to its bubble too, in the chat or among the waiting ones (home_send.odin).
 			if len(tid) > 0 && live_now != nil && !open_in_split && split_active_index(app) < 0 && !text_only_atts(prompt, app.composer_attachments[:]) {
@@ -4259,6 +4265,7 @@ app_frame :: proc "c" (
 	caret_frame_begin(events[:event_count]) // caret blink clock (caret_blink.odin)
 	key_guard_filter(events[:event_count]) // ⌘W / Delete meant for another window (key_guard.odin)
 	ss_frame_begin(events[:event_count], width, height) // screensaver.odin: input that wakes it is swallowed here
+	usage_input(&g_app, events[:event_count]) // analytics_usage.odin: nothing without input
 	wave_frame_begin(events[:event_count], width, height, dt) // wave.odin: one compare unless the welcome just closed
 	update_wave_frame_begin(events[:event_count]) // update_wave.odin: one compare unless an update just relaunched
 	when WAVE_DEV {
@@ -8755,6 +8762,7 @@ bg_wt_launch_done :: proc "c" (ctx: rawptr) {
 	}
 
 	final_cwd := (job.wt_ok && len(job.wt_path) > 0) ? job.wt_path : job.base_path
+	if !job.wt_ok && (job.is_git_repo || !job.use_sandbox) do analytics_usage(.Fail_Worktree) // it runs in the project folder instead
 	if job.is_term {
 		for ai in 0 ..< g_app.agent_count {
 			a := &g_app.agents[ai]
@@ -9078,6 +9086,7 @@ trigger_bg_cua_install :: proc() {
 on_after_first_frame :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
+	analytics_usage(usage_launch_event(f64(diri_os_first_frame_ms()))) // analytics_usage.odin
 	computer_use_refresh_local(&g_app.computer_use)
 	cua_device_hub_mute_init() // cua_settings.odin: apply persisted Device Hub mute if enabled
 	crash_test_from_env("app") // crash_reports.odin: end-to-end test only

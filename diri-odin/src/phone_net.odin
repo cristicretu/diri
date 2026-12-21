@@ -105,6 +105,7 @@ Phone_Service :: struct {
 	seq:       u64, // atomic
 	watch:     bool, // atomic: an app file changed; the supervisor noticed
 	paired:    bool, // atomic: a phone used a pairing code
+	used_day:  i64,  // atomic: UTC day a paired phone last asked for something
 }
 
 g_phone: Phone_Service
@@ -725,6 +726,7 @@ conn_thread :: proc(c: ^Phone_Conn) {
 			return
 		}
 		c.authed = true
+		if day := analytics_day_of(now_unix_ms()); sync.atomic_exchange(&g_phone.used_day, day) != day do phone_wake_fd(g_phone.main_w) // phone_state_tick tells the app
 		if a.device != c.device {
 			delete(c.device)
 			c.device = strings.clone(a.device)

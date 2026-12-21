@@ -16,7 +16,8 @@ import "../sysport/posix"
 // sent to the same Worker in the same wire format so its install, session and funnel
 // tables count Odin too. What leaves the Mac: an install id (1.0's where 1.0 was used, else
 // random), the name 1.0 sends (the one set in its Settings, else the login name), active
-// days, sessions started per kind and agent, the 1.0 activation milestones, app/OS version
+// days, sessions started per kind and agent, how each day went in counts (analytics_usage.odin),
+// the 1.0 activation milestones, app/OS version
 // and CPU architecture, and marks: one-time facts about the first launch and feature tips
 // ("tip.tag_agent.clicked", analytics_mark), each sent once per install. Never prompts, output,
 // file paths, project or host names.
@@ -124,6 +125,8 @@ Analytics_Store :: struct {
 	share_chosen:    bool, // the switch was used in Odin; until then Diri 1.0's choice counts (diri1_telemetry.odin)
 	marks:           [ANALYTICS_MAX_MARKS]Analytics_Mark,
 	mark_count:      int,
+	usage:           [ANALYTICS_MAX_DAYS]Usage_Day, // analytics_usage.odin
+	usage_n:         int,
 }
 
 Analytics_Meta :: struct {
@@ -147,6 +150,7 @@ Analytics_State :: struct {
 	next_check:      f64,
 	last_attempt_ms: i64,
 	in_flight:       bool,
+	dirty:           bool, // counted since the last save (analytics_usage)
 	sent:            Analytics_Store, // snapshot of what the in-flight batch carries
 	send_status:     i32,
 	send_url:        cstring,
@@ -180,7 +184,7 @@ analytics_build_allows :: proc(release: bool, diri_telemetry: string) -> bool {
 }
 
 analytics_has_content :: proc(s: ^Analytics_Store) -> bool {
-	if s.pending != {} || s.day_count > 0 do return true
+	if s.pending != {} || s.day_count > 0 || s.usage_n > 0 do return true
 	for m in s.marks[:s.mark_count] do if m.pending do return true
 	for k in Analytics_Session_Kind {
 		for n in s.counts[k] do if n > 0 do return true
@@ -272,6 +276,8 @@ analytics_set_share :: proc(s: ^Analytics_Store, on: bool) {
 	s.pending = {}
 	s.counts = {}
 	s.day_count = 0
+	s.usage = {}
+	s.usage_n = 0
 	for &m in s.marks[:s.mark_count] do m.pending = false
 }
 
@@ -301,6 +307,7 @@ analytics_forget_sent :: proc(s: ^Analytics_Store, sent: ^Analytics_Store, now_m
 		}
 	}
 	s.day_count = n
+	usage_forget_sent(s, sent)
 }
 
 analytics_agent_from_provider :: proc(p: Agent_Provider) -> Tui_Agent_Kind {
@@ -399,6 +406,17 @@ analytics_build_batch :: proc(
 		strings.write_string(&recs, "\"day\":")
 		json_write_str(&recs, analytics_day_string(s.days[i].day, dbuf[:]))
 		fmt.sbprintf(&recs, ",\"launches\":%d}}}}\n", s.days[i].launches)
+		lines += 1
+	}
+
+	// How each day went, in counts (analytics_usage.odin).
+	for &d in s.usage[:s.usage_n] {
+		rec_open(&recs, now_ms, &seq, "app.usage")
+		strings.write_string(&recs, "\"day\":")
+		json_write_str(&recs, analytics_day_string(d.day, dbuf[:]))
+		strings.write_string(&recs, ",\"counts\":")
+		usage_write_counts(&recs, &d)
+		strings.write_string(&recs, "}}\n")
 		lines += 1
 	}
 
@@ -531,7 +549,9 @@ analytics_encode_store :: proc(s: ^Analytics_Store, allocator := context.temp_al
 		if i > 0 do strings.write_byte(&sb, ',')
 		fmt.sbprintf(&sb, "[%d,%d]", s.days[i].day, s.days[i].launches)
 	}
-	strings.write_string(&sb, "]}\n")
+	strings.write_string(&sb, "],\"usage\":")
+	usage_encode(&sb, s)
+	strings.write_string(&sb, "}\n")
 	return strings.to_string(sb)
 }
 
@@ -595,6 +615,7 @@ analytics_decode_store :: proc(data: []u8, s: ^Analytics_Store) -> bool {
 			s.mark_count += 1
 		}
 	}
+	usage_decode(s, obj["usage"])
 	if days, dok := obj["days"].(json.Array); dok {
 		for d in days {
 			pair, pok := d.(json.Array)
@@ -620,6 +641,7 @@ analytics_save :: proc() {
 	when ODIN_TEST do return
 	a := &g_analytics
 	if !a.loaded || !a.writable || len(a.path) == 0 do return
+	a.dirty = false
 	tmp := fmt.tprintf("%s.tmp", a.path)
 	if os.write_entire_file(tmp, transmute([]u8)analytics_encode_store(&a.store)) == nil {
 		_ = os.rename(tmp, a.path)
@@ -722,12 +744,18 @@ analytics_set_sharing :: proc(on: bool) {
 	analytics_save()
 }
 
+// At quit: what the last minute counted.
+analytics_flush :: proc() {
+	if g_analytics.dirty do analytics_save()
+}
+
 // Cheap enough for every frame: one float compare until a check is due (once a minute).
 analytics_tick :: proc(elapsed_sec: f64) {
 	when ODIN_TEST do return
 	a := &g_analytics
 	if elapsed_sec < a.next_check do return
 	a.next_check = elapsed_sec + ANALYTICS_CHECK_EVERY_S
+	analytics_flush()
 	if !a.live || !a.loaded || a.in_flight do return
 	now := now_unix_ms()
 	if !analytics_due(&a.store, now, a.last_attempt_ms) do return

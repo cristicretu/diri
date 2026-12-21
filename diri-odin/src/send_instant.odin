@@ -173,6 +173,7 @@ send_instant_overlay :: proc(c: ^Daemon_Client) {
 si_set_failed :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
 	p.phase = .Failed
 	p.error_dismissed = false
+	usage_turn_not_sent(p.id) // analytics_usage.odin
 	if ti := store_find_thread(&c.state, p.id); ti >= 0 {
 		store_thread_destroy(&c.state.threads[ti])
 		c.state.threads[ti] = si_make_thread(p)
@@ -228,6 +229,7 @@ send_instant_begin :: proc(c: ^Daemon_Client, group: int, model_id, prompt, cwd:
 	c.has_state = true
 	c.dirty_version += 1
 	c.roster_version += 1
+	usage_turn_start(pp.id) // analytics_usage.odin
 	analytics_record_chat(model_id) // here, not at the send: that one already has an id (analytics.odin)
 	if !defer_send do si_dispatch(c, pp)
 	return pp.id
@@ -257,7 +259,10 @@ send_instant_hold_followup :: proc(c: ^Daemon_Client, tid, prompt: string) -> bo
 	journal_gui_record_send(c, fjid, tid, p.group, p.model_id, prompt, p.cwd, nil, p.remote)
 	append(&p.followup_jids, fjid)
 	retry := p.phase == .Failed // typing again on a session that didn't start: send both prompts
-	if retry do p.phase = .Creating
+	if retry {
+		p.phase = .Creating
+		usage_turn_start(tid)
+	}
 	if ti := store_find_thread(&c.state, tid); ti >= 0 {
 		store_thread_destroy(&c.state.threads[ti])
 		c.state.threads[ti] = si_make_thread(p)
@@ -349,6 +354,7 @@ send_instant_retry :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
 	}
 	p.phase = .Creating
 	p.error_dismissed = false
+	usage_turn_start(p.id)
 	inject_at(&c.state.threads, 0, si_make_thread(p))
 	si_dispatch(c, p)
 	c.dirty_version += 1

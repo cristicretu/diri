@@ -265,6 +265,7 @@ daemon_try_parse_fast_delta :: proc(s: string) -> (tid: string, midx: int, txt: 
 @(private = "file")
 daemon_client_apply_delta :: proc(c: ^Daemon_Client, tid: string, midx: int, txt: string) -> bool {
 	if ti := store_find_thread_near(&c.state, tid, &c.delta_at); ti >= 0 {
+		if len(txt) > 0 do usage_turn_word(tid) // analytics_usage.odin
 		th := &c.state.threads[ti]
 		if midx >= 0 && midx < len(th.messages) {
 			m := &th.messages[midx]
@@ -354,6 +355,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			th := &c.state.threads[ti]
 			if midx >= 0 && midx < len(th.messages) {
 				m := &th.messages[midx]
+				if len(txt) > 0 do usage_turn_word(tid)
 				delete(m.text)
 				m.text = strings.clone(txt)
 				chat_msg_text_epoch_bump()
@@ -437,6 +439,8 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			if p, ok := provider_from_name(json_obj_str(obj, "last_provider", "")); ok do th.last_provider = p
 			limit_parse_thread_json(obj, th) // usage_limit.odin
 			turn_resume_parse_thread_json(obj, th) // turn_resume.odin
+			ran := midx >= 0 && midx < len(th.messages) && len(th.messages[midx].model_id) > 0 ? th.messages[midx].model_id : th.model_id
+			usage_turn_done(tid, th.last_error, limit_paused(&th.limit), model_spec_by_id(ran).provider) // analytics_usage.odin
 			c.dirty_version += 1
 			c.roster_version += 1
 			return true
@@ -489,6 +493,10 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 	case "phone_state", "phone_changed": // phone_settings.odin
 		phone_settings_event(ev, obj)
 		return true
+
+	case "phone_used": // phone_settings.odin
+		analytics_usage(.Feature_Phone)
+		return false
 
 	case "phone_row": // phone_app.odin
 		phone_app_queue(c, trimmed)

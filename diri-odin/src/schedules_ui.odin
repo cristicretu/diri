@@ -156,6 +156,7 @@ sched_client_apply :: proc(obj: json.Object) -> bool {
 		}
 	}
 	u.list = out[:n]
+	usage_schedules(u.list) // analytics_usage.odin
 	if !u.loaded do d1_sched_auto_import() // diri1_move_ui.odin
 	u.loaded = true
 	u.version += 1
