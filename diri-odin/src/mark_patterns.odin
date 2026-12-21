@@ -270,3 +270,17 @@ test_mark_patterns_loop_and_differ :: proc(t: ^testing.T) {
 	testing.expect_value(t, mark_pattern_from_id(""), Mark_Pattern.Wave)
 	testing.expect_value(t, mark_pattern_from_id("from a newer version"), Mark_Pattern.Wave)
 }
+
+// Something the agent started is still on (a dev server, a build) and the agent itself is done: the
+// working mark at rest, its middle dot lit, like the light on a machine left running. It never moves.
+// `was` 0..1: how much of the working mark is still in it, as it settles.
+LEFT_ON_QUIET :: f32(0.16)
+
+draw_left_on_mark :: proc(dl: ^Draw_List, cx, cy: f32, color: Color, was: f32) {
+	g := mark_geom(cx, cy, MARK_DOT, MARK_GAP, diri_os_pixel_scale())
+	for i in 0 ..< 9 {
+		r := Rect{g.x + f32(i % 3) * (g.dot + g.gap), g.y + f32(i / 3) * (g.dot + g.gap), g.dot, g.dot}
+		lvl := i == 4 ? f32(1) : LEFT_ON_QUIET + (0.8 - LEFT_ON_QUIET) * clamp(was, 0, 1)
+		draw_rect(dl, r, Color{color[0], color[1], color[2], color[3] * lvl}, g.dot * MARK_ROUND)
+	}
+}

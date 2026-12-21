@@ -51,6 +51,8 @@ Fam_Lines :: struct {
 	line_r:   Rect,
 	tail_r:   Rect, // "Settings has a question", after the sentence
 	go_on_r:  Rect, // "Continue", after "You stopped ..."
+	stop_r:   Rect, // "Stop", at the end of a line that names only commands
+	stop_ai:  int,  // whose commands
 	all_r:    Rect, // "Stop all"
 	vp:       Rect,
 	scroll:   Scroll_Area,
@@ -68,7 +70,7 @@ fam_key :: proc(id: string) -> u64 {return hash.fnv64a(transmute([]u8)id) | 1}
 fam_frame_begin :: proc() {
 	g_fam.frame += 1
 	g_fam.pad_for = 0
-	g_fam.line_r, g_fam.tail_r, g_fam.go_on_r = {}, {}, {}
+	g_fam.line_r, g_fam.tail_r, g_fam.go_on_r, g_fam.stop_r = {}, {}, {}, {}
 	fam_doors_begin()
 }
 
@@ -216,9 +218,14 @@ fam_line_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, comp
 	if asides == 1 do tail = fam_fmt(tr(app.locale, .Fam_Has_Question), who)
 	else if asides > 1 do tail = fam_fmt_n(tr(app.locale, .Fam_Questions), asides)
 	tail_w := len(tail) > 0 ? min(measure_text(tail, FAM_PT, .Regular), box.w * (len(segs) > 0 ? 0.6 : 1)) : 0
-	stopped := false
+	stopped, only_cmds := false, false
 	if c := fam_count(items); c.sessions + c.subagents + c.commands == 0 && c.stopped > 0 do stopped = true
+	else if c.commands > 0 && c.sessions + c.subagents == 0 && live.only_commands do only_cmds = true
 	room := box.w
+	// Commands only: the agent is done, and Stop for what it left running is here, not in the box.
+	stop_t := tr(app.locale, .Fam_Stop)
+	stop_w := measure_text(stop_t, FAM_PT, .Regular)
+	if only_cmds do room -= stop_w + 16
 	if tail_w > 0 do room -= tail_w + 16
 	go_on := tr(app.locale, .Fam_Continue)
 	go_w := stopped ? measure_text(go_on, FAM_PT, .Regular) : 0
@@ -234,6 +241,14 @@ fam_line_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, comp
 		h := !blocked && rect_contains(g.go_on_r, mx, my)
 		draw_text_centered_y(dl, go_on, x + 14, box, FAM_PT, h ? th.text : mln_mix(th.text_secondary, th.text, 0.5), .Regular)
 		x += go_w + 14
+	}
+	if only_cmds && !blocked && !g.open && my >= box.y && my < box.y + box.h && mx >= comp_r.x && mx < comp_r.x + comp_r.w {
+		// Under the pointer only, like every Stop on these lines.
+		right := box.x + box.w
+		g.stop_r = Rect{right - stop_w - 10, box.y, stop_w + 14, box.h}
+		g.stop_ai = find_agent_idx_by_id(app, live.id)
+		h := rect_contains(g.stop_r, mx, my)
+		draw_text_centered_y(dl, stop_t, right - stop_w, box, FAM_PT, h ? th.text : th.text_muted, .Regular)
 	}
 	if tail_w > 0 {
 		if len(segs) > 0 do x += draw_text_centered_y(dl, " · ", x, box, FAM_PT, th.text_muted, .Regular)
@@ -402,6 +417,11 @@ fam_lines_open :: proc(app: ^App_State, x, y: f32, carry: bool) {
 // A press on the line itself.
 fam_line_press :: proc(app: ^App_State, x, y: f32) -> bool {
 	g := &g_fam
+	if g.stop_r.w > 0 && rect_contains(g.stop_r, x, y) {
+		stop_session_at(app, g.stop_ai)
+		g.stop_r = {}
+		return true
+	}
 	if g.tail_r.w > 0 && rect_contains(g.tail_r, x, y) {
 		fam_ask_bring_back(app)
 		return true
@@ -536,7 +556,7 @@ fam_composer_key :: proc(app: ^App_State, ev: Event) -> bool {
 
 // Another chat is on screen: what the last one drew is not there to press.
 fam_hits_forget :: proc() {
-	g_fam.line_r, g_fam.tail_r, g_fam.go_on_r, g_fam.all_r = {}, {}, {}, {}
+	g_fam.line_r, g_fam.tail_r, g_fam.go_on_r, g_fam.all_r, g_fam.stop_r = {}, {}, {}, {}, {}
 	g_fam_ask.hit = {}
 	g_fam_page.back_r, g_fam_page.title_r = {}, {}
 	fam_doors_begin()

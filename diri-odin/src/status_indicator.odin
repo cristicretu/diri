@@ -29,6 +29,7 @@ Thread_Status :: enum u8 {
 	Failed,
 	Plan_Ready,
 	Completed,
+	Left_On, // nothing to read, but a command it started still runs
 }
 
 Thread_Status_Facts :: struct {
@@ -39,6 +40,7 @@ Thread_Status_Facts :: struct {
 	failed_unseen:    bool,
 	plan_ready:       bool,
 	completed_unread: bool,
+	left_on:          bool,
 }
 
 thread_status_from_facts :: proc(f: Thread_Status_Facts) -> Thread_Status {
@@ -49,6 +51,7 @@ thread_status_from_facts :: proc(f: Thread_Status_Facts) -> Thread_Status {
 	if f.failed_unseen do return .Failed
 	if f.plan_ready do return .Plan_Ready
 	if f.completed_unread do return .Completed
+	if f.left_on do return .Left_On
 	return .Idle
 }
 
@@ -82,7 +85,8 @@ Unread :: enum u8 {
 }
 
 thread_turn :: proc(dt: ^Store_Thread) -> Turn_State {
-	if thread_working(dt) do return thread_answering(dt) ? .Answering : .Working
+	if dt.running do return thread_answering(dt) ? .Answering : .Working
+	if dt.background && !dt.only_commands do return .Working // a commands-only wait is over for the agent
 	return len(dt.queued) > 0 ? .Connecting : .Idle
 }
 
@@ -103,6 +107,7 @@ resolve_agent_status :: proc(a: ^Agent_Thread) -> Thread_Status {
 	case .Chat:
 		f.pending_approval = a.needs_attention
 		f.failed_unseen = thread_failure_unseen(a.status_failed_at, a.last_viewed_at) || (a.unread == .Marked && a.status_failed_at > 0)
+		f.left_on = a.left_on
 	case .Terminal:
 		f.connecting = row_terminal(a).wt_pending
 		// Terminal reducer: OSC 9;4 error/paused or an unread desktop notification wants the user.
@@ -144,6 +149,8 @@ draw_status_indicator :: proc(dl: ^Draw_List, status: Thread_Status, cx, cy: f32
 		dot(dl, cx, cy, d, th.dark ? rgba_hex(0xF87171) : rgba_hex(0xDC2626))
 	case .Completed:
 		dot(dl, cx, cy, d, th.status_active)
+	case .Left_On:
+		draw_left_on_mark(dl, cx, cy, emphasized ? th.text : th.text_secondary, 0)
 	}
 	return false
 }
@@ -344,7 +351,8 @@ ui_view_save :: proc(app: ^App_State) {
 // Returns true when the stored view state changed (caller saves once per sync).
 status_sync_chat :: proc(app: ^App_State, a: ^Agent_Thread, dt: ^Store_Thread, viewed: bool, first_boot: bool) -> (changed: bool) {
 	id := dt.id
-	working := thread_working(dt)
+	working := thread_working(dt) && !dt.only_commands // what it left running isn't the agent at work
+	a.left_on = !working && dt.only_commands
 	// A message the agent read mid-turn (live_turns.odin) comes after the reply that answers it.
 	has_reply_text := false
 	for i := len(dt.messages) - 1; i >= max(dt.load_from, dt.blank, 1); i -= 1 {
@@ -447,7 +455,7 @@ test_thread_status_precedence_table :: proc(t: ^testing.T) {
 		f:    Thread_Status_Facts,
 		want: Thread_Status,
 	}
-	all := Thread_Status_Facts{true, true, true, true, true, true, true}
+	all := Thread_Status_Facts{true, true, true, true, true, true, true, true}
 	rows := [?]Row{
 		{{}, .Idle},
 		{all, .Pending_Approval},

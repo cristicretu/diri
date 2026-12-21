@@ -1788,6 +1788,7 @@ Sbg_Slot_Kind :: enum u8 {
 	Failed,
 	Woke,
 	Done,
+	Left_On,
 }
 
 // Row status in the time slot: Working > Approval/Input > Failed > Woke > Done (unread).
@@ -1805,6 +1806,8 @@ sbg_slot_kind :: proc(status: Thread_Status, woke: bool) -> Sbg_Slot_Kind {
 		return .Failed
 	case .Completed:
 		return woke ? .Woke : .Done
+	case .Left_On:
+		return woke ? .Woke : .Left_On
 	case .Idle:
 	}
 	return woke ? .Woke : .None
@@ -1842,6 +1845,8 @@ sbg_slot_tip :: proc(kind: Sbg_Slot_Kind) -> Str_Id {
 		return .Tip_St_Failed
 	case .Woke:
 		return .Tip_St_Woke
+	case .Left_On:
+		return .Tip_St_Left_On
 	}
 	return .Tip_St_Done
 }

@@ -392,6 +392,7 @@ Store_Thread :: struct {
 	setup_cards:             [dynamic]Setup_Card,    // inline integration setup cards (setup_card.odin)
 	// From the daemon only, never saved (live_turns.odin); `running` = the main agent is in a turn
 	background:              bool, // ... it is not, but subagents or commands it started are
+	only_commands:           bool, // ... and those are commands only: its turn is over, something was left on
 	live_ok:                 bool, // a message goes into the running process
 	steer_ok:                bool, // a steer would not have to wait
 	queue_held:              bool, // queued messages wait for the person (followup_queue.odin)
@@ -805,6 +806,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		if include_running && thread_working(&t) {
 			fmt.sbprintf(sb, ",\"background\":%v,\"live_ok\":%v,\"steer_ok\":%v,\"live_from\":%d,\"queue_held\":%v", t.background, t.live_ok, t.steer_ok, t.live_from, t.queue_held)
 			if t.live_pid > 0 do fmt.sbprintf(sb, ",\"live_pid\":%d", t.live_pid)
+			if t.only_commands do strings.write_string(sb, ",\"only_commands\":true")
 			if len(t.commands) > 0 {
 				strings.write_string(sb, ",\"commands\":")
 				json_write_str(sb, t.commands)
@@ -1196,6 +1198,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						grok_sid      = strings.clone(json_obj_str(tobj, "grok_sid", "")),
 						running       = json_obj_bool(tobj, "running", false),
 						background    = json_obj_bool(tobj, "background", false),
+						only_commands = json_obj_bool(tobj, "only_commands", false),
 						live_ok       = json_obj_bool(tobj, "live_ok", false),
 						steer_ok      = json_obj_bool(tobj, "steer_ok", true),
 						queue_held    = json_obj_bool(tobj, "queue_held", false),
@@ -2232,6 +2235,7 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		case "grok_sid":                vok = sjp_val_str(p, &th.grok_sid)
 		case "running":                 th.running, vok = sjp_val_bool(p, false)
 		case "background":              th.background, vok = sjp_val_bool(p, false)
+		case "only_commands":           th.only_commands, vok = sjp_val_bool(p, false)
 		case "live_ok":                 th.live_ok, vok = sjp_val_bool(p, false)
 		case "steer_ok":                th.steer_ok, vok = sjp_val_bool(p, true)
 		case "queue_held":              th.queue_held, vok = sjp_val_bool(p, false)

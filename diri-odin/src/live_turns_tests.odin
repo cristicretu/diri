@@ -193,6 +193,7 @@ test_live_claude_names_its_commands :: proc(t: ^testing.T) {
 	th := &d.state.threads[0]
 	live_sync_thread(d, th)
 	testing.expect(t, !th.running && th.background)
+	testing.expect(t, !th.only_commands, "a subagent is still at work")
 	left := th.commands
 	want := [?]Live_Command{{"Build the Mac app", 1797711689}, {"Release checks", 1797711691}, {"", 0}}
 	for w in want {
@@ -219,9 +220,22 @@ test_live_claude_names_its_commands :: proc(t: ^testing.T) {
 	disk := strings.builder_make(context.temp_allocator)
 	store_state_write_json(&disk, &d.state, false)
 	testing.expect(t, !strings.contains(strings.to_string(disk), "Build the Mac app"))
+
+	// Its subagent done, all that is left are commands: the agent's turn is over, and the apps are told.
+	feed(&l, `{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b2pp6afq0","task_type":"local_bash","description":"pnpm dev","start_time":1797711689983}]}`)
+	live_sync_thread(d, &d.state.threads[0])
+	testing.expect(t, d.state.threads[0].background && d.state.threads[0].only_commands)
+	apps := strings.builder_make(context.temp_allocator)
+	store_state_write_json(&apps, &d.state, true)
+	testing.expect(t, strings.contains(strings.to_string(apps), `"only_commands":true`))
+	disk2 := strings.builder_make(context.temp_allocator)
+	store_state_write_json(&disk2, &d.state, false)
+	testing.expect(t, !strings.contains(strings.to_string(disk2), "only_commands"), "never saved")
+
 	feed(&l, `{"type":"system","subtype":"background_tasks_changed","tasks":[]}`)
 	live_sync_thread(d, &d.state.threads[0])
 	testing.expect_value(t, d.state.threads[0].commands, "")
+	testing.expect(t, !d.state.threads[0].only_commands)
 }
 
 // Resumed after a Stop, Claude first reports on the subagents that were stopped.

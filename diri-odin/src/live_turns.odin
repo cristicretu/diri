@@ -246,7 +246,7 @@ live_choose :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, cwd: string
 
 // What the apps see besides `running` (the main agent is in a turn). Derived, never stored.
 live_sync_thread :: proc(d: ^Daemon, th: ^Store_Thread) {
-	th.background, th.live_ok, th.steer_ok, th.live_from, th.live_pid = false, false, true, -1, 0
+	th.background, th.only_commands, th.live_ok, th.steer_ok, th.live_from, th.live_pid = false, false, false, true, -1, 0
 	th.queue_held = daemon_queue_held(d, th) // followup_queue.odin
 	ji := daemon_find_job(d, th.id)
 	if commands := ji >= 0 ? d.jobs[ji].live.commands : ""; commands != th.commands {
@@ -264,7 +264,18 @@ live_sync_thread :: proc(d: ^Daemon, th: ^Store_Thread) {
 		th.steer_ok = live_choose(d, th, spec, "", true) != .Queue
 	} else {
 		th.background = job.stdin_fd > 0 || live_may_lose(th, job)
+		th.only_commands = th.background && live_only_commands(th, job)
 	}
+}
+
+// Claude's turn is over and all it left running are commands (a dev server, a build): nothing of the
+// agent's is at work, and it says nothing until one of them ends.
+live_only_commands :: proc(th: ^Store_Thread, job: ^Daemon_Job) -> bool {
+	if job.provider != .Claude || job.drain_only || job.exited || job.live.bg == 0 || len(job.live.commands) == 0 do return false
+	n := 0
+	left := job.live.commands
+	for _ in live_command_next(&left) do n += 1
+	return n == job.live.bg && !live_open_subagents(th, live_from(job))
 }
 
 // Working = the main agent or anything it left running.

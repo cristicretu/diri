@@ -458,7 +458,7 @@ sbc_facts :: proc(app: ^App_State) -> (title, name, line, ok: string) {
 		i := find_agent_idx_by_id(app, sbsel_id_str(&st.ids[k]))
 		if i < 0 do continue
 		if first < 0 do first = i
-		if row_working(&app.agents[i]) || resolve_agent_status(&app.agents[i]) == .Working do busy += 1
+		if row_working(&app.agents[i]) || resolve_agent_status(&app.agents[i]) == .Working || app.agents[i].left_on do busy += 1
 	}
 	ok = sbc_tr(loc, st.remove ? .End_Remove : st.run_n > 0 ? .End_Close : .Close)
 	if st.run_n > 0 do line = fmt.tprintf(SBC_STRINGS[loc][.Busy_End], st.run_n)

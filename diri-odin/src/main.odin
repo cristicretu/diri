@@ -143,6 +143,7 @@ Agent_Thread :: struct {
 	title_key:       Str_Id,
 	has_key:         bool,
 	turn:            Turn_State,
+	left_on:         bool, // its turn is over, commands it started still run (status_sync_chat)
 	needs_attention: bool,
 	unread:          Unread,
 	pinned:          bool,
