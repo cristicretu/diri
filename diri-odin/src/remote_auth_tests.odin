@@ -103,14 +103,19 @@ test_gemini_accounts_unified_token :: proc(t: ^testing.T) {
 	_ = os.make_directory_all(home)
 	_ = os.make_directory_all(dir)
 
-	testing.expect_value(t, gemini_token_path(home), fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token-unified", home))
+	// Neither: the older name. One: that one. Both: the newer.
 	legacy := fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token", home)
+	live := fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token-unified", home)
+	testing.expect_value(t, gemini_token_path(home), legacy)
 	ra_write(legacy, `{"token":"old","id_token_email":"old@example.com"}`)
 	testing.expect_value(t, gemini_token_path(home), legacy)
-	_ = os.remove(legacy)
-
-	live := fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token-unified", home)
 	ra_write(live, `{"token":"tok-1","id_token_email":"one@example.com"}`)
+	past := time.time_add(time.now(), -time.Hour)
+	_ = os.change_times(legacy, past, past)
+	testing.expect_value(t, gemini_token_path(home), live)
+	_ = os.change_times(live, time.time_add(past, -time.Hour), time.time_add(past, -time.Hour))
+	testing.expect_value(t, gemini_token_path(home), legacy)
+	_ = os.remove(legacy)
 	testing.expect_value(t, gemini_token_path(home), live)
 
 	s: Accounts_Store

@@ -4,6 +4,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:time"
 
 // ── Accounts: several logins per agent, switched for every session ──────────
 // Same model as Diri 1.0 (diri/ACCOUNTS.md, PR #394): one shared conversation home per agent
@@ -186,15 +187,17 @@ accounts_gemini_email :: proc(data: []u8) -> string {
 	return json_obj_str(root, "id_token_email", "")
 }
 
-// agy's login file under `home`. agy 1.6 saves new logins as `antigravity-oauth-token-unified`;
-// older logins keep `antigravity-oauth-token`. The one that exists, the newer name first; with
-// neither, the newer name.
+// agy's login file under `home`. Some agy installs save it as `antigravity-oauth-token-unified`,
+// others as `antigravity-oauth-token`, and each reads only its own. The one that exists, the
+// newer when both do; with neither, the older name, which every agy before 1.6 reads.
 gemini_token_path :: proc(home: string) -> string {
 	unified := fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token-unified", home)
-	if os.exists(unified) do return unified
 	legacy := fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token", home)
-	if os.exists(legacy) do return legacy
-	return unified
+	fu, eu := os.stat(unified, context.temp_allocator)
+	fl, el := os.stat(legacy, context.temp_allocator)
+	if eu != nil do return legacy
+	if el != nil do return unified
+	return time.diff(fl.modification_time, fu.modification_time) >= 0 ? unified : legacy
 }
 
 // Reads a Gemini account slot's token file, promoting one written by `env HOME=<slot> agy login`.
