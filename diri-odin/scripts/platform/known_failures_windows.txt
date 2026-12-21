@@ -31,3 +31,4 @@ test_wtc_never_touches_what_it_shouldnt  # git gives C:/ paths, the app compares
 test_wtc_sessions_and_open_programs  # git gives C:/ paths, the app compares C:\ ones: cleanup never finds a worktree
 test_wtc_unpushed_commits_and_exact_merge  # git gives C:/ paths, the app compares C:\ ones: cleanup never finds a worktree
 wl_test_rex_scan_agents_shells_and_filters  # paths written the POSIX way
+test_agent_stdin_queues_what_the_pipe_will_not_take  # the test pipe is not non-blocking on Windows: a 300 KB write can go through whole, so nothing queues (since #1610)
