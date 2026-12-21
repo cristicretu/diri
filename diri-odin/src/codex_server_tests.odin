@@ -45,6 +45,7 @@ cxt_cleanup :: proc(d: ^Daemon) {
 	}
 	delete(d.jobs)
 	delete(d.reap_pids)
+	turn_resume_daemon_destroy(&d.turn_resume) // a message sent into a live server opens an entry
 	store_state_destroy(&d.state)
 }
 
@@ -94,6 +95,7 @@ cxt_pump :: proc(d: ^Daemon, until: proc(d: ^Daemon) -> bool, timeout_ms: int = 
 				ji += 1
 			}
 		}
+		codex_server_retry_pump(d) // the daemon loop's
 		if until == nil && len(d.jobs) == 0 do return true
 		time.sleep(5 * time.Millisecond)
 	}
@@ -327,7 +329,10 @@ test_codex_server_handoff_roundtrip :: proc(t: ^testing.T) {
 	r.turn_id = strings.clone("turn-3")
 	r.next_id = 7
 	append(&r.items, Codex_Item{id = strings.clone("c1"), kind = strings.clone("commandExecution"), base = strings.clone("Run ls"), denied = true})
+	append(&r.items, Codex_Item{id = strings.clone("c2"), kind = strings.clone("commandExecution"), base = strings.clone("Run rm -rf build"), blocked = true})
 	append(&r.perms, Codex_Pending{rpc_id = strings.clone("4"), request_id = strings.clone("codex-2"), item_id = strings.clone("c1"), echo = strings.clone("{}"), kind = .Mcp})
+	append(&r.perms, Codex_Pending{request_id = strings.clone("codex-3"), item_id = strings.clone("c2"), echo = strings.clone(`{"id":"rv1"}`), kind = .Guardian})
+	append(&r.approve_ids, 6) // an approval on its way: the retry still goes after the handoff
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_byte(&sb, '{')
 	strings.write_string(&sb, `"x":1`)
@@ -348,11 +353,16 @@ test_codex_server_handoff_roundtrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, r2.thread_id, "thr-9")
 	testing.expect_value(t, r2.turn_id, "turn-3")
 	testing.expect_value(t, r2.next_id, 7)
-	testing.expect_value(t, len(r2.items), 1)
+	testing.expect_value(t, len(r2.items), 2)
 	testing.expect(t, r2.items[0].denied)
-	testing.expect_value(t, len(r2.perms), 1)
+	testing.expect(t, r2.items[1].blocked && !r2.items[1].reviewing)
+	testing.expect_value(t, len(r2.perms), 2)
 	testing.expect_value(t, r2.perms[0].request_id, "codex-2")
 	testing.expect_value(t, r2.perms[0].kind, Codex_Ask_Kind.Mcp)
+	testing.expect_value(t, r2.perms[1].kind, Codex_Ask_Kind.Guardian)
+	testing.expect_value(t, r2.perms[1].echo, `{"id":"rv1"}`)
+	testing.expect(t, r2.retry, "a pending approval becomes the retry")
+	testing.expect(t, codex_server_holds_open(&j2), "a blocked call's card keeps the server")
 }
 
 @(test)
@@ -360,8 +370,13 @@ test_codex_server_policy_and_commands :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	ap, sb := codex_server_policy(.Ask)
 	testing.expect(t, ap == "untrusted" && sb == "read-only")
-	ap, sb = codex_server_policy(.Unset) // the default (Auto) runs as full access for Codex
-	testing.expect(t, ap == "never" && sb == "danger-full-access")
+	ap, sb = codex_server_policy(.Unset) // the default (Auto) is "Approve for me": Codex's reviewer
+	testing.expect(t, ap == "on-request" && sb == "workspace-write")
+	testing.expect_value(t, codex_server_reviewer(.Unset), "guardian_subagent")
+	testing.expect_value(t, codex_server_reviewer(.Auto), "guardian_subagent")
+	testing.expect_value(t, codex_server_reviewer(.Auto_Edit), "user")
+	testing.expect_value(t, codex_server_reviewer(.Full), "user")
+	testing.expect_value(t, codex_server_reviewer(.Ask), "user")
 	ap, sb = codex_server_policy(.Auto_Edit)
 	testing.expect(t, ap == "on-request" && sb == "workspace-write")
 	ap, sb = codex_server_policy(.Full)
@@ -372,6 +387,12 @@ test_codex_server_policy_and_commands :: proc(t: ^testing.T) {
 	testing.expect_value(t, codex_server_unwrap_command(`bash -lc "make && make test"`), "make && make test")
 	testing.expect_value(t, codex_server_unwrap_command(`/bin/zsh -lc 'echo '\''hi'\'''`), "echo 'hi'")
 	testing.expect_value(t, codex_server_unwrap_command("ls -la"), "ls -la")
+	rv := Codex_Item{base = "Run rm -rf build", reviewing = true}
+	testing.expect_value(t, cx_item_step_for_test(&rv), "Review rm -rf build")
+	rv.base = "Reach example.com"
+	testing.expect_value(t, cx_item_step_for_test(&rv), "Review access to example.com")
+	rv.reviewing, rv.blocked = false, true
+	testing.expect_value(t, cx_item_step_for_test(&rv), "Denied: Reach example.com")
 	testing.expect(t, perm_mode_supported(.Codex, .Ask), "Codex asks now")
 	full := codex_server_argv({"-c", `mcp_servers.diri_computer_use.command="/c"`}, .Full)
 	testing.expect_value(t, string(full[len(full) - 2]), `mcp_servers.diri_computer_use.default_tools_approval_mode="approve"`)
@@ -511,4 +532,227 @@ test_codex_server_compact_command :: proc(t: ^testing.T) {
 	testing.expect_value(t, strings.join(msg.steps[:], "|", context.temp_allocator), COMPACTED_LABEL)
 	if len(msg.steps) == 1 do testing.expect_value(t, step_meta_at(msg.steps[:], msg.step_meta[:], 0).status, Step_Status.Done)
 	testing.expect_value(t, msg.text, COMPACTED_LABEL)
+}
+
+// Auto is "Approve for me": the thread runs on-request + workspace-write with Codex's reviewer. A
+// call the reviewer blocks is refused ("Denied: …") and becomes a card; the turn ends and the server stays
+// for it. Allow once sends Codex the review as its core event and, once Codex has it, the retry goes
+// as the person's message: the same server runs the next turn, the command is approved and runs.
+@(test)
+test_codex_server_guardian_blocked_then_approved :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return // fake wrapper is /bin/sh
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("guardian")
+	defer os.remove_all(dir)
+	acp_test_lock_dirs(dir)
+	defer acp_test_unlock_dirs()
+	approvals_acp_install()
+	defer g_approval_hooks = {}
+
+	d: Daemon
+	cxt_daemon(&d, dir, .Auto)
+	defer cxt_cleanup(&d)
+	// A saved rule for the command must not answer a card the reviewer raised.
+	append(&d.state.approval_rules, Approval_Rule{project = strings.clone(dir), tool = strings.clone("Bash"), pattern = strings.clone("rm -rf build"), exact = true})
+	cxt_turn(t, &d, dir, "guardian")
+	live_begin(&d.jobs[0], "one", model_spec_by_id("codex"))
+	ended :: proc(d: ^Daemon) -> bool {return cxt_has_card(d) && !d.state.threads[0].running}
+	if !testing.expect(t, cxt_pump(&d, ended, 10_000), "the card waits after the turn") do return
+
+	th := &d.state.threads[0]
+	a := &th.tool_approvals[0]
+	testing.expect_value(t, a.title, "Run a command")
+	testing.expect_value(t, a.detail, "rm -rf build")
+	testing.expect_value(t, a.reason, "Blocked: Deletes the build folder, which the task did not ask for.")
+	testing.expect_value(t, a.rule_label, "") // Allow once / Deny
+	msg := &th.messages[1]
+	testing.expect_value(t, msg.text, "Auto-review blocked rm -rf build.")
+	blocked := -1
+	for st, i in msg.steps do if st == "Denied: Run rm -rf build" do blocked = i
+	testing.expect(t, blocked >= 0, fmt.tprintf("blocked step in %v", msg.steps))
+	if blocked >= 0 do testing.expect_value(t, step_meta_at(msg.steps[:], msg.step_meta[:], blocked).status, Step_Status.Denied)
+	has_warning := false
+	for st in msg.steps do if st == "Auto-review blocked a command." do has_warning = true
+	testing.expect(t, has_warning, "the reviewer's warning is a step")
+	testing.expect(t, len(d.jobs) == 1 && d.jobs[0].stdin_fd > 0, "the server stays for the card")
+	live_tick(&d, &d.jobs[0])
+	testing.expect_value(t, d.jobs[0].live.idle_ms, i64(0)) // not closing for being idle
+	wire := cxt_read(log)
+	testing.expect(t, strings.contains(wire, `"approvalPolicy":"on-request","approvalsReviewer":"guardian_subagent","sandbox":"workspace-write"`), "thread/start: Approve for me")
+	testing.expect(t, strings.contains(wire, `"method":"turn/start"`) && strings.contains(wire, `,"approvalPolicy":"on-request","approvalsReviewer":"guardian_subagent"}`), "turn/start: the same reviewer")
+	testing.expect(t, !strings.contains(wire, "approveGuardianDeniedAction"), "nothing approved yet")
+
+	cxt_decide(&d, "allow")
+	testing.expect(t, cxt_pump(&d, nil, 20_000), "the retry runs and the server closes")
+	th = &d.state.threads[0]
+	testing.expect_value(t, th.last_error, "")
+	testing.expect_value(t, len(th.messages), 4)
+	if len(th.messages) == 4 {
+		testing.expect(t, th.messages[2].from_user && th.messages[2].text == CODEX_GUARDIAN_RETRY, "the retry is the person's message")
+		testing.expect_value(t, th.messages[3].text, "Removed build.")
+		testing.expect(t, len(th.messages[1].asked) == 1 && !th.messages[1].asked[0].denied, "allowed, in history")
+	}
+	wire = cxt_read(log)
+	testing.expect_value(t, strings.count(wire, `"method":"thread/start"`), 1) // one server, one thread
+	ai := strings.index(wire, `"method":"thread/approveGuardianDeniedAction"`)
+	ri := strings.index(wire, CODEX_GUARDIAN_RETRY)
+	testing.expect(t, ai >= 0 && ri > ai, "approval first, then the retry")
+	if ai < 0 do return
+	line := wire[strings.last_index_byte(wire[:ai], '\n') + 1:]
+	line = line[:strings.index_byte(line, '\n')]
+	v, err := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
+	if !testing.expect(t, err == .None, line) do return
+	p, _ := v.(json.Object)["params"].(json.Object)
+	ev, _ := p["event"].(json.Object)
+	act, _ := ev["action"].(json.Object)
+	testing.expect_value(t, json_obj_str(p, "threadId", ""), "thr-1")
+	testing.expect_value(t, json_obj_str(ev, "id", ""), "rv1")
+	testing.expect_value(t, json_obj_str(ev, "turn_id", ""), "turn-1")
+	testing.expect_value(t, json_obj_str(ev, "target_item_id", ""), "c7")
+	testing.expect_value(t, json_obj_str(ev, "status", ""), "denied")
+	testing.expect_value(t, json_obj_str(ev, "risk_level", ""), "high")
+	testing.expect_value(t, json_obj_str(ev, "decision_source", ""), "agent")
+	testing.expect_value(t, json_obj_i64(ev, "completed_at_ms", 0), i64(2))
+	testing.expect_value(t, json_obj_str(act, "type", ""), "command")
+	testing.expect_value(t, json_obj_str(act, "source", ""), "unified_exec")
+	testing.expect_value(t, json_obj_str(act, "command", ""), "/bin/zsh -lc 'rm -rf build'")
+}
+
+// Blocked while the turn still runs: Allow once approves it and steers the retry into that turn; a
+// reviewed network call that was approved shows as its own finished step.
+@(test)
+test_codex_server_guardian_steer_and_network_step :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("guardian-steer")
+	defer os.remove_all(dir)
+	acp_test_lock_dirs(dir)
+	defer acp_test_unlock_dirs()
+	approvals_acp_install()
+	defer g_approval_hooks = {}
+
+	d: Daemon
+	cxt_daemon(&d, dir, .Unset) // the default is Auto
+	defer cxt_cleanup(&d)
+	cxt_turn(t, &d, dir, "guardian_steer")
+	live_begin(&d.jobs[0], "one", model_spec_by_id("codex"))
+	if !testing.expect(t, cxt_pump(&d, cxt_has_card, 10_000), "the card comes up mid-turn") do return
+	th := &d.state.threads[0]
+	testing.expect(t, th.running, "the turn still runs")
+	msg := &th.messages[1]
+	net := -1
+	for st, i in msg.steps do if st == "Reach example.com" do net = i
+	testing.expect(t, net >= 0, fmt.tprintf("network step in %v", msg.steps))
+	if net >= 0 do testing.expect_value(t, step_meta_at(msg.steps[:], msg.step_meta[:], net).status, Step_Status.Done)
+
+	cxt_decide(&d, "allow")
+	testing.expect(t, cxt_pump(&d, nil, 20_000), "the turn finishes")
+	th = &d.state.threads[0]
+	testing.expect_value(t, th.last_error, "")
+	saw_retry, saw_done := false, false
+	for &m in th.messages {
+		if m.from_user && m.text == CODEX_GUARDIAN_RETRY do saw_retry = true
+		if strings.contains(m.text, "Removed build.") do saw_done = true
+	}
+	testing.expect(t, saw_retry && saw_done, "steered retry and its result")
+	wire := cxt_read(log)
+	ai := strings.index(wire, `"method":"thread/approveGuardianDeniedAction"`)
+	si := strings.index(wire, `"method":"turn/steer"`)
+	testing.expect(t, ai >= 0 && si > ai, "approval first, then the steer")
+	testing.expect_value(t, strings.count(wire, `"method":"turn/start"`), 1)
+}
+
+// Deny keeps the block: Codex is sent nothing, and the idle server then closes as usual.
+@(test)
+test_codex_server_guardian_denied_stays_blocked :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("guardian-deny")
+	defer os.remove_all(dir)
+	acp_test_lock_dirs(dir)
+	defer acp_test_unlock_dirs()
+	approvals_acp_install()
+	defer g_approval_hooks = {}
+
+	d: Daemon
+	cxt_daemon(&d, dir, .Auto)
+	defer cxt_cleanup(&d)
+	cxt_turn(t, &d, dir, "guardian")
+	live_begin(&d.jobs[0], "one", model_spec_by_id("codex"))
+	ended :: proc(d: ^Daemon) -> bool {return cxt_has_card(d) && !d.state.threads[0].running}
+	if !testing.expect(t, cxt_pump(&d, ended, 10_000), "the card waits") do return
+	cxt_decide(&d, "deny")
+	closes :: proc(d: ^Daemon) -> bool {
+		for &j in d.jobs do live_tick(d, &j)
+		return len(d.jobs) == 0
+	}
+	testing.expect(t, cxt_pump(&d, closes, 10_000), "the idle server closes")
+	th := &d.state.threads[0]
+	testing.expect_value(t, len(th.messages), 2)
+	testing.expect(t, len(th.messages[1].asked) == 1 && th.messages[1].asked[0].denied, "denied, in history")
+	testing.expect_value(t, th.last_error, "")
+	wire := cxt_read(log)
+	testing.expect(t, !strings.contains(wire, "approveGuardianDeniedAction") && !strings.contains(wire, CODEX_GUARDIAN_RETRY), "nothing sent")
+}
+
+// Every v2 review action becomes the core event Codex takes back (shapes checked against
+// codex-cli 0.172's app-server). CODEX_GUARDIAN_EVENTS=<file> writes them, one per line, to check
+// against another Codex: send each as thread/approveGuardianDeniedAction's "event".
+@(test)
+test_codex_server_guardian_event_shapes :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	cases := [?]string{
+		`{"reviewId":"r1","turnId":"t1","targetItemId":"c1","startedAtMs":5,"completedAtMs":9,"decisionSource":"agent","review":{"status":"timedOut","riskLevel":null,"userAuthorization":"unknown","rationale":null},"action":{"type":"command","source":"unifiedExec","command":"echo HelloWorld","cwd":"/tmp/My Proj"}}`,
+		`{"reviewId":"r2","turnId":"t1","startedAtMs":5,"review":{"status":"denied"},"action":{"type":"execve","source":"shell","program":"/bin/rm","argv":["rm","-rf","Build"],"cwd":"/tmp"}}`,
+		`{"reviewId":"r3","turnId":"t1","targetItemId":"p1","startedAtMs":5,"review":{"status":"denied"},"action":{"type":"writeStdin","approvalId":"a1","processId":"77","stdin":"y\n","cwd":"/tmp/My Proj"}}`,
+		`{"reviewId":"r4","turnId":"t1","startedAtMs":5,"review":{"status":"denied"},"action":{"type":"applyPatch","cwd":"/tmp","files":["/tmp/A.md","/tmp/b.md"]}}`,
+		`{"reviewId":"r5","turnId":"t1","targetItemId":null,"startedAtMs":5,"review":{"status":"denied"},"action":{"type":"networkAccess","target":"socks://x","host":"x.com","protocol":"socks5Tcp","port":1080}}`,
+		`{"reviewId":"r6","turnId":"t1","startedAtMs":5,"review":{"status":"denied"},"action":{"type":"mcpToolCall","server":"diri","toolName":"diri_send_keys","connectorId":null,"connectorName":null,"toolTitle":"Send keys"}}`,
+		`{"reviewId":"r7","turnId":"t1","startedAtMs":5,"review":{"status":"denied"},"action":{"type":"requestPermissions","reason":"Needs the cache","permissions":{"network":{"enabled":true},"fileSystem":{"globScanMaxDepth":2,"entries":[{"access":"write","path":{"type":"special","value":{"kind":"project_roots","subpath":null}}}]}}}}`,
+	}
+	out := strings.builder_make(context.temp_allocator)
+	got := make([dynamic]json.Object, 0, len(cases), context.temp_allocator)
+	for c in cases {
+		v, err := json.parse_string(c, allocator = context.temp_allocator) // numbers as floats, as the daemon reads them
+		testing.expect(t, err == .None, c)
+		s := codex_server_guardian_event(v.(json.Object))
+		strings.write_string(&out, s)
+		strings.write_byte(&out, '\n')
+		ev, perr := json.parse_string(s, allocator = context.temp_allocator)
+		testing.expect(t, perr == .None, s)
+		append(&got, ev.(json.Object))
+	}
+	act :: proc(o: json.Object) -> json.Object {a, _ := o["action"].(json.Object); return a}
+	testing.expect_value(t, json_obj_str(got[0], "status", ""), "timed_out")
+	testing.expect_value(t, json_obj_str(got[0], "user_authorization", ""), "unknown")
+	testing.expect_value(t, json_obj_i64(got[0], "started_at_ms", 0), i64(5))
+	testing.expect_value(t, json_obj_str(act(got[0]), "source", ""), "unified_exec")
+	testing.expect_value(t, json_obj_str(act(got[0]), "command", ""), "echo HelloWorld") // text untouched
+	testing.expect_value(t, json_obj_str(act(got[0]), "cwd", ""), "/tmp/My Proj")
+	_, has_target := got[1]["target_item_id"].(json.Null)
+	testing.expect(t, has_target, "no target: null")
+	testing.expect_value(t, json_obj_str(act(got[1]), "type", ""), "execve")
+	testing.expect_value(t, json_obj_str(act(got[2]), "type", ""), "write_stdin")
+	testing.expect_value(t, json_obj_str(act(got[2]), "process_id", ""), "77")
+	testing.expect_value(t, json_obj_str(act(got[2]), "approval_id", ""), "a1")
+	testing.expect_value(t, json_obj_str(act(got[2]), "cwd", ""), "file:///tmp/My%20Proj")
+	testing.expect_value(t, json_obj_str(act(got[3]), "type", ""), "apply_patch")
+	testing.expect_value(t, json_obj_str(act(got[4]), "type", ""), "network_access")
+	testing.expect_value(t, json_obj_str(act(got[4]), "protocol", ""), "socks5_tcp")
+	testing.expect(t, strings.contains(strings.to_string(out), `"port":1080`), "integers stay integers")
+	testing.expect(t, !strings.contains(strings.to_string(out), ".0"), "Codex refuses 5.0 for an integer")
+	testing.expect_value(t, json_obj_str(act(got[5]), "tool_name", ""), "diri_send_keys")
+	testing.expect_value(t, json_obj_str(act(got[5]), "tool_title", ""), "Send keys")
+	perms, _ := act(got[6])["permissions"].(json.Object)
+	fs, _ := perms["file_system"].(json.Object)
+	testing.expect_value(t, json_obj_i64(fs, "glob_scan_max_depth", 0), i64(2))
+	entries, _ := fs["entries"].(json.Array)
+	if testing.expect(t, len(entries) == 1) {
+		path, _ := entries[0].(json.Object)["path"].(json.Object)
+		val, _ := path["value"].(json.Object)
+		testing.expect_value(t, json_obj_str(val, "kind", ""), "project_roots")
+	}
+	if dump, ok := os.lookup_env("CODEX_GUARDIAN_EVENTS", context.temp_allocator); ok && len(dump) > 0 {
+		_ = os.write_entire_file(dump, transmute([]u8)strings.to_string(out))
+	}
 }
