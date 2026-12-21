@@ -15,13 +15,16 @@ package diri
 // add` of a new-worktree send) selected the previously newest thread, i.e. the last focused session.
 //
 // If the daemon never confirms (write failed, disconnected, 15 s without the thread) the session stays
-// on screen with an inline error and Retry.
+// on screen with an inline error and Retry. The same when its worktree can't be made: the prompt never
+// goes to the project folder instead, and Retry makes the worktree again.
 //
 // Cost: nothing per frame while no send is in flight; one list scan per parsed state snapshot.
 
+import "base:runtime"
 import "core:fmt"
 import "core:math/rand"
 import "core:strings"
+import "core:sync"
 import "../sysport/posix"
 import "core:testing"
 import "core:time"
@@ -55,6 +58,9 @@ Provisional_Send :: struct {
 	perm:         Perm_Mode, // the ⌘T mode pick, sent as the chat's own (approvals_ui.odin)
 	error_dismissed: bool,   // the failure was read and closed (chat_error_card.odin)
 	code_mode:    bool,      // the picker's Code Mode pick, sent with the first prompt (code_mode.odin)
+	wt_failed:    bool,      // its worktree couldn't be made; the next try makes it first
+	wt_base:      string,    // the branch that worktree starts from
+	wt_why:       string,    // git's reason
 	waits_daemon: bool,      // .Creating, ready to go, and no daemon to take it yet (send_instant_tick)
 }
 
@@ -100,12 +106,21 @@ si_destroy :: proc(p: ^Provisional_Send) {
 	for f in p.followups do delete(f)
 	delete(p.followups)
 	delete(p.jid)
+	delete(p.wt_base)
+	delete(p.wt_why)
 	for f in p.followup_jids do delete(f)
 	delete(p.followup_jids)
 	delete(p.remote.host)
 	delete(p.remote.remote_cwd)
 	delete(p.remote.origin)
 	p^ = {}
+}
+
+@(private = "file")
+si_error :: proc(p: ^Provisional_Send) -> string {
+	if !p.wt_failed do return tr(g_app.locale, .Send_Not_Started)
+	if len(p.wt_why) == 0 do return tr(g_app.locale, .Send_No_Worktree)
+	return fmt.tprintf("%s\n%s", tr(g_app.locale, .Send_No_Worktree), p.wt_why)
 }
 
 @(private = "file")
@@ -118,7 +133,7 @@ si_make_thread :: proc(p: ^Provisional_Send) -> Store_Thread {
 		cwd        = strings.clone(p.cwd),
 		model_id   = strings.clone(p.model_id),
 		running    = !failed,
-		last_error = strings.clone(failed && !p.error_dismissed ? tr(g_app.locale, .Send_Not_Started) : ""),
+		last_error = strings.clone(failed && !p.error_dismissed ? si_error(p) : ""),
 		updated_at = p.created_unix,
 		host       = strings.clone(p.remote.host),
 		remote_cwd = strings.clone(p.remote.remote_cwd),
@@ -184,6 +199,11 @@ si_set_failed :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
 
 @(private = "file")
 si_dispatch :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
+	if p.wt_failed { // goes out from send_instant_ready
+		p.wt_failed = false
+		g_si_make_worktree(p)
+		return
+	}
 	p.waits_daemon = c.expected && !daemon_client_connected(c)
 	if p.waits_daemon { // the daemon is still coming up: goes out the moment it answers
 		p.sent_at = time.tick_now()
@@ -235,7 +255,22 @@ send_instant_begin :: proc(c: ^Daemon_Client, group: int, model_id, prompt, cwd:
 	return pp.id
 }
 
-// The worktree for a deferred send exists (or failed: `cwd` is then the project folder).
+// Starts on the worktree of a send whose first one failed. Tests put their own here.
+g_si_make_worktree := proc(p: ^Provisional_Send) {
+	dispatch_async_worktree_chat(&g_app, p.group, p.model_id, p.prompt, p.cwd, p.wt_base, p.id)
+}
+
+// The worktree for a deferred send couldn't be made: nothing was sent, and the session says why.
+send_instant_worktree_failed :: proc(c: ^Daemon_Client, id, base, why: string) {
+	p := send_instant_find(c, id)
+	if p == nil || p.phase != .Creating do return
+	delete(p.wt_base)
+	delete(p.wt_why)
+	p.wt_failed, p.wt_base, p.wt_why = true, strings.clone(base), strings.clone(why)
+	si_set_failed(c, p)
+}
+
+// The worktree for a deferred send exists.
 send_instant_ready :: proc(c: ^Daemon_Client, id, cwd: string) {
 	p := send_instant_find(c, id)
 	if p == nil || p.phase != .Creating do return
@@ -460,6 +495,52 @@ test_send_instant_failure_and_retry :: proc(t: ^testing.T) {
 	send_instant_forget(&c, id)
 	_ = daemon_client_apply_line(&c, si_state_line(si_thread_json("t-old", "older", 1, false)))
 	testing.expect_value(t, store_find_thread(&c.state, id), -1)
+}
+
+// No worktree: nothing goes out, not to the project folder either. Retry and typing again both make
+// the worktree from the same branch first, and then everything typed goes there.
+@(test)
+test_send_instant_worktree_failed :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator() // app-wide maps outlive this test
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	@(static) asked: int
+	@(static) base_ok: bool
+	asked, base_ok = 0, false
+	was := g_si_make_worktree
+	defer g_si_make_worktree = was
+	g_si_make_worktree = proc(p: ^Provisional_Send) {
+		asked += 1
+		base_ok = p.wt_base == "release" && p.cwd == "/tmp/a"
+	}
+	c: Daemon_Client
+	daemon_client_init(&c, "", "", "")
+	defer daemon_client_destroy(&c)
+	peer := ac_connect(&c)
+	if !testing.expect(t, peer >= 0, "socketpair") do return
+	defer ac_disconnect(&c, peer)
+	at :: proc(c: ^Daemon_Client, id: string) -> ^Store_Thread {return &c.state.threads[store_find_thread(&c.state, id)]}
+
+	id := strings.clone(send_instant_begin(&c, 0, "claude-haiku-4-5", "hello", "/tmp/a", nil, .Default, true), context.temp_allocator)
+	send_instant_worktree_failed(&c, id, "release", "ambiguous object name: 'release'")
+	testing.expect(t, send_instant_find(&c, id).phase == .Failed && !at(&c, id).running)
+	testing.expect(t, strings.contains(at(&c, id).last_error, "ambiguous object name: 'release'"), at(&c, id).last_error)
+	testing.expect(t, !strings.contains(ac_drain(peer), "hello"), "nothing was sent")
+
+	send_instant_retry(&c, send_instant_find(&c, id))
+	testing.expect(t, asked == 1 && base_ok)
+	testing.expect(t, send_instant_find(&c, id).phase == .Creating && at(&c, id).running)
+	testing.expect_value(t, at(&c, id).last_error, "")
+	send_instant_worktree_failed(&c, id, "release", "")
+	testing.expect(t, send_instant_hold_followup(&c, id, "and this"))
+	testing.expect_value(t, asked, 2)
+	testing.expect(t, !strings.contains(ac_drain(peer), "hello"), "still nothing")
+
+	send_instant_ready(&c, id, "/tmp/wt")
+	sent := ac_drain(peer)
+	testing.expect(t, send_instant_find(&c, id).phase == .Sent)
+	testing.expect(t, strings.contains(sent, "hello") && strings.contains(sent, "and this") && strings.contains(sent, "/tmp/wt") && !strings.contains(sent, `"/tmp/a"`), sent)
 }
 
 // A session started before the daemon is up shows its own prompt and goes out once it answers.

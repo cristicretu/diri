@@ -131,6 +131,41 @@ test_term_end_tick_local_shell :: proc(t: ^testing.T) {
 	}
 }
 
+// A tab whose worktree couldn't be made runs nothing, says why, and Return makes the worktree again.
+@(test)
+test_term_end_no_worktree :: proc(t: ^testing.T) {
+	@(static) asked: int
+	asked = 0
+	was := g_term_end_make_worktree
+	defer g_term_end_make_worktree = was
+	g_term_end_make_worktree = proc(app: ^App_State, id, folder, base: string, agent: Tui_Agent_Kind, sandbox: bool) {
+		if id == "term-1" && folder == "/w/app" && base == "release" && agent == .Claude && !sandbox do asked += 1
+	}
+	app := one_term_app(nil)
+	defer free(app)
+	app.agents[0].data = Terminal_Data{agent = .Claude, wt_pending = true}
+	td := row_terminal(&app.agents[0])
+	td.cwd_len = copy(td.cwd_buf[:], "/w/app")
+	app.agents[0].turn = .Working
+
+	term_end_worktree_failed(app, "gone", "release", "x", false) // its tab was closed
+	testing.expect(t, app.terms[0] == nil && td.wt_pending)
+	term_end_worktree_failed(app, "term-1", "release", "ambiguous object name: 'release'", false)
+	ts := row_term(app, &app.agents[0])
+	if !testing.expect(t, ts != nil) do return
+	testing.expect(t, !td.wt_pending && app.agents[0].turn == .Idle)
+	_ = term_session_poll(ts, 1)
+	term_end_tick(app)
+	testing.expect(t, ts.pid <= 0 && ts.end.kind == .No_Worktree && ts.end.blank, "no shell in the project folder")
+	testing.expect(t, ensure_terminal_spawned(app, 0) == ts, "selecting it starts nothing")
+	testing.expect_value(t, term_end_tooltip(.EN, ts), "ambiguous object name: 'release'")
+
+	testing.expect(t, term_handle_key_event(ts, Event{kind = .Key_Down, key = .Enter}))
+	term_end_tick(app)
+	testing.expect_value(t, asked, 1)
+	testing.expect(t, td.wt_pending && row_term(app, &app.agents[0]) == nil)
+}
+
 // zsh in a HOME without .zshrc opens its first-run setup prompt, which swallows `exit`. The
 // variable is set here, before the test runner starts its threads: setenv adding a variable
 // reallocates the environment, and a test forking at that moment on another thread passes the

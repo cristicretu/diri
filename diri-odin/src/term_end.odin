@@ -44,6 +44,7 @@ Term_End_Kind :: enum u8 {
 	Error,         // local shell exited with a non-zero code
 	Remote_Ended,  // remote session gone, or its shell ended early / with an error
 	Remote_Failed, // remote session never started
+	No_Worktree,   // its worktree couldn't be made, so nothing started
 }
 
 Term_End_Req :: enum u8 {
@@ -78,6 +79,9 @@ Term_End_State :: struct {
 	detail_len:  int,
 	user_input:  bool, // someone typed, pasted or dropped into it
 	input_noted: bool,
+	wt_base_buf: [120]u8, // No_Worktree: what Restart makes the worktree from
+	wt_base_len: int,
+	wt_sandbox:  bool,
 }
 
 // ── The rule (pure) ──────────────────────────────────────────────────────────
@@ -132,6 +136,8 @@ Term_End_Str :: enum {
 	Card_Ended,      // %s host
 	Card_Ended_Code, // %s host, %d
 	Card_Failed,     // %s host
+	No_Worktree,     // pane line and card
+	Try_Again,
 }
 
 @(rodata)
@@ -150,6 +156,8 @@ TERM_END_STRINGS := [Locale][Term_End_Str]string{
 		.Card_Ended = "Ended on %s",
 		.Card_Ended_Code = "Ended on %s, exit code %d",
 		.Card_Failed = "Couldn't start on %s",
+		.No_Worktree = "Couldn't make the worktree",
+		.Try_Again = "Try again",
 	},
 	.ES = {
 		.Quick = "El shell se cerró nada más abrirse",
@@ -165,6 +173,8 @@ TERM_END_STRINGS := [Locale][Term_End_Str]string{
 		.Card_Ended = "Terminó en %s",
 		.Card_Ended_Code = "Terminó en %s, código %d",
 		.Card_Failed = "No se pudo iniciar en %s",
+		.No_Worktree = "No se pudo crear el worktree",
+		.Try_Again = "Reintentar",
 	},
 	.ZH = {
 		.Quick = "Shell 刚打开就关闭了",
@@ -180,6 +190,8 @@ TERM_END_STRINGS := [Locale][Term_End_Str]string{
 		.Card_Ended = "已在 %s 上结束",
 		.Card_Ended_Code = "已在 %s 上结束，退出码 %d",
 		.Card_Failed = "无法在 %s 上启动",
+		.No_Worktree = "无法创建 worktree",
+		.Try_Again = "重试",
 	},
 }
 
@@ -278,6 +290,8 @@ term_end_card_text :: proc(loc: Locale, kind: Term_End_Kind, code: i32, host: st
 		return fmt.tprintf(tetr(loc, .Card_Ended), host)
 	case .Remote_Failed:
 		return fmt.tprintf(tetr(loc, .Card_Failed), host)
+	case .No_Worktree:
+		return tetr(loc, .No_Worktree)
 	}
 	return ""
 }
@@ -295,6 +309,8 @@ term_end_reason :: proc(loc: Locale, kind: Term_End_Kind, host: string) -> strin
 		return fmt.tprintf(tetr(loc, .Remote_Ended), host)
 	case .Remote_Failed:
 		return fmt.tprintf(tetr(loc, .Remote_Failed), host)
+	case .No_Worktree:
+		return tetr(loc, .No_Worktree)
 	}
 	return ""
 }
@@ -304,7 +320,7 @@ term_end_tooltip :: proc(loc: Locale, ts: ^Term_Session) -> string {
 	#partial switch ts.end.kind {
 	case .Error, .Remote_Ended:
 		if ts.end.code > 0 do return fmt.tprintf(tetr(loc, .Exit_Code), ts.end.code)
-	case .Remote_Failed:
+	case .Remote_Failed, .No_Worktree:
 		return term_end_detail(ts)
 	}
 	return ""
@@ -355,6 +371,8 @@ term_end_tick :: proc(app: ^App_State) {
 			case .Restart:
 				if ts.remote {
 					_ = term_end_remote_restart(app, ai, ts)
+				} else if ts.end.kind == .No_Worktree {
+					term_end_worktree_retry(app, ai, ts)
 				} else {
 					term_end_local_restart(ts)
 				}
@@ -439,6 +457,51 @@ term_end_local_restart :: proc(ts: ^Term_Session) {
 		ts.exited = true
 		term_end_set(ts, .Quick, 0)
 	}
+}
+
+// ── No worktree ─────────────────────────────────────────────────────────────
+
+// A tab opened in a new worktree that couldn't be made: a pane with no process, which says so.
+term_end_worktree_failed :: proc(app: ^App_State, id, base, why: string, sandbox: bool) {
+	idx := find_agent_idx_by_id(app, id)
+	if idx < 0 do return // closed meanwhile
+	a := &app.agents[idx]
+	td := row_terminal(a)
+	if td == nil || !td.wt_pending do return
+	for &slot, i in app.terms {
+		if slot != nil do continue
+		cols, rows, _ := app_initial_term_size(app)
+		ts := term_session_create(cols, rows, app.dark_mode)
+		ts.launch_agent = .Shell // no agent ended here: nothing falls back to a shell
+		ts.exited = true
+		ts.end.wt_base_len = copy(ts.end.wt_base_buf[:], base)
+		ts.end.wt_sandbox = sandbox
+		slot = ts
+		td.slot = i
+		term_end_set(ts, .No_Worktree, 0, why[:utf8_prefix_len(why, len(ts.end.detail_buf))])
+		break
+	}
+	td.wt_pending = td.slot == nil // no free slot: still not started, rather than in the project folder
+	a.turn = .Idle
+	sbg_mark_dirty(app, false)
+}
+
+@(private = "file")
+term_end_worktree_retry :: proc(app: ^App_State, idx: int, ts: ^Term_Session) {
+	base := strings.clone(string(ts.end.wt_base_buf[:ts.end.wt_base_len]), context.temp_allocator)
+	sandbox := ts.end.wt_sandbox
+	a := &app.agents[idx]
+	row_release(app, a)
+	td := row_terminal(a)
+	td.wt_pending = true
+	a.turn = .Working
+	g_term_end_make_worktree(app, agent_id(a), row_cwd(a), base, td.agent, sandbox)
+	sbg_mark_dirty(app, false)
+}
+
+// Tests put their own here.
+g_term_end_make_worktree := proc(app: ^App_State, id, folder, base: string, agent: Tui_Agent_Kind, sandbox: bool) {
+	dispatch_async_worktree_term(app, id, folder, base, agent, sandbox)
 }
 
 // ── Remote ───────────────────────────────────────────────────────────────────
@@ -656,7 +719,7 @@ term_end_draw :: proc(dl: ^Draw_List, ts: ^Term_Session, vp: Rect, th: ^Theme) {
 		return
 	}
 	reason := term_end_reason(loc, ts.end.kind, term_end_host(ts))
-	primary := tetr(loc, ts.remote ? .Start_Again : .Restart)
+	primary := tetr(loc, ts.end.kind == .No_Worktree ? .Try_Again : ts.remote ? .Start_Again : .Restart)
 	close := tetr(loc, .Close)
 	pt: f32 = 12.5
 	bh: f32 = 28
