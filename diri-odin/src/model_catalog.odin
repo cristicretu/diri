@@ -1,6 +1,7 @@
 package diri
 
-// Model catalog: only models the installed CLIs actually report. Nothing is hardcoded.
+// Model catalog: the models the installed CLIs report. One exception: Claude Code lists one
+// Opus and one Sonnet, so Diri offers 5.6 and 5.5 of each when it lists either (models_claude_add_other).
 //
 // Sources:
 //   Claude  `claude -p --input-format stream-json` + an `initialize` control request; the
@@ -257,9 +258,38 @@ models_parse_claude_init :: proc(text: string, out: ^[dynamic]Model_Entry, alloc
 				append(out, Model_Entry{id = strings.clone(value, allocator), label = label, short = short, provider = .Claude, listed = false, efforts = efforts})
 			}
 		}
+		if acct, has_acct := inner["account"].(json.Object); has_acct && json_obj_str(acct, "apiProvider", "") == "firstParty" {
+			enterprise := contains_ci(json_obj_str(acct, "subscriptionType", ""), "enterprise")
+			for family in ([2]string{"Opus", "Sonnet"}) do models_claude_add_other(out, start, family, enterprise, allocator)
+		}
 		return len(out) > start
 	}
 	return false
+}
+
+// Claude Code lists one Opus and one Sonnet: 5.5 up to 2.1.353, 5.6 from 2.1.354. It runs the other
+// one too when asked by ID, so with either listed both are, the newer first. Only on Anthropic's own
+// API: a cloud may not have both. Enterprise plans have 5.6 off until an admin turns it on, so there
+// it is offered only when Claude Code lists it.
+@(private = "file")
+models_claude_add_other :: proc(out: ^[dynamic]Model_Entry, start: int, family: string, enterprise: bool, allocator := context.allocator) {
+	id := [2]string{} // 5.6, 5.5
+	at := [2]int{-1, -1}
+	for ver, k in ([2]string{"5-6", "5-5"}) {
+		id[k] = fmt.tprintf("claude-%s-%s", strings.to_lower(family, context.temp_allocator), ver)
+		for e, i in out do if i >= start && e.listed && e.id == id[k] {at[k] = i; break}
+	}
+	if (at[0] < 0) == (at[1] < 0) || (at[0] < 0 && enterprise) do return
+	have := at[0] >= 0 ? 0 : 1
+	name :: proc(e: ^Model_Entry, family: string, k: int, allocator: runtime.Allocator) {
+		e.short = fmt.aprintf("%s %s", family, k == 0 ? "5.6" : "5.5", allocator = allocator)
+		e.label = fmt.aprintf("Claude %s", e.short, allocator = allocator)
+	}
+	add := out[at[have]] // the same effort levels
+	add.id = strings.clone(id[1 - have], allocator)
+	name(&add, family, 1 - have, allocator)
+	name(&out[at[have]], family, have, allocator) // Claude Code may call its own just "Opus"
+	inject_at(out, have == 0 ? at[0] + 1 : at[1], add)
 }
 
 // Codex: `~/.codex/models_cache.json` (`models[]` with slug, display_name, visibility).

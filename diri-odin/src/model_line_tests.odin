@@ -176,6 +176,9 @@ test_model_line_frames :: proc(t: ^testing.T) {
 	// The whole row is the pointer's, not only the name: straight up the empty space beside the names,
 	// each is highlighted in turn and shows its levels there.
 	{
+		rows := make([]Picker_Row, len(rows)) // frames free temp memory
+		defer delete(rows)
+		copy(rows, mln_rows(cat))
 		l := mln_layout(cat, rows)
 		x := l.band - 20
 		for r, k in rows {
