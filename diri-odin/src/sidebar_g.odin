@@ -152,7 +152,7 @@ Sbg_Geom :: struct {
 	closed_more_r:  Rect,
 	closed_more_n:  i32,
 	meta:           [192]Sbg_Row_Meta,
-	act_r:          [192]Rect, // the word Close, on hover
+	act_r:          [192]Rect, // the close button, on hover
 	sched_r:        Rect, // sched_button.odin: clock left of the filter button, only with schedules
 }
 
@@ -1032,7 +1032,7 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 		sg.row_close_r[ri] = {}
 		sg.sbg.meta[ri] = Sbg_Row_Meta{section = it.section, depth = it.depth, last = it.last, in_folder = in_folder}
 		sg.sbg.act_r[ri] = {}
-		sg.sbg.act_r[ri] = sbg_close_word_rect(app, idx, it.section, rr)
+		sg.sbg.act_r[ri] = sbg_close_btn_rect(app, idx, it.section, rr)
 		sbg_note_row_y(app, idx, rr.y - top_y + scroll)
 		sg.row_count += 1
 		y^ += row_step
@@ -1272,7 +1272,7 @@ sbg_emit_split :: proc(app: ^App_State, sg: ^Sidebar_Geom, si: int, it: Sbg_Item
 		sg.row_close_r[ri] = {}
 		sg.sbg.meta[ri] = Sbg_Row_Meta{section = it.section, in_folder = in_folder, depth = tree[k].depth, beside = tree[k].beside}
 		sg.sbg.act_r[ri] = {}
-		if p >= 0 do sg.sbg.act_r[ri] = sbg_close_word_rect(app, p, it.section, rr)
+		if p >= 0 do sg.sbg.act_r[ri] = sbg_close_btn_rect(app, p, it.section, rr)
 		sg.row_count += 1
 	}
 	if !room || sg.sbg.split_n >= MAX_SPLITS do return
@@ -1372,10 +1372,10 @@ sbg_word_rect :: proc(app: ^App_State, s: Str_Id, r: Rect) -> Rect {
 	return Rect{r.x + r.w - w, r.y, w, r.h}
 }
 
-// The word Close a row shows on hover, in place of its mark. A closed row has none: a click opens it.
-sbg_close_word_rect :: proc(app: ^App_State, idx: int, sec: Sbg_Section, r: Rect) -> Rect {
+// The close button a row shows on hover, in place of its mark. A closed row has none: a click opens it.
+sbg_close_btn_rect :: proc(app: ^App_State, idx: int, sec: Sbg_Section, r: Rect) -> Rect {
 	if sec == .Settled || len(agent_id(&app.agents[idx])) == 0 do return {}
-	return sbg_word_rect(app, .Sbg_Close, r)
+	return Rect{r.x + r.w - 8 - 24, r.y + (r.h - 22) * 0.5, 24, 22}
 }
 
 // The word New a project's name shows on hover.
@@ -1886,7 +1886,7 @@ sbg_child_mark_w :: proc(app: ^App_State, idx: int) -> f32 {
 }
 
 // Draws one thread row: optional tree elbow, left identity slot, title, and at the right end its mark
-// (row_marks.odin), which hover swaps for the word Close. A row with nothing to say ends with its title.
+// (row_marks.odin), which hover swaps for the close button. A row with nothing to say ends with its title.
 sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Rect, sel, hov: bool, lifted: f32, app: ^App_State, th: ^Theme, sm: Size_Metrics, mx, my: f32) -> (anim: bool) {
 	a := &app.agents[idx]
 	c := &app.sbg
@@ -1971,8 +1971,12 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 	// Right end.
 	slot_w: f32 = 0
 	if hov && lifted < 0.01 && act.w > 0 {
-		sbg_draw_word(dl, app, .Sbg_Close, act, rect_contains(act, mx, my), th)
-		slot_w = act.w - 8
+		// A check puts a chat in Closed; an X ends what has nothing to come back to (sidebar_close.odin).
+		h := rect_contains(act, mx, my)
+		if h do draw_rect(dl, act, th.hover_fill, 6.0)
+		draw_ui_icon(dl, sbc_shelves(app, idx) ? .Check : .X_Close, act.x + act.w * 0.5, act.y + act.h * 0.5, 12.5, h ? th.text : th.text_secondary)
+		tip_hov(h, act, tr(app.locale, .Sbg_Close), "", idx)
+		slot_w = r.x + r.w - act.x
 	} else if lw := limit_draw_row_slot(dl, app, a, r, th, sm, hov, mx, my); lw > 0 {
 		slot_w = lw // usage_limit.odin: the time it resumes
 	} else if kind != .None {
