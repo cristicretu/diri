@@ -17,7 +17,9 @@ import "../sysport/posix"
 // tables count Odin too. What leaves the Mac: an install id (1.0's where 1.0 was used, else
 // random), the name 1.0 sends (the one set in its Settings, else the login name), active
 // days, sessions started per kind and agent, the 1.0 activation milestones, app/OS version
-// and CPU architecture. Never prompts, output, file paths, project or host names.
+// and CPU architecture, and marks: one-time facts about the first launch and feature tips
+// ("tip.tag_agent.clicked", analytics_mark), each sent once per install. Never prompts, output,
+// file paths, project or host names.
 //
 // One batch a day at most (retries every few hours while the Worker is unreachable),
 // built on the main thread from a fixed-size store and POSTed off it. Release builds
@@ -36,6 +38,16 @@ ANALYTICS_FIRST_CHECK_S    :: 30
 ANALYTICS_CHECK_EVERY_S    :: 60
 ANALYTICS_MAX_DAYS         :: 31
 ANALYTICS_MAX_SESSION_RECS :: 200 // the Worker indexes at most 200 sessions per batch
+ANALYTICS_MAX_MARKS        :: 64
+ANALYTICS_MARK_LEN         :: 48
+
+// A one-time fact, sent once per install as a `mark.<name>` record; the Worker keeps the first.
+Analytics_Mark :: struct {
+	name:    [ANALYTICS_MARK_LEN]u8,
+	len:     u8,
+	t:       i64,
+	pending: bool,
+}
 
 Analytics_Step :: enum {
 	First_Launch,
@@ -110,6 +122,8 @@ Analytics_Store :: struct {
 	days:            [ANALYTICS_MAX_DAYS]Analytics_Day,
 	day_count:       int,
 	share_chosen:    bool, // the switch was used in Odin; until then Diri 1.0's choice counts (diri1_telemetry.odin)
+	marks:           [ANALYTICS_MAX_MARKS]Analytics_Mark,
+	mark_count:      int,
 }
 
 Analytics_Meta :: struct {
@@ -167,6 +181,7 @@ analytics_build_allows :: proc(release: bool, diri_telemetry: string) -> bool {
 
 analytics_has_content :: proc(s: ^Analytics_Store) -> bool {
 	if s.pending != {} || s.day_count > 0 do return true
+	for m in s.marks[:s.mark_count] do if m.pending do return true
 	for k in Analytics_Session_Kind {
 		for n in s.counts[k] do if n > 0 do return true
 	}
@@ -234,6 +249,22 @@ analytics_note_session :: proc(s: ^Analytics_Store, kind: Analytics_Session_Kind
 	s.step_agent[step] = agent
 }
 
+// A one-time fact: recorded the first time only, and only with sharing on. Names are fixed
+// words joined by dots (`[a-z0-9_.]`), never anything the person typed.
+analytics_note_mark :: proc(s: ^Analytics_Store, name: string, now_ms: i64) -> bool {
+	if !s.share || len(name) == 0 || len(name) > ANALYTICS_MARK_LEN do return false
+	for c in transmute([]u8)name do if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.') do return false
+	for &m in s.marks[:s.mark_count] do if string(m.name[:m.len]) == name do return false
+	if s.mark_count >= ANALYTICS_MAX_MARKS do return false
+	m := &s.marks[s.mark_count]
+	copy(m.name[:], name)
+	m.len = u8(len(name))
+	m.t = now_ms
+	m.pending = true
+	s.mark_count += 1
+	return true
+}
+
 // Turning sharing off also drops whatever was waiting to be sent.
 analytics_set_share :: proc(s: ^Analytics_Store, on: bool) {
 	s.share = on
@@ -241,6 +272,7 @@ analytics_set_share :: proc(s: ^Analytics_Store, on: bool) {
 	s.pending = {}
 	s.counts = {}
 	s.day_count = 0
+	for &m in s.marks[:s.mark_count] do m.pending = false
 }
 
 // After a batch was accepted (or permanently rejected): remove what it carried, keep what
@@ -248,6 +280,9 @@ analytics_set_share :: proc(s: ^Analytics_Store, on: bool) {
 analytics_forget_sent :: proc(s: ^Analytics_Store, sent: ^Analytics_Store, now_ms: i64) {
 	s.last_sent_ms = now_ms
 	s.pending -= sent.pending
+	for &m in s.marks[:s.mark_count] {
+		for o in sent.marks[:sent.mark_count] do if o.pending && o.len == m.len && o.name == m.name do m.pending = false
+	}
 	for k in Analytics_Session_Kind {
 		for a in Tui_Agent_Kind do s.counts[k][a] = max(0, s.counts[k][a] - sent.counts[k][a])
 	}
@@ -423,6 +458,15 @@ analytics_build_batch :: proc(
 		lines += 1
 	}
 
+	// Marks: one-time facts, each once per install (the Worker's `milestones`).
+	for &m in s.marks[:s.mark_count] {
+		if !m.pending do continue
+		rec_open(&recs, m.t, &seq, fmt.tprintf("mark.%s", string(m.name[:m.len])))
+		since := s.first_launch_ms > 0 ? max(0, (m.t - s.first_launch_ms) / 1000) : 0
+		fmt.sbprintf(&recs, "\"preexisting\":%v,\"since_first_launch_s\":%d}}}}\n", s.preexisting, since)
+		lines += 1
+	}
+
 	out := strings.builder_make(allocator)
 	install := string(s.install[:])
 	sbuf: [10]u8
@@ -475,7 +519,14 @@ analytics_encode_store :: proc(s: ^Analytics_Store, allocator := context.temp_al
 			fmt.sbprintf(&sb, "\"%s.%s\":%d", ANALYTICS_KIND_NAMES[k], ANALYTICS_AGENT_IDS[a], s.counts[k][a])
 		}
 	}
-	strings.write_string(&sb, "},\"days\":[")
+	strings.write_string(&sb, "},\"marks\":[")
+	for &m, i in s.marks[:s.mark_count] {
+		if i > 0 do strings.write_byte(&sb, ',')
+		strings.write_byte(&sb, '[')
+		json_write_str(&sb, string(m.name[:m.len]))
+		fmt.sbprintf(&sb, ",%d,%v]", m.t, m.pending)
+	}
+	strings.write_string(&sb, "],\"days\":[")
 	for i in 0 ..< s.day_count {
 		if i > 0 do strings.write_byte(&sb, ',')
 		fmt.sbprintf(&sb, "[%d,%d]", s.days[i].day, s.days[i].launches)
@@ -524,6 +575,24 @@ analytics_decode_store :: proc(data: []u8, s: ^Analytics_Store) -> bool {
 			for a in Tui_Agent_Kind {
 				s.counts[k][a] = int(max(0, num(counts, fmt.tprintf("%s.%s", ANALYTICS_KIND_NAMES[k], ANALYTICS_AGENT_IDS[a]))))
 			}
+		}
+	}
+	if marks, mok := obj["marks"].(json.Array); mok {
+		for v in marks {
+			arr, aok := v.(json.Array)
+			if !aok || len(arr) != 3 || s.mark_count >= ANALYTICS_MAX_MARKS do continue
+			name, nok := arr[0].(json.String)
+			if !nok || len(name) == 0 || len(name) > ANALYTICS_MARK_LEN do continue
+			m := &s.marks[s.mark_count]
+			copy(m.name[:], name)
+			m.len = u8(len(name))
+			#partial switch x in arr[1] {
+			case json.Integer: m.t = x
+			case json.Float:   m.t = i64(x)
+			}
+			pb, _ := arr[2].(json.Boolean)
+			m.pending = bool(pb)
+			s.mark_count += 1
 		}
 	}
 	if days, dok := obj["days"].(json.Array); dok {
@@ -609,6 +678,14 @@ analytics_record_session :: proc(kind: Analytics_Session_Kind, agent: Tui_Agent_
 	if !a.live || !a.loaded || !a.store.share do return
 	analytics_note_session(&a.store, kind, agent, now_unix_ms())
 	analytics_save()
+}
+
+// A one-time fact about this install (first launch, feature tips). A no-op in tests.
+analytics_mark :: proc(name: string) {
+	when ODIN_TEST do return
+	a := &g_analytics
+	if !a.live || !a.loaded || !a.store.share do return
+	if analytics_note_mark(&a.store, name, now_unix_ms()) do analytics_save()
 }
 
 @(thread_local)
@@ -907,4 +984,35 @@ test_analytics_session_records_capped :: proc(t: ^testing.T) {
 	body := analytics_build_batch(&s, {}, 1_796_000_000_000, test_session_id, context.temp_allocator)
 	testing.expect_value(t, strings.count(body, "\"session.spawn\""), ANALYTICS_MAX_SESSION_RECS)
 	testing.expect(t, strings.contains(body, "\"session.chat.claude-code\":250"), "the counter stays exact")
+}
+
+// Marks: once each, only with sharing on, only plain names; a batch carries them as
+// `mark.<name>` and forgetting the sent batch keeps what came after it.
+@(test)
+test_analytics_marks_once_each :: proc(t: ^testing.T) {
+	s := test_store()
+	t0 := i64(1_796_000_000_000)
+	analytics_note_launch(&s, t0)
+	testing.expect(t, analytics_note_mark(&s, "tip.tag_agent.shown", t0 + 1000))
+	testing.expect(t, !analytics_note_mark(&s, "tip.tag_agent.shown", t0 + 2000), "once per install")
+	testing.expect(t, !analytics_note_mark(&s, "tip.Tag Agent", t0), "plain names only")
+	meta := Analytics_Meta{app_version = "2.0.0", build = "42", os_version = "15.4", arch = "aarch64"}
+	body := analytics_build_batch(&s, meta, t0 + 5000, test_session_id, context.temp_allocator)
+	testing.expect(t, strings.contains(body, `"k":"mark.tip.tag_agent.shown","s":"info","f":{"preexisting":false,"since_first_launch_s":1}}`), body)
+
+	// Round trip, then the batch is accepted while a new mark arrives.
+	r: Analytics_Store
+	testing.expect(t, analytics_decode_store(transmute([]u8)analytics_encode_store(&s), &r))
+	testing.expect_value(t, r.mark_count, 1)
+	testing.expect(t, r.marks[0].pending && r.marks[0].t == t0 + 1000)
+	sent := s
+	analytics_note_mark(&s, "tip.tag_agent.clicked", t0 + 6000)
+	analytics_forget_sent(&s, &sent, t0 + 7000)
+	testing.expect(t, !s.marks[0].pending && s.marks[1].pending, "only what the batch carried is forgotten")
+	testing.expect(t, !analytics_note_mark(&s, "tip.tag_agent.shown", t0 + 8000), "sent marks are not sent again")
+
+	// Sharing off: nothing recorded, nothing waiting.
+	analytics_set_share(&s, false)
+	testing.expect(t, !analytics_has_content(&s))
+	testing.expect(t, !analytics_note_mark(&s, "welcome.theme_picked", t0))
 }

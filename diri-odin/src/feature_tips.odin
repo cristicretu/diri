@@ -71,10 +71,12 @@ Feature_Tips :: struct {
 	path:          string, // "" = no disk I/O (tests, headless renders)
 	used:          Feature_Tip_Set,
 	dismissed:     Feature_Tip_Set,
+	shown:         Feature_Tip_Set, // came up at least once (for telling "did it after the tip" from "knew it")
 	last_shown_at: i64,
 	disabled:      bool,
 
 	// Live state
+	clicking:         bool, // the tip's own click is marking it used: counted as a click, not as doing it
 	has_active:       bool,
 	active:           Feature_Tip_Id,
 	drawn_tip:        Feature_Tip_Id, // kept during fade-out after dismiss/use
@@ -302,6 +304,14 @@ ft_save :: proc(f: ^Feature_Tips) {
 		first = false
 		json_write_str(&sb, ft_id_key(id))
 	}
+	strings.write_string(&sb, `],"shown":[`)
+	first = true
+	for id in Feature_Tip_Id {
+		if id not_in f.shown do continue
+		if !first do strings.write_byte(&sb, ',')
+		first = false
+		json_write_str(&sb, ft_id_key(id))
+	}
 	fmt.sbprintf(&sb, `],"last_shown_at":%d,"disabled":%s}`, f.last_shown_at, f.disabled ? "true" : "false")
 	tmp := fmt.tprintf("%s.tmp", f.path)
 	if os.write_entire_file(tmp, transmute([]u8)strings.to_string(sb)) == nil {
@@ -329,6 +339,13 @@ ft_load :: proc(f: ^Feature_Tips, path: string) {
 		for item in arr {
 			if s, sok := item.(json.String); sok {
 				if id, pok := ft_id_parse(s); pok do f.dismissed += {id}
+			}
+		}
+	}
+	if arr, aok := o["shown"].(json.Array); aok {
+		for item in arr {
+			if s, sok := item.(json.String); sok {
+				if id, pok := ft_id_parse(s); pok do f.shown += {id}
 			}
 		}
 	}
@@ -360,6 +377,8 @@ feature_tips_set_enabled :: proc(on: bool) {
 feature_tips_mark_used :: proc(id: Feature_Tip_Id) {
 	f := &g_ftips
 	changed := id not_in f.used
+	// Telemetry (analytics.odin): did it after the tip came up, or knew it before it ever did.
+	if changed && !f.clicking && len(f.path) > 0 do ft_mark(id, id in f.shown ? "used" : "knew")
 	f.used += {id}
 	if f.has_active && f.active == id {
 		f.has_active = false
@@ -497,8 +516,17 @@ ft_pick_candidate :: proc(f: ^Feature_Tips, app: ^App_State) -> (Feature_Tip_Id,
 	return .Pinch_Canvas, false
 }
 
+// A one-time fact about a tip for usage analytics: `tip.<key>.<what>`.
+ft_mark :: proc(id: Feature_Tip_Id, what: string) {
+	analytics_mark(fmt.tprintf("tip.%s.%s", ft_id_key(id), what))
+}
+
 // Show a specific tip immediately (also used by tests and headless renders).
 feature_tips_show :: proc(f: ^Feature_Tips, id: Feature_Tip_Id, now_unix: i64, save := true) {
+	if save {
+		f.shown += {id}
+		ft_mark(id, "shown")
+	}
 	f.has_active = true
 	f.active = id
 	f.drawn_tip = id
@@ -521,6 +549,7 @@ ft_dismiss :: proc(f: ^Feature_Tips) {
 	if !f.has_active do return
 	id := f.active
 	f.dismissed += {id}
+	if len(f.path) > 0 do ft_mark(id, "dismissed")
 	f.has_active = false
 	f.vis.target = 0
 	f.anim_playing = false
@@ -683,7 +712,10 @@ feature_tips_mouse_up :: proc(app: ^App_State, win_w, win_h, x, y: f32) -> bool 
 	case .Card:
 		if !f.has_active || !ft_actionable(f.active) do return true
 		id := f.active
+		if len(f.path) > 0 do ft_mark(id, "clicked")
+		f.clicking = true
 		feature_tips_mark_used(id)
+		f.clicking = false
 		ft_run_action(app, id, win_w, win_h)
 	}
 	return true

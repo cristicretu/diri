@@ -237,6 +237,20 @@ describe("activation funnel", () => {
   });
 });
 
+describe("tips", () => {
+  it("counts each tip's installs, best seen first, and the welcome's choices", async () => {
+    const { code, stdout } = await run(["tips", "--since", "7d"]);
+    assert.equal(code, 0);
+    assert.ok(stub.requests.some((r) => r.startsWith(`/v1/admin/marks?since=${NOW - 7 * 86_400_000}`)));
+    assert.match(stdout, /tip\s+shown\s+clicked\s+closed\s+did it\s+knew\s+did it\/shown/);
+    assert.match(stdout, /tag_agent\s+10\s+4\s+0\s+5\s+3\s+50\.0%/);
+    assert.match(stdout, /events\s+3\s+0\s+0\s+0\s+0\s+0\.0%/);
+    assert.ok(stdout.indexOf("tag_agent") < stdout.indexOf("events"));
+    assert.match(stdout, /intro_watched\s+9/);
+    assert.equal(JSON.parse((await run(["tips", "--json"])).stdout).marks.length, 7);
+  });
+});
+
 describe("local spool", () => {
   it("timeline reads open and sealed files from every process", async () => {
     const { code, stdout } = await run(["local", "timeline", "--dir", spool, "--around", "23:38", "--window", "10m"]);

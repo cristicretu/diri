@@ -22,6 +22,8 @@ export const MAX_LINES = 50_000;
 export const MAX_INCIDENTS_PER_BATCH = 200;
 /** Distinct (session, conv) pairs upserted per batch. */
 export const MAX_SESSIONS_PER_BATCH = 200;
+/** Six funnel steps plus the client's 64 marks (ANALYTICS_MAX_MARKS). */
+export const MAX_MILESTONES_PER_BATCH = 70;
 export const MAX_INCIDENT_FIELDS_BYTES = 2048;
 const MAX_SIGNATURE_CHARS = 200;
 
@@ -159,7 +161,7 @@ export class BatchScan {
   incidentsDropped = 0;
   sessions = new Map<string, SessionSpan>();
   sessionsDropped = 0;
-  /** `activation.*` records by step, earliest kept. At most six. */
+  /** `activation.*` and `mark.*` records by step, earliest kept. */
   milestones = new Map<string, MilestoneRow>();
 
   record(line: string): void {
@@ -222,7 +224,7 @@ export class BatchScan {
     if (session) this.session(session, conv ?? "", agent, t);
 
     // Once per install per step, so parsing these is rare.
-    if (kind.startsWith("activation.")) {
+    if (kind.startsWith("activation.") || kind.startsWith("mark.")) {
       if (!parsed) {
         try {
           parsed = JSON.parse(line) as Record<string, unknown>;
@@ -232,7 +234,8 @@ export class BatchScan {
       }
       const milestone = milestoneOf(kind, t, isObject(parsed.f) ? parsed.f : {});
       const seen = milestone && this.milestones.get(milestone.step);
-      if (milestone && (!seen || milestone.t < seen.t)) this.milestones.set(milestone.step, milestone);
+      const room = seen || this.milestones.size < MAX_MILESTONES_PER_BATCH;
+      if (milestone && room && (!seen || milestone.t < seen.t)) this.milestones.set(milestone.step, milestone);
     }
 
     if (sev === "error" || sev === "incident") {

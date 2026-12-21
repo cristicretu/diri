@@ -113,3 +113,48 @@ export function renderActivation(state, steps, opts = {}) {
   }
   return lines;
 }
+
+/** What a tip's marks mean, in table order (telemetry/TELEMETRY.md, Marks). */
+const TIP_COLUMNS = [
+  ["shown", "shown"],
+  ["clicked", "clicked"],
+  ["dismissed", "closed"],
+  ["used", "did it"],
+  ["knew", "knew"],
+];
+
+/**
+ * The Worker's marks as one row per tip and one line for the welcome.
+ * Counts are installs; new and preexisting installs are added together.
+ * @param {Array<{name: string, new: number, preexisting: number}>} marks
+ * @returns {string[]}
+ */
+export function renderMarks(marks) {
+  const tips = new Map();
+  const welcome = [];
+  for (const m of marks) {
+    const n = m.new + m.preexisting;
+    const parts = m.name.split(".");
+    if (parts[0] === "tip" && parts.length === 3) {
+      if (!tips.has(parts[1])) tips.set(parts[1], {});
+      tips.get(parts[1])[parts[2]] = n;
+    } else if (parts[0] === "welcome") welcome.push([parts.slice(1).join("."), n]);
+  }
+  const lines = [];
+  if (tips.size) {
+    lines.push(`${"tip".padEnd(16)}${TIP_COLUMNS.map(([, label]) => label.padStart(9)).join("")}${"did it/shown".padStart(14)}`);
+    const rows = [...tips.entries()].sort((a, b) => (b[1].shown ?? 0) - (a[1].shown ?? 0));
+    for (const [key, counts] of rows) {
+      const shown = counts.shown ?? 0;
+      lines.push(
+        `${key.padEnd(16)}${TIP_COLUMNS.map(([what]) => String(counts[what] ?? 0).padStart(9)).join("")}${(shown ? pct((counts.used ?? 0) / shown) : "-").padStart(14)}`,
+      );
+    }
+  }
+  if (welcome.length) {
+    if (lines.length) lines.push("");
+    lines.push("welcome");
+    for (const [what, n] of welcome) lines.push(`  ${what.padEnd(18)}${String(n).padStart(7)}`);
+  }
+  return lines;
+}
