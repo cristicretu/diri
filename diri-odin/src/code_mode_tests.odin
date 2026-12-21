@@ -204,11 +204,12 @@ test_code_mode_picker_frames :: proc(t: ^testing.T) {
 	hover(row())
 	sc_shot("04-locked")
 
-	// Codex has no Code Mode: no row.
+	// Codex has no Code Mode: its words are its own (codex_modes_tests.odin).
 	for m in model_catalog_slice() do if m.provider == .Codex {
 		model_select_id(&g_app, m.id)
 		open()
-		testing.expect(t, row().w == 0, "no row for Codex")
+		g, _ := model_line_row(m.id)
+		for k in 0 ..< g.sw_n do testing.expect(t, g.sw[k].kind != .Code, "no Code Mode for Codex")
 		break
 	}
 }

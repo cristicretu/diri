@@ -108,11 +108,20 @@ when ODIN_TEST { // one app per test thread, like the model (model_catalog.odin)
 	@(private = "file", thread_local) g_effort_models_n: int
 	@(private = "file", thread_local) g_effort_sel:    [Agent_Provider]Effort_Level
 	@(private = "file", thread_local) g_effort_loaded: bool
+	@(private = "file", thread_local) g_speed_sel:     [Agent_Provider]Effort_Speed
 } else {
 	@(private = "file") g_effort_models: [EFFORT_MODELS_CAP]Effort_Model
 	@(private = "file") g_effort_models_n: int
 	@(private = "file") g_effort_sel:    [Agent_Provider]Effort_Level
 	@(private = "file") g_effort_loaded: bool
+	@(private = "file") g_speed_sel:     [Agent_Provider]Effort_Speed
+}
+
+// A provider's speed: a tier id its CLI listed (codex_modes.odin); empty = standard.
+@(private = "file")
+Effort_Speed :: struct {
+	id: [CODEX_TIER_ID_MAX]u8,
+	n:  int,
 }
 
 @(private = "file")
@@ -147,6 +156,12 @@ effort_decode :: proc(text: string) {
 			if ok_e || w == "default" do effort_model_put(json_obj_str(m, "id", ""), e)
 		}
 	}
+	if speeds, has := obj["speed"].(json.Object); has {
+		for p in Agent_Provider {
+			id := json_obj_str(speeds, provider_name(p), "")
+			if len(id) <= CODEX_TIER_ID_MAX do g_speed_sel[p].n = copy(g_speed_sel[p].id[:], id)
+		}
+	}
 }
 
 // The file: a level per provider, and, oldest first, the models with one of their own.
@@ -173,6 +188,18 @@ effort_encode :: proc() -> string {
 		}
 		strings.write_byte(&sb, ']')
 	}
+	// Added later: an older Diri leaves it out when it writes the file, and every speed is standard again.
+	sp := true
+	for prov in Agent_Provider {
+		sel := &g_speed_sel[prov]
+		if sel.n == 0 do continue
+		strings.write_string(&sb, sp ? (first ? `"speed":{` : `,"speed":{`) : ",")
+		sp, first = false, false
+		json_write_str(&sb, provider_name(prov))
+		strings.write_byte(&sb, ':')
+		json_write_str(&sb, string(sel.id[:sel.n]))
+	}
+	if !sp do strings.write_byte(&sb, '}')
 	strings.write_string(&sb, "}\n")
 	return strings.to_string(sb)
 }
@@ -211,6 +238,7 @@ effort_model_put :: proc(id: string, e: Effort_Level) {
 effort_clear :: proc() {
 	g_effort_models_n = 0
 	g_effort_sel = {}
+	g_speed_sel = {}
 }
 
 // The daemon outlives the app's choices: read the file again.
@@ -223,6 +251,19 @@ effort_reload :: proc() {
 effort_selected :: proc(p: Agent_Provider) -> Effort_Level {
 	effort_load()
 	return g_effort_sel[p]
+}
+
+// The tier id `p` runs at, "" = standard (codex_modes.odin).
+speed_selected :: proc(p: Agent_Provider) -> string {
+	effort_load()
+	return string(g_speed_sel[p].id[:g_speed_sel[p].n])
+}
+
+speed_select :: proc(p: Agent_Provider, id: string) {
+	effort_load()
+	if len(id) > CODEX_TIER_ID_MAX || speed_selected(p) == id do return
+	g_speed_sel[p].n = copy(g_speed_sel[p].id[:], id)
+	effort_save()
 }
 
 // Settings, or an agent changing its defaults: every model of `p` follows it from now on.
@@ -259,11 +300,13 @@ effort_clamp :: proc(spec: Model_Spec, e: Effort_Level) -> Effort_Level {
 	return e in spec.efforts ? e : .Default
 }
 
-// Composer trigger text: the model name, plus the level when one is chosen.
+// Composer trigger text: the model name, then its speed and its level when they aren't the standard ones.
 model_trigger_label :: proc(spec: Model_Spec) -> string {
+	label := spec.label
+	if t, fast := speed_for_spec(spec); fast do label = fmt.tprintf("%s · %s", label, t.name) // codex_modes.odin
 	e := effort_for_spec(spec)
-	if e == .Default || e == spec.default_effort do return spec.label
-	return fmt.tprintf("%s · %s", spec.label, effort_label(e))
+	if e == .Default || e == spec.default_effort do return label
+	return fmt.tprintf("%s · %s", label, effort_label(e))
 }
 
 // Steps reasoning effort down (dir < 0) or up (dir > 0) through the levels `spec` supports.

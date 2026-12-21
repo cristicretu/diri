@@ -10,6 +10,10 @@
 #   limit      the usage-limit error, then a failed turn
 #   ask        asks with request_user_input_async (questions on the agentMessage item)
 #   ask2       the same with two questions in one call
+#   goal       waits for thread/goal/set (Persistent), says "Step one." and ends the turn with the goal
+#              still active; then, as Codex does, starts the next turn itself: "Step two.", goal complete
+#   goal_stop  waits for the goal, streams "Working", waits for turn/interrupt
+#   goal_off   refuses thread/goal/set (goals turned off), then replies "Plain."
 #   anything else  replies with that text
 # skills/list offers one skill, "tidy"; a turn that carries a skill item replies "+skill:<name>".
 # thread/resume knows "thr-1" (a thread it started) and "exec-0001" (an old `codex exec` session);
@@ -20,7 +24,7 @@ import sys
 
 LOG = os.environ.get("CODEX_FAKE_LOG", "/dev/null")
 KNOWN = {"thr-1", "exec-0001"}
-state = {"thread": None, "turn": 0, "req": 0}
+state = {"thread": None, "turn": 0, "req": 0, "goal": None, "objective": "", "refuse_goal": False}
 
 
 def log(line):
@@ -198,6 +202,57 @@ def run_ask2():
     complete()
 
 
+def goal_obj():
+    return {"threadId": state["thread"], "objective": state["objective"], "status": state["goal"], "tokenBudget": None,
+            "tokensUsed": 0, "timeUsedSeconds": 0, "createdAt": 1, "updatedAt": 1}
+
+
+def goal_note(status):
+    state["goal"] = status
+    note("thread/goal/updated", turnId=turn_id(), goal=goal_obj())
+
+
+def wait_goal():
+    while state["goal"] is None and not state["refuse_goal"]:
+        handle(read())
+
+
+def run_goal():
+    wait_goal()
+    message("g1", "Step one.")
+    goal_note("active")
+    complete()
+    state["turn"] += 1
+    note("turn/started", turn={"id": turn_id(), "items": [], "status": "inProgress"})
+    message("g2", "Step two.")
+    goal_note("complete")
+    complete()
+
+
+def run_goal_stop():
+    wait_goal()
+    item("started", {"type": "agentMessage", "id": "g3", "text": ""})
+    delta("g3", "Working")
+    while True:
+        m = read()
+        if m.get("method") == "turn/interrupt":
+            send({"id": m["id"], "result": {}})
+            break
+        handle(m)
+    complete("interrupted")
+
+
+def run_goal_off():
+    state["refuse_goal"] = True
+    m = read()
+    if m.get("method") == "thread/goal/set":
+        send({"id": m["id"], "error": {"code": -32600, "message": "goals are disabled"}})
+    else:
+        handle(m)
+    message("g4", "Plain.")
+    complete()
+
+
 def run_turn(text):
     state["turn"] += 1
     note("turn/started", turn={"id": turn_id(), "items": [], "status": "inProgress"})
@@ -215,6 +270,12 @@ def run_turn(text):
         run_ask()
     elif text == "ask2":
         run_ask2()
+    elif text == "goal":
+        run_goal()
+    elif text == "goal_stop":
+        run_goal_stop()
+    elif text == "goal_off":
+        run_goal_off()
     else:
         message("m0", "Got: " + text.splitlines()[-1])
         complete()
@@ -267,6 +328,19 @@ def handle(m):
         item("started", {"type": "contextCompaction", "id": "cc1", "startedAtMs": 1, "completedAtMs": None})
         item("completed", {"type": "contextCompaction", "id": "cc1", "startedAtMs": 1, "completedAtMs": 2})
         complete()
+    elif method == "thread/goal/set":
+        if state["refuse_goal"]:
+            send({"id": mid, "error": {"code": -32600, "message": "goals are disabled"}})
+            return
+        if p.get("objective"):
+            state["objective"] = p["objective"]
+        state["goal"] = p.get("status") or state["goal"] or "active"
+        send({"id": mid, "result": {"goal": goal_obj()}})
+        note("thread/goal/updated", turnId=None, goal=goal_obj())
+    elif method == "thread/goal/clear":
+        state["goal"] = None
+        send({"id": mid, "result": {"cleared": True}})
+        note("thread/goal/cleared")
     elif mid is not None and method is not None:
         send({"id": mid, "error": {"code": -32601, "message": "unexpected " + method}})
 
