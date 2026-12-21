@@ -2442,8 +2442,8 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	if from_box && msg_edit_waits(app) do return // message_actions.odin
 	// Ending an edit below puts the draft back into the box, under a prompt that still points there.
 	if g_msg_act.edit_mi >= 0 do prompt_in_raw = strings.clone(prompt_in_raw, context.temp_allocator)
-	// An answer, an edit of a sent prompt and a schedule go out without this box's attachments: their
-	// text names each one by its path (inline_images.odin).
+	// An answer and a schedule go out without this box's attachments: their text names each one by its
+	// path (inline_images.odin).
 	with_paths := inline_runes_to_text(prompt_in_raw)
 	typed := composer_inline_typed(prompt_in_raw) // without the quoted words
 	if ask_ui_intercept_submit(app, with_paths) do return // answers an open agent question (ask_ui.odin)
@@ -2459,10 +2459,10 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	composer_context_clear()
 	composer_paste_clear()
 	composer_secrets_clear()
+	if len(prompt) == 0 && len(app.composer_attachments) > 0 do prompt = "Review the attached files."
 	if len(prompt) > 0 && msg_edit_submit(app, prompt) do return // editing a sent prompt (message_actions.odin)
 	composer_quotes_clear()
-	if len(prompt) == 0 && len(app.composer_attachments) == 0 do return
-	if len(prompt) == 0 do prompt = "Review the attached files."
+	if len(prompt) == 0 do return
 	prompt = side_panes_attach(app, prompt) // what the split shows beside this chat (side_panes.odin)
 	launchers_record_use(&app.launchers, "gui:chat")
 	analytics_usage(.Message_Chat) // analytics_usage.odin

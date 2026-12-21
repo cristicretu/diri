@@ -262,6 +262,12 @@ td_load :: proc(app: ^App_State, i: int) {
 		if td_has_chips(app) do stash_parts_apply(app, &e.body)
 		return
 	}
+	td_fill(app, e)
+}
+
+// An empty composer gets everything in `e`.
+@(private = "file")
+td_fill :: proc(app: ^App_State, e: ^Thread_Draft) {
 	f := &app.composer_field
 	if len(e.atts) > 0 {
 		quotes: u32
@@ -278,6 +284,20 @@ td_load :: proc(app: ^App_State, i: int) {
 	f.sel_anchor = min(td_offset_in(app, raw, e.anchor), f.len)
 	f.cursor_active = true
 	f.stick_bottom = f.cursor == f.len
+}
+
+// What the composer holds, out of it for a while (message_actions.odin: a sent message is edited there).
+thread_draft_take :: proc(app: ^App_State) -> Thread_Draft {
+	e := td_capture(app, false)
+	td_clear_composer(app, false)
+	return e
+}
+
+// And back, in place of what is there now.
+thread_draft_put :: proc(app: ^App_State, e: ^Thread_Draft) {
+	td_clear_composer(app, false)
+	td_fill(app, e)
+	td_free(e)
 }
 
 // ── Switching ────────────────────────────────────────────────────────────────

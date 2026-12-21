@@ -773,27 +773,19 @@ composer_inline_num :: proc(key: int) -> int {
 	return i >= 0 ? int(g_cinline.entries[i].num) : 0
 }
 
-// Numbers everything in the text by order of appearance. While a sent prompt is edited, the "[Image 1]"
-// in its text are that message's attachments and count too (message_actions.odin).
+// Numbers everything in the text by order of appearance.
 @(private = "file")
 ci_renumber :: proc(app: ^App_State) {
 	if len(g_cinline.entries) == 0 do return
 	s := field_str(&app.composer_field)
-	edit, editing := msg_edit_refs(app)
-	atts, quotes := 0, 0
-	taken := editing ? 0 : inline_quote_mask(s) // by quotes written out in the text (composer_go.odin joins notes with theirs)
+	n := 0
+	taken := inline_quote_mask(s) // by quotes written out in the text (composer_go.odin joins notes with theirs)
 	for i := 0; i < len(s); i += 1 {
-		if editing && s[i] == '[' {
-			if ref, ok := inline_ref_at(s, i, edit.atts, edit.att_refs, edit.quotes); ok do atts = max(atts, ref.idx + 1)
-			continue
-		}
 		key, ok := inline_tok_at(s, i)
 		if !ok do continue
 		if ei := ci_entry(key); ei >= 0 {
-			e := &g_cinline.entries[ei]
-			e.num = u8(inline_att_num(atts + quotes, taken))
-			if e.quote do quotes += 1
-			else if !editing do atts += 1
+			g_cinline.entries[ei].num = u8(inline_att_num(n, taken))
+			n += 1
 		}
 		i += 3
 	}
@@ -946,28 +938,6 @@ composer_inline_quote_park :: proc(q: Composer_Quote) {
 // ones that already left the text.
 composer_inline_forget_quotes :: proc(parked := true) {
 	#reverse for e, i in g_cinline.entries do if e.quote && (parked || !e.parked) do ci_drop_entry(i)
-}
-
-// Bitmask of composer quote keys (0x80..0xFF) currently in g_cinline.entries.
-composer_inline_quote_key_mask :: proc() -> (mask: [2]u64) {
-	for e in g_cinline.entries {
-		if !e.quote || !inline_key_is_draft(int(e.key)) do continue
-		bit := u32(int(e.key) - INLINE_TOK_COMPOSER)
-		mask[bit >> 6] |= u64(1) << (bit & 63)
-	}
-	return
-}
-
-// Drops every quote entry whose key isn't in `keep`, parked or not. Attachments stay.
-composer_inline_forget_quotes_except :: proc(keep: [2]u64) {
-	#reverse for e, i in g_cinline.entries {
-		if !e.quote do continue
-		if inline_key_is_draft(int(e.key)) {
-			bit := u32(int(e.key) - INLINE_TOK_COMPOSER)
-			if (keep[bit >> 6] & (u64(1) << (bit & 63))) != 0 do continue
-		}
-		ci_drop_entry(i)
-	}
 }
 
 // How many numbered things are in the text.
@@ -1175,28 +1145,15 @@ Quote_Form :: enum u8 {
 // leads a message with nothing else numbered has no number, as replies always were: there is nothing to
 // tell it from, and older apps read it the same way.
 composer_inline_export :: proc(app: ^App_State, text: string, form := Quote_Form.Block, allocator := context.temp_allocator) -> string {
-	edit, editing := msg_edit_refs(app)
-	if !inline_has_tok(text) && edit.quotes == 0 do return text
-	alone := len(editing ? edit.atts : app.composer_attachments[:]) == 0 && ci_tok_count(text) == 1
+	if !inline_has_tok(text) do return text
+	alone := len(app.composer_attachments) == 0 && ci_tok_count(text) == 1
 	if alone {
 		key, ok := inline_tok_at(strings.trim_left_space(text), 0)
 		alone = ok && composer_quote_for(key) != nil
 	}
-	quotes: u32 // an edit's own references are renumbered around these
-	if editing do for e in g_cinline.entries do if e.quote && !e.parked do quotes |= 1 << u32(e.num)
-
 	w := Quote_Writer{sb = strings.builder_make_len_cap(0, len(text) + 16, allocator)}
 	p := 0
 	for i := 0; i < len(text); i += 1 {
-		if editing && text[i] == '[' {
-			if ref, ok := inline_ref_at(text, i, edit.atts, edit.att_refs, edit.quotes); ok {
-				if i > p do qw_text(&w, text[p:i])
-				qw_text(&w, inline_ref_text(ref.kind, inline_att_num(ref.idx, quotes)))
-				p = ref.end
-				i = p - 1
-			}
-			continue
-		}
 		key, ok := inline_tok_at(text, i)
 		if !ok do continue
 		if i > p do qw_text(&w, text[p:i])
@@ -1206,8 +1163,6 @@ composer_inline_export :: proc(app: ^App_State, text: string, form := Quote_Form
 		if q := composer_quote_for(key); q != nil {
 			if form == .Mark do qw_text(&w, inline_ref_text(.Quote, composer_inline_num(key)))
 			else do qw_quote(&w, composer_quote_words(q), alone ? 0 : composer_inline_num(key))
-		} else if editing {
-			qw_text(&w, path) // goes out without the box's attachments
 		} else if ci_att_index(app, path) >= 0 {
 			qw_text(&w, inline_ref_text(inline_kind_of(path), composer_inline_num(key)))
 		}

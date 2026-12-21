@@ -72,7 +72,7 @@ test_text_loss_editing_a_prompt :: proc(t: ^testing.T) {
 	tl_box_empty()
 	field_append_text(&app.composer_field, "my draft", true)
 	_ = composer_paste_chip_add("draft paste")
-	msg_edit_begin(app, "t", 0, sent)
+	msg_edit_begin(app, "t", 0, sent, nil)
 	testing.expect(t, tl_sent() == sent, "a sent message is the same after Edit, without the draft's paste")
 	msg_edit_cancel(app)
 	testing.expect_value(t, field_str(&app.composer_field), "my draft")
@@ -106,7 +106,7 @@ test_text_loss_sending_an_edit_keeps_the_draft :: proc(t: ^testing.T) {
 	app.agents[0] = Agent_Thread{id_len = copy(app.agents[0].id_buf[:], "t-edit")}
 	copy(app.agents[0].id_buf[:], "t-edit")
 	field_append_text(&app.composer_field, "my draft", true)
-	msg_edit_begin(app, "t-edit", 0, "old")
+	msg_edit_begin(app, "t-edit", 0, "old", nil)
 	testing.expect(t, msg_edit_submit(app, "new"), "the edit is sent")
 	testing.expect_value(t, field_str(&app.composer_field), "my draft")
 }

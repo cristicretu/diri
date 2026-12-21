@@ -68,16 +68,13 @@ Msg_Actions :: struct {
 	edit_mi:          int,
 	edit_tid:         [64]u8,
 	edit_tid_len:     int,
-	edit_quotes:      u32, // numbers the prompt's quotes have (inline_images.odin)
-	edit_keep_quotes: [2]u64, // draft quote keys in g_cinline.entries before Edit began
-	edit_draft:       [FIELD_CAP]u8, // composer draft before Edit (restored on cancel)
-	edit_draft_n:     int,
-	edit_pastes:      Composer_Paste_Chips, // and its pasted text
+	edit_draft:       Thread_Draft, // what the composer held before Edit; it comes back after (thread_drafts.odin)
 	edit_x_r:         Rect,
 	// Fork: select the new thread once the daemon broadcasts it, then prefill the composer
 	pend_tid:     [64]u8,
 	pend_tid_len: int,
 	pend_text:    string, // heap
+	pend_atts:    [dynamic]string, // heap: the prompt's attachments
 	pend_t:       f32,
 	// Revert availability (git work tree), cached per thread
 	git_tid:      [64]u8,
@@ -246,8 +243,7 @@ msg_actions_tick :: proc(app: ^App_State, dt: f32) -> (animating: bool) {
 			if agent_id(&app.agents[ai]) == want {
 				select_agent(app, ai)
 				if len(a.pend_text) > 0 {
-					field_clear(&app.composer_field)
-					_ = field_append_text(&app.composer_field, composer_take_pasted(a.pend_text), true)
+					composer_load_prompt(app, a.pend_text, a.pend_atts[:])
 					composer_quotes_absorb(app)
 				}
 				app.beh.focused_id = ID_COMPOSER_INPUT
@@ -600,33 +596,14 @@ clip_set :: proc(s: string) {
 	if len(s) > 0 do diri_os_clipboard_set(raw_data(s), i32(len(s)))
 }
 
-msg_edit_begin :: proc(app: ^App_State, tid: string, mi: int, text: string) {
+// The sent prompt goes in the box as it was written, its attachments and quotes in place.
+msg_edit_begin :: proc(app: ^App_State, tid: string, mi: int, text: string, atts: []string) {
 	a := &g_msg_act
-	fresh := a.edit_mi < 0
-	if fresh {
-		cur := field_str(&app.composer_field)
-		n := min(len(cur), len(a.edit_draft))
-		copy(a.edit_draft[:n], cur[:n])
-		a.edit_draft_n = n
-		a.edit_pastes, g_paste_chips = g_paste_chips, {}
-	}
+	if a.edit_mi < 0 do a.edit_draft = thread_draft_take(app)
 	a.edit_mi = mi
-	a.edit_quotes = 0
-	if st := app_active_store_thread(app); st != nil && st.id == tid && mi < len(st.messages) do a.edit_quotes = user_msg_quote_mask(&st.messages[mi])
-	n := min(len(tid), len(a.edit_tid))
-	copy(a.edit_tid[:n], tid[:n])
-	a.edit_tid_len = n
-	field_clear(&app.composer_field)
+	a.edit_tid_len = copy(a.edit_tid[:], tid)
 	composer_paste_clear()
-	if fresh {
-		composer_inline_sync(app) // the draft's attachments and quotes wait for it to come back
-		a.edit_keep_quotes = composer_inline_quote_key_mask()
-	} else {
-		composer_quote_words_clear()
-		composer_inline_forget_quotes_except(a.edit_keep_quotes)
-		composer_inline_sync(app)
-	}
-	_ = field_append_text(&app.composer_field, composer_take_pasted(text), true)
+	composer_load_prompt(app, text, atts)
 	composer_quotes_absorb(app)
 	app.beh.focused_id = ID_COMPOSER_INPUT
 }
@@ -635,39 +612,7 @@ msg_edit_cancel :: proc(app: ^App_State) {
 	a := &g_msg_act
 	if a.edit_mi < 0 do return
 	a.edit_mi = -1
-	msg_edit_draft_back(app)
-}
-
-// The draft Edit took out of the box.
-@(private = "file")
-msg_edit_draft_back :: proc(app: ^App_State) {
-	a := &g_msg_act
-	keep := a.edit_keep_quotes
-	a.edit_keep_quotes = {}
-	composer_quote_words_clear()
-	composer_inline_forget_quotes_except(keep) // drop abandoned edit quotes before restoring draft
-	field_clear(&app.composer_field)
-	composer_paste_clear()
-	g_paste_chips, a.edit_pastes = a.edit_pastes, {}
-	if a.edit_draft_n > 0 do _ = field_append_text(&app.composer_field, string(a.edit_draft[:a.edit_draft_n]), true)
-	a.edit_draft_n = 0
-	composer_inline_sync(app) // with its attachments and quotes
-}
-
-// What "[Image N]" and "[File N]" in the prompt being edited name. False when none is.
-Msg_Edit_Refs :: struct {
-	atts:     []string,
-	att_refs: int,
-	quotes:   u32, // the numbers its quotes had when the edit began
-}
-
-msg_edit_refs :: proc(app: ^App_State) -> (refs: Msg_Edit_Refs, ok: bool) {
-	a := &g_msg_act
-	if a.edit_mi < 0 do return
-	st := app_active_store_thread(app)
-	if st == nil || st.id != string(a.edit_tid[:a.edit_tid_len]) || a.edit_mi >= len(st.messages) do return
-	m := &st.messages[a.edit_mi]
-	return {m.attachments[:], m.att_refs, a.edit_quotes}, true
+	thread_draft_put(app, &a.edit_draft)
 }
 
 msg_edit_escape :: proc(app: ^App_State) -> bool {
@@ -690,15 +635,13 @@ msg_edit_submit :: proc(app: ^App_State, prompt: string) -> bool {
 	a := &g_msg_act
 	if a.edit_mi < 0 do return false
 	st := app_active_store_thread(app)
-	if st == nil || st.id != string(a.edit_tid[:a.edit_tid_len]) || a.edit_mi >= len(st.messages) || thread_working(st) {
+	if st == nil || st.id != string(a.edit_tid[:a.edit_tid_len]) || thread_working(st) {
 		msg_edit_cancel(app)
 		return false
 	}
-	mi := a.edit_mi
-	atts := st.messages[mi].attachments[:]
-	_ = daemon_client_branch_thread(&app.client, st.id, .Rewind, mi, prompt, "", model_current(app).id, atts)
+	_ = daemon_client_branch_thread(&app.client, st.id, .Rewind, a.edit_mi, prompt, "", model_current(app).id, app.composer_attachments[:])
 	a.edit_mi = -1
-	msg_edit_draft_back(app)
+	thread_draft_put(app, &a.edit_draft)
 	return true
 }
 
@@ -738,7 +681,7 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 		a.copied_mi = mi
 		a.copied_t = 1.4
 	case .Edit:
-		if !thread_working(st) do msg_edit_begin(app, st.id, mi, prompt_strip_side(m.text))
+		if !thread_working(st) do msg_edit_begin(app, st.id, mi, prompt_strip_side(m.text), m.attachments[:])
 	case .Retry:
 		if thread_working(st) do return
 		pi := branch_prompt_index(st.messages[:], mi)
@@ -758,6 +701,9 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 		a.pend_t = 0
 		delete(a.pend_text)
 		a.pend_text = m.from_user ? strings.clone(prompt_strip_side(m.text)) : ""
+		for p in a.pend_atts do delete(p)
+		clear(&a.pend_atts)
+		if m.from_user do for p in m.attachments do append(&a.pend_atts, strings.clone(p))
 	case .Revert:
 		if thread_working(st) || !a.git_ok do return
 		if a.confirm_mi != mi {

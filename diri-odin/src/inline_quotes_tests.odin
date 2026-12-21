@@ -183,7 +183,7 @@ test_inline_quotes_drafts_and_edit :: proc(t: ^testing.T) {
 	iq_type("half a draft ")
 	_ = composer_quote_add("mine", "Opus", false)
 	before := iq_out()
-	msg_edit_begin(&g_app, "t-iq", 0, IQ_SENT)
+	msg_edit_begin(&g_app, "t-iq", 0, IQ_SENT, {img, doc})
 	testing.expect_value(t, g_cq.n, 2)
 	testing.expect_value(t, iq_out(), IQ_SENT)
 	testing.expect_value(t, composer_inline_num(g_cq.q[0].key), 2)
@@ -844,7 +844,6 @@ test_inline_quotes_edit_cancel_no_leak :: proc(t: ^testing.T) {
 		g_app.client.state, g_app.client.has_state = saved, had
 		g_app.active_agent, g_app.agent_count, g_app.agents[0] = active, count, agent
 		g_msg_act.edit_mi = -1
-		g_msg_act.edit_keep_quotes = {}
 	}
 	g_app.client.state = {}
 	g_app.client.has_state = true
@@ -865,7 +864,7 @@ test_inline_quotes_edit_cancel_no_leak :: proc(t: ^testing.T) {
 	before := strings.clone(iq_out(), context.temp_allocator)
 	testing.expect_value(t, len(g_cinline.entries), 1)
 	for _ in 0 ..< 20 {
-		msg_edit_begin(&g_app, "t-ec", 0, IQ_SENT)
+		msg_edit_begin(&g_app, "t-ec", 0, IQ_SENT, {img, doc})
 		testing.expect_value(t, g_cq.n, 2)
 		composer_quote_remove(0) // park one edit quote mid-edit
 		msg_edit_cancel(&g_app)
@@ -877,7 +876,7 @@ test_inline_quotes_edit_cancel_no_leak :: proc(t: ^testing.T) {
 	// Same with an empty draft: zero entries remain after every cancel.
 	iq_reset()
 	for _ in 0 ..< 20 {
-		msg_edit_begin(&g_app, "t-ec", 0, IQ_SENT)
+		msg_edit_begin(&g_app, "t-ec", 0, IQ_SENT, {img, doc})
 		msg_edit_cancel(&g_app)
 		testing.expect_value(t, g_cq.n, 0)
 		testing.expect_value(t, len(g_cinline.entries), 0)
