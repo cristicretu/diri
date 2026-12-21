@@ -43,6 +43,42 @@ CUA_ACT_POLICY_REFUSED      :: i32(4)
 CUA_ACT_UNCERTAIN           :: i32(5)
 CUA_ACT_WEB_EDITOR_PRESERVE :: i32(6)
 
+CUA_GUARD_OK                :: i32(0)
+CUA_GUARD_GONE              :: i32(1)
+CUA_GUARD_ROLE_CHANGED      :: i32(2)
+CUA_GUARD_RELABELLED        :: i32(3)
+CUA_GUARD_MOVED             :: i32(4)
+CUA_GUARD_RESIZED           :: i32(5)
+CUA_GUARD_HIT_TEST_MISMATCH :: i32(6)
+CUA_GUARD_WINDOW_MISMATCH   :: i32(7)
+CUA_GUARD_PIXEL_CHANGED     :: i32(8)
+CUA_GUARD_UNSUPPORTED       :: i32(9)
+
+Cua_Ax_Verify_Result :: struct {
+	status:         i32,
+	live_role:      u8,
+	live_enabled:   bool,
+	live_x:         f32,
+	live_y:         f32,
+	live_w:         f32,
+	live_h:         f32,
+	pos_delta:      f32,
+	size_delta:     f32,
+	live_window_id: u32,
+	live_label:     [160]u8,
+	detail:         [160]u8,
+}
+
+Cua_Micro_Crop :: struct {
+	valid:       bool,
+	dhash:       u64,
+	luma:        [256]u8,
+	norm_x:      f32,
+	norm_y:      f32,
+	crop_w_norm: f32,
+	crop_h_norm: f32,
+}
+
 Cua_Permissions :: struct {
 	accessibility:    bool,
 	screen_recording: bool,
@@ -222,6 +258,7 @@ foreign cua_shims {
 	cua_hal_ax_scroll_to           :: proc(pid: i32, native_id: u64) -> i32 ---
 	cua_hal_ax_hover               :: proc(pid: i32, window_id: u32, native_id: u64, norm_x, norm_y: f32) -> i32 ---
 	cua_hal_ax_read_value          :: proc(pid: i32, native_id: u64, buf: [^]u8, cap: i32) -> i32 ---
+	cua_hal_ax_verify_target       :: proc(pid: i32, window_id: u32, native_id: u64, expected_role: u8, expected_label: cstring, exp_x, exp_y, exp_w, exp_h, move_thresh, resize_thresh: f32, check_hit_test: bool, out: ^Cua_Ax_Verify_Result) -> i32 ---
 	cua_hal_ax_invoke_menu         :: proc(pid: i32, menu_path: cstring, err_out: [^]u8, err_cap: i32) -> i32 ---
 	cua_hal_ax_invoke_shortcut     :: proc(pid: i32, window_id: u32, key_char: cstring, mods: u32, method_out: [^]u8, method_cap: i32) -> i32 ---
 	cua_hal_close_window_or_app    :: proc(pid: i32, window_id: u32, close_app: bool, err_out: [^]u8, err_cap: i32) -> bool ---
@@ -237,6 +274,8 @@ foreign cua_shims {
 	cua_hal_damage_stats              :: proc(window_id: u32, out: ^Cua_Damage_Stats) -> bool ---
 	cua_hal_damage_shutdown           :: proc() ---
 	cua_hal_damage_set_idle_timeout_ms :: proc(idle_ms: i32) ---
+	cua_hal_capture_micro_crop        :: proc(window_id: u32, norm_x, norm_y: f32, crop_px: i32, out: ^Cua_Micro_Crop) -> bool ---
+	cua_hal_capture_micro_crops_batch :: proc(window_id: u32, norm_xs: [^]f32, norm_ys: [^]f32, count: i32, crop_px: i32, out: [^]Cua_Micro_Crop) -> i32 ---
 	cua_hal_capture_window_jpeg    :: proc(window_id: u32, max_dim, quality: i32, som_boxes: [^]Cua_Som_Box, som_count: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
 	cua_hal_capture_window_jpeg_region :: proc(window_id: u32, max_dim, quality: i32, crop_x, crop_y, crop_w, crop_h: f32, trim_canvas: bool, som_boxes: [^]Cua_Som_Box, som_count: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
 	cua_hal_capture_window_filmstrip_jpeg :: proc(window_id: u32, max_width, quality: i32, crop_x, crop_y, crop_w, crop_h: f32, trim_canvas: bool, frame_count, interval_ms: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
@@ -1372,7 +1411,7 @@ registry_observe_with_stats :: proc(
 		return "", {}, "remote surface proxy requires an active host connection"
 	}
 
-	prev, curr := session_commit_snapshot(sess, info.kind, info.title, info.app_or_url, raw_nodes, max_nodes, find_trimmed)
+	prev, curr := session_commit_snapshot(sess, info.kind, info.title, info.app_or_url, raw_nodes, max_nodes, find_trimmed, info.window_id)
 	if mode == .Diff && prev != nil && len(find_trimmed) == 0 && len(role_filter) == 0 && !interactive_only {
 		text, stats = format_snapshot_diff(prev, curr, allocator)
 		return text, stats, ""
@@ -1508,6 +1547,9 @@ registry_exec_action :: proc(
 	cached_info: ^Surface_Info = nil,
 	batch_locked_input := false,
 	used_locked_out: ^bool = nil,
+	fast_path := Fast_Path_Mode.Off,
+	guard_out: ^Target_Guard_Report = nil,
+	guard_alloc := context.temp_allocator,
 ) -> (ok: bool, err_msg: string) {
 	info: Surface_Info
 	found: bool
@@ -2438,6 +2480,37 @@ registry_exec_action :: proc(
 		}
 	}
 
+	// Pre-Action Act-Time Target Guard (`fast_path`: "shadow" | "guard").
+	// Runs O(1) AX fingerprint or 64x64 micro-crop verification BEFORE recording motion
+	// or injecting OS input. In "guard" mode, refuses cleanly on drift with structured reason.
+	if fast_path != .Off && target_guard_action_needs_check(resolved_act) {
+		gchk := target_guard_verify_before_act(reg, info, sess, snap, target_node, tx, ty, fast_path, context.temp_allocator)
+		if guard_out != nil {
+			guard_out.active = true
+			guard_out.mode = fast_path
+			if gchk.checked {
+				guard_out.checks += 1
+				guard_out.total_ms += gchk.elapsed_ms
+				if gchk.passed {
+					guard_out.passed_checks += 1
+				} else if gchk.refused {
+					guard_out.target_changed = true
+				} else if gchk.shadow_drifted {
+					guard_out.shadow_drifted = true
+				}
+				// Preserve first drift/refusal details if one already occurred in shadow mode,
+				// otherwise always record the latest check.
+				if gchk.refused || gchk.shadow_drifted || (!guard_out.target_changed && !guard_out.shadow_drifted) {
+					guard_out.last = target_guard_clone_check(gchk, guard_alloc)
+				}
+			}
+		}
+		if gchk.refused {
+			trace_delivery("target_guard_refused")
+			return false, target_guard_format_error(&gchk, context.temp_allocator)
+		}
+	}
+
 	ev := session_record_motion(sm, sess, mkind, tx, ty, trect, mlabel)
 	recorder_note_motion(ev)
 	emit_macos_overlay(sm, info, ev)
@@ -3193,9 +3266,9 @@ mirror_commit_ocr_nodes :: proc(sess: ^Agent_Session, info: Surface_Info, ocr_no
 			if len(merged) >= MAX_NODES do break
 			append(&merged, n)
 		}
-		_, _ = session_commit_snapshot(sess, info.kind, info.title, info.app_or_url, merged[:], MAX_NODES)
+		_, _ = session_commit_snapshot(sess, info.kind, info.title, info.app_or_url, merged[:], MAX_NODES, window_id = info.window_id)
 	} else {
-		_, _ = session_commit_snapshot(sess, info.kind, info.title, info.app_or_url, ocr_nodes, MAX_NODES)
+		_, _ = session_commit_snapshot(sess, info.kind, info.title, info.app_or_url, ocr_nodes, MAX_NODES, window_id = info.window_id)
 	}
 }
 

@@ -79,6 +79,40 @@ enum {
     CUA_ACT_WEB_EDITOR_PRESERVE = 6,
 };
 
+// Pre-action Act-Time Target Guard outcomes (O(1) AX fingerprint & micro-crop checks).
+enum {
+    CUA_GUARD_OK                = 0,
+    CUA_GUARD_GONE              = 1,
+    CUA_GUARD_ROLE_CHANGED      = 2,
+    CUA_GUARD_RELABELLED        = 3,
+    CUA_GUARD_MOVED             = 4,
+    CUA_GUARD_RESIZED           = 5,
+    CUA_GUARD_HIT_TEST_MISMATCH = 6,
+    CUA_GUARD_WINDOW_MISMATCH   = 7,
+    CUA_GUARD_PIXEL_CHANGED     = 8,
+    CUA_GUARD_UNSUPPORTED       = 9,
+};
+
+typedef struct {
+    int32_t  status;        // CUA_GUARD_*
+    uint8_t  live_role;     // CUA_ROLE_*
+    bool     live_enabled;
+    float    live_x, live_y, live_w, live_h; // Normalized 0..1 relative to window
+    float    pos_delta;     // Max center shift in normalized viewport units
+    float    size_delta;    // Max relative size delta
+    uint32_t live_window_id;
+    char     live_label[160];
+    char     detail[160];
+} CuaAxVerifyResult;
+
+typedef struct {
+    bool     valid;
+    uint64_t dhash;         // 64-bit difference hash computed on the 16x16 luma grid
+    uint8_t  luma[256];     // 16x16 downsampled Rec.709 luma from crop_px x crop_px patch
+    float    norm_x, norm_y;
+    float    crop_w_norm, crop_h_norm;
+} CuaMicroCrop;
+
 typedef struct {
     uint64_t native_id;
     uint16_t parent_idx;
@@ -233,6 +267,22 @@ int32_t cua_hal_ax_scroll(
 int32_t cua_hal_ax_scroll_to(int32_t pid, uint64_t native_id);
 int32_t cua_hal_ax_hover(int32_t pid, uint32_t window_id, uint64_t native_id, float norm_x, float norm_y);
 int32_t cua_hal_ax_read_value(int32_t pid, uint64_t native_id, char *buf, int32_t cap);
+// O(1) single-element pre-action AX target guard (no full tree walk).
+int32_t cua_hal_ax_verify_target(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    uint8_t expected_role,
+    const char *expected_label,
+    float exp_x,
+    float exp_y,
+    float exp_w,
+    float exp_h,
+    float move_thresh,
+    float resize_thresh,
+    bool check_hit_test,
+    CuaAxVerifyResult *out
+);
 int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out, int32_t err_cap);
 int32_t cua_hal_ax_invoke_shortcut(int32_t pid, uint32_t window_id, const char *key_char, uint32_t mods, char *method_out, int32_t method_cap);
 bool    cua_hal_close_window_or_app(int32_t pid, uint32_t window_id, bool close_app, char *err_out, int32_t err_cap);
@@ -273,6 +323,17 @@ void cua_hal_warm_ocr_async(void);
 // Ultra-fast (<0.3ms) pixel fingerprint of a cropped window region (ignoring top status bar)
 // so wait(text) polling skips redundant Vision OCR when the mirrored video frame is unchanged.
 uint64_t cua_hal_window_frame_hash(uint32_t window_id, float crop_x, float crop_y, float crop_w, float crop_h);
+// Captures a single crop_px x crop_px (e.g. 64x64) micro-crop around (norm_x, norm_y) as 16x16 luma + 64-bit dHash.
+bool cua_hal_capture_micro_crop(uint32_t window_id, float norm_x, float norm_y, int32_t crop_px, CuaMicroCrop *out);
+// Batched read-time micro-crop capture from a single window frame for OCR / canvas / mirror targets.
+int32_t cua_hal_capture_micro_crops_batch(
+    uint32_t window_id,
+    const float *norm_xs,
+    const float *norm_ys,
+    int32_t count,
+    int32_t crop_px,
+    CuaMicroCrop *out
+);
 
 // ── ScreenCaptureKit DamageSignal (first-repaint settle) ─────────────────────
 

@@ -715,6 +715,28 @@ AB_SNAPSHOT_JS :: `(() => {
     if (!id) { id = 'e' + (++n); e.setAttribute('data-diri-ref', id); }
     return id;
   };
+  const fpMap = (window.__diriRefFp = window.__diriRefFp || Object.create(null));
+  const recordFp = (el, id, rl, lb) => {
+    if (!el || !id) return;
+    try {
+      const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      const vw = Math.max(window.innerWidth || 1280, 1);
+      const vh = Math.max(window.innerHeight || 900, 1);
+      const sx = window.scrollX || 0, sy = window.scrollY || 0;
+      fpMap[id] = {
+        tag: el.tagName || '',
+        role: rl || kind(el),
+        label: lb !== undefined ? lb : name(el),
+        x: r ? +(r.left / vw).toFixed(4) : 0,
+        y: r ? +(r.top / vh).toFixed(4) : 0,
+        w: r ? +(r.width / vw).toFixed(4) : 0,
+        h: r ? +(r.height / vh).toFixed(4) : 0,
+        dx: r ? +((r.left + sx) / vw).toFixed(4) : 0,
+        dy: r ? +((r.top + sy) / vh).toFixed(4) : 0,
+        sx, sy,
+      };
+    } catch {}
+  };
   const kind = (e) => {
     const r = e.getAttribute('role');
     if (r) return r;
@@ -745,8 +767,12 @@ AB_SNAPSHOT_JS :: `(() => {
   };
   // at: what takes the click when the input itself is hidden.
   const control = (e, at) => {
-    let s = '@' + ref(at || e) + ' ' + kind(e);
+    const targetEl = at || e;
+    const rid = ref(targetEl);
+    const rk = kind(e);
     const l = name(e);
+    recordFp(targetEl, rid, rk, l);
+    let s = '@' + rid + ' ' + rk;
     if (l) s += ' ' + q(l);
     if (e.tagName === 'A') {
       const h = e.getAttribute('href') || '';
@@ -782,7 +808,9 @@ AB_SNAPSHOT_JS :: `(() => {
         }
         const sort = r === 'columnheader' ? c.getAttribute('aria-sort') : '';
         if (sort && sort !== 'none') lbl += ' sort=' + sort;
-        s += ' [' + lbl + '](@' + ref(c) + ') ';
+        const cid = ref(c);
+        recordFp(c, cid, kind(c), name(c));
+        s += ' [' + lbl + '](@' + cid + ') ';
       }
       else s += ' ' + inline(c) + ' ';
     }
@@ -1580,6 +1608,22 @@ g_ab_lane: struct {
 	sess: ^Agent_Session,
 }
 
+@(private = "file")
+Ab_Guard_State :: struct {
+	mode:           Fast_Path_Mode,
+	checks:         int,
+	total_ms:       f64,
+	refused:        bool,
+	shadow_drifted: bool,
+	reason:         string,
+	ref_label:      string,
+	detail:         string,
+	region:         string,
+}
+
+@(private = "file")
+g_ab_guard: Ab_Guard_State
+
 // Mounts/refreshes the visible agent cursor immediately on open/observe so the user always sees it.
 ab_show_presence_cursor :: proc(t: ^Ab_Tab, nx: f32 = 0.5, ny: f32 = 0.28) {
 	if t == nil || !t.conn.open do return
@@ -1616,10 +1660,12 @@ ab_cursor :: proc(t: ^Ab_Tab, kind: Motion_Kind, nx, ny: f64, label: string, tar
 	}
 }
 
-ab_act :: proc(surface_id: string, actions: []Action, find: string, max_chars: int, allocator := context.allocator, sm: ^Session_Manager = nil, sess: ^Agent_Session = nil, fast_batch := false) -> (text: string, err: string) {
+ab_act :: proc(surface_id: string, actions: []Action, find: string, max_chars: int, allocator := context.allocator, sm: ^Session_Manager = nil, sess: ^Agent_Session = nil, fast_batch := false, fast_path := Fast_Path_Mode.Off) -> (text: string, err: string) {
 	g_ab_lane.sm = sm
 	g_ab_lane.sess = sess
 	defer g_ab_lane = {}
+	g_ab_guard = Ab_Guard_State{mode = fast_path}
+	defer g_ab_guard = {}
 	t := ab_tab_for_surface(surface_id)
 	if t == nil do return "", fmt.tprintf("tab %s is gone; open the page again with cua_open", surface_id)
 
@@ -1628,7 +1674,7 @@ ab_act :: proc(surface_id: string, actions: []Action, find: string, max_chars: i
 	step_err := ""
 	url_before := t.last_url
 	watch_dl := false
-	if !fast_batch {
+	if !fast_batch && fast_path != .Guard {
 		for act in actions {
 			#partial switch _ in act {
 			case Act_Click, Act_Key, Act_Goto: watch_dl = true
@@ -1649,7 +1695,7 @@ ab_act :: proc(surface_id: string, actions: []Action, find: string, max_chars: i
 						fused := fill
 						fused.submit = true
 						is_last := (idx + 1 == len(actions) - 1)
-						if e := ab_exec(t, fused, is_last); len(e) > 0 {
+						if e := ab_exec(t, fused, is_last, fast_path); len(e) > 0 {
 							step_err = e
 							break
 						}
@@ -1661,7 +1707,7 @@ ab_act :: proc(surface_id: string, actions: []Action, find: string, max_chars: i
 			}
 		}
 		is_last := (idx == len(actions) - 1)
-		if e := ab_exec(t, act, is_last); len(e) > 0 {
+		if e := ab_exec(t, act, is_last, fast_path); len(e) > 0 {
 			step_err = e
 			break
 		}
@@ -1670,9 +1716,33 @@ ab_act :: proc(surface_id: string, actions: []Action, find: string, max_chars: i
 			g_ab_step_frame_cb(surface_id)
 		}
 	}
-	if fast_batch && len(step_err) == 0 {
+	if (fast_batch || fast_path == .Guard) && len(step_err) == 0 {
+		if fast_path == .Guard {
+			return fmt.aprintf(
+				"%d/%d steps in %d ms | fast_path=guard checks=%d guard_ms=%.2f\n",
+				executed, len(actions), int(time.duration_milliseconds(time.tick_since(t0))),
+				g_ab_guard.checks, g_ab_guard.total_ms,
+				allocator = allocator,
+			), ""
+		}
 		ab_settle(t, 2000, 15)
 		return fmt.aprintf("%d/%d steps in %d ms\n", executed, len(actions), int(time.duration_milliseconds(time.tick_since(t0))), allocator = allocator), ""
+	}
+	if g_ab_guard.refused {
+		// On fast_path refusal, immediately grab a fresh snapshot without waiting 5s settle.
+		snap, ok := ab_snapshot(t)
+		sb: strings.Builder
+		strings.builder_init(&sb, allocator)
+		fmt.sbprintf(&sb, "%d/%d steps in %d ms\n", executed, len(actions), int(time.duration_milliseconds(time.tick_since(t0))))
+		fmt.sbprintf(&sb, "target_changed: reason=%s ref=%s detail=%s", g_ab_guard.reason, g_ab_guard.ref_label, g_ab_guard.detail)
+		if len(g_ab_guard.region) > 0 do fmt.sbprintf(&sb, " region=[%s]", g_ab_guard.region)
+		strings.write_byte(&sb, '\n')
+		fmt.sbprintf(&sb, "stopped: %s\n", step_err)
+		if ok {
+			body := ab_render_after(t, snap, find, max_chars, true, context.temp_allocator)
+			strings.write_string(&sb, body)
+		}
+		return strings.to_string(sb), ""
 	}
 	ab_settle(t, 5000, 30)
 	snap, ok := ab_snapshot(t)
@@ -1682,6 +1752,11 @@ ab_act :: proc(surface_id: string, actions: []Action, find: string, max_chars: i
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	fmt.sbprintf(&sb, "%d/%d steps in %d ms\n", executed, len(actions), int(time.duration_milliseconds(time.tick_since(t0))))
+	if g_ab_guard.shadow_drifted {
+		fmt.sbprintf(&sb, "guard_shadow: drifted reason=%s ref=%s detail=%s", g_ab_guard.reason, g_ab_guard.ref_label, g_ab_guard.detail)
+		if len(g_ab_guard.region) > 0 do fmt.sbprintf(&sb, " region=[%s]", g_ab_guard.region)
+		strings.write_byte(&sb, '\n')
+	}
 	if len(step_err) > 0 do fmt.sbprintf(&sb, "stopped: %s\n", step_err)
 	if watch_dl {
 		for dl in cua_downloads_diff(dl_before, context.temp_allocator) {
@@ -1746,15 +1821,65 @@ ab_semantic_js :: proc(role, name: string, nth := 0, include_dropzones := false)
 
 // Scrolls the element into view, waits briefly if a modal/async control is mounting,
 // accumulates same-origin iframe offsets, and returns its centre in top-viewport CSS pixels.
+// When `fast_path != .Off` and `ref_key` is non-empty, verifies `[data-diri-ref]` against
+// its read-time fingerprint (`window.__diriRefFp[ref_key]`) inside the SAME fused JS call!
 @(private = "file")
-ab_locate_expr :: proc(t: ^Ab_Tab, target_js: string, label: string, kind := Motion_Kind.Click, wait_ms := 1500) -> (x, y: f64, err: string) {
-	expr := fmt.tprintf(`(() => {{ const e = %s; if (!e) return 'missing'; e.scrollIntoView({{block:'center',inline:'center'}}); const r = e.getBoundingClientRect(); %s const p = TG.box(e) ? TG.spot(e) : {{ x: r.width / 2, y: r.height / 2 }}; let ox = 0, oy = 0, cw = e.ownerDocument && e.ownerDocument.defaultView; while (cw && cw !== window && cw.frameElement) {{ const fe = cw.frameElement; const fr = fe.getBoundingClientRect(); ox += fr.left + (fe.clientLeft || 0); oy += fr.top + (fe.clientTop || 0); cw = cw.parent; }} return (ox + r.left + p.x) + ',' + (oy + r.top + p.y) + ',' + r.width + ',' + r.height + ',' + innerWidth + ',' + innerHeight + ',' + (ox + r.left) + ',' + (oy + r.top); }})()`, target_js, AB_CONTROLS_JS)
+ab_locate_expr :: proc(
+	t: ^Ab_Tab,
+	target_js: string,
+	label: string,
+	kind := Motion_Kind.Click,
+	wait_ms := 1500,
+	fast_path := Fast_Path_Mode.Off,
+	ref_key := "",
+) -> (x, y: f64, err: string) {
+	do_guard := fast_path != .Off && len(ref_key) > 0
+	clean_ref := strings.trim_prefix(strings.trim_space(ref_key), "@")
+	guard_t0 := time.tick_now()
+	expr: string
+	if do_guard {
+		fp_mode := fast_path == .Guard ? "guard" : "shadow"
+		expr = fmt.tprintf(
+			`(() => {{ const e = %s; const rk = %s; const mode = %q; const fp = (window.__diriRefFp && window.__diriRefFp[rk]) || null; const vw = Math.max(window.innerWidth || 1280, 1); const vh = Math.max(window.innerHeight || 900, 1); const regStr = (r) => {{ const rw = Math.min(0.5, Math.max(0.12, (r ? r.width / vw : 0.12) * 2)); const rh = Math.min(0.5, Math.max(0.12, (r ? r.height / vh : 0.12) * 2)); const cx = r ? (r.left + r.width / 2) / vw : (fp ? fp.x + fp.w / 2 : 0.5); const cy = r ? (r.top + r.height / 2) / vh : (fp ? fp.y + fp.h / 2 : 0.5); const rx = Math.max(0, Math.min(1 - rw, cx - rw / 2)); const ry = Math.max(0, Math.min(1 - rh, cy - rh / 2)); return rx.toFixed(3) + ',' + ry.toFixed(3) + ',' + rw.toFixed(3) + ',' + rh.toFixed(3); }}; const clean = (s) => (s || '').replace(/\s+/g, ' ').trim(); const norm = (s) => clean(s).toLowerCase(); %s const elKind = (el) => {{ const r = el.getAttribute && el.getAttribute('role'); if (r) return r; const tg = el.tagName; if (tg === 'A') return 'link'; if (tg === 'BUTTON' || tg === 'SUMMARY') return 'button'; if (tg === 'SELECT') return 'select'; if (tg === 'TEXTAREA') return 'textbox'; if (tg === 'INPUT') {{ const ty = (el.type || 'text').toLowerCase(); if (ty === 'checkbox' || ty === 'radio') return ty; if (/^(submit|button|reset|image)$/.test(ty)) return 'button'; if (ty === 'search') return 'searchbox'; return 'textbox'; }} if (el.hasAttribute && el.hasAttribute('aria-checked')) return 'checkbox'; return el.isContentEditable ? 'textbox' : 'el'; }}; const elName = (el) => {{ let s = (el.getAttribute && el.getAttribute('aria-label')) || ''; if (!s && el.labels && el.labels.length) s = el.labels[0].innerText; if (!s && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && el.tagName !== 'SELECT') s = el.innerText || el.textContent; if (!s && el.getAttribute) s = el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('data-tooltip') || el.getAttribute('alt') || ''; if (!clean(s) && el.matches && el.matches(TG.ANY)) s = TG.near(el); if (!s && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) s = el.getAttribute('name') || el.id || ''; if (!s && el.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(el.type)) s = el.value; const cs = clean(s); return cs.length > 100 ? cs.slice(0, 99) + '…' : cs; }}; const elShown = (el) => {{ if (!el || !el.isConnected) return false; const w = (el.ownerDocument && el.ownerDocument.defaultView) || window; const cs = w.getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false; const rc = el.getBoundingClientRect(); return rc.width > 0 && rc.height > 0; }}; let gReason = '', gDetail = '', gReg = regStr(null); if (!e || !elShown(e)) {{ gReason = 'gone'; gDetail = e ? 'element is hidden or zero-size' : 'element removed from DOM'; }} else if (fp) {{ const r0 = e.getBoundingClientRect(); gReg = regStr(r0); const curTag = e.tagName || ''; const curRole = elKind(e); const curLbl = elName(e); const curW = r0.width / vw, curH = r0.height / vh; const sameScroll = Math.abs((window.scrollX || 0) - (fp.sx || 0)) < 2 && Math.abs((window.scrollY || 0) - (fp.sy || 0)) < 2; const curX = sameScroll ? (r0.left / vw) : ((r0.left + (window.scrollX || 0)) / vw); const curY = sameScroll ? (r0.top / vh) : ((r0.top + (window.scrollY || 0)) / vh); const expX = sameScroll ? fp.x : fp.dx; const expY = sameScroll ? fp.y : fp.dy; const pd = Math.max(Math.abs((curX + curW / 2) - (expX + fp.w / 2)), Math.abs((curY + curH / 2) - (expY + fp.h / 2))); const dwA = Math.abs(curW - fp.w), dhA = Math.abs(curH - fp.h); const sd = Math.max(dwA / Math.max(fp.w, 0.005), dhA / Math.max(fp.h, 0.005)); if ((fp.tag && curTag !== fp.tag) || (fp.role && curRole && curRole !== fp.role)) {{ gReason = 'role_changed'; gDetail = 'expected ' + fp.tag + '/' + fp.role + ', got ' + curTag + '/' + curRole; }} else if (norm(fp.label) && norm(curLbl) !== norm(fp.label)) {{ gReason = 'relabelled'; gDetail = 'label changed from ' + JSON.stringify(fp.label) + ' to ' + JSON.stringify(curLbl); }} else if (fp.w > 0.001 && fp.h > 0.001 && pd > 0.04) {{ gReason = 'moved'; gDetail = 'center shifted by ' + pd.toFixed(3); }} else if (fp.w > 0.001 && fp.h > 0.001 && sd > 0.35 && Math.max(dwA, dhA) > 0.015) {{ gReason = 'resized'; gDetail = 'size changed by ' + Math.round(sd * 100) + '%%'; }} else if (r0.bottom > 0 && r0.top < vh && r0.right > 0 && r0.left < vw) {{ const doc = e.ownerDocument || document; const hit = doc.elementFromPoint(r0.left + r0.width / 2, r0.top + r0.height / 2); if (hit && hit !== e && !e.contains(hit) && !hit.contains(e)) {{ gReason = 'hit_test_mismatch'; gDetail = 'occluded by ' + (hit.tagName || 'EL') + (hit.id ? '#' + hit.id : ''); }} }} }} if (gReason && mode === 'guard') return 'GUARD|' + gReason + '|' + gDetail.replace(/\|/g, '/') + '|' + gReg; if (!e) return 'missing'; e.scrollIntoView({{block:'center',inline:'center'}}); const r = e.getBoundingClientRect(); const p = TG.box(e) ? TG.spot(e) : {{ x: r.width / 2, y: r.height / 2 }}; let ox = 0, oy = 0, cw = e.ownerDocument && e.ownerDocument.defaultView; while (cw && cw !== window && cw.frameElement) {{ const fe = cw.frameElement; const fr = fe.getBoundingClientRect(); ox += fr.left + (fe.clientLeft || 0); oy += fr.top + (fe.clientTop || 0); cw = cw.parent; }} let res = (ox + r.left + p.x) + ',' + (oy + r.top + p.y) + ',' + r.width + ',' + r.height + ',' + innerWidth + ',' + innerHeight + ',' + (ox + r.left) + ',' + (oy + r.top); if (gReason && mode === 'shadow') res += '|SHADOW|' + gReason + '|' + gDetail.replace(/\|/g, '/') + '|' + gReg; return res; }})()`,
+			target_js, ab_json_quote(clean_ref), fp_mode, AB_CONTROLS_JS,
+		)
+	} else {
+		expr = fmt.tprintf(`(() => {{ const e = %s; if (!e) return 'missing'; e.scrollIntoView({{block:'center',inline:'center'}}); const r = e.getBoundingClientRect(); %s const p = TG.box(e) ? TG.spot(e) : {{ x: r.width / 2, y: r.height / 2 }}; let ox = 0, oy = 0, cw = e.ownerDocument && e.ownerDocument.defaultView; while (cw && cw !== window && cw.frameElement) {{ const fe = cw.frameElement; const fr = fe.getBoundingClientRect(); ox += fr.left + (fe.clientLeft || 0); oy += fr.top + (fe.clientTop || 0); cw = cw.parent; }} return (ox + r.left + p.x) + ',' + (oy + r.top + p.y) + ',' + r.width + ',' + r.height + ',' + innerWidth + ',' + innerHeight + ',' + (ox + r.left) + ',' + (oy + r.top); }})()`, target_js, AB_CONTROLS_JS)
+	}
 	start := time.tick_now()
 	for {
 		v, ok := ab_eval(t, expr)
 		if !ok do return 0, 0, "page is loading; try again"
+		if do_guard && strings.has_prefix(v, "GUARD|") {
+			g_ab_guard.checks += 1
+			g_ab_guard.total_ms += time.duration_milliseconds(time.tick_since(guard_t0))
+			gparts := strings.split(v, "|", context.temp_allocator)
+			reason := len(gparts) >= 2 ? gparts[1] : "gone"
+			detail := len(gparts) >= 3 ? gparts[2] : "target changed"
+			region := len(gparts) >= 4 ? gparts[3] : ""
+			g_ab_guard.refused = true
+			g_ab_guard.reason = strings.clone(reason, context.temp_allocator)
+			g_ab_guard.ref_label = strings.clone(label, context.temp_allocator)
+			g_ab_guard.detail = strings.clone(detail, context.temp_allocator)
+			g_ab_guard.region = strings.clone(region, context.temp_allocator)
+			return 0, 0, fmt.tprintf("target_changed (%s) %s: %s", reason, label, detail)
+		}
 		if v != "missing" {
-			parts := strings.split(v, ",", context.temp_allocator)
+			coords_str := v
+			if do_guard {
+				g_ab_guard.checks += 1
+				g_ab_guard.total_ms += time.duration_milliseconds(time.tick_since(guard_t0))
+				if sp := strings.index(v, "|SHADOW|"); sp >= 0 {
+					coords_str = v[:sp]
+					sparts := strings.split(v[sp + len("|SHADOW|"):], "|", context.temp_allocator)
+					g_ab_guard.shadow_drifted = true
+					g_ab_guard.reason = strings.clone(len(sparts) >= 1 ? sparts[0] : "changed", context.temp_allocator)
+					g_ab_guard.ref_label = strings.clone(label, context.temp_allocator)
+					g_ab_guard.detail = strings.clone(len(sparts) >= 2 ? sparts[1] : "", context.temp_allocator)
+					g_ab_guard.region = strings.clone(len(sparts) >= 3 ? sparts[2] : "", context.temp_allocator)
+				}
+			}
+			parts := strings.split(coords_str, ",", context.temp_allocator)
 			if len(parts) < 6 do return 0, 0, "could not locate element"
 			x = strconv.parse_f64(parts[0]) or_else 0
 			y = strconv.parse_f64(parts[1]) or_else 0
@@ -1894,22 +2019,69 @@ ab_click_at :: proc(t: ^Ab_Tab, x, y: f64, right, double: bool) -> string {
 	return ""
 }
 
-// Fuses locate + scrollIntoView + cursor bbox + fill preparation into ONE CDP eval!
+// Fuses locate + optional act-time target guard + scrollIntoView + cursor bbox + fill preparation into ONE CDP eval!
 @(private = "file")
-ab_locate_and_prep_fill :: proc(t: ^Ab_Tab, target_js, label, mode_str, text: string, wait_ms := 1500) -> (status: string, err: string) {
+ab_locate_and_prep_fill :: proc(
+	t: ^Ab_Tab,
+	target_js, label, mode_str, text: string,
+	wait_ms := 1500,
+	fast_path := Fast_Path_Mode.Off,
+	ref_key := "",
+) -> (status: string, err: string) {
+	do_guard := fast_path != .Off && len(ref_key) > 0
+	clean_ref := strings.trim_prefix(strings.trim_space(ref_key), "@")
+	guard_t0 := time.tick_now()
+	guard_prefix := ""
+	shadow_suffix := ""
+	if do_guard {
+		fp_mode := fast_path == .Guard ? "guard" : "shadow"
+		guard_prefix = fmt.tprintf(
+			`const rk = %s; const gmode = %q; const fp = (window.__diriRefFp && window.__diriRefFp[rk]) || null; const gvw = Math.max(window.innerWidth || 1280, 1); const gvh = Math.max(window.innerHeight || 900, 1); const regStr = (r) => {{ const rw = Math.min(0.5, Math.max(0.12, (r ? r.width / gvw : 0.12) * 2)); const rh = Math.min(0.5, Math.max(0.12, (r ? r.height / gvh : 0.12) * 2)); const cx = r ? (r.left + r.width / 2) / gvw : (fp ? fp.x + fp.w / 2 : 0.5); const cy = r ? (r.top + r.height / 2) / gvh : (fp ? fp.y + fp.h / 2 : 0.5); const rx = Math.max(0, Math.min(1 - rw, cx - rw / 2)); const ry = Math.max(0, Math.min(1 - rh, cy - rh / 2)); return rx.toFixed(3) + ',' + ry.toFixed(3) + ',' + rw.toFixed(3) + ',' + rh.toFixed(3); }}; const gclean = (s) => (s || '').replace(/\s+/g, ' ').trim(); const gnorm = (s) => gclean(s).toLowerCase(); %s const elKind = (el) => {{ const r = el.getAttribute && el.getAttribute('role'); if (r) return r; const tg = el.tagName; if (tg === 'A') return 'link'; if (tg === 'BUTTON' || tg === 'SUMMARY') return 'button'; if (tg === 'SELECT') return 'select'; if (tg === 'TEXTAREA') return 'textbox'; if (tg === 'INPUT') {{ const ty = (el.type || 'text').toLowerCase(); if (ty === 'checkbox' || ty === 'radio') return ty; if (/^(submit|button|reset|image)$/.test(ty)) return 'button'; if (ty === 'search') return 'searchbox'; return 'textbox'; }} if (el.hasAttribute && el.hasAttribute('aria-checked')) return 'checkbox'; return el.isContentEditable ? 'textbox' : 'el'; }}; const elName = (el) => {{ let s = (el.getAttribute && el.getAttribute('aria-label')) || ''; if (!s && el.labels && el.labels.length) s = el.labels[0].innerText; if (!s && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && el.tagName !== 'SELECT') s = el.innerText || el.textContent; if (!s && el.getAttribute) s = el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('data-tooltip') || el.getAttribute('alt') || ''; if (!gclean(s) && el.matches && el.matches(TG.ANY)) s = TG.near(el); if (!s && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) s = el.getAttribute('name') || el.id || ''; if (!s && el.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(el.type)) s = el.value; const cs = gclean(s); return cs.length > 100 ? cs.slice(0, 99) + '…' : cs; }}; const elShown = (el) => {{ if (!el || !el.isConnected) return false; const w = (el.ownerDocument && el.ownerDocument.defaultView) || window; const cs = w.getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false; const rc = el.getBoundingClientRect(); return rc.width > 0 && rc.height > 0; }}; let gReason = '', gDetail = '', gReg = regStr(null); if (!e || !elShown(e)) {{ gReason = 'gone'; gDetail = e ? 'element is hidden or zero-size' : 'element removed from DOM'; }} else if (fp) {{ const r0 = e.getBoundingClientRect(); gReg = regStr(r0); const curTag = e.tagName || ''; const curRole = elKind(e); const curLbl = elName(e); const curW = r0.width / gvw, curH = r0.height / gvh; const sameScroll = Math.abs((window.scrollX || 0) - (fp.sx || 0)) < 2 && Math.abs((window.scrollY || 0) - (fp.sy || 0)) < 2; const curX = sameScroll ? (r0.left / gvw) : ((r0.left + (window.scrollX || 0)) / gvw); const curY = sameScroll ? (r0.top / gvh) : ((r0.top + (window.scrollY || 0)) / gvh); const expX = sameScroll ? fp.x : fp.dx; const expY = sameScroll ? fp.y : fp.dy; const pd = Math.max(Math.abs((curX + curW / 2) - (expX + fp.w / 2)), Math.abs((curY + curH / 2) - (expY + fp.h / 2))); const dwA = Math.abs(curW - fp.w), dhA = Math.abs(curH - fp.h); const sd = Math.max(dwA / Math.max(fp.w, 0.005), dhA / Math.max(fp.h, 0.005)); if ((fp.tag && curTag !== fp.tag) || (fp.role && curRole && curRole !== fp.role)) {{ gReason = 'role_changed'; gDetail = 'expected ' + fp.tag + '/' + fp.role + ', got ' + curTag + '/' + curRole; }} else if (gnorm(fp.label) && gnorm(curLbl) !== gnorm(fp.label)) {{ gReason = 'relabelled'; gDetail = 'label changed from ' + JSON.stringify(fp.label) + ' to ' + JSON.stringify(curLbl); }} else if (fp.w > 0.001 && fp.h > 0.001 && pd > 0.04) {{ gReason = 'moved'; gDetail = 'center shifted by ' + pd.toFixed(3); }} else if (fp.w > 0.001 && fp.h > 0.001 && sd > 0.35 && Math.max(dwA, dhA) > 0.015) {{ gReason = 'resized'; gDetail = 'size changed by ' + Math.round(sd * 100) + '%%'; }} else if (r0.bottom > 0 && r0.top < gvh && r0.right > 0 && r0.left < gvw) {{ const doc0 = e.ownerDocument || document; const hit = doc0.elementFromPoint(r0.left + r0.width / 2, r0.top + r0.height / 2); if (hit && hit !== e && !e.contains(hit) && !hit.contains(e)) {{ gReason = 'hit_test_mismatch'; gDetail = 'occluded by ' + (hit.tagName || 'EL') + (hit.id ? '#' + hit.id : ''); }} }} }} if (gReason && gmode === 'guard') return 'GUARD|' + gReason + '|' + gDetail.replace(/\|/g, '/') + '|' + gReg;`,
+			ab_json_quote(clean_ref), fp_mode, AB_CONTROLS_JS,
+		)
+		shadow_suffix = ` + ((gReason && gmode === 'shadow') ? ('|SHADOW|' + gReason + '|' + gDetail.replace(/\|/g, '/') + '|' + gReg) : '')`
+	}
 	expr := fmt.tprintf(
-		`(() => {{ const e = %s; if (!e) return 'missing'; const doc = e.ownerDocument || document; const win = doc.defaultView || window; e.scrollIntoView({{block:'center',inline:'center'}}); const r = e.getBoundingClientRect(); let ox = 0, oy = 0, cw = e.ownerDocument && e.ownerDocument.defaultView; while (cw && cw !== window && cw.frameElement) {{ const fe = cw.frameElement; const fr = fe.getBoundingClientRect(); ox += fr.left + (fe.clientLeft || 0); oy += fr.top + (fe.clientTop || 0); cw = cw.parent; }} const geom = (ox + r.left + r.width / 2) + ',' + (oy + r.top + r.height / 2) + ',' + r.width + ',' + r.height + ',' + innerWidth + ',' + innerHeight + ',' + (ox + r.left) + ',' + (oy + r.top); const md = %q; const val = %s; if (e.tagName === 'SELECT') {{ e.focus(); const o = [...e.options].find(o => o.value === val || o.text.trim() === val || o.text.trim().toLowerCase() === val.toLowerCase()); if (o) {{ e.value = o.value; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'done|' + geom; }} return 'no-option|' + geom; }} const ty = e.tagName === 'INPUT' ? (e.type || 'text').toLowerCase() : ''; if (e.tagName === 'INPUT' && /^(date|time|datetime-local|month|week|range|color)$/.test(ty)) {{ e.focus({{preventScroll:true}}); const d = Object.getOwnPropertyDescriptor((win.HTMLInputElement || HTMLInputElement).prototype, 'value'); if (d && d.set) d.set.call(e, val); else e.value = val; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'done|' + geom; }} if (doc !== document && (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA')) {{ e.focus({{preventScroll:true}}); const proto = e.tagName === 'TEXTAREA' ? (win.HTMLTextAreaElement || HTMLTextAreaElement).prototype : (win.HTMLInputElement || HTMLInputElement).prototype; const d = Object.getOwnPropertyDescriptor(proto, 'value'); const next = md === 'start' ? val + e.value : (md === 'end' ? e.value + val : val); if (d && d.set) d.set.call(e, next); else e.value = next; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'done|' + geom; }} if (e.isContentEditable) {{ const PRES = '.gmail_signature_prefix,.gmail_signature,[data-smartmail="gmail_signature"],.gmail_quote,.gmail_extra,.gmail_attr,blockquote.gmail_quote,blockquote[type="cite"],#AppleMailSignature,#Signature,#divRplyFwdMsg,.protonmail_signature_block,.protonmail_quote,[data-signature],[data-testid*="signature" i],[class*="email-signature" i],[class*="mail-signature" i]'; const isSep = (n) => {{ if (!n) return false; if (n.nodeType === 3) {{ const s = (n.data || '').replace(/\u00a0/g, ' ').trim(); return s === '' || s === '--'; }} if (n.nodeType === 1) {{ if (n.tagName === 'BR') return n.getAttribute('clear') === 'all'; if (n.matches && n.matches('.gmail_signature_prefix')) return true; const s = (n.textContent || '').replace(/\u00a0/g, ' ').trim(); if (s === '--' && !n.querySelector('img,a,input,textarea')) return true; }} return false; }}; const hit = e.querySelector(PRES); let b = (hit && hit !== e) ? hit : null; if (b) {{ while (b.parentNode && b.parentNode !== e) {{ let hb = false; for (let p = b.previousSibling; p; p = p.previousSibling) {{ if (!isSep(p) && !(p.nodeType === 1 && p.tagName === 'BR')) {{ hb = true; break; }} }} if (hb) break; b = b.parentNode; }} while (b.previousSibling && isSep(b.previousSibling)) b = b.previousSibling; }} const inside = doc.activeElement === e || (doc.activeElement && e.contains(doc.activeElement)); if (!inside) e.focus({{preventScroll:true}}); const sl = win.getSelection(); if (b && sl) {{ const beforeB = (nd) => nd && nd !== b && !(b.contains && b.contains(nd)) && !!(nd.compareDocumentPosition(b) & 4); if (md === 'replace') {{ const del = doc.createRange(); del.setStart(e, 0); del.setEndBefore(b); del.deleteContents(); const slot = doc.createElement('div'); slot.appendChild(doc.createElement('br')); b.parentNode.insertBefore(slot, b); if (!(b.nodeType === 1 && b.tagName === 'BR')) {{ const gap = doc.createElement('div'); gap.setAttribute('data-diri-sig-gap', '1'); gap.appendChild(doc.createElement('br')); b.parentNode.insertBefore(gap, b); }} const r = doc.createRange(); r.setStart(slot, 0); r.collapse(true); sl.removeAllRanges(); sl.addRange(r); return 'preserved|' + geom; }} if (md === 'insert' && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode) && beforeB(sl.anchorNode)) return 'preserved|' + geom; if (md === 'start') {{ const r = doc.createRange(); if (e.firstChild && e.firstChild !== b && beforeB(e.firstChild)) r.setStart(e.firstChild, 0); else {{ const slot = doc.createElement('div'); slot.appendChild(doc.createElement('br')); e.insertBefore(slot, e.firstChild || b); r.setStart(slot, 0); }} r.collapse(true); sl.removeAllRanges(); sl.addRange(r); return 'preserved|' + geom; }} let an = b.previousSibling; while (an && an.nodeType === 1 && an.getAttribute && an.getAttribute('data-diri-sig-gap') === '1') an = an.previousSibling; const r = doc.createRange(); if (an && beforeB(an)) {{ if (an.nodeType === 3) r.setStart(an, an.data.length); else {{ r.selectNodeContents(an); r.collapse(false); }} }} else {{ const slot = doc.createElement('div'); slot.appendChild(doc.createElement('br')); b.parentNode.insertBefore(slot, b); r.setStart(slot, 0); }} r.collapse(true); sl.removeAllRanges(); sl.addRange(r); return 'preserved|' + geom; }} }} if (md === 'replace') {{ e.focus(); if (e.select) e.select(); else doc.execCommand('selectAll'); return 'ok|' + geom; }} if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ if (doc.activeElement !== e) e.focus({{preventScroll:true}}); const n = e.value.length; if (md === 'start') {{ try {{ e.setSelectionRange(0, 0); }} catch {{}} }} else if (md === 'end') {{ try {{ e.setSelectionRange(n, n); }} catch {{}} }} }} else if (e.isContentEditable) {{ const inside = doc.activeElement === e || (doc.activeElement && e.contains(doc.activeElement)); if (!inside) e.focus({{preventScroll:true}}); const sl = win.getSelection(); if (sl && !(md === 'insert' && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode))) {{ const r = doc.createRange(); r.selectNodeContents(e); r.collapse(md === 'start'); sl.removeAllRanges(); sl.addRange(r); }} }} return 'ok|' + geom; }})()`,
-		target_js, mode_str, ab_json_quote(text),
+		`(() => {{ const e = %s; %s if (!e) return 'missing'; const fin = (s) => s%s; const doc = e.ownerDocument || document; const win = doc.defaultView || window; e.scrollIntoView({{block:'center',inline:'center'}}); const r = e.getBoundingClientRect(); let ox = 0, oy = 0, cw = e.ownerDocument && e.ownerDocument.defaultView; while (cw && cw !== window && cw.frameElement) {{ const fe = cw.frameElement; const fr = fe.getBoundingClientRect(); ox += fr.left + (fe.clientLeft || 0); oy += fr.top + (fe.clientTop || 0); cw = cw.parent; }} const geom = (ox + r.left + r.width / 2) + ',' + (oy + r.top + r.height / 2) + ',' + r.width + ',' + r.height + ',' + innerWidth + ',' + innerHeight + ',' + (ox + r.left) + ',' + (oy + r.top); const md = %q; const val = %s; if (e.tagName === 'SELECT') {{ e.focus(); const o = [...e.options].find(o => o.value === val || o.text.trim() === val || o.text.trim().toLowerCase() === val.toLowerCase()); if (o) {{ e.value = o.value; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return fin('done|' + geom); }} return fin('no-option|' + geom); }} const ty = e.tagName === 'INPUT' ? (e.type || 'text').toLowerCase() : ''; if (e.tagName === 'INPUT' && /^(date|time|datetime-local|month|week|range|color)$/.test(ty)) {{ e.focus({{preventScroll:true}}); const d = Object.getOwnPropertyDescriptor((win.HTMLInputElement || HTMLInputElement).prototype, 'value'); if (d && d.set) d.set.call(e, val); else e.value = val; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return fin('done|' + geom); }} if (doc !== document && (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA')) {{ e.focus({{preventScroll:true}}); const proto = e.tagName === 'TEXTAREA' ? (win.HTMLTextAreaElement || HTMLTextAreaElement).prototype : (win.HTMLInputElement || HTMLInputElement).prototype; const d = Object.getOwnPropertyDescriptor(proto, 'value'); const next = md === 'start' ? val + e.value : (md === 'end' ? e.value + val : val); if (d && d.set) d.set.call(e, next); else e.value = next; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return fin('done|' + geom); }} if (e.isContentEditable) {{ const PRES = '.gmail_signature_prefix,.gmail_signature,[data-smartmail="gmail_signature"],.gmail_quote,.gmail_extra,.gmail_attr,blockquote.gmail_quote,blockquote[type="cite"],#AppleMailSignature,#Signature,#divRplyFwdMsg,.protonmail_signature_block,.protonmail_quote,[data-signature],[data-testid*="signature" i],[class*="email-signature" i],[class*="mail-signature" i]'; const isSep = (n) => {{ if (!n) return false; if (n.nodeType === 3) {{ const s = (n.data || '').replace(/\u00a0/g, ' ').trim(); return s === '' || s === '--'; }} if (n.nodeType === 1) {{ if (n.tagName === 'BR') return n.getAttribute('clear') === 'all'; if (n.matches && n.matches('.gmail_signature_prefix')) return true; const s = (n.textContent || '').replace(/\u00a0/g, ' ').trim(); if (s === '--' && !n.querySelector('img,a,input,textarea')) return true; }} return false; }}; const hit = e.querySelector(PRES); let b = (hit && hit !== e) ? hit : null; if (b) {{ while (b.parentNode && b.parentNode !== e) {{ let hb = false; for (let p = b.previousSibling; p; p = p.previousSibling) {{ if (!isSep(p) && !(p.nodeType === 1 && p.tagName === 'BR')) {{ hb = true; break; }} }} if (hb) break; b = b.parentNode; }} while (b.previousSibling && isSep(b.previousSibling)) b = b.previousSibling; }} const inside = doc.activeElement === e || (doc.activeElement && e.contains(doc.activeElement)); if (!inside) e.focus({{preventScroll:true}}); const sl = win.getSelection(); if (b && sl) {{ const beforeB = (nd) => nd && nd !== b && !(b.contains && b.contains(nd)) && !!(nd.compareDocumentPosition(b) & 4); if (md === 'replace') {{ const del = doc.createRange(); del.setStart(e, 0); del.setEndBefore(b); del.deleteContents(); const slot = doc.createElement('div'); slot.appendChild(doc.createElement('br')); b.parentNode.insertBefore(slot, b); if (!(b.nodeType === 1 && b.tagName === 'BR')) {{ const gap = doc.createElement('div'); gap.setAttribute('data-diri-sig-gap', '1'); gap.appendChild(doc.createElement('br')); b.parentNode.insertBefore(gap, b); }} const r = doc.createRange(); r.setStart(slot, 0); r.collapse(true); sl.removeAllRanges(); sl.addRange(r); return fin('preserved|' + geom); }} if (md === 'insert' && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode) && beforeB(sl.anchorNode)) return fin('preserved|' + geom); if (md === 'start') {{ const r = doc.createRange(); if (e.firstChild && e.firstChild !== b && beforeB(e.firstChild)) r.setStart(e.firstChild, 0); else {{ const slot = doc.createElement('div'); slot.appendChild(doc.createElement('br')); e.insertBefore(slot, e.firstChild || b); r.setStart(slot, 0); }} r.collapse(true); sl.removeAllRanges(); sl.addRange(r); return fin('preserved|' + geom); }} let an = b.previousSibling; while (an && an.nodeType === 1 && an.getAttribute && an.getAttribute('data-diri-sig-gap') === '1') an = an.previousSibling; const r = doc.createRange(); if (an && beforeB(an)) {{ if (an.nodeType === 3) r.setStart(an, an.data.length); else {{ r.selectNodeContents(an); r.collapse(false); }} }} else {{ const slot = doc.createElement('div'); slot.appendChild(doc.createElement('br')); b.parentNode.insertBefore(slot, b); r.setStart(slot, 0); }} r.collapse(true); sl.removeAllRanges(); sl.addRange(r); return fin('preserved|' + geom); }} }} if (md === 'replace') {{ e.focus(); if (e.select) e.select(); else doc.execCommand('selectAll'); return fin('ok|' + geom); }} if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ if (doc.activeElement !== e) e.focus({{preventScroll:true}}); const n = e.value.length; if (md === 'start') {{ try {{ e.setSelectionRange(0, 0); }} catch {{}} }} else if (md === 'end') {{ try {{ e.setSelectionRange(n, n); }} catch {{}} }} }} else if (e.isContentEditable) {{ const inside = doc.activeElement === e || (doc.activeElement && e.contains(doc.activeElement)); if (!inside) e.focus({{preventScroll:true}}); const sl = win.getSelection(); if (sl && !(md === 'insert' && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode))) {{ const r = doc.createRange(); r.selectNodeContents(e); r.collapse(md === 'start'); sl.removeAllRanges(); sl.addRange(r); }} }} return fin('ok|' + geom); }})()`,
+		target_js, guard_prefix, shadow_suffix, mode_str, ab_json_quote(text),
 	)
 	start := time.tick_now()
 	for {
 		v, ok := ab_eval(t, expr)
 		if !ok do return "", "page is loading; try again"
+		if do_guard && strings.has_prefix(v, "GUARD|") {
+			g_ab_guard.checks += 1
+			g_ab_guard.total_ms += time.duration_milliseconds(time.tick_since(guard_t0))
+			gparts := strings.split(v, "|", context.temp_allocator)
+			reason := len(gparts) >= 2 ? gparts[1] : "gone"
+			detail := len(gparts) >= 3 ? gparts[2] : "target changed"
+			region := len(gparts) >= 4 ? gparts[3] : ""
+			g_ab_guard.refused = true
+			g_ab_guard.reason = strings.clone(reason, context.temp_allocator)
+			g_ab_guard.ref_label = strings.clone(label, context.temp_allocator)
+			g_ab_guard.detail = strings.clone(detail, context.temp_allocator)
+			g_ab_guard.region = strings.clone(region, context.temp_allocator)
+			return "", fmt.tprintf("target_changed (%s) %s: %s", reason, label, detail)
+		}
 		if v != "missing" {
-			bar := strings.index_byte(v, '|')
-			if bar < 0 do return v, ""
-			st := v[:bar]
-			parts := strings.split(v[bar + 1:], ",", context.temp_allocator)
+			payload := v
+			if do_guard {
+				g_ab_guard.checks += 1
+				g_ab_guard.total_ms += time.duration_milliseconds(time.tick_since(guard_t0))
+				if sp := strings.index(v, "|SHADOW|"); sp >= 0 {
+					payload = v[:sp]
+					sparts := strings.split(v[sp + len("|SHADOW|"):], "|", context.temp_allocator)
+					g_ab_guard.shadow_drifted = true
+					g_ab_guard.reason = strings.clone(len(sparts) >= 1 ? sparts[0] : "changed", context.temp_allocator)
+					g_ab_guard.ref_label = strings.clone(label, context.temp_allocator)
+					g_ab_guard.detail = strings.clone(len(sparts) >= 2 ? sparts[1] : "", context.temp_allocator)
+					g_ab_guard.region = strings.clone(len(sparts) >= 3 ? sparts[2] : "", context.temp_allocator)
+				}
+			}
+			bar := strings.index_byte(payload, '|')
+			if bar < 0 do return payload, ""
+			st := payload[:bar]
+			parts := strings.split(payload[bar + 1:], ",", context.temp_allocator)
 			if len(parts) >= 6 {
 				x := strconv.parse_f64(parts[0]) or_else 0
 				y := strconv.parse_f64(parts[1]) or_else 0
@@ -2061,7 +2233,7 @@ ab_resolve_spatial_ref :: proc(
 
 // Executes one step. Input goes through CDP Input.* (trusted events) into
 // the headless tab: no window, cursor or focus on the user's desktop moves.
-ab_exec :: proc(t: ^Ab_Tab, act: Action, is_last := false) -> string {
+ab_exec :: proc(t: ^Ab_Tab, act: Action, is_last := false, fast_path := Fast_Path_Mode.Off) -> string {
 	switch a in act {
 	case Act_Click:
 		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
@@ -2105,7 +2277,7 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action, is_last := false) -> string {
 		lbl := has_ref ? fmt.tprintf("@%s", strings.trim_prefix(ref, "@")) : fmt.tprintf("%s %q", a.role, a.name)
 		// If cross-origin frames are attached, probe top doc once (0 ms wait) then immediately try xframes!
 		probe_ms := (has_sem && len(t.xframes) > 0) ? 0 : 1500
-		x, y, lerr := ab_locate_expr(t, target_js, lbl, .Click, probe_ms)
+		x, y, lerr := ab_locate_expr(t, target_js, lbl, .Click, probe_ms, fast_path, has_ref ? ref : "")
 		if lerr == "zero-size" {
 			_, _ = ab_eval(t, fmt.tprintf(`(() => {{ const e = %s; if (e) e.click(); return ''; }})()`, target_js))
 			return ""
@@ -2165,10 +2337,10 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action, is_last := false) -> string {
 			lbl := has_ref ? fmt.tprintf("@%s", strings.trim_prefix(ref, "@")) : fmt.tprintf("%s %q", a.role, a.name)
 			probe_ms := (has_sem && len(t.xframes) > 0) ? 0 : 1500
 			if len(a.select_text) > 0 {
-				_, _, lerr := ab_locate_expr(t, target_js, lbl, .Fill, probe_ms)
+				_, _, lerr := ab_locate_expr(t, target_js, lbl, .Fill, probe_ms, fast_path, has_ref ? ref : "")
 				if len(lerr) > 0 && lerr != "zero-size" {
 					if has_sem && len(t.xframes) > 0 {
-						_, _, lerr = ab_locate_expr(t, target_js, lbl, .Fill, 1200)
+						_, _, lerr = ab_locate_expr(t, target_js, lbl, .Fill, 1200, fast_path, has_ref ? ref : "")
 					}
 					if len(lerr) > 0 && lerr != "zero-size" do return lerr
 				}
@@ -2196,8 +2368,8 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action, is_last := false) -> string {
 				if a.submit do return ab_press(t, "Enter", 0)
 				return ""
 			}
-			// Fused locate + scrollIntoView + cursor bbox + prep in ONE CDP round-trip!
-			v, lerr := ab_locate_and_prep_fill(t, target_js, lbl, mode_str, a.text, probe_ms)
+			// Fused locate + optional guard + scrollIntoView + cursor bbox + prep in ONE CDP round-trip!
+			v, lerr := ab_locate_and_prep_fill(t, target_js, lbl, mode_str, a.text, probe_ms, fast_path, has_ref ? ref : "")
 			if len(lerr) > 0 {
 				if has_sem && len(t.xframes) > 0 {
 					for &xf in t.xframes {
@@ -2573,7 +2745,7 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action, is_last := false) -> string {
 		if !has_ref && !has_sem do return "select requires a ref or {role, name}"
 		target_js := has_ref ? ab_ref_js(ref) : ab_semantic_js(a.role, a.name, a.nth)
 		lbl := has_ref ? fmt.tprintf("@%s", strings.trim_prefix(ref, "@")) : fmt.tprintf("%s %q", a.role, a.name)
-		x, y, lerr := ab_locate_expr(t, target_js, lbl, .Click)
+		x, y, lerr := ab_locate_expr(t, target_js, lbl, .Click, 1500, fast_path, has_ref ? ref : "")
 		if len(lerr) > 0 && lerr != "zero-size" do return lerr
 		v, ok := ab_eval(t, fmt.tprintf(`(() => {{ const e = %s; if (!e) return 'missing'; if (e.tagName === 'SELECT') {{ const want = %s.toLowerCase(); const o = [...e.options].find(o => o.value.toLowerCase() === want || o.text.trim().toLowerCase() === want) || [...e.options].find(o => o.text.trim().toLowerCase().includes(want)); if (!o) return 'no-option'; e.value = o.value; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'ok'; }} return 'custom'; }})()`, target_js, ab_json_quote(a.text)))
 		if !ok do return "select failed"
