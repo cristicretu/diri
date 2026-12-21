@@ -45,7 +45,7 @@ settings_row_pitch_for :: proc(app: ^App_State, tab: Settings_Tab, k: Settings_S
 
 settings_kind_is_switch :: proc(k: Settings_Select_Kind) -> bool {
 	#partial switch k {
-	case .Surface_Tint, .Alerts, .Sounds, .Auto_Speak, .Share_Usage, .Open_At_Login, .Confirm_Close, .Auto_Resume_Turns, .Screensaver, .Feature_Tips, .Privacy_Mode:
+	case .Surface_Tint, .Alerts, .Sounds, .Auto_Speak, .Share_Usage, .Open_At_Login, .Confirm_Close, .Auto_Resume_Turns, .Screensaver, .Feature_Tips, .Privacy_Mode, .Keep_Awake:
 		return true
 	}
 	return false
@@ -113,6 +113,7 @@ settings_row_label :: proc(app: ^App_State, k: Settings_Select_Kind) -> (title: 
 	case .Chat_Text_Size: return chat_text_size_row_title(loc), ""
 	case .Feature_Tips: return FT_SETTING[loc][0], FT_SETTING[loc][1]
 	case .Privacy_Mode: return privacy_tr_loc(loc, .Setting_Title), privacy_tr_loc(loc, .Setting_Tip)
+	case .Keep_Awake:   return KEEP_AWAKE_SETTING[loc][0], KEEP_AWAKE_SETTING[loc][1]
 	}
 	return "", ""
 }

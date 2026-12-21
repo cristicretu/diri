@@ -90,6 +90,7 @@ Fam_Service :: struct {
 	closed: [dynamic]string, // ended through the tools: the app drops their rows instead of reconnecting
 	dirty:  bool,            // terminal thread only
 	base:   i64,
+	working: i32,            // agents working in a terminal, counted by the terminal thread (keep_awake.odin)
 }
 
 @(private = "file")
@@ -693,6 +694,14 @@ fam_pump :: proc() {
 	}
 	if g_dterm.index_dirty do g_fam.dirty = true
 	fam_publish()
+	working: i32
+	for t in g_dterm.terms do if !t.closed && t.running && t.fam.status == .Working && fam_settles(t) do working += 1
+	sync.atomic_store(&g_fam.working, working)
+}
+
+// Agents working in a terminal (not a shell's own program), from any thread.
+fam_working_agents :: proc() -> int {
+	return int(sync.atomic_load(&g_fam.working))
 }
 
 @(private = "file")
