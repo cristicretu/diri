@@ -1,7 +1,7 @@
 // diri-debug: "what happened to this person", from the telemetry Worker's
 // admin API or a local spool. See ../README.md and telemetry/TELEMETRY.md.
 
-import { activationSteps, readActivation, renderActivation, renderFunnel } from "./funnel.mjs";
+import { activationSteps, readActivation, renderActivation, renderFunnel, renderMarks } from "./funnel.mjs";
 import { analyze, renderHealth, summarizeHealth } from "./health.mjs";
 import { filterRecords, formatRecord, globMatcher, isIncident, isPeriodic, LEGEND, severityMatcher } from "./records.mjs";
 import { defaultSpoolDir, loadConfig, LocalSource, RemoteSource } from "./sources.mjs";
@@ -22,6 +22,8 @@ usage:
   diri-debug budget                  R2 usage against the spend caps (free tier)
   diri-debug funnel [--since 7d] [--until T] [--version v] [--preexisting]
                                      activation funnel of installs first launched in the window
+  diri-debug tips [--since 7d] [--until T]
+                                     how many installs saw each tip, clicked it, closed it or did it; the welcome's choices
   diri-debug local [timeline|incidents|top|health|sessions|find|activation] [--dir spool] [same flags]
 
 flags:
@@ -334,6 +336,19 @@ async function funnelCmd(ctx, source) {
   ctx.out("median: time from first launch. returned: launched again on a later day (retention, not a next step).");
 }
 
+/** Feature tips and welcome choices, counted in installs. */
+async function tipsCmd(ctx, source) {
+  if (!(source instanceof RemoteSource)) throw new Error("tips needs the Worker (not --local)");
+  const window = resolveWindow(ctx.flags, ctx.now, "7d");
+  const body = await source.get("/v1/admin/marks", { since: Math.floor(window.since), until: Math.ceil(window.until) });
+  if (ctx.flags.json) return ctx.json(body);
+  ctx.out(`installs, first time in ${formatStamp(body.since, opts(ctx))} → ${formatStamp(body.until, opts(ctx))}`);
+  const lines = renderMarks(body.marks);
+  if (lines.length === 0) return ctx.out("(no tips or welcome choices in the window)");
+  for (const line of lines) ctx.out(line);
+  ctx.out("\ndid it: used the feature after seeing its tip. knew: used it before the tip ever showed.");
+}
+
 /** This Mac's activation markers and the matching spool events. */
 async function activationCmd(ctx, source) {
   const state = readActivation(source.dir);
@@ -344,6 +359,7 @@ async function activationCmd(ctx, source) {
 
 const COMMANDS = {
   funnel: funnelCmd,
+  tips: tipsCmd,
   budget: budgetCmd,
   who: whoCmd,
   incidents: incidentsCmd,

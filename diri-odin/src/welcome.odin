@@ -202,6 +202,7 @@ wl_arrive :: proc(th: ^Theme, w, h: f32, skipped: bool) {
 		wl_import_start(app)
 		start_new_chat_home(app)
 		first_line_begin()
+		analytics_mark(skipped ? "welcome.intro_skipped" : "welcome.intro_watched") // analytics.odin
 	}
 	arrive_begin(app, th, w, h, wl.intro_t, skipped)
 	wl.intro_on = false

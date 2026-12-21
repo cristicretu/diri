@@ -256,6 +256,21 @@ export async function startStub() {
         return send(200, { sessions });
       case "/v1/admin/funnel":
         return send(200, FUNNEL(num("since", 0), num("until", 0), q.get("version")));
+      case "/v1/admin/marks":
+        return send(200, {
+          since: num("since", 0),
+          until: num("until", 0),
+          prefix: null,
+          marks: [
+            { name: "tip.events.shown", new: 2, preexisting: 1 },
+            { name: "tip.tag_agent.clicked", new: 4, preexisting: 0 },
+            { name: "tip.tag_agent.knew", new: 1, preexisting: 2 },
+            { name: "tip.tag_agent.shown", new: 8, preexisting: 2 },
+            { name: "tip.tag_agent.used", new: 5, preexisting: 0 },
+            { name: "welcome.intro_skipped", new: 3, preexisting: 0 },
+            { name: "welcome.intro_watched", new: 9, preexisting: 0 },
+          ],
+        });
       case "/v1/admin/budget":
         return send(200, {
           month: "2026-09",

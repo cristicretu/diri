@@ -382,8 +382,8 @@ note ids.
 ## Diri Odin
 
 Diri Odin (`diri-odin/`, channel `odin`) sends crash and hang reports to the same Worker in the same
-wire format, one batch per report, and nothing else from this catalog. Its daily usage counts go to
-`/v1/analytics`.
+wire format, one batch per report, and nothing else from this catalog. Its daily usage counts and
+marks (below) go to `/v1/ingest` in one batch a day.
 
 | Event | Severity | Fields | Notes |
 |---|---|---|---|
@@ -438,6 +438,36 @@ The Worker indexes these into D1 `milestones` (one row per install and step,
 them per cohort of installs first launched in a window. `diri-debug local
 activation` shows this Mac's markers next to the events in its spool.
 
+## Marks (Diri Odin)
+
+Whether the feature tips and the first-launch welcome work: each mark is
+recorded **once per install** by `analytics_mark` (`diri-odin/src/analytics.odin`),
+kept in the usage store (`marks`, at most 64) and sent in the next daily batch
+as `mark.<name>` (`p: "app"`, `s: "info"`), with `preexisting` and
+`since_first_launch_s` as on Odin's `activation.*` events (`preexisting`: Diri
+was used on this Mac before the usage store existed). Names are fixed
+strings from the code, never user text. Nothing is recorded while sharing is
+off; turning it off drops marks not yet sent.
+
+| name | when |
+|---|---|
+| `tip.<key>.shown` | the tip was on screen for the first time |
+| `tip.<key>.clicked` | its action was pressed |
+| `tip.<key>.dismissed` | it was closed with × |
+| `tip.<key>.used` | the feature was used after the tip had shown; the tip's own button does not count, only the real use that follows |
+| `tip.<key>.knew` | the feature was used before the tip ever showed, so the tip retired unseen |
+| `welcome.intro_watched` / `welcome.intro_skipped` | the first launch's ribbon ran to the end, or a key or click cut it short |
+| `welcome.line_sources` / `welcome.line_empty` | the first line under the box offered sessions to bring over, or (an empty Mac) restore from a backup |
+| `welcome.took_back` | a source on the first line was unticked, so its sessions are not brought over |
+| `welcome.restore_chosen` / `welcome.restore_started` | a backup file was picked; its restore began |
+| `welcome.theme_picked` | a theme was chosen on the first line |
+
+`<key>` is the tip's stored name (`tips.json`): `pinch_canvas`, `launch_ring`,
+`sidebar_swipe`, `scheduled`, `computer_use`, `split_shell`, `tag_agent`,
+`many_agents`, `events`, `remote`. The Worker indexes marks
+into `milestones` next to the funnel steps (step = the name; at most 70 rows a
+batch), and `GET /v1/admin/marks` / `diri-debug tips` count installs per mark.
+
 ## Upload
 
 The Engine's uploader wakes once a minute. If `spool/urgent` exists, or an
@@ -480,7 +510,8 @@ Cloudflare Worker + R2 + D1.
   in D1: the install (upsert), the batch (time range, processes, R2 key),
   incidents and errors (`s` of `error` or `incident`, with a grouping
   signature), sessions seen (`session`, `agent`, `conv`, first/last seen) and
-  activation milestones (`activation.*`, first copy per install and step).
+  activation milestones and marks (`activation.*`, `mark.*`, first copy per
+  install and step).
 - **Admin** endpoints under `/v1/admin/*` require
   `Authorization: Bearer <ADMIN_TOKEN>` (a Worker secret): find installs by
   name, support id or UUID prefix; list incidents (filter by install, kind,
@@ -500,6 +531,7 @@ Cloudflare Worker + R2 + D1.
   | `GET /v1/admin/batch?key=<r2 key>` | the stored gzip body, streamed as `application/gzip` (the caller gunzips) |
   | `GET /v1/admin/sessions?install=` | `(session, conv)` spans with agent, newest first |
   | `GET /v1/admin/find?id=<session id or conversation uuid>` | matching spans joined with the owning install's name and Support ID |
+  | `GET /v1/admin/marks?since=&until=&prefix=tip\|welcome` | installs per mark whose first copy is in the window (default: the last 7 days): `marks[{name, new, preexisting}]` |
   | `GET /v1/admin/funnel?since=&until=&version=` | the activation funnel of installs whose `first_launch` is in the window (default: the last 7 days), optionally of one first-launch version: `new` and `preexisting` cohorts, each `{installs, steps[{step, installs, of_cohort, of_previous, median_s, sources?}]}` |
 - **Admission**: a required Workers Rate Limiting binding throttles each
   edge-provided source to 30 attempts/minute/location, before D1/body processing.
@@ -526,6 +558,7 @@ diri-debug health alex --since 24h         # memory / fds / cpu / frame-time tre
 diri-debug sessions alex                   # sessions, agents, conversations
 diri-debug find <session id | conversation uuid>
 diri-debug funnel --since 14d [--version 0.9.0] [--preexisting]   # activation funnel per cohort
+diri-debug tips --since 14d                # each tip: shown, clicked, closed, did it, knew; welcome choices
 diri-debug local [--since 1h] [...]         # same views over ~/Library/Application Support/Dirijor/telemetry/spool
 diri-debug local activation                # this Mac's activation markers and their events
 ```

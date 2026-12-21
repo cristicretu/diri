@@ -279,6 +279,7 @@ First_Line :: struct {
 	preview:    int, // theme preset being previewed, -1 none
 	kept:       Theme_Preset,
 	shown:      bool, // drawn on the page this frame
+	counted:    bool, // its first showing was marked (analytics.odin)
 }
 
 g_first: First_Line
@@ -358,6 +359,10 @@ first_line_draw :: proc(app: ^App_State, dl: ^Draw_List, th: ^Theme, sheet: Rect
 			append(&parts, Part{text = FL_COPY[loc][6]})
 		}
 		append(&parts, Part{text = WL_COPY[loc][.Backup_Choose], kind = .Restore, gap_before = len(srcs) > 0 ? FL_GAP : 7})
+		if !f.counted && wl.plan_ready {
+			f.counted = true
+			analytics_mark(len(srcs) > 0 ? "welcome.line_sources" : "welcome.line_empty")
+		}
 		if len(bk.err) > 0 do hint = bk.err
 	case .Preview:
 		append(&parts, Part{text = wl_backup_summary()})
@@ -462,16 +467,20 @@ first_line_mouse_down :: proc(app: ^App_State, x, y: f32) -> bool {
 		case .Source:
 			s := Wl_Source(f.hit_v[i])
 			f.off[s] = !f.off[s]
+			if f.off[s] do analytics_mark("welcome.took_back")
 			wl_sfx(.Toggle)
 			wl_import_source_set(app, s, !f.off[s])
 		case .Restore:
+			analytics_mark("welcome.restore_chosen")
 			wl_backup_choose()
 		case .Backup_Go:
+			analytics_mark("welcome.restore_started")
 			wl_backup_confirm()
 		case .Backup_Cancel:
 			wl_backup_reset()
 		case .Theme:
 			wl_sfx(.Swatch, f.hit_v[i])
+			analytics_mark("welcome.theme_picked")
 			f.kept = Theme_Preset(f.hit_v[i])
 			f.preview = f.hit_v[i]
 			app.theme_preset = f.kept

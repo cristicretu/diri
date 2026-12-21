@@ -1,5 +1,8 @@
 // The activation funnel: which installs reached which milestone.
 //
+// Marks (`mark.tip.*`, `mark.welcome.*`) share the table: one row per install
+// and mark, counted by `GET /v1/admin/marks`.
+//
 // Ingest indexes every `activation.*` record into `milestones` (one row per
 // install and step). `GET /v1/admin/funnel` takes the installs whose
 // `first_launch` falls in a window (the cohort), splits new installs from
@@ -23,9 +26,9 @@ export function isStep(step: string): step is Step {
   return STEP_SET.has(step);
 }
 
-/** A milestone as ingest indexes it. */
+/** A milestone as ingest indexes it: a funnel step, or a mark's name. */
 export interface MilestoneRow {
-  step: Step;
+  step: string;
   t: number;
   preexisting: boolean;
   since_s: number | null;
@@ -33,10 +36,24 @@ export interface MilestoneRow {
   agent: string | null;
 }
 
-/** Reads the indexed fields of one `activation.*` record's `f`. */
+/** A once-per-install mark's name: `tip.<key>.<what>` or `welcome.<what>`
+ *  (telemetry/TELEMETRY.md, Marks). Dots keep it apart from funnel steps. */
+const MARK = /^(tip\.[a-z0-9_]{1,32}\.[a-z_]{1,16}|welcome\.[a-z0-9_]{1,32})$/;
+
+export function isMark(name: string): boolean {
+  return MARK.test(name);
+}
+
+/** Reads the indexed fields of one `activation.*` or `mark.*` record's `f`. */
 export function milestoneOf(kind: string, t: number, f: Record<string, unknown>): MilestoneRow | null {
-  const step = kind.startsWith("activation.") ? kind.slice("activation.".length) : "";
-  if (!isStep(step)) return null;
+  let step = "";
+  if (kind.startsWith("activation.")) {
+    step = kind.slice("activation.".length);
+    if (!isStep(step)) return null;
+  } else if (kind.startsWith("mark.")) {
+    step = kind.slice("mark.".length);
+    if (!isMark(step)) return null;
+  } else return null;
   const id = (value: unknown) => (typeof value === "string" && /^[A-Za-z0-9_.:-]{1,96}$/.test(value) ? value : null);
   const since = f.since_first_launch_s;
   return {
