@@ -141,8 +141,11 @@ phone_models :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 	defer strings.builder_destroy(&q.sb)
 	reached := phone_on_main(&q, proc(d: ^Daemon, q: ^Text) {
 		strings.write_string(&q.sb, `{"models":[`)
-		for &m, i in model_catalog_slice() {
-			if i > 0 do strings.write_byte(&q.sb, ',')
+		n_out := 0
+		for &m in model_catalog_slice() {
+			if m.more do continue // the phone has one flat list
+			if n_out > 0 do strings.write_byte(&q.sb, ',')
+			n_out += 1
 			strings.write_string(&q.sb, `{"id":`)
 			phone_json_str(&q.sb, m.id)
 			strings.write_string(&q.sb, `,"label":`)

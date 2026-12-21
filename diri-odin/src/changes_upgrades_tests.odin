@@ -506,6 +506,7 @@ test_changes_upgrades_headless_render :: proc(t: ^testing.T) {
 	g_dga.status.ahead_upstream = 0
 	g_dga.status.ahead_base = 1
 	g_dga.status.has_gh = true
+	g_dga.status.has_claude = true
 	g_dga.status.has_open_pr = false
 	for _ in 0 ..< 6 do step(quads, qcap, &qc, &bg)
 	testing.expect(t, g_dc.log != nil && len(g_dc.log.commits) == 2, "commits loaded")

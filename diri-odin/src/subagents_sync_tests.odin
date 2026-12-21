@@ -239,10 +239,13 @@ test_subagents_sync_png :: proc(t: ^testing.T) {
 	}
 	append(&m0.steps,
 		subagent_make_record('S', {"cx-sub-1", "1800000545", "0", "researcher", "Audit phone_api.odin and agent_events persistence"}, context.allocator),
+		subagent_make_record('T', {"cx-sub-1", "text", "I'll start with how the events are stored, then follow them to the phone."}, context.allocator),
 		subagent_make_record('C', {"cx-sub-1", "", "Read src/agent_events.odin"}, context.allocator),
 		subagent_make_record('C', {"cx-sub-1", "", "Read src/phone_messages.odin"}, context.allocator),
 		subagent_make_record('C', {"cx-sub-1", "", "Read src/phone_api.odin"}, context.allocator),
 		subagent_make_record('C', {"cx-sub-1", "", "Read src/phone_chat.odin"}, context.allocator),
+		subagent_make_record('T', {"cx-sub-1", "thinking", "The plan is written per thread. Does the phone read the same file?"}, context.allocator),
+		subagent_make_record('T', {"cx-sub-1", "text", "The phone reads `agent-events/<id>.json` too. Checking what it leaves out."}, context.allocator),
 		subagent_make_record('C', {"cx-sub-1", "", "Search PHONE_FEATURES"}, context.allocator),
 		subagent_make_record('C', {"cx-sub-1", "", "Search agent_events_for_thread"}, context.allocator),
 		subagent_make_record('C', {"cx-sub-1", "", "Run odin test src -define:ODIN_TEST_NAMES=test_agent_events_parse"}, context.allocator),

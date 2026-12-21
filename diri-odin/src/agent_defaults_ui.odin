@@ -14,6 +14,7 @@ Agent_Def_Menu :: enum u8 {
 	None,
 	Model,
 	Effort,
+	Style, // Claude's output style
 }
 
 @(private = "file")
@@ -47,6 +48,9 @@ Agent_Def_UI :: struct {
 	check_r:       [4]Rect,
 	model_r:       [4]Rect,
 	effort_r:      [4]Rect,
+	style_r:       Rect, // Claude's (claude_cli.odin), like the two below
+	sandbox_r:     Rect,
+	strict_r:      Rect,
 	field_r:       [4 * AGENT_DEF_FIELDS_PER]Rect,
 	field_tx:      [4 * AGENT_DEF_FIELDS_PER]f32,
 	acp_r:         [AGENT_DEF_ACP_MAX]Rect,
@@ -75,6 +79,7 @@ agent_defaults_ui_sync :: proc() {
 		adui_load_field(&u.fields[i * AGENT_DEF_FIELDS_PER + 2], agent_defaults_env_vars(p, context.temp_allocator))
 	}
 	u.synced = true
+	models_refresh_maybe() // what the CLIs say they offer, if one changed
 	if !u.probed {
 		u.probed = true
 		agent_diag_refresh_all_async()
@@ -90,6 +95,7 @@ adui_send_daemon :: proc(
 	send_args := false,
 	send_bin := false,
 	send_env := false,
+	send_claude := false, // output style and sandbox
 ) {
 	if !daemon_client_connected(&app.client) do return
 	sb := strings.builder_make(context.temp_allocator)
@@ -119,6 +125,13 @@ adui_send_daemon :: proc(
 	if send_env {
 		strings.write_string(&sb, `,"env_vars":`)
 		json_write_str(&sb, agent_defaults_env_vars(p, context.temp_allocator))
+	}
+	if send_claude {
+		style, sandbox := agent_defaults_claude()
+		strings.write_string(&sb, `,"output_style":`)
+		json_write_str(&sb, style)
+		strings.write_string(&sb, `,"sandbox":`)
+		json_write_str(&sb, sandbox == .Off ? "off" : claude_sandbox_wire(sandbox))
 	}
 	strings.write_byte(&sb, '}')
 	_ = daemon_client_write_line(&app.client, strings.to_string(sb))
@@ -171,6 +184,39 @@ adui_effort_options :: proc(p: Agent_Provider, labels: ^[AGENT_DEF_OPT_MAX]strin
 	return
 }
 
+// The styles this Claude Code offers. "CLI default" is whatever it uses by itself; its own "default" is
+// listed next to that only when the two differ.
+@(private = "file")
+adui_style_options :: proc(labels: ^[AGENT_DEF_OPT_MAX]string, ids: ^[AGENT_DEF_OPT_MAX]string) -> (n: int, cur: int) {
+	f := claude_facts()
+	style, _ := agent_defaults_claude()
+	labels[0], ids[0] = "CLI default", ""
+	n = 1
+	known := len(style) == 0
+	for s in f.styles {
+		if n >= AGENT_DEF_OPT_MAX - 1 do break
+		if s == "default" && (len(f.style) == 0 || f.style == s) && style != s do continue
+		labels[n], ids[n] = adui_style_label(s), s
+		if s == style do cur, known = n, true
+		n += 1
+	}
+	if !known { // chosen with another version, or one of the person's own that is gone
+		labels[n], ids[n] = style, style
+		cur = n
+		n += 1
+	}
+	return
+}
+
+@(private = "file")
+adui_style_label :: proc(s: string) -> string {
+	switch s {
+	case "":        return "CLI default"
+	case "default": return "Default"
+	}
+	return s
+}
+
 @(private = "file")
 adui_model_label :: proc(p: Agent_Provider) -> string {
 	dm := agent_defaults_model(p, context.temp_allocator)
@@ -214,6 +260,7 @@ agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw
 	for i in 0 ..< len(AGENT_DEF_PROVS) {
 		u.toggle_r[i], u.check_r[i], u.model_r[i], u.effort_r[i] = {}, {}, {}, {}
 	}
+	u.style_r, u.sandbox_r, u.strict_r = {}, {}, {}
 	for k in 0 ..< len(u.field_r) do u.field_r[k] = {}
 	u.acp_n = 0
 	u.menu_r = {}
@@ -290,6 +337,33 @@ agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw
 			cy += pitch
 		}
 
+		// Claude's output style and sandbox, for sessions started from now on
+		if p == .Claude {
+			style, sandbox := agent_defaults_claude()
+			if len(claude_facts().styles) > 0 || len(style) > 0 {
+				draw_rect(dl, Rect{px, cy - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
+				u.style_r = Rect{ctl_x, cy, ctl_w, row_h}
+				draw_text_ellipsized(dl, "Output style", px, Rect{px, cy, ctl_x - px - 12, row_h}, ctl_x - px - 12, 13.0, th.text, .Regular)
+				draw_ff_select_trigger(dl, u.style_r, adui_style_label(style), u.menu == .Style, live_rows && rect_contains(u.style_r, mx, my), false, th)
+				cy += pitch
+			}
+			if CLAUDE_HAS_SANDBOX {
+				toggle :: proc(dl: ^Draw_List, label, about: string, on: bool, px, pw: f32, cy: ^f32, live: bool, mx, my: f32, th: ^Theme) -> (r: Rect) {
+					draw_rect(dl, Rect{px, cy^ - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
+					r = Rect{px + pw - 34, cy^ + 7, 34, 20}
+					w := draw_text_ellipsized(dl, label, px, Rect{px, cy^, pw - 50, 34}, pw - 50, 13.0, th.text, .Regular)
+					if live do tip(Rect{px, cy^, w, 34}, about)
+					draw_settings_switch(dl, r, on, live && rect_contains(r, mx, my), th)
+					cy^ += SETTINGS_GENERAL_PITCH
+					return
+				}
+				u.sandbox_r = toggle(dl, "Use local sandbox in new sessions", "Limits what commands Claude runs on this computer can change and reach", sandbox != .Off, px, pw, &cy, live_rows, mx, my, th)
+				if sandbox != .Off {
+					u.strict_r = toggle(dl, "Strict sandbox", "No command can ask to run outside the sandbox", sandbox == .Strict, px, pw, &cy, live_rows, mx, my, th)
+				}
+			}
+		}
+
 		// 3. Executable path override
 		draw_rect(dl, Rect{px, cy - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
 		slot_bin := i * AGENT_DEF_FIELDS_PER + 0
@@ -359,6 +433,9 @@ agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw
 		if u.menu == .Model {
 			n, cur = adui_model_options(p, &labels, &u.opt_ids)
 			anchor = u.model_r[u.menu_idx]
+		} else if u.menu == .Style {
+			n, cur = adui_style_options(&labels, &u.opt_ids)
+			anchor = u.style_r
 		} else {
 			n, cur = adui_effort_options(p, &labels, &u.opt_eff)
 			anchor = u.effort_r[u.menu_idx]
@@ -426,6 +503,9 @@ agent_defaults_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 				if u.menu == .Model {
 					agent_defaults_set_model(p, u.opt_ids[k])
 					adui_send_daemon(app, p, send_model = true)
+				} else if u.menu == .Style {
+					agent_defaults_set_output_style(u.opt_ids[k])
+					adui_send_daemon(app, p, send_claude = true)
 				} else {
 					effort_select(p, u.opt_eff[k])
 					adui_send_daemon(app, p, send_effort = true)
@@ -464,6 +544,23 @@ agent_defaults_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 			u.menu_idx = i
 			u.menu_opened = true
 			return true
+		}
+		if p == .Claude {
+			_, sandbox := agent_defaults_claude()
+			if hit(u.style_r, x, y) {
+				u.focus_slot = -1
+				u.menu, u.menu_idx, u.menu_opened = .Style, i, true
+				return true
+			}
+			next := sandbox
+			if hit(u.sandbox_r, x, y) do next = sandbox == .Off ? .On : .Off
+			else if hit(u.strict_r, x, y) do next = sandbox == .Strict ? .On : .Strict
+			if next != sandbox {
+				u.focus_slot = -1
+				agent_defaults_set_sandbox(next)
+				adui_send_daemon(app, p, send_claude = true)
+				return true
+			}
 		}
 		for fk in 0 ..< AGENT_DEF_FIELDS_PER {
 			slot := i * AGENT_DEF_FIELDS_PER + fk

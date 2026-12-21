@@ -51,10 +51,14 @@ test_models_parse_claude_init :: proc(t: ^testing.T) {
 	alias, ok_a := entry_find(es[:], "opus")
 	testing.expect(t, ok_a && !alias.listed && alias.label == "Claude Opus 5.5", "short alias names its resolved model, unlisted")
 	old, ok_o := entry_find(es[:], "claude-haiku-4-5-20251001")
-	testing.expect(t, ok_o && !old.listed, "overflow models are known but not listed")
-	listed := 0
-	for e in es do if e.listed do listed += 1
+	testing.expect(t, ok_o && old.listed && old.more, "overflow models are offered, apart from the others")
+	listed, more := 0, 0
+	for e in es {
+		if e.listed && !e.more do listed += 1
+		if e.more do more += 1
+	}
 	testing.expect_value(t, listed, 4) // opus, fable, sonnet, haiku
+	testing.expect_value(t, more, 3)
 
 	none := make([dynamic]Model_Entry, 0, 4, context.temp_allocator)
 	testing.expect(t, !models_parse_claude_init(`{"type":"system"}`, &none, context.temp_allocator))
@@ -168,7 +172,8 @@ test_models_empty_provider_is_honest :: proc(t: ^testing.T) {
 	for i in 0 ..< b.listed {
 		testing.expect_value(t, b.specs[i].provider, Agent_Provider.Claude)
 	}
-	testing.expect_value(t, b.listed, 4)
+	testing.expect_value(t, b.listed, 7)
+	for i in 0 ..< b.listed do testing.expect_value(t, b.specs[i].more, i >= 4) // the ones kept apart come last
 }
 
 @(test)
