@@ -43,13 +43,9 @@ wave_dev_enter :: proc() -> bool {
 	return true
 }
 
-// The welcome at its last chapter, Done ready.
+// Back to the app at rest, ready for the next wave.
 wave_dev_last_chapter :: proc(app: ^App_State) {
 	wave_finish()
-	if !app.onboarding.active do welcome_open(app, true)
-	wl.intro_on = false
-	wl_set_section(.More)
-	wl.ch_t, wl.fade_t = 10, 10
 	diri_os_request_render()
 }
 
@@ -107,7 +103,7 @@ wave_dev_auto :: proc(dt: f32) {
 	a.run, a.wait, a.frames, a.late = true, 0, 0, 0
 	a.gpu_sum, a.gpu_max, a.cpu_max, a.interval_max, a.mb_max = 0, 0, 0, 0, 0
 	a.mb0 = diri_os_footprint_mb()
-	wl_activate(WL_ID_CONTINUE)
+	wave_start(Rect{48, 700, 104, 34}, nil, 1280, 800, false)
 }
 
 // app_frame, before any event is handled.

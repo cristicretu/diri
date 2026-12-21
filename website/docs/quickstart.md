@@ -1,28 +1,26 @@
 # Quickstart
 
-> Open Diri for the first time, go through the welcome screens, and have an agent working in one of your projects a few minutes later.
+> Open Diri for the first time, and have an agent working in one of your projects a few minutes later.
 
 You need Diri [installed](/docs/install/) and at least one agent on your Mac, such as Claude Code or Codex. Diri runs the agents you already have, with the accounts they are signed in to. [Agents](/docs/agents/) lists them and how to get one.
 
-## The welcome screens
+## The first launch
 
-The first time you open Diri, it walks you through ten short screens. **Continue** and **Back** move between them, and **Done** at the top right finishes from anywhere. If this Mac already has Diri 1.0 sessions, Diri skips the welcome and uses your 1.0 settings.
+The first time you open Diri, it draws its logo, then opens straight onto a new session. While it does, it brings over your work: sessions from Diri 1.0, past conversations from Claude Code, Codex and Pi, and panes from herdr and Rex. Diri only reads them. Nothing changes in the other apps. If this Mac already has Diri 1.0 sessions, Diri skips the logo and opens with your 1.0 sessions and settings.
 
-1. **Bring your work over.** Tick what to import: sessions from Diri 1.0, past conversations from Claude Code, Codex and Pi, and panes from herdr. Diri only reads them. Nothing changes in the other apps.
-2. **Look.** Pick a theme or make your own, and choose light, dark or automatic.
-3. **Layout and language.** Put the sidebar on the left or right, set the spacing, and choose English, Español or 中文.
-4. **Chats or terminals.** Choose what a new session opens as.
-5. **Let agents use your Mac.** Click **Set up** if you want agents to click and type in other apps, or **Not now**. See [Browser and computer use](/docs/computer-use/).
+A line at the bottom of that first page says what came over:
 
-The next four screens are short demos: tagging a second agent, one agent starting others, starting agents on events, and running on another machine. The last one lists a few shortcuts.
+- Click a source's name to take it back out of the sidebar, and again to bring it back.
+- **Restore from backup…** opens a Diri backup and restores it after you confirm.
+- Hover a color to preview it on the whole window, and click one to keep it.
 
-You can change all of this later in Settings. To see the screens again, choose **Help › Welcome to Diri**.
+The line goes away once you open a session. After that, Diri shows one hint at a time above the bottom of the sidebar, when it becomes useful: after your first answer, how to ask another agent with **@**. Click a hint to try it, or **×** to never see it again. You can turn hints off in Settings › General. Settings has everything else, such as layout, language and [letting agents use your Mac](/docs/computer-use/). To see the logo again, choose **Help › Welcome to Diri**.
 
 ## Start a session
 
 ![The new session page for storefront, with a task typed in the message box](shot:new-chat)
 
-1. Press <kbd>⌘</kbd><kbd>T</kbd>, or click **New** in the sidebar. If you chose terminals in the welcome, use **New** for this one.
+1. Press <kbd>⌘</kbd><kbd>T</kbd>, or click **New** in the sidebar.
 2. Click the project name above the headline and choose a folder. **Choose folder...** adds one that isn't listed.
 3. If the folder is a git repository, choose **Local** to work in the folder itself, or **New worktree** to give the agent its own copy on a new branch. [Changes and branches](/docs/worktrees/) explains both.
 4. Click the model's name in the box to choose another model and how hard it should think. The logos beside it are your other agents.

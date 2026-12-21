@@ -6,6 +6,7 @@ import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
 import "core:net"
+import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -100,6 +101,12 @@ Stream_Ws_Client :: struct {
 	alive:          bool,
 }
 
+Stream_Shm_Client :: struct {
+	fd:             i32,
+	needs_keyframe: bool,
+	alive:          bool,
+}
+
 Live_Stream :: struct {
 	id:              string,
 	surface:         string,
@@ -131,6 +138,11 @@ Live_Stream :: struct {
 	listener_open:   bool,
 	worker:          ^thread.Thread,
 	stop_flag:       bool, // accessed atomically
+
+	// Lock-free 8-slot seqlock shared-memory frame ring + local Unix control lane
+	shm_ring:        Shm_Frame_Ring,
+	shm_listen_fd:   i32,
+	shm_sock_path:   string,
 
 	// Runtime stats (guarded by stat_mu or atomics)
 	stat_mu:         sync.Mutex,
@@ -920,6 +932,7 @@ stream_cdp_thread_proc :: proc(st: ^Live_Stream) {
 	sync.mutex_unlock(&st.stat_mu)
 
 	clients := make([dynamic]Stream_Ws_Client, 0, STREAM_MAX_CLIENTS)
+	shm_clients := make([dynamic]Stream_Shm_Client, 0, STREAM_MAX_CLIENTS)
 	defer {
 		close_frame := ws_encode_frame(.Close, nil, mask = false, allocator = context.temp_allocator)
 		for &cl in clients {
@@ -930,12 +943,18 @@ stream_cdp_thread_proc :: proc(st: ^Live_Stream) {
 			delete(cl.rx_buf)
 		}
 		delete(clients)
+		for &sc in shm_clients {
+			if sc.fd >= 0 do shm_ctrl_close_fd(sc.fd)
+		}
+		delete(shm_clients)
 	}
 
 	last_jpeg := make([dynamic]u8, 0, 65536)
 	defer delete(last_jpeg)
 	last_hash: u64 = 0
 	has_last_frame := false
+	last_shm_desc: Shm_Frame_Desc
+	has_last_shm_desc := false
 
 	eff_fps := clamp(st.max_fps > 0 ? st.max_fps : STREAM_DEFAULT_FPS, 1, 30)
 	frame_interval_ms := max(33, 1000 / eff_fps)
@@ -1031,7 +1050,7 @@ stream_cdp_thread_proc :: proc(st: ^Live_Stream) {
 					alive          = true,
 				})
 				sync.mutex_lock(&st.stat_mu)
-				st.clients_count = len(clients)
+				st.clients_count = len(clients) + len(shm_clients)
 				sync.mutex_unlock(&st.stat_mu)
 				continue
 			}
@@ -1119,12 +1138,35 @@ stream_cdp_thread_proc :: proc(st: ^Live_Stream) {
 			}
 			resize(&clients, w_idx)
 			sync.mutex_lock(&st.stat_mu)
-			st.clients_count = len(clients)
+			st.clients_count = len(clients) + len(shm_clients)
 			sync.mutex_unlock(&st.stat_mu)
 		}
 
+		// 2b. Accept local shared-memory control-lane consumers (non-blocking SCM_RIGHTS handoff).
+		if st.shm_listen_fd >= 0 && st.shm_ring.valid {
+			for len(shm_clients) < STREAM_MAX_CLIENTS {
+				pfd, pok := shm_ctrl_accept_peer(st.shm_listen_fd, &st.shm_ring)
+				if !pok do break
+				need_kf := true
+				if has_last_shm_desc {
+					sent_ok, broken := shm_ctrl_try_send_desc(pfd, &last_shm_desc)
+					if broken {
+						shm_ctrl_close_fd(pfd)
+						continue
+					}
+					if sent_ok do need_kf = false
+				} else {
+					force_capture = true
+				}
+				append(&shm_clients, Stream_Shm_Client{fd = pfd, needs_keyframe = need_kf, alive = true})
+				sync.mutex_lock(&st.stat_mu)
+				st.clients_count = len(clients) + len(shm_clients)
+				sync.mutex_unlock(&st.stat_mu)
+			}
+		}
+
 		// 3. When no viewers are attached: 0 captures, 0 KB/s, minimal idle sleep.
-		if len(clients) == 0 {
+		if len(clients) == 0 && len(shm_clients) == 0 {
 			sync.mutex_lock(&st.stat_mu)
 			st.idle = true
 			st.current_fps = 0
@@ -1162,12 +1204,29 @@ stream_cdp_thread_proc :: proc(st: ^Live_Stream) {
 			append(&last_jpeg, ..jpeg)
 			last_hash = h
 			has_last_frame = true
+			if st.shm_ring.valid {
+				if desc, dok := shm_ring_publish(
+					&st.shm_ring,
+					last_jpeg[:],
+					.Jpeg,
+					u16(clamp(st.width, 0, 65535)),
+					u16(clamp(st.height, 0, 65535)),
+					0,
+					u32(st.frames_sent + 1),
+				); dok {
+					last_shm_desc = desc
+					has_last_shm_desc = true
+				}
+			}
 		}
 
 		// Check if any newly connected client still needs its initial frame.
 		any_needs_kf := false
 		for &cl in clients {
 			if cl.alive && cl.needs_keyframe { any_needs_kf = true; break }
+		}
+		for &sc in shm_clients {
+			if sc.alive && sc.needs_keyframe { any_needs_kf = true; break }
 		}
 
 		if !changed && !any_needs_kf {
@@ -1183,22 +1242,59 @@ stream_cdp_thread_proc :: proc(st: ^Live_Stream) {
 			continue
 		}
 
-		pkt := make([]u8, 1 + len(last_jpeg), context.temp_allocator)
-		pkt[0] = 0x04
-		copy(pkt[1:], last_jpeg[:])
-		bframe := ws_encode_frame(.Binary, pkt, mask = false, allocator = context.temp_allocator)
-
 		sent_any := false
 		sent_bytes: u64 = 0
-		for &cl in clients {
-			if !cl.alive do continue
-			if !changed && !cl.needs_keyframe do continue
-			if stream_send_all(cl.sock, bframe, 500) {
-				cl.needs_keyframe = false
-				sent_any = true
-				sent_bytes += u64(len(bframe))
-			} else {
-				cl.alive = false
+
+		// 4a. Zero-copy local shm control-lane broadcast (64-byte descriptors, non-blocking).
+		if has_last_shm_desc && len(shm_clients) > 0 {
+			any_shm_dead := false
+			for &sc in shm_clients {
+				if !sc.alive { any_shm_dead = true; continue }
+				if !changed && !sc.needs_keyframe do continue
+				sent_ok, broken := shm_ctrl_try_send_desc(sc.fd, &last_shm_desc)
+				if broken {
+					sc.alive = false
+					any_shm_dead = true
+				} else if sent_ok {
+					sc.needs_keyframe = false
+					sent_any = true
+					sent_bytes += SHM_DESC_BYTES
+				}
+			}
+			if any_shm_dead {
+				w_idx := 0
+				for i := 0; i < len(shm_clients); i += 1 {
+					if shm_clients[i].alive {
+						if w_idx != i do shm_clients[w_idx] = shm_clients[i]
+						w_idx += 1
+					} else if shm_clients[i].fd >= 0 {
+						shm_ctrl_close_fd(shm_clients[i].fd)
+					}
+				}
+				resize(&shm_clients, w_idx)
+				sync.mutex_lock(&st.stat_mu)
+				st.clients_count = len(clients) + len(shm_clients)
+				sync.mutex_unlock(&st.stat_mu)
+			}
+		}
+
+		// 4b. Backwards-compatible WebSocket binary 0x04 JPEG broadcast for HTTP/WS viewers.
+		if len(clients) > 0 {
+			pkt := make([]u8, 1 + len(last_jpeg), context.temp_allocator)
+			pkt[0] = 0x04
+			copy(pkt[1:], last_jpeg[:])
+			bframe := ws_encode_frame(.Binary, pkt, mask = false, allocator = context.temp_allocator)
+
+			for &cl in clients {
+				if !cl.alive do continue
+				if !changed && !cl.needs_keyframe do continue
+				if stream_send_all(cl.sock, bframe, 500) {
+					cl.needs_keyframe = false
+					sent_any = true
+					sent_bytes += u64(len(bframe))
+				} else {
+					cl.alive = false
+				}
 			}
 		}
 
@@ -1233,6 +1329,17 @@ stream_destroy_entry :: proc(st: ^Live_Stream) {
 	if st.listener_open {
 		net.close(st.listener)
 		st.listener_open = false
+	}
+	if st.shm_listen_fd >= 0 {
+		shm_ctrl_close_fd(st.shm_listen_fd)
+		st.shm_listen_fd = -1
+	}
+	if len(st.shm_sock_path) > 0 {
+		cua_unlink_file(st.shm_sock_path)
+		delete(st.shm_sock_path)
+	}
+	if st.shm_ring.valid {
+		shm_ring_destroy(&st.shm_ring)
 	}
 	if st.backend == .Reflex_H264 && (len(st.reflex_stream_id) > 0 || st.window_id != 0) {
 		_, _ = reflex_sidecar_stream_stop(st.reflex_stream_id, st.window_id)
@@ -1364,6 +1471,11 @@ stream_write_entry_json :: proc(sb: ^strings.Builder, st: ^Live_Stream, include_
 		if st.encode_ms > 0 do fmt.sbprintf(sb, `,"encode_ms":%.2f`, st.encode_ms)
 		if st.first_idr_ms > 0 do fmt.sbprintf(sb, `,"first_idr_ms":%.2f`, st.first_idr_ms)
 	}
+	if st.shm_ring.valid && len(st.shm_sock_path) > 0 {
+		strings.write_string(sb, `,"shm_socket":`)
+		write_json_string(sb, st.shm_sock_path)
+		fmt.sbprintf(sb, `,"shm_ring_id":%d`, st.shm_ring.ring_id)
+	}
 	strings.write_byte(sb, '}')
 }
 
@@ -1411,6 +1523,7 @@ stream_start_reflex :: proc(
 	st.window_id = wid
 	st.encode_ms = rres.encode_ms
 	st.first_idr_ms = rres.first_idr_ms
+	st.shm_listen_fd = -1
 	st.active = true
 	append(&g_streams, st)
 	sync.mutex_unlock(&g_stream_mu)
@@ -1476,6 +1589,18 @@ stream_start_cdp :: proc(
 	st.tab_ws_url = strings.clone(tab.ws_url)
 	st.listener = listener
 	st.listener_open = true
+	st.shm_listen_fd = -1
+	if ring, rok := shm_ring_create(SHM_RING_DEFAULT_SLOT_BYTES); rok {
+		spath := fmt.aprintf("%s/dcua-str-%d-%s.sock", cua_tmp_dir(), os.get_pid(), st.id)
+		if lfd, lok := shm_ctrl_listen(spath); lok {
+			st.shm_ring = ring
+			st.shm_listen_fd = lfd
+			st.shm_sock_path = spath
+		} else {
+			delete(spath)
+			shm_ring_destroy(&ring)
+		}
+	}
 	st.active = true
 	st.worker = thread.create_and_start_with_poly_data(st, stream_cdp_thread_proc)
 	append(&g_streams, st)

@@ -241,7 +241,7 @@ acp_launch_prepare :: proc(th: ^Store_Thread, spec: Model_Spec, prompt: string, 
 @(private = "file")
 acp_send :: proc(job: ^Daemon_Job, line: string) -> bool {
 	if job.stdin_fd <= 0 do return false
-	if !daemon_send_line(job.stdin_fd, line) {
+	if !daemon_job_send_line(job.stdin_fd, line) { // daemon_out.odin: queued, never waits for the agent
 		diri_fd_close(job.stdin_fd)
 		job.stdin_fd = -1
 		return false

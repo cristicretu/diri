@@ -1,5 +1,8 @@
 package diri
 
+import "core:fmt"
+import "core:strings"
+
 
 // Every user-facing string, in the three languages Diri ships. Picking a language in the page
 // switches this copy and the mini Diri at once. Mock content (messages, session titles) is
@@ -570,4 +573,41 @@ wl_t :: #force_inline proc(s: WL_S) -> string {
 wl_counts_swapped :: proc(s: WL_S) -> bool {
 	if wl.choices.locale != .ZH do return false
 	return s == .Diri1_Detail || s == .History_Detail || s == .Herdr_Detail || s == .Rex_Detail
+}
+
+// "1 sessions" -> "1 session", for the count templates.
+wl_singular_ones :: proc(text: string) -> string {
+	EN :: [8][2]string{{"sessions", "session"}, {"projects", "project"}, {"hosts", "host"}, {"notes", "note"}, {"conversations", "conversation"}, {"panes", "pane"}, {"workspaces", "workspace"}, {"worktrees", "worktree"}}
+	ES :: [8][2]string{{"sesiones", "sesión"}, {"proyectos", "proyecto"}, {"hosts", "host"}, {"notas", "nota"}, {"conversaciones", "conversación"}, {"paneles", "panel"}, {"espacios", "espacio"}, {"árboles", "árbol"}}
+	out := text
+	switch wl.choices.locale {
+	case .EN:
+		for pr in EN do out = wl_replace_one_count(out, pr[0], pr[1])
+	case .ES:
+		for pr in ES do out = wl_replace_one_count(out, pr[0], pr[1])
+	case .ZH:
+	}
+	return out
+}
+
+@(private = "file")
+wl_replace_one_count :: proc(text, plural, single: string) -> string {
+	out := text
+	needle := fmt.tprintf("1 %s", plural)
+	from := 0
+	for {
+		i := strings.index(out[from:], needle)
+		if i < 0 do break
+		i += from
+		end := i + len(needle)
+		lead_ok := i == 0 || out[i - 1] == ' '
+		tail_ok := end == len(out) || out[end] == ',' || out[end] == ' '
+		if lead_ok && tail_ok {
+			out = fmt.tprintf("%s1 %s%s", out[:i], single, out[end:])
+			from = i + 2 + len(single)
+		} else {
+			from = end
+		}
+	}
+	return out
 }

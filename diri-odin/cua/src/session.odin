@@ -35,18 +35,21 @@ Agent_Session :: struct {
 	snaps:         [2]Ui_Snapshot,
 	curr_idx:      int,
 
-	focus_note:    string, // set when an app came to the front during the running batch (heap)
-	vision_mode:   bool,   // sticky when cua_observe(mode:"vision") was requested on a desktop window
-	atlas:         Scroll_Atlas, // bounded virtual scroll working memory (32 pages / 2,048 entries)
+	focus_note:           string, // set when an app came to the front during the running batch (heap)
+	vision_mode:          bool,   // sticky when cua_observe(mode:"vision") was requested on a desktop window
+	snapshot_is_filtered: bool,   // true when curr snapshot came from a queried/filtered observe
+	atlas:                Scroll_Atlas, // bounded virtual scroll working memory (32 pages / 2,048 entries)
+	coord_crops:          Coord_Crop_Cache, // lazy 16-slot micro-crop cache for raw (x, y) fast_path targets
 	last_used_at:  time.Time,
 	last_snap_at:  time.Time,
 }
 
 Session_Manager :: struct {
-	sessions:    [MAX_SESSIONS]Agent_Session,
-	motion_log:  [dynamic]Motion_Event, // Recent cursor events (bounded ring, max 64)
-	overlay_on:  bool,
-	tint:        u32, // agent's sidebar icon colour (DIRI_CUA_TINT, 0xRRGGBBAA); 0 = neutral
+	sessions:         [MAX_SESSIONS]Agent_Session,
+	virtual_displays: [MAX_VIRTUAL_DISPLAYS]Virtual_Display_Owner,
+	motion_log:       [dynamic]Motion_Event, // Recent cursor events (bounded ring, max 64)
+	overlay_on:       bool,
+	tint:             u32, // agent's sidebar icon colour (DIRI_CUA_TINT, 0xRRGGBBAA); 0 = neutral
 }
 
 session_manager_init :: proc(sm: ^Session_Manager, enable_overlay := true) {
@@ -60,6 +63,7 @@ session_manager_destroy :: proc(sm: ^Session_Manager) {
 	for i := 0; i < MAX_SESSIONS; i += 1 {
 		session_release_slot(sm, u32(i))
 	}
+	vdisp_release_all(sm)
 	for ev in sm.motion_log {
 		delete(ev.surface_id)
 		delete(ev.agent_name)
@@ -98,6 +102,7 @@ session_acquire :: proc(
 	if existing := session_find_by_surface(sm, surface_id); existing != nil {
 		if existing.agent_id == eff_agent {
 			existing.last_used_at = time.now()
+			vdisp_touch_surface(sm, surface_id)
 			return existing, ""
 		}
 		return nil, fmt.tprintf("surface %s is already leased by %s", surface_id, existing.agent_id)
@@ -149,6 +154,8 @@ session_release_slot :: proc(sm: ^Session_Manager, slot: u32) {
 		cua_hal_cursor_overlay(&hide_ev)
 	}
 	coord_lease_release(s.surface_id)
+	// Automatically tear down any virtual display owned by this session's surface.
+	_ = vdisp_release_for_surface(sm, s.surface_id)
 	// Close any warm per-window Reflex 120 Hz SCStream when this session is released.
 	if pref := surface_id_prefix(s.surface_id); pref == "mirror" || pref == "win" {
 		if colon := strings.index_byte(s.surface_id, ':'); colon > 0 {
@@ -163,6 +170,7 @@ session_release_slot :: proc(sm: ^Session_Manager, slot: u32) {
 	delete(s.arena_backing[0])
 	delete(s.arena_backing[1])
 	scroll_atlas_destroy(&s.atlas)
+	coord_crop_cache_destroy(&s.coord_crops)
 	s^ = {}
 }
 
@@ -198,6 +206,8 @@ session_release_idle :: proc(sm: ^Session_Manager, max_idle: time.Duration, skip
 			released += 1
 		}
 	}
+	// Also reap any standalone (unbound) virtual displays that have been idle longer than max_idle.
+	released += vdisp_release_idle(sm, max_idle, skip_surface)
 	return released
 }
 
@@ -220,6 +230,8 @@ session_commit_snapshot :: proc(
 	url_or_app: string,
 	raw_nodes: []Ui_Node,
 	max_nodes: int,
+	find := "",
+	window_id := u32(0),
 ) -> (prev: ^Ui_Snapshot, curr: ^Ui_Snapshot) {
 	prev_idx := s.curr_idx
 	next_idx := s.seq == 0 ? 0 : (1 - s.curr_idx)
@@ -238,8 +250,9 @@ session_commit_snapshot :: proc(
 		kind       = kind,
 		title      = strings.clone(title, a),
 		url_or_app = strings.clone(url_or_app, a),
+		window_id  = window_id,
 	}
-	compact_nodes_into_snapshot(raw_nodes, dst, max_nodes, a)
+	compact_nodes_into_snapshot(raw_nodes, dst, max_nodes, a, find)
 	content_same := false
 	if s.seq >= 2 && s.tree_revision > 0 {
 		prev_snap := &s.snaps[prev_idx]
@@ -251,7 +264,9 @@ session_commit_snapshot :: proc(
 		s.tree_revision = max(s.tree_revision + 1, now_us)
 	}
 	dst.revision = s.tree_revision
+	target_guard_populate_snapshot(dst, window_id, a)
 	s.curr_idx = next_idx
+	s.snapshot_is_filtered = len(strings.trim_space(find)) > 0
 	scroll_atlas_index_snapshot(&s.atlas, dst)
 
 	if s.seq >= 2 {
@@ -343,6 +358,8 @@ Batch_Report :: struct {
 	rewound:        bool,
 	// Post-action Eye-Hand Micro-Critic report (populated when `critic: true` is set):
 	critic:         Critic_Report,
+	// Pre-action Act-Time Target Guard report (populated when `fast_path: "shadow"|"guard"`):
+	guard:          Target_Guard_Report,
 	// Structured audio-control receipt (populated when `op: "mute"` runs in this batch):
 	mute_result:    Mute_Result,
 }
@@ -361,6 +378,18 @@ session_note_focus :: proc(s: ^Agent_Session, note: string) {
 
 // Executes an atomic batch of actions on `surface_id`, emitting cursor telemetry
 // for each step, settling cleanly, and returning a compact structural diff.
+@(private = "file")
+action_semantic_query_name :: proc(act: Action) -> string {
+	#partial switch a in act {
+	case Act_Click:  if a.ref == 0 do return a.name
+	case Act_Fill:   if a.ref == 0 do return a.name
+	case Act_Hover:  if a.ref == 0 do return a.name
+	case Act_Clear:  if a.ref == 0 do return a.name
+	case Act_Select: if a.ref == 0 do return a.name
+	}
+	return ""
+}
+
 session_act_batch :: proc(
 	reg: ^Surface_Registry,
 	sm: ^Session_Manager,
@@ -370,9 +399,15 @@ session_act_batch :: proc(
 	stop_on_change := false,
 	allocator := context.allocator,
 	skip_final_observe := false,
+	batch_locked_input := false,
+	fast_path := Fast_Path_Mode.Off,
 ) -> Batch_Report {
 	t0 := time.now()
 	report: Batch_Report
+	if fast_path != .Off {
+		report.guard.active = true
+		report.guard.mode = fast_path
+	}
 	surface_id := surface_id
 	if continuity_is_logical_alias(surface_id) {
 		rsid, rok, rerr := continuity_resolve_surface(reg, sm, surface_id, context.temp_allocator)
@@ -397,10 +432,12 @@ session_act_batch :: proc(
 	}
 
 	audio_only := batch_is_audio_control_only(actions)
+	initial_locked := have_batch_info && locked_input_should_enforce(batch_info) && locked_input_is_screen_locked()
+	batch_used_locked := false
 
 	// Ensure we have at least one snapshot so @refs can resolve (skip for pure audio/control batches
-	// like `op: "mute"` so we never stall waiting for mirror video frames or Vision OCR).
-	if s.seq == 0 && !audio_only {
+	// like `op: "mute"` and skip when screen-locked so locked-screen delivery never performs AX readback).
+	if s.seq == 0 && !audio_only && !initial_locked {
 		if _, oerr := registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator); len(oerr) > 0 {
 			report.error_msg = strings.clone(oerr, allocator)
 			return report
@@ -408,11 +445,13 @@ session_act_batch :: proc(
 	}
 
 	is_mirror := surface_id_prefix(surface_id) == "mirror"
+	is_desktop := surface_id_prefix(surface_id) == "win"
 	if is_mirror && !audio_only do cua_sync_mirror_audio_for_surface(reg, surface_id)
 	last_was_wait := false
 	last_committed_fresh := false
 	last_was_home := false
 	last_was_piped_harvest := false
+	last_step_dmg_tok: u64 = 0
 	prev_state_name := ""
 	obs_state_tmp := ""
 	harvested := make([dynamic]string, 0, 0, allocator)
@@ -444,9 +483,21 @@ session_act_batch :: proc(
 			continue
 		}
 		snap := session_curr_snapshot(s)
+		// If an earlier step in this batch ran under screen-lock keys-only delivery and the Mac
+		// unlocked before the next mutating step, abort cleanly instead of bleeding into the user's session.
+		if batch_used_locked && action_is_mutating(act) && have_batch_info {
+			mid_st := locked_input_probe_window(batch_info.pid, batch_info.window_id)
+			cont := decide_locked_input_continue(mid_st)
+			if !cont.allow {
+				report.stopped_early = true
+				report.error_msg = strings.clone(cont.detail, allocator)
+				break
+			}
+		}
+		step_locked_mode := initial_locked || batch_used_locked
 		v_opts := action_verify_opts(act)
-		want_verify := len(v_opts.verify_state) > 0 || v_opts.auto_rewind
-		want_learn := len(v_opts.state_name) > 0
+		want_verify := !step_locked_mode && (len(v_opts.verify_state) > 0 || v_opts.auto_rewind)
+		want_learn := !step_locked_mode && len(v_opts.state_name) > 0
 
 		// Pre-step visual checkpoint (Reflex) or <0.3ms frame_hash snapshot (fallback)
 		// when self-verification or auto-rewind is requested on this step.
@@ -488,15 +539,54 @@ session_act_batch :: proc(
 			}
 		}
 
+		// Arm ScreenCaptureKit DamageSignal right before executing the desktop/mirror action
+		// so post-action settles wake immediately on the first repainted frame (fixed timeout is ceiling).
+		step_dmg_tok: u64 = 0
+		if !reg.mock_only && !step_locked_mode && batch_wid != 0 && (is_mirror || is_desktop) {
+			if _, is_hover := act.(Act_Hover); !is_hover {
+				step_dmg_tok = damage_settle_arm(batch_wid)
+			}
+		}
+
 		h_act, is_h_pre := act.(Act_Harvest_List)
 		piped_harvest := is_h_pre && len(h_act.into) > 0
 		pipe_tmp_rows := make([dynamic]string, 0, 0, context.temp_allocator)
 		info_ptr: ^Surface_Info = have_batch_info ? &batch_info : nil
-		ok, aerr := registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr)
+		step_used_locked := false
+		guard_ptr: ^Target_Guard_Report = fast_path != .Off ? &report.guard : nil
+		ok, aerr := registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr, batch_locked_input, &step_used_locked, fast_path, guard_ptr, allocator)
+		if !ok && !step_locked_mode && !step_used_locked && strings.has_prefix(aerr, "no element matches ") {
+			// If the cached snapshot was filtered by a prior `cua_find`/`cua_observe(find:...)`,
+			// refresh the full unfiltered snapshot once so semantic selectors for other controls
+			// in the same window resolve cleanly.
+			if s.snapshot_is_filtered {
+				if _, oerr := registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator); len(oerr) == 0 {
+					snap = session_curr_snapshot(s)
+					ok, aerr = registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr, batch_locked_input, &step_used_locked, fast_path, guard_ptr, allocator)
+				}
+			}
+			// If a semantic-name action still missed (e.g. target sits past a dense 400-row table
+			// that saturated the 256-node unfiltered cap), run a targeted in-traversal query walk!
+			if !ok && strings.has_prefix(aerr, "no element matches ") {
+				if qname := strings.trim_space(action_semantic_query_name(act)); len(qname) > 0 {
+					if _, oerr := registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator, qname, false); len(oerr) == 0 {
+						snap = session_curr_snapshot(s)
+						ok, aerr = registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr, batch_locked_input, &step_used_locked, fast_path, guard_ptr, allocator)
+					}
+				}
+			}
+		}
+		if step_used_locked {
+			batch_used_locked = true
+		}
 		if !ok {
+			if step_used_locked || report.guard.target_changed {
+				report.stopped_early = true
+			}
 			report.error_msg = strings.clone(aerr, allocator)
 			break
 		}
+		last_step_dmg_tok = step_dmg_tok
 		if piped_harvest {
 			prows := make([]Pipe_Row, len(pipe_tmp_rows), context.temp_allocator)
 			for row_txt, ri in pipe_tmp_rows {
@@ -517,6 +607,8 @@ session_act_batch :: proc(
 		report.executed += 1
 
 		// Post-action Human Eye-Hand Micro-Critic (5ms ocr_delta / AXValue / 0.36ms canvas_inspect).
+		// Strictly skipped during locked-screen keys-only delivery (no AX/OCR readback).
+		if !batch_used_locked && !initial_locked {
 		#partial switch ca in act {
 		case Act_Fill:
 			if ca.critic {
@@ -552,6 +644,7 @@ session_act_batch :: proc(
 					}
 				}
 			}
+		}
 		}
 
 		// Self-verifying post-step receipt: classify visual state, retry once if stuck
@@ -659,9 +752,14 @@ session_act_batch :: proc(
 		}
 		last_was_home = is_home
 
-		if stop_on_change && report.executed < len(actions) {
+		if stop_on_change && report.executed < len(actions) && !batch_used_locked && !initial_locked {
 			prev_hash := snap != nil ? snap.hash : 0
-			if is_mirror && !is_wait do time.sleep((is_home ? 300 : 140) * time.Millisecond)
+			if is_mirror && !is_wait {
+				ceil := is_home ? 300 : 140
+				_, _ = damage_settle_wait(batch_wid, step_dmg_tok, ceil, ceil)
+			} else if is_desktop && !is_wait && step_dmg_tok != 0 {
+				_, _ = damage_settle_wait(batch_wid, step_dmg_tok, 120, 0)
+			}
 			_, _ = registry_observe(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, context.temp_allocator)
 			after := session_curr_snapshot(s)
 			if after != nil && after.hash != prev_hash {
@@ -691,7 +789,8 @@ session_act_batch :: proc(
 					_, _ = registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator)
 				}
 			} else if !is_wait && !next_is_wait && !prev_is_key {
-				// Use Metal wait_stable on Home transitions when Reflex is running; otherwise keep safe beat.
+				// Use Metal wait_stable on Home transitions when Reflex is running; otherwise
+				// wake immediately on first ScreenCaptureKit damage frame (fixed timeout is ceiling).
 				used_stable := false
 				if is_home && reflex_sidecar_ready_for_wait() {
 					if info, found := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator); found && info.window_id != 0 {
@@ -701,7 +800,8 @@ session_act_batch :: proc(
 					}
 				}
 				if !used_stable {
-					time.sleep((is_home ? 280 : 55) * time.Millisecond)
+					ceil := is_home ? 280 : 55
+					_, _ = damage_settle_wait(batch_wid, step_dmg_tok, ceil, ceil)
 				}
 			}
 		}
@@ -711,7 +811,23 @@ session_act_batch :: proc(
 		report.observed_state = strings.clone(obs_state_tmp, allocator)
 	}
 
-	if (skip_final_observe || last_was_piped_harvest || audio_only) && len(report.error_msg) == 0 {
+	// Strict keys-only locked-screen delivery: never perform AX/OCR readback after typing/keys.
+	if batch_used_locked || initial_locked {
+		if len(report.error_msg) == 0 {
+			report.diff_text = strings.clone("locked_input: keys-only delivery (AX readback skipped)", allocator)
+		}
+		if len(s.focus_note) > 0 {
+			report.foreground = strings.clone(s.focus_note, allocator)
+			delete(s.focus_note)
+			s.focus_note = ""
+		}
+		report.harvested = harvested[:]
+		report.elapsed_ms = time.duration_milliseconds(time.since(t0))
+		return report
+	}
+
+	fast_path_clean := fast_path == .Guard && !report.guard.target_changed && len(report.error_msg) == 0
+	if (skip_final_observe || fast_path_clean || last_was_piped_harvest || audio_only) && len(report.error_msg) == 0 {
 		if len(s.focus_note) > 0 {
 			report.foreground = strings.clone(s.focus_note, allocator)
 			delete(s.focus_note)
@@ -723,7 +839,8 @@ session_act_batch :: proc(
 	}
 
 	// Let mirrored iPhone video streams deliver the post-action frame before OCR diffing.
-	// Prefer 120 Hz Metal GPU settle when Reflex is listening; otherwise use adaptive sleep.
+	// Prefer 120 Hz Metal GPU settle when Reflex is listening, then ScreenCaptureKit
+	// DamageSignal first-repaint wake, with the fixed timeout kept strictly as a ceiling.
 	if is_mirror && report.executed > 0 && !last_was_wait {
 		used_reflex_settle := false
 		if batch_wid != 0 && reflex_sidecar_daemon_listening() {
@@ -735,7 +852,8 @@ session_act_batch :: proc(
 			}
 		}
 		if !used_reflex_settle {
-			time.sleep((last_was_home ? 240 : 110) * time.Millisecond)
+			ceil := last_was_home ? 240 : 110
+			_, _ = damage_settle_wait(batch_wid, last_step_dmg_tok, ceil, ceil)
 		}
 	}
 
@@ -755,7 +873,8 @@ session_act_batch :: proc(
 		diff_text, dstats, oerr = registry_observe_with_stats(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, allocator)
 		if is_mirror && report.executed > 0 && !last_was_wait && len(oerr) == 0 &&
 		   dstats.added == 0 && dstats.removed == 0 && dstats.changed == 0 {
-			time.sleep(140 * time.Millisecond)
+			retry_tok := (!reg.mock_only && batch_wid != 0) ? damage_settle_arm(batch_wid) : 0
+			_, _ = damage_settle_wait(batch_wid, retry_tok, 140, 140)
 			delete(diff_text, allocator)
 			diff_text, dstats, oerr = registry_observe_with_stats(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, allocator)
 		}

@@ -256,6 +256,28 @@ function pageSnapshot() {
     if (!id) { id = 'e' + (++n); e.setAttribute('data-diri-ref', id); }
     return id;
   };
+  const fpMap = (window.__diriRefFp = window.__diriRefFp || Object.create(null));
+  const recordFp = (el, id, rl, lb) => {
+    if (!el || !id) return;
+    try {
+      const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      const vw = Math.max(window.innerWidth || 1280, 1);
+      const vh = Math.max(window.innerHeight || 900, 1);
+      const sx = window.scrollX || 0, sy = window.scrollY || 0;
+      fpMap[id] = {
+        tag: el.tagName || '',
+        role: rl || kind(el),
+        label: lb !== undefined ? lb : name(el),
+        x: r ? +(r.left / vw).toFixed(4) : 0,
+        y: r ? +(r.top / vh).toFixed(4) : 0,
+        w: r ? +(r.width / vw).toFixed(4) : 0,
+        h: r ? +(r.height / vh).toFixed(4) : 0,
+        dx: r ? +((r.left + sx) / vw).toFixed(4) : 0,
+        dy: r ? +((r.top + sy) / vh).toFixed(4) : 0,
+        sx, sy,
+      };
+    } catch {}
+  };
   const kind = (e) => {
     const r = e.getAttribute('role');
     if (r) return r;
@@ -286,8 +308,12 @@ function pageSnapshot() {
   };
   // at: what takes the click when the input itself is hidden.
   const control = (e, at) => {
-    let s = '@' + ref(at || e) + ' ' + kind(e);
+    const targetEl = at || e;
+    const rid = ref(targetEl);
+    const rk = kind(e);
     const l = name(e);
+    recordFp(targetEl, rid, rk, l);
+    let s = '@' + rid + ' ' + rk;
     if (l) s += ' ' + q(l);
     if (e.tagName === 'A') {
       const h = e.getAttribute('href') || '';
@@ -324,7 +350,9 @@ function pageSnapshot() {
         }
         const sort = r === 'columnheader' ? c.getAttribute('aria-sort') : '';
         if (sort && sort !== 'none') lbl += ' sort=' + sort;
-        s += ' [' + lbl + '](@' + ref(c) + ') ';
+        const cid = ref(c);
+        recordFp(c, cid, kind(c), name(c));
+        s += ' [' + lbl + '](@' + cid + ') ';
       }
       else s += ' ' + inline(c) + ' ';
     }
@@ -852,7 +880,7 @@ function pageReadRef(sel, role, name, nth, maxChars) {
 // Draws the agent cursor along a Cubic Bezier signature_arc with MinJerk easing,
 // Arrow <-> I-beam caret <-> Grabbing hand morph, click squish, impact ripple, target highlight,
 // and continuous persistent visibility across multi-minute LLM thinking gaps & navigations (0 JS timers).
-function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth, prevPos, allowTextMatch) {
+function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth, prevPos, allowTextMatch, fastPath, refKey) {
   const mode = (modeOrTyping === 'typing' || modeOrTyping === 'grab' || modeOrTyping === 'arrow')
     ? modeOrTyping : (modeOrTyping ? 'typing' : 'arrow');
   const typing = mode === 'typing';
@@ -1019,6 +1047,70 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
   let hit = null;
   if (sel) hit = findDeep(document, sel, 0, 0);
   else if (role || name) hit = findSemantic(role, name, nth);
+  let guardShadow = null;
+  if ((fastPath === 'guard' || fastPath === 'shadow') && refKey) {
+    const rk = String(refKey).replace(/^@/, '');
+    const fp = (window.__diriRefFp && window.__diriRefFp[rk]) || null;
+    const vw = Math.max(window.innerWidth || 1280, 1);
+    const vh = Math.max(window.innerHeight || 900, 1);
+    const regStr = (r) => {
+      const rw = Math.min(0.5, Math.max(0.12, (r ? r.width / vw : 0.12) * 2));
+      const rh = Math.min(0.5, Math.max(0.12, (r ? r.height / vh : 0.12) * 2));
+      const cx = r ? (r.left + r.width / 2) / vw : (fp ? fp.x + fp.w / 2 : 0.5);
+      const cy = r ? (r.top + r.height / 2) / vh : (fp ? fp.y + fp.h / 2 : 0.5);
+      const gx = Math.max(0, Math.min(1 - rw, cx - rw / 2));
+      const gy = Math.max(0, Math.min(1 - rh, cy - rh / 2));
+      return `${gx.toFixed(3)},${gy.toFixed(3)},${rw.toFixed(3)},${rh.toFixed(3)}`;
+    };
+    const norm = (s) => clean(s).toLowerCase();
+    let gReason = '', gDetail = '', gReg = regStr(null);
+    const el = hit && hit.el;
+    if (!el || !isShown(el)) {
+      gReason = 'gone';
+      gDetail = el ? 'element is hidden or zero-size' : 'element removed from DOM';
+    } else if (fp) {
+      const r0 = el.getBoundingClientRect();
+      gReg = regStr(r0);
+      const curTag = el.tagName || '';
+      const curRole = kind(el);
+      const curLbl = elLabel(el);
+      const curW = r0.width / vw, curH = r0.height / vh;
+      const sameScroll = Math.abs((window.scrollX || 0) - (fp.sx || 0)) < 2 && Math.abs((window.scrollY || 0) - (fp.sy || 0)) < 2;
+      const curX = sameScroll ? (r0.left / vw) : ((r0.left + (window.scrollX || 0)) / vw);
+      const curY = sameScroll ? (r0.top / vh) : ((r0.top + (window.scrollY || 0)) / vh);
+      const expX = sameScroll ? fp.x : fp.dx;
+      const expY = sameScroll ? fp.y : fp.dy;
+      const pd = Math.max(Math.abs((curX + curW / 2) - (expX + fp.w / 2)), Math.abs((curY + curH / 2) - (expY + fp.h / 2)));
+      const dwA = Math.abs(curW - fp.w), dhA = Math.abs(curH - fp.h);
+      const sd = Math.max(dwA / Math.max(fp.w, 0.005), dhA / Math.max(fp.h, 0.005));
+      if ((fp.tag && curTag !== fp.tag) || (fp.role && curRole && curRole !== fp.role)) {
+        gReason = 'role_changed';
+        gDetail = `expected ${fp.tag}/${fp.role}, got ${curTag}/${curRole}`;
+      } else if (norm(fp.label) && norm(curLbl) !== norm(fp.label)) {
+        gReason = 'relabelled';
+        gDetail = `label changed from ${JSON.stringify(fp.label)} to ${JSON.stringify(curLbl)}`;
+      } else if (fp.w > 0.001 && fp.h > 0.001 && pd > 0.04) {
+        gReason = 'moved';
+        gDetail = `center shifted by ${pd.toFixed(3)}`;
+      } else if (fp.w > 0.001 && fp.h > 0.001 && sd > 0.35 && Math.max(dwA, dhA) > 0.015) {
+        gReason = 'resized';
+        gDetail = `size changed by ${Math.round(sd * 100)}%`;
+      } else if (r0.bottom > 0 && r0.top < vh && r0.right > 0 && r0.left < vw) {
+        const doc = el.ownerDocument || document;
+        const topEl = doc.elementFromPoint(r0.left + r0.width / 2, r0.top + r0.height / 2);
+        if (topEl && topEl !== el && !el.contains(topEl) && !topEl.contains(el)) {
+          gReason = 'hit_test_mismatch';
+          gDetail = `occluded by ${topEl.tagName || 'EL'}${topEl.id ? '#' + topEl.id : ''}`;
+        }
+      }
+    }
+    if (gReason) {
+      if (fastPath === 'guard') {
+        return { guardRefused: true, reason: gReason, detail: gDetail, region: gReg, ref: '@' + rk };
+      }
+      guardShadow = { reason: gReason, detail: gDetail, region: gReg, ref: '@' + rk };
+    }
+  }
   if ((sel || role || name) && !hit) return { missing: true };
   if (!hit && typing && document.activeElement && document.activeElement !== document.body && document.activeElement !== document.documentElement) {
     hit = { el: document.activeElement, ox: 0, oy: 0 };
@@ -1260,7 +1352,9 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
     }
     resolvedSel = `[data-diri-ref="${id}"]`;
   }
-  return { x, y, w, h, vw: innerWidth, vh: innerHeight, sel: resolvedSel, leftCheckbox, needsTrustedClick };
+  const outCur = { x, y, w, h, vw: innerWidth, vh: innerHeight, sel: resolvedSel, leftCheckbox, needsTrustedClick };
+  if (guardShadow) outCur.guardShadow = guardShadow;
+  return outCur;
 }
 
 // The agent let go of this tab: the cursor and the edge light fade out together, then go.
@@ -3851,8 +3945,21 @@ async function doStep(tab, msg, step, trusted, batchState) {
     const prevCur = tabCursors.get(tabId) || null;
     const wt0 = performance.now();
     let rewarmedHover = false;
+    const fpMode = (msg.fast_path === "guard" || msg.fast_path === "shadow") ? msg.fast_path : "";
+    const fpRef = sel && step.ref ? String(step.ref).replace(/^@/, "") : "";
     while (true) {
-      at = await runSafe(tabId, pageCursor, [sel, step.x ?? 0.5, step.y ?? 0.5, msg.tint || "", msg.who || "", step.op === "click", cursorMode, step.role || "", step.name || "", step.nth || 0, prevCur, step.op === "hover"]);
+      at = await runSafe(tabId, pageCursor, [sel, step.x ?? 0.5, step.y ?? 0.5, msg.tint || "", msg.who || "", step.op === "click", cursorMode, step.role || "", step.name || "", step.nth || 0, prevCur, step.op === "hover", fpMode, fpRef]);
+      if (at && at.guardRefused) {
+        if (batchState && batchState.guard) {
+          batchState.guard.checks += 1;
+          batchState.guard.refused = true;
+          batchState.guard.reason = at.reason || "gone";
+          batchState.guard.detail = at.detail || "target changed";
+          batchState.guard.region = at.region || "";
+          batchState.guard.ref = at.ref || ("@" + fpRef);
+        }
+        return `target_changed (${at.reason || "gone"}) ${at.ref || ("@" + fpRef)}: ${at.detail || "target changed"}`;
+      }
       if (!at || !at.missing) break;
       // If a button is inside a CSS :hover toolbar from the previous turn (e.g. Slack/Discord
       // Reply in thread / Add reaction), re-warm the last hover point via CDP mouseMoved once!
@@ -3875,6 +3982,16 @@ async function doStep(tab, msg, step, trusted, batchState) {
           : `no element matches role=${JSON.stringify(step.role || "")} name=${JSON.stringify(step.name || "")}`;
       }
       await sleep(35);
+    }
+    if (at && fpMode && fpRef && batchState && batchState.guard) {
+      batchState.guard.checks += 1;
+      if (at.guardShadow) {
+        batchState.guard.shadow_drifted = true;
+        batchState.guard.reason = at.guardShadow.reason || "changed";
+        batchState.guard.detail = at.guardShadow.detail || "";
+        batchState.guard.region = at.guardShadow.region || "";
+        batchState.guard.ref = at.guardShadow.ref || ("@" + fpRef);
+      }
     }
     if (at && typeof at.x === "number") {
       tabCursors.set(tabId, { x: at.x, y: at.y, nx: at.x / Math.max(at.vw || 1280, 1), ny: at.y / Math.max(at.vh || 800, 1), mode: cursorMode, tint: msg.tint || "", who: msg.who || "" });
@@ -4630,7 +4747,11 @@ const OPS = {
       const o = String(st && (st.op || st.action) || "").toLowerCase();
       return o === "scroll" || o === "swipe" || o === "scroll_to" || o === "scroll_to_top" || o === "wait";
     });
-    const batchState = { copied: "", dialog: null, notes: [], totalDrags, mutations: [] };
+    const fpMode = (msg.fast_path === "guard" || msg.fast_path === "shadow") ? msg.fast_path : "";
+    const batchState = {
+      copied: "", dialog: null, notes: [], totalDrags, mutations: [],
+      guard: fpMode ? { mode: fpMode, checks: 0, refused: false, shadow_drifted: false, reason: "none", detail: "", region: "", ref: "" } : null,
+    };
     spawnedBy.set(tab.id, []);
     let guardedWin = null;
     try {
@@ -4646,7 +4767,7 @@ const OPS = {
       for (let idx = 0; idx < stepsArr.length; ) {
         // Zero-copy in-page batching: coalesce >= 2 consecutive in-page steps (canvas strokes,
         // feed scrolls, keys, coord clicks) into ONE single executeScript round-trip + MutationObserver delta!
-        if (msg.via !== "cdp" && isInPageBatchable(stepsArr[idx], tab.url)) {
+        if (msg.via !== "cdp" && !fpMode && isInPageBatchable(stepsArr[idx], tab.url)) {
           let end = idx + 1;
           while (end < stepsArr.length && isInPageBatchable(stepsArr[end], tab.url)) end++;
           if (end - idx >= 2) {
@@ -4683,8 +4804,9 @@ const OPS = {
         }
         idx++;
       }
+      const fastGuardOk = fpMode === "guard" && !error && !(batchState.guard && batchState.guard.refused);
       if (!batchState.dialog) {
-        if (pureScrollBatch) {
+        if (pureScrollBatch || fastGuardOk) {
           await sleep(15);
         } else {
           await settle(tab.id, msg.fast_batch ? 2000 : 5000, msg.fast_batch ? 12 : 25);
@@ -4692,7 +4814,7 @@ const OPS = {
       }
       // Capture snapshot BEFORE detaching CDP so CSS `:hover`-revealed toolbars (e.g. Slack/Discord
       // message actions) stay visible in the returned snapshot!
-      if (!batchState.dialog && !msg.skip_snapshot && !(msg.fast_batch && !error)) {
+      if (!batchState.dialog && !msg.skip_snapshot && !(msg.fast_batch && !error) && !fastGuardOk) {
         try { snapText = await snapshotOf(tab.id); } catch {}
       }
     } finally {
@@ -4715,6 +4837,10 @@ const OPS = {
     if (batchState.dialog) out.dialog = batchState.dialog;
     if (batchState.notes.length) out.notes = batchState.notes;
     if (batchState.mutations.length) out.mutations = batchState.mutations;
+    if (batchState.guard) {
+      out.guard = batchState.guard;
+      if (batchState.guard.refused) out.target_changed = true;
+    }
     if (opened_tabs.length) out.opened_tabs = opened_tabs;
     return out;
   },

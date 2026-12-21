@@ -122,6 +122,7 @@ Script_Verify_Receipt :: struct {
 	ood_detected:   bool,
 	rewound:        bool,
 	critic:         Critic_Report,
+	guard:          Target_Guard_Report,
 	mute_result:    Mute_Result,
 }
 
@@ -140,6 +141,8 @@ script_run_chunk :: proc(
 	pipe_results_out: ^[dynamic]string = nil,
 	batch_critic := false,
 	batch_auto_fix := false,
+	batch_locked_input := false,
+	fast_path := Fast_Path_Mode.Off,
 ) -> (out_text: string, executed: int, err_msg: string) {
 	if len(chunk) == 0 do return "", 0, ""
 	if len(surface) == 0 {
@@ -154,23 +157,23 @@ script_run_chunk :: proc(
 	if ext_is_surface(surface) {
 		raw, merr := json.marshal(jarr, allocator = context.temp_allocator)
 		if merr != nil do return "", 0, strings.clone("could not marshal actions", allocator)
-		txt, err := ext_act(surface, string(raw), find_q, max_chars, allocator)
+		txt, err := ext_act(surface, string(raw), find_q, max_chars, allocator, false, fast_path)
 		if len(err) > 0 do return txt, 0, strings.clone(err, allocator)
 		return txt, len(chunk), ""
 	}
 
-	acts := mcp_parse_actions_array(jarr, context.temp_allocator, batch_critic, batch_auto_fix)
+	acts := mcp_parse_actions_array(jarr, context.temp_allocator, batch_critic, batch_auto_fix, batch_locked_input)
 	if len(acts) == 0 do return "", 0, ""
 
 	if surface_id_prefix(surface) == "tab" {
 		sess, lerr := session_acquire(ctx.sm, surface, agent)
 		if lerr != "" do return "", 0, strings.clone(lerr, allocator)
-		txt, err := ab_act(surface, acts[:], find_q, max_chars, allocator, ctx.sm, sess)
+		txt, err := ab_act(surface, acts[:], find_q, max_chars, allocator, ctx.sm, sess, false, fast_path)
 		if len(err) > 0 do return txt, 0, strings.clone(err, allocator)
 		return txt, len(acts), ""
 	}
 
-	rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, acts[:], stop_ch, allocator)
+	rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, acts[:], stop_ch, allocator, false, batch_locked_input, fast_path)
 	if harvested_out != nil {
 		for row in rep.harvested {
 			append(harvested_out, strings.clone(row, harvested_out.allocator))
@@ -189,6 +192,7 @@ script_run_chunk :: proc(
 		if rep.ood_detected do receipt_out.ood_detected = true
 		if rep.rewound do receipt_out.rewound = true
 		if rep.critic.ran do receipt_out.critic = rep.critic
+		if rep.guard.active do receipt_out.guard = rep.guard
 		if rep.mute_result.has_result {
 			receipt_out.mute_result = Mute_Result{
 				has_result = true,
@@ -364,6 +368,8 @@ mcp_run_script :: proc(
 	stop_ch := jbool(args, "stop_on_change", false)
 	batch_critic := jbool(args, "critic", false)
 	batch_auto_fix := jbool(args, "auto_fix", false)
+	batch_locked_input := jbool(args, "locked_input", false)
+	fast_path := mcp_parse_fast_path_arg(args)
 	find_q := jstr(args, "find")
 	max_chars := jint(args, "max_chars", 0)
 	wait_for := jstr(args, "wait_for")
@@ -411,7 +417,7 @@ mcp_run_script :: proc(
 			diff, n_exec, cerr := script_run_chunk(
 				ctx, cur_surface, agent, arr[i:j], stop_ch,
 				is_last ? find_q : "", is_last ? max_chars : 0, context.temp_allocator, &harvested, &receipt, &pipe_results,
-				batch_critic, batch_auto_fix,
+				batch_critic, batch_auto_fix, batch_locked_input, fast_path,
 			)
 			if len(diff) > 0 do last_diff = diff
 			script_collect_notes(&notes, diff)
@@ -427,7 +433,7 @@ mcp_run_script :: proc(
 
 		// Optional normal UI step: run in isolation, skip cleanly on failure.
 		if is_opt && !script_is_orchestration_op(op, aobj, cur_surface) {
-			diff, n_exec, cerr := script_run_chunk(ctx, cur_surface, agent, arr[i:i+1], false, "", 0, context.temp_allocator, &harvested, &receipt, &pipe_results, batch_critic, batch_auto_fix)
+			diff, n_exec, cerr := script_run_chunk(ctx, cur_surface, agent, arr[i:i+1], false, "", 0, context.temp_allocator, &harvested, &receipt, &pipe_results, batch_critic, batch_auto_fix, batch_locked_input, fast_path)
 			if len(cerr) > 0 {
 				skipped_opt += 1
 			} else {
@@ -935,6 +941,7 @@ mcp_run_script :: proc(
 	if receipt.ood_detected do strings.write_string(&sb, `,"ood_detected":true`)
 	if receipt.rewound do strings.write_string(&sb, `,"rewound":true`)
 	critic_write_json_fields(&sb, receipt.critic)
+	target_guard_write_json_fields(&sb, receipt.guard)
 	if receipt.mute_result.has_result {
 		fmt.sbprintf(&sb, `,"muted":%s,"persisted":%s,"pid":%d`,
 			receipt.mute_result.muted ? "true" : "false",

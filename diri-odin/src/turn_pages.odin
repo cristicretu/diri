@@ -1177,9 +1177,12 @@ turn_pages_draw_leaf :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Threa
 // The answer steps aside for a page turned over it.
 turn_pages_answer_aside :: proc(dl: ^Draw_List, q0: i32) {
 	if g.leaf_t <= 0 && !(g.phase == .Done && g.dx != 0) do return
+	a := 1 - g.leaf_t
+	dx := 64 * g.leaf_t + (g.leaf_t == 0 ? g.dx * 0.6 : 0)
 	for &q in dl.quads[q0:dl.count] {
-		a := 1 - g.leaf_t
-		q.x += 64 * g.leaf_t + (g.leaf_t == 0 ? g.dx * 0.6 : 0)
+		q.x += dx
+		// The clip moves with the quad: left behind, it cut letters off every word mid-swipe.
+		if q.clip_w > 0 do q.clip_x += dx
 		q.a *= a
 		q.border_a *= a
 	}
@@ -2202,6 +2205,7 @@ turn_pages_test_more :: proc() -> Rect {return g.more_r}
 turn_pages_test_front_h :: proc() -> f32 {return g.h}
 turn_pages_test_front :: proc() -> int {return g.front >= 0 && g.front < len(g.pages) ? g.pages[g.front].key : -1}
 turn_pages_test_proof :: proc() -> f32 {return g.proof_page.h}
+turn_pages_test_answer :: proc() -> Rect {return g.answer_r}
 // The opened steps on screen: how many, and where one of them is (-1: the earlier ones).
 turn_open_test_rows :: proc(key := -2) -> (n: int, r: Rect) {
 	for v in views do for h in v.hits[:v.hit_n] {

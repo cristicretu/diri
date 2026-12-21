@@ -1,0 +1,415 @@
+// Standalone unit + live-IPC test suite for `shims/linux_cua_shim.c`:
+//   - Unified `LinuxRoutes` compositor precedence (Umbriel, niri, Hyprland, Sway, KWin, GNOME, Wayland, X11)
+//   - niri multi-output tiled window geometry parser (`outputs` + `workspaces` + `windows`) + CLI stubs
+//   - Live AF_UNIX `UMBRIEL_SOCKET` IPC server E2E (list_windows, screenshot JPEG, click, move, scroll, key, type, drag, focus, close)
+//   - KDE KWin Wayland (`kdotool` + `spectacle` / `ScreenShot2` route) + Hyprland + X11 zero-regression checks
+//
+// Run on macOS or Linux:
+//   cc -O2 -Wall -Wextra -Werror -I../shims tests/linux_routes_test.c -o /tmp/linux_routes_test -lm -lpthread && /tmp/linux_routes_test
+
+#include "../shims/linux_cua_shim.c"
+
+#include <assert.h>
+#include <pthread.h>
+
+static int g_pass = 0;
+static int g_fail = 0;
+
+#define CHECK(cond, msg) do { \
+    if (cond) { g_pass++; } \
+    else { g_fail++; fprintf(stderr, "FAIL [%s:%d]: %s\n", __FILE__, __LINE__, (msg)); } \
+} while (0)
+
+static void clear_desktop_env(void) {
+    unsetenv("UMBRIEL_SOCKET");
+    unsetenv("NIRI_SOCKET");
+    unsetenv("HYPRLAND_INSTANCE_SIGNATURE");
+    unsetenv("SWAYSOCK");
+    unsetenv("KDE_FULL_SESSION");
+    unsetenv("XDG_CURRENT_DESKTOP");
+    unsetenv("DESKTOP_SESSION");
+    unsetenv("WAYLAND_DISPLAY");
+    unsetenv("DISPLAY");
+    unsetenv("XDG_RUNTIME_DIR");
+    g_wl_cache_count = 0;
+}
+
+static void write_stub_script(const char *dir, const char *name, const char *body) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    FILE *f = fopen(path, "w");
+    assert(f != NULL);
+    fputs("#!/bin/sh\n", f);
+    fputs(body, f);
+    fclose(f);
+    assert(chmod(path, 0755) == 0);
+}
+
+static void rm_tree_shallow(const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        char p[512];
+        snprintf(p, sizeof(p), "%s/%s", dir, de->d_name);
+        unlink(p);
+    }
+    closedir(d);
+    rmdir(dir);
+}
+
+// ── Test 1: LinuxRoutes Precedence Matrix ────────────────────────────────────
+
+static void test_linux_routes_precedence(const char *stub_dir, const char *sock_path) {
+    char saved_path[4096] = {0};
+    const char *orig_path = getenv("PATH");
+    if (orig_path) copy_str(saved_path, (int32_t)sizeof(saved_path), orig_path);
+    setenv("PATH", stub_dir, 1);
+
+    LinuxRoutes r;
+
+    // 1. Umbriel wins over everything when UMBRIEL_SOCKET exists on disk.
+    clear_desktop_env();
+    setenv("UMBRIEL_SOCKET", sock_path, 1);
+    setenv("NIRI_SOCKET", "/tmp/niri.sock", 1);
+    setenv("HYPRLAND_INSTANCE_SIGNATURE", "abc", 1);
+    setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+    setenv("DISPLAY", ":0", 1);
+    linux_detect_routes(&r);
+    CHECK(r.compositor == LINUX_COMP_UMBRIEL, "Umbriel has highest precedence when socket exists");
+    CHECK(r.wm == LINUX_WM_UMBRIEL, "Umbriel WM route");
+    CHECK(r.capture == LINUX_CAP_UMBRIEL, "Umbriel capture route");
+    CHECK(r.input == LINUX_IN_UMBRIEL, "Umbriel input route");
+
+    // 2. Stale non-existent UMBRIEL_SOCKET is ignored; falls through cleanly to niri.
+    clear_desktop_env();
+    setenv("UMBRIEL_SOCKET", "/tmp/definitely-does-not-exist-umbriel.sock", 1);
+    setenv("NIRI_SOCKET", "/tmp/niri-wayland-1.sock", 1);
+    setenv("WAYLAND_DISPLAY", "wayland-1", 1);
+    linux_detect_routes(&r);
+    CHECK(r.compositor == LINUX_COMP_NIRI, "Stale Umbriel falls through to niri");
+    CHECK(r.wm == LINUX_WM_NIRI, "niri WM route");
+    CHECK(r.capture == LINUX_CAP_NIRI, "niri capture route");
+    CHECK(r.input == LINUX_IN_YDOTOOL, "Wayland prefers ydotool input");
+
+    // 3. Hyprland detection via HYPRLAND_INSTANCE_SIGNATURE.
+    clear_desktop_env();
+    setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+    setenv("HYPRLAND_INSTANCE_SIGNATURE", "hypr-1234", 1);
+    linux_detect_routes(&r);
+    CHECK(r.compositor == LINUX_COMP_HYPRLAND, "Hyprland compositor detected");
+    CHECK(r.wm == LINUX_WM_HYPRLAND, "Hyprland WM route");
+    CHECK(r.capture == LINUX_CAP_GRIM, "Hyprland uses grim capture");
+
+    // 4. Sway detection via SWAYSOCK.
+    clear_desktop_env();
+    setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+    setenv("SWAYSOCK", "/run/user/1000/sway-ipc.sock", 1);
+    linux_detect_routes(&r);
+    CHECK(r.compositor == LINUX_COMP_SWAY, "Sway compositor detected");
+    CHECK(r.wm == LINUX_WM_SWAY, "Sway WM route");
+    CHECK(r.capture == LINUX_CAP_GRIM, "Sway uses grim capture");
+
+    // 5. KDE KWin Wayland detection via XDG_CURRENT_DESKTOP=KDE.
+    clear_desktop_env();
+    setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+    setenv("XDG_CURRENT_DESKTOP", "KDE", 1);
+    setenv("KDE_FULL_SESSION", "true", 1);
+    linux_detect_routes(&r);
+    CHECK(r.compositor == LINUX_COMP_KWIN, "KDE KWin Wayland detected");
+    CHECK(r.wm == LINUX_WM_KWIN, "KWin WM route");
+    CHECK(r.capture == LINUX_CAP_KWIN_DBUS, "KWin selects ScreenShot2 D-Bus capture route");
+
+    // 6. GNOME Wayland detection via XDG_CURRENT_DESKTOP=ubuntu:GNOME.
+    clear_desktop_env();
+    setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+    setenv("XDG_CURRENT_DESKTOP", "ubuntu:GNOME", 1);
+    linux_detect_routes(&r);
+    CHECK(r.compositor == LINUX_COMP_GNOME, "GNOME Wayland detected");
+    CHECK(r.wm == LINUX_WM_GNOME, "GNOME WM route");
+    CHECK(r.capture == LINUX_CAP_GNOME_DBUS, "GNOME selects Shell.Screenshot D-Bus capture route");
+
+    // 7. X11 fallback when WAYLAND_DISPLAY is absent.
+    clear_desktop_env();
+    setenv("DISPLAY", ":99", 1);
+    linux_detect_routes(&r);
+    CHECK(r.compositor == LINUX_COMP_X11, "X11 detected when Wayland absent");
+    CHECK(r.wm == LINUX_WM_X11, "X11 WM route");
+    CHECK(r.capture == LINUX_CAP_X11_IMPORT, "X11 selects ImageMagick import");
+    CHECK(r.input == LINUX_IN_XDOTOOL, "X11 selects xdotool input");
+
+    if (saved_path[0]) setenv("PATH", saved_path, 1);
+}
+
+// ── Test 2: niri Multi-Output Tiled Geometry Parser & CLI Actions ────────────
+
+static void test_niri_parser_and_cli(const char *stub_dir) {
+    static const char *OUT_JSON =
+        "{"
+        "  \"DP-1\": {\"name\":\"DP-1\",\"logical\":{\"x\":0,\"y\":0,\"width\":1920,\"height\":1080,\"scale\":1.0}},"
+        "  \"HDMI-A-1\": {\"name\":\"HDMI-A-1\",\"logical\":{\"x\":1920,\"y\":0,\"width\":2560,\"height\":1440,\"scale\":1.0}}"
+        "}";
+    static const char *WS_JSON =
+        "["
+        "  {\"id\":1,\"idx\":1,\"output\":\"DP-1\",\"is_active\":true,\"is_focused\":true},"
+        "  {\"id\":2,\"idx\":2,\"output\":\"HDMI-A-1\",\"is_active\":true,\"is_focused\":false},"
+        "  {\"id\":3,\"idx\":3,\"output\":\"DP-1\",\"is_active\":false,\"is_focused\":false}"
+        "]";
+    static const char *WIN_JSON =
+        "["
+        "  {\"id\":41,\"title\":\"Terminal — zsh\",\"app_id\":\"Alacritty\",\"pid\":1001,\"workspace_id\":1,"
+        "   \"is_focused\":true,\"is_floating\":false,"
+        "   \"layout\":{\"tile_size\":[960.0,1040.0],\"window_size\":[944,1024],"
+        "               \"tile_pos_in_workspace_view\":[16.0,20.0],\"window_offset_in_tile\":[8.0,8.0]}},"
+        "  {\"id\":42,\"title\":\"Chromium — Docs\",\"app_id\":\"chromium\",\"pid\":1002,\"workspace_id\":2,"
+        "   \"is_focused\":false,\"is_floating\":false,"
+        "   \"layout\":{\"tile_size\":[1280.0,1400.0],\"window_size\":[1264,1384],"
+        "               \"tile_pos_in_workspace_view\":[640.0,20.0],\"window_offset_in_tile\":[8.0,8.0]}},"
+        "  {\"id\":43,\"title\":\"Off-workspace Editor\",\"app_id\":\"zed\",\"pid\":1003,\"workspace_id\":3,"
+        "   \"is_focused\":false,\"is_floating\":false,"
+        "   \"layout\":{\"tile_size\":[900.0,1000.0],\"window_size\":[884,984],"
+        "               \"tile_pos_in_workspace_view\":null,\"window_offset_in_tile\":[8.0,8.0]}}"
+        "]";
+
+    CuaWindowInfo wins[8];
+    int32_t n = niri_parse_state(OUT_JSON, WS_JSON, WIN_JSON, wins, 8);
+    CHECK(n == 3, "niri parsed all 3 windows");
+    if (n == 3) {
+        // Window 41 on DP-1: x = 0 + 16 + 8 = 24, y = 0 + 20 + 8 = 28, w = 944, h = 1024
+        CHECK(wins[0].window_id == 41 && wins[0].pid == 1001, "niri win 41 id/pid");
+        CHECK(fabsf(wins[0].x - 24.0f) < 0.1f && fabsf(wins[0].y - 28.0f) < 0.1f, "niri DP-1 tiled global x/y");
+        CHECK(fabsf(wins[0].w - 944.0f) < 0.1f && fabsf(wins[0].h - 1024.0f) < 0.1f, "niri DP-1 window_size");
+        CHECK(wins[0].is_onscreen && !wins[0].is_off_space, "niri win 41 onscreen");
+
+        // Window 42 on HDMI-A-1: x = 1920 + 640 + 8 = 2568, y = 0 + 20 + 8 = 28, is_chromium = true
+        CHECK(wins[1].window_id == 42 && wins[1].is_chromium, "niri win 42 chromium detection");
+        CHECK(fabsf(wins[1].x - 2568.0f) < 0.1f && fabsf(wins[1].y - 28.0f) < 0.1f, "niri HDMI-A-1 multi-output global x/y");
+        const WlWindowEntry *e42 = wl_find_cached(42);
+        CHECK(e42 != NULL && e42->wm == LINUX_WM_NIRI && strcmp(e42->output_name, "HDMI-A-1") == 0,
+              "niri cache stores output_name HDMI-A-1");
+
+        // Window 43 off-workspace with null tile_pos_in_workspace_view
+        CHECK(wins[2].window_id == 43 && !wins[2].is_onscreen && wins[2].is_off_space, "niri off-space window flagged");
+        const WlWindowEntry *e43 = wl_find_cached(43);
+        CHECK(e43 != NULL && !e43->tile_visible && strcmp(e43->output_name, "DP-1") == 0,
+              "niri off-screen tile triggers output fallback capture");
+    }
+
+    // Exercise real `cua_hal_list_windows`, `cua_hal_frontmost_pid`, `cua_hal_activate_pid`,
+    // `cua_hal_capture_window_jpeg`, and `cua_hal_close_window_or_app` against niri + grim stubs.
+    char saved_path[4096] = {0};
+    const char *orig_path = getenv("PATH");
+    if (orig_path) copy_str(saved_path, (int32_t)sizeof(saved_path), orig_path);
+    setenv("PATH", stub_dir, 1);
+    clear_desktop_env();
+    setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+    setenv("NIRI_SOCKET", "/tmp/niri-test.sock", 1);
+
+    int32_t ln = cua_hal_list_windows(wins, 8);
+    CHECK(ln == 2, "cua_hal_list_windows dispatches niri stub");
+    CHECK(cua_hal_frontmost_pid() == 1001, "niri focused-window pid");
+    CHECK(cua_hal_activate_pid(1002), "niri focus-window action");
+
+    uint8_t *jpg = NULL;
+    int32_t cw = 0, ch = 0;
+    int32_t jn = cua_hal_capture_window_jpeg(42, 1280, 75, NULL, 0, &jpg, &cw, &ch);
+    CHECK(jn > 4 && jpg != NULL && jpg[0] == 0xFF && jpg[1] == 0xD8, "niri capture returns JPEG");
+    CHECK(cw == 1264 && ch == 1384, "niri capture dimensions match tiled window");
+    if (jpg) cua_hal_free_bytes(jpg);
+
+    char cerr[128] = {0};
+    CHECK(cua_hal_close_window_or_app(0, 42, false, cerr, (int32_t)sizeof(cerr)), "niri close-window action");
+
+    if (saved_path[0]) setenv("PATH", saved_path, 1);
+}
+
+// ── Test 3: Live AF_UNIX `UMBRIEL_SOCKET` IPC E2E ────────────────────────────
+
+typedef struct {
+    int  listen_fd;
+    int  served;
+    bool stop;
+} MockUmbrielServer;
+
+static void *mock_umbriel_thread(void *arg) {
+    MockUmbrielServer *srv = (MockUmbrielServer *)arg;
+    // Tiny valid JPEG SOI..EOI payload base64-encoded: "/9j/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/aAAgBAQABPxA="
+    static const char *TINY_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==";
+    while (!srv->stop) {
+        struct pollfd pfd = { .fd = srv->listen_fd, .events = POLLIN, .revents = 0 };
+        int pr = poll(&pfd, 1, 50);
+        if (pr <= 0) continue;
+        int cfd = accept(srv->listen_fd, NULL, NULL);
+        if (cfd < 0) continue;
+        char req[2048] = {0};
+        ssize_t n = read(cfd, req, sizeof(req) - 1);
+        if (n > 0) {
+            srv->served++;
+            char resp[4096] = {0};
+            if (strstr(req, "\"list_windows\"")) {
+                snprintf(resp, sizeof(resp),
+                    "{\"ok\":true,\"windows\":[{\"id\":777,\"pid\":4242,\"x\":10,\"y\":20,\"width\":1280,\"height\":800,\"app_id\":\"firefox\",\"title\":\"Umbriel Browser\",\"output\":\"UMB-0\"}]}\n");
+            } else if (strstr(req, "\"screenshot\"")) {
+                snprintf(resp, sizeof(resp),
+                    "{\"ok\":true,\"width\":1280,\"height\":800,\"data\":\"%s\"}\n", TINY_JPG_B64);
+            } else if (strstr(req, "\"active_window\"")) {
+                snprintf(resp, sizeof(resp), "{\"ok\":true,\"id\":777,\"pid\":4242}\n");
+            } else {
+                snprintf(resp, sizeof(resp), "{\"ok\":true}\n");
+            }
+            (void)write(cfd, resp, strlen(resp));
+        }
+        close(cfd);
+    }
+    return NULL;
+}
+
+static void test_umbriel_live_ipc(const char *sock_path) {
+    unlink(sock_path);
+    int lfd = socket(AF_UNIX, SOCK_STREAM, 0);
+    assert(lfd >= 0);
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strcpy(addr.sun_path, sock_path);
+    assert(bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+    assert(listen(lfd, 8) == 0);
+
+    MockUmbrielServer srv = { .listen_fd = lfd, .served = 0, .stop = false };
+    pthread_t th;
+    assert(pthread_create(&th, NULL, mock_umbriel_thread, &srv) == 0);
+
+    clear_desktop_env();
+    setenv("UMBRIEL_SOCKET", sock_path, 1);
+
+    CuaPermissions perms = cua_hal_check_permissions();
+    CHECK(perms.accessibility && perms.screen_recording && perms.skylight, "Umbriel reports full permissions");
+
+    CuaWindowInfo wins[4];
+    int32_t wn = cua_hal_list_windows(wins, 4);
+    CHECK(wn == 1 && wins[0].window_id == 777 && wins[0].pid == 4242, "Umbriel list_windows over AF_UNIX");
+    CHECK(strcmp(wins[0].app_name, "firefox") == 0, "Umbriel app_id parsed");
+
+    uint8_t *jpg = NULL;
+    int32_t cw = 0, ch = 0;
+    int32_t jn = cua_hal_capture_window_jpeg(777, 1280, 72, NULL, 0, &jpg, &cw, &ch);
+    CHECK(jn > 20 && jpg != NULL && jpg[0] == 0xFF && jpg[1] == 0xD8, "Umbriel screenshot decodes real JPEG");
+    CHECK(cw == 1280 && ch == 800, "Umbriel screenshot dimensions");
+    if (jpg) cua_hal_free_bytes(jpg);
+
+    char method[64] = {0};
+    CHECK(cua_hal_post_mouse_ex(4242, 777, 0.5f, 0.5f, false, false, false, method, (int32_t)sizeof(method)),
+          "Umbriel click succeeds");
+    CHECK(strcmp(method, "wayland_umbriel") == 0, "Umbriel click reports wayland_umbriel");
+    CHECK(cua_hal_ax_hover(4242, 777, 0, 0.25f, 0.75f) == CUA_ACT_OK_UNVERIFIED, "Umbriel hover succeeds");
+    CHECK(cua_hal_post_scroll(4242, 777, 0.5f, 0.5f, 0.0f, 120.0f), "Umbriel scroll succeeds");
+    CHECK(cua_hal_post_key_named(4242, 777, "Enter", 2, false, method, (int32_t)sizeof(method)), "Umbriel key succeeds");
+    CHECK(cua_hal_post_text_ex(4242, 777, "Hello \"Umbriel\"\nLine2", false, method, (int32_t)sizeof(method)),
+          "Umbriel text with JSON escaping succeeds");
+    CHECK(cua_hal_post_drag(4242, 777, 0.1f, 0.2f, 0.8f, 0.7f, 150), "Umbriel drag succeeds");
+    CHECK(cua_hal_frontmost_pid() == 4242, "Umbriel active_window pid");
+    CHECK(cua_hal_activate_pid(4242), "Umbriel focus pid");
+    char err[64] = {0};
+    CHECK(cua_hal_close_window_or_app(0, 777, false, err, (int32_t)sizeof(err)), "Umbriel close window");
+    CHECK(srv.served >= 10, "All Umbriel RPC operations actually hit the AF_UNIX server");
+
+    srv.stop = true;
+    pthread_join(th, NULL);
+    close(lfd);
+    unlink(sock_path);
+}
+
+// ── Test 4: KDE KWin Wayland Stub E2E (`kdotool` + `spectacle` fallback) ─────
+
+static void test_kwin_cli_flow(const char *stub_dir) {
+    char saved_path[4096] = {0};
+    const char *orig_path = getenv("PATH");
+    if (orig_path) copy_str(saved_path, (int32_t)sizeof(saved_path), orig_path);
+    setenv("PATH", stub_dir, 1);
+
+    clear_desktop_env();
+    setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+    setenv("XDG_CURRENT_DESKTOP", "KDE", 1);
+    setenv("KDE_FULL_SESSION", "true", 1);
+
+    CuaWindowInfo wins[4];
+    int32_t n = cua_hal_list_windows(wins, 4);
+    CHECK(n == 1 && wins[0].pid == 5150 && strcmp(wins[0].app_name, "konsole") == 0,
+          "KWin kdotool window listing works");
+    CHECK(cua_hal_frontmost_pid() == 5150, "KWin kdotool active pid works");
+    CHECK(cua_hal_activate_pid(5150), "KWin kdotool windowactivate works");
+
+    uint8_t *jpg = NULL;
+    int32_t cw = 0, ch = 0;
+    int32_t jn = cua_hal_capture_window_jpeg(wins[0].window_id, 1280, 75, NULL, 0, &jpg, &cw, &ch);
+    CHECK(jn > 4 && jpg != NULL && jpg[0] == 0xFF && jpg[1] == 0xD8, "KWin capture returns JPEG via ScreenShot2/spectacle");
+    if (jpg) cua_hal_free_bytes(jpg);
+
+    char err[64] = {0};
+    CHECK(cua_hal_close_window_or_app(0, wins[0].window_id, false, err, (int32_t)sizeof(err)), "KWin windowclose works");
+
+    if (saved_path[0]) setenv("PATH", saved_path, 1);
+}
+
+int main(void) {
+    char stub_dir[256];
+    snprintf(stub_dir, sizeof(stub_dir), "/tmp/diri-linux-routes-test-%d", (int)getpid());
+    mkdir(stub_dir, 0700);
+
+    // Create minimal CLI stubs for route matrix + niri + KWin E2E.
+    write_stub_script(stub_dir, "niri",
+        "if [ \"$1\" = \"msg\" ] && [ \"$2\" = \"-j\" ] && [ \"$3\" = \"windows\" ]; then\n"
+        "  echo '[{\"id\":41,\"title\":\"Terminal\",\"app_id\":\"Alacritty\",\"pid\":1001,\"workspace_id\":1,\"is_focused\":true,\"is_floating\":false,\"layout\":{\"tile_size\":[960,1040],\"window_size\":[944,1024],\"tile_pos_in_workspace_view\":[16,20],\"window_offset_in_tile\":[8,8]}},{\"id\":42,\"title\":\"Chromium\",\"app_id\":\"chromium\",\"pid\":1002,\"workspace_id\":2,\"is_focused\":false,\"is_floating\":false,\"layout\":{\"tile_size\":[1280,1400],\"window_size\":[1264,1384],\"tile_pos_in_workspace_view\":[640,20],\"window_offset_in_tile\":[8,8]}}]'\n"
+        "elif [ \"$1\" = \"msg\" ] && [ \"$2\" = \"-j\" ] && [ \"$3\" = \"workspaces\" ]; then\n"
+        "  echo '[{\"id\":1,\"output\":\"DP-1\",\"is_active\":true},{\"id\":2,\"output\":\"HDMI-A-1\",\"is_active\":true}]'\n"
+        "elif [ \"$1\" = \"msg\" ] && [ \"$2\" = \"-j\" ] && [ \"$3\" = \"outputs\" ]; then\n"
+        "  echo '{\"DP-1\":{\"logical\":{\"x\":0,\"y\":0,\"width\":1920,\"height\":1080}},\"HDMI-A-1\":{\"logical\":{\"x\":1920,\"y\":0,\"width\":2560,\"height\":1440}}}'\n"
+        "elif [ \"$1\" = \"msg\" ] && [ \"$2\" = \"-j\" ] && [ \"$3\" = \"focused-window\" ]; then\n"
+        "  echo '{\"id\":41,\"pid\":1001,\"app_id\":\"Alacritty\"}'\n"
+        "elif [ \"$1\" = \"msg\" ] && [ \"$2\" = \"action\" ]; then\n"
+        "  exit 0\n"
+        "fi\n");
+    write_stub_script(stub_dir, "grim", "printf '\\377\\330\\377\\340\\000\\020JFIF\\000\\001\\377\\331'\n");
+    write_stub_script(stub_dir, "hyprctl", "exit 0\n");
+    write_stub_script(stub_dir, "swaymsg", "exit 0\n");
+    write_stub_script(stub_dir, "ydotool", "exit 0\n");
+    write_stub_script(stub_dir, "wlrctl", "exit 0\n");
+    write_stub_script(stub_dir, "xdotool", "exit 0\n");
+    write_stub_script(stub_dir, "import", "exit 0\n");
+    write_stub_script(stub_dir, "qdbus6", "exit 0\n");
+    write_stub_script(stub_dir, "gdbus", "exit 0\n");
+    write_stub_script(stub_dir, "kdotool",
+        "case \"$1\" in\n"
+        "  search) echo 'kwin-uuid-1' ;;\n"
+        "  getwindowgeometry) printf 'Position: 100,80\\nGeometry: 1200x800\\n' ;;\n"
+        "  getwindowpid) echo '5150' ;;\n"
+        "  getwindowname) echo 'Konsole — bash' ;;\n"
+        "  getwindowclassname) echo 'konsole' ;;\n"
+        "  getactivewindow) echo '5150' ;;\n"
+        "  windowactivate|windowclose) exit 0 ;;\n"
+        "esac\n");
+    write_stub_script(stub_dir, "spectacle",
+        "out=''\n"
+        "while [ $# -gt 0 ]; do\n"
+        "  if [ \"$1\" = \"-o\" ]; then out=\"$2\"; shift 2; continue; fi\n"
+        "  shift\n"
+        "done\n"
+        "if [ -n \"$out\" ]; then printf '\\377\\330\\377\\340\\000\\020JFIF\\000\\001\\377\\331' > \"$out\"; fi\n");
+
+    char sock_path[256];
+    snprintf(sock_path, sizeof(sock_path), "%s/umbriel.sock", stub_dir);
+    // Create a placeholder file for precedence check before live server binds it.
+    FILE *sf = fopen(sock_path, "w");
+    if (sf) fclose(sf);
+
+    test_linux_routes_precedence(stub_dir, sock_path);
+    test_niri_parser_and_cli(stub_dir);
+    test_umbriel_live_ipc(sock_path);
+    test_kwin_cli_flow(stub_dir);
+
+    rm_tree_shallow(stub_dir);
+
+    printf("linux_routes_test: %d passed, %d failed\n", g_pass, g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

@@ -361,6 +361,7 @@ cgo_enter :: proc(app: ^App_State, live: ^Store_Thread, comp: Composer_Send, mod
 	}
 	if g.place.kind == .Home && (!cgo_has_notes() || cgo_answering(app, live)) do return false // the words answer an open question
 	if !daemon_client_connected(&app.client) do return true // the words stay where they are
+	if chip_need_stops_send(app, field_str(&app.composer_field)) do return true // and so do they here (chip_need.odin)
 	cgo_go(app, {})
 	thread_draft_bind(app)
 	answer := cgo_answering(app, live)

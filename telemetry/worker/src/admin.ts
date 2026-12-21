@@ -267,6 +267,7 @@ async function funnel(url: URL, env: Env, now = Date.now()): Promise<Response> {
     `SELECT m.install, m.step, f.preexisting, m.since_s, m.source
      FROM milestones f JOIN milestones m ON m.install = f.install
      WHERE f.step = 'first_launch' AND f.t >= ?1 AND f.t <= ?2
+       AND m.step NOT LIKE '%.%' -- funnel steps; marks have dots
        AND (?3 IS NULL OR f.app_version = ?3)
      LIMIT ?4`,
   )
@@ -274,6 +275,33 @@ async function funnel(url: URL, env: Env, now = Date.now()): Promise<Response> {
     .all<CohortRow>();
   const truncated = results.length > FUNNEL_MAX_ROWS;
   return json({ since, until, version, truncated, ...splitFunnel(results.slice(0, FUNNEL_MAX_ROWS)) });
+}
+
+/** How many installs reached each mark whose first time is in the window,
+ *  split into new and preexisting installs. `prefix` is `tip` or `welcome`. */
+async function marks(url: URL, env: Env, now = Date.now()): Promise<Response> {
+  const since = int(url.searchParams.get("since"), now - 7 * DAY_MS)!;
+  const until = int(url.searchParams.get("until"), now)!;
+  const prefix = url.searchParams.get("prefix") || null;
+  if (prefix !== null && prefix !== "tip" && prefix !== "welcome") return error(400, "bad_prefix");
+  const { results } = await env.DB.prepare(
+    `SELECT step AS name, preexisting, COUNT(*) AS installs
+     FROM milestones
+     WHERE (step LIKE 'tip.%' OR step LIKE 'welcome.%')
+       AND (?3 IS NULL OR step LIKE ?3 || '.%')
+       AND t >= ?1 AND t <= ?2
+     GROUP BY step, preexisting ORDER BY step`,
+  )
+    .bind(since, until, prefix)
+    .all<{ name: string; preexisting: number; installs: number }>();
+  const byName = new Map<string, { name: string; new: number; preexisting: number }>();
+  for (const row of results) {
+    let entry = byName.get(row.name);
+    if (!entry) byName.set(row.name, (entry = { name: row.name, new: 0, preexisting: 0 }));
+    if (row.preexisting) entry.preexisting += row.installs;
+    else entry.new += row.installs;
+  }
+  return json({ since, until, prefix, marks: [...byName.values()] });
 }
 
 export async function handleAdmin(request: Request, env: Env, url: URL): Promise<Response> {
@@ -297,6 +325,8 @@ export async function handleAdmin(request: Request, env: Env, url: URL): Promise
       return find(url, env);
     case "/v1/admin/funnel":
       return funnel(url, env);
+    case "/v1/admin/marks":
+      return marks(url, env);
     case "/v1/admin/budget":
       return json(await usage(env));
   }

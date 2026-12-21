@@ -137,6 +137,7 @@ Model_Chip :: struct {
 	spec: Model_Spec,
 	code: bool, // Code Mode is on: said after the name
 	live: bool, // the composer in use
+	need: Chip_Need, // its agent can't answer yet: says what to do instead (chip_need.odin)
 }
 
 // Code Mode stands right after the name, in the same place on and off: its braces come into room kept
@@ -166,7 +167,7 @@ mln_code_for :: proc(spec: Model_Spec) -> (shown, on, locked: bool) {
 model_chip :: proc(spec: Model_Spec, live := false) -> Model_Chip {
 	on := false
 	if live && spec.provider == .Claude do on, _ = code_mode_current(&g_app)
-	return {spec = spec, code = on, live = live}
+	return {spec = spec, code = on, live = live, need = live ? chip_need_for(&g_app, spec.provider) : .None}
 }
 
 @(private = "file")
@@ -256,9 +257,15 @@ mln_text_w :: proc(n: Model_Name) -> f32 {
 
 // What its text takes of `room`: what doesn't fit is left out, and leaves no hole.
 model_chip_fit_w :: proc(c: Model_Chip, room: f32) -> f32 {
-	opts, n, k := mln_chip_level(c)
-	word_w, code_w := mln_chip_parts(c, room, n > 0 ? measure_text(effort_label(opts[k]), MLN_PT, .Regular) + 9 : 0)
-	return min(mln_text_w(mln_name(c.spec)), room - word_w - code_w) + word_w + code_w
+	w: f32
+	if c.need != .None {
+		_, w = chip_need_fit(c.spec.provider, c.need, room)
+	} else {
+		opts, n, k := mln_chip_level(c)
+		word_w, code_w := mln_chip_parts(c, room, n > 0 ? measure_text(effort_label(opts[k]), MLN_PT, .Regular) + 9 : 0)
+		w = min(mln_text_w(mln_name(c.spec)), room - word_w - code_w) + word_w + code_w
+	}
+	return c.live ? chip_eased_w(c.need, w) : w
 }
 
 // The composer's layout with this model in it.
@@ -269,6 +276,7 @@ composer_geom_chip :: proc(r: Rect, tier: Size_Tier, c: Model_Chip) -> Composer_
 
 // The room its text takes in full.
 model_chip_w :: proc(c: Model_Chip) -> f32 {
+	if full, _ := chip_need_text(c.spec.provider, c.need); len(full) > 0 do return measure_text(full, MLN_PT, .Regular)
 	w := mln_text_w(mln_name(c.spec)) + (c.code ? mln_code_w() : 0)
 	opts, n := mln_steps(c.spec)
 	return n == 0 ? w : w + 9 + measure_text(effort_label(opts[mln_step_of(opts, n, mln_saved(c.spec))]), MLN_PT, .Regular)
@@ -302,6 +310,17 @@ draw_model_chip :: proc(dl: ^Draw_List, r: Rect, c: Model_Chip, hot: bool, th: ^
 	mln_draw_mark(dl, r.x + COMPOSER_CHIP_LOGO_X, cy, c.spec.logo_id, true, th)
 	x := r.x + COMPOSER_CHIP_LABEL_X
 	right := r.x + r.w - COMPOSER_CHIP_CHEV_W
+	if c.need != .None {
+		// What to do, in the words' own colour: it is the next step, not a detail. While the chip widens
+		// to it the words are uncovered rather than cut.
+		text, _ := chip_need_fit(c.spec.provider, c.need, max(0, right - x))
+		if c.live && chip_settling() {
+			old := clip_push(dl, Rect{x, r.y, max(0, right - x), r.h})
+			draw_text_centered_y(dl, text, x, r, MLN_PT, th.text, .Regular)
+			dl.clip = old
+		} else do draw_text_ellipsized(dl, text, x, r, max(0, right - x), MLN_PT, th.text, .Regular)
+		return
+	}
 	word := n > 0 ? effort_label(opts[k]) : ""
 	word_w := n > 0 ? measure_text(word, MLN_PT, .Regular) + 9 : 0
 	code_w: f32

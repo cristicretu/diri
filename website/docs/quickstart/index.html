@@ -7,14 +7,14 @@
   <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <title>Quickstart · Diri docs</title>
-  <meta name="description" content="Open Diri for the first time, go through the welcome screens, and have an agent working in one of your projects a few minutes later.">
+  <meta name="description" content="Open Diri for the first time, and have an agent working in one of your projects a few minutes later.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <link rel="canonical" href="https://diri.sh/docs/quickstart/">
   <link rel="alternate" type="text/markdown" href="/docs/quickstart.md">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Diri">
   <meta property="og:title" content="Quickstart">
-  <meta property="og:description" content="Open Diri for the first time, go through the welcome screens, and have an agent working in one of your projects a few minutes later.">
+  <meta property="og:description" content="Open Diri for the first time, and have an agent working in one of your projects a few minutes later.">
   <meta property="og:url" content="https://diri.sh/docs/quickstart/">
   <meta property="og:image" content="https://diri.sh/og/docs-quickstart.jpg">
   <meta property="og:image:width" content="1200">
@@ -27,7 +27,7 @@
   <link rel="stylesheet" href="/guides.css">
   <link rel="stylesheet" href="/docs.css">
   <script src="/docs.js" defer blocking="render"></script>
-  <script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Quickstart","description":"Open Diri for the first time, go through the welcome screens, and have an agent working in one of your projects a few minutes later.","url":"https://diri.sh/docs/quickstart/","inLanguage":"en","dateModified":"2026-12-11","publisher":{"@type":"Organization","name":"Diri","url":"https://diri.sh/"},"isPartOf":{"@type":"WebSite","name":"Diri","url":"https://diri.sh/"}}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Quickstart","description":"Open Diri for the first time, and have an agent working in one of your projects a few minutes later.","url":"https://diri.sh/docs/quickstart/","inLanguage":"en","dateModified":"2026-12-11","publisher":{"@type":"Organization","name":"Diri","url":"https://diri.sh/"},"isPartOf":{"@type":"WebSite","name":"Diri","url":"https://diri.sh/"}}</script>
   <script type="module" src="/stats.js"></script>
 </head>
 <body class="guide-page docs-page">
@@ -46,17 +46,17 @@
           <div class="docs-sidebar-foot"><a href="/llms.txt"><span class="icon" data-icon="markdown" aria-hidden="true"></span>llms.txt</a><a href="/docs/mcp/#docs-mcp"><span class="icon" data-icon="plug" aria-hidden="true"></span>Docs MCP</a><a href="/docs/1.0/"><span class="icon" data-icon="clock" aria-hidden="true"></span>Diri 1.0 docs</a></div>
         </nav>
       <main id="main" class="docs-main" data-raw="/docs/quickstart.md" data-search="/docs/search.json">
-        <header class="docs-heading"><span class="eyebrow">Getting started</span><h1>Quickstart</h1><p>Open Diri for the first time, go through the welcome screens, and have an agent working in one of your projects a few minutes later.</p></header>
+        <header class="docs-heading"><span class="eyebrow">Getting started</span><h1>Quickstart</h1><p>Open Diri for the first time, and have an agent working in one of your projects a few minutes later.</p></header>
         <article class="docs-content">
 <p>You need Diri <a href="/docs/install/">installed</a> and at least one agent on your Mac, such as Claude Code or Codex. Diri runs the agents you already have, with the accounts they are signed in to. <a href="/docs/agents/">Agents</a> lists them and how to get one.</p>
-<h2 id="the-welcome-screens"><a class="anchor" href="#the-welcome-screens" aria-hidden="true" tabindex="-1">#</a>The welcome screens</h2>
-<p>The first time you open Diri, it walks you through ten short screens. <strong>Continue</strong> and <strong>Back</strong> move between them, and <strong>Done</strong> at the top right finishes from anywhere. If this Mac already has Diri 1.0 sessions, Diri skips the welcome and uses your 1.0 settings.</p>
-<ol><li><strong>Bring your work over.</strong> Tick what to import: sessions from Diri 1.0, past conversations from Claude Code, Codex and Pi, and panes from herdr. Diri only reads them. Nothing changes in the other apps.</li><li><strong>Look.</strong> Pick a theme or make your own, and choose light, dark or automatic.</li><li><strong>Layout and language.</strong> Put the sidebar on the left or right, set the spacing, and choose English, Español or 中文.</li><li><strong>Chats or terminals.</strong> Choose what a new session opens as.</li><li><strong>Let agents use your Mac.</strong> Click <strong>Set up</strong> if you want agents to click and type in other apps, or <strong>Not now</strong>. See <a href="/docs/computer-use/">Browser and computer use</a>.</li></ol>
-<p>The next four screens are short demos: tagging a second agent, one agent starting others, starting agents on events, and running on another machine. The last one lists a few shortcuts.</p>
-<p>You can change all of this later in Settings. To see the screens again, choose <strong>Help › Welcome to Diri</strong>.</p>
+<h2 id="the-first-launch"><a class="anchor" href="#the-first-launch" aria-hidden="true" tabindex="-1">#</a>The first launch</h2>
+<p>The first time you open Diri, it draws its logo, then opens straight onto a new session. While it does, it brings over your work: sessions from Diri 1.0, past conversations from Claude Code, Codex and Pi, and panes from herdr and Rex. Diri only reads them. Nothing changes in the other apps. If this Mac already has Diri 1.0 sessions, Diri skips the logo and opens with your 1.0 sessions and settings.</p>
+<p>A line at the bottom of that first page says what came over:</p>
+<ul><li>Click a source's name to take it back out of the sidebar, and again to bring it back.</li><li><strong>Restore from backup…</strong> opens a Diri backup and restores it after you confirm.</li><li>Hover a color to preview it on the whole window, and click one to keep it.</li></ul>
+<p>The line goes away once you open a session. After that, Diri shows one hint at a time above the bottom of the sidebar, when it becomes useful: after your first answer, how to ask another agent with <strong>@</strong>. Click a hint to try it, or <strong>×</strong> to never see it again. You can turn hints off in Settings › General. Settings has everything else, such as layout, language and <a href="/docs/computer-use/">letting agents use your Mac</a>. To see the logo again, choose <strong>Help › Welcome to Diri</strong>.</p>
 <h2 id="start-a-session"><a class="anchor" href="#start-a-session" aria-hidden="true" tabindex="-1">#</a>Start a session</h2>
 <figure class="doc-shot"><picture><source srcset="/assets/docs/new-chat-light-1x.webp 1x, /assets/docs/new-chat-light-2x.webp 2x, /assets/docs/new-chat-light-3x.webp 3x" media="(prefers-color-scheme: light)"><img src="/assets/docs/new-chat-dark-2x.webp" srcset="/assets/docs/new-chat-dark-1x.webp 1x, /assets/docs/new-chat-dark-2x.webp 2x, /assets/docs/new-chat-dark-3x.webp 3x" width="660" height="220" loading="lazy" decoding="async" alt="The new session page for storefront, with a task typed in the message box"></picture></figure>
-<ol><li>Press <kbd>⌘</kbd><kbd>T</kbd>, or click <strong>New</strong> in the sidebar. If you chose terminals in the welcome, use <strong>New</strong> for this one.</li><li>Click the project name above the headline and choose a folder. <strong>Choose folder...</strong> adds one that isn't listed.</li><li>If the folder is a git repository, choose <strong>Local</strong> to work in the folder itself, or <strong>New worktree</strong> to give the agent its own copy on a new branch. <a href="/docs/worktrees/">Changes and branches</a> explains both.</li><li>Click the model's name in the box to choose another model and how hard it should think. The logos beside it are your other agents.</li><li>Type a task and press <kbd>Return</kbd>.</li></ol>
+<ol><li>Press <kbd>⌘</kbd><kbd>T</kbd>, or click <strong>New</strong> in the sidebar.</li><li>Click the project name above the headline and choose a folder. <strong>Choose folder...</strong> adds one that isn't listed.</li><li>If the folder is a git repository, choose <strong>Local</strong> to work in the folder itself, or <strong>New worktree</strong> to give the agent its own copy on a new branch. <a href="/docs/worktrees/">Changes and branches</a> explains both.</li><li>Click the model's name in the box to choose another model and how hard it should think. The logos beside it are your other agents.</li><li>Type a task and press <kbd>Return</kbd>.</li></ol>
 <p>A good first task is small and easy to check:</p>
 <div class="code-block" data-lang="text"><button class="code-copy" type="button" aria-label="Copy code"><span class="icon" aria-hidden="true"></span></button><pre><code>Read this project and tell me how to run it. Then add a &quot;Getting started&quot;
 section to the README with the exact commands, and try them yourself.</code></pre></div>
@@ -75,7 +75,7 @@ section to the README with the exact commands, and try them yourself.</code></pr
         <nav class="docs-pager" aria-label="Previous and next"><a class="prev" href="/docs/install/"><span>Previous</span>Install Diri</a><a class="next" href="/docs/keyboard-shortcuts/"><span>Next</span>Keyboard shortcuts</a></nav>
       </main>
       <aside class="docs-rail" aria-label="On this page">
-        <div class="docs-rail-inner"><nav class="docs-toc"><span>On this page</span><a href="#the-welcome-screens">The welcome screens</a><a href="#start-a-session">Start a session</a><a href="#decide-how-much-it-may-do">Decide how much it may do</a><a href="#check-what-it-did">Check what it did</a><a href="#use-the-agent-s-own-terminal">Use the agent's own terminal</a><a href="#close-the-window">Close the window</a></nav>
+        <div class="docs-rail-inner"><nav class="docs-toc"><span>On this page</span><a href="#the-first-launch">The first launch</a><a href="#start-a-session">Start a session</a><a href="#decide-how-much-it-may-do">Decide how much it may do</a><a href="#check-what-it-did">Check what it did</a><a href="#use-the-agent-s-own-terminal">Use the agent's own terminal</a><a href="#close-the-window">Close the window</a></nav>
           <div class="docs-actions"><button type="button" data-copy-page><span class="icon" data-icon="copy" aria-hidden="true"></span><span>Copy as Markdown</span></button><a href="/docs/quickstart.md"><span class="icon" data-icon="markdown" aria-hidden="true"></span>View Markdown</a><a href="https://claude.ai/new?q=Read%20https%3A%2F%2Fdiri.sh%2Fdocs%2Fquickstart.md%20and%20help%20me%20with%20diri." rel="noopener"><span class="icon" data-icon="external-link" aria-hidden="true"></span>Ask Claude</a><a href="https://github.com/cristicretu/diri/edit/main/website/docs-src/quickstart.md" rel="noopener"><span class="icon" data-icon="github" aria-hidden="true"></span>Edit on GitHub</a></div>
         </div>
       </aside>

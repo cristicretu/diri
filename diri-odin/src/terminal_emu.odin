@@ -148,6 +148,8 @@ Term_Session :: struct {
 	pen_ul_style:        Term_Underline_Style,
 	active_link_id:      u16,
 	hyperlinks:          [dynamic]string,
+	clusters:            [dynamic]string, // characters with combining marks (terminal_clusters.odin)
+	cluster_ids:         map[string]u32,
 
 	// Terminal modes
 	cursor_visible:      bool,
@@ -506,6 +508,7 @@ term_session_destroy :: proc(ts: ^Term_Session) {
 		delete(uri)
 	}
 	delete(ts.hyperlinks)
+	term_clusters_destroy(ts)
 	delete(ts.dterm_rx)
 	delete(ts.dterm_fg)
 	delete(ts.dterm_hello)
@@ -898,8 +901,11 @@ term_repeat_rune :: proc(ts: ^Term_Session, ch: rune, cnt: int) #no_bounds_check
 
 term_put_rune :: proc(ts: ^Term_Session, ch: rune) #no_bounds_check {
 	w := term_rune_width(ch)
-	// Zero-width combining marks & variation selectors (U+FE0E/U+FE0F) do not advance columns!
-	if w == 0 do return
+	// Zero-width characters do not advance; combining marks join the character before them.
+	if w == 0 {
+		if ch >= 0x300 && term_is_mark(ch) do term_put_mark(ts, term_active_screen(ts), ch)
+		return
+	}
 
 	ts.last_printed_rune = ch
 	sc := term_active_screen(ts)
@@ -2923,8 +2929,8 @@ draw_terminal_pane :: proc(
 			if c.wide_lead {
 				span := (x + 1 < nc && row_cells[x + 1].wide_cont) ? 2 : 1
 				cb := term_cell_bounds(ox, oy, cell_w, cell_h, x, vis_y, span)
-				enc, enc_n := utf8.encode_rune(c.ch)
-				draw_text_centered_y(dl, string(enc[:enc_n]), ox + f32(x) * cell_w, Rect{cb.x0, cb.y0, cb.x1 - cb.x0, cb.y1 - cb.y0}, font_pt, fg_col, .Terminal)
+				tbuf: [4]u8
+				draw_text_centered_y(dl, term_cell_text(ts, c.ch, &tbuf), ox + f32(x) * cell_w, Rect{cb.x0, cb.y0, cb.x1 - cb.x0, cb.y1 - cb.y0}, font_pt, fg_col, .Terminal)
 				if cell_hov_link {
 					term_draw_underline(dl, cb.x0, cb.x1, cb.y1, .Single, fg_col)
 				} else if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
@@ -2954,9 +2960,11 @@ draw_terminal_pane :: proc(
 				if x > start_x && hit_at(&fmask, row_found, x) != hit_at(&fmask, row_found, start_x) do break
 				if x > start_x && hov_at(hov_row_on, hov_span, x) != cell_hov_link do break
 				if x > start_x && (c2.ch > 0x7E || c.ch > 0x7E) do break
-				enc, enc_n := utf8.encode_rune(c2.ch)
-				copy(run_buf[run_len : run_len + enc_n], enc[:enc_n])
-				run_len += enc_n
+				tbuf: [4]u8
+				txt := term_cell_text(ts, c2.ch, &tbuf)
+				if run_len + len(txt) > len(run_buf) do break
+				copy(run_buf[run_len:], txt)
+				run_len += len(txt)
 				x += 1
 				if c2.ch > 0x7E do break
 			}
@@ -2966,6 +2974,11 @@ draw_terminal_pane :: proc(
 				run_str := string(run_buf[:run_len])
 				box_w := term_run_clip_w(row_cells[:nc], start_x, x, c.ch, rb.x0, rb.x1, vp.x + vp.w, cell_w)
 				box := Rect{rb.x0, rb.y0, box_w, rb.y1 - rb.y0}
+				if x - start_x == 1 && term_rune_hangs_left(term_cell_base_rune(ts, c.ch)) && start_x > 0 {
+					// Thai/Lao SARA AM: its ring sits over the letter before it
+					box.x -= cell_w
+					box.w += cell_w
+				}
 				draw_text_centered_y(dl, run_str, text_x, box, font_pt, fg_col, .Terminal)
 				if (ca.flags & TERM_FLAG_BOLD) != 0 {
 					// Crisp +0.5pt Retina weight reinforcement (zero column width drift!)
@@ -3023,8 +3036,8 @@ draw_terminal_pane :: proc(
 						if term_is_geometric_glyph(cur_c.ch) {
 							_ = term_draw_geometric_glyph(dl, cur_c.ch, cb, default_bg)
 						} else {
-							enc, enc_n := utf8.encode_rune(cur_c.ch)
-							draw_text_centered_y(dl, string(enc[:enc_n]), ox + f32(cx_col) * cell_w, cr, font_pt, default_bg, .Terminal)
+							tbuf: [4]u8
+							draw_text_centered_y(dl, term_cell_text(ts, cur_c.ch, &tbuf), ox + f32(cx_col) * cell_w, cr, font_pt, default_bg, .Terminal)
 						}
 					}
 				} else {

@@ -63,8 +63,9 @@ enum {
     CUA_FLAG_OCR_DERIVED   = 1 << 6,
     CUA_FLAG_EXPANDED      = 1 << 7,
     CUA_FLAG_SELECTED      = 1 << 8,
-    CUA_FLAG_SECURE        = 1 << 9,
-    CUA_FLAG_WINDOW_CHROME = 1 << 10,
+    CUA_FLAG_SECURE         = 1 << 9,
+    CUA_FLAG_WINDOW_CHROME  = 1 << 10,
+    CUA_FLAG_MENU_COLLAPSED = 1 << 11,
 };
 
 // Structured action delivery outcomes (stolen from agent-desktop + cua-driver).
@@ -77,6 +78,40 @@ enum {
     CUA_ACT_UNCERTAIN           = 5,
     CUA_ACT_WEB_EDITOR_PRESERVE = 6,
 };
+
+// Pre-action Act-Time Target Guard outcomes (O(1) AX fingerprint & micro-crop checks).
+enum {
+    CUA_GUARD_OK                = 0,
+    CUA_GUARD_GONE              = 1,
+    CUA_GUARD_ROLE_CHANGED      = 2,
+    CUA_GUARD_RELABELLED        = 3,
+    CUA_GUARD_MOVED             = 4,
+    CUA_GUARD_RESIZED           = 5,
+    CUA_GUARD_HIT_TEST_MISMATCH = 6,
+    CUA_GUARD_WINDOW_MISMATCH   = 7,
+    CUA_GUARD_PIXEL_CHANGED     = 8,
+    CUA_GUARD_UNSUPPORTED       = 9,
+};
+
+typedef struct {
+    int32_t  status;        // CUA_GUARD_*
+    uint8_t  live_role;     // CUA_ROLE_*
+    bool     live_enabled;
+    float    live_x, live_y, live_w, live_h; // Normalized 0..1 relative to window
+    float    pos_delta;     // Max center shift in normalized viewport units
+    float    size_delta;    // Max relative size delta
+    uint32_t live_window_id;
+    char     live_label[160];
+    char     detail[160];
+} CuaAxVerifyResult;
+
+typedef struct {
+    bool     valid;
+    uint64_t dhash;         // 64-bit difference hash computed on the 16x16 luma grid
+    uint8_t  luma[256];     // 16x16 downsampled Rec.709 luma from crop_px x crop_px patch
+    float    norm_x, norm_y;
+    float    crop_w_norm, crop_h_norm;
+} CuaMicroCrop;
 
 typedef struct {
     uint64_t native_id;
@@ -133,6 +168,18 @@ bool           cua_hal_skylight_available(void);
 double         cua_hal_hid_typing_idle_sec(void);
 bool           cua_hal_wait_hid_typing_quiet(int32_t quiet_ms, int32_t max_wait_ms);
 bool           cua_hal_is_security_prompt_pid(int32_t pid);
+bool           cua_hal_is_screen_locked(void);
+int32_t        cua_hal_locked_on_screen_siblings(int32_t pid, uint32_t target_window_id, bool *out_target_onscreen);
+
+// Structured return codes for locked-screen keys-only delivery.
+enum {
+    CUA_LOCKED_DELIVER_OK              = 0,
+    CUA_LOCKED_DELIVER_FAILED          = 1,
+    CUA_LOCKED_DELIVER_UNLOCKED_ABORT  = 2,
+    CUA_LOCKED_DELIVER_OFFSCREEN_ABORT = 3,
+    CUA_LOCKED_DELIVER_SIBLING_ABORT   = 4,
+    CUA_LOCKED_DELIVER_POLICY_REFUSED  = 5,
+};
 
 // Event-driven NSWorkspace focus-steal guard (0 ms idle overhead, instant snap-back).
 uint64_t cua_hal_focus_watch_begin(int32_t prior_pid, int32_t target_pid);
@@ -147,6 +194,15 @@ int32_t cua_hal_read_ax_tree(
     int32_t cap,
     int32_t max_depth,
     int32_t timeout_ms
+);
+int32_t cua_hal_read_ax_tree_ex(
+    int32_t pid,
+    uint32_t window_id,
+    CuaRawNode *out,
+    int32_t cap,
+    int32_t max_depth,
+    int32_t timeout_ms,
+    const char *query
 );
 bool    cua_hal_ax_press(int32_t pid, uint64_t native_id);
 bool    cua_hal_ax_set_value(int32_t pid, uint64_t native_id, const char *value);
@@ -211,6 +267,22 @@ int32_t cua_hal_ax_scroll(
 int32_t cua_hal_ax_scroll_to(int32_t pid, uint64_t native_id);
 int32_t cua_hal_ax_hover(int32_t pid, uint32_t window_id, uint64_t native_id, float norm_x, float norm_y);
 int32_t cua_hal_ax_read_value(int32_t pid, uint64_t native_id, char *buf, int32_t cap);
+// O(1) single-element pre-action AX target guard (no full tree walk).
+int32_t cua_hal_ax_verify_target(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    uint8_t expected_role,
+    const char *expected_label,
+    float exp_x,
+    float exp_y,
+    float exp_w,
+    float exp_h,
+    float move_thresh,
+    float resize_thresh,
+    bool check_hit_test,
+    CuaAxVerifyResult *out
+);
 int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out, int32_t err_cap);
 int32_t cua_hal_ax_invoke_shortcut(int32_t pid, uint32_t window_id, const char *key_char, uint32_t mods, char *method_out, int32_t method_cap);
 bool    cua_hal_close_window_or_app(int32_t pid, uint32_t window_id, bool close_app, char *err_out, int32_t err_cap);
@@ -251,6 +323,55 @@ void cua_hal_warm_ocr_async(void);
 // Ultra-fast (<0.3ms) pixel fingerprint of a cropped window region (ignoring top status bar)
 // so wait(text) polling skips redundant Vision OCR when the mirrored video frame is unchanged.
 uint64_t cua_hal_window_frame_hash(uint32_t window_id, float crop_x, float crop_y, float crop_w, float crop_h);
+// Captures a single crop_px x crop_px (e.g. 64x64) micro-crop around (norm_x, norm_y) as 16x16 luma + 64-bit dHash.
+bool cua_hal_capture_micro_crop(uint32_t window_id, float norm_x, float norm_y, int32_t crop_px, CuaMicroCrop *out);
+// Batched read-time micro-crop capture from a single window frame for OCR / canvas / mirror targets.
+int32_t cua_hal_capture_micro_crops_batch(
+    uint32_t window_id,
+    const float *norm_xs,
+    const float *norm_ys,
+    int32_t count,
+    int32_t crop_px,
+    CuaMicroCrop *out
+);
+
+// ── ScreenCaptureKit DamageSignal (first-repaint settle) ─────────────────────
+
+enum {
+    CUA_DAMAGE_UNAVAILABLE = -1,
+    CUA_DAMAGE_TIMEOUT     =  0,
+    CUA_DAMAGE_CHANGED     =  1,
+};
+
+typedef struct {
+    bool     active;
+    bool     stream_ready;
+    bool     permission_granted;
+    bool     armed;
+    uint32_t window_id;
+    uint64_t armed_token;
+    uint64_t latest_digest;
+    uint64_t frame_count;
+    uint32_t dirty_rect_count;
+    int64_t  last_activity_ms;
+    int64_t  last_change_ms;
+} CuaDamageStats;
+
+// Lazily starts a lightweight 256px-wide ScreenCaptureKit SCStream damage watcher
+// in the background only when Screen Recording is already granted (never prompts TCC).
+// window_id == 0 monitors the main display excluding our own cursor overlay windows.
+bool     cua_hal_damage_warm(uint32_t window_id);
+// Arms first-repaint detection and returns a non-zero token when the watcher is warm,
+// or 0 if Screen Recording is not granted / stream is not warm yet (falls back cleanly).
+uint64_t cua_hal_damage_arm(uint32_t window_id);
+// Blocks until the first repainted frame after `token` arrives, or `timeout_ms` expires.
+int32_t  cua_hal_damage_wait(uint32_t window_id, uint64_t token, int32_t timeout_ms);
+// Reads current watcher state for diagnostics / tests.
+bool     cua_hal_damage_stats(uint32_t window_id, CuaDamageStats *out);
+// Stops all active DamageSignal streams immediately.
+void     cua_hal_damage_shutdown(void);
+// Overrides idle auto-stop timeout (default 30000 ms).
+void     cua_hal_damage_set_idle_timeout_ms(int32_t idle_ms);
 
 // Captures a single window as a resized JPEG (optional Set-of-Marks boxes). Caller frees with cua_hal_free_bytes.
 int32_t cua_hal_capture_window_jpeg(
@@ -321,6 +442,8 @@ bool cua_hal_post_key(int32_t pid, uint16_t keycode, uint32_t mods);
 bool cua_hal_post_key_named(int32_t pid, uint32_t window_id, const char *key_name, uint32_t mods, bool physical_keycode_only, char *method_out, int32_t method_cap);
 bool cua_hal_post_text(int32_t pid, const char *utf8_text);
 bool cua_hal_post_text_ex(int32_t pid, uint32_t window_id, const char *utf8_text, bool physical_keycode_only, char *method_out, int32_t method_cap);
+int32_t cua_hal_post_key_locked_only(int32_t pid, uint32_t window_id, const char *key_name, uint32_t mods, bool physical_keycode_only, char *method_out, int32_t method_cap);
+int32_t cua_hal_post_text_locked_only(int32_t pid, uint32_t window_id, const char *utf8_text, bool physical_keycode_only, char *method_out, int32_t method_cap);
 bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms);
 // Swipe with explicit inertia control: inertia=true flicks (FYP/edge back), inertia=false eases to zero velocity + pre-up dwell for dead-stop list scrolling.
 bool cua_hal_post_swipe_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, bool inertia);
@@ -434,6 +557,38 @@ bool          cua_hal_resolve_installed_app(const char *query, char *bundle_id, 
 // ── Per-process audio muting (macOS 14.2+ CoreAudio Process Tap CATapMuted) ─
 bool          cua_hal_set_pid_audio_muted(int32_t pid, bool muted, char *err_buf, int32_t err_cap);
 bool          cua_hal_is_pid_audio_muted(int32_t pid);
+
+// ── Session-Owned Virtual Displays (macOS CGVirtualDisplay; stubs elsewhere) ─
+
+typedef struct {
+    uint32_t display_id;
+    int32_t  width;       // logical width in points
+    int32_t  height;      // logical height in points
+    float    origin_x;    // CGDisplayBounds origin.x
+    float    origin_y;    // CGDisplayBounds origin.y
+    bool     hi_dpi;
+    char     name[128];
+} CuaVirtualDisplayInfo;
+
+bool    cua_hal_virtual_display_available(void);
+bool    cua_hal_virtual_display_create(
+    int32_t width,
+    int32_t height,
+    const char *name,
+    CuaVirtualDisplayInfo *out_info,
+    char *err_buf,
+    int32_t err_cap
+);
+int32_t cua_hal_virtual_display_list(CuaVirtualDisplayInfo *out, int32_t cap);
+bool    cua_hal_virtual_display_remove(uint32_t display_id, char *err_buf, int32_t err_cap);
+void    cua_hal_virtual_display_remove_all(void);
+bool    cua_hal_move_window_to_display(
+    int32_t pid,
+    uint32_t window_id,
+    uint32_t display_id,
+    char *err_buf,
+    int32_t err_cap
+);
 
 // ── Native H.264 Chaptered QA Session Recorder (AVFoundation / VideoToolbox) ─
 

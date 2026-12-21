@@ -333,7 +333,7 @@ tips_composer :: proc(app: ^App_State, attach_r, mode_r, send_r: Rect, comp: Com
 	if blocked do return
 	loc := app.locale
 	if !dict_active(&g_cvoice.dict) do tip(attach_r, tr(loc, .Tip_Attach))
-	if !behavior_is_open(&app.beh, ID_MODE_MENU) do tip(mode_r, tr(loc, .Tip_Model))
+	if !behavior_is_open(&app.beh, ID_MODE_MENU) && chip_need_for(app, model_current(app).provider) == .None do tip(mode_r, tr(loc, .Tip_Model)) // else it says what it does (chip_need.odin)
 	has_draft := app.composer_field.len > 0 || app.composer_field.marked_len > 0 || len(app.composer_attachments) > 0
 	if comp.stop && !has_draft {
 		tip(send_r, tr(loc, .Tip_Stop), "Esc")

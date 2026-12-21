@@ -72,7 +72,7 @@ mcp_tool_catalog_text :: proc(allocator := context.allocator) -> string {
   cua_find: Query elements on a surface by role or text and return matching @refs
   cua_close: Close an agent-opened browser tab or desktop window cleanly
   cua_list_surfaces: List browser tabs, desktop windows, iOS simulators, and iPhone Mirroring
-  cua_lease: Acquire or release an exclusive cross-process surface lease, spawn a background tab, or boot a simulator
+  cua_lease: Acquire or release a surface lease, manage session-owned virtual displays, spawn a background tab, or boot a simulator
   check_permissions: Check macOS Accessibility, Screen Recording, SkyLight, and memory status
 `,
 		DIRI_CUA_VERSION,
@@ -98,19 +98,19 @@ mcp_effective_instructions :: proc() -> string {
 @(private = "file")
 mcp_tools_list_json :: proc() -> string {
 	return `{"tools":[` +
-		`{"name":"cua_open","description":"Start every web task here: opens url in a background tab with @eN refs + profile info (uses person's browser when connected, else headless). Pass host:\"forge\" for a remote SSH VPS/host, profile, find, or app/file without taking the person's focus.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"Web URL, or a file path"},"host":{"type":"string","description":"Optional SSH host alias (e.g. \"forge\") to run computer use on a remote VPS/machine"},"profile":{"type":"string","description":"Browser profile name or folder (e.g. \"Work\", \"Profile 1\"); opens it if needed. Keep it when retrying"},"find":{"type":"string","description":"Only return lines containing this text; use | for alternatives"},"app":{"type":"string","description":"Open in this desktop app (bundle id, name or .app path) instead"},"new_document":{"type":"boolean","description":"Desktop apps (Pages, Keynote, Numbers, TextEdit): create and return a fresh editable blank document window in one call"},"foreground":{"type":"boolean","description":"Bring the app to the front. Only when the person asked to see it."},"max_chars":{"type":"integer"}}}},` +
+		`{"name":"cua_open","description":"Start every web task here: opens url in a background tab with @eN refs + profile info (uses person's browser when connected, else headless). Pass host:\"forge\" for a remote SSH VPS/host, profile, find, or app/file without taking the person's focus.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"Web URL, or a file path"},"host":{"type":"string","description":"Optional SSH host alias (e.g. \"forge\") to run computer use on a remote VPS/machine"},"profile":{"type":"string","description":"Browser profile name or folder (e.g. \"Work\", \"Profile 1\"); opens it if needed. Keep it when retrying"},"find":{"type":"string","description":"Only return lines containing this text; use | for alternatives"},"app":{"type":"string","description":"Open in this desktop app (bundle id, name or .app path) instead"},"new_document":{"type":"boolean","description":"Desktop apps (Pages, Keynote, Numbers, TextEdit): create and return a fresh editable blank document window in one call"},"virtual_display":{"type":"boolean","description":"Desktop apps (macOS): host the opened window on a session-owned virtual display"},"display_id":{"type":"integer","description":"Desktop apps (macOS): move the opened window onto an existing virtual display"},"foreground":{"type":"boolean","description":"Bring the app to the front. Only when the person asked to see it."},"max_chars":{"type":"integer"}}}},` +
 		`{"name":"cua_run_task","description":"Optional worker delegation: hands a plain-English UI goal to a separate low-effort worker (or runs the local zero-cost form router). Prefer batching directly in cua_act unless delegation is explicitly requested.","inputSchema":{"type":"object","properties":{"goal":{"type":"string","description":"Plain-English UI goal to complete in the background"},"surface":{"type":"string","description":"Optional existing surface ID"},"host":{"type":"string","description":"Optional SSH host alias (e.g. \"forge\")"},"agent_id":{"type":"string"},"data":{"type":"object","additionalProperties":{"type":"string"}},"max_steps":{"type":"integer"}},"required":["goal"]}},` +
 		`{"name":"cua_skills","description":"Desktop, mobile & web skills: learn repeatable workflows once and replay with 0 LLM calls. Supports @pipe:<dataset> streaming (from_pipe/into_pipe) and per-step surface overrides (\"phone\", \"mac:<App>\", \"web:<domain>\"). Actions: list, summary, detected, save_detected, learn, trace, save, run, forget, history, rollback, abandon.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["list","summary","detected","save_detected","learn","trace","save","run","forget","history","rollback","abandon"]},"host":{"type":"string","description":"Optional SSH host alias (e.g. \"forge\") to run skills on a remote host"},"app":{"type":"string","description":"App name, bundle id, or web origin (e.g. Weather, com.apple.weather, web.linear.app, https://linear.app, continuity)"},"name":{"type":"string","description":"save_detected: snake_case name for the auto-detected skill"},"skill":{"description":"Skill name (string for run/forget/history/rollback) or skill definition object (for save)"},"goal":{"type":"string","description":"learn/save_detected: one-sentence goal of the skill"},"args":{"type":"object","description":"run: parameter values for one run"},"args_list":{"type":"array","items":{"type":"object"},"description":"run: batch of up to 50 parameter objects"},"from_pipe":{"type":"string","description":"run: stream rows from @pipe:<name> instead of args_list (0 tokens)"},"into_pipe":{"type":"string","description":"run: write args + collected fields into @pipe:<name> and return compact summary"},"pipe_filter":{"type":"object","description":"run: filter from_pipe ({field,contains,not_contains,sort_by,desc})"},"pipe_map":{"type":"object","description":"run: map/template pipe columns to skill params ({param:\"{col}\"})"},"pipe_offset":{"type":"integer","description":"run: 0-based row offset into from_pipe"},"pipe_limit":{"type":"integer","description":"run: max rows from from_pipe (default 50, returns next_offset)"},"merge_key":{"type":"string","description":"run: upsert key column when writing into_pipe"},"dedupe_by":{"type":"string","description":"run: dedupe key column when writing into_pipe"},"example_args":{"type":"object","description":"save: real example parameter values used to verify the skill by replaying it"},"verify":{"type":"string","enum":["full","until_last","none"],"description":"save/save_detected: verification mode (default full for save, none for save_detected; until_last for destructive skills)"},"confirm":{"type":"boolean","description":"run: required when running a destructive skill over multiple items after user approval"},"continue_on_error":{"type":"boolean","description":"run: keep going after a failed item in args_list"},"version":{"type":"integer","description":"rollback: earlier version number from history"},"agent_id":{"type":"string"}},"required":["action"]}},` +
-		`{"name":"cua_record","description":"Record a chaptered H.264 QA video of your background browser/app session so the person can watch every test inline in chat. Actions: start {title, surface?, fps?}, chapter {title, status?}, check {label, status: passed|failed|info}, stop {summary?} (returns markdown ![Title](diri-recording://<id>) to paste in your reply), status, list.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["start","chapter","check","stop","status","list"]},"title":{"type":"string","description":"start: recording title; chapter: test/chapter name"},"label":{"type":"string","description":"check: assertion text (e.g. \"Sorting updates table rows\")"},"status":{"type":"string","enum":["passed","failed","info"],"description":"chapter/check outcome"},"summary":{"type":"string","description":"stop: concise summary shown in the player sidebar"},"surface":{"type":"string","description":"start: optional surface ID (auto-binds to first cua_open surface if omitted)"},"fps":{"type":"integer","description":"start: target capture fps (default 8)"},"width":{"type":"integer"},"height":{"type":"integer"}},"required":["action"]}},` +
+		`{"name":"cua_record","description":"Record a chaptered H.264 QA video of your background browser/app session so the person can watch every test inline in chat. Actions: start {title, surface?, fps?, idle_cap_ms?, idle_speedup?}, chapter {title, status?}, check {label, status: passed|failed|info}, stop {summary?} (returns markdown ![Title](diri-recording://<id>) to paste in your reply), status, list.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["start","chapter","check","stop","status","list"]},"title":{"type":"string","description":"start: recording title; chapter: test/chapter name"},"label":{"type":"string","description":"check: assertion text (e.g. \"Sorting updates table rows\")"},"status":{"type":"string","enum":["passed","failed","info"],"description":"chapter/check outcome"},"summary":{"type":"string","description":"stop: concise summary shown in the player sidebar"},"surface":{"type":"string","description":"start: optional surface ID (auto-binds to first cua_open surface if omitted)"},"fps":{"type":"integer","description":"start: target capture fps (default 8)"},"idle_cap_ms":{"type":"integer","description":"start: max compressed duration for an idle pause in ms (default 550; 0 disables cap)"},"idle_speedup":{"type":"number","description":"start: smooth fast-forward multiplier for idle pauses (default 8.0; 1.0 disables speedup)"},"width":{"type":"integer"},"height":{"type":"integer"}},"required":["action"]}},` +
 		`{"name":"cua_watch","description":"Zero-idle-token reactive UI webhooks across Browser (incl. background tabs), macOS Desktop, and Mirrored iPhone. Actions: create, wait (multiplexed up to 3600s), poll (non-blocking drain), list, remove, clear.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["create","wait","poll","list","remove","clear"]},"watch_id":{"type":"string","description":"Target watch ID for wait/poll/remove"},"watch_ids":{"type":"array","items":{"type":"string"},"description":"Multiple watch IDs to multiplex simultaneously in wait/poll"},"surface":{"type":"string","description":"Surface ID or logical alias (\"phone\", \"mac:<App>\", \"web:<domain>\", tab:/win:/mirror:)"},"label":{"type":"string","description":"Human-readable tag (e.g. \"bolt_food_support\", \"slack_bugs\")"},"region":{"type":"object","properties":{"selector":{"type":"string"},"iframe_selector":{"type":"string"},"roi":{"type":"array","items":{"type":"number"}},"preset":{"type":"string","enum":["chat","intercom","slack","bolt_food","unread_badge"]},"near":{"type":"string"},"inside":{"type":"string"},"below":{"type":"string"},"same_row_as":{"type":"string"}}},"selector":{"type":"string","description":"Shorthand CSS selector or AX container filter"},"iframe_selector":{"type":"string","description":"Same-origin iframe selector for embedded Intercom/Zendesk widgets"},"roi":{"type":"array","items":{"type":"number"},"description":"Normalized [x,y,w,h] region of interest"},"preset":{"type":"string","enum":["chat","intercom","slack","bolt_food","unread_badge"]},"trigger":{"type":"string","enum":["new_message","text_appeared","text_changed","unread_badge","state_changed"]},"match_text":{"type":"string","description":"Case-insensitive substring filter for newly added text"},"ignore":{"type":"array","items":{"type":"string"},"description":"Custom noise substrings to ignore"},"settle_ms":{"type":"integer","description":"Debounce duration in ms after change before firing (default 1500, 0 for instant)"},"poll_ms":{"type":"integer","description":"Poll interval in ms (default 250 browser/AX, 200 mirror/Reflex)"},"mode":{"type":"string","enum":["once","stream","webhook"]},"webhook_url":{"type":"string","description":"Optional local HTTP POST endpoint (e.g. http://127.0.0.1:7463/hooks/cua)"},"emit_event":{"type":"boolean","description":"Append structured JSONL event to ~/.diri-odin/cua-events.jsonl"},"timeout_sec":{"type":"number","description":"wait: max seconds to wait (default 30, max 3600)"},"timeout_ms":{"type":"integer","description":"wait: optional timeout in ms"}},"required":["action"]}},` +
 		`{"name":"cua_stream","description":"Stream any desktop window, mirrored iPhone, or headless browser tab live to a phone or browser over WebSocket with automatic LAN/Tailscale URL discovery and optional interactive touch-to-click. Actions: start, stop, status.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["start","stop","status"]},"surface":{"type":"string","description":"Surface ID or logical alias (\"phone\", \"mac:<App>\", \"web:<domain>\", tab:/win:/mirror:) or \"all\" for stop"},"stream_id":{"type":"string","description":"Target stream ID for stop/status (or \"all\" for stop)"},"bind":{"type":"string","enum":["local","lan"],"description":"start: bind to localhost only (\"local\", default) or LAN + Tailscale (\"lan\")"},"max_fps":{"type":"integer","description":"start: max frames per second (default 15 CDP / 30 Reflex)"},"max_width":{"type":"integer","description":"start: max stream width in px (default 1280)"},"bitrate_kbps":{"type":"integer","description":"start: target H.264 bitrate in kbps for Reflex streams (default 2500)"},"interactive":{"type":"boolean","description":"start: allow viewer touch/click/scroll/type takeover (default true)"},"port":{"type":"integer","description":"start: optional explicit TCP port (0 = auto-assign)"}},"required":["action"]}},` +
-		`{"name":"cua_act","description":"Run a multi-step UI script in ONE call and batch the whole sequence at native speed (open/switch/close, handoff across phone/mac/web, optional:true, wait, assert, read, pipe, patch_text, jump_to, context, gather, px/py coords, scroll_to, harvest_list, gesture, mute, critic/auto_fix, screenshot:true, chapter/check). Stops on unexpected UI state and returns a live snapshot.","inputSchema":{"type":"object","properties":{"surface":{"type":"string","description":"Surface ID or logical alias (\"phone\", \"mac:<App>\", \"web:<domain>\")"},"find":{"type":"string","description":"Only return lines containing this text"},"wait_for":{"type":"string","description":"Wait until this text appears after the batch before returning"},"critic":{"type":"boolean","description":"Enable post-action Eye-Hand Micro-Critic (5ms ocr_delta / AXValue / 0.36ms canvas_inspect) on fill/patch_text/drag steps in this batch"},"auto_fix":{"type":"boolean","description":"When critic detects stray prefix, Unicode drop, or low canvas zoom (<50%), auto-retry or auto-frame once"},"screenshot":{"type":"boolean","description":"Also attach a screenshot (phone-cropped on mirrored iOS) in the same response to avoid an extra cua_observe round-trip"},"annotate":{"type":"boolean","description":"When screenshot:true, overlay @ref Set-of-Marks boxes"},"frames":{"type":"integer","description":"When screenshot:true on mirrored iOS, capture 2..4 frames stitched into a horizontal filmstrip (default 1)"},"interval_ms":{"type":"integer","description":"Filmstrip spacing between frames in ms (150..2000, default 600)"},"actions":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["open","switch","close","click","fill","type","select_text","patch_text","key","scroll","swipe","drag","gesture","pinch","rotate","smart_zoom","hover","clear","select","scroll_to","jump_to","scroll_to_top","harvest_list","menu","wait","watch","stream","goto","back","home","upload","dialog","assert","read","pipe","handoff","continuity","context","gather","chapter","check","mute"]},"gesture":{"type":"string","enum":["pinch","rotate","smart_zoom","pan","swipe"],"description":"gesture: trackpad gesture kind (pinch, rotate, smart_zoom, pan, swipe)"},"scale":{"type":"number","description":"pinch: target scale multiplier (e.g. 1.5 => +0.5 zoom in, 0.7 => -0.3 zoom out)"},"magnification":{"type":"number","description":"pinch: direct magnification delta (e.g. +0.5 or -0.3)"},"delta":{"type":"number","description":"gesture: direct delta value (pinch magnification or rotate degrees)"},"degrees":{"type":"number","description":"rotate: rotation in degrees (positive CCW, negative CW)"},"steps":{"type":"integer","description":"gesture: interpolation step count (default 12)"},"optional":{"type":"boolean","description":"If true, silently skip this step when the target is absent (ideal for cookie banners, modals, or onboarding splashes)"},"muted":{"type":"boolean","description":"mute: true to mute the target app/Device Hub audio (default), false to unmute"},"persist":{"type":"boolean","description":"mute: also save the Device Hub mute setting across restarts (default true)"},"confirm":{"type":"boolean","description":"click: show an inline confirmation pill beside the target before clicking an irreversible control (Send/Delete/Pay)"},"expect_change":{"type":"boolean","description":"click/back: on mirrored iOS, retry tap or back once automatically if frame_hash does not change within 180ms"},"critic":{"type":"boolean","description":"fill/patch_text/drag: run post-action Eye-Hand Micro-Critic (5ms ocr_delta / AXValue / 0.36ms Metal canvas_inspect)"},"auto_fix":{"type":"boolean","description":"fill/patch_text/drag: automatically retry text landing or auto-frame low canvas zoom (<50%) once when critic flags an issue"},"find_text":{"type":"string","description":"patch_text: exact substring to locate and replace in-place without disturbing surrounding styles"},"replace_text":{"type":"string","description":"patch_text: replacement text (empty string deletes the matched span)"},"occurrence":{"type":"integer","description":"patch_text: 0-based occurrence index when find_text appears multiple times"},"section":{"type":"string","description":"patch_text: optional section heading to jump to via background Find (<150ms) before patching"},"verify_ocr":{"type":"boolean","description":"patch_text: confirm replacement landed via 5ms Reflex ocr_delta"},"use_atlas":{"type":"boolean","description":"scroll_to/jump_to: consult live per-surface Scroll_Atlas spatial memory for bidirectional delta jump (default true)"},"surfaces":{"type":"array","items":{"type":"string"},"description":"gather: list of surface IDs to observe concurrently in parallel threads"},"verify_state":{"type":"string","description":"Expected visual state name checked after the step via Reflex (retries once if stuck; pauses with ood_detected:true on unexpected popup/CAPTCHA)"},"auto_rewind":{"type":"boolean","description":"If ood_detected triggers during verify_state, invoke Reflex rewind back to the pre-step checkpoint"},"state_name":{"type":"string","description":"Optional visual state label to auto-learn via Reflex after a verified step"},"callout":{"type":"string","description":"click: brief action callout shown beside the target highlight"},"on_change":{"type":"boolean","description":"wait: wake on the first real pixel change via Reflex"},"after_change":{"type":"boolean","description":"wait: on mirrored iOS, wait for frame_hash to change before testing text/not_text"},"not_text":{"type":"string","description":"wait: | OR-separated text that must disappear before returning"},"direction":{"type":"string","enum":["down","up","left","right"],"description":"scroll_to/harvest_list/handoff/gesture: direction"},"max_pages":{"type":"integer","description":"harvest_list: maximum pages to scrape (1..15, default 5)"},"harvest_pages":{"type":"integer","description":"handoff: harvest N mobile pages directly into @pipe: or destination table (0 LLM tokens)"},"stop_text":{"type":"string","description":"harvest_list/handoff: optional | OR-separated text to stop harvesting early"},"from_surface":{"type":"string","description":"handoff: source surface ID or alias (\"phone\", \"iphone\", \"mac:<App>\", \"web:<domain>\")"},"to_surface":{"type":"string","description":"handoff: destination surface ID or alias (\"phone\", \"mac:Numbers\", \"web:stripe.com\")"},"from_pipe":{"type":"string","description":"handoff: source @pipe:<name> dataset for bulk delivery to a Mac or Phone surface"},"extract":{"type":"string","enum":["otp","2fa","url","email","phone_number","invoice","kv","rows","text"],"description":"handoff: zero-LLM Odin-native extractor"},"template":{"type":"string","description":"handoff: row/kv format template (e.g. \"Hi {name}!\")"},"field":{"type":"string","description":"handoff: specific column/kv key to deliver"},"open_url":{"type":"boolean","description":"handoff: navigate destination surface to the extracted URL instead of filling a control"},"into":{"type":"string","description":"harvest_list/read/pipe/gather/handoff: write rows into @pipe:<name> and return compact summary"},"dedupe_by":{"type":"string","description":"harvest_list/read/pipe/handoff: dedupe key column"},"merge_key":{"type":"string","description":"read/pipe/handoff: upsert key column"},"key_value":{"type":"string","description":"read/handoff: value for merge_key"},"pipe":{"type":"string","description":"pipe: target @pipe:<name>"},"action":{"type":"string","enum":["list","peek","write","filter","clear"],"description":"pipe: operation"},"rows":{"type":"array","items":{"type":"object"},"description":"pipe write: row objects"},"filter_field":{"type":"string","description":"pipe/handoff: column to filter"},"filter_contains":{"type":"string","description":"pipe/handoff: required substring"},"filter_not_contains":{"type":"string","description":"pipe/handoff: excluded substring"},"sort_by":{"type":"string","description":"pipe/handoff: column to sort by"},"desc":{"type":"boolean","description":"pipe/handoff: descending sort"},"offset":{"type":"integer","description":"pipe/handoff: row offset"},"limit":{"type":"integer","description":"pipe/handoff: max rows"},"pipe_map":{"type":"object","description":"pipe/handoff: column template map ({dst:\"{src}\"})"},"ref":{"type":"string","description":"e12 from a browser snapshot, or 12 from a desktop tree"},"role":{"type":"string","description":"Optional semantic role (button, input, link, tab, checkbox, switch, combobox, select, row) when omitting ref"},"name":{"type":"string","description":"Optional semantic label substring when omitting ref (or target label for scroll_to; supports | alternatives)"},"same_row_as":{"type":"string","description":"Relational anchor: match target on the same row as this label (supports | alternatives)"},"right_of":{"type":"string","description":"Relational anchor: closest target right of this label"},"left_of":{"type":"string","description":"Relational anchor: closest target left of this label"},"below":{"type":"string","description":"Relational anchor: closest target below this label"},"above":{"type":"string","description":"Relational anchor: closest target above this label"},"inside":{"type":"string","description":"Relational anchor: target strictly inside this container label"},"near":{"type":"string","description":"Relational anchor: nearest target by Euclidean distance to this label"},"icon":{"type":"string","description":"Semantic/visual icon label (e.g. \"trash\", \"Send\", \"top-right icon\", \"gear\") across Visual CV, AX, DOM, and Reflex ANE"},"prompt":{"type":"string","description":"Optional visual description for clicking pixel-only icons or canvas items when Reflex is installed"},"nth":{"type":"integer","description":"0-based index for semantic matches"},"max_scrolls":{"type":"integer","description":"scroll_to: maximum swipe/scroll attempts when searching for name on mobile (default 5)"},"app":{"type":"string","description":"open/switch: desktop app name"},"title":{"type":"string","description":"switch/chapter: window/sheet title substring or chapter title"},"surface":{"type":"string","description":"switch/close: explicit surface ID or logical alias (\"phone\", \"mac:<App>\", \"web:<domain>\")"},"profile":{"type":"string","description":"open: browser profile name or folder"},"close_app":{"type":"boolean","description":"close: also quit the desktop app"},"new_document":{"type":"boolean","description":"open: create a blank document window in Pages/Keynote/Numbers/TextEdit"},"force_user_window":{"type":"boolean","description":"close/key/menu: explicitly allow closing or quitting a pre-existing user-owned window"},"discard_changes":{"type":"boolean","description":"close: allow dismissing a Save confirmation sheet (Delete / Don't Save) when closing a dirty window"},"absent":{"type":"string","description":"assert: text that must NOT be present"},"format":{"type":"string","description":"assert: comma-separated rich-text marks (bold,italic,...); handoff: bulk output format (tsv,csv,markdown,json,lines)"},"label":{"type":"string","description":"check/assert: check label (auto-logged when recording)"},"status":{"type":"string","enum":["passed","failed","info"],"description":"chapter/check status"},"as":{"type":"string","description":"read/handoff: output key name"},"from_ref":{"type":"string","description":"drag/handoff: source @ref"},"to_ref":{"type":"string","description":"drag/handoff: destination @ref"},"from_name":{"type":"string","description":"drag: source element label"},"to_name":{"type":"string","description":"drag/handoff: destination element/column label"},"from_prompt":{"type":"string","description":"drag: visual source description when Reflex is installed"},"to_prompt":{"type":"string","description":"drag: visual destination description when Reflex is installed"},"from_role":{"type":"string","description":"drag: optional source role"},"to_role":{"type":"string","description":"drag/handoff: optional destination role"},"to_same_row_as":{"type":"string","description":"handoff: target destination control on the same row as this anchor"},"to_right_of":{"type":"string","description":"drag/handoff: target right of this anchor"},"to_left_of":{"type":"string","description":"drag/handoff: target left of this anchor"},"to_below":{"type":"string","description":"drag/handoff: target below this anchor"},"to_above":{"type":"string","description":"drag/handoff: target above this anchor"},"to_inside":{"type":"string","description":"drag/handoff: target inside this container anchor"},"from_edge":{"type":"string","enum":["center","top","bottom","left","right"],"description":"drag: anchor on source element edge"},"from_x":{"type":"number"},"from_y":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"replace":{"type":"string","description":"select_text: optional replacement text"},"text":{"type":"string","description":"fill/type/select: value. wait/assert: expected text. dialog: prompt text. menu: path"},"mode":{"type":"string","enum":["replace","insert","start","end"],"description":"fill/type/handoff: replace (default for fill), insert at caret (default for type), start, or end"},"select_text":{"type":"string","description":"fill/type: select exact substring inside field/rich-text editor"},"paths":{"type":"array","items":{"type":"string"},"description":"upload: local file paths to attach to <input type=file> without OS dialog"},"accept":{"type":"boolean","description":"dialog: true to accept/OK (default), false to dismiss/Cancel"},"path":{"type":"string","description":"menu: menu bar path like \"File > Save\""},"submit":{"type":"boolean","description":"fill/type/handoff: press Enter after typing"},"paste":{"type":"boolean","description":"fill/type/handoff: opt-in fast clipboard paste (~20ms, restores clipboard; falls back to typing)"},"key":{"type":"string","description":"Enter, Tab, Escape, Backspace, Delete, Arrow*, Home, End, F1..F12, or any char"},"mods":{"description":"1 shift, 2 ctrl, 4 alt, 8 cmd, or array like [\"cmd\",\"shift\"]"},"url":{"type":"string","description":"open/goto: URL or file path, or back"},"dy":{"type":"number","description":"Positive scrolls down"},"dx":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"px":{"type":"number","description":"Phone-relative 0..1 X inside mirrored iOS screen (independent of Device Hub sidebar/zoom)"},"py":{"type":"number","description":"Phone-relative 0..1 Y inside mirrored iOS screen (independent of Device Hub sidebar/zoom)"},"coord_space":{"type":"string","enum":["window","phone","screenshot"],"description":"Interpret x/y/x0/y0/x1/y1 in window or phone-relative 0..1 space, or (browser tabs) in pixels of the last screenshot"},"x0":{"type":"number"},"y0":{"type":"number"},"x1":{"type":"number"},"y1":{"type":"number"},"px0":{"type":"number","description":"Phone-relative 0..1 swipe start X"},"py0":{"type":"number","description":"Phone-relative 0..1 swipe start Y"},"px1":{"type":"number","description":"Phone-relative 0..1 swipe end X"},"py1":{"type":"number","description":"Phone-relative 0..1 swipe end Y"},"inertia":{"type":"boolean","description":"swipe: false for dead-stop list scrolling without flick momentum (default true)"},"double":{"type":"boolean"},"right":{"type":"boolean"},"duration_ms":{"type":"integer"},"ms":{"type":"integer","description":"Alias for duration_ms (wait: how long)"},"wait_ms":{"type":"integer","description":"switch: max ms to wait for new sheet/window"},"trusted":{"type":"boolean","description":"Person's browser only: true sends this step as real input. A plain click that changes nothing is repeated once as real input and noted; false turns that off"}},"required":["op"]}},"motor":{"type":"string","enum":["max","biometric"],"description":"Motor profile for this call: max (teleport-fast, default) or biometric (minimum-jerk curved trajectories with natural overshoot, digraph-aware log-normal typing cadence, and organic dwell on taps/scrolls)."},"agent_id":{"type":"string"},"stop_on_change":{"type":"boolean"}},"required":["actions"]}},` +
+		`{"name":"cua_act","description":"Run a multi-step UI script in ONE call and batch the whole sequence at native speed (open/switch/close, handoff across phone/mac/web, optional:true, wait, assert, read, pipe, patch_text, jump_to, context, gather, px/py coords, scroll_to, harvest_list, gesture, mute, critic/auto_fix, fast_path, screenshot:true, chapter/check). Stops on unexpected UI state and returns a live snapshot.","inputSchema":{"type":"object","properties":{"surface":{"type":"string","description":"Surface ID or logical alias (\"phone\", \"mac:<App>\", \"web:<domain>\")"},"find":{"type":"string","description":"Only return lines containing this text"},"wait_for":{"type":"string","description":"Wait until this text appears after the batch before returning"},"fast_path":{"type":"string","enum":["off","shadow","guard"],"description":"Pre-action Act-Time Target Guard mode: off (default), shadow (log drift telemetry without blocking), or guard (O(1) AX fingerprint / micro-crop / DOM verification before input; skips full re-snapshot when clean and refuses with target_changed on drift)."},"critic":{"type":"boolean","description":"Enable post-action Eye-Hand Micro-Critic (5ms ocr_delta / AXValue / 0.36ms canvas_inspect) on fill/patch_text/drag steps in this batch"},"auto_fix":{"type":"boolean","description":"When critic detects stray prefix, Unicode drop, or low canvas zoom (<50%), auto-retry or auto-frame once"},"screenshot":{"type":"boolean","description":"Also attach a screenshot (phone-cropped on mirrored iOS) in the same response to avoid an extra cua_observe round-trip"},"annotate":{"type":"boolean","description":"When screenshot:true, overlay @ref Set-of-Marks boxes"},"frames":{"type":"integer","description":"When screenshot:true on mirrored iOS, capture 2..4 frames stitched into a horizontal filmstrip (default 1)"},"interval_ms":{"type":"integer","description":"Filmstrip spacing between frames in ms (150..2000, default 600)"},"actions":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["open","switch","close","click","fill","type","select_text","patch_text","key","scroll","swipe","drag","gesture","pinch","rotate","smart_zoom","hover","clear","select","scroll_to","jump_to","scroll_to_top","harvest_list","menu","wait","watch","stream","goto","back","home","upload","dialog","assert","read","pipe","handoff","continuity","context","gather","chapter","check","mute"]},"gesture":{"type":"string","enum":["pinch","rotate","smart_zoom","pan","swipe"],"description":"gesture: trackpad gesture kind (pinch, rotate, smart_zoom, pan, swipe)"},"scale":{"type":"number","description":"pinch: target scale multiplier (e.g. 1.5 => +0.5 zoom in, 0.7 => -0.3 zoom out)"},"magnification":{"type":"number","description":"pinch: direct magnification delta (e.g. +0.5 or -0.3)"},"delta":{"type":"number","description":"gesture: direct delta value (pinch magnification or rotate degrees)"},"degrees":{"type":"number","description":"rotate: rotation in degrees (positive CCW, negative CW)"},"steps":{"type":"integer","description":"gesture: interpolation step count (default 12)"},"optional":{"type":"boolean","description":"If true, silently skip this step when the target is absent (ideal for cookie banners, modals, or onboarding splashes)"},"muted":{"type":"boolean","description":"mute: true to mute the target app/Device Hub audio (default), false to unmute"},"persist":{"type":"boolean","description":"mute: also save the Device Hub mute setting across restarts (default true)"},"confirm":{"type":"boolean","description":"click: show an inline confirmation pill beside the target before clicking an irreversible control (Send/Delete/Pay)"},"expect_change":{"type":"boolean","description":"click/back: on mirrored iOS, retry tap or back once automatically if frame_hash does not change within 180ms"},"critic":{"type":"boolean","description":"fill/patch_text/drag: run post-action Eye-Hand Micro-Critic (5ms ocr_delta / AXValue / 0.36ms Metal canvas_inspect)"},"auto_fix":{"type":"boolean","description":"fill/patch_text/drag: automatically retry text landing or auto-frame low canvas zoom (<50%) once when critic flags an issue"},"find_text":{"type":"string","description":"patch_text: exact substring to locate and replace in-place without disturbing surrounding styles"},"replace_text":{"type":"string","description":"patch_text: replacement text (empty string deletes the matched span)"},"occurrence":{"type":"integer","description":"patch_text: 0-based occurrence index when find_text appears multiple times"},"section":{"type":"string","description":"patch_text: optional section heading to jump to via background Find (<150ms) before patching"},"verify_ocr":{"type":"boolean","description":"patch_text: confirm replacement landed via 5ms Reflex ocr_delta"},"use_atlas":{"type":"boolean","description":"scroll_to/jump_to: consult live per-surface Scroll_Atlas spatial memory for bidirectional delta jump (default true)"},"surfaces":{"type":"array","items":{"type":"string"},"description":"gather: list of surface IDs to observe concurrently in parallel threads"},"verify_state":{"type":"string","description":"Expected visual state name checked after the step via Reflex (retries once if stuck; pauses with ood_detected:true on unexpected popup/CAPTCHA)"},"auto_rewind":{"type":"boolean","description":"If ood_detected triggers during verify_state, invoke Reflex rewind back to the pre-step checkpoint"},"state_name":{"type":"string","description":"Optional visual state label to auto-learn via Reflex after a verified step"},"callout":{"type":"string","description":"click: brief action callout shown beside the target highlight"},"on_change":{"type":"boolean","description":"wait: wake on the first real pixel change via Reflex"},"after_change":{"type":"boolean","description":"wait: on mirrored iOS, wait for frame_hash to change before testing text/not_text"},"not_text":{"type":"string","description":"wait: | OR-separated text that must disappear before returning"},"direction":{"type":"string","enum":["down","up","left","right"],"description":"scroll_to/harvest_list/handoff/gesture: direction"},"max_pages":{"type":"integer","description":"harvest_list: maximum pages to scrape (1..15, default 5)"},"harvest_pages":{"type":"integer","description":"handoff: harvest N mobile pages directly into @pipe: or destination table (0 LLM tokens)"},"stop_text":{"type":"string","description":"harvest_list/handoff: optional | OR-separated text to stop harvesting early"},"from_surface":{"type":"string","description":"handoff: source surface ID or alias (\"phone\", \"iphone\", \"mac:<App>\", \"web:<domain>\")"},"to_surface":{"type":"string","description":"handoff: destination surface ID or alias (\"phone\", \"mac:Numbers\", \"web:stripe.com\")"},"from_pipe":{"type":"string","description":"handoff: source @pipe:<name> dataset for bulk delivery to a Mac or Phone surface"},"extract":{"type":"string","enum":["otp","2fa","url","email","phone_number","invoice","kv","rows","text"],"description":"handoff: zero-LLM Odin-native extractor"},"template":{"type":"string","description":"handoff: row/kv format template (e.g. \"Hi {name}!\")"},"field":{"type":"string","description":"handoff: specific column/kv key to deliver"},"open_url":{"type":"boolean","description":"handoff: navigate destination surface to the extracted URL instead of filling a control"},"into":{"type":"string","description":"harvest_list/read/pipe/gather/handoff: write rows into @pipe:<name> and return compact summary"},"dedupe_by":{"type":"string","description":"harvest_list/read/pipe/handoff: dedupe key column"},"merge_key":{"type":"string","description":"read/pipe/handoff: upsert key column"},"key_value":{"type":"string","description":"read/handoff: value for merge_key"},"pipe":{"type":"string","description":"pipe: target @pipe:<name>"},"action":{"type":"string","enum":["list","peek","write","filter","clear"],"description":"pipe: operation"},"rows":{"type":"array","items":{"type":"object"},"description":"pipe write: row objects"},"filter_field":{"type":"string","description":"pipe/handoff: column to filter"},"filter_contains":{"type":"string","description":"pipe/handoff: required substring"},"filter_not_contains":{"type":"string","description":"pipe/handoff: excluded substring"},"sort_by":{"type":"string","description":"pipe/handoff: column to sort by"},"desc":{"type":"boolean","description":"pipe/handoff: descending sort"},"offset":{"type":"integer","description":"pipe/handoff: row offset"},"limit":{"type":"integer","description":"pipe/handoff: max rows"},"pipe_map":{"type":"object","description":"pipe/handoff: column template map ({dst:\"{src}\"})"},"ref":{"type":"string","description":"e12 from a browser snapshot, or 12 from a desktop tree"},"role":{"type":"string","description":"Optional semantic role (button, input, link, tab, checkbox, switch, combobox, select, row) when omitting ref"},"name":{"type":"string","description":"Optional semantic label substring when omitting ref (or target label for scroll_to; supports | alternatives)"},"same_row_as":{"type":"string","description":"Relational anchor: match target on the same row as this label (supports | alternatives)"},"right_of":{"type":"string","description":"Relational anchor: closest target right of this label"},"left_of":{"type":"string","description":"Relational anchor: closest target left of this label"},"below":{"type":"string","description":"Relational anchor: closest target below this label"},"above":{"type":"string","description":"Relational anchor: closest target above this label"},"inside":{"type":"string","description":"Relational anchor: target strictly inside this container label"},"near":{"type":"string","description":"Relational anchor: nearest target by Euclidean distance to this label"},"icon":{"type":"string","description":"Semantic/visual icon label (e.g. \"trash\", \"Send\", \"top-right icon\", \"gear\") across Visual CV, AX, DOM, and Reflex ANE"},"prompt":{"type":"string","description":"Optional visual description for clicking pixel-only icons or canvas items when Reflex is installed"},"nth":{"type":"integer","description":"0-based index for semantic matches"},"max_scrolls":{"type":"integer","description":"scroll_to: maximum swipe/scroll attempts when searching for name on mobile (default 5)"},"app":{"type":"string","description":"open/switch: desktop app name"},"title":{"type":"string","description":"switch/chapter: window/sheet title substring or chapter title"},"surface":{"type":"string","description":"switch/close: explicit surface ID or logical alias (\"phone\", \"mac:<App>\", \"web:<domain>\")"},"profile":{"type":"string","description":"open: browser profile name or folder"},"close_app":{"type":"boolean","description":"close: also quit the desktop app"},"new_document":{"type":"boolean","description":"open: create a blank document window in Pages/Keynote/Numbers/TextEdit"},"force_user_window":{"type":"boolean","description":"close/key/menu: explicitly allow closing or quitting a pre-existing user-owned window"},"discard_changes":{"type":"boolean","description":"close: allow dismissing a Save confirmation sheet (Delete / Don't Save) when closing a dirty window"},"absent":{"type":"string","description":"assert: text that must NOT be present"},"format":{"type":"string","description":"assert: comma-separated rich-text marks (bold,italic,...); handoff: bulk output format (tsv,csv,markdown,json,lines)"},"label":{"type":"string","description":"check/assert: check label (auto-logged when recording)"},"status":{"type":"string","enum":["passed","failed","info"],"description":"chapter/check status"},"as":{"type":"string","description":"read/handoff: output key name"},"from_ref":{"type":"string","description":"drag/handoff: source @ref"},"to_ref":{"type":"string","description":"drag/handoff: destination @ref"},"from_name":{"type":"string","description":"drag: source element label"},"to_name":{"type":"string","description":"drag/handoff: destination element/column label"},"from_prompt":{"type":"string","description":"drag: visual source description when Reflex is installed"},"to_prompt":{"type":"string","description":"drag: visual destination description when Reflex is installed"},"from_role":{"type":"string","description":"drag: optional source role"},"to_role":{"type":"string","description":"drag/handoff: optional destination role"},"to_same_row_as":{"type":"string","description":"handoff: target destination control on the same row as this anchor"},"to_right_of":{"type":"string","description":"drag/handoff: target right of this anchor"},"to_left_of":{"type":"string","description":"drag/handoff: target left of this anchor"},"to_below":{"type":"string","description":"drag/handoff: target below this anchor"},"to_above":{"type":"string","description":"drag/handoff: target above this anchor"},"to_inside":{"type":"string","description":"drag/handoff: target inside this container anchor"},"from_edge":{"type":"string","enum":["center","top","bottom","left","right"],"description":"drag: anchor on source element edge"},"from_x":{"type":"number"},"from_y":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"replace":{"type":"string","description":"select_text: optional replacement text"},"text":{"type":"string","description":"fill/type/select: value. wait/assert: expected text. dialog: prompt text. menu: path"},"mode":{"type":"string","enum":["replace","insert","start","end"],"description":"fill/type/handoff: replace (default for fill), insert at caret (default for type), start, or end"},"select_text":{"type":"string","description":"fill/type: select exact substring inside field/rich-text editor"},"paths":{"type":"array","items":{"type":"string"},"description":"upload: local file paths to attach to <input type=file> without OS dialog"},"accept":{"type":"boolean","description":"dialog: true to accept/OK (default), false to dismiss/Cancel"},"path":{"type":"string","description":"menu: menu bar path like \"File > Save\""},"submit":{"type":"boolean","description":"fill/type/handoff: press Enter after typing"},"paste":{"type":"boolean","description":"fill/type/handoff: opt-in fast clipboard paste (~20ms, restores clipboard; falls back to typing)"},"locked_input":{"type":"boolean","description":"type/fill/key: opt-in keys-only delivery while macOS is screen-locked (requires unaddressed target and sole on-screen window for its PID)"},"key":{"type":"string","description":"Enter, Tab, Escape, Backspace, Delete, Arrow*, Home, End, F1..F12, or any char"},"mods":{"description":"1 shift, 2 ctrl, 4 alt, 8 cmd, or array like [\"cmd\",\"shift\"]"},"url":{"type":"string","description":"open/goto: URL or file path, or back"},"dy":{"type":"number","description":"Positive scrolls down"},"dx":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"px":{"type":"number","description":"Phone-relative 0..1 X inside mirrored iOS screen (independent of Device Hub sidebar/zoom)"},"py":{"type":"number","description":"Phone-relative 0..1 Y inside mirrored iOS screen (independent of Device Hub sidebar/zoom)"},"coord_space":{"type":"string","enum":["window","phone","screenshot"],"description":"Interpret x/y/x0/y0/x1/y1 in window or phone-relative 0..1 space, or (browser tabs) in pixels of the last screenshot"},"x0":{"type":"number"},"y0":{"type":"number"},"x1":{"type":"number"},"y1":{"type":"number"},"px0":{"type":"number","description":"Phone-relative 0..1 swipe start X"},"py0":{"type":"number","description":"Phone-relative 0..1 swipe start Y"},"px1":{"type":"number","description":"Phone-relative 0..1 swipe end X"},"py1":{"type":"number","description":"Phone-relative 0..1 swipe end Y"},"inertia":{"type":"boolean","description":"swipe: false for dead-stop list scrolling without flick momentum (default true)"},"double":{"type":"boolean"},"right":{"type":"boolean"},"duration_ms":{"type":"integer"},"ms":{"type":"integer","description":"Alias for duration_ms (wait: how long)"},"wait_ms":{"type":"integer","description":"switch: max ms to wait for new sheet/window"},"trusted":{"type":"boolean","description":"Person's browser only: true sends this step as real input. A plain click that changes nothing is repeated once as real input and noted; false turns that off"}},"required":["op"]}},"motor":{"type":"string","enum":["max","biometric"],"description":"Motor profile for this call: max (teleport-fast, default) or biometric (minimum-jerk curved trajectories with natural overshoot, digraph-aware log-normal typing cadence, and organic dwell on taps/scrolls)."},"locked_input":{"type":"boolean","description":"Opt-in keys-only typing (unaddressed type/fill) and key presses while macOS is screen-locked; refused unless the target window is the sole on-screen window of its PID."},"agent_id":{"type":"string"},"stop_on_change":{"type":"boolean"}},"required":["actions"]}},` +
 		`{"name":"cua_observe","description":"Read any surface (browser tab, desktop window, iPhone Mirroring, simulator). Modes: snapshot/tree (@ref view), diff, screenshot (annotate:true for Set-of-Marks, frames:2..4 for filmstrip on mirrored iOS), vision (OCR), or console (JS/network errors). Pass ref:\"@e5\" for full untruncated content or offset:N to paginate.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"mode":{"type":"string","enum":["snapshot","diff","screenshot","tree","vision","console"]},"ref":{"type":"string","description":"Optional @ref to read full untruncated content and caret/selection state"},"find":{"type":"string"},"offset":{"type":"integer","description":"0-based line offset for paginating long snapshots"},"interactive_only":{"type":"boolean","description":"Desktop: show only interactive controls"},"annotate":{"type":"boolean","description":"Screenshot: overlay @ref bounding boxes (Set-of-Marks)"},"frames":{"type":"integer","description":"Screenshot on mirrored iOS: capture 2..4 frames stitched side-by-side into one filmstrip JPEG (default 1)"},"interval_ms":{"type":"integer","description":"Filmstrip spacing between frames in ms (150..2000, default 600)"},"max_nodes":{"type":"integer"},"max_chars":{"type":"integer"},"agent_id":{"type":"string"}}}},` +
 		`{"name":"cua_find","description":"Find matching interactive elements on a surface by text, role, icon, or spatial relation (same_row_as/right_of/left_of/below/above/inside/near) and return matched @refs with modality and distance score.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"find":{"type":"string","description":"Substring or | alternatives"},"name":{"type":"string","description":"Alias for find (substring or | alternatives)"},"role":{"type":"string","description":"Optional role filter (button, input, link, checkbox, row, etc.)"},"same_row_as":{"type":"string","description":"Match elements on the same row as this anchor label"},"right_of":{"type":"string","description":"Match elements right of this anchor label"},"left_of":{"type":"string","description":"Match elements left of this anchor label"},"below":{"type":"string","description":"Match elements below this anchor label"},"above":{"type":"string","description":"Match elements above this anchor label"},"inside":{"type":"string","description":"Match elements strictly inside this container label"},"near":{"type":"string","description":"Match elements nearest to this anchor label"},"icon":{"type":"string","description":"Match semantic/visual icon label (e.g. \"trash\", \"Send\", \"top-right icon\", \"gear\")"},"agent_id":{"type":"string"}}}},` +
 		`{"name":"cua_close","description":"Close an agent-opened browser tab or desktop window (pass close_app:true to quit a non-system app; pre-existing user windows require force_user_window:true; dirty non-agent windows require discard_changes:true to dismiss Save sheets).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"close_app":{"type":"boolean"},"force_user_window":{"type":"boolean","description":"Explicitly allow closing a pre-existing window not opened by the agent"},"discard_changes":{"type":"boolean","description":"Explicitly allow dismissing a Save confirmation sheet (clicking Delete / Don't Save) on a dirty window"}}}},` +
 		`{"name":"cua_list_surfaces","description":"List desktop app windows (including sheets and off-Space windows), iPhone Mirroring, iOS simulators, and browser tabs. Pass include_context:true for <5ms frontmost window, highlighted AXSelectedText, and top 3 MRU windows without stealing focus. Pass host:\"forge\" for a remote VPS/host. Not needed for new web pages: use cua_open.","inputSchema":{"type":"object","properties":{"filter":{"type":"string","description":"Substring of title, app, URL or kind"},"include_context":{"type":"boolean","description":"Include <5ms active human context (frontmost app/window, AXSelectedText, focused role, top 3 MRU windows)"},"host":{"type":"string","description":"Optional SSH host alias (e.g. \"forge\")"}}}},` +
 		`{"name":"cua_context","description":"Capture <5ms active human context with zero focus steal: frontmost app/window, active AXSelectedText (highlighted text), focused role/caret, and top 3 MRU open windows.","inputSchema":{"type":"object","properties":{}}},` +
-		`{"name":"cua_lease","description":"Acquire or release a cross-process surface lease, mute or unmute per-app audio (e.g. Device Hub), spawn a background tab, or boot a simulator.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["acquire","release","mute","unmute","spawn_tab","boot_sim"]},"surface":{"type":"string"},"agent_id":{"type":"string"},"mute_audio":{"type":"boolean","description":"acquire: mute (true) or unmute (false) the leased app's audio without muting your Mac"},"persist":{"type":"boolean","description":"mute/unmute: also persist the Device Hub mute setting across restarts (default true)"},"url":{"type":"string"},"profile":{"type":"string","description":"spawn_tab: browser profile name or folder; keep it when retrying"},"udid":{"type":"string"}},"required":["action"]}},` +
+		`{"name":"cua_lease","description":"Acquire or release a cross-process surface lease, manage session-owned virtual displays, mute or unmute per-app audio, spawn a background tab, or boot a simulator.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["acquire","release","mute","unmute","spawn_tab","boot_sim","create_display","list_displays","remove_display","move_to_display"]},"surface":{"type":"string"},"agent_id":{"type":"string"},"virtual_display":{"type":"boolean","description":"acquire: create a session-owned macOS virtual display and move the leased window onto it"},"display_id":{"type":"integer","description":"remove_display/move_to_display/acquire: target virtual display ID"},"width":{"type":"integer","description":"create_display/acquire: virtual display width in points (default 1280)"},"height":{"type":"integer","description":"create_display/acquire: virtual display height in points (default 800)"},"name":{"type":"string","description":"create_display: display label (default \"Diri Agent Display\")"},"mute_audio":{"type":"boolean","description":"acquire: mute (true) or unmute (false) the leased app's audio without muting your Mac"},"persist":{"type":"boolean","description":"mute/unmute: also persist the Device Hub mute setting across restarts (default true)"},"url":{"type":"string"},"profile":{"type":"string","description":"spawn_tab: browser profile name or folder; keep it when retrying"},"udid":{"type":"string"}},"required":["action"]}},` +
 		`{"name":"check_permissions","description":"Check Accessibility, Screen Recording, SkyLight, and memory status (or remote host readiness with host).","inputSchema":{"type":"object","properties":{"host":{"type":"string","description":"Optional SSH host alias (e.g. \"forge\")"}}}}` +
 	`]}`
 }
@@ -120,6 +120,18 @@ jstr :: proc(obj: json.Object, key: string, def := "") -> string {
 	if !ok do return def
 	if s, ok_s := v.(json.String); ok_s do return s
 	return def
+}
+
+mcp_parse_fast_path_arg :: proc(args: json.Object) -> Fast_Path_Mode {
+	if v, ok := args["fast_path"]; ok {
+		if s, ok_s := v.(json.String); ok_s {
+			return parse_fast_path_mode(s)
+		}
+		if b, ok_b := v.(json.Boolean); ok_b {
+			return b ? .Guard : .Off
+		}
+	}
+	return .Off
 }
 
 jint :: proc(obj: json.Object, key: string, def := 0) -> int {
@@ -334,6 +346,7 @@ mcp_parse_actions_array :: proc(
 	allocator := context.temp_allocator,
 	default_critic := false,
 	default_auto_fix := false,
+	default_locked_input := false,
 ) -> [dynamic]Action {
 	out := make([dynamic]Action, 0, len(arr), allocator)
 	for item in arr {
@@ -369,20 +382,23 @@ mcp_parse_actions_array :: proc(
 			})
 		case "fill", "type":
 			rn, rs := jref(aobj)
+			_, has_li := aobj["locked_input"]
 			append(&out, Act_Fill{
-				ref         = rn,
-				sref        = strings.clone(rs, allocator),
-				text        = strings.clone(jstr(aobj, "text"), allocator),
-				submit      = jbool(aobj, "submit", false),
-				paste       = jbool(aobj, "paste", false),
-				mode        = parse_fill_mode(jstr(aobj, "mode"), op == "type"),
-				role        = strings.clone(jstr(aobj, "role"), allocator),
-				name        = strings.clone(jstr(aobj, "name"), allocator),
-				spatial     = parse_spatial_anchor(aobj, allocator),
-				nth         = max(0, jint(aobj, "nth", 0)),
-				select_text = strings.clone(jstr(aobj, "select_text"), allocator),
-				critic      = jbool(aobj, "critic", default_critic),
-				auto_fix    = jbool(aobj, "auto_fix", default_auto_fix),
+				ref              = rn,
+				sref             = strings.clone(rs, allocator),
+				text             = strings.clone(jstr(aobj, "text"), allocator),
+				submit           = jbool(aobj, "submit", false),
+				paste            = jbool(aobj, "paste", false),
+				locked_input     = jbool(aobj, "locked_input", default_locked_input),
+				has_locked_input = has_li,
+				mode             = parse_fill_mode(jstr(aobj, "mode"), op == "type"),
+				role             = strings.clone(jstr(aobj, "role"), allocator),
+				name             = strings.clone(jstr(aobj, "name"), allocator),
+				spatial          = parse_spatial_anchor(aobj, allocator),
+				nth              = max(0, jint(aobj, "nth", 0)),
+				select_text      = strings.clone(jstr(aobj, "select_text"), allocator),
+				critic           = jbool(aobj, "critic", default_critic),
+				auto_fix         = jbool(aobj, "auto_fix", default_auto_fix),
 			})
 		case "select_text":
 			rn, rs := jref(aobj)
@@ -489,10 +505,13 @@ mcp_parse_actions_array :: proc(
 			})
 		case "key", "press":
 			k, m := parse_key_and_mods(aobj, allocator)
+			_, has_li := aobj["locked_input"]
 			append(&out, Act_Key{
 				key               = k,
 				mods              = m,
 				force_user_window = jbool(aobj, "force_user_window", false),
+				locked_input      = jbool(aobj, "locked_input", default_locked_input),
+				has_locked_input  = has_li,
 			})
 		case "scroll":
 			rn, rs := jref(aobj)
@@ -788,10 +807,11 @@ mcp_dispatch_tool :: proc(
 		rss_mb := f64(cua_hal_process_rss_bytes()) / (1024.0 * 1024.0)
 		idle_s := cua_hal_hid_typing_idle_sec()
 		return fmt.aprintf(
-			`{{"accessibility":%s,"screen_recording":%s,"skylight":%s,"rss_mb":%.2f,"hid_typing_idle_sec":%.2f,"active_sessions":%d,"llama_available":%s,"llama_loaded":%s}}`,
+			`{{"accessibility":%s,"screen_recording":%s,"skylight":%s,"virtual_display":%s,"rss_mb":%.2f,"hid_typing_idle_sec":%.2f,"active_sessions":%d,"llama_available":%s,"llama_loaded":%s}}`,
 			p.accessibility ? "true" : "false",
 			p.screen_recording ? "true" : "false",
 			p.skylight ? "true" : "false",
+			vdisp_is_available() ? "true" : "false",
 			rss_mb,
 			idle_s,
 			session_active_count(ctx.sm),
@@ -823,6 +843,7 @@ mcp_dispatch_tool :: proc(
 			strings.write_string(&sb, `,"app_or_url":`)
 			write_json_string(&sb, info.app_or_url)
 			fmt.sbprintf(&sb, `,"owned_by_agent":%s`, registry_is_owned_surface(ctx.reg, info) ? "true" : "false")
+			if info.display_id > 0 do fmt.sbprintf(&sb, `,"display_id":%d`, info.display_id)
 			if info.is_off_space do strings.write_string(&sb, `,"off_space":true`)
 			if len(info.leased_by) > 0 {
 				strings.write_string(&sb, `,"leased_by":`)
@@ -921,7 +942,7 @@ mcp_dispatch_tool :: proc(
 			return res_txt, false
 		}
 		q := len(find_q) > 0 ? find_q : role_q
-		text, err := registry_observe(ctx.reg, ctx.sm, surface, agent, .Tree, max(MAX_NODES, 400), allocator, q, true)
+		text, err := registry_observe(ctx.reg, ctx.sm, surface, agent, .Tree, max(MAX_NODES, 400), allocator, q, true, len(find_q) > 0 ? role_q : "")
 		if len(err) > 0 {
 			delete(text)
 			return strings.clone(err, allocator), true
@@ -1098,6 +1119,7 @@ mcp_dispatch_tool :: proc(
 		agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
 		stop_ch := jbool(args, "stop_on_change", false)
 		wait_for := jstr(args, "wait_for")
+		fast_path := mcp_parse_fast_path_arg(args)
 		arr_v, has_a := args["actions"]
 		if !has_a do return strings.clone("actions array is required", allocator), true
 		arr, ok_a := arr_v.(json.Array)
@@ -1149,13 +1171,14 @@ mcp_dispatch_tool :: proc(
 			}
 			raw, merr := json.marshal(ext_arr, allocator = context.temp_allocator)
 			if merr != nil do return strings.clone("could not read the actions", allocator), true
-			text, err := ext_act(surface, string(raw), jstr(args, "find"), jint(args, "max_chars", 0), allocator)
+			text, err := ext_act(surface, string(raw), jstr(args, "find"), jint(args, "max_chars", 0), allocator, false, fast_path)
 			if len(err) > 0 do return strings.clone(err, allocator), true
 			return mcp_with_tab_screenshot(args, surface, text, out_image, allocator), false
 		}
 		batch_critic := jbool(args, "critic", false)
 		batch_auto_fix := jbool(args, "auto_fix", false)
-		acts := mcp_parse_actions_array(arr, context.temp_allocator, batch_critic, batch_auto_fix)
+		batch_locked_input := jbool(args, "locked_input", false)
+		acts := mcp_parse_actions_array(arr, context.temp_allocator, batch_critic, batch_auto_fix, batch_locked_input)
 		if len(wait_for) > 0 {
 			append(&acts, Act_Wait_Idle{timeout_ms = 5000, text = wait_for})
 		}
@@ -1165,7 +1188,7 @@ mcp_dispatch_tool :: proc(
 			defer trace_tab_origin(surface)
 			sess, lerr := session_acquire(ctx.sm, surface, agent)
 			if lerr != "" do return strings.clone(lerr, allocator), true
-			text, err := ab_act(surface, acts[:], jstr(args, "find"), jint(args, "max_chars", 0), allocator, ctx.sm, sess)
+			text, err := ab_act(surface, acts[:], jstr(args, "find"), jint(args, "max_chars", 0), allocator, ctx.sm, sess, false, fast_path)
 			if len(err) > 0 do return strings.clone(err, allocator), true
 			return mcp_with_tab_screenshot(args, surface, text, out_image, allocator), false
 		}
@@ -1179,8 +1202,8 @@ mcp_dispatch_tool :: proc(
 				return strings.clone(rerr, allocator), true
 			}
 		}
-		rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, acts[:], stop_ch, context.temp_allocator)
-		if len(rep.error_msg) > 0 && rep.executed == 0 && !rep.ood_detected {
+		rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, acts[:], stop_ch, context.temp_allocator, false, batch_locked_input, fast_path)
+		if len(rep.error_msg) > 0 && rep.executed == 0 && !rep.ood_detected && !rep.guard.target_changed {
 			return strings.clone(rep.error_msg, allocator), true
 		}
 		sb: strings.Builder
@@ -1212,6 +1235,7 @@ mcp_dispatch_tool :: proc(
 		if rep.ood_detected do strings.write_string(&sb, `,"ood_detected":true`)
 		if rep.rewound do strings.write_string(&sb, `,"rewound":true`)
 		critic_write_json_fields(&sb, rep.critic)
+		target_guard_write_json_fields(&sb, rep.guard)
 		if len(rep.error_msg) > 0 {
 			strings.write_string(&sb, `,"error":`)
 			write_json_string(&sb, rep.error_msg)
@@ -1300,6 +1324,33 @@ mcp_dispatch_tool :: proc(
 		}
 		if len(rep.surface) > 0 && !ctx.reg.mock_only {
 			agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
+			want_vdisp := jbool(args, "virtual_display", false)
+			req_did := u32(max(0, jint(args, "display_id", 0)))
+			if want_vdisp || req_did > 0 {
+				created_here := false
+				target_did := req_did
+				if target_did == 0 {
+					vd, vok, verr := vdisp_create(
+						ctx.sm,
+						i32(jint(args, "width", 0)),
+						i32(jint(args, "height", 0)),
+						jstr(args, "name"),
+						agent,
+						rep.surface,
+						context.temp_allocator,
+					)
+					if !vok do return strings.clone(verr, allocator), true
+					target_did = vd.display_id
+					created_here = true
+				}
+				mok, merr := vdisp_move_surface_to_display(ctx.reg, ctx.sm, rep.surface, target_did, agent, context.temp_allocator)
+				if !mok {
+					if created_here do _, _ = vdisp_remove(ctx.sm, target_did, agent, context.temp_allocator)
+					return strings.clone(merr, allocator), true
+				}
+				_, _ = session_acquire(ctx.sm, rep.surface, agent)
+				rep.display_id = target_did
+			}
 			if snap, serr := registry_observe(ctx.reg, ctx.sm, rep.surface, agent, .Tree, 100, context.temp_allocator, jstr(args, "find"), false); len(serr) == 0 && len(snap) > 0 {
 				rep.snapshot = snap
 			}
@@ -1366,8 +1417,40 @@ mcp_dispatch_tool :: proc(
 		agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
 		switch action {
 		case "acquire":
+			was_leased := session_find_by_surface(ctx.sm, surface) != nil
 			s, err := session_acquire(ctx.sm, surface, agent)
 			if err != "" do return strings.clone(err, allocator), true
+			vdisp_id: u32 = 0
+			want_vd := jbool(args, "virtual_display", false)
+			req_did := u32(max(0, jint(args, "display_id", 0)))
+			if want_vd || req_did > 0 {
+				created_here := false
+				target_did := req_did
+				if target_did == 0 {
+					vd, vok, verr := vdisp_create(
+						ctx.sm,
+						i32(jint(args, "width", 0)),
+						i32(jint(args, "height", 0)),
+						jstr(args, "name"),
+						agent,
+						s.surface_id,
+						context.temp_allocator,
+					)
+					if !vok {
+						if !was_leased do _ = session_release(ctx.sm, surface, agent)
+						return strings.clone(verr, allocator), true
+					}
+					target_did = vd.display_id
+					created_here = true
+				}
+				mok, merr := vdisp_move_surface_to_display(ctx.reg, ctx.sm, s.surface_id, target_did, agent, context.temp_allocator)
+				if !mok {
+					if created_here do _, _ = vdisp_remove(ctx.sm, target_did, agent, context.temp_allocator)
+					if !was_leased do _ = session_release(ctx.sm, surface, agent)
+					return strings.clone(merr, allocator), true
+				}
+				vdisp_id = target_did
+			}
 			audio_muted := false
 			audio_note := ""
 			_, has_ma := args["mute_audio"]
@@ -1391,6 +1474,9 @@ mcp_dispatch_tool :: proc(
 			strings.write_string(&sb, `,"agent":`)
 			write_json_string(&sb, s.agent_id)
 			fmt.sbprintf(&sb, `,"rgba":%d`, s.rgba)
+			if vdisp_id > 0 {
+				fmt.sbprintf(&sb, `,"display_id":%d`, vdisp_id)
+			}
 			if has_ma || surface_id_prefix(surface) == "mirror" {
 				fmt.sbprintf(&sb, `,"audio_muted":%s`, audio_muted ? "true" : "false")
 			}
@@ -1399,6 +1485,58 @@ mcp_dispatch_tool :: proc(
 				write_json_string(&sb, audio_note)
 			}
 			strings.write_byte(&sb, '}')
+			return strings.to_string(sb), false
+		case "create_display":
+			vd, vok, verr := vdisp_create(
+				ctx.sm,
+				i32(jint(args, "width", 0)),
+				i32(jint(args, "height", 0)),
+				jstr(args, "name"),
+				agent,
+				"",
+				context.temp_allocator,
+			)
+			if !vok do return strings.clone(verr, allocator), true
+			if len(surface) > 0 {
+				mok, merr := vdisp_move_surface_to_display(ctx.reg, ctx.sm, surface, vd.display_id, agent, context.temp_allocator)
+				if !mok {
+					_, _ = vdisp_remove(ctx.sm, vd.display_id, agent, context.temp_allocator)
+					return strings.clone(merr, allocator), true
+				}
+				vd.surface_id = surface
+			}
+			sb: strings.Builder
+			strings.builder_init(&sb, allocator)
+			strings.write_string(&sb, `{"ok":true,"display":`)
+			vdisp_write_info_json(&sb, vd)
+			strings.write_byte(&sb, '}')
+			return strings.to_string(sb), false
+		case "list_displays":
+			list := vdisp_list(ctx.sm, context.temp_allocator)
+			sb: strings.Builder
+			strings.builder_init(&sb, allocator)
+			fmt.sbprintf(&sb, `{{"available":%s,"displays":[`, vdisp_is_available() ? "true" : "false")
+			for d, idx in list {
+				if idx > 0 do strings.write_byte(&sb, ',')
+				vdisp_write_info_json(&sb, d)
+			}
+			fmt.sbprintf(&sb, `],"count":%d}}`, len(list))
+			return strings.to_string(sb), false
+		case "remove_display":
+			did := u32(max(0, jint(args, "display_id", 0)))
+			rok, rerr := vdisp_remove(ctx.sm, did, agent, context.temp_allocator)
+			if !rok do return strings.clone(rerr, allocator), true
+			return fmt.aprintf(`{{"ok":true,"display_id":%d}}`, did, allocator = allocator), false
+		case "move_to_display":
+			target_s := mcp_resolve_surface_arg(ctx, args)
+			did := u32(max(0, jint(args, "display_id", 0)))
+			mok, merr := vdisp_move_surface_to_display(ctx.reg, ctx.sm, target_s, did, agent, context.temp_allocator)
+			if !mok do return strings.clone(merr, allocator), true
+			sb: strings.Builder
+			strings.builder_init(&sb, allocator)
+			strings.write_string(&sb, `{"ok":true,"surface":`)
+			write_json_string(&sb, target_s)
+			fmt.sbprintf(&sb, `,"display_id":%d}}`, did)
 			return strings.to_string(sb), false
 		case "mute", "unmute":
 			want_m := action == "mute"
@@ -1594,7 +1732,7 @@ mcp_run_stdio :: proc(ctx: ^Mcp_Context) {
 	tmp: [16384]u8
 
 	for {
-		if head == len(buf) && ctx != nil && ctx.sm != nil && session_active_count(ctx.sm) > 0 {
+		if head == len(buf) && ctx != nil && ctx.sm != nil && (session_active_count(ctx.sm) > 0 || vdisp_active_count(ctx.sm) > 0) {
 			if coord_wait_stdin_ready(5000) == 0 {
 				skip := (ctx.rec != nil && ctx.rec.active) ? ctx.rec.surface : ""
 				_ = session_release_idle(ctx.sm, 90 * time.Second, skip)

@@ -2456,6 +2456,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	prompt_in := composer_inline_export(app, prompt_in_raw)
 	if mcpx_intercept_submit(app, prompt_in) do return // /mcp quick-connect palette (mcpx_palette.odin)
 	if sched_intercept_submit(app, prompt_in_raw) do return // makes a schedule (schedules_ui.odin)
+	if from_box && chip_need_stops_send(app, typed) do return // signed out or not installed: the words stay (chip_need.odin)
 	prompt := composer_context_compose(prompt_in) // @thread / @project / #PR refs (composer_context.odin)
 	prompt = composer_paste_compose(prompt) // large pasted-text chips (composer_paste.odin)
 	prompt = composer_secrets_compose(prompt) // auto-secure secret chips -> path refs (composer_secrets.odin)
@@ -3922,7 +3923,12 @@ draw_sidebar_contents :: proc(
 				draw_text_ellipsized(dl, tr(app.locale, .New_Row), txt_x, row.r, txt_max, sm.body_pt - 0.5, th.text_secondary, .Regular)
 				tip(Rect{row.r.x, row.r.y, sg.sbg.sched_r.w > 0 ? sg.sbg.sched_r.x - row.r.x : sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.x - row.r.x : row.r.w, row.r.h}, tr(app.locale, .Tip_New_Session), keys_symbols(.Session_New), 0, blocked || is_floating)
 			case .Agent:
+				// A first run: rows show top to bottom as the ribbon passes (welcome_arrive.odin).
+				ra := arrive_row_alpha(row.agent_idx, row.agent_idx >= 0 && row.agent_idx < app.agent_count ? app.agents[row.agent_idx].group : -1, icon_cx, mid_y, row.r.y + row.r.h > vp_top && row.r.y < vp_bot)
+				if ra <= 0 do continue
+				q0 := dl.count
 				ambient_anim |= sbg_draw_agent_row_slot(dl, sg, ri, app, th, sm, lmx, lmy, blocked, is_floating, vp_top, vp_bot)
+				arrive_fade_since(dl, q0, ra)
 			case .Split:
 				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot || split_row_lifted(app, row) do continue
 				ambient_anim |= sbg_draw_draft_pane_row(dl, row, sg.sbg.meta[ri], app, th, sm) // sidebar_g.odin
@@ -4494,6 +4500,7 @@ app_frame :: proc "c" (
 	home_top_y := max(sheet.y + hdr_h + 24.0, sheet.y + (sheet.h - home_block_h) * 0.44)
 	comp_y := is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0)
 	comp_r := Rect{col_x, comp_y, col_w, comp_h}
+	if is_home do arrive_note_box(comp_r) // welcome_arrive.odin: the ribbon closes round this box
 
 	// If active session belongs to a Dia Split Tab, lay out all panes side-by-side & bind focused pane composer!
 	if active_si >= 0 {
@@ -4575,6 +4582,7 @@ app_frame :: proc "c" (
 	ctx_popup_r := Rect{ctx_x, ctx_y, ctx_w, ctx_h}
 
 	sbc_confirm_layout(&g_app, width, height) // sidebar_close.odin
+	chip_confirm_layout(&g_app, width, height) // chip_need.odin
 	behavior_set_overlay_bounds(&g_app.beh, ID_MODE_MENU, mode_popup_r)
 	behavior_set_overlay_bounds(&g_app.beh, ID_CMD_MENU, cmd_r)
 	behavior_set_overlay_bounds(&g_app.beh, ID_SETTINGS_DIALOG, set_g.dlg_r)
@@ -5314,6 +5322,7 @@ app_frame :: proc "c" (
 		case .Key_Down:
 			feature_tips_note_key(&g_app) // feature_tips.odin
 			if sbc_confirm_key(&g_app, ev) do continue // sidebar_close.odin
+			if chip_confirm_key(&g_app, ev) do continue // chip_need.odin
 			if split_drag_key(&g_app, &sg, ev) do continue // split_hold.odin
 			keys_ctx := keys_app_ctx(&g_app) // keybindings.odin
 			// Commands checked before open menus and fields see the key (⌘↑ ⌘↓ ⌘R).
@@ -5987,6 +5996,8 @@ app_frame :: proc "c" (
 					}
 				case ID_CLOSE_CONFIRM:
 					sbc_confirm_click(&g_app, ev.x, ev.y)
+				case ID_INSTALL_CONFIRM:
+					chip_confirm_click(&g_app, ev.x, ev.y)
 				case ID_SBG_MENU:
 					sbg_menu_click(&g_app, ev.x, ev.y)
 				case ID_PROJECT_STYLE:
@@ -6150,6 +6161,7 @@ app_frame :: proc "c" (
 
 			if update_note_mouse_down(&g_app, sb_interactive, ev.x, ev.y) do continue // update_ready.odin
 			if feature_tips_mouse_down(&g_app, sb_interactive, ev.x, ev.y) do continue // feature_tips.odin
+			if first_line_mouse_down(&g_app, ev.x, ev.y) do continue // welcome_arrive.odin: sources, backup, theme after a first run
 
 			// 2. Sidebar drag-resize seam check first when pinned open!
 			if g_app.sidebar_open && rect_contains(lay.resize_seam_r, ev.x, ev.y) {
@@ -6413,6 +6425,8 @@ app_frame :: proc "c" (
 			} else if !active_no_composer && !dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, ev.x, ev.y) {
 				_ = composer_attach_paths(&g_app, pick_files())
 				g_app.beh.focused_id = ID_COMPOSER_INPUT
+			} else if !active_no_composer && rect_contains(mode_btn_r, ev.x, ev.y) && chip_need_click(&g_app, cur_model) {
+				// signed out or not installed: the chip signs in or installs instead (chip_need.odin)
 			} else if !active_no_composer && (rect_contains(mode_btn_r, ev.x, ev.y) || (model_notice.change.w > 0 && rect_contains(model_notice.change, ev.x, ev.y))) {
 				model_line_open(ev.x, ev.y, true)
 				mode_popup_r = model_line_bounds(mode_btn_r, sheet)
@@ -7941,6 +7955,7 @@ app_frame :: proc "c" (
 	if !blocked && cursor == .Arrow && zoom_hovering_thumb(mx, my) do cursor = .Pointer // attachment_zoom.odin
 	if !blocked && cursor == .Arrow && update_note_back_hover(mx, my) do cursor = .Pointer // update_ready.odin: "Updated" opens What's New
 	if !blocked && cursor == .Arrow && feature_tips_hover_pointer(mx, my) do cursor = .Pointer // feature_tips.odin
+	if !blocked && cursor == .Arrow && first_line_hover_pointer(mx, my) do cursor = .Pointer // welcome_arrive.odin
 	if !blocked && cursor == .Arrow && turn_pages_hover_pointer(mx, my) do cursor = .Pointer // turn_pages.odin: "Show more"
 	if !blocked && cursor == .Arrow && setup_card_hover_pointer(mx, my) do cursor = .Pointer // setup_card.odin
 	if !blocked && active_is_browser && rect_contains(term_vp, mx, my) {
@@ -8256,6 +8271,9 @@ app_frame :: proc "c" (
 		case ID_CLOSE_CONFIRM:
 			sbc_confirm_draw(&dl, &g_app, &th, ov.bounds, width, height, sc, mx, my, is_top && sbc_confirm_on_top(&g_app))
 
+		case ID_INSTALL_CONFIRM:
+			chip_confirm_draw(&dl, &th, ov.bounds, width, height, sc, mx, my, is_top && chip_confirm_on_top(&g_app)) // chip_need.odin
+
 		case ID_SBG_MENU:
 			sbg_menu_draw(&dl, &g_app, &th, ov.roving_index, sc)
 
@@ -8423,6 +8441,7 @@ app_frame :: proc "c" (
 		}
 	}
 	g_tip.mx, g_tip.my = raw_mx, raw_my
+	anim |= chip_need_tick(&g_app, !active_no_composer, dt) // chip_need.odin
 	// The model picker fades out after it closes.
 	if !behavior_is_open(&g_app.beh, ID_MODE_MENU) {
 		anim |= model_line_draw(&dl, mode_btn_r, sheet, sheet_drawn_rect(sheet, width, height), LAYER_AWAY, LAYER_AWAY, &th, dt, false)
@@ -8447,7 +8466,8 @@ app_frame :: proc "c" (
 	anim |= tip_frame_end(g_app.elapsed_sec, dt, g_app.mouse_down)
 	draw_tip(&dl, width, height, &th)
 
-	anim |= wl_import_draw(&dl, &th, sheet, dt) // welcome_import.odin: "Importing…" after Welcome's Done
+	anim |= first_line_draw(&g_app, &dl, &th, sheet, mx, my, blocked) // welcome_arrive.odin: the line under a first run's new-chat page
+	if !g_first.shown do anim |= wl_import_draw(&dl, &th, sheet, dt) // welcome_import.odin: "Importing…"
 	anim |= move_draw(&dl, &th, sheet, sheet.y + hdr_h, dt) // machine_move.odin: "Moving to forge…"
 
 	// Subtle floating zoom percentage pill (fades cleanly after 1.15s)
@@ -8476,6 +8496,7 @@ app_frame :: proc "c" (
 	if g_keys.notice_t <= 0 && g_app.zoom_toast_timer <= 0 do anim |= effort_toast_draw(&dl, &th, sheet, sheet.y + hdr_h + 10.0, dt) // effort.odin
 	when !ODIN_TEST do if g_keys.notice_t <= 0 do anim |= store_notice_draw(&dl, &th, sheet, sheet.y + hdr_h + 10.0, dt, g_app.locale) // store_notice.odin
 
+	anim |= arrive_frame(&g_app, &dl, &th, width, height, dt) // welcome_arrive.odin: the ribbon going to the box
 	chrome_draw(&dl, &th, width) // window_chrome.odin: over everything
 	seams_publish(&g_app, lay.resize_seam_r, active_si, blocked) // seams.odin
 	// Keep native WKWebView subviews strictly synchronized & hidden whenever covered by overlays/peek/drag!
@@ -8497,9 +8518,12 @@ app_frame :: proc "c" (
 	glass_frame_end(g_ss.on || wave_covers() || canvas_live_is_small()) // glass_experiment.odin
 	anim |= glass_demo_anim || glass_key_anim
 	anim |= stream_mask_frame_end() // stream_soft_mask.odin: 120 Hz while any streaming feather settles, 0 Hz at rest
-	anim |= composer_smooth_frame_end() // composer_smooth.odin: 120 Hz while caret glides or blinks, 0 Hz at rest
+	caret_anim := composer_smooth_frame_end() // composer_smooth.odin: 120 Hz while caret glides or blinks, 0 Hz at rest
 	anim |= visual_frame_end() // visual_render.odin: 120 Hz while streaming inline visuals glide in, 0 Hz at rest
+	// The caret moves nothing a working mark sits on, so it doesn't count as moving: otherwise every
+	// keystroke pulled the sidebar's loaders off their layers and handed them back ~50 ms later, a flash.
 	marks_anim := ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
+	anim |= caret_anim
 	out_quad_count^ = dl.count
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
 	perf_lap(.Overlays)

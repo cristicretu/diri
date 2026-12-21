@@ -49,6 +49,7 @@ Diff_Stage_Action :: enum u8 {
 	Discard_Hunk,
 	Confirm_Discard_Hunk,
 	Cancel_Discard,
+	Copy_Path,
 }
 
 Diff_Stage_Hit :: struct {
@@ -82,15 +83,29 @@ Diff_Gap :: struct {
 	heading: string,
 }
 
+// A selection runs from the line where the pointer went down (anchor, on `side`) to the line it
+// is over now (head, on `head_side`). Unified rows mix sides, so the two ends may differ; split
+// selections stay in one column. `text` selects characters from anchor_col to head_col (display
+// columns) instead of whole lines.
 Diff_Sel :: struct {
-	active:   bool,
-	dragging: bool,
-	file:     i32,
-	side:     u8,
-	anchor:   i32, // line numbers on `side`
-	head:     i32,
-	row_lo:   int, // rows covered, recomputed after every rebuild
-	row_hi:   int,
+	active:     bool,
+	dragging:   bool,
+	text:       bool,
+	file:       i32,
+	side:       u8,
+	head_side:  u8,
+	anchor:     i32, // line number on `side`
+	head:       i32, // line number on `head_side`
+	anchor_col: i32,
+	head_col:   i32,
+	row_lo:     int, // rows covered, recomputed after every rebuild
+	row_hi:     int,
+	flipped:    bool, // the head is above the anchor
+}
+
+// A selection of one whole line.
+diff_sel_line :: proc(file: i32, side: u8, no: i32) -> Diff_Sel {
+	return Diff_Sel{active = true, file = file, side = side, head_side = side, anchor = no, head = no}
 }
 
 DIFF_ROW_LINE_H :: f32(20)
@@ -174,6 +189,11 @@ Diff_View :: struct {
 	edit_in_r:  Rect,
 	plus_r:     Rect,
 	plus_row:   int,
+	plus_sel:   bool, // the "+" comments on the selection (else on its own line)
+	plus_drag:  bool, // the pointer went down on the "+": release opens the comment
+	mw:         f32,  // width of one code column
+	copied_file: i32, // the file whose path was just copied
+	copied_t:   f32,  // seconds the check mark stays
 	drawn:      bool,
 	// Per-file & per-hunk staging/discard hits (rebuilt each draw) and two-click discard confirm.
 	stage_hits:      [64]Diff_Stage_Hit,
@@ -721,57 +741,85 @@ diff_view_sel_rows :: proc(v: ^Diff_View) {
 		s.active = s.active && v.res != nil && int(s.file) < len(v.file_row)
 		return
 	}
-	lo_no, hi_no := min(s.anchor, s.head), max(s.anchor, s.head)
 	start := v.file_row[s.file]
 	end := int(s.file) + 1 < len(v.file_row) ? v.file_row[s.file + 1] : len(v.rows)
-	s.row_lo, s.row_hi = -1, -1
+	ra, rh := -1, -1
 	for ri in start ..< end {
 		o, n := dv_row_nos(v, v.rows[ri])
-		no := s.side == DIFF_SIDE_OLD ? o : n
-		if no > 0 && no >= lo_no && no <= hi_no {
-			if s.row_lo < 0 do s.row_lo = ri
-			s.row_hi = ri
-		}
+		if ra < 0 && (s.side == DIFF_SIDE_OLD ? o : n) == s.anchor && s.anchor > 0 do ra = ri
+		if rh < 0 && (s.head_side == DIFF_SIDE_OLD ? o : n) == s.head && s.head > 0 do rh = ri
 	}
-	if s.row_lo < 0 do s.active = false
+	if ra < 0 || rh < 0 {
+		s.active = false
+		s.row_lo, s.row_hi = -1, -1
+		return
+	}
+	s.row_lo, s.row_hi = min(ra, rh), max(ra, rh)
+	s.flipped = rh < ra
+}
+
+// The text a row shows in the selection's column (split) or its own (unified).
+@(private = "file")
+dv_row_text :: proc(v: ^Diff_View, row: Diff_Row, side: u8) -> (text: string, sign: string, ok: bool) {
+	p := &v.res.patch
+	sign = " "
+	#partial switch row.kind {
+	case .Line:
+		ln := &p.lines[row.a]
+		if ln.kind == .No_Newline do return
+		if ln.kind == .Add do sign = "+"
+		if ln.kind == .Del do sign = "-"
+		return ln.text, sign, true
+	case .Ctx:
+		return p.ctx_lines[row.a].text, sign, true
+	case .Split:
+		li := side == DIFF_SIDE_OLD ? row.a : row.b
+		if li < 0 do return
+		ln := &p.lines[li]
+		if ln.kind == .No_Newline do return
+		if ln.kind == .Add do sign = "+"
+		if ln.kind == .Del do sign = "-"
+		return ln.text, sign, true
+	}
+	return
+}
+
+// Columns of row `ri` the selection covers: [c0, c1), c1 = -1 for "to the end of the line".
+// In split layout only the selection's column is covered.
+diff_view_sel_cols :: proc(v: ^Diff_View, ri: int, side: u8) -> (c0, c1: int, ok: bool) {
+	s := &v.sel
+	if !s.active || ri < s.row_lo || ri > s.row_hi do return
+	if v.layout == .Split && side != s.side do return
+	if !s.text do return 0, -1, true
+	lo_col, hi_col := int(s.anchor_col), int(s.head_col)
+	if s.flipped do lo_col, hi_col = hi_col, lo_col
+	if s.row_lo == s.row_hi do return min(lo_col, hi_col), max(lo_col, hi_col), true
+	c0, c1 = 0, -1
+	if ri == s.row_lo do c0 = lo_col
+	if ri == s.row_hi do c1 = hi_col
+	return c0, c1, true
 }
 
 // ── Selection text (copy, comment snippets) ─────────────────────────────────
 
-// The selected lines: unified rows as-is (prefixed with +/- when `signs`), split rows on the
-// selected side.
+// The selected text. Whole lines with `signs` (for comment snippets and prompts: unified rows as-is,
+// prefixed with +/-, split rows on the selected side); otherwise just the selected characters.
 diff_view_selection_text :: proc(v: ^Diff_View, signs: bool, allocator := context.temp_allocator) -> string {
 	if !v.sel.active || v.res == nil do return ""
-	p := &v.res.patch
 	b := strings.builder_make(allocator)
+	partial := v.sel.text && !signs
 	for ri in v.sel.row_lo ..= v.sel.row_hi {
 		if ri < 0 || ri >= len(v.rows) do continue
-		row := v.rows[ri]
-		text, sign := "", " "
-		ok := true
-		switch row.kind {
-		case .Line:
-			ln := &p.lines[row.a]
-			if ln.kind == .No_Newline do ok = false
-			text = ln.text
-			if ln.kind == .Add do sign = "+"
-			if ln.kind == .Del do sign = "-"
-		case .Ctx:
-			text = p.ctx_lines[row.a].text
-		case .Split:
-			li := v.sel.side == DIFF_SIDE_OLD ? row.a : row.b
-			if li < 0 {
-				ok = false
-			} else {
-				ln := &p.lines[li]
-				text = ln.text
-				if ln.kind == .Add do sign = "+"
-				if ln.kind == .Del do sign = "-"
-			}
-		case .File, .Gap, .Hunk, .Note, .Comment, .Editor, .Spacer:
-			ok = false
-		}
+		text, sign, ok := dv_row_text(v, v.rows[ri], v.sel.side)
 		if !ok do continue
+		if partial {
+			c0, c1, _ := diff_view_sel_cols(v, ri, v.sel.side)
+			b0 := dv_byte_at_col(text, c0)
+			b1 := c1 < 0 ? len(text) : dv_byte_at_col(text, c1)
+			strings.write_string(&b, text[b0:max(b0, b1)])
+			if c1 < 0 do strings.write_byte(&b, '\n')
+			continue
+		}
 		if signs do strings.write_string(&b, sign)
 		strings.write_string(&b, text)
 		strings.write_byte(&b, '\n')
@@ -794,23 +842,45 @@ diff_view_select_file :: proc(v: ^Diff_View) {
 	if f.hunk_count == 0 do return
 	h0 := &v.res.patch.hunks[f.first_hunk]
 	hl := &v.res.patch.hunks[f.first_hunk + f.hunk_count - 1]
-	v.sel = Diff_Sel{active = true, file = i32(fi), side = DIFF_SIDE_NEW, anchor = max(1, h0.new_start), head = hl.new_start + max(0, hl.new_count - 1)}
+	v.sel = diff_sel_line(i32(fi), DIFF_SIDE_NEW, max(1, h0.new_start))
+	v.sel.head = hl.new_start + max(0, hl.new_count - 1)
 	if f.status == .Deleted {
-		v.sel.side = DIFF_SIDE_OLD
-		v.sel.anchor, v.sel.head = max(1, h0.old_start), hl.old_start + max(0, hl.old_count - 1)
+		v.sel = diff_sel_line(i32(fi), DIFF_SIDE_OLD, max(1, h0.old_start))
+		v.sel.head = hl.old_start + max(0, hl.old_count - 1)
 	}
 	diff_view_sel_rows(v)
 }
 
 // ── Comments ────────────────────────────────────────────────────────────────
 
+// The line range a comment on the selection anchors to. Split: the selected column. Unified: the side
+// of the last selected row (so the comment sits right under it), over the rows that have a number
+// on that side; the quote still carries every selected row.
+diff_view_sel_range :: proc(v: ^Diff_View) -> (side: u8, lo, hi: i32) {
+	side = v.sel.side
+	if v.layout != .Split && v.sel.row_hi >= 0 && v.sel.row_hi < len(v.rows) {
+		row := v.rows[v.sel.row_hi]
+		side = DIFF_SIDE_NEW
+		if row.kind == .Line && v.res.patch.lines[row.a].kind == .Del do side = DIFF_SIDE_OLD
+	}
+	lo, hi = max(i32), 0
+	for ri in v.sel.row_lo ..= v.sel.row_hi {
+		if ri < 0 || ri >= len(v.rows) do continue
+		o, n := dv_row_nos(v, v.rows[ri])
+		no := side == DIFF_SIDE_OLD ? o : n
+		if no <= 0 do continue
+		lo, hi = min(lo, no), max(hi, no)
+	}
+	if hi == 0 do lo, hi = v.sel.anchor, v.sel.anchor
+	return
+}
+
 @(private = "file")
 dv_begin_comment :: proc(v: ^Diff_View) {
 	if !v.sel.active || v.res == nil do return
 	f := &v.res.patch.files[v.sel.file]
 	ws_set(v.edit_path[:], &v.edit_path_len, diff_file_display_path(f))
-	v.edit_side = v.sel.side
-	v.edit_lo, v.edit_hi = min(v.sel.anchor, v.sel.head), max(v.sel.anchor, v.sel.head)
+	v.edit_side, v.edit_lo, v.edit_hi = diff_view_sel_range(v)
 	snip := diff_view_selection_text(v, true)
 	clear(&v.edit_snip)
 	append(&v.edit_snip, ..transmute([]u8)snip)
@@ -852,12 +922,30 @@ dv_send_comments :: proc(app: ^App_State, v: ^Diff_View) {
 			select_agent(app, src)
 		}
 	}
+	// A terminal session has no Diri composer: the agent CLI's own prompt is the composer (#1613).
+	if src >= 0 && row_kind(&app.agents[src]) == .Terminal {
+		if !diff_comments_to_terminal(app_term_for_agent(app, src), prompt) do return
+		diff_comments_mark_sent(&g_diff_comments)
+		v.dirty = true
+		return
+	}
 	f := &app.composer_field
 	if f.len > 0 && f.buf[f.len - 1] != '\n' do _ = field_append_text(f, "\n\n", true)
 	_ = field_append_text(f, prompt, true)
 	app.beh.focused_id = ID_COMPOSER_INPUT
 	diff_comments_mark_sent(&g_diff_comments)
 	v.dirty = true
+}
+
+// Types the comments into an agent CLI's prompt as one paste, without pressing Enter. Only when the
+// program asked for bracketed paste: in a plain shell each pasted line would run as a command, so
+// there the comments go to the clipboard instead and stay unsent.
+diff_comments_to_terminal :: proc(ts: ^Term_Session, prompt: string) -> bool {
+	if ts != nil && ts.master_fd >= 0 && ts.bracketed_paste {
+		return term_write_paste(ts, strings.trim_right_space(prompt))
+	}
+	if len(prompt) > 0 do diri_os_clipboard_set(raw_data(prompt), i32(len(prompt)))
+	return false
 }
 
 // ── Drawing ─────────────────────────────────────────────────────────────────
@@ -911,6 +999,49 @@ dv_class_color :: proc(c: ^Diff_Colors, th: ^Theme, k: Syn_Class, plain: Color) 
 // Display column of byte `pos` (tabs to 4, UTF-8 continuation bytes take no column).
 dv_col_of :: proc(s: string, pos: int) -> int {
 	return dv_advance_col(s, 0, min(pos, len(s)), 0)
+}
+
+// The byte where display column `col` starts (a column inside a tab rounds to the nearer edge).
+dv_byte_at_col :: proc(s: string, col: int) -> int {
+	c := 0
+	for i in 0 ..< len(s) {
+		ch := s[i]
+		if (ch & 0xC0) == 0x80 || ch == '\r' do continue
+		w := ch == '\t' ? 4 - (c & 3) : 1
+		if col < c + w {
+			return col - c > w / 2 ? dv_next_char(s, i) : i
+		}
+		c += w
+	}
+	return len(s)
+}
+
+@(private = "file")
+dv_next_char :: proc(s: string, i: int) -> int {
+	j := i + 1
+	for j < len(s) && (s[j] & 0xC0) == 0x80 do j += 1
+	return j
+}
+
+// Display columns of the word (letters, digits, _) around column `col`, for double-click.
+dv_word_cols :: proc(s: string, col: int) -> (c0, c1: int) {
+	is_word :: proc(c: u8) -> bool {
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 0x80
+	}
+	i := dv_byte_at_col(s, col)
+	if i >= len(s) || !is_word(s[i]) {
+		if i > 0 && is_word(s[i - 1]) {
+			i -= 1
+		} else if i < len(s) {
+			return dv_col_of(s, i), dv_col_of(s, dv_next_char(s, i))
+		} else {
+			return col, col
+		}
+	}
+	lo, hi := i, i
+	for lo > 0 && is_word(s[lo - 1]) do lo -= 1
+	for hi < len(s) && is_word(s[hi]) do hi += 1
+	return dv_col_of(s, lo), dv_col_of(s, hi)
 }
 
 @(private = "file")
@@ -969,6 +1100,24 @@ dv_draw_seg :: proc(dl: ^Draw_List, s: string, lo, hi, col_in: int, x0, baseline
 		i = j
 	}
 	return col
+}
+
+// The selection on one row: the whole row (`full`) for a line selection, else the selected characters
+// of `text`, drawn at x (column 0 before horizontal scroll) and clipped to the code area.
+@(private = "file")
+dv_draw_sel :: proc(dl: ^Draw_List, v: ^Diff_View, ri: int, side: u8, full: Rect, text: string, x, w, mw: f32, col: Color) {
+	c0, c1, ok := diff_view_sel_cols(v, ri, side)
+	if !ok do return
+	if !v.sel.text {
+		draw_rect(dl, full, col)
+		return
+	}
+	end := c1 < 0 ? dv_col_of(text, len(text)) + 1 : c1 // a whole line shows its newline as one cell
+	if end <= c0 do return
+	x0 := x - v.hscroll
+	l := max(x, x0 + f32(c0) * mw)
+	r := min(x + w, x0 + f32(end) * mw)
+	if r > l do draw_rect(dl, Rect{l, full.y, r - l, full.h}, col)
 }
 
 // One line of code: change-word backgrounds, then syntax-colored text.
@@ -1413,6 +1562,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	v.body_r = body
 	diff_find_refresh(&g_df, v)
 	anim |= diff_nav_step(v, dt)
+	if v.copied_t > 0 do v.copied_t = max(0, v.copied_t - dt)
 	p := &v.res.patch
 	anim |= scroll_area_step(&v.scroll, body.h, dt)
 	first_vis := diff_first_visible_row(v.row_y[:], scroll_shown(&v.scroll))
@@ -1463,6 +1613,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	sign_w: f32 = 14
 	code_x := body.x + gutter + sign_w
 	v.code_x = code_x
+	v.mw = mw
 	code_w := (split ? half : body.w) - gutter - sign_w - 8
 	max_h := max(0, f32(v.max_cols) * mw - code_w + 24)
 	v.hscroll = clamp(v.hscroll, 0, max_h)
@@ -1482,7 +1633,6 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		rh := row.h
 		r := Rect{body.x, y, body.w, rh}
 		f := &p.files[row.file]
-		in_sel := v.sel.active && i >= v.sel.row_lo && i <= v.sel.row_hi
 		switch row.kind {
 		case .File:
 			anim |= dv_draw_file_header(dl, th, v, row.file, f, r, mx, my, blocked)
@@ -1548,7 +1698,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 				draw_rect(dl, Rect{body.x + gutter, y, body.w - gutter, rh}, bg)
 				draw_rect(dl, Rect{body.x, y, gutter, rh}, gbg)
 			}
-			if in_sel do draw_rect(dl, r, dc.sel_bg)
+			dv_draw_sel(dl, v, i, dv_line_side(ln), r, ln.text, code_x, code_w, mw, dc.sel_bg)
 			dv_draw_num(dl, ln.old_no, body.x + 8 + nw, y, rh, num_w, th.text_muted)
 			dv_draw_num(dl, ln.new_no, body.x + 18 + nw * 2, y, rh, num_w, th.text_muted)
 			if ln.kind == .No_Newline {
@@ -1560,18 +1710,19 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 				dv_draw_code(dl, th, &dc, ln.text, toks, words, word_bg, code_x, y, code_w, rh, v.hscroll, mw, th.text)
 			}
 		case .Ctx:
-			if in_sel do draw_rect(dl, r, dc.sel_bg)
 			cl := p.ctx_lines[row.a]
 			toks: []Syn_Span
 			if cl.tok_n > 0 do toks = p.toks[cl.tok_first:][:cl.tok_n]
 			if split {
 				for side in 0 ..< 2 {
 					hx := body.x + f32(side) * half
+					dv_draw_sel(dl, v, i, u8(side), Rect{hx, y, half, rh}, cl.text, hx + gutter + sign_w, half - gutter - sign_w - 8, mw, dc.sel_bg)
 					dv_draw_num(dl, side == 0 ? row.c : row.b, hx + 8 + nw, y, rh, num_w, th.text_muted)
 					dv_draw_code(dl, th, &dc, cl.text, toks, nil, {}, hx + gutter + sign_w, y, half - gutter - sign_w - 8, rh, v.hscroll, mw, th.text)
 				}
 				draw_rect(dl, Rect{body.x + half, y, 1, rh}, th.border)
 			} else {
+				dv_draw_sel(dl, v, i, DIFF_SIDE_NEW, r, cl.text, code_x, code_w, mw, dc.sel_bg)
 				dv_draw_num(dl, row.c, body.x + 8 + nw, y, rh, num_w, th.text_muted)
 				dv_draw_num(dl, row.b, body.x + 18 + nw * 2, y, rh, num_w, th.text_muted)
 				dv_draw_code(dl, th, &dc, cl.text, toks, nil, {}, code_x, y, code_w, rh, v.hscroll, mw, th.text)
@@ -1600,7 +1751,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 					draw_rect(dl, Rect{hx + gutter, y, half - gutter, rh}, bg)
 					draw_rect(dl, Rect{hx, y, gutter, rh}, gbg)
 				}
-				if in_sel && u8(side) == v.sel.side do draw_rect(dl, hr, dc.sel_bg)
+				dv_draw_sel(dl, v, i, u8(side), hr, ln.text, hx + gutter + sign_w, half - gutter - sign_w - 8, mw, dc.sel_bg)
 				dv_draw_num(dl, side == 0 ? ln.old_no : ln.new_no, hx + 8 + nw, y, rh, num_w, th.text_muted)
 				if len(sign) > 0 do draw_text(dl, sign, hx + gutter + 2, y + rh * 0.5 + DIFF_CODE_PT * 0.35, DIFF_CODE_PT, sign_col, .Mono)
 				if g_df.open do diff_find_draw_line_hits(dl, &g_df, li, ln.text, hx + gutter + sign_w, y, half - gutter - sign_w - 8, rh, v.hscroll, mw)
@@ -1645,26 +1796,36 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		// Where the last key landed: near the end of a diff that row can't reach the top.
 		if v.nav.mark && i == v.nav.row && diff_nav_live(v) do draw_rect(dl, Rect{r.x, r.y, 2, r.h - 1}, th.text_secondary)
 	}
-	// The "+" comment affordance: on the selection's last row, else on the hovered line.
+	// The "+" comment affordance follows the pointer: on the hovered line, or on the selection's last
+	// row while the pointer is over the selection (or off the lines).
 	if !v.editing && !v.sel.dragging {
 		pr := -1
-		if v.sel.active {
-			pr = v.sel.row_hi
-		} else if hover_row >= 0 && hover_row < len(v.rows) {
+		pr_sel := false
+		hover_side := u8(split && mx > body.x + half ? DIFF_SIDE_NEW : DIFF_SIDE_OLD)
+		if hover_row >= 0 && hover_row < len(v.rows) {
 			k := v.rows[hover_row].kind
-			if k == .Line || k == .Ctx || k == .Split do pr = hover_row
+			if k == .Line || k == .Ctx || k == .Split {
+				_, _, in_sel := diff_view_sel_cols(v, hover_row, hover_side)
+				if v.sel.active && in_sel {
+					pr, pr_sel = v.sel.row_hi, true
+				} else {
+					pr = hover_row
+				}
+			}
 		}
+		if pr < 0 && v.sel.active do pr, pr_sel = v.sel.row_hi, true
 		if pr >= 0 && pr < len(v.rows) {
 			py := body.y + v.row_y[pr] - scroll_shown(&v.scroll)
 			px := body.x + gutter + 7
-			if split && v.sel.active && v.sel.side == DIFF_SIDE_NEW do px += half
-			if split && !v.sel.active && mx > body.x + half do px += half
+			if split && (pr_sel ? v.sel.side == DIFF_SIDE_NEW : hover_side == DIFF_SIDE_NEW) do px += half
 			v.plus_r = Rect{px - 9, py + 1, 18, 18}
 			v.plus_row = pr
+			v.plus_sel = pr_sel
 			ph := !blocked && rect_contains(v.plus_r, mx, my)
 			draw_rect(dl, v.plus_r, ph ? th.primary_bg : Color{dc.sel_bg[0], dc.sel_bg[1], dc.sel_bg[2], 0.9}, 5)
 			draw_plus_icon(dl, v.plus_r.x + 9, v.plus_r.y + 9, ph ? th.primary_fg : th.text, 4.0)
-			tip_hov(ph, v.plus_r, tip_tr(.Tip_Comment_Line))
+			many := pr_sel && v.sel.row_hi > v.sel.row_lo
+			tip_hov(ph, v.plus_r, tip_tr(many ? .Tip_Comment_Lines : .Tip_Comment_Line))
 		}
 	}
 	// Sticky header for the file under the top edge.
@@ -1825,9 +1986,23 @@ dv_draw_file_header :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, fi: i32, 
 		draw_text_center(dl, tag, tr, 11.0, th.text_secondary, .Regular)
 		rx = tr.x - 6
 	}
-	avail := max(0, rx - (r.x + 30) - 8)
-	draw_text_ellipsized(dl, disp, r.x + 30, r, avail, 12.0, th.text, .Mono)
-	return false
+	// Copy path: beside the name while the header is hovered; a check for a moment after a click.
+	avail := max(0, rx - (r.x + 30) - 8 - 26)
+	tw := draw_text_ellipsized(dl, disp, r.x + 30, r, avail, 12.0, th.text, .Mono)
+	copied := v.copied_t > 0 && v.copied_file == fi
+	if hov || copied {
+		cr := Rect{r.x + 30 + tw + 4, r.y + (r.h - 22) * 0.5, 22, 22}
+		dv_record_stage_hit(v, cr, .Copy_Path, fi, -1)
+		ch := !blocked && rect_contains(cr, mx, my)
+		if ch do draw_rect(dl, cr, th.hover_fill, 6)
+		if copied {
+			draw_ui_icon(dl, .Check, cr.x + 11, cr.y + 11, 13.5, th.text_secondary)
+		} else {
+			draw_copy_icon(dl, cr.x + 11, cr.y + 11, ch ? th.text : th.text_muted)
+			tip_hov(ch, cr, tip_tr(.Tip_Copy_Path))
+		}
+	}
+	return copied
 }
 
 // ── Input ───────────────────────────────────────────────────────────────────
@@ -1858,6 +2033,21 @@ dv_hit_line :: proc(v: ^Diff_View, x, y: f32) -> (row: int, side: u8, no: i32, o
 	no = side == DIFF_SIDE_OLD ? o : n
 	if no <= 0 do return
 	return ri, side, no, true
+}
+
+// Where column 0 of `side` sits, before horizontal scroll.
+@(private = "file")
+dv_code_left :: proc(v: ^Diff_View, side: u8) -> f32 {
+	return v.code_x + (v.layout == .Split && side == DIFF_SIDE_NEW ? v.half_w : 0)
+}
+
+// The text column under x on row `ri`, clamped to the line.
+@(private = "file")
+dv_hit_col :: proc(v: ^Diff_View, ri: int, side: u8, x: f32) -> int {
+	text, _, ok := dv_row_text(v, v.rows[ri], side)
+	if !ok || v.mw <= 0 do return 0
+	col := int(math.floor((x - dv_code_left(v, side) + v.hscroll) / v.mw + 0.5))
+	return clamp(col, 0, dv_col_of(text, len(text)))
 }
 
 @(private = "file")
@@ -2079,6 +2269,9 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 				diff_git_discard_hunk(diff_view_cwd(), diff_view_tid(), p, int(hit.file), int(hit.hunk), unstaged = v.filter == .Unstaged)
 			case .Cancel_Discard:
 				v.confirm_kind = .None
+			case .Copy_Path:
+				diri_os_clipboard_set(raw_data(path), i32(len(path)))
+				v.copied_file, v.copied_t = hit.file, 1.4
 			}
 			return true
 		}
@@ -2095,17 +2288,19 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 			if rect_contains(v.edit_in_r, ev.x, ev.y) do return true
 		}
 		if v.plus_r.w > 0 && rect_contains(v.plus_r, ev.x, ev.y) {
-			if !v.sel.active || v.plus_row != v.sel.row_hi {
-				if ri, side, no, ok := dv_hit_line(v, ev.x, v.body_r.y + v.row_y[v.plus_row] - scroll_shown(&v.scroll) + 2); ok {
-					_ = ri
-					v.sel = Diff_Sel{active = true, file = v.rows[v.plus_row].file, side = side, anchor = no, head = no}
-					if v.layout == .Split && ev.x > v.body_r.x + v.half_w {
-						v.sel.side = DIFF_SIDE_NEW
-					}
-					diff_view_sel_rows(v)
-				}
+			if v.plus_sel && v.sel.active {
+				dv_begin_comment(v)
+				return true
 			}
-			dv_begin_comment(v)
+			// Press on a line's "+": that line, or drag to take in more before letting go.
+			row_y := v.body_r.y + v.row_y[v.plus_row] - scroll_shown(&v.scroll) + 2
+			if ri, side, no, ok := dv_hit_line(v, ev.x, row_y); ok {
+				v.sel = diff_sel_line(v.rows[ri].file, side, no)
+				diff_view_sel_rows(v)
+				v.sel.dragging = true
+				v.plus_drag = true
+				app.mouse_down = true // the press stops here, before the app would note it
+			}
 			return true
 		}
 		ri := diff_first_visible_row(v.row_y[:], scroll_shown(&v.scroll) + (ev.y - v.body_r.y))
@@ -2153,13 +2348,25 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 			dv_open_in_files(app, diff_file_display_path(&p.files[row.file]), no)
 			return true
 		}
-		if _, side, no, ok := dv_hit_line(v, ev.x, ev.y); ok {
-			if (ev.mods & MOD_SHIFT) != 0 && v.sel.active && v.sel.file == row.file && v.sel.side == side {
-				v.sel.head = no
+		if hri, side, no, ok := dv_hit_line(v, ev.x, ev.y); ok {
+			// In the code: characters (double-click a word, triple-click the line). In the gutter: lines.
+			in_code := ev.x >= dv_code_left(v, side) - 4
+			col := dv_hit_col(v, hri, side, ev.x)
+			if (ev.mods & MOD_SHIFT) != 0 && v.sel.active && v.sel.file == row.file && (v.layout != .Split || v.sel.side == side) {
+				v.sel.head, v.sel.head_side, v.sel.head_col = no, side, i32(col)
+				v.sel.dragging = true
 			} else {
-				v.sel = Diff_Sel{active = true, file = row.file, side = side, anchor = no, head = no}
+				v.sel = diff_sel_line(row.file, side, no)
+				v.sel.text = in_code && int(ev.key) < 3
+				v.sel.anchor_col, v.sel.head_col = i32(col), i32(col)
+				v.sel.dragging = int(ev.key) < 2
+				if in_code && int(ev.key) == 2 {
+					text, _, _ := dv_row_text(v, row, side)
+					c0, c1 := dv_word_cols(text, col)
+					v.sel.anchor_col, v.sel.head_col = i32(c0), i32(c1)
+				}
 			}
-			v.sel.dragging = true
+			if v.sel.dragging do app.mouse_down = true // the press stops here, before the app would note it
 			if v.editing do dv_cancel_comment(v)
 			diff_view_sel_rows(v)
 		} else {
@@ -2183,9 +2390,10 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 		if v.sel.dragging && app.mouse_down {
 			y := clamp(ev.y, v.body_r.y + 1, v.body_r.y + v.body_r.h - 1)
 			x := v.layout == .Split ? (v.sel.side == DIFF_SIDE_OLD ? v.body_r.x + 4 : v.body_r.x + v.half_w + 4) : ev.x
-			if ri, side, no, ok := dv_hit_line(v, x, y); ok && side == v.sel.side && v.rows[ri].file == v.sel.file {
-				if no != v.sel.head {
-					v.sel.head = no
+			if ri, side, no, ok := dv_hit_line(v, x, y); ok && (v.layout != .Split || side == v.sel.side) && v.rows[ri].file == v.sel.file {
+				col := i32(v.sel.text ? dv_hit_col(v, ri, side, ev.x) : 0)
+				if no != v.sel.head || side != v.sel.head_side || col != v.sel.head_col {
+					v.sel.head, v.sel.head_side, v.sel.head_col = no, side, col
 					diff_view_sel_rows(v)
 				}
 			}
@@ -2195,7 +2403,16 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 
 	case .Mouse_Up:
 		was := v.sel.dragging || v.scroll.dragging || v.list.dragging || g_dc.scroll.dragging
-		v.sel.dragging = false
+		s := &v.sel
+		if s.dragging && s.text && s.anchor == s.head && s.side == s.head_side && s.anchor_col == s.head_col {
+			s.text = false // a click without a drag picks the line
+		}
+		if s.dragging do app.mouse_down = false // and so does the release
+		s.dragging = false
+		if v.plus_drag {
+			v.plus_drag = false
+			if s.active do dv_begin_comment(v)
+		}
 		scroll_area_pointer_up(&v.scroll)
 		scroll_area_pointer_up(&v.list)
 		scroll_area_pointer_up(&g_dc.scroll)
@@ -2337,11 +2554,51 @@ test_diff_view_rows_and_selection :: proc(t: ^testing.T) {
 	testing.expect_value(t, add.pair, i32(h.first_line + 1))
 
 	// Select new lines 2..4 of src/a.txt and copy them.
-	v.sel = Diff_Sel{active = true, file = 0, side = DIFF_SIDE_NEW, anchor = 2, head = 4}
+	v.sel = diff_sel_line(0, DIFF_SIDE_NEW, 2)
+	v.sel.head = 4
 	diff_view_sel_rows(&v)
 	testing.expect(t, v.sel.active, "selection maps to rows")
 	testing.expect_value(t, diff_view_selection_text(&v, false), "TWO\nthree\nfour\n")
 	testing.expect_value(t, diff_view_selection_text(&v, true), "+TWO\n three\n+four\n")
+
+	// Unified: a drag from a deleted line down to an added one takes every row between.
+	v.sel = diff_sel_line(0, DIFF_SIDE_OLD, 2)
+	v.sel.head, v.sel.head_side = 4, DIFF_SIDE_NEW
+	diff_view_sel_rows(&v)
+	testing.expect_value(t, diff_view_selection_text(&v, true), "-two\n+TWO\n three\n+four\n")
+	side, lo, hi := diff_view_sel_range(&v)
+	testing.expect_value(t, side, DIFF_SIDE_NEW) // the last row is an addition: the comment sits under it
+	testing.expect_value(t, lo, i32(2))
+	testing.expect_value(t, hi, i32(4))
+	v.sel.head, v.sel.head_side = 1, DIFF_SIDE_NEW // and upwards, ending on the deleted line's side
+	v.sel.side, v.sel.anchor = DIFF_SIDE_OLD, 2
+	diff_view_sel_rows(&v)
+	testing.expect_value(t, diff_view_selection_text(&v, true), " one\n-two\n")
+	side, lo, hi = diff_view_sel_range(&v)
+	testing.expect_value(t, side, DIFF_SIDE_OLD)
+	testing.expect_value(t, lo, i32(1))
+	testing.expect_value(t, hi, i32(2))
+
+	// Characters: from column 1 of "one" to column 3 of "three", in either direction; a comment still
+	// quotes whole lines.
+	v.sel = diff_sel_line(0, DIFF_SIDE_NEW, 1)
+	v.sel.text, v.sel.anchor_col, v.sel.head, v.sel.head_col = true, 1, 3, 3
+	diff_view_sel_rows(&v)
+	testing.expect_value(t, diff_view_selection_text(&v, false), "ne\ntwo\nTWO\nthr")
+	testing.expect_value(t, diff_view_selection_text(&v, true), " one\n-two\n+TWO\n three\n")
+	v.sel = diff_sel_line(0, DIFF_SIDE_NEW, 3)
+	v.sel.text, v.sel.anchor_col, v.sel.head, v.sel.head_col = true, 3, 1, 1
+	diff_view_sel_rows(&v)
+	testing.expect(t, v.sel.flipped, "head above anchor")
+	testing.expect_value(t, diff_view_selection_text(&v, false), "ne\ntwo\nTWO\nthr")
+	v.sel = diff_sel_line(0, DIFF_SIDE_NEW, 3)
+	v.sel.text, v.sel.anchor_col, v.sel.head_col = true, 3, 1
+	diff_view_sel_rows(&v)
+	testing.expect_value(t, diff_view_selection_text(&v, false), "hr")
+
+	v.sel = diff_sel_line(0, DIFF_SIDE_NEW, 2)
+	v.sel.head = 4
+	diff_view_sel_rows(&v)
 
 	// Split layout pairs the deletion with the addition on one row.
 	v.layout = .Split
@@ -2361,4 +2618,17 @@ test_diff_view_rows_and_selection :: proc(t: ^testing.T) {
 	// Column math: tabs expand to 4, UTF-8 continuation bytes take no column.
 	testing.expect_value(t, dv_col_of("\tab", 2), 5)
 	testing.expect_value(t, dv_col_of("é!", 3), 2)
+	testing.expect_value(t, dv_byte_at_col("\tab", 1), 0) // inside the tab, nearer its start
+	testing.expect_value(t, dv_byte_at_col("\tab", 3), 1)
+	testing.expect_value(t, dv_byte_at_col("é!", 1), 2)
+	testing.expect_value(t, dv_byte_at_col("ab", 9), 2)
+	c0, c1 := dv_word_cols("foo.bar_baz(x)", 5)
+	testing.expect_value(t, c0, 4)
+	testing.expect_value(t, c1, 11)
+	c0, c1 = dv_word_cols("foo.bar", 3) // on the dot: the word before it
+	testing.expect_value(t, c0, 0)
+	testing.expect_value(t, c1, 3)
+	c0, c1 = dv_word_cols("a  b", 2) // between spaces: one cell
+	testing.expect_value(t, c0, 2)
+	testing.expect_value(t, c1, 3)
 }

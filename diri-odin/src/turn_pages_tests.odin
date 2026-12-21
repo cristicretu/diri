@@ -1379,6 +1379,84 @@ test_turn_pages_gemini_thought :: proc(t: ^testing.T) {
 	sc_shot("gem-done")
 }
 
+// A sideways swipe over a finished answer slides it as one piece: its letters keep their clip with them.
+// When the clip stayed behind, the first letters of words and of table cells went missing mid-swipe.
+@(test)
+test_turn_pages_answer_swipe_keeps_letters :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/turn-pages-swipe-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	png, has_png := os.lookup_env("DIRI_PAGES_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer if has_png do delete(png)
+	os.set_env("HOME", home)
+	diri_os_wake_owner_only(true)
+	defer {
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(g_app.ui_view.entries)
+		g_app.ui_view = {}
+		g_app.beh.overlay_count = 0
+		composer_blur_frame_begin()
+		g_app.dark_mode = true
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	acp_test_pin_none()
+	defer acp_test_unlock_dirs()
+	if !sc_reset(t, home) do return
+	tool_details_clear_thread("s-a")
+	g_frame_now = diri_os_frame_time()
+	g_frame_test_dt = 1.0 / 60
+	g_marks_still, g_marks_still_fixed = false, true
+	defer {
+		g_marks_still_fixed = false
+		g_frame_test_dt = 0
+		g_app.clock_start_s = diri_os_media_time() - g_app.elapsed_sec
+	}
+
+	tt_begin("Try the export again")
+	tt_reply(31)
+	r := tt_step("Read src/export.ts", .Read, .Running, {tool_name = "Read", file_path = "/w/src/export.ts"})
+	tt_end(r, .Done, TT_FILE, 40)
+	k := tt_step("Time the export with 50,000 rows", .Command, .Running, {tool_name = "Bash", command = "node scripts/time-export.mjs"})
+	tt_end(k, .Done, "50000 rows in 31.4 s", 1600)
+	tt_say("Exports of 50,000 rows now take 1.9 s instead of 31.4 s, so neither customer should time out.\n\n| File | Change |\n|---|---|\n| export.ts | sorts the rows once |\n| batch.ts | only takes its slice |\n\nAll 42 tests pass.")
+	tt_finish(61)
+	sc_settle(60)
+	a := turn_pages_test_answer()
+	if !testing.expect(t, a.w > 0, "the answer is on screen") do return
+	// Glyphs the answer drew whose clip shuts them out entirely.
+	cut :: proc(a: Rect) -> (shown, lost: int) {
+		for q in g_sc.quads[:g_sc.qc] {
+			if q.kind != 1 || q.a < 0.01 || !rect_contains(Rect{a.x - 80, a.y, a.w + 160, a.h}, q.x + q.w / 2, q.y + q.h / 2) do continue
+			shown += 1
+			if q.clip_w > 0 && (q.x + q.w <= q.clip_x || q.x >= q.clip_x + q.clip_w) do lost += 1
+		}
+		return
+	}
+	still, still_lost := cut(a)
+	testing.expectf(t, still > 40 && still_lost == 0, "at rest: %d letters, %d cut", still, still_lost)
+	sc_shot("40-swipe-rest")
+	// Part of a swipe, below the distance that turns a page: the answer follows the fingers.
+	for dx in ([?]f32{-12, -12, -12, -12}) {
+		sc_frame(Event{kind = .Scroll, x = a.x + a.w / 2, y = a.y + 20, dx = dx})
+	}
+	mid, mid_lost := cut(a)
+	testing.expectf(t, mid > 40 && mid_lost == 0, "mid-swipe: %d letters, %d cut off by a clip left behind", mid, mid_lost)
+	sc_shot("41-swipe-mid")
+}
+
 // Claude compacts its context in the middle of a turn, then on /compact: the real Claude lines go
 // through the daemon (compaction.odin) and the app draws what it is sent. DIRI_PAGES_PNG=<dir>
 // writes the frames (compact-*).

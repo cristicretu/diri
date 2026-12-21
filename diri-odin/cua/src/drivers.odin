@@ -43,6 +43,42 @@ CUA_ACT_POLICY_REFUSED      :: i32(4)
 CUA_ACT_UNCERTAIN           :: i32(5)
 CUA_ACT_WEB_EDITOR_PRESERVE :: i32(6)
 
+CUA_GUARD_OK                :: i32(0)
+CUA_GUARD_GONE              :: i32(1)
+CUA_GUARD_ROLE_CHANGED      :: i32(2)
+CUA_GUARD_RELABELLED        :: i32(3)
+CUA_GUARD_MOVED             :: i32(4)
+CUA_GUARD_RESIZED           :: i32(5)
+CUA_GUARD_HIT_TEST_MISMATCH :: i32(6)
+CUA_GUARD_WINDOW_MISMATCH   :: i32(7)
+CUA_GUARD_PIXEL_CHANGED     :: i32(8)
+CUA_GUARD_UNSUPPORTED       :: i32(9)
+
+Cua_Ax_Verify_Result :: struct {
+	status:         i32,
+	live_role:      u8,
+	live_enabled:   bool,
+	live_x:         f32,
+	live_y:         f32,
+	live_w:         f32,
+	live_h:         f32,
+	pos_delta:      f32,
+	size_delta:     f32,
+	live_window_id: u32,
+	live_label:     [160]u8,
+	detail:         [160]u8,
+}
+
+Cua_Micro_Crop :: struct {
+	valid:       bool,
+	dhash:       u64,
+	luma:        [256]u8,
+	norm_x:      f32,
+	norm_y:      f32,
+	crop_w_norm: f32,
+	crop_h_norm: f32,
+}
+
 Cua_Permissions :: struct {
 	accessibility:    bool,
 	screen_recording: bool,
@@ -184,6 +220,16 @@ Cua_Llama_Result :: struct {
 	error:      [160]u8,
 }
 
+Cua_Virtual_Display_Info :: struct {
+	display_id: u32,
+	width:      i32,
+	height:     i32,
+	origin_x:   f32,
+	origin_y:   f32,
+	hi_dpi:     bool,
+	name:       [128]u8,
+}
+
 @(default_calling_convention = "c")
 foreign cua_shims {
 	cua_hal_check_permissions      :: proc() -> Cua_Permissions ---
@@ -192,12 +238,15 @@ foreign cua_shims {
 	cua_hal_hid_typing_idle_sec    :: proc() -> f64 ---
 	cua_hal_wait_hid_typing_quiet  :: proc(quiet_ms, max_wait_ms: i32) -> bool ---
 	cua_hal_is_security_prompt_pid :: proc(pid: i32) -> bool ---
+	cua_hal_is_screen_locked       :: proc() -> bool ---
+	cua_hal_locked_on_screen_siblings :: proc(pid: i32, target_window_id: u32, out_target_onscreen: ^bool) -> i32 ---
 	cua_hal_focus_watch_begin      :: proc(prior_pid, target_pid: i32) -> u64 ---
 	cua_hal_focus_watch_end        :: proc(watch_id: u64, out_taken, out_restored: ^bool) ---
 
 	cua_hal_list_windows           :: proc(out: ^Cua_Window_Info, cap: i32) -> i32 ---
 	cua_hal_get_window_info        :: proc(window_id: u32, out: ^Cua_Window_Info) -> bool ---
 	cua_hal_read_ax_tree           :: proc(pid: i32, window_id: u32, out: ^Cua_Raw_Node, cap: i32, max_depth: i32, timeout_ms: i32) -> i32 ---
+	cua_hal_read_ax_tree_ex        :: proc(pid: i32, window_id: u32, out: ^Cua_Raw_Node, cap: i32, max_depth: i32, timeout_ms: i32, query: cstring) -> i32 ---
 	cua_hal_ax_press               :: proc(pid: i32, native_id: u64) -> bool ---
 	cua_hal_ax_set_value           :: proc(pid: i32, native_id: u64, value: cstring) -> bool ---
 	cua_hal_ax_click               :: proc(pid: i32, window_id: u32, native_id: u64, is_right, is_double: bool, method_out: [^]u8, method_cap: i32) -> i32 ---
@@ -209,6 +258,7 @@ foreign cua_shims {
 	cua_hal_ax_scroll_to           :: proc(pid: i32, native_id: u64) -> i32 ---
 	cua_hal_ax_hover               :: proc(pid: i32, window_id: u32, native_id: u64, norm_x, norm_y: f32) -> i32 ---
 	cua_hal_ax_read_value          :: proc(pid: i32, native_id: u64, buf: [^]u8, cap: i32) -> i32 ---
+	cua_hal_ax_verify_target       :: proc(pid: i32, window_id: u32, native_id: u64, expected_role: u8, expected_label: cstring, exp_x, exp_y, exp_w, exp_h, move_thresh, resize_thresh: f32, check_hit_test: bool, out: ^Cua_Ax_Verify_Result) -> i32 ---
 	cua_hal_ax_invoke_menu         :: proc(pid: i32, menu_path: cstring, err_out: [^]u8, err_cap: i32) -> i32 ---
 	cua_hal_ax_invoke_shortcut     :: proc(pid: i32, window_id: u32, key_char: cstring, mods: u32, method_out: [^]u8, method_cap: i32) -> i32 ---
 	cua_hal_close_window_or_app    :: proc(pid: i32, window_id: u32, close_app: bool, err_out: [^]u8, err_cap: i32) -> bool ---
@@ -218,6 +268,14 @@ foreign cua_shims {
 	cua_hal_capture_window_ocr_region_fast :: proc(window_id: u32, max_w, max_h: i32, crop_x, crop_y, crop_w, crop_h: f32, out: ^Cua_Raw_Node, cap: i32) -> i32 ---
 	cua_hal_warm_ocr_async            :: proc() ---
 	cua_hal_window_frame_hash         :: proc(window_id: u32, crop_x, crop_y, crop_w, crop_h: f32) -> u64 ---
+	cua_hal_damage_warm               :: proc(window_id: u32) -> bool ---
+	cua_hal_damage_arm                :: proc(window_id: u32) -> u64 ---
+	cua_hal_damage_wait               :: proc(window_id: u32, token: u64, timeout_ms: i32) -> i32 ---
+	cua_hal_damage_stats              :: proc(window_id: u32, out: ^Cua_Damage_Stats) -> bool ---
+	cua_hal_damage_shutdown           :: proc() ---
+	cua_hal_damage_set_idle_timeout_ms :: proc(idle_ms: i32) ---
+	cua_hal_capture_micro_crop        :: proc(window_id: u32, norm_x, norm_y: f32, crop_px: i32, out: ^Cua_Micro_Crop) -> bool ---
+	cua_hal_capture_micro_crops_batch :: proc(window_id: u32, norm_xs: [^]f32, norm_ys: [^]f32, count: i32, crop_px: i32, out: [^]Cua_Micro_Crop) -> i32 ---
 	cua_hal_capture_window_jpeg    :: proc(window_id: u32, max_dim, quality: i32, som_boxes: [^]Cua_Som_Box, som_count: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
 	cua_hal_capture_window_jpeg_region :: proc(window_id: u32, max_dim, quality: i32, crop_x, crop_y, crop_w, crop_h: f32, trim_canvas: bool, som_boxes: [^]Cua_Som_Box, som_count: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
 	cua_hal_capture_window_filmstrip_jpeg :: proc(window_id: u32, max_width, quality: i32, crop_x, crop_y, crop_w, crop_h: f32, trim_canvas: bool, frame_count, interval_ms: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
@@ -237,6 +295,8 @@ foreign cua_shims {
 	cua_hal_post_key_named         :: proc(pid: i32, window_id: u32, key_name: cstring, mods: u32, physical_keycode_only: bool, method_out: [^]u8, method_cap: i32) -> bool ---
 	cua_hal_post_text              :: proc(pid: i32, utf8_text: cstring) -> bool ---
 	cua_hal_post_text_ex           :: proc(pid: i32, window_id: u32, utf8_text: cstring, physical_keycode_only: bool, method_out: [^]u8, method_cap: i32) -> bool ---
+	cua_hal_post_key_locked_only   :: proc(pid: i32, window_id: u32, key_name: cstring, mods: u32, physical_keycode_only: bool, method_out: [^]u8, method_cap: i32) -> i32 ---
+	cua_hal_post_text_locked_only  :: proc(pid: i32, window_id: u32, utf8_text: cstring, physical_keycode_only: bool, method_out: [^]u8, method_cap: i32) -> i32 ---
 	cua_hal_post_swipe             :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
 	cua_hal_post_swipe_ex          :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16, inertia: bool) -> bool ---
 	cua_hal_post_drag              :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
@@ -274,6 +334,13 @@ foreign cua_shims {
 	cua_hal_resolve_installed_app  :: proc(query: cstring, bundle_id: [^]u8, bid_cap: i32, name: [^]u8, name_cap: i32, version: [^]u8, ver_cap: i32) -> bool ---
 	cua_hal_set_pid_audio_muted    :: proc(pid: i32, muted: bool, err_buf: [^]u8, err_cap: i32) -> bool ---
 	cua_hal_is_pid_audio_muted     :: proc(pid: i32) -> bool ---
+
+	cua_hal_virtual_display_available  :: proc() -> bool ---
+	cua_hal_virtual_display_create     :: proc(width, height: i32, name: cstring, out_info: ^Cua_Virtual_Display_Info, err_buf: [^]u8, err_cap: i32) -> bool ---
+	cua_hal_virtual_display_list       :: proc(out: ^Cua_Virtual_Display_Info, cap: i32) -> i32 ---
+	cua_hal_virtual_display_remove     :: proc(display_id: u32, err_buf: [^]u8, err_cap: i32) -> bool ---
+	cua_hal_virtual_display_remove_all :: proc() ---
+	cua_hal_move_window_to_display     :: proc(pid: i32, window_id, display_id: u32, err_buf: [^]u8, err_cap: i32) -> bool ---
 
 	cua_rec_open                   :: proc(mp4_path: cstring, width, height, fps: i32) -> rawptr ---
 	cua_rec_append_jpeg            :: proc(handle: rawptr, jpeg_bytes: [^]u8, jpeg_len: i32, pts_ms: i64, cursor_x, cursor_y: f32, click_ring: bool, poster_path: cstring) -> bool ---
@@ -372,7 +439,7 @@ cua_extract_pdf_text :: proc(path_or_url: string, max_chars := 32000, allocator 
 raw_nodes_to_ui :: proc(raw: []Cua_Raw_Node, allocator := context.temp_allocator) -> []Ui_Node {
 	out := make([]Ui_Node, len(raw), allocator)
 	for i := 0; i < len(raw); i += 1 {
-		r := raw[i]
+		r := &raw[i]
 		aid := cstr_buf_to_string(r.automation_id[:])
 		url := cstr_buf_to_string(r.url[:])
 		out[i] = Ui_Node{
@@ -1021,6 +1088,7 @@ registry_list_surfaces :: proc(
 			bundle_id    = cstr_buf_to_string(w.bundle_id[:]),
 			pid          = w.pid,
 			window_id    = w.window_id,
+			display_id   = vdisp_id_for_window_rect(w.x, w.y, w.w, w.h),
 			layer        = w.layer,
 			viewport_w   = w.w,
 			viewport_h   = w.h,
@@ -1091,6 +1159,7 @@ registry_resolve_surface :: proc(
 						bundle_id    = strings.clone(cstr_buf_to_string(w.bundle_id[:]), allocator),
 						pid          = w.pid,
 						window_id    = w.window_id,
+						display_id   = vdisp_id_for_window_rect(w.x, w.y, w.w, w.h),
 						layer        = w.layer,
 						viewport_w   = w.w,
 						viewport_h   = w.h,
@@ -1213,6 +1282,7 @@ registry_observe_with_stats :: proc(
 	allocator := context.allocator,
 	find := "",
 	interactive_only := false,
+	role_filter := "",
 ) -> (text: string, stats: Ui_Diff_Stats, err_msg: string) {
 	sess, lerr := session_acquire(sm, surface_id, agent_id)
 	if lerr != "" do return "", {}, lerr
@@ -1220,6 +1290,8 @@ registry_observe_with_stats :: proc(
 	info, found := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator)
 	if !found do return "", {}, fmt.tprintf("surface not found: %s", surface_id)
 	trace_app(info.app_or_url)
+	find_trimmed := strings.trim_space(find)
+	has_query := len(find_trimmed) > 0
 
 	raw_nodes: []Ui_Node
 	switch info.kind {
@@ -1234,6 +1306,9 @@ registry_observe_with_stats :: proc(
 		raw_nodes = cdp_nodes[:]
 
 	case .Desktop_Window:
+		if !reg.mock_only && info.window_id != 0 {
+			_ = damage_settle_warm(info.window_id)
+		}
 		if mode == .Vision {
 			sess.vision_mode = true
 		} else if mode == .Tree {
@@ -1243,18 +1318,18 @@ registry_observe_with_stats :: proc(
 		raw_buf := make([]Cua_Raw_Node, MAX_NODES, context.temp_allocator)
 		cnt: i32 = 0
 		if !use_vision {
-			cnt = cua_hal_read_ax_tree(info.pid, info.window_id, &raw_buf[0], MAX_NODES, 24, 450)
+			c_query: cstring = has_query ? strings.clone_to_cstring(find_trimmed, context.temp_allocator) : nil
+			cnt = cua_hal_read_ax_tree_ex(info.pid, info.window_id, &raw_buf[0], MAX_NODES, 24, 450, c_query)
 		}
 		ax_nodes := raw_nodes_to_ui(raw_buf[:cnt], context.temp_allocator)
 		// Smart Hybrid AX + Reflex/Vision ANE OCR:
-		//  - When `use_vision` or `< 3` non-chrome AX nodes: merge Reflex/Vision OCR (canvas/game apps).
-		//  - When `mode == .Tree` (snapshot) on a large window (>= 300x300) returns `< 6` AX nodes
-		//    AND `diri-reflex` daemon is already listening: auto-fuse ~25ms `reflex_sidecar_ocr_nodes`
-		//    with IoU dedup so sparse SwiftUI apps (like Weather.app) are immediately readable!
+		//  - When `use_vision` or (unfiltered and `< 3` non-chrome AX nodes): merge Reflex/Vision OCR.
+		//  - When `has_query` is active, a small match count (0..2) is expected and must NOT trigger
+		//    the sparse-AX Vision OCR fallback!
 		content_cnt := count_content_nodes(ax_nodes)
 		large_win := info.viewport_w >= 300 && info.viewport_h >= 300
-		sparse_ax_reflex := !use_vision && mode == .Tree && large_win && content_cnt < 6 && info.window_id != 0 && reflex_sidecar_daemon_listening()
-		if use_vision || content_cnt < 3 || sparse_ax_reflex {
+		sparse_ax_reflex := !use_vision && !has_query && mode == .Tree && large_win && content_cnt < 6 && info.window_id != 0 && reflex_sidecar_daemon_listening()
+		if use_vision || (!has_query && content_cnt < 3) || sparse_ax_reflex {
 			ocr_nodes: []Ui_Node
 			got_ocr := false
 			used_reflex := false
@@ -1300,6 +1375,9 @@ registry_observe_with_stats :: proc(
 		}
 
 	case .Iphone_Mirror:
+		if !reg.mock_only && info.window_id != 0 {
+			_ = damage_settle_warm(info.window_id)
+		}
 		cua_sync_mirror_audio_for_surface(reg, surface_id)
 		cx, cy, cw, ch, chrome := iphone_mirror_resolve_layout(info, mode, context.temp_allocator)
 		ocr_buf := make([]Cua_Raw_Node, MAX_NODES, context.temp_allocator)
@@ -1333,13 +1411,13 @@ registry_observe_with_stats :: proc(
 		return "", {}, "remote surface proxy requires an active host connection"
 	}
 
-	prev, curr := session_commit_snapshot(sess, info.kind, info.title, info.app_or_url, raw_nodes, max_nodes)
-	if mode == .Diff && prev != nil && len(find) == 0 && !interactive_only {
+	prev, curr := session_commit_snapshot(sess, info.kind, info.title, info.app_or_url, raw_nodes, max_nodes, find_trimmed, info.window_id)
+	if mode == .Diff && prev != nil && len(find_trimmed) == 0 && len(role_filter) == 0 && !interactive_only {
 		text, stats = format_snapshot_diff(prev, curr, allocator)
 		return text, stats, ""
 	}
 	stats.added = len(curr.nodes)
-	return format_snapshot_tree(curr, allocator, find, interactive_only), stats, ""
+	return format_snapshot_tree(curr, allocator, find, interactive_only, role_filter), stats, ""
 }
 
 registry_observe :: proc(
@@ -1352,8 +1430,9 @@ registry_observe :: proc(
 	allocator := context.allocator,
 	find := "",
 	interactive_only := false,
+	role_filter := "",
 ) -> (text: string, err_msg: string) {
-	t, _, e := registry_observe_with_stats(reg, sm, surface_id, agent_id, mode, max_nodes, allocator, find, interactive_only)
+	t, _, e := registry_observe_with_stats(reg, sm, surface_id, agent_id, mode, max_nodes, allocator, find, interactive_only, role_filter)
 	return t, e
 }
 
@@ -1466,6 +1545,11 @@ registry_exec_action :: proc(
 	act: Action,
 	harvested_out: ^[dynamic]string = nil,
 	cached_info: ^Surface_Info = nil,
+	batch_locked_input := false,
+	used_locked_out: ^bool = nil,
+	fast_path := Fast_Path_Mode.Off,
+	guard_out: ^Target_Guard_Report = nil,
+	guard_alloc := context.temp_allocator,
 ) -> (ok: bool, err_msg: string) {
 	info: Surface_Info
 	found: bool
@@ -1482,6 +1566,41 @@ registry_exec_action :: proc(
 		if blocked, reason := self_guard_check_surface(info, context.temp_allocator); blocked {
 			trace_delivery("self_guard_refused")
 			return false, reason
+		}
+		if locked_input_should_enforce(info) {
+			st := locked_input_probe_window(info.pid, info.window_id)
+			if st.locked {
+				op_kind, has_elem, opt_in := action_classify_locked_input(act, batch_locked_input)
+				dec := decide_locked_input(st.locked, opt_in, op_kind, has_elem, st.target_onscreen, st.sibling_count)
+				if !dec.allow {
+					trace_delivery(dec.reason_code_str)
+					return false, dec.detail
+				}
+				if dec.keys_only {
+					if used_locked_out != nil do used_locked_out^ = true
+					phys_keys := info.kind == .Iphone_Mirror
+					#partial switch la in act {
+					case Act_Key:
+						if info.kind == .Desktop_Window || info.kind == .Iphone_Mirror {
+							if allowed, reason := cua_desktop_destructive_key_allowed(reg, info, la.key, la.mods, la.force_user_window, context.temp_allocator); !allowed {
+								trace_delivery("ownership_guard_refused")
+								return false, reason
+							}
+						}
+						res := locked_input_deliver_key(info.pid, info.window_id, la.key, la.mods, phys_keys)
+						if len(res.method) > 0 do trace_delivery(res.method)
+						trace_verified(false)
+						return res.ok, res.err
+					case Act_Fill:
+						res := locked_input_deliver_fill(info.pid, info.window_id, la, phys_keys)
+						if len(res.method) > 0 do trace_delivery(res.method)
+						trace_verified(false)
+						return res.ok, res.err
+					}
+					trace_delivery("screen_locked")
+					return false, "screen_locked: action is not supported on the keys-only locked-screen path"
+				}
+			}
 		}
 	}
 
@@ -2361,6 +2480,37 @@ registry_exec_action :: proc(
 		}
 	}
 
+	// Pre-Action Act-Time Target Guard (`fast_path`: "shadow" | "guard").
+	// Runs O(1) AX fingerprint or 64x64 micro-crop verification BEFORE recording motion
+	// or injecting OS input. In "guard" mode, refuses cleanly on drift with structured reason.
+	if fast_path != .Off && target_guard_action_needs_check(resolved_act) {
+		gchk := target_guard_verify_before_act(reg, info, sess, snap, target_node, tx, ty, fast_path, context.temp_allocator)
+		if guard_out != nil {
+			guard_out.active = true
+			guard_out.mode = fast_path
+			if gchk.checked {
+				guard_out.checks += 1
+				guard_out.total_ms += gchk.elapsed_ms
+				if gchk.passed {
+					guard_out.passed_checks += 1
+				} else if gchk.refused {
+					guard_out.target_changed = true
+				} else if gchk.shadow_drifted {
+					guard_out.shadow_drifted = true
+				}
+				// Preserve first drift/refusal details if one already occurred in shadow mode,
+				// otherwise always record the latest check.
+				if gchk.refused || gchk.shadow_drifted || (!guard_out.target_changed && !guard_out.shadow_drifted) {
+					guard_out.last = target_guard_clone_check(gchk, guard_alloc)
+				}
+			}
+		}
+		if gchk.refused {
+			trace_delivery("target_guard_refused")
+			return false, target_guard_format_error(&gchk, context.temp_allocator)
+		}
+	}
+
 	ev := session_record_motion(sm, sess, mkind, tx, ty, trect, mlabel)
 	recorder_note_motion(ev)
 	emit_macos_overlay(sm, info, ev)
@@ -3116,9 +3266,9 @@ mirror_commit_ocr_nodes :: proc(sess: ^Agent_Session, info: Surface_Info, ocr_no
 			if len(merged) >= MAX_NODES do break
 			append(&merged, n)
 		}
-		_, _ = session_commit_snapshot(sess, info.kind, info.title, info.app_or_url, merged[:], MAX_NODES)
+		_, _ = session_commit_snapshot(sess, info.kind, info.title, info.app_or_url, merged[:], MAX_NODES, window_id = info.window_id)
 	} else {
-		_, _ = session_commit_snapshot(sess, info.kind, info.title, info.app_or_url, ocr_nodes, MAX_NODES)
+		_, _ = session_commit_snapshot(sess, info.kind, info.title, info.app_or_url, ocr_nodes, MAX_NODES, window_id = info.window_id)
 	}
 }
 
@@ -3744,10 +3894,16 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 
 	case Act_Hover:
 		nid := target_node != nil ? target_node.native_id : 0
+		dmg_tok := (!reg.mock_only && info.window_id != 0) ? damage_settle_arm(info.window_id) : 0
 		g := coord_pid_lock(info.pid)
 		rc := cua_hal_ax_hover(info.pid, info.window_id, nid, tx, ty)
 		coord_pid_unlock(g)
-		return rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED, "", "skylight_hover", false
+		ok_h := rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED
+		if ok_h && dmg_tok != 0 {
+			// End hover-reveal settle immediately on first repainted frame (180 ms ceiling).
+			_, _ = damage_settle_wait(info.window_id, dmg_tok, 180, 0)
+		}
+		return ok_h, "", "skylight_hover", false
 
 	case Act_Swipe:
 		ok_s := hid_post_swipe_locked(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms, !a.no_inertia)
@@ -3789,10 +3945,12 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 					return false, "iOS Spotlight shortcut failed", "", false
 				}
 				_ = mirror_wait_spotlight_ready(info.window_id, cx, cy, cw, ch, pre_hash, info.pid)
+				dmg_type := (!reg.mock_only && info.window_id != 0) ? damage_settle_arm(info.window_id) : 0
 				_ = hid_post_text_locked(info.pid, info.window_id, strings.clone_to_cstring(query, context.temp_allocator), true, nil, 0)
-				time.sleep(160 * time.Millisecond)
+				_, _ = damage_settle_wait(info.window_id, dmg_type, 160, 160)
+				dmg_enter := (!reg.mock_only && info.window_id != 0) ? damage_settle_arm(info.window_id) : 0
 				ok_e := hid_post_key_locked(info.pid, info.window_id, "Enter", 0, true, nil, 0)
-				time.sleep(380 * time.Millisecond)
+				_, _ = damage_settle_wait(info.window_id, dmg_enter, 380, 380)
 				return ok_e, ok_e ? "" : "iOS Spotlight launch failed", "skylight_ios_spotlight_open", false
 			}
 		}
@@ -3907,8 +4065,9 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 				// Dismiss any open menu, click inside document content area to establish firstResponder, and retry once.
 				_ = hid_post_key_locked(info.pid, info.window_id, "Escape", 0, false, nil, 0)
 				time.sleep(40 * time.Millisecond)
+				dmg_click := (!reg.mock_only && info.window_id != 0) ? damage_settle_arm(info.window_id) : 0
 				_ = hid_post_mouse_locked(info.pid, info.window_id, 0.25, 0.30, false, false, info.is_chromium, nil, 0)
-				time.sleep(220 * time.Millisecond)
+				_, _ = damage_settle_wait(info.window_id, dmg_click, 220, 220)
 				ebuf = {}
 				g2 := coord_pid_lock(info.pid)
 				rc = cua_hal_ax_invoke_menu(info.pid, cpath, &ebuf[0], i32(len(ebuf)))

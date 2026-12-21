@@ -40,6 +40,7 @@ typedef CFArrayRef (*fn_SLSCopyManagedDisplaySpaces)(CGSConnectionID cid);
 typedef CFArrayRef (*fn_SLSCopySpacesForWindows)(CGSConnectionID cid, uint32_t mask, CFArrayRef wids);
 typedef int32_t (*fn_SLSWindowIsOrderedIn)(CGSConnectionID cid, uint32_t wid, bool *out_ordered_in);
 typedef int32_t (*fn_SLSOrderWindow)(CGSConnectionID cid, uint32_t wid, int32_t mode, uint32_t relative_to_wid);
+typedef int32_t (*fn_SLSMoveWindow)(CGSConnectionID cid, uint32_t wid, const CGPoint *point);
 typedef int32_t (*fn_SLSGetWindowBounds)(CGSConnectionID cid, uint32_t wid, CGRect *out_rect);
 typedef CFTypeRef (*fn_SLSWindowQueryWindows)(CGSConnectionID cid, CFArrayRef wids, int32_t count);
 typedef CFTypeRef (*fn_SLSWindowQueryResultCopyWindows)(CFTypeRef query);
@@ -68,6 +69,7 @@ typedef struct {
     fn_SLSCopySpacesForWindows           copy_spaces_for_windows;
     fn_SLSWindowIsOrderedIn              window_is_ordered_in;
     fn_SLSOrderWindow                    order_window;
+    fn_SLSMoveWindow                     move_window;
     fn_SLSGetWindowBounds                get_window_bounds;
     fn_SLSHWCaptureWindowList            hw_capture_window_list;
     fn_SLSWindowQueryWindows             query_windows;
@@ -120,6 +122,10 @@ static void cua_sl_init(void) {
         g_sl.order_window                = (fn_SLSOrderWindow)dlsym(sym_src, "SLSOrderWindow");
         if (!g_sl.order_window) {
             g_sl.order_window            = (fn_SLSOrderWindow)dlsym(sym_src, "CGSOrderWindow");
+        }
+        g_sl.move_window                 = (fn_SLSMoveWindow)dlsym(sym_src, "SLSMoveWindow");
+        if (!g_sl.move_window) {
+            g_sl.move_window             = (fn_SLSMoveWindow)dlsym(sym_src, "CGSMoveWindow");
         }
         g_sl.get_window_bounds           = (fn_SLSGetWindowBounds)dlsym(sym_src, "SLSGetWindowBounds");
         if (!g_sl.get_window_bounds) {
@@ -415,6 +421,15 @@ bool cua_sl_order_window_above(uint32_t wid, uint32_t relative_to_wid) {
     CGSConnectionID cid = g_sl.main_cid();
     if (cid == 0) return false;
     return g_sl.order_window(cid, wid, 1 /* kCGSOrderAbove */, relative_to_wid) == 0;
+}
+
+// Moves `wid` to `point` in CG global display coordinates without activating its app.
+bool cua_sl_move_window(uint32_t wid, CGPoint point) {
+    cua_sl_init();
+    if (wid == 0 || !g_sl.main_cid || !g_sl.move_window) return false;
+    CGSConnectionID cid = g_sl.main_cid();
+    if (cid == 0) return false;
+    return g_sl.move_window(cid, wid, &point) == 0;
 }
 
 // Fast (~2-5 us, zero-allocation) WindowServer bounds query in CG screen points (top-left origin).
@@ -808,6 +823,58 @@ bool cua_hal_is_security_prompt_pid(int32_t pid) {
     if (pid <= 0) return false;
     CuaPidMetaEntry e;
     return cua_sl_pid_meta_get(pid, 0, NULL, &e) && e.is_security_prompt;
+}
+
+// ── Screen-Lock Session Detection & On-Screen Same-PID Sibling Inspection ───
+
+bool cua_hal_is_screen_locked(void) {
+    @autoreleasepool {
+        CFDictionaryRef dict = CGSessionCopyCurrentDictionary();
+        if (!dict) return false;
+        bool locked = false;
+        NSDictionary *ns = (__bridge NSDictionary *)dict;
+        id val = ns[@"CGSSessionScreenIsLocked"];
+        if (val && [val respondsToSelector:@selector(boolValue)]) {
+            locked = [val boolValue];
+        }
+        CFRelease(dict);
+        return locked;
+    }
+}
+
+// Inspects WindowServer's on-screen window list across EVERY layer and size for `pid`
+// (excluding only desktop wallpaper/icon elements) so floating palettes, sheets, Find
+// bars, popovers, and tiny panels owned by the same PID are never missed while locked.
+// Sets `*out_target_onscreen` true iff `target_window_id` is present for `pid`, and
+// returns the count of OTHER on-screen windows for `pid` (or -1 if the query fails).
+int32_t cua_hal_locked_on_screen_siblings(int32_t pid, uint32_t target_window_id, bool *out_target_onscreen) {
+    if (out_target_onscreen) *out_target_onscreen = false;
+    if (pid <= 0 || target_window_id == 0) return -1;
+    @autoreleasepool {
+        CFArrayRef list = CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+            kCGNullWindowID
+        );
+        if (!list) return -1;
+        bool target_seen = false;
+        int32_t siblings = 0;
+        CFIndex n = CFArrayGetCount(list);
+        for (CFIndex i = 0; i < n; i++) {
+            NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, i);
+            int32_t owner_pid = [info[(id)kCGWindowOwnerPID] intValue];
+            if (owner_pid != pid) continue;
+            uint32_t wid = [info[(id)kCGWindowNumber] unsignedIntValue];
+            if (wid == 0) continue;
+            if (wid == target_window_id) {
+                target_seen = true;
+            } else {
+                siblings++;
+            }
+        }
+        CFRelease(list);
+        if (out_target_onscreen) *out_target_onscreen = target_seen;
+        return siblings;
+    }
 }
 
 // ── HID Typing-Quiet Gate (Zero Permissions Needed; Ignores PID-Posted Input) ─

@@ -15,6 +15,10 @@ package diri
 import "core:strings"
 
 DTERM_SNAP_MAGIC   :: "DTS2"
+// DTS2 followed, after the links, by the session's characters with combining marks
+// (terminal_clusters.odin). Sent only to an app that says "clusters" when it attaches; everyone
+// else, and the saved file, gets DTS2 with each such character reduced to its first codepoint.
+DTERM_SNAP_MAGIC_CLUSTERS :: "DTS3"
 DTERM_FRAME_HEADER :: 5
 // Builds before 2026-12-18 refuse a snapshot with more links than this. Saved files stay under it,
 // and an app that takes more says so when it attaches ("links").
@@ -191,7 +195,7 @@ put_var :: #force_inline proc(dst: [^]u8, pos: ^int, v: u32) {
 // Cells: the count, then runs of equal attributes ([length][attributes]), then every character as
 // a varint (one byte for ASCII). A row of plain text is about one byte per cell.
 @(private = "file")
-w_cells :: proc(w: Snap_W, ts: ^Term_Session, cells: []Term_Cell, links: []u16) {
+w_cells :: proc(w: Snap_W, ts: ^Term_Session, cells: []Term_Cell, links: []u16, clusters: bool) {
 	n := len(cells)
 	w_var(w, u32(n))
 	i := 0
@@ -224,6 +228,7 @@ w_cells :: proc(w: Snap_W, ts: ^Term_Session, cells: []Term_Cell, links: []u16) 
 				dst[pos] = u8(x)
 				pos += 1
 			} else {
+				if !clusters && x >= u32(TERM_CLUSTER_BASE) do x = u32(term_cell_base_rune(ts, rune(x)))
 				for x >= 0x80 {
 					dst[pos] = u8(x) | 0x80
 					pos += 1
@@ -312,7 +317,7 @@ r_cells :: proc(r: ^Snap_R, ts: ^Term_Session, out: ^[dynamic]Term_Cell, max_cel
 }
 
 @(private = "file")
-w_screen :: proc(w: Snap_W, ts: ^Term_Session, sc: ^Term_Screen, links: []u16) {
+w_screen :: proc(w: Snap_W, ts: ^Term_Session, sc: ^Term_Screen, links: []u16, clusters: bool) {
 	w_int(w, sc.cols)
 	w_int(w, sc.rows)
 	w_int(w, sc.cur_x)
@@ -327,7 +332,7 @@ w_screen :: proc(w: Snap_W, ts: ^Term_Session, sc: ^Term_Screen, links: []u16) {
 	w_u32(w, sc.saved_ul_col)
 	w_u32(w, u32(sc.saved_flags))
 	w_u8(w, u8(sc.saved_ul_sty))
-	w_cells(w, ts, sc.cells[:], links)
+	w_cells(w, ts, sc.cells[:], links, clusters)
 }
 
 @(private = "file")
@@ -364,13 +369,15 @@ r_screen :: proc(r: ^Snap_R, ts: ^Term_Session, sc: ^Term_Screen) {
 }
 
 // `max_links`: the most links the reader takes; past it the ones furthest back become plain text.
-dterm_snapshot_encode :: proc(ts: ^Term_Session, out: ^[dynamic]u8, max_links := DTERM_LINKS_COMPAT) {
+// `clusters`: the reader takes DTS3 (characters keep their combining marks).
+dterm_snapshot_encode :: proc(ts: ^Term_Session, out: ^[dynamic]u8, max_links := DTERM_LINKS_COMPAT, clusters := false) {
 	total_cells := len(ts.primary.cells) + len(ts.alt.cells)
 	for &line in ts.sb_lines do total_cells += len(line)
 	reserve(out, len(out) + total_cells + total_cells / 4 + 4096)
 	links := term_links_remap(ts, max_links)
 	w := Snap_W{b = out}
-	append(out, ..transmute([]u8)string(DTERM_SNAP_MAGIC))
+	with_clusters := clusters && len(ts.clusters) > 0
+	append(out, ..transmute([]u8)string(with_clusters ? DTERM_SNAP_MAGIC_CLUSTERS : DTERM_SNAP_MAGIC))
 	w_bool(w, ts.use_alt)
 	w_bool(w, ts.cursor_visible)
 	w_u8(w, u8(ts.cursor_shape))
@@ -412,10 +419,14 @@ dterm_snapshot_encode :: proc(ts: ^Term_Session, out: ^[dynamic]u8, max_links :=
 	for id in links do if id != 0 do nl += 1
 	w_u32(w, nl)
 	for h, i in ts.hyperlinks do if links[i + 1] != 0 do w_bytes(w, transmute([]u8)h)
-	w_screen(w, ts, &ts.primary, links)
-	w_screen(w, ts, &ts.alt, links)
+	if with_clusters {
+		w_u32(w, u32(len(ts.clusters)))
+		for c in ts.clusters do w_bytes(w, transmute([]u8)c)
+	}
+	w_screen(w, ts, &ts.primary, links, with_clusters)
+	w_screen(w, ts, &ts.alt, links, with_clusters)
 	w_u32(w, u32(len(ts.sb_lines)))
-	for &line in ts.sb_lines do w_cells(w, ts, line[:], links)
+	for &line in ts.sb_lines do w_cells(w, ts, line[:], links, with_clusters)
 }
 
 // Resets the parts of `ts` a snapshot describes and fills them from `data`. The session's PTY
@@ -431,12 +442,14 @@ dterm_snapshot_apply :: proc(ts: ^Term_Session, data: []u8) -> bool {
 	clear(&ts.sb_lines)
 	for uri in ts.hyperlinks do delete(uri)
 	clear(&ts.hyperlinks)
+	term_clusters_clear(ts)
 	clear(&ts.osc_big)
 	ts.scroll_offset = 0
 	term_clear_selection(ts)
 
 	r := Snap_R{b = data}
-	if len(data) < 4 || string(data[:4]) != DTERM_SNAP_MAGIC {
+	has_clusters := len(data) >= 4 && string(data[:4]) == DTERM_SNAP_MAGIC_CLUSTERS
+	if len(data) < 4 || (string(data[:4]) != DTERM_SNAP_MAGIC && !has_clusters) {
 		r.bad = true
 	} else {
 		r.pos = 4
@@ -484,6 +497,16 @@ dterm_snapshot_apply :: proc(ts: ^Term_Session, data: []u8) -> bool {
 			if r.bad do break
 			append(&ts.hyperlinks, strings.clone(string(r_bytes(&r, 8192))))
 		}
+		if has_clusters {
+			nc := int(r_u32(&r))
+			if nc > TERM_CLUSTER_MAX do r.bad = true
+			for i in 0 ..< nc {
+				if r.bad do break
+				c := strings.clone(string(r_bytes(&r, TERM_CLUSTER_BYTES)))
+				append(&ts.clusters, c)
+				ts.cluster_ids[c] = u32(i)
+			}
+		}
 		r_screen(&r, ts, &ts.primary)
 		r_screen(&r, ts, &ts.alt)
 		nl := int(r_u32(&r))
@@ -502,6 +525,7 @@ dterm_snapshot_apply :: proc(ts: ^Term_Session, data: []u8) -> bool {
 		clear(&ts.sb_lines)
 		for uri in ts.hyperlinks do delete(uri)
 		clear(&ts.hyperlinks)
+		term_clusters_clear(ts)
 		term_screen_destroy(&ts.primary)
 		term_screen_destroy(&ts.alt)
 		term_screen_init(&ts.primary, cols, rows)
@@ -521,7 +545,7 @@ dterm_snapshot_apply :: proc(ts: ^Term_Session, data: []u8) -> bool {
 dterm_snapshots_equal :: proc(a, b: ^Term_Session) -> bool {
 	x := make([dynamic]u8, 0, 4096, context.temp_allocator)
 	y := make([dynamic]u8, 0, 4096, context.temp_allocator)
-	dterm_snapshot_encode(a, &x, TERM_MAX_HYPERLINKS)
-	dterm_snapshot_encode(b, &y, TERM_MAX_HYPERLINKS)
+	dterm_snapshot_encode(a, &x, TERM_MAX_HYPERLINKS, true)
+	dterm_snapshot_encode(b, &y, TERM_MAX_HYPERLINKS, true)
 	return string(x[:]) == string(y[:])
 }

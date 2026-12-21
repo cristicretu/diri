@@ -335,6 +335,8 @@ trace_known_tool :: proc(name: string) -> string {
 trace_error_code :: proc(msg: string) -> string {
 	low := strings.to_lower(msg, context.temp_allocator)
 	switch {
+	case strings.contains(low, "same_pid_keyboard_ambiguity"): return "same_pid_keyboard_ambiguity"
+	case strings.contains(low, "screen_locked"):               return "screen_locked"
 	case strings.contains(low, "is gone"):                     return "tab_gone"
 	case strings.contains(low, "not connected"), strings.contains(low, "stopped answering"): return "unreachable"
 	case strings.contains(low, "did not allow"), strings.contains(low, "could not ask"): return "denied"

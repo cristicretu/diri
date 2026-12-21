@@ -118,8 +118,9 @@ Node_Flag :: enum u16 {
 	Ocr_Derived   = 6,
 	Expanded      = 7,
 	Selected      = 8,
-	Secure        = 9,
-	Window_Chrome = 10,
+	Secure         = 9,
+	Window_Chrome  = 10,
+	Menu_Collapsed = 11,
 }
 
 Node_Flags :: bit_set[Node_Flag; u16]
@@ -140,20 +141,88 @@ Ui_Node :: struct {
 	bounds:        Rect,
 	label:         string,
 	value:         string,
-	automation_id: string, // macOS AXIdentifier / UIA AutomationId when present
+	automation_id: string, // macOS AXIdentifier / UIA AutomationId / AT-SPI accessible_id when present
 	url:           string, // AXURL on Link nodes when present
 	native_id:     u64,    // CDP backendNodeId, AX element token, or synthetic hash
 }
 
+Fast_Path_Mode :: enum u8 {
+	Off    = 0, // Default: standard observe/act flow, zero pre-action guard overhead
+	Shadow = 1, // Log-only: run O(1) guard & report drift telemetry without blocking dispatch
+	Guard  = 2, // Strict: refuse cleanly BEFORE input injection if target drifted
+}
+
+fast_path_mode_str :: proc(m: Fast_Path_Mode) -> string {
+	switch m {
+	case .Off:    return "off"
+	case .Shadow: return "shadow"
+	case .Guard:  return "guard"
+	}
+	return "off"
+}
+
+parse_fast_path_mode :: proc(s: string) -> Fast_Path_Mode {
+	switch strings.to_lower(strings.trim_space(s), context.temp_allocator) {
+	case "guard", "strict", "on", "true", "1": return .Guard
+	case "shadow", "log", "warn":              return .Shadow
+	}
+	return .Off
+}
+
+Target_Guard_Reason :: enum u8 {
+	None              = 0,
+	Gone              = 1,
+	Role_Changed      = 2,
+	Relabelled        = 3,
+	Moved             = 4,
+	Resized           = 5,
+	Hit_Test_Mismatch = 6,
+	Window_Mismatch   = 7,
+	Pixel_Changed     = 8,
+}
+
+target_guard_reason_str :: proc(r: Target_Guard_Reason) -> string {
+	switch r {
+	case .None:              return "none"
+	case .Gone:              return "gone"
+	case .Role_Changed:      return "role_changed"
+	case .Relabelled:        return "relabelled"
+	case .Moved:             return "moved"
+	case .Resized:           return "resized"
+	case .Hit_Test_Mismatch: return "hit_test_mismatch"
+	case .Window_Mismatch:   return "window_mismatch"
+	case .Pixel_Changed:     return "pixel_changed"
+	}
+	return "none"
+}
+
+// Lightweight read-time target fingerprint stored per @ref inside the snapshot arena.
+Target_Fingerprint :: struct {
+	ref:         u16,
+	native_id:   u64,
+	role:        Node_Role,
+	label:       string, // Slices snapshot node label in arena
+	bounds:      Rect,   // Normalized 0..1 relative to surface viewport
+	window_id:   u32,
+	ocr_derived: bool,
+	has_crop:    bool,
+	crop_dhash:  u64,
+	crop_luma:   []u8,   // 256-byte 16x16 luma slice in snapshot arena when has_crop is true
+	crop_w_norm: f32,
+	crop_h_norm: f32,
+}
+
 Ui_Snapshot :: struct {
-	seq:        u64,
-	revision:   u64, // Monotonic ui_tree_revision; unchanged when snapshot content hash is unchanged
-	surface_id: string,
-	kind:       Surface_Kind,
-	title:      string,
-	url_or_app: string,
-	nodes:      []Ui_Node,
-	hash:       u64,
+	seq:          u64,
+	revision:     u64, // Monotonic ui_tree_revision; unchanged when snapshot content hash is unchanged
+	surface_id:   string,
+	kind:         Surface_Kind,
+	title:        string,
+	url_or_app:   string,
+	window_id:    u32,
+	nodes:        []Ui_Node,
+	fingerprints: []Target_Fingerprint,
+	hash:         u64,
 }
 
 Surface_Info :: struct {
@@ -164,6 +233,7 @@ Surface_Info :: struct {
 	bundle_id:    string,
 	pid:          i32,
 	window_id:    u32,
+	display_id:   u32, // Non-zero when hosted on an agent-owned virtual display
 	layer:        i32,
 	viewport_w:   f32,
 	viewport_h:   f32,
@@ -279,7 +349,9 @@ Act_Fill :: struct {
 	ref:          u16,
 	text:         string,
 	submit:       bool,
-	paste:        bool, // opt-in clipboard paste fast-path (~20ms) with clipboard restore & HID fallback
+	paste:            bool, // opt-in clipboard paste fast-path (~20ms) with clipboard restore & HID fallback
+	locked_input:     bool, // opt-in keys-only typing when macOS is screen-locked
+	has_locked_input: bool, // true when per-action locked_input was explicitly set
 	mode:         Fill_Mode,
 	sref:         string,
 	role:         string,
@@ -298,6 +370,8 @@ Act_Key :: struct {
 	key:               string, // "Enter", "Escape", "Tab", "Backspace", "a", "f5", etc.
 	mods:              u8,     // 1=shift, 2=ctrl, 4=alt, 8=cmd
 	force_user_window: bool,   // explicitly allow destructive Cmd+W / Cmd+Q on a human-owned window
+	locked_input:      bool,   // opt-in keys-only key press when macOS is screen-locked
+	has_locked_input:  bool,   // true when per-action locked_input was explicitly set
 	verify_state:      string,
 	auto_rewind:       bool,
 	state_name:        string,

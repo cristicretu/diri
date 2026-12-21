@@ -131,3 +131,45 @@ describe("funnel endpoint", () => {
     expect(left!.n).toBe(0);
   });
 });
+
+describe("marks", () => {
+  const mark = (t: number, name: string, f: Record<string, unknown> = {}) =>
+    rec(t, `mark.${name}`, "info", { preexisting: false, since_first_launch_s: 1, ...f });
+
+  it("accepts only tip and welcome names", () => {
+    expect(milestoneOf("mark.tip.tag_agent.shown", T0, {})).toMatchObject({ step: "tip.tag_agent.shown" });
+    expect(milestoneOf("mark.welcome.intro_skipped", T0, {})).toMatchObject({ step: "welcome.intro_skipped" });
+    expect(milestoneOf("mark.first_launch", T0, {})).toBeNull();
+    expect(milestoneOf("mark.tip.Tag.shown", T0, {})).toBeNull();
+    expect(milestoneOf("mark.other.thing", T0, {})).toBeNull();
+    expect(milestoneOf("mark.tip.tag_agent", T0, {})).toBeNull();
+  });
+
+  it("counts installs per mark once, new and preexisting apart, and leaves the funnel alone", async () => {
+    const T1 = T0 + 400 * 86_400_000; // a window no other test writes into
+    const a = newInstall();
+    const b = newInstall();
+    const res = await ingest(a, [
+      mark(T1, "tip.tag_agent.shown"),
+      mark(T1 + 1, "tip.tag_agent.clicked"),
+      mark(T1 + 2, "tip.tag_agent.shown"), // a repeat in one batch
+      mark(T1 + 3, "welcome.intro_watched"),
+      mark(T1 + 4, "nope.x"),
+    ]);
+    expect(await res.json()).toMatchObject({ milestones: 3 });
+    await ingest(a, [mark(T1 + 5, "tip.tag_agent.shown")]); // and in a later one
+    await ingest(b, [mark(T1 + 6, "tip.tag_agent.shown", { preexisting: true })]);
+
+    const body = await adminJson(`/v1/admin/marks?since=${T1 - 1}&until=${T1 + 100}`);
+    const by = (name: string) => body.marks.find((m: any) => m.name === name);
+    expect(by("tip.tag_agent.shown")).toEqual({ name: "tip.tag_agent.shown", new: 1, preexisting: 1 });
+    expect(by("tip.tag_agent.clicked")).toEqual({ name: "tip.tag_agent.clicked", new: 1, preexisting: 0 });
+    expect(by("welcome.intro_watched")).toMatchObject({ new: 1 });
+
+    const tips = await adminJson(`/v1/admin/marks?since=${T1 - 1}&until=${T1 + 100}&prefix=tip`);
+    expect(tips.marks.map((m: any) => m.name)).toEqual(["tip.tag_agent.clicked", "tip.tag_agent.shown"]);
+
+    const funnel = await adminJson(`/v1/admin/funnel?since=${T1 - 1}&until=${T1 + 100}`);
+    expect(funnel.new.installs).toBe(0);
+  });
+});

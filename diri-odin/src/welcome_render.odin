@@ -113,37 +113,52 @@ wl_render_main :: proc(out: string) -> int {
 		wl.intro_t = t
 		wl_r_shot(fmt.tprintf("intro-%.1fs", t))
 	}
-	wl.intro_on = false
-	wl_r_settle()
-
-	for s in Wl_Section {
-		if !wl_section_here(s) do continue
-		wl_set_section(s)
-		wl_r_settle()
-		sc := wl_scene_for(s)
-		wl.scene_t = WL_SCENE_LEN[sc] > 0 ? WL_SCENE_KEYS[sc][2] : 3
-		wl.fade_t = 10
-		wl_r_shot(fmt.tprintf("chapter-%02d-%s", int(s) + 1, WL_SECTION_NAME[s]))
+	// The arrival (welcome_arrive.odin): the ribbon goes to the box as the rows show, frame by frame.
+	wl.intro_t = ARRIVE_AT - 1.0 / 60
+	for i := 0; i < 400 && (g_app.onboarding.active || g_arrive.on); i += 1 {
+		_ = wl_r_frame(nil, 1.0 / 60)
+		free_all(context.temp_allocator)
+		if g_arrive.on && g_arrive.flying && i % 4 == 0 do wl_r_png(fmt.tprintf("arrive-%03d", int(g_arrive.t * 1000)))
+		else if g_arrive.on && !g_arrive.flying && i % 8 == 0 do wl_r_png(fmt.tprintf("arrive-hold-%02d", i))
 	}
-
-	// Look: a preset, then "Your theme".
-	wl_set_section(.Look)
-	wl_look_pick_preset(.Rose_Pine)
-	wl_r_settle()
-	wl_r_shot("look-preset-rose-pine")
-	wl_activate(WL_ID_SWATCH_CUSTOM)
-	wl_r_settle()
-	wl_r_shot("look-your-theme")
-	wl_look_pick_preset(.Tokyo_Night)
-	wl.choices.mode = .Dark
-	wl.choices.sidebar_right = true
-	wl.choices.start_in = .Chat
-	wl_r_settle()
-
-	// Done: the app takes over, the imports run.
-	wl_activate(WL_ID_DONE)
-	wl_r_settle(90)
+	wl_r_settle(30)
 	wl_r_shot("after-done")
+
+	// The first line: a source pointed at, taken back, brought again; a theme pointed at.
+	fl_shot :: proc(kind: First_Line_Hit, v: int, name: string, click := false) {
+		for k in 0 ..< g_first.hit_n {
+			if g_first.hit_k[k] != kind || g_first.hit_v[k] != v do continue
+			r := g_first.hit_r[k]
+			_ = wl_r_frame({Event{kind = .Mouse_Move, x = r.x + r.w * 0.5, y = r.y + r.h * 0.5}}, 1.0 / 60)
+			if click {
+				_ = wl_r_frame({Event{kind = .Mouse_Down, x = r.x + r.w * 0.5, y = r.y + r.h * 0.5}, Event{kind = .Mouse_Up, x = r.x + r.w * 0.5, y = r.y + r.h * 0.5}}, 1.0 / 60)
+			}
+			wl_r_settle(20)
+			wl_r_shot(name)
+			return
+		}
+		fmt.eprintln("render-welcome: no", kind, v, "in the first line")
+	}
+	fl_shot(.Source, int(Wl_Source.Herdr), "line-point-source")
+	fl_shot(.Source, int(Wl_Source.Herdr), "line-source-off", click = true)
+	fl_shot(.Source, int(Wl_Source.Herdr), "line-source-on", click = true)
+	fl_shot(.Theme, int(Theme_Preset.Rose_Pine), "line-point-theme")
+	_ = wl_r_frame({Event{kind = .Mouse_Move, x = 10, y = 400}}, 1.0 / 60)
+	wl_r_settle(20)
+	g_wl_bk.phase = .Preview
+	g_wl_bk.manifest = Backup_Manifest{version = BACKUP_VERSION, source_home = "/Users/alice", chat_count = 14, term_count = 6, note_count = 3}
+	g_wl_bk.to_home = strings.clone("/Users/bob")
+	g_wl_bk.reloc = true
+	wl_r_settle(10)
+	wl_r_shot("line-backup-preview")
+	g_wl_bk = {}
+	g_app.dark_mode = false
+	themes_bump()
+	wl_r_settle(10)
+	wl_r_shot("line-light")
+	g_app.dark_mode = true
+	themes_bump()
+	wl_r_settle(10)
 
 	// Settings shows the choices: General (sidebar, language, new sessions), then Appearance.
 	_ = wl_r_frame({Event{kind = .Key_Down, key = .Comma, mods = MOD_CMD}}, 1.0 / 60)
@@ -415,14 +430,10 @@ backup_flow_render_main :: proc(out: string) -> int {
 		phone_included   = true,
 	}
 
-	// ── Part 1: New Mac — First-run Onboarding (empty Mac, no local installs) ──
+	// ── Part 1: New Mac — the first line under the new-chat page (empty Mac, no local installs) ──
 	welcome_open(&g_app, false)
 	wl.intro_on = false
-	wl_set_section(.Import)
-	wl.choices.mode = .Dark
-	wl.scene_t = WL_SCENE_KEYS[.Import][2]
-	wl.fade_t = 10
-	wl_r_settle()
+	wl_r_settle(120)
 	wl_r_shot("01-onboarding-fresh-mac-dark")
 
 	// Backup chosen with renamed home (/Users/alice -> /Users/bob)
@@ -440,18 +451,22 @@ backup_flow_render_main :: proc(out: string) -> int {
 	wl_r_settle()
 	wl_r_shot("03-onboarding-backup-restored-dark")
 
-	// Light mode onboarding with existing local sources + backup preview
+	// Light, with local sources found too, and the backup preview
 	wl_make_fixture(home)
 	wl_plan_destroy(&wl.plan)
 	wl.plan = wl_plan_scan(home)
 	wl.plan_ready = true
-	wl.choices.mode = .Light
+	g_app.dark_mode = false
+	themes_bump()
 	g_wl_bk.phase = .Preview
 	wl_r_settle()
 	wl_r_shot("04-onboarding-backup-preview-light")
+	g_wl_bk.phase = .Idle
+	wl_r_settle()
+	wl_r_shot("04b-onboarding-sources-light")
 
-	// Dismiss welcome and open Settings › General
-	welcome_close(&g_app)
+	// Open Settings › General
+	first_line_end(&g_app)
 	g_app.onboarding_completed = true
 	g_app.dark_mode = true
 	wl_r_settle()

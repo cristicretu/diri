@@ -291,7 +291,7 @@ term_row :: proc(t: ^Dterm) -> Phone_Term_Row {
 @(private = "file")
 cell_copy :: #force_inline proc(ts: ^Term_Session, c: Term_Cell) -> (o: Phone_Cell) {
 	if c.wide_cont do return {cont = true}
-	o.ch = c.ch == ' ' ? 0 : c.ch
+	o.ch = c.ch == ' ' ? 0 : term_cell_base_rune(ts, c.ch) // the phone grid has no room for marks
 	if c.style == 0 do return
 	s := term_cell_attrs(ts, c)
 	if s.flags & TERM_FLAG_FG_CUSTOM != 0 do o.fg = PHONE_RGB | (s.fg & 0xFFFFFF)

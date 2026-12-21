@@ -15,6 +15,8 @@
 #import <Vision/Vision.h>
 #import <libproc.h>
 #import <mach/mach.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
 #import <pthread.h>
 #import <stdatomic.h>
 
@@ -43,6 +45,7 @@ extern void           cua_sl_stamp_mouse_fields(CGEventRef ev, int32_t pid, uint
 extern bool           cua_sl_prime_background_window(int32_t pid, uint32_t wid, bool make_key);
 extern bool           cua_sl_is_window_off_space(uint32_t wid);
 extern bool           cua_sl_window_is_ordered_in(uint32_t wid);
+extern bool           cua_sl_move_window(uint32_t wid, CGPoint point);
 extern bool           cua_sl_get_window_bounds(uint32_t wid, CGRect *out_rect);
 extern CGImageRef     cua_sl_capture_window_hw(uint32_t wid);
 extern bool           cua_sl_ax_get_window(AXUIElementRef el, CGWindowID *out_wid);
@@ -407,21 +410,24 @@ static uint64_t ax_cache_store(
 
 static uint8_t map_ax_role(NSString *role, NSString *subrole);
 
-// Returns +1 retained AXUIElementRef if valid & matches ObservedIdentity; sets *out_stale if dead/mismatched.
-static AXUIElementRef ax_cache_resolve_ex(
+// Raw O(1) cache lookup + remote-token reconstruction without premature role rejection.
+// Used by cua_hal_ax_verify_target so role drift is reported as CUA_GUARD_ROLE_CHANGED.
+static AXUIElementRef ax_cache_resolve_raw(
     int32_t pid,
     uint64_t token,
-    uint8_t *out_role,
+    uint8_t *out_expected_role,
     uint16_t *out_flags,
     bool *out_is_web_area,
     bool *out_is_text_area,
+    uint32_t *out_cached_wid,
     bool *out_stale
 ) {
     if (out_stale) *out_stale = false;
-    if (out_role) *out_role = CUA_ROLE_GENERIC;
+    if (out_expected_role) *out_expected_role = CUA_ROLE_GENERIC;
     if (out_flags) *out_flags = 0;
     if (out_is_web_area) *out_is_web_area = false;
     if (out_is_text_area) *out_is_text_area = false;
+    if (out_cached_wid) *out_cached_wid = 0;
     if (token == 0 || pid <= 0) return NULL;
 
     CFDataRef rtok = NULL;
@@ -431,9 +437,9 @@ static AXUIElementRef ax_cache_resolve_ex(
     uint16_t expected_flags = 0;
     bool expected_web_area = false;
     bool expected_text_area = false;
+    uint32_t cached_wid = 0;
 
     pthread_mutex_lock(&g_ax_cache_mu);
-    // Scan from most-recent backwards (O(1) hit for recent tokens via modular index hint first).
     uint32_t hint = (uint32_t)((token & ~CUA_AX_EPHEMERAL_BIT) - 1) % CUA_AX_CACHE_CAP;
     int found_idx = -1;
     if (g_ax_cache[hint].token == token && g_ax_cache[hint].pid == pid) {
@@ -452,6 +458,7 @@ static AXUIElementRef ax_cache_resolve_ex(
         expected_flags     = g_ax_cache[found_idx].flags;
         expected_web_area  = g_ax_cache[found_idx].is_web_area;
         expected_text_area = g_ax_cache[found_idx].is_text_area;
+        cached_wid         = g_ax_cache[found_idx].window_id;
         if (g_ax_cache[found_idx].remote_token) rtok = (CFDataRef)CFRetain(g_ax_cache[found_idx].remote_token);
         if (g_ax_cache[found_idx].fallback_el)  fb   = (AXUIElementRef)CFRetain(g_ax_cache[found_idx].fallback_el);
     }
@@ -482,6 +489,37 @@ static AXUIElementRef ax_cache_resolve_ex(
         if (out_stale) *out_stale = true;
         return NULL;
     }
+    if (out_expected_role) *out_expected_role = expected_role;
+    if (out_flags) *out_flags = expected_flags;
+    if (out_is_web_area) *out_is_web_area = expected_web_area;
+    if (out_is_text_area) *out_is_text_area = expected_text_area;
+    if (out_cached_wid) *out_cached_wid = cached_wid;
+    return el; // +1 retained
+}
+
+// Returns +1 retained AXUIElementRef if valid & matches ObservedIdentity; sets *out_stale if dead/mismatched.
+static AXUIElementRef ax_cache_resolve_ex(
+    int32_t pid,
+    uint64_t token,
+    uint8_t *out_role,
+    uint16_t *out_flags,
+    bool *out_is_web_area,
+    bool *out_is_text_area,
+    bool *out_stale
+) {
+    if (out_stale) *out_stale = false;
+    if (out_role) *out_role = CUA_ROLE_GENERIC;
+    if (out_flags) *out_flags = 0;
+    if (out_is_web_area) *out_is_web_area = false;
+    if (out_is_text_area) *out_is_text_area = false;
+    uint8_t expected_role = CUA_ROLE_GENERIC;
+    uint16_t expected_flags = 0;
+    bool expected_web_area = false;
+    bool expected_text_area = false;
+    AXUIElementRef el = ax_cache_resolve_raw(
+        pid, token, &expected_role, &expected_flags, &expected_web_area, &expected_text_area, NULL, out_stale
+    );
+    if (!el) return NULL;
 
     // Verify element is still live and its role hasn't mutated into an unrelated widget.
     AXUIElementSetMessagingTimeout(el, 0.25f);
@@ -612,7 +650,7 @@ static uint8_t map_ax_role(NSString *role, NSString *subrole) {
     if ([role isEqualToString:@"AXPopUpButton"] || [role isEqualToString:@"AXComboBox"] || [role isEqualToString:@"AXMenuButton"]) return CUA_ROLE_SELECT;
     if ([role isEqualToString:@"AXTab"] || [role isEqualToString:@"AXTabButton"]) return CUA_ROLE_TAB;
     if ([role isEqualToString:@"AXMenuItem"] || [role isEqualToString:@"AXMenuBarItem"]) return CUA_ROLE_MENU_ITEM;
-    if ([role isEqualToString:@"AXMenu"]) return CUA_ROLE_MENU;
+    if ([role isEqualToString:@"AXMenu"] || [role isEqualToString:@"AXMenuBar"]) return CUA_ROLE_MENU;
     if ([role isEqualToString:@"AXImage"]) return CUA_ROLE_IMAGE;
     if ([role isEqualToString:@"AXStaticText"] || [role isEqualToString:@"AXHeading"]) return CUA_ROLE_STATIC_TEXT;
     if ([role isEqualToString:@"AXScrollArea"]) return CUA_ROLE_SCROLL_AREA;
@@ -697,6 +735,82 @@ static void init_batch_attr_arrays(void) {
     });
 }
 
+#define CUA_AX_MAX_QUERY_TERMS 16
+#define CUA_AX_QUERY_TERM_CAP  96
+
+static bool cua_ascii_icontains(const char *hay, const char *needle_lower) {
+    if (!hay || !needle_lower || !needle_lower[0]) return false;
+    size_t nl = strlen(needle_lower);
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nl && p[i] && (char)tolower((unsigned char)p[i]) == needle_lower[i]) i++;
+        if (i == nl) return true;
+    }
+    return false;
+}
+
+static int32_t cua_ax_parse_query(
+    const char *query,
+    char terms[CUA_AX_MAX_QUERY_TERMS][CUA_AX_QUERY_TERM_CAP],
+    bool non_ascii[CUA_AX_MAX_QUERY_TERMS]
+) {
+    if (!query || !query[0]) return 0;
+    int32_t cnt = 0;
+    const char *p = query;
+    while (*p && cnt < CUA_AX_MAX_QUERY_TERMS) {
+        const char *bar = strchr(p, '|');
+        const char *seg_end = bar ? bar : (p + strlen(p));
+        const char *s = p;
+        const char *e = seg_end;
+        while (s < e && isspace((unsigned char)*s)) s++;
+        while (e > s && isspace((unsigned char)*(e - 1))) e--;
+        if (e > s) {
+            size_t len = (size_t)(e - s);
+            if (len >= CUA_AX_QUERY_TERM_CAP) len = CUA_AX_QUERY_TERM_CAP - 1;
+            bool has_hi = false;
+            for (size_t i = 0; i < len; i++) {
+                unsigned char c = (unsigned char)s[i];
+                if (c >= 0x80) {
+                    has_hi = true;
+                    terms[cnt][i] = (char)c;
+                } else {
+                    terms[cnt][i] = (char)tolower(c);
+                }
+            }
+            terms[cnt][len] = '\0';
+            non_ascii[cnt] = has_hi;
+            cnt++;
+        }
+        if (!bar) break;
+        p = bar + 1;
+    }
+    return cnt;
+}
+
+static const char *cua_role_search_keywords(uint8_t role) {
+    switch (role) {
+    case CUA_ROLE_BUTTON:      return "btn button";
+    case CUA_ROLE_LINK:        return "link a";
+    case CUA_ROLE_TEXT_FIELD:  return "input textfield textbox searchbox textarea";
+    case CUA_ROLE_CHECKBOX:    return "check checkbox radio radiobutton";
+    case CUA_ROLE_SELECT:      return "select combobox dropdown popup";
+    case CUA_ROLE_TAB:         return "tab";
+    case CUA_ROLE_MENU_ITEM:   return "menu menuitem";
+    case CUA_ROLE_IMAGE:       return "img image";
+    case CUA_ROLE_STATIC_TEXT: return "text statictext";
+    case CUA_ROLE_SCROLL_AREA: return "scroll scrollarea";
+    case CUA_ROLE_SLIDER:      return "slider spinbutton";
+    case CUA_ROLE_SWITCH:      return "switch";
+    case CUA_ROLE_TABLE:       return "table outline list";
+    case CUA_ROLE_ROW:         return "row";
+    case CUA_ROLE_CELL:        return "cell gridcell";
+    case CUA_ROLE_MENU:        return "menugrp menu menubar";
+    case CUA_ROLE_DISCLOSURE:  return "toggle disclosure";
+    case CUA_ROLE_DIALOG:      return "dialog sheet popover";
+    default:                   return "el generic";
+    }
+}
+
 typedef struct {
     int32_t        pid;
     uint64_t       proc_start;
@@ -710,7 +824,45 @@ typedef struct {
     int32_t        count;
     int32_t        max_depth;
     double         deadline_sec;
+    int32_t        query_term_count;
+    char           query_terms[CUA_AX_MAX_QUERY_TERMS][CUA_AX_QUERY_TERM_CAP];
+    bool           query_non_ascii[CUA_AX_MAX_QUERY_TERMS];
+    int32_t        nodes_visited;
+    int32_t        max_visited;
 } AxWalkCtx;
+
+static bool cua_nsstring_matches_term(NSString *s, const char *term_lower, bool non_ascii) {
+    if (!s || s.length == 0 || !term_lower || !term_lower[0]) return false;
+    if (!non_ascii) {
+        const char *utf8 = [s UTF8String];
+        return utf8 && cua_ascii_icontains(utf8, term_lower);
+    }
+    NSString *ns_term = [NSString stringWithUTF8String:term_lower];
+    if (!ns_term || ns_term.length == 0) return false;
+    return [s rangeOfString:ns_term options:NSCaseInsensitiveSearch].location != NSNotFound;
+}
+
+static bool ax_node_matches_query(
+    const AxWalkCtx *ctx,
+    uint8_t role,
+    NSString *role_s,
+    NSString *label,
+    NSString *val,
+    NSString *auto_id
+) {
+    if (ctx->query_term_count <= 0) return true;
+    const char *role_kw = cua_role_search_keywords(role);
+    for (int32_t i = 0; i < ctx->query_term_count; i++) {
+        const char *term = ctx->query_terms[i];
+        bool non_ascii = ctx->query_non_ascii[i];
+        if (cua_nsstring_matches_term(label, term, non_ascii)) return true;
+        if (cua_nsstring_matches_term(val, term, non_ascii)) return true;
+        if (cua_nsstring_matches_term(auto_id, term, non_ascii)) return true;
+        if (!non_ascii && cua_ascii_icontains(role_kw, term)) return true;
+        if (cua_nsstring_matches_term(role_s, term, non_ascii)) return true;
+    }
+    return false;
+}
 
 static void ax_walk_node(
     AxWalkCtx *ctx,
@@ -719,15 +871,18 @@ static void ax_walk_node(
     int32_t raw_depth,
     uint16_t parent_idx,
     bool in_native_menu,
+    bool parent_menu_open,
     bool in_web_area,
     int32_t node_limit
 ) {
     if (!el || ctx->count >= node_limit || ctx->count >= ctx->cap) return;
     if (logical_depth > ctx->max_depth || raw_depth > 80) return;
+    if (ctx->nodes_visited >= ctx->max_visited) return;
     if (CACurrentMediaTime() > ctx->deadline_sec) return;
     if (ctx->skip && CFEqual(el, ctx->skip)) return;
     if (ctx->skip2 && CFEqual(el, ctx->skip2)) return;
     if (ctx->skip3 && CFEqual(el, ctx->skip3)) return;
+    ctx->nodes_visited++;
 
     // Per-node short IPC slice so a hung element cannot burn the entire walk deadline.
     double rem = ctx->deadline_sec - CACurrentMediaTime();
@@ -760,17 +915,22 @@ static void ax_walk_node(
     bool selected       = cf_to_bool(CFArrayGetValueAtIndex(vals, BAT_SELECTED), false);
     bool expanded       = cf_to_bool(CFArrayGetValueAtIndex(vals, BAT_EXPANDED), false) ||
                           cf_to_bool(CFArrayGetValueAtIndex(vals, BAT_DISCLOSING), false);
-    NSString *ax_id     = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_IDENTIFIER));
+    NSString *auto_id   = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_IDENTIFIER));
     CFTypeRef url_ref   = CFArrayGetValueAtIndex(vals, BAT_URL);
     CGRect r = CGRectZero;
     bool has_rect = cf_pos_size_to_rect(CFArrayGetValueAtIndex(vals, BAT_POS), CFArrayGetValueAtIndex(vals, BAT_SIZE), &r);
 
+    bool has_query = (ctx->query_term_count > 0);
     bool is_web_area_el = (role_s && [role_s isEqualToString:@"AXWebArea"]);
     bool is_text_area_el = (role_s && [role_s isEqualToString:@"AXTextArea"]);
     bool next_web = in_web_area || is_web_area_el;
-    bool next_menu = in_native_menu || (!next_web && role_s &&
-                     ([role_s isEqualToString:@"AXMenuBar"] || [role_s isEqualToString:@"AXMenu"] ||
-                      [role_s isEqualToString:@"AXMenuBarItem"] || [role_s isEqualToString:@"AXMenuItem"]));
+    bool is_menu_bar = (!next_web && role_s && [role_s isEqualToString:@"AXMenuBar"]);
+    bool is_menu_bar_item = (!next_web && role_s && [role_s isEqualToString:@"AXMenuBarItem"]);
+    bool is_menu = (!next_web && role_s && [role_s isEqualToString:@"AXMenu"]);
+    bool is_menu_item = (!next_web && role_s && [role_s isEqualToString:@"AXMenuItem"]);
+    bool is_popup_btn = (!next_web && role_s &&
+                         ([role_s isEqualToString:@"AXPopUpButton"] || [role_s isEqualToString:@"AXMenuButton"]));
+    bool next_menu = in_native_menu || is_menu_bar || is_menu_bar_item || is_menu || is_menu_item;
 
     bool is_secure = (subrole_s && [subrole_s isEqualToString:@"AXSecureTextField"]);
     uint8_t role = map_ax_role(role_s, subrole_s);
@@ -824,9 +984,11 @@ static void ax_walk_node(
     // can hoist their child text directly onto the button label and avoid empty `@31 btn` nodes!
     CFArrayRef children_arr = NULL;
     bool release_children = false;
+    bool menu_collapsed = false;
+    bool child_menu_open = false;
     bool is_list_container = (!next_web && role_s &&
                               ([role_s isEqualToString:@"AXTable"] || [role_s isEqualToString:@"AXOutline"]));
-    if (is_list_container) {
+    if (is_list_container && !has_query) {
         CFTypeRef vrows = NULL;
         if (AXUIElementCopyAttributeValue(el, kAXVisibleRowsAttribute, &vrows) == kAXErrorSuccess && vrows) {
             if (CFGetTypeID(vrows) == CFArrayGetTypeID() && CFArrayGetCount((CFArrayRef)vrows) > 0) {
@@ -837,9 +999,15 @@ static void ax_walk_node(
             }
         }
     }
-    if (!children_arr && next_menu && !next_web) {
-        bool menu_open = selected || (role == CUA_ROLE_MENU && has_rect && r.size.width > 1.0 && r.size.height > 1.0);
-        if (menu_open) {
+    if (!children_arr && is_menu_bar) {
+        // Always descend 1 level into AXMenuBar to emit top-level menu bar titles only.
+        if (vn >= BAT_COUNT_FULL) {
+            CFTypeRef ch = CFArrayGetValueAtIndex(vals, BAT_CHILDREN);
+            if (ch && ch != kCFNull && CFGetTypeID(ch) == CFArrayGetTypeID()) {
+                children_arr = (CFArrayRef)ch;
+            }
+        }
+        if (!children_arr) {
             CFTypeRef ch = NULL;
             if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &ch) == kAXErrorSuccess && ch) {
                 if (CFGetTypeID(ch) == CFArrayGetTypeID()) {
@@ -850,10 +1018,46 @@ static void ax_walk_node(
                 }
             }
         }
+    } else if (!children_arr && next_menu && !next_web) {
+        // Collapse closed menus on default unfiltered reads (trycua/cua #4892):
+        // never expand closed AXMenuBarItem / AXMenu / AXMenuItem submenus unless
+        // AXSelected / AXExpanded / visible-open, or a search query is active.
+        bool menu_open = false;
+        if (is_menu_bar_item) {
+            menu_open = selected || expanded;
+        } else if (is_menu) {
+            menu_open = parent_menu_open || selected || expanded ||
+                        (has_rect && r.size.width > 1.0 && r.size.height > 1.0);
+        } else {
+            menu_open = selected || expanded;
+        }
+        if (menu_open || has_query) {
+            child_menu_open = is_menu_bar_item ? menu_open : false;
+            CFTypeRef ch = NULL;
+            if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &ch) == kAXErrorSuccess && ch) {
+                if (CFGetTypeID(ch) == CFArrayGetTypeID()) {
+                    children_arr = (CFArrayRef)ch;
+                    release_children = true;
+                } else {
+                    CFRelease(ch);
+                }
+            }
+        } else if (is_menu_bar_item || is_menu) {
+            menu_collapsed = true;
+        }
     } else if (!children_arr && vn >= BAT_COUNT_FULL) {
         CFTypeRef ch = CFArrayGetValueAtIndex(vals, BAT_CHILDREN);
         if (ch && ch != kCFNull && CFGetTypeID(ch) == CFArrayGetTypeID()) {
-            children_arr = (CFArrayRef)ch;
+            // Closed AXPopUpButton / AXMenuButton: never expand hidden AXMenu children
+            // on default unfiltered reads unless expanded/selected or query is active.
+            if (is_popup_btn && !has_query && !expanded && !selected) {
+                CFArrayRef raw_ch = (CFArrayRef)ch;
+                if (CFArrayGetCount(raw_ch) > 0) {
+                    menu_collapsed = true;
+                }
+            } else {
+                children_arr = (CFArrayRef)ch;
+            }
         }
     }
 
@@ -893,13 +1097,16 @@ static void ax_walk_node(
 
     // Anonymous web/group wrapper check: skip logical depth so deep Electron/Chromium
     // and Mac Catalyst (iOSContentGroup) trees don't exhaust max_depth before real controls.
-    bool is_wrapper = (role == CUA_ROLE_GENERIC) && (label.length == 0) && (val.length == 0) &&
-                      (!role_s || [role_s isEqualToString:@"AXGroup"] || [role_s isEqualToString:@"AXGenericElement"] ||
-                       [role_s isEqualToString:@"AXSplitGroup"] || [role_s isEqualToString:@"AXLayoutArea"]);
+    // Also treat unlabeled AXMenuBar as a transparent container so only top-level titles emit.
+    bool is_wrapper = (is_menu_bar && label.length == 0) ||
+                      ((role == CUA_ROLE_GENERIC) && (label.length == 0) && (val.length == 0) &&
+                       (!role_s || [role_s isEqualToString:@"AXGroup"] || [role_s isEqualToString:@"AXGenericElement"] ||
+                        [role_s isEqualToString:@"AXSplitGroup"] || [role_s isEqualToString:@"AXLayoutArea"]));
 
     bool interesting = (!is_wrapper) && ((role != CUA_ROLE_GENERIC) || (label.length > 0) || (val.length > 0));
+    bool matches_query = interesting && ax_node_matches_query(ctx, role, role_s, label, val, auto_id);
     uint16_t my_idx = parent_idx;
-    if (interesting && ctx->count < node_limit && ctx->count < ctx->cap) {
+    if (matches_query && ctx->count < node_limit && ctx->count < ctx->cap) {
         float vw = (ctx->win_rect.size.width > 1.0f) ? (float)ctx->win_rect.size.width : 1280.0f;
         float vh = (ctx->win_rect.size.height > 1.0f) ? (float)ctx->win_rect.size.height : 800.0f;
 
@@ -914,6 +1121,7 @@ static void ax_walk_node(
         if (expanded) flags |= CUA_FLAG_EXPANDED;
         if (is_secure) flags |= CUA_FLAG_SECURE;
         if (is_chrome) flags |= CUA_FLAG_WINDOW_CHROME;
+        if (menu_collapsed) flags |= CUA_FLAG_MENU_COLLAPSED;
         if ((role == CUA_ROLE_CHECKBOX || role == CUA_ROLE_SWITCH) && ([val isEqualToString:@"1"] || [val isEqualToString:@"true"])) {
             flags |= CUA_FLAG_CHECKED;
         }
@@ -934,8 +1142,8 @@ static void ax_walk_node(
         }
         copy_cstr(node->label, sizeof(node->label), label);
         copy_cstr(node->value, sizeof(node->value), is_secure ? @"••••" : val);
-        if (ax_id.length > 0) {
-            copy_cstr(node->automation_id, sizeof(node->automation_id), ax_id);
+        if (auto_id.length > 0) {
+            copy_cstr(node->automation_id, sizeof(node->automation_id), auto_id);
         }
         if (role == CUA_ROLE_LINK) {
             NSString *ax_url = cf_to_url_string(url_ref);
@@ -949,12 +1157,14 @@ static void ax_walk_node(
 
     if (children_arr && !skip_hoisted_children) {
         CFIndex cn = CFArrayGetCount(children_arr);
-        if (is_list_container && cn > 24) cn = 24;
+        if (is_list_container && !has_query && cn > 24) cn = 24;
         int32_t next_logical = logical_depth + (is_wrapper ? 0 : 1);
-        // SiblingShares: for non-web containers with <=16 children, reserve up to 8 nodes per
+        // SiblingShares: for unfiltered non-web containers with <=16 children, reserve up to 4 nodes per
         // remaining sibling so deep early lists never starve trailing Save/Cancel buttons.
-        bool use_shares = (!next_web && cn > 1 && cn <= 16 && (node_limit - ctx->count) > (int32_t)cn);
+        // Disabled during queried walks because non-matching nodes cost zero budget.
+        bool use_shares = (!has_query && !next_web && cn > 1 && cn <= 16 && (node_limit - ctx->count) > (int32_t)cn);
         for (CFIndex i = 0; i < cn && ctx->count < node_limit && ctx->count < ctx->cap; i++) {
+            if (ctx->nodes_visited >= ctx->max_visited) break;
             if (CACurrentMediaTime() > ctx->deadline_sec) break;
             int32_t child_limit = node_limit;
             if (use_shares) {
@@ -966,7 +1176,7 @@ static void ax_walk_node(
                 }
             }
             AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(children_arr, i);
-            ax_walk_node(ctx, child, next_logical, raw_depth + 1, my_idx, next_menu, next_web, child_limit);
+            ax_walk_node(ctx, child, next_logical, raw_depth + 1, my_idx, next_menu, child_menu_open, next_web, child_limit);
         }
     }
     if (release_children && children_arr) CFRelease(children_arr);
@@ -1275,13 +1485,14 @@ static AXUIElementRef ax_window_for_id(AXUIElementRef app, int32_t pid, uint32_t
     return ax_window_for_id_ex(app, pid, 0, window_id, NULL);
 }
 
-int32_t cua_hal_read_ax_tree(
+int32_t cua_hal_read_ax_tree_ex(
     int32_t pid,
     uint32_t window_id,
     CuaRawNode *out,
     int32_t cap,
     int32_t max_depth,
-    int32_t timeout_ms
+    int32_t timeout_ms,
+    const char *query
 ) {
     if (!out || cap <= 0 || pid <= 0 || !AXIsProcessTrusted()) return 0;
     init_batch_attr_arrays();
@@ -1303,9 +1514,9 @@ int32_t cua_hal_read_ax_tree(
         if (exact) {
             win_ref = exact;
             root = exact;
-        } else if (AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &win_ref) == kAXErrorSuccess && win_ref) {
+        } else if (window_id != 0 && AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &win_ref) == kAXErrorSuccess && win_ref) {
             root = (AXUIElementRef)win_ref;
-        } else if (AXUIElementCopyAttributeValue(app, kAXMainWindowAttribute, &win_ref) == kAXErrorSuccess && win_ref) {
+        } else if (window_id != 0 && AXUIElementCopyAttributeValue(app, kAXMainWindowAttribute, &win_ref) == kAXErrorSuccess && win_ref) {
             root = (AXUIElementRef)win_ref;
         }
 
@@ -1319,6 +1530,7 @@ int32_t cua_hal_read_ax_tree(
         }
 
         AxWalkCtx ctx;
+        memset(&ctx, 0, sizeof(ctx));
         ctx.pid = pid;
         ctx.proc_start = proc_start;
         ctx.window_id = window_id;
@@ -1331,6 +1543,10 @@ int32_t cua_hal_read_ax_tree(
         ctx.count = 0;
         ctx.max_depth = (max_depth > 0) ? max_depth : 18;
         ctx.deadline_sec = CACurrentMediaTime() + ((timeout_ms > 0 ? timeout_ms : 350) / 1000.0);
+        ctx.query_term_count = cua_ax_parse_query(query, ctx.query_terms, ctx.query_non_ascii);
+        bool has_query = (ctx.query_term_count > 0);
+        ctx.nodes_visited = 0;
+        ctx.max_visited = has_query ? 8192 : 2048;
 
         // Walk attached modal AXSheet (e.g. Save / Print / Alert sheet) FIRST so its buttons
         // ("Delete", "Don't Save", "Cancel", "Save") are never starved by large document trees.
@@ -1345,8 +1561,8 @@ int32_t cua_hal_read_ax_tree(
             }
         }
         if (sheet) {
-            int32_t sh_limit = (cap > 64) ? 48 : (cap / 2);
-            ax_walk_node(&ctx, sheet, 0, 0, 0, false, false, sh_limit);
+            int32_t sh_limit = has_query ? cap : ((cap > 64) ? 48 : (cap / 2));
+            ax_walk_node(&ctx, sheet, 0, 0, 0, false, false, false, sh_limit);
             ctx.skip3 = sheet;
         }
 
@@ -1375,8 +1591,8 @@ int32_t cua_hal_read_ax_tree(
             }
         }
         if (toolbar) {
-            int32_t tb_limit = (cap > 36) ? 28 : (cap / 2);
-            ax_walk_node(&ctx, toolbar, 0, 0, 0, false, false, tb_limit);
+            int32_t tb_limit = has_query ? cap : ((cap > 36) ? 28 : (cap / 2));
+            ax_walk_node(&ctx, toolbar, 0, 0, 0, false, false, false, tb_limit);
             ctx.skip2 = toolbar;
         }
 
@@ -1390,15 +1606,15 @@ int32_t cua_hal_read_ax_tree(
                     CFRelease(hit);
                 }
             }
-            int32_t web_limit = is_chromium ? (cap > 24 ? cap - 16 : cap) : (cap > 80 ? (ctx.count + (cap - ctx.count) / 2) : cap);
-            ax_walk_node(&ctx, web, 0, 0, 0, false, true, web_limit);
+            int32_t web_limit = has_query ? cap : (is_chromium ? (cap > 24 ? cap - 16 : cap) : (cap > 80 ? (ctx.count + (cap - ctx.count) / 2) : cap));
+            ax_walk_node(&ctx, web, 0, 0, 0, false, false, true, web_limit);
             ctx.skip = web;
         }
-        ax_walk_node(&ctx, root, 0, 0, 0, false, false, cap);
-        // If a Chromium/CEF/Electron/Gecko app only exposed window chrome (<= 4 nodes),
-        // its WebView was likely still mounting during cold launch; evict it from g_ax_enabled
-        // so the next observe re-triggers AXManualAccessibility / AXEnhancedUserInterface.
-        if (ctx.count <= 4) {
+        ax_walk_node(&ctx, root, 0, 0, 0, false, false, false, cap);
+        // If a Chromium/CEF/Electron/Gecko app only exposed window chrome (<= 4 nodes)
+        // on an unfiltered read, its WebView was likely still mounting during cold launch;
+        // evict it from g_ax_enabled so the next observe re-triggers AXManualAccessibility.
+        if (!has_query && ctx.count <= 4) {
             pthread_mutex_lock(&g_ax_en_mu);
             for (uint32_t i = 0; i < CUA_AX_ENABLED_CAP; i++) {
                 if (g_ax_enabled[i].pid == pid && g_ax_enabled[i].start == proc_start) {
@@ -1416,6 +1632,17 @@ int32_t cua_hal_read_ax_tree(
         CFRelease(app);
         return ctx.count;
     }
+}
+
+int32_t cua_hal_read_ax_tree(
+    int32_t pid,
+    uint32_t window_id,
+    CuaRawNode *out,
+    int32_t cap,
+    int32_t max_depth,
+    int32_t timeout_ms
+) {
+    return cua_hal_read_ax_tree_ex(pid, window_id, out, cap, max_depth, timeout_ms, NULL);
 }
 
 // ── Legacy AX Wrappers + New Verified AX Action Ladders ──────────────────────
@@ -2234,6 +2461,304 @@ int32_t cua_hal_ax_read_value(int32_t pid, uint64_t native_id, char *buf, int32_
         if (!text) return 0;
         copy_cstr(buf, (size_t)cap, text);
         return (int32_t)strlen(buf);
+    }
+}
+
+static NSString *ax_norm_label_cmp(NSString *s) {
+    if (!s || s.length == 0) return @"";
+    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSArray<NSString *> *parts = [s componentsSeparatedByCharactersInSet:ws];
+    NSMutableArray<NSString *> *non_empty = [NSMutableArray arrayWithCapacity:parts.count];
+    for (NSString *p in parts) {
+        if (p.length > 0) [non_empty addObject:p];
+    }
+    return [[non_empty componentsJoinedByString:@" "] lowercaseString];
+}
+
+static bool ax_elem_is_related(AXUIElementRef hit, AXUIElementRef target) {
+    if (!hit || !target) return false;
+    if (CFEqual(hit, target)) return true;
+    // Check up to 3 parent hops from hit -> target (e.g. AXStaticText inside AXButton).
+    AXUIElementRef cur = (AXUIElementRef)CFRetain(hit);
+    for (int hop = 0; hop < 3; hop++) {
+        CFTypeRef par = NULL;
+        if (AXUIElementCopyAttributeValue(cur, kAXParentAttribute, &par) != kAXErrorSuccess || !par) break;
+        CFRelease(cur);
+        if (CFGetTypeID(par) != AXUIElementGetTypeID()) {
+            CFRelease(par);
+            return false;
+        }
+        cur = (AXUIElementRef)par;
+        if (CFEqual(cur, target)) {
+            CFRelease(cur);
+            return true;
+        }
+    }
+    CFRelease(cur);
+    // Check 1 parent hop from target -> hit (e.g. target is child cell hit-testing its row).
+    CFTypeRef tpar = NULL;
+    if (AXUIElementCopyAttributeValue(target, kAXParentAttribute, &tpar) == kAXErrorSuccess && tpar) {
+        bool eq = (CFGetTypeID(tpar) == AXUIElementGetTypeID()) && CFEqual(tpar, hit);
+        CFRelease(tpar);
+        if (eq) return true;
+    }
+    return false;
+}
+
+// O(1) single-element pre-action AX target guard.
+// Verifies live role, accessible name, normalized bounds drift, window identity,
+// and optional point hit-test in one batched Mach IPC without walking the AX tree.
+int32_t cua_hal_ax_verify_target(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    uint8_t expected_role,
+    const char *expected_label,
+    float exp_x,
+    float exp_y,
+    float exp_w,
+    float exp_h,
+    float move_thresh,
+    float resize_thresh,
+    bool check_hit_test,
+    CuaAxVerifyResult *out
+) {
+    if (!out) return CUA_GUARD_UNSUPPORTED;
+    memset(out, 0, sizeof(*out));
+    out->live_enabled = true;
+    if (pid <= 0 || native_id == 0 || !AXIsProcessTrusted()) {
+        out->status = CUA_GUARD_GONE;
+        copy_lit(out->detail, sizeof(out->detail), "missing pid, native_id, or AX permission");
+        return out->status;
+    }
+    init_batch_attr_arrays();
+    @autoreleasepool {
+        bool stale = false;
+        uint8_t cached_role = CUA_ROLE_GENERIC;
+        uint32_t cached_wid = 0;
+        AXUIElementRef el = ax_cache_resolve_raw(pid, native_id, &cached_role, NULL, NULL, NULL, &cached_wid, &stale);
+        if (!el) {
+            out->status = CUA_GUARD_GONE;
+            copy_lit(out->detail, sizeof(out->detail), stale ? "AX remote token is stale or process restarted" : "AX element not in cache");
+            return out->status;
+        }
+
+        AXUIElementSetMessagingTimeout(el, 0.2f);
+        CFArrayRef vals = NULL;
+        AXError berr = AXUIElementCopyMultipleAttributeValues(el, g_batch_attrs_menu, 0, &vals);
+        if (berr != kAXErrorSuccess || !vals || CFArrayGetCount(vals) < BAT_COUNT_NO_CHILDREN) {
+            if (vals) CFRelease(vals);
+            CFRelease(el);
+            out->status = CUA_GUARD_GONE;
+            snprintf(out->detail, sizeof(out->detail), "AX element disappeared (err=%d)", (int)berr);
+            return out->status;
+        }
+
+        NSString *role_s    = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_ROLE));
+        NSString *subrole_s = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_SUBROLE));
+        NSString *title     = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_TITLE));
+        NSString *desc      = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_DESC));
+        NSString *ph        = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_PLACEHOLDER));
+        NSString *help      = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_HELP));
+        NSString *lbl_val   = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, BAT_LABEL_VAL));
+        CFTypeRef title_ui  = CFArrayGetValueAtIndex(vals, BAT_TITLE_UI);
+        bool enabled        = cf_to_bool(CFArrayGetValueAtIndex(vals, BAT_ENABLED), true);
+        CGRect r = CGRectZero;
+        bool has_rect = cf_pos_size_to_rect(CFArrayGetValueAtIndex(vals, BAT_POS), CFArrayGetValueAtIndex(vals, BAT_SIZE), &r);
+
+        uint8_t live_role = map_ax_role(role_s, subrole_s);
+        if (live_role == CUA_ROLE_GENERIC && role_s && [role_s isEqualToString:@"AXWebArea"]) {
+            Boolean val_settable = false;
+            AXUIElementIsAttributeSettable(el, kAXValueAttribute, &val_settable);
+            if (val_settable || (desc && [desc.lowercaseString containsString:@"message body"])) {
+                live_role = CUA_ROLE_TEXT_FIELD;
+            }
+        }
+        bool is_chrome = false;
+        NSString *chrome_lbl = synthetic_chrome_label(subrole_s, &is_chrome);
+        NSString *label = nil;
+        if (lbl_val.length > 0) label = lbl_val;
+        else if (chrome_lbl.length > 0) label = chrome_lbl;
+        else if (title.length > 0) label = title;
+        else if (title_ui && title_ui != kCFNull && CFGetTypeID(title_ui) == AXUIElementGetTypeID()) {
+            AXUIElementRef tui = (AXUIElementRef)title_ui;
+            NSString *t2 = ax_copy_string_single(tui, kAXTitleAttribute);
+            if (t2.length == 0) t2 = ax_copy_string_single(tui, kAXValueAttribute);
+            if (t2.length == 0) t2 = ax_copy_string_single(tui, kAXDescriptionAttribute);
+            if (t2.length > 0) label = t2;
+        }
+        if (label.length == 0 && desc.length > 0) label = desc;
+        if (label.length == 0 && ph.length > 0) label = ph;
+        if (label.length == 0 && help.length > 0) label = help;
+
+        // Match ax_walk_node leaf-text hoisting for unlabeled interactive Catalyst/SwiftUI controls.
+        bool is_interactive = (live_role == CUA_ROLE_BUTTON || live_role == CUA_ROLE_LINK ||
+                               live_role == CUA_ROLE_ROW || live_role == CUA_ROLE_CELL ||
+                               live_role == CUA_ROLE_TAB || live_role == CUA_ROLE_MENU_ITEM);
+        if (is_interactive && label.length == 0) {
+            CFTypeRef ch = NULL;
+            if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &ch) == kAXErrorSuccess && ch) {
+                if (CFGetTypeID(ch) == CFArrayGetTypeID()) {
+                    CFArrayRef arr = (CFArrayRef)ch;
+                    CFIndex cn = CFArrayGetCount(arr);
+                    if (cn > 0 && cn <= 6) {
+                        NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:4];
+                        for (CFIndex i = 0; i < cn && i < 4; i++) {
+                            AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+                            NSString *cd = ax_copy_string_single(child, kAXDescriptionAttribute);
+                            if (cd.length == 0) cd = ax_copy_string_single(child, kAXTitleAttribute);
+                            NSString *cv = ax_copy_string_single(child, kAXValueAttribute);
+                            if (cd.length > 0 && cv.length > 0 && ![cd isEqualToString:cv]) {
+                                [parts addObject:[NSString stringWithFormat:@"%@ — %@", cd, cv]];
+                            } else if (cd.length > 0) {
+                                [parts addObject:cd];
+                            } else if (cv.length > 0) {
+                                [parts addObject:cv];
+                            }
+                        }
+                        if (parts.count > 0) label = [parts componentsJoinedByString:@" · "];
+                    }
+                }
+                CFRelease(ch);
+            }
+        }
+        if (!label) label = @"";
+
+        out->live_role = live_role;
+        out->live_enabled = enabled;
+        copy_cstr(out->live_label, sizeof(out->live_label), label);
+
+        // Window identity + live bounds normalization.
+        uint32_t eff_wid = window_id ? window_id : cached_wid;
+        CGWindowID live_wid = 0;
+        if (cua_sl_ax_get_window(el, &live_wid) && live_wid != 0) {
+            out->live_window_id = (uint32_t)live_wid;
+            if (eff_wid != 0 && (uint32_t)live_wid != eff_wid) {
+                CFRelease(vals);
+                CFRelease(el);
+                out->status = CUA_GUARD_WINDOW_MISMATCH;
+                snprintf(out->detail, sizeof(out->detail), "element moved to window %u (expected %u)", (unsigned)live_wid, (unsigned)eff_wid);
+                return out->status;
+            }
+        } else {
+            out->live_window_id = eff_wid;
+        }
+
+        CGRect win_rect = CGRectZero;
+        bool has_win = (eff_wid != 0) ? cua_window_bounds(eff_wid, &win_rect) : false;
+        if (eff_wid != 0 && !has_win) {
+            CFRelease(vals);
+            CFRelease(el);
+            out->status = CUA_GUARD_GONE;
+            snprintf(out->detail, sizeof(out->detail), "target window %u no longer exists", (unsigned)eff_wid);
+            return out->status;
+        }
+        if (has_rect && has_win && win_rect.size.width > 1.0 && win_rect.size.height > 1.0) {
+            float vw = (float)win_rect.size.width;
+            float vh = (float)win_rect.size.height;
+            out->live_x = fmaxf(0.0f, fminf(1.0f, (float)(r.origin.x - win_rect.origin.x) / vw));
+            out->live_y = fmaxf(0.0f, fminf(1.0f, (float)(r.origin.y - win_rect.origin.y) / vh));
+            out->live_w = fmaxf(0.0f, fminf(1.0f, (float)r.size.width / vw));
+            out->live_h = fmaxf(0.0f, fminf(1.0f, (float)r.size.height / vh));
+        }
+
+        // 1. Check gone/collapsed (empty role + zero bounds).
+        if ((!role_s || role_s.length == 0) || (has_rect && (r.size.width <= 0.5 || r.size.height <= 0.5))) {
+            CFRelease(vals);
+            CFRelease(el);
+            out->status = CUA_GUARD_GONE;
+            copy_lit(out->detail, sizeof(out->detail), "AX element collapsed or has zero bounds");
+            return out->status;
+        }
+
+        // 2. Check role drift.
+        uint8_t want_role = (expected_role != CUA_ROLE_GENERIC) ? expected_role : cached_role;
+        if (want_role != CUA_ROLE_GENERIC && live_role != CUA_ROLE_GENERIC && live_role != want_role) {
+            CFRelease(vals);
+            CFRelease(el);
+            out->status = CUA_GUARD_ROLE_CHANGED;
+            snprintf(out->detail, sizeof(out->detail), "role changed from %u to %u", (unsigned)want_role, (unsigned)live_role);
+            return out->status;
+        }
+
+        // 3. Check accessible label drift.
+        if (expected_label && expected_label[0] != '\0') {
+            NSString *exp_ns = [NSString stringWithUTF8String:expected_label];
+            NSString *exp_norm = ax_norm_label_cmp(exp_ns);
+            NSString *live_norm = ax_norm_label_cmp(label);
+            bool label_ok = [exp_norm isEqualToString:live_norm];
+            if (!label_ok && exp_norm.length >= 100 && [live_norm hasPrefix:exp_norm]) {
+                label_ok = true; // Snapshot truncated at 120 bytes
+            }
+            if (!label_ok) {
+                CFRelease(vals);
+                CFRelease(el);
+                out->status = CUA_GUARD_RELABELLED;
+                snprintf(out->detail, sizeof(out->detail), "label changed from \"%s\" to \"%s\"", expected_label, out->live_label);
+                return out->status;
+            }
+        }
+
+        // 4. Check normalized bounds movement and resize drift.
+        float m_thresh = (move_thresh > 0.0f) ? move_thresh : 0.04f;
+        float r_thresh = (resize_thresh > 0.0f) ? resize_thresh : 0.35f;
+        if (has_rect && has_win && exp_w > 0.001f && exp_h > 0.001f) {
+            float exp_cx = exp_x + exp_w * 0.5f;
+            float exp_cy = exp_y + exp_h * 0.5f;
+            float live_cx = out->live_x + out->live_w * 0.5f;
+            float live_cy = out->live_y + out->live_h * 0.5f;
+            float pd = fmaxf(fabsf(live_cx - exp_cx), fabsf(live_cy - exp_cy));
+            float dw_abs = fabsf(out->live_w - exp_w);
+            float dh_abs = fabsf(out->live_h - exp_h);
+            float sd = fmaxf(dw_abs / fmaxf(exp_w, 0.005f), dh_abs / fmaxf(exp_h, 0.005f));
+            out->pos_delta = pd;
+            out->size_delta = sd;
+            if (pd > m_thresh) {
+                CFRelease(vals);
+                CFRelease(el);
+                out->status = CUA_GUARD_MOVED;
+                snprintf(out->detail, sizeof(out->detail), "center shifted by %.3f (> %.3f)", pd, m_thresh);
+                return out->status;
+            }
+            if (sd > r_thresh && fmaxf(dw_abs, dh_abs) > 0.015f) {
+                CFRelease(vals);
+                CFRelease(el);
+                out->status = CUA_GUARD_RESIZED;
+                snprintf(out->detail, sizeof(out->detail), "size changed by %.0f%% (> %.0f%%)", sd * 100.0f, r_thresh * 100.0f);
+                return out->status;
+            }
+        }
+
+        // 5. Optional O(1) hit-test occlusion check against the owning app.
+        if (check_hit_test && has_rect && r.size.width >= 4.0 && r.size.height >= 4.0) {
+            AXUIElementRef app = AXUIElementCreateApplication(pid);
+            if (app) {
+                AXUIElementSetMessagingTimeout(app, 0.12f);
+                AXUIElementRef hit = NULL;
+                float hx = (float)(r.origin.x + r.size.width * 0.5);
+                float hy = (float)(r.origin.y + r.size.height * 0.5);
+                if (AXUIElementCopyElementAtPosition(app, hx, hy, &hit) == kAXErrorSuccess && hit) {
+                    if (!ax_elem_is_related(hit, el)) {
+                        NSString *hit_role = ax_copy_string_single(hit, kAXRoleAttribute) ?: @"unknown";
+                        NSString *hit_lbl = ax_copy_string_single(hit, kAXTitleAttribute) ?: ax_copy_string_single(hit, kAXDescriptionAttribute) ?: @"";
+                        CFRelease(hit);
+                        CFRelease(app);
+                        CFRelease(vals);
+                        CFRelease(el);
+                        out->status = CUA_GUARD_HIT_TEST_MISMATCH;
+                        snprintf(out->detail, sizeof(out->detail), "occluded at center by %s (%s)", hit_role.UTF8String, hit_lbl.UTF8String);
+                        return out->status;
+                    }
+                    CFRelease(hit);
+                }
+                CFRelease(app);
+            }
+        }
+
+        CFRelease(vals);
+        CFRelease(el);
+        out->status = CUA_GUARD_OK;
+        return CUA_GUARD_OK;
     }
 }
 
@@ -4062,6 +4587,120 @@ uint64_t cua_hal_window_frame_hash(
     }
 }
 
+// Extracts one crop_px x crop_px patch centered at (norm_x, norm_y) from `img`,
+// downsamples to 16x16 Rec.709 luma, and computes its 64-bit difference hash.
+static bool cua_extract_micro_crop_from_cgimage(
+    CGImageRef img,
+    float norm_x,
+    float norm_y,
+    int32_t crop_px,
+    CuaMicroCrop *out
+) {
+    if (!img || !out) return false;
+    memset(out, 0, sizeof(*out));
+    size_t full_w = CGImageGetWidth(img);
+    size_t full_h = CGImageGetHeight(img);
+    if (full_w < 16 || full_h < 16) return false;
+
+    int32_t req = (crop_px >= 16 && crop_px <= 256) ? crop_px : 64;
+    size_t min_dim = (full_w < full_h) ? full_w : full_h;
+    size_t side = ((size_t)req < min_dim) ? (size_t)req : min_dim;
+    if (side < 16) side = 16;
+
+    float nx = fmaxf(0.0f, fminf(1.0f, norm_x));
+    float ny = fmaxf(0.0f, fminf(1.0f, norm_y));
+    double cx = (double)nx * (double)full_w;
+    double cy = (double)ny * (double)full_h;
+    double x0 = floor(cx - (double)side * 0.5);
+    double y0 = floor(cy - (double)side * 0.5);
+    if (x0 < 0.0) x0 = 0.0;
+    if (y0 < 0.0) y0 = 0.0;
+    if (x0 + (double)side > (double)full_w) x0 = (double)(full_w - side);
+    if (y0 + (double)side > (double)full_h) y0 = (double)(full_h - side);
+
+    CGImageRef sub = CGImageCreateWithImageInRect(img, CGRectMake(x0, y0, (CGFloat)side, (CGFloat)side));
+    if (!sub) return false;
+
+    uint8_t rgba[16 * 16 * 4];
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(
+        rgba, 16, 16, 8, 16 * 4, cs,
+        (CGBitmapInfo)(kCGBitmapByteOrder32Big | kCGImageAlphaPremultipliedLast)
+    );
+    CGColorSpaceRelease(cs);
+    if (!ctx) {
+        CGImageRelease(sub);
+        return false;
+    }
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, 16, 16), sub);
+    CGContextRelease(ctx);
+    CGImageRelease(sub);
+
+    for (int i = 0; i < 256; i++) {
+        const uint8_t *p = rgba + i * 4;
+        out->luma[i] = (uint8_t)((54u * p[0] + 183u * p[1] + 19u * p[2]) >> 8);
+    }
+
+    // 64-bit horizontal gradient dHash (8 rows x 8 adjacent column pairs over 16x16 luma).
+    static const int cols[9] = { 0, 2, 4, 6, 8, 10, 12, 14, 15 };
+    uint64_t dh = 0;
+    int bit = 0;
+    for (int r = 0; r < 8; r++) {
+        int y = r * 2;
+        for (int c = 0; c < 8; c++) {
+            uint8_t a = out->luma[y * 16 + cols[c]];
+            uint8_t b = out->luma[y * 16 + cols[c + 1]];
+            if (a > b) dh |= (1ULL << bit);
+            bit++;
+        }
+    }
+    out->valid = true;
+    out->dhash = dh;
+    out->norm_x = nx;
+    out->norm_y = ny;
+    out->crop_w_norm = (float)side / (float)full_w;
+    out->crop_h_norm = (float)side / (float)full_h;
+    return true;
+}
+
+bool cua_hal_capture_micro_crop(uint32_t window_id, float norm_x, float norm_y, int32_t crop_px, CuaMicroCrop *out) {
+    if (!out || window_id == 0) return false;
+    memset(out, 0, sizeof(*out));
+    @autoreleasepool {
+        CGImageRef img = cua_sl_capture_window_hw(window_id);
+        if (!img) img = cua_capture_window_cgimage(window_id, 1600, 1600);
+        if (!img) return false;
+        bool ok = cua_extract_micro_crop_from_cgimage(img, norm_x, norm_y, crop_px, out);
+        CGImageRelease(img);
+        return ok;
+    }
+}
+
+int32_t cua_hal_capture_micro_crops_batch(
+    uint32_t window_id,
+    const float *norm_xs,
+    const float *norm_ys,
+    int32_t count,
+    int32_t crop_px,
+    CuaMicroCrop *out
+) {
+    if (!out || !norm_xs || !norm_ys || count <= 0 || window_id == 0) return 0;
+    @autoreleasepool {
+        CGImageRef img = cua_sl_capture_window_hw(window_id);
+        if (!img) img = cua_capture_window_cgimage(window_id, 1600, 1600);
+        if (!img) return 0;
+        int32_t ok_cnt = 0;
+        for (int32_t i = 0; i < count; i++) {
+            if (cua_extract_micro_crop_from_cgimage(img, norm_xs[i], norm_ys[i], crop_px, &out[i])) {
+                ok_cnt++;
+            }
+        }
+        CGImageRelease(img);
+        return ok_cnt;
+    }
+}
+
 int32_t cua_hal_capture_window_ocr(
     uint32_t window_id,
     int32_t max_w,
@@ -5356,6 +5995,323 @@ bool cua_hal_post_text(int32_t pid, const char *utf8_text) {
     return cua_hal_post_text_ex(pid, 0, utf8_text, false, NULL, 0);
 }
 
+// ── Strict Keys-Only Locked-Screen Delivery (Zero AX / Zero Pointer / Re-Checked) ─
+
+static int32_t cua_locked_recheck_guard(int32_t pid, uint32_t window_id) {
+    if (pid <= 0 || window_id == 0 || cua_hal_is_security_prompt_pid(pid)) {
+        return CUA_LOCKED_DELIVER_POLICY_REFUSED;
+    }
+    if (!cua_hal_is_screen_locked()) {
+        return CUA_LOCKED_DELIVER_UNLOCKED_ABORT;
+    }
+    bool target_onscreen = false;
+    int32_t siblings = cua_hal_locked_on_screen_siblings(pid, window_id, &target_onscreen);
+    if (siblings < 0 || !target_onscreen) {
+        return CUA_LOCKED_DELIVER_OFFSCREEN_ABORT;
+    }
+    if (siblings > 0) {
+        return CUA_LOCKED_DELIVER_SIBLING_ABORT;
+    }
+    return CUA_LOCKED_DELIVER_OK;
+}
+
+static int32_t cua_locked_flush_unicode_chunk(int32_t pid, uint32_t window_id, const UniChar *chunk, NSUInteger *chunk_n) {
+    if (!chunk_n || *chunk_n == 0) return CUA_LOCKED_DELIVER_OK;
+    int32_t g = cua_locked_recheck_guard(pid, window_id);
+    if (g != CUA_LOCKED_DELIVER_OK) {
+        *chunk_n = 0;
+        return g;
+    }
+    flush_unicode_chunk(pid, chunk, chunk_n);
+    return CUA_LOCKED_DELIVER_OK;
+}
+
+int32_t cua_hal_post_key_locked_only(
+    int32_t pid,
+    uint32_t window_id,
+    const char *key_name,
+    uint32_t mods,
+    bool physical_keycode_only,
+    char *method_out,
+    int32_t method_cap
+) {
+    copy_lit(method_out, method_cap, "");
+    int32_t g = cua_locked_recheck_guard(pid, window_id);
+    if (g != CUA_LOCKED_DELIVER_OK) return g;
+
+    if (physical_keycode_only || cua_sl_pid_needs_key_prime(pid, NULL)) {
+        cua_prime_window_cached(pid, window_id, true, physical_keycode_only ? (8 * 1000) : (15 * 1000));
+    } else if (cua_sl_pid_is_chromium_family(pid, NULL)) {
+        cua_prime_window_cached(pid, window_id, false, 12 * 1000);
+    }
+
+    // Re-check immediately before key-down in case the session unlocked or a sibling opened during prime.
+    g = cua_locked_recheck_guard(pid, window_id);
+    if (g != CUA_LOCKED_DELIVER_OK) return g;
+
+    uint16_t kc = resolve_key_name(key_name, !physical_keycode_only);
+    bool ok = cua_hal_post_key_internal(pid, kc, mods, physical_keycode_only);
+    if (!ok) return CUA_LOCKED_DELIVER_FAILED;
+    copy_lit(method_out, method_cap, physical_keycode_only ? "skylight_locked_key_physical" : "skylight_locked_key");
+    return CUA_LOCKED_DELIVER_OK;
+}
+
+int32_t cua_hal_post_text_locked_only(
+    int32_t pid,
+    uint32_t window_id,
+    const char *utf8_text,
+    bool physical_keycode_only,
+    char *method_out,
+    int32_t method_cap
+) {
+    copy_lit(method_out, method_cap, "");
+    int32_t g = cua_locked_recheck_guard(pid, window_id);
+    if (g != CUA_LOCKED_DELIVER_OK) return g;
+    if (!utf8_text || !utf8_text[0]) {
+        copy_lit(method_out, method_cap, "skylight_locked_text_noop");
+        return CUA_LOCKED_DELIVER_OK;
+    }
+
+    if (physical_keycode_only || cua_sl_pid_needs_key_prime(pid, NULL)) {
+        cua_prime_window_cached(pid, window_id, true, physical_keycode_only ? (8 * 1000) : (15 * 1000));
+    } else if (cua_sl_pid_is_chromium_family(pid, NULL)) {
+        cua_prime_window_cached(pid, window_id, false, 12 * 1000);
+    }
+
+    @autoreleasepool {
+        NSString *s = [NSString stringWithUTF8String:utf8_text];
+        if (!s) return CUA_LOCKED_DELIVER_FAILED;
+        NSUInteger len = s.length;
+
+        if (!physical_keycode_only) {
+            NSRunningApplication *ra_chk = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            if (cua_sl_pid_needs_physical_keys(pid, ra_chk.bundleIdentifier.UTF8String)) {
+                physical_keycode_only = true;
+            }
+        }
+
+        if (physical_keycode_only) {
+            bool is_mirror = cua_pid_is_iphone_mirror(pid);
+            bool shift_held = false;
+            NSUInteger burst_chars = 0;
+            unichar prev_ch = 0;
+            for (NSUInteger i = 0; i < len; i++) {
+                unichar ch = [s characterAtIndex:i];
+                if (ch == '\r' && (i + 1) < len && [s characterAtIndex:(i + 1)] == '\n') continue;
+
+                // Re-verify lock + sole on-screen window right before every key-down.
+                g = cua_locked_recheck_guard(pid, window_id);
+                if (g != CUA_LOCKED_DELIVER_OK) {
+                    if (shift_held) {
+                        cua_post_modifier_flags_changed(pid, 56 /* kVK_Shift */, 0, false, true);
+                    }
+                    return g;
+                }
+
+                if (ch >= 0xD800 && ch <= 0xDBFF && (i + 1) < len) {
+                    UniChar low = [s characterAtIndex:(i + 1)];
+                    i++;
+                    if (is_mirror) continue;
+                    if (shift_held) {
+                        cua_post_modifier_flags_changed(pid, 56 /* kVK_Shift */, 0, false, true);
+                        shift_held = false;
+                        usleep(1000);
+                    }
+                    UniChar pair[2] = { ch, low };
+                    NSUInteger pair_n = 2;
+                    flush_unicode_chunk(pid, pair, &pair_n);
+                    if (cua_motor_biometric()) {
+                        usleep(cua_typing_interval_us(prev_ch, ch, is_mirror));
+                    }
+                    prev_ch = ch;
+                    continue;
+                }
+                switch (ch) {
+                    case 0x2018: case 0x2019: case 0x2032: ch = '\''; break;
+                    case 0x201C: case 0x201D: case 0x2033: ch = '"';  break;
+                    case 0x2013: case 0x2014: case 0x2212: ch = '-';  break;
+                    case 0x00A0: case 0x2009: case 0x202F: ch = ' ';  break;
+                    default: break;
+                }
+                if (ch == 0x2026) {
+                    if (shift_held) {
+                        cua_post_modifier_flags_changed(pid, 56, 0, false, true);
+                        shift_held = false;
+                        usleep(1000);
+                    }
+                    uint16_t dot_kc = 0; bool dot_sh = false;
+                    if (lookup_us_keycode_for_char('.', &dot_kc, &dot_sh)) {
+                        for (int d = 0; d < 3; d++) {
+                            g = cua_locked_recheck_guard(pid, window_id);
+                            if (g != CUA_LOCKED_DELIVER_OK) return g;
+                            CGEventRef dn = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)dot_kc, true);
+                            CGEventRef up = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)dot_kc, false);
+                            if (dn && up) {
+                                CGEventSetFlags(dn, 0); CGEventSetFlags(up, 0);
+                                cua_sl_post_event_to_pid(pid, dn, true);
+                                usleep(cua_motor_biometric()
+                                    ? (useconds_t)((is_mirror ? 16.0 : 12.0) * 1000.0 + cua_rand01() * 20.0 * 1000.0)
+                                    : 900);
+                                cua_sl_post_event_to_pid(pid, up, true);
+                            }
+                            if (dn) CFRelease(dn);
+                            if (up) CFRelease(up);
+                            usleep(cua_motor_biometric()
+                                ? cua_typing_interval_us(prev_ch, '.', is_mirror)
+                                : 1200);
+                            prev_ch = '.';
+                        }
+                    }
+                    continue;
+                }
+                uint16_t kc = 0;
+                bool shift = false;
+                if (lookup_us_keycode_for_char(ch, &kc, &shift)) {
+                    if (shift != shift_held) {
+                        cua_post_modifier_flags_changed(pid, 56 /* kVK_Shift */, shift ? kCGEventFlagMaskShift : 0, shift, true);
+                        shift_held = shift;
+                        usleep(1200);
+                    }
+                    CGEventFlags fl = shift ? kCGEventFlagMaskShift : 0;
+                    CGEventRef down = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)kc, true);
+                    CGEventRef up   = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)kc, false);
+                    if (down && up) {
+                        CGEventSetFlags(down, fl);
+                        CGEventSetFlags(up, fl);
+                        cua_sl_post_event_to_pid(pid, down, true);
+                        usleep(cua_motor_biometric()
+                            ? (useconds_t)((is_mirror ? 16.0 : 12.0) * 1000.0 + cua_rand01() * 24.0 * 1000.0)
+                            : (is_mirror ? 1500 : 900));
+                        cua_sl_post_event_to_pid(pid, up, true);
+                    }
+                    if (down) CFRelease(down);
+                    if (up) CFRelease(up);
+                    usleep(cua_motor_biometric() ? cua_typing_interval_us(prev_ch, ch, is_mirror)
+                                                 : (is_mirror ? 3000 : 1300));
+                    prev_ch = ch;
+                    if (is_mirror) {
+                        burst_chars++;
+                        if (burst_chars >= 20) {
+                            burst_chars = 0;
+                            usleep(24 * 1000);
+                        }
+                    }
+                } else {
+                    if (shift_held) {
+                        cua_post_modifier_flags_changed(pid, 56 /* kVK_Shift */, 0, false, true);
+                        shift_held = false;
+                        usleep(1000);
+                    }
+                    if (is_mirror) {
+                        if (cua_post_mirror_multilingual_char(pid, ch)) {
+                            if (cua_motor_biometric()) {
+                                usleep(cua_typing_interval_us(prev_ch, ch, is_mirror));
+                            }
+                            prev_ch = ch;
+                            burst_chars += 2;
+                            if (burst_chars >= 20) {
+                                burst_chars = 0;
+                                usleep(24 * 1000);
+                            }
+                        }
+                        continue;
+                    }
+                    UniChar u = ch;
+                    CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
+                    CGEventRef up   = CGEventCreateKeyboardEvent(NULL, 0, false);
+                    if (down && up) {
+                        CGEventSetFlags(down, 0);
+                        CGEventSetFlags(up, 0);
+                        CGEventKeyboardSetUnicodeString(down, 1, &u);
+                        CGEventKeyboardSetUnicodeString(up, 1, &u);
+                        cua_sl_post_event_to_pid(pid, down, true);
+                        cua_sl_post_event_to_pid(pid, up, true);
+                    }
+                    if (down) CFRelease(down);
+                    if (up) CFRelease(up);
+                    if (cua_motor_biometric()) {
+                        usleep(cua_typing_interval_us(prev_ch, ch, is_mirror));
+                    }
+                    prev_ch = ch;
+                }
+            }
+            if (shift_held) {
+                cua_post_modifier_flags_changed(pid, 56 /* kVK_Shift */, 0, false, true);
+            }
+            copy_lit(method_out, method_cap, "skylight_locked_text_physical");
+            return CUA_LOCKED_DELIVER_OK;
+        }
+
+        uint32_t nl_mods = 0;
+        NSRunningApplication *ra_txt = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        NSString *bid_txt = ra_txt.bundleIdentifier ?: @"";
+        if ([bid_txt isEqualToString:@"com.apple.MobileSMS"]) {
+            nl_mods = 4;
+        } else if ([bid_txt isEqualToString:@"com.tinyspeck.slackmacgap"] ||
+                   [bid_txt isEqualToString:@"com.hnc.Discord"] ||
+                   [bid_txt isEqualToString:@"net.whatsapp.WhatsApp"] ||
+                   [bid_txt isEqualToString:@"ru.keepcoder.Telegram"]) {
+            nl_mods = 1;
+        }
+
+        if (cua_motor_biometric()) {
+            unichar prev_ch = 0;
+            for (NSUInteger i = 0; i < len; i++) {
+                UniChar ch = [s characterAtIndex:i];
+                if (ch == '\r' && (i + 1) < len && [s characterAtIndex:(i + 1)] == '\n') continue;
+                g = cua_locked_recheck_guard(pid, window_id);
+                if (g != CUA_LOCKED_DELIVER_OK) return g;
+                if (ch == '\n' || ch == '\r' || ch == '\t') {
+                    (void)cua_hal_post_key(pid, (ch == '\t') ? 48 : 36, (ch == '\t') ? 0 : nl_mods);
+                    usleep(cua_typing_interval_us(prev_ch, ch, false));
+                    prev_ch = ch;
+                    continue;
+                }
+                if (ch >= 0xD800 && ch <= 0xDBFF && (i + 1) < len) {
+                    UniChar pair[2] = { ch, [s characterAtIndex:(i + 1)] };
+                    NSUInteger pair_n = 2;
+                    flush_unicode_chunk(pid, pair, &pair_n);
+                    i++;
+                    usleep(cua_typing_interval_us(prev_ch, ch, false));
+                    prev_ch = ch;
+                    continue;
+                }
+                UniChar one = ch;
+                NSUInteger one_n = 1;
+                flush_unicode_chunk(pid, &one, &one_n);
+                usleep(cua_typing_interval_us(prev_ch, ch, false));
+                prev_ch = ch;
+            }
+            copy_lit(method_out, method_cap, "skylight_locked_text_human");
+            return CUA_LOCKED_DELIVER_OK;
+        }
+
+        UniChar chunk[16];
+        NSUInteger chunk_n = 0;
+        for (NSUInteger i = 0; i < len; i++) {
+            UniChar ch = [s characterAtIndex:i];
+            if (ch == '\r' && (i + 1) < len && [s characterAtIndex:(i + 1)] == '\n') continue;
+            if (ch == '\n' || ch == '\r' || ch == '\t') {
+                g = cua_locked_flush_unicode_chunk(pid, window_id, chunk, &chunk_n);
+                if (g != CUA_LOCKED_DELIVER_OK) return g;
+                g = cua_locked_recheck_guard(pid, window_id);
+                if (g != CUA_LOCKED_DELIVER_OK) return g;
+                (void)cua_hal_post_key(pid, (ch == '\t') ? 48 : 36, (ch == '\t') ? 0 : nl_mods);
+                continue;
+            }
+            chunk[chunk_n++] = ch;
+            if (chunk_n == 16) {
+                g = cua_locked_flush_unicode_chunk(pid, window_id, chunk, &chunk_n);
+                if (g != CUA_LOCKED_DELIVER_OK) return g;
+            }
+        }
+        g = cua_locked_flush_unicode_chunk(pid, window_id, chunk, &chunk_n);
+        if (g != CUA_LOCKED_DELIVER_OK) return g;
+        copy_lit(method_out, method_cap, "skylight_locked_text_batched");
+        return CUA_LOCKED_DELIVER_OK;
+    }
+}
+
 static bool cua_hal_post_drag_internal(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, uint32_t mods, bool is_swipe) {
     if (pid <= 0 || cua_hal_is_security_prompt_pid(pid)) return false;
     CGRect bounds = CGRectZero;
@@ -6639,4 +7595,1296 @@ void cua_hal_wait_pid_ms(int32_t pid, int32_t timeout_ms) {
         if (CACurrentMediaTime() >= dl) return;
         usleep(10 * 1000);
     }
+}
+
+// ── ScreenCaptureKit DamageSignal (First-Repaint Settle) ─────────────────────
+//
+// Lightweight per-window / per-display SCStream damage watcher:
+//   - Downscaled 256px wide, showsCursor = NO, queueDepth = 3, 32BGRA
+//   - Excludes our own cursor overlay windows (by construction for window filters,
+//     and via owningApplication.processID == getpid() for display filters)
+//   - Started lazily in background ONLY when CGPreflightScreenCaptureAccess() is
+//     already true (never triggers a macOS TCC Screen Recording prompt)
+//   - Auto-stops cleanly after 30s idle (configurable via cua_hal_damage_set_idle_timeout_ms)
+//   - Computes quantized 64-bit FNV-1a digest + SCStreamFrameInfoDirtyRects check
+//     and wakes pthread_cond waiters immediately on the first repainted frame.
+
+#define CUA_DAMAGE_MAX_WATCHERS 8
+#define CUA_DAMAGE_TARGET_WIDTH 256
+
+static int64_t cua_damage_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
+}
+
+static uint64_t cua_damage_hash_bgra_buffer(CVPixelBufferRef px) {
+    if (!px) return 0;
+    if (CVPixelBufferLockBaseAddress(px, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+        return 0;
+    }
+    const uint8_t *base = (const uint8_t *)CVPixelBufferGetBaseAddress(px);
+    size_t w = CVPixelBufferGetWidth(px);
+    size_t h = CVPixelBufferGetHeight(px);
+    size_t bpr = CVPixelBufferGetBytesPerRow(px);
+    uint64_t digest = 14695981039346656037ULL;
+    if (base && w > 0 && h > 0 && bpr >= w * 4) {
+        for (size_t y = 0; y < h; y++) {
+            const uint8_t *row = base + y * bpr;
+            for (size_t x = 0; x < w; x++) {
+                const uint8_t *p = row + x * 4; // 32BGRA: B, G, R, A
+                uint64_t q = ((uint64_t)(p[2] >> 3) << 10) |
+                             ((uint64_t)(p[1] >> 3) << 5)  |
+                             ((uint64_t)(p[0] >> 3));
+                digest = (digest ^ q) * 1099511628211ULL;
+            }
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(px, kCVPixelBufferLock_ReadOnly);
+    return digest ? digest : 1ULL;
+}
+
+@interface CuaDamageOutput : NSObject <SCStreamOutput, SCStreamDelegate>
+@property (assign) int      slotIndex;
+@property (assign) uint64_t generation;
+@end
+
+typedef struct {
+    bool             active;
+    bool             starting;
+    bool             stream_ready;
+    bool             has_baseline;
+    bool             armed;
+    bool             triggered;
+    uint32_t         window_id;
+    uint64_t         generation;
+    uint64_t         armed_token;
+    uint64_t         triggered_token;
+    uint64_t         armed_digest;
+    uint64_t         armed_frame_count;
+    uint64_t         latest_digest;
+    uint64_t         frame_count;
+    uint32_t         dirty_rect_count;
+    int32_t          waiters;
+    int64_t          last_activity_ms;
+    int64_t          last_change_ms;
+    void            *stream_ref; // retained SCStream*
+    void            *output_ref; // retained CuaDamageOutput*
+} CuaDamageSlot;
+
+static pthread_mutex_t g_damage_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_damage_cond = PTHREAD_COND_INITIALIZER;
+static CuaDamageSlot   g_damage_slots[CUA_DAMAGE_MAX_WATCHERS];
+static uint64_t        g_damage_next_gen = 1;
+static uint64_t        g_damage_next_token = 1;
+static atomic_int      g_damage_idle_timeout_ms = 30000;
+static dispatch_queue_t  g_damage_ctrl_q = nil;
+static dispatch_queue_t  g_damage_frame_q = nil;
+static dispatch_source_t g_damage_idle_timer = nil;
+
+static void cua_damage_ensure_queues(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        g_damage_ctrl_q = dispatch_queue_create("com.diri.cua.damage.ctrl", DISPATCH_QUEUE_SERIAL);
+        g_damage_frame_q = dispatch_queue_create("com.diri.cua.damage.frames", DISPATCH_QUEUE_SERIAL);
+    });
+}
+
+static void cua_damage_stop_slot_locked(CuaDamageSlot *s, SCStream **out_stream, CuaDamageOutput **out_output) {
+    if (out_stream) *out_stream = nil;
+    if (out_output) *out_output = nil;
+    if (!s) return;
+    if (s->stream_ref) {
+        SCStream *st = (__bridge_transfer SCStream *)s->stream_ref;
+        s->stream_ref = NULL;
+        if (out_stream) *out_stream = st;
+    }
+    if (s->output_ref) {
+        CuaDamageOutput *out = (__bridge_transfer CuaDamageOutput *)s->output_ref;
+        s->output_ref = NULL;
+        if (out_output) *out_output = out;
+    }
+    s->active = false;
+    s->starting = false;
+    s->stream_ready = false;
+    s->has_baseline = false;
+    s->armed = false;
+    s->triggered = false;
+    s->window_id = 0;
+    s->generation = ++g_damage_next_gen;
+    pthread_cond_broadcast(&g_damage_cond);
+}
+
+static void cua_damage_release_stream_async(SCStream *stream, CuaDamageOutput *output) {
+    if (!stream) return;
+    (void)output; // kept alive until stop completes
+    [stream stopCaptureWithCompletionHandler:^(NSError *err) {
+        (void)err;
+        (void)output;
+    }];
+}
+
+static void cua_damage_check_idle_locked_and_stop(void) {
+    int32_t idle_ms = atomic_load(&g_damage_idle_timeout_ms);
+    if (idle_ms < 50) idle_ms = 50;
+    int64_t now_ms = cua_damage_now_ms();
+
+    SCStream *to_stop[CUA_DAMAGE_MAX_WATCHERS];
+    CuaDamageOutput *to_rel[CUA_DAMAGE_MAX_WATCHERS];
+    int stop_n = 0;
+    bool any_active = false;
+
+    pthread_mutex_lock(&g_damage_mu);
+    for (int i = 0; i < CUA_DAMAGE_MAX_WATCHERS; i++) {
+        CuaDamageSlot *s = &g_damage_slots[i];
+        if (!s->active) continue;
+        if (!s->starting && s->waiters == 0 && (now_ms - s->last_activity_ms) >= (int64_t)idle_ms) {
+            SCStream *st = nil;
+            CuaDamageOutput *out = nil;
+            cua_damage_stop_slot_locked(s, &st, &out);
+            if (st) {
+                to_stop[stop_n] = st;
+                to_rel[stop_n] = out;
+                stop_n++;
+            }
+        } else {
+            any_active = true;
+        }
+    }
+    if (!any_active && g_damage_idle_timer) {
+        dispatch_source_cancel(g_damage_idle_timer);
+        g_damage_idle_timer = nil;
+    }
+    pthread_mutex_unlock(&g_damage_mu);
+
+    for (int i = 0; i < stop_n; i++) {
+        cua_damage_release_stream_async(to_stop[i], to_rel[i]);
+    }
+}
+
+static void cua_damage_ensure_idle_timer_locked(void) {
+    if (g_damage_idle_timer) return;
+    cua_damage_ensure_queues();
+    int32_t idle_ms = atomic_load(&g_damage_idle_timeout_ms);
+    int64_t tick_ms = idle_ms / 3;
+    if (tick_ms < 50) tick_ms = 50;
+    if (tick_ms > 5000) tick_ms = 5000;
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, g_damage_ctrl_q);
+    dispatch_source_set_timer(
+        timer,
+        dispatch_time(DISPATCH_TIME_NOW, tick_ms * NSEC_PER_MSEC),
+        (uint64_t)tick_ms * NSEC_PER_MSEC,
+        (uint64_t)(tick_ms / 4) * NSEC_PER_MSEC
+    );
+    dispatch_source_set_event_handler(timer, ^{
+        cua_damage_check_idle_locked_and_stop();
+    });
+    g_damage_idle_timer = timer;
+    dispatch_resume(timer);
+}
+
+@implementation CuaDamageOutput
+
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
+    (void)stream;
+    if (type != SCStreamOutputTypeScreen || !sampleBuffer || !CMSampleBufferIsValid(sampleBuffer)) {
+        return;
+    }
+
+    uint32_t dirty_cnt = 0;
+    double dirty_area = 0.0;
+    bool has_dirty_info = false;
+
+    CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
+    if (attachments && CFArrayGetCount(attachments) > 0) {
+        NSDictionary *dict = (__bridge NSDictionary *)CFArrayGetValueAtIndex(attachments, 0);
+        if (dict) {
+            NSNumber *statusNum = dict[SCStreamFrameInfoStatus];
+            if (statusNum) {
+                SCFrameStatus st = (SCFrameStatus)statusNum.integerValue;
+                if (st != SCFrameStatusComplete) {
+                    return;
+                }
+            }
+            NSArray *dirtyRects = dict[SCStreamFrameInfoDirtyRects];
+            if (dirtyRects) {
+                has_dirty_info = true;
+                for (id item in dirtyRects) {
+                    CGRect r = CGRectZero;
+                    bool parsed = false;
+                    if ([item isKindOfClass:[NSDictionary class]]) {
+                        parsed = CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)item, &r);
+                    } else if ([item isKindOfClass:[NSValue class]]) {
+                        r = [item rectValue];
+                        parsed = true;
+                    }
+                    if (parsed && r.size.width > 0.0 && r.size.height > 0.0) {
+                        dirty_cnt++;
+                        dirty_area += (double)r.size.width * (double)r.size.height;
+                    }
+                }
+            }
+        }
+    }
+
+    int idx = self.slotIndex;
+    uint64_t gen = self.generation;
+    if (idx < 0 || idx >= CUA_DAMAGE_MAX_WATCHERS) return;
+
+    // Fast skip when compositor explicitly reports 0 dirty rects after baseline is captured.
+    if (has_dirty_info && dirty_cnt == 0) {
+        pthread_mutex_lock(&g_damage_mu);
+        bool skip = (g_damage_slots[idx].active && g_damage_slots[idx].generation == gen && g_damage_slots[idx].has_baseline);
+        pthread_mutex_unlock(&g_damage_mu);
+        if (skip) return;
+    }
+
+    CVImageBufferRef px = CMSampleBufferGetImageBuffer(sampleBuffer);
+    if (!px) return;
+    uint64_t digest = cua_damage_hash_bgra_buffer(px);
+    if (digest == 0) return;
+
+    int64_t now_ms = cua_damage_now_ms();
+    pthread_mutex_lock(&g_damage_mu);
+    CuaDamageSlot *s = &g_damage_slots[idx];
+    if (s->active && s->generation == gen) {
+        s->latest_digest = digest;
+        s->frame_count += 1;
+        s->dirty_rect_count = dirty_cnt;
+        s->has_baseline = true;
+        s->stream_ready = true;
+        if (s->armed && !s->triggered) {
+            bool digest_changed = (s->armed_digest != 0 && digest != s->armed_digest);
+            bool dirty_changed  = (dirty_cnt > 0 && dirty_area >= 256.0 && s->frame_count > s->armed_frame_count);
+            if (digest_changed || dirty_changed) {
+                s->triggered = true;
+                s->triggered_token = s->armed_token;
+                s->last_change_ms = now_ms;
+                pthread_cond_broadcast(&g_damage_cond);
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_damage_mu);
+}
+
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+    (void)stream;
+    (void)error;
+    int idx = self.slotIndex;
+    uint64_t gen = self.generation;
+    if (idx < 0 || idx >= CUA_DAMAGE_MAX_WATCHERS) return;
+    pthread_mutex_lock(&g_damage_mu);
+    CuaDamageSlot *s = &g_damage_slots[idx];
+    if (s->active && s->generation == gen) {
+        SCStream *st = nil;
+        CuaDamageOutput *out = nil;
+        cua_damage_stop_slot_locked(s, &st, &out);
+        (void)st;
+        (void)out;
+    }
+    pthread_mutex_unlock(&g_damage_mu);
+}
+
+@end
+
+static void cua_damage_start_bg(int slot_idx, uint32_t window_id, uint64_t gen) {
+    cua_damage_ensure_queues();
+    pid_t self_pid = getpid();
+    dispatch_async(g_damage_ctrl_q, ^{
+        if (!CGPreflightScreenCaptureAccess()) {
+            pthread_mutex_lock(&g_damage_mu);
+            CuaDamageSlot *s = &g_damage_slots[slot_idx];
+            if (s->active && s->generation == gen) {
+                cua_damage_stop_slot_locked(s, NULL, NULL);
+            }
+            pthread_mutex_unlock(&g_damage_mu);
+            return;
+        }
+        [SCShareableContent getShareableContentExcludingDesktopWindows:NO
+                                                   onScreenWindowsOnly:NO
+                                                     completionHandler:^(SCShareableContent *content, NSError *error) {
+            if (error || !content) {
+                pthread_mutex_lock(&g_damage_mu);
+                CuaDamageSlot *s = &g_damage_slots[slot_idx];
+                if (s->active && s->generation == gen) {
+                    cua_damage_stop_slot_locked(s, NULL, NULL);
+                }
+                pthread_mutex_unlock(&g_damage_mu);
+                return;
+            }
+
+            SCContentFilter *filter = nil;
+            double src_w = 1280.0;
+            double src_h = 800.0;
+
+            if (window_id != 0) {
+                SCWindow *target = nil;
+                for (SCWindow *w in content.windows) {
+                    if (w.windowID == window_id) {
+                        target = w;
+                        break;
+                    }
+                }
+                if (target) {
+                    filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:target];
+                    if (target.frame.size.width > 16.0 && target.frame.size.height > 16.0) {
+                        src_w = target.frame.size.width;
+                        src_h = target.frame.size.height;
+                    }
+                }
+            } else {
+                SCDisplay *disp = content.displays.firstObject;
+                if (disp) {
+                    NSMutableArray<SCWindow *> *excluded = [NSMutableArray array];
+                    for (SCWindow *w in content.windows) {
+                        if (w.owningApplication && w.owningApplication.processID == self_pid) {
+                            [excluded addObject:w];
+                        }
+                    }
+                    filter = [[SCContentFilter alloc] initWithDisplay:disp excludingWindows:excluded];
+                    if (disp.width > 16 && disp.height > 16) {
+                        src_w = (double)disp.width;
+                        src_h = (double)disp.height;
+                    }
+                }
+            }
+
+            if (!filter) {
+                pthread_mutex_lock(&g_damage_mu);
+                CuaDamageSlot *s = &g_damage_slots[slot_idx];
+                if (s->active && s->generation == gen) {
+                    cua_damage_stop_slot_locked(s, NULL, NULL);
+                }
+                pthread_mutex_unlock(&g_damage_mu);
+                return;
+            }
+
+            SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+            size_t dst_w = CUA_DAMAGE_TARGET_WIDTH;
+            size_t dst_h = (size_t)fmax(64.0, fmin(512.0, round((double)dst_w * src_h / fmax(src_w, 1.0))));
+            dst_h &= ~(size_t)1;
+            if (dst_h < 64) dst_h = 64;
+            cfg.width = dst_w;
+            cfg.height = dst_h;
+            cfg.showsCursor = NO;
+            cfg.queueDepth = 3;
+            cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+            cfg.minimumFrameInterval = CMTimeMake(1, 60);
+            cfg.scalesToFit = YES;
+            cfg.capturesAudio = NO;
+
+            CuaDamageOutput *output = [[CuaDamageOutput alloc] init];
+            output.slotIndex = slot_idx;
+            output.generation = gen;
+
+            SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:output];
+            NSError *addErr = nil;
+            BOOL added = [stream addStreamOutput:output
+                                            type:SCStreamOutputTypeScreen
+                              sampleHandlerQueue:g_damage_frame_q
+                                           error:&addErr];
+            if (!added || addErr) {
+                pthread_mutex_lock(&g_damage_mu);
+                CuaDamageSlot *s = &g_damage_slots[slot_idx];
+                if (s->active && s->generation == gen) {
+                    cua_damage_stop_slot_locked(s, NULL, NULL);
+                }
+                pthread_mutex_unlock(&g_damage_mu);
+                return;
+            }
+
+            // Publish stream/output references before startCapture so shutdown/eviction can always stop cleanly.
+            bool still_valid = false;
+            pthread_mutex_lock(&g_damage_mu);
+            CuaDamageSlot *s = &g_damage_slots[slot_idx];
+            if (s->active && s->generation == gen) {
+                s->stream_ref = (__bridge_retained void *)stream;
+                s->output_ref = (__bridge_retained void *)output;
+                still_valid = true;
+            }
+            pthread_mutex_unlock(&g_damage_mu);
+
+            if (!still_valid) return;
+
+            [stream startCaptureWithCompletionHandler:^(NSError *startErr) {
+                pthread_mutex_lock(&g_damage_mu);
+                CuaDamageSlot *sl = &g_damage_slots[slot_idx];
+                SCStream *stop_st = nil;
+                CuaDamageOutput *stop_out = nil;
+                if (sl->active && sl->generation == gen) {
+                    sl->starting = false;
+                    if (startErr) {
+                        cua_damage_stop_slot_locked(sl, &stop_st, &stop_out);
+                    } else {
+                        sl->stream_ready = true;
+                        sl->last_activity_ms = cua_damage_now_ms();
+                    }
+                }
+                pthread_mutex_unlock(&g_damage_mu);
+                if (stop_st) {
+                    cua_damage_release_stream_async(stop_st, stop_out);
+                }
+            }];
+        }];
+    });
+}
+
+static int cua_damage_find_or_alloc_slot_locked(uint32_t window_id, int64_t now_ms, SCStream **evict_st, CuaDamageOutput **evict_out, bool *need_start, uint64_t *out_gen) {
+    *evict_st = nil;
+    *evict_out = nil;
+    *need_start = false;
+    *out_gen = 0;
+
+    int free_idx = -1;
+    int lru_idx = -1;
+    int64_t lru_ms = INT64_MAX;
+    for (int i = 0; i < CUA_DAMAGE_MAX_WATCHERS; i++) {
+        CuaDamageSlot *s = &g_damage_slots[i];
+        if (s->active && s->window_id == window_id) {
+            s->last_activity_ms = now_ms;
+            *out_gen = s->generation;
+            return i;
+        }
+        if (!s->active && free_idx < 0) free_idx = i;
+        if (s->active && s->waiters == 0 && s->last_activity_ms < lru_ms) {
+            lru_ms = s->last_activity_ms;
+            lru_idx = i;
+        }
+    }
+
+    int idx = (free_idx >= 0) ? free_idx : lru_idx;
+    if (idx < 0) return -1;
+
+    CuaDamageSlot *s = &g_damage_slots[idx];
+    if (s->active) {
+        cua_damage_stop_slot_locked(s, evict_st, evict_out);
+    }
+    memset(s, 0, sizeof(*s));
+    s->active = true;
+    s->starting = true;
+    s->window_id = window_id;
+    s->generation = ++g_damage_next_gen;
+    s->last_activity_ms = now_ms;
+    cua_damage_ensure_idle_timer_locked();
+    *need_start = true;
+    *out_gen = s->generation;
+    return idx;
+}
+
+bool cua_hal_damage_warm(uint32_t window_id) {
+    // Never prompt Screen Recording TCC if not already granted.
+    if (!CGPreflightScreenCaptureAccess()) return false;
+
+    int64_t now_ms = cua_damage_now_ms();
+    SCStream *evict_st = nil;
+    CuaDamageOutput *evict_out = nil;
+    bool need_start = false;
+    uint64_t gen = 0;
+
+    pthread_mutex_lock(&g_damage_mu);
+    int idx = cua_damage_find_or_alloc_slot_locked(window_id, now_ms, &evict_st, &evict_out, &need_start, &gen);
+    pthread_mutex_unlock(&g_damage_mu);
+
+    if (evict_st) cua_damage_release_stream_async(evict_st, evict_out);
+    if (idx < 0) return false;
+    if (need_start) cua_damage_start_bg(idx, window_id, gen);
+    return true;
+}
+
+uint64_t cua_hal_damage_arm(uint32_t window_id) {
+    // Strictly never trigger a Screen Recording TCC prompt.
+    if (!CGPreflightScreenCaptureAccess()) return 0;
+
+    int64_t now_ms = cua_damage_now_ms();
+    SCStream *evict_st = nil;
+    CuaDamageOutput *evict_out = nil;
+    bool need_start = false;
+    uint64_t gen = 0;
+    uint64_t token = 0;
+
+    pthread_mutex_lock(&g_damage_mu);
+    int idx = cua_damage_find_or_alloc_slot_locked(window_id, now_ms, &evict_st, &evict_out, &need_start, &gen);
+    if (idx >= 0) {
+        CuaDamageSlot *s = &g_damage_slots[idx];
+        if (s->stream_ready && s->has_baseline) {
+            token = ++g_damage_next_token;
+            s->armed = true;
+            s->triggered = false;
+            s->armed_token = token;
+            s->triggered_token = 0;
+            s->armed_digest = s->latest_digest;
+            s->armed_frame_count = s->frame_count;
+            s->last_activity_ms = now_ms;
+        }
+    }
+    pthread_mutex_unlock(&g_damage_mu);
+
+    if (evict_st) cua_damage_release_stream_async(evict_st, evict_out);
+    if (need_start && idx >= 0) cua_damage_start_bg(idx, window_id, gen);
+    return token;
+}
+
+int32_t cua_hal_damage_wait(uint32_t window_id, uint64_t token, int32_t timeout_ms) {
+    if (token == 0 || !CGPreflightScreenCaptureAccess()) return CUA_DAMAGE_UNAVAILABLE;
+    if (timeout_ms <= 0) timeout_ms = 1;
+
+    int64_t start_ms = cua_damage_now_ms();
+    int64_t deadline_ms = start_ms + (int64_t)timeout_ms;
+
+    pthread_mutex_lock(&g_damage_mu);
+    int idx = -1;
+    for (int i = 0; i < CUA_DAMAGE_MAX_WATCHERS; i++) {
+        if (g_damage_slots[i].active && g_damage_slots[i].window_id == window_id) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx < 0) {
+        pthread_mutex_unlock(&g_damage_mu);
+        return CUA_DAMAGE_UNAVAILABLE;
+    }
+
+    CuaDamageSlot *s = &g_damage_slots[idx];
+    uint64_t gen = s->generation;
+    if (s->armed_token != token && s->triggered_token != token) {
+        pthread_mutex_unlock(&g_damage_mu);
+        return CUA_DAMAGE_UNAVAILABLE;
+    }
+
+    s->waiters += 1;
+    int32_t result = CUA_DAMAGE_TIMEOUT;
+    for (;;) {
+        if (!s->active || s->generation != gen) {
+            result = CUA_DAMAGE_UNAVAILABLE;
+            break;
+        }
+        if (s->triggered && s->triggered_token == token) {
+            result = CUA_DAMAGE_CHANGED;
+            break;
+        }
+        int64_t rem_ms = deadline_ms - cua_damage_now_ms();
+        if (rem_ms <= 0) {
+            result = CUA_DAMAGE_TIMEOUT;
+            break;
+        }
+        struct timespec rel;
+        rel.tv_sec = (time_t)(rem_ms / 1000LL);
+        rel.tv_nsec = (long)((rem_ms % 1000LL) * 1000000LL);
+        (void)pthread_cond_timedwait_relative_np(&g_damage_cond, &g_damage_mu, &rel);
+    }
+
+    if (s->waiters > 0) s->waiters -= 1;
+    if (s->active && s->generation == gen) {
+        s->last_activity_ms = cua_damage_now_ms();
+        if (s->armed_token == token) {
+            s->armed = false;
+        }
+    }
+    pthread_mutex_unlock(&g_damage_mu);
+    return result;
+}
+
+bool cua_hal_damage_stats(uint32_t window_id, CuaDamageStats *out) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    out->permission_granted = CGPreflightScreenCaptureAccess();
+    out->window_id = window_id;
+
+    pthread_mutex_lock(&g_damage_mu);
+    for (int i = 0; i < CUA_DAMAGE_MAX_WATCHERS; i++) {
+        CuaDamageSlot *s = &g_damage_slots[i];
+        if (!s->active || s->window_id != window_id) continue;
+        out->active = s->active;
+        out->stream_ready = s->stream_ready && s->has_baseline;
+        out->armed = s->armed;
+        out->armed_token = s->armed_token;
+        out->latest_digest = s->latest_digest;
+        out->frame_count = s->frame_count;
+        out->dirty_rect_count = s->dirty_rect_count;
+        out->last_activity_ms = s->last_activity_ms;
+        out->last_change_ms = s->last_change_ms;
+        pthread_mutex_unlock(&g_damage_mu);
+        return true;
+    }
+    pthread_mutex_unlock(&g_damage_mu);
+    return false;
+}
+
+void cua_hal_damage_shutdown(void) {
+    SCStream *to_stop[CUA_DAMAGE_MAX_WATCHERS];
+    CuaDamageOutput *to_rel[CUA_DAMAGE_MAX_WATCHERS];
+    int stop_n = 0;
+
+    pthread_mutex_lock(&g_damage_mu);
+    if (g_damage_idle_timer) {
+        dispatch_source_cancel(g_damage_idle_timer);
+        g_damage_idle_timer = nil;
+    }
+    for (int i = 0; i < CUA_DAMAGE_MAX_WATCHERS; i++) {
+        CuaDamageSlot *s = &g_damage_slots[i];
+        if (!s->active) continue;
+        SCStream *st = nil;
+        CuaDamageOutput *out = nil;
+        cua_damage_stop_slot_locked(s, &st, &out);
+        if (st) {
+            to_stop[stop_n] = st;
+            to_rel[stop_n] = out;
+            stop_n++;
+        }
+    }
+    pthread_mutex_unlock(&g_damage_mu);
+
+    for (int i = 0; i < stop_n; i++) {
+        cua_damage_release_stream_async(to_stop[i], to_rel[i]);
+    }
+}
+
+void cua_hal_damage_set_idle_timeout_ms(int32_t idle_ms) {
+    if (idle_ms < 50) idle_ms = 50;
+    atomic_store(&g_damage_idle_timeout_ms, idle_ms);
+    pthread_mutex_lock(&g_damage_mu);
+    if (g_damage_idle_timer) {
+        dispatch_source_cancel(g_damage_idle_timer);
+        g_damage_idle_timer = nil;
+        cua_damage_ensure_idle_timer_locked();
+    }
+    pthread_mutex_unlock(&g_damage_mu);
+}
+
+// ── Session-Owned macOS Virtual Displays (Dynamic CGVirtualDisplay SPI) ──────
+// Looks up private CoreGraphics classes and selectors strictly at runtime via
+// NSClassFromString + instancesRespondToSelector:/respondsToSelector:, wrapped
+// in @try/@catch so future macOS builds degrade cleanly to structured errors.
+
+#define CUA_MAX_VIRTUAL_DISPLAYS 8
+
+typedef struct {
+    bool  ready;
+    char  unavail_reason[160];
+    Class cls_desc;
+    Class cls_settings;
+    Class cls_mode;
+    Class cls_display;
+
+    SEL sel_set_name;
+    SEL sel_set_vendor_id;
+    SEL sel_set_product_id;
+    SEL sel_set_serial_number;
+    SEL sel_set_max_pixels_wide;
+    SEL sel_set_max_pixels_high;
+    SEL sel_set_size_mm;
+    SEL sel_set_red_primary;
+    SEL sel_set_green_primary;
+    SEL sel_set_blue_primary;
+    SEL sel_set_white_point;
+    SEL sel_set_dispatch_queue;
+    SEL sel_set_termination_handler;
+
+    SEL sel_mode_init;
+    SEL sel_settings_set_hidpi;
+    SEL sel_settings_set_modes;
+    SEL sel_display_init;
+    SEL sel_display_apply_settings;
+    SEL sel_display_id;
+} CuaVirtualDisplayApi;
+
+typedef struct {
+    bool             active;
+    uint32_t         display_id;
+    uint32_t         serial;
+    int32_t          width;
+    int32_t          height;
+    bool             hi_dpi;
+    char             name[128];
+    __strong id      display_obj;
+    dispatch_queue_t queue;
+} CuaVirtualDisplaySlot;
+
+static CuaVirtualDisplayApi  g_vdisp_api;
+static dispatch_once_t       g_vdisp_api_once;
+static pthread_mutex_t       g_vdisp_mu = PTHREAD_MUTEX_INITIALIZER;
+static CuaVirtualDisplaySlot g_vdisp_slots[CUA_MAX_VIRTUAL_DISPLAYS];
+static uint32_t              g_vdisp_next_serial = 1;
+
+static SEL cua_vdisp_opt_sel(Class cls, const char *name) {
+    if (!cls || !name) return NULL;
+    SEL s = NSSelectorFromString([NSString stringWithUTF8String:name]);
+    return (s && [cls instancesRespondToSelector:s]) ? s : NULL;
+}
+
+static bool cua_vdisp_req_sel(Class cls, const char *cls_name, const char *sel_name, SEL *out_sel, char *err, size_t err_cap) {
+    SEL s = cua_vdisp_opt_sel(cls, sel_name);
+    if (!s) {
+        snprintf(err, err_cap, "CGVirtualDisplay unavailable: %s missing selector %s", cls_name, sel_name);
+        return false;
+    }
+    *out_sel = s;
+    return true;
+}
+
+static void cua_vdisp_resolve_api(void) {
+    dispatch_once(&g_vdisp_api_once, ^{
+        @autoreleasepool {
+            memset(&g_vdisp_api, 0, sizeof(g_vdisp_api));
+            g_vdisp_api.cls_desc     = NSClassFromString(@"CGVirtualDisplayDescriptor");
+            g_vdisp_api.cls_settings = NSClassFromString(@"CGVirtualDisplaySettings");
+            g_vdisp_api.cls_mode     = NSClassFromString(@"CGVirtualDisplayMode");
+            g_vdisp_api.cls_display  = NSClassFromString(@"CGVirtualDisplay");
+
+            if (!g_vdisp_api.cls_desc || !g_vdisp_api.cls_settings ||
+                !g_vdisp_api.cls_mode || !g_vdisp_api.cls_display) {
+                strlcpy(g_vdisp_api.unavail_reason,
+                        "CGVirtualDisplay private CoreGraphics classes are unavailable on this macOS build",
+                        sizeof(g_vdisp_api.unavail_reason));
+                return;
+            }
+
+            char *err = g_vdisp_api.unavail_reason;
+            size_t ecap = sizeof(g_vdisp_api.unavail_reason);
+
+            if (!cua_vdisp_req_sel(g_vdisp_api.cls_desc, "CGVirtualDisplayDescriptor", "setName:", &g_vdisp_api.sel_set_name, err, ecap)) return;
+            if (!cua_vdisp_req_sel(g_vdisp_api.cls_desc, "CGVirtualDisplayDescriptor", "setMaxPixelsWide:", &g_vdisp_api.sel_set_max_pixels_wide, err, ecap)) return;
+            if (!cua_vdisp_req_sel(g_vdisp_api.cls_desc, "CGVirtualDisplayDescriptor", "setMaxPixelsHigh:", &g_vdisp_api.sel_set_max_pixels_high, err, ecap)) return;
+            if (!cua_vdisp_req_sel(g_vdisp_api.cls_desc, "CGVirtualDisplayDescriptor", "setSizeInMillimeters:", &g_vdisp_api.sel_set_size_mm, err, ecap)) return;
+
+            g_vdisp_api.sel_set_dispatch_queue = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setDispatchQueue:");
+            if (!g_vdisp_api.sel_set_dispatch_queue) {
+                g_vdisp_api.sel_set_dispatch_queue = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setQueue:");
+            }
+            if (!g_vdisp_api.sel_set_dispatch_queue) {
+                strlcpy(err, "CGVirtualDisplay unavailable: CGVirtualDisplayDescriptor missing setDispatchQueue:/setQueue:", ecap);
+                return;
+            }
+
+            if (!cua_vdisp_req_sel(g_vdisp_api.cls_mode, "CGVirtualDisplayMode", "initWithWidth:height:refreshRate:", &g_vdisp_api.sel_mode_init, err, ecap)) return;
+            if (!cua_vdisp_req_sel(g_vdisp_api.cls_settings, "CGVirtualDisplaySettings", "setModes:", &g_vdisp_api.sel_settings_set_modes, err, ecap)) return;
+            if (!cua_vdisp_req_sel(g_vdisp_api.cls_display, "CGVirtualDisplay", "initWithDescriptor:", &g_vdisp_api.sel_display_init, err, ecap)) return;
+            if (!cua_vdisp_req_sel(g_vdisp_api.cls_display, "CGVirtualDisplay", "applySettings:", &g_vdisp_api.sel_display_apply_settings, err, ecap)) return;
+            if (!cua_vdisp_req_sel(g_vdisp_api.cls_display, "CGVirtualDisplay", "displayID", &g_vdisp_api.sel_display_id, err, ecap)) return;
+
+            g_vdisp_api.sel_set_vendor_id           = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setVendorID:");
+            g_vdisp_api.sel_set_product_id          = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setProductID:");
+            g_vdisp_api.sel_set_serial_number       = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setSerialNumber:");
+            if (!g_vdisp_api.sel_set_serial_number) {
+                g_vdisp_api.sel_set_serial_number   = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setSerialNum:");
+            }
+            g_vdisp_api.sel_set_red_primary         = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setRedPrimary:");
+            g_vdisp_api.sel_set_green_primary       = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setGreenPrimary:");
+            g_vdisp_api.sel_set_blue_primary        = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setBluePrimary:");
+            g_vdisp_api.sel_set_white_point         = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setWhitePoint:");
+            g_vdisp_api.sel_set_termination_handler = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setTerminationHandler:");
+            g_vdisp_api.sel_settings_set_hidpi      = cua_vdisp_opt_sel(g_vdisp_api.cls_settings, "setHiDPI:");
+
+            g_vdisp_api.ready = true;
+        }
+    });
+}
+
+static bool cua_vdisp_display_online(CGDirectDisplayID target, CGRect *out_bounds) {
+    if (target == 0) return false;
+    CGDirectDisplayID ids[32];
+    uint32_t count = 0;
+    if (CGGetOnlineDisplayList(32, ids, &count) != kCGErrorSuccess) return false;
+    for (uint32_t i = 0; i < count; i++) {
+        if (ids[i] == target) {
+            if (out_bounds) *out_bounds = CGDisplayBounds(target);
+            return true;
+        }
+    }
+    return false;
+}
+
+static void cua_vdisp_cleanup_all(void) {
+    id to_release[CUA_MAX_VIRTUAL_DISPLAYS];
+    dispatch_queue_t q_release[CUA_MAX_VIRTUAL_DISPLAYS];
+    int n = 0;
+
+    pthread_mutex_lock(&g_vdisp_mu);
+    for (int i = 0; i < CUA_MAX_VIRTUAL_DISPLAYS; i++) {
+        if (g_vdisp_slots[i].active || g_vdisp_slots[i].display_obj != nil) {
+            to_release[n] = g_vdisp_slots[i].display_obj;
+            q_release[n] = g_vdisp_slots[i].queue;
+            n++;
+            g_vdisp_slots[i].active = false;
+            g_vdisp_slots[i].display_id = 0;
+            g_vdisp_slots[i].serial = 0;
+            g_vdisp_slots[i].display_obj = nil;
+            g_vdisp_slots[i].queue = nil;
+            g_vdisp_slots[i].name[0] = '\0';
+        }
+    }
+    pthread_mutex_unlock(&g_vdisp_mu);
+
+    // Drop strong references outside g_vdisp_mu so CGVirtualDisplay -dealloc / terminationHandler
+    // can never deadlock against our lock.
+    @autoreleasepool {
+        for (int i = 0; i < n; i++) {
+            to_release[i] = nil;
+            q_release[i] = nil;
+        }
+    }
+}
+
+bool cua_hal_virtual_display_available(void) {
+    cua_vdisp_resolve_api();
+    return g_vdisp_api.ready;
+}
+
+bool cua_hal_virtual_display_create(
+    int32_t width,
+    int32_t height,
+    const char *name,
+    CuaVirtualDisplayInfo *out_info,
+    char *err_buf,
+    int32_t err_cap
+) {
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (out_info) memset(out_info, 0, sizeof(*out_info));
+
+    cua_vdisp_resolve_api();
+    if (!g_vdisp_api.ready) {
+        copy_lit(err_buf, err_cap, g_vdisp_api.unavail_reason[0] ? g_vdisp_api.unavail_reason : "CGVirtualDisplay unavailable");
+        return false;
+    }
+
+    int32_t eff_w = (width == 0) ? 1280 : width;
+    int32_t eff_h = (height == 0) ? 800 : height;
+    if (eff_w < 320 || eff_w > 7680 || eff_h < 240 || eff_h > 4320) {
+        copy_lit(err_buf, err_cap, "virtual display dimensions must be between 320x240 and 7680x4320");
+        return false;
+    }
+
+    const char *eff_name = (name && name[0]) ? name : "Diri Agent Display";
+
+    static dispatch_once_t exitOnce;
+    dispatch_once(&exitOnce, ^{
+        atexit(cua_vdisp_cleanup_all);
+    });
+
+    int slot_idx = -1;
+    uint32_t serial = 0;
+    pthread_mutex_lock(&g_vdisp_mu);
+    for (int i = 0; i < CUA_MAX_VIRTUAL_DISPLAYS; i++) {
+        if (!g_vdisp_slots[i].active) {
+            slot_idx = i;
+            serial = g_vdisp_next_serial++;
+            g_vdisp_slots[i].active = true;
+            g_vdisp_slots[i].serial = serial;
+            g_vdisp_slots[i].display_id = 0;
+            g_vdisp_slots[i].width = eff_w;
+            g_vdisp_slots[i].height = eff_h;
+            g_vdisp_slots[i].hi_dpi = false;
+            strlcpy(g_vdisp_slots[i].name, eff_name, sizeof(g_vdisp_slots[i].name));
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_vdisp_mu);
+
+    if (slot_idx < 0) {
+        copy_lit(err_buf, err_cap, "maximum concurrent virtual displays (8) already active");
+        return false;
+    }
+
+    id disp = nil;
+    dispatch_queue_t q = nil;
+    uint32_t did = 0;
+    bool ok_created = false;
+    char local_err[160] = {0};
+
+    @autoreleasepool {
+        @try {
+            id desc = [[g_vdisp_api.cls_desc alloc] init];
+            if (!desc) {
+                strlcpy(local_err, "failed to allocate CGVirtualDisplayDescriptor", sizeof(local_err));
+            } else {
+                NSString *ns_name = [NSString stringWithUTF8String:eff_name] ?: @"Diri Agent Display";
+                if ([desc respondsToSelector:g_vdisp_api.sel_set_name]) {
+                    ((void (*)(id, SEL, NSString *))objc_msgSend)(desc, g_vdisp_api.sel_set_name, ns_name);
+                }
+                if (g_vdisp_api.sel_set_vendor_id && [desc respondsToSelector:g_vdisp_api.sel_set_vendor_id]) {
+                    ((void (*)(id, SEL, uint32_t))objc_msgSend)(desc, g_vdisp_api.sel_set_vendor_id, 0x4449u); // 'DI'
+                }
+                if (g_vdisp_api.sel_set_product_id && [desc respondsToSelector:g_vdisp_api.sel_set_product_id]) {
+                    ((void (*)(id, SEL, uint32_t))objc_msgSend)(desc, g_vdisp_api.sel_set_product_id, 0x0001u);
+                }
+                if (g_vdisp_api.sel_set_serial_number && [desc respondsToSelector:g_vdisp_api.sel_set_serial_number]) {
+                    ((void (*)(id, SEL, uint32_t))objc_msgSend)(desc, g_vdisp_api.sel_set_serial_number, serial);
+                }
+                if ([desc respondsToSelector:g_vdisp_api.sel_set_max_pixels_wide]) {
+                    ((void (*)(id, SEL, uint32_t))objc_msgSend)(desc, g_vdisp_api.sel_set_max_pixels_wide, (uint32_t)eff_w);
+                }
+                if ([desc respondsToSelector:g_vdisp_api.sel_set_max_pixels_high]) {
+                    ((void (*)(id, SEL, uint32_t))objc_msgSend)(desc, g_vdisp_api.sel_set_max_pixels_high, (uint32_t)eff_h);
+                }
+                if ([desc respondsToSelector:g_vdisp_api.sel_set_size_mm]) {
+                    CGSize mm = CGSizeMake((double)eff_w * 25.4 / 96.0, (double)eff_h * 25.4 / 96.0);
+                    ((void (*)(id, SEL, CGSize))objc_msgSend)(desc, g_vdisp_api.sel_set_size_mm, mm);
+                }
+                if (g_vdisp_api.sel_set_red_primary && [desc respondsToSelector:g_vdisp_api.sel_set_red_primary]) {
+                    ((void (*)(id, SEL, CGPoint))objc_msgSend)(desc, g_vdisp_api.sel_set_red_primary, CGPointMake(0.64, 0.33));
+                }
+                if (g_vdisp_api.sel_set_green_primary && [desc respondsToSelector:g_vdisp_api.sel_set_green_primary]) {
+                    ((void (*)(id, SEL, CGPoint))objc_msgSend)(desc, g_vdisp_api.sel_set_green_primary, CGPointMake(0.30, 0.60));
+                }
+                if (g_vdisp_api.sel_set_blue_primary && [desc respondsToSelector:g_vdisp_api.sel_set_blue_primary]) {
+                    ((void (*)(id, SEL, CGPoint))objc_msgSend)(desc, g_vdisp_api.sel_set_blue_primary, CGPointMake(0.15, 0.06));
+                }
+                if (g_vdisp_api.sel_set_white_point && [desc respondsToSelector:g_vdisp_api.sel_set_white_point]) {
+                    ((void (*)(id, SEL, CGPoint))objc_msgSend)(desc, g_vdisp_api.sel_set_white_point, CGPointMake(0.3127, 0.3290));
+                }
+
+                char qname[64];
+                snprintf(qname, sizeof(qname), "dev.diri.cua.vdisp.%u", serial);
+                q = dispatch_queue_create(qname, DISPATCH_QUEUE_SERIAL);
+                if ([desc respondsToSelector:g_vdisp_api.sel_set_dispatch_queue]) {
+                    ((void (*)(id, SEL, dispatch_queue_t))objc_msgSend)(desc, g_vdisp_api.sel_set_dispatch_queue, q);
+                }
+
+                if (g_vdisp_api.sel_set_termination_handler && [desc respondsToSelector:g_vdisp_api.sel_set_termination_handler]) {
+                    uint32_t cap_serial = serial;
+                    void (^term_block)(id, id) = ^(id d, id errObj) {
+                        (void)d; (void)errObj;
+                        id drop_disp = nil;
+                        dispatch_queue_t drop_q = nil;
+                        pthread_mutex_lock(&g_vdisp_mu);
+                        for (int i = 0; i < CUA_MAX_VIRTUAL_DISPLAYS; i++) {
+                            if (g_vdisp_slots[i].active && g_vdisp_slots[i].serial == cap_serial) {
+                                drop_disp = g_vdisp_slots[i].display_obj;
+                                drop_q = g_vdisp_slots[i].queue;
+                                g_vdisp_slots[i].active = false;
+                                g_vdisp_slots[i].display_id = 0;
+                                g_vdisp_slots[i].serial = 0;
+                                g_vdisp_slots[i].display_obj = nil;
+                                g_vdisp_slots[i].queue = nil;
+                                g_vdisp_slots[i].name[0] = '\0';
+                                break;
+                            }
+                        }
+                        pthread_mutex_unlock(&g_vdisp_mu);
+                        (void)drop_disp;
+                        (void)drop_q;
+                        drop_disp = nil;
+                        drop_q = nil;
+                    };
+                    ((void (*)(id, SEL, id))objc_msgSend)(desc, g_vdisp_api.sel_set_termination_handler, term_block);
+                }
+
+                id raw_disp = [g_vdisp_api.cls_display alloc];
+                if (!raw_disp || ![raw_disp respondsToSelector:g_vdisp_api.sel_display_init]) {
+                    strlcpy(local_err, "CGVirtualDisplay does not respond to initWithDescriptor:", sizeof(local_err));
+                } else {
+                    disp = ((id (*)(id, SEL, id))objc_msgSend)(raw_disp, g_vdisp_api.sel_display_init, desc);
+                }
+
+                if (!disp && local_err[0] == '\0') {
+                    strlcpy(local_err, "CGVirtualDisplay initWithDescriptor: returned nil", sizeof(local_err));
+                } else if (disp) {
+                    id raw_mode = [g_vdisp_api.cls_mode alloc];
+                    id mode = nil;
+                    if (raw_mode && [raw_mode respondsToSelector:g_vdisp_api.sel_mode_init]) {
+                        mode = ((id (*)(id, SEL, uint32_t, uint32_t, double))objc_msgSend)(
+                            raw_mode, g_vdisp_api.sel_mode_init, (uint32_t)eff_w, (uint32_t)eff_h, 60.0
+                        );
+                    }
+                    id settings = [[g_vdisp_api.cls_settings alloc] init];
+                    if (!mode || !settings) {
+                        strlcpy(local_err, "failed to construct CGVirtualDisplayMode/Settings", sizeof(local_err));
+                    } else {
+                        if (g_vdisp_api.sel_settings_set_hidpi && [settings respondsToSelector:g_vdisp_api.sel_settings_set_hidpi]) {
+                            ((void (*)(id, SEL, uint32_t))objc_msgSend)(settings, g_vdisp_api.sel_settings_set_hidpi, 0u);
+                        }
+                        if ([settings respondsToSelector:g_vdisp_api.sel_settings_set_modes]) {
+                            ((void (*)(id, SEL, id))objc_msgSend)(settings, g_vdisp_api.sel_settings_set_modes, @[mode]);
+                        }
+                        BOOL applied = NO;
+                        if ([disp respondsToSelector:g_vdisp_api.sel_display_apply_settings]) {
+                            applied = ((BOOL (*)(id, SEL, id))objc_msgSend)(disp, g_vdisp_api.sel_display_apply_settings, settings);
+                        }
+                        if (!applied) {
+                            strlcpy(local_err, "CGVirtualDisplay applySettings: returned NO", sizeof(local_err));
+                        } else if ([disp respondsToSelector:g_vdisp_api.sel_display_id]) {
+                            did = ((uint32_t (*)(id, SEL))objc_msgSend)(disp, g_vdisp_api.sel_display_id);
+                            if (did == 0) {
+                                strlcpy(local_err, "CGVirtualDisplay returned displayID 0", sizeof(local_err));
+                            } else {
+                                ok_created = true;
+                            }
+                        } else {
+                            strlcpy(local_err, "CGVirtualDisplay missing displayID selector", sizeof(local_err));
+                        }
+                    }
+                }
+            }
+        } @catch (NSException *ex) {
+            snprintf(local_err, sizeof(local_err), "CGVirtualDisplay exception: %s",
+                     ex.reason ? ex.reason.UTF8String : (ex.name ? ex.name.UTF8String : "unknown"));
+            ok_created = false;
+        }
+    }
+
+    if (!ok_created) {
+        pthread_mutex_lock(&g_vdisp_mu);
+        if (g_vdisp_slots[slot_idx].serial == serial) {
+            g_vdisp_slots[slot_idx].active = false;
+            g_vdisp_slots[slot_idx].serial = 0;
+            g_vdisp_slots[slot_idx].display_id = 0;
+            g_vdisp_slots[slot_idx].display_obj = nil;
+            g_vdisp_slots[slot_idx].queue = nil;
+            g_vdisp_slots[slot_idx].name[0] = '\0';
+        }
+        pthread_mutex_unlock(&g_vdisp_mu);
+        disp = nil;
+        q = nil;
+        copy_lit(err_buf, err_cap, local_err[0] ? local_err : "failed to create virtual display");
+        return false;
+    }
+
+    // Store strong ref before polling online state so the display stays alive.
+    pthread_mutex_lock(&g_vdisp_mu);
+    if (g_vdisp_slots[slot_idx].active && g_vdisp_slots[slot_idx].serial == serial) {
+        g_vdisp_slots[slot_idx].display_id = did;
+        g_vdisp_slots[slot_idx].display_obj = disp;
+        g_vdisp_slots[slot_idx].queue = q;
+    }
+    pthread_mutex_unlock(&g_vdisp_mu);
+
+    // Wait briefly until CoreGraphics registers the new display in CGGetOnlineDisplayList
+    // with non-empty bounds so immediate window moves never race WindowServer bring-up.
+    CGRect bounds = CGRectZero;
+    bool online = false;
+    for (int i = 0; i < 200; i++) {
+        if (cua_vdisp_display_online((CGDirectDisplayID)did, &bounds) &&
+            bounds.size.width > 0.0 && bounds.size.height > 0.0) {
+            online = true;
+            break;
+        }
+        usleep(5000);
+    }
+
+    if (!online) {
+        (void)cua_hal_virtual_display_remove(did, NULL, 0);
+        copy_lit(err_buf, err_cap, "virtual display did not come online in CGGetOnlineDisplayList");
+        return false;
+    }
+
+    if (out_info) {
+        out_info->display_id = did;
+        out_info->width      = (int32_t)lround(bounds.size.width);
+        out_info->height     = (int32_t)lround(bounds.size.height);
+        out_info->origin_x   = (float)bounds.origin.x;
+        out_info->origin_y   = (float)bounds.origin.y;
+        out_info->hi_dpi     = false;
+        strlcpy(out_info->name, eff_name, sizeof(out_info->name));
+    }
+    return true;
+}
+
+int32_t cua_hal_virtual_display_list(CuaVirtualDisplayInfo *out, int32_t cap) {
+    id stale_objs[CUA_MAX_VIRTUAL_DISPLAYS];
+    dispatch_queue_t stale_qs[CUA_MAX_VIRTUAL_DISPLAYS];
+    int stale_n = 0;
+    int32_t count = 0;
+
+    pthread_mutex_lock(&g_vdisp_mu);
+    for (int i = 0; i < CUA_MAX_VIRTUAL_DISPLAYS; i++) {
+        CuaVirtualDisplaySlot *s = &g_vdisp_slots[i];
+        if (!s->active || s->display_id == 0) continue;
+        CGRect bounds = CGRectZero;
+        if (!cua_vdisp_display_online((CGDirectDisplayID)s->display_id, &bounds)) {
+            stale_objs[stale_n] = s->display_obj;
+            stale_qs[stale_n] = s->queue;
+            stale_n++;
+            s->active = false;
+            s->display_id = 0;
+            s->serial = 0;
+            s->display_obj = nil;
+            s->queue = nil;
+            s->name[0] = '\0';
+            continue;
+        }
+        if (out && count < cap) {
+            CuaVirtualDisplayInfo *dst = &out[count];
+            memset(dst, 0, sizeof(*dst));
+            dst->display_id = s->display_id;
+            dst->width      = (bounds.size.width > 0.0) ? (int32_t)lround(bounds.size.width) : s->width;
+            dst->height     = (bounds.size.height > 0.0) ? (int32_t)lround(bounds.size.height) : s->height;
+            dst->origin_x   = (float)bounds.origin.x;
+            dst->origin_y   = (float)bounds.origin.y;
+            dst->hi_dpi     = s->hi_dpi;
+            strlcpy(dst->name, s->name, sizeof(dst->name));
+        }
+        count++;
+    }
+    pthread_mutex_unlock(&g_vdisp_mu);
+
+    @autoreleasepool {
+        for (int i = 0; i < stale_n; i++) {
+            stale_objs[i] = nil;
+            stale_qs[i] = nil;
+        }
+    }
+    return (out && cap > 0 && count > cap) ? cap : count;
+}
+
+bool cua_hal_virtual_display_remove(uint32_t display_id, char *err_buf, int32_t err_cap) {
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (display_id == 0) {
+        copy_lit(err_buf, err_cap, "display_id must be non-zero");
+        return false;
+    }
+
+    id drop_obj = nil;
+    dispatch_queue_t drop_q = nil;
+    bool found = false;
+
+    pthread_mutex_lock(&g_vdisp_mu);
+    for (int i = 0; i < CUA_MAX_VIRTUAL_DISPLAYS; i++) {
+        if (g_vdisp_slots[i].active && g_vdisp_slots[i].display_id == display_id) {
+            drop_obj = g_vdisp_slots[i].display_obj;
+            drop_q = g_vdisp_slots[i].queue;
+            g_vdisp_slots[i].active = false;
+            g_vdisp_slots[i].display_id = 0;
+            g_vdisp_slots[i].serial = 0;
+            g_vdisp_slots[i].display_obj = nil;
+            g_vdisp_slots[i].queue = nil;
+            g_vdisp_slots[i].name[0] = '\0';
+            found = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_vdisp_mu);
+
+    if (!found) {
+        copy_lit(err_buf, err_cap, "virtual display not found");
+        return false;
+    }
+
+    // Releasing the CGVirtualDisplay instance tears down the virtual display in WindowServer.
+    @autoreleasepool {
+        (void)drop_obj;
+        (void)drop_q;
+        drop_obj = nil;
+        drop_q = nil;
+    }
+
+    for (int i = 0; i < 120; i++) {
+        if (!cua_vdisp_display_online((CGDirectDisplayID)display_id, NULL)) break;
+        usleep(5000);
+    }
+    return true;
+}
+
+void cua_hal_virtual_display_remove_all(void) {
+    cua_vdisp_cleanup_all();
+}
+
+static bool cua_rect_center_in_display(CGRect win_rect, CGRect disp_rect) {
+    CGPoint c = CGPointMake(
+        win_rect.origin.x + win_rect.size.width * 0.5,
+        win_rect.origin.y + win_rect.size.height * 0.5
+    );
+    return CGRectContainsPoint(disp_rect, c);
+}
+
+static bool cua_vdisp_window_bounds_fast(uint32_t window_id, CGRect *out_rect) {
+    if (cua_sl_get_window_bounds(window_id, out_rect)) return true;
+    return cua_window_bounds(window_id, out_rect);
+}
+
+bool cua_hal_move_window_to_display(
+    int32_t pid,
+    uint32_t window_id,
+    uint32_t display_id,
+    char *err_buf,
+    int32_t err_cap
+) {
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (window_id == 0) {
+        copy_lit(err_buf, err_cap, "window_id must be non-zero");
+        return false;
+    }
+    if (display_id == 0) {
+        copy_lit(err_buf, err_cap, "display_id must be non-zero");
+        return false;
+    }
+
+    CGRect db = CGRectZero;
+    if (!cua_vdisp_display_online((CGDirectDisplayID)display_id, &db) ||
+        db.size.width <= 0.0 || db.size.height <= 0.0) {
+        copy_lit(err_buf, err_cap, "target display is not online");
+        return false;
+    }
+
+    CuaWindowInfo wi;
+    memset(&wi, 0, sizeof(wi));
+    if (!cua_hal_get_window_info(window_id, &wi)) {
+        copy_lit(err_buf, err_cap, "target window not found");
+        return false;
+    }
+    int32_t target_pid = (pid > 0) ? pid : wi.pid;
+    if (target_pid <= 0) {
+        copy_lit(err_buf, err_cap, "could not resolve target window pid");
+        return false;
+    }
+
+    double target_w = (wi.w > 0.0 && (double)wi.w <= db.size.width) ? (double)wi.w : db.size.width;
+    double target_h = (wi.h > 0.0 && (double)wi.h <= db.size.height) ? (double)wi.h : db.size.height;
+    double pad_x = fmax(0.0, fmin(24.0, (db.size.width - target_w) * 0.5));
+    double pad_y = fmax(0.0, fmin(24.0, (db.size.height - target_h) * 0.5));
+    CGPoint target_pt = CGPointMake(floor(db.origin.x + pad_x), floor(db.origin.y + pad_y));
+    CGSize target_sz = CGSizeMake(floor(target_w), floor(target_h));
+    bool need_resize = (wi.w > 0.0 && (double)wi.w > db.size.width) ||
+                       (wi.h > 0.0 && (double)wi.h > db.size.height);
+
+    // 1. Primary path: Accessibility kAXPositionAttribute (+ optional kAXSizeAttribute clamp).
+    // Updates AppKit's frame cleanly without activating the app or moving the physical cursor.
+    if (AXIsProcessTrusted()) {
+        bool ax_set_ok = false;
+        @autoreleasepool {
+            AXUIElementRef app = AXUIElementCreateApplication(target_pid);
+            if (app) {
+                AXUIElementRef win = ax_window_for_id(app, target_pid, window_id);
+                if (win) {
+                    AXUIElementSetMessagingTimeout(win, 0.5f);
+                    if (need_resize) {
+                        AXValueRef sz_val = AXValueCreate(kAXValueTypeCGSize, &target_sz);
+                        if (sz_val) {
+                            (void)AXUIElementSetAttributeValue(win, kAXSizeAttribute, sz_val);
+                            CFRelease(sz_val);
+                        }
+                    }
+                    AXValueRef pt_val = AXValueCreate(kAXValueTypeCGPoint, &target_pt);
+                    if (pt_val) {
+                        ax_set_ok = (AXUIElementSetAttributeValue(win, kAXPositionAttribute, pt_val) == kAXErrorSuccess);
+                        CFRelease(pt_val);
+                    }
+                    CFRelease(win);
+                }
+                CFRelease(app);
+            }
+        }
+        if (ax_set_ok) {
+            for (int i = 0; i < 16; i++) {
+                CGRect actual = CGRectZero;
+                if (cua_vdisp_window_bounds_fast(window_id, &actual) && cua_rect_center_in_display(actual, db)) {
+                    return true;
+                }
+                usleep(2500);
+            }
+        }
+    }
+
+    // 2. Fallback: SkyLight SLSMoveWindow for non-AX / borderless panels.
+    if (cua_sl_move_window(window_id, target_pt)) {
+        for (int i = 0; i < 16; i++) {
+            CGRect actual = CGRectZero;
+            if (cua_vdisp_window_bounds_fast(window_id, &actual) && cua_rect_center_in_display(actual, db)) {
+                return true;
+            }
+            usleep(2500);
+        }
+    }
+
+    copy_lit(err_buf, err_cap, "could not move window onto virtual display (check Accessibility permission)");
+    return false;
 }

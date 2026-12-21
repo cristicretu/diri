@@ -1633,7 +1633,12 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		if (is_floating && app.sb_drag.kind == .Group && app.sb_drag.src_idx == grp) || sb_settling(app, .Group, grp) do continue
 		hr := sg.group_hdr_r[grp]
 		hr.y += app.groups[grp].y_off_sp.value
-		if visible(hr, vp_top, vp_bot) do sbg_draw_folder_header(dl, sg, app, grp, hr, th, sm, mx, my, hov_ok && rect_contains(hr, mx, my), 0)
+		if visible(hr, vp_top, vp_bot) {
+			ga := arrive_group_alpha(grp) // welcome_arrive.odin: a first run's project shows with its first row
+			q0 := dl.count
+			if ga > 0 do sbg_draw_folder_header(dl, sg, app, grp, hr, th, sm, mx, my, hov_ok && rect_contains(hr, mx, my), 0)
+			arrive_fade_since(dl, q0, ga)
+		}
 		mr := g.more_r[grp]
 		if mr.w > 0 {
 			mr.y += app.groups[grp].y_off_sp.value

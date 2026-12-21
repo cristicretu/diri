@@ -155,7 +155,7 @@ pi_run_free :: proc(j: ^Daemon_Job) {
 @(private = "file")
 pi_send :: proc(job: ^Daemon_Job, line: string) -> bool {
 	if job.stdin_fd <= 0 do return false
-	if !daemon_send_line(job.stdin_fd, line) {
+	if !daemon_job_send_line(job.stdin_fd, line) { // daemon_out.odin: queued, never waits for the agent
 		diri_fd_close(job.stdin_fd)
 		job.stdin_fd = -1
 		return false
@@ -565,7 +565,7 @@ pi_close :: proc(job: ^Daemon_Job) {
 	r.phase = .Closing
 	r.close_at_ms = pi_now_ms()
 	if job.stdin_fd > 0 {
-		diri_fd_close(job.stdin_fd)
+		daemon_job_close_stdin(job.stdin_fd) // daemon_out.odin: after what is queued
 		job.stdin_fd = -1
 	}
 }

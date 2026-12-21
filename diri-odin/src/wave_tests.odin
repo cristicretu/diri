@@ -69,7 +69,7 @@ wave_test_run :: proc(t: ^testing.T) {
 	g_app.onboarding_completed = true
 	testing.expect(t, diri_os_headless_init(1, 1), "Metal headless")
 
-	Run :: struct {quads: [^]Quad, cap: i32, w, h: f32}
+	Run :: struct {quads: [^]Quad, cap: i32, qc: i32, bg: [4]f32, w, h: f32}
 	r := Run{w = 1280, h = 800}
 	r.quads = diri_os_headless_quad_buf(&r.cap)
 	frame :: proc(r: ^Run, evs: []Event = nil, dt: f32 = 1.0 / 60) {
@@ -78,22 +78,16 @@ wave_test_run :: proc(t: ^testing.T) {
 		dark: bool
 		_ = app_frame(raw_data(evs), i32(len(evs)), r.w, r.h, dt, r.quads, r.cap, &qc, &bg, &dark, &ime)
 		_ = diri_os_headless_frame_gpu_ms(qc, r.w, r.h, &bg)
+		r.qc, r.bg = qc, bg
 	}
+	// The wave from a Done-sized button at the bottom left: pressed (it leans to the press) or from
+	// the keyboard (it doesn't).
 	press_done :: proc(r: ^Run, key := false, reduce := false) {
 		g_wave_headless = true
-		welcome_open(&g_app, true)
-		wl_set_section(.More)
 		for _ in 0 ..< 3 do frame(r)
-		wl.reduce = reduce
-		b := wl_hit_rect(WL_ID_CONTINUE)
-		if key {
-			frame(r, {Event{kind = .Key_Down, key = .Enter}})
-			return
-		}
-		x, y := b.x + 20, b.y + 10
-		frame(r, {Event{kind = .Mouse_Move, x = x, y = y}})
-		frame(r, {Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)}})
-		frame(r, {Event{kind = .Mouse_Up, x = x, y = y}})
+		b := Rect{64, 724, 112, 36}
+		wave_start(b, key ? nil : [2]f32{b.x + 20, b.y + 10}, r.w, r.h, reduce)
+		_ = diri_os_headless_frame_gpu_ms(r.qc, r.w, r.h, &r.bg) // the frame it starts in, drawn: its picture
 	}
 
 	// To the end: pictures while it needs them, nothing after.
