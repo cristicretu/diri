@@ -372,43 +372,34 @@ wl_test_rex_preference_toggle :: proc(t: ^testing.T) {
 		wl_make_fixture(home)
 		os.remove(wl_rex_on_path())
 		defer os.remove(wl_rex_on_path())
+		wl_test_notes_reset() // the arrival brings the fixture's 1.0 notes into the shared test data dir
+		defer wl_test_notes_reset()
 
-		// Unticking Rex does not import Rex panes and leaves rex_import_on absent.
+		// A first run brings Rex over and turns on its launch-time import.
 		wl_test_app(home)
 		defer d1_rows_destroy(&g_app.d1_rows)
 		welcome_open(&g_app, false)
 		testing.expect(t, wl_plan_found(&wl.plan, .Rex))
-		wl.choices.import_on[.Diri1] = false
-		wl.choices.import_on[.History] = false
-		wl.choices.import_on[.Herdr] = false
-		wl.choices.import_on[.Rex] = false
-		wl_done()
-		testing.expect(t, !os.exists(wl_rex_on_path()), "unticked Rex does not enable launch import")
-		for ai in 0 ..< g_app.agent_count {
-			testing.expect(t, !strings.has_prefix(row_diri1_source(&g_app.agents[ai]), "rex:"))
+		th := theme_current(&g_app)
+		wl_arrive(&th, 1280, 800, true)
+		arrive_finish()
+		rex :: proc() -> (n: int) {
+			for ai in 0 ..< g_app.agent_count do if strings.has_prefix(row_diri1_source(&g_app.agents[ai]), "rex:") do n += 1
+			return
 		}
+		testing.expect(t, os.exists(wl_rex_on_path()), "Rex brought over enables launch import")
+		testing.expect_value(t, rex(), 3)
 
-		// Re-opening Welcome and leaving Rex ticked enables launch import and imports the 3 panes.
-		welcome_open(&g_app, true)
-		wl.choices.import_on[.Diri1] = false
-		wl.choices.import_on[.History] = false
-		wl.choices.import_on[.Herdr] = false
-		wl_done()
-		testing.expect(t, os.exists(wl_rex_on_path()), "ticked Rex enables launch import")
-		rex_n := 0
-		for ai in 0 ..< g_app.agent_count {
-			if strings.has_prefix(row_diri1_source(&g_app.agents[ai]), "rex:") do rex_n += 1
-		}
-		testing.expect_value(t, rex_n, 3)
+		// Its word in the first line takes it back: no rows, no launch import.
+		wl_import_source_set(&g_app, .Rex, false)
+		testing.expect(t, !os.exists(wl_rex_on_path()), "taking Rex back removes the marker")
+		testing.expect_value(t, rex(), 0)
 
-		// Unticking again removes rex_import_on.
-		welcome_open(&g_app, true)
-		wl.choices.import_on[.Diri1] = false
-		wl.choices.import_on[.History] = false
-		wl.choices.import_on[.Herdr] = false
-		wl.choices.import_on[.Rex] = false
-		wl_done()
-		testing.expect(t, !os.exists(wl_rex_on_path()), "unticking Rex removes marker")
+		// Again: the same three panes, and the marker.
+		wl_import_source_set(&g_app, .Rex, true)
+		testing.expect(t, os.exists(wl_rex_on_path()))
+		testing.expect_value(t, rex(), 3)
+		wl_import_forget()
 		os.remove(wl_diri1_off_path())
 		os.remove(wl_herdr_on_path())
 	}

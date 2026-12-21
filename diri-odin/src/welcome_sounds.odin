@@ -42,8 +42,9 @@ WL_SCALE := [10]f32{587.33, 659.26, 739.99, 783.99, 880.0, 987.77, 1108.73, 1174
 
 wl_sfx :: proc(kind: Wl_Sfx, index := 0) {
 	if wl.muted || wl.headless do return
-	if wl.elapsed - wl_sfx_last[kind] < WL_SFX_GAP[kind] && wl_sfx_last[kind] > 0 do return
-	wl_sfx_last[kind] = wl.elapsed
+	now := f32(g_app.elapsed_sec)
+	if now - wl_sfx_last[kind] < WL_SFX_GAP[kind] && wl_sfx_last[kind] > 0 do return
+	wl_sfx_last[kind] = now
 	wl_sfx_plays += 1
 	samples := wl_synth_sfx(kind, index, wl_sfx_detune(wl_sfx_plays), context.temp_allocator)
 	_ = diri_os_sfx_play(raw_data(samples), i32(len(samples) / 2), WL_SYNTH_RATE, WL_SFX_VOL[kind])
