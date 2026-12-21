@@ -16,15 +16,9 @@ import "core:math"
 term_is_zero_width :: proc(r: rune) -> bool {
 	if r == 0 || (r >= 0x0001 && r <= 0x001F) || (r >= 0x007F && r <= 0x009F) do return true
 	if r == 0x00AD do return false // soft hyphen occupies 1 column in terminals
-	// Combining Diacritical Marks & common zero-width format/variation selectors
+	if term_is_mark(r) do return true // Thai/Indic vowel signs and tone marks, accents (terminal_mark_table.odin)
+	// Zero-width format characters & variation selectors
 	switch r {
-	case 0x0300 ..= 0x036F: return true // Combining Diacritical Marks
-	case 0x0483 ..= 0x0489: return true // Cyrillic combining
-	case 0x0591 ..= 0x05BD, 0x05BF, 0x05C1 ..= 0x05C2, 0x05C4 ..= 0x05C5, 0x05C7: return true
-	case 0x0610 ..= 0x061A, 0x064B ..= 0x065F, 0x0670, 0x06D6 ..= 0x06DC, 0x06DF ..= 0x06E4, 0x06E7 ..= 0x06E8, 0x06EA ..= 0x06ED: return true
-	case 0x0711, 0x0730 ..= 0x074A: return true
-	case 0x1AB0 ..= 0x1AFF: return true // Combining Diacritical Marks Extended
-	case 0x1DC0 ..= 0x1DFF: return true // Combining Diacritical Marks Supplement
 	case 0x200B ..= 0x200F: return true // ZWSP, ZWNJ, ZWJ, LRM, RLM
 	case 0x202A ..= 0x202E: return true // Bidi embedding/override
 	case 0x2060 ..= 0x206F: return true // Word joiner, invisible ops
@@ -33,6 +27,23 @@ term_is_zero_width :: proc(r: rune) -> bool {
 	case 0xFE20 ..= 0xFE2F: return true // Combining Half Marks
 	case 0xFEFF: return true            // BOM / ZWNBSP
 	case 0xE0100 ..= 0xE01EF: return true // Variation Selectors Supplement
+	}
+	return false
+}
+
+// A combining mark: it draws on the character before it (term_put_rune keeps it in that cell).
+term_is_mark :: proc(r: rune) -> bool {
+	lo, hi := 0, len(TERM_MARK_RANGES)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		rg := TERM_MARK_RANGES[mid]
+		if r < rg[0] {
+			hi = mid
+		} else if r > rg[1] {
+			lo = mid + 1
+		} else {
+			return true
+		}
 	}
 	return false
 }

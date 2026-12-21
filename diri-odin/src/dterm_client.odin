@@ -49,8 +49,8 @@ dc_connect :: proc(sock: string) -> i32 {
 @(private = "file")
 dc_send_hello :: proc(ts: ^Term_Session, fd: i32, keep_size := false) -> bool {
 	line := keep_size \
-		? fmt.tprintf("%s,\"cols\":%d,\"rows\":%d,\"keep_size\":true,\"dark\":%v,\"links\":%d}}\n", ts.dterm_hello, ts.primary.cols, ts.primary.rows, ts.dark_mode_hint, TERM_MAX_HYPERLINKS) \
-		: fmt.tprintf("%s,\"cols\":%d,\"rows\":%d,\"dark\":%v,\"links\":%d}}\n", ts.dterm_hello, ts.primary.cols, ts.primary.rows, ts.dark_mode_hint, TERM_MAX_HYPERLINKS)
+		? fmt.tprintf("%s,\"cols\":%d,\"rows\":%d,\"keep_size\":true,\"dark\":%v,\"links\":%d,\"clusters\":1}}\n", ts.dterm_hello, ts.primary.cols, ts.primary.rows, ts.dark_mode_hint, TERM_MAX_HYPERLINKS) \
+		: fmt.tprintf("%s,\"cols\":%d,\"rows\":%d,\"dark\":%v,\"links\":%d,\"clusters\":1}}\n", ts.dterm_hello, ts.primary.cols, ts.primary.rows, ts.dark_mode_hint, TERM_MAX_HYPERLINKS)
 	return diri_fd_write_all(fd, raw_data(line), i32(len(line))) == 0
 }
 

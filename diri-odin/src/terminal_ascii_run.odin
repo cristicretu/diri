@@ -442,7 +442,7 @@ term_put_text_run :: #force_no_inline proc(ts: ^Term_Session, data: []u8) -> int
 	for i < n_data {
 		b := data[i]
 
-		// 1. ASCII fast path (printable + inline combining-mark skip + \n, \r, \t)
+		// 1. ASCII fast path (printable + \n, \r, \t)
 		if b < 0x80 {
 			if b >= 0x20 && b < 0x7F {
 				if !wrap && row_clean && x + 1 < cols {
@@ -451,20 +451,6 @@ term_put_text_run :: #force_no_inline proc(ts: ^Term_Session, data: []u8) -> int
 					x += 1
 					wrote_row = true
 					i += 1
-					// Skip any immediately following U+0300..U+036F combining marks in place!
-					for i + 2 <= n_data {
-						c0 := data[i]
-						if c0 == 0xCC {
-							if (data[i + 1] & 0xC0) != 0x80 do break
-							i += 2
-						} else if c0 == 0xCD {
-							c1 := data[i + 1]
-							if c1 < 0x80 || c1 >= 0xB0 do break
-							i += 2
-						} else {
-							break
-						}
-					}
 					continue
 				}
 				if wrap {
@@ -555,26 +541,16 @@ term_put_text_run :: #force_no_inline proc(ts: ^Term_Session, data: []u8) -> int
 			break
 		}
 
-		// 2. Combining Diacritical Marks U+0300..U+036F (0xCC 0x80..0xBF, 0xCD 0x80..0xAF): width 0!
+		// 2. Combining Diacritical Marks U+0300..U+036F (0xCC 0x80..0xBF, 0xCD 0x80..0xAF): width 0, kept
+		//    on the character before them (terminal_clusters.odin)
 		if b == 0xCC || b == 0xCD {
 			if i + 1 >= n_data do break
 			b1 := data[i + 1]
 			if (b1 & 0xC0) != 0x80 do break
 			if b == 0xCC || b1 < 0xB0 {
 				i += 2
-				for i + 2 <= n_data {
-					c0 := data[i]
-					c1 := data[i + 1]
-					if c0 == 0xCC {
-						if (c1 & 0xC0) != 0x80 do break
-						i += 2
-					} else if c0 == 0xCD {
-						if c1 < 0x80 || c1 >= 0xB0 do break
-						i += 2
-					} else {
-						break
-					}
-				}
+				sc.cur_x, sc.cur_y, sc.wrap_next = x, y, wrap
+				term_put_mark(ts, sc, rune(b & 0x1F) << 6 | rune(b1 & 0x3F))
 				continue
 			}
 			// U+0370..U+037F: always width 1
@@ -863,7 +839,13 @@ term_put_text_run :: #force_no_inline proc(ts: ^Term_Session, data: []u8) -> int
 			break
 		}
 		i += n
-		if w == 0 do continue // zero-width marks do not advance (term_put_rune)
+		if w == 0 { // zero-width: does not advance; a combining mark joins the character before it
+			if r >= 0x300 && term_is_mark(r) {
+				sc.cur_x, sc.cur_y, sc.wrap_next = x, y, wrap
+				term_put_mark(ts, sc, r)
+			}
+			continue
+		}
 
 		if w == 1 {
 			if wrap {

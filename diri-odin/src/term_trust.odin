@@ -45,7 +45,7 @@ fam_answer_trust :: proc(t: ^Dterm, now: i64) -> bool {
 	f := &t.fam
 	if !f.opened || !t.running || t.ts == nil || f.keyed || f.trust_keys >= TERM_TRUST_KEYS_MAX do return false
 	if len(f.inbox) == 0 || f.inbox[0].pasted || fam_agent(t) != .Claude do return false
-	key := term_claude_trust_key(term_extract_screen_lines(term_active_screen(t.ts)))
+	key := term_claude_trust_key(term_extract_screen_lines(t.ts, term_active_screen(t.ts)))
 	if key == .None do return false
 	if now >= f.trust_ms {
 		if f.trust_ms > 0 { // the first look only notes that it is there

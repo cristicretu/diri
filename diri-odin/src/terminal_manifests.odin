@@ -83,7 +83,7 @@ term_strip_box_line :: proc(line: string) -> (string, bool) {
 }
 
 // Extract plain-text lines from the active terminal screen (trims trailing spaces per row)
-term_extract_screen_lines :: proc(sc: ^Term_Screen, allocator := context.temp_allocator) -> []string {
+term_extract_screen_lines :: proc(ts: ^Term_Session, sc: ^Term_Screen, allocator := context.temp_allocator) -> []string {
 	if sc == nil || sc.rows <= 0 || sc.cols <= 0 do return nil
 	lines := make([dynamic]string, 0, sc.rows, allocator)
 	for y in 0 ..< sc.rows {
@@ -108,7 +108,7 @@ term_extract_screen_lines :: proc(sc: ^Term_Screen, allocator := context.temp_al
 			if c.wide_cont do continue
 			r := c.ch
 			if r == 0 do r = ' '
-			strings.write_rune(&sb, r)
+			term_write_cell_rune(&sb, ts, r)
 		}
 		append(&lines, strings.to_string(sb))
 	}
