@@ -198,6 +198,7 @@ foreign cua_shims {
 	cua_hal_list_windows           :: proc(out: ^Cua_Window_Info, cap: i32) -> i32 ---
 	cua_hal_get_window_info        :: proc(window_id: u32, out: ^Cua_Window_Info) -> bool ---
 	cua_hal_read_ax_tree           :: proc(pid: i32, window_id: u32, out: ^Cua_Raw_Node, cap: i32, max_depth: i32, timeout_ms: i32) -> i32 ---
+	cua_hal_read_ax_tree_ex        :: proc(pid: i32, window_id: u32, out: ^Cua_Raw_Node, cap: i32, max_depth: i32, timeout_ms: i32, query: cstring) -> i32 ---
 	cua_hal_ax_press               :: proc(pid: i32, native_id: u64) -> bool ---
 	cua_hal_ax_set_value           :: proc(pid: i32, native_id: u64, value: cstring) -> bool ---
 	cua_hal_ax_click               :: proc(pid: i32, window_id: u32, native_id: u64, is_right, is_double: bool, method_out: [^]u8, method_cap: i32) -> i32 ---
@@ -378,7 +379,7 @@ cua_extract_pdf_text :: proc(path_or_url: string, max_chars := 32000, allocator 
 raw_nodes_to_ui :: proc(raw: []Cua_Raw_Node, allocator := context.temp_allocator) -> []Ui_Node {
 	out := make([]Ui_Node, len(raw), allocator)
 	for i := 0; i < len(raw); i += 1 {
-		r := raw[i]
+		r := &raw[i]
 		aid := cstr_buf_to_string(r.automation_id[:])
 		url := cstr_buf_to_string(r.url[:])
 		out[i] = Ui_Node{
@@ -1219,6 +1220,7 @@ registry_observe_with_stats :: proc(
 	allocator := context.allocator,
 	find := "",
 	interactive_only := false,
+	role_filter := "",
 ) -> (text: string, stats: Ui_Diff_Stats, err_msg: string) {
 	sess, lerr := session_acquire(sm, surface_id, agent_id)
 	if lerr != "" do return "", {}, lerr
@@ -1226,6 +1228,8 @@ registry_observe_with_stats :: proc(
 	info, found := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator)
 	if !found do return "", {}, fmt.tprintf("surface not found: %s", surface_id)
 	trace_app(info.app_or_url)
+	find_trimmed := strings.trim_space(find)
+	has_query := len(find_trimmed) > 0
 
 	raw_nodes: []Ui_Node
 	switch info.kind {
@@ -1252,18 +1256,18 @@ registry_observe_with_stats :: proc(
 		raw_buf := make([]Cua_Raw_Node, MAX_NODES, context.temp_allocator)
 		cnt: i32 = 0
 		if !use_vision {
-			cnt = cua_hal_read_ax_tree(info.pid, info.window_id, &raw_buf[0], MAX_NODES, 24, 450)
+			c_query: cstring = has_query ? strings.clone_to_cstring(find_trimmed, context.temp_allocator) : nil
+			cnt = cua_hal_read_ax_tree_ex(info.pid, info.window_id, &raw_buf[0], MAX_NODES, 24, 450, c_query)
 		}
 		ax_nodes := raw_nodes_to_ui(raw_buf[:cnt], context.temp_allocator)
 		// Smart Hybrid AX + Reflex/Vision ANE OCR:
-		//  - When `use_vision` or `< 3` non-chrome AX nodes: merge Reflex/Vision OCR (canvas/game apps).
-		//  - When `mode == .Tree` (snapshot) on a large window (>= 300x300) returns `< 6` AX nodes
-		//    AND `diri-reflex` daemon is already listening: auto-fuse ~25ms `reflex_sidecar_ocr_nodes`
-		//    with IoU dedup so sparse SwiftUI apps (like Weather.app) are immediately readable!
+		//  - When `use_vision` or (unfiltered and `< 3` non-chrome AX nodes): merge Reflex/Vision OCR.
+		//  - When `has_query` is active, a small match count (0..2) is expected and must NOT trigger
+		//    the sparse-AX Vision OCR fallback!
 		content_cnt := count_content_nodes(ax_nodes)
 		large_win := info.viewport_w >= 300 && info.viewport_h >= 300
-		sparse_ax_reflex := !use_vision && mode == .Tree && large_win && content_cnt < 6 && info.window_id != 0 && reflex_sidecar_daemon_listening()
-		if use_vision || content_cnt < 3 || sparse_ax_reflex {
+		sparse_ax_reflex := !use_vision && !has_query && mode == .Tree && large_win && content_cnt < 6 && info.window_id != 0 && reflex_sidecar_daemon_listening()
+		if use_vision || (!has_query && content_cnt < 3) || sparse_ax_reflex {
 			ocr_nodes: []Ui_Node
 			got_ocr := false
 			used_reflex := false
@@ -1345,13 +1349,13 @@ registry_observe_with_stats :: proc(
 		return "", {}, "remote surface proxy requires an active host connection"
 	}
 
-	prev, curr := session_commit_snapshot(sess, info.kind, info.title, info.app_or_url, raw_nodes, max_nodes)
-	if mode == .Diff && prev != nil && len(find) == 0 && !interactive_only {
+	prev, curr := session_commit_snapshot(sess, info.kind, info.title, info.app_or_url, raw_nodes, max_nodes, find_trimmed)
+	if mode == .Diff && prev != nil && len(find_trimmed) == 0 && len(role_filter) == 0 && !interactive_only {
 		text, stats = format_snapshot_diff(prev, curr, allocator)
 		return text, stats, ""
 	}
 	stats.added = len(curr.nodes)
-	return format_snapshot_tree(curr, allocator, find, interactive_only), stats, ""
+	return format_snapshot_tree(curr, allocator, find, interactive_only, role_filter), stats, ""
 }
 
 registry_observe :: proc(
@@ -1364,8 +1368,9 @@ registry_observe :: proc(
 	allocator := context.allocator,
 	find := "",
 	interactive_only := false,
+	role_filter := "",
 ) -> (text: string, err_msg: string) {
-	t, _, e := registry_observe_with_stats(reg, sm, surface_id, agent_id, mode, max_nodes, allocator, find, interactive_only)
+	t, _, e := registry_observe_with_stats(reg, sm, surface_id, agent_id, mode, max_nodes, allocator, find, interactive_only, role_filter)
 	return t, e
 }
 

@@ -118,8 +118,9 @@ Node_Flag :: enum u16 {
 	Ocr_Derived   = 6,
 	Expanded      = 7,
 	Selected      = 8,
-	Secure        = 9,
-	Window_Chrome = 10,
+	Secure         = 9,
+	Window_Chrome  = 10,
+	Menu_Collapsed = 11,
 }
 
 Node_Flags :: bit_set[Node_Flag; u16]
@@ -140,7 +141,7 @@ Ui_Node :: struct {
 	bounds:        Rect,
 	label:         string,
 	value:         string,
-	automation_id: string, // macOS AXIdentifier / UIA AutomationId when present
+	automation_id: string, // macOS AXIdentifier / UIA AutomationId / AT-SPI accessible_id when present
 	url:           string, // AXURL on Link nodes when present
 	native_id:     u64,    // CDP backendNodeId, AX element token, or synthetic hash
 }

@@ -921,7 +921,7 @@ mcp_dispatch_tool :: proc(
 			return res_txt, false
 		}
 		q := len(find_q) > 0 ? find_q : role_q
-		text, err := registry_observe(ctx.reg, ctx.sm, surface, agent, .Tree, max(MAX_NODES, 400), allocator, q, true)
+		text, err := registry_observe(ctx.reg, ctx.sm, surface, agent, .Tree, max(MAX_NODES, 400), allocator, q, true, len(find_q) > 0 ? role_q : "")
 		if len(err) > 0 {
 			delete(text)
 			return strings.clone(err, allocator), true

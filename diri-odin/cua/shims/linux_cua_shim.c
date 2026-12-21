@@ -2089,6 +2089,9 @@ static const char *ATSPI_DUMP_PY =
     "target_pid = int(sys.argv[1])\n"
     "win_x, win_y, win_w, win_h = map(float, sys.argv[2:6])\n"
     "max_nodes, max_depth, timeout_ms = int(sys.argv[6]), int(sys.argv[7]), int(sys.argv[8])\n"
+    "query = sys.argv[9] if len(sys.argv) > 9 else ''\n"
+    "terms = [t.strip().lower() for t in query.split('|') if t.strip()][:16]\n"
+    "has_query = bool(terms)\n"
     "deadline = time.monotonic() + max(0.15, timeout_ms / 1000.0)\n"
     "try:\n"
     "  import gi; gi.require_version('Atspi', '2.0'); from gi.repository import Atspi\n"
@@ -2101,9 +2104,22 @@ static const char *ATSPI_DUMP_PY =
     "  'switch':12,'table':13,'tree table':13,'table row':14,'table cell':15,'menu':16,'menu bar':16,\n"
     "  'popup menu':16,'tree item':17,'dialog':18,'alert':18\n"
     "}\n"
+    "ROLE_KW = {\n"
+    "  0:'el generic',1:'btn button',2:'link a',3:'input textfield textbox searchbox textarea',\n"
+    "  4:'check checkbox radio radiobutton',5:'select combobox dropdown popup',6:'tab',\n"
+    "  7:'menu menuitem',8:'img image',9:'text statictext',10:'scroll scrollarea',\n"
+    "  11:'slider spinbutton',12:'switch',13:'table outline list',14:'row',15:'cell gridcell',\n"
+    "  16:'menugrp menu menubar',17:'toggle disclosure',18:'dialog sheet popover'\n"
+    "}\n"
     "def clean(s):\n"
     "  if not s: return ''\n"
     "  return ' '.join(str(s).replace('\\t',' ').replace('\\r',' ').replace('\\n',' ').split())[:155]\n"
+    "def matches_query(role, role_name, label, val, auto_id):\n"
+    "  if not terms: return True\n"
+    "  ll, lv, la, rk = label.lower(), val.lower(), auto_id.lower(), ROLE_KW.get(role, '')\n"
+    "  for t in terms:\n"
+    "    if (t in ll) or (t in lv) or (t in la) or (t in rk) or (t in role_name): return True\n"
+    "  return False\n"
     "desktop = Atspi.get_desktop(0)\n"
     "if not desktop: sys.exit(0)\n"
     "app = None\n"
@@ -2117,17 +2133,24 @@ static const char *ATSPI_DUMP_PY =
     "  except Exception: pass\n"
     "if not app: sys.exit(0)\n"
     "out = []\n"
-    "def walk(node, parent_idx, depth, path):\n"
-    "  if len(out) >= max_nodes or depth > max_depth or time.monotonic() > deadline: return\n"
+    "visited = [0]\n"
+    "max_visited = 8192 if has_query else 2048\n"
+    "def walk(node, parent_idx, depth, path, in_menu_bar=False):\n"
+    "  if len(out) >= max_nodes or depth > max_depth or visited[0] >= max_visited or time.monotonic() > deadline: return\n"
+    "  visited[0] += 1\n"
     "  try:\n"
     "    st = node.get_state_set()\n"
-    "    if st and (not st.contains(Atspi.StateType.SHOWING) and depth > 1): return\n"
     "  except Exception:\n"
     "    st = None\n"
     "  role_name = ''\n"
     "  try: role_name = (node.get_role_name() or '').lower()\n"
     "  except Exception: pass\n"
+    "  is_menu_bar = (role_name == 'menu bar')\n"
+    "  is_menu_node = (role_name in ('menu', 'popup menu', 'menu item', 'check menu item', 'radio menu item'))\n"
+    "  showing = bool(st and st.contains(Atspi.StateType.SHOWING))\n"
+    "  if not has_query and st and (not showing) and depth > 1 and not in_menu_bar and not is_menu_bar: return\n"
     "  role = ROLE_MAP.get(role_name, 0)\n"
+    "  if in_menu_bar and role_name == 'menu': role = 7\n"
     "  flags = 0\n"
     "  if st:\n"
     "    if st.contains(Atspi.StateType.FOCUSABLE): flags |= 1\n"
@@ -2140,6 +2163,10 @@ static const char *ATSPI_DUMP_PY =
     "  if role_name == 'password text': flags |= 512\n"
     "  label = ''\n"
     "  try: label = clean(node.get_name())\n"
+    "  except Exception: pass\n"
+    "  auto_id = ''\n"
+    "  try:\n"
+    "    if hasattr(node, 'get_accessible_id'): auto_id = clean(node.get_accessible_id())[:63]\n"
     "  except Exception: pass\n"
     "  val = ''\n"
     "  try:\n"
@@ -2160,20 +2187,30 @@ static const char *ATSPI_DUMP_PY =
     "        nw = max(0.0, min(1.0 - nx, r.width / win_w))\n"
     "        nh = max(0.0, min(1.0 - ny, r.height / win_h))\n"
     "  except Exception: pass\n"
+    "  collapse_children = False\n"
+    "  if not has_query and is_menu_node:\n"
+    "    is_open = bool((flags & 128) or (flags & 256) or (not in_menu_bar and role_name in ('menu', 'popup menu') and showing))\n"
+    "    if not is_open:\n"
+    "      collapse_children = True\n"
+    "      if in_menu_bar or role_name in ('menu', 'popup menu'): flags |= 2048\n"
     "  cur_idx = parent_idx\n"
-    "  keep = (role != 0) or bool(label) or bool(val)\n"
-    "  if keep and (nw > 0.0 or nh > 0.0 or depth <= 1):\n"
-    "    cur_idx = len(out)\n"
-    "    out.append((parent_idx, role, flags, nx, ny, nw, nh, path, label, val))\n"
+    "  is_wrapper = is_menu_bar and not label\n"
+    "  keep = (not is_wrapper) and ((role != 0) or bool(label) or bool(val))\n"
+    "  if keep and (has_query or nw > 0.0 or nh > 0.0 or depth <= 1 or in_menu_bar):\n"
+    "    if matches_query(role, role_name, label, val, auto_id):\n"
+    "      cur_idx = len(out)\n"
+    "      out.append((parent_idx, role, flags, nx, ny, nw, nh, path, label, val, auto_id))\n"
+    "  if collapse_children: return\n"
     "  try: cnt = node.get_child_count()\n"
     "  except Exception: cnt = 0\n"
-    "  for i in range(min(cnt, 256)):\n"
-    "    if len(out) >= max_nodes or time.monotonic() > deadline: break\n"
+    "  child_cap = 4096 if has_query else 256\n"
+    "  for i in range(min(cnt, child_cap)):\n"
+    "    if len(out) >= max_nodes or visited[0] >= max_visited or time.monotonic() > deadline: break\n"
     "    ch = node.get_child_at_index(i)\n"
-    "    if ch: walk(ch, cur_idx, depth + 1, f'{path}.{i}' if path else str(i))\n"
+    "    if ch: walk(ch, cur_idx, depth + (0 if is_wrapper else 1), f'{path}.{i}' if path else str(i), is_menu_bar)\n"
     "walk(app, 65535, 0, '')\n"
-    "for p_idx, role, flags, nx, ny, nw, nh, path, label, val in out:\n"
-    "  print(f'{p_idx}\\t{role}\\t{flags}\\t{nx:.5f}\\t{ny:.5f}\\t{nw:.5f}\\t{nh:.5f}\\t{path}\\t{label}\\t{val}')\n";
+    "for p_idx, role, flags, nx, ny, nw, nh, path, label, val, auto_id in out:\n"
+    "  print(f'{p_idx}\\t{role}\\t{flags}\\t{nx:.5f}\\t{ny:.5f}\\t{nw:.5f}\\t{nh:.5f}\\t{path}\\t{label}\\t{val}\\t{auto_id}')\n";
 
 static bool atspi_exec_action(int32_t pid, const char *tree_path, const char *mode, const char *text_arg) {
     if (!atspi_is_available() || pid <= 0 || !tree_path || !tree_path[0]) return false;
@@ -2221,7 +2258,15 @@ static bool atspi_exec_action(int32_t pid, const char *tree_path, const char *mo
     return run_argv_io_timeout(argv, NULL, NULL, 0, 1500, NULL, 256) >= 0;
 }
 
-int32_t cua_hal_read_ax_tree(int32_t pid, uint32_t window_id, CuaRawNode *out, int32_t cap, int32_t max_depth, int32_t timeout_ms) {
+int32_t cua_hal_read_ax_tree_ex(
+    int32_t pid,
+    uint32_t window_id,
+    CuaRawNode *out,
+    int32_t cap,
+    int32_t max_depth,
+    int32_t timeout_ms,
+    const char *query
+) {
     if (!out || cap <= 0 || pid <= 0) return 0;
     if (!atspi_is_available()) return 0;
 
@@ -2242,7 +2287,7 @@ int32_t cua_hal_read_ax_tree(int32_t pid, uint32_t window_id, CuaRawNode *out, i
     snprintf(dep_s, sizeof(dep_s), "%d", max_depth > 0 ? max_depth : 16);
     snprintf(to_s, sizeof(to_s), "%d", timeout_ms > 0 ? timeout_ms : 450);
 
-    char *argv[] = { py, "-c", (char *)ATSPI_DUMP_PY, pid_s, wx, wy, ww, wh, cap_s, dep_s, to_s, NULL };
+    char *argv[] = { py, "-c", (char *)ATSPI_DUMP_PY, pid_s, wx, wy, ww, wh, cap_s, dep_s, to_s, (char *)(query ? query : ""), NULL };
     uint8_t *buf = NULL;
     int32_t n = run_argv_io_timeout(argv, NULL, NULL, 0, (timeout_ms > 0 ? timeout_ms : 450) + 600, &buf, 256 * 1024);
     if (n <= 0 || !buf) return 0;
@@ -2254,10 +2299,10 @@ int32_t cua_hal_read_ax_tree(int32_t pid, uint32_t window_id, CuaRawNode *out, i
     int32_t count = 0;
     char *save = NULL;
     for (char *line = strtok_r((char *)buf, "\n", &save); line && count < cap; line = strtok_r(NULL, "\n", &save)) {
-        char *cols[10] = {0};
+        char *cols[11] = {0};
         int nc = 0;
         char *c = line;
-        while (nc < 10) {
+        while (nc < 11) {
             cols[nc++] = c;
             char *tab = strchr(c, '\t');
             if (!tab) break;
@@ -2277,6 +2322,7 @@ int32_t cua_hal_read_ax_tree(int32_t pid, uint32_t window_id, CuaRawNode *out, i
         node.native_id = fnv1a_str64(cols[7]);
         copy_str(node.label, (int32_t)sizeof(node.label), cols[8]);
         if (nc >= 10) copy_str(node.value, (int32_t)sizeof(node.value), cols[9]);
+        if (nc >= 11) copy_str(node.automation_id, (int32_t)sizeof(node.automation_id), cols[10]);
         out[count++] = node;
 
         if (g_atspi_cached_cnt < ATSPI_CACHE_CAP) {
@@ -2289,6 +2335,10 @@ int32_t cua_hal_read_ax_tree(int32_t pid, uint32_t window_id, CuaRawNode *out, i
     }
     free(buf);
     return count;
+}
+
+int32_t cua_hal_read_ax_tree(int32_t pid, uint32_t window_id, CuaRawNode *out, int32_t cap, int32_t max_depth, int32_t timeout_ms) {
+    return cua_hal_read_ax_tree_ex(pid, window_id, out, cap, max_depth, timeout_ms, NULL);
 }
 
 bool cua_hal_ax_press(int32_t pid, uint64_t native_id) {
