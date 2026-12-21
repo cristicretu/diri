@@ -255,7 +255,7 @@ hd_rehome :: proc(app: ^App_State, i: int) {
 		app.home_drafts.rev += 1
 		return
 	}
-	if d.text_len == 0 && d.att_count == 0 && app.composer_field.len == 0 && len(app.composer_attachments) == 0 && g_paste_chips.n == 0 do home_draft_remove(app, i)
+	if d.text_len == 0 && d.att_count == 0 && app.composer_field.len == 0 && len(app.composer_attachments) == 0 && g_paste_chips.n == 0 && g_secret_chips.n == 0 do home_draft_remove(app, i)
 	app.home_drafts.cur1 = other + 1
 	hd_apply(app, other)
 }
@@ -302,13 +302,19 @@ home_draft_leave :: proc(app: ^App_State) {
 	i := hd_current(app)
 	if i < 0 {
 		// A home nobody opened (the last session on screen was closed): what was typed becomes its project's draft.
-		if len(strings.trim_space(field_str(&app.composer_field))) == 0 && len(app.composer_attachments) == 0 do return
+		chips := app == &g_app && g_paste_chips.n + g_secret_chips.n > 0
+		if len(strings.trim_space(field_str(&app.composer_field))) == 0 && len(app.composer_attachments) == 0 && !chips do return
 		if home_draft_find(app, app.new_chat_group) >= 0 { // which has one already: kept in the stash instead
 			if app == &g_app do _ = prompt_stash_save(app)
 			return
 		}
 		i = hd_alloc(app, app.new_chat_group)
 		if i < 0 do return
+		if chips { // or they would follow into the next chat shown
+			d := &app.home_drafts.d[i]
+			app.thread_drafts.bound = td_key_home(string(d.path_buf[:d.path_len]))
+			thread_draft_leave(app)
+		}
 	}
 	if !app.home_drafts.d[i].pending do hd_store(app, i)
 	app.home_drafts.cur1 = 0

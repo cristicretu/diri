@@ -7353,6 +7353,7 @@ app_frame :: proc "c" (
 					}
 					tips_composer(&g_app, pc_att_r, pc_mode_r, pc_send_r, comp, blocked)
 					composer_footer_draw(&dl, &g_app, pc_mode_r, p_comp, p_live, false, cur_model.provider, &th, mx, my, blocked) // permissions, schedule, context
+					if p_live != nil do msg_edit_draw_banner(&dl, p_comp, &th, mx, my, blocked)
 				} else {
 					// Same shape as the focused composer (box, then the model under it) so focus moving
 					// between panes doesn't reshape them; only the controls are left out.

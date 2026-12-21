@@ -144,7 +144,7 @@ msg_actions_for :: proc(m: ^Store_Message, mi, count: int, running, streaming_th
 	has_text := m.from_user ? len(strings.trim_space(m.text)) > 0 : (has_text_override || len(reply_visible_text(m)) > 0)
 	if m.from_user {
 		if !running && git_ok do add(out, &n, .Revert)
-		if !running && len(m.text) < 4000 do add(out, &n, .Edit)
+		if !running do add(out, &n, .Edit)
 		if !running do add(out, &n, .Retry)
 		if !running do add(out, &n, .Fork)
 		if has_text do add(out, &n, .Copy)
@@ -603,6 +603,7 @@ msg_edit_begin :: proc(app: ^App_State, tid: string, mi: int, text: string, atts
 	a.edit_mi = mi
 	a.edit_tid_len = copy(a.edit_tid[:], tid)
 	composer_paste_clear()
+	composer_secrets_clear()
 	composer_load_prompt(app, text, atts)
 	composer_quotes_absorb(app)
 	app.beh.focused_id = ID_COMPOSER_INPUT
@@ -713,7 +714,14 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 		}
 		a.confirm_mi = -1
 		a.confirm_t = 0
-		_ = daemon_client_branch_thread(&app.client, st.id, .Rewind, mi, restore_files = true)
+		if !daemon_client_branch_thread(&app.client, st.id, .Rewind, mi, restore_files = true) do return
+		// The message goes back in the box, to be sent again another way. A draft there is stashed.
+		msg_edit_cancel(app)
+		if cgo_away(app) do cgo_go(app, {}) // composer_go.odin
+		_ = prompt_stash_save(app)
+		composer_load_prompt(app, prompt_strip_side(m.text), m.attachments[:])
+		composer_quotes_absorb(app)
+		app.beh.focused_id = ID_COMPOSER_INPUT
 	case .Reply:
 		txt := reply_run_text(st.messages[:], mi, st.id, st.model_id, group_live_idx(st))
 		_ = composer_quote_add(txt, model_spec_by_id(len(m.model_id) > 0 ? m.model_id : st.model_id).label, false, app = app) // composer_quotes.odin

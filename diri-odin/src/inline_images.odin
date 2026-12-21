@@ -573,6 +573,30 @@ inline_refs_to_runes :: proc(text: string, atts: []string, att_refs := ATT_REFS_
 	return strings.to_string(sb)
 }
 
+// The text for an agent that is not given `atts`: each one's path where it was, the rest at the end.
+inline_refs_to_paths :: proc(text: string, atts: []string, att_refs: int, allocator := context.temp_allocator) -> string {
+	if len(atts) == 0 do return text
+	sb := strings.builder_make_len_cap(0, len(text) + 64, allocator)
+	placed: u64
+	p := 0
+	ref, ok := inline_ref_next(text, 0, atts, att_refs)
+	for ok {
+		strings.write_string(&sb, text[p:ref.at])
+		strings.write_string(&sb, atts[ref.idx])
+		if ref.idx < 64 do placed |= 1 << u64(ref.idx)
+		p = ref.end
+		ref, ok = inline_ref_next(text, p, atts, att_refs)
+	}
+	strings.write_string(&sb, text[p:])
+	sep := "\n\n"
+	for a, i in atts do if i >= 64 || placed & (1 << u64(i)) == 0 {
+		strings.write_string(&sb, sep)
+		strings.write_string(&sb, a)
+		sep = "\n"
+	}
+	return strings.to_string(sb)
+}
+
 // Each numbered quote's "[N]" -> its token, so that what draws the text (composer_quotes.odin) can tell
 // it from a blockquote in a message without them. `open`: numbers of the ones shown whole.
 inline_quotes_to_runes :: proc(text: string, open: u32 = 0, allocator := context.temp_allocator) -> string {
@@ -1180,23 +1204,13 @@ inline_quote_put :: proc(text: string, at, end: int, words: string, n: int, allo
 	return strings.to_string(w.sb)
 }
 
-// The box's text with "[Quote N]" where quotes are and everything else left alone.
-composer_inline_mark_quotes :: proc(text: string) -> string {
-	return ci_replace_quotes(text, true)
-}
-
-// And with nothing there: what was typed, without what was quoted.
+// What was typed in the box, without what was quoted.
 composer_inline_typed :: proc(text: string) -> string {
-	return ci_replace_quotes(text, false)
-}
-
-@(private = "file")
-ci_replace_quotes :: proc(text: string, mark: bool) -> string {
 	if g_cq.n == 0 || !inline_has_tok(text) do return text
 	sb := strings.builder_make_len_cap(0, len(text) + 16, context.temp_allocator)
 	for i := 0; i < len(text); i += 1 {
 		if key, ok := inline_tok_at(text, i); ok && composer_quote_for(key) != nil {
-			strings.write_string(&sb, mark ? inline_ref_text(.Quote, composer_inline_num(key)) : " ")
+			strings.write_string(&sb, " ")
 			i += 3
 			continue
 		}
@@ -1280,7 +1294,7 @@ composer_load_prompt :: proc(app: ^App_State, prompt: string, atts: []string, qu
 	field_clear(f)
 	composer_clear_attachments(app)
 	for a in atts do _ = composer_add_attachment(app, a, false)
-	prompt := composer_take_pasted(prompt) // composer_paste.odin
+	prompt := composer_take_pasted(composer_take_secrets(prompt)) // composer_paste.odin, composer_secrets.odin
 	resolved := make([]string, len(atts), context.temp_allocator)
 	for a, i in atts {
 		if ai := ci_att_index(app, a); ai >= 0 do resolved[i] = app.composer_attachments[ai]

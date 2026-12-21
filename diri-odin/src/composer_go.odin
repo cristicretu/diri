@@ -394,11 +394,11 @@ cgo_enter :: proc(app: ^App_State, live: ^Store_Thread, comp: Composer_Send, mod
 		by := used(&sb, len(atts))
 		strings.write_string(&sb, inline_quote_put("", 0, 0, cgo_quote(live, &p.place), 0))
 		words, _, _ := thread_draft_words(app, td_key_make(e.key)) // the quotes in it written out
-		words = strings.trim_space(inline_refs_shift(words, e.atts[:], by))
+		words = strings.trim_space(inline_refs_shift(words, e.body.atts[:], by))
 		if len(words) > 0 do strings.write_string(&sb, "\n\n")
 		strings.write_string(&sb, words)
 		thread_draft_quotes_drop(app, td_key_make(e.key))
-		for a in e.atts do append(&atts, strings.clone(a, context.temp_allocator))
+		for a in e.body.atts do append(&atts, strings.clone(a, context.temp_allocator))
 	}
 	if len(strings.trim_space(home)) > 0 {
 		by := used(&sb, len(atts))
@@ -747,7 +747,7 @@ cgo_note_text :: proc(app: ^App_State, p: ^Cgo_Place) -> string {
 	tid := string(g_cgo.tid[:g_cgo.tid_n])
 	for &e in app.thread_drafts.d {
 		if q, ok := cgo_parse(e.key, tid); ok && !e.closed && cgo_same(&q, p) {
-			s := strings.trim_space(inline_draft_to_runes(e.body.text, e.atts[:], e.body.quotes[:]))
+			s := strings.trim_space(inline_draft_to_runes(e.body.text, e.body.atts[:], e.body.quotes[:]))
 			if len(s) > 0 do return s
 			return thread_draft_preview(app, td_key_make(e.key))
 		}
@@ -764,7 +764,7 @@ cgo_note_parts :: proc(app: ^App_State, p: ^Cgo_Place) -> []Uq_Part {
 		placed := false
 		for q in e.body.quotes do if q.n > 0 do placed = true
 		if !placed do return nil
-		return uq_parts_of_draft(inline_draft_to_runes(e.body.text, e.atts[:], e.body.quotes[:]), e.body.quotes[:])
+		return uq_parts_of_draft(inline_draft_to_runes(e.body.text, e.body.atts[:], e.body.quotes[:]), e.body.quotes[:])
 	}
 	return nil
 }
