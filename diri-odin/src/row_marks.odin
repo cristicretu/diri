@@ -50,6 +50,14 @@ row_mark_draw :: proc(dl: ^Draw_List, idx: int, kind: Sbg_Slot_Kind, status: Thr
 	if idx >= 0 && idx < MAX_AGENTS && !g_marks_still && g_row_marks[idx].at >= 0 {
 		age = f32(max(g_edge.t - g_row_marks[idx].at, 0))
 	}
+	if kind == .Left_On {
+		// The nine dots stay where they are and go quiet, all but the middle one.
+		c := emph ? th.text : th.text_secondary
+		if age >= ROW_MARK_S do return draw_status_indicator(dl, .Left_On, cx, cy, th, elapsed, emph)
+		u := mark_out(age / ROW_MARK_S)
+		draw_left_on_mark(dl, cx, cy, c, 1 - u)
+		return true
+	}
 	if age >= ROW_MARK_S {
 		row_mark_shape(dl, kind, cx, cy, 1, 1, th)
 		return false

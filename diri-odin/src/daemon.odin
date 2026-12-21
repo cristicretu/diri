@@ -473,7 +473,7 @@ daemon_broadcast_done :: proc(d: ^Daemon, t: ^Store_Thread, msg_idx: int) {
 	strings.write_string(&sb, "{\"ev\":\"done\",\"thread_id\":")
 	json_write_str(&sb, t.id)
 	live_sync_thread(d, t) // live_turns.odin
-	fmt.sbprintf(&sb, ",\"msg_idx\":%d,\"worked_secs\":%d,\"background\":%v,\"error\":", msg_idx, wsecs, t.background)
+	fmt.sbprintf(&sb, ",\"msg_idx\":%d,\"worked_secs\":%d,\"background\":%v,\"only_commands\":%v,\"error\":", msg_idx, wsecs, t.background, t.only_commands)
 	json_write_str(&sb, t.last_error)
 	strings.write_string(&sb, ",\"claude_sid\":")
 	json_write_str(&sb, t.claude_sid)
