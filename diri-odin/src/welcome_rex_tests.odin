@@ -372,6 +372,8 @@ wl_test_rex_preference_toggle :: proc(t: ^testing.T) {
 		wl_make_fixture(home)
 		os.remove(wl_rex_on_path())
 		defer os.remove(wl_rex_on_path())
+		wl_test_notes_reset() // the arrival brings the fixture's 1.0 notes into the shared test data dir
+		defer wl_test_notes_reset()
 
 		// A first run brings Rex over and turns on its launch-time import.
 		wl_test_app(home)

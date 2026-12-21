@@ -64,8 +64,7 @@ wl_test_app :: proc(home: string) {
 	wl_import = {}
 }
 
-@(private = "file")
-wl_test_notes_reset :: proc() {
+wl_test_notes_reset :: proc() { // welcome_rex_tests.odin too
 	dir := notes_dir_path()
 	if entries, err := os.read_all_directory_by_path(dir, context.temp_allocator); err == nil {
 		for e in entries do if strings.has_prefix(e.name, "diri1-") do os.remove(e.fullpath)
