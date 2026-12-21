@@ -53,6 +53,10 @@ environment variables and cleanup.
   payloads that may contain secrets.
 - Never request elevation or host-wide configuration: no `sudo`, package installation, system
   services, or persistent login items the user did not ask for.
+- Attach pull request screenshots with `gh pr create --attach` or `gh pr edit --attach`. Do not
+  push a branch per pull request for them (`pr-assets/*`, `visuals/*`): auto-delete never removes
+  those. If `--attach` can't be used, add the files to the shared `pr-images` branch and link them
+  by commit. Never delete, squash or force-push `pr-images`; older pull requests load from it.
 - Keep unrelated user changes intact. Do not rewrite historical documents merely to make them
   match the current direction.
 - Add production dependencies only when they materially reduce risk; explain the tradeoff in
