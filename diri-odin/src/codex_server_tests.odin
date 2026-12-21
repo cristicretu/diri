@@ -484,3 +484,31 @@ test_codex_server_late_tool_steer_no_resend :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, noted, "parent received unread-steer notice")
 }
+
+// /compact is Codex's thread/compact/start, not a prompt; the compaction shows as one step.
+@(test)
+test_codex_server_compact_command :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("compact")
+	defer os.remove_all(dir)
+
+	d: Daemon
+	cxt_daemon(&d, dir, .Auto_Edit)
+	defer cxt_cleanup(&d)
+	th := &d.state.threads[0]
+	th.codex_sid = strings.clone("exec-0001")
+	th.last_provider = .Codex
+	append(&th.messages, Store_Message{from_user = true, text = strings.clone("What is 2+2?")})
+	append(&th.messages, Store_Message{model_id = strings.clone("codex"), text = strings.clone("4")})
+	cxt_turn(t, &d, dir, "/compact")
+	testing.expect(t, cxt_pump(&d, nil), "compaction turn finishes")
+	th = &d.state.threads[0]
+	testing.expect_value(t, th.last_error, "")
+	wire := cxt_read(log)
+	testing.expect(t, strings.contains(wire, `"method":"thread/compact/start","params":{"threadId":"exec-0001"}`), wire)
+	testing.expect(t, !strings.contains(wire, `"method":"turn/start"`), "not sent as a prompt")
+	msg := &th.messages[3]
+	testing.expect_value(t, strings.join(msg.steps[:], "|", context.temp_allocator), COMPACTED_LABEL)
+	if len(msg.steps) == 1 do testing.expect_value(t, step_meta_at(msg.steps[:], msg.step_meta[:], 0).status, Step_Status.Done)
+	testing.expect_value(t, msg.text, COMPACTED_LABEL)
+}

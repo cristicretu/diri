@@ -1456,3 +1456,143 @@ test_turn_pages_answer_swipe_keeps_letters :: proc(t: ^testing.T) {
 	testing.expectf(t, mid > 40 && mid_lost == 0, "mid-swipe: %d letters, %d cut off by a clip left behind", mid, mid_lost)
 	sc_shot("41-swipe-mid")
 }
+
+// Claude compacts its context in the middle of a turn, then on /compact: the real Claude lines go
+// through the daemon (compaction.odin) and the app draws what it is sent. DIRI_PAGES_PNG=<dir>
+// writes the frames (compact-*).
+@(test)
+test_turn_pages_claude_compaction :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/turn-pages-compact-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	png, has_png := os.lookup_env("DIRI_PAGES_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer if has_png do delete(png)
+	os.set_env("HOME", home)
+	diri_os_wake_owner_only(true)
+	defer {
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(g_app.ui_view.entries)
+		g_app.ui_view = {}
+		g_app.beh.overlay_count = 0
+		composer_blur_frame_begin()
+		g_app.dark_mode = true
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	acp_test_pin_none()
+	defer acp_test_unlock_dirs()
+	if !sc_reset(t, home) do return
+	tool_details_clear_thread("s-a")
+	g_frame_now = diri_os_frame_time()
+	g_frame_test_dt = 1.0 / 60
+	g_marks_still, g_marks_still_fixed = false, true
+	defer {
+		g_marks_still_fixed = false
+		g_frame_test_dt = 0
+		g_app.clock_start_s = diri_os_media_time() - g_app.elapsed_sec
+	}
+	light, _ := os.lookup_env("DIRI_PAGES_LIGHT", context.temp_allocator)
+	if len(light) > 0 do g_app.dark_mode = false
+
+	cth := tt_thread()
+	cth.ctx_used_tokens = 182_400
+	cth.ctx_window_tokens = 200_000
+	tt_begin("Port the CSV export to streaming and keep the tests green")
+	tt_reply(40)
+	r1 := tt_step("Read src/export.ts", .Read, .Running, {tool_name = "Read", file_path = "/w/src/export.ts"})
+	tt_end(r1, .Done, TT_FILE, 40)
+	c0 := tt_step("Run the export tests", .Command, .Running, {tool_name = "Bash", command = "pnpm vitest run test/export.test.ts"}, 14_000)
+	tt_end(c0, .Done, " RUN  v3.1.2\n\n Tests  42 passed (42)", 14_000)
+	sc_settle(50)
+	mi := len(tt_thread().messages) - 1
+
+	// The daemon's copy of the chat: the client's messages so far, the same index.
+	d: Daemon
+	d.listen_fd = -1
+	store_state_init(&d.state)
+	defer {
+		for &j in d.jobs do daemon_job_destroy(&j)
+		delete(d.jobs)
+		store_state_destroy(&d.state)
+	}
+	append(&d.state.threads, Store_Thread{id = strings.clone("s-a"), model_id = strings.clone("claude-opus-5-5"), cwd = strings.clone("/tmp"), ctx_used_tokens = 182_400, ctx_window_tokens = 200_000})
+	for _ in 0 ..= mi do append(&d.state.threads[0].messages, Store_Message{})
+	{
+		src := &tt_thread().messages[mi]
+		dst := &d.state.threads[0].messages[mi]
+		for s, i in src.steps {
+			append(&dst.steps, strings.clone(s))
+			msg_step_meta_set(dst, i, step_meta_at(src.steps[:], src.step_meta[:], i))
+		}
+	}
+	append(&d.jobs, Daemon_Job{thread_id = strings.clone("s-a"), msg_idx = mi, provider = .Claude, model_id = strings.clone("claude-opus-5-5"), pid = -1, stdout_fd = -1, stderr_fd = -1, stdin_fd = -1})
+
+	F :: proc(d: ^Daemon, line: string) {
+		job := &d.jobs[0]
+		daemon_process_job_line(d, job, line)
+		src := &d.state.threads[0].messages[job.msg_idx]
+		th := tt_thread()
+		dst := &th.messages[job.msg_idx]
+		for s in dst.steps do delete(s)
+		clear(&dst.steps)
+		clear(&dst.step_meta)
+		for s, i in src.steps {
+			append(&dst.steps, strings.clone(s))
+			msg_step_meta_set(dst, i, step_meta_at(src.steps[:], src.step_meta[:], i))
+		}
+		delete(dst.text)
+		dst.text = strings.clone(src.text)
+		th.ctx_used_tokens = d.state.threads[0].ctx_used_tokens
+		tt_changed()
+	}
+
+	F(&d, `{"type":"system","subtype":"status","status":"compacting","session_id":"s"}`)
+	sc_settle(40)
+	sc_shot("compact-1-running")
+	F(&d, `{"type":"system","subtype":"status","status":null,"compact_result":"success","session_id":"s"}`)
+	F(&d, `{"type":"system","subtype":"compact_boundary","session_id":"s","compact_metadata":{"trigger":"auto","pre_tokens":182400,"post_tokens":12100}}`)
+	sc_settle(60)
+	sc_shot("compact-2-done")
+	m := &tt_thread().messages[mi]
+	labels := strings.join(m.steps[:], "|", context.temp_allocator)
+	testing.expect(t, strings.has_suffix(labels, "|Compacted the conversation · 182k → 12k tokens"), labels)
+	testing.expect_value(t, tt_thread().ctx_used_tokens, i64(12_100))
+
+	F(&d, `{"type":"stream_event","event":{"type":"message_start"},"parent_tool_use_id":null}`)
+	F(&d, `{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"The export now streams rows in batches of 500, so memory stays flat at any size. All 42 export tests pass."}},"parent_tool_use_id":null}`)
+	tt_finish(96)
+	sc_settle(60)
+	sc_shot("compact-3-answer")
+
+	// "/compact" on its own: the reply is the step.
+	tt_begin("/compact")
+	tt_reply(1)
+	mi2 := len(tt_thread().messages) - 1
+	for len(d.state.threads[0].messages) <= mi2 do append(&d.state.threads[0].messages, Store_Message{})
+	d.state.threads[0].messages[mi2 - 1].from_user = true
+	d.state.threads[0].messages[mi2 - 1].text = strings.clone("/compact")
+	d.jobs[0].msg_idx = mi2
+	rest := FIXTURE_CLAUDE_COMPACT_PAGES
+	for line in strings.split_lines_iterator(&rest) do F(&d, line)
+	tt_finish(5)
+	sc_settle(60)
+	sc_shot("compact-4-manual")
+	m2 := &tt_thread().messages[mi2]
+	testing.expect_value(t, strings.join(m2.steps[:], "|", context.temp_allocator), "Compacted the conversation · 31k → 9.1k tokens")
+	testing.expect_value(t, m2.text, "Compacted the conversation · 31k → 9.1k tokens")
+}
+
+@(private = "file")
+FIXTURE_CLAUDE_COMPACT_PAGES :: #load("testdata/claude_compact.jsonl", string)

@@ -258,6 +258,15 @@ def handle(m):
         skills = [i["name"] for i in p["input"][1:] if i.get("type") == "skill"]
         send({"id": mid, "result": {"turn": {"id": "turn-%d" % (state["turn"] + 1), "items": [], "status": "inProgress"}}})
         run_turn(text + "".join(" +skill:" + n for n in skills))
+    elif method == "thread/compact/start":
+        # Recorded from codex-cli 0.172: an empty result, then the compaction runs as a turn.
+        assert p == {"threadId": state["thread"]}, p
+        send({"id": mid, "result": {}})
+        state["turn"] += 1
+        note("turn/started", turn={"id": turn_id(), "items": [], "status": "inProgress"})
+        item("started", {"type": "contextCompaction", "id": "cc1", "startedAtMs": 1, "completedAtMs": None})
+        item("completed", {"type": "contextCompaction", "id": "cc1", "startedAtMs": 1, "completedAtMs": 2})
+        complete()
     elif mid is not None and method is not None:
         send({"id": mid, "error": {"code": -32601, "message": "unexpected " + method}})
 

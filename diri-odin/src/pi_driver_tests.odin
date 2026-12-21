@@ -211,7 +211,9 @@ test_pi_rpc_end_to_end_multi_turn_tools_and_resume :: proc(t: ^testing.T) {
 	testing.expect(t, pi_test_pump(&d), "turn 3 compact finished cleanly")
 	testing.expect_value(t, th.last_error, "")
 	testing.expect_value(t, th.ctx_used_tokens, i64(1200))
-	testing.expect(t, strings.contains(th.messages[5].text, "Compacted"), "compact turn replied")
+	compact_steps := strings.join(th.messages[5].steps[:], "|", context.temp_allocator)
+	testing.expect_value(t, compact_steps, "Compacted the conversation · 48k → 1.2k tokens")
+	testing.expect_value(t, th.messages[5].text, "Compacted the conversation · 48k → 1.2k tokens")
 }
 
 @(test)

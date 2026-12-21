@@ -923,11 +923,15 @@ pi_handle_response :: proc(d: ^Daemon, job: ^Daemon_Job, root: json.Object) {
 			return
 		}
 		if r.is_compact_turn {
+			// The compaction step is the reply (compaction_end above); a Pi without those events
+			// still says it happened.
 			if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 {
 				th := &d.state.threads[tidx]
 				if job.msg_idx >= 0 && job.msg_idx < len(th.messages) {
 					msg := &th.messages[job.msg_idx]
-					pi_emit_text_delta(d, th, job, msg, "Compacted conversation context.")
+					done := false
+					for st in msg.steps do if strings.has_prefix(st, COMPACTED_LABEL) || st == COMPACT_FAILED_LABEL do done = true
+					if !done do compaction_end(d, th, job.msg_idx, 0, 0, false)
 				}
 			}
 			pi_request_settle_barrier(job)
@@ -1142,19 +1146,18 @@ pi_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
 		}
 		pi_update_tool_step(d, th, job, msg, t, imgs)
 
+	case "compaction_start":
+		compaction_begin(d, th, job.msg_idx) // compaction.odin
+
 	case "compaction_end":
-		if job.msg_idx >= 0 && job.msg_idx < len(th.messages) {
-			msg := &th.messages[job.msg_idx]
-			if msg_step_append(msg, "Compacted conversation", {kind = .Other}) {
-				daemon_broadcast_step(d, th.id, job.msg_idx, "Compacted conversation", {kind = .Other})
-			}
-		}
+		before, after: i64
 		if res, has_res := root["result"].(json.Object); has_res {
-			if tok := json_obj_i64(res, "estimatedTokensAfter", 0); tok > 0 {
-				th.ctx_used_tokens = tok
-				if r.context_window > 0 do th.ctx_window_tokens = r.context_window
-			}
+			before = json_obj_i64(res, "tokensBefore", 0)
+			after = json_obj_i64(res, "estimatedTokensAfter", 0)
+			if after > 0 && r.context_window > 0 do th.ctx_window_tokens = r.context_window
 		}
+		failed := json_obj_bool(root, "aborted", false) || len(json_obj_str(root, "errorMessage", "")) > 0
+		compaction_end(d, th, job.msg_idx, before, after, failed)
 
 	case "auto_retry_start":
 		if job.msg_idx >= 0 && job.msg_idx < len(th.messages) {

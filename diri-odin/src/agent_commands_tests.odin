@@ -89,7 +89,7 @@ test_agent_commands_disk_scan :: proc(t: ^testing.T) {
 
 	cx := cmd_scan_disk_in("codex", sub, home, "", "")
 	defer cmd_items_destroy(&cx)
-	testing.expect_value(t, act_names(cx[:]), "review plan")
+	testing.expect_value(t, act_names(cx[:]), "review plan compact")
 	if r := act_find(cx[:], "review"); r != nil do testing.expect_value(t, r.path, fmt.tprintf("%s/.codex/skills/review/SKILL.md", proj))
 
 	none := cmd_scan_disk_in("acp:opencode", sub, home, "", "")
@@ -322,7 +322,7 @@ test_agent_commands_codex_and_acp_lists :: proc(t: ^testing.T) {
 	res, _ := json.parse_string(`{"data":[{"cwd":"/p","errors":[],"skills":[{"name":"tidy","description":"Long description","shortDescription":"Tidy imports","path":"/p/.codex/skills/tidy/SKILL.md","scope":"repo","enabled":true},{"name":"off","description":"x","path":"/x","scope":"user","enabled":false},{"name":"brand","description":"d","interface":{"shortDescription":"Branded"},"path":"/b/SKILL.md","scope":"system","enabled":true}]}]}`, allocator = context.temp_allocator)
 	cx := cmd_from_codex_skills(res.(json.Object))
 	defer cmd_items_destroy(&cx)
-	testing.expect_value(t, act_names(cx[:]), "tidy brand")
+	testing.expect_value(t, act_names(cx[:]), "tidy brand compact")
 	testing.expect_value(t, cx[0].desc, "Tidy imports")
 	testing.expect_value(t, cx[0].path, "/p/.codex/skills/tidy/SKILL.md")
 	testing.expect_value(t, cx[1].desc, "Branded")

@@ -2169,6 +2169,7 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 		turn_resume_on_sid(d, th, job.provider, ev.session_id)
 	}
 	daemon_usage_on_line(d, th, job.provider, line)
+	if job.provider == .Claude do claude_compaction_line(d, th, job.msg_idx, line) // compaction.odin
 	if ev.duration_ms > 0 {
 		job.duration_ms = ev.duration_ms
 	}
