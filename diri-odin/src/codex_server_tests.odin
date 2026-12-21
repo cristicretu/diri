@@ -1243,3 +1243,46 @@ test_codex_server_guardian_event_shapes :: proc(t: ^testing.T) {
 		_ = os.write_entire_file(dump, transmute([]u8)strings.to_string(out))
 	}
 }
+
+// Codex moving a turn to another model: the reply names the model that wrote it, a reroute of
+// another turn is ignored, and the session still asks for the model the person picked.
+@(test)
+test_codex_server_model_rerouted :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("reroute")
+	defer os.remove_all(dir)
+	d: Daemon
+	cxt_daemon(&d, dir, .Auto_Edit)
+	defer cxt_cleanup(&d)
+	th := &d.state.threads[0]
+	delete(th.model_id)
+	th.model_id = strings.clone("gpt-6.3-astra")
+
+	cxt_turn(t, &d, dir, "reroute")
+	testing.expect(t, cxt_pump(&d, nil), "rerouted turn finishes")
+	th = &d.state.threads[0]
+	testing.expect_value(t, th.last_error, "")
+	testing.expect_value(t, len(th.messages), 2)
+	testing.expect_value(t, th.messages[1].text, "Rerouted.")
+	testing.expect_value(t, th.messages[1].model_id, "gpt-6.2-sol")
+	testing.expect_value(t, th.messages[0].model_id, "gpt-6.3-astra") // the prompt keeps what was asked for
+	testing.expect_value(t, th.model_id, "gpt-6.3-astra")
+
+	// The next turn asks for the picked model again, and its reply is that model's.
+	cxt_turn(t, &d, dir, "again")
+	testing.expect(t, cxt_pump(&d, nil), "second turn finishes")
+	th = &d.state.threads[0]
+	testing.expect_value(t, len(th.messages), 4)
+	testing.expect_value(t, th.messages[3].text, "Got: again")
+	testing.expect_value(t, th.messages[3].model_id, "gpt-6.3-astra")
+	testing.expect_value(t, th.messages[1].model_id, "gpt-6.2-sol") // the earlier reply stays rerouted
+	wire := cxt_read(log)
+	last_start := wire[max(0, strings.last_index(wire, `"method":"turn/start"`)):]
+	testing.expect(t, strings.contains(last_start, `"model":"gpt-6.3-astra"`), last_start)
+	testing.expect(t, !strings.contains(wire, `"model":"gpt-6.2-sol"`), wire)
+
+	// The persisted state carries the model that wrote it.
+	sb := strings.builder_make(context.temp_allocator)
+	store_message_write_json(&sb, &th.messages[1])
+	testing.expect(t, strings.contains(strings.to_string(sb), `"model_id":"gpt-6.2-sol"`), strings.to_string(sb))
+}

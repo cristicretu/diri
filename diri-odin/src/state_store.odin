@@ -27,6 +27,7 @@ Model_Spec :: struct {
 	logo_id:  Logo_Kind,
 	efforts:  Effort_Set,   // reasoning levels the CLI reports for this model (empty = none)
 	default_effort: Effort_Level, // level the plain ID runs at (agy effort variants), else Default
+	cli_effort:     Effort_Level, // level the CLI picks when Diri sends none (Codex's per-model default), else Default
 	effort:   Effort_Level, // requested level for a run (set per send; catalog entries keep Default)
 	tiers:    []Model_Tier, // speeds the CLI offers besides its standard one (codex_modes.odin), in its order
 	supports: Model_Supports, // what else the CLI reports for this model (claude_modes.odin)

@@ -48,6 +48,7 @@ Model_Entry :: struct {
 	default_effort:   Effort_Level,
 	tiers:            []Model_Tier,
 	supports:         Model_Supports, // claude_modes.odin
+	cli_effort:       Effort_Level, // the level the CLI picks when Diri sends none (Codex's per-model default; its config.toml may override)
 }
 
 // Whose list it is and when it was read. The hashes name an account and a CLI build without
@@ -158,11 +159,12 @@ model_bank_build :: proc(per: ^[Agent_Provider][dynamic]Model_Entry, status: [Ag
 			short    = put(&rest, e.short),
 			provider = e.provider,
 			logo_id  = e.provider == .Acp ? acp_logo_for_model(e.id) : model_logo_for_provider(e.provider),
-			efforts  = e.efforts,
+			efforts        = e.efforts,
 			default_effort = e.default_effort,
-			tiers    = own,
-			supports = e.supports,
-			more     = e.listed && e.more,
+			tiers          = own,
+			supports       = e.supports,
+			cli_effort     = e.cli_effort,
+			more           = e.listed && e.more,
 		}
 	}
 	return b
@@ -200,7 +202,7 @@ model_bank_entries :: proc(b: ^Model_Bank, p: Agent_Provider, out: ^[dynamic]Mod
 	for i in 0 ..< b.count {
 		s := b.specs[i]
 		if s.provider != p do continue
-		append(out, Model_Entry{id = s.id, label = s.label, short = s.short, provider = p, listed = i < b.listed, more = s.more, efforts = s.efforts, default_effort = s.default_effort, supports = s.supports, tiers = s.tiers})
+		append(out, Model_Entry{id = s.id, label = s.label, short = s.short, provider = p, listed = i < b.listed, more = s.more, efforts = s.efforts, default_effort = s.default_effort, supports = s.supports, tiers = s.tiers, cli_effort = s.cli_effort})
 	}
 }
 
@@ -366,7 +368,8 @@ models_claude_add_other :: proc(out: ^[dynamic]Model_Entry, start: int, family: 
 	inject_at(out, have == 0 ? at[0] + 1 : at[1], add)
 }
 
-// Codex: `~/.codex/models_cache.json` (`models[]` with slug, display_name, visibility).
+// Codex: `~/.codex/models_cache.json` (`models[]` with slug, display_name, visibility,
+// supported_reasoning_levels and default_reasoning_level).
 models_parse_codex_cache :: proc(text: string, out: ^[dynamic]Model_Entry, allocator := context.allocator) -> bool {
 	val, jerr := json.parse_string(text, allocator = context.temp_allocator)
 	if jerr != .None do return false
@@ -397,13 +400,25 @@ models_parse_codex_cache :: proc(text: string, out: ^[dynamic]Model_Entry, alloc
 			id = strings.clone(slug, allocator), label = strings.clone(name, allocator), short = strings.clone(name, allocator),
 			provider = .Codex, listed = json_obj_str(m, "visibility", "list") == "list", efforts = efforts,
 			tiers = codex_tiers_parse(m, "service_tiers", allocator),
+			cli_effort = models_codex_default_effort(json_obj_str(m, "default_reasoning_level", ""), efforts),
 		})
 	}
 	return len(out) > start
 }
 
+// Codex's per-model default effort, kept only when it is one of the model's own levels (or the
+// model lists none).
+@(private = "file")
+models_codex_default_effort :: proc(wire: string, efforts: Effort_Set) -> Effort_Level {
+	e, ok := effort_parse(wire)
+	if !ok || (efforts != {} && e not_in efforts) do return .Default
+	return e
+}
+
 // Codex: the lines `codex app-server` writes for account/read (id 2) and model/list (id 3), in
-// either order.
+// either order. model/list (codex-cli 0.172) answers `{data: Model[], nextCursor}`; each Model has
+// `model` (the ID turns take), `displayName`, `hidden`, `supportedReasoningEfforts[].reasoningEffort`
+// and `defaultReasoningEffort`. One page of up to 500 models is read; a later page is not asked for.
 models_parse_codex_appserver :: proc(text: string, out: ^[dynamic]Model_Entry, allocator := context.allocator) -> (listed, signed_out: bool) {
 	start := len(out)
 	rest := text
@@ -436,10 +451,12 @@ models_parse_codex_appserver :: proc(text: string, out: ^[dynamic]Model_Entry, a
 						if e, ok_e := effort_parse(json_obj_str(lo, "reasoningEffort", "")); ok_e do efforts += {e}
 					}
 				}
+				if len(name) == 0 do name = slug
 				append(out, Model_Entry{
 					id = strings.clone(slug, allocator), label = strings.clone(name, allocator), short = strings.clone(name, allocator),
 					provider = .Codex, listed = !json_obj_bool(m, "hidden", false), efforts = efforts,
 					tiers = codex_tiers_parse(m, "serviceTiers", allocator),
+					cli_effort = models_codex_default_effort(json_obj_str(m, "defaultReasoningEffort", ""), efforts),
 				})
 			}
 		}
@@ -612,6 +629,11 @@ models_cache_encode :: proc(b: ^Model_Bank, allocator := context.allocator) -> s
 				}
 			}
 			if len(s.tiers) > 0 do codex_tiers_write(&sb, s.tiers) // added to version 2: an older Diri skips it
+			// Added to version 2: an older Diri skips it.
+			if s.cli_effort != .Default {
+				strings.write_string(&sb, `,"cli_effort":`)
+				json_write_str(&sb, effort_wire(s.cli_effort))
+			}
 			// Always there for Claude, also when empty: a list without it is from an older Diri.
 			if p == .Claude {
 				strings.write_string(&sb, `,"supports":[`)
@@ -677,6 +699,7 @@ models_cache_decode :: proc(text: string, allocator := context.allocator) -> (b:
 			if sup, has_s := m["supports"].(json.Array); has_s {
 				for v in sup do if s, is_s := v.(json.String); is_s do for name, k in MODEL_SUPPORT_NAMES do if name == string(s) do e.supports += {k}
 			} else if p == .Claude do src[p].cli = 0 // saved by an older Diri: ask again
+			e.cli_effort, _ = effort_parse(json_obj_str(m, "cli_effort", ""))
 			append(&per[p], e)
 		}
 	}
