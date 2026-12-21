@@ -658,12 +658,16 @@ words_repair_streaming :: proc(src: string, streaming: bool, allocator := contex
 			}
 			if cnt > 3 do cnt = 3
 			// Try to match top of stack
+			closes := p > 0 && !is_ascii_space(tail[p - 1])
 			if sp > 0 && stack[sp - 1].ch == b && stack[sp - 1].count == cnt {
 				sp -= 1
+			} else if closes && cnt == 3 && sp > 1 && stack[sp - 1].ch == b && stack[sp - 2].ch == b && stack[sp - 1].count + stack[sp - 2].count == 3 {
+				sp -= 2 // `**a *b***` closes both
+			} else if closes && cnt < 3 && sp > 0 && stack[sp - 1].ch == b && stack[sp - 1].count == 3 {
+				stack[sp - 1].count -= cnt // `***a* b**` closes one, the other stays open
 			} else if sp < len(stack) {
-				// Avoid treating list bullet `* ` at start of line as emphasis opener!
-				is_bullet := (b == '*' && cnt == 1 && (p == 0 || tail[p - 1] == '\n') && p + 1 < len(tail) && tail[p + 1] == ' ')
-				if !is_bullet {
+				// A mark before a space opens nothing: a list bullet `* `, or `2 * 3`.
+				if p + cnt >= len(tail) || !is_ascii_space(tail[p + cnt]) {
 					stack[sp] = Delim{ch = b, count = cnt, has_body = false}
 					sp += 1
 				}
@@ -780,6 +784,74 @@ words_push_span :: proc(doc: ^Words_Doc, text: string, flags: Words_Inline_Flags
 		// Note: only coalesce if caller explicitly wants; slices are zero-copy so keep separate cleanly
 	}
 	append(&doc.spans, Words_Span{text = text, url = url, flags = flags})
+}
+
+// Where the `run` marks opening at `open` close, or -1. Spans opened inside close first, so in
+// `**a *b***` the first `*` of the last three ends the italic and the other two the bold.
+// `loose` also takes the first long enough run when an inner mark never closes (`**all *.odin**`).
+words_emphasis_close :: proc(s: string, open, run: int, loose := true) -> int {
+	b := s[open]
+	inner: [16]int // marks still open inside
+	depth := 0
+	first := -1
+	j := open + run
+	for j < len(s) {
+		if s[j] == '\\' && j + 1 < len(s) {
+			j += 2
+			continue
+		}
+		if s[j] == '`' {
+			tc := 0
+			for j + tc < len(s) && s[j + tc] == '`' do tc += 1
+			j += tc
+			for j < len(s) {
+				if s[j] == '`' {
+					tc2 := 0
+					for j + tc2 < len(s) && s[j + tc2] == '`' do tc2 += 1
+					j += tc2
+					if tc2 == tc do break
+				} else {
+					j += 1
+				}
+			}
+			continue
+		}
+		if s[j] != b {
+			j += 1
+			continue
+		}
+		crun := 0
+		for j + crun < len(s) && s[j + crun] == b do crun += 1
+		end := j + crun
+		prev_sp := is_ascii_space(s[j - 1])
+		next_sp := end >= len(s) || is_ascii_space(s[end])
+		closes := !prev_sp && !(b == '_' && !next_sp && is_ascii_alnum(s[end])) && j > open + run
+		opens := !next_sp && !(b == '_' && is_ascii_alnum(s[j - 1])) && (is_ascii_alnum(s[end]) || s[end] >= 0x80 || !is_ascii_alnum(s[j - 1]))
+		if closes {
+			if first < 0 && crun >= run do first = j
+			// The outer pair closes over a stray inner mark: `**all *.odin**`.
+			if loose && crun == run && depth > 0 && inner[depth - 1] != crun && !opens do return j
+			left := crun
+			for depth > 0 && left > 0 {
+				n := min(left, inner[depth - 1])
+				left -= n
+				inner[depth - 1] -= n
+				if inner[depth - 1] == 0 do depth -= 1
+			}
+			// CommonMark's rule of three: in `*a**b**c*` the `**` opens a span, it does not close the `*`.
+			if depth == 0 && left >= run && !(opens && (run + crun) % 3 == 0) do return end - left
+			if left < crun {
+				j = end
+				continue
+			}
+		}
+		if opens && depth < len(inner) {
+			inner[depth] = crun
+			depth += 1
+		}
+		j = end
+	}
+	return loose ? first : -1
 }
 
 // Recursive single-pass inline parser writing flat Words_Span records into `doc.spans`
@@ -1036,43 +1108,10 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 			can_open := next_ok && !(b == '_' && prev_alnum)
 
 			if can_open {
-				// Search for matching closing run of length `run` (skipping code spans)
-				j := i + run
-				found := -1
-				for j < len(s) {
-					if s[j] == '\\' && j + 1 < len(s) {
-						j += 2
-						continue
-					}
-					if s[j] == '`' {
-						tc := 0
-						for j + tc < len(s) && s[j + tc] == '`' do tc += 1
-						j += tc
-						for j < len(s) {
-							if s[j] == '`' {
-								tc2 := 0
-								for j + tc2 < len(s) && s[j + tc2] == '`' do tc2 += 1
-								j += tc2
-								if tc2 == tc do break
-							} else {
-								j += 1
-							}
-						}
-						continue
-					}
-					if s[j] == b {
-						crun := 0
-						for j + crun < len(s) && s[j + crun] == b do crun += 1
-						prev_sp := is_ascii_space(s[j - 1])
-						after_alnum := (j + crun < len(s)) && is_ascii_alnum(s[j + crun])
-						if crun >= run && !prev_sp && !(b == '_' && after_alnum) && j > i + run {
-							found = j
-							break
-						}
-						j += crun
-						continue
-					}
-					j += 1
+				found := words_emphasis_close(s, i, run)
+				// `***a* b**`: the three marks open two spans that close apart.
+				for n := run - 1; found < 0 && run == 3 && n > 0; n -= 1 {
+					if found = words_emphasis_close(s, i, n, false); found > 0 do run = n
 				}
 				if found > i + run {
 					flush_lit(doc, s, lit_start, i, base_flags, link_url)
@@ -3060,6 +3099,41 @@ test_words_md_blocks_inline_and_streaming :: proc(t: ^testing.T) {
 	us := u_doc.spans[u_doc.blocks[0].span_start:u_doc.blocks[0].span_start + u_doc.blocks[0].span_count]
 	for sp in us {
 		testing.expect(t, .Italic not_in sp.flags, "intraword underscores must not italicize")
+	}
+
+	// 2b. Bold and italic inside each other, whichever closes first. [b] bold, [i] italic, [bi] both.
+	nested := [?][2]string{
+		{`**A fear-based *"it works"*** → go`, `[b]A fear-based [bi]"it works"[] → go`},
+		{`**A *b* c** d`, `[b]A [bi]b[b] c[] d`},
+		{`**A *b***: c`, `[b]A [bi]b[]: c`},
+		{`*a **b***`, `[i]a [bi]b`},
+		{`*a **b** c*`, `[i]a [bi]b[i] c`},
+		{`*a**b**c*`, `[i]a[bi]b[i]c`},
+		{`***a* b** c`, `[bi]a[b] b[] c`},
+		{`***a** b* c`, `[bi]a[i] b[] c`},
+		{`***a*** b`, `[bi]a[] b`},
+		{`__a _b___ c`, `[b]a [bi]b[] c`},
+		{`**all *.odin** and **c**`, `[b]all *.odin[] and [b]c`},
+		{`**2 * 3** x`, `[b]2 * 3[] x`},
+		{`2 * 3 * 4`, `[]2 * 3 * 4`},
+	}
+	for c in nested {
+		for streaming in ([]bool{false, true}) {
+			nd := words_parse(c[0], streaming)
+			sb := strings.builder_make(context.temp_allocator)
+			last := Words_Inline_Flags{.Link}
+			for sp in nd.spans[nd.blocks[0].span_start:][:nd.blocks[0].span_count] {
+				f := sp.flags & {.Bold, .Italic}
+				if f != last {
+					strings.write_string(&sb, f == {} ? "[]" : f == {.Bold} ? "[b]" : f == {.Italic} ? "[i]" : "[bi]")
+				}
+				last = f
+				strings.write_string(&sb, sp.text)
+			}
+			// The unclosed `*` of `*.odin` is only settled once the message is whole.
+			if streaming && strings.contains(c[0], ".odin") do continue
+			testing.expect_value(t, strings.to_string(sb), c[1])
+		}
 	}
 
 	// 3. Streaming incomplete-Markdown repair (complete.wat behavior!)
