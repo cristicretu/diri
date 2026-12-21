@@ -27,7 +27,6 @@ Launcher_Item :: struct {
 	id:        string,
 	label:     string,
 	installed: bool,
-	soon:      bool,
 	mru_rank:  int, // 0 = most recent, 999 = never used
 }
 
@@ -254,10 +253,10 @@ launchers_build_project_picker :: proc(
 
 	tools := [5]Launcher_Item{
 		{kind = .Terminal, id = "tool:terminal", label = tr(loc, .Terminal_Row), installed = true},
-		{kind = .Notes, id = "tool:notes", label = tr(loc, .Launch_Notes), installed = true, soon = false},
-		{kind = .Browser, id = "tool:browser", label = tr(loc, .Launch_Browser), installed = true, soon = false},
-		{kind = .Phone, id = "tool:phone", label = tr(loc, .Launch_Phone), installed = true, soon = false},
-		{kind = .Files, id = "tool:files", label = tr(loc, .Launch_Files), installed = true, soon = true},
+		{kind = .Notes, id = "tool:notes", label = tr(loc, .Launch_Notes), installed = true},
+		{kind = .Browser, id = "tool:browser", label = tr(loc, .Launch_Browser), installed = true},
+		{kind = .Phone, id = "tool:phone", label = tr(loc, .Launch_Phone), installed = true},
+		{kind = .Files, id = "tool:files", label = tr(loc, .Launch_Files), installed = true},
 	}
 	for t in tools {
 		if t.kind == .Browser && !HAS_BROWSER do continue
@@ -295,9 +294,6 @@ Launchpad_Geom :: struct {
 measure_launcher_chip_w :: proc(item: Launcher_Item, loc: Locale) -> f32 {
 	tw := measure_text(item.label, 12.5, .Regular)
 	w := 32.0 + tw + 14.0
-	if item.soon {
-		w += measure_text(tr(loc, .Launch_Soon), 10.0, .Regular) + 12.0
-	}
 	return w
 }
 
@@ -374,10 +370,10 @@ compute_launchpad_geom :: proc(
 	// Row 2: Workspace tools (Terminal + Notes + Browser + Phone + Files)
 	tools := [5]Launcher_Item{
 		{kind = .Terminal, id = "tool:terminal", label = tr(app.locale, .Terminal_Row), installed = true},
-		{kind = .Notes, id = "tool:notes", label = tr(app.locale, .Launch_Notes), installed = true, soon = false},
-		{kind = .Browser, id = "tool:browser", label = tr(app.locale, .Launch_Browser), installed = true, soon = false},
-		{kind = .Phone, id = "tool:phone", label = tr(app.locale, .Launch_Phone), installed = true, soon = false},
-		{kind = .Files, id = "tool:files", label = tr(app.locale, .Launch_Files), installed = true, soon = true},
+		{kind = .Notes, id = "tool:notes", label = tr(app.locale, .Launch_Notes), installed = true},
+		{kind = .Browser, id = "tool:browser", label = tr(app.locale, .Launch_Browser), installed = true},
+		{kind = .Phone, id = "tool:phone", label = tr(app.locale, .Launch_Phone), installed = true},
+		{kind = .Files, id = "tool:files", label = tr(app.locale, .Launch_Files), installed = true},
 	}
 	for t in tools {
 		if t.kind == .Browser && !HAS_BROWSER do continue
@@ -436,34 +432,20 @@ draw_launchpad_chip :: proc(
 ) {
 	r := chip.r
 	rad := r.h * 0.5
-	is_soon := chip.item.soon
 
 	fill := Color{0, 0, 0, 0}
-	if hov && !is_soon {
+	if hov {
 		fill = th.hover_fill
 	}
-	bdr := (hov && !is_soon) ? th.border_strong : th.border
-	if is_soon {
-		bdr[3] *= 0.62
-	}
+	bdr := hov ? th.border_strong : th.border
 	draw_rect(dl, r, fill, rad, bdr, 1.0)
 
-	ic := is_soon ? th.text_muted : (hov ? th.text : th.text_secondary)
-	if is_soon do ic[3] *= 0.72
+	ic := hov ? th.text : th.text_secondary
 	draw_launcher_item_icon(dl, chip.item, r.x + 17.0, r.y + r.h * 0.5, ic, th, 13.0)
 
 	tx := r.x + 29.0
-	tcol := is_soon ? th.text_muted : (hov ? th.text : th.text_secondary)
-	if is_soon {
-		tcol[3] *= 0.78
-		soon_lbl := tr(loc, .Launch_Soon)
-		sw := measure_text(soon_lbl, 10.0, .Regular)
-		draw_text_ellipsized(dl, chip.item.label, tx, r, max(16.0, r.w - 38.0 - sw), 12.5, tcol, .Regular)
-		scol := th.text_muted; scol[3] *= 0.65
-		draw_text_right(dl, soon_lbl, r, 11.0, 10.0, scol, .Regular)
-	} else {
-		draw_text_ellipsized(dl, chip.item.label, tx, r, max(16.0, r.w - 38.0), 12.5, tcol, .Regular)
-	}
+	tcol := hov ? th.text : th.text_secondary
+	draw_text_ellipsized(dl, chip.item.label, tx, r, max(16.0, r.w - 38.0), 12.5, tcol, .Regular)
 }
 
 Project_Target_Kind :: enum {

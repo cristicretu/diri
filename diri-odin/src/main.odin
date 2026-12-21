@@ -1303,7 +1303,8 @@ find_agent_idx_by_id :: proc(app: ^App_State, id: string) -> int {
 }
 
 execute_launcher_item :: proc(app: ^App_State, item: Launcher_Item, group_idx: int, open_in_split: bool = false) {
-	if item.soon do return
+	group_idx := group_idx
+	if item.kind == .Files && !files_pick_project(app, &group_idx) do return // file_links.odin
 	draft := split_focused_draft(app) // launched from a ⌘D pane: the session fills that pane
 	open_in_split := open_in_split && draft == 0
 	defer if draft != 0 do split_draft_after_launch(app, draft, item.kind == .Gui_Chat)
@@ -1319,7 +1320,9 @@ execute_launcher_item :: proc(app: ^App_State, item: Launcher_Item, group_idx: i
 		return
 	}
 	launchers_record_use(&app.launchers, item.id)
-	if item.kind != .Gui_Chat do home_draft_note_start(app)
+	// Looking through files is not what a typed prompt was for: its words stay in the draft.
+	keep_words := item.kind == .Files && (app.composer_field.len > 0 || len(app.composer_attachments) > 0)
+	if item.kind != .Gui_Chat && !keep_words do home_draft_note_start(app)
 
 	#partial switch item.kind {
 	case .Gui_Chat:
@@ -1337,6 +1340,8 @@ execute_launcher_item :: proc(app: ^App_State, item: Launcher_Item, group_idx: i
 	case .Notes:
 		new_idx := create_note_session(app, group_idx, "", "Untitled note")
 		if open_in_split do _ = split_put(app, new_idx, find_agent_idx_by_id(app, anchor_id), .Right)
+	case .Files:
+		files_open_project(app, group_idx, open_in_split ? anchor_id : "")
 	}
 }
 
@@ -6009,10 +6014,8 @@ app_frame :: proc "c" (
 						ir := Rect{picker_popup_r.x + 6, picker_popup_r.y + 6 + f32(i) * 30, picker_popup_r.w - 12, 28}
 						if rect_contains(ir, ev.x, ev.y) {
 							item := picker_items[i]
-							if !item.soon {
-								behavior_dismiss_top(&g_app.beh)
-								execute_launcher_item(&g_app, item, g_app.picker_group, (ev.mods & MOD_SHIFT) != 0)
-							}
+							behavior_dismiss_top(&g_app.beh)
+							execute_launcher_item(&g_app, item, g_app.picker_group, (ev.mods & MOD_SHIFT) != 0)
 							break
 						}
 					}
@@ -7937,14 +7940,14 @@ app_frame :: proc "c" (
 			cursor = .Pointer
 		} else {
 			for i in 0 ..< lg.row1_count {
-				if !lg.row1[i].item.soon && rect_contains(lg.row1[i].r, mx, my) {
+				if rect_contains(lg.row1[i].r, mx, my) {
 					cursor = .Pointer
 					break
 				}
 			}
 			if cursor == .Arrow {
 				for i in 0 ..< lg.row2_count {
-					if !lg.row2[i].item.soon && rect_contains(lg.row2[i].r, mx, my) {
+					if rect_contains(lg.row2[i].r, mx, my) {
 						cursor = .Pointer
 						break
 					}
@@ -8296,21 +8299,14 @@ app_frame :: proc "c" (
 			for i in 0 ..< picker_count {
 				item := picker_items[i]
 				ir := Rect{picker_popup_r.x + 6, picker_popup_r.y + 6 + f32(i) * 30, picker_popup_r.w - 12, 28}
-				rov := (ov.roving_index == i32(i)) && !item.soon
+				rov := ov.roving_index == i32(i)
 				if rov {
 					draw_rect(&dl, ir, th.hover_fill, 8.0)
 				}
-				ic := item.soon ? th.text_muted : (rov ? th.text : th.text_secondary)
-				if item.soon do ic[3] *= 0.65
+				ic := rov ? th.text : th.text_secondary
 				draw_launcher_item_icon(&dl, item, ir.x + 15.0, ir.y + 14.0, ic, &th, 13.0)
-				tcol := item.soon ? th.text_muted : (rov ? th.text : th.text_secondary)
-				if item.soon do tcol[3] *= 0.72
-				soon_w: f32 = item.soon ? (measure_text(tr(g_app.locale, .Launch_Soon), 10.0, .Regular) + 12.0) : 0
-				draw_text_ellipsized(&dl, item.label, ir.x + 28.0, ir, max(16.0, ir.w - 36.0 - soon_w), 12.5, tcol, .Regular)
-				if item.soon {
-					scol := th.text_muted; scol[3] *= 0.60
-					draw_text_right(&dl, tr(g_app.locale, .Launch_Soon), ir, 10.0, 10.0, scol, .Regular)
-				}
+				tcol := rov ? th.text : th.text_secondary
+				draw_text_ellipsized(&dl, item.label, ir.x + 28.0, ir, max(16.0, ir.w - 36.0), 12.5, tcol, .Regular)
 			}
 			dl.clip = old
 			if pp_glass do glass_surface_end(&dl, pp_tok)

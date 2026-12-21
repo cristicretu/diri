@@ -411,7 +411,6 @@ ring_build_items :: proc(app: ^App_State, out: ^[RING_MAX]Launcher_Item) -> int 
 	tools: [RING_MAX]Launcher_Item
 	nl, nt := 0, 0
 	for it in picker[:n] {
-		if it.soon do continue
 		#partial switch it.kind {
 		case .Gui_Chat, .Tui_Agent:
 			if nl < len(lead) { lead[nl] = it; nl += 1 }
