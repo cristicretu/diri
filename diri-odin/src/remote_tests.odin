@@ -107,9 +107,10 @@ fixture_make :: proc(t: ^testing.T, corrupt_manifest := false) -> (f: Fixture, o
 	g_remote_cfg = Remote_Config{
 		ssh_path = strings.concatenate({f.root, "/ssh"}),
 		artifact_dir = f.art_dir,
-		extra_env = make([]string, 1),
+		extra_env = make([]string, 2),
 	}
 	g_remote_cfg.extra_env[0] = strings.concatenate({"HOME=", f.home})
+	g_remote_cfg.extra_env[1] = fmt.aprintf("DIRI_HOST_TEST_OWNER=%d", posix.getpid()) // holders end with this run, even one that crashes
 	return f, true
 }
 

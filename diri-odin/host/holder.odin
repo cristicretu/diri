@@ -6,7 +6,8 @@ package main
 // a reconnecting client attaches with the sequence it last saw and gets exactly the bytes it
 // missed (or, if the ring overflowed meanwhile, the oldest kept byte and an explicit gap).
 //
-// Idle cost: blocked in poll(-1); no timers, no heartbeats. Memory: the ring + one bounded
+// Idle cost: blocked in poll(-1); no timers, no heartbeats while a program runs (once it has ended,
+// a look a minute at whether anyone can still come back: orphan.odin). Memory: the ring + one bounded
 // client queue.
 
 import "core:c"
@@ -59,6 +60,7 @@ Holder :: struct {
 	// FLAG_PIPE_STDIN: the agent's stdin (-1 = the PTY)
 	stdin_r:    posix.FD,
 	stdin_w:    posix.FD,
+	owner:      i32, // tests: end with this process (orphan.odin), 0 = none
 }
 
 holder_ring_start :: proc(h: ^Holder) -> u64 {
@@ -310,6 +312,7 @@ holder_main :: proc() -> int {
 	write_all(reply, transmute([]u8)ready)
 	holder_let_go(link, reply)
 
+	holder_orphan_start(h)
 	rd: [64 * 1024]u8
 	for {
 		free_all(context.temp_allocator)
@@ -321,7 +324,7 @@ holder_main :: proc() -> int {
 		if h.client >= 0 && rp.queue_len(&h.cout) > 0 do pfds[3].events += {.OUT}
 		np := len(h.pending)
 		for p, pi in h.pending do pfds[4 + pi] = {fd = p.fd, events = {.IN}}
-		if posix.poll(&pfds[0], posix.nfds_t(4 + np), holder_fg_timeout(h)) < 0 {
+		if posix.poll(&pfds[0], posix.nfds_t(4 + np), holder_timeout(h)) < 0 {
 			if posix.errno() == .EINTR do continue
 			return 5
 		}
@@ -450,5 +453,6 @@ holder_main :: proc() -> int {
 		}
 		holder_fg_check(h)
 		holder_flush(h)
+		holder_orphan_check(h)
 	}
 }

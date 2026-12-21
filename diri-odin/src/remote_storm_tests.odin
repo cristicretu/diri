@@ -14,6 +14,7 @@ import "core:sync"
 import "../sysport/posix"
 import "core:testing"
 import "core:time"
+import rp "../rproto"
 
 @(private = "file")
 STORM_SSH :: `#!/bin/sh
@@ -154,26 +155,33 @@ storm_make :: proc(t: ^testing.T) -> (f: Storm_Fixture, ok: bool) {
 	g_remote_cfg = Remote_Config{
 		ssh_path        = strings.clone(ssh),
 		artifact_dir    = strings.clone(art),
-		extra_env       = make([]string, 1),
+		extra_env       = make([]string, 2),
 		backoff_base_ms = 40,
 		backoff_cap_ms  = 320,
 		stable_ms       = 30_000,
 		idle_ms         = 400,
 	}
 	g_remote_cfg.extra_env[0] = strings.concatenate({"HOME=", f.home})
+	g_remote_cfg.extra_env[1] = fmt.aprintf("DIRI_HOST_TEST_OWNER=%d", posix.getpid())
 	return f, true
 }
 
 @(private = "file")
 storm_destroy :: proc(f: ^Storm_Fixture) {
 	context.allocator = runtime.heap_allocator()
-	// Holders started under the fixture HOME end with their sockets' owner gone: kill by path.
+	// End every holder started under the fixture HOME.
 	sdir := strings.concatenate({f.home, "/.diri-odin-host/s"}, context.temp_allocator)
 	if fis, err := os.read_directory_by_path(sdir, -1, context.temp_allocator); err == nil {
 		for fi in fis {
 			if !strings.has_suffix(fi.name, ".sock") do continue
 			fd := diri_uds_connect(strings.clone_to_cstring(strings.concatenate({sdir, "/", fi.name}, context.temp_allocator), context.temp_allocator))
-			if fd >= 0 do diri_fd_close(fd)
+			if fd < 0 do continue
+			buf: [dynamic]u8
+			rp.write_sid(&buf, .Kill, fi.name[:len(fi.name) - 5])
+			diri_fd_write_all(fd, raw_data(buf[:]), i32(len(buf)))
+			delete(buf)
+			time.sleep(20 * time.Millisecond)
+			diri_fd_close(fd)
 		}
 	}
 	_ = os.remove_all(f.root)

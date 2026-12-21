@@ -394,7 +394,7 @@ test_remote_auth_end_to_end_helper :: proc(t: ^testing.T) {
 	g_remote_cfg = Remote_Config{
 		ssh_path     = ssh_path,
 		artifact_dir = art_dir,
-		extra_env    = []string{fmt.tprintf("HOME=%s", host_home)},
+		extra_env    = []string{fmt.tprintf("HOME=%s", host_home), fmt.tprintf("DIRI_HOST_TEST_OWNER=%d", posix.getpid())},
 	}
 	defer g_remote_cfg = saved_cfg
 

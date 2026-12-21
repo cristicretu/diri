@@ -233,8 +233,9 @@ mt_host :: proc(t: ^testing.T, m: ^Mt) -> bool {
 	ssh := fmt.tprintf("%s/ssh", m.root)
 	_ = os.write_entire_file(ssh, transmute([]u8)string(MV_FAKE_SSH))
 	posix.chmod(strings.clone_to_cstring(ssh, context.temp_allocator), posix.S_IRWXU)
-	g_remote_cfg = Remote_Config{ssh_path = strings.clone(ssh), artifact_dir = strings.clone(art), extra_env = make([]string, 1)}
+	g_remote_cfg = Remote_Config{ssh_path = strings.clone(ssh), artifact_dir = strings.clone(art), extra_env = make([]string, 2)}
 	g_remote_cfg.extra_env[0] = fmt.aprintf("HOME=%s", m.host_home)
+	g_remote_cfg.extra_env[1] = fmt.aprintf("DIRI_HOST_TEST_OWNER=%d", posix.getpid())
 	// Agents started on the host are a stand-in that prints how it was started: a test never runs
 	// a real agent.
 	bin := fmt.tprintf("%s/bin", m.root)
