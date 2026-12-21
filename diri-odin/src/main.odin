@@ -4514,7 +4514,7 @@ app_frame :: proc "c" (
 		col_w = comp_r.w
 	}
 	if active_si >= 0 && is_home do col_x, col_w, home_top_y, comp_h, comp_r, _ = split_draft_home_layout(&g_app, active_si, hdr_h)
-	ws_btn_r, corner_r := toolbar_layout(&g_app, sheet, width, sb_toggle_r, hdr_cy, active_si) // toolbar.odin
+	ws_btn_r, corner_r := toolbar_layout(&g_app, active_si < 0 ? chat_sheet : sheet, width, sb_toggle_r, hdr_cy, active_si) // toolbar.odin
 	g_app.split_vis.corner_r = corner_r
 
 	model_cat := model_catalog_slice()
@@ -4628,7 +4628,7 @@ app_frame :: proc "c" (
 	}
 	model_notice := gemini_banner(active_live, comp_r, chat_above_pad, g_app.locale)
 	chat_above_pad += model_notice.pad
-	chat_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - chat_above_pad - (sheet.y + hdr_h + 1) - 12)}
+	chat_vp := Rect{chat_sheet.x, sheet.y + hdr_h + 1, chat_sheet.w, max(0, comp_r.y - chat_above_pad - (sheet.y + hdr_h + 1) - 12)}
 	term_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
 	if active_si >= 0 {
 		sp := &g_app.splits[active_si]
@@ -6798,7 +6798,7 @@ app_frame :: proc "c" (
 	cur_model = model_current(&g_app)
 	active_live = (!is_home && !active_no_composer) ? app_active_store_thread(&g_app) : nil
 	comp = thread_composer(&g_app, active_live, cur_model)
-	ws_btn_r, corner_r = toolbar_layout(&g_app, sheet, width, sb_toggle_r, hdr_cy, -1)
+	ws_btn_r, corner_r = toolbar_layout(&g_app, chat_sheet, width, sb_toggle_r, hdr_cy, -1)
 	g_app.split_vis.corner_r = {}
 	if active_si < 0 do g_app.split_vis.sheet = sheet // where a session brought in would make its split
 
@@ -6861,7 +6861,7 @@ app_frame :: proc "c" (
 		if !is_home do ap_card_pad += gemini_banner(active_live, comp_r, 0, g_app.locale).pad
 		if !is_home do ap_card_pad += fam_line_pad(&g_app, active_live) // family_line.odin
 		if !is_home do ap_card_pad += todo_dock_pad(active_live) // agent_events_ui.odin
-		chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - ap_card_pad - (sheet.y + hdr_h + 1) - 12)}
+		chat_vp = Rect{chat_sheet.x, sheet.y + hdr_h + 1, chat_sheet.w, max(0, comp_r.y - ap_card_pad - (sheet.y + hdr_h + 1) - 12)}
 		term_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
 		if term_vp.w >= 40 && term_vp.h >= 30 do g_app.last_term_vp = term_vp
 
@@ -7492,7 +7492,7 @@ app_frame :: proc "c" (
 				extra_above_comp := (ap_card_h > 0 ? ap_card_h + 8.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w) + fam_line_pad(&g_app, active_live) + todo_dock_pad(active_live)
 				stack_top := comp_r.y - extra_above_comp - gemini_banner(active_live, comp_r, 0, g_app.locale).pad
 				comp_stack_top = min(comp_stack_top, stack_top)
-				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, stack_top - (sheet.y + hdr_h + 1) - 12)}
+				chat_vp = Rect{chat_sheet.x, sheet.y + hdr_h + 1, chat_sheet.w, max(0, stack_top - (sheet.y + hdr_h + 1) - 12)}
 				chat_scroll_y := max(f32(0), scroll_shown(&g_app.chat_scroll))
 				chat_draw_vp, chat_q0, vp_old, fade_old, chat_blur, chat_top_blur := composer_blur_chat_push(&dl, chat_vp, sheet.y + sheet.h, canvas_live_is_small(), pane_top = sheet.y, scroll_y = chat_scroll_y)
 				if !chat_top_blur do toolbar_top_fade(&dl, chat_scroll_y) // toolbar.odin: fallback alpha fade when top blur is inactive
@@ -7582,7 +7582,7 @@ app_frame :: proc "c" (
 				dl.fade = fade_old
 				chat_blur_vp := Rect{chat_sheet.x, chat_vp.y, chat_sheet.w, chat_vp.h}
 				composer_blur_chat_end(&dl, chat_blur, chat_q0, cy, chat_blur_vp, comp_r, sheet_drawn_rect(sheet, width, height), 14.0, sheet.y + sheet.h, stack_top, g_app.size_tier, &th, pane_top = sheet.y, scroll_y = chat_scroll_y, top_blur = chat_top_blur)
-				fam_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, stack_top - sheet.y - hdr_h - 1)}
+				fam_vp := Rect{chat_sheet.x, sheet.y + hdr_h + 1, chat_sheet.w, max(0, stack_top - sheet.y - hdr_h - 1)}
 				if active_live != nil {
 					anim |= fam_page_draw(&dl, &g_app, active_live, chat_q0, fam_vp, col_x, col_w, &th, mx, my, blocked, dt) // family_zoom.odin
 					anim |= fam_zoom_draw(&dl, chat_q0, fam_vp, dt)
@@ -7689,18 +7689,22 @@ app_frame :: proc "c" (
 			home_send_mark_hi(&dl, is_home && active_si < 0)
 			if !is_home do msg_edit_draw_banner(&dl, comp_r, &th, mx, my, blocked)
 			if comp_pane_vis {
-				comp_vp := Rect{comp_pane_r.x, sheet.y + hdr_h + 1.0, comp_pane_r.w, max(0, sheet.h - hdr_h - 1.0)}
-				anim |= cua_computer_draw_pane(&dl, &th, active_tid, comp_vp, mx, my, blocked)
+				// A scrolled chat blurs the sheet's edge away along its own top (composer_blur.odin); the pane's
+				// stays, so put the chat's back: one line across both.
+				edge_clip := clip_push(&dl, Rect{chat_sheet.x, sheet.y, chat_sheet.w, hdr_h})
+				draw_rect(&dl, sheet_drawn_rect(sheet, width, height), Color{}, 14.0, th.border, 1.0)
+				dl.clip = edge_clip
+				cua_computer_draw_pane(&dl, &th, active_tid, comp_pane_r, hdr_h, toolbar_corner_rect(sheet, width, sb_toggle_r, hdr_cy), mx, my, blocked)
 			}
 			}
 			// Draw single-pane header ON TOP of the chat stream + top progressive blur strip.
 			if !is_home {
 				a := &g_app.agents[g_app.active_agent]
 				bc_x := toolbar_text_x(sheet.x, sb_toggle_r) // toolbar.odin
-				bc_right := ws_btn_r.w > 0 ? ws_btn_r.x - 10.0 : toolbar_right(sheet, width, sb_toggle_r)
+				bc_right := ws_btn_r.w > 0 ? ws_btn_r.x - 10.0 : toolbar_right(chat_sheet, width, sb_toggle_r)
 				bc_right = privacy_toolbar_draw(&dl, &g_app, bc_right, sheet.y, hdr_h, &th, mx, my, blocked) // privacy_mode.odin
 				if !active_no_composer && active_si < 0 {
-					bc_right = cua_computer_draw_header_btn(&dl, &th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked)
+					bc_right = cua_computer_draw_header_btn(&dl, &th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked, comp_pane_vis)
 				}
 				// Subtle provenance taint pill + Reset trust button in header when thread is tainted by an external event!
 				if active_live != nil && active_live.tainted {
