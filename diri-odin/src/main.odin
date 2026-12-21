@@ -2456,6 +2456,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	prompt_in := composer_inline_export(app, prompt_in_raw)
 	if mcpx_intercept_submit(app, prompt_in) do return // /mcp quick-connect palette (mcpx_palette.odin)
 	if sched_intercept_submit(app, prompt_in_raw) do return // makes a schedule (schedules_ui.odin)
+	if from_box && chip_need_stops_send(app, typed) do return // signed out or not installed: the words stay (chip_need.odin)
 	prompt := composer_context_compose(prompt_in) // @thread / @project / #PR refs (composer_context.odin)
 	prompt = composer_paste_compose(prompt) // large pasted-text chips (composer_paste.odin)
 	prompt = composer_secrets_compose(prompt) // auto-secure secret chips -> path refs (composer_secrets.odin)
@@ -4575,6 +4576,7 @@ app_frame :: proc "c" (
 	ctx_popup_r := Rect{ctx_x, ctx_y, ctx_w, ctx_h}
 
 	sbc_confirm_layout(&g_app, width, height) // sidebar_close.odin
+	chip_confirm_layout(&g_app, width, height) // chip_need.odin
 	behavior_set_overlay_bounds(&g_app.beh, ID_MODE_MENU, mode_popup_r)
 	behavior_set_overlay_bounds(&g_app.beh, ID_CMD_MENU, cmd_r)
 	behavior_set_overlay_bounds(&g_app.beh, ID_SETTINGS_DIALOG, set_g.dlg_r)
@@ -5314,6 +5316,7 @@ app_frame :: proc "c" (
 		case .Key_Down:
 			feature_tips_note_key(&g_app) // feature_tips.odin
 			if sbc_confirm_key(&g_app, ev) do continue // sidebar_close.odin
+			if chip_confirm_key(&g_app, ev) do continue // chip_need.odin
 			if split_drag_key(&g_app, &sg, ev) do continue // split_hold.odin
 			keys_ctx := keys_app_ctx(&g_app) // keybindings.odin
 			// Commands checked before open menus and fields see the key (⌘↑ ⌘↓ ⌘R).
@@ -5987,6 +5990,8 @@ app_frame :: proc "c" (
 					}
 				case ID_CLOSE_CONFIRM:
 					sbc_confirm_click(&g_app, ev.x, ev.y)
+				case ID_INSTALL_CONFIRM:
+					chip_confirm_click(&g_app, ev.x, ev.y)
 				case ID_SBG_MENU:
 					sbg_menu_click(&g_app, ev.x, ev.y)
 				case ID_PROJECT_STYLE:
@@ -6413,6 +6418,8 @@ app_frame :: proc "c" (
 			} else if !active_no_composer && !dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, ev.x, ev.y) {
 				_ = composer_attach_paths(&g_app, pick_files())
 				g_app.beh.focused_id = ID_COMPOSER_INPUT
+			} else if !active_no_composer && rect_contains(mode_btn_r, ev.x, ev.y) && chip_need_click(&g_app, cur_model) {
+				// signed out or not installed: the chip signs in or installs instead (chip_need.odin)
 			} else if !active_no_composer && (rect_contains(mode_btn_r, ev.x, ev.y) || (model_notice.change.w > 0 && rect_contains(model_notice.change, ev.x, ev.y))) {
 				model_line_open(ev.x, ev.y, true)
 				mode_popup_r = model_line_bounds(mode_btn_r, sheet)
@@ -8256,6 +8263,9 @@ app_frame :: proc "c" (
 		case ID_CLOSE_CONFIRM:
 			sbc_confirm_draw(&dl, &g_app, &th, ov.bounds, width, height, sc, mx, my, is_top && sbc_confirm_on_top(&g_app))
 
+		case ID_INSTALL_CONFIRM:
+			chip_confirm_draw(&dl, &th, ov.bounds, width, height, sc, mx, my, is_top && chip_confirm_on_top(&g_app)) // chip_need.odin
+
 		case ID_SBG_MENU:
 			sbg_menu_draw(&dl, &g_app, &th, ov.roving_index, sc)
 
@@ -8423,6 +8433,7 @@ app_frame :: proc "c" (
 		}
 	}
 	g_tip.mx, g_tip.my = raw_mx, raw_my
+	anim |= chip_need_tick(&g_app, !active_no_composer, dt) // chip_need.odin
 	// The model picker fades out after it closes.
 	if !behavior_is_open(&g_app.beh, ID_MODE_MENU) {
 		anim |= model_line_draw(&dl, mode_btn_r, sheet, sheet_drawn_rect(sheet, width, height), LAYER_AWAY, LAYER_AWAY, &th, dt, false)

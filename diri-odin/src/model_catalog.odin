@@ -869,7 +869,6 @@ run_capture_timed :: proc(cmd: []string, stdin_text: string, cwd: string, env: [
 
 // ── Picker notes for providers without models ───────────────────────────────
 
-@(private = "file")
 model_provider_title :: proc(p: Agent_Provider) -> string {
 	switch p {
 	case .Claude: return "Claude"
