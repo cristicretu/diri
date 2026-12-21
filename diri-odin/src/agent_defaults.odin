@@ -573,7 +573,7 @@ agent_defaults_apply_argv :: proc(p: Agent_Provider, argv: ^[dynamic]cstring, al
 			custom_bin = true
 			dir := filepath.dir(bp)
 			if dir == "." do dir = ""
-			path_kv := strings.clone_to_cstring(fmt.tprintf("PATH=%s", cli_composed_path(dir, false, context.temp_allocator)), allocator)
+			path_kv := strings.clone_to_cstring(fmt.tprintf("PATH=%s", cli_composed_path(dir, true, context.temp_allocator)), allocator) // waits for the login-shell PATH (#1604)
 			if has_env {
 				replaced := false
 				for i in 1 ..< prog_idx {

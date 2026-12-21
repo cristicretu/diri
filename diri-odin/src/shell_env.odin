@@ -58,6 +58,8 @@ Shell_Env_State :: struct {
 @(thread_local) g_shell_env_test_use_own:   bool
 @(thread_local) g_shell_env_test_home:      string
 @(thread_local) g_shell_env_test_no_sysdir: bool
+// Models a capture still in flight: the login-shell PATH is only returned to callers that wait.
+@(thread_local) g_shell_env_test_wait_only: bool
 
 // ── Pure helpers (tested directly across all OSes) ──────────────────────────
 
@@ -328,6 +330,7 @@ shell_env_prewarm :: proc() {
 // is already cached. With `wait = true`, captures (or waits for an in-flight capture) once.
 shell_env_user_path :: proc(wait := false) -> string {
 	when ODIN_TEST {
+		if g_shell_env_test_wait_only && !wait do return ""
 		return g_shell_env_test_path
 	} else when ODIN_OS == .Windows {
 		return ""
@@ -708,18 +711,15 @@ cli_resolve_local_argv :: proc(argv: ^[dynamic]cstring, bin_name: string, alloca
 	if prog_idx >= len(argv) || argv[prog_idx] == nil do return false
 	if string(argv[prog_idx]) != bin_name do return false
 
-	bin := cli_find_bin(bin_name, wait_shell = false, allocator = allocator)
-	wait_used := false
-	if len(bin) == 0 {
-		// Rare: first turn arrived before background login-shell prewarm finished.
-		bin = cli_find_bin(bin_name, wait_shell = true, allocator = allocator)
-		wait_used = true
-	}
+	// Waits for the login-shell PATH capture started at launch (bounded, and usually done by now).
+	// Without it an agent found in a fallback dir like ~/.local/bin starts with none of the folders
+	// the person added to PATH in their shell profile (#1604).
+	bin := cli_find_bin(bin_name, wait_shell = true, allocator = allocator)
 	if len(bin) == 0 do return false
 	argv[prog_idx] = strings.clone_to_cstring(bin, allocator)
 	dir := filepath.dir(bin)
 	if dir == "." do dir = ""
-	path_kv := strings.clone_to_cstring(fmt.tprintf("PATH=%s", cli_composed_path(dir, wait_used, context.temp_allocator)), allocator)
+	path_kv := strings.clone_to_cstring(fmt.tprintf("PATH=%s", cli_composed_path(dir, true, context.temp_allocator)), allocator)
 	if has_env {
 		// Replace an existing PATH=... if present, otherwise insert right after `/usr/bin/env`.
 		for i in 1 ..< prog_idx {

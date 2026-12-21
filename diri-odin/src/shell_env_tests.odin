@@ -370,3 +370,48 @@ when ODIN_OS == .Darwin {
 		g_app.beh.overlay_count = 0
 	}
 }
+
+// #1604: an agent found in a fallback dir (~/.local/bin) before the login-shell PATH capture
+// finished started without the folders the person added to PATH in their shell profile.
+@(test)
+test_agent_path_waits_for_login_shell_path :: proc(t: ^testing.T) {
+	when ODIN_OS != .Windows {
+		sync.mutex_lock(&g_dterm_test_mu)
+		defer sync.mutex_unlock(&g_dterm_test_mu)
+		defer free_all(context.temp_allocator)
+		home := fmt.tprintf("%s/../build/test-homes/login-path-wait-%d-%d", #directory, os.get_pid(), time.to_unix_nanoseconds(time.now()))
+		local_bin := fmt.tprintf("%s/.local/bin", home)
+		_ = os.make_directory_all(local_bin)
+		defer wl_remove_tree(home)
+		fake_claude := fmt.tprintf("%s/claude", local_bin)
+		se_write_exec(fake_claude, "#!/bin/sh\n")
+		profile_dir := fmt.tprintf("%s/my-tools", home)
+
+		prev_home, prev_own, prev_use, prev_sh, prev_nosys, prev_wait := g_shell_env_test_home, g_shell_env_test_own_path, g_shell_env_test_use_own, g_shell_env_test_path, g_shell_env_test_no_sysdir, g_shell_env_test_wait_only
+		defer {
+			g_shell_env_test_home = prev_home
+			g_shell_env_test_own_path = prev_own
+			g_shell_env_test_use_own = prev_use
+			g_shell_env_test_path = prev_sh
+			g_shell_env_test_no_sysdir = prev_nosys
+			g_shell_env_test_wait_only = prev_wait
+		}
+		g_shell_env_test_home = home
+		g_shell_env_test_use_own = true
+		g_shell_env_test_own_path = "/usr/bin:/bin" // a desktop launcher's PATH
+		g_shell_env_test_path = fmt.tprintf("%s:/usr/bin:/bin", profile_dir)
+		g_shell_env_test_no_sysdir = true
+		g_shell_env_test_wait_only = true // capture still running
+
+		argv := make([dynamic]cstring, 0, 8, context.temp_allocator)
+		append(&argv, cstring("claude"), cstring("-p"), nil)
+		testing.expect(t, cli_resolve_local_argv(&argv, "claude", context.temp_allocator))
+		testing.expect_value(t, string(argv[2]), fake_claude)
+		path_kv := string(argv[1])
+		testing.expect(t, strings.has_prefix(path_kv, "PATH="), path_kv)
+		testing.expect(t, slice.contains(strings.split(path_kv[len("PATH="):], ":", context.temp_allocator), profile_dir), path_kv)
+
+		acp := path_env_for("/opt/agent/bin")
+		testing.expect(t, slice.contains(strings.split(acp[len("PATH="):], ":", context.temp_allocator), profile_dir), acp)
+	}
+}
