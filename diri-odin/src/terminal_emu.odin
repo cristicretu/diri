@@ -2649,7 +2649,9 @@ term_session_poll :: proc(ts: ^Term_Session, now_sec: f64) -> bool {
 	// drop straight back to an interactive login shell instead of a dead "Process exited" pane!
 	if ts.exited && ts.launch_agent != .Shell && ts.launch_agent != .Generic && !ts.remote && !ts.dterm && !ts.headless {
 		note := term_agent_quit_note(ts.launch_agent, ts.exit_code, term_end_now() - ts.end.spawn_s)
+		was, lived := ts.launch_agent, term_end_now() - ts.end.spawn_s
 		if term_inject_retry_in_app(ts) || term_fallback_to_shell(ts, note) { // term_inject.odin
+			if ts.launch_agent == .Shell do usage_terminal_fell_back(was, lived) // analytics_usage.odin
 			got_data = true
 		}
 	}

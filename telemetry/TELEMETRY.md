@@ -401,6 +401,29 @@ For functions and lines: `diri-odin/scripts/symbolicate.sh FILE`, with a raw rep
 from diri-debug. It needs the build's dSYM, which `diri-odin/scripts/dsym.sh` files under
 `diri-odin/build/symbols/<UUID>` for every `--release` build.
 
+### Daily counts
+
+`app.usage`, one record per UTC day: `{"day":"2026-12-22","counts":{"used":1,"message.chat":14}}`.
+Every name is fixed in `diri-odin/src/analytics_usage.odin`; none is built from text. A day can
+arrive in more than one batch: add the counts, except `used` and `feature.*`, which are yes or no.
+
+| Count | Meaning |
+|---|---|
+| `used` | the person clicked, typed or scrolled in Diri that day |
+| `message.chat` | prompts sent from the chat box |
+| `turn.terminal` | turns of 2 s or more that agents in terminals finished |
+| `feature.split`, `.worktree`, `.changes`, `.note` | on screen while they used Diri |
+| `feature.schedule` | a schedule ran, and the app heard of it |
+| `feature.phone` | a paired iPhone asked for something |
+| `fail.sign_in`, `.no_agent`, `.limit`, `.network`, `.reply` | a chat turn sent from this window failed: signed out, CLI missing, usage limit, no connection, anything else |
+| `fail.not_sent` | a new chat the background service never took |
+| `fail.worktree` | the worktree couldn't be made |
+| `fail.terminal` | a terminal agent didn't start, or was gone within 3 s |
+| `launch.N` | launches whose first frame came within N ms of the start; `launch.more` is over 5000 |
+| `word.N` | chat replies whose first word came within N ms of sending; `word.more` is over 60000 |
+
+The kind of a failure is worked out on the Mac; the error's text is never sent.
+
 ## Activation
 
 The new-user funnel: six milestones, each recorded **once per install** by

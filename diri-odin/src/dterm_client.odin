@@ -308,6 +308,7 @@ dc_info :: proc(ts: ^Term_Session, payload: []u8) {
 	if !is_obj do return
 	agent := dterm_agent_from_name(json_obj_str(o, "agent", "Shell"))
 	if json_obj_bool(o, "respawned", false) {
+		if agent == .Shell do usage_terminal_fell_back(ts.launch_agent, term_end_now() - ts.end.spawn_s) // analytics_usage.odin
 		term_reset_for_new_process(ts)
 		term_end_mark_spawn(ts)
 	}

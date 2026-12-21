@@ -81,20 +81,27 @@ CEC_STRINGS := [Locale][Cec_Str]string{
 // The agent's program is missing or its sign-in is gone: what Settings › Agents helps with. Read line
 // by line, because a CLI's stderr also carries its MCP servers' and git's own sign-in trouble.
 chat_error_needs_setup :: proc(text: string, p: Agent_Provider) -> bool {
+	return chat_error_setup(text, p) != .None
+}
+
+Chat_Error_Setup :: enum u8 {None, Sign_In, Missing}
+
+chat_error_setup :: proc(text: string, p: Agent_Provider) -> Chat_Error_Setup {
 	names: []string
 	switch p {
 	case .Claude: names = {"claude"}
 	case .Codex:  names = {"codex"}
 	case .Gemini: names = {"agy", "gemini", "antigravity"}
 	case .Grok:   names = {"grok", "cursor-agent"}
-	case .Acp:    return false // Agents has nothing to set for these
+	case .Acp:    return .None // Agents has nothing to set for these
 	}
 	low := strings.to_lower(text, context.temp_allocator)
 	for line in strings.split_lines_iterator(&low) {
 		if strings.contains(line, "mcp") || strings.contains(line, "fatal:") || strings.contains(line, "github") do continue
-		if cec_auth(line) || cec_missing(line, names) do return true
+		if cec_auth(line) do return .Sign_In
+		if cec_missing(line, names) do return .Missing
 	}
-	return false
+	return .None
 }
 
 @(private = "file")

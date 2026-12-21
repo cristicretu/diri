@@ -19,9 +19,15 @@ PHONE_APP_URL :: "https://testflight.apple.com/join/82BeaW5c"
 
 @(private = "file")
 g_phone_told: Phone_State
+@(private = "file")
+g_phone_told_day: i64
 
 // The gateway's state changed, or a phone paired: a page that is open asks again.
 phone_state_tick :: proc(d: ^Daemon) {
+	// A phone was used today: the app counts it (analytics_usage.odin). An app opened later that day hears then.
+	if day := sync.atomic_load(&g_phone.used_day); day != g_phone_told_day && day == analytics_day_of(now_unix_ms()) {
+		for &c in d.clients do if c.is_app && daemon_send_line(c.fd, `{"ev":"phone_used"}`) do g_phone_told_day = day
+	}
 	st := sync.atomic_load(&g_phone.state)
 	paired := sync.atomic_exchange(&g_phone.paired, false)
 	if st == g_phone_told && !paired do return
