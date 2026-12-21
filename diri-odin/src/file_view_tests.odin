@@ -619,6 +619,35 @@ test_files_launcher :: proc(t: ^testing.T) {
 		testing.expect(t, strings.has_suffix(g_fv.doc.path, "/other/notes.md"), "from its own project")
 	}
 
+	// A link to a file in another folder than the list on screen: one click opens it, and names the row.
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "t-files"))
+	fv_index_load_now(repo)
+	made := fmt.tprintf("%s/made.md", other)
+	_ = os.write_entire_file(made, transmute([]u8)string("# Made\n"))
+	testing.expect(t, diff_view_open_file(&g_app, other, made, 0, 0), "the link opens")
+	fv_index_load_now(other)
+	testing.expect_value(t, title(), "made.md")
+	testing.expect(t, g_fv.doc != nil && g_fv.doc.kind == .Text, "the file shows after one click")
+
+	// The list is read again only for a file it doesn't have.
+	fv_index_request(other) // stays busy: the test thread runs no main queue
+	late := fmt.tprintf("%s/late.md", other)
+	_ = os.write_entire_file(late, transmute([]u8)string("# Late\n"))
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "t-files"))
+	g_fx_again = false
+	_ = diff_view_open_file(&g_app, other, made, 0, 0)
+	testing.expect(t, !g_fx_again, "a listed file leaves the list alone")
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "t-files"))
+	_ = diff_view_open_file(&g_app, other, late, 0, 0)
+	testing.expect(t, g_fx_again, "a new file refreshes the list")
+	fv_index_load_now(other)
+	fvt_settle(20)
+	fvt_shot("files-link-new-file")
+	testing.expect_value(t, title(), "late.md")
+	if testing.expect(t, g_fv.tree_cur < len(g_fv.rows), "a row is marked") {
+		testing.expect_value(t, g_fv.idx.tree.nodes[g_fv.rows[g_fv.tree_cur].node].path, "late.md")
+	}
+
 	// ⌘D, then Files: it takes the empty pane.
 	select_agent(&g_app, find_agent_idx_by_id(&g_app, "t-files"))
 	testing.expect(t, split_open_draft(&g_app, .Row))

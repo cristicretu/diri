@@ -154,7 +154,7 @@ g_fv: Files_View
 // ── Background jobs: the index, and large files ─────────────────────────────
 
 @(private = "file") g_fx_busy:     bool
-@(private = "file") g_fx_again:    bool
+g_fx_again: bool // asked for again while a load runs
 @(private = "file") g_fx_cwd:      string // heap, the job's input
 @(private = "file") g_fx_out:      ^Files_Index
 @(private = "file") g_fd_busy:     bool
@@ -168,6 +168,13 @@ fv_root :: proc() -> string {
 
 fv_index_loading :: proc() -> bool {
 	return g_fx_busy
+}
+
+// Whether the loaded index has `rel`.
+fv_index_lists :: proc(rel: string) -> bool {
+	if g_fv.idx == nil do return false
+	for p in g_fv.idx.paths do if p == rel do return true
+	return false
 }
 
 // Asks for the index of `cwd` (refreshes it when it is already showing).

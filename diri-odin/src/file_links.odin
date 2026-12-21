@@ -576,13 +576,15 @@ diff_view_open_file :: proc(app: ^App_State, root, abs: string, line, col: i32) 
 	if row_kind(&app.agents[src]) == .Diff {
 		// Already in the pane (a link inside it): stay on its target.
 		diff_view_set_mode(app, .Files)
+		if !fv_index_lists(rel) do fv_index_request(diff_view_cwd())
 		fv_open(rel, line, col)
 		return true
 	}
 	rel_c := strings.clone(rel, context.temp_allocator)
 	diff_view_open(app, root, false)
 	if diff_agent_idx(app) < 0 do return false
-	if string(g_fv.idx_cwd[:g_fv.idx_cwd_len]) != diff_view_cwd() || g_fv.idx == nil do fv_index_request(diff_view_cwd())
+	// A file made since the list was read (a pasted image, one the agent just wrote) isn't in it yet.
+	if string(g_fv.idx_cwd[:g_fv.idx_cwd_len]) != diff_view_cwd() || !fv_index_lists(rel_c) do fv_index_request(diff_view_cwd())
 	diff_view_set_mode(app, .Files)
 	fv_open(rel_c, line, col)
 	return true
