@@ -134,6 +134,18 @@ bool           cua_hal_skylight_available(void);
 double         cua_hal_hid_typing_idle_sec(void);
 bool           cua_hal_wait_hid_typing_quiet(int32_t quiet_ms, int32_t max_wait_ms);
 bool           cua_hal_is_security_prompt_pid(int32_t pid);
+bool           cua_hal_is_screen_locked(void);
+int32_t        cua_hal_locked_on_screen_siblings(int32_t pid, uint32_t target_window_id, bool *out_target_onscreen);
+
+// Structured return codes for locked-screen keys-only delivery.
+enum {
+    CUA_LOCKED_DELIVER_OK              = 0,
+    CUA_LOCKED_DELIVER_FAILED          = 1,
+    CUA_LOCKED_DELIVER_UNLOCKED_ABORT  = 2,
+    CUA_LOCKED_DELIVER_OFFSCREEN_ABORT = 3,
+    CUA_LOCKED_DELIVER_SIBLING_ABORT   = 4,
+    CUA_LOCKED_DELIVER_POLICY_REFUSED  = 5,
+};
 
 // Event-driven NSWorkspace focus-steal guard (0 ms idle overhead, instant snap-back).
 uint64_t cua_hal_focus_watch_begin(int32_t prior_pid, int32_t target_pid);
@@ -369,6 +381,8 @@ bool cua_hal_post_key(int32_t pid, uint16_t keycode, uint32_t mods);
 bool cua_hal_post_key_named(int32_t pid, uint32_t window_id, const char *key_name, uint32_t mods, bool physical_keycode_only, char *method_out, int32_t method_cap);
 bool cua_hal_post_text(int32_t pid, const char *utf8_text);
 bool cua_hal_post_text_ex(int32_t pid, uint32_t window_id, const char *utf8_text, bool physical_keycode_only, char *method_out, int32_t method_cap);
+int32_t cua_hal_post_key_locked_only(int32_t pid, uint32_t window_id, const char *key_name, uint32_t mods, bool physical_keycode_only, char *method_out, int32_t method_cap);
+int32_t cua_hal_post_text_locked_only(int32_t pid, uint32_t window_id, const char *utf8_text, bool physical_keycode_only, char *method_out, int32_t method_cap);
 bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms);
 // Swipe with explicit inertia control: inertia=true flicks (FYP/edge back), inertia=false eases to zero velocity + pre-up dwell for dead-stop list scrolling.
 bool cua_hal_post_swipe_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, bool inertia);

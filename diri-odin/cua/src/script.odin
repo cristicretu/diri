@@ -140,6 +140,7 @@ script_run_chunk :: proc(
 	pipe_results_out: ^[dynamic]string = nil,
 	batch_critic := false,
 	batch_auto_fix := false,
+	batch_locked_input := false,
 ) -> (out_text: string, executed: int, err_msg: string) {
 	if len(chunk) == 0 do return "", 0, ""
 	if len(surface) == 0 {
@@ -159,7 +160,7 @@ script_run_chunk :: proc(
 		return txt, len(chunk), ""
 	}
 
-	acts := mcp_parse_actions_array(jarr, context.temp_allocator, batch_critic, batch_auto_fix)
+	acts := mcp_parse_actions_array(jarr, context.temp_allocator, batch_critic, batch_auto_fix, batch_locked_input)
 	if len(acts) == 0 do return "", 0, ""
 
 	if surface_id_prefix(surface) == "tab" {
@@ -170,7 +171,7 @@ script_run_chunk :: proc(
 		return txt, len(acts), ""
 	}
 
-	rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, acts[:], stop_ch, allocator)
+	rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, acts[:], stop_ch, allocator, false, batch_locked_input)
 	if harvested_out != nil {
 		for row in rep.harvested {
 			append(harvested_out, strings.clone(row, harvested_out.allocator))
@@ -364,6 +365,7 @@ mcp_run_script :: proc(
 	stop_ch := jbool(args, "stop_on_change", false)
 	batch_critic := jbool(args, "critic", false)
 	batch_auto_fix := jbool(args, "auto_fix", false)
+	batch_locked_input := jbool(args, "locked_input", false)
 	find_q := jstr(args, "find")
 	max_chars := jint(args, "max_chars", 0)
 	wait_for := jstr(args, "wait_for")
@@ -411,7 +413,7 @@ mcp_run_script :: proc(
 			diff, n_exec, cerr := script_run_chunk(
 				ctx, cur_surface, agent, arr[i:j], stop_ch,
 				is_last ? find_q : "", is_last ? max_chars : 0, context.temp_allocator, &harvested, &receipt, &pipe_results,
-				batch_critic, batch_auto_fix,
+				batch_critic, batch_auto_fix, batch_locked_input,
 			)
 			if len(diff) > 0 do last_diff = diff
 			script_collect_notes(&notes, diff)
@@ -427,7 +429,7 @@ mcp_run_script :: proc(
 
 		// Optional normal UI step: run in isolation, skip cleanly on failure.
 		if is_opt && !script_is_orchestration_op(op, aobj, cur_surface) {
-			diff, n_exec, cerr := script_run_chunk(ctx, cur_surface, agent, arr[i:i+1], false, "", 0, context.temp_allocator, &harvested, &receipt, &pipe_results, batch_critic, batch_auto_fix)
+			diff, n_exec, cerr := script_run_chunk(ctx, cur_surface, agent, arr[i:i+1], false, "", 0, context.temp_allocator, &harvested, &receipt, &pipe_results, batch_critic, batch_auto_fix, batch_locked_input)
 			if len(cerr) > 0 {
 				skipped_opt += 1
 			} else {

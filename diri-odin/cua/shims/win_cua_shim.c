@@ -312,6 +312,14 @@ bool cua_hal_is_security_prompt_pid(int32_t pid) {
     return ascii_ieq(name, "consent") || ascii_ieq(name, "CredentialUIBroker");
 }
 
+bool cua_hal_is_screen_locked(void) { return false; }
+
+int32_t cua_hal_locked_on_screen_siblings(int32_t pid, uint32_t target_window_id, bool *out_target_onscreen) {
+    (void)pid; (void)target_window_id;
+    if (out_target_onscreen) *out_target_onscreen = false;
+    return -1;
+}
+
 typedef struct {
     HWND    prior_hwnd;
     int32_t prior_pid;
@@ -1735,6 +1743,24 @@ bool cua_hal_post_text_ex(
 
 bool cua_hal_post_text(int32_t pid, const char *utf8_text) {
     return cua_hal_post_text_ex(pid, g_uia_cached_wid, utf8_text, false, NULL, 0);
+}
+
+int32_t cua_hal_post_key_locked_only(
+    int32_t pid, uint32_t window_id, const char *key_name, uint32_t mods,
+    bool physical_keycode_only, char *method_out, int32_t method_cap
+) {
+    (void)pid; (void)window_id; (void)key_name; (void)mods; (void)physical_keycode_only;
+    copy_str(method_out, method_cap, "");
+    return CUA_LOCKED_DELIVER_UNLOCKED_ABORT;
+}
+
+int32_t cua_hal_post_text_locked_only(
+    int32_t pid, uint32_t window_id, const char *utf8_text,
+    bool physical_keycode_only, char *method_out, int32_t method_cap
+) {
+    (void)pid; (void)window_id; (void)utf8_text; (void)physical_keycode_only;
+    copy_str(method_out, method_cap, "");
+    return CUA_LOCKED_DELIVER_UNLOCKED_ABORT;
 }
 
 bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms) {
