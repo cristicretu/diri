@@ -286,6 +286,9 @@ Wl_Import :: struct {
 	done_at:          f64,
 	added:            int, // sessions, projects, hosts and notes added
 	shown:            f32, // seconds the line has been up after finishing
+	// What each source added this run, so the first line can take it back (welcome_arrive.odin).
+	rows:             [Wl_Source][dynamic]string, // row ids
+	groups:           [Wl_Source][dynamic]string, // project paths it created
 }
 
 wl_import: Wl_Import
@@ -339,6 +342,43 @@ welcome_tick :: proc(app: ^App_State) {
 }
 
 @(private = "file")
+Wl_Snap :: struct {
+	ids:    map[string]bool,
+	groups: int,
+}
+
+@(private = "file")
+wl_snap :: proc(app: ^App_State) -> (s: Wl_Snap) {
+	s.ids = make(map[string]bool, app.agent_count + 1, context.temp_allocator)
+	for i in 0 ..< app.agent_count do s.ids[strings.clone(agent_id(&app.agents[i]), context.temp_allocator)] = true
+	s.groups = app.group_count
+	return
+}
+
+// Notes what `src` added since `before`.
+@(private = "file")
+wl_snap_note :: proc(app: ^App_State, src: Wl_Source, before: ^Wl_Snap) {
+	for i in 0 ..< app.agent_count {
+		id := agent_id(&app.agents[i])
+		if !(id in before.ids) do append(&wl_import.rows[src], strings.clone(id))
+	}
+	for g in before.groups ..< app.group_count {
+		append(&wl_import.groups[src], strings.clone(wl_group_path(app, g)))
+	}
+}
+
+wl_import_forget :: proc() {
+	for s in Wl_Source {
+		for x in wl_import.rows[s] do delete(x)
+		for x in wl_import.groups[s] do delete(x)
+		delete(wl_import.rows[s])
+		delete(wl_import.groups[s])
+		wl_import.rows[s] = nil
+		wl_import.groups[s] = nil
+	}
+}
+
+@(private = "file")
 wl_import_run :: proc(app: ^App_State) {
 	wl_import.waiting_for_scan = false
 	wl_import.running = true
@@ -348,6 +388,7 @@ wl_import_run :: proc(app: ^App_State) {
 	on := wl.choices.import_on
 	prev_group := app.new_chat_group
 
+	snap := wl_snap(app)
 	if wl_plan_found(p, .Diri1) {
 		wl_marker_set(wl_diri1_off_path(), !on[.Diri1])
 		if on[.Diri1] {
@@ -376,6 +417,8 @@ wl_import_run :: proc(app: ^App_State) {
 		}
 	}
 
+	wl_snap_note(app, .Diri1, &snap)
+	snap = wl_snap(app)
 	if on[.History] && p.history != nil {
 		for i in 0 ..< p.history.project_count {
 			dp := &p.history.projects[i]
@@ -386,6 +429,8 @@ wl_import_run :: proc(app: ^App_State) {
 		if g_search.ready do search_start_transcript_scan(app.elapsed_sec)
 	}
 
+	wl_snap_note(app, .History, &snap)
+	snap = wl_snap(app)
 	if len(p.herdr) > 0 do wl_marker_set(wl_herdr_on_path(), on[.Herdr])
 	if on[.Herdr] && len(p.herdr) > 0 {
 		scan := wl_herdr_as_scan(p)
@@ -393,6 +438,8 @@ wl_import_run :: proc(app: ^App_State) {
 		diri1_scan_destroy(&scan)
 	}
 
+	wl_snap_note(app, .Herdr, &snap)
+	snap = wl_snap(app)
 	if len(p.rex) > 0 do wl_marker_set(wl_rex_on_path(), on[.Rex])
 	if on[.Rex] && len(p.rex) > 0 {
 		scan := wl_rex_as_scan(p)
@@ -400,9 +447,80 @@ wl_import_run :: proc(app: ^App_State) {
 		diri1_scan_destroy(&scan)
 	}
 
+	wl_snap_note(app, .Rex, &snap)
+
 	app.new_chat_group = prev_group
 	if daemon_client_connected(&app.client) do persist_onboarding_to_daemon(app) // projects and prefs, merged by path
 	wl_import.running = false
+}
+
+// The first line's source words (welcome_arrive.odin). Off: the rows that source brought leave the
+// sidebar (their entries count as closed, so a later launch does not bring them back), the projects
+// it made go once empty, and its "bring this over" marker is cleared. On: the same rows come back.
+wl_import_source_set :: proc(app: ^App_State, src: Wl_Source, on: bool) {
+	switch src {
+	case .Diri1: wl_marker_set(wl_diri1_off_path(), !on)
+	case .Herdr: wl_marker_set(wl_herdr_on_path(), on)
+	case .Rex:   wl_marker_set(wl_rex_on_path(), on)
+	case .History:
+	}
+	d := &app.d1_rows
+	if !on {
+		for id in wl_import.rows[src] {
+			i := find_agent_idx_by_id(app, id)
+			if i < 0 do continue
+			thread_draft_closed(app, td_key_agent(app, i), false) // thread_drafts.odin
+			term_row_end(app, &app.agents[i])
+			agent_row_remove(app, i)
+			if h, ok := d1_hash_of_row(id); ok {
+				if ri, ok2 := d.index[h]; ok2 {
+					d.rows[ri].closed = true
+					d.dirty = true
+				}
+			}
+		}
+		for path in wl_import.groups[src] {
+			g := wl_group_by_path(app, path)
+			if g < 0 do continue
+			empty := true
+			for k in 0 ..< app.agent_count do if app.agents[k].group == g {
+				empty = false
+				break
+			}
+			if empty do remove_project_group(app, g)
+		}
+	} else {
+		for id in wl_import.rows[src] {
+			if h, ok := d1_hash_of_row(id); ok {
+				if ri, ok2 := d.index[h]; ok2 {
+					d.rows[ri].closed = false
+					d.rows[ri].shown = false
+					d.dirty = true
+				}
+			}
+		}
+		keep := app.new_chat_group
+		for path in wl_import.groups[src] {
+			if wl_group_by_path(app, path) < 0 do _ = add_or_select_project_folder(app, path)
+		}
+		app.new_chat_group = keep
+		_ = d1_rows_show(app)
+	}
+	d1_rows_save(d)
+	sbg_mark_dirty(app, true)
+	if daemon_client_connected(&app.client) do persist_onboarding_to_daemon(app)
+}
+
+@(private = "file")
+wl_group_path :: proc(app: ^App_State, g: int) -> string {
+	if g < 0 || g >= app.group_count || app.groups[g].path_len <= 0 do return ""
+	return strings.trim_right(string(app.groups[g].path_buf[:app.groups[g].path_len]), "/")
+}
+
+@(private = "file")
+wl_group_by_path :: proc(app: ^App_State, path: string) -> int {
+	for g in 0 ..< app.group_count do if wl_group_path(app, g) == path do return g
+	return -1
 }
 
 // At launch, after the first frame: herdr and Rex sessions again, if they were asked for.

@@ -42,19 +42,16 @@ wr_png :: proc(name: string) {
 	if !diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), wr.qc, wr.w, wr.h, &wr.bg[0]) do fmt.eprintln("render failed:", path)
 }
 
-// Opens the welcome on its last chapter and clicks Done at 70% of the button's width. The frame it
-// was clicked in is built but not drawn yet.
+// Starts the wave from a button-sized source, near the top right or the bottom left, as a press
+// at 70% of its width. The frame it starts in is built but not drawn yet.
 @(private = "file")
 wr_click_done :: proc(top: bool) {
-	wave_dev_last_chapter(&g_app)
-	if top do wl_set_section(.Remote)
-	for _ in 0 ..< 90 do wr_frame(nil, 1.0 / 60)
-	r := wl_hit_rect(top ? WL_ID_DONE : WL_ID_CONTINUE)
+	for _ in 0 ..< 30 do wr_frame(nil, 1.0 / 60)
+	r := top ? Rect{wr.w - 96, 14, 64, 28} : Rect{48, wr.h - 72, 104, 34}
 	x, y := r.x + r.w * 0.7, r.y + r.h * 0.5
-	wr_frame({Event{kind = .Mouse_Move, x = x, y = y}}, 1.0 / 60)
 	_ = diri_os_headless_frame_gpu_ms(wr.qc, wr.w, wr.h, &wr.bg)
-	wr_frame({Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)}}, 1.0 / 60)
-	wr_frame({Event{kind = .Mouse_Up, x = x, y = y}}, 1.0 / 60)
+	wave_start(r, [2]f32{x, y}, wr.w, wr.h, false)
+	wr_frame(nil, 1.0 / 60)
 }
 
 wave_render_main :: proc(args: []string) -> int {
@@ -90,7 +87,8 @@ wave_render_main :: proc(args: []string) -> int {
 	if has(args, "clear") { // a translucent theme, with the window's real alpha in the PNGs
 		diri_os_headless_keep_alpha(true)
 		seed := theme_preset_seed(int(g_app.theme_preset), g_app.dark_mode ? .Dark : .Light)
-		wl_look_slider_defaults(&seed)
+		seed.intensity = max(seed.intensity, 0.55)
+		if seed.grain <= 0 do seed.grain = 0.3
 		seed.clear = 0.8
 		g_themes.selected = themes_upsert(&g_themes, -1, "Clear", seed, true)
 		themes_bump()

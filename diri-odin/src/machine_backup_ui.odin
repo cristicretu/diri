@@ -460,78 +460,8 @@ wl_backup_poll :: proc() {
 	delete(b.req_sock, heap); b.req_sock = ""
 }
 
-wl_backup_draw :: proc(c: ^Wl_Ctx, y0: f32, has_local: bool) -> f32 {
-	wl_backup_poll()
-	b := &g_wl_bk
-	th := c.th
-	dl := c.dl
-	y := y0
-
-	if has_local {
-		y += 14
-		draw_rect(dl, Rect{c.x, y, c.w, 1}, th.border)
-		y += 16
-	} else if b.phase == .Idle {
-		y += 20
-	} else {
-		y += 6
-	}
-
-	switch b.phase {
-	case .Idle:
-		lbl := wl_t(.Backup_Choose)
-		bw := measure_text(lbl, 13.5) + 34
-		br := Rect{c.x, y, bw, 34}
-		wl_hit_add(WL_ID_BACKUP_CHOOSE, br)
-		draw_ff_button(dl, br, lbl, .Outline, th, .Default, wl.hover_id == WL_ID_BACKUP_CHOOSE, wl.pressed == WL_ID_BACKUP_CHOOSE, false, wl_pressed_scale(WL_ID_BACKUP_CHOOSE))
-		y += 34
-		if len(b.err) > 0 {
-			y += 10
-			err_col := th.dark ? Color{0.94, 0.44, 0.42, 1.0} : Color{0.78, 0.18, 0.18, 1.0}
-			y += wl_para(c, b.err, y, err_col, 12.5, 18)
-		}
-
-	case .Preview, .Restoring:
-		summary := backup_ui_format_counts(&b.manifest)
-		y += wl_para(c, summary, y, th.text, 13.5, 20) + 4
-		if b.reloc {
-			reloc_s := fmt.tprintf(wl_t(.Backup_Reloc), b.manifest.source_home, b.to_home)
-			y += wl_para(c, reloc_s, y, th.text_muted, 12.5, 18) + 4
-		} else if len(b.manifest.source_home) > 0 {
-			y += wl_para(c, fmt.tprintf("From %s", b.manifest.source_home), y, th.text_muted, 12.5, 18) + 4
-		}
-		if len(b.err) > 0 {
-			err_col := th.dark ? Color{0.94, 0.44, 0.42, 1.0} : Color{0.78, 0.18, 0.18, 1.0}
-			y += wl_para(c, b.err, y, err_col, 12.5, 18) + 4
-		}
-		y += 10
-		busy := b.phase == .Restoring
-		lbl := busy ? wl_t(.Backup_Restoring) : wl_t(.Backup_Restore)
-		bw := measure_text(lbl, 13.5) + 34
-		br := Rect{c.x, y, bw, 34}
-		if !busy do wl_hit_add(WL_ID_BACKUP_CONFIRM, br)
-		draw_ff_button(dl, br, lbl, .Primary, th, .Default, !busy && wl.hover_id == WL_ID_BACKUP_CONFIRM, !busy && wl.pressed == WL_ID_BACKUP_CONFIRM, busy, wl_pressed_scale(WL_ID_BACKUP_CONFIRM))
-		if !busy {
-			clbl := wl_t(.Backup_Cancel)
-			cw := measure_text(clbl, 13.5) + 28
-			cr := Rect{br.x + br.w + 8, y, cw, 34}
-			wl_hit_add(WL_ID_BACKUP_CANCEL, cr)
-			draw_ff_button(dl, cr, clbl, .Ghost, th, .Default, wl.hover_id == WL_ID_BACKUP_CANCEL, wl.pressed == WL_ID_BACKUP_CANCEL, false, wl_pressed_scale(WL_ID_BACKUP_CANCEL))
-		}
-		y += 34
-
-	case .Restored:
-		draw_check_icon(dl, c.x + 8, y + 10, th.status_ready)
-		c2 := Wl_Ctx{dl = dl, th = th, x = c.x + 22, w = c.w - 22}
-		y += wl_para(&c2, wl_t(.Backup_Restored), y, th.text, 13.5, 20)
-		if b.pending_wt > 0 {
-			y += 6
-			wt_s := wl_singular_ones(fmt.tprintf(wl_t(.Backup_Pending_Wt), b.pending_wt))
-			y += wl_para(&c2, wt_s, y, th.text_muted, 12.5, 18)
-		}
-	}
-	return y - y0
-}
+// What the chosen backup holds, in words (welcome_arrive.odin's first line).
+wl_backup_summary :: proc() -> string {return backup_ui_format_counts(&g_wl_bk.manifest)}
 
 // Render-harness helper for Settings › General › Transfer & backup screenshots (machine_backup_render.odin).
 backup_ui_set_render_state :: proc(has_preview: bool, manifest: Backup_Manifest, to_home: string, pending_wt: int, status: string, status_err: bool) {

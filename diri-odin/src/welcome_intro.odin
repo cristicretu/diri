@@ -69,14 +69,12 @@ WL_MARK_ORDER := [WL_MARK_H]string{
 	"....kkjii........",
 }
 
-@(private = "file")
 wl_mark_order :: proc(cx, cy: int) -> f32 {
 	c := WL_MARK_ORDER[cy][cx]
 	return c >= 'a' && c <= 'z' ? f32(c - 'a') / 25 : 0
 }
 
 // Coverage 0..1 of a mark cell.
-@(private = "file")
 wl_mark_cov :: proc(cx, cy: int) -> f32 {
 	if cx < 0 || cy < 0 || cx >= WL_MARK_W || cy >= WL_MARK_H do return 0
 	c := WL_MARK_ROWS[cy][cx]
@@ -85,7 +83,6 @@ wl_mark_cov :: proc(cx, cy: int) -> f32 {
 }
 
 // The icon's ember glow, top of the mark to bottom: orange, coral, rose.
-@(private = "file")
 wl_ember :: proc(v: f32) -> Color {
 	a := [3]f32{1.0, 0.70, 0.42}   // #FFB36B
 	b := [3]f32{0.95, 0.38, 0.24}  // #F2613D
@@ -96,7 +93,6 @@ wl_ember :: proc(v: f32) -> Color {
 }
 
 // Stable per-dot noise in 0..1.
-@(private = "file")
 wl_hash01 :: proc(x, y: int) -> f32 {
 	h := u32(x) * 374761393 + u32(y) * 668265263
 	h = (h ~ (h >> 13)) * 1274126177
@@ -104,7 +100,11 @@ wl_hash01 :: proc(x, y: int) -> f32 {
 	return f32(h & 0xffff) / 65535
 }
 
-@(private = "file")
+wl_ease_out :: proc(x: f32) -> f32 {
+	c := clamp(x, 0, 1)
+	return 1 - (1 - c) * (1 - c) * (1 - c)
+}
+
 wl_smooth :: proc(x: f32) -> f32 {
 	c := clamp(x, 0, 1)
 	return c * c * (3 - 2 * c)
@@ -119,20 +119,19 @@ wl_intro_reveal_at :: proc() -> f32 {
 	return wl.reduce ? 1.7 : WL_INTRO_DISSOLVE + 0.4
 }
 
-// Skipping lands at the start of the dissolve, so it never cuts.
+// Skipping goes straight to the app: the rows are simply there.
 wl_intro_skip :: proc() {
-	target := wl.reduce ? f32(1.7) : WL_INTRO_DISSOLVE
-	if wl.intro_t < target do wl.intro_t = target
+	wl.intro_on = false
 	wl.audio_fade = true
 }
 
 // Draws the cover over the page (once the reveal starts) and the dots.
-wl_intro_draw :: proc(dl: ^Draw_List, th: ^Theme, w, h, t: f32) {
+wl_intro_draw :: proc(dl: ^Draw_List, th: ^Theme, w, h, t: f32, draw_mark := true, draw_veil := true) {
 	bg := th.surfaces[0]
 	bg[3] = 1
 	reveal := wl_intro_reveal_at()
 	veil := 1 - wl_ease_out((t - reveal) / 0.7)
-	if veil > 0 {
+	if veil > 0 && draw_veil {
 		c := bg
 		c[3] = veil
 		draw_rect(dl, Rect{-2, -2, w + 4, h + 4}, c, 0)
@@ -165,7 +164,7 @@ wl_intro_draw :: proc(dl: ^Draw_List, th: ^Theme, w, h, t: f32) {
 			d := math.sqrt(dx * dx + dy * dy)
 			dn := d / maxd
 			cov := wl_mark_cov(i - mx0, j - my0)
-			in_mark := cov > 0
+			in_mark := cov > 0 && draw_mark
 			n := wl_hash01(i, j)
 
 			fa, fr: f32 // field alpha and radius
