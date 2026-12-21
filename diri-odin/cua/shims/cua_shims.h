@@ -497,6 +497,38 @@ bool          cua_hal_resolve_installed_app(const char *query, char *bundle_id, 
 bool          cua_hal_set_pid_audio_muted(int32_t pid, bool muted, char *err_buf, int32_t err_cap);
 bool          cua_hal_is_pid_audio_muted(int32_t pid);
 
+// ── Session-Owned Virtual Displays (macOS CGVirtualDisplay; stubs elsewhere) ─
+
+typedef struct {
+    uint32_t display_id;
+    int32_t  width;       // logical width in points
+    int32_t  height;      // logical height in points
+    float    origin_x;    // CGDisplayBounds origin.x
+    float    origin_y;    // CGDisplayBounds origin.y
+    bool     hi_dpi;
+    char     name[128];
+} CuaVirtualDisplayInfo;
+
+bool    cua_hal_virtual_display_available(void);
+bool    cua_hal_virtual_display_create(
+    int32_t width,
+    int32_t height,
+    const char *name,
+    CuaVirtualDisplayInfo *out_info,
+    char *err_buf,
+    int32_t err_cap
+);
+int32_t cua_hal_virtual_display_list(CuaVirtualDisplayInfo *out, int32_t cap);
+bool    cua_hal_virtual_display_remove(uint32_t display_id, char *err_buf, int32_t err_cap);
+void    cua_hal_virtual_display_remove_all(void);
+bool    cua_hal_move_window_to_display(
+    int32_t pid,
+    uint32_t window_id,
+    uint32_t display_id,
+    char *err_buf,
+    int32_t err_cap
+);
+
 // ── Native H.264 Chaptered QA Session Recorder (AVFoundation / VideoToolbox) ─
 
 void *cua_rec_open(const char *mp4_path, int32_t width, int32_t height, int32_t fps);

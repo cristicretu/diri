@@ -2222,3 +2222,46 @@ bool cua_hal_damage_stats(uint32_t window_id, CuaDamageStats *out) {
 }
 void cua_hal_damage_shutdown(void) {}
 void cua_hal_damage_set_idle_timeout_ms(int32_t idle_ms) { (void)idle_ms; }
+
+bool cua_hal_virtual_display_available(void) {
+    return false;
+}
+
+bool cua_hal_virtual_display_create(
+    int32_t width,
+    int32_t height,
+    const char *name,
+    CuaVirtualDisplayInfo *out_info,
+    char *err_buf,
+    int32_t err_cap
+) {
+    (void)width; (void)height; (void)name;
+    if (out_info) memset(out_info, 0, sizeof(*out_info));
+    copy_str(err_buf, err_cap, "virtual displays are only supported on macOS");
+    return false;
+}
+
+int32_t cua_hal_virtual_display_list(CuaVirtualDisplayInfo *out, int32_t cap) {
+    (void)out; (void)cap;
+    return 0;
+}
+
+bool cua_hal_virtual_display_remove(uint32_t display_id, char *err_buf, int32_t err_cap) {
+    (void)display_id;
+    copy_str(err_buf, err_cap, "virtual displays are only supported on macOS");
+    return false;
+}
+
+void cua_hal_virtual_display_remove_all(void) {}
+
+bool cua_hal_move_window_to_display(
+    int32_t pid,
+    uint32_t window_id,
+    uint32_t display_id,
+    char *err_buf,
+    int32_t err_cap
+) {
+    (void)pid; (void)window_id; (void)display_id;
+    copy_str(err_buf, err_cap, "virtual displays are only supported on macOS");
+    return false;
+}

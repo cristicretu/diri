@@ -15,6 +15,8 @@
 #import <Vision/Vision.h>
 #import <libproc.h>
 #import <mach/mach.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
 #import <pthread.h>
 #import <stdatomic.h>
 
@@ -43,6 +45,7 @@ extern void           cua_sl_stamp_mouse_fields(CGEventRef ev, int32_t pid, uint
 extern bool           cua_sl_prime_background_window(int32_t pid, uint32_t wid, bool make_key);
 extern bool           cua_sl_is_window_off_space(uint32_t wid);
 extern bool           cua_sl_window_is_ordered_in(uint32_t wid);
+extern bool           cua_sl_move_window(uint32_t wid, CGPoint point);
 extern bool           cua_sl_get_window_bounds(uint32_t wid, CGRect *out_rect);
 extern CGImageRef     cua_sl_capture_window_hw(uint32_t wid);
 extern bool           cua_sl_ax_get_window(AXUIElementRef el, CGWindowID *out_wid);
@@ -7799,4 +7802,642 @@ void cua_hal_damage_set_idle_timeout_ms(int32_t idle_ms) {
         cua_damage_ensure_idle_timer_locked();
     }
     pthread_mutex_unlock(&g_damage_mu);
+}
+
+// ── Session-Owned macOS Virtual Displays (Dynamic CGVirtualDisplay SPI) ──────
+// Looks up private CoreGraphics classes and selectors strictly at runtime via
+// NSClassFromString + instancesRespondToSelector:/respondsToSelector:, wrapped
+// in @try/@catch so future macOS builds degrade cleanly to structured errors.
+
+#define CUA_MAX_VIRTUAL_DISPLAYS 8
+
+typedef struct {
+    bool  ready;
+    char  unavail_reason[160];
+    Class cls_desc;
+    Class cls_settings;
+    Class cls_mode;
+    Class cls_display;
+
+    SEL sel_set_name;
+    SEL sel_set_vendor_id;
+    SEL sel_set_product_id;
+    SEL sel_set_serial_number;
+    SEL sel_set_max_pixels_wide;
+    SEL sel_set_max_pixels_high;
+    SEL sel_set_size_mm;
+    SEL sel_set_red_primary;
+    SEL sel_set_green_primary;
+    SEL sel_set_blue_primary;
+    SEL sel_set_white_point;
+    SEL sel_set_dispatch_queue;
+    SEL sel_set_termination_handler;
+
+    SEL sel_mode_init;
+    SEL sel_settings_set_hidpi;
+    SEL sel_settings_set_modes;
+    SEL sel_display_init;
+    SEL sel_display_apply_settings;
+    SEL sel_display_id;
+} CuaVirtualDisplayApi;
+
+typedef struct {
+    bool             active;
+    uint32_t         display_id;
+    uint32_t         serial;
+    int32_t          width;
+    int32_t          height;
+    bool             hi_dpi;
+    char             name[128];
+    __strong id      display_obj;
+    dispatch_queue_t queue;
+} CuaVirtualDisplaySlot;
+
+static CuaVirtualDisplayApi  g_vdisp_api;
+static dispatch_once_t       g_vdisp_api_once;
+static pthread_mutex_t       g_vdisp_mu = PTHREAD_MUTEX_INITIALIZER;
+static CuaVirtualDisplaySlot g_vdisp_slots[CUA_MAX_VIRTUAL_DISPLAYS];
+static uint32_t              g_vdisp_next_serial = 1;
+
+static SEL cua_vdisp_opt_sel(Class cls, const char *name) {
+    if (!cls || !name) return NULL;
+    SEL s = NSSelectorFromString([NSString stringWithUTF8String:name]);
+    return (s && [cls instancesRespondToSelector:s]) ? s : NULL;
+}
+
+static bool cua_vdisp_req_sel(Class cls, const char *cls_name, const char *sel_name, SEL *out_sel, char *err, size_t err_cap) {
+    SEL s = cua_vdisp_opt_sel(cls, sel_name);
+    if (!s) {
+        snprintf(err, err_cap, "CGVirtualDisplay unavailable: %s missing selector %s", cls_name, sel_name);
+        return false;
+    }
+    *out_sel = s;
+    return true;
+}
+
+static void cua_vdisp_resolve_api(void) {
+    dispatch_once(&g_vdisp_api_once, ^{
+        @autoreleasepool {
+            memset(&g_vdisp_api, 0, sizeof(g_vdisp_api));
+            g_vdisp_api.cls_desc     = NSClassFromString(@"CGVirtualDisplayDescriptor");
+            g_vdisp_api.cls_settings = NSClassFromString(@"CGVirtualDisplaySettings");
+            g_vdisp_api.cls_mode     = NSClassFromString(@"CGVirtualDisplayMode");
+            g_vdisp_api.cls_display  = NSClassFromString(@"CGVirtualDisplay");
+
+            if (!g_vdisp_api.cls_desc || !g_vdisp_api.cls_settings ||
+                !g_vdisp_api.cls_mode || !g_vdisp_api.cls_display) {
+                strlcpy(g_vdisp_api.unavail_reason,
+                        "CGVirtualDisplay private CoreGraphics classes are unavailable on this macOS build",
+                        sizeof(g_vdisp_api.unavail_reason));
+                return;
+            }
+
+            char *err = g_vdisp_api.unavail_reason;
+            size_t ecap = sizeof(g_vdisp_api.unavail_reason);
+
+            if (!cua_vdisp_req_sel(g_vdisp_api.cls_desc, "CGVirtualDisplayDescriptor", "setName:", &g_vdisp_api.sel_set_name, err, ecap)) return;
+            if (!cua_vdisp_req_sel(g_vdisp_api.cls_desc, "CGVirtualDisplayDescriptor", "setMaxPixelsWide:", &g_vdisp_api.sel_set_max_pixels_wide, err, ecap)) return;
+            if (!cua_vdisp_req_sel(g_vdisp_api.cls_desc, "CGVirtualDisplayDescriptor", "setMaxPixelsHigh:", &g_vdisp_api.sel_set_max_pixels_high, err, ecap)) return;
+            if (!cua_vdisp_req_sel(g_vdisp_api.cls_desc, "CGVirtualDisplayDescriptor", "setSizeInMillimeters:", &g_vdisp_api.sel_set_size_mm, err, ecap)) return;
+
+            g_vdisp_api.sel_set_dispatch_queue = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setDispatchQueue:");
+            if (!g_vdisp_api.sel_set_dispatch_queue) {
+                g_vdisp_api.sel_set_dispatch_queue = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setQueue:");
+            }
+            if (!g_vdisp_api.sel_set_dispatch_queue) {
+                strlcpy(err, "CGVirtualDisplay unavailable: CGVirtualDisplayDescriptor missing setDispatchQueue:/setQueue:", ecap);
+                return;
+            }
+
+            if (!cua_vdisp_req_sel(g_vdisp_api.cls_mode, "CGVirtualDisplayMode", "initWithWidth:height:refreshRate:", &g_vdisp_api.sel_mode_init, err, ecap)) return;
+            if (!cua_vdisp_req_sel(g_vdisp_api.cls_settings, "CGVirtualDisplaySettings", "setModes:", &g_vdisp_api.sel_settings_set_modes, err, ecap)) return;
+            if (!cua_vdisp_req_sel(g_vdisp_api.cls_display, "CGVirtualDisplay", "initWithDescriptor:", &g_vdisp_api.sel_display_init, err, ecap)) return;
+            if (!cua_vdisp_req_sel(g_vdisp_api.cls_display, "CGVirtualDisplay", "applySettings:", &g_vdisp_api.sel_display_apply_settings, err, ecap)) return;
+            if (!cua_vdisp_req_sel(g_vdisp_api.cls_display, "CGVirtualDisplay", "displayID", &g_vdisp_api.sel_display_id, err, ecap)) return;
+
+            g_vdisp_api.sel_set_vendor_id           = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setVendorID:");
+            g_vdisp_api.sel_set_product_id          = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setProductID:");
+            g_vdisp_api.sel_set_serial_number       = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setSerialNumber:");
+            if (!g_vdisp_api.sel_set_serial_number) {
+                g_vdisp_api.sel_set_serial_number   = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setSerialNum:");
+            }
+            g_vdisp_api.sel_set_red_primary         = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setRedPrimary:");
+            g_vdisp_api.sel_set_green_primary       = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setGreenPrimary:");
+            g_vdisp_api.sel_set_blue_primary        = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setBluePrimary:");
+            g_vdisp_api.sel_set_white_point         = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setWhitePoint:");
+            g_vdisp_api.sel_set_termination_handler = cua_vdisp_opt_sel(g_vdisp_api.cls_desc, "setTerminationHandler:");
+            g_vdisp_api.sel_settings_set_hidpi      = cua_vdisp_opt_sel(g_vdisp_api.cls_settings, "setHiDPI:");
+
+            g_vdisp_api.ready = true;
+        }
+    });
+}
+
+static bool cua_vdisp_display_online(CGDirectDisplayID target, CGRect *out_bounds) {
+    if (target == 0) return false;
+    CGDirectDisplayID ids[32];
+    uint32_t count = 0;
+    if (CGGetOnlineDisplayList(32, ids, &count) != kCGErrorSuccess) return false;
+    for (uint32_t i = 0; i < count; i++) {
+        if (ids[i] == target) {
+            if (out_bounds) *out_bounds = CGDisplayBounds(target);
+            return true;
+        }
+    }
+    return false;
+}
+
+static void cua_vdisp_cleanup_all(void) {
+    id to_release[CUA_MAX_VIRTUAL_DISPLAYS];
+    dispatch_queue_t q_release[CUA_MAX_VIRTUAL_DISPLAYS];
+    int n = 0;
+
+    pthread_mutex_lock(&g_vdisp_mu);
+    for (int i = 0; i < CUA_MAX_VIRTUAL_DISPLAYS; i++) {
+        if (g_vdisp_slots[i].active || g_vdisp_slots[i].display_obj != nil) {
+            to_release[n] = g_vdisp_slots[i].display_obj;
+            q_release[n] = g_vdisp_slots[i].queue;
+            n++;
+            g_vdisp_slots[i].active = false;
+            g_vdisp_slots[i].display_id = 0;
+            g_vdisp_slots[i].serial = 0;
+            g_vdisp_slots[i].display_obj = nil;
+            g_vdisp_slots[i].queue = nil;
+            g_vdisp_slots[i].name[0] = '\0';
+        }
+    }
+    pthread_mutex_unlock(&g_vdisp_mu);
+
+    // Drop strong references outside g_vdisp_mu so CGVirtualDisplay -dealloc / terminationHandler
+    // can never deadlock against our lock.
+    @autoreleasepool {
+        for (int i = 0; i < n; i++) {
+            to_release[i] = nil;
+            q_release[i] = nil;
+        }
+    }
+}
+
+bool cua_hal_virtual_display_available(void) {
+    cua_vdisp_resolve_api();
+    return g_vdisp_api.ready;
+}
+
+bool cua_hal_virtual_display_create(
+    int32_t width,
+    int32_t height,
+    const char *name,
+    CuaVirtualDisplayInfo *out_info,
+    char *err_buf,
+    int32_t err_cap
+) {
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (out_info) memset(out_info, 0, sizeof(*out_info));
+
+    cua_vdisp_resolve_api();
+    if (!g_vdisp_api.ready) {
+        copy_lit(err_buf, err_cap, g_vdisp_api.unavail_reason[0] ? g_vdisp_api.unavail_reason : "CGVirtualDisplay unavailable");
+        return false;
+    }
+
+    int32_t eff_w = (width == 0) ? 1280 : width;
+    int32_t eff_h = (height == 0) ? 800 : height;
+    if (eff_w < 320 || eff_w > 7680 || eff_h < 240 || eff_h > 4320) {
+        copy_lit(err_buf, err_cap, "virtual display dimensions must be between 320x240 and 7680x4320");
+        return false;
+    }
+
+    const char *eff_name = (name && name[0]) ? name : "Diri Agent Display";
+
+    static dispatch_once_t exitOnce;
+    dispatch_once(&exitOnce, ^{
+        atexit(cua_vdisp_cleanup_all);
+    });
+
+    int slot_idx = -1;
+    uint32_t serial = 0;
+    pthread_mutex_lock(&g_vdisp_mu);
+    for (int i = 0; i < CUA_MAX_VIRTUAL_DISPLAYS; i++) {
+        if (!g_vdisp_slots[i].active) {
+            slot_idx = i;
+            serial = g_vdisp_next_serial++;
+            g_vdisp_slots[i].active = true;
+            g_vdisp_slots[i].serial = serial;
+            g_vdisp_slots[i].display_id = 0;
+            g_vdisp_slots[i].width = eff_w;
+            g_vdisp_slots[i].height = eff_h;
+            g_vdisp_slots[i].hi_dpi = false;
+            strlcpy(g_vdisp_slots[i].name, eff_name, sizeof(g_vdisp_slots[i].name));
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_vdisp_mu);
+
+    if (slot_idx < 0) {
+        copy_lit(err_buf, err_cap, "maximum concurrent virtual displays (8) already active");
+        return false;
+    }
+
+    id disp = nil;
+    dispatch_queue_t q = nil;
+    uint32_t did = 0;
+    bool ok_created = false;
+    char local_err[160] = {0};
+
+    @autoreleasepool {
+        @try {
+            id desc = [[g_vdisp_api.cls_desc alloc] init];
+            if (!desc) {
+                strlcpy(local_err, "failed to allocate CGVirtualDisplayDescriptor", sizeof(local_err));
+            } else {
+                NSString *ns_name = [NSString stringWithUTF8String:eff_name] ?: @"Diri Agent Display";
+                if ([desc respondsToSelector:g_vdisp_api.sel_set_name]) {
+                    ((void (*)(id, SEL, NSString *))objc_msgSend)(desc, g_vdisp_api.sel_set_name, ns_name);
+                }
+                if (g_vdisp_api.sel_set_vendor_id && [desc respondsToSelector:g_vdisp_api.sel_set_vendor_id]) {
+                    ((void (*)(id, SEL, uint32_t))objc_msgSend)(desc, g_vdisp_api.sel_set_vendor_id, 0x4449u); // 'DI'
+                }
+                if (g_vdisp_api.sel_set_product_id && [desc respondsToSelector:g_vdisp_api.sel_set_product_id]) {
+                    ((void (*)(id, SEL, uint32_t))objc_msgSend)(desc, g_vdisp_api.sel_set_product_id, 0x0001u);
+                }
+                if (g_vdisp_api.sel_set_serial_number && [desc respondsToSelector:g_vdisp_api.sel_set_serial_number]) {
+                    ((void (*)(id, SEL, uint32_t))objc_msgSend)(desc, g_vdisp_api.sel_set_serial_number, serial);
+                }
+                if ([desc respondsToSelector:g_vdisp_api.sel_set_max_pixels_wide]) {
+                    ((void (*)(id, SEL, uint32_t))objc_msgSend)(desc, g_vdisp_api.sel_set_max_pixels_wide, (uint32_t)eff_w);
+                }
+                if ([desc respondsToSelector:g_vdisp_api.sel_set_max_pixels_high]) {
+                    ((void (*)(id, SEL, uint32_t))objc_msgSend)(desc, g_vdisp_api.sel_set_max_pixels_high, (uint32_t)eff_h);
+                }
+                if ([desc respondsToSelector:g_vdisp_api.sel_set_size_mm]) {
+                    CGSize mm = CGSizeMake((double)eff_w * 25.4 / 96.0, (double)eff_h * 25.4 / 96.0);
+                    ((void (*)(id, SEL, CGSize))objc_msgSend)(desc, g_vdisp_api.sel_set_size_mm, mm);
+                }
+                if (g_vdisp_api.sel_set_red_primary && [desc respondsToSelector:g_vdisp_api.sel_set_red_primary]) {
+                    ((void (*)(id, SEL, CGPoint))objc_msgSend)(desc, g_vdisp_api.sel_set_red_primary, CGPointMake(0.64, 0.33));
+                }
+                if (g_vdisp_api.sel_set_green_primary && [desc respondsToSelector:g_vdisp_api.sel_set_green_primary]) {
+                    ((void (*)(id, SEL, CGPoint))objc_msgSend)(desc, g_vdisp_api.sel_set_green_primary, CGPointMake(0.30, 0.60));
+                }
+                if (g_vdisp_api.sel_set_blue_primary && [desc respondsToSelector:g_vdisp_api.sel_set_blue_primary]) {
+                    ((void (*)(id, SEL, CGPoint))objc_msgSend)(desc, g_vdisp_api.sel_set_blue_primary, CGPointMake(0.15, 0.06));
+                }
+                if (g_vdisp_api.sel_set_white_point && [desc respondsToSelector:g_vdisp_api.sel_set_white_point]) {
+                    ((void (*)(id, SEL, CGPoint))objc_msgSend)(desc, g_vdisp_api.sel_set_white_point, CGPointMake(0.3127, 0.3290));
+                }
+
+                char qname[64];
+                snprintf(qname, sizeof(qname), "dev.diri.cua.vdisp.%u", serial);
+                q = dispatch_queue_create(qname, DISPATCH_QUEUE_SERIAL);
+                if ([desc respondsToSelector:g_vdisp_api.sel_set_dispatch_queue]) {
+                    ((void (*)(id, SEL, dispatch_queue_t))objc_msgSend)(desc, g_vdisp_api.sel_set_dispatch_queue, q);
+                }
+
+                if (g_vdisp_api.sel_set_termination_handler && [desc respondsToSelector:g_vdisp_api.sel_set_termination_handler]) {
+                    uint32_t cap_serial = serial;
+                    void (^term_block)(id, id) = ^(id d, id errObj) {
+                        (void)d; (void)errObj;
+                        id drop_disp = nil;
+                        dispatch_queue_t drop_q = nil;
+                        pthread_mutex_lock(&g_vdisp_mu);
+                        for (int i = 0; i < CUA_MAX_VIRTUAL_DISPLAYS; i++) {
+                            if (g_vdisp_slots[i].active && g_vdisp_slots[i].serial == cap_serial) {
+                                drop_disp = g_vdisp_slots[i].display_obj;
+                                drop_q = g_vdisp_slots[i].queue;
+                                g_vdisp_slots[i].active = false;
+                                g_vdisp_slots[i].display_id = 0;
+                                g_vdisp_slots[i].serial = 0;
+                                g_vdisp_slots[i].display_obj = nil;
+                                g_vdisp_slots[i].queue = nil;
+                                g_vdisp_slots[i].name[0] = '\0';
+                                break;
+                            }
+                        }
+                        pthread_mutex_unlock(&g_vdisp_mu);
+                        (void)drop_disp;
+                        (void)drop_q;
+                        drop_disp = nil;
+                        drop_q = nil;
+                    };
+                    ((void (*)(id, SEL, id))objc_msgSend)(desc, g_vdisp_api.sel_set_termination_handler, term_block);
+                }
+
+                id raw_disp = [g_vdisp_api.cls_display alloc];
+                if (!raw_disp || ![raw_disp respondsToSelector:g_vdisp_api.sel_display_init]) {
+                    strlcpy(local_err, "CGVirtualDisplay does not respond to initWithDescriptor:", sizeof(local_err));
+                } else {
+                    disp = ((id (*)(id, SEL, id))objc_msgSend)(raw_disp, g_vdisp_api.sel_display_init, desc);
+                }
+
+                if (!disp && local_err[0] == '\0') {
+                    strlcpy(local_err, "CGVirtualDisplay initWithDescriptor: returned nil", sizeof(local_err));
+                } else if (disp) {
+                    id raw_mode = [g_vdisp_api.cls_mode alloc];
+                    id mode = nil;
+                    if (raw_mode && [raw_mode respondsToSelector:g_vdisp_api.sel_mode_init]) {
+                        mode = ((id (*)(id, SEL, uint32_t, uint32_t, double))objc_msgSend)(
+                            raw_mode, g_vdisp_api.sel_mode_init, (uint32_t)eff_w, (uint32_t)eff_h, 60.0
+                        );
+                    }
+                    id settings = [[g_vdisp_api.cls_settings alloc] init];
+                    if (!mode || !settings) {
+                        strlcpy(local_err, "failed to construct CGVirtualDisplayMode/Settings", sizeof(local_err));
+                    } else {
+                        if (g_vdisp_api.sel_settings_set_hidpi && [settings respondsToSelector:g_vdisp_api.sel_settings_set_hidpi]) {
+                            ((void (*)(id, SEL, uint32_t))objc_msgSend)(settings, g_vdisp_api.sel_settings_set_hidpi, 0u);
+                        }
+                        if ([settings respondsToSelector:g_vdisp_api.sel_settings_set_modes]) {
+                            ((void (*)(id, SEL, id))objc_msgSend)(settings, g_vdisp_api.sel_settings_set_modes, @[mode]);
+                        }
+                        BOOL applied = NO;
+                        if ([disp respondsToSelector:g_vdisp_api.sel_display_apply_settings]) {
+                            applied = ((BOOL (*)(id, SEL, id))objc_msgSend)(disp, g_vdisp_api.sel_display_apply_settings, settings);
+                        }
+                        if (!applied) {
+                            strlcpy(local_err, "CGVirtualDisplay applySettings: returned NO", sizeof(local_err));
+                        } else if ([disp respondsToSelector:g_vdisp_api.sel_display_id]) {
+                            did = ((uint32_t (*)(id, SEL))objc_msgSend)(disp, g_vdisp_api.sel_display_id);
+                            if (did == 0) {
+                                strlcpy(local_err, "CGVirtualDisplay returned displayID 0", sizeof(local_err));
+                            } else {
+                                ok_created = true;
+                            }
+                        } else {
+                            strlcpy(local_err, "CGVirtualDisplay missing displayID selector", sizeof(local_err));
+                        }
+                    }
+                }
+            }
+        } @catch (NSException *ex) {
+            snprintf(local_err, sizeof(local_err), "CGVirtualDisplay exception: %s",
+                     ex.reason ? ex.reason.UTF8String : (ex.name ? ex.name.UTF8String : "unknown"));
+            ok_created = false;
+        }
+    }
+
+    if (!ok_created) {
+        pthread_mutex_lock(&g_vdisp_mu);
+        if (g_vdisp_slots[slot_idx].serial == serial) {
+            g_vdisp_slots[slot_idx].active = false;
+            g_vdisp_slots[slot_idx].serial = 0;
+            g_vdisp_slots[slot_idx].display_id = 0;
+            g_vdisp_slots[slot_idx].display_obj = nil;
+            g_vdisp_slots[slot_idx].queue = nil;
+            g_vdisp_slots[slot_idx].name[0] = '\0';
+        }
+        pthread_mutex_unlock(&g_vdisp_mu);
+        disp = nil;
+        q = nil;
+        copy_lit(err_buf, err_cap, local_err[0] ? local_err : "failed to create virtual display");
+        return false;
+    }
+
+    // Store strong ref before polling online state so the display stays alive.
+    pthread_mutex_lock(&g_vdisp_mu);
+    if (g_vdisp_slots[slot_idx].active && g_vdisp_slots[slot_idx].serial == serial) {
+        g_vdisp_slots[slot_idx].display_id = did;
+        g_vdisp_slots[slot_idx].display_obj = disp;
+        g_vdisp_slots[slot_idx].queue = q;
+    }
+    pthread_mutex_unlock(&g_vdisp_mu);
+
+    // Wait briefly until CoreGraphics registers the new display in CGGetOnlineDisplayList
+    // with non-empty bounds so immediate window moves never race WindowServer bring-up.
+    CGRect bounds = CGRectZero;
+    bool online = false;
+    for (int i = 0; i < 200; i++) {
+        if (cua_vdisp_display_online((CGDirectDisplayID)did, &bounds) &&
+            bounds.size.width > 0.0 && bounds.size.height > 0.0) {
+            online = true;
+            break;
+        }
+        usleep(5000);
+    }
+
+    if (!online) {
+        (void)cua_hal_virtual_display_remove(did, NULL, 0);
+        copy_lit(err_buf, err_cap, "virtual display did not come online in CGGetOnlineDisplayList");
+        return false;
+    }
+
+    if (out_info) {
+        out_info->display_id = did;
+        out_info->width      = (int32_t)lround(bounds.size.width);
+        out_info->height     = (int32_t)lround(bounds.size.height);
+        out_info->origin_x   = (float)bounds.origin.x;
+        out_info->origin_y   = (float)bounds.origin.y;
+        out_info->hi_dpi     = false;
+        strlcpy(out_info->name, eff_name, sizeof(out_info->name));
+    }
+    return true;
+}
+
+int32_t cua_hal_virtual_display_list(CuaVirtualDisplayInfo *out, int32_t cap) {
+    id stale_objs[CUA_MAX_VIRTUAL_DISPLAYS];
+    dispatch_queue_t stale_qs[CUA_MAX_VIRTUAL_DISPLAYS];
+    int stale_n = 0;
+    int32_t count = 0;
+
+    pthread_mutex_lock(&g_vdisp_mu);
+    for (int i = 0; i < CUA_MAX_VIRTUAL_DISPLAYS; i++) {
+        CuaVirtualDisplaySlot *s = &g_vdisp_slots[i];
+        if (!s->active || s->display_id == 0) continue;
+        CGRect bounds = CGRectZero;
+        if (!cua_vdisp_display_online((CGDirectDisplayID)s->display_id, &bounds)) {
+            stale_objs[stale_n] = s->display_obj;
+            stale_qs[stale_n] = s->queue;
+            stale_n++;
+            s->active = false;
+            s->display_id = 0;
+            s->serial = 0;
+            s->display_obj = nil;
+            s->queue = nil;
+            s->name[0] = '\0';
+            continue;
+        }
+        if (out && count < cap) {
+            CuaVirtualDisplayInfo *dst = &out[count];
+            memset(dst, 0, sizeof(*dst));
+            dst->display_id = s->display_id;
+            dst->width      = (bounds.size.width > 0.0) ? (int32_t)lround(bounds.size.width) : s->width;
+            dst->height     = (bounds.size.height > 0.0) ? (int32_t)lround(bounds.size.height) : s->height;
+            dst->origin_x   = (float)bounds.origin.x;
+            dst->origin_y   = (float)bounds.origin.y;
+            dst->hi_dpi     = s->hi_dpi;
+            strlcpy(dst->name, s->name, sizeof(dst->name));
+        }
+        count++;
+    }
+    pthread_mutex_unlock(&g_vdisp_mu);
+
+    @autoreleasepool {
+        for (int i = 0; i < stale_n; i++) {
+            stale_objs[i] = nil;
+            stale_qs[i] = nil;
+        }
+    }
+    return (out && cap > 0 && count > cap) ? cap : count;
+}
+
+bool cua_hal_virtual_display_remove(uint32_t display_id, char *err_buf, int32_t err_cap) {
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (display_id == 0) {
+        copy_lit(err_buf, err_cap, "display_id must be non-zero");
+        return false;
+    }
+
+    id drop_obj = nil;
+    dispatch_queue_t drop_q = nil;
+    bool found = false;
+
+    pthread_mutex_lock(&g_vdisp_mu);
+    for (int i = 0; i < CUA_MAX_VIRTUAL_DISPLAYS; i++) {
+        if (g_vdisp_slots[i].active && g_vdisp_slots[i].display_id == display_id) {
+            drop_obj = g_vdisp_slots[i].display_obj;
+            drop_q = g_vdisp_slots[i].queue;
+            g_vdisp_slots[i].active = false;
+            g_vdisp_slots[i].display_id = 0;
+            g_vdisp_slots[i].serial = 0;
+            g_vdisp_slots[i].display_obj = nil;
+            g_vdisp_slots[i].queue = nil;
+            g_vdisp_slots[i].name[0] = '\0';
+            found = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_vdisp_mu);
+
+    if (!found) {
+        copy_lit(err_buf, err_cap, "virtual display not found");
+        return false;
+    }
+
+    // Releasing the CGVirtualDisplay instance tears down the virtual display in WindowServer.
+    @autoreleasepool {
+        (void)drop_obj;
+        (void)drop_q;
+        drop_obj = nil;
+        drop_q = nil;
+    }
+
+    for (int i = 0; i < 120; i++) {
+        if (!cua_vdisp_display_online((CGDirectDisplayID)display_id, NULL)) break;
+        usleep(5000);
+    }
+    return true;
+}
+
+void cua_hal_virtual_display_remove_all(void) {
+    cua_vdisp_cleanup_all();
+}
+
+static bool cua_rect_center_in_display(CGRect win_rect, CGRect disp_rect) {
+    CGPoint c = CGPointMake(
+        win_rect.origin.x + win_rect.size.width * 0.5,
+        win_rect.origin.y + win_rect.size.height * 0.5
+    );
+    return CGRectContainsPoint(disp_rect, c);
+}
+
+static bool cua_vdisp_window_bounds_fast(uint32_t window_id, CGRect *out_rect) {
+    if (cua_sl_get_window_bounds(window_id, out_rect)) return true;
+    return cua_window_bounds(window_id, out_rect);
+}
+
+bool cua_hal_move_window_to_display(
+    int32_t pid,
+    uint32_t window_id,
+    uint32_t display_id,
+    char *err_buf,
+    int32_t err_cap
+) {
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (window_id == 0) {
+        copy_lit(err_buf, err_cap, "window_id must be non-zero");
+        return false;
+    }
+    if (display_id == 0) {
+        copy_lit(err_buf, err_cap, "display_id must be non-zero");
+        return false;
+    }
+
+    CGRect db = CGRectZero;
+    if (!cua_vdisp_display_online((CGDirectDisplayID)display_id, &db) ||
+        db.size.width <= 0.0 || db.size.height <= 0.0) {
+        copy_lit(err_buf, err_cap, "target display is not online");
+        return false;
+    }
+
+    CuaWindowInfo wi;
+    memset(&wi, 0, sizeof(wi));
+    if (!cua_hal_get_window_info(window_id, &wi)) {
+        copy_lit(err_buf, err_cap, "target window not found");
+        return false;
+    }
+    int32_t target_pid = (pid > 0) ? pid : wi.pid;
+    if (target_pid <= 0) {
+        copy_lit(err_buf, err_cap, "could not resolve target window pid");
+        return false;
+    }
+
+    double target_w = (wi.w > 0.0 && (double)wi.w <= db.size.width) ? (double)wi.w : db.size.width;
+    double target_h = (wi.h > 0.0 && (double)wi.h <= db.size.height) ? (double)wi.h : db.size.height;
+    double pad_x = fmax(0.0, fmin(24.0, (db.size.width - target_w) * 0.5));
+    double pad_y = fmax(0.0, fmin(24.0, (db.size.height - target_h) * 0.5));
+    CGPoint target_pt = CGPointMake(floor(db.origin.x + pad_x), floor(db.origin.y + pad_y));
+    CGSize target_sz = CGSizeMake(floor(target_w), floor(target_h));
+    bool need_resize = (wi.w > 0.0 && (double)wi.w > db.size.width) ||
+                       (wi.h > 0.0 && (double)wi.h > db.size.height);
+
+    // 1. Primary path: Accessibility kAXPositionAttribute (+ optional kAXSizeAttribute clamp).
+    // Updates AppKit's frame cleanly without activating the app or moving the physical cursor.
+    if (AXIsProcessTrusted()) {
+        bool ax_set_ok = false;
+        @autoreleasepool {
+            AXUIElementRef app = AXUIElementCreateApplication(target_pid);
+            if (app) {
+                AXUIElementRef win = ax_window_for_id(app, target_pid, window_id);
+                if (win) {
+                    AXUIElementSetMessagingTimeout(win, 0.5f);
+                    if (need_resize) {
+                        AXValueRef sz_val = AXValueCreate(kAXValueTypeCGSize, &target_sz);
+                        if (sz_val) {
+                            (void)AXUIElementSetAttributeValue(win, kAXSizeAttribute, sz_val);
+                            CFRelease(sz_val);
+                        }
+                    }
+                    AXValueRef pt_val = AXValueCreate(kAXValueTypeCGPoint, &target_pt);
+                    if (pt_val) {
+                        ax_set_ok = (AXUIElementSetAttributeValue(win, kAXPositionAttribute, pt_val) == kAXErrorSuccess);
+                        CFRelease(pt_val);
+                    }
+                    CFRelease(win);
+                }
+                CFRelease(app);
+            }
+        }
+        if (ax_set_ok) {
+            for (int i = 0; i < 16; i++) {
+                CGRect actual = CGRectZero;
+                if (cua_vdisp_window_bounds_fast(window_id, &actual) && cua_rect_center_in_display(actual, db)) {
+                    return true;
+                }
+                usleep(2500);
+            }
+        }
+    }
+
+    // 2. Fallback: SkyLight SLSMoveWindow for non-AX / borderless panels.
+    if (cua_sl_move_window(window_id, target_pt)) {
+        for (int i = 0; i < 16; i++) {
+            CGRect actual = CGRectZero;
+            if (cua_vdisp_window_bounds_fast(window_id, &actual) && cua_rect_center_in_display(actual, db)) {
+                return true;
+            }
+            usleep(2500);
+        }
+    }
+
+    copy_lit(err_buf, err_cap, "could not move window onto virtual display (check Accessibility permission)");
+    return false;
 }

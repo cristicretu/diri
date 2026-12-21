@@ -165,6 +165,7 @@ Surface_Info :: struct {
 	bundle_id:    string,
 	pid:          i32,
 	window_id:    u32,
+	display_id:   u32, // Non-zero when hosted on an agent-owned virtual display
 	layer:        i32,
 	viewport_w:   f32,
 	viewport_h:   f32,

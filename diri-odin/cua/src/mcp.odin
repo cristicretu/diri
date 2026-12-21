@@ -72,7 +72,7 @@ mcp_tool_catalog_text :: proc(allocator := context.allocator) -> string {
   cua_find: Query elements on a surface by role or text and return matching @refs
   cua_close: Close an agent-opened browser tab or desktop window cleanly
   cua_list_surfaces: List browser tabs, desktop windows, iOS simulators, and iPhone Mirroring
-  cua_lease: Acquire or release an exclusive cross-process surface lease, spawn a background tab, or boot a simulator
+  cua_lease: Acquire or release a surface lease, manage session-owned virtual displays, spawn a background tab, or boot a simulator
   check_permissions: Check macOS Accessibility, Screen Recording, SkyLight, and memory status
 `,
 		DIRI_CUA_VERSION,
@@ -98,7 +98,7 @@ mcp_effective_instructions :: proc() -> string {
 @(private = "file")
 mcp_tools_list_json :: proc() -> string {
 	return `{"tools":[` +
-		`{"name":"cua_open","description":"Start every web task here: opens url in a background tab with @eN refs + profile info (uses person's browser when connected, else headless). Pass host:\"forge\" for a remote SSH VPS/host, profile, find, or app/file without taking the person's focus.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"Web URL, or a file path"},"host":{"type":"string","description":"Optional SSH host alias (e.g. \"forge\") to run computer use on a remote VPS/machine"},"profile":{"type":"string","description":"Browser profile name or folder (e.g. \"Work\", \"Profile 1\"); opens it if needed. Keep it when retrying"},"find":{"type":"string","description":"Only return lines containing this text; use | for alternatives"},"app":{"type":"string","description":"Open in this desktop app (bundle id, name or .app path) instead"},"new_document":{"type":"boolean","description":"Desktop apps (Pages, Keynote, Numbers, TextEdit): create and return a fresh editable blank document window in one call"},"foreground":{"type":"boolean","description":"Bring the app to the front. Only when the person asked to see it."},"max_chars":{"type":"integer"}}}},` +
+		`{"name":"cua_open","description":"Start every web task here: opens url in a background tab with @eN refs + profile info (uses person's browser when connected, else headless). Pass host:\"forge\" for a remote SSH VPS/host, profile, find, or app/file without taking the person's focus.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"Web URL, or a file path"},"host":{"type":"string","description":"Optional SSH host alias (e.g. \"forge\") to run computer use on a remote VPS/machine"},"profile":{"type":"string","description":"Browser profile name or folder (e.g. \"Work\", \"Profile 1\"); opens it if needed. Keep it when retrying"},"find":{"type":"string","description":"Only return lines containing this text; use | for alternatives"},"app":{"type":"string","description":"Open in this desktop app (bundle id, name or .app path) instead"},"new_document":{"type":"boolean","description":"Desktop apps (Pages, Keynote, Numbers, TextEdit): create and return a fresh editable blank document window in one call"},"virtual_display":{"type":"boolean","description":"Desktop apps (macOS): host the opened window on a session-owned virtual display"},"display_id":{"type":"integer","description":"Desktop apps (macOS): move the opened window onto an existing virtual display"},"foreground":{"type":"boolean","description":"Bring the app to the front. Only when the person asked to see it."},"max_chars":{"type":"integer"}}}},` +
 		`{"name":"cua_run_task","description":"Optional worker delegation: hands a plain-English UI goal to a separate low-effort worker (or runs the local zero-cost form router). Prefer batching directly in cua_act unless delegation is explicitly requested.","inputSchema":{"type":"object","properties":{"goal":{"type":"string","description":"Plain-English UI goal to complete in the background"},"surface":{"type":"string","description":"Optional existing surface ID"},"host":{"type":"string","description":"Optional SSH host alias (e.g. \"forge\")"},"agent_id":{"type":"string"},"data":{"type":"object","additionalProperties":{"type":"string"}},"max_steps":{"type":"integer"}},"required":["goal"]}},` +
 		`{"name":"cua_skills","description":"Desktop, mobile & web skills: learn repeatable workflows once and replay with 0 LLM calls. Supports @pipe:<dataset> streaming (from_pipe/into_pipe) and per-step surface overrides (\"phone\", \"mac:<App>\", \"web:<domain>\"). Actions: list, summary, detected, save_detected, learn, trace, save, run, forget, history, rollback, abandon.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["list","summary","detected","save_detected","learn","trace","save","run","forget","history","rollback","abandon"]},"host":{"type":"string","description":"Optional SSH host alias (e.g. \"forge\") to run skills on a remote host"},"app":{"type":"string","description":"App name, bundle id, or web origin (e.g. Weather, com.apple.weather, web.linear.app, https://linear.app, continuity)"},"name":{"type":"string","description":"save_detected: snake_case name for the auto-detected skill"},"skill":{"description":"Skill name (string for run/forget/history/rollback) or skill definition object (for save)"},"goal":{"type":"string","description":"learn/save_detected: one-sentence goal of the skill"},"args":{"type":"object","description":"run: parameter values for one run"},"args_list":{"type":"array","items":{"type":"object"},"description":"run: batch of up to 50 parameter objects"},"from_pipe":{"type":"string","description":"run: stream rows from @pipe:<name> instead of args_list (0 tokens)"},"into_pipe":{"type":"string","description":"run: write args + collected fields into @pipe:<name> and return compact summary"},"pipe_filter":{"type":"object","description":"run: filter from_pipe ({field,contains,not_contains,sort_by,desc})"},"pipe_map":{"type":"object","description":"run: map/template pipe columns to skill params ({param:\"{col}\"})"},"pipe_offset":{"type":"integer","description":"run: 0-based row offset into from_pipe"},"pipe_limit":{"type":"integer","description":"run: max rows from from_pipe (default 50, returns next_offset)"},"merge_key":{"type":"string","description":"run: upsert key column when writing into_pipe"},"dedupe_by":{"type":"string","description":"run: dedupe key column when writing into_pipe"},"example_args":{"type":"object","description":"save: real example parameter values used to verify the skill by replaying it"},"verify":{"type":"string","enum":["full","until_last","none"],"description":"save/save_detected: verification mode (default full for save, none for save_detected; until_last for destructive skills)"},"confirm":{"type":"boolean","description":"run: required when running a destructive skill over multiple items after user approval"},"continue_on_error":{"type":"boolean","description":"run: keep going after a failed item in args_list"},"version":{"type":"integer","description":"rollback: earlier version number from history"},"agent_id":{"type":"string"}},"required":["action"]}},` +
 		`{"name":"cua_record","description":"Record a chaptered H.264 QA video of your background browser/app session so the person can watch every test inline in chat. Actions: start {title, surface?, fps?, idle_cap_ms?, idle_speedup?}, chapter {title, status?}, check {label, status: passed|failed|info}, stop {summary?} (returns markdown ![Title](diri-recording://<id>) to paste in your reply), status, list.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["start","chapter","check","stop","status","list"]},"title":{"type":"string","description":"start: recording title; chapter: test/chapter name"},"label":{"type":"string","description":"check: assertion text (e.g. \"Sorting updates table rows\")"},"status":{"type":"string","enum":["passed","failed","info"],"description":"chapter/check outcome"},"summary":{"type":"string","description":"stop: concise summary shown in the player sidebar"},"surface":{"type":"string","description":"start: optional surface ID (auto-binds to first cua_open surface if omitted)"},"fps":{"type":"integer","description":"start: target capture fps (default 8)"},"idle_cap_ms":{"type":"integer","description":"start: max compressed duration for an idle pause in ms (default 550; 0 disables cap)"},"idle_speedup":{"type":"number","description":"start: smooth fast-forward multiplier for idle pauses (default 8.0; 1.0 disables speedup)"},"width":{"type":"integer"},"height":{"type":"integer"}},"required":["action"]}},` +
@@ -110,7 +110,7 @@ mcp_tools_list_json :: proc() -> string {
 		`{"name":"cua_close","description":"Close an agent-opened browser tab or desktop window (pass close_app:true to quit a non-system app; pre-existing user windows require force_user_window:true; dirty non-agent windows require discard_changes:true to dismiss Save sheets).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"close_app":{"type":"boolean"},"force_user_window":{"type":"boolean","description":"Explicitly allow closing a pre-existing window not opened by the agent"},"discard_changes":{"type":"boolean","description":"Explicitly allow dismissing a Save confirmation sheet (clicking Delete / Don't Save) on a dirty window"}}}},` +
 		`{"name":"cua_list_surfaces","description":"List desktop app windows (including sheets and off-Space windows), iPhone Mirroring, iOS simulators, and browser tabs. Pass include_context:true for <5ms frontmost window, highlighted AXSelectedText, and top 3 MRU windows without stealing focus. Pass host:\"forge\" for a remote VPS/host. Not needed for new web pages: use cua_open.","inputSchema":{"type":"object","properties":{"filter":{"type":"string","description":"Substring of title, app, URL or kind"},"include_context":{"type":"boolean","description":"Include <5ms active human context (frontmost app/window, AXSelectedText, focused role, top 3 MRU windows)"},"host":{"type":"string","description":"Optional SSH host alias (e.g. \"forge\")"}}}},` +
 		`{"name":"cua_context","description":"Capture <5ms active human context with zero focus steal: frontmost app/window, active AXSelectedText (highlighted text), focused role/caret, and top 3 MRU open windows.","inputSchema":{"type":"object","properties":{}}},` +
-		`{"name":"cua_lease","description":"Acquire or release a cross-process surface lease, mute or unmute per-app audio (e.g. Device Hub), spawn a background tab, or boot a simulator.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["acquire","release","mute","unmute","spawn_tab","boot_sim"]},"surface":{"type":"string"},"agent_id":{"type":"string"},"mute_audio":{"type":"boolean","description":"acquire: mute (true) or unmute (false) the leased app's audio without muting your Mac"},"persist":{"type":"boolean","description":"mute/unmute: also persist the Device Hub mute setting across restarts (default true)"},"url":{"type":"string"},"profile":{"type":"string","description":"spawn_tab: browser profile name or folder; keep it when retrying"},"udid":{"type":"string"}},"required":["action"]}},` +
+		`{"name":"cua_lease","description":"Acquire or release a cross-process surface lease, manage session-owned virtual displays, mute or unmute per-app audio, spawn a background tab, or boot a simulator.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["acquire","release","mute","unmute","spawn_tab","boot_sim","create_display","list_displays","remove_display","move_to_display"]},"surface":{"type":"string"},"agent_id":{"type":"string"},"virtual_display":{"type":"boolean","description":"acquire: create a session-owned macOS virtual display and move the leased window onto it"},"display_id":{"type":"integer","description":"remove_display/move_to_display/acquire: target virtual display ID"},"width":{"type":"integer","description":"create_display/acquire: virtual display width in points (default 1280)"},"height":{"type":"integer","description":"create_display/acquire: virtual display height in points (default 800)"},"name":{"type":"string","description":"create_display: display label (default \"Diri Agent Display\")"},"mute_audio":{"type":"boolean","description":"acquire: mute (true) or unmute (false) the leased app's audio without muting your Mac"},"persist":{"type":"boolean","description":"mute/unmute: also persist the Device Hub mute setting across restarts (default true)"},"url":{"type":"string"},"profile":{"type":"string","description":"spawn_tab: browser profile name or folder; keep it when retrying"},"udid":{"type":"string"}},"required":["action"]}},` +
 		`{"name":"check_permissions","description":"Check Accessibility, Screen Recording, SkyLight, and memory status (or remote host readiness with host).","inputSchema":{"type":"object","properties":{"host":{"type":"string","description":"Optional SSH host alias (e.g. \"forge\")"}}}}` +
 	`]}`
 }
@@ -795,10 +795,11 @@ mcp_dispatch_tool :: proc(
 		rss_mb := f64(cua_hal_process_rss_bytes()) / (1024.0 * 1024.0)
 		idle_s := cua_hal_hid_typing_idle_sec()
 		return fmt.aprintf(
-			`{{"accessibility":%s,"screen_recording":%s,"skylight":%s,"rss_mb":%.2f,"hid_typing_idle_sec":%.2f,"active_sessions":%d,"llama_available":%s,"llama_loaded":%s}}`,
+			`{{"accessibility":%s,"screen_recording":%s,"skylight":%s,"virtual_display":%s,"rss_mb":%.2f,"hid_typing_idle_sec":%.2f,"active_sessions":%d,"llama_available":%s,"llama_loaded":%s}}`,
 			p.accessibility ? "true" : "false",
 			p.screen_recording ? "true" : "false",
 			p.skylight ? "true" : "false",
+			vdisp_is_available() ? "true" : "false",
 			rss_mb,
 			idle_s,
 			session_active_count(ctx.sm),
@@ -830,6 +831,7 @@ mcp_dispatch_tool :: proc(
 			strings.write_string(&sb, `,"app_or_url":`)
 			write_json_string(&sb, info.app_or_url)
 			fmt.sbprintf(&sb, `,"owned_by_agent":%s`, registry_is_owned_surface(ctx.reg, info) ? "true" : "false")
+			if info.display_id > 0 do fmt.sbprintf(&sb, `,"display_id":%d`, info.display_id)
 			if info.is_off_space do strings.write_string(&sb, `,"off_space":true`)
 			if len(info.leased_by) > 0 {
 				strings.write_string(&sb, `,"leased_by":`)
@@ -1308,6 +1310,33 @@ mcp_dispatch_tool :: proc(
 		}
 		if len(rep.surface) > 0 && !ctx.reg.mock_only {
 			agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
+			want_vdisp := jbool(args, "virtual_display", false)
+			req_did := u32(max(0, jint(args, "display_id", 0)))
+			if want_vdisp || req_did > 0 {
+				created_here := false
+				target_did := req_did
+				if target_did == 0 {
+					vd, vok, verr := vdisp_create(
+						ctx.sm,
+						i32(jint(args, "width", 0)),
+						i32(jint(args, "height", 0)),
+						jstr(args, "name"),
+						agent,
+						rep.surface,
+						context.temp_allocator,
+					)
+					if !vok do return strings.clone(verr, allocator), true
+					target_did = vd.display_id
+					created_here = true
+				}
+				mok, merr := vdisp_move_surface_to_display(ctx.reg, ctx.sm, rep.surface, target_did, agent, context.temp_allocator)
+				if !mok {
+					if created_here do _, _ = vdisp_remove(ctx.sm, target_did, agent, context.temp_allocator)
+					return strings.clone(merr, allocator), true
+				}
+				_, _ = session_acquire(ctx.sm, rep.surface, agent)
+				rep.display_id = target_did
+			}
 			if snap, serr := registry_observe(ctx.reg, ctx.sm, rep.surface, agent, .Tree, 100, context.temp_allocator, jstr(args, "find"), false); len(serr) == 0 && len(snap) > 0 {
 				rep.snapshot = snap
 			}
@@ -1374,8 +1403,40 @@ mcp_dispatch_tool :: proc(
 		agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
 		switch action {
 		case "acquire":
+			was_leased := session_find_by_surface(ctx.sm, surface) != nil
 			s, err := session_acquire(ctx.sm, surface, agent)
 			if err != "" do return strings.clone(err, allocator), true
+			vdisp_id: u32 = 0
+			want_vd := jbool(args, "virtual_display", false)
+			req_did := u32(max(0, jint(args, "display_id", 0)))
+			if want_vd || req_did > 0 {
+				created_here := false
+				target_did := req_did
+				if target_did == 0 {
+					vd, vok, verr := vdisp_create(
+						ctx.sm,
+						i32(jint(args, "width", 0)),
+						i32(jint(args, "height", 0)),
+						jstr(args, "name"),
+						agent,
+						s.surface_id,
+						context.temp_allocator,
+					)
+					if !vok {
+						if !was_leased do _ = session_release(ctx.sm, surface, agent)
+						return strings.clone(verr, allocator), true
+					}
+					target_did = vd.display_id
+					created_here = true
+				}
+				mok, merr := vdisp_move_surface_to_display(ctx.reg, ctx.sm, s.surface_id, target_did, agent, context.temp_allocator)
+				if !mok {
+					if created_here do _, _ = vdisp_remove(ctx.sm, target_did, agent, context.temp_allocator)
+					if !was_leased do _ = session_release(ctx.sm, surface, agent)
+					return strings.clone(merr, allocator), true
+				}
+				vdisp_id = target_did
+			}
 			audio_muted := false
 			audio_note := ""
 			_, has_ma := args["mute_audio"]
@@ -1399,6 +1460,9 @@ mcp_dispatch_tool :: proc(
 			strings.write_string(&sb, `,"agent":`)
 			write_json_string(&sb, s.agent_id)
 			fmt.sbprintf(&sb, `,"rgba":%d`, s.rgba)
+			if vdisp_id > 0 {
+				fmt.sbprintf(&sb, `,"display_id":%d`, vdisp_id)
+			}
 			if has_ma || surface_id_prefix(surface) == "mirror" {
 				fmt.sbprintf(&sb, `,"audio_muted":%s`, audio_muted ? "true" : "false")
 			}
@@ -1407,6 +1471,58 @@ mcp_dispatch_tool :: proc(
 				write_json_string(&sb, audio_note)
 			}
 			strings.write_byte(&sb, '}')
+			return strings.to_string(sb), false
+		case "create_display":
+			vd, vok, verr := vdisp_create(
+				ctx.sm,
+				i32(jint(args, "width", 0)),
+				i32(jint(args, "height", 0)),
+				jstr(args, "name"),
+				agent,
+				"",
+				context.temp_allocator,
+			)
+			if !vok do return strings.clone(verr, allocator), true
+			if len(surface) > 0 {
+				mok, merr := vdisp_move_surface_to_display(ctx.reg, ctx.sm, surface, vd.display_id, agent, context.temp_allocator)
+				if !mok {
+					_, _ = vdisp_remove(ctx.sm, vd.display_id, agent, context.temp_allocator)
+					return strings.clone(merr, allocator), true
+				}
+				vd.surface_id = surface
+			}
+			sb: strings.Builder
+			strings.builder_init(&sb, allocator)
+			strings.write_string(&sb, `{"ok":true,"display":`)
+			vdisp_write_info_json(&sb, vd)
+			strings.write_byte(&sb, '}')
+			return strings.to_string(sb), false
+		case "list_displays":
+			list := vdisp_list(ctx.sm, context.temp_allocator)
+			sb: strings.Builder
+			strings.builder_init(&sb, allocator)
+			fmt.sbprintf(&sb, `{{"available":%s,"displays":[`, vdisp_is_available() ? "true" : "false")
+			for d, idx in list {
+				if idx > 0 do strings.write_byte(&sb, ',')
+				vdisp_write_info_json(&sb, d)
+			}
+			fmt.sbprintf(&sb, `],"count":%d}}`, len(list))
+			return strings.to_string(sb), false
+		case "remove_display":
+			did := u32(max(0, jint(args, "display_id", 0)))
+			rok, rerr := vdisp_remove(ctx.sm, did, agent, context.temp_allocator)
+			if !rok do return strings.clone(rerr, allocator), true
+			return fmt.aprintf(`{{"ok":true,"display_id":%d}}`, did, allocator = allocator), false
+		case "move_to_display":
+			target_s := mcp_resolve_surface_arg(ctx, args)
+			did := u32(max(0, jint(args, "display_id", 0)))
+			mok, merr := vdisp_move_surface_to_display(ctx.reg, ctx.sm, target_s, did, agent, context.temp_allocator)
+			if !mok do return strings.clone(merr, allocator), true
+			sb: strings.Builder
+			strings.builder_init(&sb, allocator)
+			strings.write_string(&sb, `{"ok":true,"surface":`)
+			write_json_string(&sb, target_s)
+			fmt.sbprintf(&sb, `,"display_id":%d}}`, did)
 			return strings.to_string(sb), false
 		case "mute", "unmute":
 			want_m := action == "mute"
@@ -1602,7 +1718,7 @@ mcp_run_stdio :: proc(ctx: ^Mcp_Context) {
 	tmp: [16384]u8
 
 	for {
-		if head == len(buf) && ctx != nil && ctx.sm != nil && session_active_count(ctx.sm) > 0 {
+		if head == len(buf) && ctx != nil && ctx.sm != nil && (session_active_count(ctx.sm) > 0 || vdisp_active_count(ctx.sm) > 0) {
 			if coord_wait_stdin_ready(5000) == 0 {
 				skip := (ctx.rec != nil && ctx.rec.active) ? ctx.rec.surface : ""
 				_ = session_release_idle(ctx.sm, 90 * time.Second, skip)
