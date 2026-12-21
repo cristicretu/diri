@@ -31,6 +31,7 @@ ID_CUA_ONBOARDING_MODAL :: Widget_Id(122)
 ID_BROWSER_VIEWPORT_MENU :: Widget_Id(123)
 ID_PHONE_DEVICE_MENU     :: Widget_Id(125)
 ID_MEM_POPOVER           :: Widget_Id(127) // memory_pressure.odin
+ID_BROWSER_SERVERS_MENU  :: Widget_Id(128) // browser_servers.odin
 
 Sidebar_Side :: enum {
 	Left,
@@ -717,6 +718,8 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		confirm_close         = app.sbc.confirm,
 		auto_resume_turns     = app.auto_resume_turns,
 		screensaver_off       = g_ss.off,
+		pages_stay_closed     = g_written.off,
+		cookies_until_quit    = g_cookies.until_quit,
 		working_mark          = g_mark_pattern,
 		term_font_pt          = g_term_font_pt == TERM_FONT_DEFAULT_PT ? 0 : g_term_font_pt,
 		term_font_family      = term_font_family(),
@@ -817,6 +820,8 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.sbc.confirm = st.prefs.confirm_close
 		app.auto_resume_turns = st.prefs.auto_resume_turns
 		g_ss.off = st.prefs.screensaver_off
+		g_written.off = st.prefs.pages_stay_closed // browser_written.odin
+		cookies_set_until_quit(app, st.prefs.cookies_until_quit) // browser_cookies.odin
 		term_font_set(st.prefs.term_font_pt) // term_font.odin
 		term_font_set_family(st.prefs.term_font_family)
 		code_font_set_family(st.prefs.code_font_family)
@@ -1815,21 +1820,21 @@ browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, ac
 	switch act {
 	case .None:
 	case .Back:
-		browser_picker_stop(bt)
+		annot_stop(bt)
 		if bt.native_slot >= 0 do diri_os_browser_go_back(bt.native_slot)
 	case .Forward:
-		browser_picker_stop(bt)
+		annot_stop(bt)
 		if bt.native_slot >= 0 do diri_os_browser_go_forward(bt.native_slot)
 	case .Reload:
-		browser_picker_stop(bt)
+		annot_stop(bt)
 		browser_reload(bt) // browser_newtab.odin
 	case .Stop:
 		if bt.native_slot >= 0 do diri_os_browser_stop(bt.native_slot)
 	case .Focus_Url:
-		browser_picker_stop(bt)
+		annot_stop(bt)
 		browser_tab_begin_url_edit(bt)
 	case .Navigate_Url:
-		browser_picker_stop(bt)
+		annot_stop(bt)
 		nbuf: [512]u8
 		norm := normalize_browser_url(field_str(&bt.url_field), nbuf[:])
 		if len(norm) > 0 {
@@ -1841,12 +1846,13 @@ browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, ac
 			bt.editing_url = false
 			browser_navigate(bt, norm) // browser_newtab.odin
 		}
-	case .Pick_Element:
-		browser_picker_toggle(bt, .Element)
-	case .Annotate_Region:
-		browser_picker_toggle(bt, .Region)
+	case .Annotate:
+		annot_toggle(app, bt) // browser_annotate.odin
+	case .Open_Servers_Menu:
+		annot_stop(bt)
+		browser_srv_menu_open(app, bt, app.browser_tb_geom.servers_r, win_w, win_h) // browser_servers.odin
 	case .Open_Viewport_Menu:
-		browser_picker_stop(bt)
+		annot_stop(bt)
 		browser_vp_menu_open(app, bt, app.browser_tb_geom.vp_r, win_w, win_h)
 	case .Rotate_Viewport:
 		if bt.vp_preset != .Fill {
@@ -4703,6 +4709,7 @@ app_frame :: proc "c" (
 		if !on_peek && chat_find_event(&g_app, ev) do continue // chat_find.odin: the find bar's own keys and ⌘G (its key opens it below)
 		if !on_peek && !is_home && !active_no_composer && cgo_event(&g_app, active_live, ev) do continue // composer_go.odin: the box or a waiting message is being held
 		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
+		if !on_peek && annot_event(&g_app, ev) do continue // browser_annotate.odin: marks on a page
 		if !on_peek && diff_view_event(&g_app, ev) do continue
 		if !on_peek && sched_event(&g_app, ev) do continue // schedules_ui.odin
 		if !on_peek && !is_home && !active_no_composer && active_live != nil && layer_at(&g_app, ev.x, ev.y) == .Sheet && !(active_si >= 0 && ev.kind == .Mouse_Down && split_hover_seams(&g_app.split_vis, ev.x, ev.y, (ev.mods & MOD_ALT) != 0) > 0) && (turn_open_event(&g_app, active_live, ev, cev, chat_vp) || turn_pages_event(&g_app, active_live, ev, cev, chat_vp)) do continue // turn_pages.odin
@@ -4877,6 +4884,8 @@ app_frame :: proc "c" (
 					if i := ckm_row_at(checkout_popup_r, &ckm, ev.x, ev.y); i >= 0 do behavior_set_roving_index(&g_app.beh, ID_CHECKOUT_MENU, i32(i))
 				case ID_BROWSER_VIEWPORT_MENU:
 					browser_vp_menu_hover(&g_app, ev.x, ev.y)
+				case ID_BROWSER_SERVERS_MENU:
+					browser_srv_menu_hover(&g_app, ev.x, ev.y)
 				case ID_PHONE_DEVICE_MENU:
 					phone_device_menu_hover(&g_app, ev.x, ev.y)
 				}
@@ -5740,6 +5749,8 @@ app_frame :: proc "c" (
 					ckm_execute(&g_app, &ckm, n)
 				case ID_BROWSER_VIEWPORT_MENU:
 					browser_vp_menu_apply_row(&g_app, n)
+				case ID_BROWSER_SERVERS_MENU:
+					browser_srv_menu_apply(&g_app, n)
 				case ID_PHONE_DEVICE_MENU:
 					phone_device_menu_apply_row(&g_app, n)
 				}
@@ -6047,6 +6058,8 @@ app_frame :: proc "c" (
 					} else {
 						_ = browser_vp_menu_click(&g_app, ev.x, ev.y)
 					}
+				case ID_BROWSER_SERVERS_MENU:
+					browser_srv_menu_click(&g_app, ev.x, ev.y)
 				case ID_PHONE_DEVICE_MENU:
 					if rect_contains(g_phone_dev_menu.anchor_r, ev.x, ev.y) {
 						behavior_dismiss_top(&g_app.beh)
@@ -7139,8 +7152,8 @@ app_frame :: proc "c" (
 				// Native WKWebView Browser preview pane!
 				if row_kind(pa) == .Browser {
 					p_br_vp := p_body
-					p_away := browser_obscured || pd.on // moving: a picture of the page goes with the pane
 					bt := app_browser_for_agent(&g_app, ai)
+					p_away := browser_obscured || pd.on || annot_covers(bt) // moving: a picture of the page goes with the pane
 					b_geom, b_anim := draw_browser_toolbar(&dl, p_br_vp, bt, is_foc && !blocked, &th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
 					anim |= b_anim
 					if is_foc do g_app.browser_tb_geom = b_geom
@@ -7153,7 +7166,8 @@ app_frame :: proc "c" (
 							vis_browser_n += 1
 						}
 					} else if bt != nil && browser_tab_shows_page(bt) && p_away && page_r.w > 16.0 && page_r.h > 16.0 {
-						browser_present_obscured(&dl, bt.native_slot, page_r, &vis_browser_slots, &vis_browser_n)
+						shown := browser_present_obscured(&dl, bt.native_slot, page_r, &vis_browser_slots, &vis_browser_n)
+						anim |= annot_draw(&dl, bt, page_r, shown, &th, mx, my, blocked, out_ime_rect) // browser_annotate.odin
 					}
 					continue
 				}
@@ -7411,15 +7425,17 @@ app_frame :: proc "c" (
 				anim |= b_anim
 				g_app.browser_tb_geom = b_geom
 				page_r := b_geom.page_r
-				if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !browser_obscured && page_r.w > 16.0 && page_r.h > 16.0 {
+				p_away := browser_obscured || annot_covers(bt)
+				if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !p_away && page_r.w > 16.0 && page_r.h > 16.0 {
 					diri_os_browser_set_frame(bt.native_slot, page_r.x, page_r.y, page_r.w, page_r.h, true)
 					tip_page_shown(page_r)
 					if vis_browser_n < 4 {
 						vis_browser_slots[vis_browser_n] = bt.native_slot
 						vis_browser_n += 1
 					}
-				} else if bt != nil && browser_tab_shows_page(bt) && browser_obscured && page_r.w > 16.0 && page_r.h > 16.0 {
-					browser_present_obscured(&dl, bt.native_slot, page_r, &vis_browser_slots, &vis_browser_n)
+				} else if bt != nil && browser_tab_shows_page(bt) && p_away && page_r.w > 16.0 && page_r.h > 16.0 {
+					shown := browser_present_obscured(&dl, bt.native_slot, page_r, &vis_browser_slots, &vis_browser_n)
+					anim |= annot_draw(&dl, bt, page_r, shown, &th, mx, my, blocked, out_ime_rect) // browser_annotate.odin
 				}
 			} else if active_is_phone {
 				if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil {
@@ -7962,6 +7978,7 @@ app_frame :: proc "c" (
 			if bc := browser_toolbar_cursor(g_app.browser_tb_geom, bt, mx, my); bc != .Arrow {
 				cursor = bc
 			}
+			if ac := annot_cursor(bt, mx, my); ac != .Arrow do cursor = ac // browser_annotate.odin
 		}
 	}
 	if !blocked && active_is_phone && rect_contains(term_vp, mx, my) {
@@ -8201,6 +8218,7 @@ app_frame :: proc "c" (
 						case .Always_Allowed: end = perm_settings_draw(&dl, &g_app, px, row_base, pw, &th, mx, my, is_top) // approvals_ui.odin
 						case .Worktrees:      end = wtc_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // worktree_cleanup_ui.odin
 						case .Agents:         end = agent_defaults_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // agent_defaults_ui.odin
+						case .Browser:        end = browser_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // browser_cookies.odin
 						case .Backup:         end = backup_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // machine_backup_ui.odin
 						}
 					}
@@ -8427,6 +8445,9 @@ app_frame :: proc "c" (
 
 		case ID_BROWSER_VIEWPORT_MENU:
 			browser_vp_menu_draw(&dl, &g_app, int(ov.roving_index), sc, &th)
+
+		case ID_BROWSER_SERVERS_MENU:
+			browser_srv_menu_draw(&dl, &g_app, int(ov.roving_index), sc, &th)
 
 		case ID_PHONE_DEVICE_MENU:
 			phone_device_menu_draw(&dl, &g_app, int(ov.roving_index), sc, &th)

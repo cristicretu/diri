@@ -134,7 +134,6 @@ events_source_route :: proc(snap: ^Events_Client_Snapshot, s: ^Event_Source) -> 
 	return nil
 }
 
-@(private = "file")
 path_base :: proc(p: string) -> string {
 	q := strings.trim_right(p, "/")
 	if i := strings.last_index_byte(q, '/'); i >= 0 && i + 1 < len(q) do return q[i + 1:]
