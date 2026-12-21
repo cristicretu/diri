@@ -1110,6 +1110,10 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 		if from_tool do agent_send_result(client_fd, waits ? .Queue : .Start, false)
 		return
 	}
+	// "Approve and implement" on a Codex plan card (agent_events_ui.odin, phone_chat.odin).
+	if plan := json_obj_str(obj, "approved_plan", ""); len(plan) > 0 && !is_new_thread {
+		codex_server_approve_plan(d, &d.state.threads[tidx], spec, plan)
+	}
 	busy := agent_send_busy(d, &d.state.threads[tidx])
 	choice := daemon_submit(d, tidx, spec, prompt, req_cwd, atts, steer, is_new_thread, by, before = json_obj_str(obj, "queue_before", ""), no_queue = from_tool && req_mode == .Steer)
 	if !from_tool do return

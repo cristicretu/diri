@@ -276,16 +276,21 @@ plan_card_draw :: proc(
 		mine = string(g_ae_ui.tid_buf[:g_ae_ui.tid_len]) == live.id // it had the focus last: it stays as it was
 		if mine && g_ae_ui.plan_dismiss_v == ev.version && ev.version != 0 do return 0
 	}
+	// A plan being written grows in full and stays open once it is done, so it never jumps shut;
+	// it has nothing to approve until then.
+	live := ev.plan_live
+	if live && mine do g_ae_ui.plan_expanded = true
 	expanded := mine && g_ae_ui.plan_expanded
 
 	pad_x: f32 = 14.0
 	body_w := max(120.0, w - pad_x * 2)
 	title, plan_body := plan_card_split(ev.plan)
 	md_h := words_layout_or_draw_metal(nil, plan_body, false, 0, 0, body_w, sm, th, false, "", "", 0, 0, true)
-	foldable := md_h > PLAN_CARD_MAX_FOLD + 24.0
+	foldable := !live && md_h > PLAN_CARD_MAX_FOLD + 24.0
 	vis_body_h := (foldable && !expanded) ? PLAN_CARD_MAX_FOLD : md_h
 	fold_row_h: f32 = foldable ? 26.0 : 0.0
-	total_h := PLAN_CARD_HEAD_H + 1.0 + 10.0 + vis_body_h + 8.0 + fold_row_h + 1.0 + PLAN_CARD_FOOT_H
+	foot_h: f32 = live ? 0.0 : 1.0 + PLAN_CARD_FOOT_H
+	total_h := PLAN_CARD_HEAD_H + 1.0 + 10.0 + vis_body_h + 8.0 + fold_row_h + foot_h
 
 	if dl == nil do return total_h + 12.0
 
@@ -340,6 +345,8 @@ plan_card_draw :: proc(
 		cy += fold_row_h
 	}
 
+	if live do return total_h + 12.0
+
 	// Footer: primary "Approve and implement" pill button.
 	draw_rect(dl, Rect{r.x + 1, cy, r.w - 2, 1}, th.border)
 	cy += 1.0
@@ -355,6 +362,13 @@ plan_card_draw :: proc(
 	draw_text(dl, appr_lbl, ap_r.x + 11.0, ap_r.y + ap_r.h * 0.5 + ap_pt * 0.35, ap_pt, th.primary_fg, .Medium)
 
 	return total_h + 12.0
+}
+
+// What "Approve and implement" sends. A Codex chat hands the plan over with the message: the daemon
+// takes the chat out of Plan mode and runs it on a fresh thread (codex_server_approve_plan).
+plan_card_approval :: proc(model_id, plan: string) -> (prompt, approved_plan: string) {
+	if model_spec_by_id(model_id).provider == .Codex do return "Implement the plan.", plan
+	return "Approved. Proceed with the plan.", ""
 }
 
 plan_card_mouse_down :: proc(app: ^App_State, x, y: f32) -> bool {
@@ -376,11 +390,13 @@ plan_card_mouse_down :: proc(app: ^App_State, x, y: f32) -> bool {
 		if live != nil do agent_events_clear_plan(live.id)
 		return true
 	}
-	if rect_contains(g_ae_ui.plan_approve_r, x, y) {
+	if g_ae_ui.plan_approve_r.w > 0 && rect_contains(g_ae_ui.plan_approve_r, x, y) {
 		g_ae_ui.plan_dismiss_v = ev.version
+		plan := strings.clone(ev.plan, context.temp_allocator)
 		if live != nil do agent_events_clear_plan(live.id)
 		if daemon_client_connected(&app.client) && live != nil {
-			_ = daemon_client_send_prompt(&app.client, live.id, live.group_idx, live.model_id, "Approved. Proceed with the plan.", live.cwd)
+			prompt, approved := plan_card_approval(live.model_id, plan)
+			_ = daemon_client_send_prompt(&app.client, live.id, live.group_idx, live.model_id, prompt, live.cwd, approved_plan = approved)
 		}
 		return true
 	}

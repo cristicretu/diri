@@ -11,6 +11,8 @@ package diri
 //     no interactive canUseTool callback, so a denial is the only permission signal it surfaces.
 //   Codex `exec --json`: item.started/updated/completed with item.type == "todo_list"
 //     ({items:[{text,completed}]}). Exec mode never asks for approval, and it emits no plan item.
+//   Codex app-server Plan mode (codex_server.odin): item.updated/completed with item.type ==
+//     "proposed_plan" ({text}): updated while the plan streams, completed once it is final.
 //   Gemini (agy): nothing structured yet.
 //
 // The daemon parses each stream line (cheap substring prefilter first), keeps the latest state per
@@ -67,6 +69,7 @@ Agent_Event :: struct {
 	tool_use_id: string,
 	todos:       [dynamic]Agent_Todo,
 	plan:        string,
+	plan_live:   bool, // the plan is still being written
 	questions:   [dynamic]Agent_Question,
 	permissions: [dynamic]Agent_Permission_Request,
 }
@@ -76,6 +79,7 @@ Agent_Thread_Events :: struct {
 	todos:          [dynamic]Agent_Todo,
 	plan:           string,
 	plan_tool_id:   string,
+	plan_live:      bool, // still being written: shown, not saved, nothing to approve yet
 	questions:      [dynamic]Agent_Question,
 	question_tool:  string,
 	permissions:    [dynamic]Agent_Permission_Request,
@@ -136,11 +140,11 @@ ae_save_locked :: proc(tid: string, st: ^Agent_Thread_Events) {
 		fmt.sbprintf(&sb, `,"status":%d}`, int(td.status))
 	}
 	strings.write_byte(&sb, ']')
-	if len(st.plan) > 0 {
+	if len(st.plan) > 0 && !st.plan_live {
 		strings.write_string(&sb, `,"plan":`)
 		json_write_str(&sb, st.plan)
 	}
-	if len(st.plan_tool_id) > 0 {
+	if len(st.plan_tool_id) > 0 && !st.plan_live {
 		strings.write_string(&sb, `,"plan_tool_id":`)
 		json_write_str(&sb, st.plan_tool_id)
 	}
@@ -219,7 +223,7 @@ agent_events_line_may_match :: proc(provider: Agent_Provider, line: string) -> b
 		return strings.contains(line, "\"TodoWrite\"") || strings.contains(line, "\"ExitPlanMode\"") ||
 			strings.contains(line, "\"AskUserQuestion\"") || strings.contains(line, "\"permission_denials\":[{")
 	case .Codex:
-		return strings.contains(line, "\"todo_list\"")
+		return strings.contains(line, "\"todo_list\"") || strings.contains(line, "\"proposed_plan\"")
 	case .Gemini:
 		return false
 	case .Grok, .Acp: // the session/update object itself (acp_driver.odin)
@@ -367,7 +371,17 @@ agent_events_parse_obj :: proc(provider: Agent_Provider, obj: json.Object, alloc
 		iv, has := obj["item"]
 		if !has do break
 		io, is_io := ae_obj(iv)
-		if !is_io || json_obj_str(io, "type", "") != "todo_list" do break
+		if !is_io do break
+		if json_obj_str(io, "type", "") == "proposed_plan" {
+			plan := strings.trim_space(json_obj_str(io, "text", ""))
+			if len(plan) == 0 do break
+			append(&out, Agent_Event{
+				kind = .Plan, tool_use_id = strings.clone(json_obj_str(io, "id", ""), allocator),
+				plan = strings.clone(plan, allocator), plan_live = typ != "item.completed",
+			})
+			break
+		}
+		if json_obj_str(io, "type", "") != "todo_list" do break
 		ev := Agent_Event{kind = .Todos, tool_use_id = strings.clone(json_obj_str(io, "id", ""), allocator)}
 		ev.todos = make([dynamic]Agent_Todo, 0, 8, allocator)
 		if items, ok := ae_arr(io, "items"); ok {
@@ -451,6 +465,7 @@ agent_events_clear_plan :: proc(thread_id: string) {
 	delete(st.plan_tool_id, h)
 	st.plan = ""
 	st.plan_tool_id = ""
+	st.plan_live = false
 	st.version += 1
 	ae_save_locked(thread_id, st)
 }
@@ -554,11 +569,12 @@ agent_events_apply :: proc(thread_id: string, events: []Agent_Event) {
 				append(&st.todos, Agent_Todo{text = strings.clone(t.text, h), active_form = strings.clone(t.active_form, h), status = t.status})
 			}
 		case .Plan:
-			dirty_disk = true
+			if !ev.plan_live do dirty_disk = true // a plan still being written is not kept
 			delete(st.plan, h)
 			delete(st.plan_tool_id, h)
 			st.plan = strings.clone(ev.plan, h)
 			st.plan_tool_id = strings.clone(ev.tool_use_id, h)
+			st.plan_live = ev.plan_live
 		case .Questions:
 			ae_clear_questions(&st.questions)
 			delete(st.question_tool, h)
