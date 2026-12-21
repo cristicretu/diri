@@ -11,7 +11,8 @@ import "core:strings"
 //
 // A model's level is a word after its name. On the highlighted name a line opens between the two: a
 // click anywhere on it takes that model at that level, and the press can be dragged. The word stands
-// past the line, so no level's name moves it or needs room kept for it. Persistent isn't one more
+// past the line, so no level's name moves it or needs room kept for it. Claude's Ultracode and Fast
+// stand past the longest of those words (claude_modes.odin). Persistent isn't one more
 // step up: it is a circle at the end that the line doesn't reach.
 //
 // The composer's own model keeps its line while other names are looked at, dimmed: the logos stand past
@@ -136,6 +137,7 @@ mln_level_at :: proc(line: Rect, n: int, x: f32) -> int {
 Model_Chip :: struct {
 	spec: Model_Spec,
 	code: bool, // Code Mode is on: said after the name
+	modes: Claude_Modes, // the ones it runs with: said after the level
 	live: bool, // the composer in use
 	need: Chip_Need, // its agent can't answer yet: says what to do instead (chip_need.odin)
 }
@@ -164,10 +166,51 @@ mln_code_for :: proc(spec: Model_Spec) -> (shown, on, locked: bool) {
 	return on || !locked, on, locked
 }
 
+// Ultracode and Fast: a tick in room kept for it, then the word, so turning one on moves nothing.
+@(private = "file")
+MLN_TICK :: f32(13)
+@(private = "file")
+MLN_MODE_GAP :: f32(9)
+
+@(private = "file")
+mln_modes_w :: proc(offered: Claude_Modes) -> (w: f32) {
+	for m in Claude_Mode do if m in offered do w += MLN_MODE_GAP + MLN_TICK + measure_text(claude_mode_label(m), MLN_PT, .Regular)
+	return
+}
+
+@(private = "file")
+mln_modes_for :: proc(spec: Model_Spec) -> (offered, on: Claude_Modes, off: Fast_Off) {
+	offered = claude_modes_offered(spec)
+	if offered == {} do return
+	on, off = claude_modes_current(&g_app)
+	return offered, on & offered, off
+}
+
+// In the composer only the ones that are on, without ticks.
+@(private = "file")
+mln_modes_said_w :: proc(on: Claude_Modes) -> (w: f32) {
+	for m in Claude_Mode do if m in on do w += MLN_MODE_GAP + measure_text(claude_mode_label(m), MLN_PT, .Regular)
+	return
+}
+
+@(private = "file")
+mln_draw_modes_said :: proc(dl: ^Draw_List, x0: f32, box: Rect, on: Claude_Modes, col: Color) {
+	x := x0
+	for m in Claude_Mode do if m in on {
+		w := measure_text(claude_mode_label(m), MLN_PT, .Regular)
+		draw_text_centered_y(dl, claude_mode_label(m), x + MLN_MODE_GAP, Rect{x, box.y, w + MLN_MODE_GAP, box.h}, MLN_PT, col, .Regular)
+		x += MLN_MODE_GAP + w
+	}
+}
+
 model_chip :: proc(spec: Model_Spec, live := false) -> Model_Chip {
 	on := false
-	if live && spec.provider == .Claude do on, _ = code_mode_current(&g_app)
-	return {spec = spec, code = on, live = live, need = live ? chip_need_for(&g_app, spec.provider) : .None}
+	modes: Claude_Modes
+	if live && spec.provider == .Claude {
+		on, _ = code_mode_current(&g_app)
+		_, modes, _ = mln_modes_for(spec)
+	}
+	return {spec = spec, code = on, modes = modes, live = live, need = live ? chip_need_for(&g_app, spec.provider) : .None}
 }
 
 @(private = "file")
@@ -262,8 +305,9 @@ model_chip_fit_w :: proc(c: Model_Chip, room: f32) -> f32 {
 		_, w = chip_need_fit(c.spec.provider, c.need, room)
 	} else {
 		opts, n, k := mln_chip_level(c)
-		word_w, code_w := mln_chip_parts(c, room, n > 0 ? measure_text(effort_label(opts[k]), MLN_PT, .Regular) + 9 : 0)
-		w = min(mln_text_w(mln_name(c.spec)), room - word_w - code_w) + word_w + code_w
+		word_w, code_w, modes_w := mln_chip_parts(c, room, n > 0 ? measure_text(effort_label(opts[k]), MLN_PT, .Regular) + 9 : 0)
+		rest := word_w + code_w + modes_w
+		w = min(mln_text_w(mln_name(c.spec)), room - rest) + rest
 	}
 	return c.live ? chip_eased_w(c.need, w) : w
 }
@@ -277,7 +321,7 @@ composer_geom_chip :: proc(r: Rect, tier: Size_Tier, c: Model_Chip) -> Composer_
 // The room its text takes in full.
 model_chip_w :: proc(c: Model_Chip) -> f32 {
 	if full, _ := chip_need_text(c.spec.provider, c.need); len(full) > 0 do return measure_text(full, MLN_PT, .Regular)
-	w := mln_text_w(mln_name(c.spec)) + (c.code ? mln_code_w() : 0)
+	w := mln_text_w(mln_name(c.spec)) + (c.code ? mln_code_w() : 0) + mln_modes_said_w(c.modes)
 	opts, n := mln_steps(c.spec)
 	return n == 0 ? w : w + 9 + measure_text(effort_label(opts[mln_step_of(opts, n, mln_saved(c.spec))]), MLN_PT, .Regular)
 }
@@ -295,11 +339,13 @@ mln_word_fits :: proc(c: Model_Chip, room, word_w: f32) -> bool {
 	return room - word_w >= min(70, full - 1)
 }
 
-// What goes beside the name in `room`: its level first, then that Code Mode is on.
+// What goes beside the name in `room`: its level first, then the modes that cost more, then Code Mode.
 @(private = "file")
-mln_chip_parts :: proc(c: Model_Chip, room, level_w: f32) -> (word_w, code_w: f32) {
+mln_chip_parts :: proc(c: Model_Chip, room, level_w: f32) -> (word_w, code_w, modes_w: f32) {
 	if level_w > 0 && mln_word_fits(c, room, level_w) do word_w = level_w
-	if cw := mln_code_w(); c.code && (word_w > 0 || level_w == 0) && mln_word_fits(c, room - cw, word_w) do code_w = cw
+	if word_w == 0 && level_w > 0 do return
+	if mw := mln_modes_said_w(c.modes); mw > 0 && mln_word_fits(c, room, word_w + mw) do modes_w = mw
+	if cw := mln_code_w(); c.code && mln_word_fits(c, room - cw, word_w + modes_w) do code_w = cw
 	return
 }
 
@@ -323,14 +369,14 @@ draw_model_chip :: proc(dl: ^Draw_List, r: Rect, c: Model_Chip, hot: bool, th: ^
 	}
 	word := n > 0 ? effort_label(opts[k]) : ""
 	word_w := n > 0 ? measure_text(word, MLN_PT, .Regular) + 9 : 0
-	code_w: f32
-	word_w, code_w = mln_chip_parts(c, right - x, word_w)
-	name_w := right - x - word_w - code_w
+	code_w, modes_w: f32
+	word_w, code_w, modes_w = mln_chip_parts(c, right - x, word_w)
+	name_w := right - x - word_w - code_w - modes_w
 	x += mln_draw_name(dl, mln_name(c.spec), x, r, name_w, hot ? th.text : th.text_secondary, hot ? th.text_secondary : th.text_muted, th)
 	if code_w > 0 do mln_draw_code(dl, x, r, true, hot ? th.text_secondary : th.text_muted)
 	x += code_w
-	if n == 0 || word_w == 0 do return
-	draw_text_ellipsized(dl, word, x + 9, r, word_w, MLN_PT, hot ? th.text_secondary : th.text_muted, .Regular)
+	if word_w > 0 do draw_text_ellipsized(dl, word, x + 9, r, word_w, MLN_PT, hot ? th.text_secondary : th.text_muted, .Regular)
+	if modes_w > 0 do mln_draw_modes_said(dl, x + word_w, r, c.modes, hot ? th.text_secondary : th.text_muted)
 }
 
 // ── Providers and their names ───────────────────────────────────────────────
@@ -543,24 +589,27 @@ mln_layout :: proc(cat: []Model_Spec, rows: []Picker_Row) -> (l: Mln_Layout) {
 	name_w := min(MLN_NAME_MAX, mln_text_w(mln_name(spec)))
 	code_w: f32 = 0
 	if shown, _, _ := mln_code_for(spec); shown do code_w = mln_code_w()
+	offered, _, _ := mln_modes_for(spec)
+	modes_w := mln_modes_w(offered)
 	avail := l.right - name_x
 	gaps := f32(max(0, len(l.tabs) - 2))
 	logos: f32 = len(l.tabs) > 1 ? 16 + MLN_MARK_R * 2 : 0
 	word: f32 = n > 0 ? 12 + MLN_WORD_W : 0
-	least := word + code_w + f32(n) * MLN_CELL_MIN
+	least := word + code_w + modes_w + f32(n) * MLN_CELL_MIN
 	step := MLN_STEP
 	fit :: proc(avail, used, gaps: f32) -> f32 {return gaps > 0 ? clamp((avail - used) / gaps, MLN_STEP_MIN, MLN_STEP) : MLN_STEP}
 	step = fit(avail, name_w + least + logos, gaps)
-	left := avail - name_w - logos - code_w - gaps * step
+	left := avail - name_w - logos - code_w - modes_w - gaps * step
 	l.cell = n > 0 ? min(MLN_CELL, (left - word) / f32(n)) : 0
 	if l.cell < MLN_CELL_MIN {
 		l.cell = 0
+		left, modes_w = left + modes_w, 0 // they come with the line, on the row above
 		if left < word do word = 0
 		if left < 0 do left, code_w = left + code_w, 0
 		if left < 0 do name_w = max(MLN_NAME_MIN, name_w + left)
 	}
 	l.name_w, l.word, l.code_w = name_w, word > 0, code_w
-	base := name_x + name_w + code_w + word + (l.cell > 0 ? mln_line_w(n, l.cell) : 0) + 16 + MLN_MARK_R
+	base := name_x + name_w + code_w + word + modes_w + (l.cell > 0 ? mln_line_w(n, l.cell) : 0) + 16 + MLN_MARK_R
 	if len(l.tabs) > 1 {
 		if most := 2 + int(max(0, l.right - MLN_MARK_R - base) / step); most < len(l.tabs) {
 			for tab, i in l.tabs do if i >= most && tab.key == p.tab do l.tabs[most - 1] = tab // the one in use stays
@@ -589,6 +638,11 @@ mln_layout :: proc(cat: []Model_Spec, rows: []Picker_Row) -> (l: Mln_Layout) {
 	if len(rows) > 40 do wide = MLN_NAME_MAX
 	need := wide + (most > 0 ? 12 + MLN_WORD_W + f32(most) * MLN_CELL : 0)
 	if shown, _, _ := mln_code_for(Model_Spec{provider = .Claude}); shown && p.qn == 0 && p.tab == provider_name(.Claude) do need += mln_code_w()
+	if p.qn == 0 {
+		most_w: f32
+		for r in rows do most_w = max(most_w, mln_modes_w(claude_modes_offered(mln_spec(cat, r))))
+		need += most_w
+	}
 	if p.qn == 0 && !home {
 		// Over its logo, as far as the widest name and its levels fit.
 		for tab, i in l.tabs do if tab.key == p.tab do l.x = l.tab_x[i] - 7
@@ -611,6 +665,7 @@ Mln_Row_Geo :: struct {
 	code: Rect, // Code Mode; {} = none
 	code_short: bool, // only its braces: a narrow window
 	beside: f32, // where the composer has it, right after the name
+	modes: [Claude_Mode]Rect, // {} = not on this row
 	opts: [16]Effort_Level,
 	n:    int,
 	spec: Model_Spec,
@@ -656,12 +711,17 @@ mln_row_geo :: proc(l: ^Mln_Layout, cat: []Model_Spec, r: Picker_Row, k: int) ->
 	shown, on, _ := mln_code_for(g.spec)
 	code_w: f32 = shown && lined && g_mln.qn == 0 && picker_selectable(r) ? mln_code_w() : 0
 	least: f32 = g.n > 0 ? 12 + MLN_WORD_W + f32(g.n) * MLN_CELL_MIN : 0
-	if room := end - l.x - least - min(mln_name_w(cat, r), MLN_NAME_ROW); code_w > room {
+	offered: Claude_Modes
+	if lined && g_mln.qn == 0 && picker_selectable(r) do offered, _, _ = mln_modes_for(g.spec)
+	modes_w := mln_modes_w(offered)
+	room := end - l.x - least - min(mln_name_w(cat, r), MLN_NAME_ROW)
+	if modes_w > 0 && (code_w > 0 ? mln_code_w(short = true) : 0) + modes_w > room do offered, modes_w = {}, 0
+	if code_w > room - modes_w {
 		g.code_short = true
 		code_w = mln_code_w(short = true)
-		if code_w > room do code_w = 0
+		if code_w > room - modes_w do code_w = 0
 	}
-	least += code_w
+	least += code_w + modes_w
 	full := mln_name_w(cat, r)
 	g.name = max(end - l.x - least, min(full, end - l.x, MLN_NAME_ROW))
 	w := min(full, g.name)
@@ -671,18 +731,31 @@ mln_row_geo :: proc(l: ^Mln_Layout, cat: []Model_Spec, r: Picker_Row, k: int) ->
 		g.code = Rect{l.x + w + 3, g.hit.y, code_w, MLN_ROW}
 		g.hit.w = max(g.hit.w, g.code.x + g.code.w - g.hit.x)
 	}
-	if g.n == 0 do return
+	place :: proc(g: ^Mln_Row_Geo, offered: Claude_Modes, from: f32) {
+		x := from
+		for m in Claude_Mode do if m in offered {
+			mw := MLN_MODE_GAP + MLN_TICK + measure_text(claude_mode_label(m), MLN_PT, .Regular)
+			g.modes[m] = Rect{x + MLN_MODE_GAP * 0.5, g.hit.y, mw, MLN_ROW}
+			x += mw
+		}
+		if offered != {} do g.hit.w = max(g.hit.w, x + 10 - g.hit.x)
+	}
+	if g.n == 0 {
+		place(&g, offered, l.x + w + code_w)
+		return
+	}
 	most := mln_word_most(g.opts, g.n)
 	g.beside = l.x + w + (on && code_w > 0 ? code_w : 0) + 9
 	at := l.x + w + code_w + 9
 	if at + most > end + 1 do return
 	g.word = at
 	x := l.x + w + code_w + 3
-	if cell := min(MLN_CELL, (end - x - 4 - most) / f32(g.n)); cell >= MLN_CELL_MIN {
+	if cell := min(MLN_CELL, (end - x - 4 - most - modes_w) / f32(g.n)); cell >= MLN_CELL_MIN {
 		g.line = Rect{x, g.hit.y, mln_line_w(g.n, cell), MLN_ROW}
 		g.word = x + g.line.w + 4
 	}
 	g.hit.w = max(g.hit.w, g.word + most + 10 - g.hit.x)
+	place(&g, offered, g.word + most)
 	return
 }
 
@@ -724,6 +797,13 @@ model_line_code_rect :: proc() -> Rect {
 	if g_mln.at < 0 || g_mln.at >= len(rows) do return {}
 	l := mln_layout(cat, rows)
 	return mln_row_geo(&l, cat, rows[g_mln.at], g_mln.at).code
+}
+model_line_mode_rect :: proc(m: Claude_Mode) -> Rect {
+	cat := model_catalog_slice()
+	rows := mln_rows(cat)
+	if g_mln.at < 0 || g_mln.at >= len(rows) do return {}
+	l := mln_layout(cat, rows)
+	return mln_row_geo(&l, cat, rows[g_mln.at], g_mln.at).modes[m]
 }
 model_line_highlighted :: proc() -> string {
 	cat := model_catalog_slice()
@@ -913,6 +993,10 @@ model_line_click :: proc(x, y: f32) -> (pick: string, close: bool) {
 		}
 		if k == p.at && g.code.w > 0 && rect_contains(g.code, x, y) && !p.seeded {
 			code_mode_toggle(&g_app) // code_mode.odin; the names stay up to show it
+			return
+		}
+		if k == p.at && !p.seeded do for r, m in g.modes do if rect_contains(r, x, y) {
+			claude_mode_toggle(&g_app, m) // claude_modes.odin; the names stay up to show it
 			return
 		}
 		if k == p.at && g.line.w > 0 && rect_contains(g.line, x, y) && !p.seeded {
@@ -1125,11 +1209,23 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32
 			g.line.y += dy
 			// The composer's own level is pushed along by the line as it opens, and comes back with it.
 			if own && k == 0 && !still && g.line.w > 0 do g.word = g.beside + (g.word - g.beside) * o
+			// What Max costs, for as long as it is the level shown; the word under the pointer comes first.
+			if k == p.at && o > 0.9 && g.line.w > 0 {
+				lv := mln_row_level(g.spec, true)
+				if note := effort_usage_note(g.spec, lv); len(note) > 0 {
+					cell := g.line.w / f32(g.n)
+					tip_hov(true, Rect{mln_stop_x(g.line, mln_step_of(g.opts, g.n, lv), cell) - cell * 0.5, g.line.y, cell, g.line.h}, note)
+				}
+			}
+			if k == p.at && o > 0.9 do for r, m in g.modes {
+				_, _, off := mln_modes_for(g.spec)
+				tip(r, claude_mode_tip(m, off), key = int(m))
+			}
 			if k == p.at && o > 0.9 && g.code.w > 0 {
 				_, _, locked := mln_code_for(g.spec)
 				tip(g.code, locked ? "Set when the chat starts" : g.code_short ? "Code Mode: Claude runs its tools from code, several at a time" : "Claude runs its tools from code, several at a time")
 			}
-			mln_draw_row(dl, &l, cat, r, k, g, th, rect_contains(g.code, mx, my) && !p.seeded)
+			mln_draw_row(dl, &l, cat, r, k, g, th, p.seeded ? {-1, -1} : {mx, my}, own && k == 0 && !still ? o : 1)
 			mln_fade(dl, start, a, 0)
 		}
 	}
@@ -1148,12 +1244,17 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32
 		word := n > 0 ? effort_label(opts[lv]) : ""
 		word_w := n > 0 ? measure_text(word, MLN_PT, .Regular) + 9 : 0
 		room := trigger.x + trigger.w - COMPOSER_CHIP_CHEV_W - x1 // as the composer will have it
-		code_w: f32
-		word_w, code_w = mln_chip_parts(c, room, word_w)
-		w := mln_draw_name(dl, mln_name(spec), x1, Rect{x1, y, MLN_NAME_MAX, MLN_ROW}, room - word_w - code_w, mln_mix(th.text_secondary, th.text, e), mln_mix(th.text_muted, th.text_secondary, e), th)
+		code_w, modes_w: f32
+		word_w, code_w, modes_w = mln_chip_parts(c, room, word_w)
+		w := mln_draw_name(dl, mln_name(spec), x1, Rect{x1, y, MLN_NAME_MAX, MLN_ROW}, room - word_w - code_w - modes_w, mln_mix(th.text_secondary, th.text, e), mln_mix(th.text_muted, th.text_secondary, e), th)
 		if code_w > 0 do mln_draw_code(dl, x1 + w, Rect{x1, y, MLN_NAME_MAX, MLN_ROW}, true, mln_mix(th.text_muted, th.text_secondary, e))
 		w += code_w
 		if word_w > 0 do draw_text_centered_y(dl, word, x1 + w + 9 + (f.over ? f.word * e : 0), Rect{x1 + w, y, word_w + f.word, MLN_ROW}, MLN_PT, mln_mix(th.text_muted, th.text_secondary, e), .Regular)
+		if modes_w > 0 {
+			q := dl.count
+			mln_draw_modes_said(dl, x1 + w + word_w, Rect{x1, y, MLN_NAME_MAX, MLN_ROW}, c.modes, th.text_muted)
+			if f.over do mln_fade(dl, q, 1 - e, 0) // below, all of it fades
+		}
 		if !f.over do mln_fade(dl, s, 1 - e, 0)
 		s = dl.count
 		mln_draw_mark(dl, trigger.x + COMPOSER_CHIP_LOGO_X, l.foot, spec.logo_id, true, th)
@@ -1182,13 +1283,19 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32
 			if foot.line.w > 0 {
 				if !still do foot.word = foot.beside + (foot.word - foot.beside) * o
 				s := dl.count
-				mln_draw_level(dl, foot, r, mln_step_of(opts, n, mln_saved(spec)), false, th)
+				mln_draw_level(dl, foot, r, mln_step_of(opts, n, mln_saved(spec)), {-1, -1}, th, still ? 1 : o)
 				mln_fade(dl, s, MLN_REST, 0)
 			} else if code && l.code_w > 0 {
 				mln_draw_code(dl, r.x + w, r, true, th.text_muted)
 				w += l.code_w
 			}
-			if foot.line.w <= 0 && n > 0 && l.word do draw_text_centered_y(dl, effort_label(opts[mln_step_of(opts, n, mln_saved(spec))]), r.x + w + 9, Rect{r.x + w, r.y, 120, r.h}, MLN_PT, th.text_muted, .Regular)
+			if foot.line.w <= 0 && n > 0 && l.word {
+				word := effort_label(opts[mln_step_of(opts, n, mln_saved(spec))])
+				draw_text_centered_y(dl, word, r.x + w + 9, Rect{r.x + w, r.y, 120, r.h}, MLN_PT, th.text_muted, .Regular)
+				_, modes, _ := mln_modes_for(spec)
+				w += 9 + measure_text(word, MLN_PT, .Regular)
+				if r.x + w + mln_modes_said_w(modes) <= l.foot_end do mln_draw_modes_said(dl, r.x + w, r, modes, th.text_muted)
+			}
 		}
 		for tab, i in l.tabs {
 			on := tab.key == p.tab
@@ -1212,7 +1319,7 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32
 }
 
 @(private = "file")
-mln_draw_row :: proc(dl: ^Draw_List, l: ^Mln_Layout, cat: []Model_Spec, r: Picker_Row, k: int, g: Mln_Row_Geo, th: ^Theme, code_hot: bool) {
+mln_draw_row :: proc(dl: ^Draw_List, l: ^Mln_Layout, cat: []Model_Spec, r: Picker_Row, k: int, g: Mln_Row_Geo, th: ^Theme, pt: [2]f32, o: f32) {
 	p := &g_mln
 	hot := k == p.at
 	box := Rect{l.x, g.cy - MLN_ROW * 0.5, l.right - l.x, MLN_ROW}
@@ -1242,13 +1349,15 @@ mln_draw_row :: proc(dl: ^Draw_List, l: ^Mln_Layout, cat: []Model_Spec, r: Picke
 	kept := l.own && k == 0
 	if !hot && !kept do return
 	start = dl.count
-	mln_draw_level(dl, g, box, cur, code_hot, th)
+	mln_draw_level(dl, g, box, cur, pt, th, o)
 	mln_fade(dl, start, kept ? MLN_REST + (1 - MLN_REST) * lit : lit, 0) // the line comes in with the highlight
 }
 
-// What stands beside a name: Code Mode, the line, the level.
+// What stands beside a name: Code Mode, the line, the level, Ultracode and Fast. `o`: how far it has
+// opened from what the composer says; the modes that are on come from there with the level.
 @(private = "file")
-mln_draw_level :: proc(dl: ^Draw_List, g: Mln_Row_Geo, box: Rect, cur: int, code_hot: bool, th: ^Theme) {
+mln_draw_level :: proc(dl: ^Draw_List, g: Mln_Row_Geo, box: Rect, cur: int, pt: [2]f32, th: ^Theme, o: f32 = 1) {
+	code_hot := rect_contains(g.code, pt.x, pt.y)
 	old := dl.clip
 	if end := g.line.x + g.line.w; g.line.w > 0 && g.word < end + 4 do clip_push(dl, Rect{g.code.w > 0 ? g.code.x : g.line.x, g.line.y, max(1, g.word - 8 - (g.code.w > 0 ? g.code.x : g.line.x)), g.line.h}) // still opening
 	if g.code.w > 0 {
@@ -1258,6 +1367,22 @@ mln_draw_level :: proc(dl: ^Draw_List, g: Mln_Row_Geo, box: Rect, cur: int, code
 	if g.line.w > 0 do mln_draw_line(dl, g.line, g.opts, g.n, cur, 1, th)
 	dl.clip = old
 	if g.word > 0 do draw_text_centered_y(dl, effort_label(g.opts[cur]), g.word, Rect{g.word, box.y, MLN_WORD_W + 12, box.h}, MLN_PT, th.text_secondary, .Regular)
+	_, modes, _ := mln_modes_for(g.spec)
+	said := g.beside + measure_text(effort_label(g.opts[cur]), MLN_PT, .Regular)
+	for r, m in g.modes do if r.w > 0 {
+		on := m in modes
+		x := r.x + MLN_MODE_GAP * 0.5 + MLN_TICK
+		start := dl.count
+		if on do draw_check_icon(dl, x - MLN_TICK * 0.5 - 1, box.y + box.h * 0.5, th.text)
+		mln_fade(dl, start, o, 0)
+		if on {
+			if g.n > 0 do x = said + MLN_MODE_GAP + (x - said - MLN_MODE_GAP) * o
+			said += MLN_MODE_GAP + measure_text(claude_mode_label(m), MLN_PT, .Regular)
+		}
+		start = dl.count
+		draw_text_centered_y(dl, claude_mode_label(m), x, Rect{x, box.y, r.w, box.h}, MLN_PT, on ? th.text : rect_contains(r, pt.x, pt.y) ? th.text_secondary : th.text_muted, .Regular)
+		if !on do mln_fade(dl, start, o, 0)
+	}
 }
 
 // Returns the width it took.

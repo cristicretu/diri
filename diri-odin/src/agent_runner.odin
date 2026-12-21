@@ -581,7 +581,7 @@ build_provider_argv :: proc(
 			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
 		}
 		for pa in perm_mode_args(.Claude, perm) do append(&argv, strings.clone_to_cstring(pa, allocator))
-		for ca in code_mode_args(code_mode) do append(&argv, strings.clone_to_cstring(ca, allocator))
+		for ca in claude_settings_args(code_mode, spec.modes) do append(&argv, strings.clone_to_cstring(ca, allocator))
 		if stdin_prompt {
 			// Answers AskUserQuestion / permission prompts over the stdio control protocol.
 			append(&argv, cstring("--input-format"))

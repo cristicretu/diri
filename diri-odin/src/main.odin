@@ -5516,7 +5516,7 @@ app_frame :: proc "c" (
 				continue
 			case .Effort_Decrease, .Effort_Increase:
 				if next_e, changed := effort_step(model_current(&g_app), kc == .Effort_Increase ? 1 : -1); changed {
-					effort_toast_show(next_e)
+					effort_toast_show(next_e, model_current(&g_app))
 				}
 				continue
 			case .Sidebar_Toggle:

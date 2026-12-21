@@ -158,12 +158,19 @@ provider_supported_efforts :: proc(p: Agent_Provider) -> Effort_Set {
 	return out
 }
 
+// The same for what its models support: a CLI ignores what its default model can't do.
+@(private = "file")
+provider_supports :: proc(p: Agent_Provider) -> (out: Model_Supports) {
+	for m in model_catalog_slice() do if m.provider == p do out |= m.supports
+	return
+}
+
 // Spec for a provider's "(default)" entry: inherits the agent's Settings default model, or the CLI default.
 model_cli_default_spec :: proc(p: Agent_Provider) -> Model_Spec {
 	eff := provider_supported_efforts(p)
 	switch p {
 	case .Claude:
-		return Model_Spec{id = CLAUDE_DEFAULT_MODEL_ID, label = "Claude Code (default)", short = "Claude", provider = .Claude, logo_id = .Claude, efforts = eff}
+		return Model_Spec{id = CLAUDE_DEFAULT_MODEL_ID, label = "Claude Code (default)", short = "Claude", provider = .Claude, logo_id = .Claude, efforts = eff, supports = provider_supports(p)}
 	case .Codex:
 		return Model_Spec{id = CODEX_DEFAULT_MODEL_ID, label = "Codex (default)", short = "Codex", provider = .Codex, logo_id = .Codex, efforts = eff}
 	case .Gemini:
