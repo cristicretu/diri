@@ -13,6 +13,7 @@ Layer :: enum {
 	Sheet, // the sidebar, the open session and its composer
 	Mention, // the "@" and "/" picker over the composer (mention_picker.odin)
 	Stash, // stashed prompts (prompt_stash.odin)
+	Context, // what fills the context, from its meter (context_popover.odin)
 	Secret_Popover, // pasted API key / secret chip review popover (composer_secrets.odin)
 	Family, // the names over the waiting line (family_line.odin)
 	Perm_Menu, // the permission mode menu (approvals_ui.odin)
@@ -45,7 +46,7 @@ LAYER_AWAY :: f32(-1e6) // where the pointer is for a layer that doesn't have it
 
 layer_grab :: proc(l: Layer) -> Layer_Grab {
 	switch l {
-	case .Mention, .Stash, .Secret_Popover, .Sidebar_Peek:
+	case .Mention, .Stash, .Context, .Secret_Popover, .Sidebar_Peek:
 		return .Rect
 	case .Sheet, .Family, .Perm_Menu, .Overlays, .History, .Mru_Switcher, .Ring, .Whats_New, .Theme_Editor, .Zoom, .Mcp_Palette, .Mcp_Ask:
 		return .Window
@@ -58,6 +59,7 @@ layer_is_open :: proc(app: ^App_State, l: Layer) -> bool {
 	case .Sheet:        return true
 	case .Mention:        return app.mention_popup.open && app.mention_popup.candidate_count > 0 && layers_composer_on(app)
 	case .Stash:          return g_stash.open && layers_composer_on(app)
+	case .Context:        return g_ctx_pop.open && layers_composer_on(app)
 	case .Secret_Popover: return composer_secrets_popover_open() && layers_composer_on(app)
 	case .Family:         return g_fam.open && layers_composer_on(app)
 	case .Perm_Menu:      return g_perm_ui.menu_open && layers_composer_on(app)
@@ -81,6 +83,7 @@ layer_rect :: proc(app: ^App_State, l: Layer) -> Rect {
 	#partial switch l {
 	case .Mention:        return app.mention_popup.popup_rect
 	case .Stash:          return g_stash.popover_r
+	case .Context:        return g_ctx_pop.r
 	case .Secret_Popover: return g_secret_chips.popover_r
 	case .Sidebar_Peek:   return g_layers.peek_r
 	}
@@ -179,6 +182,9 @@ layers_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bool {
 		case .Stash:
 			if layer_stash_press(app, ev) do return true
 			continue
+		case .Context:
+			if layer_context_press(app, ev) do return true
+			continue
 		case .Secret_Popover:
 			if layer_secret_press(app, ev) do return true
 			continue
@@ -192,6 +198,7 @@ layers_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bool {
 			if layer_is_press(ev.kind) && layer_at(app, ev.x, ev.y) == l {
 				g_perm_ui.menu_open = false
 				prompt_stash_close()
+				ctx_pop_close()
 				composer_secrets_close_popover()
 				return false
 			}
@@ -236,6 +243,7 @@ layers_popup_key :: proc(app: ^App_State, ev: Event) -> bool {
 	if layer_is_open(app, .Perm_Menu) && !layer_blocked(app, .Perm_Menu) && perm_menu_handle_key(app, ev) do return true
 	if layer_is_open(app, .Family) && !layer_blocked(app, .Family) && fam_lines_key(app, ev) do return true
 	if layer_is_open(app, .Secret_Popover) && !layer_blocked(app, .Secret_Popover) && composer_secrets_popover_key(app, ev) do return true
+	if layer_is_open(app, .Context) && !layer_blocked(app, .Context) && ctx_pop_key(app, ev) do return true
 	if layer_is_open(app, .Stash) && !layer_blocked(app, .Stash) && prompt_stash_popover_key(app, ev) do return true
 	if !layer_is_open(app, .Mention) || layer_blocked(app, .Mention) do return false
 	if app.events_view.editing_appr_n > 0 do return false // typing in another field
@@ -275,6 +283,19 @@ layer_stash_press :: proc(app: ^App_State, ev: Event) -> bool {
 		return true
 	}
 	return false // closed by a press elsewhere, which still does what it was for
+}
+
+@(private = "file")
+layer_context_press :: proc(app: ^App_State, ev: Event) -> bool {
+	if !layer_is_press(ev.kind) && ev.kind != .Scroll do return false
+	inside := layer_at(app, ev.x, ev.y) == .Context
+	if ev.kind != .Mouse_Down do return inside
+	if layer_at(app, ev.x, ev.y) > .Context do return false
+	if ctx_pop_press(app, ev.x, ev.y) {
+		layer_popup_pressed(app, ev)
+		return true
+	}
+	return false
 }
 
 @(private = "file")

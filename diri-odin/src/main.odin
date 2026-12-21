@@ -5945,6 +5945,7 @@ app_frame :: proc "c" (
 			if g_app.beh.overlay_count == 0 && !active_no_composer && mention_popup_mouse_down(&g_app, cgo_box_r(comp_r), ev.x, ev.y) do continue // agent_mentions.odin
 			on_sheet := layer_at(&g_app, ev.x, ev.y) == .Sheet // layers.odin: else a menu's, or the peeking sidebar's
 			if on_sheet && !active_no_composer && perm_ui_mouse_down(&g_app, ev.x, ev.y, is_home) do continue // approvals_ui.odin
+			if on_sheet && !is_home && !active_no_composer && ctx_pop_mouse_down(&g_app, ev.x, ev.y) do continue // context_popover.odin
 			if on_sheet && !active_no_composer && prompt_stash_mouse_down(&g_app, ev.x, ev.y) do continue // prompt_stash.odin
 			if on_sheet && !is_home && !active_no_composer && (fam_line_press(&g_app, ev.x, ev.y) || fam_ask_press(&g_app, ev) || fam_page_press(&g_app, ev.x, ev.y)) do continue // family_line.odin
 			if on_sheet && !is_home && todo_dock_mouse_down(app_active_store_thread(&g_app), ev.x, ev.y) do continue // agent_events_ui.odin
@@ -7499,6 +7500,7 @@ app_frame :: proc "c" (
 				mx, my := chat_float_mouse(chat_vp, mx, my)
 				if (g_app.mention_popup.open && rect_contains(g_app.mention_popup.popup_rect, mx, my)) ||
 				   (g_stash.open && rect_contains(g_stash.popover_r, mx, my)) ||
+				   (g_ctx_pop.open && rect_contains(g_ctx_pop.r, mx, my)) ||
 				   (g_perm_ui.menu_open && rect_contains(g_perm_ui.menu_r, mx, my)) ||
 				   (g_ftips.vis.value > 0.02 && rect_contains(g_ftips.card_r, mx, my)) || cgo_covers(mx, my) {
 					mx, my = -1e6, -1e6
@@ -7775,6 +7777,8 @@ app_frame :: proc "c" (
 				}
 			case .Stash:
 				if g_stash.open || g_stash.open_sp.value > 0.02 do anim |= prompt_stash_draw_popover(&dl, &g_app, comp_pop_anchor, &th, l_mx, l_my, dt)
+			case .Context:
+				if g_ctx_pop.open || g_ctx_pop.sp.value > 0 do anim |= ctx_pop_draw(&dl, &g_app, is_home ? nil : active_live, comp_pop_anchor, &th, l_mx, l_my, dt) // context_popover.odin
 			case .Secret_Popover:
 				if composer_secrets_popover_open() || g_secret_chips.open_sp.value > 0.02 do anim |= composer_secrets_draw_popover(&dl, &g_app, comp_pop_anchor, &th, l_mx, l_my, dt, out_ime_rect)
 			case .Family:
@@ -7790,6 +7794,7 @@ app_frame :: proc "c" (
 		g_fam.open = false
 		prompt_stash_close()
 		composer_secrets_close_popover()
+		ctx_pop_close()
 	}
 	anim |= drop_frame(&dl, &g_app, &th, sheet, hdr_h, comp_r, active_si, dt) // drop_overlay.odin
 

@@ -25,6 +25,7 @@ Daemon_Prewarm :: struct {
 	perm:       Perm_Mode,
 	cwd:        string,
 	extra_key:  string,
+	auto_compact: i64,
 	acct:       string,
 	pid:        i32,
 	stdin_fd:   i32,
@@ -70,6 +71,7 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 	launch_spec := model_resolve_for_launch(spec)
 	agent_defaults_reload()
 	extra_key := agent_defaults_effective_extra_key(.Claude, "")
+	auto_compact := agent_defaults_auto_compact(.Claude)
 
 	group_idx := json_obj_int(obj, "group_idx", 0)
 	req_cwd := json_obj_str(obj, "cwd", "")
@@ -83,7 +85,7 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 	now := diri_now_unix()
 
 	// Already warm for this exact draft and still alive: refresh TTL.
-	if prewarm_matches(&d.prewarm, tid, launch_spec.id, launch_spec.effort, perm, cwd, extra_key) {
+	if d.prewarm.auto_compact == auto_compact && prewarm_matches(&d.prewarm, tid, launch_spec.id, launch_spec.effort, perm, cwd, extra_key) {
 		ec: i32 = 0
 		if diri_proc_wait_nonblock(d.prewarm.pid, &ec) == 0 {
 			d.prewarm.touched_at = now
@@ -118,7 +120,7 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 	}
 	agent_extra_args_append(&extra, .Claude, "", context.temp_allocator)
 
-	argv := build_provider_argv(launch_spec, "", "", context.temp_allocator, nil, extra[:], true, perm, false)
+	argv := build_provider_argv(launch_spec, "", "", context.temp_allocator, nil, extra[:], true, perm, false, auto_compact)
 	ask_apply_bin_override(.Claude, argv)
 	acct := accounts_apply_argv(&g_accounts, .Claude, &argv)
 	if len(g_ask_agent_bin_override[.Claude]) == 0 {
@@ -158,6 +160,7 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 		perm       = perm,
 		cwd        = strings.clone(cwd),
 		extra_key  = strings.clone(extra_key),
+		auto_compact = auto_compact,
 		acct       = strings.clone(acct),
 		pid        = pid,
 		stdin_fd   = in_fd,

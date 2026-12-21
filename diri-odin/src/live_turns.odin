@@ -109,6 +109,7 @@ Live :: struct {
 	await_suggestion: bool, // Claude sent a successful result for this turn
 	suggestion: string, // pending until the reply is delivered
 	steer_was: bool, // last `steer_ok` the apps were told
+	auto_compact: i64, // Claude: the threshold its process was started with, 0 = Auto (context_usage.odin)
 }
 
 live_now_ms :: proc() -> i64 {
@@ -743,6 +744,12 @@ live_claude_ask_commands :: proc(job: ^Daemon_Job) -> bool {
 	return live_control(job, "init", `{"subtype":"initialize"}`)
 }
 
+// Asks what fills the context (context_usage.odin); its answer is a control_response.
+live_claude_ask_context :: proc(job: ^Daemon_Job) -> bool {
+	if job.live.way != .Claude_Stdin || job.stdin_fd <= 0 || job.exited || job.drain_only do return false
+	return live_control(job, "context", `{"subtype":"get_context_usage","detail":"summary"}`)
+}
+
 @(private = "file")
 live_claude_write :: proc(job: ^Daemon_Job, spec: Model_Spec, prompt, key: string) -> bool {
 	l := &job.live
@@ -812,6 +819,10 @@ live_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bool {
 			if cmds, is_arr := sub(r, "response")["commands"].(json.Array); is_arr && json_obj_str(r, "subtype", "") == "success" {
 				cmd_claude_commands(d, job, cmds) // agent_commands.odin
 			}
+			return true
+		}
+		if strings.has_prefix(json_obj_str(r, "request_id", ""), "diri-context-") {
+			ctx_daemon_reply(d, job, r)
 			return true
 		}
 		if json_obj_str(r, "subtype", "") == "error" && strings.has_prefix(json_obj_str(r, "request_id", ""), "diri-model-") {
@@ -945,6 +956,7 @@ live_handoff_write :: proc(sb: ^strings.Builder, job: ^Daemon_Job) {
 	live_write_msgs(sb, job)
 	strings.write_string(sb, `,"commands":`)
 	json_write_str(sb, l.commands)
+	if l.auto_compact > 0 do fmt.sbprintf(sb, `,"auto_compact":%d`, l.auto_compact)
 	list :: proc(sb: ^strings.Builder, name: string, set: []string) {
 		fmt.sbprintf(sb, `,"%s":[`, name)
 		for s, i in set {
@@ -1026,6 +1038,7 @@ live_handoff_read :: proc(o: json.Object, job: ^Daemon_Job) {
 	l.bg = json_obj_int(a, "bg", 0)
 	l.commands = strings.clone(json_obj_str(a, "commands", ""))
 	l.seq = json_obj_int(a, "seq", 0)
+	l.auto_compact = json_obj_i64(a, "auto_compact", 0)
 	live_read_msgs(a, job)
 	tools, _ := a["tools"].(json.Array)
 	for v in tools do if s, is_s := v.(json.String); is_s do append(&l.tools, strings.clone(s))

@@ -31,6 +31,7 @@ Agent_Default_Entry :: struct {
 	extra_args:    string,
 	binary_path:   string, // custom executable path override (takes precedence over PATH)
 	env_vars:      string, // KEY=VALUE pairs injected into spawned agent processes
+	auto_compact:  i64, // Claude: tokens to compact at, 0 = Auto (context_usage.odin)
 }
 
 Agent_Env_Pair :: struct {
@@ -248,6 +249,7 @@ agent_defaults_decode_unlocked :: proc(text: string) {
 		agent_def_set_field(&g_agent_def[p].extra_args, ea)
 		agent_def_set_field(&g_agent_def[p].binary_path, bp)
 		agent_def_set_field(&g_agent_def[p].env_vars, ev)
+		g_agent_def[p].auto_compact = auto_compact_clean(json_obj_i64(po, "auto_compact", 0))
 	}
 	agent_def_clear_acp_off_unlocked()
 	if arr, has_a := root["disabled_acp"].(json.Array); has_a {
@@ -272,7 +274,7 @@ agent_defaults_encode_unlocked :: proc(allocator := context.temp_allocator) -> s
 	first := true
 	for p in ([4]Agent_Provider{.Claude, .Codex, .Gemini, .Grok}) {
 		e := g_agent_def[p]
-		if !e.disabled && len(e.default_model) == 0 && len(e.extra_args) == 0 && len(e.binary_path) == 0 && len(e.env_vars) == 0 do continue
+		if !e.disabled && len(e.default_model) == 0 && len(e.extra_args) == 0 && len(e.binary_path) == 0 && len(e.env_vars) == 0 && e.auto_compact == 0 do continue
 		if !first do strings.write_byte(&sb, ',')
 		first = false
 		json_write_str(&sb, provider_name(p))
@@ -304,6 +306,11 @@ agent_defaults_encode_unlocked :: proc(allocator := context.temp_allocator) -> s
 			if !pf do strings.write_byte(&sb, ',')
 			strings.write_string(&sb, `"env_vars":`)
 			json_write_str(&sb, e.env_vars)
+			pf = false
+		}
+		if e.auto_compact > 0 {
+			if !pf do strings.write_byte(&sb, ',')
+			fmt.sbprintf(&sb, `"auto_compact":%d`, e.auto_compact)
 		}
 		strings.write_byte(&sb, '}')
 	}
@@ -339,6 +346,7 @@ agent_defaults_reload :: proc() {
 			agent_def_set_field(&g_agent_def[p].extra_args, "")
 			agent_def_set_field(&g_agent_def[p].binary_path, "")
 			agent_def_set_field(&g_agent_def[p].env_vars, "")
+			g_agent_def[p].auto_compact = 0
 		}
 		agent_def_clear_acp_off_unlocked()
 		agent_defaults_load_unlocked()
@@ -352,6 +360,11 @@ agent_defaults_decode_test :: proc(text: string) {
 	}
 }
 
+agent_defaults_encode_test :: proc() -> string {
+	when ODIN_TEST do return agent_defaults_encode_unlocked()
+	else do return ""
+}
+
 agent_defaults_reset_test :: proc() {
 	when ODIN_TEST {
 		for p in Agent_Provider {
@@ -360,6 +373,7 @@ agent_defaults_reset_test :: proc() {
 			agent_def_set_field(&g_agent_def[p].extra_args, "")
 			agent_def_set_field(&g_agent_def[p].binary_path, "")
 			agent_def_set_field(&g_agent_def[p].env_vars, "")
+			g_agent_def[p].auto_compact = 0
 			delete(g_agent_diag[p].path, runtime.heap_allocator())
 			delete(g_agent_diag[p].version, runtime.heap_allocator())
 			g_agent_diag[p] = {}
@@ -399,6 +413,27 @@ agent_defaults_set_model :: proc(p: Agent_Provider, model_id: string) {
 	if model_is_cli_default(m) do m = ""
 	if g_agent_def[p].default_model == m do return
 	agent_def_set_field(&g_agent_def[p].default_model, m)
+	agent_defaults_save_unlocked()
+}
+
+agent_defaults_auto_compact :: proc(p: Agent_Provider) -> i64 {
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	return p == .Claude ? g_agent_def[p].auto_compact : 0
+}
+
+agent_defaults_set_auto_compact :: proc(p: Agent_Provider, tokens: i64) {
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	n := auto_compact_clean(tokens)
+	if p != .Claude || g_agent_def[p].auto_compact == n do return
+	g_agent_def[p].auto_compact = n
 	agent_defaults_save_unlocked()
 }
 
@@ -861,7 +896,9 @@ agent_defaults_snapshot_json :: proc(allocator: mem.Allocator = context.temp_all
 			if ki > 0 do strings.write_byte(&sb, ',')
 			json_write_str(&sb, pair.key)
 		}
-		strings.write_string(&sb, `]}`)
+		strings.write_byte(&sb, ']')
+		if ac := agent_defaults_auto_compact(p); ac > 0 do fmt.sbprintf(&sb, `,"auto_compact":%d`, ac)
+		strings.write_byte(&sb, '}')
 	}
 	strings.write_string(&sb, "}}")
 	return strings.to_string(sb)
@@ -939,6 +976,9 @@ agent_defaults_daemon_handle_op :: proc(op: string, obj: json.Object, allocator 
 	}
 	if _, has_bp := obj["binary_path"]; has_bp {
 		agent_defaults_set_binary_path(prov, json_obj_str(obj, "binary_path", ""))
+	}
+	if _, has_ac := obj["auto_compact"]; has_ac {
+		agent_defaults_set_auto_compact(prov, json_obj_i64(obj, "auto_compact", 0))
 	}
 	if _, has_ev := obj["env_vars"]; has_ev {
 		agent_defaults_set_env_vars(prov, json_obj_str(obj, "env_vars", ""))
