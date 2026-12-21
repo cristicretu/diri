@@ -80,6 +80,23 @@ models_account_changed :: proc() {
 	for p in MODEL_CLI_PROVIDERS do model_fetch_start(p, false)
 }
 
+// A sign-in or install of `p` is under way (chip_need.odin): look again if it has been a while, so
+// the new login or CLI shows once it is there. `ask` also asks the CLI, for a login the look can't
+// tell from the one before. Main thread.
+models_look_again :: proc(p: Agent_Provider, ask: bool) {
+	when ODIN_TEST {
+		return
+	}
+	if !g_model_started do return
+	f := &g_model_fetch[p]
+	if ask {
+		model_fetch_start(p, true)
+		return
+	}
+	if f.running || time.to_unix_seconds(time.now()) - f.looked < MODEL_LOOK_SECS do return
+	model_fetch_start(p, false)
+}
+
 models_loading :: proc(p: Agent_Provider) -> bool {
 	return g_model_fetch[p].running
 }
