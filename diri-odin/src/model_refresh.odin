@@ -233,7 +233,7 @@ models_account_key :: proc(p: Agent_Provider) -> (key: u64, store: string) {
 			if o, is_o := v.(json.Object); is_o do fmt.sbprintf(&sb, "|%v", len(json_obj_str(o, "OPENAI_API_KEY", "")) > 0)
 		}
 	case .Gemini:
-		token := model_read_file(fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token", home), 1 << 20)
+		token := model_read_file(gemini_token_path(home), 1 << 20)
 		fmt.sbprintf(&sb, "|%v|%s", len(token) > 0, accounts_gemini_email(transmute([]u8)token))
 		env(&sb, {"GEMINI_API_KEY"}, false)
 	case .Grok:

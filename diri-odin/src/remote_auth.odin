@@ -237,7 +237,7 @@ resolve_codex_creds :: proc(s: ^Accounts_Store, acc: ^Account, home: string) -> 
 @(private = "file")
 resolve_gemini_creds :: proc(s: ^Accounts_Store, acc: ^Account, home: string) -> (slot: string, data: []u8, ok: bool) {
 	slot = "default"
-	live := fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token", home)
+	live := gemini_token_path(home)
 	if acc == nil {
 		d, lok := read_regular_small(live)
 		return slot, d, lok

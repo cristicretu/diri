@@ -186,13 +186,23 @@ accounts_gemini_email :: proc(data: []u8) -> string {
 	return json_obj_str(root, "id_token_email", "")
 }
 
+// agy's login file under `home`. agy 1.6 saves new logins as `antigravity-oauth-token-unified`;
+// older logins keep `antigravity-oauth-token`. The one that exists, the newer name first; with
+// neither, the newer name.
+gemini_token_path :: proc(home: string) -> string {
+	unified := fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token-unified", home)
+	if os.exists(unified) do return unified
+	legacy := fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token", home)
+	if os.exists(legacy) do return legacy
+	return unified
+}
+
 // Reads a Gemini account slot's token file, promoting one written by `env HOME=<slot> agy login`.
 accounts_gemini_slot_token :: proc(s: ^Accounts_Store, a: ^Account) -> ([]u8, bool) {
 	dir := accounts_slot_dir(s, a)
 	direct := fmt.tprintf("%s/antigravity-oauth-token", dir)
 	if data, ok := acc_read_regular(direct); ok do return data, true
-	nested := fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token", dir)
-	if data, ok := acc_read_regular(nested); ok {
+	if data, ok := acc_read_regular(gemini_token_path(dir)); ok {
 		own := accounts_own_slot_dir(s, a)
 		acc_mkdirs(own)
 		_ = acc_write_private(fmt.tprintf("%s/antigravity-oauth-token", own), data)
@@ -573,7 +583,7 @@ accounts_add :: proc(s: ^Accounts_Store, p: Agent_Provider) -> (id: string, cmd:
 			}
 		case .Gemini:
 			// Keep the login agy uses now in a slot of its own.
-			if data, rok := acc_read_regular(fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token", home)); rok {
+			if data, rok := acc_read_regular(gemini_token_path(home)); rok {
 				cur := acc_new(s, .Gemini, "Gemini account")
 				dir := accounts_slot_dir(s, cur)
 				acc_mkdirs(dir)
@@ -698,7 +708,7 @@ accounts_activate :: proc(s: ^Accounts_Store, to: ^Account) -> bool {
 		if !acc_write_private(live, src) do return false
 	} else if p == .Gemini {
 		home := accounts_home(s)
-		live := fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token", home)
+		live := gemini_token_path(home)
 		cur_data, have_cur := acc_read_regular(live)
 		if from := accounts_find(s, s.active[.Gemini]); from != nil && from.id != to.id && have_cur {
 			em := accounts_gemini_email(cur_data)

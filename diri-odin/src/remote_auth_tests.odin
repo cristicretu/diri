@@ -92,6 +92,56 @@ test_gemini_accounts_lifecycle :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(ra_read(live), "tok-1-refreshed"))
 }
 
+// agy 1.6 saves new logins as antigravity-oauth-token-unified: Diri sees them, in the live home
+// and in a slot, and switching accounts writes the file agy reads.
+@(test)
+test_gemini_accounts_unified_token :: proc(t: ^testing.T) {
+	root := ra_make_temp_dir("gemu")
+	defer { _ = os.remove_all(root); delete(root) }
+	home := fmt.tprintf("%s/home", root)
+	dir := fmt.tprintf("%s/data", root)
+	_ = os.make_directory_all(home)
+	_ = os.make_directory_all(dir)
+
+	testing.expect_value(t, gemini_token_path(home), fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token-unified", home))
+	legacy := fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token", home)
+	ra_write(legacy, `{"token":"old","id_token_email":"old@example.com"}`)
+	testing.expect_value(t, gemini_token_path(home), legacy)
+	_ = os.remove(legacy)
+
+	live := fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token-unified", home)
+	ra_write(live, `{"token":"tok-1","id_token_email":"one@example.com"}`)
+	testing.expect_value(t, gemini_token_path(home), live)
+
+	s: Accounts_Store
+	s.home = home
+	accounts_load(&s, dir)
+	defer {
+		accounts_clear(&s)
+		delete(s.dir)
+		delete(s.accounts)
+		delete(s.host_assigns)
+		delete(s.diri1_done)
+	}
+
+	id2, _, ok := accounts_add(&s, .Gemini)
+	testing.expect(t, ok)
+	testing.expect_value(t, accounts_count(&s, .Gemini), 2)
+	a1 := accounts_find(&s, s.active[.Gemini])
+	testing.expect(t, a1 != nil && a1.has_login)
+
+	a2 := accounts_find(&s, id2)
+	slot2 := accounts_slot_dir(&s, a2)
+	ra_write(fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token-unified", slot2), `{"token":"tok-2","id_token_email":"two@example.com"}`)
+	testing.expect(t, accounts_refresh(&s))
+	testing.expect(t, a2.has_login)
+	testing.expect_value(t, a2.name, "two@example.com")
+
+	testing.expect(t, accounts_activate(&s, a2))
+	testing.expect(t, strings.contains(ra_read(live), "tok-2"))
+	testing.expect(t, !os.exists(legacy))
+}
+
 @(test)
 test_host_account_assign_persistence :: proc(t: ^testing.T) {
 	root := ra_make_temp_dir("hassign")
