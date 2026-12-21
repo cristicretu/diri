@@ -852,12 +852,30 @@ dv_send_comments :: proc(app: ^App_State, v: ^Diff_View) {
 			select_agent(app, src)
 		}
 	}
+	// A terminal session has no Diri composer: the agent CLI's own prompt is the composer (#1613).
+	if src >= 0 && row_kind(&app.agents[src]) == .Terminal {
+		if !diff_comments_to_terminal(app_term_for_agent(app, src), prompt) do return
+		diff_comments_mark_sent(&g_diff_comments)
+		v.dirty = true
+		return
+	}
 	f := &app.composer_field
 	if f.len > 0 && f.buf[f.len - 1] != '\n' do _ = field_append_text(f, "\n\n", true)
 	_ = field_append_text(f, prompt, true)
 	app.beh.focused_id = ID_COMPOSER_INPUT
 	diff_comments_mark_sent(&g_diff_comments)
 	v.dirty = true
+}
+
+// Types the comments into an agent CLI's prompt as one paste, without pressing Enter. Only when the
+// program asked for bracketed paste: in a plain shell each pasted line would run as a command, so
+// there the comments go to the clipboard instead and stay unsent.
+diff_comments_to_terminal :: proc(ts: ^Term_Session, prompt: string) -> bool {
+	if ts != nil && ts.master_fd >= 0 && ts.bracketed_paste {
+		return term_write_paste(ts, strings.trim_right_space(prompt))
+	}
+	if len(prompt) > 0 do diri_os_clipboard_set(raw_data(prompt), i32(len(prompt)))
+	return false
 }
 
 // ── Drawing ─────────────────────────────────────────────────────────────────
