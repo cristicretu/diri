@@ -20,8 +20,8 @@ Pick what to compare at the top of the pane:
 | **Branch** | Everything since the branch left `main`, committed or not. |
 
 - **Split** puts old and new side by side. **Unified** shows one column.
-- Click a file's header to fold it.
-- Select lines and press <kbd>⌘</kbd><kbd>C</kbd> to copy them.
+- Click a file's header to fold it. Hover the header and click the copy button next to the name to copy the file's path.
+- Drag over the code to select text, double-click a word, or drag over the line numbers to select whole lines. Press <kbd>⌘</kbd><kbd>C</kbd> to copy.
 - Press <kbd>]</kbd> or <kbd>[</kbd> for the next or previous file, and <kbd>J</kbd> or <kbd>K</kbd> for the next or previous change.
 
 Binary files and files over 1 MB are listed without their contents. Sessions on a remote host have no Changes pane.
@@ -34,8 +34,8 @@ Once something is staged, choose **Staged** to see exactly what the next commit 
 
 ## Comment on lines
 
-1. Click a line, or drag over several.
-2. Press <kbd>Return</kbd>, type your comment, and press <kbd>Return</kbd> again to save it.
+1. Hover a line and click the **+** next to it. To comment on several lines, drag the **+** down over them, or select them first and click the **+** at the end of the selection.
+2. Type your comment and press <kbd>Return</kbd> to save it. With lines selected, <kbd>Return</kbd> also opens a comment.
 3. Repeat for other lines.
 4. Click the button that adds them to the prompt, such as **Add 2 comments to prompt**. They go into the session's message box with the file, line numbers and code.
 5. Add anything else you want to say, and send.

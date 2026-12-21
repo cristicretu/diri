@@ -515,7 +515,7 @@ test_side_panes_through_app_frame :: proc(t: ^testing.T) {
 		// New lines 11–13 of parser.odin selected: just those, signed.
 		pf := -1
 		for f, k in g_dv.res.patch.files do if f.new_path == "src/parser.odin" do pf = k
-		g_dv.sel = Diff_Sel{active = true, file = i32(pf), side = DIFF_SIDE_NEW, anchor = 11, head = 13}
+		g_dv.sel = Diff_Sel{active = true, file = i32(pf), side = DIFF_SIDE_NEW, head_side = DIFF_SIDE_NEW, anchor = 11, head = 13}
 		diff_view_sel_rows(&g_dv)
 		spt_settle(3)
 		want :: " \tt.header = split_cells(lines[0])\n-\trows := len(lines) - 2\n+\tif len(t.header) == 0 do return {}, false\n+\trows := len(lines) - 2 // skip the --- row"
