@@ -1558,7 +1558,7 @@ draw_kind_icon :: proc(dl: ^Draw_List, app: ^App_State, ai: int, cx, cy: f32, th
 	case .Phone:
 		draw_phone_pane_icon(dl, cx, cy, color, 12.5)
 	case .Diff:
-		draw_ui_icon(dl, .Git_Branch_02, cx, cy, 12.5, color)
+		draw_ui_icon(dl, diff_pane_icon(), cx, cy, 12.5, color)
 	}
 }
 

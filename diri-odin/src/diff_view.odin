@@ -337,6 +337,33 @@ diff_agent_idx :: proc(app: ^App_State) -> int {
 	return -1
 }
 
+// The pane's row, at the top of project `group`. -1 = no room for another session.
+diff_agent_alloc :: proc(app: ^App_State, group: int) -> int {
+	di := alloc_agent_at_front(app)
+	if di < 0 do return -1
+	a := &app.agents[di]
+	a^ = Agent_Thread{data = Diff_Data{}, group = group, sort_ts = diri_now_unix()}
+	ws_set(a.id_buf[:], &a.id_len, DIFF_AGENT_ID)
+	ws_set(a.title_buf[:], &a.title_len, diff_pane_title())
+	return di
+}
+
+// Shows the chat the pane belongs to, so its composer can take a quote or comments. Opened on its
+// own (files_open_project) the pane has none: a new chat in its project takes them.
+diff_view_show_source :: proc(app: ^App_State) -> (src: int) {
+	src = find_agent_idx_by_id(app, diff_view_tid())
+	if src >= 0 {
+		if si, pi := find_split_for_agent(app, src); si >= 0 {
+			focus_split_pane(app, si, pi)
+		} else {
+			select_agent(app, src)
+		}
+	} else if di := diff_agent_idx(app); di >= 0 && app.active_agent == di {
+		start_new_chat_home(app, app.agents[di].group)
+	}
+	return
+}
+
 // Opens the Changes tab for the active thread as a split pane to its right (or focuses it).
 diff_view_open :: proc(app: ^App_State, cwd: string, prefer_branch: bool) {
 	clean := strings.trim_right(strings.trim_space(cwd), "/")
@@ -350,13 +377,8 @@ diff_view_open :: proc(app: ^App_State, cwd: string, prefer_branch: bool) {
 
 	di := diff_agent_idx(app)
 	if di < 0 {
-		di = alloc_agent_at_front(app)
+		di = diff_agent_alloc(app, app.agents[src].group)
 		if di < 0 do return
-		gidx := app.agents[find_agent_idx_by_id(app, src_id)].group
-		a := &app.agents[di]
-		a^ = Agent_Thread{data = Diff_Data{}, group = gidx, sort_ts = diri_now_unix()}
-		ws_set(a.id_buf[:], &a.id_len, DIFF_AGENT_ID)
-		ws_set(a.title_buf[:], &a.title_len, "Changes")
 	} else {
 		si, _ := find_split_for_agent(app, di)
 		ssi, _ := find_split_for_agent(app, find_agent_idx_by_id(app, src_id))
@@ -914,14 +936,7 @@ dv_send_comments :: proc(app: ^App_State, v: ^Diff_View) {
 	label := v.res != nil ? v.res.label : ""
 	prompt := diff_comments_prompt(&g_diff_comments, label)
 	if len(prompt) == 0 do return
-	src := find_agent_idx_by_id(app, diff_view_tid())
-	if src >= 0 {
-		if si, pi := find_split_for_agent(app, src); si >= 0 {
-			focus_split_pane(app, si, pi)
-		} else {
-			select_agent(app, src)
-		}
-	}
+	src := diff_view_show_source(app)
 	// A terminal session has no Diri composer: the agent CLI's own prompt is the composer (#1613).
 	if src >= 0 && row_kind(&app.agents[src]) == .Terminal {
 		if !diff_comments_to_terminal(app_term_for_agent(app, src), prompt) do return
@@ -1296,10 +1311,29 @@ diff_view_set_mode :: proc(app: ^App_State, mode: Diff_Mode) {
 		fv_index_request(diff_view_cwd()) // status may have moved on since it was last shown
 		if g_fv.doc == nil do g_fv.focus = .Tree
 	}
-	if di := diff_agent_idx(app); di >= 0 {
-		a := &app.agents[di]
-		if !a.named do ws_set(a.title_buf[:], &a.title_len, mode == .Files ? "Files" : "Changes")
-	}
+	diff_title_sync(app)
+}
+
+// What the pane's row and header say: the file that is open, else which side of the pane shows.
+diff_pane_title :: proc() -> string {
+	if g_dv.mode != .Files do return "Changes"
+	if g_fv.doc == nil do return "Files"
+	rel := g_fv.doc.rel
+	return rel[strings.last_index_byte(rel, '/') + 1:]
+}
+
+// The same three states as a glyph: a file, the folder, or the branch's changes.
+diff_pane_icon :: proc() -> UI_Icon {
+	if g_dv.mode != .Files do return .Git_Branch_02
+	return g_fv.doc != nil ? .File_06 : .Folder
+}
+
+// Another file or side is showing. A name the person gave the row stays.
+diff_title_sync :: proc(app: ^App_State) {
+	di := diff_agent_idx(app)
+	if di < 0 || app.agents[di].named do return
+	a := &app.agents[di]
+	ws_set(a.title_buf[:], &a.title_len, diff_pane_title())
 }
 
 @(private = "file")

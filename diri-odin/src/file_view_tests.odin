@@ -461,6 +461,174 @@ test_files_pane_through_app_frame :: proc(t: ^testing.T) {
 	fvt_settle(4)
 }
 
+// The home screen's Files launcher: the pane on its own, beside a chat, and back after a relaunch.
+@(test)
+test_files_launcher :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // swaps HOME and app-wide state
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/files-launch-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(home)
+	defer { wl_remove_tree(home); delete(home) }
+	defer {
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		g_app.agent_count = 0
+		g_app.active_agent = -1
+		g_app.splits = {}
+		g_app.home_drafts = {}
+		field_clear(&g_app.composer_field)
+		g_dv.mode = .Changes
+	}
+	png, has_png := os.lookup_env("DIRI_FILES_PNG", context.allocator)
+	g_fvt.png = has_png ? png : ""
+	defer if has_png do delete(png)
+
+	diri_os_wake_owner_only(true)
+	os.set_env("HOME", home)
+	repo := fvt_repo(home)
+	defer delete(repo)
+	dir := fmt.tprintf("%s/.diri-odin", home)
+	_ = os.make_directory_all(dir)
+	path := fmt.tprintf("%s/state.json", dir)
+	if !testing.expect(t, os.write_entire_file(path, transmute([]u8)fvt_state_json(home, repo)) == nil, "fixture written") do return
+	app_init()
+	if !testing.expect(t, store_state_load(path, &g_app.client.state), "fixture loads") do return
+	g_app.client.has_state = true
+	sync_app_from_daemon(&g_app)
+	g_app.onboarding.active = false
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_fvt.quads = diri_os_headless_quad_buf(&g_fvt.qcap)
+
+	picker: [MAX_PICKER_ITEMS]Launcher_Item
+	n := launchers_build_project_picker(&g_app.launchers, .EN, &picker)
+	files: Launcher_Item
+	for it in picker[:n] do if it.kind == .Files do files = it
+	if !testing.expect(t, files.kind == .Files, "Files is a launcher") do return
+
+	// From home, on its own, on the project's folder. What was typed stays with the draft.
+	start_new_chat_home(&g_app, 0)
+	fvt_type("half a thought")
+	fvt_settle(20)
+	fvt_shot("home-files-chip")
+	execute_launcher_item(&g_app, files, 0)
+	fv_index_load_now(diff_view_cwd()) // the test thread runs no main queue
+	fvt_settle(20)
+	fvt_shot("files-launched-alone")
+	di := diff_agent_idx(&g_app)
+	if !testing.expect(t, di >= 0, "the pane exists") do return
+	testing.expect_value(t, g_app.active_agent, di)
+	testing.expect_value(t, g_app.agents[di].group, 0)
+	testing.expect_value(t, g_dv.mode, Diff_Mode.Files)
+	testing.expect_value(t, diff_view_cwd(), repo)
+	testing.expect_value(t, diff_view_tid(), "")
+	testing.expect_value(t, split_active_index(&g_app), -1)
+	testing.expect(t, g_fv.idx != nil && len(g_fv.idx.paths) > 0 && g_fv.side_r.w > 0, "the tree is up")
+	draft := home_draft_find(&g_app, 0)
+	if testing.expect(t, draft >= 0, "the draft is kept") {
+		d := &g_app.home_drafts.d[draft]
+		testing.expect_value(t, string(d.text_buf[:d.text_len]), "half a thought")
+	}
+
+	// The row carries the open file's name; a name the person gave it stays.
+	title :: proc() -> string {
+		a := &g_app.agents[diff_agent_idx(&g_app)]
+		return string(a.title_buf[:a.title_len])
+	}
+	testing.expect_value(t, title(), "Files")
+	testing.expect_value(t, diff_pane_icon(), UI_Icon.Folder)
+	fv_open("src/parser.odin")
+	fvt_settle(20)
+	fvt_shot("files-title-file")
+	testing.expect_value(t, title(), "parser.odin")
+	testing.expect_value(t, diff_pane_icon(), UI_Icon.File_06)
+	fv_open("Makefile")
+	testing.expect_value(t, title(), "Makefile")
+	diff_view_set_mode(&g_app, .Changes)
+	testing.expect_value(t, title(), "Changes")
+	testing.expect_value(t, diff_pane_icon(), UI_Icon.Git_Branch_02)
+	diff_view_set_mode(&g_app, .Files)
+	testing.expect_value(t, title(), "Makefile")
+	g_app.agents[di].named = true
+	fv_open("src/parser.odin")
+	testing.expect_value(t, title(), "Makefile")
+	g_app.agents[di].named = false
+	diff_title_sync(&g_app)
+
+	// A relaunch brings it back, though no chat goes with it.
+	sb := strings.builder_make()
+	defer strings.builder_destroy(&sb)
+	layout_serialize(&g_app, &sb)
+	g_app.agent_count = 0
+	_ = app_set_active(&g_app, -1)
+	sync_app_from_daemon(&g_app)
+	testing.expect_value(t, diff_agent_idx(&g_app), -1)
+	layout_restore_from_bytes(&g_app, sb.buf[:])
+	di = diff_agent_idx(&g_app)
+	if !testing.expect(t, di >= 0, "restored") do return
+	testing.expect_value(t, g_app.active_agent, di)
+	testing.expect_value(t, g_app.agents[di].group, 0)
+	testing.expect_value(t, title(), "parser.odin")
+
+	// A quote from it goes to a new chat in the project.
+	testing.expect(t, fv_send_quote_to_composer(&g_app, "src/parser.odin", 13, 13, "for i in 0 ..< rows {", ""), "quoted")
+	testing.expect_value(t, g_app.active_agent, -1)
+	testing.expect_value(t, g_app.new_chat_group, 0)
+
+	// With ⇧, beside the chat; there is still one pane.
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "t-files"))
+	execute_launcher_item(&g_app, files, 0, true)
+	fv_index_load_now(diff_view_cwd())
+	fvt_settle(20)
+	fvt_shot("files-launched-beside")
+	si := split_active_index(&g_app)
+	if testing.expect(t, si >= 0, "in a split") {
+		testing.expect_value(t, g_app.splits[si].pane_count, 2)
+		testing.expect_value(t, g_app.splits[si].panes[1], diff_agent_idx(&g_app))
+	}
+	testing.expect_value(t, diff_view_tid(), "t-files")
+
+	// From home again: it leaves that split.
+	start_new_chat_home(&g_app, 0)
+	execute_launcher_item(&g_app, files, 0)
+	testing.expect_value(t, g_app.active_agent, diff_agent_idx(&g_app))
+	testing.expect_value(t, split_active_index(&g_app), -1)
+
+	// Another project's file opens from there while the list is still this one's.
+	other := fmt.aprintf("%s/other", home)
+	defer delete(other)
+	_ = os.make_directory_all(other)
+	_ = os.write_entire_file(fmt.tprintf("%s/notes.md", other), transmute([]u8)string("# Notes\n"))
+	_, _ = cp_git(other, {"init", "-q", "-b", "main"})
+	other_g := add_or_select_project_folder(&g_app, other)
+	files_open_project(&g_app, other_g, "")
+	testing.expect_value(t, g_fv.idx.cwd, repo)
+	fv_index_load_now(other)
+	testing.expect_value(t, title(), "Files") // the last project's file is gone
+	fv_index_load_now(repo)
+	fv_open("notes.md")
+	fv_index_load_now(other)
+	testing.expect_value(t, title(), "notes.md")
+	if testing.expect(t, g_fv.doc != nil, "it stays open once the list lands") {
+		testing.expect(t, strings.has_suffix(g_fv.doc.path, "/other/notes.md"), "from its own project")
+	}
+
+	// ⌘D, then Files: it takes the empty pane.
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "t-files"))
+	testing.expect(t, split_open_draft(&g_app, .Row))
+	execute_launcher_item(&g_app, files, 0)
+	si = split_active_index(&g_app)
+	if testing.expect(t, si >= 0, "the split stays") {
+		testing.expect_value(t, g_app.splits[si].panes[1], diff_agent_idx(&g_app))
+	}
+}
+
 @(test)
 test_terminal_word_is_file_ref :: proc(t: ^testing.T) {
 	ts := term_session_create(80, 6)

@@ -233,7 +233,9 @@ rename_placeholder :: proc(app: ^App_State) -> string {
 		return tr(app.locale, .Launch_Phone)
 	case .Note:
 		return tr(app.locale, .Launch_Notes)
-	case .Chat, .Diff:
+	case .Diff:
+		return diff_pane_title()
+	case .Chat:
 	}
 	return string(g_rename.old[:g_rename.old_len])
 }
@@ -324,7 +326,7 @@ session_rename :: proc(app: ^App_State, idx: int, name: string) {
 			a.title_len = set_buf(a.title_buf[:], phone_pane_display_title(pp, buf[:]))
 		}
 	case .Diff:
-		if !named do a.title_len = set_buf(a.title_buf[:], g_dv.mode == .Files ? "Files" : "Changes")
+		if !named do a.title_len = set_buf(a.title_buf[:], diff_pane_title())
 	case .Note: // above
 	}
 }

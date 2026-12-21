@@ -104,7 +104,6 @@ layout_store_tick :: proc(app: ^App_State) -> (keep_alive: bool) {
 
 // ── Encode ───────────────────────────────────────────────────────────────────
 
-@(private = "file")
 group_path :: proc(app: ^App_State, g: int) -> string {
 	if g < 0 || g >= app.group_count || app.groups[g].path_len <= 0 do return ""
 	return string(app.groups[g].path_buf[:app.groups[g].path_len])
@@ -425,17 +424,12 @@ make_diff :: proc(app: ^App_State, o: json.Object) -> string {
 	cwd := json_obj_str(o, "cwd", "")
 	src := json_obj_str(o, "src", "")
 	si := find_agent_idx_by_id(app, src)
-	if len(cwd) == 0 || si < 0 do return ""
+	if len(cwd) == 0 || (si < 0 && len(src) > 0) do return ""
 	scope := json_obj_int(o, "scope", int(Diff_Scope.Uncommitted))
 	if scope < 0 || scope > int(max(Diff_Scope)) do scope = int(Diff_Scope.Uncommitted)
-	gidx := app.agents[si].group
+	gidx := si >= 0 ? app.agents[si].group : layout_group_by_path(app, cwd) // no chat: opened on a project
 	diff_view_retarget(cwd, src, Diff_Scope(scope))
-	di := alloc_agent_at_front(app)
-	if di < 0 do return ""
-	a := &app.agents[di]
-	a^ = Agent_Thread{data = Diff_Data{}, group = gidx, sort_ts = diri_now_unix()}
-	ws_set(a.id_buf[:], &a.id_len, DIFF_AGENT_ID)
-	ws_set(a.title_buf[:], &a.title_len, "Changes")
+	if diff_agent_alloc(app, gidx) < 0 do return ""
 	if json_obj_str(o, "mode", "") == "files" {
 		diff_view_set_mode(app, .Files)
 		if f := json_obj_str(o, "file", ""); len(f) > 0 do fv_open(strings.clone(f, context.temp_allocator))

@@ -42,6 +42,7 @@ Fv_Focus :: enum u8 {
 // Every file under the Files root, as a tree with git status. Built on the background queue.
 Files_Index :: struct {
 	root:      string, // heap; repository top (or the folder when it is not a repository)
+	cwd:       string, // heap; the folder it was asked for
 	git:       bool,
 	text:      string, // heap; the paths slice into it
 	paths:     [dynamic]string,
@@ -56,6 +57,7 @@ files_index_free :: proc(x: ^Files_Index) {
 	if x == nil do return
 	a := x.allocator
 	delete(x.root, a)
+	delete(x.cwd, a)
 	delete(x.text, a)
 	delete(x.paths)
 	delete(x.status, a)
@@ -226,6 +228,7 @@ fv_index_install :: proc(x: ^Files_Index) {
 			if d := g_fv.doc; d != nil && !strings.has_prefix(d.path, strings.concatenate({x.root, "/"}, context.temp_allocator)) {
 				g_fv.doc = nil
 				g_fv.find_open = false
+				diff_title_sync(&g_app)
 			}
 		}
 		files_index_free(old)
@@ -243,6 +246,7 @@ files_index_load :: proc(cwd: string, h: runtime.Allocator) -> ^Files_Index {
 	x.git = ok && len(top) > 0
 	root := x.git ? top : strings.trim_right(cwd, "/")
 	x.root = strings.clone(root, h)
+	x.cwd = strings.clone(cwd, h)
 	text := ""
 	if x.git {
 		if out, lok := cp_git(root, {"ls-files", "-z", "--cached", "--others", "--exclude-standard"}); lok do text = out
@@ -368,8 +372,8 @@ fd_job_done :: proc "c" (_: rawptr) {
 fv_abs_path :: proc(rel: string) -> string {
 	if path_abs(rel) do return rel
 	root := fv_root()
-	if len(root) == 0 && g_dv.cwd_len > 0 {
-		// The index has not landed yet: paths are relative to the repository top.
+	if g_dv.cwd_len > 0 && (g_fv.idx == nil || g_fv.idx.cwd != diff_view_cwd()) {
+		// The index has not landed yet, or is still the last project's: paths are relative to the repository top.
 		root = diff_view_cwd()
 		if t, ok := cp_git(root, {"rev-parse", "--show-toplevel"}); ok && len(t) > 0 do root = t
 	}
@@ -398,6 +402,7 @@ fv_adopt_doc :: proc(d: ^File_Doc) {
 fv_show_doc :: proc(d: ^File_Doc) {
 	if g_fv.doc != d {
 		g_fv.doc = d
+		diff_title_sync(&g_app)
 		g_fv.scroll.offset = 0
 		g_fv.hscroll = 0
 		g_fv.disk_changed = false
@@ -1197,13 +1202,7 @@ fv_send_quote_to_composer :: proc(app: ^App_State, rel_path: string, line_start,
 	if len(rel_path) == 0 || len(strings.trim_space(code)) == 0 do return false
 	loc, md := file_quote_format(rel_path, line_start, line_end, code, context.temp_allocator)
 	prefix := fmt.tprintf("`%s`", loc)
-	if src := find_agent_idx_by_id(app, diff_view_tid()); src >= 0 {
-		if si, pi := find_split_for_agent(app, src); si >= 0 {
-			focus_split_pane(app, si, pi)
-		} else {
-			select_agent(app, src)
-		}
-	}
+	_ = diff_view_show_source(app)
 	if !composer_quote_add(md, loc, true, prefix, app) do return false // once its chat is shown: each has its own draft (thread_drafts.odin)
 	trimmed_note := strings.trim_space(note)
 	if len(trimmed_note) > 0 {

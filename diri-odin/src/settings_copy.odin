@@ -40,7 +40,6 @@ launchpad_split_tooltip :: proc(app: ^App_State, lg: ^Launchpad_Geom, visible: b
 		tip(lg.row1[i].r, hint, "", i)
 	}
 	for i in 0 ..< lg.row2_count {
-		if lg.row2[i].item.soon do continue
 		tip(lg.row2[i].r, hint, "", 100 + i)
 	}
 }

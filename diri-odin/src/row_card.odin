@@ -349,7 +349,7 @@ rc_fill :: proc(f: ^Rc_Facts, now: i64, loc: Locale, s: ^Rc_Section) {
 	case .Note:
 		what = rctr(loc, .Note)
 	case .Diff:
-		what = rctr(loc, .Changes)
+		what = len(f.url) > 0 ? f.url : rctr(loc, .Changes)
 	case .Split_Draft:
 	}
 	age := ""
@@ -519,6 +519,7 @@ rc_facts_for_agent :: proc(app: ^App_State, idx: int, section: Sbg_Section, cwd_
 		f.kind = .Note
 	case .Diff:
 		f.kind = .Diff
+		if g_dv.mode == .Files do f.url = g_fv.doc != nil ? g_fv.doc.rel : tr(app.locale, .Launch_Files) // the folder too
 	}
 	return
 }

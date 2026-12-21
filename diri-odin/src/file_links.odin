@@ -588,6 +588,44 @@ diff_view_open_file :: proc(app: ^App_State, root, abs: string, line, col: i32) 
 	return true
 }
 
+// Files needs a folder. With no project chosen, asks for one and makes it the project; false when
+// the person backs out.
+files_pick_project :: proc(app: ^App_State, group_idx: ^int) -> bool {
+	if group_idx^ == -2 do group_idx^ = ring_group(app)
+	if len(group_path(app, group_idx^)) > 0 do return true
+	buf: [512]u8
+	n := diri_os_pick_folder(raw_data(buf[:]), i32(len(buf)))
+	if n <= 0 do return false
+	group_idx^ = add_or_select_project_folder(app, string(buf[:n]))
+	return group_idx^ >= 0
+}
+
+// Opens the Files pane on a project's folder: on its own, or right of session `beside`. There is one
+// such pane, so one that is open elsewhere moves here.
+files_open_project :: proc(app: ^App_State, group_idx: int, beside: string) {
+	root := strings.clone(strings.trim_right(group_path(app, group_idx), "/"), context.temp_allocator)
+	if len(root) == 0 do return
+	di := diff_agent_idx(app)
+	if di < 0 {
+		di = diff_agent_alloc(app, group_idx)
+		if di < 0 do return
+	} else {
+		app.agents[di].group = group_idx
+		app.agents[di].project_path_len = 0 // filled from the group again (sync_app_from_daemon)
+	}
+	anchor := find_agent_idx_by_id(app, beside)
+	src := anchor >= 0 && anchor != di ? beside : ""
+	diff_view_retarget(root, src, .Uncommitted)
+	diff_view_set_mode(app, .Files)
+	fv_index_request(root)
+	g_fv.focus = .Tree
+	if split_put(app, di, anchor, .Right) do return
+	if si, pi := find_split_for_agent(app, di); si >= 0 {
+		split_remove_pane(app, si, pi)
+	}
+	select_agent(app, di)
+}
+
 // ── Tests ────────────────────────────────────────────────────────────────────
 
 @(test)

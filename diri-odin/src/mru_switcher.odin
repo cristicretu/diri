@@ -444,7 +444,7 @@ mru_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, win_w, win_h, mx, 
 		case .Browser:
 			draw_ui_icon(dl, .Globe_02, cx, cy, 13.5, ico_col)
 		case .Diff:
-			draw_ui_icon(dl, .Git_Branch_02, cx, cy, 13.5, ico_col)
+			draw_ui_icon(dl, diff_pane_icon(), cx, cy, 13.5, ico_col)
 		case .Phone:
 			draw_phone_pane_icon(dl, cx, cy, ico_col, 13.5)
 		}
