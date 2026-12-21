@@ -2450,6 +2450,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	// Anything else: attachments in the text become "[Image N]" / "[File N]" and
 	// quotes their words.
 	prompt_in := composer_inline_export(app, prompt_in_raw)
+	if from_box && side_intercept_submit(app, prompt_in) do return // /btw, a question on the side (side_chat.odin)
 	if mcpx_intercept_submit(app, prompt_in) do return // /mcp quick-connect palette (mcpx_palette.odin)
 	if sched_intercept_submit(app, prompt_in_raw) do return // makes a schedule (schedules_ui.odin)
 	if from_box && chip_need_stops_send(app, typed) do return // signed out or not installed: the words stay (chip_need.odin)
@@ -4490,6 +4491,7 @@ app_frame :: proc "c" (
 
 	active_tid := (!is_home && !active_no_composer) ? string(g_app.agents[g_app.active_agent].id_buf[:g_app.agents[g_app.active_agent].id_len]) : ""
 	chat_sheet, comp_pane_r, comp_pane_vis := cua_computer_split_sheet(sheet, active_si < 0 ? active_tid : "")
+	chat_sheet = side_chat_layout(&g_app, chat_sheet, side_chat_lane(&g_app, sheet, hdr_h, active_si), active_si >= 0, active_tid) // side_chat.odin
 	col_x, col_w, _ := chat_column_rect(chat_sheet, is_home)
 
 	// Defer composer_text_frame_end() for the post-event layout/draw phase; do NOT enter
@@ -4628,7 +4630,7 @@ app_frame :: proc "c" (
 	}
 	model_notice := gemini_banner(active_live, comp_r, chat_above_pad, g_app.locale)
 	chat_above_pad += model_notice.pad
-	chat_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - chat_above_pad - (sheet.y + hdr_h + 1) - 12)}
+	chat_vp := Rect{chat_sheet.x, sheet.y + hdr_h + 1, chat_sheet.w, max(0, comp_r.y - chat_above_pad - (sheet.y + hdr_h + 1) - 12)}
 	term_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
 	if active_si >= 0 {
 		sp := &g_app.splits[active_si]
@@ -6782,6 +6784,7 @@ app_frame :: proc "c" (
 	// Recompute ALL tab-dependent layout & model state AFTER events so Frame 0 of any tab switch has ZERO layout shift!
 	active_tid = (!is_home && !active_no_composer) ? string(g_app.agents[g_app.active_agent].id_buf[:g_app.agents[g_app.active_agent].id_len]) : ""
 	chat_sheet, comp_pane_r, comp_pane_vis = cua_computer_split_sheet(sheet, active_si < 0 ? active_tid : "")
+	chat_sheet = side_chat_layout(&g_app, chat_sheet, side_chat_lane(&g_app, sheet, hdr_h, active_si), active_si >= 0, active_tid) // side_chat.odin
 	composer_text_frame_begin()
 	if len(g_cinline.entries) > 0 do composer_inline_sync(&g_app) // before the box is measured: a quote that left or came back changes its rows
 	col_x, col_w, g_app.reply_inset = chat_column_rect(chat_sheet, is_home)
@@ -6861,7 +6864,7 @@ app_frame :: proc "c" (
 		if !is_home do ap_card_pad += gemini_banner(active_live, comp_r, 0, g_app.locale).pad
 		if !is_home do ap_card_pad += fam_line_pad(&g_app, active_live) // family_line.odin
 		if !is_home do ap_card_pad += todo_dock_pad(active_live) // agent_events_ui.odin
-		chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - ap_card_pad - (sheet.y + hdr_h + 1) - 12)}
+		chat_vp = Rect{chat_sheet.x, sheet.y + hdr_h + 1, chat_sheet.w, max(0, comp_r.y - ap_card_pad - (sheet.y + hdr_h + 1) - 12)}
 		term_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
 		if term_vp.w >= 40 && term_vp.h >= 30 do g_app.last_term_vp = term_vp
 
@@ -7492,7 +7495,7 @@ app_frame :: proc "c" (
 				extra_above_comp := (ap_card_h > 0 ? ap_card_h + 8.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w) + fam_line_pad(&g_app, active_live) + todo_dock_pad(active_live)
 				stack_top := comp_r.y - extra_above_comp - gemini_banner(active_live, comp_r, 0, g_app.locale).pad
 				comp_stack_top = min(comp_stack_top, stack_top)
-				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, stack_top - (sheet.y + hdr_h + 1) - 12)}
+				chat_vp = Rect{chat_sheet.x, sheet.y + hdr_h + 1, chat_sheet.w, max(0, stack_top - (sheet.y + hdr_h + 1) - 12)}
 				chat_scroll_y := max(f32(0), scroll_shown(&g_app.chat_scroll))
 				chat_draw_vp, chat_q0, vp_old, fade_old, chat_blur, chat_top_blur := composer_blur_chat_push(&dl, chat_vp, sheet.y + sheet.h, canvas_live_is_small(), pane_top = sheet.y, scroll_y = chat_scroll_y)
 				if !chat_top_blur do toolbar_top_fade(&dl, chat_scroll_y) // toolbar.odin: fallback alpha fade when top blur is inactive
@@ -7582,7 +7585,7 @@ app_frame :: proc "c" (
 				dl.fade = fade_old
 				chat_blur_vp := Rect{chat_sheet.x, chat_vp.y, chat_sheet.w, chat_vp.h}
 				composer_blur_chat_end(&dl, chat_blur, chat_q0, cy, chat_blur_vp, comp_r, sheet_drawn_rect(sheet, width, height), 14.0, sheet.y + sheet.h, stack_top, g_app.size_tier, &th, pane_top = sheet.y, scroll_y = chat_scroll_y, top_blur = chat_top_blur)
-				fam_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, stack_top - sheet.y - hdr_h - 1)}
+				fam_vp := Rect{chat_sheet.x, sheet.y + hdr_h + 1, chat_sheet.w, max(0, stack_top - sheet.y - hdr_h - 1)}
 				if active_live != nil {
 					anim |= fam_page_draw(&dl, &g_app, active_live, chat_q0, fam_vp, col_x, col_w, &th, mx, my, blocked, dt) // family_zoom.odin
 					anim |= fam_zoom_draw(&dl, chat_q0, fam_vp, dt)
@@ -7763,6 +7766,10 @@ app_frame :: proc "c" (
 	// The composer's popups, over everything else in the sheet (layers.odin).
 	if layers_composer_on(&g_app) {
 		old := clip_push(&dl, sheet)
+		if side_chat_showing() {
+			sc_mx, sc_my := layer_paint(&g_app, .Side_Chat, raw_mx, raw_my)
+			anim |= side_chat_draw(&dl, &g_app, active_tid, &th, sc_mx, sc_my, dt, out_ime_rect) // side_chat.odin
+		}
 		comp_pop_anchor := cgo_box_r(comp_r)
 		for l in Layer.Mention ..= Layer.Perm_Menu {
 			if l != .Perm_Menu && l != .Family && layer_blocked(&g_app, l) do continue
@@ -7895,6 +7902,8 @@ app_frame :: proc "c" (
 	cursor := Cursor_Kind.Arrow
 	if g_app.resizing_sidebar || seam_hov || g_app.split_vis.resizing_div >= 0 || split_seam_hov >= 0 {
 		cursor = split_resize_cursor(&g_app.split_vis, g_app.resizing_sidebar || seam_hov, split_seam_hov)
+	} else if sc_cur, on_side := side_chat_cursor(raw_mx, raw_my); on_side && layer_at(&g_app, raw_mx, raw_my) == .Side_Chat {
+		cursor = sc_cur
 	} else if rename_cursor_at(raw_mx, raw_my) || (!blocked && chat_find_cursor_at(mx, my)) || (!blocked && diff_view_ibeam_at(&g_app, mx, my)) {
 		cursor = .IBeam
 	} else if msg_rail_hov {

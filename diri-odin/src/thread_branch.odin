@@ -4,9 +4,15 @@ package diri
 // thread with the history up to a message) and revert (rewind + restore the work tree from the
 // per-turn checkpoint, checkpoints.odin).
 //
-// Agent CLIs cannot resume a native session at an earlier message, so a rewound or forked thread
-// drops its native session ids: its next turn starts a fresh CLI session that receives the kept
-// history as a handoff transcript (build_effective_prompt, last 8 turns). Before an in-place
+// A Claude chat forked at its end branches natively: `fork_from_sid` keeps the parent's conversation
+// id, the fork's first turn runs `--resume <parent> --fork-session`, and once Claude answers under
+// the new id that becomes the fork's `claude_sid`. The parent's id is never the fork's `claude_sid`,
+// so nothing can write to the parent's conversation through the fork. If the parent takes another
+// turn first, the branch would carry that turn too: the fork uses the handoff instead.
+//
+// Other agents, and a cut before the end, cannot resume at that message. A rewound or forked thread
+// then has no native session: its next turn starts a fresh CLI session that receives the kept
+// history as a handoff transcript (build_effective_prompt). Before an in-place
 // rewind the full thread is pushed onto the closed-thread undo stack, so ⌘⇧T brings the old
 // branch back as its own thread.
 
@@ -61,7 +67,50 @@ store_thread_branch_clone :: proc(src: ^Store_Thread, keep: int, new_id, title: 
 		code_mode  = src.code_mode, // a branch keeps how Claude works (code_mode.odin)
 	}
 	for i in 0 ..< k do append(&t.messages, store_message_clone(&src.messages[i]))
+	if sid := fork_native_sid(src, k); len(sid) > 0 {
+		t.fork_from_sid = strings.clone(sid)
+		t.last_provider = .Claude
+	}
 	return t
+}
+
+// The Claude conversation a copy of messages[:keep] can branch off: only one that ends where the copy
+// does, with Claude as the last to answer. "" = none.
+fork_native_sid :: proc(src: ^Store_Thread, keep: int) -> string {
+	if keep == 0 || keep != len(src.messages) || len(src.host) > 0 do return "" // the copy runs here, not on the host
+	if src.running do return "" // its last turn is not finished
+	if src.messages[keep - 1].from_user do return ""
+	if p, ok := src.last_provider.?; !ok || p != .Claude do return ""
+	sid, _ := thread_resume_sid(src, .Claude)
+	return sid
+}
+
+// A line of the running turn names a conversation. A branch takes it as its own once Claude answers
+// under it: a branch that failed names one that was never written.
+fork_takes_sid :: proc(th: ^Store_Thread, provider: Agent_Provider, ev: ^Stream_Event) -> bool {
+	if provider != .Claude || len(th.fork_from_sid) == 0 do return true
+	if ev.session_id == th.fork_from_sid || len(ev.error_text) > 0 do return false
+	if !ev.new_block && !ev.is_done && len(ev.text_delta) == 0 && len(ev.fallback_full_text) == 0 && ev.tool_use_count == 0 do return false
+	fork_forget(th)
+	return true
+}
+
+fork_forget :: proc(th: ^Store_Thread) {
+	delete(th.fork_from_sid)
+	th.fork_from_sid = ""
+}
+
+// Conversation `sid` is about to get another turn: branches of it that have not run yet would get it
+// too, so they start from their own messages.
+fork_parent_moves_on :: proc(d: ^Daemon, sid: string) {
+	if len(sid) == 0 do return
+	for &t in d.state.threads do if t.fork_from_sid == sid do fork_forget(&t)
+	for &u in d.closed_undo do if u.thread.fork_from_sid == sid do fork_forget(&u.thread)
+}
+
+// Claude no longer has the parent's conversation: Retry starts from the messages.
+fork_parent_gone :: proc(th: ^Store_Thread, err: string) {
+	if len(th.fork_from_sid) > 0 && strings.contains(err, "No conversation found") do fork_forget(th)
 }
 
 // Drops messages[keep:] and every native session id (the CLI session still holds the dropped turns).
@@ -70,6 +119,7 @@ store_thread_rewind :: proc(t: ^Store_Thread, keep: int) {
 	for i in k ..< len(t.messages) do store_message_destroy(&t.messages[i])
 	resize(&t.messages, k)
 	delete(t.claude_sid); t.claude_sid = ""
+	fork_forget(t)
 	delete(t.codex_sid); t.codex_sid = ""
 	delete(t.gemini_sid); t.gemini_sid = ""
 	delete(t.grok_sid); t.grok_sid = ""

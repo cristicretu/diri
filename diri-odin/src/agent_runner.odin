@@ -342,6 +342,13 @@ thread_provider_sid :: proc(t: ^Store_Thread, provider: Agent_Provider) -> strin
 	return ""
 }
 
+// The conversation the next turn continues from, and whether it branches off it (thread_branch.odin).
+thread_resume_sid :: proc(t: ^Store_Thread, provider: Agent_Provider) -> (sid: string, fork: bool) {
+	sid = thread_provider_sid(t, provider)
+	if provider != .Claude || len(sid) > 0 do return sid, false
+	return t.fork_from_sid, len(t.fork_from_sid) > 0
+}
+
 thread_set_provider_sid :: proc(t: ^Store_Thread, provider: Agent_Provider, sid: string) {
 	if len(sid) == 0 do return
 	switch provider {
@@ -452,7 +459,7 @@ build_effective_prompt :: proc(
 	attachments: []string = nil,
 	prior_limit := -1,
 ) -> string {
-	existing_sid := thread_provider_sid(t, target_provider)
+	existing_sid, _ := thread_resume_sid(t, target_provider)
 
 	prompt_with_att := prompt_with_attachments(user_prompt, attachments)
 
@@ -551,6 +558,7 @@ build_provider_argv :: proc(
 	stdin_prompt: bool = false, // Claude: prompt goes in on stdin as stream-json (ask_user.odin)
 	perm: Perm_Mode = .Unset, // permission mode flags (approvals.odin); Unset = PERM_MODE_DEFAULT, never the CLI's ask-first default
 	code_mode := false, // Claude Code Mode (code_mode.odin)
+	fork := false, // Claude: branch off `sid` into a conversation of its own (thread_branch.odin)
 ) -> [dynamic]cstring {
 	argv := make([dynamic]cstring, 0, 24, allocator)
 	switch spec.provider {
@@ -573,6 +581,7 @@ build_provider_argv :: proc(
 		if len(sid) > 0 {
 			append(&argv, cstring("--resume"))
 			append(&argv, strings.clone_to_cstring(sid, allocator))
+			if fork do append(&argv, cstring("--fork-session"))
 		}
 		append(&argv, cstring("--disallowedTools"))
 		append(&argv, cstring(CLAUDE_CHAT_NO_TOOLS))

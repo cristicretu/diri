@@ -86,15 +86,22 @@ slash_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: in
 	agent_items: []Agent_Command
 	if ok do agent_items = cmd_client_items(&g_app.client, agent, cwd)
 	// Always offer Diri's built-in `/mcp` command so users can connect MCP servers in any chat.
-	items := agent_items
-	has_mcp := false
-	for &it in agent_items do if it.name == "mcp" do has_mcp = true
-	if !has_mcp {
-		merged := make([dynamic]Agent_Command, 0, len(agent_items) + 1, context.temp_allocator)
-		append(&merged, Agent_Command{name = "mcp", desc = "Connect and manage MCP servers"})
-		for &it in agent_items do append(&merged, it)
-		items = merged[:]
+	own: [2]Agent_Command
+	own_n := 0
+	own[own_n] = {name = "mcp", desc = "Connect and manage MCP servers"}
+	own_n += 1
+	if start == 0 && g_app.active_agent >= 0 && side_chat_available(app_active_store_thread(&g_app)) { // side_chat.odin
+		own[own_n] = {name = "btw", desc = "Ask a question without adding to this session"}
+		own_n += 1
 	}
+	merged := make([dynamic]Agent_Command, 0, len(agent_items) + own_n, context.temp_allocator)
+	for o in own[:own_n] {
+		theirs := false
+		for &it in agent_items do if it.name == o.name do theirs = true
+		if !theirs do append(&merged, o)
+	}
+	append(&merged, ..agent_items)
+	items := merged[:]
 	cnt := slash_build_candidates(items, q, st.candidates[:])
 	if cnt == 0 {
 		mention_popup_close(st)

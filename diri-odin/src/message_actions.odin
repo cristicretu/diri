@@ -31,6 +31,7 @@ Msg_Action :: enum u8 {
 	Fork,
 	Revert,
 	Reply,
+	Side_Ask, // side_chat.odin
 	Read_Aloud,
 	Edit_Cancel,
 	Sel_Quote,
@@ -135,7 +136,7 @@ msg_timestamp :: proc(msgs: []Store_Message, mi: int) -> i64 {
 }
 
 // Which actions a message offers right now.
-msg_actions_for :: proc(m: ^Store_Message, mi, count: int, running, streaming_this, git_ok: bool, out: ^[8]Msg_Action, has_text_override := false) -> int {
+msg_actions_for :: proc(m: ^Store_Message, mi, count: int, running, streaming_this, git_ok: bool, out: ^[8]Msg_Action, has_text_override := false, side_ok := false) -> int {
 	n := 0
 	add :: proc(out: ^[8]Msg_Action, n: ^int, a: Msg_Action) {
 		out[n^] = a
@@ -153,6 +154,7 @@ msg_actions_for :: proc(m: ^Store_Message, mi, count: int, running, streaming_th
 		if !running do add(out, &n, .Retry)
 		if !running && !streaming_this do add(out, &n, .Fork)
 		if has_text && !streaming_this do add(out, &n, .Reply)
+		if has_text && !streaming_this && side_ok do add(out, &n, .Side_Ask)
 		if has_text && !streaming_this do add(out, &n, .Read_Aloud)
 	}
 	return n
@@ -167,6 +169,7 @@ msg_action_label :: proc(a: Msg_Action, reading := false, confirming := false) -
 	case .Fork: return "Fork from here"
 	case .Revert: return confirming ? "Click again to revert files and conversation" : "Revert to before this message"
 	case .Reply: return "Reply"
+	case .Side_Ask: return "Ask in side chat"
 	case .Read_Aloud: return reading ? "Stop reading" : "Read aloud"
 	case .Edit_Cancel: return "Cancel edit (Esc)"
 	case .Sel_Quote: return "Quote (Q)"
@@ -185,6 +188,7 @@ msg_action_icon :: proc(a: Msg_Action) -> UI_Icon {
 	case .Fork: return .Git_Branch_02
 	case .Revert: return .Undo_2
 	case .Reply, .Sel_Quote: return .Text_Quote
+	case .Side_Ask: return .Message_Chat_Circle
 	case .Read_Aloud, .Sel_Read: return .Volume_Max
 	}
 	return .X_Close
@@ -663,7 +667,7 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 		case .Sel_Read:
 			spoken := voice_strip_markdown_for_tts(txt, context.temp_allocator)
 			voice_speak(&app.voice, spoken)
-		case .None, .Copy, .Edit, .Retry, .Fork, .Revert, .Reply, .Read_Aloud, .Edit_Cancel, .Time:
+		case .None, .Copy, .Edit, .Retry, .Fork, .Revert, .Reply, .Side_Ask, .Read_Aloud, .Edit_Cancel, .Time:
 		}
 		app.words_sel = {}
 		return
@@ -726,6 +730,9 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 		txt := reply_run_text(st.messages[:], mi, st.id, st.model_id, group_live_idx(st))
 		_ = composer_quote_add(txt, model_spec_by_id(len(m.model_id) > 0 ? m.model_id : st.model_id).label, false, app = app) // composer_quotes.odin
 		app.beh.focused_id = ID_COMPOSER_INPUT
+	case .Side_Ask:
+		txt := reply_run_text(st.messages[:], mi, st.id, st.model_id, group_live_idx(st))
+		_ = side_chat_open(app, st.id, txt)
 	case .Read_Aloud:
 		txt := reply_run_text(st.messages[:], mi, st.id, st.model_id, group_live_idx(st))
 		cvoice_toggle_read_aloud(app, st.id, mi, txt)
@@ -769,7 +776,7 @@ msg_actions_ctx_entries :: proc(app: ^App_State, mi: int, out: ^[8]Msg_Action) -
 	m := &st.messages[mi]
 	streaming := (st.running && mi == grp_live) || m.mention.pending
 	has_text := !m.from_user && reply_run_has_text(st.messages[:], mi, st.id, st.model_id, grp_live)
-	n := msg_actions_for(m, mi, len(st.messages), thread_working(st), streaming, g_msg_act.git_ok, out, has_text)
+	n := msg_actions_for(m, mi, len(st.messages), thread_working(st), streaming, g_msg_act.git_ok, out, has_text, side_chat_available(st))
 	if n > 1 && out[0] == .Revert {
 		copy(out[0:n - 1], out[1:n])
 		out[n - 1] = .Revert
@@ -833,6 +840,11 @@ test_msg_actions_availability :: proc(t: ^testing.T) {
 	n = msg_actions_for(&r, 1, 2, false, false, true, &out)
 	testing.expect_value(t, n, 5)
 	testing.expect_value(t, out[4], Msg_Action.Read_Aloud)
+	// A Claude session also takes questions on the side, about a finished reply and while it works.
+	testing.expect_value(t, msg_actions_for(&r, 1, 2, false, false, true, &out, false, true), 6) // all the menu has room for
+	testing.expect_value(t, out[4], Msg_Action.Side_Ask)
+	testing.expect_value(t, msg_actions_for(&r, 1, 4, true, false, true, &out, false, true), 4)
+	testing.expect_value(t, msg_actions_for(&r, 1, 2, true, true, true, &out, false, true), 1)
 	// Streaming reply: only Copy (text so far).
 	n = msg_actions_for(&r, 1, 2, true, true, true, &out)
 	testing.expect_value(t, n, 1)

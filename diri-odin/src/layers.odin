@@ -11,6 +11,7 @@ package diri
 
 Layer :: enum {
 	Sheet, // the sidebar, the open session and its composer
+	Side_Chat, // beside the chat, or over its right side (side_chat.odin)
 	Mention, // the "@" and "/" picker over the composer (mention_picker.odin)
 	Stash, // stashed prompts (prompt_stash.odin)
 	Secret_Popover, // pasted API key / secret chip review popover (composer_secrets.odin)
@@ -45,7 +46,7 @@ LAYER_AWAY :: f32(-1e6) // where the pointer is for a layer that doesn't have it
 
 layer_grab :: proc(l: Layer) -> Layer_Grab {
 	switch l {
-	case .Mention, .Stash, .Secret_Popover, .Sidebar_Peek:
+	case .Side_Chat, .Mention, .Stash, .Secret_Popover, .Sidebar_Peek:
 		return .Rect
 	case .Sheet, .Family, .Perm_Menu, .Overlays, .History, .Mru_Switcher, .Ring, .Whats_New, .Theme_Editor, .Zoom, .Mcp_Palette, .Mcp_Ask:
 		return .Window
@@ -56,6 +57,7 @@ layer_grab :: proc(l: Layer) -> Layer_Grab {
 layer_is_open :: proc(app: ^App_State, l: Layer) -> bool {
 	switch l {
 	case .Sheet:        return true
+	case .Side_Chat:      return side_chat_showing() && layers_composer_on(app)
 	case .Mention:        return app.mention_popup.open && app.mention_popup.candidate_count > 0 && layers_composer_on(app)
 	case .Stash:          return g_stash.open && layers_composer_on(app)
 	case .Secret_Popover: return composer_secrets_popover_open() && layers_composer_on(app)
@@ -79,6 +81,7 @@ layer_is_open :: proc(app: ^App_State, l: Layer) -> bool {
 @(private = "file")
 layer_rect :: proc(app: ^App_State, l: Layer) -> Rect {
 	#partial switch l {
+	case .Side_Chat:      return g_side.pane_r
 	case .Mention:        return app.mention_popup.popup_rect
 	case .Stash:          return g_stash.popover_r
 	case .Secret_Popover: return g_secret_chips.popover_r
@@ -121,7 +124,7 @@ layer_mouse :: proc(app: ^App_State, l: Layer, x, y: f32) -> (mx, my: f32) {
 
 // A web page is a native view above everything the window draws, so anything floating hides it.
 layers_hide_pages :: proc(app: ^App_State) -> bool {
-	for l in Layer do if l != .Sheet && layer_is_open(app, l) do return true
+	for l in Layer do if l != .Sheet && l != .Side_Chat && layer_is_open(app, l) do return true // the side chat covers a chat only
 	return false
 }
 
@@ -173,6 +176,9 @@ layers_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bool {
 		used := false
 		switch l {
 		case .Sheet:
+		case .Side_Chat:
+			if side_chat_event(app, ev) do return true
+			continue
 		case .Mention:
 			if layer_mention_press(app, ev) do return true
 			continue

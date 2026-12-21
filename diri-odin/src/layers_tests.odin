@@ -337,7 +337,7 @@ test_layers_paint_and_input_walk_one_order :: proc(t: ^testing.T) {
 
 	// Painted bottom to top, in the enum's order.
 	painted := g_layers.painted[:g_layers.painted_n]
-	testing.expect_value(t, len(painted), len(Layer) - 5) // the sheet, the three composer popups the menu covers, and the lines of a chat that waits for nobody
+	testing.expect_value(t, len(painted), len(Layer) - 6) // the sheet, a side chat, the three composer popups the menu covers, and the lines of a chat that waits for nobody
 	for i in 1 ..< len(painted) do testing.expect(t, painted[i] > painted[i - 1], fmt.tprintf("%v is painted over %v", painted[i], painted[i - 1]))
 
 	// Input: whatever was painted last has the pointer and the keys, until it closes.

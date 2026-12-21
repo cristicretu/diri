@@ -21,7 +21,7 @@ Daemon_Rest :: struct {
 }
 
 daemon_rest_busy :: proc(d: ^Daemon) -> bool {
-	if len(d.jobs) > 0 || len(d.title_jobs) > 0 || len(d.reap_pids) > 0 || len(d.schedules.gates) > 0 do return true
+	if len(d.jobs) > 0 || len(d.title_jobs) > 0 || len(d.side_asks) > 0 || len(d.reap_pids) > 0 || len(d.schedules.gates) > 0 do return true
 	if len(d.events.pending_debounces) > 0 || events_outbound_busy() do return true
 	if save_kept_holds() do return true // only this process has it (save_keep.odin)
 	for &s in d.schedules.list do if !s.paused do return true

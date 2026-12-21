@@ -168,7 +168,7 @@ dlife_rehome :: proc(d: ^Daemon, exe, build: string) -> bool {
 	when ODIN_TEST do return false
 	if dlife_homed() do return false
 	if os.get_env("DIRI_DAEMON_NO_LAUNCHD", context.temp_allocator) == "1" || os.get_env("DIRI_DAEMON_NO_REHOME", context.temp_allocator) == "1" do return false
-	if dterm_running_count() > 0 || len(d.title_jobs) > 0 do return false
+	if dterm_running_count() > 0 || len(d.title_jobs) > 0 || len(d.side_asks) > 0 do return false
 	for &j in d.jobs do if !j.exited do return false
 
 	daemon_save_state(d)
