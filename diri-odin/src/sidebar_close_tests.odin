@@ -221,6 +221,37 @@ test_sidebar_close_and_reorder_frames :: proc(t: ^testing.T) {
 	sc_key(.Z, MOD_CMD)
 	testing.expect_value(t, sc_rows(), "abcefgh")
 
+	// The button a row shows under the pointer closes that row and leaves the open one.
+	if !sc_reset(t, home) do return
+	btn :: proc(id: string) -> Rect {
+		sg := sc_geom()
+		for ri in 0 ..< sg.row_count do if sg.rows[ri].kind == .Agent && agent_id(&g_app.agents[sg.rows[ri].agent_idx]) == id do return sg.sbg.act_r[ri]
+		return {}
+	}
+	br := btn("s-d")
+	x, y = br.x + br.w * 0.5, br.y + br.h * 0.5
+	hx, hy := sc_at("s-d")
+	sc_frame(Event{kind = .Mouse_Move, x = hx, y = hy})
+	sc_settle(10)
+	sc_shot("02-row-hover")
+	sc_frame(Event{kind = .Mouse_Move, x = x, y = y})
+	sc_settle(10)
+	sc_shot("02-button-hover")
+	sc_frame(Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)})
+	sc_frame(Event{kind = .Mouse_Up, x = x, y = y})
+	sc_settle(3)
+	testing.expect_value(t, sc_rows(), "abcefgh")
+	testing.expect_value(t, sc_open(), "a")
+	testing.expect(t, sbg_closed_now(&g_app, find_agent_idx_by_id(&g_app, "s-d")))
+
+	// A terminal's button is an X: it ends.
+	if !sc_reset(t, home) do return
+	g_app.agents[find_agent_idx_by_id(&g_app, "s-d")].data = Terminal_Data{}
+	hx, hy = sc_at("s-d")
+	sc_frame(Event{kind = .Mouse_Move, x = hx, y = hy})
+	sc_settle(10)
+	sc_shot("02-terminal-hover")
+
 	// 3. ⌘W on a selection, and the row menu on one.
 	if !sc_reset(t, home) do return
 	sc_click("s-b", MOD_CMD)
