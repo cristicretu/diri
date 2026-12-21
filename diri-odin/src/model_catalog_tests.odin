@@ -62,6 +62,36 @@ test_models_parse_claude_init :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(none), 0)
 }
 
+// Claude Code lists one Opus; Diri offers 5.6 and 5.5, whichever it lists.
+@(test)
+test_models_claude_keeps_both_opus :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	INIT :: `{"type":"control_response","response":{"response":{"models":[{"value":"default","resolvedModel":"ID","displayName":"Default (recommended)"},{"value":"opus","resolvedModel":"ID","displayName":"Opus","supportsEffort":true,"supportedEffortLevels":["low","max"]},{"value":"sonnet","resolvedModel":"claude-sonnet-5-5","displayName":"Sonnet"}],"account":{"subscriptionType":"PLAN","apiProvider":"API"}}}}`
+	listed :: proc(id, plan, api: string) -> []Model_Entry {
+		text, _ := strings.replace_all(INIT, "ID", id, context.temp_allocator)
+		text, _ = strings.replace_all(text, "PLAN", plan, context.temp_allocator)
+		text, _ = strings.replace_all(text, `"API"`, strings.concatenate({`"`, api, `"`}, context.temp_allocator), context.temp_allocator)
+		all := make([dynamic]Model_Entry, 0, 8, context.temp_allocator)
+		models_parse_claude_init(text, &all, context.temp_allocator)
+		out := make([dynamic]Model_Entry, 0, 8, context.temp_allocator)
+		for e in all do if e.listed do append(&out, e)
+		return out[:]
+	}
+	for id in ([2]string{"claude-opus-5-5", "claude-opus-5-6"}) {
+		es := listed(id, "Claude Max", "firstParty")
+		testing.expect_value(t, len(es), 3)
+		if len(es) != 3 do continue
+		testing.expect(t, es[0].id == "claude-opus-5-6" && es[0].label == "Claude Opus 5.6" && es[0].short == "Opus 5.6")
+		testing.expect(t, es[1].id == "claude-opus-5-5" && es[1].label == "Claude Opus 5.5" && es[1].short == "Opus 5.5")
+		testing.expect(t, es[0].efforts == Effort_Set{.Low, .Max} && es[1].efforts == es[0].efforts)
+		testing.expect_value(t, es[2].id, "claude-sonnet-5-5")
+	}
+	testing.expect_value(t, len(listed("claude-opus-5-5", "Claude Enterprise", "firstParty")), 2) // 5.6 is the admin's to turn on
+	testing.expect_value(t, len(listed("claude-opus-5-6", "Claude Enterprise", "firstParty")), 3)
+	testing.expect_value(t, len(listed("claude-opus-5-5", "", "vertex")), 2)
+	testing.expect_value(t, len(listed("claude-opus-5", "Claude Max", "firstParty")), 2)
+}
+
 @(test)
 test_models_parse_codex_cache :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)

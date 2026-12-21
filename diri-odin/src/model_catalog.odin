@@ -1,6 +1,7 @@
 package diri
 
-// Model catalog: only models the installed CLIs actually report. Nothing is hardcoded.
+// Model catalog: the models the installed CLIs report. One exception: Claude Code lists only one
+// Opus, so Diri offers Opus 5.6 and 5.5 when it lists either (models_claude_add_opus).
 //
 // Sources:
 //   Claude  `claude -p --input-format stream-json` + an `initialize` control request; the
@@ -257,9 +258,36 @@ models_parse_claude_init :: proc(text: string, out: ^[dynamic]Model_Entry, alloc
 				append(out, Model_Entry{id = strings.clone(value, allocator), label = label, short = short, provider = .Claude, listed = false, efforts = efforts})
 			}
 		}
+		if acct, has_acct := inner["account"].(json.Object); has_acct && json_obj_str(acct, "apiProvider", "") == "firstParty" {
+			models_claude_add_opus(out, start, contains_ci(json_obj_str(acct, "subscriptionType", ""), "enterprise"), allocator)
+		}
 		return len(out) > start
 	}
 	return false
+}
+
+// Claude Code lists one Opus: 5.5 up to 2.1.353, 5.6 from 2.1.354. It runs the other one too when
+// asked by ID, so with either listed both are, the newer first. Only on Anthropic's own API: a cloud
+// may not have both. Enterprise plans have 5.6 off until an admin turns it on, so there it is
+// offered only when Claude Code lists it.
+@(private = "file")
+models_claude_add_opus :: proc(out: ^[dynamic]Model_Entry, start: int, enterprise: bool, allocator := context.allocator) {
+	NEW, OLD :: "claude-opus-5-6", "claude-opus-5-5"
+	find :: proc(es: []Model_Entry, from: int, id: string) -> int {
+		for e, i in es do if i >= from && e.id == id && e.listed do return i
+		return -1
+	}
+	n, o := find(out[:], start, NEW), find(out[:], start, OLD)
+	if (n < 0) == (o < 0) || (n < 0 && enterprise) do return
+	have := n >= 0 ? n : o
+	add := out[have] // the same effort levels
+	add.id = strings.clone(n >= 0 ? OLD : NEW, allocator)
+	add.label = strings.clone(n >= 0 ? "Claude Opus 5.5" : "Claude Opus 5.6", allocator)
+	add.short = strings.clone(n >= 0 ? "Opus 5.5" : "Opus 5.6", allocator)
+	// Claude Code may call its own just "Opus", which no longer says which.
+	out[have].label = strings.clone(n >= 0 ? "Claude Opus 5.6" : "Claude Opus 5.5", allocator)
+	out[have].short = strings.clone(n >= 0 ? "Opus 5.6" : "Opus 5.5", allocator)
+	inject_at(out, n >= 0 ? have + 1 : have, add)
 }
 
 // Codex: `~/.codex/models_cache.json` (`models[]` with slug, display_name, visibility).
