@@ -6,7 +6,7 @@ usage: host_helper_e2e.py HELPER [--ssh USER@HOST]
 --ssh starts it through an SSH server on this same computer (opt-in; CI does it on Windows, where that
 server decides what outlives a connection). Then it uses the account's real home folder, and leaves
 ~/.diri-odin-host behind."""
-import os, shutil, struct, subprocess, sys, tempfile, time
+import os, shutil, signal, struct, subprocess, sys, tempfile, time
 import host_link
 from host_link import *
 
@@ -18,7 +18,7 @@ ssh = sys.argv[3] if sys.argv[2:3] == ["--ssh"] else None
 def Link(home, minor=5):
     """One `serve`: what one ssh connection is."""
     if ssh: return host_link.Link(["ssh", "-T", "-o", "BatchMode=yes", "--", ssh, '"%s" serve ready' % helper], cwd=home, minor=minor)
-    return host_link.Link([helper, "serve", "ready"], env=dict(os.environ, HOME=home, USERPROFILE=home), cwd=home, minor=minor)
+    return host_link.Link([helper, "serve", "ready"], env=dict(os.environ, HOME=home, USERPROFILE=home, DIRI_HOST_TEST_OWNER=str(os.getpid())), cwd=home, minor=minor)
 
 
 def py(code): return [sys.executable, "-u", "-c", code]
@@ -216,6 +216,46 @@ try:
         link.send(KILL, s("beat1")); time.sleep(2)
         size = os.path.getsize(mark); time.sleep(1)
         assert os.path.getsize(mark) == size, "still running"
+
+    if not WIN and not ssh:  # host/orphan.odin
+        def pid_of(sid): return int(open(os.path.join(home, ".diri-odin-host", "s", sid + ".meta")).read().split("\npid=")[1].split()[0])
+        def sock(sid): return os.path.join(home, ".diri-odin-host", "s", sid + ".sock")
+        def alive(pid):
+            try: os.kill(pid, 0); return True
+            except ProcessLookupError: return False
+        def gone(pid, limit=15):
+            end = time.time() + limit
+            while alive(pid) and time.time() < end: time.sleep(.1)
+            return not alive(pid)
+
+        @check("a holder nobody can reach again ends, any other stays")
+        def _():
+            l = Link(home)
+            for sid, code in (("orph1", "print('bye')"), ("orph2", "print('bye')"), ("orph3", "import time; print('up', flush=True); time.sleep(600)")):
+                assert l.spawn(sid, py(code)) == ""
+            l.until("two ended", lambda: "orph1" in l.exits and "orph2" in l.exits); l.sees("orph3", "up")
+            ended, kept, running = map(pid_of, ("orph1", "orph2", "orph3"))
+            l.drop()
+            os.unlink(sock("orph1")); os.unlink(sock("orph3"))
+            try:
+                assert gone(ended), "ended, no socket: still there"
+                time.sleep(3)
+                assert alive(kept), "its last output can still be asked for"
+                assert alive(running), "a running program was ended"
+            finally: os.kill(running, signal.SIGTERM)
+
+        @check("a test's holders end with the test")
+        def _():
+            owner = subprocess.Popen(["sleep", "600"])
+            l = host_link.Link([helper, "serve", "ready"], env=dict(os.environ, HOME=home, DIRI_HOST_TEST_OWNER=str(owner.pid)), cwd=home)
+            mark = os.path.join(home, "child")
+            assert l.spawn("owned1", py("import os,sys,time; open(sys.argv[1],'w').write(str(os.getpid())); print('up', flush=True); time.sleep(600)") + [mark]) == ""
+            l.sees("owned1", "up")
+            pid, child = pid_of("owned1"), int(open(mark).read())
+            l.drop(); time.sleep(3)
+            assert alive(pid), "ended before its owner"
+            owner.kill(); owner.wait()
+            assert gone(pid) and gone(child), "left behind"
 
     print("%d checks passed on %s %s" % (len(passed), link.os, link.arch))
 finally:
