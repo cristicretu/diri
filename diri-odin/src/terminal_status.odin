@@ -125,7 +125,7 @@ term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f64) {
 	if need_scan {
 		ts.last_screen_scan = now_sec
 		sc := term_active_screen(ts)
-		lines = term_extract_screen_lines(sc)
+		lines = term_extract_screen_lines(ts, sc)
 	}
 
 	// 3. Recognize active TUI agent (fg_proc -> OSC title -> screen signature -> launch preset)

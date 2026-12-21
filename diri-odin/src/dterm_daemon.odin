@@ -61,6 +61,7 @@ Dterm :: struct {
 	// app connection
 	conn:       i32,
 	conn_links: int, // most links a snapshot for `conn` may carry (dterm_wire.odin)
+	conn_clusters: bool, // `conn` reads DTS3 snapshots: characters keep their combining marks
 	rx:         [dynamic]u8,
 	tx:         [dynamic]u8,
 	tin:        [dynamic]u8, // input the PTY hasn't taken yet
@@ -477,7 +478,7 @@ dt_send_snapshot :: proc(t: ^Dterm) {
 	dt_tx_cut(t)
 	t.lagging = false
 	buf := make([dynamic]u8, 0, 64 * 1024, context.temp_allocator)
-	dterm_snapshot_encode(t.ts, &buf, t.conn_links)
+	dterm_snapshot_encode(t.ts, &buf, t.conn_links, t.conn_clusters)
 	dt_send(t, .Snapshot, buf[:])
 	if t.exited && !t.running {
 		code := t.exit_code
@@ -755,6 +756,7 @@ dt_attach :: proc(fd: i32, o: json.Object) -> bool {
 	if t.conn >= 0 do dt_drop_conn(t) // one controller: the newest connection wins
 	t.conn = fd
 	t.conn_links = clamp(json_obj_int(o, "links", DTERM_LINKS_COMPAT), DTERM_LINKS_COMPAT, TERM_MAX_HYPERLINKS)
+	t.conn_clusters = json_obj_int(o, "clusters", 0) >= 1
 	if !keep_size do phone_term_mac_resize(t) // phone_term.odin: an attach brings the Mac's size too
 	t.closed = false
 	if _, has := o["closed"]; has do t.closed = json_obj_bool(o, "closed", false)
@@ -813,18 +815,18 @@ dt_request :: proc(o: json.Object) -> string {
 dterm_plain_text :: proc(ts: ^Term_Session, allocator := context.allocator) -> string {
 	if ts == nil do return ""
 	sb := strings.builder_make(allocator)
-	line_out :: proc(sb: ^strings.Builder, cells: []Term_Cell) {
+	line_out :: proc(sb: ^strings.Builder, ts: ^Term_Session, cells: []Term_Cell) {
 		end := len(cells)
 		for end > 0 && (cells[end - 1].ch == ' ' || cells[end - 1].ch == 0) do end -= 1
 		for c in cells[:end] {
 			if c.wide_cont do continue
-			strings.write_rune(sb, c.ch == 0 ? ' ' : c.ch)
+			term_write_cell_rune(sb, ts, c.ch == 0 ? ' ' : c.ch)
 		}
 		strings.write_byte(sb, '\n')
 	}
-	for &l in ts.sb_lines do line_out(&sb, l[:])
+	for &l in ts.sb_lines do line_out(&sb, ts, l[:])
 	sc := &ts.primary
-	for r in 0 ..< sc.rows do line_out(&sb, sc.cells[r * sc.cols:(r + 1) * sc.cols])
+	for r in 0 ..< sc.rows do line_out(&sb, ts, sc.cells[r * sc.cols:(r + 1) * sc.cols])
 	return strings.to_string(sb)
 }
 
@@ -832,7 +834,7 @@ dterm_plain_text :: proc(ts: ^Term_Session, allocator := context.allocator) -> s
 dterm_screen_json :: proc(sb: ^strings.Builder, ts: ^Term_Session) {
 	txt := strings.builder_make(context.temp_allocator)
 	for r in 0 ..< ts.alt.rows {
-		for c in ts.alt.cells[r * ts.alt.cols:(r + 1) * ts.alt.cols] do if !c.wide_cont do strings.write_rune(&txt, c.ch == 0 ? ' ' : c.ch)
+		for c in ts.alt.cells[r * ts.alt.cols:(r + 1) * ts.alt.cols] do if !c.wide_cont do term_write_cell_rune(&txt, ts, c.ch == 0 ? ' ' : c.ch)
 		strings.write_byte(&txt, '\n')
 	}
 	strings.write_string(sb, `,"screen":`)

@@ -453,7 +453,8 @@ test_wide_char_and_combining_column_alignment :: proc(t: ^testing.T) {
 	testing.expect_value(t, sc.cells[3].ch, 'B')
 	testing.expect_value(t, sc.cells[4].ch, '⚠')
 	testing.expect_value(t, sc.cells[5].ch, '!')
-	testing.expect_value(t, sc.cells[6].ch, 'e')
+	buf: [4]u8
+	testing.expect_value(t, term_cell_text(ts, sc.cells[6].ch, &buf), "e\u0301") // the accent stays on its letter
 	testing.expect_value(t, sc.cells[7].ch, 'Z')
 	testing.expect_value(t, sc.cur_x, 8)
 

@@ -1040,7 +1040,7 @@ fam_request :: proc(o: json.Object) -> string {
 fam_tail :: proc(t: ^Dterm, max_chars: int) -> string {
 	txt: string
 	if t.ts.use_alt {
-		txt = strings.join(term_extract_screen_lines(&t.ts.alt), "\n", context.temp_allocator)
+		txt = strings.join(term_extract_screen_lines(t.ts, &t.ts.alt), "\n", context.temp_allocator)
 	} else {
 		txt = dterm_plain_text(t.ts, context.temp_allocator)
 	}

@@ -576,6 +576,7 @@ term_is_word_punct :: proc(r: rune) -> bool {
 
 term_cell_word_class :: proc(c: Term_Cell) -> Term_Word_Class {
 	r := c.ch
+	if term_rune_is_cluster(r) do return .Word // a letter with marks on it
 	if r == 0 || r == ' ' || unicode.is_space(r) do return .Whitespace
 	if unicode.is_letter(r) || unicode.is_digit(r) || term_is_word_punct(r) do return .Word
 	return .Punctuation
@@ -664,7 +665,7 @@ term_extract_selected_text :: proc(ts: ^Term_Session, allocator := context.temp_
 			if cell.wide_cont do continue
 			r := cell.ch
 			if r == 0 do r = ' '
-			strings.write_rune(&sb, r)
+			term_write_cell_rune(&sb, ts, r)
 		}
 	}
 	return strings.to_string(sb)
@@ -728,12 +729,12 @@ term_trim_url_right :: proc(row: []Term_Cell, ls, le_in: int) -> int {
 }
 
 @(private = "file")
-term_row_span_string :: proc(row: []Term_Cell, s, e: int, allocator := context.temp_allocator) -> string {
+term_row_span_string :: proc(ts: ^Term_Session, row: []Term_Cell, s, e: int, allocator := context.temp_allocator) -> string {
 	sb: strings.Builder
 	strings.builder_init_len_cap(&sb, 0, max(0, e - s) * 2, allocator)
 	for i in s ..< e {
 		if row[i].wide_cont do continue
-		if row[i].ch != 0 do strings.write_rune(&sb, row[i].ch)
+		if row[i].ch != 0 do term_write_cell_rune(&sb, ts, row[i].ch)
 	}
 	return strings.to_string(sb)
 }
@@ -798,7 +799,7 @@ term_link_span_at_cell :: proc(ts: ^Term_Session, col, window_row: int, allocato
 		}
 		le = term_trim_url_right(row, ls, le)
 		if col >= ls && col < le && le > ls + scheme_len {
-			cand := term_row_span_string(row, ls, le, allocator)
+			cand := term_row_span_string(ts, row, ls, le, allocator)
 			return cand, Term_Link_Span{abs_row = abs_row, col_start = ls, col_end = le, is_osc8 = false}, true
 		}
 		return "", {}, false
@@ -819,7 +820,7 @@ term_link_span_at_cell :: proc(ts: ^Term_Session, col, window_row: int, allocato
 			if row[i].ch == '.' { dot = i; break }
 		}
 		if dot > ws + 4 && dot + 1 < we {
-			cand := term_row_span_string(row, ws, we, context.temp_allocator)
+			cand := term_row_span_string(ts, row, ws, we, context.temp_allocator)
 			return strings.concatenate({"https://", cand}, allocator), Term_Link_Span{abs_row = abs_row, col_start = ws, col_end = we, is_osc8 = false}, true
 		}
 	}
@@ -851,7 +852,7 @@ term_link_tooltip_label :: proc(ts: ^Term_Session, url: string, span: Term_Link_
 	if !span.is_osc8 || ts == nil do return "Open link"
 	row := term_row_cells_at_abs(ts, span.abs_row)
 	if span.col_start >= 0 && span.col_end <= len(row) {
-		shown := strings.trim_space(term_row_span_string(row, span.col_start, span.col_end, context.temp_allocator))
+		shown := strings.trim_space(term_row_span_string(ts, row, span.col_start, span.col_end, context.temp_allocator))
 		if shown == url do return "Open link"
 	}
 	MAX_URL_TIP :: 64
@@ -874,7 +875,7 @@ term_word_at_cell :: proc(ts: ^Term_Session, col, window_row: int) -> string {
 	sb := strings.builder_make(context.temp_allocator)
 	for i in s ..< e {
 		if row[i].wide_cont do continue
-		strings.write_rune(&sb, row[i].ch)
+		term_write_cell_rune(&sb, ts, row[i].ch)
 	}
 	return strings.to_string(sb)
 }

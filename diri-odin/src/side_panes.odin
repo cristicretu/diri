@@ -178,7 +178,7 @@ side_changes_in_view :: proc() -> (path: string, sel_lo, sel_hi: i32) {
 side_term_screen :: proc(app: ^App_State, ai: int) -> (text: string, cut: bool) {
 	ts := app_term_for_agent(app, ai)
 	if ts == nil do return "", false
-	lines := term_extract_screen_lines(ts.use_alt ? &ts.alt : &ts.primary)
+	lines := term_extract_screen_lines(ts, ts.use_alt ? &ts.alt : &ts.primary)
 	s := strings.trim_right_space(strings.join(lines, "\n", context.temp_allocator))
 	if len(s) <= SIDE_SCREEN_MAX do return s, false
 	c := len(s) - SIDE_SCREEN_MAX
