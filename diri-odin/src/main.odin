@@ -288,6 +288,7 @@ Cmd_Item_Kind :: enum {
 	Folder_Path,    // a folder on the ⌘P page
 	Toggle_Auto_Speak,
 	Toggle_Chat_Speak,
+	Cloud_Here,   // claude --teleport in a terminal (remote_cloud.odin)
 	Connect_Host, // enters the ⌘K hosts page (remote_ui.odin)
 	Host_Item,    // a host on that page
 	Open_Closed_Note, // a closed note (notes_closed.odin), search_idx = its index
@@ -2453,6 +2454,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	if mcpx_intercept_submit(app, prompt_in) do return // /mcp quick-connect palette (mcpx_palette.odin)
 	if sched_intercept_submit(app, prompt_in_raw) do return // makes a schedule (schedules_ui.odin)
 	if from_box && chip_need_stops_send(app, typed) do return // signed out or not installed: the words stay (chip_need.odin)
+	if from_box && cloud_submit(app, prompt_in, typed, open_in_split) do return // Runs on: Cloud (remote_cloud.odin)
 	prompt := composer_context_compose(prompt_in) // @thread / @project / #PR refs (composer_context.odin)
 	prompt = composer_paste_compose(prompt) // large pasted-text chips (composer_paste.odin)
 	prompt = composer_secrets_compose(prompt) // auto-secure secret chips -> path refs (composer_secrets.odin)
@@ -3423,6 +3425,8 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		cvoice_cycle_speak_mode(app)
 	case .Toggle_Chat_Speak:
 		_ = cvoice_toggle_thread_speak(app, app_active_thread_id(app))
+	case .Cloud_Here:
+		cloud_here(app)
 	case .Connect_Host:
 		remote_palette_enter(app)
 	case .Host_Item:
@@ -8063,6 +8067,8 @@ app_frame :: proc "c" (
 						draw_ui_icon(&dl, .Folder, icx, icy, 13.0, icol)
 					case .Connect_Host:
 						draw_ui_icon(&dl, .Server, icx, icy, 13.0, icol)
+					case .Cloud_Here:
+						draw_ui_icon(&dl, .Cloud, icx, icy, 13.0, icol)
 					case .Toggle_Privacy_Mode:
 						draw_ui_icon(&dl, .Eye_Off, icx, icy, 13.0, icol)
 					case .New_Chat, .New_Browser, .New_Phone, .New_Note, .Toggle_Theme, .Flip_Sidebar, .Open_Settings, .Open_Onboarding, .Import_Diri1,
@@ -8434,6 +8440,8 @@ app_frame :: proc "c" (
 	}
 	g_tip.mx, g_tip.my = raw_mx, raw_my
 	anim |= chip_need_tick(&g_app, !active_no_composer, dt) // chip_need.odin
+	ssh_found_tick(is_home) // ssh_config.odin
+	cloud_tick(&g_app, is_home) // remote_cloud.odin
 	// The model picker fades out after it closes.
 	if !behavior_is_open(&g_app.beh, ID_MODE_MENU) {
 		anim |= model_line_draw(&dl, mode_btn_r, sheet, sheet_drawn_rect(sheet, width, height), LAYER_AWAY, LAYER_AWAY, &th, dt, false)
