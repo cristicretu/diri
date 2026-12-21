@@ -385,7 +385,7 @@ test_model_line_worst_case :: proc(t: ^testing.T) {
 	prev := models_bank_published()
 	per: [Agent_Provider][dynamic]Model_Entry
 	for p in Agent_Provider do per[p] = make([dynamic]Model_Entry, 0, 8)
-	append(&per[.Claude], Model_Entry{id = "claude-opus-5-5", label = "Claude Opus 5.5", provider = .Claude, listed = true, efforts = {.Low, .Medium, .High, .XHigh, .Max}})
+	append(&per[.Claude], Model_Entry{id = "claude-opus-5-5", label = "Claude Opus 5.5", provider = .Claude, listed = true, efforts = {.Low, .Medium, .High, .XHigh, .Max}, supports = {.Ultracode, .Fast, .Auto}})
 	append(&per[.Gemini], Model_Entry{id = "gemini-orchestrator", label = "Orchestrator (Carbon) with a very long name", provider = .Gemini, listed = true, efforts = {.Low, .High}, default_effort = .High})
 	append(&per[.Acp], Model_Entry{id = "acp:qwen-code", label = "Qwen Code", provider = .Acp, listed = true})
 	for i in 0 ..< 7 do append(&per[.Acp], Model_Entry{id = fmt.aprintf("acp:agent-%d", i), label = fmt.aprintf("Agent %d", i), provider = .Acp, listed = true})

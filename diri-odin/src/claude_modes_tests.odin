@@ -405,7 +405,7 @@ test_claude_modes_picker_frames :: proc(t: ^testing.T) {
 
 	// Narrow windows: they stay on the chosen model's row down to where only its levels fit.
 	g_app.beh.overlay_count = 0
-	for size in ([][2]f32{{1000, 700}, {760, 520}, {640, 420}}) {
+	for size in ([][2]f32{{1000, 700}, {760, 520}, {700, 480}, {640, 420}}) {
 		_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_MODE_MENU, kind = .Dropdown, roving_count = 1})
 		model_line_open(0, 0)
 		dark: bool
@@ -416,7 +416,9 @@ test_claude_modes_picker_frames :: proc(t: ^testing.T) {
 		}
 		g, _ := model_line_row("claude-opus-5-5")
 		testing.expectf(t, g.line.w > 0 && g.code.w > 0, "%v: the level and Code Mode never go", size)
-		if size.x > 700 do for m in Claude_Mode {
+		// Ultracode is on: it can be turned off at every size, both are there from 700 up, and a
+		// narrow composer still says it.
+		for m in Claude_Mode do if size.x >= 700 || m in th.claude_modes {
 			r := model_line_mode_rect(m)
 			testing.expectf(t, r.w > 0 && r.x + r.w <= size.x - 4, "%v: %v at %v", size, m, r)
 		}
@@ -424,6 +426,21 @@ test_claude_modes_picker_frames :: proc(t: ^testing.T) {
 			bg := g_sc.bg
 			bg[3] = 1
 			_ = diri_os_headless_render_png(strings.clone_to_cstring(fmt.tprintf("%s/narrow-%.0f.png", g_sc.png, size.x), context.temp_allocator), g_sc.qc, size.x, size.y, &bg[0])
+		}
+		if size.x == 640 {
+			// Turned off there, neither word goes from under the pointer.
+			u := model_line_mode_rect(.Ultracode)
+			x, y := u.x + u.w * 0.5, u.y + u.h * 0.5
+			for e in ([3]Event{{kind = .Mouse_Move, x = x, y = y}, {kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)}, {kind = .Mouse_Up, x = x, y = y}}) {
+				ev := e
+				diri_os_headless_frame_tick()
+				_ = app_frame(&ev, 1, size.x, size.y, 1.0 / 60, g_sc.quads, g_sc.qcap, &g_sc.qc, &g_sc.bg, &dark, &ime)
+			}
+			th = app_active_store_thread(&g_app)
+			testing.expect_value(t, th.claude_modes, Claude_Modes{})
+			testing.expect_value(t, model_line_mode_rect(.Ultracode), u)
+			testing.expect(t, model_line_mode_rect(.Fast).w > 0, "Fast stays beside it")
+			th.claude_modes = {.Ultracode}
 		}
 		g_app.beh.overlay_count = 0
 	}
