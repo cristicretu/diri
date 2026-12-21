@@ -346,11 +346,30 @@ cx_start_turn :: proc(job: ^Daemon_Job) {
 	_ = cx_send_input(job, "turn/start", r.use_fresh ? r.fresh_prompt : r.prompt, r.images)
 }
 
+// The whole message is "/compact" (Codex's command takes no instructions).
+codex_is_compact_command :: proc(text: string) -> bool {
+	return strings.equal_fold(strings.trim_space(text), "/compact")
+}
+
 // turn/start, or turn/steer into the turn that is running.
 @(private = "file")
 cx_send_input :: proc(job: ^Daemon_Job, method, text, images: string) -> bool {
 	r := job.codex
 	steer := method == "turn/steer"
+	if !steer && len(r.thread_id) > 0 && len(images) == 0 && codex_is_compact_command(text) {
+		// /compact is Codex's own command, not a prompt: it runs as a turn of its own.
+		ps := strings.builder_make(context.temp_allocator)
+		strings.write_string(&ps, `{"threadId":`)
+		json_write_str(&ps, r.thread_id)
+		strings.write_byte(&ps, '}')
+		id := cx_request(job, "thread/compact/start", strings.to_string(ps))
+		if job.stdin_fd <= 0 do return false
+		r.phase = .Turn
+		r.turn_open = true
+		r.sample_id = 0
+		r.turn_req_id = id
+		return true
+	}
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"threadId":`)
 	json_write_str(&sb, r.thread_id)
@@ -740,8 +759,6 @@ cx_item_label :: proc(it: ^Codex_Item, item: json.Object) -> string {
 		return "Subagent task"
 	case "imageGeneration":
 		return "Generated an image"
-	case "contextCompaction":
-		return "Compacted context"
 	}
 	return ""
 }
@@ -1069,6 +1086,15 @@ cx_on_item :: proc(d: ^Daemon, job: ^Daemon_Job, params: json.Object, completed:
 		return
 	case "reasoning":
 		if completed && r.thought_item == id do cx_end_thought(r)
+		return
+	case "contextCompaction": // compaction.odin
+		th, msg := cx_turn_msg(d, job)
+		if th == nil || msg == nil do return
+		if r.thought_step >= 0 do cx_end_thought(r)
+		if len(msg.text) > 0 do daemon_demote_text_into_steps(d, th, job, msg)
+		job.had_tool_steps = true
+		if completed do compaction_end(d, th, job.msg_idx, 0, 0, json_obj_str(item, "status", "") == "failed")
+		else do compaction_begin(d, th, job.msg_idx)
 		return
 	case "agentMessage":
 		it := cx_item_find(r, id)

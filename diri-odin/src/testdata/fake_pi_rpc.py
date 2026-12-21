@@ -161,7 +161,7 @@ for raw in sys.stdin:
         emit({
             "type": "compaction_end",
             "reason": "manual",
-            "result": {"estimatedTokensAfter": 1200},
+            "result": {"tokensBefore": 48000, "estimatedTokensAfter": 1200},
             "aborted": False,
         })
         emit({

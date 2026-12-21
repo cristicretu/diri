@@ -13,7 +13,8 @@ package diri
 //   Codex   `skills/list` on each app-server turn. Each `/name` of a known skill in a message (at
 //           the start or after a space) adds a `skill` input item (name + SKILL.md path), the way
 //           Codex runs skills.
-//           Codex's own slash commands belong to its terminal UI and are not offered.
+//           Codex's own slash commands belong to its terminal UI and are not offered, except
+//           /compact, which app-server runs as `thread/compact/start` (compaction.odin).
 //   ACP     `available_commands_update` session updates (agy too). Commands are prompt text.
 // Until an agent has said what it has in a folder (a new chat there, a restarted daemon): Claude
 // and Codex skills and commands found on disk, reading only each file's front matter, plus
@@ -291,7 +292,13 @@ cmd_from_codex_skills :: proc(res: json.Object) -> [dynamic]Agent_Command {
 			cmd_add(&items, name, desc, "", json_obj_str(s, "path", ""))
 		}
 	}
+	cmd_add_codex_builtins(&items)
 	return items
+}
+
+// Codex's own commands that Diri runs (codex_server.odin): /compact is thread/compact/start.
+cmd_add_codex_builtins :: proc(items: ^[dynamic]Agent_Command) {
+	cmd_add(items, "compact", "Summarize the conversation to free up context", "", "", builtin = true)
 }
 
 // ACP `available_commands_update`: availableCommands[] {name, description, input:{hint}}.
@@ -755,6 +762,7 @@ cmd_scan_disk_in :: proc(agent, cwd, home, claude_dir, codex_home: string) -> [d
 		if len(ch) > 0 do cmd_scan_skills(&items, fmt.tprintf("%s/skills", ch), true)
 		if len(home) > 0 do cmd_scan_skills(&items, fmt.tprintf("%s/.agents/skills", home), true)
 		if len(ch) > 0 do cmd_scan_codex_plugins(&items, ch)
+		cmd_add_codex_builtins(&items)
 	}
 	return items
 }
