@@ -470,7 +470,7 @@ test_files_launcher :: proc(t: ^testing.T) {
 	context.allocator = runtime.default_allocator()
 	saved := test_home_save()
 	defer test_home_restore(saved)
-	home := fmt.aprintf("%s/../build/test-homes/files-launch-%d", #directory, os.get_pid())
+	home := fmt.aprintf("%s/../build/test-homes/files-launch-%d", strings.trim_right(#directory, "/\\"), os.get_pid()) // Windows ends #directory with a slash, and the app collapses "//"
 	wl_remove_tree(home)
 	_ = os.make_directory_all(home)
 	defer { wl_remove_tree(home); delete(home) }
