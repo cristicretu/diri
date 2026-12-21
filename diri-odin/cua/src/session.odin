@@ -408,11 +408,13 @@ session_act_batch :: proc(
 	}
 
 	is_mirror := surface_id_prefix(surface_id) == "mirror"
+	is_desktop := surface_id_prefix(surface_id) == "win"
 	if is_mirror && !audio_only do cua_sync_mirror_audio_for_surface(reg, surface_id)
 	last_was_wait := false
 	last_committed_fresh := false
 	last_was_home := false
 	last_was_piped_harvest := false
+	last_step_dmg_tok: u64 = 0
 	prev_state_name := ""
 	obs_state_tmp := ""
 	harvested := make([dynamic]string, 0, 0, allocator)
@@ -488,6 +490,15 @@ session_act_batch :: proc(
 			}
 		}
 
+		// Arm ScreenCaptureKit DamageSignal right before executing the desktop/mirror action
+		// so post-action settles wake immediately on the first repainted frame (fixed timeout is ceiling).
+		step_dmg_tok: u64 = 0
+		if !reg.mock_only && batch_wid != 0 && (is_mirror || is_desktop) {
+			if _, is_hover := act.(Act_Hover); !is_hover {
+				step_dmg_tok = damage_settle_arm(batch_wid)
+			}
+		}
+
 		h_act, is_h_pre := act.(Act_Harvest_List)
 		piped_harvest := is_h_pre && len(h_act.into) > 0
 		pipe_tmp_rows := make([dynamic]string, 0, 0, context.temp_allocator)
@@ -497,6 +508,7 @@ session_act_batch :: proc(
 			report.error_msg = strings.clone(aerr, allocator)
 			break
 		}
+		last_step_dmg_tok = step_dmg_tok
 		if piped_harvest {
 			prows := make([]Pipe_Row, len(pipe_tmp_rows), context.temp_allocator)
 			for row_txt, ri in pipe_tmp_rows {
@@ -661,7 +673,12 @@ session_act_batch :: proc(
 
 		if stop_on_change && report.executed < len(actions) {
 			prev_hash := snap != nil ? snap.hash : 0
-			if is_mirror && !is_wait do time.sleep((is_home ? 300 : 140) * time.Millisecond)
+			if is_mirror && !is_wait {
+				ceil := is_home ? 300 : 140
+				_, _ = damage_settle_wait(batch_wid, step_dmg_tok, ceil, ceil)
+			} else if is_desktop && !is_wait && step_dmg_tok != 0 {
+				_, _ = damage_settle_wait(batch_wid, step_dmg_tok, 120, 0)
+			}
 			_, _ = registry_observe(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, context.temp_allocator)
 			after := session_curr_snapshot(s)
 			if after != nil && after.hash != prev_hash {
@@ -691,7 +708,8 @@ session_act_batch :: proc(
 					_, _ = registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator)
 				}
 			} else if !is_wait && !next_is_wait && !prev_is_key {
-				// Use Metal wait_stable on Home transitions when Reflex is running; otherwise keep safe beat.
+				// Use Metal wait_stable on Home transitions when Reflex is running; otherwise
+				// wake immediately on first ScreenCaptureKit damage frame (fixed timeout is ceiling).
 				used_stable := false
 				if is_home && reflex_sidecar_ready_for_wait() {
 					if info, found := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator); found && info.window_id != 0 {
@@ -701,7 +719,8 @@ session_act_batch :: proc(
 					}
 				}
 				if !used_stable {
-					time.sleep((is_home ? 280 : 55) * time.Millisecond)
+					ceil := is_home ? 280 : 55
+					_, _ = damage_settle_wait(batch_wid, step_dmg_tok, ceil, ceil)
 				}
 			}
 		}
@@ -723,7 +742,8 @@ session_act_batch :: proc(
 	}
 
 	// Let mirrored iPhone video streams deliver the post-action frame before OCR diffing.
-	// Prefer 120 Hz Metal GPU settle when Reflex is listening; otherwise use adaptive sleep.
+	// Prefer 120 Hz Metal GPU settle when Reflex is listening, then ScreenCaptureKit
+	// DamageSignal first-repaint wake, with the fixed timeout kept strictly as a ceiling.
 	if is_mirror && report.executed > 0 && !last_was_wait {
 		used_reflex_settle := false
 		if batch_wid != 0 && reflex_sidecar_daemon_listening() {
@@ -735,7 +755,8 @@ session_act_batch :: proc(
 			}
 		}
 		if !used_reflex_settle {
-			time.sleep((last_was_home ? 240 : 110) * time.Millisecond)
+			ceil := last_was_home ? 240 : 110
+			_, _ = damage_settle_wait(batch_wid, last_step_dmg_tok, ceil, ceil)
 		}
 	}
 
@@ -755,7 +776,8 @@ session_act_batch :: proc(
 		diff_text, dstats, oerr = registry_observe_with_stats(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, allocator)
 		if is_mirror && report.executed > 0 && !last_was_wait && len(oerr) == 0 &&
 		   dstats.added == 0 && dstats.removed == 0 && dstats.changed == 0 {
-			time.sleep(140 * time.Millisecond)
+			retry_tok := (!reg.mock_only && batch_wid != 0) ? damage_settle_arm(batch_wid) : 0
+			_, _ = damage_settle_wait(batch_wid, retry_tok, 140, 140)
 			delete(diff_text, allocator)
 			diff_text, dstats, oerr = registry_observe_with_stats(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, allocator)
 		}

@@ -16,17 +16,19 @@ import "core:time"
 // LIVE COMPUTER REVIEW STREAM (`diri-cua` -> Diri Odin Daemon)
 //
 // After cua_open / cua_act / cua_observe / cua_skills / cua_close inside a Diri
-// chat (DIRI_SESSION_ID + DIRI_SOCKET set), captures a compact JPEG frame into a
-// bounded 32-step ring under `~/.diri-odin/cua-live/<thread_id>/` and sends a
-// fire-and-forget `{"op":"cua_live",...}` notification to the daemon so Diri's
-// side-by-side Computer review pane updates live with zero agent blocking.
+// chat (DIRI_SESSION_ID + DIRI_SOCKET set), publishes frames through a lock-free
+// 8-slot seqlock shared-memory ring (`shm_frame_ring.odin`) + compact 64-byte
+// descriptor over the Unix control lane when negotiated (`DIRI_CUA_SHM_SOCKET`),
+// and seamlessly falls back to the backwards-compatible 32-step JPEG ring under
+// `~/.diri-odin/cua-live/<thread_id>/` + `{"op":"cua_live",...}` JSON line for
+// peers that don't negotiate shared memory.
 //
 // Performance architecture:
 //   - `mcp_run_stdio` flushes the JSON-RPC response to stdout BEFORE emitting,
 //     giving the LLM / MCP caller 0.0 ms live-stream latency.
 //   - A lazy-started 1-slot coalescing background worker (`cua_live_bg_worker`)
-//     handles desktop window capture (direct raw JPEG, zero base64), base64
-//     decoding, atomic disk writes, ring pruning, and Unix socket delivery.
+//     handles desktop window capture (direct raw JPEG, zero base64), shm ring
+//     publish (or atomic disk fallback), ring pruning, and Unix socket delivery.
 //   - Browser `tab:`/`ext:` surfaces without an existing screenshot capture on
 //     the MCP thread after stdout flush, with 180 ms stdin backpressure skipping
 //     so rapid back-to-back tool bursts never stall behind redundant frames.
@@ -92,6 +94,107 @@ Cua_Live_Worker :: struct {
 
 @(private = "file")
 g_live: Cua_Live_Worker
+
+Cua_Live_Shm_Transport :: struct {
+	mu:           sync.Mutex,
+	ring:         Shm_Frame_Ring,
+	peer_fd:      i32,
+	peer_sock:    string,
+	negotiated:   bool,
+	frames_shm:   u64,
+	frames_wire:  u64,
+}
+
+@(private = "file")
+g_cua_live_shm: Cua_Live_Shm_Transport = {peer_fd = -1}
+
+// Negotiates a lock-free shared-memory frame ring with a peer control-lane socket.
+// Sends the unlinked shm fd once via SCM_RIGHTS; subsequent frames transfer zero-copy
+// through the 8-slot seqlock ring with only a 64-byte descriptor over the Unix socket.
+cua_live_shm_negotiate :: proc(sock_path: string, slot_bytes := SHM_RING_DEFAULT_SLOT_BYTES) -> bool {
+	if len(sock_path) == 0 do return false
+	sync.mutex_lock(&g_cua_live_shm.mu)
+	defer sync.mutex_unlock(&g_cua_live_shm.mu)
+
+	if g_cua_live_shm.negotiated && g_cua_live_shm.peer_fd >= 0 && g_cua_live_shm.peer_sock == sock_path && g_cua_live_shm.ring.valid {
+		return true
+	}
+
+	if g_cua_live_shm.peer_fd >= 0 {
+		shm_ctrl_close_fd(g_cua_live_shm.peer_fd)
+		g_cua_live_shm.peer_fd = -1
+	}
+	g_cua_live_shm.negotiated = false
+
+	if !g_cua_live_shm.ring.valid {
+		r, rok := shm_ring_create(slot_bytes)
+		if !rok do return false
+		g_cua_live_shm.ring = r
+	}
+
+	when ODIN_OS != .Windows {
+		fd, _ := ext_dial(sock_path)
+		if !ext_fd_valid(fd) do return false
+		if !shm_ctrl_send_fd(i32(fd), g_cua_live_shm.ring.os_fd) {
+			ext_fd_close(fd)
+			return false
+		}
+		shm_ctrl_set_nonblock(i32(fd))
+		g_cua_live_shm.peer_fd = i32(fd)
+		delete(g_cua_live_shm.peer_sock)
+		g_cua_live_shm.peer_sock = strings.clone(sock_path)
+		g_cua_live_shm.negotiated = true
+		return true
+	} else {
+		return false
+	}
+}
+
+// Publishes a raw frame into the lock-free 8-slot seqlock ring and sends its 64-byte
+// descriptor non-blockingly over the negotiated Unix control lane. Returns `ok=false`
+// if no shm peer is negotiated (so callers cleanly fall back to legacy wire/file mode).
+cua_live_shm_publish :: proc(
+	payload: []u8,
+	format: Shm_Frame_Format,
+	width, height: u16,
+	step: u32,
+	flags: Shm_Desc_Flags = {},
+) -> (desc: Shm_Frame_Desc, ok: bool) {
+	sync.mutex_lock(&g_cua_live_shm.mu)
+	defer sync.mutex_unlock(&g_cua_live_shm.mu)
+
+	if !g_cua_live_shm.negotiated || !g_cua_live_shm.ring.valid || g_cua_live_shm.peer_fd < 0 {
+		return {}, false
+	}
+
+	d, pok := shm_ring_publish(&g_cua_live_shm.ring, payload, format, width, height, 0, step, flags)
+	if !pok do return {}, false
+
+	_, broken := shm_ctrl_try_send_desc(g_cua_live_shm.peer_fd, &d)
+	if broken {
+		shm_ctrl_close_fd(g_cua_live_shm.peer_fd)
+		g_cua_live_shm.peer_fd = -1
+		g_cua_live_shm.negotiated = false
+		return {}, false
+	}
+	g_cua_live_shm.frames_shm += 1
+	return d, true
+}
+
+cua_live_shm_shutdown :: proc() {
+	sync.mutex_lock(&g_cua_live_shm.mu)
+	defer sync.mutex_unlock(&g_cua_live_shm.mu)
+	if g_cua_live_shm.peer_fd >= 0 {
+		shm_ctrl_close_fd(g_cua_live_shm.peer_fd)
+		g_cua_live_shm.peer_fd = -1
+	}
+	delete(g_cua_live_shm.peer_sock)
+	g_cua_live_shm.peer_sock = ""
+	g_cua_live_shm.negotiated = false
+	if g_cua_live_shm.ring.valid {
+		shm_ring_destroy(&g_cua_live_shm.ring)
+	}
+}
 
 cua_live_dir_for_thread :: proc(thread_id: string, allocator := context.temp_allocator) -> string {
 	base := os.get_env("DIRI_CUA_LIVE_DIR", context.temp_allocator)
@@ -216,6 +319,7 @@ cua_live_wire_line :: proc(
 	ts_ms: i64,
 	closed: bool,
 	allocator := context.temp_allocator,
+	shm_desc: ^Shm_Frame_Desc = nil,
 ) -> string {
 	sb := strings.builder_make(allocator)
 	strings.write_string(&sb, `{"op":"cua_live","thread_id":`)
@@ -232,8 +336,11 @@ cua_live_wire_line :: proc(
 	write_json_string(&sb, action)
 	strings.write_string(&sb, `,"image_path":`)
 	write_json_string(&sb, image_path)
-	fmt.sbprintf(&sb, `,"step":%d,"ts_ms":%d,"closed":%s}`, step, ts_ms, closed ? "true" : "false")
-	strings.write_byte(&sb, '\n')
+	fmt.sbprintf(&sb, `,"step":%d,"ts_ms":%d,"closed":%s`, step, ts_ms, closed ? "true" : "false")
+	if shm_desc != nil && shm_desc.frame_seq > 0 {
+		shm_frame_desc_append_json_fields(&sb, shm_desc)
+	}
+	strings.write_string(&sb, "}\n")
 	return strings.to_string(sb)
 }
 
@@ -352,10 +459,20 @@ cua_live_next_step :: proc() -> int {
 cua_live_execute_job :: proc(job: ^Cua_Live_Job) {
 	img_path := ""
 	step := 0
+	shm_sock := os.get_env("DIRI_CUA_SHM_SOCKET", context.temp_allocator)
+	shm_ready := len(shm_sock) > 0 && cua_live_shm_negotiate(shm_sock)
+	shm_desc: Shm_Frame_Desc
+	sent_via_shm := false
 
 	switch job.kind {
 	case .Closed:
 		step = cua_live_next_step()
+		if shm_ready {
+			if d, sok := cua_live_shm_publish(nil, .Unknown, 0, 0, u32(step), {.Closed}); sok {
+				shm_desc = d
+				sent_via_shm = true
+			}
+		}
 
 	case .Desktop_Window:
 		if job.window_id == 0 do return
@@ -365,26 +482,51 @@ cua_live_execute_job :: proc(job: ^Cua_Live_Job) {
 		if n <= 0 || raw_ptr == nil do return
 		defer cua_hal_free_bytes(raw_ptr)
 		step = cua_live_next_step()
-		dir := cua_live_dir_for_thread(job.thread_id, context.temp_allocator)
-		img_path, _ = cua_live_write_jpeg(dir, step, raw_ptr[:n], context.temp_allocator)
-		if len(img_path) == 0 do return
+		if shm_ready {
+			if d, sok := cua_live_shm_publish(raw_ptr[:n], .Jpeg, u16(clamp(w, 0, 65535)), u16(clamp(h, 0, 65535)), u32(step)); sok {
+				shm_desc = d
+				sent_via_shm = true
+			}
+		}
+		if !sent_via_shm && len(job.sock) > 0 && len(job.thread_id) > 0 {
+			dir := cua_live_dir_for_thread(job.thread_id, context.temp_allocator)
+			img_path, _ = cua_live_write_jpeg(dir, step, raw_ptr[:n], context.temp_allocator)
+			if len(img_path) == 0 do return
+			sync.mutex_lock(&g_cua_live_shm.mu)
+			g_cua_live_shm.frames_wire += 1
+			sync.mutex_unlock(&g_cua_live_shm.mu)
+		}
 
 	case .B64_Jpeg:
 		if len(job.img_b64) == 0 do return
 		raw, derr := base64.decode(job.img_b64, allocator = context.temp_allocator)
 		if derr != nil || len(raw) == 0 do return
 		step = cua_live_next_step()
-		dir := cua_live_dir_for_thread(job.thread_id, context.temp_allocator)
-		img_path, _ = cua_live_write_jpeg(dir, step, raw, context.temp_allocator)
-		if len(img_path) == 0 do return
+		if shm_ready {
+			if d, sok := cua_live_shm_publish(raw, .Jpeg, 0, 0, u32(step)); sok {
+				shm_desc = d
+				sent_via_shm = true
+			}
+		}
+		if !sent_via_shm && len(job.sock) > 0 && len(job.thread_id) > 0 {
+			dir := cua_live_dir_for_thread(job.thread_id, context.temp_allocator)
+			img_path, _ = cua_live_write_jpeg(dir, step, raw, context.temp_allocator)
+			if len(img_path) == 0 do return
+			sync.mutex_lock(&g_cua_live_shm.mu)
+			g_cua_live_shm.frames_wire += 1
+			sync.mutex_unlock(&g_cua_live_shm.mu)
+		}
 	}
 
-	wire := cua_live_wire_line(
-		job.thread_id, job.surface, job.host, job.url, job.title,
-		job.action, img_path, step, job.ts_ms, job.closed,
-		context.temp_allocator,
-	)
-	_ = cua_live_send_daemon(job.sock, wire)
+	if len(job.sock) > 0 && len(job.thread_id) > 0 {
+		wire := cua_live_wire_line(
+			job.thread_id, job.surface, job.host, job.url, job.title,
+			job.action, img_path, step, job.ts_ms, job.closed,
+			context.temp_allocator,
+			sent_via_shm ? &shm_desc : nil,
+		)
+		_ = cua_live_send_daemon(job.sock, wire)
+	}
 }
 
 @(private = "file")
@@ -498,7 +640,9 @@ cua_live_prepare_pending :: proc(
 	}
 	sock := cua_ask_socket()
 	tid := cua_ask_thread()
-	if len(sock) == 0 || len(tid) == 0 do return
+	shm_sock := os.get_env("DIRI_CUA_SHM_SOCKET", context.temp_allocator)
+	if len(sock) == 0 && len(shm_sock) == 0 do return
+	if len(tid) == 0 && len(shm_sock) == 0 do return
 
 	action := cua_live_describe_step(tool_name, args, context.temp_allocator)
 	if len(action) == 0 do return

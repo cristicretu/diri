@@ -218,6 +218,12 @@ foreign cua_shims {
 	cua_hal_capture_window_ocr_region_fast :: proc(window_id: u32, max_w, max_h: i32, crop_x, crop_y, crop_w, crop_h: f32, out: ^Cua_Raw_Node, cap: i32) -> i32 ---
 	cua_hal_warm_ocr_async            :: proc() ---
 	cua_hal_window_frame_hash         :: proc(window_id: u32, crop_x, crop_y, crop_w, crop_h: f32) -> u64 ---
+	cua_hal_damage_warm               :: proc(window_id: u32) -> bool ---
+	cua_hal_damage_arm                :: proc(window_id: u32) -> u64 ---
+	cua_hal_damage_wait               :: proc(window_id: u32, token: u64, timeout_ms: i32) -> i32 ---
+	cua_hal_damage_stats              :: proc(window_id: u32, out: ^Cua_Damage_Stats) -> bool ---
+	cua_hal_damage_shutdown           :: proc() ---
+	cua_hal_damage_set_idle_timeout_ms :: proc(idle_ms: i32) ---
 	cua_hal_capture_window_jpeg    :: proc(window_id: u32, max_dim, quality: i32, som_boxes: [^]Cua_Som_Box, som_count: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
 	cua_hal_capture_window_jpeg_region :: proc(window_id: u32, max_dim, quality: i32, crop_x, crop_y, crop_w, crop_h: f32, trim_canvas: bool, som_boxes: [^]Cua_Som_Box, som_count: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
 	cua_hal_capture_window_filmstrip_jpeg :: proc(window_id: u32, max_width, quality: i32, crop_x, crop_y, crop_w, crop_h: f32, trim_canvas: bool, frame_count, interval_ms: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
@@ -1234,6 +1240,9 @@ registry_observe_with_stats :: proc(
 		raw_nodes = cdp_nodes[:]
 
 	case .Desktop_Window:
+		if !reg.mock_only && info.window_id != 0 {
+			_ = damage_settle_warm(info.window_id)
+		}
 		if mode == .Vision {
 			sess.vision_mode = true
 		} else if mode == .Tree {
@@ -1300,6 +1309,9 @@ registry_observe_with_stats :: proc(
 		}
 
 	case .Iphone_Mirror:
+		if !reg.mock_only && info.window_id != 0 {
+			_ = damage_settle_warm(info.window_id)
+		}
 		cua_sync_mirror_audio_for_surface(reg, surface_id)
 		cx, cy, cw, ch, chrome := iphone_mirror_resolve_layout(info, mode, context.temp_allocator)
 		ocr_buf := make([]Cua_Raw_Node, MAX_NODES, context.temp_allocator)
@@ -3744,10 +3756,16 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 
 	case Act_Hover:
 		nid := target_node != nil ? target_node.native_id : 0
+		dmg_tok := (!reg.mock_only && info.window_id != 0) ? damage_settle_arm(info.window_id) : 0
 		g := coord_pid_lock(info.pid)
 		rc := cua_hal_ax_hover(info.pid, info.window_id, nid, tx, ty)
 		coord_pid_unlock(g)
-		return rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED, "", "skylight_hover", false
+		ok_h := rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED
+		if ok_h && dmg_tok != 0 {
+			// End hover-reveal settle immediately on first repainted frame (180 ms ceiling).
+			_, _ = damage_settle_wait(info.window_id, dmg_tok, 180, 0)
+		}
+		return ok_h, "", "skylight_hover", false
 
 	case Act_Swipe:
 		ok_s := hid_post_swipe_locked(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms, !a.no_inertia)
@@ -3789,10 +3807,12 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 					return false, "iOS Spotlight shortcut failed", "", false
 				}
 				_ = mirror_wait_spotlight_ready(info.window_id, cx, cy, cw, ch, pre_hash, info.pid)
+				dmg_type := (!reg.mock_only && info.window_id != 0) ? damage_settle_arm(info.window_id) : 0
 				_ = hid_post_text_locked(info.pid, info.window_id, strings.clone_to_cstring(query, context.temp_allocator), true, nil, 0)
-				time.sleep(160 * time.Millisecond)
+				_, _ = damage_settle_wait(info.window_id, dmg_type, 160, 160)
+				dmg_enter := (!reg.mock_only && info.window_id != 0) ? damage_settle_arm(info.window_id) : 0
 				ok_e := hid_post_key_locked(info.pid, info.window_id, "Enter", 0, true, nil, 0)
-				time.sleep(380 * time.Millisecond)
+				_, _ = damage_settle_wait(info.window_id, dmg_enter, 380, 380)
 				return ok_e, ok_e ? "" : "iOS Spotlight launch failed", "skylight_ios_spotlight_open", false
 			}
 		}
@@ -3907,8 +3927,9 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 				// Dismiss any open menu, click inside document content area to establish firstResponder, and retry once.
 				_ = hid_post_key_locked(info.pid, info.window_id, "Escape", 0, false, nil, 0)
 				time.sleep(40 * time.Millisecond)
+				dmg_click := (!reg.mock_only && info.window_id != 0) ? damage_settle_arm(info.window_id) : 0
 				_ = hid_post_mouse_locked(info.pid, info.window_id, 0.25, 0.30, false, false, info.is_chromium, nil, 0)
-				time.sleep(220 * time.Millisecond)
+				_, _ = damage_settle_wait(info.window_id, dmg_click, 220, 220)
 				ebuf = {}
 				g2 := coord_pid_lock(info.pid)
 				rc = cua_hal_ax_invoke_menu(info.pid, cpath, &ebuf[0], i32(len(ebuf)))
