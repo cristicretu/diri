@@ -12,7 +12,7 @@ package diri
 // finished reply folds its steps away.
 //
 // What each agent sends (checked against Claude Code 2.1.353, codex-cli 0.172 and the Pi
-// fixture; T3 Code and Zeron read the same events):
+// fixture):
 //   Claude  {"type":"system","subtype":"status","status":"compacting"}             start
 //           {"type":"system","subtype":"status","status":null,"compact_result":"success"|"failed"}
 //           {"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual"|"auto",
