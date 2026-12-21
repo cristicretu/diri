@@ -14,7 +14,7 @@ A line at the bottom of that first page says what came over:
 - **Restore from backup…** opens a Diri backup and restores it after you confirm.
 - Hover a color to preview it on the whole window, and click one to keep it.
 
-The line goes away once you open a session. Settings has everything else, such as layout, language and [letting agents use your Mac](/docs/computer-use/). To see the logo again, choose **Help › Welcome to Diri**.
+The line goes away once you open a session. After that, Diri shows one hint at a time above the bottom of the sidebar, when it becomes useful: after your first answer, how to ask another agent with **@**. Click a hint to try it, or **×** to never see it again. You can turn hints off in Settings › General. Settings has everything else, such as layout, language and [letting agents use your Mac](/docs/computer-use/). To see the logo again, choose **Help › Welcome to Diri**.
 
 ## Start a session
 

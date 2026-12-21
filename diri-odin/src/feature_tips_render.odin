@@ -11,8 +11,10 @@ import "core:strings"
 //   app-light-pinch.png         1280×800 light, left sidebar, Pinch-to-Canvas tip above the sidebar's footer
 //   app-dark-right-sidebar.png  1280×800 dark, right sidebar
 //   app-dark-hover.png          1280×800 dark, pointer hovering the card
-//   gallery-dark.png            all 6 tips side-by-side (dark)
-//   gallery-light.png           all 6 tips side-by-side (light)
+//   gallery-dark.png            all 10 tips (dark)
+//   gallery-light.png           all 10 tips (light)
+//   app-dark-tag.png            the @ tip after a first answer
+//   seq/<tip>-NN.png            48 frames of each ribbon tip
 //   pinch-strip-dark.png        6 keyframes across one Pinch-to-Canvas cycle (dark)
 //   seq/pinch-NN.png            48 frames of the Pinch-to-Canvas card (for a GIF)
 
@@ -53,17 +55,21 @@ ftr_h :: proc(id: Feature_Tip_Id, w: f32) -> f32 {return ft_height(.EN, id, w)}
 
 @(private = "file")
 ftr_gallery :: proc(dark: bool, name: string) {
-	W, H :: f32(520), f32(270)
+	W, H :: f32(520), f32(450)
 	th := theme_build(.Neutral, dark, false)
 	dl := Draw_List{quads = ftr.quads, cap = ftr.cap}
 	draw_rect(&dl, Rect{0, 0, W, H}, th.surfaces[0], 0)
 
-	ids := [6]Feature_Tip_Id{
+	ids := [10]Feature_Tip_Id{
+		.Tag_Agent,
+		.Many_Agents,
+		.Events,
+		.Remote,
+		.Scheduled,
+		.Computer_Use,
 		.Pinch_Canvas,
 		.Launch_Ring,
 		.Sidebar_Swipe,
-		.Scheduled,
-		.Computer_Use,
 		.Split_Shell,
 	}
 	col_w := f32(236)
@@ -71,7 +77,7 @@ ftr_gallery :: proc(dark: bool, name: string) {
 	gap_x := f32(20)
 	gap_y := f32(12)
 	x0 := (W - (col_w * 2 + gap_x)) * 0.5
-	y0 := (H - (row_h * 3 + gap_y * 2)) * 0.5
+	y0 := (H - (row_h * 5 + gap_y * 4)) * 0.5
 
 	for id, i in ids {
 		col := i % 2
@@ -144,12 +150,12 @@ ftr_pinch_strip :: proc(dark: bool, name: string) {
 }
 
 @(private = "file")
-ftr_pinch_seq :: proc(dark: bool) {
+ftr_pinch_seq :: proc(dark: bool, id: Feature_Tip_Id = .Pinch_Canvas, name := "pinch") {
 	W, H :: f32(340), f32(116)
 	th := theme_build(.Neutral, dark, false)
 	cw := f32(236)
 	cx := (W - cw) * 0.5
-	cy := (H - ftr_h(.Pinch_Canvas, cw)) * 0.5
+	cy := (H - ftr_h(id, cw)) * 0.5
 	frames :: 48
 	for i in 0 ..< frames {
 		dl := Draw_List{quads = ftr.quads, cap = ftr.cap}
@@ -157,17 +163,17 @@ ftr_pinch_seq :: proc(dark: bool) {
 		saved := g_ftips
 		g_ftips = Feature_Tips{
 			has_active = true,
-			active     = .Pinch_Canvas,
-			drawn_tip  = .Pinch_Canvas,
+			active     = id,
+			drawn_tip  = id,
 			vis        = spring_init(1.0),
 			anim_phase = f32(i) / f32(frames),
-			card_r     = Rect{cx, cy, cw, ftr_h(.Pinch_Canvas, cw)},
+			card_r     = Rect{cx, cy, cw, ftr_h(id, cw)},
 		}
 		ft_draw_at(&dl, g_ftips.card_r, .EN, &th, false)
 		g_ftips = saved
 		bg := th.surfaces[0]
 		bg[3] = 1
-		path := fmt.tprintf("%s/seq/pinch-%02d.png", ftr.out, i)
+		path := fmt.tprintf("%s/seq/%s-%02d.png", ftr.out, name, i)
 		_ = diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, W, H, &bg[0])
 	}
 }
@@ -255,5 +261,21 @@ feature_tips_render_main :: proc(args: []string) -> int {
 	ftr_gallery(false, "gallery-light")
 	ftr_pinch_strip(true, "pinch-strip-dark")
 	ftr_pinch_seq(true)
+	ftr_pinch_seq(true, .Tag_Agent, "tag")
+	ftr_pinch_seq(true, .Many_Agents, "many")
+	ftr_pinch_seq(true, .Events, "events")
+	ftr_pinch_seq(true, .Remote, "remote")
+	ftr_pinch_seq(true, .Scheduled, "scheduled")
+	ftr_pinch_seq(true, .Computer_Use, "cua")
+
+	// 6. The first answer has come in: the @ tip, in the window, dark.
+	g_app.dark_mode = true
+	g_ftips = {}
+	feature_tips_show(&g_ftips, .Tag_Agent, g_ftips_unix, false)
+	g_ftips.vis = spring_init(1)
+	g_ftips.anim_playing = false
+	g_ftips.anim_phase = ft_rest_phase(.Tag_Agent)
+	for _ in 0 ..< 8 do ftr_frame(nil, 1.0 / 60.0)
+	ftr_png("app-dark-tag")
 	return 0
 }

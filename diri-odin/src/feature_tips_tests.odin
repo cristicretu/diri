@@ -2,6 +2,7 @@ package diri
 
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 
@@ -145,14 +146,14 @@ test_feature_tips_triggers_cooldown_and_self_retire :: proc(t: ^testing.T) {
 	testing.expect(t, !g_ftips.has_active, "natural use retires active tip")
 	testing.expect(t, .Pinch_Canvas in g_ftips.used, "recorded in used set")
 
-	// Next eligible tip (Launch_Ring) waits for 48h cooldown
+	// Next eligible tip (Launch_Ring) waits a day
 	for _ in 0 ..< 3 do feature_tips_note_new_tap()
 	g_ftips.vis = spring_init(0)
 	g_ftips_unix += 3600 // only 1 hour later
 	_ = ft_test_frame(app, 100, 400)
-	testing.expect(t, !g_ftips.has_active, "respects 48h cooldown")
+	testing.expect(t, !g_ftips.has_active, "respects the cooldown")
 
-	// After 48h -> Launch_Ring appears
+	// A day later -> Launch_Ring appears
 	g_ftips_unix += FT_COOLDOWN_SEC
 	_ = ft_test_frame(app, 100, 400)
 	testing.expect(t, g_ftips.has_active && g_ftips.active == .Launch_Ring, "next tip appears after cooldown")
@@ -315,4 +316,97 @@ test_feature_tips_click_runs_action :: proc(t: ^testing.T) {
 	g_ring = Ring_Press{hovered = -1, chosen = -1}
 	click_card(t, app, .Launch_Ring)
 	testing.expect(t, g_ring.phase == .Open && g_ring.sticky, "Launch_Ring click opens sticky radial ring")
+}
+
+// The tips the welcome pages used to give, each when it just became useful: the first answer
+// brings @, a long task brings "agents can start agents", a sleep in the middle of one brings
+// remote. Doing the thing retires its tip.
+@(test)
+test_feature_tips_say_what_just_became_useful :: proc(t: ^testing.T) {
+	st, sc, su, sr := ft_test_reset()
+	defer ft_test_restore(st, sc, su, sr)
+	defer free_all(context.temp_allocator)
+
+	app := new(App_State)
+	defer free(app)
+	app.locale = .EN
+	app.agent_count = 1
+	app.active_agent = 0
+	app.agents[0].id_len = copy(app.agents[0].id_buf[:], "t-first")
+
+	_ = ft_test_frame(app, 100, 400)
+	g_ftips_clock = FT_WARMUP_SEC + 10
+	_ = ft_test_frame(app, 100, 400)
+	testing.expect(t, !g_ftips.has_active, "nothing before anything has happened")
+
+	// The first answer comes in.
+	app.agents[0].turn = .Working
+	_ = ft_test_frame(app, 100, 400)
+	testing.expect(t, !g_ftips.has_active, "never while it works")
+	app.agents[0].turn = .Idle
+	_ = ft_test_frame(app, 100, 400)
+	testing.expect(t, g_ftips.has_active && g_ftips.active == .Tag_Agent, "the first answer brings @")
+
+	// Asking another agent retires it.
+	app.agents[1].id_len = copy(app.agents[1].id_buf[:], "t-kid")
+	app.agents[1].parent_id_len = copy(app.agents[1].parent_id_buf[:], "t-first")
+	app.agent_count = 2
+	_ = ft_test_frame(app, 100, 400)
+	testing.expect(t, .Tag_Agent in g_ftips.used && !g_ftips.has_active, "a child retires @")
+	testing.expect(t, .Many_Agents not_in g_ftips.used, "one child is not an agent starting agents")
+
+	// A long task, a day later.
+	g_ftips.vis = spring_init(0)
+	g_ftips_unix += FT_COOLDOWN_SEC
+	app.agents[0].turn = .Working
+	_ = ft_test_frame(app, 100, 400)
+	g_ftips_clock += FT_LONG_TURN_SEC + 1
+	app.agents[0].turn = .Idle
+	_ = ft_test_frame(app, 100, 400)
+	testing.expect(t, g_ftips.has_active && g_ftips.active == .Many_Agents, "a long task brings agents starting agents")
+
+	// Two children of one parent: an agent started them.
+	app.agents[2].id_len = copy(app.agents[2].id_buf[:], "t-kid-2")
+	app.agents[2].parent_id_len = copy(app.agents[2].parent_id_buf[:], "t-first")
+	app.agent_count = 3
+	_ = ft_test_frame(app, 100, 400)
+	testing.expect(t, .Many_Agents in g_ftips.used, "two children retire it")
+
+	// The Mac slept mid-task: remote comes first the next day.
+	g_ftips.vis = spring_init(0)
+	g_ftips_unix += FT_COOLDOWN_SEC
+	g_ftips.slept_mid_turn = true
+	_ = ft_test_frame(app, 100, 400)
+	testing.expect(t, g_ftips.has_active && g_ftips.active == .Remote, "a sleep mid-task brings remote")
+
+	// The new tips persist by name.
+	g_ftips.used += {.Events}
+	path := fmt.tprintf("%s/ft-new-%d.json", TEST_TMP, os.get_pid())
+	defer os.remove(path)
+	g_ftips.path = path
+	ft_save(&g_ftips)
+	g_ftips.path = ""
+	back: Feature_Tips
+	ft_load(&back, path)
+	defer delete(back.path)
+	testing.expect(t, back.used >= {.Tag_Agent, .Many_Agents, .Events}, "used tips read back")
+}
+
+// Clicking @ puts an @ in the message box, where the names come up.
+@(test)
+test_feature_tips_tag_click_starts_a_mention :: proc(t: ^testing.T) {
+	st, sc, su, sr := ft_test_reset()
+	defer ft_test_restore(st, sc, su, sr)
+	app := new(App_State)
+	defer free(app)
+	app.locale = .EN
+	app.agent_count = 1
+	app.active_agent = 0
+	feature_tips_show(&g_ftips, .Tag_Agent, g_ftips_unix, false)
+	g_ftips.vis = spring_init(1.0)
+	_ = ft_test_frame(app, 100, 400)
+	cx, cy := g_ftips.card_r.x + 80, g_ftips.card_r.y + 30
+	testing.expect(t, feature_tips_mouse_down(app, true, cx, cy))
+	testing.expect(t, feature_tips_mouse_up(app, 1280, 800, cx, cy))
+	testing.expect(t, strings.has_suffix(field_str(&app.composer_field), "@"), "an @ in the box")
 }
