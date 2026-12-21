@@ -793,7 +793,8 @@ phone_worktree :: proc(dir, base, branch: string) -> (path, err: string) {
 	root := fmt.tprintf("%s/worktrees", phone_data_dir())
 	_ = diri_posix_mkdir_0700(strings.clone_to_cstring(root, context.temp_allocator))
 	path = fmt.tprintf("%s/%s-%s", root, strings.to_string(slug), tag)
-	if _, done := git(top, "worktree", "add", "-b", br, path, from); !done && !os.exists(fmt.tprintf("%s/.git", path)) do return "", "git couldn't make the worktree"
+	taken := os.exists(path)
+	if _, done := git(top, "worktree", "add", "-b", br, path, from); !done && (taken || !os.exists(fmt.tprintf("%s/.git", path))) do return "", "git couldn't make the worktree"
 	return path, ""
 }
 

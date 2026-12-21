@@ -820,6 +820,7 @@ checkout_create_worktree_direct :: proc(repo_path, base_branch: string, seq: int
 		base_br = heads
 	}
 
+	taken := os.exists(wt_path) // another worktree's folder is never ours
 	state, _, errb, err := proc_exec(
 		os.Process_Desc{
 			command = {"git", "-C", clean, "worktree", "add", "-b", new_branch, wt_path, base_br},
@@ -829,7 +830,7 @@ checkout_create_worktree_direct :: proc(repo_path, base_branch: string, seq: int
 	if err != nil || !state.exited || state.exit_code != 0 {
 		// git also reports the exit code of the repository's own post-checkout hook, which runs once the
 		// worktree is complete. When git itself fails, it removes the folder.
-		if err == nil && state.exited && os.exists(fmt.tprintf("%s/.git", wt_path)) do return strings.clone(wt_path, allocator), true
+		if err == nil && state.exited && !taken && os.exists(fmt.tprintf("%s/.git", wt_path)) do return strings.clone(wt_path, allocator), true
 		if why != nil do why^ = strings.clone(checkout_git_reason(string(errb)), allocator)
 		return "", false
 	}
@@ -950,6 +951,27 @@ test_checkout_worktree_tag_hook_and_reason :: proc(t: ^testing.T) {
 		testing.expect(t, pok, base)
 		if pok do append(&made, p)
 	}
+
+	// The iPhone's way to the same (phone_spawn.odin).
+	pp, perr := phone_worktree(tmp, "release", "")
+	testing.expect_value(t, perr, "")
+	if len(pp) > 0 {
+		append(&made, pp)
+		pgot, _ := git("-C", pp, "rev-parse", "HEAD")
+		testing.expect_value(t, pgot, head)
+	}
+
+	// A folder that is already there is someone else's, even with a .git in it.
+	stamp := u64(time.to_unix_seconds(time.now()))
+	slug := tmp[len("/tmp/"):]
+	slug = slug[:min(len(slug), 32)]
+	for s in u64(0) ..< 10 {
+		p := fmt.tprintf("%s/worktrees/%s-%x-40", diri_data_dir(context.temp_allocator), slug, (stamp + s) & 0xFFFFF)
+		_ = os.make_directory_all(fmt.tprintf("%s/.git", p))
+		append(&made, p)
+	}
+	_, theirs := checkout_create_worktree_direct(tmp, "release", 40, context.temp_allocator)
+	testing.expect(t, !theirs, "not another worktree's folder")
 
 	why := ""
 	_, bad := checkout_create_worktree_direct(tmp, "gone", 30, context.temp_allocator, why = &why)
