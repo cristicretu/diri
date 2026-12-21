@@ -428,13 +428,15 @@ open_target :: proc(
 	if !r.ok {
 		if watch != 0 {
 			taken, restored: bool
-			cua_hal_focus_watch_end(watch, &taken, &restored)
+			cua_hal_focus_watch_end(watch, 550, &taken, &restored)
 		}
 		rep.error = strings.clone(cstr_buf_to_string(r.error[:]), allocator)
 		return rep
 	}
 	rep.ok = true
 	rep.pid = r.pid
+	cold := !(r.pid in before_pids)
+	cua_hal_focus_watch_target(watch, r.pid, 6_000) // longer than the wait for a window below
 	rep.app = strings.clone(cstr_buf_to_string(r.app_name[:]), allocator)
 
 	// Find the opened app's primary window right away so callers don't
@@ -444,7 +446,6 @@ open_target :: proc(
 		max_wait_ms := len(prefer_title) > 0 ? f64(4500) : (new_document ? f64(5000) : f64(3500))
 		tried_new_win := false
 		new_doc_attempts := 0
-		cold_launch := !(r.pid in before_pids)
 		t_wait := time.tick_now()
 		win_buf: [128]Cua_Window_Info
 		wait_loop: for {
@@ -452,7 +453,7 @@ open_target :: proc(
 			n := cua_hal_list_windows(&win_buf[0], i32(len(win_buf)))
 			if new_document && len(url) == 0 {
 				dec, doc_wid, is_new := decide_new_document_action(
-					win_buf[:n], r.pid, before_wids, cold_launch, elapsed, new_doc_attempts,
+					win_buf[:n], r.pid, before_wids, cold, elapsed, new_doc_attempts,
 				)
 				switch dec {
 				case .Reuse_Window:
@@ -515,9 +516,14 @@ open_target :: proc(
 	rep.via = strings.clone("opened behind the current app", allocator)
 	watch_taken, watch_restored: bool
 	if watch != 0 {
-		cua_hal_focus_watch_end(watch, &watch_taken, &watch_restored)
+		cua_hal_focus_watch_end(watch, cold ? 3_000 : 550, &watch_taken, &watch_restored)
 	}
-	fr := focus_guard_after(before, r.pid, "open", 200, allocator)
+	fr: Focus_Report
+	when ODIN_OS == .Darwin {
+		if watch == 0 do fr = focus_guard_after(before, r.pid, "open", 200, allocator) // else the watch stays on
+	} else {
+		fr = focus_guard_after(before, r.pid, "open", 200, allocator)
+	}
 	if !fr.taken && watch_taken {
 		fr.taken = true
 		fr.restored = watch_restored
