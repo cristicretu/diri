@@ -517,6 +517,13 @@ static int32_t proc_spawn_impl(
             for (int ai = 1; argv[ai]; ai++) {
                 if (strchr(argv[ai], '=') == NULL) {
                     bin_arg = argv[ai];
+                    // /bin/sh -c <script> diri-wait-path <file> <dir> <agent>: waits for the
+                    // login-shell PATH (cli_argv_wait_login_path in shell_env.odin).
+                    if (strcmp(argv[ai], "/bin/sh") == 0) {
+                        int k = 1;
+                        while (k <= 6 && argv[ai + k]) k++;
+                        if (k == 7 && strcmp(argv[ai + 3], "diri-wait-path") == 0) bin_arg = argv[ai + 6];
+                    }
                     break;
                 }
             }

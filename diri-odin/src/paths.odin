@@ -105,9 +105,10 @@ bin_in_dir :: proc(dir, name: string) -> string {
 }
 
 // PATH for a program in `bin_dir`: its own folder first (a script finds the node it was installed with),
-// then the user's login-shell PATH and fallback install locations.
+// then the user's login-shell PATH and fallback install locations. Waits for the login-shell PATH
+// capture if it is still running (#1604); agent launches use cli_login_path_env, which doesn't.
 path_env_for :: proc(bin_dir: string, allocator := context.temp_allocator) -> string {
-	return fmt.aprintf("PATH=%s", cli_composed_path(bin_dir, false, context.temp_allocator), allocator = allocator)
+	return fmt.aprintf("PATH=%s", cli_composed_path(bin_dir, true, context.temp_allocator), allocator = allocator)
 }
 
 // The person's shell, as a terminal starts it.
