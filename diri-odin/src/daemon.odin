@@ -282,7 +282,7 @@ daemon_spawn_title_job :: proc(d: ^Daemon, thread_id: string, prompt: string) {
 }
 
 daemon_job_destroy :: proc(j: ^Daemon_Job) {
-	if j.stdin_fd > 0 do diri_fd_close(j.stdin_fd)
+	daemon_job_drop_stdin(j.stdin_fd) // daemon_out.odin
 	if j.stdout_fd >= 0 do diri_fd_close(j.stdout_fd)
 	if j.stderr_fd >= 0 do diri_fd_close(j.stderr_fd)
 	delete(j.thread_id)
@@ -2978,6 +2978,21 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		g_daemon_lock_fd = -1
 	}
 	temp_arena_use_pages() // bg_temp.odin
+	// Agents started before the login-shell PATH is captured wait for this file themselves (#1604).
+	// Beside the socket: one per daemon, not in backups, and gone when the daemon stops.
+	login_path_file := fmt.aprintf("%s.login-path", sock_path) // heap: the loop frees the temp allocator
+	if !strings.has_prefix(login_path_file, "/") { // agents run in other dirs
+		if wd, err := os.get_working_directory(context.temp_allocator); err == nil {
+			abs := fmt.aprintf("%s/%s", wd, login_path_file)
+			delete(login_path_file)
+			login_path_file = abs
+		}
+	}
+	shell_env_publish_to(login_path_file)
+	defer {
+		_ = os.remove(login_path_file)
+		delete(login_path_file)
+	}
 	shell_env_prewarm()
 	crash_arm(dl_private_dir(state_path, sock_path), "daemon") // crash_reports.odin
 
@@ -3136,6 +3151,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			append(&poll_fds, mfd)
 		}
 		nfds := i32(len(poll_fds))
+		w_start := len(poll_fds) // agent stdin waiting to be written, at the end (daemon_out.odin)
+		daemon_stdin_poll_fds(&poll_fds)
 		resize(&poll_ready, len(poll_fds))
 
 		timeout_ms := daemon_wait_ms(&d, diri_awake_ms(), busy_ms, false)
@@ -3143,7 +3160,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if hold_ms > 0 do timeout_ms = min(timeout_ms, hold_ms)
 		if soon_ms >= 0 do timeout_ms = min(timeout_ms, soon_ms)
 		if greet_ms := daemon_greet_tick(&d); greet_ms >= 0 do timeout_ms = min(timeout_ms, greet_ms) // daemon_greet.odin
-		daemon_out_poll(&d, poll_fds[:], c_start, timeout_ms, poll_ready[:]) // daemon_out.odin
+		daemon_out_poll(&d, poll_fds[:], c_start, timeout_ms, poll_ready[:], w_start) // daemon_out.odin
 		daemon_sleep_tick(&d, diri_now_unix(), diri_awake_ms()) // the wait above is where a sleep falls; sleep_watch.odin
 		for r in poll_ready[:] do if r != 0 {
 			busy_ms = diri_awake_ms()
@@ -3335,6 +3352,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		// 6. Flush client output queues; close dead / runaway clients (daemon_out.odin)
 		out_pending = daemon_out_flush(&d)
 		daemon_out_reap(&d)
+		_ = daemon_stdin_flush() // agent stdin queues; their fds are in the poll set
+
 
 		now_tick := time.tick_now()
 		if d.listen_fd != watched_fd {

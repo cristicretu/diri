@@ -496,3 +496,40 @@ test_agent_defaults_binary_env_enable_and_diag :: proc(t: ^testing.T) {
 	testing.expect_value(t, diag.state, Agent_Diag_State.Custom_Missing)
 	testing.expect(t, diag.custom)
 }
+
+// Grok's argv already waits for the login-shell PATH (shell_env.odin): a custom binary path replaces
+// the program after the wrapper, never the wrapper itself, and a PATH set in the defaults wins.
+@(test)
+test_agent_defaults_custom_bin_behind_login_path_wrapper :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	agent_defaults_reset_test()
+	defer agent_defaults_reset_test()
+	prev_pub, prev_wait := g_shell_env_test_publish, g_shell_env_test_wait_only
+	defer {
+		g_shell_env_test_publish = prev_pub
+		g_shell_env_test_wait_only = prev_wait
+	}
+	g_shell_env_test_publish = "/tmp/diri-test-login-path"
+	g_shell_env_test_wait_only = true
+
+	grok := Grok_Cli_Info{path = "/opt/grok/bin/grok"}
+	argv := grok_acp_argv(.Ask, nil, grok)
+	testing.expect(t, cli_argv_wrapped_at(argv[:], 2), "grok waits for the PATH")
+
+	agent_defaults_set_binary_path(.Grok, "/opt/custom/bin/grok")
+	testing.expect(t, agent_defaults_apply_argv(.Grok, &argv))
+	testing.expect(t, cli_argv_wrapped_at(argv[:], 2), "the wrapper stays in front")
+	testing.expect_value(t, string(argv[2 + CLI_WAIT_PATH_ARGS - 1]), "/opt/custom/bin") // its dir goes first on PATH
+	testing.expect_value(t, string(argv[2 + CLI_WAIT_PATH_ARGS]), "/opt/custom/bin/grok")
+	wrappers := 0
+	for a in argv do if a != nil && string(a) == CLI_WAIT_PATH_NAME do wrappers += 1
+	testing.expect_value(t, wrappers, 1)
+
+	agent_defaults_set_env_vars(.Grok, "PATH=/only/here")
+	argv2 := grok_acp_argv(.Ask, nil, grok)
+	testing.expect(t, agent_defaults_apply_argv(.Grok, &argv2))
+	for a in argv2 do if a != nil do testing.expect(t, string(a) != CLI_WAIT_PATH_NAME, "a PATH from the defaults is used as is")
+	prog := -1
+	for a, i in argv2 do if a != nil && string(a) == "/opt/custom/bin/grok" do prog = i
+	testing.expect(t, prog > 0 && string(argv2[prog - 1]) != "/opt/custom/bin", "no leftover wrapper args")
+}
