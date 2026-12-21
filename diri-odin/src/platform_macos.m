@@ -47,6 +47,7 @@ extern int32_t diri_atomic_write_file(const char *path, const uint8_t *data, int
 #define MAX_QUADS 16384
 #define QUAD_BUF_COUNT 3
 #define ATLAS_SIZE 2048
+#define ATLAS_BPP 2 // RG8: r = dark ink drawn on white, g = light ink drawn on black (shader.metal glyph_ink)
 #define IMG_ATLAS_SIZE 4096
 #define IMG_ATLAS_MAX_W 1280.0
 #define IMG_ATLAS_MAX_H 960.0
@@ -428,7 +429,7 @@ static _Atomic uint32_t g_shape_pool_used = 0;
 static _Atomic uint32_t g_shape_pool_gen = 1;
 
 // ── Disk cache helpers: MTLBinaryArchive PSO cache + mmap glyph/run atlas cache ──
-#define ATLAS_CACHE_MAGIC "DIRIATL2"
+#define ATLAS_CACHE_MAGIC "DIRIATL3"
 #define ATLAS_CACHE_MAX_ENTRIES 1024
 #define ATLAS_CACHE_MAX_ROWS 512
 #define ATLAS_RUN_CACHE_MAX 512
@@ -669,7 +670,7 @@ static bool atlas_load_cache(void) {
     if (!g_atlas_tex) return false;
     char dir[PATH_MAX], path[PATH_MAX];
     if (!diri_ensure_cache_dir(dir, sizeof(dir))) return false;
-    int pn = snprintf(path, sizeof(path), "%s/glyph-atlas-v2.bin", dir);
+    int pn = snprintf(path, sizeof(path), "%s/glyph-atlas-v3.bin", dir);
     if (pn <= 0 || (size_t)pn >= sizeof(path)) return false;
 
     int fd = open(path, O_RDONLY);
@@ -698,7 +699,7 @@ static bool atlas_load_cache(void) {
         && (hd.atlas_row_h >= 0 && hd.atlas_y + hd.atlas_row_h <= (int32_t)hd.used_rows);
 
     size_t entries_bytes = (size_t)hd.entry_count * sizeof(AtlasCacheEntry);
-    size_t pixels_bytes = (size_t)hd.used_rows * (size_t)ATLAS_SIZE;
+    size_t pixels_bytes = (size_t)hd.used_rows * (size_t)ATLAS_SIZE * ATLAS_BPP;
     size_t runs_bytes = (size_t)hd.run_count * sizeof(AtlasRunMeta);
     size_t pool_bytes = (size_t)hd.run_pool_u32 * sizeof(uint32_t);
     if (!valid || fsz != sizeof(AtlasCacheHead) + entries_bytes + pixels_bytes + runs_bytes + pool_bytes) {
@@ -714,7 +715,7 @@ static bool atlas_load_cache(void) {
     [g_atlas_tex replaceRegion:MTLRegionMake2D(0, 0, ATLAS_SIZE, hd.used_rows)
                    mipmapLevel:0
                      withBytes:pixels
-                   bytesPerRow:ATLAS_SIZE];
+                   bytesPerRow:ATLAS_SIZE * ATLAS_BPP];
 
     uint32_t loaded = 0;
     for (uint32_t i = 0; i < hd.entry_count; i++) {
@@ -777,8 +778,8 @@ static void atlas_save_cache(void) {
     if (used_rows <= 0 || used_rows > ATLAS_CACHE_MAX_ROWS) return;
     char dir[PATH_MAX], path[PATH_MAX], tmp[PATH_MAX];
     if (!diri_ensure_cache_dir(dir, sizeof(dir))) return;
-    int pn = snprintf(path, sizeof(path), "%s/glyph-atlas-v2.bin", dir);
-    int tn = snprintf(tmp, sizeof(tmp), "%s/glyph-atlas-v2.tmp.%d", dir, (int)getpid());
+    int pn = snprintf(path, sizeof(path), "%s/glyph-atlas-v3.bin", dir);
+    int tn = snprintf(tmp, sizeof(tmp), "%s/glyph-atlas-v3.tmp.%d", dir, (int)getpid());
     if (pn <= 0 || (size_t)pn >= sizeof(path) || tn <= 0 || (size_t)tn >= sizeof(tmp)) return;
 
     uint32_t run_n = atomic_load_explicit(&g_atlas_runs_n, memory_order_acquire);
@@ -787,7 +788,7 @@ static void atlas_save_cache(void) {
     if (pool_u32 > ATLAS_RUN_POOL_MAX_U32) { run_n = 0; pool_u32 = 0; }
 
     size_t entries_bytes = (size_t)meta_n * sizeof(AtlasCacheEntry);
-    size_t pixels_bytes = (size_t)used_rows * (size_t)ATLAS_SIZE;
+    size_t pixels_bytes = (size_t)used_rows * (size_t)ATLAS_SIZE * ATLAS_BPP;
     size_t runs_bytes = (size_t)run_n * sizeof(AtlasRunMeta);
     size_t pool_bytes = (size_t)pool_u32 * sizeof(uint32_t);
     size_t total = sizeof(AtlasCacheHead) + entries_bytes + pixels_bytes + runs_bytes + pool_bytes;
@@ -812,7 +813,7 @@ static void atlas_save_cache(void) {
     memcpy(p, &hd, sizeof(hd)); p += sizeof(hd);
     memcpy(p, g_atlas_meta, entries_bytes); p += entries_bytes;
     [g_atlas_tex getBytes:p
-              bytesPerRow:ATLAS_SIZE
+              bytesPerRow:ATLAS_SIZE * ATLAS_BPP
                fromRegion:MTLRegionMake2D(0, 0, ATLAS_SIZE, (NSUInteger)used_rows)
               mipmapLevel:0];
     p += pixels_bytes;
@@ -848,10 +849,10 @@ static void atlas_ensure_nonvolatile(void) {
     if (st == MTLPurgeableStateEmpty) {
         atlas_init_empty();
         if (!atlas_load_cache()) {
-            uint8_t *zeros = calloc(ATLAS_SIZE * ATLAS_SIZE, 1);
+            uint8_t *zeros = calloc(ATLAS_SIZE * ATLAS_SIZE, ATLAS_BPP);
             if (zeros) {
                 [g_atlas_tex replaceRegion:MTLRegionMake2D(0, 0, ATLAS_SIZE, ATLAS_SIZE)
-                               mipmapLevel:0 withBytes:zeros bytesPerRow:ATLAS_SIZE];
+                               mipmapLevel:0 withBytes:zeros bytesPerRow:ATLAS_SIZE * ATLAS_BPP];
                 free(zeros);
             }
         }
@@ -879,7 +880,7 @@ static void glyph_table_delete_at(uint32_t i) {
 
 // Color glyphs (emoji) store pixels in g_img_tex and are tagged in g_glyphs[] with u0 < -0.5f.
 // When g_img_tex purges under memory pressure or wraps, evict ONLY those color entries and
-// color-bearing shape-cache runs so the 4 MB R8 text glyph atlas stays completely intact.
+// color-bearing shape-cache runs so the 8 MB RG8 text glyph atlas stays completely intact.
 static void atlas_evict_color_glyphs(void) {
     g_has_color_glyphs_in_img_atlas = false;
     for (uint32_t i = 0; i < GLYPH_TABLE_CAP; i++) {
@@ -933,12 +934,12 @@ static void atlas_reset(void) {
         [g_atlas_tex setPurgeableState:MTLPurgeableStateNonVolatile];
     }
     atlas_init_empty();
-    uint8_t *zeros = calloc(ATLAS_SIZE * ATLAS_SIZE, 1);
+    uint8_t *zeros = calloc(ATLAS_SIZE * ATLAS_SIZE, ATLAS_BPP);
     if (zeros) {
         [g_atlas_tex replaceRegion:MTLRegionMake2D(0, 0, ATLAS_SIZE, ATLAS_SIZE)
                        mipmapLevel:0
                          withBytes:zeros
-                       bytesPerRow:ATLAS_SIZE];
+                       bytesPerRow:ATLAS_SIZE * ATLAS_BPP];
         free(zeros);
     }
 }
@@ -1015,7 +1016,7 @@ static bool ensure_glyph_ctx(float sc) {
     if (g_glyph_ctx && fabsf(g_glyph_ctx_scale - sc) < 0.0001f) return true;
     if (g_glyph_ctx) { CGContextRelease(g_glyph_ctx); g_glyph_ctx = NULL; }
     if (!g_glyph_ctx_buf) g_glyph_ctx_buf = malloc((size_t)GLYPH_CTX_DIM * GLYPH_CTX_DIM * sizeof(uint32_t));
-    if (!g_glyph_r8_buf)  g_glyph_r8_buf  = malloc((size_t)GLYPH_CTX_DIM * GLYPH_CTX_DIM);
+    if (!g_glyph_r8_buf)  g_glyph_r8_buf  = malloc((size_t)GLYPH_CTX_DIM * GLYPH_CTX_DIM * ATLAS_BPP);
     if (!g_glyph_ctx_buf || !g_glyph_r8_buf) return false;
     g_glyph_ctx = CGBitmapContextCreate(
         g_glyph_ctx_buf, (size_t)GLYPH_CTX_DIM, (size_t)GLYPH_CTX_DIM, 8, (size_t)GLYPH_CTX_DIM * 4,
@@ -1034,6 +1035,45 @@ static bool ensure_glyph_ctx(float sc) {
     CGContextScaleCTM(g_glyph_ctx, sc, sc);
     g_glyph_ctx_scale = sc;
     return true;
+}
+
+// One ink of a glyph drawn into an opaque 32-bit context: dark ink on white (light = false) or
+// light ink on black, written as coverage into channel r or g of an RG8 tile (ATLAS_BPP).
+static void glyph_ink_fill(uint32_t *buf, size_t stride_px, int32_t w, int32_t h, bool light) {
+    uint32_t bg = light ? 0xFF000000u : 0xFFFFFFFFu;
+    for (int32_t y = 0; y < h; y++) {
+        uint32_t *row = buf + (size_t)y * stride_px;
+        for (int32_t x = 0; x < w; x++) row[x] = bg;
+    }
+}
+
+static void glyph_ink_take(const uint32_t *buf, size_t stride_px, int32_t w, int32_t h, bool light, uint8_t *rg) {
+    uint32_t bg = light ? 0xFF000000u : 0xFFFFFFFFu;
+    for (int32_t y = 0; y < h; y++) {
+        const uint32_t * __restrict src = buf + (size_t)y * stride_px;
+        uint8_t * __restrict dst = rg + (size_t)y * (size_t)w * ATLAS_BPP + (light ? 1 : 0);
+        for (int32_t x = 0; x < w; x++) {
+            uint32_t px = src[x];
+            uint32_t lum = 0;
+            if (px != bg) lum = (77u * ((px >> 16) & 0xFF) + 150u * ((px >> 8) & 0xFF) + 29u * (px & 0xFF)) >> 8;
+            dst[(size_t)x * ATLAS_BPP] = (uint8_t)(px == bg ? 0u : (light ? lum : 255u - lum));
+        }
+    }
+}
+
+// Both inks of a glyph. macOS draws light text on a dark background with thicker stems than dark
+// text on a light one; a single dark-ink raster made dark-mode text 7-18% lighter than AppKit's (#1603).
+static void glyph_draw_inks(CGContextRef ctx, uint32_t *buf, size_t stride_px, int32_t w, int32_t h,
+                            CTFontRef font, CGGlyph glyph, CGPoint pt, uint8_t *rg) {
+    glyph_ink_fill(buf, stride_px, w, h, false);
+    CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
+    CTFontDrawGlyphs(font, &glyph, &pt, 1, ctx);
+    glyph_ink_take(buf, stride_px, w, h, false, rg);
+    glyph_ink_fill(buf, stride_px, w, h, true);
+    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
+    CTFontDrawGlyphs(font, &glyph, &pt, 1, ctx);
+    glyph_ink_take(buf, stride_px, w, h, true, rg);
+    CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
 }
 
 static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, int32_t subpx_phase) {
@@ -1151,47 +1191,29 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
                 atlas_reset();
             }
 
-            // True Apple macOS CoreGraphics text rendering:
-            // Black ink on white RGB surface with Font Smoothing + Subpixel Positioning enabled!
-            // (CoreGraphics only engages macOS optical stem smoothing on RGB contexts, never DeviceGray.)
+            // CoreGraphics text on an opaque RGB surface with font smoothing and subpixel positioning,
+            // once per ink (glyph_draw_inks). CoreGraphics only smooths stems on RGB contexts, never
+            // DeviceGray or alpha-only ones.
             double subpx_shift = ((double)phase * 0.25) / (double)sc;
             if (px_w <= GLYPH_CTX_DIM && px_h <= GLYPH_CTX_DIM && ensure_glyph_ctx(sc)) {
-                memset(g_glyph_ctx_buf, 0xFF, (size_t)px_h * (size_t)GLYPH_CTX_DIM * sizeof(uint32_t));
                 CGPoint pt = CGPointMake(
                     (-(double)min_x) / (double)sc + subpx_shift,
                     ((double)(GLYPH_CTX_DIM - px_h) - (double)min_y) / (double)sc
                 );
-                CTFontDrawGlyphs(font, &glyph, &pt, 1, g_glyph_ctx);
-                for (int32_t y = 0; y < px_h; y++) {
-                    const uint32_t * __restrict src = g_glyph_ctx_buf + (size_t)y * (size_t)GLYPH_CTX_DIM;
-                    uint8_t * __restrict dst = g_glyph_r8_buf + (size_t)y * (size_t)px_w;
-                    for (int32_t x = 0; x < px_w; x++) {
-                        uint32_t px = src[x];
-                        if (px == 0xFFFFFFFFu) {
-                            dst[x] = 0;
-                        } else {
-                            uint32_t r = (px >> 16) & 0xFF;
-                            uint32_t g = (px >> 8) & 0xFF;
-                            uint32_t b = px & 0xFF;
-                            uint32_t lum = (77u * r + 150u * g + 29u * b) >> 8;
-                            dst[x] = (uint8_t)(255u - lum);
-                        }
-                    }
-                }
+                glyph_draw_inks(g_glyph_ctx, g_glyph_ctx_buf, GLYPH_CTX_DIM, px_w, px_h, font, glyph, pt, g_glyph_r8_buf);
                 [g_atlas_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_atlas_x, (NSUInteger)g_atlas_y, (NSUInteger)px_w, (NSUInteger)px_h)
                                mipmapLevel:0
                                  withBytes:g_glyph_r8_buf
-                               bytesPerRow:(NSUInteger)px_w];
+                               bytesPerRow:(NSUInteger)px_w * ATLAS_BPP];
             } else {
                 if (npix > g_glyph_big_cap) {
                     uint32_t *nrgba = realloc(g_glyph_big_rgba, npix * sizeof(uint32_t));
-                    uint8_t *nr8 = realloc(g_glyph_big_r8, npix);
+                    uint8_t *nr8 = realloc(g_glyph_big_r8, npix * ATLAS_BPP);
                     if (nrgba) g_glyph_big_rgba = nrgba;
                     if (nr8) g_glyph_big_r8 = nr8;
                     if (nrgba && nr8) g_glyph_big_cap = npix;
                 }
                 if (g_glyph_big_rgba && g_glyph_big_r8 && npix <= g_glyph_big_cap) {
-                    memset(g_glyph_big_rgba, 0xFF, npix * sizeof(uint32_t));
                     CGContextRef ctx = CGBitmapContextCreate(
                         g_glyph_big_rgba, (size_t)px_w, (size_t)px_h, 8, (size_t)px_w * 4,
                         g_rgb_cs, (CGBitmapInfo)(kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host)
@@ -1205,28 +1227,17 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
                         CGContextSetShouldSubpixelPositionFonts(ctx, true);
                         CGContextSetAllowsFontSubpixelQuantization(ctx, false);
                         CGContextSetShouldSubpixelQuantizeFonts(ctx, false);
-                        CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
                         CGContextScaleCTM(ctx, sc, sc);
                         CGPoint pt = CGPointMake((-(double)min_x) / sc + subpx_shift, (-(double)min_y) / sc);
-                        CTFontDrawGlyphs(font, &glyph, &pt, 1, ctx);
+                        glyph_draw_inks(ctx, g_glyph_big_rgba, (size_t)px_w, px_w, px_h, font, glyph, pt, g_glyph_big_r8);
                         CGContextRelease(ctx);
-                    }
-                    for (size_t p = 0; p < npix; p++) {
-                        uint32_t px = g_glyph_big_rgba[p];
-                        if (px == 0xFFFFFFFFu) {
-                            g_glyph_big_r8[p] = 0;
-                        } else {
-                            uint32_t r = (px >> 16) & 0xFF;
-                            uint32_t g = (px >> 8) & 0xFF;
-                            uint32_t b = px & 0xFF;
-                            uint32_t lum = (77u * r + 150u * g + 29u * b) >> 8;
-                            g_glyph_big_r8[p] = (uint8_t)(255u - lum);
-                        }
+                    } else {
+                        memset(g_glyph_big_r8, 0, npix * ATLAS_BPP);
                     }
                     [g_atlas_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_atlas_x, (NSUInteger)g_atlas_y, (NSUInteger)px_w, (NSUInteger)px_h)
                                    mipmapLevel:0
                                      withBytes:g_glyph_big_r8
-                                   bytesPerRow:(NSUInteger)px_w];
+                                   bytesPerRow:(NSUInteger)px_w * ATLAS_BPP];
                 }
             }
 
@@ -2167,7 +2178,7 @@ bool diri_os_agent_logo(int32_t logo_id, float size_pt, DiriGlyph *out_glyph) {
     if (!g_rgb_cs) g_rgb_cs = CGColorSpaceCreateDeviceRGB();
     size_t npix = (size_t)(px * px);
     uint32_t *rgba = malloc(npix * sizeof(uint32_t));
-    uint8_t *r8 = malloc(npix);
+    uint8_t *r8 = malloc(npix * ATLAS_BPP);
     if (rgba && r8) {
         memset(rgba, 0xFF, npix * sizeof(uint32_t));
         CGContextRef ctx = CGBitmapContextCreate(
@@ -2185,12 +2196,12 @@ bool diri_os_agent_logo(int32_t logo_id, float size_pt, DiriGlyph *out_glyph) {
             uint32_t r = (v >> 16) & 0xFF;
             uint32_t g = (v >> 8) & 0xFF;
             uint32_t b = v & 0xFF;
-            r8[p] = (uint8_t)(255 - ((77 * r + 150 * g + 29 * b) >> 8));
+            r8[p * 2] = r8[p * 2 + 1] = (uint8_t)(255 - ((77 * r + 150 * g + 29 * b) >> 8)); // one shape for either ink
         }
         [g_atlas_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_atlas_x, (NSUInteger)g_atlas_y, (NSUInteger)px, (NSUInteger)px)
                        mipmapLevel:0
                          withBytes:r8
-                       bytesPerRow:(NSUInteger)px];
+                       bytesPerRow:(NSUInteger)px * ATLAS_BPP];
     }
     free(rgba);
     free(r8);
@@ -2263,7 +2274,7 @@ bool diri_os_ui_icon(int32_t icon_id, float size_pt, DiriGlyph *out_glyph) {
     if (!g_rgb_cs) g_rgb_cs = CGColorSpaceCreateDeviceRGB();
     size_t npix = (size_t)(px * px);
     uint32_t *rgba = malloc(npix * sizeof(uint32_t));
-    uint8_t *r8 = malloc(npix);
+    uint8_t *r8 = malloc(npix * ATLAS_BPP);
     if (rgba && r8) {
         memset(rgba, 0xFF, npix * sizeof(uint32_t));
         CGContextRef ctx = CGBitmapContextCreate(
@@ -2281,12 +2292,12 @@ bool diri_os_ui_icon(int32_t icon_id, float size_pt, DiriGlyph *out_glyph) {
             uint32_t r = (v >> 16) & 0xFF;
             uint32_t g = (v >> 8) & 0xFF;
             uint32_t b = v & 0xFF;
-            r8[p] = (uint8_t)(255 - ((77 * r + 150 * g + 29 * b) >> 8));
+            r8[p * 2] = r8[p * 2 + 1] = (uint8_t)(255 - ((77 * r + 150 * g + 29 * b) >> 8)); // one shape for either ink
         }
         [g_atlas_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_atlas_x, (NSUInteger)g_atlas_y, (NSUInteger)px, (NSUInteger)px)
                        mipmapLevel:0
                          withBytes:r8
-                       bytesPerRow:(NSUInteger)px];
+                       bytesPerRow:(NSUInteger)px * ATLAS_BPP];
     }
     free(rgba);
     free(r8);
@@ -2516,7 +2527,7 @@ typedef struct {
     float dissolve_n;
     float origin[2];
     float sharp_fade[2];
-    float sharp_fade_top[4];
+    float sharp_fade_top[4]; // y_end, ramp_h, dark (glyph ink, shader.metal glyph_ink), 0
     float ember[4];
     float dissolve[DIRI_DISSOLVE_MAX][8];
 } DiriUniforms;
@@ -2533,7 +2544,7 @@ void diri_os_dissolve_set(const float *rows, int32_t n, const float *ember) {
 }
 
 static DiriUniforms diri_uniforms(float logical_w, float logical_h, float sc) {
-    DiriUniforms u = {{logical_w, logical_h}, sc, (float)g_dissolve_n, {0, 0}, {0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {{0}}};
+    DiriUniforms u = {{logical_w, logical_h}, sc, (float)g_dissolve_n, {0, 0}, {0, 0}, {0, 0, g_dark_chrome ? 1.0f : 0.0f, 0}, {0, 0, 0, 0}, {{0}}};
     if (g_dissolve_n > 0) {
         memcpy(u.ember, g_dissolve_ember, sizeof(u.ember));
         memcpy(u.dissolve, g_dissolve, sizeof(float) * 8 * (size_t)g_dissolve_n);
@@ -2580,7 +2591,7 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
         uint64_t blur_tex_gen = vtex ? 0ULL : ((((uint64_t)g_atlas_gen << 32) | (uint64_t)g_atlas_count) ^ ((uint64_t)g_img_gen << 17) ^ 1ULL);
         if (diri_cblur_encode_prepasses(cb, g_device, g_pipeline, quad_buf,
                                         g_atlas_tex, g_sampler, img_tex, g_img_sampler,
-                                        snap_tex, vid_tex, zoom_tex, zoom_samp, sc, blur_tex_gen)) {
+                                        snap_tex, vid_tex, zoom_tex, zoom_samp, sc, blur_tex_gen, g_dark_chrome)) {
             blur_n = diri_cblur_count();
         }
     }
@@ -3918,7 +3929,13 @@ typedef struct {
 
 // Submits a frame from `slot` without waiting for GPU completion, releasing `slot` in Metal's
 // completion handler just like renderNow:. Used by tests to overlap CPU writes with GPU reads.
+// A headless frame has no window to say which theme it is in; its backdrop does (glyph ink).
+static void headless_ink_from_bg(const float *bg) {
+    if (bg) g_dark_chrome = bg[0] * 0.2126f + bg[1] * 0.7152f + bg[2] * 0.0722f < 0.5f;
+}
+
 void *diri_os_headless_submit_async(int32_t slot, int32_t quad_count, float logical_w, float logical_h, const float *bg) {
+    headless_ink_from_bg(bg);
     if (!g_device || slot < 0 || slot >= QUAD_BUF_COUNT || logical_w < 1 || logical_h < 1) {
         quad_buf_release(slot);
         return NULL;
@@ -4108,6 +4125,7 @@ bool diri_os_headless_render_png(const char *path, int32_t quad_count, float log
         td.storageMode = cpu_texture_mode();
         id<MTLTexture> tex = [g_device newTextureWithDescriptor:td];
         if (!tex) return false;
+        headless_ink_from_bg(bg);
         // Opaque backdrop stands in for the window's NSVisualEffectView glass.
         float a = bg ? bg[3] : 1.0f;
         float r = bg ? bg[0] : 0.1f, g = bg ? bg[1] : 0.1f, b = bg ? bg[2] : 0.1f;
@@ -4304,7 +4322,7 @@ static void setup_metal(void) {
     g_quad_sem = dispatch_semaphore_create(QUAD_BUF_COUNT);
     atomic_store_explicit(&g_quad_free_mask, (1u << QUAD_BUF_COUNT) - 1u, memory_order_release);
 
-    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG8Unorm
                                                                                   width:ATLAS_SIZE
                                                                                  height:ATLAS_SIZE
                                                                               mipmapped:NO];
@@ -4738,13 +4756,16 @@ static CGImageRef sprite_glyph_image(const DiriSprite *s, CGColorSpaceRef cs) {
     NSUInteger x = (NSUInteger)lroundf(s->u0 * ATLAS_SIZE), y = (NSUInteger)lroundf(s->v0 * ATLAS_SIZE);
     NSUInteger w = (NSUInteger)lroundf((s->u1 - s->u0) * ATLAS_SIZE), h = (NSUInteger)lroundf((s->v1 - s->v0) * ATLAS_SIZE);
     if (!g_atlas_tex || w < 1 || h < 1 || w > 512 || h > 512 || x + w > ATLAS_SIZE || y + h > ATLAS_SIZE) return NULL;
-    uint8_t *cov = malloc(w * h), *px = malloc(w * h * 4);
-    [g_atlas_tex getBytes:cov bytesPerRow:w fromRegion:MTLRegionMake2D(x, y, w, h) mipmapLevel:0];
+    uint8_t *cov = malloc(w * h * ATLAS_BPP), *px = malloc(w * h * 4);
+    [g_atlas_tex getBytes:cov bytesPerRow:w * ATLAS_BPP fromRegion:MTLRegionMake2D(x, y, w, h) mipmapLevel:0];
+    // The ink shader.metal's glyph_ink picks for this colour.
     float lum = s->r * 0.2126f + s->g * 0.7152f + s->b * 0.0722f;
-    float t = fminf(fmaxf((lum - 0.20f) / 0.62f, 0), 1); t = t * t * (3 - 2 * t);
-    float gamma = 1.0f - 0.20f * t;
+    float lo = g_dark_chrome ? 0.22f : 0.72f, hi = g_dark_chrome ? 0.32f : 0.85f;
+    float t = fminf(fmaxf((lum - lo) / (hi - lo), 0), 1); t = t * t * (3 - 2 * t);
+    float gt = fminf(fmaxf((lum - 0.20f) / 0.62f, 0), 1); gt = gt * gt * (3 - 2 * gt);
+    float gamma = 1.0f - 0.20f * gt;
     for (NSUInteger i = 0; i < w * h; i++) {
-        float a = powf(cov[i] / 255.0f, gamma) * 255.0f;
+        float a = powf(cov[i * 2] / 255.0f, gamma) * 255.0f * (1.0f - t) + (float)cov[i * 2 + 1] * t;
         px[i * 4] = (uint8_t)(s->r * a + 0.5f); px[i * 4 + 1] = (uint8_t)(s->g * a + 0.5f); px[i * 4 + 2] = (uint8_t)(s->b * a + 0.5f); px[i * 4 + 3] = (uint8_t)(a + 0.5f);
     }
     free(cov);
