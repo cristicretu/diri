@@ -198,6 +198,7 @@ test_term_font_visual_png :: proc(t: ^testing.T) {
 
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
 	g_app.settings_tab = .Appearance
+	g_set_more.appearance = true // the fonts wait under More
 	settle(&f)
 	bg := f.bg; bg[3] = 1
 	_ = diri_os_headless_render_png(fmt.ctprintf("%s/01-appearance.png", png), f.qc, f.w, f.h, &bg[0])

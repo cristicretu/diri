@@ -265,6 +265,89 @@ test_general_rows_move_with_the_scroll :: proc(t: ^testing.T) {
 	testing.expect_value(t, compute_settings_geom(app, 1280, 800).row_sel_r[0].y, top.row_sel_r[0].y)
 }
 
+// ── More: what most people never change stays folded ──
+// Settings opens on the everyday choices only. The rail's last line and the last line of General
+// and Appearance say More; pressing it shows the rest in place and the line goes away. Closing
+// Settings folds them again. Nothing is removed: a page or view reached some other way (a link,
+// a deep link, the palette) unfolds its part of the rail.
+
+Settings_More :: struct {
+	rail:       bool,
+	general:    bool,
+	appearance: bool,
+	page_r:     Rect, // the page's More line, while it shows
+}
+
+g_set_more: Settings_More
+
+SETTINGS_RAIL_FOLD_GAP :: f32(12.0) // between the everyday pages and the unfolded ones
+
+SETTINGS_GENERAL_ROWS    := [?]Settings_Select_Kind{.Language, .New_Chat_Perm}
+SETTINGS_GENERAL_MORE    := [?]Settings_Select_Kind{.New_Session, .Preferred_Editor, .Auto_Resume_Turns, .Confirm_Close, .Feature_Tips, .Privacy_Mode}
+SETTINGS_APPEARANCE_ROWS := [?]Settings_Select_Kind{.Theme, .Palette, .Density, .Chat_Text_Size}
+SETTINGS_APPEARANCE_MORE := [?]Settings_Select_Kind{.Surface_Tint, .Code_Font, .Terminal_Font, .Working_Mark, .Sidebar_Side, .Screensaver}
+
+settings_rows_add :: proc(sg: ^Settings_Geom, kinds: ..Settings_Select_Kind) {
+	for k in kinds {
+		if sg.row_count >= len(sg.row_kinds) do return
+		sg.row_kinds[sg.row_count] = k
+		sg.row_count += 1
+	}
+}
+
+// Whether a page's More line shows: folded rows, and no view open over them.
+settings_page_folded :: proc(app: ^App_State) -> bool {
+	#partial switch app.settings_tab {
+	case .General:    return !g_set_more.general && g_set_gen.sub == .None
+	case .Appearance: return !g_set_more.appearance
+	}
+	return false
+}
+
+// Fold everything while Settings is shut; open the rail when a folded page is the open one.
+settings_more_sync :: proc(app: ^App_State, open: bool) {
+	if !open {
+		g_set_more = {}
+		return
+	}
+	if settings_tab_folded(app.settings_tab) do g_set_more.rail = true // settings_tabs.odin
+	if g_set_gen.sub != .None do g_set_more.general = true
+}
+
+// The More line under a page's rows: same height and hairline as the rows above it.
+settings_more_row_draw :: proc(dl: ^Draw_List, loc: Locale, px, cy, pw: f32, th: ^Theme, mx, my: f32, live: bool) -> Rect {
+	draw_rect(dl, Rect{px, cy - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
+	r := Rect{px - 8, cy, pw + 16, 34}
+	hov := live && rect_contains(r, mx, my)
+	if hov do draw_rect(dl, r, th.hover_fill, 8.0)
+	draw_text_ellipsized(dl, tr(loc, .Launch_More), px, Rect{px, cy + 7, pw - 40, 20}, pw - 40, 13.5, hov ? th.text : th.text_secondary, .Regular)
+	draw_ui_icon(dl, .Chevron_Down, px + pw - 6, cy + 17, 12.0, hov ? th.text : th.text_muted)
+	return r
+}
+
+// The rail's More line, where the folded pages would start.
+settings_rail_more_draw :: proc(dl: ^Draw_List, loc: Locale, r: Rect, th: ^Theme, mx, my: f32, live: bool) {
+	hov := live && rect_contains(r, mx, my)
+	draw_ui_icon(dl, .Chevron_Down, r.x + 15.0, r.y + r.h * 0.5, 12.0, hov ? th.text : th.text_muted)
+	draw_text_ellipsized(dl, tr(loc, .Launch_More), r.x + 30, r, max(0, r.w - 40), 13.0, hov ? th.text : th.text_secondary, .Regular)
+}
+
+// A press on either More line. `vp` is where the page's rows scroll.
+settings_more_click :: proc(app: ^App_State, sg: ^Settings_Geom, vp: Rect, x, y: f32) -> bool {
+	if sg.more_r.w > 0 && rect_contains(sg.more_r, x, y) {
+		g_set_more.rail = true
+		return true
+	}
+	r := g_set_more.page_r
+	if r.w == 0 || !settings_page_folded(app) || !rect_contains(vp, x, y) || !rect_contains(r, x, y) do return false
+	#partial switch app.settings_tab {
+	case .General:    g_set_more.general = true
+	case .Appearance: g_set_more.appearance = true
+	}
+	g_set_more.page_r = {}
+	return true
+}
+
 // ── General: short rows, two views behind a row each, the version last ──
 // "Always allowed" and "Worktree cleanup" are lists and rule sets that grow; on General they are
 // one row each that opens its own view in the same pane (title gets a back arrow, Esc returns).
@@ -307,6 +390,7 @@ settings_sub_sync :: proc(app: ^App_State) {
 	open := behavior_is_open(&app.beh, ID_SETTINGS_DIALOG)
 	if app.settings_tab != .General || !open do g_set_gen.sub = .None
 	if app.settings_tab != .Hosts || !open do g_rsetup.open = false // remote_setup.odin
+	settings_more_sync(app, open)
 }
 
 // The pane title: the page's, or a back arrow and the open view's.
@@ -343,18 +427,23 @@ settings_general_extras_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y, pw:
 		if len(value) > 0 do draw_text_right(dl, value, Rect{px, cy, pw - 22, 34}, 0, 13.0, th.text_muted, .Regular)
 		return r
 	}
-	u.agents_r = link(dl, "Agents", "", "Default model, reasoning effort, and CLI arguments per agent", px, cy, pw, th, mx, my, live, 9504)
-	cy += pitch
-	if n := len(app.client.state.approval_rules); n > 0 {
-		u.allowed_r = link(dl, "Always allowed", fmt.tprintf("%d", n), "", px, cy, pw, th, mx, my, live, 9501)
+	if !g_set_more.general {
+		g_set_more.page_r = settings_more_row_draw(dl, app.locale, px, cy, pw, th, mx, my, live)
+		cy += pitch
+	} else {
+		u.agents_r = link(dl, "Agents", "", "Default model, reasoning effort, and CLI arguments per agent", px, cy, pw, th, mx, my, live, 9504)
+		cy += pitch
+		if n := len(app.client.state.approval_rules); n > 0 {
+			u.allowed_r = link(dl, "Always allowed", fmt.tprintf("%d", n), "", px, cy, pw, th, mx, my, live, 9501)
+			cy += pitch
+		}
+		if wtc_settings_poll(app) {
+			u.wtc_r = link(dl, "Worktree cleanup", "", "Only worktrees Diri made. Their branches are kept.", px, cy, pw, th, mx, my, live, 9502)
+			cy += pitch
+		}
+		u.backup_r = link(dl, "Transfer & backup", "", "Move sessions, history, and settings to another Mac", px, cy, pw, th, mx, my, live, 9505)
 		cy += pitch
 	}
-	if wtc_settings_poll(app) {
-		u.wtc_r = link(dl, "Worktree cleanup", "", "Only worktrees Diri made. Their branches are kept.", px, cy, pw, th, mx, my, live, 9502)
-		cy += pitch
-	}
-	u.backup_r = link(dl, "Transfer & backup", "", "Move sessions, history, and settings to another Mac", px, cy, pw, th, mx, my, live, 9505)
-	cy += pitch
 	u.whats_new_r = link(dl, tr(app.locale, .Whats_New), "", "", px, cy, pw, th, mx, my, live, 9503) // whats_new.odin
 	cy += pitch
 	// The version and its update button, where About used to be.
@@ -401,4 +490,44 @@ settings_general_escape :: proc(app: ^App_State) -> bool {
 	if g_set_gen.sub == .None || app.settings_tab != .General || !settings_on_top(app) do return false
 	settings_open_sub(app, .None)
 	return true
+}
+
+@(test)
+test_settings_more_folds_until_pressed :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	saved_beh, saved_more, saved_gen := g_app.beh, g_set_more, g_set_gen
+	defer {g_app.beh, g_set_more, g_set_gen = saved_beh, saved_more, saved_gen}
+	g_set_more, g_set_gen = {}, {}
+	_ = behavior_open_overlay(&app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
+
+	// The rail: six everyday pages and More where the seventh would be.
+	sg := compute_settings_geom(app, 1280, 800)
+	shown, everyday := 0, 0
+	for tab in Settings_Tab do if settings_tab_here(tab) && !settings_tab_folded(tab) do everyday += 1
+	for r, tab in sg.nav_rects do if r.w > 0 {
+		shown += 1
+		testing.expectf(t, !settings_tab_folded(tab), "%v is everyday", tab)
+	}
+	testing.expect_value(t, shown, everyday)
+	testing.expect_value(t, sg.more_r.y, sg.rail_r.y + 60 + f32(everyday) * 36)
+	testing.expect(t, settings_more_click(app, &sg, {}, sg.more_r.x + 4, sg.more_r.y + 4))
+	sg = compute_settings_geom(app, 1280, 800)
+	testing.expect_value(t, sg.more_r.w, f32(0))
+	testing.expect_value(t, sg.nav_rects[.Keyboard].y, sg.rail_r.y + 60 + f32(everyday) * 36 + SETTINGS_RAIL_FOLD_GAP)
+
+	// Pages: the short list, then all of it once More is pressed.
+	app.settings_tab = .Appearance
+	testing.expect_value(t, compute_settings_geom(app, 1280, 800).row_count, len(SETTINGS_APPEARANCE_ROWS))
+	g_set_more.appearance = true
+	testing.expect_value(t, compute_settings_geom(app, 1280, 800).row_count, len(SETTINGS_APPEARANCE_ROWS) + len(SETTINGS_APPEARANCE_MORE))
+
+	// Closing Settings folds it all again; a folded page opened directly unfolds the rail.
+	behavior_dismiss_top(&app.beh)
+	settings_sub_sync(app)
+	testing.expect(t, !g_set_more.rail && !g_set_more.appearance)
+	app.settings_tab = .Mcp
+	_ = behavior_open_overlay(&app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
+	sg = compute_settings_geom(app, 1280, 800)
+	testing.expect(t, sg.nav_rects[.Mcp].w > 0 && sg.more_r.w == 0, "the open page is in the rail")
 }
