@@ -8497,9 +8497,12 @@ app_frame :: proc "c" (
 	glass_frame_end(g_ss.on || wave_covers() || canvas_live_is_small()) // glass_experiment.odin
 	anim |= glass_demo_anim || glass_key_anim
 	anim |= stream_mask_frame_end() // stream_soft_mask.odin: 120 Hz while any streaming feather settles, 0 Hz at rest
-	anim |= composer_smooth_frame_end() // composer_smooth.odin: 120 Hz while caret glides or blinks, 0 Hz at rest
+	caret_anim := composer_smooth_frame_end() // composer_smooth.odin: 120 Hz while caret glides or blinks, 0 Hz at rest
 	anim |= visual_frame_end() // visual_render.odin: 120 Hz while streaming inline visuals glide in, 0 Hz at rest
+	// The caret moves nothing a working mark sits on, so it doesn't count as moving: otherwise every
+	// keystroke pulled the sidebar's loaders off their layers and handed them back ~50 ms later, a flash.
 	marks_anim := ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
+	anim |= caret_anim
 	out_quad_count^ = dl.count
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
 	perf_lap(.Overlays)
