@@ -63,7 +63,7 @@ draw_pane_icon :: proc(dl: ^Draw_List, app: ^App_State, idx: int, cx, cy, size: 
 	case .Phone:
 		draw_phone_pane_icon(dl, cx, cy, col, size)
 	case .Diff:
-		draw_ui_icon(dl, .Git_Branch_02, cx, cy, size, col)
+		draw_ui_icon(dl, diff_pane_icon(), cx, cy, size, col)
 	case .Chat:
 		draw_ui_icon(dl, .Message_Chat_Circle, cx, cy, size, col)
 	}

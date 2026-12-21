@@ -536,6 +536,31 @@ test_files_launcher :: proc(t: ^testing.T) {
 		testing.expect_value(t, string(d.text_buf[:d.text_len]), "half a thought")
 	}
 
+	// The row carries the open file's name; a name the person gave it stays.
+	title :: proc() -> string {
+		a := &g_app.agents[diff_agent_idx(&g_app)]
+		return string(a.title_buf[:a.title_len])
+	}
+	testing.expect_value(t, title(), "Files")
+	testing.expect_value(t, diff_pane_icon(), UI_Icon.Folder)
+	fv_open("src/parser.odin")
+	fvt_settle(20)
+	fvt_shot("files-title-file")
+	testing.expect_value(t, title(), "parser.odin")
+	testing.expect_value(t, diff_pane_icon(), UI_Icon.File_06)
+	fv_open("Makefile")
+	testing.expect_value(t, title(), "Makefile")
+	diff_view_set_mode(&g_app, .Changes)
+	testing.expect_value(t, title(), "Changes")
+	testing.expect_value(t, diff_pane_icon(), UI_Icon.Git_Branch_02)
+	diff_view_set_mode(&g_app, .Files)
+	testing.expect_value(t, title(), "Makefile")
+	g_app.agents[di].named = true
+	fv_open("src/parser.odin")
+	testing.expect_value(t, title(), "Makefile")
+	g_app.agents[di].named = false
+	diff_title_sync(&g_app)
+
 	// A relaunch brings it back, though no chat goes with it.
 	sb := strings.builder_make()
 	defer strings.builder_destroy(&sb)
@@ -549,6 +574,7 @@ test_files_launcher :: proc(t: ^testing.T) {
 	if !testing.expect(t, di >= 0, "restored") do return
 	testing.expect_value(t, g_app.active_agent, di)
 	testing.expect_value(t, g_app.agents[di].group, 0)
+	testing.expect_value(t, title(), "parser.odin")
 
 	// A quote from it goes to a new chat in the project.
 	testing.expect(t, fv_send_quote_to_composer(&g_app, "src/parser.odin", 13, 13, "for i in 0 ..< rows {", ""), "quoted")
@@ -583,8 +609,12 @@ test_files_launcher :: proc(t: ^testing.T) {
 	other_g := add_or_select_project_folder(&g_app, other)
 	files_open_project(&g_app, other_g, "")
 	testing.expect_value(t, g_fv.idx.cwd, repo)
+	fv_index_load_now(other)
+	testing.expect_value(t, title(), "Files") // the last project's file is gone
+	fv_index_load_now(repo)
 	fv_open("notes.md")
 	fv_index_load_now(other)
+	testing.expect_value(t, title(), "notes.md")
 	if testing.expect(t, g_fv.doc != nil, "it stays open once the list lands") {
 		testing.expect(t, strings.has_suffix(g_fv.doc.path, "/other/notes.md"), "from its own project")
 	}

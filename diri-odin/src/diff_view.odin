@@ -344,7 +344,7 @@ diff_agent_alloc :: proc(app: ^App_State, group: int) -> int {
 	a := &app.agents[di]
 	a^ = Agent_Thread{data = Diff_Data{}, group = group, sort_ts = diri_now_unix()}
 	ws_set(a.id_buf[:], &a.id_len, DIFF_AGENT_ID)
-	ws_set(a.title_buf[:], &a.title_len, g_dv.mode == .Files ? "Files" : "Changes")
+	ws_set(a.title_buf[:], &a.title_len, diff_pane_title())
 	return di
 }
 
@@ -1311,10 +1311,29 @@ diff_view_set_mode :: proc(app: ^App_State, mode: Diff_Mode) {
 		fv_index_request(diff_view_cwd()) // status may have moved on since it was last shown
 		if g_fv.doc == nil do g_fv.focus = .Tree
 	}
-	if di := diff_agent_idx(app); di >= 0 {
-		a := &app.agents[di]
-		if !a.named do ws_set(a.title_buf[:], &a.title_len, mode == .Files ? "Files" : "Changes")
-	}
+	diff_title_sync(app)
+}
+
+// What the pane's row and header say: the file that is open, else which side of the pane shows.
+diff_pane_title :: proc() -> string {
+	if g_dv.mode != .Files do return "Changes"
+	if g_fv.doc == nil do return "Files"
+	rel := g_fv.doc.rel
+	return rel[strings.last_index_byte(rel, '/') + 1:]
+}
+
+// The same three states as a glyph: a file, the folder, or the branch's changes.
+diff_pane_icon :: proc() -> UI_Icon {
+	if g_dv.mode != .Files do return .Git_Branch_02
+	return g_fv.doc != nil ? .File_06 : .Folder
+}
+
+// Another file or side is showing. A name the person gave the row stays.
+diff_title_sync :: proc(app: ^App_State) {
+	di := diff_agent_idx(app)
+	if di < 0 || app.agents[di].named do return
+	a := &app.agents[di]
+	ws_set(a.title_buf[:], &a.title_len, diff_pane_title())
 }
 
 @(private = "file")

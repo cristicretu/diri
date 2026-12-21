@@ -3752,7 +3752,7 @@ draw_sidebar_agent_row :: proc(
 		case .Note:
 			draw_notes_icon(dl, icon_cx, mid_y, icon_col, 13.0)
 		case .Diff:
-			draw_ui_icon(dl, .Git_Branch_02, icon_cx, mid_y, 13.0, icon_col)
+			draw_ui_icon(dl, diff_pane_icon(), icon_cx, mid_y, 13.0, icon_col)
 		case .Terminal:
 			tui_agent_icon_draw(dl, row_term_agent(a), icon_cx, mid_y, icon_col, th)
 		}

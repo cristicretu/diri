@@ -228,6 +228,7 @@ fv_index_install :: proc(x: ^Files_Index) {
 			if d := g_fv.doc; d != nil && !strings.has_prefix(d.path, strings.concatenate({x.root, "/"}, context.temp_allocator)) {
 				g_fv.doc = nil
 				g_fv.find_open = false
+				diff_title_sync(&g_app)
 			}
 		}
 		files_index_free(old)
@@ -401,6 +402,7 @@ fv_adopt_doc :: proc(d: ^File_Doc) {
 fv_show_doc :: proc(d: ^File_Doc) {
 	if g_fv.doc != d {
 		g_fv.doc = d
+		diff_title_sync(&g_app)
 		g_fv.scroll.offset = 0
 		g_fv.hscroll = 0
 		g_fv.disk_changed = false
