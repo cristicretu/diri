@@ -1237,19 +1237,6 @@ add_or_select_project_folder :: proc(app: ^App_State, path: string, opt_name: st
 	return idx
 }
 
-resolve_launch_cwd :: proc(app: ^App_State, gidx: int) -> string {
-	if gidx < 0 || gidx >= app.group_count || app.groups[gidx].path_len <= 0 do return ""
-	base_path := string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
-	checkout_sync_for_path(&app.checkout, base_path)
-	if (app.checkout.mode == .New_Worktree || app.checkout.mode == .Sandbox) && app.checkout.is_git_repo {
-		if wt_path, ok := checkout_create_worktree(&app.checkout, base_path, context.temp_allocator); ok && len(wt_path) > 0 {
-			return wt_path
-		}
-		analytics_usage(.Fail_Worktree)
-	}
-	return base_path
-}
-
 execute_checkout_menu_choice :: proc(app: ^App_State, idx: int) {
 	checkout_choose(&app.checkout, idx) // checkout.odin
 }
@@ -2158,7 +2145,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		a.title_len = tn
 		expand_project_if_valid(app, gidx)
 		select_agent(app, idx)
-		dispatch_async_worktree_term(app, id_str, base_cwd, agent, want_sandbox, app.checkout.is_git_repo)
+		dispatch_async_worktree_term(app, id_str, base_cwd, checkout_selected_branch(&app.checkout), agent, want_sandbox, app.checkout.is_git_repo)
 		analytics_record_session(.Terminal, agent)
 		return idx
 	}
@@ -2500,7 +2487,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 				new_tid := send_instant_start(app, gidx, mid, prompt, base_cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, true)
 				if !open_in_split do home_send_start(new_tid) // home_send.odin
 				chat_follow_jump(&app.chat_follow, &app.chat_scroll, Chat_End{})
-				dispatch_async_worktree_chat(app, gidx, mid, prompt, base_cwd, new_tid)
+				dispatch_async_worktree_chat(app, gidx, mid, prompt, base_cwd, checkout_selected_branch(&app.checkout), new_tid)
 				composer_clear_attachments(app)
 				field_clear(&app.composer_field)
 				app.beh.focused_id = ID_COMPOSER_INPUT
@@ -8718,6 +8705,7 @@ Async_Wt_Job :: struct {
 	wt_seq:          int,
 	wt_path:         string,
 	wt_ok:           bool,
+	wt_why:          string, // git's reason when it couldn't
 	is_git_repo:     bool,
 	tid:             string, // provisional session waiting for this worktree (send_instant.odin)
 	// Optional local sandbox launch (Apple Container / Tart VM)
@@ -8734,7 +8722,8 @@ bg_wt_launch_work :: proc "c" (ctx: rawptr) {
 	job := cast(^Async_Wt_Job)ctx
 	if job == nil do return
 	if job.is_git_repo || !job.use_sandbox {
-		job.wt_path, job.wt_ok = checkout_create_worktree_direct(job.base_path, job.base_branch, job.wt_seq, context.allocator)
+		job.wt_path, job.wt_ok = checkout_create_worktree_direct(job.base_path, job.base_branch, job.wt_seq, context.allocator, why = &job.wt_why)
+		if !job.wt_ok do return // nothing starts in the project folder instead
 	}
 	if job.use_sandbox {
 		mount_dir := (job.wt_ok && len(job.wt_path) > 0) ? job.wt_path : job.base_path
@@ -8754,6 +8743,7 @@ bg_wt_launch_done :: proc "c" (ctx: rawptr) {
 		delete(job.base_path)
 		delete(job.base_branch)
 		delete(job.wt_path)
+		delete(job.wt_why)
 		delete(job.tid)
 		sandbox_profile_destroy(&job.sandbox_profile)
 		delete(job.sandbox_id)
@@ -8762,7 +8752,16 @@ bg_wt_launch_done :: proc "c" (ctx: rawptr) {
 	}
 
 	final_cwd := (job.wt_ok && len(job.wt_path) > 0) ? job.wt_path : job.base_path
-	if !job.wt_ok && (job.is_git_repo || !job.use_sandbox) do analytics_usage(.Fail_Worktree) // it runs in the project folder instead
+	if !job.wt_ok && (job.is_git_repo || !job.use_sandbox) { // a worktree was asked for: say so, never use the project folder
+		analytics_usage(.Fail_Worktree)
+		if job.is_term {
+			term_end_worktree_failed(&g_app, job.term_id, job.base_branch, job.wt_why, job.use_sandbox) // term_end.odin
+		} else {
+			send_instant_worktree_failed(&g_app.client, job.tid, job.base_branch, job.wt_why) // send_instant.odin
+		}
+		diri_os_request_render()
+		return
+	}
 	if job.is_term {
 		for ai in 0 ..< g_app.agent_count {
 			a := &g_app.agents[ai]
@@ -8794,16 +8793,13 @@ bg_wt_launch_done :: proc "c" (ctx: rawptr) {
 				break
 			}
 		}
-	} else if len(job.tid) > 0 {
+	} else {
 		send_instant_ready(&g_app.client, job.tid, final_cwd)
-	} else if daemon_client_connected(&g_app.client) {
-		pending_newest_arm(&g_app) // row_refs.odin
-		daemon_client_send_prompt(&g_app.client, "", job.group_idx, job.model_id, job.prompt, final_cwd)
 	}
 	diri_os_request_render()
 }
 
-dispatch_async_worktree_chat :: proc(app: ^App_State, gidx: int, model_id, prompt, base_path: string, tid := "") {
+dispatch_async_worktree_chat :: proc(app: ^App_State, gidx: int, model_id, prompt, base_path, branch, tid: string) {
 	app.checkout.next_wt_seq += 1
 	job := new(Async_Wt_Job)
 	job^ = Async_Wt_Job{
@@ -8812,7 +8808,7 @@ dispatch_async_worktree_chat :: proc(app: ^App_State, gidx: int, model_id, promp
 		model_id    = strings.clone(model_id),
 		prompt      = strings.clone(prompt),
 		base_path   = strings.clone(base_path),
-		base_branch = strings.clone(checkout_selected_branch(&app.checkout)),
+		base_branch = strings.clone(branch),
 		wt_seq      = app.checkout.next_wt_seq,
 		is_git_repo = true,
 		tid         = strings.clone(tid),
@@ -8820,7 +8816,7 @@ dispatch_async_worktree_chat :: proc(app: ^App_State, gidx: int, model_id, promp
 	diri_os_dispatch_async_bg(bg_wt_launch_work, bg_wt_launch_done, job)
 }
 
-dispatch_async_worktree_term :: proc(app: ^App_State, term_id, base_path: string, agent: Tui_Agent_Kind = .Shell, use_sandbox := false, is_git_repo := true) {
+dispatch_async_worktree_term :: proc(app: ^App_State, term_id, base_path, branch: string, agent: Tui_Agent_Kind = .Shell, use_sandbox := false, is_git_repo := true) {
 	app.checkout.next_wt_seq += 1
 	job := new(Async_Wt_Job)
 	job^ = Async_Wt_Job{
@@ -8828,7 +8824,7 @@ dispatch_async_worktree_term :: proc(app: ^App_State, term_id, base_path: string
 		term_id     = strings.clone(term_id),
 		term_agent  = agent,
 		base_path   = strings.clone(base_path),
-		base_branch = strings.clone(checkout_selected_branch(&app.checkout)),
+		base_branch = strings.clone(branch),
 		wt_seq      = app.checkout.next_wt_seq,
 		is_git_repo = is_git_repo,
 		use_sandbox = use_sandbox,

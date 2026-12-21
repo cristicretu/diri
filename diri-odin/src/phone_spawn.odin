@@ -775,6 +775,8 @@ phone_worktree :: proc(dir, base, branch: string) -> (path, err: string) {
 	if _, has := git(top, "rev-parse", "--verify", "--quiet", fmt.tprintf("%s^{{commit}}", base)); !has {
 		return "", fmt.tprintf("there is no branch called %s here", base)
 	}
+	from := base // a tag may share the branch's name, and git refuses the short name then
+	if _, is_branch := git(top, "rev-parse", "--verify", "--quiet", fmt.tprintf("refs/heads/%s", base)); is_branch do from = fmt.tprintf("refs/heads/%s", base)
 	slug := strings.builder_make(context.temp_allocator)
 	for c in top[strings.last_index_byte(top, '/') + 1:] {
 		if strings.builder_len(slug) >= 32 do break
@@ -791,7 +793,8 @@ phone_worktree :: proc(dir, base, branch: string) -> (path, err: string) {
 	root := fmt.tprintf("%s/worktrees", phone_data_dir())
 	_ = diri_posix_mkdir_0700(strings.clone_to_cstring(root, context.temp_allocator))
 	path = fmt.tprintf("%s/%s-%s", root, strings.to_string(slug), tag)
-	if _, done := git(top, "worktree", "add", "-b", br, path, base); !done do return "", "git couldn't make the worktree"
+	taken := os.exists(path)
+	if _, done := git(top, "worktree", "add", "-b", br, path, from); !done && (taken || !os.exists(fmt.tprintf("%s/.git", path))) do return "", "git couldn't make the worktree"
 	return path, ""
 }
 

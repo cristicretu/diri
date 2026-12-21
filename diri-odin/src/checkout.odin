@@ -772,7 +772,8 @@ checkout_pill_label :: proc(c: ^Checkout_State, loc: Locale, out_buf: []u8) -> s
 }
 
 // Thread-safe direct-exec git worktree creator (safe to run on GCD background queue — zero main-thread beachball!)
-checkout_create_worktree_direct :: proc(repo_path, base_branch: string, seq: int, allocator := context.allocator, branch := "") -> (string, bool) {
+// On failure `why` gets git's own reason, in `allocator`.
+checkout_create_worktree_direct :: proc(repo_path, base_branch: string, seq: int, allocator := context.allocator, branch := "", why: ^string = nil) -> (string, bool) {
 	clean := strings.trim_right(path_clean(strings.trim_space(repo_path)), "/")
 	if len(clean) == 0 do return "", false
 
@@ -813,24 +814,38 @@ checkout_create_worktree_direct :: proc(repo_path, base_branch: string, seq: int
 	}
 	wt_path := fmt.tprintf("%s/%s-%s", wt_root, repo_slug, wt_tag)
 
-	state, _, _, err := proc_exec(
+	// A tag may share the branch's name, and git refuses the short name then.
+	heads := strings.concatenate({"refs/heads/", base_br}, context.temp_allocator)
+	if st, _, _, verr := proc_exec(os.Process_Desc{command = {"git", "-C", clean, "show-ref", "--verify", "--quiet", heads}}, context.temp_allocator); verr == nil && st.exited && st.exit_code == 0 {
+		base_br = heads
+	}
+
+	taken := os.exists(wt_path) // another worktree's folder is never ours
+	state, _, errb, err := proc_exec(
 		os.Process_Desc{
 			command = {"git", "-C", clean, "worktree", "add", "-b", new_branch, wt_path, base_br},
 		},
 		context.temp_allocator,
 	)
 	if err != nil || !state.exited || state.exit_code != 0 {
+		// git also reports the exit code of the repository's own post-checkout hook, which runs once the
+		// worktree is complete. When git itself fails, it removes the folder.
+		if err == nil && state.exited && !taken && os.exists(fmt.tprintf("%s/.git", wt_path)) do return strings.clone(wt_path, allocator), true
+		if why != nil do why^ = strings.clone(checkout_git_reason(string(errb)), allocator)
 		return "", false
 	}
 	return strings.clone(wt_path, allocator), true
 }
 
-// Creates an isolated git worktree (`~/.diri-odin/worktrees/<repo>-<slug>` on branch `diri/<slug>`)
-// using direct-exec argv (NO shell string concatenation!). Returns the created worktree path on success.
-checkout_create_worktree :: proc(c: ^Checkout_State, repo_path: string, allocator := context.temp_allocator) -> (string, bool) {
-	if c == nil || !c.is_git_repo do return "", false
-	c.next_wt_seq += 1
-	return checkout_create_worktree_direct(repo_path, checkout_selected_branch(c), c.next_wt_seq, allocator)
+// The line of git's error output that says what went wrong, without git's "fatal: ".
+checkout_git_reason :: proc(errs: string) -> string {
+	rest, last := errs, ""
+	for line in strings.split_lines_iterator(&rest) {
+		l := strings.trim_space(line)
+		if strings.has_prefix(l, "fatal: ") do return l[len("fatal: "):]
+		if len(l) > 0 do last = l
+	}
+	return last
 }
 
 // ── Automated Starting Checkout Proofs ───────────────────────────────────────
@@ -896,6 +911,85 @@ test_checkout_worktree_named_branch :: proc(t: ^testing.T) {
 	testing.expect(t, !bad, "an unsafe branch name is refused")
 	_, taken := checkout_create_worktree_direct(tmp, "main", 9, context.temp_allocator, "neon/prd-1-fix")
 	testing.expect(t, !taken, "a branch that exists is refused")
+}
+
+// A tag with the branch's name, a post-checkout hook that fails, and a base that isn't there.
+@(test)
+test_checkout_worktree_tag_hook_and_reason :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	tmp := fmt.tprintf("/tmp/diri-wt-tag-%d", time.to_unix_nanoseconds(time.now()))
+	defer os.remove_all(tmp)
+	git :: proc(args: ..string) -> (string, bool) {
+		cmd := make([dynamic]string, context.temp_allocator)
+		append(&cmd, "git")
+		append(&cmd, ..args)
+		state, out, _, err := proc_exec(os.Process_Desc{command = cmd[:]}, context.temp_allocator)
+		return strings.trim_space(string(out)), err == nil && state.exited && state.exit_code == 0
+	}
+	commit :: proc(tmp, m: string) -> bool {
+		_, ok := git("-C", tmp, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", m)
+		return ok
+	}
+	made: [dynamic]string
+	made.allocator = context.temp_allocator
+	defer for p in made do _ = os.remove_all(p)
+	_, iok := git("init", "-q", "-b", "release", tmp)
+	if !testing.expect(t, iok && commit(tmp, "one")) do return
+	_, tok := git("-C", tmp, "tag", "release")
+	if !testing.expect(t, tok && commit(tmp, "two")) do return
+	head, _ := git("-C", tmp, "rev-parse", "refs/heads/release")
+
+	path, ok := checkout_create_worktree_direct(tmp, "release", 21, context.temp_allocator)
+	if !testing.expect(t, ok, "a tag shares the branch's name") do return
+	append(&made, path)
+	got, _ := git("-C", path, "rev-parse", "HEAD")
+	testing.expect_value(t, got, head) // the branch, not the tag
+
+	// A base that is no local branch goes to git as it is.
+	for base, i in ([?]string{"HEAD", head[:7], "refs/heads/release", "tags/release"}) {
+		p, pok := checkout_create_worktree_direct(tmp, base, 22 + i, context.temp_allocator)
+		testing.expect(t, pok, base)
+		if pok do append(&made, p)
+	}
+
+	// The iPhone's way to the same (phone_spawn.odin).
+	pp, perr := phone_worktree(tmp, "release", "")
+	testing.expect_value(t, perr, "")
+	if len(pp) > 0 {
+		append(&made, pp)
+		pgot, _ := git("-C", pp, "rev-parse", "HEAD")
+		testing.expect_value(t, pgot, head)
+	}
+
+	// A folder that is already there is someone else's, even with a .git in it.
+	stamp := u64(time.to_unix_seconds(time.now()))
+	slug := tmp[len("/tmp/"):]
+	slug = slug[:min(len(slug), 32)]
+	for s in u64(0) ..< 10 {
+		p := fmt.tprintf("%s/worktrees/%s-%x-40", diri_data_dir(context.temp_allocator), slug, (stamp + s) & 0xFFFFF)
+		_ = os.make_directory_all(fmt.tprintf("%s/.git", p))
+		append(&made, p)
+	}
+	_, theirs := checkout_create_worktree_direct(tmp, "release", 40, context.temp_allocator)
+	testing.expect(t, !theirs, "not another worktree's folder")
+
+	why := ""
+	_, bad := checkout_create_worktree_direct(tmp, "gone", 30, context.temp_allocator, why = &why)
+	testing.expect(t, !bad)
+	testing.expect_value(t, why, "invalid reference: gone")
+
+	when ODIN_OS != .Windows {
+		hook := fmt.tprintf("%s/.git/hooks/post-checkout", tmp)
+		_ = os.make_directory_all(fmt.tprintf("%s/.git/hooks", tmp))
+		_ = os.write_entire_file(hook, transmute([]u8)string("#!/bin/sh\nexit 3\n"))
+		_, _, _, _ = proc_exec(os.Process_Desc{command = {"/bin/chmod", "+x", hook}}, context.temp_allocator)
+		p, hok := checkout_create_worktree_direct(tmp, "release", 31, context.temp_allocator)
+		testing.expect(t, hok, "the hook failed, the worktree is there")
+		if hok do append(&made, p)
+	}
+	testing.expect_value(t, checkout_git_reason("warning: refname 'x' is ambiguous.\nfatal: ambiguous object name: 'x'\n"), "ambiguous object name: 'x'")
+	testing.expect_value(t, checkout_git_reason("Preparing\nno space left\n\n"), "no space left")
+	testing.expect_value(t, checkout_git_reason(""), "")
 }
 
 // Repositories with >64 branches in packed-refs must never drop main/default, and New Worktree
