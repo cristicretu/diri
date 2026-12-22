@@ -266,6 +266,10 @@
       "type": "string",
       "description": "Prompt text to send."
      },
+     "steer": {
+      "type": "boolean",
+      "description": "Deliver the message during the session's current turn instead of after it (default false)."
+     },
      "model_id": {
       "type": "string",
       "description": "Optional model ID or @mention alias override for this turn."

@@ -480,6 +480,25 @@ thread_draft_preview :: proc(app: ^App_State, key: Td_Key) -> string {
 	return s
 }
 
+// An unsent draft for a split pane that isn't focused, with its attachments and where its caret was.
+// Quotes and pasted text aren't in the words: with nothing else in it, the draft is named by them.
+thread_draft_rest :: proc(app: ^App_State, key: Td_Key) -> (text: string, atts: []string, cursor: int) {
+	key := key
+	i := key.len > 0 ? td_find(&app.thread_drafts, td_str(&key)) : -1
+	if i < 0 do return
+	e := &app.thread_drafts.d[i]
+	text, atts, cursor = e.body.text, e.body.atts[:], e.cursor
+	if len(e.body.quotes) > 0 {
+		text = strings.trim_space(inline_drop_quote_marks(text, e.body.quotes[:]))
+		cursor = len(text)
+	}
+	if len(text) == 0 && len(atts) == 0 {
+		text = thread_draft_preview(app, key)
+		cursor = len(text)
+	}
+	return
+}
+
 // What ⌘Z in the composer belongs to: the chat itself, not its place in the sidebar.
 thread_draft_undo_key :: proc(app: ^App_State) -> i64 {
 	key := td_key_shown(app)

@@ -383,8 +383,6 @@ theme_derive :: proc(seed_in: Theme_Seed, dark: bool) -> Theme {
 	th.pressed_fill = Color{txt[0], txt[1], txt[2], dark ? 0.15 : 0.13}
 	th.tooltip_bg = Color{surf[3][0], surf[3][1], surf[3][2], 0.97}
 	th.tooltip_fg = txt
-	th.banner_bg = Color{surf[2][0], surf[2][1], surf[2][2], 0.96}
-	th.banner_border = th.border
 
 	// Status marks keep their meaning (green running, amber waiting), 3:1 against the chrome.
 	marks := surf[:3]

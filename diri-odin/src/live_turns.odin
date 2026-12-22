@@ -24,6 +24,7 @@ package diri
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:testing"
@@ -79,6 +80,7 @@ Live_Msg :: struct {
 	own:       bool,   // a turn the agent started itself
 	replay:    bool,   // picked up after a restart: its output is coming again (remote_chat_adopt.odin)
 	no_resend: bool,   // tool steer: never resend as a new turn if the running turn ended without reading it (agent_send.odin)
+	by:        string, // with `no_resend`: the session that sent it, told when it wasn't read
 	text:      string, // Codex: sent again when the turn ended before it was read
 	images:    string,
 	model:     string,
@@ -119,7 +121,7 @@ live_now_ms :: proc() -> i64 {
 
 @(private = "file")
 live_msg_destroy :: proc(m: ^Live_Msg) {
-	delete(m.key); delete(m.text); delete(m.images); delete(m.model)
+	delete(m.key); delete(m.by); delete(m.text); delete(m.images); delete(m.model)
 	m^ = {}
 }
 
@@ -340,9 +342,9 @@ daemon_submit :: proc(
 ) -> Send_Choice {
 	if len(by) == 0 && prompt_at < 0 do d.state.threads[tidx].relay_held = false // the person (or a schedule) speaks again
 	th := &d.state.threads[tidx]
-	// A message from its parent or a child says who it is from (group_chat.odin).
+	// A message from its parent or a child, and any agent's steer, says who it is from (group_chat.odin).
 	cli_prompt := cli_prompt
-	if prompt_at < 0 && len(cli_prompt) == 0 && group_relative(d, th, by) {
+	if prompt_at < 0 && len(cli_prompt) == 0 && (group_relative(d, th, by) || (no_queue && len(by) > 0)) {
 		asked := prompt
 		if by == th.parent_id && len(th.result_schema) > 0 do asked = fmt.tprintf("%s\n\nWhen you are done, hand in the new result with diri_submit_result, in the same shape as before.", prompt) // session_result.odin
 		cli_prompt = fam_frame_message(.Message, fam_session_title(d, by), by, asked)
@@ -372,7 +374,7 @@ daemon_submit :: proc(
 	} else {
 		if prompt_at < 0 do group_task_from(th, by)
 		group_relay_taken(&d.state, th.id)
-		daemon_launch_thread_turn(d, tidx, spec, prompt, cwd, atts, is_new, user_mention = prompt_at < 0 ? fam_from_mention(th, by) : {}, cli_prompt_override = relayed, turn_by = turn_by, prompt_at = prompt_at)
+		daemon_launch_thread_turn(d, tidx, spec, prompt, cwd, atts, is_new, user_mention = prompt_at < 0 ? fam_from_mention(th, by, no_queue) : {}, cli_prompt_override = relayed, turn_by = turn_by, prompt_at = prompt_at)
 	}
 	return choice
 }
@@ -419,8 +421,9 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 	l.await_suggestion = false
 	delete(l.suggestion)
 	l.suggestion = ""
-	fam_turn_started(th, turn_by)
-	m.idx = daemon_append_turn(d, th, spec, prompt, cwd, atts, prompt_at < 0 ? fam_from_mention(th, by) : {}, false, prompt_at)
+	if m.no_resend do m.by = strings.clone(by)
+	fam_turn_started(th, turn_by, keep_report = was_busy)
+	m.idx = daemon_append_turn(d, th, spec, prompt, cwd, atts, prompt_at < 0 ? fam_from_mention(th, by, no_resend) : {}, false, prompt_at)
 	th.running = true
 	l.idle = false
 	l.idle_ms = 0
@@ -437,6 +440,7 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 @(private = "file")
 live_point_at :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, idx: int) {
 	now := diri_now_unix()
+	fam_turn_report_clear(th)
 	job.live.await_suggestion = false
 	delete(job.live.suggestion)
 	job.live.suggestion = ""
@@ -522,11 +526,12 @@ live_take_all :: proc(d: ^Daemon, job: ^Daemon_Job) {
 }
 
 // Drops unread tool steers (`no_resend`) once the running turn ended without reading them:
-// removes their unanswered message pair from the chat and tells the parent (agent_send.odin).
+// removes their unanswered message pair from the chat and tells the sessions that sent them (agent_send.odin).
 live_drop_no_resend :: proc(d: ^Daemon, job: ^Daemon_Job) -> int {
 	l := &job.live
 	tidx := store_find_thread(&d.state, job.thread_id)
 	dropped := 0
+	senders := make([dynamic]string, context.temp_allocator)
 	i := 0
 	for i < len(l.msgs) {
 		m := &l.msgs[i]
@@ -535,6 +540,9 @@ live_drop_no_resend :: proc(d: ^Daemon, job: ^Daemon_Job) -> int {
 			continue
 		}
 		asst_idx := m.idx
+		sender := m.by
+		if len(sender) == 0 && tidx >= 0 do sender = d.state.threads[tidx].parent_id // handed over by a daemon that let only the parent steer
+		if len(sender) > 0 && !slice.contains(senders[:], sender) do append(&senders, strings.clone(sender, context.temp_allocator))
 		live_msg_destroy(m)
 		ordered_remove(&l.msgs, i)
 		dropped += 1
@@ -563,12 +571,9 @@ live_drop_no_resend :: proc(d: ^Daemon, job: ^Daemon_Job) -> int {
 	}
 	if dropped > 0 && tidx >= 0 {
 		th := &d.state.threads[tidx]
-		if len(th.parent_id) > 0 {
-			parent := strings.clone(th.parent_id, context.temp_allocator)
-			cid := strings.clone(th.id, context.temp_allocator)
-			mid := strings.clone(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID, context.temp_allocator)
-			group_relay_post(d, parent, cid, mid, AGENT_STEER_UNREAD, .Message, agent_only = true)
-		}
+		cid := strings.clone(th.id, context.temp_allocator)
+		mid := strings.clone(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID, context.temp_allocator)
+		for to in senders do group_relay_post(d, to, cid, mid, AGENT_STEER_UNREAD, .Message, agent_only = true)
 		daemon_save_state(d)
 		daemon_broadcast_state(d)
 	}
@@ -645,6 +650,7 @@ live_settle :: proc(d: ^Daemon, job: ^Daemon_Job, next_is_new: bool) {
 	_ = daemon_notify_completion_on_finish(d, th.id, job.stopped_by_user, job.exit_code)
 	th = daemon_deliver_to_parent(d, job)
 	fam_turn_finished(d, th, job)
+	fam_turn_report_clear(th)
 	th.relay_check = true // group_chat.odin
 	if job.failed do auto_resume_on_finish(th, job, th.updated_at) // the connection went; auto_resume.odin
 	l.drain = len(th.queued) > 0 && !job.stopped_by_user && th.limit.resume_at == 0 && !auto_resume_holds_queue(th, job)
@@ -989,6 +995,10 @@ live_write_msgs :: proc(sb: ^strings.Builder, job: ^Daemon_Job) {
 		if i > 0 do strings.write_byte(sb, ',')
 		fmt.sbprintf(sb, `{{"idx":%d,"taken":%v,"own":%v,"no_resend":%v,"effort":%d,"key":`, m.idx, m.taken, m.own, m.no_resend, int(m.effort))
 		json_write_str(sb, m.key)
+		if len(m.by) > 0 {
+			strings.write_string(sb, `,"by":`)
+			json_write_str(sb, m.by)
+		}
 		strings.write_string(sb, `,"model":`)
 		json_write_str(sb, m.model)
 		strings.write_string(sb, `,"text":`)
@@ -1006,7 +1016,7 @@ live_read_msgs :: proc(o: json.Object, job: ^Daemon_Job) {
 		mo := v.(json.Object) or_continue
 		append(&job.live.msgs, Live_Msg{
 			idx = json_obj_int(mo, "idx", -1), taken = json_obj_bool(mo, "taken", true), own = json_obj_bool(mo, "own", false),
-			no_resend = json_obj_bool(mo, "no_resend", false),
+			no_resend = json_obj_bool(mo, "no_resend", false), by = strings.clone(json_obj_str(mo, "by", "")),
 			effort = Effort_Level(clamp(json_obj_int(mo, "effort", 0), 0, int(max(Effort_Level)))),
 			key = strings.clone(json_obj_str(mo, "key", "")), model = strings.clone(json_obj_str(mo, "model", "")),
 			text = strings.clone(json_obj_str(mo, "text", "")), images = strings.clone(json_obj_str(mo, "images", "")),

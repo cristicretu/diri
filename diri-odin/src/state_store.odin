@@ -418,6 +418,7 @@ Store_Thread :: struct {
 	commands:                string, // commands its agent left running (live_commands_write)
 	turn_by:                 string, // session that started the latest turn; "" = the person, a schedule or an event (term_family.odin)
 	task_by:                 string, // who gave its agent the work it is on: "" = the person, or its parent session (group_chat.odin)
+	turn_reported_targets:   [dynamic]string, // daemon only, never saved: targets that already got a terminal report_to_parent this turn (term_family.odin)
 	result_schema:           string, // JSON Schema its result must match, "" = none asked for (session_result.odin)
 	result:                  string, // the JSON it handed in, "" = not yet
 	notify_on_completion:    bool,   // diri_open_session(notify_on_completion=true): wake notify_caller_id when run finishes
@@ -515,6 +516,8 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.commands)
 	delete(t.turn_by)
 	delete(t.task_by)
+	for s in t.turn_reported_targets do delete(s)
+	delete(t.turn_reported_targets)
 	delete(t.result_schema)
 	delete(t.claude_style)
 	delete(t.result)

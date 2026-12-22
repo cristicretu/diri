@@ -531,6 +531,7 @@ app_init :: proc() {
 		runtime.mem_zero(&g_app, size_of(g_app)) // field by field: a whole App_State literal would be built on the stack first
 	}
 	g_app_inited = true
+	temp_arena_use_pages() // bg_temp.odin: a snapshot's scratch goes back to the system after it is read
 	g_app.locale = .EN
 	g_app.dark_mode = true
 	g_app.theme_preset = .Neutral
@@ -4207,8 +4208,9 @@ measure_chat_content_height :: proc(
 		}
 		cy += setup_cards_height_trailing(live, max(60.0, col_w - reply_inset)) // setup_card.odin
 		cy += limit_banner_h(live) // usage_limit.odin
-		cy += turn_resume_banner_h(app, live, col_w) // turn_resume.odin
-		cy += chat_error_h(app, live, col_w, sm.body_pt) // chat_error_card.odin
+		cy += turn_resume_banner_h(app, live, col_w - reply_inset) // turn_resume.odin
+		cy += chat_notice_head_h(live) // chat_notice.odin
+		cy += chat_error_h(app, live, col_w - reply_inset, sm.body_pt) // chat_error_card.odin
 		cy += queue_chat_height(live, col_w, sm.body_pt) // queue_chat.odin
 		cy += cgo_room(live.id, from, n) // composer_go.odin: only the chat the box is in has any
 	} else if a != nil {
@@ -4379,7 +4381,7 @@ app_frame :: proc "c" (
 		if msg_actions_tick(&g_app, dt) do voice_fast_anim = true // message hover actions (message_actions.odin)
 		// Auto-speak freshly finished replies in chats with read-aloud enabled (global All_Chats or per-chat toggle).
 		if g_app.voice.speak_mode != .Off {
-			for &th in g_app.client.state.threads {
+			for &th, ti in g_app.client.state.threads {
 				last_from_user := true
 				last_text_len := 0
 				if len(th.messages) > 0 {
@@ -4387,7 +4389,7 @@ app_frame :: proc "c" (
 					last_from_user = lm.from_user
 					last_text_len = len(lm.text)
 				}
-				if voice_poll_thread_completion(&g_app.voice, th.id, th.running, len(th.messages), last_from_user, last_text_len) && !g_app.voice.tts_interrupted_by_user {
+				if voice_poll_thread_completion(&g_app.voice, th.id, th.running, len(th.messages), last_from_user, last_text_len, ti) && !g_app.voice.tts_interrupted_by_user {
 					last_m := &th.messages[len(th.messages) - 1]
 					spoken := voice_prepare_reply_for_tts(&g_app.voice, last_m.text, context.temp_allocator)
 					if len(spoken) > 0 {
@@ -4527,6 +4529,7 @@ app_frame :: proc "c" (
 		sp := &g_app.splits[active_si]
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
+		composer_rest_heights(&g_app, sp, &g_app.split_vis) // composer_rest.odin
 		comp_h = cgo_dock_h(&g_app, composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments))) // composer_go.odin
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
@@ -4644,6 +4647,8 @@ app_frame :: proc "c" (
 		if active_si < 0 {
 			chat_above_pad += fam_line_pad(&g_app, active_live) // family_line.odin
 			chat_above_pad += todo_dock_pad(active_live) // agent_events_ui.odin
+		} else {
+			chat_above_pad += msg_edit_pad(active_live) // message_actions.odin
 		}
 	}
 	model_notice := gemini_banner(active_live, comp_r, chat_above_pad, g_app.locale)
@@ -5394,7 +5399,8 @@ app_frame :: proc "c" (
 					behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(min(cmd_count, 8)))
 				}
 				pp_sync(&g_app)
-				if eres.handled || pp_is_open(&g_app) do continue // never the composer under the project menu
+				tfp_sync(&g_app)
+				if eres.handled || g_app.beh.overlay_count > 0 do continue // never leak edit keys under an open overlay
 			}
 			if active_is_note && g_app.beh.overlay_count == 0 {
 				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil && note_editor_claims_key(ed, ev) {
@@ -6007,7 +6013,7 @@ app_frame :: proc "c" (
 						}
 					}
 				case ID_MODE_MENU:
-					pick, close := model_line_click(ev.x, ev.y)
+					pick, close := model_line_click(ev.x, ev.y, int(ev.key), ev.mods)
 					if len(pick) > 0 do select_model_id(&g_app, pick)
 					if len(pick) > 0 || close do behavior_dismiss_top(&g_app.beh)
 				case ID_CONTEXT_MENU:
@@ -6835,6 +6841,7 @@ app_frame :: proc "c" (
 		sp := &g_app.splits[active_si]
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
+		composer_rest_heights(&g_app, sp, &g_app.split_vis) // composer_rest.odin
 		comp_h = composer_shown_h(cgo_dock_h(&g_app, composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments))), composer_h_key(is_home, g_app.active_agent, active_si))
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
@@ -6849,7 +6856,7 @@ app_frame :: proc "c" (
 		f_col_x, f_col_w := split_body_x(&g_app.split_vis, sp.focused) + f_inset, g_app.split_vis.pane_body_w[sp.focused] - f_inset
 		f_is_chat := sp.panes[sp.focused] >= 0 && sp.panes[sp.focused] < g_app.agent_count && row_kind(&g_app.agents[sp.panes[sp.focused]]) == .Chat
 		anim |= cgo_frame(&g_app, (is_home || active_no_composer || !f_is_chat) ? nil : active_live, true, f_col_x, f_col_w, dt) // composer_go.odin: the focused pane's lines
-		notice_pad := gemini_banner(active_live, comp_r, 0, g_app.locale).pad
+		notice_pad := gemini_banner(active_live, comp_r, 0, g_app.locale).pad + msg_edit_pad(active_live)
 		g_app.split_vis.pane_vp_rects[sp.focused].h = max(0, g_app.split_vis.pane_vp_rects[sp.focused].h - notice_pad)
 		chat_vp = g_app.split_vis.pane_vp_rects[sp.focused]
 		pr := g_app.split_vis.pane_rects[sp.focused]
@@ -7102,6 +7109,7 @@ app_frame :: proc "c" (
 	if canvas_on do canvas_draw(&dl, &g_app, &th, canvas_frame_make(sheet, lay.sidebar_clip_r, width, height, hdr_h, hdr_cy, toolbar_text_x(sheet.x, sb_toggle_r), sb_toggle_r), blocked)
 	live_q0 := dl.count
 	chat_error_frame_begin() // chat_error_card.odin
+	g_msg_act.edit_x_r = {} // message_actions.odin
 	turn_resume_frame_begin() // turn_resume.odin
 	setup_card_frame_begin() // setup_card.odin
 	sheet_mx, sheet_my := mx, my
@@ -7345,6 +7353,11 @@ app_frame :: proc "c" (
 
 				// Bottom composer per pane (focused pane = full interactive composer; unfocused = quiet clickable card)
 				if is_foc {
+					if p_live != nil { // what stands over the box, like the single chat's
+						p_edit := msg_edit_pad(p_live)
+						if p_edit > 0 do msg_edit_draw_notice(&dl, p_comp, p_comp.y, &th, mx, my, blocked) // message_actions.odin
+						gemini_banner_draw(&dl, gemini_banner(p_live, p_comp, p_edit, g_app.locale), &th, mx, my, blocked)
+					}
 					p_ph := comp.busy ? tr(g_app.locale, .Followup_Placeholder) : tr(g_app.locale, .Reply_Placeholder)
 					pc_att_r, pc_mode_r, pc_send_r: Rect
 					p_cgo_r, p_cgo_clip, p_cgo_anim := cgo_box_frame(&g_app, p_comp, dt) // composer_go.odin
@@ -7389,23 +7402,8 @@ app_frame :: proc "c" (
 					}
 					tips_composer(&g_app, pc_att_r, pc_mode_r, pc_send_r, comp, blocked)
 					composer_footer_draw(&dl, &g_app, pc_mode_r, p_comp, p_live, false, cur_model.provider, &th, mx, my, blocked) // permissions, schedule, context
-					if p_live != nil do msg_edit_draw_banner(&dl, p_comp, &th, mx, my, blocked)
 				} else {
-					// Same shape as the focused composer (box, then the model under it) so focus moving
-					// between panes doesn't reshape them; only the controls are left out.
-					pm := model_spec_by_id(p_live != nil ? p_live.model_id : "")
-					pg := composer_geom_chip(p_comp, g_app.size_tier, model_chip(pm)) // composer_split.odin
-					if p_blur {
-						draw_rect(&dl, pg.box, composer_box_fill(&th, true), COMPOSER_RADIUS, composer_box_border(&th, false, true), 1.0)
-					} else {
-						draw_surface(&dl, pg.box, 2, COMPOSER_RADIUS, &th, 0)
-					}
-					p_unsent := thread_draft_preview(&g_app, td_key_agent(&g_app, ai)) // thread_drafts.odin
-					if privacy_mode_active() && len(p_unsent) > 0 do p_unsent = privacy_redact_text(p_unsent, context.temp_allocator)
-					tx := pg.box.x + COMPOSER_TEXT_PAD_L
-					tw := max(20, pg.box.w - COMPOSER_TEXT_PAD_L - composer_text_inset_r(pg.btn_h))
-					draw_text_ellipsized(&dl, len(p_unsent) > 0 ? p_unsent : tr(g_app.locale, .Reply_Placeholder), tx, Rect{tx, pg.by + (pg.btn_h - COMPOSER_LINE_H) * 0.5, tw, COMPOSER_LINE_H}, tw, sm.body_pt - 0.5, len(p_unsent) > 0 ? th.text : th.text_muted, .Regular)
-					draw_model_chip(&dl, pg.model, model_chip(pm), false, &th) // model_line.odin
+					composer_rest_draw(&dl, &g_app, pi, ai, p_live, p_comp, p_blur, &th) // composer_rest.odin
 				}
 			}
 			split_bodies_settle(vis)
@@ -7729,7 +7727,6 @@ app_frame :: proc "c" (
 			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, comp, blocked)
 			composer_footer_draw(&dl, &g_app, drawn_mode_r, comp_r, active_live, is_home, cur_model.provider, &th, mx, my, blocked) // composer_footer.odin
 			home_send_mark_hi(&dl, is_home && active_si < 0)
-			if !is_home do msg_edit_draw_banner(&dl, comp_r, &th, mx, my, blocked)
 			if comp_pane_vis {
 				cua_computer_draw_pane(&dl, &th, active_tid, comp_pane_r, hdr_h, toolbar_corner_rect(sheet, width, sb_toggle_r, hdr_cy), mx, my, blocked)
 			}
@@ -8045,7 +8042,7 @@ app_frame :: proc "c" (
 
 		switch ov.id {
 		case ID_MODE_MENU:
-			anim |= model_line_draw(&dl, mode_btn_r, sheet, sheet_drawn_rect(sheet, width, height), mx, my, &th, dt, true) // its own entrance, not overlay_scale
+			anim |= model_line_draw(&dl, mode_btn_r, sheet, sheet_drawn_rect(sheet, width, height), mx, my, &th, dt, true, out_ime_rect) // its own entrance, not overlay_scale
 
 		case ID_CMD_MENU:
 			draw_rect(&dl, Rect{0, 0, width, height}, th.backdrop)

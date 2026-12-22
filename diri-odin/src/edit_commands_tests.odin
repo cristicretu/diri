@@ -57,6 +57,21 @@ test_edit_route_surface :: proc(t: ^testing.T) {
 	pal.focused_id = ID_CMD_INPUT
 	testing.expect_value(t, edit_route_surface(pal), Edit_Surface.Cmd_Palette)
 
+	mode := base
+	mode.overlay_count = 1
+	mode.mode_menu_open = true
+	testing.expect_value(t, edit_route_surface(mode), Edit_Surface.Model_Line)
+
+	smod := base
+	smod.sched_page = true
+	smod.sched_model_open = true
+	testing.expect_value(t, edit_route_surface(smod), Edit_Surface.Model_Picker)
+
+	tfp := base
+	tfp.overlay_count = 1
+	tfp.focused_id = ID_TERM_FONT_FILTER
+	testing.expect_value(t, edit_route_surface(tfp), Edit_Surface.Term_Font_Filter)
+
 	settings := base
 	settings.overlay_count = 1
 	testing.expect_value(t, edit_route_surface(settings), Edit_Surface.None)
@@ -207,6 +222,59 @@ test_edit_commands_fields_terminal_and_undo :: proc(t: ^testing.T) {
 	term_feed(ts, transmute([]u8)string("first line\r\nsecond line"), 1.0)
 	term_select_all(ts)
 	testing.expect_value(t, term_extract_selected_text(ts, context.temp_allocator), "first line\nsecond line")
+
+	// Terminal font picker: ⌘A/⌘C/⌘X/⌘V/⌘Z all work on its filter field.
+	field_clear(&g_tfp.field)
+	app.beh.overlay_count = 1
+	app.beh.overlays[0] = Overlay_Layer{id = ID_TERM_FONT_MENU, kind = .Dropdown}
+	app.beh.focused_id = ID_TERM_FONT_FILTER
+	type_into(app, &g_tfp.field, "JetBrains", 40.0)
+	testing.expect(t, edit_dispatch(app, .Select_All, {}).handled)
+	testing.expect(t, edit_dispatch(app, .Cut, {}).handled)
+	testing.expect_value(t, clip(), "JetBrains")
+	testing.expect_value(t, field_str(&g_tfp.field), "")
+	testing.expect(t, edit_dispatch(app, .Undo, {}).handled)
+	testing.expect_value(t, field_str(&g_tfp.field), "JetBrains")
+	clip_set("Fira Code")
+	testing.expect(t, edit_dispatch(app, .Select_All, {}).handled)
+	testing.expect(t, edit_dispatch(app, .Paste, {}).handled)
+	testing.expect_value(t, field_str(&g_tfp.field), "Fira Code")
+	field_clear(&g_tfp.field)
+	app.beh.overlay_count = 0
+	app.beh.focused_id = ID_COMPOSER_INPUT
+
+	// ⌘Y History palette: ⌘A/⌘C/⌘X/⌘V/⌘Z/⌘⇧Z work on its search field.
+	g_hist.open = true
+	g_hist.serial += 1
+	field_clear(&g_hist.field)
+	app.elapsed_sec = 50.0
+	hev := Event{kind = .Text, text_len = 5}
+	copy(hev.text[:], "hello")
+	_ = history_event(app, hev)
+	testing.expect_value(t, field_str(&g_hist.field), "hello")
+	_ = history_event(app, Event{kind = .Key_Down, key = .A, mods = MOD_CMD})
+	_ = history_event(app, Event{kind = .Key_Down, key = .X, mods = MOD_CMD})
+	testing.expect_value(t, clip(), "hello")
+	testing.expect_value(t, field_str(&g_hist.field), "")
+	app.elapsed_sec = 52.0
+	_ = history_event(app, Event{kind = .Key_Down, key = .Z, mods = MOD_CMD})
+	testing.expect_value(t, field_str(&g_hist.field), "hello")
+	_ = history_event(app, Event{kind = .Key_Down, key = .Z, mods = MOD_CMD | MOD_SHIFT})
+	testing.expect_value(t, field_str(&g_hist.field), "")
+	_ = history_event(app, Event{kind = .Key_Down, key = .V, mods = MOD_CMD})
+	testing.expect_value(t, field_str(&g_hist.field), "hello")
+	g_hist.open = false
+	field_clear(&g_hist.field)
+
+	// Diff find: ⌘← and ⌘⌫ reach the field instead of being dropped.
+	df := Diff_Find{open = true, focused = true}
+	dv := Diff_View{}
+	_ = field_append_text(&df.field, "alpha beta", false)
+	testing.expect(t, diff_find_handle_key(&df, &dv, Event{kind = .Key_Down, key = .Left, mods = MOD_CMD}))
+	testing.expect_value(t, field_cursor(&df.field), 0)
+	testing.expect(t, diff_find_handle_key(&df, &dv, Event{kind = .Key_Down, key = .Right, mods = MOD_CMD}))
+	testing.expect(t, diff_find_handle_key(&df, &dv, Event{kind = .Key_Down, key = .Backspace, mods = MOD_CMD}))
+	testing.expect_value(t, field_str(&df.field), "")
 }
 
 @(test)

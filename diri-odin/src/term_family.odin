@@ -56,8 +56,14 @@ fam_session_title :: proc(d: ^Daemon, id: string) -> string {
 	return ""
 }
 
+@(thread_local)
+g_fam_post_test_hook: proc(d: ^Daemon, to, from, text: string, kind: Fam_Message_Kind, status: string) -> bool
+
 // Types a message into a terminal parent. False when `to` isn't a terminal.
 fam_post :: proc(d: ^Daemon, to, from, text: string, kind: Fam_Message_Kind, status := "") -> bool {
+	when ODIN_TEST {
+		if g_fam_post_test_hook != nil do return g_fam_post_test_hook(d, to, from, text, kind, status)
+	}
 	if _, ok := fam_row(to); !ok do return false
 	framed := fam_frame_message(kind, fam_session_title(d, from), from, text, status)
 	sb := strings.builder_make(context.temp_allocator)
@@ -257,17 +263,47 @@ fam_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) -> bool {
 // Queued_Message.by carry it, saved with the state.
 
 // Who a turn about to start belongs to. A steer goes on with the running turn, so one the parent
-// started stays the parent's even when the person steers it. The limit resume and the answer to a
+// started stays the parent's even when the person steers it, and a session that isn't its parent never
+// takes a turn over: its answer goes to whoever asked for it. The limit resume and the answer to a
 // question keep the turn's starter the same way.
 fam_turn_by :: proc(d: ^Daemon, th: ^Store_Thread, by: string, steer: bool) -> string {
 	by := by
 	busy := th.running || daemon_find_job(d, th.id) >= 0
 	if steer && busy && len(th.parent_id) > 0 && th.turn_by == th.parent_id do by = th.turn_by
+	else if steer && th.running && len(by) > 0 && by != th.parent_id do by = th.turn_by
 	return strings.clone(by, context.temp_allocator)
 }
 
-fam_turn_started :: proc(th: ^Store_Thread, by: string) {
+// Whether a report_to_parent status ends the child's work (unlike mid-turn "update").
+fam_report_status_is_terminal :: proc(status: string) -> bool {
+	switch strings.trim_space(status) {
+	case "", "done", "blocked", "failed":
+		return true
+	}
+	return false
+}
+
+fam_turn_report_record :: proc(th: ^Store_Thread, target_id: string) {
+	if th == nil || len(target_id) == 0 do return
+	for s in th.turn_reported_targets do if s == target_id do return
+	append(&th.turn_reported_targets, strings.clone(target_id))
+}
+
+fam_turn_reported :: proc(th: ^Store_Thread, target_id: string) -> bool {
+	if th == nil || len(target_id) == 0 do return false
+	for s in th.turn_reported_targets do if s == target_id do return true
+	return false
+}
+
+fam_turn_report_clear :: proc(th: ^Store_Thread) {
+	if th == nil do return
+	for s in th.turn_reported_targets do delete(s)
+	clear(&th.turn_reported_targets)
+}
+
+fam_turn_started :: proc(th: ^Store_Thread, by: string, keep_report := false) {
 	th.stopped = false
+	if !keep_report do fam_turn_report_clear(th)
 	if th.turn_by == by do return
 	old := th.turn_by
 	th.turn_by = strings.clone(by)
@@ -277,6 +313,7 @@ fam_turn_started :: proc(th: ^Store_Thread, by: string) {
 // daemon_finish_job, after a usage limit had its say: a paused turn's reply comes when it resumes.
 fam_turn_finished :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job) {
 	if th.notify_completion_sent && th.notify_caller_id == th.parent_id do return
+	if fam_turn_reported(th, th.parent_id) do return
 	if len(th.parent_id) == 0 || th.turn_by != th.parent_id do return
 	if job.stopped_by_user || th.limit.resume_at > 0 do return
 	if job.msg_idx < 0 || job.msg_idx >= len(th.messages) do return
@@ -287,10 +324,22 @@ fam_turn_finished :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job) {
 
 // report_to_parent when the parent is a terminal. False otherwise.
 fam_report_op :: proc(d: ^Daemon, parent, child, summary: string, obj: json.Object) -> bool {
-	if _, ok := fam_row(parent); !ok do return false
+	when ODIN_TEST {
+		if g_fam_post_test_hook == nil {
+			if _, ok := fam_row(parent); !ok do return false
+		}
+	} else {
+		if _, ok := fam_row(parent); !ok do return false
+	}
 	text := summary
 	if det := strings.trim_space(json_obj_str(obj, "details", "")); len(det) > 0 do text = fmt.tprintf("%s\n\n%s", summary, det)
-	return fam_post(d, parent, child, text, .Report, json_obj_str(obj, "status", ""))
+	status := strings.trim_space(json_obj_str(obj, "status", "done"))
+	if fam_report_status_is_terminal(status) {
+		if ci := store_find_thread(&d.state, child); ci >= 0 && len(d.state.threads[ci].result_schema) > 0 && len(d.state.threads[ci].result) > 0 {
+			text = result_with_reply(&d.state.threads[ci], text)
+		}
+	}
+	return fam_post(d, parent, child, text, .Report, status)
 }
 
 // The model whose logo a terminal's message carries in a chat.

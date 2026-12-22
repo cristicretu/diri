@@ -157,6 +157,10 @@ fam_line_pad :: proc(app: ^App_State, th: ^Store_Thread) -> f32 {
 	key := fam_key(th.id)
 	if g.pad_for == key do return g.pad
 	g.pad_for, g.pad = key, 0
+	if ep := msg_edit_pad(th); ep > 0 { // message_actions.odin: what the box is for comes first
+		g.pad = ep
+		return g.pad
+	}
 	if g.to_len > 0 && g.to_from == key && fam_to(app) >= 0 {
 		g.pad = FAM_LINE_H + FAM_LINE_GAP
 		return g.pad
@@ -194,6 +198,11 @@ fam_line_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, comp
 	g := &g_fam
 	if live == nil || fam_line_pad(app, live) <= 0 {
 		g.open = false
+		return
+	}
+	if msg_edit_pad(live) > 0 {
+		g.open = false
+		msg_edit_draw_notice(dl, comp_r, bottom, th, mx, my, blocked)
 		return
 	}
 	box := Rect{comp_r.x + FAM_INSET, bottom - FAM_LINE_GAP - FAM_LINE_H, comp_r.w - FAM_INSET * 2, FAM_LINE_H}

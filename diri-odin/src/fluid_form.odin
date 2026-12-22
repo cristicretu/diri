@@ -597,7 +597,8 @@ ff_line_draw :: proc(dl: ^Draw_List, r: Rect, f: ^Text_Field, placeholder: strin
 	ch := pt + 4
 	cy := r.y + (r.h - ch) * 0.5
 	if len(txt) == 0 && len(marked) == 0 {
-		draw_text_ellipsized(dl, placeholder, r.x, r, r.w, pt, th.text_muted, style)
+		px := r.x + (focused ? 3.5 : 0.0)
+		draw_text_ellipsized(dl, placeholder, px, r, max(0, r.w - (px - r.x)), pt, th.text_muted, style)
 		if focused {
 			if caret_visible(r.x, cy, 1.5, ch) do draw_rect(dl, Rect{r.x, cy, 1.5, ch}, ff_alpha(th.text, 0.8), 0.75)
 			out_ime^ = {r.x, cy, 2, ch}
@@ -611,7 +612,9 @@ ff_line_draw :: proc(dl: ^Draw_List, r: Rect, f: ^Text_Field, placeholder: strin
 	c := field_cursor(f)
 	cx := measure_text(txt[:c], pt, style) + measure_text(marked, pt, style)
 	x0 = r.x - max(0, cx - (r.w - 4))
-	if lo, hi, has := field_sel_range(f); has {
+	lo, hi, has := field_sel_range(f)
+	show_sel := has && len(marked) == 0
+	if show_sel {
 		a, b := measure_text(txt[:lo], pt, style), measure_text(txt[:hi], pt, style)
 		draw_rect(dl, Rect{x0 + a, cy - 1, b - a, ch + 2}, th.dark ? FF_SEL_DARK : FF_SEL_LIGHT, 3)
 	}
@@ -622,7 +625,7 @@ ff_line_draw :: proc(dl: ^Draw_List, r: Rect, f: ^Text_Field, placeholder: strin
 		x += w
 	}
 	draw_text_centered_y(dl, txt[c:], x, r, pt, th.text, style)
-	if caret_visible(x, cy, 1.5, ch) do draw_rect(dl, Rect{x, cy, 1.5, ch}, ff_alpha(th.text, 0.8), 0.75)
+	if !show_sel && caret_visible(x, cy, 1.5, ch) do draw_rect(dl, Rect{x, cy, 1.5, ch}, ff_alpha(th.text, 0.8), 0.75)
 	out_ime^ = {x, cy, 2, ch}
 	return
 }

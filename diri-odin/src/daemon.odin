@@ -1129,7 +1129,9 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 
 	// A session writing to the agent that opened it: that agent gets it like a reply, after its
 	// turn, and the person's chat and follow-up queue don't show it as if they had typed it.
-	if !is_new_thread && len(by) > 0 && len(atts) == 0 && !json_obj_bool(obj, "ask_answer", false) && daemon_child_of(d, by, d.state.threads[tidx].id) {
+	// A steer into a running turn goes the way every steer does.
+	cuts_in := from_tool && req_mode == .Steer && agent_send_busy(d, &d.state.threads[tidx])
+	if !cuts_in && !is_new_thread && len(by) > 0 && len(atts) == 0 && !json_obj_bool(obj, "ask_answer", false) && daemon_child_of(d, by, d.state.threads[tidx].id) {
 		to := strings.clone(d.state.threads[tidx].id, context.temp_allocator)
 		from_model := fam_sender_model(by)
 		if ci := store_find_thread(&d.state, by); ci >= 0 do from_model = d.state.threads[ci].model_id
@@ -1738,17 +1740,25 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		parent_id := json_obj_str(obj, "parent_session_id", "")
 		child_id := json_obj_str(obj, "child_session_id", json_obj_str(obj, "session_id", ""))
 		summary := strings.trim_space(json_obj_str(obj, "summary", ""))
-		if len(summary) > 0 && !fam_report_op(d, parent_id, child_id, summary, obj) {
-			if pi := store_find_thread(&d.state, parent_id); pi >= 0 {
+		status := strings.trim_space(json_obj_str(obj, "status", "done"))
+		delivered := false
+		if len(summary) > 0 {
+			if fam_report_op(d, parent_id, child_id, summary, obj) {
+				delivered = true
+			} else if pi := store_find_thread(&d.state, parent_id); pi >= 0 {
 				sender_mid := DEFAULT_MODEL_ID
-				if ci := store_find_thread(&d.state, child_id); ci >= 0 {
+				ci := store_find_thread(&d.state, child_id)
+				if ci >= 0 {
 					sender_mid = d.state.threads[ci].model_id
 				} else {
 					sender_mid = fam_sender_model(child_id) // a terminal
 				}
 				text := summary
 				if det := strings.trim_space(json_obj_str(obj, "details", "")); len(det) > 0 do text = fmt.tprintf("%s\n\n%s", summary, det)
-				if st := json_obj_str(obj, "status", "done"); st == "blocked" || st == "failed" do text = fmt.tprintf("(%s) %s", st, text)
+				if status == "blocked" || status == "failed" do text = fmt.tprintf("(%s) %s", status, text)
+				if fam_report_status_is_terminal(status) && ci >= 0 && len(d.state.threads[ci].result_schema) > 0 && len(d.state.threads[ci].result) > 0 {
+					text = result_with_reply(&d.state.threads[ci], text)
+				}
 				append(&d.state.threads[pi].messages, Store_Message{
 					from_user = false,
 					model_id  = strings.clone(sender_mid),
@@ -1767,6 +1777,15 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 				d.state.threads[pi].relay_check = true
 				daemon_save_state(d)
 				daemon_broadcast_state(d)
+				delivered = true
+			}
+		}
+		if delivered && fam_report_status_is_terminal(status) {
+			if ci := store_find_thread(&d.state, child_id); ci >= 0 {
+				cth := &d.state.threads[ci]
+				if len(cth.result_schema) == 0 || len(cth.result) > 0 {
+					fam_turn_report_record(cth, parent_id)
+				}
 			}
 		}
 		daemon_send_line(client_fd, `{"ev":"mcp_result","ok":true}`)
@@ -2405,6 +2424,10 @@ daemon_notify_completion_on_finish :: proc(d: ^Daemon, child_id: string, stopped
 	if !th.notify_on_completion || th.notify_completion_sent do return false
 	if len(th.notify_caller_id) == 0 || th.notify_caller_id == th.id do return false
 	if th.limit.resume_at > 0 do return false // paused on usage limit: notify once the resumed run finishes
+	if fam_turn_reported(th, th.notify_caller_id) {
+		th.notify_completion_sent = true
+		return false
+	}
 
 	th.notify_completion_sent = true
 
@@ -2446,7 +2469,7 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 		tidx = store_find_thread(&d.state, job.thread_id)
 		th = &d.state.threads[tidx]
 		msg = &th.messages[job.msg_idx]
-	} else if !(th.notify_completion_sent && th.notify_caller_id == th.parent_id) {
+	} else if !(th.notify_completion_sent && th.notify_caller_id == th.parent_id) && !fam_turn_reported(th, th.parent_id) {
 		if relay, failed := daemon_child_reply_kind(th, job, msg); relay && !job.stopped_by_user && (len(strings.trim_space(msg.text)) > 0 || failed || len(th.result_schema) > 0) {
 		// Untagged: only the parent's agent asked, so only it gets the reply. Nothing is drawn in the
 		// person's chat, and a turn the person ran in the child's own chat isn't sent up at all.
@@ -2511,7 +2534,7 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 	th = &d.state.threads[store_find_thread(&d.state, job.thread_id)]
 	if len(th.parent_id) > 0 do group_relay_check(&d.state, th.parent_id) // group_chat.odin
 	// It answered something one of its children asked: the answer goes back down (group_chat.odin).
-	if by := th.turn_by; !job.stopped_by_user && len(by) > 0 && by != th.parent_id && group_relative(d, th, by) {
+	if by := th.turn_by; !job.stopped_by_user && len(by) > 0 && by != th.parent_id && !fam_turn_reported(th, by) && group_relative(d, th, by) {
 		if txt := strings.trim_space(th.messages[job.msg_idx].text); len(txt) > 0 {
 			group_relay_post(d, strings.clone(by, context.temp_allocator), strings.clone(th.id, context.temp_allocator), strings.clone(th.model_id, context.temp_allocator), strings.clone(txt, context.temp_allocator), .Reply)
 			th = &d.state.threads[store_find_thread(&d.state, job.thread_id)]
@@ -2584,6 +2607,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		}
 		auto_resume_on_finish(th, job, diri_now_unix()) // auto_resume.odin: the agent was killed
 		fam_turn_finished(d, th, job) // term_family.odin: the reply, when a terminal asked for it
+		if th.limit.resume_at == 0 do fam_turn_report_clear(th)
 		// app-server streams context and async questions (codex_server.odin); only exec needs the rollout
 		if job.codex == nil do daemon_usage_on_job_finish(d, th, job.provider)
 		ask_on_job_gone(d, job)

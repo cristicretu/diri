@@ -169,32 +169,80 @@ test_agent_send_says_what_happened :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(w, "go on") && !strings.contains(w, `"now"`), w)
 }
 
+// Any other session may steer. The agent and the chat are told who it was, and the turn stays with
+// whoever started it, so its answer still goes there.
 @(test)
-test_agent_steer_is_for_the_parent_only :: proc(t: ^testing.T) {
+test_agent_steer_from_any_session :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	for started_by in ([]string{"", "t-parent"}) {
+		r := new(Rig)
+		defer free(r)
+		rig_begin(r, "any")
+		defer rig_end(r)
+		th := &r.d.state.threads[0]
+		append(&r.d.state.threads, Store_Thread{id = strings.clone("t-other"), title = strings.clone("Other"), model_id = strings.clone("claude-opus-5-5"), group_idx = -1, named = true})
+		th = &r.d.state.threads[0]
+		delete(th.turn_by)
+		th.turn_by = strings.clone(started_by)
+
+		// Unrelated, a sibling, and a child whose parent is busy.
+		for from, i in ([]string{"t-other", "t-sibling", "t-grand"}) {
+			rep := rig_send(r, from, "t-child", "STOP", true)
+			testing.expectf(t, said(rep, "steered"), "from %s: %s", from, rep)
+			w := rig_written(r)
+			testing.expectf(t, strings.contains(w, "STOP") && strings.contains(w, `"priority":"now"`), "from %s: %s", from, w)
+			testing.expectf(t, strings.contains(w, "Message from") && strings.contains(w, from), "the agent is told it is from %s: %s", from, w)
+			if !testing.expect_value(t, len(th.messages), 4 + 2 * i) do return
+			m := &th.messages[2 + 2 * i]
+			testing.expect_value(t, m.text, "STOP")
+			testing.expectf(t, fam_is_from_parent(m) && m.mention.parent_thread_id == from, "the chat shows it is from %s", from)
+			testing.expect_value(t, th.turn_by, started_by)
+		}
+		testing.expect_value(t, len(th.queued), 0)
+
+		// Without steer it waits, as before.
+		rep := rig_send(r, "t-other", "t-child", "fyi", false)
+		testing.expect(t, said(rep, "queued"), rep)
+		testing.expect_value(t, rig_written(r), "")
+	}
+}
+
+@(test)
+test_agent_steer_refuses_itself_and_unknown_senders :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	context.allocator = runtime.default_allocator()
 	r := new(Rig)
 	defer free(r)
 	rig_begin(r, "who")
 	defer rig_end(r)
-	th := &r.d.state.threads[0]
-
-	for from in ([]string{"t-sibling", "t-grand", "t-nobody", ""}) {
+	testing.expect(t, refused(rig_send(r, "t-child", "t-child", "STOP", true), "cannot target the calling session"))
+	for from in ([]string{"t-nobody", ""}) {
 		rep := rig_send(r, from, "t-child", "STOP", true)
-		testing.expectf(t, refused(rep, "Only the session's parent can steer it"), "from %q: %s", from, rep)
+		testing.expectf(t, refused(rep, "can't tell which session"), "from %q: %s", from, rep)
 	}
-	// A grandparent and a child writing up are no parents either.
-	rep := rig_send(r, "t-parent", "t-grand", "STOP", true)
-	testing.expect(t, refused(rep, "Only the session's parent can steer it"), rep)
-	rep = rig_send(r, "t-child", "t-parent", "STOP", true)
-	testing.expect(t, refused(rep, "Only the session's parent can steer it"), rep)
 	testing.expect_value(t, rig_written(r), "")
-	for &x in r.d.state.threads do testing.expectf(t, len(x.queued) == 0 && len(x.messages) == (x.id == "t-child" ? 2 : 0), "%s: nothing arrived", x.id)
+	testing.expect(t, len(r.d.state.threads[0].messages) == 2 && len(r.d.state.threads[0].queued) == 0, "nothing arrived")
+}
 
-	// Without steer anyone may write, as before.
-	rep = rig_send(r, "t-sibling", "t-child", "fyi", false)
-	testing.expect(t, said(rep, "queued"), rep)
-	testing.expect_value(t, len(th.queued), 1)
+// A child's steer to a parent that isn't in a turn goes like its other messages, but never waits.
+@(test)
+test_agent_steer_to_an_idle_parent :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	r := new(Rig)
+	defer free(r)
+	rig_begin(r, "up")
+	defer rig_end(r)
+	th := &r.d.state.threads[1]
+	th.relay_held = true // the person pressed Stop
+	rep := rig_send(r, "t-child", "t-parent", "look", true)
+	testing.expect(t, refused(rep, "isn't taking messages now"), rep)
+	testing.expect_value(t, len(th.messages), 0)
+	th.relay_held = false
+	rep = rig_send(r, "t-child", "t-parent", "look", true)
+	testing.expect(t, said(rep, "sent"), rep)
+	testing.expect_value(t, len(th.messages), 1)
 }
 
 @(test)
@@ -554,6 +602,27 @@ test_agent_steer_late_codex_never_starts_new_turn :: proc(t: ^testing.T) {
 		testing.expect(t, job.stdin_fd <= 0, "closed cleanly after dropping unread tool steer")
 		testing.expect_value(t, len(r.d.state.threads[0].messages), 2)
 		testing.expect_value(t, has_unread_note(&r.d.state.threads[1]), 1)
+	}
+
+	// 6. Not read, from sessions that aren't its parent: each of them hears it once, the parent doesn't.
+	{
+		r := new(Rig)
+		defer free(r)
+		setup_codex(r, "cx-others")
+		defer rig_end(r)
+		for from in ([]string{"t-sibling", "t-grand", "t-sibling"}) {
+			rep := rig_send(r, from, "t-child", "STOP", true)
+			testing.expect(t, said(rep, "steered"), rep)
+		}
+		_ = rig_written(r)
+		job := &r.d.jobs[0]
+		daemon_process_job_line(&r.d, job, ended("t1"))
+		if job.codex.resend_at_ms > 0 do job.codex.resend_at_ms = 1
+		job.pid = 1 << 30
+		codex_server_job_tick(&r.d, job)
+		job.pid = 0
+		testing.expect_value(t, len(r.d.state.threads[0].messages), 2)
+		for want, i in ([]int{0, 1, 1}) do testing.expectf(t, has_unread_note(&r.d.state.threads[i + 1]) == want, "%s: %d", r.d.state.threads[i + 1].id, has_unread_note(&r.d.state.threads[i + 1]))
 	}
 }
 

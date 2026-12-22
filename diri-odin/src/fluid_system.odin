@@ -121,8 +121,6 @@ Theme :: struct {
 	status_active:  Color,
 	status_waiting: Color,
 	status_ready:   Color,
-	banner_bg:      Color,
-	banner_border:  Color,
 	// Derived (custom) themes only, themes.odin: read through theme_tok, which keeps the
 	// built-ins on their original literals.
 	tok:            [Theme_Tok]Color,
@@ -252,8 +250,6 @@ theme_build :: proc(preset: Theme_Preset, dark: bool, tint_surfaces: bool) -> Th
 		th.pressed_fill = Color{txt[0], txt[1], txt[2], dark ? 0.15 : 0.13}
 		th.tooltip_bg = Color{s3[0], s3[1], s3[2], 0.97}
 		th.tooltip_fg = txt
-		th.banner_bg = Color{s2[0], s2[1], s2[2], 0.96}
-		th.banner_border = th.border
 		th.focus_ring = Color{accent[0], accent[1], accent[2], dark ? 0.40 : 0.35}
 	} else {
 		// Neutral glass surfaces with subtle theme accent tint on active pill & focus!
@@ -294,8 +290,6 @@ theme_light :: proc() -> Theme {
 		status_active  = rgba_hex(0x22C55E),
 		status_waiting = rgba_hex(0xF59E0B),
 		status_ready   = rgba_hex(0x8A8A93),
-		banner_bg      = rgba_hex(0xF5F5F7),
-		banner_border  = Color{0, 0, 0, 0.085},
 	}
 }
 
@@ -330,8 +324,6 @@ theme_dark :: proc() -> Theme {
 		status_active  = rgba_hex(0x4ADE80),
 		status_waiting = rgba_hex(0xFBBF24),
 		status_ready   = rgba_hex(0x787880),
-		banner_bg      = rgba_hex(0x1E1E20),
-		banner_border  = Color{1, 1, 1, 0.09},
 	}
 }
 
@@ -943,15 +935,27 @@ field_handle_event :: proc(f: ^Text_Field, ev_in: Event) -> bool {
 		s := field_str(f)
 
 		// ⌘A: Select all
-		if has_cmd && ev.key == .A {
+		if has_cmd && !has_alt && !has_ctrl && !has_shift && ev.key == .A {
 			field_select_all(f)
 			return true
 		}
 
 		// Native macOS Emacs/Cocoa Ctrl bindings (Ctrl+A, Ctrl+E, Ctrl+K, Ctrl+U, Ctrl+W, Ctrl+D, Ctrl+B, Ctrl+F)
-		if has_ctrl && !has_cmd && !has_alt && ev.text_len > 0 {
-			ch := ev.text[0]
-			if ch >= 'A' && ch <= 'Z' do ch += 32
+		if has_ctrl && !has_cmd && !has_alt {
+			ch: u8 = 0
+			if ev.text_len > 0 {
+				ch = ev.text[0]
+				if ch >= 'A' && ch <= 'Z' do ch += 32
+			} else {
+				#partial switch ev.key {
+				case .A: ch = 'a'
+				case .B: ch = 'b'
+				case .D: ch = 'd'
+				case .F: ch = 'f'
+				case .K: ch = 'k'
+				case .W: ch = 'w'
+				}
+			}
 			switch ch {
 			case 'a':
 				field_move_cursor(f, field_line_start(s, field_cursor(f)), has_shift)

@@ -555,17 +555,38 @@ test_turn_resume_prefs_and_banner_hits :: proc(t: ^testing.T) {
 	testing.expect(t, turn_resume_mouse_down(&g_app, res_r.x + res_r.w * 0.5, res_r.y + res_r.h * 0.5), "clicking Resume handled")
 	testing.expect_value(t, g_app.client.state.threads[0].turn_resume.status, Turn_Resume_Status.Resumed)
 
-	// Re-draw quiet Resumed notice -> only Dismiss (×) hit rect registered -> clicking it dismisses.
+	// Picked up again: the working line's own words, no notice.
+	th0 := &g_app.client.state.threads[0]
+	th0.running = true
 	dl.count = 0
 	turn_resume_frame_begin()
-	_ = turn_resume_draw_banner(&dl, &g_app, &g_app.client.state.threads[0], 44, 120, 672, vp, &theme, -100, -100, false)
-	_, still_res := turn_resume_hit(.Resume)
+	testing.expect_value(t, turn_resume_draw_banner(&dl, &g_app, th0, 44, 120, 672, vp, &theme, -100, -100, false), 0)
+	testing.expect_value(t, turn_resume_head_words(.EN, th0), "resumed after restart")
+
+	// Dismiss, on the paused one only.
+	th0.running = false
+	th0.turn_resume.status = .Paused
+	turn_resume_frame_begin()
+	_ = turn_resume_draw_banner(&dl, &g_app, th0, 44, 120, 672, vp, &theme, -100, -100, false)
 	x_r, ok_x := turn_resume_hit(.Dismiss)
-	testing.expect(t, !still_res, "Resumed notice has no Resume button")
-	testing.expect(t, ok_x, "Resumed notice has Dismiss icon")
-	testing.expect(t, turn_resume_mouse_down(&g_app, x_r.x + x_r.w * 0.5, x_r.y + x_r.h * 0.5), "clicking × dismisses notice")
-	testing.expect(t, g_app.client.state.threads[0].turn_resume.dismissed, "notice marked dismissed")
-	testing.expect(t, !turn_resume_banner_shown(&g_app.client.state.threads[0]), "dismissed notice is hidden")
+	testing.expect(t, ok_x && turn_resume_mouse_down(&g_app, x_r.x + x_r.w * 0.5, x_r.y + x_r.h * 0.5), "clicking Dismiss handled")
+	testing.expect(t, th0.turn_resume.dismissed && !turn_resume_banner_shown(th0), "dismissed notice is hidden")
+
+	// In every language and at any width the buttons stay inside, off each other, and leave room for words.
+	th0.turn_resume = {status = .Paused, reason = .Update}
+	defer g_app.locale = .EN
+	for loc in Locale {
+		g_app.locale = loc
+		for w := f32(220); w <= 700; w += 40 {
+			l := turn_resume_banner_layout(&g_app, th0, w)
+			at := w + TP_OUT
+			testing.expect(t, l.btn_n > 0 && l.btns[0].act == .Resume)
+			for b in l.btns[:l.btn_n] { // from the right
+				testing.expectf(t, b.r.x >= 60 && b.r.x + b.r.w < at, "%v %v at %.0f: %v", loc, b.act, w, b.r)
+				at = b.r.x
+			}
+		}
+	}
 }
 
 // 7. Pre-SID interruption: re-dispatches original user prompt without duplicating the user bubble.
@@ -773,7 +794,7 @@ test_turn_resume_png :: proc(t: ^testing.T) {
 			Store_Message{from_user = true, text = "Run the full Metal renderer fuzz suite across all 48 font sizes and profile peak RSS."},
 			Store_Message{text = "Built the fuzz harness and started sweeping atlas packing at 4K scale. Peak memory climbed past 14 GB during the 36pt glyph stress pass before the process exited."},
 		)
-		render_chat(t, 760, 400, true, &live, .None, fmt.tprintf("%s/02-turn-paused-crash-loop-dark.png", TURN_RESUME_PNG_OUT))
+		render_chat(t, 760, 400, true, &live, .Dismiss, fmt.tprintf("%s/02-turn-paused-crash-loop-dark.png", TURN_RESUME_PNG_OUT))
 	}
 
 	// 3. 03-settings-auto-resume-dark.png (Real Settings › General dialog via app_frame)
