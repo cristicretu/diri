@@ -59,8 +59,8 @@ words_keep_sync :: proc(app: ^App_State) {
 			keep_add(n, r^)
 		}
 	}
-	for r in runs {
-		if _, _, _, _, hit := words_run_selection_slice(r.r, r.y_doc, r.text, r.size_pt, r.style, sel, r.rtl, r.line_rtl); !hit do continue
+	for &r in runs {
+		if _, _, _, _, hit := words_run_sel_slice(&r, sel); !hit do continue
 		above(&n, k, runs, &ki, &seen, r.y_doc - ROW, y0, y1)
 		keep_add(&n, r)
 	}
@@ -81,9 +81,15 @@ words_keep_shift :: proc(app: ^App_State, dy: f32) {
 	words_sel_shift(&app.words_sel, dy)
 	if mine {
 		g_keep.ay = app.words_sel.ay
-		for &r in g_keep.runs do r.y_doc += dy
+		for &r in g_keep.runs {
+			r.y_doc += dy
+			if r.cell.y1 > r.cell.y0 { r.cell.y0 += dy; r.cell.y1 += dy }
+		}
 	}
-	for &r in app.words_wi.runs[:app.words_wi.run_count] do r.y_doc += dy
+	for &r in app.words_wi.runs[:app.words_wi.run_count] {
+		r.y_doc += dy
+		if r.cell.y1 > r.cell.y0 { r.cell.y0 += dy; r.cell.y1 += dy }
+	}
 }
 
 // The text selected in the chat, all of it. "[Image N]" where a picture is (inline_images.odin).

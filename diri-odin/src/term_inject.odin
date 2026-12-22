@@ -83,6 +83,11 @@ term_inject_argv :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, argv: []cstri
 			}
 		}
 		for a in argv do if a != nil do append(&out, a)
+		if plain && agent == .Claude { // the arguments go, but a sandbox isn't dropped without a word
+			if _, sandbox := agent_defaults_claude(); CLAUDE_HAS_SANDBOX && sandbox != .Off {
+				append(&out, cstring("--settings"), strings.clone_to_cstring(claude_settings_own({sandbox = sandbox}, false), context.temp_allocator))
+			}
+		}
 		append(&out, nil)
 		return out[:]
 	}
@@ -136,7 +141,12 @@ term_inject_argv :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, argv: []cstri
 		}
 		user_extra := make([dynamic]string, 0, 8, context.temp_allocator)
 		agent_extra_args_append(&user_extra, prov, string(ts.inj.extra_buf[:ts.inj.extra_len]), context.temp_allocator)
-		for ua in user_extra {
+		launch_extra := user_extra[:]
+		if agent == .Claude { // Settings' style and sandbox each time it starts (claude_cli.odin)
+			style, sandbox := agent_defaults_claude()
+			launch_extra = claude_settings_args(launch_extra, {style = style, sandbox = CLAUDE_HAS_SANDBOX ? sandbox : .Off, cwd = string(ts.launch_cwd_buf[:ts.launch_cwd_len])}, false)
+		}
+		for ua in launch_extra {
 			if len(ua) > 0 do append(&out, strings.clone_to_cstring(ua, context.temp_allocator))
 		}
 	} else if ts.inj.extra_len > 0 {

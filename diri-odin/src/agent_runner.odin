@@ -551,6 +551,7 @@ build_provider_argv :: proc(
 	stdin_prompt: bool = false, // Claude: prompt goes in on stdin as stream-json (ask_user.odin)
 	perm: Perm_Mode = .Unset, // permission mode flags (approvals.odin); Unset = PERM_MODE_DEFAULT, never the CLI's ask-first default
 	code_mode := false, // Claude Code Mode (code_mode.odin)
+	cl := Claude_Launch{}, // Claude's style, sandbox and newer flags (claude_cli.odin)
 ) -> [dynamic]cstring {
 	argv := make([dynamic]cstring, 0, 24, allocator)
 	switch spec.provider {
@@ -573,15 +574,18 @@ build_provider_argv :: proc(
 		if len(sid) > 0 {
 			append(&argv, cstring("--resume"))
 			append(&argv, strings.clone_to_cstring(sid, allocator))
+			if cl.account_switch do append(&argv, cstring("--allow-account-switch"))
 		}
+		if cl.subagent_text do append(&argv, cstring("--forward-subagent-text"))
 		append(&argv, cstring("--disallowedTools"))
 		append(&argv, cstring(CLAUDE_CHAT_NO_TOOLS))
 		append_unique_attachment_dirs(&argv, attachments, allocator)
-		for ea in extra_args {
+		launch := cl
+		launch.modes = spec.modes // claude_modes.odin
+		for ea in claude_settings_args(extra_args, launch, code_mode) {
 			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
 		}
 		for pa in perm_mode_args(.Claude, perm) do append(&argv, strings.clone_to_cstring(pa, allocator))
-		for ca in claude_settings_args(code_mode, spec.modes) do append(&argv, strings.clone_to_cstring(ca, allocator))
 		if stdin_prompt {
 			// Answers AskUserQuestion / permission prompts over the stdio control protocol.
 			append(&argv, cstring("--input-format"))

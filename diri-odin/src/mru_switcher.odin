@@ -50,7 +50,6 @@ Mru_Switcher :: struct {
 
 g_mru: Mru_Switcher
 
-@(private = "file")
 mru_id_str :: proc(e: ^Mru_Id) -> string {
 	return string(e.buf[:e.len])
 }

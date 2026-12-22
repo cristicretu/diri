@@ -62,6 +62,7 @@ Model_Line :: struct {
 	wordless: bool,   // a row gave its level's word to Ultracode or Fast: so it stays while open (mln_row_geo)
 	scroll:   f32,
 	reveal:   bool,
+	more:     bool,   // "More models" is open
 	query:    [48]u8,
 	qn:       int,
 	swap:     Spring, // another provider's names coming in
@@ -429,9 +430,11 @@ mln_last :: proc(cat: []Model_Spec, tab: string) -> string {
 }
 
 // Nearest the composer first: the model that ran last, then the newest of each in its maker's order,
-// then the versions those replaced.
+// then the versions those replaced. The ones the CLI keeps apart are behind "More models", at the far
+// end so opening it moves nothing; one of them in use stands with the others.
 mln_rows_for :: proc(cat: []Model_Spec, tab: string) -> []Picker_Row {
 	out := make([dynamic]Picker_Row, 0, 16, context.temp_allocator)
+	last := mln_last(cat, tab)
 	for m, i in cat do if m.provider == .Acp && m.id == tab {
 		append(&out, Picker_Row{kind = .Model, mi = i})
 		for s in acp_models_for(m.id) do append(&out, Picker_Row{kind = .Sub, mi = i, sub = s})
@@ -439,7 +442,12 @@ mln_rows_for :: proc(cat: []Model_Spec, tab: string) -> []Picker_Row {
 	for prov in Agent_Provider {
 		if prov == .Acp || provider_name(prov) != tab do continue
 		names := make([dynamic]Model_Name, 0, 16, context.temp_allocator)
+		more := make([dynamic]Picker_Row, 0, 8, context.temp_allocator)
 		for m, i in cat do if m.provider == prov {
+			if m.more && m.id != last {
+				append(&more, Picker_Row{kind = .Model, mi = i})
+				continue
+			}
 			append(&out, Picker_Row{kind = .Model, mi = i})
 			append(&names, mln_name(m))
 		}
@@ -454,11 +462,15 @@ mln_rows_for :: proc(cat: []Model_Spec, tab: string) -> []Picker_Row {
 			}
 		}
 		#reverse for r in older do append(&out, r)
-		has := len(out) > 0
+		has := len(out) > 0 || len(more) > 0
 		if !has && prov != .Grok do append(&out, Picker_Row{kind = .Note, prov = prov})
 		// A newer Codex is out: its models may be missing until it's updated.
 		if prov == .Codex && codex_update_row_shown() do append(&out, Picker_Row{kind = .Update, prov = prov})
 		if has || prov == .Grok do append(&out, Picker_Row{kind = .Cli_Default, prov = prov})
+		if len(more) > 0 {
+			append(&out, Picker_Row{kind = .More, prov = prov})
+			if g_mln.more do append(&out, ..more[:])
+		}
 	}
 	// A chat can run on a model the list no longer has (an older one, a dated ID): it is still the one
 	// in use. A listed model of the same name is the same model.
@@ -471,7 +483,7 @@ mln_rows_for :: proc(cat: []Model_Spec, tab: string) -> []Picker_Row {
 			inject_at(&out, 0, Picker_Row{kind = .Chosen, prov = spec.provider})
 		}
 	}
-	if last := mln_last(cat, tab); len(last) > 0 {
+	if len(last) > 0 {
 		for r, k in out do if picker_pick(cat, r) == last {
 			copy(out[1:k + 1], out[:k])
 			out[0] = r
@@ -499,7 +511,7 @@ mln_spec :: proc(cat: []Model_Spec, r: Picker_Row) -> Model_Spec {
 		return model_spec_by_id(model_selected_id())
 	case .Sub:
 		return Model_Spec{id = picker_pick(cat, r), provider = .Acp, logo_id = cat[r.mi].logo_id, efforts = r.sub.efforts}
-	case .Note, .Back, .Update:
+	case .Note, .Back, .Update, .More:
 	}
 	return {}
 }
@@ -694,6 +706,8 @@ mln_row_name :: proc(cat: []Model_Spec, r: Picker_Row) -> (name: Model_Name, fro
 		name.name = model_row_note(r.prov)
 	case .Update:
 		name.name, from = codex_update_row_text(g_app.locale)
+	case .More:
+		name.name = tr(g_app.locale, g_mln.more ? .Fewer_Models : .More_Models)
 	case .Back:
 	}
 	return
@@ -715,7 +729,7 @@ mln_row_geo :: proc(l: ^Mln_Layout, cat: []Model_Spec, r: Picker_Row, k: int) ->
 	end := l.own && abs(g.cy - l.foot) < MLN_ROW * 0.9 ? l.foot_end : l.right
 	lined := k == g_mln.at || (l.own && k == 0) // the composer's own always has it, dimmed
 	shown, on, _ := mln_code_for(g.spec)
-	code_w: f32 = shown && lined && g_mln.qn == 0 && picker_selectable(r) ? mln_code_w() : 0
+	code_w: f32 = shown && lined && g_mln.qn == 0 && r.kind != .More && picker_selectable(r) ? mln_code_w() : 0
 	least: f32 = g.n > 0 ? 12 + MLN_WORD_W + f32(g.n) * MLN_CELL_MIN : 0
 	offered: Claude_Modes
 	if lined && g_mln.qn == 0 && picker_selectable(r) do offered, _, _ = mln_modes_for(g.spec)
@@ -858,7 +872,7 @@ model_line_open :: proc(x, y: f32, pressed := false) {
 model_line_go :: proc(key: string) {
 	p := &g_mln
 	if p.qn == 0 && p.tab == key do return
-	p.tab, p.qn, p.scroll, p.at = key, 0, 0, 0
+	p.tab, p.qn, p.scroll, p.at, p.more = key, 0, 0, 0, false
 	p.look, p.has_pend, p.held = -1, false, .None
 	p.swap = {value = 0, target = 1}
 	p.glow = {}
@@ -871,6 +885,13 @@ model_line_go :: proc(key: string) {
 mln_next :: proc(rows: []Picker_Row, from, dir: int) -> int {
 	for k := from + dir; k >= 0 && k < len(rows); k += dir do if picker_selectable(rows[k]) do return k
 	return from
+}
+
+// The row stays where it is; its models come and go past it.
+@(private = "file")
+mln_toggle_more :: proc() {
+	g_mln.more = !g_mln.more
+	g_mln.reveal = true
 }
 
 @(private = "file")
@@ -1020,6 +1041,11 @@ model_line_click :: proc(x, y: f32) -> (pick: string, close: bool) {
 			model_sign_in(&g_app, r.prov)
 			return
 		}
+		if r.kind == .More {
+			mln_set_at(k)
+			mln_toggle_more()
+			return
+		}
 		if k == p.at && g.code.w > 0 && rect_contains(g.code, x, y) && !p.seeded {
 			code_mode_toggle(&g_app) // code_mode.odin; the names stay up to show it
 			return
@@ -1060,6 +1086,10 @@ model_line_release :: proc(x, y: f32) -> (pick: string) {
 	if carry {
 		l := mln_layout(cat, rows)
 		if !rect_contains(mln_row_geo(&l, cat, rows[p.at], p.at).hit, x, y) do return ""
+		if rows[p.at].kind == .More {
+			mln_toggle_more()
+			return ""
+		}
 	}
 	return mln_take(cat, rows[p.at], true)
 }
@@ -1150,6 +1180,10 @@ model_line_event :: proc(ev_in: Event) -> (pick: string, used, close: bool) {
 		if rows[p.at].kind == .Note {
 			model_sign_in(&g_app, rows[p.at].prov)
 			return "", true, false
+		}
+		if rows[p.at].kind == .More {
+			mln_toggle_more()
+			break
 		}
 		return mln_take(cat, rows[p.at], true), true, false
 	case:
@@ -1359,7 +1393,7 @@ mln_draw_row :: proc(dl: ^Draw_List, l: ^Mln_Layout, cat: []Model_Spec, r: Picke
 	if p.qn > 0 do mln_draw_mark(dl, l.x - COMPOSER_CHIP_LABEL_X + COMPOSER_CHIP_LOGO_X, g.cy, g.spec.logo_id, hot, th)
 	lit := mln_lit(p.glow.value, k)
 	// The newest of each stands out; what it replaced, and the CLI's own default, stay back.
-	rest := r.old ? th.text_muted : r.kind == .Cli_Default ? th.text_secondary : mln_mix(th.text_secondary, th.text, 0.6)
+	rest := r.old ? th.text_muted : r.kind == .Cli_Default || r.kind == .More ? th.text_secondary : mln_mix(th.text_secondary, th.text, 0.6)
 	col := mln_mix(rest, th.text, lit)
 	if !picker_selectable(r) do col = th.text_muted
 	dim := mln_mix(th.text_muted, th.text_secondary, lit)

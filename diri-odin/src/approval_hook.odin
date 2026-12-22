@@ -47,6 +47,7 @@ Approval_Hook_Request :: struct {
 	choice:     Approval_Hook_Choice,
 	reason:     string, // the agent's own words for why it asks ("" = none)
 	no_always:  bool,   // the card offers Allow once / Deny only
+	always_ask: bool,   // the agent's own reviewer already refused it: no saved rule or mode answers for the person
 }
 
 Approval_Hooks :: struct {

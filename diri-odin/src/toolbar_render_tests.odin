@@ -156,4 +156,33 @@ test_toolbar_render :: proc(t: ^testing.T) {
 	for _ in 0 ..< 20 do tr_frame()
 	tr_png(t, out, "mac-left-split")
 	free_all(context.temp_allocator)
+
+	// The Computer pane beside the chat, showing the picture just drawn (cua_computer_view.odin).
+	g_app.splits = {}
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "t-a"))
+	cua_live_store_clear(&g_cua_live)
+	defer cua_live_store_clear(&g_cua_live)
+	defer cua_computer_close()
+	for i in 1 ..= 7 {
+		cua_live_store_push(&g_cua_live, Cua_Live_Frame{
+			thread_id = strings.clone("t-a"), surface = strings.clone("tab:1"),
+			title = strings.clone("Acme checkout"), url = strings.clone(i < 7 ? "https://acme.dev/checkout" : ""),
+			action = strings.clone("Pressed Escape · Clicked Save"),
+			image_path = fmt.aprintf("%s/mac-left-split.png", out), step = i, ts_ms = i64(i),
+		})
+	}
+	for _ in 0 ..< 20 do tr_frame()
+	tr_png(t, out, "computer-closed")
+	cua_computer_toggle("t-a")
+	for side in ([2]Sidebar_Side{.Left, .Right}) {
+		if g_app.sidebar_side != side do toggle_sidebar_side(&g_app)
+		for dark in ([2]bool{true, false}) {
+			g_app.dark_mode = dark
+			g_cua_comp.scrub_idx = dark ? -1 : 3
+			g_cua_comp.mode = dark ? .Pin : .Interact
+			for _ in 0 ..< 40 do tr_frame()
+			tr_png(t, out, fmt.tprintf("computer-%s-%s", side == .Left ? "left" : "right", dark ? "dark" : "light"))
+			free_all(context.temp_allocator)
+		}
+	}
 }

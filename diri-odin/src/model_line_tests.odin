@@ -144,6 +144,38 @@ test_model_line_frames :: proc(t: ^testing.T) {
 	}
 	sc_settle()
 	sc_shot("03-open")
+	// The models Claude keeps apart come out with a click and go back with another; nothing else changes.
+	{
+		more_at :: proc(cat: []Model_Spec) -> (p: [2]f32, extra: int) {
+			rows := mln_rows(cat)
+			l := mln_layout(cat, rows)
+			for r, k in rows {
+				if r.kind == .More do p = {l.band - 20, l.y0 - f32(k) * MLN_ROW}
+				if r.kind == .Model && cat[r.mi].more do extra += 1
+			}
+			return
+		}
+		p, extra := more_at(cat)
+		testing.expect(t, p != {} && extra == 0, "kept apart until asked for")
+		ml_glide(start, p, 12)
+		sc_settle(12)
+		ml_press(p)
+		ml_let_go(p)
+		sc_settle(20)
+		sc_shot("03-open-more")
+		p, extra = more_at(cat)
+		testing.expect_value(t, extra, 3)
+		testing.expect(t, !closed() && model_selected_id() == spec.id, "nothing is chosen by looking")
+		testing.expect_value(t, model_line_code_rect(), Rect{}) // "Fewer models" isn't a model
+		ml_move(p.x, p.y)
+		ml_press(p)
+		ml_let_go(p)
+		sc_settle(20)
+		_, extra = more_at(cat)
+		testing.expect_value(t, extra, 0)
+		ml_glide(p, start, 12)
+		sc_settle(20)
+	}
 	codex, gemini := ml_mid(model_line_tab_rect("codex")), ml_mid(model_line_tab_rect("gemini"))
 	ml_glide(start, codex, 20)
 	sc_settle(20)

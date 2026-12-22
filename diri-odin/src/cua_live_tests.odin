@@ -69,6 +69,12 @@ test_cua_computer_split_sheet_and_pin_context :: proc(t: ^testing.T) {
 	testing.expect(t, chat_r.w >= 360 && comp_r.w >= 340)
 	testing.expect_value(t, chat_r.w + comp_r.w + 1.0, sheet.w)
 
+	// The title's empty part still moves the window; the rest of the pane keeps its clicks.
+	g_cua_comp.pane_r = comp_r
+	g_cua_comp.head_r = Rect{comp_r.x, comp_r.y, comp_r.w, 40}
+	testing.expect(t, !cua_computer_click(&g_app, "t-ui", comp_r.x + 60, comp_r.y + 20))
+	testing.expect(t, cua_computer_click(&g_app, "t-ui", comp_r.x + 60, comp_r.y + 200))
+
 	// Narrow window (<720px) stays single-column cleanly.
 	_, _, vis_narrow := cua_computer_split_sheet(Rect{0, 0, 640, 600}, "t-ui")
 	testing.expect(t, !vis_narrow)

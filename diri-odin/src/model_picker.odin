@@ -28,7 +28,7 @@ PICKER_KNOB_S   :: 0.16
 PICKER_BUBBLE_S :: 0.08
 PICKER_BUBBLE_DELAY :: 0.1
 
-Picker_Row_Kind :: enum u8 {Model, Note, Sub, Back, Update, Cli_Default, Chosen} // Update: codex_update.odin; Cli_Default: agent_defaults.odin; Chosen: the model in use, when the list hasn't got it
+Picker_Row_Kind :: enum u8 {Model, Note, Sub, Back, Update, Cli_Default, Chosen, More} // Update: codex_update.odin; More: shows or hides the models a CLI keeps apart (Model_Spec.more); Cli_Default: agent_defaults.odin; Chosen: the model in use, when the list hasn't got it
 
 Picker_Row :: struct {
 	kind: Picker_Row_Kind,
@@ -46,6 +46,7 @@ Model_Picker :: struct {
 	query:     [48]u8,
 	qn:        int,
 	agent:     string, // "" = every model; else the agent whose models are shown (catalog memory)
+	more:      bool,   // "More models" is open
 	at:        int,    // highlighted row, -1 = none
 	scroll:    f32,
 	reveal:    bool,   // bring `at` into view on the next frame
@@ -74,6 +75,7 @@ model_picker_open :: proc(cat: []Model_Spec, sel_id: string) {
 	p^ = {at = -1, hover_k = -1}
 	p.slide = spring_init(1)
 	base, sub := acp_model_split(sel_id)
+	if i := model_index_by_id(sel_id); i >= 0 do p.more = cat[i].more
 	if ai := model_index_by_id(base); ai >= 0 && len(sub) > 0 && len(acp_models_for(cat[ai].id)) > 0 do p.agent = cat[ai].id
 	picker_highlight_selected(cat, sel_id)
 }
@@ -280,7 +282,7 @@ picker_sub_by_id :: proc(agent, id: string) -> (Acp_Model, bool) {
 	return {}, false
 }
 
-picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string) -> []Picker_Row {
+picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string, more := false) -> []Picker_Row {
 	out := make([dynamic]Picker_Row, 0, len(cat) + 8, context.temp_allocator)
 	y: f32 = 0
 	q, _, _ := picker_parse_query(q_in)
@@ -345,15 +347,19 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string) -> []Pic
 	for prov in Agent_Provider {
 		if prov != .Acp && !agent_defaults_enabled(prov) do continue
 		first := true
-		has := false
+		has, has_more := false, false
 		for m, i in cat {
 			if m.provider != prov do continue
+			if m.more {
+				has_more = true
+				continue
+			}
 			if prov == .Acp && !agent_defaults_acp_enabled(m.id) do continue
 			has = true
 			picker_push(&out, {kind = .Model, mi = i, gap = first}, &y)
 			first = false
 		}
-		if !has && prov != .Acp {
+		if !has && !has_more && prov != .Acp {
 			st := model_provider_status(prov)
 			if prov == .Grok && st == .Empty {
 				// CLI installed (e.g. before sign-in): still allow picking Grok Build (default).
@@ -364,7 +370,11 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string) -> []Pic
 		}
 		// A newer Codex is out: its models may be missing until it's updated.
 		if prov == .Codex && codex_update_row_shown() do picker_push(&out, {kind = .Update, prov = prov}, &y)
-		if has && prov != .Acp do picker_push(&out, {kind = .Cli_Default, prov = prov}, &y)
+		if (has || has_more) && prov != .Acp do picker_push(&out, {kind = .Cli_Default, prov = prov}, &y)
+		if has_more {
+			picker_push(&out, {kind = .More, prov = prov}, &y)
+			if more do for m, i in cat do if m.provider == prov && m.more do picker_push(&out, {kind = .Model, mi = i}, &y)
+		}
 	}
 	return out[:]
 }
@@ -387,7 +397,7 @@ picker_rank :: proc(rows: []Picker_Row) {
 picker_rows :: proc(cat: []Model_Spec) -> []Picker_Row {
 	p := &g_picker
 	if len(p.agent) > 0 && model_index_by_id(p.agent) < 0 do p.agent = ""
-	return picker_rows_for(cat, string(p.query[:p.qn]), p.agent)
+	return picker_rows_for(cat, string(p.query[:p.qn]), p.agent, p.more)
 }
 
 @(private = "file")
@@ -450,7 +460,7 @@ picker_footer_h :: proc(cat: []Model_Spec, efforts: bool) -> f32 {
 
 // efforts=false leaves the footer out (a schedule has no reasoning level of its own).
 model_picker_size :: proc(cat: []Model_Spec, efforts := true) -> (w, h: f32) {
-	list := picker_content_h(picker_rows_for(cat, "", ""))
+	list := picker_content_h(picker_rows_for(cat, "", "", g_picker.more))
 	for m in cat do if m.provider == .Acp do list = max(list, f32(1 + len(acp_models_for(m.id))) * PICKER_ROW)
 	return PICKER_W, PICKER_PAD * 3 + PICKER_SEARCH_H + min(list, PICKER_MAX_LIST) + picker_footer_h(cat, efforts)
 }
@@ -556,7 +566,7 @@ picker_pick :: proc(cat: []Model_Spec, r: Picker_Row) -> string {
 	case .Sub:         return strings.concatenate({cat[r.mi].id, "/", r.sub.id}, context.temp_allocator)
 	case .Cli_Default: return model_cli_default_id(r.prov)
 	case .Chosen:      return model_selected_id()
-	case .Note, .Back, .Update:
+	case .Note, .Back, .Update, .More:
 	}
 	return ""
 }
@@ -583,7 +593,7 @@ picker_take :: proc(cat: []Model_Spec, r: Picker_Row, efforts: bool) -> string {
 			spec = model_cli_default_spec(r.prov)
 		case .Sub:
 			spec = model_spec_by_id(pick)
-		case .Note, .Back, .Update, .Chosen:
+		case .Note, .Back, .Update, .Chosen, .More:
 		}
 		if lv, ok := picker_typed_level(spec); ok do picker_apply_effort(spec, lv)
 	}
@@ -659,6 +669,11 @@ model_picker_click :: proc(popup: Rect, cat: []Model_Spec, x, y: f32, efforts :=
 			model_sign_in(&g_app, r.prov)
 			return "", true
 		}
+		if r.kind == .More {
+			p.more = !p.more
+			p.reveal = true
+			return "", true
+		}
 		if picker_has_subs(cat, r) && x >= rr.x + rr.w - PICKER_CHEVRON_W {
 			picker_enter_agent(cat, r.mi)
 			return "", true
@@ -717,9 +732,11 @@ model_picker_event :: proc(popup: Rect, cat: []Model_Spec, ev_in: Event, efforts
 		if !has && ev.key == .Up do p.at = picker_next(cat, len(rows), -1)
 	case .Right:
 		if has && picker_has_subs(cat, cur) do picker_enter_agent(cat, cur.mi)
+		else if has && cur.kind == .More && !p.more do p.more = true
 		else if !picker_step_effort(cat, efforts, 1) do return "", false
 	case .Left:
 		if len(p.agent) > 0 && p.qn == 0 do picker_leave_agent(cat)
+		else if has && cur.kind == .More && p.more do p.more = false
 		else if !picker_step_effort(cat, efforts, -1) do return "", false
 	case .Backspace:
 		if p.qn == 0 {
@@ -750,6 +767,10 @@ model_picker_event :: proc(popup: Rect, cat: []Model_Spec, ev_in: Event, efforts
 		if cur.kind == .Note {
 			model_sign_in(&g_app, cur.prov)
 			return "", true
+		}
+		if cur.kind == .More {
+			p.more = !p.more
+			break
 		}
 		return picker_take(cat, cur, efforts), true
 	case:
@@ -875,6 +896,9 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 			right -= aw + 10
 		}
 		draw_text_ellipsized(dl, label, lx, rr, max(0, right - lx), pt, running ? th.text_muted : hot ? th.text : th.text_secondary, .Regular)
+	case .More:
+		draw_ui_icon(dl, g_picker.more ? .Chevron_Down : .Chevron_Right, rr.x + 17, cy, 11.0, hot ? th.text : th.text_muted)
+		draw_text_ellipsized(dl, tr(g_app.locale, g_picker.more ? .Fewer_Models : .More_Models), lx, rr, right - lx, pt, hot ? th.text : th.text_secondary, .Regular)
 	case .Back:
 		draw_ui_icon(dl, .Chevron_Left, rr.x + 17, cy, 12.0, hot ? th.text : th.text_secondary)
 		draw_text_ellipsized(dl, cat[r.mi].label, lx, rr, right - lx, pt, th.text, .Medium)

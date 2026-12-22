@@ -44,3 +44,21 @@ test_cua_live_wire_and_ring_pruning :: proc(t: ^testing.T) {
 	testing.expect(t, ok33 && os.exists(p33))
 	testing.expect(t, !os.exists(p1), "step 1 should be pruned once step 33 arrives")
 }
+
+@(test)
+test_live_header_names_what_is_on_screen :: proc(t: ^testing.T) {
+	Case :: struct {surface, payload, title, url: string}
+	for c in ([?]Case{
+		{"tab:A", "[tab:A] Docs | https://a.dev/x | profile: Work\n@1 link", "Docs", "https://a.dev/x"},
+		{"tab:A", "[tab:A] changed | Docs | https://a.dev/x\n+ @2", "Docs", "https://a.dev/x"},
+		{"win:12", "[win:12] Delete chat? | Codex | seq=4 nodes=80\n", "Delete chat?", ""},
+		{"r:forge:tab:1", "[tab:1] PulseOps | http://127.0.0.1:3000", "PulseOps", "http://127.0.0.1:3000"},
+		{"win:12", "[win:12] no changes | seq=4 nodes=80", "", ""},
+		{"win:12", "[win:12] screenshot 1280x800 jpeg | Codex", "", ""},
+		{"win:12", `[skill_detected: repeated 3-step workflow — call cua_skills(action:"run", args_list:[...]) for zero-LLM replay]`, "", ""},
+	}) {
+		title, url := cua_live_parse_header(c.surface, c.payload)
+		testing.expect_value(t, title, c.title)
+		testing.expect_value(t, url, c.url)
+	}
+}

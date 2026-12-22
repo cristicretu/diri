@@ -148,7 +148,8 @@ test_browser_picker_attaches_chip_and_crop_to_composer :: proc(t: ^testing.T) {
 		h          = 80,
 		image_path = img_path,
 	}
-	testing.expect(t, browser_attach_picker_payload(app, nil, p), "payload should attach to composer")
+	quote, who := browser_format_picker_quote(p)
+	testing.expect(t, browser_attach_to_chat(app, nil, quote, who, p.image_path), "it should attach to the composer")
 	testing.expect_value(t, g_cq.n, 1)
 	testing.expect_value(t, g_cq.q[0].who, "localhost:3000")
 	testing.expect(t, strings.contains(g_cq.q[0].text, "Button alignment off by 4px"))
@@ -156,8 +157,8 @@ test_browser_picker_attaches_chip_and_crop_to_composer :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.composer_attachments[0], img_path)
 	testing.expect_value(t, app.beh.focused_id, ID_COMPOSER_INPUT)
 
-	// Cancelled payload must not modify composer state.
-	testing.expect(t, !browser_attach_picker_payload(app, nil, Browser_Picker_Payload{cancelled = true}))
+	// Nothing marked: the composer stays as it is.
+	testing.expect(t, !browser_attach_to_chat(app, nil, "", "", ""))
 	testing.expect_value(t, g_cq.n, 1)
 }
 
@@ -235,25 +236,25 @@ test_browser_toolbar_polish_controls :: proc(t: ^testing.T) {
 	vp := Rect{260, 44, 900, 700}
 	g := compute_browser_toolbar_geom(vp, .Default, true)
 
-	testing.expect(t, g.url_r.x + g.url_r.w < g.pick_r.x, "url pill left of pick")
-	testing.expect(t, g.pick_r.x + g.pick_r.w < g.region_r.x, "pick left of region")
-	testing.expect(t, g.region_r.x + g.region_r.w < g.vp_r.x, "region left of viewport")
+	testing.expect(t, g.url_r.x + g.url_r.w < g.servers_r.x, "url pill left of servers")
+	testing.expect(t, g.servers_r.x + g.servers_r.w < g.annot_r.x, "servers left of annotate")
+	testing.expect(t, g.annot_r.x + g.annot_r.w < g.vp_r.x, "annotate left of viewport")
 	testing.expect(t, g.vp_r.x + g.vp_r.w < g.rotate_r.x, "viewport left of rotate")
 	testing.expect(t, g.rotate_r.x + g.rotate_r.w < g.ext_r.x, "rotate left of external")
 
 	bt: Browser_Tab_State
 	browser_tab_init(&bt, "http://localhost:3000")
 	bt.vp_preset = .Mobile
-	testing.expect_value(t, browser_toolbar_hit_test(g, &bt, g.pick_r.x + 10, g.pick_r.y + 10), Browser_Toolbar_Action.Pick_Element)
-	testing.expect_value(t, browser_toolbar_hit_test(g, &bt, g.region_r.x + 10, g.region_r.y + 10), Browser_Toolbar_Action.Annotate_Region)
+	testing.expect_value(t, browser_toolbar_hit_test(g, &bt, g.servers_r.x + 10, g.servers_r.y + 10), Browser_Toolbar_Action.Open_Servers_Menu)
+	testing.expect_value(t, browser_toolbar_hit_test(g, &bt, g.annot_r.x + 10, g.annot_r.y + 10), Browser_Toolbar_Action.Annotate)
 	testing.expect_value(t, browser_toolbar_hit_test(g, &bt, g.vp_r.x + 10, g.vp_r.y + 10), Browser_Toolbar_Action.Open_Viewport_Menu)
 	testing.expect_value(t, browser_toolbar_hit_test(g, &bt, g.rotate_r.x + 10, g.rotate_r.y + 10), Browser_Toolbar_Action.Rotate_Viewport)
 
-	// On empty new-tab page, Pick and Region do nothing.
+	// On an empty tab there is no page to mark up; the servers are still a press away.
 	bt_empty: Browser_Tab_State
 	browser_tab_init(&bt_empty, "")
-	testing.expect_value(t, browser_toolbar_hit_test(g, &bt_empty, g.pick_r.x + 10, g.pick_r.y + 10), Browser_Toolbar_Action.None)
-	testing.expect_value(t, browser_toolbar_hit_test(g, &bt_empty, g.region_r.x + 10, g.region_r.y + 10), Browser_Toolbar_Action.None)
+	testing.expect_value(t, browser_toolbar_hit_test(g, &bt_empty, g.servers_r.x + 10, g.servers_r.y + 10), Browser_Toolbar_Action.Open_Servers_Menu)
+	testing.expect_value(t, browser_toolbar_hit_test(g, &bt_empty, g.annot_r.x + 10, g.annot_r.y + 10), Browser_Toolbar_Action.None)
 }
 
 // ── Headless 2× Metal Visual PR Screenshots (Dark + Light) ───────────────────
@@ -400,7 +401,8 @@ test_browser_polish_png :: proc(t: ^testing.T) {
 				h          = 34,
 				image_path = tv.crop,
 			}
-			_ = browser_attach_picker_payload(&g_app, nil, p)
+			quote, who := browser_format_picker_quote(p)
+			_ = browser_attach_to_chat(&g_app, nil, quote, who, p.image_path)
 			field_clear(&g_app.composer_field)
 			_ = field_append_text(&g_app.composer_field, "Make this button full-width on mobile and tighten top padding.", true)
 
@@ -413,7 +415,7 @@ test_browser_polish_png :: proc(t: ^testing.T) {
 			cx := sheet.x + 64.0
 			cw := sheet.w - 128.0
 			draw_text(&dl, "The settings form is running on localhost:3000/settings.", cx, sheet.y + 46, sm.body_pt, th.text, .Regular)
-			draw_text(&dl, "Pick any element or drag a region in the browser to attach it here.", cx, sheet.y + 70, sm.body_pt, th.text_secondary, .Regular)
+			draw_text(&dl, "Mark up the page in the browser to add it here.", cx, sheet.y + 70, sm.body_pt, th.text_secondary, .Regular)
 
 			comp_h := composer_desired_height(&g_app.composer_field, cw, false, len(g_app.composer_attachments))
 			comp_r := Rect{cx, sheet.y + sheet.h - comp_h - 20.0, cw, comp_h}
@@ -504,8 +506,8 @@ test_browser_tooltips_png :: proc(t: ^testing.T) {
 	pane := Rect{8, 49, W - 16, H - 57}
 	g := compute_browser_toolbar_geom(pane, .Default, true)
 	buttons := [8]struct{name: string, r: Rect}{
-		{"back", g.back_r}, {"forward", g.fwd_r}, {"reload", g.reload_r}, {"pick", g.pick_r},
-		{"screenshot", g.region_r}, {"size", g.vp_r}, {"rotate", g.rotate_r}, {"open", g.ext_r},
+		{"back", g.back_r}, {"forward", g.fwd_r}, {"reload", g.reload_r}, {"servers", g.servers_r},
+		{"annotate", g.annot_r}, {"size", g.vp_r}, {"rotate", g.rotate_r}, {"open", g.ext_r},
 	}
 	for dark in ([2]bool{true, false}) {
 		th := theme_build(.Neutral, dark, false)

@@ -62,24 +62,6 @@ claude_modes_spec :: proc(spec: Model_Spec, th: ^Store_Thread) -> Model_Spec {
 	return s
 }
 
-// Claude argv: one --settings for these and Code Mode, or nothing.
-claude_settings_args :: proc(code_mode: bool, modes: Claude_Modes, allocator := context.temp_allocator) -> []string {
-	if modes == {} do return code_mode_args(code_mode)
-	sb := strings.builder_make(allocator)
-	strings.write_byte(&sb, '{')
-	if code_mode {
-		strings.write_string(&sb, CODE_MODE_SETTINGS[1:len(CODE_MODE_SETTINGS) - 1])
-		strings.write_byte(&sb, ',')
-	}
-	if .Ultracode in modes do strings.write_string(&sb, `"ultracode":true`)
-	if modes == {.Ultracode, .Fast} do strings.write_byte(&sb, ',')
-	if .Fast in modes do strings.write_string(&sb, `"fastMode":true`)
-	strings.write_byte(&sb, '}')
-	args := make([]string, 2, allocator)
-	args[0], args[1] = "--settings", strings.to_string(sb)
-	return args
-}
-
 // The control request that gives a running Claude these modes.
 claude_modes_request :: proc(modes: Claude_Modes) -> string {
 	return fmt.tprintf(`{{"subtype":"apply_flag_settings","settings":{{"ultracode":%v,"fastMode":%v}}}}`, .Ultracode in modes, .Fast in modes)

@@ -47,7 +47,7 @@ Model_Job :: struct {
 	prev:    ^Model_Bank, // published when the job started
 	// What the work procs found. Temp memory, good until the done proc returns (bg_temp.odin).
 	look:    Model_Look,
-	newer:   bool, // Codex refreshed its own list since ours was read
+	newer:   bool, // the CLI has something new since our list was read
 	saved:   ^Model_Bank, // the account's list from last time
 	status:  Model_Provider_Status,
 	entries: [dynamic]Model_Entry,
@@ -144,7 +144,10 @@ model_look_work :: proc "c" (ctx: rawptr) {
 	j := (^Model_Job)(ctx)
 	j.look = models_look(j.p)
 	old := j.prev.src[j.p]
-	j.newer = j.p == .Codex && models_codex_cache_newer(old.fetched_at)
+	#partial switch j.p {
+	case .Codex:  j.newer = models_codex_cache_newer(old.fetched_at)
+	case .Claude: j.newer = j.look.cli != 0 && claude_facts().cli != j.look.cli // this build hasn't said what it can do
+	}
 	if old.account != 0 && old.account != j.look.account {
 		if j.prev.status[j.p] == .Ok do models_list_keep(j.prev, j.p)
 		j.saved = models_list_kept(j.p, j.look.account)
@@ -336,7 +339,7 @@ model_probe_done :: proc "c" (ctx: rawptr) {
 // answer: it shows, and the CLI is asked again soon. `same_account` says that file can be trusted.
 models_probe :: proc(p: Agent_Provider, look: Model_Look, same_account: bool, out: ^[dynamic]Model_Entry) -> (status: Model_Provider_Status, live: bool) {
 	#partial switch p {
-	case .Claude: return models_probe_claude(out, look.store), true
+	case .Claude: return models_probe_claude(out, look), true
 	case .Codex:  return models_probe_codex(out, same_account)
 	case .Gemini: return models_probe_agy(out), true
 	case .Grok:   return models_probe_grok(out), true // grok_build.odin
@@ -347,7 +350,8 @@ models_probe :: proc(p: Agent_Provider, look: Model_Look, same_account: bool, ou
 CLAUDE_INIT_REQUEST :: `{"type":"control_request","request_id":"diri-models","request":{"subtype":"initialize"}}` + "\n" +
 	`{"type":"control_request","request_id":"diri-settings","request":{"subtype":"get_settings"}}` + "\n"
 
-models_probe_claude :: proc(out: ^[dynamic]Model_Entry, store := "") -> Model_Provider_Status {
+models_probe_claude :: proc(out: ^[dynamic]Model_Entry, look := Model_Look{}) -> Model_Provider_Status {
+	store := look.store
 	bin := models_cli_bin(.Claude)
 	if len(bin) == 0 do return .Unavailable
 	env := cli_probe_env(filepath.dir(bin), wait_shell = true)
@@ -365,6 +369,7 @@ models_probe_claude :: proc(out: ^[dynamic]Model_Entry, store := "") -> Model_Pr
 	)
 	if !ok do return .Failed
 	start := len(out)
+	if facts, said := claude_facts_from_init(text, look.cli); said do claude_facts_save(facts) // claude_cli.odin
 	listed := models_parse_claude_init(text, out, context.temp_allocator)
 	if models_claude_signed_out(text) do return .Signed_Out
 	if listed {

@@ -16,13 +16,11 @@ package diri
 import "core:fmt"
 import "core:strings"
 
-TODO_DOCK_HEAD_H   :: f32(30.0)
-TODO_DOCK_ROW_H    :: f32(23.0)
-TODO_DOCK_GAP      :: f32(6.0)
+TODO_DOCK_HEAD_H   :: f32(38.0)
+TODO_DOCK_ROW_H    :: f32(26.0)
+TODO_DOCK_GAP      :: f32(8.0)
 TODO_DOCK_MAX_ROWS :: 7
 
-PLAN_CARD_HEAD_H   :: f32(34.0)
-PLAN_CARD_FOOT_H   :: f32(40.0)
 PLAN_CARD_MAX_FOLD :: f32(230.0)
 
 Agent_Events_UI_State :: struct {
@@ -103,8 +101,8 @@ todo_dock_height :: proc(live: ^Store_Thread) -> f32 {
 	if !ok do return 0
 	if !g_ae_ui.todo_expanded do return TODO_DOCK_HEAD_H
 	vis := min(len(ev.todos), TODO_DOCK_MAX_ROWS)
-	extra: f32 = len(ev.todos) > TODO_DOCK_MAX_ROWS ? 18.0 : 0.0
-	return TODO_DOCK_HEAD_H + 1.0 + 6.0 + f32(vis) * TODO_DOCK_ROW_H + extra + 6.0
+	extra: f32 = len(ev.todos) > TODO_DOCK_MAX_ROWS ? TODO_DOCK_ROW_H : 0.0
+	return TODO_DOCK_HEAD_H + f32(vis) * TODO_DOCK_ROW_H + extra + 10.0
 }
 
 todo_dock_pad :: proc(live: ^Store_Thread) -> f32 {
@@ -112,6 +110,8 @@ todo_dock_pad :: proc(live: ^Store_Thread) -> f32 {
 	return h > 0 ? h + TODO_DOCK_GAP : 0
 }
 
+// Fluid card like the composer and the question cards: the same surface, a 20pt text inset,
+// and an inset hover pill on the header row. Expanded, the header becomes the quiet "Tasks" caption.
 todo_dock_draw :: proc(dl: ^Draw_List, live: ^Store_Thread, comp_r: Rect, below_h: f32, th: ^Theme, tier: Size_Tier, mx, my: f32, blocked: bool) -> bool {
 	g_ae_ui.todo_card_r = {}
 	g_ae_ui.todo_toggle_r = {}
@@ -124,56 +124,58 @@ todo_dock_draw :: proc(dl: ^Draw_List, live: ^Store_Thread, comp_r: Rect, below_
 	head_r := Rect{r.x, r.y, r.w, TODO_DOCK_HEAD_H}
 	g_ae_ui.todo_toggle_r = head_r
 
-	draw_rect(dl, r, th.surfaces[1], 9.0, th.border, 1.0)
+	ff_ask_draw_surface(dl, r, th)
+	rin: f32 = 4.0
 	hov := !blocked && rect_contains(head_r, mx, my)
 	if hov {
-		draw_rect(dl, Rect{head_r.x + 1, head_r.y + 1, head_r.w - 2, head_r.h - 2}, th.hover_fill, 8.0)
+		hr := Rect{head_r.x + rin, head_r.y + rin, head_r.w - rin * 2.0, head_r.h - rin * 2.0}
+		draw_rect(dl, hr, th.hover_fill, hr.h * 0.5)
 	}
 
-	sm := size_metrics(tier)
-	pt := sm.cap_pt
+	pt: f32 = 13.5
+	cap_pt: f32 = 12.0
 	done, _, total, active_lbl := todo_dock_counts(ev.todos[:])
-	bl := head_r.y + head_r.h * 0.5 + pt * 0.35
 	mid_y := head_r.y + head_r.h * 0.5
 	green, _ := wl_counts_colors(th)
+	px: f32 = 20.0
+	expanded := g_ae_ui.todo_expanded
 
-	// Left status cue: check when all done, subtle active dot while in progress, else open ring.
-	tx := head_r.x + 12.0
-	if done == total {
-		draw_ui_icon(dl, .Check, tx + 5.0, mid_y, 12.0, green)
-	} else if len(active_lbl) > 0 {
-		draw_status_circle(dl, tx + 5.0, mid_y, true, th.status_active)
-	} else {
-		draw_status_circle(dl, tx + 5.0, mid_y, false, th.text_muted)
-	}
-	tx += 18.0
-
-	// Right count + chevron.
+	// Right: count, then the chevron.
+	chev_x := head_r.x + head_r.w - px - 4.0
+	draw_ui_icon(dl, expanded ? .Chevron_Down : .Chevron_Up, chev_x, mid_y, 10.5, hov ? th.text : th.text_muted)
 	cnt_str := fmt.tprintf("%d/%d", done, total)
-	cnt_w := measure_text(cnt_str, pt - 0.5, .Mono)
-	chev_x := head_r.x + head_r.w - 16.0
+	cnt_w := measure_text(cnt_str, cap_pt)
 	cnt_x := chev_x - 14.0 - cnt_w
-	draw_text(dl, cnt_str, cnt_x, bl, pt - 0.5, th.text_muted, .Mono)
-	draw_ui_icon(dl, g_ae_ui.todo_expanded ? .Chevron_Down : .Chevron_Up, chev_x, mid_y, 10.5, hov ? th.text : th.text_muted)
+	draw_text(dl, cnt_str, cnt_x, mid_y + cap_pt * 0.35, cap_pt, th.text_muted)
 
-	// Header label: active task when collapsed, or "Tasks" when expanded/idle.
-	title := (!g_ae_ui.todo_expanded && len(active_lbl) > 0) ? active_lbl : "Tasks"
-	avail := max(40.0, cnt_x - tx - 10.0)
-	draw_text_ellipsized(dl, title, tx, head_r, avail, pt, hov || len(active_lbl) > 0 ? th.text : th.text_secondary)
+	tx := head_r.x + px
+	if expanded {
+		draw_text(dl, "Tasks", tx, mid_y + cap_pt * 0.35, cap_pt, th.text_muted)
+	} else {
+		// Collapsed: the task being worked on, led by its status mark.
+		if done == total {
+			draw_ui_icon(dl, .Check, tx + 5.0, mid_y, 12.0, green)
+		} else if len(active_lbl) > 0 {
+			draw_status_circle(dl, tx + 5.0, mid_y, true, th.status_active)
+		} else {
+			draw_status_circle(dl, tx + 5.0, mid_y, false, th.text_muted)
+		}
+		tx += 20.0
+		title := len(active_lbl) > 0 ? active_lbl : "Tasks"
+		avail := max(40.0, cnt_x - tx - 12.0)
+		draw_text_ellipsized(dl, title, tx, head_r, avail, pt, len(active_lbl) > 0 || hov ? th.text : th.text_secondary)
+		return false
+	}
 
-	if !g_ae_ui.todo_expanded do return false
-
-	// Expanded flat checklist rows.
-	y := head_r.y + head_r.h
-	draw_rect(dl, Rect{r.x + 1, y, r.w - 2, 1}, th.border)
-	y += 7.0
+	y := head_r.y + head_r.h - 4.0
 	vis := min(len(ev.todos), TODO_DOCK_MAX_ROWS)
+	lx := r.x + px + 20.0
+	lw := max(40.0, r.w - px * 2.0 - 20.0)
 	for i in 0 ..< vis {
 		td := ev.todos[i]
 		ry := y + f32(i) * TODO_DOCK_ROW_H
 		rmid := ry + TODO_DOCK_ROW_H * 0.5
-		rbl := rmid + pt * 0.35
-		ix := r.x + 17.0
+		ix := r.x + px + 5.0
 		label := td.status == .In_Progress && len(td.active_form) > 0 ? td.active_form : td.text
 		lcol := th.text_secondary
 		switch td.status {
@@ -185,13 +187,12 @@ todo_dock_draw :: proc(dl: ^Draw_List, live: ^Store_Thread, comp_r: Rect, below_
 			lcol = th.text
 		case .Pending:
 			draw_status_circle(dl, ix, rmid, false, th.text_muted)
-			lcol = th.text_secondary
 		}
-		draw_text_ellipsized(dl, label, r.x + 30.0, Rect{r.x + 30.0, ry, max(40.0, r.w - 42.0), TODO_DOCK_ROW_H}, max(40.0, r.w - 42.0), pt, lcol)
+		draw_text_ellipsized(dl, label, lx, Rect{lx, ry, lw, TODO_DOCK_ROW_H}, lw, pt, lcol)
 	}
 	if len(ev.todos) > TODO_DOCK_MAX_ROWS {
-		my_y := y + f32(vis) * TODO_DOCK_ROW_H + 10.0
-		draw_text(dl, fmt.tprintf("%d more tasks", len(ev.todos) - TODO_DOCK_MAX_ROWS), r.x + 30.0, my_y, pt - 0.5, th.text_muted)
+		ry := y + f32(vis) * TODO_DOCK_ROW_H
+		draw_text(dl, fmt.tprintf("%d more", len(ev.todos) - TODO_DOCK_MAX_ROWS), lx, ry + TODO_DOCK_ROW_H * 0.5 + cap_pt * 0.35, cap_pt, th.text_muted)
 	}
 	return false
 }
@@ -276,85 +277,96 @@ plan_card_draw :: proc(
 		mine = string(g_ae_ui.tid_buf[:g_ae_ui.tid_len]) == live.id // it had the focus last: it stays as it was
 		if mine && g_ae_ui.plan_dismiss_v == ev.version && ev.version != 0 do return 0
 	}
+	// A plan being written grows in full and stays open once it is done, so it never jumps shut;
+	// it has nothing to approve until then.
+	plan_live := ev.plan_live
+	if plan_live && mine do g_ae_ui.plan_expanded = true
 	expanded := mine && g_ae_ui.plan_expanded
 
-	pad_x: f32 = 14.0
-	body_w := max(120.0, w - pad_x * 2)
+	// Fluid Functionalism, like the approval and question cards above the composer (ff_ask_card.odin):
+	// the same surface, a quiet caption with round Copy and × buttons, the title, then the plan.
+	px, rin: f32 = 20.0, 8.0
+	body_w := max(120.0, w - px * 2)
 	title, plan_body := plan_card_split(ev.plan)
+	has_title := title != "Plan" // plan_card_split's stand-in: the caption already says it
 	md_h := words_layout_or_draw_metal(nil, plan_body, false, 0, 0, body_w, sm, th, false, "", "", 0, 0, true)
-	foldable := md_h > PLAN_CARD_MAX_FOLD + 24.0
+	foldable := !plan_live && md_h > PLAN_CARD_MAX_FOLD + 24.0
 	vis_body_h := (foldable && !expanded) ? PLAN_CARD_MAX_FOLD : md_h
-	fold_row_h: f32 = foldable ? 26.0 : 0.0
-	total_h := PLAN_CARD_HEAD_H + 1.0 + 10.0 + vis_body_h + 8.0 + fold_row_h + 1.0 + PLAN_CARD_FOOT_H
+	fold_h: f32 = foldable ? 34.0 : 0.0
+	foot_h: f32 = plan_live ? 0.0 : 10.0 + 30.0
+	total_h := 14.0 + 18.0 + 6.0 + (has_title ? 22.0 + 8.0 : 0.0) + vis_body_h + fold_h + foot_h + 14.0
 
 	if dl == nil do return total_h + 12.0
 
 	r := Rect{x, y, w, total_h}
 	if focused do g_ae_ui.plan_card_r = rect_intersect(r, vp)
-	draw_rect(dl, r, th.surfaces[1], 10.0, th.border, 1.0)
+	ff_ask_draw_surface(dl, r, th)
+	cap_pt: f32 = 12.0
+	cx := r.x + px
+	cy := r.y + 14.0
 
-	// Header: icon + title + Copy + Dismiss
-	cap_pt := sm.cap_pt
-	hmid := r.y + PLAN_CARD_HEAD_H * 0.5
-	hbl := hmid + cap_pt * 0.35
-	draw_ui_icon(dl, .Book_Open, r.x + pad_x + 5.0, hmid, 12.5, th.text_secondary)
-
-	// Right-side header icon buttons (Dismiss, Copy)
-	dis_r := Rect{r.x + r.w - 30.0, r.y + (PLAN_CARD_HEAD_H - 22.0) * 0.5, 22.0, 22.0}
-	cp_r := Rect{dis_r.x - 26.0, dis_r.y, 22.0, 22.0}
+	// Header: "Plan" · Copy · ×
+	dis_r := Rect{r.x + r.w - rin - 24.0, cy - 3.0, 24.0, 24.0}
+	cp_r := Rect{dis_r.x - 26.0, dis_r.y, 24.0, 24.0}
 	if focused do g_ae_ui.plan_dismiss_r, g_ae_ui.plan_copy_r = rect_intersect(dis_r, vp), rect_intersect(cp_r, vp)
-
 	dis_hov := !blocked && rect_contains(dis_r, mx, my)
-	if dis_hov do draw_rect(dl, dis_r, th.hover_fill, 5.0)
-	draw_ui_icon(dl, .X_Close, dis_r.x + dis_r.w * 0.5, dis_r.y + dis_r.h * 0.5, 11.0, dis_hov ? th.text : th.text_muted)
-
+	if dis_hov do draw_rect(dl, dis_r, th.hover_fill, 12.0)
+	draw_ui_icon(dl, .X_Close, dis_r.x + 12.0, dis_r.y + 12.0, 11.5, dis_hov ? th.text : th.text_muted)
 	cp_hov := !blocked && rect_contains(cp_r, mx, my)
 	copied := mine && now_s < g_ae_ui.plan_copied_s
-	if cp_hov do draw_rect(dl, cp_r, th.hover_fill, 5.0)
+	if cp_hov do draw_rect(dl, cp_r, th.hover_fill, 12.0)
 	green, _ := wl_counts_colors(th)
-	draw_ui_icon(dl, copied ? .Check : .Copy_01, cp_r.x + cp_r.w * 0.5, cp_r.y + cp_r.h * 0.5, 11.5, copied ? green : (cp_hov ? th.text : th.text_muted))
+	draw_ui_icon(dl, copied ? .Check : .Copy_01, cp_r.x + 12.0, cp_r.y + 12.0, 11.5, copied ? green : (cp_hov ? th.text : th.text_muted))
+	if focused {
+		tip(cp_r, copied ? "Copied" : "Copy", "", 0, blocked)
+		tip(dis_r, "Dismiss", "", 1, blocked)
+	}
+	draw_text_ellipsized(dl, "Plan", cx, Rect{cx, cy, max(0, cp_r.x - 8.0 - cx), 18.0}, max(0, cp_r.x - 8.0 - cx), cap_pt, th.text_muted, .Regular)
+	cy += 18.0 + 6.0
 
-	tx := r.x + pad_x + 20.0
-	draw_text_ellipsized(dl, title, tx, Rect{tx, r.y, max(40.0, cp_r.x - tx - 8.0), PLAN_CARD_HEAD_H}, max(40.0, cp_r.x - tx - 8.0), cap_pt + 0.5, th.text, .Medium)
+	if has_title {
+		draw_text_ellipsized(dl, title, cx, Rect{cx, cy, body_w, 22.0}, body_w, 15.5, th.text, .Medium)
+		cy += 22.0 + 8.0
+	}
 
 	// Body: rendered markdown, clipped cleanly when folded.
-	cy := r.y + PLAN_CARD_HEAD_H
-	draw_rect(dl, Rect{r.x + 1, cy, r.w - 2, 1}, th.border)
-	cy += 11.0
-	body_r := Rect{r.x + pad_x, cy, body_w, vis_body_h}
+	body_r := Rect{cx, cy, body_w, vis_body_h}
 	old_clip := clip_push(dl, body_r)
 	_ = words_layout_or_draw_metal(dl, plan_body, false, body_r.x, body_r.y, body_w, sm, th, false, "Copy", "Copied", mx, my, blocked)
 	dl.clip = old_clip
-	cy += vis_body_h + 8.0
+	cy += vis_body_h
 
 	if foldable {
 		tog_lbl := expanded ? "Show less" : "Show full plan"
-		tw := measure_text(tog_lbl, cap_pt)
-		tog_r := Rect{r.x + pad_x - 4.0, cy, tw + 24.0, 22.0}
+		tw := measure_text(tog_lbl, 12.5, .Regular)
+		tog_r := Rect{r.x + rin, cy + 6.0, tw + 40.0, 28.0}
 		if focused do g_ae_ui.plan_toggle_r = rect_intersect(tog_r, vp)
 		thov := !blocked && rect_contains(tog_r, mx, my)
-		if thov do draw_rect(dl, tog_r, th.hover_fill, 5.0)
-		tcol := thov ? th.text : th.text_muted
-		draw_text(dl, tog_lbl, tog_r.x + 4.0, tog_r.y + tog_r.h * 0.5 + cap_pt * 0.35, cap_pt, tcol)
-		draw_ui_icon(dl, expanded ? .Chevron_Up : .Chevron_Down, tog_r.x + tw + 13.0, tog_r.y + tog_r.h * 0.5, 10.0, tcol)
-		cy += fold_row_h
+		if thov do draw_rect(dl, tog_r, th.hover_fill, tog_r.h * 0.5)
+		tcol := thov ? th.text : th.text_secondary
+		draw_text_centered_y(dl, tog_lbl, tog_r.x + 12.0, tog_r, 12.5, tcol, .Regular)
+		draw_ui_icon(dl, expanded ? .Chevron_Up : .Chevron_Down, tog_r.x + 12.0 + tw + 12.0, tog_r.y + tog_r.h * 0.5, 10.0, tcol)
+		cy += fold_h
 	}
 
-	// Footer: primary "Approve and implement" pill button.
-	draw_rect(dl, Rect{r.x + 1, cy, r.w - 2, 1}, th.border)
-	cy += 1.0
+	if plan_live do return total_h + 12.0
+
+	// Footer: the one action, a pill where the question cards put Submit.
 	appr_lbl := "Approve and implement"
-	ap_pt := cap_pt
-	ap_w := measure_text(appr_lbl, ap_pt, .Medium) + 22.0
-	ap_r := Rect{r.x + pad_x, cy + (PLAN_CARD_FOOT_H - 26.0) * 0.5, ap_w, 26.0}
+	ap_w := max(82.0, measure_text(appr_lbl, 12.5, .Regular) + 28.0)
+	ap_r := Rect{r.x + r.w - rin - ap_w, cy + 10.0, ap_w, 30.0}
 	if focused do g_ae_ui.plan_approve_r = rect_intersect(ap_r, vp)
 	ap_hov := !blocked && rect_contains(ap_r, mx, my)
-	ap_bg := th.primary_bg
-	if ap_hov do ap_bg[3] = min(1.0, ap_bg[3] * 0.88)
-	draw_rect(dl, ap_r, ap_bg, 7.0)
-	draw_text(dl, appr_lbl, ap_r.x + 11.0, ap_r.y + ap_r.h * 0.5 + ap_pt * 0.35, ap_pt, th.primary_fg, .Medium)
+	draw_ff_button(dl, ap_r, appr_lbl, .Primary, th, .Compact, ap_hov, false, false)
 
 	return total_h + 12.0
+}
+
+// What "Approve and implement" sends. A Codex chat hands the plan over with the message: the daemon
+// takes the chat out of Plan mode and runs it on a fresh thread (codex_server_approve_plan).
+plan_card_approval :: proc(model_id, plan: string) -> (prompt, approved_plan: string) {
+	if model_spec_by_id(model_id).provider == .Codex do return "Implement the plan.", plan
+	return "Approved. Proceed with the plan.", ""
 }
 
 plan_card_mouse_down :: proc(app: ^App_State, x, y: f32) -> bool {
@@ -376,11 +388,13 @@ plan_card_mouse_down :: proc(app: ^App_State, x, y: f32) -> bool {
 		if live != nil do agent_events_clear_plan(live.id)
 		return true
 	}
-	if rect_contains(g_ae_ui.plan_approve_r, x, y) {
+	if g_ae_ui.plan_approve_r.w > 0 && rect_contains(g_ae_ui.plan_approve_r, x, y) {
 		g_ae_ui.plan_dismiss_v = ev.version
+		plan := strings.clone(ev.plan, context.temp_allocator)
 		if live != nil do agent_events_clear_plan(live.id)
 		if daemon_client_connected(&app.client) && live != nil {
-			_ = daemon_client_send_prompt(&app.client, live.id, live.group_idx, live.model_id, "Approved. Proceed with the plan.", live.cwd)
+			prompt, approved := plan_card_approval(live.model_id, plan)
+			_ = daemon_client_send_prompt(&app.client, live.id, live.group_idx, live.model_id, prompt, live.cwd, approved_plan = approved)
 		}
 		return true
 	}
