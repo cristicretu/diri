@@ -45,8 +45,10 @@ test_state_part_tells_only_what_was_asked :: proc(t: ^testing.T) {
 	if !testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &sv) == .OK) do return
 	fd := i32(sv[0])
 	big: i32 = 1 << 20 // room for whatever is sent: one thread here writes and reads
-	for x in sv do posix.setsockopt(x, posix.SOL_SOCKET, .SNDBUF, &big, size_of(big))
-	for x in sv do posix.setsockopt(x, posix.SOL_SOCKET, .RCVBUF, &big, size_of(big))
+	when ODIN_OS != .Windows do for x in sv {
+		posix.setsockopt(x, posix.SOL_SOCKET, .SNDBUF, &big, size_of(big))
+		posix.setsockopt(x, posix.SOL_SOCKET, .RCVBUF, &big, size_of(big))
+	}
 	append(&d.clients, Daemon_Client_Conn{fd = fd, waiting = true, came = time.tick_now()})
 	defer {
 		diri_fd_close(fd)
