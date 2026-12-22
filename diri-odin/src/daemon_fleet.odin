@@ -97,6 +97,10 @@ fleet_flush :: proc(d: ^Daemon) -> (wait_ms: i32) {
 		if left := due_in(&d.fleet.save, save_most); left > 0 do wait = wait < 0 ? left : min(wait, left)
 		else do daemon_save_state(d)
 	}
+	if left := state_save_left(d); left >= 0 { // state_save.odin
+		if left > 0 do wait = wait < 0 ? left : min(wait, left)
+		else do daemon_save_state(d, now = true)
+	}
 	if d.fleet.state.due {
 		if left := due_in(&d.fleet.state, FLEET_STATE_WAIT_MAX); left > 0 {
 			wait = wait < 0 ? left : min(wait, left)

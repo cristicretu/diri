@@ -208,6 +208,10 @@ Store_Message :: struct {
 	stream_buf_ptr:     rawptr,
 	stream_buf_len:     int,
 	stream_buf_cap:     int,
+	// Runtime-only (state_save.odin): its text, steps and time as the journal last recorded them, and
+	// for a message the journal can bring back whole, everything else about it. 0 = the journal hasn't got it.
+	journal_sum:        u64,
+	journal_shell:      u64,
 }
 
 // Appends `delta` onto `m.text` in amortized O(1) time without leaking or breaking callers that
@@ -440,6 +444,7 @@ Store_Thread :: struct {
 	load_from:               int, // messages below this are still to be fetched
 	load_hash:               State_Chain,
 	blank:                   int, // messages below this have nothing to show yet
+	saved_msgs:              int, // daemon only, never saved: how many of `messages` state.json has (state_save.odin)
 }
 
 Store_State :: struct {
@@ -449,6 +454,7 @@ Store_State :: struct {
 	pending_approvals: [dynamic]Pending_Approval,
 	approval_rules:    [dynamic]Approval_Rule, // "Allow always" per project (approvals.odin)
 	perm_default:      Perm_Mode,              // Settings > New chats start in; Unset = PERM_MODE_DEFAULT (approvals.odin)
+	journal_at:        Journal_At,             // how long the journal was when this was written (state_save.odin)
 }
 
 store_prefs_default :: proc() -> Store_Prefs {
@@ -1068,6 +1074,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		strings.write_byte(sb, ']')
 	}
 	approvals_write_state_json(sb, s)
+	if !for_clients && s.journal_at != {} do fmt.sbprintf(sb, `,"journal_threads_at":%d,"journal_stream_at":%d`, s.journal_at.threads, s.journal_at.stream)
 	strings.write_byte(sb, '}')
 }
 
@@ -1248,6 +1255,7 @@ store_state_parse_whole :: proc(root: json.Object, out: ^Store_State) -> bool {
 store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 	store_state_destroy(out)
 	store_state_init(out)
+	out.journal_at = {json_obj_i64(root, "journal_threads_at", 0), json_obj_i64(root, "journal_stream_at", 0)}
 
 	if pv, ok := root["prefs"]; ok {
 		if pobj, is_o := pv.(json.Object); is_o {
@@ -3087,6 +3095,10 @@ sjp_parse_state_bytes :: proc(data: []u8, out: ^Store_State, check_version: bool
 					}
 				}
 			}
+		case "journal_threads_at":
+			tmp.journal_at.threads, vok = sjp_val_i64(&p, 0)
+		case "journal_stream_at":
+			tmp.journal_at.stream, vok = sjp_val_i64(&p, 0)
 		case "perm_default":
 			s, is_s, sok := sjp_val_str_tmp(&p)
 			vok = sok
