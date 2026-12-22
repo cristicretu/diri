@@ -520,6 +520,7 @@ mcp_parse_state_frame :: proc(line: string, out: ^Mcp_State_Snapshot) -> bool {
 				if tobj, is_to := item.(json.Object); is_to {
 					out.parent_ids[idx] = strings.clone(json_obj_str(tobj, "parent_id", ""))
 					out.kinds[idx] = strings.clone(json_obj_str(tobj, "kind", "chat"))
+					out.state.threads[idx].wire.from = max(0, json_obj_int(tobj, "msg_from", 0)) // state_part.odin
 				}
 			}
 		}
@@ -608,7 +609,9 @@ mcp_result_await :: proc(fd: i32, allocator: mem.Allocator, quiet_ms := 3000, ma
 	return "", false
 }
 
-mcp_daemon_fetch_state :: proc(sock_path: string, out: ^Mcp_State_Snapshot, timeout_ms: i32 = 2500) -> (ok: bool, err_msg: string) {
+// Every chat and terminal without messages, or only the chats a tool looks at, with their newest ones
+// (state_part.odin). An older daemon sends all of it, which reads the same.
+mcp_daemon_fetch_state :: proc(sock_path: string, out: ^Mcp_State_Snapshot, only: []string = nil, last := 0, reply := false, timeout_ms: i32 = 2500) -> (ok: bool, err_msg: string) {
 	csock := strings.clone_to_cstring(sock_path, context.temp_allocator)
 	fd := diri_uds_connect(csock)
 	if fd < 0 {
@@ -616,7 +619,7 @@ mcp_daemon_fetch_state :: proc(sock_path: string, out: ^Mcp_State_Snapshot, time
 	}
 	defer diri_fd_close(fd)
 
-	_ = daemon_send_line(fd, `{"op":"get_state"}`)
+	_ = daemon_send_line(fd, state_part_line(only, last, reply))
 
 	rx: [dynamic]u8
 	defer delete(rx)
@@ -630,6 +633,14 @@ mcp_daemon_fetch_state :: proc(sock_path: string, out: ^Mcp_State_Snapshot, time
 	}
 	return false, "Timed out waiting for Diri daemon state snapshot"
 }
+
+// How many messages a chat has, sent or not.
+mcp_message_count :: proc(th: ^Store_Thread) -> int {return th.wire.from + len(th.messages)}
+
+// Starting an agent is asked for once. A busy daemon can answer late, and asking again started a second
+// agent on the same task.
+MCP_START_WAIT_MS :: 3_500
+MCP_START_UNKNOWN :: "Diri didn't answer in time, so the session may or may not have started. Check diri_list_sessions before you try again."
 
 mcp_daemon_send_op_and_capture :: proc(
 	sock_path: string,
@@ -648,13 +659,9 @@ mcp_daemon_send_op_and_capture :: proc(
 	rx: [dynamic]u8
 	defer delete(rx)
 
-	// The state first: asked for (daemon_greet.odin), or sent unasked by an older daemon.
-	_ = daemon_send_line(fd, GREET_LINE)
-	if init_line, got := mcp_uds_read_line(fd, &rx, 250, context.temp_allocator); got {
-		if mcp_parse_state_frame(init_line, &latest_state) {
-			got_state = true
-		}
-	}
+	// Two lines: a daemon that knows only the first still leaves the state out.
+	_ = daemon_send_line(fd, GREET_QUIET_LINE)
+	_ = daemon_send_line(fd, GREET_ANSWERS_LINE)
 
 	if !daemon_send_line(fd, op_json) {
 		return false, "", latest_state, got_state, "Failed writing command to Diri daemon socket"
@@ -662,6 +669,9 @@ mcp_daemon_send_op_and_capture :: proc(
 
 	// Listen briefly for either an explicit `ev:"mcp_result"` or updated `ev:"state"` broadcast
 	has_result := fam_mcp_has_result(op_json) // term_family.odin
+	// The daemon takes one line after another: once it answers this one, the op is done, with or
+	// without something to say.
+	if !has_result do _ = daemon_send_line(fd, `{"op":"ping"}`)
 	from := time.tick_now()
 	for n := 0; n < 64 || time.tick_since(from) < time.Duration(wait_ms) * time.Millisecond; n += 1 {
 		line_ms := wait_ms
@@ -677,6 +687,10 @@ mcp_daemon_send_op_and_capture :: proc(
 			// Extract raw result line for caller
 			json.destroy_value(val)
 			return true, strings.clone(line, allocator), latest_state, got_state, ""
+		}
+		if ev_name == "pong" && !has_result {
+			json.destroy_value(val)
+			break
 		}
 		is_state := ev_name == "state" // ev_name goes with val
 		json.destroy_value(val)
@@ -723,7 +737,7 @@ mcp_write_session_summary :: proc(sb: ^strings.Builder, snap: ^Mcp_State_Snapsho
 	strings.write_string(sb, th.pinned ? "true" : "false")
 	strings.write_string(sb, ",\"archived\":")
 	strings.write_string(sb, th.archived ? "true" : "false")
-	fmt.sbprintf(sb, ",\"message_count\":%d,\"updated_at\":%d", len(th.messages), th.updated_at)
+	fmt.sbprintf(sb, ",\"message_count\":%d,\"updated_at\":%d", mcp_message_count(th), th.updated_at)
 	if len(th.last_error) > 0 {
 		strings.write_string(sb, ",\"last_error\":")
 		json_write_str(sb, th.last_error)
@@ -957,44 +971,12 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	remote_chat_target_write(&op_sb, Remote_Chat_Target{host = host})
 	strings.write_byte(&op_sb, '}')
 
-	connected, mcp_res, after_snap, got_after, err_msg := mcp_daemon_send_op_and_capture(srv.sock_path, strings.to_string(op_sb), 3_500, context.temp_allocator)
+	connected, mcp_res, after_snap, _, err_msg := mcp_daemon_send_op_and_capture(srv.sock_path, strings.to_string(op_sb), MCP_START_WAIT_MS, context.temp_allocator)
 	defer mcp_state_snapshot_destroy(&after_snap)
 	if !connected do return strings.clone(err_msg, allocator), true
-
-	// Discover newly created session ID if daemon broadcast updated state (or fallback to `send` for chat prompts)
-	created_id := ""
-	if len(mcp_res) > 0 {
-		open_err: string
-		if created_id, open_err = fam_mcp_result(mcp_res); len(open_err) > 0 do return strings.clone(open_err, allocator), true
-	} else if got_after && len(after_snap.state.threads) > len(snap.state.threads) {
-		created_id = after_snap.state.threads[0].id
-	} else if kind == "chat" && len(prompt) > 0 {
-		// Graceful compatibility with current daemon `op:"send"` before `open_session` is wired!
-		send_sb: strings.Builder
-		strings.builder_init(&send_sb, context.temp_allocator)
-		strings.write_string(&send_sb, "{\"op\":\"send\",\"thread_id\":\"\",\"group_idx\":")
-		fmt.sbprintf(&send_sb, "%d,\"model_id\":", gidx)
-		json_write_str(&send_sb, spec.id)
-		strings.write_string(&send_sb, ",\"prompt\":")
-		json_write_str(&send_sb, prompt)
-		if len(req_effort) > 0 {
-			strings.write_string(&send_sb, ",\"effort\":")
-			json_write_str(&send_sb, req_effort)
-		}
-		if len(req_extra) > 0 {
-			strings.write_string(&send_sb, ",\"extra_args\":")
-			json_write_str(&send_sb, req_extra)
-		}
-		strings.write_string(&send_sb, ",\"cwd\":")
-		json_write_str(&send_sb, cwd)
-		remote_chat_target_write(&send_sb, Remote_Chat_Target{host = host})
-		strings.write_byte(&send_sb, '}')
-		c2, _, s2, g2, _ := mcp_daemon_send_op_and_capture(srv.sock_path, strings.to_string(send_sb), 450, context.temp_allocator)
-		defer mcp_state_snapshot_destroy(&s2)
-		if c2 && g2 && len(s2.state.threads) > 0 {
-			created_id = s2.state.threads[0].id
-		}
-	}
+	if len(mcp_res) == 0 do return strings.clone(MCP_START_UNKNOWN, allocator), true
+	created_id, open_err := fam_mcp_result(mcp_res)
+	if len(open_err) > 0 do return strings.clone(open_err, allocator), true
 
 	out: strings.Builder
 	strings.builder_init(&out, allocator)
@@ -1041,7 +1023,7 @@ mcp_tool_close_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: m
 
 	snap: Mcp_State_Snapshot
 	defer mcp_state_snapshot_destroy(&snap)
-	ok, err_msg := mcp_daemon_fetch_state(srv.sock_path, &snap)
+	ok, err_msg := mcp_daemon_fetch_state(srv.sock_path, &snap, only = {sid})
 	if !ok do return strings.clone(err_msg, allocator), true
 
 	if store_find_thread(&snap.state, sid) < 0 {
@@ -1158,7 +1140,7 @@ mcp_tool_send_message :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 
 	snap: Mcp_State_Snapshot
 	defer mcp_state_snapshot_destroy(&snap)
-	ok, err_msg := mcp_daemon_fetch_state(srv.sock_path, &snap)
+	ok, err_msg := mcp_daemon_fetch_state(srv.sock_path, &snap, only = {sid})
 	if !ok do return strings.clone(err_msg, allocator), true
 
 	ti := store_find_thread(&snap.state, sid)
@@ -1334,42 +1316,12 @@ mcp_tool_tag_agent :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.A
 	}
 	strings.write_byte(&op_sb, '}')
 
-	connected, mcp_res, after_snap, got_after, err_msg := mcp_daemon_send_op_and_capture(srv.sock_path, strings.to_string(op_sb), 450, context.temp_allocator)
+	connected, mcp_res, after_snap, _, err_msg := mcp_daemon_send_op_and_capture(srv.sock_path, strings.to_string(op_sb), MCP_START_WAIT_MS, context.temp_allocator)
 	defer mcp_state_snapshot_destroy(&after_snap)
 	if !connected do return strings.clone(err_msg, allocator), true
-
-	child_id := ""
-	if len(mcp_res) > 0 {
-		val, perr := json.parse(transmute([]u8)mcp_res)
-		if perr == .None {
-			defer json.destroy_value(val)
-			if robj, is_o := val.(json.Object); is_o {
-				child_id = strings.clone(json_obj_str(robj, "session_id", ""), context.temp_allocator)
-			}
-		}
-	}
-	if len(child_id) == 0 && got_after && len(after_snap.state.threads) > len(snap.state.threads) {
-		child_id = after_snap.state.threads[0].id
-	}
-	// Compatibility fallback: if daemon doesn't implement `tag_agent` yet, spawn child chat via `send`!
-	if len(child_id) == 0 {
-		tagged_prompt := fmt.tprintf("%s %s", target_handle, prompt)
-		fb_sb: strings.Builder
-		strings.builder_init(&fb_sb, context.temp_allocator)
-		strings.write_string(&fb_sb, "{\"op\":\"send\",\"thread_id\":\"\",\"group_idx\":")
-		fmt.sbprintf(&fb_sb, "%d,\"model_id\":", gidx)
-		json_write_str(&fb_sb, target_spec.id)
-		strings.write_string(&fb_sb, ",\"prompt\":")
-		json_write_str(&fb_sb, tagged_prompt)
-		strings.write_string(&fb_sb, ",\"cwd\":")
-		json_write_str(&fb_sb, cwd)
-		strings.write_byte(&fb_sb, '}')
-		c2, _, s2, g2, _ := mcp_daemon_send_op_and_capture(srv.sock_path, strings.to_string(fb_sb), 450, context.temp_allocator)
-		defer mcp_state_snapshot_destroy(&s2)
-		if c2 && g2 && len(s2.state.threads) > 0 {
-			child_id = strings.clone(s2.state.threads[0].id, context.temp_allocator)
-		}
-	}
+	if len(mcp_res) == 0 do return strings.clone(MCP_START_UNKNOWN, allocator), true
+	child_id, tag_err := fam_mcp_result(mcp_res)
+	if len(tag_err) > 0 do return strings.clone(tag_err, allocator), true
 
 	if should_wait && len(child_id) > 0 {
 		wait_args := make(json.Object, 4, context.temp_allocator)
@@ -1417,7 +1369,7 @@ mcp_tool_read_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 
 	snap: Mcp_State_Snapshot
 	defer mcp_state_snapshot_destroy(&snap)
-	ok, err_msg := mcp_daemon_fetch_state(srv.sock_path, &snap)
+	ok, err_msg := mcp_daemon_fetch_state(srv.sock_path, &snap, only = {sid}, last = last_n, reply = true)
 	if !ok do return strings.clone(err_msg, allocator), true
 
 	ti := store_find_thread(&snap.state, sid)
@@ -1451,7 +1403,7 @@ mcp_tool_read_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	result_write_fields(&sb, th, !thread_working(th)) // session_result.odin
 	strings.write_string(&sb, ",\"latest_response\":")
 	json_write_str(&sb, latest)
-	fmt.sbprintf(&sb, ",\"total_messages\":%d,\"messages\":[", len(th.messages))
+	fmt.sbprintf(&sb, ",\"total_messages\":%d,\"messages\":[", mcp_message_count(th))
 
 	budget := max_chars
 	emitted := 0
@@ -1464,7 +1416,7 @@ mcp_tool_read_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 		}
 		budget -= len(txt)
 		if emitted > 0 do strings.write_byte(&sb, ',')
-		fmt.sbprintf(&sb, "{{\"index\":%d,\"role\":", i)
+		fmt.sbprintf(&sb, "{{\"index\":%d,\"role\":", th.wire.from + i)
 		json_write_str(&sb, m.from_user ? "user" : "assistant")
 		strings.write_string(&sb, ",\"model_id\":")
 		json_write_str(&sb, m.model_id)
@@ -1583,7 +1535,7 @@ mcp_tool_report_to_parent :: proc(srv: ^Mcp_Server, args: json.Object, allocator
 
 	snap: Mcp_State_Snapshot
 	defer mcp_state_snapshot_destroy(&snap)
-	ok, err_msg := mcp_daemon_fetch_state(srv.sock_path, &snap)
+	ok, err_msg := mcp_daemon_fetch_state(srv.sock_path, &snap, only = {srv.caller_session_id})
 	if !ok do return strings.clone(err_msg, allocator), true
 
 	sender_model := ""

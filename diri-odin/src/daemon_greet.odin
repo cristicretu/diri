@@ -11,6 +11,7 @@ package diri
 //   get_state             the state it asks for, then the rest of the greeting
 //   {"op":"greet"}        the greeting, at once
 //   {"op":"greet","state":false}  nothing: the caller only wants the answer to its next line
+//   {"op":"greet","events":false}  nothing, and later only answers: not what happens in every chat
 //   any other line        the greeting, then the answer, as before
 // A connection that says nothing gets the greeting after GREET_WAIT, so programs written against the
 // old behavior still work. Daemons from before this ignore "greet" and send everything.
@@ -24,6 +25,7 @@ import "../sysport/posix"
 GREET_WAIT :: 30 * time.Millisecond
 GREET_LINE :: `{"op":"greet"}`
 GREET_QUIET_LINE :: `{"op":"greet","state":false}`
+GREET_ANSWERS_LINE :: `{"op":"greet","events":false}`
 
 @(private = "file")
 greet_rest :: proc(d: ^Daemon, fd: i32) {
@@ -52,11 +54,19 @@ daemon_greet_line :: proc(d: ^Daemon, fd: i32, line: string) -> (done, rest: boo
 		d.clients[ci].waiting = false
 		return true, false
 	}
+	if len(line) < 64 && line == GREET_ANSWERS_LINE {
+		d.clients[ci].waiting, d.clients[ci].quiet = false, true
+		return true, false
+	}
 	if len(line) < 64 && line == GREET_LINE {
 		if first do greet_now(d, &d.clients[ci])
 		return true, false
 	}
 	if !first do return
+	if strings.has_prefix(line, STATE_PART_START) { // state_part.odin
+		d.clients[ci].waiting = false
+		return
+	}
 	if len(line) < 256 && strings.contains(line, `"get_state"`) {
 		d.clients[ci].waiting = false
 		return false, true

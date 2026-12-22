@@ -502,7 +502,7 @@ fam_mcp_dispatch :: proc(srv: ^Mcp_Server, tool: string, args: json.Object, allo
 		if len(srv.caller_session_id) > 0 {
 			snap: Mcp_State_Snapshot
 			defer mcp_state_snapshot_destroy(&snap)
-			if got, _ := mcp_daemon_fetch_state(srv.sock_path, &snap); got {
+			if got, _ := mcp_daemon_fetch_state(srv.sock_path, &snap, only = {srv.caller_session_id}); got {
 				if ti := store_find_thread(&snap.state, srv.caller_session_id); ti >= 0 do title = strings.clone(snap.state.threads[ti].title, context.temp_allocator)
 			}
 		}

@@ -794,7 +794,9 @@ store_message_write_json :: proc(sb: ^strings.Builder, m: ^Store_Message) {
 store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_running: bool = true, for_clients := false, tail: ^State_Tail = nil) {
 	strings.write_string(sb, "{\"version\":")
 	fmt.sbprintf(sb, "%d,\"prefs\":", STORE_VERSION[.State])
-	json_write_prefs(sb, &s.prefs)
+	part := tail != nil ? tail.part : nil // state_part.odin
+	if part == nil do json_write_prefs(sb, &s.prefs)
+	else do strings.write_string(sb, "{}")
 
 	strings.write_string(sb, ",\"groups\":[")
 	for &g, gi in s.groups {
@@ -811,6 +813,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 	n_written := 0
 	for &t in s.threads {
 		if for_clients && t.closed_bg do continue // closed: the apps no longer list it
+		if part != nil && !state_part_wants(part, t.id) do continue
 		if n_written > 0 do strings.write_byte(sb, ',')
 		n_written += 1
 		strings.write_string(sb, t.closed_bg ? "{\"closed_bg\":true,\"id\":" : "{\"id\":")
