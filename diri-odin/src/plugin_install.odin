@@ -581,6 +581,11 @@ plugin_cli_main :: proc(args: []string) -> int {
 			fmt.printfln("%-20s %-10s %-16s %s", e.id, e.version, e.enabled ? "on" : e.approved ? "off" : "needs approval", e.source_url)
 		}
 		return 0
+	case "new":
+		if len(arg) == 0 do break
+		if why := plugin_start_new(arg); len(why) > 0 do return cli_fail(why)
+		fmt.printfln("Made a plugin in %s. To see it in Diri:\n\n  diri-odin --plugin add %s\n\nthen allow it in Settings > Plugins. It reloads when an agent's turn ends, or with %s.", arg, arg, ODIN_OS == .Darwin ? "⌘⇧R" : "Ctrl+Shift+R")
+		return 0
 	case "check":
 		files, ferr := plugin_files_read(len(arg) > 0 ? arg : ".")
 		if len(ferr) > 0 do return cli_fail(ferr)
@@ -611,11 +616,35 @@ plugin_cli_main :: proc(args: []string) -> int {
 		return 0
 	}
 	fmt.println("diri-odin --plugin add <owner/repo or folder>   add a plugin, to allow in Settings > Plugins")
+	fmt.println("diri-odin --plugin new <folder>                 start a plugin of your own")
 	fmt.println("diri-odin --plugin check [folder]               what it asks for, and mistakes in it")
 	fmt.println("diri-odin --plugin log <id>                     what a plugin added from a folder printed")
 	fmt.println("diri-odin --plugin list")
 	fmt.println("diri-odin --plugin remove <id>")
 	return len(sub) == 0 || sub == "--help" || sub == "help" ? 0 : 2
+}
+
+// A small plugin that works, in a folder named after it, with the types of all it can use.
+plugin_start_new :: proc(dir: string) -> (why: string) {
+	full := pjoin(dir)
+	if !path_abs(full) {
+		cwd, _ := os.get_working_directory(context.temp_allocator)
+		full = pjoin(cwd, dir)
+	}
+	id := filepath.base(full)
+	if !plugin_valid_id(id) do return "the folder's name is the plugin's id: 2 to 48 lowercase letters, digits, - or _"
+	if there, _ := os.read_all_directory_by_path(full, context.temp_allocator); len(there) > 0 do return fmt.tprintf("%s has files in it already", dir)
+	name, _ := strings.replace_all(id, "-", " ", context.temp_allocator)
+	name = strings.concatenate({strings.to_upper(name[:1], context.temp_allocator), name[1:]}, context.temp_allocator)
+	_ = os.make_directory_all(full)
+	files := [?]Plugin_File{
+		{"manifest.json", transmute([]u8)fmt.tprintf(#load("../plugins/starter.json", string), id, name)},
+		{"plugin.js", #load("../plugins/starter.js")},
+		{"diri.d.ts", #load("../plugins/diri.d.ts")},
+		{"jsconfig.json", transmute([]u8)string(`{"compilerOptions": {"target": "es2023", "lib": ["es2023"], "types": [], "checkJs": true, "strict": false}, "include": ["*.js", "diri.d.ts"]}` + "\n")},
+	}
+	for f in files do if os.write_entire_file_from_bytes(pjoin(full, f.rel), f.data) != nil do return fmt.tprintf("%s couldn't be written", f.rel)
+	return ""
 }
 
 @(private = "file")

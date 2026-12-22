@@ -947,6 +947,56 @@ test_plugin_settings_page :: proc(t: ^testing.T) {
 
 // ── Starting one ─────────────────────────────────────────────────────────────
 
+@(test)
+test_plugin_starter :: proc(t: ^testing.T) {
+	sync.guard(&g_dterm_test_mu)
+	context.allocator = runtime.default_allocator()
+	b: Bench
+	bench_home(&b, "starter")
+	defer bench_end(&b)
+	if !bench_app(&b, t, b.home) do return
+	defer bench_app_end()
+
+	dir := pjoin(b.home, "release-notes")
+	testing.expect_value(t, plugin_start_new(dir), "")
+	testing.expect(t, len(plugin_start_new(dir)) > 0, "never over files that are there")
+	testing.expect(t, len(plugin_start_new(pjoin(b.home, "Release Notes"))) > 0, "a name that can't be an id")
+	res := plugin_install(dir)
+	defer plugin_install_result_destroy(&res)
+	testing.expect(t, res.ok && len(res.audit.findings) == 0 && res.manifest.name == "Release notes" && len(res.manifest.unknown) == 0, res.err)
+	ok, why := plugin_approve("release-notes", res.entry.tree_sha256)
+	testing.expect(t, ok, why)
+	plugin_settings_refresh()
+	inst := open_plugin(t, "release-notes")
+	if inst == nil do return
+	testing.expect(t, frames_until(&b, inst, proc(inst: ^Plugin_Instance) -> bool {return drawn(inst, "Rework the import screen")}), "it runs as it is")
+	settle(&b)
+	snap(&b, "starter-dark")
+
+	// The types it comes with name everything there is.
+	types := #load("../plugins/diri.d.ts", string)
+	for f in reflect.enum_fields_zipped(UI_Icon) {
+		name := plugin_icon_name(UI_Icon(f.value))
+		testing.expectf(t, strings.contains(types, fmt.tprintf("\"%s\"", name)), "diri.d.ts has no icon %s", name)
+	}
+	code := `
+		const missing = [];
+		const types = ${TYPES};
+		for (const [name, v] of Object.entries(diri)) {
+			if (name === "theme") continue;
+			if (!new RegExp("\\b" + name + "\\b").test(types)) missing.push(name);
+			if (typeof v === "object") for (const fn of Object.keys(v)) if (!new RegExp("\\b" + fn + "\\??\\(").test(types)) missing.push(name + "." + fn);
+		}
+		globalThis.plugin = { render() {}, paneContext: () => "missing: " + (missing.join(" ") || "none") };`
+	quoted, _ := json.marshal(types, allocator = context.temp_allocator)
+	code, _ = strings.replace(code, "${TYPES}", string(quoted), 1, context.temp_allocator)
+	if !add_plugin(&b, t, "types", code) do return
+	inst = open_plugin(t, "types")
+	if inst == nil do return
+	testing.expect(t, frames_until(&b, inst, proc(inst: ^Plugin_Instance) -> bool {return strings.contains(side(inst), "missing: ")}))
+	testing.expect_value(t, side(inst), "missing: none")
+}
+
 // ── What agents get ──────────────────────────────────────────────────────────
 
 SKILL_REVIEW :: "---\nname: review\ndescription: Review a change the Acme way\n---\n\nLook at the tests first.\n"
