@@ -440,6 +440,7 @@ plugin_tab_act :: proc(app: ^App_State, idx: int, inst: ^Plugin_Instance) {
 		id := strings.clone(inst.id, context.temp_allocator)
 		plugin_set_enabled(id, true)
 		plugin_settings_refresh()
+		plugins_client_changed(app)
 	case .Settings, .Review:
 		plugin_settings_show(app, inst.act == .Review ? inst.id : "", inst.button_r)
 	}

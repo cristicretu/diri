@@ -852,6 +852,16 @@ cx_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object) 
 		_ = cx_send(job, `{"jsonrpc":"2.0","method":"initialized"}`)
 		if len(job.remote_host) == 0 {
 			sb := strings.builder_make(context.temp_allocator)
+			if dirs := plugin_skill_dirs(); len(dirs) > 0 { // plugin_agents.odin; an older Codex answers with an error, which is fine
+				strings.write_string(&sb, `{"extraRoots":[`)
+				for dir, i in dirs {
+					if i > 0 do strings.write_byte(&sb, ',')
+					json_write_str(&sb, pjoin(dir, "skills"))
+				}
+				strings.write_string(&sb, "]}")
+				_ = cx_request(job, "skills/extraRoots/set", strings.to_string(sb))
+				strings.builder_reset(&sb)
+			}
 			if len(r.cwd) > 0 {
 				strings.write_string(&sb, `{"cwds":[`)
 				json_write_str(&sb, r.cwd)

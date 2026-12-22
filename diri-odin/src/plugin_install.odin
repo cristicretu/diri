@@ -383,9 +383,8 @@ plugin_install_files :: proc(files: []Plugin_File, as: Plugin_Lock_Entry) -> (re
 }
 
 // Whole or not at all: written beside the old copy, then put in its place.
-@(private = "file")
 plugin_files_write :: proc(files: []Plugin_File, dir: string) -> bool {
-	stage := fmt.tprintf("%s/.new-%d-%d", plugins_root_dir(), os.get_pid(), time.to_unix_nanoseconds(time.now()))
+	stage := fmt.tprintf("%s/.new-%d-%d", filepath.dir(dir), os.get_pid(), time.to_unix_nanoseconds(time.now()))
 	defer os.remove_all(stage)
 	if os.make_directory_all(stage) != nil do return false
 	for f in files {

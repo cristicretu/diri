@@ -686,6 +686,7 @@ plugin_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 			case .Remove:
 				plugin_remove(id)
 				plugin_settings_refresh()
+				plugins_client_changed(app)
 			}
 		}
 		return true
@@ -721,6 +722,7 @@ plugin_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 			on := !e.enabled
 			done := plugin_set_enabled(id, on)
 			plugin_settings_refresh()
+			plugins_client_changed(app)
 			if on && !done do review_open(app, id) // its files changed: it has to be looked at again
 		case hit(s.more_r[i], x, y):
 			s.menu = i
@@ -751,6 +753,7 @@ allow :: proc(app: ^App_State) {
 		notice(err)
 		return
 	}
+	plugins_client_changed(app)
 	notice("")
 	review_close(app)
 	if e := plugin_entry(id); e != nil && e.has_tab do open(app, id)

@@ -4,9 +4,11 @@ package diri
 // own frames. DIRI_PLUGIN_PNG=<folder> also saves pictures of what they look like.
 
 import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:net"
 import "core:os"
+import "core:reflect"
 import "core:slice"
 import "core:strings"
 import "core:sync"
@@ -55,11 +57,13 @@ bench_home :: proc(b: ^Bench, tag: string) {
 	plugin_storage_close()
 	_ = plugin_storage_open() // here, not on a plugin's thread: g_test_data_dir is this one's
 	g_plugin_set.loaded = false
+	plugin_agents_forget()
 }
 
 @(private = "file")
 bench_end :: proc(b: ^Bench) {
 	plugin_page_destroy_all()
+	plugin_agents_forget()
 	g_plugin_set.loaded = false
 	g_test_data_dir = b.old_data
 	test_home_restore(b.old_home)
@@ -184,6 +188,9 @@ open_plugin :: proc(t: ^testing.T, id: string, loc := #caller_location) -> ^Plug
 side :: proc(inst: ^Plugin_Instance) -> string {
 	return inst.running == nil ? "" : plugin_proc_side(inst.running)
 }
+
+@(private = "file")
+drawn :: proc(inst: ^Plugin_Instance, text: string) -> bool {return strings.contains(string(inst.frame.text[:]), text)}
 
 @(private = "file")
 stopped :: proc(inst: ^Plugin_Instance) -> bool {
@@ -773,8 +780,6 @@ test_plugins_that_come_with_diri :: proc(t: ^testing.T) {
 	defer bench_app_end()
 	append(&g_app.client.events.log, Event_Log_Entry{id = "ev-1", source = "Slack", event_type = "message", summary = "Can the import screen go out on Thursday?", timestamp_ms = diri_now_unix() * 1000})
 
-	drawn :: proc(inst: ^Plugin_Instance, text: string) -> bool {return strings.contains(string(inst.frame.text[:]), text)}
-
 	// Today's agenda.
 	agenda := open_plugin(t, "agenda")
 	if agenda == nil do return
@@ -896,6 +901,25 @@ test_plugin_settings_page :: proc(t: ^testing.T) {
 	testing.expect(t, plugin_entry("release-flow").enabled, "Allow turns it on")
 	snap(&b, "settings-allowed-dark")
 
+	// Its server among the others, which can be given a key but not removed here.
+	ev, _ := json.parse(transmute([]u8)string(`{"ev":"mcpx","port":1,"servers":[{"id":"m1","name":"Linear","slug":"linear","url":"https://mcp.linear.app/mcp","enabled":true,"auth":"oauth","signed_in":true,"status":"ready","tools":23},{"id":"m2","name":"tracker","slug":"tracker","url":"https://mcp.acme.example/releases","enabled":true,"auth":"none","status":"ready","tools":4,"plugin":"release-flow/tracker"},{"id":"m3","name":"files","slug":"files","command":"npx","args":["acme-files"],"enabled":true,"auth":"none","status":"failed","error":"ACME_TOKEN is not set","plugin":"release-flow/files"}]}`), allocator = context.temp_allocator)
+	_ = mcpx_client_apply(&g_app.client, ev.(json.Object))
+	plugin_settings_show(&g_app, "", {})
+	g_app.settings_tab = .Mcp
+	settle(&b, 300)
+	mp := &g_mcpx_page
+	click(&b, {mp.more_r[1].x + 8, mp.more_r[1].y + 8})
+	settle(&b, 100)
+	testing.expect(t, mp.menu_items == {.Rename, .Key, .None, .None})
+	snap(&b, "mcp-menu-dark")
+	click(&b, {mp.menu_item_r[1].x + 8, mp.menu_item_r[1].y + 8})
+	settle(&b, 100)
+	testing.expect(t, mp.rename_row == 1 && mp.rename_key)
+	snap(&b, "mcp-key-dark")
+	frame(&b, Event{kind = .Key_Down, key = .Escape})
+	testing.expect(t, mp.rename_row < 0)
+	g_mcpx_ui.servers = {}
+
 	// Turned off, an open tab says so and offers to turn it on.
 	for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
 	inst := open_plugin(t, "release-flow")
@@ -919,4 +943,267 @@ test_plugin_settings_page :: proc(t: ^testing.T) {
 	testing.expect_value(t, why, Plugin_Stop.Changed)
 	settle(&b, 50)
 	snap(&b, "tab-changed-dark")
+}
+
+// ── Starting one ─────────────────────────────────────────────────────────────
+
+// ── What agents get ──────────────────────────────────────────────────────────
+
+SKILL_REVIEW :: "---\nname: review\ndescription: Review a change the Acme way\n---\n\nLook at the tests first.\n"
+
+// Only files: skills, and things agents would load that nobody was asked about.
+@(private = "file")
+write_skills_plugin :: proc(b: ^Bench, id: string, version := "1.0.0") -> string {
+	dir := pjoin(b.home, "src", id)
+	for sub in ([?]string{"skills/review", "skills/release/scripts", "hooks", "commands"}) do _ = os.make_directory_all(pjoin(dir, sub))
+	put :: proc(dir, rel, text: string) {_ = os.write_entire_file_from_string(pjoin(dir, rel), text)}
+	put(dir, "manifest.json", fmt.tprintf(`{{"schema_version":1,"id":"%s","name":"Acme review","version":"%s","permissions":["skills"]}}`, id, version))
+	put(dir, "skills/review/SKILL.md", SKILL_REVIEW)
+	put(dir, "skills/release/SKILL.md", "---\ndescription: Cut a release\n---\nTag it.\n")
+	put(dir, "skills/release/scripts/tag.sh", "git tag\n")
+	put(dir, "hooks/hooks.json", "{}")
+	put(dir, "commands/other.md", "Do something else")
+	return dir
+}
+
+// Starts a turn as the daemon does and waits for `want` in what the stand-in agent wrote down.
+@(private = "file")
+agent_turn :: proc(t: ^testing.T, model, cwd, prompt, log, want: string, loc := #caller_location) -> string {
+	d: Daemon
+	d.listen_fd = -1
+	d.state_path = fmt.tprintf("%s/state.json", cwd)
+	store_state_init(&d.state)
+	d.prewarm = {pid = -1, stdin_fd = -1, stdout_fd = -1, stderr_fd = -1}
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-skills"), title = strings.clone("Review"), named = true, model_id = strings.clone(model), cwd = strings.clone(cwd), group_idx = -1})
+	defer {
+		for &j in d.jobs {
+			if j.pid > 0 && !j.exited do diri_proc_kill_group(j.pid)
+			daemon_job_destroy(&j)
+		}
+		delete(d.jobs)
+		delete(d.reap_pids)
+		store_state_destroy(&d.state)
+	}
+	daemon_launch_thread_turn(&d, 0, model_spec_by_id(model), prompt, cwd, nil, false)
+	said := ""
+	begun := time.tick_now()
+	for time.tick_since(begun) < 20 * time.Second {
+		for &j in d.jobs {
+			daemon_drain_job_pipes(&d, &j)
+			if j.acp != nil do acp_job_tick(&d, &j)
+			if j.codex != nil do codex_server_job_tick(&d, &j)
+		}
+		data, _ := os.read_entire_file_from_path(log, context.temp_allocator)
+		if said = string(data); strings.contains(said, want) do return said
+		time.sleep(5 * time.Millisecond)
+	}
+	testing.expectf(t, false, "%s never got %q: %s (%s)", model, want, said, d.state.threads[0].last_error, loc = loc)
+	return said
+}
+
+@(test)
+test_plugins_give_agents_skills :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return // the stand-ins are shell scripts
+	sync.guard(&g_dterm_test_mu) // the agents' programs are app-wide
+	context.allocator = runtime.default_allocator()
+	b: Bench
+	bench_home(&b, "agents")
+	defer bench_end(&b)
+	bin := pjoin(b.home, "bin", allocator = context.allocator)
+	defer delete(bin)
+	_ = os.make_directory_all(bin)
+	script :: proc(bin, name, text: string) -> string {
+		path := pjoin(bin, name)
+		_ = os.write_entire_file_from_string(path, text)
+		_ = os.chmod(path, os.Permissions_Read_All + os.Permissions_Execute_All + {.Write_User})
+		return path
+	}
+
+	res := plugin_install(write_skills_plugin(&b, "acme-review"))
+	defer plugin_install_result_destroy(&res)
+	testing.expect(t, res.ok, res.err)
+	d: Daemon
+	d.prewarm = {pid = -1, stdin_fd = -1, stdout_fd = -1, stderr_fd = -1}
+	plugins_daemon_sync(&d)
+	testing.expect_value(t, len(plugin_skill_dirs()), 0) // not before it is allowed
+	ok, why := plugin_approve("acme-review", res.entry.tree_sha256)
+	testing.expect(t, ok, why)
+	plugins_daemon_sync(&d)
+	dirs := plugin_skill_dirs()
+	if !testing.expect_value(t, len(dirs), 1) do return
+	copied, _ := plugin_files_read(dirs[0])
+	names := make([dynamic]string, context.temp_allocator)
+	for f in copied do append(&names, f.rel)
+	testing.expect_value(t, strings.join(names[:], " ", context.temp_allocator), ".claude-plugin/plugin.json skills/release/SKILL.md skills/release/scripts/tag.sh skills/review/SKILL.md")
+
+	// The "/" menu, before any agent has run.
+	for agent in ([?]string{"claude", "codex", "gemini", "acp:opencode"}) {
+		e := Agent_Cmd_Entry{agent = agent, cwd = b.home}
+		testing.expectf(t, strings.contains(cmd_event_json(&e), `{"name":"acme-review:review","desc":"Review a change the Acme way"}`), "%s: %s", agent, cmd_event_json(&e))
+	}
+
+	// Each agent, with the program Diri would start.
+	SHELL :: "#!/bin/sh\nprintf '%%s\\n' \"$@\" > '%s'\nexec cat > /dev/null\n"
+	log := pjoin(bin, "claude.log")
+	g_ask_agent_bin_override[.Claude] = strings.clone(script(bin, "claude", fmt.tprintf(SHELL, log)))
+	defer {delete(g_ask_agent_bin_override[.Claude]); g_ask_agent_bin_override[.Claude] = ""}
+	_ = agent_turn(t, "claude-opus-5-5", b.home, "/acme-review:review", log, fmt.tprintf("--plugin-dir\n%s\n", dirs[0]))
+
+	log = pjoin(bin, "codex.log")
+	fake := script(bin, "codex.py", FAKE_CODEX_APP_SERVER)
+	g_ask_agent_bin_override[.Codex] = strings.clone(script(bin, "codex", fmt.tprintf("#!/bin/sh\nCODEX_FAKE_LOG='%s' exec /usr/bin/python3 '%s'\n", log, fake)))
+	defer {delete(g_ask_agent_bin_override[.Codex]); g_ask_agent_bin_override[.Codex] = ""}
+	said := agent_turn(t, "codex", b.home, "Please /acme-review:review this", log, "acme-review:review\"")
+	set, list := strings.index(said, "skills/extraRoots/set"), strings.index(said, "skills/list")
+	testing.expectf(t, set >= 0 && set < list && strings.contains(said, pjoin(dirs[0], "skills")), "Codex is told where they are first: %s", said)
+	testing.expectf(t, strings.contains(said, pjoin(dirs[0], "skills/review/SKILL.md")), "and which one to use: %s", said)
+
+	acp_test_lock_dirs(bin)
+	defer acp_test_unlock_dirs()
+	log = pjoin(bin, "opencode.log")
+	fake = script(bin, "acp.py", FAKE_ACP_AGENT)
+	script(bin, "opencode", fmt.tprintf("#!/bin/sh\nACP_FAKE_LOG='%s' exec /usr/bin/python3 '%s' \"$@\"\n", log, fake))
+	said = agent_turn(t, "acp:opencode", b.home, "/acme-review:review the last change", log, "session/prompt")
+	testing.expectf(t, strings.contains(said, "Look at the tests first.") && !strings.contains(said, "description: Review"), "an agent that takes no folder reads it in the message: %s", said)
+	log = pjoin(bin, "pi.log")
+	script(bin, "pi", fmt.tprintf(SHELL, log))
+	_ = agent_turn(t, "acp:pi", b.home, "Hello", log, fmt.tprintf("--skill\n%s\n", pjoin(dirs[0], "skills")))
+
+	// Its author changes a skill: the next look has it, in a folder of its own.
+	old := strings.clone(dirs[0])
+	defer delete(old)
+	_ = os.write_entire_file_from_string(pjoin(b.home, "src/acme-review/skills/review/SKILL.md"), SKILL_REVIEW + "Then the names.\n")
+	plugins_daemon_sync(&d)
+	dirs = plugin_skill_dirs()
+	testing.expect(t, len(dirs) == 1 && dirs[0] != old && os.exists(old), "an agent that is reading the old one keeps it")
+	plugin_skills_sweep()
+	testing.expect(t, os.exists(dirs[0]) && !os.exists(old), "until Diri starts again")
+	testing.expect(t, strings.contains(plugin_skills_expand("Do\n/acme-review:review"), "Then the names."))
+	testing.expect_value(t, plugin_skills_expand("see /acme-review:review/x and a/acme-review:release"), "see /acme-review:review/x and a/acme-review:release")
+
+	// Off: nobody has them, whatever an agent's last list said.
+	sync.mutex_lock(&g_cmd_daemon.mu)
+	{
+		context.allocator = runtime.heap_allocator()
+		items := make([dynamic]Agent_Command)
+		append(&items, Agent_Command{name = strings.clone("acme-review:review")}, Agent_Command{name = strings.clone("mine")})
+		_ = cmd_cache_put(&g_cmd_daemon, "claude", b.home, items, true)
+	}
+	sync.mutex_unlock(&g_cmd_daemon.mu)
+	plugin_set_enabled("acme-review", false)
+	plugins_daemon_sync(&d)
+	testing.expect_value(t, len(plugin_skill_dirs()), 0)
+	sync.mutex_lock(&g_cmd_daemon.mu)
+	left := cmd_event_json(cmd_cache_find(&g_cmd_daemon, "claude", b.home))
+	sync.mutex_unlock(&g_cmd_daemon.mu)
+	testing.expect(t, strings.has_suffix(left, `"items":[{"name":"mine"}]}`), left)
+
+	// A skill has one name, wherever an agent looks for it.
+	dir := write_skills_plugin(&b, "misnamed")
+	_ = os.write_entire_file_from_string(pjoin(dir, "skills/review/SKILL.md"), "---\nname: other\n---\n")
+	bad := plugin_install(dir)
+	defer plugin_install_result_destroy(&bad)
+	testing.expect(t, !bad.ok && strings.contains(bad.err, `its name must be "review"`), bad.err)
+}
+
+@(test)
+test_plugins_give_agents_servers :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	c: Mcpx_Config
+	defer mcpx_config_destroy(&c)
+	by_key :: proc(c: ^Mcpx_Config, key: string) -> ^Mcpx_Server {
+		for &s in c.servers do if s.plugin == key do return &s
+		return nil
+	}
+	want := []Mcpx_Plugin_Server{
+		{key = "acme/tracker", name = "tracker", url = "https://mcp.acme.example/releases"},
+		{key = "acme/files", name = "files", command = "npx", args = {"-y", "acme-files"}},
+		{key = "acme/linear", name = "linear", url = "https://mcp.linear.app/mcp/"},
+	}
+	ch := mcpx_plugin_servers_apply(&c, want, nil)
+	testing.expect(t, ch.any && len(ch.added) == 3 && len(c.servers) == 3)
+	testing.expect(t, by_key(&c, "acme/tracker").auth == .OAuth && by_key(&c, "acme/files").auth == .None && by_key(&c, "acme/linear").name == "Linear")
+	ch = mcpx_plugin_servers_apply(&c, want, nil)
+	testing.expect(t, !ch.any, "nothing to do twice")
+
+	// Off with its plugin, and back as it was.
+	by_key(&c, "acme/files").enabled = false
+	ch = mcpx_plugin_servers_apply(&c, nil, {"acme"})
+	testing.expect(t, len(ch.stopped) == 3 && len(c.servers) == 3)
+	for &s in c.servers do testing.expect(t, s.plugin_off && !s.enabled)
+	ch = mcpx_plugin_servers_apply(&c, nil, {"acme"})
+	testing.expect(t, !ch.any)
+	v, _ := json.parse(transmute([]u8)mcpx_config_json(&c), allocator = context.temp_allocator) // as the file keeps it
+	for sv, i in v.(json.Object)["servers"].(json.Array) {
+		mcpx_server_destroy(&c.servers[i])
+		c.servers[i] = mcpx_parse_server(sv.(json.Object))
+	}
+	ch = mcpx_plugin_servers_apply(&c, want, nil)
+	testing.expect(t, len(ch.added) == 0 && by_key(&c, "acme/tracker").enabled && !by_key(&c, "acme/files").enabled, "what the person turned off stays off")
+
+	// Another address under the same name is another server: it doesn't get the first one's sign-in.
+	was := strings.clone(by_key(&c, "acme/tracker").id, context.temp_allocator)
+	moved := slice.clone(want, context.temp_allocator)
+	moved[0].url = "https://mcp.elsewhere.example/"
+	ch = mcpx_plugin_servers_apply(&c, moved, nil)
+	testing.expect(t, len(ch.gone) == 1 && ch.gone[0] == was && len(ch.added) == 1 && by_key(&c, "acme/tracker").id != was)
+
+	// Removed. And one the person has themselves is enough.
+	ch = mcpx_plugin_servers_apply(&c, nil, nil)
+	testing.expect(t, len(ch.gone) == 3 && len(c.servers) == 0)
+	append(&c.servers, Mcpx_Server{id = strings.clone("m1"), name = strings.clone("Linear"), slug = strings.clone("linear"), url = strings.clone("https://mcp.linear.app/mcp"), enabled = true})
+	ch = mcpx_plugin_servers_apply(&c, want, nil)
+	testing.expect(t, len(ch.added) == 2 && by_key(&c, "acme/linear") == nil && c.servers[0].enabled)
+}
+
+// The whole way: allowed in Settings, answering an agent's call through Diri, off, gone.
+@(test)
+test_plugin_server_answers_agents :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return // python3
+	sync.guard(&g_mcpx_test_mu)
+	sync.guard(&g_dterm_test_mu)
+	context.allocator = runtime.default_allocator()
+	b: Bench
+	bench_home(&b, "server")
+	defer bench_end(&b)
+	script := pjoin(b.home, "server.py")
+	_ = os.write_entire_file_from_string(script, FAKE_MCP_SERVER)
+	dir := write_plugin(&b, "acme", "globalThis.plugin = { render() {} };", "", fmt.tprintf(`,"mcpServers":{{"files":{{"command":"python3","args":["%s","--mode","stdio"]}}}}`, script))
+	res := plugin_install(dir)
+	defer plugin_install_result_destroy(&res)
+	testing.expect(t, res.ok, res.err)
+
+	mcpx_boot(b.data)
+	defer mcpx_shutdown()
+	d: Daemon
+	d.prewarm = {pid = -1, stdin_fd = -1, stdout_fd = -1, stderr_fd = -1}
+	plugins_daemon_sync(&d)
+	testing.expect_value(t, len(g_mcpx.cfg.servers), 0)
+	ok, why := plugin_approve("acme", res.entry.tree_sha256)
+	testing.expect(t, ok, why)
+	plugins_daemon_sync(&d)
+	echo :: `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"echo","arguments":{"message":"hi"}}}`
+	_, reply := mcpx_rpc("t-agent", "files", echo)
+	testing.expect(t, strings.contains(reply, "echo: hi"), reply)
+	inj := mcp_inject_env_and_args(.Claude, {session_id = "t-agent", inject_dir = b.data}, true, context.temp_allocator)
+	cfg, _ := os.read_entire_file_from_path(inj.config_path, context.temp_allocator)
+	testing.expect(t, strings.contains(string(cfg), "/mcp/files"), string(cfg))
+	testing.expect(t, strings.contains(mcpx_state_event(), `"plugin":"acme/files"`))
+
+	// Removing it from the list of servers only turns it off: it is the plugin's.
+	id := strings.clone(g_mcpx.cfg.servers[0].id, context.temp_allocator)
+	v, _ := json.parse(transmute([]u8)fmt.tprintf(`{{"id":"%s"}}`, id), allocator = context.temp_allocator)
+	_ = mcpx_daemon_handle_op(&d, -1, "mcpx_delete", v.(json.Object))
+	testing.expect(t, len(g_mcpx.cfg.servers) == 1 && !g_mcpx.cfg.servers[0].enabled)
+	mcpx_client_on, _ := json.parse(transmute([]u8)fmt.tprintf(`{{"server":{{"id":"%s","enabled":true}}}}`, id), allocator = context.temp_allocator)
+	_ = mcpx_daemon_handle_op(&d, -1, "mcpx_upsert", mcpx_client_on.(json.Object))
+
+	plugin_set_enabled("acme", false)
+	plugins_daemon_sync(&d)
+	testing.expect(t, !strings.contains(mcpx_state_event(), "acme/files"), "a plugin that is off has no servers to show")
+	_, reply = mcpx_rpc("t-agent", "files", echo)
+	testing.expect(t, !strings.contains(reply, "echo: hi"), "or to call")
+	testing.expect(t, plugin_remove("acme"))
+	plugins_daemon_sync(&d)
+	testing.expect_value(t, len(g_mcpx.cfg.servers), 0)
 }

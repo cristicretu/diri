@@ -12,6 +12,7 @@ package diri
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 
 MCPX_SERVERS_MAX :: 32
@@ -37,6 +38,9 @@ Mcpx_Server :: struct {
 	callback_port: int,    // fixed loopback port for pre-registered clients (0 = gateway port)
 	scopes:        string,
 	secret_keys:   [dynamic]string, // names of the headers / environment values it has (not the values)
+	plugin:        string, // "acme-review/linear": the plugin that brought it, and its name for it
+	plugin_off:    bool,   // that plugin is off, so this is too, and isn't shown
+	plugin_was_on: bool,   // turn it on again with the plugin
 }
 
 Mcpx_Config :: struct {
@@ -94,6 +98,7 @@ mcpx_server_destroy :: proc(s: ^Mcpx_Server) {
 	delete(s.scopes)
 	for k in s.secret_keys do delete(k)
 	delete(s.secret_keys)
+	delete(s.plugin)
 	s^ = {}
 }
 
@@ -110,6 +115,9 @@ mcpx_server_clone :: proc(s: Mcpx_Server, allocator := context.allocator) -> Mcp
 		client_id     = strings.clone(s.client_id, allocator),
 		callback_port = s.callback_port,
 		scopes        = strings.clone(s.scopes, allocator),
+		plugin        = strings.clone(s.plugin, allocator),
+		plugin_off    = s.plugin_off,
+		plugin_was_on = s.plugin_was_on,
 	}
 	c.args = make([dynamic]string, 0, len(s.args), allocator)
 	for a in s.args do append(&c.args, strings.clone(a, allocator))
@@ -260,6 +268,11 @@ mcpx_write_server_json :: proc(sb: ^strings.Builder, s: ^Mcpx_Server) {
 		}
 		strings.write_byte(sb, ']')
 	}
+	if len(s.plugin) > 0 {
+		strings.write_string(sb, `,"plugin":`)
+		json_write_str(sb, s.plugin)
+		if s.plugin_off do fmt.sbprintf(sb, `,"plugin_off":true,"plugin_was_on":%v`, s.plugin_was_on)
+	}
 	strings.write_byte(sb, '}')
 }
 
@@ -287,6 +300,9 @@ mcpx_parse_server :: proc(o: json.Object, allocator := context.allocator) -> Mcp
 		client_id     = strings.clone(json_obj_str(o, "client_id"), allocator),
 		callback_port = json_obj_int(o, "callback_port"),
 		scopes        = strings.clone(json_obj_str(o, "scopes"), allocator),
+		plugin        = strings.clone(json_obj_str(o, "plugin"), allocator),
+		plugin_off    = json_obj_bool(o, "plugin_off"),
+		plugin_was_on = json_obj_bool(o, "plugin_was_on"),
 	}
 	s.args = make([dynamic]string, allocator)
 	s.secret_keys = make([dynamic]string, allocator)
@@ -326,6 +342,76 @@ mcpx_write_private :: proc(path, contents: string) -> bool {
 mcpx_config_save :: proc(dir: string, c: ^Mcpx_Config) -> bool {
 	_ = diri_posix_mkdir_0700(strings.clone_to_cstring(dir, context.temp_allocator))
 	return mcpx_write_private(mcpx_config_path(dir), mcpx_config_json(c))
+}
+
+// ── Servers that plugins bring (plugin_agents.odin) ──────────────────────────
+
+Mcpx_Plugin_Server :: struct {
+	key:     string, // Mcpx_Server.plugin
+	name:    string,
+	url:     string,
+	command: string,
+	args:    []string,
+}
+
+// Ids (temp).
+Mcpx_Plugin_Changes :: struct {
+	any:     bool,
+	added:   [dynamic]string,
+	gone:    [dynamic]string, // their sign-ins and keys go too
+	stopped: [dynamic]string,
+}
+
+// Makes the list hold `want`, what the plugins that are on bring. `off`: the plugins that are only
+// turned off, whose servers wait with their sign-ins. What a person turned off themselves stays off.
+mcpx_plugin_servers_apply :: proc(c: ^Mcpx_Config, want: []Mcpx_Plugin_Server, off: []string) -> (ch: Mcpx_Plugin_Changes) {
+	ch.added, ch.gone, ch.stopped = make([dynamic]string, context.temp_allocator), make([dynamic]string, context.temp_allocator), make([dynamic]string, context.temp_allocator)
+	same :: proc(s: ^Mcpx_Server, w: Mcpx_Plugin_Server) -> bool {
+		if strings.trim_right(s.url, "/") != strings.trim_right(w.url, "/") || s.command != w.command || len(s.args) != len(w.args) do return false
+		for a, i in s.args do if a != w.args[i] do return false
+		return true
+	}
+	for i := len(c.servers) - 1; i >= 0; i -= 1 {
+		s := &c.servers[i]
+		if len(s.plugin) == 0 do continue
+		wanted := false
+		for w in want do if w.key == s.plugin do wanted = same(s, w) // it runs something else now: a new one, without this one's keys
+		id, _, _ := strings.partition(s.plugin, "/")
+		switch {
+		case wanted:
+			if !s.plugin_off do continue
+			s.plugin_off, s.enabled, s.plugin_was_on = false, s.plugin_was_on, false
+		case slice.contains(off, id):
+			if s.plugin_off && !s.enabled do continue
+			s.plugin_was_on = s.enabled || (s.plugin_off && s.plugin_was_on)
+			s.plugin_off, s.enabled = true, false
+			append(&ch.stopped, strings.clone(s.id, context.temp_allocator))
+		case:
+			append(&ch.gone, strings.clone(s.id, context.temp_allocator))
+			mcpx_server_destroy(s)
+			ordered_remove(&c.servers, i)
+		}
+		ch.any = true
+	}
+	next: for w in want {
+		// One the person already has does the same job: twice would only cost every agent the room.
+		for &s in c.servers do if s.plugin == w.key || (s.enabled && same(&s, w)) do continue next
+		if len(c.servers) >= MCPX_SERVERS_MAX do break
+		n := Mcpx_Server{id = mcpx_new_id(), url = strings.clone(w.url), command = strings.clone(w.command), plugin = strings.clone(w.key), enabled = true}
+		n.auth = len(w.url) > 0 ? .OAuth : .None // asks for a sign-in only if the server wants one
+		name := w.name
+		if p, has := mcpx_preset_by_url(w.url); has {
+			name, n.auth, n.callback_port = p.name, p.auth, p.callback_port
+			n.preset, n.client_id = strings.clone(p.key), strings.clone(p.client_id)
+		}
+		n.name = strings.clone(name)
+		n.slug = mcpx_make_slug(c, name, n.id)
+		for a in w.args do append(&n.args, strings.clone(a))
+		append(&c.servers, n)
+		append(&ch.added, strings.clone(n.id, context.temp_allocator))
+		ch.any = true
+	}
+	return
 }
 
 // ── Secrets ──────────────────────────────────────────────────────────────────

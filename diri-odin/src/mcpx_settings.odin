@@ -20,6 +20,7 @@ Mcpx_Ui_Server :: struct {
 	enabled, signed_in:                                 bool,
 	tools:                                              int,
 	last_used:                                          i64, // unix seconds of the latest call through Diri, 0 = none
+	plugin:                                             string, // name of the plugin that brought it
 }
 
 Mcpx_Ui_Import :: struct {
@@ -47,6 +48,7 @@ g_mcpx_ui: Mcpx_Ui
 Mcpx_Menu_Item :: enum u8 {
 	None,
 	Rename,
+	Key,
 	Sign_Out,
 	Remove,
 }
@@ -77,14 +79,15 @@ Mcpx_Page :: struct {
 	switch_r:    [MCPX_UI_ROWS]Rect,
 	more_r:      [MCPX_UI_ROWS]Rect,
 	rename_row:  int, // -1 = none
+	rename_key:  bool, // it is the server's key being typed, not its name
 	rename_r:    Rect,
 	// ⋯ menu
 	menu_open:   bool,
 	menu_row:    int,
 	menu_anchor: Rect,
 	menu_r:      Rect,
-	menu_item_r: [3]Rect,
-	menu_items:  [3]Mcpx_Menu_Item,
+	menu_item_r: [4]Rect,
+	menu_items:  [4]Mcpx_Menu_Item,
 	only_r:      Rect,
 	compact_r:   Rect,
 	drawn_at:    time.Tick,
@@ -105,6 +108,11 @@ Mcpx_Str :: enum u8 {
 	Key,
 	Env,
 	Env_Ph,
+	Key_For,
+	Env_For,
+	Set_Key,
+	Set_Env,
+	From,
 	Add_Btn,
 	Cancel,
 	Sign_In,
@@ -141,6 +149,11 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Key           = "API key (optional)",
 		.Env           = "Environment (optional)",
 		.Env_Ph        = "NAME=value",
+		.Key_For       = "API key for %s",
+		.Env_For       = "NAME=value for %s",
+		.Set_Key       = "Set API key",
+		.Set_Env       = "Set environment",
+		.From          = "from %s",
 		.Add_Btn       = "Add",
 		.Cancel        = "Cancel",
 		.Sign_In         = "Sign in",
@@ -175,6 +188,11 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Key           = "Clave de API (opcional)",
 		.Env           = "Entorno (opcional)",
 		.Env_Ph        = "NOMBRE=valor",
+		.Key_For       = "Clave de API de %s",
+		.Env_For       = "NOMBRE=valor para %s",
+		.Set_Key       = "Definir clave de API",
+		.Set_Env       = "Definir entorno",
+		.From          = "de %s",
 		.Add_Btn       = "Añadir",
 		.Cancel        = "Cancelar",
 		.Sign_In         = "Iniciar sesión",
@@ -209,6 +227,11 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Key           = "API 密钥（可选）",
 		.Env           = "环境变量（可选）",
 		.Env_Ph        = "NAME=value",
+		.Key_For       = "%s 的 API 密钥",
+		.Env_For       = "%s 的 NAME=value",
+		.Set_Key       = "设置 API 密钥",
+		.Set_Env       = "设置环境变量",
+		.From          = "来自 %s",
 		.Add_Btn       = "添加",
 		.Cancel        = "取消",
 		.Sign_In         = "登录",
@@ -295,6 +318,7 @@ mcpx_ui_parse :: proc(u: ^Mcpx_Ui, obj: json.Object) {
 			enabled   = json_obj_bool(o, "enabled", true),
 			signed_in = json_obj_bool(o, "signed_in"),
 			tools     = json_obj_int(o, "tools"),
+			plugin    = strings.clone(plugin_server_from(json_obj_str(o, "plugin")), a),
 		})
 	}
 	acts, _ := obj["activity"].(json.Array)
@@ -362,8 +386,9 @@ mcpx_ui_status_words :: proc(loc: Locale, s: ^Mcpx_Ui_Server, now: i64) -> (word
 	} else {
 		words = mtr(loc, .Not_Connected)
 	}
+	if len(s.plugin) > 0 do words = strings.concatenate({words, ", ", fmt.tprintf(mtr(loc, .From), s.plugin)}, context.temp_allocator)
 	if s.last_used > 0 {
-		words = strings.concatenate({words, " · ", fmt.tprintf(mtr(loc, .Used), remote_fmt_ago(loc, max(0, now - s.last_used)))}, context.temp_allocator)
+		words = strings.concatenate({words, ", ", fmt.tprintf(mtr(loc, .Used), remote_fmt_ago(loc, max(0, now - s.last_used)))}, context.temp_allocator)
 	}
 	return
 }
@@ -515,14 +540,8 @@ mcpx_ui_form_json :: proc(preset, name, target, key: string) -> string {
 	if len(url) > 0 {
 		strings.write_string(&sb, `,"url":`)
 		json_write_str(&sb, url)
-		if len(k) > 0 {
-			bearer := strings.has_prefix(strings.to_lower(k, context.temp_allocator), "bearer ") ? k : strings.concatenate({"Bearer ", k}, context.temp_allocator)
-			strings.write_string(&sb, `,"auth":"headers","headers":{"Authorization":`)
-			json_write_str(&sb, bearer)
-			strings.write_byte(&sb, '}')
-		} else if len(preset) == 0 {
-			strings.write_string(&sb, `,"auth":"oauth"`) // asks for a sign-in only if the server wants one
-		}
+		if len(k) > 0 do write_key(&sb, k, remote = true)
+		else if len(preset) == 0 do strings.write_string(&sb, `,"auth":"oauth"`) // asks for a sign-in only if the server wants one
 	} else {
 		strings.write_string(&sb, `,"command":`)
 		json_write_str(&sb, command)
@@ -532,17 +551,40 @@ mcpx_ui_form_json :: proc(preset, name, target, key: string) -> string {
 			json_write_str(&sb, a)
 		}
 		strings.write_string(&sb, `],"auth":"none"`)
-		if env := mcpx_ui_parse_env(k); len(env) > 0 {
-			strings.write_string(&sb, `,"env":{`)
-			for e, i in env {
-				if i > 0 do strings.write_byte(&sb, ',')
-				json_write_str(&sb, e[0])
-				strings.write_byte(&sb, ':')
-				json_write_str(&sb, e[1])
-			}
-			strings.write_byte(&sb, '}')
-		}
+		write_key(&sb, k, remote = false)
 	}
+	strings.write_string(&sb, "}}")
+	return strings.to_string(sb)
+}
+
+// `k` as the header a remote server takes, or the environment ("NAME=value …") of one that runs here.
+@(private = "file")
+write_key :: proc(sb: ^strings.Builder, k: string, remote: bool) {
+	if remote {
+		bearer := strings.has_prefix(strings.to_lower(k, context.temp_allocator), "bearer ") ? k : strings.concatenate({"Bearer ", k}, context.temp_allocator)
+		strings.write_string(sb, `,"auth":"headers","headers":{"Authorization":`)
+		json_write_str(sb, bearer)
+		strings.write_byte(sb, '}')
+	} else if env := mcpx_ui_parse_env(k); len(env) > 0 {
+		strings.write_string(sb, `,"env":{`)
+		for e, i in env {
+			if i > 0 do strings.write_byte(sb, ',')
+			json_write_str(sb, e[0])
+			strings.write_byte(sb, ':')
+			json_write_str(sb, e[1])
+		}
+		strings.write_byte(sb, '}')
+	}
+}
+
+// The JSON that gives a server its key; "" when nothing usable was typed.
+mcpx_ui_key_json :: proc(s: ^Mcpx_Ui_Server, key: string) -> string {
+	k := strings.trim_space(key)
+	if len(k) == 0 || (len(s.command) > 0 && len(mcpx_ui_parse_env(k)) == 0) do return ""
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"mcpx_upsert","server":{"id":`)
+	json_write_str(&sb, s.id)
+	write_key(&sb, k, remote = len(s.command) == 0)
 	strings.write_string(&sb, "}}")
 	return strings.to_string(sb)
 }
@@ -712,7 +754,8 @@ mcpx_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 			r := Rect{tx - 6, rr.y + 5, min(tw, 320), 24}
 			p.rename_r = r
 			ime: [4]f32
-			draw_ff_text_input(dl, r, &g_mcpx_fields[3], "", true, th, &ime, 7.0)
+			ph := p.rename_key ? fmt.tprintf(mtr(loc, len(s.command) > 0 ? .Env_For : .Key_For), s.name) : "" // the field covers the name
+			draw_ff_text_input(dl, r, &g_mcpx_fields[3], ph, true, th, &ime, 7.0)
 		} else {
 			draw_text_ellipsized(dl, s.name, tx, Rect{tx, rr.y + 7, tw, 20}, tw, 13.0, th.text, .Regular)
 		}
@@ -779,8 +822,9 @@ mcpx_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 		n := 0
 		p.menu_items = {}
 		p.menu_items[n] = .Rename;n += 1
+		if !s.signed_in {p.menu_items[n] = .Key;n += 1}
 		if s.signed_in {p.menu_items[n] = .Sign_Out;n += 1}
-		p.menu_items[n] = .Remove;n += 1
+		if len(s.plugin) == 0 {p.menu_items[n] = .Remove;n += 1} // one from a plugin goes with it
 		w: f32 = 180
 		h := f32(n) * 28 + 12
 		a := p.menu_anchor
@@ -797,6 +841,7 @@ mcpx_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 			col := th.text
 			#partial switch p.menu_items[k] {
 			case .Rename:   lbl = mtr(loc, .Rename)
+			case .Key:      lbl = mtr(loc, len(s.command) > 0 ? .Set_Env : .Set_Key)
 			case .Sign_Out: lbl = mtr(loc, .Sign_Out)
 			case .Remove:   lbl, col = mtr(loc, .Remove), rgba_hex(0xEF4444)
 			}
@@ -846,14 +891,17 @@ form_submit :: proc(app: ^App_State) {
 }
 
 @(private = "file")
-rename_start :: proc(i: int) {
+rename_start :: proc(i: int, key := false) {
 	p := &g_mcpx_page
 	s := server_by_id(row_id(i))
 	if s == nil do return
 	field_clear(&g_mcpx_fields[3])
-	field_append_text(&g_mcpx_fields[3], s.name)
-	field_select_all(&g_mcpx_fields[3])
+	if !key {
+		field_append_text(&g_mcpx_fields[3], s.name)
+		field_select_all(&g_mcpx_fields[3])
+	}
 	p.rename_row = i
+	p.rename_key = key
 	p.focus = 3
 }
 
@@ -866,6 +914,14 @@ rename_commit :: proc(app: ^App_State) {
 	if i < 0 || i >= p.count do return
 	name := strings.trim_space(field_str(&g_mcpx_fields[3]))
 	s := server_by_id(row_id(i))
+	if p.rename_key {
+		if s != nil do if j := mcpx_ui_key_json(s, name); len(j) > 0 {
+			_ = daemon_client_write_line(&app.client, j)
+			mcpx_client_send_id(&app.client, "mcpx_check", s.id) // see whether it lets us in now
+		}
+		field_clear(&g_mcpx_fields[3])
+		return
+	}
 	if s == nil || len(name) == 0 || name == s.name do return
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":"mcpx_upsert","server":{"id":`)
@@ -903,6 +959,7 @@ mcpx_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		for k in 0 ..< len(p.menu_items) do if hit(p.menu_item_r[k], x, y) {
 			#partial switch p.menu_items[k] {
 			case .Rename:   rename_start(p.menu_row)
+			case .Key:      rename_start(p.menu_row, key = true)
 			case .Sign_Out: mcpx_client_send_id(c, "mcpx_signout", id)
 			case .Remove:   mcpx_client_send_id(c, "mcpx_delete", id)
 			}
@@ -1078,7 +1135,7 @@ test_mcpx_settings_status_words :: proc(t: ^testing.T) {
 	testing.expect(t, !bad && !mcpx_ui_offers_sign_in(&s))
 	s.last_used = now - 300
 	w, _ = mcpx_ui_status_words(.EN, &s, now)
-	testing.expect(t, strings.has_prefix(w, "23 tools · last used ") && strings.has_suffix(w, " ago"))
+	testing.expect(t, strings.has_prefix(w, "23 tools, last used ") && strings.has_suffix(w, " ago"))
 	s.tools, s.last_used = 1, 0
 	w, _ = mcpx_ui_status_words(.EN, &s, now)
 	testing.expect_value(t, w, "1 tool")
@@ -1123,6 +1180,11 @@ test_mcpx_settings_form :: proc(t: ^testing.T) {
 	testing.expect_value(t, mcpx_ui_form_json("", "Docs", "https://d.example/mcp", ""), `{"op":"mcpx_upsert","server":{"name":"Docs","url":"https://d.example/mcp","auth":"oauth"}}`)
 	testing.expect_value(t, mcpx_ui_form_json("github", "GitHub", "https://api.githubcopilot.com/mcp/", "ghp_1"), `{"op":"mcpx_upsert","server":{"preset":"github","name":"GitHub","url":"https://api.githubcopilot.com/mcp/","auth":"headers","headers":{"Authorization":"Bearer ghp_1"}}}`)
 	testing.expect_value(t, mcpx_ui_form_json("", "", "uvx files --root /tmp", "ROOT=/tmp"), `{"op":"mcpx_upsert","server":{"name":"","command":"uvx","args":["files","--root","/tmp"],"auth":"none","env":{"ROOT":"/tmp"}}}`)
+	// A key for one that is already there.
+	remote, here := Mcpx_Ui_Server{id = "m1", url = "https://d.example/mcp"}, Mcpx_Ui_Server{id = "m2", command = "uvx"}
+	testing.expect_value(t, mcpx_ui_key_json(&remote, " k1 "), `{"op":"mcpx_upsert","server":{"id":"m1","auth":"headers","headers":{"Authorization":"Bearer k1"}}}`)
+	testing.expect_value(t, mcpx_ui_key_json(&here, "TOKEN=k2"), `{"op":"mcpx_upsert","server":{"id":"m2","env":{"TOKEN":"k2"}}}`)
+	testing.expect_value(t, mcpx_ui_key_json(&here, "k2"), "")
 	// The daemon's event, read back.
 	ev := `{"ev":"mcpx","only_diri":true,"compact":false,"port":1,"servers":[{"id":"m1","name":"Slack — Team A","slug":"slack-team-a","preset":"slack","url":"https://mcp.slack.com/mcp","enabled":true,"auth":"oauth","signed_in":true,"status":"ready","tools":23,"error":""}],"activity":[{"at":1800000000000,"ms":5,"ok":true,"session":"s","server":"m1","tool":"x"}]}`
 	v, _ := json.parse(transmute([]u8)ev, allocator = context.temp_allocator)

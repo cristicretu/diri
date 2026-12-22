@@ -92,6 +92,12 @@ plugin_files_digest :: proc(files: []Plugin_File) -> string {
 plugin_files_manifest :: proc(files: []Plugin_File) -> (m: Plugin_Manifest, ok: bool, err: string) {
 	data, has := plugin_file(files, "manifest.json")
 	if !has do return {}, false, "there is no manifest.json"
+	for name in plugin_files_skills(files) { // some agents go by the folder's name, others by this one
+		text, _ := plugin_file(files, fmt.tprintf("skills/%s/SKILL.md", name))
+		if said, _, _, _ := cmd_frontmatter_parse(string(text)); len(said) > 0 && said != name {
+			return {}, false, fmt.tprintf("skills/%s/SKILL.md: its name must be \"%s\", like its folder", name, name)
+		}
+	}
 	return plugin_manifest_parse(data)
 }
 

@@ -386,6 +386,7 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 	job := &d.jobs[ji]
 	l := &job.live
 	cli := mention_files_for_provider(len(cli_prompt) > 0 ? cli_prompt : prompt, spec.provider)
+	if len(th.host) == 0 && plugin_skills_in_text(spec) do cli = plugin_skills_expand(cli) // plugin_agents.odin
 	cli = prompt_with_attachments(cli, atts)
 	if !journal_jid_ok(d.journal.pending_jid) {
 		delete(d.journal.pending_jid)
