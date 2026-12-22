@@ -2252,7 +2252,7 @@ registry_exec_action :: proc(
 					}
 				}
 				polls := 0
-				use_reflex_wait := reflex_sidecar_ready_for_wait() && reflex_sidecar_session_open(info.window_id, info.pid)
+				use_reflex_wait := reflex_sidecar_ready_for_wait() && reflex_sidecar_session_open(info.window_id, info.pid, to_wait = true)
 				use_reflex_ocr := use_reflex_wait
 				// Speculative zero-token watch fast-path for clean single-target text_appear when Reflex is live.
 				tried_watch := false
@@ -2361,7 +2361,7 @@ registry_exec_action :: proc(
 				}
 				return false, wait_timeout_err(a, limit)
 			}
-			use_desk_reflex := info.kind == .Desktop_Window && len(a.not_text) == 0 && reflex_sidecar_ready_for_wait() && reflex_sidecar_session_open(info.window_id, info.pid)
+			use_desk_reflex := info.kind == .Desktop_Window && len(a.not_text) == 0 && reflex_sidecar_ready_for_wait() && reflex_sidecar_session_open(info.window_id, info.pid, to_wait = true)
 			if use_desk_reflex {
 				trig, ab, sup, _, _ := reflex_sidecar_watch(info.window_id, info.pid, "text_appear", a.text, "", 0, 0, 1, 1, 0.012, limit)
 				if sup {
