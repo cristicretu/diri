@@ -257,9 +257,10 @@ Queued_Message :: struct {
 	queued_at:   i64,
 	effort:      Effort_Level,
 	extra_args:  string,
-	jid:         string, // journal id of the prompt (thread_journal.odin)
-	by:          string, // session that queued it; "" = the person (term_family.odin)
-	steer:       bool, // Next: the person pressed Steer and it could not go yet (followup_queue.odin)
+	jid:           string, // journal id of the prompt (thread_journal.odin)
+	by:            string, // session that queued it; "" = the person (term_family.odin)
+	steer:         bool,   // Next: the person pressed Steer and it could not go yet (followup_queue.odin)
+	is_tag_prompt: bool,   // queued via @tag: compute fresh parent context delta on drain (group_chat.odin)
 }
 
 queued_message_destroy :: proc(q: ^Queued_Message) {
@@ -369,6 +370,9 @@ Store_Thread :: struct {
 	gemini_retrying:         bool, // waiting for Gemini to resume
 	updated_at:              i64,
 	parent_synced_msg_count: int,
+	parent_pending_idxs:     [dynamic]int, // unsettled parent msg indices < parent_synced_msg_count (group_chat.odin)
+	main_synced_msg_count:   int,          // how far the main agent has seen group-chat updates (group_chat.odin)
+	main_pending_idxs:       [dynamic]int, // unsettled tagged blocks < main_synced_msg_count (group_chat.odin)
 	// Reactive Event Engine routing & provenance taint state
 	event_route_id:          string,
 	event_thread_key:        string,
@@ -527,6 +531,8 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.claude_style)
 	delete(t.result)
 	delete(t.notify_caller_id)
+	delete(t.parent_pending_idxs)
+	delete(t.main_pending_idxs)
 	pending_ask_destroy(&t.pending_ask)
 	approvals_thread_destroy(t)
 	setup_cards_thread_destroy(t)
@@ -866,6 +872,25 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		if t.parent_synced_msg_count > 0 {
 			fmt.sbprintf(sb, ",\"parent_synced_msg_count\":%d", t.parent_synced_msg_count)
 		}
+		if len(t.parent_pending_idxs) > 0 {
+			strings.write_string(sb, ",\"parent_pending_idxs\":[")
+			for idx, ii in t.parent_pending_idxs {
+				if ii > 0 do strings.write_byte(sb, ',')
+				fmt.sbprintf(sb, "%d", idx)
+			}
+			strings.write_byte(sb, ']')
+		}
+		if t.main_synced_msg_count > 0 {
+			fmt.sbprintf(sb, ",\"main_synced_msg_count\":%d", t.main_synced_msg_count)
+		}
+		if len(t.main_pending_idxs) > 0 {
+			strings.write_string(sb, ",\"main_pending_idxs\":[")
+			for idx, ii in t.main_pending_idxs {
+				if ii > 0 do strings.write_byte(sb, ',')
+				fmt.sbprintf(sb, "%d", idx)
+			}
+			strings.write_byte(sb, ']')
+		}
 		if len(t.event_route_id) > 0 {
 			strings.write_string(sb, ",\"event_route_id\":")
 			json_write_str(sb, t.event_route_id)
@@ -989,6 +1014,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 					json_write_str(sb, q.by)
 				}
 				if q.steer do strings.write_string(sb, ",\"steer\":true")
+				if q.is_tag_prompt do strings.write_string(sb, ",\"is_tag_prompt\":true")
 				strings.write_byte(sb, '}')
 			}
 			strings.write_byte(sb, ']')
@@ -1266,6 +1292,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						last_error              = strings.clone(json_obj_str(tobj, "last_error", "")),
 						updated_at              = json_obj_i64(tobj, "updated_at", 0),
 						parent_synced_msg_count = json_obj_int(tobj, "parent_synced_msg_count", 0),
+						main_synced_msg_count   = json_obj_int(tobj, "main_synced_msg_count", 0),
 						event_route_id          = strings.clone(json_obj_str(tobj, "event_route_id", "")),
 						event_thread_key        = strings.clone(json_obj_str(tobj, "event_thread_key", "")),
 						tainted                 = json_obj_bool(tobj, "tainted", false),
@@ -1301,6 +1328,26 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 					claude_launch_parse_thread_json(tobj, &th)
 					setup_cards_parse_thread_json(tobj, &th)
 					state_tail_parse_thread(tobj, &th) // state_tail.odin
+					if pv, pok := tobj["parent_pending_idxs"]; pok {
+						if parr, is_pa := pv.(json.Array); is_pa {
+							for pitem in parr {
+								#partial switch iv in pitem {
+								case json.Integer: append(&th.parent_pending_idxs, int(iv))
+								case json.Float:   append(&th.parent_pending_idxs, int(iv))
+								}
+							}
+						}
+					}
+					if mv2, mok2 := tobj["main_pending_idxs"]; mok2 {
+						if marr2, is_ma2 := mv2.(json.Array); is_ma2 {
+							for mitem2 in marr2 {
+								#partial switch iv in mitem2 {
+								case json.Integer: append(&th.main_pending_idxs, int(iv))
+								case json.Float:   append(&th.main_pending_idxs, int(iv))
+								}
+							}
+						}
+					}
 					if mv, mok := tobj["messages"]; mok {
 						if marr, is_ma := mv.(json.Array); is_ma {
 							reserve(&th.messages, len(marr))
@@ -1323,9 +1370,10 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 										cwd        = strings.clone(json_obj_str(qobj, "cwd", "")),
 										extra_args = strings.clone(json_obj_str(qobj, "extra_args", "")),
 										queued_at  = json_obj_i64(qobj, "queued_at", 0),
-										jid       = strings.clone(json_obj_str(qobj, "jid", "")),
-										by        = strings.clone(json_obj_str(qobj, "by", "")),
-										steer     = json_obj_bool(qobj, "steer", false),
+										jid           = strings.clone(json_obj_str(qobj, "jid", "")),
+										by            = strings.clone(json_obj_str(qobj, "by", "")),
+										steer         = json_obj_bool(qobj, "steer", false),
+										is_tag_prompt = json_obj_bool(qobj, "is_tag_prompt", false),
 									}
 									qm.effort, _ = effort_parse(json_obj_str(qobj, "effort", ""))
 									if av, aok := qobj["attachments"]; aok {
@@ -2314,6 +2362,53 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		case "last_error":              vok = sjp_val_str(p, &th.last_error)
 		case "updated_at":              th.updated_at, vok = sjp_val_i64(p, 0)
 		case "parent_synced_msg_count": th.parent_synced_msg_count, vok = sjp_val_int(p, 0)
+		case "main_synced_msg_count":   th.main_synced_msg_count, vok = sjp_val_int(p, 0)
+		case "parent_pending_idxs":
+			sjp_ws(p)
+			if p.pos >= len(p.data) do return false
+			if p.data[p.pos] != '[' {
+				vok = sjp_skip_value(p)
+			} else {
+				p.pos += 1
+				sjp_ws(p)
+				if p.pos < len(p.data) && p.data[p.pos] == ']' {
+					p.pos += 1
+				} else {
+					for {
+						iv, iok := sjp_val_int(p, -1)
+						if !iok do return false
+						if iv >= 0 do append(&th.parent_pending_idxs, iv)
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] == ',' { p.pos += 1; continue }
+						if p.data[p.pos] == ']' { p.pos += 1; break }
+						return false
+					}
+				}
+			}
+		case "main_pending_idxs":
+			sjp_ws(p)
+			if p.pos >= len(p.data) do return false
+			if p.data[p.pos] != '[' {
+				vok = sjp_skip_value(p)
+			} else {
+				p.pos += 1
+				sjp_ws(p)
+				if p.pos < len(p.data) && p.data[p.pos] == ']' {
+					p.pos += 1
+				} else {
+					for {
+						iv, iok := sjp_val_int(p, -1)
+						if !iok do return false
+						if iv >= 0 do append(&th.main_pending_idxs, iv)
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] == ',' { p.pos += 1; continue }
+						if p.data[p.pos] == ']' { p.pos += 1; break }
+						return false
+					}
+				}
+			}
 		case "event_route_id":          vok = sjp_val_str(p, &th.event_route_id)
 		case "event_thread_key":        vok = sjp_val_str(p, &th.event_thread_key)
 		case "tainted":                 th.tainted, vok = sjp_val_bool(p, false)
@@ -2659,7 +2754,8 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 									case "queued_at":  qm.queued_at, qok = sjp_val_i64(p, 0)
 									case "jid":        qok = sjp_val_str(p, &qm.jid)
 									case "by":         qok = sjp_val_str(p, &qm.by)
-									case "steer":      qm.steer, qok = sjp_val_bool(p, false)
+									case "steer":         qm.steer, qok = sjp_val_bool(p, false)
+									case "is_tag_prompt": qm.is_tag_prompt, qok = sjp_val_bool(p, false)
 									case "effort":
 										s, is_s, sok := sjp_val_str_tmp(p)
 										qok = sok
