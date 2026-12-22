@@ -303,8 +303,8 @@ test_files_pane_through_app_frame :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_fv.doc.kind, File_Doc_Kind.Bytes)
 	fvt_shot("files-binary-dark")
 
-	// HTML and video files open externally on click instead of replacing the right pane;
-	// Option-clicking an HTML file still opens its source in the editor.
+	// A video opens over the window and a page in a browser pane instead of replacing the file (with
+	// no browser: in the default app); Option-clicking a page still opens its source in the editor.
 	fv_open("src/parser.odin", 9)
 	fv_reveal("assets/demo.mp4")
 	fvt_settle(3)
@@ -340,14 +340,32 @@ test_files_pane_through_app_frame :: proc(t: ^testing.T) {
 			fvt_shot("files-external-hover-dark")
 			ext_len = 0
 			fvt_click(rx, ry)
-			testing.expect(t, strings.has_suffix(string(ext_buf[:ext_len]), "/assets/demo.mp4"), "clicking mp4 launches externally")
+			if ODIN_OS == .Darwin {
+				testing.expect(t, zoom_is_open() && strings.has_suffix(g_zoom.path, "/assets/demo.mp4"), "clicking a video opens it over the window")
+				fvt_key(.Escape)
+				for _ in 0 ..< 120 do if g_zoom.active do fvt_frame()
+			} else {
+				testing.expect(t, strings.has_suffix(string(ext_buf[:ext_len]), "/assets/demo.mp4"), "clicking a video opens the default app")
+			}
 			testing.expect_value(t, g_fv.doc.rel, "src/parser.odin")
 		}
-		if ry, ok := find_row_y("assets/demo.html"); testing.expect(t, ok, "demo.html row visible") {
+		if y, ok := find_row_y("assets/demo.html"); testing.expect(t, ok, "demo.html row visible") {
+			ry := y
 			rx := g_fv.tree_r.x + g_fv.tree_r.w * 0.5
 			ext_len = 0
+			n := g_app.agent_count
 			fvt_click(rx, ry)
-			testing.expect(t, strings.has_suffix(string(ext_buf[:ext_len]), "/assets/demo.html"), "clicking html launches externally")
+			if HAS_BROWSER {
+				testing.expect_value(t, g_app.agent_count, n + 1)
+				for i in 0 ..< g_app.agent_count do if row_kind(&g_app.agents[i]) == .Browser {
+					close_session_at(&g_app, i)
+					break
+				}
+				fvt_settle(20)
+				ry = find_row_y("assets/demo.html") or_else ry
+			} else {
+				testing.expect(t, strings.has_suffix(string(ext_buf[:ext_len]), "/assets/demo.html"), "clicking a page opens the default app")
+			}
 			testing.expect_value(t, g_fv.doc.rel, "src/parser.odin")
 
 			ext_len = 0
@@ -462,6 +480,278 @@ test_files_pane_through_app_frame :: proc(t: ^testing.T) {
 }
 
 // The home screen's Files launcher: the pane on its own, beside a chat, and back after a relaunch.
+@(private = "file")
+FVT_README :: `---
+name: table
+---
+
+# Table
+
+Parses Markdown pipe tables into rows. Start with [the parser](../src/parser.odin:9), then
+[the notes](notes.md#cells).
+
+![Before and after](../assets/logo.png)
+
+## Cells
+
+| Cell | Kept as |
+|:--|:--|
+| Escaped pipe | the pipe |
+| Empty | an empty string |
+
+- [x] The last row
+- [ ] Merged cells
+
+` + "```odin\nt, ok := parse_table(lines)\n```\n"
+
+// Every kind of file, clicked in a chat (file_open.odin), and what Files does with a picture and a
+// Markdown file.
+@(test)
+test_files_open_by_kind :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // swaps HOME and app-wide state
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/files-kind-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(home)
+	defer { wl_remove_tree(home); delete(home) }
+	defer {
+		if g_zoom.active do zoom_close()
+		for _ in 0 ..< 120 do if g_zoom.active do fvt_frame()
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		g_dv.mode = .Changes
+		g_dv.list_hidden = false
+	}
+	png, has_png := os.lookup_env("DIRI_FILES_PNG", context.allocator)
+	g_fvt.png = has_png ? png : ""
+	defer if has_png do delete(png)
+
+	diri_os_wake_owner_only(true)
+	os.set_env("HOME", home)
+	repo := fvt_repo(home)
+	defer delete(repo)
+	copy_in :: proc(repo, from, to: string) {
+		data, _ := os.read_entire_file(fmt.tprintf("%s/../../%s", #directory, from), context.temp_allocator)
+		_ = os.write_entire_file(fmt.tprintf("%s/%s", repo, to), data)
+	}
+	copy_in(repo, "docs/images/diri-agent-lineup.png", "assets/lineup.png")
+	copy_in(repo, "website/assets/clips/family-dark-wide.mp4", "assets/demo.mp4")
+	_ = os.write_entire_file(fmt.tprintf("%s/docs/README.md", repo), transmute([]u8)string(FVT_README))
+	_ = os.write_entire_file(fmt.tprintf("%s/docs/notes.md", repo), transmute([]u8)string("# Notes\n"))
+
+	dir := fmt.tprintf("%s/.diri-odin", home)
+	_ = os.make_directory_all(dir)
+	path := fmt.tprintf("%s/state.json", dir)
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"version":1,"prefs":{{"onboarding_completed":true,"dark_mode":true,"ui_zoom":1.0,"sidebar_width":244.0,"alerts_on":false,"sounds_on":false,"default_model":"claude-opus-5-5","last_active_thread_id":"t-files"}},"groups":[{{"name":"table","path":"%s"}}],"threads":[`, repo)
+	fmt.sbprintf(&b, `{{"id":"t-files","group_idx":0,"title":"Table preview","cwd":"%s","model_id":"claude-opus-5-5","last_provider":"claude","running":false,"updated_at":%d,"messages":[{{"from_user":true,"text":"Make a preview of the table parser.","steps":[]}},{{"from_user":false,"model_id":"claude-opus-5-5","text":`, repo, diri_now_unix())
+	json_write_str(&b, fmt.tprintf("The preview is in assets/demo.html and runs at http://localhost:4173/table. I recorded it in assets/demo.mp4, and docs/README.md explains the cells.\n\nThe lineup is assets/lineup.png:\n\n![Lineup](%s/assets/lineup.png)\n\n![Logo](%s/assets/logo.png)", repo, repo))
+	strings.write_string(&b, `,"steps":[]}]}]}`)
+	if !testing.expect(t, os.write_entire_file(path, b.buf[:]) == nil, "fixture written") do return
+	app_init()
+	if !testing.expect(t, store_state_load(path, &g_app.client.state), "fixture loads") do return
+	g_app.client.has_state = true
+	sync_app_from_daemon(&g_app)
+	g_app.onboarding.active = false
+	for ai in 0 ..< g_app.agent_count do if agent_id(&g_app.agents[ai]) == "t-files" do select_agent(&g_app, ai)
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_fvt.quads = diri_os_headless_quad_buf(&g_fvt.qcap)
+	diri_os_clipboard_use_private(true)
+	defer diri_os_clipboard_use_private(false)
+	g_fl_inline = true
+	defer g_fl_inline = false
+	for _ in 0 ..< 60 { // the pictures load
+		fvt_settle(1)
+		time.sleep(2 * time.Millisecond)
+	}
+
+	@(static) went: struct { buf: [1024]u8, n: int }
+	hook :: proc(abs: string) {went.n = copy(went.buf[:], abs)}
+	prev_open, prev_reveal := file_open_external_hook, file_reveal_hook
+	file_open_external_hook, file_reveal_hook = hook, hook
+	defer file_open_external_hook, file_reveal_hook = prev_open, prev_reveal
+	went_to :: proc(suffix: string) -> bool {
+		ok := strings.has_suffix(string(went.buf[:went.n]), suffix)
+		went.n = 0
+		return ok
+	}
+	chat_link :: proc(has: string, image := false) -> (r: Rect) {
+		for lk in g_app.words_wi.links[:g_app.words_wi.link_count] do if (lk.image.w > 0) == image && strings.contains(lk.url, has) do return lk.r
+		return
+	}
+	mid :: proc(r: Rect) -> (f32, f32) {return r.x + r.w * 0.5, r.y + r.h * 0.5}
+	rest :: proc() {for _ in 0 ..< 200 do if g_zoom.active && !g_zoom.open || g_zoom.t.value < 0.999 && g_zoom.open do fvt_frame()}
+	mac := ODIN_OS == .Darwin
+
+	// A picture's name opens it over the chat, growing out of the name.
+	name := chat_link("lineup.png")
+	if !testing.expect(t, name.w > 0, "the picture's name is a link") do return
+	x, y := mid(name)
+	fvt_click(x, y)
+	testing.expect(t, zoom_is_open() && strings.has_suffix(g_zoom.path, "/assets/lineup.png"), "a picture's name opens the picture")
+	testing.expect(t, diff_agent_idx(&g_app) < 0, "and nothing on the right")
+	rest()
+	fvt_settle(10)
+	testing.expect_value(t, len(g_zoom.list), 2)
+	fvt_shot("view-picture")
+	fit := g_zoom.pic.fit
+	// It zooms at the pointer, and a click puts it back.
+	fvt_frame([]Event{{kind = .Magnify, x = fit.x + fit.w * 0.3, y = fit.y + fit.h * 0.45, dx = 0.9}})
+	fvt_frame([]Event{{kind = .Magnify, x = fit.x + fit.w * 0.3, y = fit.y + fit.h * 0.45, dx = 0.6}})
+	fvt_settle(10)
+	testing.expectf(t, g_zoom.pic.zoom > 2.5, "pinching zooms (%v)", g_zoom.pic.zoom)
+	fvt_shot("view-picture-zoomed")
+	fvt_click(fit.x + fit.w * 0.5, fit.y + fit.h * 0.5)
+	testing.expect_value(t, g_zoom.pic.zoom, f32(1))
+	testing.expect(t, zoom_is_open(), "a click on the picture is not a click beside it")
+	// The chat's next picture, and round again.
+	fvt_key(.Right)
+	testing.expect(t, strings.has_suffix(g_zoom.path, "/assets/logo.png"), "→ shows the next picture")
+	fvt_settle(10)
+	fvt_shot("view-next")
+	x, y = mid(g_zoom.next_r)
+	fvt_click(x, y)
+	testing.expect(t, zoom_is_open() && strings.has_suffix(g_zoom.path, "/assets/lineup.png"), "and › goes round")
+	when ODIN_OS == .Darwin {
+		fvt_key(.C, MOD_CMD)
+		testing.expect(t, diri_os_clipboard_has_content() && diri_os_clipboard_text_len() == 0, "⌘C takes the picture")
+		x, y = mid(g_zoom.reveal_r)
+		fvt_click(x, y)
+		testing.expect(t, went_to("/assets/lineup.png"), "its folder")
+	}
+	fvt_key(.Escape)
+	rest()
+	testing.expect(t, !g_zoom.active && len(g_zoom.list) == 0, "Esc goes back to the chat")
+
+	// A video plays over the chat too.
+	x, y = mid(chat_link("demo.mp4"))
+	fvt_click(x, y)
+	if mac {
+		testing.expect(t, zoom_is_open() && g_zoom.is_video, "a video's name plays it")
+		for _ in 0 ..< 80 {
+			fvt_frame()
+			time.sleep(5 * time.Millisecond)
+		}
+		fvt_shot("view-video")
+		fvt_key(.Escape)
+		rest()
+	} else {
+		testing.expect(t, went_to("/assets/demo.mp4"), "no player here: the default app")
+	}
+
+	// ⌘ opens outside, a right click lists what else.
+	x, y = mid(chat_link("lineup.png"))
+	fvt_click(x, y, MOD_CMD)
+	testing.expect(t, !zoom_is_open() && went_to("/assets/lineup.png"), "⌘-click is the default app")
+	fvt_frame([]Event{{kind = .Mouse_Move, x = x, y = y}, {kind = .Right_Mouse_Down, x = x, y = y}})
+	fvt_settle(20)
+	items: [CTX_MENU_MAX]Ctx_Menu_Item
+	testing.expect_value(t, build_ctx_menu_items(&g_app, &items), 3) // no diff is loaded yet, so no "Open in diff"
+	fvt_shot("menu-file")
+	execute_ctx_action(&g_app, .File_Reveal)
+	testing.expect(t, went_to("/assets/lineup.png"), "Show in Finder")
+	for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
+	fvt_settle(10)
+
+	// A page and what runs on this computer share one pane on the right.
+	if HAS_BROWSER {
+		n := g_app.agent_count
+		x, y = mid(chat_link("demo.html"))
+		fvt_click(x, y)
+		testing.expect_value(t, g_app.agent_count, n + 1)
+		testing.expect_value(t, agent_id(&g_app.agents[g_app.active_agent]), "t-files")
+		fvt_settle(20)
+		x, y = mid(chat_link("localhost"))
+		fvt_click(x, y)
+		testing.expect_value(t, g_app.agent_count, n + 1)
+		bi := -1
+		for i in 0 ..< g_app.agent_count do if row_kind(&g_app.agents[i]) == .Browser do bi = i
+		if testing.expect(t, bi >= 0 && is_agent_visible(&g_app, bi), "the page is beside the chat") {
+			testing.expect_value(t, browser_tab_url(app_browser_for_agent(&g_app, bi)), "http://localhost:4173/table")
+			close_session_at(&g_app, bi)
+			fvt_settle(20)
+		}
+	}
+
+	// Markdown opens on the right, formatted.
+	x, y = mid(chat_link("README.md"))
+	fvt_click(x, y)
+	fv_index_load_now(diff_view_cwd())
+	for _ in 0 ..< 40 {
+		fvt_settle(1)
+		time.sleep(2 * time.Millisecond)
+	}
+	if !testing.expect(t, g_fv.doc != nil && g_fv.doc.rel == "docs/README.md", "the README is in Files") do return
+	testing.expect(t, fv_reading(g_fv.doc), "formatted")
+	fvt_shot("files-markdown")
+	r := g_fv.text_r
+	fvt_type("x")
+	testing.expect(t, !fd_dirty(g_fv.doc), "typing changes nothing there")
+	// Dragging over the title selects it.
+	fvt_frame([]Event{{kind = .Mouse_Down, x = g_fv.text_r.x + 10, y = r.y + 4, key = Key_Code(1)}})
+	fvt_frame([]Event{{kind = .Mouse_Move, x = r.x + r.w - 30, y = r.y + 200}})
+	fvt_frame([]Event{{kind = .Mouse_Up, x = r.x + r.w - 30, y = r.y + 200}})
+	g_fv.scroll.offset = 1e6 // copied also when it is out of view
+	fvt_settle(30)
+	fvt_key(.C, MOD_CMD)
+	clip: [4096]u8
+	got := string(clip[:max(0, diri_os_clipboard_get(raw_data(clip[:]), len(clip)))])
+	testing.expectf(t, strings.contains(got, "Table") && !strings.contains(got, "# Table"), "the selected text: %q", got)
+	g_fv.scroll.offset = 0
+	fvt_settle(30)
+	// ⌘F looks in the source; the button brings the formatted text back.
+	fvt_key(.F, MOD_CMD)
+	testing.expect(t, g_fv.find_open && fv_editing(g_fv.doc), "⌘F shows the source")
+	fvt_key(.Escape)
+	x, y = mid(g_fv.tb_read_r)
+	fvt_click(x, y)
+	testing.expect(t, fv_reading(g_fv.doc), "back to formatted")
+	toggle_dark_mode(&g_app)
+	fvt_settle(10)
+	fvt_shot("files-markdown-light")
+	toggle_dark_mode(&g_app)
+	fv_open("docs/README.md", 5)
+	testing.expect(t, fv_editing(g_fv.doc), "a link to a line shows the line")
+
+	// A picture in Files zooms where it is.
+	fv_open("assets/lineup.png")
+	for _ in 0 ..< 40 {
+		fvt_settle(1)
+		time.sleep(2 * time.Millisecond)
+	}
+	vp := g_fv.pic.vp
+	fvt_frame([]Event{{kind = .Mouse_Move, x = vp.x + vp.w * 0.5, y = vp.y + vp.h * 0.5}})
+	for _ in 0 ..< 4 do fvt_frame([]Event{{kind = .Magnify, x = vp.x + vp.w * 0.5, y = vp.y + vp.h * 0.5, dx = 0.5}})
+	for _ in 0 ..< 40 {
+		fvt_settle(1)
+		time.sleep(2 * time.Millisecond)
+	}
+	testing.expectf(t, g_fv.pic.zoom > 4, "it zooms (%v)", g_fv.pic.zoom)
+	if mac do testing.expect(t, g_fv.hires_held, "from the full-size picture")
+	fvt_shot("files-picture-zoomed")
+	was := g_fv.pic.off
+	fvt_frame([]Event{{kind = .Mouse_Down, x = vp.x + 200, y = vp.y + 200}})
+	fvt_frame([]Event{{kind = .Mouse_Move, x = vp.x + 260, y = vp.y + 200}})
+	fvt_frame([]Event{{kind = .Mouse_Up, x = vp.x + 260, y = vp.y + 200}})
+	testing.expect_value(t, g_fv.pic.off.x, was.x + 60)
+	fvt_key(.Num_0, MOD_CMD)
+	fvt_settle(40)
+	testing.expect_value(t, g_fv.pic.shown, f32(1))
+	testing.expect(t, g_app.ui_zoom == 1, "⌘0 was the picture's, not the window's")
+	x, y = mid(g_fv.pic_in_r)
+	fvt_click(x, y)
+	testing.expect_value(t, g_fv.pic.zoom, PIC_STEP)
+	fv_open("src/parser.odin")
+	fvt_settle(2)
+	testing.expect(t, !g_fv.hires_held, "let go once another file shows")
+}
+
 @(test)
 test_files_launcher :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu) // swaps HOME and app-wide state

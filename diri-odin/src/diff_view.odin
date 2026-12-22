@@ -2570,14 +2570,14 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 }
 
 // Switches to Files and opens `rel` (relative to the repository top, as in the diff) at `line`.
-// Local HTML (without a line number) and videos open directly in the default app instead.
+// What Files doesn't show opens where it does elsewhere (file_open.odin).
 @(private = "file")
 dv_open_in_files :: proc(app: ^App_State, rel: string, line: i32) {
-	if file_opens_externally(rel, line) {
+	if as := file_open_as(rel, line, listed = true); as != .Files {
 		root := diff_view_cwd()
 		if len(root) > 0 {
 			if t, ok := cp_git(root, {"rev-parse", "--show-toplevel"}); ok && len(t) > 0 do root = t
-			if fv_try_open_external_abs(fmt.tprintf("%s/%s", root, rel)) do return
+			if fv_open_elsewhere(app, fmt.tprintf("%s/%s", root, rel), as) do return
 		}
 	}
 	r := strings.clone(rel, context.temp_allocator)

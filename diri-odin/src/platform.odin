@@ -369,6 +369,7 @@ when NATIVE_PLATFORM {
 		diri_os_popup_edit_menu  :: proc(x, y: f32, flags: i32) ---
 		diri_key_equivalent_route :: proc(key: i32, mods: u32, ch: u32, web_focused: bool) -> i32 ---
 		diri_os_clipboard_set    :: proc(utf8: rawptr, len: i32) ---
+		diri_os_clipboard_set_picture :: proc(path: cstring) -> bool --- // file_open.odin; false on Linux and Windows
 		diri_os_clipboard_text_len :: proc() -> i32 ---
 		diri_os_clipboard_get    :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_clipboard_extract_files :: proc(save_dir: cstring, out_buf: [^]u8, cap: i32) -> i32 ---

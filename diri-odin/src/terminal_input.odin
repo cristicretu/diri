@@ -900,7 +900,7 @@ term_handle_mouse_down :: proc(ts: ^Term_Session, vp: Rect, ev: Event, click_cou
 		if len(base) == 0 do base = string(ts.launch_cwd_buf[:ts.launch_cwd_len])
 		if url, ok := term_link_at_cell(ts, col, row, context.temp_allocator); ok {
 			if strings.has_prefix(url, "file://") && file_link_open(&g_app, url, base, .Clicked_Link, ev.mods) do return true
-			open_clicked_link(url, ev.mods)
+			page_link_open(&g_app, url, ev.mods, false)
 			return true
 		}
 		if word := term_word_at_cell(ts, col, row); len(word) > 0 {

@@ -110,6 +110,16 @@ test_links_in_sent_messages_open :: proc(t: ^testing.T) {
 		frames(quads, qcap, &qc, &bg, 2, {Event{kind = .Mouse_Down, x = mx, y = my}})
 		frames(quads, qcap, &qc, &bg, 2, {Event{kind = .Mouse_Up, x = mx, y = my}})
 		opened := string(g_test_opened_link.buf[:g_test_opened_link.n])
+		if HAS_BROWSER && page_url_is_local(want) { // runs on this computer: beside the chat (file_open.odin)
+			bi := -1
+			for i in 0 ..< g_app.agent_count do if row_kind(&g_app.agents[i]) == .Browser do bi = i
+			if testing.expectf(t, bi >= 0 && len(opened) == 0, "a click on %s opens a pane, not %q", want, opened) {
+				testing.expect_value(t, browser_tab_url(app_browser_for_agent(&g_app, bi)), want)
+				close_session_at(&g_app, bi)
+				frames(quads, qcap, &qc, &bg, 40)
+			}
+			continue
+		}
 		testing.expectf(t, opened == want, "a click on %s opened %q", want, opened)
 	}
 }
