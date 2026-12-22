@@ -144,6 +144,7 @@ usage_record_history :: proc(
 	// lands in today here too: the usage page and the footer must show the same number.
 	day_idx := min(int((ts_unix - win_start) / 86400), USAGE_HISTORY_DAYS - 1)
 	if day_idx < 0 do return
+	if g_usage_inc_active != nil do g_usage_inc_active.max_ts = max(g_usage_inc_active.max_ts, ts_unix)
 
 	usage_bucket_add(&hist.days[day_idx].by_provider[provider], b)
 	if day_idx == USAGE_HISTORY_DAYS - 1 {
@@ -172,6 +173,7 @@ usage_record_history :: proc(
 			hist.models[mi].name_len = n
 		} else {
 			// Replace lowest-cost slot if this turn's cost beats it
+			if g_usage_inc_active != nil do g_usage_inc_active.models_full = true
 			min_i := 0
 			min_c := f64(1e30)
 			for i in 0 ..< USAGE_MAX_MODELS {
@@ -301,6 +303,22 @@ usage_parse_rfc3339_unix :: proc(ts: string) -> (i64, bool) {
 	return secs, true
 }
 
+// Turns already counted, and the day (since 1970, in local days) each was counted on.
+Usage_Seen :: map[u64]i32
+
+usage_seen_before :: proc(seen: ^Usage_Seen, id: u64, ts_unix: i64, hist: ^Usage_Today_Summary) -> bool {
+	day: i32
+	if hist != nil {
+		win_start := hist.day_start_unix - i64(USAGE_HISTORY_DAYS - 1) * 86400
+		day = i32(win_start / 86400 + min((ts_unix - win_start) / 86400, USAGE_HISTORY_DAYS - 1))
+	}
+	first, ok := seen[id]
+	if !ok do seen[id] = day
+	// The first copy leaves the window before this one: then this one counts (usage_inc_roll).
+	else if first < day && g_usage_inc_active != nil do g_usage_inc_active.split_days[first] = {}
+	return ok
+}
+
 usage_fnv1a :: proc(a, b: string) -> u64 {
 	h: u64 = 0xcbf29ce484222325
 	for c in transmute([]u8)a {
@@ -336,12 +354,42 @@ usage_contains :: proc(s, needle: string, anchor: int) -> bool {
 	return false
 }
 
+// strings.index for needles in transcript lines, which run to 256 KB: jumps between occurrences of
+// the needle's least common letter with the SIMD bytes.index_byte.
+index_fast :: proc(s, needle: string) -> int {
+	if len(needle) == 0 do return 0
+	if len(s) < len(needle) do return -1
+	RARE_FIRST :: "qzxjkvwybgpf_mhudlcrsniaote" // letters of JSON text, least common first
+	anchor, best := 0, len(RARE_FIRST)
+	for i in 0 ..< len(needle) {
+		if r := strings.index_byte(RARE_FIRST, needle[i]); r >= 0 && r < best do anchor, best = i, r
+	}
+	b := transmute([]u8)s
+	i := anchor
+	last := len(s) - len(needle) + anchor
+	for i <= last {
+		k := bytes.index_byte(b[i:last + 1], needle[anchor])
+		if k < 0 do return -1
+		i += k
+		if s[i - anchor:i - anchor + len(needle)] == needle do return i - anchor
+		i += 1
+	}
+	return -1
+}
+
+// Where the value of `"key":` starts in `s`; -1 when the key isn't there.
+@(private = "file")
+usage_json_value_at :: proc(s, key: string) -> int {
+	pat_buf: [96]u8
+	pat := fmt.bprintf(pat_buf[:], "\"%s\":", key)
+	idx := index_fast(s, pat)
+	return idx < 0 ? -1 : idx + len(pat)
+}
+
 // Fast zero-alloc JSON integer extractor for flat key `"key":1234` inside a substring
 usage_extract_json_i64 :: proc(s, key: string) -> (i64, bool) {
-	pat := fmt.tprintf("\"%s\":", key)
-	idx := strings.index(s, pat)
-	if idx < 0 do return 0, false
-	i := idx + len(pat)
+	i := usage_json_value_at(s, key)
+	if i < 0 do return 0, false
 	for i < len(s) && (s[i] == ' ' || s[i] == '\t') do i += 1
 	if i >= len(s) do return 0, false
 	start := i
@@ -353,10 +401,8 @@ usage_extract_json_i64 :: proc(s, key: string) -> (i64, bool) {
 }
 
 usage_extract_json_f64 :: proc(s, key: string) -> (f64, bool) {
-	pat := fmt.tprintf("\"%s\":", key)
-	idx := strings.index(s, pat)
-	if idx < 0 do return 0, false
-	i := idx + len(pat)
+	i := usage_json_value_at(s, key)
+	if i < 0 do return 0, false
 	for i < len(s) && (s[i] == ' ' || s[i] == '\t') do i += 1
 	start := i
 	for i < len(s) && ((s[i] >= '0' && s[i] <= '9') || s[i] == '.' || s[i] == '-' || s[i] == 'e' || s[i] == 'E' || s[i] == '+') do i += 1
@@ -367,10 +413,8 @@ usage_extract_json_f64 :: proc(s, key: string) -> (f64, bool) {
 
 // Slice out balanced `{ ... }` object starting at key `"key":{`
 usage_extract_json_obj :: proc(s, key: string) -> (string, bool) {
-	pat := fmt.tprintf("\"%s\":", key)
-	idx := strings.index(s, pat)
-	if idx < 0 do return "", false
-	i := idx + len(pat)
+	i := usage_json_value_at(s, key)
+	if i < 0 do return "", false
 	for i < len(s) && (s[i] == ' ' || s[i] == '\t') do i += 1
 	if i >= len(s) || s[i] != '{' do return "", false
 	depth := 0
@@ -398,7 +442,7 @@ usage_extract_json_obj :: proc(s, key: string) -> (string, bool) {
 
 // ── Per-Agent Transcript Parsers (All Filtered to `ts >= day_start_unix`) ────
 
-usage_parse_claude_jsonl :: proc(content: string, min_unix: i64, seen: ^map[u64]struct{}, out: ^Usage_Bucket, hist: ^Usage_Today_Summary = nil) {
+usage_parse_claude_jsonl :: proc(content: string, min_unix: i64, seen: ^Usage_Seen, out: ^Usage_Bucket, hist: ^Usage_Today_Summary = nil) {
 	s := content
 	for line in strings.split_lines_iterator(&s) {
 		if len(line) < 32 || !usage_contains(line, "\"usage\"", 4) || !usage_contains(line, "\"assistant\"", 6) do continue
@@ -420,8 +464,7 @@ usage_parse_claude_jsonl :: proc(content: string, min_unix: i64, seen: ^map[u64]
 		rid, has_rid := extract_json_string_field(line, "requestId")
 		if has_mid && has_rid {
 			h := usage_fnv1a(mid, rid)
-			if h in seen^ do continue
-			seen[h] = {}
+			if usage_seen_before(seen, h, ts_unix, hist) do continue
 		}
 
 		inp, _ := usage_extract_json_i64(usage_obj, "input_tokens")
@@ -648,7 +691,7 @@ usage_stream_jsonl_file :: proc(
 	min_unix: i64,
 	provider: Usage_Provider,
 	is_agy: bool,
-	seen: ^map[u64]struct{},
+	seen: ^Usage_Seen,
 	out: ^Usage_Bucket,
 	hist: ^Usage_Today_Summary,
 ) {
@@ -686,7 +729,7 @@ usage_stream_jsonl_file :: proc(
 		min_unix: i64,
 		provider: Usage_Provider,
 		is_agy: bool,
-		seen: ^map[u64]struct{},
+		seen: ^Usage_Seen,
 		out: ^Usage_Bucket,
 		hist: ^Usage_Today_Summary,
 		codex_model_buf: ^[96]u8,
@@ -889,7 +932,7 @@ usage_scan_tree :: proc(
 	depth: int,
 	min_unix: i64,
 	provider: Usage_Provider,
-	seen: ^map[u64]struct{},
+	seen: ^Usage_Seen,
 	out: ^Usage_Bucket,
 	hist: ^Usage_Today_Summary,
 	files_left: ^int,
@@ -913,7 +956,7 @@ usage_scan_tree :: proc(
 				continue
 			}
 			files_left^ -= 1
-			if usage_inc_size_unchanged(fi.fullpath, fi.size, fi.inode) do continue
+			if usage_inc_size_unchanged(fi.fullpath, fi.size, fi.inode, mtime_unix) do continue
 			switch provider {
 			case .Claude, .Codex, .Pi, .Grok:
 				usage_stream_jsonl_file(fi.fullpath, min_unix, provider, false, seen, out, hist)
@@ -937,7 +980,7 @@ usage_scan_tree :: proc(
 
 // Claude Code (`~/.claude/projects`, and `~/.config/claude/projects` where newer installs keep it)
 // and Codex (`~/.codex/sessions`): the roots Diri 1.0 scanned, with no file budget.
-usage_scan_claude_codex :: proc(home: string, win_start: i64, seen: ^map[u64]struct{}, s: ^Usage_Today_Summary) {
+usage_scan_claude_codex :: proc(home: string, win_start: i64, seen: ^Usage_Seen, s: ^Usage_Today_Summary) {
 	CLAUDE_ROOTS :: [?]string{"%s/.claude/projects", "%s/.config/claude/projects"}
 	for root in CLAUDE_ROOTS {
 		budget := USAGE_JSONL_NO_LIMIT
@@ -964,7 +1007,7 @@ usage_scan_today_from_home :: proc(s: ^Usage_Today_Summary, home: string, day_st
 		return
 	}
 
-	seen := make(map[u64]struct{}, 512, context.temp_allocator)
+	seen := make(Usage_Seen, 512, context.temp_allocator)
 
 	// 1-2. Claude Code + Codex: every in-window transcript, same roots as Diri 1.0.
 	usage_scan_claude_codex(home, win_start, &seen, s)
@@ -1010,6 +1053,13 @@ usage_scan_today :: proc(s: ^Usage_Today_Summary, now_sec: f64) {
 // ── Automated Multi-Agent Usage Accounting Proofs ────────────────────────────
 
 @(test)
+test_index_fast_matches_strings_index :: proc(t: ^testing.T) {
+	hay := [?]string{"", "a", `"usage":`, `x"usage": 1`, `"usag"usage":`, `{"message":{"id":"m","usage":{"input_tokens":1}},"timestamp":"t"}`, "gggg", "é\"id\""}
+	needles := [?]string{"", "a", `"usage":`, `"id"`, `"timestamp"`, `"input_tokens":`, "gg", "ggggg", `":"`, "é"}
+	for h in hay do for n in needles do testing.expect_value(t, index_fast(h, n), strings.index(h, n))
+}
+
+@(test)
 test_usage_contains_matches_strings_contains :: proc(t: ^testing.T) {
 	cases := [?]string{"", "\"usage\"", "x\"usage\"", "\"usage\"x", "\"usag\"", "\"usagee\"\"usage\"", "gggg\"usage", `{"a":1,"usage":{}}`}
 	for c in cases {
@@ -1034,7 +1084,7 @@ test_usage_today_multi_agent_aggregation_and_dedup :: proc(t: ^testing.T) {
 {"type":"assistant","timestamp":"2026-12-02T10:15:00Z","requestId":"r1","message":{"id":"m1","model":"claude-sonnet-4-6","usage":{"input_tokens":1000000,"output_tokens":100000,"cache_read_input_tokens":1000000,"cache_creation_input_tokens":0}}}
 {"type":"assistant","timestamp":"2026-12-02T10:15:01Z","requestId":"r1","message":{"id":"m1","model":"claude-sonnet-4-6","usage":{"input_tokens":1000000,"output_tokens":100000,"cache_read_input_tokens":1000000,"cache_creation_input_tokens":0}}}
 `
-	seen := make(map[u64]struct{}, 16, context.temp_allocator)
+	seen := make(Usage_Seen, 16, context.temp_allocator)
 	cb: Usage_Bucket
 	usage_parse_claude_jsonl(claude_jsonl, day_start, &seen, &cb)
 	testing.expect_value(t, cb.turns, 1)

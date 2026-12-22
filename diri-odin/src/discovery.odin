@@ -93,7 +93,7 @@ discovery_select_all :: proc(d: ^Discovery_Result, val: bool) {
 extract_json_string_field :: proc(data: string, key: string) -> (val: string, ok: bool) {
 	needle_buf: [64]u8
 	needle := fmt.bprintf(needle_buf[:], "\"%s\"", key)
-	idx := strings.index(data, needle)
+	idx := index_fast(data, needle) // usage_today.odin
 	if idx < 0 do return "", false
 	rest := data[idx + len(needle):]
 

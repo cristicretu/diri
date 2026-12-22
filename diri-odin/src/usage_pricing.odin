@@ -414,6 +414,7 @@ usage_rate_at :: proc(r: Usage_Rate, tk: Usage_Turn_Tokens) -> Usage_Token_Rates
 // model has no listed price; cost and savings are then 0 and must be shown as unpriced.
 usage_price_turn :: proc(model: string, tk: Usage_Turn_Tokens) -> (cost, savings: f64, priced: bool) {
 	rate, ok := usage_price_lookup(g_usage_price_active, model)
+	usage_inc_note_price(model, rate, ok) // usage_incremental.odin
 	if !ok do return 0, 0, false
 	r := usage_rate_at(rate, tk)
 	cost = f64(tk.uncached_input) * r.input +
@@ -700,7 +701,7 @@ test_usage_prices_unpriced_handling :: proc(t: ^testing.T) {
 	defer g_usage_price_active = nil
 
 	day_start, _ := usage_parse_rfc3339_unix("2026-12-02T00:00:00Z")
-	seen := make(map[u64]struct{}, 16, context.temp_allocator)
+	seen := make(Usage_Seen, 16, context.temp_allocator)
 	cb: Usage_Bucket
 	usage_parse_claude_jsonl(
 		`{"type":"assistant","timestamp":"2026-12-02T10:00:00Z","requestId":"r1","message":{"id":"m1","model":"claude-opus-5-5-20261101","usage":{"input_tokens":1000000,"output_tokens":100000}}}` + "\n" +
