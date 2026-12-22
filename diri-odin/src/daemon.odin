@@ -3052,7 +3052,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	d.sock_path = sock_path
 	d.state_path = state_path
 	g_daemon_out = &d // daemon_out.odin: client writes queue instead of blocking
-	defer g_daemon_out = nil
+	g_daemon_out_loop = true
+	defer {g_daemon_out = nil; g_daemon_out_loop = false}
 	store_state_init(&d.state)
 	events_engine_init(
 		&d.events,

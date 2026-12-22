@@ -16,6 +16,11 @@ DAEMON_OUT_MAX :: 64 << 20
 DAEMON_OUT_KEEP :: 1 << 20 // an emptied queue bigger than this gives its memory back
 
 g_daemon_out_batch: bool // queue only; daemon_out_flush writes at the end of the loop turn (daemon_fleet.odin)
+// True on the thread that owns the clients. The MCP gateway runs tools on threads of the same process,
+// which write to sockets of their own: looking for those among the clients while the loop removed one
+// crashed the daemon.
+@(thread_local)
+g_daemon_out_loop: bool
 g_daemon_out: ^Daemon // set by daemon_run; nil in the app, the CLI and MCP (plain blocking writes)
 
 // A queue can reach DAEMON_OUT_MAX; its memory goes back to the system when it is done (bg_temp.odin).
@@ -23,7 +28,7 @@ daemon_out_queue :: proc() -> [dynamic]u8 {return make([dynamic]u8, 0, 0, bg_pag
 
 @(private = "file")
 out_client :: proc(fd: i32) -> ^Daemon_Client_Conn {
-	if g_daemon_out == nil || fd < 0 do return nil
+	if !g_daemon_out_loop || g_daemon_out == nil || fd < 0 do return nil
 	for &c in g_daemon_out.clients do if c.fd == fd do return &c
 	return nil
 }

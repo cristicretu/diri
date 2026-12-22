@@ -40,10 +40,13 @@ test_state_part_tells_only_what_was_asked :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	context.allocator = runtime.default_allocator()
 	d: Daemon
-	part_test_state(&d.state, 4) // all of it fits the socket: one thread here writes and reads
+	part_test_state(&d.state, 4)
 	sv: [2]posix.FD
 	if !testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &sv) == .OK) do return
 	fd := i32(sv[0])
+	big: i32 = 1 << 20 // room for whatever is sent: one thread here writes and reads
+	for x in sv do posix.setsockopt(x, posix.SOL_SOCKET, .SNDBUF, &big, size_of(big))
+	for x in sv do posix.setsockopt(x, posix.SOL_SOCKET, .RCVBUF, &big, size_of(big))
 	append(&d.clients, Daemon_Client_Conn{fd = fd, waiting = true, came = time.tick_now()})
 	defer {
 		diri_fd_close(fd)
@@ -202,4 +205,35 @@ test_tools_say_the_same_from_a_part :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(said[0][0], `\"total_messages\":30`) && strings.contains(said[0][0], `\"index\":28`), said[0][0])
 	testing.expect(t, strings.contains(said[0][0], `\"latest_response\":\"t-child message 27 `), "the reply before the empty one")
 	testing.expectf(t, bytes[0] * 5 < bytes[1], "one chat asked for: %d of %d bytes", bytes[0], bytes[1])
+}
+
+// A tool running in the daemon's own process writes to its own socket, never to the queue of a client
+// that has, or just had, the same number.
+@(test)
+test_only_the_loop_uses_the_client_queues :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	sv: [2]posix.FD
+	if !testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &sv) == .OK) do return
+	defer {diri_fd_close(i32(sv[0])); diri_fd_close(i32(sv[1]))}
+	d: Daemon
+	append(&d.clients, Daemon_Client_Conn{fd = i32(sv[0])})
+	was, batch, loop := g_daemon_out, g_daemon_out_batch, g_daemon_out_loop
+	g_daemon_out, g_daemon_out_batch, g_daemon_out_loop = &d, true, true // batch: the loop only queues
+	defer {
+		g_daemon_out, g_daemon_out_batch, g_daemon_out_loop = was, batch, loop
+		delete(d.clients[0].tx)
+		delete(d.clients)
+	}
+	th := thread.create_and_start_with_poly_data(i32(sv[0]), proc(fd: i32) {_ = daemon_send_line(fd, "tool")})
+	thread.join(th)
+	thread.destroy(th)
+	testing.expect_value(t, len(d.clients[0].tx), 0)
+	_ = daemon_send_line(i32(sv[0]), "loop")
+	testing.expect_value(t, string(d.clients[0].tx[:]), "loop\n")
+	rx: [dynamic]u8
+	defer delete(rx)
+	l, _ := mcp_uds_read_line(i32(sv[1]), &rx, 500, context.temp_allocator)
+	testing.expect_value(t, l, "tool")
 }
