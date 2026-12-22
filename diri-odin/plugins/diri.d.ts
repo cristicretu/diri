@@ -9,6 +9,10 @@ interface DiriPlugin {
   render(view: DiriView): void;
   /** Keys that no text field took. A plugin without it scrolls with the arrows, Page Up, Page Down, Home and End. */
   key?(event: DiriKey): void;
+  /** Pointer drag on the tab (outside buttons, inputs, tabs, rows and checkboxes). */
+  pointer?(event: DiriPointer): void;
+  /** Two-finger trackpad pan (`dx`, `dy`) and trackpad pinch / ⌘-scroll zoom (`zoom`) outside scroll areas. */
+  wheel?(event: DiriWheel): void;
   /** Tells an agent in the pane beside this tab what is on screen. 1024 characters at most. */
   paneContext?(): string;
 }
@@ -30,6 +34,31 @@ interface DiriKey {
   shift: boolean;
   ctrl: boolean;
   alt: boolean;
+}
+
+interface DiriPointer {
+  type: "down" | "move" | "up";
+  x: number;
+  y: number;
+  /** The `diri.ui.hit` id under the pointer on "down", or "". */
+  hit: string;
+  shift: boolean;
+  ctrl: boolean;
+  alt: boolean;
+  meta: boolean;
+}
+
+interface DiriWheel {
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  /** Positive zooms in, negative zooms out (trackpad pinch or ⌘/Ctrl + scroll). */
+  zoom: number;
+  shift: boolean;
+  ctrl: boolean;
+  alt: boolean;
+  meta: boolean;
 }
 
 /** Colours of the person's theme. `series-*` are for charts and tell eight things apart. */

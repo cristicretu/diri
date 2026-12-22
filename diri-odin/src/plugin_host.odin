@@ -47,7 +47,7 @@ Plugin_Js_Args :: struct {
 	out_n: c.size_t,
 }
 
-Plugin_Js_Fn   :: enum i32 { Init, Render, Key, Settle, Event, Tick, Shown, Context }
+Plugin_Js_Fn   :: enum i32 { Init, Render, Key, Pointer, Wheel, Settle, Event, Tick, Shown, Context }
 Plugin_Js_Send :: enum i32 { Call, Log, Error, Fail }
 
 foreign import plugin_lib { PLATFORM_LIB }
@@ -260,6 +260,10 @@ host_message :: proc(kind: Plugin_Msg, body: []u8) {
 		h.input_id, h.input_on = "", {}
 	case .Key:
 		js(.Key, wire_get_str(&r))
+	case .Pointer:
+		js(.Pointer, wire_get_str(&r))
+	case .Wheel:
+		js(.Wheel, wire_get_str(&r))
 	case .Reply:
 		id, ok := wire_get(&r, u32), wire_get(&r, b32)
 		js(.Settle, wire_get_str(&r), "", {f64(id), ok ? 1 : 0, 0, 0, 0})
@@ -310,6 +314,8 @@ host_render :: proc() -> (flags: Plugin_Frame_Flags) {
 	r := int(js(.Render, nums = {f64(st.w), f64(st.h), st.dark ? 1 : 0, f64(st.mx), f64(st.my)}))
 	if r & 1 != 0 do flags += {.Wants_Mouse}
 	if r & 2 != 0 do flags += {.Wants_Keys}
+	if r & 4 != 0 do flags += {.Wants_Pointer}
+	if r & 8 != 0 do flags += {.Wants_Wheel}
 	return
 }
 
