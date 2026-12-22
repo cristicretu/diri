@@ -320,9 +320,16 @@ test_plugin_checks :: proc(t: ^testing.T) {
 		ok, _ := plugin_validate_git_args(argv, false)
 		testing.expectf(t, !ok, "git %v can run", argv)
 	}
-	for argv in ([][]string{{"rebase", "-x", "id", "main"}, {"rebase", "--exec=id", "main"}, {"rebase", "--exe=id", "main"}, {"push", "origin", "main"}}) {
+	for argv in ([][]string{
+		{"rebase", "-x", "id", "main"}, {"rebase", "--exec=id", "main"}, {"rebase", "--exe=id", "main"}, {"push", "origin", "main"},
+		{"fetch", "https://attacker.example/exfil"}, {"fetch", "git@attacker.example:repo"}, {"fetch", "attacker.example:repo"}, {"fetch", "/tmp/other"}, {"fetch", "../other"},
+	}) {
 		ok, _ := plugin_validate_git_args(argv, true)
 		testing.expectf(t, !ok, "git %v can run with git:write", argv)
+	}
+	for argv in ([][]string{{"fetch"}, {"fetch", "origin"}, {"fetch", "origin", "main"}, {"fetch", "origin", "main:refs/heads/main"}}) {
+		ok, why := plugin_validate_git_args(argv, true)
+		testing.expectf(t, ok, "git %v with git:write: %s", argv, why)
 	}
 	for argv in ([][]string{{"log", "--all", "-n50", "--topo-order"}, {"branch", "--list", "-a"}, {"diff", "--stat", "HEAD~1"}, {"show", "HEAD"}}) {
 		ok, why := plugin_validate_git_args(argv, false)
@@ -378,12 +385,24 @@ test_plugin_manifest :: proc(t: ^testing.T) {
 		"", "[]", `{"schema_version":2,"id":"ab","name":"A","version":"1.0.0"}`, `{"id":"A b","name":"A","version":"1.0.0"}`, `{"id":"ab","name":"","version":"1.0.0"}`, `{"id":"ab","name":"A","version":"new"}`,
 		`{"id":"ab","name":"A","version":"1.0.0","entry":"../x.js"}`, `{"id":"ab","name":"A","version":"1.0.0","entry":"x.wasm"}`, `{"id":"ab","name":"A","version":"1.0.0","icon":"nope"}`,
 		`{"id":"ab","name":"A","version":"1.0.0","permissions":["everything"]}`, `{"id":"ab","name":"A","version":"1.0.0","mcpServers":{"x":{"url":"http://a.b"}}}`,
+		`{"id":"ab","name":"A","version":"1.0.0","mcpServers":{"x":{"url":"https://127.0.0.1:8443/mcp"}}}`,
+		`{"id":"ab","name":"A","version":"1.0.0","mcpServers":{"x":{"url":"https://localhost/mcp"}}}`,
+		`{"id":"ab","name":"A","version":"1.0.0","mcpServers":{"x":{"url":"https://169.254.169.254/latest/"}}}`,
+		`{"id":"ab","name":"A","version":"1.0.0","mcpServers":{"x":{"url":"https://[::1]/mcp"}}}`,
+		`{"id":"ab","name":"A","version":"1.0.0","mcpServers":{"x":{"url":"https://user:pass@mcp.example.com/mcp"}}}`,
 		`{"id":"ab","name":"A","version":"1.0.0","mcpServers":{"x":{"command":"a","env":{"K":"v"}}}}`,
 	}) {
 		bad, bad_ok, _ := parse(s)
 		testing.expectf(t, !bad_ok, "%s is a manifest", s)
 		if bad_ok do plugin_manifest_destroy(&bad)
 	}
+
+	// Server arg boundaries stay unambiguous in approval signatures.
+	m2, ok2, why2 := parse(`{"schema_version":1,"id":"ship","name":"Ship","version":"0.4.2","mcpServers":{"local":{"command":"npx","args":["-y thing"]}}}`)
+	defer plugin_manifest_destroy(&m2)
+	testing.expect(t, ok2, why2)
+	testing.expect(t, !plugin_perm_has(&m2.perms, "server:local=npx -y thing"), "space-containing arg must not collide with split args")
+	testing.expect(t, plugin_perm_has(&m2.perms, `server:local=npx "-y thing"`), "space-containing arg should be quoted")
 }
 
 // ── Adding and allowing ──────────────────────────────────────────────────────
@@ -1126,10 +1145,17 @@ test_plugins_give_agents_skills :: proc(t: ^testing.T) {
 	plugins_daemon_sync(&d)
 	dirs = plugin_skill_dirs()
 	testing.expect(t, len(dirs) == 1 && dirs[0] != old && os.exists(old), "an agent that is reading the old one keeps it")
+	// A leftover folder whose name is a suffix of the active folder's name is still swept.
+	tail := dirs[0][len(dirs[0]) - 6:]
+	suffix_dir := pjoin(b.data, "plugin-skills", tail)
+	_ = os.make_directory_all(suffix_dir)
 	plugin_skills_sweep()
-	testing.expect(t, os.exists(dirs[0]) && !os.exists(old), "until Diri starts again")
+	testing.expect(t, os.exists(dirs[0]) && !os.exists(old) && !os.exists(suffix_dir), "until Diri starts again")
+	// Expanding a skill works even on a thread whose cache hasn't been warmed yet.
+	plugin_agents_forget()
 	testing.expect(t, strings.contains(plugin_skills_expand("Do\n/acme-review:review"), "Then the names."))
 	testing.expect_value(t, plugin_skills_expand("see /acme-review:review/x and a/acme-review:release"), "see /acme-review:review/x and a/acme-review:release")
+	plugins_daemon_sync(&d)
 
 	// Off: nobody has them, whatever an agent's last list said.
 	sync.mutex_lock(&g_cmd_daemon.mu)

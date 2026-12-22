@@ -135,7 +135,11 @@ plugin_parse_server :: proc(name: string, v: json.Value, m: ^Plugin_Manifest) ->
 	}
 	url, command := json_obj_str(o, "url"), json_obj_str(o, "command")
 	if (len(url) > 0) == (len(command) > 0) do return false, fmt.tprintf("mcpServers: \"%s\" needs a url or a command", name)
-	if len(url) > 0 && !strings.has_prefix(url, "https://") do return false, fmt.tprintf("mcpServers: the url of \"%s\" must start with https://", name)
+	if len(url) > 0 {
+		if uok, uwhy := plugin_validate_https_url(url); !uok {
+			return false, fmt.tprintf("mcpServers: the url of \"%s\": %s", name, uwhy)
+		}
+	}
 	append(&m.servers, Plugin_Mcp_Server{name = strings.clone(name), url = strings.clone(url), command = strings.clone(command)})
 	s := &m.servers[len(m.servers) - 1]
 	if args, has := o["args"]; has {
@@ -155,8 +159,20 @@ plugin_parse_server :: proc(name: string, v: json.Value, m: ^Plugin_Manifest) ->
 @(private = "file")
 plugin_server_line :: proc(s: ^Plugin_Mcp_Server) -> string {
 	if len(s.url) > 0 do return s.url
-	if len(s.args) == 0 do return s.command
-	return fmt.tprintf("%s %s", s.command, strings.join(s.args[:], " ", context.temp_allocator))
+	put_arg :: proc(b: ^strings.Builder, a: string) {
+		if len(a) == 0 || strings.contains_any(a, " \t\r\n\"\\") {
+			fmt.sbprintf(b, "%q", a)
+		} else {
+			strings.write_string(b, a)
+		}
+	}
+	b := strings.builder_make(context.temp_allocator)
+	put_arg(&b, s.command)
+	for a in s.args {
+		strings.write_byte(&b, ' ')
+		put_arg(&b, a)
+	}
+	return strings.to_string(b)
 }
 
 // One line a person can read: no control, direction or invisible characters.

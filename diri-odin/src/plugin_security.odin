@@ -169,14 +169,12 @@ plugin_is_secret_path :: proc(rel: string) -> bool {
 
 // ── Links ────────────────────────────────────────────────────────────────────
 
-plugin_validate_open_url :: proc(url: string, perms: ^Plugin_Perm_Spec) -> (ok: bool, why: string) {
-	if len(url) == 0 || len(url) > 2048 do return false, "nav.openUrl needs a link of at most 2048 characters"
+// Validates an https:// URL has no control characters, credentials, or private/local host.
+plugin_validate_https_url :: proc(url: string) -> (ok: bool, why: string) {
+	if len(url) == 0 || len(url) > 2048 do return false, "the link must be at most 2048 characters"
 	for c in transmute([]u8)url do if c <= 0x20 || c == 0x7f || c == '\\' do return false, "the link has characters it can't have"
 	head, sep, rest := strings.partition(url, "://")
-	scheme := strings.to_lower(head, context.temp_allocator)
-	if len(sep) == 0 || len(scheme) == 0 do return false, "the link must start with https:// or the scheme of an app"
-	if !plugin_perm_has(perms, fmt.tprintf("url:%s", scheme)) do return false, fmt.tprintf("opening %s:// links needs the url:%s permission in manifest.json", scheme, scheme)
-	if scheme != "https" do return true, ""
+	if len(sep) == 0 || strings.to_lower(head, context.temp_allocator) != "https" do return false, "the link must start with https://"
 	host := rest
 	if end := strings.index_any(rest, "/?#"); end >= 0 do host = rest[:end]
 	if strings.contains(host, "@") do return false, "the link can't hold a name or password"
@@ -189,6 +187,17 @@ plugin_validate_open_url :: proc(url: string, perms: ^Plugin_Perm_Spec) -> (ok: 
 	}
 	if plugin_is_private_or_local_host(host) do return false, "the link is to this computer or its own network"
 	return true, ""
+}
+
+plugin_validate_open_url :: proc(url: string, perms: ^Plugin_Perm_Spec) -> (ok: bool, why: string) {
+	if len(url) == 0 || len(url) > 2048 do return false, "nav.openUrl needs a link of at most 2048 characters"
+	for c in transmute([]u8)url do if c <= 0x20 || c == 0x7f || c == '\\' do return false, "the link has characters it can't have"
+	head, sep, _ := strings.partition(url, "://")
+	scheme := strings.to_lower(head, context.temp_allocator)
+	if len(sep) == 0 || len(scheme) == 0 do return false, "the link must start with https:// or the scheme of an app"
+	if !plugin_perm_has(perms, fmt.tprintf("url:%s", scheme)) do return false, fmt.tprintf("opening %s:// links needs the url:%s permission in manifest.json", scheme, scheme)
+	if scheme != "https" do return true, ""
+	return plugin_validate_https_url(url)
 }
 
 plugin_is_private_or_local_host :: proc(host_in: string) -> bool {
@@ -290,7 +299,13 @@ plugin_validate_git_args :: proc(argv: []string, write: bool) -> (ok: bool, why:
 	}
 	for arg in argv[1:] {
 		if len(arg) > 4096 || strings.index_byte(arg, 0) >= 0 do return false, "an argument is too long or has a zero byte"
-		if !strings.has_prefix(arg, "-") do continue
+		if !strings.has_prefix(arg, "-") {
+			// git fetch may only talk to configured remotes, never arbitrary URLs or local paths.
+			if sub == "fetch" && plugin_git_arg_is_remote_url(arg) {
+				return false, "git fetch can only use configured remotes, not a URL or path"
+			}
+			continue
+		}
 		name, _, _ := strings.partition(strings.to_lower(arg, context.temp_allocator), "=")
 		for bad in GIT_NEVER {
 			// git also takes the start of a long option: --outp is --output.
@@ -301,6 +316,21 @@ plugin_validate_git_args :: proc(argv: []string, write: bool) -> (ok: bool, why:
 		}
 	}
 	return true, ""
+}
+
+@(private = "file")
+plugin_git_arg_is_remote_url :: proc(arg: string) -> bool {
+	if len(arg) == 0 do return false
+	if strings.contains(arg, "://") || strings.contains(arg, "@") do return true
+	if arg[0] == '/' || arg[0] == '.' || arg[0] == '~' || arg[0] == '\\' do return true
+	if len(arg) >= 2 && arg[1] == ':' do return true // Windows drive path
+	if col := strings.index_byte(arg, ':'); col > 0 {
+		host := arg[:col]
+		if strings.contains(host, ".") || strings.has_prefix(arg[col + 1:], "/") || strings.has_prefix(arg[col + 1:], "\\") {
+			return true
+		}
+	}
+	return false
 }
 
 plugin_validate_exec :: proc(bin: string, argv: []string, perms: ^Plugin_Perm_Spec) -> (ok: bool, why: string) {

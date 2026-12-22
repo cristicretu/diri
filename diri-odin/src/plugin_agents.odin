@@ -15,6 +15,7 @@ package diri
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 
@@ -196,7 +197,7 @@ plugin_skills_sweep :: proc() {
 	entries, err := os.read_all_directory_by_path(skills_root(), context.temp_allocator)
 	if err != nil do return
 	next: for fi in entries {
-		for &s in p.skills do if strings.has_suffix(s.dir, fi.name) do continue next
+		for &s in p.skills do if filepath.base(s.dir) == fi.name do continue next
 		_ = os.remove_all(pjoin(skills_root(), fi.name))
 	}
 }
@@ -258,6 +259,7 @@ plugin_skills_in_text :: proc(spec: Model_Spec) -> bool {
 // `text`, then each skill it names with "/plugin:skill", written out (temp).
 plugin_skills_expand :: proc(text: string) -> string {
 	if strings.index_byte(text, '/') < 0 || strings.index_byte(text, ':') < 0 do return text
+	_ = plugin_agents_look()
 	b: strings.Builder
 	for name in cmd_names_in(text) {
 		c, ok := plugin_skill_find(name)

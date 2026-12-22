@@ -13,6 +13,7 @@
 #define NTDDI_VERSION 0x0A000005
 #endif
 #include <stdint.h>
+#include <string.h>
 
 #define EXIT_TOO_LONG 71 // PLUGIN_EXIT_TOO_LONG in plugin_proc.odin
 
@@ -86,8 +87,17 @@ int32_t diri_plugin_lock_down(void) {
     PSID low = NULL;
     int32_t ok = 0;
     if (ConvertStringSidToSidW(L"S-1-16-4096", &low)) {
-        TOKEN_MANDATORY_LABEL label = {{low, SE_GROUP_INTEGRITY}};
-        ok = SetTokenInformation(token, TokenIntegrityLevel, &label, sizeof label + GetLengthSid(low)) != 0;
+        DWORD sid_len = GetLengthSid(low);
+        if (sid_len > 0 && sid_len <= SECURITY_MAX_SID_SIZE) {
+            union {
+                TOKEN_MANDATORY_LABEL label;
+                uint8_t bytes[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE];
+            } buf;
+            memcpy(buf.bytes + sizeof(TOKEN_MANDATORY_LABEL), low, sid_len);
+            buf.label.Label.Sid = (PSID)(buf.bytes + sizeof(TOKEN_MANDATORY_LABEL));
+            buf.label.Label.Attributes = SE_GROUP_INTEGRITY;
+            ok = SetTokenInformation(token, TokenIntegrityLevel, &buf.label, (DWORD)sizeof(TOKEN_MANDATORY_LABEL) + sid_len) != 0;
+        }
         LocalFree(low);
     }
     CloseHandle(token);
