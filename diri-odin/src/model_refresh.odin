@@ -347,7 +347,8 @@ models_probe :: proc(p: Agent_Provider, look: Model_Look, same_account: bool, ou
 	return .Unavailable, true
 }
 
-CLAUDE_INIT_REQUEST :: `{"type":"control_request","request_id":"diri-models","request":{"subtype":"initialize"}}` + "\n"
+CLAUDE_INIT_REQUEST :: `{"type":"control_request","request_id":"diri-models","request":{"subtype":"initialize"}}` + "\n" +
+	`{"type":"control_request","request_id":"diri-settings","request":{"subtype":"get_settings"}}` + "\n"
 
 models_probe_claude :: proc(out: ^[dynamic]Model_Entry, look := Model_Look{}) -> Model_Provider_Status {
 	store := look.store
@@ -367,10 +368,23 @@ models_probe_claude :: proc(out: ^[dynamic]Model_Entry, look := Model_Look{}) ->
 		CLAUDE_INIT_REQUEST, diri_ensure_data_dir(), env, MODEL_PROBE_TIMEOUT,
 	)
 	if !ok do return .Failed
+	start := len(out)
 	if facts, said := claude_facts_from_init(text, look.cli); said do claude_facts_save(facts) // claude_cli.odin
 	listed := models_parse_claude_init(text, out, context.temp_allocator)
 	if models_claude_signed_out(text) do return .Signed_Out
-	if listed do return .Ok
+	if listed {
+		// It said nothing about the models Diri adds, so each is asked about: no prompt is sent.
+		for &e in out[start:] {
+			if !e.listed || models_claude_named(text, e.id) do continue
+			answer, _, answered := run_capture_timed(
+				{bin, "-p", "--no-session-persistence", "--strict-mcp-config", "--model", e.id, "--settings", `{"disableAllHooks":true,"fastMode":true}`,
+				 "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"},
+				CLAUDE_INIT_REQUEST, diri_ensure_data_dir(), env, MODEL_PROBE_TIMEOUT,
+			)
+			if answered && models_claude_fast_answer(answer) do e.supports += {.Fast}
+		}
+		return .Ok
+	}
 	return code == 0 ? .Empty : .Failed
 }
 

@@ -66,8 +66,8 @@ CMD_DISK_TTL_MS :: 3000 // a disk scan this fresh is answered as is
 CMD_ASK_MS      :: 3000 // the app asks for one list at most this often
 CMD_HEAD_BYTES  :: 8192 // of a SKILL.md / command file read for its front matter
 
-// Claude's own commands that do nothing lasting here: Diri sets the model and effort on every
-// turn, keeps its own chat names, and resumes the same conversation next turn.
+// Claude's own commands that do nothing lasting here: Diri sets the model, effort and Fast on every
+// turn (they are in the model picker), keeps its own chat names, and resumes the same conversation next turn.
 CMD_CLAUDE_HIDDEN := [?]string{"model", "effort", "fast", "clear", "rename", "heapdump", "workflow-launch-exec"}
 
 g_cmd_daemon: Agent_Cmd_Cache

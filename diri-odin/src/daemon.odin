@@ -781,7 +781,7 @@ daemon_launch_thread_turn :: proc(
 	// Fast path: if a standby pre-warmed Claude stream-json process matches this new local turn,
 	// adopt it and write the prompt to stdin BEFORE state.json disk write / broadcast so the API
 	// request is already in flight while persistence and checkpoints run.
-	launch_spec := model_resolve_for_launch(spec)
+	launch_spec := claude_modes_spec(model_resolve_for_launch(spec), th) // claude_modes.odin
 	agent_defaults_reload()
 	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
 	sid := thread_provider_sid(th, launch_spec.provider)
@@ -804,11 +804,13 @@ daemon_launch_thread_turn :: proc(
 			})
 			job := &d.jobs[len(d.jobs) - 1]
 			live_begin(job, turn_key, launch_spec)
+			job.live.modes = {} // it started without knowing them
 			limit_job_set_account(&job.limit, pw_acct)
 			cua_turn_begin(job, launch_spec.effort)
 			job.live.suggest = prompt_suggestion_enabled(d, th, launch_spec.provider)
 			daemon_read_job_lines(d, job, 0) // what it said while it waited, or the next line is lost with it
 			// `initialize` was already sent during prewarm; send the user message immediately!
+			live_claude_modes(job, launch_spec.modes)
 			_ = ask_job_send_prompt(job, effective_prompt, turn_key)
 			turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
 
@@ -976,7 +978,7 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 		daemon_broadcast_state(d)
 		return
 	}
-	launch_spec := model_resolve_for_launch(spec)
+	launch_spec := claude_modes_spec(model_resolve_for_launch(spec), th) // claude_modes.odin
 	agent_defaults_reload()
 	sid := thread_provider_sid(th, launch_spec.provider)
 	// Claude takes the prompt on stdin so AskUserQuestion can be answered (ask_user.odin).
@@ -1087,6 +1089,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 		remote_chat_thread_target(&th, obj, nil)
 		approvals_daemon_new_thread(&th, obj) // approvals.odin
 		code_mode_daemon_new_thread(&th, obj) // code_mode.odin
+		claude_modes_daemon_new_thread(&th, obj) // claude_modes.odin
 		inject_at(&d.state.threads, 0, th)
 		tidx = 0
 	} else {
@@ -1194,6 +1197,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "set_code_mode": // code_mode.odin
 		code_mode_daemon_handle_op(d, obj)
+
+	case "set_claude_mode": // claude_modes.odin
+		claude_modes_daemon_handle_op(d, obj)
 
 	case "steer_queued": // followup_queue.odin
 		if tidx := store_find_thread(&d.state, json_obj_str(obj, "thread_id", "")); tidx >= 0 {
