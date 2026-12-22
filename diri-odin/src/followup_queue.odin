@@ -41,20 +41,23 @@ daemon_enqueue_message :: proc(
 	by: string = "",
 	steer: bool = false,
 	before: string = "",
+	is_tag_prompt: bool = false,
+	defer_sync: bool = false,
 ) -> string {
 	if tidx < 0 || tidx >= len(d.state.threads) do return ""
 	th := &d.state.threads[tidx]
 	d.next_seq += 1
 	qm := Queued_Message{
-		id         = fmt.aprintf("q-%d-%d", diri_now_unix(), d.next_seq),
-		prompt     = strings.clone(prompt),
-		model_id   = strings.clone(spec.id),
-		cwd        = strings.clone(req_cwd),
-		queued_at  = diri_now_unix(),
-		effort     = spec.effort,
-		extra_args = strings.clone(th.extra_args),
-		by         = strings.clone(by),
-		steer      = steer,
+		id            = fmt.aprintf("q-%d-%d", diri_now_unix(), d.next_seq),
+		prompt        = strings.clone(prompt),
+		model_id      = strings.clone(spec.id),
+		cwd           = strings.clone(req_cwd),
+		queued_at     = diri_now_unix(),
+		effort        = spec.effort,
+		extra_args    = strings.clone(th.extra_args),
+		by            = strings.clone(by),
+		steer         = steer,
+		is_tag_prompt = is_tag_prompt,
 	}
 	for att in attachments {
 		if len(att) > 0 do append(&qm.attachments, strings.clone(att))
@@ -63,8 +66,10 @@ daemon_enqueue_message :: proc(
 	inject_at(&th.queued, at, qm)
 	journal_daemon_queued(d, th, &th.queued[at]) // thread_journal.odin
 	th.updated_at = diri_now_unix()
-	daemon_save_state(d)
-	daemon_broadcast_state(d)
+	if !defer_sync {
+		daemon_save_state(d)
+		daemon_broadcast_state(d)
+	}
 	return qm.id
 }
 
@@ -173,8 +178,25 @@ daemon_pop_and_launch_queued :: proc(d: ^Daemon, tidx: int, qidx: int, is_steer:
 	}
 	delete(d.journal.pending_jid)
 	d.journal.pending_jid = strings.clone(q.jid) // same journal id as when it was queued
+	cli_prompt := ""
+	next_synced := -1
+	next_pending: [dynamic]int
+	defer delete(next_pending)
+	if q.is_tag_prompt && len(th.parent_id) > 0 {
+		if pi := store_find_thread(&d.state, th.parent_id); pi >= 0 {
+			cli_prompt, next_synced = build_mention_context_prompt(
+				&d.state.threads[pi], th.id, th.parent_synced_msg_count, prompt_tmp,
+				context.temp_allocator, th.parent_pending_idxs[:], &next_pending,
+			)
+		}
+	}
 	// `before`: the process may close its input at this very moment, and the message keeps its place.
-	_ = daemon_submit(d, tidx, spec, prompt_tmp, cwd_tmp, atts_tmp, is_steer, by = strings.clone(q.by, context.temp_allocator), before = before)
+	ch_choice := daemon_submit(d, tidx, spec, prompt_tmp, cwd_tmp, atts_tmp, is_steer, by = strings.clone(q.by, context.temp_allocator), cli_prompt = cli_prompt, before = before, is_tag_prompt = q.is_tag_prompt)
+	if next_synced >= 0 && ch_choice != .Queue {
+		if ci := store_find_thread(&d.state, th.id); ci >= 0 {
+			group_apply_child_sync(&d.state.threads[ci], next_synced, next_pending[:])
+		}
+	}
 	return true
 }
 

@@ -566,20 +566,37 @@ mention_fill_candidate :: proc(dst: ^Mention_Candidate, spec: Model_Spec, handle
 }
 
 @(private = "file")
+mention_ascii_eq_ci :: #force_inline proc(s, q_low: string) -> bool {
+	if len(s) != len(q_low) do return false
+	for i in 0 ..< len(s) {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' do c += 32
+		if c != q_low[i] do return false
+	}
+	return true
+}
+
+@(private = "file")
+mention_ascii_has_prefix_ci :: #force_inline proc(s, q_low: string) -> bool {
+	if len(s) < len(q_low) do return false
+	for i in 0 ..< len(q_low) {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' do c += 32
+		if c != q_low[i] do return false
+	}
+	return true
+}
+
+@(private = "file")
 mention_score_match :: proc(query_low, handle_no_at, id, label, prov: string) -> int {
 	if len(query_low) == 0 do return 100
-	h_low := strings.to_lower(handle_no_at, context.temp_allocator)
-	id_low := strings.to_lower(id, context.temp_allocator)
-	lbl_low := strings.to_lower(label, context.temp_allocator)
-	p_low := strings.to_lower(prov, context.temp_allocator)
-
-	if h_low == query_low || p_low == query_low || id_low == query_low do return 500
-	if strings.has_prefix(h_low, query_low) do return 400 - len(h_low)
-	if strings.has_prefix(p_low, query_low) do return 350 - len(h_low)
-	if strings.has_prefix(id_low, query_low) do return 300 - len(id_low)
-	if strings.contains(h_low, query_low) do return 250
-	if strings.contains(lbl_low, query_low) || strings.contains(id_low, query_low) do return 200
-	if strings.contains(p_low, query_low) do return 150
+	if mention_ascii_eq_ci(handle_no_at, query_low) || mention_ascii_eq_ci(prov, query_low) || mention_ascii_eq_ci(id, query_low) do return 500
+	if mention_ascii_has_prefix_ci(handle_no_at, query_low) do return 400 - len(handle_no_at)
+	if mention_ascii_has_prefix_ci(prov, query_low) do return 350 - len(handle_no_at)
+	if mention_ascii_has_prefix_ci(id, query_low) do return 300 - len(id)
+	if contains_ci(handle_no_at, query_low) do return 250
+	if contains_ci(label, query_low) || contains_ci(id, query_low) do return 200
+	if contains_ci(prov, query_low) do return 150
 	if s, ok := folder_fuzzy(query_low, handle_no_at); ok do return 100 + min(s, 45)
 	if s, ok := folder_fuzzy(query_low, label); ok do return 80 + min(s, 45)
 	if s, ok := folder_fuzzy(query_low, id); ok do return 70 + min(s, 45)

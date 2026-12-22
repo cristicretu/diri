@@ -582,6 +582,7 @@ daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string) -> bool {
 	return true
 }
 
+
 // UTF-8 safe byte truncation for compact context excerpts
 @(private = "file")
 truncate_utf8_bytes :: proc(s: string, max_bytes: int) -> string {
@@ -593,20 +594,38 @@ truncate_utf8_bytes :: proc(s: string, max_bytes: int) -> string {
 	return s[:cut]
 }
 
-// Cache-efficient context passing for `@mention` child threads:
-// - Turn 1 (synced_count == 0): injects a bounded excerpt of up to the last 6 non-empty
-//   parent messages (~3.6 KiB max, skipping noisy tool steps) so `@Haiku do this` knows
-//   what "this" refers to without paying for full transcript replay.
-// - Turn 2+ (synced_count > 0): injects ONLY new parent messages since the last sync
-//   (excluding this child's own mirrored messages). If nothing new happened on parent,
-//   returns `raw_prompt` unchanged so `--resume` keeps 100% prompt-cache prefix hits!
+// True when parent user message at `idx` already targeted `child_id` (single or multi-tag).
+@(private = "file")
+mention_user_msg_targeted_child :: proc(parent: ^Store_Thread, idx: int, child_id: string) -> bool {
+	if len(child_id) == 0 || idx < 0 || idx >= len(parent.messages) do return false
+	m := &parent.messages[idx]
+	if m.mention.child_thread_id == child_id do return true
+	if !m.from_user || !m.mention.is_cross_agent do return false
+	for k := idx + 1; k < len(parent.messages) && group_is_block(&parent.messages[k]); k += 1 {
+		if parent.messages[k].mention.child_thread_id == child_id do return true
+	}
+	return false
+}
+
+// Cache-efficient, exact-once context passing for `@mention` child threads:
+// - Turn 1 (synced_count == 0): injects a bounded excerpt of up to the last 8 non-empty
+//   settled parent messages (~4.5 KiB max, skipping noisy tool steps and internal agent_only
+//   reports) so `@Claude do this` knows what "this" refers to without paying for full replay.
+// - Turn 2+ (synced_count > 0): injects ONLY newly settled parent messages since the last sync
+//   (including any peer/main blocks from `pending_idxs` that were still streaming earlier and have
+//   since settled in place!). Never echoes this child's own mirrored messages or multi-tag prompts.
+// - If nothing new settled on parent, returns `raw_prompt` byte-for-byte unchanged so `--resume`
+//   and live stdin sessions keep 100% prompt-cache prefix hits!
 build_mention_context_prompt :: proc(
 	parent: ^Store_Thread,
 	child_id: string,
 	synced_count: int,
 	raw_prompt: string,
 	allocator := context.temp_allocator,
+	pending_idxs: []int = nil,
+	out_pending: ^[dynamic]int = nil,
 ) -> (cli_prompt: string, new_synced_count: int) {
+	if out_pending != nil do clear(out_pending)
 	if parent == nil {
 		return raw_prompt, 0
 	}
@@ -616,29 +635,40 @@ build_mention_context_prompt :: proc(
 	}
 
 	is_first_sync := synced_count <= 0
-	start_idx := is_first_sync ? max(0, total - 6) : clamp(synced_count, 0, total)
-	if !is_first_sync && total - start_idx > 4 {
-		start_idx = total - 4
+	live_main := group_live_idx(parent)
+	start_idx := is_first_sync ? max(0, total - 8) : clamp(synced_count, 0, total)
+	if !is_first_sync && total - start_idx > 6 {
+		start_idx = total - 6
 	}
 
-	max_per_msg := is_first_sync ? 700 : 500
-	max_total := is_first_sync ? 3600 : 2000
+	max_per_msg := is_first_sync ? 850 : 600
+	max_total := is_first_sync ? 4500 : 2600
 
 	ctx_sb: strings.Builder
 	strings.builder_init(&ctx_sb, allocator)
 	added := 0
 
-	for i in start_idx ..< total {
+	emit_msg :: proc(parent: ^Store_Thread, i: int, child_id: string, live_main: int, max_per_msg, max_total: int, ctx_sb: ^strings.Builder, added: ^int, out_pending: ^[dynamic]int) -> bool {
 		m := &parent.messages[i]
-		// Never echo this child's own mirrored messages/tags back to itself!
-		if len(child_id) > 0 && m.mention.child_thread_id == child_id do continue
+		if group_agent_only(m) do return true
+		if mention_user_msg_targeted_child(parent, i, child_id) do return true
+		if !m.from_user && m.text == STEERED_TEXT do return true
+		// Still streaming / pending: defer until settled so peers never get empty or half-written text.
+		if m.mention.pending || (!m.from_user && i == live_main && parent.running) {
+			if out_pending != nil {
+				dup := false
+				for pi in out_pending do if pi == i { dup = true; break }
+				if !dup do append(out_pending, i)
+			}
+			return true
+		}
 		txt := strings.trim_space(m.text)
-		if len(txt) == 0 do continue
+		if len(txt) == 0 do return true
 
 		clipped := truncate_utf8_bytes(txt, max_per_msg)
 		truncated := len(clipped) < len(txt)
-		if strings.builder_len(ctx_sb) + len(clipped) + 48 > max_total {
-			if added > 0 do break
+		if strings.builder_len(ctx_sb^) + len(clipped) + 48 > max_total {
+			if added^ > 0 do return false
 			clipped = truncate_utf8_bytes(txt, max(120, max_total - 48))
 			truncated = len(clipped) < len(txt)
 		}
@@ -648,12 +678,40 @@ build_mention_context_prompt :: proc(
 			mid := len(m.model_id) > 0 ? m.model_id : parent.model_id
 			who = model_spec_by_id(mid).label
 		}
-		if added > 0 do strings.write_byte(&ctx_sb, '\n')
-		strings.write_string(&ctx_sb, who)
-		strings.write_string(&ctx_sb, ": ")
-		strings.write_string(&ctx_sb, clipped)
-		if truncated do strings.write_string(&ctx_sb, "…")
-		added += 1
+		if added^ > 0 do strings.write_byte(ctx_sb, '\n')
+		strings.write_string(ctx_sb, who)
+		strings.write_string(ctx_sb, ": ")
+		strings.write_string(ctx_sb, clipped)
+		if truncated do strings.write_string(ctx_sb, "…")
+		added^ += 1
+		return true
+	}
+
+	// 1. Previously unsettled messages (< start_idx) that may have finished in place.
+	budget_ok := true
+	for idx in pending_idxs {
+		if idx < 0 || idx >= start_idx || idx >= total do continue
+		if !budget_ok {
+			if out_pending != nil do append(out_pending, idx)
+			continue
+		}
+		if !emit_msg(parent, idx, child_id, live_main, max_per_msg, max_total, &ctx_sb, &added, out_pending) {
+			budget_ok = false
+		}
+	}
+
+	// 2. New messages in [start_idx ..< total).
+	for i in start_idx ..< total {
+		if !budget_ok {
+			m := &parent.messages[i]
+			if out_pending != nil && (m.mention.pending || (!m.from_user && i == live_main && parent.running)) {
+				if !mention_user_msg_targeted_child(parent, i, child_id) do append(out_pending, i)
+			}
+			continue
+		}
+		if !emit_msg(parent, i, child_id, live_main, max_per_msg, max_total, &ctx_sb, &added, out_pending) {
+			budget_ok = false
+		}
 	}
 
 	if added == 0 {
@@ -802,6 +860,7 @@ daemon_launch_thread_turn :: proc(
 	cli_prompt_override: string = "",
 	turn_by: string = "", // the session that starts it (term_family.odin)
 	prompt_at := -1, // daemon_append_turn
+	defer_sync := false, // batch caller saves/broadcasts once after fan-out (group_chat.odin)
 ) {
 	if tidx < 0 || tidx >= len(d.state.threads) do return
 	th := &d.state.threads[tidx]
@@ -832,7 +891,7 @@ daemon_launch_thread_turn :: proc(
 	// adopt it and write the prompt to stdin BEFORE state.json disk write / broadcast so the API
 	// request is already in flight while persistence and checkpoints run.
 	launch_spec := claude_modes_spec(model_resolve_for_launch(spec), th) // claude_modes.odin
-	agent_defaults_reload()
+	if !defer_sync do agent_defaults_reload()
 	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
 	auto_compact := agent_defaults_auto_compact(launch_spec.provider)
 	sid, fork := thread_resume_sid(th, launch_spec.provider)
@@ -866,9 +925,11 @@ daemon_launch_thread_turn :: proc(
 			_ = ask_job_send_prompt(job, effective_prompt, turn_key)
 			turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
 
-			daemon_save_soon(d) // daemon_fleet.odin
-			daemon_state_soon(d)
-			if title_due(th, is_new_thread) {
+			if !defer_sync {
+				daemon_save_soon(d) // daemon_fleet.odin
+				daemon_state_soon(d)
+			}
+			if len(th.parent_id) == 0 && title_due(th, is_new_thread) {
 				daemon_spawn_title_job(d, th.id, prompt_strip_context(prompt_strip_pasted(prompt_strip_secrets(prompt_strip_side(prompt)))))
 			}
 			checkpoint_turn_begin(th.id, cwd, checkpoint_thread_turn_count(th))
@@ -877,11 +938,15 @@ daemon_launch_thread_turn :: proc(
 	}
 
 	// Persist and notify all connected GUI/TUI clients, once for all turns started in this loop turn
-	daemon_save_soon(d) // daemon_fleet.odin
-	daemon_state_soon(d)
+	if !defer_sync {
+		daemon_save_soon(d) // daemon_fleet.odin
+		daemon_state_soon(d)
+	}
 
-	// Spawn async background LLM title rename (renames sidebar & header automatically!)
-	if title_due(th, is_new_thread) {
+	// Spawn async background LLM title rename for root threads only.
+	// Child threads already carry a clear `@Handle · <preview>` title; skipping Haiku title spawns
+	// avoids extra CLI boots and prevents mutating `th.title` (and CUA MCP config) between turns.
+	if len(th.parent_id) == 0 && title_due(th, is_new_thread) {
 		daemon_spawn_title_job(d, th.id, prompt_strip_context(prompt_strip_pasted(prompt_strip_secrets(prompt_strip_side(prompt)))))
 	}
 
@@ -896,6 +961,7 @@ daemon_launch_thread_turn :: proc(
 	inj, extra := daemon_turn_tool_args(d, th, spec)
 
 	// Spawn real local subscription CLI via direct argv (ZERO shell concatenation!)
+
 	user_extra := make([dynamic]string, 0, 8, context.temp_allocator)
 	agent_extra_args_append(&user_extra, launch_spec.provider, th.extra_args, context.temp_allocator)
 	for ua in user_extra do append(&extra, ua)
@@ -2473,7 +2539,7 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 	// Multi-agent iMessage workflow: if this is an indented child session with a parent,
 	// automatically deliver the child's final reply back into the parent chat!
 	// Group chat: fill the reply block posted when the agent was tagged (group_chat.odin).
-	if len(th.parent_id) > 0 && group_settle_child_turn(&d.state, th.id, msg.text, msg.worked_secs, job.exit_code != 0 ? clip_utf8(th.last_error, RELAY_ERROR_MAX) : "") {
+	if len(th.parent_id) > 0 && group_settle_child_turn(&d.state, th.id, msg.text, msg.worked_secs, job.exit_code != 0 ? clip_utf8(th.last_error, RELAY_ERROR_MAX) : "", msg.steps[:], msg.step_meta[:]) {
 		tidx = store_find_thread(&d.state, job.thread_id)
 		th = &d.state.threads[tidx]
 		msg = &th.messages[job.msg_idx]

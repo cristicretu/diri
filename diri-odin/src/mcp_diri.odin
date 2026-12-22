@@ -295,6 +295,8 @@ mcp_safe_filename_suffix :: proc(s: string, allocator := context.temp_allocator)
 }
 
 // Atomically writes an owner-only (0600) MCP config file inside `dir` (created 0700).
+// Skips rewriting when the on-disk file already has identical bytes (avoids redundant disk sync
+// and preserves mtime/inode across turns).
 mcp_write_config_file_atomic :: proc(
 	dir: string,
 	filename: string,
@@ -302,14 +304,19 @@ mcp_write_config_file_atomic :: proc(
 	allocator := context.allocator,
 ) -> (path: string, ok: bool) {
 	if len(dir) == 0 || len(filename) == 0 do return "", false
-	cdir := strings.clone_to_cstring(dir, context.temp_allocator)
-	if diri_posix_mkdir_0700(cdir) != 0 do return "", false
-
 	full := fmt.aprintf("%s/%s", dir, filename, allocator = allocator)
+	if existing, rerr := os.read_entire_file_from_path(full, context.temp_allocator); rerr == nil && string(existing) == contents {
+		return full, true
+	}
+	cdir := strings.clone_to_cstring(dir, context.temp_allocator)
+	if diri_posix_mkdir_0700(cdir) != 0 {
+		delete(full, allocator)
+		return "", false
+	}
 	cfull := strings.clone_to_cstring(full, context.temp_allocator)
 	bytes := transmute([]u8)contents
 	if diri_atomic_write_file(cfull, raw_data(bytes), i32(len(bytes))) != 0 {
-		delete(full)
+		delete(full, allocator)
 		return "", false
 	}
 	return full, true

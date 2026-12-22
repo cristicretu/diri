@@ -951,6 +951,7 @@ daemon_client_tag_agent :: proc(
 	cwd: string,
 	attachments: []string = nil,
 	all_model_ids: []string = nil, // every tagged agent, in mention order (group_chat.odin)
+	effort: Effort_Level = .Default,
 ) -> bool {
 	if len(parent_thread_id) == 0 do analytics_record_chat(target_model_id) // a new chat that opens with an @mention
 	sb: strings.Builder
@@ -965,6 +966,10 @@ daemon_client_tag_agent :: proc(
 	json_write_str(&sb, prompt)
 	strings.write_string(&sb, ",\"cwd\":")
 	json_write_str(&sb, cwd)
+	if effort != .Default {
+		strings.write_string(&sb, ",\"effort\":")
+		json_write_str(&sb, effort_wire(effort))
+	}
 	if len(all_model_ids) > 1 {
 		strings.write_string(&sb, ",\"agents\":[")
 		for id, i in all_model_ids {
