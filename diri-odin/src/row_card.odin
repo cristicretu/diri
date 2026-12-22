@@ -40,6 +40,7 @@ Rc_Kind :: enum u8 {
 	Note,
 	Diff,
 	Phone,
+	Plugin,
 	Draft,
 	Split_Draft,
 }
@@ -350,6 +351,8 @@ rc_fill :: proc(f: ^Rc_Facts, now: i64, loc: Locale, s: ^Rc_Section) {
 		what = rctr(loc, .Note)
 	case .Diff:
 		what = len(f.url) > 0 ? f.url : rctr(loc, .Changes)
+	case .Plugin:
+		what = pltr(loc, .Plugin)
 	case .Split_Draft:
 	}
 	age := ""
@@ -520,6 +523,8 @@ rc_facts_for_agent :: proc(app: ^App_State, idx: int, section: Sbg_Section, cwd_
 	case .Diff:
 		f.kind = .Diff
 		if g_dv.mode == .Files do f.url = g_fv.doc != nil ? g_fv.doc.rel : tr(app.locale, .Launch_Files) // the folder too
+	case .Plugin:
+		f.kind = .Plugin
 	}
 	return
 }

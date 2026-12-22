@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "id": "git-graph",
+  "name": "Git graph",
+  "version": "1.0.0",
+  "description": "Inspect branch and merge history and jump straight into Diri diffs.",
+  "author": "Diri",
+  "runtime": "quickjs",
+  "entry": "plugin.js",
+  "slots": ["view", "pane", "command"],
+  "permissions": [
+    "git:read",
+    "nav"
+  ]
+}

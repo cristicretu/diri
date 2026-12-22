@@ -113,7 +113,7 @@ resolve_agent_status :: proc(a: ^Agent_Thread) -> Thread_Status {
 		// Terminal reducer: OSC 9;4 error/paused or an unread desktop notification wants the user.
 		f.awaiting_input = a.needs_attention
 		f.failed_unseen = a.status_failed_at > 0 // non-zero exit, cleared when seen (terminal_names.odin)
-	case .Browser, .Phone, .Note, .Diff:
+	case .Browser, .Phone, .Note, .Diff, .Plugin:
 	}
 	f.working = row_working(a)
 	f.connecting ||= a.turn == .Connecting
@@ -429,7 +429,7 @@ status_can_mark_unread :: proc(app: ^App_State, idx: int) -> bool {
 		if row_term_agent(a) != .Shell do return true
 		ts := app_term_for_agent(app, idx)
 		return ts != nil && ts.status == .Done
-	case .Browser, .Phone, .Note, .Diff:
+	case .Browser, .Phone, .Note, .Diff, .Plugin:
 	}
 	return false
 }

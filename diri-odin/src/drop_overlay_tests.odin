@@ -186,7 +186,7 @@ drop_surfaces_per_session_kind :: proc(t: ^testing.T) {
 		case .Chat:          want = {.Composer, .Chat}
 		case .Terminal:      want = {.Terminal}
 		case .Note:          want = {.Note}
-		case .Browser, .Phone, .Diff: want = {}
+		case .Browser, .Phone, .Diff, .Plugin: want = {}
 		}
 		app.agents[0] = Agent_Thread{data = session_data_empty(kind)}
 		app.active_agent = 0

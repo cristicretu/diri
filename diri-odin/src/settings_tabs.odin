@@ -17,6 +17,7 @@ Settings_Tab :: enum {
 	Keyboard,
 	Mcp,
 	Sandboxes,
+	Plugins,
 }
 
 // Rail position of a page among the ones this system has.
@@ -45,13 +46,14 @@ settings_nav_order :: proc(tab: Settings_Tab) -> int {
 	case .Usage:         return 3
 	case .Accounts:      return 4
 	case .Mcp:           return 5
-	case .Events:        return 6
-	case .Notifications: return 7
-	case .Hosts:         return 8
-	case .Sandboxes:     return 9
-	case .Phone:         return 10
-	case .Keyboard:      return 11
-	case .About:         return 12
+	case .Plugins:       return 6
+	case .Events:        return 7
+	case .Notifications: return 8
+	case .Hosts:         return 9
+	case .Sandboxes:     return 10
+	case .Phone:         return 11
+	case .Keyboard:      return 12
+	case .About:         return 13
 	}
 	return 0
 }
@@ -71,6 +73,7 @@ settings_tab_title :: proc(loc: Locale, tab: Settings_Tab) -> string {
 	case .Keyboard:      return ktr(loc, .Title) // keys_settings.odin
 	case .Mcp:           return mtr(loc, .Title) // mcpx_settings.odin
 	case .Sandboxes:     return sbtr(loc, .Title) // sandbox_ui.odin
+	case .Plugins:       return pltr(loc, .Title) // plugin_settings.odin
 	}
 	return ""
 }
@@ -90,13 +93,14 @@ settings_tab_icon :: proc(dl: ^Draw_List, tab: Settings_Tab, x, y: f32, col: Col
 	case .Keyboard:      draw_ui_icon(dl, .Keyboard, x, y, 13.5, col)
 	case .Mcp:           draw_mcp_icon(dl, x, y, col)
 	case .Sandboxes:     draw_ui_icon(dl, .Package, x, y, 13.0, col)
+	case .Plugins:       draw_ui_icon(dl, .Puzzle, x, y, 13.0, col)
 	}
 }
 
 // Pages whose content scrolls in the pane, under the title.
 settings_tab_scrolls :: proc(tab: Settings_Tab) -> bool {
 	switch tab {
-	case .General, .Appearance, .Computer_Use, .Keyboard, .Mcp, .Sandboxes:
+	case .General, .Appearance, .Computer_Use, .Keyboard, .Mcp, .Sandboxes, .Plugins:
 		return true
 	case .Hosts:
 		return g_rsetup.open // remote_setup.odin
@@ -134,6 +138,8 @@ settings_page_key :: proc(app: ^App_State, ev: Event) -> bool {
 		return mcpx_settings_key(app, ev) || (esc && mcpx_settings_escape(app))
 	case .Sandboxes:
 		return sandbox_settings_key(app, ev) || (esc && sandbox_settings_escape(app))
+	case .Plugins:
+		return plugin_settings_key(app, ev) || (esc && plugin_settings_escape(app))
 	case .Appearance, .Usage, .About, .Accounts, .Phone, .Computer_Use, .Keyboard:
 		return false
 	}
@@ -151,6 +157,8 @@ settings_page_text :: proc(app: ^App_State, ev: Event) -> bool {
 		return mcpx_settings_text(app, ev)
 	case .Sandboxes:
 		return sandbox_settings_text(app, ev)
+	case .Plugins:
+		return plugin_settings_text(app, ev)
 	case .Hosts:
 		return remote_setup_text(app, ev)
 	case .Appearance, .Usage, .Notifications, .About, .Accounts, .Phone, .Computer_Use, .Keyboard:
@@ -191,6 +199,8 @@ settings_page_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		return mcpx_settings_click(app, x, y)
 	case .Sandboxes:
 		return sandbox_settings_click(app, x, y)
+	case .Plugins:
+		return plugin_settings_click(app, x, y)
 	case .Appearance, .About:
 		return false
 	}

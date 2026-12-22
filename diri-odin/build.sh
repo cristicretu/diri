@@ -108,7 +108,28 @@ if [[ "${DIRI_PGO:-0}" == "1" ]]; then
     fi
 fi
 
-if [[ "${DIRI_PGO:-0}" == "1" ]] || ! has_archs build/platform_macos.a || [[ ! -f build/platform_macos.a || src/wave_bridge.m -nt build/platform_macos.a || src/wave_bridge.h -nt build/platform_macos.a || src/drop_lens_bridge.m -nt build/platform_macos.a || src/drop_lens_bridge.h -nt build/platform_macos.a || build/drop_lens_src.h -nt build/platform_macos.a || src/ribbon_fx_bridge.m -nt build/platform_macos.a || src/ribbon_fx_bridge.h -nt build/platform_macos.a || build/ribbon_fx_src.h -nt build/platform_macos.a || src/composer_blur_bridge.m -nt build/platform_macos.a || src/composer_blur_bridge.h -nt build/platform_macos.a || build/composer_blur_src.h -nt build/platform_macos.a || src/glass_bridge.m -nt build/platform_macos.a || src/glass_bridge.h -nt build/platform_macos.a || build/liquid_glass_src.h -nt build/platform_macos.a || build/wave_src.h -nt build/platform_macos.a || src/platform_macos.m -nt build/platform_macos.a || src/video_bridge.m -nt build/platform_macos.a || src/sparkle_bridge.m -nt build/platform_macos.a || src/sparkle_bridge.h -nt build/platform_macos.a || src/sparkle_bridge_test.m -nt build/platform_macos.a || src/browser_bridge.m -nt build/platform_macos.a || src/voice_bridge.m -nt build/platform_macos.a || src/events_bridge.m -nt build/platform_macos.a || src/welcome_bridge.m -nt build/platform_macos.a || src/integration_bridge.m -nt build/platform_macos.a || src/daemon_posix.c -nt build/platform_macos.a || src/phone_posix.c -nt build/platform_macos.a || src/phone_bridge.m -nt build/platform_macos.a || src/phone_pane_bridge.m -nt build/platform_macos.a || src/crash_capture.m -nt build/platform_macos.a || build/shader_src.h -nt build/platform_macos.a || src/platform.h -nt build/platform_macos.a || src/icons.inc.h -nt build/platform_macos.a || src/native_shared.inc.h -nt build/platform_macos.a || src/webhook_server.inc.h -nt build/platform_macos.a ]]; then
+# The plugin engine (plugin_vm.odin): vendored, and slow enough to build on its own.
+if ! has_archs build/plugin_vm.a || [[ build.sh -nt build/plugin_vm.a || -n "$(find src/plugin_qjs.c src/plugin_wasm.c src/plugin_vm_bridge.h src/vendor/quickjs src/vendor/wasm3 -newer build/plugin_vm.a 2>/dev/null | head -1)" ]]; then
+    mkdir -p build/plugin_vm
+    pvm_cc() { clang "${arch_flags[@]}" -std=gnu11 -O2 -g -mmacosx-version-min=14.0 "$@"; }
+    pvm_objs=()
+    w3_flags=(-Dd_m3HasWASI=0 -Dd_m3HasMetaWASI=0 -Dd_m3HasUVWASI=0 -Dd_m3HasGasMetering=1 -Isrc/vendor/wasm3)
+    for f in src/vendor/quickjs/*.c; do
+        o="build/plugin_vm/qjs_$(basename "${f%.c}").o"; pvm_objs+=("$o")
+        also pvm_cc -w -Isrc/vendor/quickjs -c "$f" -o "$o"
+    done
+    for f in src/vendor/wasm3/*.c; do
+        o="build/plugin_vm/w3_$(basename "${f%.c}").o"; pvm_objs+=("$o")
+        also pvm_cc -w "${w3_flags[@]}" -c "$f" -o "$o"
+    done
+    also pvm_cc -Wall -Wextra -Isrc/vendor/quickjs -c src/plugin_qjs.c -o build/plugin_vm/plugin_qjs.o
+    also pvm_cc -Wall -Wextra "${w3_flags[@]}" -c src/plugin_wasm.c -o build/plugin_vm/plugin_wasm.o
+    finish
+    rm -f build/plugin_vm.a
+    libtool -static -o build/plugin_vm.a "${pvm_objs[@]}" build/plugin_vm/plugin_qjs.o build/plugin_vm/plugin_wasm.o
+fi
+
+if [[ "${DIRI_PGO:-0}" == "1" ]] || ! has_archs build/platform_macos.a || [[ build/plugin_vm.a -nt build/platform_macos.a || ! -f build/platform_macos.a || src/wave_bridge.m -nt build/platform_macos.a || src/wave_bridge.h -nt build/platform_macos.a || src/drop_lens_bridge.m -nt build/platform_macos.a || src/drop_lens_bridge.h -nt build/platform_macos.a || build/drop_lens_src.h -nt build/platform_macos.a || src/ribbon_fx_bridge.m -nt build/platform_macos.a || src/ribbon_fx_bridge.h -nt build/platform_macos.a || build/ribbon_fx_src.h -nt build/platform_macos.a || src/composer_blur_bridge.m -nt build/platform_macos.a || src/composer_blur_bridge.h -nt build/platform_macos.a || build/composer_blur_src.h -nt build/platform_macos.a || src/glass_bridge.m -nt build/platform_macos.a || src/glass_bridge.h -nt build/platform_macos.a || build/liquid_glass_src.h -nt build/platform_macos.a || build/wave_src.h -nt build/platform_macos.a || src/platform_macos.m -nt build/platform_macos.a || src/video_bridge.m -nt build/platform_macos.a || src/sparkle_bridge.m -nt build/platform_macos.a || src/sparkle_bridge.h -nt build/platform_macos.a || src/sparkle_bridge_test.m -nt build/platform_macos.a || src/browser_bridge.m -nt build/platform_macos.a || src/voice_bridge.m -nt build/platform_macos.a || src/events_bridge.m -nt build/platform_macos.a || src/welcome_bridge.m -nt build/platform_macos.a || src/integration_bridge.m -nt build/platform_macos.a || src/daemon_posix.c -nt build/platform_macos.a || src/phone_posix.c -nt build/platform_macos.a || src/phone_bridge.m -nt build/platform_macos.a || src/phone_pane_bridge.m -nt build/platform_macos.a || src/crash_capture.m -nt build/platform_macos.a || build/shader_src.h -nt build/platform_macos.a || src/platform.h -nt build/platform_macos.a || src/icons.inc.h -nt build/platform_macos.a || src/native_shared.inc.h -nt build/platform_macos.a || src/webhook_server.inc.h -nt build/platform_macos.a ]]; then
     compile() { clang "${arch_flags[@]}" ${pgo_cflags[@]+"${pgo_cflags[@]}"} -O2 -g -mmacosx-version-min=14.0 "$@" -Wall -Wextra; }
     for f in platform_macos video_bridge sparkle_bridge sparkle_bridge_test browser_bridge voice_bridge events_bridge welcome_bridge integration_bridge phone_bridge phone_pane_bridge crash_capture wave_bridge drop_lens_bridge ribbon_fx_bridge composer_blur_bridge glass_bridge; do # only tests link sparkle_bridge_test
         also compile -fobjc-arc -c "src/${f}.m" -o "build/${f}.o"
@@ -116,7 +137,7 @@ if [[ "${DIRI_PGO:-0}" == "1" ]] || ! has_archs build/platform_macos.a || [[ ! -
     for f in daemon_posix phone_posix; do also compile -c "src/${f}.c" -o "build/${f}.o"; done
     finish
     rm -f src/platform_macos.a build/platform_macos.a
-    libtool -static -o src/platform_macos.a build/platform_macos.o build/video_bridge.o build/sparkle_bridge.o build/sparkle_bridge_test.o build/browser_bridge.o build/voice_bridge.o build/events_bridge.o build/welcome_bridge.o build/wave_bridge.o build/drop_lens_bridge.o build/ribbon_fx_bridge.o build/composer_blur_bridge.o build/glass_bridge.o build/integration_bridge.o build/daemon_posix.o build/phone_posix.o build/phone_bridge.o build/phone_pane_bridge.o build/crash_capture.o
+    libtool -static -o src/platform_macos.a build/platform_macos.o build/video_bridge.o build/sparkle_bridge.o build/sparkle_bridge_test.o build/browser_bridge.o build/voice_bridge.o build/events_bridge.o build/welcome_bridge.o build/wave_bridge.o build/drop_lens_bridge.o build/ribbon_fx_bridge.o build/composer_blur_bridge.o build/glass_bridge.o build/integration_bridge.o build/daemon_posix.o build/phone_posix.o build/phone_bridge.o build/phone_pane_bridge.o build/crash_capture.o build/plugin_vm.a
     cp src/platform_macos.a build/platform_macos.a
 fi
 if [[ "${DIRI_PLATFORM_ONLY:-0}" == "1" ]]; then exit 0; fi

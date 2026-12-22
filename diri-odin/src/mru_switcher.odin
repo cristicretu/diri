@@ -446,6 +446,8 @@ mru_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, win_w, win_h, mx, 
 			draw_ui_icon(dl, diff_pane_icon(), cx, cy, 13.5, ico_col)
 		case .Phone:
 			draw_phone_pane_icon(dl, cx, cy, ico_col, 13.5)
+		case .Plugin:
+			draw_ui_icon(dl, .Puzzle, cx, cy, 13.5, ico_col)
 		}
 
 		sub := string(r.sub_buf[:r.sub_len])

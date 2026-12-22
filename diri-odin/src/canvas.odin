@@ -1559,6 +1559,8 @@ draw_kind_icon :: proc(dl: ^Draw_List, app: ^App_State, ai: int, cx, cy: f32, th
 		draw_phone_pane_icon(dl, cx, cy, color, 12.5)
 	case .Diff:
 		draw_ui_icon(dl, diff_pane_icon(), cx, cy, 12.5, color)
+	case .Plugin:
+		draw_ui_icon(dl, plugin_ui_icon(row_plugin_id(a)), cx, cy, 12.5, color)
 	}
 }
 
@@ -2092,7 +2094,7 @@ mini_key :: proc(app: ^App_State, tfp: u64, sm: Size_Metrics, ai: int, vp: Rect,
 			sc := term_render_screen(ts)
 			h = fnv1(h, u64(sc.cols) << 32 | u64(sc.rows))
 		}
-	case .Note, .Browser, .Phone, .Diff:
+	case .Note, .Browser, .Phone, .Diff, .Plugin:
 	}
 	return h | 1
 }
@@ -2424,7 +2426,7 @@ mini_build :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics
 		_ = draw_terminal_pane(dl, ts, gv, false, th, app.elapsed_sec)
 		g_term_draw_keep_size = false
 		dl.clip = old
-	case .Note, .Browser, .Phone, .Diff:
+	case .Note, .Browser, .Phone, .Diff, .Plugin:
 	}
 }
 

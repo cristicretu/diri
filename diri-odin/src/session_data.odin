@@ -11,6 +11,7 @@ Session_Data :: union #no_nil {
 	Phone_Data,
 	Note_Data,
 	Diff_Data, // the Changes pane: its state is g_dv (diff_view.odin)
+	Plugin_Data,
 }
 
 Chat_Data :: struct {
@@ -67,6 +68,12 @@ Note_Data :: struct {
 
 Diff_Data :: struct {}
 
+Plugin_Data :: struct {
+	slot:   Maybe(int), // in g_plugin_pool (plugin_page.odin); nil: not started
+	id_buf: [PLUGIN_ID_CAP]u8, // the plugin it shows, as its manifest names it
+	id_len: int,
+}
+
 row_kind :: proc(a: ^Agent_Thread) -> Session_Kind {
 	switch _ in a.data {
 	case Chat_Data:     return .Chat
@@ -75,6 +82,7 @@ row_kind :: proc(a: ^Agent_Thread) -> Session_Kind {
 	case Phone_Data:    return .Phone
 	case Note_Data:     return .Note
 	case Diff_Data:     return .Diff
+	case Plugin_Data:   return .Plugin
 	}
 	return .Chat
 }
@@ -115,6 +123,11 @@ row_d1_sid :: proc(a: ^Agent_Thread) -> string {
 row_note_id :: proc(a: ^Agent_Thread) -> string {
 	nd, ok := &a.data.(Note_Data)
 	return ok ? string(nd.id_buf[:nd.id_len]) : ""
+}
+
+row_plugin_id :: proc(a: ^Agent_Thread) -> string {
+	pd, ok := &a.data.(Plugin_Data)
+	return ok ? string(pd.id_buf[:pd.id_len]) : ""
 }
 
 row_term_agent :: proc(a: ^Agent_Thread) -> Tui_Agent_Kind {
@@ -179,6 +192,11 @@ row_note_slot :: proc(a: ^Agent_Thread) -> (slot: int, ok: bool) {
 	return nd.slot.?
 }
 
+row_plugin_slot :: proc(a: ^Agent_Thread) -> (slot: int, ok: bool) {
+	pd := (&a.data.(Plugin_Data)) or_return
+	return pd.slot.?
+}
+
 // The row's own terminal. app_term_for_agent also gives the read-only one of a conversation another
 // app runs.
 row_term :: proc(app: ^App_State, a: ^Agent_Thread) -> ^Term_Session {
@@ -201,7 +219,12 @@ row_note :: proc(app: ^App_State, a: ^Agent_Thread) -> ^Note_Editor_State {
 	return slot >= 0 && app.note_used[slot] ? app.notes[slot] : nil
 }
 
-// Ends what the row has open: the terminal, the page or the note's editor.
+row_plugin :: proc(a: ^Agent_Thread) -> ^Plugin_Instance {
+	slot := row_plugin_slot(a) or_else -1
+	return slot >= 0 && g_plugin_pool.used[slot] ? &g_plugin_pool.instances[slot] : nil
+}
+
+// Ends what the row has open: the terminal, the page, the note's editor or the plugin.
 row_release :: proc(app: ^App_State, a: ^Agent_Thread) {
 	switch &d in a.data {
 	case Terminal_Data:
@@ -225,6 +248,9 @@ row_release :: proc(app: ^App_State, a: ^Agent_Thread) {
 		d.slot = nil
 	case Note_Data:
 		if row_note(app, a) != nil do app_note_slot_release(app, d.slot.?)
+		d.slot = nil
+	case Plugin_Data:
+		if row_plugin(a) != nil do plugin_pool_release(d.slot.?)
 		d.slot = nil
 	case Chat_Data, Diff_Data:
 	}

@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "id": "agenda",
+  "name": "Today's agenda",
+  "version": "1.0.0",
+  "description": "Track today's tasks linked to Diri conversations, Slack events, notes, and schedules.",
+  "author": "Diri",
+  "runtime": "quickjs",
+  "entry": "plugin.js",
+  "slots": ["view", "command", "thread_action"],
+  "permissions": [
+    "threads:read",
+    "events:read",
+    "notes:read",
+    "schedules:read",
+    "nav",
+    "url:slack"
+  ]
+}

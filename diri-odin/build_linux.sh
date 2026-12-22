@@ -26,6 +26,20 @@ for f in src/plat/{plat_common,plat_icons,plat_text_ft,plat_gl,plat_linux,plat_e
     "${CC:-clang}" "${cflags[@]}" -c "$f" -o "$o" &
     objs+=("$o")
 done
+for f in src/vendor/quickjs/*.c; do
+    o="$out/qjs_$(basename "${f%.c}").o"
+    "${CC:-clang}" -std=gnu11 -O2 -g1 -ffunction-sections -w -Isrc/vendor/quickjs -c "$f" -o "$o" &
+    objs+=("$o")
+done
+for f in src/vendor/wasm3/*.c; do
+    o="$out/w3_$(basename "${f%.c}").o"
+    "${CC:-clang}" -std=gnu11 -O2 -g1 -ffunction-sections -w -Dd_m3HasWASI=0 -Dd_m3HasMetaWASI=0 -Dd_m3HasUVWASI=0 -Dd_m3HasGasMetering=1 -Isrc/vendor/wasm3 -c "$f" -o "$o" &
+    objs+=("$o")
+done
+"${CC:-clang}" "${cflags[@]}" -Isrc/vendor/quickjs -c src/plugin_qjs.c -o "$out/plugin_qjs.o" &
+objs+=("$out/plugin_qjs.o")
+"${CC:-clang}" "${cflags[@]}" -Dd_m3HasWASI=0 -Dd_m3HasMetaWASI=0 -Dd_m3HasUVWASI=0 -Dd_m3HasGasMetering=1 -Isrc/vendor/wasm3 -c src/plugin_wasm.c -o "$out/plugin_wasm.o" &
+objs+=("$out/plugin_wasm.o")
 wait
 for o in "${objs[@]}"; do [[ -f "$o" ]]; done
 rm -f src/platform_linux.a

@@ -115,7 +115,8 @@ Session_Kind :: enum {
 	Browser,
 	Phone,
 	Note,
-	Diff, // Changes pane (diff_view.odin)
+	Diff,   // Changes pane (diff_view.odin)
+	Plugin, // Sandboxed native plugin tab (plugin_page.odin)
 }
 
 Steps_Hit :: struct {
@@ -295,6 +296,7 @@ Cmd_Item_Kind :: enum {
 	Host_Item,    // a host on that page
 	Open_Closed_Note, // a closed note (notes_closed.odin), search_idx = its index
 	Schedule,         // schedules_ui.odin
+	Plugin,           // plugin_page.odin
 	Restart_Update,   // update_ready.odin
 	Whats_New,        // whats_new.odin
 	Check_Updates,    // opens Settings > About and checks, like the app menu's item (update_row.odin)
@@ -1367,7 +1369,7 @@ mark_agent_seen :: proc(app: ^App_State, idx: int) {
 	case .Terminal:
 		row_terminal(a).seen_done = true
 		if ts := app_term_for_agent(app, idx); ts != nil do ts.has_unread_notify = false
-	case .Browser, .Phone, .Note, .Diff:
+	case .Browser, .Phone, .Note, .Diff, .Plugin:
 	}
 }
 
@@ -1384,6 +1386,8 @@ session_opened :: proc(app: ^App_State, idx: int, changed: bool) {
 			model_select_id(app, dt.model_id)
 			if changed && app.prefs_synced_once do persist_prefs_to_daemon(app)
 		}
+	case .Plugin:
+		_ = app_plugin_for_agent(app, idx)
 	case .Browser, .Phone, .Diff: // drawn from what they already have
 	}
 }
@@ -3318,6 +3322,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	n = move_cmd_append(app, query, out, n) // machine_move.odin
 	n = agents_cmd_append(app, query, out, n)
 	n = sched_cmd_append(app, query, out, n)
+	n = plugin_cmd_append(app, query, out, n) // plugin_page.odin
 	n = prompt_stash_cmd_append(app, query, out, n) // prompt_stash.odin
 	n = privacy_cmd_append(app, query, out, n) // privacy_mode.odin
 	n = canvas_cmd_append(app, query, out, n) // canvas_menu.odin
@@ -3452,6 +3457,8 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		notes_reopen_closed(app, entry.search_idx)
 	case .Schedule:
 		sched_cmd_execute(app, entry)
+	case .Plugin:
+		plugin_cmd_execute(app, entry)
 	case .Show_Canvas:
 		canvas_request(.Remembered) // canvas.odin
 	case .Canvas_Action:
@@ -3768,6 +3775,8 @@ draw_sidebar_agent_row :: proc(
 			draw_notes_icon(dl, icon_cx, mid_y, icon_col, 13.0)
 		case .Diff:
 			draw_ui_icon(dl, diff_pane_icon(), icon_cx, mid_y, 13.0, icon_col)
+		case .Plugin:
+			draw_ui_icon(dl, plugin_ui_icon(row_plugin_id(a)), icon_cx, mid_y, 13.0, icon_col)
 		case .Terminal:
 			tui_agent_icon_draw(dl, row_term_agent(a), icon_cx, mid_y, icon_col, th)
 		}
@@ -4095,7 +4104,7 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_kinds[8] = .Sidebar_Side
 		sg.row_kinds[9] = .Screensaver
 		sg.row_count = 10
-	case .Usage, .Events, .Notifications, .About, .Hosts, .Accounts, .Phone, .Computer_Use, .Keyboard, .Mcp, .Sandboxes:
+	case .Usage, .Events, .Notifications, .About, .Hosts, .Accounts, .Phone, .Computer_Use, .Keyboard, .Mcp, .Sandboxes, .Plugins:
 		sg.row_count = 0 // pages of their own (settings_tabs.odin)
 	}
 	cur_y := settings_rows_y(app, sg.pane_r)
@@ -4488,6 +4497,7 @@ app_frame :: proc "c" (
 	active_is_phone := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Phone
 	active_is_note := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Note
 	active_is_diff := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Diff
+	active_is_plugin := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Plugin
 	ws_prefetch_tick(is_home)
 	diff_prefetch_tick(&g_app, is_home)
 	prt_tick(&g_app, is_home)
@@ -4497,7 +4507,7 @@ app_frame :: proc "c" (
 		mem_pressure_init()
 		mem_pressure_tick(&g_app)
 	}
-	active_no_composer := active_is_term || active_is_browser || active_is_phone || active_is_note || active_is_diff
+	active_no_composer := active_is_term || active_is_browser || active_is_phone || active_is_note || active_is_diff || active_is_plugin
 	active_si := split_active_index(&g_app) // split_panes.odin: also the split whose ⌘D draft is focused
 
 	hdr_cy := toolbar_row_center_y()
@@ -5281,6 +5291,11 @@ app_frame :: proc "c" (
 								}
 								break
 							}
+						} else if ai >= 0 && ai < g_app.agent_count && row_kind(&g_app.agents[ai]) == .Plugin {
+							if rect_contains(p_full, ev.x, ev.y) {
+								_ = plugin_tab_scroll(&g_app, ai, ev.x, ev.y, ev.dy)
+								break
+							}
 						} else if rect_contains(g_app.split_vis.pane_vp_rects[pi], ev.x, ev.y) {
 							chat_follow_pane_wheel(&g_app, active_si, pi, ev) // chat_follow.odin
 							break
@@ -5298,6 +5313,8 @@ app_frame :: proc "c" (
 					if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil {
 						_ = phone_pane_handle_scroll(&g_app, pp, ev.x, ev.y, ev.dx, ev.dy)
 					}
+				} else if active_is_plugin && rect_contains(term_vp, ev.x, ev.y) {
+					_ = plugin_tab_scroll(&g_app, g_app.active_agent, ev.x, ev.y, ev.dy)
 				} else if !is_home && !active_no_composer && rect_contains(chat_vp, ev.x, ev.y) {
 					g_app.msg_scroller.scrubbing = false
 					chat_follow_on_wheel(&g_app, ev, chat_vp.h) // chat_follow.odin
@@ -5588,6 +5605,8 @@ app_frame :: proc "c" (
 							g_app.agents[g_app.active_agent].title_len = tn
 						}
 					}
+				} else if g_app.beh.overlay_count == 0 && active_is_plugin {
+					_ = plugin_tab_key(&g_app, g_app.active_agent, ev)
 				} else if g_app.beh.overlay_count == 0 && active_is_browser {
 					if bt := app_browser_for_agent(&g_app, g_app.active_agent); bt != nil && bt.editing_url {
 						pbuf: [1024]u8
@@ -5807,6 +5826,10 @@ app_frame :: proc "c" (
 					}
 					continue
 				}
+				if active_is_plugin {
+					_ = plugin_tab_key(&g_app, g_app.active_agent, ev)
+					continue
+				}
 				if active_is_phone {
 					if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil {
 						_ = phone_pane_handle_key(&g_app, pp, ev)
@@ -5947,6 +5970,10 @@ app_frame :: proc "c" (
 							g_app.agents[g_app.active_agent].title_len = tn
 						}
 					}
+					continue
+				}
+				if active_is_plugin {
+					_ = plugin_tab_text(&g_app, g_app.active_agent, ev)
 					continue
 				}
 				if voice_on_user_typing(&g_app.voice) {
@@ -6423,6 +6450,9 @@ app_frame :: proc "c" (
 					if pi != sp.focused && rect_contains(g_app.split_vis.pane_rects[pi], ev.x, ev.y) {
 						focus_split_pane(&g_app, active_si, pi)
 						split_press_select(&g_app, active_si, pi, hdr_h, ev)
+						if ai := sp.panes[pi]; ai >= 0 && ai < g_app.agent_count && row_kind(&g_app.agents[ai]) == .Plugin && rect_contains(split_body_rect(&g_app.split_vis, pi, hdr_h), ev.x, ev.y) {
+							_ = plugin_tab_click(&g_app, ai, ev.x, ev.y)
+						}
 						handled_split_hdr = true
 						break
 					}
@@ -6563,6 +6593,8 @@ app_frame :: proc "c" (
 						g_app.agents[g_app.active_agent].title_len = tn
 					}
 				}
+			} else if !is_home && active_is_plugin && rect_contains(term_vp, ev.x, ev.y) {
+				_ = plugin_tab_click(&g_app, g_app.active_agent, ev.x, ev.y)
 			} else if !is_home && active_is_term && rect_contains(term_vp, ev.x, ev.y) {
 				if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil {
 					_ = term_handle_mouse_down(ts, term_vp, ev, max(1, int(ev.key)))
@@ -6802,7 +6834,8 @@ app_frame :: proc "c" (
 	active_is_phone = !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Phone
 	active_is_note = !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Note
 	active_is_diff = !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Diff
-	active_no_composer = active_is_term || active_is_browser || active_is_phone || active_is_note || active_is_diff
+	active_is_plugin = !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Plugin
+	active_no_composer = active_is_term || active_is_browser || active_is_phone || active_is_note || active_is_diff || active_is_plugin
 	active_si = split_active_index(&g_app)
 
 	// Recompute ALL tab-dependent layout & model state AFTER events so Frame 0 of any tab switch has ZERO layout shift!
@@ -7148,7 +7181,7 @@ app_frame :: proc "c" (
 				is_foc := (pi == sp.focused)
 				hdr_cy := pr.y + (hdr_cy - sheet.y) // this pane's header row (top panes share the traffic-light baseline)
 
-				p_is_chat := row_kind(pa) != .Browser && row_kind(pa) != .Phone && row_kind(pa) != .Note && row_kind(pa) != .Diff && row_kind(pa) != .Terminal
+				p_is_chat := row_kind(pa) != .Browser && row_kind(pa) != .Phone && row_kind(pa) != .Note && row_kind(pa) != .Diff && row_kind(pa) != .Plugin && row_kind(pa) != .Terminal
 				// Each pane names its session; the focused one also carries the branch (toolbar.odin).
 				// Chat panes draw their header after the chat stream so scrolled content blurs softly behind it.
 				bc_x := split_pane_header_x(pr, sheet, sb_toggle_r)
@@ -7214,6 +7247,12 @@ app_frame :: proc "c" (
 				if row_kind(pa) == .Diff {
 					p_diff_vp := p_body
 					anim |= diff_view_draw(&dl, &th, &g_app, p_diff_vp, mx, my, is_foc, blocked, dt, is_foc ? out_ime_rect : nil)
+					continue
+				}
+
+				if row_kind(pa) == .Plugin {
+					p_plug_vp := p_body
+					anim |= plugin_tab_draw(&dl, &g_app, ai, p_plug_vp, &th, mx, my, !blocked)
 					continue
 				}
 
@@ -7471,6 +7510,8 @@ app_frame :: proc "c" (
 				}
 			} else if active_is_diff {
 				anim |= diff_view_draw(&dl, &th, &g_app, term_vp, mx, my, true, blocked, dt, out_ime_rect)
+			} else if active_is_plugin {
+				anim |= plugin_tab_draw(&dl, &g_app, g_app.active_agent, term_vp, &th, mx, my, !blocked)
 			} else if active_is_term {
 				t_grid := dup_resume_pane(&dl, &g_app, g_app.active_agent, term_vp, &th) // dup_resume.odin
 				t_mx := !blocked ? mx : f32(-1e9)
@@ -7944,6 +7985,8 @@ app_frame :: proc "c" (
 		cursor = sched_page_cursor(&g_app, mx, my)
 	} else if !blocked && (privacy_toolbar_hover(mx, my) || composer_secrets_hover_pointer(mx, my) || (!active_no_composer && composer_quotes_button_hovered(mx, my))) {
 		cursor = .Pointer
+	} else if !blocked && plugin_tab_cursor(&g_app, active_si, is_home, mx, my) != .Arrow {
+		cursor = plugin_tab_cursor(&g_app, active_si, is_home, mx, my)
 	} else if !blocked && bc_pointer_at(&g_app, active_si, is_home, mx, my) {
 		cursor = .Pointer
 	} else if g_app.words_sel.dragging || term_sel_dragging || chat_text_hov || (term_hov && !term_link_hov) {
@@ -8109,6 +8152,8 @@ app_frame :: proc "c" (
 						draw_ui_icon(&dl, .Cloud, icx, icy, 13.0, icol)
 					case .Toggle_Privacy_Mode:
 						draw_ui_icon(&dl, .Eye_Off, icx, icy, 13.0, icol)
+					case .Plugin:
+						draw_ui_icon(&dl, .Puzzle, icx, icy, 13.0, icol)
 					case .New_Chat, .New_Browser, .New_Phone, .New_Note, .Toggle_Theme, .Flip_Sidebar, .Open_Settings, .Open_Onboarding, .Import_Diri1,
 					     .Toggle_Full_Width, .Toggle_Auto_Speak, .Toggle_Chat_Speak, .Schedule, .Restart_Update, .Whats_New, .Check_Updates,
 					     .Rename_Session, .Add_Agent, .Move_Session, .Show_Canvas, .Canvas_Action, .Stash_Draft, .Restore_Stash:
@@ -8178,6 +8223,8 @@ app_frame :: proc "c" (
 				anim |= mcpx_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // mcpx_settings.odin
 			case .Sandboxes:
 				anim |= sandbox_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // sandbox_ui.odin
+			case .Plugins:
+				anim |= plugin_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // plugin_settings.odin
 			case .Computer_Use:
 				anim |= cua_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top, dt) // cua_settings.odin
 			case .Notifications:
@@ -8959,7 +9006,7 @@ g_ws_pf_running: bool
 ws_prefetch_tick :: proc(is_home: bool) {
 	if is_home do return
 	a := &g_app.agents[g_app.active_agent]
-	if row_kind(a) == .Browser || row_kind(a) == .Phone || row_kind(a) == .Note || row_kind(a) == .Diff do return
+	if row_kind(a) == .Browser || row_kind(a) == .Phone || row_kind(a) == .Note || row_kind(a) == .Diff || row_kind(a) == .Plugin do return
 	id := agent_id(a)
 	msgs, running := len(row_offline_msgs(a)), false
 	if st := app_store_thread_for_agent(&g_app, g_app.active_agent); st != nil {
@@ -9385,6 +9432,7 @@ main :: proc() {
 	defer destroy_all_browsers(&g_app)
 	defer destroy_all_phones(&g_app)
 	defer destroy_all_notes(&g_app)
+	defer plugin_page_destroy_all()
 	{
 		vbuf: [32]u8
 		bbuf: [32]u8

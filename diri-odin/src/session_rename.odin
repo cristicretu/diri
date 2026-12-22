@@ -235,6 +235,9 @@ rename_placeholder :: proc(app: ^App_State) -> string {
 		return tr(app.locale, .Launch_Notes)
 	case .Diff:
 		return diff_pane_title()
+	case .Plugin:
+		if inst := app_plugin_for_agent(app, i); inst != nil && len(inst.manifest.name) > 0 do return inst.manifest.name
+		return row_plugin_id(a)
 	case .Chat:
 	}
 	return string(g_rename.old[:g_rename.old_len])
@@ -327,6 +330,10 @@ session_rename :: proc(app: ^App_State, idx: int, name: string) {
 		}
 	case .Diff:
 		if !named do a.title_len = set_buf(a.title_buf[:], diff_pane_title())
+	case .Plugin:
+		if inst := app_plugin_for_agent(app, idx); !named && inst != nil && len(inst.manifest.name) > 0 {
+			a.title_len = set_buf(a.title_buf[:], inst.manifest.name)
+		}
 	case .Note: // above
 	}
 }
