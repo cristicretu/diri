@@ -14,6 +14,7 @@
 # Env:   DIRI_RELEASE_TAG          release holding the zip (default odin-v<short version>)
 #        DIRI_DOWNLOAD_URL_PREFIX  default https://github.com/cristicretu/diri/releases/download/<tag>/
 #        DIRI_APPCAST_BASE         feed file to extend (default: download the published feed)
+#        DIRI_DELTAS_XML           <enclosure> lines of the small updates (make_deltas.sh)
 #        DIRI_FEED_URL             published feed (default: the app's SUFeedURL)
 set -euo pipefail
 
@@ -68,25 +69,29 @@ name="$(pl CFBundleName)"
 title="${name} ${short}"
 # Every beta is 2.0.0 to macOS; people see which one it is.
 [[ "${label}" == beta* ]] && short="${short} ${label%% (*}" && title="${name} ${short}"
-python3 -I - "${OUT}" "${base}" "${build}" "${short}" "${title}" "${min_os}" "${prefix}${zip_name}" "${sig}" "${len}" <<'PY'
+python3 -I - "${OUT}" "${base}" "${build}" "${short}" "${title}" "${min_os}" "${prefix}${zip_name}" "${sig}" "${len}" "${DIRI_DELTAS_XML:-}" <<'PY'
 import sys, re, datetime
 from xml.sax.saxutils import escape, quoteattr
-out, base, build, short, title, min_os, url, sig, length = sys.argv[1:]
+out, base, build, short, title, min_os, url, sig, length, deltas = sys.argv[1:]
 items = []
 if base:
     xml = open(base, encoding="utf-8").read()
     for it in re.findall(r"<item>.*?</item>", xml, re.S):
         v = re.search(r"<sparkle:version>(\d+)</sparkle:version>", it)
         if v and v.group(1) != build:
-            items.append((int(v.group(1)), it))
+            # Only the newest entry is installed, so only it needs its small updates.
+            items.append((int(v.group(1)), re.sub(r"\s*<sparkle:deltas>.*?</sparkle:deltas>", "", it, flags=re.S)))
 date = datetime.datetime.now(datetime.timezone.utc).strftime("%a, %d %b %Y %H:%M:%S +0000")
+small = open(deltas, encoding="utf-8").read().rstrip() if deltas else ""
+if small:
+    small = f"\n      <sparkle:deltas>\n{small}\n      </sparkle:deltas>"
 new = f"""<item>
       <title>{escape(title)}</title>
       <pubDate>{date}</pubDate>
       <sparkle:version>{build}</sparkle:version>
       <sparkle:shortVersionString>{escape(short)}</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>{escape(min_os)}</sparkle:minimumSystemVersion>
-      <enclosure url={quoteattr(url)} sparkle:edSignature={quoteattr(sig)} length="{length}" type="application/octet-stream"/>
+      <enclosure url={quoteattr(url)} sparkle:edSignature={quoteattr(sig)} length="{length}" type="application/octet-stream"/>{small}
     </item>"""
 items.append((int(build), new))
 items.sort(key=lambda x: -x[0])

@@ -11,15 +11,21 @@
 #import <Cocoa/Cocoa.h>
 #import <objc/message.h>
 #import <mach-o/dyld.h>
+#import <Security/Security.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <libgen.h>
 #include <libproc.h>
 #include <limits.h>
+#include <signal.h>
+#include <spawn.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "sparkle_bridge.h"
@@ -141,6 +147,93 @@ static void settle_not_found(NSError *error) {
     else settle(DIRI_UPDATE_UP_TO_DATE, @"");
 }
 
+// ── The first run, ahead of time ─────────────────────────────────────────────────────────────
+// macOS scans a program the first time it runs: about 0.3 s for this one, spent after Restart with no
+// window on screen. The scan belongs to the file, and Sparkle installs by swapping the staged app into
+// place, so running that file once while it waits leaves nothing to scan (8 ms). Sparkle's own
+// `gktool scan` only saves a third of it. `--handoff-caps` prints a line and exits; the daemon asks the
+// same of a new build before it hands over (daemon_handoff.odin).
+
+// Where Sparkle keeps a staged app: <caches>/<bundle id>/org.sparkle-project.Sparkle/Installation/*/*/<name>.app
+static NSArray<NSURL *> *staged_apps(void) {
+    NSString *me = NSBundle.mainBundle.bundleIdentifier;
+    NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    if (!me || !caches) return @[];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableArray<NSURL *> *apps = [NSMutableArray array];
+    NSArray<NSURL *> *level = @[ [NSURL fileURLWithPath:[NSString stringWithFormat:@"%@/%@/org.sparkle-project.Sparkle/Installation", caches, me] isDirectory:YES] ];
+    for (int depth = 0; depth < 3; depth++) {
+        NSMutableArray<NSURL *> *next = [NSMutableArray array];
+        for (NSURL *dir in level) {
+            NSArray<NSURL *> *in = [fm contentsOfDirectoryAtURL:dir includingPropertiesForKeys:@[ NSURLIsDirectoryKey, NSURLIsSymbolicLinkKey ] options:NSDirectoryEnumerationSkipsHiddenFiles error:nil];
+            for (NSURL *u in in) {
+                NSNumber *folder = nil, *link = nil;
+                [u getResourceValue:&folder forKey:NSURLIsDirectoryKey error:nil];
+                [u getResourceValue:&link forKey:NSURLIsSymbolicLinkKey error:nil];
+                if (!folder.boolValue || link.boolValue) continue;
+                if ([u.pathExtension isEqualToString:@"app"]) [apps addObject:u];
+                else [next addObject:u];
+            }
+        }
+        level = next;
+    }
+    return apps;
+}
+
+// Signed by whoever signed this app, and unchanged since. Sparkle checked that already; this is for
+// a file found by looking in a folder.
+static bool same_signer(NSURL *app) {
+    SecCodeRef me = NULL;
+    SecStaticCodeRef mine = NULL, theirs = NULL;
+    SecRequirementRef need = NULL;
+    bool ok = SecCodeCopySelf(kSecCSDefaultFlags, &me) == errSecSuccess &&
+              SecCodeCopyStaticCode(me, kSecCSDefaultFlags, &mine) == errSecSuccess &&
+              SecCodeCopyDesignatedRequirement(mine, kSecCSDefaultFlags, &need) == errSecSuccess &&
+              SecStaticCodeCreateWithPath((__bridge CFURLRef)app, kSecCSDefaultFlags, &theirs) == errSecSuccess &&
+              SecStaticCodeCheckValidity(theirs, kSecCSStrictValidate, need) == errSecSuccess;
+    if (me) CFRelease(me);
+    if (mine) CFRelease(mine);
+    if (theirs) CFRelease(theirs);
+    if (need) CFRelease(need);
+    return ok;
+}
+
+static void run_once(NSURL *app) {
+    NSString *exe = [NSBundle bundleWithURL:app].executablePath;
+    // Never a build that doesn't know the flag: it would open its window instead.
+    NSData *bytes = exe ? [NSData dataWithContentsOfFile:exe options:NSDataReadingMappedAlways error:nil] : nil;
+    if (!bytes || !memmem(bytes.bytes, bytes.length, "diri-handoff ", 13)) return;
+    char *argv[] = {(char *)exe.fileSystemRepresentation, "--handoff-caps", NULL};
+    char *envp[] = {"PATH=/usr/bin:/bin", NULL};
+    posix_spawn_file_actions_t io;
+    posix_spawnattr_t attr;
+    posix_spawn_file_actions_init(&io);
+    posix_spawnattr_init(&attr);
+    for (int fd = 0; fd < 3; fd++) posix_spawn_file_actions_addopen(&io, fd, "/dev/null", O_RDWR, 0);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
+    pid_t pid = 0;
+    int err = posix_spawn(&pid, argv[0], &io, &attr, argv, envp);
+    posix_spawn_file_actions_destroy(&io);
+    posix_spawnattr_destroy(&attr);
+    if (err != 0) return;
+    for (int i = 0; i < 1000; i++) { // 10 s
+        pid_t r = waitpid(pid, NULL, WNOHANG);
+        if (r == pid || (r < 0 && errno != EINTR)) return;
+        usleep(10000);
+    }
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+}
+
+// Once the update is staged, and again at Restart in case macOS forgot the scan in between.
+static void warm_staged_app(void) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            for (NSURL *app in staged_apps()) if (same_signer(app)) run_once(app);
+        }
+    });
+}
+
 static bool start_updater(void) {
     if (g_updater_started) return true;
     SEL s = NSSelectorFromString(@"startUpdater:");
@@ -224,6 +317,7 @@ static void pump(void) {
     g_update_staged = true;
     fprintf(stderr, "diri updater: staged %s, installs on quit\n", g_update_version);
     settle(DIRI_UPDATE_READY, v);
+    warm_staged_app();
     diri_os_request_render();
     return YES;
 }
@@ -495,6 +589,11 @@ int32_t diri_os_updater_staged(char *out_buf, int32_t cap) {
     memcpy(out_buf, g_update_version, n);
     out_buf[n] = '\0';
     return n > 0 ? (int32_t)n : 1;
+}
+
+// Restart was clicked: the app quits a moment later (UN_ASK_AFTER).
+void diri_os_updater_warm(void) {
+    if (g_update_staged) warm_staged_app();
 }
 
 // "Restart to update": Sparkle quits the app, installs, and reopens it.
