@@ -166,6 +166,8 @@ Store_Prefs :: struct {
 	chat_text_size:        Chat_Text_Size, // independent chat transcript text size (term_font.odin)
 	preferred_editor:      string,         // explicit preferred editor id (workspace_panel.odin); "" = Automatic
 	screensaver_off:       bool,           // Settings › Appearance › Screensaver turned off (screensaver.odin)
+	pages_stay_closed:     bool,           // Settings › Browser › Open pages agents write, turned off (browser_written.odin)
+	cookies_until_quit:    bool,           // Settings › Browser › Keep cookies after quitting, turned off (browser_cookies.odin)
 	prompt_suggestions:    bool,   // Opt-in follow-up predictions for Claude (off by default: adds a full-context turn)
 	auto_resume_turns:     bool,   // Settings › General › Resume interrupted sessions (turn_resume.odin; default true)
 	keep_awake:            bool,   // Settings › General › Prevent sleep while running (keep_awake.odin; default false)
@@ -665,6 +667,8 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	if p.start_in_terminal do strings.write_string(sb, ",\"start_in_terminal\":true")
 	if p.confirm_close do strings.write_string(sb, ",\"confirm_close\":true")
 	if p.screensaver_off do strings.write_string(sb, ",\"screensaver_off\":true")
+	if p.pages_stay_closed do strings.write_string(sb, ",\"pages_stay_closed\":true")
+	if p.cookies_until_quit do strings.write_string(sb, ",\"cookies_until_quit\":true")
 	if p.prompt_suggestions do strings.write_string(sb, ",\"prompt_suggestions\":true")
 	strings.write_string(sb, ",\"auto_resume_turns\":")
 	strings.write_string(sb, p.auto_resume_turns ? "true" : "false")
@@ -1045,6 +1049,8 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	p.onboarding_completed = json_obj_bool(obj, "onboarding_completed", p.onboarding_completed)
 	p.start_in_terminal = json_obj_bool(obj, "start_in_terminal", p.start_in_terminal)
 	p.confirm_close = json_obj_bool(obj, "confirm_close", p.confirm_close)
+	p.pages_stay_closed = json_obj_bool(obj, "pages_stay_closed", p.pages_stay_closed)
+	p.cookies_until_quit = json_obj_bool(obj, "cookies_until_quit", p.cookies_until_quit)
 	p.screensaver_off = json_obj_bool(obj, "screensaver_off", p.screensaver_off)
 	p.prompt_suggestions = json_obj_bool(obj, "prompt_suggestions", p.prompt_suggestions)
 	p.auto_resume_turns = json_obj_bool(obj, "auto_resume_turns", p.auto_resume_turns)
@@ -1733,6 +1739,8 @@ sjp_parse_prefs :: proc(p: ^Store_Json_Parser, pr: ^Store_Prefs) -> bool {
 		case "start_in_terminal":    pr.start_in_terminal, vok = sjp_val_bool(p, pr.start_in_terminal)
 		case "confirm_close":        pr.confirm_close, vok = sjp_val_bool(p, pr.confirm_close)
 		case "screensaver_off":      pr.screensaver_off, vok = sjp_val_bool(p, pr.screensaver_off)
+		case "pages_stay_closed":    pr.pages_stay_closed, vok = sjp_val_bool(p, pr.pages_stay_closed)
+		case "cookies_until_quit":   pr.cookies_until_quit, vok = sjp_val_bool(p, pr.cookies_until_quit)
 		case "prompt_suggestions":   pr.prompt_suggestions, vok = sjp_val_bool(p, pr.prompt_suggestions)
 		case "auto_resume_turns":    pr.auto_resume_turns, vok = sjp_val_bool(p, pr.auto_resume_turns)
 		case "keep_awake":           pr.keep_awake, vok = sjp_val_bool(p, pr.keep_awake)
@@ -3128,6 +3136,8 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 	s.prefs.theme_auto = true
 	s.prefs.start_in_terminal = true
 	s.prefs.confirm_close = true
+	s.prefs.pages_stay_closed = true
+	s.prefs.cookies_until_quit = true
 	s.prefs.screensaver_off = true
 	s.prefs.prompt_suggestions = true
 	s.prefs.auto_resume_turns = false
