@@ -295,7 +295,6 @@ chat_draw_stream :: proc(
 				wl := draw_work_log(dl, Rect{rx, cy, rw, sh}, psteps, pmetas, wl_args, wl_sm, wl_key, app.elapsed_sec, th, app.size_tier, mx, my, blocked, steps_sa) // work_log.odin
 				tog_r, lst_r, max_sy := wl.toggle_r, wl.list_r, wl.max_scroll_y
 				if wl.animating do ambient_anim = true // one pass of the shimmer over a new step
-				_ = turn_pages_note_head(live, mi, tog_r) // it opens on release: pulled left, it turns the pages
 				if focused && app.steps_hit_count < len(app.steps_hits) {
 					app.steps_hits[app.steps_hit_count] = Steps_Hit{
 						msg_idx      = mi,
@@ -325,7 +324,10 @@ chat_draw_stream :: proc(
 				tp_run0, tp_y0 := focused ? v.wi.run_count : 0, cy
 				sm_q0 := dl.count
 				g_code_wrap_text = code_wrap_text_key(live.id, m) // words_code.odin
-				if focused { // composer_go.odin: the focused chat's lines can be answered
+				leafing := turn_pages_done_bound(live, mi) && turn_pages_leafing()
+				draw_dl := leafing && turn_pages_leaf_hidden() ? nil : dl
+				tbl_hits0 := words_tables_hit_count()
+				if focused && !leafing { // composer_go.odin: the focused chat's lines can be answered
 					cgo_t, cgo_my := cgo_text_begin(dl, v.wi, v.sel, mi, cy, my)
 					cgo_h := words_layout_or_draw_metal(dl, m.text, is_live_run, rx, cy, rw, v.sm, th, false, tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, cgo_my, blocked, v.wi, &cgo_t.sel, chat_tbl_wide) + 8.0
 					cy += cgo_h
@@ -334,13 +336,14 @@ chat_draw_stream :: proc(
 					m_cgo = cgo_text_end(dl, v.wi, &cgo_t, cgo_h)
 					cy += m_cgo
 				} else {
-					cy += words_layout_or_draw_metal(dl, m.text, is_live_run, rx, cy, rw, v.sm, th, false, tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, my, blocked, nil, nil, chat_tbl_wide) + 8.0
+					cy += words_layout_or_draw_metal(draw_dl, m.text, is_live_run, rx, cy, rw, v.sm, th, false, tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, my, blocked || leafing, nil, nil, chat_tbl_wide) + 8.0
 					g_code_wrap_text = 0
-					stream_mask_apply(dl, sm_q0, live.id, mi, len(m.text), is_live_run, text_bottom = cy - 8.0, rtl = words_doc_is_rtl_cached(m.text))
+					if draw_dl != nil do stream_mask_apply(dl, sm_q0, live.id, mi, len(m.text), is_live_run, text_bottom = cy - 8.0, rtl = words_doc_is_rtl_cached(m.text))
 				}
+				if leafing do words_tables_truncate_hits(tbl_hits0)
 				if turn_pages_done_bound(live, mi) {
-					if focused do turn_pages_proofs(dl, app, live, Rect{rx, tp_y0, rw, cy - 8.0 - tp_y0}, tp_run0, v.vp, th, mx, my, blocked)
-					turn_pages_answer_aside(dl, sm_q0)
+					if focused && !leafing do turn_pages_proofs(dl, app, live, Rect{rx, tp_y0, rw, cy - 8.0 - tp_y0}, tp_run0, v.vp, th, mx, my, blocked)
+					if draw_dl != nil do turn_pages_answer_aside(dl, sm_q0)
 				}
 			}
 			if turn_pages_done_bound(live, mi) do turn_pages_draw_leaf(dl, app, live, rx, reply_y, rw, v.vp, th, mx, my, blocked)
