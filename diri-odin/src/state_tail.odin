@@ -37,6 +37,7 @@ STATE_MAX_BYTES :: 8 << 20 // of messages in one state; the rest of the chats ar
 State_Tail :: struct {
 	sent: ^map[string]State_Sent, // what the last broadcast said of each chat; nil = send every tail
 	bytes: int, // written so far in this state
+	part: ^State_Part, // not a tail but what an agent's tool asked for (state_part.odin)
 }
 
 State_Sent :: struct {
@@ -133,6 +134,11 @@ state_tail_from :: proc(msgs: []Store_Message) -> int {
 // Daemon: the fields before a chat's "messages", and the first message to write.
 state_tail_write :: proc(sb: ^strings.Builder, t: ^Store_Thread, tail: ^State_Tail) -> (from: int) {
 	if tail == nil do return 0
+	if tail.part != nil {
+		from = state_part_from(tail.part, t.messages[:])
+		fmt.sbprintf(sb, `,"msg_from":%d`, from)
+		return
+	}
 	from = state_tail_from(t.messages[:])
 	prefix := store_messages_chain(STATE_CHAIN_START, t.messages[:from])
 	all := store_messages_chain(prefix, t.messages[from:])

@@ -135,6 +135,7 @@ daemon_out_reap :: proc(d: ^Daemon) {
 			diri_fd_close(d.clients[i].fd)
 			delete(d.clients[i].rx_buf)
 			delete(d.clients[i].tx)
+			delete(d.clients[i].part)
 			ordered_remove(&d.clients, i)
 		} else {
 			i += 1

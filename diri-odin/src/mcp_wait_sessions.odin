@@ -35,7 +35,7 @@ mcp_format_wait_result :: proc(th: ^Store_Thread, settled, timed_out: bool, allo
 	strings.write_string(&sb, ",\"error\":")
 	json_write_str(&sb, th.last_error)
 	result_write_fields(&sb, th, settled) // session_result.odin
-	fmt.sbprintf(&sb, ",\"message_count\":%d,\"response\":", len(th.messages))
+	fmt.sbprintf(&sb, ",\"message_count\":%d,\"response\":", mcp_message_count(th))
 	json_write_str(&sb, latest)
 	if len(note) > 0 {
 		strings.write_string(&sb, ",\"new_message\":true,\"note\":")
@@ -138,7 +138,12 @@ mcp_tool_wait_for_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator
 	}
 	defer diri_fd_close(fd)
 
-	_ = daemon_send_line(fd, `{"op":"get_state"}`)
+	// These chats, and the caller's own for its messages (state_part.odin); from an older daemon, all.
+	watched := make([dynamic]string, 0, len(ids) + 1, context.temp_allocator)
+	for id in ids do if !term_id_is_terminal(id) do append(&watched, id)
+	append(&watched, srv.caller_session_id)
+	ask := state_part_line(watched[:], 0, true)
+	_ = daemon_send_line(fd, ask)
 
 	rx: [dynamic]u8
 	defer delete(rx)
@@ -181,7 +186,7 @@ mcp_tool_wait_for_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator
 			// Periodically refresh state every 1.5s as a safety net against missed events
 			if now := since(start); now - last_refresh_ms >= 1500 {
 				last_refresh_ms = now
-				_ = daemon_send_line(fd, `{"op":"get_state"}`)
+				_ = daemon_send_line(fd, ask)
 			}
 			continue
 		}
@@ -192,7 +197,9 @@ mcp_tool_wait_for_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator
 		case "done":
 			// Request fresh state snapshot so response text & final error are complete!
 			tid := json_obj_str(root, "thread_id", "")
-			for id in ids do if id == tid do _ = daemon_send_line(fd, `{"op":"get_state"}`)
+			for id in ids do if id == tid do _ = daemon_send_line(fd, ask)
+		case "daemon_upgraded": // the next daemon doesn't know yet what this connection asked for
+			_ = daemon_send_line(fd, ask)
 		case "state":
 			if !mcp_parse_state_frame(line, &snap) do continue
 			has_snap = true

@@ -21,6 +21,9 @@ Daemon_Client_Conn :: struct {
 	waiting:  bool, // connected and said nothing yet: gets no events until it is greeted (daemon_greet.odin)
 	came:     time.Tick,
 	rx_seen:  int, // of rx_buf (rx_line_end)
+	quiet:    bool, // gets the answers to its own lines, not what happens in every chat
+	part:     string, // its get_state line: gets those chats when something happens in them (state_part.odin)
+	part_sig: u64, // what it was last told of them
 }
 
 Daemon_Tool_Step_Ref :: struct {
@@ -314,7 +317,7 @@ daemon_send_line :: proc(fd: i32, line: string) -> bool {
 daemon_broadcast_line :: proc(d: ^Daemon, line: string) {
 	// Never removes clients here (callers may be iterating them); daemon_out_reap closes the
 	// dead ones at the end of the loop turn.
-	for &c in d.clients do if !c.waiting do _ = daemon_send_line(c.fd, line)
+	for &c in d.clients do if daemon_client_hears(&c) do _ = daemon_send_line(c.fd, line)
 	phone_on_broadcast(d, line) // phone_net.odin
 }
 
@@ -336,7 +339,7 @@ daemon_broadcast_state :: proc(d: ^Daemon) {
 	// Built only for who is listening: apps take what changed, the rest take everything.
 	full, tail: string
 	for &c in d.clients {
-		if c.waiting do continue
+		if !daemon_client_hears(&c) do continue
 		if c.tail {
 			if len(tail) == 0 do tail = daemon_build_state_event(d, tail = &State_Tail{sent = &d.tail_sent})
 			_ = daemon_send_line(c.fd, tail)
@@ -345,6 +348,7 @@ daemon_broadcast_state :: proc(d: ^Daemon) {
 			_ = daemon_send_line(c.fd, full)
 		}
 	}
+	daemon_state_part_tell(d) // state_part.odin
 	phone_on_broadcast(d, `{"ev":"state"}`) // phone_net.odin: it reads the state itself
 }
 
@@ -1169,6 +1173,10 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	op := json_obj_str(obj, "op", "")
 	switch op {
 	case "get_state":
+		if _, part := obj["last"]; part { // state_part.odin
+			daemon_state_part_get(d, client_fd, trimmed, obj)
+			return
+		}
 		ci := daemon_client_index(d, client_fd)
 		tail := json_obj_bool(obj, "tail", false)
 		if ci >= 0 do d.clients[ci].tail = tail
@@ -3057,6 +3065,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			diri_fd_close(c.fd)
 			delete(c.rx_buf)
 			delete(c.tx)
+			delete(c.part)
 		}
 		delete(d.clients)
 		state_tail_sent_destroy(&d)
@@ -3288,6 +3297,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 				diri_fd_close(d.clients[ci].fd)
 				delete(d.clients[ci].rx_buf)
 				delete(d.clients[ci].tx)
+				delete(d.clients[ci].part)
 				ordered_remove(&d.clients, ci)
 			} else {
 				ci += 1
