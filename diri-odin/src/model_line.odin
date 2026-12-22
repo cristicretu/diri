@@ -63,10 +63,15 @@ Model_Line :: struct {
 	wordless: bool,   // a row gave its level's word to Ultracode or Fast: so it stays while open (mln_row_geo)
 	scroll:   f32,
 	reveal:   bool,
-	more:     bool,   // "More models" is open
-	query:    [48]u8,
-	qn:       int,
-	swap:     Spring, // another provider's names coming in
+	more:         bool,   // "More models" is open
+	query:        [48]u8,
+	qn:           int,
+	field:        Text_Field,
+	serial:       i64,
+	query_text_x: f32,
+	query_drag:   bool,
+	ime:          [4]f32,
+	swap:         Spring, // another provider's names coming in
 	look:     int,    // level under the pointer on the highlighted row, -1 = none
 	pend:     Effort_Level, // ← → on a row that isn't the chosen one: taken with it
 	has_pend: bool,
@@ -102,6 +107,29 @@ Mln_Fly :: struct {
 }
 
 g_mln := Model_Line{at = -1, look = -1}
+
+@(private = "file")
+mln_field :: proc() -> ^Text_Field {
+	p := &g_mln
+	if len(p.field.ext) == 0 do p.field.ext = p.query[:]
+	return &p.field
+}
+
+model_line_field :: proc() -> (f: ^Text_Field, ctx_key: i64) {
+	return mln_field(), g_mln.serial
+}
+
+@(private = "file")
+mln_query :: proc() -> string {
+	return field_str(mln_field())
+}
+
+// Re-syncs the filtered list after the search field changed (typing, backspace, paste, cut, undo).
+model_line_after_edit :: proc(cat: []Model_Spec) {
+	p := &g_mln
+	p.qn = mln_field().len
+	mln_query_changed(cat)
+}
 
 // ── Levels ──────────────────────────────────────────────────────────────────
 
@@ -559,7 +587,7 @@ mln_rows_for :: proc(cat: []Model_Spec, tab: string) -> []Picker_Row {
 
 mln_rows :: proc(cat: []Model_Spec) -> []Picker_Row {
 	p := &g_mln
-	if p.qn > 0 do return picker_rows_for(cat, string(p.query[:p.qn]), "")
+	if q := mln_query(); len(q) > 0 do return picker_rows_for(cat, q, "")
 	return mln_rows_for(cat, p.tab)
 }
 
@@ -589,7 +617,7 @@ mln_row_level :: proc(spec: Model_Spec, hot: bool) -> Effort_Level {
 		if p.look < n do return opts[p.look]
 	}
 	if hot && p.has_pend do return p.pend
-	if _, lv, typed := picker_parse_query(string(p.query[:p.qn])); typed && spec.efforts != {} && (lv == .Default || lv in spec.efforts) do return lv == .Default ? spec.default_effort : lv
+	if _, lv, typed := picker_parse_query(mln_query()); typed && spec.efforts != {} && (lv == .Default || lv in spec.efforts) do return lv == .Default ? spec.default_effort : lv
 	return mln_saved(spec)
 }
 
@@ -929,8 +957,9 @@ model_line_open :: proc(x, y: f32, pressed := false) {
 	models_check_acp()     // off the main thread: the names show at once, a new agent joins them
 	models_refresh_maybe() // retries missing CLIs on background thread (rate-limited by MODEL_RETRY_SECS)
 	p := &g_mln
-	was, trigger, sheet := p.open, p.trigger, p.sheet
-	p^ = {at = 0, look = -1, open = was, trigger = trigger, sheet = sheet, swap = spring_init(1)}
+	was, trigger, sheet, serial := p.open, p.trigger, p.sheet, p.serial + 1
+	p^ = {at = 0, look = -1, serial = serial, open = was, trigger = trigger, sheet = sheet, swap = spring_init(1)}
+	p.field.ext = p.query[:]
 	p.open.target = 1
 	p.tab = mln_tab_of(model_catalog_slice(), model_selected_id())
 	p.glow = {}
@@ -941,6 +970,7 @@ model_line_open :: proc(x, y: f32, pressed := false) {
 model_line_go :: proc(key: string) {
 	p := &g_mln
 	if p.qn == 0 && p.tab == key do return
+	field_clear(mln_field())
 	p.tab, p.qn, p.scroll, p.at, p.more = key, 0, 0, 0, false
 	p.look, p.has_pend, p.held = -1, false, .None
 	p.swap = {value = 0, target = 1}
@@ -1012,6 +1042,12 @@ mln_track :: proc(x, y: f32) {
 
 model_line_hover :: proc(x, y: f32) {
 	p := &g_mln
+	if p.query_drag {
+		f := mln_field()
+		anchor := f.sel_anchor >= 0 ? f.sel_anchor : field_cursor(f)
+		pointer_select(f, anchor, ff_text_index(field_str(f), x - p.query_text_x, MLN_PT + 1))
+		return
+	}
 	cat := model_catalog_slice()
 	rows := mln_rows(cat)
 	l := mln_layout(cat, rows)
@@ -1093,12 +1129,35 @@ mln_settle_held :: proc() -> (waiting: bool) {
 }
 
 // A press. `pick` is a model to run with; close: there was nothing there.
-model_line_click :: proc(x, y: f32) -> (pick: string, close: bool) {
+model_line_click :: proc(x, y: f32, clicks := 1, mods: u32 = 0) -> (pick: string, close: bool) {
 	p := &g_mln
 	cat := model_catalog_slice()
 	rows := mln_rows(cat)
 	l := mln_layout(cat, rows)
 	p.held = .None
+	if p.qn > 0 {
+		qx := p.trigger.x + COMPOSER_CHIP_LABEL_X
+		qr := Rect{qx, p.trigger.y, max(10, l.right - qx), p.trigger.h}
+		if rect_contains(qr, x, y) {
+			f := mln_field()
+			if f.marked_len == 0 {
+				tx := p.query_text_x > 0 ? p.query_text_x : qx
+				at := ff_text_index(field_str(f), x - tx, MLN_PT + 1)
+				if clicks >= 2 {
+					lo, hi := text_unit_range(field_str(f), at, clicks)
+					pointer_select(f, lo, hi)
+					p.query_drag = false
+				} else {
+					anchor := at
+					if (mods & MOD_SHIFT) != 0 do anchor = f.sel_anchor >= 0 ? f.sel_anchor : field_cursor(f)
+					pointer_select(f, anchor, at)
+					if anchor == at do f.sel_anchor = at
+					p.query_drag = true
+				}
+			}
+			return "", false
+		}
+	}
 	if rect_contains(l.vp, x, y) do for r, k in rows {
 		g := mln_row_geo(&l, cat, r, k)
 		if !picker_selectable(r) || !rect_contains(g.hit, x, y) do continue
@@ -1146,6 +1205,12 @@ model_line_click :: proc(x, y: f32) -> (pick: string, close: bool) {
 // carried to a name takes the name.
 model_line_release :: proc(x, y: f32) -> (pick: string) {
 	p := &g_mln
+	if p.query_drag {
+		f := mln_field()
+		if f.sel_anchor == f.cursor do f.sel_anchor = -1
+		p.query_drag = false
+		return ""
+	}
 	drag, carry := p.drag, p.carry && !p.seeded
 	p.drag, p.carry = false, false
 	if !drag && !carry do return ""
@@ -1193,54 +1258,115 @@ mln_clamp :: proc(l: ^Mln_Layout, n: int) {
 model_line_event :: proc(ev_in: Event) -> (pick: string, used, close: bool) {
 	ev := ev_in
 	p := &g_mln
+	f := mln_field()
+	h := field_history_for(f, p.serial)
 	cat := model_catalog_slice()
+	if ev.kind == .IME_Marked {
+		_ = field_handle_event(f, ev)
+		p.qn = f.len
+		return "", true, false
+	}
 	if ev.kind == .Text {
 		text := string(ev.text[:ev.text_len])
-		if p.qn == 0 && text == " " do return
-		if p.qn + len(text) <= len(p.query) {
-			p.qn += copy(p.query[p.qn:], text)
-			mln_query_changed(cat)
+		if f.len == 0 && f.marked_len == 0 && text == " " do return
+		field_history_sync(h, g_app.elapsed_sec)
+		if field_handle_event(f, ev) do model_line_after_edit(cat)
+		return "", true, false
+	}
+	if ev.kind != .Key_Down do return
+	if f.marked_len > 0 && (ev.key == .Enter || ev.key == .Escape) do return "", true, false
+
+	has_cmd := (ev.mods & MOD_CMD) != 0
+	has_alt := (ev.mods & MOD_ALT) != 0
+	has_ctrl := (ev.mods & MOD_CTRL) != 0
+	has_shift := (ev.mods & MOD_SHIFT) != 0
+
+	// ⌘A/⌘C/⌘X/⌘V/⌘Z/⌘⇧Z work even when model_line_event is called directly.
+	if cmd := edit_cmd_from_key(ev.key, ev.mods); cmd != .None {
+		field_history_sync(h, g_app.elapsed_sec)
+		_, changed := edit_field_apply(f, cmd, false, h, g_app.elapsed_sec)
+		if changed {
+			field_history_sync(h, g_app.elapsed_sec)
+			model_line_after_edit(cat)
 		}
 		return "", true, false
 	}
-	if ev.kind != .Key_Down || ev.mods & (MOD_CMD | MOD_ALT | MOD_CTRL) != 0 do return
+
+	// Native macOS Emacs/Cocoa Ctrl bindings (Ctrl+A/E/B/F/W/U/K/D).
+	if has_ctrl && !has_cmd && !has_alt {
+		before := strings.clone(field_str(f), context.temp_allocator)
+		field_history_sync(h, g_app.elapsed_sec)
+		if field_handle_event(f, ev) {
+			if field_str(f) != before do model_line_after_edit(cat)
+			return "", true, false
+		}
+		return
+	}
+	if has_ctrl do return
+
 	rows := mln_rows(cat)
 	has := p.at >= 0 && p.at < len(rows)
 	used = true
 	#partial switch ev.key {
 	case .Up:
+		if has_cmd || has_alt do return "", false, false
 		mln_set_at(mln_next(rows, p.at, 1))
 		p.look = -1
 	case .Down:
+		if has_cmd || has_alt do return "", false, false
 		k := mln_next(rows, p.at, -1)
-		if k == p.at do return "", true, p.qn == 0 // past the name in the composer: back to it
+		if k == p.at do return "", true, f.len == 0 // past the name in the composer: back to it
 		mln_set_at(k)
 	case .Right, .Left:
-		if !has do return "", p.qn == 0, false
+		if has_cmd && has_alt do return "", false, false
+		if f.len > 0 || has_shift || has_cmd || has_alt {
+			_ = field_handle_event(f, ev)
+			return "", true, false
+		}
+		if !has do return "", f.len == 0, false
 		spec := mln_spec(cat, rows[p.at])
 		opts, n := mln_steps(spec)
 		if n == 0 do break
 		e := opts[clamp(mln_step_of(opts, n, mln_row_level(spec, true)) + (ev.key == .Right ? 1 : -1), 0, n - 1)]
 		p.look = -1
-		if spec.id == model_selected_id() && p.qn == 0 do effort_choose(spec, e)
+		if spec.id == model_selected_id() && f.len == 0 do effort_choose(spec, e)
 		else do p.pend, p.has_pend = e, true
+	case .Home, .End:
+		if f.len > 0 {
+			_ = field_handle_event(f, ev)
+			return "", true, false
+		}
+		return "", false, false
 	case .Tab:
+		if has_cmd || has_alt do return "", false, false
 		tabs := mln_tabs(cat)
 		at := 0
 		for tab, i in tabs do if tab.key == p.tab do at = i
-		if len(tabs) > 0 do model_line_go(tabs[(at + (ev.mods & MOD_SHIFT != 0 ? len(tabs) - 1 : 1)) % len(tabs)].key)
+		if len(tabs) > 0 do model_line_go(tabs[(at + (has_shift ? len(tabs) - 1 : 1)) % len(tabs)].key)
 	case .Backspace:
-		if p.qn == 0 do break
-		p.qn -= 1
-		for p.qn > 0 && p.query[p.qn] & 0xC0 == 0x80 do p.qn -= 1
-		mln_query_changed(cat)
+		if f.len == 0 do break
+		before := strings.clone(field_str(f), context.temp_allocator)
+		field_history_sync(h, g_app.elapsed_sec)
+		_ = field_handle_event(f, ev)
+		if field_str(f) != before do model_line_after_edit(cat)
+	case .Delete:
+		if f.len == 0 do break
+		before := strings.clone(field_str(f), context.temp_allocator)
+		field_history_sync(h, g_app.elapsed_sec)
+		_ = field_handle_event(f, ev)
+		if field_str(f) != before do model_line_after_edit(cat)
 	case .Escape:
-		if p.qn == 0 do return "", true, true
-		p.qn = 0
-		mln_query_changed(cat)
+		if has_cmd || has_alt do return "", false, false
+		if f.len == 0 && f.marked_len == 0 do return "", true, true
+		field_history_sync(h, g_app.elapsed_sec)
+		_ = field_delete_range(f, 0, f.len)
+		f.marked_len = 0
+		model_line_after_edit(cat)
 	case .Space:
-		return "", p.qn > 0, false // arrives as text
+		if has_cmd || has_alt do return "", false, false
+		return "", f.len > 0, false // arrives as text
 	case .Enter:
+		if has_cmd || has_alt do return "", false, false
 		if !has do break
 		if rows[p.at].kind == .Update {
 			codex_update_start()
@@ -1275,7 +1401,7 @@ mln_query_changed :: proc(cat: []Model_Spec) {
 
 // Every frame while open, and with open = false after it closes until it has faded. True: it moves.
 // `drawn` is the pane as it is drawn, which off macOS goes past the window's edges: all of it is blurred.
-model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32, th: ^Theme, dt: f32, open: bool) -> (anim: bool) {
+model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32, th: ^Theme, dt: f32, open: bool, out_ime_rect: ^[4]f32 = nil) -> (anim: bool) {
 	p := &g_mln
 	p.trigger = trigger
 	if !open && !p.shown do return false
@@ -1401,10 +1527,11 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32
 
 	// The row in the composer
 	start := dl.count
-	if p.qn > 0 {
+	if p.qn > 0 || mln_field().marked_len > 0 {
 		x := trigger.x + COMPOSER_CHIP_LABEL_X
-		w := draw_text_ellipsized(dl, string(p.query[:p.qn]), x, trigger, l.right - x, MLN_PT + 1, th.text, .Regular)
-		draw_rect(dl, Rect{x + w + 1, l.foot - 8, 1.5, 16}, th.text)
+		qr := Rect{x, trigger.y, max(10, l.right - x), trigger.h}
+		p.query_text_x = ff_line_draw(dl, qr, mln_field(), "", true, th, &p.ime, MLN_PT + 1)
+		if open && out_ime_rect != nil && p.ime[2] > 0 do out_ime_rect^ = p.ime
 	} else {
 		if !own && (open || f.n == 0) {
 			r := Rect{trigger.x + COMPOSER_CHIP_LABEL_X, trigger.y, trigger.w, trigger.h}

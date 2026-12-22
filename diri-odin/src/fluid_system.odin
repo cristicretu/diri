@@ -935,15 +935,27 @@ field_handle_event :: proc(f: ^Text_Field, ev_in: Event) -> bool {
 		s := field_str(f)
 
 		// ⌘A: Select all
-		if has_cmd && ev.key == .A {
+		if has_cmd && !has_alt && !has_ctrl && !has_shift && ev.key == .A {
 			field_select_all(f)
 			return true
 		}
 
 		// Native macOS Emacs/Cocoa Ctrl bindings (Ctrl+A, Ctrl+E, Ctrl+K, Ctrl+U, Ctrl+W, Ctrl+D, Ctrl+B, Ctrl+F)
-		if has_ctrl && !has_cmd && !has_alt && ev.text_len > 0 {
-			ch := ev.text[0]
-			if ch >= 'A' && ch <= 'Z' do ch += 32
+		if has_ctrl && !has_cmd && !has_alt {
+			ch: u8 = 0
+			if ev.text_len > 0 {
+				ch = ev.text[0]
+				if ch >= 'A' && ch <= 'Z' do ch += 32
+			} else {
+				#partial switch ev.key {
+				case .A: ch = 'a'
+				case .B: ch = 'b'
+				case .D: ch = 'd'
+				case .F: ch = 'f'
+				case .K: ch = 'k'
+				case .W: ch = 'w'
+				}
+			}
 			switch ch {
 			case 'a':
 				field_move_cursor(f, field_line_start(s, field_cursor(f)), has_shift)

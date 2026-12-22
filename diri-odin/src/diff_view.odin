@@ -2510,7 +2510,14 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 				_ = field_append_text(&v.edit_field, "\n", true)
 				return true
 			}
-			if cmd && ev.kind == .Key_Down do return false // ⌘C/⌘V/⌘A/⌘Z go through edit_dispatch
+			if cmd && ev.kind == .Key_Down {
+				#partial switch ev.key {
+				case .Left, .Right, .Up, .Down, .Backspace, .Delete, .Home, .End:
+					_ = field_handle_event(&v.edit_field, ev)
+					return true
+				}
+				return false // ⌘C/⌘V/⌘A/⌘Z go through edit_dispatch
+			}
 			_ = field_handle_event(&v.edit_field, ev)
 			return true
 		}
