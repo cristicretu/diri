@@ -500,6 +500,10 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		analytics_usage(.Feature_Phone)
 		return false
 
+	case "links_look": // remote_look.odin; here and not in a frame, which a covered window has none of
+		remote_look_app()
+		return false
+
 	case "phone_row": // phone_app.odin
 		phone_app_queue(c, trimmed)
 		return true
