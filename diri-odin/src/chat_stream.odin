@@ -415,9 +415,10 @@ chat_draw_stream :: proc(
 	}
 	cy += plan_card_draw(dl, live, v.col_x + v.inset, cy, v.col_w - v.inset, v.sm, th, mx, my, blocked, app.elapsed_sec, v.vp, focused) // agent_events_ui.odin
 	cy += setup_cards_draw_trailing(dl, live, v.col_x + v.inset, cy, v.col_w - v.inset, v.vp, th, mx, my, blocked) // setup_card.odin
-	cy += limit_draw_banner(dl, app, live, v.col_x, cy, v.col_w, v.vp, th, mx, my, blocked, focused) // usage_limit.odin
-	cy += turn_resume_draw_banner(dl, app, live, v.col_x, cy, v.col_w, v.vp, th, mx, my, blocked) // turn_resume.odin
-	cy += chat_error_draw(dl, app, live, v.col_x, cy, v.col_w, v.sm.body_pt, v.vp, th, mx, my, blocked) // chat_error_card.odin
+	cy += limit_draw_banner(dl, app, live, v.col_x + v.inset, cy, v.col_w - v.inset, v.vp, th, mx, my, blocked, focused) // usage_limit.odin
+	cy += turn_resume_draw_banner(dl, app, live, v.col_x + v.inset, cy, v.col_w - v.inset, v.vp, th, mx, my, blocked) // turn_resume.odin
+	cy += chat_notice_head_draw(dl, app, live, v.col_x + v.inset, cy, v.col_w - v.inset, th) // chat_notice.odin
+	cy += chat_error_draw(dl, app, live, v.col_x + v.inset, cy, v.col_w - v.inset, v.sm.body_pt, v.vp, th, mx, my, blocked) // chat_error_card.odin
 	cgo_k0 = dl.count
 	if focused || len(live.queued) > 0 { // queue_chat.odin
 		q_spare: Composer_Followup_Hit

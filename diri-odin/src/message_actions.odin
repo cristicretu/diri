@@ -392,7 +392,7 @@ msg_actions_assistant_row :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_
 	msg_actions_register_row(block, mi, false)
 	grp_live := group_live_idx(live)
 	streaming := (live.running && mi == grp_live) || m.mention.pending
-	if streaming do return
+	if streaming || mi == len(live.messages) - 1 && chat_notice_headed(live) do return // chat_notice.odin: a line stands there; the logo's tip has the time
 	acts: [8]Msg_Action
 	has_text := reply_run_has_text(live.messages[:], mi, live.id, live.model_id, grp_live)
 	n := msg_actions_for(m, mi, len(live.messages), thread_working(live), streaming, a.git_ok, &acts, has_text)
@@ -544,21 +544,24 @@ msg_sel_bar_key :: proc(app: ^App_State, ev: Event) -> bool {
 	return false
 }
 
-// Banner above the composer while a prompt is being edited.
-msg_edit_draw_banner :: proc(dl: ^Draw_List, comp_r: Rect, th: ^Theme, mx, my: f32, blocked: bool) {
+// Room the notice below takes over the composer. It stands where the waiting line does, in its stead.
+msg_edit_pad :: proc(live: ^Store_Thread) -> f32 {
 	a := &g_msg_act
-	a.edit_x_r = {}
-	if a.edit_mi < 0 do return
-	r := Rect{comp_r.x + 14, comp_r.y - 30, comp_r.w - 28, 26}
-	draw_surface(dl, r, 2, 9.0, th, 0)
-	draw_ui_icon(dl, .Edit_03, r.x + 14, r.y + 13, 12.0, th.text_secondary)
-	lbl := msg_edit_waits(&g_app) ? "Editing · you can send this when the reply finishes" : "Editing · sending rewinds the session to this message"
-	draw_text_ellipsized(dl, lbl, r.x + 26, r, max(10, r.w - 60), 12.0, th.text_secondary, .Regular)
-	xr := Rect{r.x + r.w - 24, r.y + 3, 20, 20}
-	hov := !blocked && rect_contains(xr, mx, my)
-	if hov do draw_rect(dl, xr, th.hover_fill, 6.0)
-	draw_ui_icon(dl, .X_Close, xr.x + 10, xr.y + 10, 11.0, hov ? th.text : th.text_muted)
-	a.edit_x_r = xr
+	if a.edit_mi < 0 || live == nil || live.id != string(a.edit_tid[:a.edit_tid_len]) do return 0
+	return CHAT_NOTICE_H + CHAT_NOTICE_GAP
+}
+
+// "Editing · sending rewinds to this message" and Cancel, over the composer (chat_notice.odin).
+// `bottom` is where the composer's stack starts.
+msg_edit_draw_notice :: proc(dl: ^Draw_List, comp_r: Rect, bottom: f32, th: ^Theme, mx, my: f32, blocked: bool) {
+	r := chat_notice_card_r(comp_r, bottom)
+	ff_ask_draw_surface(dl, r, th)
+	lbl := msg_edit_waits(&g_app) ? "Editing · you can send this when the reply finishes" : "Editing · sending rewinds to this message"
+	bw := chat_notice_btn_w("Cancel")
+	xr := Rect{r.x + r.w - CHAT_NOTICE_EDGE - bw, r.y + CHAT_NOTICE_EDGE, bw, CHAT_NOTICE_BTN_H}
+	draw_text_ellipsized(dl, lbl, r.x + FAM_INSET, r, max(10, xr.x - CHAT_NOTICE_TEXT_GAP - r.x - FAM_INSET), chat_notice_pt(.Default), th.text, .Regular)
+	chat_notice_btn(dl, xr, "Cancel", false, th, !blocked && rect_contains(xr, mx, my))
+	g_msg_act.edit_x_r = xr
 }
 
 msg_actions_tooltip :: proc(app: ^App_State, mx, my: f32, blocked: bool) {

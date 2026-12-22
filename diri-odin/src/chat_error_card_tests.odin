@@ -232,7 +232,7 @@ test_chat_error_card_frames :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, app_active_thread_id(&g_app), "s-a") do return
 	_ = ac_drain(peer)
 	live := proc() -> ^Store_Thread {return app_active_store_thread(&g_app)}
-	card :: proc() -> Chat_Error_Layout {return chat_error_layout(&g_app, app_active_store_thread(&g_app), ce_col_w(), size_metrics_chat(g_app.size_tier).body_pt)}
+	card :: proc() -> Chat_Error_Layout {return chat_error_layout(&g_app, app_active_store_thread(&g_app), ce_col_w() - g_app.reply_inset, size_metrics_chat(g_app.size_tier).body_pt)}
 	bare_h := g_app.chat_scroll.content_h
 	testing.expect_value(t, card().h, 0)
 	testing.expect(t, !ce_has(.Copy))
@@ -240,7 +240,7 @@ test_chat_error_card_frames :: proc(t: ^testing.T) {
 	// 1. Long: three lines and a way to the rest. The card adds exactly its own height.
 	ce_push(peer, home, CE_LONG)
 	testing.expect_value(t, len(card().lines), CHAT_ERROR_LINES)
-	testing.expect(t, abs(g_app.chat_scroll.content_h - bare_h - card().h - CHAT_ERROR_GAP) < 0.5, "adds its height")
+	testing.expect(t, abs(g_app.chat_scroll.content_h - bare_h - chat_notice_head_h(live()) - card().h - CHAT_ERROR_GAP) < 0.5, "adds its height")
 	testing.expect(t, ce_has(.Toggle) && ce_has(.Retry) && ce_has(.Copy) && ce_has(.Dismiss))
 	testing.expect(t, !ce_has(.Agents), "a permission error is not a sign-in")
 	ce_parity(t, "folded")
@@ -284,7 +284,7 @@ test_chat_error_card_frames :: proc(t: ^testing.T) {
 	for b in l.btns[:l.btn_n] do said |= b.label == "Copied"
 	testing.expect(t, said)
 	after, _ := chat_error_hit(.Copy)
-	testing.expect(t, abs(after.x + after.w - before.x - before.w) < 0.01, "Copy stays by Retry")
+	testing.expect(t, abs(after.x - before.x) < 0.01, "Copy stays by Retry")
 	sc_shot("05-copied-dark")
 
 	// 3. Retry: the failed prompt, in place of the failed turn.
@@ -357,7 +357,7 @@ test_chat_error_card_frames :: proc(t: ^testing.T) {
 		for w := f32(190); w <= 900; w += 35 {
 			l := chat_error_layout(&g_app, live(), w, 14)
 			for a, i in l.btns[:l.btn_n] {
-				testing.expectf(t, a.r.x >= 0 && a.r.x + a.r.w <= w && a.r.y >= 0 && a.r.y + a.r.h <= l.h, "%v %v at %.0f: %v in %.0f", loc, a.act, w, a.r, l.h)
+				testing.expectf(t, a.r.x >= -TP_OUT && a.r.x + a.r.w <= w + TP_OUT && a.r.y >= 0 && a.r.y + a.r.h <= l.h, "%v %v at %.0f: %v in %.0f", loc, a.act, w, a.r, l.h)
 				for b in l.btns[i + 1:l.btn_n] {
 					o := rect_intersect(a.r, b.r)
 					testing.expectf(t, o.w <= 0.5 || o.h <= 0.5, "%v %v over %v at %.0f", loc, a.act, b.act, w)

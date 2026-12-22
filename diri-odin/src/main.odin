@@ -4208,8 +4208,9 @@ measure_chat_content_height :: proc(
 		}
 		cy += setup_cards_height_trailing(live, max(60.0, col_w - reply_inset)) // setup_card.odin
 		cy += limit_banner_h(live) // usage_limit.odin
-		cy += turn_resume_banner_h(app, live, col_w) // turn_resume.odin
-		cy += chat_error_h(app, live, col_w, sm.body_pt) // chat_error_card.odin
+		cy += turn_resume_banner_h(app, live, col_w - reply_inset) // turn_resume.odin
+		cy += chat_notice_head_h(live) // chat_notice.odin
+		cy += chat_error_h(app, live, col_w - reply_inset, sm.body_pt) // chat_error_card.odin
 		cy += queue_chat_height(live, col_w, sm.body_pt) // queue_chat.odin
 		cy += cgo_room(live.id, from, n) // composer_go.odin: only the chat the box is in has any
 	} else if a != nil {
@@ -4646,6 +4647,8 @@ app_frame :: proc "c" (
 		if active_si < 0 {
 			chat_above_pad += fam_line_pad(&g_app, active_live) // family_line.odin
 			chat_above_pad += todo_dock_pad(active_live) // agent_events_ui.odin
+		} else {
+			chat_above_pad += msg_edit_pad(active_live) // message_actions.odin
 		}
 	}
 	model_notice := gemini_banner(active_live, comp_r, chat_above_pad, g_app.locale)
@@ -6852,7 +6855,7 @@ app_frame :: proc "c" (
 		f_col_x, f_col_w := split_body_x(&g_app.split_vis, sp.focused) + f_inset, g_app.split_vis.pane_body_w[sp.focused] - f_inset
 		f_is_chat := sp.panes[sp.focused] >= 0 && sp.panes[sp.focused] < g_app.agent_count && row_kind(&g_app.agents[sp.panes[sp.focused]]) == .Chat
 		anim |= cgo_frame(&g_app, (is_home || active_no_composer || !f_is_chat) ? nil : active_live, true, f_col_x, f_col_w, dt) // composer_go.odin: the focused pane's lines
-		notice_pad := gemini_banner(active_live, comp_r, 0, g_app.locale).pad
+		notice_pad := gemini_banner(active_live, comp_r, 0, g_app.locale).pad + msg_edit_pad(active_live)
 		g_app.split_vis.pane_vp_rects[sp.focused].h = max(0, g_app.split_vis.pane_vp_rects[sp.focused].h - notice_pad)
 		chat_vp = g_app.split_vis.pane_vp_rects[sp.focused]
 		pr := g_app.split_vis.pane_rects[sp.focused]
@@ -7105,6 +7108,7 @@ app_frame :: proc "c" (
 	if canvas_on do canvas_draw(&dl, &g_app, &th, canvas_frame_make(sheet, lay.sidebar_clip_r, width, height, hdr_h, hdr_cy, toolbar_text_x(sheet.x, sb_toggle_r), sb_toggle_r), blocked)
 	live_q0 := dl.count
 	chat_error_frame_begin() // chat_error_card.odin
+	g_msg_act.edit_x_r = {} // message_actions.odin
 	turn_resume_frame_begin() // turn_resume.odin
 	setup_card_frame_begin() // setup_card.odin
 	sheet_mx, sheet_my := mx, my
@@ -7348,6 +7352,11 @@ app_frame :: proc "c" (
 
 				// Bottom composer per pane (focused pane = full interactive composer; unfocused = quiet clickable card)
 				if is_foc {
+					if p_live != nil { // what stands over the box, like the single chat's
+						p_edit := msg_edit_pad(p_live)
+						if p_edit > 0 do msg_edit_draw_notice(&dl, p_comp, p_comp.y, &th, mx, my, blocked) // message_actions.odin
+						gemini_banner_draw(&dl, gemini_banner(p_live, p_comp, p_edit, g_app.locale), &th, mx, my, blocked)
+					}
 					p_ph := comp.busy ? tr(g_app.locale, .Followup_Placeholder) : tr(g_app.locale, .Reply_Placeholder)
 					pc_att_r, pc_mode_r, pc_send_r: Rect
 					p_cgo_r, p_cgo_clip, p_cgo_anim := cgo_box_frame(&g_app, p_comp, dt) // composer_go.odin
@@ -7392,7 +7401,6 @@ app_frame :: proc "c" (
 					}
 					tips_composer(&g_app, pc_att_r, pc_mode_r, pc_send_r, comp, blocked)
 					composer_footer_draw(&dl, &g_app, pc_mode_r, p_comp, p_live, false, cur_model.provider, &th, mx, my, blocked) // permissions, schedule, context
-					if p_live != nil do msg_edit_draw_banner(&dl, p_comp, &th, mx, my, blocked)
 				} else {
 					composer_rest_draw(&dl, &g_app, pi, ai, p_live, p_comp, p_blur, &th) // composer_rest.odin
 				}
@@ -7718,7 +7726,6 @@ app_frame :: proc "c" (
 			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, comp, blocked)
 			composer_footer_draw(&dl, &g_app, drawn_mode_r, comp_r, active_live, is_home, cur_model.provider, &th, mx, my, blocked) // composer_footer.odin
 			home_send_mark_hi(&dl, is_home && active_si < 0)
-			if !is_home do msg_edit_draw_banner(&dl, comp_r, &th, mx, my, blocked)
 			if comp_pane_vis {
 				cua_computer_draw_pane(&dl, &th, active_tid, comp_pane_r, hdr_h, toolbar_corner_rect(sheet, width, sb_toggle_r, hdr_cy), mx, my, blocked)
 			}
