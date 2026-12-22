@@ -1125,7 +1125,9 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 
 	// A session writing to the agent that opened it: that agent gets it like a reply, after its
 	// turn, and the person's chat and follow-up queue don't show it as if they had typed it.
-	if !is_new_thread && len(by) > 0 && len(atts) == 0 && !json_obj_bool(obj, "ask_answer", false) && daemon_child_of(d, by, d.state.threads[tidx].id) {
+	// A steer into a running turn goes the way every steer does.
+	cuts_in := from_tool && req_mode == .Steer && agent_send_busy(d, &d.state.threads[tidx])
+	if !cuts_in && !is_new_thread && len(by) > 0 && len(atts) == 0 && !json_obj_bool(obj, "ask_answer", false) && daemon_child_of(d, by, d.state.threads[tidx].id) {
 		to := strings.clone(d.state.threads[tidx].id, context.temp_allocator)
 		from_model := fam_sender_model(by)
 		if ci := store_find_thread(&d.state, by); ci >= 0 do from_model = d.state.threads[ci].model_id
