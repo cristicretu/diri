@@ -250,7 +250,7 @@ daemon_queue_pump :: proc(d: ^Daemon) {
 
 // For the apps (live_sync_thread): messages wait and nothing is going to send them.
 daemon_queue_held :: proc(d: ^Daemon, th: ^Store_Thread) -> bool {
-	if len(th.queued) == 0 || th.running || th.limit.resume_at != 0 || (th.auto.at != 0 && !th.auto.network) do return false
+	if len(th.queued) == 0 || th.running || th.elsewhere || th.limit.resume_at != 0 || (th.auto.at != 0 && !th.auto.network) do return false
 	ji := daemon_find_job(d, th.id)
 	return ji < 0 || d.jobs[ji].stopped_by_user
 }

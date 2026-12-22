@@ -75,6 +75,47 @@ wl_r_phone :: proc(state: string) {
 	phone_settings_event("phone_state", v.(json.Object))
 }
 
+// The chats from T3 Code, brought over by a daemon that is only its state, and one of them while T3
+// Code's agent is at work on it.
+@(private = "file")
+wl_r_t3 :: proc(home: string) {
+	if g_app.onboarding.active do welcome_close(&g_app)
+	d: Daemon
+	d.listen_fd = -1
+	d.state_path = fmt.aprintf("%s/t3/state.json", wl_r.out)
+	wl_mkdir_all(fmt.tprintf("%s/t3", wl_r.out))
+	store_state_init(&d.state)
+	if !t3_import_begin(&d, fmt.aprintf("%s/.t3", home), home) do return
+	for d.t3.job != nil do t3_tick(&d)
+	st := &g_app.client.state
+	clear(&st.groups)
+	clear(&st.threads)
+	for g in d.state.groups do append(&st.groups, g)
+	for th in d.state.threads do append(&st.threads, th)
+	g_app.client.has_state = true
+	sync_app_from_daemon(&g_app)
+	g_app.sidebar_open = true
+	at := store_find_thread(st, t3_tid("webhooks"))
+	if at < 0 do return
+	for i in 0 ..< g_app.agent_count do if agent_id(&g_app.agents[i]) == st.threads[at].id do select_agent(&g_app, i)
+	wl_r_settle()
+	wl_r_shot("t3-chat")
+	st.threads[at].elsewhere = true
+	append(&st.threads[at].messages, Store_Message{from_user = true, text = strings.clone("Log each retry too")})
+	sync_app_from_daemon(&g_app)
+	wl_r_settle()
+	wl_r_shot("t3-working")
+	append(&st.threads[at].queued, Queued_Message{id = strings.clone("q-1"), prompt = strings.clone("Then open a pull request"), model_id = strings.clone(st.threads[at].model_id)})
+	sync_app_from_daemon(&g_app)
+	for l in ([]Locale{.EN, .ES, .ZH}) do for dark in ([]bool{true, false}) {
+		g_app.locale, g_app.dark_mode = l, dark
+		themes_bump()
+		wl_r_settle(20)
+		wl_r_shot(fmt.tprintf("t3-waits-%v-%s", l, dark ? "dark" : "light"))
+	}
+	g_app.locale, g_app.dark_mode = .EN, true
+}
+
 wl_render_main :: proc(out: string) -> int {
 	os.make_directory(out)
 	home := fmt.aprintf("%s/home", strings.trim_right(out, "/"))
@@ -140,6 +181,7 @@ wl_render_main :: proc(out: string) -> int {
 		fmt.eprintln("render-welcome: no", kind, v, "in the first line")
 	}
 	fl_shot(.Source, int(Wl_Source.Herdr), "line-point-source")
+	fl_shot(.Source, int(Wl_Source.T3), "line-point-t3")
 	fl_shot(.Source, int(Wl_Source.Herdr), "line-source-off", click = true)
 	fl_shot(.Source, int(Wl_Source.Herdr), "line-source-on", click = true)
 	fl_shot(.Theme, int(Theme_Preset.Rose_Pine), "line-point-theme")
@@ -255,6 +297,7 @@ wl_render_main :: proc(out: string) -> int {
 	_ = wl_r_frame({Event{kind = .Key_Down, key = .Menu_Welcome}}, 1.0 / 60)
 	wl_r_settle()
 	wl_r_shot("replay-import")
+	if len(os.get_env("DIRI_RENDER_HOME", context.temp_allocator)) == 0 do wl_r_t3(home)
 
 	fmt.printf("rendered into %s (sessions %d, projects %d)\n", out, g_app.agent_count, g_app.group_count)
 	return 0

@@ -247,6 +247,7 @@ live_takes_input :: proc(th: ^Store_Thread, job: ^Daemon_Job, spec: Model_Spec, 
 
 live_choose :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, cwd: string, steer: bool) -> Send_Choice {
 	ji := daemon_find_job(d, th.id)
+	if ji < 0 || !live_main_busy(&d.jobs[ji]) do if t3_has_it(d, th) do return .Queue // t3_import.odin: another app's agent is on this session
 	if ji < 0 do return send_choose(false, th.running, steer, false, false)
 	job := &d.jobs[ji]
 	return send_choose(true, live_main_busy(job), steer, live_takes_input(th, job, spec, cwd), live_may_lose(th, job))

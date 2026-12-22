@@ -208,12 +208,12 @@ journal_user_line :: proc(r: Journal_User_Rec, allocator := context.temp_allocat
 	return strings.to_string(sb)
 }
 
-journal_simple_line :: proc(kind, tid: string, extra := "", allocator := context.temp_allocator) -> string {
+journal_simple_line :: proc(kind, tid: string, extra := "", allocator := context.temp_allocator, at: i64 = 0) -> string {
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	fmt.sbprintf(&sb, "{{\"r\":\"%s\",\"th\":", kind)
 	json_write_str(&sb, tid)
-	fmt.sbprintf(&sb, ",\"ts\":%d%s}}", diri_now_unix(), extra)
+	fmt.sbprintf(&sb, ",\"ts\":%d%s}}", at > 0 ? at : diri_now_unix(), extra)
 	return strings.to_string(sb)
 }
 
@@ -784,6 +784,7 @@ Jr_Thread :: struct {
 	created, updated:   i64,
 	sids:               [4]string,
 	closed:             bool,
+	imported:           bool, // closed in the app it came from, not here
 	dropped:            bool, // its only messages turned out to belong to another thread id
 	msgs:               [dynamic]^Jr_Msg,
 	order:              int,
@@ -983,6 +984,8 @@ jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object) {
 		t.closed_at = ts
 		t.updated = max(t.updated, ts)
 		t.working = json_obj_bool(obj, "bg", false)
+		t.imported = json_obj_bool(obj, "imp", false)
+		if t.imported do t.dropped = false // brought over again
 		if v := json_obj_str(obj, "title", ""); len(v) > 0 do t.title = strings.clone(v, jr.alloc)
 		if v := json_obj_str(obj, "prompt", ""); len(v) > 0 do t.x_prompt = strings.clone(v, jr.alloc)
 		if v := json_obj_str(obj, "m", ""); len(v) > 0 && len(t.model) == 0 do t.model = strings.clone(v, jr.alloc)
@@ -995,6 +998,8 @@ jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object) {
 			t.closed = false
 			t.working = false
 		}
+	case "f":
+		if t, ok := jr.by_id[tid]; ok do t.dropped = true
 	case "w":
 		if av, aok := obj["j"].(json.Array); aok {
 			for a in av do if m, ok := jr.by_jid[json_val_str(a)]; ok do m.cut = true
@@ -1364,17 +1369,21 @@ journal_thread_state_json :: proc(th: ^Store_Thread) -> string {
 }
 
 // Snapshot + `x` record. `working` = its agent is still running.
-journal_daemon_close_record :: proc(d: ^Daemon, th: ^Store_Thread, working: bool) {
+// `imported`: it was closed in another app, at `at` (t3_import.odin). ⌘⇧T is for what was closed
+// here, and hundreds of them come at once: the caller syncs (journal_daemon_sync).
+journal_daemon_close_record :: proc(d: ^Daemon, th: ^Store_Thread, working: bool, at: i64 = 0, imported := false) {
 	j := &d.journal
 	if !j.ready do return
+	mode: Journal_Sync = imported ? .None : .Fsync
+	ts := at > 0 ? at : diri_now_unix()
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, "{\"r\":\"c\",\"th\":")
 	json_write_str(&sb, th.id)
-	fmt.sbprintf(&sb, ",\"ts\":%d,\"state\":", diri_now_unix())
+	fmt.sbprintf(&sb, ",\"ts\":%d,\"state\":", ts)
 	strings.write_string(&sb, journal_thread_state_json(th))
 	strings.write_byte(&sb, '}')
-	_ = append_or_keep(&j.closed_fd, j.dir, JOURNAL_CLOSED_FILE, strings.to_string(sb), .Fsync, &j.stats)
+	_ = append_or_keep(&j.closed_fd, j.dir, JOURNAL_CLOSED_FILE, strings.to_string(sb), mode, &j.stats)
 
 	first := ""
 	for &m in th.messages {
@@ -1397,7 +1406,19 @@ journal_daemon_close_record :: proc(d: ^Daemon, th: ^Store_Thread, working: bool
 	jw_kv(&meta, "gs", th.gemini_sid)
 	jw_kv(&meta, "ks", th.grok_sid)
 	if working do strings.write_string(&meta, ",\"bg\":true")
-	jd_threads(&d.journal, journal_simple_line("x", th.id, strings.to_string(meta)), .Fsync)
+	if imported do strings.write_string(&meta, ",\"imp\":true")
+	jd_threads(&d.journal, journal_simple_line("x", th.id, strings.to_string(meta), at = ts), mode)
+}
+
+// An imported chat that was taken back: history no longer lists it.
+journal_daemon_forget :: proc(d: ^Daemon, tid: string) {
+	if d.journal.ready do jd_threads(&d.journal, journal_simple_line("f", tid))
+}
+
+journal_daemon_sync :: proc(d: ^Daemon) {
+	if !d.journal.ready do return
+	journal_sync(d.journal.closed_fd, .Fsync, &d.journal.stats)
+	journal_sync(d.journal.threads_fd, .Fsync, &d.journal.stats)
 }
 
 @(private = "file")
@@ -1498,7 +1519,7 @@ journal_daemon_restore_closed :: proc(d: ^Daemon) -> bool {
 	journal_load(&jr, d.journal.dir, true)
 	newest: ^Jr_Thread
 	for jt in jr.threads {
-		if !jt.closed || store_find_thread(&d.state, jt.id) >= 0 do continue
+		if !jt.closed || jt.imported || jt.dropped || store_find_thread(&d.state, jt.id) >= 0 do continue
 		if newest == nil || jt.closed_at >= newest.closed_at do newest = jt
 	}
 	tid := newest != nil ? strings.clone(newest.id, context.temp_allocator) : ""

@@ -431,6 +431,10 @@ Store_Thread :: struct {
 	notify_on_completion:    bool,   // diri_open_session(notify_on_completion=true): wake notify_caller_id when run finishes
 	notify_caller_id:        string, // caller session id to notify when this child session finishes
 	notify_completion_sent:  bool,   // idempotency guard: true once completion notice has been queued
+	// Brought over from T3 Code (t3_import.odin)
+	from_id:                 string, // T3 Code's id for this chat, "" = started here
+	from_at:                 i64,    // T3 Code's time for what is here; -1 = written in here since, it no longer follows
+	elsewhere:               bool,   // T3 Code's agent is in a turn on it: messages wait
 	// In the app only: what of `messages` has arrived (state_tail.odin)
 	wire:                    Thread_Wire,
 	load_from:               int, // messages below this are still to be fetched
@@ -533,6 +537,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.notify_caller_id)
 	delete(t.parent_pending_idxs)
 	delete(t.main_pending_idxs)
+	delete(t.from_id)
 	pending_ask_destroy(&t.pending_ask)
 	approvals_thread_destroy(t)
 	setup_cards_thread_destroy(t)
@@ -929,6 +934,12 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		if t.relay_held do strings.write_string(sb, ",\"relay_held\":true")
 		if t.stopped do strings.write_string(sb, ",\"stopped\":true")
 		if t.cwd_fixed do strings.write_string(sb, ",\"cwd_fixed\":true")
+		if len(t.from_id) > 0 {
+			strings.write_string(sb, ",\"from_id\":")
+			json_write_str(sb, t.from_id)
+			fmt.sbprintf(sb, ",\"from_at\":%d", t.from_at)
+			if t.elsewhere do strings.write_string(sb, ",\"elsewhere\":true")
+		}
 		if len(t.turn_by) > 0 {
 			strings.write_string(sb, ",\"turn_by\":")
 			json_write_str(sb, t.turn_by)
@@ -1316,6 +1327,9 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						notify_on_completion    = json_obj_bool(tobj, "notify_on_completion", false),
 						notify_caller_id        = strings.clone(json_obj_str(tobj, "notify_caller_id", "")),
 						notify_completion_sent  = json_obj_bool(tobj, "notify_completion_sent", false),
+						from_id                 = strings.clone(json_obj_str(tobj, "from_id", "")),
+						from_at                 = json_obj_i64(tobj, "from_at", 0),
+						elsewhere               = json_obj_bool(tobj, "elsewhere", false),
 					}
 					ask_parse_thread_json(tobj, &th)
 					limit_parse_thread_json(tobj, &th) // usage_limit.odin
@@ -2433,6 +2447,9 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		case "notify_on_completion":    th.notify_on_completion, vok = sjp_val_bool(p, false)
 		case "notify_caller_id":        vok = sjp_val_str(p, &th.notify_caller_id)
 		case "notify_completion_sent":  th.notify_completion_sent, vok = sjp_val_bool(p, false)
+		case "from_id":                 vok = sjp_val_str(p, &th.from_id)
+		case "from_at":                 th.from_at, vok = sjp_val_i64(p, 0)
+		case "elsewhere":               th.elsewhere, vok = sjp_val_bool(p, false)
 		// limit_parse_thread_json
 		case "limit_at":                th.limit.resume_at, vok = sjp_val_i64(p, 0)
 		case "network_at":              th.auto.at, vok = sjp_val_i64(p, 0); th.auto.network = true

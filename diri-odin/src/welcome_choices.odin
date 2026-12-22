@@ -9,5 +9,5 @@ Wl_Choices :: struct {
 }
 
 wl_choices_default :: proc() -> Wl_Choices {
-	return Wl_Choices{import_on = {.Diri1 = true, .History = true, .Herdr = true, .Rex = true}}
+	return Wl_Choices{import_on = {.Diri1 = true, .History = true, .T3 = true, .Herdr = true, .Rex = true}}
 }

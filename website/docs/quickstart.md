@@ -6,7 +6,7 @@ You need Diri [installed](/docs/install/) and at least one agent on your Mac, su
 
 ## The first launch
 
-The first time you open Diri, it draws its logo, then opens straight onto a new session. While it does, it brings over your work: sessions from Diri 1.0, past conversations from Claude Code, Codex and Pi, and panes from herdr and Rex. Diri only reads them. Nothing changes in the other apps. If this Mac already has Diri 1.0 sessions, Diri skips the logo and opens with your 1.0 sessions and settings.
+The first time you open Diri, it draws its logo, then opens straight onto a new session. While it does, it brings over your work: sessions from Diri 1.0, past conversations from Claude Code, Codex and Pi, chats from T3 Code, and panes from herdr and Rex. Diri only reads them. Nothing changes in the other apps. If this Mac already has Diri 1.0 sessions, Diri skips the logo and opens with your 1.0 sessions and settings.
 
 A line at the bottom of that first page says what came over:
 
@@ -15,6 +15,16 @@ A line at the bottom of that first page says what came over:
 - Hover a color to preview it on the whole window, and click one to keep it.
 
 The line goes away once you open a session. After that, Diri shows one hint at a time above the bottom of the sidebar, when it becomes useful: after your first answer, how to ask another agent with **@**. Click a hint to try it, or **×** to never see it again. You can turn hints off in Settings › General. Settings has everything else, such as layout, language and [letting agents use your Mac](/docs/computer-use/). To see the logo again, choose **Help › Welcome to Diri**.
+
+## Coming from T3 Code
+
+Your T3 Code chats open in Diri as chats, each in its project and its worktree. The ones you were using are in the sidebar. The ones you had settled or archived, or hadn't touched for two weeks, are in **Session history** (<kbd>⌘</kbd><kbd>Y</kbd>).
+
+- **Go on where you were.** Write in a chat and its agent picks up the same session. If that session is no longer on your Mac, or its worktree is gone, the agent starts from the chat's recent messages instead.
+- **Keep both open.** While an agent is working on a chat in T3 Code, Diri says so. A message you send waits, and goes when that turn ends.
+- **After you write in Diri,** the chat stays in Diri. What you add to it in T3 Code no longer shows here.
+
+If you already use Diri, turn on **Chats from T3 Code** in Settings › General. Turning it off takes the chats back out, except the ones you wrote in. Keyboard shortcuts, themes and accounts don't come over.
 
 ## Start a session
 

@@ -306,6 +306,7 @@ fl_source_name :: proc(s: Wl_Source, loc: Locale) -> string {
 	switch s {
 	case .Diri1:   return WL_COPY[loc][.Src_Diri1]
 	case .History: return FL_COPY[loc][4]
+	case .T3:      return "T3 Code"
 	case .Herdr:   return WL_COPY[loc][.Src_Herdr]
 	case .Rex:     return WL_COPY[loc][.Src_Rex]
 	}

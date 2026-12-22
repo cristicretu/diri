@@ -198,7 +198,6 @@ wn_dir :: proc() -> string {
 	return fmt.tprintf("%s/whats-new", diri_ensure_data_dir())
 }
 
-@(private = "file")
 wn_write_atomic :: proc(path, data: string) -> bool {
 	tmp := fmt.tprintf("%s.tmp", path)
 	if os.write_entire_file(tmp, transmute([]u8)data) != nil do return false

@@ -119,6 +119,7 @@ Daemon :: struct {
 	turn_resume:    Daemon_Turn_Resume, // crash/reboot/OOM/update auto-resume journal (turn_resume.odin)
 	schedules:      Sched_Engine,   // scheduled tasks (schedules_daemon.odin)
 	d1:             D1_Takeover,    // Diri 1.0's schedules move here when it closes (diri1_takeover.odin)
+	t3:             T3_Daemon,      // chats brought over from T3 Code (t3_import.odin)
 	keep_awake:     Keep_Awake,     // Settings › General › Prevent sleep while running (keep_awake.odin)
 	fam_gen:        u32,            // last terminal list sent to clients (term_family.odin)
 }
@@ -865,6 +866,7 @@ daemon_launch_thread_turn :: proc(
 	if tidx < 0 || tidx >= len(d.state.threads) do return
 	th := &d.state.threads[tidx]
 	fam_turn_started(th, turn_by)
+	t3_turn_starts(d, th) // t3_import.odin
 	if daemon_find_job(d, th.id) >= 0 {
 		_ = daemon_supersede_active_job(d, th.id)
 	}
@@ -1665,6 +1667,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "resume_session":
 		daemon_handle_resume_session(d, obj)
+
+	case "t3_import":
+		t3_daemon_op(d, obj) // t3_import.odin
 
 	case "open_session":
 		kind := json_obj_str(obj, "kind", "chat")
@@ -3085,6 +3090,7 @@ daemon_poll_jobs :: proc(d: ^Daemon) {
 		}
 	}
 	daemon_queue_pump(d) // followup_queue.odin
+	t3_tick(d) // t3_import.odin
 	daemon_relay_pump(d) // group_chat.odin: after drains, so the person's queued messages go first
 	remote_turns_sync(d) // remote_chat_adopt.odin
 	journal_daemon_tick(d) // thread_journal.odin
@@ -3099,6 +3105,7 @@ DAEMON_QUIET_MS :: i64(1000)
 // have had no room in the poll list, so nothing wakes the loop for them.
 daemon_wait_ms :: proc(d: ^Daemon, now, busy_ms: i64, full: bool) -> i32 {
 	if len(d.title_jobs) > 0 || len(d.events.pending_debounces) > 0 || len(d.schedules.gates) > 0 do return 25
+	if d.t3.job != nil do return 1
 	if len(d.jobs) == 0 do return 250
 	if full || now - busy_ms < DAEMON_QUIET_MS do return 25
 	for &j in d.jobs do if j.stdout_fd < 0 do return 25

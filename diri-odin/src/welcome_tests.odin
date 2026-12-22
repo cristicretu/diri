@@ -72,6 +72,8 @@ wl_test_notes_reset :: proc() { // welcome_rex_tests.odin too
 	os.remove(wl_diri1_off_path())
 	os.remove(wl_herdr_on_path())
 	os.remove(wl_rex_on_path())
+	g_t3 = {} // t3_import.odin
+	os.remove(fmt.tprintf("%s/t3_import_on", diri_data_dir(context.temp_allocator)))
 }
 
 @(private = "file")

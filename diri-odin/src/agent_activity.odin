@@ -136,8 +136,8 @@ activity_slot_update :: proc(slot: ^Agent_Activity_Slot, t: ^Store_Thread, optim
 	if !running {
 		slot.msg_count = 0
 		slot.source = .None
-		if t != nil && t.background {
-			activity_slot_set(slot, .Working, tr(loc, .Activity_Working)) // subagents or background commands
+		if t != nil && (t.background || t.elsewhere) {
+			activity_slot_set(slot, .Working, tr(loc, .Activity_Working)) // subagents, background commands, or T3 Code
 			return
 		}
 		if optimistic do activity_slot_set(slot, .Thinking, tr(loc, .Activity_Thinking))
