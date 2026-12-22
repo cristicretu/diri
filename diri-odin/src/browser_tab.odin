@@ -61,7 +61,6 @@ Browser_Tab_State :: struct {
 	// Browser panel polish (browser_polish.odin)
 	vp_preset:      Browser_Viewport_Preset,
 	vp_landscape:   bool,
-	pick_mode:      Browser_Pick_Mode,
 }
 
 browser_cstr_len :: proc(buf: []u8) -> int {
@@ -136,7 +135,6 @@ browser_tab_sync_native :: proc(bt: ^Browser_Tab_State, ns: ^Browser_Native_Stat
 		n := min(new_url_len, len(bt.url_buf))
 		copy(bt.url_buf[:n], ns.url[:n])
 		bt.url_len = n
-		bt.pick_mode = .None
 		changed = true
 		if !bt.editing_url {
 			field_clear(&bt.url_field)
@@ -354,8 +352,8 @@ Browser_Toolbar_Geom :: struct {
 	fwd_r:     Rect,
 	reload_r:  Rect,
 	url_r:     Rect,
-	pick_r:    Rect,
-	region_r:  Rect,
+	servers_r: Rect, // running dev servers (browser_servers.odin)
+	annot_r:   Rect, // mark up the page (browser_annotate.odin)
 	vp_r:      Rect,
 	rotate_r:  Rect,
 	ext_r:     Rect,
@@ -371,8 +369,8 @@ Browser_Toolbar_Action :: enum {
 	Stop,
 	Focus_Url,
 	Navigate_Url,
-	Pick_Element,
-	Annotate_Region,
+	Open_Servers_Menu,
+	Annotate,
 	Open_Viewport_Menu,
 	Rotate_Viewport,
 	Open_External,
@@ -416,8 +414,8 @@ compute_browser_toolbar_geom :: proc(pane_vp: Rect, tier: Size_Tier = .Default, 
 		g.rotate_r = alloc_right(&rx, x, min_url_w, btn_sz, btn_gap, btn_y)
 	}
 	g.vp_r = alloc_right(&rx, x, min_url_w, btn_sz, btn_gap, btn_y)
-	g.region_r = alloc_right(&rx, x, min_url_w, btn_sz, btn_gap, btn_y)
-	g.pick_r = alloc_right(&rx, x, min_url_w, btn_sz, btn_gap, btn_y)
+	g.annot_r = alloc_right(&rx, x, min_url_w, btn_sz, btn_gap, btn_y)
+	g.servers_r = alloc_right(&rx, x, min_url_w, btn_sz, btn_gap, btn_y)
 
 	url_w := max(40.0, rx - 8.0 - x)
 	g.url_r = Rect{x, url_y, url_w, url_h}
@@ -453,13 +451,10 @@ browser_toolbar_hit_test :: proc(g: Browser_Toolbar_Geom, bt: ^Browser_Tab_State
 	if rect_contains(g.url_r, mx, my) {
 		return .Focus_Url
 	}
-	if g.pick_r.w > 0 && rect_contains(g.pick_r, mx, my) {
+	if g.servers_r.w > 0 && rect_contains(g.servers_r, mx, my) do return .Open_Servers_Menu
+	if g.annot_r.w > 0 && rect_contains(g.annot_r, mx, my) {
 		if !has_page do return .None
-		return .Pick_Element
-	}
-	if g.region_r.w > 0 && rect_contains(g.region_r, mx, my) {
-		if !has_page do return .None
-		return .Annotate_Region
+		return .Annotate
 	}
 	if g.vp_r.w > 0 && rect_contains(g.vp_r, mx, my) {
 		return .Open_Viewport_Menu
@@ -481,8 +476,8 @@ browser_toolbar_cursor :: proc(g: Browser_Toolbar_Geom, bt: ^Browser_Tab_State, 
 	if rect_contains(g.back_r, mx, my) && (bt == nil || bt.can_go_back) do return .Pointer
 	if rect_contains(g.fwd_r, mx, my) && (bt == nil || bt.can_go_forward) do return .Pointer
 	if rect_contains(g.reload_r, mx, my) || rect_contains(g.ext_r, mx, my) do return .Pointer
-	if (g.pick_r.w > 0 && rect_contains(g.pick_r, mx, my)) ||
-	   (g.region_r.w > 0 && rect_contains(g.region_r, mx, my)) ||
+	if (g.servers_r.w > 0 && rect_contains(g.servers_r, mx, my)) ||
+	   (g.annot_r.w > 0 && rect_contains(g.annot_r, mx, my)) ||
 	   (g.vp_r.w > 0 && rect_contains(g.vp_r, mx, my)) ||
 	   (g.rotate_r.w > 0 && rect_contains(g.rotate_r, mx, my)) {
 		return .Pointer
@@ -598,8 +593,8 @@ draw_browser_nav_btn :: proc(
 }
 
 // Draws the sleek minimal Fluid Functionalism Browser toolbar (Back, Forward, Reload/Stop,
-// editable URL pill with animated loading progress bar, Pick element, Annotate region,
-// Viewport presets + Rotate, Float preview, Open External) plus a dark-safe backdrop /
+// editable URL pill with animated loading progress bar, Dev servers, Annotate, Viewport presets +
+// Rotate, Open External) plus a dark-safe backdrop /
 // framed viewport / new-tab / error card inside `webview_r`.
 draw_browser_toolbar :: proc(
 	dl: ^Draw_List,
@@ -738,15 +733,15 @@ draw_browser_toolbar :: proc(
 		}
 	}
 
-	// Right controls: Pick element, Annotate region, Viewport preset (+ Rotate), Open external
+	// Right controls: Dev servers, Annotate, Viewport preset (+ Rotate), Open external
 	has_page := bt != nil && browser_tab_shows_page(bt)
-	pick_hov := !blocked && geom.pick_r.w > 0 && rect_contains(geom.pick_r, mx, my)
-	reg_hov := !blocked && geom.region_r.w > 0 && rect_contains(geom.region_r, mx, my)
+	srv_hov := !blocked && geom.servers_r.w > 0 && rect_contains(geom.servers_r, mx, my)
+	ann_hov := !blocked && geom.annot_r.w > 0 && rect_contains(geom.annot_r, mx, my)
 	vp_hov := !blocked && geom.vp_r.w > 0 && rect_contains(geom.vp_r, mx, my)
 	rot_hov := !blocked && geom.rotate_r.w > 0 && rect_contains(geom.rotate_r, mx, my)
 
-	draw_browser_nav_btn(dl, geom.pick_r, i32(UI_Icon.Pick_Element), has_page, pick_hov, th, 13.0, bt != nil && bt.pick_mode == .Element)
-	draw_browser_nav_btn(dl, geom.region_r, i32(UI_Icon.Annotate_Region), has_page, reg_hov, th, 13.0, bt != nil && bt.pick_mode == .Region)
+	draw_browser_nav_btn(dl, geom.servers_r, i32(UI_Icon.Server), true, srv_hov, th, 13.0, browser_srv_menu_is_for(bt))
+	draw_browser_nav_btn(dl, geom.annot_r, i32(UI_Icon.Pen), has_page, ann_hov, th, 13.0, annot_is_on(bt))
 	vp_icon := bt != nil ? browser_viewport_icon(bt.vp_preset) : UI_Icon.Viewport_Fill
 	draw_browser_nav_btn(dl, geom.vp_r, i32(vp_icon), true, vp_hov, th, 13.0, bt != nil && bt.vp_preset != .Fill)
 	if geom.rotate_r.w > 0 {

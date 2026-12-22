@@ -74,6 +74,7 @@ Remote_Registry :: struct {
 	links:         [dynamic]Remote_Term_Link,
 	closed:        [dynamic]string, // sids closed here: never re-adopted from a host list
 	machine:       int,             // new sessions: 0 = this Mac, i+1 = hosts[i]
+	cloud:         bool,            // new sessions: Claude's cloud, while machine = 0 (remote_cloud.odin)
 	scope_machine: int,             // sidebar filter: 0 = all, 1 = this Mac, i+2 = hosts[i]
 	origins:       map[string]Remote_Origin, // by project folder
 	checkout_pill: Rect, // last ⌘T checkout pill (headless probes click it)

@@ -383,31 +383,36 @@ cua_live_extract_url_title :: proc(ctx: ^Mcp_Context, surface, payload: string, 
 			url = strings.clone(t.last_url, allocator)
 		}
 	}
+	page: string
+	title, page = cua_live_parse_header(surface, payload, allocator)
+	if len(url) == 0 do url = page
+	return
+}
+
+// What a tool result's own header line says is on screen: `[tab:ABC] Title | https://example.com`,
+// `[win:123] Title | App | seq=4`. Hints are bracketed too, and some headers name no title
+// ("no changes", "screenshot 1280x800 jpeg"): those give "" and the pane keeps the last one.
+cua_live_parse_header :: proc(surface, payload: string, allocator := context.temp_allocator) -> (title, url: string) {
+	NOT_TITLES := [?]string{"no changes", "diff ", "screenshot", "filmstrip ", "console (", "spatial find", "@"}
 	it := payload
 	for line in strings.split_lines_iterator(&it) {
 		t := strings.trim_space(line)
 		if !strings.has_prefix(t, "[") do continue
 		cb := strings.index_byte(t, ']')
-		if cb <= 0 || cb + 1 >= len(t) do continue
-		rest := strings.trim_space(t[cb + 1:])
-		if bar := strings.index(rest, " | "); bar >= 0 {
-			lhs := strings.trim_space(rest[:bar])
-			rhs := strings.trim_space(rest[bar + 3:])
-			if lhs == "changed" {
-				if bar2 := strings.index(rhs, " | "); bar2 >= 0 {
-					title = strings.clone(strings.trim_space(rhs[:bar2]), allocator)
-					if len(url) == 0 do url = strings.clone(strings.trim_space(rhs[bar2 + 3:]), allocator)
-				} else {
-					title = strings.clone(rhs, allocator)
-				}
-			} else {
-				title = strings.clone(lhs, allocator)
-				if len(url) == 0 && (strings.has_prefix(rhs, "http://") || strings.has_prefix(rhs, "https://")) {
-					url = strings.clone(rhs, allocator)
-				}
+		// A remote surface (`r:<host>:tab:1`) goes by its own name there.
+		if cb < 2 || strings.index_byte(t[:cb], ':') < 0 || !strings.has_suffix(surface, t[1:cb]) do continue
+		rest := strings.trim_prefix(strings.trim_space(t[cb + 1:]), "changed | ")
+		first := true
+		for part in strings.split_iterator(&rest, " | ") {
+			v := strings.trim_space(part)
+			if strings.has_prefix(v, "http://") || strings.has_prefix(v, "https://") {
+				if len(url) == 0 do url = strings.clone(v, allocator)
+			} else if first {
+				named := true
+				for n in NOT_TITLES do if strings.has_prefix(v, n) do named = false
+				if named do title = strings.clone(v, allocator)
 			}
-		} else {
-			title = strings.clone(rest, allocator)
+			first = false
 		}
 		break
 	}

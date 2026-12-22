@@ -300,13 +300,18 @@ effort_clamp :: proc(spec: Model_Spec, e: Effort_Level) -> Effort_Level {
 	return e in spec.efforts ? e : .Default
 }
 
-// Composer trigger text: the model name, then its speed and its level when they aren't the standard ones.
+// What a level costs, said while it is chosen. Claude's own words for Max: no plan publishes a number.
+effort_usage_note :: proc(spec: Model_Spec, e: Effort_Level) -> string {
+	return spec.provider == .Claude && e == .Max ? "Uses your limits faster than High" : ""
+}
+
+// Composer trigger text: the model name, then its level and its speed when they aren't the standard
+// ones, in the order the picker says them.
 model_trigger_label :: proc(spec: Model_Spec) -> string {
 	label := spec.label
+	if e := effort_for_spec(spec); e != .Default && e != spec.default_effort do label = fmt.tprintf("%s · %s", label, effort_label(e))
 	if t, fast := speed_for_spec(spec); fast do label = fmt.tprintf("%s · %s", label, t.name) // codex_modes.odin
-	e := effort_for_spec(spec)
-	if e == .Default || e == spec.default_effort do return label
-	return fmt.tprintf("%s · %s", label, effort_label(e))
+	return label
 }
 
 // Steps reasoning effort down (dir < 0) or up (dir > 0) through the levels `spec` supports.
@@ -335,13 +340,14 @@ effort_step :: proc(spec: Model_Spec, dir: int) -> (next: Effort_Level, changed:
 
 @(private = "file")
 g_effort_toast: struct {
-	buf:   [64]u8,
+	buf:   [80]u8,
 	n:     int,
 	timer: f32,
 }
 
-effort_toast_show :: proc(e: Effort_Level) {
+effort_toast_show :: proc(e: Effort_Level, spec: Model_Spec = {}) {
 	lbl := fmt.bprintf(g_effort_toast.buf[:], "%s effort", effort_label(e))
+	if len(effort_usage_note(spec, e)) > 0 do lbl = fmt.bprintf(g_effort_toast.buf[:], "%s effort uses your limits faster", effort_label(e))
 	g_effort_toast.n = len(lbl)
 	g_effort_toast.timer = 1.15
 }

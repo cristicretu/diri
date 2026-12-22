@@ -219,8 +219,8 @@ test_codex_persistent_ops :: proc(t: ^testing.T) {
 	testing.expect_value(t, strings.to_string(sb), "")
 }
 
-// The picker's words for a model: Codex has its speed (when the CLI lists one) and Persistent; Claude
-// Code Mode; Gemini none. The speed says what a click turns on, with room for its longest name.
+// The picker's words for a model: Codex has Persistent and its speed (when the CLI lists one) after
+// the level; Gemini none. The speed says what a click turns on, with room for its longest name.
 @(test)
 test_codex_picker_switches :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
@@ -232,25 +232,31 @@ test_codex_picker_switches :: proc(t: ^testing.T) {
 	g_app.client.has_state = false
 	defer g_app.client.has_state = had
 
-	sw, n := mln_switches(model_spec_by_id("gpt-6.2-sol"))
-	if !testing.expect_value(t, n, 2) do return
-	testing.expect(t, sw[0].kind == .Persistent && !sw[0].on && sw[0].text == "Persistent")
-	testing.expect(t, sw[1].kind == .Speed && !sw[1].on && sw[1].text == "Fast" && sw[1].most == "Ultrafast")
-	testing.expect_value(t, sw[1].tip, "2x speed, increased usage")
-	testing.expect(t, !model_chip(model_spec_by_id("gpt-6.2-sol"), true).code, "all off: the composer says nothing")
+	sol := model_spec_by_id("gpt-6.2-sol")
+	offered, on, _ := mln_modes_for(sol)
+	testing.expect_value(t, offered, Mln_Modes{.Persistent, .Speed})
+	testing.expect_value(t, on, Mln_Modes{})
+	testing.expect_value(t, mln_mode_label(sol, .Persistent), "Persistent")
+	testing.expect_value(t, mln_mode_label(sol, .Speed), "Fast")
+	testing.expect_value(t, speed_longest_name(sol), "Ultrafast")
+	testing.expect_value(t, mln_mode_tip(sol, .Speed, .None), "2x speed, increased usage")
+	testing.expect_value(t, model_chip(sol, true).modes, Mln_Modes{}) // all off: the composer says nothing
 
-	speed_cycle(model_spec_by_id("gpt-6.2-sol"))
+	speed_cycle(sol)
 	speed_cycle(model_spec_by_id("gpt-6.2-sol"))
 	g_codex_persistent_draft = true
-	sw, n = mln_switches(model_spec_by_id("gpt-6.2-sol"))
-	testing.expect(t, sw[1].on && sw[1].text == "Ultrafast" && sw[0].on)
-	testing.expect(t, model_chip(model_spec_by_id("gpt-6.2-sol"), true).code)
-	testing.expect(t, !model_chip(model_spec_by_id("gpt-6.2-sol")).code, "only the composer in use")
+	sol = model_spec_by_id("gpt-6.2-sol")
+	_, on, _ = mln_modes_for(sol)
+	testing.expect_value(t, on, Mln_Modes{.Persistent, .Speed})
+	testing.expect_value(t, mln_mode_label(sol, .Speed), "Ultrafast")
+	testing.expect_value(t, model_chip(sol, true).modes, Mln_Modes{.Persistent, .Speed})
+	testing.expect_value(t, model_chip(sol).modes, Mln_Modes{}) // only the composer in use
+	testing.expect(t, !model_chip(sol, true).code, "Code Mode is Claude's")
 
-	sw, n = mln_switches(model_spec_by_id("gpt-6.1-terra")) // no faster tier
-	testing.expect(t, n == 1 && sw[0].kind == .Persistent)
-	_, n = mln_switches(model_spec_by_id("gemini-4-neon-high"))
-	testing.expect_value(t, n, 0)
+	offered, _, _ = mln_modes_for(model_spec_by_id("gpt-6.1-terra")) // no faster tier
+	testing.expect_value(t, offered, Mln_Modes{.Persistent})
+	offered, _, _ = mln_modes_for(model_spec_by_id("gemini-4-neon-high"))
+	testing.expect_value(t, offered, Mln_Modes{})
 }
 
 // The words in the picker, dark and light, over a Codex chat: a click on the speed goes Fast,
@@ -312,13 +318,7 @@ test_codex_modes_picker_frames :: proc(t: ^testing.T) {
 		g, _ := model_line_row(SOL)
 		return g
 	}
-	// Where switch `k` of the row stands.
-	at :: proc(k: int) -> Rect {
-		g := row()
-		x := g.code.x - 3
-		for i in 0 ..< k do x += mln_sw_w(g.sw[i])
-		return Rect{x, g.code.y, mln_sw_w(g.sw[k]), g.code.h}
-	}
+	at :: proc(m: Mln_Mode) -> Rect {return row().modes[m]}
 	click :: proc(r: Rect) {
 		x, y := r.x + r.w * 0.6, r.y + r.h * 0.5
 		sc_frame(Event{kind = .Mouse_Move, x = x, y = y})
@@ -347,14 +347,17 @@ test_codex_modes_picker_frames :: proc(t: ^testing.T) {
 
 		open()
 		g := row()
-		if !testing.expectf(t, g.sw_n == 2 && g.sw[0].kind == .Persistent && g.sw[1].kind == .Speed, "Persistent and the speed beside the name: %d", g.sw_n) do return
-		SPEED :: 1
-		PERSIST :: 0
+		if !testing.expect(t, g.modes[.Persistent].w > 0 && g.modes[.Speed].w > 0, "Persistent and the speed after the level") do return
+		testing.expect(t, g.modes[.Persistent].x > g.line.x + g.line.w && g.modes[.Speed].x > g.modes[.Persistent].x, "in that order, past the line")
+		SPEED :: Mln_Mode.Speed
+		PERSIST :: Mln_Mode.Persistent
 		line_x := g.line.x
+		speed_r := g.modes[.Speed]
 		sc_shot("01-off")
 		click(at(SPEED))
 		testing.expect_value(t, speed_selected(.Codex), "priority")
-		testing.expect_value(t, row().line.x, line_x) // room was kept for the longest name
+		testing.expect_value(t, row().line.x, line_x)
+		testing.expect_value(t, row().modes[.Speed], speed_r) // room was kept for the longest name
 		sc_shot("02-fast")
 		click(at(SPEED))
 		testing.expect_value(t, speed_selected(.Codex), "ultrafast")
@@ -380,7 +383,7 @@ test_codex_modes_picker_frames :: proc(t: ^testing.T) {
 		sc_frame(Event{kind = .Key_Down, key = .Escape})
 		sc_frame(Event{kind = .Mouse_Move, x = 900, y = 200}) // no tooltip over the composer
 		sc_settle(40)
-		testing.expect(t, model_chip(model_current(&g_app), true).code, "the composer says what is on")
+		testing.expect_value(t, model_chip(model_current(&g_app), true).modes, Mln_Modes{.Persistent, .Speed}) // the composer says what is on
 		sc_shot("06-composer")
 	}
 }

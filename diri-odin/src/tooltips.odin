@@ -81,12 +81,14 @@ Tip_Frame :: struct {
 	cand_r:    Rect,
 	cand_lbl:  string,
 	cand_sc:   string,
+	cand_up:   bool,
 	// What is shown (copied: it outlives the frame while fading out)
 	text:      [160]u8,
 	text_n:    int,
 	sc:        [32]u8,
 	sc_n:      int,
 	anchor:    Rect,
+	up:        bool, // above its control: a note that stays up, kept off what is below it
 	vis:       Spring,
 	// Web pages showing this frame. They are native views above everything drawn here.
 	pages:     [4]Rect,
@@ -125,15 +127,17 @@ tip :: proc(r: Rect, label: string, shortcut := "", key := 0, blocked := false) 
 	g_tip.cand_r = r
 	g_tip.cand_lbl = label
 	g_tip.cand_sc = key_label(shortcut)
+	g_tip.cand_up = false
 }
 
 // Same, for a control that already computed its own hover (with its own blocking rules).
-tip_hov :: proc(hov: bool, r: Rect, label: string, shortcut := "", key := 0) {
+tip_hov :: proc(hov: bool, r: Rect, label: string, shortcut := "", key := 0, up := false) {
 	if !hov || len(label) == 0 do return
 	g_tip.cand_id = tip_hash(label, key)
 	g_tip.cand_r = r
 	g_tip.cand_lbl = label
 	g_tip.cand_sc = key_label(shortcut)
+	g_tip.cand_up = up
 }
 
 // Runs the timing machine. `pressed` = the mouse button is down. Returns true while animating.
@@ -145,6 +149,7 @@ tip_frame_end :: proc(now: f64, dt: f32, pressed: bool) -> bool {
 		t.text_n = copy(t.text[:], t.cand_lbl)
 		t.sc_n = copy(t.sc[:], t.cand_sc)
 		t.anchor = t.cand_r
+		t.up = t.cand_up
 		t.vis.target = 1
 		if t.m.instant do t.vis = spring_init(1)
 	} else {
@@ -158,9 +163,9 @@ TIP_PT :: f32(11.5)
 TIP_H :: f32(24.0)
 TIP_GAP :: f32(6.0)
 
-// Places the tooltip below its control, above when that would leave the window or go behind a web
-// page; never over it.
-tip_place :: proc(anchor: Rect, w, h, vp_w, vp_h: f32, pages: []Rect = nil) -> Rect {
+// Places the tooltip below its control (above if `up`), above when that would leave the window or go
+// behind a web page; never over it.
+tip_place :: proc(anchor: Rect, w, h, vp_w, vp_h: f32, pages: []Rect = nil, up := false) -> Rect {
 	behind_page :: proc(r: Rect, pages: []Rect) -> bool {
 		for p in pages {
 			if r.x < p.x + p.w && p.x < r.x + r.w && r.y < p.y + p.h && p.y < r.y + r.h do return true
@@ -170,7 +175,9 @@ tip_place :: proc(anchor: Rect, w, h, vp_w, vp_h: f32, pages: []Rect = nil) -> R
 	x := clamp(anchor.x + (anchor.w - w) * 0.5, 8.0, max(8.0, vp_w - w - 8.0))
 	y := anchor.y + anchor.h + TIP_GAP
 	above := anchor.y - h - TIP_GAP
-	if y + h > vp_h - 8.0 {
+	if up && above >= 8 {
+		y = above
+	} else if y + h > vp_h - 8.0 {
 		y = above
 	} else if behind_page({x, y, w, h}, pages) && above >= 0 && !behind_page({x, above, w, h}, pages) {
 		y = above
@@ -186,7 +193,7 @@ draw_tip :: proc(dl: ^Draw_List, vp_w, vp_h: f32, th: ^Theme) {
 	sc := string(t.sc[:t.sc_n])
 	lw := measure_text(lbl, TIP_PT, .Regular)
 	sw: f32 = len(sc) > 0 ? measure_text(sc, TIP_PT, .Regular) + 8.0 : 0
-	r := tip_place(t.anchor, lw + sw + 18.0, TIP_H, vp_w, vp_h, t.pages[:t.page_n])
+	r := tip_place(t.anchor, lw + sw + 18.0, TIP_H, vp_w, vp_h, t.pages[:t.page_n], t.up)
 	if !t.m.instant do r = rect_scale_center(r, 0.96 + 0.04 * a)
 	bg := th.tooltip_bg
 	bg[3] *= a
@@ -275,7 +282,7 @@ test_tip_place_stays_off_web_pages :: proc(t: ^testing.T) {
 		low := compute_browser_toolbar_geom(Rect{260, 430, 732, 360}, tier, true)
 		pages := [2]Rect{up.webview_r, low.webview_r}
 		for g in ([2]Browser_Toolbar_Geom{up, low}) {
-			for b in ([8]Rect{g.back_r, g.fwd_r, g.reload_r, g.pick_r, g.region_r, g.vp_r, g.rotate_r, g.ext_r}) {
+			for b in ([8]Rect{g.back_r, g.fwd_r, g.reload_r, g.servers_r, g.annot_r, g.vp_r, g.rotate_r, g.ext_r}) {
 				testing.expect(t, b.w > 0)
 				r := tip_place(b, 190, TIP_H, W, H, pages[:])
 				testing.expect(t, !hits(r, pages[0]) && !hits(r, pages[1]), "clear of both pages")
@@ -305,8 +312,8 @@ test_browser_buttons_say_what_they_do :: proc(t: ^testing.T) {
 	testing.expect_value(t, offered(g, g.fwd_r), "Forward")
 	testing.expect_value(t, offered(g, g.reload_r), "Reload")
 	testing.expect_value(t, offered(g, g.reload_r, true), "Stop loading")
-	testing.expect_value(t, offered(g, g.pick_r), "Pick an element for the chat")
-	testing.expect_value(t, offered(g, g.region_r), "Screenshot an area for the chat")
+	testing.expect_value(t, offered(g, g.servers_r), "Dev servers")
+	testing.expect_value(t, offered(g, g.annot_r), "Mark up the page for the chat")
 	testing.expect_value(t, offered(g, g.vp_r), "Screen size")
 	testing.expect_value(t, offered(g, g.rotate_r), "Rotate")
 	testing.expect_value(t, offered(g, g.ext_r), "Open in default browser")
@@ -362,8 +369,8 @@ tips_browser :: proc(geom: Browser_Toolbar_Geom, loading, blocked: bool) {
 	tip(geom.back_r, tip_tr(.Tip_Back), "", 0, blocked)
 	tip(geom.fwd_r, tip_tr(.Tip_Forward), "", 0, blocked)
 	tip(geom.reload_r, tip_tr(loading ? .Tip_Stop_Loading : .Tip_Reload), "", 0, blocked)
-	if geom.pick_r.w > 0 do tip(geom.pick_r, tip_tr(.Tip_Browser_Pick), "", 410, blocked)
-	if geom.region_r.w > 0 do tip(geom.region_r, tip_tr(.Tip_Browser_Region), "", 411, blocked)
+	if geom.servers_r.w > 0 do tip(geom.servers_r, tip_tr(.Tip_Browser_Servers), "", 410, blocked)
+	if geom.annot_r.w > 0 do tip(geom.annot_r, tip_tr(.Tip_Browser_Annotate), "", 411, blocked)
 	if geom.vp_r.w > 0 do tip(geom.vp_r, tip_tr(.Tip_Browser_Size), "", 412, blocked)
 	if geom.rotate_r.w > 0 do tip(geom.rotate_r, tip_tr(.Tip_Browser_Rotate), "", 413, blocked)
 	if !blocked && rect_contains(geom.ext_r, g_tip.mx, g_tip.my) do tip(geom.ext_r, tip_open_external())

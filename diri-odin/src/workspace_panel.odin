@@ -353,6 +353,10 @@ Workspace_Inspect_State :: struct {
 	session_only:     bool,   // totals cover only files that changed since this session began
 	from_thread_pr:   bool,   // folder is the shared checkout; values come from the thread's own PR
 	pr_only:          bool,   // that PR's branch has no local checkout: counts are GitHub's PR totals
+	memory_buf:       [512]u8, // Claude's notes on this project, and the one to open (claude_memory.odin)
+	memory_len:       int,
+	memory_note_buf:  [128]u8,
+	memory_note_len:  int,
 	scanned_at_sec:   f64,
 	loading:          bool,
 	pr_review_buf:      [24]u8, // tracked PR's review decision (pr_tracking.odin)
@@ -682,6 +686,8 @@ workspace_inspect_cwd_bg :: proc(cwd: string, out: ^Workspace_Inspect_State) {
 	// 2. Preferred installed editor.
 	out.editor_label_len, out.editor_app_len, out.editor_id_len = workspace_detect_editor(out.editor_label_buf[:], out.editor_app_buf[:], out.editor_id_buf[:])
 	if len(clean) == 0 || !os.exists(clean) do return
+	common_dir := ""
+	defer claude_memory_inspect_bg(clean, common_dir, out)
 
 	git := workspace_find_bin("git")
 	if len(git) == 0 do return
@@ -704,6 +710,7 @@ workspace_inspect_cwd_bg :: proc(cwd: string, out: ^Workspace_Inspect_State) {
 	branch := string(out.branch_buf[:out.branch_len])
 	if dirs, dok := ws_run(clean, {git, "rev-parse", "--path-format=absolute", "--git-common-dir", "--absolute-git-dir"}); dok {
 		nl := strings.index_byte(dirs, '\n')
+		if nl > 0 do common_dir = strings.trim_right(dirs[:nl], "\r")
 		out.shared = nl > 0 && strings.trim_right(dirs[:nl], "\r") == dirs[nl + 1:]
 	}
 

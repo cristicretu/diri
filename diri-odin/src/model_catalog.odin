@@ -43,9 +43,11 @@ Model_Entry :: struct {
 	id, label, short: string,
 	provider:         Agent_Provider,
 	listed:           bool, // shown in the picker; unlisted entries only name known IDs
+	more:             bool, // listed, but the CLI keeps it apart from the ones it offers first
 	efforts:          Effort_Set,
 	default_effort:   Effort_Level,
 	tiers:            []Model_Tier,
+	supports:         Model_Supports, // claude_modes.odin
 }
 
 // Whose list it is and when it was read. The hashes name an account and a CLI build without
@@ -103,8 +105,8 @@ model_logo_for_provider :: proc(p: Agent_Provider) -> Logo_Kind {
 	return .Claude
 }
 
-// Builds a bank: listed entries first (in provider order), then every other entry for name
-// lookups. An ID is kept once.
+// Builds a bank: listed entries first (in provider order, each one's "More models" after its others),
+// then every other entry for name lookups. An ID is kept once.
 model_bank_build :: proc(per: ^[Agent_Provider][dynamic]Model_Entry, status: [Agent_Provider]Model_Provider_Status, fetched_at: i64, allocator := context.allocator) -> ^Model_Bank {
 	total := 0
 	for p in Agent_Provider do total += len(per[p])
@@ -112,10 +114,10 @@ model_bank_build :: proc(per: ^[Agent_Provider][dynamic]Model_Entry, status: [Ag
 	seen := make(map[string]bool, total * 2, context.temp_allocator)
 	listed, text, ntiers := 0, 0, 0
 	for pass in 0 ..< 2 {
-		for p in Agent_Provider {
+		for p in Agent_Provider do for more in 0 ..< (pass == 0 ? 2 : 1) {
 			for e_in in per[p] {
 				e := e_in
-				if e.listed != (pass == 0) || len(e.id) == 0 || e.id in seen do continue
+				if e.listed != (pass == 0) || (pass == 0 && e.more != (more == 1)) || len(e.id) == 0 || e.id in seen do continue
 				seen[e.id] = true
 				if len(e.label) == 0 do e.label = e.id
 				if len(e.short) == 0 do e.short = e.label
@@ -159,6 +161,8 @@ model_bank_build :: proc(per: ^[Agent_Provider][dynamic]Model_Entry, status: [Ag
 			efforts  = e.efforts,
 			default_effort = e.default_effort,
 			tiers    = own,
+			supports = e.supports,
+			more     = e.listed && e.more,
 		}
 	}
 	return b
@@ -196,14 +200,13 @@ model_bank_entries :: proc(b: ^Model_Bank, p: Agent_Provider, out: ^[dynamic]Mod
 	for i in 0 ..< b.count {
 		s := b.specs[i]
 		if s.provider != p do continue
-		append(out, Model_Entry{id = s.id, label = s.label, short = s.short, provider = p, listed = i < b.listed, efforts = s.efforts, default_effort = s.default_effort, tiers = s.tiers})
+		append(out, Model_Entry{id = s.id, label = s.label, short = s.short, provider = p, listed = i < b.listed, more = s.more, efforts = s.efforts, default_effort = s.default_effort, supports = s.supports, tiers = s.tiers})
 	}
 }
 
 // ── Source parsers (pure; strings are allocated with `allocator`) ───────────
 
 // The body of Claude's answer to the `initialize` request. Temp memory.
-@(private = "file")
 models_claude_init_response :: proc(text: string) -> (body: json.Object, ok: bool) {
 	rest := text
 	for line in strings.split_lines_iterator(&rest) {
@@ -220,6 +223,61 @@ models_claude_init_response :: proc(text: string) -> (body: json.Object, ok: boo
 	return nil, false
 }
 
+// Can Claude run workflows here? It says so of the model it would start with, in its answer to
+// `get_settings`. The models that can are those with the Extra high level, which is how Claude's own
+// app picks them, so a starting model without that level says nothing about the others.
+@(private = "file")
+models_claude_workflows :: proc(text: string) -> bool {
+	rest := text
+	for line in strings.split_lines_iterator(&rest) {
+		if !strings.contains(line, `"ultracodeAvailable"`) do continue
+		val, jerr := json.parse_string(line, allocator = context.temp_allocator)
+		if jerr != .None do continue
+		root, _ := val.(json.Object)
+		resp, _ := root["response"].(json.Object)
+		body, _ := resp["response"].(json.Object)
+		applied, _ := body["applied"].(json.Object)
+		if _, has := applied["ultracodeAvailable"]; !has do continue
+		if json_obj_bool(applied, "ultracodeAvailable", false) do return true
+		eff, _ := body["effective"].(json.Object)
+		if json_obj_bool(eff, "disableWorkflows", false) || !json_obj_bool(eff, "enableWorkflows", true) do return false
+		return !models_claude_has_xhigh(text, json_obj_str(applied, "model", ""))
+	}
+	return false
+}
+
+@(private = "file")
+models_claude_has_xhigh :: proc(text, id: string) -> bool {
+	inner, _ := models_claude_init_response(text)
+	marr, _ := inner["models"].(json.Array)
+	for item in marr {
+		m, _ := item.(json.Object)
+		if json_obj_str(m, "resolvedModel", json_obj_str(m, "value", "")) != id do continue
+		levels, _ := m["supportedEffortLevels"].(json.Array)
+		for l in levels do if s, is_s := l.(json.String); is_s && s == "xhigh" do return true
+	}
+	return false // not on the list: an older model
+}
+
+// Whether the CLI named this model itself, rather than Diri adding it (models_claude_add_other).
+models_claude_named :: proc(text, id: string) -> bool {
+	inner, _ := models_claude_init_response(text)
+	marr, _ := inner["models"].(json.Array)
+	for item in marr {
+		m, _ := item.(json.Object)
+		if json_obj_str(m, "resolvedModel", "") == id || json_obj_str(m, "value", "") == id do return true
+	}
+	return false
+}
+
+// Claude's answer when it was started on a model with Fast asked for: does that model have it?
+models_claude_fast_answer :: proc(text: string) -> bool {
+	body, ok := models_claude_init_response(text)
+	if !ok do return false
+	state := json_obj_str(body, "fast_mode_state", "off")
+	return state == "on" || state == "cooldown"
+}
+
 // True only when Claude says so: no token, no email, and its own API rather than a cloud's. It
 // still lists a generic set of models then.
 models_claude_signed_out :: proc(text: string) -> bool {
@@ -232,7 +290,7 @@ models_claude_signed_out :: proc(text: string) -> bool {
 }
 
 // Claude: NDJSON output of `claude -p --input-format stream-json --output-format stream-json`
-// after an `initialize` control request. Models without `overflow` are the picker list; the
+// after an `initialize` control request. The ones it marks `overflow` go under "More models"; the
 // `default` pseudo-entry is skipped. Short aliases (`opus`) name their resolved model.
 models_parse_claude_init :: proc(text: string, out: ^[dynamic]Model_Entry, allocator := context.allocator) -> bool {
 	inner, answered := models_claude_init_response(text)
@@ -240,6 +298,7 @@ models_parse_claude_init :: proc(text: string, out: ^[dynamic]Model_Entry, alloc
 		marr, is_arr := inner["models"].(json.Array)
 		if !is_arr do return false
 		start := len(out)
+		workflows := models_claude_workflows(text)
 		for item in marr {
 			m, is_mo := item.(json.Object)
 			if !is_mo do continue
@@ -262,9 +321,14 @@ models_parse_claude_init :: proc(text: string, out: ^[dynamic]Model_Entry, alloc
 					}
 				}
 			}
-			append(out, Model_Entry{id = strings.clone(resolved, allocator), label = label, short = short, provider = .Claude, listed = !json_obj_bool(m, "overflow", false), efforts = efforts})
+			supports: Model_Supports
+			if json_obj_bool(m, "supportsFastMode", false) do supports += {.Fast}
+			if json_obj_bool(m, "supportsAutoMode", false) do supports += {.Auto}
+			if json_obj_bool(m, "supportsThinkingOff", false) do supports += {.Thinking_Off}
+			if workflows && .XHigh in efforts do supports += {.Ultracode}
+			append(out, Model_Entry{id = strings.clone(resolved, allocator), label = label, short = short, provider = .Claude, listed = true, more = json_obj_bool(m, "overflow", false), efforts = efforts, supports = supports})
 			if len(value) > 0 && value != resolved && !strings.contains(value, "[") {
-				append(out, Model_Entry{id = strings.clone(value, allocator), label = label, short = short, provider = .Claude, listed = false, efforts = efforts})
+				append(out, Model_Entry{id = strings.clone(value, allocator), label = label, short = short, provider = .Claude, listed = false, efforts = efforts, supports = supports})
 			}
 		}
 		if acct, has_acct := inner["account"].(json.Object); has_acct && json_obj_str(acct, "apiProvider", "") == "firstParty" {
@@ -286,7 +350,7 @@ models_claude_add_other :: proc(out: ^[dynamic]Model_Entry, start: int, family: 
 	at := [2]int{-1, -1}
 	for ver, k in ([2]string{"5-6", "5-5"}) {
 		id[k] = fmt.tprintf("claude-%s-%s", strings.to_lower(family, context.temp_allocator), ver)
-		for e, i in out do if i >= start && e.listed && e.id == id[k] {at[k] = i; break}
+		for e, i in out do if i >= start && e.listed && !e.more && e.id == id[k] {at[k] = i; break}
 	}
 	if (at[0] < 0) == (at[1] < 0) || (at[0] < 0 && enterprise) do return
 	have := at[0] >= 0 ? 0 : 1
@@ -295,6 +359,7 @@ models_claude_add_other :: proc(out: ^[dynamic]Model_Entry, start: int, family: 
 		e.label = fmt.aprintf("Claude %s", e.short, allocator = allocator)
 	}
 	add := out[at[have]] // the same effort levels
+	add.supports -= {.Fast} // 5.5 has it and 5.6 doesn't: models_probe_claude asks
 	add.id = strings.clone(id[1 - have], allocator)
 	name(&add, family, 1 - have, allocator)
 	name(&out[at[have]], family, have, allocator) // Claude Code may call its own just "Opus"
@@ -528,7 +593,9 @@ models_cache_encode :: proc(b: ^Model_Bank, allocator := context.allocator) -> s
 			json_write_str(&sb, s.label)
 			strings.write_string(&sb, `,"short":`)
 			json_write_str(&sb, s.short)
-			fmt.sbprintf(&sb, `,"listed":%v`, i < b.listed)
+			// An older Diri has no "More models": it goes on leaving these out.
+			fmt.sbprintf(&sb, `,"listed":%v`, i < b.listed && !s.more)
+			if s.more do strings.write_string(&sb, `,"more":true`)
 			if s.efforts != {} {
 				strings.write_string(&sb, `,"efforts":[`)
 				ef := true
@@ -545,6 +612,18 @@ models_cache_encode :: proc(b: ^Model_Bank, allocator := context.allocator) -> s
 				}
 			}
 			if len(s.tiers) > 0 do codex_tiers_write(&sb, s.tiers) // added to version 2: an older Diri skips it
+			// Always there for Claude, also when empty: a list without it is from an older Diri.
+			if p == .Claude {
+				strings.write_string(&sb, `,"supports":[`)
+				sf := true
+				for name, k in MODEL_SUPPORT_NAMES {
+					if k not_in s.supports do continue
+					if !sf do strings.write_byte(&sb, ',')
+					sf = false
+					json_write_str(&sb, name)
+				}
+				strings.write_byte(&sb, ']')
+			}
 			strings.write_byte(&sb, '}')
 		}
 		strings.write_string(&sb, "]}")
@@ -581,8 +660,9 @@ models_cache_decode :: proc(text: string, allocator := context.allocator) -> (b:
 			if !is_mo do continue
 			e := Model_Entry{
 				id = json_obj_str(m, "id", ""), label = json_obj_str(m, "label", ""), short = json_obj_str(m, "short", ""),
-				provider = p, listed = json_obj_bool(m, "listed", false),
+				provider = p, listed = json_obj_bool(m, "listed", false), more = json_obj_bool(m, "more", false),
 			}
+			e.listed |= e.more
 			if lv, has_l := m["efforts"]; has_l {
 				if la, is_la := lv.(json.Array); is_la {
 					for l in la {
@@ -594,6 +674,9 @@ models_cache_decode :: proc(text: string, allocator := context.allocator) -> (b:
 			}
 			e.default_effort, _ = effort_parse(json_obj_str(m, "default_effort", ""))
 			e.tiers = codex_tiers_parse(m, "tiers", context.temp_allocator)
+			if sup, has_s := m["supports"].(json.Array); has_s {
+				for v in sup do if s, is_s := v.(json.String); is_s do for name, k in MODEL_SUPPORT_NAMES do if name == string(s) do e.supports += {k}
+			} else if p == .Claude do src[p].cli = 0 // saved by an older Diri: ask again
 			append(&per[p], e)
 		}
 	}

@@ -12,7 +12,7 @@ From the keyboard, type to search every agent's models. <kbd>↑</kbd> <kbd>↓<
 
 With Claude, **Code Mode** stands beside the model's name. Turn it on and Claude runs its tools from code, several at a time. It is set when a chat starts, so a chat that began without it doesn't show it.
 
-With Codex, **Persistent** and its speed stand there instead. With Persistent on, each message becomes the chat's goal and Codex keeps working, turn after turn, until it is done; Stop pauses it. The speed word turns on the faster speeds the model offers, such as **Fast**; point at it to see what that costs. Click it again for the next one, and once more for the standard speed. The speed you pick holds for every Codex chat. Persistent is set for each chat.
+With Codex, **Persistent** and its speed stand after the level. With Persistent on, each message becomes the chat's goal and Codex keeps working, turn after turn, until it is done; Stop pauses it. The speed word turns on the faster speeds the model offers, such as **Fast**; point at it to see what that costs. Click it again for the next one, and once more for the standard speed. The speed you pick holds for every Codex chat. Persistent is set for each chat.
 
 Only agents installed on your Mac are listed. If you are signed out of one, its list says so, and clicking that line starts the sign-in.
 
@@ -25,7 +25,7 @@ Click the word beside the model, such as **Auto**, to change what the agent does
 | Mode | What it does |
 | --- | --- |
 | **Full access** | Runs everything without asking |
-| **Auto** | Asks only before risky actions. Works with Claude. With other agents it is the same as **Full access** |
+| **Auto** | Asks only before risky actions. Works with Claude and Codex. With other agents it is the same as **Full access** |
 | **Ask first** | Asks before edits and commands. Works with Claude, Codex and Gemini |
 | **Plan** | Reads and plans, changes nothing |
 

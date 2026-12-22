@@ -15,13 +15,27 @@ package diri
 // process stays open while the goal is active, since Codex starts the next turn itself; the replies of
 // those turns go into the same message. The chosen speed goes as serviceTier.
 //
-// Modes (approvals.odin) become the thread's approval policy and sandbox:
-//   Ask        untrusted   + read-only
-//   Auto-edit  on-request  + workspace-write
-//   Full       never       + danger-full-access
-//   Plan       on-request  + read-only (every escalation is denied by the approval seam)
+// Modes (approvals.odin) become the thread's approval policy, sandbox and reviewer (on thread/start,
+// thread/resume and turn/start):
+//   Ask        untrusted   + read-only          reviewer user
+//   Auto-edit  on-request  + workspace-write    reviewer user
+//   Auto       on-request  + workspace-write    reviewer guardian_subagent ("Approve for me")
+//   Full       never       + danger-full-access reviewer user
+//   Plan       on-request  + read-only (every escalation is denied by the approval seam), and
+//              Codex's own Plan collaboration mode on turn/start
 // Diri's own MCP servers (diri, diri_computer_use) get default_tools_approval_mode "prompt"
-// ("approve" in Full), so each MCP call asks like any other tool.
+// ("approve" in Full), so each MCP call asks like any other tool (in Auto: asks the reviewer).
+//
+// Auto's reviewer (item/autoApprovalReview/started|completed, codex-cli 0.172, "[UNSTABLE]"):
+// the reviewed call's step reads "Reviewing …" while the reviewer works. Approved, the call goes on as usual.
+// Denied or timed out, the step is refused ("Didn't run …") and the call becomes an approval card with the
+// reviewer's rationale (Allow once / Deny, never answered by a saved rule). Allow once sends
+// thread/approveGuardianDeniedAction with the review as Codex's core GuardianAssessmentEvent
+// (snake_case, codex_server_guardian_event), and once Codex has it, "Approved. Try it again." goes
+// in as the person's message (a steer, or the next turn): the model sees the approval and tries
+// again, through the reviewer again. A turn that ends with a card open keeps the server for it
+// (until the card is answered or times out). guardianWarning is a step; strictReviewRequired names
+// no call (its reviews follow as item/autoApprovalReview/*), so it shows nothing.
 //
 // Server requests -> the approval card (approval_hook.odin, approvals_acp.odin):
 //   item/commandExecution/requestApproval  "Bash" + {command}: no Always for destructive or
@@ -33,6 +47,15 @@ package diri
 // A denial with a note sends the note into the running turn with turn/steer.
 // item/tool/requestUserInput is declined, as `exec` did: the model asks with
 // request_user_input_async and its questions arrive on the agentMessage item (ask_user.odin).
+//
+// Plan mode (collaborationMode/list, sent after `initialized`): turn/start carries
+// collaborationMode {mode:"plan", settings:{model, reasoning_effort}}; a resumed thread still in
+// plan mode gets mode "default" once the chat leaves Plan. The proposed plan streams as
+// item/plan/delta into the plan card (agent_events.odin, "proposed_plan" items), published a line
+// at a time; item/completed carries the authoritative text. Approving it (codex_server_approve_plan)
+// takes the chat out of Plan mode, and the next turn runs on a fresh thread:
+//   thread/start -> thread/prepareApprovedPlan {threadId, markdown} -> turn/start with its prompt
+// (the plan inline when the server cannot prepare it), collaborationMode "default".
 //
 // Notifications -> the thread: agentMessage deltas are the reply; reasoning summaries, commands,
 // file changes, MCP calls and searches are steps (relabelled "Failed:" / "Denied:" in place);
@@ -65,6 +88,7 @@ Codex_Item :: struct {
 	adds, dels, files:    int,
 	streamed:             bool, // agentMessage text arrived as deltas
 	failed, denied:       bool,
+	reviewing, blocked:   bool, // Auto's reviewer is checking it / refused it
 }
 
 Codex_Ask_Kind :: enum u8 {
@@ -72,6 +96,7 @@ Codex_Ask_Kind :: enum u8 {
 	File_Change,
 	Mcp,
 	Permissions,
+	Guardian, // a call Auto's reviewer refused: no request to answer, echo = the review event
 }
 
 Codex_Pending :: struct {
@@ -126,6 +151,20 @@ Codex_Run :: struct {
 	goal_clear:      bool,   // the thread has a goal Persistent no longer wants: cleared before the next turn
 	goal_wait_ms:    i64,    // a turn ended with the goal active: Codex starts the next one by then
 	goal_req_id:     int,    // thread/goal/set waiting for its answer
+	// Plan mode
+	modes_id:        int,    // collaborationMode/list request, 0 = answered
+	has_plan_mode:   bool,   // the server lists a "plan" collaboration mode
+	plan_effort:     string, // its preset reasoning effort
+	thread_model:    string, // the model thread/start or thread/resume reported
+	thread_collab:   string, // the thread's collaboration mode as last set or reported ("" = unknown)
+	turn_wait:       bool,   // turn/start waits for the collaborationMode/list answer
+	approved_plan:   string, // the plan this turn implements on a fresh thread
+	prepare_id:      int,    // thread/prepareApprovedPlan request
+	plan_item:       string, // the plan item streaming
+	plan_text:       [dynamic]u8,
+	plan_shown:      int,    // bytes of plan_text the card has
+	approve_ids:     [dynamic]int, // thread/approveGuardianDeniedAction requests waiting for Codex
+	retry:           bool, // an approval is in: codex_server_retry_pump sends the retry message
 }
 
 @(private = "file")
@@ -154,11 +193,13 @@ codex_server_run_free :: proc(j: ^Daemon_Job) {
 	delete(r.effort); delete(r.prompt); delete(r.fresh_prompt); delete(r.images); delete(r.error)
 	delete(r.service_tier)
 	delete(r.thought_item); delete(r.thought); delete(r.ask_id); delete(r.ask_json); delete(r.last_subagent)
+	delete(r.plan_effort); delete(r.thread_model); delete(r.thread_collab); delete(r.approved_plan); delete(r.plan_item); delete(r.plan_text)
 	for &it in r.items do cx_item_destroy(&it)
 	delete(r.items)
 	for &p in r.perms do cx_pending_destroy(&p)
 	delete(r.perms)
 	delete(r.steer_ids)
+	delete(r.approve_ids)
 	free(r)
 	j.codex = nil
 }
@@ -206,11 +247,18 @@ codex_server_argv :: proc(extra: []string, mode: Perm_Mode) -> [dynamic]cstring 
 codex_server_policy :: proc(m: Perm_Mode) -> (approval, sandbox: string) {
 	switch perm_mode_effective(.Codex, m) {
 	case .Ask:               return "untrusted", "read-only"
-	case .Full, .Auto:       return "never", "danger-full-access"
+	case .Full:              return "never", "danger-full-access"
 	case .Plan:              return "on-request", "read-only"
-	case .Unset, .Auto_Edit: return "on-request", "workspace-write"
+	case .Unset, .Auto_Edit, .Auto: return "on-request", "workspace-write"
 	}
 	return "on-request", "workspace-write"
+}
+
+// Who answers the thread's escalations: Codex's own reviewer in Auto ("Approve for me"), else the
+// person (through the approval card). guardian_subagent is the name every Codex with a reviewer
+// accepts (0.172 reads it as auto_review).
+codex_server_reviewer :: proc(m: Perm_Mode) -> string {
+	return perm_mode_effective(.Codex, m) == .Auto ? "guardian_subagent" : "user"
 }
 
 // ── Wire ─────────────────────────────────────────────────────────────────────
@@ -305,6 +353,8 @@ codex_server_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, spec: Model_Spec, p
 		r.persistent = th.codex_persistent
 		r.goal = th.codex_goal
 		r.goal_clear = !th.codex_persistent && codex_goal_open(th.codex_goal)
+		// An approved plan is this turn's: it runs on a fresh thread (codex_server_approve_plan).
+		r.approved_plan, th.codex_plan = th.codex_plan, ""
 	}
 	effort_reload() // the speed the app chose last (effort.json)
 	r.service_tier = strings.clone(speed_wire_for_model(r.model))
@@ -340,7 +390,7 @@ cx_thread_params :: proc(r: ^Codex_Run, resume: bool) -> string {
 		json_write_str(&sb, r.service_tier)
 		strings.write_byte(&sb, ',')
 	}
-	fmt.sbprintf(&sb, `"approvalPolicy":"%s","approvalsReviewer":"user","sandbox":"%s"}}`, approval, sandbox)
+	fmt.sbprintf(&sb, `"approvalPolicy":"%s","approvalsReviewer":"%s","sandbox":"%s"}}`, approval, codex_server_reviewer(r.mode), sandbox)
 	return strings.to_string(sb)
 }
 
@@ -365,14 +415,142 @@ codex_server_images :: proc(attachments: []string) -> string {
 @(private = "file")
 cx_start_turn :: proc(job: ^Daemon_Job) {
 	r := job.codex
+	if r.modes_id > 0 && (r.mode == .Plan || r.thread_collab == "plan" || len(r.approved_plan) > 0) {
+		r.turn_wait = true // the collaboration mode decides how this turn runs
+		return
+	}
 	job.live.ready = true
 	for &m in job.live.msgs do m.taken = true
 	_ = cx_send_input(job, "turn/start", r.use_fresh ? r.fresh_prompt : r.prompt, r.images)
+	cx_set(&r.approved_plan, "") // handed over: the thread has it now
 }
 
 // The whole message is "/compact" (Codex's command takes no instructions).
 codex_is_compact_command :: proc(text: string) -> bool {
 	return strings.equal_fold(strings.trim_space(text), "/compact")
+}
+
+// ── Plan mode ────────────────────────────────────────────────────────────────
+
+// collaborationMode/list: whether the server has a Plan mode, and its preset effort.
+codex_server_read_modes :: proc(r: ^Codex_Run, res: json.Object) {
+	modes, _ := cx_arr(res, "data")
+	for mv in modes {
+		mo := mv.(json.Object) or_continue
+		if json_obj_str(mo, "mode", "") != "plan" do continue
+		r.has_plan_mode = true
+		cx_set(&r.plan_effort, json_obj_str(mo, "reasoning_effort", ""))
+	}
+}
+
+// thread/start and thread/resume report the model the thread runs, and (resume) its mode.
+@(private = "file")
+cx_thread_settings :: proc(r: ^Codex_Run, res: json.Object) {
+	cx_set(&r.thread_model, json_obj_str(res, "model", ""))
+	if cm, ok := cx_obj(res, "collaborationMode"); ok do cx_set(&r.thread_collab, json_obj_str(cm, "mode", ""))
+}
+
+// turn/start's collaborationMode: "plan" in Plan mode; "default" to take a thread out of plan
+// mode (an approved plan, a chat that left Plan). "" = leave the thread as it is: the server has
+// no Plan mode, or nothing names a model.
+codex_server_collab_json :: proc(r: ^Codex_Run) -> string {
+	if !r.has_plan_mode do return ""
+	mode := ""
+	switch {
+	case r.mode == .Plan:                                        mode = "plan"
+	case len(r.approved_plan) > 0 || r.thread_collab == "plan": mode = "default"
+	case:                                                        return ""
+	}
+	model := len(r.model) > 0 ? r.model : r.thread_model
+	if len(model) == 0 do return ""
+	effort := r.effort
+	if len(effort) == 0 && mode == "plan" do effort = r.plan_effort
+	sb := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&sb, `{{"mode":"%s","settings":{{"model":`, mode)
+	json_write_str(&sb, model)
+	strings.write_string(&sb, `,"reasoning_effort":`)
+	if len(effort) > 0 do json_write_str(&sb, effort)
+	else do strings.write_string(&sb, "null")
+	strings.write_string(&sb, `,"developer_instructions":null}}`)
+	return strings.to_string(sb)
+}
+
+// The first message of an approved plan's thread: what thread/prepareApprovedPlan said to send,
+// or the plan itself when it could not be prepared.
+codex_server_plan_prompt :: proc(plan, prepared: string) -> string {
+	if p := strings.trim_space(prepared); len(p) > 0 do return p
+	return fmt.tprintf("Implement this plan:\n\n%s", strings.trim_space(plan))
+}
+
+// The person approved the plan card of a Codex chat (daemon_handle_send). The chat leaves Plan
+// mode for its usual one (Auto-edit when that is Plan too), and a local chat's next turn implements
+// the plan on a fresh thread. A chat on a host just gets the message, out of Plan mode.
+codex_server_approve_plan :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, plan: string) {
+	md := strings.trim_space(plan)
+	if len(md) == 0 || spec.provider != .Codex do return
+	if perm_mode_effective(.Codex, perm_mode_for_thread(&d.state, th)) == .Plan {
+		th.perm_mode = .Unset
+		if perm_mode_effective(.Codex, perm_mode_for_thread(&d.state, th)) == .Plan do th.perm_mode = .Auto_Edit
+	}
+	if len(th.host) == 0 do cx_set(&th.codex_plan, md)
+}
+
+// The plan so far, or the finished one, into the plan card (agent_events.odin).
+@(private = "file")
+cx_show_plan :: proc(d: ^Daemon, job: ^Daemon_Job, text: string, done: bool) {
+	r := job.codex
+	tidx := store_find_thread_near(&d.state, job.thread_id, &job.thread_at)
+	if tidx < 0 || len(strings.trim_space(text)) == 0 do return
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, done ? `{"type":"item.completed","item":{"id":` : `{"type":"item.updated","item":{"id":`)
+	json_write_str(&sb, r.plan_item)
+	strings.write_string(&sb, `,"type":"proposed_plan","text":`)
+	json_write_str(&sb, text)
+	strings.write_string(&sb, "}}")
+	agent_events_ingest_daemon(d, d.state.threads[tidx].id, .Codex, strings.to_string(sb))
+}
+
+// A plan delta: the card takes whole lines, not every token.
+@(private = "file")
+cx_plan_delta :: proc(d: ^Daemon, job: ^Daemon_Job, item_id, delta: string) {
+	r := job.codex
+	if len(delta) == 0 do return
+	if r.plan_item != item_id {
+		cx_set(&r.plan_item, item_id)
+		clear(&r.plan_text)
+		r.plan_shown = 0
+	}
+	append(&r.plan_text, ..transmute([]u8)delta)
+	end := codex_server_plan_cut(string(r.plan_text[:]), r.plan_shown)
+	if end <= r.plan_shown do return
+	r.plan_shown = end
+	cx_show_plan(d, job, string(r.plan_text[:end]), false)
+}
+
+// How much of a streaming plan the card shows: up to its last finished line, never less than
+// `shown` already is.
+codex_server_plan_cut :: proc(text: string, shown: int) -> int {
+	end := strings.last_index_byte(text, '\n') + 1
+	return max(end, shown)
+}
+
+// The finished plan as a step of the reply, so the chat keeps it after the card goes; it opens to
+// the whole plan like a tool's output.
+@(private = "file")
+cx_plan_step :: proc(d: ^Daemon, job: ^Daemon_Job, item_id, text: string) {
+	th, msg := cx_turn_msg(d, job)
+	if msg == nil || len(text) == 0 do return
+	if job.codex.thought_step >= 0 do cx_end_thought(job.codex)
+	if len(msg.text) > 0 do daemon_demote_text_into_steps(d, th, job, msg)
+	job.had_tool_steps = true
+	meta := Step_Meta{kind = .Other, status = .Done}
+	daemon_record_or_upgrade_tool_step(d, th, job, msg, Stream_Tool_Use{
+		id         = item_id,
+		label      = "Proposed a plan",
+		meta       = meta,
+		detail     = Tool_Detail{tool_id = item_id, tool_name = "plan", kind = .Other, status = .Done, output = text},
+		has_detail = true,
+	})
 }
 
 // turn/start, or turn/steer into the turn that is running.
@@ -431,6 +609,15 @@ cx_send_input :: proc(job: ^Daemon_Job, method, text, images: string) -> bool {
 	if !steer && len(r.service_tier) > 0 { // for this turn and the next ones, a goal's too
 		strings.write_string(&sb, `,"serviceTier":`)
 		json_write_str(&sb, r.service_tier)
+	}
+	if !steer {
+		if collab := codex_server_collab_json(r); len(collab) > 0 {
+			strings.write_string(&sb, `,"collaborationMode":`)
+			strings.write_string(&sb, collab)
+			cx_set(&r.thread_collab, r.mode == .Plan ? "plan" : "default")
+		}
+		approval, _ := codex_server_policy(r.mode)
+		fmt.sbprintf(&sb, `,"approvalPolicy":"%s","approvalsReviewer":"%s"`, approval, codex_server_reviewer(r.mode))
 	}
 	strings.write_byte(&sb, '}')
 	id := cx_request(job, method, strings.to_string(sb))
@@ -539,8 +726,17 @@ cx_resend_unread :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		if !cx_live_start(job, &m) do return
 		return
 	}
-	if len(job.live.children) > 0 do live_settle(d, job, true)
+	if len(job.live.children) > 0 || codex_server_holds_open(job) do live_settle(d, job, true)
 	else do cx_close(job)
+}
+
+// A blocked call's card is open, or its approval is on its way: the server stays for the retry.
+codex_server_holds_open :: proc(job: ^Daemon_Job) -> bool {
+	r := job.codex
+	if r == nil do return false
+	if r.retry || len(r.approve_ids) > 0 do return true
+	for &p in r.perms do if p.kind == .Guardian do return true
+	return false
 }
 
 // What belongs to one reply (live_point_at).
@@ -626,7 +822,7 @@ cx_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object) 
 		if !is_err && !job.stopped_by_user && cx_now_ms() < r.sample_until {
 			prompt_suggestion_emit(d, job, json_obj_str(res, "text", ""))
 		}
-		if len(job.live.children) == 0 do cx_close(job)
+		if len(job.live.children) == 0 && !codex_server_holds_open(job) do cx_close(job)
 	case r.goal_req_id > 0 && id == r.goal_req_id:
 		r.goal_req_id = 0
 		// Refused (goals off in Codex's config, an older CLI): the turn runs as any other.
@@ -634,6 +830,20 @@ cx_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object) 
 	case r.skills_id > 0 && id == r.skills_id:
 		r.skills_id = 0
 		if !is_err do cmd_codex_skills(d, job, res) // agent_commands.odin
+	case r.modes_id > 0 && id == r.modes_id:
+		r.modes_id = 0
+		if !is_err do codex_server_read_modes(r, res)
+		if r.turn_wait {
+			r.turn_wait = false
+			cx_start_turn(job)
+		}
+	case r.prepare_id > 0 && id == r.prepare_id:
+		r.prepare_id = 0
+		// The server holds the plan in the thread's context and says what to send; an older or
+		// failing server gets the plan in the prompt itself.
+		cx_set(&r.fresh_prompt, codex_server_plan_prompt(r.approved_plan, is_err ? "" : json_obj_str(res, "prompt", "")))
+		r.use_fresh = true
+		cx_start_turn(job)
 	case id == r.init_id && r.phase == .Init:
 		if is_err {
 			cx_fail(job, cx_error_text(eo))
@@ -651,7 +861,8 @@ cx_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object) 
 			}
 			r.skills_id = cx_request(job, "skills/list", strings.to_string(sb))
 		}
-		if len(r.load_sid) > 0 {
+		r.modes_id = cx_request(job, "collaborationMode/list", "{}")
+		if len(r.load_sid) > 0 && len(r.approved_plan) == 0 {
 			r.phase = .Resume
 			r.thread_req_id = cx_request(job, "thread/resume", cx_thread_params(r, true))
 		} else {
@@ -663,6 +874,7 @@ cx_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object) 
 			cx_start_thread(job)
 			return
 		}
+		cx_thread_settings(r, res)
 		cx_start_turn(job)
 	case id == r.thread_req_id && r.phase == .Start:
 		if is_err {
@@ -671,6 +883,17 @@ cx_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object) 
 		}
 		if !cx_adopt_thread(d, job, res) {
 			cx_fail(job, "Codex did not start a thread.")
+			return
+		}
+		cx_thread_settings(r, res)
+		if len(r.approved_plan) > 0 {
+			ps := strings.builder_make(context.temp_allocator)
+			strings.write_string(&ps, `{"threadId":`)
+			json_write_str(&ps, r.thread_id)
+			strings.write_string(&ps, `,"markdown":`)
+			json_write_str(&ps, r.approved_plan)
+			strings.write_byte(&ps, '}')
+			r.prepare_id = cx_request(job, "thread/prepareApprovedPlan", strings.to_string(ps))
 			return
 		}
 		cx_start_turn(job)
@@ -689,7 +912,14 @@ cx_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object) 
 			if s != id do continue
 			ordered_remove(&r.steer_ids, i)
 			if is_err && r.phase == .Turn && live_unread(job) > 0 do r.resend_at_ms = cx_now_ms() // the turn had just ended
-			break
+			return
+		}
+		for s, i in r.approve_ids {
+			if s != id do continue
+			// Recorded (or refused: then the retry is reviewed afresh and may come back blocked).
+			ordered_remove(&r.approve_ids, i)
+			r.retry = true
+			return
 		}
 	}
 }
@@ -866,9 +1096,25 @@ cx_item_find :: proc(r: ^Codex_Run, id: string) -> ^Codex_Item {
 
 @(private = "file")
 cx_item_step :: proc(it: ^Codex_Item) -> string {
-	if it.denied do return fmt.tprintf("Denied: %s", it.base)
+	// A blocked call reads like any refused one ("Didn't run …", work_log.odin); its card says why.
+	if it.denied || it.blocked do return fmt.tprintf("Denied: %s", it.base)
+	if it.reviewing do return cx_review_step(it.base)
 	if it.failed do return fmt.tprintf("Failed: %s", it.base)
 	return it.base
+}
+
+// A call under review, worded so the work log reads "Reviewing rm -rf build" (turn_pages.odin
+// conjugates the verb): the call has not run yet.
+@(private = "file")
+cx_review_step :: proc(base: string) -> string {
+	for pre in ([?][2]string{{"Run ", "Review "}, {"Edited ", "Review edits to "}, {"Reach ", "Review access to "}}) {
+		if strings.has_prefix(base, pre[0]) do return fmt.tprintf("%s%s", pre[1], base[len(pre[0]):])
+	}
+	switch base {
+	case "Asked for more access":        return "Review a request for more access"
+	case "Typed into a running command": return "Review typing into a running command"
+	}
+	return fmt.tprintf("Review %s", base)
 }
 
 // The item's kind for the work log (work_log.odin); a command Codex read as a read or search
@@ -876,9 +1122,10 @@ cx_item_step :: proc(it: ^Codex_Item) -> string {
 @(private = "file")
 cx_item_meta :: proc(it: ^Codex_Item, completed := false, exit_code: i32 = 0, has_exit := false) -> Step_Meta {
 	st := Step_Status.Running
-	if it.denied do st = .Denied
+	if it.denied || it.blocked do st = .Denied
 	else if it.failed || (has_exit && exit_code != 0) do st = .Failed
 	else if completed do st = .Done
+	if it.reviewing do return {kind = .Command, status = .Running} // worded as an action: "Reviewing …"
 	switch it.kind {
 	case "commandExecution":
 		k := step_tool_kind_from_label(it.base)
@@ -1110,7 +1357,19 @@ cx_on_item :: proc(d: ^Daemon, job: ^Daemon_Job, params: json.Object, completed:
 	case "userMessage":
 		if !completed do _ = live_taken(d, job, "steer") // in the order they were sent
 		return
-	case "hookPrompt", "plan", "functionCallOutput", "enteredReviewMode", "exitedReviewMode", "sleep":
+	case "hookPrompt", "functionCallOutput", "enteredReviewMode", "exitedReviewMode", "sleep":
+		return
+	case "plan": // Plan mode's proposed plan: the plan card, not the reply
+		if r.plan_item != id {
+			cx_set(&r.plan_item, id)
+			clear(&r.plan_text)
+			r.plan_shown = 0
+		}
+		if !completed do return
+		text := strings.trim_space(json_obj_str(item, "text", ""))
+		if len(text) == 0 do text = strings.trim_space(string(r.plan_text[:]))
+		cx_show_plan(d, job, text, true)
+		cx_plan_step(d, job, id, text)
 		return
 	case "subAgentActivity":
 		// Codex subagent live child step -> attach to the parent collabAgentToolCall row.
@@ -1251,6 +1510,8 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 		it.streamed = true
 		if r.thought_step >= 0 do cx_end_thought(r)
 		cx_append_text(d, job, json_obj_str(params, "delta", ""))
+	case "item/plan/delta":
+		cx_plan_delta(d, job, json_obj_str(params, "itemId", ""), json_obj_str(params, "delta", ""))
 	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
 		cx_thought_delta(d, job, json_obj_str(params, "itemId", ""), json_obj_str(params, "delta", ""))
 	case "item/commandExecution/outputDelta":
@@ -1350,9 +1611,9 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 			if r.resend_at_ms == 0 do r.resend_at_ms = cx_now_ms() + (len(r.steer_ids) > 0 ? 2000 : 500)
 		case r.goal == .Active && json_obj_str(t, "status", "") == "completed":
 			r.goal_wait_ms = cx_now_ms() + CODEX_SERVER_GOAL_WAIT_MS // Codex goes on with the goal
-		case len(job.live.children) > 0:
+		case len(job.live.children) > 0 || codex_server_holds_open(job):
 			if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 do cx_raise_async_question(&d.state.threads[tidx], job)
-			live_settle(d, job, true) // live_turns.odin: its subagents run on
+			live_settle(d, job, true) // live_turns.odin: its subagents run on, or a blocked call's card waits
 		case json_obj_str(t, "status", "") == "completed" && cx_sample_next(d, job, json_obj_str(t, "id", "")):
 			live_settle(d, job, true) // release the composer immediately
 		case:
@@ -1363,6 +1624,17 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 		cx_goal_note(d, job, codex_goal_parse(json_obj_str(g, "status", "")))
 	case "thread/goal/cleared":
 		cx_goal_note(d, job, .None)
+	case "item/autoApprovalReview/started":
+		cx_on_review(d, job, params, false)
+	case "item/autoApprovalReview/completed":
+		cx_on_review(d, job, params, true)
+	case "guardianWarning":
+		th, msg := cx_turn_msg(d, job)
+		label := cx_clip(json_obj_str(params, "message", ""), 120)
+		if th == nil || msg == nil || len(label) == 0 do return
+		if msg_step_append(msg, label, {kind = .Other, status = .Done}) do daemon_broadcast_step(d, th.id, job.msg_idx, label, {kind = .Other, status = .Done})
+	case "autoApprovalReview/strictReviewRequired":
+		// The turn's reviews run strict; each still arrives as item/autoApprovalReview/*.
 	case "serverRequest/resolved":
 		// Codex settled a request on its own (the turn ended or moved on): drop its card.
 		raw, ok := cx_raw_id(params["requestId"] or_else nil)
@@ -1374,6 +1646,223 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 			ordered_remove(&r.perms, i)
 			return
 		}
+	}
+}
+
+// ── Auto's reviewer ──────────────────────────────────────────────────────────
+
+// What a reviewed call is, for its step and its card.
+Cx_Review_Call :: struct {
+	step, kind: string, // the step label; the Codex item kind it stands for ("" = its own step)
+	ask:        Cx_Ask,
+}
+
+@(private = "file")
+cx_review_call :: proc(action: json.Object) -> (c: Cx_Review_Call) {
+	c.ask = Cx_Ask{kind = .Guardian, tool_kind = "other", no_always = true, always_ask = true}
+	sb := strings.builder_make(context.temp_allocator)
+	switch json_obj_str(action, "type", "") {
+	case "command", "execve":
+		cmd := codex_server_unwrap_command(json_obj_str(action, "command", ""))
+		if len(cmd) == 0 {
+			argv, _ := cx_arr(action, "argv")
+			parts := make([dynamic]string, 0, len(argv), context.temp_allocator)
+			for av in argv do if a, ok := av.(json.String); ok do append(&parts, a)
+			cmd = len(parts) > 0 ? strings.join(parts[:], " ", context.temp_allocator) : json_obj_str(action, "program", "")
+		}
+		strings.write_string(&sb, `{"command":`)
+		json_write_str(&sb, cmd)
+		strings.write_byte(&sb, '}')
+		c.kind = "commandExecution"
+		c.step = len(cmd) > 0 ? fmt.tprintf("Run %s", cx_clip(cmd, 66)) : "Run command"
+		c.ask.tool_kind, c.ask.title, c.ask.detail, c.ask.rule_tool, c.ask.rule_input = "execute", "Run a command", cmd, "Bash", strings.to_string(sb)
+	case "writeStdin":
+		c.step = "Typed into a running command"
+		c.ask.tool_kind, c.ask.title, c.ask.detail, c.ask.rule_tool = "execute", "Type into a running command", cx_clip(json_obj_str(action, "stdin", ""), 120), "Stdin"
+	case "applyPatch":
+		files, _ := cx_arr(action, "files")
+		paths := make([dynamic]string, 0, len(files), context.temp_allocator)
+		for fv in files do if f, ok := fv.(json.String); ok do append(&paths, f)
+		first := len(paths) > 0 ? paths[0] : ""
+		strings.write_string(&sb, `{"file_path":`)
+		json_write_str(&sb, first)
+		strings.write_byte(&sb, '}')
+		c.kind = "fileChange"
+		c.step = len(paths) > 1 ? fmt.tprintf("Edited %d files", len(paths)) : len(first) > 0 ? fmt.tprintf("Edited %s", cx_short_path(first)) : "Edited files"
+		c.ask.title = len(paths) > 1 ? fmt.tprintf("Edit %d files", len(paths)) : len(first) > 0 ? fmt.tprintf("Edit %s", cx_short_path(first)) : "Edit files"
+		c.ask.tool_kind, c.ask.detail, c.ask.rule_tool, c.ask.rule_input = "edit", strings.join(paths[:], "\n", context.temp_allocator), "Edit", strings.to_string(sb)
+	case "networkAccess":
+		host := json_obj_str(action, "host", "")
+		c.step = len(host) > 0 ? fmt.tprintf("Reach %s", host) : "Reach the network"
+		c.ask.tool_kind, c.ask.title, c.ask.detail, c.ask.rule_tool = "fetch", "Reach the network", json_obj_str(action, "target", host), "Network"
+	case "mcpToolCall":
+		server := cx_mcp_server(json_obj_str(action, "server", ""))
+		tool := json_obj_str(action, "toolName", "")
+		c.kind = "mcpToolCall"
+		c.step = mcp_tool_display(server, tool)
+		c.ask.title, c.ask.detail, c.ask.rule_tool = c.step, mcp_server_display(server), mcp_claude_name(server, tool)
+	case:
+		c.step = "Asked for more access"
+		c.ask.title, c.ask.detail, c.ask.rule_tool = "Allow more access", cx_clip(json_obj_str(action, "reason", ""), 160), "Permissions"
+	}
+	return
+}
+
+@(private = "file")
+cx_snake :: proc(s: string) -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< len(s) {
+		ch := s[i]
+		if ch >= 'A' && ch <= 'Z' {
+			if i > 0 do strings.write_byte(&sb, '_')
+			strings.write_byte(&sb, ch + ('a' - 'A'))
+		} else {
+			strings.write_byte(&sb, ch)
+		}
+	}
+	return strings.to_string(sb)
+}
+
+// v2 (camelCase keys and enum values) -> core protocol (snake_case). Only enum-valued strings are
+// renamed; commands, paths and messages stay as they are.
+@(private = "file")
+cx_to_core :: proc(v: json.Value, key := "") -> json.Value {
+	#partial switch x in v {
+	case json.Object:
+		o := make(json.Object, len(x), context.temp_allocator)
+		for k, sv in x {
+			sk := cx_snake(k)
+			o[sk] = cx_to_core(sv, sk)
+		}
+		return o
+	case json.Array:
+		a := make(json.Array, len(x), context.temp_allocator)
+		for e, i in x do a[i] = cx_to_core(e, key)
+		return a
+	case json.String:
+		switch key {
+		case "type", "status", "source", "protocol", "kind", "access", "decision_source", "risk_level", "user_authorization":
+			return json.String(cx_snake(x))
+		}
+	case json.Float:
+		// The daemon parses numbers as floats; Codex's are integers (ports, times, depths) and refuse "5.0".
+		if x == f64(i64(x)) do return json.Integer(i64(x))
+	}
+	return v
+}
+
+// A path as the file: URI Codex's core wants for write_stdin's cwd.
+@(private = "file")
+cx_file_uri :: proc(path: string) -> string {
+	if strings.contains(path, "://") do return path
+	p, _ := strings.replace_all(path, "\\", "/", context.temp_allocator)
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, strings.has_prefix(p, "/") ? "file://" : "file:///")
+	for i in 0 ..< len(p) {
+		ch := p[i]
+		switch ch {
+		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '/', '-', '_', '.', '~', ':':
+			strings.write_byte(&sb, ch)
+		case:
+			fmt.sbprintf(&sb, "%%%02X", ch)
+		}
+	}
+	return strings.to_string(sb)
+}
+
+// The review from item/autoApprovalReview/completed as Codex's GuardianAssessmentEvent, the event
+// thread/approveGuardianDeniedAction takes (checked against codex-cli 0.172: the core field names,
+// snake_case variants and statuses, write_stdin's cwd as a URI; unknown fields are ignored).
+codex_server_guardian_event :: proc(params: json.Object) -> string {
+	review, _ := cx_obj(params, "review")
+	ev := make(json.Object, 12, context.temp_allocator)
+	ev["id"] = json.String(json_obj_str(params, "reviewId", ""))
+	ev["turn_id"] = json.String(json_obj_str(params, "turnId", ""))
+	ev["target_item_id"] = params["targetItemId"] or_else json.Null{}
+	for pair in ([?][2]string{{"status", "status"}, {"riskLevel", "risk_level"}, {"userAuthorization", "user_authorization"}, {"rationale", "rationale"}}) {
+		if v, has := review[pair[0]]; has do ev[pair[1]] = cx_to_core(v, pair[1])
+	}
+	for pair in ([?][2]string{{"decisionSource", "decision_source"}, {"startedAtMs", "started_at_ms"}, {"completedAtMs", "completed_at_ms"}}) {
+		if v, has := params[pair[0]]; has do ev[pair[1]] = cx_to_core(v, pair[1])
+	}
+	if av, has := params["action"]; has {
+		action := cx_to_core(av)
+		if ao, ok := action.(json.Object); ok && json_obj_str(ao, "type", "") == "write_stdin" {
+			if cwd := json_obj_str(ao, "cwd", ""); len(cwd) > 0 do ao["cwd"] = json.String(cx_file_uri(cwd))
+		}
+		ev["action"] = action
+	}
+	return cx_marshal(ev)
+}
+
+@(private = "file")
+cx_on_review :: proc(d: ^Daemon, job: ^Daemon_Job, params: json.Object, completed: bool) {
+	r := job.codex
+	action, _ := cx_obj(params, "action")
+	review, _ := cx_obj(params, "review")
+	call := cx_review_call(action)
+	target := json_obj_str(params, "targetItemId", "")
+	own := len(target) == 0 // a network call has no item of its own: the review is its step
+	id := own ? fmt.tprintf("review-%s", json_obj_str(params, "reviewId", "")) : target
+	if r.thought_step >= 0 do cx_end_thought(r)
+	it := cx_item_find(r, id)
+	if len(it.kind) == 0 && len(call.kind) > 0 do cx_set(&it.kind, call.kind)
+	if len(it.base) == 0 do cx_set(&it.base, call.step)
+	if !completed {
+		it.reviewing = true
+		cx_show_item(d, job, it)
+		return
+	}
+	it.reviewing = false
+	status := json_obj_str(review, "status", "")
+	if status != "denied" && status != "timedOut" {
+		cx_show_item(d, job, it, nil, own) // approved: the call goes on (its own item reports it)
+		return
+	}
+	it.blocked = true
+	r.denied = true
+	cx_show_item(d, job, it, nil, true)
+	a := call.ask
+	a.item_id = it.id
+	a.echo = codex_server_guardian_event(params)
+	why := strings.trim_space(json_obj_str(review, "rationale", ""))
+	switch {
+	case status == "timedOut": a.reason = "Blocked: the check took too long."
+	case len(why) > 0:         a.reason = fmt.tprintf("Blocked: %s", why)
+	case:                      a.reason = "Blocked as too risky."
+	}
+	cx_ask(d, job, "", a)
+}
+
+// Allow once on a blocked call: Codex records the approval; its answer lets the retry go.
+@(private = "file")
+cx_guardian_approve :: proc(job: ^Daemon_Job, event: string) {
+	r := job.codex
+	if len(event) == 0 || len(r.thread_id) == 0 do return
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"threadId":`)
+	json_write_str(&sb, r.thread_id)
+	strings.write_string(&sb, `,"event":`)
+	strings.write_string(&sb, event)
+	strings.write_byte(&sb, '}')
+	id := cx_request(job, "thread/approveGuardianDeniedAction", strings.to_string(sb))
+	if job.stdin_fd > 0 do append(&r.approve_ids, id)
+}
+
+CODEX_GUARDIAN_RETRY :: "Approved. Try it again."
+
+// Daemon loop: an approved blocked call is retried as the person's message, into the running turn
+// or as the next one on the same server. Outside the job loop, since sending may start a job.
+codex_server_retry_pump :: proc(d: ^Daemon) {
+	ids := make([dynamic]string, 0, 2, context.temp_allocator)
+	for &j in d.jobs do if j.codex != nil && j.codex.retry {
+		j.codex.retry = false
+		append(&ids, strings.clone(j.thread_id, context.temp_allocator))
+	}
+	for id in ids {
+		ti := store_find_thread(&d.state, id)
+		if ti < 0 do continue
+		_ = daemon_submit(d, ti, model_spec_by_id(d.state.threads[ti].model_id), CODEX_GUARDIAN_RETRY, "", nil, steer = true)
 	}
 }
 
@@ -1415,6 +1904,7 @@ cx_answer_line :: proc(kind: Codex_Ask_Kind, echo: string, allow, cancel: bool) 
 	case .Permissions:
 		if allow && len(echo) > 0 do return fmt.tprintf(`{{"permissions":%s,"scope":"turn"}}`, echo)
 		return `{"permissions":{},"scope":"turn"}`
+	case .Guardian: // no request to answer (cx_guardian_approve)
 	}
 	return `{"decision":"cancel"}`
 }
@@ -1443,6 +1933,7 @@ Cx_Ask :: struct {
 	rule_tool:  string,
 	rule_input: string,
 	no_always:  bool,
+	always_ask: bool, // the reviewer refused it: a card even where a rule or the mode would answer
 }
 
 @(private = "file")
@@ -1458,10 +1949,14 @@ cx_ask :: proc(d: ^Daemon, job: ^Daemon_Job, raw_id: string, a: Cx_Ask) {
 		req := Approval_Hook_Request{
 			thread_id = job.thread_id, request_id = req_id, provider = .Codex, agent = "Codex",
 			tool_kind = a.tool_kind, title = a.title, detail = a.detail, options = opts[:],
-			rule_tool = a.rule_tool, rule_input = a.rule_input, reason = a.reason, no_always = a.no_always,
+			rule_tool = a.rule_tool, rule_input = a.rule_input, reason = a.reason, no_always = a.no_always, always_ask = a.always_ask,
 		}
 		if g_approval_hooks.ask(d, &req) {
 			append(&r.perms, Codex_Pending{rpc_id = strings.clone(raw_id), request_id = strings.clone(req_id), item_id = strings.clone(a.item_id), echo = strings.clone(a.echo), kind = a.kind})
+			return
+		}
+		if a.kind == .Guardian {
+			if req.decided && (req.choice == .Allow_Once || req.choice == .Allow_Always) do cx_guardian_approve(job, a.echo)
 			return
 		}
 		if req.decided {
@@ -1471,8 +1966,8 @@ cx_ask :: proc(d: ^Daemon, job: ^Daemon_Job, raw_id: string, a: Cx_Ask) {
 			return
 		}
 	}
-	// No approval UI took it (tests without hooks): allow once, as `exec` ran.
-	cx_reply(job, raw_id, cx_answer_line(a.kind, a.echo, true, false))
+	// No approval UI took it (tests without hooks): allow once, as `exec` ran. A blocked call stays blocked.
+	if a.kind != .Guardian do cx_reply(job, raw_id, cx_answer_line(a.kind, a.echo, true, false))
 }
 
 // The content an MCP form accepts with its defaults. ok=false: a required field has no default.
@@ -1608,8 +2103,12 @@ codex_server_permission_answer :: proc(d: ^Daemon, thread_id, request_id: string
 	for &p, i in r.perms {
 		if p.request_id != request_id do continue
 		allow := choice == .Allow_Once || choice == .Allow_Always
-		if !allow do cx_mark_denied(d, job, p.item_id)
-		cx_reply(job, p.rpc_id, cx_answer_line(p.kind, p.echo, allow, false))
+		if p.kind == .Guardian {
+			if allow do cx_guardian_approve(job, p.echo) // Deny: it stays blocked, as Codex left it
+		} else {
+			if !allow do cx_mark_denied(d, job, p.item_id)
+			cx_reply(job, p.rpc_id, cx_answer_line(p.kind, p.echo, allow, false))
+		}
 		// A denial's note goes into the running turn, as the person's next words.
 		if n := strings.trim_space(note); !allow && len(n) > 0 && len(r.turn_id) > 0 && r.phase == .Turn {
 			sb := strings.builder_make(context.temp_allocator)
@@ -1634,7 +2133,7 @@ codex_server_job_withdraw :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	r := job.codex
 	if r == nil do return
 	for &p in r.perms {
-		cx_reply(job, p.rpc_id, cx_answer_line(p.kind, p.echo, false, true))
+		if p.kind != .Guardian do cx_reply(job, p.rpc_id, cx_answer_line(p.kind, p.echo, false, true))
 		if g_approval_hooks.withdraw != nil do g_approval_hooks.withdraw(d, job.thread_id, p.request_id)
 		cx_pending_destroy(&p)
 	}
@@ -1678,7 +2177,7 @@ codex_server_job_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	now := cx_now_ms()
 	if r.sample_id > 0 && now >= r.sample_until {
 		r.sample_id = 0
-		if job.live.idle && len(job.live.children) == 0 do cx_close(job)
+		if job.live.idle && len(job.live.children) == 0 && !codex_server_holds_open(job) do cx_close(job)
 	}
 	if r.goal_wait_ms > 0 && now >= r.goal_wait_ms && r.phase == .Turn && !r.turn_open {
 		r.goal_wait_ms = 0 // Codex didn't go on after all
@@ -1766,11 +2265,14 @@ codex_server_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 	if r == nil do return
 	fmt.sbprintf(sb, `,"codex_server":{{"phase":%d,"next_id":%d,"init_id":%d,"thread_req_id":%d,"turn_req_id":%d,"mode":%d`, int(r.phase), r.next_id, r.init_id, r.thread_req_id, r.turn_req_id, int(r.mode))
 	fmt.sbprintf(sb, `,"use_fresh":%v,"completed":%v,"killed":%v,"denied":%v,"cancel_at":%d,"close_at":%d,"perm_seq":%d`, r.use_fresh, r.completed, r.killed, r.denied, r.cancel_at_ms, r.close_at_ms, r.perm_seq)
-	fmt.sbprintf(sb, `,"turn_open":%v,"persistent":%v,"goal":%d,"goal_clear":%v,"goal_wait":%d`, r.turn_open, r.persistent, int(r.goal), r.goal_clear, r.goal_wait_ms)
+	fmt.sbprintf(sb, `,"turn_open":%v,"retry":%v,"persistent":%v,"goal":%d,"goal_clear":%v,"goal_wait":%d`, r.turn_open, r.retry || len(r.approve_ids) > 0, r.persistent, int(r.goal), r.goal_clear, r.goal_wait_ms)
+	fmt.sbprintf(sb, `,"modes_id":%d,"has_plan_mode":%v,"turn_wait":%v,"prepare_id":%d,"plan_shown":%d`, r.modes_id, r.has_plan_mode, r.turn_wait, r.prepare_id, r.plan_shown)
 	kv := [?][2]string{
 		{"thread_id", r.thread_id}, {"turn_id", r.turn_id}, {"load_sid", r.load_sid}, {"cwd", r.cwd}, {"model", r.model},
 		{"effort", r.effort}, {"prompt", r.prompt}, {"fresh_prompt", r.fresh_prompt}, {"images", r.images}, {"error", r.error},
 		{"ask_id", r.ask_id}, {"ask_json", r.ask_json}, {"service_tier", r.service_tier},
+		{"plan_effort", r.plan_effort}, {"thread_model", r.thread_model}, {"thread_collab", r.thread_collab},
+		{"approved_plan", r.approved_plan}, {"plan_item", r.plan_item}, {"plan_text", string(r.plan_text[:])},
 	}
 	for p in kv {
 		fmt.sbprintf(sb, `,"%s":`, p[0])
@@ -1787,7 +2289,7 @@ codex_server_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 		json_write_str(sb, it.base)
 		strings.write_string(sb, `,"path":`)
 		json_write_str(sb, it.path)
-		fmt.sbprintf(sb, `,"adds":%d,"dels":%d,"files":%d,"streamed":%v,"failed":%v,"denied":%v}}`, it.adds, it.dels, it.files, it.streamed, it.failed, it.denied)
+		fmt.sbprintf(sb, `,"adds":%d,"dels":%d,"files":%d,"streamed":%v,"failed":%v,"denied":%v,"reviewing":%v,"blocked":%v}}`, it.adds, it.dels, it.files, it.streamed, it.failed, it.denied, it.reviewing, it.blocked)
 	}
 	strings.write_string(sb, `],"perms":[`)
 	for &p, i in r.perms {
@@ -1822,6 +2324,7 @@ codex_server_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 	r.killed = json_obj_bool(a, "killed", false)
 	r.denied = json_obj_bool(a, "denied", false)
 	r.turn_open = json_obj_bool(a, "turn_open", r.phase == .Turn && !r.completed)
+	r.retry = json_obj_bool(a, "retry", false)
 	if r.phase == .Turn && !r.turn_open do r.resend_at_ms = cx_now_ms() + 2000 // in case a steer's refusal was on its way
 	r.cancel_at_ms = json_obj_i64(a, "cancel_at", 0)
 	r.close_at_ms = json_obj_i64(a, "close_at", 0)
@@ -1836,6 +2339,14 @@ codex_server_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 	r.goal = Codex_Goal(clamp(json_obj_int(a, "goal", 0), 0, int(max(Codex_Goal))))
 	r.goal_clear = json_obj_bool(a, "goal_clear", false)
 	r.goal_wait_ms = json_obj_i64(a, "goal_wait", 0)
+	r.modes_id = json_obj_int(a, "modes_id", 0)
+	r.has_plan_mode = json_obj_bool(a, "has_plan_mode", false)
+	r.turn_wait = json_obj_bool(a, "turn_wait", false)
+	r.prepare_id = json_obj_int(a, "prepare_id", 0)
+	r.plan_effort = str(a, "plan_effort"); r.thread_model = str(a, "thread_model"); r.thread_collab = str(a, "thread_collab")
+	r.approved_plan = str(a, "approved_plan"); r.plan_item = str(a, "plan_item")
+	append(&r.plan_text, ..transmute([]u8)json_obj_str(a, "plan_text", ""))
+	r.plan_shown = clamp(json_obj_int(a, "plan_shown", 0), 0, len(r.plan_text))
 	if iv, has := cx_arr(a, "items"); has {
 		for v in iv {
 			io := v.(json.Object) or_continue
@@ -1843,6 +2354,7 @@ codex_server_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 				id = str(io, "id"), kind = str(io, "kind"), base = str(io, "base"), path = str(io, "path"),
 				adds = json_obj_int(io, "adds", 0), dels = json_obj_int(io, "dels", 0), files = json_obj_int(io, "files", 0),
 				streamed = json_obj_bool(io, "streamed", false), failed = json_obj_bool(io, "failed", false), denied = json_obj_bool(io, "denied", false),
+				reviewing = json_obj_bool(io, "reviewing", false), blocked = json_obj_bool(io, "blocked", false),
 			})
 		}
 	}
@@ -1856,3 +2368,6 @@ codex_server_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 		}
 	}
 }
+
+// For codex_server_tests.odin: the step label an item shows.
+cx_item_step_for_test :: proc(it: ^Codex_Item) -> string {return cx_item_step(it)}

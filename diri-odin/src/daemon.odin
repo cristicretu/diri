@@ -117,6 +117,7 @@ Daemon :: struct {
 	turn_resume:    Daemon_Turn_Resume, // crash/reboot/OOM/update auto-resume journal (turn_resume.odin)
 	schedules:      Sched_Engine,   // scheduled tasks (schedules_daemon.odin)
 	d1:             D1_Takeover,    // Diri 1.0's schedules move here when it closes (diri1_takeover.odin)
+	keep_awake:     Keep_Awake,     // Settings › General › Prevent sleep while running (keep_awake.odin)
 	fam_gen:        u32,            // last terminal list sent to clients (term_family.odin)
 }
 
@@ -780,13 +781,14 @@ daemon_launch_thread_turn :: proc(
 	// Fast path: if a standby pre-warmed Claude stream-json process matches this new local turn,
 	// adopt it and write the prompt to stdin BEFORE state.json disk write / broadcast so the API
 	// request is already in flight while persistence and checkpoints run.
-	launch_spec := model_resolve_for_launch(spec)
+	launch_spec := claude_modes_spec(model_resolve_for_launch(spec), th) // claude_modes.odin
 	agent_defaults_reload()
 	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
 	sid := thread_provider_sid(th, launch_spec.provider)
+	if launch_spec.provider == .Claude do claude_session_begin(th) // claude_cli.odin
 	perm := perm_mode_resolved(perm_mode_for_thread(&d.state, th))
 	if len(th.host) == 0 && launch_spec.provider == .Claude && len(sid) == 0 && len(readable) == 0 && !th.code_mode {
-		if pw_pid, pw_in, pw_out, pw_err, pw_acct, pw_buf, pw_ok := prewarm_take(d, th.id, launch_spec, perm, cwd, extra_key); pw_ok {
+		if pw_pid, pw_in, pw_out, pw_err, pw_acct, pw_buf, pw_ok := prewarm_take(d, th.id, launch_spec, perm, cwd, claude_launch_key(extra_key, th.claude_style, th.claude_sandbox)); pw_ok {
 			append(&d.jobs, Daemon_Job{
 				thread_id  = strings.clone(th.id),
 				msg_idx    = msg_idx,
@@ -802,11 +804,13 @@ daemon_launch_thread_turn :: proc(
 			})
 			job := &d.jobs[len(d.jobs) - 1]
 			live_begin(job, turn_key, launch_spec)
+			job.live.modes = {} // it started without knowing them
 			limit_job_set_account(&job.limit, pw_acct)
 			cua_turn_begin(job, launch_spec.effort)
 			job.live.suggest = prompt_suggestion_enabled(d, th, launch_spec.provider)
 			daemon_read_job_lines(d, job, 0) // what it said while it waited, or the next line is lost with it
 			// `initialize` was already sent during prewarm; send the user message immediately!
+			live_claude_modes(job, launch_spec.modes)
 			_ = ask_job_send_prompt(job, effective_prompt, turn_key)
 			turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
 
@@ -887,7 +891,9 @@ daemon_launch_thread_turn :: proc(
 	stdin_prompt := launch_spec.provider == .Claude || launch_spec.provider == .Acp || launch_spec.provider == .Gemini || launch_spec.provider == .Grok || launch_spec.provider == .Codex // Gemini/Grok: ACP; Codex: app-server; Pi: RPC
 	is_pi_rpc := launch_spec.provider == .Acp && pi_is_model(launch_spec.id)
 	pi_resumed := false
-	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, readable, extra[:], stdin_prompt, perm, th.code_mode)
+	cl: Claude_Launch
+	if launch_spec.provider == .Claude do cl = claude_launch_for(th.claude_style, th.claude_sandbox, len(sid) > 0, cwd)
+	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, readable, extra[:], stdin_prompt, perm, th.code_mode, cl)
 	if is_pi_rpc do argv, pi_resumed = pi_build_argv(launch_spec, th.acp_sid, th.acp_agent, user_extra[:], context.temp_allocator)
 	if launch_spec.provider == .Gemini do argv = gemini_acp_argv(readable, perm_mode_for_thread(&d.state, th), user_extra[:])
 	if launch_spec.provider == .Grok do argv = grok_acp_argv(perm_mode_for_thread(&d.state, th), user_extra[:])
@@ -972,7 +978,7 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 		daemon_broadcast_state(d)
 		return
 	}
-	launch_spec := model_resolve_for_launch(spec)
+	launch_spec := claude_modes_spec(model_resolve_for_launch(spec), th) // claude_modes.odin
 	agent_defaults_reload()
 	sid := thread_provider_sid(th, launch_spec.provider)
 	// Claude takes the prompt on stdin so AskUserQuestion can be answered (ask_user.odin).
@@ -982,7 +988,9 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 	for ea in remote_extra_cua do append(&remote_extra, ea)
 	agent_extra_args_append(&remote_extra, launch_spec.provider, th.extra_args, context.temp_allocator)
 	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
-	argv := remote_chat_argv(build_provider_argv(launch_spec, sid, prompt, context.temp_allocator, nil, remote_extra[:], stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)), th.code_mode)[:])
+	cl: Claude_Launch
+	if launch_spec.provider == .Claude do cl = claude_launch_for(th.claude_style, .Off, len(sid) > 0, "", remote = true)
+	argv := remote_chat_argv(build_provider_argv(launch_spec, sid, prompt, context.temp_allocator, nil, remote_extra[:], stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)), th.code_mode, cl)[:])
 	rsid := remote_new_sid()
 	fd, ok := remote_chat_start(th.host, rsid, provider_name(launch_spec.provider), th.title, argv, th.remote_cwd, th.origin, stdin_prompt, launch_spec.provider)
 	if !ok {
@@ -1081,6 +1089,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 		remote_chat_thread_target(&th, obj, nil)
 		approvals_daemon_new_thread(&th, obj) // approvals.odin
 		code_mode_daemon_new_thread(&th, obj) // code_mode.odin
+		claude_modes_daemon_new_thread(&th, obj) // claude_modes.odin
 		codex_modes_daemon_new_thread(&th, obj) // codex_modes.odin
 		inject_at(&d.state.threads, 0, th)
 		tidx = 0
@@ -1110,6 +1119,10 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 		daemon_broadcast_state(d)
 		if from_tool do agent_send_result(client_fd, waits ? .Queue : .Start, false)
 		return
+	}
+	// "Approve and implement" on a Codex plan card (agent_events_ui.odin, phone_chat.odin).
+	if plan := json_obj_str(obj, "approved_plan", ""); len(plan) > 0 && !is_new_thread {
+		codex_server_approve_plan(d, &d.state.threads[tidx], spec, plan)
 	}
 	busy := agent_send_busy(d, &d.state.threads[tidx])
 	choice := daemon_submit(d, tidx, spec, prompt, req_cwd, atts, steer, is_new_thread, by, before = json_obj_str(obj, "queue_before", ""), no_queue = from_tool && req_mode == .Steer)
@@ -1186,6 +1199,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "set_code_mode": // code_mode.odin
 		code_mode_daemon_handle_op(d, obj)
 
+	case "set_claude_mode": // claude_modes.odin
+		claude_modes_daemon_handle_op(d, obj)
 	case "set_codex_persistent": // codex_modes.odin
 		codex_modes_daemon_handle_op(d, obj)
 
@@ -3117,6 +3132,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	soon_ms: i32 = -1 // when fleet_flush wants to run again
 	d.fleet.on = true
 	defer d.fleet.on = false
+	defer keep_awake_set(&d.keep_awake, false) // keep_awake.odin: on this thread, where it was taken
 
 	for !d.quit_requested {
 		if dterm_sigterm_seen() { // shutdown or logout: save and go (dterm_daemon.odin)
@@ -3256,9 +3272,11 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		daemon_poll_jobs(&d)
 		g_daemon_out_batch = false
 		agents_live_tick(&d) // agents_live.odin
+		keep_awake_tick(&d, diri_awake_ms()) // keep_awake.odin
 		prewarm_tick(&d) // daemon_prewarm.odin
 		limit_daemon_tick(&d) // usage_limit.odin: resume at the reset
 		auto_resume_tick(&d)  // auto_resume.odin
+		codex_server_retry_pump(&d) // codex_server.odin: an approved blocked call tries again
 		_ = turn_resume_daemon_tick(&d) // turn_resume.odin: bounded auto-resume after restart/OOM/update
 		fam_daemon_tick(&d) // term_family.odin: terminals as sessions
 		mcpx_proactive_refresh_tick() // mcpx_oauth.odin: proactive OAuth token background refresh

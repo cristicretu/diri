@@ -1170,10 +1170,16 @@ UI_Icon :: enum i32 {
 	Stop_Square     = 97,
 	Layout_Top      = 98, // split drop preview (splits.odin)
 	Layout_Bottom   = 99,
+	Cloud           = 114, // remote_cloud.odin (a project glyph)
 	Key             = 160, // composer_secrets.odin: pasted secret chip (100..155 are project glyphs)
 	Lock            = 161, // composer_secrets.odin: secure secret to file
 	Eye             = 162, // composer_secrets.odin: reveal secret value
 	Eye_Off         = 163, // privacy_mode.odin / composer_secrets.odin: hide / privacy mode
+	Pen             = 164, // browser_annotate.odin, through Trash
+	Shape_Box       = 165,
+	Shape_Arrow     = 166,
+	Text_Tool       = 167,
+	Trash           = 168,
 }
 
 draw_ui_icon :: proc(dl: ^Draw_List, icon: UI_Icon, cx, cy, size_pt: f32, color: Color) {

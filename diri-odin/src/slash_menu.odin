@@ -87,11 +87,16 @@ slash_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: in
 	if ok do agent_items = cmd_client_items(&g_app.client, agent, cwd)
 	// Always offer Diri's built-in `/mcp` command so users can connect MCP servers in any chat.
 	items := agent_items
-	has_mcp := false
-	for &it in agent_items do if it.name == "mcp" do has_mcp = true
-	if !has_mcp {
-		merged := make([dynamic]Agent_Command, 0, len(agent_items) + 1, context.temp_allocator)
-		append(&merged, Agent_Command{name = "mcp", desc = "Connect and manage MCP servers"})
+	// And Claude's /ultrareview, which only runs in a terminal, so its own list may leave it out.
+	has_mcp, has_review := false, !ok || agent != "claude"
+	for &it in agent_items {
+		if it.name == "mcp" do has_mcp = true
+		if it.name == ULTRAREVIEW_NAME do has_review = true
+	}
+	if !has_mcp || !has_review {
+		merged := make([dynamic]Agent_Command, 0, len(agent_items) + 2, context.temp_allocator)
+		if !has_mcp do append(&merged, Agent_Command{name = "mcp", desc = "Connect and manage MCP servers"})
+		if !has_review do append(&merged, Agent_Command{name = ULTRAREVIEW_NAME, desc = ULTRAREVIEW_DESC})
 		for &it in agent_items do append(&merged, it)
 		items = merged[:]
 	}

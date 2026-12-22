@@ -144,6 +144,38 @@ test_model_line_frames :: proc(t: ^testing.T) {
 	}
 	sc_settle()
 	sc_shot("03-open")
+	// The models Claude keeps apart come out with a click and go back with another; nothing else changes.
+	{
+		more_at :: proc(cat: []Model_Spec) -> (p: [2]f32, extra: int) {
+			rows := mln_rows(cat)
+			l := mln_layout(cat, rows)
+			for r, k in rows {
+				if r.kind == .More do p = {l.band - 20, l.y0 - f32(k) * MLN_ROW}
+				if r.kind == .Model && cat[r.mi].more do extra += 1
+			}
+			return
+		}
+		p, extra := more_at(cat)
+		testing.expect(t, p != {} && extra == 0, "kept apart until asked for")
+		ml_glide(start, p, 12)
+		sc_settle(12)
+		ml_press(p)
+		ml_let_go(p)
+		sc_settle(20)
+		sc_shot("03-open-more")
+		p, extra = more_at(cat)
+		testing.expect_value(t, extra, 3)
+		testing.expect(t, !closed() && model_selected_id() == spec.id, "nothing is chosen by looking")
+		testing.expect_value(t, model_line_code_rect(), Rect{}) // "Fewer models" isn't a model
+		ml_move(p.x, p.y)
+		ml_press(p)
+		ml_let_go(p)
+		sc_settle(20)
+		_, extra = more_at(cat)
+		testing.expect_value(t, extra, 0)
+		ml_glide(p, start, 12)
+		sc_settle(20)
+	}
 	codex, gemini := ml_mid(model_line_tab_rect("codex")), ml_mid(model_line_tab_rect("gemini"))
 	ml_glide(start, codex, 20)
 	sc_settle(20)
@@ -385,7 +417,7 @@ test_model_line_worst_case :: proc(t: ^testing.T) {
 	prev := models_bank_published()
 	per: [Agent_Provider][dynamic]Model_Entry
 	for p in Agent_Provider do per[p] = make([dynamic]Model_Entry, 0, 8)
-	append(&per[.Claude], Model_Entry{id = "claude-opus-5-5", label = "Claude Opus 5.5", provider = .Claude, listed = true, efforts = {.Low, .Medium, .High, .XHigh, .Max}})
+	append(&per[.Claude], Model_Entry{id = "claude-opus-5-5", label = "Claude Opus 5.5", provider = .Claude, listed = true, efforts = {.Low, .Medium, .High, .XHigh, .Max}, supports = {.Ultracode, .Fast, .Auto}})
 	append(&per[.Gemini], Model_Entry{id = "gemini-orchestrator", label = "Orchestrator (Carbon) with a very long name", provider = .Gemini, listed = true, efforts = {.Low, .High}, default_effort = .High})
 	append(&per[.Acp], Model_Entry{id = "acp:qwen-code", label = "Qwen Code", provider = .Acp, listed = true})
 	for i in 0 ..< 7 do append(&per[.Acp], Model_Entry{id = fmt.aprintf("acp:agent-%d", i), label = fmt.aprintf("Agent %d", i), provider = .Acp, listed = true})

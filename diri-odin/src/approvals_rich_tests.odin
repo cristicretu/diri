@@ -264,6 +264,39 @@ test_approval_rich_png :: proc(t: ^testing.T) {
 	})
 	append(&st.threads, t1)
 
+	// Thread 2: Codex in Auto ("Approve for me"): its reviewer blocked a command; the card offers a retry.
+	t2 := Store_Thread{
+		id         = strings.clone("t-appr-guardian"),
+		title      = strings.clone("Clean rebuild"),
+		group_idx  = 0,
+		model_id   = strings.clone("gpt-6.2-sol"),
+		cwd        = strings.clone(cwd),
+		perm_mode  = .Auto,
+		updated_at = 1_800_000_300,
+	}
+	append(&t2.messages, Store_Message{from_user = true, text = strings.clone("Do a clean rebuild and run the tests.")})
+	m2 := Store_Message{
+		model_id           = strings.clone("gpt-6.2-sol"),
+		started_at         = 1_800_000_280,
+		steps_user_toggled = true,
+		steps_expanded     = true,
+		text               = strings.clone("Auto-review blocked `rm -rf build`, so the old build is still there. Allow it and I'll try again, or I can run `make clean` instead."),
+	}
+	append(&m2.steps, strings.clone("Read build.sh"), strings.clone("Denied: Run rm -rf build"))
+	append(&m2.step_meta, Step_Meta{kind = .Read, status = .Done}, Step_Meta{kind = .Command, status = .Denied})
+	append(&t2.messages, m2)
+	append(&t2.tool_approvals, Tool_Approval{
+		id      = strings.clone("codex-1"),
+		tool    = strings.clone("Bash"),
+		title   = strings.clone("Run a command"),
+		detail  = strings.clone("rm -rf build"),
+		reason  = strings.clone("Blocked: Deletes the build folder, which the task did not ask for."),
+		preview = strings.clone("rm -rf build"),
+		msg_idx = 1,
+		acp     = true,
+	})
+	append(&st.threads, t2)
+
 	g_app.client.has_state = true
 	sync_app_from_daemon(&g_app)
 	g_app.layout_store.restored = true
@@ -296,4 +329,9 @@ test_approval_rich_png :: proc(t: ^testing.T) {
 	g_perm_ui.preview_expanded = false
 	render_shot(t, quads, qcap, "03-approval-bash-preview-dark", true)
 	render_shot(t, quads, qcap, "04-approval-bash-preview-light", false)
+
+	select_agent(&g_app, 2)
+	g_perm_ui.preview_expanded = false
+	render_shot(t, quads, qcap, "05-codex-blocked-dark", true)
+	render_shot(t, quads, qcap, "06-codex-blocked-light", false)
 }
