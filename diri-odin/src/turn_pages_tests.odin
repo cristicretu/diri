@@ -8,6 +8,7 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:time"
 
 @(test)
 test_turn_pages_words :: proc(t: ^testing.T) {
@@ -467,6 +468,28 @@ test_turn_pages_frames :: proc(t: ^testing.T) {
 		sc_settle(60)
 		testing.expect_value(t, turn_pages_test_front_h(), closed)
 	}
+	tt_finish(40)
+
+	// A picture named from the session's folder has all of its place while the answer is being written.
+	_ = os.make_directory_all(fmt.tprintf("%s/shots", home))
+	icon, _ := os.read_entire_file(#directory + "/../assets/icon.png", context.temp_allocator)
+	_ = os.write_entire_file(fmt.tprintf("%s/shots/icon.png", home), icon)
+	tt_begin("Show me the icon")
+	tt_reply(3)
+	tt_say("Here it is:\n\n![](shots/icon.png)")
+	shown: Rect
+	for _ in 0 ..< 200 {
+		sc_frame()
+		for lk in g_app.words_wi.links[:g_app.words_wi.link_count] do if lk.image.w > 0 do shown = lk.image
+		if shown.h > 0 do break
+		time.sleep(5 * time.Millisecond) // it loads
+	}
+	sc_settle(60)
+	sc_shot("64-picture-live")
+	testing.expectf(t, shown.h > 0 && turn_pages_test_front_h() > shown.h, "the page (%.0f) holds its picture (%.0f)", turn_pages_test_front_h(), shown.h)
+	tt_finish(9)
+	sc_settle(40)
+	sc_shot("65-picture-done")
 }
 
 // In a long chat the pages are the last thing above the composer, with no room under them.
