@@ -26,8 +26,8 @@ package diri
 //
 // Retries back off exponentially with jitter (2 s, 4 s, 8 s ... capped at 5 min); a link that
 // dropped within 30 s of coming up counts as a failure, so a link that keeps dying cannot storm.
-// The back-off resets after a stable link or on a user action (remote_conn_kick); other commands
-// never cut it short. Lazy links (the app's per-host links, remote.odin) connect only while there
+// The back-off resets after a stable link, on a user action (remote_conn_kick), and when the computer
+// wakes or joins a network (remote_conn_look, remote_look.odin); other commands never cut it short. Lazy links (the app's per-host links, remote.odin) connect only while there
 // is something to do: an attached session, queued work, or a hold (Settings › Hosts open), and
 // drop the ssh REMOTE_IDLE_MS after the last of it.
 //
@@ -56,6 +56,7 @@ REMOTE_BACKOFF_BASE_MS :: 2000
 REMOTE_BACKOFF_CAP_MS :: 300_000
 REMOTE_BACKOFF_CHAT_CAP_MS :: 60_000 // while a chat waits for the host
 REMOTE_STABLE_MS :: 30_000 // a link up at least this long resets the back-off when it drops
+REMOTE_PROBE_MS :: 6000    // a live link has this long to answer after the computer woke
 REMOTE_IDLE_MS :: 60_000   // lazy links: drop the ssh this long after the last thing to do
 
 Remote_Host_State :: enum u8 {
@@ -162,6 +163,12 @@ Remote_Conn :: struct {
 	next_try:   time.Tick, // thread: no connect attempt before this
 	ping_out:   time.Tick, // thread: when the unanswered ping went out ({} = none)
 	stat_idle_drops: int,  // tests: links dropped for having nothing to do
+	// The computer woke, or joined a network (remote_look.odin)
+	look:        bool,      // atomic: check a live link now, retry a waiting one now
+	probe_at:    time.Tick, // thread: when a live link was last given time to answer ({} = it has)
+	probe_nonce: u64,       // thread: the ping that asked
+	cut:         bool,      // thread: this attempt was given up for a look
+	cut_before:  bool,      // thread: so was the one before it; this one runs its course
 	// Waking the host (remote_wake.odin)
 	wake_until:  i64,         // atomic, tick ns: being woken until then (0 = not)
 	wake_missed: bool,        // atomic: the last wake ran out without the host answering
@@ -185,6 +192,7 @@ Remote_Config :: struct {
 	backoff_cap_ms:  int,   // 0 = REMOTE_BACKOFF_CAP_MS
 	stable_ms:       int,   // 0 = REMOTE_STABLE_MS
 	idle_ms:         int,   // 0 = REMOTE_IDLE_MS
+	probe_ms:        int,   // 0 = REMOTE_PROBE_MS
 	offline_s:       int,   // 0 = REMOTE_CHAT_OFFLINE_S
 	wake_window_ms:  int,   // 0 = REMOTE_WAKE_WINDOW_MS
 	wake_retry_ms:   int,   // 0 = REMOTE_WAKE_RETRY_MS
@@ -580,8 +588,9 @@ reap_ssh :: proc(cn: ^Remote_Conn, words := false) -> string {
 }
 
 // Reads one '\n' line from fd within `ms` (noise lines before DIRI-* markers are skipped by the caller).
+// `cuts`: a look ends the wait (cn.cut). What it waits for was asked over the network as it was before.
 @(private = "file")
-read_line :: proc(fd: posix.FD, q: ^rp.Queue, ms: int) -> (line: string, ok: bool) {
+read_line :: proc(fd: posix.FD, q: ^rp.Queue, ms: int, cuts: ^Remote_Conn = nil) -> (line: string, ok: bool) {
 	deadline := time.tick_add(time.tick_now(), time.Duration(ms) * time.Millisecond)
 	buf: [4096]u8
 	for {
@@ -593,8 +602,14 @@ read_line :: proc(fd: posix.FD, q: ^rp.Queue, ms: int) -> (line: string, ok: boo
 		}
 		left := time.tick_diff(time.tick_now(), deadline)
 		if left <= 0 do return "", false
-		pfd := posix.pollfd{fd = fd, events = {.IN}}
-		if posix.poll(&pfd, 1, c.int(time.duration_milliseconds(left)) + 1) <= 0 do continue
+		if cuts != nil && sync.atomic_load(&cuts.look) {
+			cuts.cut = true
+			return "", false
+		}
+		pfds := [2]posix.pollfd{{fd = fd, events = {.IN}}, {fd = cuts != nil ? cuts.wake_r : -1, events = {.IN}}}
+		if posix.poll(&pfds[0], cuts != nil ? 2 : 1, c.int(time.duration_milliseconds(left)) + 1) <= 0 do continue
+		if pfds[1].revents != {} do for posix.read(cuts.wake_r, &buf[0], 256) > 0 {} // commands wait for the link anyway
+		if pfds[0].revents == {} do continue
 		n := posix.read(fd, &buf[0], len(buf))
 		if n <= 0 {
 			if n < 0 && (posix.errno() == .EAGAIN || posix.errno() == .EINTR) do continue
@@ -762,13 +777,17 @@ remote_link_open :: proc(cn: ^Remote_Conn) -> (ok: bool, err: string) {
 		marker := ""
 		asked_at := time.tick_now()
 		for {
-			line, lok := read_line(fd, &cn.inq, 30_000)
+			line, lok := read_line(fd, &cn.inq, 30_000, cn.cut_before ? nil : cn)
 			if !lok do break
 			if strings.has_prefix(line, "DIRI-READY") || strings.has_prefix(line, "DIRI-NEED") {
 				marker = line
 				break
 			}
 			// Anything else is login-shell noise: skipped.
+		}
+		if cn.cut {
+			_ = reap_ssh(cn)
+			return false, ""
 		}
 		if strings.has_prefix(marker, "DIRI-READY") {
 			deadline := time.tick_add(time.tick_now(), 15 * time.Second)
@@ -1103,6 +1122,8 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 		remote_on_repo_found(cn, payload)
 	case .Stats:
 		remote_on_stats(cn, payload)
+	case .Pong:
+		if rp.get_u64(&r) >= cn.probe_nonce do cn.probe_at = {}
 	case .Auth_Synced:
 		// Intentionally quiet on success; never log credential details.
 	}
@@ -1145,9 +1166,11 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 	now := time.tick_now()
 	cn.last_rx = now
 	cn.ping_out = {}
+	cn.probe_at = {}
 	ping_ms := g_remote_cfg.ping_ms > 0 ? g_remote_cfg.ping_ms : REMOTE_PING_MS
 	dead_ms := g_remote_cfg.dead_ms > 0 ? g_remote_cfg.dead_ms : REMOTE_DEAD_MS
 	idle_ms := g_remote_cfg.idle_ms > 0 ? g_remote_cfg.idle_ms : REMOTE_IDLE_MS
+	probe_ms := g_remote_cfg.probe_ms > 0 ? g_remote_cfg.probe_ms : REMOTE_PROBE_MS
 	cn.next_ping = time.tick_add(now, time.Duration(ping_ms) * time.Millisecond)
 	last_turn := now
 	busy_at := now
@@ -1202,6 +1225,7 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 		wait := time.tick_diff(now, cn.next_ping)
 		ms := max(0, int(time.duration_milliseconds(wait))) + 1
 		if cn.lazy do ms = min(ms, idle_ms + 1)
+		if cn.probe_at != {} do ms = min(ms, max(0, int(time.duration_milliseconds(remote_probe_left(cn.probe_at, cn.ping_out, now, probe_ms)))) + 1)
 		posix.poll(raw_data(pfds), posix.nfds_t(len(pfds)), c.int(ms))
 		if pfds[1].revents != {} {
 			for posix.read(cn.wake_r, &buf[0], 256) > 0 {}
@@ -1233,6 +1257,8 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 					on_frame(cn, t, payload)
 					rp.queue_consume(&cn.inq, used)
 				}
+				// Still talking, or this was under way before the sleep: only the answer settles it.
+				if cn.probe_at != {} do cn.probe_at = cn.last_rx
 			}
 			if link_eof do return .Dropped
 		}
@@ -1291,6 +1317,17 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 			cn.next_ping = now
 		}
 		last_turn = now
+		if sync.atomic_exchange(&cn.look, false) {
+			cn.probe_at = now
+			cn.probe_nonce = nonce + 1
+			cn.next_ping = now
+		} else if cn.probe_at != {} && remote_probe_left(cn.probe_at, cn.ping_out, now, probe_ms) <= 0 {
+			if diri_net_route() != 0 {
+				sync.atomic_store(&cn.look, true) // connects again without a back-off
+				return .Dropped
+			}
+			cn.probe_at = {} // no network to answer over: the ordinary rule, or the next look, decides
+		}
 		if time.tick_diff(cn.next_ping, now) >= 0 {
 			if remote_link_dead(cn.ping_out, cn.last_rx, now, ping_ms, dead_ms) do return .Dropped
 			nonce += 1
@@ -1325,6 +1362,11 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 			cn.fatal = false
 			cn.next_try = {}
 		}
+		if sync.atomic_exchange(&cn.look, false) && !cn.fatal {
+			cn.fails = 0
+			soon := time.tick_add(time.tick_now(), time.Duration(remote_jitter_ms(500)) * time.Millisecond)
+			if cn.next_try != {} && time.tick_diff(soon, cn.next_try) > 0 do cn.next_try = soon
+		}
 		waking := remote_wake_turn(cn) // remote_wake.odin
 		if cn.lazy {
 			remote_prune_closed_sess(cn)
@@ -1355,7 +1397,10 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 		} else {
 			remote_set_state(cn, cn.ever_online ? .Reconnecting : .Connecting)
 		}
+		cn.cut = false
 		ok, err := remote_link_open(cn)
+		cn.cut_before = cn.cut
+		if cn.cut do continue
 		if !ok {
 			remote_set_err(cn, err)
 			if waking && !cn.fatal {
@@ -1426,6 +1471,15 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 remote_conn_kick :: proc(cn: ^Remote_Conn) {
 	if cn == nil do return
 	sync.atomic_store(&cn.kick, true)
+	remote_conn_wake(cn)
+}
+
+// Any thread: the computer woke or joined a network, so what this link knew of the host is old. A live
+// link has to answer a ping now, one that waits to retry goes now, a lazy one with nothing to do stays
+// as it is, and a fatal error still waits for the person.
+remote_conn_look :: proc(cn: ^Remote_Conn) {
+	if cn == nil do return
+	sync.atomic_store(&cn.look, true)
 	remote_conn_wake(cn)
 }
 
@@ -1505,6 +1559,15 @@ remote_jitter_ms :: proc(span: int) -> int {
 // A loop turn far later than its own poll timeout allows means the process was not running.
 remote_link_was_suspended :: proc(prev, now: time.Tick, ping_ms: int) -> bool {
 	return time.duration_milliseconds(time.tick_diff(prev, now)) > f64(2 * ping_ms + 1000)
+}
+
+// How much longer a live link has to answer after a look: `probe_ms` in all. When its ping was already
+// out by then (the network came back late), it gets as long again as that has waited: TCP sends a lost
+// packet again after twice as long each time.
+remote_probe_left :: proc(probe_at, ping_out, now: time.Tick, probe_ms: int) -> time.Duration {
+	give := time.Duration(probe_ms) * time.Millisecond
+	if ping_out != {} do give = max(give, time.tick_diff(ping_out, probe_at))
+	return give - time.tick_diff(probe_at, now)
 }
 
 // Dead = a ping has gone unanswered for (dead - ping) ms and nothing at all arrived for dead ms.

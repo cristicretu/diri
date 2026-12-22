@@ -77,12 +77,22 @@ group_post_block :: proc(pth: ^Store_Thread, child_id, model_id, sender_lbl, pre
 	})
 }
 
-// Writes a finished turn into the block in place.
-group_settle_block :: proc(m: ^Store_Message, text: string, worked_secs: int, err: string) {
+// Writes a finished turn into the block in place, including its work-log steps so settled
+// tagged replies show the exact same collapsible "Worked for Xs" log as main replies.
+group_settle_block :: proc(m: ^Store_Message, text: string, worked_secs: int, err: string, steps: []string = nil, step_meta: []Step_Meta = nil) {
 	t := strings.trim_space(text)
 	delete(m.text)
 	m.text = strings.clone(t)
 	if worked_secs > 0 do m.worked_secs = worked_secs
+	if len(steps) > 0 {
+		for s in m.steps do delete(s)
+		clear(&m.steps)
+		clear(&m.step_meta)
+		for s, si in steps {
+			append(&m.steps, strings.clone(s))
+			if si < len(step_meta) do append(&m.step_meta, step_meta[si])
+		}
+	}
 	m.mention.pending = false
 	if len(t) == 0 && len(err) > 0 {
 		m.mention.failed = true
@@ -96,17 +106,24 @@ group_settle_block :: proc(m: ^Store_Message, text: string, worked_secs: int, er
 
 // Latest assistant text of a child thread ("" when none).
 group_child_text :: proc(ch: ^Store_Thread) -> (text: string, worked: int) {
+	txt, w, _, _ := group_child_reply(ch)
+	return txt, w
+}
+
+// Latest assistant text, worked duration, and work-log steps of a child thread.
+@(private = "file")
+group_child_reply :: proc(ch: ^Store_Thread) -> (text: string, worked: int, steps: []string, step_meta: []Step_Meta) {
 	for i := len(ch.messages) - 1; i >= 0; i -= 1 {
 		m := &ch.messages[i]
-		if m.from_user do return "", 0
-		return m.text, m.worked_secs
+		if m.from_user do return "", 0, nil, nil
+		return m.text, m.worked_secs, m.steps[:], m.step_meta[:]
 	}
-	return "", 0
+	return "", 0, nil, nil
 }
 
 // Settles the pending block a child turn was feeding. Returns false when the parent has none
 // (legacy flow: the caller appends the reply as before).
-group_settle_child_turn :: proc(s: ^Store_State, child_id: string, text: string, worked_secs: int, err: string) -> bool {
+group_settle_child_turn :: proc(s: ^Store_State, child_id: string, text: string, worked_secs: int, err: string, steps: []string = nil, step_meta: []Step_Meta = nil) -> bool {
 	ci := store_find_thread(s, child_id)
 	if ci < 0 do return false
 	pi := store_find_thread(s, s.threads[ci].parent_id)
@@ -114,7 +131,7 @@ group_settle_child_turn :: proc(s: ^Store_State, child_id: string, text: string,
 	bi := group_find_pending(&s.threads[pi], child_id)
 	if bi < 0 do return false
 	m := &s.threads[pi].messages[bi]
-	group_settle_block(m, text, worked_secs, err)
+	group_settle_block(m, text, worked_secs, err, steps, step_meta)
 	// An agent tagged it: that agent gets the reply, or the failure. The person's own tags only show.
 	// Words from the person went into work its parent gave it: what came of that is still the parent's.
 	asked := m.mention.reply_to_sender != "You" || (m.mention.direct && s.threads[ci].turn_by == s.threads[ci].parent_id)
@@ -131,15 +148,142 @@ group_repair_pending :: proc(s: ^Store_State) -> (repaired: int) {
 		for &m in pth.messages {
 			if !m.mention.pending do continue
 			txt, worked := "", 0
+			steps: []string
+			smeta: []Step_Meta
 			if ci := store_find_thread(s, m.mention.child_thread_id); ci >= 0 {
 				if s.threads[ci].limit.resume_at > 0 do continue
-				txt, worked = group_child_text(&s.threads[ci])
+				txt, worked, steps, smeta = group_child_reply(&s.threads[ci])
 			}
-			group_settle_block(&m, txt, worked, "")
+			group_settle_block(&m, txt, worked, "", steps, smeta)
 			repaired += 1
 		}
 	}
 	return
+}
+
+// Updates a child thread's parent-sync cursor and pending-index watch list cleanly.
+group_apply_child_sync :: proc(ch: ^Store_Thread, synced_count: int, pending_idxs: []int) {
+	ch.parent_synced_msg_count = synced_count
+	clear(&ch.parent_pending_idxs)
+	for idx in pending_idxs do append(&ch.parent_pending_idxs, idx)
+}
+
+// Updates a parent thread's main-agent group-chat sync cursor and pending-block watch list.
+group_apply_main_sync :: proc(pth: ^Store_Thread, synced_count: int, pending_idxs: []int) {
+	pth.main_synced_msg_count = synced_count
+	clear(&pth.main_pending_idxs)
+	for idx in pending_idxs do append(&pth.main_pending_idxs, idx)
+}
+
+// Append-only, prompt-cache-safe delta of user-triggered group-chat turns (e.g. `@Claude ...` and
+// Claude's settled reply) that occurred since the main agent's last turn.
+// - Zero overhead (returns `base` unchanged) when no new tagged-agent activity exists.
+// - Never mutates prior history, so Anthropic/OpenAI/Gemini prompt-cache prefixes stay 100% hot.
+// - Skips `agent_only` and `relay` messages (already delivered via `group_relay_prompt`).
+group_main_context_prompt :: proc(
+	th: ^Store_Thread,
+	base: string,
+	allocator := context.temp_allocator,
+	out_synced: ^int = nil,
+	out_pending: ^[dynamic]int = nil,
+) -> string {
+	if out_pending != nil do clear(out_pending)
+	if th == nil || len(th.messages) == 0 {
+		if out_synced != nil do out_synced^ = 0
+		return base
+	}
+	total := len(th.messages)
+	if out_synced != nil do out_synced^ = total
+
+	// Determine scan start: if main_synced_msg_count was never set (legacy thread or first group turn),
+	// start right after the main agent's last non-block reply so old history is never re-sent.
+	start_idx := th.main_synced_msg_count
+	if start_idx <= 0 {
+		last_main := group_live_msg_idx(th.messages[:])
+		start_idx = last_main >= 0 ? last_main + 1 : 0
+		// Fast O(k) exit for ordinary non-group chats: zero allocations!
+		has_group := false
+		for i in start_idx ..< total {
+			m := &th.messages[i]
+			if m.mention.is_cross_agent && !group_agent_only(m) && !m.mention.relay {
+				has_group = true
+				break
+			}
+		}
+		if !has_group && len(th.main_pending_idxs) == 0 do return base
+	} else {
+		start_idx = clamp(start_idx, 0, total)
+	}
+	if total - start_idx > 12 do start_idx = total - 12
+
+	MAX_PER_MSG :: 800
+	MAX_TOTAL   :: 3600
+	ctx_sb: strings.Builder
+	strings.builder_init(&ctx_sb, allocator)
+	added := 0
+
+	emit_group_msg :: proc(th: ^Store_Thread, i: int, ctx_sb: ^strings.Builder, added: ^int, out_pending: ^[dynamic]int) -> bool {
+		m := &th.messages[i]
+		if !m.mention.is_cross_agent || group_agent_only(m) || m.mention.relay do return true
+		if !m.from_user && m.text == STEERED_TEXT do return true
+		if m.mention.pending {
+			if out_pending != nil {
+				dup := false
+				for pi in out_pending do if pi == i { dup = true; break }
+				if !dup do append(out_pending, i)
+			}
+			return true
+		}
+		txt := strings.trim_space(m.text)
+		if len(txt) == 0 do return true
+		clipped := txt
+		if len(clipped) > MAX_PER_MSG {
+			cut := MAX_PER_MSG
+			for cut > 0 && (clipped[cut] & 0xC0) == 0x80 do cut -= 1
+			clipped = clipped[:cut]
+		}
+		truncated := len(clipped) < len(txt)
+		if strings.builder_len(ctx_sb^) + len(clipped) + 48 > MAX_TOTAL {
+			if added^ > 0 do return false
+			cut := max(120, MAX_TOTAL - 48)
+			if len(txt) > cut {
+				for cut > 0 && (txt[cut] & 0xC0) == 0x80 do cut -= 1
+				clipped = txt[:cut]
+				truncated = true
+			}
+		}
+		who := "User"
+		if !m.from_user {
+			mid := len(m.model_id) > 0 ? m.model_id : th.model_id
+			who = model_spec_by_id(mid).label
+		}
+		if added^ > 0 do strings.write_byte(ctx_sb, '\n')
+		strings.write_string(ctx_sb, who)
+		strings.write_string(ctx_sb, ": ")
+		strings.write_string(ctx_sb, clipped)
+		if truncated do strings.write_string(ctx_sb, "…")
+		added^ += 1
+		return true
+	}
+
+	budget_ok := true
+	for idx in th.main_pending_idxs {
+		if idx < 0 || idx >= start_idx || idx >= total do continue
+		if !budget_ok {
+			if out_pending != nil do append(out_pending, idx)
+			continue
+		}
+		if !emit_group_msg(th, idx, &ctx_sb, &added, out_pending) do budget_ok = false
+	}
+	for i in start_idx ..< total {
+		if !budget_ok {
+			if out_pending != nil && th.messages[i].mention.pending do append(out_pending, i)
+			continue
+		}
+		if !emit_group_msg(th, i, &ctx_sb, &added, out_pending) do budget_ok = false
+	}
+	if added == 0 do return base
+	return strings.concatenate({"[Group chat updates since your last turn:]\n", strings.to_string(ctx_sb), "\n\n[Message:]\n", base}, allocator)
 }
 
 // Child thread ids with a pending block in `pth` (Stop stops them with the main agent).
@@ -388,24 +532,37 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 	}
 	if len(specs) == 0 do return
 
-	// Parent thread (created when tagging from the start page).
+	// Parent thread (created when tagging from the start page; adopts client-proposed id for instant send!).
 	pidx := len(parent_id) > 0 ? store_find_thread(&d.state, parent_id) : -1
 	if pidx < 0 {
 		d.next_seq += 1
-		inject_at(&d.state.threads, 0, Store_Thread{
-			id         = fmt.aprintf("t-%d-%d", diri_now_unix(), d.next_seq),
+		new_pid := thread_id_is_client_proposed(parent_id) ? strings.clone(parent_id) : fmt.aprintf("t-%d-%d", diri_now_unix(), d.next_seq)
+		new_pth := Store_Thread{
+			id         = new_pid,
 			group_idx  = gidx,
 			title      = clean_provisional_title(prompt, context.allocator),
 			cwd        = strings.clone(req_cwd),
 			model_id   = strings.clone(len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID),
 			updated_at = diri_now_unix(),
-		})
+		}
+		remote_chat_thread_target(&new_pth, obj, nil)
+		approvals_daemon_new_thread(&new_pth, obj)
+		code_mode_daemon_new_thread(&new_pth, obj)
+		inject_at(&d.state.threads, 0, new_pth)
 		pidx = 0
 	}
 	parent_id_owned := strings.clone(d.state.threads[pidx].id, context.temp_allocator)
 	gidx = d.state.threads[pidx].group_idx
 	if len(req_cwd) == 0 do req_cwd = strings.clone(d.state.threads[pidx].cwd, context.temp_allocator)
 	parent_model := strings.clone(d.state.threads[pidx].model_id, context.temp_allocator)
+	parent_perm := d.state.threads[pidx].perm_mode
+	parent_code := d.state.threads[pidx].code_mode
+	parent_host := strings.clone(d.state.threads[pidx].host, context.temp_allocator)
+	parent_rcwd := strings.clone(d.state.threads[pidx].remote_cwd, context.temp_allocator)
+	parent_orig := strings.clone(d.state.threads[pidx].origin, context.temp_allocator)
+
+	// Reload agent defaults once for the entire fan-out rather than once per tagged child.
+	agent_defaults_reload()
 
 	// Tagging the agent already on this thread runs it in place (warm session, prompt cache).
 	main_too := false
@@ -414,7 +571,9 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 	}
 	posted_prompt := false
 	if main_too {
-		posted_prompt = .Queue != daemon_submit(d, pidx, chat_spec(&d.state.threads[pidx]), prompt, req_cwd, atts, send_wants_steer())
+		mspec := chat_spec(&d.state.threads[pidx])
+		if has_req_effort do mspec.effort = effort_clamp(mspec, req_effort)
+		posted_prompt = .Queue != daemon_submit(d, pidx, mspec, prompt, req_cwd, atts, send_wants_steer(), defer_sync = true)
 		pidx = store_find_thread(&d.state, parent_id_owned)
 	}
 	result_sid := parent_id_owned
@@ -422,26 +581,34 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 	sender_lbl := "You"
 	if !from_user do sender_lbl = mention_canonical_handle(model_spec_by_id(sender_mid), context.temp_allocator)
 	preview := group_strip_leading_mentions(prompt)
-	if len(preview) > 72 do preview = preview[:72]
+	if len(preview) > 72 {
+		cut := 72
+		for cut > 0 && (preview[cut] & 0xC0) == 0x80 do cut -= 1
+		preview = preview[:cut]
+	}
 	preview_owned := strings.clone(preview, context.temp_allocator)
 
 	Launch :: struct {
-		child_id:   string,
-		spec:       Model_Spec,
-		is_new:     bool,
-		cli_prompt: string,
+		child_id:     string,
+		spec:         Model_Spec,
+		is_new:       bool,
+		cli_prompt:   string,
+		pending_idxs: [dynamic]int,
+		block_idx:    int,
 	}
 	launches := make([dynamic]Launch, 0, len(specs), context.temp_allocator)
+	defer for &l in launches do delete(l.pending_idxs)
+
 	for target in specs {
 		spec := target
 		if main_too && spec.id == parent_model do continue
-		// Reuse this parent's child for the model, else spawn an indented child.
+		// Reuse this parent's child for the model, else spawn an indented child inheriting parent settings.
 		cidx := -1
 		for &et, ei in d.state.threads {
 			if et.parent_id == parent_id_owned && et.model_id == spec.id { cidx = ei; break }
 		}
 		is_new := cidx < 0
-		if !is_new && !has_req_effort && spec.effort == .Default do spec.effort = chat_effort(&d.state.threads[cidx], spec) // chat_effort.odin
+		if !has_req_effort && spec.effort == .Default do spec.effort = chat_effort(is_new ? nil : &d.state.threads[cidx], spec) // chat_effort.odin
 		if is_new {
 			d.next_seq += 1
 			handle := mention_canonical_handle(spec, context.temp_allocator)
@@ -455,26 +622,40 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 				cwd        = strings.clone(req_cwd),
 				model_id   = strings.clone(spec.id),
 				extra_args = has_req_extra ? strings.clone(req_extra) : "",
+				perm_mode  = parent_perm,
+				code_mode  = parent_code,
+				host       = strings.clone(parent_host),
+				remote_cwd = strings.clone(parent_rcwd),
+				origin     = strings.clone(parent_orig),
 				updated_at = diri_now_unix(),
 			})
 			cidx = ins
 			pidx = store_find_thread(&d.state, parent_id_owned)
-		} else if has_req_extra && d.state.threads[cidx].extra_args != req_extra {
-			delete(d.state.threads[cidx].extra_args)
-			d.state.threads[cidx].extra_args = strings.clone(req_extra)
+		} else {
+			ch_e := &d.state.threads[cidx]
+			// Keep child's permission mode aligned with parent so Full access never stalls silently.
+			if parent_perm != .Unset && ch_e.perm_mode != parent_perm do ch_e.perm_mode = parent_perm
+			if has_req_extra && ch_e.extra_args != req_extra {
+				delete(ch_e.extra_args)
+				ch_e.extra_args = strings.clone(req_extra)
+			}
 		}
 		child_id := strings.clone(d.state.threads[cidx].id, context.temp_allocator)
 		if !main_too && len(launches) == 0 do result_sid = child_id
 
 		// Parent context for the child, before this turn's messages land in the parent.
-		cli_prompt, _ := build_mention_context_prompt(&d.state.threads[pidx], child_id, d.state.threads[cidx].parent_synced_msg_count, prompt, context.temp_allocator)
+		pend_out := make([dynamic]int, 0, 4)
+		cli_prompt, _ := build_mention_context_prompt(
+			&d.state.threads[pidx], child_id, d.state.threads[cidx].parent_synced_msg_count, prompt,
+			context.temp_allocator, d.state.threads[cidx].parent_pending_idxs[:], &pend_out,
+		)
 
 		// A second tag while the child is still replying replaces that reply: settle its block.
 		// One that has to wait leaves it: blocks are filled in order.
 		waits := live_choose(d, &d.state.threads[cidx], spec, req_cwd, true) == .Queue
 		if bi := group_find_pending(&d.state.threads[pidx], child_id); bi >= 0 && !waits {
-			txt, worked := group_child_text(&d.state.threads[cidx])
-			group_settle_block(&d.state.threads[pidx].messages[bi], len(txt) > 0 ? txt : STEERED_TEXT, worked, "")
+			txt, worked, csteps, cmeta := group_child_reply(&d.state.threads[cidx])
+			group_settle_block(&d.state.threads[pidx].messages[bi], len(txt) > 0 ? txt : STEERED_TEXT, worked, "", csteps, cmeta)
 		}
 
 		pth := &d.state.threads[pidx]
@@ -497,25 +678,30 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 			pmsg.att_refs = att_refs_for(pmsg.text, len(pmsg.attachments)) // inline_images.odin
 			append(&pth.messages, pmsg)
 		}
+		block_idx := len(pth.messages)
 		group_post_block(pth, child_id, spec.id, sender_lbl, preview_owned, diri_now_unix())
 		pth.updated_at = diri_now_unix()
-		append(&launches, Launch{child_id, spec, is_new, cli_prompt})
+		append(&launches, Launch{child_id, spec, is_new, cli_prompt, pend_out, block_idx})
 	}
 
-	// Launch after every block is posted, so each broadcast already shows them all in order.
+	// Launch after every block is posted, batching save + broadcast ONCE after all children launch!
 	plen := len(d.state.threads[pidx].messages)
-	for l in launches {
+	for &l, li in launches {
+		// Record sibling pending blocks from this fan-out so on Turn 2 this child sees peers' settled replies!
+		for &other, oi in launches {
+			if oi == li do continue
+			append(&l.pending_idxs, other.block_idx)
+		}
 		ci := store_find_thread(&d.state, l.child_id)
 		if ci < 0 do continue
-		if .Queue != daemon_submit(d, ci, l.spec, prompt, req_cwd, atts, true, l.is_new, by = from_user ? "" : parent_id_owned, cli_prompt = l.cli_prompt) {
-			if ci = store_find_thread(&d.state, l.child_id); ci >= 0 do d.state.threads[ci].parent_synced_msg_count = plen
+		if .Queue != daemon_submit(d, ci, l.spec, prompt, req_cwd, atts, true, l.is_new, by = from_user ? "" : parent_id_owned, cli_prompt = l.cli_prompt, is_tag_prompt = true, defer_sync = true) {
+			if ci = store_find_thread(&d.state, l.child_id); ci >= 0 do group_apply_child_sync(&d.state.threads[ci], plen, l.pending_idxs[:])
 		}
 		if split != "none" && len(split) > 0 do daemon_broadcast_split_pane(d, split, l.child_id, parent_id_owned)
 	}
-	if len(launches) == 0 {
-		daemon_save_state(d)
-		daemon_broadcast_state(d)
-	}
+	// Single atomic save + state broadcast for the entire tag op (instead of N saves/broadcasts!).
+	daemon_save_state(d)
+	daemon_broadcast_state(d)
 	rb: strings.Builder
 	strings.builder_init(&rb, context.temp_allocator)
 	strings.write_string(&rb, "{\"ev\":\"mcp_result\",\"ok\":true,\"session_id\":")
@@ -524,16 +710,35 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 	daemon_send_line(client_fd, strings.to_string(rb))
 }
 
-// Stop in a conversation: the main agent and every tagged agent still replying in it.
+// Stop in a conversation: gracefully cancels every tagged agent still replying in it
+// (remote SSH kill, ACP session/cancel, Codex turn/interrupt, or process group kill).
 group_stop_children :: proc(d: ^Daemon, parent_id: string) {
 	pi := store_find_thread(&d.state, parent_id)
 	if pi < 0 do return
-	for cid in group_pending_children(&d.state.threads[pi]) {
+	kids := group_pending_children(&d.state.threads[pi])
+	for cid in kids {
 		if ji := daemon_find_job(d, cid); ji >= 0 {
-			d.jobs[ji].stopped_by_user = true
-			if !d.jobs[ji].exited || len(d.jobs[ji].remote_host) > 0 do diri_proc_kill_group(d.jobs[ji].pid) // a reaped pid may be reused
-		} else if ci := store_find_thread(&d.state, cid); ci >= 0 {
-			limit_daemon_let_go(d, ci) // usage_limit.odin: paused, it would start again by itself
+			job := &d.jobs[ji]
+			job.stopped_by_user = true
+			if len(job.remote_host) > 0 {
+				remote_chat_kill(job.remote_host, job.remote_sid)
+				job.exited = true
+				job.exit_code = -1
+			} else if job.exited {
+				// already reaped; pipes still draining
+			} else if !acp_job_cancel(d, job) && !codex_server_job_cancel(d, job) {
+				diri_proc_kill_group(job.pid)
+			}
+		} else {
+			// Child has no live job (paused for usage limit, queued, or exited before block settled).
+			txt, worked := "", 0
+			csteps: []string
+			cmeta: []Step_Meta
+			if ci := store_find_thread(&d.state, cid); ci >= 0 {
+				limit_daemon_let_go(d, ci) // usage_limit.odin: paused, it would start again by itself
+				txt, worked, csteps, cmeta = group_child_reply(&d.state.threads[ci])
+			}
+			_ = group_settle_child_turn(&d.state, cid, txt, worked, "", csteps, cmeta)
 		}
 	}
 }

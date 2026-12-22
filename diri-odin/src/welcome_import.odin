@@ -16,6 +16,7 @@ import "core:time"
 //   Diri 1.0    projects + sessions (diri1_migrate.odin, read-only), hosts.json, notes/*.md
 //   History     Claude Code ~/.claude/projects, Codex ~/.codex/sessions, Pi ~/.pi/agent/sessions
 //               (discovery.odin), as sidebar projects
+//   T3 Code     its chats and projects (t3_code.odin); the daemon brings them over (t3_import.odin)
 //   herdr       ~/.config/herdr session.json + sessions/*/session.json panes (format: herdr's
 //               persist snapshot v3, or older tabless workspaces), after diri/…/herdr_import.rs
 //   Rex         local Rex server sessions/windows/blocks via read-only `rex` CLI (welcome_rex.odin)
@@ -23,6 +24,7 @@ import "core:time"
 Wl_Source :: enum u8 {
 	Diri1,
 	History,
+	T3,
 	Herdr,
 	Rex,
 }
@@ -43,6 +45,7 @@ Wl_Plan :: struct {
 	diri1_notes:  [dynamic]string,
 	history:      ^Discovery_Result,
 	history_convs: int,
+	t3:           bool,
 	herdr_dir:    string,
 	herdr:        [dynamic]Wl_Herdr_Pane,
 	herdr_spaces: int,
@@ -54,6 +57,7 @@ wl_plan_found :: proc(p: ^Wl_Plan, s: Wl_Source) -> bool {
 	switch s {
 	case .Diri1:   return len(p.diri1.sessions) > 0 || len(p.diri1.projects) > 0 || len(p.diri1_hosts) > 0 || len(p.diri1_notes) > 0
 	case .History: return p.history != nil && p.history.project_count > 0
+	case .T3:      return p.t3
 	case .Herdr:   return len(p.herdr) > 0
 	case .Rex:     return len(p.rex) > 0
 	}
@@ -95,6 +99,7 @@ wl_plan_scan :: proc(home: string) -> Wl_Plan {
 	if len(h) > 0 {
 		wl_scan_diri1(&p, h)
 		wl_scan_history(&p, h)
+		wl_scan_t3(&p, h)
 		wl_scan_herdr(&p, h)
 		wl_scan_rex(&p, h)
 	}
@@ -185,6 +190,14 @@ wl_scan_history :: proc(p: ^Wl_Plan, home: string) {
 	for i in 0 ..< res.project_count do p.history_convs += res.projects[i].thread_count
 	res.scanned = true
 	p.history = res
+}
+
+@(private = "file")
+wl_scan_t3 :: proc(p: ^Wl_Plan, home: string) {
+	db, ok := t3_open(t3_dir(home), diri_ensure_data_dir())
+	if !ok do return
+	defer t3_close(&db)
+	p.t3 = len(t3_rows(&db, allocator = context.temp_allocator)) > 0
 }
 
 @(private = "file")
@@ -334,6 +347,7 @@ wl_import_start :: proc(app: ^App_State) {
 
 // Every frame, cheap: starts waiting imports, and hands first-run choices to the daemon.
 welcome_tick :: proc(app: ^App_State) {
+	t3_app_tick(app) // t3_import.odin
 	diri1_rest_tick(app) // diri1_import_rest.odin: accounts, appearance, titles, layout from Diri 1.0, once
 	if !wl_import.waiting_for_scan || !wl.plan_ready do return
 	synced := app.prefs_synced_once || wl.headless || app.elapsed_sec - wl_import.done_at > 15
@@ -430,6 +444,7 @@ wl_import_run :: proc(app: ^App_State) {
 	}
 
 	wl_snap_note(app, .History, &snap)
+	if p.t3 do t3_app_set(app, on[.T3]) // the rows come from the daemon
 	snap = wl_snap(app)
 	if len(p.herdr) > 0 do wl_marker_set(wl_herdr_on_path(), on[.Herdr])
 	if on[.Herdr] && len(p.herdr) > 0 {
@@ -462,6 +477,9 @@ wl_import_source_set :: proc(app: ^App_State, src: Wl_Source, on: bool) {
 	case .Diri1: wl_marker_set(wl_diri1_off_path(), !on)
 	case .Herdr: wl_marker_set(wl_herdr_on_path(), on)
 	case .Rex:   wl_marker_set(wl_rex_on_path(), on)
+	case .T3:
+		t3_app_set(app, on)
+		return
 	case .History:
 	}
 	d := &app.d1_rows
@@ -530,6 +548,7 @@ g_wl_rex_bg: Wl_Plan
 g_wl_rex_in_flight: bool
 
 welcome_launch_imports :: proc() {
+	t3_app_launch() // t3_import.odin
 	if os.exists(wl_herdr_on_path()) {
 		g_wl_herdr_in_flight = true
 		diri_os_dispatch_async_bg(wl_herdr_bg_work, wl_herdr_bg_done, nil)

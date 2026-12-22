@@ -928,12 +928,55 @@ mention_files_for_provider :: proc(text: string, prov: Agent_Provider, allocator
 
 MENTION_FILES_MAX :: 40_000
 
+// 64-bit ASCII character presence bitmask (case-insensitive) for O(1) rejection in @file search.
+// Non-ASCII / unmapped bytes map to 0 so queries never suffer false negatives.
+mention_ascii_mask :: #force_inline proc(s: string) -> u64 {
+	m: u64 = 0
+	for i in 0 ..< len(s) {
+		b := s[i]
+		c := (b >= 'A' && b <= 'Z') ? b + 32 : b
+		switch {
+		case c >= 'a' && c <= 'z': m |= u64(1) << u64(c - 'a')
+		case c >= '0' && c <= '9': m |= u64(1) << u64(26 + (c - '0'))
+		case c == '/':             m |= u64(1) << 36
+		case c == '.':             m |= u64(1) << 37
+		case c == '_':             m |= u64(1) << 38
+		case c == '-':             m |= u64(1) << 39
+		}
+	}
+	return m
+}
+
+// 64-bit consecutive lowercase ASCII bigram bloom mask for 1-cycle contiguous substring rejection.
+// Any two consecutive ASCII bytes hash into [0..63]; non-ASCII bytes are skipped so false negatives
+// are mathematically impossible.
+mention_bigram_mask :: #force_inline proc(s: string) -> u64 {
+	if len(s) < 2 do return 0
+	m: u64 = 0
+	prev := s[0]
+	if prev >= 'A' && prev <= 'Z' do prev += 32
+	for i in 1 ..< len(s) {
+		cur := s[i]
+		if cur >= 'A' && cur <= 'Z' do cur += 32
+		if prev < 128 && cur < 128 {
+			m |= u64(1) << ((u32(prev) * 31 + u32(cur)) & 63)
+		}
+		prev = cur
+	}
+	return m
+}
+
 @(private = "file")
 Mt_Files :: struct {
-	root:      string,
-	blob:      []u8,
-	paths:     [dynamic]string,
-	loaded_at: i64,
+	root:        string,
+	blob:        []u8,
+	paths:       [dynamic]string,
+	masks:       [dynamic]u64, // precomputed mention_ascii_mask per full path
+	base_masks:  [dynamic]u64, // precomputed mention_ascii_mask per basename only
+	path_bg:     [dynamic]u64, // precomputed mention_bigram_mask per full path
+	base_bg:     [dynamic]u64, // precomputed mention_bigram_mask per basename only
+	base_offs:   [dynamic]u16, // byte offset of basename start per path
+	loaded_at:   i64,
 }
 
 @(private = "file")
@@ -947,13 +990,57 @@ g_mt_files_out: ^Mt_Files
 
 // Repo-relative paths of the project at `root` (empty until the first load lands).
 mention_project_files :: proc(root: string) -> []string {
-	if len(root) == 0 do return nil
+	idx := mention_project_files_indexed(root)
+	return idx.paths
+}
+
+Mention_File_Index :: struct {
+	paths:      []string,
+	masks:      []u64,
+	base_masks: []u64,
+	path_bg:    []u64,
+	base_bg:    []u64,
+	base_offs:  []u16,
+}
+
+// Repo-relative paths plus precomputed ASCII + bigram bloom masks & basename offsets.
+mention_project_files_indexed :: proc(root: string) -> Mention_File_Index {
+	if len(root) == 0 do return {}
 	if g_mt_files.root == root {
 		if diri_now_unix() - g_mt_files.loaded_at > 30 do mention_files_request(root)
-		return g_mt_files.paths[:]
+		return Mention_File_Index{
+			paths      = g_mt_files.paths[:],
+			masks      = g_mt_files.masks[:],
+			base_masks = g_mt_files.base_masks[:],
+			path_bg    = g_mt_files.path_bg[:],
+			base_bg    = g_mt_files.base_bg[:],
+			base_offs  = g_mt_files.base_offs[:],
+		}
 	}
 	mention_files_request(root)
-	return nil
+	return {}
+}
+
+// Builds parallel char + bigram bloom masks & basename offsets (runs once off the main thread).
+mention_build_file_index :: proc(paths: []string, allocator: runtime.Allocator) -> (masks, base_masks, path_bg, base_bg: [dynamic]u64, base_offs: [dynamic]u16) {
+	n := len(paths)
+	masks = make([dynamic]u64, n, allocator)
+	base_masks = make([dynamic]u64, n, allocator)
+	path_bg = make([dynamic]u64, n, allocator)
+	base_bg = make([dynamic]u64, n, allocator)
+	base_offs = make([dynamic]u16, n, allocator)
+	for p, i in paths {
+		sl := strings.last_index_byte(p, '/')
+		off := sl >= 0 && sl + 1 < 65535 ? sl + 1 : 0
+		base_offs[i] = u16(off)
+		bm := mention_ascii_mask(p[off:])
+		base_masks[i] = bm
+		masks[i] = bm | mention_ascii_mask(p[:off])
+		bb := mention_bigram_mask(p[off:])
+		base_bg[i] = bb
+		path_bg[i] = bb | mention_bigram_mask(p[:min(len(p), off + 1)])
+	}
+	return
 }
 
 @(private = "file")
@@ -1035,6 +1122,7 @@ mention_files_work :: proc "c" (_: rawptr) {
 	r := new(Mt_Files, h)
 	r.root = strings.clone(g_mt_files_req, h)
 	r.blob, r.paths = mention_files_list(g_mt_files_req, h)
+	r.masks, r.base_masks, r.path_bg, r.base_bg, r.base_offs = mention_build_file_index(r.paths[:], h)
 	r.loaded_at = diri_now_unix()
 	g_mt_files_out = r
 }
@@ -1052,6 +1140,11 @@ mention_files_done :: proc "c" (_: rawptr) {
 		delete(g_mt_files.root, h)
 		delete(g_mt_files.blob, h)
 		delete(g_mt_files.paths)
+		delete(g_mt_files.masks)
+		delete(g_mt_files.base_masks)
+		delete(g_mt_files.path_bg)
+		delete(g_mt_files.base_bg)
+		delete(g_mt_files.base_offs)
 		g_mt_files = r^
 		free(r, h)
 		// The picker may be waiting on this list.

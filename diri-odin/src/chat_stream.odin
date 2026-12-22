@@ -231,7 +231,7 @@ chat_draw_stream :: proc(
 			rx, rw := v.col_x + v.inset, v.col_w - v.inset // chat_column.odin
 			mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : live.model_id)
 			m_name := fam_block_name(app, m, mspec.label) // family.odin
-			cy = draw_reply_head(dl, r_head, cy, v.col_x, v.col_w, m_name, app.locale, th)
+			cy = draw_reply_head(dl, r_head, cy, r_head == .Named ? rx : v.col_x, r_head == .Named ? rw : v.col_w, m_name, app.locale, th)
 			paged := turn_pages_on(live, mi) // turn_pages.odin
 			headed := !paged && len(m.steps) == 0 && turn_pages_head_only(m)
 			reply_y := cy
@@ -240,7 +240,7 @@ chat_draw_stream :: proc(
 				// Steady while live: the ticking "· 4s" and the sidebar's working mark (Core Animation) show the work (idle_ticks.odin)
 				draw_reply_logo(dl, mspec, r_live ? 0 : msg_timestamp(live.messages[:], mi), rx, r_head == .Named ? cy - REPLY_NAME_H : cy, paged && turn_pages_breathes(mspec), app.elapsed_sec, th, blocked, paged ? turn_pages_mark(mspec, th) : Reply_Mark{scale = 1})
 			}
-			if focused && r_head == .Named do group_register_name_hit(app, m, v.col_x, cy, m_name)
+			if focused && r_head == .Named do group_register_name_hit(app, m, rx, cy, m_name)
 			cy += reply_content_pad(m, paged || headed || len(m.steps) > 0)
 
 			// iMessage-style cross-agent reply attribution bar (click jumps to child session!)
@@ -350,7 +350,7 @@ chat_draw_stream :: proc(
 				}
 			}
 			if turn_pages_done_bound(live, mi) do turn_pages_draw_leaf(dl, app, live, rx, reply_y, rw, v.vp, th, mx, my, blocked)
-			if gb_h, gb_anim := group_draw_block_body(dl, app, m, rx, cy, rw, v.sm, th, mx, my, blocked); gb_h > 0 {
+			if gb_h, gb_anim := group_draw_block_body(dl, app, m, rx, cy, rw, v.sm, th, mx, my, blocked, nil, v.wi, v.sel, chat_tbl_wide); gb_h > 0 {
 				cy += gb_h // a tagged agent's streaming text, its "•••", or why it couldn't reply
 				if gb_anim do ambient_anim = true
 			}
@@ -403,7 +403,7 @@ chat_draw_stream :: proc(
 		pend := lm == nil || lm.from_user
 		if pend {
 			pk := reply_head_for(live.messages[:], live.model_id, live.model_id)
-			cy = draw_reply_head(dl, pk, cy, v.col_x, v.col_w, v.model.label, app.locale, th)
+			cy = draw_reply_head(dl, pk, cy, pk == .Named ? v.col_x + v.inset : v.col_x, pk == .Named ? v.col_w - v.inset : v.col_w, v.model.label, app.locale, th)
 		}
 		if turn_pages_on(live, n_msgs) { // turn_pages.odin: the reply's place, before it exists
 			tp_x := v.col_x + v.inset

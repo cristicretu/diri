@@ -873,6 +873,33 @@ daemon_client_resume_session :: proc(c: ^Daemon_Client, thread_id, provider, sid
 	return daemon_client_write_line(c, strings.to_string(sb))
 }
 
+resume_provider :: proc(provider: string) -> Agent_Provider {
+	return provider == "codex" ? .Codex : (provider == "gemini" ? .Gemini : ((provider == "grok" || provider == "grok-build" || provider == "cursor") ? .Grok : (provider == "opencode" ? .Acp : .Claude)))
+}
+
+// The project at `group_path`, added when there is none: merged by path like import_onboarding, so
+// existing threads keep their group. -1 = no folder.
+resume_group_for :: proc(st: ^Store_State, group_path, group_name: string) -> int {
+	gpath := strings.trim_right(group_path, "/")
+	if len(gpath) < 2 do return -1
+	for &g, gi in st.groups do if strings.trim_right(g.path, "/") == gpath do return gi
+	gname := len(group_name) > 0 ? group_name : gpath[strings.last_index_byte(gpath, '/') + 1:]
+	append(&st.groups, Store_Group{name = strings.clone(gname), path = strings.clone(gpath)})
+	return len(st.groups) - 1
+}
+
+// The session's own model when Diri has it, else the default for its provider. Borrowed.
+resume_model_for :: proc(st: ^Store_State, provider: string, prov: Agent_Provider, model_in: string) -> string {
+	models_ensure_catalog()
+	model := strings.trim_space(model_in)
+	if provider == "opencode" do return strings.has_prefix(model, "acp:opencode") ? model : "acp:opencode"
+	if len(model) > 0 && model_spec_by_id(model).provider == prov do return model
+	model = st.prefs.default_model
+	if len(model) > 0 && model_spec_by_id(model).provider == prov do return model
+	for m in model_catalog_slice() do if m.provider == prov do return m.id
+	return DEFAULT_MODEL_ID
+}
+
 // Creates a chat thread carrying the session's native id, so the next prompt runs
 // `claude --resume <sid>` / `codex exec resume <sid>`. Idempotent per thread id and sid;
 // returns the existing or created thread id (borrowed from d.state.threads), or "".
@@ -885,44 +912,10 @@ daemon_resume_session_create :: proc(d: ^Daemon, tid_in, provider, sid_in, title
 		if th.id == tid do return th.id
 		if len(sid) > 0 && (th.claude_sid == sid || th.codex_sid == sid || th.gemini_sid == sid || th.grok_sid == sid || th.acp_sid == sid) do return th.id
 	}
-	prov: Agent_Provider = provider == "codex" ? .Codex : (provider == "gemini" ? .Gemini : ((provider == "grok" || provider == "grok-build" || provider == "cursor") ? .Grok : (provider == "opencode" ? .Acp : .Claude)))
+	prov := resume_provider(provider)
 
-	// Project: merge by path like import_onboarding, so existing threads keep their group.
-	gidx := -1
-	gpath := strings.trim_right(group_path, "/")
-	if len(gpath) > 1 {
-		for &g, gi in d.state.groups {
-			if strings.trim_right(g.path, "/") == gpath {
-				gidx = gi
-				break
-			}
-		}
-		if gidx < 0 {
-			gname := group_name
-			if len(gname) == 0 do gname = gpath[strings.last_index_byte(gpath, '/') + 1:]
-			append(&d.state.groups, Store_Group{name = strings.clone(gname), path = strings.clone(gpath)})
-			gidx = len(d.state.groups) - 1
-		}
-	}
-
-	// Model: the session's own model when provided (e.g. OpenCode), else default for this provider.
-	models_ensure_catalog()
-	model := strings.trim_space(model_in)
-	if provider == "opencode" {
-		if len(model) == 0 || !strings.has_prefix(model, "acp:opencode") do model = "acp:opencode"
-	} else if len(model) == 0 || model_spec_by_id(model).provider != prov {
-		model = d.state.prefs.default_model
-		if len(model) == 0 || model_spec_by_id(model).provider != prov {
-			model = ""
-			for m in model_catalog_slice() {
-				if m.provider == prov {
-					model = m.id
-					break
-				}
-			}
-			if len(model) == 0 do model = DEFAULT_MODEL_ID
-		}
-	}
+	gidx := resume_group_for(&d.state, group_path, group_name)
+	model := resume_model_for(&d.state, provider, prov, model_in)
 
 	title := strings.trim_space(title_in)
 	if len(title) == 0 do title = prov == .Claude ? "Claude session" : (prov == .Gemini ? "Gemini session" : (prov == .Grok ? "Grok Build session" : (provider == "opencode" ? "OpenCode session" : "Codex session")))

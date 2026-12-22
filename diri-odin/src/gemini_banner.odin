@@ -18,6 +18,7 @@ Gemini_Banner :: struct {
 
 gemini_banner :: proc(t: ^Store_Thread, comp: Rect, below: f32, loc: Locale) -> (b: Gemini_Banner) {
 	if t == nil || comp.w < 150 do return
+	if t.elsewhere do return t3_notice(t, comp, below, loc) // t3_import.odin
 	retrying := t.running && t.gemini_retrying
 	if !retrying && !gemini_failed_404(t) do return
 	labels := [Locale][5]string{

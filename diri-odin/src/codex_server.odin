@@ -820,7 +820,7 @@ cx_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object) 
 		if !is_err && !job.stopped_by_user && cx_now_ms() < r.sample_until {
 			prompt_suggestion_emit(d, job, json_obj_str(res, "text", ""))
 		}
-		if len(job.live.children) == 0 && !codex_server_holds_open(job) do cx_close(job)
+		if len(job.live.children) == 0 && !codex_server_holds_open(job) && !live_group_warm_keep(d, job) do cx_close(job)
 	case r.goal_req_id > 0 && id == r.goal_req_id:
 		r.goal_req_id = 0
 		// Refused (goals off in Codex's config, an older CLI): the turn runs as any other.
@@ -1633,6 +1633,8 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 			live_settle(d, job, true) // live_turns.odin: its subagents run on, or a blocked call's card waits
 		case json_obj_str(t, "status", "") == "completed" && cx_sample_next(d, job, json_obj_str(t, "id", "")):
 			live_settle(d, job, true) // release the composer immediately
+		case json_obj_str(t, "status", "") == "completed" && live_group_warm_keep(d, job):
+			live_settle(d, job, true) // keep codex app-server warm for instant group-chat follow-ups
 		case:
 			cx_close(job)
 		}

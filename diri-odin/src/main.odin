@@ -67,6 +67,7 @@ Settings_Select_Kind :: enum {
 	Feature_Tips, // feature_tips.odin
 	Privacy_Mode, // privacy_mode.odin
 	Keep_Awake, // keep_awake.odin
+	T3_Chats, // t3_import.odin
 }
 
 Message :: struct {
@@ -2522,20 +2523,35 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		if len(mentions) == 0 && fam_submit(app, prompt) do return // family_zoom.odin: for an agent this chat sent
 		if len(tid) > 0 && g_fam_page.open do g_fam_page.open = false
 		new_tid := ""
+		opt_main_too := false
+		pre_msg_count := (len(tid) > 0 && live_now != nil) ? len(live_now.messages) : 0
 		if len(tid) == 0 && len(mentions) == 0 {
 			pw_tid := home_prewarm_take_tid(app)
 			new_tid = send_instant_start(app, gidx, mid, prompt, cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, false, remote_chat_target_new(app), pw_tid)
 			if !open_in_split do home_send_start(new_tid) // home_send.odin
 		} else if len(tid) == 0 {
-			pending_newest_arm(app) // row_refs.odin
-			app.pending_split_anc_len = 0
-			if open_in_split && app.prev_active_agent >= 0 && app.prev_active_agent < app.agent_count {
-				aid := agent_id(&app.agents[app.prev_active_agent])
-				n := min(len(aid), len(app.pending_split_anc_buf))
-				if n > 0 {
-					copy(app.pending_split_anc_buf[:n], aid[:n])
-					app.pending_split_anc_len = n
-				}
+			// Tagging from Home (⌘T): propose the parent id and show the new group chat on Frame 0!
+			new_tid = send_instant_start(app, gidx, mid, prompt, cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, true, remote_chat_target_new(app))
+			if p := send_instant_find(&app.client, new_tid); p != nil do p.phase = .Sent
+			pending_newest_arm(app) // also follow if daemon allocates a different parent id
+			_ = group_optimistic_tag(app, new_tid, prompt, app.composer_attachments[:], mentions[:])
+			if pi := store_find_thread(&app.client.state, new_tid); pi >= 0 && len(app.client.state.threads[pi].messages) >= 3 {
+				// Replace provisional default user+empty reply with the optimistic tagged messages cleanly.
+				store_message_destroy(&app.client.state.threads[pi].messages[0])
+				store_message_destroy(&app.client.state.threads[pi].messages[1])
+				remove_range(&app.client.state.threads[pi].messages, 0, 2)
+			}
+			if !open_in_split do home_send_start(new_tid)
+		} else if len(mentions) > 0 {
+			// Instant Frame-0 feedback on @tag: show user bubble + each tagged agent's "•••" block immediately!
+			opt_main_too = group_optimistic_tag(app, tid, prompt, app.composer_attachments[:], mentions[:])
+			if opt_main_too && app.active_agent >= 0 && app.active_agent < app.agent_count {
+				a := &app.agents[app.active_agent]
+				if !row_working(a) do a.turn = .Working
+				a.unread = .No
+			}
+			if !open_in_split && split_active_index(app) < 0 && !text_only_atts(prompt, app.composer_attachments[:]) {
+				home_send_follow_start(tid, prompt, pre_msg_count)
 			}
 		} else if app.active_agent >= 0 && app.active_agent < app.agent_count {
 			// Optimistically light up the 3x3 matrix loader immediately on send!
@@ -2544,14 +2560,15 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 			a.unread = .No
 		}
 		// Sending brings the new message into view, queued or not (chat_follow.odin).
-		chat_follow_on_send(app, len(tid) > 0 ? tid : new_tid, (len(tid) > 0 && live_now != nil) ? len(live_now.messages) : 0)
+		chat_follow_on_send(app, len(tid) > 0 ? tid : new_tid, pre_msg_count)
 		// Check if user @mentioned another agent (iMessage-style multi-agent delegation!)
-		if len(new_tid) > 0 || send_instant_hold_followup(&app.client, tid, prompt) {
-			// already sent by send_instant_start, or held until its worktree exists
-		} else if len(mentions) > 0 {
+		if len(mentions) > 0 {
 			tgt := mentions[0]
-			if live_now != nil && !live_now.running do usage_turn_start(tid)
-			daemon_client_tag_agent(&app.client, tid, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:], group_mention_ids(mentions[:]))
+			parent_arg := len(tid) > 0 ? tid : new_tid
+			if live_now != nil && !live_now.running do usage_turn_start(parent_arg)
+			daemon_client_tag_agent(&app.client, parent_arg, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:], group_mention_ids(mentions[:]))
+		} else if len(new_tid) > 0 || send_instant_hold_followup(&app.client, tid, prompt) {
+			// already sent by send_instant_start, or held until its worktree exists
 		} else {
 			if live_now != nil && !live_now.running do usage_turn_start(tid) // not one its agent is already on
 			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], mode, chat_effort(live_now, model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {}, queue_before = queue_edit_take(tid))
@@ -3571,6 +3588,10 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, privacy_mode_active() ? 0 : 1
+	case .T3_Chats:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, g_t3.on ? 0 : 1
 	}
 	return 0, 0
 }
@@ -3637,6 +3658,9 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 	case .Privacy_Mode:
 		privacy_mode_set(idx == 0)
 		return // session-only privacy toggle, never persisted
+	case .T3_Chats:
+		t3_app_set(app, idx == 0)
+		return // t3_import.odin
 	}
 	persist_prefs_to_daemon(app)
 }
@@ -4081,8 +4105,9 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	switch app.settings_tab {
 	case .General:
 		if g_set_gen.sub != .None do break // Always allowed / Worktree cleanup: settings_simple.odin
-		general := [?]Settings_Select_Kind{.Language, .New_Session, .Preferred_Editor, .New_Chat_Perm, .Auto_Resume_Turns, .Keep_Awake, .Confirm_Close, .Feature_Tips, .Privacy_Mode}
+		general := [?]Settings_Select_Kind{.Language, .New_Session, .Preferred_Editor, .New_Chat_Perm, .Auto_Resume_Turns, .Keep_Awake, .Confirm_Close, .Feature_Tips, .Privacy_Mode, .T3_Chats}
 		for k in general {
+			if k == .T3_Chats && !t3_setting_shown() do continue // t3_import.odin
 			if k == .Keep_Awake && !HAS_KEEP_AWAKE do continue // nothing to hold on Linux yet (keep_awake.odin)
 			sg.row_kinds[sg.row_count] = k
 			sg.row_count += 1
@@ -4150,7 +4175,7 @@ measure_chat_message :: proc(live: ^Store_Thread, mi: int, col_w: f32, sm: Size_
 	if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 && !group_is_block(m) {
 		cy += 26.0
 	}
-	if m.mention.pending || m.mention.failed do cy += REPLY_THINK_H + 6.0 // group_chat_view.odin
+	if m.mention.pending || m.mention.failed do cy += group_block_measure_h(&g_app, m, rw, sm, th) // group_chat_view.odin
 	psteps, pmetas := subagents_parent_steps_meta(m, live.id, mi) // subagents.odin
 	ps_n := len(psteps)
 	if paged {
@@ -7688,7 +7713,7 @@ app_frame :: proc "c" (
 				turn_pages_pick(active_live.id) // a split drew every chat's
 				turn_pages_draw_flight(&dl, tp_q0, &th) // turn_pages.odin
 				stack := ask_below + ask_dock_pad(&g_app, comp_r.w)
-				if active_live.gemini_retrying || len(active_live.last_error) > 0 {
+				if active_live.gemini_retrying || len(active_live.last_error) > 0 || active_live.elsewhere {
 					notice_below := stack + (active_si < 0 ? fam_line_pad(&g_app, active_live) : 0)
 					gemini_banner_draw(&dl, gemini_banner(active_live, comp_r, notice_below, g_app.locale), &th, mx, my, blocked)
 				}

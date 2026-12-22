@@ -635,7 +635,7 @@ msg_edit_waits :: proc(app: ^App_State) -> bool {
 	a := &g_msg_act
 	if a.edit_mi < 0 do return false
 	st := app_active_store_thread(app)
-	return st != nil && st.id == string(a.edit_tid[:a.edit_tid_len]) && thread_working(st)
+	return st != nil && st.id == string(a.edit_tid[:a.edit_tid_len]) && (thread_working(st) || st.elsewhere)
 }
 
 // submit_prompt hook: while editing, Send rewinds to before the prompt and runs the new text.
@@ -731,7 +731,23 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 		app.beh.focused_id = ID_COMPOSER_INPUT
 	case .Reply:
 		txt := reply_run_text(st.messages[:], mi, st.id, st.model_id, group_live_idx(st))
-		_ = composer_quote_add(txt, model_spec_by_id(len(m.model_id) > 0 ? m.model_id : st.model_id).label, false, app = app) // composer_quotes.odin
+		reply_mid := len(m.model_id) > 0 ? m.model_id : st.model_id
+		reply_spec := model_spec_by_id(reply_mid)
+		_ = composer_quote_add(txt, reply_spec.label, false, app = app) // composer_quotes.odin
+		// In a group chat, replying to a tagged agent auto-addresses that agent so Enter reaches them
+		// directly (like iMessage reply), unless the composer already tags them.
+		if group_is_block(m) && reply_mid != st.model_id {
+			cur := field_str(&app.composer_field)
+			existing := mention_extract_targets(cur, context.temp_allocator)
+			already := false
+			for e in existing do if e.id == reply_spec.id { already = true; break }
+			if !already {
+				handle := mention_canonical_handle(reply_spec, context.temp_allocator)
+				prefixed := len(cur) > 0 ? fmt.tprintf("%s %s", handle, cur) : fmt.tprintf("%s ", handle)
+				field_clear(&app.composer_field)
+				_ = field_append_text(&app.composer_field, prefixed, true)
+			}
+		}
 		app.beh.focused_id = ID_COMPOSER_INPUT
 	case .Side_Ask:
 		txt := reply_run_text(st.messages[:], mi, st.id, st.model_id, group_live_idx(st))

@@ -112,12 +112,14 @@ Daemon :: struct {
 	next_seq:       i64,
 	quit_requested: bool,
 	sleep:          Sleep_Watch, // sleep_watch.odin
+	look:           Remote_Look, // remote_look.odin
 	exe_path:       string, // realpath of this daemon's binary (daemon_handoff.odin)
 	build_id:       string, // LC_UUID of this daemon's binary
 	journal:        Daemon_Journal, // durable conversation journal (thread_journal.odin)
 	turn_resume:    Daemon_Turn_Resume, // crash/reboot/OOM/update auto-resume journal (turn_resume.odin)
 	schedules:      Sched_Engine,   // scheduled tasks (schedules_daemon.odin)
 	d1:             D1_Takeover,    // Diri 1.0's schedules move here when it closes (diri1_takeover.odin)
+	t3:             T3_Daemon,      // chats brought over from T3 Code (t3_import.odin)
 	keep_awake:     Keep_Awake,     // Settings › General › Prevent sleep while running (keep_awake.odin)
 	fam_gen:        u32,            // last terminal list sent to clients (term_family.odin)
 }
@@ -581,6 +583,7 @@ daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string) -> bool {
 	return true
 }
 
+
 // UTF-8 safe byte truncation for compact context excerpts
 @(private = "file")
 truncate_utf8_bytes :: proc(s: string, max_bytes: int) -> string {
@@ -592,20 +595,38 @@ truncate_utf8_bytes :: proc(s: string, max_bytes: int) -> string {
 	return s[:cut]
 }
 
-// Cache-efficient context passing for `@mention` child threads:
-// - Turn 1 (synced_count == 0): injects a bounded excerpt of up to the last 6 non-empty
-//   parent messages (~3.6 KiB max, skipping noisy tool steps) so `@Haiku do this` knows
-//   what "this" refers to without paying for full transcript replay.
-// - Turn 2+ (synced_count > 0): injects ONLY new parent messages since the last sync
-//   (excluding this child's own mirrored messages). If nothing new happened on parent,
-//   returns `raw_prompt` unchanged so `--resume` keeps 100% prompt-cache prefix hits!
+// True when parent user message at `idx` already targeted `child_id` (single or multi-tag).
+@(private = "file")
+mention_user_msg_targeted_child :: proc(parent: ^Store_Thread, idx: int, child_id: string) -> bool {
+	if len(child_id) == 0 || idx < 0 || idx >= len(parent.messages) do return false
+	m := &parent.messages[idx]
+	if m.mention.child_thread_id == child_id do return true
+	if !m.from_user || !m.mention.is_cross_agent do return false
+	for k := idx + 1; k < len(parent.messages) && group_is_block(&parent.messages[k]); k += 1 {
+		if parent.messages[k].mention.child_thread_id == child_id do return true
+	}
+	return false
+}
+
+// Cache-efficient, exact-once context passing for `@mention` child threads:
+// - Turn 1 (synced_count == 0): injects a bounded excerpt of up to the last 8 non-empty
+//   settled parent messages (~4.5 KiB max, skipping noisy tool steps and internal agent_only
+//   reports) so `@Claude do this` knows what "this" refers to without paying for full replay.
+// - Turn 2+ (synced_count > 0): injects ONLY newly settled parent messages since the last sync
+//   (including any peer/main blocks from `pending_idxs` that were still streaming earlier and have
+//   since settled in place!). Never echoes this child's own mirrored messages or multi-tag prompts.
+// - If nothing new settled on parent, returns `raw_prompt` byte-for-byte unchanged so `--resume`
+//   and live stdin sessions keep 100% prompt-cache prefix hits!
 build_mention_context_prompt :: proc(
 	parent: ^Store_Thread,
 	child_id: string,
 	synced_count: int,
 	raw_prompt: string,
 	allocator := context.temp_allocator,
+	pending_idxs: []int = nil,
+	out_pending: ^[dynamic]int = nil,
 ) -> (cli_prompt: string, new_synced_count: int) {
+	if out_pending != nil do clear(out_pending)
 	if parent == nil {
 		return raw_prompt, 0
 	}
@@ -615,29 +636,40 @@ build_mention_context_prompt :: proc(
 	}
 
 	is_first_sync := synced_count <= 0
-	start_idx := is_first_sync ? max(0, total - 6) : clamp(synced_count, 0, total)
-	if !is_first_sync && total - start_idx > 4 {
-		start_idx = total - 4
+	live_main := group_live_idx(parent)
+	start_idx := is_first_sync ? max(0, total - 8) : clamp(synced_count, 0, total)
+	if !is_first_sync && total - start_idx > 6 {
+		start_idx = total - 6
 	}
 
-	max_per_msg := is_first_sync ? 700 : 500
-	max_total := is_first_sync ? 3600 : 2000
+	max_per_msg := is_first_sync ? 850 : 600
+	max_total := is_first_sync ? 4500 : 2600
 
 	ctx_sb: strings.Builder
 	strings.builder_init(&ctx_sb, allocator)
 	added := 0
 
-	for i in start_idx ..< total {
+	emit_msg :: proc(parent: ^Store_Thread, i: int, child_id: string, live_main: int, max_per_msg, max_total: int, ctx_sb: ^strings.Builder, added: ^int, out_pending: ^[dynamic]int) -> bool {
 		m := &parent.messages[i]
-		// Never echo this child's own mirrored messages/tags back to itself!
-		if len(child_id) > 0 && m.mention.child_thread_id == child_id do continue
+		if group_agent_only(m) do return true
+		if mention_user_msg_targeted_child(parent, i, child_id) do return true
+		if !m.from_user && m.text == STEERED_TEXT do return true
+		// Still streaming / pending: defer until settled so peers never get empty or half-written text.
+		if m.mention.pending || (!m.from_user && i == live_main && parent.running) {
+			if out_pending != nil {
+				dup := false
+				for pi in out_pending do if pi == i { dup = true; break }
+				if !dup do append(out_pending, i)
+			}
+			return true
+		}
 		txt := strings.trim_space(m.text)
-		if len(txt) == 0 do continue
+		if len(txt) == 0 do return true
 
 		clipped := truncate_utf8_bytes(txt, max_per_msg)
 		truncated := len(clipped) < len(txt)
-		if strings.builder_len(ctx_sb) + len(clipped) + 48 > max_total {
-			if added > 0 do break
+		if strings.builder_len(ctx_sb^) + len(clipped) + 48 > max_total {
+			if added^ > 0 do return false
 			clipped = truncate_utf8_bytes(txt, max(120, max_total - 48))
 			truncated = len(clipped) < len(txt)
 		}
@@ -647,12 +679,40 @@ build_mention_context_prompt :: proc(
 			mid := len(m.model_id) > 0 ? m.model_id : parent.model_id
 			who = model_spec_by_id(mid).label
 		}
-		if added > 0 do strings.write_byte(&ctx_sb, '\n')
-		strings.write_string(&ctx_sb, who)
-		strings.write_string(&ctx_sb, ": ")
-		strings.write_string(&ctx_sb, clipped)
-		if truncated do strings.write_string(&ctx_sb, "…")
-		added += 1
+		if added^ > 0 do strings.write_byte(ctx_sb, '\n')
+		strings.write_string(ctx_sb, who)
+		strings.write_string(ctx_sb, ": ")
+		strings.write_string(ctx_sb, clipped)
+		if truncated do strings.write_string(ctx_sb, "…")
+		added^ += 1
+		return true
+	}
+
+	// 1. Previously unsettled messages (< start_idx) that may have finished in place.
+	budget_ok := true
+	for idx in pending_idxs {
+		if idx < 0 || idx >= start_idx || idx >= total do continue
+		if !budget_ok {
+			if out_pending != nil do append(out_pending, idx)
+			continue
+		}
+		if !emit_msg(parent, idx, child_id, live_main, max_per_msg, max_total, &ctx_sb, &added, out_pending) {
+			budget_ok = false
+		}
+	}
+
+	// 2. New messages in [start_idx ..< total).
+	for i in start_idx ..< total {
+		if !budget_ok {
+			m := &parent.messages[i]
+			if out_pending != nil && (m.mention.pending || (!m.from_user && i == live_main && parent.running)) {
+				if !mention_user_msg_targeted_child(parent, i, child_id) do append(out_pending, i)
+			}
+			continue
+		}
+		if !emit_msg(parent, i, child_id, live_main, max_per_msg, max_total, &ctx_sb, &added, out_pending) {
+			budget_ok = false
+		}
 	}
 
 	if added == 0 {
@@ -801,10 +861,12 @@ daemon_launch_thread_turn :: proc(
 	cli_prompt_override: string = "",
 	turn_by: string = "", // the session that starts it (term_family.odin)
 	prompt_at := -1, // daemon_append_turn
+	defer_sync := false, // batch caller saves/broadcasts once after fan-out (group_chat.odin)
 ) {
 	if tidx < 0 || tidx >= len(d.state.threads) do return
 	th := &d.state.threads[tidx]
 	fam_turn_started(th, turn_by)
+	t3_turn_starts(d, th) // t3_import.odin
 	if daemon_find_job(d, th.id) >= 0 {
 		_ = daemon_supersede_active_job(d, th.id)
 	}
@@ -831,7 +893,7 @@ daemon_launch_thread_turn :: proc(
 	// adopt it and write the prompt to stdin BEFORE state.json disk write / broadcast so the API
 	// request is already in flight while persistence and checkpoints run.
 	launch_spec := claude_modes_spec(model_resolve_for_launch(spec), th) // claude_modes.odin
-	agent_defaults_reload()
+	if !defer_sync do agent_defaults_reload()
 	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
 	auto_compact := agent_defaults_auto_compact(launch_spec.provider)
 	sid, fork := thread_resume_sid(th, launch_spec.provider)
@@ -865,9 +927,11 @@ daemon_launch_thread_turn :: proc(
 			_ = ask_job_send_prompt(job, effective_prompt, turn_key)
 			turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
 
-			daemon_save_soon(d) // daemon_fleet.odin
-			daemon_state_soon(d)
-			if title_due(th, is_new_thread) {
+			if !defer_sync {
+				daemon_save_soon(d) // daemon_fleet.odin
+				daemon_state_soon(d)
+			}
+			if len(th.parent_id) == 0 && title_due(th, is_new_thread) {
 				daemon_spawn_title_job(d, th.id, prompt_strip_context(prompt_strip_pasted(prompt_strip_secrets(prompt_strip_side(prompt)))))
 			}
 			checkpoint_turn_begin(th.id, cwd, checkpoint_thread_turn_count(th))
@@ -876,11 +940,15 @@ daemon_launch_thread_turn :: proc(
 	}
 
 	// Persist and notify all connected GUI/TUI clients, once for all turns started in this loop turn
-	daemon_save_soon(d) // daemon_fleet.odin
-	daemon_state_soon(d)
+	if !defer_sync {
+		daemon_save_soon(d) // daemon_fleet.odin
+		daemon_state_soon(d)
+	}
 
-	// Spawn async background LLM title rename (renames sidebar & header automatically!)
-	if title_due(th, is_new_thread) {
+	// Spawn async background LLM title rename for root threads only.
+	// Child threads already carry a clear `@Handle · <preview>` title; skipping Haiku title spawns
+	// avoids extra CLI boots and prevents mutating `th.title` (and CUA MCP config) between turns.
+	if len(th.parent_id) == 0 && title_due(th, is_new_thread) {
 		daemon_spawn_title_job(d, th.id, prompt_strip_context(prompt_strip_pasted(prompt_strip_secrets(prompt_strip_side(prompt)))))
 	}
 
@@ -895,6 +963,7 @@ daemon_launch_thread_turn :: proc(
 	inj, extra := daemon_turn_tool_args(d, th, spec)
 
 	// Spawn real local subscription CLI via direct argv (ZERO shell concatenation!)
+
 	user_extra := make([dynamic]string, 0, 8, context.temp_allocator)
 	agent_extra_args_append(&user_extra, launch_spec.provider, th.extra_args, context.temp_allocator)
 	for ua in user_extra do append(&extra, ua)
@@ -1598,6 +1667,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "resume_session":
 		daemon_handle_resume_session(d, obj)
+
+	case "t3_import":
+		t3_daemon_op(d, obj) // t3_import.odin
 
 	case "open_session":
 		kind := json_obj_str(obj, "kind", "chat")
@@ -2472,7 +2544,7 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 	// Multi-agent iMessage workflow: if this is an indented child session with a parent,
 	// automatically deliver the child's final reply back into the parent chat!
 	// Group chat: fill the reply block posted when the agent was tagged (group_chat.odin).
-	if len(th.parent_id) > 0 && group_settle_child_turn(&d.state, th.id, msg.text, msg.worked_secs, job.exit_code != 0 ? clip_utf8(th.last_error, RELAY_ERROR_MAX) : "") {
+	if len(th.parent_id) > 0 && group_settle_child_turn(&d.state, th.id, msg.text, msg.worked_secs, job.exit_code != 0 ? clip_utf8(th.last_error, RELAY_ERROR_MAX) : "", msg.steps[:], msg.step_meta[:]) {
 		tidx = store_find_thread(&d.state, job.thread_id)
 		th = &d.state.threads[tidx]
 		msg = &th.messages[job.msg_idx]
@@ -3018,6 +3090,7 @@ daemon_poll_jobs :: proc(d: ^Daemon) {
 		}
 	}
 	daemon_queue_pump(d) // followup_queue.odin
+	t3_tick(d) // t3_import.odin
 	daemon_relay_pump(d) // group_chat.odin: after drains, so the person's queued messages go first
 	remote_turns_sync(d) // remote_chat_adopt.odin
 	journal_daemon_tick(d) // thread_journal.odin
@@ -3032,6 +3105,7 @@ DAEMON_QUIET_MS :: i64(1000)
 // have had no room in the poll list, so nothing wakes the loop for them.
 daemon_wait_ms :: proc(d: ^Daemon, now, busy_ms: i64, full: bool) -> i32 {
 	if len(d.title_jobs) > 0 || len(d.events.pending_debounces) > 0 || len(d.schedules.gates) > 0 do return 25
+	if d.t3.job != nil do return 1
 	if len(d.jobs) == 0 do return 250
 	if full || now - busy_ms < DAEMON_QUIET_MS do return 25
 	for &j in d.jobs do if j.stdout_fd < 0 do return 25
@@ -3195,6 +3269,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	soon_ms: i32 = -1 // when fleet_flush wants to run again
 	d.fleet.on = true
 	defer d.fleet.on = false
+	remote_look_start(&d) // remote_look.odin
+	defer remote_look_stop(&d)
 	defer keep_awake_set(&d.keep_awake, false) // keep_awake.odin: on this thread, where it was taken
 
 	for !d.quit_requested {
@@ -3238,6 +3314,11 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			mcpx_slot = len(poll_fds)
 			append(&poll_fds, mfd)
 		}
+		look_slot := -1
+		if d.look.net_fd >= 0 { // remote_look.odin
+			look_slot = len(poll_fds)
+			append(&poll_fds, d.look.net_fd)
+		}
 		nfds := i32(len(poll_fds))
 		w_start := len(poll_fds) // agent stdin waiting to be written, at the end (daemon_out.odin)
 		daemon_stdin_poll_fds(&poll_fds)
@@ -3250,6 +3331,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if greet_ms := daemon_greet_tick(&d); greet_ms >= 0 do timeout_ms = min(timeout_ms, greet_ms) // daemon_greet.odin
 		daemon_out_poll(&d, poll_fds[:], c_start, timeout_ms, poll_ready[:], w_start) // daemon_out.odin
 		daemon_sleep_tick(&d, diri_now_unix(), diri_awake_ms()) // the wait above is where a sleep falls; sleep_watch.odin
+		if look_slot >= 0 && poll_ready[look_slot] != 0 do remote_look_net(&d)
+		remote_look_tick(&d, diri_awake_ms())
 		for r in poll_ready[:] do if r != 0 {
 			busy_ms = diri_awake_ms()
 			break
