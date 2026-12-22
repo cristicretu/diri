@@ -700,6 +700,7 @@ enum {
 
 static CFArrayRef g_batch_attrs_full = NULL;
 static CFArrayRef g_batch_attrs_menu = NULL;
+static CFArrayRef g_batch_attrs_hoist = NULL; // role, description, title, value
 static dispatch_once_t g_batch_attrs_once;
 
 static void init_batch_attr_arrays(void) {
@@ -732,7 +733,25 @@ static void init_batch_attr_arrays(void) {
         };
         g_batch_attrs_full = CFArrayCreate(kCFAllocatorDefault, (const void **)keys, BAT_COUNT_FULL, &kCFTypeArrayCallBacks);
         g_batch_attrs_menu = CFArrayCreate(kCFAllocatorDefault, (const void **)keys, BAT_COUNT_NO_CHILDREN, &kCFTypeArrayCallBacks);
+        CFStringRef hoist[4] = { kAXRoleAttribute, kAXDescriptionAttribute, kAXTitleAttribute, kAXValueAttribute };
+        g_batch_attrs_hoist = CFArrayCreate(kCFAllocatorDefault, (const void **)hoist, 4, &kCFTypeArrayCallBacks);
     });
+}
+
+// The four strings an unlabelled row, cell or button borrows from a child, in one round trip to
+// the app instead of up to four. An attribute the child lacks comes back as an AXError value,
+// which cf_to_nsstring reads as nil, like a failed single read.
+static void ax_copy_hoist_strings(AXUIElementRef child, NSString **role, NSString **desc, NSString **title, NSString **value) {
+    *role = *desc = *title = *value = nil;
+    CFArrayRef vals = NULL;
+    if (AXUIElementCopyMultipleAttributeValues(child, g_batch_attrs_hoist, 0, &vals) == kAXErrorSuccess && vals &&
+        CFArrayGetCount(vals) == 4) {
+        *role  = cf_to_nsstring(CFArrayGetValueAtIndex(vals, 0));
+        *desc  = cf_to_nsstring(CFArrayGetValueAtIndex(vals, 1));
+        *title = cf_to_nsstring(CFArrayGetValueAtIndex(vals, 2));
+        *value = cf_to_nsstring(CFArrayGetValueAtIndex(vals, 3));
+    }
+    if (vals) CFRelease(vals);
 }
 
 #define CUA_AX_MAX_QUERY_TERMS 16
@@ -873,6 +892,7 @@ static void ax_walk_node(
     bool in_native_menu,
     bool parent_menu_open,
     bool in_web_area,
+    bool maybe_list, // a direct child of a native scroll area: often a table or outline
     int32_t node_limit
 ) {
     if (!el || ctx->count >= node_limit || ctx->count >= ctx->cap) return;
@@ -889,7 +909,12 @@ static void ax_walk_node(
     if (rem <= 0.002) return;
     AXUIElementSetMessagingTimeout(el, (float)fmin(rem, 0.25));
 
-    CFArrayRef batch_req = (in_native_menu && !in_web_area) ? g_batch_attrs_menu : g_batch_attrs_full;
+    // A list is read by its visible rows, so asking a likely list for all its children too makes
+    // the app build an array of every row (5 ms for 5,000 messages) that is then thrown away.
+    // Leave them out there, and fetch them below when they turn out to be needed.
+    bool has_query = (ctx->query_term_count > 0);
+    bool children_later = maybe_list && !has_query && !in_native_menu;
+    CFArrayRef batch_req = ((in_native_menu && !in_web_area) || children_later) ? g_batch_attrs_menu : g_batch_attrs_full;
     CFArrayRef vals = NULL;
     AXError berr = AXUIElementCopyMultipleAttributeValues(el, batch_req, 0, &vals);
     if (berr != kAXErrorSuccess || !vals) {
@@ -920,7 +945,6 @@ static void ax_walk_node(
     CGRect r = CGRectZero;
     bool has_rect = cf_pos_size_to_rect(CFArrayGetValueAtIndex(vals, BAT_POS), CFArrayGetValueAtIndex(vals, BAT_SIZE), &r);
 
-    bool has_query = (ctx->query_term_count > 0);
     bool is_web_area_el = (role_s && [role_s isEqualToString:@"AXWebArea"]);
     bool is_text_area_el = (role_s && [role_s isEqualToString:@"AXTextArea"]);
     bool next_web = in_web_area || is_web_area_el;
@@ -999,6 +1023,10 @@ static void ax_walk_node(
             }
         }
     }
+    CFTypeRef late_children = NULL;
+    if (!children_arr && children_later && !next_menu) {
+        if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &late_children) != kAXErrorSuccess) late_children = NULL;
+    }
     if (!children_arr && is_menu_bar) {
         // Always descend 1 level into AXMenuBar to emit top-level menu bar titles only.
         if (vn >= BAT_COUNT_FULL) {
@@ -1045,8 +1073,8 @@ static void ax_walk_node(
         } else if (is_menu_bar_item || is_menu) {
             menu_collapsed = true;
         }
-    } else if (!children_arr && vn >= BAT_COUNT_FULL) {
-        CFTypeRef ch = CFArrayGetValueAtIndex(vals, BAT_CHILDREN);
+    } else if (!children_arr && (late_children || vn >= BAT_COUNT_FULL)) {
+        CFTypeRef ch = late_children ? late_children : CFArrayGetValueAtIndex(vals, BAT_CHILDREN);
         if (ch && ch != kCFNull && CFGetTypeID(ch) == CFArrayGetTypeID()) {
             // Closed AXPopUpButton / AXMenuButton: never expand hidden AXMenu children
             // on default unfiltered reads unless expanded/selected or query is active.
@@ -1072,14 +1100,13 @@ static void ax_walk_node(
             bool all_leaf_text = true;
             for (CFIndex i = 0; i < cn && i < 4; i++) {
                 AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(children_arr, i);
-                NSString *cr = ax_copy_string_single(child, kAXRoleAttribute);
+                NSString *cr = nil, *cd = nil, *ct = nil, *cv = nil;
+                ax_copy_hoist_strings(child, &cr, &cd, &ct, &cv);
                 if (cr && !([cr isEqualToString:@"AXGenericElement"] || [cr isEqualToString:@"AXStaticText"] ||
                             [cr isEqualToString:@"AXHeading"] || [cr isEqualToString:@"AXImage"])) {
                     all_leaf_text = false;
                 }
-                NSString *cd = ax_copy_string_single(child, kAXDescriptionAttribute);
-                if (cd.length == 0) cd = ax_copy_string_single(child, kAXTitleAttribute);
-                NSString *cv = ax_copy_string_single(child, kAXValueAttribute);
+                if (cd.length == 0) cd = ct;
                 if (cd.length > 0 && cv.length > 0 && ![cd isEqualToString:cv]) {
                     [parts addObject:[NSString stringWithFormat:@"%@ — %@", cd, cv]];
                 } else if (cd.length > 0) {
@@ -1163,6 +1190,9 @@ static void ax_walk_node(
         // remaining sibling so deep early lists never starve trailing Save/Cancel buttons.
         // Disabled during queried walks because non-matching nodes cost zero budget.
         bool use_shares = (!has_query && !next_web && cn > 1 && cn <= 16 && (node_limit - ctx->count) > (int32_t)cn);
+        // An NSScrollView has its document and up to two scroll bars. A scroll area with many
+        // children holds plain content, where a second trip per child would cost more than it saves.
+        bool child_maybe_list = role == CUA_ROLE_SCROLL_AREA && !next_web && cn <= 4;
         for (CFIndex i = 0; i < cn && ctx->count < node_limit && ctx->count < ctx->cap; i++) {
             if (ctx->nodes_visited >= ctx->max_visited) break;
             if (CACurrentMediaTime() > ctx->deadline_sec) break;
@@ -1176,10 +1206,11 @@ static void ax_walk_node(
                 }
             }
             AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(children_arr, i);
-            ax_walk_node(ctx, child, next_logical, raw_depth + 1, my_idx, next_menu, child_menu_open, next_web, child_limit);
+            ax_walk_node(ctx, child, next_logical, raw_depth + 1, my_idx, next_menu, child_menu_open, next_web, child_maybe_list, child_limit);
         }
     }
     if (release_children && children_arr) CFRelease(children_arr);
+    if (late_children) CFRelease(late_children);
 
     CFRelease(vals);
 }
@@ -1562,7 +1593,7 @@ int32_t cua_hal_read_ax_tree_ex(
         }
         if (sheet) {
             int32_t sh_limit = has_query ? cap : ((cap > 64) ? 48 : (cap / 2));
-            ax_walk_node(&ctx, sheet, 0, 0, 0, false, false, false, sh_limit);
+            ax_walk_node(&ctx, sheet, 0, 0, 0, false, false, false, false, sh_limit);
             ctx.skip3 = sheet;
         }
 
@@ -1592,7 +1623,7 @@ int32_t cua_hal_read_ax_tree_ex(
         }
         if (toolbar) {
             int32_t tb_limit = has_query ? cap : ((cap > 36) ? 28 : (cap / 2));
-            ax_walk_node(&ctx, toolbar, 0, 0, 0, false, false, false, tb_limit);
+            ax_walk_node(&ctx, toolbar, 0, 0, 0, false, false, false, false, tb_limit);
             ctx.skip2 = toolbar;
         }
 
@@ -1607,10 +1638,10 @@ int32_t cua_hal_read_ax_tree_ex(
                 }
             }
             int32_t web_limit = has_query ? cap : (is_chromium ? (cap > 24 ? cap - 16 : cap) : (cap > 80 ? (ctx.count + (cap - ctx.count) / 2) : cap));
-            ax_walk_node(&ctx, web, 0, 0, 0, false, false, true, web_limit);
+            ax_walk_node(&ctx, web, 0, 0, 0, false, false, true, false, web_limit);
             ctx.skip = web;
         }
-        ax_walk_node(&ctx, root, 0, 0, 0, false, false, false, cap);
+        ax_walk_node(&ctx, root, 0, 0, 0, false, false, false, false, cap);
         // If a Chromium/CEF/Electron/Gecko app only exposed window chrome (<= 4 nodes)
         // on an unfiltered read, its WebView was likely still mounting during cold launch;
         // evict it from g_ax_enabled so the next observe re-triggers AXManualAccessibility.
