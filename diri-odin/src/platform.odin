@@ -213,6 +213,7 @@ HAS_PHONE        :: ODIN_OS == .Darwin // the pairing code
 HAS_UPDATES      :: ODIN_OS == .Darwin
 HAS_LOGIN_ITEMS  :: ODIN_OS == .Darwin
 HAS_WAKE         :: ODIN_OS == .Darwin // a schedule can wake the machine
+HAS_KEEP_AWAKE   :: ODIN_OS == .Darwin || ODIN_OS == .Windows // hold off sleep while agents work (keep_awake.odin)
 HAS_SOUNDS       :: ODIN_OS == .Darwin
 HAS_SLACK        :: ODIN_OS == .Darwin
 HAS_CRASHES      :: ODIN_OS == .Darwin // so nothing to share either

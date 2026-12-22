@@ -64,6 +64,7 @@ Settings_Select_Kind :: enum {
 	Chat_Text_Size, // term_font.odin
 	Feature_Tips, // feature_tips.odin
 	Privacy_Mode, // privacy_mode.odin
+	Keep_Awake, // keep_awake.odin
 }
 
 Message :: struct {
@@ -398,6 +399,7 @@ App_State :: struct {
 	onboarding_completed:  bool,
 	start_in_terminal:     bool, // ⌘N opens a terminal instead of a chat (Settings › General, the welcome)
 	auto_resume_turns:     bool, // Settings › General › Resume interrupted sessions (turn_resume.odin)
+	keep_awake:            bool, // Settings › General › Prevent sleep while running (keep_awake.odin)
 	pending_select_newest: bool, // row_refs.odin
 	pending_newest_known:  [dynamic]string, // sessions there were when it was asked for
 	pending_newest_until:  f64,
@@ -716,6 +718,7 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		start_in_terminal     = app.start_in_terminal,
 		confirm_close         = app.sbc.confirm,
 		auto_resume_turns     = app.auto_resume_turns,
+		keep_awake            = app.keep_awake,
 		screensaver_off       = g_ss.off,
 		working_mark          = g_mark_pattern,
 		term_font_pt          = g_term_font_pt == TERM_FONT_DEFAULT_PT ? 0 : g_term_font_pt,
@@ -816,6 +819,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.start_in_terminal = st.prefs.start_in_terminal
 		app.sbc.confirm = st.prefs.confirm_close
 		app.auto_resume_turns = st.prefs.auto_resume_turns
+		app.keep_awake = st.prefs.keep_awake
 		g_ss.off = st.prefs.screensaver_off
 		term_font_set(st.prefs.term_font_pt) // term_font.odin
 		term_font_set_family(st.prefs.term_font_family)
@@ -3523,6 +3527,10 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, g_app.auto_resume_turns ? 0 : 1
+	case .Keep_Awake:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, g_app.keep_awake ? 0 : 1
 	case .Screensaver:
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
@@ -3591,6 +3599,8 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		app.sbc.confirm = idx == 0
 	case .Auto_Resume_Turns:
 		app.auto_resume_turns = idx == 0
+	case .Keep_Awake:
+		app.keep_awake = idx == 0
 	case .Screensaver:
 		g_ss.off = idx != 0
 	case .Terminal_Font, .Code_Font:
@@ -4049,15 +4059,12 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	switch app.settings_tab {
 	case .General:
 		if g_set_gen.sub != .None do break // Always allowed / Worktree cleanup: settings_simple.odin
-		sg.row_kinds[0] = .Language
-		sg.row_kinds[1] = .New_Session
-		sg.row_kinds[2] = .Preferred_Editor
-		sg.row_kinds[3] = .New_Chat_Perm
-		sg.row_kinds[4] = .Auto_Resume_Turns
-		sg.row_kinds[5] = .Confirm_Close
-		sg.row_kinds[6] = .Feature_Tips
-		sg.row_kinds[7] = .Privacy_Mode
-		sg.row_count = 8
+		general := [?]Settings_Select_Kind{.Language, .New_Session, .Preferred_Editor, .New_Chat_Perm, .Auto_Resume_Turns, .Keep_Awake, .Confirm_Close, .Feature_Tips, .Privacy_Mode}
+		for k in general {
+			if k == .Keep_Awake && !HAS_KEEP_AWAKE do continue // nothing to hold on Linux yet (keep_awake.odin)
+			sg.row_kinds[sg.row_count] = k
+			sg.row_count += 1
+		}
 		when HAS_CRASHES {
 			sg.row_kinds[sg.row_count] = .Share_Usage
 			sg.row_count += 1

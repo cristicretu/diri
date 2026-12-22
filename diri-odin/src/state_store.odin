@@ -168,6 +168,7 @@ Store_Prefs :: struct {
 	screensaver_off:       bool,           // Settings › Appearance › Screensaver turned off (screensaver.odin)
 	prompt_suggestions:    bool,   // Opt-in follow-up predictions for Claude (off by default: adds a full-context turn)
 	auto_resume_turns:     bool,   // Settings › General › Resume interrupted sessions (turn_resume.odin; default true)
+	keep_awake:            bool,   // Settings › General › Prevent sleep while running (keep_awake.odin; default false)
 }
 
 Store_Group :: struct {
@@ -667,6 +668,9 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	if p.prompt_suggestions do strings.write_string(sb, ",\"prompt_suggestions\":true")
 	strings.write_string(sb, ",\"auto_resume_turns\":")
 	strings.write_string(sb, p.auto_resume_turns ? "true" : "false")
+	// Always written: save_prefs merges, so a missing key would leave the daemon's copy on.
+	strings.write_string(sb, ",\"keep_awake\":")
+	strings.write_string(sb, p.keep_awake ? "true" : "false")
 	if len(p.theme_id) > 0 {
 		strings.write_string(sb, ",\"theme_id\":")
 		json_write_str(sb, p.theme_id)
@@ -1044,6 +1048,7 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	p.screensaver_off = json_obj_bool(obj, "screensaver_off", p.screensaver_off)
 	p.prompt_suggestions = json_obj_bool(obj, "prompt_suggestions", p.prompt_suggestions)
 	p.auto_resume_turns = json_obj_bool(obj, "auto_resume_turns", p.auto_resume_turns)
+	p.keep_awake = json_obj_bool(obj, "keep_awake", p.keep_awake)
 	p.dark_mode = json_obj_bool(obj, "dark_mode", p.dark_mode)
 	p.theme_preset = json_obj_enum(obj, "theme_preset", p.theme_preset)
 	p.tint_surfaces = json_obj_bool(obj, "tint_surfaces", p.tint_surfaces)
@@ -1730,6 +1735,7 @@ sjp_parse_prefs :: proc(p: ^Store_Json_Parser, pr: ^Store_Prefs) -> bool {
 		case "screensaver_off":      pr.screensaver_off, vok = sjp_val_bool(p, pr.screensaver_off)
 		case "prompt_suggestions":   pr.prompt_suggestions, vok = sjp_val_bool(p, pr.prompt_suggestions)
 		case "auto_resume_turns":    pr.auto_resume_turns, vok = sjp_val_bool(p, pr.auto_resume_turns)
+		case "keep_awake":           pr.keep_awake, vok = sjp_val_bool(p, pr.keep_awake)
 		case "dark_mode":            pr.dark_mode, vok = sjp_val_bool(p, pr.dark_mode)
 		case "theme_preset":         pr.theme_preset, vok = sjp_val_enum(p, pr.theme_preset)
 		case "tint_surfaces":        pr.tint_surfaces, vok = sjp_val_bool(p, pr.tint_surfaces)
@@ -3125,6 +3131,7 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 	s.prefs.screensaver_off = true
 	s.prefs.prompt_suggestions = true
 	s.prefs.auto_resume_turns = false
+	s.prefs.keep_awake = true
 	s.prefs.notify_bg_only = true
 	delete(s.prefs.default_model)
 	s.prefs.default_model = strings.clone("claude-opus-5-5")

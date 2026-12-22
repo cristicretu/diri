@@ -117,6 +117,7 @@ Daemon :: struct {
 	turn_resume:    Daemon_Turn_Resume, // crash/reboot/OOM/update auto-resume journal (turn_resume.odin)
 	schedules:      Sched_Engine,   // scheduled tasks (schedules_daemon.odin)
 	d1:             D1_Takeover,    // Diri 1.0's schedules move here when it closes (diri1_takeover.odin)
+	keep_awake:     Keep_Awake,     // Settings › General › Prevent sleep while running (keep_awake.odin)
 	fam_gen:        u32,            // last terminal list sent to clients (term_family.odin)
 }
 
@@ -3118,6 +3119,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	soon_ms: i32 = -1 // when fleet_flush wants to run again
 	d.fleet.on = true
 	defer d.fleet.on = false
+	defer keep_awake_set(&d.keep_awake, false) // keep_awake.odin: on this thread, where it was taken
 
 	for !d.quit_requested {
 		if dterm_sigterm_seen() { // shutdown or logout: save and go (dterm_daemon.odin)
@@ -3257,6 +3259,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		daemon_poll_jobs(&d)
 		g_daemon_out_batch = false
 		agents_live_tick(&d) // agents_live.odin
+		keep_awake_tick(&d, diri_awake_ms()) // keep_awake.odin
 		prewarm_tick(&d) // daemon_prewarm.odin
 		limit_daemon_tick(&d) // usage_limit.odin: resume at the reset
 		auto_resume_tick(&d)  // auto_resume.odin
