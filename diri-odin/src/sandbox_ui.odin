@@ -691,7 +691,8 @@ sandbox_settings_key :: proc(app: ^App_State, e: Event) -> bool {
 	u := &g_sandbox_ui
 	if !u.form_open || u.form_focus < 0 || u.form_focus >= 4 do return false
 	fld := &g_sandbox_fields[u.form_focus]
-	has_cmd := (e.mods & MOD_CMD) != 0
+	h := field_history_for(fld, i64(u.form_focus))
+	field_history_sync(h, app.elapsed_sec)
 	#partial switch e.key {
 	case .Escape:
 		sb_ui_close_form()
@@ -702,23 +703,16 @@ sandbox_settings_key :: proc(app: ^App_State, e: Event) -> bool {
 	case .Tab:
 		u.form_focus = (u.form_focus + ((e.mods & MOD_SHIFT) != 0 ? 3 : 1)) % 4
 		return true
-	case .V:
-		if has_cmd {
+	}
+	if cmd := edit_cmd_from_key(e.key, e.mods); cmd != .None {
+		if cmd == .Paste || cmd == .Paste_Inline {
 			buf: [512]u8
 			n := diri_os_clipboard_get(raw_data(buf[:]), i32(len(buf)))
-			if n > 0 do field_append_text(fld, strings.trim_space(string(buf[:n])))
-			return true
+			if n > 0 && field_append_text(fld, strings.trim_space(string(buf[:n]))) do field_history_sync(h, app.elapsed_sec)
+		} else if _, changed := edit_field_apply(fld, cmd, false, h, app.elapsed_sec); changed {
+			field_history_sync(h, app.elapsed_sec)
 		}
-	case .C, .X:
-		if has_cmd {
-			sel := field_selected_text(fld)
-			if len(sel) > 0 {
-				b := transmute([]u8)sel
-				diri_os_clipboard_set(raw_data(b), i32(len(b)))
-				if e.key == .X do field_delete_selection(fld)
-			}
-			return true
-		}
+		return true
 	}
 	field_handle_event(fld, e)
 	return true
@@ -728,6 +722,8 @@ sandbox_settings_text :: proc(app: ^App_State, e: Event) -> bool {
 	if !sb_ui_on_page(app) do return false
 	u := &g_sandbox_ui
 	if !u.form_open || u.form_focus < 0 || u.form_focus >= 4 do return false
-	field_handle_event(&g_sandbox_fields[u.form_focus], e)
+	fld := &g_sandbox_fields[u.form_focus]
+	if e.kind == .Text do field_history_sync(field_history_for(fld, i64(u.form_focus)), app.elapsed_sec)
+	field_handle_event(fld, e)
 	return true
 }

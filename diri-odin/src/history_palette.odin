@@ -19,6 +19,7 @@ import "core:time"
 History_State :: struct {
 	open:          bool,
 	field:         Text_Field,
+	serial:        i64,
 	sel:           int,
 	scroll:        f32,
 	hover:         Fluid_Hover,
@@ -339,7 +340,9 @@ history_open :: proc(app: ^App_State) {
 	app.sidebar_peeking = false
 	app.peek_sp.target = 0
 	g_hist.open = true
+	g_hist.serial += 1
 	field_clear(&g_hist.field)
+	field_history_sync(field_history_for(&g_hist.field, g_hist.serial), app.elapsed_sec)
 	g_hist.query_len = 0
 	g_hist.sel = 0
 	g_hist.scroll = 0
@@ -559,10 +562,12 @@ history_event :: proc(app: ^App_State, ev: Event) -> bool {
 			if n > 0 do g_hist.sel = max(0, g_hist.sel - 1)
 			history_follow_sel(&g)
 			return true
-		case (ev.mods & MOD_CMD) != 0 && ev.key == .V:
-			buf: [4096]u8
-			pn := int(diri_os_clipboard_get(raw_data(buf[:]), i32(len(buf))))
-			if pn > 0 && field_append_text(&g_hist.field, string(buf[:pn]), false) {
+		}
+		h := field_history_for(&g_hist.field, g_hist.serial)
+		field_history_sync(h, app.elapsed_sec)
+		if cmd := edit_cmd_from_key(ev.key, ev.mods); cmd != .None {
+			if _, changed := edit_field_apply(&g_hist.field, cmd, false, h, app.elapsed_sec); changed {
+				field_history_sync(h, app.elapsed_sec)
 				history_set_query(field_str(&g_hist.field))
 			}
 			return true
@@ -570,6 +575,7 @@ history_event :: proc(app: ^App_State, ev: Event) -> bool {
 		if field_handle_event(&g_hist.field, ev) do history_set_query(field_str(&g_hist.field))
 		return true
 	case .Text, .IME_Marked:
+		if ev.kind == .Text do field_history_sync(field_history_for(&g_hist.field, g_hist.serial), app.elapsed_sec)
 		if field_handle_event(&g_hist.field, ev) do history_set_query(field_str(&g_hist.field))
 		return true
 	case .Mouse_Move:

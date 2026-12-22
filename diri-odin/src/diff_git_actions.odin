@@ -1131,7 +1131,14 @@ diff_git_mouse_down :: proc(cwd, tid: string, x, y: f32) -> bool {
 diff_git_handle_key :: proc(cwd, tid: string, ev: Event) -> bool {
 	if g_dga.mode == .None || g_dga.busy_op != .None do return false
 	if ev.kind == .Key_Down {
-		if (ev.mods & MOD_CMD) != 0 do return false // ⌘C/⌘V/⌘X/⌘A/⌘Z go through edit_commands.odin
+		if (ev.mods & MOD_CMD) != 0 {
+			#partial switch ev.key {
+			case .Left, .Right, .Backspace, .Delete, .Home, .End:
+				_ = field_handle_event(&g_dga.input, ev)
+				return true
+			}
+			return false // ⌘C/⌘V/⌘X/⌘A/⌘Z go through edit_commands.odin
+		}
 		#partial switch ev.key {
 		case .Escape:
 			diff_git_cancel_input()

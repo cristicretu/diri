@@ -415,7 +415,8 @@ events_flow_handle_key :: proc(ev: ^Events_View_State, daemon: ^Daemon_Client, e
 	f := events_flow_active(ev)
 	if f == nil do return false
 	fld := &f.fields[f.focus]
-	has_cmd := (e.mods & MOD_CMD) != 0
+	h := field_history_for(fld, i64(f.focus) + i64(f.kind) * 16)
+	field_history_sync(h, g_app.elapsed_sec)
 	#partial switch e.key {
 	case .Escape:
 		f.focus = -1
@@ -433,23 +434,16 @@ events_flow_handle_key :: proc(ev: ^Events_View_State, daemon: ^Daemon_Client, e
 	case .Enter:
 		events_flow_submit(f, daemon)
 		return true
-	case .V:
-		if has_cmd {
+	}
+	if cmd := edit_cmd_from_key(e.key, e.mods); cmd != .None {
+		if cmd == .Paste || cmd == .Paste_Inline {
 			buf: [4096]u8
 			n := diri_os_clipboard_get(raw_data(buf[:]), i32(len(buf)))
-			if n > 0 do field_append_text(fld, strings.trim_space(string(buf[:n])))
-			return true
+			if n > 0 && field_append_text(fld, strings.trim_space(string(buf[:n]))) do field_history_sync(h, g_app.elapsed_sec)
+		} else if _, changed := edit_field_apply(fld, cmd, false, h, g_app.elapsed_sec); changed {
+			field_history_sync(h, g_app.elapsed_sec)
 		}
-	case .C, .X:
-		if has_cmd {
-			sel := field_selected_text(fld)
-			if len(sel) > 0 {
-				b := transmute([]u8)sel
-				diri_os_clipboard_set(raw_data(b), i32(len(b)))
-				if e.key == .X do field_delete_selection(fld)
-			}
-			return true
-		}
+		return true
 	}
 	field_handle_event(fld, e)
 	return true
@@ -458,7 +452,9 @@ events_flow_handle_key :: proc(ev: ^Events_View_State, daemon: ^Daemon_Client, e
 events_flow_handle_text :: proc(ev: ^Events_View_State, e: Event) -> bool {
 	f := events_flow_active(ev)
 	if f == nil do return false
-	field_handle_event(&f.fields[f.focus], e)
+	fld := &f.fields[f.focus]
+	if e.kind == .Text do field_history_sync(field_history_for(fld, i64(f.focus) + i64(f.kind) * 16), g_app.elapsed_sec)
+	field_handle_event(fld, e)
 	return true
 }
 

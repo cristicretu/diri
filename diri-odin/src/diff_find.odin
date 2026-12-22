@@ -336,6 +336,10 @@ diff_find_handle_key :: proc(df: ^Diff_Find, v: ^Diff_View, ev: Event) -> bool {
 			case .G:
 				diff_find_go(df, v, shift ? -1 : 1)
 				return true
+			case .Left, .Right, .Backspace, .Delete, .Home, .End:
+				_ = field_handle_event(&df.field, ev)
+				diff_find_refresh(df, v)
+				return true
 			}
 			return false // ⌘C/⌘V/⌘X/⌘A/⌘Z route through edit_commands.odin
 		}

@@ -5399,7 +5399,8 @@ app_frame :: proc "c" (
 					behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(min(cmd_count, 8)))
 				}
 				pp_sync(&g_app)
-				if eres.handled || pp_is_open(&g_app) do continue // never the composer under the project menu
+				tfp_sync(&g_app)
+				if eres.handled || g_app.beh.overlay_count > 0 do continue // never leak edit keys under an open overlay
 			}
 			if active_is_note && g_app.beh.overlay_count == 0 {
 				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil && note_editor_claims_key(ed, ev) {
@@ -6012,7 +6013,7 @@ app_frame :: proc "c" (
 						}
 					}
 				case ID_MODE_MENU:
-					pick, close := model_line_click(ev.x, ev.y)
+					pick, close := model_line_click(ev.x, ev.y, int(ev.key), ev.mods)
 					if len(pick) > 0 do select_model_id(&g_app, pick)
 					if len(pick) > 0 || close do behavior_dismiss_top(&g_app.beh)
 				case ID_CONTEXT_MENU:
@@ -8041,7 +8042,7 @@ app_frame :: proc "c" (
 
 		switch ov.id {
 		case ID_MODE_MENU:
-			anim |= model_line_draw(&dl, mode_btn_r, sheet, sheet_drawn_rect(sheet, width, height), mx, my, &th, dt, true) // its own entrance, not overlay_scale
+			anim |= model_line_draw(&dl, mode_btn_r, sheet, sheet_drawn_rect(sheet, width, height), mx, my, &th, dt, true, out_ime_rect) // its own entrance, not overlay_scale
 
 		case ID_CMD_MENU:
 			draw_rect(&dl, Rect{0, 0, width, height}, th.backdrop)

@@ -396,13 +396,24 @@ te_name_event :: proc(ev: Event) {
 	te := &g_te
 	before := hash.fnv32a(transmute([]u8)field_str(&te.name))
 	blen := te.name.len
-	if ev.kind == .Key_Down && (ev.mods & MOD_CMD) != 0 && ev.key == .V {
-		buf: [256]u8
-		pn := int(diri_os_clipboard_get(raw_data(buf[:]), i32(len(buf))))
-		if pn > 0 do _ = field_append_text(&te.name, string(buf[:pn]), false)
-	} else {
-		_ = field_handle_event(&te.name, ev)
+	h := field_history_for(&te.name, i64(te.editing))
+	if ev.kind == .Text || ev.kind == .Key_Down do field_history_sync(h, g_app.elapsed_sec)
+	if ev.kind == .Key_Down {
+		if cmd := edit_cmd_from_key(ev.key, ev.mods); cmd != .None {
+			if _, changed := edit_field_apply(&te.name, cmd, false, h, g_app.elapsed_sec); changed {
+				if te.name.len > THEME_NAME_CAP {
+					te.name.len = THEME_NAME_CAP
+					te.name.cursor = min(te.name.cursor, te.name.len)
+				}
+				field_history_sync(h, g_app.elapsed_sec)
+			}
+			if te.name.len != blen || hash.fnv32a(transmute([]u8)field_str(&te.name)) != before {
+				te.name_auto = te.name.len == 0
+			}
+			return
+		}
 	}
+	_ = field_handle_event(&te.name, ev)
 	if te.name.len > THEME_NAME_CAP {
 		te.name.len = THEME_NAME_CAP
 		te.name.cursor = min(te.name.cursor, te.name.len)

@@ -43,36 +43,70 @@ Picker_Row :: struct {
 }
 
 Model_Picker :: struct {
-	query:     [48]u8,
-	qn:        int,
-	agent:     string, // "" = every model; else the agent whose models are shown (catalog memory)
-	more:      bool,   // "More models" is open
-	at:        int,    // highlighted row, -1 = none
-	scroll:    f32,
-	reveal:    bool,   // bring `at` into view on the next frame
-	hover:     Fluid_Hover,
-	slide:     Spring, // the list sliding in after entering or leaving an agent: 0 → 1
-	slide_dir: f32,
+	query:         [48]u8,
+	qn:            int,
+	field:         Text_Field,
+	serial:        i64,
+	search_text_x: f32,
+	search_pt:     f32,
+	search_drag:   bool,
+	ime:           [4]f32,
+	agent:         string, // "" = every model; else the agent whose models are shown (catalog memory)
+	more:          bool,   // "More models" is open
+	at:            int,    // highlighted row, -1 = none
+	scroll:        f32,
+	reveal:        bool,   // bring `at` into view on the next frame
+	hover:         Fluid_Hover,
+	slide:         Spring, // the list sliding in after entering or leaving an agent: 0 → 1
+	slide_dir:     f32,
 	// Intelligence slider
-	knob:      Spring, // handle, 0..1 along the track
-	knob_set:  bool,
-	pressed:   bool,
-	hover_k:   int, // step under the pointer, -1 = none
-	hover_in:  f32, // seconds the pointer has been over the track
-	bubble:    Spring,
-	mx, my:    f32,
+	knob:          Spring, // handle, 0..1 along the track
+	knob_set:      bool,
+	pressed:       bool,
+	hover_k:       int, // step under the pointer, -1 = none
+	hover_in:      f32, // seconds the pointer has been over the track
+	bubble:        Spring,
+	mx, my:        f32,
 	// Scoped mode (e.g. schedule editor): local model & effort, never mutating ~/.diri-odin/effort.json
-	scoped:       bool,
-	sel_id_buf:   [160]u8,
-	sel_id_len:   int,
-	local_effort: Effort_Level,
+	scoped:        bool,
+	sel_id_buf:    [160]u8,
+	sel_id_len:    int,
+	local_effort:  Effort_Level,
 }
 g_picker := Model_Picker{at = -1, hover_k = -1}
+
+@(private = "file")
+picker_field :: proc() -> ^Text_Field {
+	p := &g_picker
+	if len(p.field.ext) == 0 do p.field.ext = p.query[:]
+	return &p.field
+}
+
+model_picker_field :: proc() -> (f: ^Text_Field, ctx_key: i64) {
+	return picker_field(), g_picker.serial
+}
+
+@(private = "file")
+picker_query :: proc() -> string {
+	return field_str(picker_field())
+}
+
+// Re-syncs the filtered list after the search field changed (typing, backspace, paste, cut, undo).
+model_picker_after_edit :: proc(cat: []Model_Spec) {
+	p := &g_picker
+	f := picker_field()
+	p.qn = f.len
+	p.scroll = 0
+	p.at = picker_next(cat, len(p.agent) > 0 ? 0 : -1, 1)
+	if p.qn > 0 && p.at == 0 && len(p.agent) > 0 do p.at = -1
+}
 
 // It opens where the choice is: inside the agent when one of its own models runs.
 model_picker_open :: proc(cat: []Model_Spec, sel_id: string) {
 	p := &g_picker
-	p^ = {at = -1, hover_k = -1}
+	serial := p.serial + 1
+	p^ = {at = -1, hover_k = -1, serial = serial}
+	p.field.ext = p.query[:]
 	p.slide = spring_init(1)
 	base, sub := acp_model_split(sel_id)
 	if i := model_index_by_id(sel_id); i >= 0 do p.more = cat[i].more
@@ -397,7 +431,7 @@ picker_rank :: proc(rows: []Picker_Row) {
 picker_rows :: proc(cat: []Model_Spec) -> []Picker_Row {
 	p := &g_picker
 	if len(p.agent) > 0 && model_index_by_id(p.agent) < 0 do p.agent = ""
-	return picker_rows_for(cat, string(p.query[:p.qn]), p.agent, p.more)
+	return picker_rows_for(cat, picker_query(), p.agent, p.more)
 }
 
 @(private = "file")
@@ -532,9 +566,15 @@ picker_slider_hit :: proc(track: Rect, x, y: f32) -> bool {
 // ── Input ───────────────────────────────────────────────────────────────────
 
 @(private = "file")
+picker_search_rect :: proc(popup: Rect) -> Rect {
+	return Rect{popup.x + PICKER_PAD, popup.y + PICKER_PAD, popup.w - PICKER_PAD * 2, PICKER_SEARCH_H - 4}
+}
+
+@(private = "file")
 picker_enter_agent :: proc(cat: []Model_Spec, mi: int) {
 	p := &g_picker
 	p.agent = cat[mi].id
+	field_clear(picker_field())
 	p.qn, p.scroll = 0, 0
 	p.at = picker_next(cat, 0, 1) // first of its models
 	_, cur := acp_model_split(model_selected_id())
@@ -552,6 +592,7 @@ picker_leave_agent :: proc(cat: []Model_Spec) {
 	p := &g_picker
 	from := p.agent
 	p.agent = ""
+	field_clear(picker_field())
 	p.qn, p.scroll = 0, 0
 	for r, k in picker_rows(cat) do if r.kind == .Model && cat[r.mi].id == from do p.at = k
 	p.reveal = true
@@ -574,7 +615,7 @@ picker_pick :: proc(cat: []Model_Spec, r: Picker_Row) -> string {
 // The level typed after the names ("sonnet max"), when `m` has it.
 @(private = "file")
 picker_typed_level :: proc(m: Model_Spec) -> (Effort_Level, bool) {
-	_, lv, has := picker_parse_query(string(g_picker.query[:g_picker.qn]))
+	_, lv, has := picker_parse_query(picker_query())
 	if !has || m.efforts == {} || (lv != .Default && lv not_in m.efforts) do return .Default, false
 	return lv, true
 }
@@ -609,10 +650,17 @@ picker_step_effort :: proc(cat: []Model_Spec, efforts: bool, d: int) -> bool {
 	return true
 }
 
-// The pointer moved: rows follow it, and a pressed slider is dragged.
+// The pointer moved: rows follow it, and a pressed slider or search selection is dragged.
 model_picker_hover :: proc(popup: Rect, cat: []Model_Spec, x, y: f32, efforts := true) {
 	p := &g_picker
 	p.mx, p.my = x, y
+	if p.search_drag {
+		f := picker_field()
+		pt := p.search_pt > 0 ? p.search_pt : 13.0
+		anchor := f.sel_anchor >= 0 ? f.sel_anchor : field_cursor(f)
+		pointer_select(f, anchor, ff_text_index(field_str(f), x - p.search_text_x, pt))
+		return
+	}
 	track := picker_slider_rect(popup, cat, efforts)
 	if p.pressed {
 		spec, steps, opts := picker_footer(cat, efforts)
@@ -635,13 +683,39 @@ model_picker_hover :: proc(popup: Rect, cat: []Model_Spec, x, y: f32, efforts :=
 }
 
 model_picker_release :: proc() {
-	g_picker.pressed = false
+	p := &g_picker
+	if p.search_drag {
+		f := picker_field()
+		if f.sel_anchor == f.cursor do f.sel_anchor = -1
+		p.search_drag = false
+	}
+	p.pressed = false
 }
 
 // A press inside the popup. `pick` is a model to run with; used=false: it wasn't the picker's.
-model_picker_click :: proc(popup: Rect, cat: []Model_Spec, x, y: f32, efforts := true) -> (pick: string, used: bool) {
+model_picker_click :: proc(popup: Rect, cat: []Model_Spec, x, y: f32, efforts := true, clicks := 1, mods: u32 = 0) -> (pick: string, used: bool) {
 	p := &g_picker
 	if !rect_contains(popup, x, y) do return "", false
+	if sr := picker_search_rect(popup); rect_contains(sr, x, y) {
+		f := picker_field()
+		if f.marked_len == 0 && f.len > 0 {
+			pt := p.search_pt > 0 ? p.search_pt : 13.0
+			tx := p.search_text_x > 0 ? p.search_text_x : sr.x + 28
+			at := ff_text_index(field_str(f), x - tx, pt)
+			if clicks >= 2 {
+				lo, hi := text_unit_range(field_str(f), at, clicks)
+				pointer_select(f, lo, hi)
+				p.search_drag = false
+			} else {
+				anchor := at
+				if (mods & MOD_SHIFT) != 0 do anchor = f.sel_anchor >= 0 ? f.sel_anchor : field_cursor(f)
+				pointer_select(f, anchor, at)
+				if anchor == at do f.sel_anchor = at
+				p.search_drag = true
+			}
+		}
+		return "", true
+	}
 	track := picker_slider_rect(popup, cat, efforts)
 	if picker_slider_hit(track, x, y) {
 		spec, steps, opts := picker_footer(cat, efforts)
@@ -711,50 +785,116 @@ picker_clamp :: proc(popup: Rect, cat: []Model_Spec, efforts, reveal: bool) {
 model_picker_event :: proc(popup: Rect, cat: []Model_Spec, ev_in: Event, efforts := true) -> (pick: string, used: bool) {
 	ev := ev_in
 	p := &g_picker
-	rows := picker_rows(cat)
-	if ev.kind == .Text {
-		text := string(ev.text[:ev.text_len])
-		if p.qn == 0 && text == " " do return "", false
-		if p.qn + len(text) > len(p.query) do return "", true
-		p.qn += copy(p.query[p.qn:], text)
-		p.scroll = 0
-		p.at = picker_next(cat, len(p.agent) > 0 ? 0 : -1, 1)
-		if p.at == 0 && len(p.agent) > 0 do p.at = -1
+	f := picker_field()
+	h := field_history_for(f, p.serial)
+	if ev.kind == .IME_Marked {
+		_ = field_handle_event(f, ev)
 		return "", true
 	}
-	if ev.kind != .Key_Down || ev.mods & (MOD_CMD | MOD_ALT | MOD_CTRL) != 0 do return "", false
+	if ev.kind == .Text {
+		text := string(ev.text[:ev.text_len])
+		if f.len == 0 && f.marked_len == 0 && text == " " do return "", false
+		field_history_sync(h, g_app.elapsed_sec)
+		if field_handle_event(f, ev) do model_picker_after_edit(cat)
+		return "", true
+	}
+	if ev.kind != .Key_Down do return "", false
+	if f.marked_len > 0 && (ev.key == .Enter || ev.key == .Escape) do return "", true
+
+	has_cmd := (ev.mods & MOD_CMD) != 0
+	has_alt := (ev.mods & MOD_ALT) != 0
+	has_ctrl := (ev.mods & MOD_CTRL) != 0
+	has_shift := (ev.mods & MOD_SHIFT) != 0
+
+	// ⌘A/⌘C/⌘X/⌘V/⌘Z/⌘⇧Z work even when callers invoke model_picker_event directly (e.g. schedule editor).
+	if cmd := edit_cmd_from_key(ev.key, ev.mods); cmd != .None {
+		field_history_sync(h, g_app.elapsed_sec)
+		_, changed := edit_field_apply(f, cmd, false, h, g_app.elapsed_sec)
+		if changed {
+			field_history_sync(h, g_app.elapsed_sec)
+			model_picker_after_edit(cat)
+			picker_clamp(popup, cat, efforts, true)
+		}
+		return "", true
+	}
+
+	// Native macOS Emacs/Cocoa Ctrl bindings (Ctrl+A/E/B/F/W/U/K/D).
+	if has_ctrl && !has_cmd && !has_alt {
+		before := strings.clone(field_str(f), context.temp_allocator)
+		field_history_sync(h, g_app.elapsed_sec)
+		if field_handle_event(f, ev) {
+			if field_str(f) != before {
+				model_picker_after_edit(cat)
+				picker_clamp(popup, cat, efforts, true)
+			}
+			return "", true
+		}
+		return "", false
+	}
+	if has_ctrl do return "", false
+
+	rows := picker_rows(cat)
 	cur: Picker_Row
 	has := p.at >= 0 && p.at < len(rows)
 	if has do cur = rows[p.at]
+
 	#partial switch ev.key {
 	case .Down, .Up:
+		if has_cmd || has_alt do return "", false
 		p.at = picker_next(cat, has ? p.at : -1, ev.key == .Down ? 1 : -1)
 		if !has && ev.key == .Up do p.at = picker_next(cat, len(rows), -1)
 	case .Right:
+		if has_cmd && has_alt do return "", false
+		if f.len > 0 || has_shift || has_cmd || has_alt {
+			_ = field_handle_event(f, ev)
+			return "", true
+		}
 		if has && picker_has_subs(cat, cur) do picker_enter_agent(cat, cur.mi)
 		else if has && cur.kind == .More && !p.more do p.more = true
 		else if !picker_step_effort(cat, efforts, 1) do return "", false
 	case .Left:
-		if len(p.agent) > 0 && p.qn == 0 do picker_leave_agent(cat)
+		if has_cmd && has_alt do return "", false
+		if f.len > 0 || has_shift || has_cmd || has_alt {
+			_ = field_handle_event(f, ev)
+			return "", true
+		}
+		if len(p.agent) > 0 do picker_leave_agent(cat)
 		else if has && cur.kind == .More && p.more do p.more = false
 		else if !picker_step_effort(cat, efforts, -1) do return "", false
+	case .Home, .End:
+		if f.len > 0 {
+			_ = field_handle_event(f, ev)
+			return "", true
+		}
+		return "", false
 	case .Backspace:
-		if p.qn == 0 {
+		if f.len == 0 && !has_cmd && !has_alt {
 			if len(p.agent) == 0 do return "", false
 			picker_leave_agent(cat)
 			break
 		}
-		p.qn -= 1
-		for p.qn > 0 && p.query[p.qn] & 0xC0 == 0x80 do p.qn -= 1
-		p.scroll = 0
-		p.at = picker_next(cat, len(p.agent) > 0 ? 0 : -1, 1)
+		before := strings.clone(field_str(f), context.temp_allocator)
+		field_history_sync(h, g_app.elapsed_sec)
+		_ = field_handle_event(f, ev)
+		if field_str(f) != before do model_picker_after_edit(cat)
+	case .Delete:
+		if f.len == 0 do return "", true
+		before := strings.clone(field_str(f), context.temp_allocator)
+		field_history_sync(h, g_app.elapsed_sec)
+		_ = field_handle_event(f, ev)
+		if field_str(f) != before do model_picker_after_edit(cat)
 	case .Escape:
-		if p.qn == 0 do return "", false
-		p.qn, p.scroll = 0, 0
-		p.at = picker_next(cat, len(p.agent) > 0 ? 0 : -1, 1)
+		if has_cmd || has_alt do return "", false
+		if f.len == 0 && f.marked_len == 0 do return "", false
+		field_history_sync(h, g_app.elapsed_sec)
+		_ = field_delete_range(f, 0, f.len)
+		f.marked_len = 0
+		model_picker_after_edit(cat)
 	case .Space:
-		return "", p.qn > 0 // arrives as text
+		if has_cmd || has_alt do return "", false
+		return "", f.len > 0 // arrives as text
 	case .Enter:
+		if has_cmd || has_alt do return "", false
 		if !has do return "", true
 		if cur.kind == .Back {
 			picker_leave_agent(cat)
@@ -813,15 +953,11 @@ draw_model_picker :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, sel_id
 	} else do picker_clamp(popup, cat, efforts, false)
 
 	// Search
-	sr := Rect{popup.x + PICKER_PAD, popup.y + PICKER_PAD, popup.w - PICKER_PAD * 2, PICKER_SEARCH_H - 4}
+	sr := picker_search_rect(popup)
 	draw_ui_icon(dl, .Search_Md, sr.x + 14, sr.y + sr.h * 0.5, 13.0, th.text_muted)
-	tx := sr.x + 28
-	if p.qn > 0 {
-		w := draw_text_ellipsized(dl, string(p.query[:p.qn]), tx, sr, sr.w - 36, pt, th.text, .Regular)
-		draw_rect(dl, Rect{tx + w + 1, sr.y + sr.h * 0.5 - pt * 0.62, 1.5, pt * 1.24}, th.text)
-	} else {
-		draw_text_ellipsized(dl, tr(g_app.locale, .Search_Models), tx, sr, sr.w - 36, pt, th.text_muted, .Regular)
-	}
+	fr := Rect{sr.x + 28, sr.y, max(10, sr.w - 36), sr.h}
+	p.search_pt = pt
+	p.search_text_x = ff_line_draw(dl, fr, picker_field(), tr(g_app.locale, .Search_Models), true, th, &p.ime, pt)
 	draw_rect(dl, Rect{popup.x, popup.y + PICKER_PAD + PICKER_SEARCH_H - 1, popup.w, 1}, th.border)
 
 	// List

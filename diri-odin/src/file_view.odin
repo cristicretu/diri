@@ -1728,8 +1728,12 @@ fv_cmd_key :: proc(app: ^App_State, ev: Event) -> bool {
 	}
 	if in_field {
 		f := v.focus == .Filter ? &v.filter : (v.focus == .Find ? &v.find : &v.quote_field)
+		h := field_history_for(f, i64(v.focus))
+		field_history_sync(h, app.elapsed_sec)
 		if cmd := edit_cmd_from_key(ev.key, ev.mods); cmd != .None {
-			_, _ = edit_field_apply(f, cmd, false, nil, 0)
+			if _, changed := edit_field_apply(f, cmd, false, h, app.elapsed_sec); changed {
+				field_history_sync(h, app.elapsed_sec)
+			}
 			return true
 		}
 		#partial switch ev.key {
@@ -2048,6 +2052,7 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 					return true
 				}
 			}
+			if ev.kind == .Text || ev.kind == .Key_Down do field_history_sync(field_history_for(&v.filter, i64(v.focus)), app.elapsed_sec)
 			_ = field_handle_event(&v.filter, ev)
 			return true
 		case .Find:
@@ -2064,6 +2069,7 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 					return true
 				}
 			}
+			if ev.kind == .Text || ev.kind == .Key_Down do field_history_sync(field_history_for(&v.find, i64(v.focus)), app.elapsed_sec)
 			_ = field_handle_event(&v.find, ev)
 			return true
 		case .Quote:
@@ -2079,6 +2085,7 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 					}
 				}
 			}
+			if ev.kind == .Text || ev.kind == .Key_Down do field_history_sync(field_history_for(&v.quote_field, i64(v.focus)), app.elapsed_sec)
 			_ = field_handle_event(&v.quote_field, ev)
 			return true
 		case .Tree:

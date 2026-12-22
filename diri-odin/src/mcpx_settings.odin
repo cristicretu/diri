@@ -1007,7 +1007,8 @@ mcpx_settings_key :: proc(app: ^App_State, e: Event) -> bool {
 	p := &g_mcpx_page
 	fld := focused_field()
 	if fld == nil do return false
-	has_cmd := (e.mods & MOD_CMD) != 0
+	h := field_history_for(fld, p.rename_row >= 0 ? i64(100 + p.rename_row) : i64(p.focus))
+	field_history_sync(h, app.elapsed_sec)
 	#partial switch e.key {
 	case .Escape:
 		return mcpx_settings_escape(app)
@@ -1018,23 +1019,16 @@ mcpx_settings_key :: proc(app: ^App_State, e: Event) -> bool {
 	case .Tab:
 		if p.rename_row < 0 do p.focus = (p.focus + ((e.mods & MOD_SHIFT) != 0 ? 2 : 1)) % 3
 		return true
-	case .V:
-		if has_cmd {
+	}
+	if cmd := edit_cmd_from_key(e.key, e.mods); cmd != .None {
+		if cmd == .Paste || cmd == .Paste_Inline {
 			buf: [4096]u8
 			n := diri_os_clipboard_get(raw_data(buf[:]), i32(len(buf)))
-			if n > 0 do field_append_text(fld, strings.trim_space(string(buf[:n])))
-			return true
+			if n > 0 && field_append_text(fld, strings.trim_space(string(buf[:n]))) do field_history_sync(h, app.elapsed_sec)
+		} else if _, changed := edit_field_apply(fld, cmd, false, h, app.elapsed_sec); changed {
+			field_history_sync(h, app.elapsed_sec)
 		}
-	case .C, .X:
-		if has_cmd {
-			sel := field_selected_text(fld)
-			if len(sel) > 0 {
-				b := transmute([]u8)sel
-				diri_os_clipboard_set(raw_data(b), i32(len(b)))
-				if e.key == .X do field_delete_selection(fld)
-			}
-			return true
-		}
+		return true
 	}
 	field_handle_event(fld, e)
 	return true
@@ -1044,6 +1038,8 @@ mcpx_settings_text :: proc(app: ^App_State, e: Event) -> bool {
 	if !on_page(app) do return false
 	fld := focused_field()
 	if fld == nil do return false
+	p := &g_mcpx_page
+	if e.kind == .Text do field_history_sync(field_history_for(fld, p.rename_row >= 0 ? i64(100 + p.rename_row) : i64(p.focus)), app.elapsed_sec)
 	field_handle_event(fld, e)
 	return true
 }

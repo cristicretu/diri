@@ -788,7 +788,7 @@ sched_ed_key :: proc(app: ^App_State, ev: Event) -> bool {
 		return false // edit_dispatch, then sched_ed_draw picks the change up
 	}
 	nav := ev.key == .Left || ev.key == .Right || ev.key == .Up || ev.key == .Down || ev.key == .Backspace || ev.key == .Delete || ev.key == .Home || ev.key == .End
-	if cmd && !(nav && field_for(e.focus) != nil) do return false
+	if cmd && !(nav && (field_for(e.focus) != nil || e.pop == .Model)) do return false
 	if ev.key == .Escape {
 		switch {
 		case e.pop != .None:    e.pop = .None
@@ -1000,7 +1000,7 @@ sched_ed_press :: proc(app: ^App_State, ev: Event) -> bool {
 			case .Date:
 				if ff_cal_press(&e.cal, e.pop_r, ev.x, ev.y) do pop_take(app)
 			case .Model:
-				if pick, _ := model_picker_click(e.pop_r, model_catalog_slice(), ev.x, ev.y, true); len(pick) > 0 {
+				if pick, _ := model_picker_click(e.pop_r, model_catalog_slice(), ev.x, ev.y, true, int(ev.key), ev.mods); len(pick) > 0 {
 					e.sub_pick = pick
 					pop_take(app)
 				} else {
