@@ -28,6 +28,7 @@ Model_Spec :: struct {
 	efforts:  Effort_Set,   // reasoning levels the CLI reports for this model (empty = none)
 	default_effort: Effort_Level, // level the plain ID runs at (agy effort variants), else Default
 	effort:   Effort_Level, // requested level for a run (set per send; catalog entries keep Default)
+	tiers:    []Model_Tier, // speeds the CLI offers besides its standard one (codex_modes.odin), in its order
 	supports: Model_Supports, // what else the CLI reports for this model (claude_modes.odin)
 	modes:    Claude_Modes,   // requested for a run, like effort
 	more:           bool, // under "More models" in the pickers (model_catalog.odin)
@@ -396,6 +397,8 @@ Store_Thread :: struct {
 	acp_sid:                 string, // that agent's ACP sessionId, for session/load
 	perm_mode:               Perm_Mode,             // approvals.odin; Unset = project default
 	code_mode:               bool,                  // Claude Code Mode, fixed once its session starts (code_mode.odin)
+	codex_persistent:        bool,                  // Codex Persistent: each message is the thread's goal (codex_modes.odin)
+	codex_goal:              Codex_Goal,            // the goal's status as Codex last reported it
 	claude_modes:            Claude_Modes,          // Ultracode and Fast, from the next message (claude_modes.odin)
 	fast_off:                Fast_Off,              // why Claude turned Fast off
 	claude_style:            string,                // the output style and
@@ -914,6 +917,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		acp_write_thread_json(sb, &t) // acp_driver.odin
 		approvals_write_thread_json(sb, &t, for_clients)
 		code_mode_write_thread_json(sb, &t)
+		codex_modes_write_thread_json(sb, &t) // codex_modes.odin
 		claude_modes_write_thread_json(sb, &t)
 		claude_launch_write_thread_json(sb, &t)
 		setup_cards_write_thread_json(sb, &t)
@@ -1271,6 +1275,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 					acp_parse_thread_json(tobj, &th) // acp_driver.odin
 					approvals_parse_thread_json(tobj, &th)
 					code_mode_parse_thread_json(tobj, &th)
+					codex_modes_parse_thread_json(tobj, &th) // codex_modes.odin
 					claude_modes_parse_thread_json(tobj, &th)
 					claude_launch_parse_thread_json(tobj, &th)
 					setup_cards_parse_thread_json(tobj, &th)
@@ -2329,6 +2334,12 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		case "acp_sid":                 vok = sjp_val_str(p, &th.acp_sid)
 		// code_mode_parse_thread_json
 		case "code_mode":               th.code_mode, vok = sjp_val_bool(p, false)
+		// codex_modes_parse_thread_json
+		case "codex_persistent":        th.codex_persistent, vok = sjp_val_bool(p, false)
+		case "codex_goal":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			th.codex_goal = codex_goal_parse(is_s ? s : "")
 		// claude_modes_parse_thread_json
 		case "ultracode", "fast_mode":
 			on, bok := sjp_val_bool(p, false)
@@ -3226,6 +3237,8 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 		acp_sid                = strings.clone("asid-1"),
 		perm_mode              = .Plan,
 		code_mode              = true,
+		codex_persistent       = true,
+		codex_goal             = .Paused,
 		claude_modes           = {.Ultracode, .Fast},
 		fast_off               = .Credits,
 		claude_style           = strings.clone("Concise"),

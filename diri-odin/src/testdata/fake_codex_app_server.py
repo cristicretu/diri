@@ -17,6 +17,10 @@
 #              ("Approved. Try it again.") gets the command reviewed, approved and run.
 #   guardian_steer  a reviewed network call is approved (no item of its own), then the command
 #              is blocked and the turn waits for the approval and the retry steer, then runs it
+#   goal       waits for thread/goal/set (Persistent), says "Step one." and ends the turn with the goal
+#              still active; then, as Codex does, starts the next turn itself: "Step two.", goal complete
+#   goal_stop  waits for the goal, streams "Working", waits for turn/interrupt
+#   goal_off   refuses thread/goal/set (goals turned off), then replies "Plain."
 #   anything else  replies with that text
 # collaborationMode/list answers with 0.172's presets. thread/prepareApprovedPlan answers
 # "Implement the plan." for the thread just started, or refuses a plan that says REFUSE.
@@ -32,7 +36,7 @@ import sys
 LOG = os.environ.get("CODEX_FAKE_LOG", "/dev/null")
 KNOWN = {"exec-0001"}
 PLAN = "### Fix `add()`\n\n1. Change `add(a, b)` to return `a + b`.\n2. Test positive, negative, and zero inputs.\n"
-state = {"thread": None, "turn": 0, "req": 0}
+state = {"thread": None, "turn": 0, "req": 0, "goal": None, "objective": "", "refuse_goal": False}
 
 
 def log(line):
@@ -210,6 +214,57 @@ def run_ask2():
     complete()
 
 
+def goal_obj():
+    return {"threadId": state["thread"], "objective": state["objective"], "status": state["goal"], "tokenBudget": None,
+            "tokensUsed": 0, "timeUsedSeconds": 0, "createdAt": 1, "updatedAt": 1}
+
+
+def goal_note(status):
+    state["goal"] = status
+    note("thread/goal/updated", turnId=turn_id(), goal=goal_obj())
+
+
+def wait_goal():
+    while state["goal"] is None and not state["refuse_goal"]:
+        handle(read())
+
+
+def run_goal():
+    wait_goal()
+    message("g1", "Step one.")
+    goal_note("active")
+    complete()
+    state["turn"] += 1
+    note("turn/started", turn={"id": turn_id(), "items": [], "status": "inProgress"})
+    message("g2", "Step two.")
+    goal_note("complete")
+    complete()
+
+
+def run_goal_stop():
+    wait_goal()
+    item("started", {"type": "agentMessage", "id": "g3", "text": ""})
+    delta("g3", "Working")
+    while True:
+        m = read()
+        if m.get("method") == "turn/interrupt":
+            send({"id": m["id"], "result": {}})
+            break
+        handle(m)
+    complete("interrupted")
+
+
+def run_goal_off():
+    state["refuse_goal"] = True
+    m = read()
+    if m.get("method") == "thread/goal/set":
+        send({"id": m["id"], "error": {"code": -32600, "message": "goals are disabled"}})
+    else:
+        handle(m)
+    message("g4", "Plain.")
+    complete()
+
+
 def run_plan(mode):
     message("m6", "Here is the plan.")
     if mode != "plan":
@@ -319,6 +374,12 @@ def run_turn(text, mode=None):
         run_ask()
     elif text == "ask2":
         run_ask2()
+    elif text == "goal":
+        run_goal()
+    elif text == "goal_stop":
+        run_goal_stop()
+    elif text == "goal_off":
+        run_goal_off()
     elif text == "guardian":
         run_guardian()
     elif text == "guardian_steer":
@@ -392,6 +453,19 @@ def handle(m):
         item("started", {"type": "contextCompaction", "id": "cc1", "startedAtMs": 1, "completedAtMs": None})
         item("completed", {"type": "contextCompaction", "id": "cc1", "startedAtMs": 1, "completedAtMs": 2})
         complete()
+    elif method == "thread/goal/set":
+        if state["refuse_goal"]:
+            send({"id": mid, "error": {"code": -32600, "message": "goals are disabled"}})
+            return
+        if p.get("objective"):
+            state["objective"] = p["objective"]
+        state["goal"] = p.get("status") or state["goal"] or "active"
+        send({"id": mid, "result": {"goal": goal_obj()}})
+        note("thread/goal/updated", turnId=None, goal=goal_obj())
+    elif method == "thread/goal/clear":
+        state["goal"] = None
+        send({"id": mid, "result": {"cleared": True}})
+        note("thread/goal/cleared")
     elif method == "thread/approveGuardianDeniedAction":
         assert p["threadId"] == state["thread"] and p["event"]["id"] in ("rv1",), p
         send({"id": mid, "result": {}})

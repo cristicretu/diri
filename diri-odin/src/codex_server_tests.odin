@@ -550,6 +550,161 @@ test_codex_server_compact_command :: proc(t: ^testing.T) {
 	testing.expect_value(t, msg.text, COMPACTED_LABEL)
 }
 
+// ── Speed and Persistent (codex_modes.odin) ─────────────────────────────────
+
+@(private = "file")
+cxt_log_has :: proc(log, s: string) -> bool {return strings.contains(cxt_read(log), s)}
+
+// The chosen tier goes with the new thread and each turn; once turned off, "default" puts the thread
+// back to standard. Never chosen, nothing is sent and Codex's own config decides.
+@(test)
+test_codex_server_speed_on_the_wire :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	defer speed_select(.Codex, "")
+	dir, log := cxt_setup("speed")
+	defer os.remove_all(dir)
+	d: Daemon
+	cxt_daemon(&d, dir, .Auto_Edit)
+	defer cxt_cleanup(&d)
+	th := &d.state.threads[0]
+	delete(th.model_id)
+	th.model_id = strings.clone("gpt-6.2-sol")
+
+	speed_select(.Codex, "")
+	cxt_turn(t, &d, dir, "plain")
+	testing.expect(t, cxt_pump(&d, nil), "turn ends")
+	testing.expect(t, !cxt_log_has(log, `serviceTier`), "never chosen: nothing sent")
+
+	speed_select(.Codex, "ultrafast")
+	delete(d.state.threads[0].codex_sid)
+	d.state.threads[0].codex_sid = "" // a new thread
+	cxt_turn(t, &d, dir, "fast")
+	testing.expect(t, cxt_pump(&d, nil), "turn ends")
+	text := cxt_read(log)
+	testing.expect(t, strings.contains(text, `"method":"thread/start","params":{"cwd":`) && strings.contains(text, `"serviceTier":"ultrafast","approvalPolicy"`), "thread/start carries it")
+	testing.expect(t, strings.contains(text, `"model":"gpt-6.2-sol","serviceTier":"ultrafast","approvalPolicy"`), "turn/start carries it")
+
+	speed_select(.Codex, SPEED_STANDARD)
+	cxt_turn(t, &d, dir, "slow")
+	testing.expect(t, cxt_pump(&d, nil), "turn ends")
+	text = cxt_read(log)
+	testing.expect(t, strings.contains(text, `"method":"thread/resume","params":{"threadId":"thr-2","excludeTurns":true,`) && strings.contains(text, `"serviceTier":"default","approvalPolicy"`), "resume puts it back")
+	testing.expect(t, strings.contains(text, `"text":"slow"}],"model":"gpt-6.2-sol","serviceTier":"default","approvalPolicy"`), "and the turn")
+	testing.expect_value(t, strings.count(text, `"method":"turn/start"`), 3)
+	testing.expect_value(t, d.state.threads[0].last_error, "")
+}
+
+// Persistent: the message becomes the goal right after turn/start; when the turn ends with the goal
+// still active, the process stays for the turn Codex starts itself, whose reply goes on in the same
+// message, and closes when the goal is complete.
+@(test)
+test_codex_server_persistent_goal :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("goal")
+	defer os.remove_all(dir)
+	d: Daemon
+	cxt_daemon(&d, dir, .Auto_Edit)
+	defer cxt_cleanup(&d)
+	d.state.threads[0].codex_persistent = true
+	cxt_turn(t, &d, dir, "goal")
+	testing.expect(t, cxt_pump(&d, nil, 20_000), "both turns end")
+	th := &d.state.threads[0]
+	testing.expect_value(t, th.last_error, "")
+	testing.expect(t, !th.running)
+	testing.expect_value(t, th.messages[1].text, "Step one.\n\nStep two.") // two replies, one message
+	testing.expect_value(t, th.codex_goal, Codex_Goal.Complete)
+	text := cxt_read(log)
+	ts := strings.index(text, `"method":"turn/start"`)
+	gs := strings.index(text, `"method":"thread/goal/set","params":{"threadId":"thr-1","objective":"goal","status":"active","origin":"user"}`)
+	testing.expect(t, ts >= 0 && gs > ts, "the goal follows turn/start")
+	testing.expect_value(t, strings.count(text, `"method":"turn/start"`), 1)
+}
+
+// Stop pauses the goal before it interrupts, so Codex doesn't take it up again by itself.
+@(test)
+test_codex_server_persistent_stop_pauses :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("goalstop")
+	defer os.remove_all(dir)
+	d: Daemon
+	cxt_daemon(&d, dir, .Auto_Edit)
+	defer cxt_cleanup(&d)
+	d.state.threads[0].codex_persistent = true
+	cxt_turn(t, &d, dir, "goal_stop")
+	streaming :: proc(d: ^Daemon) -> bool {
+		th := &d.state.threads[0]
+		return len(d.jobs) > 0 && d.jobs[0].codex != nil && d.jobs[0].codex.goal == .Active && strings.contains(th.messages[len(th.messages) - 1].text, "Working")
+	}
+	testing.expect(t, cxt_pump(&d, streaming), "streams")
+	daemon_stop_thread(&d, "t-cx")
+	testing.expect(t, cxt_pump(&d, nil), "turn ends")
+	text := cxt_read(log)
+	ps := strings.index(text, `"method":"thread/goal/set","params":{"threadId":"thr-1","status":"paused","origin":"user"}`)
+	is := strings.index(text, `"method":"turn/interrupt"`)
+	testing.expect(t, ps >= 0 && is > ps, "paused, then interrupted")
+	testing.expect_value(t, d.state.threads[0].codex_goal, Codex_Goal.Paused)
+	testing.expect_value(t, d.state.threads[0].last_error, "")
+}
+
+// Persistent turned off: the chat's paused goal is cleared before the next turn, which then runs
+// as any other. A goal Codex refuses (goals turned off) leaves the turn as it is.
+@(test)
+test_codex_server_persistent_off_and_refused :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("goaloff")
+	defer os.remove_all(dir)
+	d: Daemon
+	cxt_daemon(&d, dir, .Auto_Edit)
+	defer cxt_cleanup(&d)
+	d.state.threads[0].codex_goal = .Paused
+	cxt_turn(t, &d, dir, "after")
+	testing.expect(t, cxt_pump(&d, nil), "turn ends")
+	text := cxt_read(log)
+	cs := strings.index(text, `"method":"thread/goal/clear","params":{"threadId":"thr-1","origin":"user"}`)
+	ts := strings.index(text, `"method":"turn/start"`)
+	testing.expect(t, cs >= 0 && ts > cs, "cleared before the turn")
+	testing.expect(t, !strings.contains(text, `thread/goal/set`), "no goal without Persistent")
+	testing.expect_value(t, d.state.threads[0].codex_goal, Codex_Goal.None)
+
+	d.state.threads[0].codex_persistent = true
+	start := time.tick_now()
+	cxt_turn(t, &d, dir, "goal_off")
+	testing.expect(t, cxt_pump(&d, nil), "turn ends")
+	th := &d.state.threads[0]
+	testing.expect_value(t, th.messages[len(th.messages) - 1].text, "Plain.")
+	testing.expect_value(t, th.last_error, "")
+	testing.expect(t, time.duration_milliseconds(time.tick_since(start)) < f64(CODEX_SERVER_GOAL_WAIT_MS), "doesn't wait for a turn that won't come")
+}
+
+// The daemon upgrade hands a run over with its speed and goal.
+@(test)
+test_codex_server_handoff_modes :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	j: Daemon_Job
+	r := new(Codex_Run)
+	j.codex = r
+	r.phase = .Turn
+	r.service_tier = strings.clone("priority")
+	r.persistent = true
+	r.goal = .Active
+	r.goal_wait_ms = 1234
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"x":1`)
+	codex_server_handoff_write(&sb, &j)
+	strings.write_byte(&sb, '}')
+	codex_server_run_free(&j)
+	v, err := json.parse(transmute([]u8)strings.to_string(sb), allocator = context.temp_allocator)
+	testing.expect(t, err == .None, "valid JSON")
+	j2: Daemon_Job
+	codex_server_handoff_read(v.(json.Object), &j2)
+	defer codex_server_run_free(&j2)
+	if !testing.expect(t, j2.codex != nil) do return
+	testing.expect_value(t, j2.codex.service_tier, "priority")
+	testing.expect(t, j2.codex.persistent)
+	testing.expect_value(t, j2.codex.goal, Codex_Goal.Active)
+	testing.expect_value(t, j2.codex.goal_wait_ms, i64(1234))
+}
+
 // ── Plan mode ────────────────────────────────────────────────────────────────
 
 CXT_PLAN_TID :: "t-cx-plan" // its own plan card: the store is shared with the other tests

@@ -1097,6 +1097,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 		approvals_daemon_new_thread(&th, obj) // approvals.odin
 		code_mode_daemon_new_thread(&th, obj) // code_mode.odin
 		claude_modes_daemon_new_thread(&th, obj) // claude_modes.odin
+		codex_modes_daemon_new_thread(&th, obj) // codex_modes.odin
 		inject_at(&d.state.threads, 0, th)
 		tidx = 0
 	} else {
@@ -1207,6 +1208,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "set_claude_mode": // claude_modes.odin
 		claude_modes_daemon_handle_op(d, obj)
+	case "set_codex_persistent": // codex_modes.odin
+		codex_modes_daemon_handle_op(d, obj)
 
 	case "steer_queued": // followup_queue.odin
 		if tidx := store_find_thread(&d.state, json_obj_str(obj, "thread_id", "")); tidx >= 0 {

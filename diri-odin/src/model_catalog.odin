@@ -46,6 +46,7 @@ Model_Entry :: struct {
 	more:             bool, // listed, but the CLI keeps it apart from the ones it offers first
 	efforts:          Effort_Set,
 	default_effort:   Effort_Level,
+	tiers:            []Model_Tier,
 	supports:         Model_Supports, // claude_modes.odin
 }
 
@@ -111,7 +112,7 @@ model_bank_build :: proc(per: ^[Agent_Provider][dynamic]Model_Entry, status: [Ag
 	for p in Agent_Provider do total += len(per[p])
 	keep := make([dynamic]Model_Entry, 0, total, context.temp_allocator)
 	seen := make(map[string]bool, total * 2, context.temp_allocator)
-	listed, text := 0, 0
+	listed, text, ntiers := 0, 0, 0
 	for pass in 0 ..< 2 {
 		for p in Agent_Provider do for more in 0 ..< (pass == 0 ? 2 : 1) {
 			for e_in in per[p] {
@@ -122,13 +123,16 @@ model_bank_build :: proc(per: ^[Agent_Provider][dynamic]Model_Entry, status: [Ag
 				if len(e.short) == 0 do e.short = e.label
 				append(&keep, e)
 				text += len(e.id) + len(e.label) + len(e.short)
+				ntiers += len(e.tiers)
+				for t in e.tiers do text += len(t.id) + len(t.name) + len(t.desc)
 			}
 		}
 		if pass == 0 do listed = len(keep)
 	}
 	specs_at := (size_of(Model_Bank) + align_of(Model_Spec) - 1) & ~int(align_of(Model_Spec) - 1)
-	text_at := specs_at + len(keep) * size_of(Model_Spec)
-	mem, _ := runtime.mem_alloc(text_at + text, max(align_of(Model_Bank), align_of(Model_Spec)), allocator)
+	tiers_at := specs_at + len(keep) * size_of(Model_Spec)
+	text_at := tiers_at + ntiers * size_of(Model_Tier)
+	mem, _ := runtime.mem_alloc(text_at + text, max(align_of(Model_Bank), align_of(Model_Spec), align_of(Model_Tier)), allocator)
 	if len(mem) == 0 do return new(Model_Bank, allocator)
 	b := (^Model_Bank)(raw_data(mem))
 	b.specs = ([^]Model_Spec)(raw_data(mem[specs_at:]))[:len(keep)]
@@ -143,7 +147,11 @@ model_bank_build :: proc(per: ^[Agent_Provider][dynamic]Model_Entry, status: [Ag
 		return out
 	}
 	rest := mem[text_at:]
+	tiers := ([^]Model_Tier)(raw_data(mem[tiers_at:]))[:ntiers]
 	for e, i in keep {
+		own := tiers[:len(e.tiers)]
+		tiers = tiers[len(e.tiers):]
+		for t, k in e.tiers do own[k] = Model_Tier{id = put(&rest, t.id), name = put(&rest, t.name), desc = put(&rest, t.desc)}
 		b.specs[i] = Model_Spec{
 			id       = put(&rest, e.id),
 			label    = put(&rest, e.label),
@@ -152,6 +160,7 @@ model_bank_build :: proc(per: ^[Agent_Provider][dynamic]Model_Entry, status: [Ag
 			logo_id  = e.provider == .Acp ? acp_logo_for_model(e.id) : model_logo_for_provider(e.provider),
 			efforts  = e.efforts,
 			default_effort = e.default_effort,
+			tiers    = own,
 			supports = e.supports,
 			more     = e.listed && e.more,
 		}
@@ -191,7 +200,7 @@ model_bank_entries :: proc(b: ^Model_Bank, p: Agent_Provider, out: ^[dynamic]Mod
 	for i in 0 ..< b.count {
 		s := b.specs[i]
 		if s.provider != p do continue
-		append(out, Model_Entry{id = s.id, label = s.label, short = s.short, provider = p, listed = i < b.listed, more = s.more, efforts = s.efforts, default_effort = s.default_effort, supports = s.supports})
+		append(out, Model_Entry{id = s.id, label = s.label, short = s.short, provider = p, listed = i < b.listed, more = s.more, efforts = s.efforts, default_effort = s.default_effort, supports = s.supports, tiers = s.tiers})
 	}
 }
 
@@ -387,6 +396,7 @@ models_parse_codex_cache :: proc(text: string, out: ^[dynamic]Model_Entry, alloc
 		append(out, Model_Entry{
 			id = strings.clone(slug, allocator), label = strings.clone(name, allocator), short = strings.clone(name, allocator),
 			provider = .Codex, listed = json_obj_str(m, "visibility", "list") == "list", efforts = efforts,
+			tiers = codex_tiers_parse(m, "service_tiers", allocator),
 		})
 	}
 	return len(out) > start
@@ -429,6 +439,7 @@ models_parse_codex_appserver :: proc(text: string, out: ^[dynamic]Model_Entry, a
 				append(out, Model_Entry{
 					id = strings.clone(slug, allocator), label = strings.clone(name, allocator), short = strings.clone(name, allocator),
 					provider = .Codex, listed = !json_obj_bool(m, "hidden", false), efforts = efforts,
+					tiers = codex_tiers_parse(m, "serviceTiers", allocator),
 				})
 			}
 		}
@@ -600,6 +611,7 @@ models_cache_encode :: proc(b: ^Model_Bank, allocator := context.allocator) -> s
 					json_write_str(&sb, effort_wire(s.default_effort))
 				}
 			}
+			if len(s.tiers) > 0 do codex_tiers_write(&sb, s.tiers) // added to version 2: an older Diri skips it
 			// Always there for Claude, also when empty: a list without it is from an older Diri.
 			if p == .Claude {
 				strings.write_string(&sb, `,"supports":[`)
@@ -661,6 +673,7 @@ models_cache_decode :: proc(text: string, allocator := context.allocator) -> (b:
 				}
 			}
 			e.default_effort, _ = effort_parse(json_obj_str(m, "default_effort", ""))
+			e.tiers = codex_tiers_parse(m, "tiers", context.temp_allocator)
 			if sup, has_s := m["supports"].(json.Array); has_s {
 				for v in sup do if s, is_s := v.(json.String); is_s do for name, k in MODEL_SUPPORT_NAMES do if name == string(s) do e.supports += {k}
 			} else if p == .Claude do src[p].cli = 0 // saved by an older Diri: ask again

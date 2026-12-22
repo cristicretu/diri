@@ -363,9 +363,9 @@ test_claude_modes_picker_frames :: proc(t: ^testing.T) {
 	sc_shot("03-both-on")
 
 	// On a model without one, only the other is offered, and the composer doesn't say it.
-	testing.expect_value(t, model_chip(model_spec_by_id("claude-sonnet-5-5"), true).modes, Claude_Modes{.Ultracode})
-	testing.expect_value(t, model_chip(model_spec_by_id("claude-opus-4-6"), true).modes, Claude_Modes{})
-	testing.expect_value(t, model_chip(model_spec_by_id("gpt-6.3-astra"), true).modes, Claude_Modes{})
+	testing.expect_value(t, model_chip(model_spec_by_id("claude-sonnet-5-5"), true).modes, Mln_Modes{.Ultracode})
+	testing.expect_value(t, model_chip(model_spec_by_id("claude-opus-4-6"), true).modes, Mln_Modes{})
+	testing.expect_value(t, model_chip(model_spec_by_id("gpt-6.3-astra"), true).modes, Mln_Modes{})
 	for id in ([]string{"claude-sonnet-5-5", "claude-opus-4-6"}) {
 		g, ok := model_line_row(id)
 		if !testing.expect(t, ok) do return
@@ -380,7 +380,7 @@ test_claude_modes_picker_frames :: proc(t: ^testing.T) {
 	g_app.beh.overlay_count = 0
 	sc_settle(30)
 	c := model_chip(model_current(&g_app), true)
-	testing.expect_value(t, c.modes, Claude_Modes{.Ultracode, .Fast})
+	testing.expect_value(t, c.modes, Mln_Modes{.Ultracode, .Fast})
 	sc_shot("04-composer-on")
 
 	// Claude refused Fast: it is off, and says why.
@@ -419,7 +419,7 @@ test_claude_modes_picker_frames :: proc(t: ^testing.T) {
 		// Ultracode is on: it can be turned off at every size, both are there from 700 up, and a
 		// narrow composer still says it.
 		for m in Claude_Mode do if size.x >= 700 || m in th.claude_modes {
-			r := model_line_mode_rect(m)
+			r := model_line_mode_rect(m == .Ultracode ? .Ultracode : .Fast)
 			testing.expectf(t, r.w > 0 && r.x + r.w <= size.x - 4, "%v: %v at %v", size, m, r)
 		}
 		if len(g_sc.png) > 0 {

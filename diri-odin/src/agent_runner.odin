@@ -613,6 +613,10 @@ build_provider_argv :: proc(
 				append(&argv, cstring("-c"))
 				append(&argv, strings.clone_to_cstring(fmt.tprintf("model_reasoning_effort=\"%s\"", effort_wire(spec.effort)), allocator))
 			}
+			if tier := speed_wire_for_model(spec.id); len(tier) > 0 && tier != SPEED_STANDARD { // codex_modes.odin
+				append(&argv, cstring("-c"))
+				append(&argv, strings.clone_to_cstring(fmt.tprintf("service_tier=\"%s\"", tier), allocator))
+			}
 			for ea in extra_args {
 				if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
 			}
@@ -635,6 +639,10 @@ build_provider_argv :: proc(
 			if spec.effort != .Default {
 				append(&argv, cstring("-c"))
 				append(&argv, strings.clone_to_cstring(fmt.tprintf("model_reasoning_effort=\"%s\"", effort_wire(spec.effort)), allocator))
+			}
+			if tier := speed_wire_for_model(spec.id); len(tier) > 0 && tier != SPEED_STANDARD { // codex_modes.odin
+				append(&argv, cstring("-c"))
+				append(&argv, strings.clone_to_cstring(fmt.tprintf("service_tier=\"%s\"", tier), allocator))
 			}
 			for ea in extra_args {
 				if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))

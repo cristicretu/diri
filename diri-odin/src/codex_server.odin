@@ -11,6 +11,9 @@ package diri
 //   initialize -> initialized -> thread/resume (saved id, exec ids too) | thread/start
 //   -> turn/start -> notifications -> turn/completed -> optional thread/sample -> close stdin (kill after a grace period).
 // A saved thread Codex no longer has gets a new thread with the recent turns (build_effective_prompt).
+// Persistent (codex_modes.odin): turn/start is followed by thread/goal/set with the message, and the
+// process stays open while the goal is active, since Codex starts the next turn itself; the replies of
+// those turns go into the same message. The chosen speed goes as serviceTier.
 //
 // Modes (approvals.odin) become the thread's approval policy, sandbox and reviewer (on thread/start,
 // thread/resume and turn/start):
@@ -67,6 +70,7 @@ import "core:time"
 CODEX_SERVER_CANCEL_GRACE_MS :: 4000
 CODEX_SERVER_CLOSE_GRACE_MS  :: 2000
 CODEX_SERVER_MAX_ITEMS       :: 128
+CODEX_SERVER_GOAL_WAIT_MS    :: 5000 // a turn ended with the goal active: the next one starts by then
 CODEX_SERVER_THOUGHT_LABEL   :: 72
 CODEX_CUA_SERVER             :: "diri_computer_use" // computer_use_codex_cli_flags
 CODEX_DIRI_SERVER            :: "diri"              // mcp_build_codex_override_args
@@ -141,6 +145,12 @@ Codex_Run :: struct {
 	sample_until:  i64,
 	skills_id:       int, // skills/list request, for the "/" menu (agent_commands.odin)
 	last_subagent:   string, // most recent collabAgentToolCall id for parentless subAgentActivity
+	service_tier:    string, // serviceTier for the turns; "" = none sent (codex_modes.odin)
+	persistent:      bool,   // each message becomes the thread's goal
+	goal:            Codex_Goal, // the goal as Codex last reported it in this run
+	goal_clear:      bool,   // the thread has a goal Persistent no longer wants: cleared before the next turn
+	goal_wait_ms:    i64,    // a turn ended with the goal active: Codex starts the next one by then
+	goal_req_id:     int,    // thread/goal/set waiting for its answer
 	// Plan mode
 	modes_id:        int,    // collaborationMode/list request, 0 = answered
 	has_plan_mode:   bool,   // the server lists a "plan" collaboration mode
@@ -181,6 +191,7 @@ codex_server_run_free :: proc(j: ^Daemon_Job) {
 	if r == nil do return
 	delete(r.thread_id); delete(r.turn_id); delete(r.load_sid); delete(r.cwd); delete(r.model)
 	delete(r.effort); delete(r.prompt); delete(r.fresh_prompt); delete(r.images); delete(r.error)
+	delete(r.service_tier)
 	delete(r.thought_item); delete(r.thought); delete(r.ask_id); delete(r.ask_json); delete(r.last_subagent)
 	delete(r.plan_effort); delete(r.thread_model); delete(r.thread_collab); delete(r.approved_plan); delete(r.plan_item); delete(r.plan_text)
 	for &it in r.items do cx_item_destroy(&it)
@@ -339,9 +350,14 @@ codex_server_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, spec: Model_Spec, p
 	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 {
 		th := &d.state.threads[tidx]
 		r.load_sid = strings.clone(th.codex_sid)
+		r.persistent = th.codex_persistent
+		r.goal = th.codex_goal
+		r.goal_clear = !th.codex_persistent && codex_goal_open(th.codex_goal)
 		// An approved plan is this turn's: it runs on a fresh thread (codex_server_approve_plan).
 		r.approved_plan, th.codex_plan = th.codex_plan, ""
 	}
+	effort_reload() // the speed the app chose last (effort.json)
+	r.service_tier = strings.clone(speed_wire_for_model(r.model))
 	// Keep output and reasoning deltas enabled so expanded tool cards stream live output & diffs.
 	r.init_id = cx_request(job, "initialize", fmt.tprintf(
 		`{{"clientInfo":{{"name":"diri","title":"Diri","version":"%s"}},"capabilities":{{"experimentalApi":true,"optOutNotificationMethods":["remoteControl/status/changed"]}}}}`,
@@ -367,6 +383,11 @@ cx_thread_params :: proc(r: ^Codex_Run, resume: bool) -> string {
 	if len(r.model) > 0 {
 		strings.write_string(&sb, `"model":`)
 		json_write_str(&sb, r.model)
+		strings.write_byte(&sb, ',')
+	}
+	if len(r.service_tier) > 0 && (resume || r.service_tier != SPEED_STANDARD) { // a new thread is standard already
+		strings.write_string(&sb, `"serviceTier":`)
+		json_write_str(&sb, r.service_tier)
 		strings.write_byte(&sb, ',')
 	}
 	fmt.sbprintf(&sb, `"approvalPolicy":"%s","approvalsReviewer":"%s","sandbox":"%s"}}`, approval, codex_server_reviewer(r.mode), sandbox)
@@ -551,6 +572,7 @@ cx_send_input :: proc(job: ^Daemon_Job, method, text, images: string) -> bool {
 		r.turn_req_id = id
 		return true
 	}
+	if !steer && r.goal_clear && !r.persistent do cx_goal_clear(job)
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"threadId":`)
 	json_write_str(&sb, r.thread_id)
@@ -584,6 +606,10 @@ cx_send_input :: proc(job: ^Daemon_Job, method, text, images: string) -> bool {
 		strings.write_string(&sb, `,"model":`)
 		json_write_str(&sb, r.model)
 	}
+	if !steer && len(r.service_tier) > 0 { // for this turn and the next ones, a goal's too
+		strings.write_string(&sb, `,"serviceTier":`)
+		json_write_str(&sb, r.service_tier)
+	}
 	if !steer {
 		if collab := codex_server_collab_json(r); len(collab) > 0 {
 			strings.write_string(&sb, `,"collaborationMode":`)
@@ -603,8 +629,63 @@ cx_send_input :: proc(job: ^Daemon_Job, method, text, images: string) -> bool {
 		r.turn_open = true
 		r.sample_id = 0 // a new turn supersedes any prediction
 		r.turn_req_id = id
+		r.goal_wait_ms = 0
+		if r.persistent do cx_goal_set(job, text, "active") // joins the turn just started
 	}
 	return true
+}
+
+// ── Goals (Persistent, codex_modes.odin) ─────────────────────────────────────
+
+@(private = "file")
+cx_goal_set :: proc(job: ^Daemon_Job, objective, status: string) {
+	r := job.codex
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"threadId":`)
+	json_write_str(&sb, r.thread_id)
+	if len(objective) > 0 {
+		strings.write_string(&sb, `,"objective":`)
+		json_write_str(&sb, objective)
+	}
+	strings.write_string(&sb, `,"status":`)
+	json_write_str(&sb, status)
+	strings.write_string(&sb, `,"origin":"user"}`)
+	r.goal_req_id = cx_request(job, "thread/goal/set", strings.to_string(sb))
+	r.goal = codex_goal_parse(status) // until Codex says otherwise
+	r.goal_clear = false
+}
+
+@(private = "file")
+cx_goal_clear :: proc(job: ^Daemon_Job) {
+	r := job.codex
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"threadId":`)
+	json_write_str(&sb, r.thread_id)
+	strings.write_string(&sb, `,"origin":"user"}`)
+	_ = cx_request(job, "thread/goal/clear", strings.to_string(sb))
+	r.goal = .None
+	r.goal_clear = false
+}
+
+// The chat's setting changed while its process runs: the next message goes by it.
+codex_server_set_persistent :: proc(job: ^Daemon_Job, on: bool) {
+	r := job.codex
+	if r == nil do return
+	r.persistent = on
+	if !on && codex_goal_open(r.goal) do r.goal_clear = true
+}
+
+// Codex's goal status, kept with the thread so a later run knows there is one to clear.
+@(private = "file")
+cx_goal_note :: proc(d: ^Daemon, job: ^Daemon_Job, g: Codex_Goal) {
+	r := job.codex
+	r.goal = g
+	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 do d.state.threads[tidx].codex_goal = g
+	// Waiting for the next turn of a goal that is no longer going on: nothing more comes.
+	if g != .Active && r.goal_wait_ms > 0 && !r.turn_open {
+		r.goal_wait_ms = 0
+		cx_close(job)
+	}
 }
 
 // ── Messages into the running process (live_turns.odin) ──────────────────────
@@ -628,6 +709,8 @@ cx_live_start :: proc(job: ^Daemon_Job, m: ^Live_Msg) -> bool {
 	cx_set(&m.key, "start")
 	cx_set(&job.codex.model, model_is_cli_default(m.model) ? "" : m.model)
 	cx_set(&job.codex.effort, effort_wire(m.effort))
+	effort_reload()
+	cx_set(&job.codex.service_tier, speed_wire_for_model(job.codex.model))
 	return cx_send_input(job, "turn/start", m.text, m.images)
 }
 
@@ -740,6 +823,10 @@ cx_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object) 
 			prompt_suggestion_emit(d, job, json_obj_str(res, "text", ""))
 		}
 		if len(job.live.children) == 0 && !codex_server_holds_open(job) do cx_close(job)
+	case r.goal_req_id > 0 && id == r.goal_req_id:
+		r.goal_req_id = 0
+		// Refused (goals off in Codex's config, an older CLI): the turn runs as any other.
+		if is_err && r.goal == .Active do cx_goal_note(d, job, .None)
 	case r.skills_id > 0 && id == r.skills_id:
 		r.skills_id = 0
 		if !is_err do cmd_codex_skills(d, job, res) // agent_commands.odin
@@ -1415,6 +1502,7 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 	switch method {
 	case "turn/started":
 		r.turn_open = true
+		r.goal_wait_ms = 0 // a goal's next turn: its reply goes on in the same message
 		_ = live_taken(d, job, "start")
 		if t, ok := cx_obj(params, "turn"); ok do if tid := json_obj_str(t, "id", ""); len(tid) > 0 do cx_set(&r.turn_id, tid)
 	case "item/agentMessage/delta":
@@ -1521,6 +1609,8 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 		case live_unread(job) > 0:
 			// A steer that came too late for this turn. Its refusal sends it again at once.
 			if r.resend_at_ms == 0 do r.resend_at_ms = cx_now_ms() + (len(r.steer_ids) > 0 ? 2000 : 500)
+		case r.goal == .Active && json_obj_str(t, "status", "") == "completed":
+			r.goal_wait_ms = cx_now_ms() + CODEX_SERVER_GOAL_WAIT_MS // Codex goes on with the goal
 		case len(job.live.children) > 0 || codex_server_holds_open(job):
 			if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 do cx_raise_async_question(&d.state.threads[tidx], job)
 			live_settle(d, job, true) // live_turns.odin: its subagents run on, or a blocked call's card waits
@@ -1529,6 +1619,11 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 		case:
 			cx_close(job)
 		}
+	case "thread/goal/updated":
+		g, _ := cx_obj(params, "goal")
+		cx_goal_note(d, job, codex_goal_parse(json_obj_str(g, "status", "")))
+	case "thread/goal/cleared":
+		cx_goal_note(d, job, .None)
 	case "item/autoApprovalReview/started":
 		cx_on_review(d, job, params, false)
 	case "item/autoApprovalReview/completed":
@@ -2050,7 +2145,18 @@ codex_server_job_withdraw :: proc(d: ^Daemon, job: ^Daemon_Job) {
 // Stop: interrupt the turn. False when there is no turn to interrupt (kill instead).
 codex_server_job_cancel :: proc(d: ^Daemon, job: ^Daemon_Job) -> bool {
 	r := job.codex
-	if r == nil || r.phase != .Turn || len(r.turn_id) == 0 || !r.turn_open || job.stdin_fd <= 0 do return false
+	if r == nil || r.phase != .Turn || job.stdin_fd <= 0 do return false
+	// Stop holds a goal where it is, so Codex doesn't take it up again by itself.
+	if r.goal == .Active {
+		cx_goal_set(job, "", "paused")
+		if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 do d.state.threads[tidx].codex_goal = .Paused
+	}
+	if r.goal_wait_ms > 0 && !r.turn_open { // between a goal's turns: nothing to interrupt
+		r.goal_wait_ms = 0
+		cx_close(job)
+		return true
+	}
+	if len(r.turn_id) == 0 || !r.turn_open do return false
 	codex_server_job_withdraw(d, job)
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"threadId":`)
@@ -2072,6 +2178,10 @@ codex_server_job_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	if r.sample_id > 0 && now >= r.sample_until {
 		r.sample_id = 0
 		if job.live.idle && len(job.live.children) == 0 && !codex_server_holds_open(job) do cx_close(job)
+	}
+	if r.goal_wait_ms > 0 && now >= r.goal_wait_ms && r.phase == .Turn && !r.turn_open {
+		r.goal_wait_ms = 0 // Codex didn't go on after all
+		cx_close(job)
 	}
 	if r.resend_at_ms > 0 && now >= r.resend_at_ms && r.phase == .Turn && !r.turn_open {
 		if live_unread(job) > 0 do cx_resend_unread(d, job)
@@ -2155,12 +2265,12 @@ codex_server_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 	if r == nil do return
 	fmt.sbprintf(sb, `,"codex_server":{{"phase":%d,"next_id":%d,"init_id":%d,"thread_req_id":%d,"turn_req_id":%d,"mode":%d`, int(r.phase), r.next_id, r.init_id, r.thread_req_id, r.turn_req_id, int(r.mode))
 	fmt.sbprintf(sb, `,"use_fresh":%v,"completed":%v,"killed":%v,"denied":%v,"cancel_at":%d,"close_at":%d,"perm_seq":%d`, r.use_fresh, r.completed, r.killed, r.denied, r.cancel_at_ms, r.close_at_ms, r.perm_seq)
-	fmt.sbprintf(sb, `,"turn_open":%v,"retry":%v`, r.turn_open, r.retry || len(r.approve_ids) > 0)
+	fmt.sbprintf(sb, `,"turn_open":%v,"retry":%v,"persistent":%v,"goal":%d,"goal_clear":%v,"goal_wait":%d`, r.turn_open, r.retry || len(r.approve_ids) > 0, r.persistent, int(r.goal), r.goal_clear, r.goal_wait_ms)
 	fmt.sbprintf(sb, `,"modes_id":%d,"has_plan_mode":%v,"turn_wait":%v,"prepare_id":%d,"plan_shown":%d`, r.modes_id, r.has_plan_mode, r.turn_wait, r.prepare_id, r.plan_shown)
 	kv := [?][2]string{
 		{"thread_id", r.thread_id}, {"turn_id", r.turn_id}, {"load_sid", r.load_sid}, {"cwd", r.cwd}, {"model", r.model},
 		{"effort", r.effort}, {"prompt", r.prompt}, {"fresh_prompt", r.fresh_prompt}, {"images", r.images}, {"error", r.error},
-		{"ask_id", r.ask_id}, {"ask_json", r.ask_json},
+		{"ask_id", r.ask_id}, {"ask_json", r.ask_json}, {"service_tier", r.service_tier},
 		{"plan_effort", r.plan_effort}, {"thread_model", r.thread_model}, {"thread_collab", r.thread_collab},
 		{"approved_plan", r.approved_plan}, {"plan_item", r.plan_item}, {"plan_text", string(r.plan_text[:])},
 	}
@@ -2224,6 +2334,11 @@ codex_server_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 	r.cwd = str(a, "cwd"); r.model = str(a, "model"); r.effort = str(a, "effort"); r.prompt = str(a, "prompt")
 	r.fresh_prompt = str(a, "fresh_prompt"); r.images = str(a, "images"); r.error = str(a, "error")
 	r.ask_id = str(a, "ask_id"); r.ask_json = str(a, "ask_json")
+	r.service_tier = str(a, "service_tier")
+	r.persistent = json_obj_bool(a, "persistent", false)
+	r.goal = Codex_Goal(clamp(json_obj_int(a, "goal", 0), 0, int(max(Codex_Goal))))
+	r.goal_clear = json_obj_bool(a, "goal_clear", false)
+	r.goal_wait_ms = json_obj_i64(a, "goal_wait", 0)
 	r.modes_id = json_obj_int(a, "modes_id", 0)
 	r.has_plan_mode = json_obj_bool(a, "has_plan_mode", false)
 	r.turn_wait = json_obj_bool(a, "turn_wait", false)
