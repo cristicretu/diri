@@ -449,8 +449,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 	case "context":
 		if ti := store_find_thread(&c.state, json_obj_str(obj, "thread_id", "")); ti >= 0 {
 			th := &c.state.threads[ti]
-			th.ctx_used_tokens = json_obj_i64(obj, "used", 0)
-			th.ctx_window_tokens = json_obj_i64(obj, "window", 0)
+			ctx_client_apply(th, obj) // context_usage.odin
 			c.dirty_version += 1
 			return true
 		}

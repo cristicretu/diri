@@ -231,6 +231,7 @@ Claude_Launch :: struct {
 	subagent_text:  bool,
 	cwd:            string, // a --settings file in the person's arguments may be relative to it
 	remote:         bool,   // and on a host it can't be read from here
+	auto_compact:   i64,    // tokens to compact at, 0 = Auto (context_usage.odin)
 	modes:          Claude_Modes, // Ultracode and Fast (claude_modes.odin)
 }
 
