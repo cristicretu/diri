@@ -35,11 +35,14 @@ agent_send_known :: proc(d: ^Daemon, by: string) -> bool {
 	return ok
 }
 
-// The effort of a message that names none: what the agent's process runs at. The CLI's default would
-// be another effort, and a process that can't go back to it is restarted (live_same_agent).
+// The effort of a message that names none: what the agent's process runs at, else the chat's own. The
+// CLI's default would be another effort, and a process that can't go back to it is restarted (live_same_agent).
 agent_send_effort :: proc(d: ^Daemon, tid: string, spec: Model_Spec) -> Effort_Level {
 	ji := daemon_find_job(d, tid)
-	if ji < 0 || d.jobs[ji].provider != spec.provider do return spec.effort
+	if ji < 0 || d.jobs[ji].provider != spec.provider {
+		ti := store_find_thread(&d.state, tid)
+		return ti < 0 || spec.effort != .Default ? spec.effort : chat_effort(&d.state.threads[ti], spec) // chat_effort.odin
+	}
 	e := d.jobs[ji].live.effort
 	if model_resolve_for_launch(spec).id == d.jobs[ji].model_id do return e // it runs at it, whatever the catalog knows
 	return effort_clamp(spec, e)

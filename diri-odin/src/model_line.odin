@@ -140,9 +140,15 @@ mln_steps :: proc(spec: Model_Spec) -> (opts: [16]Effort_Level, n: int) {
 	return
 }
 
-mln_saved :: proc(spec: Model_Spec) -> Effort_Level {
-	e := effort_for_spec(spec)
+// The level `th` runs `spec` at; no chat = a new one.
+mln_level_in :: proc(th: ^Store_Thread, spec: Model_Spec) -> Effort_Level {
+	e := chat_effort(th, spec) // chat_effort.odin
 	return e == .Default ? spec.default_effort : e
+}
+
+// The same for the composer in use.
+mln_saved :: proc(spec: Model_Spec) -> Effort_Level {
+	return mln_level_in(app_active_store_thread(&g_app), spec)
 }
 
 mln_step_of :: proc(opts: [16]Effort_Level, n: int, e: Effort_Level) -> int {
@@ -167,6 +173,7 @@ mln_level_at :: proc(line: Rect, n: int, x: f32) -> int {
 
 Model_Chip :: struct {
 	spec: Model_Spec,
+	level: Effort_Level, // the one its chat runs at
 	code: bool, // Code Mode is on: said after the name
 	modes: Mln_Modes, // the ones it runs with: said after the level
 	live: bool, // the composer in use
@@ -301,13 +308,13 @@ model_chip :: proc(spec: Model_Spec, live := false) -> Model_Chip {
 	modes: Mln_Modes
 	if live && spec.provider == .Claude do on, _ = code_mode_current(&g_app)
 	if live do _, modes, _ = mln_modes_for(spec)
-	return {spec = spec, code = on, modes = modes, live = live, need = live ? chip_need_for(&g_app, spec.provider) : .None}
+	return {spec = spec, level = mln_saved(spec), code = on, modes = modes, live = live, need = live ? chip_need_for(&g_app, spec.provider) : .None}
 }
 
 @(private = "file")
 mln_chip_level :: proc(c: Model_Chip) -> (opts: [16]Effort_Level, n, k: int) {
 	opts, n = mln_steps(c.spec)
-	k = mln_step_of(opts, n, mln_saved(c.spec))
+	k = mln_step_of(opts, n, c.level)
 	return
 }
 
@@ -414,7 +421,7 @@ model_chip_w :: proc(c: Model_Chip) -> f32 {
 	if full, _ := chip_need_text(c.spec.provider, c.need); len(full) > 0 do return measure_text(full, MLN_PT, .Regular)
 	w := mln_text_w(mln_name(c.spec)) + (c.code ? mln_code_w() : 0) + mln_modes_said_w(c.spec, c.modes)
 	opts, n := mln_steps(c.spec)
-	return n == 0 ? w : w + 9 + measure_text(effort_label(opts[mln_step_of(opts, n, mln_saved(c.spec))]), MLN_PT, .Regular)
+	return n == 0 ? w : w + 9 + measure_text(effort_label(opts[mln_step_of(opts, n, c.level)]), MLN_PT, .Regular)
 }
 
 // The longest level's name.
@@ -628,7 +635,7 @@ mln_take :: proc(cat: []Model_Spec, r: Picker_Row, hot: bool) -> string {
 	mln_fly_from(cat, pick)
 	spec := mln_spec(cat, r)
 	if _, n := mln_steps(spec); n > 0 {
-		if lv := mln_row_level(spec, hot); lv != mln_saved(spec) do effort_choose(spec, lv)
+		if lv := mln_row_level(spec, hot); lv != mln_saved(spec) do effort_pick(&g_app, spec, lv)
 	}
 	return pick
 }
@@ -1329,7 +1336,7 @@ model_line_event :: proc(ev_in: Event) -> (pick: string, used, close: bool) {
 		if n == 0 do break
 		e := opts[clamp(mln_step_of(opts, n, mln_row_level(spec, true)) + (ev.key == .Right ? 1 : -1), 0, n - 1)]
 		p.look = -1
-		if spec.id == model_selected_id() && f.len == 0 do effort_choose(spec, e)
+		if spec.id == model_selected_id() && f.len == 0 do effort_pick(&g_app, spec, e)
 		else do p.pend, p.has_pend = e, true
 	case .Home, .End:
 		if f.len > 0 {

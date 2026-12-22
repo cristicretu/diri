@@ -124,7 +124,7 @@ auto_resume_tick :: proc(d: ^Daemon) {
 			continue
 		}
 		n, network := th.auto.n, th.auto.network
-		_ = daemon_submit(d, ti, model_spec_by_id(th.model_id), network ? NETWORK_PROMPT : AUTO_RESUME_PROMPT, "", nil)
+		_ = daemon_submit(d, ti, chat_spec(th), network ? NETWORK_PROMPT : AUTO_RESUME_PROMPT, "", nil)
 		if ti = store_find_thread(&d.state, id); ti >= 0 do d.state.threads[ti].auto.n = n + 1
 	}
 }

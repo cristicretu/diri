@@ -291,7 +291,9 @@ split_draw_draft_body :: proc(dl: ^Draw_List, app: ^App_State, pr: Rect, g: int,
 
 	ime: [4]f32
 	m := model_current(app)
-	_, _, _, _ = draw_ff_input_message(dl, comp_r, &g_draft_empty_field, len(unsent) > 0 ? unsent : tr(app.locale, .Composer_Placeholder), model_trigger_label(m), m.logo_id, false, false, false, 1.0, th, app.size_tier, -1, -1, true, &ime, chip = model_chip(m))
+	chip := model_chip(m)
+	chip.level = mln_level_in(nil, m) // a new chat's
+	_, _, _, _ = draw_ff_input_message(dl, comp_r, &g_draft_empty_field, len(unsent) > 0 ? unsent : tr(app.locale, .Composer_Placeholder), model_trigger_label(m, nil), m.logo_id, false, false, false, 1.0, th, app.size_tier, -1, -1, true, &ime, chip = chip)
 }
 
 // ── Drawing ──────────────────────────────────────────────────────────────────

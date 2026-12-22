@@ -1881,7 +1881,7 @@ codex_server_retry_pump :: proc(d: ^Daemon) {
 	for id in ids {
 		ti := store_find_thread(&d.state, id)
 		if ti < 0 do continue
-		_ = daemon_submit(d, ti, model_spec_by_id(d.state.threads[ti].model_id), CODEX_GUARDIAN_RETRY, "", nil, steer = true)
+		_ = daemon_submit(d, ti, chat_spec(&d.state.threads[ti]), CODEX_GUARDIAN_RETRY, "", nil, steer = true)
 	}
 }
 

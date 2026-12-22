@@ -26,7 +26,7 @@ ml_let_go :: proc(p: [2]f32) {sc_frame(Event{kind = .Mouse_Up, x = p.x, y = p.y}
 ml_mid :: proc(r: Rect) -> [2]f32 {return {r.x + r.w * 0.5, r.y + r.h * 0.5}}
 
 @(private = "file")
-ml_level :: proc(id: string) -> Effort_Level {return effort_for_spec(model_spec_by_id(id))}
+ml_level :: proc(id: string) -> Effort_Level {return effort_current(&g_app, model_spec_by_id(id))}
 
 @(private = "file")
 ml_stop :: proc(g: Mln_Row_Geo, e: Effort_Level) -> [2]f32 {
@@ -500,7 +500,7 @@ test_model_line_worst_case :: proc(t: ^testing.T) {
 						_, _ = model_line_click(low.x, low.y)
 						testing.expect_value(t, model_line_release(low.x, low.y), sel)
 						testing.expect_value(t, ml_level(sel), g.opts[0])
-						effort_choose(model_current(&g_app), .Persistent)
+						effort_pick(&g_app, model_current(&g_app), .Persistent)
 					}
 				}
 				if len(g_sc.png) > 0 {
@@ -650,7 +650,7 @@ test_model_line_names_and_order :: proc(t: ^testing.T) {
 	// The narrowest composer shows the level, and whatever is left out leaves no hole.
 	for w := f32(300); w <= 900; w += 4 {
 		for code in ([2]bool{false, true}) {
-			c := Model_Chip{spec = {id = "claude-opus-5-5", label = "Claude Opus 5.5", provider = .Claude, efforts = {.Low, .Medium, .High, .XHigh}, default_effort = .Medium}, code = code}
+			c := Model_Chip{spec = {id = "claude-opus-5-5", label = "Claude Opus 5.5", provider = .Claude, efforts = {.Low, .Medium, .High, .XHigh}, default_effort = .Medium}, level = .Medium, code = code}
 			g := composer_geom_chip(Rect{0, 0, w, 120}, .Compact, c)
 			name := mln_text_w(mln_name(c.spec))
 			level := measure_text("Medium", MLN_PT, .Regular) + 9

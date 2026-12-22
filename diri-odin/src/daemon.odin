@@ -680,6 +680,7 @@ build_mention_context_prompt :: proc(
 daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prompt, req_cwd: string, attachments: []string, mention: Message_Mention_Info, open: bool, prompt_at := -1) -> int {
 	delete(th.model_id)
 	th.model_id = strings.clone(spec.id)
+	chat_effort_pin(th, spec) // chat_effort.odin
 	if len(req_cwd) > 0 && th.cwd != req_cwd && !th.cwd_fixed {
 		delete(th.cwd)
 		th.cwd = strings.clone(req_cwd)
@@ -1083,6 +1084,10 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 			return
 		}
 	}
+	// No level came with it (an older app, the terminal client): the chat's own.
+	if !from_tool && len(json_obj_str(obj, "effort", "")) == 0 {
+		if ti := store_find_thread(&d.state, req_tid); ti >= 0 do spec.effort = chat_effort(&d.state.threads[ti], spec)
+	}
 	journal_daemon_take_send(d, obj) // the app's journal id for this prompt (thread_journal.odin)
 
 	// Ensure thread exists (or create new at front so it appears at top of sidebar!)
@@ -1104,6 +1109,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 			updated_at = diri_now_unix(),
 		}
 		remote_chat_thread_target(&th, obj, nil)
+		chat_effort_daemon_new_thread(&th, obj) // chat_effort.odin
 		approvals_daemon_new_thread(&th, obj) // approvals.odin
 		code_mode_daemon_new_thread(&th, obj) // code_mode.odin
 		claude_modes_daemon_new_thread(&th, obj) // claude_modes.odin
@@ -1221,6 +1227,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "set_code_mode": // code_mode.odin
 		code_mode_daemon_handle_op(d, obj)
 
+	case "set_thread_effort": // chat_effort.odin
+		chat_effort_daemon_handle_op(d, obj)
+
 	case "set_claude_mode": // claude_modes.odin
 		claude_modes_daemon_handle_op(d, obj)
 	case "set_codex_persistent": // codex_modes.odin
@@ -1288,6 +1297,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			if ti := store_find_thread(&d.state, tid); ti >= 0 {
 				delete(d.state.threads[ti].model_id)
 				d.state.threads[ti].model_id = strings.clone(spec.id)
+				chat_effort_pin(&d.state.threads[ti], spec) // chat_effort.odin
 			}
 			daemon_save_state(d)
 			daemon_broadcast_state(d)
@@ -1679,6 +1689,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			}
 			th.result_schema = strings.clone(schema)
 		}
+		chat_effort_pin(&th, spec) // chat_effort.odin
 		inject_at(&d.state.threads, 0, th)
 		created_id := strings.clone(d.state.threads[0].id, context.temp_allocator)
 		if len(prompt) > 0 && kind == "chat" {
@@ -3115,6 +3126,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		journal_daemon_boot(&d)   // threads missing from state.json come back (thread_journal.odin)
 		_, _, _ = turn_resume_daemon_boot(&d) // turn_resume.odin: reconcile interrupted turns
 		if group_repair_pending(&d.state) > 0 do daemon_save_state(&d) // group_chat.odin
+		if chat_efforts_daemon_boot(&d) do daemon_save_state(&d) // chat_effort.odin
 		for &th in d.state.threads do th.relay_check = group_relay_due(&th) >= 0 // replies owed before the restart
 		ask_daemon_boot(&d)
 		daemon_sched_boot(&d) // schedules_daemon.odin

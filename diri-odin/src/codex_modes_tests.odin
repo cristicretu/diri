@@ -84,7 +84,7 @@ test_codex_speed_choice :: proc(t: ^testing.T) {
 	testing.expect_value(t, speed_selected(.Codex), "priority")
 	testing.expect_value(t, speed_wire_for_model("gpt-6.2-astra"), "priority")
 	testing.expect_value(t, speed_wire_for_model("gpt-6.1-terra"), SPEED_STANDARD) // has none
-	testing.expect_value(t, model_trigger_label(sol), "GPT-6.2-Sol · Fast")
+	testing.expect_value(t, model_trigger_label(sol, nil), "GPT-6.2-Sol · Fast")
 	speed_cycle(sol)
 	testing.expect_value(t, speed_selected(.Codex), "ultrafast")
 	testing.expect_value(t, speed_wire_for_model("gpt-6.2-astra"), SPEED_STANDARD) // Ultrafast is Sol's only
@@ -93,7 +93,7 @@ test_codex_speed_choice :: proc(t: ^testing.T) {
 	speed_cycle(sol)
 	testing.expect_value(t, speed_selected(.Codex), SPEED_STANDARD)
 	testing.expect_value(t, speed_wire_for_model("gpt-6.2-sol"), SPEED_STANDARD)
-	testing.expect_value(t, model_trigger_label(sol), "GPT-6.2-Sol")
+	testing.expect_value(t, model_trigger_label(sol, nil), "GPT-6.2-Sol")
 	speed_cycle(astra)
 	speed_cycle(astra)
 	testing.expect_value(t, speed_selected(.Codex), SPEED_STANDARD) // Fast, then standard again

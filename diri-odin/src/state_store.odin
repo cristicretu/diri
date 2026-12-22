@@ -351,6 +351,7 @@ Store_Thread :: struct {
 	title:                   string,
 	cwd:                     string,
 	model_id:                string,
+	efforts:                 string, // the level it runs each of its models at (chat_effort.odin)
 	extra_args:              string, // optional per-session/per-schedule CLI launch arguments
 	last_provider:           Maybe(Agent_Provider),
 	claude_sid:              string,
@@ -494,6 +495,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.title)
 	delete(t.cwd)
 	delete(t.model_id)
+	delete(t.efforts)
 	delete(t.extra_args)
 	delete(t.claude_sid)
 	delete(t.codex_sid)
@@ -814,6 +816,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		json_write_str(sb, t.cwd)
 		strings.write_string(sb, ",\"model_id\":")
 		json_write_str(sb, len(t.model_id) > 0 ? t.model_id : DEFAULT_MODEL_ID)
+		if len(t.efforts) > 0 {
+			strings.write_string(sb, ",\"efforts\":")
+			json_write_str(sb, t.efforts)
+		}
 		if len(t.extra_args) > 0 {
 			strings.write_string(sb, ",\"extra_args\":")
 			json_write_str(sb, t.extra_args)
@@ -1233,6 +1239,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						title         = strings.clone(json_obj_str(tobj, "title", "")),
 						cwd           = strings.clone(json_obj_str(tobj, "cwd", "")),
 						model_id      = strings.clone(json_obj_str(tobj, "model_id", DEFAULT_MODEL_ID)),
+						efforts       = strings.clone(json_obj_str(tobj, "efforts", "")),
 						extra_args    = strings.clone(json_obj_str(tobj, "extra_args", "")),
 						last_provider = provider_parse(json_obj_str(tobj, "last_provider", "")),
 						claude_sid    = strings.clone(json_obj_str(tobj, "claude_sid", "")),
@@ -2322,6 +2329,7 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		case "cwd_fixed":               th.cwd_fixed, vok = sjp_val_bool(p, false)
 		case "turn_by":                 vok = sjp_val_str(p, &th.turn_by)
 		case "task_by":                 vok = sjp_val_str(p, &th.task_by)
+		case "efforts":                 vok = sjp_val_str(p, &th.efforts)
 		case "result_schema":           vok = sjp_val_str(p, &th.result_schema)
 		case "result":                  vok = sjp_val_str(p, &th.result)
 		case "notify_on_completion":    th.notify_on_completion, vok = sjp_val_bool(p, false)
@@ -3216,6 +3224,7 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 		title                  = strings.clone("Quote \"hi\"\t\\path\nemoji \U0001F680"),
 		cwd                    = strings.clone("/tmp/api"),
 		model_id               = strings.clone("claude-opus-5-5"),
+		efforts                = strings.clone("claude-opus-5-5\tmax\nclaude-haiku-4-5\tdefault\n"),
 		extra_args             = strings.clone("--verbose"),
 		last_provider          = .Grok,
 		claude_sid             = strings.clone("csid"),
