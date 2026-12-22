@@ -4,7 +4,8 @@
 //   macOS    the system sandbox with nothing allowed: no files, no network, no other processes
 //   Linux    a list of the system calls the engine needs; none of them opens a file or a connection
 //   Windows  no child processes, no generated code, and low integrity, so it can't change the
-//            person's files. It could still read them if the engine itself were broken into.
+//            person's files. It could still read them, and use the network, if the engine
+//            itself were broken into.
 
 #if defined(_WIN32)
 #undef _WIN32_WINNT

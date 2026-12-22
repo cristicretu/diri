@@ -223,7 +223,7 @@ declare const diri: {
   /** Uses a tool of an MCP server that is on in Diri. Needs "mcp:" and the server's name. */
   readonly mcp: { call(server: string, tool: string, args?: object): Promise<any> };
 
-    /** Any call by name, such as "threads.list". */
+  /** Any call by name, such as "threads.list". */
   call(name: string, args?: object): Promise<any>;
 };
 
