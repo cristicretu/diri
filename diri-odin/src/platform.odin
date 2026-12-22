@@ -327,6 +327,9 @@ when NATIVE_PLATFORM {
 		diri_os_set_pump_fn      :: proc(fn: proc "c" () -> bool) ---
 		diri_os_set_term_pump_fn      :: proc(fn: proc "c" () -> bool) ---
 		// The welcome's closing wave (wave.odin, wave_bridge.m)
+		diri_os_ribbon_fx_prepare :: proc() ---
+		diri_os_ribbon_fx        :: proc(f: ^Ribbon_Fx) ---
+		diri_os_ribbon_fx_release :: proc() ---
 		diri_os_wave_prepare     :: proc() ---
 		diri_os_wave_frame       :: proc(f: ^Wave_Frame) ---
 		diri_os_wave_release     :: proc() ---

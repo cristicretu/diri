@@ -18,6 +18,7 @@ test_sr_flight_is_smooth_at_every_window_shape :: proc(t: ^testing.T) {
 		was: Sr_Cam
 		made := 1
 		rides, down := 0, false
+		seen: bit_set[Sr_Ride]
 		most: i32
 		for f in 0 ..< 60 * 150 {
 			sr_step(s, w, h, 1.0 / 60)
@@ -33,7 +34,7 @@ test_sr_flight_is_smooth_at_every_window_shape :: proc(t: ^testing.T) {
 				if !testing.expectf(t, ok, "%v: the camera jumps at %.2f s", size, f32(f) / 60) do return
 			}
 			was = c
-			if c.chase > 0.999 do down = true
+			if c.chase > 0.999 do down, seen = true, seen + {s.ride}
 			if c.chase == 0 {
 				if down do rides += 1
 				down = false
@@ -47,6 +48,7 @@ test_sr_flight_is_smooth_at_every_window_shape :: proc(t: ^testing.T) {
 			testing.expect(t, int(s.tail) > s.n - SR_RING + 2, "its end is still kept")
 		}
 		testing.expectf(t, rides >= 3, "%v: %d rides in 150 s", size, rides)
+		testing.expectf(t, card(seen) == min(rides, len(Sr_Ride)), "%v: %d rides, but only %v", size, rides, seen)
 		testing.expectf(t, most > 500 && most < 13000, "%v: %d quads", size, most)
 	}
 }
@@ -89,6 +91,47 @@ test_sr_flies_for_long :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expectf(t, s.n < 4 * SR_RING && s.head > s.tail && s.head - s.tail < 1200, "head %v, tail %v of %d", s.head, s.tail, s.n)
+}
+
+// The moments come at uneven times, last as long as they should, fade fully in and out, and each has
+// its turn before one comes back.
+@(test)
+test_sr_moments_take_turns_at_random_times :: proc(t: ^testing.T) {
+	s: Sm_State
+	sm_start(&s, 9)
+	was: Sm_Kind
+	gap, shortest, longest: f32 = 0, 1000, 0
+	seen: [dynamic]Sm_Kind
+	defer delete(seen)
+	on: bool
+	last: f32
+	for _ in 0 ..< 60 * 60 * 20 {
+		f, now := sm_step(&s, 1280, 800, 1.0 / 60, {-50, 4000})
+		if now {
+			testing.expect(t, f.amt >= 0 && f.amt <= 1 && f.front_out <= f.front_in && abs(f.amt - last) < 0.03)
+			last = f.amt
+		}
+		if now && !on {
+			if len(seen) > 0 {
+				testing.expect(t, f.kind != was, "twice in a row")
+				shortest, longest = min(shortest, gap), max(longest, gap)
+			}
+			append(&seen, f.kind)
+			was, gap = f.kind, 0
+		}
+		if on && !now {
+			testing.expect(t, last < 0.01, "it ends faded out")
+			last = 0
+		}
+		if !now do gap += 1.0 / 60
+		on = now
+	}
+	testing.expectf(t, shortest > SM_REST[0] - 0.1 && longest < SM_REST[1] + 0.1 && longest - shortest > 10, "%v to %v s apart", shortest, longest)
+	for i := 0; i + len(Sm_Kind) <= len(seen); i += len(Sm_Kind) {
+		round: bit_set[Sm_Kind]
+		for k in seen[i:][:len(Sm_Kind)] do round += {k}
+		testing.expect_value(t, card(round), len(Sm_Kind))
+	}
 }
 
 // Same clock, same flight; another moment, another one.

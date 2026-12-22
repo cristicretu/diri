@@ -5,7 +5,8 @@ import "core:testing"
 // ── Screensaver ──────────────────────────────────────────────────────────────
 // After SS_IDLE_SEC with Diri in front and nothing typed, clicked, scrolled or moved over it, the
 // window goes black and diri.sh's ribbon flies through it, seen from above; now and then the camera
-// drops in behind it and follows (screensaver_ribbon.odin). Any input brings the app back and is
+// comes down to ride with it (screensaver_ribbon.odin), and
+// at random the picture itself turns strange for a few seconds (screensaver_moments.odin). Any input brings the app back and is
 // swallowed, so the click or key that wakes it does nothing else. On by default; Settings ›
 // Appearance.
 //
@@ -31,6 +32,7 @@ Screensaver :: struct {
 }
 
 g_ss: Screensaver
+g_sm: Sm_State
 
 // Settings › Appearance: the row's title and its tooltip.
 SS_SETTING := [Locale][2]string{
@@ -55,10 +57,14 @@ ss_is_input :: proc(k: Event_Kind) -> bool {
 ss_start :: proc(ss: ^Screensaver, now: f64, w, h: f32) {
 	ss.on = true
 	ss.since = now
-	sr_start(&g_sr, u64(now * 1000), w, h) // from the clock: no two flights are the same
+	seed := u64(now * 1000) // from the clock: no two flights are the same
+	sr_start(&g_sr, seed, w, h)
+	sm_start(&g_sm, seed)
+	diri_os_ribbon_fx_prepare()
 }
 
 ss_stop :: proc(ss: ^Screensaver, now: f64) {
+	if ss.on do diri_os_ribbon_fx_release()
 	ss.on = false
 	ss.last_input = now
 }
@@ -135,6 +141,8 @@ ss_draw :: proc(dl: ^Draw_List, w, h, dt: f32) -> bool {
 	if a >= 1 { // the ribbon comes in from outside the window once it is black
 		sr_step(&g_sr, w, h, dt)
 		sr_draw(&g_sr, dl, w, h, f32(ss_now(ss) - ss.since))
+		fx, on := sm_step(&g_sm, w, h, min(dt, 0.05), sr_head_on_window(&g_sr)) // screensaver_moments.odin
+		diri_os_ribbon_fx(on ? &fx : nil)
 	}
 	return true
 }

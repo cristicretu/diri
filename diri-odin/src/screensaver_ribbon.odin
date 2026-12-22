@@ -11,9 +11,9 @@ import "core:slice"
 // The course is made a lap at a time. A lap comes in from the right, wanders the window through a
 // few random points, leaves over the top, and comes back down as the d of the icon, its tail
 // running out to the right, where the next lap starts. Where the ribbon crosses itself it climbs
-// over. The camera looks straight down on it, drops in behind it on its way out of the wander,
-// follows it down the stem and round the bowl, and rises again as it leaves: from up there, what it
-// just flew is the d. That stands for a moment, then the ribbon's end pulls out through it.
+// over. The camera looks straight down on it, comes down to it on its way out of the wander, rides
+// with it into the d, each lap another way (Sr_Ride), and rises again: from up there, what it is
+// flying is the d. That stands for a moment, then the ribbon's end pulls out through it.
 //
 // World units are the d's own path units; x is right, y is up, z is down the window seen from above.
 // Everything is a function of how far the ribbon's head has come, in samples SR_DS apart. The
@@ -38,7 +38,37 @@ SR_HOLD :: f32(1300) // and with the finished d left standing
 SR_LIGHT :: f32(130) // a light running along a strand, as on the site
 SR_PIECES :: 12000
 
+// How the camera rides along. Each has its turn before one comes back.
+Sr_Ride :: enum u8 {
+	Behind, // third person
+	Ahead,  // in front, looking back at it coming
+	Around, // from one side round behind to the other, the strands wound into a rope
+	Inside, // down the middle, the strands a tube around it
+	Aboard, // on top, the strands a road ahead
+}
+
+@(private = "file")
+Sr_Shot :: struct {
+	back:   f32, // where on the ribbon it looks, samples behind the front
+	dist:   f32,
+	pitch:  f32, // down from level
+	follow: f32, // how much of the ribbon's own slope it takes on
+	lift:   f32, // of the point it looks at
+	fov:    f32,
+	lag:    f32, // seconds it is late into a turn
+}
+
+@(private = "file")
+SR_SHOTS := [Sr_Ride]Sr_Shot {
+	.Behind = {-4, 400, 0.40, 0.5, -5, 1.12, 0.34},
+	.Ahead  = {12, 215, 0.46, 0, 0, 1.12, 0.45},
+	.Around = {16, 300, 0.30, 0, 0, 1.0, 0.45},
+	.Inside = {72, 34, 0.02, 1, 0, 1.45, 0.10},
+	.Aboard = {34, 70, 0.30, 0.8, 14, 1.30, 0.20},
+}
+
 Sr_Lap :: struct {
+	ride:                 Sr_Ride,
 	start, end:           int, // samples
 	dive, rise:           f32, // where the camera sets off, in samples
 	hold_from, hold_till: f32, // the ribbon's end waits at the first until its head reaches the second
@@ -48,6 +78,10 @@ Sr_Sample :: struct {
 	p:     [3]f32,
 	side:  [3]f32, // across the ribbon, leaning into the turn
 	pitch: f32, // between strands here
+	up:    [3]f32,
+	round: f32, // 0 flat … 1 the strands stand in a ring round the middle
+	ring:  f32, // its radius
+	wind:  f32, // how far it has turned there
 }
 
 Sr_Cam :: struct {
@@ -77,6 +111,8 @@ Sr_State :: struct {
 	lap_n:      int,
 	head, tail: f32, // samples
 	tail_v:     f32,
+	ride:       Sr_Ride,
+	bag:        Sr_Bag,
 	yaw:        f32, // which way the ribbon flies, followed a little late, never wrapped
 	yaw_top:    f32, // the turn that is "window up" nearest to it
 	lights:     [RIB_N]f32, // samples
@@ -109,6 +145,7 @@ sr_start :: proc(s: ^Sr_State, seed: u64, w, h: f32) {
 	s.seed = seed
 	s.view = sr_view(w, h)
 	s.n, s.carry, s.lap_n = 0, 0, 0
+	s.bag = {}
 	s.pen = {SR_CX + s.view.x * 0.5 + 120, 150}
 	s.laps = {}
 	sr_lap(s, true)
@@ -203,7 +240,7 @@ sr_lap :: proc(s: ^Sr_State, first: bool) {
 		cs.n += 1
 	}
 
-	lap := Sr_Lap{start = s.n}
+	lap := Sr_Lap{start = s.n, ride = Sr_Ride(sr_bag_take(&s.bag, &s.seed, len(Sr_Ride)))}
 	d0, bowl: int
 	prev := cs.c[0][0]
 	for i in 0 ..< cs.n {
@@ -227,6 +264,7 @@ sr_lap :: proc(s: ^Sr_State, first: bool) {
 	}
 	lap.end = s.n
 	lap.rise = f32(bowl)
+	if lap.ride == .Inside do lap.rise = f32(d0) + SR_SHOTS[.Inside].back // the tube opens into the d there
 	lap.hold_from, lap.hold_till = f32(d0), f32(lap.end)
 	top := SR_CZ - half.y - 120
 	right := SR_CX + half.x
@@ -303,9 +341,21 @@ sr_lap :: proc(s: ^Sr_State, first: bool) {
 		turn := math.atan2(t0.x * t1.z - t0.z * t1.x, t0.x * t1.x + t0.z * t1.z) // + to the right
 		lean := clamp(turn * 0.55, -0.55, 0.55) * (1 - 0.4 * wl_smooth(f32(i - d0 + 60) / 60))
 		q.side = r * math.cos(lean) - up * math.sin(lean)
+		q.up = up * math.cos(lean) + r * math.sin(lean)
+		// The formation it flies in on the way to the d, and is out of before the d shows.
+		q.round = 0
+		if i >= lap.start && (lap.ride == .Inside || lap.ride == .Around) {
+			x := f32(i)
+			q.round = wl_smooth((x - lap.dive + 10) / 70) * wl_smooth((f32(d0) + 62 - x) / 60)
+			q.ring = lap.ride == .Inside ? 84 : 25
+			bend := abs(turn) / (18 * SR_DS) * 1.6 // of the course: a wide tube would fold over inside a tight turn
+			q.ring = 1 / math.sqrt(1 / (q.ring * q.ring) + bend * bend)
+			q.wind = (x - f32(d0)) * 2 * math.PI / (lap.ride == .Inside ? 300 : 40)
+		}
 	}
-	s.ring[(lap.end - 1) % SR_RING].side = s.ring[(lap.end - 2) % SR_RING].side
-	if first do s.ring[0].side = s.ring[1].side
+	last := s.ring[(lap.end - 2) % SR_RING]
+	s.ring[(lap.end - 1) % SR_RING].side, s.ring[(lap.end - 1) % SR_RING].up, s.ring[(lap.end - 1) % SR_RING].round = last.side, last.up, 0
+	if first do s.ring[0].side, s.ring[0].up = s.ring[1].side, s.ring[1].up
 	s.laps[s.lap_n % len(s.laps)] = lap
 	s.lap_n += 1
 }
@@ -319,7 +369,12 @@ sr_point :: proc(s: ^Sr_State, n: int, u, t: f32) -> [3]f32 {
 		m := &s.ring[i % SR_RING]
 		x := f32(i % SR_RING) * (2 * math.PI / SR_RING) // whole waves to the ring, so no seam where it wraps
 		o := f32(n - RIB_N / 2) * m.pitch + math.sin(x * 33 + t * 0.5 + f32(n) * 2.1) * m.pitch * 0.2
-		p := m.p + m.side * o
+		across := m.side * o
+		if m.round > 0 {
+			a := f32(n) * 2 * math.PI / RIB_N + m.wind
+			across = linalg.lerp(across, (m.side * math.cos(a) + m.up * math.sin(a)) * m.ring, m.round)
+		}
+		p := m.p + across
 		p.y += math.sin(x * 24 - t * 0.7 + f32(n) * 1.3) * 5
 		return p
 	}
@@ -366,21 +421,32 @@ sr_step :: proc(s: ^Sr_State, w, h, dt: f32) {
 	}
 
 	// Camera.
-	k: f32
+	k, way: f32 // how far down, and how far through the ride
 	for l in s.laps {
 		if l.end == l.start || s.head < f32(l.start) || s.head > f32(l.end) do continue
+		s.ride = l.ride
+		way = clamp((s.head - l.dive) / max(l.rise + SR_RISE / SR_DS - l.dive, 1), 0, 1)
 		k = sr_ease((s.head - l.dive) / (SR_DIVE / SR_DS)) * (1 - sr_ease((s.head - l.rise) / (SR_RISE / SR_DS)))
 	}
-	head := sr_mid(s, s.head)
-	ahead := sr_mid(s, s.head + 14) - sr_mid(s, s.head - 4)
+	shot := SR_SHOTS[s.ride]
+	at := max(s.head - shot.back, 2)
+	head := sr_mid(s, at)
+	ahead := sr_mid(s, at + 14) - sr_mid(s, at - 4)
 	yaw := math.atan2(ahead.x, -ahead.z)
-	s.yaw += sr_wrap(yaw - s.yaw) * ease_k(dt, 0.34)
+	s.yaw += sr_wrap(yaw - s.yaw) * ease_k(dt, k == 0 ? 0.34 : shot.lag)
+	turn: f32
+	#partial switch s.ride {
+	case .Ahead:
+		turn = math.PI
+	case .Around:
+		turn = 1.5 * math.cos(way * math.PI)
+	}
 	if k == 0 {
 		s.yaw, s.yaw_top = sr_wrap(s.yaw), 0 // on the way down it turns from window-up
 	} else if k > 0.999 {
-		s.yaw_top = 2 * math.PI * math.round(s.yaw / (2 * math.PI)) // on the way back, to the nearest
+		s.yaw_top = 2 * math.PI * math.round((s.yaw + turn) / (2 * math.PI)) // on the way back, to the nearest
 	}
-	s.cam = sr_camera(s, head, ahead, k, w, h)
+	s.cam = sr_camera(s, head, ahead, shot, turn, k, w, h)
 }
 
 @(private = "file")
@@ -396,18 +462,17 @@ sr_ease :: proc(x: f32) -> f32 {
 
 // An orbit round a point: from straight above the middle of the view to low behind the ribbon.
 @(private = "file")
-sr_camera :: proc(s: ^Sr_State, head, ahead: [3]f32, k, w, h: f32) -> (c: Sr_Cam) {
+sr_camera :: proc(s: ^Sr_State, head, ahead: [3]f32, shot: Sr_Shot, turn, k, w, h: f32) -> (c: Sr_Cam) {
 	FOV_TOP :: f32(0.80)
-	FOV_CHASE :: f32(1.12)
 	kt := 1 - (1 - k) * (1 - k) // finds the ribbon first, then falls in behind it
-	aim := head + linalg.normalize0(ahead) * 30 + [3]f32{0, -5, 0}
+	aim := head + [3]f32{0, shot.lift, 0}
 	target := linalg.lerp([3]f32{SR_CX, SR_D_Y, SR_CZ}, aim, kt)
 	slope := math.atan2(ahead.y, math.hypot(ahead.x, ahead.z))
-	yaw := math.lerp(s.yaw_top, s.yaw, k)
-	pitch := math.lerp(f32(math.PI / 2), clamp(0.4 - slope * 0.5, 0.26, 0.75), k)
-	fov := math.lerp(FOV_TOP, FOV_CHASE, k)
+	yaw := math.lerp(s.yaw_top, s.yaw + turn, k)
+	pitch := math.lerp(f32(math.PI / 2), clamp(shot.pitch - slope * shot.follow, -0.4, 0.75), k)
+	fov := math.lerp(FOV_TOP, shot.fov, k)
 	far := s.view.y * 0.5 / math.tan(FOV_TOP * 0.5)
-	dist := math.exp(math.lerp(math.ln(far), math.ln(f32(400)), k))
+	dist := math.exp(math.lerp(math.ln(far), math.ln(shot.dist), k))
 	sy, cy := math.sin(yaw), math.cos(yaw)
 	sp, cp := math.sin(pitch), math.cos(pitch)
 	c.fwd = {sy * cp, -sp, -cy * cp}
@@ -447,6 +512,14 @@ sr_ground :: proc(c: ^Sr_Cam, dl: ^Draw_List, w, h: f32) {
 		a := show * 0.6 * (1 - wl_smooth((v.z - 300) / 1600)) * min(3.2 * f, 1)
 		draw_rect(dl, Rect{x - d * 0.5, y - d * 0.5, d, d}, Color{1, 1, 1, a}, d * 0.5)
 	}
+}
+
+// Where the ribbon's front is on the window, or its middle when that is out of view.
+sr_head_on_window :: proc(s: ^Sr_State) -> [2]f32 {
+	c := &s.cam
+	v := sr_see(c, sr_mid(s, s.head - 8))
+	if v.z < 20 do return {c.cx, c.cy}
+	return {c.cx + v.x * c.focal / v.z, c.cy - v.y * c.focal / v.z}
 }
 
 sr_draw :: proc(s: ^Sr_State, dl: ^Draw_List, w, h, t: f32) {

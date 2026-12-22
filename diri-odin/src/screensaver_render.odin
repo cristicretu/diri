@@ -10,7 +10,7 @@ import "core:time"
 // app_frame on a made-up set of chats, on a stepped clock. HOME is OUT/home.
 //   app.png          the app, just before the idle time runs out
 //   fade-NN.png      NN = percent of the fade to black
-//   f-NNNN.png       every 3rd frame of 60 s of it (20 per second): more than one lap; all of them with `60fps`
+//   f-NNNN.png       every 3rd frame of 60 s of it (20 per second): more than one lap; all of them with `60fps`, 180 s with `180s`
 //   wake.png         the frame after a click on the black: the app, and the click went nowhere
 //   settings.png     Settings › Appearance with its row
 // `time` instead: GPU time per screensaver frame in a 1728 x 1117 window at 2x, no PNGs.
@@ -90,8 +90,15 @@ screensaver_render_main :: proc(args: []string) -> int {
 	}
 	for g_ss.fake_now - start < SS_FADE_SEC + 0.05 do sr_frame(nil, dt)
 	every := slice.contains(args, "60fps") ? 1 : 3
-	for i in 0 ..< 60 * 60 {
+	secs := slice.contains(args, "180s") ? 180 : 60 // long enough for every ride and moment
+	ride: Sr_Ride
+	moment: bool
+	for i in 0 ..< secs * 60 {
 		sr_frame(nil, dt)
+		if g_sr.cam.chase > 0 && (g_sr.ride != ride || i == 0) do fmt.printf("%5.1f s  ride %v\n", f32(i) / 60, g_sr.ride)
+		if g_sr.cam.chase > 0 do ride = g_sr.ride
+		if g_sm.on && !moment do fmt.printf("%5.1f s  moment %v\n", f32(i) / 60, g_sm.kind)
+		moment = g_sm.on
 		if i % every == 0 do sr_png(fmt.tprintf("f-%04d", i / every))
 	}
 
@@ -131,6 +138,16 @@ sr_time :: proc() -> int {
 		append(&cpu, time.duration_milliseconds(time.tick_since(from)))
 		most = max(most, sr.qc)
 		append(&ms, diri_os_headless_frame_gpu_ms(sr.qc, sr.w, sr.h, &sr.bg))
+	}
+	for kind in Sm_Kind { // each moment at its height, over the same flight
+		fx_ms: [dynamic]f64
+		for _ in 0 ..< 120 {
+			g_sm.on, g_sm.kind, g_sm.t = true, kind, SM_SEC / 2
+			sr_frame(nil, dt)
+			append(&fx_ms, diri_os_headless_frame_gpu_ms(sr.qc, sr.w, sr.h, &sr.bg))
+		}
+		slice.sort(fx_ms[:])
+		fmt.printf("moment %v: GPU median %.2f ms, p95 %.2f ms\n", kind, fx_ms[60], fx_ms[114])
 	}
 	slice.sort(cpu[:])
 	slice.sort(app_ms[:])

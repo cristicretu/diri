@@ -113,6 +113,9 @@ bool diri_os_audio_play(const float *s, int32_t n, double rate, float vol) { (vo
 void diri_os_audio_set_volume(float v) { (void)v; }
 void diri_os_audio_stop(void) {}
 bool diri_os_sfx_play(const float *s, int32_t n, double rate, float vol) { (void)s; (void)n; (void)rate; (void)vol; return false; }
+void diri_os_ribbon_fx_prepare(void) {}
+void diri_os_ribbon_fx(const void *f) { (void)f; }
+void diri_os_ribbon_fx_release(void) {}
 void diri_os_wave_prepare(void) {}
 void diri_os_wave_frame(const DiriWaveFrame *f) { (void)f; }
 void diri_os_wave_release(void) {}
