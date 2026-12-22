@@ -182,56 +182,6 @@ static inline float edge_dot_level(float k, float n, float head) {
 }
 
 
-// ── Screensaver rim (kind 23) ───────────────────────────────────────────────
-// The welcome wave's rim (wave.metal): its "colorful" palette in Oklab, flowing along the window's
-// edge in a soft band with a white hairline on the very edge.
-constant float3 ss_pal[7] = {
-    float3(0.8597, 0.0043, 0.1727), float3(0.7967, -0.0461, -0.0999), float3(0.5886, 0.1866, -0.1896),
-    float3(0.6875, 0.1765, -0.0154), float3(0.8215, 0.0669, 0.0947), float3(0.7398, 0.0231, -0.1346),
-    float3(0.8365, -0.0750, -0.0515),
-};
-static inline float3 ss_palette(float v) {
-    float x = fract(v) * 7.0;
-    int i = min(int(x), 6);
-    int j = i == 6 ? 0 : i + 1;
-    float m = fract(x);
-    return mix(ss_pal[i], ss_pal[j], m * m * (3.0 - 2.0 * m));
-}
-static inline float3 ss_oklab_srgb(float3 c) {
-    float l = c.x + 0.3963377774 * c.y + 0.2158037573 * c.z;
-    float m = c.x - 0.1055613458 * c.y - 0.0638541728 * c.z;
-    float s = c.x - 0.0894841775 * c.y - 1.2914855480 * c.z;
-    l = l * l * l; m = m * m * m; s = s * s * s;
-    float3 lin = saturate(float3(
-         4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
-        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s));
-    return select(1.055 * pow(lin, float3(1.0 / 2.4)) - 0.055, 12.92 * lin, lin <= float3(0.0031308));
-}
-// How deep p (from the centre) is inside a rounded window, and how far along its edge, as
-// wave.metal's edge_at measures them for points near the edge.
-static inline float2 ss_edge(float2 p, float2 hs, float r) {
-    float ex = max(hs.x - r, 0.0), ey = max(hs.y - r, 0.0), arc = 0.5 * 3.14159265 * r;
-    float quarter = ex + arc + ey;
-    float2 from = hs - abs(p);
-    float depth, s;
-    float2 q = r - from;
-    if (q.x > 0.0 && q.y > 0.0) { // in a corner's arc
-        depth = r - length(q);
-        s = ex + atan2(q.x, q.y) / (0.5 * 3.14159265) * arc;
-    } else if (from.x < from.y) { // a side
-        depth = from.x;
-        s = quarter - abs(p.y);
-    } else { // the top or bottom
-        depth = from.y;
-        s = abs(p.x);
-    }
-    float along;
-    if (p.x >= 0.0) along = p.y < 0.0 ? s : 2.0 * quarter - s;
-    else along = p.y >= 0.0 ? 2.0 * quarter + s : 4.0 * quarter - s;
-    return float2(depth, along);
-}
-
 // ── Theme editor (themes.odin / theme_editor.odin) ──────────────────────────
 // OKLCH -> sRGB with chroma reduced (bisection) until it fits sRGB, matching oklch_color on the CPU.
 static inline float3 diri_oklab_to_lin(float L, float a, float b) {
@@ -883,48 +833,6 @@ static inline float4 diri_shade(
         return float4(rgb * a, a);
     }
 
-    // Kind 23: one bounce of the screensaver (screensaver.odin) lighting the window's edge. The rim
-    // runs out both ways from where the mark hit and fades; a corner hit runs it all the way round.
-    // uv.x = where it hit, along the edge; uv.y = seconds since; border_width = window corner radius;
-    // shadow_blur = seconds since the screensaver came on (the colours' flow); border_color.r = 1
-    // for a corner.
-    if (in.kind > 22.5 && in.kind < 23.5) {
-        float2 hs = in.half_size;
-        float2 e = ss_edge(in.local_pos, hs, in.border_width);
-        float inset = max(e.x, 0.0);
-        if (inset > 44.0) discard_fragment();
-        float around = 4.0 * (max(hs.x - in.border_width, 0.0) + max(hs.y - in.border_width, 0.0) + 0.5 * 3.14159265 * in.border_width);
-        float age = in.uv.y, t = in.shadow_blur;
-        bool ring = in.border_color.r > 0.5;
-        float ds = e.y - in.uv.x;
-        ds = abs(ds - around * floor(ds / around + 0.5));
-        float front = age * (ring ? 1400.0 : 700.0);
-        float reached = 1.0 - smoothstep(front - 60.0, front + 60.0, ds);
-        float life = ring ? 2.6 : 1.8;
-        float fade = exp(-age / (life * 0.45)) * (1.0 - smoothstep(life * 0.8, life, age));
-        float spot = exp(-ds * ds / (140.0 * 140.0)) * exp(-age / 0.35); // brightest where it hit
-        float strength = saturate(reached * fade * (ring ? 0.9 : 0.75) + spot * 0.5) * in.color.a;
-        // Uneven like the wave's rim: a few slow swells along the edge, drifting.
-        // Whole numbers of swells around, so there is no seam where `along` wraps.
-        float turn = e.y / around * 6.28318531;
-        float n1 = round(around * 0.011 / 6.28318531), n2 = round(around * 0.0047 / 6.28318531);
-        float swell = 0.5 + 0.5 * sin(turn * n1 + t * 0.7) * cos(turn * n2 - t * 0.45 + 1.3);
-        float width = 16.0 * (0.7 + 0.9 * swell) * (1.0 + 0.5 * spot);
-        float hk = inset / width;
-        float rim = exp(-hk * hk) * strength;
-        float line = (1.0 - smoothstep(0.75, 1.5, inset)) * strength;
-        float shimmer = 0.5 + 0.5 * sin(t * 3.4 - e.y / around * 4.0 * 3.14159265);
-        float cycles = max(1.0, round(around / 1400.0)); // about a colour every 200 pt, seamless all the way round
-        float3 lab = ss_palette(e.y / around * cycles + t * 0.12 + inset * 0.0012);
-        lab.yz *= 1.1;
-        float3 rgb = ss_oklab_srgb(lab);
-        float3 hc = mix(rgb, float3(1.0), 0.95 * (0.5 + 0.5 * shimmer));
-        float a = 1.0 - (1.0 - rim) * (1.0 - line);
-        if (a < 0.002) discard_fragment();
-        float3 pm = rgb * rim * (1.0 - line) + hc * line;
-        return float4(pm, a);
-    }
-
     // Kind 25: Streaming Soft Mask glyph (stream_soft_mask.odin). Continuous 120Hz gradient
     // feather + decoupled 13-tap optical blur (clears ahead of opacity so text never feels foggy).
     // border_color.r = line head X (pt), border_color.g = mask width (pt), shadow_blur = max blur (pt).
@@ -1079,14 +987,6 @@ static inline float4 diri_shade(
         float3 tint = d > 0.0 ? float3(1.0, 0.30, 0.34) : float3(0.28, 0.52, 1.0);
         float3 rgb = mix(in.color.rgb, tint, saturate(abs(d) * 1.2) * saturate(abs(s) * 0.3));
         return float4(rgb * a, a);
-    }
-
-    // Kind 24: an alpha mask from the image atlas, tinted with color (the screensaver's mark).
-    if (in.kind > 23.5 && in.kind < 24.5) {
-        float m = img_atlas.sample(img_samp, in.uv).a;
-        float a = m * in.color.a;
-        if (a < 0.002) discard_fragment();
-        return float4(in.color.rgb * a, a);
     }
 
     // Kind 4: Browser snapshot (premultiplied RGBA), shown while an overlay covers a WKWebView

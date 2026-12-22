@@ -37,6 +37,7 @@
 #include "platform.h"
 #include "wave_bridge.h"
 #include "drop_lens_bridge.h"
+#include "ribbon_fx_bridge.h"
 #include "composer_blur_bridge.h"
 #include "glass_bridge.h"
 #include "../build/shader_src.h"
@@ -2714,6 +2715,13 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
 // (wave_bridge.m): it keeps the welcome's last frame, then draws the app through a picture.
 static void encode_frame(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, id<MTLBuffer> quad_buf, int32_t quad_count, float logical_w, float logical_h, float sc) {
     if (diri_wave_mode() == DIRI_WAVE_OFF) {
+        // A moment of the screensaver (ribbon_fx_bridge.m): the ribbon into a picture, the moment draws the window.
+        id<MTLTexture> ribbon = diri_ribbon_fx_picture(g_device, target.width, target.height);
+        if (ribbon) {
+            encode_quads(cb, ribbon, clear, quad_buf, quad_count, logical_w, logical_h, sc, nil);
+            encode_quads(cb, target, clear, quad_buf, 0, logical_w, logical_h, sc, ^(id<MTLRenderCommandEncoder> enc) { diri_ribbon_fx_draw(enc); });
+            return;
+        }
         // A file drag's lens (drop_lens_bridge.m): the app into a picture, the lens draws the window.
         id<MTLTexture> lens = diri_lens_picture(g_device, target.width, target.height);
         if (lens) {
@@ -2747,6 +2755,7 @@ static float g_seams[DIRI_MAX_SEAMS][5];
 static int g_seam_count = 0;
 
 void diri_os_wave_prepare(void) { diri_wave_prepare(g_device); }
+void diri_os_ribbon_fx_prepare(void) { diri_ribbon_fx_prepare(g_device); }
 void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 
 

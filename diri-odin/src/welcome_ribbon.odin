@@ -21,7 +21,6 @@ RIB_A1 :: f32(0.93) // and end: past its right edge
 RIB_CX :: f32(690) // the middle of the d's body, in path units
 RIB_CY :: f32(388)
 
-@(private = "file")
 RIB_PATH := [8][4][2]f32{
 	{{640, -700}, {640, -300}, {638, 20}, {640, 220}},
 	{{640, 220}, {642, 420}, {648, 600}, {632, 690}},
