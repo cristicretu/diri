@@ -74,6 +74,12 @@ cs_find_caret_quad :: proc(quads: []Quad, r: Rect) -> (q: Quad, ok: bool) {
 }
 
 @(private = "file")
+cs_first_glyph_alpha :: proc(quads: []Quad) -> f32 {
+	for q in quads do if q.kind > 0.5 && q.kind < 1.5 do return q.a
+	return -1
+}
+
+@(private = "file")
 cs_draw_composer_frame :: proc(
 	quads: [^]Quad,
 	qcap: i32,
@@ -159,7 +165,7 @@ test_composer_smooth_caret_glide_typing_and_reduce_motion :: proc(t: ^testing.T)
 	testing.expect(t, math.abs(cq.x - r.x) < 0.05, "empty caret starts at r.x")
 	testing.expect(t, !wants, "settled empty caret does not spin at 120 Hz")
 
-	// 2. Type first character 'H': glyph appears at full opacity immediately (instant ink),
+	// 2. Type first character 'H': the glyph is readable on its first frame and eases to solid,
 	//    while the caret eases out quickly (>50% on frame 1 @ 120 Hz) with zero ease-in lag.
 	_ = field_append_text(&g_app.composer_field, "H", true)
 	now += f64(dt)
@@ -171,18 +177,8 @@ test_composer_smooth_caret_glide_typing_and_reduce_motion :: proc(t: ^testing.T)
 	testing.expect(t, cq.x > r.x + (ime[0] - r.x) * 0.50 && cq.x < ime[0] - 0.5, "caret clears half the char on frame 1 with ease-out glide")
 	testing.expect(t, math.abs(cq.a - 0.80) < 0.02, "caret stays solid full opacity while gliding")
 
-	// Verify the newly typed 'H' glyph quad renders at full opacity immediately (no slow fade-in).
-	found_glyph := false
-	glyph_a0: f32 = 0.0
-	for q in quads[:qc] {
-		if q.kind > 0.5 && q.kind < 1.5 {
-			found_glyph = true
-			glyph_a0 = q.a
-			break
-		}
-	}
-	testing.expect(t, found_glyph, "typed glyph quad emitted")
-	testing.expect(t, glyph_a0 >= 0.99, "typed glyph renders at full opacity immediately")
+	glyph_a := cs_first_glyph_alpha(quads[:qc])
+	testing.expect(t, math.abs(glyph_a - COMPOSER_TYPE_ALPHA_MIN) < 0.01, "typed glyph is readable on its first frame")
 
 	// Step a few 120 Hz frames: caret glides monotonically toward target and settles quickly (~50–67 ms).
 	prev_x := cq.x
@@ -193,7 +189,11 @@ test_composer_smooth_caret_glide_typing_and_reduce_motion :: proc(t: ^testing.T)
 		testing.expect(t, ok)
 		testing.expect(t, cq.x >= prev_x, "caret moves monotonically toward target")
 		prev_x = cq.x
+		a := cs_first_glyph_alpha(quads[:qc])
+		testing.expect(t, a > glyph_a, "typed glyph keeps gaining ink")
+		glyph_a = a
 	}
+	testing.expect(t, glyph_a > 0.90, "typed glyph is close to solid after 33 ms")
 
 	// After 10 frames (~83 ms total): caret glide has fully settled -> 0 Hz!
 	for _ in 0 ..< 6 {
@@ -203,7 +203,8 @@ test_composer_smooth_caret_glide_typing_and_reduce_motion :: proc(t: ^testing.T)
 	cq, ok = cs_find_caret_quad(quads[:qc], r)
 	testing.expect(t, ok)
 	testing.expect(t, math.abs(cq.x - ime[0]) < 0.05, "caret settled to exact logical x")
-	testing.expect(t, !wants, "returns to 0 Hz quickly once glide settles")
+	testing.expect(t, !wants, "returns to 0 Hz quickly once glide and letter settle")
+	testing.expect(t, cs_first_glyph_alpha(quads[:qc]) >= 0.99, "typed glyph ends solid")
 
 	// 3. Newline: caret glides smoothly in both X and Y to line 2.
 	y_line1 := cq.y
@@ -244,6 +245,73 @@ test_composer_smooth_caret_glide_typing_and_reduce_motion :: proc(t: ^testing.T)
 	testing.expect(t, ok)
 	testing.expect(t, math.abs(cq.x - ime[0]) < 0.05, "Reduce Motion snaps caret immediately")
 	testing.expect(t, !wants, "Reduce Motion requests no smooth animation")
+	testing.expect_value(t, g_cs.reveal_count, 0)
+}
+
+// Which edits ease letters in, and that a letter easing in keeps its place while the text around it changes.
+@(test)
+test_composer_typed_letters_follow_edits :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	prev_tested, prev_off := g_composer_smooth_tested, g_composer_smooth_off
+	prev_rf, prev_r, prev_hidden := g_composer_smooth_reduce_fixed, g_composer_smooth_reduce, g_caret_hidden
+	defer {
+		g_composer_smooth_tested, g_composer_smooth_off = prev_tested, prev_off
+		g_composer_smooth_reduce_fixed, g_composer_smooth_reduce, g_caret_hidden = prev_rf, prev_r, prev_hidden
+		composer_smooth_reset()
+	}
+	g_composer_smooth_tested, g_composer_smooth_off = true, false
+	g_composer_smooth_reduce_fixed, g_composer_smooth_reduce, g_caret_hidden = true, false, false
+
+	step :: proc(full: string, caret: int, marked := false, focused := true) {
+		composer_smooth_frame_begin(1.0 / 120.0)
+		_ = composer_smooth_sync_text(&g_app.composer_field, full, caret, marked, focused)
+	}
+	expect_reveals :: proc(t: ^testing.T, want: [][2]int, what: string, loc := #caller_location) {
+		if !testing.expectf(t, g_cs.reveal_count == len(want), "%s: %d letters easing in, want %d", what, g_cs.reveal_count, len(want), loc = loc) do return
+		for w, i in want {
+			testing.expectf(t, g_cs.reveals[i].start == w[0] && g_cs.reveals[i].end == w[1], "%s: %v", what, g_cs.reveals[i], loc = loc)
+		}
+	}
+
+	composer_smooth_reset()
+	step("hello", 5)
+	expect_reveals(t, {}, "a draft that was already there")
+	step("helloa", 6)
+	step("helloab", 7)
+	expect_reveals(t, {{5, 6}, {6, 7}}, "two typed letters")
+	step("helloa", 6)
+	expect_reveals(t, {{5, 6}}, "backspace drops the deleted letter")
+	step("helloa", 0) // caret moved to the start
+	step("xhelloa", 1)
+	expect_reveals(t, {{6, 7}, {0, 1}}, "typing before a letter moves it along")
+	step("xelloa", 1)
+	expect_reveals(t, {{5, 6}, {0, 1}}, "forward delete before a letter moves it back")
+	step("x elloa", 2)
+	expect_reveals(t, {{6, 7}, {0, 1}}, "a space has no ink")
+	step("x pasted textelloa", 13)
+	expect_reveals(t, {}, "a paste appears at once")
+	step("x pasted text\u00e9elloa", 15)
+	expect_reveals(t, {{13, 15}}, "one multi-byte letter")
+	for _ in 0 ..< 8 do step("x pasted text\u00e9elloa", 15)
+	expect_reveals(t, {}, "done after 60 ms")
+
+	step("n", 1, marked = true)
+	expect_reveals(t, {}, "IME text")
+	step("\u4f60", 3)
+	expect_reveals(t, {}, "committed IME text")
+	step("\u4f60a", 4)
+	step("\u4f60a", 4, focused = false)
+	expect_reveals(t, {}, "focus left the composer")
+
+	composer_smooth_reset()
+	text := "abcdefghijkl"
+	for i in 0 ..= len(text) {
+		composer_smooth_frame_begin(0.001)
+		_ = composer_smooth_sync_text(&g_app.composer_field, text[:i], i, false, true)
+	}
+	testing.expect_value(t, g_cs.reveal_count, COMPOSER_TYPE_REVEALS)
+	testing.expect_value(t, g_cs.reveals[COMPOSER_TYPE_REVEALS - 1].end, len(text))
 }
 
 @(test)
