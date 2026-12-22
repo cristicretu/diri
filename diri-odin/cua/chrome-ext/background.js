@@ -2920,14 +2920,14 @@ async function snapshotOf(tabId, once = false) {
 // Same-origin frames count too: the click may have been in one.
 function pageStarted() {
   if (!window.__diriT) return null;
-  const out = { sent: 0, later: 0, open: 0, soon: [] };
+  const out = { sent: 0, later: 0, open: [], soon: [] };
   const add = (w, at) => {
     let T = null;
     try { T = w.__diriT; } catch { return; }
     if (T) {
       out.sent += T.rid + (T.ws || 0);
       out.later += T.long || 0;
-      out.open += T.reqs.size;
+      for (const rid of T.reqs.keys()) if (!(T.side && T.side.has(rid))) out.open.push(at + rid);
       for (const id of T.q.keys()) out.soon.push(at + id);
     }
     for (let i = 0; i < w.length && i < 20; i++) add(w[i], at + i + ".");
@@ -2949,21 +2949,25 @@ async function clickEffectRaw(tabId, before, watchMs) {
   const t0 = performance.now();
   let own = null; // timers this click left behind
   for (;;) {
-    let seen, now;
+    let tab, seen, now;
     try {
-      const tab = await chrome.tabs.get(tabId);
+      // Sent together; a frame runs its scripts in the order they were asked for.
+      [tab, now, , seen] = await Promise.all([
+        chrome.tabs.get(tabId),
+        run(tabId, pageStarted, [], "MAIN", 1000),
+        run(tabId, pagePump, [], "MAIN", 1000),
+        run(tabId, () => (window.__diriProbe ? window.__diriProbe.read() : "changed"), [], "ISOLATED", 1000),
+      ]);
       if (tab.status !== "complete" || (spawnedBy.get(tabId) || []).length > before.spawned) return "changed";
-      now = await run(tabId, pageStarted, [], "MAIN", 1000);
       if (own === null && before.page && now) own = now.soon.filter((id) => !before.page.soon.includes(id));
-      await run(tabId, pagePump, [], "MAIN", 1000);
-      seen = await run(tabId, () => (window.__diriProbe ? window.__diriProbe.read() : "changed"), [], "ISOLATED", 1000);
     } catch {
       return "changed"; // the document went away, or a dialog holds it
     }
     if (!seen || seen === "changed") return "changed";
     const ms = performance.now() - t0;
     const sent = !!(before.page && now && now.sent > before.page.sent);
-    const waiting = (sent && now.open > 0) || (own || []).some((id) => now && now.soon.includes(id));
+    // Its own requests only: chat and mail apps keep one open for as long as the page lives.
+    const waiting = (sent && now.open.some((id) => !before.page.open.includes(id))) || (own || []).some((id) => now && now.soon.includes(id));
     if (ms >= CLICK_WAIT_MS || (ms >= watchMs && !waiting)) {
       return sent || waiting || (before.page && now && now.later > before.page.later) ? "busy" : seen;
     }
