@@ -117,6 +117,7 @@ Part_Fake :: struct {
 	old:   bool, // a daemon from before parts: the whole state, to every get_state
 	stop:  bool, // atomic
 	bytes: int, // the most it sent for one get_state
+	starts: int, // atomic: how often it was asked to start an agent; it hangs up without an answer
 }
 
 @(private = "file")
@@ -129,6 +130,7 @@ part_fake_serve :: proc(f: ^Part_Fake) {
 			continue
 		}
 		rx: [dynamic]u8
+		hung_up := false
 		for !sync.atomic_load(&f.stop) {
 			line, ok := mcp_uds_read_line(fd, &rx, 1000, context.temp_allocator)
 			if !ok do break
@@ -152,7 +154,11 @@ part_fake_serve :: proc(f: ^Part_Fake) {
 				_ = daemon_send_line(fd, strings.to_string(sb))
 			case "ping":
 				_ = daemon_send_line(fd, `{"ev":"pong"}`)
+			case "open_session", "tag_agent", "send":
+				sync.atomic_add(&f.starts, 1)
+				hung_up = true
 			}
+			if hung_up do break
 		}
 		delete(rx)
 		diri_fd_close(fd)
@@ -207,6 +213,40 @@ test_tools_say_the_same_from_a_part :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(said[0][0], `\"total_messages\":30`) && strings.contains(said[0][0], `\"index\":28`), said[0][0])
 	testing.expect(t, strings.contains(said[0][0], `\"latest_response\":\"t-child message 27 `), "the reply before the empty one")
 	testing.expectf(t, bytes[0] * 5 < bytes[1], "one chat asked for: %d of %d bytes", bytes[0], bytes[1])
+}
+
+// No answer means the agent may be running: asking again would start a second one on the same task.
+@(test)
+test_an_agent_is_asked_for_once :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	base := os.get_env("TMPDIR", context.temp_allocator)
+	if len(base) == 0 do base = "/tmp"
+	sock := fmt.tprintf("%s/diri-once-%d.sock", strings.trim_right(base, "/"), diri_getpid())
+	os.remove(sock)
+	f := new(Part_Fake)
+	part_test_state(&f.d.state, 10)
+	f.lfd = diri_uds_listen(strings.clone_to_cstring(sock, context.temp_allocator))
+	if !testing.expect(t, f.lfd >= 0, "fake daemon listens") do return
+	th := thread.create_and_start_with_poly_data(f, part_fake_serve, init_context = runtime.default_context())
+	srv := Mcp_Server{sock_path = sock, caller_session_id = "t-parent"}
+	calls := []string {
+		`{"name":"diri_open_session","arguments":{"kind":"chat","model":"claude-opus-5-5","prompt":"fix the ledger","cwd":"/tmp"}}`,
+		`{"name":"diri_tag_agent","arguments":{"agent":"claude-opus-5-5","prompt":"fix the ledger","cwd":"/tmp"}}`,
+	}
+	for call, i in calls {
+		said, _ := mcp_handle_jsonrpc_line(&srv, fmt.tprintf(`{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":%s}}`, call), context.temp_allocator)
+		testing.expect_value(t, sync.atomic_load(&f.starts), i + 1)
+		testing.expect(t, strings.contains(said, "may or may not have started") && strings.contains(said, `"isError":true`), said)
+	}
+	sync.atomic_store(&f.stop, true)
+	thread.join(th)
+	thread.destroy(th)
+	diri_fd_close(f.lfd)
+	os.remove(sock)
+	store_state_destroy(&f.d.state)
+	free(f)
 }
 
 // A tool running in the daemon's own process writes to its own socket, never to the queue of a client
