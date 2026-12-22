@@ -449,6 +449,8 @@ def main():
         for kind, query in (("quiet", ""), ("busy", "&ticker=100&poll=900")):
             _, late = app("body=150" + query, "Load more")
             check(f"{kind} page: an answer whose body comes after its headers is still caught", late[1] < 2500 and "More rows loaded" in late[0], late)
+        news, = app("refresh=1&ticker=100")  # it keeps changing, or the wait ends for that reason
+        check("a request that comes back once a minute is a refresh, not a poll", "News is in" in news[0], news[0][:300])
         _, like = app("stream=1", "Like")
         check("open stream: a click that only sends a request does not wait for the stream", like[1] < 1500 and "started a request" in like[0], like)
         # Ten turns of a 50 ms timer are over before the 900 ms pictures, unless a hidden page's timers run once a second.

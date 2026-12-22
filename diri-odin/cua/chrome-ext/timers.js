@@ -6,7 +6,8 @@
   const st = window.setTimeout, ct = window.clearTimeout;
   const T = (window.__diriT = { q: new Map(), f: 0, reqs: new Map(), rid: 0, loaded: 0, long: 0, ws: 0, logs: [], st, ct, act: -1e9, side: new Map(), run: null });
   // Requests that nobody is waiting for: posts the page marks as outliving it (keepalive, how
-  // analytics are sent), and the third and later copy of a request it repeats by itself, a poll.
+  // analytics are sent), and the third and later copy of a request it keeps repeating by itself, a
+  // poll. One that comes back after more than 5 s is a refresh, and what it brings is worth the wait.
   // Within 2 s of input either may be the answer to that input, so they count as any other; only
   // a poll that follows straight on from the copy before it is still a poll.
   for (const n of ['pointerdown', 'click', 'keydown', 'input', 'submit', 'paste', 'drop', 'wheel', 'scroll']) {
@@ -19,13 +20,16 @@
     if (body && typeof body !== 'string') return;
     // The time in the address is all that tells some polls apart.
     const key = `${method} ${String(url).replace(/([?&][^=&]*=)\d{10,13}(?=&|$)/g, '$1')} ${body || ''}`.slice(0, 2000);
-    const seen = repeats.get(key) || { n: 0, ended: -1e9 };
-    if (now - T.act < 2000 && now - seen.ended > 50) return;
+    const seen = repeats.get(key) || { n: 0, last: now, ended: -1e9 };
+    if (now - Math.max(seen.last, seen.ended) > 5000) seen.n = 0;
+    seen.last = now;
+    polls.set(rid, seen);
+    if (now - T.act < 2000 && (seen.n < 3 || now - seen.ended > 50)) return;
     if (!seen.n && repeats.size >= 200) repeats.clear();
     repeats.set(key, seen);
-    if (++seen.n > 2) { T.side.set(rid, 'poll'); polls.set(rid, seen); }
+    if (++seen.n > 2) T.side.set(rid, 'poll');
   };
-  const polls = new Map();
+  const polls = new Map(); // request -> its entry in repeats
   const asides = new WeakMap(); // answers to the requests above
   let bodies = 0;
   const over = (rid) => {

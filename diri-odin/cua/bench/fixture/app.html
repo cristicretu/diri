@@ -11,7 +11,8 @@
        stream=1     a request that stays open, as chat and mail apps keep one
        parts=N      it builds itself in N turns of a 50 ms timer
        api=MS       how long the server takes to answer the list request
-       body=MS      how long after its headers the body of "Load more" arrives -->
+       body=MS      how long after its headers the body of "Load more" arrives
+       refresh=1    the same request three times, a minute apart by the page's clock -->
 <h1>Inbox</h1>
 <p>Now <span id="clock">0</span></p>
 <nav><a href="app.html?rows=20">Archive</a> <a id="slow-link" href="app.html?rows=20&amp;img=1500">Reports</a></nav>
@@ -46,6 +47,13 @@ if (n('parts')) {
   const next = () => setTimeout(() => { if (--left > 0) next(); else say('All parts are in'); }, 50);
   next();
 }
+if (n('refresh')) (async () => {
+  const real = performance.now.bind(performance);
+  let ahead = 0;
+  performance.now = () => real() + ahead;
+  for (let i = 0; i < 3; i++) { ahead += 60000; say('Asking again'); await (await fetch('/slow/300/news.json')).json(); }
+  say('News is in');
+})();
 if (n('stream')) fetch('/slow/20000/stream.json').catch(() => {});
 const row = (i) => { const li = document.createElement('li'); li.className = 'row'; li.innerHTML = `<b>Sender ${i}</b> <a href="#m${i}">Message number ${i} about the quarterly plan</a> <span>${i % 60} min</span> <button class="tip">Archive ${i}</button>`; return li; };
 fetch(`/slow/${n('api') || 5}/rows.json`).then((r) => r.json()).then(() => $('list').replaceChildren(...Array.from({ length: n('rows') || 20 }, (_, i) => row(i))));
