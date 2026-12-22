@@ -382,7 +382,7 @@ composer_smooth_draw_caret :: proc(
 
 // Called at the end of app_frame. Schedules a single wake for the next smooth blink
 // ramp when holding steady, resets transient state if the composer was not drawn,
-// and returns true while 120 Hz frames are needed (gliding, a letter easing in, or blink ramp).
+// and returns true while 120 Hz frames are needed (gliding or blink ramp).
 composer_smooth_frame_end_in :: proc(now: f64, real_now: f64 = 0) -> (wants_120hz: bool, wake_delay_sec: f64, request_wake: bool) {
 	if !g_cs.seen_caret {
 		g_cs.caret_live = false
