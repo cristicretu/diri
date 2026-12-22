@@ -75,6 +75,8 @@ test_dup_argv_and_labels :: proc(t: ^testing.T) {
 	testing.expect(t, dup_argv_names({"claude", "--settings", "x", "--session-id", id}, id), "Diri 1.0 starts claude with --session-id")
 	testing.expect(t, dup_argv_names({"codex", "resume", id}, id))
 	testing.expect(t, dup_argv_names({"claude", fmt.tprintf("--resume=%s", id)}, id))
+	testing.expect(t, !dup_argv_names({"claude", "--resume", id, "--fork-session"}, id), "a branch only reads it")
+	testing.expect(t, !dup_argv_names({"claude", "--resume", id, "--no-session-persistence"}, id), "so does a side question")
 	testing.expect(t, !dup_argv_names({"tail", "-f", id}, id), "an id as some other argument is not a session")
 	testing.expect(t, !dup_argv_names({"zsh", "-c", fmt.tprintf("grep --resume %s", id)}, id), "a shell command line is one argument")
 	testing.expect(t, !dup_argv_names({"claude", "--resume", "other-id-123"}, id))

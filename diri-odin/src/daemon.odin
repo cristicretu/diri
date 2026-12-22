@@ -100,6 +100,7 @@ Daemon :: struct {
 	fleet:          Daemon_Fleet, // daemon_fleet.odin
 	agents_live_sig: u64, // agents_live.odin: the agent set agents.live last listed
 	title_jobs:     [dynamic]Daemon_Title_Job,
+	side_asks:      [dynamic]Side_Ask, // questions on the side, not answered yet (side_chat_daemon.odin)
 	prewarm:        Daemon_Prewarm, // standby local Claude process while user types a new chat (daemon_prewarm.odin)
 	save_trouble:   Save_Trouble, // what the apps were told (save_keep.odin)
 	rest:           Daemon_Rest, // quits when the app is closed and nothing is left to do (daemon_rest.odin)
@@ -742,6 +743,51 @@ daemon_thread_cwd :: proc(d: ^Daemon, th: ^Store_Thread, req_cwd: string) -> str
 	return ""
 }
 
+// The tools a local turn starts with: Diri's MCP server, and computer use when it is installed.
+daemon_turn_tool_args :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec) -> (inj: Mcp_Inject_Result, extra: [dynamic]string) {
+	// Inject Diri MCP + optional Computer Use MCP args seamlessly!
+	inj = mcp_inject_env_and_args(
+		mcp_target_from_provider(spec.provider),
+		Mcp_Inject_Spec{
+			sock_path         = d.sock_path,
+			session_id        = th.id,
+			parent_session_id = th.parent_id,
+		},
+		true,
+		context.temp_allocator,
+	)
+	extra = make([dynamic]string, 0, len(inj.extra_args) + 4, context.temp_allocator)
+	for ea in inj.extra_args do append(&extra, ea)
+
+	// Also inject Diri Computer Use MCP automatically if cua-driver is installed!
+	if bin_path, found := computer_use_discover_binary("", context.temp_allocator); found && len(bin_path) > 0 {
+		fast_exec := model_is_fast_executor(spec.id, spec.effort)
+		switch spec.provider {
+		case .Claude:
+			if cua_json, ok_j := computer_use_mcp_config_json(bin_path, .Claude, "", "", context.temp_allocator); ok_j {
+				cua_json = cua_mcp_config_for_thread(cua_json, th.id, d.sock_path, th.title, fast_worker = fast_exec) // cua_ask.odin
+				if written, ok := mcp_write_config_file_atomic(
+					mcp_default_inject_dir(context.temp_allocator),
+					cua_mcp_config_name(th.id),
+					cua_json,
+					context.temp_allocator,
+				); ok {
+					append(&extra, "--mcp-config")
+					append(&extra, written)
+				}
+			}
+		case .Codex:
+			if cua_args, ok_c := computer_use_codex_cli_flags(bin_path, context.temp_allocator, th.id, d.sock_path, th.title, "Codex", fast_exec); ok_c {
+				for ca in cua_args do append(&extra, ca)
+			}
+		case .Gemini: // `agy acp`: MCP servers go in session/new, like .Acp (gemini_acp.odin)
+		case .Grok:   // `grok agent stdio` / `cursor-agent acp`: MCP servers go in session/new (grok_build.odin)
+		case .Acp: // MCP servers go in session/new (acp_driver.odin)
+		}
+	}
+	return
+}
+
 daemon_launch_thread_turn :: proc(
 	d: ^Daemon,
 	tidx: int,
@@ -768,7 +814,9 @@ daemon_launch_thread_turn :: proc(
 	cli_in := len(cli_prompt_override) > 0 ? cli_prompt_override : prompt
 	cli_in = mention_files_for_provider(cli_in, spec.provider) // @file in the form this agent reads (mention_tokens.odin)
 	acp_fresh := acp_launch_prepare(th, spec, cli_in, attachments) // acp_driver.odin
-	prior_lim := (prompt_at >= 0 && prompt_at < len(th.messages) && th.messages[prompt_at].from_user && len(thread_provider_sid(th, spec.provider)) == 0) ? prompt_at : -1
+	cli_sid, _ := thread_resume_sid(th, spec.provider)
+	if spec.provider == .Claude do fork_parent_moves_on(d, th.claude_sid) // thread_branch.odin
+	prior_lim := (prompt_at >= 0 && prompt_at < len(th.messages) && th.messages[prompt_at].from_user && len(cli_sid) == 0) ? prompt_at : -1
 	effective_prompt := build_effective_prompt(th, spec.provider, cli_in, context.temp_allocator, attachments, prior_lim)
 	readable := handoff_attachments(th, attachments, effective_prompt, acp_fresh) // also the earlier files a handoff names
 
@@ -785,7 +833,7 @@ daemon_launch_thread_turn :: proc(
 	agent_defaults_reload()
 	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
 	auto_compact := agent_defaults_auto_compact(launch_spec.provider)
-	sid := thread_provider_sid(th, launch_spec.provider)
+	sid, fork := thread_resume_sid(th, launch_spec.provider)
 	if launch_spec.provider == .Claude do claude_session_begin(th) // claude_cli.odin
 	perm := perm_mode_resolved(perm_mode_for_thread(&d.state, th))
 	if len(th.host) == 0 && launch_spec.provider == .Claude && len(sid) == 0 && len(readable) == 0 && !th.code_mode && d.prewarm.auto_compact == auto_compact {
@@ -843,46 +891,7 @@ daemon_launch_thread_turn :: proc(
 	// Snapshot the work tree before the agent touches it (background, never blocks this loop).
 	checkpoint_turn_begin(th.id, cwd, checkpoint_thread_turn_count(th))
 
-	// Inject Diri MCP + optional Computer Use MCP args seamlessly!
-	inj := mcp_inject_env_and_args(
-		mcp_target_from_provider(spec.provider),
-		Mcp_Inject_Spec{
-			sock_path         = d.sock_path,
-			session_id        = th.id,
-			parent_session_id = th.parent_id,
-		},
-		true,
-		context.temp_allocator,
-	)
-	extra := make([dynamic]string, 0, len(inj.extra_args) + 4, context.temp_allocator)
-	for ea in inj.extra_args do append(&extra, ea)
-
-	// Also inject Diri Computer Use MCP automatically if cua-driver is installed!
-	if bin_path, found := computer_use_discover_binary("", context.temp_allocator); found && len(bin_path) > 0 {
-		fast_exec := model_is_fast_executor(spec.id, spec.effort)
-		switch spec.provider {
-		case .Claude:
-			if cua_json, ok_j := computer_use_mcp_config_json(bin_path, .Claude, "", "", context.temp_allocator); ok_j {
-				cua_json = cua_mcp_config_for_thread(cua_json, th.id, d.sock_path, th.title, fast_worker = fast_exec) // cua_ask.odin
-				if written, ok := mcp_write_config_file_atomic(
-					mcp_default_inject_dir(context.temp_allocator),
-					cua_mcp_config_name(th.id),
-					cua_json,
-					context.temp_allocator,
-				); ok {
-					append(&extra, "--mcp-config")
-					append(&extra, written)
-				}
-			}
-		case .Codex:
-			if cua_args, ok_c := computer_use_codex_cli_flags(bin_path, context.temp_allocator, th.id, d.sock_path, th.title, "Codex", fast_exec); ok_c {
-				for ca in cua_args do append(&extra, ca)
-			}
-		case .Gemini: // `agy acp`: MCP servers go in session/new, like .Acp (gemini_acp.odin)
-		case .Grok:   // `grok agent stdio` / `cursor-agent acp`: MCP servers go in session/new (grok_build.odin)
-		case .Acp: // MCP servers go in session/new (acp_driver.odin)
-		}
-	}
+	inj, extra := daemon_turn_tool_args(d, th, spec)
 
 	// Spawn real local subscription CLI via direct argv (ZERO shell concatenation!)
 	user_extra := make([dynamic]string, 0, 8, context.temp_allocator)
@@ -896,7 +905,7 @@ daemon_launch_thread_turn :: proc(
 	cl: Claude_Launch
 	if launch_spec.provider == .Claude do cl = claude_launch_for(th.claude_style, th.claude_sandbox, len(sid) > 0, cwd)
 	cl.auto_compact = auto_compact
-	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, readable, extra[:], stdin_prompt, perm, th.code_mode, cl)
+	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, readable, extra[:], stdin_prompt, perm, th.code_mode, cl, fork)
 	if is_pi_rpc do argv, pi_resumed = pi_build_argv(launch_spec, th.acp_sid, th.acp_agent, user_extra[:], context.temp_allocator)
 	if launch_spec.provider == .Gemini do argv = gemini_acp_argv(readable, perm_mode_for_thread(&d.state, th), user_extra[:])
 	if launch_spec.provider == .Grok do argv = grok_acp_argv(perm_mode_for_thread(&d.state, th), user_extra[:])
@@ -1179,6 +1188,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "branch_thread": // edit / retry / fork / revert (thread_branch.odin)
 		daemon_handle_branch_thread(d, obj)
+
+	case "side_ask": // a question on the side (side_chat_daemon.odin)
+		side_daemon_ask(d, obj)
 
 	case "dismiss_error":
 		daemon_handle_dismiss_error(d, obj) // chat_error_card.odin
@@ -2192,7 +2204,7 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 	if job.msg_idx < 0 || job.msg_idx >= len(th.messages) do return
 	msg := &th.messages[job.msg_idx]
 
-	if len(ev.session_id) > 0 {
+	if len(ev.session_id) > 0 && fork_takes_sid(th, job.provider, &ev) {
 		thread_set_provider_sid(th, job.provider, ev.session_id)
 		turn_resume_on_sid(d, th, job.provider, ev.session_id)
 	}
@@ -2534,6 +2546,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		if !job.stopped_by_user && job.exit_code == 0 {
 			th.last_provider = job.provider
 		}
+		if !job.stopped_by_user && job.exit_code != 0 && job.provider == .Claude do fork_parent_gone(th, string(job.err_buf[:]))
 
 		if job.msg_idx >= 0 && job.msg_idx < len(th.messages) {
 			msg := &th.messages[job.msg_idx]
@@ -3050,6 +3063,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		for &j in d.jobs do daemon_job_destroy(&j)
 		delete(d.jobs)
 		prewarm_clear(&d)
+		side_daemon_drop(&d)
 		for &tj in d.title_jobs do daemon_title_job_destroy(&tj)
 		delete(d.title_jobs)
 		delete(d.reap_pids)
@@ -3164,6 +3178,10 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		for &tj in d.title_jobs {
 			if tj.stdout_fd >= 0 do append(&poll_fds, tj.stdout_fd)
 			if tj.stderr_fd >= 0 do append(&poll_fds, tj.stderr_fd)
+		}
+		for &a in d.side_asks {
+			if a.stdout_fd >= 0 do append(&poll_fds, a.stdout_fd)
+			if a.stderr_fd >= 0 do append(&poll_fds, a.stderr_fd)
 		}
 		if d.prewarm.active && d.prewarm.stdout_fd >= 0 do append(&poll_fds, d.prewarm.stdout_fd)
 		if wfd := diri_webhook_server_listen_fd(); wfd >= 0 do append(&poll_fds, wfd)
@@ -3363,6 +3381,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 				tji += 1
 			}
 		}
+
+		side_daemon_tick(&d) // side_chat_daemon.odin
 
 		// 5. Reactive Event Engine tick (non-blocking webhooks, Slack Socket Mode, debounces, local triggers!)
 		events_tick(&d)

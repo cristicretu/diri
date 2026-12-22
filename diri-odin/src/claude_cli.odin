@@ -238,7 +238,7 @@ Claude_Launch :: struct {
 // The style and sandbox a chat's Claude session starts with are Settings' at that moment; the chat
 // keeps them, so changing Settings never changes how a conversation under way behaves.
 claude_session_begin :: proc(th: ^Store_Thread) {
-	if len(th.claude_sid) > 0 do return
+	if len(th.claude_sid) > 0 || len(th.fork_from_sid) > 0 do return // a branch goes on as its parent began (thread_branch.odin)
 	style, sandbox := agent_defaults_claude()
 	if style != th.claude_style {
 		delete(th.claude_style)

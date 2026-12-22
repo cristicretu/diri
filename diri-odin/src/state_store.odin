@@ -353,6 +353,7 @@ Store_Thread :: struct {
 	extra_args:              string, // optional per-session/per-schedule CLI launch arguments
 	last_provider:           Maybe(Agent_Provider),
 	claude_sid:              string,
+	fork_from_sid:           string, // Claude: the conversation the next turn branches off (thread_branch.odin); not this chat's own
 	codex_sid:               string,
 	suggestion:              string, // client only, for the last completed reply
 	gemini_sid:              string,
@@ -498,6 +499,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.suggestion)
 	delete(t.gemini_sid)
 	delete(t.grok_sid)
+	delete(t.fork_from_sid)
 	delete(t.last_error)
 	delete(t.event_route_id)
 	delete(t.event_thread_key)
@@ -823,6 +825,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		if len(t.grok_sid) > 0 {
 			strings.write_string(sb, ",\"grok_sid\":")
 			json_write_str(sb, t.grok_sid)
+		}
+		if len(t.fork_from_sid) > 0 {
+			strings.write_string(sb, ",\"fork_from_sid\":")
+			json_write_str(sb, t.fork_from_sid)
 		}
 		strings.write_string(sb, ",\"running\":")
 		strings.write_string(sb, (include_running && t.running) ? "true" : "false")
@@ -1229,6 +1235,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						codex_sid     = strings.clone(json_obj_str(tobj, "codex_sid", "")),
 						gemini_sid    = strings.clone(json_obj_str(tobj, "gemini_sid", "")),
 						grok_sid      = strings.clone(json_obj_str(tobj, "grok_sid", "")),
+						fork_from_sid = strings.clone(json_obj_str(tobj, "fork_from_sid", "")),
 						running       = json_obj_bool(tobj, "running", false),
 						background    = json_obj_bool(tobj, "background", false),
 						only_commands = json_obj_bool(tobj, "only_commands", false),
@@ -2273,6 +2280,7 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		case "codex_sid":               vok = sjp_val_str(p, &th.codex_sid)
 		case "gemini_sid":              vok = sjp_val_str(p, &th.gemini_sid)
 		case "grok_sid":                vok = sjp_val_str(p, &th.grok_sid)
+		case "fork_from_sid":           vok = sjp_val_str(p, &th.fork_from_sid)
 		case "running":                 th.running, vok = sjp_val_bool(p, false)
 		case "background":              th.background, vok = sjp_val_bool(p, false)
 		case "only_commands":           th.only_commands, vok = sjp_val_bool(p, false)
@@ -3210,6 +3218,7 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 		codex_sid              = strings.clone("xsid"),
 		gemini_sid             = strings.clone("gsid"),
 		grok_sid               = strings.clone("ksid"),
+		fork_from_sid          = strings.clone("fsid"),
 		running                = true,
 		background             = true,
 		live_ok                = true,

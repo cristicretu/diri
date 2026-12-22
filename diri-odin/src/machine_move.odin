@@ -849,8 +849,8 @@ move_daemon_thread :: proc(d: ^Daemon, obj: json.Object) {
 		th.cwd = strings.clone(cwd)
 		th.cwd_fixed = true // the app sends the project's folder with each message; this one stays
 	}
-	delete(th.claude_sid); delete(th.codex_sid); delete(th.gemini_sid); delete(th.grok_sid)
-	th.claude_sid, th.codex_sid, th.gemini_sid, th.grok_sid = "", "", "", ""
+	delete(th.claude_sid); delete(th.codex_sid); delete(th.gemini_sid); delete(th.grok_sid); delete(th.fork_from_sid)
+	th.claude_sid, th.codex_sid, th.gemini_sid, th.grok_sid, th.fork_from_sid = "", "", "", "", ""
 	conv := json_obj_str(obj, "conv", "")
 	if mv.conv_id_ok(conv) {
 		switch json_obj_str(obj, "agent", "") {
