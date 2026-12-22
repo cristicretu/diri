@@ -263,12 +263,14 @@ fam_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) -> bool {
 // Queued_Message.by carry it, saved with the state.
 
 // Who a turn about to start belongs to. A steer goes on with the running turn, so one the parent
-// started stays the parent's even when the person steers it. The limit resume and the answer to a
+// started stays the parent's even when the person steers it, and a session that isn't its parent never
+// takes a turn over: its answer goes to whoever asked for it. The limit resume and the answer to a
 // question keep the turn's starter the same way.
 fam_turn_by :: proc(d: ^Daemon, th: ^Store_Thread, by: string, steer: bool) -> string {
 	by := by
 	busy := th.running || daemon_find_job(d, th.id) >= 0
 	if steer && busy && len(th.parent_id) > 0 && th.turn_by == th.parent_id do by = th.turn_by
+	else if steer && th.running && len(by) > 0 && by != th.parent_id do by = th.turn_by
 	return strings.clone(by, context.temp_allocator)
 }
 

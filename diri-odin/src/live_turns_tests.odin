@@ -313,6 +313,7 @@ test_live_handoff_roundtrip :: proc(t: ^testing.T) {
 	_ = daemon_submit(&l.d, 0, model_spec_by_id("claude-opus-5-5"), "two \"quoted\"", "", nil)
 	job = &l.d.jobs[0]
 	job.live.msgs[1].no_resend = true
+	job.live.msgs[1].by = strings.clone("t-other")
 	job.live.modes = {.Fast} // claude_modes.odin
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"x":1`)
@@ -326,6 +327,7 @@ test_live_handoff_roundtrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(back.live.msgs), 2)
 	testing.expect(t, back.live.msgs[0].taken && !back.live.msgs[1].taken && back.live.msgs[1].no_resend)
 	testing.expect_value(t, back.live.msgs[1].key, job.live.msgs[1].key)
+	testing.expect_value(t, back.live.msgs[1].by, "t-other")
 	testing.expect_value(t, back.live.msgs[1].idx, 3)
 	testing.expect_value(t, back.live.modes, Claude_Modes{.Fast})
 	testing.expect(t, back.live.ready && back.live.fresh && !back.live.idle && back.live.bg == 1 && back.live.way == .Claude_Stdin)
