@@ -17,7 +17,8 @@ import "core:testing"
 
 @(private = "file")
 ro_home :: proc(name: string) -> string {
-	home := fmt.aprintf("%s/../build/test-homes/%s-%d", #directory, name, os.get_pid())
+	// #directory ends in a slash on Windows only.
+	home := fmt.aprintf("%s/../build/test-homes/%s-%d", strings.trim_right(#directory, "/\\"), name, os.get_pid())
 	wl_remove_tree(home)
 	_ = os.make_directory_all(fmt.tprintf("%s/.ssh/conf.d/deep", home))
 	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
