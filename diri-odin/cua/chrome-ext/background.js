@@ -667,7 +667,7 @@ function pagePumpQuiet() {
 // timers fire as usual.
 function pagePump() {
   const T = window.__diriT;
-  if (!T) return { timers: 0, fetches: 0, sinceLoad: 1e9 };
+  if (!T) return;
   for (let round = 0; round < 50; round++) {
     const now = performance.now();
     let ran = false;
@@ -680,20 +680,6 @@ function pagePump() {
     }
     if (!ran) break;
   }
-  const now = performance.now();
-  let soon = 0;
-  for (const t of T.q.values()) if (t.due - now < 1000) soon++;
-  // Ignore long-lived streaming / long-poll fetches (>1500ms, e.g. Gmail channel/bind, Slack, SSE)
-  // so settle() returns in ~100ms instead of burning its entire 5s cap on live apps.
-  let shortFetches = 0;
-  if (T.reqs && T.reqs.size > 0) {
-    for (const started of T.reqs.values()) {
-      if (now - started < 1500) shortFetches++;
-    }
-  } else {
-    shortFetches = T.f;
-  }
-  return { timers: soon, fetches: shortFetches, sinceLoad: T.loaded ? now - T.loaded : 0 };
 }
 
 // Reads the full untruncated content + caret/selection state of one @ref (or semantic match),
@@ -2574,7 +2560,14 @@ async function waitLoadRaw(tabId, cap) {
     };
     chrome.tabs.onUpdated.addListener(on);
   });
-  await withTimeout(done, cap);
+  // Chrome wakes a hidden page's timers once a second, so a page that loads its parts from timers
+  // would take seconds longer here than in front of a person: run them when they are due.
+  let over = false;
+  const left = withTimeout(done, cap).finally(() => { over = true; });
+  while (!over) {
+    const pump = chrome.scripting.executeScript({ target: { tabId }, func: pagePump, world: "MAIN", injectImmediately: true }).catch(() => {});
+    await Promise.race([left, Promise.all([pump, sleep(25)])]);
+  }
   chrome.tabs.onUpdated.removeListener(on);
 }
 
