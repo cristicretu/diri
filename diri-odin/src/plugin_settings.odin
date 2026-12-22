@@ -16,9 +16,9 @@ PLUGIN_SETTINGS_ROWS :: 64
 Plugin_Str :: enum {
 	Title, Plugin,
 	// The list
-	Add, Add_Ph, Add_Btn, Adding, Cancel, Needs_Approval, Review, Open, What_It_Can_Do, Update, Newest, Remove,
+	Trust_Note, Add, Add_Ph, Add_Btn, Adding, Cancel, Needs_Approval, Review, Open, What_It_Can_Do, Update, Newest, Remove,
 	// The page of one
-	Allow, Ask_Agent, Version, From_Diri, From_Github, From_Folder, It_Can, It_Can_Nothing, Worth_Checking, Changed,
+	Review_Caution, Allow, Ask_Agent, Version, From_Diri, From_Github, From_Folder, It_Can, It_Can_Nothing, Worth_Checking, Changed,
 	// Its tab, when it isn't running
 	Tab_Missing, Tab_Needs_Review, Tab_Off, Stop_Changed, Stop_Error, Stop_Too_Long, Stop_Crashed, Stop_Refused, Stop_Updated,
 	Tab_Open_Settings, Turn_On, Start_Again,
@@ -34,6 +34,7 @@ PLUGIN_STRINGS := [Locale][Plugin_Str]string{
 	.EN = {
 		.Title               = "Plugins",
 		.Plugin              = "Plugin",
+		.Trust_Note          = "Make your own plugins from a folder, or add ones from GitHub. Plugins from other people run third-party code — only allow ones you trust.",
 		.Add                 = "Add plugin",
 		.Add_Ph              = "owner/repo on GitHub, or a folder",
 		.Add_Btn             = "Add",
@@ -46,6 +47,7 @@ PLUGIN_STRINGS := [Locale][Plugin_Str]string{
 		.Update              = "Look for an update",
 		.Newest              = "%s is up to date",
 		.Remove              = "Remove",
+		.Review_Caution      = "Only allow plugins from people you trust, especially ones that run programs, MCP servers, or agent skills.",
 		.Allow               = "Allow",
 		.Ask_Agent           = "Ask an agent to check it",
 		.Version             = "Version %s",
@@ -98,6 +100,7 @@ PLUGIN_STRINGS := [Locale][Plugin_Str]string{
 	.ES = {
 		.Title               = "Complementos",
 		.Plugin              = "Complemento",
+		.Trust_Note          = "Crea tus propios complementos desde una carpeta o añade otros de GitHub. Los de otras personas ejecutan código de terceros: permite solo aquellos en los que confíes.",
 		.Add                 = "Añadir complemento",
 		.Add_Ph              = "propietario/repo de GitHub, o una carpeta",
 		.Add_Btn             = "Añadir",
@@ -110,6 +113,7 @@ PLUGIN_STRINGS := [Locale][Plugin_Str]string{
 		.Update              = "Buscar una actualización",
 		.Newest              = "%s está al día",
 		.Remove              = "Quitar",
+		.Review_Caution      = "Permite solo complementos de personas en las que confíes, en especial los que ejecutan programas, servidores MCP o habilidades de agentes.",
 		.Allow               = "Permitir",
 		.Ask_Agent           = "Pedir a un agente que lo revise",
 		.Version             = "Versión %s",
@@ -162,6 +166,7 @@ PLUGIN_STRINGS := [Locale][Plugin_Str]string{
 	.ZH = {
 		.Title               = "插件",
 		.Plugin              = "插件",
+		.Trust_Note          = "你可以从本地文件夹编写自己的插件，或从 GitHub 添加插件。来自他人的插件会运行第三方代码，请只允许你信任的插件。",
 		.Add                 = "添加插件",
 		.Add_Ph              = "GitHub 上的 owner/repo，或一个文件夹",
 		.Add_Btn             = "添加",
@@ -174,6 +179,7 @@ PLUGIN_STRINGS := [Locale][Plugin_Str]string{
 		.Update              = "检查更新",
 		.Newest              = "%s 已是最新版本",
 		.Remove              = "移除",
+		.Review_Caution      = "请只允许来自你信任的作者的插件，尤其是会运行程序、MCP 服务器或智能体技能的插件。",
 		.Allow               = "允许",
 		.Ask_Agent           = "让智能体检查",
 		.Version             = "版本 %s",
@@ -502,6 +508,7 @@ list_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw: f32, th: ^Theme, 
 	s := &g_plugin_set
 	loc := app.locale
 	y := y0
+	y += draw_text_wrapped(dl, pltr(loc, .Trust_Note), px, y, pw, 12.5, 18, th.text_muted) + 12
 	s.add_r, s.field_r, s.submit_r, s.cancel_r = {}, {}, {}, {}
 	if !s.form_open {
 		s.add_r = button(dl, px, y, pltr(loc, .Add), .Outline, th, mx, my, live)
@@ -644,7 +651,12 @@ review_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw: f32, th: ^Theme
 		y += 26
 		for f in r.audit.findings do y = line_draw(dl, plugin_finding_say(loc, f), f.risk >= .High, px, y, pw, th)
 	}
-	y += 18
+	if r.entry.source != PLUGIN_FROM_DIRI && (!r.entry.approved || r.changed) && r.audit.level != .Blocked {
+		y = para(dl, pltr(loc, .Review_Caution), px, y + 12, pw, th.text_muted)
+		y += 8
+	} else {
+		y += 18
+	}
 	x := px
 	if (!r.entry.approved || r.changed) && r.audit.level != .Blocked {
 		s.allow_r = button(dl, x, y, pltr(loc, .Allow), .Primary, th, mx, my, live)
