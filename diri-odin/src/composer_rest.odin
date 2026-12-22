@@ -43,6 +43,17 @@ split_pane_comp_h :: proc(sp: ^Split_Tab, vis: ^Split_Visual_State, pi: int, com
 	return pi == sp.focused || vis.pane_rest_h[pi] <= 0 ? comp_h : vis.pane_rest_h[pi]
 }
 
+// The model button of the chat in row `ai`: its own level and modes, not the focused chat's.
+rest_chip :: proc(app: ^App_State, ai: int, spec: Model_Spec) -> (chip: Model_Chip) {
+	active, id, id_len := app.active_agent, app.active_thread_id_buf, app.active_thread_id_len
+	app.active_agent = ai
+	app_set_active_thread_id(app, agent_id(&app.agents[ai])) // a chat is found by its id
+	chip = model_chip(spec, true)
+	app.active_agent, app.active_thread_id_buf, app.active_thread_id_len = active, id, id_len
+	chip.live = false // the live chip's motion is not this one's
+	return
+}
+
 composer_rest_draw :: proc(dl: ^Draw_List, app: ^App_State, pi, ai: int, live: ^Store_Thread, r: Rect, solid_over_blur: bool, th: ^Theme) {
 	edit_field, edit_r := g_edit.hit_field, g_edit.hit_r
 	footer, meter, armed := g_composer_footer, g_ctx_meter, g_sched_ui.armed
@@ -59,16 +70,12 @@ composer_rest_draw :: proc(dl: ^Draw_List, app: ^App_State, pi, ai: int, live: ^
 
 	f, atts := rest_field(app, pi, ai)
 	spec := model_spec_by_id(live != nil ? live.model_id : "")
-	active := app.active_agent
-	app.active_agent = ai // this chat's modes, not the focused one's
-	chip := model_chip(spec, true)
-	app.active_agent = active
-	chip.live = false // the live chip's motion is not this one's
+	chip := rest_chip(app, ai, spec)
 	empty := f.len == 0 && len(atts) == 0
 	busy := live != nil && (live.running || thread_enter_waits(live, spec, false))
 	hit: Composer_Voice_Hit
 	_, attach_r, mode_r, _ := draw_ff_input_message(
-		dl, r, f, tr(app.locale, busy ? .Followup_Placeholder : .Reply_Placeholder), model_trigger_label(spec), spec.logo_id,
+		dl, r, f, tr(app.locale, busy ? .Followup_Placeholder : .Reply_Placeholder), model_trigger_label(spec, live), spec.logo_id,
 		busy || (empty && group_any_typing(app, live)), false, false, 1, th, app.size_tier, -1e6, -1e6, true, nil,
 		atts, nil, &app.voice, &hit, solid_over_blur, chip,
 	)

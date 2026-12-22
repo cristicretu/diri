@@ -177,7 +177,7 @@ side_put :: proc(app: ^App_State, s: ^Side_Thread, i: int) {
 	it.asked_at = app.elapsed_sec
 	s.reveal = true
 	effort := Effort_Level.Default
-	if ti := store_find_thread(&app.client.state, s.tid); ti >= 0 do effort = effort_for_spec(model_spec_by_id(app.client.state.threads[ti].model_id))
+	if ti := store_find_thread(&app.client.state, s.tid); ti >= 0 do effort = chat_effort(&app.client.state.threads[ti], model_spec_by_id(app.client.state.threads[ti].model_id))
 	if !daemon_client_write_line(&app.client, side_ask_op(s, i, effort)) do it.error = strings.clone(SIDE_ASK_FAILED)
 }
 

@@ -715,7 +715,7 @@ limit_daemon_reopened :: proc(d: ^Daemon, tid: string) {
 limit_daemon_resume :: proc(d: ^Daemon, tidx: int, now: i64) {
 	th := &d.state.threads[tidx]
 	limit_on_launch(th)
-	spec := model_spec_by_id(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID)
+	spec := chat_spec(th) // chat_effort.odin
 	if live_choose(d, th, spec, "", false) == .Queue || th.archived || th.closed_bg || len(th.host) > 0 {
 		if daemon_find_job(d, th.id) < 0 do limit_daemon_tell_parent(d, tidx)
 		daemon_save_state(d)

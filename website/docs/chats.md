@@ -6,13 +6,13 @@
 
 Click the model's name in the message box. The agent's other models appear above it, and the logos beside it are your other agents. Point at a logo to see its models.
 
-Point at a model and a line appears beside its name. Click a spot on the line to take that model at that level of thinking, or click the name to keep the level shown. The levels depend on the model, Diri remembers the one you chose for each, and **Default** uses the agent's own setting.
+Point at a model and a line appears beside its name. Click a spot on the line to take that model at that level of thinking, or click the name to keep the level shown. The levels depend on the model, and **Default** uses the agent's own setting. The level holds for that chat only. New chats start at the one you last chose for the model on the home page.
 
 From the keyboard, type to search every agent's models. <kbd>↑</kbd> <kbd>↓</kbd> move between models, <kbd>←</kbd> <kbd>→</kbd> change the level, <kbd>Tab</kbd> goes to the next agent and <kbd>Return</kbd> takes the model.
 
 With Claude, **Code Mode** stands beside the model's name. Turn it on and Claude runs its tools from code, several at a time. It is set when a chat starts, so a chat that began without it doesn't show it.
 
-With Codex, **Persistent** and its speed stand after the level. With Persistent on, each message becomes the chat's goal and Codex keeps working, turn after turn, until it is done; Stop pauses it. The speed word turns on the faster speeds the model offers, such as **Fast**; point at it to see what that costs. Click it again for the next one, and once more for the standard speed. The speed you pick holds for every Codex chat. Persistent is set for each chat.
+With Codex, **Persistent** and its speed stand after the level. With Persistent on, each message becomes the chat's goal and Codex keeps working, turn after turn, until it is done; Stop pauses it. The speed word turns on the faster speeds the model offers, such as **Fast**; point at it to see what that costs. Click it again for the next one, and once more for the standard speed. Both are set for each chat; the speed picked on the home page is what new chats start with.
 
 Only agents installed on your Mac are listed. If you are signed out of one, its list says so, and clicking that line starts the sign-in.
 

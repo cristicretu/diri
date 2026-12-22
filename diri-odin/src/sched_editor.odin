@@ -234,7 +234,7 @@ sched_ed_begin :: proc(app: ^App_State, s: ^Sched_C) {
 			e.id_len = 0
 			cur_spec := model_current(app)
 			e.was_model = strings.clone(cur_spec.id, al)
-			e.was_effort = effort_for_spec(cur_spec)
+			e.was_effort = effort_current(app, cur_spec)
 			e.was_group = g_sched_ui.from_group >= 0 && g_sched_ui.from_group < app.group_count ? g_sched_ui.from_group : -1
 			e.rule = Sched_Rule{kind = .Weekly, days = SCHED_EVERY_DAY, minute = 9 * 60}
 		}
@@ -282,7 +282,7 @@ sched_ed_begin_template :: proc(app: ^App_State, idx: int) {
 		e.was_name = strings.clone(tpl.name, al)
 		e.was_prompt = strings.clone(tpl.prompt, al)
 		e.was_model = strings.clone(cur_spec.id, al)
-		e.was_effort = effort_for_spec(cur_spec)
+		e.was_effort = effort_current(app, cur_spec)
 		e.was_args = ""
 		e.was_gate_script = strings.clone(tpl.gate_script, al)
 		e.was_gate_timeout_s = sched_gate_timeout_clamp(tpl.gate_timeout_s)

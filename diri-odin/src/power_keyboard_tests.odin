@@ -192,9 +192,9 @@ test_effort_step_cycles_supported_levels_and_skips_unsupported :: proc(t: ^testi
 	// Unsupported model -> no-op.
 	no_eff := Model_Spec{id = "plain-model", provider = .Claude, efforts = {}}
 	effort_select(.Claude, .Default)
-	_, ch := effort_step(no_eff, 1)
+	_, ch := effort_step(&g_app, no_eff, 1)
 	testing.expect(t, !ch, "model without efforts is a no-op")
-	_, ch = effort_step(no_eff, -1)
+	_, ch = effort_step(&g_app, no_eff, -1)
 	testing.expect(t, !ch, "model without efforts decrease is a no-op")
 
 	// Model with Default + Low/Medium/High/Max.
@@ -206,23 +206,23 @@ test_effort_step_cycles_supported_levels_and_skips_unsupported :: proc(t: ^testi
 	effort_select(.Claude, .Default)
 
 	// Already at lowest (Default) -> decrease is no-op.
-	_, ch = effort_step(opus, -1)
+	_, ch = effort_step(&g_app, opus, -1)
 	testing.expect(t, !ch, "decrease at Default is no-op")
 
 	want_up := [?]Effort_Level{.Low, .Medium, .High, .Max}
 	for w in want_up {
-		got, ok := effort_step(opus, 1)
+		got, ok := effort_step(&g_app, opus, 1)
 		testing.expect(t, ok && got == w, "step up matches level")
 		testing.expect_value(t, effort_for_spec(opus), w)
 	}
 	// Already at Max -> increase is no-op.
-	_, ch = effort_step(opus, 1)
+	_, ch = effort_step(&g_app, opus, 1)
 	testing.expect(t, !ch, "increase at Max is no-op")
 
 	// Step back down to Default.
 	want_down := [?]Effort_Level{.High, .Medium, .Low, .Default}
 	for w in want_down {
-		got, ok := effort_step(opus, -1)
+		got, ok := effort_step(&g_app, opus, -1)
 		testing.expect(t, ok && got == w, "step down matches level")
 	}
 
@@ -234,9 +234,9 @@ test_effort_step_cycles_supported_levels_and_skips_unsupported :: proc(t: ^testi
 		default_effort = .Low,
 	}
 	effort_select(.Gemini, .Default)
-	got, ok := effort_step(variant, 1)
+	got, ok := effort_step(&g_app, variant, 1)
 	testing.expect(t, ok && got == .High, "variant steps from default_effort Low to High")
-	got, ok = effort_step(variant, -1)
+	got, ok = effort_step(&g_app, variant, -1)
 	testing.expect(t, ok && got == .Low, "variant steps back to Low")
 }
 

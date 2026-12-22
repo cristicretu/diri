@@ -61,6 +61,8 @@ store_thread_branch_clone :: proc(src: ^Store_Thread, keep: int, new_id, title: 
 		title      = strings.clone(title),
 		cwd        = strings.clone(src.cwd),
 		model_id   = strings.clone(src.model_id),
+		efforts    = strings.clone(src.efforts),
+		speed      = strings.clone(src.speed),
 		pinned     = false,
 		updated_at = diri_now_unix(),
 		perm_mode  = src.perm_mode, // a picked mode carries over; Unset keeps following the default (approvals.odin)
@@ -215,6 +217,7 @@ daemon_handle_branch_thread :: proc(d: ^Daemon, obj: json.Object) {
 		th := &d.state.threads[target]
 		mid := json_obj_str(obj, "model_id", "")
 		spec := model_spec_by_id(len(mid) > 0 ? mid : th.model_id)
+		spec.effort = chat_effort(th, spec) // chat_effort.odin
 		atts := daemon_extract_attachments(obj, context.temp_allocator)
 		daemon_launch_thread_turn(d, target, spec, prompt, "", atts, false)
 		return // launch saves + broadcasts

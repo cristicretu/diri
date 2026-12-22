@@ -428,7 +428,8 @@ list_chats :: proc(d: ^Daemon, l: ^Phone_List) {
 		strings.write_string(&sb, `,"model":{"id":`)
 		phone_json_str(&sb, th.model_id)
 		kv_str(&sb, "label", spec.label)
-		if eff := phone_effort(spec); eff != .Default do kv_str(&sb, "effort", effort_wire(eff))
+		// Default is said when a new chat would run at another level: the phone takes that one when nothing is.
+		if eff := phone_effort(&th, spec); eff != .Default || phone_effort(nil, spec) != .Default do kv_str(&sb, "effort", effort_key(eff))
 		strings.write_byte(&sb, '}')
 		kv_str(&sb, "permMode", perm_mode_wire(perm_mode_resolved(perm_mode_for_thread(&d.state, &th))))
 		if view.snoozed_until > now do fmt.sbprintf(&sb, `,"snoozedUntil":%d`, view.snoozed_until * 1000)

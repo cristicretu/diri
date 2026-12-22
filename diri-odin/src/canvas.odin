@@ -2532,8 +2532,10 @@ mini_chat :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics,
 	ck = fnv1(ck, u64(app.size_tier) << 16 | u64(app.locale) << 8 | (live_running ? 1 : 0))
 	ck = fnv1(ck, id_hash(spec.id))
 	ck = fnv1(ck, id_hash(spec.label))
+	chip := model_chip(spec)
+	chip.level = mln_level_in(live, spec)
 	_, levels := mln_steps(spec)
-	ck = fnv1(ck, u64(levels) << 8 | u64(mln_saved(spec))) // its level stands beside it (model_line.odin)
+	ck = fnv1(ck, u64(levels) << 8 | u64(chip.level)) // its level stands beside it (model_line.odin)
 	_, perm_lbl := perm_ui_label(app, live, spec.provider)
 	ck = fnv1(ck, id_hash(perm_lbl))
 	ck = fnv1(ck, u64(transmute(u32)ctx_meter_w(live)))
@@ -2561,7 +2563,7 @@ mini_chat :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics,
 		voice_hit: Composer_Voice_Hit
 		caret_was := g_caret_hidden
 		g_caret_hidden = true
-		_, _, mode_r, _ := draw_ff_input_message(dl, comp, field, tr(app.locale, .Reply_Placeholder), model_trigger_label(spec), spec.logo_id, live_running, true, false, 1, th, app.size_tier, -1e6, -1e6, true, &ime, nil, nil, &app.voice, &voice_hit, chip = model_chip(spec))
+		_, _, mode_r, _ := draw_ff_input_message(dl, comp, field, tr(app.locale, .Reply_Placeholder), model_trigger_label(spec, live), spec.logo_id, live_running, true, false, 1, th, app.size_tier, -1e6, -1e6, true, &ime, nil, nil, &app.voice, &voice_hit, chip = chip)
 		g_caret_hidden = caret_was
 		// The footer notes where its controls are, for clicks; a miniature's aren't clickable.
 		chip_r, chip_x_r, ctrl_r, meter := g_sched_ui.chip_r, g_sched_ui.chip_x_r, g_perm_ui.ctrl_r, g_ctx_meter

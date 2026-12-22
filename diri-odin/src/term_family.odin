@@ -248,6 +248,7 @@ fam_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) -> bool {
 		})
 		ti = 0
 	}
+	if !fresh && spec.effort == .Default do spec.effort = chat_effort(&d.state.threads[ti], spec) // chat_effort.odin
 	child := strings.clone(d.state.threads[ti].id, context.temp_allocator)
 	_ = daemon_submit(d, ti, spec, prompt, cwd, nil, is_new = fresh, by = parent) // never cuts off what it is doing
 	if split := json_obj_str(obj, "split", "none"); split != "none" && len(split) > 0 do daemon_broadcast_split_pane(d, split, child, parent)

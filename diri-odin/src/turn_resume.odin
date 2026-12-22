@@ -864,7 +864,7 @@ turn_resume_dispatch :: proc(d: ^Daemon, tidx: int, reason: Interrupt_Reason, ma
 	}
 
 	th := &d.state.threads[tidx]
-	spec := model_spec_by_id(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID)
+	spec := chat_spec(th) // chat_effort.odin
 	cwd := daemon_thread_cwd(d, th, "")
 	has_sid := len(thread_provider_sid(th, spec.provider)) > 0
 
