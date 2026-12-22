@@ -6065,10 +6065,19 @@ static DecodedImage decode_image_max(NSData *data, CGFloat max_side) {
     if (!img) return out;
     CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
     if (!cg) return out;
+    if (data_is_svg(data) || img.representations.firstObject.pixelsWide <= 0) {
+        // Drawn, not stored, pixels (SVG, PDF): as sharp as the largest it will show.
+        CGFloat k = max_side / fmax(fmax(img.size.width, img.size.height), 1.0);
+        NSRect big = NSMakeRect(0, 0, round(img.size.width * k), round(img.size.height * k));
+        CGImageRef sharp = [img CGImageForProposedRect:&big context:nil hints:nil];
+        if (sharp) cg = sharp;
+    }
     // Pixel size, not point size: a Retina screenshot keeps its full detail.
     CGFloat nat_w = (CGFloat)CGImageGetWidth(cg), nat_h = (CGFloat)CGImageGetHeight(cg);
     if (nat_w <= 0 || nat_h <= 0) return out;
-    CGFloat sc = fmin(1.0, max_side / fmax(nat_w, nat_h));
+    // More than the screen holds, for zooming in: a long page stays readable. 24 million pixels at
+    // most (about 128 MB with mips), while it is open.
+    CGFloat sc = fmin(1.0, fmin(16384.0 / fmax(nat_w, nat_h), sqrt(24e6 / (nat_w * nat_h))));
     int32_t pw = (int32_t)fmax(1.0, round(nat_w * sc)), ph = (int32_t)fmax(1.0, round(nat_h * sc));
     uint8_t *rgba = calloc((size_t)pw * (size_t)ph * 4, 1);
     if (!rgba) return out;
@@ -6146,6 +6155,32 @@ static NSData *zoom_image_data(NSString *source) {
     }
     NSString *path = [source hasPrefix:@"file://"] ? [[NSURL URLWithString:source] path] : source;
     return path ? [NSData dataWithContentsOfFile:path] : nil;
+}
+
+bool diri_os_clipboard_set_picture(const char *path) {
+    if (!path || !path[0]) return false;
+    @autoreleasepool {
+        NSString *ps = [NSString stringWithUTF8String:path];
+        NSData *data = ps ? zoom_image_data(ps) : nil;
+        NSImage *img = data.length > 0 ? [[NSImage alloc] initWithData:data] : nil;
+        if (!img) return false;
+        static const uint8_t png_sig[4] = {0x89, 'P', 'N', 'G'};
+        NSData *png = nil;
+        if (data.length > 4 && memcmp(data.bytes, png_sig, 4) == 0) {
+            png = data;
+        } else {
+            CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+            if (cg) png = [[[NSBitmapImageRep alloc] initWithCGImage:cg] representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        }
+        if (!png) return false;
+        // One item with both, so an app pastes one thing: the picture, or the file.
+        NSPasteboardItem *item = [[NSPasteboardItem alloc] init];
+        [item setData:png forType:NSPasteboardTypePNG];
+        if ([ps hasPrefix:@"/"]) [item setString:[NSURL fileURLWithPath:ps].absoluteString forType:NSPasteboardTypeFileURL];
+        NSPasteboard *pb = diri_pb();
+        [pb clearContents];
+        return [pb writeObjects:@[item]];
+    }
 }
 
 // 1 = ready (sizes out), 0 = loading, -1 = unavailable. NULL or "" releases the texture.

@@ -92,13 +92,17 @@ it_walk :: proc(home, video: string, reply := "") {
 	_ = os.make_directory_all(fmt.tprintf("%s/shots", home))
 	bytes, read_err := os.read_entire_file_from_path(len(reply) > 0 ? reply : video, context.temp_allocator)
 	if !it_check(read_err == nil, "%s is there", video) do return
-	if len(reply) == 0 do _ = os.write_entire_file(fmt.tprintf("%s/shots/checkout demo.mp4", home), bytes) // a space, and named from the session's folder
+	if len(reply) == 0 {
+		_ = os.write_entire_file(fmt.tprintf("%s/shots/checkout demo.mp4", home), bytes) // a space, and named from the session's folder
+		icon, _ := os.read_entire_file_from_path(#directory + "/../assets/icon.png", context.temp_allocator)
+		_ = os.write_entire_file(fmt.tprintf("%s/shots/after.png", home), icon)
+	}
 
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"version":1,"prefs":{{"onboarding_completed":true,"dark_mode":true,"ui_zoom":1.0,"sidebar_width":244.0,"alerts_on":false,"sounds_on":false,"default_model":"claude-opus-5-5","last_active_thread_id":"t-vid"}},"groups":[{{"name":"site","path":"%s"}}],"threads":[`, home)
 	fmt.sbprintf(&b, `{{"id":"t-vid","group_idx":0,"title":"%s","cwd":"%s","model_id":"claude-opus-5-5","last_provider":"claude","running":false,"updated_at":%d,"messages":[`, len(reply) > 0 ? "Before and after" : "Checkout demo", len(reply) > 0 ? video : home, diri_now_unix())
 	strings.write_string(&b, `{"from_user":true,"model_id":"claude-opus-5-5","text":"Show me how it looks now","steps":[]},{"from_user":false,"model_id":"claude-opus-5-5","text":`)
-	json_write_str(&b, len(reply) > 0 ? string(bytes) : "The address step now saves as you type. Here it is start to finish:\n\n![Checkout demo](shots/checkout demo.mp4)\n\nThe pause in the middle is the test card being declined, then retried.")
+	json_write_str(&b, len(reply) > 0 ? string(bytes) : "The address step now saves as you type. Here it is start to finish:\n\n![Checkout demo](shots/checkout demo.mp4)\n\nThe pause in the middle is the test card being declined, then retried.\n\n![The new icon](shots/after.png)")
 	strings.write_string(&b, `,"steps":[]}`)
 	for i in 0 ..< (len(reply) > 0 ? 0 : 12) do fmt.sbprintf(&b, `,{{"from_user":%v,"model_id":"claude-opus-5-5","text":"%s","steps":[]}}`, i % 2 == 0, i % 2 == 0 ? "And on a phone?" : "It stacks into one column under 480 points, with the total kept in view while the form scrolls under it.")
 	strings.write_string(&b, `]}]}`)
@@ -184,6 +188,25 @@ it_walk :: proc(home, video: string, reply := "") {
 	it_run(60)
 	_ = it_check(!g_zoom.active && g_ivid.open && !g_ivid.lent && !g_ivid.playing, "and comes back paused")
 	it_shot("5-back")
+
+	// Large, and on to the chat's picture: the video stops, and goes on from there when played again.
+	it_click(it_mid(g_ivid.bar.expand))
+	it_run(300)
+	if !it_check(zoom_is_open() && len(g_zoom.list) == 2, "‹ and › go through the video and the picture (%d)", len(g_zoom.list)) do return
+	it_shot("5b-large-again")
+	left := g_zoom.vid_time_ms
+	it_click(it_mid(g_zoom.next_r))
+	it_run(300)
+	_ = it_check(strings.has_suffix(g_zoom.path, "/shots/after.png") && !g_zoom.is_video, "› shows the picture (%s)", g_zoom.path)
+	_ = it_check(!g_ivid.open && !g_zoom.vid_opened && it_live() == 0, "and the video has stopped")
+	it_shot("5c-next")
+	it_frame({Event{kind = .Key_Down, key = .Escape}})
+	for _ in 0 ..< 200 do if g_zoom.active do it_frame()
+	it_run(60)
+	_ = it_check(!g_zoom.active && !g_ivid.open && it_live() == 0, "back in the chat nothing plays")
+	it_click(it_mid(g_ivid.seen[0].r))
+	it_run(300)
+	_ = it_check(g_ivid.open && g_ivid.time_ms >= left - 60, "it goes on from where it was large (%v, was %v)", g_ivid.time_ms, left)
 
 	// Out of view the player is closed; the video goes on from the same place when played again.
 	at := g_ivid.time_ms

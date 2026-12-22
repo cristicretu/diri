@@ -75,6 +75,8 @@ File_Doc :: struct {
 	saved_id:  u64, // fd_state_id when last loaded or saved
 	next_id:   u64,
 	read_only: bool,
+	reading:   bool, // Markdown shown formatted (file_reading.odin)
+	repainted: bool, // a picture that changed on disk while it was open: the atlas still has the old one
 	indent:    string, // "\t" or spaces: one level, detected on load
 	allocator: runtime.Allocator,
 	scratch:   [dynamic]Syn_Span,
@@ -125,7 +127,6 @@ FILE_IMAGE_EXTS :: [?]string{"png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", 
 FILE_HTML_EXTS  :: [?]string{"html", "htm"}
 FILE_VIDEO_EXTS :: [?]string{"mp4", "mov", "m4v", "webm", "mkv", "avi", "ogv", "mpg", "mpeg", "wmv", "flv", "3gp"}
 
-@(private = "file")
 file_ext_lower :: proc(path: string, buf: []u8) -> (string, bool) {
 	dot := strings.last_index_byte(path, '.')
 	slash := max(strings.last_index_byte(path, '/'), strings.last_index_byte(path, '\\'))
@@ -160,13 +161,16 @@ file_is_video_path :: proc(path: string) -> bool {
 	return false
 }
 
-// Local HTML pages and videos launch in the system's default app (browser / video player)
-// instead of opening in the Files pane. An explicit line reference in an HTML file still
-// opens in the code editor at that line.
-file_opens_externally :: proc(path: string, line: i32 = 0) -> bool {
-	if file_is_video_path(path) do return true
-	if line == 0 && file_is_html_path(path) do return true
-	return false
+file_is_pdf_path :: proc(path: string) -> bool {
+	buf: [8]u8
+	low, ok := file_ext_lower(path, buf[:])
+	return ok && low == "pdf"
+}
+
+file_is_markdown_path :: proc(path: string) -> bool {
+	buf: [8]u8
+	low, ok := file_ext_lower(path, buf[:])
+	return ok && (low == "md" || low == "markdown" || low == "mdx")
 }
 
 fd_looks_binary :: proc(data: []u8) -> bool {

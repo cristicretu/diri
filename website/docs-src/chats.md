@@ -75,6 +75,17 @@ Drag files onto the chat, paste them with <kbd>⌘</kbd><kbd>V</kbd>, or use **A
 
 Click the microphone to dictate. Words appear as you speak. The tick keeps them, and the cross or <kbd>Esc</kbd> puts the box back as it was.
 
+## Open what the agent mentions
+
+Click a file, picture or link in a chat. What you work in opens on the right, and what you look at opens over the chat.
+
+- **Code and text** open in **All files**, at the line when the agent names one. Markdown shows formatted, and the `<>` button switches to its source.
+- **Pictures and videos** open over the chat. Pinch, or hold <kbd>⌘</kbd> and scroll, to zoom a picture. <kbd>←</kbd> and <kbd>→</kbd> go through the chat's pictures, and <kbd>Esc</kbd> closes it.
+- **A video shown in a reply** plays where it is, on a Mac. Drag along its timeline to move through it, or click the button in its lower right corner to open it over the chat.
+- **Pages, PDFs and `localhost` links** open in a browser beside the chat. Other links open in your usual browser.
+
+Hold <kbd>⌘</kbd> as you click to use the default app instead. Right-click a file for **Show in Finder** and **Copy path**.
+
 ## Edit, retry, fork and revert
 
 Hover a message, or right-click it, once the agent has stopped.

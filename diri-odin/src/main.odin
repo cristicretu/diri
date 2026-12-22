@@ -190,7 +190,7 @@ Ctx_Target_Kind :: enum {
 	Island,       // canvas_menu.odin: a project's island on the canvas; target_idx = its group (-1: no project)
 	Split,        // the focused pane of a split; target_idx = the split
 	Split_Whole,  // a split, by its map (split_motion.odin); target_idx = the split
-	File_Link,    // chat file link present in the session's diff
+	File_Link,    // a file in the chat: a link to it or a picture (file_open.odin)
 	Move_Targets, // memory popover: Move to <host> target picker (machine_move.odin)
 }
 
@@ -236,6 +236,9 @@ Ctx_Action :: enum {
 	Split_Turn,         // a whole split: side by side or stacked (split_motion.odin)
 	Split_Apart,        // a whole split: every session on its own
 	Open_In_Diff,       // chat file link present in the session's diff
+	File_Default_App,   // file_open.odin: these three
+	File_Reveal,
+	File_Copy_Path,
 }
 
 CTX_MENU_MAX :: 16
@@ -3075,19 +3078,9 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 	case .None:
 		return 0
 	case .Message:
-		if g_ctx_file_diff.valid {
-			out[0] = Ctx_Menu_Item{.Open_In_Diff, "Open in diff", false, 0}
-			tmp: [CTX_MENU_MAX]Ctx_Menu_Item
-			mn := msg_actions_ctx_items(app, &tmp)
-			keep := min(mn, CTX_MENU_MAX - 1)
-			for i in 0 ..< keep do out[1 + i] = tmp[i]
-			return 1 + keep
-		}
 		return msg_actions_ctx_items(app, out)
 	case .File_Link:
-		if !g_ctx_file_diff.valid do return 0
-		out[0] = Ctx_Menu_Item{.Open_In_Diff, "Open in diff", false, 0}
-		return 1
+		return ctx_file_items(app, out) // file_open.odin
 	case .Move_Targets:
 		move_ctx_items(app, app.ctx_menu.target_idx, out[:], &n)
 		return n
@@ -3218,6 +3211,12 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 		if app.ctx_menu.target_kind == .Group do sbo_group_reset(app, app.ctx_menu.target_idx)
 	case .Move_Session:
 		if app.ctx_menu.target_kind == .Agent || app.ctx_menu.target_kind == .Move_Targets do _ = move_start(app, app.ctx_menu.target_idx, arg)
+	case .File_Default_App:
+		ctx_file_run(app, .Default_App)
+	case .File_Reveal:
+		ctx_file_run(app, .Reveal)
+	case .File_Copy_Path:
+		ctx_file_run(app, .Copy_Path)
 	case .Open_In_Diff:
 		if g_ctx_file_diff.valid {
 			diff_view_open_changes_file(
@@ -4710,6 +4709,7 @@ app_frame :: proc "c" (
 		if rename_event(&g_app, ev) do continue // session_rename.odin: the name being edited comes first
 		if fam_ask_field_event(&g_app, ev) do continue // family_ask.odin: so does an answer being typed in its card
 		if layers_open_event(&g_app, ev, cev.y) do continue // layers.odin: a thumbnail, ⌘T, ⌘Y
+		if ev.kind == .Magnify && layer_at(&g_app, ev.x, ev.y) == .Sheet && diff_view_event(&g_app, ev) do continue // a pinch on a picture in Files is the picture's
 		if canvas_event(&g_app, ev, cfr) { // canvas.odin: pinch, pan and keys over the plane of sessions
 			if canvas_take_menu() { // canvas_menu.odin: a tile's or an island's menu, opened as the sidebar opens its own
 				ctx_count = build_ctx_menu_items(&g_app, &ctx_items)
@@ -4732,7 +4732,21 @@ app_frame :: proc "c" (
 		if !on_peek && !is_home && !active_no_composer && cgo_event(&g_app, active_live, ev) do continue // composer_go.odin: the box or a waiting message is being held
 		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
 		if !on_peek && annot_event(&g_app, ev) do continue // browser_annotate.odin: marks on a page
-		if !on_peek && diff_view_event(&g_app, ev) do continue
+		if !on_peek && diff_view_event(&g_app, ev) {
+			if ctx_file_take_menu(&g_app, ev) {
+				ctx_count = build_ctx_menu_items(&g_app, &ctx_items)
+				if ctx_count > 0 {
+					ctx_h = f32(ctx_count) * 30.0 + 12.0
+					ctx_x = clamp(ev.x, 8.0, max(8.0, width - ctx_w - 8.0))
+					ctx_y = clamp(ev.y, 8.0, max(8.0, height - ctx_h - 8.0))
+					ctx_popup_r = Rect{ctx_x, ctx_y, ctx_w, ctx_h}
+					if behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_CONTEXT_MENU, kind = .Dropdown, bounds = ctx_popup_r, roving_count = i32(ctx_count), roving_index = 0}) {
+						trigger_overlay_entrance(&g_app)
+					}
+				}
+			}
+			continue
+		}
 		if !on_peek && sched_event(&g_app, ev) do continue // schedules_ui.odin
 		if !on_peek && !is_home && !active_no_composer && active_live != nil && layer_at(&g_app, ev.x, ev.y) == .Sheet && !(active_si >= 0 && ev.kind == .Mouse_Down && split_hover_seams(&g_app.split_vis, ev.x, ev.y, (ev.mods & MOD_ALT) != 0) > 0) && (turn_open_event(&g_app, active_live, ev, cev, chat_vp) || turn_pages_event(&g_app, active_live, ev, cev, chat_vp)) do continue // turn_pages.odin
 		#partial switch ev.kind {
@@ -5098,13 +5112,16 @@ app_frame :: proc "c" (
 					}
 				}
 			} else if layer_at(&g_app, ev.x, ev.y) == .Sheet && !is_home {
-				// Check if right-clicking a clickable chat file link that exists in the current session's diff.
+				// A file's name or picture in the chat: what can be done with the file (file_open.odin).
 				g_ctx_file_diff = {}
-				if !active_no_composer {
+				g_ctx_file = {}
+				if t := zoom_thumb_at(cev.x, cev.y); t != nil do ctx_file_set(zoom_thumb_path(t), "")
+				if !active_no_composer && !g_ctx_file.valid {
 					for li in 0 ..< g_app.words_wi.link_count {
 						lk := g_app.words_wi.links[li]
-						if !rect_contains(lk.r, cev.x, cev.y) || !file_link_is_local(lk.url) do continue
+						if !rect_contains(lk.r, cev.x, cev.y) || !ctx_file_is(lk.url) do continue
 						link_cwd, _ := prt_thread_location(&g_app)
+						ctx_file_set(lk.url, link_cwd)
 						if mp, sc, ok := diff_session_find_file(link_cwd, active_tid, lk.url); ok {
 							g_ctx_file_diff.valid = true
 							ws_set(g_ctx_file_diff.cwd_buf[:], &g_ctx_file_diff.cwd_len, link_cwd)
@@ -5114,8 +5131,8 @@ app_frame :: proc "c" (
 						break
 					}
 				}
-				msg_row := msg_actions_row_at(&g_app, cev.x, cev.y)
-				if msg_row >= 0 || g_ctx_file_diff.valid {
+				msg_row := g_ctx_file.valid ? -1 : msg_actions_row_at(&g_app, cev.x, cev.y)
+				if msg_row >= 0 || g_ctx_file.valid {
 					g_app.ctx_menu = Ctx_Menu_State{
 						target_kind = msg_row >= 0 ? .Message : .File_Link,
 						target_idx  = msg_row,
@@ -6614,24 +6631,24 @@ app_frame :: proc "c" (
 						break
 					}
 				}
-				// 2. Markdown images open like attachments. Modified clicks still follow the link.
+				// 2. Links, by what they point at (file_open.odin). ⌘ opens outside Diri.
 				if !handled_chat {
 					for li in 0 ..< g_app.words_wi.link_count {
 						lk := g_app.words_wi.links[li]
 						if rect_contains(lk.r, cev.x, cev.y) {
-							if lk.image.w > 0 && ev.mods == 0 {
-								zoom_open_image(lk.url, ZOOM_KEY_MARKDOWN | u64(li), lk.image, false, 10, chat_vp)
+							outside := ev.mods & MOD_CMD != 0
+							vid := file_is_video_path(lk.url)
+							if lk.image.w > 0 && ev.mods == 0 && (!vid || file_is_playable_video(lk.url)) {
+								zoom_open_image(lk.url, ZOOM_KEY_MARKDOWN | u64(li), lk.image, false, 10, chat_vp, vid)
 							} else if cua_rec_is_url(lk.url) {
 								_ = cua_rec_modal_open(&g_app, cua_rec_id_from_url(lk.url), width, height)
 							} else if file_link_is_local(lk.url) {
-								// A file in the project opens in the Files pane at its line (file_links.odin);
-								// anything else local still goes to the default app.
 								link_cwd, _ := prt_thread_location(&g_app)
-								if !file_link_open(&g_app, lk.url, link_cwd, .Open_Url) && !strings.has_prefix(lk.url, FILE_LINK_SCHEME) {
+								if !file_link_open(&g_app, lk.url, link_cwd, .Open_Url, act = outside ? .Default_App : .Open, from = lk.r) && !strings.has_prefix(lk.url, FILE_LINK_SCHEME) {
 									diri_os_open_url(strings.clone_to_cstring(lk.url, context.temp_allocator))
 								}
 							} else {
-								open_clicked_link(lk.url, ev.mods)
+								page_link_open(&g_app, lk.url, ev.mods, outside)
 							}
 							handled_chat = true
 							break
@@ -7949,6 +7966,8 @@ app_frame :: proc "c" (
 	} else if rename_cursor_at(raw_mx, raw_my) || (!blocked && chat_find_cursor_at(mx, my)) || (!blocked && diff_view_ibeam_at(&g_app, mx, my)) {
 		cursor = .IBeam
 	} else if msg_rail_hov {
+		cursor = .Pointer
+	} else if !blocked && diff_view_pointer_at(&g_app, mx, my) {
 		cursor = .Pointer
 	} else if !blocked && sched_on && rect_contains(sheet, mx, my) && !rect_contains(sb_toggle_r, mx, my) {
 		cursor = sched_page_cursor(&g_app, mx, my)

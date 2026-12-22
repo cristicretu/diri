@@ -175,19 +175,22 @@ ivid_start :: proc(key: u64, path: string) {
 	ivid_play(true)
 }
 
-// Closes the player, unless the large view has it, and keeps the place.
+// Closes the player, unless the large view has it.
 ivid_stop :: proc() {
 	if !g_ivid.open || g_ivid.lent do return
-	spot := &g_ivid.spots[g_ivid.spot_at]
-	for &s in g_ivid.spots do if s.key == g_ivid.key do spot = &s
-	if spot.key != g_ivid.key do g_ivid.spot_at = (g_ivid.spot_at + 1) % len(g_ivid.spots)
-	spot^ = {g_ivid.key, g_ivid.time_ms < g_ivid.dur_ms - 250 ? g_ivid.time_ms : 0} // played to the end: from the start
 	diri_os_video_close()
 	ivid_forget()
 }
 
-// The player went to something else.
+// The player is closed, or went to something else: the large view, on to the chat's next picture. The
+// place is kept.
 ivid_forget :: proc() {
+	if !g_ivid.open do return
+	at := g_ivid.lent ? g_zoom.vid_time_ms : g_ivid.time_ms
+	spot := &g_ivid.spots[g_ivid.spot_at]
+	for &s in g_ivid.spots do if s.key == g_ivid.key do spot = &s
+	if spot.key != g_ivid.key do g_ivid.spot_at = (g_ivid.spot_at + 1) % len(g_ivid.spots)
+	spot^ = {g_ivid.key, at < g_ivid.dur_ms - 250 ? at : 0} // played to the end: from the start
 	g_ivid.open, g_ivid.lent, g_ivid.playing, g_ivid.scrubbing = false, false, false, false
 }
 
@@ -226,9 +229,10 @@ ivid_frame_begin :: proc() {
 }
 
 // The video at `r` of a reply. `uv`: its first frame in the image atlas; nil while it is being read.
-ivid_draw :: proc(dl: ^Draw_List, r: Rect, path: string, key: u64, uv: ^[4]f32, th: ^Theme, mx, my: f32) {
+// False: outside a chat, as in a Markdown file, it only looks like one.
+ivid_draw :: proc(dl: ^Draw_List, r: Rect, path: string, key: u64, uv: ^[4]f32, th: ^Theme, mx, my: f32) -> (live: bool) {
 	key := (key ~ g_media.pane * 0x9E3779B97F4A7C15) & ~ZOOM_KEY_KIND | ZOOM_KEY_MARKDOWN
-	live := key != ZOOM_KEY_MARKDOWN && g_media.vp.w > 0
+	live = key != ZOOM_KEY_MARKDOWN && g_media.vp.w > 0
 	hit := live ? rect_intersect(r, g_media.vp) : Rect{}
 	if dl.clip.w < 0 || dl.clip.h < 0 do hit = {}
 	else if dl.clip.w > 0 && dl.clip.h > 0 && hit.w > 0 do hit = rect_intersect(hit, dl.clip)
@@ -276,6 +280,7 @@ ivid_draw :: proc(dl: ^Draw_List, r: Rect, path: string, key: u64, uv: ^[4]f32, 
 		br := Rect{r.x + IVID_BAR_INSET, r.y + r.h - IVID_BAR_H - IVID_BAR_INSET, r.w - IVID_BAR_INSET * 2, IVID_BAR_H}
 		g_ivid.bar = video_bar_draw(dl, br, {g_ivid.playing || g_ivid.scrubbing && g_ivid.resume, g_ivid.muted, g_ivid.scrubbing, g_ivid.time_ms, g_ivid.dur_ms}, a, mx, my, true)
 	}
+	return
 }
 
 // Once everything is drawn. True while it needs another frame.
