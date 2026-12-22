@@ -9,8 +9,28 @@ package diri
 // overlay closes, diri_os_browser_set_frame shows the live view again and gives back its focus.
 
 // Kind-4 quad: samples the browser snapshot texture (shader.metal, texture(2)).
-draw_browser_snapshot :: proc(dl: ^Draw_List, r: Rect) {
+// `left`, `right`: its bottom corners that are the sheet's, and round (sheet_edge.odin).
+draw_browser_snapshot :: proc(dl: ^Draw_List, r: Rect, left := false, right := false) {
+	if !left && !right {
+		snapshot_part(dl, r, 0)
+		return
+	}
+	old := dl.clip
+	defer dl.clip = old
+	rad := SHEET_RADIUS - 1
+	mid := r.w * 0.5
+	parts := [3]Rect{{r.x, r.y, r.w, r.h - rad}, {r.x, r.y + r.h - rad, mid, rad}, {r.x + mid, r.y + r.h - rad, r.w - mid, rad}}
+	for p, i in parts {
+		dl.clip = old
+		_ = clip_push(dl, p)
+		snapshot_part(dl, r, (i == 1 && left) || (i == 2 && right) ? rad : 0)
+	}
+}
+
+@(private = "file")
+snapshot_part :: proc(dl: ^Draw_List, r: Rect, radius: f32) {
 	draw_push(dl, Quad{
+		corner_radius = radius,
 		x = r.x, y = r.y, w = r.w, h = r.h,
 		r = 1, g = 1, b = 1, a = 1,
 		kind = 4,
@@ -21,7 +41,7 @@ draw_browser_snapshot :: proc(dl: ^Draw_List, r: Rect) {
 // Presents a browser pane that an overlay covers this frame. While the snapshot is pending the live
 // view stays up (its slot is kept in the visible list); once ready the snapshot is drawn instead.
 // Returns what is there: 0 the live view still, 1 the snapshot, -1 nothing.
-browser_present_obscured :: proc(dl: ^Draw_List, slot: i32, r: Rect, vis_slots: ^[4]i32, vis_n: ^int) -> (shown: i32) {
+browser_present_obscured :: proc(dl: ^Draw_List, slot: i32, r: Rect, left, right: bool, vis_slots: ^[4]i32, vis_n: ^int) -> (shown: i32) {
 	if slot < 0 do return -1
 	shown = diri_os_browser_obscure(slot)
 	switch shown {
@@ -33,7 +53,7 @@ browser_present_obscured :: proc(dl: ^Draw_List, slot: i32, r: Rect, vis_slots: 
 			vis_n^ += 1
 		}
 	case 1:
-		draw_browser_snapshot(dl, r)
+		draw_browser_snapshot(dl, r, left, right)
 	}
 	return
 }

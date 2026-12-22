@@ -5,6 +5,7 @@
 // support for single-tab + up to 4 side-by-side Dia split panes.
 
 #import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
 #include <dlfcn.h>
 #include <math.h>
@@ -47,6 +48,7 @@ void diri_os_browser_stop(int32_t slot);
 void diri_os_browser_go_back(int32_t slot);
 void diri_os_browser_go_forward(int32_t slot);
 void diri_os_browser_set_frame(int32_t slot, float x, float y, float w, float h, bool visible);
+void diri_os_browser_set_corners(int32_t slot, float radius, bool left, bool right); // the page's bottom corners
 void diri_os_browser_hide_all(void);
 void diri_os_browser_hide_all_except(
     int32_t active_slot_a,
@@ -809,6 +811,24 @@ void diri_os_browser_set_frame(int32_t slot, float x, float y, float w, float h,
         }
         browser_slot_end_obscure(slot, true);
     }
+}
+
+void diri_os_browser_set_corners(int32_t slot, float radius, bool left, bool right) {
+    if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active) return;
+    WKWebView *wv = g_browser_slots[slot].web_view;
+    if (!wv) return;
+    wv.wantsLayer = YES;
+    CALayer *l = wv.layer;
+    // WKWebView is flipped, so its layer's MaxY is the bottom.
+    CACornerMask mask = (left ? kCALayerMinXMaxYCorner : 0) | (right ? kCALayerMaxXMaxYCorner : 0);
+    CGFloat r = mask ? (CGFloat)(radius * diri_os_get_ui_zoom()) : 0;
+    if (l.cornerRadius == r && (!mask || l.maskedCorners == mask)) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    l.cornerRadius = r;
+    if (mask) l.maskedCorners = mask;
+    l.masksToBounds = r > 0;
+    [CATransaction commit];
 }
 
 bool diri_os_browser_get_state(int32_t slot, DiriBrowserState *out_state) {

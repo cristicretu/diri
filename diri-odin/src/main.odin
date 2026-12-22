@@ -7114,6 +7114,10 @@ app_frame :: proc "c" (
 		draw_surface(&dl, sheet_drawn_rect(sheet, width, height), 1, 14.0, &th, 0)
 		old := clip_push(&dl, sheet)
 		defer dl.clip = old
+		edge_on := active_si < 0 || g_app.split_vis.gap_sp.value <= 0 // panes in hand are cards, apart from the sheet
+		edge_r, edge_q0 := sheet_inside(sheet, width, height), dl.count
+		if edge_on do _ = clip_push(&dl, edge_r) // sheet_edge.odin: a tab never covers the sheet's outline
+		defer if edge_on do sheet_round_fills(&dl, edge_q0, edge_r)
 
 		if active_si >= 0 {
 			// ── Dia Multi-Pane Split Workspace (right / below tree of panes, split_panes.odin) ────
@@ -7170,16 +7174,18 @@ app_frame :: proc "c" (
 					b_geom, b_anim := draw_browser_toolbar(&dl, p_br_vp, bt, is_foc && !blocked, &th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
 					anim |= b_anim
 					if is_foc do g_app.browser_tb_geom = b_geom
-					page_r := (bt != nil && bt.vp_preset != .Fill) ? b_geom.page_r : seam_page_rect(b_geom.webview_r, sheet) // clear of the dividers (seams.odin)
+					page_r := (bt != nil && bt.vp_preset != .Fill) ? b_geom.page_r : sheet_page_rect(b_geom.webview_r, sheet, width, height) // sheet_edge.odin
+					page_bl, page_br := sheet_page_corners(page_r, sheet, width, height)
 					if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !p_away && page_r.w > 16.0 && page_r.h > 16.0 {
 						diri_os_browser_set_frame(bt.native_slot, page_r.x, page_r.y, page_r.w, page_r.h, true)
+						diri_os_browser_set_corners(bt.native_slot, SHEET_RADIUS - 1, page_bl, page_br)
 						tip_page_shown(page_r)
 						if vis_browser_n < 4 {
 							vis_browser_slots[vis_browser_n] = bt.native_slot
 							vis_browser_n += 1
 						}
 					} else if bt != nil && browser_tab_shows_page(bt) && p_away && page_r.w > 16.0 && page_r.h > 16.0 {
-						shown := browser_present_obscured(&dl, bt.native_slot, page_r, &vis_browser_slots, &vis_browser_n)
+						shown := browser_present_obscured(&dl, bt.native_slot, page_r, page_bl, page_br, &vis_browser_slots, &vis_browser_n)
 						anim |= annot_draw(&dl, bt, page_r, shown, &th, mx, my, blocked, out_ime_rect) // browser_annotate.odin
 					}
 					continue
@@ -7403,7 +7409,8 @@ app_frame :: proc "c" (
 			if !split_moving(vis) do split_draw_dividers(&dl, sp, vis, &th) // over the panes' edges
 			_ = privacy_toolbar_draw(&dl, &g_app, vis.corner_r.x - 6.0, sheet.y, hdr_h, &th, mx, my, blocked) // privacy_mode.odin
 			// Dim the panes that don't have focus so the active one reads at a glance. The veil is the
-			// sheet's own rounded shape clipped to each pane, so outer corners stay round and seams stay square.
+			// sheet's own rounded shape, inside its hairline, clipped to each pane: outer corners stay round,
+			// seams stay square, and the sheet's edge is one line across every pane.
 			if sp.pane_count > 1 {
 				veil := surface_color(&th, 1)
 				veil[3] = th.dark ? 0.38 : 0.32
@@ -7412,7 +7419,7 @@ app_frame :: proc "c" (
 					if pi == sp.focused || !vis.pane_on[pi] || split_pane_apart(vis, sp, pi) do continue
 					dl.clip = clip_old
 					_ = clip_push(&dl, vis.pane_rects[pi])
-					draw_rect(&dl, sheet_drawn_rect(sheet, width, height), veil, 14.0)
+					draw_rect(&dl, edge_r, veil, SHEET_RADIUS - 1)
 				}
 				dl.clip = clip_old
 			}
@@ -7437,17 +7444,19 @@ app_frame :: proc "c" (
 				b_geom, b_anim := draw_browser_toolbar(&dl, term_vp, bt, !blocked, &th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
 				anim |= b_anim
 				g_app.browser_tb_geom = b_geom
-				page_r := b_geom.page_r
+				page_r := (bt != nil && bt.vp_preset != .Fill) ? b_geom.page_r : sheet_page_rect(b_geom.webview_r, sheet, width, height) // sheet_edge.odin
+				page_bl, page_br := sheet_page_corners(page_r, sheet, width, height)
 				p_away := browser_obscured || annot_covers(bt)
 				if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !p_away && page_r.w > 16.0 && page_r.h > 16.0 {
 					diri_os_browser_set_frame(bt.native_slot, page_r.x, page_r.y, page_r.w, page_r.h, true)
+					diri_os_browser_set_corners(bt.native_slot, SHEET_RADIUS - 1, page_bl, page_br)
 					tip_page_shown(page_r)
 					if vis_browser_n < 4 {
 						vis_browser_slots[vis_browser_n] = bt.native_slot
 						vis_browser_n += 1
 					}
 				} else if bt != nil && browser_tab_shows_page(bt) && p_away && page_r.w > 16.0 && page_r.h > 16.0 {
-					shown := browser_present_obscured(&dl, bt.native_slot, page_r, &vis_browser_slots, &vis_browser_n)
+					shown := browser_present_obscured(&dl, bt.native_slot, page_r, page_bl, page_br, &vis_browser_slots, &vis_browser_n)
 					anim |= annot_draw(&dl, bt, page_r, shown, &th, mx, my, blocked, out_ime_rect) // browser_annotate.odin
 				}
 			} else if active_is_phone {
@@ -7719,11 +7728,6 @@ app_frame :: proc "c" (
 			home_send_mark_hi(&dl, is_home && active_si < 0)
 			if !is_home do msg_edit_draw_banner(&dl, comp_r, &th, mx, my, blocked)
 			if comp_pane_vis {
-				// A scrolled chat blurs the sheet's edge away along its own top (composer_blur.odin); the pane's
-				// stays, so put the chat's back: one line across both.
-				edge_clip := clip_push(&dl, Rect{chat_sheet.x, sheet.y, chat_sheet.w, hdr_h})
-				draw_rect(&dl, sheet_drawn_rect(sheet, width, height), Color{}, 14.0, th.border, 1.0)
-				dl.clip = edge_clip
 				cua_computer_draw_pane(&dl, &th, active_tid, comp_pane_r, hdr_h, toolbar_corner_rect(sheet, width, sb_toggle_r, hdr_cy), mx, my, blocked)
 			}
 			}

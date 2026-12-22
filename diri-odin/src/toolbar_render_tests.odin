@@ -157,6 +157,18 @@ test_toolbar_render :: proc(t: ^testing.T) {
 	tr_png(t, out, "mac-left-split")
 	free_all(context.temp_allocator)
 
+	// One chat scrolled, the other at its top: the sheet's edge runs unbroken across both.
+	for x, i in ([2]f32{560, 1000}) {
+		up := [1]Event{{kind = .Scroll, x = x, y = 320, dy = i == 0 ? 74 : 4000}}
+		tr_frame(up[:])
+	}
+	for dark in ([2]bool{false, true}) {
+		g_app.dark_mode = dark
+		for _ in 0 ..< 40 do tr_frame()
+		tr_png(t, out, dark ? "mac-split-scrolled-dark" : "mac-split-scrolled-light")
+	}
+	free_all(context.temp_allocator)
+
 	// The Computer pane beside the chat, showing the picture just drawn (cua_computer_view.odin).
 	g_app.splits = {}
 	select_agent(&g_app, find_agent_idx_by_id(&g_app, "t-a"))
@@ -185,4 +197,112 @@ test_toolbar_render :: proc(t: ^testing.T) {
 			free_all(context.temp_allocator)
 		}
 	}
+
+	// Every other kind of tab, alone and right of a scrolled chat: the sheet's edge is whole round each.
+	cua_computer_close()
+	if g_app.sidebar_side != .Left do toggle_sidebar_side(&g_app)
+	tr_tabs(t, out, home)
+}
+
+@(private = "file")
+tr_tabs :: proc(t: ^testing.T, out, home: string) {
+	prev_data_dir := g_test_data_dir
+	g_test_data_dir = fmt.aprintf("%s/.diri-odin", home)
+	defer {delete(g_test_data_dir); g_test_data_dir = prev_data_dir}
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "t-a"))
+
+	ids: [5]string
+	names := [5]string{"terminal", "note", "browser", "phone", "changes"}
+	take :: proc(idx: int) -> string {return idx >= 0 ? strings.clone(agent_id(&g_app.agents[idx])) : ""}
+	defer for id in ids do delete(id)
+
+	ti := alloc_agent_at_front(&g_app)
+	g_app.agents[ti] = Agent_Thread{data = Terminal_Data{slot = 0, agent = .Shell}, group = 0, sort_ts = diri_now_unix()}
+	a := &g_app.agents[ti]
+	a.id_len = copy(a.id_buf[:], "tr-term")
+	a.title_len = copy(a.title_buf[:], "Shell")
+	g_app.terms[0] = term_session_create(100, 30, true)
+	defer {term_session_destroy(g_app.terms[0]); g_app.terms[0] = nil}
+	files := [8]string{"cart/total.test.ts", "cart/discounts.test.ts", "checkout/address.test.ts", "checkout/payment.test.ts", "checkout/summary.test.ts", "orders/history.test.ts", "orders/refund.test.ts", "ui/button.test.ts"}
+	term_feed(g_app.terms[0], transmute([]u8)string("~/acme/web > pnpm test\r\n\r\n"))
+	for f, i in files do term_feed(g_app.terms[0], transmute([]u8)fmt.tprintf(" \x1b[32m✓\x1b[0m src/%s \x1b[90m(%d tests) %dms\x1b[0m\r\n", f, 4 + i * 3 % 7, 12 + i * 17 % 40))
+	term_feed(g_app.terms[0], transmute([]u8)string("\r\n\x1b[30;42m PASS \x1b[0m 8 files, 53 tests\r\n\r\n~/acme/web > "))
+	ids[0] = strings.clone("tr-term")
+
+	ids[1] = take(create_note_session(&g_app, 0, title_fallback = "Checkout notes", show = false))
+	if ed := app_note_for_agent(&g_app, find_agent_idx_by_id(&g_app, ids[1])); ed != nil {
+		note_doc_from_markdown(&ed.doc, "The total wraps under the button on small phones.\n\n- [x] Keep the total on one line\n- [ ] Shorten long product names\n\n## Next\n\n- Ask support how often refunds come up\n- Try the summary above the address\n")
+	}
+	ids[2] = take(create_browser_session(&g_app, 0, "", show = false))
+
+	pi := alloc_agent_at_front(&g_app)
+	phone_pane_init(&g_app.phones[0], 0)
+	g_app.phone_used[0] = true
+	defer {phone_pane_destroy(&g_app.phones[0]); g_app.phone_used[0] = false}
+	g_app.agents[pi] = Agent_Thread{data = Phone_Data{slot = 0}, group = 0, sort_ts = diri_now_unix()}
+	a = &g_app.agents[pi]
+	a.id_len = copy(a.id_buf[:], "phone-1")
+	a.title_len = copy(a.title_buf[:], "iPhone")
+	ids[3] = strings.clone("phone-1")
+
+	// A new file longer than the pane, so its green lines run into every edge.
+	repo := fmt.tprintf("%s/demo", home)
+	_ = os.make_directory_all(repo)
+	_, _ = cp_git(repo, {"init", "-q", "-b", "main"})
+	src := strings.builder_make(context.temp_allocator)
+	for w in ([10]string{"subtotal", "discount", "shipping", "tax", "tip", "credit", "refund", "deposit", "fee", "rounding"}) {
+		fmt.sbprintf(&src, "export function %s(cart: Cart): Money {{\n  const lines = cart.lines.filter((l) => l.kind === \"%s\");\n  return sum(lines.map((l) => l.amount));\n}}\n\n", w, w)
+	}
+	_ = os.write_entire_file(fmt.tprintf("%s/total.ts", repo), src.buf[:])
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "t-a"))
+	diff_view_open(&g_app, repo, false)
+	defer {
+		clear(&g_dv.collapsed)
+		g_dv.cwd_len, g_dv.tid_len, g_dv.res = 0, 0, nil
+		diff_git_status_free(&g_dga.status)
+		g_dga.cwd_len = 0
+	}
+	{
+		h := runtime.heap_allocator()
+		r := new(Diff_Result, h)
+		p, lbl, err := diff_load(repo, "t-a", .Uncommitted, h)
+		r^ = {cwd = strings.clone(repo, h), tid = strings.clone("", h), scope = .Uncommitted, patch = p, label = strings.clone(lbl, h), err = strings.clone(err, h)}
+		diff_cache_install(r)
+	}
+	g_dv.dirty = true
+	ids[4] = strings.clone(DIFF_AGENT_ID)
+
+	away := [1]Event{{kind = .Mouse_Move, x = 120, y = 460}}
+	tr_frame(away[:])
+	for id, i in ids {
+		for split in ([2]bool{false, true}) {
+			g_app.splits = {}
+			idx := find_agent_idx_by_id(&g_app, id)
+			if !testing.expectf(t, idx >= 0, "%s row", names[i]) do continue
+			if split {
+				chat := find_agent_idx_by_id(&g_app, "t-a")
+				testing.expect(t, split_put(&g_app, idx, chat, .Right))
+				idx = chat
+			}
+			select_agent(&g_app, idx)
+			for _ in 0 ..< 40 do tr_frame()
+			for dark in ([2]bool{true, false}) {
+				g_app.dark_mode = dark
+				for _ in 0 ..< 20 do tr_frame()
+				tr_png(t, out, fmt.tprintf("tab-%s-%s-%s", names[i], split ? "split" : "single", dark ? "dark" : "light"))
+			}
+		}
+	}
+	g_app.splits = {}
+	g_app.dark_mode = true
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "t-a"))
+	for _ in 0 ..< 40 do tr_frame()
+	tr_png(t, out, "tab-chat-single-dark")
+	sched_page_open(&g_app, .List, "")
+	for _ in 0 ..< 40 do tr_frame()
+	tr_png(t, out, "tab-schedules-single-dark")
+	sched_page_leave(&g_app)
+	start_new_chat_home(&g_app, 0)
+	for _ in 0 ..< 60 do tr_frame()
+	tr_png(t, out, "tab-home-single-dark")
 }
