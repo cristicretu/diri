@@ -54,6 +54,16 @@ xr_still :: proc(name: string) {
 	else do fmt.printf("%s f-%04d\n", name, xr.n - 1)
 }
 
+// A daemon that takes the prompt and never answers. The app gives up on it after a while.
+@(private = "file")
+xr_daemon :: proc() {
+	fds: [2]posix.FD
+	if posix.socketpair(.UNIX, .STREAM, .IP, &fds) != .OK do return
+	flags := posix.fcntl(fds[1], .GETFL)
+	posix.fcntl(fds[1], .SETFL, flags | i32(posix.O_Flags{.NONBLOCK}))
+	g_app.client.fd = i32(fds[1])
+}
+
 christmas_render_main :: proc(args: []string) -> int {
 	xr.out = strings.trim_right(args[0], "/")
 	if !strings.has_prefix(xr.out, "/") {
@@ -78,13 +88,7 @@ christmas_render_main :: proc(args: []string) -> int {
 		g_app.client.has_state = true
 		sync_app_from_daemon(&g_app)
 	}
-	// A daemon that takes the prompt and never answers.
-	fds: [2]posix.FD
-	if posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK {
-		flags := posix.fcntl(fds[1], .GETFL)
-		posix.fcntl(fds[1], .SETFL, flags | i32(posix.O_Flags{.NONBLOCK}))
-		g_app.client.fd = i32(fds[1])
-	}
+	xr_daemon()
 	g_app.dark_mode = !slice.contains(args, "light")
 	g_themes.builtin_auto = false
 	if slice.contains(args, "reduce") do g_marks_still, g_marks_still_fixed = true, true
@@ -194,12 +198,17 @@ xr_more :: proc() -> int {
 xr_reply :: proc(text, name: string) {
 	live := app_active_store_thread(&g_app)
 	if live == nil do return
+	send_instant_forget(&g_app.client, live.id) // as if the daemon had it: else a slow film times it out
 	live.running = false
 	sync_app_from_daemon(&g_app)
 	g_app.beh.focused_id = ID_COMPOSER_INPUT
+	video := xr.video
+	xr.video = false // the typing isn't the point
 	xr_type(text)
+	xr.video = video
 	xm_snowed()
 	xr_wait(20)
+	xr_daemon()
 	xr_frame({Event{kind = .Key_Down, key = .Enter}})
 	if live = app_active_store_thread(&g_app); live == nil do return
 	live.running = false
