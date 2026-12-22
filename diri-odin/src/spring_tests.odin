@@ -240,21 +240,3 @@ test_sound_detune_is_repeatable_and_small :: proc(t: ^testing.T) {
 	for want, i in ([4]f32{0.99725047, 1.00950094, 0.9948373, 1.01048753}) do testing.expectf(t, abs(wl_sfx_detune(u32(i + 1)) - want) < 1e-6, "sound %d: %v", i + 1, wl_sfx_detune(u32(i + 1)))
 	for n in u32(0) ..< 1000 do testing.expect(t, abs(wl_sfx_detune(n) - 1) <= 0.01501 && wl_sfx_detune(n) != wl_sfx_detune(n + 1))
 }
-
-// Same clock, same start; the corner it starts in says nothing about the way it sets off.
-@(test)
-test_screensaver_start_is_repeatable_and_even :: proc(t: ^testing.T) {
-	seen: [4][4]int // quarter of the screen it starts in, way it goes
-	for i in 0 ..< 4000 {
-		a, b: Screensaver
-		a.fake_clock, b.fake_clock = true, true
-		now := f64(i) * 0.137
-		ss_start(&a, now, 1200, 800)
-		ss_start(&b, now, 1200, 800)
-		if !testing.expect(t, a.pos == b.pos && a.vel == b.vel, "the same start twice") do return
-		room := ss_room(1200, 800)
-		q := (a.pos[0] > room[0] / 2 ? 1 : 0) + (a.pos[1] > room[1] / 2 ? 2 : 0)
-		seen[q][(a.vel[0] > 0 ? 1 : 0) + (a.vel[1] > 0 ? 2 : 0)] += 1
-	}
-	for row, q in seen do for n, d in row do testing.expectf(t, n > 180 && n < 320, "quarter %d, way %d: %d times, not about 250", q, d, n)
-}

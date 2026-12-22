@@ -4,12 +4,13 @@ import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "core:time"
 
 // `diri-odin --render-screensaver OUT [light]`: the screensaver, headless, through the real
 // app_frame on a made-up set of chats, on a stepped clock. HOME is OUT/home.
 //   app.png          the app, just before the idle time runs out
 //   fade-NN.png      NN = percent of the fade to black
-//   f-NNNN.png       every 3rd frame of 24 s of bouncing (20 per second)
+//   f-NNNN.png       every 3rd frame of 60 s of it (20 per second): more than one lap; all of them with `60fps`
 //   wake.png         the frame after a click on the black: the app, and the click went nowhere
 //   settings.png     Settings › Appearance with its row
 // `time` instead: GPU time per screensaver frame in a 1728 x 1117 window at 2x, no PNGs.
@@ -88,21 +89,11 @@ screensaver_render_main :: proc(args: []string) -> int {
 		sr_png(fmt.tprintf("fade-%02d", pct))
 	}
 	for g_ss.fake_now - start < SS_FADE_SEC + 0.05 do sr_frame(nil, dt)
-	// Start where it reaches the bottom-right corner 8 s in: the hit everyone waits for, on film.
-	room := ss_room(sr.w, sr.h)
-	g_ss.pos = {room[0] - 8 * SS_SPEED, room[1] - 8 * SS_SPEED}
-	g_ss.vel = {SS_SPEED, SS_SPEED}
-	for i in 0 ..< 24 * 60 {
+	every := slice.contains(args, "60fps") ? 1 : 3
+	for i in 0 ..< 60 * 60 {
 		sr_frame(nil, dt)
-		if i % 3 == 0 {
-			sr_png(fmt.tprintf("f-%04d", i / 3))
-		} else if wave_playing() {
-			sr_png("wave-scratch") // the wave takes its pictures while a frame is drawn: draw them all
-		}
-		if wave_playing() do sr_png(fmt.tprintf("w-%04d", i)) // the corner's wave at 60 fps
+		if i % every == 0 do sr_png(fmt.tprintf("f-%04d", i / every))
 	}
-	fmt.printf("corner wave ran: %v\n", g_ss.hold_until > 0)
-	fmt.printf("24 s: %d bounces, %d corners, word %.0f pt\n", g_ss.bounces, g_ss.corners, ss_word_size(sr.w, sr.h))
 
 	// A click on the sidebar's first row wakes it; the row underneath must not take it.
 	active_before := g_app.active_agent
@@ -132,13 +123,18 @@ sr_time :: proc() -> int {
 	}
 	ss_start(&g_ss, g_ss.fake_now, sr.w, sr.h)
 	g_ss.since -= SS_FADE_SEC + 1
-	ms: [dynamic]f64
-	for _ in 0 ..< 240 {
+	ms, cpu: [dynamic]f64
+	most: i32
+	for _ in 0 ..< 60 * 60 { // over a lap: from above, the ride, and the d standing
+		from := time.tick_now()
 		sr_frame(nil, dt)
+		append(&cpu, time.duration_milliseconds(time.tick_since(from)))
+		most = max(most, sr.qc)
 		append(&ms, diri_os_headless_frame_gpu_ms(sr.qc, sr.w, sr.h, &sr.bg))
 	}
+	slice.sort(cpu[:])
 	slice.sort(app_ms[:])
 	slice.sort(ms[:])
-	fmt.printf("3456 x 2234 px: app frame GPU median %.2f ms; screensaver median %.2f ms, p95 %.2f ms, max %.2f ms, %d quads\n", app_ms[len(app_ms) / 2], ms[len(ms) / 2], ms[len(ms) * 95 / 100], ms[len(ms) - 1], sr.qc)
+	fmt.printf("3456 x 2234 px: app frame GPU median %.2f ms; screensaver GPU median %.2f ms, p95 %.2f ms, max %.2f ms; CPU median %.2f ms, p95 %.2f ms; most quads %d\n", app_ms[len(app_ms) / 2], ms[len(ms) / 2], ms[len(ms) * 95 / 100], ms[len(ms) - 1], cpu[len(cpu) / 2], cpu[len(cpu) * 95 / 100], most)
 	return 0
 }
