@@ -167,15 +167,13 @@ mln_code_for :: proc(spec: Model_Spec) -> (shown, on, locked: bool) {
 	return on || !locked, on, locked
 }
 
-// Ultracode and Fast: a tick in room kept for it, then the word, so turning one on moves nothing.
+// Ultracode and Fast: words, bright when on and dim when off, so turning one on moves nothing.
 @(private = "file")
-MLN_TICK :: f32(11)
-@(private = "file")
-MLN_MODE_GAP :: f32(8)
+MLN_MODE_GAP :: f32(9)
 
 @(private = "file")
 mln_modes_w :: proc(offered: Claude_Modes) -> (w: f32) {
-	for m in Claude_Mode do if m in offered do w += MLN_MODE_GAP + MLN_TICK + measure_text(claude_mode_label(m), MLN_PT, .Regular)
+	for m in Claude_Mode do if m in offered do w += MLN_MODE_GAP + measure_text(claude_mode_label(m), MLN_PT, .Regular)
 	return
 }
 
@@ -765,7 +763,7 @@ mln_row_geo :: proc(l: ^Mln_Layout, cat: []Model_Spec, r: Picker_Row, k: int) ->
 	place :: proc(g: ^Mln_Row_Geo, offered: Claude_Modes, from: f32) {
 		x := from
 		for m in Claude_Mode do if m in offered {
-			mw := MLN_MODE_GAP + MLN_TICK + measure_text(claude_mode_label(m), MLN_PT, .Regular)
+			mw := MLN_MODE_GAP + measure_text(claude_mode_label(m), MLN_PT, .Regular)
 			g.modes[m] = Rect{x + MLN_MODE_GAP * 0.5, g.hit.y, mw, MLN_ROW}
 			x += mw
 		}
@@ -1403,15 +1401,12 @@ mln_draw_level :: proc(dl: ^Draw_List, g: Mln_Row_Geo, box: Rect, cur: int, pt: 
 	said := g.beside + measure_text(effort_label(g.opts[cur]), MLN_PT, .Regular)
 	for r, m in g.modes do if r.w > 0 {
 		on := m in modes
-		x := r.x + MLN_MODE_GAP * 0.5 + MLN_TICK
-		start := dl.count
-		if on do draw_check_icon(dl, x - MLN_TICK * 0.5 - 1, box.y + box.h * 0.5, th.text)
-		mln_fade(dl, start, o, 0)
+		x := r.x + MLN_MODE_GAP * 0.5
 		if on {
 			if g.n > 0 do x = said + MLN_MODE_GAP + (x - said - MLN_MODE_GAP) * o
 			said += MLN_MODE_GAP + measure_text(claude_mode_label(m), MLN_PT, .Regular)
 		}
-		start = dl.count
+		start := dl.count
 		draw_text_centered_y(dl, claude_mode_label(m), x, Rect{x, box.y, r.w, box.h}, MLN_PT, on ? th.text : rect_contains(r, pt.x, pt.y) ? th.text_secondary : th.text_muted, .Regular)
 		if !on do mln_fade(dl, start, o, 0)
 	}
