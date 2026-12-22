@@ -10,12 +10,18 @@
 #   limit      the usage-limit error, then a failed turn
 #   ask        asks with request_user_input_async (questions on the agentMessage item)
 #   ask2       the same with two questions in one call
+#   plan       in the Plan collaboration mode: a short message, then a proposed plan streamed as
+#              item/plan/delta and completed as a "plan" item (recorded from codex-cli 0.172)
 #   guardian   Auto's reviewer (codex-cli 0.172 shapes) blocks `rm -rf build`; the turn ends. Then
 #              thread/approveGuardianDeniedAction is answered {} and the retry message
 #              ("Approved. Try it again.") gets the command reviewed, approved and run.
 #   guardian_steer  a reviewed network call is approved (no item of its own), then the command
 #              is blocked and the turn waits for the approval and the retry steer, then runs it
 #   anything else  replies with that text
+# collaborationMode/list answers with 0.172's presets. thread/prepareApprovedPlan answers
+# "Implement the plan." for the thread just started, or refuses a plan that says REFUSE.
+# thread/start numbers its threads thr-1, thr-2, ... across the turns of one log; thread/resume
+# reports the collaboration mode of the last turn/start that set one.
 # skills/list offers one skill, "tidy"; a turn that carries a skill item replies "+skill:<name>".
 # thread/resume knows "thr-1" (a thread it started) and "exec-0001" (an old `codex exec` session);
 # any other id is refused, like a thread whose rollout is gone.
@@ -24,7 +30,8 @@ import os
 import sys
 
 LOG = os.environ.get("CODEX_FAKE_LOG", "/dev/null")
-KNOWN = {"thr-1", "exec-0001"}
+KNOWN = {"exec-0001"}
+PLAN = "### Fix `add()`\n\n1. Change `add(a, b)` to return `a + b`.\n2. Test positive, negative, and zero inputs.\n"
 state = {"thread": None, "turn": 0, "req": 0}
 
 
@@ -203,6 +210,43 @@ def run_ask2():
     complete()
 
 
+def run_plan(mode):
+    message("m6", "Here is the plan.")
+    if mode != "plan":
+        complete()
+        return
+    item("started", {"type": "plan", "id": "p1", "text": ""})
+    for tok in ["###", " Fix", " `add()`\n\n1.", " Change `add(a, b)`", " to return `a + b`.\n", "2. Test positive,", " negative, and zero inputs.\n"]:
+        note("item/plan/delta", turnId=turn_id(), itemId="p1", delta=tok)
+    item("completed", {"type": "plan", "id": "p1", "text": PLAN})
+    complete()
+
+
+def logged(method):
+    out = []
+    try:
+        with open(LOG) as f:
+            for l in f:
+                try:
+                    m = json.loads(l)
+                except ValueError:
+                    continue
+                if isinstance(m, dict) and m.get("method") == method:
+                    out.append(m)
+    except OSError:
+        pass
+    return out
+
+
+def last_collab():
+    mode = None
+    for m in logged("turn/start"):
+        cm = (m.get("params") or {}).get("collaborationMode")
+        if cm:
+            mode = cm
+    return mode
+
+
 def review(rid, target, action, status, rationale=None, completed=False):
     params = {"turnId": turn_id(), "reviewId": rid, "targetItemId": target, "startedAtMs": 1, "action": action,
               "review": {"status": status, "riskLevel": "high" if status == "denied" else "low",
@@ -256,10 +300,12 @@ def run_guardian_steer():
     complete()
 
 
-def run_turn(text):
+def run_turn(text, mode=None):
     state["turn"] += 1
     note("turn/started", turn={"id": turn_id(), "items": [], "status": "inProgress"})
-    if text == "full":
+    if text == "plan":
+        run_plan(mode)
+    elif text == "full":
         run_full()
     elif text == "deny":
         run_deny()
@@ -299,14 +345,19 @@ def handle(m):
     elif method == "initialized":
         pass
     elif method == "thread/start":
-        state["thread"] = "thr-1"
-        send({"id": mid, "result": thread_obj("thr-1")})
-        note("thread/started", thread={"id": "thr-1"})
+        tid = "thr-%d" % len(logged("thread/start"))
+        state["thread"] = tid
+        send({"id": mid, "result": thread_obj(tid)})
+        note("thread/started", thread={"id": tid})
     elif method == "thread/resume":
         tid = p.get("threadId")
-        if tid in KNOWN:
+        if tid in KNOWN or (tid or "").startswith("thr-"):
             state["thread"] = tid
-            send({"id": mid, "result": thread_obj(tid)})
+            res = thread_obj(tid)
+            cm = last_collab()
+            if cm:
+                res["collaborationMode"] = cm
+            send({"id": mid, "result": res})
         else:
             send({"id": mid, "error": {"code": -32600, "message": "no rollout found for thread id " + str(tid)}})
     elif method == "skills/list":
@@ -314,6 +365,15 @@ def handle(m):
         send({"id": mid, "result": {"data": [{"cwd": cwd, "errors": [], "skills": [
             {"name": "tidy", "description": "Tidy up imports", "path": cwd + "/.codex/skills/tidy/SKILL.md", "scope": "repo", "enabled": True},
             {"name": "pstack:poteto-mode", "description": "Stacked PR workflow", "path": cwd + "/.codex/plugins/cache/pstack-claude/pstack/1.0.0/skills/poteto-mode/SKILL.md", "scope": "user", "enabled": True, "pluginId": "pstack@pstack-claude"}]}]}})
+    elif method == "collaborationMode/list":
+        send({"id": mid, "result": {"data": [{"name": "Plan", "mode": "plan", "model": None, "reasoning_effort": "medium"},
+                                             {"name": "Default", "mode": "default", "model": None, "reasoning_effort": None}]}})
+    elif method == "thread/prepareApprovedPlan":
+        assert p["threadId"] == state["thread"], p
+        if "REFUSE" in p["markdown"]:
+            send({"id": mid, "error": {"code": -32600, "message": "The approved plan is empty."}})
+        else:
+            send({"id": mid, "result": {"prompt": "Implement the plan."}})
     elif method == "thread/sample":
         assert p["threadId"] == state["thread"] and p["expectedTurnId"] == turn_id()
         assert p["effort"] == "low" and p["prompt"]
@@ -322,7 +382,7 @@ def handle(m):
         text = p["input"][0]["text"]
         skills = [i["name"] for i in p["input"][1:] if i.get("type") == "skill"]
         send({"id": mid, "result": {"turn": {"id": "turn-%d" % (state["turn"] + 1), "items": [], "status": "inProgress"}}})
-        run_turn(text + "".join(" +skill:" + n for n in skills))
+        run_turn(text + "".join(" +skill:" + n for n in skills), ((p.get("collaborationMode") or {}).get("mode")))
     elif method == "thread/compact/start":
         # Recorded from codex-cli 0.172: an empty result, then the compaction runs as a turn.
         assert p == {"threadId": state["thread"]}, p

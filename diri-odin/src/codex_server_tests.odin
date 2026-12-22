@@ -4,6 +4,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -328,6 +329,13 @@ test_codex_server_handoff_roundtrip :: proc(t: ^testing.T) {
 	r.thread_id = strings.clone("thr-9")
 	r.turn_id = strings.clone("turn-3")
 	r.next_id = 7
+	r.has_plan_mode, r.prepare_id, r.turn_wait = true, 6, true
+	r.thread_collab = strings.clone("plan")
+	r.thread_model = strings.clone("gpt-5")
+	r.approved_plan = strings.clone("1. Do it")
+	r.plan_item = strings.clone("p1")
+	append(&r.plan_text, ..transmute([]u8)string("### Fix\n1. Ch"))
+	r.plan_shown = 8
 	append(&r.items, Codex_Item{id = strings.clone("c1"), kind = strings.clone("commandExecution"), base = strings.clone("Run ls"), denied = true})
 	append(&r.items, Codex_Item{id = strings.clone("c2"), kind = strings.clone("commandExecution"), base = strings.clone("Run rm -rf build"), blocked = true})
 	append(&r.perms, Codex_Pending{rpc_id = strings.clone("4"), request_id = strings.clone("codex-2"), item_id = strings.clone("c1"), echo = strings.clone("{}"), kind = .Mcp})
@@ -353,6 +361,14 @@ test_codex_server_handoff_roundtrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, r2.thread_id, "thr-9")
 	testing.expect_value(t, r2.turn_id, "turn-3")
 	testing.expect_value(t, r2.next_id, 7)
+	testing.expect(t, r2.has_plan_mode && r2.turn_wait)
+	testing.expect_value(t, r2.prepare_id, 6)
+	testing.expect_value(t, r2.thread_collab, "plan")
+	testing.expect_value(t, r2.thread_model, "gpt-5")
+	testing.expect_value(t, r2.approved_plan, "1. Do it")
+	testing.expect_value(t, r2.plan_item, "p1")
+	testing.expect_value(t, string(r2.plan_text[:]), "### Fix\n1. Ch")
+	testing.expect_value(t, r2.plan_shown, 8)
 	testing.expect_value(t, len(r2.items), 2)
 	testing.expect(t, r2.items[0].denied)
 	testing.expect(t, r2.items[1].blocked && !r2.items[1].reviewing)
@@ -532,6 +548,322 @@ test_codex_server_compact_command :: proc(t: ^testing.T) {
 	testing.expect_value(t, strings.join(msg.steps[:], "|", context.temp_allocator), COMPACTED_LABEL)
 	if len(msg.steps) == 1 do testing.expect_value(t, step_meta_at(msg.steps[:], msg.step_meta[:], 0).status, Step_Status.Done)
 	testing.expect_value(t, msg.text, COMPACTED_LABEL)
+}
+
+// ── Plan mode ────────────────────────────────────────────────────────────────
+
+CXT_PLAN_TID :: "t-cx-plan" // its own plan card: the store is shared with the other tests
+
+@(private = "file")
+cxt_plan_daemon :: proc(d: ^Daemon, dir: string) -> ^Store_Thread {
+	cxt_daemon(d, dir, .Plan)
+	th := &d.state.threads[0]
+	delete(th.id)
+	th.id = strings.clone(CXT_PLAN_TID)
+	return th
+}
+
+// What the daemon sent: the JSON-RPC requests in the fake's log, in order.
+@(private = "file")
+cxt_requests :: proc(log, method: string) -> [dynamic]json.Object {
+	out := make([dynamic]json.Object, context.temp_allocator)
+	rest := cxt_read(log)
+	for l in strings.split_lines_iterator(&rest) {
+		v, err := json.parse(transmute([]u8)l, allocator = context.temp_allocator)
+		if err != .None do continue
+		o, ok := v.(json.Object)
+		if ok && json_obj_str(o, "method", "") == method do append(&out, o)
+	}
+	return out
+}
+
+@(private = "file")
+cxt_params :: proc(o: json.Object) -> json.Object {
+	p, _ := o["params"].(json.Object)
+	return p
+}
+
+// A Plan-mode chat: Codex's Plan collaboration mode on turn/start, the plan streamed into the plan
+// card and kept as a step; approving it leaves Plan mode and implements it on a fresh thread that
+// thread/prepareApprovedPlan primed, in the default collaboration mode.
+@(test)
+test_codex_server_plan_mode_and_approval :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("plan")
+	defer os.remove_all(dir)
+	defer agent_events_clear_thread(CXT_PLAN_TID)
+
+	d: Daemon
+	th := cxt_plan_daemon(&d, dir)
+	defer cxt_cleanup(&d)
+
+	cxt_turn(t, &d, dir, "plan")
+	testing.expect(t, cxt_pump(&d, nil), "plan turn finishes")
+	th = &d.state.threads[0]
+	testing.expect_value(t, th.codex_sid, "thr-1")
+	testing.expect_value(t, th.last_error, "")
+
+	testing.expect_value(t, len(cxt_requests(log, "collaborationMode/list")), 1)
+	starts := cxt_requests(log, "thread/start")
+	testing.expect_value(t, len(starts), 1)
+	if len(starts) == 1 do testing.expect_value(t, json_obj_str(cxt_params(starts[0]), "sandbox", ""), "read-only")
+	turns := cxt_requests(log, "turn/start")
+	testing.expect_value(t, len(turns), 1)
+	if len(turns) == 1 {
+		cm, ok := cxt_params(turns[0])["collaborationMode"].(json.Object)
+		testing.expect(t, ok, "turn/start carries collaborationMode")
+		testing.expect_value(t, json_obj_str(cm, "mode", ""), "plan")
+		st, _ := cm["settings"].(json.Object)
+		testing.expect_value(t, json_obj_str(st, "model", ""), "gpt-test") // the thread's model: the chat uses Codex's default
+		testing.expect_value(t, json_obj_str(st, "reasoning_effort", ""), "medium") // the Plan preset's
+		_, null_instr := st["developer_instructions"].(json.Null)
+		testing.expect(t, null_instr, "Codex's own Plan instructions")
+	}
+
+	// The plan card has the finished plan; the reply keeps it as a step that opens to it.
+	ev := agent_events_for_thread(CXT_PLAN_TID)
+	testing.expect(t, ev != nil, "plan card")
+	if ev != nil {
+		testing.expect_value(t, ev.plan, strings.trim_space(CXT_PLAN))
+		testing.expect(t, !ev.plan_live, "the plan is final")
+		testing.expect_value(t, ev.plan_tool_id, "p1")
+	}
+	reply := &th.messages[1]
+	testing.expect_value(t, reply.text, "")
+	found := false
+	for s in reply.steps do if s == "Proposed a plan" do found = true
+	testing.expect(t, found, "a Proposed a plan step")
+
+	// Approve and implement: the send op takes the plan along (daemon_handle_send).
+	plan := strings.clone(ev.plan, context.temp_allocator)
+	codex_server_approve_plan(&d, th, model_spec_by_id(th.model_id), plan)
+	testing.expect_value(t, th.perm_mode, Perm_Mode.Unset) // the chat's usual mode: Auto here
+	testing.expect_value(t, th.codex_plan, plan)
+	testing.expect_value(t, perm_mode_effective(.Codex, perm_mode_for_thread(&d.state, th)), Perm_Mode.Auto)
+
+	cxt_turn(t, &d, dir, "Implement the plan.")
+	testing.expect_value(t, d.state.threads[0].codex_plan, "") // the turn took it
+	testing.expect(t, cxt_pump(&d, nil), "implementation turn finishes")
+	th = &d.state.threads[0]
+	testing.expect_value(t, th.last_error, "")
+	testing.expect_value(t, th.codex_sid, "thr-2") // a fresh thread
+	testing.expect_value(t, th.messages[3].text, "Got: Implement the plan.")
+
+	testing.expect_value(t, len(cxt_requests(log, "thread/resume")), 0)
+	starts = cxt_requests(log, "thread/start")
+	testing.expect_value(t, len(starts), 2)
+	if len(starts) == 2 {
+		testing.expect_value(t, json_obj_str(cxt_params(starts[1]), "sandbox", ""), "workspace-write")
+		testing.expect_value(t, json_obj_str(cxt_params(starts[1]), "approvalsReviewer", ""), codex_server_reviewer(.Auto))
+	}
+	preps := cxt_requests(log, "thread/prepareApprovedPlan")
+	testing.expect_value(t, len(preps), 1)
+	if len(preps) == 1 {
+		testing.expect_value(t, json_obj_str(cxt_params(preps[0]), "threadId", ""), "thr-2")
+		testing.expect_value(t, json_obj_str(cxt_params(preps[0]), "markdown", ""), plan)
+	}
+	turns = cxt_requests(log, "turn/start")
+	testing.expect_value(t, len(turns), 2)
+	if len(turns) == 2 {
+		p := cxt_params(turns[1])
+		testing.expect_value(t, json_obj_str(p, "threadId", ""), "thr-2")
+		in0, _ := p["input"].(json.Array)
+		if len(in0) > 0 do testing.expect_value(t, json_obj_str(in0[0].(json.Object), "text", ""), "Implement the plan.")
+		cm, ok := p["collaborationMode"].(json.Object)
+		testing.expect(t, ok, "the implementation turn names its mode")
+		testing.expect_value(t, json_obj_str(cm, "mode", ""), "default")
+		st, _ := cm["settings"].(json.Object)
+		_, null_effort := st["reasoning_effort"].(json.Null)
+		testing.expect(t, null_effort, "the default mode keeps the chat's own effort")
+	}
+}
+
+CXT_PLAN :: "### Fix `add()`\n\n1. Change `add(a, b)` to return `a + b`.\n2. Test positive, negative, and zero inputs.\n"
+
+// A plan the server cannot prepare is sent in the prompt itself, on the fresh thread.
+@(test)
+test_codex_server_approved_plan_fallback :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("planfb")
+	defer os.remove_all(dir)
+	defer agent_events_clear_thread(CXT_PLAN_TID)
+
+	d: Daemon
+	th := cxt_plan_daemon(&d, dir)
+	defer cxt_cleanup(&d)
+	th.codex_sid = strings.clone("thr-1")
+	codex_server_approve_plan(&d, th, model_spec_by_id(th.model_id), "1. REFUSE this\n2. Then this")
+	cxt_turn(t, &d, dir, "Implement the plan.")
+	testing.expect(t, cxt_pump(&d, nil), "fallback turn finishes")
+	th = &d.state.threads[0]
+	testing.expect_value(t, th.last_error, "")
+	testing.expect_value(t, th.codex_sid, "thr-1") // the log's first thread: no resume of the old one
+	testing.expect_value(t, len(cxt_requests(log, "thread/resume")), 0)
+	turns := cxt_requests(log, "turn/start")
+	testing.expect_value(t, len(turns), 1)
+	if len(turns) == 1 {
+		in0, _ := cxt_params(turns[0])["input"].(json.Array)
+		if len(in0) > 0 do testing.expect_value(t, json_obj_str(in0[0].(json.Object), "text", ""), "Implement this plan:\n\n1. REFUSE this\n2. Then this")
+	}
+}
+
+// A chat moved out of Plan by hand: its thread, still in plan mode, is set back to default once;
+// a chat that never planned sends no collaborationMode at all.
+@(test)
+test_codex_server_plan_mode_left_by_hand :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("planhand")
+	defer os.remove_all(dir)
+	defer agent_events_clear_thread(CXT_PLAN_TID)
+
+	d: Daemon
+	th := cxt_plan_daemon(&d, dir)
+	defer cxt_cleanup(&d)
+	cxt_turn(t, &d, dir, "plan")
+	testing.expect(t, cxt_pump(&d, nil), "plan turn finishes")
+	th = &d.state.threads[0]
+	th.perm_mode = .Auto_Edit
+	cxt_turn(t, &d, dir, "go on")
+	testing.expect(t, cxt_pump(&d, nil), "second turn finishes")
+	cxt_turn(t, &d, dir, "and again")
+	testing.expect(t, cxt_pump(&d, nil), "third turn finishes")
+	th = &d.state.threads[0]
+	testing.expect_value(t, th.messages[5].text, "Got: and again")
+	testing.expect_value(t, len(cxt_requests(log, "thread/resume")), 2)
+	turns := cxt_requests(log, "turn/start")
+	testing.expect_value(t, len(turns), 3)
+	if len(turns) == 3 {
+		cm, ok := cxt_params(turns[1])["collaborationMode"].(json.Object)
+		testing.expect(t, ok, "the thread is taken out of plan mode")
+		testing.expect_value(t, json_obj_str(cm, "mode", ""), "default")
+		_, has := cxt_params(turns[2])["collaborationMode"]
+		testing.expect(t, !has, "a thread in default mode is left as it is")
+	}
+}
+
+@(test)
+test_codex_server_collab_json :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	r: Codex_Run
+	defer {
+		delete(r.model); delete(r.effort); delete(r.plan_effort); delete(r.thread_model); delete(r.thread_collab); delete(r.approved_plan)
+	}
+	r.mode = .Plan
+	r.thread_model = strings.clone("gpt-5")
+	testing.expect_value(t, codex_server_collab_json(&r), "") // the server has no Plan mode (older Codex): read-only only
+
+	res, _ := json.parse(transmute([]u8)string(`{"data":[{"name":"Plan","mode":"plan","model":null,"reasoning_effort":"medium"},{"name":"Default","mode":"default","model":null,"reasoning_effort":null}]}`), allocator = context.temp_allocator)
+	codex_server_read_modes(&r, res.(json.Object))
+	testing.expect(t, r.has_plan_mode)
+	testing.expect_value(t, r.plan_effort, "medium")
+	testing.expect_value(t, codex_server_collab_json(&r), `{"mode":"plan","settings":{"model":"gpt-5","reasoning_effort":"medium","developer_instructions":null}}`)
+	r.model, r.effort = strings.clone("gpt-5-codex"), strings.clone("high") // the chat's own picks win
+	testing.expect_value(t, codex_server_collab_json(&r), `{"mode":"plan","settings":{"model":"gpt-5-codex","reasoning_effort":"high","developer_instructions":null}}`)
+
+	r.mode = .Auto_Edit
+	testing.expect_value(t, codex_server_collab_json(&r), "")
+	r.thread_collab = strings.clone("plan")
+	testing.expect_value(t, codex_server_collab_json(&r), `{"mode":"default","settings":{"model":"gpt-5-codex","reasoning_effort":"high","developer_instructions":null}}`)
+	delete(r.effort); r.effort = ""
+	testing.expect_value(t, codex_server_collab_json(&r), `{"mode":"default","settings":{"model":"gpt-5-codex","reasoning_effort":null,"developer_instructions":null}}`)
+	delete(r.thread_collab); r.thread_collab = strings.clone("default")
+	testing.expect_value(t, codex_server_collab_json(&r), "")
+	r.approved_plan = strings.clone("1. x")
+	testing.expect_value(t, codex_server_collab_json(&r), `{"mode":"default","settings":{"model":"gpt-5-codex","reasoning_effort":null,"developer_instructions":null}}`)
+	delete(r.model); r.model = ""
+	delete(r.thread_model); r.thread_model = ""
+	testing.expect_value(t, codex_server_collab_json(&r), "") // nothing names a model
+
+	testing.expect_value(t, codex_server_plan_prompt("1. a", " Implement the plan. "), "Implement the plan.")
+	testing.expect_value(t, codex_server_plan_prompt("  1. a\n", ""), "Implement this plan:\n\n1. a")
+
+	testing.expect_value(t, codex_server_plan_cut("### Fix", 0), 0)
+	testing.expect_value(t, codex_server_plan_cut("### Fix\n\n1. Ch", 0), 9)
+	testing.expect_value(t, codex_server_plan_cut("### Fix\n\n1. Change it\n2", 9), 22)
+	testing.expect_value(t, codex_server_plan_cut("### Fix\n", 9), 9)
+}
+
+@(test)
+test_codex_server_approve_plan_modes :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	d: Daemon
+	store_state_init(&d.state)
+	defer store_state_destroy(&d.state)
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-a"), model_id = strings.clone("codex"), group_idx = -1, perm_mode = .Plan})
+	th := &d.state.threads[0]
+	codex := model_spec_by_id("codex")
+
+	codex_server_approve_plan(&d, th, codex, "   ")
+	testing.expect_value(t, th.perm_mode, Perm_Mode.Plan) // nothing approved
+	codex_server_approve_plan(&d, th, model_spec_by_id(DEFAULT_MODEL_ID), "1. x")
+	testing.expect_value(t, th.perm_mode, Perm_Mode.Plan) // not Codex: its own path
+	testing.expect_value(t, th.codex_plan, "")
+
+	d.state.perm_default = .Plan // the usual mode is Plan too: Auto-edit
+	codex_server_approve_plan(&d, th, codex, " 1. x\n")
+	testing.expect_value(t, th.perm_mode, Perm_Mode.Auto_Edit)
+	testing.expect_value(t, th.codex_plan, "1. x")
+
+	th.perm_mode = .Ask // not in Plan mode: left as it is
+	codex_server_approve_plan(&d, th, codex, "1. y")
+	testing.expect_value(t, th.perm_mode, Perm_Mode.Ask)
+	testing.expect_value(t, th.codex_plan, "1. y")
+
+	delete(th.codex_plan); th.codex_plan = ""
+	th.host = strings.clone("box") // a chat on a host runs `codex exec`: just the message, out of Plan
+	th.perm_mode = .Plan
+	d.state.perm_default = .Unset
+	codex_server_approve_plan(&d, th, codex, "1. z")
+	testing.expect_value(t, th.perm_mode, Perm_Mode.Unset)
+	testing.expect_value(t, th.codex_plan, "")
+
+	p, a := plan_card_approval("codex", "1. z")
+	testing.expect_value(t, p, "Implement the plan.")
+	testing.expect_value(t, a, "1. z")
+	p, a = plan_card_approval(DEFAULT_MODEL_ID, "1. z")
+	testing.expect_value(t, p, "Approved. Proceed with the plan.")
+	testing.expect_value(t, a, "")
+}
+
+// The plan card's Codex items: shown while written, kept only once final.
+@(test)
+test_codex_proposed_plan_events :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	tid :: "t-cx-plan-ev"
+	dir := fmt.tprintf("%s/diri-cxs-planev-%d-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), os.get_pid(), time.to_unix_nanoseconds(time.now()))
+	_ = os.make_directory_all(dir)
+	defer os.remove_all(dir)
+	sync.mutex_guard(&g_phone_test_mu) // the phone tests point g_agent_events_dir_override elsewhere
+	old := g_agent_events_dir_override
+	g_agent_events_dir_override = dir
+	defer g_agent_events_dir_override = old
+	defer agent_events_clear_thread(tid)
+
+	testing.expect(t, agent_events_line_may_match(.Codex, `{"type":"item.updated","item":{"type":"proposed_plan"}}`))
+	live := agent_events_parse_line(.Codex, `{"type":"item.updated","item":{"id":"p1","type":"proposed_plan","text":"### Fix\n\n1. Ch"}}`)
+	testing.expect_value(t, len(live), 1)
+	if len(live) == 1 {
+		testing.expect_value(t, live[0].kind, Agent_Event_Kind.Plan)
+		testing.expect(t, live[0].plan_live)
+	}
+	agent_events_apply(tid, live)
+	ev := agent_events_for_thread(tid)
+	testing.expect(t, ev != nil && ev.plan_live && ev.plan == "### Fix\n\n1. Ch")
+	saved := cxt_read(fmt.tprintf("%s/%s.json", dir, tid))
+	testing.expect(t, !strings.contains(saved, `"plan"`), saved) // not kept while written
+
+	done := agent_events_parse_line(.Codex, `{"type":"item.completed","item":{"id":"p1","type":"proposed_plan","text":"### Fix\n\n1. Change it\n"}}`)
+	testing.expect_value(t, len(done), 1)
+	agent_events_apply(tid, done)
+	ev = agent_events_for_thread(tid)
+	testing.expect(t, ev != nil && !ev.plan_live && ev.plan == "### Fix\n\n1. Change it")
+	saved = cxt_read(fmt.tprintf("%s/%s.json", dir, tid))
+	testing.expect(t, strings.contains(saved, `"plan":"### Fix`), saved)
+	testing.expect_value(t, len(agent_events_parse_line(.Codex, `{"type":"item.completed","item":{"id":"p1","type":"proposed_plan","text":"  "}}`)), 0)
+
+	agent_events_clear_plan(tid)
+	ev = agent_events_for_thread(tid)
+	testing.expect(t, ev == nil || (len(ev.plan) == 0 && !ev.plan_live))
 }
 
 // Auto is "Approve for me": the thread runs on-request + workspace-write with Codex's reviewer. A

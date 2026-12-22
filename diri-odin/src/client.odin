@@ -649,7 +649,7 @@ daemon_client_prewarm_cancel :: proc(c: ^Daemon_Client) -> bool {
 	return daemon_client_write_line(c, `{"op":"prewarm_cancel"}`)
 }
 
-daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string = nil, mode: Maybe(Followup_Mode) = nil, effort: Effort_Level = .Default, remote: Remote_Chat_Target = {}, msg_id: string = "", queue_before: string = "") -> bool {
+daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string = nil, mode: Maybe(Followup_Mode) = nil, effort: Effort_Level = .Default, remote: Remote_Chat_Target = {}, msg_id: string = "", queue_before: string = "", approved_plan: string = "") -> bool {
 	if len(thread_id) == 0 do analytics_record_chat(model_id) // a new chat session (analytics.odin)
 	// The prompt is on disk before it leaves the app (thread_journal.odin). A caller passing
 	// `msg_id` journaled it already, at Enter.
@@ -685,6 +685,10 @@ daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_id
 	remote_chat_target_write(&sb, remote)
 	perm_ui_write_send(&sb, c, thread_id) // approvals_ui.odin: mode picked on the home composer
 	code_mode_write_send(&sb, c, thread_id) // code_mode.odin
+	if len(approved_plan) > 0 { // the plan card's approval (codex_server_approve_plan)
+		strings.write_string(&sb, ",\"approved_plan\":")
+		json_write_str(&sb, approved_plan)
+	}
 	if len(attachments) > 0 {
 		strings.write_string(&sb, ",\"attachments\":[")
 		for att, ai in attachments {

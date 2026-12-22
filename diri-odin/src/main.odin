@@ -9192,6 +9192,9 @@ main :: proc() {
 		if os.args[i] == "--render-tool-ui" && i + 1 < len(os.args) { // tool_ui_render.odin
 			os.exit(tool_ui_render_main(os.args[i + 1:]))
 		}
+		if os.args[i] == "--render-codex-plan" && i + 1 < len(os.args) { // codex_plan_render.odin
+			os.exit(codex_plan_render_main(os.args[i + 1:]))
+		}
 		if os.args[i] == "--render-soft-mask" && i + 1 < len(os.args) { // stream_soft_mask_render.odin
 			os.exit(stream_soft_mask_render_main(os.args[i + 1:]))
 		}

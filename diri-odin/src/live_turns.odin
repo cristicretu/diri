@@ -230,7 +230,7 @@ live_takes_input :: proc(th: ^Store_Thread, job: ^Daemon_Job, spec: Model_Spec, 
 	switch l.way {
 	case .None:         return false
 	case .Claude_Stdin: return true
-	case .Codex_Turn:   return codex_server_takes_input(job)
+	case .Codex_Turn:   return codex_server_takes_input(job) && len(th.codex_plan) == 0 // an approved plan starts afresh, out of Plan mode
 	case .Acp_Prompt:   return acp_takes_input(job)
 	case .Pi_Rpc:       return pi_takes_input(job)
 	}
