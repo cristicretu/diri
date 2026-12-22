@@ -17,6 +17,7 @@ import posix "../sysport/posix"
 
 PLUGIN_BACKLOG   :: 4 << 20 // unread bytes either way before the plugin counts as stuck
 PLUGIN_LOG_LINES :: 200
+PLUGIN_IMAGES    :: 4096
 PLUGIN_EXIT_OTHER_BUILD :: 73
 PLUGIN_HOST_BUILD       :: "build:" + DIRI_BUILD_TAG
 
@@ -50,11 +51,34 @@ Plugin_Proc :: struct {
 	logged:  bool, // to its file, in this run
 	stop:    Plugin_Stop,
 	detail:  string, // the error, for the plugin's author
+	images:  [dynamic]Plugin_Image, // from fs.image, by number; one stays as long as this does
 	jobs:    [dynamic]^Plugin_Call, // plugin_calls.odin: waiting for a worker
 	workers: int,
 	files:    string, // digest of what runs, for one that runs from its author's folder
 	checking: bool,
 	outdated: bool, // the folder holds something else now
+
+	watches:   [dynamic]Plugin_Watch, // the reading thread's own
+	files_rev: u64, // atomic: counts changes in them
+}
+
+Plugin_Image :: struct {
+	path: string,
+	w, h: i32,
+}
+
+// A folder it may read, being watched (plugin_watch.c).
+Plugin_Watch :: struct {
+	folder: string, // "~/notes"
+	on:     rawptr,
+}
+
+foreign import watch_lib { PLATFORM_LIB }
+
+@(default_calling_convention = "c")
+foreign watch_lib {
+	diri_folder_watch_start :: proc(path: cstring, changed: proc "c" (rawptr), user: rawptr) -> rawptr ---
+	diri_folder_watch_stop :: proc(w: rawptr) ---
 }
 
 plugin_proc_start :: proc(e: ^Plugin_Lock_Entry, cwd: string) -> ^Plugin_Proc {
@@ -101,6 +125,8 @@ plugin_proc_unref :: proc(p: ^Plugin_Proc) {
 	delete(p.files)
 	for s in p.log do delete(s)
 	delete(p.log)
+	for im in p.images do delete(im.path)
+	delete(p.images)
 	for job in p.jobs do plugin_call_free(job)
 	delete(p.jobs)
 	free(p)
@@ -205,6 +231,38 @@ plugin_proc_outdated :: proc(p: ^Plugin_Proc) -> bool {
 	return p.outdated
 }
 
+// ── Pictures and folders it may read ─────────────────────────────────────────
+
+// The number that stands for the picture at `path`. -1: it has too many.
+plugin_proc_image_add :: proc(p: ^Plugin_Proc, path: string, w, h: int) -> int {
+	sync.mutex_guard(&p.mu)
+	for &im, i in p.images do if im.path == path {
+		im.w, im.h = i32(w), i32(h) // the file may be another by now
+		return i
+	}
+	if len(p.images) >= PLUGIN_IMAGES do return -1
+	append(&p.images, Plugin_Image{strings.clone(path), i32(w), i32(h)})
+	return len(p.images) - 1
+}
+
+// No path: there is none with that number.
+plugin_proc_image :: proc(p: ^Plugin_Proc, id: int) -> Plugin_Image {
+	sync.mutex_guard(&p.mu)
+	return id >= 0 && id < len(p.images) ? p.images[id] : {}
+}
+
+// On the reading thread.
+plugin_proc_watch :: proc(p: ^Plugin_Proc, folder: string) {
+	for w in p.watches do if w.folder == folder do return
+	changed :: proc "c" (user: rawptr) {
+		sync.atomic_add(&(^Plugin_Proc)(user).files_rev, 1)
+		diri_os_request_render()
+	}
+	on := diri_folder_watch_start(strings.clone_to_cstring(path_expand_home(folder), context.temp_allocator), changed, p)
+	if on == nil do return
+	append(&p.watches, Plugin_Watch{strings.clone(folder), on})
+}
+
 // ── The plugin's reading thread, from its files to the end of its process ────
 
 @(private = "file")
@@ -277,6 +335,12 @@ plugin_proc_run :: proc(p: ^Plugin_Proc) {
 		free_all(context.temp_allocator)
 	}
 
+	for w in p.watches {
+		diri_folder_watch_stop(w.on)
+		delete(w.folder)
+	}
+	delete(p.watches)
+	p.watches = nil
 	// It has already given its exit code when the socket closes, so this can't change it.
 	posix.kill(pid, .SIGKILL)
 	status: c.int

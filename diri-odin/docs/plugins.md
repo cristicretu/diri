@@ -31,6 +31,7 @@ program that is running:
 | `src/plugin_wire.odin` | The messages between the two processes |
 | `src/plugin_proc.odin` | Diri's side of the process: starting, reading, stopping |
 | `src/plugin_calls.odin` | What a plugin can ask for, the permission each call needs, and the thread it runs on |
+| `src/plugin_watch.c` | Says when a folder it may read changes |
 | `src/plugin_view.odin`, `src/plugin_page.odin` | Drawing a frame, and the tab around it |
 | `src/plugin_agents.odin` | Skills and MCP servers for agents |
 | `src/plugin_storage.odin` | What plugins save |
@@ -46,6 +47,13 @@ program that is running:
 The window sends and never waits. A list from a plugin is checked before it is drawn: counts, text
 positions, colours and icons all have to be in range. Text fields and scrolling belong to the window,
 so typing and scrolling stay immediate even when the plugin is slow.
+
+## Pictures
+
+A plugin never gets what is in a picture. `fs.image` answers with a number and a size, and the
+number stands for the file in `draw.image` and `threads.send`. The window reads the file itself, so
+the plugin can only name one that was checked. The pictures of all of Diri share one texture, so a
+frame draws at most half of it (`PLUGIN_IMAGE_ROOM`) and leaves the others grey.
 
 ## What closes a plugin off
 

@@ -155,6 +155,14 @@ void diri_plugin_cpu_limit(uint32_t ms) {
     signal_in(ns);
 }
 
+// The system's time zone, read while its file can still be opened: later it would be UTC.
+static void keep_time_zone(void) {
+    time_t now = time(NULL);
+    struct tm t;
+    tzset();
+    localtime_r(&now, &t);
+}
+
 static void quiet_exit(void) {
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
@@ -171,6 +179,7 @@ static void quiet_exit(void) {
 
 int32_t diri_plugin_lock_down(void) {
     quiet_exit();
+    keep_time_zone();
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     char *err = NULL;
@@ -213,6 +222,7 @@ int32_t diri_plugin_lock_down(void) {
 
 int32_t diri_plugin_lock_down(void) {
     quiet_exit();
+    keep_time_zone();
 #ifdef THIS_ARCH
     // Whatever Diri had open came along (posix_spawn has no "close the rest" here).
     if (syscall(436 /* close_range */, 3u, ~0u, 0u) != 0)

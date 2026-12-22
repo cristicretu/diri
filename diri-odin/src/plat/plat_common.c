@@ -1183,7 +1183,7 @@ uint8_t *plat_resize_rgba(const uint8_t *px, int32_t w, int32_t h, int32_t pw, i
 
 // ── Images ───────────────────────────────────────────────────────────────────
 
-typedef struct { char url[512]; int32_t state; float w, h, uv[4]; uint8_t *px; int32_t pw, ph; } ImageSlot;
+typedef struct { char url[512]; int32_t state; float w, h, uv[4]; uint8_t *px; int32_t pw, ph; double used_ms; } ImageSlot;
 static ImageSlot g_images[64]; // state: 0 free, 1 loading, 2 ready, -1 failed
 
 static uint8_t *file_read(const char *path, size_t *len) {
@@ -1338,12 +1338,19 @@ void diri_os_headless_images_hold(bool on) {
 
 int32_t diri_os_image_slot(const char *url, float *w, float *h, float *u0, float *v0, float *u1, float *v1) {
     if (!url || !url[0] || !g_gfx) return -1;
-    ImageSlot *s = NULL;
+    ImageSlot *s = NULL, *old = NULL; // the one nobody has drawn for longest, if that is a while
+    double now = plat_now_ms();
     for (int i = 0; i < 64; i++) {
         if (g_images[i].state && strcmp(g_images[i].url, url) == 0) { s = &g_images[i]; break; }
         if (!g_images[i].state && !s) s = &g_images[i];
+        if (g_images[i].state != 1 && now - g_images[i].used_ms > 2000 && (!old || g_images[i].used_ms < old->used_ms)) old = &g_images[i];
+    }
+    if (!s && old) { // all taken: its place in the atlas stays as it is until the atlas starts over
+        s = old;
+        *s = (ImageSlot){0};
     }
     if (!s) return -1;
+    s->used_ms = now;
     if (!s->state) {
         if (strlen(url) >= sizeof s->url) return -1;
         strcpy(s->url, url);

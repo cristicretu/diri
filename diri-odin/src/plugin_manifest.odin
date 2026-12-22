@@ -13,7 +13,7 @@ PLUGIN_SCHEMA_VERSION :: 1
 PLUGIN_SERVERS_MAX    :: 8
 
 Plugin_Perm_Spec :: struct {
-	raw: [dynamic]string, // as written: "git:read", "exec:gh", "mcp:linear"
+	raw: [dynamic]string, // as written: "git:read", "exec:gh", "fs:read:~/notes"
 }
 
 // An MCP server the plugin gives to every agent.
@@ -214,6 +214,9 @@ plugin_parse_permission :: proc(perm: string, out: ^Plugin_Perm_Spec) -> (ok: bo
 	case "threads:read", "threads:send", "events:read", "notes:read", "schedules:read", "nav", "git:read", "git:write", "fs:read", "skills":
 	case:
 		switch head {
+		case "fs":
+			if !strings.has_prefix(rest, "read:") do return false, fmt.tprintf("there is no permission named \"%s\"", perm)
+			if !plugin_valid_home_folder(rest[len("read:"):]) do return false, fmt.tprintf("the permission \"%s\" must name a folder of one program, such as fs:read:~/notes", perm)
 		case "mcp":
 			if !plugin_valid_slug(rest) do return false, fmt.tprintf("the permission \"%s\" must name one MCP server", perm)
 		case "exec":
@@ -264,6 +267,7 @@ plugin_perm_risk :: proc(perm: string) -> Plugin_Risk_Level {
 	}
 	head, _, rest := strings.partition(perm, ":")
 	switch head {
+	case "fs": return .Medium
 	case "exec", "mcp", "server": return .High
 	case "url": return rest == "https" ? .Medium : .Low
 	}
@@ -287,6 +291,7 @@ plugin_perm_say :: proc(loc: Locale, perm: string) -> string {
 	}
 	head, _, rest := strings.partition(perm, ":")
 	switch head {
+	case "fs":   return plugin_say(loc, .Perm_Fs_Folder, strings.trim_prefix(rest, "read:"))
 	case "exec": return plugin_say(loc, .Perm_Exec, rest)
 	case "mcp":  return plugin_say(loc, .Perm_Mcp, rest)
 	case "url":  return plugin_say(loc, .Perm_Url_App, strings.to_pascal_case(rest, context.temp_allocator))

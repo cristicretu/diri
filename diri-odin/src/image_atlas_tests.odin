@@ -181,3 +181,36 @@ test_growing_image_atlas_keeps_pictures :: proc(t: ^testing.T) {
 	if !still || again != uv do return // an atlas other tests had filled started over
 	testing.expect(t, string(draw(t, dir, "after", uv)) == string(before), "the icon looks the same in the bigger texture")
 }
+
+// The app keeps 64 pictures. More than that drops the ones nobody has drawn for a while, never one in use.
+@(test)
+test_image_slots_make_room :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // the image atlas is app-wide
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "headless graphics") do return
+	base := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+	dir := fmt.tprintf("%s/diri-slots-%d-%d", len(base) > 0 ? base : "/tmp", os.get_pid(), time.tick_now()._nsec)
+	_ = os.make_directory_all(dir)
+	defer os.remove_all(dir)
+	picture :: proc(dir: string, i: int) -> string {
+		p := fmt.tprintf("%s/%d.bmp", dir, i)
+		iat_bmp(p, 24, 24)
+		return p
+	}
+
+	kept := picture(dir, 0)
+	at, ok := iat_slot(kept)
+	testing.expect(t, ok, "the first one loads")
+	last := false
+	for i in 1 ..= 80 do _, last = iat_slot(picture(dir, i))
+	testing.expect(t, !last, "80 in view at once are too many")
+	time.sleep(2100 * time.Millisecond) // "a while"
+	again, still := iat_slot(kept)
+	testing.expect(t, still && again == at, "one still drawn stays where it was")
+	for i in 100 ..< 130 {
+		_, ok = iat_slot(picture(dir, i))
+		testing.expectf(t, ok, "picture %d finds room", i)
+	}
+	again, still = iat_slot(kept)
+	testing.expect(t, still && again == at, "and so it does after them")
+}

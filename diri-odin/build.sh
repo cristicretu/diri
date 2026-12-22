@@ -109,7 +109,7 @@ if [[ "${DIRI_PGO:-0}" == "1" ]]; then
 fi
 
 # What runs plugins (plugin_host.odin): the vendored engine is slow enough to build on its own.
-if ! has_archs build/plugin_js.a || [[ build.sh -nt build/plugin_js.a || -n "$(find src/plugin_qjs.c src/plugin_sandbox.c src/vendor/quickjs -newer build/plugin_js.a 2>/dev/null | head -1)" ]]; then
+if ! has_archs build/plugin_js.a || [[ build.sh -nt build/plugin_js.a || -n "$(find src/plugin_qjs.c src/plugin_sandbox.c src/plugin_watch.c src/vendor/quickjs -newer build/plugin_js.a 2>/dev/null | head -1)" ]]; then
     mkdir -p build/plugin_js
     pjs_cc() { clang "${arch_flags[@]}" -std=gnu11 -O2 -g -mmacosx-version-min=14.0 -Isrc/vendor/quickjs "$@"; }
     pjs_objs=()
@@ -117,7 +117,7 @@ if ! has_archs build/plugin_js.a || [[ build.sh -nt build/plugin_js.a || -n "$(f
         o="build/plugin_js/qjs_$(basename "${f%.c}").o"; pjs_objs+=("$o")
         also pjs_cc -w -c "$f" -o "$o"
     done
-    for f in plugin_qjs plugin_sandbox; do
+    for f in plugin_qjs plugin_sandbox plugin_watch; do
         pjs_objs+=("build/plugin_js/$f.o")
         also pjs_cc -Wall -Wextra -c "src/$f.c" -o "build/plugin_js/$f.o"
     done

@@ -54,7 +54,7 @@ Plugin_Input_Flags :: bit_set[Plugin_Input_Flag; u32]
 
 // Same order as UI_FNS in plugin_qjs.c. The ones after `Hit` answer the plugin and are never drawn.
 Plugin_Op_Kind :: enum u8 {
-	Rect, Line, Curve, Text, Clip_Push, Clip_Pop, Button, Tab, Row, Pill, Divider, Input, Checkbox, Metric, Surface, Icon, Scroll, Hit,
+	Rect, Line, Curve, Text, Clip_Push, Clip_Pop, Button, Tab, Row, Pill, Divider, Input, Checkbox, Metric, Surface, Icon, Scroll, Image, Hit,
 	Measure, Theme_Color, Cursor, Hovered, Set_Input, Scroll_To,
 }
 PLUGIN_OP_LAST_DRAWN :: Plugin_Op_Kind.Hit
@@ -69,7 +69,7 @@ Plugin_Op :: struct {
 	n:    u8,  // which style, variant, tone, level or scroll area
 	m:    u8,  // alignment
 	on:   b8,  // disabled, active, selected or checked
-	icon: u32,
+	icon: u32, // or the number of a picture
 }
 
 Plugin_Frame_Flag :: enum u32 { Wants_Mouse, Wants_Keys }
@@ -189,7 +189,7 @@ plugin_frame_read :: proc(body: []u8, f: ^Plugin_Frame) -> bool {
 			v = clamp(v, -1e6, 1e6)
 		}
 		op.on = op.on != false // any byte but 0 and 1 is not a bool
-		if op.icon > u32(max(UI_Icon)) do op.icon = 0
+		if op.kind != .Image && op.icon > u32(max(UI_Icon)) do op.icon = 0
 		if op.kind == .Scroll && op.n >= PLUGIN_SCROLLS do return false
 	}
 	return true

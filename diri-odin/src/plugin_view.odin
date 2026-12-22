@@ -10,6 +10,7 @@ import "core:strings"
 import "core:time"
 
 PLUGIN_CLIPS       :: 16
+PLUGIN_IMAGE_ROOM  :: 8 << 20 // pixels of pictures in view at once: half of what the atlas holds
 PLUGIN_DRAW_BUDGET :: 4 * time.Millisecond // of the window's frame; the rest follows in the next one
 
 @(rodata)
@@ -153,6 +154,9 @@ plugin_view_draw :: proc(dl: ^Draw_List, inst: ^Plugin_Instance, th: ^Theme, mx,
 	inst.cursor = rect_contains(inst.vp, mx, my) && f.head.cursor >= 0 ? Cursor_Kind(f.head.cursor) : .Arrow
 	inst.scroll_n = 0
 	hovers := 0
+	item_at := [2]f32{mx, my} // the pointer, while it is on something that can be clicked
+	if !rect_contains(inst.vp, mx, my) || plugin_view_hit(inst, mx, my) == nil do item_at = -1e9
+	image_room := f32(PLUGIN_IMAGE_ROOM)
 
 	w := walk_begin(inst)
 	for op in walk_next(&w) {
@@ -239,9 +243,12 @@ plugin_view_draw :: proc(dl: ^Draw_List, inst: ^Plugin_Instance, th: ^Theme, mx,
 				draw_text_right(dl, delta, {r.x + 12, r.y + 27, inner, 18}, 0, 11.5, col, .Tabular)
 			}
 		case .Surface:
-			draw_rect(dl, r, th.surfaces[min(op.n, 5)], op.f[4], th.border, 1)
+			fill := th.surfaces[min(op.n, 5)]
+			draw_rect(dl, r, op.n < 3 ? fill : opaque_color(fill), op.f[4], th.border, 1) // from 3 on it is over other things
 		case .Icon:
 			draw_ui_icon(dl, UI_Icon(op.icon), r.x + op.f[2] * 0.5, r.y + op.f[2] * 0.5, op.f[2], op.c[0] != 0 ? unpack(op.c[0]) : th.text_muted)
+		case .Image:
+			draw_image(dl, inst, th, r, op, item_at, &image_room)
 		case .Scroll:
 			inst.scroll_n = max(inst.scroll_n, int(op.n) + 1)
 			inst.scroll_vps[op.n] = r
@@ -257,6 +264,29 @@ plugin_view_draw :: proc(dl: ^Draw_List, inst: ^Plugin_Instance, th: ^Theme, mx,
 	dl.clip = base
 	for i in 0 ..< inst.scroll_n do anim |= draw_overlay_scrollbar(dl, inst.scroll_vps[i], &inst.scrolls[i], mx, my, th, dt)
 	return
+}
+
+// All of the picture, as large as fits in `r`. A press opens it over the window, unless something of
+// the plugin's can be clicked there.
+@(private = "file")
+draw_image :: proc(dl: ^Draw_List, inst: ^Plugin_Instance, th: ^Theme, r: Rect, op: ^Plugin_Op, item_at: [2]f32, room: ^f32) {
+	vis := rect_intersect(r, dl.clip)
+	if vis.w <= 0 || vis.h <= 0 || inst.running == nil do return
+	im := plugin_proc_image(inst.running, int(op.icon))
+	if len(im.path) == 0 || len(im.path) >= 500 do return
+	w, h := f32(im.w), f32(im.h)
+	k := min(r.w / w, r.h / h)
+	at := Rect{r.x + (r.w - w * k) * 0.5, r.y + (r.h - h * k) * 0.5, w * k, h * k}
+	radius := min(op.f[4], at.w * 0.5, at.h * 0.5)
+	small := min(1, 1280 / w, 960 / h)
+	room^ -= w * h * small * small
+	u0, v0, u1, v1: f32
+	if room^ < 0 || diri_os_image_slot(strings.clone_to_cstring(im.path, context.temp_allocator), nil, nil, &u0, &v0, &u1, &v1) != 1 {
+		draw_rect(dl, at, th.hover_fill, radius) // on its way, or gone
+		return
+	}
+	if !rect_contains(at, item_at.x, item_at.y) && zoom_thumb(dl, at, im.path, ZOOM_KEY_PLUGIN | u64(inst.serial & 0xffffff) << 32 | u64(op.icon), false, radius) do return
+	draw_image_rect(dl, at, u0, v0, u1, v1, radius)
 }
 
 @(private = "file")

@@ -36,6 +36,10 @@ closes off before any of it is read: no files, no network, no other programs. Th
 send Diri requests, and Diri checks each against the permissions that were allowed. Opening
 something or writing to an agent also needs a recent click or key press in the tab.
 
+It can ask to read files of the project, or of one other folder that its permission names
+(`fs:read:~/notes`). Diri refuses links, files that hold keys, and folders such as `~/Library` where
+every program keeps its data. A picture is only drawn or sent: the plugin learns its size.
+
 What is allowed is a digest of the files, and it is checked again each time the plugin starts.
 Plugins added from a folder are the exception, because their author is changing them: those are asked
 about again only when they want more than before.

@@ -82,7 +82,8 @@ People read these as sentences before they allow the plugin, so ask only for wha
 | `nav` | Opening chats, notes, files and changes in Diri, after a click |
 | `git:read` | The project's log, status and branches |
 | `git:write` | Running Git commands that change things |
-| `fs:read` | Reading text files in the project, except those that hold keys |
+| `fs:read` | Reading files in the project, except those that hold keys |
+| `fs:read:~/<folder>` | Reading files in that folder, such as `fs:read:~/notes`. It has to be the folder of one program, not one like `~/Library` |
 | `exec:<program>` | Running that program. Shells, interpreters and download tools aren't possible |
 | `mcp:<server>` | Using an MCP server that is on in Diri |
 | `url:https` | Opening web pages, after a click |
@@ -151,7 +152,10 @@ It is plain JavaScript and not a web page: there is no `document`, no `fetch`, a
 | `draw.line(x1, y1, x2, y2, width, color)` | Draws a straight line |
 | `draw.curve(x1, y1, cx1, cy1, cx2, cy2, x2, y2, width, color)` | Draws a curved line |
 | `draw.icon(x, y, size, name, color)` | Draws an icon, by its name in `diri.d.ts` |
+| `draw.image(image, x, y, w, h, radius)` | Draws a picture from `fs.image`, as large as fits. Without `h`, its height follows from its width |
 | `draw.clipPush(x, y, w, h)`, `draw.clipPop()` | Limit what is drawn between them to that area |
+
+A click on a picture opens it large, unless your plugin put something there that can be clicked. About six large pictures fit in view at once.
 
 Text longer than `maxWidth` ends in “…”. `style` is `regular`, `medium`, `semibold`, `mono` or `tabular`, and `align` is `left`, `center` or `right`.
 
@@ -183,15 +187,16 @@ Colours are a name, `"#rrggbb"` or `"#rrggbbaa"`. The names are `bg`, `surface`,
 | Call | What you get | Needs |
 | --- | --- | --- |
 | `threads.list()`, `threads.active()` | Chats, or the one beside the tab | `threads:read` |
-| `threads.send(id, message)` | The message is in the chat | `threads:send` and a click |
+| `threads.send(id, message, { images })` | The message is in the chat, with up to 12 pictures from `fs.image`. Write `[Image 1]` where the first belongs | `threads:send` and a click |
 | `events.list()` | The last 100, newest first | `events:read` |
 | `notes.list()` | Names and when they changed | `notes:read` |
 | `schedules.list()` | Names and when they run next | `schedules:read` |
 | `git.log({ limit })` | Commits of every branch, 100 unless you say, 1,000 at most | `git:read` |
 | `git.status()` | `{ branch, dirty, cwd }`, or `null` outside a repository | `git:read` |
 | `git.branches()` | Each with `name`, `sha` and `current` | `git:read` |
-| `fs.read(path)` | A text file in the project, up to 256 KB | `fs:read` |
-| `exec(program, args)` | `{ code, stdout, stderr }` | `exec:<program>`, or `git:write` for `git` |
+| `fs.read(path)` | A text file, up to 256 KB | `fs:read`, or `fs:read:~/<folder>` |
+| `fs.image(path)` | A PNG, JPEG or GIF to draw or send, with its size as `w` and `h` | The same |
+| `exec(program, args)` | `{ code, stdout, stderr }`. It fails with “isn't installed” when there is no such program | `exec:<program>`, or `git:write` for `git` |
 | `mcp.call(server, tool, args)` | What the tool answers | `mcp:<server>` |
 | `nav.openThread(id)`, `nav.openNote(id)` | It opens in Diri | `nav` and a click |
 | `nav.openDiff(sha)` | The project's changes open, or those of one commit | `nav` and a click |
@@ -201,7 +206,9 @@ Colours are a name, `"#rrggbb"` or `"#rrggbbaa"`. The names are `bg`, `surface`,
 
 `storage` takes an optional last argument that keeps the same names apart, for example a project's folder.
 
-`diri.on(name, fn)` runs `fn` when something changed, and returns a function that stops it. The names are `threads`, `events`, `notes`, `schedules`, `git`, `project` (the tab is in another project) and `shown` (the tab came into view).
+`diri.on(name, fn)` runs `fn` when something changed, and returns a function that stops it. The names are `threads`, `events`, `notes`, `schedules`, `git`, `files` (something changed in a folder of an `fs:read:~/<folder>` permission), `project` (the tab is in another project) and `shown` (the tab came into view).
+
+Paths are those in the project, such as `src/app.ts`. A file in another folder you asked for starts with it: `~/notes/today.md`.
 
 `setTimeout`, `setInterval`, `requestAnimationFrame` and `console` work as in a browser. While nobody sees the tab, timers run at most once a second.
 

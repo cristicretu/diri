@@ -35,6 +35,8 @@ done
 objs+=("$out/plugin_qjs.o")
 "${CC:-clang}" "${cflags[@]}" -c src/plugin_sandbox.c -o "$out/plugin_sandbox.o" &
 objs+=("$out/plugin_sandbox.o")
+"${CC:-clang}" "${cflags[@]}" -c src/plugin_watch.c -o "$out/plugin_watch.o" &
+objs+=("$out/plugin_watch.o")
 wait
 for o in "${objs[@]}"; do [[ -f "$o" ]]; done
 rm -f src/platform_linux.a

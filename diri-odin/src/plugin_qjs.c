@@ -84,6 +84,7 @@ static const Fn UI_FNS[] = {
     {"ui", "surface", "ffffff", 'v', {0, 0, 0, 0, 1, 10}},
     {"draw", "icon", "fffic", 'v', {0, 0, 14}},
     {"ui", "scroll", "fffff", 'n', {0}},
+    {"draw", "image", "ffffff", 'v', {0}}, // and the number of the picture (plugin_api.js)
     {"ui", "hit", "sffff", 'b', {0}},
     {"draw", "textMeasure", "sfy", 'n', {13}},
     {"ui", "themeColor", "k", 'u', {5}},

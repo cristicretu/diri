@@ -13,6 +13,7 @@ package diri
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:hash/xxhash"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -24,6 +25,8 @@ PLUGIN_JOBS_MAX      :: 256
 PLUGIN_GIT_TIMEOUT   :: 15 * time.Second
 PLUGIN_EXEC_TIMEOUT  :: 60 * time.Second
 PLUGIN_READ_MAX      :: 256 << 10
+PLUGIN_IMAGE_BYTES   :: 32 << 20
+PLUGIN_IMAGE_PIXELS  :: 64 << 20
 PLUGIN_GESTURE       :: 5 * time.Second // how long after a click it still counts, so a call can come first
 
 Plugin_Call_At :: enum { Reader, Worker, Window }
@@ -55,7 +58,9 @@ SPECS := [?]Plugin_Call_Spec{
 	{"storage.set", .Reader, "", call_storage_set},
 	{"storage.del", .Reader, "", call_storage_del},
 	{"storage.list", .Reader, "", call_storage_list},
-	{"fs.read", .Reader, "fs:read", call_fs_read},
+	{"fs.read", .Reader, "", call_fs_read},
+	{"fs.image", .Reader, "", call_fs_image},
+	{"fs.watch", .Reader, "", call_fs_watch},
 	{"git.log", .Worker, "git:read", call_git_log},
 	{"git.status", .Worker, "git:read", call_git_status},
 	{"git.branches", .Worker, "git:read", call_git_branches},
@@ -259,7 +264,7 @@ plugin_call_cwd :: proc(c: ^Plugin_Call) -> string {
 // `rel` inside `root`, reached without a link and not a file that holds keys.
 plugin_project_file :: proc(root, rel: string) -> (path: string, size: i64, err: string) {
 	if len(root) == 0 do return "", 0, "no project is open"
-	if !plugin_validate_rel_path(rel) do return "", 0, "the path must be inside the project"
+	if !plugin_validate_rel_path(rel) do return "", 0, "the path must be inside the project, or the folder it may read"
 	if plugin_is_secret_path(rel) do return "", 0, "files that hold keys can't be read"
 	path = strings.trim_right(path_own(root), "/")
 	rest := rel
@@ -277,7 +282,7 @@ plugin_project_file :: proc(root, rel: string) -> (path: string, size: i64, err:
 
 @(private = "file")
 call_fs_read :: proc(c: ^Plugin_Call) -> (string, bool) {
-	path, size, err := plugin_project_file(plugin_call_cwd(c), json_obj_str(c.arg, "path"))
+	path, size, err := plugin_file_for(&c.p.perms, plugin_call_cwd(c), json_obj_str(c.arg, "path"))
 	if len(err) > 0 do return err, false
 	if size > PLUGIN_READ_MAX do return "the file is larger than 256 KB", false
 	data, rerr := os.read_entire_file_from_path(path, context.temp_allocator)
@@ -285,6 +290,41 @@ call_fs_read :: proc(c: ^Plugin_Call) -> (string, bool) {
 	b := js_new("{")
 	js_put(&b, "content", string(data))
 	return js_end(&b, "}"), true
+}
+
+// A picture to draw or send. The plugin gets its size and a number that stands for it, never what is in it.
+@(private = "file")
+call_fs_image :: proc(c: ^Plugin_Call) -> (string, bool) {
+	path, size, err := plugin_file_for(&c.p.perms, plugin_call_cwd(c), json_obj_str(c.arg, "path"))
+	if len(err) > 0 do return err, false
+	if size > PLUGIN_IMAGE_BYTES do return "the picture is larger than 32 MB", false
+	f, ferr := os.open(path)
+	if ferr != nil do return "the file couldn't be read", false
+	defer os.close(f)
+	head := make([]u8, min(int(size), PLUGIN_READ_MAX), context.temp_allocator) // a photo's own thumbnail can come before its size
+	n, _ := os.read_full(f, head)
+	w, h, ok, webp := wn_image_dims(head[:max(n, 0)])
+	if !ok || (webp && ODIN_OS != .Darwin) do return "the file is not a picture Diri can show here", false
+	if w * h > PLUGIN_IMAGE_PIXELS do return "the picture is larger than 64 megapixels", false
+	id := plugin_proc_image_add(c.p, path, w, h)
+	if id < 0 do return "a plugin can use 4,096 pictures at most", false
+	b := js_new("{")
+	js_put(&b, "id", i64(id))
+	js_put(&b, "w", i64(w))
+	js_put(&b, "h", i64(h))
+	return js_end(&b, "}"), true
+}
+
+// diri.on("files"): watches the folders it may read, also those that aren't there yet.
+@(private = "file")
+call_fs_watch :: proc(c: ^Plugin_Call) -> (string, bool) {
+	any := false
+	for perm in c.p.perms.raw {
+		if !strings.has_prefix(perm, PLUGIN_FOLDER_PERM) do continue
+		any = true
+		plugin_proc_watch(c.p, perm[len(PLUGIN_FOLDER_PERM):])
+	}
+	return any ? "null" : "diri.on(\"files\") needs a permission to read a folder in manifest.json, such as fs:read:~/notes", any
 }
 
 @(private = "file")
@@ -388,6 +428,7 @@ call_exec :: proc(c: ^Plugin_Call) -> (string, bool) {
 		}
 	}
 	if ok, why := plugin_validate_exec(bin, args[1:], &c.p.perms); !ok do return why, false
+	if len(cli_find_bin(bin)) == 0 do return fmt.tprintf("%s isn't installed", bin), false
 	cwd := plugin_call_cwd(c)
 	out, err: string
 	code: int
@@ -530,6 +571,16 @@ call_threads_send :: proc(c: ^Plugin_Call) -> (string, bool) {
 	th: ^Store_Thread
 	for &t in c.app.client.state.threads do if t.id == id do th = &t
 	if th == nil do return "there is no such thread", false
+	images := make([dynamic]string, context.temp_allocator)
+	if list, given := c.arg["images"].(json.Array); given {
+		if len(list) > USER_ATT_MAX do return fmt.tprintf("a message can have %d pictures at most", USER_ATT_MAX), false
+		for v in list {
+			id, is_id := v.(json.Integer)
+			path := is_id ? plugin_proc_image(c.p, int(id)).path : ""
+			if len(path) == 0 do return "threads.send: every picture must come from fs.image", false
+			append(&images, path)
+		}
+	}
 	if !daemon_client_connected(&c.app.client) do return "Diri isn't connected to its agents right now", false
 	if !plugin_use_click(c.inst) do return NEEDS_CLICK, false
 	sent := &c.inst.sent_at
@@ -537,7 +588,7 @@ call_threads_send :: proc(c: ^Plugin_Call) -> (string, bool) {
 	for t, i in sent do if time.tick_diff(t, sent[oldest]) > 0 do oldest = i
 	if sent[oldest] != {} && time.tick_since(sent[oldest]) < time.Minute do return "a plugin can send three messages a minute", false
 	// The agent has to know who is talking.
-	if !daemon_client_send_prompt(&c.app.client, id, -1, "", fmt.tprintf("[From the %s plugin] %s", c.p.entry.name, text), th.cwd) do return "the message couldn't be sent", false
+	if !daemon_client_send_prompt(&c.app.client, id, -1, "", fmt.tprintf("[From the %s plugin] %s", c.p.entry.name, text), th.cwd, images[:]) do return "the message couldn't be sent", false
 	sent[oldest] = time.tick_now()
 	return "null", true
 }
@@ -598,10 +649,10 @@ call_open_url :: proc(c: ^Plugin_Call) -> (string, bool) {
 // ── Events ───────────────────────────────────────────────────────────────────
 
 // `diri.on(name, fn)`. The event says that something changed; the plugin reads it again.
-Plugin_Event :: enum { Threads, Events, Notes, Schedules, Git, Project, Shown }
+Plugin_Event :: enum { Threads, Events, Notes, Schedules, Git, Project, Shown, Files }
 
 @(rodata, private = "file")
-EVENT_NAMES := [Plugin_Event]string{.Threads = "threads", .Events = "events", .Notes = "notes", .Schedules = "schedules", .Git = "git", .Project = "project", .Shown = "shown"}
+EVENT_NAMES := [Plugin_Event]string{.Threads = "threads", .Events = "events", .Notes = "notes", .Schedules = "schedules", .Git = "git", .Project = "project", .Shown = "shown", .Files = "files"}
 
 @(private = "file")
 call_on :: proc(c: ^Plugin_Call) -> (string, bool) {
@@ -631,7 +682,10 @@ plugin_work_stamp :: proc(app: ^App_State) -> (stamp: u64) {
 @(private = "file")
 plugin_event_stamp :: proc(app: ^App_State, inst: ^Plugin_Instance, ev: Plugin_Event) -> (stamp: u64) {
 	switch ev {
-	case .Threads: return app.client.dirty_version
+	case .Threads: // and which one threads.active says
+		th := app_active_store_thread(app)
+		if th == nil do th = plugin_neighbour_thread(app, inst)
+		return app.client.dirty_version * 31 + (th != nil ? xxhash.XXH3_64_default(transmute([]u8)th.id) : 0)
 	case .Events:  return app.client.events_version
 	case .Notes:
 		for &a in app.agents[:app.agent_count] do if row_kind(&a) == .Note do stamp = stamp * 31 + u64(a.sort_ts) + u64(a.title_len) + 1
@@ -640,6 +694,7 @@ plugin_event_stamp :: proc(app: ^App_State, inst: ^Plugin_Instance, ev: Plugin_E
 	case .Git: return plugin_work_stamp(app)
 	case .Project: return inst.cwd_rev
 	case .Shown:   return inst.shown_rev
+	case .Files:   return sync.atomic_load(&inst.running.files_rev)
 	}
 	return
 }

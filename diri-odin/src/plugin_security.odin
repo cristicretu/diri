@@ -18,6 +18,7 @@ PLUGIN_MAX_FILES      :: 128
 PLUGIN_MAX_FILE_BYTES :: 4 << 20
 PLUGIN_MAX_TREE_BYTES :: 16 << 20
 PLUGIN_SIDE_CTX_MAX   :: 1024 // characters
+PLUGIN_FOLDER_PERM    :: "fs:read:" // and "~/notes"
 
 pjoin :: proc(parts: ..string, allocator := context.temp_allocator) -> string {
 	s, _ := filepath.join(parts, allocator)
@@ -159,12 +160,41 @@ plugin_is_secret_path :: proc(rel: string) -> bool {
 		if seg == ".env" || strings.has_prefix(seg, ".env.") do return true
 		if seg == ".ssh" || seg == ".aws" || seg == ".gnupg" || seg == ".kube" || seg == ".docker" do return true
 		if seg == ".diri-odin" || seg == ".npmrc" || seg == ".netrc" || seg == ".pypirc" do return true
+		if seg == "auth.json" || seg == "keychains" do return true
 		if seg == "id_rsa" || seg == "id_ed25519" || seg == "id_ecdsa" || seg == "authorized_keys" do return true
 		if strings.has_suffix(seg, ".pem") || strings.has_suffix(seg, ".key") || strings.has_suffix(seg, ".p12") || strings.has_suffix(seg, ".pfx") do return true
 		if strings.contains(seg, "credentials") || strings.contains(seg, "secret") do return true
 	}
 	if strings.has_prefix(low, ".git/") || low == ".git" do return true
 	return false
+}
+
+// "~/notes" in the permission fs:read:~/notes: a folder of one program or purpose. Not one where every
+// program keeps its things, and not one that holds keys.
+plugin_valid_home_folder :: proc(path: string) -> bool {
+	if !strings.has_prefix(path, "~/") || plugin_clean_text(path, 256) != path do return false
+	rel := path[2:]
+	if !plugin_validate_rel_path(rel) || strings.has_suffix(rel, "/") || plugin_is_secret_path(rel) do return false
+	switch strings.to_lower(rel, context.temp_allocator) {
+	case "library", "library/application support", "library/containers", "library/group containers", "library/preferences", "library/caches",
+	     ".config", ".local", ".local/share", ".local/state", ".cache", "appdata", "appdata/local", "appdata/locallow", "appdata/roaming":
+		return false
+	}
+	return true
+}
+
+// The file a plugin names: "src/a.txt" is in the project, "~/notes/a.txt" in a folder it may read.
+plugin_file_for :: proc(perms: ^Plugin_Perm_Spec, project, name: string) -> (path: string, size: i64, err: string) {
+	if !strings.has_prefix(name, "~/") {
+		if !plugin_perm_has(perms, "fs:read") do return "", 0, "reading the project's files needs the fs:read permission in manifest.json"
+		return plugin_project_file(project, name)
+	}
+	for perm in perms.raw {
+		if !strings.has_prefix(perm, PLUGIN_FOLDER_PERM) do continue
+		folder := perm[len(PLUGIN_FOLDER_PERM):]
+		if len(name) > len(folder) + 1 && strings.has_prefix(name, folder) && name[len(folder)] == '/' do return plugin_project_file(path_expand_home(folder), name[len(folder) + 1:])
+	}
+	return "", 0, "reading that needs a permission for its folder in manifest.json, such as fs:read:~/notes"
 }
 
 // ── Links ────────────────────────────────────────────────────────────────────

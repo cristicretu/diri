@@ -68,6 +68,7 @@ typedef struct {
     int32_t state; // 0 = empty, 1 = loading, 2 = ready, -1 = failed
     float nat_w, nat_h;
     float u0, v0, u1, v1;
+    double used; // when it was last asked for
 } ImageCacheEntry;
 
 static id<MTLDevice> g_device = nil;
@@ -6163,6 +6164,18 @@ void diri_os_headless_images_hold(bool on) {
     }
 }
 
+// All taken: the one nobody has drawn for longest, if that is a while. Its place in the atlas stays as
+// it is until the atlas starts over. -1: all are in use.
+static int image_slot_reuse(double now) {
+    int oldest = -1;
+    for (int i = 0; i < MAX_CACHED_IMAGES; i++) {
+        if (g_img_cache[i].state == 1 || now - g_img_cache[i].used < 2.0) continue;
+        if (oldest < 0 || g_img_cache[i].used < g_img_cache[oldest].used) oldest = i;
+    }
+    if (oldest >= 0) memset(&g_img_cache[oldest], 0, sizeof g_img_cache[oldest]);
+    return oldest;
+}
+
 int32_t diri_os_image_slot(
     const char *url,
     float *out_w,
@@ -6174,8 +6187,10 @@ int32_t diri_os_image_slot(
 ) {
     if (!url || !url[0] || !g_device) return -1;
     int free_slot = -1;
+    double now = CACurrentMediaTime();
     for (int i = 0; i < MAX_CACHED_IMAGES; i++) {
         if (g_img_cache[i].state != 0 && strcmp(g_img_cache[i].url, url) == 0) {
+            g_img_cache[i].used = now;
             if (g_img_cache[i].state == 2) {
                 if (out_w) *out_w = g_img_cache[i].nat_w;
                 if (out_h) *out_h = g_img_cache[i].nat_h;
@@ -6189,7 +6204,9 @@ int32_t diri_os_image_slot(
         }
         if (g_img_cache[i].state == 0 && free_slot < 0) free_slot = i;
     }
+    if (free_slot < 0) free_slot = image_slot_reuse(now);
     if (free_slot < 0) return -1;
+    g_img_cache[free_slot].used = now;
 
     strncpy(g_img_cache[free_slot].url, url, sizeof(g_img_cache[free_slot].url) - 1);
     g_img_cache[free_slot].url[sizeof(g_img_cache[free_slot].url) - 1] = '\0';
@@ -6430,6 +6447,7 @@ int32_t diri_os_image_update_rgba(
         }
         if (g_img_cache[i].state == 0 && free_slot < 0) free_slot = i;
     }
+    if (slot < 0 && free_slot < 0) free_slot = image_slot_reuse(CACurrentMediaTime());
     if (slot < 0) slot = free_slot;
     if (slot < 0) return -1;
 
@@ -6469,6 +6487,7 @@ int32_t diri_os_image_update_rgba(
     g_img_cache[slot].nat_w = (float)w;
     g_img_cache[slot].nat_h = (float)h;
     g_img_cache[slot].state = 2;
+    g_img_cache[slot].used = CACurrentMediaTime();
 
     if (out_u0) *out_u0 = g_img_cache[slot].u0;
     if (out_v0) *out_v0 = g_img_cache[slot].v0;

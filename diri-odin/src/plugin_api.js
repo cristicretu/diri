@@ -46,6 +46,7 @@
     if (!set) {
       listeners.set(name, (set = new Set()));
       call("on", { name });
+      if (name === "files") call("fs.watch");
     }
     set.add(fn);
     return () => { set.delete(fn); };
@@ -59,7 +60,10 @@
   };
 
   const diri = {
-    draw: native.draw,
+    draw: {
+      ...native.draw,
+      image: (image, x, y, w, h = (w * image.h) / image.w, radius) => native.draw.image(x, y, w, h, radius, image.id),
+    },
     ui: native.ui,
     theme: { ...color, color: native.ui.themeColor },
     call,
@@ -73,7 +77,7 @@
     threads: {
       list: () => call("threads.list"),
       active: () => call("threads.active"),
-      send: (threadId, message) => call("threads.send", { thread_id: threadId, text: message }),
+      send: (threadId, message, { images = [] } = {}) => call("threads.send", { thread_id: threadId, text: message, images: images.map((i) => i.id) }),
     },
     events: { list: () => call("events.list") },
     notes: { list: () => call("notes.list") },
@@ -90,7 +94,10 @@
       status: () => call("git.status"),
       branches: () => call("git.branches"),
     },
-    fs: { read: (path) => call("fs.read", { path }).then((r) => r.content) },
+    fs: {
+      read: (path) => call("fs.read", { path }).then((r) => r.content),
+      image: (path) => call("fs.image", { path }).then(freeze),
+    },
     exec: (bin, args) => call("exec", { bin, args }),
     mcp: { call: (server, tool, args) => call("mcp.call", { server, tool, args }) },
   };

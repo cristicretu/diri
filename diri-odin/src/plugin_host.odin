@@ -466,6 +466,9 @@ host_ui :: proc "c" (_: rawptr, op_i: i32, a: ^Plugin_Js_Args) -> f64 {
 	case .Icon:
 		op.f[2] = clamp(op.f[2], 10, 24)
 		op.icon = u32(clamp(a.f[3], 0, f64(max(UI_Icon))))
+	case .Image:
+		op.f[4], op.f[5] = clamp(op.f[4], 0, 32), 0
+		op.icon = u32(clamp(a.f[5], 0, PLUGIN_IMAGES))
 	case .Scroll:
 		which := 0
 		for o in h.frame.ops do if o.kind == .Scroll do which += 1

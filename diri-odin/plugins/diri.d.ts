@@ -94,6 +94,13 @@ interface DiriSchedule {
   next: number;
 }
 
+/** A picture from `fs.image`, with its size in pixels. */
+interface DiriImage {
+  readonly id: number;
+  readonly w: number;
+  readonly h: number;
+}
+
 interface DiriCommit {
   sha: string;
   short: string;
@@ -125,6 +132,11 @@ declare const diri: {
     text(text: string, x: number, y: number, maxWidth?: number, size?: number, color?: DiriColor, style?: DiriTextStyle, align?: "left" | "center" | "right"): void;
     textMeasure(text: string, size?: number, style?: DiriTextStyle): number;
     icon(x: number, y: number, size: number, name: DiriIcon, color?: DiriColor): void;
+    /**
+     * All of a picture, as large as fits. Without `h` it is as high as its proportions make it. A click on it
+     * opens it over the window, unless you put something there that can be clicked. About six large ones fit in view.
+     */
+    image(image: DiriImage, x: number, y: number, w: number, h?: number, radius?: number): void;
     /** What is drawn until `clipPop` shows only inside this. */
     clipPush(x: number, y: number, w: number, h: number): void;
     clipPop(): void;
@@ -150,6 +162,7 @@ declare const diri: {
     /** Returns its width. */
     pill(text: string, x: number, y: number, h?: number, tone?: DiriTone): number;
     metric(label: string, value: string, delta: string, x: number, y: number, w: number, h: number, tone?: DiriTone): void;
+    /** A panel. From level 3 on, nothing shows through: use those for a menu over other things. */
     surface(x: number, y: number, w: number, h: number, level?: 0 | 1 | 2 | 3 | 4 | 5, radius?: number): void;
     divider(x: number, y: number, w: number): void;
     /**
@@ -177,17 +190,21 @@ declare const diri: {
   /**
    * Runs `fn` when something changed, and gives back a function that stops it. Read what you need again in it.
    * "threads", "events", "notes", "schedules" and "git" need the permission that reads them.
-   * "project": the tab is in another project. "shown": the tab came into view.
+   * "files": something changed in a folder it may read, "fs:read:~/…". "project": the tab is in another project.
+   * "shown": the tab came into view.
    */
-  on(name: "threads" | "events" | "notes" | "schedules" | "git" | "project" | "shown", fn: () => void): () => void;
+  on(name: "threads" | "events" | "notes" | "schedules" | "git" | "files" | "project" | "shown", fn: () => void): () => void;
 
   /** Needs "threads:read", and `send` needs "threads:send" and a click just before. */
   readonly threads: {
     list(): Promise<DiriThread[]>;
     /** The chat beside this tab, or the last one. */
     active(): Promise<DiriThread | null>;
-    /** Sends an agent a message, marked as from this plugin. Three a minute at most. */
-    send(threadId: string, message: string): Promise<void>;
+    /**
+     * Sends an agent a message, marked as from this plugin. Three a minute at most, 16 KB each.
+     * `images` go with it, 12 at most: "[Image 1]" in the message is the first of them.
+     */
+    send(threadId: string, message: string, options?: { images?: DiriImage[] }): Promise<void>;
   };
   /** The last 100 events, newest first. Needs "events:read". */
   readonly events: { list(): Promise<DiriEvent[]> };
@@ -216,9 +233,20 @@ declare const diri: {
     status(): Promise<{ branch: string; dirty: number; cwd: string } | null>;
     branches(): Promise<DiriBranch[]>;
   };
-  /** Text files of the project, 256 KB at most, except those that hold keys. Needs "fs:read". */
-  readonly fs: { read(path: string): Promise<string> };
-  /** Runs one program in the project's folder. Needs "exec:" and its name, or "git:write" for git. */
+  /**
+   * Files of the project need "fs:read". Those of another folder need its own permission, such as
+   * "fs:read:~/notes", and are named the same way: "~/notes/today.md". Never those that hold keys.
+   */
+  readonly fs: {
+    /** A text file, 256 KB at most. */
+    read(path: string): Promise<string>;
+    /** A PNG, JPEG or GIF, and on a Mac a WebP, to draw or send. */
+    image(path: string): Promise<DiriImage>;
+  };
+  /**
+   * Runs one program in the project's folder. Needs "exec:" and its name, or "git:write" for git. Fails with
+   * "gh isn't installed" when there is none.
+   */
   exec(program: string, args?: string[]): Promise<{ code: number; stdout: string; stderr: string }>;
   /** Uses a tool of an MCP server that is on in Diri. Needs "mcp:" and the server's name. */
   readonly mcp: { call(server: string, tool: string, args?: object): Promise<any> };

@@ -305,10 +305,21 @@ test_plugin_checks :: proc(t: ^testing.T) {
 	for s in ([]string{
 		"exec:*", "exec:sh", "exec:bash", "exec:python3", "exec:node", "exec:curl", "exec:osascript", "exec:powershell", "exec:/usr/bin/git", "mcp:*",
 		"url:file", "url:javascript", "url:ssh", "unknown:cap", "server:x=https://evil.example",
+		"fs:read:", "fs:read:~", "fs:read:~/", "fs:read:/etc", "fs:read:notes", "fs:read:~/../x", "fs:read:~/notes/", "fs:read:~/.ssh", "fs:read:~/.aws/x", "fs:read:~/Library", "fs:read:~/library/Application Support",
+		"fs:read:~/.config", "fs:read:~/AppData/Roaming", "fs:read:~/a\nb", "fs:write:~/notes", "fs:~/notes",
 	}) {
 		p: Plugin_Perm_Spec
 		ok, _ := plugin_parse_permission(s, &p)
 		testing.expectf(t, !ok, "%s is a permission", s)
+		plugin_perm_spec_destroy(&p)
+	}
+
+	for s in ([]string{"fs:read:~/notes", "fs:read:~/.asides/history", "fs:read:~/Library/Application Support/Notes app"}) {
+		p: Plugin_Perm_Spec
+		ok, why := plugin_parse_permission(s, &p)
+		testing.expectf(t, ok, "%s: %s", s, why)
+		testing.expect_value(t, plugin_perm_risk(s), Plugin_Risk_Level.Medium)
+		testing.expect(t, strings.contains(plugin_perm_say(.EN, s), s[len(PLUGIN_FOLDER_PERM):]), "it says which folder")
 		plugin_perm_spec_destroy(&p)
 	}
 
@@ -513,6 +524,7 @@ API_JS :: `
 			await refused("git", () => diri.git.log());
 			await refused("fs", () => diri.fs.read("README.md"));
 			await refused("exec", () => diri.exec("git", ["status"]));
+			try { await diri.exec("no-such-program-here", []); } catch (e) { out.exec = e.message; }
 			await refused("mcp", () => diri.mcp.call("slack", "list", {}));
 			await refused("url", () => diri.nav.openUrl("https://example.com"));
 			await refused("nothing", () => diri.call("nothing.here"));
@@ -535,6 +547,7 @@ API_JS :: `
 			await new Promise((r) => requestAnimationFrame(r));
 			out.frame = performance.now() - t0 < 2000;
 			try { await diri.git.log(); } catch (e) { out.said = e.message; out.where = e.stack.includes("plugin.js"); }
+			out.zone = new Date(Date.UTC(2026, 6, 1)).getTimezoneOffset();
 			out.done = true;
 		},
 		render({ w }) { diri.draw.text("measured", 0, 0); out.width = diri.draw.textMeasure("measured", 13) > 20 && w > 100; },
@@ -551,7 +564,7 @@ test_plugin_api :: proc(t: ^testing.T) {
 	if !bench_app(&b, t, b.home) do return
 	defer bench_app_end()
 
-	if !add_plugin(&b, t, "api", API_JS) do return
+	if !add_plugin(&b, t, "api", API_JS, `"exec:no-such-program-here"`) do return
 	inst := open_plugin(t, "api")
 	if inst == nil do return
 	testing.expect(t, frames_until(&b, inst, proc(inst: ^Plugin_Instance) -> bool {return stopped(inst) || strings.contains(side(inst), `"done":true`)}))
@@ -559,9 +572,143 @@ test_plugin_api :: proc(t: ^testing.T) {
 	_, detail := plugin_proc_stopped(inst.running)
 	testing.expect_value(t, detail, "")
 	testing.expect(t, !strings.contains(got, "ALLOWED"), got)
-	for want in ([]string{`"import":"no"`, `"globals":""`, `"stored":"{\"n\":[1,2,\"three\"]}"`, `"missing":null`, `"timers":"abctrue"`, `"frame":true`, `"width":true`, `"said":"git.log needs the git:read permission in manifest.json"`, `"where":true`}) {
+	for want in ([]string{`"exec":"no-such-program-here isn't installed"`, `"import":"no"`, `"globals":""`, `"stored":"{\"n\":[1,2,\"three\"]}"`, `"missing":null`, `"timers":"abctrue"`, `"frame":true`, `"width":true`, `"said":"git.log needs the git:read permission in manifest.json"`, `"where":true`}) {
 		testing.expectf(t, strings.contains(got, want), "%s is not in %s", want, got)
 	}
+	zone := fmt.tprintf(`"zone":%d,`, -limits_utc_offset(1782864000) / 60)
+	testing.expectf(t, strings.contains(got, zone), "the person's time zone, %s, is not in %s", zone, got)
+}
+
+@(private = "file")
+FOLDER_JS :: `
+	const { fs, draw, ui, threads } = diri;
+	const out = { files: 0 };
+	const refused = async (name, path, how = "read") => { try { await fs[how](path); out[name] = "ALLOWED"; } catch { out[name] = "no"; } };
+	let pic;
+	const load = async () => {
+		pic = await fs.image("~/.notes/a/1.png");
+		out.pic = pic.w + "x" + pic.h;
+		out.text = await fs.read("~/.notes/a/note.md");
+	};
+	diri.on("files", () => { out.files++; load(); });
+	globalThis.plugin = {
+		async init() {
+			await load();
+			await refused("outside", "~/other.txt");
+			await refused("up", "~/.notes/../other.txt");
+			await refused("near", "~/.notes-2/other.txt");
+			await refused("folder", "~/.notes");
+			await refused("keys", "~/.notes/a/id_rsa");
+			await refused("link", "~/.notes/link.txt");
+			await refused("project", "other.txt");
+			await refused("words", "~/.notes/a/note.md", "image");
+			out.done = true;
+		},
+		render({ w }) {
+			if (pic) draw.image(pic, 20, 60, 320);
+			if (ui.button("made-up", "Made up", 120, 20, 80, 30)) threads.send("th-1", "Hello", { images: [{ id: 99 }] }).catch((e) => { out.madeUp = e.message; });
+			if (ui.button("send", "Send", 20, 20, 80, 30)) threads.send("th-1", "Look at [Image 1]", { images: [pic] }).then(() => { out.sent = true; }, (e) => { out.sent = e.message; });
+		},
+		paneContext: () => JSON.stringify(out),
+	};`
+
+@(test)
+test_plugin_reads_a_folder :: proc(t: ^testing.T) {
+	sync.guard(&g_dterm_test_mu)
+	context.allocator = runtime.default_allocator()
+	b: Bench
+	bench_home(&b, "folder")
+	defer bench_end(&b)
+	if !bench_app(&b, t, b.home) do return
+	defer bench_app_end()
+	notes := strings.concatenate({b.home, "/.notes"})
+	defer delete(notes)
+	put :: proc(root, rel, text: string) {
+		_ = os.make_directory_all(pjoin(root, rel[:strings.last_index_byte(rel, '/')]))
+		_ = os.write_entire_file_from_string(pjoin(root, rel), text)
+	}
+	for rel in ([]string{".notes/a/note.md", ".notes/a/id_rsa", ".notes-2/other.txt", "./other.txt"}) do put(b.home, rel, "first")
+	when ODIN_OS != .Windows do _ = os.symlink(pjoin(b.home, "other.txt"), pjoin(notes, "link.txt"))
+	frame(&b)
+	bg := b.bg
+	png := strings.concatenate({notes, "/a/1.png"})
+	defer delete(png)
+	testing.expect(t, diri_os_headless_render_png(fmt.ctprintf("%s", png), b.qc, 320, 200, &bg[0]), "a picture")
+
+	// Without the permission it can neither read it nor hear of it.
+	if !add_plugin(&b, t, "nosy", `diri.fs.read("~/.notes/a/note.md").catch((e) => { said = e.message; });
+		diri.call("fs.watch").catch(() => { heard = "no"; });
+		let said = "", heard = "";
+		globalThis.plugin = { render() {}, paneContext: () => said + " / " + heard };`) {
+		return
+	}
+	nosy := open_plugin(t, "nosy")
+	if nosy == nil do return
+	testing.expect(t, frames_until(&b, nosy, proc(inst: ^Plugin_Instance) -> bool {return strings.has_prefix(side(inst), "reading that needs a permission") && strings.has_suffix(side(inst), "/ no")}), side(nosy))
+
+	if !add_plugin(&b, t, "folder", FOLDER_JS, `"fs:read:~/.notes","threads:send"`) do return
+	inst := open_plugin(t, "folder")
+	if inst == nil do return
+	testing.expect(t, frames_until(&b, inst, proc(inst: ^Plugin_Instance) -> bool {return stopped(inst) || strings.contains(side(inst), `"done":true`)}))
+	got := side(inst)
+	testing.expect(t, !strings.contains(got, "ALLOWED") && strings.count(got, `"no"`) == 8, got)
+	testing.expect(t, strings.contains(got, `"pic":"640x400"`) && strings.contains(got, `"text":"first"`), got)
+
+	// A program changed something in it.
+	settle(&b, 400)
+	put(b.home, ".notes/a/note.md", "second")
+	testing.expect(t, frames_until(&b, inst, proc(inst: ^Plugin_Instance) -> bool {return strings.contains(side(inst), `"text":"second"`)}), side(inst))
+	put(b.home, ".notes/new/deep/note.md", "third")
+	@(static) before: string
+	before = strings.clone(side(inst), context.allocator)
+	defer delete(before)
+	testing.expect(t, frames_until(&b, inst, proc(inst: ^Plugin_Instance) -> bool {return side(inst) != before}), "a folder made since is watched too")
+
+	// One that isn't there yet, then comes, goes and comes back, with the tab in view all along.
+	if !add_plugin(&b, t, "later", `let said = "";
+		const look = () => diri.fs.read("~/.later/notes/a.md").then((text) => { said = text; }, () => { said = "nothing"; });
+		diri.on("files", look);
+		look();
+		globalThis.plugin = { render() {}, paneContext: () => said };`, `"fs:read:~/.later/notes"`) {
+		return
+	}
+	later := open_plugin(t, "later")
+	if later == nil do return
+	testing.expect(t, frames_until(&b, later, proc(inst: ^Plugin_Instance) -> bool {return side(inst) == "nothing"}), side(later))
+	settle(&b, 700)
+	put(b.home, ".later/notes/a.md", "came")
+	testing.expect(t, frames_until(&b, later, proc(inst: ^Plugin_Instance) -> bool {return side(inst) == "came"}), side(later))
+	_ = os.remove_all(pjoin(b.home, ".later"))
+	testing.expect(t, frames_until(&b, later, proc(inst: ^Plugin_Instance) -> bool {return side(inst) == "nothing"}), side(later))
+	put(b.home, ".later/notes/a.md", "back")
+	testing.expect(t, frames_until(&b, later, proc(inst: ^Plugin_Instance) -> bool {return side(inst) == "back"}), side(later))
+	inst = open_plugin(t, "folder")
+	if inst == nil do return
+
+	// The picture is drawn by its proportions, and a press opens it.
+	testing.expect(t, frames_until(&b, inst, proc(inst: ^Plugin_Instance) -> bool {
+		for &op in inst.frame.ops do if op.kind == .Image do return op.f[2] == 320 && op.f[3] == 200 && g_zoom.prev_n > 0
+		return false
+	}), "the picture is drawn")
+	click(&b, {inst.vp.x + 100, inst.vp.y + 120})
+	testing.expect(t, zoom_is_open() && g_zoom.path == png, "it opens")
+	settle(&b, 500)
+	snap(&b, "folder-picture-open")
+	frame(&b, Event{kind = .Key_Down, key = .Escape})
+	settle(&b, 700)
+	testing.expect(t, !zoom_is_active(), "and closes")
+
+	// The chat gets the pictures, by where they are.
+	peer := ac_connect(&g_app.client)
+	if !testing.expect(t, peer >= 0, "socketpair") do return
+	defer ac_disconnect(&g_app.client, peer)
+	click(&b, {inst.vp.x + 160, inst.vp.y + 34})
+	testing.expect(t, frames_until(&b, inst, proc(inst: ^Plugin_Instance) -> bool {return strings.contains(side(inst), `"madeUp":"threads.send: every picture`)}), side(inst))
+	_ = ac_drain(peer)
+	click(&b, {inst.vp.x + 60, inst.vp.y + 34})
+	testing.expect(t, frames_until(&b, inst, proc(inst: ^Plugin_Instance) -> bool {return strings.contains(side(inst), `"sent":`)}), side(inst))
+	sent := ac_drain(peer)
+	testing.expect(t, strings.contains(sent, `"prompt":"[From the folder plugin] Look at [Image 1]"`) && strings.contains(sent, fmt.tprintf(`"attachments":["%s"]`, png)), sent)
 }
 
 @(private = "file")
