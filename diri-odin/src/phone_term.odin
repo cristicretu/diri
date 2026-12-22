@@ -863,6 +863,11 @@ phone_remote_poke :: proc() {
 	for rt in g_remotes do phone_wake_fd(rt.wake_w)
 }
 
+phone_remotes_look :: proc() {
+	sync.mutex_guard(&g_remotes_mu)
+	for rt in g_remotes do remote_conn_look(rt.cn)
+}
+
 phone_remote_watched :: proc(sid: string) -> bool {
 	id := strings.concatenate({REMOTE_ID_PREFIX, sid}, context.temp_allocator)
 	sync.mutex_guard(&g_phone.subs_mu)

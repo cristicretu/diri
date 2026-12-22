@@ -112,6 +112,7 @@ Daemon :: struct {
 	next_seq:       i64,
 	quit_requested: bool,
 	sleep:          Sleep_Watch, // sleep_watch.odin
+	look:           Remote_Look, // remote_look.odin
 	exe_path:       string, // realpath of this daemon's binary (daemon_handoff.odin)
 	build_id:       string, // LC_UUID of this daemon's binary
 	journal:        Daemon_Journal, // durable conversation journal (thread_journal.odin)
@@ -3180,6 +3181,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	soon_ms: i32 = -1 // when fleet_flush wants to run again
 	d.fleet.on = true
 	defer d.fleet.on = false
+	remote_look_start(&d) // remote_look.odin
+	defer remote_look_stop(&d)
 	defer keep_awake_set(&d.keep_awake, false) // keep_awake.odin: on this thread, where it was taken
 
 	for !d.quit_requested {
@@ -3223,6 +3226,11 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			mcpx_slot = len(poll_fds)
 			append(&poll_fds, mfd)
 		}
+		look_slot := -1
+		if d.look.net_fd >= 0 { // remote_look.odin
+			look_slot = len(poll_fds)
+			append(&poll_fds, d.look.net_fd)
+		}
 		nfds := i32(len(poll_fds))
 		w_start := len(poll_fds) // agent stdin waiting to be written, at the end (daemon_out.odin)
 		daemon_stdin_poll_fds(&poll_fds)
@@ -3235,6 +3243,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if greet_ms := daemon_greet_tick(&d); greet_ms >= 0 do timeout_ms = min(timeout_ms, greet_ms) // daemon_greet.odin
 		daemon_out_poll(&d, poll_fds[:], c_start, timeout_ms, poll_ready[:], w_start) // daemon_out.odin
 		daemon_sleep_tick(&d, diri_now_unix(), diri_awake_ms()) // the wait above is where a sleep falls; sleep_watch.odin
+		if look_slot >= 0 && poll_ready[look_slot] != 0 do remote_look_net(&d)
+		remote_look_tick(&d, diri_awake_ms())
 		for r in poll_ready[:] do if r != 0 {
 			busy_ms = diri_awake_ms()
 			break

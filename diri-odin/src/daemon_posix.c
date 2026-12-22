@@ -2,11 +2,14 @@
 #include <libproc.h>
 #include <mach-o/dyld.h>
 #include <notify.h>
+#include <sys/sysctl.h>
 #include <util.h>
 #else
 #define _GNU_SOURCE
 #include <elf.h>
 #include <link.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
 #include <pty.h>
 #include <sys/syscall.h>
 #endif
@@ -805,6 +808,67 @@ int32_t diri_net_route(void) {
         if (ok) return 1;
     }
     return 0;
+}
+
+// A non-blocking descriptor that is readable once this machine's network has changed, -1 when there is
+// none (remote_look.odin). Nothing runs while it doesn't: macOS says it through notifyd, Linux through netlink.
+int32_t diri_net_watch(void) {
+    int fd = -1;
+#ifdef __APPLE__
+    int token = 0;
+    if (notify_register_file_descriptor("com.apple.system.config.network_change", &fd, 0, &token) != NOTIFY_STATUS_OK) return -1;
+#else
+    fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+    if (fd < 0) return -1;
+    struct sockaddr_nl a = {.nl_family = AF_NETLINK, .nl_groups = RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR};
+    if (bind(fd, (struct sockaddr *)&a, sizeof a) != 0) { close(fd); return -1; }
+#endif
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    return fd;
+}
+
+static uint64_t net_mark(uint64_t h, const void *data, size_t n) { // FNV-1a
+    for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t *)data)[i]) * 1099511628211ULL;
+    return h;
+}
+
+// One number for each address this machine can be reached at from another: not its own loopback, and
+// not the link-local ones an interface gives itself with no network there. Returns how many.
+int32_t diri_net_addrs(uint64_t *out, int32_t cap) {
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list) != 0) return 0;
+    int32_t n = 0;
+    for (struct ifaddrs *i = list; i && n < cap; i = i->ifa_next) {
+        if (!i->ifa_addr || !(i->ifa_flags & IFF_UP) || (i->ifa_flags & IFF_LOOPBACK)) continue;
+        uint64_t h = net_mark(14695981039346656037ULL, i->ifa_name, strlen(i->ifa_name));
+        if (i->ifa_addr->sa_family == AF_INET) {
+            struct in_addr a = ((struct sockaddr_in *)(void *)i->ifa_addr)->sin_addr;
+            if (a.s_addr == 0 || (ntohl(a.s_addr) >> 16) == 0xa9fe) continue; // 169.254.x.x
+            out[n++] = net_mark(h, &a, sizeof a);
+        } else if (i->ifa_addr->sa_family == AF_INET6) {
+            struct in6_addr a = ((struct sockaddr_in6 *)(void *)i->ifa_addr)->sin6_addr;
+            if (IN6_IS_ADDR_LINKLOCAL(&a) || IN6_IS_ADDR_UNSPECIFIED(&a)) continue;
+            out[n++] = net_mark(h, &a, sizeof a);
+        }
+    }
+    freeifaddrs(list);
+    return n;
+}
+
+// 0 = the machine is up but nobody woke it: a Mac asleep on a desk wakes for a moment many times a
+// night. 1 = somebody did, or there is no telling.
+int32_t diri_person_awake(void) {
+#ifdef __APPLE__
+    uint64_t on = 0, off = 0;
+    size_t n = sizeof on;
+    if (sysctlbyname("kern.useractive_abs_time", &on, &n, NULL, 0) != 0) return 1;
+    n = sizeof off;
+    if (sysctlbyname("kern.userinactive_abs_time", &off, &n, NULL, 0) != 0) return 1;
+    return on >= off;
+#else
+    return 1;
+#endif
 }
 
 // Milliseconds the machine has been awake: stops while it sleeps (daemon_watchdog.odin).

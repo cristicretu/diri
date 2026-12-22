@@ -50,6 +50,7 @@ case "$host" in
     esac ;;
   unreachable*) echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255 ;;
   sleeping*) [ -f "$d/awake" ] || { echo "ssh: connect to host $host port 22: Host is down" >&2; exit 255; } ;;
+  hangs*) if [ -f "$d/hang" ]; then rm "$d/hang"; exec sleep 60; fi ;;
   refuses*) echo "me@$host: Permission denied (publickey)." >&2; exit 255 ;;
   grumpy*) echo "This account is currently not available." >&2; exit 1 ;;
   win*) # cmd.exe answers; what PowerShell would do is done here
@@ -372,6 +373,102 @@ test_remote_hash_mismatch_reports_then_recovers :: proc(t: ^testing.T) {
 	remote_conn_kick(cn)
 	testing.expectf(t, storm_wait(cn, .Online, 30_000), "recovered (err=%s)", remote_conn_err(cn))
 	remote_conn_stop(cn)
+}
+
+// ── The computer woke or joined a network (remote_look.odin) ─────────────────
+
+@(test)
+test_remote_look_cuts_the_wait_short :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+	g_remote_cfg.backoff_base_ms = 60_000
+	g_remote_cfg.backoff_cap_ms = 60_000
+
+	cn := remote_conn_start("sleeping-pc")
+	lazy := remote_conn_start("fixture", lazy = true)
+	defer remote_conn_stop(lazy)
+	for _ in 0 ..< 500 {
+		if cn.fails == 1 do break
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect_value(t, cn.fails, 1) // a minute to go
+	_ = os.write_entire_file(strings.concatenate({f.root, "/awake"}, context.temp_allocator), []u8{})
+	remote_conn_look(cn)
+	remote_conn_look(lazy)
+	testing.expectf(t, storm_wait(cn, .Online, 30_000), "tried again at once (err=%s)", remote_conn_err(cn))
+	testing.expect_value(t, remote_conn_state(lazy), Remote_Host_State.Idle)
+	testing.expect_value(t, lazy.stat_connects, 0)
+
+	// The link is good: looking again changes nothing.
+	pid, n := cn.ssh_pid, cn.stat_connects
+	for _ in 0 ..< 5 {
+		remote_conn_look(cn)
+		time.sleep(50 * time.Millisecond)
+	}
+	testing.expect(t, cn.ssh_pid == pid && cn.stat_connects == n && remote_conn_state(cn) == .Online)
+	testing.expect(t, cn.probe_at == {}, "it answered")
+	remote_conn_stop(cn)
+}
+
+@(test)
+test_remote_look_finds_a_dead_link :: proc(t: ^testing.T) {
+	if diri_net_route() == 0 do return // with no network, silence proves nothing and the link gets longer
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+	g_remote_cfg.ping_ms = 20_000 // the ordinary rule doesn't come round in this test's time
+	g_remote_cfg.dead_ms = 60_000
+	g_remote_cfg.probe_ms = 700
+	cn := remote_conn_start("fixture")
+	defer remote_conn_stop(cn)
+	if !testing.expect(t, storm_wait(cn, .Online, 30_000)) do return
+	pid := cn.ssh_pid
+	posix.kill(-pid, .SIGSTOP)
+	remote_conn_look(cn)
+	time.sleep(300 * time.Millisecond)
+	testing.expect_value(t, cn.ssh_pid, pid) // it still has time
+	for _ in 0 ..< 500 {
+		if cn.ssh_pid != pid && remote_conn_state(cn) == .Online do break
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect(t, cn.ssh_pid != pid && remote_conn_state(cn) == .Online, "a new link")
+	posix.kill(-pid, .SIGKILL)
+}
+
+@(test)
+test_remote_look_leaves_a_hanging_attempt :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := storm_make(t)
+	if !ok do return
+	defer storm_destroy(&f)
+	_ = os.write_entire_file(strings.concatenate({f.root, "/hang"}, context.temp_allocator), []u8{})
+	cn := remote_conn_start("hangs-once")
+	defer remote_conn_stop(cn)
+	for _ in 0 ..< 500 {
+		if storm_spawns(&f) == 1 do break
+		time.sleep(10 * time.Millisecond)
+	}
+	time.sleep(200 * time.Millisecond) // ssh waits for a host that won't answer
+	remote_conn_look(cn)
+	testing.expect(t, storm_wait(cn, .Online, 10_000), "asked again")
+	testing.expect_value(t, remote_conn_err(cn), "")
+}
+
+@(test)
+test_remote_look_keeps_a_fatal_error :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	cn := remote_conn_start("not a host name")
+	defer remote_conn_stop(cn)
+	for _ in 0 ..< 500 {
+		if sync.atomic_load(&cn.fatal) && remote_conn_state(cn) == .Offline do break
+		time.sleep(10 * time.Millisecond)
+	}
+	remote_conn_look(cn)
+	time.sleep(200 * time.Millisecond)
+	testing.expect(t, sync.atomic_load(&cn.fatal) && remote_conn_state(cn) == .Offline)
 }
 
 // ── Waking (remote_wake.odin) ────────────────────────────────────────────────
