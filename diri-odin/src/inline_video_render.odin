@@ -189,6 +189,14 @@ it_walk :: proc(home, video: string, reply := "") {
 	_ = it_check(!g_zoom.active && g_ivid.open && !g_ivid.lent && !g_ivid.playing, "and comes back paused")
 	it_shot("5-back")
 
+	// A right click has the file's menu, also with a space in its name.
+	x, y = it_mid(g_ivid.seen[0].r)
+	it_frame({Event{kind = .Mouse_Move, x = x, y = y}, Event{kind = .Right_Mouse_Down, x = x, y = y}})
+	items: [CTX_MENU_MAX]Ctx_Menu_Item
+	_ = it_check(g_app.ctx_menu.target_kind == .File_Link && build_ctx_menu_items(&g_app, &items) == 3 && strings.has_suffix(string(g_ctx_file.url[:g_ctx_file.url_len]), "/shots/checkout demo.mp4"), "a right click has the file's menu (%v)", g_app.ctx_menu.target_kind)
+	for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
+	it_run(100)
+
 	// Large, and on to the chat's picture: the video stops, and goes on from there when played again.
 	it_click(it_mid(g_ivid.bar.expand))
 	it_run(300)
