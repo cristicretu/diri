@@ -34,6 +34,9 @@ echo "==> Release feeds and simulator setup"
 python3 "${root}/diri-odin/scripts/test_appcast.py"
 python3 "${root}/ios/scripts/test-prepare-simulator.py"
 
+echo "==> Remote helper checksums"
+"${root}/diri-odin/scripts/test_helper_manifest.sh"
+
 echo "==> Dependency license policy"
 python3 "${root}/scripts/check-licenses.py"
 
