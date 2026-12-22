@@ -4,8 +4,8 @@ package diri
 //   * "Connect a host…" page in ⌘K (also from the sidebar filter menu): hosts already added with
 //     their live state, then ~/.ssh/config Host entries and Tailscale peers, one click to add.
 //     Typing a name that is not listed offers it directly.
-//   * Machine chip on the new-session page (This Mac / <host>), shown once a host exists. TUI
-//     agents and shells launched there start on that machine.
+//   * Machine chip on the new-session page (This Mac / <host> / Cloud), shown once there is a choice.
+//     TUI agents and shells launched there start on that machine.
 //   * Sidebar: a small server glyph on remote rows; the host name or state text appears only when
 //     the link is not healthy (connecting, reconnecting, offline). Status stays the coloured dot.
 //   * Sidebar filter menu: "This Mac" and each host after the projects.
@@ -71,6 +71,14 @@ Remote_Str :: enum {
 	Just_Now,
 	Cant_Reach,    // host state after repeated failures
 	Not_Connected, // lazy link with nothing to do
+	// remote_cloud.odin
+	Cloud,
+	Cloud_Tip,
+	Cloud_Here,
+	Cloud_No_Files,
+	Cloud_No_Files_Body,
+	Cloud_Long,
+	Cloud_Long_Body,
 	// remote_wake.odin
 	Waking,
 	Tip_Waking, // %s
@@ -91,7 +99,7 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Connect_To = "Connect to",
 		.New_Shell = "New shell",
 		.Empty = "No hosts in your SSH config",
-		.Run_On = "Run on",
+		.Run_On = "Runs on",
 		.Remove = "Remove",
 		.Connect = "Connect",
 		.Not_On = "Not on %s",
@@ -131,6 +139,13 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Just_Now = "just now",
 		.Cant_Reach = "Can't reach",
 		.Not_Connected = "Not connected",
+		.Cloud = "Cloud",
+		.Cloud_Tip = "Push your commits first, so Claude has them",
+		.Cloud_Here = "Continue a cloud session here…",
+		.Cloud_No_Files = "Cloud sessions can't take attachments",
+		.Cloud_No_Files_Body = "Remove them, or run this somewhere else.",
+		.Cloud_Long = "This is too long for a cloud session",
+		.Cloud_Long_Body = "Shorten it, or run it somewhere else.",
 		.Waking = "Waking…",
 		.Tip_Waking = "Waking %s",
 		.Wake = "Wake",
@@ -147,7 +162,7 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Connect_To = "Conectar a",
 		.New_Shell = "Nuevo shell",
 		.Empty = "No hay hosts en tu configuración SSH",
-		.Run_On = "Ejecutar en",
+		.Run_On = "Se ejecuta en",
 		.Remove = "Quitar",
 		.Connect = "Conectar",
 		.Not_On = "No está en %s",
@@ -187,6 +202,13 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Just_Now = "ahora mismo",
 		.Cant_Reach = "No se puede conectar",
 		.Not_Connected = "Sin conectar",
+		.Cloud = "Nube",
+		.Cloud_Tip = "Sube antes tus commits para que Claude los tenga",
+		.Cloud_Here = "Continuar aquí una sesión en la nube…",
+		.Cloud_No_Files = "Las sesiones en la nube no admiten adjuntos",
+		.Cloud_No_Files_Body = "Quítalos o ejecuta esto en otro sitio.",
+		.Cloud_Long = "Es demasiado largo para una sesión en la nube",
+		.Cloud_Long_Body = "Acórtalo o ejecútalo en otro sitio.",
 		.Waking = "Encendiendo…",
 		.Tip_Waking = "Encendiendo %s",
 		.Wake = "Encender",
@@ -243,6 +265,13 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Just_Now = "刚刚",
 		.Cant_Reach = "无法连接",
 		.Not_Connected = "未连接",
+		.Cloud = "云端",
+		.Cloud_Tip = "请先推送提交，Claude 才能看到它们",
+		.Cloud_Here = "在此继续云端会话…",
+		.Cloud_No_Files = "云端会话不支持附件",
+		.Cloud_No_Files_Body = "请移除附件，或在其他位置运行。",
+		.Cloud_Long = "内容过长，无法发送到云端会话",
+		.Cloud_Long_Body = "请缩短内容，或在其他位置运行。",
 		.Waking = "正在唤醒",
 		.Tip_Waking = "正在唤醒 %s",
 		.Wake = "唤醒",
@@ -265,39 +294,7 @@ Remote_Cand :: struct {
 	detail: string, // HostName / Tailscale OS
 	source: Remote_Cand_Source,
 	online: bool,   // Tailscale only
-}
-
-// `Host` aliases (no wildcards / negations), with each block's HostName as detail. `Include`
-// lines are returned so the caller can read those files too (one level).
-remote_parse_ssh_config :: proc(text: string, out: ^[dynamic]Remote_Cand, includes: ^[dynamic]string, allocator := context.allocator) {
-	block_start := len(out)
-	rest := text
-	for raw in strings.split_lines_iterator(&rest) {
-		line := strings.trim_space(raw)
-		if len(line) == 0 || line[0] == '#' do continue
-		sp := strings.index_any(line, " \t=")
-		if sp < 0 do continue
-		key := strings.to_lower(line[:sp], context.temp_allocator)
-		val := strings.trim_left(line[sp:], " \t=")
-		switch key {
-		case "host":
-			block_start = len(out)
-			for name in strings.fields(val, context.temp_allocator) {
-				if strings.index_any(name, "*?!%") >= 0 || !remote_valid_target(name) do continue
-				dup := false
-				for c in out do if c.name == name do dup = true
-				if !dup do append(out, Remote_Cand{name = strings.clone(name, allocator), source = .Ssh_Config})
-			}
-		case "match":
-			block_start = len(out)
-		case "hostname":
-			for i in block_start ..< len(out) {
-				if len(out[i].detail) == 0 do out[i].detail = strings.clone(val, allocator)
-			}
-		case "include":
-			if includes != nil do for f in strings.fields(val, context.temp_allocator) do append(includes, strings.clone(f, allocator))
-		}
-	}
+	git:    bool,   // a git server: no shell there (ssh_config.odin)
 }
 
 // Peers from `tailscale status --json` (MagicDNS short names; self excluded).
@@ -354,29 +351,8 @@ discover_work :: proc "c" (p: rawptr) {
 	context.allocator = runtime.heap_allocator()
 	defer free_all(context.temp_allocator)
 	j := (^Discover_Job)(p)
-	includes := make([dynamic]string, context.temp_allocator)
-	main_cfg := strings.concatenate({j.home, "/.ssh/config"}, context.temp_allocator)
-	if data, err := os.read_entire_file_from_path(main_cfg, context.temp_allocator); err == nil {
-		remote_parse_ssh_config(string(data), &j.cands, &includes, context.allocator)
-	}
-	for inc in includes {
-		p := inc
-		if strings.has_prefix(p, "~/") do p = strings.concatenate({j.home, p[1:]}, context.temp_allocator)
-		if len(p) > 0 && !path_abs(p) do p = strings.concatenate({j.home, "/.ssh/", p}, context.temp_allocator)
-		// One level of `Include dir/*`: read every file in the directory.
-		if strings.has_suffix(p, "/*") {
-			dir := p[:len(p) - 2]
-			fis, derr := os.read_directory_by_path(dir, -1, context.temp_allocator)
-			if derr != nil do continue
-			for fi in fis {
-				if data, err := os.read_entire_file_from_path(strings.concatenate({dir, "/", fi.name}, context.temp_allocator), context.temp_allocator); err == nil {
-					remote_parse_ssh_config(string(data), &j.cands, nil, context.allocator)
-				}
-			}
-		} else if data, err := os.read_entire_file_from_path(p, context.temp_allocator); err == nil {
-			remote_parse_ssh_config(string(data), &j.cands, nil, context.allocator)
-		}
-	}
+	ssh_config_hosts(j.home, &j.cands, context.allocator) // ssh_config.odin
+	when ODIN_TEST do return // Tailscale is this computer's own
 	ts := workspace_find_bin("tailscale")
 	if len(ts) == 0 && os.exists("/Applications/Tailscale.app/Contents/MacOS/Tailscale") {
 		ts = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
@@ -416,7 +392,7 @@ remote_palette_enter :: proc(app: ^App_State) {
 	if !g_rui.loading {
 		g_rui.loading = true
 		j := new(Discover_Job, runtime.heap_allocator())
-		j.home = strings.clone(os.get_env("HOME", context.temp_allocator), runtime.heap_allocator())
+		j.home = strings.clone(ssh_config_home(), runtime.heap_allocator())
 		j.cands = make([dynamic]Remote_Cand, runtime.heap_allocator())
 		diri_os_dispatch_async_bg(discover_work, discover_done, j)
 	}
@@ -519,11 +495,12 @@ remote_palette_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Ent
 // ⌘K root entry.
 remote_cmd_append :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entry, n: int) -> int {
 	lbl := rtr(app.locale, .Connect_Host)
+	n := n
 	if n < len(out) && contains_ci(lbl, query) {
 		out[n] = Cmd_Entry{kind = .Connect_Host, agent_idx = -1, label = lbl}
-		return n + 1
+		n += 1
 	}
-	return n
+	return cloud_cmd_append(app, query, out, n) // remote_cloud.odin
 }
 
 remote_palette_execute :: proc(app: ^App_State, entry: Cmd_Entry) {
@@ -708,7 +685,8 @@ remote_scope_menu_draw_item :: proc(dl: ^Draw_List, app: ^App_State, k: int, ir:
 
 // ── New-session machine pill ─────────────────────────────────────────────────
 
-// "This Mac", the host and the branch its clone is on ("forge · main"), or "Sandbox · Node 22".
+// "This Mac", the host and the branch its clone is on ("forge · main"), "Cloud · main", or
+// "Sandbox · Node 22".
 remote_machine_label :: proc(app: ^App_State) -> string {
 	hi := ckm_host()
 	if ckm_sandboxed(app) {
@@ -717,13 +695,17 @@ remote_machine_label :: proc(app: ^App_State) -> string {
 		p := sandbox_selected_profile(&g_sandbox.cfg)
 		return p != nil ? fmt.tprintf("%s · %s", lbl, p.name) : lbl
 	}
+	if cloud_chosen(app) { // remote_cloud.odin
+		branch := checkout_current_branch(&app.checkout)
+		return len(branch) > 0 ? fmt.tprintf("%s · %s", rtr(app.locale, .Cloud), branch) : rtr(app.locale, .Cloud)
+	}
 	if hi < 0 do return rtr(app.locale, .This_Mac)
 	name := g_remote.hosts[hi].name
 	if st, _, branch := ckm_remote_clone(app); st == .Found && len(branch) > 0 do return fmt.tprintf("%s · %s", name, branch)
 	return name
 }
 
-// Between the project and the branch, once there is a host or a sandbox to choose.
+// Between the project and the branch, once there is something to choose besides this Mac.
 remote_machine_chip_layout :: proc(app: ^App_State, lg: ^Launchpad_Geom, col_x, col_w: f32) {
 	lg.machine_pill_r = {}
 	g_remote.checkout_pill = lg.has_checkout ? lg.checkout_pill_r : {}
@@ -759,7 +741,13 @@ remote_machine_chip_draw :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov: 
 		tip_s = remote_host_tip(app, name)
 		if clone, _, _ := ckm_remote_clone(app); clone == .Missing && app.checkout.is_git_repo do tip_s = fmt.tprintf(rtr(app.locale, .Not_On), name)
 	}
-	draw_ui_icon(dl, hi >= 0 ? .Server : (ckm_sandboxed(app) ? .Package : .Laptop), r.x + 13.0, r.y + r.h * 0.5, 11.5, ic)
+	icon := UI_Icon.Laptop
+	switch {
+	case hi >= 0: icon = .Server
+	case ckm_sandboxed(app): icon = .Package
+	case cloud_chosen(app): icon, tip_s = .Cloud, rtr(app.locale, .Cloud_Tip)
+	}
+	draw_ui_icon(dl, icon, r.x + 13.0, r.y + r.h * 0.5, 11.5, ic)
 	draw_text_ellipsized(dl, remote_machine_label(app), r.x + 23.0, r, max(16.0, r.w - 45.0), 11.5, on ? th.text : th.text_muted, .Regular)
 	draw_chevron_down(dl, r.x + r.w - 12.0, r.y + r.h * 0.5, on ? th.text_secondary : th.text_muted, open)
 	tip_hov(hov && !open, r, tip_s)

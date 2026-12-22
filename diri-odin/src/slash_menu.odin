@@ -86,10 +86,15 @@ slash_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: in
 	agent_items: []Agent_Command
 	if ok do agent_items = cmd_client_items(&g_app.client, agent, cwd)
 	// Always offer Diri's built-in `/mcp` command so users can connect MCP servers in any chat.
-	own: [2]Agent_Command
+	// And Claude's /ultrareview, which only runs in a terminal, so its own list may leave it out.
+	own: [3]Agent_Command
 	own_n := 0
 	own[own_n] = {name = "mcp", desc = "Connect and manage MCP servers"}
 	own_n += 1
+	if ok && agent == "claude" {
+		own[own_n] = {name = ULTRAREVIEW_NAME, desc = ULTRAREVIEW_DESC}
+		own_n += 1
+	}
 	if start == 0 && g_app.active_agent >= 0 && side_chat_available(app_active_store_thread(&g_app)) { // side_chat.odin
 		own[own_n] = {name = "btw", desc = "Ask a question without adding to this session"}
 		own_n += 1

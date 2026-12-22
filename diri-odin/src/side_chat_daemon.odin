@@ -124,13 +124,14 @@ side_ask_own :: proc(d: ^Daemon, a: ^Side_Ask) -> bool {
 	agent_extra_args_append(&extra, .Claude, th.extra_args, context.temp_allocator)
 	append(&extra, "--no-session-persistence")
 	perm := perm_mode_resolved(perm_mode_for_thread(&d.state, th))
-	argv := build_provider_argv(spec, sid, "", context.temp_allocator, nil, extra[:], true, perm, th.code_mode)
+	cwd := daemon_thread_cwd(d, th, "")
+	cl := claude_launch_for(th.claude_style, th.claude_sandbox, true, cwd) // the session's own style: the same prompt, so its cache
+	argv := build_provider_argv(spec, sid, "", context.temp_allocator, nil, extra[:], true, perm, th.code_mode, cl)
 	ask_apply_bin_override(.Claude, argv)
 	_ = accounts_apply_argv(&g_accounts, .Claude, &argv)
 	if len(g_ask_agent_bin_override[.Claude]) == 0 && !agent_defaults_apply_argv(.Claude, &argv, context.temp_allocator) {
 		_ = cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
 	}
-	cwd := daemon_thread_cwd(d, th, "")
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 	if diri_proc_spawn_argv_stdin(raw_data(argv), ccwd, &a.pid, &a.stdin_fd, &a.stdout_fd, &a.stderr_fd) != 0 {
 		a.pid, a.stdin_fd, a.stdout_fd, a.stderr_fd = -1, -1, -1, -1

@@ -460,8 +460,9 @@ test_slash_menu_composer_popup :: proc(t: ^testing.T) {
 	mention_popup_sync(&st, "/", 1)
 	had := cmd_cache_find(&g_cmd_gui, agent, cwd) != nil
 	if !had {
-		testing.expect(t, st.open && st.candidate_count == 1, "built-in /mcp is always offered")
+		testing.expect(t, st.open && st.candidate_count == (agent == "claude" ? 2 : 1), "built-in /mcp is always offered, /ultrareview with Claude")
 		if st.candidate_count >= 1 do testing.expect_value(t, mention_candidate_handle(&st.candidates[0]), "/mcp")
+		if st.candidate_count >= 2 do testing.expect_value(t, mention_candidate_handle(&st.candidates[1]), "/ultrareview")
 	}
 
 	ev := Agent_Cmd_Entry{agent = agent, cwd = cwd, items = act_items()}

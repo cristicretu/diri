@@ -9,6 +9,7 @@ import "core:testing"
 FIXTURE_SUB_PARALLEL :: #load("testdata/claude_subagents_parallel.jsonl", string)
 FIXTURE_SUB_BACKGROUND :: #load("testdata/claude_subagent_background.jsonl", string)
 FIXTURE_SUB_FAILED :: #load("testdata/claude_subagent_failed.jsonl", string)
+FIXTURE_SUB_TEXT :: #load("testdata/claude_subagent_text.jsonl", string) // with --forward-subagent-text
 
 Sub_Test_Run :: struct {
 	steps: [dynamic]string,
@@ -107,6 +108,71 @@ test_subagents_background_fixture :: proc(t: ^testing.T) {
 	testing.expect_value(t, r.status, Subagent_Status.Done) // settled by the later task_notification
 	testing.expect(t, strings.has_prefix(r.report, "There are 4"), "background report")
 	testing.expect_value(t, len(r.children), 1)
+}
+
+// What a subagent writes on its way is kept with its steps, and its report is shown once.
+@(test)
+test_subagents_text_fixture :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	run: Sub_Test_Run
+	defer {delete(run.steps); delete(run.text); delete(run.refs)}
+
+	// While it runs, the newest thing it said is what its line shows.
+	so_far := string(FIXTURE_SUB_TEXT)
+	so_far = so_far[:strings.index(so_far, `"task_updated"`)]
+	so_far = so_far[:strings.last_index_byte(so_far, '\n')]
+	sub_test_feed(&run, so_far, 50)
+	{
+		sm: Subagent_Msg
+		defer subagent_msg_destroy(&sm)
+		subagent_reduce(&sm, run.steps[:])
+		if !testing.expect_value(t, len(sm.rows), 1) do return
+		r := &sm.rows[0]
+		testing.expect_value(t, r.status, Subagent_Status.Running)
+		testing.expect_value(t, len(r.notes), 2)
+		buf: [160]u8
+		testing.expect(t, strings.has_prefix(subagent_detail(r, r.status, buf[:]), "I'll read note.txt from /w"), "its latest words")
+	}
+
+	clear(&run.steps); clear(&run.text); clear(&run.refs)
+	sub_test_feed(&run, FIXTURE_SUB_TEXT, 50)
+	sm: Subagent_Msg
+	defer subagent_msg_destroy(&sm)
+	subagent_reduce(&sm, run.steps[:])
+	if !testing.expect_value(t, len(sm.rows), 1) do return
+	r := &sm.rows[0]
+	testing.expect_value(t, r.status, Subagent_Status.Done)
+	testing.expect_value(t, len(r.children), 1)
+	testing.expect_value(t, len(r.notes), 1) // its last message is the report; empty thinking is left out
+	if len(r.notes) == 1 {
+		testing.expect_value(t, r.notes[0].at, 0)
+		testing.expect(t, !r.notes[0].thinking && strings.has_prefix(r.notes[0].text, "I'll read note.txt from the first"))
+	}
+	testing.expect(t, strings.contains(r.report, "alpha beta"))
+	testing.expect_value(t, len(sm.parent), 0) // none of it is the chat's own step
+	testing.expect(t, strings.has_prefix(string(run.text[:]), "The note contains"), "nor its answer")
+}
+
+@(test)
+test_subagents_text_records :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	long := strings.repeat("é", SUB_TEXT_MAX, context.temp_allocator)
+	line := strings.concatenate({`{"type":"assistant","parent_tool_use_id":"a1","message":{"content":[{"type":"thinking","thinking":"Where is it?"},{"type":"text","text":"`, long, `"},{"type":"text","text":"  "}]}}`}, context.temp_allocator)
+	ev, ok := parse_provider_stream_line(.Claude, line, context.temp_allocator)
+	testing.expect(t, ok && ev.subagent_only)
+	if !testing.expect_value(t, ev.tool_use_count, 2) do return // blank text is nothing
+	steps := []string{
+		subagent_make_record('S', {"a1", "100", "0", "general-purpose", "Look"}),
+		ev.tool_uses[0].label, ev.tool_uses[1].label,
+		subagent_make_record('R', {"a1", "done", "1000", long}),
+	}
+	sm: Subagent_Msg
+	defer subagent_msg_destroy(&sm)
+	subagent_reduce(&sm, steps)
+	r := &sm.rows[0]
+	testing.expect_value(t, len(r.report), len(long))
+	testing.expect_value(t, len(r.notes), 1) // a cut copy of the report is still the report
+	if len(r.notes) == 1 do testing.expect(t, r.notes[0].thinking && r.notes[0].text == "Where is it?")
 }
 
 @(test)

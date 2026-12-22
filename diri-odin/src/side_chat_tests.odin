@@ -40,6 +40,10 @@ test_fork_native_first_turn :: proc(t: ^testing.T) {
 	testing.expect_value(t, f.claude_sid, "") // never the parent's, so nothing writes there
 	testing.expect_value(t, f.fork_from_sid, "sess-parent")
 
+	// It goes on in the style its parent's session began with, whatever Settings say now.
+	f.claude_style = strings.clone("Concise")
+	claude_session_begin(&f)
+	testing.expect_value(t, f.claude_style, "Concise")
 	// The first turn resumes the parent's conversation into a new one, with only the new words.
 	testing.expect_value(t, build_effective_prompt(&f, .Claude, "next", context.temp_allocator), "next")
 	sid, fork := thread_resume_sid(&f, .Claude)

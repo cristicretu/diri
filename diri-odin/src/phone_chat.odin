@@ -923,6 +923,8 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 	case .Plan_Approve, .Plan_Dismiss:
 		ev := agent_events_for_thread(th.id)
 		if ev == nil || len(ev.plan) == 0 do return
+		if q.op == .Plan_Approve && ev.plan_live do return // nothing to approve until it is written
+		plan := strings.clone(ev.plan, context.temp_allocator)
 		agent_events_clear_plan(th.id)
 		if q.op == .Plan_Approve {
 			spec := model_spec_by_id(th.model_id)
@@ -931,7 +933,9 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 			op_str(&sb, "model_id", th.model_id)
 			op_str(&sb, "effort", effort_wire(phone_effort(spec)))
 			op_str(&sb, "cwd", th.cwd)
-			op_str(&sb, "prompt", "Approved. Proceed with the plan.")
+			prompt, approved := plan_card_approval(th.model_id, plan)
+			op_str(&sb, "prompt", prompt)
+			if len(approved) > 0 do op_str(&sb, "approved_plan", approved)
 			op_str(&sb, "mode", "auto")
 			op_str(&sb, "msg_id", journal_new_jid(context.temp_allocator))
 			strings.write_string(&sb, `,"attachments":[]`)

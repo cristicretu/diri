@@ -154,23 +154,34 @@ test_default_access_provider_flags :: proc(t: ^testing.T) {
 	testing.expect_value(t, perm_mode_claude_name(.Unset), "auto")
 	testing.expect_value(t, perm_mode_effective(.Claude, .Unset), Perm_Mode.Auto)
 
-	// Codex app-server: Auto and the default are full access; Ask still asks on the card.
-	pol := [?]struct{m: Perm_Mode, ap, sb: string}{
-		{.Unset, "never", "danger-full-access"},
-		{.Auto, "never", "danger-full-access"},
-		{.Full, "never", "danger-full-access"},
-		{.Ask, "untrusted", "read-only"},
-		{.Auto_Edit, "on-request", "workspace-write"},
+	// Codex app-server: Auto and the default are "Approve for me" (the workspace sandbox, escalations
+	// to Codex's reviewer); Full access stays never + danger-full-access; Ask still asks on the card.
+	pol := [?]struct{m: Perm_Mode, ap, sb, rv: string}{
+		{.Unset, "on-request", "workspace-write", "guardian_subagent"},
+		{.Auto, "on-request", "workspace-write", "guardian_subagent"},
+		{.Full, "never", "danger-full-access", "user"},
+		{.Ask, "untrusted", "read-only", "user"},
+		{.Auto_Edit, "on-request", "workspace-write", "user"},
 	}
 	for c in pol {
 		ap, sb := codex_server_policy(c.m)
-		testing.expect(t, ap == c.ap && sb == c.sb, fmt.tprintf("%v: %s %s", c.m, ap, sb))
+		testing.expect(t, ap == c.ap && sb == c.sb && codex_server_reviewer(c.m) == c.rv, fmt.tprintf("%v: %s %s %s", c.m, ap, sb, codex_server_reviewer(c.m)))
 	}
 	cx_argv := codex_server_argv({"-c", `mcp_servers.diri.command="/x"`}, .Unset)
-	testing.expect_value(t, string(cx_argv[len(cx_argv) - 2]), `mcp_servers.diri.default_tools_approval_mode="approve"`)
+	testing.expect_value(t, string(cx_argv[len(cx_argv) - 2]), `mcp_servers.diri.default_tools_approval_mode="prompt"`) // MCP calls go to the reviewer too
+	cx_full := codex_server_argv({"-c", `mcp_servers.diri.command="/x"`}, .Full)
+	testing.expect_value(t, string(cx_full[len(cx_full) - 2]), `mcp_servers.diri.default_tools_approval_mode="approve"`)
+	// Remote `codex exec`: the same through -c keys (an older CLI ignores them; a flag would stop it).
 	cx := model_spec_by_id("gpt-6.2-sol")
-	testing.expect(t, has(build_provider_argv(cx, "", "hi", context.temp_allocator, nil, nil, false, .Unset), "-c", `sandbox_mode="danger-full-access"`), "remote codex exec")
-	testing.expect_value(t, perm_mode_effective(.Codex, .Auto), Perm_Mode.Full)
+	remote := build_provider_argv(cx, "", "hi", context.temp_allocator, nil, nil, false, .Unset)
+	testing.expect(t, has(remote, "-c", `sandbox_mode="workspace-write"`), "remote codex exec sandbox")
+	testing.expect(t, has(remote, "-c", `approval_policy="on-request"`), "remote codex exec policy")
+	testing.expect(t, has(remote, "-c", `approvals_reviewer="guardian_subagent"`), "remote codex exec reviewer")
+	testing.expect(t, !has1(remote, "--approve-for-me") && !has(remote, "-c", `sandbox_mode="danger-full-access"`), "no flag, no full access")
+	testing.expect(t, has(build_provider_argv(cx, "", "hi", context.temp_allocator, nil, nil, false, .Full), "-c", `sandbox_mode="danger-full-access"`), "remote Full access")
+	testing.expect_value(t, perm_mode_effective(.Codex, .Auto), Perm_Mode.Auto)
+	testing.expect_value(t, perm_mode_effective(.Codex, .Unset), Perm_Mode.Auto)
+	testing.expect(t, perm_mode_supported(.Codex, .Auto) && !perm_mode_supported(.Gemini, .Auto), "Auto where there is a classifier or a reviewer")
 
 	// Gemini (agy): yolo for Auto and the default, over ACP and remote `agy -p`.
 	gem := gemini_acp_argv(nil, .Unset)
@@ -195,7 +206,10 @@ test_default_access_provider_flags :: proc(t: ^testing.T) {
 	testing.expect_value(t, perm_mode_label(.Auto), "Auto")
 	testing.expect_value(t, perm_mode_label(.Ask), "Ask first")
 	testing.expect_value(t, perm_mode_menu_note(.Claude, .Auto), "Asks only before risky actions")
-	testing.expect_value(t, perm_mode_menu_note(.Codex, .Auto), "Same as Full access with this agent")
+	testing.expect_value(t, perm_mode_menu_note(.Codex, .Auto), "Asks only before risky actions")
+	testing.expect_value(t, perm_mode_menu_note(.Gemini, .Auto), "Same as Full access with this agent")
+	// A Codex request that still reaches Diri in Auto goes to the card, like Claude's.
+	testing.expect_value(t, approval_auto_decision(&s, "/p", perm_mode_effective(.Codex, .Auto), "Bash", nil), Approval_Auto.Ask)
 	for m in Perm_Mode do if m != .Unset do testing.expect_value(t, perm_mode_parse(perm_mode_wire(m)), m)
 }
 
