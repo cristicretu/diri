@@ -116,6 +116,15 @@ composer_blur_bg_rgb :: proc(th: ^Theme) -> [3]f32 {
 	}
 }
 
+COMPOSER_BLUR_EDGE :: f32(1.5) // the sheet's 1pt hairline, and half a point for the blur's soft edge
+
+// Where a blur may draw in `sheet`: inside the hairline round it, so that line runs unbroken past a
+// scrolled chat and the pane beside it.
+composer_blur_inside :: proc(sheet: Rect) -> [4]f32 {
+	e := COMPOSER_BLUR_EDGE
+	return {sheet.x + e, sheet.y + e, sheet.w - e * 2, sheet.h - e * 2}
+}
+
 // Begins a chat message list draw pass. When composer blur is active, messages clip down to
 // `pane_bottom` (and up to `pane_top` when scrolled past COMPOSER_BLUR_TOP_MIN_SCROLL) with no
 // alpha mask on blurred edges so the Metal strip passes capture them at full alpha.
@@ -191,8 +200,8 @@ composer_blur_region_make :: proc(
 		q1           = q1,
 		strip        = {vp.x, strip_y, vp.w, strip_h},
 		draw         = {vp.x, blur_top, vp.w, draw_h},
-		sheet        = {sheet_r.x, sheet_r.y, sheet_r.w, sheet_r.h},
-		sheet_radius = sheet_radius,
+		sheet        = composer_blur_inside(sheet_r),
+		sheet_radius = sheet_radius - COMPOSER_BLUR_EDGE,
 		stack_y0     = stack_top,
 		box_y0       = comp_r.y,
 		box_y1       = comp_r.y + box_h,
@@ -239,8 +248,8 @@ composer_blur_top_region_make :: proc(
 		q1           = q1,
 		strip        = {vp.x, pane_top, vp.w, strip_h},
 		draw         = {vp.x, pane_top, vp.w, draw_h},
-		sheet        = {sheet_r.x, sheet_r.y, sheet_r.w, sheet_r.h},
-		sheet_radius = sheet_radius,
+		sheet        = composer_blur_inside(sheet_r),
+		sheet_radius = sheet_radius - COMPOSER_BLUR_EDGE,
 		stack_y0     = vp.y,
 		box_y0       = pane_top,
 		box_y1       = hdr_mid,
@@ -300,8 +309,8 @@ composer_blur_veil :: proc(dl: ^Draw_List, sheet: Rect, k: f32, th: ^Theme, part
 	r := [4]f32{p.x, p.y, p.w, p.h}
 	g_composer_blur_regions[g_composer_blur_count] = Composer_Blur_Region{
 		q0 = dl.count, q1 = dl.count, veil_q0 = 0, veil = k, strip = r, draw = r,
-		sheet = {sheet.x + 1.5, sheet.y + 1.5, sheet.w - 3, sheet.h - 3}, // inside the hairline round it, which stays as it is
-		sheet_radius = 12.5, bg_rgb = bg, blur_scale = max(0.5, COMPOSER_VEIL_SIGMA * k), dark_mode = th.dark ? 1 : 0,
+		sheet = composer_blur_inside(sheet),
+		sheet_radius = 14 - COMPOSER_BLUR_EDGE, bg_rgb = bg, blur_scale = max(0.5, COMPOSER_VEIL_SIGMA * k), dark_mode = th.dark ? 1 : 0,
 	}
 	g_composer_blur_count += 1
 }
@@ -415,6 +424,10 @@ test_composer_blur_top_header_region :: proc(t: ^testing.T) {
 	testing.expect_value(t, reg_full.stack_y0, vp.y)
 	testing.expect_value(t, reg_full.box_y0, sheet.y)
 	testing.expect(t, reg_full.box_y1 > sheet.y && reg_full.box_y1 < vp.y, "box_y1 marks header vertical midpoint")
+
+	// The sheet's 1pt hairline is never under the blur.
+	testing.expect(t, reg_full.sheet[1] >= sheet.y + 1 && reg_full.sheet[0] >= sheet.x + 1, "blur starts inside the hairline")
+	testing.expect(t, reg_full.sheet[1] + reg_full.sheet[3] <= sheet.y + sheet.h - 1, "blur ends inside the hairline")
 
 	// CA mark guard covers marks scrolling behind the top header blur too.
 	sync.mutex_lock(&g_dterm_test_mu)

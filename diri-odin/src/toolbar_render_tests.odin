@@ -157,6 +157,18 @@ test_toolbar_render :: proc(t: ^testing.T) {
 	tr_png(t, out, "mac-left-split")
 	free_all(context.temp_allocator)
 
+	// One chat scrolled, the other at its top: the sheet's edge runs unbroken across both.
+	for x, i in ([2]f32{560, 1000}) {
+		up := [1]Event{{kind = .Scroll, x = x, y = 320, dy = i == 0 ? 74 : 4000}}
+		tr_frame(up[:])
+	}
+	for dark in ([2]bool{false, true}) {
+		g_app.dark_mode = dark
+		for _ in 0 ..< 40 do tr_frame()
+		tr_png(t, out, dark ? "mac-split-scrolled-dark" : "mac-split-scrolled-light")
+	}
+	free_all(context.temp_allocator)
+
 	// The Computer pane beside the chat, showing the picture just drawn (cua_computer_view.odin).
 	g_app.splits = {}
 	select_agent(&g_app, find_agent_idx_by_id(&g_app, "t-a"))

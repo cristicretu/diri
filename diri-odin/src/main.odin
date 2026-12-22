@@ -7402,16 +7402,19 @@ app_frame :: proc "c" (
 			if !split_moving(vis) do split_draw_dividers(&dl, sp, vis, &th) // over the panes' edges
 			_ = privacy_toolbar_draw(&dl, &g_app, vis.corner_r.x - 6.0, sheet.y, hdr_h, &th, mx, my, blocked) // privacy_mode.odin
 			// Dim the panes that don't have focus so the active one reads at a glance. The veil is the
-			// sheet's own rounded shape clipped to each pane, so outer corners stay round and seams stay square.
+			// sheet's own rounded shape, inside its hairline, clipped to each pane: outer corners stay round,
+			// seams stay square, and the sheet's edge is one line across every pane.
 			if sp.pane_count > 1 {
 				veil := surface_color(&th, 1)
 				veil[3] = th.dark ? 0.38 : 0.32
+				veil_r := sheet_drawn_rect(sheet, width, height)
+				veil_r = Rect{veil_r.x + 1, veil_r.y + 1, veil_r.w - 2, veil_r.h - 2}
 				clip_old := dl.clip
 				for pi in 0 ..< sp.pane_count {
 					if pi == sp.focused || !vis.pane_on[pi] || split_pane_apart(vis, sp, pi) do continue
 					dl.clip = clip_old
 					_ = clip_push(&dl, vis.pane_rects[pi])
-					draw_rect(&dl, sheet_drawn_rect(sheet, width, height), veil, 14.0)
+					draw_rect(&dl, veil_r, veil, 13.0)
 				}
 				dl.clip = clip_old
 			}
@@ -7717,11 +7720,6 @@ app_frame :: proc "c" (
 			home_send_mark_hi(&dl, is_home && active_si < 0)
 			if !is_home do msg_edit_draw_banner(&dl, comp_r, &th, mx, my, blocked)
 			if comp_pane_vis {
-				// A scrolled chat blurs the sheet's edge away along its own top (composer_blur.odin); the pane's
-				// stays, so put the chat's back: one line across both.
-				edge_clip := clip_push(&dl, Rect{chat_sheet.x, sheet.y, chat_sheet.w, hdr_h})
-				draw_rect(&dl, sheet_drawn_rect(sheet, width, height), Color{}, 14.0, th.border, 1.0)
-				dl.clip = edge_clip
 				cua_computer_draw_pane(&dl, &th, active_tid, comp_pane_r, hdr_h, toolbar_corner_rect(sheet, width, sb_toggle_r, hdr_cy), mx, my, blocked)
 			}
 			}
