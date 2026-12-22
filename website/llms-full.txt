@@ -970,7 +970,10 @@ The first time, SSH may ask whether you trust the machine. Answer that here. If 
 
 1. Press <kbd>⌘</kbd><kbd>K</kbd> and choose **Connect a host…**.
 2. Pick a machine from the list. Diri shows the names in your SSH config and your Tailscale devices.
+   Git servers such as github.com are left out.
 3. If it isn't listed, type its name or address, such as `devbox` or `you@server.example.com`, and choose **Connect to**.
+
+The new session page is quicker for a machine in your SSH config: open the menu that says **This Mac** and choose **Connect to** and its name. That adds the machine and picks it for the session.
 
 The first connection copies a small helper into `~/.diri-odin-host` on that machine. It needs no administrator rights and nothing else installed.
 
@@ -980,13 +983,23 @@ Agents there use your sign-ins from this Mac: Diri copies the one a session need
 
 ## Start a session there
 
-On the new session page, open the checkout menu and pick the machine under **Run on**. Diri looks for a copy of the same repository in your home folder there and uses it. If you see **Not on devbox**, clone the project on that machine first. Otherwise the session starts in the home folder.
+On the new session page, open the menu that says **This Mac**, next to the project, and pick the machine. Diri looks for a copy of the same repository in your home folder there and uses it. If you see **Not on devbox**, clone the project on that machine first. Otherwise the session starts in the home folder.
 
 Chats there work with Claude, Codex and Gemini models. Every other agent can run there in its own terminal. For a plain terminal, find the machine in <kbd>⌘</kbd><kbd>K</kbd> and choose **New shell**.
 
 Remote sessions have a small server icon in the sidebar. The sidebar's filter menu can show one machine at a time.
 
 A few things stay on your Mac: files attached to a chat, computer use, and Diri's own tools for agents. In a remote chat, Codex and Gemini can't stop to ask you, so **Ask first** lets them read but not make changes.
+
+## Run Claude in the cloud
+
+With a Claude model and a git project, the same menu offers **Cloud**. Your message starts a session on Anthropic's machines, and it keeps going when your Mac sleeps. It opens in a terminal in Diri, with a link to the session on claude.ai.
+
+- You need Claude Code signed in with a claude.ai account.
+- Push your commits first, so Claude has them.
+- Attachments, schedules and messages to another agent with <kbd>@</kbd> don't go to the cloud.
+
+To pick one up on your Mac, press <kbd>⌘</kbd><kbd>K</kbd> on the new session page and choose **Continue a cloud session here…**. Commit your changes in that project first.
 
 ## Install agents
 

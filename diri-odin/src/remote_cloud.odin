@@ -136,7 +136,9 @@ cloud_submit :: proc(app: ^App_State, prompt_in, typed: string, open_in_split: b
 	title := strings.trim_space(typed)
 	if i := strings.index_byte(title, '\n'); i > 0 do title = title[:i]
 	title = strings.clone(title, context.temp_allocator) // it is a slice of the box's text
-	if !cloud_terminal(app, cloud_argv(workspace_find_bin("claude"), model_current(app).id, perm_ui_current(app, nil), prompt), title, open_in_split) do return true
+	bin := workspace_find_bin("claude")
+	when ODIN_TEST do if len(bin) == 0 do bin = "claude" // CI has none; nothing runs in tests
+	if !cloud_terminal(app, cloud_argv(bin, model_current(app).id, perm_ui_current(app, nil), prompt), title, open_in_split) do return true
 	composer_context_clear()
 	composer_paste_clear()
 	composer_secrets_clear()
