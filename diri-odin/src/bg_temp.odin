@@ -94,9 +94,10 @@ bg_page_allocator :: proc "contextless" () -> runtime.Allocator {
 	return runtime.Allocator{procedure = bg_page_allocator_proc}
 }
 
-// The calling thread's scratch memory takes page-backed blocks from here on. The daemon's loop frees
-// its scratch every turn, but malloc kept what a busy turn had used: a daemon holding 59 MB with 100
-// agents writing long replies weighed 1.1 GB.
+// The calling thread's scratch memory takes page-backed blocks from here on. The daemon's loop and
+// the window's frames free their scratch every turn, but malloc kept what a busy turn had used: a
+// daemon holding 59 MB with 100 agents writing long replies weighed 1.1 GB, and the window kept the
+// scratch of reading its first snapshot for as long as it ran.
 temp_arena_use_pages :: proc "contextless" () {
 	runtime.global_default_temp_allocator_data.arena.backing_allocator = bg_page_allocator()
 }

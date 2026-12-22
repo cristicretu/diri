@@ -531,6 +531,7 @@ app_init :: proc() {
 		runtime.mem_zero(&g_app, size_of(g_app)) // field by field: a whole App_State literal would be built on the stack first
 	}
 	g_app_inited = true
+	temp_arena_use_pages() // bg_temp.odin: a snapshot's scratch goes back to the system after it is read
 	g_app.locale = .EN
 	g_app.dark_mode = true
 	g_app.theme_preset = .Neutral
@@ -4379,7 +4380,7 @@ app_frame :: proc "c" (
 		if msg_actions_tick(&g_app, dt) do voice_fast_anim = true // message hover actions (message_actions.odin)
 		// Auto-speak freshly finished replies in chats with read-aloud enabled (global All_Chats or per-chat toggle).
 		if g_app.voice.speak_mode != .Off {
-			for &th in g_app.client.state.threads {
+			for &th, ti in g_app.client.state.threads {
 				last_from_user := true
 				last_text_len := 0
 				if len(th.messages) > 0 {
@@ -4387,7 +4388,7 @@ app_frame :: proc "c" (
 					last_from_user = lm.from_user
 					last_text_len = len(lm.text)
 				}
-				if voice_poll_thread_completion(&g_app.voice, th.id, th.running, len(th.messages), last_from_user, last_text_len) && !g_app.voice.tts_interrupted_by_user {
+				if voice_poll_thread_completion(&g_app.voice, th.id, th.running, len(th.messages), last_from_user, last_text_len, ti) && !g_app.voice.tts_interrupted_by_user {
 					last_m := &th.messages[len(th.messages) - 1]
 					spoken := voice_prepare_reply_for_tts(&g_app.voice, last_m.text, context.temp_allocator)
 					if len(spoken) > 0 {
