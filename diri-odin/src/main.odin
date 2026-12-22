@@ -4527,6 +4527,7 @@ app_frame :: proc "c" (
 		sp := &g_app.splits[active_si]
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
+		composer_rest_heights(&g_app, sp, &g_app.split_vis) // composer_rest.odin
 		comp_h = cgo_dock_h(&g_app, composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments))) // composer_go.odin
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
@@ -6835,6 +6836,7 @@ app_frame :: proc "c" (
 		sp := &g_app.splits[active_si]
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
+		composer_rest_heights(&g_app, sp, &g_app.split_vis) // composer_rest.odin
 		comp_h = composer_shown_h(cgo_dock_h(&g_app, composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments))), composer_h_key(is_home, g_app.active_agent, active_si))
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
@@ -7391,21 +7393,7 @@ app_frame :: proc "c" (
 					composer_footer_draw(&dl, &g_app, pc_mode_r, p_comp, p_live, false, cur_model.provider, &th, mx, my, blocked) // permissions, schedule, context
 					if p_live != nil do msg_edit_draw_banner(&dl, p_comp, &th, mx, my, blocked)
 				} else {
-					// Same shape as the focused composer (box, then the model under it) so focus moving
-					// between panes doesn't reshape them; only the controls are left out.
-					pm := model_spec_by_id(p_live != nil ? p_live.model_id : "")
-					pg := composer_geom_chip(p_comp, g_app.size_tier, model_chip(pm)) // composer_split.odin
-					if p_blur {
-						draw_rect(&dl, pg.box, composer_box_fill(&th, true), COMPOSER_RADIUS, composer_box_border(&th, false, true), 1.0)
-					} else {
-						draw_surface(&dl, pg.box, 2, COMPOSER_RADIUS, &th, 0)
-					}
-					p_unsent := thread_draft_preview(&g_app, td_key_agent(&g_app, ai)) // thread_drafts.odin
-					if privacy_mode_active() && len(p_unsent) > 0 do p_unsent = privacy_redact_text(p_unsent, context.temp_allocator)
-					tx := pg.box.x + COMPOSER_TEXT_PAD_L
-					tw := max(20, pg.box.w - COMPOSER_TEXT_PAD_L - composer_text_inset_r(pg.btn_h))
-					draw_text_ellipsized(&dl, len(p_unsent) > 0 ? p_unsent : tr(g_app.locale, .Reply_Placeholder), tx, Rect{tx, pg.by + (pg.btn_h - COMPOSER_LINE_H) * 0.5, tw, COMPOSER_LINE_H}, tw, sm.body_pt - 0.5, len(p_unsent) > 0 ? th.text : th.text_muted, .Regular)
-					draw_model_chip(&dl, pg.model, model_chip(pm), false, &th) // model_line.odin
+					composer_rest_draw(&dl, &g_app, pi, ai, p_live, p_comp, p_blur, &th) // composer_rest.odin
 				}
 			}
 			split_bodies_settle(vis)

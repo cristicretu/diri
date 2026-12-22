@@ -626,9 +626,10 @@ stash_entry_meta :: proc(e: ^Prompt_Stash_Entry, now: i64, allocator := context.
 // ── Footer button & compact popover ──────────────────────────────────────────
 
 // Width needed in the composer footer (0 when nothing to stash and nothing stashed).
-prompt_stash_footer_w :: proc(app: ^App_State) -> f32 {
+prompt_stash_footer_w :: proc(app: ^App_State) -> f32 {return prompt_stash_footer_w_for(composer_has_stashable_draft(app))}
+
+prompt_stash_footer_w_for :: proc(has_draft: bool) -> f32 {
 	cnt := prompt_stash_count()
-	has_draft := composer_has_stashable_draft(app)
 	if cnt == 0 && !has_draft do return 0
 	if cnt == 0 do return COMPOSER_META_H // single quiet icon button
 	num_s := fmt.tprintf("%d", cnt)
@@ -645,16 +646,23 @@ prompt_stash_footer_draw :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, th: ^
 	hov := !blocked && rect_contains(r, mx, my)
 	if hov || g_stash.open do draw_rect(dl, r, g_stash.open ? th.active_fill : th.hover_fill, r.h * 0.5)
 	col := (hov || g_stash.open) ? th.text : th.text_secondary
-	mid_y := r.y + r.h * 0.5
+	prompt_stash_footer_mark(dl, r, col)
 	if cnt == 0 {
-		draw_ui_icon(dl, .Archive, r.x + r.w * 0.5, mid_y, 13.0, col)
 		tip_hov(hov, r, tr(app.locale, .Stash_Draft), STASH_SHORTCUT_LABEL, 901)
 	} else {
-		draw_ui_icon(dl, .Archive, r.x + 13.0, mid_y, 12.5, col)
-		num_s := fmt.tprintf("%d", cnt)
-		draw_text_centered_y(dl, num_s, r.x + 23.0, r, 11.5, col, .Tabular)
 		tip_hov(hov && !g_stash.open, r, tr(app.locale, .Tip_Stashed_Prompts), STASH_SHORTCUT_LABEL, 902)
 	}
+}
+
+prompt_stash_footer_mark :: proc(dl: ^Draw_List, r: Rect, col: Color) {
+	mid_y := r.y + r.h * 0.5
+	cnt := prompt_stash_count()
+	if cnt == 0 {
+		draw_ui_icon(dl, .Archive, r.x + r.w * 0.5, mid_y, 13.0, col)
+		return
+	}
+	draw_ui_icon(dl, .Archive, r.x + 13.0, mid_y, 12.5, col)
+	draw_text_centered_y(dl, fmt.tprintf("%d", cnt), r.x + 23.0, r, 11.5, col, .Tabular)
 }
 
 prompt_stash_draw_popover :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, th: ^Theme, mx, my, dt: f32) -> (anim: bool) {
