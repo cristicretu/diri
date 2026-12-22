@@ -191,7 +191,7 @@ The session appears in the sidebar under its project, and the agent's steps and 
 
 ## Decide how much it may do
 
-The word beside the model, such as **Auto**, sets what the agent does without asking. Click it to change it. New chats start in **Auto**, where Claude asks only before risky actions. Other agents run everything in **Auto**, so choose **Ask first** for Codex or Gemini if you want to approve edits and commands.
+The word beside the model, such as **Auto**, sets what the agent does without asking. Click it to change it. New chats start in **Auto**, where Claude and Codex ask only before risky actions. Other agents run everything in **Auto**, so choose **Ask first** for Gemini if you want to approve edits and commands.
 
 When an agent wants approval, a card appears above the box. Press <kbd>Return</kbd> to allow it once or <kbd>Esc</kbd> to deny it. See [Chats](/docs/chats/).
 
@@ -361,7 +361,7 @@ Click the word beside the model, such as **Auto**, to change what the agent does
 | Mode | What it does |
 | --- | --- |
 | **Full access** | Runs everything without asking |
-| **Auto** | Asks only before risky actions. Works with Claude. With other agents it is the same as **Full access** |
+| **Auto** | Asks only before risky actions. Works with Claude and Codex. With other agents it is the same as **Full access** |
 | **Ask first** | Asks before edits and commands. Works with Claude, Codex and Gemini |
 | **Plan** | Reads and plans, changes nothing |
 
@@ -970,7 +970,10 @@ The first time, SSH may ask whether you trust the machine. Answer that here. If 
 
 1. Press <kbd>⌘</kbd><kbd>K</kbd> and choose **Connect a host…**.
 2. Pick a machine from the list. Diri shows the names in your SSH config and your Tailscale devices.
+   Git servers such as github.com are left out.
 3. If it isn't listed, type its name or address, such as `devbox` or `you@server.example.com`, and choose **Connect to**.
+
+The new session page is quicker for a machine in your SSH config: open the menu that says **This Mac** and choose **Connect to** and its name. That adds the machine and picks it for the session.
 
 The first connection copies a small helper into `~/.diri-odin-host` on that machine. It needs no administrator rights and nothing else installed.
 
@@ -980,13 +983,23 @@ Agents there use your sign-ins from this Mac: Diri copies the one a session need
 
 ## Start a session there
 
-On the new session page, open the checkout menu and pick the machine under **Run on**. Diri looks for a copy of the same repository in your home folder there and uses it. If you see **Not on devbox**, clone the project on that machine first. Otherwise the session starts in the home folder.
+On the new session page, open the menu that says **This Mac**, next to the project, and pick the machine. Diri looks for a copy of the same repository in your home folder there and uses it. If you see **Not on devbox**, clone the project on that machine first. Otherwise the session starts in the home folder.
 
 Chats there work with Claude, Codex and Gemini models. Every other agent can run there in its own terminal. For a plain terminal, find the machine in <kbd>⌘</kbd><kbd>K</kbd> and choose **New shell**.
 
 Remote sessions have a small server icon in the sidebar. The sidebar's filter menu can show one machine at a time.
 
 A few things stay on your Mac: files attached to a chat, computer use, and Diri's own tools for agents. In a remote chat, Codex and Gemini can't stop to ask you, so **Ask first** lets them read but not make changes.
+
+## Run Claude in the cloud
+
+With a Claude model and a git project, the same menu offers **Cloud**. Your message starts a session on Anthropic's machines, and it keeps going when your Mac sleeps. It opens in a terminal in Diri, with a link to the session on claude.ai.
+
+- You need Claude Code signed in with a claude.ai account.
+- Push your commits first, so Claude has them.
+- Attachments, schedules and messages to another agent with <kbd>@</kbd> don't go to the cloud.
+
+To pick one up on your Mac, press <kbd>⌘</kbd><kbd>K</kbd> on the new session page and choose **Continue a cloud session here…**. Commit your changes in that project first.
 
 ## Install agents
 
@@ -1195,12 +1208,14 @@ When you quit an agent, its tab stays open as a shell in the same folder.
 | --- | --- | --- | --- | --- |
 | Choose the model in Diri | Yes | Yes | Yes | No |
 | Full access | Yes | Yes | Yes | Yes |
-| Auto | Yes | Same as Full access | Same as Full access | Same as Full access |
+| Auto | Yes | Yes | Same as Full access | Same as Full access |
 | Ask first | Yes | Yes | Yes | Same as Plan |
 | Plan | Yes | Yes | Yes | Yes |
 | Chats on remote machines | Yes | Yes | Yes | No |
 | Diri’s tools in chats | Yes | Yes | Yes | Yes |
 | Diri’s tools in terminals | Yes | Yes | No | OpenCode only |
+
+In Auto, Codex can change files in the project. Anything more, such as another folder or the network, goes to Codex’s own reviewer first, and what the reviewer blocks comes to you. Allow it and Codex tries again.
 
 [Chats](/docs/chats/) explains the permission modes. In Plan, Diri refuses anything another agent asks permission for, but an agent that never asks isn’t stopped. On a remote machine, Codex and Gemini can’t stop to ask, so Ask first lets them read and change nothing.
 
@@ -1810,15 +1825,17 @@ An agent runs as you, with your files and your network. You choose how much it d
 
 | Access | What happens |
 | --- | --- |
-| **Auto** | Asks only before risky actions. Works with Claude. With other agents it is the same as Full access. |
+| **Auto** | Asks only before risky actions. Works with Claude and Codex. With other agents it is the same as Full access. |
 | **Ask first** | Asks before edits and commands. Works with Claude, Codex and Gemini. |
 | **Full access** | Runs everything without asking. |
 | **Plan** | Reads and plans, changes nothing. |
 
 When an agent asks, you can refuse, allow it once, or always allow that kind of action in this project. A request nobody answers within an hour is refused. Settings, then **General**, lists what you have always allowed, so you can remove it.
 
+In **Auto**, Codex can change files in the project. Anything more, such as another folder or the network, goes to Codex's own reviewer first. What the reviewer blocks comes to you, and if you allow it, Codex tries again.
+
 > [!WARNING]
-> Auto is the default. If you use Codex or Gemini and want to be asked, choose **Ask first**.
+> Auto is the default. If you use Gemini and want to be asked, choose **Ask first**.
 
 An agent in its own terminal follows that agent's permission settings.
 
@@ -1871,7 +1888,7 @@ Source: https://diri.sh/docs/troubleshooting/
 
 ### An agent changes files without asking
 
-**Auto** only asks before risky actions with Claude. With other agents it doesn't ask. For Codex and Gemini, choose **Ask first** next to the message box. See [Privacy and security](/docs/security/).
+**Auto** only asks before risky actions with Claude and Codex. With other agents it doesn't ask. For Gemini, choose **Ask first** next to the message box. See [Privacy and security](/docs/security/).
 
 ## Terminals
 

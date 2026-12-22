@@ -70,7 +70,8 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 	if e, ok_e := effort_parse(json_obj_str(obj, "effort", "")); ok_e do spec.effort = effort_clamp(spec, e)
 	launch_spec := model_resolve_for_launch(spec)
 	agent_defaults_reload()
-	extra_key := agent_defaults_effective_extra_key(.Claude, "")
+	style, sandbox := agent_defaults_claude()
+	extra_key := claude_launch_key(agent_defaults_effective_extra_key(.Claude, ""), style, sandbox)
 	auto_compact := agent_defaults_auto_compact(.Claude)
 
 	group_idx := json_obj_int(obj, "group_idx", 0)
@@ -120,7 +121,9 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 	}
 	agent_extra_args_append(&extra, .Claude, "", context.temp_allocator)
 
-	argv := build_provider_argv(launch_spec, "", "", context.temp_allocator, nil, extra[:], true, perm, false, auto_compact)
+	cl := claude_launch_for(style, sandbox, false, cwd)
+	cl.auto_compact = auto_compact
+	argv := build_provider_argv(launch_spec, "", "", context.temp_allocator, nil, extra[:], true, perm, false, cl)
 	ask_apply_bin_override(.Claude, argv)
 	acct := accounts_apply_argv(&g_accounts, .Claude, &argv)
 	if len(g_ask_agent_bin_override[.Claude]) == 0 {
@@ -250,7 +253,7 @@ home_prewarm_take_tid :: proc(app: ^App_State) -> string {
 }
 
 home_prewarm_tick :: proc(app: ^App_State, on_home: bool) {
-	if !on_home || !daemon_client_connected(&app.client) || app.composer_field.len == 0 || len(app.composer_attachments) > 0 || g_code_mode_draft || g_remote.machine != 0 {
+	if !on_home || !daemon_client_connected(&app.client) || app.composer_field.len == 0 || len(app.composer_attachments) > 0 || g_code_mode_draft || g_remote.machine != 0 || cloud_chosen(app) {
 		home_prewarm_cancel(app)
 		return
 	}

@@ -94,7 +94,7 @@ test_context_parts_order_and_words :: proc(t: ^testing.T) {
 test_auto_compact_launch_flag :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	flag :: proc(model: string, tokens: i64, extra: []string = nil) -> (val: string, n: int) {
-		argv := build_provider_argv(model_spec_by_id(model), "sid-1", "hi", context.temp_allocator, nil, extra, true, .Unset, false, tokens)
+		argv := build_provider_argv(model_spec_by_id(model), "sid-1", "hi", context.temp_allocator, nil, extra, true, .Unset, false, Claude_Launch{auto_compact = tokens})
 		for a, i in argv do if a == "--autocompact" {
 			n += 1
 			val = string(argv[i + 1])

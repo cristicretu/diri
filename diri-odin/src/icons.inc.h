@@ -840,6 +840,47 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 4, sw);
             break;
         }
+        // Marking up a page in the browser (browser_annotate.odin), lucide geometry
+        case 164: { // Pen
+            static const char *const p[] = {
+                "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, 1.9);
+            break;
+        }
+        case 165: { // Rectangle
+            static const char *const p[] = {
+                "M4 5h16a1.5 1.5 0 0 1 1.5 1.5v11a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5v-11A1.5 1.5 0 0 1 4 5z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 1, 1.9);
+            break;
+        }
+        case 166: { // Arrow up right
+            static const char *const p[] = {
+                "M7 7h10v10",
+                "M7 17 17 7"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 2, 1.9);
+            break;
+        }
+        case 167: { // Type
+            static const char *const p[] = {
+                "M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2",
+                "M9 20h6",
+                "M12 4v16"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 3, 1.9);
+            break;
+        }
+        case 168: { // Trash
+            static const char *const p[] = {
+                "M3 6h18",
+                "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6",
+                "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 3, 1.9);
+            break;
+        }
         case 97: { // Square (lucide geometry): Stop running dev server
             static const char *const p[] = {
                 "M6 6h12a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z"

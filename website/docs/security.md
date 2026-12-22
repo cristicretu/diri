@@ -39,15 +39,17 @@ An agent runs as you, with your files and your network. You choose how much it d
 
 | Access | What happens |
 | --- | --- |
-| **Auto** | Asks only before risky actions. Works with Claude. With other agents it is the same as Full access. |
+| **Auto** | Asks only before risky actions. Works with Claude and Codex. With other agents it is the same as Full access. |
 | **Ask first** | Asks before edits and commands. Works with Claude, Codex and Gemini. |
 | **Full access** | Runs everything without asking. |
 | **Plan** | Reads and plans, changes nothing. |
 
 When an agent asks, you can refuse, allow it once, or always allow that kind of action in this project. A request nobody answers within an hour is refused. Settings, then **General**, lists what you have always allowed, so you can remove it.
 
+In **Auto**, Codex can change files in the project. Anything more, such as another folder or the network, goes to Codex's own reviewer first. What the reviewer blocks comes to you, and if you allow it, Codex tries again.
+
 > [!WARNING]
-> Auto is the default. If you use Codex or Gemini and want to be asked, choose **Ask first**.
+> Auto is the default. If you use Gemini and want to be asked, choose **Ask first**.
 
 An agent in its own terminal follows that agent's permission settings.
 

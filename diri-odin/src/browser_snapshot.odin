@@ -20,9 +20,11 @@ draw_browser_snapshot :: proc(dl: ^Draw_List, r: Rect) {
 
 // Presents a browser pane that an overlay covers this frame. While the snapshot is pending the live
 // view stays up (its slot is kept in the visible list); once ready the snapshot is drawn instead.
-browser_present_obscured :: proc(dl: ^Draw_List, slot: i32, r: Rect, vis_slots: ^[4]i32, vis_n: ^int) {
-	if slot < 0 do return
-	switch diri_os_browser_obscure(slot) {
+// Returns what is there: 0 the live view still, 1 the snapshot, -1 nothing.
+browser_present_obscured :: proc(dl: ^Draw_List, slot: i32, r: Rect, vis_slots: ^[4]i32, vis_n: ^int) -> (shown: i32) {
+	if slot < 0 do return -1
+	shown = diri_os_browser_obscure(slot)
+	switch shown {
 	case 0:
 		if wave_covers() do return // better a blank pane for a moment than a page on top of the wave
 		tip_page_shown(r)
@@ -33,4 +35,5 @@ browser_present_obscured :: proc(dl: ^Draw_List, slot: i32, r: Rect, vis_slots: 
 	case 1:
 		draw_browser_snapshot(dl, r)
 	}
+	return
 }

@@ -7,7 +7,7 @@ import "core:strings"
 
 // ═════════════════════════════════════════════════════════════════════════════
 // BROWSER PANEL POLISH
-// - Element picker & region annotation -> composer context chip + crop image
+// - What was picked on a page -> composer context chip (the marking up is browser_annotate.odin)
 // - Viewport presets (Fill / Mobile 390x844 / Tablet 768x1024 + Rotate)
 // - Safe dev server stop validation (never kills PID <= 1, self, or other users)
 // ═════════════════════════════════════════════════════════════════════════════
@@ -262,16 +262,10 @@ browser_vp_menu_click :: proc(app: ^App_State, mx, my: f32) -> bool {
 	return false
 }
 
-// ── Element Picker & Region Annotation ───────────────────────────────────────
-
-Browser_Pick_Mode :: enum u8 {
-	None    = 0,
-	Element = 1,
-	Region  = 2,
-}
+// ── What was picked on a page (browser_annotate.odin) ────────────────────────
 
 Browser_Picker_Payload :: struct {
-	kind:       string, // "element" or "region"
+	kind:       string, // "element", "region" or "page"
 	url:        string,
 	selector:   string,
 	tag:        string,
@@ -332,7 +326,7 @@ browser_parse_picker_payload :: proc(raw_json: string, allocator := context.temp
 	if p.cancelled do return p, true
 
 	kind := strings.to_lower(strings.trim_space(json_obj_str(obj, "kind", "element")), context.temp_allocator)
-	if kind != "region" do kind = "element"
+	if kind != "region" && kind != "page" do kind = "element"
 	p.kind = strings.clone(kind, allocator)
 	p.url = strings.clone(strings.trim_space(json_obj_str(obj, "url", "")), allocator)
 	p.selector = strings.clone(strings.trim_space(json_obj_str(obj, "selector", "")), allocator)
@@ -365,11 +359,12 @@ browser_format_picker_quote :: proc(
 	source_label = strings.clone(src, allocator)
 
 	sb := strings.builder_make(allocator)
-	if p.kind == "region" {
+	if p.kind == "region" || p.kind == "page" {
+		what := p.kind == "page" ? "Page" : "Region"
 		if len(p.url) > 0 {
-			fmt.sbprintf(&sb, "Region on %s", browser_sanitize_inline(p.url, 240))
+			fmt.sbprintf(&sb, p.kind == "page" ? "%s %s" : "%s on %s", what, browser_sanitize_inline(p.url, 240))
 		} else {
-			strings.write_string(&sb, "Browser region")
+			fmt.sbprintf(&sb, "Browser %s", strings.to_lower(what, context.temp_allocator))
 		}
 		if p.w > 0 && p.h > 0 {
 			fmt.sbprintf(&sb, " (%d×%d at %d, %d)", p.w, p.h, p.x, p.y)
@@ -418,33 +413,6 @@ browser_format_picker_quote :: proc(
 	return strings.to_string(sb), source_label
 }
 
-browser_picker_stop :: proc(bt: ^Browser_Tab_State) {
-	if bt == nil do return
-	if bt.pick_mode != .None && bt.native_slot >= 0 {
-		when HAS_BROWSER {
-			diri_os_browser_picker_stop(bt.native_slot)
-		}
-	}
-	bt.pick_mode = .None
-}
-
-browser_picker_toggle :: proc(bt: ^Browser_Tab_State, mode: Browser_Pick_Mode) {
-	if bt == nil || bt.native_slot < 0 || !browser_tab_shows_page(bt) do return
-	if bt.pick_mode == mode || mode == .None {
-		browser_picker_stop(bt)
-		return
-	}
-	bt.editing_url = false
-	save_dir := fmt.tprintf("%s/pasted-images", diri_data_dir(context.temp_allocator))
-	when HAS_BROWSER {
-		if diri_os_browser_picker_start(bt.native_slot, i32(mode), strings.clone_to_cstring(save_dir, context.temp_allocator)) {
-			bt.pick_mode = mode
-		} else {
-			bt.pick_mode = .None
-		}
-	}
-}
-
 browser_slot_index :: proc(app: ^App_State, bt: ^Browser_Tab_State) -> int {
 	if app == nil || bt == nil do return -1
 	base := uintptr(&app.browsers[0])
@@ -464,55 +432,51 @@ browser_agent_index_for_tab :: proc(app: ^App_State, bt: ^Browser_Tab_State) -> 
 	return -1
 }
 
-// Attaches a captured element or region directly to the active/hosting chat composer as a context chip
-// (plus its cropped PNG thumbnail if present).
-browser_attach_picker_payload :: proc(app: ^App_State, bt: ^Browser_Tab_State, p: Browser_Picker_Payload) -> bool {
-	if app == nil || p.cancelled do return false
-	quote_md, who := browser_format_picker_quote(p)
-	if len(quote_md) == 0 && len(p.image_path) == 0 do return false
-
-	// Focus the sibling chat pane (if in a split) first: its composer is where the chip goes.
-	if b_idx := browser_agent_index_for_tab(app, bt); b_idx >= 0 {
-		if si, _ := find_split_for_agent(app, b_idx); si >= 0 {
-			sp := &app.splits[si]
-			for pi in 0 ..< sp.pane_count {
-				ai := sp.panes[pi]
-				if ai >= 0 && ai < app.agent_count && row_kind(&app.agents[ai]) == .Chat {
-					focus_split_pane(app, si, pi)
-					break
-				}
-			}
-		}
-	}
+// Puts what was marked on a page in a chat's box: what it is, and the picture. The chat beside the
+// page if there is one, else the last one open.
+browser_attach_to_chat :: proc(app: ^App_State, bt: ^Browser_Tab_State, quote_md, who, image_path: string) -> bool {
+	if app == nil || (len(quote_md) == 0 && len(image_path) == 0) do return false
+	browser_focus_chat(app, browser_agent_index_for_tab(app, bt))
 	added := false
 	if len(quote_md) > 0 do added |= composer_quote_add(quote_md, who, true, app = app)
-	if len(p.image_path) > 0 do added |= composer_add_attachment(app, p.image_path)
+	if len(image_path) > 0 do added |= composer_attach_paths(app, image_path)
 	if !added do return false
 	app.beh.focused_id = ID_COMPOSER_INPUT
 	return true
+}
+
+// With no chat at all, what is added waits for the next one shown (thread_drafts.odin).
+@(private = "file")
+browser_focus_chat :: proc(app: ^App_State, b_idx: int) {
+	if b_idx < 0 do return
+	if si, _ := find_split_for_agent(app, b_idx); si >= 0 {
+		sp := &app.splits[si]
+		for pi in 0 ..< sp.pane_count {
+			ai := sp.panes[pi]
+			if ai >= 0 && ai < app.agent_count && row_kind(&app.agents[ai]) == .Chat {
+				focus_split_pane(app, si, pi)
+				return
+			}
+		}
+	}
+	if app.active_agent != b_idx do return // already in a chat, or at home
+	for i in 0 ..< g_mru.stack_n {
+		ai := find_agent_idx_by_id(app, mru_id_str(&g_mru.stack[i]))
+		if ai >= 0 && row_kind(&app.agents[ai]) == .Chat {
+			select_agent(app, ai)
+			return
+		}
+	}
 }
 
 // ── Per-Frame Browser Polish Tick ────────────────────────────────────────────
 
 browser_polish_tick :: proc(app: ^App_State) {
 	if app == nil do return
-
-	// Poll element picker / region annotation results from all active native slots.
 	when HAS_BROWSER {
-		buf: [8192]u8
-		for i in 0 ..< MAX_BROWSER_SESSIONS {
-			if !app.browser_used[i] do continue
-			bt := &app.browsers[i]
-			if bt.native_slot < 0 do continue
-			n := diri_os_browser_picker_poll(bt.native_slot, raw_data(buf[:]), i32(len(buf)))
-			if n < 0 do continue
-			bt.pick_mode = .None
-			if n > 0 {
-				if p, ok := browser_parse_picker_payload(string(buf[:n])); ok && !p.cancelled {
-					_ = browser_attach_picker_payload(app, bt, p)
-				}
-			}
-		}
+		annot_tick(app) // browser_annotate.odin
+		written_tick(app) // browser_written.odin
+		browser_srv_menu_tick(app) // browser_servers.odin
 	}
 }
 

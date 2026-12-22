@@ -31,6 +31,8 @@ Agent_Default_Entry :: struct {
 	extra_args:    string,
 	binary_path:   string, // custom executable path override (takes precedence over PATH)
 	env_vars:      string, // KEY=VALUE pairs injected into spawned agent processes
+	output_style:  string, // Claude only (claude_cli.odin); "" = Claude Code's own setting
+	sandbox:       Claude_Sandbox, // Claude only: for sessions started from now on
 	auto_compact:  i64, // Claude: tokens to compact at, 0 = Auto (context_usage.odin)
 }
 
@@ -250,6 +252,10 @@ agent_defaults_decode_unlocked :: proc(text: string) {
 		agent_def_set_field(&g_agent_def[p].binary_path, bp)
 		agent_def_set_field(&g_agent_def[p].env_vars, ev)
 		g_agent_def[p].auto_compact = auto_compact_clean(json_obj_i64(po, "auto_compact", 0))
+		if p == .Claude {
+			agent_def_set_field(&g_agent_def[p].output_style, strings.trim_space(json_obj_str(po, "output_style", "")))
+			g_agent_def[p].sandbox = claude_sandbox_parse(json_obj_str(po, "sandbox", ""))
+		}
 	}
 	agent_def_clear_acp_off_unlocked()
 	if arr, has_a := root["disabled_acp"].(json.Array); has_a {
@@ -274,7 +280,7 @@ agent_defaults_encode_unlocked :: proc(allocator := context.temp_allocator) -> s
 	first := true
 	for p in ([4]Agent_Provider{.Claude, .Codex, .Gemini, .Grok}) {
 		e := g_agent_def[p]
-		if !e.disabled && len(e.default_model) == 0 && len(e.extra_args) == 0 && len(e.binary_path) == 0 && len(e.env_vars) == 0 && e.auto_compact == 0 do continue
+		if !e.disabled && len(e.default_model) == 0 && len(e.extra_args) == 0 && len(e.binary_path) == 0 && len(e.env_vars) == 0 && len(e.output_style) == 0 && e.sandbox == .Off && e.auto_compact == 0 do continue
 		if !first do strings.write_byte(&sb, ',')
 		first = false
 		json_write_str(&sb, provider_name(p))
@@ -306,6 +312,18 @@ agent_defaults_encode_unlocked :: proc(allocator := context.temp_allocator) -> s
 			if !pf do strings.write_byte(&sb, ',')
 			strings.write_string(&sb, `"env_vars":`)
 			json_write_str(&sb, e.env_vars)
+			pf = false
+		}
+		if len(e.output_style) > 0 {
+			if !pf do strings.write_byte(&sb, ',')
+			strings.write_string(&sb, `"output_style":`)
+			json_write_str(&sb, e.output_style)
+			pf = false
+		}
+		if e.sandbox != .Off {
+			if !pf do strings.write_byte(&sb, ',')
+			strings.write_string(&sb, `"sandbox":`)
+			json_write_str(&sb, claude_sandbox_wire(e.sandbox))
 			pf = false
 		}
 		if e.auto_compact > 0 {
@@ -347,6 +365,8 @@ agent_defaults_reload :: proc() {
 			agent_def_set_field(&g_agent_def[p].binary_path, "")
 			agent_def_set_field(&g_agent_def[p].env_vars, "")
 			g_agent_def[p].auto_compact = 0
+			agent_def_set_field(&g_agent_def[p].output_style, "")
+			g_agent_def[p].sandbox = .Off
 		}
 		agent_def_clear_acp_off_unlocked()
 		agent_defaults_load_unlocked()
@@ -374,6 +394,8 @@ agent_defaults_reset_test :: proc() {
 			agent_def_set_field(&g_agent_def[p].binary_path, "")
 			agent_def_set_field(&g_agent_def[p].env_vars, "")
 			g_agent_def[p].auto_compact = 0
+			agent_def_set_field(&g_agent_def[p].output_style, "")
+			g_agent_def[p].sandbox = .Off
 			delete(g_agent_diag[p].path, runtime.heap_allocator())
 			delete(g_agent_diag[p].version, runtime.heap_allocator())
 			g_agent_diag[p] = {}
@@ -508,6 +530,40 @@ agent_defaults_set_env_vars :: proc(p: Agent_Provider, raw: string) {
 	ev := strings.trim_space(raw)
 	if g_agent_def[p].env_vars == ev do return
 	agent_def_set_field(&g_agent_def[p].env_vars, ev)
+	agent_defaults_save_unlocked()
+}
+
+// The output style and sandbox Claude's next new session starts with (claude_cli.odin).
+agent_defaults_claude :: proc(allocator := context.temp_allocator) -> (style: string, sandbox: Claude_Sandbox) {
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	e := g_agent_def[.Claude]
+	return len(e.output_style) > 0 ? strings.clone(e.output_style, allocator) : "", e.sandbox
+}
+
+agent_defaults_set_output_style :: proc(style: string) {
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	s := strings.trim_space(style)
+	if g_agent_def[.Claude].output_style == s do return
+	agent_def_set_field(&g_agent_def[.Claude].output_style, s)
+	agent_defaults_save_unlocked()
+}
+
+agent_defaults_set_sandbox :: proc(sandbox: Claude_Sandbox) {
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	if g_agent_def[.Claude].sandbox == sandbox do return
+	g_agent_def[.Claude].sandbox = sandbox
 	agent_defaults_save_unlocked()
 }
 
@@ -898,6 +954,13 @@ agent_defaults_snapshot_json :: proc(allocator: mem.Allocator = context.temp_all
 		}
 		strings.write_byte(&sb, ']')
 		if ac := agent_defaults_auto_compact(p); ac > 0 do fmt.sbprintf(&sb, `,"auto_compact":%d`, ac)
+		if p == .Claude {
+			style, sandbox := agent_defaults_claude()
+			strings.write_string(&sb, `,"output_style":`)
+			json_write_str(&sb, style)
+			strings.write_string(&sb, `,"sandbox":`)
+			json_write_str(&sb, sandbox == .Off ? "off" : claude_sandbox_wire(sandbox))
+		}
 		strings.write_byte(&sb, '}')
 	}
 	strings.write_string(&sb, "}}")
@@ -982,6 +1045,10 @@ agent_defaults_daemon_handle_op :: proc(op: string, obj: json.Object, allocator 
 	}
 	if _, has_ev := obj["env_vars"]; has_ev {
 		agent_defaults_set_env_vars(prov, json_obj_str(obj, "env_vars", ""))
+	}
+	if prov == .Claude {
+		if _, has := obj["output_style"]; has do agent_defaults_set_output_style(json_obj_str(obj, "output_style", ""))
+		if _, has := obj["sandbox"]; has do agent_defaults_set_sandbox(claude_sandbox_parse(json_obj_str(obj, "sandbox", "")))
 	}
 	snap := agent_defaults_snapshot_json(context.temp_allocator)
 	return strings.concatenate({`{"ev":"mcp_result",`, snap[1:]}, allocator)

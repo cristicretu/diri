@@ -170,14 +170,19 @@ test_perm_line_frames :: proc(t: ^testing.T) {
 	sc_key(.Escape)
 	testing.expect_value(t, now(), Perm_Mode.Auto_Edit)
 
-	// Codex has no Auto: it isn't offered.
+	// Codex has Auto through its own reviewer: offered like Claude's.
 	model_select_id(&g_app, "gpt-6.2-sol")
 	set(.Full)
 	sc_settle(20)
 	down(mid(u.ctrl_r)); up(mid(u.ctrl_r))
 	sc_settle(20)
 	sc_shot("09-codex")
-	testing.expect(t, u.row_n == 3 && row(.Auto).w == 0, "only what this agent can do")
+	testing.expect(t, u.row_n == 4 && row(.Auto).w > 0, "Codex offers Auto")
+	sc_key(.Escape)
+	set(.Unset)
+	sc_settle(20)
+	testing.expect_value(t, perm_ui_current(&g_app, app_active_store_thread(&g_app)), Perm_Mode.Auto)
+	sc_shot("09-codex-auto")
 	sc_key(.Escape)
 	set(.Unset)
 

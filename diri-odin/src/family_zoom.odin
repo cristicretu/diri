@@ -265,21 +265,42 @@ fam_page_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, q0: 
 	old_fade := scroll_fade_push(dl, vp, scroll_shown(&g.scroll), g.scroll.content_h)
 	y := vp.y + 18 - scroll_shown(&g.scroll)
 	top := y
-	for c in r.children {
-		if y + 24 > vp.y && y < vp.y + vp.h {
-			icon, bad := wl_step_icon(Step_Meta{kind = step_kind_guess(c)}, c)
-			draw_ui_icon(dl, icon, x + 6, y + 12, 11, bad ? sub_error_color(th) : th.text_muted)
-			draw_text_ellipsized(dl, c, x + 20, Rect{x + 20, y, w - 20, 24}, w - 20, 13, th.text_secondary)
+	step :: proc(dl: ^Draw_List, label: string, meta: Step_Meta, x: f32, y: ^f32, w: f32, vp: Rect, th: ^Theme) {
+		if y^ + 24 > vp.y && y^ < vp.y + vp.h {
+			icon, bad := wl_step_icon(meta, label)
+			draw_ui_icon(dl, icon, x + 6, y^ + 12, 11, bad ? sub_error_color(th) : th.text_muted)
+			draw_text_ellipsized(dl, label, x + 20, Rect{x + 20, y^, w - 20, 24}, w - 20, 13, th.text_secondary)
 		}
-		y += 24
+		y^ += 24
+	}
+	// Its steps, with what it wrote between them.
+	ni := 0
+	stepped := false // the last thing drawn is a step
+	for k in 0 ..= len(r.children) {
+		for ; ni < len(r.notes) && r.notes[ni].at <= k; ni += 1 {
+			n := r.notes[ni]
+			if n.thinking {
+				buf: [160]u8
+				step(dl, subagent_summary_line(n.text, buf[:]), Step_Meta{kind = .Thinking}, x, &y, w, vp, th)
+				stepped = true
+				continue
+			}
+			if y > top do y += stepped ? 10 : 14
+			y += words_layout_or_draw_metal(dl, n.text, false, x, y, w, sm, th, false, tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, my, blocked, nil, nil)
+			y += 10
+			stepped = false
+		}
+		if k == len(r.children) do break
+		step(dl, r.children[k], Step_Meta{kind = step_kind_guess(r.children[k])}, x, &y, w, vp, th)
+		stepped = true
 	}
 	if len(strings.trim_space(r.report)) > 0 {
-		if len(r.children) > 0 do y += 14
+		if y > top do y += 14
 		y += words_layout_or_draw_metal(dl, r.report, false, x, y, w, sm, th, false, tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, my, blocked, nil, nil)
 	} else if st != .Running {
 		draw_text_centered_y(dl, tr(app.locale, st == .Failed ? Str_Id.Sub_Failed : .Sub_No_Result), x, Rect{x, y, w, 24}, 13.5, st == .Failed ? sub_error_color(th) : th.text_muted)
 		y += 24
-	} else if len(r.children) == 0 {
+	} else if len(r.children) == 0 && len(r.notes) == 0 {
 		draw_text_centered_y(dl, tr(app.locale, .Activity_Thinking), x, Rect{x, y, w, 24}, 13.5, th.text_muted)
 		y += 24
 	}

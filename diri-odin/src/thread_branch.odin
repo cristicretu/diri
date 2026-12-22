@@ -59,6 +59,8 @@ store_thread_branch_clone :: proc(src: ^Store_Thread, keep: int, new_id, title: 
 		updated_at = diri_now_unix(),
 		perm_mode  = src.perm_mode, // a picked mode carries over; Unset keeps following the default (approvals.odin)
 		code_mode  = src.code_mode, // a branch keeps how Claude works (code_mode.odin)
+		claude_style   = strings.clone(src.claude_style),
+		claude_sandbox = src.claude_sandbox,
 	}
 	for i in 0 ..< k do append(&t.messages, store_message_clone(&src.messages[i]))
 	return t

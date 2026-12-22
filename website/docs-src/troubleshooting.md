@@ -18,7 +18,7 @@ lead: Find the message you see, then try the fix next to it.
 
 ### An agent changes files without asking
 
-**Auto** only asks before risky actions with Claude. With other agents it doesn't ask. For Codex and Gemini, choose **Ask first** next to the message box. See [Privacy and security](/docs/security/).
+**Auto** only asks before risky actions with Claude and Codex. With other agents it doesn't ask. For Gemini, choose **Ask first** next to the message box. See [Privacy and security](/docs/security/).
 
 ## Terminals
 

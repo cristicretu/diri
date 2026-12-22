@@ -38,7 +38,7 @@ function agentMarkdown(agent, agents) {
   ];
   if (agent.chat === 'main') rows.push(
     ['Models', 'The ones your installed version offers, with a reasoning setting where the model has one'],
-    ['Permission modes', agent.id === 'claude-code' ? 'Full access, Auto, Ask first and Plan' : 'Full access, Ask first and Plan. Auto works the same as Full access'],
+    ['Permission modes', agent.id === 'claude-code' || agent.id === 'codex' ? 'Full access, Auto, Ask first and Plan' : 'Full access, Ask first and Plan. Auto works the same as Full access'],
   );
   if (agent.chat === 'other') rows.push(
     ['Models', `The one set in ${n} itself`],

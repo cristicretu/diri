@@ -213,6 +213,7 @@ HAS_PHONE        :: ODIN_OS == .Darwin // the pairing code
 HAS_UPDATES      :: ODIN_OS == .Darwin
 HAS_LOGIN_ITEMS  :: ODIN_OS == .Darwin
 HAS_WAKE         :: ODIN_OS == .Darwin // a schedule can wake the machine
+HAS_KEEP_AWAKE   :: ODIN_OS == .Darwin || ODIN_OS == .Windows // hold off sleep while agents work (keep_awake.odin)
 HAS_SOUNDS       :: ODIN_OS == .Darwin
 HAS_SLACK        :: ODIN_OS == .Darwin
 HAS_CRASHES      :: ODIN_OS == .Darwin // so nothing to share either
@@ -470,9 +471,17 @@ when NATIVE_PLATFORM {
 		diri_os_browser_get_state       :: proc(slot: i32, out_state: ^Browser_Native_State) -> bool ---
 		diri_os_browser_read_page       :: proc(slot: i32) -> bool --- // side_panes.odin: selection + visible text, async
 		diri_os_browser_page_poll       :: proc(slot: i32, out_buf: [^]u8, cap: i32) -> i32 --- // -1 while reading
-		diri_os_browser_picker_start    :: proc(slot, mode: i32, save_dir: cstring) -> bool --- // 1=element, 2=region
-		diri_os_browser_picker_stop     :: proc(slot: i32) ---
-		diri_os_browser_picker_poll     :: proc(slot: i32, out_buf: [^]u8, cap: i32) -> i32 --- // -1 while pending
+		// Marking up a page (browser_annotate.odin). x, y, w, h: points in the page.
+		diri_os_browser_annot_begin     :: proc(slot: i32) -> bool ---
+		diri_os_browser_annot_end       :: proc(slot: i32) ---
+		diri_os_browser_annot_hit       :: proc(slot: i32, x, y: f32) -> bool --- // the element there, async
+		diri_os_browser_annot_hit_poll  :: proc(slot: i32, out_buf: [^]u8, cap: i32) -> i32 --- // -1 while asking
+		diri_os_browser_annot_save      :: proc(slot: i32, w, h: f32, crop: ^[4]f32, marks: [^]Annot_Mark, n: i32, pts: [^][2]f32, npts: i32, text: [^]u8, ntext: i32, dir: cstring) -> bool ---
+		diri_os_browser_annot_save_poll :: proc(out_buf: [^]u8, cap: i32) -> i32 --- // -1 while saving
+		diri_os_browser_annot_compose_file :: proc(src, dst: cstring, w, h: f32, crop: ^[4]f32, marks: [^]Annot_Mark, n: i32, pts: [^][2]f32, npts: i32, text: [^]u8, ntext: i32) -> bool --- // tests
+		// browser_cookies.odin
+		diri_os_browser_set_ephemeral   :: proc(on: bool) ---
+		diri_os_browser_cookie_set      :: proc(domain: [^]u8, domain_n: i32, path: [^]u8, path_n: i32, name: [^]u8, name_n: i32, value: [^]u8, value_n: i32, expires: i64, secure, http_only: bool) -> bool ---
 
 		// Native macOS Voice Bridge (AVSpeechSynthesizer TTS + PCM neural TTS + SFSpeechRecognizer STT)
 		diri_os_tts_speak               :: proc(utf8: cstring, rate: f32) ---

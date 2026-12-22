@@ -1850,7 +1850,15 @@ uint64_t cua_hal_focus_watch_begin(int32_t prior_pid, int32_t target_pid) {
     return g_focus_watch.active ? 1ULL : 0ULL;
 }
 
-void cua_hal_focus_watch_end(uint64_t watch_id, bool *out_taken, bool *out_restored) {
+void cua_hal_focus_watch_target(uint64_t watch_id, int32_t target_pid, int32_t keep_ms) {
+    (void)keep_ms;
+    if (watch_id != 0 && target_pid > 0) g_focus_watch.target_pid = target_pid;
+}
+
+void cua_hal_focus_watch_settle(int32_t max_ms) { (void)max_ms; }
+
+void cua_hal_focus_watch_end(uint64_t watch_id, int32_t tail_ms, bool *out_taken, bool *out_restored) {
+    (void)tail_ms;
     if (out_taken) *out_taken = false;
     if (out_restored) *out_restored = false;
     if (watch_id == 0 || !g_focus_watch.active) return;
