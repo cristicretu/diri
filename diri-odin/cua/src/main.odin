@@ -219,6 +219,7 @@ main :: proc() {
 		}
 		payload, is_err := mcp_dispatch_tool(&ctx, tool, targs, context.temp_allocator)
 		fmt.println(payload)
+		cua_hal_focus_watch_settle(350) // this process ends here, and its focus guard with it
 		if is_err do os.exit(1)
 
 	case "bootstrap":

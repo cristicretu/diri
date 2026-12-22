@@ -51,6 +51,38 @@ fake_ops :: proc() -> Focus_Ops {
 	}
 }
 
+when ODIN_OS == .Darwin {
+	@(test)
+	test_focus_guard_tells_a_switch_from_typing :: proc(t: ^testing.T) {
+		person :: cua_focus_switch_is_person
+		DIRI, APP, DOCK :: i32(100), i32(200), i32(300)
+		// Typing in Diri, or nothing at all, when the app comes up: not the person's doing.
+		testing.expect(t, !person(0.5, 9, 0, DIRI, 9, false))
+		// Clicking in Diri itself (Interact in the Computer pane clicks right before the app acts).
+		testing.expect(t, !person(0.5, 0.1, DIRI, DIRI, 9, false))
+		testing.expect(t, !person(0.05, 0.3, APP, DIRI, 9, false), "a click from before the action")
+		// The app's own window, the Dock, Cmd-Tab, Return in a launcher.
+		testing.expect(t, person(0.5, 0.1, APP, DIRI, 9, false))
+		testing.expect(t, person(0.5, 0.1, DOCK, DIRI, 9, false))
+		testing.expect(t, person(0.5, 9, 0, DIRI, 0.05, false))
+		testing.expect(t, person(0.5, 9, 0, DIRI, 9, true))
+	}
+
+	// An app being launched has no pid yet: its watch used to be refused, so nothing guarded it.
+	@(test)
+	test_focus_watch_covers_a_launch :: proc(t: ^testing.T) {
+		w := cua_hal_focus_watch_begin(999_991, 0)
+		testing.expect(t, w != 0)
+		cua_hal_focus_watch_target(w, 999_992, 100)
+		taken, restored: bool
+		cua_hal_focus_watch_end(w, 60, &taken, &restored)
+		testing.expect(t, !taken && !restored)
+		start := time.tick_now()
+		cua_hal_focus_watch_settle(2_000)
+		testing.expect(t, time.duration_milliseconds(time.tick_since(start)) < 1_000, "ends with the watch")
+	}
+}
+
 @(test)
 test_focus_guard_puts_the_person_back_only_when_the_target_took_focus :: proc(t: ^testing.T) {
 	// The target (200) activates itself during a click: the person's app (100) goes back in front.
