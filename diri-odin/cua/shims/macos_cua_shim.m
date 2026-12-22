@@ -7918,11 +7918,50 @@ static void cua_damage_ensure_idle_timer_locked(void) {
 
 @end
 
+// Asking macOS for the Screen Recording permission takes 13 ms until this process has captured
+// something, so the step never waits for it: only starting a stream captures, and that asks again
+// itself, on the control queue. While streams are in use the answer is refreshed there too, and
+// a permission taken away stops them.
+#define CUA_DAMAGE_ACCESS_RECHECK_MS 5000
+static atomic_int        g_damage_access = -1; // last answer: -1 not asked yet, 0 no, 1 yes
+static _Atomic(int64_t)  g_damage_access_ms = 0;
+
+static bool cua_damage_ask_access(void) {
+    bool ok = CGPreflightScreenCaptureAccess();
+    atomic_store(&g_damage_access_ms, cua_damage_now_ms());
+    atomic_store(&g_damage_access, ok ? 1 : 0);
+    return ok;
+}
+
+// The last known answer. Not asked yet counts as yes: the start path asks before it captures.
+static bool cua_damage_access(void) {
+    int known = atomic_load(&g_damage_access);
+    if (known < 0) return true;
+    int64_t now_ms = cua_damage_now_ms();
+    int64_t asked_ms = atomic_load(&g_damage_access_ms);
+    if (now_ms - asked_ms >= CUA_DAMAGE_ACCESS_RECHECK_MS &&
+        atomic_compare_exchange_strong(&g_damage_access_ms, &asked_ms, now_ms)) {
+        cua_damage_ensure_queues();
+        dispatch_async(g_damage_ctrl_q, ^{
+            if (cua_damage_ask_access()) return;
+            for (int i = 0; i < CUA_DAMAGE_MAX_WATCHERS; i++) {
+                SCStream *st = nil;
+                CuaDamageOutput *out = nil;
+                pthread_mutex_lock(&g_damage_mu);
+                if (g_damage_slots[i].active) cua_damage_stop_slot_locked(&g_damage_slots[i], &st, &out);
+                pthread_mutex_unlock(&g_damage_mu);
+                if (st) cua_damage_release_stream_async(st, out);
+            }
+        });
+    }
+    return known == 1;
+}
+
 static void cua_damage_start_bg(int slot_idx, uint32_t window_id, uint64_t gen) {
     cua_damage_ensure_queues();
     pid_t self_pid = getpid();
     dispatch_async(g_damage_ctrl_q, ^{
-        if (!CGPreflightScreenCaptureAccess()) {
+        if (!cua_damage_ask_access()) {
             pthread_mutex_lock(&g_damage_mu);
             CuaDamageSlot *s = &g_damage_slots[slot_idx];
             if (s->active && s->generation == gen) {
@@ -8104,7 +8143,7 @@ static int cua_damage_find_or_alloc_slot_locked(uint32_t window_id, int64_t now_
 
 bool cua_hal_damage_warm(uint32_t window_id) {
     // Never prompt Screen Recording TCC if not already granted.
-    if (!CGPreflightScreenCaptureAccess()) return false;
+    if (!cua_damage_access()) return false;
 
     int64_t now_ms = cua_damage_now_ms();
     SCStream *evict_st = nil;
@@ -8124,7 +8163,7 @@ bool cua_hal_damage_warm(uint32_t window_id) {
 
 uint64_t cua_hal_damage_arm(uint32_t window_id) {
     // Strictly never trigger a Screen Recording TCC prompt.
-    if (!CGPreflightScreenCaptureAccess()) return 0;
+    if (!cua_damage_access()) return 0;
 
     int64_t now_ms = cua_damage_now_ms();
     SCStream *evict_st = nil;
@@ -8156,7 +8195,7 @@ uint64_t cua_hal_damage_arm(uint32_t window_id) {
 }
 
 int32_t cua_hal_damage_wait(uint32_t window_id, uint64_t token, int32_t timeout_ms) {
-    if (token == 0 || !CGPreflightScreenCaptureAccess()) return CUA_DAMAGE_UNAVAILABLE;
+    if (token == 0 || !cua_damage_access()) return CUA_DAMAGE_UNAVAILABLE;
     if (timeout_ms <= 0) timeout_ms = 1;
 
     int64_t start_ms = cua_damage_now_ms();
