@@ -871,7 +871,7 @@ split_hold_step :: proc(app: ^App_State, hdr_h, comp_h: f32) {
 	for k in 0 ..< 2 do f.sp[k].target, f.sp[k].vel = f.sp[k].value, 0
 	if sp := vis.shown; sp != nil && h.held != SX_HELD && h.held < sp.pane_count {
 		// Its own pane is drawn at its size at the top left of the sheet, then carried as the card.
-		split_pane_place(vis, h.held, {vis.sheet.x, vis.sheet.y, f.sp[2].value, f.sp[3].value}, f.body_w, hdr_h, comp_h)
+		split_pane_place(vis, h.held, {vis.sheet.x, vis.sheet.y, f.sp[2].value, f.sp[3].value}, f.body_w, hdr_h, split_pane_comp_h(sp, vis, h.held, comp_h))
 		vis.pane_folded[h.held] = false
 	}
 }
