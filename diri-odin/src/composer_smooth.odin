@@ -1,6 +1,7 @@
 package diri
 
 import "core:math"
+import "core:strings"
 
 // ═════════════════════════════════════════════════════════════════════════════
 // Composer Smooth Caret
@@ -12,8 +13,10 @@ import "core:math"
 //      still gliding smoothly across characters, arrows, clicks, and line wraps.
 //      Window resize, sidebar motion, box growth, and wheel scroll never
 //      introduce caret lag.
-//   2. Instant typed ink: typed characters render at full 100% opacity on
-//      frame 0 with no fade-in delay.
+//   2. Typed letters ease in: a letter is readable on the frame it is typed (45%
+//      ink) and solid 60 ms later, before the next key of a fast typist (~100 ms),
+//      so the text never trails the hands. IME text, draft switches and anything
+//      over COMPOSER_TYPE_MAX_BYTES (a paste) appear at once.
 //   3. Smooth caret blink: 1.06 s rhythm matching CARET_ON_SEC + CARET_OFF_SEC
 //      with 180 ms cosine exhale/inhale ramps, 0 Hz during flat holds (waking
 //      only when a ramp starts), solid 100% while typing/moving, and settling
@@ -22,7 +25,7 @@ import "core:math"
 //      draft, visual scroll eases out quickly (tau = 16 ms) while trackpad/wheel
 //      scroll stays 1:1 instant.
 //
-// Reduce Motion snaps caret position and scroll, and falls back to the
+// Reduce Motion snaps caret position, scroll and typed letters, and falls back to the
 // standard caret blink clock.
 // ═════════════════════════════════════════════════════════════════════════════
 
@@ -31,11 +34,21 @@ COMPOSER_CARET_SETTLE_EPS :: f32(0.08)  // snap threshold (pt) for clean 0 Hz se
 COMPOSER_SCROLL_GLIDE_TAU :: f32(0.016) // 16 ms ease-out time constant for caret-follow scroll
 COMPOSER_SCROLL_SETTLE    :: f32(0.15)  // snap threshold (pt) for visual scroll
 
+COMPOSER_TYPE_FADE_DUR  :: f32(0.060) // 60 ms cubic ease-out
+COMPOSER_TYPE_ALPHA_MIN :: f32(0.45)  // ink on the first frame
+COMPOSER_TYPE_MAX_BYTES :: 8          // one key, an emoji, or two keys in one frame
+COMPOSER_TYPE_REVEALS   :: 8          // letters easing in at once
+
 // Smooth blink cycle (1.06 s total = CARET_ON_SEC + CARET_OFF_SEC).
 COMPOSER_BLINK_HOLD_ON  :: f64(0.44)
 COMPOSER_BLINK_FADE_DUR :: f64(0.18)
 COMPOSER_BLINK_HOLD_OFF :: f64(0.26)
 COMPOSER_BLINK_PERIOD   :: COMPOSER_BLINK_HOLD_ON + COMPOSER_BLINK_FADE_DUR + COMPOSER_BLINK_HOLD_OFF + COMPOSER_BLINK_FADE_DUR
+
+Typed_Reveal :: struct {
+	start, end: int, // byte range in the drawn text
+	age:        f32, // seconds since typed
+}
 
 Composer_Smooth :: struct {
 	dt:                 f32,
@@ -47,6 +60,12 @@ Composer_Smooth :: struct {
 	ctx_key:            i64,
 	text_live:          bool,
 	prev_len:           int,
+	prev_cursor:        int,
+	prev_marked:        bool,
+
+	// Typed letters still easing in, oldest first.
+	reveals:            [COMPOSER_TYPE_REVEALS]Typed_Reveal,
+	reveal_count:       int,
 
 	// Smooth caret position in content-local coordinates relative to (r.x, r.y - shown_scroll_y).
 	caret_live:         bool,
@@ -145,11 +164,14 @@ composer_caret_blink_step :: proc(reset_at, now: f64) -> (alpha: f32, animating:
 
 // Synchronizes composer text context and detects bulk clears or thread/pane switches.
 // Returns `snap_caret = true` when the caret should snap rather than glide.
-composer_smooth_sync_text :: proc(field: ^Text_Field, full_len: int) -> (snap_caret: bool) {
+composer_smooth_sync_text :: proc(field: ^Text_Field, full: string, caret_pos: int, has_marked, focused: bool) -> (snap_caret: bool) {
 	if field != &g_app.composer_field || g_caret_hidden || !composer_smooth_enabled() {
 		return false
 	}
 	g_cs.seen_text = true
+	full_len := len(full)
+	prev_len, prev_cursor, prev_marked := g_cs.prev_len, g_cs.prev_cursor, g_cs.prev_marked
+	g_cs.prev_len, g_cs.prev_cursor, g_cs.prev_marked = full_len, caret_pos, has_marked
 	ctx_key := composer_smooth_ctx_key(&g_app)
 
 	if !g_cs.text_live || ctx_key != g_cs.ctx_key {
@@ -157,12 +179,15 @@ composer_smooth_sync_text :: proc(field: ^Text_Field, full_len: int) -> (snap_ca
 		g_cs.text_live = true
 		g_cs.caret_live = false
 		g_cs.scroll_live = false
-		g_cs.prev_len = full_len
+		g_cs.reveal_count = 0
 		return true
 	}
 
-	prev_len := g_cs.prev_len
-	g_cs.prev_len = full_len
+	if !focused || has_marked || prev_marked || composer_smooth_reduce_motion() {
+		g_cs.reveal_count = 0
+	} else {
+		composer_reveals_step(full, prev_len, prev_cursor, caret_pos)
+	}
 
 	// Clearing a multi-character draft (or submitting a prompt) snaps the caret cleanly to (0, 0),
 	// whereas backspacing the final single character smoothly glides back to 0.
@@ -170,6 +195,65 @@ composer_smooth_sync_text :: proc(field: ^Text_Field, full_len: int) -> (snap_ca
 		return true
 	}
 	return false
+}
+
+// Ages the letters easing in, moves them with an edit, and adds what was just typed.
+@(private = "file")
+composer_reveals_step :: proc(full: string, prev_len, prev_cursor, caret_pos: int) {
+	delta := len(full) - prev_len
+	typed := delta > 0 && delta <= COMPOSER_TYPE_MAX_BYTES && caret_pos == prev_cursor + delta
+	deleted := delta < 0 && (caret_pos == prev_cursor + delta || caret_pos == prev_cursor) // backspace, forward delete
+	if delta != 0 && !typed && !deleted { // paste, undo, replacement
+		g_cs.reveal_count = 0
+		return
+	}
+	n := 0
+	for rev in g_cs.reveals[:g_cs.reveal_count] {
+		rev := rev
+		rev.age += g_cs.dt
+		if rev.age >= COMPOSER_TYPE_FADE_DUR do continue
+		if typed && rev.start >= prev_cursor || deleted && rev.start >= caret_pos - delta {
+			rev.start += delta
+			rev.end += delta
+		} else if deleted && rev.end > caret_pos {
+			continue // deleted while easing in
+		}
+		g_cs.reveals[n] = rev
+		n += 1
+	}
+	if typed && len(strings.trim_space(full[prev_cursor:caret_pos])) > 0 && !inline_has_tok(full[prev_cursor:caret_pos]) {
+		if n == COMPOSER_TYPE_REVEALS {
+			copy(g_cs.reveals[:n - 1], g_cs.reveals[1:n])
+			n -= 1
+		}
+		g_cs.reveals[n] = {start = prev_cursor, end = caret_pos}
+		n += 1
+	}
+	g_cs.reveal_count = n
+	if n > 0 do g_cs.any_anim = true
+}
+
+composer_reveal_alpha :: proc(age: f32) -> f32 {
+	inv := 1.0 - clamp(age / COMPOSER_TYPE_FADE_DUR, 0.0, 1.0)
+	return 1.0 - (1.0 - COMPOSER_TYPE_ALPHA_MIN) * inv * inv * inv
+}
+
+// Fades the glyphs of letters still easing in on the line full[ls:le], drawn as dl.quads[q0:dl.count].
+// Works on the drawn quads so shaping, kerning and mentions are the same as at rest.
+composer_smooth_line_reveals :: proc(dl: ^Draw_List, q0: i32, field: ^Text_Field, full: string, ls, le: int, x, pt: f32) {
+	if field != &g_app.composer_field || g_caret_hidden || !composer_smooth_enabled() do return
+	for rev in g_cs.reveals[:g_cs.reveal_count] {
+		s0, s1 := max(rev.start, ls), min(rev.end, le)
+		if s1 <= s0 do continue
+		x0 := x + (s0 > ls ? composer_line_x_at(field, full, ls, s0, pt) : 0.0)
+		x1 := x + composer_line_x_at(field, full, ls, s1, pt)
+		alpha := composer_reveal_alpha(rev.age)
+		for &q in dl.quads[q0:dl.count] {
+			is_glyph := (q.kind > 0.5 && q.kind < 1.5) || (q.kind > 2.5 && q.kind < 3.5) // text, color emoji
+			mid := q.x + q.w * 0.5
+			if is_glyph && mid >= x0 && mid < x1 do q.a *= alpha
+		}
+	}
 }
 
 // Returns the visual vertical scroll offset for the composer: eases out quickly on
@@ -298,7 +382,7 @@ composer_smooth_draw_caret :: proc(
 
 // Called at the end of app_frame. Schedules a single wake for the next smooth blink
 // ramp when holding steady, resets transient state if the composer was not drawn,
-// and returns true while 120 Hz frames are needed (gliding or blink ramp).
+// and returns true while 120 Hz frames are needed (gliding, a letter easing in, or blink ramp).
 composer_smooth_frame_end_in :: proc(now: f64, real_now: f64 = 0) -> (wants_120hz: bool, wake_delay_sec: f64, request_wake: bool) {
 	if !g_cs.seen_caret {
 		g_cs.caret_live = false
@@ -307,6 +391,7 @@ composer_smooth_frame_end_in :: proc(now: f64, real_now: f64 = 0) -> (wants_120h
 	if !g_cs.seen_text {
 		g_cs.text_live = false
 		g_cs.scroll_live = false
+		g_cs.reveal_count = 0
 	}
 	if g_cs.any_anim {
 		g_cs.blink_wake_at = 0
