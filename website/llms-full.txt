@@ -344,7 +344,7 @@ Source: https://diri.sh/docs/chats/
 
 Click the model's name in the message box. The agent's other models appear above it, and the logos beside it are your other agents. Point at a logo to see its models.
 
-Point at a model and a line appears beside its name. Click a spot on the line to take that model at that level of thinking, or click the name to keep the level shown. The levels depend on the model, Diri remembers the one you chose for each, and **Default** uses the agent's own setting.
+Point at a model and a line appears beside its name. Click a spot on the line to take that model at that level of thinking, or click the name to keep the level shown. The levels depend on the model, and **Default** uses the agent's own setting. The level holds for that chat only. New chats start at the one you last chose for the model on the home page.
 
 From the keyboard, type to search every agent's models. <kbd>↑</kbd> <kbd>↓</kbd> move between models, <kbd>←</kbd> <kbd>→</kbd> change the level, <kbd>Tab</kbd> goes to the next agent and <kbd>Return</kbd> takes the model.
 
