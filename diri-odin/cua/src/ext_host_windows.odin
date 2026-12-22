@@ -29,7 +29,7 @@ import "core:time"
 EXT_HOST_NAME        :: "dev.diri.odin"
 EXT_ID               :: "fndhaeiakdmekljjlcpiphapgffeieha"
 EXT_ORIGIN           :: "chrome-extension://" + EXT_ID + "/"
-EXT_EXPECTED_VERSION :: "1.7.0"
+EXT_EXPECTED_VERSION :: "1.8.0"
 EXT_MAX_FRAME        :: 64 * 1024 * 1024
 EXT_MAX_TO_EXT       :: 1024 * 1024
 

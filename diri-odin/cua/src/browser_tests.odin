@@ -348,7 +348,7 @@ test_ext_enrich_upload_steps_and_mime :: proc(t: ^testing.T) {
 
 @(test)
 test_ext_version_and_web_preserve_constants :: proc(t: ^testing.T) {
-	testing.expect_value(t, EXT_EXPECTED_VERSION, "1.7.0")
+	testing.expect_value(t, EXT_EXPECTED_VERSION, "1.8.0")
 	testing.expect_value(t, CUA_ACT_WEB_EDITOR_PRESERVE, i32(6))
 }
 
