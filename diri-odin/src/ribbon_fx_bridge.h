@@ -22,5 +22,6 @@ void diri_os_ribbon_fx_release(void);
 #import <Metal/Metal.h>
 void diri_ribbon_fx_prepare(id<MTLDevice> dev);
 id<MTLTexture> diri_ribbon_fx_picture(id<MTLDevice> dev, NSUInteger w, NSUInteger h);
+void diri_ribbon_fx_step(id<MTLCommandBuffer> cb); /* once the picture is drawn: the ice grows, if there is any */
 void diri_ribbon_fx_draw(id<MTLRenderCommandEncoder> enc);
 #endif

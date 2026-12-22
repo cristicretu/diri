@@ -1,6 +1,7 @@
 package diri
 
 import "core:testing"
+import "core:time"
 
 // ── Screensaver ──────────────────────────────────────────────────────────────
 // After SS_IDLE_SEC with Diri in front and nothing typed, clicked, scrolled or moved over it, the
@@ -29,10 +30,12 @@ Screensaver :: struct {
 	// Headless renders and tests drive the clock themselves.
 	fake_clock: bool,
 	fake_now:   f64,
+	fake_christmas: bool,
 }
 
 g_ss: Screensaver
 g_sm: Sm_State
+g_sx: Sx_Ice
 
 // Settings › Appearance: the row's title and its tooltip.
 SS_SETTING := [Locale][2]string{
@@ -58,7 +61,9 @@ ss_start :: proc(ss: ^Screensaver, now: f64, w, h: f32) {
 	ss.on = true
 	ss.since = now
 	seed := u64(now * 1000) // from the clock: no two flights are the same
-	sr_start(&g_sr, seed, w, h)
+	unix := time.time_to_unix(time.now())
+	sr_start(&g_sr, seed, w, h, ss.fake_clock ? ss.fake_christmas : sx_season(unix, sched_local_offset(unix, nil)))
+	g_sx = {}
 	sm_start(&g_sm, seed)
 	diri_os_ribbon_fx_prepare()
 }
@@ -141,7 +146,8 @@ ss_draw :: proc(dl: ^Draw_List, w, h, dt: f32) -> bool {
 	if a >= 1 { // the ribbon comes in from outside the window once it is black
 		sr_step(&g_sr, w, h, dt)
 		sr_draw(&g_sr, dl, w, h, f32(ss_now(ss) - ss.since))
-		fx, on := sm_step(&g_sm, w, h, min(dt, 0.05), sr_head_on_window(&g_sr)) // screensaver_moments.odin
+		fx, on := sm_step(&g_sm, w, h, min(dt, 0.05), sr_head_on_window(&g_sr), sx_busy(&g_sr, &g_sx)) // screensaver_moments.odin
+		if !on do fx, on = sx_step(&g_sx, &g_sr, w, h, min(dt, 0.05)) // screensaver_christmas.odin
 		diri_os_ribbon_fx(on ? &fx : nil)
 	}
 	return true

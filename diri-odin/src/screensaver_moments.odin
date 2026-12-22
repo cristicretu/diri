@@ -19,7 +19,10 @@ Sm_Kind :: enum i32 { // ribbon_fx.metal reads the number
 	Glass,
 	Hole,
 	Exposure,
+	Ice, // not one of them: Christmas (screensaver_christmas.odin)
 }
+
+SM_KINDS :: int(Sm_Kind.Ice) // that take turns
 
 // Matches DiriRibbonFx in ribbon_fx_bridge.h.
 Ribbon_Fx :: struct {
@@ -27,7 +30,7 @@ Ribbon_Fx :: struct {
 	amt:                 f32,
 	front_in, front_out: f32,
 	t:                   f32,
-	x, y:                f32,
+	x, y:                f32, // Ice: x is its salt
 	turn:                f32,
 	size:                [2]f32,
 }
@@ -74,12 +77,12 @@ sm_start :: proc(s: ^Sm_State, seed: u64) {
 }
 
 // Moves on by dt. `head` is where the ribbon's front is on the window.
-sm_step :: proc(s: ^Sm_State, w, h, dt: f32, head: [2]f32) -> (f: Ribbon_Fx, on: bool) {
+sm_step :: proc(s: ^Sm_State, w, h, dt: f32, head: [2]f32, busy := false) -> (f: Ribbon_Fx, on: bool) {
 	if !s.on {
 		s.t -= dt
-		if s.t > 0 do return
+		if s.t > 0 || busy do return
 		s.on, s.t = true, 0
-		s.kind = Sm_Kind(sr_bag_take(&s.bag, &s.seed, len(Sm_Kind)))
+		s.kind = Sm_Kind(sr_bag_take(&s.bag, &s.seed, SM_KINDS))
 		s.from = {sm_between(s, {0.25, 0.75}), sm_between(s, {0.3, 0.7})}
 		s.way = sm_between(s, {0, 1}) < 0.5 ? -1 : 1
 	}

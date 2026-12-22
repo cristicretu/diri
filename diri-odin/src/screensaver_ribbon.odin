@@ -35,8 +35,25 @@ SR_D_Y :: f32(150) // the d flies level here, over everything the wander left
 SR_DIVE :: f32(1250) // how far the ribbon flies while the camera comes down, and goes up
 SR_RISE :: f32(1450)
 SR_HOLD :: f32(1300) // and with the finished d left standing
+SR_TREE_REST :: f32(0.5) // how fast it flies on, out of sight, while a tree stands
 SR_LIGHT :: f32(130) // a light running along a strand, as on the site
 SR_PIECES :: 12000
+SR_BULB :: f32(17) // a light on the tree
+
+// At Christmas every other lap ends in this instead of the d (screensaver_christmas.odin): down from
+// the top, side to side and wider each time, a trunk, and out along the ground. Its corners are rounded off.
+SR_TREE := [?][2]f32 {
+	{640, -700}, {648, -430}, {690, -230}, {690, -100},
+	{566, 8}, {566, 88}, {700, 116},
+	{842, 112}, {842, 192}, {680, 222},
+	{478, 218}, {478, 298}, {700, 330},
+	{930, 324}, {930, 404}, {680, 438},
+	{390, 430}, {390, 510}, {700, 546},
+	{1018, 536}, {1018, 616}, {680, 654},
+	{306, 642}, {306, 722}, {490, 768}, {670, 768},
+	{694, 890}, {830, 894}, {1100, 890},
+	{1700, 880}, {2300, 800},
+}
 
 // How the camera rides along. Each has its turn before one comes back.
 Sr_Ride :: enum u8 {
@@ -71,6 +88,8 @@ Sr_Lap :: struct {
 	ride:                 Sr_Ride,
 	start, end:           int, // samples
 	dive, rise:           f32, // where the camera sets off, in samples
+	tree:                 bool, // it writes the tree, not the d
+	art:                  int, // where the d or the tree starts
 	hold_from, hold_till: f32, // the ribbon's end waits at the first until its head reaches the second
 }
 
@@ -102,6 +121,7 @@ Sr_Piece :: struct {
 
 Sr_State :: struct {
 	seed:       u64,
+	christmas:  bool,
 	view:       [2]f32, // the world the window shows from above
 	ring:       [SR_RING]Sr_Sample,
 	n:          int, // samples made so far
@@ -141,8 +161,8 @@ sr_view :: proc(w, h: f32) -> [2]f32 {
 	return {vh * aspect, vh}
 }
 
-sr_start :: proc(s: ^Sr_State, seed: u64, w, h: f32) {
-	s.seed = seed
+sr_start :: proc(s: ^Sr_State, seed: u64, w, h: f32, christmas := false) {
+	s.seed, s.christmas = seed, christmas
 	s.view = sr_view(w, h)
 	s.n, s.carry, s.lap_n = 0, 0, 0
 	s.bag = {}
@@ -156,7 +176,7 @@ sr_start :: proc(s: ^Sr_State, seed: u64, w, h: f32) {
 
 @(private = "file")
 Sr_Curves :: struct {
-	c: [24][4][2]f32,
+	c: [40][4][2]f32,
 	n: int,
 }
 
@@ -164,6 +184,7 @@ Sr_Curves :: struct {
 @(private = "file")
 sr_lap :: proc(s: ^Sr_State, first: bool) {
 	half := s.view * 0.5
+	tree := s.christmas && s.lap_n % 2 == 0
 	way: [12][2]f32
 	k := 0
 	way[k] = s.pen; k += 1
@@ -228,19 +249,27 @@ sr_lap :: proc(s: ^Sr_State, first: bool) {
 		cs.n += 1
 	}
 	d_curve := cs.n
-	for c in RIB_PATH {
-		cs.c[cs.n] = c
-		cs.n += 1
+	if tree {
+		for b, i in SR_TREE[1:] {
+			a := SR_TREE[i]
+			cs.c[cs.n] = {a, a + (b - a) / 3, a + (b - a) * 2 / 3, b}
+			cs.n += 1
+		}
+	} else {
+		for c in RIB_PATH {
+			cs.c[cs.n] = c
+			cs.n += 1
+		}
 	}
-	s.pen = RIB_PATH[len(RIB_PATH) - 1][3]
-	if far := SR_CX + half.x + 320; far > s.pen.x { // a very wide window
+	s.pen = cs.c[cs.n - 1][3]
+	if far := SR_CX + half.x + (tree ? 700 : 320); far > s.pen.x { // a very wide window
 		a := s.pen
 		s.pen.x = far
 		cs.c[cs.n] = {a, a + (s.pen - a) / 3, a + (s.pen - a) * 2 / 3, s.pen}
 		cs.n += 1
 	}
 
-	lap := Sr_Lap{start = s.n, ride = Sr_Ride(sr_bag_take(&s.bag, &s.seed, len(Sr_Ride)))}
+	lap := Sr_Lap{start = s.n, tree = tree, ride = Sr_Ride(sr_bag_take(&s.bag, &s.seed, len(Sr_Ride)))}
 	d0, bowl: int
 	prev := cs.c[0][0]
 	for i in 0 ..< cs.n {
@@ -263,7 +292,8 @@ sr_lap :: proc(s: ^Sr_State, first: bool) {
 		}
 	}
 	lap.end = s.n
-	lap.rise = f32(bowl)
+	lap.art = d0
+	lap.rise = tree ? f32(d0) + 500 / SR_DS : f32(bowl)
 	if lap.ride == .Inside do lap.rise = f32(d0) + SR_SHOTS[.Inside].back // the tube opens into the d there
 	lap.hold_from, lap.hold_till = f32(d0), f32(lap.end)
 	top := SR_CZ - half.y - 120
@@ -283,35 +313,23 @@ sr_lap :: proc(s: ^Sr_State, first: bool) {
 			if !first do q.pitch += SR_PITCH * 5 * (1 - into) // the last d's fan closing
 		} else {
 			q.p.y = SR_D_Y
-			q.pitch = SR_PITCH * (1 + 0.25 * (1 - math.cos(clamp((F - 0.24) / 0.34, 0, 1) * 2 * math.PI)) + 5 * wl_smooth((F - 0.6) / 0.3))
+			if tree do q.pitch = SR_PITCH * (1 + 5 * wl_smooth((q.p.x - right - 60) / 600)) // it fans out past the window
+			else do q.pitch = SR_PITCH * (1 + 0.25 * (1 - math.cos(clamp((F - 0.24) / 0.34, 0, 1) * 2 * math.PI)) + 5 * wl_smooth((F - 0.6) / 0.3))
 			if q.p.z < top && F < 0.4 do lap.hold_from = f32(i)
 			if q.p.x < right do lap.hold_till = f32(i) + SR_HOLD / SR_DS
 		}
 	}
 	lap.hold_till = max(lap.hold_till, lap.rise + (SR_RISE + SR_HOLD) / SR_DS) // a narrow window: once the camera is up
 	// Round off the bends between the wander's points.
-	W :: 13
-	lo, hi := lap.start, d0
-	if hi - lo < len(g_sr_sums) do for _ in 0 ..< 3 {
-		sum: [3]f64
-		for i in lo ..< hi {
-			g_sr_sums[i - lo] = sum
-			p := s.ring[i % SR_RING].p
-			sum += {f64(p.x), f64(p.y), f64(p.z)}
-		}
-		g_sr_sums[hi - lo] = sum
-		for i in lo ..< hi {
-			r := min(W, i - lo, hi - 1 - i) // the ends stay where they are
-			m := (g_sr_sums[i + r + 1 - lo] - g_sr_sums[i - r - lo]) / f64(2 * r + 1)
-			s.ring[i % SR_RING].p = {f32(m.x), f32(m.y), f32(m.z)}
-		}
-	}
+	sr_round_off(s, lap.start, d0, 13)
+	if tree do sr_round_off(s, d0, lap.end, 5)
 	// Narrower where it turns tightly, so the inside strands never fold over.
-	for i in lap.start + 12 ..< d0 {
-		a, b, c := s.ring[(i - 12) % SR_RING].p, s.ring[i % SR_RING].p, s.ring[(i + 12) % SR_RING].p
+	for i in lap.start + 12 ..< (tree ? lap.end - 12 : d0) {
+		R := i < d0 ? 12 : 7 // the tree's turns are short
+		a, b, c := s.ring[(i - R) % SR_RING].p, s.ring[i % SR_RING].p, s.ring[(i + R) % SR_RING].p
 		t0, t1 := b - a, c - b
 		turn := abs(math.atan2(t0.x * t1.z - t0.z * t1.x, t0.x * t1.x + t0.z * t1.z))
-		room := 12 * SR_DS / max(turn, 0.01) * 0.2
+		room := (i < d0 ? 12 * SR_DS : (linalg.length(t0) + linalg.length(t1)) * 0.5) / max(turn, 0.01) * 0.2
 		q := &s.ring[i % SR_RING]
 		q.pitch = 1 / math.sqrt(1 / (q.pitch * q.pitch) + 1 / (room * room))
 	}
@@ -360,6 +378,26 @@ sr_lap :: proc(s: ^Sr_State, first: bool) {
 	s.lap_n += 1
 }
 
+// Rounds off the corners between two samples, both of which stay where they are.
+@(private = "file")
+sr_round_off :: proc(s: ^Sr_State, lo, hi, reach: int) {
+	if hi - lo >= len(g_sr_sums) do return
+	for _ in 0 ..< 3 {
+		sum: [3]f64
+		for i in lo ..< hi {
+			g_sr_sums[i - lo] = sum
+			p := s.ring[i % SR_RING].p
+			sum += {f64(p.x), f64(p.y), f64(p.z)}
+		}
+		g_sr_sums[hi - lo] = sum
+		for i in lo ..< hi {
+			r := min(reach, i - lo, hi - 1 - i) // the ends stay where they are
+			m := (g_sr_sums[i + r + 1 - lo] - g_sr_sums[i - r - lo]) / f64(2 * r + 1)
+			s.ring[i % SR_RING].p = {f32(m.x), f32(m.y), f32(m.z)}
+		}
+	}
+}
+
 // Where strand n runs at u (samples, fractional).
 @(private = "file")
 sr_point :: proc(s: ^Sr_State, n: int, u, t: f32) -> [3]f32 {
@@ -392,7 +430,9 @@ sr_mid :: proc(s: ^Sr_State, u: f32) -> [3]f32 {
 sr_step :: proc(s: ^Sr_State, w, h, dt: f32) {
 	dt := clamp(dt, 0, 0.05)
 	s.view = sr_view(w, h) // after a resize; the course follows from the next lap
-	s.head += SR_SPEED * (1 + 0.2 * s.cam.chase) * dt / SR_DS
+	pace := 1 + 0.2 * s.cam.chase
+	for l in s.laps do if l.tree && s.head > l.hold_till - SR_HOLD / SR_DS && s.head < l.hold_till do pace = SR_TREE_REST
+	s.head += SR_SPEED * pace * dt / SR_DS
 	if int(s.head) + 400 > s.n do sr_lap(s, false)
 	if s.tail > 2 * SR_RING { // count from a ring later: left running all night, a float would run out of digits
 		s.n -= SR_RING
@@ -400,7 +440,7 @@ sr_step :: proc(s: ^Sr_State, w, h, dt: f32) {
 		s.tail -= SR_RING
 		for &x in s.lights do x -= SR_RING
 		for &l in s.laps {
-			l.start, l.end = l.start - SR_RING, l.end - SR_RING
+			l.start, l.end, l.art = l.start - SR_RING, l.end - SR_RING, l.art - SR_RING
 			l.dive, l.rise = l.dive - SR_RING, l.rise - SR_RING
 			l.hold_from, l.hold_till = l.hold_from - SR_RING, l.hold_till - SR_RING
 		}
@@ -585,6 +625,17 @@ sr_draw :: proc(s: ^Sr_State, dl: ^Draw_List, w, h, t: f32) {
 			e := min(bend * w0 * 0.5, w0)
 			prev, had = d, true
 			put(&count, {a = p0 - d * e, b = p1, w0 = w0, w1 = w1, z = mid, col = col})
+		}
+	}
+	for &l in s.laps do if l.tree && s.head > f32(l.art) && s.tail < f32(l.end) { // the tree's lights
+		for i := 0;; i += 1 {
+			u, strand, bright := sx_bulb(s, &l, i, t) or_break
+			bright *= 1 - wl_smooth(c.chase / 0.35) // only from above: up close they are just discs
+			if bright < 0.01 do continue
+			v := sr_see(c, sr_point(s, strand, u, t) + {0, 6, 0})
+			if v.z < NEAR do continue
+			f := c.focal / v.z
+			put(&count, {a = {c.cx + v.x * f, c.cy - v.y * f}, w0 = SR_BULB * f * (0.6 + 0.4 * bright), z = v.z - 12, col = linalg.lerp(RIB_EMBER[strand].rgb, [3]f32{1, 0.95, 0.84}, bright), dot = true})
 		}
 	}
 	for i in 0 ..< count do g_sr_order[i] = {g_sr_pieces[i].z, i32(i)}

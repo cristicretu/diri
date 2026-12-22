@@ -2756,6 +2756,7 @@ static void encode_frame(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
         id<MTLTexture> ribbon = diri_ribbon_fx_picture(g_device, target.width, target.height);
         if (ribbon) {
             encode_quads(cb, ribbon, clear, quad_buf, quad_count, logical_w, logical_h, sc, nil);
+            diri_ribbon_fx_step(cb);
             encode_quads(cb, target, clear, quad_buf, 0, logical_w, logical_h, sc, ^(id<MTLRenderCommandEncoder> enc) { diri_ribbon_fx_draw(enc); });
             return;
         }

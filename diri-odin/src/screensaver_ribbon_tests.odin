@@ -8,13 +8,23 @@ import "core:testing"
 // either, it comes down behind the ribbon and is back up, window side up, for every d.
 @(test)
 test_sr_flight_is_smooth_at_every_window_shape :: proc(t: ^testing.T) {
+	sr_check_flight(t, false)
+}
+
+@(test)
+test_sr_flight_is_smooth_at_christmas :: proc(t: ^testing.T) {
+	sr_check_flight(t, true)
+}
+
+@(private = "file")
+sr_check_flight :: proc(t: ^testing.T, christmas: bool) {
 	dl_quads := make([]Quad, 16384)
 	defer delete(dl_quads)
 	s := new(Sr_State)
 	defer free(s)
 	for size, si in ([5][2]f32{{1280, 800}, {500, 900}, {3440, 900}, {320, 240}, {1728, 1117}}) {
 		w, h := size.x, size.y
-		sr_start(s, u64(si) * 977 + 3, w, h)
+		sr_start(s, u64(si) * 977 + 3, w, h, christmas)
 		was: Sr_Cam
 		made := 1
 		rides, down := 0, false
@@ -127,10 +137,10 @@ test_sr_moments_take_turns_at_random_times :: proc(t: ^testing.T) {
 		on = now
 	}
 	testing.expectf(t, shortest > SM_REST[0] - 0.1 && longest < SM_REST[1] + 0.1 && longest - shortest > 10, "%v to %v s apart", shortest, longest)
-	for i := 0; i + len(Sm_Kind) <= len(seen); i += len(Sm_Kind) {
+	for i := 0; i + SM_KINDS <= len(seen); i += SM_KINDS {
 		round: bit_set[Sm_Kind]
-		for k in seen[i:][:len(Sm_Kind)] do round += {k}
-		testing.expect_value(t, card(round), len(Sm_Kind))
+		for k in seen[i:][:SM_KINDS] do round += {k}
+		testing.expect_value(t, card(round), SM_KINDS)
 	}
 }
 

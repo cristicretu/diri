@@ -11,6 +11,8 @@ import "core:time"
 //   app.png          the app, just before the idle time runs out
 //   fade-NN.png      NN = percent of the fade to black
 //   f-NNNN.png       every 3rd frame of 60 s of it (20 per second): more than one lap; all of them with `60fps`, 180 s with `180s`
+//   `narrow`: a 500 x 900 window
+//   `christmas`: as it is that week; `ice`: only the frames with ice in the window, 10 per second (30 with `60fps`)
 //   wake.png         the frame after a click on the black: the app, and the click went nowhere
 //   settings.png     Settings › Appearance with its row
 // `time` instead: GPU time per screensaver frame in a 1728 x 1117 window at 2x, no PNGs.
@@ -55,6 +57,7 @@ screensaver_render_main :: proc(args: []string) -> int {
 	os.set_env("HOME", home)
 	wave_fixture(home)
 	sr.w, sr.h = 1280, 800
+	if slice.contains(args, "narrow") do sr.w, sr.h = 500, 900
 	if !diri_os_headless_init(slice.contains(args, "1x") ? 1 : 2, 1) {
 		fmt.eprintln("render-screensaver: Metal unavailable")
 		return 1
@@ -62,6 +65,7 @@ screensaver_render_main :: proc(args: []string) -> int {
 	sr.quads = diri_os_headless_quad_buf(&sr.cap)
 	sr.out = out
 	g_ss.fake_clock = true
+	g_ss.fake_christmas = slice.contains(args, "christmas")
 	g_welcome_headless, g_wave_headless = true, true
 	app_init()
 	perf_init(replay = true)
@@ -99,7 +103,9 @@ screensaver_render_main :: proc(args: []string) -> int {
 		if g_sr.cam.chase > 0 do ride = g_sr.ride
 		if g_sm.on && !moment do fmt.printf("%5.1f s  moment %v\n", f32(i) / 60, g_sm.kind)
 		moment = g_sm.on
-		if i % every == 0 do sr_png(fmt.tprintf("f-%04d", i / every))
+		if slice.contains(args, "ice") {
+			if g_sx.on && i % (every * 2) == 0 do sr_png(fmt.tprintf("i-%04d", i / (every * 2)))
+		} else if i % every == 0 do sr_png(fmt.tprintf("f-%04d", i / every))
 	}
 
 	// A click on the sidebar's first row wakes it; the row underneath must not take it.
@@ -141,8 +147,8 @@ sr_time :: proc() -> int {
 	}
 	for kind in Sm_Kind { // each moment at its height, over the same flight
 		fx_ms: [dynamic]f64
-		for _ in 0 ..< 120 {
-			g_sm.on, g_sm.kind, g_sm.t = true, kind, SM_SEC / 2
+		for i in 0 ..< 120 {
+			g_sm.on, g_sm.kind, g_sm.t = true, kind, kind == .Ice ? f32(i) / 60 : SM_SEC / 2 // ice grows by the clock
 			sr_frame(nil, dt)
 			append(&fx_ms, diri_os_headless_frame_gpu_ms(sr.qc, sr.w, sr.h, &sr.bg))
 		}
