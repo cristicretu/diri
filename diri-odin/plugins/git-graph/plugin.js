@@ -1,333 +1,212 @@
-// Git Graph Viewer — First-party Diri plugin (QuickJS-NG, 100% native 120Hz GPU DAG)
-// Renders branch & merge topology using Odin's anti-aliased Bezier curves and virtualized rows.
+// Git graph: the project's commits as a graph, newest first. Only the rows in view are drawn, so a
+// long history costs no more than a short one.
+"use strict";
 
-(function () {
-  "use strict";
+const { draw, ui, git, nav } = diri;
 
-  const state = {
-    commits: [],
-    layout: [], // per-commit: { lane, colorIdx, edges: [{ fromLane, toLane, colorIdx, merge }] }
-    maxLanes: 1,
-    branch: "",
-    dirty: 0,
-    cwd: "",
-    selectedSha: "",
-    filter: "",
-    loaded: false,
+const ROW = 32;
+const PAD = 20;
+const LANE = 16;
+const LANES_SHOWN = 10;
+const FOOTER = 64;
+const LIMITS = [300, 1000];
+
+let commits = [];
+let rows = [];
+let lanes = 1;
+let limit = LIMITS[0];
+let status = null; // { branch, dirty, cwd }; null: not a repository
+let loaded = false;
+let selected = "";
+let area = { y: 0, h: 0, top: 0 }; // the list, for the keyboard
+
+async function load() {
+  const [st, log] = await Promise.all([git.status(), git.log({ limit })]);
+  status = st;
+  commits = log;
+  ({ rows, lanes } = layout(log));
+  if (!log.some((c) => c.sha === selected)) selected = log.length ? log[0].sha : "";
+  loaded = true;
+}
+
+// Which lane each commit sits in, and the lines through its row. A lane waits for one commit, the next
+// parent on its line of history.
+function layout(list) {
+  const waits = []; // per lane: the commit it leads to, null when free
+  const colors = [];
+  let nextColor = 0;
+  let most = 1;
+
+  const take = (sha) => {
+    let lane = waits.indexOf(null);
+    if (lane < 0) lane = waits.length;
+    waits[lane] = sha;
+    colors[lane] = nextColor++ % 8;
+    return lane;
   };
 
-  function computeDagLayout(commits) {
-    const activeLanes = []; // commit sha expected next in each lane
-    const laneColors = [];  // persistent color index per lane slot
-    let nextColor = 0;
-    const rows = [];
-    let maxL = 1;
+  const out = list.map((c) => {
+    let lane = waits.indexOf(c.sha);
+    const fromAbove = lane >= 0;
+    if (!fromAbove) lane = take(c.sha);
+    const color = colors[lane];
+    const lines = []; // from x lane to x lane; half: "top", "bottom" or "all" of the row
+    if (fromAbove) lines.push({ from: lane, to: lane, half: "top", color });
 
-    for (let i = 0; i < commits.length; i++) {
-      const c = commits[i];
-      let lane = activeLanes.indexOf(c.sha);
-      let colorIdx = 0;
-      const hadParentStub = lane !== -1;
-
-      if (lane === -1) {
-        // Find an empty lane slot or allocate a new one
-        lane = activeLanes.indexOf(null);
-        if (lane === -1) {
-          lane = activeLanes.length;
-          activeLanes.push(c.sha);
-          colorIdx = nextColor++ % 8;
-          laneColors.push(colorIdx);
-        } else {
-          activeLanes[lane] = c.sha;
-          colorIdx = nextColor++ % 8;
-          laneColors[lane] = colorIdx;
-        }
+    for (let l = 0; l < waits.length; l++) {
+      if (l === lane || waits[l] === null) continue;
+      if (waits[l] === c.sha) {
+        lines.push({ from: l, to: lane, half: "top", color: colors[l] }); // a branch that started here
+        waits[l] = null;
       } else {
-        colorIdx = laneColors[lane] || 0;
+        lines.push({ from: l, to: l, half: "all", color: colors[l] });
       }
-
-      // Close duplicate lanes converging onto this commit (branch merge point)
-      const incoming = [];
-      for (let l = 0; l < activeLanes.length; l++) {
-        if (l !== lane && activeLanes[l] === c.sha) {
-          incoming.push({ fromLane: l, toLane: lane, colorIdx: laneColors[l] || 0 });
-          activeLanes[l] = null;
-        }
-      }
-
-      // Pass-through rails before advancing to parents
-      const passLanes = [];
-      for (let l = 0; l < activeLanes.length; l++) {
-        if (l !== lane && activeLanes[l] !== null) {
-          passLanes.push({ lane: l, colorIdx: laneColors[l] || 0 });
-        }
-      }
-
-      const parents = Array.isArray(c.parents) ? c.parents : [];
-      const outgoing = [];
-      if (parents.length === 0) {
-        activeLanes[lane] = null;
-      } else {
-        // First parent continues straight in the same lane
-        activeLanes[lane] = parents[0];
-        outgoing.push({ fromLane: lane, toLane: lane, colorIdx: colorIdx, merge: false });
-
-        // Additional parents (merge commits) branch out to an existing or new lane
-        for (let p = 1; p < parents.length; p++) {
-          const psha = parents[p];
-          let targetLane = activeLanes.indexOf(psha);
-          let pCol = 0;
-          if (targetLane === -1) {
-            targetLane = activeLanes.indexOf(null);
-            if (targetLane === -1) {
-              targetLane = activeLanes.length;
-              activeLanes.push(psha);
-              pCol = nextColor++ % 8;
-              laneColors.push(pCol);
-            } else {
-              activeLanes[targetLane] = psha;
-              pCol = nextColor++ % 8;
-              laneColors[targetLane] = pCol;
-            }
-          } else {
-            pCol = laneColors[targetLane] || 0;
-          }
-          outgoing.push({ fromLane: lane, toLane: targetLane, colorIdx: pCol, merge: true });
-        }
-      }
-
-      // Trim trailing nulls
-      while (activeLanes.length > 1 && activeLanes[activeLanes.length - 1] === null) {
-        activeLanes.pop();
-        laneColors.pop();
-      }
-      if (activeLanes.length > maxL) maxL = activeLanes.length;
-
-      rows.push({
-        lane: lane,
-        colorIdx: colorIdx,
-        hadParentStub: hadParentStub,
-        isMerge: parents.length > 1,
-        incoming: incoming,
-        passLanes: passLanes,
-        outgoing: outgoing,
-      });
     }
 
-    state.maxLanes = Math.min(maxL, 8);
-    return rows;
-  }
-
-  function refreshGit() {
-    try {
-      const st = diri.git.status("") || {};
-      state.branch = st.branch || "";
-      state.dirty = st.dirty || 0;
-      state.cwd = st.cwd || "";
-    } catch (_) {}
-    try {
-      const log = diri.git.log("", 120);
-      state.commits = Array.isArray(log) ? log : [];
-      state.layout = computeDagLayout(state.commits);
-      if (!state.selectedSha && state.commits.length > 0) {
-        state.selectedSha = state.commits[0].sha;
-      }
-      state.loaded = true;
-    } catch (_) {
-      state.commits = [];
-      state.layout = [];
+    waits[lane] = c.parents.length ? c.parents[0] : null;
+    if (c.parents.length) lines.push({ from: lane, to: lane, half: "bottom", color });
+    for (const parent of c.parents.slice(1)) {
+      let to = waits.indexOf(parent);
+      if (to < 0) to = take(parent);
+      lines.push({ from: lane, to, half: "bottom", color: colors[to] });
     }
+
+    while (waits.length && waits[waits.length - 1] === null) waits.pop();
+    most = Math.max(most, waits.length, lane + 1);
+    return { commit: c, lane, color, lines };
+  });
+  return { rows: out, lanes: Math.min(most, LANES_SHOWN) };
+}
+
+function age(time) {
+  const min = Math.floor((Date.now() - time) / 60000);
+  if (min < 1) return "now";
+  if (min < 60) return `${min}m`;
+  if (min < 60 * 24) return `${Math.floor(min / 60)}h`;
+  const days = Math.floor(min / (60 * 24));
+  if (days < 30) return `${days}d`;
+  return days < 365 ? `${Math.floor(days / 30)}mo` : `${Math.floor(days / 365)}y`;
+}
+
+const matches = (c, q) => [c.subject, c.author, c.sha, ...c.refs].some((s) => s.toLowerCase().includes(q));
+
+const openCommit = (sha) => nav.openDiff(sha).catch((e) => console.error(e));
+
+function graph(row, x, y) {
+  const at = (lane) => x + Math.min(lane, LANES_SHOWN - 1) * LANE;
+  const mid = y + ROW / 2;
+  for (const l of row.lines) {
+    const from = at(l.from);
+    const to = at(l.to);
+    const top = l.half === "bottom" ? mid : y;
+    const bottom = l.half === "top" ? mid : y + ROW;
+    const color = `series-${l.color}`;
+    if (from === to) draw.line(from, top, to, bottom, 1.75, color);
+    else draw.curve(from, top, from, (top + bottom) / 2, to, (top + bottom) / 2, to, bottom, 1.75, color);
   }
+  const color = `series-${row.color}`;
+  const merge = row.commit.parents.length > 1;
+  const r = merge ? 4.5 : 4;
+  draw.rect(at(row.lane) - r, mid - r, r * 2, r * 2, merge ? "bg" : color, r, color, merge ? 1.75 : 0);
+}
 
-  function formatAge(ts) {
-    if (!ts) return "";
-    const diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
-    if (diff < 60) return "now";
-    if (diff < 3600) return Math.floor(diff / 60) + "m";
-    if (diff < 86400) return Math.floor(diff / 3600) + "h";
-    if (diff < 86400 * 30) return Math.floor(diff / 86400) + "d";
-    return Math.floor(diff / (86400 * 30)) + "mo";
+function refs(c, x, y) {
+  for (const ref of c.refs.slice(0, 3)) {
+    const here = ref.startsWith("HEAD -> ");
+    const name = here ? ref.slice(8) : ref.replace(/^tag: /, "");
+    x += ui.pill(name, x, y + 6.5, 19, here ? "info" : "neutral") + 6;
   }
+  return x;
+}
 
-  function seriesColor(idx) {
-    return diri.theme.color(diri.theme.SERIES_0 + (idx % 8));
-  }
+globalThis.plugin = {
+  init() {
+    for (const name of ["git", "project", "shown"]) diri.on(name, load);
+    return load();
+  },
 
-  globalThis.plugin = {
-    init: function () {
-      refreshGit();
-    },
+  // What the agent in the pane beside it is told.
+  paneContext() {
+    if (!status) return "";
+    const c = commits.find((it) => it.sha === selected);
+    return `Git graph of ${status.cwd}, on branch ${status.branch}.` + (c ? ` Selected commit: ${c.short} by ${c.author}, "${c.subject}".` : "");
+  },
 
-    paneContext: function () {
-      const sel = state.commits.find((c) => c.sha === state.selectedSha);
-      if (!sel) return "Git graph on branch " + (state.branch || "unknown");
-      return "Git graph branch=" + state.branch + " selected_commit=" + sel.short + " author=" + sel.author + " subject=" + sel.subject;
-    },
+  key(e) {
+    const i = rows.findIndex((r) => r.commit.sha === selected);
+    if (e.key === "Enter" && i >= 0) openCommit(selected);
+    const to = { ArrowUp: i - 1, ArrowDown: i + 1, PageUp: i - 10, PageDown: i + 10, Home: 0, End: rows.length - 1 }[e.key];
+    if (to === undefined || !rows.length) return;
+    const next = Math.max(0, Math.min(rows.length - 1, to));
+    selected = rows[next].commit.sha;
+    if (next * ROW < area.y) ui.scrollTo(next * ROW);
+    else if ((next + 1) * ROW > area.y + area.h) ui.scrollTo((next + 1) * ROW - area.h);
+  },
 
-    render: function (ctx) {
-      const w = ctx.w;
-      const h = ctx.h;
-      const pad = 24;
-      const cText = diri.theme.color(diri.theme.TEXT);
-      const cSec = diri.theme.color(diri.theme.TEXT_SECONDARY);
-      const cMuted = diri.theme.color(diri.theme.TEXT_MUTED);
-      const cBg = diri.theme.color(diri.theme.BG);
+  render({ w, h }) {
+    if (!loaded) return;
+    if (!commits.length) {
+      draw.text("No commits in this folder", 0, h * 0.42, w, 14, "muted", "regular", "center");
+      return;
+    }
 
-      // Compact controls row (tab title lives in Diri's native pane header)
-      let y = 16;
-      const btnTotalW = 74 + 8 + 82;
-      const filtW = Math.max(120, Math.min(340, w - pad * 2 - btnTotalW - 16));
-      const filt = diri.ui.input("gg_filter", "Filter commits, branches, or authors…", pad, y, filtW, 28);
-      state.filter = (filt.value || "").trim().toLowerCase();
+    const width = w - PAD * 2;
+    const right = w - PAD;
+    const q = ui.input("filter", "Filter commits", PAD, 14, Math.min(300, width), 30).value.trim().toLowerCase();
+    if (status && width > 460) {
+      const dirty = status.dirty === 1 ? ", 1 changed file" : status.dirty ? `, ${status.dirty} changed files` : "";
+      draw.text(status.branch + dirty, PAD + 316, 20, width - 316, 12.5, "secondary", "regular", "right");
+    }
 
-      let rx = w - pad;
-      if (diri.ui.button("gg_refresh", "Refresh", rx - 74, y, 74, 28, 2, 0)) {
-        refreshGit();
+    const list = q ? rows.filter((r) => matches(r.commit, q)) : rows;
+    const top = 56;
+    const listH = Math.max(0, h - top - FOOTER);
+    const y = ui.scroll(PAD, top, width, listH, list.length * ROW);
+    area = { y, h: listH };
+    draw.clipPush(PAD, top, width, listH);
+    if (!list.length) draw.text("No matches", PAD + 10, top + 8, width, 13, "muted");
+
+    const first = Math.floor(y / ROW);
+    const last = Math.min(list.length, Math.ceil((y + listH) / ROW));
+    const rail = q ? 0 : lanes * LANE + 6; // the lines mean nothing between commits picked by a filter
+    const showSha = width > 420;
+    const showAuthor = width > 560;
+    for (let i = first; i < last; i++) {
+      const row = list[i];
+      const c = row.commit;
+      const ry = top + i * ROW - y;
+      if (ui.row(c.sha, PAD, ry, width, ROW, c.sha === selected) & 1) selected = c.sha;
+      if (!q) graph(row, PAD + 14, ry);
+
+      let rx = right - 10;
+      if (showSha) {
+        draw.text(c.short, rx - 62, ry + 7.5, 62, 11.5, "muted", "mono", "right");
+        rx -= 74;
       }
-      rx -= 82;
-      if (diri.ui.button("gg_diff", "Open diff", rx - 82, y, 82, 28, 1, 0)) {
-        try { diri.nav.openDiff(state.cwd, state.selectedSha); } catch (_) {}
+      draw.text(age(c.time), rx - 32, ry + 7.5, 32, 11.5, "muted", "tabular", "right");
+      rx -= 44;
+      if (showAuthor) {
+        draw.text(c.author, rx - 110, ry + 7.5, 110, 11.5, "muted", "regular", "right");
+        rx -= 122;
       }
-      rx -= 90;
-      if (state.branch && rx > pad + filtW + 84) {
-        diri.draw.text(state.branch, pad + filtW + 12, y + 5, rx - (pad + filtW + 16), 12.5, cMuted, 3, 0);
-      }
-      y += 40;
+      const x = refs(c, PAD + 10 + rail, ry);
+      if (rx - x > 24) draw.text(c.subject, x, ry + 6.5, rx - x, 13);
+    }
+    draw.clipPop();
 
-      // Filtered view
-      const visible = [];
-      for (let i = 0; i < state.commits.length; i++) {
-        const c = state.commits[i];
-        if (state.filter.length > 0) {
-          const hay = (c.subject + " " + c.author + " " + c.short + " " + (c.refs || []).join(" ")).toLowerCase();
-          if (hay.indexOf(state.filter) === -1) continue;
-        }
-        visible.push({ commit: c, lay: state.layout[i] || { lane: 0, colorIdx: 0, incoming: [], passLanes: [], outgoing: [] } });
-      }
+    // Near the end of a long history: get the rest of it.
+    if (last === rows.length && commits.length === limit && limit < LIMITS[1]) {
+      limit = LIMITS[1];
+      load();
+    }
 
-      // Reserve bottom detail bar when a commit is selected
-      const selCommit = state.commits.find((c) => c.sha === state.selectedSha);
-      const detailH = selCommit ? 66 : 0;
-      const listTop = y;
-      const listH = Math.max(100, h - listTop - detailH - 8);
-      const rowH = 34;
-      const contentH = visible.length * rowH + 12;
-      const scrollY = diri.ui.scroll(pad, listTop, w - pad * 2, listH, contentH);
-
-      const lanePitch = 16;
-      const railW = Math.max(32, state.maxLanes * lanePitch + 16);
-      const railX = pad + 10;
-
-      diri.draw.clipPush(pad - 4, listTop, w - pad * 2 + 8, listH);
-
-      // Virtualized visible window: O(visible rows) regardless of repo size!
-      if (visible.length === 0) {
-        diri.draw.text(state.filter.length > 0 ? "No matching commits" : "No git commits in this folder", pad, listTop + 12, w - pad * 2, 13, cMuted, 0, 0);
-      }
-      const startIdx = Math.max(0, Math.floor(scrollY / rowH) - 1);
-      const endIdx = Math.min(visible.length, Math.ceil((scrollY + listH) / rowH) + 2);
-
-      for (let i = startIdx; i < endIdx; i++) {
-        const entry = visible[i];
-        const c = entry.commit;
-        const lay = entry.lay;
-        const ry = listTop + i * rowH - scrollY;
-        const midY = ry + rowH * 0.5;
-        const isSel = c.sha === state.selectedSha;
-
-        const rState = diri.ui.row("c_" + c.sha, pad, ry, w - pad * 2, rowH - 1, isSel);
-        if ((rState & 1) !== 0) {
-          state.selectedSha = c.sha;
-        }
-
-        // Draw DAG pass-through rails + Bezier curves (when unfiltered)
-        if (state.filter.length === 0) {
-          if (lay.hadParentStub) {
-            const sx = railX + Math.min(lay.lane, 7) * lanePitch;
-            diri.draw.line(sx, ry, sx, midY, 1.75, seriesColor(lay.colorIdx));
-          }
-          for (let k = 0; k < lay.passLanes.length; k++) {
-            const pl = lay.passLanes[k];
-            const lx = railX + Math.min(pl.lane, 7) * lanePitch;
-            diri.draw.line(lx, ry, lx, ry + rowH, 1.75, seriesColor(pl.colorIdx));
-          }
-          for (let k = 0; k < lay.incoming.length; k++) {
-            const e = lay.incoming[k];
-            const x1 = railX + Math.min(e.fromLane, 7) * lanePitch;
-            const x2 = railX + Math.min(e.toLane, 7) * lanePitch;
-            diri.draw.curve(x1, ry, x1, midY, x2, ry + 4, x2, midY, 1.75, seriesColor(e.colorIdx));
-          }
-          for (let k = 0; k < lay.outgoing.length; k++) {
-            const e = lay.outgoing[k];
-            const x1 = railX + Math.min(e.fromLane, 7) * lanePitch;
-            const x2 = railX + Math.min(e.toLane, 7) * lanePitch;
-            if (e.fromLane === e.toLane) {
-              diri.draw.line(x1, midY, x2, ry + rowH, 1.75, seriesColor(e.colorIdx));
-            } else {
-              diri.draw.curve(x1, midY, x1, ry + rowH - 4, x2, midY + 4, x2, ry + rowH, 1.75, seriesColor(e.colorIdx));
-            }
-          }
-        }
-
-        // Commit node dot (hollow ring for merge commits)
-        const nx = railX + Math.min(lay.lane, 7) * lanePitch;
-        const col = seriesColor(lay.colorIdx);
-        const rad = lay.isMerge ? 4.5 : 3.8;
-        if (lay.isMerge) {
-          diri.draw.rect(nx - rad, midY - rad, rad * 2, rad * 2, cBg, rad, col, 1.8);
-        } else {
-          diri.draw.rect(nx - rad, midY - rad, rad * 2, rad * 2, col, rad, 0, 0);
-        }
-
-        // Ref pills (HEAD, branches, tags)
-        let cx = pad + railW + 6;
-        const refs = Array.isArray(c.refs) ? c.refs : [];
-        for (let r = 0; r < Math.min(refs.length, 3); r++) {
-          let rname = refs[r];
-          let tone = 0;
-          if (rname.indexOf("HEAD -> ") === 0) {
-            rname = rname.slice(8);
-            tone = 1;
-          } else if (rname.indexOf("tag: ") === 0) {
-            rname = rname.slice(5);
-            tone = 3;
-          }
-          const pw = diri.ui.pill(rname, cx, ry + 7, 19, tone);
-          cx += pw + 5;
-        }
-
-        // Right metadata adapts cleanly to split pane width (never overlaps subject!)
-        const showAuthor = w >= 580;
-        const rightMetaW = showAuthor ? 204 : 104;
-        const metaX = w - pad - rightMetaW - 8;
-        const subjW = metaX - cx - 12;
-        if (subjW >= 24) {
-          diri.draw.text(c.subject, cx, ry + 8, subjW, 13, cText, 0, 0);
-        }
-
-        if (showAuthor) {
-          diri.draw.text(c.author, metaX, ry + 9, 92, 11.5, cMuted, 0, 2);
-          diri.draw.text(formatAge(c.ts), metaX + 98, ry + 9, 34, 11.5, cMuted, 4, 2);
-          diri.draw.text(c.short, metaX + 138, ry + 9, 64, 11.5, cSec, 3, 2);
-        } else {
-          diri.draw.text(formatAge(c.ts), metaX, ry + 9, 34, 11.5, cMuted, 4, 2);
-          diri.draw.text(c.short, metaX + 40, ry + 9, 64, 11.5, cSec, 3, 2);
-        }
-      }
-
-      diri.draw.clipPop();
-
-      // Bottom selected commit footer
-      if (selCommit) {
-        const dy = h - detailH;
-        diri.ui.divider(pad, dy, w - pad * 2);
-        diri.draw.text(selCommit.subject, pad, dy + 12, Math.max(120, w - pad * 2 - 110), 13.5, cText, 1, 0);
-        const sub = selCommit.short + "  ·  " + selCommit.author + (selCommit.parents && selCommit.parents.length > 1 ? "  ·  merge commit" : "");
-        diri.draw.text(sub, pad, dy + 35, Math.max(120, w - pad * 2 - 110), 12, cMuted, 0, 0);
-        if (diri.ui.button("gg_open_sel", "View diff", w - pad - 86, dy + 18, 86, 30, 0, 0)) {
-          try { diri.nav.openDiff(state.cwd, selCommit.sha); } catch (_) {}
-        }
-      }
-    },
-  };
-})();
+    const c = commits.find((it) => it.sha === selected);
+    const fy = h - FOOTER;
+    ui.divider(PAD, fy, width);
+    const label = "Open changes";
+    const bw = draw.textMeasure(label, 13) + 32;
+    draw.text(c.subject, PAD, fy + 12, width - bw - 20, 13, "text", "medium");
+    draw.text(`${c.short} by ${c.author}, ${new Date(c.time).toLocaleString()}`, PAD, fy + 33, width - bw - 20, 12, "muted");
+    if (ui.button("open", label, right - bw, fy + 16, bw, 32, "secondary")) openCommit(selected);
+  },
+};

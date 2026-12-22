@@ -85,6 +85,7 @@ Diff_Git_UI :: struct {
 	input_store:  [512]u8,
 	ime:          [4]f32,
 	busy_op:      Diff_Git_Op,
+	done_rev:     u64, // actions that worked, in any repository
 	busy_cwd:     [1024]u8, // repo the running action works in: the pane may have moved on since
 	busy_cwd_len: int,
 	err_buf:      [256]u8,
@@ -783,6 +784,7 @@ dga_action_done :: proc "c" (_: rawptr) {
 		return
 	}
 
+	g_dga.done_rev += 1
 	if here {
 		dga_err_clear(cwd)
 		g_dga.mode = .None

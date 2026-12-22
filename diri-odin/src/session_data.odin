@@ -69,7 +69,7 @@ Note_Data :: struct {
 Diff_Data :: struct {}
 
 Plugin_Data :: struct {
-	slot:   Maybe(int), // in g_plugin_pool (plugin_page.odin); nil: not started
+	inst:   ^Plugin_Instance, // plugin_page.odin; nil: not opened yet
 	id_buf: [PLUGIN_ID_CAP]u8, // the plugin it shows, as its manifest names it
 	id_len: int,
 }
@@ -192,11 +192,6 @@ row_note_slot :: proc(a: ^Agent_Thread) -> (slot: int, ok: bool) {
 	return nd.slot.?
 }
 
-row_plugin_slot :: proc(a: ^Agent_Thread) -> (slot: int, ok: bool) {
-	pd := (&a.data.(Plugin_Data)) or_return
-	return pd.slot.?
-}
-
 // The row's own terminal. app_term_for_agent also gives the read-only one of a conversation another
 // app runs.
 row_term :: proc(app: ^App_State, a: ^Agent_Thread) -> ^Term_Session {
@@ -220,8 +215,10 @@ row_note :: proc(app: ^App_State, a: ^Agent_Thread) -> ^Note_Editor_State {
 }
 
 row_plugin :: proc(a: ^Agent_Thread) -> ^Plugin_Instance {
-	slot := row_plugin_slot(a) or_else -1
-	return slot >= 0 && g_plugin_pool.used[slot] ? &g_plugin_pool.instances[slot] : nil
+	pd, ok := &a.data.(Plugin_Data)
+	if !ok || pd.inst == nil do return nil
+	for inst in g_plugins do if inst == pd.inst do return inst // a copy of the row can outlive it
+	return nil
 }
 
 // Ends what the row has open: the terminal, the page, the note's editor or the plugin.
@@ -250,8 +247,8 @@ row_release :: proc(app: ^App_State, a: ^Agent_Thread) {
 		if row_note(app, a) != nil do app_note_slot_release(app, d.slot.?)
 		d.slot = nil
 	case Plugin_Data:
-		if row_plugin(a) != nil do plugin_pool_release(d.slot.?)
-		d.slot = nil
+		if inst := row_plugin(a); inst != nil do plugin_instance_destroy(inst)
+		d.inst = nil
 	case Chat_Data, Diff_Data:
 	}
 }

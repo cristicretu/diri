@@ -1,13 +1,7 @@
 package diri
 
-// ═════════════════════════════════════════════════════════════════════════════
-// ISOLATED PER-PLUGIN SQLITE STORAGE (~/.diri-odin/plugins/storage.sqlite)
-//
-// Every plugin gets its own partitioned namespace keyed by (plugin_id, scope, k).
-// `plugin_id` is ALWAYS supplied by the trusted Odin host context — never by
-// guest plugin code — so cross-plugin reads/writes are impossible by construction.
-// Enforces hard quotas: max 2,000 keys/plugin, 64 KiB/value, 10 MiB total/plugin.
-// ═════════════════════════════════════════════════════════════════════════════
+// What plugins keep (`diri.storage`): one database, plugins/storage.sqlite, keyed by plugin, scope and
+// key. The plugin's id comes from Diri, never from the plugin, so none can reach another's.
 
 import "core:c"
 import "core:fmt"
@@ -36,8 +30,8 @@ plugin_storage_default_path :: proc(allocator := context.temp_allocator) -> stri
 plugin_storage_open :: proc(path: string = "") -> bool {
 	sync.mutex_lock(&g_plugin_storage.mu)
 	defer sync.mutex_unlock(&g_plugin_storage.mu)
+	if g_plugin_storage.db != nil && (len(path) == 0 || g_plugin_storage.path == path) do return true
 	p := len(path) > 0 ? path : plugin_storage_default_path()
-	if g_plugin_storage.db != nil && g_plugin_storage.path == p do return true
 	if g_plugin_storage.db != nil {
 		sqlite3_close_v2(g_plugin_storage.db)
 		g_plugin_storage.db = nil
@@ -189,6 +183,7 @@ Plugin_Kv_Item :: struct {
 	val: string,
 }
 
+// Newest first.
 plugin_storage_list :: proc(plugin_id, scope, prefix: string, allocator := context.temp_allocator) -> [dynamic]Plugin_Kv_Item {
 	out := make([dynamic]Plugin_Kv_Item, 0, 16, allocator)
 	if !plugin_storage_open() do return out
@@ -196,39 +191,20 @@ plugin_storage_list :: proc(plugin_id, scope, prefix: string, allocator := conte
 	defer sync.mutex_unlock(&g_plugin_storage.mu)
 	sc := valid_store_scope(scope)
 	st: Sqlite3_Stmt
-	if len(prefix) > 0 {
-		// Filter prefix in SQL before LIMIT 200 (escape LIKE wildcards using '\')
-		pb := strings.builder_make(context.temp_allocator)
-		for i in 0 ..< len(prefix) {
-			ch := prefix[i]
-			if ch == '%' || ch == '_' || ch == '\\' do strings.write_byte(&pb, '\\')
-			strings.write_byte(&pb, ch)
-		}
-		strings.write_byte(&pb, '%')
-		pat := strings.to_string(pb)
-		if sqlite3_prepare_v2(g_plugin_storage.db, "SELECT k, v FROM plugin_kv WHERE plugin_id=?1 AND scope=?2 AND k LIKE ?3 ESCAPE '\\' ORDER BY updated_at DESC LIMIT 200", -1, &st, nil) != SQLITE_OK {
-			return out
-		}
-		sqlite3_bind_text(st, 3, raw_data(pat), c.int(len(pat)), SQLITE_TRANSIENT)
-	} else {
-		if sqlite3_prepare_v2(g_plugin_storage.db, "SELECT k, v FROM plugin_kv WHERE plugin_id=?1 AND scope=?2 ORDER BY updated_at DESC LIMIT 200", -1, &st, nil) != SQLITE_OK {
-			return out
-		}
-	}
+	if sqlite3_prepare_v2(g_plugin_storage.db, "SELECT k, v FROM plugin_kv WHERE plugin_id=?1 AND scope=?2 AND substr(k, 1, length(?3)) = ?3 ORDER BY updated_at DESC, k", -1, &st, nil) != SQLITE_OK do return out
 	defer sqlite3_finalize(st)
+	// A nil pointer would bind NULL, which nothing equals.
+	pre := len(prefix) > 0 ? raw_data(prefix) : raw_data(string(" "))
 	sqlite3_bind_text(st, 1, raw_data(plugin_id), c.int(len(plugin_id)), SQLITE_TRANSIENT)
 	sqlite3_bind_text(st, 2, raw_data(sc), c.int(len(sc)), SQLITE_TRANSIENT)
+	sqlite3_bind_text(st, 3, pre, c.int(len(prefix)), SQLITE_TRANSIENT)
 	for sqlite3_step(st) == SQLITE_ROW {
-		kp := sqlite3_column_text(st, 0)
-		kn := sqlite3_column_bytes(st, 0)
-		vp := sqlite3_column_text(st, 1)
-		vn := sqlite3_column_bytes(st, 1)
-		if kp == nil || kn <= 0 do continue
-		ks := string(([^]u8)(kp)[:kn])
-		vs := (vp != nil && vn > 0) ? string(([^]u8)(vp)[:vn]) : ""
+		k, v := sqlite3_column_text(st, 0), sqlite3_column_text(st, 1)
+		kn, vn := sqlite3_column_bytes(st, 0), sqlite3_column_bytes(st, 1)
+		if k == nil || kn <= 0 do continue
 		append(&out, Plugin_Kv_Item{
-			key = strings.clone(ks, allocator),
-			val = strings.clone(vs, allocator),
+			key = strings.clone(string(([^]u8)(k)[:kn]), allocator),
+			val = v != nil && vn > 0 ? strings.clone(string(([^]u8)(v)[:vn]), allocator) : "",
 		})
 	}
 	return out

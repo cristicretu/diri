@@ -49,15 +49,10 @@ foreach ($f in Get-ChildItem "src\vendor\quickjs\*.c") {
     Run $clang --target=x86_64-pc-windows-msvc -O2 -w -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0601 -D_CRT_SECURE_NO_WARNINGS -D_CRT_NONSTDC_NO_WARNINGS -Isrc\vendor\quickjs -std=gnu11 -c $f.FullName -o $o
     $objs += $o
 }
-foreach ($f in Get-ChildItem "src\vendor\wasm3\*.c") {
-    $o = "$out\w3_$($f.BaseName).obj"
-    Run $clang --target=x86_64-pc-windows-msvc -O2 -w -Dd_m3HasWASI=0 -Dd_m3HasMetaWASI=0 -Dd_m3HasUVWASI=0 -Dd_m3HasGasMetering=1 -D_CRT_SECURE_NO_WARNINGS -Isrc\vendor\wasm3 -std=gnu11 -c $f.FullName -o $o
-    $objs += $o
-}
 Run $clang @flags -Isrc\vendor\quickjs -std=gnu11 -c "src\plugin_qjs.c" -o "$out\plugin_qjs.obj"
 $objs += "$out\plugin_qjs.obj"
-Run $clang @flags -Dd_m3HasWASI=0 -Dd_m3HasMetaWASI=0 -Dd_m3HasUVWASI=0 -Dd_m3HasGasMetering=1 -Isrc\vendor\wasm3 -std=gnu11 -c "src\plugin_wasm.c" -o "$out\plugin_wasm.obj"
-$objs += "$out\plugin_wasm.obj"
+Run $clang @flags -std=gnu11 -c "src\plugin_sandbox.c" -o "$out\plugin_sandbox.obj"
+$objs += "$out\plugin_sandbox.obj"
 Run $ar /nologo "/out:src\platform_windows.lib" @objs
 
 $libs = "d3d11.lib dxgi.lib dwrite.lib dwmapi.lib imm32.lib ole32.lib oleaut32.lib uuid.lib shell32.lib user32.lib gdi32.lib ws2_32.lib winhttp.lib advapi32.lib psapi.lib userenv.lib /STACK:8388608 /OPT:REF /OPT:ICF" # the stack macOS and Linux give the main thread

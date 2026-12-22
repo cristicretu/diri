@@ -1,69 +1,77 @@
 package diri
 
-// ═════════════════════════════════════════════════════════════════════════════
-// PLUGIN INSTALLER, LOCKFILE & CLI (--plugin add <github-url> / audit / list)
+// Adding plugins, the list of them (~/.diri-odin/plugins/lock.json) and `diri-odin --plugin`.
 //
-// Supply-chain security invariants:
-//   - GitHub URL parser accepts ONLY https://github.com/<owner>/<repo>[/tree/<ref>[/<subpath>]]
-//     or <owner>/<repo>[@<ref>][:<subpath>]. Never passes raw URLs to a shell.
-//   - Hardened git clone: core.symlinks=false, core.hooksPath=/dev/null,
-//     core.fsmonitor=false, protocol.file.allow=never, --no-recurse-submodules.
-//   - Strips .git, rejects ALL symlinks/devices/oversized trees, computes
-//     deterministic SHA-256 tree digest + pins exact 40-char commit SHA.
-//   - Runs deterministic static analyzer BEFORE staging completes; Blocked plugins
-//     are rejected immediately and deleted.
-//   - Installed plugins start QUARANTINED (approved=false, enabled=false) until
-//     the user explicitly reviews permissions & approves.
-//   - Every load re-verifies tree_sha256 against lock.json (catches TOCTOU/tamper).
-// ═════════════════════════════════════════════════════════════════════════════
+// A plugin from GitHub is copied, and what was approved is that copy, to the byte. One that its author
+// is still writing runs from their folder instead: a change to it is picked up, by itself or with ⌘⇧R in its tab, and it is only
+// asked about again when it wants more than before. Nothing a new plugin has runs until the person
+// allows it in Settings, and only there: an agent can add a plugin, but not approve it.
 
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 import "core:time"
+
+PLUGIN_FROM_GITHUB :: "github"
+PLUGIN_FROM_FOLDER :: "folder"
+PLUGIN_FROM_DIRI   :: "builtin"
 
 Plugin_Github_Source :: struct {
 	owner:     string,
 	repo:      string,
-	ref:       string, // optional branch/tag/commit
-	subpath:   string, // optional subdirectory inside repo
-	clone_url: string, // canonical https://github.com/<owner>/<repo>.git
+	ref:       string, // branch, tag or commit; "": the default branch
+	subpath:   string, // folder in the repository
+	clone_url: string,
 }
 
 Plugin_Lock_Entry :: struct {
-	id:            string,
-	name:          string,
-	version:       string,
-	source:        string, // "github", "local", "builtin"
-	source_url:    string,
-	commit_sha:    string,
-	tree_sha256:   string,
-	install_dir:   string,
-	approved:      bool,
-	enabled:       bool,
-	risk_level:    Plugin_Risk_Level,
-	approved_perms:[dynamic]string,
-	installed_at:  i64,
+	id:             string,
+	name:           string,
+	version:        string,
+	icon:           UI_Icon,
+	source:         string, // PLUGIN_FROM_*
+	source_url:     string,
+	spec:           string, // as it was typed, to look for a newer version
+	commit_sha:     string,
+	tree_sha256:    string, // of the approved files
+	install_dir:    string,
+	approved:       bool,
+	enabled:        bool,
+	has_tab:        bool,
+	risk_level:     Plugin_Risk_Level,
+	approved_perms: [dynamic]string,
+	installed_at:   i64,
 }
 
 Plugin_Lockfile :: struct {
-	version: int,
 	entries: [dynamic]Plugin_Lock_Entry,
 }
 
 plugin_github_source_destroy :: proc(s: ^Plugin_Github_Source) {
-	delete(s.owner); delete(s.repo); delete(s.ref); delete(s.subpath); delete(s.clone_url)
+	delete(s.owner)
+	delete(s.repo)
+	delete(s.ref)
+	delete(s.subpath)
+	delete(s.clone_url)
 	s^ = {}
 }
 
 plugin_lock_entry_destroy :: proc(e: ^Plugin_Lock_Entry) {
-	delete(e.id); delete(e.name); delete(e.version); delete(e.source)
-	delete(e.source_url); delete(e.commit_sha); delete(e.tree_sha256); delete(e.install_dir)
+	for s in ([?]string{e.id, e.name, e.version, e.source, e.source_url, e.spec, e.commit_sha, e.tree_sha256, e.install_dir}) do delete(s)
 	for p in e.approved_perms do delete(p)
 	delete(e.approved_perms)
 	e^ = {}
+}
+
+clone_lock_entry :: proc(e: ^Plugin_Lock_Entry) -> (out: Plugin_Lock_Entry) {
+	out = e^
+	for s in ([?]^string{&out.id, &out.name, &out.version, &out.source, &out.source_url, &out.spec, &out.commit_sha, &out.tree_sha256, &out.install_dir}) do s^ = strings.clone(s^)
+	out.approved_perms = {}
+	for p in e.approved_perms do append(&out.approved_perms, strings.clone(p))
+	return
 }
 
 plugin_lockfile_destroy :: proc(lf: ^Plugin_Lockfile) {
@@ -72,15 +80,11 @@ plugin_lockfile_destroy :: proc(lf: ^Plugin_Lockfile) {
 	lf^ = {}
 }
 
-plugins_root_dir :: proc(allocator := context.temp_allocator) -> string {
-	return pjoin(diri_ensure_data_dir(), "plugins", allocator = allocator)
+plugins_root_dir :: proc() -> string {
+	return pjoin(diri_ensure_data_dir(), "plugins")
 }
 
-plugins_lock_path :: proc(allocator := context.temp_allocator) -> string {
-	return pjoin(plugins_root_dir(allocator), "lock.json", allocator = allocator)
-}
-
-// ── Strict GitHub URL / Spec Parser ──────────────────────────────────────────
+// ── Where it comes from ──────────────────────────────────────────────────────
 
 @(private = "file")
 valid_gh_ident :: proc(s: string) -> bool {
@@ -110,35 +114,34 @@ valid_gh_ref :: proc(s: string) -> bool {
 
 plugin_parse_github_source :: proc(raw: string) -> (src: Plugin_Github_Source, ok: bool, err: string) {
 	s := strings.trim_space(raw)
-	if len(s) == 0 || len(s) > 512 do return {}, false, "empty or oversized GitHub source"
+	if len(s) == 0 || len(s) > 512 do return {}, false, "write owner/repo or a github.com address"
 	for i in 0 ..< len(s) {
-		if s[i] <= 0x20 || s[i] == 0x7f do return {}, false, "whitespace or control chars not allowed in GitHub source"
+		if s[i] <= 0x20 || s[i] == 0x7f do return {}, false, "the address has a space in it"
 	}
 
-	// Reject non-GitHub schemes explicitly (file://, ssh://, git@, http://, etc.)
 	if strings.contains(s, "://") {
 		if !strings.has_prefix(s, "https://github.com/") {
-			return {}, false, "only https://github.com/<owner>/<repo> URLs are permitted"
+			return {}, false, "plugins come from github.com or a folder on this computer"
 		}
 		rest := strings.trim_right(s[len("https://github.com/"):], "/")
 		parts := strings.split(rest, "/", context.temp_allocator)
-		if len(parts) < 2 do return {}, false, "GitHub URL must include owner and repo"
+		if len(parts) < 2 do return {}, false, "the address needs an owner and a repository"
 		owner := parts[0]
 		repo := strings.trim_suffix(parts[1], ".git")
 		if !valid_gh_ident(owner) || !valid_gh_ident(repo) {
-			return {}, false, "invalid GitHub owner or repository name"
+			return {}, false, "that is not a GitHub repository's name"
 		}
 		ref := ""
 		subpath := ""
 		if len(parts) > 2 {
 			if parts[2] != "tree" || len(parts) < 4 {
-				return {}, false, "GitHub URL path must be /tree/<ref>[/<subpath>]"
+				return {}, false, "the address must be of a repository or a folder in it"
 			}
 			ref = parts[3]
-			if !valid_gh_ref(ref) do return {}, false, "invalid git ref in GitHub URL"
+			if !valid_gh_ref(ref) do return {}, false, "that is not a branch, tag or commit"
 			if len(parts) > 4 {
 				subpath = strings.join(parts[4:], "/", context.temp_allocator)
-				if !plugin_validate_rel_path(subpath) do return {}, false, "invalid subpath in GitHub URL"
+				if !plugin_validate_rel_path(subpath) do return {}, false, "that is not a folder in the repository"
 			}
 		}
 		src.owner = strings.clone(owner)
@@ -150,7 +153,7 @@ plugin_parse_github_source :: proc(raw: string) -> (src: Plugin_Github_Source, o
 	}
 
 	if strings.has_prefix(s, "git@") || strings.has_prefix(s, "/") || strings.has_prefix(s, ".") || strings.has_prefix(s, "-") {
-		return {}, false, "shorthand must be <owner>/<repo>[@<ref>][:<subpath>]"
+		return {}, false, "write owner/repo or a github.com address"
 	}
 
 	// Shorthand: owner/repo[@ref][:subpath]
@@ -159,22 +162,22 @@ plugin_parse_github_source :: proc(raw: string) -> (src: Plugin_Github_Source, o
 	if col := strings.index_byte(main_part, ':'); col >= 0 {
 		subpath = main_part[col + 1:]
 		main_part = main_part[:col]
-		if !plugin_validate_rel_path(subpath) do return {}, false, "invalid subpath"
+		if !plugin_validate_rel_path(subpath) do return {}, false, "that is not a folder in the repository"
 	}
 	ref := ""
 	if at := strings.index_byte(main_part, '@'); at >= 0 {
 		ref = main_part[at + 1:]
 		main_part = main_part[:at]
-		if !valid_gh_ref(ref) do return {}, false, "invalid git ref"
+		if !valid_gh_ref(ref) do return {}, false, "that is not a branch, tag or commit"
 	}
 	slash := strings.index_byte(main_part, '/')
 	if slash <= 0 || strings.index_byte(main_part[slash + 1:], '/') >= 0 {
-		return {}, false, "expected <owner>/<repo> or https://github.com/<owner>/<repo>"
+		return {}, false, "write owner/repo or a github.com address"
 	}
 	owner := main_part[:slash]
 	repo := strings.trim_suffix(main_part[slash + 1:], ".git")
 	if !valid_gh_ident(owner) || !valid_gh_ident(repo) {
-		return {}, false, "invalid GitHub owner or repository name"
+		return {}, false, "that is not a GitHub repository's name"
 	}
 
 	src.owner = strings.clone(owner)
@@ -185,670 +188,447 @@ plugin_parse_github_source :: proc(raw: string) -> (src: Plugin_Github_Source, o
 	return src, true, ""
 }
 
-// ── Lockfile Persistence (0600 Atomic Write) ─────────────────────────────────
+// ── The list ─────────────────────────────────────────────────────────────────
 
-plugin_lock_load :: proc(path: string = "") -> Plugin_Lockfile {
-	lf := Plugin_Lockfile{version = 1}
-	p := len(path) > 0 ? path : plugins_lock_path()
-	data, err := os.read_entire_file_from_path(p, context.temp_allocator)
-	if err != nil do return lf
-	val, perr := json.parse(data, allocator = context.temp_allocator)
-	if perr != .None do return lf
-	obj, is_obj := val.(json.Object)
-	if !is_obj do return lf
-	if v := json_obj_int(obj, "version"); v > 0 do lf.version = v
-	arr_v, has := obj["plugins"]
-	if !has do return lf
-	arr, is_arr := arr_v.(json.Array)
-	if !is_arr do return lf
-	for item in arr {
-		eo, ok := item.(json.Object)
-		if !ok do continue
-		e := Plugin_Lock_Entry{
-			id           = strings.clone(json_obj_str(eo, "id")),
-			name         = strings.clone(json_obj_str(eo, "name")),
-			version      = strings.clone(json_obj_str(eo, "version")),
-			source       = strings.clone(json_obj_str(eo, "source")),
-			source_url   = strings.clone(json_obj_str(eo, "source_url")),
-			commit_sha   = strings.clone(json_obj_str(eo, "commit_sha")),
-			tree_sha256  = strings.clone(json_obj_str(eo, "tree_sha256")),
-			install_dir  = strings.clone(json_obj_str(eo, "install_dir")),
-			approved     = json_obj_bool(eo, "approved"),
-			enabled      = json_obj_bool(eo, "enabled"),
-			installed_at = i64(json_obj_int(eo, "installed_at")),
-		}
-		switch json_obj_str(eo, "risk_level") {
-		case "medium":  e.risk_level = .Medium
-		case "high":    e.risk_level = .High
-		case "blocked": e.risk_level = .Blocked
-		case:           e.risk_level = .Low
-		}
-		if pv, hp := eo["approved_perms"]; hp {
-			if pa, is_pa := pv.(json.Array); is_pa {
-				for pi in pa {
-					if ps, is_s := pi.(json.String); is_s do append(&e.approved_perms, strings.clone(ps))
-				}
-			}
-		}
-		if len(e.id) > 0 do append(&lf.entries, e)
-		else do plugin_lock_entry_destroy(&e)
-	}
-	return lf
-}
+// Held from reading the list to writing it back: adding one happens on its own thread.
+@(private = "file") lock_mu: sync.Recursive_Mutex
 
 @(private = "file")
-risk_str :: proc(r: Plugin_Risk_Level) -> string {
-	switch r {
-	case .Low:     return "low"
-	case .Medium:  return "medium"
-	case .High:    return "high"
-	case .Blocked: return "blocked"
-	}
-	return "low"
+lock_path :: proc() -> string {
+	return pjoin(plugins_root_dir(), "lock.json")
 }
 
-plugin_lock_save :: proc(lf: ^Plugin_Lockfile, path: string = "") -> bool {
-	p := len(path) > 0 ? path : plugins_lock_path()
-	_ = os.make_directory_all(filepath.dir(p))
+plugin_lock_time :: proc() -> time.Time {
+	fi, err := os.stat(lock_path(), context.temp_allocator)
+	return err == nil ? fi.modification_time : {}
+}
+
+plugin_lock_load :: proc() -> (lf: Plugin_Lockfile) {
+	data, err := os.read_entire_file_from_path(lock_path(), context.temp_allocator)
+	if err != nil do return
+	val, perr := json.parse(data, parse_integers = true, allocator = context.temp_allocator)
+	obj, _ := val.(json.Object)
+	if perr != .None do return
+	arr, _ := obj["plugins"].(json.Array)
+	for item in arr {
+		o, ok := item.(json.Object)
+		if !ok || len(json_obj_str(o, "id")) == 0 do continue
+		e := Plugin_Lock_Entry{
+			id           = strings.clone(json_obj_str(o, "id")),
+			name         = strings.clone(json_obj_str(o, "name")),
+			version      = strings.clone(json_obj_str(o, "version")),
+			icon         = UI_Icon(max(plugin_icon_by_name(json_obj_str(o, "icon")), 0)),
+			source       = strings.clone(json_obj_str(o, "source")),
+			source_url   = strings.clone(json_obj_str(o, "source_url")),
+			spec         = strings.clone(json_obj_str(o, "spec")),
+			commit_sha   = strings.clone(json_obj_str(o, "commit_sha")),
+			tree_sha256  = strings.clone(json_obj_str(o, "tree_sha256")),
+			install_dir  = strings.clone(json_obj_str(o, "install_dir")),
+			approved     = json_obj_bool(o, "approved"),
+			enabled      = json_obj_bool(o, "enabled"),
+			has_tab      = json_obj_bool(o, "has_tab", true),
+			installed_at = json_obj_i64(o, "installed_at"),
+		}
+		if len(json_obj_str(o, "icon")) == 0 do e.icon = .Puzzle
+		for name, r in RISK_NAMES do if name == json_obj_str(o, "risk_level") do e.risk_level = r
+		perms, _ := o["approved_perms"].(json.Array)
+		for p in perms do if s, is_str := p.(json.String); is_str do append(&e.approved_perms, strings.clone(s))
+		append(&lf.entries, e)
+	}
+	return
+}
+
+@(rodata, private = "file")
+RISK_NAMES := [Plugin_Risk_Level]string{.Low = "low", .Medium = "medium", .High = "high", .Blocked = "blocked"}
+
+plugin_lock_save :: proc(lf: ^Plugin_Lockfile) -> bool {
+	_ = os.make_directory_all(plugins_root_dir())
 	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, "{\n  \"version\": 1,\n  \"plugins\": [\n")
+	put :: proc(b: ^strings.Builder, key, v: string) {
+		fmt.sbprintf(b, `,"%s":`, key)
+		json_write_str(b, v)
+	}
+	strings.write_string(&b, `{"version":1,"plugins":[`)
 	for &e, i in lf.entries {
-		if i > 0 do strings.write_string(&b, ",\n")
-		strings.write_string(&b, "    {")
-		strings.write_string(&b, `"id":`); plugin_write_json_str(&b, e.id)
-		strings.write_string(&b, `,"name":`); plugin_write_json_str(&b, e.name)
-		strings.write_string(&b, `,"version":`); plugin_write_json_str(&b, e.version)
-		strings.write_string(&b, `,"source":`); plugin_write_json_str(&b, e.source)
-		strings.write_string(&b, `,"source_url":`); plugin_write_json_str(&b, e.source_url)
-		strings.write_string(&b, `,"commit_sha":`); plugin_write_json_str(&b, e.commit_sha)
-		strings.write_string(&b, `,"tree_sha256":`); plugin_write_json_str(&b, e.tree_sha256)
-		strings.write_string(&b, `,"install_dir":`); plugin_write_json_str(&b, e.install_dir)
-		fmt.sbprintf(&b, `,"approved":%v,"enabled":%v,"risk_level":`, e.approved, e.enabled)
-		plugin_write_json_str(&b, risk_str(e.risk_level))
-		fmt.sbprintf(&b, `,"installed_at":%d,"approved_perms":[`, e.installed_at)
+		strings.write_string(&b, i > 0 ? ",\n" : "\n")
+		strings.write_string(&b, `{"id":`)
+		json_write_str(&b, e.id)
+		put(&b, "name", e.name)
+		put(&b, "version", e.version)
+		put(&b, "icon", plugin_icon_name(e.icon))
+		put(&b, "source", e.source)
+		put(&b, "source_url", e.source_url)
+		put(&b, "spec", e.spec)
+		put(&b, "commit_sha", e.commit_sha)
+		put(&b, "tree_sha256", e.tree_sha256)
+		put(&b, "install_dir", e.install_dir)
+		put(&b, "risk_level", RISK_NAMES[e.risk_level])
+		fmt.sbprintf(&b, `,"approved":%v,"enabled":%v,"has_tab":%v,"installed_at":%d,"approved_perms":[`, e.approved, e.enabled, e.has_tab, e.installed_at)
 		for perm, pi in e.approved_perms {
 			if pi > 0 do strings.write_byte(&b, ',')
-			plugin_write_json_str(&b, perm)
+			json_write_str(&b, perm)
 		}
 		strings.write_string(&b, "]}")
 	}
-	strings.write_string(&b, "\n  ]\n}\n")
-	return mcpx_write_private(p, strings.to_string(b))
+	strings.write_string(&b, "\n]}\n")
+	return mcpx_write_private(lock_path(), strings.to_string(b))
 }
 
 plugin_lock_find :: proc(lf: ^Plugin_Lockfile, id: string) -> int {
-	for &e, i in lf.entries {
-		if e.id == id do return i
-	}
+	for &e, i in lf.entries do if e.id == id do return i
 	return -1
 }
 
-// ── Safe Clean Copy (Strips .git, Refuses Symlinks & Oversized Trees) ────────
-
-@(private = "file")
-plugin_copy_clean_rec :: proc(src_root, dst_root, rel_dir: string, count: ^int, total_bytes: ^i64) -> (ok: bool, err: string) {
-	sdir := len(rel_dir) > 0 ? pjoin(src_root, rel_dir) : src_root
-	ddir := len(rel_dir) > 0 ? pjoin(dst_root, rel_dir) : dst_root
-	_ = os.make_directory_all(ddir)
-
-	entries, rerr := os.read_all_directory_by_path(sdir, context.temp_allocator)
-	if rerr != nil do return false, "cannot list source directory"
-	for fi in entries {
-		name := fi.name
-		if name == "." || name == ".." || name == ".git" do continue
-		if fi.type == .Symlink {
-			return false, fmt.tprintf("symlinks are forbidden in plugins (%s)", name)
-		}
-		rel := len(rel_dir) > 0 ? fmt.tprintf("%s/%s", rel_dir, name) : name
-		if !plugin_validate_rel_path(rel) do return false, fmt.tprintf("invalid file path: %s", rel)
-		if fi.type == .Directory {
-			if cok, cerr := plugin_copy_clean_rec(src_root, dst_root, rel, count, total_bytes); !cok {
-				return false, cerr
-			}
-			continue
-		}
-		if fi.type != .Regular do return false, fmt.tprintf("non-regular file forbidden (%s)", rel)
-		if count^ >= PLUGIN_MAX_FILES do return false, "exceeds max file count (128)"
-		if fi.size > PLUGIN_MAX_FILE_BYTES do return false, fmt.tprintf("file '%s' exceeds 4 MB limit", rel)
-		total_bytes^ += fi.size
-		if total_bytes^ > PLUGIN_MAX_TREE_BYTES do return false, "exceeds 16 MB total size limit"
-
-		src_f := pjoin(src_root, rel)
-		dst_f := pjoin(dst_root, rel)
-		data, err_r := os.read_entire_file_from_path(src_f, context.temp_allocator)
-		if err_r != nil do return false, fmt.tprintf("failed reading '%s'", rel)
-		if err_w := os.write_entire_file_from_bytes(dst_f, data); err_w != nil {
-			return false, fmt.tprintf("failed writing '%s'", rel)
-		}
-		count^ += 1
-	}
-	return true, ""
-}
-
-// ── Staged Install (Local Dir or GitHub URL) ─────────────────────────────────
+// ── Adding ───────────────────────────────────────────────────────────────────
 
 Plugin_Install_Result :: struct {
-	ok:         bool,
-	err:        string,
-	entry:      Plugin_Lock_Entry,
-	audit:      Plugin_Audit_Report,
-	manifest:   Plugin_Manifest,
+	ok:       bool,
+	err:      string,
+	entry:    Plugin_Lock_Entry,
+	manifest: Plugin_Manifest,
+	audit:    Plugin_Audit_Report,
 }
 
 plugin_install_result_destroy :: proc(r: ^Plugin_Install_Result) {
 	delete(r.err)
 	plugin_lock_entry_destroy(&r.entry)
-	plugin_audit_report_destroy(&r.audit)
 	plugin_manifest_destroy(&r.manifest)
+	plugin_audit_report_destroy(&r.audit)
 	r^ = {}
 }
 
-plugin_install_from_dir :: proc(
-	src_dir: string,
-	source_kind: string = "local",
-	source_url: string = "",
-	commit_sha: string = "",
-	auto_approve: bool = false,
-) -> (res: Plugin_Install_Result) {
-	root := plugins_root_dir(context.temp_allocator)
-	_ = os.make_directory_all(root)
-	stage := fmt.tprintf("%s/.stage-%d-%d", root, os.get_pid(), time.now()._nsec)
-	defer wl_remove_tree(stage)
-
-	cnt := 0
-	tot: i64 = 0
-	if cok, cerr := plugin_copy_clean_rec(src_dir, stage, "", &cnt, &tot); !cok {
-		res.err = strings.clone(cerr)
-		return res
-	}
-
-	m_path := pjoin(stage, "manifest.json")
-	m_bytes, merr := os.read_entire_file_from_path(m_path, context.temp_allocator)
-	if merr != nil {
-		res.err = strings.clone("plugin is missing manifest.json")
-		return res
-	}
-	m, mok, mstr := plugin_manifest_parse(m_bytes)
-	if !mok {
-		res.err = strings.clone(mstr)
-		return res
-	}
-	res.manifest = m
-
-	res.audit = plugin_static_audit(stage, &res.manifest)
-	if res.audit.level == .Blocked {
-		msg := len(res.audit.findings) > 0 ? res.audit.findings[0].message : "blocked by security audit"
-		res.err = fmt.aprintf("blocked by security scan: %s", msg)
-		return res
-	}
-
-	// Guard against plugin ID collision / hijacking another plugin's SQLite namespace!
-	lf_check := plugin_lock_load()
-	defer plugin_lockfile_destroy(&lf_check)
-	if existing_i := plugin_lock_find(&lf_check, res.manifest.id); existing_i >= 0 {
-		ex := &lf_check.entries[existing_i]
-		same_origin := (ex.source == source_kind && ex.source_url == source_url)
-		if ex.source == "builtin" && source_kind != "builtin" {
-			res.err = fmt.aprintf("plugin id '%s' is reserved by a built-in Diri plugin", res.manifest.id)
-			return res
-		}
-		if !same_origin {
-			res.err = fmt.aprintf("plugin id '%s' is already installed from a different source (%s); remove it first", res.manifest.id, ex.source_url)
-			return res
-		}
-		// Legitimate update of same source: invalidate any cached live VM before replacing files.
-		plugin_page_invalidate(res.manifest.id)
-	}
-
-	digest, _, hok, herr := plugin_hash_tree(stage)
-	if !hok {
-		res.err = strings.clone(herr)
-		return res
-	}
-
-	dest := pjoin(root, res.manifest.id)
-	wl_remove_tree(dest)
-	if rerr := os.rename(stage, dest); rerr != nil {
-		// Cross-device fallback
-		cnt2 := 0; tot2: i64 = 0
-		if cok2, cerr2 := plugin_copy_clean_rec(stage, dest, "", &cnt2, &tot2); !cok2 {
-			delete(digest)
-			res.err = strings.clone(cerr2)
-			return res
-		}
-	}
-
-	e := Plugin_Lock_Entry{
-		id           = strings.clone(res.manifest.id),
-		name         = strings.clone(res.manifest.name),
-		version      = strings.clone(res.manifest.version),
-		source       = strings.clone(source_kind),
-		source_url   = strings.clone(source_url),
-		commit_sha   = strings.clone(commit_sha),
-		tree_sha256  = digest,
-		install_dir  = strings.clone(dest),
-		approved     = auto_approve,
-		enabled      = auto_approve,
-		risk_level   = res.audit.level,
-		installed_at = time.now()._nsec / 1_000_000_000,
-	}
-	if auto_approve {
-		for p in res.manifest.perms.raw do append(&e.approved_perms, strings.clone(p))
-	}
-
-	// Persist into lock.json
-	lf := plugin_lock_load()
-	defer plugin_lockfile_destroy(&lf)
-	if idx := plugin_lock_find(&lf, e.id); idx >= 0 {
-		plugin_lock_entry_destroy(&lf.entries[idx])
-		lf.entries[idx] = clone_lock_entry(&e)
-	} else {
-		append(&lf.entries, clone_lock_entry(&e))
-	}
-	_ = plugin_lock_save(&lf)
-
-	res.entry = e
-	res.ok = true
-	return res
-}
-
-clone_lock_entry :: proc(e: ^Plugin_Lock_Entry) -> Plugin_Lock_Entry {
-	out := Plugin_Lock_Entry{
-		id           = strings.clone(e.id),
-		name         = strings.clone(e.name),
-		version      = strings.clone(e.version),
-		source       = strings.clone(e.source),
-		source_url   = strings.clone(e.source_url),
-		commit_sha   = strings.clone(e.commit_sha),
-		tree_sha256  = strings.clone(e.tree_sha256),
-		install_dir  = strings.clone(e.install_dir),
-		approved     = e.approved,
-		enabled      = e.enabled,
-		risk_level   = e.risk_level,
-		installed_at = e.installed_at,
-	}
-	for p in e.approved_perms do append(&out.approved_perms, strings.clone(p))
-	return out
+// "owner/repo", a github.com address, or a folder on this computer. Background threads.
+plugin_install :: proc(spec: string) -> (res: Plugin_Install_Result) {
+	s := strings.trim_space(spec)
+	if strings.has_prefix(s, "~/") do s = pjoin(os.get_env("HOME", context.temp_allocator), s[2:])
+	if path_abs(s) || strings.has_prefix(s, "./") || strings.has_prefix(s, "../") || s == "." do return plugin_install_folder(s)
+	return plugin_install_github(s)
 }
 
 @(private = "file")
-is_hex_sha40 :: proc(s: string) -> bool {
-	if len(s) != 40 do return false
-	for i in 0 ..< 40 {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) do return false
+plugin_install_folder :: proc(dir: string) -> (res: Plugin_Install_Result) {
+	full, aerr := os.get_absolute_path(dir, context.temp_allocator)
+	if aerr != nil || !os.is_dir(full) {
+		res.err = fmt.aprintf("There is no folder at %s.", dir)
+		return
 	}
+	files, err := plugin_files_read(full)
+	if len(err) > 0 {
+		res.err = strings.clone(err)
+		return
+	}
+	return plugin_install_files(files, {source = PLUGIN_FROM_FOLDER, source_url = full, spec = full, install_dir = full})
+}
+
+// Puts a plugin in the list, not approved, with its files copied unless `as.install_dir` says where
+// they stay. `as.approved`: it came with Diri.
+plugin_install_files :: proc(files: []Plugin_File, as: Plugin_Lock_Entry) -> (res: Plugin_Install_Result) {
+	ok: bool
+	err: string
+	if res.manifest, ok, err = plugin_files_manifest(files); !ok {
+		res.err = strings.clone(err)
+		return
+	}
+	m := &res.manifest
+	res.audit = plugin_audit(files, m)
+	if res.audit.level == .Blocked {
+		for f in res.audit.findings do if f.risk == .Blocked {
+			res.err = strings.clone(plugin_finding_say(.EN, f))
+			break
+		}
+		return
+	}
+
+	sync.guard(&lock_mu)
+	lf := plugin_lock_load()
+	defer plugin_lockfile_destroy(&lf)
+	at := plugin_lock_find(&lf, m.id)
+	if at >= 0 {
+		// Another plugin of the same name would take over this one's tab, storage and place.
+		have := &lf.entries[at]
+		if have.source == PLUGIN_FROM_DIRI && as.source != PLUGIN_FROM_DIRI {
+			res.err = fmt.aprintf("\"%s\" is the id of a plugin that comes with Diri.", m.id)
+			return
+		}
+		if have.source != as.source || have.source_url != as.source_url {
+			res.err = fmt.aprintf("A plugin with the id \"%s\" is already here, from %s. Remove it first.", m.id, have.source_url)
+			return
+		}
+	}
+
+	dir := as.install_dir
+	if len(dir) == 0 {
+		dir = pjoin(plugins_root_dir(), m.id)
+		if !plugin_files_write(files, dir) {
+			res.err = strings.clone("The plugin's files couldn't be saved.")
+			return
+		}
+	}
+	entry := as
+	entry.id, entry.name, entry.version, entry.icon = m.id, m.name, m.version, m.icon
+	entry.install_dir, entry.tree_sha256 = dir, plugin_files_digest(files)
+	entry.enabled, entry.has_tab, entry.risk_level = as.approved, len(m.entry) > 0, res.audit.level
+	entry.installed_at = diri_now_unix()
+	if as.approved do entry.approved_perms = m.perms.raw
+	res.entry = clone_lock_entry(&entry)
+	if at >= 0 {
+		plugin_lock_entry_destroy(&lf.entries[at])
+		lf.entries[at] = clone_lock_entry(&entry)
+	} else {
+		append(&lf.entries, clone_lock_entry(&entry))
+	}
+	res.ok = plugin_lock_save(&lf)
+	if !res.ok do res.err = strings.clone("The list of plugins couldn't be saved.")
+	return
+}
+
+// Whole or not at all: written beside the old copy, then put in its place.
+@(private = "file")
+plugin_files_write :: proc(files: []Plugin_File, dir: string) -> bool {
+	stage := fmt.tprintf("%s/.new-%d-%d", plugins_root_dir(), os.get_pid(), time.to_unix_nanoseconds(time.now()))
+	defer os.remove_all(stage)
+	if os.make_directory_all(stage) != nil do return false
+	for f in files {
+		path := pjoin(stage, f.rel)
+		if strings.index_byte(f.rel, '/') >= 0 do _ = os.make_directory_all(filepath.dir(path))
+		if os.write_entire_file_from_bytes(path, f.data) != nil do return false
+	}
+	_ = os.remove_all(dir)
+	return os.rename(stage, dir) == nil
+}
+
+@(private = "file")
+plugin_install_github :: proc(spec: string) -> (res: Plugin_Install_Result) {
+	gh, ok, err := plugin_parse_github_source(spec)
+	if !ok {
+		res.err = strings.clone(err)
+		return
+	}
+	defer plugin_github_source_destroy(&gh)
+	name := fmt.tprintf("%s/%s", gh.owner, gh.repo)
+	root := plugins_root_dir()
+	_ = os.make_directory_all(root)
+	dir := fmt.tprintf("%s/.clone-%d-%d", root, os.get_pid(), time.to_unix_nanoseconds(time.now()))
+	defer os.remove_all(dir)
+
+	pinned := plugin_is_commit(gh.ref)
+	clone := make([dynamic]string, 0, 10, context.temp_allocator)
+	append(&clone, "clone", "--depth", "1", "--no-recurse-submodules")
+	if len(gh.ref) > 0 && !pinned do append(&clone, "--branch", gh.ref)
+	append(&clone, "--", gh.clone_url, dir)
+	if why := plugin_git_step(clone[:], root, name, gh.ref); len(why) > 0 {
+		res.err = why
+		return
+	}
+	if pinned {
+		for step in ([?][]string{{"fetch", "--depth", "1", "origin", gh.ref}, {"checkout", "--detach", "FETCH_HEAD"}}) {
+			if why := plugin_git_step(step, dir, name, gh.ref); len(why) > 0 {
+				res.err = why
+				return
+			}
+		}
+	}
+	head, _, code, ran := plugin_git({"rev-parse", "HEAD"}, dir)
+	head = strings.trim_space(head)
+	if !ran || code != 0 || (pinned && !strings.equal_fold(head, gh.ref)) {
+		res.err = fmt.aprintf("%s has no commit %s.", name, gh.ref)
+		return
+	}
+	src := len(gh.subpath) > 0 ? pjoin(dir, gh.subpath) : dir
+	if !os.is_dir(src) {
+		res.err = fmt.aprintf("%s has no folder %s.", name, gh.subpath)
+		return
+	}
+	files, ferr := plugin_files_read(src)
+	if len(ferr) > 0 {
+		res.err = strings.clone(ferr)
+		return
+	}
+	return plugin_install_files(files, {source = PLUGIN_FROM_GITHUB, source_url = gh.clone_url, spec = spec, commit_sha = head})
+}
+
+@(private = "file")
+plugin_is_commit :: proc(s: string) -> bool {
+	if len(s) != 40 do return false
+	for c in transmute([]u8)s do if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) do return false
 	return true
 }
 
+// "" when it worked, else what to tell the person.
 @(private = "file")
-plugin_null_dev :: proc() -> string {
-	when ODIN_OS == .Windows {
-		return "NUL"
-	} else {
-		return "/dev/null"
+plugin_git_step :: proc(args: []string, cwd, name, ref: string) -> string {
+	_, errs, code, ok := plugin_git(args, cwd, PLUGIN_CLONE_TIMEOUT)
+	switch {
+	case ok && code == 0: return ""
+	case !ok && len(cli_find_bin("git")) == 0: return strings.clone("Diri needs git to add plugins from GitHub.")
+	case !ok: return strings.clone("GitHub took too long to answer.")
+	case strings.contains(errs, "Could not resolve host") || strings.contains(errs, "Failed to connect"): return strings.clone("GitHub can't be reached.")
+	case strings.contains(errs, "Remote branch") || (args[0] != "clone" && len(ref) > 0): return fmt.aprintf("%s has no branch, tag or commit named %s.", name, ref)
+	case strings.contains(errs, "Username") || strings.contains(errs, "not found"): return fmt.aprintf("There is no public repository at github.com/%s.", name)
 	}
+	last := strings.trim_space(plugin_redact_secrets(errs))
+	if nl := strings.last_index_byte(last, '\n'); nl >= 0 do last = last[nl + 1:]
+	return fmt.aprintf("git: %s", strings.trim_prefix(last, "fatal: "))
 }
 
-// Hardened zero-shell GitHub clone + SHA pin + static scan + quarantined install.
-plugin_install_from_github :: proc(raw_url: string, auto_approve: bool = false) -> (res: Plugin_Install_Result) {
-	gh, gok, gerr := plugin_parse_github_source(raw_url)
-	if !gok {
-		res.err = strings.clone(gerr)
-		return res
-	}
-	defer plugin_github_source_destroy(&gh)
+// ── Approving, turning on and off, removing ──────────────────────────────────
 
-	root := plugins_root_dir(context.temp_allocator)
-	_ = os.make_directory_all(root)
-	clone_dir := fmt.tprintf("%s/.clone-%d-%d", root, os.get_pid(), time.now()._nsec)
-	defer wl_remove_tree(clone_dir)
-
-	hooks_null := fmt.tprintf("core.hooksPath=%s", plugin_null_dev())
-	want_sha := is_hex_sha40(gh.ref)
-
-	// Hardened git clone: disables symlinks, hooks, fsmonitor, file:// protocol, and submodules.
-	argv := make([dynamic]string, 0, 20, context.temp_allocator)
-	append(&argv,
-		"git",
-		"-c", "core.symlinks=false",
-		"-c", hooks_null,
-		"-c", "core.fsmonitor=false",
-		"-c", "protocol.file.allow=never",
-		"-c", "submodule.recurse=false",
-		"clone",
-		"--depth", "1",
-		"--no-recurse-submodules",
-	)
-	if len(gh.ref) > 0 && !want_sha {
-		append(&argv, "--branch", gh.ref)
-	}
-	append(&argv, "--", gh.clone_url, clone_dir)
-
-	out, ok := plugin_run_cmd_sanitized(argv[:], root, 20_000)
-	if !ok {
-		res.err = fmt.aprintf("git clone failed: %s", plugin_redact_secrets(strings.trim_space(out)))
-		return res
-	}
-
-	// If ref is a 40-hex commit SHA, fetch and checkout that exact commit — fail closed on error!
-	if want_sha {
-		fargv := [?]string{
-			"git", "-C", clone_dir,
-			"-c", "core.symlinks=false", "-c", hooks_null, "-c", "core.fsmonitor=false",
-			"-c", "protocol.file.allow=never", "-c", "submodule.recurse=false",
-			"fetch", "--depth", "1", "origin", "--", gh.ref,
-		}
-		fout, fok := plugin_run_cmd_sanitized(fargv[:], root, 15_000)
-		if !fok {
-			res.err = fmt.aprintf("failed to fetch pinned commit %s: %s", gh.ref, plugin_redact_secrets(strings.trim_space(fout)))
-			return res
-		}
-		cargv := [?]string{
-			"git", "-C", clone_dir,
-			"-c", "core.symlinks=false", "-c", hooks_null, "-c", "core.fsmonitor=false",
-			"-c", "submodule.recurse=false",
-			"checkout", "--detach", "FETCH_HEAD",
-		}
-		cout, cok := plugin_run_cmd_sanitized(cargv[:], root, 10_000)
-		if !cok {
-			res.err = fmt.aprintf("failed to checkout pinned commit %s: %s", gh.ref, plugin_redact_secrets(strings.trim_space(cout)))
-			return res
-		}
-	}
-
-	// Pin exact commit SHA and verify match if user requested a specific SHA
-	sargv := [?]string{"git", "-C", clone_dir, "rev-parse", "HEAD"}
-	sha_out, sha_ok := plugin_run_cmd_sanitized(sargv[:], root, 5_000)
-	commit_sha := sha_ok ? strings.trim_space(sha_out) : ""
-	if want_sha && !strings.equal_fold(commit_sha, gh.ref) {
-		res.err = fmt.aprintf("pinned commit mismatch: wanted %s, got %s", gh.ref, commit_sha)
-		return res
-	}
-
-	src_root := len(gh.subpath) > 0 ? pjoin(clone_dir, gh.subpath) : clone_dir
-	return plugin_install_from_dir(src_root, "github", gh.clone_url, commit_sha, auto_approve)
-}
-
-// Verify an installed plugin against lock.json BEFORE loading (catches tampering / TOCTOU).
-plugin_verify_integrity :: proc(entry: ^Plugin_Lock_Entry) -> (ok: bool, err: string) {
-	if len(entry.install_dir) == 0 do return false, "missing install_dir"
-	digest, _, hok, herr := plugin_hash_tree(entry.install_dir, context.temp_allocator)
-	if !hok do return false, herr
-	if digest != entry.tree_sha256 {
-		return false, "plugin files were modified on disk after approval (SHA-256 mismatch)"
-	}
-	return true, ""
-}
-
-plugin_approve_in_lock :: proc(id: string, enable: bool = true, expected_sha256: string = "") -> (ok: bool, err: string) {
+// `reviewed`: the digest of the files the person was shown. Anything else now is not approved.
+plugin_approve :: proc(id, reviewed: string) -> (ok: bool, err: string) {
+	sync.guard(&lock_mu)
 	lf := plugin_lock_load()
 	defer plugin_lockfile_destroy(&lf)
-	idx := plugin_lock_find(&lf, id)
-	if idx < 0 do return false, "plugin not found"
-	e := &lf.entries[idx]
-
-	digest, _, hok, herr := plugin_hash_tree(e.install_dir)
-	if !hok do return false, herr
-	if len(expected_sha256) > 0 && digest != expected_sha256 {
-		delete(digest)
-		return false, "plugin files changed on disk while reviewing; reopen review before approving"
-	}
-
-	m_bytes, rerr := os.read_entire_file_from_path(pjoin(e.install_dir, "manifest.json"), context.temp_allocator)
-	if rerr != nil { delete(digest); return false, "cannot read manifest.json" }
-	m, mok, merr := plugin_manifest_parse(m_bytes)
-	if !mok { delete(digest); return false, merr }
+	at := plugin_lock_find(&lf, id)
+	if at < 0 do return false, "This plugin was removed."
+	e := &lf.entries[at]
+	files, ferr := plugin_files_read(e.install_dir)
+	digest := plugin_files_digest(files)
+	if len(ferr) > 0 || len(reviewed) == 0 || digest != reviewed do return false, "Its files changed since you opened this page. Look at it again first."
+	m, mok, merr := plugin_files_manifest(files)
+	if !mok do return false, merr
 	defer plugin_manifest_destroy(&m)
-
-	audit := plugin_static_audit(e.install_dir, &m)
+	audit := plugin_audit(files, &m)
 	defer plugin_audit_report_destroy(&audit)
-	if audit.level == .Blocked { delete(digest); return false, "cannot approve blocked plugin" }
+	if m.id != id || audit.level == .Blocked do return false, "This plugin can't be turned on."
 
-	// Re-hash after audit to guarantee nothing changed between hash and approval write
-	digest2, _, hok2, herr2 := plugin_hash_tree(e.install_dir, context.temp_allocator)
-	if !hok2 || digest2 != digest {
-		delete(digest)
-		return false, len(herr2) > 0 ? herr2 : "plugin files changed during approval"
-	}
-
-	delete(e.tree_sha256)
-	e.tree_sha256 = digest
+	replace_str(&e.tree_sha256, digest)
+	replace_str(&e.name, m.name)
+	replace_str(&e.version, m.version)
 	for p in e.approved_perms do delete(p)
 	clear(&e.approved_perms)
 	for p in m.perms.raw do append(&e.approved_perms, strings.clone(p))
-	e.risk_level = audit.level
-	e.approved = true
-	e.enabled = enable
-	_ = plugin_lock_save(&lf)
-	plugin_page_invalidate(id)
-	return true, ""
+	e.icon, e.has_tab, e.risk_level = m.icon, len(m.entry) > 0, audit.level
+	e.approved, e.enabled = true, true
+	return plugin_lock_save(&lf), "The list of plugins couldn't be saved."
 }
 
-plugin_set_enabled_in_lock :: proc(id: string, enabled: bool) -> (ok: bool, err: string) {
+plugin_set_enabled :: proc(id: string, on: bool) -> bool {
+	sync.guard(&lock_mu)
 	lf := plugin_lock_load()
 	defer plugin_lockfile_destroy(&lf)
-	idx := plugin_lock_find(&lf, id)
-	if idx < 0 do return false, "plugin not found"
-	if enabled && !lf.entries[idx].approved {
-		return false, "plugin must be approved before enabling"
+	at := plugin_lock_find(&lf, id)
+	if at < 0 || (on && !lf.entries[at].approved) do return false
+	e := &lf.entries[at]
+	e.enabled = on
+	if on {
+		_, m, why := plugin_files_verified(e)
+		plugin_manifest_destroy(&m)
+		if len(why) > 0 do e.approved, e.enabled = false, false // asked about again
 	}
-	if enabled {
-		if vok, verr := plugin_verify_integrity(&lf.entries[idx]); !vok {
-			lf.entries[idx].approved = false
-			lf.entries[idx].enabled = false
-			_ = plugin_lock_save(&lf)
-			return false, verr
-		}
-	}
-	lf.entries[idx].enabled = enabled
-	_ = plugin_lock_save(&lf)
-	return true, ""
+	return plugin_lock_save(&lf) && e.enabled == on
 }
 
-plugin_remove_installed :: proc(id: string) -> bool {
+plugin_remove :: proc(id: string) -> bool {
+	sync.guard(&lock_mu)
 	lf := plugin_lock_load()
 	defer plugin_lockfile_destroy(&lf)
-	idx := plugin_lock_find(&lf, id)
-	if idx < 0 do return false
-	if lf.entries[idx].source != "builtin" && len(lf.entries[idx].install_dir) > 0 {
-		wl_remove_tree(lf.entries[idx].install_dir)
-	}
+	at := plugin_lock_find(&lf, id)
+	if at < 0 || lf.entries[at].source == PLUGIN_FROM_DIRI do return false
+	// Only the copy Diri made. A folder the plugin was added from is its author's.
+	if lf.entries[at].source == PLUGIN_FROM_GITHUB && plugin_valid_id(id) do _ = os.remove_all(pjoin(plugins_root_dir(), id))
 	plugin_storage_wipe_plugin(id)
-	plugin_lock_entry_destroy(&lf.entries[idx])
-	ordered_remove(&lf.entries, idx)
-	_ = plugin_lock_save(&lf)
-	return true
+	plugin_lock_entry_destroy(&lf.entries[at])
+	ordered_remove(&lf.entries, at)
+	return plugin_lock_save(&lf)
 }
 
-// ── Sanitized Zero-Shell Command Runner (Cross-Platform) ─────────────────────
+// ── Running programs for plugins ─────────────────────────────────────────────
 
-@(private = "file")
-plugin_env_key_dangerous :: proc(kv: string) -> bool {
-	eq := strings.index_byte(kv, '=')
-	k := eq >= 0 ? kv[:eq] : kv
-	up := strings.to_upper(k, context.temp_allocator)
-	if strings.has_prefix(up, "DYLD_") || strings.has_prefix(up, "LD_") do return true
-	if strings.has_prefix(up, "GIT_") do return true
-	if up == "BASH_ENV" || up == "ENV" || up == "NODE_OPTIONS" || up == "PYTHONSTARTUP" || up == "PYTHONPATH" || up == "PERL5OPT" || up == "RUBYOPT" do return true
-	if strings.contains(up, "TOKEN") || strings.contains(up, "SECRET") || strings.contains(up, "API_KEY") || strings.contains(up, "PASSWORD") || strings.contains(up, "AUTH") || strings.contains(up, "CREDENTIAL") || strings.contains(up, "AWS_") do return true
-	return false
+PLUGIN_CLONE_TIMEOUT :: 60 * time.Second
+
+// Runs `argv[0]`, looked up where the person's own shell would find it, with none of the keys that are
+// in Diri's environment. ok=false: it didn't start, or was ended after `timeout`. Background threads.
+plugin_run :: proc(argv: []string, cwd: string, timeout: time.Duration) -> (out, err: string, code: int, ok: bool) {
+	bin := cli_find_bin(argv[0])
+	if len(bin) == 0 do return
+	env := make([dynamic]string, 0, 24, context.temp_allocator)
+	for k in ([?]string{
+		"HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "XDG_CONFIG_HOME", "SYSTEMROOT", "WINDIR", "USERPROFILE",
+		"HOMEDRIVE", "HOMEPATH", "PATHEXT", "COMSPEC", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
+	}) {
+		if v, has := os.lookup_env(k, context.temp_allocator); has && len(v) > 0 do append(&env, fmt.tprintf("%s=%s", k, v))
+	}
+	null_dev := ODIN_OS == .Windows ? "NUL" : "/dev/null"
+	append(&env, fmt.tprintf("PATH=%s", cli_composed_path(filepath.dir(bin))))
+	append(&env, "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", fmt.tprintf("GIT_CONFIG_GLOBAL=%s", null_dev))
+	cmd := make([]string, len(argv), context.temp_allocator)
+	copy(cmd, argv)
+	cmd[0] = bin
+	out, code, ok = run_capture_timed(cmd, "", len(cwd) > 0 ? cwd : diri_ensure_data_dir(), env[:], timeout, err_out = &err)
+	return
 }
 
-plugin_run_cmd_sanitized :: proc(argv: []string, cwd: string, timeout_ms: int = 5000, allocator := context.temp_allocator) -> (output: string, ok: bool) {
-	if len(argv) == 0 do return "", false
-	env := make([dynamic]string, 0, 16, context.temp_allocator)
-	// Pass ONLY a strict allowlist of safe environment variables (zero secrets, zero dynamic-linker hijacks!).
-	safe_keys := [?]string{
-		"PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP",
-		"SYSTEMROOT", "WINDIR", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
-		"PATHEXT", "COMSPEC", "LOCALAPPDATA", "PROGRAMDATA",
-	}
-	has_path := false
-	for k in safe_keys {
-		if v, found := os.lookup_env(k, context.temp_allocator); found && len(v) > 0 {
-			if k == "PATH" do has_path = true
-			append(&env, fmt.tprintf("%s=%s", k, v))
-		}
-	}
-	if !has_path {
-		when ODIN_OS != .Windows {
-			append(&env, "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
-		}
-	}
-	append(&env, "GIT_TERMINAL_PROMPT=0")
-	append(&env, "GIT_CONFIG_NOSYSTEM=1")
-	append(&env, fmt.tprintf("GIT_CONFIG_GLOBAL=%s", plugin_null_dev()))
-
-	// Resolve bare binary name against safe PATH so os.process_exec works even with custom env!
-	cmd := make([dynamic]string, len(argv), context.temp_allocator)
-	copy(cmd[:], argv)
-	if !path_abs(cmd[0]) && !strings.contains_rune(cmd[0], '/') {
-		path_val, _ := os.lookup_env("PATH", context.temp_allocator)
-		if len(path_val) == 0 {
-			when ODIN_OS != .Windows {
-				path_val = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-			}
-		}
-		pit := path_val
-		for dir in strings.split_iterator(&pit, PATH_SEP) {
-			if found_bin := bin_in_dir(dir, cmd[0]); len(found_bin) > 0 {
-				cmd[0] = found_bin
-				break
-			}
-		}
-	}
-
-	_ = timeout_ms
-	desc := os.Process_Desc{
-		working_dir = cwd,
-		command     = cmd[:],
-		env         = env[:],
-	}
-	state, stdout, stderr, err := os.process_exec(desc, allocator)
-	if err != nil {
-		return fmt.tprintf("%v", err), false
-	}
-	if state.exit_code != 0 {
-		msg := len(stderr) > 0 ? string(stderr) : string(stdout)
-		if len(msg) > 2048 do msg = msg[:2048]
-		return strings.clone(msg, allocator), false
-	}
-	cap_n := min(len(stdout), 2 * 1024 * 1024)
-	return string(stdout[:cap_n]), true
+// git with nothing from the repository's own settings that could run a program.
+plugin_git :: proc(args: []string, cwd: string, timeout := PLUGIN_GIT_TIMEOUT) -> (out, err: string, code: int, ok: bool) {
+	null_dev := ODIN_OS == .Windows ? "NUL" : "/dev/null"
+	argv := make([dynamic]string, 0, len(args) + 16, context.temp_allocator)
+	append(&argv, "git", "--no-optional-locks", "--no-pager",
+		"-c", "core.fsmonitor=false", "-c", fmt.tprintf("core.hooksPath=%s", null_dev), "-c", "diff.external=",
+		"-c", "protocol.file.allow=never", "-c", "core.symlinks=false", "-c", "submodule.recurse=false")
+	append(&argv, ..args)
+	return plugin_run(argv[:], cwd, timeout)
 }
 
-// ── CLI Entry Point (`diri-odin --plugin <subcommand> ...`) ──────────────────
+// ── diri-odin --plugin ───────────────────────────────────────────────────────
 
 plugin_cli_main :: proc(args: []string) -> int {
-	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		fmt.println("Usage: diri-odin --plugin <add|add-local|list|audit|approve|enable|disable|remove> [args]")
-		fmt.println("  add <owner/repo|https://github.com/owner/repo> [--approve]")
-		fmt.println("  add-local <dir> [--approve]")
-		fmt.println("  list")
-		fmt.println("  audit <id|dir>")
-		fmt.println("  approve <id>")
-		fmt.println("  enable <id> | disable <id> | remove <id>")
-		return 0
-	}
-	sub := args[0]
+	sub := len(args) > 0 ? args[0] : ""
+	arg := len(args) > 1 ? args[1] : ""
 	switch sub {
 	case "list":
 		lf := plugin_lock_load()
 		defer plugin_lockfile_destroy(&lf)
-		if len(lf.entries) == 0 {
-			fmt.println("No plugins installed.")
-			return 0
-		}
 		for &e in lf.entries {
-			st := e.enabled ? "enabled" : (e.approved ? "disabled" : "pending approval")
-			fmt.printf("%-20s v%-8s %-16s risk=%-6s sha=%s\n", e.id, e.version, st, risk_str(e.risk_level), len(e.tree_sha256) >= 12 ? e.tree_sha256[:12] : e.tree_sha256)
+			fmt.printfln("%-20s %-10s %-16s %s", e.id, e.version, e.enabled ? "on" : e.approved ? "off" : "needs approval", e.source_url)
 		}
 		return 0
-
-	case "add", "add-local":
-		if len(args) < 2 {
-			fmt.eprintln("error: missing source argument")
-			return 2
-		}
-		auto_approve := false
-		for a in args[2:] do if a == "--approve" do auto_approve = true
-		res := sub == "add" ? plugin_install_from_github(args[1], auto_approve) : plugin_install_from_dir(args[1], "local", args[1], "", auto_approve)
-		defer plugin_install_result_destroy(&res)
-		if !res.ok {
-			fmt.eprintf("install failed: %s\n", res.err)
-			for f in res.audit.findings {
-				fmt.eprintf("  [%v] %s: %s\n", f.severity, f.code, f.message)
-			}
-			return 1
-		}
-		fmt.printf("Installed %s (%s v%s)\n", res.entry.name, res.entry.id, res.entry.version)
-		if len(res.entry.commit_sha) > 0 do fmt.printf("  Commit: %s\n", res.entry.commit_sha)
-		fmt.printf("  Tree SHA-256: %s\n", res.entry.tree_sha256)
-		fmt.printf("  Security risk: %s\n", risk_str(res.audit.level))
-		if len(res.manifest.perms.raw) > 0 {
-			fmt.println("  Permissions requested:")
-			for p in res.manifest.perms.raw {
-				desc, r := plugin_perm_describe(p)
-				fmt.printf("    - [%s] %s (%s)\n", risk_str(r), p, desc)
-			}
-		}
-		for f in res.audit.findings {
-			fmt.printf("  Warning [%s]: %s\n", risk_str(f.severity), f.message)
-		}
-		if !res.entry.approved {
-			fmt.printf("\nPlugin is quarantined until approved. Run:\n  diri-odin --plugin approve %s\n", res.entry.id)
-		}
-		return 0
-
-	case "audit":
-		if len(args) < 2 {
-			fmt.eprintln("error: missing plugin id or directory")
-			return 2
-		}
-		target := args[1]
-		lf := plugin_lock_load()
-		defer plugin_lockfile_destroy(&lf)
-		dir := target
-		if idx := plugin_lock_find(&lf, target); idx >= 0 do dir = lf.entries[idx].install_dir
-		m_bytes, rerr := os.read_entire_file_from_path(pjoin(dir, "manifest.json"), context.temp_allocator)
-		if rerr != nil { fmt.eprintln("error: manifest.json not found"); return 1 }
-		m, mok, merr := plugin_manifest_parse(m_bytes)
-		if !mok { fmt.eprintf("error: %s\n", merr); return 1 }
+	case "check":
+		files, ferr := plugin_files_read(len(arg) > 0 ? arg : ".")
+		if len(ferr) > 0 do return cli_fail(ferr)
+		m, ok, err := plugin_files_manifest(files)
+		if !ok do return cli_fail(err)
 		defer plugin_manifest_destroy(&m)
-		rep := plugin_static_audit(dir, &m)
-		defer plugin_audit_report_destroy(&rep)
-		digest, cnt, hok, herr := plugin_hash_tree(dir, context.temp_allocator)
-		if !hok { fmt.eprintf("error: %s\n", herr); return 1 }
-		fmt.printf("Plugin: %s (%s v%s) | files: %d | risk: %s\n", m.name, m.id, m.version, cnt, risk_str(rep.level))
-		fmt.printf("Tree SHA-256: %s\n", digest)
-		for f in rep.findings {
-			fmt.printf("  [%s] %s (%s): %s\n", risk_str(f.severity), f.code, f.file, f.message)
-		}
-		return rep.level == .Blocked ? 1 : 0
-
-	case "approve":
-		if len(args) < 2 { fmt.eprintln("error: missing plugin id"); return 2 }
-		if ok, err := plugin_approve_in_lock(args[1], true); !ok {
-			fmt.eprintf("error: %s\n", err); return 1
-		}
-		fmt.printf("Approved and enabled '%s'.\n", args[1])
+		r := plugin_audit(files, &m)
+		defer plugin_audit_report_destroy(&r)
+		cli_describe(&m, &r)
+		return r.level == .Blocked ? 1 : 0
+	case "add":
+		if len(arg) == 0 do break
+		res := plugin_install(arg)
+		defer plugin_install_result_destroy(&res)
+		if !res.ok do return cli_fail(res.err)
+		cli_describe(&res.manifest, &res.audit)
+		fmt.println("\nAdded. It runs once you allow it in Diri, in Settings > Plugins.")
 		return 0
-
-	case "enable", "disable":
-		if len(args) < 2 { fmt.eprintln("error: missing plugin id"); return 2 }
-		if ok, err := plugin_set_enabled_in_lock(args[1], sub == "enable"); !ok {
-			fmt.eprintf("error: %s\n", err); return 1
-		}
-		fmt.printf("%s '%s'.\n", sub == "enable" ? "Enabled" : "Disabled", args[1])
+	case "log":
+		if !plugin_valid_id(arg) do break
+		data, err := os.read_entire_file_from_path(plugin_log_path(arg), context.temp_allocator)
+		if err != nil do return cli_fail("there is no log: only plugins added from a folder keep one, once they have run")
+		fmt.print(string(data))
 		return 0
-
 	case "remove":
-		if len(args) < 2 { fmt.eprintln("error: missing plugin id"); return 2 }
-		if !plugin_remove_installed(args[1]) { fmt.eprintln("error: plugin not found"); return 1 }
-		fmt.printf("Removed '%s'.\n", args[1])
+		if len(arg) == 0 do break
+		if !plugin_remove(arg) do return cli_fail("there is no such plugin, or it comes with Diri")
 		return 0
 	}
-	fmt.eprintf("error: unknown --plugin subcommand '%s'\n", sub)
-	return 2
+	fmt.println("diri-odin --plugin add <owner/repo or folder>   add a plugin, to allow in Settings > Plugins")
+	fmt.println("diri-odin --plugin check [folder]               what it asks for, and mistakes in it")
+	fmt.println("diri-odin --plugin log <id>                     what a plugin added from a folder printed")
+	fmt.println("diri-odin --plugin list")
+	fmt.println("diri-odin --plugin remove <id>")
+	return len(sub) == 0 || sub == "--help" || sub == "help" ? 0 : 2
+}
+
+@(private = "file")
+cli_fail :: proc(why: string) -> int {
+	fmt.eprintln(why)
+	return 1
+}
+
+@(private = "file")
+cli_describe :: proc(m: ^Plugin_Manifest, r: ^Plugin_Audit_Report) {
+	fmt.printfln("%s %s (%s)", m.name, m.version, m.id)
+	for perm in m.perms.raw do fmt.printfln("  %s", plugin_perm_say(.EN, perm))
+	for f in r.findings do fmt.printfln("  ! %s", plugin_finding_say(.EN, f))
+	if len(m.unknown) > 0 do fmt.printfln("  ! manifest.json: this Diri does nothing with \"%s\"", m.unknown)
 }

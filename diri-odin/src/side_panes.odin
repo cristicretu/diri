@@ -315,7 +315,7 @@ side_panes_block :: proc(app: ^App_State, self_ai: int, hint := true, allocator 
 		}
 		// Sanitized untrusted context exported by a plugin pane.
 		if row_kind(&app.agents[sp.panes[pi]]) == .Plugin {
-			if pctx := plugin_tab_side_context(app, sp.panes[pi], context.temp_allocator); len(pctx) > 0 {
+			if pctx := plugin_tab_side_context(app, sp.panes[pi]); len(pctx) > 0 {
 				strings.write_byte(&sb, '\n')
 				strings.write_string(&sb, pctx)
 			}
@@ -582,7 +582,7 @@ side_pane_json :: proc(app: ^App_State, sb: ^strings.Builder, ai: int, rel: stri
 		side_kv(sb, "title", side_title(a))
 		if pid := row_plugin_id(a); len(pid) > 0 do side_kv(sb, "plugin_id", pid)
 		strings.write_string(sb, `,"untrusted":true`)
-		if pctx := plugin_tab_side_context(app, ai, context.temp_allocator); len(pctx) > 0 do side_kv(sb, "context", pctx)
+		if pctx := plugin_tab_side_context(app, ai); len(pctx) > 0 do side_kv(sb, "context", pctx)
 	}
 	strings.write_byte(sb, '}')
 }

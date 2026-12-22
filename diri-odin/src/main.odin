@@ -3322,7 +3322,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	n = move_cmd_append(app, query, out, n) // machine_move.odin
 	n = agents_cmd_append(app, query, out, n)
 	n = sched_cmd_append(app, query, out, n)
-	n = plugin_cmd_append(app, query, out, n) // plugin_page.odin
+	n = plugin_cmd_append(query, out, n) // plugin_page.odin
 	n = prompt_stash_cmd_append(app, query, out, n) // prompt_stash.odin
 	n = privacy_cmd_append(app, query, out, n) // privacy_mode.odin
 	n = canvas_cmd_append(app, query, out, n) // canvas_menu.odin
@@ -4763,6 +4763,7 @@ app_frame :: proc "c" (
 				continue
 			}
 			if scroll_area_pointer_move(&g_fam_page.scroll, g_fam_page.vp, ev.y) do continue // family_zoom.odin
+			if plugins_pointer_move(ev.y) do continue // plugin_page.odin
 			if scroll_area_pointer_move(&g_app.chat_scroll, chat_vp, ev.y) {
 				chat_follow_on_scrollbar_drag(&g_app) // chat_follow.odin
 				continue
@@ -5006,6 +5007,7 @@ app_frame :: proc "c" (
 			chat_sb_was_dragging := g_app.chat_scroll.dragging
 			scroll_area_pointer_up(&g_app.chat_scroll)
 			scroll_area_pointer_up(&g_fam_page.scroll)
+			plugins_pointer_up()
 			chat_follow_on_scrollbar_release(&g_app, chat_sb_was_dragging, chat_vp.h)
 			for pi in 0 ..< MAX_SPLIT_PANES {
 				scroll_area_pointer_up(&g_app.split_vis.pane_scrolls[pi])
@@ -5293,7 +5295,7 @@ app_frame :: proc "c" (
 							}
 						} else if ai >= 0 && ai < g_app.agent_count && row_kind(&g_app.agents[ai]) == .Plugin {
 							if rect_contains(p_full, ev.x, ev.y) {
-								_ = plugin_tab_scroll(&g_app, ai, ev.x, ev.y, ev.dy)
+								plugin_tab_scroll(&g_app, ai, ev)
 								break
 							}
 						} else if rect_contains(g_app.split_vis.pane_vp_rects[pi], ev.x, ev.y) {
@@ -5314,7 +5316,7 @@ app_frame :: proc "c" (
 						_ = phone_pane_handle_scroll(&g_app, pp, ev.x, ev.y, ev.dx, ev.dy)
 					}
 				} else if active_is_plugin && rect_contains(term_vp, ev.x, ev.y) {
-					_ = plugin_tab_scroll(&g_app, g_app.active_agent, ev.x, ev.y, ev.dy)
+					plugin_tab_scroll(&g_app, g_app.active_agent, ev)
 				} else if !is_home && !active_no_composer && rect_contains(chat_vp, ev.x, ev.y) {
 					g_app.msg_scroller.scrubbing = false
 					chat_follow_on_wheel(&g_app, ev, chat_vp.h) // chat_follow.odin
@@ -7252,7 +7254,7 @@ app_frame :: proc "c" (
 
 				if row_kind(pa) == .Plugin {
 					p_plug_vp := p_body
-					anim |= plugin_tab_draw(&dl, &g_app, ai, p_plug_vp, &th, mx, my, !blocked)
+					anim |= plugin_tab_draw(&dl, &g_app, ai, p_plug_vp, &th, mx, my, !blocked, is_foc && !blocked, dt, is_foc ? out_ime_rect : nil)
 					continue
 				}
 
@@ -7511,7 +7513,7 @@ app_frame :: proc "c" (
 			} else if active_is_diff {
 				anim |= diff_view_draw(&dl, &th, &g_app, term_vp, mx, my, true, blocked, dt, out_ime_rect)
 			} else if active_is_plugin {
-				anim |= plugin_tab_draw(&dl, &g_app, g_app.active_agent, term_vp, &th, mx, my, !blocked)
+				anim |= plugin_tab_draw(&dl, &g_app, g_app.active_agent, term_vp, &th, mx, my, !blocked, !blocked, dt, out_ime_rect)
 			} else if active_is_term {
 				t_grid := dup_resume_pane(&dl, &g_app, g_app.active_agent, term_vp, &th) // dup_resume.odin
 				t_mx := !blocked ? mx : f32(-1e9)
@@ -7985,8 +7987,8 @@ app_frame :: proc "c" (
 		cursor = sched_page_cursor(&g_app, mx, my)
 	} else if !blocked && (privacy_toolbar_hover(mx, my) || composer_secrets_hover_pointer(mx, my) || (!active_no_composer && composer_quotes_button_hovered(mx, my))) {
 		cursor = .Pointer
-	} else if !blocked && plugin_tab_cursor(&g_app, active_si, is_home, mx, my) != .Arrow {
-		cursor = plugin_tab_cursor(&g_app, active_si, is_home, mx, my)
+	} else if !blocked && plugin_tab_cursor(&g_app, mx, my) != .Arrow {
+		cursor = plugin_tab_cursor(&g_app, mx, my)
 	} else if !blocked && bc_pointer_at(&g_app, active_si, is_home, mx, my) {
 		cursor = .Pointer
 	} else if g_app.words_sel.dragging || term_sel_dragging || chat_text_hov || (term_hov && !term_link_hov) {
@@ -8617,6 +8619,7 @@ app_frame :: proc "c" (
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
 	perf_lap(.Overlays)
 	perf_frame_end(&g_app, width, height, dl.count)
+	plugins_tick(&g_app, &th) // plugin_page.odin: what plugins asked the window for
 	frame_wake_flush() // frame_clock.odin
 	caret_frame_end() // one redraw at the next blink toggle, not a continuous display link
 	width_warm_tick(&g_app) // width_warm.odin: measures other chats' words in the background
@@ -9313,6 +9316,12 @@ main :: proc() {
 		}
 		if os.args[i] == "--remote-soak" { // remote_soak.odin
 			os.exit(remote_soak_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--plugin-host" { // plugin_host.odin: a plugin's own process
+			os.exit(plugin_host_main())
+		}
+		if os.args[i] == "--plugin" { // plugin_install.odin
+			os.exit(plugin_cli_main(os.args[i + 1:]))
 		}
 		if os.args[i] == "--mcp-proxy" { // mcpx_inject.odin: an agent's stdio bridge to shared MCP servers
 			os.exit(mcpx_bridge_main(i + 1 < len(os.args) ? os.args[i + 1] : ""))
