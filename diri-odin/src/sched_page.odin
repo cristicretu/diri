@@ -527,7 +527,8 @@ sched_event :: proc(app: ^App_State, ev: Event) -> bool {
 		if u.page == .Edit && sched_ed_key(app, ev) do return true
 		if cmd {
 			ec := edit_cmd_from_key(ev.key, ev.mods) // edit_commands.odin; without a field ⌘Z still reopens a closed session
-			if ec != .None do return !sched_ed_takes_text(app) && ec != .Undo && ec != .Redo
+			model_pop := u.page == .Edit && g_sched_ed.open && g_sched_ed.pop == .Model
+			if ec != .None do return !(sched_ed_takes_text(app) || model_pop) && ec != .Undo && ec != .Redo
 			return !global_key(ev)
 		}
 		#partial switch u.page {

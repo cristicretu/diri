@@ -34,6 +34,8 @@ when ODIN_OS == .Darwin {
 
 AB_SOCKET_TIMEOUT_MS :: 8000
 AB_DEFAULT_MAX_CHARS :: 6000
+AB_DEFAULT_VIEWPORT_W :: 1440
+AB_DEFAULT_VIEWPORT_H :: 900
 
 Ab_XFrame :: struct {
 	idx:        int,
@@ -45,23 +47,25 @@ Ab_XFrame :: struct {
 }
 
 Ab_Tab :: struct {
-	surface_id:   string,
-	target_id:    string,
-	ws_url:       string,
-	conn:         Cdp_Conn,
-	last_snap:    string, // previous snapshot lines, for diffs
-	last_url:     string,
-	profile_info: string, // e.g. "Research (Profile 1, Helium)" for extension tabs
-	shot:         Shot_Size, // the last screenshot, for clicks given in its pixels
-	xframes:      [dynamic]Ab_XFrame,
-	opened:       bool,   // opened by this process; closed at exit
-	ext:          bool,   // a tab of the person's browser, through the extension (ext_bridge.odin)
+	surface_id:     string,
+	target_id:      string,
+	ws_url:         string,
+	conn:           Cdp_Conn,
+	last_snap:      string, // previous snapshot lines, for diffs
+	last_url:       string,
+	profile_info:   string, // e.g. "Research (Profile 1, Helium)" for extension tabs
+	shot:           Shot_Size, // the last screenshot, for clicks given in its pixels
+	xframes:        [dynamic]Ab_XFrame,
+	seen_log_count: int,    // count of window.__diriPend.logs already surfaced as signals
+	opened:         bool,   // opened by this process; closed at exit
+	ext:            bool,   // a tab of the person's browser, through the extension (ext_bridge.odin)
 }
 
 Agent_Browser :: struct {
 	port:         int,
 	browser_ws:   string,   // cached browser-level CDP ws url (avoids /json/version every open)
 	browser_conn: Cdp_Conn, // persistent browser-level CDP WebSocket
+	clean_ua:     string,   // cached Chrome UA with "HeadlessChrome" stripped for stealth
 	attached:     bool,     // using DIRI_CUA_CDP_PORT: someone else's browser, never close it
 	process:      os.Process,
 	spawned_pid:  i32,      // macOS posix_spawn child PID (fork-free, AppKit thread-safe)
@@ -157,7 +161,9 @@ ab_launch_args :: proc(bin, profile: string, allocator := context.temp_allocator
 		"--disable-background-timer-throttling",
 		"--disable-renderer-backgrounding",
 		"--disable-backgrounding-occluded-windows",
-		"--window-size=1280,900",
+		// Anti-bot hygiene + 1440x900 CUA training-aligned viewport.
+		"--disable-blink-features=AutomationControlled",
+		"--window-size=1440,900",
 	)
 	when ODIN_OS == .Linux {
 		append(&args,
@@ -617,6 +623,32 @@ AB_SETTLE_JS :: `new Promise((res) => {
   };
   tick();
 })`
+
+// Installed in headless agent tabs before page scripts run so sites do not
+// flag standard headless Chromium fingerprints (`navigator.webdriver`, missing
+// `window.chrome`, empty `navigator.languages`).
+AB_STEALTH_JS :: `(() => {
+  try {
+    Object.defineProperty(Navigator.prototype, 'webdriver', { get: () => undefined, configurable: true });
+  } catch {}
+  try {
+    if (!window.chrome) Object.defineProperty(window, 'chrome', { value: { runtime: {} }, configurable: true });
+    else if (!window.chrome.runtime) window.chrome.runtime = {};
+  } catch {}
+  try {
+    if (!navigator.languages || navigator.languages.length === 0) {
+      Object.defineProperty(Navigator.prototype, 'languages', { get: () => ['en-US', 'en'], configurable: true });
+    }
+  } catch {}
+  try {
+    if (navigator.permissions && navigator.permissions.query) {
+      const origQuery = navigator.permissions.query.bind(navigator.permissions);
+      navigator.permissions.query = (p) => (p && p.name === 'notifications' && typeof Notification !== 'undefined')
+        ? Promise.resolve({ state: Notification.permission })
+        : origQuery(p);
+    }
+  } catch {}
+})()`
 
 // Installed in every document of tabs we open, before page scripts run:
 // counts in-flight fetch/XHR, pending short setTimeouts, and DOM mutation
@@ -1342,6 +1374,80 @@ ab_render_after :: proc(t: ^Ab_Tab, snap: Ab_Snapshot, find: string, max_chars: 
 
 // ── Tool entry points ────────────────────────────────────────────────────────
 
+@(private = "file")
+ab_apply_stealth_and_viewport :: proc(t: ^Ab_Tab, width := AB_DEFAULT_VIEWPORT_W, height := AB_DEFAULT_VIEWPORT_H) {
+	if t == nil || g_ab.attached do return
+	w := clamp(width > 0 ? width : AB_DEFAULT_VIEWPORT_W, 320, 3840)
+	h := clamp(height > 0 ? height : AB_DEFAULT_VIEWPORT_H, 240, 2160)
+	_, _ = ab_call(t, "Emulation.setDeviceMetricsOverride", fmt.tprintf(
+		`{{"width":%d,"height":%d,"deviceScaleFactor":1,"mobile":false}}`, w, h,
+	))
+	if len(g_ab.clean_ua) == 0 && g_ab.port > 0 {
+		if body, _, ok := cdp_http_request("127.0.0.1", g_ab.port, "GET", "/json/version", "", "", 400, context.temp_allocator); ok && len(body) > 0 {
+			if val, perr := json.parse(transmute([]u8)body, allocator = context.temp_allocator); perr == .None {
+				if obj, is_obj := val.(json.Object); is_obj {
+					ua := cdp_json_str(obj, "User-Agent")
+					if len(ua) > 0 {
+						cleaned, _ := strings.replace_all(ua, "HeadlessChrome/", "Chrome/", context.temp_allocator)
+						g_ab.clean_ua = strings.clone(cleaned)
+					}
+				}
+			}
+		}
+	}
+	if len(g_ab.clean_ua) > 0 {
+		_, _ = ab_call(t, "Emulation.setUserAgentOverride", fmt.tprintf(
+			`{{"userAgent":%s,"acceptLanguage":"en-US,en;q=0.9"}}`, ab_json_quote(g_ab.clean_ua),
+		))
+	}
+}
+
+ab_set_viewport :: proc(surface_id: string, width, height: int) -> bool {
+	t := ab_tab_for_surface(surface_id)
+	if t == nil do return false
+	w := clamp(width > 0 ? width : AB_DEFAULT_VIEWPORT_W, 320, 3840)
+	h := clamp(height > 0 ? height : AB_DEFAULT_VIEWPORT_H, 240, 2160)
+	_, ok := ab_call(t, "Emulation.setDeviceMetricsOverride", fmt.tprintf(
+		`{{"width":%d,"height":%d,"deviceScaleFactor":1,"mobile":false}}`, w, h,
+	))
+	return ok
+}
+
+// Evaluates arbitrary JS inside a headless/CDP tab (awaiting promises) and returns JSON-encoded value.
+ab_eval_js :: proc(surface_id: string, expr: string, await_promise := true, allocator := context.allocator) -> (result_json: string, err: string) {
+	t := ab_tab_for_surface(surface_id)
+	if t == nil do return "", fmt.aprintf("tab %s is gone; open the page again with cua_open", surface_id, allocator = allocator)
+	wrapped := fmt.tprintf(
+		`(async () => {{ const __v = await (async () => {{ return (%s); }})(); if (__v === undefined) return 'null'; try {{ return JSON.stringify(__v); }} catch {{ return JSON.stringify(String(__v)); }} }})()`,
+		expr,
+	)
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, `{"expression":`)
+	write_json_string(&sb, wrapped)
+	strings.write_string(&sb, `,"returnByValue":true`)
+	if await_promise do strings.write_string(&sb, `,"awaitPromise":true`)
+	strings.write_byte(&sb, '}')
+	raw, rok := ab_call(t, "Runtime.evaluate", strings.to_string(sb))
+	if !rok do return "", strings.clone("page evaluation failed", allocator)
+	val, perr := json.parse(transmute([]u8)raw, allocator = context.temp_allocator)
+	if perr != .None do return "", strings.clone("invalid CDP response", allocator)
+	root, _ := val.(json.Object)
+	res, _ := root["result"].(json.Object)
+	if exc, has_exc := res["exceptionDetails"].(json.Object); has_exc {
+		emsg := cdp_json_str(exc, "text")
+		if eo, has_eo := exc["exception"].(json.Object); has_eo {
+			if desc := cdp_json_str(eo, "description"); len(desc) > 0 do emsg = desc
+		}
+		if len(emsg) == 0 do emsg = "JavaScript exception"
+		return "", strings.clone(emsg, allocator)
+	}
+	if v, ok := ab_eval_value(raw); ok {
+		return strings.clone(len(v) > 0 ? v : "null", allocator), ""
+	}
+	return strings.clone("null", allocator), ""
+}
+
 // Opens `url` in a new tab of the agent browser, waits for it to load and
 // settle, and returns its snapshot.
 ab_open :: proc(url: string, find: string, max_chars: int, allocator := context.allocator) -> (text: string, surface_id: string, err: string) {
@@ -1365,17 +1471,20 @@ ab_open :: proc(url: string, find: string, max_chars: int, allocator := context.
 	if sl := strings.last_index_byte(tid, '/'); sl >= 0 do tid = tid[sl + 1:]
 	t := ab_tab_register(tid, info.ws_url, true)
 
-	// Connect tab without a redundant Page.enable RTT, then pipeline
-	// Page.enable + Page.addScriptToEvaluateOnNewDocument + Page.navigate in ONE RTT!
+	// Connect tab without a redundant Page.enable RTT, apply 1440x900 viewport & stealth
+	// override on headless tabs, then pipeline Page.enable + init scripts + Page.navigate!
 	if !ab_tab_connect_ex(t, false) do return "", t.surface_id, "could not connect to browser tab"
 
 	init_src := AB_PENDING_JS
+	if !g_ab.attached {
+		ab_apply_stealth_and_viewport(t)
+		init_src = fmt.tprintf("%s;\n%s", AB_STEALTH_JS, init_src)
+	}
 	install_cursor := !cdp_cursor_disabled()
 	if install_cursor {
-		init_src = fmt.tprintf("%s;\n%s", AB_PENDING_JS, CDP_CURSOR_HELPER_JS)
+		init_src = fmt.tprintf("%s;\n%s", init_src, CDP_CURSOR_HELPER_JS)
 	}
 	init_params := fmt.tprintf(`{{"source":%s}}`, ab_json_quote(init_src))
-
 	if len(url) > 0 && url != "about:blank" {
 		u := ab_normalize_url(url)
 		nsb: strings.Builder
@@ -1487,11 +1596,11 @@ ab_observe :: proc(surface_id: string, mode: string, find: string, max_chars: in
 			_, _ = ab_eval(t, `(() => { const h = document.getElementById('__diri_som'); if (h) h.remove(); return ''; })()`)
 		}
 		dims, dok := ab_eval(t, `innerWidth + 'x' + innerHeight`)
-		w, h := 1280, 900
+		w, h := AB_DEFAULT_VIEWPORT_W, AB_DEFAULT_VIEWPORT_H
 		if dok {
 			if x := strings.index_byte(dims, 'x'); x > 0 {
-				w = strconv.parse_int(dims[:x]) or_else 1280
-				h = strconv.parse_int(dims[x + 1:]) or_else 900
+				w = strconv.parse_int(dims[:x]) or_else AB_DEFAULT_VIEWPORT_W
+				h = strconv.parse_int(dims[x + 1:]) or_else AB_DEFAULT_VIEWPORT_H
 			}
 		}
 		scale := min(1.0, 800.0 / f64(max(w, 1)))
@@ -1672,13 +1781,26 @@ ab_act :: proc(surface_id: string, actions: []Action, find: string, max_chars: i
 	t0 := time.tick_now()
 	executed := 0
 	step_err := ""
-	url_before := t.last_url
+	url_before := strings.clone(t.last_url, context.temp_allocator)
 	watch_dl := false
 	if !fast_batch && fast_path != .Guard {
 		for act in actions {
 			#partial switch _ in act {
 			case Act_Click, Act_Key, Act_Goto: watch_dl = true
 			}
+		}
+	}
+	// Clear prior dialog notice and snapshot open page targets before the batch so
+	// async popups (`target="_blank"`, `window.open`), dialogs, and downloads surface as signals.
+	delete(t.conn.last_dialog_type)
+	delete(t.conn.last_dialog_msg)
+	t.conn.last_dialog_type = ""
+	t.conn.last_dialog_msg = ""
+	tabs_before := make(map[string]bool, 16, context.temp_allocator)
+	port := g_ab.port > 0 ? g_ab.port : ab_find_running()
+	if watch_dl && port > 0 {
+		for ti in cdp_list_tabs(port, context.temp_allocator) {
+			tabs_before[ti.id] = true
 		}
 	}
 	dl_before: map[string]i64
@@ -1748,6 +1870,9 @@ ab_act :: proc(surface_id: string, actions: []Action, find: string, max_chars: i
 	snap, ok := ab_snapshot(t)
 	if !ok do return "", "could not read the page after the steps"
 
+	if snap.url != url_before {
+		t.seen_log_count = 0
+	}
 	body := ab_render_after(t, snap, find, max_chars, snap.url != url_before, context.temp_allocator)
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
@@ -1758,9 +1883,36 @@ ab_act :: proc(surface_id: string, actions: []Action, find: string, max_chars: i
 		strings.write_byte(&sb, '\n')
 	}
 	if len(step_err) > 0 do fmt.sbprintf(&sb, "stopped: %s\n", step_err)
+	// Async steering signals: dialog, popup/new tab, navigation, downloads, new console/net errors.
+	if len(t.conn.last_dialog_type) > 0 {
+		fmt.sbprintf(&sb, "signal: dialog (%s): %q\n", t.conn.last_dialog_type, t.conn.last_dialog_msg)
+	}
+	if watch_dl && port > 0 {
+		for ti in cdp_list_tabs(port, context.temp_allocator) {
+			if tabs_before[ti.id] do continue
+			ntid := ti.ws_url
+			if sl := strings.last_index_byte(ntid, '/'); sl >= 0 do ntid = ntid[sl + 1:]
+			nt := ab_tab_register(ntid, ti.ws_url, true)
+			fmt.sbprintf(&sb, "signal: opened_tab: %s | %s | %s\n", nt.surface_id, ti.title, ti.app_or_url)
+		}
+	}
+	if len(url_before) > 0 && len(snap.url) > 0 && snap.url != url_before {
+		fmt.sbprintf(&sb, "signal: navigated: %s -> %s\n", url_before, snap.url)
+	}
 	if watch_dl {
 		for dl in cua_downloads_diff(dl_before, context.temp_allocator) {
-			fmt.sbprintf(&sb, "downloaded: %s (%s)\n", dl.path, cua_format_size(dl.size))
+			fmt.sbprintf(&sb, "signal: downloaded: %s (%s)\n", dl.path, cua_format_size(dl.size))
+		}
+	}
+	if log_cnt_s, lok := ab_eval(t, `(() => { const L = (window.__diriPend && window.__diriPend.logs) || []; return L.length + ',' + L.filter(x => x.kind === 'error' || x.kind === 'net').length; })()`); lok {
+		if comma := strings.index_byte(log_cnt_s, ','); comma > 0 {
+			total_l := strconv.parse_int(log_cnt_s[:comma]) or_else 0
+			err_l := strconv.parse_int(log_cnt_s[comma + 1:]) or_else 0
+			if total_l > t.seen_log_count && err_l > 0 {
+				delta := total_l - t.seen_log_count
+				fmt.sbprintf(&sb, "signal: %d new console/network event(s) (%d error/net total; observe mode:\"console\" to inspect)\n", delta, err_l)
+			}
+			t.seen_log_count = total_l
 		}
 	}
 	strings.write_string(&sb, body)
@@ -3083,6 +3235,7 @@ ab_shutdown :: proc() {
 	}
 	delete(g_ab.tabs)
 	g_ab.tabs = nil
+	delete(g_ab.clean_ua)
 
 	if port > 0 && !g_ab.attached && !coord_browser_has_other_clients(profile) && (g_ab.browser_conn.open || ab_alive(port)) {
 		busy := false

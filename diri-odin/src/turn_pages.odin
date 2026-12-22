@@ -307,6 +307,8 @@ turn_pages_head_only :: proc(m: ^Store_Message) -> bool {
 	return turn_pages_folds(m) && (m.worked_secs > 0 && len(m.text) > 0 && m.text != STEERED_TEXT || m.text == TURN_STOPPED_TEXT)
 }
 
+turn_stopped_word :: proc(loc: Locale) -> string {return tp_say(loc, "Stopped", "Detenido", "已停止")}
+
 // What a finished reply's line says, "" for "Worked for".
 turn_pages_head_words :: proc(m: ^Store_Message, loc: Locale) -> string {
 	if m.text != TURN_STOPPED_TEXT do return ""
@@ -447,7 +449,10 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 	if len(text) != g.text_len do g.text_len, g.text_at = len(text), g_frame_now
 	if phase != .Done || g.leaf || was != .Done do tp_build(live, m, text, app)
 	if phase != .Done {
+		media := g_media
+		g_media = media_chat(live) // its pictures are as tall here as where they are drawn (media_paths.odin)
 		g.text_h = len(text) > 0 ? words_layout_or_draw_metal(nil, text, phase == .Live, 0, 0, rw, sm, th, false, "", "", 0, 0, true) : 0
+		g_media = media
 	}
 
 	// Who stands in front.
@@ -1037,7 +1042,7 @@ turn_pages_h :: proc() -> f32 {
 // chat, so nothing they read moves. `after`: something else is drawn below it.
 turn_pages_floor :: proc(app: ^App_State, live: ^Store_Thread, mi: int, total: f32) -> f32 {
 	if !tp_is_bound(live, mi) || g.phase == .Off do return total
-	if len(live.last_error) > 0 || limit_banner_h(live) > 0 || live.turn_resume.status != .None || len(live.setup_cards) > 0 {
+	if len(live.last_error) > 0 || limit_banner_h(live) > 0 || turn_resume_banner_shown(live) || len(live.setup_cards) > 0 {
 		g.floor_h = 0
 		return total
 	}
@@ -1119,12 +1124,14 @@ turn_pages_head :: proc(app: ^App_State, live: ^Store_Thread, loc: Locale) -> (s
 		return fmt.tprintf(tp_say(loc, "Connection lost. Trying again in %s.", "Sin conexión. Nuevo intento en %s.", "连接已断开，%s 后重试。"), tp_dur(in_s)), .Try_Now
 	case .Stopped:
 		act := len(live.last_error) == 0 && live.turn_resume.status != .Paused ? Tp_Act.Resume : .None
+		if len(live.last_error) == 0 && live.turn_resume.status == .Paused && !live.turn_resume.dismissed do return turn_resume_banner_text(loc, &live.turn_resume), .Resume
 		w := m != nil ? m.worked_secs : 0
 		if w <= 0 do return tp_say(loc, "Stopped", "Detenido", "已停止"), act
 		return fmt.tprintf(tp_say(loc, "Stopped after %s", "Detenido tras %s", "%s 后停止"), tp_dur(w)), act
 	}
-	if secs == 0 do return tp_say(loc, "Working", "Trabajando", "正在工作"), .None
-	return fmt.tprintf(tp_say(loc, "Working for %s", "Trabajando desde hace %s", "已工作 %s"), tp_dur(secs)), .None
+	say := secs == 0 ? tp_say(loc, "Working", "Trabajando", "正在工作") : fmt.tprintf(tp_say(loc, "Working for %s", "Trabajando desde hace %s", "已工作 %s"), tp_dur(secs))
+	if again := turn_resume_head_words(loc, live); len(again) > 0 do say = fmt.tprintf("%s · %s", say, again) // turn_resume.odin
+	return say, .None
 }
 
 // The line and the pages. The words of the front page are the caller's to draw, in `box`.

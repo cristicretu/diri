@@ -4780,6 +4780,42 @@ const OPS = {
     return { tab: tab.id, logs: logs || [] };
   },
 
+  async eval(msg) {
+    const tab = await usableTab(msg);
+    const expr = String(msg.expr || "null");
+    const wrapped = `(async () => { const __v = await (async () => { return (${expr}); })(); if (__v === undefined) return "null"; try { return JSON.stringify(__v); } catch { return JSON.stringify(String(__v)); } })()`;
+    await attach(tab.id);
+    try {
+      const res = await cdp(tab.id, "Runtime.evaluate", {
+        expression: wrapped,
+        returnByValue: true,
+        awaitPromise: true,
+      });
+      if (res && res.exceptionDetails) {
+        const d = (res.exceptionDetails.exception && res.exceptionDetails.exception.description) || res.exceptionDetails.text || "JavaScript exception";
+        throw fail("eval_error", d);
+      }
+      const val = res && res.result && typeof res.result.value === "string" ? res.result.value : "null";
+      return { tab: tab.id, value: val };
+    } finally {
+      scheduleDetach(tab.id);
+    }
+  },
+
+  async set_viewport(msg) {
+    const tab = await usableTab(msg);
+    const width = Math.max(320, Math.min(3840, Number(msg.width) || 1440));
+    const height = Math.max(240, Math.min(2160, Number(msg.height) || 900));
+    await attach(tab.id);
+    await cdp(tab.id, "Emulation.setDeviceMetricsOverride", {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    return { tab: tab.id, width, height };
+  },
+
   async act(msg) {
     const tab = await usableTab(msg);
     const s = await state();

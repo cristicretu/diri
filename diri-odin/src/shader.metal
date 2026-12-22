@@ -999,29 +999,32 @@ static inline float4 diri_shade(
         return tex * (cov * in.color.a);
     }
 
-    // Kind 3: Rounded-corner RGBA Image Preview (async-decoded into 4096x4096 RGBA atlas)
+    // Kind 3: Rounded-corner RGBA Image Preview (async-decoded into the RGBA atlas)
     if (in.kind > 2.5) {
         float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
         float aa = max(fwidth(d), 0.5);
-        float2 fw = fwidth(in.uv);
+        float2 atlas_sz = float2(img_atlas.get_width(), img_atlas.get_height());
+        // Places are fractions of the full 4096 (IMG_ATLAS_SIZE); the texture is smaller until it fills.
+        float2 grown = 4096.0 / atlas_sz;
+        float2 uv = in.uv * grown;
+        float2 fw = fwidth(uv);
         float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
         if (cov < 0.002) discard_fragment();
-        float2 atlas_sz = float2(img_atlas.get_width(), img_atlas.get_height());
         float2 fp = fw * atlas_sz;
         float4 tex;
         if (max(fp.x, fp.y) > 1.25) {
             float2 half_px = 0.5 / atlas_sz;
-            float2 uv_min = in.uv_bounds.xy + half_px;
-            float2 uv_max = max(uv_min, in.uv_bounds.zw - half_px);
+            float2 uv_min = in.uv_bounds.xy * grown + half_px;
+            float2 uv_max = max(uv_min, in.uv_bounds.zw * grown - half_px);
             float2 o = fw * 0.25;
             tex = 0.25 * (
-                img_atlas.sample(img_samp, clamp(in.uv + float2(-o.x, -o.y), uv_min, uv_max)) +
-                img_atlas.sample(img_samp, clamp(in.uv + float2( o.x, -o.y), uv_min, uv_max)) +
-                img_atlas.sample(img_samp, clamp(in.uv + float2(-o.x,  o.y), uv_min, uv_max)) +
-                img_atlas.sample(img_samp, clamp(in.uv + float2( o.x,  o.y), uv_min, uv_max))
+                img_atlas.sample(img_samp, clamp(uv + float2(-o.x, -o.y), uv_min, uv_max)) +
+                img_atlas.sample(img_samp, clamp(uv + float2( o.x, -o.y), uv_min, uv_max)) +
+                img_atlas.sample(img_samp, clamp(uv + float2(-o.x,  o.y), uv_min, uv_max)) +
+                img_atlas.sample(img_samp, clamp(uv + float2( o.x,  o.y), uv_min, uv_max))
             );
         } else {
-            tex = img_atlas.sample(img_samp, in.uv);
+            tex = img_atlas.sample(img_samp, uv);
         }
         float a = tex.a * in.color.a * cov;
         float3 pm = tex.rgb * a;

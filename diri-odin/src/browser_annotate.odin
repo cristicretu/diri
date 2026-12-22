@@ -511,16 +511,23 @@ annot_key :: proc(ev: Event) -> bool {
 		}
 	}
 	if !g.writing do return ev.kind != .Key_Down // letters go nowhere; other shortcuts still work
-	if ev.kind == .Key_Down && cmd {
-		#partial switch ev.key {
-		case .V:
-			buf: [ANNOT_TEXT_MAX]u8
-			n := diri_os_clipboard_get(raw_data(buf[:]), i32(len(buf)))
-			if n > 0 && g.field.len < ANNOT_TEXT_MAX do _ = field_append_text(&g.field, browser_sanitize_inline(string(buf[:n]), ANNOT_TEXT_MAX), false)
+	if ev.kind == .Key_Down {
+		if ecmd := edit_cmd_from_key(ev.key, ev.mods); ecmd != .None {
+			if ecmd == .Paste || ecmd == .Paste_Inline {
+				buf: [ANNOT_TEXT_MAX]u8
+				n := diri_os_clipboard_get(raw_data(buf[:]), i32(len(buf)))
+				if n > 0 && g.field.len < ANNOT_TEXT_MAX do _ = field_append_text(&g.field, browser_sanitize_inline(string(buf[:n]), ANNOT_TEXT_MAX), false)
+			} else if ecmd != .Undo && ecmd != .Redo {
+				_, _ = edit_field_apply(&g.field, ecmd, false, nil, 0)
+			}
 			return true
-		case .A, .Left, .Right, .Backspace:
-		case:
-			return false
+		}
+		if cmd {
+			#partial switch ev.key {
+			case .Left, .Right, .Backspace, .Delete, .Home, .End:
+			case:
+				return false
+			}
 		}
 	}
 	if ev.kind == .Text && g.field.len + int(ev.text_len) > ANNOT_TEXT_MAX do return true

@@ -118,7 +118,8 @@ group_settle_child_turn :: proc(s: ^Store_State, child_id: string, text: string,
 	// An agent tagged it: that agent gets the reply, or the failure. The person's own tags only show.
 	// Words from the person went into work its parent gave it: what came of that is still the parent's.
 	asked := m.mention.reply_to_sender != "You" || (m.mention.direct && s.threads[ci].turn_by == s.threads[ci].parent_id)
-	m.mention.relay = asked && (len(strings.trim_space(text)) > 0 || len(err) > 0)
+	reported := fam_turn_reported(&s.threads[ci], s.threads[ci].parent_id)
+	m.mention.relay = asked && !reported && (len(strings.trim_space(text)) > 0 || len(err) > 0)
 	s.threads[pi].updated_at = diri_now_unix()
 	return true
 }
@@ -299,11 +300,11 @@ daemon_relay_pump :: proc(d: ^Daemon) {
 	}
 }
 
-// Who a relay turn runs as: the chat's model, at the effort its process runs at, if one is up (the
-// app keeps the person's choice); else the CLI's.
+// Who a relay turn runs as: the chat's model, at the effort its process runs at, if one is up (a
+// level picked since is for the person's next message); else the chat's own.
 @(private = "file")
 group_relay_spec :: proc(d: ^Daemon, th: ^Store_Thread) -> Model_Spec {
-	spec := model_spec_by_id(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID)
+	spec := chat_spec(th) // chat_effort.odin
 	if ji := daemon_find_job(d, th.id); ji >= 0 do spec.effort = d.jobs[ji].live.effort
 	return spec
 }
@@ -413,7 +414,7 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 	}
 	posted_prompt := false
 	if main_too {
-		posted_prompt = .Queue != daemon_submit(d, pidx, model_spec_by_id(parent_model), prompt, req_cwd, atts, send_wants_steer())
+		posted_prompt = .Queue != daemon_submit(d, pidx, chat_spec(&d.state.threads[pidx]), prompt, req_cwd, atts, send_wants_steer())
 		pidx = store_find_thread(&d.state, parent_id_owned)
 	}
 	result_sid := parent_id_owned
@@ -431,7 +432,8 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 		cli_prompt: string,
 	}
 	launches := make([dynamic]Launch, 0, len(specs), context.temp_allocator)
-	for spec in specs {
+	for target in specs {
+		spec := target
 		if main_too && spec.id == parent_model do continue
 		// Reuse this parent's child for the model, else spawn an indented child.
 		cidx := -1
@@ -439,6 +441,7 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 			if et.parent_id == parent_id_owned && et.model_id == spec.id { cidx = ei; break }
 		}
 		is_new := cidx < 0
+		if !is_new && !has_req_effort && spec.effort == .Default do spec.effort = chat_effort(&d.state.threads[cidx], spec) // chat_effort.odin
 		if is_new {
 			d.next_seq += 1
 			handle := mention_canonical_handle(spec, context.temp_allocator)

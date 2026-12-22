@@ -281,7 +281,7 @@ test_gemini_model_banner :: proc(t: ^testing.T) {
 	th.last_error = "NOT_FOUND (code 404): Requested entity was not found."
 	for loc in Locale {
 		b := gemini_banner(th, comp, 36, loc)
-		testing.expect(t, b.card.y + b.card.h == comp.y - 36 - 8)
+		testing.expect(t, b.card.y + b.card.h == comp.y - 36 - CHAT_NOTICE_GAP)
 		testing.expect(t, b.change.w > 0 && b.change.x + b.change.w <= comp.x + comp.w)
 	}
 	th.messages[0].model_id = "claude-opus-5-5"

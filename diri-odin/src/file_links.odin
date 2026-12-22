@@ -3,7 +3,8 @@ package diri
 // Links to files in chats and terminals: `src/app.ts:42`, `Foo.m:23:5`, `README.md`,
 // `/abs/path.c:7`, `~/x.md`, `src/app.ts#L42`, file:// URLs and Markdown links to relative paths.
 // On Windows also `C:\x\app.ts:42:7` and `C:/x/app.ts`, the way agents there print them.
-// Clicking one opens the file in the Files pane at that line (terminals: ⌘-click, like URLs).
+// Clicking one opens the file (terminals: ⌘-click, like URLs); file_open.odin says where, and text
+// opens in the Files pane at that line.
 //
 // Detection is a pure byte scan (it runs on words being drawn); a bare name with no folder counts
 // in prose only with a line number ("Foo.m:23"), so "e.g." and "v1.2" stay text. Resolution happens
@@ -321,15 +322,16 @@ File_Link_Fallback :: enum u8 {
 // Opens a link target ("diri-file:x:12", "file:///a/b", or a relative path) from a session whose
 // folder is `base`. Returns false when it is not a file reference at all. Finding the file runs
 // git (slow to start on Windows), so it happens on a background thread and the file opens when it
-// is found; when it is not, `fallback` runs.
-file_link_open :: proc(app: ^App_State, url, base: string, fallback := File_Link_Fallback.None, mods: u32 = 0) -> bool {
+// is found; when it is not, `fallback` runs. `act`: what to do with the file instead of opening it;
+// `from`: the link, in a chat that scrolls, for a picture to grow out of.
+file_link_open :: proc(app: ^App_State, url, base: string, fallback := File_Link_Fallback.None, mods: u32 = 0, act := File_Act.Open, from := Rect{}) -> bool {
 	ref, ok := fl_link_ref(url)
 	if !ok do return false
 	// The same link clicked again while it is being looked for: one search is enough.
-	if g_fl.busy && g_fl.busy_url == url && g_fl.busy_base == base do return true
+	if act == .Open && g_fl.busy && g_fl.busy_url == url && g_fl.busy_base == base do return true
 	g_fl.gen += 1
 	j := fl_job_new(app, url, base, ref, fallback, mods)
-	j.gen = g_fl.gen
+	j.gen, j.act, j.from = g_fl.gen, act, from
 	fl_busy_set(url, base)
 	fl_dispatch(j)
 	return true
@@ -341,7 +343,7 @@ file_link_open_now :: proc(app: ^App_State, url, base: string) -> bool {
 	if !ok do return false
 	abs := file_ref_resolve(ref.path, base)
 	if len(abs) == 0 do return false
-	if file_opens_externally(abs, ref.line) do return file_open_external(abs)
+	if as := file_open_as(abs, ref.line); as != .Files do return file_open_shown(app, abs, as, {})
 	root, rel := fl_files_root(abs)
 	return fl_open_in_files(app, root, rel, ref.line, ref.col)
 }
@@ -403,6 +405,8 @@ Fl_Job :: struct {
 	line, col:   i32,
 	fallback:    File_Link_Fallback,
 	mods:        u32,
+	act:         File_Act,
+	from:        Rect,
 	agent:       [64]u8, // the session clicked in: the Files pane opens only while it is in front
 	agent_len:   int,
 	// Results, heap.
@@ -410,7 +414,7 @@ Fl_Job :: struct {
 	search_root: string,
 	search_p:    string,
 	has_top:     bool,
-	root, rel:   string, // Files root and the path under it (not for files that open externally)
+	root, rel:   string, // Files root and the path under it (only for files that open there)
 }
 
 @(private = "file")
@@ -458,6 +462,11 @@ fl_job_free :: proc(j: ^Fl_Job) {
 	free(j, h)
 }
 
+@(private = "file")
+fl_needs_root :: proc(j: ^Fl_Job) -> bool {
+	return j.act == .Open && file_open_as(j.abs, j.line) == .Files
+}
+
 // One background step. Touches only the job.
 @(private = "file")
 fl_job_step :: proc(j: ^Fl_Job) {
@@ -473,7 +482,7 @@ fl_job_step :: proc(j: ^Fl_Job) {
 		fl_set(&j.abs, fl_unique_suffix(j.search_root, paths, j.search_p))
 	case .Root:
 	}
-	if len(j.abs) > 0 && !file_opens_externally(j.abs, j.line) {
+	if len(j.abs) > 0 && fl_needs_root(j) {
 		root, rel := fl_files_root(j.abs)
 		fl_set(&j.root, root)
 		fl_set(&j.rel, rel)
@@ -486,7 +495,7 @@ fl_job_next :: proc(j: ^Fl_Job) -> bool {
 	if j.stage != .Resolve || len(j.abs) > 0 || len(j.search_root) == 0 do return false
 	if paths, loaded := fl_index_paths(j.search_root); loaded {
 		fl_set(&j.abs, fl_unique_suffix(j.search_root, paths, j.search_p))
-		if len(j.abs) == 0 || file_opens_externally(j.abs, j.line) do return false
+		if len(j.abs) == 0 || !fl_needs_root(j) do return false
 		j.stage = .Root
 		return true
 	}
@@ -545,13 +554,17 @@ fl_job_land :: proc(app: ^App_State, j: ^Fl_Job) {
 		}
 		return
 	}
-	if file_opens_externally(j.abs, j.line) {
-		_ = file_open_external(j.abs)
+	if j.act != .Open {
+		file_act_run(j.act, j.abs)
 		return
 	}
 	// Another session came to the front (or this one closed) while the file was looked for.
 	src := app.active_agent
 	if src < 0 || src >= app.agent_count || agent_id(&app.agents[src]) != string(j.agent[:j.agent_len]) do return
+	if as := file_open_as(j.abs, j.line); as != .Files {
+		_ = file_open_shown(app, j.abs, as, j.from, scrolls = true)
+		return
+	}
 	_ = fl_open_in_files(app, j.root, j.rel, j.line, j.col)
 }
 
@@ -770,7 +783,7 @@ fl_test_stepped_matches_sync :: proc(t: ^testing.T, repo, sub, abs: string) {
 			want := file_ref_resolve(c.path, c.base)
 			abs_got, root, rel := fl_resolve_stepped_for_test(c.path, c.base)
 			testing.expectf(t, abs_got == want, "%q from %q (index %v): %q, want %q", c.path, c.base, with_index, abs_got, want)
-			if len(want) == 0 || file_opens_externally(want) {
+			if len(want) == 0 || file_open_as(want) != .Files {
 				testing.expectf(t, len(root) == 0 && len(rel) == 0, "%q: no Files root (%q %q)", c.path, root, rel)
 				continue
 			}
@@ -793,19 +806,7 @@ fl_test_capture_external :: proc(abs_path: string) {
 }
 
 @(test)
-test_file_opens_externally :: proc(t: ^testing.T) {
-	testing.expect(t, file_opens_externally("cinema_studio.html"), "html opens externally")
-	testing.expect(t, file_opens_externally("launch-video/v2/index.HTM"), "uppercase htm opens externally")
-	testing.expect(t, !file_opens_externally("cinema_studio.html", 42), "html with line opens in editor")
-	testing.expect(t, file_opens_externally("launch-video/out/diri-launch-x.mp4"), "mp4 opens externally")
-	testing.expect(t, file_opens_externally("clips/demo.MOV", 1), "video always opens externally")
-	testing.expect(t, file_opens_externally("a\\b\\demo.webm"), "windows separator video")
-	testing.expect(t, !file_opens_externally("src/app.ts"), "TypeScript .ts stays in editor")
-	testing.expect(t, !file_opens_externally("src/main.odin"), "code stays in editor")
-	testing.expect(t, !file_opens_externally("assets/logo.png"), "image stays in preview")
-	testing.expect(t, !file_opens_externally(".html"), "dotfile without basename does not match")
-	testing.expect(t, !file_opens_externally("a.html/readme.txt"), "dir named .html does not match")
-
+test_file_links_open_outside :: proc(t: ^testing.T) {
 	repo := cp_test_make_repo("ext-links")
 	if len(repo) == 0 {
 		testing.expect(t, false, "git repo setup failed")
@@ -815,7 +816,7 @@ test_file_opens_externally :: proc(t: ^testing.T) {
 	_ = os.make_directory_all(fmt.tprintf("%s/v2", repo))
 	_ = os.make_directory_all(fmt.tprintf("%s/out", repo))
 	_ = os.write_entire_file(fmt.tprintf("%s/v2/cinema_studio.html", repo), transmute([]u8)string("<!doctype html>\n<h1>hi</h1>\n"))
-	_ = os.write_entire_file(fmt.tprintf("%s/out/diri-launch-x.mp4", repo), []u8{0, 0, 0, 0x18, 'f', 't', 'y', 'p'})
+	_ = os.write_entire_file(fmt.tprintf("%s/out/diri-launch-x.webm", repo), []u8{0, 0, 0, 0x18, 'f', 't', 'y', 'p'})
 
 	sync.mutex_lock(&g_dterm_test_mu) // swaps file_open_external_hook
 	defer sync.mutex_unlock(&g_dterm_test_mu)
@@ -829,12 +830,12 @@ test_file_opens_externally :: proc(t: ^testing.T) {
 	app := new(App_State)
 	defer free(app)
 	g_fl_test_ext_len = 0
-	testing.expect(t, file_link_open_now(app, "diri-file:cinema_studio.html", repo), "html link opens externally")
+	testing.expect(t, file_link_open_now(app, "diri-file:cinema_studio.html", repo), "html with no session to open beside opens externally")
 	testing.expect(t, strings.has_suffix(string(g_fl_test_ext_opened[:g_fl_test_ext_len]), "/v2/cinema_studio.html"), "html path sent to default app")
 
 	g_fl_test_ext_len = 0
-	testing.expect(t, file_link_open_now(app, "diri-file:diri-launch-x.mp4", repo), "mp4 link opens externally")
-	testing.expect(t, strings.has_suffix(string(g_fl_test_ext_opened[:g_fl_test_ext_len]), "/out/diri-launch-x.mp4"), "mp4 path sent to default app")
+	testing.expect(t, file_link_open_now(app, "diri-file:diri-launch-x.webm", repo), "a video Diri can't play opens externally")
+	testing.expect(t, strings.has_suffix(string(g_fl_test_ext_opened[:g_fl_test_ext_len]), "/out/diri-launch-x.webm"), "its path sent to default app")
 
 	// Explicit line number in HTML does not launch externally (attempts Files pane instead).
 	g_fl_test_ext_len = 0

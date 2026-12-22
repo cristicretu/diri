@@ -45,6 +45,30 @@ until they are measured on screen.
 
 This table is from 2026-12-08. "ADEMark scorecard" below is newer and covers every ADEMark test.
 
+## Memory and CPU with 205 chats (2026-12-22)
+
+The owner's app (2.0.17, one 2056x1290 pt window, 205 chats, three working) had a footprint of 679 MB and a
+peak of 984 MB. Read-only `footprint`, `heap`, `leaks --referenceTree` and `sample`, with the
+release's own symbols, named what this round cut. M4 Max, headless, built `-o:speed`:
+
+| | Before | After |
+|---|---|---|
+| Image atlas, one icon drawn by the GPU, 3 s at rest | 95.7 MB | 35.2 MB |
+| App on a private daemon, 5 MB state of 205 chats (5 paired runs) | 55-57 MB | 47-48 MB |
+| `--bench stream`, streaming chat, 205 chats, main-thread CPU (6 interleaved runs) | 21.8 ms/s | 13.1 ms/s |
+| `--bench hotpath`, still frame, 40 / 200 / 800 sessions | 0.041 / 0.106 / 0.345 ms | 0.038 / 0.059 / 0.133 ms |
+
+- The Mac's image atlas was 4096x4096 (64 MB) from the first image. It starts at 1024 and doubles
+  when full, as on Linux and Windows. An atlas that fills still reaches 64 MB.
+- The window's scratch arena takes pages, as the daemon's does: `malloc` kept every freed block.
+- The daemon client's receive buffer (16 MB live, grown by the first snapshot) is let go once read.
+- A closed Changes pane no longer pins a diff past the 24 MB budget (diff_cache_budget.odin).
+- The read-aloud tracker held 128 chats. With more, every chat missed on every frame and moved
+  12 KB, and no reply was ever read aloud.
+
+Not cut: about 225 MB of GPU driver memory while frames run (round 5) and 83 MB of drawables. The
+saving on the owner's live window is not measured yet.
+
 ## On screen (2026-12-11)
 
 `scripts/bench/window.py` drives "Diri Bench.app", a separate copy with a real window, and times each
@@ -784,6 +808,31 @@ Switching the daemon to another build with 500 agents writing: 66 ms, nothing lo
 | An agent lists the schedules | fails: "Diri didn't answer" | 0.1 ms |
 | `--daemon-status` (ms) | 1,152 | 6.3 |
 | 70 MB of history | can't connect | opens in 16 ms (one run of 3) |
+
+## The usage scan at launch (2026-12-22)
+
+The totals behind "Today" come from 30 days of transcripts. Between scans the app read only what was new, but
+each launch started from nothing, and so did midnight and the daily price list. Measured on a copy of the
+owner's history: 14 GB on disk, 120,996 turns, 12 models, Apple M4 Max, other agents building.
+
+| | Before | After |
+|---|---|---|
+| Usage ready after a launch | 5.4 s (4.8 to 8.2, 5 runs); 8.3 and 10.5 s on the live folders | **0.07 s** (0.066 to 0.072, 5 runs) |
+| The first scan after midnight | as a launch | **0.04 to 0.23 s** on 27 of 30 days; the other 3 read everything |
+| Reading everything: the first launch of a build | 5.4 s | **3.1 s** (2.8 to 5.3, 5 runs) |
+
+- The scan's state is kept in `cache/usage-scan.bin` (2.1 MB for this history), written about once per 64 MB of new transcripts
+  (`src/usage_checkpoint.odin`). It has paths, model names, hashes and totals, no text.
+- Midnight moves the kept days along (`usage_inc_roll`). A new price list matters only if it changes a price
+  that was used.
+- Everything is read again for a new build, a changed price, a rewritten or deleted transcript, midnight
+  moving by other than whole days, more than 12 models, and when a reply that was written across a midnight
+  has its first day leave the window.
+- The rest is a faster search for a field in a long line (`index_fast`); it was a third of the scan's CPU.
+- The totals, days, hours and models equal a full scan at a launch and at each of 30 midnights in a row (`same_as_full`).
+
+`HOME=<a copy> diri-odin --bench usage --dir <scratch>` runs it. A repeat scan with nothing new takes 45 ms on
+a quiet Mac and was left alone.
 
 ## Reproduce
 

@@ -1008,5 +1008,5 @@ draw_work_log :: proc(
 // changes the layout.
 step_meta_hash :: proc(metas: []Step_Meta) -> u64 {
 	if len(metas) == 0 do return 0
-	return hash.fnv64a(([^]u8)(raw_data(metas))[:len(metas) * size_of(Step_Meta)])
+	return text_hash(string(([^]u8)(raw_data(metas))[:len(metas) * size_of(Step_Meta)]))
 }

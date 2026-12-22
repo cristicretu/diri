@@ -936,6 +936,7 @@ setup_dispatch_wake :: proc(d: ^Daemon, thread_id, name, kind, slug: string) {
 	prompt := setup_wake_prompt(name, kind, slug, context.temp_allocator)
 	mid := len(th.model_id) > 0 ? th.model_id : (len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID)
 	spec := model_spec_by_id(mid)
+	spec.effort = chat_effort(th, spec) // chat_effort.odin
 	cwd := th.cwd
 	if len(cwd) == 0 && th.group_idx >= 0 && th.group_idx < len(d.state.groups) {
 		cwd = d.state.groups[th.group_idx].path

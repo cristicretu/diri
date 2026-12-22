@@ -112,6 +112,7 @@ Daemon :: struct {
 	next_seq:       i64,
 	quit_requested: bool,
 	sleep:          Sleep_Watch, // sleep_watch.odin
+	look:           Remote_Look, // remote_look.odin
 	exe_path:       string, // realpath of this daemon's binary (daemon_handoff.odin)
 	build_id:       string, // LC_UUID of this daemon's binary
 	journal:        Daemon_Journal, // durable conversation journal (thread_journal.odin)
@@ -680,6 +681,7 @@ build_mention_context_prompt :: proc(
 daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prompt, req_cwd: string, attachments: []string, mention: Message_Mention_Info, open: bool, prompt_at := -1) -> int {
 	delete(th.model_id)
 	th.model_id = strings.clone(spec.id)
+	chat_effort_pin(th, spec) // chat_effort.odin
 	if len(req_cwd) > 0 && th.cwd != req_cwd && !th.cwd_fixed {
 		delete(th.cwd)
 		th.cwd = strings.clone(req_cwd)
@@ -927,6 +929,7 @@ daemon_launch_thread_turn :: proc(
 			}
 		}
 	}
+	if launch_spec.provider == .Claude do claude_mcp_wait_argv(&argv, launch_spec.id, claude_config_dir(), cwd) // claude_startup.odin
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 
 	pid: i32 = -1
@@ -992,6 +995,7 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 		return
 	}
 	launch_spec := claude_modes_spec(model_resolve_for_launch(spec), th) // claude_modes.odin
+	launch_spec.speed = speed_wire_for_model(launch_spec.id, th) // codex_modes.odin
 	agent_defaults_reload()
 	sid := thread_provider_sid(th, launch_spec.provider)
 	// Claude takes the prompt on stdin so AskUserQuestion can be answered (ask_user.odin).
@@ -1082,6 +1086,10 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 			return
 		}
 	}
+	// No level came with it (an older app, the terminal client): the chat's own.
+	if !from_tool && len(json_obj_str(obj, "effort", "")) == 0 {
+		if ti := store_find_thread(&d.state, req_tid); ti >= 0 do spec.effort = chat_effort(&d.state.threads[ti], spec)
+	}
 	journal_daemon_take_send(d, obj) // the app's journal id for this prompt (thread_journal.odin)
 
 	// Ensure thread exists (or create new at front so it appears at top of sidebar!)
@@ -1103,6 +1111,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 			updated_at = diri_now_unix(),
 		}
 		remote_chat_thread_target(&th, obj, nil)
+		chat_effort_daemon_new_thread(&th, obj) // chat_effort.odin
 		approvals_daemon_new_thread(&th, obj) // approvals.odin
 		code_mode_daemon_new_thread(&th, obj) // code_mode.odin
 		claude_modes_daemon_new_thread(&th, obj) // claude_modes.odin
@@ -1125,7 +1134,9 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 
 	// A session writing to the agent that opened it: that agent gets it like a reply, after its
 	// turn, and the person's chat and follow-up queue don't show it as if they had typed it.
-	if !is_new_thread && len(by) > 0 && len(atts) == 0 && !json_obj_bool(obj, "ask_answer", false) && daemon_child_of(d, by, d.state.threads[tidx].id) {
+	// A steer into a running turn goes the way every steer does.
+	cuts_in := from_tool && req_mode == .Steer && agent_send_busy(d, &d.state.threads[tidx])
+	if !cuts_in && !is_new_thread && len(by) > 0 && len(atts) == 0 && !json_obj_bool(obj, "ask_answer", false) && daemon_child_of(d, by, d.state.threads[tidx].id) {
 		to := strings.clone(d.state.threads[tidx].id, context.temp_allocator)
 		from_model := fam_sender_model(by)
 		if ci := store_find_thread(&d.state, by); ci >= 0 do from_model = d.state.threads[ci].model_id
@@ -1218,10 +1229,15 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "set_code_mode": // code_mode.odin
 		code_mode_daemon_handle_op(d, obj)
 
+	case "set_thread_effort": // chat_effort.odin
+		chat_effort_daemon_handle_op(d, obj)
+
 	case "set_claude_mode": // claude_modes.odin
 		claude_modes_daemon_handle_op(d, obj)
 	case "set_codex_persistent": // codex_modes.odin
 		codex_modes_daemon_handle_op(d, obj)
+	case "set_thread_speed":
+		chat_speed_daemon_handle_op(d, obj)
 
 	case "steer_queued": // followup_queue.odin
 		if tidx := store_find_thread(&d.state, json_obj_str(obj, "thread_id", "")); tidx >= 0 {
@@ -1285,6 +1301,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			if ti := store_find_thread(&d.state, tid); ti >= 0 {
 				delete(d.state.threads[ti].model_id)
 				d.state.threads[ti].model_id = strings.clone(spec.id)
+				chat_effort_pin(&d.state.threads[ti], spec) // chat_effort.odin
 			}
 			daemon_save_state(d)
 			daemon_broadcast_state(d)
@@ -1676,6 +1693,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			}
 			th.result_schema = strings.clone(schema)
 		}
+		chat_effort_pin(&th, spec) // chat_effort.odin
 		inject_at(&d.state.threads, 0, th)
 		created_id := strings.clone(d.state.threads[0].id, context.temp_allocator)
 		if len(prompt) > 0 && kind == "chat" {
@@ -1730,17 +1748,25 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		parent_id := json_obj_str(obj, "parent_session_id", "")
 		child_id := json_obj_str(obj, "child_session_id", json_obj_str(obj, "session_id", ""))
 		summary := strings.trim_space(json_obj_str(obj, "summary", ""))
-		if len(summary) > 0 && !fam_report_op(d, parent_id, child_id, summary, obj) {
-			if pi := store_find_thread(&d.state, parent_id); pi >= 0 {
+		status := strings.trim_space(json_obj_str(obj, "status", "done"))
+		delivered := false
+		if len(summary) > 0 {
+			if fam_report_op(d, parent_id, child_id, summary, obj) {
+				delivered = true
+			} else if pi := store_find_thread(&d.state, parent_id); pi >= 0 {
 				sender_mid := DEFAULT_MODEL_ID
-				if ci := store_find_thread(&d.state, child_id); ci >= 0 {
+				ci := store_find_thread(&d.state, child_id)
+				if ci >= 0 {
 					sender_mid = d.state.threads[ci].model_id
 				} else {
 					sender_mid = fam_sender_model(child_id) // a terminal
 				}
 				text := summary
 				if det := strings.trim_space(json_obj_str(obj, "details", "")); len(det) > 0 do text = fmt.tprintf("%s\n\n%s", summary, det)
-				if st := json_obj_str(obj, "status", "done"); st == "blocked" || st == "failed" do text = fmt.tprintf("(%s) %s", st, text)
+				if status == "blocked" || status == "failed" do text = fmt.tprintf("(%s) %s", status, text)
+				if fam_report_status_is_terminal(status) && ci >= 0 && len(d.state.threads[ci].result_schema) > 0 && len(d.state.threads[ci].result) > 0 {
+					text = result_with_reply(&d.state.threads[ci], text)
+				}
 				append(&d.state.threads[pi].messages, Store_Message{
 					from_user = false,
 					model_id  = strings.clone(sender_mid),
@@ -1759,6 +1785,15 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 				d.state.threads[pi].relay_check = true
 				daemon_save_state(d)
 				daemon_broadcast_state(d)
+				delivered = true
+			}
+		}
+		if delivered && fam_report_status_is_terminal(status) {
+			if ci := store_find_thread(&d.state, child_id); ci >= 0 {
+				cth := &d.state.threads[ci]
+				if len(cth.result_schema) == 0 || len(cth.result) > 0 {
+					fam_turn_report_record(cth, parent_id)
+				}
 			}
 		}
 		daemon_send_line(client_fd, `{"ev":"mcp_result","ok":true}`)
@@ -2397,6 +2432,10 @@ daemon_notify_completion_on_finish :: proc(d: ^Daemon, child_id: string, stopped
 	if !th.notify_on_completion || th.notify_completion_sent do return false
 	if len(th.notify_caller_id) == 0 || th.notify_caller_id == th.id do return false
 	if th.limit.resume_at > 0 do return false // paused on usage limit: notify once the resumed run finishes
+	if fam_turn_reported(th, th.notify_caller_id) {
+		th.notify_completion_sent = true
+		return false
+	}
 
 	th.notify_completion_sent = true
 
@@ -2438,7 +2477,7 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 		tidx = store_find_thread(&d.state, job.thread_id)
 		th = &d.state.threads[tidx]
 		msg = &th.messages[job.msg_idx]
-	} else if !(th.notify_completion_sent && th.notify_caller_id == th.parent_id) {
+	} else if !(th.notify_completion_sent && th.notify_caller_id == th.parent_id) && !fam_turn_reported(th, th.parent_id) {
 		if relay, failed := daemon_child_reply_kind(th, job, msg); relay && !job.stopped_by_user && (len(strings.trim_space(msg.text)) > 0 || failed || len(th.result_schema) > 0) {
 		// Untagged: only the parent's agent asked, so only it gets the reply. Nothing is drawn in the
 		// person's chat, and a turn the person ran in the child's own chat isn't sent up at all.
@@ -2503,7 +2542,7 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 	th = &d.state.threads[store_find_thread(&d.state, job.thread_id)]
 	if len(th.parent_id) > 0 do group_relay_check(&d.state, th.parent_id) // group_chat.odin
 	// It answered something one of its children asked: the answer goes back down (group_chat.odin).
-	if by := th.turn_by; !job.stopped_by_user && len(by) > 0 && by != th.parent_id && group_relative(d, th, by) {
+	if by := th.turn_by; !job.stopped_by_user && len(by) > 0 && by != th.parent_id && !fam_turn_reported(th, by) && group_relative(d, th, by) {
 		if txt := strings.trim_space(th.messages[job.msg_idx].text); len(txt) > 0 {
 			group_relay_post(d, strings.clone(by, context.temp_allocator), strings.clone(th.id, context.temp_allocator), strings.clone(th.model_id, context.temp_allocator), strings.clone(txt, context.temp_allocator), .Reply)
 			th = &d.state.threads[store_find_thread(&d.state, job.thread_id)]
@@ -2576,6 +2615,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		}
 		auto_resume_on_finish(th, job, diri_now_unix()) // auto_resume.odin: the agent was killed
 		fam_turn_finished(d, th, job) // term_family.odin: the reply, when a terminal asked for it
+		if th.limit.resume_at == 0 do fam_turn_report_clear(th)
 		// app-server streams context and async questions (codex_server.odin); only exec needs the rollout
 		if job.codex == nil do daemon_usage_on_job_finish(d, th, job.provider)
 		ask_on_job_gone(d, job)
@@ -3090,6 +3130,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		journal_daemon_boot(&d)   // threads missing from state.json come back (thread_journal.odin)
 		_, _, _ = turn_resume_daemon_boot(&d) // turn_resume.odin: reconcile interrupted turns
 		if group_repair_pending(&d.state) > 0 do daemon_save_state(&d) // group_chat.odin
+		if chat_efforts_daemon_boot(&d) do daemon_save_state(&d) // chat_effort.odin
 		for &th in d.state.threads do th.relay_check = group_relay_due(&th) >= 0 // replies owed before the restart
 		ask_daemon_boot(&d)
 		daemon_sched_boot(&d) // schedules_daemon.odin
@@ -3155,6 +3196,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	soon_ms: i32 = -1 // when fleet_flush wants to run again
 	d.fleet.on = true
 	defer d.fleet.on = false
+	remote_look_start(&d) // remote_look.odin
+	defer remote_look_stop(&d)
 	defer keep_awake_set(&d.keep_awake, false) // keep_awake.odin: on this thread, where it was taken
 
 	for !d.quit_requested {
@@ -3198,6 +3241,11 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			mcpx_slot = len(poll_fds)
 			append(&poll_fds, mfd)
 		}
+		look_slot := -1
+		if d.look.net_fd >= 0 { // remote_look.odin
+			look_slot = len(poll_fds)
+			append(&poll_fds, d.look.net_fd)
+		}
 		nfds := i32(len(poll_fds))
 		w_start := len(poll_fds) // agent stdin waiting to be written, at the end (daemon_out.odin)
 		daemon_stdin_poll_fds(&poll_fds)
@@ -3210,6 +3258,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if greet_ms := daemon_greet_tick(&d); greet_ms >= 0 do timeout_ms = min(timeout_ms, greet_ms) // daemon_greet.odin
 		daemon_out_poll(&d, poll_fds[:], c_start, timeout_ms, poll_ready[:], w_start) // daemon_out.odin
 		daemon_sleep_tick(&d, diri_now_unix(), diri_awake_ms()) // the wait above is where a sleep falls; sleep_watch.odin
+		if look_slot >= 0 && poll_ready[look_slot] != 0 do remote_look_net(&d)
+		remote_look_tick(&d, diri_awake_ms())
 		for r in poll_ready[:] do if r != 0 {
 			busy_ms = diri_awake_ms()
 			break

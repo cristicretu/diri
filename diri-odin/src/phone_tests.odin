@@ -796,6 +796,7 @@ test_phone_chat_model_effort :: proc(t: ^testing.T) {
 		cwd       = strings.clone(dir),
 		group_idx = 0,
 	})
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-eff-2"), model_id = strings.clone(mid), group_idx = 0})
 
 	pump := test_pump_start(&d)
 	defer test_pump_stop(pump)
@@ -804,10 +805,11 @@ test_phone_chat_model_effort :: proc(t: ^testing.T) {
 	defer delete(res.body)
 	testing.expect_value(t, res.status, 200)
 
-	mres := phone_test_dispatch("GET", "/api/models")
-	defer delete(mres.body)
-	testing.expect_value(t, mres.status, 200)
-	testing.expect(t, strings.contains(string(mres.body[:]), `"effort":"high"`))
+	// It is this chat's: another one, and what a new chat starts with, stay as they were.
+	opus := model_spec_by_id(mid)
+	testing.expect_value(t, chat_effort(&d.state.threads[0], opus), Effort_Level.High)
+	testing.expect_value(t, chat_effort(&d.state.threads[1], opus), Effort_Level.Default)
+	testing.expect_value(t, effort_for_spec(opus), Effort_Level.Default)
 
 	// Invalid effort is rejected with 400.
 	bad := phone_test_dispatch("POST", "/api/session/t-eff/model", fmt.tprintf(`{{"model":"%s","effort":"bogus"}}`, mid))
@@ -819,10 +821,7 @@ test_phone_chat_model_effort :: proc(t: ^testing.T) {
 	defer delete(res2.body)
 	testing.expect_value(t, res2.status, 200)
 
-	mres2 := phone_test_dispatch("GET", "/api/models")
-	defer delete(mres2.body)
-	testing.expect_value(t, mres2.status, 200)
-	testing.expect(t, !strings.contains(string(mres2.body[:]), `"effort":`))
+	testing.expect_value(t, chat_effort(&d.state.threads[0], opus), Effort_Level.Default)
 }
 
 @(test)

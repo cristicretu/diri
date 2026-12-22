@@ -18,6 +18,7 @@
 #        DIRI_PKG_NO_STEPS set: don't print the publishing steps
 #        DIRI_PKG_NO_FEED  set: no Sparkle feed, so the key that signs it is not used
 set -euo pipefail
+umask 022 # what everyone downloads is readable by everyone, whatever this Mac's own umask
 cd "$(dirname "$0")/.."
 N="${1:?usage: package_beta.sh <n> <build-number>}"
 BN="${2:?build number}"
@@ -49,6 +50,10 @@ plutil -replace DiriBuildLabel -string "${LABEL}" "${P}"
 /usr/libexec/PlistBuddy -c "Print :SUFeedURL" "${P}" >/dev/null 2>&1 || { echo "error: no SUFeedURL; build with DIRI_UPDATES=1" >&2; exit 1; }
 
 [[ -z "${DIRI_PKG_STAGE:-}" ]] || "${DIRI_PKG_STAGE}" --stage "${APP}"
+
+# Built under a private umask (077), files came out as 0700: another account on the Mac can't open
+# such an app, and Sparkle won't patch it, so every update was the whole download.
+chmod -R u=rwX,go=rX "${APP}"
 
 for f in "${APP}/Contents/MacOS/diri-odin" "${APP}/Contents/Resources/cua/diri-cua" "${APP}/Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle"; do
     for a in ${ARCHS}; do # one per call: lipo takes the rest for input files
@@ -89,7 +94,21 @@ fi
 
 # The update: the stapled app, zipped the way Sparkle expects (ditto keeps symlinks and xattrs).
 ZIP="${OUT}/${BASE}.zip"
+private="$(find "${APP}" ! -type l \( ! -perm -044 -o -type d ! -perm -055 \) | head -3)"
+[[ -z "${private}" ]] || { echo "error: not readable by everyone: ${private}" >&2; exit 1; }
 ditto -c -k --sequesterRsrc --keepParent "${APP}" "${ZIP}"
+
+# The small updates from the last releases (make_deltas.sh), while Apple notarizes the DMG below.
+DELTAS=""
+if [[ -z "${DIRI_PKG_NO_FEED:-}" ]]; then
+    export DIRI_DOWNLOAD_URL_PREFIX="${DIRI_DOWNLOAD_URL_PREFIX:-https://github.com/cristicretu/diri/releases/download/${TAG}/}"
+    base="${DIRI_APPCAST_BASE:-}"
+    if [[ -z "${base}" ]]; then
+        base="$(mktemp "${TMPDIR:-/tmp}/diri-feed.XXXXXX")"
+        curl -fsSL --proto '=https' "$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "${P}")" -o "${base}" 2>/dev/null || { echo "==> No published feed, so no small updates"; : > "${base}"; }
+    fi
+    if [[ -s "${base}" ]]; then scripts/make_deltas.sh "${APP}" "${base}" "${OUT}" & DELTAS=$!; fi
+fi
 
 DMG="${OUT}/${BASE}.dmg"
 # The drag-to-Applications window: background and icon places live in packaging/dmg. dmgbuild
@@ -105,6 +124,8 @@ fi
 
 sums=("$(basename "${DMG}")" "$(basename "${ZIP}")")
 if [[ -z "${DIRI_PKG_NO_FEED:-}" ]]; then
+    [[ -z "${DELTAS}" ]] || { wait "${DELTAS}" || { echo "error: the small updates failed (above); DIRI_DELTAS=0 releases without them" >&2; exit 1; }; }
+    [[ ! -s "${OUT}/deltas.xml" ]] || export DIRI_DELTAS_XML="${OUT}/deltas.xml"
     DIRI_RELEASE_TAG="${TAG}" scripts/build_release_appcast.sh "${APP}" "${ZIP}" "${OUT}/${FEED}"
     [[ "${FEED}" != odin-appcast.xml ]] || cp "${OUT}/${FEED}" "${OUT}/appcast.xml"
     sums+=("${FEED}")

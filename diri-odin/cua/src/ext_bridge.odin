@@ -1373,7 +1373,7 @@ ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: 
 	}
 	if dv, has_d := r.obj["dialog"]; has_d {
 		if dobj, ok_d := dv.(json.Object); ok_d {
-			fmt.sbprintf(&sb, "dialog (%s): %q\n", ext_obj_str(dobj, "type"), ext_obj_str(dobj, "message"))
+			fmt.sbprintf(&sb, "signal: dialog (%s): %q\n", ext_obj_str(dobj, "type"), ext_obj_str(dobj, "message"))
 		}
 	}
 	if ov, has_o := r.obj["opened_tabs"]; has_o {
@@ -1382,13 +1382,16 @@ ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: 
 				oo := item.(json.Object) or_continue
 				ntab := fmt.tprintf("%d", ext_obj_int(oo, "tab"))
 				nsid := ext_surface_id_for(c, ntab, context.temp_allocator)
-				fmt.sbprintf(&sb, "opened_tab: %s | %s | %s\n", nsid, ext_obj_str(oo, "title"), ext_obj_str(oo, "url"))
+				fmt.sbprintf(&sb, "signal: opened_tab: %s | %s | %s\n", nsid, ext_obj_str(oo, "title"), ext_obj_str(oo, "url"))
 			}
 		}
 	}
+	if len(url_before) > 0 && len(t.last_url) > 0 && t.last_url != url_before {
+		fmt.sbprintf(&sb, "signal: navigated: %s -> %s\n", url_before, t.last_url)
+	}
 	if watch_dl {
 		for dl in cua_downloads_diff(dl_before, context.temp_allocator) {
-			fmt.sbprintf(&sb, "downloaded: %s (%s)\n", dl.path, cua_format_size(dl.size))
+			fmt.sbprintf(&sb, "signal: downloaded: %s (%s)\n", dl.path, cua_format_size(dl.size))
 		}
 	}
 	if len(body) > 0 {
@@ -1403,6 +1406,23 @@ ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: 
 		}
 	}
 	return strings.to_string(sb), ""
+}
+
+// Evaluates arbitrary JS inside an agent-owned/approved tab in the user's browser.
+ext_eval_js :: proc(surface: string, expr: string, allocator := context.allocator) -> (result_json: string, err: string) {
+	c, tab, cerr := ext_conn_for_surface(surface)
+	if c == nil do return "", strings.clone(cerr, allocator)
+	r := ext_with_approval(c, "eval", tab, fmt.tprintf(`"expr":%s`, ab_json_quote(expr)), 30_000)
+	if !r.ok do return "", strings.clone(len(r.error) > 0 ? r.error : "eval failed", allocator)
+	val := ext_obj_str(r.obj, "value")
+	return strings.clone(len(val) > 0 ? val : "null", allocator), ""
+}
+
+ext_set_viewport :: proc(surface: string, width, height: int) -> bool {
+	c, tab, _ := ext_conn_for_surface(surface)
+	if c == nil do return false
+	r := ext_with_approval(c, "set_viewport", tab, fmt.tprintf(`"width":%d,"height":%d`, width, height), 5000)
+	return r.ok
 }
 
 // The agent let go of the tab: its cursor and edge light fade out. Best effort (an older

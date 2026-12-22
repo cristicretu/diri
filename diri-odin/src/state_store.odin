@@ -32,6 +32,7 @@ Model_Spec :: struct {
 	tiers:    []Model_Tier, // speeds the CLI offers besides its standard one (codex_modes.odin), in its order
 	supports: Model_Supports, // what else the CLI reports for this model (claude_modes.odin)
 	modes:    Claude_Modes,   // requested for a run, like effort
+	speed:    string,         // likewise, one of `tiers` (codex_modes.odin); "" = the chat's
 	more:           bool, // under "More models" in the pickers (model_catalog.odin)
 }
 
@@ -351,6 +352,7 @@ Store_Thread :: struct {
 	title:                   string,
 	cwd:                     string,
 	model_id:                string,
+	efforts:                 string, // the level it runs each of its models at (chat_effort.odin)
 	extra_args:              string, // optional per-session/per-schedule CLI launch arguments
 	last_provider:           Maybe(Agent_Provider),
 	claude_sid:              string,
@@ -399,6 +401,7 @@ Store_Thread :: struct {
 	acp_sid:                 string, // that agent's ACP sessionId, for session/load
 	perm_mode:               Perm_Mode,             // approvals.odin; Unset = project default
 	code_mode:               bool,                  // Claude Code Mode, fixed once its session starts (code_mode.odin)
+	speed:                   string,                // the Codex tier it runs at, "" = no Codex turn yet (codex_modes.odin)
 	codex_persistent:        bool,                  // Codex Persistent: each message is the thread's goal (codex_modes.odin)
 	codex_goal:              Codex_Goal,            // the goal's status as Codex last reported it
 	claude_modes:            Claude_Modes,          // Ultracode and Fast, from the next message (claude_modes.odin)
@@ -418,6 +421,7 @@ Store_Thread :: struct {
 	commands:                string, // commands its agent left running (live_commands_write)
 	turn_by:                 string, // session that started the latest turn; "" = the person, a schedule or an event (term_family.odin)
 	task_by:                 string, // who gave its agent the work it is on: "" = the person, or its parent session (group_chat.odin)
+	turn_reported_targets:   [dynamic]string, // daemon only, never saved: targets that already got a terminal report_to_parent this turn (term_family.odin)
 	result_schema:           string, // JSON Schema its result must match, "" = none asked for (session_result.odin)
 	result:                  string, // the JSON it handed in, "" = not yet
 	notify_on_completion:    bool,   // diri_open_session(notify_on_completion=true): wake notify_caller_id when run finishes
@@ -493,6 +497,8 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.title)
 	delete(t.cwd)
 	delete(t.model_id)
+	delete(t.efforts)
+	delete(t.speed)
 	delete(t.extra_args)
 	delete(t.claude_sid)
 	delete(t.codex_sid)
@@ -515,6 +521,8 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.commands)
 	delete(t.turn_by)
 	delete(t.task_by)
+	for s in t.turn_reported_targets do delete(s)
+	delete(t.turn_reported_targets)
 	delete(t.result_schema)
 	delete(t.claude_style)
 	delete(t.result)
@@ -811,6 +819,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		json_write_str(sb, t.cwd)
 		strings.write_string(sb, ",\"model_id\":")
 		json_write_str(sb, len(t.model_id) > 0 ? t.model_id : DEFAULT_MODEL_ID)
+		if len(t.efforts) > 0 {
+			strings.write_string(sb, ",\"efforts\":")
+			json_write_str(sb, t.efforts)
+		}
 		if len(t.extra_args) > 0 {
 			strings.write_string(sb, ",\"extra_args\":")
 			json_write_str(sb, t.extra_args)
@@ -1230,6 +1242,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						title         = strings.clone(json_obj_str(tobj, "title", "")),
 						cwd           = strings.clone(json_obj_str(tobj, "cwd", "")),
 						model_id      = strings.clone(json_obj_str(tobj, "model_id", DEFAULT_MODEL_ID)),
+						efforts       = strings.clone(json_obj_str(tobj, "efforts", "")),
 						extra_args    = strings.clone(json_obj_str(tobj, "extra_args", "")),
 						last_provider = provider_parse(json_obj_str(tobj, "last_provider", "")),
 						claude_sid    = strings.clone(json_obj_str(tobj, "claude_sid", "")),
@@ -2319,6 +2332,7 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		case "cwd_fixed":               th.cwd_fixed, vok = sjp_val_bool(p, false)
 		case "turn_by":                 vok = sjp_val_str(p, &th.turn_by)
 		case "task_by":                 vok = sjp_val_str(p, &th.task_by)
+		case "efforts":                 vok = sjp_val_str(p, &th.efforts)
 		case "result_schema":           vok = sjp_val_str(p, &th.result_schema)
 		case "result":                  vok = sjp_val_str(p, &th.result)
 		case "notify_on_completion":    th.notify_on_completion, vok = sjp_val_bool(p, false)
@@ -2344,6 +2358,7 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		// code_mode_parse_thread_json
 		case "code_mode":               th.code_mode, vok = sjp_val_bool(p, false)
 		// codex_modes_parse_thread_json
+		case "speed":                   vok = sjp_val_str(p, &th.speed)
 		case "codex_persistent":        th.codex_persistent, vok = sjp_val_bool(p, false)
 		case "codex_goal":
 			s, is_s, sok := sjp_val_str_tmp(p)
@@ -3213,6 +3228,7 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 		title                  = strings.clone("Quote \"hi\"\t\\path\nemoji \U0001F680"),
 		cwd                    = strings.clone("/tmp/api"),
 		model_id               = strings.clone("claude-opus-5-5"),
+		efforts                = strings.clone("claude-opus-5-5\tmax\nclaude-haiku-4-5\tdefault\n"),
 		extra_args             = strings.clone("--verbose"),
 		last_provider          = .Grok,
 		claude_sid             = strings.clone("csid"),
@@ -3248,6 +3264,7 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 		perm_mode              = .Plan,
 		code_mode              = true,
 		codex_persistent       = true,
+		speed                  = strings.clone("priority"),
 		codex_goal             = .Paused,
 		claude_modes           = {.Ultracode, .Fast},
 		fast_off               = .Credits,

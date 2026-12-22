@@ -195,6 +195,7 @@ Diff_View :: struct {
 	copied_file: i32, // the file whose path was just copied
 	copied_t:   f32,  // seconds the check mark stays
 	drawn:      bool,
+	let_go:     bool, // `res` was dropped while the pane was closed (diff_view_let_go): loaded again when it is drawn
 	// Per-file & per-hunk staging/discard hits (rebuilt each draw) and two-click discard confirm.
 	stage_hits:      [64]Diff_Stage_Hit,
 	stage_hit_count: int,
@@ -231,6 +232,33 @@ diff_view_shows :: proc(r: ^Diff_Result) -> bool {
 	return r != nil && g_dv.res == r
 }
 
+// The Changes pane is open: on its own or in a split, also one behind the chat on screen.
+diff_view_is_open :: proc(app: ^App_State) -> bool {
+	di := diff_agent_idx(app)
+	if di < 0 do return false
+	if app.active_agent == di do return true
+	si, _ := find_split_for_agent(app, di)
+	return si >= 0
+}
+
+// The closed view's diff leaves the cache: forget it and the rows made from it. The target, scope
+// and scroll offset stay, so opening Changes again loads the same diff at the same place.
+diff_view_let_go :: proc() {
+	v := &g_dv
+	v.res = nil
+	v.let_go = true
+	v.dirty = true
+	v.confirm_kind = .None
+	v.stage_hit_count = 0
+	delete(v.rows)
+	delete(v.row_y)
+	delete(v.file_row)
+	delete(v.stops)
+	delete(v.gaps)
+	v.rows, v.row_y, v.file_row, v.stops, v.gaps = {}, {}, {}, {}, {}
+	diff_find_invalidate(&g_df)
+}
+
 // Cache hook: a result for some key was (re)loaded.
 diff_view_on_result :: proc(old, r: ^Diff_Result) {
 	if g_dv.scope == .Commits do return
@@ -245,9 +273,12 @@ diff_view_on_result :: proc(old, r: ^Diff_Result) {
 	if g_dv.res == nil && r.scope == g_dv.scope && r.filter == g_dv.filter && r.cwd == diff_view_cwd() && r.tid == diff_key_tid(r.scope, diff_view_tid()) {
 		g_dv.res = r
 		g_dv.dirty = true
-		g_dv.scroll.offset = 0
-		g_dv.list.offset = 0
-		g_dv.anchor = {}
+		if !g_dv.let_go {
+			g_dv.scroll.offset = 0
+			g_dv.list.offset = 0
+			g_dv.anchor = {}
+		}
+		g_dv.let_go = false
 		diff_find_invalidate(&g_df)
 	}
 }
@@ -277,6 +308,7 @@ diff_view_retarget :: proc(cwd, tid: string, scope: Diff_Scope) {
 @(private = "file")
 dv_show_cached :: proc() {
 	v := &g_dv
+	v.let_go = false
 	if v.scope == .Commits {
 		v.res = string(g_dc.cwd[:g_dc.cwd_len]) == diff_view_cwd() ? g_dc.res : nil
 	} else {
@@ -372,7 +404,7 @@ diff_view_open :: proc(app: ^App_State, cwd: string, prefer_branch: bool) {
 	if src < 0 || src >= app.agent_count || row_kind(&app.agents[src]) == .Diff do return
 	src_id := strings.clone(agent_id(&app.agents[src]), context.temp_allocator)
 	same_target := diff_view_cwd() == clean && diff_view_tid() == src_id
-	scope := same_target && g_dv.res != nil ? g_dv.scope : (prefer_branch ? Diff_Scope.Branch : Diff_Scope.Uncommitted)
+	scope := same_target && (g_dv.res != nil || g_dv.let_go) ? g_dv.scope : (prefer_branch ? Diff_Scope.Branch : Diff_Scope.Uncommitted)
 	diff_view_retarget(clean, src_id, scope)
 
 	di := diff_agent_idx(app)
@@ -1436,6 +1468,9 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		if r := diff_cache_get(diff_view_cwd(), diff_view_tid(), v.scope, v.filter); r != nil {
 			v.res = r
 			v.dirty = true
+			v.let_go = false
+		} else if v.let_go {
+			diff_request(diff_view_cwd(), diff_view_tid(), v.scope, filter = v.filter) // one at a time, however often this asks
 		}
 	}
 	v.mode_r, v.list_tog_r = {}, {}
@@ -2475,7 +2510,14 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 				_ = field_append_text(&v.edit_field, "\n", true)
 				return true
 			}
-			if cmd && ev.kind == .Key_Down do return false // ⌘C/⌘V/⌘A/⌘Z go through edit_dispatch
+			if cmd && ev.kind == .Key_Down {
+				#partial switch ev.key {
+				case .Left, .Right, .Up, .Down, .Backspace, .Delete, .Home, .End:
+					_ = field_handle_event(&v.edit_field, ev)
+					return true
+				}
+				return false // ⌘C/⌘V/⌘A/⌘Z go through edit_dispatch
+			}
 			_ = field_handle_event(&v.edit_field, ev)
 			return true
 		}
@@ -2528,14 +2570,14 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 }
 
 // Switches to Files and opens `rel` (relative to the repository top, as in the diff) at `line`.
-// Local HTML (without a line number) and videos open directly in the default app instead.
+// What Files doesn't show opens where it does elsewhere (file_open.odin).
 @(private = "file")
 dv_open_in_files :: proc(app: ^App_State, rel: string, line: i32) {
-	if file_opens_externally(rel, line) {
+	if as := file_open_as(rel, line, listed = true); as != .Files {
 		root := diff_view_cwd()
 		if len(root) > 0 {
 			if t, ok := cp_git(root, {"rev-parse", "--show-toplevel"}); ok && len(t) > 0 do root = t
-			if fv_try_open_external_abs(fmt.tprintf("%s/%s", root, rel)) do return
+			if fv_open_elsewhere(app, fmt.tprintf("%s/%s", root, rel), as) do return
 		}
 	}
 	r := strings.clone(rel, context.temp_allocator)

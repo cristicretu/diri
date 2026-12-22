@@ -180,7 +180,7 @@ tool_drawer_handle_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		case .Open_Changes:
 			if len(cwd) > 0 do diff_view_open_changes_file(app, cwd, d.file_path)
 		case .Open_Url:
-			if len(d.url) > 0 do diri_os_open_url(strings.clone_to_cstring(d.url, context.temp_allocator))
+			if len(d.url) > 0 do page_link_open(app, d.url, 0, false)
 		}
 		return true
 	}

@@ -1816,6 +1816,8 @@ events_dispatch_to_route :: proc(d: ^Daemon, route: ^Event_Route, ev: ^Normalize
 		tidx = 0
 	}
 
+	if !is_new do spec.effort = chat_effort(&d.state.threads[tidx], spec) // chat_effort.odin
+
 	// Mark thread tainted when woken by an untrusted external event!
 	th := &d.state.threads[tidx]
 	if trust == .Untrusted {

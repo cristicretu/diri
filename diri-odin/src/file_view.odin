@@ -2,8 +2,8 @@ package diri
 
 // The Files side of the Changes pane (diff_view.odin, Diff_Mode.Files): every file of the work tree
 // as a tree (files_tree.odin, after @pierre/trees), and the selected file in a code editor
-// (file_doc.odin) or a preview: images (and PDFs) drawn from the image atlas, anything binary or too
-// large as bytes. Links to `path:line` in chats and terminals open here (file_links.odin).
+// (file_doc.odin), Markdown formatted (file_reading.odin), a picture that zooms (pic_view.odin), or
+// bytes for anything binary or too large. What opens elsewhere: file_open.odin. Links to `path:line` in chats and terminals open here (file_links.odin).
 //
 // Frames only read prebuilt state: the repository index and its tree are built on the background
 // queue, tree rows are rebuilt on expand / collapse / filter, and the editor tokenizes just the
@@ -143,6 +143,13 @@ Files_View :: struct {
 	quote_ok_r:     Rect,
 	quote_cancel_r: Rect,
 	ime_quote:      [4]f32,
+	pic:          Pic_View,
+	pic_out_r:    Rect,
+	pic_in_r:     Rect,
+	pic_pct_r:    Rect,
+	hires_asked:  bool, // this frame drew from the full-size copy (fv_hires_settle)
+	hires_held:   bool,
+	tb_read_r:    Rect,
 	code_x:       f32,
 	mw:           f32,
 	ime_filter:   [4]f32,
@@ -361,6 +368,7 @@ fd_job_done :: proc "c" (_: rawptr) {
 	g_fd_out = nil
 	h := runtime.heap_allocator()
 	if d != nil && string(g_fv.want_rel[:g_fv.want_rel_len]) == d.rel {
+		d.reading = g_fv.goto_line <= 0 && d.kind == .Text && file_is_markdown_path(d.rel)
 		fv_adopt_doc(d)
 		g_fv.want_rel_len = 0
 	} else if d != nil {
@@ -398,6 +406,7 @@ fv_adopt_doc :: proc(d: ^File_Doc) {
 			if od != g_fv.doc && !fd_dirty(od) {
 				ordered_remove(&g_fv.docs, i)
 				if g_fv.find_doc == od do g_fv.find_doc = nil
+				fr_forget(od)
 				fd_destroy(od)
 				break
 			}
@@ -417,8 +426,10 @@ fv_show_doc :: proc(d: ^File_Doc) {
 		g_fv.marked_len = 0
 		g_fv.quote_open = false
 		if g_fv.focus == .Quote do g_fv.focus = .Editor
+		pic_reset(&g_fv.pic)
 	}
 	g_fv.tree_only = false
+	if g_fv.goto_line > 0 do d.reading = false // the line is in the source
 	if d.kind == .Text do g_fv.focus = .Editor
 	if g_fv.goto_line > 0 && d.kind == .Text {
 		p := fd_clamp(d, Fd_Pos{g_fv.goto_line - 1, 0})
@@ -450,7 +461,9 @@ fv_open :: proc(rel: string, line: i32 = 0, col: i32 = 0, sync := false) {
 	if info, err := os.stat(path, context.temp_allocator); err == nil do size = info.size
 	if sync || size <= FV_SYNC_BYTES || file_is_image_path(rel) {
 		g_fv.want_rel_len = 0
-		fv_adopt_doc(fd_load(path, rel, runtime.heap_allocator()))
+		d := fd_load(path, rel, runtime.heap_allocator())
+		d.reading = line <= 0 && d.kind == .Text && file_is_markdown_path(rel)
+		fv_adopt_doc(d)
 		return
 	}
 	ws_set(g_fv.want_rel[:], &g_fv.want_rel_len, rel)
@@ -575,6 +588,11 @@ fv_reload :: proc(d: ^File_Doc) {
 	nd := fd_load(d.path, d.rel, runtime.heap_allocator())
 	if nd.kind == .Text do nd.cur = fd_clamp(nd, d.cur)
 	nd.anc = nd.cur
+	nd.reading = d.reading && nd.kind == .Text
+	if nd.kind == .Image {
+		nd.repainted = true
+		if !g_zoom.active do _ = diri_os_zoom_image(nil, nil, nil) // read it again
+	}
 	for od, i in g_fv.docs {
 		if od == d {
 			g_fv.docs[i] = nd
@@ -583,6 +601,7 @@ fv_reload :: proc(d: ^File_Doc) {
 	}
 	if g_fv.find_doc == d do g_fv.find_doc = nil
 	if g_fv.doc == d do g_fv.doc = nd
+	fr_forget(d)
 	fd_destroy(d)
 	g_fv.disk_changed = false
 	g_fv.marks_key = 0
@@ -768,7 +787,7 @@ fv_draw_side :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, mx, m
 			if sl := strings.last_index_byte(p, '/'); sl >= 0 do name, dir = p[sl + 1:], p[:sl]
 			c := v.counts[p]
 			fv_draw_tree_row(dl, th, rr, 0, name, dir, false, false, x.status[pi], c[0], c[1], false,
-				i == v.tree_cur || p == open_rel, hov_tree && rect_contains(rr, mx, my), false, file_opens_externally(p))
+				i == v.tree_cur || p == open_rel, hov_tree && rect_contains(rr, mx, my), false, file_open_as(p, listed = true) == .Default_App)
 		}
 	} else {
 		fv_rows_refresh()
@@ -789,7 +808,7 @@ fv_draw_side :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, mx, m
 			}
 			sel := (focused && v.focus == .Tree && i == v.tree_cur) || (!is_dir && n.path == open_rel)
 			fv_draw_tree_row(dl, th, rr, row.depth, row.name, "", is_dir, is_dir && fv_dir_is_open(n.path), st, c[0], c[1],
-				is_dir && x.changed[row.node], sel, hov_tree && rect_contains(rr, mx, my), hov_tree, !is_dir && file_opens_externally(n.path))
+				is_dir && x.changed[row.node], sel, hov_tree && rect_contains(rr, mx, my), hov_tree, !is_dir && file_open_as(n.path, listed = true) == .Default_App)
 		}
 		if len(v.rows) == 0 do draw_text_center(dl, "No files", Rect{tr.x, tr.y, tr.w, 60}, 12, th.text_muted)
 	}
@@ -803,7 +822,7 @@ fv_draw_side :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, mx, m
 fv_draw_toolbar :: proc(dl: ^Draw_List, th: ^Theme, tb: Rect, mx, my: f32, blocked, narrow: bool) {
 	v := &g_fv
 	d := v.doc
-	v.save_r, v.open_r, v.path_r, v.tb_find_r, v.tb_quote_r = {}, {}, {}, {}, {}
+	v.save_r, v.open_r, v.path_r, v.tb_find_r, v.tb_quote_r, v.tb_read_r = {}, {}, {}, {}, {}, {}
 	rel := d != nil ? d.rel : string(v.want_rel[:v.want_rel_len])
 	if len(rel) == 0 && !narrow do return
 	rx := tb.x + tb.w - 10
@@ -820,7 +839,16 @@ fv_draw_toolbar :: proc(dl: ^Draw_List, th: ^Theme, tb: Rect, mx, my: f32, block
 			if v.find_open || fh do draw_rect(dl, v.tb_find_r, v.find_open ? th.active_fill : th.hover_fill, 7)
 			draw_ui_icon(dl, .Search_Md, v.tb_find_r.x + 13, v.tb_find_r.y + 13, 13, v.find_open || fh ? th.text : th.text_muted)
 			tip_hov(fh, v.tb_find_r, tip_tr(.Tip_Diff_Find), "⌘F")
-			rx = v.tb_find_r.x - 6
+			rx = v.tb_find_r.x - 4
+			if file_is_markdown_path(d.rel) {
+				v.tb_read_r = Rect{rx - 26, tb.y + (tb.h - 26) * 0.5, 26, 26}
+				rh := !blocked && rect_contains(v.tb_read_r, mx, my)
+				if rh do draw_rect(dl, v.tb_read_r, th.hover_fill, 7)
+				draw_ui_icon(dl, d.reading ? .Code_Brackets : .Book_Open, v.tb_read_r.x + 13, v.tb_read_r.y + 13, 13, rh ? th.text : th.text_muted)
+				tip_hov(rh, v.tb_read_r, tip_tr(d.reading ? .Tip_Md_Source : .Tip_Md_Reading))
+				rx = v.tb_read_r.x - 4
+			}
+			rx -= 2
 		}
 		if fd_dirty(d) {
 			w := measure_text("Save", 12, .Regular) + 22
@@ -831,7 +859,7 @@ fv_draw_toolbar :: proc(dl: ^Draw_List, th: ^Theme, tb: Rect, mx, my: f32, block
 			tip_hov(sh, v.save_r, "", key_label("⌘S"))
 			rx = v.save_r.x - 8
 		}
-		if d.kind == .Text {
+		if fv_editing(d) {
 			if _, _, has_sel := fd_sel(d); has_sel {
 				w := measure_text("Quote", 12, .Regular) + 34
 				v.tb_quote_r = Rect{rx - w, tb.y + (tb.h - 26) * 0.5, w, 26}
@@ -909,11 +937,12 @@ fv_draw_body :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, mx, m
 	case .Missing:
 		draw_text_center(dl, "This file no longer exists", body, 12.5, th.text_muted)
 	case .Image:
-		anim |= fv_draw_image(dl, th, d, body)
+		anim |= fv_draw_image(dl, th, d, body, mx, my, blocked, dt)
 	case .Bytes:
 		anim |= fv_draw_hex(dl, th, d, body, mx, my, blocked, dt)
 	case .Text:
-		anim |= fv_draw_editor(dl, th, app, d, body, mx, my, focused, blocked, dt, out_ime_rect)
+		if d.reading do anim |= fr_draw(dl, th, app, d, body, mx, my, blocked, dt)
+		else do anim |= fv_draw_editor(dl, th, app, d, body, mx, my, focused, blocked, dt, out_ime_rect)
 	}
 	return
 }
@@ -927,8 +956,12 @@ fv_size_label :: proc(n: i64, buf: []u8) -> string {
 	return fmt.bprintf(buf, "%d bytes", n)
 }
 
+FV_PIC_FOOT :: f32(34)
+
 @(private = "file")
-fv_draw_image :: proc(dl: ^Draw_List, th: ^Theme, d: ^File_Doc, r: Rect) -> bool {
+fv_draw_image :: proc(dl: ^Draw_List, th: ^Theme, d: ^File_Doc, r: Rect, mx, my: f32, blocked: bool, dt: f32) -> (anim: bool) {
+	v := &g_fv
+	v.pic_out_r, v.pic_in_r, v.pic_pct_r = {}, {}, {}
 	iw, ih, u0, v0, u1, v1: f32
 	cp := strings.clone_to_cstring(d.path, context.temp_allocator)
 	st := diri_os_image_slot(cp, &iw, &ih, &u0, &v0, &u1, &v1)
@@ -940,17 +973,79 @@ fv_draw_image :: proc(dl: ^Draw_List, th: ^Theme, d: ^File_Doc, r: Rect) -> bool
 		draw_text_center(dl, "This image can't be shown", r, 12.5, th.text_muted)
 		return false
 	}
+	vp := Rect{r.x, r.y, r.w, max(1, r.h - FV_PIC_FOOT)}
 	pad: f32 = 24
-	foot: f32 = 30
-	avail := Rect{r.x + pad, r.y + pad, max(1, r.w - pad * 2), max(1, r.h - pad * 2 - foot)}
-	sc := min(1.0, min(avail.w / iw, avail.h / ih))
+	sc := min(1.0, min(max(1, vp.w - pad * 2) / iw, max(1, vp.h - pad * 2) / ih))
 	w, h := math.round(iw * sc), math.round(ih * sc)
-	ir := Rect{avail.x + (avail.w - w) * 0.5, avail.y + (avail.h - h) * 0.5, w, h}
-	draw_image_rect(dl, ir, u0, v0, u1, v1, 4, th.border, 1)
+	ir: Rect
+	ir, anim = pic_frame(&v.pic, vp, Rect{vp.x + (vp.w - w) * 0.5, vp.y + (vp.h - h) * 0.5, w, h}, iw, dt)
+
+	// The atlas copy is at most 1280 × 960 pixels. Past that, or when the file changed since the atlas took
+	// it, draw from the full-size one the big view uses (attachment_zoom.odin), while it isn't open.
+	full := false
+	if !g_zoom.active && (d.repainted || (max(iw, ih) > 960 && ir.w * diri_os_pixel_scale() > iw * min(1, min(1280 / iw, 960 / ih)) * 1.05)) {
+		hw, hh: f32
+		got := diri_os_zoom_image(cp, &hw, &hh)
+		full = got == 1
+		v.hires_asked, v.hires_held = true, true
+		anim |= got == 0
+	}
+	old := clip_push(dl, vp)
+	radius: f32 = pic_zoomed(&v.pic) ? 0 : 4
+	if full {
+		draw_push(dl, Quad{x = ir.x, y = ir.y, w = ir.w, h = ir.h, r = 1, g = 1, b = 1, a = 1, corner_radius = radius, kind = 14, u1 = 1, v1 = 1})
+		draw_rect(dl, ir, {}, radius, th.border, 1)
+	} else {
+		draw_image_rect(dl, ir, u0, v0, u1, v1, radius, th.border, 1)
+	}
+	dl.clip = old
+
+	foot := Rect{r.x, r.y + r.h - FV_PIC_FOOT, r.w, FV_PIC_FOOT}
+	draw_rect(dl, Rect{foot.x, foot.y, foot.w, 1}, th.border)
 	sb: [32]u8
 	lbl := fmt.tprintf("%d × %d  ·  %s", int(iw), int(ih), fv_size_label(d.size, sb[:]))
-	draw_text_center(dl, lbl, Rect{r.x, ir.y + ir.h + 10, r.w, 20}, 11.5, th.text_muted)
-	return false
+	S :: f32(26)
+	PCT_W :: f32(48)
+	x := foot.x + foot.w - 10 - S
+	by := foot.y + (foot.h - S) * 0.5
+	v.pic_in_r = Rect{x, by, S, S}
+	v.pic_pct_r = Rect{x - PCT_W, by, PCT_W, S}
+	v.pic_out_r = Rect{x - PCT_W - S, by, S, S}
+	z := pic_zoom(&v.pic)
+	button :: proc(dl: ^Draw_List, th: ^Theme, r: Rect, plus, on: bool, mx, my: f32, blocked: bool, label, key: string) {
+		hov := on && !blocked && rect_contains(r, mx, my)
+		if hov do draw_rect(dl, r, th.hover_fill, 7)
+		c := hov ? th.text : th.text_secondary
+		if !on do c[3] *= 0.4
+		cx, cy := r.x + r.w * 0.5, r.y + r.h * 0.5
+		draw_rect(dl, Rect{cx - 5, cy - 0.75, 10, 1.5}, c, 0.75)
+		if plus do draw_rect(dl, Rect{cx - 0.75, cy - 5, 1.5, 10}, c, 0.75)
+		tip_hov(hov, r, label, key)
+	}
+	button(dl, th, v.pic_out_r, false, z > 1.001, mx, my, blocked, tip_tr(.Tip_Zoom_Out), key_label("⌘−"))
+	button(dl, th, v.pic_in_r, true, z < pic_max(&v.pic) - 0.001, mx, my, blocked, tip_tr(.Tip_Zoom_In), key_label("⌘+"))
+	ph := !blocked && rect_contains(v.pic_pct_r, mx, my)
+	if ph do draw_rect(dl, v.pic_pct_r, th.hover_fill, 7)
+	draw_text_center(dl, fmt.tprintf("%d%%", int(math.round(v.pic.shown * w / iw * 100))), v.pic_pct_r, 12, ph ? th.text : th.text_secondary, .Tabular)
+	tip_hov(ph, v.pic_pct_r, tip_tr(.Tip_Zoom_Fit), key_label("⌘0"))
+	draw_text_ellipsized(dl, lbl, foot.x + 14, foot, max(0, v.pic_out_r.x - foot.x - 24), 12, th.text_muted, .Tabular)
+	return
+}
+
+// Once a frame, after the panes: lets the full-size copy go when no picture asked for it.
+fv_hires_settle :: proc() {
+	if g_fv.hires_held && !g_fv.hires_asked {
+		_ = diri_os_zoom_image(nil, nil, nil)
+		g_fv.hires_held = false
+	}
+	g_fv.hires_asked = false
+}
+
+// The open picture takes the event: zooming, moving, + and −.
+@(private = "file")
+fv_pic_event :: proc(ev: Event) -> bool {
+	v := &g_fv
+	return v.doc != nil && v.doc.kind == .Image && pic_event(&v.pic, ev)
 }
 
 @(private = "file")
@@ -1224,7 +1319,7 @@ fv_send_quote_to_composer :: proc(app: ^App_State, rel_path: string, line_start,
 fv_quote_begin :: proc(fallback_line: i32 = -1) {
 	v := &g_fv
 	d := v.doc
-	if d == nil || d.kind != .Text do return
+	if !fv_editing(d) do return
 	lo, hi, code, ok := file_quote_selection_lines(d, fallback_line, context.temp_allocator)
 	if !ok do return
 	ws_set(v.quote_rel[:], &v.quote_rel_len, d.rel)
@@ -1369,6 +1464,7 @@ fv_find_go :: proc(dir: int) {
 fv_find_open :: proc(app: ^App_State) {
 	v := &g_fv
 	if v.doc == nil || v.doc.kind != .Text do return
+	fr_set(v.doc, false)
 	if !v.find_open {
 		v.find_open = true
 		v.find_doc = nil
@@ -1547,7 +1643,7 @@ fv_paste :: proc(d: ^File_Doc, now: f64) {
 fv_editor_key :: proc(app: ^App_State, ev: Event) -> bool {
 	v := &g_fv
 	d := v.doc
-	if d == nil || d.kind != .Text do return false
+	if !fv_editing(d) do return false
 	now := f64(app.elapsed_sec)
 	cmd := (ev.mods & MOD_CMD) != 0
 	alt := (ev.mods & MOD_ALT) != 0
@@ -1728,14 +1824,39 @@ fv_cmd_key :: proc(app: ^App_State, ev: Event) -> bool {
 	}
 	if in_field {
 		f := v.focus == .Filter ? &v.filter : (v.focus == .Find ? &v.find : &v.quote_field)
+		h := field_history_for(f, i64(v.focus))
+		field_history_sync(h, app.elapsed_sec)
 		if cmd := edit_cmd_from_key(ev.key, ev.mods); cmd != .None {
-			_, _ = edit_field_apply(f, cmd, false, nil, 0)
+			if _, changed := edit_field_apply(f, cmd, false, h, app.elapsed_sec); changed {
+				field_history_sync(h, app.elapsed_sec)
+			}
 			return true
 		}
 		#partial switch ev.key {
 		case .Left, .Right, .Backspace, .Delete, .Home, .End:
 			_ = field_handle_event(f, ev)
 			return true
+		}
+		return false
+	}
+	if d != nil && d.kind == .Image {
+		if ev.key == .C && !shift && file_copy_picture(d.path) do return true
+		return fv_pic_event(ev)
+	}
+	if fv_reading(d) && v.focus == .Editor {
+		#partial switch ev.key {
+		case .C:
+			if shift do return false
+			fr_copy(app)
+			return true
+		case .A:
+			if shift do return false
+			fr_select_all()
+			return true
+		case .Up:
+			return fr_key(Event{kind = .Key_Down, key = .Home})
+		case .Down:
+			return fr_key(Event{kind = .Key_Down, key = .End})
 		}
 		return false
 	}
@@ -1773,30 +1894,36 @@ fv_cmd_key :: proc(app: ^App_State, ev: Event) -> bool {
 	return false
 }
 
-fv_try_open_external_abs :: proc(path: string) -> bool {
-	if !file_opens_externally(path) do return false
-	info, err := os.stat(path, context.temp_allocator)
+// Opens a file of the list that doesn't show here. False when it isn't there (any more).
+fv_open_elsewhere :: proc(app: ^App_State, abs: string, as: File_Open_As) -> bool {
+	info, err := os.stat(abs, context.temp_allocator)
 	if err != nil || info.type != .Regular do return false
-	return file_open_external(path)
+	return file_open_shown(app, abs, as, {})
 }
 
+// The file of the tree row under `y`, relative to the Files root; "" for a folder or no row.
 @(private = "file")
-fv_try_open_external :: proc(rel: string) -> bool {
-	if !file_opens_externally(rel) do return false
-	return fv_try_open_external_abs(fv_abs_path(rel))
+fv_file_at :: proc(y: f32) -> string {
+	v := &g_fv
+	x := v.idx
+	i := int((y - v.tree_r.y - 4 + scroll_shown(&v.tree_scroll)) / FV_ROW_H)
+	if x == nil || i < 0 do return ""
+	if fv_filtering() do return i < len(v.matches) ? x.paths[v.matches[i]] : ""
+	if i >= len(v.rows) || x.tree.nodes[v.rows[i].node].entry < 0 do return ""
+	return x.tree.nodes[v.rows[i].node].path
 }
 
 // Opens what the tree row `i` points at (file) or toggles it (folder).
-// Local HTML pages and videos open in the default app unless `force_editor` (Option-click).
+// Pages, PDFs and videos open elsewhere (file_open.odin) unless `force_editor` (Option-click).
 @(private = "file")
-fv_activate_row :: proc(i: int, force_editor := false) -> (opened_external: bool) {
+fv_activate_row :: proc(app: ^App_State, i: int, force_editor := false) -> (elsewhere: bool) {
 	v := &g_fv
 	x := v.idx
 	if x == nil do return false
 	if fv_filtering() {
 		if i >= 0 && i < len(v.matches) {
 			rel := x.paths[v.matches[i]]
-			if !force_editor && fv_try_open_external(rel) do return true
+			if as := file_open_as(rel, listed = true); !force_editor && as != .Files && fv_open_elsewhere(app, fv_abs_path(rel), as) do return true
 			fv_open(rel)
 		}
 		return false
@@ -1807,14 +1934,14 @@ fv_activate_row :: proc(i: int, force_editor := false) -> (opened_external: bool
 	if n.entry < 0 {
 		fv_toggle_dir(n.path)
 	} else {
-		if !force_editor && fv_try_open_external(n.path) do return true
+		if as := file_open_as(n.path, listed = true); !force_editor && as != .Files && fv_open_elsewhere(app, fv_abs_path(n.path), as) do return true
 		fv_open(n.path)
 	}
 	return false
 }
 
 @(private = "file")
-fv_tree_key :: proc(ev: Event) -> bool {
+fv_tree_key :: proc(app: ^App_State, ev: Event) -> bool {
 	v := &g_fv
 	x := v.idx
 	if x == nil do return false
@@ -1844,7 +1971,7 @@ fv_tree_key :: proc(ev: Event) -> bool {
 	case .Page_Down:
 		move(v.tree_cur + int(v.tree_r.h / FV_ROW_H))
 	case .Enter, .Space:
-		ext := fv_activate_row(v.tree_cur, (ev.mods & MOD_ALT) != 0)
+		ext := fv_activate_row(app, v.tree_cur, (ev.mods & MOD_ALT) != 0)
 		if !ext && v.focus == .Filter && v.doc != nil && v.doc.kind == .Text do v.focus = .Editor
 	case .Right, .Left:
 		if filtering || v.tree_cur >= len(v.rows) do return false
@@ -1888,13 +2015,40 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 			return true
 		}
 		if in_body {
+			if fv_pic_event(ev) do return true
+			if fv_reading(v.doc) && fr_wheel(ev) do return true
 			scroll_area_wheel(&v.scroll, ev.dy, v.text_r.h, ev.phase)
 			if abs(ev.dx) > 0.01 do v.hscroll = max(0, v.hscroll - ev.dx)
 			return true
 		}
 		return false
 
+	case .Magnify:
+		return in_body && fv_pic_event(ev)
+
+	case .Right_Mouse_Down:
+		// A file's row, a picture, or a link in a formatted text: what can be done with the file.
+		g_ctx_file = {}
+		g_ctx_file_diff = {}
+		switch {
+		case in_side && rect_contains(v.tree_r, ev.x, ev.y):
+			if rel := fv_file_at(ev.y); len(rel) > 0 do ctx_file_set(fv_abs_path(rel), "")
+			else do return true
+		case in_body && v.doc != nil && v.doc.kind == .Image:
+			ctx_file_set(v.doc.path, "")
+		case in_body && fv_reading(v.doc):
+			_ = fr_ctx_file(ev.x, ev.y)
+		case v.doc != nil && rect_contains(v.path_r, ev.x, ev.y):
+			ctx_file_set(v.doc.path, "")
+		}
+		g_ctx_file.menu = g_ctx_file.valid
+		return g_ctx_file.valid
+
 	case .Mouse_Down:
+		if v.tb_read_r.w > 0 && rect_contains(v.tb_read_r, ev.x, ev.y) {
+			fr_set(v.doc, !v.doc.reading)
+			return true
+		}
 		if v.tb_quote_r.w > 0 && rect_contains(v.tb_quote_r, ev.x, ev.y) {
 			fv_quote_begin()
 			return true
@@ -1925,7 +2079,7 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 			if !rect_contains(v.tree_r, ev.x, ev.y) do return true
 			i := int((ev.y - v.tree_r.y - 4 + scroll_shown(&v.tree_scroll)) / FV_ROW_H)
 			if v.focus != .Filter do v.focus = .Tree
-			_ = fv_activate_row(i, (ev.mods & MOD_ALT) != 0)
+			_ = fv_activate_row(app, i, (ev.mods & MOD_ALT) != 0)
 			if fv_filtering() do v.tree_cur = i
 			return true
 		}
@@ -1970,11 +2124,26 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 			return true
 		}
 		d := v.doc
+		if d != nil && d.kind == .Image {
+			v.focus = .Editor
+			mid := [2]f32{v.pic.vp.x + v.pic.vp.w * 0.5, v.pic.vp.y + v.pic.vp.h * 0.5}
+			switch {
+			case rect_contains(v.pic_out_r, ev.x, ev.y): pic_zoom_step(&v.pic, -1)
+			case rect_contains(v.pic_in_r, ev.x, ev.y):  pic_zoom_step(&v.pic, 1)
+			case rect_contains(v.pic_pct_r, ev.x, ev.y): pic_zoom_to(&v.pic, 1, mid.x, mid.y)
+			case:                                        _ = pic_event(&v.pic, ev)
+			}
+			return true
+		}
 		if d == nil || d.kind != .Text {
 			if d != nil && d.kind == .Bytes && scroll_area_pointer_down(&v.scroll, v.text_r, ev.x, ev.y) do return true
 			return true
 		}
 		if scroll_area_pointer_down(&v.scroll, v.text_r, ev.x, ev.y) do return true
+		if d.reading {
+			fr_press(app, ev)
+			return true
+		}
 		if v.gutter_q_r.w > 0 && rect_contains(v.gutter_q_r, ev.x, ev.y) {
 			fv_quote_begin(v.gutter_q_ln)
 			return true
@@ -2009,6 +2178,8 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 			_ = scroll_area_pointer_move(&v.scroll, v.text_r, ev.y)
 			return true
 		}
+		if v.pic.pressed && fv_pic_event(ev) do return true
+		if fr_drag(ev.x, ev.y) do return true
 		if v.dragging && app.mouse_down && v.doc != nil && v.doc.kind == .Text {
 			// Dragging past the edges scrolls.
 			if ev.y < v.text_r.y do v.scroll.offset -= FV_LINE_H
@@ -2020,7 +2191,9 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 		return false
 
 	case .Mouse_Up:
-		was := v.dragging || v.scroll.dragging || v.tree_scroll.dragging
+		was := v.dragging || v.scroll.dragging || v.tree_scroll.dragging || v.pic.pressed
+		if v.pic.pressed do _ = fv_pic_event(ev)
+		was |= fr_release()
 		v.dragging = false
 		scroll_area_pointer_up(&v.scroll)
 		scroll_area_pointer_up(&v.tree_scroll)
@@ -2042,12 +2215,13 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 					v.focus = .Tree
 					return true
 				case .Up, .Down, .Enter, .Page_Up, .Page_Down:
-					return fv_tree_key(ev)
+					return fv_tree_key(app, ev)
 				case .Tab:
 					v.focus = v.doc != nil && v.doc.kind == .Text ? .Editor : .Tree
 					return true
 				}
 			}
+			if ev.kind == .Text || ev.kind == .Key_Down do field_history_sync(field_history_for(&v.filter, i64(v.focus)), app.elapsed_sec)
 			_ = field_handle_event(&v.filter, ev)
 			return true
 		case .Find:
@@ -2064,6 +2238,7 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 					return true
 				}
 			}
+			if ev.kind == .Text || ev.kind == .Key_Down do field_history_sync(field_history_for(&v.find, i64(v.focus)), app.elapsed_sec)
 			_ = field_handle_event(&v.find, ev)
 			return true
 		case .Quote:
@@ -2079,11 +2254,12 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 					}
 				}
 			}
+			if ev.kind == .Text || ev.kind == .Key_Down do field_history_sync(field_history_for(&v.quote_field, i64(v.focus)), app.elapsed_sec)
 			_ = field_handle_event(&v.quote_field, ev)
 			return true
 		case .Tree:
 			if ev.kind == .Key_Down {
-				if fv_tree_key(ev) do return true
+				if fv_tree_key(app, ev) do return true
 				if ev.key == .Escape && v.doc != nil && v.doc.kind == .Text {
 					v.focus = .Editor
 					return true
@@ -2099,7 +2275,9 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 			return true
 		case .Editor:
 			d := v.doc
-			if d == nil || d.kind != .Text do return true
+			if ev.kind == .Key_Down && d != nil && d.kind == .Image do _ = fv_pic_event(ev)
+			if ev.kind == .Key_Down && fv_reading(d) do _ = fr_key(ev)
+			if !fv_editing(d) do return true
 			#partial switch ev.kind {
 			case .Key_Down:
 				_ = fv_editor_key(app, ev)
@@ -2131,6 +2309,7 @@ fv_ibeam_at :: proc(x, y: f32) -> bool {
 	if v.find_open && rect_contains(v.find_field_r, x, y) do return true
 	if v.quote_open && rect_contains(v.quote_field_r, x, y) do return true
 	d := v.doc
+	if fv_reading(d) do return fr_text_at(x, y) && !fr_pointer_at(x, y)
 	if d == nil || d.kind != .Text || !rect_contains(v.text_r, x, y) do return false
 	if v.find_open && rect_contains(v.find_r, x, y) do return false
 	if v.quote_open && rect_contains(v.quote_r, x, y) do return false
@@ -2142,6 +2321,7 @@ fv_clear_geometry :: proc() {
 	v := &g_fv
 	v.side_r, v.filter_r, v.tree_r, v.body_r, v.text_r, v.path_r, v.save_r, v.open_r = {}, {}, {}, {}, {}, {}, {}, {}
 	v.reload_r, v.notice_x_r, v.find_r, v.tb_find_r, v.tb_quote_r, v.gutter_q_r, v.quote_r = {}, {}, {}, {}, {}, {}, {}
+	v.tb_read_r, v.pic_out_r, v.pic_in_r, v.pic_pct_r = {}, {}, {}, {}
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
@@ -2192,4 +2372,12 @@ diff_view_ibeam_at :: proc(app: ^App_State, x, y: f32) -> bool {
 	if g_dga.mode != .None && rect_contains(g_dga.input_r, x, y) do return true
 	if g_dv.editing && rect_contains(g_dv.edit_in_r, x, y) do return true
 	return false
+}
+
+// The pointer is over something in the Files pane that opens or copies.
+diff_view_pointer_at :: proc(app: ^App_State, x, y: f32) -> bool {
+	if app.beh.overlay_count > 0 || g_dv.mode != .Files do return false
+	di := diff_agent_idx(app)
+	if di < 0 || !is_agent_visible(app, di) do return false
+	return fr_pointer_at(x, y)
 }

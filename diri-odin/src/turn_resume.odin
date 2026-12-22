@@ -864,7 +864,7 @@ turn_resume_dispatch :: proc(d: ^Daemon, tidx: int, reason: Interrupt_Reason, ma
 	}
 
 	th := &d.state.threads[tidx]
-	spec := model_spec_by_id(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID)
+	spec := chat_spec(th) // chat_effort.odin
 	cwd := daemon_thread_cwd(d, th, "")
 	has_sid := len(thread_provider_sid(th, spec.provider)) > 0
 
@@ -1018,7 +1018,7 @@ TURN_RESUME_SETTING_SUB := [Locale]string{
 	.ZH = "重启或崩溃后重新打开 Diri 时，自动继续运行中的对话。",
 }
 
-// ── Inline chat notice UI (anti-slop: hairline row, single icon, minimal actions) ─
+// ── The notice in the chat (chat_notice.odin) ────────────────────────────────
 
 Turn_Resume_Str :: enum u8 {
 	Resumed_Restart,
@@ -1030,6 +1030,9 @@ Turn_Resume_Str :: enum u8 {
 	Paused_Crash_Loop,
 	Resume_Btn,
 	Dismiss_Btn,
+	Cancel_Btn,
+	Head_Restart, // after "Working for 6s · "
+	Head_Update,
 }
 
 TURN_RESUME_STRINGS := [Locale][Turn_Resume_Str]string{
@@ -1043,6 +1046,9 @@ TURN_RESUME_STRINGS := [Locale][Turn_Resume_Str]string{
 		.Paused_Crash_Loop   = "Paused after repeated restarts",
 		.Resume_Btn          = "Resume",
 		.Dismiss_Btn         = "Dismiss",
+		.Cancel_Btn          = "Cancel",
+		.Head_Restart        = "resumed after restart",
+		.Head_Update         = "resumed after update",
 	},
 	.ES = {
 		.Resumed_Restart     = "Reanudada tras el reinicio",
@@ -1054,6 +1060,9 @@ TURN_RESUME_STRINGS := [Locale][Turn_Resume_Str]string{
 		.Paused_Crash_Loop   = "Pausada tras varios reinicios",
 		.Resume_Btn          = "Reanudar",
 		.Dismiss_Btn         = "Descartar",
+		.Cancel_Btn          = "Cancelar",
+		.Head_Restart        = "reanudada tras el reinicio",
+		.Head_Update         = "reanudada tras la actualización",
 	},
 	.ZH = {
 		.Resumed_Restart     = "重启后已继续",
@@ -1065,14 +1074,13 @@ TURN_RESUME_STRINGS := [Locale][Turn_Resume_Str]string{
 		.Paused_Crash_Loop   = "连续重启后已暂停",
 		.Resume_Btn          = "继续",
 		.Dismiss_Btn         = "关闭",
+		.Cancel_Btn          = "取消",
+		.Head_Restart        = "重启后已继续",
+		.Head_Update         = "更新后已继续",
 	},
 }
 
-TURN_RESUME_ROW_H  :: f32(36.0)
-TURN_RESUME_GAP    :: f32(10.0)
-TURN_RESUME_BTN_H  :: f32(24.0)
-TURN_RESUME_BTN_PT :: f32(12.5)
-TURN_RESUME_EDGE   :: f32(6.0)
+TURN_RESUME_GAP :: f32(10.0)
 
 Turn_Resume_Act :: enum u8 {
 	None,
@@ -1081,19 +1089,18 @@ Turn_Resume_Act :: enum u8 {
 }
 
 Turn_Resume_Btn :: struct {
-	r:       Rect, // relative to banner top-left
-	act:     Turn_Resume_Act,
-	label:   string,
-	primary: bool,
-	icon:    bool, // true = compact × icon (quiet resumed notice)
+	r:     Rect, // from the reply's edge and the notice's top
+	act:   Turn_Resume_Act,
+	label: string,
+	quiet: bool, // only with the pointer on it
 }
 
 Turn_Resume_Layout :: struct {
-	h:     f32, // 0 = hidden
-	text:  string,
-	btns:  [2]Turn_Resume_Btn,
-	btn_n: int,
-	text_max_w: f32,
+	h:          f32, // 0 = hidden
+	pt:         f32,
+	text:       string,
+	btns:       [2]Turn_Resume_Btn,
+	btn_n:      int,
 }
 
 @(private = "file")
@@ -1119,7 +1126,16 @@ turn_resume_banner_shown :: proc(live: ^Store_Thread) -> bool {
 	tr := &live.turn_resume
 	if tr.dismissed || tr.status == .None do return false
 	if limit_paused(&live.limit) do return false
-	return true
+	if tr.status == .Resumed do return false // "Working for 6s · resumed after restart" is enough
+	// The reply's own line has it where there is one: "Interrupted by restart  Resume" (turn_pages_head).
+	n := len(live.messages)
+	return !(turn_pages_on(live, n - 1) || turn_pages_on(live, n)) || tr.status == .Paused && len(live.last_error) > 0
+}
+
+// What "Working for 6s" adds for a turn that was picked up again, "" for any other.
+turn_resume_head_words :: proc(loc: Locale, live: ^Store_Thread) -> string {
+	if live.turn_resume.status != .Resumed || live.turn_resume.dismissed do return ""
+	return TURN_RESUME_STRINGS[loc][live.turn_resume.reason == .Update ? .Head_Update : .Head_Restart]
 }
 
 turn_resume_banner_text :: proc(loc: Locale, tr: ^Thread_Turn_Resume) -> string {
@@ -1145,41 +1161,28 @@ turn_resume_banner_layout :: proc(app: ^App_State, live: ^Store_Thread, w: f32) 
 	tr := &live.turn_resume
 	l.text = turn_resume_banner_text(loc, tr)
 	if len(l.text) == 0 do return
-	l.h = TURN_RESUME_ROW_H
+	l.h = CHAT_NOTICE_H
+	l.pt = chat_notice_pt(app != nil ? app.size_tier : .Default)
 
-	right := w - TURN_RESUME_EDGE
-	btn_y := (l.h - TURN_RESUME_BTN_H) * 0.5
-
-	if tr.status == .Paused {
-		// Primary Resume button on the right, quiet Dismiss action to its left.
-		res_w := measure_text(words[.Resume_Btn], TURN_RESUME_BTN_PT, .Medium) + 20.0
-		dis_w := measure_text(words[.Dismiss_Btn], TURN_RESUME_BTN_PT, .Medium) + 16.0
-		res_x := right - res_w
-		dis_x := res_x - 4.0 - dis_w
-		l.btns[0] = Turn_Resume_Btn{
-			r     = Rect{dis_x, btn_y, dis_w, TURN_RESUME_BTN_H},
-			act   = .Dismiss,
-			label = words[.Dismiss_Btn],
-		}
-		l.btns[1] = Turn_Resume_Btn{
-			r       = Rect{res_x, btn_y, res_w, TURN_RESUME_BTN_H},
-			act     = .Resume,
-			label   = words[.Resume_Btn],
-			primary = true,
-		}
+	// From the right.
+	#partial switch tr.status {
+	case .Paused:
+		l.btns[0] = {act = .Resume, label = words[.Resume_Btn]}
+		l.btns[1] = {act = .Dismiss, label = words[.Dismiss_Btn], quiet = true}
 		l.btn_n = 2
-		l.text_max_w = max(40.0, dis_x - 32.0 - 8.0)
-	} else {
-		// Quiet resumed / pending notice: compact × dismiss icon on the right.
-		dx := right - TURN_RESUME_BTN_H
-		l.btns[0] = Turn_Resume_Btn{
-			r     = Rect{dx, btn_y, TURN_RESUME_BTN_H, TURN_RESUME_BTN_H},
-			act   = .Dismiss,
-			label = words[.Dismiss_Btn],
-			icon  = true,
-		}
+	case .Pending:
+		l.btns[0] = {act = .Dismiss, label = words[.Cancel_Btn]} // it won't resume then
 		l.btn_n = 1
-		l.text_max_w = max(40.0, dx - 32.0 - 8.0)
+	}
+	right := chat_notice_right(w)
+	for &b, i in l.btns[:l.btn_n] {
+		bw := chat_notice_btn_w(b.label)
+		if b.quiet && right - bw < 100 { // too narrow for it and the words
+			l.btn_n = i
+			break
+		}
+		b.r = Rect{right - bw, CHAT_NOTICE_EDGE, bw, CHAT_NOTICE_BTN_H}
+		right = b.r.x - CHAT_NOTICE_BTN_GAP
 	}
 	return
 }
@@ -1194,39 +1197,15 @@ turn_resume_draw_banner :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Th
 	if l.h == 0 do return 0
 	if y > vp.y + vp.h || y + l.h < vp.y do return l.h + TURN_RESUME_GAP
 
-	tr := &live.turn_resume
 	r := Rect{x, y, w, l.h}
-	draw_rect(dl, r, th.hover_fill, 10.0, th.border, 1.0)
-
-	// Single-weight monochrome icon matching the row's state.
-	icon_c := th.text_muted
-	icon := UI_Icon.Rotate_Cw
-	if tr.status == .Paused {
-		icon = .Alert_Circle
-		if tr.pause_cause == .Crash_Loop {
-			icon_c = th.dark ? Color{0.82, 0.62, 0.36, 1} : Color{0.68, 0.45, 0.16, 1}
-		}
-	}
-	draw_ui_icon(dl, icon, r.x + 15.0, r.y + r.h * 0.5, 12.5, icon_c)
-
-	text_c := tr.status == .Paused ? th.text : th.text_secondary
-	draw_text_ellipsized(dl, l.text, r.x + 30.0, r, l.text_max_w, 12.5, text_c, .Regular)
-
+	chat_notice_page(dl, x, y, w, l.h, th)
+	on := !blocked && rect_contains(Rect{x - TP_OUT, y, w + 2 * TP_OUT, l.h}, mx, my) && rect_contains(vp, mx, my)
+	text_w := w
 	for b in l.btns[:l.btn_n] {
 		br := Rect{r.x + b.r.x, r.y + b.r.y, b.r.w, b.r.h}
-		hov := !blocked && rect_contains(br, mx, my) && rect_contains(vp, mx, my)
-		if b.icon {
-			if hov do draw_rect(dl, br, th.active_fill, 7.0)
-			draw_ui_icon(dl, .X_Close, br.x + br.w * 0.5, br.y + br.h * 0.5, 11.5, hov ? th.text : th.text_muted)
-			tip_hov(hov, br, b.label, "", 9201)
-		} else if b.primary {
-			bg := th.primary_bg
-			if hov do bg[3] *= 0.9
-			draw_rect(dl, br, bg, 7.0)
-			draw_text_center(dl, b.label, Rect{br.x - 4, br.y, br.w + 8, br.h}, TURN_RESUME_BTN_PT, th.primary_fg, .Medium)
-		} else {
-			if hov do draw_rect(dl, br, th.active_fill, 7.0)
-			draw_text_center(dl, b.label, Rect{br.x - 4, br.y, br.w + 8, br.h}, TURN_RESUME_BTN_PT, hov ? th.text : th.text_muted, .Medium)
+		if on || !b.quiet {
+			chat_notice_btn(dl, br, b.label, b.act == .Resume, th, on && rect_contains(br, mx, my))
+			text_w = b.r.x - CHAT_NOTICE_TEXT_GAP
 		}
 		hr := rect_intersect(br, vp)
 		if hr.w <= 0 || hr.h <= 0 || g_tr_ui.hit_n >= len(g_tr_ui.hits) do continue
@@ -1236,6 +1215,7 @@ turn_resume_draw_banner :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Th
 		h.tid_len = copy(h.tid[:], live.id)
 		g_tr_ui.hit_n += 1
 	}
+	draw_text_ellipsized(dl, l.text, x, r, max(20, text_w), l.pt, th.text, .Regular)
 	return l.h + TURN_RESUME_GAP
 }
 

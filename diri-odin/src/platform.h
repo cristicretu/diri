@@ -419,6 +419,7 @@ void diri_os_popup_edit_menu(float x, float y, int32_t flags);
 int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool web_focused);
 
 void diri_os_clipboard_set(const char *utf8, int32_t len);
+bool diri_os_clipboard_set_picture(const char *path); // the picture, and its file when it is one
 int32_t diri_os_clipboard_text_len(void);
 int32_t diri_os_clipboard_get(char *out_buf, int32_t cap);
 int32_t diri_os_clipboard_extract_files(const char *save_dir, char *out_buf, int32_t cap);
@@ -486,6 +487,7 @@ int32_t diri_os_agy_load_conversations(
 // Async image atlas loader for Markdown ![alt](url) previews:
 // Returns 1 if ready (populates out_w/out_h/u0..v1), 0 if loading, -1 if failed.
 uint32_t diri_os_image_gen(void); // changes whenever an image finishes loading
+int32_t diri_os_img_atlas_size(void); // the image texture's side in pixels, 0 before the first image
 int32_t diri_os_image_slot(
     const char *url,
     float *out_w,
@@ -538,6 +540,8 @@ bool diri_os_phone_post_shortcut(uint32_t wid, uint16_t keycode, uint32_t mod_fl
 // Hardware-decoded AVPlayer video playback bridge (src/video_bridge.m)
 bool    diri_os_video_open(const char *path);
 void    diri_os_video_close(void);
+uint32_t diri_os_video_frames(void); /* shown so far, for tests */
+double  diri_os_video_length_ms(const char *path); /* 0 until its poster has been read */
 void    diri_os_video_set_playing(bool playing);
 void    diri_os_video_seek_ms(double ms);
 void    diri_os_video_set_rate(float rate);

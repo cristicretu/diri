@@ -387,6 +387,7 @@ fi
 
 say "[$(stamp)] Releasing the Mac app"
 mac_files=("${DMG}" "${ZIP}" "${OUT}/SHA256SUMS" "${OUT}/go-back-to-diri-1.sh")
+for f in "${OUT}"/*.delta; do [[ ! -f "${f}" ]] || mac_files+=("${f}"); done # small updates (make_deltas.sh); the feed names them
 state="$(release_json "${TAG}" isDraft .isDraft || true)"
 if [[ -z "${state}" ]] && ! publish gh release create "${TAG}" --repo "${REPO}" --verify-tag --latest=false \
         --title "diri ${VERSION}" --notes-file "${NOTES}" "${mac_files[@]}"; then

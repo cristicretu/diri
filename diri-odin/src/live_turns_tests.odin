@@ -313,6 +313,7 @@ test_live_handoff_roundtrip :: proc(t: ^testing.T) {
 	_ = daemon_submit(&l.d, 0, model_spec_by_id("claude-opus-5-5"), "two \"quoted\"", "", nil)
 	job = &l.d.jobs[0]
 	job.live.msgs[1].no_resend = true
+	job.live.msgs[1].by = strings.clone("t-other")
 	job.live.modes = {.Fast} // claude_modes.odin
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"x":1`)
@@ -326,6 +327,7 @@ test_live_handoff_roundtrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(back.live.msgs), 2)
 	testing.expect(t, back.live.msgs[0].taken && !back.live.msgs[1].taken && back.live.msgs[1].no_resend)
 	testing.expect_value(t, back.live.msgs[1].key, job.live.msgs[1].key)
+	testing.expect_value(t, back.live.msgs[1].by, "t-other")
 	testing.expect_value(t, back.live.msgs[1].idx, 3)
 	testing.expect_value(t, back.live.modes, Claude_Modes{.Fast})
 	testing.expect(t, back.live.ready && back.live.fresh && !back.live.idle && back.live.bg == 1 && back.live.way == .Claude_Stdin)
@@ -1357,4 +1359,45 @@ test_family_stopped_until_the_next_turn :: proc(t: ^testing.T) {
 	testing.expect(t, fam_is_from_parent(&back.threads[0].messages[0]), "the brief still says who it is from")
 	fam_turn_started(&back.threads[0], "")
 	testing.expect(t, !back.threads[0].stopped)
+}
+
+// Warm multi-turn child (live_turns): turn 1 calls report_to_parent(done) (auto-relay suppressed);
+// parent sends follow-up turn 2 without report_to_parent -> turn 2 auto-relays normally on settle.
+@(test)
+test_live_warm_multi_turn_report_resets_on_next_turn :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_ = family_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	spec := model_spec_by_id("claude-opus-5-5")
+
+	// Turn 1: keep process alive with a background task so live_settle runs, call report_to_parent(done), then settle.
+	feed(&l, replay("m-one"))
+	started := AGENT_STARTED
+	feed(&l, ..started[:])
+	daemon_handle_client_line(d, -1, `{"op":"report_to_parent","parent_session_id":"t-par","child_session_id":"t-live","status":"done","summary":"Turn 1 complete."}`)
+	feed(&l, says("Turn 1 closing note."), TURN_OVER)
+
+	pi := store_find_thread(&d.state, "t-par")
+	testing.expect_value(t, len(d.state.threads[pi].messages), 1)
+	if len(d.state.threads[pi].messages) == 1 {
+		testing.expect_value(t, d.state.threads[pi].messages[0].text, "Turn 1 complete.")
+		testing.expect(t, d.state.threads[pi].messages[0].mention.relay, "turn 1 report queued for parent")
+	}
+
+	// Parent takes turn 1's report and sends follow-up turn 2 into the same warm process.
+	group_relay_taken(&d.state, "t-par")
+	_ = live_test_written(&l)
+	testing.expect_value(t, daemon_submit(d, 0, spec, "Follow up question", "", nil, by = "t-par"), Send_Choice.Live)
+	k2 := strings.clone(d.state.threads[0].messages[2].jid, context.temp_allocator)
+
+	// Turn 2: does NOT call report_to_parent -> auto-relays normally on live_settle.
+	feed(&l, replay(k2), says("Turn 2 answer."), TURN_OVER)
+	pi = store_find_thread(&d.state, "t-par")
+	testing.expect_value(t, len(d.state.threads[pi].messages), 2)
+	if len(d.state.threads[pi].messages) == 2 {
+		testing.expect_value(t, d.state.threads[pi].messages[1].text, "Turn 2 answer.")
+		testing.expect(t, d.state.threads[pi].messages[1].mention.relay, "turn 2 auto-relayed on settle")
+	}
 }

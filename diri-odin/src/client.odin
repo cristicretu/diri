@@ -500,6 +500,10 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		analytics_usage(.Feature_Phone)
 		return false
 
+	case "links_look": // remote_look.odin; here and not in a frame, which a covered window has none of
+		remote_look_app()
+		return false
+
 	case "phone_row": // phone_app.odin
 		phone_app_queue(c, trimmed)
 		return true
@@ -571,12 +575,25 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 	return false
 }
 
+CLIENT_RX_FIRST :: 64 * 1024 - 64 // with bg_page_allocator's header, whole pages
+CLIENT_RX_KEEP :: 1024 * 1024
+
+// The snapshot sent on connect is one line of many MB; the buffer it grew is not needed after it.
+client_rx_rest :: proc(c: ^Daemon_Client) {
+	if len(c.rx_buf) > 0 || cap(c.rx_buf) <= CLIENT_RX_KEEP do return
+	delete(c.rx_buf)
+	c.rx_buf = {}
+}
+
 // Non-blocking drain of all pending daemon frames. Returns true if client state changed.
 // Reads and applies every complete line the daemon sent. `visible_changed`, when given, is set
 // when a line changed something on screen: anything but streamed text for a thread `is_visible`
 // says is off screen (client_pump.odin).
 daemon_client_poll :: proc(c: ^Daemon_Client, visible_changed: ^bool = nil, is_visible: proc(tid: string) -> bool = nil) -> bool {
 	if !daemon_client_connected(c) do return false
+	defer client_rx_rest(c)
+	// Pages of its own: malloc keeps a large block it is given back, pages return to the system.
+	if c.rx_buf.allocator.procedure == nil do c.rx_buf = make([dynamic]u8, 0, CLIENT_RX_FIRST, bg_page_allocator())
 	tmp: [16384]u8
 	changed := false
 	for {
@@ -651,7 +668,7 @@ daemon_client_prewarm_cancel :: proc(c: ^Daemon_Client) -> bool {
 	return daemon_client_write_line(c, `{"op":"prewarm_cancel"}`)
 }
 
-daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string = nil, mode: Maybe(Followup_Mode) = nil, effort: Effort_Level = .Default, remote: Remote_Chat_Target = {}, msg_id: string = "", queue_before: string = "", approved_plan: string = "") -> bool {
+daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string = nil, mode: Maybe(Followup_Mode) = nil, effort: Maybe(Effort_Level) = nil, remote: Remote_Chat_Target = {}, msg_id: string = "", queue_before: string = "", approved_plan: string = "") -> bool {
 	if len(thread_id) == 0 do analytics_record_chat(model_id) // a new chat session (analytics.odin)
 	// The prompt is on disk before it leaves the app (thread_journal.odin). A caller passing
 	// `msg_id` journaled it already, at Enter.
@@ -676,10 +693,13 @@ daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_id
 		strings.write_string(&sb, ",\"mode\":")
 		json_write_str(&sb, send_mode_wire(m))
 	}
-	if effort != .Default {
-		strings.write_string(&sb, ",\"effort\":")
-		json_write_str(&sb, effort_wire(effort))
+	level, named := effort.?
+	if !named { // the chat's own (chat_effort.odin)
+		ti := store_find_thread(&c.state, thread_id)
+		level = chat_effort(ti >= 0 ? &c.state.threads[ti] : nil, model_spec_by_id(model_id))
 	}
+	strings.write_string(&sb, ",\"effort\":")
+	json_write_str(&sb, effort_key(level))
 	if len(queue_before) > 0 { // an edited queued message goes back to its place (followup_queue.odin)
 		strings.write_string(&sb, ",\"queue_before\":")
 		json_write_str(&sb, queue_before)
@@ -692,7 +712,7 @@ daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_id
 		strings.write_string(&sb, ",\"approved_plan\":")
 		json_write_str(&sb, approved_plan)
 	}
-	codex_modes_write_send(&sb, c, thread_id) // codex_modes.odin
+	codex_modes_write_send(&sb, c, thread_id, model_id) // codex_modes.odin
 	if len(attachments) > 0 {
 		strings.write_string(&sb, ",\"attachments\":[")
 		for att, ai in attachments {
