@@ -2795,6 +2795,12 @@ async function cdpRaw(tabId, method, params = {}, mayLift = true) {
   }
 }
 
+// Turns on the events that tell of a dialog. The page answers this one itself, so on a page that
+// is stuck (a dialog, a long script) it can take as long as the page does.
+function pageEvents(tabId) {
+  return withTimeout(cdp(tabId, "Page.enable").catch(() => {}), 1500);
+}
+
 const CDP_KEYS = { Enter: [13, "\r"], Tab: [9, ""], Escape: [27, ""], Backspace: [8, ""], Delete: [46, ""], ArrowDown: [40, ""], ArrowUp: [38, ""], ArrowLeft: [37, ""], ArrowRight: [39, ""], PageDown: [34, ""], PageUp: [33, ""], Home: [36, ""], End: [35, ""], " ": [32, " "] };
 const KEY_ALIASES = { enter: "Enter", return: "Enter", tab: "Tab", escape: "Escape", esc: "Escape", backspace: "Backspace", delete: "Delete", space: " ", down: "ArrowDown", up: "ArrowUp", left: "ArrowLeft", right: "ArrowRight", arrowdown: "ArrowDown", arrowup: "ArrowUp", arrowleft: "ArrowLeft", arrowright: "ArrowRight", pagedown: "PageDown", pageup: "PageUp", home: "Home", end: "End" };
 
@@ -2872,7 +2878,7 @@ function refSel(ref) {
   return parseRef(ref).sel;
 }
 
-async function snapshotOf(tabId) {
+async function snapshotOf(tabId, once = false) {
   try {
     const results = await timed(tabId, "script", async () => {
       const target = { tabId, allFrames: true };
@@ -2907,7 +2913,8 @@ async function snapshotOf(tabId) {
       return await runSafe(tabId, pageSnapshot);
     }
     return extras.length ? main + "\n" + extras.join("\n") : main;
-  } catch {
+  } catch (e) {
+    if (once) throw e;
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     if (tab && tab.url && /\.pdf(\?|#|$)/i.test(tab.url)) {
       return `${tab.title || "PDF"}\n${tab.url}\n__DIRI_PDF__`;
@@ -3636,7 +3643,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
     }
     case "dialog": {
       await attach(tabId);
-      await cdp(tabId, "Page.enable").catch(() => {});
+      await pageEvents(tabId);
       const accept = step.accept !== false;
       const params = { accept };
       if (typeof step.text === "string" && step.text.length > 0) params.promptText = step.text;
@@ -4572,7 +4579,8 @@ async function doStep(tab, msg, step, trusted, batchState) {
       // Check if a JS alert/confirm/prompt dialog is blocking the tab.
       try {
         await attach(tabId);
-        await cdp(tabId, "Page.enable");
+      if (batchState) batchState.stuck = true;
+        await pageEvents(tabId);
       } catch {}
       const dlg = pendingDialogs.get(tabId);
       if (dlg) {
@@ -4781,7 +4789,7 @@ const OPS = {
     });
     const fpMode = (msg.fast_path === "guard" || msg.fast_path === "shadow") ? msg.fast_path : "";
     const batchState = {
-      copied: "", dialog: null, notes: [], totalDrags, mutations: [],
+      copied: "", dialog: null, stuck: false, notes: [], totalDrags, mutations: [],
       guard: fpMode ? { mode: fpMode, checks: 0, refused: false, shadow_drifted: false, reason: "none", detail: "", region: "", ref: "" } : null,
     };
     spawnedBy.set(tab.id, []);
@@ -4838,7 +4846,9 @@ const OPS = {
       }
       const fastGuardOk = fpMode === "guard" && !error && !(batchState.guard && batchState.guard.refused);
       if (!batchState.dialog) {
-        if (pureScrollBatch || fastGuardOk) {
+        if (batchState.stuck) {
+          // The page has just not answered for 6 s; the read below is its one more chance.
+        } else if (pureScrollBatch || fastGuardOk) {
           await sleep(15);
         } else {
           await settle(tab.id, msg.fast_batch ? 2000 : 5000, msg.fast_batch ? 12 : 25);
@@ -4847,7 +4857,7 @@ const OPS = {
       // Capture snapshot BEFORE detaching CDP so CSS `:hover`-revealed toolbars (e.g. Slack/Discord
       // message actions) stay visible in the returned snapshot!
       if (!batchState.dialog && !msg.skip_snapshot && !(msg.fast_batch && !error) && !fastGuardOk) {
-        try { snapText = await snapshotOf(tab.id); } catch {}
+        try { snapText = await snapshotOf(tab.id, batchState.stuck); } catch {}
       }
     } finally {
       await unwatch();
