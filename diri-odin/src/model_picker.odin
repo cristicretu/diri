@@ -1078,6 +1078,7 @@ draw_picker_slider :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, mx, m
 	anim |= spring_step(&p.bubble, dt, p.bubble.target > 0 ? PICKER_BUBBLE_S : PICKER_BUBBLE_S * 0.75)
 	if p.bubble.value > 0.01 && p.hover_k >= 0 {
 		text := effort_label(opts[p.hover_k])
+		if note := effort_usage_note(spec, opts[p.hover_k]); len(note) > 0 do text = note
 		bpt: f32 = 12
 		bw := measure_text(text, bpt, .Medium) + 16
 		bh: f32 = 24
