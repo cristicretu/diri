@@ -3263,6 +3263,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		prewarm_tick(&d) // daemon_prewarm.odin
 		limit_daemon_tick(&d) // usage_limit.odin: resume at the reset
 		auto_resume_tick(&d)  // auto_resume.odin
+		codex_server_retry_pump(&d) // codex_server.odin: an approved blocked call tries again
 		_ = turn_resume_daemon_tick(&d) // turn_resume.odin: bounded auto-resume after restart/OOM/update
 		fam_daemon_tick(&d) // term_family.odin: terminals as sessions
 		mcpx_proactive_refresh_tick() // mcpx_oauth.odin: proactive OAuth token background refresh
