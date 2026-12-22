@@ -66,6 +66,7 @@ Settings_Select_Kind :: enum {
 	Feature_Tips, // feature_tips.odin
 	Privacy_Mode, // privacy_mode.odin
 	Keep_Awake, // keep_awake.odin
+	T3_Chats, // t3_import.odin
 }
 
 Message :: struct {
@@ -3579,6 +3580,10 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, privacy_mode_active() ? 0 : 1
+	case .T3_Chats:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, g_t3.on ? 0 : 1
 	}
 	return 0, 0
 }
@@ -3643,6 +3648,9 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 	case .Privacy_Mode:
 		privacy_mode_set(idx == 0)
 		return // session-only privacy toggle, never persisted
+	case .T3_Chats:
+		t3_app_set(app, idx == 0)
+		return // t3_import.odin
 	}
 	persist_prefs_to_daemon(app)
 }
@@ -4086,8 +4094,9 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	switch app.settings_tab {
 	case .General:
 		if g_set_gen.sub != .None do break // Always allowed / Worktree cleanup: settings_simple.odin
-		general := [?]Settings_Select_Kind{.Language, .New_Session, .Preferred_Editor, .New_Chat_Perm, .Auto_Resume_Turns, .Keep_Awake, .Confirm_Close, .Feature_Tips, .Privacy_Mode}
+		general := [?]Settings_Select_Kind{.Language, .New_Session, .Preferred_Editor, .New_Chat_Perm, .Auto_Resume_Turns, .Keep_Awake, .Confirm_Close, .Feature_Tips, .Privacy_Mode, .T3_Chats}
 		for k in general {
+			if k == .T3_Chats && !t3_setting_shown() do continue // t3_import.odin
 			if k == .Keep_Awake && !HAS_KEEP_AWAKE do continue // nothing to hold on Linux yet (keep_awake.odin)
 			sg.row_kinds[sg.row_count] = k
 			sg.row_count += 1
@@ -7688,7 +7697,7 @@ app_frame :: proc "c" (
 				turn_pages_pick(active_live.id) // a split drew every chat's
 				turn_pages_draw_flight(&dl, tp_q0, &th) // turn_pages.odin
 				stack := ask_below + ask_dock_pad(&g_app, comp_r.w)
-				if active_live.gemini_retrying || len(active_live.last_error) > 0 {
+				if active_live.gemini_retrying || len(active_live.last_error) > 0 || active_live.elsewhere {
 					notice_below := stack + (active_si < 0 ? fam_line_pad(&g_app, active_live) : 0)
 					gemini_banner_draw(&dl, gemini_banner(active_live, comp_r, notice_below, g_app.locale), &th, mx, my, blocked)
 				}

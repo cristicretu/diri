@@ -188,7 +188,7 @@ daemon_handle_branch_thread :: proc(d: ^Daemon, obj: json.Object) {
 	tidx := store_find_thread(&d.state, tid)
 	if tidx < 0 do return
 	src := &d.state.threads[tidx]
-	if src.running do return // never rewrite a live turn
+	if src.running || t3_has_it(d, src) do return // never rewrite a live turn
 	if ji := daemon_find_job(d, src.id); ji >= 0 {
 		if d.jobs[ji].live.warm && d.jobs[ji].live.idle && !live_may_lose(src, &d.jobs[ji]) {
 			_ = daemon_supersede_active_job(d, src.id)

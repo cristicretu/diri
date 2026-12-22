@@ -5,7 +5,7 @@ import "core:os"
 import "core:strings"
 
 // A made-up home folder with something to import from every source: Diri 1.0 (state, hosts,
-// notes), Claude Code / Codex history, herdr, and Rex. Used by the tests and by `--render-welcome`.
+// notes), Claude Code / Codex history, T3 Code, herdr, and Rex. Used by the tests and by `--render-welcome`.
 //
 // Discovery skips projects under /tmp and /var/folders, so build fixtures somewhere else
 // (the tests use the scratch HOME that build.sh sets).
@@ -67,6 +67,13 @@ wl_make_fixture :: proc(home: string) {
 	wl_put(fmt.tprintf("%s/.claude/projects/-gone/g1.jsonl", h), fmt.tprintf(cl, fmt.tprintf("%s/code/deleted-project", h), "g1", "This folder no longer exists"))
 	cx := `{{"type":"session_meta","payload":{{"cwd":"%s"}},"cwd":"%s"}}` + "\n" + `{{"type":"message","role":"user","content":"Profile the sidebar"}}` + "\n"
 	wl_put(fmt.tprintf("%s/.codex/sessions/2026/12/01/rollout-1.jsonl", h), fmt.tprintf(cx, fmt.tprintf("%s/code/diri", h), fmt.tprintf("%s/code/diri", h)))
+
+	// T3 Code
+	if db := t3_fix_open(h); db != nil {
+		t3_fix_add(db, .V2, {id = "webhooks", title = "Retry failed webhooks", project = fmt.tprintf("%s/code/api", h), provider = "claudeAgent", model = "claude-opus-5-5", msgs = {"u:Retry webhooks that fail with a 5xx", "a:They retry three times now, 1, 5 and 25 minutes apart."}})
+		t3_fix_add(db, .V2, {id = "og", title = "Share images for posts", project = fmt.tprintf("%s/code/website", h), provider = "codex", model = "gpt-6.2-sol", days_ago = 2, msgs = {"u:Make a share image for each post", "a:Each post has one now."}})
+		t3_fix_close(db, h)
+	}
 
 	// herdr (snapshot v3 with tabs)
 	wl_put(fmt.tprintf("%s/.config/herdr/session.json", h), fmt.tprintf(`{{

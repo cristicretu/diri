@@ -29,7 +29,7 @@ Hist_Kind :: enum u8 {
 
 Hist_Origin :: enum u8 {
 	Unknown,
-	Gui, // headless runs: Diri chat, `claude -p` (sdk-cli), `codex exec`, Codex Desktop
+	Gui, // headless runs: Diri chat, T3 Code, `claude -p` (sdk-cli), `codex exec`, Codex Desktop
 	Tui, // interactive CLI in a terminal
 }
 
@@ -83,7 +83,8 @@ history_day_bucket :: proc(ts, today_start: i64) -> Hist_Bucket {
 
 // ── Origin of an on-disk session (first lines of its transcript) ──────────────
 
-// Claude Code stamps `"entrypoint":"cli"` on interactive sessions and `sdk-*` on `-p` runs.
+// Claude Code stamps `"entrypoint":"cli"` on interactive sessions and `sdk-*` on `-p` runs. T3 Code
+// puts its own name there.
 // Codex stamps `"originator"` (codex-tui / codex_exec / Codex Desktop) and `"source"`.
 history_origin_from_head :: proc(head: string, source: int) -> Hist_Origin {
 	field :: proc(head, key: string) -> string {
@@ -99,7 +100,7 @@ history_origin_from_head :: proc(head: string, source: int) -> Hist_Origin {
 	case SRC_CLAUDE:
 		ep := field(head, `"entrypoint":"`)
 		if ep == "cli" do return .Tui
-		if strings.has_prefix(ep, "sdk") do return .Gui
+		if strings.has_prefix(ep, "sdk") || ep == "t3-code" do return .Gui
 		return .Unknown
 	case SRC_CODEX:
 		orig := field(head, `"originator":"`)

@@ -150,7 +150,6 @@ dup_argv_names :: proc(argv: []string, id: string) -> bool {
 	return false
 }
 
-@(private = "file")
 dup_pid_info :: proc(pid: i32) -> (ppid: i32, start: i64, ok: bool) {
 	bi: darwin.proc_bsdinfo
 	if darwin.proc_pidinfo(posix.pid_t(pid), .BSDINFO, 0, &bi, size_of(bi)) != size_of(bi) do return

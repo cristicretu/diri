@@ -635,7 +635,7 @@ msg_edit_waits :: proc(app: ^App_State) -> bool {
 	a := &g_msg_act
 	if a.edit_mi < 0 do return false
 	st := app_active_store_thread(app)
-	return st != nil && st.id == string(a.edit_tid[:a.edit_tid_len]) && thread_working(st)
+	return st != nil && st.id == string(a.edit_tid[:a.edit_tid_len]) && (thread_working(st) || st.elsewhere)
 }
 
 // submit_prompt hook: while editing, Send rewinds to before the prompt and runs the new text.

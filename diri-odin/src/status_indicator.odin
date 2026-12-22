@@ -87,6 +87,7 @@ Unread :: enum u8 {
 thread_turn :: proc(dt: ^Store_Thread) -> Turn_State {
 	if dt.running do return thread_answering(dt) ? .Answering : .Working
 	if dt.background && !dt.only_commands do return .Working // a commands-only wait is over for the agent
+	if dt.elsewhere do return .Working // in T3 Code (t3_import.odin)
 	return len(dt.queued) > 0 ? .Connecting : .Idle
 }
 

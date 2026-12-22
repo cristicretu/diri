@@ -37,6 +37,7 @@ test_history_origin_and_history_line_shapes :: proc(t: ^testing.T) {
 	sdk := `{"parentUuid":null,"cwd":"/w","sessionId":"bbbb","entrypoint":"sdk-cli","type":"user","message":{"role":"user","content":"x"}}`
 	testing.expect_value(t, history_origin_from_head(cli, SRC_CLAUDE), Hist_Origin.Tui)
 	testing.expect_value(t, history_origin_from_head(sdk, SRC_CLAUDE), Hist_Origin.Gui)
+	testing.expect_value(t, history_origin_from_head(`{"type":"user","entrypoint":"t3-code"}`, SRC_CLAUDE), Hist_Origin.Gui)
 	testing.expect_value(t, history_origin_from_head(`{"type":"summary"}`, SRC_CLAUDE), Hist_Origin.Unknown)
 	// Codex session_meta: originator first, then source.
 	tui := `{"timestamp":"2026-11-02T09:00:00Z","type":"session_meta","payload":{"id":"c1","cwd":"/w","originator":"codex-tui","cli_version":"0.160.0","source":"cli"}}`
