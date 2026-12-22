@@ -207,6 +207,14 @@ OpenCode, Pi and Amp. Anything else runs in a terminal.
 
 <br clear="all">
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- **Committers and reviewers:** [@cristicretu](https://github.com/cristicretu)
+- **Approvers:** [@cristicretu](https://github.com/cristicretu)
+- **Privacy policy:** See [PRIVACY.md](PRIVACY.md).
+
 Bug fixes, clearer docs and support for new agents are welcome.
 
 Copyright 2026 Cristian Crețu and the Diri contributors. Licensed under [AGPL-3.0](LICENSE), with [notices](NOTICE).

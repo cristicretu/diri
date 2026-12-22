@@ -133,20 +133,21 @@ Diri 2 on Linux does not import 1.0's sessions, settings or schedules (that impo
 
 ### Windows code signing
 
-Unsigned unless set up; Windows SmartScreen warns about unsigned installers. The `windows-sign`
-job uses the same Azure Artifact Signing setup Diri 1.0 planned (none of it exists yet):
+Windows binaries (`diri-odin.exe` and the Inno Setup installer) are signed through
+[SignPath.io](https://signpath.io) with a certificate from the
+[SignPath Foundation](https://signpath.org):
 
-1. An Azure Artifact Signing account with a Public Trust certificate profile.
-2. An Entra app with a federated credential for
-   `repo:cristicretu/diri:environment:windows-signing` and the Artifact Signing Certificate Profile
-   Signer role.
-3. A GitHub environment `windows-signing` with secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and
-   `AZURE_SUBSCRIPTION_ID`, allowed to run for tags `odin-v*`.
-4. Repository variables `DIRI_ARTIFACT_SIGNING_ENDPOINT`, `DIRI_ARTIFACT_SIGNING_ACCOUNT`,
-   `DIRI_ARTIFACT_SIGNING_PROFILE`, and `DIRI_WINDOWS_SIGNING=artifact-signing` to turn it on.
+1. Repository secret `SIGNPATH_API_TOKEN` holds the API token for the SignPath `CI builds` user.
+2. Repository variable `DIRI_WINDOWS_SIGNING` controls signing:
+   - `signpath-test`: signs non-tag CI builds using SignPath's self-signed `test-signing` policy
+     (release tags remain unsigned until the production certificate is imported).
+   - `signpath`: signs `odin-v*` tags using the production `release-signing` policy (requires manual
+     approval in SignPath) and non-tag CI builds using `test-signing`.
+3. SignPath artifact configurations `diri-app` and `diri-installer` enforce `ProductName=Diri` and
+   `ProductVersion=<version>` on `diri-odin.exe` and `diri-<version>-windows-x86_64-setup.exe`.
 
-With that, a tag's run signs `diri-odin.exe`, builds the installer and zip from it, signs the
-installer, and releases those instead of the unsigned ones.
+With that enabled, a tag's run signs `diri-odin.exe`, builds the installer and zip from it, signs
+the installer, and releases those instead of the unsigned ones.
 
 ### Checking a Linux download
 
