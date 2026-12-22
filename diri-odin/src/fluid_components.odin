@@ -137,39 +137,6 @@ draw_ff_segmented_row :: proc(
 	return seg_r, slot_w
 }
 
-// Fluid Functionalism Banner: clean dismissible top strip with optional pill action button
-draw_ff_banner :: proc(
-	dl: ^Draw_List,
-	r: Rect,
-	message: string,
-	action_label: string,
-	th: ^Theme,
-	tier: Size_Tier,
-	mx, my: f32,
-	blocked: bool,
-) -> (action_r: Rect, dismiss_r: Rect) {
-	sm := size_metrics(tier)
-	draw_rect(dl, r, th.banner_bg, 12.0, th.banner_border, 1.0)
-
-	dismiss_r = Rect{r.x + r.w - 30, r.y + (r.h - 24) * 0.5, 24, 24}
-	d_hov := !blocked && rect_contains(dismiss_r, mx, my)
-	if d_hov do draw_rect(dl, dismiss_r, th.hover_fill, 12.0)
-	draw_close_icon(dl, dismiss_r.x + 12, dismiss_r.y + 12, d_hov ? th.text : th.text_muted)
-
-	right_edge := dismiss_r.x - 6
-	if len(action_label) > 0 {
-		aw := max(64.0, measure_text(action_label, sm.cap_pt, .Regular) + 22.0)
-		action_r = Rect{right_edge - aw, r.y + (r.h - 26) * 0.5, aw, 26}
-		draw_ff_button(dl, action_r, action_label, .Outline, th, .Compact, !blocked && rect_contains(action_r, mx, my), false, false)
-		right_edge = action_r.x - 10
-	}
-
-	draw_status_circle(dl, r.x + 16, r.y + r.h * 0.5, true, th.status_active)
-	msg_x := r.x + 28
-	draw_text_ellipsized(dl, message, msg_x, r, max(0, right_edge - msg_x), sm.cap_pt + 0.5, th.text_secondary, .Regular)
-	return action_r, dismiss_r
-}
-
 // Fluid Functionalism Breadcrumb, static form (no session behind it yet). The live, interactive
 // trail with ancestors, collapse and hover is bc_draw in breadcrumb.odin.
 draw_ff_breadcrumb :: proc(

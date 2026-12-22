@@ -808,9 +808,9 @@ limit_paused_line :: proc(loc: Locale, l: ^Thread_Limit, now: i64) -> string {
 	return fmt.tprintf(ltr(loc, l.reset_known ? .Paused_At : .Paused_Retry), at)
 }
 
-LIMIT_BANNER_H :: f32(34.0)
+LIMIT_BANNER_H :: CHAT_NOTICE_H
 
-// Height the calm banner takes under the last reply (0 when not paused).
+// Height the notice takes under the last reply (0 when not paused).
 limit_banner_h :: proc(live: ^Store_Thread) -> f32 {
 	if live == nil || !limit_paused(&live.limit) do return 0
 	return LIMIT_BANNER_H + 10.0
@@ -825,24 +825,22 @@ limit_draw_banner :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, 
 	if focused do g_limit_switch_r = {} // a split's other chats leave the focused one's button alone
 	if live == nil || !limit_paused(&live.limit) do return 0
 	r := Rect{x, y, w, LIMIT_BANNER_H}
-	draw_rect(dl, r, th.hover_fill, 10.0, th.border, 1.0)
-	draw_ui_icon(dl, .Clock, r.x + 15.0, r.y + r.h * 0.5, 12.0, th.text_muted)
-	act_w: f32 = 0
+	chat_notice_page(dl, x, y, w, LIMIT_BANNER_H, th)
+	text_w := w
 	if p, ok := limit_thread_provider(live); ok {
 		if acc := accounts_view_next_free(p); acc != nil {
 			label := fmt.tprintf(ltr(app.locale, .Switch_To), acc.name)
-			bw := measure_text(label, 12.5, .Medium) + 20.0
-			br := Rect{r.x + r.w - bw - 6.0, r.y + 5.0, bw, r.h - 10.0}
-			if !blocked && rect_contains(br, mx, my) do draw_rect(dl, br, th.active_fill, 7.0)
-			draw_text_centered_y(dl, label, br.x + 10.0, br, 12.5, th.text, .Medium)
+			bw := min(chat_notice_btn_w(label), w * 0.5)
+			br := Rect{x + chat_notice_right(w) - bw, y + CHAT_NOTICE_EDGE, bw, CHAT_NOTICE_BTN_H}
+			chat_notice_btn(dl, br, label, false, th, !blocked && rect_contains(br, mx, my) && rect_contains(vp, mx, my))
+			text_w = br.x - x - CHAT_NOTICE_TEXT_GAP
 			if focused {
 				g_limit_switch_r = rect_intersect(br, vp)
 				g_limit_switch_len = copy(g_limit_switch_id[:], acc.id)
 			}
-			act_w = bw + 6.0
 		}
 	}
-	draw_text_ellipsized(dl, limit_paused_line(app.locale, &live.limit, diri_now_unix()), r.x + 28.0, r, max(40.0, r.w - 40.0 - act_w), 12.5, th.text_secondary, .Regular)
+	draw_text_ellipsized(dl, limit_paused_line(app.locale, &live.limit, diri_now_unix()), x, r, max(20, text_w), chat_notice_pt(app.size_tier), th.text, .Regular)
 	return LIMIT_BANNER_H + 10.0
 }
 

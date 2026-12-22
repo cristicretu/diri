@@ -2,9 +2,10 @@ package diri
 
 // Why a turn failed, under the last message: the agent's own words, wrapped, with what to do next.
 //
-//   ● Error text, up to three lines                                     ×
-//     Show more                        Copy   Check in Agents   Retry
+//   ● Error text, up to three lines
+//     ( Show more )              ( Dismiss ) ( Copy ) ( Check in Agents ) ( Retry )
 //
+// On the reply's page (chat_notice.odin). Dismiss and Copy show with the pointer on it.
 // An error short enough to share a line with its actions stays one row. chat_error_layout decides
 // every size, for measure_chat_content_height and for the drawing alike, so the two can't disagree.
 //
@@ -12,7 +13,7 @@ package diri
 //                    session that never started (send_instant.odin)
 //   Copy             the whole error, also when only three lines show
 //   Check in Agents  Settings › General › Agents, only for a missing CLI or a lost sign-in
-//   ×                clears the error for good (op "dismiss_error"); the messages stay
+//   Dismiss          clears the error for good (op "dismiss_error"); the messages stay
 //
 // Cost: nothing without an error. With one, a hash of its text per frame; the cleaned text, its line
 // breaks and what it is about are kept between frames.
@@ -22,21 +23,14 @@ import "core:encoding/json"
 import "core:strings"
 
 CHAT_ERROR_LINES  :: 3         // shown before "Show more"
-CHAT_ERROR_GAP    :: f32(10.0) // under the card
-CHAT_ERROR_BTN_PT :: f32(12.5)
+CHAT_ERROR_GAP    :: f32(10.0) // under it
 CHAT_ERROR_COPIED :: 1.4  // seconds "Copied" stays
 
 // The turn before it went fine: trying that one again would not bring the files back.
 CHAT_ERROR_NOT_RESTORED :: "Files not restored: no checkpoint for that turn (not a git work tree, or the turn predates checkpoints)."
 
 @(private = "file")
-CEC_TEXT_X :: f32(28.0)
-@(private = "file")
-CEC_ROW_H :: f32(36.0)
-@(private = "file")
-CEC_BTN_H :: f32(24.0)
-@(private = "file")
-CEC_EDGE :: f32(6.0) // a button to the card's edge
+CEC_TEXT_X :: f32(14.0) // after the dot, which stands on the reply's edge
 
 Chat_Error_Act :: enum u8 {
 	None,
@@ -48,9 +42,10 @@ Chat_Error_Act :: enum u8 {
 }
 
 Chat_Error_Btn :: struct {
-	r:     Rect, // from the card's top left
+	r:     Rect, // from the reply's edge and the notice's top
 	act:   Chat_Error_Act,
 	label: string,
+	quiet: bool, // only with the pointer on the error
 }
 
 Chat_Error_Layout :: struct {
@@ -255,76 +250,78 @@ chat_error_layout :: proc(app: ^App_State, live: ^Store_Thread, w, body_pt: f32)
 	l.pt = body_pt - 1.0
 	l.line_h = f32(int(l.pt * 1.5 + 0.5))
 	l.key = cec_key(live)
-	e := cec_wrap(live.last_error, cec_provider(live), max(40.0, w - CEC_TEXT_X - CEC_BTN_H - CEC_EDGE - 8.0), l.pt)
+	e := cec_wrap(live.last_error, cec_provider(live), max(40.0, w - CEC_TEXT_X), l.pt)
 	if len(e.lines) == 0 do return {}
 	l.text = e.text
+	total := len(e.lines)
+	open := cec_is_open(l.key)
+	copied := g_cec.copied == l.key && app.elapsed_sec < g_cec.copied_until
 
 	// Left to right, Retry last.
-	acts: [3]Chat_Error_Btn
+	acts: [4]Chat_Error_Btn
 	n := 0
-	acts_w: f32 = 0
-	add :: proc(acts: ^[3]Chat_Error_Btn, n: ^int, acts_w: ^f32, act: Chat_Error_Act, label, widest: string) {
-		bw := max(measure_text(label, CHAT_ERROR_BTN_PT, .Medium), measure_text(widest, CHAT_ERROR_BTN_PT, .Medium)) + 16.0
-		acts[n^] = {Rect{0, 0, bw, CEC_BTN_H}, act, label} // the room it has; push gives it its own width
-		n^ += 1
-		acts_w^ += bw
+	acts[0] = {act = .Dismiss, label = words[.Dismiss], quiet = true}
+	acts[1] = {act = .Copy, label = words[copied ? .Copied : .Copy], quiet = !copied}
+	n = 2
+	if e.setup && len(live.host) == 0 { // on a host, its CLI is there, not here
+		acts[n] = {act = .Agents, label = words[.Agents]}
+		n += 1
 	}
-	copied := g_cec.copied == l.key && app.elapsed_sec < g_cec.copied_until
-	add(&acts, &n, &acts_w, .Copy, copied ? words[.Copied] : words[.Copy], copied ? words[.Copy] : words[.Copied]) // room for either, so the card never changes shape
-	if e.setup && len(live.host) == 0 do add(&acts, &n, &acts_w, .Agents, words[.Agents], "") // on a host, its CLI is there, not here
-	if cec_unsent(app, live.id) != nil || chat_error_retry_index(live) >= 0 do add(&acts, &n, &acts_w, .Retry, words[.Retry], "")
+	if cec_unsent(app, live.id) != nil || chat_error_retry_index(live) >= 0 {
+		acts[n] = {act = .Retry, label = words[.Retry]}
+		n += 1
+	}
+	acts_w := -CHAT_NOTICE_BTN_GAP
+	for &b in acts[:n] {
+		b.r = {0, 0, chat_notice_btn_w(b.label), CHAT_NOTICE_BTN_H}
+		if b.act == .Copy do b.r.w = max(chat_notice_btn_w(words[.Copy]), chat_notice_btn_w(words[.Copied])) // so nothing moves when it says so
+		acts_w += b.r.w + CHAT_NOTICE_BTN_GAP
+	}
 	push :: proc(l: ^Chat_Error_Layout, b: Chat_Error_Btn, x, y: f32) {
-		b := b
-		own := b.act == .Dismiss ? b.r.w : measure_text(b.label, CHAT_ERROR_BTN_PT, .Medium) + 16.0
-		b.r = {x + b.r.w - own, y, own, b.r.h}
 		l.btns[l.btn_n] = b
+		l.btns[l.btn_n].r.x, l.btns[l.btn_n].r.y = x, y
 		l.btn_n += 1
 	}
+	right := chat_notice_right(w)
 
-	total := len(e.lines)
-	dismiss := Chat_Error_Btn{Rect{0, 0, CEC_BTN_H, CEC_BTN_H}, .Dismiss, words[.Dismiss]}
-	dx := w - CEC_EDGE - CEC_BTN_H
-	if total == 1 && CEC_TEXT_X + e.lines[0].width + 16.0 + acts_w <= dx { // one row
+	if total == 1 && CEC_TEXT_X + e.lines[0].width + CHAT_NOTICE_TEXT_GAP + acts_w <= right { // one row
 		l.lines = e.lines[:]
-		l.h, l.open_h = CEC_ROW_H, CEC_ROW_H
-		l.text_y = (CEC_ROW_H - l.line_h) * 0.5
-		x := dx - acts_w
+		l.h, l.open_h = CHAT_NOTICE_H, CHAT_NOTICE_H
+		l.text_y = (CHAT_NOTICE_H - l.line_h) * 0.5
+		x := right - acts_w
 		for b in acts[:n] {
-			push(&l, b, x, CEC_EDGE)
-			x += b.r.w
+			push(&l, b, x, CHAT_NOTICE_EDGE)
+			x += b.r.w + CHAT_NOTICE_BTN_GAP
 		}
-		push(&l, dismiss, dx, CEC_EDGE)
 		return
 	}
 
-	open := cec_is_open(l.key)
 	l.lines = e.lines[:open ? total : min(total, CHAT_ERROR_LINES)]
-	l.text_y = 10.0
-	push(&l, dismiss, dx, l.text_y + (l.line_h - CEC_BTN_H) * 0.5)
-	y := l.text_y + f32(len(l.lines)) * l.line_h + 5.0
-	right := w - CEC_EDGE
-	left := CEC_TEXT_X - 8.0 // a button's label, not its edge, lines up with the text
+	l.text_y = 12.0
+	y := l.text_y + f32(len(l.lines)) * l.line_h + 10.0
+	ROW :: CHAT_NOTICE_BTN_H + CHAT_NOTICE_BTN_GAP
+	left := CHAT_NOTICE_EDGE - TP_OUT
 	if total > CHAT_ERROR_LINES {
-		label := words[open ? .Less : .More]
-		tw := measure_text(label, CHAT_ERROR_BTN_PT, .Medium) + 16.0
-		push(&l, {Rect{0, 0, tw, CEC_BTN_H}, .Toggle, label}, left, y)
-		if left + tw + 8.0 + acts_w > right do y += CEC_BTN_H // too narrow for both: the actions go under it
+		b := Chat_Error_Btn{act = .Toggle, label = words[open ? .Less : .More]}
+		b.r = {0, 0, chat_notice_btn_w(b.label), CHAT_NOTICE_BTN_H}
+		push(&l, b, left, y)
+		if left + b.r.w + CHAT_NOTICE_TEXT_GAP + acts_w > right do y += ROW // too narrow for both: the others go under it
 	}
 	for i := 0; i < n; { // and wrap among themselves if they must
-		j, row_w := i, f32(0)
-		for j < n && (j == i || row_w + acts[j].r.w <= right - left) {
-			row_w += acts[j].r.w
+		j, row_w := i, -CHAT_NOTICE_BTN_GAP
+		for j < n && (j == i || row_w + CHAT_NOTICE_BTN_GAP + acts[j].r.w <= right - left) {
+			row_w += acts[j].r.w + CHAT_NOTICE_BTN_GAP
 			j += 1
 		}
 		x := right - row_w
 		for b in acts[i:j] {
 			push(&l, b, x, y)
-			x += b.r.w
+			x += b.r.w + CHAT_NOTICE_BTN_GAP
 		}
-		y += CEC_BTN_H
+		y += ROW
 		i = j
 	}
-	l.h = y + CEC_EDGE
+	l.h = y - CHAT_NOTICE_BTN_GAP + CHAT_NOTICE_EDGE
 	l.open_h = l.h + f32(total - len(l.lines)) * l.line_h
 	return
 }
@@ -347,24 +344,17 @@ chat_error_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, x,
 	l := chat_error_layout(app, live, w, body_pt)
 	if l.h == 0 do return 0
 	if y > vp.y + vp.h || y + l.h < vp.y do return l.h + CHAT_ERROR_GAP
-	draw_rect(dl, Rect{x, y, w, l.h}, th.hover_fill, 10.0, th.border, 1.0)
-	draw_status_circle(dl, x + 14.0, y + l.text_y + l.line_h * 0.5, true, th.dark ? Color{0.80, 0.40, 0.42, 1} : Color{0.72, 0.25, 0.29, 1})
+	chat_notice_page(dl, x, y, w, l.h, th)
+	draw_status_circle(dl, x + 3.0, y + l.text_y + l.line_h * 0.5, true, th.dark ? Color{0.80, 0.40, 0.42, 1} : Color{0.72, 0.25, 0.29, 1})
 	for ln, i in l.lines {
 		ly := y + l.text_y + f32(i) * l.line_h
 		if ly > vp.y + vp.h || ly + l.line_h < vp.y do continue
 		draw_text(dl, l.text[ln.start:ln.end], x + CEC_TEXT_X, ly + l.line_h * 0.5 + l.pt * 0.35, l.pt, th.text, .Regular)
 	}
+	on := !blocked && rect_contains(Rect{x - TP_OUT, y, w + 2 * TP_OUT, l.h}, mx, my) && rect_contains(vp, mx, my)
 	for b in l.btns[:l.btn_n] {
 		r := Rect{x + b.r.x, y + b.r.y, b.r.w, b.r.h}
-		hov := !blocked && rect_contains(r, mx, my) && rect_contains(vp, mx, my)
-		if hov do draw_rect(dl, r, th.active_fill, 7.0)
-		if b.act == .Dismiss {
-			draw_ui_icon(dl, .X_Close, r.x + r.w * 0.5, r.y + r.h * 0.5, 12.0, hov ? th.text : th.text_muted)
-			tip_hov(hov, r, b.label, "", int(l.key & 0xFFFF))
-		} else {
-			strong := hov || b.act == .Retry || b.act == .Agents
-			draw_text_center(dl, b.label, Rect{r.x - 4, r.y, r.w + 8, r.h}, CHAT_ERROR_BTN_PT, strong ? th.text : th.text_secondary, .Medium)
-		}
+		if on || !b.quiet do chat_notice_btn(dl, r, b.label, b.act == .Retry, th, on && rect_contains(r, mx, my))
 		hr := rect_intersect(r, vp)
 		if hr.w <= 0 || hr.h <= 0 || g_cec.hit_n >= len(g_cec.hits) do continue
 		h := &g_cec.hits[g_cec.hit_n]
