@@ -584,7 +584,7 @@ cdp_spawn_background_tab :: proc(
 	strings.write_string(&sb, `{"url":`)
 	write_json_string(&sb, len(url) > 0 ? url : "about:blank")
 	if headless_own {
-		strings.write_string(&sb, `,"background":true,"newWindow":true,"width":1280,"height":900}`)
+		strings.write_string(&sb, `,"background":true,"newWindow":true,"width":1440,"height":900}`)
 	} else {
 		strings.write_string(&sb, `,"background":true,"newWindow":false}`)
 	}

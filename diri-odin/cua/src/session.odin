@@ -35,6 +35,10 @@ Agent_Session :: struct {
 	snaps:         [2]Ui_Snapshot,
 	curr_idx:      int,
 
+	// Persistent per-session stable ref IDs across desktop AX snapshots
+	stable_refs:          map[u64]u16,
+	next_ref:             u16,
+
 	focus_note:           string, // set when an app came to the front during the running batch (heap)
 	vision_mode:          bool,   // sticky when cua_observe(mode:"vision") was requested on a desktop window
 	snapshot_is_filtered: bool,   // true when curr snapshot came from a queried/filtered observe
@@ -142,6 +146,8 @@ session_acquire :: proc(
 	mem.arena_init(&s.arenas[0], s.arena_backing[0])
 	mem.arena_init(&s.arenas[1], s.arena_backing[1])
 	scroll_atlas_init(&s.atlas)
+	s.stable_refs = make(map[u64]u16, 64)
+	s.next_ref = 1
 	return s, ""
 }
 
@@ -167,6 +173,7 @@ session_release_slot :: proc(sm: ^Session_Manager, slot: u32) {
 	delete(s.agent_id)
 	delete(s.surface_id)
 	delete(s.focus_note)
+	delete(s.stable_refs)
 	delete(s.arena_backing[0])
 	delete(s.arena_backing[1])
 	scroll_atlas_destroy(&s.atlas)
@@ -252,7 +259,12 @@ session_commit_snapshot :: proc(
 		url_or_app = strings.clone(url_or_app, a),
 		window_id  = window_id,
 	}
-	compact_nodes_into_snapshot(raw_nodes, dst, max_nodes, a, find)
+	is_filtered := len(strings.trim_space(find)) > 0
+	if is_filtered {
+		compact_nodes_into_snapshot(raw_nodes, dst, max_nodes, a, find)
+	} else {
+		compact_nodes_into_snapshot(raw_nodes, dst, max_nodes, a, find, &s.stable_refs, &s.next_ref)
+	}
 	content_same := false
 	if s.seq >= 2 && s.tree_revision > 0 {
 		prev_snap := &s.snaps[prev_idx]

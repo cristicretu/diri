@@ -639,6 +639,23 @@ CuaLlamaResult cua_llama_infer_constrained(
     int32_t max_tokens
 );
 
+// ── Embedded Persistent JS REPL (macOS JavaScriptCore.framework) ─────────────
+
+typedef char *(*cua_js_host_call_fn)(const char *op, const char *arg_json, void *userdata);
+
+typedef struct {
+    bool  ok;
+    char *value_json; // heap UTF-8; caller frees with cua_hal_free_bytes
+    char *logs;       // heap UTF-8; caller frees with cua_hal_free_bytes
+    char *error;      // heap UTF-8; caller frees with cua_hal_free_bytes
+} CuaJsEvalResult;
+
+char           *cua_js_strdup(const char *s, int32_t len);
+void           *cua_js_create(const char *prelude_js, cua_js_host_call_fn cb, void *userdata);
+void            cua_js_destroy(void *ctx);
+bool            cua_js_reset(void *ctx, const char *prelude_js);
+CuaJsEvalResult cua_js_eval(void *ctx, const char *code, int32_t timeout_ms);
+
 #ifdef __cplusplus
 }
 #endif

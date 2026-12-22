@@ -66,20 +66,51 @@ count_content_nodes :: proc(raw: []Ui_Node) -> int {
 	return n
 }
 
-// Stable structural fingerprint for a node (used to match nodes across snapshots for diffing).
+// Stable structural fingerprint for a single node (backward-compatible helper).
 node_identity_key :: proc(n: Ui_Node) -> u64 {
+	return node_stable_key(n, 0)
+}
+
+// Position-invariant structural fingerprint for a node across snapshots.
+// When a banner/dialog inserts above existing controls and shifts their Y coordinates,
+// labeled nodes keep the exact same key and therefore the exact same `@ref`.
+node_stable_key :: proc(n: Ui_Node, occ: int) -> u64 {
 	h := FNV1A_OFFSET
 	if n.native_id != 0 && n.native_id & NATIVE_ID_EPHEMERAL_MASK == 0 {
+		h = fnv1a_u64(h, 1)
 		h = fnv1a_u64(h, n.native_id)
 		h = fnv1a_u64(h, u64(n.role))
+		if occ > 0 do h = fnv1a_u64(h, u64(occ))
 		return h
 	}
+	if len(n.label) > 0 {
+		h = fnv1a_u64(h, 2)
+		h = fnv1a_u64(h, u64(n.role))
+		h = fnv1a_str(h, n.label)
+		h = fnv1a_u64(h, u64(occ))
+		return h
+	}
+	h = fnv1a_u64(h, 3)
 	h = fnv1a_u64(h, u64(n.role))
-	h = fnv1a_str(h, n.label)
-	qx := u64(int(n.bounds.x * 50.0))
-	qy := u64(int(n.bounds.y * 50.0))
+	qx := u64(int(n.bounds.x * 20.0))
+	qy := u64(int(n.bounds.y * 20.0))
 	h = fnv1a_u64(h, (qx << 16) | (qy & 0xFFFF))
+	h = fnv1a_u64(h, u64(occ))
 	return h
+}
+
+// Computes disambiguated stable keys for a reading-order slice of nodes so duplicate
+// controls (e.g. multiple "Delete" buttons in a list) each receive a distinct stable key.
+compute_node_stable_keys :: proc(nodes: []Ui_Node, allocator := context.temp_allocator) -> []u64 {
+	keys := make([]u64, len(nodes), allocator)
+	occ_counts := make(map[u64]int, len(nodes) * 2 + 4, context.temp_allocator)
+	for n, i in nodes {
+		base := node_stable_key(n, 0)
+		occ := occ_counts[base]
+		occ_counts[base] = occ + 1
+		keys[i] = occ == 0 ? base : node_stable_key(n, occ)
+	}
+	return keys
 }
 
 snapshot_compute_hash :: proc(snap: ^Ui_Snapshot) -> u64 {
@@ -273,6 +304,8 @@ compact_nodes_into_snapshot :: proc(
 	max_nodes: int,
 	arena_alloc: mem.Allocator,
 	find := "",
+	stable_refs: ^map[u64]u16 = nil,
+	next_ref: ^u16 = nil,
 ) {
 	cap_n := min(max_nodes > 0 ? max_nodes : MAX_NODES, MAX_NODES)
 	kept := make([dynamic]Ui_Node, 0, min(len(raw), MAX_NODES), context.temp_allocator)
@@ -303,14 +336,50 @@ compact_nodes_into_snapshot :: proc(
 
 	final_len := min(len(kept), cap_n)
 	final_nodes := make([]Ui_Node, final_len, arena_alloc)
-	for i := 0; i < final_len; i += 1 {
-		n := kept[i]
-		n.ref = u16(i + 1)
-		n.label = len(n.label) > 0 ? strings.clone(n.label, arena_alloc) : ""
-		n.value = len(n.value) > 0 ? strings.clone(n.value, arena_alloc) : ""
-		n.automation_id = len(n.automation_id) > 0 ? strings.clone(n.automation_id, arena_alloc) : ""
-		n.url = len(n.url) > 0 ? strings.clone(n.url, arena_alloc) : ""
-		final_nodes[i] = n
+	if stable_refs != nil && next_ref != nil {
+		keys := compute_node_stable_keys(kept[:final_len], context.temp_allocator)
+		used := make(map[u16]bool, final_len * 2 + 4, context.temp_allocator)
+		if next_ref^ == 0 do next_ref^ = 1
+		for i := 0; i < final_len; i += 1 {
+			n := kept[i]
+			k := keys[i]
+			ref_id: u16 = 0
+			if existing, ok := stable_refs^[k]; ok && existing != 0 && !used[existing] {
+				ref_id = existing
+			} else {
+				if next_ref^ >= 65000 {
+					next_ref^ = 1
+					for used[next_ref^] && next_ref^ < 65000 do next_ref^ += 1
+				}
+				ref_id = next_ref^
+				next_ref^ += 1
+				stable_refs^[k] = ref_id
+			}
+			used[ref_id] = true
+			n.ref = ref_id
+			n.label = len(n.label) > 0 ? strings.clone(n.label, arena_alloc) : ""
+			n.value = len(n.value) > 0 ? strings.clone(n.value, arena_alloc) : ""
+			n.automation_id = len(n.automation_id) > 0 ? strings.clone(n.automation_id, arena_alloc) : ""
+			n.url = len(n.url) > 0 ? strings.clone(n.url, arena_alloc) : ""
+			final_nodes[i] = n
+		}
+		// Keep stable_refs bounded over very long sessions by pruning vanished nodes.
+		if len(stable_refs^) > 2048 {
+			clear(stable_refs)
+			for i := 0; i < final_len; i += 1 {
+				stable_refs^[keys[i]] = final_nodes[i].ref
+			}
+		}
+	} else {
+		for i := 0; i < final_len; i += 1 {
+			n := kept[i]
+			n.ref = u16(i + 1)
+			n.label = len(n.label) > 0 ? strings.clone(n.label, arena_alloc) : ""
+			n.value = len(n.value) > 0 ? strings.clone(n.value, arena_alloc) : ""
+			n.automation_id = len(n.automation_id) > 0 ? strings.clone(n.automation_id, arena_alloc) : ""
+			n.url = len(n.url) > 0 ? strings.clone(n.url, arena_alloc) : ""
+			final_nodes[i] = n
+		}
 	}
 
 	out.nodes = final_nodes
@@ -622,9 +691,11 @@ format_snapshot_diff :: proc(
 			curr.surface_id, curr.seq, len(curr.nodes), allocator = allocator), stats
 	}
 
+	prev_keys := compute_node_stable_keys(prev.nodes, context.temp_allocator)
+	curr_keys := compute_node_stable_keys(curr.nodes, context.temp_allocator)
 	prev_map := make(map[u64]int, len(prev.nodes) * 2 + 4, context.temp_allocator)
-	for n, idx in prev.nodes {
-		prev_map[node_identity_key(n)] = idx
+	for k, idx in prev_keys {
+		prev_map[k] = idx
 	}
 	curr_seen := make([]bool, len(prev.nodes), context.temp_allocator)
 
@@ -642,8 +713,8 @@ format_snapshot_diff :: proc(
 		)
 	}
 
-	for n in curr.nodes {
-		k := node_identity_key(n)
+	for n, idx in curr.nodes {
+		k := curr_keys[idx]
 		if old_idx, ok := prev_map[k]; ok {
 			curr_seen[old_idx] = true
 			old := prev.nodes[old_idx]

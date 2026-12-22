@@ -34,6 +34,7 @@ While an agent holds a window, a light runs along that window's edge in the agen
 
 - `cua_open` — Open a URL (in a background browser tab) or macOS app (without activating).
 - `cua_act` — Batch actions (`click`, `double_click`, `right_click`, `hover`, `drag`, `fill`, `clear`, `select`, `type`, `key`, `scroll`, `scroll_to`, `menu`, `wait`, `wait_for`, `navigate`, `focus`). Supports `@ref`, semantic `{role, name, nth}`, or `x, y` (normalized, or page pixels in a browser tab; `coord_space: "screenshot"` takes pixels of the last screenshot).
+- `cua_repl` — Persistent JS REPL (Apple `JavaScriptCore` on macOS) exposing Playwright-style `page` (`goto`, `locator`, `getByRole`, `click`, `fill`, `evaluate`, `snapshot`, `setViewportSize`) and desktop `computer` (`open`, `surfaces`, `observe`, `click`, `fill`, `key`, `menu`, `batch`) APIs. Variables survive across turns and error recovery.
 - `cua_observe` — Read a surface as `diff`, `tree`, `vision` (hybrid AX + OCR), or `screenshot` (optional `annotate: true` for Set-of-Marks `@ref` boxes, `interactive_only: true`, `find` filter).
 - `cua_find` — Filter matching elements on a surface without dumping the full tree.
 - `cua_close` — Close an agent-owned browser tab or app window cleanly.
@@ -62,6 +63,7 @@ Benchmarks (isolated local fixtures on `127.0.0.1` + offscreen AppKit fixture, n
 ```sh
 python3 bench/browser_bench.py --bin ../build/cua/diri-cua
 python3 bench/cua_worldclass_bench.py --v2 ../build/cua/diri-cua --baseline /path/to/baseline --cua-driver ~/.local/bin/cua-driver
+python3 bench/cua_driver_bench.py --bin ../build/cua/diri-cua --trials 5
 ```
 
 See `../docs/cua-bench.md` for measured numbers and methodology.
