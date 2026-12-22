@@ -79,6 +79,9 @@ Hs_Move :: struct {
 	now_y:       f32,
 	snowed:      bool, // it landed in the snow (christmas.odin)
 	thrown:      bool, // it goes as a snowball instead
+	hit:         int, // which one it was
+	queued:      bool, // it lands among the messages waiting for the agent
+	view:        Rect, // the chat's viewport
 }
 
 Home_Send :: struct {
@@ -232,15 +235,16 @@ home_send_playing :: proc() -> bool {
 // The chat loop asks before drawing a user bubble: the first message of the session being
 // carried over (or the follow-up just sent) is drawn by the move instead, until it lands.
 // `text`: as stored. `shown`: as the bubble draws it (images in place), when it differs.
-// `queued`: the bubble is one of the waiting messages.
-home_send_take_bubble :: proc(thread_id: string, mi: int, text: string, br: Rect, tx, ty, max_w, pt, lh: f32, shown := "", atts: []string = nil, fold := User_Fold{}, queued := false, filled := true) -> bool {
-	if hs_take(&g_hs.move, thread_id, mi, text, br, tx, ty, max_w, pt, lh, shown, atts, fold, queued, filled) do return true
-	for &m in g_hs_more do if hs_take(&m, thread_id, mi, text, br, tx, ty, max_w, pt, lh, shown, atts, fold, queued, filled) do return true
+// `queued`: the bubble is one of the waiting messages. `view`: the chat's viewport.
+home_send_take_bubble :: proc(thread_id: string, mi: int, text: string, br: Rect, tx, ty, max_w, pt, lh: f32, shown := "", atts: []string = nil, fold := User_Fold{}, queued := false, filled := true, view := Rect{}) -> bool {
+	if canvas_live_is_small() do return false // the chat is a tile now: it isn't where the move would draw it
+	if hs_take(&g_hs.move, thread_id, mi, text, br, tx, ty, max_w, pt, lh, shown, atts, fold, queued, filled, view) do return true
+	for &m in g_hs_more do if hs_take(&m, thread_id, mi, text, br, tx, ty, max_w, pt, lh, shown, atts, fold, queued, filled, view) do return true
 	return false
 }
 
 @(private = "file")
-hs_take :: proc(m: ^Hs_Move, thread_id: string, mi: int, text: string, br: Rect, tx, ty, max_w, pt, lh: f32, shown: string, atts: []string, fold: User_Fold, queued, filled: bool) -> bool {
+hs_take :: proc(m: ^Hs_Move, thread_id: string, mi: int, text: string, br: Rect, tx, ty, max_w, pt, lh: f32, shown: string, atts: []string, fold: User_Fold, queued, filled: bool, view: Rect) -> bool {
 	if !m.on || m.found || m.t >= hs_dur(m) || thread_id != string(m.tid_buf[:m.tid_len]) do return false
 	if queued {
 		if !m.follow || text != m.prompt do return false
@@ -259,6 +263,7 @@ hs_take :: proc(m: ^Hs_Move, thread_id: string, mi: int, text: string, br: Rect,
 	m.fold = fold
 	m.pt, m.lh = pt, lh
 	m.wait_look = !filled
+	m.queued, m.view = queued, view
 	return true
 }
 
@@ -299,7 +304,7 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 		return false
 	}
 	t := m.t
-	if t == 0 do m.thrown = !m.reduce && m.from_pt == 0 && !m.wait_look && xm_throws()
+	if t == 0 do m.thrown = !m.reduce && m.from_pt == 0 && !m.queued && xm_throws()
 	dur := hs_dur(m)
 	if t >= dur {
 		hs_rest(m) // not yet felt: the bubble draws itself in this frame
@@ -355,7 +360,7 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 		} else {
 			if !m.snowed {
 				m.snowed = true
-				xm_hit(from, to, m.br)
+				m.hit = xm_hit(from, to, m.br)
 				hs_rest(m)
 			}
 			x, y, s = hs_open(m, from, to, t - XM_HIT)
@@ -400,8 +405,13 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	bord[3] *= box_a
 	r0 := waited ? SPLIT_BUBBLE_R : f32(22)
 	old_clip := dl.clip
-	dl.clip = {}
-	if m.thrown && t >= XM_HIT do xm_splat(dl, box, USER_BUBBLE_R, t - XM_HIT, th)
+	clip := m.thrown && t >= XM_HIT ? m.view : Rect{} // it is in its place: under the header and the composer
+	if m.thrown && t >= XM_HIT {
+		over := box.y > clip.y ? max(clip.y - box.y + XM_SPLAT, 0) : 0 // the snow, not cut off flat over the chat's first message
+		dl.clip = {clip.x, clip.y - over, clip.w, clip.h + over}
+		xm_splat(dl, box, USER_BUBBLE_R, t - XM_HIT, m.hit, th)
+	}
+	dl.clip = clip
 	if box_a > 0.002 {
 		rad := r0 + ((m.wait_look ? SPLIT_BUBBLE_R : USER_BUBBLE_R) - r0) * hs_smooth(k)
 		dash := qchat_edge(th)
@@ -448,7 +458,7 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 		q.h *= s
 		q.a *= veil
 		q.border_a *= veil
-		q.clip_x, q.clip_y, q.clip_w, q.clip_h = 0, 0, 0, 0
+		q.clip_x, q.clip_y, q.clip_w, q.clip_h = clip.x, clip.y, clip.w, clip.h
 		q.fade_y0, q.fade_y1, q.fade_size, q.fade_ab = 0, 0, 0, 0
 		when ODIN_OS == .Darwin {
 			if streak && q.kind == 1 {

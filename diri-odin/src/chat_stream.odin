@@ -207,7 +207,7 @@ chat_draw_stream :: proc(
 			u_disp := bh > 0 ? user_msg_display_text(m) : "" // images in place (inline_images.odin)
 			u_fold := bh > 0 ? user_fold(u_disp, u_wrap, v.sm.body_pt, lh, m.user_open, m.fold) : User_Fold{} // user_fold.odin
 			// The prompt sent from the home is still on its way here (home_send.odin).
-			carried := bh > 0 && home_send_take_bubble(live.id, mi, m.text, br, tx, br.y + 9, u_wrap, v.sm.body_pt, lh, u_disp, m.attachments[:], u_fold)
+			carried := bh > 0 && home_send_take_bubble(live.id, mi, m.text, br, tx, br.y + 9, u_wrap, v.sm.body_pt, lh, u_disp, m.attachments[:], u_fold, view = v.vp)
 			if carried do any_pending_or_carried = true
 			if bh > 0 do cmd_names_want(app, live, m) // command_pill.odin
 			if bh > 0 && !carried do draw_surface(dl, br, 2, USER_BUBBLE_R, th, 0)

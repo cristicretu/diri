@@ -118,7 +118,7 @@ Xm_State :: struct {
 	run_y:     f32, // from here
 	run_at:    f64, // when it last set off
 	hits:      int, // messages thrown: each splat is another
-	over:      Rect, // the bubble that was hit: what falls passes behind it
+	over:      [4]Rect, // the last bubbles that were hit: what falls passes behind them
 	falls:     [8]Xm_Fall,
 	fall_n:    int,
 	dress:     [24]Xm_Dress,
@@ -649,8 +649,8 @@ xm_throw :: proc(dl: ^Draw_List, from, to: [2]f32, r, t: f32, th: ^Theme, dt: f3
 	}
 }
 
-// It hits, and is the message: `box` is its bubble.
-xm_hit :: proc(from, to: [2]f32, box: Rect) {
+// It hits, and is the message: `box` is its bubble. Which hit it is, for xm_splat.
+xm_hit :: proc(from, to: [2]f32, box: Rect) -> int {
 	v := (to - xm_ball_at(from, to, XM_HIT - 0.02)) / 0.02 * 0.22
 	n := clamp(int((box.w + box.h) * 0.22) + 50, 70, 150)
 	g_xm.hits += 1
@@ -670,14 +670,15 @@ xm_hit :: proc(from, to: [2]f32, box: Rect) {
 		if v.x * out.x + v.y * out.y > 0 do w += v
 		xm_put({p = p, v = w, r = 0.6 + size * size * size * 3, a = 0.95, kind = .Puff})
 	}
+	return g_xm.hits
 }
 
 // The snow left round the bubble, `t` seconds after it hit.
-xm_splat :: proc(dl: ^Draw_List, box: Rect, radius, t: f32, th: ^Theme) {
+xm_splat :: proc(dl: ^Draw_List, box: Rect, radius, t: f32, hit: int, th: ^Theme) {
 	gone := wl_smooth((t - 0.14) / (XM_THROW_DUR - XM_HIT - 0.14))
 	kind: f32 = th.dark ? 11 : 10
-	seed := math.mod(radius + f32(g_xm.hits), 7)
-	g_xm.over = box
+	seed := math.mod(radius + f32(hit % 7), 7)
+	g_xm.over[hit % len(g_xm.over)] = box
 	draw_push(dl, Quad{
 		x = box.x - XM_SPLAT, y = box.y - XM_SPLAT, w = box.w + XM_SPLAT * 2, h = box.h + XM_SPLAT * 2,
 		r = 1 - math.exp(-(t + 0.012) * 45), g = gone, b = radius / 64, a = 1 - gone * gone, kind = XM_BALL_KIND,
@@ -707,8 +708,8 @@ xm_air :: proc(dl: ^Draw_List, th: ^Theme, dt: f32) {
 			g.flakes[i] = g.flakes[g.n]
 			continue
 		}
-		o := g.over
-		deep := min(f.p.x - o.x, o.x + o.w - f.p.x, f.p.y - o.y, o.y + o.h - f.p.y) // in the bubble
+		deep: f32 = 0 // in a bubble
+		for o in g.over do deep = max(deep, min(f.p.x - o.x, o.x + o.w - f.p.x, f.p.y - o.y, o.y + o.h - f.p.y))
 		xm_draw_flake(dl, f, f.a * (1 - wl_smooth((f.t - 0.35) / 0.6)) * (1 - wl_smooth(deep / 3)), th)
 		g.busy = true
 		i += 1

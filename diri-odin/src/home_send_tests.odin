@@ -233,6 +233,9 @@ home_send_test_run :: proc(t: ^testing.T) {
 				testing.expect_value(t, b, at < XM_HIT ? 1 : 0)
 				testing.expect_value(t, sp, at < XM_HIT ? 0 : 1)
 				if b > 0 do testing.expect(t, ball.y > 0 && ball.x > 0 && ball.x + ball.w < 1280, "it stays in the window")
+				if at >= XM_HIT do for q in r.quads[:r.qc] do if q.kind == XM_BALL_KIND {
+					testing.expect(t, q.clip_h > 0 && q.clip_y >= 40 && q.clip_y + q.clip_h < 760, "under the header and the composer")
+				}
 				balls += b
 				splats += sp
 			}
@@ -242,7 +245,7 @@ home_send_test_run :: proc(t: ^testing.T) {
 			b, sp, _ := count(r)
 			testing.expect_value(t, b + sp, 0)
 			testing.expect_value(t, g_xm.n, 0)
-			testing.expect_value(t, g_xm.over, Rect{})
+			testing.expect_value(t, g_xm.over, [4]Rect{})
 		}
 		clear(&g_haptic_taps)
 		start_new_chat_home(&g_app)
@@ -266,6 +269,18 @@ home_send_test_run :: proc(t: ^testing.T) {
 		append(&live.messages, Store_Message{from_user = true, text = strings.clone("and the signup")})
 		throw(t, &r)
 		testing.expect_value(t, len(g_haptic_taps), 1) // not from the pointer
+
+		// One that waits for the agent isn't, sent with ⌘Enter (drawn filled) or not.
+		live = app_active_store_thread(&g_app)
+		live.running = true
+		append(&live.queued, Queued_Message{id = strings.clone("q1"), prompt = strings.clone("then ship it"), steer = true})
+		home_send_follow_start(live.id, "then ship it", len(live.messages))
+		frame(&r)
+		frame(&r)
+		testing.expect(t, g_hs.on && g_hs.queued && !g_hs.wait_look && !g_hs.thrown, "waits, and isn't thrown")
+		home_send_end()
+		live = app_active_store_thread(&g_app)
+		clear(&live.queued)
 
 		// One the agent takes from the waiting ones only moves up, and so does everything with Reduce Motion.
 		live = app_active_store_thread(&g_app)
