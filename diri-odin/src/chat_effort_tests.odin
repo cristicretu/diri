@@ -1,6 +1,7 @@
 package diri
 
 import "core:encoding/json"
+import "core:fmt"
 import "core:strings"
 import "core:testing"
 
@@ -142,4 +143,96 @@ test_chat_effort_on_the_wire :: proc(t: ^testing.T) {
 	// What the daemon starts by itself runs at the chat's level too.
 	testing.expect_value(t, chat_spec(&c.state.threads[0]).effort, Effort_Level.Max)
 	testing.expect_value(t, chat_spec(&c.state.threads[1]).effort, Effort_Level.Default)
+}
+
+// Every agent's models, not only Claude's: a level set in one chat stays there.
+@(test)
+test_chat_effort_every_agent :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	effort_clear()
+	defer effort_clear()
+	d: Daemon
+	d.listen_fd = -1
+	store_state_init(&d.state)
+	defer store_state_destroy(&d.state)
+	for p in Agent_Provider {
+		id := fmt.tprintf("%s-model", provider_name(p))
+		for &th in d.state.threads do store_thread_destroy(&th)
+		clear(&d.state.threads)
+		ce_add(&d, "t-a", id)
+		ce_add(&d, "t-b", id)
+		spec := Model_Spec{id = id, provider = p, efforts = {.Low, .High, .Max}}
+		effort_choose(spec, .High)
+		for &th in d.state.threads do chat_effort_pin(&th, spec)
+		chat_effort_put(&d.state.threads[0].efforts, id, .Max)
+		effort_choose(spec, .Low)
+		testing.expectf(t, chat_effort(&d.state.threads[0], spec) == .Max, "%v: the chat it was picked in", p)
+		testing.expectf(t, chat_effort(&d.state.threads[1], spec) == .High, "%v: the other", p)
+	}
+}
+
+// Codex's speed, the same way: old chats keep what they show, one chat's pick is its own, and so is
+// the home page's.
+@(test)
+test_chat_speed_daemon :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	effort_clear()
+	defer effort_clear()
+	SOL :: "gpt-6.2-sol"
+	d: Daemon
+	d.listen_fd = -1
+	store_state_init(&d.state)
+	defer store_state_destroy(&d.state)
+	ce_add(&d, "t-a", SOL)
+	ce_add(&d, "t-b", SOL)
+	ce_add(&d, "t-c", CE_OPUS)
+	speed_select(.Codex, "priority")
+	testing.expect(t, chat_efforts_daemon_boot(&d))
+	testing.expect(t, !chat_efforts_daemon_boot(&d), "once")
+	a, b, c := &d.state.threads[0], &d.state.threads[1], &d.state.threads[2]
+	testing.expect_value(t, c.speed, "") // not a Codex chat
+	daemon_handle_client_line(&d, -1, `{"op":"set_thread_speed","thread_id":"t-a","speed":"ultrafast"}`)
+	daemon_handle_client_line(&d, -1, `{"op":"set_thread_speed","thread_id":"t-a","speed":""}`)
+	daemon_handle_client_line(&d, -1, `{"op":"set_thread_speed","thread_id":"nope","speed":"default"}`)
+	speed_select(.Codex, SPEED_STANDARD) // the home composer
+	testing.expect_value(t, speed_wire_for_model(SOL, a), "ultrafast")
+	testing.expect_value(t, speed_wire_for_model(SOL, b), "priority")
+	testing.expect_value(t, speed_wire_for_model(SOL, nil), SPEED_STANDARD)
+	testing.expect_value(t, model_trigger_label(model_spec_by_id(SOL), b), "GPT-6.2-Sol · Fast")
+	daemon_handle_client_line(&d, -1, `{"op":"set_thread_model","thread_id":"t-c","model_id":"gpt-6.2-sol"}`)
+	testing.expect_value(t, c.speed, SPEED_STANDARD) // moved to Codex: where new chats start
+
+	fork := store_thread_branch_clone(a, 0, "t-d", "Copy")
+	defer store_thread_destroy(&fork)
+	testing.expect_value(t, fork.speed, "ultrafast")
+}
+
+// A new chat's first message says its speed; never picked is kept as that, so a pick made elsewhere
+// later doesn't reach it.
+@(test)
+test_chat_speed_new_thread :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	effort_clear()
+	defer effort_clear()
+	SOL :: "gpt-6.2-sol"
+	c: Daemon_Client
+	daemon_client_init(&c, "", "", "")
+	defer daemon_client_destroy(&c)
+	peer := ac_connect(&c) // answer_cards_tests.odin
+	defer ac_disconnect(&c, peer)
+	for want in ([]string{SPEED_UNSET, "priority"}) {
+		if want != SPEED_UNSET do speed_select(.Codex, want)
+		testing.expect(t, daemon_client_send_prompt(&c, "t-new", 0, SOL, "hi", "", msg_id = "j"))
+		line := ac_drain(peer)
+		testing.expect(t, strings.contains(line, fmt.tprintf(`"speed":"%s"`, want)), line)
+		th := Store_Thread{model_id = strings.clone(SOL)}
+		defer store_thread_destroy(&th)
+		codex_modes_daemon_new_thread(&th, ce_obj(line))
+		speed_select(.Codex, "ultrafast")
+		testing.expect(t, !chat_speed_pin(&th, model_spec_by_id(SOL)))
+		testing.expect_value(t, speed_wire_for_model(SOL, &th), want == SPEED_UNSET ? "" : want)
+	}
+	testing.expect(t, daemon_client_send_prompt(&c, "t-new", 0, CE_OPUS, "hi", "", msg_id = "j"))
+	line := ac_drain(peer)
+	testing.expect(t, !strings.contains(line, `"speed"`), line)
 }

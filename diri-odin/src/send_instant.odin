@@ -61,6 +61,7 @@ Provisional_Send :: struct {
 	code_mode:    bool,      // the picker's Code Mode pick, sent with the first prompt (code_mode.odin)
 	claude_modes: Claude_Modes, // its Ultracode and Fast picks (claude_modes.odin)
 	codex_persistent: bool,  // the picker's Persistent pick, likewise (codex_modes.odin)
+	speed:        string,    // and its speed
 	wt_failed:    bool,      // its worktree couldn't be made; the next try makes it first
 	wt_base:      string,    // the branch that worktree starts from
 	wt_why:       string,    // git's reason
@@ -103,6 +104,7 @@ si_destroy :: proc(p: ^Provisional_Send) {
 	delete(p.real_id)
 	delete(p.model_id)
 	delete(p.efforts)
+	delete(p.speed)
 	delete(p.prompt)
 	delete(p.cwd)
 	for a in p.attachments do delete(a)
@@ -147,6 +149,7 @@ si_make_thread :: proc(p: ^Provisional_Send) -> Store_Thread {
 		code_mode  = p.code_mode,
 		claude_modes = p.claude_modes,
 		codex_persistent = p.codex_persistent,
+		speed      = strings.clone(p.speed),
 	}
 	um := Store_Message{from_user = true, model_id = strings.clone(p.model_id), text = strings.clone(p.prompt)}
 	for a in p.attachments do append(&um.attachments, strings.clone(a))
@@ -247,6 +250,7 @@ send_instant_begin :: proc(c: ^Daemon_Client, group: int, model_id, prompt, cwd:
 		code_mode    = g_code_mode_draft, // code_mode.odin
 		claude_modes = g_claude_modes_draft,
 		codex_persistent = g_codex_persistent_draft, // codex_modes.odin
+		speed        = model_spec_by_id(model_id).provider == .Codex ? strings.clone(chat_speed(nil)) : "",
 	}
 	g_claude_modes_draft = {} // for that chat only
 	chat_effort_put(&p.efforts, model_spec_by_id(model_id).id, effort)

@@ -219,7 +219,7 @@ mln_mode_label :: proc(spec: Model_Spec, m: Mln_Mode) -> string {
 	case .Fast:       return claude_mode_label(.Fast)
 	case .Persistent: return "Persistent"
 	case .Speed:
-		t, on := speed_for_spec(spec) // codex_modes.odin
+		t, on := speed_for_spec(spec, app_active_store_thread(&g_app)) // codex_modes.odin
 		if !on && len(spec.tiers) > 0 do t = spec.tiers[0]
 		return t.name
 	}
@@ -257,7 +257,7 @@ mln_modes_for :: proc(spec: Model_Spec) -> (offered, on: Mln_Modes, off: Fast_Of
 		}
 		if len(spec.tiers) > 0 {
 			offered += {.Speed}
-			if _, sp := speed_for_spec(spec); sp do on += {.Speed}
+			if _, sp := speed_for_spec(spec, app_active_store_thread(&g_app)); sp do on += {.Speed}
 		}
 	}
 	return
@@ -269,7 +269,7 @@ mln_mode_toggle :: proc(spec: Model_Spec, m: Mln_Mode) {
 	case .Ultracode:  claude_mode_toggle(&g_app, .Ultracode) // claude_modes.odin
 	case .Fast:       claude_mode_toggle(&g_app, .Fast)
 	case .Persistent: codex_persistent_toggle(&g_app)        // codex_modes.odin
-	case .Speed:      speed_cycle(spec)
+	case .Speed:      speed_cycle(&g_app, spec)
 	}
 }
 
@@ -279,7 +279,7 @@ mln_mode_tip :: proc(spec: Model_Spec, m: Mln_Mode, off: Fast_Off) -> string {
 	case .Fast:       return claude_mode_tip(.Fast, off)
 	case .Persistent: return "Keeps working until the task is done"
 	case .Speed:
-		t, on := speed_for_spec(spec)
+		t, on := speed_for_spec(spec, app_active_store_thread(&g_app))
 		if !on && len(spec.tiers) > 0 do t = spec.tiers[0]
 		return len(t.desc) > 0 ? t.desc : t.name
 	}
@@ -308,6 +308,8 @@ model_chip :: proc(spec: Model_Spec, live := false) -> Model_Chip {
 	modes: Mln_Modes
 	if live && spec.provider == .Claude do on, _ = code_mode_current(&g_app)
 	if live do _, modes, _ = mln_modes_for(spec)
+	spec := spec
+	if t, fast := speed_for_spec(spec, app_active_store_thread(&g_app)); len(spec.tiers) > 0 do spec.speed = fast ? t.id : SPEED_STANDARD // rest_chip's chat is not the active one when this is drawn
 	return {spec = spec, level = mln_saved(spec), code = on, modes = modes, live = live, need = live ? chip_need_for(&g_app, spec.provider) : .None}
 }
 

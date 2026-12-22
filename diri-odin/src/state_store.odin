@@ -32,6 +32,7 @@ Model_Spec :: struct {
 	tiers:    []Model_Tier, // speeds the CLI offers besides its standard one (codex_modes.odin), in its order
 	supports: Model_Supports, // what else the CLI reports for this model (claude_modes.odin)
 	modes:    Claude_Modes,   // requested for a run, like effort
+	speed:    string,         // likewise, one of `tiers` (codex_modes.odin); "" = the chat's
 	more:           bool, // under "More models" in the pickers (model_catalog.odin)
 }
 
@@ -400,6 +401,7 @@ Store_Thread :: struct {
 	acp_sid:                 string, // that agent's ACP sessionId, for session/load
 	perm_mode:               Perm_Mode,             // approvals.odin; Unset = project default
 	code_mode:               bool,                  // Claude Code Mode, fixed once its session starts (code_mode.odin)
+	speed:                   string,                // the Codex tier it runs at, "" = no Codex turn yet (codex_modes.odin)
 	codex_persistent:        bool,                  // Codex Persistent: each message is the thread's goal (codex_modes.odin)
 	codex_goal:              Codex_Goal,            // the goal's status as Codex last reported it
 	claude_modes:            Claude_Modes,          // Ultracode and Fast, from the next message (claude_modes.odin)
@@ -496,6 +498,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.cwd)
 	delete(t.model_id)
 	delete(t.efforts)
+	delete(t.speed)
 	delete(t.extra_args)
 	delete(t.claude_sid)
 	delete(t.codex_sid)
@@ -2355,6 +2358,7 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		// code_mode_parse_thread_json
 		case "code_mode":               th.code_mode, vok = sjp_val_bool(p, false)
 		// codex_modes_parse_thread_json
+		case "speed":                   vok = sjp_val_str(p, &th.speed)
 		case "codex_persistent":        th.codex_persistent, vok = sjp_val_bool(p, false)
 		case "codex_goal":
 			s, is_s, sok := sjp_val_str_tmp(p)
@@ -3260,6 +3264,7 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 		perm_mode              = .Plan,
 		code_mode              = true,
 		codex_persistent       = true,
+		speed                  = strings.clone("priority"),
 		codex_goal             = .Paused,
 		claude_modes           = {.Ultracode, .Fast},
 		fast_off               = .Credits,

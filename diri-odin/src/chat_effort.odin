@@ -56,9 +56,10 @@ chat_spec :: proc(th: ^Store_Thread) -> Model_Spec {
 	return spec
 }
 
-// Gives the chat a level for `spec` if it has none, so what is picked elsewhere later doesn't reach it.
+// Gives the chat a level for `spec`, and a Codex chat a speed, if it has none, so what is picked elsewhere later doesn't reach it.
 chat_effort_pin :: proc(th: ^Store_Thread, spec: Model_Spec) -> bool {
-	if _, own := chat_effort_own(th.efforts, spec.id); own do return false
+	sped := chat_speed_pin(th, spec) // codex_modes.odin
+	if _, own := chat_effort_own(th.efforts, spec.id); own do return sped
 	e := spec.effort
 	if e == .Default {
 		effort_reload() // the app may have written it since

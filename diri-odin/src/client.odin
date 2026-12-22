@@ -708,7 +708,7 @@ daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_id
 		strings.write_string(&sb, ",\"approved_plan\":")
 		json_write_str(&sb, approved_plan)
 	}
-	codex_modes_write_send(&sb, c, thread_id) // codex_modes.odin
+	codex_modes_write_send(&sb, c, thread_id, model_id) // codex_modes.odin
 	if len(attachments) > 0 {
 		strings.write_string(&sb, ",\"attachments\":[")
 		for att, ai in attachments {

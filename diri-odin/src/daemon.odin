@@ -994,6 +994,7 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 		return
 	}
 	launch_spec := claude_modes_spec(model_resolve_for_launch(spec), th) // claude_modes.odin
+	launch_spec.speed = speed_wire_for_model(launch_spec.id, th) // codex_modes.odin
 	agent_defaults_reload()
 	sid := thread_provider_sid(th, launch_spec.provider)
 	// Claude takes the prompt on stdin so AskUserQuestion can be answered (ask_user.odin).
@@ -1234,6 +1235,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		claude_modes_daemon_handle_op(d, obj)
 	case "set_codex_persistent": // codex_modes.odin
 		codex_modes_daemon_handle_op(d, obj)
+	case "set_thread_speed":
+		chat_speed_daemon_handle_op(d, obj)
 
 	case "steer_queued": // followup_queue.odin
 		if tidx := store_find_thread(&d.state, json_obj_str(obj, "thread_id", "")); tidx >= 0 {

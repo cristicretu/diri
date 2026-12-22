@@ -68,7 +68,7 @@ test_codex_tiers_cache_round_trip :: proc(t: ^testing.T) {
 	testing.expect(t, ok_old && old.count == 1 && len(old.specs[0].tiers) == 0)
 }
 
-// The choice is the provider's; a model without the chosen tier runs at standard; never chosen,
+// What a new chat starts with holds for all its models; a model without the chosen tier runs at standard; never chosen,
 // nothing is sent. The picker's click goes standard, each tier, standard.
 @(test)
 test_codex_speed_choice :: proc(t: ^testing.T) {
@@ -76,32 +76,32 @@ test_codex_speed_choice :: proc(t: ^testing.T) {
 	defer effort_clear()
 	effort_clear()
 	sol, astra, terra := model_spec_by_id("gpt-6.2-sol"), model_spec_by_id("gpt-6.2-astra"), model_spec_by_id("gpt-6.1-terra")
-	testing.expect_value(t, speed_wire_for_model("gpt-6.2-sol"), "")
-	_, on := speed_for_spec(sol)
+	testing.expect_value(t, speed_wire_for_model("gpt-6.2-sol", nil), "")
+	_, on := speed_for_spec(sol, nil)
 	testing.expect(t, !on)
 
-	speed_cycle(sol)
+	speed_select(.Codex, speed_next(sol, nil))
 	testing.expect_value(t, speed_selected(.Codex), "priority")
-	testing.expect_value(t, speed_wire_for_model("gpt-6.2-astra"), "priority")
-	testing.expect_value(t, speed_wire_for_model("gpt-6.1-terra"), SPEED_STANDARD) // has none
+	testing.expect_value(t, speed_wire_for_model("gpt-6.2-astra", nil), "priority")
+	testing.expect_value(t, speed_wire_for_model("gpt-6.1-terra", nil), SPEED_STANDARD) // has none
 	testing.expect_value(t, model_trigger_label(sol, nil), "GPT-6.2-Sol · Fast")
-	speed_cycle(sol)
+	speed_select(.Codex, speed_next(sol, nil))
 	testing.expect_value(t, speed_selected(.Codex), "ultrafast")
-	testing.expect_value(t, speed_wire_for_model("gpt-6.2-astra"), SPEED_STANDARD) // Ultrafast is Sol's only
-	_, astra_on := speed_for_spec(astra)
+	testing.expect_value(t, speed_wire_for_model("gpt-6.2-astra", nil), SPEED_STANDARD) // Ultrafast is Sol's only
+	_, astra_on := speed_for_spec(astra, nil)
 	testing.expect(t, !astra_on)
-	speed_cycle(sol)
+	speed_select(.Codex, speed_next(sol, nil))
 	testing.expect_value(t, speed_selected(.Codex), SPEED_STANDARD)
-	testing.expect_value(t, speed_wire_for_model("gpt-6.2-sol"), SPEED_STANDARD)
+	testing.expect_value(t, speed_wire_for_model("gpt-6.2-sol", nil), SPEED_STANDARD)
 	testing.expect_value(t, model_trigger_label(sol, nil), "GPT-6.2-Sol")
-	speed_cycle(astra)
-	speed_cycle(astra)
+	speed_select(.Codex, speed_next(astra, nil))
+	speed_select(.Codex, speed_next(astra, nil))
 	testing.expect_value(t, speed_selected(.Codex), SPEED_STANDARD) // Fast, then standard again
-	speed_cycle(terra) // nothing to choose
+	speed_select(.Codex, speed_next(terra, nil)) // nothing to choose
 	testing.expect_value(t, speed_selected(.Codex), SPEED_STANDARD)
 	testing.expect_value(t, speed_selected(.Claude), "")
-	testing.expect_value(t, speed_wire_for_model("claude-opus-5-5"), "")
-	testing.expect_value(t, speed_wire_for_model("codex"), "") // the CLI's own default: its config decides
+	testing.expect_value(t, speed_wire_for_model("claude-opus-5-5", nil), "")
+	testing.expect_value(t, speed_wire_for_model("codex", nil), "") // the CLI's own default: its config decides
 }
 
 // effort.json gets a "speed" object beside what was there, and reads back; a file without it is
@@ -140,9 +140,9 @@ test_codex_speed_exec_argv :: proc(t: ^testing.T) {
 	defer effort_clear()
 	effort_clear()
 	sol := model_spec_by_id("gpt-6.2-sol")
-	speed_select(.Codex, "priority")
+	sol.speed = "priority"
 	for sid in ([]string{"", "sid-1"}) do testing.expect(t, cxm_argv_has(build_provider_argv(sol, sid, "hi"), `service_tier="priority"`), "fast")
-	speed_select(.Codex, SPEED_STANDARD)
+	sol.speed = SPEED_STANDARD
 	for sid in ([]string{"", "sid-1"}) {
 		argv := build_provider_argv(sol, sid, "hi")
 		for a in argv do if a != nil do testing.expect(t, !strings.has_prefix(string(a), "service_tier="), "standard: nothing")
@@ -211,11 +211,11 @@ test_codex_persistent_ops :: proc(t: ^testing.T) {
 	g_codex_persistent_draft = true
 	defer g_codex_persistent_draft = false
 	sb := strings.builder_make(context.temp_allocator)
-	codex_modes_write_send(&sb, &c, "")
+	codex_modes_write_send(&sb, &c, "", "claude-opus-5-5")
 	testing.expect_value(t, strings.to_string(sb), `,"codex_persistent":true`)
 	append(&c.state.threads, Store_Thread{id = strings.clone("t-x")})
 	strings.builder_reset(&sb)
-	codex_modes_write_send(&sb, &c, "t-x")
+	codex_modes_write_send(&sb, &c, "t-x", "gpt-6.2-sol")
 	testing.expect_value(t, strings.to_string(sb), "")
 }
 
@@ -242,8 +242,8 @@ test_codex_picker_switches :: proc(t: ^testing.T) {
 	testing.expect_value(t, mln_mode_tip(sol, .Speed, .None), "2x speed, increased usage")
 	testing.expect_value(t, model_chip(sol, true).modes, Mln_Modes{}) // all off: the composer says nothing
 
-	speed_cycle(sol)
-	speed_cycle(model_spec_by_id("gpt-6.2-sol"))
+	speed_cycle(&g_app, sol)
+	speed_cycle(&g_app, model_spec_by_id("gpt-6.2-sol"))
 	g_codex_persistent_draft = true
 	sol = model_spec_by_id("gpt-6.2-sol")
 	_, on, _ = mln_modes_for(sol)
@@ -355,18 +355,19 @@ test_codex_modes_picker_frames :: proc(t: ^testing.T) {
 		speed_r := g.modes[.Speed]
 		sc_shot("01-off")
 		click(at(SPEED))
-		testing.expect_value(t, speed_selected(.Codex), "priority")
+		testing.expect_value(t, chat_speed(app_active_store_thread(&g_app)), "priority")
 		testing.expect_value(t, row().line.x, line_x)
 		testing.expect_value(t, row().modes[.Speed], speed_r) // room was kept for the longest name
 		sc_shot("02-fast")
 		click(at(SPEED))
-		testing.expect_value(t, speed_selected(.Codex), "ultrafast")
+		testing.expect_value(t, chat_speed(app_active_store_thread(&g_app)), "ultrafast")
 		testing.expect_value(t, row().line.x, line_x)
 		sc_shot("03-ultrafast")
 		click(at(SPEED))
-		testing.expect_value(t, speed_selected(.Codex), SPEED_STANDARD)
+		testing.expect_value(t, chat_speed(app_active_store_thread(&g_app)), SPEED_STANDARD)
 		click(at(SPEED))
 		click(at(PERSIST))
+		testing.expect_value(t, speed_selected(.Codex), "") // new chats are left alone
 		th = app_active_store_thread(&g_app)
 		if !testing.expect(t, th != nil, "the chat is still open") do return // a crash here would hold g_dterm_test_mu for good
 		testing.expect(t, th.codex_persistent, "a click turns Persistent on")

@@ -259,7 +259,7 @@ effort_selected :: proc(p: Agent_Provider) -> Effort_Level {
 	return g_effort_sel[p]
 }
 
-// The tier id `p` runs at, "" = standard (codex_modes.odin).
+// The tier id new chats with `p` start at, "" = never picked (codex_modes.odin).
 speed_selected :: proc(p: Agent_Provider) -> string {
 	effort_load()
 	return string(g_speed_sel[p].id[:g_speed_sel[p].n])
@@ -322,7 +322,7 @@ effort_usage_note :: proc(spec: Model_Spec, e: Effort_Level) -> string {
 model_trigger_label :: proc(spec: Model_Spec, th: ^Store_Thread) -> string {
 	label := spec.label
 	if e := chat_effort(th, spec); e != .Default && e != spec.default_effort do label = fmt.tprintf("%s · %s", label, effort_label(e))
-	if t, fast := speed_for_spec(spec); fast do label = fmt.tprintf("%s · %s", label, t.name) // codex_modes.odin
+	if t, fast := speed_for_spec(spec, th); fast do label = fmt.tprintf("%s · %s", label, t.name) // codex_modes.odin
 	return label
 }
 

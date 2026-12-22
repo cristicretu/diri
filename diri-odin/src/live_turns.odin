@@ -406,7 +406,7 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 	case .Codex_Turn:
 		m.text = strings.clone(cli)
 		m.images = codex_server_images(atts)
-		sent = codex_server_live_send(job, &m, was_busy)
+		sent = codex_server_live_send(d, job, &m, was_busy)
 	case .Acp_Prompt:
 		m.key, sent = acp_live_send(job, cli)
 	case .Pi_Rpc:

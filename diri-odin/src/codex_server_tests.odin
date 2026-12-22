@@ -560,6 +560,7 @@ cxt_log_has :: proc(log, s: string) -> bool {return strings.contains(cxt_read(lo
 @(test)
 test_codex_server_speed_on_the_wire :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
+	speed_select(.Codex, "")
 	defer speed_select(.Codex, "")
 	dir, log := cxt_setup("speed")
 	defer os.remove_all(dir)
@@ -570,12 +571,12 @@ test_codex_server_speed_on_the_wire :: proc(t: ^testing.T) {
 	delete(th.model_id)
 	th.model_id = strings.clone("gpt-6.2-sol")
 
-	speed_select(.Codex, "")
 	cxt_turn(t, &d, dir, "plain")
 	testing.expect(t, cxt_pump(&d, nil), "turn ends")
 	testing.expect(t, !cxt_log_has(log, `serviceTier`), "never chosen: nothing sent")
 
-	speed_select(.Codex, "ultrafast")
+	speed_select(.Codex, "priority") // the home page's pick is not this chat's
+	chat_speed_set(&d.state.threads[0].speed, "ultrafast")
 	delete(d.state.threads[0].codex_sid)
 	d.state.threads[0].codex_sid = "" // a new thread
 	cxt_turn(t, &d, dir, "fast")
@@ -584,7 +585,7 @@ test_codex_server_speed_on_the_wire :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(text, `"method":"thread/start","params":{"cwd":`) && strings.contains(text, `"serviceTier":"ultrafast","approvalPolicy"`), "thread/start carries it")
 	testing.expect(t, strings.contains(text, `"model":"gpt-6.2-sol","serviceTier":"ultrafast","approvalPolicy"`), "turn/start carries it")
 
-	speed_select(.Codex, SPEED_STANDARD)
+	chat_speed_set(&d.state.threads[0].speed, SPEED_STANDARD)
 	cxt_turn(t, &d, dir, "slow")
 	testing.expect(t, cxt_pump(&d, nil), "turn ends")
 	text = cxt_read(log)

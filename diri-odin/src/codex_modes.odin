@@ -10,9 +10,10 @@ import "core:strings"
 // Speed. Codex lists, per model, the service tiers it can run at besides its standard one:
 // `model/list` serviceTiers[] / models_cache.json service_tiers[], each {id, name, description}
 // ("priority" is named "Fast", "ultrafast" "Ultrafast", on codex-cli 0.172). Nothing here names a
-// tier: the ids, names and descriptions are the CLI's. The choice is the provider's, kept in
-// effort.json ("speed":{"codex":"priority"}), and a model without that tier runs at its standard
-// speed. It goes as `serviceTier` on thread/start, thread/resume and turn/start (codex_server.odin),
+// tier: the ids, names and descriptions are the CLI's. Each chat has its own choice
+// (Store_Thread.speed), one for all its models, and a model without that tier runs at its standard
+// speed. effort.json ("speed":{"codex":"priority"}) is what a new chat starts with: the home
+// composer's last pick. It goes as `serviceTier` on thread/start, thread/resume and turn/start (codex_server.odin),
 // and as `-c service_tier=` to `codex exec` (remote chats, agent_runner.odin). turn/start's
 // serviceTier stays with the thread, so the turns Codex starts for a goal run at it too.
 //
@@ -71,34 +72,93 @@ CODEX_TIER_ID_MAX :: 32
 // the picker once Fast was on; until then nothing is sent and Codex's own config decides.
 SPEED_STANDARD :: "default"
 
-// The tier `spec` runs at: the provider's choice when the model offers it. ok = false: standard.
-speed_for_spec :: proc(spec: Model_Spec) -> (t: Model_Tier, ok: bool) {
-	id := speed_selected(spec.provider)
-	if len(id) == 0 || id == SPEED_STANDARD do return
+// A chat started before any speed was picked. Written down, so a later pick on the home page
+// doesn't reach it.
+SPEED_UNSET :: "unset"
+
+// The chat's speed: a tier id, SPEED_STANDARD or SPEED_UNSET. No chat, or one that hasn't run Codex
+// yet = what a new one starts with.
+chat_speed :: proc(th: ^Store_Thread) -> string {
+	if th != nil && len(th.speed) > 0 do return th.speed
+	id := speed_selected(.Codex)
+	return len(id) > 0 ? id : SPEED_UNSET
+}
+
+chat_speed_set :: proc(speed: ^string, id: string) {
+	if len(id) == 0 || len(id) > CODEX_TIER_ID_MAX || speed^ == id do return
+	delete(speed^)
+	speed^ = strings.clone(id)
+}
+
+// The tier `spec` runs at in `th`, when the model offers it. ok = false: standard.
+speed_for_spec :: proc(spec: Model_Spec, th: ^Store_Thread) -> (t: Model_Tier, ok: bool) {
+	if len(spec.tiers) == 0 do return
+	id := len(spec.speed) > 0 ? spec.speed : chat_speed(th)
 	for tier in spec.tiers do if tier.id == id do return tier, true
 	return
 }
 
-// The serviceTier sent with a turn of `model_id`: a tier id, SPEED_STANDARD, or "" = never chosen
-// (nothing is sent). A choice the model doesn't offer runs it at standard.
-speed_wire_for_model :: proc(model_id: string) -> string {
+// The serviceTier sent with a turn of `model_id` in `th`: a tier id, SPEED_STANDARD, or "" = never
+// chosen (nothing is sent). A choice the model doesn't offer runs it at standard.
+speed_wire_for_model :: proc(model_id: string, th: ^Store_Thread) -> string {
 	if len(model_id) == 0 || model_is_cli_default(model_id) do return ""
 	spec := model_spec_by_id(model_id)
-	if spec.provider != .Codex || len(speed_selected(.Codex)) == 0 do return ""
-	t, ok := speed_for_spec(spec)
+	if spec.provider != .Codex || chat_speed(th) == SPEED_UNSET do return ""
+	t, ok := speed_for_spec(spec, th)
 	return ok ? t.id : SPEED_STANDARD
 }
 
-// The picker: standard, then each tier the model offers, then standard again.
-speed_cycle :: proc(spec: Model_Spec) {
+// What a click on the speed picks: from standard, each tier the model offers, then standard again.
+speed_next :: proc(spec: Model_Spec, th: ^Store_Thread) -> string {
+	cur, on := speed_for_spec(spec, th)
+	if !on do return len(spec.tiers) > 0 ? spec.tiers[0].id : SPEED_STANDARD
+	for t, i in spec.tiers do if t.id == cur.id && i + 1 < len(spec.tiers) do return spec.tiers[i + 1].id
+	return SPEED_STANDARD
+}
+
+// The picker's click: the open chat's speed, or on the home page the next new chat's.
+speed_cycle :: proc(app: ^App_State, spec: Model_Spec) {
 	if len(spec.tiers) == 0 do return
-	cur, on := speed_for_spec(spec)
-	next := spec.tiers[0].id
-	if on {
-		next = SPEED_STANDARD
-		for t, i in spec.tiers do if t.id == cur.id && i + 1 < len(spec.tiers) do next = spec.tiers[i + 1].id
+	live := app_active_store_thread(app)
+	id := speed_next(spec, live)
+	if live == nil {
+		speed_select(.Codex, id)
+		return
 	}
-	speed_select(spec.provider, next)
+	p := send_instant_find(&app.client, live.id)
+	if p != nil do chat_speed_set(&p.speed, id) // goes with its first prompt
+	if (p == nil || p.phase == .Sent || p.phase == .Resolved) && daemon_client_connected(&app.client) {
+		_ = daemon_client_set_thread_speed(&app.client, p != nil && len(p.real_id) > 0 ? p.real_id : live.id, id)
+	}
+	chat_speed_set(&live.speed, id) // optimistic; the state broadcast confirms
+}
+
+daemon_client_set_thread_speed :: proc(c: ^Daemon_Client, thread_id, id: string) -> bool {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"set_thread_speed","thread_id":`)
+	json_write_str(&sb, thread_id)
+	strings.write_string(&sb, `,"speed":`)
+	json_write_str(&sb, id)
+	strings.write_byte(&sb, '}')
+	return daemon_client_write_line(c, strings.to_string(sb))
+}
+
+// {"op":"set_thread_speed","thread_id","speed"}: from the next turn on.
+chat_speed_daemon_handle_op :: proc(d: ^Daemon, obj: json.Object) {
+	ti := store_find_thread(&d.state, json_obj_str(obj, "thread_id", ""))
+	id := json_obj_str(obj, "speed", "")
+	if ti < 0 || len(id) == 0 || len(id) > CODEX_TIER_ID_MAX || d.state.threads[ti].speed == id do return
+	chat_speed_set(&d.state.threads[ti].speed, id)
+	daemon_save_soon(d)
+	daemon_state_soon(d)
+}
+
+// Gives a Codex chat a speed if it has none, like its effort (chat_effort_pin).
+chat_speed_pin :: proc(th: ^Store_Thread, spec: Model_Spec) -> bool {
+	if spec.provider != .Codex || len(th.speed) > 0 do return false
+	effort_reload() // the app may have written it since
+	chat_speed_set(&th.speed, chat_speed(nil))
+	return true
 }
 
 // The words the picker reserves room for: the longest tier name.
@@ -157,11 +217,16 @@ g_codex_persistent_draft: bool
 // ── State ───────────────────────────────────────────────────────────────────
 
 codex_modes_parse_thread_json :: proc(tobj: json.Object, th: ^Store_Thread) {
+	th.speed = strings.clone(json_obj_str(tobj, "speed", ""))
 	th.codex_persistent = json_obj_bool(tobj, "codex_persistent", false)
 	th.codex_goal = codex_goal_parse(json_obj_str(tobj, "codex_goal", ""))
 }
 
 codex_modes_write_thread_json :: proc(sb: ^strings.Builder, th: ^Store_Thread) {
+	if len(th.speed) > 0 {
+		strings.write_string(sb, `,"speed":`)
+		json_write_str(sb, th.speed)
+	}
 	if th.codex_persistent do strings.write_string(sb, `,"codex_persistent":true`)
 	if th.codex_goal != .None {
 		strings.write_string(sb, `,"codex_goal":`)
@@ -172,6 +237,7 @@ codex_modes_write_thread_json :: proc(sb: ^strings.Builder, th: ^Store_Thread) {
 // New thread from a send: the setting the composer showed.
 codex_modes_daemon_new_thread :: proc(th: ^Store_Thread, obj: json.Object) {
 	th.codex_persistent = json_obj_bool(obj, "codex_persistent", false)
+	chat_speed_set(&th.speed, json_obj_str(obj, "speed", ""))
 }
 
 // {"op":"set_codex_persistent","thread_id","on"}: from the next turn on; a turn running now keeps
@@ -197,14 +263,18 @@ daemon_client_set_codex_persistent :: proc(c: ^Daemon_Client, thread_id: string,
 }
 
 // daemon_client_send_prompt: a new chat carries the composer's pick, like code_mode_write_send.
-codex_modes_write_send :: proc(sb: ^strings.Builder, c: ^Daemon_Client, thread_id: string) {
-	on := g_codex_persistent_draft
+codex_modes_write_send :: proc(sb: ^strings.Builder, c: ^Daemon_Client, thread_id, model_id: string) {
+	on, speed := g_codex_persistent_draft, chat_speed(nil)
 	if p := send_instant_find(c, thread_id); p != nil {
-		on = p.codex_persistent
+		on, speed = p.codex_persistent, p.speed
 	} else if len(thread_id) > 0 && store_find_thread(&c.state, thread_id) >= 0 {
 		return
 	}
 	if on do strings.write_string(sb, `,"codex_persistent":true`)
+	if model_spec_by_id(model_id).provider == .Codex && len(speed) > 0 {
+		strings.write_string(sb, `,"speed":`)
+		json_write_str(sb, speed)
+	}
 }
 
 // ── Model picker ────────────────────────────────────────────────────────────
