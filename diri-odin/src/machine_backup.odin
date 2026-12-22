@@ -592,6 +592,7 @@ backup_skip_dstate_rel :: proc(rel: string) -> bool {
 		return true
 	}
 	if strings.has_prefix(rel, "crashes/") || rel == "crashes" do return true
+	if strings.has_prefix(rel, "perf/") || rel == "perf" do return true // this machine's frame logs (perf_recorder.odin)
 	if strings.has_prefix(rel, "worktrees/") || rel == "worktrees" do return true
 	if strings.has_prefix(rel, "pending-worktrees/") || rel == "pending-worktrees" do return true
 	if strings.has_prefix(rel, "go-back/") || rel == "go-back" do return true

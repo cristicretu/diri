@@ -9192,6 +9192,7 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 	computer_use_refresh_local(&g_app.computer_use)
 	cua_device_hub_mute_init() // cua_settings.odin: apply persisted Device Hub mute if enabled
 	crash_test_from_env("app") // crash_reports.odin: end-to-end test only
+	perf_prune_start() // perf_recorder.odin
 	if g_daemon_needs_spawn && !daemon_client_connected(&g_app.client) && !g_bg_daemon_in_flight {
 		g_daemon_needs_spawn = false
 		g_app.client.expected = true // however long it takes to come up (daemon_reconnect_tick)

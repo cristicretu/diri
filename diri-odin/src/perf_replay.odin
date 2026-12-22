@@ -121,6 +121,9 @@ perf_replay_main :: proc(args: []string) -> int {
 		if snap := json_obj_str(rec, "snapshot", ""); len(snap) > 0 {
 			dir := log_path[:max(0, strings.last_index_byte(log_path, '/'))]
 			state_path = fmt.tprintf("%s/%s", dir, snap)
+		} else if thread == PERF_SNAP_CHAT_ID {
+			fmt.eprintln("perf-replay: this record has no snapshot to replay")
+			return 1
 		} else {
 			state_path = diri_default_state_path(context.temp_allocator)
 		}
@@ -155,11 +158,17 @@ perf_replay_main :: proc(args: []string) -> int {
 		layout_restore_from_bytes(&g_app, ld)
 	}
 	if len(thread) > 0 {
+		found := false
 		for ai in 0 ..< g_app.agent_count {
 			if agent_id(&g_app.agents[ai]) == thread {
 				select_agent(&g_app, ai)
+				found = true
 				break
 			}
+		}
+		if !found {
+			fmt.eprintf("perf-replay: %s is not in %s\n", thread, state_path)
+			return 1
 		}
 	}
 
