@@ -619,7 +619,7 @@ function pagePumpQuiet() {
     window.__diriMO.observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'aria-expanded', 'value'] });
   }
   const T = window.__diriT;
-  let timers = 0, fetches = 0, sinceLoad = 1e9, ranAny = false;
+  let timers = 0, fetches = 0, sinceLoad = 1e9, ranAny = false, polls = 0, answering = false;
   if (T) {
     for (let round = 0; round < 50; round++) {
       const now = performance.now();
@@ -630,7 +630,7 @@ function pagePumpQuiet() {
         T.ct.call(window, id);
         ran = true;
         ranAny = true;
-        try { t.fn.apply(window, t.a); } catch (e) { setTimeout(() => { throw e; }); }
+        try { t.fire ? t.fire(window) : t.fn.apply(window, t.a); } catch (e) { setTimeout(() => { throw e; }); }
       }
       if (!ran) break;
     }
@@ -639,13 +639,20 @@ function pagePumpQuiet() {
     // Ignore long-lived streaming / long-poll fetches (>1500ms, e.g. Gmail channel/bind, Slack, SSE)
     // so settle() returns quickly instead of burning its entire cap on live apps.
     if (T.reqs && T.reqs.size > 0) {
-      for (const started of T.reqs.values()) {
+      const settled = T.loaded && now - T.loaded >= 1500; // as with timers, a page still starting up gets its say
+      for (const [rid, started] of T.reqs) {
+        const why = T.side && T.side.get(rid); // no T.side: hooked by an older version of the extension
+        if (why === 'poll' && settled) polls++;
+        if (why === 'sent' || (why === 'poll' && settled)) continue;
         if (now - started < 1500) fetches++;
       }
     } else {
       fetches = T.f;
     }
     sinceLoad = T.loaded ? now - T.loaded : 0;
+    // Such a page often changes by itself too, which hides whether the last input has shown its
+    // effect: give that 300 ms, and any timer it started its turn.
+    answering = polls > 0 && (now - T.act < 300 || [...T.q.values()].some((t) => t.own));
   }
   if (ranAny) window.__diriLast = performance.now();
   return {
@@ -654,6 +661,7 @@ function pagePumpQuiet() {
     href: location.href,
     timers,
     fetches,
+    answering,
     sinceLoad,
     tracked: !!T,
   };
@@ -676,7 +684,7 @@ function pagePump() {
       T.q.delete(id);
       T.ct.call(window, id);
       ran = true;
-      try { t.fn.apply(window, t.a); } catch (e) { setTimeout(() => { throw e; }); }
+      try { t.fire ? t.fire(window) : t.fn.apply(window, t.a); } catch (e) { setTimeout(() => { throw e; }); }
     }
     if (!ran) break;
   }
@@ -2603,7 +2611,7 @@ async function settleRaw(tabId, capMs, quietMs) {
     if (st.tracked && st.sinceLoad < 1e9) {
       // The page's own timers and short fetches tell "still building" from "done"; once idle,
       // 15ms quiet is plenty without waiting out the full fallback threshold.
-      busy = busy || st.fetches > 0 || (st.timers > 0 && st.sinceLoad < 1500);
+      busy = busy || st.fetches > 0 || st.answering || (st.timers > 0 && st.sinceLoad < 1500);
       need = Math.min(quietMs, 15);
     }
     if (!busy && st.quiet >= need) return;
@@ -4576,9 +4584,9 @@ async function doStep(tab, msg, step, trusted, batchState) {
       // Check if a JS alert/confirm/prompt dialog is blocking the tab.
       try {
         await attach(tabId);
-      if (batchState) batchState.stuck = true;
         await pageEvents(tabId);
       } catch {}
+      if (batchState) batchState.stuck = true;
       const dlg = pendingDialogs.get(tabId);
       if (dlg) {
         if (batchState) batchState.dialog = dlg;
