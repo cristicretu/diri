@@ -42,6 +42,7 @@ void diri_os_updater_menu_check(void) {}
 void diri_os_updater_menu_restart(void) {}
 void diri_os_updater_install_available(void) {}
 void diri_os_updater_install_now(void) {}
+void diri_os_updater_warm(void) {}
 int32_t diri_os_updater_staged(char *out, int32_t cap) { return put("", out, cap); }
 int32_t diri_os_updater_state(char *out, int32_t cap) { put("", out, cap); return 0; }
 bool diri_os_updater_take_about(void) { return false; }
@@ -200,6 +201,7 @@ void diri_os_reveal_in_finder(const char *path) {
 }
 
 // The attachment zoom view's full-size texture (attachment_zoom.odin): the atlas copy stands in.
+bool diri_os_clipboard_set_picture(const char *path) { (void)path; return false; }
 int32_t diri_os_zoom_image(const char *path, float *w, float *h) { (void)path; (void)w; (void)h; return -1; }
 
 // Animated images (whats_new.odin): Linux and Windows show the first frame.

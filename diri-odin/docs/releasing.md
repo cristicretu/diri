@@ -99,6 +99,14 @@ normal check at once: Sparkle's background check on macOS, the check above elsew
 reaches running copies within about 16 minutes of its feed going up (the Worker caches for one).
 Without automatic update checks there are no requests; dev builds ask only with `DIRI_UPDATE_POLL=1`.
 
+- **Mac**: Sparkle downloads, checks and stages the update in the background. From one of the last five
+  releases it downloads a small update (about 2 MB from the release before, instead of 22 MB), which
+  `scripts/make_deltas.sh` makes during packaging; `release.sh` uploads them with the zip and the feed
+  names them. A copy that can't use one gets the whole zip. Sparkle only patches apps whose files
+  everyone can read, so packaging sets those modes whatever the Mac's umask is; 2.0.17 and earlier
+  were private to their owner, so the first release after them is a whole download. If the small
+  updates fail, the release stops before anything is published; `DIRI_DELTAS=0` releases without them.
+  The staged app is run once (`--handoff-caps`) while it waits, so macOS has scanned it before Restart.
 - **AppImage**: downloads the new AppImage next to the running one, checks its size and SHA-256,
   and shows "Update ready". Restart to update renames it over the old file and opens it.
 - **Windows installer**: downloads the new installer into `~\.diri-odin\updates`, checks it, and
