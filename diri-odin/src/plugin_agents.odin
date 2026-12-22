@@ -17,7 +17,6 @@ import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
-import "core:time"
 
 PLUGIN_SKILL_TEXT_MAX :: 64 << 10 // of a SKILL.md put into a message
 
@@ -31,7 +30,7 @@ Plugin_Skills :: struct {
 // whoever opens terminals.
 Plugin_Agents :: struct {
 	root:    string,
-	lock_at: time.Time,
+	lock:    Plugin_Lock_Stamp,
 	looked:  bool,
 	folders: bool,   // one is run from its author's folder, which changes without a word
 	stamp:   string, // of all below
@@ -82,10 +81,10 @@ agents_clear :: proc(p: ^Plugin_Agents) {
 plugin_agents_look :: proc() -> (p: ^Plugin_Agents) {
 	context.allocator = runtime.heap_allocator()
 	p = &g_plugin_agents
-	root, at := plugins_root_dir(), plugin_lock_time()
-	if p.looked && p.root == root && p.lock_at == at && !p.folders do return
+	root, lock := plugins_root_dir(), plugin_lock_stamp()
+	if p.looked && p.root == root && p.lock == lock && !p.folders do return
 
-	now := Plugin_Agents{root = strings.clone(root), lock_at = at, looked = true}
+	now := Plugin_Agents{root = strings.clone(root), lock = lock, looked = true}
 	b := strings.builder_make(context.temp_allocator)
 	lf := plugin_lock_load()
 	defer plugin_lockfile_destroy(&lf)

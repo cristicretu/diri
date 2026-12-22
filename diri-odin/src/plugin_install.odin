@@ -198,9 +198,17 @@ lock_path :: proc() -> string {
 	return pjoin(plugins_root_dir(), "lock.json")
 }
 
-plugin_lock_time :: proc() -> time.Time {
+// Tells one list from the next. The time alone doesn't: Linux gives two that are written within some
+// milliseconds the same. Each is a new file, though.
+Plugin_Lock_Stamp :: struct {
+	at:    time.Time,
+	inode: u128,
+	size:  i64,
+}
+
+plugin_lock_stamp :: proc() -> Plugin_Lock_Stamp {
 	fi, err := os.stat(lock_path(), context.temp_allocator)
-	return err == nil ? fi.modification_time : {}
+	return err == nil ? {fi.modification_time, fi.inode, fi.size} : {}
 }
 
 plugin_lock_load :: proc() -> (lf: Plugin_Lockfile) {

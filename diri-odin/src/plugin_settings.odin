@@ -273,7 +273,7 @@ Plugin_Settings_State :: struct {
 	loaded:    bool,
 	drawn:     bool, // in the frame before
 	listed:    bool, // in the commands list, in the frame before
-	read_at:   time.Time, // lock.json's, when it was read
+	read:      Plugin_Lock_Stamp,
 	form_open: bool,
 	field:     Text_Field,
 	notice:    string,
@@ -303,7 +303,7 @@ plugin_settings_refresh :: proc() {
 	s := &g_plugin_set
 	plugins_ensure_builtins()
 	old := s.entries
-	s.read_at = plugin_lock_time()
+	s.read = plugin_lock_stamp()
 	s.entries = plugin_lock_load().entries
 	s.loaded = true
 	find :: proc(list: []Plugin_Lock_Entry, id: string) -> ^Plugin_Lock_Entry {
@@ -485,7 +485,7 @@ plugin_settings_tick :: proc(app: ^App_State) {
 // The commands list shows the plugins. An agent may have added one since the list was read.
 plugin_settings_listed :: proc() {
 	s := &g_plugin_set
-	if s.loaded && (s.listed || plugin_lock_time() == s.read_at) do return
+	if s.loaded && (s.listed || plugin_lock_stamp() == s.read) do return
 	s.listed = true
 	plugin_settings_refresh()
 }

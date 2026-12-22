@@ -1227,10 +1227,16 @@ test_plugin_server_answers_agents :: proc(t: ^testing.T) {
 	defer mcpx_shutdown()
 	d: Daemon
 	d.prewarm = {pid = -1, stdin_fd = -1, stdout_fd = -1, stderr_fd = -1}
+	same_moment :: proc(t: ^testing.T, data: string) { // to Linux, what is written within some milliseconds is
+		at := time.unix(1_700_000_000, 0)
+		testing.expect(t, os.change_times(pjoin(data, "plugins/lock.json"), at, at) == nil)
+	}
+	same_moment(t, b.data)
 	plugins_daemon_sync(&d)
 	testing.expect_value(t, len(g_mcpx.cfg.servers), 0)
 	ok, why := plugin_approve("acme", res.entry.tree_sha256)
 	testing.expect(t, ok, why)
+	same_moment(t, b.data)
 	plugins_daemon_sync(&d)
 	echo :: `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"echo","arguments":{"message":"hi"}}}`
 	_, reply := mcpx_rpc("t-agent", "files", echo)
@@ -1239,6 +1245,8 @@ test_plugin_server_answers_agents :: proc(t: ^testing.T) {
 	cfg, _ := os.read_entire_file_from_path(inj.config_path, context.temp_allocator)
 	testing.expect(t, strings.contains(string(cfg), "/mcp/files"), string(cfg))
 	testing.expect(t, strings.contains(mcpx_state_event(), `"plugin":"acme/files"`))
+
+	if !testing.expect_value(t, len(g_mcpx.cfg.servers), 1) do return
 
 	// Removing it from the list of servers only turns it off: it is the plugin's.
 	id := strings.clone(g_mcpx.cfg.servers[0].id, context.temp_allocator)
