@@ -31,6 +31,49 @@ g_reflex_open_wids: [REFLEX_MAX_CLIENT_WIDS]u32
 @(private = "file")
 g_reflex_wait_init_done: bool = false
 
+// Opening a session on a window macOS does not draw (minimised, on no display) takes the sidecar
+// about 2 s to refuse. Waits only use it to finish sooner, so after a refusal they skip it for this
+// long. Asking for a picture or a control still tries every time.
+g_reflex_open_retry_after := 30 * time.Second
+
+@(private = "file")
+Reflex_Refusal :: struct {
+	wid: u32,
+	at:  time.Tick,
+}
+
+@(private = "file")
+g_reflex_refused: [REFLEX_MAX_CLIENT_WIDS]Reflex_Refusal
+
+@(private = "file")
+reflex_recently_refused :: proc(wid: u32) -> bool {
+	sync.mutex_lock(&g_reflex_mu)
+	defer sync.mutex_unlock(&g_reflex_mu)
+	for r in g_reflex_refused {
+		if r.wid == wid do return time.tick_since(r.at) < g_reflex_open_retry_after
+	}
+	return false
+}
+
+@(private = "file")
+reflex_note_open :: proc(wid: u32, ok: bool) {
+	sync.mutex_lock(&g_reflex_mu)
+	defer sync.mutex_unlock(&g_reflex_mu)
+	slot := 0
+	for r, i in g_reflex_refused {
+		if r.wid == wid {
+			slot = i
+			break
+		}
+		if r.at._nsec < g_reflex_refused[slot].at._nsec do slot = i // the oldest one goes
+	}
+	if !ok {
+		g_reflex_refused[slot] = {wid, time.tick_now()}
+	} else if g_reflex_refused[slot].wid == wid {
+		g_reflex_refused[slot] = {}
+	}
+}
+
 reflex_sidecar_supported :: proc() -> bool {
 	return ODIN_OS == .Darwin && ODIN_ARCH == .arm64
 }
@@ -221,7 +264,8 @@ reflex_sidecar_ensure_daemon :: proc() -> bool {
 
 // Opens (or reuses) a live 120 Hz SCStream session on `window_id` inside the warm daemon.
 // Supports up to 8 concurrent parallel windows (v0.3.0+).
-reflex_sidecar_session_open :: proc(window_id: u32, pid: i32) -> bool {
+// `to_wait`: only wanted to end a wait sooner, so a window it refused lately is not asked again.
+reflex_sidecar_session_open :: proc(window_id: u32, pid: i32, to_wait := false) -> bool {
 	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
 		return false
 	} else {
@@ -229,12 +273,16 @@ reflex_sidecar_session_open :: proc(window_id: u32, pid: i32) -> bool {
 		if reflex_wid_tracked(window_id) && reflex_sidecar_daemon_listening() {
 			return true
 		}
+		if to_wait && reflex_recently_refused(window_id) do return false
 		if !reflex_sidecar_ensure_daemon() do return false
 		params := fmt.tprintf(`{{"window_id":%d,"pid":%d}}`, window_id, pid)
 		resp, rok := reflex_sidecar_rpc_call("reflex.session_open", params, context.temp_allocator)
-		if !rok do return false
-		res, ok := reflex_parse_result_obj(resp)
-		if !ok || !jbool(res, "ok", false) do return false
+		opened := false
+		if rok {
+			if res, ok := reflex_parse_result_obj(resp); ok do opened = jbool(res, "ok", false)
+		}
+		reflex_note_open(window_id, opened)
+		if !opened do return false
 		reflex_wid_track(window_id)
 		return true
 	}
@@ -712,7 +760,7 @@ reflex_sidecar_wait_stable :: proc(
 		return -1, false, false
 	} else {
 		if window_id == 0 || timeout_ms <= 0 do return -1, false, false
-		if !reflex_sidecar_session_open(window_id, pid) do return -1, false, false
+		if !reflex_sidecar_session_open(window_id, pid, to_wait = true) do return -1, false, false
 
 		qms := clamp(quiet_ms, 15, 2000)
 		to := clamp(timeout_ms, 50, 30_000)
