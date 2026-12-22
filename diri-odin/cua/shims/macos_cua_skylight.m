@@ -886,14 +886,6 @@ double cua_hal_hid_typing_idle_sec(void) {
     return idle < 0.0 ? 999.0 : idle;
 }
 
-static double cua_hid_any_user_idle_sec(void) {
-    double k = cua_hal_hid_typing_idle_sec();
-    CFTimeInterval l = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGEventLeftMouseDown);
-    CFTimeInterval r = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGEventRightMouseDown);
-    double m = (l < r) ? (double)l : (double)r;
-    return (k < m) ? k : m;
-}
-
 bool cua_hal_wait_hid_typing_quiet(int32_t quiet_ms, int32_t max_wait_ms) {
     if (quiet_ms <= 0) return true;
     if (getenv("DIRI_CUA_NO_HID_QUIET")) return true;
@@ -920,7 +912,9 @@ typedef struct {
     int32_t  prior_pid;
     int32_t  target_pid;
     double   deadline;
+    double   begun;
     bool     active;
+    bool     person; // the person went to the target themselves: leave it in front
     bool     taken;
     bool     restored;
 } CuaFocusWatch;
@@ -931,6 +925,82 @@ static uint64_t          g_fw_next_id = 1;
 static dispatch_once_t   g_fw_obs_once;
 static NSOperationQueue *g_fw_queue = nil;
 static id                g_fw_observer = nil;
+
+// Whether the person brought the target to the front themselves. Typing alone is not a switch: an
+// app that takes the front while someone types is the case the guard exists for.
+bool cua_focus_switch_is_person(double since_begin, double mouse_idle, int32_t click_pid, int32_t prior_pid,
+                                double modifier_idle, bool launch_key_down) {
+    // A click in the app they were already in does not switch apps, nor does one from before the action.
+    if (mouse_idle < 0.35 && mouse_idle < since_begin + 0.12 && click_pid != prior_pid) return true;
+    if (modifier_idle < 0.35) return true; // letting go of Cmd-Tab
+    return launch_key_down;                // Return in Spotlight or another launcher
+}
+
+// Owner of the topmost ordinary window under the pointer, 0 when there is none.
+static int32_t cua_fw_pid_under_pointer(void) {
+    CGEventRef ev = CGEventCreate(NULL);
+    if (!ev) return 0;
+    CGPoint at = CGEventGetLocation(ev);
+    CFRelease(ev);
+    NSArray *wins = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    int32_t me = (int32_t)getpid();
+    for (NSDictionary *w in wins) {
+        int32_t pid = [w[(id)kCGWindowOwnerPID] intValue];
+        CGRect r = CGRectZero;
+        NSDictionary *b = w[(id)kCGWindowBounds];
+        if (pid == me || [w[(id)kCGWindowAlpha] doubleValue] <= 0.01 || !b) continue;
+        if (CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)b, &r) && CGRectContainsPoint(r, at)) return pid;
+    }
+    return 0;
+}
+
+static bool cua_fw_person_switched(double begun, int32_t prior_pid) {
+    CGEventSourceStateID hid = kCGEventSourceStateHIDSystemState;
+    double l = CGEventSourceSecondsSinceLastEventType(hid, kCGEventLeftMouseDown);
+    double r = CGEventSourceSecondsSinceLastEventType(hid, kCGEventRightMouseDown);
+    double mouse = l < r ? l : r;
+    double mods = CGEventSourceSecondsSinceLastEventType(hid, kCGEventFlagsChanged);
+    bool launch = CGEventSourceKeyState(hid, 0x24) || CGEventSourceKeyState(hid, 0x4C); // Return, keypad Enter
+    int32_t under = mouse < 0.35 ? cua_fw_pid_under_pointer() : 0;
+    return cua_focus_switch_is_person(CACurrentMediaTime() - begun, mouse, under, prior_pid, mods, launch);
+}
+
+// Puts the person's app back for every live watch whose target is `front_pid`.
+static void cua_fw_restore(int32_t front_pid) {
+    if (front_pid <= 0) return;
+    int32_t prior = 0;
+    double begun = 0, now = CACurrentMediaTime();
+    pthread_mutex_lock(&g_fw_mu);
+    for (int i = 0; i < CUA_FOCUS_WATCH_SLOTS; i++) {
+        CuaFocusWatch *w = &g_fw_slots[i];
+        if (!w->active) continue;
+        if (now > w->deadline) {
+            w->active = false;
+            continue;
+        }
+        if (w->person || w->target_pid != front_pid || w->prior_pid == front_pid) continue;
+        prior = w->prior_pid;
+        begun = w->begun;
+    }
+    pthread_mutex_unlock(&g_fw_mu);
+    if (prior <= 0) return;
+
+    bool person = cua_fw_person_switched(begun, prior);
+    bool ok = !person && cua_hal_activate_pid(prior);
+    pthread_mutex_lock(&g_fw_mu);
+    for (int i = 0; i < CUA_FOCUS_WATCH_SLOTS; i++) {
+        CuaFocusWatch *w = &g_fw_slots[i];
+        if (!w->active || w->target_pid != front_pid) continue;
+        if (person) {
+            w->person = true;
+        } else if (w->prior_pid == prior) {
+            w->taken = true;
+            w->restored = ok;
+        }
+    }
+    pthread_mutex_unlock(&g_fw_mu);
+}
 
 static void cua_fw_ensure_observer(void) {
     dispatch_once(&g_fw_obs_once, ^{
@@ -945,45 +1015,14 @@ static void cua_fw_ensure_observer(void) {
                                     usingBlock:^(NSNotification *note) {
             NSRunningApplication *activated = note.userInfo[NSWorkspaceApplicationKey];
             if (!activated) return;
-            int32_t act_pid = (int32_t)activated.processIdentifier;
-
-            // Never fight a genuine user-initiated click/Cmd-Tab (< 0.5s HID activity).
-            if (cua_hid_any_user_idle_sec() < 0.35) return;
-
-            int32_t restore_pid = 0;
-            double now = CACurrentMediaTime();
-            pthread_mutex_lock(&g_fw_mu);
-            for (int i = 0; i < CUA_FOCUS_WATCH_SLOTS; i++) {
-                CuaFocusWatch *w = &g_fw_slots[i];
-                if (!w->active) continue;
-                if (now > w->deadline) {
-                    w->active = false;
-                    continue;
-                }
-                if (w->target_pid == act_pid && w->prior_pid > 0 && w->prior_pid != act_pid) {
-                    w->taken = true;
-                    restore_pid = w->prior_pid;
-                }
-            }
-            pthread_mutex_unlock(&g_fw_mu);
-
-            if (restore_pid > 0) {
-                bool ok = cua_hal_activate_pid(restore_pid);
-                pthread_mutex_lock(&g_fw_mu);
-                for (int i = 0; i < CUA_FOCUS_WATCH_SLOTS; i++) {
-                    CuaFocusWatch *w = &g_fw_slots[i];
-                    if (w->active && w->target_pid == act_pid && w->prior_pid == restore_pid) {
-                        if (ok) w->restored = true;
-                    }
-                }
-                pthread_mutex_unlock(&g_fw_mu);
-            }
+            cua_fw_restore((int32_t)activated.processIdentifier);
         }];
     });
 }
 
 uint64_t cua_hal_focus_watch_begin(int32_t prior_pid, int32_t target_pid) {
-    if (prior_pid <= 0 || target_pid <= 0 || prior_pid == target_pid) return 0;
+    // target_pid 0: an app still to be launched, named later by cua_hal_focus_watch_target.
+    if (prior_pid <= 0 || target_pid < 0 || prior_pid == target_pid) return 0;
     cua_fw_ensure_observer();
     pthread_mutex_lock(&g_fw_mu);
     uint64_t wid = 0;
@@ -995,7 +1034,8 @@ uint64_t cua_hal_focus_watch_begin(int32_t prior_pid, int32_t target_pid) {
                 .id         = wid,
                 .prior_pid  = prior_pid,
                 .target_pid = target_pid,
-                .deadline   = now + 3.0,
+                .deadline   = now + (target_pid == 0 ? 12.0 : 3.0), // a launch may take 10 s
+                .begun      = now,
                 .active     = true,
                 .taken      = false,
                 .restored   = false,
@@ -1007,53 +1047,61 @@ uint64_t cua_hal_focus_watch_begin(int32_t prior_pid, int32_t target_pid) {
     return wid;
 }
 
-void cua_hal_focus_watch_end(uint64_t watch_id, bool *out_taken, bool *out_restored) {
+void cua_hal_focus_watch_target(uint64_t watch_id, int32_t target_pid, int32_t keep_ms) {
+    if (watch_id == 0 || target_pid <= 0) return;
+    pthread_mutex_lock(&g_fw_mu);
+    for (int i = 0; i < CUA_FOCUS_WATCH_SLOTS; i++) {
+        if (g_fw_slots[i].id != watch_id) continue;
+        g_fw_slots[i].target_pid = target_pid;
+        g_fw_slots[i].deadline = CACurrentMediaTime() + (double)keep_ms / 1000.0;
+        break;
+    }
+    pthread_mutex_unlock(&g_fw_mu);
+    cua_fw_restore(cua_hal_frontmost_pid()); // it may have come up while it was launching
+}
+
+void cua_hal_focus_watch_end(uint64_t watch_id, int32_t tail_ms, bool *out_taken, bool *out_restored) {
     if (out_taken) *out_taken = false;
     if (out_restored) *out_restored = false;
     if (watch_id == 0) return;
 
-    int32_t prior_pid = 0;
-    int32_t target_pid = 0;
-    bool taken = false;
-    bool restored = false;
+    cua_fw_restore(cua_hal_frontmost_pid()); // without a main run loop no notification arrives
 
     pthread_mutex_lock(&g_fw_mu);
-    double now = CACurrentMediaTime();
     for (int i = 0; i < CUA_FOCUS_WATCH_SLOTS; i++) {
-        if (g_fw_slots[i].id == watch_id) {
-            prior_pid  = g_fw_slots[i].prior_pid;
-            target_pid = g_fw_slots[i].target_pid;
-            taken      = g_fw_slots[i].taken;
-            restored   = g_fw_slots[i].restored;
-            // Keep a short 550ms async tail armed so apps that open a new window 80-300ms after
-            // AXMenu/AXPress (e.g. Apple Mail File > New Message / Reply) still get snapped back!
-            g_fw_slots[i].deadline = now + 0.55;
-            break;
-        }
+        CuaFocusWatch *w = &g_fw_slots[i];
+        if (w->id != watch_id) continue;
+        if (out_taken) *out_taken = w->taken;
+        if (out_restored) *out_restored = w->restored;
+        // Stay armed a little longer: some apps (Mail's New Message, a cold launch) come up late.
+        w->deadline = CACurrentMediaTime() + (double)tail_ms / 1000.0;
+        break;
     }
     pthread_mutex_unlock(&g_fw_mu);
 
-    // Final synchronous check via Process Manager / SkyLight frontmost PID.
-    if (!taken && target_pid > 0 && prior_pid > 0 && cua_hal_frontmost_pid() == target_pid) {
-        taken = true;
-        restored = cua_hal_activate_pid(prior_pid);
+    dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+    int64_t delays_ms[2] = { 120, 320 };
+    for (int k = 0; k < 2; k++) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delays_ms[k] * NSEC_PER_MSEC), q, ^{
+            cua_fw_restore(cua_hal_frontmost_pid());
+        });
     }
+}
 
-    // Async GCD tail check (works even in headless CLI/MCP processes with no main NSRunLoop!):
-    // catches apps like Apple Mail that activate 80-300ms AFTER AXPress/AXMenu opens a new window.
-    if (target_pid > 0 && prior_pid > 0 && target_pid != prior_pid) {
-        dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
-        int64_t delays_ms[2] = { 120, 320 };
-        for (int k = 0; k < 2; k++) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delays_ms[k] * NSEC_PER_MSEC), q, ^{
-                if (cua_hid_any_user_idle_sec() < 0.35) return;
-                if (cua_hal_frontmost_pid() == target_pid) {
-                    (void)cua_hal_activate_pid(prior_pid);
-                }
-            });
+void cua_hal_focus_watch_settle(int32_t max_ms) {
+    double until = CACurrentMediaTime() + (double)max_ms / 1000.0;
+    while (true) {
+        bool live = false;
+        double now = CACurrentMediaTime();
+        if (now >= until) return;
+        pthread_mutex_lock(&g_fw_mu);
+        for (int i = 0; i < CUA_FOCUS_WATCH_SLOTS; i++) {
+            CuaFocusWatch *w = &g_fw_slots[i];
+            if (w->active && !w->person && w->target_pid > 0 && w->target_pid != w->prior_pid && now <= w->deadline) live = true;
         }
+        pthread_mutex_unlock(&g_fw_mu);
+        if (!live) return;
+        cua_fw_restore(cua_hal_frontmost_pid());
+        usleep(30 * 1000);
     }
-
-    if (out_taken) *out_taken = taken;
-    if (out_restored) *out_restored = restored;
 }
