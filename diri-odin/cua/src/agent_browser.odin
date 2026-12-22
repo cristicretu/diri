@@ -2866,6 +2866,7 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action, is_last := false, fast_path := Fast_Pat
 		return "menu action applies to desktop apps, not browser tabs"
 
 	case Act_Wait_Idle:
+		trace_scope(.Wait)
 		if len(a.text) > 0 {
 			start := time.tick_now()
 			limit := a.timeout_ms > 80 ? int(a.timeout_ms) : 5000

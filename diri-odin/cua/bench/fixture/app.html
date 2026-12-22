@@ -1,0 +1,57 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Inbox</title>
+<style>body{font:14px sans-serif;margin:16px}li{padding:4px 0}#ed{border:1px solid #999;min-height:60px;padding:8px}.tip{visibility:hidden}.row:hover .tip{visibility:visible}</style>
+</head><body>
+<!-- A stand-in for the web apps agents spend their time in. Query switches add what makes them
+     slow to call settled:
+       rows=N       rows in the list
+       img=MS       pictures that arrive MS after the page (the load event waits for them)
+       ticker=MS    text that changes every MS from a worker, as a socket would drive it
+       poll=MS      back-to-back requests of MS each, so one is always in flight
+       stream=1     a request that stays open, as chat and mail apps keep one
+       api=MS       how long the server takes to answer the list request -->
+<h1>Inbox</h1>
+<p>Now <span id="clock">0</span></p>
+<nav><a href="app.html?rows=20">Archive</a> <a id="slow-link" href="app.html?rows=20&amp;img=1500">Reports</a></nav>
+<p>
+<button id="menu">Open menu</button>
+<button id="more">Load more</button>
+<button id="later">Save draft</button>
+<button id="like">Like</button>
+<button id="frame">Show panel</button>
+<button id="dead">Nothing here</button>
+<button id="trusted">Real clicks only</button>
+</p>
+<div id="out"></div>
+<label>Search <input id="q" type="search"></label>
+<div id="ed" contenteditable="true" role="textbox" aria-label="Reply"></div>
+<p id="echo"></p>
+<ul id="list"><li>Loading</li></ul>
+<div id="pics"></div>
+<script>
+const Q = new URLSearchParams(location.search), n = (k) => Number(Q.get(k) || 0);
+const $ = (id) => document.getElementById(id);
+const say = (s) => { const p = document.createElement('p'); p.textContent = s; $('out').replaceChildren(p); };
+if (n('img')) for (let i = 0; i < 3; i++) { const im = new Image(); im.alt = 'Photo ' + i; im.width = im.height = 40; im.src = `/slow/${n('img') + i * 50}/p.svg?${i}`; $('pics').append(im); }
+if (n('ticker')) {
+  const w = new Worker(URL.createObjectURL(new Blob([`setInterval(() => postMessage(0), ${n('ticker')})`])));
+  let k = 0;
+  w.onmessage = () => { $('clock').textContent = ++k; };
+}
+if (n('poll')) (async () => { for (;;) { try { await fetch(`/slow/${n('poll')}/poll.json`); } catch { return; } } })();
+if (n('stream')) fetch('/slow/20000/stream.json').catch(() => {});
+const row = (i) => { const li = document.createElement('li'); li.className = 'row'; li.innerHTML = `<b>Sender ${i}</b> <a href="#m${i}">Message number ${i} about the quarterly plan</a> <span>${i % 60} min</span> <button class="tip">Archive ${i}</button>`; return li; };
+fetch(`/slow/${n('api') || 5}/rows.json`).then((r) => r.json()).then(() => $('list').replaceChildren(...Array.from({ length: n('rows') || 20 }, (_, i) => row(i))));
+$('menu').onclick = () => say('Menu is open');
+$('more').onclick = () => fetch('/slow/250/more.json').then((r) => r.json()).then(() => say('More rows loaded'));
+$('later').onclick = () => setTimeout(() => say('Draft saved'), 120);
+$('like').onclick = () => { fetch('/slow/60/like.json', { method: 'POST' }); };
+$('frame').onclick = () => requestAnimationFrame(() => requestAnimationFrame(() => say('Panel is open')));
+$('dead').onclick = () => {};
+let hits = 0;
+$('trusted').onclick = (e) => { if (e.isTrusted) say('Trusted clicks: ' + ++hits); };
+$('q').oninput = () => { $('echo').textContent = 'Searching ' + $('q').value; };
+$('q').onkeydown = (e) => { if (e.key === 'Enter') fetch('/slow/200/find.json').then((r) => r.json()).then(() => say('Results for ' + $('q').value)); };
+$('ed').oninput = () => { $('echo').textContent = 'Reply: ' + $('ed').innerText; };
+</script>
+</body></html>

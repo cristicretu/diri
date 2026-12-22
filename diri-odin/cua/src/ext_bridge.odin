@@ -512,7 +512,9 @@ ext_call_conn :: proc(c: ^Ext_Conn, op: string, extra: string, timeout_ms := EXT
 	if s, sok := o["error"].(json.String); sok do r.error = s
 	if s, sok := o["code"].(json.String); sok do r.code = s
 	if tm, tok := o["t"].(json.Object); tok {
-		trace_ext_split(ext_obj_f64(tm, "ext"), ext_obj_f64(tm, "load"), ext_obj_f64(tm, "script"), ext_obj_f64(tm, "shot"))
+		named: [len(TRACE_EXT_PHASES)]f64
+		for p, i in TRACE_EXT_PHASES do named[i] = ext_obj_f64(tm, TRACE_PHASE_NAMES[p])
+		trace_ext_split(ext_obj_f64(tm, "ext"), named)
 	}
 	if !r.ok do trace_set_err(len(r.code) > 0 ? r.code : "ext_error")
 	return r

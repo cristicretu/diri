@@ -15,7 +15,7 @@ import "core:strconv"
 import "core:strings"
 import "core:time"
 
-CUA_PHASES :: [?]string{"queue", "launch", "nm", "script", "load", "shot", "ask", "ax", "browser", "other"}
+CUA_PHASES :: [?]string{"queue", "launch", "nm", "script", "load", "shot", "ask", "ax", "browser", "wait", "input", "click", "other"}
 
 cua_phase_label :: proc(p: string) -> string {
 	switch p {
@@ -28,6 +28,9 @@ cua_phase_label :: proc(p: string) -> string {
 	case "ask":     return "waiting on the person"
 	case "ax":      return "accessibility"
 	case "browser": return "browser work"
+	case "wait":    return "waits the agent asked for"
+	case "input":   return "browser mouse and keys"
+	case "click":   return "checking what a click did"
 	case "other":   return "diri-cua"
 	}
 	return p

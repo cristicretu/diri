@@ -70,11 +70,41 @@ def check(name, cond, detail=""):
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
+    """The fixture folder, plus /slow/<ms>/<name>: a small answer that takes <ms>."""
+
     def log_message(self, *a):
         pass
 
+    def slow(self):
+        m = re.match(r"/slow/(\d+)/([\w.]+)", self.path)
+        if not m:
+            return False
+        time.sleep(int(m.group(1)) / 1000)
+        svg = m.group(2).endswith(".svg")
+        body = b'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"/>' if svg else b"{}"
+        if m.group(2).endswith(".js"):
+            body = b"window.late && window.late();"
+        self.send_response(200)
+        self.send_header("Content-Type", "image/svg+xml" if svg else "text/javascript" if m.group(2).endswith(".js") else "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        return True
+
+    def do_GET(self):
+        try:
+            if not self.slow():
+                super().do_GET()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the page went away first
+
+    do_POST = do_GET
+
 
 def serve():
+    # The page reads its files over many connections; the default backlog of 5 drops some.
+    http.server.ThreadingHTTPServer.request_queue_size = 64
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=FIXTURE))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv, f"http://127.0.0.1:{srv.server_address[1]}"

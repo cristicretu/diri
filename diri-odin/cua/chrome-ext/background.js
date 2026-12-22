@@ -2482,18 +2482,27 @@ function pageStep(step, sel) {
 
 // ── Timing (Diri's local trace: where a command spent its time; no page content) ──
 
-const timing = new Map(); // tabId -> { load, script, shot, busy }
+//   load    waiting for a load, for the page to go quiet, or for an element to appear
+//   script  page scripts
+//   shot    a screenshot, with the debugger work around it
+//   wait    pauses the agent asked for (op:"wait")
+//   input   the debugger: attaching, real mouse and keys, and the pauses that belong to them
+//   click   looking for what a click did (followClick)
+// The rest of a command's time is Chrome's tab calls and the worker itself.
+const TIMED = ["load", "script", "shot", "wait", "input", "click"];
+const timing = new Map(); // tabId -> { one number per name above, busy }
 
 function tm(tabId) {
   let x = timing.get(tabId);
   if (!x) {
-    x = { load: 0, script: 0, shot: 0, busy: 0 };
+    x = { busy: 0 };
+    for (const k of TIMED) x[k] = 0;
     timing.set(tabId, x);
   }
   return x;
 }
 
-// Time inside a load wait is load, even when the wait runs page scripts.
+// Time inside a load wait is load, even when the wait runs page scripts: the outermost name counts.
 async function timed(tabId, kind, fn) {
   const x = tm(tabId);
   const outer = x.busy === 0;
@@ -2505,6 +2514,11 @@ async function timed(tabId, kind, fn) {
     x.busy--;
     if (outer) x[kind] += performance.now() - t0;
   }
+}
+
+// A pause that belongs to `kind`.
+function pause(tabId, kind, ms) {
+  return timed(tabId, kind, () => sleep(ms));
 }
 
 // ── Running page scripts ──
@@ -2676,6 +2690,10 @@ async function putFramesBack(tabId) {
 async function attach(tabId, mayLift = true) {
   cancelScheduledDetach(tabId);
   if (attached.has(tabId)) return;
+  await timed(tabId, "input", () => attachRaw(tabId, mayLift));
+}
+
+async function attachRaw(tabId, mayLift) {
   for (let tries = 0; ; tries++) {
     try {
       await chrome.debugger.attach({ tabId }, "1.3");
@@ -2737,14 +2755,14 @@ chrome.debugger.onEvent.addListener((src, method, params) => {
     const armed = armedDialogs.get(src.tabId);
     if (armed) {
       armedDialogs.delete(src.tabId);
-      cdp(src.tabId, "Page.handleJavaScriptDialog", armed).catch(() => {});
+      cdpRaw(src.tabId, "Page.handleJavaScriptDialog", armed).catch(() => {});
     }
   } else if (method === "Page.javascriptDialogClosed" && src && src.tabId !== undefined) {
     pendingDialogs.delete(src.tabId);
   } else if (method === "Page.screencastFrame" && src && src.tabId !== undefined) {
     const sid = params && params.sessionId;
     if (sid !== undefined) {
-      cdp(src.tabId, "Page.screencastFrameAck", { sessionId: sid }).catch(() => {});
+      cdpRaw(src.tabId, "Page.screencastFrameAck", { sessionId: sid }).catch(() => {});
     }
     const sc = screencasts.get(src.tabId);
     if (sc && params && params.data) {
@@ -2759,6 +2777,10 @@ chrome.debugger.onEvent.addListener((src, method, params) => {
 });
 
 async function cdp(tabId, method, params = {}, mayLift = true) {
+  return await timed(tabId, "input", () => cdpRaw(tabId, method, params, mayLift));
+}
+
+async function cdpRaw(tabId, method, params = {}, mayLift = true) {
   try {
     return await chrome.debugger.sendCommand({ tabId }, method, params);
   } catch (e) {
@@ -2919,7 +2941,11 @@ const CLICK_WAIT_MS = 2000; // and when it left a request or a short timer runni
 
 // Waits for the watched click to show an effect. Returns "changed", "pressed", "none", or "busy"
 // when nothing shows but the click may have started something.
-async function clickEffect(tabId, before, watchMs = CLICK_WATCH_MS) {
+function clickEffect(tabId, before, watchMs = CLICK_WATCH_MS) {
+  return timed(tabId, "click", () => clickEffectRaw(tabId, before, watchMs));
+}
+
+async function clickEffectRaw(tabId, before, watchMs) {
   const t0 = performance.now();
   let own = null; // timers this click left behind
   for (;;) {
@@ -2963,7 +2989,7 @@ async function followClick(tabId, about, before, step) {
       await attach(tabId);
       // A background tab draws nothing until now, so an effect may have been waiting for a frame.
       await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
-      await sleep(120);
+      await pause(tabId, "click", 120);
       seen = await clickEffect(tabId, before, 0);
       if (seen !== "none") return `${what} showed no change at first, then the page updated. It was not repeated`;
       const given = !step.ref && !step.role && !step.name;
@@ -3795,19 +3821,21 @@ async function doStep(tab, msg, step, trusted, batchState) {
       // The same names, in the same order, as step_wait_ms in src/mcp.odin.
       const ms = [step.duration_ms, step.ms, step.timeout_ms].find((v) => typeof v === "number") || 0;
       if (!step.text) {
-        await sleep(Math.min(ms || 80, 10000));
+        await pause(tabId, "wait", Math.min(ms || 80, 10000));
         return "";
       }
       const limit = ms > 80 ? ms : 5000;
-      const t0 = performance.now();
-      while (performance.now() - t0 < limit) {
-        try {
-          const r = await run(tabId, pageStep, [{ op: "text", text: step.text }, ""]);
-          if (r && r.has) return "";
-        } catch {}
-        await sleep(50);
-      }
-      return `"${step.text}" did not appear within ${limit} ms`;
+      return await timed(tabId, "wait", async () => {
+        const t0 = performance.now();
+        while (performance.now() - t0 < limit) {
+          try {
+            const r = await run(tabId, pageStep, [{ op: "text", text: step.text }, ""]);
+            if (r && r.has) return "";
+          } catch {}
+          await sleep(50);
+        }
+        return `"${step.text}" did not appear within ${limit} ms`;
+      });
     }
   }
   if (step.op === "select_text") {
@@ -3891,7 +3919,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
             deltaY: totalDy * w,
             modifiers: 2, // Ctrl+wheel zoom for canvas apps (Excalidraw/Figma/Maps)
           });
-          if (i < steps) await sleep(Math.max(4, Math.round(durMs / steps)));
+          if (i < steps) await pause(tabId, "input", Math.max(4, Math.round(durMs / steps)));
         }
       }
       return "";
@@ -3915,7 +3943,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
           deltaX: tdx * w,
           deltaY: tdy * w,
         });
-        if (i < steps) await sleep(Math.max(4, Math.round(durMs / steps)));
+        if (i < steps) await pause(tabId, "input", Math.max(4, Math.round(durMs / steps)));
       }
       return "";
     }
@@ -3971,7 +3999,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
             await attach(tabId);
             await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
             await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: lh.x, y: lh.y });
-            await sleep(40);
+            await pause(tabId, "input", 40);
             continue;
           } catch {}
         }
@@ -3981,7 +4009,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
           ? `@${String(step.ref).replace(/^@/, "")} is not on the page any more; read the page again`
           : `no element matches role=${JSON.stringify(step.role || "")} name=${JSON.stringify(step.name || "")}`;
       }
-      await sleep(35);
+      await pause(tabId, "load", 35);
     }
     if (at && fpMode && fpRef && batchState && batchState.guard) {
       batchState.guard.checks += 1;
@@ -4121,10 +4149,10 @@ async function doStep(tab, msg, step, trusted, batchState) {
         const t = i / steps;
         const e = t * t * t * (10 + t * (-15 + 6 * t));
         await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: gx0 + (gx1 - gx0) * e, y: gy0 + (gy1 - gy0) * e, buttons: 1, modifiers: cdpMods });
-        await sleep(stepMs);
+        await pause(tabId, "input", stepMs);
       }
       await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x: gx1, y: gy1, button: "left", clickCount: 1, modifiers: cdpMods });
-      await sleep(25);
+      await pause(tabId, "input", 25);
       return "";
     }
     const [, dmods] = normalizeKeyAndMods("Enter", step.mods || 0);
@@ -4145,7 +4173,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
         try { t.dispatchEvent(new Ctor(ev, pt)); } catch {}
       }
     }, [at.x, at.y, sel || (at && at.sel) || ""]).catch(() => {});
-    await sleep(30);
+    await pause(tabId, "input", 30);
     return "";
   }
   const isSheetsUrl = (tab.url || "").includes("docs.google.com/spreadsheets");
@@ -4396,17 +4424,17 @@ async function doStep(tab, msg, step, trusted, batchState) {
       // On Google Sheets Name Box, click it via CDP first so Sheets exits any open cell editor cleanly!
       if (prep && prep.isNameBox && at && typeof at.x === "number") {
         await cdpClick(tabId, at.x, at.y, {});
-        await sleep(25);
+        await pause(tabId, "input", 25);
         await cdpKey(tabId, "a", 8);
       }
       // On Google Sheets cells in selection mode, Input.insertText alone is dropped until Enter/F2 opens edit mode!
       if (prep && prep.isSheetsCell && !prep.inEditMode && step.text) {
         if (mode === "replace") {
           await cdpKey(tabId, "Backspace", 0);
-          await sleep(15);
+          await pause(tabId, "input", 15);
         }
         await cdpKey(tabId, "Enter", 0);
-        await sleep(25);
+        await pause(tabId, "input", 25);
       }
       if (!prep || !prep.select) {
         if (step.text) {
@@ -4427,7 +4455,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
       }
       if (step.submit) {
         await cdpKey(tabId, "Enter", 0);
-        if (isSheetsUrl || (prep && prep.isNameBox) || /name box/i.test(step.name || "")) await sleep(70);
+        if (isSheetsUrl || (prep && prep.isNameBox) || /name box/i.test(step.name || "")) await pause(tabId, "input", 70);
       }
     } else if (isKey) {
       const [kname, kmods] = normalizeKeyAndMods(step.key || "Enter", step.mods || 0);
@@ -4439,7 +4467,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
       if (isPaste && isSheets && !(batchState && batchState.copied)) {
         // Google Sheets manages its own internal copy/paste buffer; deliver real CDP Cmd+V with focus emulation!
         await cdpKey(tabId, kname, kmods);
-        await sleep(50);
+        await pause(tabId, "input", 50);
       } else if (isPaste && (effClip || effHtml)) {
         const plainOnly = !!(kmods & 1);
         const res = await run(tabId, (clipText, clipHtml, plain) => {
@@ -4499,7 +4527,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
         if (isSheets || !cap || !cap.copied) await cdpKey(tabId, kname, kmods);
       } else {
         await cdpKey(tabId, kname, kmods);
-        if (isSheetsUrl) await sleep(45);
+        if (isSheetsUrl) await pause(tabId, "input", 45);
       }
     }
     return "";
@@ -4537,7 +4565,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
       return "";
     }
     if (isFill && step.submit && ((tab.url || "").includes("docs.google.com/spreadsheets") || /name box/i.test(step.name || ""))) {
-      await sleep(65);
+      await pause(tabId, "input", 65);
     }
   } catch (e) {
     if (e && e.code === "script_timeout") {
@@ -4560,7 +4588,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
     const want = r.customSelectPending;
     const st0 = performance.now();
     while (performance.now() - st0 < 900) {
-      await sleep(30);
+      await pause(tabId, "load", 30);
       const pick = await runSafe(tabId, (w) => {
         const clean = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
         const shown = (el) => {
@@ -4593,7 +4621,11 @@ async function doStep(tab, msg, step, trusted, batchState) {
 
 // The page's pixels through the debugger, or null when another extension's frame is in the way
 // and may not be moved.
-async function debuggerShot(tabId, mayLift, opts = null) {
+function debuggerShot(tabId, mayLift, opts = null) {
+  return timed(tabId, "shot", () => debuggerShotRaw(tabId, mayLift, opts));
+}
+
+async function debuggerShotRaw(tabId, mayLift, opts) {
   try {
     await attach(tabId, mayLift);
     const m = await cdp(tabId, "Page.getLayoutMetrics", {}, mayLift);
@@ -4612,7 +4644,7 @@ async function debuggerShot(tabId, mayLift, opts = null) {
       const clipW = opts.hasCustomClip ? opts.clipW : vw;
       const clipH = opts.hasCustomClip ? opts.clipH : vh;
       const scale = Math.min(1, opts.maxDim / Math.max(clipW, 1));
-      const clipped = await timed(tabId, "shot", () => withTimeout(
+      const clipped = await withTimeout(
         cdp(tabId, "Page.captureScreenshot", {
           format: "jpeg",
           quality,
@@ -4623,18 +4655,18 @@ async function debuggerShot(tabId, mayLift, opts = null) {
         }),
         3000,
         null,
-      ));
+      );
       if (clipped && clipped.data) {
         return { data: clipped.data, vw, vh, clipW, clipH, scale, clipped: true };
       }
     }
     // Capture at the page's own size: a clip with scale < 1 makes Chromium redraw the visible
     // page at that scale, so a tab the person is looking at shrinks into its top-left corner.
-    const shot = await timed(tabId, "shot", () => withTimeout(
+    const shot = await withTimeout(
       cdp(tabId, "Page.captureScreenshot", { format: "jpeg", quality: Math.max(quality, 80) }, mayLift),
       3000,
       null,
-    ));
+    );
     if (!shot) throw fail("no_screenshot", "the browser did not draw this background tab; read its text instead");
     return { data: shot.data, vw, vh, clipped: false };
   } catch (e) {
@@ -5037,11 +5069,15 @@ async function handle(msg) {
   const tabOf = (res) => Number((res && res.tab) || msg.tab || 0);
   // Milliseconds only: the trace in Diri splits the round trip with these.
   const took = (tabId) => {
-    const x = timing.get(tabId) || { load: 0, script: 0, shot: 0 };
+    const x = timing.get(tabId) || {};
     timing.delete(tabId);
-    const r = (v) => Math.round(v * 10) / 10;
-    return { ext: r(performance.now() - t0), load: r(x.load), script: r(x.script), shot: r(x.shot) };
+    const r = (v) => Math.round((v || 0) * 10) / 10;
+    const t = { ext: r(performance.now() - t0) };
+    for (const k of TIMED) if (k === "load" || k === "script" || k === "shot" || x[k]) t[k] = r(x[k]);
+    return t;
   };
+  // Whatever ran in this tab since its last command (the cursor after a load) is not this one's.
+  if (inflight === 1) timing.delete(Number(msg.tab));
   try {
     const fn = OPS[msg.op];
     if (!fn) throw fail("bad_op", "unknown command");
