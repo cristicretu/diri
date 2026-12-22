@@ -258,90 +258,110 @@ jobs:
             diri-odin/dist/windows/*-setup.exe
           if-no-files-found: error
 
-  # Authenticode, the way Diri 1.0's windows-sign.yml did it: Azure Artifact Signing through OIDC,
-  # no stored key. Runs only for a tag and only when the maintainer has set it up
-  # (DIRI_WINDOWS_SIGNING=artifact-signing, the windows-signing environment); otherwise the release
-  # ships the unsigned packages from the job above.
+  # Authenticode via SignPath Foundation (https://signpath.org).
+  # - Tag runs (odin-v*) sign with the production `release-signing` policy when
+  #   DIRI_WINDOWS_SIGNING=signpath (requires manual approval in SignPath).
+  # - Non-tag branch/dispatch runs sign with `test-signing` (self-signed test cert) when
+  #   DIRI_WINDOWS_SIGNING is `signpath-test` or `signpath` so CI signing can be verified.
+  # - Otherwise the release ships the unsigned packages from the job above.
   windows-sign:
     needs: [meta, windows]
-    if: startsWith(github.ref, 'refs/tags/odin-v') && vars.DIRI_WINDOWS_SIGNING == 'artifact-signing'
+    if: >-
+      github.event_name != 'pull_request' && (
+        (startsWith(github.ref, 'refs/tags/odin-v') && vars.DIRI_WINDOWS_SIGNING == 'signpath') ||
+        (!startsWith(github.ref, 'refs/tags/odin-v') && (vars.DIRI_WINDOWS_SIGNING == 'signpath-test' || vars.DIRI_WINDOWS_SIGNING == 'signpath'))
+      )
     runs-on: windows-2025
-    timeout-minutes: 30
-    environment: windows-signing
+    timeout-minutes: 75
     permissions:
+      actions: read
       contents: read
-      id-token: write
     defaults:
       run:
         working-directory: diri-odin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: policy
+        shell: pwsh
+        run: |
+          if ("${{ github.ref }}".StartsWith("refs/tags/odin-v")) {
+            "slug=release-signing" >> $env:GITHUB_OUTPUT
+          } else {
+            "slug=test-signing" >> $env:GITHUB_OUTPUT
+          }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: odin-windows-payload
           path: diri-odin/dist/windows/payload
       - name: Inno Setup
         run: if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y; if ($LASTEXITCODE) { throw "no Inno Setup" } }
-      - name: Azure login (OIDC, no stored secret)
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+      - name: Upload app for SignPath
+        id: upload-app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          name: odin-windows-unsigned-app-${{ github.run_attempt }}
+          path: diri-odin/dist/windows/payload/diri-odin.exe
+          retention-days: 1
+          if-no-files-found: error
       - name: Sign the app
-        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
         with:
-          endpoint: ${{ vars.DIRI_ARTIFACT_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.DIRI_ARTIFACT_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ vars.DIRI_ARTIFACT_SIGNING_PROFILE }}
-          files-folder: ${{ github.workspace }}\diri-odin\dist\windows\payload
-          files-folder-filter: exe
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
-          exclude-environment-credential: true
-          exclude-workload-identity-credential: true
-          exclude-managed-identity-credential: true
-          exclude-shared-token-cache-credential: true
-          exclude-visual-studio-credential: true
-          exclude-visual-studio-code-credential: true
-          exclude-azure-cli-credential: false
-          exclude-azure-powershell-credential: true
-          exclude-azure-developer-cli-credential: true
-          exclude-interactive-browser-credential: true
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: 5e523b63-36ad-44c4-b204-ae9c20b94a31
+          project-slug: diri
+          signing-policy-slug: ${{ steps.policy.outputs.slug }}
+          artifact-configuration-slug: diri-app
+          github-artifact-id: ${{ steps.upload-app.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: ${{ runner.temp }}\signed-app
+          parameters: |
+            version: "${{ needs.meta.outputs.version }}"
       - name: Zip and installer from the signed app
         run: |
           $ErrorActionPreference = "Stop"
-          $s = Get-AuthenticodeSignature dist\windows\payload\diri-odin.exe
-          if ($s.Status -ne "Valid" -or -not $s.TimeStamperCertificate) { throw "the app isn't signed" }
+          Copy-Item -Force "$env:RUNNER_TEMP\signed-app\diri-odin.exe" "dist\windows\payload\diri-odin.exe"
+          $s = Get-AuthenticodeSignature "dist\windows\payload\diri-odin.exe"
+          Write-Host "App signature: Status=$($s.Status) Subject=$($s.SignerCertificate.Subject) Timestamper=$($s.TimeStamperCertificate.Subject)"
+          if (-not $s.SignerCertificate) { throw "the app isn't signed" }
+          if ("${{ steps.policy.outputs.slug }}" -eq "release-signing" -and ($s.Status -ne "Valid" -or -not $s.TimeStamperCertificate)) {
+            throw "the app release signature is not valid ($($s.Status))"
+          }
           ./scripts/package_windows.ps1 -Version "${{ needs.meta.outputs.version }}" -Step assemble
-          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\signed" | Out-Null
-          Move-Item dist\windows\*-setup.exe, dist\windows\*.zip "$env:RUNNER_TEMP\signed\"
-      - name: Sign the installer
-        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+      - name: Upload installer for SignPath
+        id: upload-installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          endpoint: ${{ vars.DIRI_ARTIFACT_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.DIRI_ARTIFACT_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ vars.DIRI_ARTIFACT_SIGNING_PROFILE }}
-          files-folder: ${{ runner.temp }}\signed
-          files-folder-filter: exe
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
-          exclude-environment-credential: true
-          exclude-workload-identity-credential: true
-          exclude-managed-identity-credential: true
-          exclude-shared-token-cache-credential: true
-          exclude-visual-studio-credential: true
-          exclude-visual-studio-code-credential: true
-          exclude-azure-cli-credential: false
-          exclude-azure-powershell-credential: true
-          exclude-azure-developer-cli-credential: true
-          exclude-interactive-browser-credential: true
-      - name: Check the installer
+          name: odin-windows-unsigned-installer-${{ github.run_attempt }}
+          path: diri-odin/dist/windows/diri-${{ needs.meta.outputs.version }}-windows-x86_64-setup.exe
+          retention-days: 1
+          if-no-files-found: error
+      - name: Sign the installer
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: 5e523b63-36ad-44c4-b204-ae9c20b94a31
+          project-slug: diri
+          signing-policy-slug: ${{ steps.policy.outputs.slug }}
+          artifact-configuration-slug: diri-installer
+          github-artifact-id: ${{ steps.upload-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: ${{ runner.temp }}\signed-installer
+          parameters: |
+            version: "${{ needs.meta.outputs.version }}"
+      - name: Check and stage signed packages
         run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\signed" | Out-Null
+          Copy-Item -Force dist\windows\*.zip "$env:RUNNER_TEMP\signed\"
+          Copy-Item -Force "$env:RUNNER_TEMP\signed-installer\*-setup.exe" "$env:RUNNER_TEMP\signed\"
           $s = Get-ChildItem "$env:RUNNER_TEMP\signed\*-setup.exe" | Get-AuthenticodeSignature
-          if ($s.Status -ne "Valid" -or -not $s.TimeStamperCertificate) { throw "the installer isn't signed" }
+          Write-Host "Installer signature: Status=$($s.Status) Subject=$($s.SignerCertificate.Subject) Timestamper=$($s.TimeStamperCertificate.Subject)"
+          if (-not $s.SignerCertificate) { throw "the installer isn't signed" }
+          if ("${{ steps.policy.outputs.slug }}" -eq "release-signing" -and ($s.Status -ne "Valid" -or -not $s.TimeStamperCertificate)) {
+            throw "the installer release signature is not valid ($($s.Status))"
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: odin-windows-signed
