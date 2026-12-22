@@ -624,6 +624,7 @@ mention_build_candidates :: proc(query: string, out: []Mention_Candidate) -> int
 
 	// Add individual catalog models with their canonical @Handles (deduplicating identical handles)
 	for m in cat {
+		if m.more && len(q_low) == 0 do continue // found by name
 		h := mention_canonical_handle(m, context.temp_allocator)
 		dup := false
 		for k in 0 ..< count {

@@ -323,6 +323,8 @@ test_agent_defaults_and_sched_effort_ui_frames :: proc(t: ^testing.T) {
 	agent_diag_set_test(.Codex, Agent_Diag{state = .Ready, path = "/opt/homebrew/bin/codex", version = "codex-cli 0.42.0"})
 	effort_select(.Claude, .High)
 	effort_select(.Codex, .Medium)
+	claude_facts_set_test({cli = 1, version = "2.1.353", style = "default", styles = {"default", "Proactive", "Concise", "Explanatory", "Learning"}})
+	defer claude_facts_set_test({})
 
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
 	g_app.settings_tab = .General
@@ -343,6 +345,36 @@ test_agent_defaults_and_sched_effort_ui_frames :: proc(t: ^testing.T) {
 	_ = frame(&f, Event{kind = .Key_Down, key = .Escape})
 	settle(&f, 6)
 
+	// Claude's output style and sandbox: chosen here, for sessions from now on.
+	pick_style := g_adui.style_r
+	click(&f, pick_style.x + pick_style.w * 0.5, pick_style.y + pick_style.h * 0.5)
+	settle(&f, 10)
+	testing.expect_value(t, g_adui.opt_n, 5) // its own "default" is what "CLI default" already is
+	shot(&f, png, has_png, "01d-settings-output-style-menu")
+	click(&f, g_adui.opt_r[2].x + 40, g_adui.opt_r[2].y + 10)
+	{
+		style, sandbox := agent_defaults_claude()
+		testing.expect_value(t, style, "Concise")
+		testing.expect_value(t, sandbox, Claude_Sandbox.Off)
+	}
+	when CLAUDE_HAS_SANDBOX {
+		sandbox_is :: proc() -> Claude_Sandbox {
+			_, s := agent_defaults_claude()
+			return s
+		}
+		testing.expect_value(t, g_adui.strict_r, Rect{}) // nothing to be strict about yet
+		click(&f, g_adui.sandbox_r.x + 10, g_adui.sandbox_r.y + 10)
+		testing.expect_value(t, sandbox_is(), Claude_Sandbox.On)
+		click(&f, g_adui.strict_r.x + 10, g_adui.strict_r.y + 10)
+		testing.expect_value(t, sandbox_is(), Claude_Sandbox.Strict)
+		shot(&f, png, has_png, "01e-settings-sandbox-strict")
+		click(&f, g_adui.strict_r.x + 10, g_adui.strict_r.y + 10)
+		testing.expect_value(t, sandbox_is(), Claude_Sandbox.On)
+		click(&f, g_adui.strict_r.x + 10, g_adui.strict_r.y + 10)
+		click(&f, g_adui.sandbox_r.x + 10, g_adui.sandbox_r.y + 10)
+		testing.expect_value(t, sandbox_is(), Claude_Sandbox.Off)
+	}
+
 	// The text boxes take ⌘A ⌘C ⌘V ⌘X ⌘Z, and each change is saved (#1488).
 	{
 		sync.mutex_lock(&g_clip_test_mu)
@@ -355,7 +387,8 @@ test_agent_defaults_and_sched_effort_ui_frames :: proc(t: ^testing.T) {
 			n := int(diri_os_clipboard_get(raw_data(buf[:]), i32(len(buf))))
 			return string(buf[:max(n, 0)]) == want
 		}
-		click(&f, px + pw - ctl_w * 0.5, row_base + 50 + SETTINGS_GENERAL_PITCH * 2 + 17)
+		br := g_adui.field_r[0] // Claude's command path
+		click(&f, br.x + br.w * 0.5, br.y + br.h * 0.5)
 		press(&f, .A)
 		press(&f, .C)
 		testing.expect(t, clip_is("~/.local/bin/claude"), "⌘C copies the path")

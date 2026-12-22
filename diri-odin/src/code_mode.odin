@@ -29,12 +29,6 @@ code_mode_locked :: proc(th: ^Store_Thread) -> bool {
 	return th != nil && (len(th.claude_sid) > 0 || th.running)
 }
 
-// Claude argv: the --settings that turn it on.
-code_mode_args :: proc(on: bool) -> []string {
-	@(static, rodata) args := [2]string{"--settings", CODE_MODE_SETTINGS}
-	return on ? args[:] : nil
-}
-
 // ── State ───────────────────────────────────────────────────────────────────
 
 code_mode_parse_thread_json :: proc(tobj: json.Object, th: ^Store_Thread) {

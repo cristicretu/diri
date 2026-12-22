@@ -28,6 +28,7 @@ Model_Spec :: struct {
 	efforts:  Effort_Set,   // reasoning levels the CLI reports for this model (empty = none)
 	default_effort: Effort_Level, // level the plain ID runs at (agy effort variants), else Default
 	effort:   Effort_Level, // requested level for a run (set per send; catalog entries keep Default)
+	more:           bool, // under "More models" in the pickers (model_catalog.odin)
 }
 
 DEFAULT_MODEL_ID :: "claude-haiku-4-5"
@@ -388,6 +389,8 @@ Store_Thread :: struct {
 	acp_sid:                 string, // that agent's ACP sessionId, for session/load
 	perm_mode:               Perm_Mode,             // approvals.odin; Unset = project default
 	code_mode:               bool,                  // Claude Code Mode, fixed once its session starts (code_mode.odin)
+	claude_style:            string,                // the output style and
+	claude_sandbox:          Claude_Sandbox,        // sandbox its Claude session started with (claude_cli.odin)
 	tool_approvals:          [dynamic]Tool_Approval, // queued permission requests (approvals.odin)
 	setup_cards:             [dynamic]Setup_Card,    // inline integration setup cards (setup_card.odin)
 	// From the daemon only, never saved (live_turns.odin); `running` = the main agent is in a turn
@@ -496,6 +499,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.turn_by)
 	delete(t.task_by)
 	delete(t.result_schema)
+	delete(t.claude_style)
 	delete(t.result)
 	delete(t.notify_caller_id)
 	pending_ask_destroy(&t.pending_ask)
@@ -890,6 +894,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		acp_write_thread_json(sb, &t) // acp_driver.odin
 		approvals_write_thread_json(sb, &t, for_clients)
 		code_mode_write_thread_json(sb, &t)
+		claude_launch_write_thread_json(sb, &t)
 		setup_cards_write_thread_json(sb, &t)
 		msg_from := state_tail_write(sb, &t, tail) // state_tail.odin
 		strings.write_string(sb, ",\"messages\":[")
@@ -1241,6 +1246,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 					acp_parse_thread_json(tobj, &th) // acp_driver.odin
 					approvals_parse_thread_json(tobj, &th)
 					code_mode_parse_thread_json(tobj, &th)
+					claude_launch_parse_thread_json(tobj, &th)
 					setup_cards_parse_thread_json(tobj, &th)
 					state_tail_parse_thread(tobj, &th) // state_tail.odin
 					if mv, mok := tobj["messages"]; mok {
@@ -2293,6 +2299,12 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		case "acp_sid":                 vok = sjp_val_str(p, &th.acp_sid)
 		// code_mode_parse_thread_json
 		case "code_mode":               th.code_mode, vok = sjp_val_bool(p, false)
+		// claude_launch_parse_thread_json
+		case "claude_style":            vok = sjp_val_str(p, &th.claude_style)
+		case "claude_sandbox":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			th.claude_sandbox = claude_sandbox_parse(is_s ? s : "")
 		// approvals_parse_thread_json
 		case "perm_mode":
 			s, is_s, sok := sjp_val_str_tmp(p)
@@ -3169,6 +3181,8 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 		acp_sid                = strings.clone("asid-1"),
 		perm_mode              = .Plan,
 		code_mode              = true,
+		claude_style           = strings.clone("Concise"),
+		claude_sandbox         = .Strict,
 		turn_by                = strings.clone("t-parent"),
 		task_by                = strings.clone("t-parent"),
 		result_schema          = strings.clone(`{"type":"object"}`),

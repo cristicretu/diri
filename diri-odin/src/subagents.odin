@@ -24,6 +24,7 @@ import "core:strings"
 //
 //   \x1eS\x1f id \x1f started_unix \x1f bg(0|1) \x1f type \x1f description   launch
 //   \x1eC\x1f parent_id \x1f tool_id \x1f label                              subagent tool call
+//   \x1eT\x1f parent_id \x1f text|thinking \x1f text                        what it wrote on its way
 //   \x1eR\x1f id \x1f done|failed|stopped \x1f duration_ms \x1f report       result
 //
 // (`tool_id` is only set for a nested Agent call, so its own children can be attributed to
@@ -95,7 +96,19 @@ subagent_route_claude :: proc(obj: json.Object, ev: ^Stream_Event, allocator: me
 		carr := sub_message_content(obj)
 		for item in carr {
 			cobj, is_co := item.(json.Object)
-			if !is_co || json_obj_str(cobj, "type", "") != "tool_use" do continue
+			if !is_co do continue
+			switch json_obj_str(cobj, "type", "") {
+			case "tool_use":
+			case "text", "thinking": // with --forward-subagent-text (claude_cli.odin)
+				kind := json_obj_str(cobj, "type", "")
+				said := strings.trim_space(json_obj_str(cobj, kind, "")) // Claude often leaves its thinking empty
+				if len(said) == 0 || ev.tool_use_count >= len(ev.tool_uses) do continue
+				ev.tool_uses[ev.tool_use_count] = Stream_Tool_Use{label = subagent_make_record('T', {ptu, kind, sub_clip(said, SUB_TEXT_MAX)}, allocator)}
+				ev.tool_use_count += 1
+				continue
+			case:
+				continue
+			}
 			name := json_obj_str(cobj, "name", "")
 			if name == "SubagentHandback" do continue // its report arrives with the result
 			in_obj: json.Object
@@ -230,6 +243,17 @@ sub_strip_agent_trailer :: proc(s: string) -> string {
 	return s
 }
 
+SUB_TEXT_MAX :: 4000 // bytes kept of one message; a report is kept whole
+
+// Cut between letters.
+@(private = "file")
+sub_clip :: proc(s: string, most: int) -> string {
+	if len(s) <= most do return s
+	n := most
+	for n > 0 && s[n] & 0xC0 == 0x80 do n -= 1
+	return s[:n]
+}
+
 @(private = "file")
 sub_one_line :: proc(s: string) -> string {
 	t := strings.trim_space(s)
@@ -277,7 +301,7 @@ subagent_result_slot :: proc(steps: []string, rec: string) -> (idx: int, ok: boo
 // or its start is not in this chat.
 subagent_home :: proc(th: ^Store_Thread, rec: string) -> int {
 	kind := subagent_record_kind(rec)
-	if kind != 'C' && kind != 'R' do return -1
+	if kind != 'C' && kind != 'R' && kind != 'T' do return -1
 	f: [2]string
 	if subagent_fields(rec, f[:]) < 1 do return -1
 	#reverse for &m, i in th.messages {
@@ -349,7 +373,14 @@ Subagent_Row :: struct {
 	summary:       [160]u8, // one-line result, markdown stripped
 	summary_len:   int,
 	children:      [dynamic]string, // tool-call labels (slices)
+	notes:         [dynamic]Subagent_Note, // what it wrote between them
 	expanded:      bool,
+}
+
+Subagent_Note :: struct {
+	text:     string, // slice
+	thinking: bool,
+	at:       int, // before children[at]
 }
 
 Subagent_Alias :: struct {
@@ -380,7 +411,10 @@ Subagent_Msg :: struct {
 }
 
 subagent_msg_destroy :: proc(sm: ^Subagent_Msg) {
-	for &r in sm.rows do delete(r.children)
+	for &r in sm.rows {
+		delete(r.children)
+		delete(r.notes)
+	}
 	delete(sm.rows)
 	delete(sm.parent)
 	delete(sm.parent_src)
@@ -405,6 +439,7 @@ subagent_reduce :: proc(sm: ^Subagent_Msg, steps: []string) {
 			keep_n += 1
 		}
 		delete(r.children)
+		delete(r.notes)
 	}
 	clear(&sm.rows)
 	clear(&sm.parent)
@@ -430,6 +465,13 @@ subagent_reduce :: proc(sm: ^Subagent_Msg, steps: []string) {
 			if ri < 0 do continue
 			append(&sm.rows[ri].children, f[2])
 			if len(f[1]) > 0 do append(&sm.alias, Subagent_Alias{f[1], ri})
+		case 'T':
+			f: [3]string
+			if subagent_fields(s, f[:]) != 3 do continue
+			ri := subagent_find_row(sm, f[0])
+			if ri < 0 do continue
+			r := &sm.rows[ri]
+			append(&r.notes, Subagent_Note{f[2], f[1] == "thinking", len(r.children)})
 		case 'R':
 			f: [4]string
 			if subagent_fields(s, f[:]) != 4 do continue
@@ -448,7 +490,19 @@ subagent_reduce :: proc(sm: ^Subagent_Msg, steps: []string) {
 			r.summary_len = len(subagent_summary_line(r.report, r.summary[:]))
 		}
 	}
+	for &r in sm.rows do subagent_drop_report_note(&r)
 	sm.built = true
+}
+
+// The last thing it wrote is its report: that is shown once, as the report.
+@(private = "file")
+subagent_drop_report_note :: proc(r: ^Subagent_Row) {
+	if len(r.report) == 0 do return
+	#reverse for n, i in r.notes {
+		if n.thinking do continue
+		if n.text == r.report || (len(n.text) > SUB_TEXT_MAX - 4 && strings.has_prefix(r.report, n.text)) do ordered_remove(&r.notes, i)
+		return
+	}
 }
 
 // What a row shows: a row still running after its run ended has stopped.
@@ -699,6 +753,10 @@ subagent_title :: proc(r: ^Subagent_Row) -> string {
 subagent_detail :: proc(r: ^Subagent_Row, st: Subagent_Status, buf: []u8) -> string {
 	switch st {
 	case .Running:
+		if len(r.notes) > 0 && r.notes[len(r.notes) - 1].at == len(r.children) { // the newest thing is what it wrote
+			if n := r.notes[len(r.notes) - 1]; !n.thinking do return subagent_summary_line(n.text, buf)
+			return tr(g_app.locale, .Activity_Thinking)
+		}
 		if len(r.children) == 0 do return tr(g_app.locale, .Activity_Thinking)
 		_, lbl := activity_from_steps(.Claude, r.children[:], g_app.locale, buf)
 		return lbl
