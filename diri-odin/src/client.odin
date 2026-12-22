@@ -532,6 +532,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 
 	case "tool_detail":
 		if tool_detail_ingest_wire(obj) {
+			written_note(obj) // browser_written.odin
 			c.dirty_version += 1
 			return true
 		}

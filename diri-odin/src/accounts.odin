@@ -544,24 +544,17 @@ accounts_signin_text :: proc(p: Agent_Provider, dir: string, shell := SIGNIN_SHE
 	case: return ""
 	}
 	if shell == .PowerShell {
-		q := strings.builder_make(context.temp_allocator)
-		for r in dir {
-			switch r {
-			case '\'', '\u2018', '\u2019', '\u201a', '\u201b': strings.write_rune(&q, r) // each of these ends a quoted string unless doubled
-			}
-			strings.write_rune(&q, r)
-		}
 		list := fmt.tprintf("$env:%s", vars[0])
 		set := list
 		if len(vars[1]) > 0 {
 			list = fmt.tprintf("$env:%s, $env:%s", vars[0], vars[1])
 			set = fmt.tprintf("$env:%s = $env:%s", vars[0], vars[1])
 		}
-		return strings.concatenate({"$was = ", list, "; try { ", set, " = '", strings.to_string(q), "'; ", login, " } finally { ", list, " = $was }"}, context.temp_allocator)
+		return strings.concatenate({"$was = ", list, "; try { ", set, " = ", shell_quoted(dir, shell), "; ", login, " } finally { ", list, " = $was }"}, context.temp_allocator)
 	}
-	q, _ := strings.replace_all(dir, "'", `'\''`, context.temp_allocator)
-	if len(vars[1]) > 0 do return fmt.tprintf("env %s='%s' %s='%s' %s", vars[0], q, vars[1], q, login)
-	return fmt.tprintf("env %s='%s' %s", vars[0], q, login)
+	q := shell_quoted(dir, shell) // ultrareview.odin
+	if len(vars[1]) > 0 do return fmt.tprintf("env %s=%s %s=%s %s", vars[0], q, vars[1], q, login)
+	return fmt.tprintf("env %s=%s %s", vars[0], q, login)
 }
 
 // A new account waiting for its sign-in. The first one also records the login in use now, so

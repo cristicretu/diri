@@ -31,6 +31,7 @@ ID_CUA_ONBOARDING_MODAL :: Widget_Id(122)
 ID_BROWSER_VIEWPORT_MENU :: Widget_Id(123)
 ID_PHONE_DEVICE_MENU     :: Widget_Id(125)
 ID_MEM_POPOVER           :: Widget_Id(127) // memory_pressure.odin
+ID_BROWSER_SERVERS_MENU  :: Widget_Id(128) // browser_servers.odin
 
 Sidebar_Side :: enum {
 	Left,
@@ -64,6 +65,7 @@ Settings_Select_Kind :: enum {
 	Chat_Text_Size, // term_font.odin
 	Feature_Tips, // feature_tips.odin
 	Privacy_Mode, // privacy_mode.odin
+	Keep_Awake, // keep_awake.odin
 }
 
 Message :: struct {
@@ -398,6 +400,7 @@ App_State :: struct {
 	onboarding_completed:  bool,
 	start_in_terminal:     bool, // ⌘N opens a terminal instead of a chat (Settings › General, the welcome)
 	auto_resume_turns:     bool, // Settings › General › Resume interrupted sessions (turn_resume.odin)
+	keep_awake:            bool, // Settings › General › Prevent sleep while running (keep_awake.odin)
 	pending_select_newest: bool, // row_refs.odin
 	pending_newest_known:  [dynamic]string, // sessions there were when it was asked for
 	pending_newest_until:  f64,
@@ -716,7 +719,10 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		start_in_terminal     = app.start_in_terminal,
 		confirm_close         = app.sbc.confirm,
 		auto_resume_turns     = app.auto_resume_turns,
+		keep_awake            = app.keep_awake,
 		screensaver_off       = g_ss.off,
+		pages_stay_closed     = g_written.off,
+		cookies_until_quit    = g_cookies.until_quit,
 		working_mark          = g_mark_pattern,
 		term_font_pt          = g_term_font_pt == TERM_FONT_DEFAULT_PT ? 0 : g_term_font_pt,
 		term_font_family      = term_font_family(),
@@ -816,7 +822,10 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.start_in_terminal = st.prefs.start_in_terminal
 		app.sbc.confirm = st.prefs.confirm_close
 		app.auto_resume_turns = st.prefs.auto_resume_turns
+		app.keep_awake = st.prefs.keep_awake
 		g_ss.off = st.prefs.screensaver_off
+		g_written.off = st.prefs.pages_stay_closed // browser_written.odin
+		cookies_set_until_quit(app, st.prefs.cookies_until_quit) // browser_cookies.odin
 		term_font_set(st.prefs.term_font_pt) // term_font.odin
 		term_font_set_family(st.prefs.term_font_family)
 		code_font_set_family(st.prefs.code_font_family)
@@ -1815,21 +1824,21 @@ browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, ac
 	switch act {
 	case .None:
 	case .Back:
-		browser_picker_stop(bt)
+		annot_stop(bt)
 		if bt.native_slot >= 0 do diri_os_browser_go_back(bt.native_slot)
 	case .Forward:
-		browser_picker_stop(bt)
+		annot_stop(bt)
 		if bt.native_slot >= 0 do diri_os_browser_go_forward(bt.native_slot)
 	case .Reload:
-		browser_picker_stop(bt)
+		annot_stop(bt)
 		browser_reload(bt) // browser_newtab.odin
 	case .Stop:
 		if bt.native_slot >= 0 do diri_os_browser_stop(bt.native_slot)
 	case .Focus_Url:
-		browser_picker_stop(bt)
+		annot_stop(bt)
 		browser_tab_begin_url_edit(bt)
 	case .Navigate_Url:
-		browser_picker_stop(bt)
+		annot_stop(bt)
 		nbuf: [512]u8
 		norm := normalize_browser_url(field_str(&bt.url_field), nbuf[:])
 		if len(norm) > 0 {
@@ -1841,12 +1850,13 @@ browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, ac
 			bt.editing_url = false
 			browser_navigate(bt, norm) // browser_newtab.odin
 		}
-	case .Pick_Element:
-		browser_picker_toggle(bt, .Element)
-	case .Annotate_Region:
-		browser_picker_toggle(bt, .Region)
+	case .Annotate:
+		annot_toggle(app, bt) // browser_annotate.odin
+	case .Open_Servers_Menu:
+		annot_stop(bt)
+		browser_srv_menu_open(app, bt, app.browser_tb_geom.servers_r, win_w, win_h) // browser_servers.odin
 	case .Open_Viewport_Menu:
-		browser_picker_stop(bt)
+		annot_stop(bt)
 		browser_vp_menu_open(app, bt, app.browser_tb_geom.vp_r, win_w, win_h)
 	case .Rotate_Viewport:
 		if bt.vp_preset != .Fill {
@@ -2451,6 +2461,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	// quotes their words.
 	prompt_in := composer_inline_export(app, prompt_in_raw)
 	if mcpx_intercept_submit(app, prompt_in) do return // /mcp quick-connect palette (mcpx_palette.odin)
+	if from_box && ultrareview_intercept_submit(app, prompt_in) do return // Claude asks its price in a terminal (ultrareview.odin)
 	if sched_intercept_submit(app, prompt_in_raw) do return // makes a schedule (schedules_ui.odin)
 	if from_box && chip_need_stops_send(app, typed) do return // signed out or not installed: the words stay (chip_need.odin)
 	prompt := composer_context_compose(prompt_in) // @thread / @project / #PR refs (composer_context.odin)
@@ -3522,6 +3533,10 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, g_app.auto_resume_turns ? 0 : 1
+	case .Keep_Awake:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, g_app.keep_awake ? 0 : 1
 	case .Screensaver:
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
@@ -3590,6 +3605,8 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		app.sbc.confirm = idx == 0
 	case .Auto_Resume_Turns:
 		app.auto_resume_turns = idx == 0
+	case .Keep_Awake:
+		app.keep_awake = idx == 0
 	case .Screensaver:
 		g_ss.off = idx != 0
 	case .Terminal_Font, .Code_Font:
@@ -4048,15 +4065,12 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	switch app.settings_tab {
 	case .General:
 		if g_set_gen.sub != .None do break // Always allowed / Worktree cleanup: settings_simple.odin
-		sg.row_kinds[0] = .Language
-		sg.row_kinds[1] = .New_Session
-		sg.row_kinds[2] = .Preferred_Editor
-		sg.row_kinds[3] = .New_Chat_Perm
-		sg.row_kinds[4] = .Auto_Resume_Turns
-		sg.row_kinds[5] = .Confirm_Close
-		sg.row_kinds[6] = .Feature_Tips
-		sg.row_kinds[7] = .Privacy_Mode
-		sg.row_count = 8
+		general := [?]Settings_Select_Kind{.Language, .New_Session, .Preferred_Editor, .New_Chat_Perm, .Auto_Resume_Turns, .Keep_Awake, .Confirm_Close, .Feature_Tips, .Privacy_Mode}
+		for k in general {
+			if k == .Keep_Awake && !HAS_KEEP_AWAKE do continue // nothing to hold on Linux yet (keep_awake.odin)
+			sg.row_kinds[sg.row_count] = k
+			sg.row_count += 1
+		}
 		when HAS_CRASHES {
 			sg.row_kinds[sg.row_count] = .Share_Usage
 			sg.row_count += 1
@@ -4514,7 +4528,7 @@ app_frame :: proc "c" (
 		col_w = comp_r.w
 	}
 	if active_si >= 0 && is_home do col_x, col_w, home_top_y, comp_h, comp_r, _ = split_draft_home_layout(&g_app, active_si, hdr_h)
-	ws_btn_r, corner_r := toolbar_layout(&g_app, sheet, width, sb_toggle_r, hdr_cy, active_si) // toolbar.odin
+	ws_btn_r, corner_r := toolbar_layout(&g_app, active_si < 0 ? chat_sheet : sheet, width, sb_toggle_r, hdr_cy, active_si) // toolbar.odin
 	g_app.split_vis.corner_r = corner_r
 
 	model_cat := model_catalog_slice()
@@ -4628,7 +4642,7 @@ app_frame :: proc "c" (
 	}
 	model_notice := gemini_banner(active_live, comp_r, chat_above_pad, g_app.locale)
 	chat_above_pad += model_notice.pad
-	chat_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - chat_above_pad - (sheet.y + hdr_h + 1) - 12)}
+	chat_vp := Rect{chat_sheet.x, sheet.y + hdr_h + 1, chat_sheet.w, max(0, comp_r.y - chat_above_pad - (sheet.y + hdr_h + 1) - 12)}
 	term_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
 	if active_si >= 0 {
 		sp := &g_app.splits[active_si]
@@ -4703,6 +4717,7 @@ app_frame :: proc "c" (
 		if !on_peek && chat_find_event(&g_app, ev) do continue // chat_find.odin: the find bar's own keys and ⌘G (its key opens it below)
 		if !on_peek && !is_home && !active_no_composer && cgo_event(&g_app, active_live, ev) do continue // composer_go.odin: the box or a waiting message is being held
 		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
+		if !on_peek && annot_event(&g_app, ev) do continue // browser_annotate.odin: marks on a page
 		if !on_peek && diff_view_event(&g_app, ev) do continue
 		if !on_peek && sched_event(&g_app, ev) do continue // schedules_ui.odin
 		if !on_peek && !is_home && !active_no_composer && active_live != nil && layer_at(&g_app, ev.x, ev.y) == .Sheet && !(active_si >= 0 && ev.kind == .Mouse_Down && split_hover_seams(&g_app.split_vis, ev.x, ev.y, (ev.mods & MOD_ALT) != 0) > 0) && (turn_open_event(&g_app, active_live, ev, cev, chat_vp) || turn_pages_event(&g_app, active_live, ev, cev, chat_vp)) do continue // turn_pages.odin
@@ -4877,6 +4892,8 @@ app_frame :: proc "c" (
 					if i := ckm_row_at(checkout_popup_r, &ckm, ev.x, ev.y); i >= 0 do behavior_set_roving_index(&g_app.beh, ID_CHECKOUT_MENU, i32(i))
 				case ID_BROWSER_VIEWPORT_MENU:
 					browser_vp_menu_hover(&g_app, ev.x, ev.y)
+				case ID_BROWSER_SERVERS_MENU:
+					browser_srv_menu_hover(&g_app, ev.x, ev.y)
 				case ID_PHONE_DEVICE_MENU:
 					phone_device_menu_hover(&g_app, ev.x, ev.y)
 				}
@@ -5740,6 +5757,8 @@ app_frame :: proc "c" (
 					ckm_execute(&g_app, &ckm, n)
 				case ID_BROWSER_VIEWPORT_MENU:
 					browser_vp_menu_apply_row(&g_app, n)
+				case ID_BROWSER_SERVERS_MENU:
+					browser_srv_menu_apply(&g_app, n)
 				case ID_PHONE_DEVICE_MENU:
 					phone_device_menu_apply_row(&g_app, n)
 				}
@@ -6047,6 +6066,8 @@ app_frame :: proc "c" (
 					} else {
 						_ = browser_vp_menu_click(&g_app, ev.x, ev.y)
 					}
+				case ID_BROWSER_SERVERS_MENU:
+					browser_srv_menu_click(&g_app, ev.x, ev.y)
 				case ID_PHONE_DEVICE_MENU:
 					if rect_contains(g_phone_dev_menu.anchor_r, ev.x, ev.y) {
 						behavior_dismiss_top(&g_app.beh)
@@ -6798,7 +6819,7 @@ app_frame :: proc "c" (
 	cur_model = model_current(&g_app)
 	active_live = (!is_home && !active_no_composer) ? app_active_store_thread(&g_app) : nil
 	comp = thread_composer(&g_app, active_live, cur_model)
-	ws_btn_r, corner_r = toolbar_layout(&g_app, sheet, width, sb_toggle_r, hdr_cy, -1)
+	ws_btn_r, corner_r = toolbar_layout(&g_app, chat_sheet, width, sb_toggle_r, hdr_cy, -1)
 	g_app.split_vis.corner_r = {}
 	if active_si < 0 do g_app.split_vis.sheet = sheet // where a session brought in would make its split
 
@@ -6861,7 +6882,7 @@ app_frame :: proc "c" (
 		if !is_home do ap_card_pad += gemini_banner(active_live, comp_r, 0, g_app.locale).pad
 		if !is_home do ap_card_pad += fam_line_pad(&g_app, active_live) // family_line.odin
 		if !is_home do ap_card_pad += todo_dock_pad(active_live) // agent_events_ui.odin
-		chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - ap_card_pad - (sheet.y + hdr_h + 1) - 12)}
+		chat_vp = Rect{chat_sheet.x, sheet.y + hdr_h + 1, chat_sheet.w, max(0, comp_r.y - ap_card_pad - (sheet.y + hdr_h + 1) - 12)}
 		term_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
 		if term_vp.w >= 40 && term_vp.h >= 30 do g_app.last_term_vp = term_vp
 
@@ -7139,8 +7160,8 @@ app_frame :: proc "c" (
 				// Native WKWebView Browser preview pane!
 				if row_kind(pa) == .Browser {
 					p_br_vp := p_body
-					p_away := browser_obscured || pd.on // moving: a picture of the page goes with the pane
 					bt := app_browser_for_agent(&g_app, ai)
+					p_away := browser_obscured || pd.on || annot_covers(bt) // moving: a picture of the page goes with the pane
 					b_geom, b_anim := draw_browser_toolbar(&dl, p_br_vp, bt, is_foc && !blocked, &th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
 					anim |= b_anim
 					if is_foc do g_app.browser_tb_geom = b_geom
@@ -7153,7 +7174,8 @@ app_frame :: proc "c" (
 							vis_browser_n += 1
 						}
 					} else if bt != nil && browser_tab_shows_page(bt) && p_away && page_r.w > 16.0 && page_r.h > 16.0 {
-						browser_present_obscured(&dl, bt.native_slot, page_r, &vis_browser_slots, &vis_browser_n)
+						shown := browser_present_obscured(&dl, bt.native_slot, page_r, &vis_browser_slots, &vis_browser_n)
+						anim |= annot_draw(&dl, bt, page_r, shown, &th, mx, my, blocked, out_ime_rect) // browser_annotate.odin
 					}
 					continue
 				}
@@ -7411,15 +7433,17 @@ app_frame :: proc "c" (
 				anim |= b_anim
 				g_app.browser_tb_geom = b_geom
 				page_r := b_geom.page_r
-				if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !browser_obscured && page_r.w > 16.0 && page_r.h > 16.0 {
+				p_away := browser_obscured || annot_covers(bt)
+				if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !p_away && page_r.w > 16.0 && page_r.h > 16.0 {
 					diri_os_browser_set_frame(bt.native_slot, page_r.x, page_r.y, page_r.w, page_r.h, true)
 					tip_page_shown(page_r)
 					if vis_browser_n < 4 {
 						vis_browser_slots[vis_browser_n] = bt.native_slot
 						vis_browser_n += 1
 					}
-				} else if bt != nil && browser_tab_shows_page(bt) && browser_obscured && page_r.w > 16.0 && page_r.h > 16.0 {
-					browser_present_obscured(&dl, bt.native_slot, page_r, &vis_browser_slots, &vis_browser_n)
+				} else if bt != nil && browser_tab_shows_page(bt) && p_away && page_r.w > 16.0 && page_r.h > 16.0 {
+					shown := browser_present_obscured(&dl, bt.native_slot, page_r, &vis_browser_slots, &vis_browser_n)
+					anim |= annot_draw(&dl, bt, page_r, shown, &th, mx, my, blocked, out_ime_rect) // browser_annotate.odin
 				}
 			} else if active_is_phone {
 				if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil {
@@ -7492,7 +7516,7 @@ app_frame :: proc "c" (
 				extra_above_comp := (ap_card_h > 0 ? ap_card_h + 8.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w) + fam_line_pad(&g_app, active_live) + todo_dock_pad(active_live)
 				stack_top := comp_r.y - extra_above_comp - gemini_banner(active_live, comp_r, 0, g_app.locale).pad
 				comp_stack_top = min(comp_stack_top, stack_top)
-				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, stack_top - (sheet.y + hdr_h + 1) - 12)}
+				chat_vp = Rect{chat_sheet.x, sheet.y + hdr_h + 1, chat_sheet.w, max(0, stack_top - (sheet.y + hdr_h + 1) - 12)}
 				chat_scroll_y := max(f32(0), scroll_shown(&g_app.chat_scroll))
 				chat_draw_vp, chat_q0, vp_old, fade_old, chat_blur, chat_top_blur := composer_blur_chat_push(&dl, chat_vp, sheet.y + sheet.h, canvas_live_is_small(), pane_top = sheet.y, scroll_y = chat_scroll_y)
 				if !chat_top_blur do toolbar_top_fade(&dl, chat_scroll_y) // toolbar.odin: fallback alpha fade when top blur is inactive
@@ -7582,7 +7606,7 @@ app_frame :: proc "c" (
 				dl.fade = fade_old
 				chat_blur_vp := Rect{chat_sheet.x, chat_vp.y, chat_sheet.w, chat_vp.h}
 				composer_blur_chat_end(&dl, chat_blur, chat_q0, cy, chat_blur_vp, comp_r, sheet_drawn_rect(sheet, width, height), 14.0, sheet.y + sheet.h, stack_top, g_app.size_tier, &th, pane_top = sheet.y, scroll_y = chat_scroll_y, top_blur = chat_top_blur)
-				fam_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, stack_top - sheet.y - hdr_h - 1)}
+				fam_vp := Rect{chat_sheet.x, sheet.y + hdr_h + 1, chat_sheet.w, max(0, stack_top - sheet.y - hdr_h - 1)}
 				if active_live != nil {
 					anim |= fam_page_draw(&dl, &g_app, active_live, chat_q0, fam_vp, col_x, col_w, &th, mx, my, blocked, dt) // family_zoom.odin
 					anim |= fam_zoom_draw(&dl, chat_q0, fam_vp, dt)
@@ -7689,18 +7713,22 @@ app_frame :: proc "c" (
 			home_send_mark_hi(&dl, is_home && active_si < 0)
 			if !is_home do msg_edit_draw_banner(&dl, comp_r, &th, mx, my, blocked)
 			if comp_pane_vis {
-				comp_vp := Rect{comp_pane_r.x, sheet.y + hdr_h + 1.0, comp_pane_r.w, max(0, sheet.h - hdr_h - 1.0)}
-				anim |= cua_computer_draw_pane(&dl, &th, active_tid, comp_vp, mx, my, blocked)
+				// A scrolled chat blurs the sheet's edge away along its own top (composer_blur.odin); the pane's
+				// stays, so put the chat's back: one line across both.
+				edge_clip := clip_push(&dl, Rect{chat_sheet.x, sheet.y, chat_sheet.w, hdr_h})
+				draw_rect(&dl, sheet_drawn_rect(sheet, width, height), Color{}, 14.0, th.border, 1.0)
+				dl.clip = edge_clip
+				cua_computer_draw_pane(&dl, &th, active_tid, comp_pane_r, hdr_h, toolbar_corner_rect(sheet, width, sb_toggle_r, hdr_cy), mx, my, blocked)
 			}
 			}
 			// Draw single-pane header ON TOP of the chat stream + top progressive blur strip.
 			if !is_home {
 				a := &g_app.agents[g_app.active_agent]
 				bc_x := toolbar_text_x(sheet.x, sb_toggle_r) // toolbar.odin
-				bc_right := ws_btn_r.w > 0 ? ws_btn_r.x - 10.0 : toolbar_right(sheet, width, sb_toggle_r)
+				bc_right := ws_btn_r.w > 0 ? ws_btn_r.x - 10.0 : toolbar_right(chat_sheet, width, sb_toggle_r)
 				bc_right = privacy_toolbar_draw(&dl, &g_app, bc_right, sheet.y, hdr_h, &th, mx, my, blocked) // privacy_mode.odin
 				if !active_no_composer && active_si < 0 {
-					bc_right = cua_computer_draw_header_btn(&dl, &th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked)
+					bc_right = cua_computer_draw_header_btn(&dl, &th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked, comp_pane_vis)
 				}
 				// Subtle provenance taint pill + Reset trust button in header when thread is tainted by an external event!
 				if active_live != nil && active_live.tainted {
@@ -7962,6 +7990,7 @@ app_frame :: proc "c" (
 			if bc := browser_toolbar_cursor(g_app.browser_tb_geom, bt, mx, my); bc != .Arrow {
 				cursor = bc
 			}
+			if ac := annot_cursor(bt, mx, my); ac != .Arrow do cursor = ac // browser_annotate.odin
 		}
 	}
 	if !blocked && active_is_phone && rect_contains(term_vp, mx, my) {
@@ -8201,6 +8230,7 @@ app_frame :: proc "c" (
 						case .Always_Allowed: end = perm_settings_draw(&dl, &g_app, px, row_base, pw, &th, mx, my, is_top) // approvals_ui.odin
 						case .Worktrees:      end = wtc_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // worktree_cleanup_ui.odin
 						case .Agents:         end = agent_defaults_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // agent_defaults_ui.odin
+						case .Browser:        end = browser_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // browser_cookies.odin
 						case .Backup:         end = backup_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // machine_backup_ui.odin
 						}
 					}
@@ -8427,6 +8457,9 @@ app_frame :: proc "c" (
 
 		case ID_BROWSER_VIEWPORT_MENU:
 			browser_vp_menu_draw(&dl, &g_app, int(ov.roving_index), sc, &th)
+
+		case ID_BROWSER_SERVERS_MENU:
+			browser_srv_menu_draw(&dl, &g_app, int(ov.roving_index), sc, &th)
 
 		case ID_PHONE_DEVICE_MENU:
 			phone_device_menu_draw(&dl, &g_app, int(ov.roving_index), sc, &th)

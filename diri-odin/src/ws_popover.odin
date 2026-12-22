@@ -28,6 +28,7 @@ Ws_Pop_Plan :: struct {
 	finder: bool,
 	files:  bool, // browse and edit the folder's files in the Files pane
 	links:  bool,
+	memory: bool, // Claude's notes on the project; only when it has some
 }
 
 // Pure: which sections the popover shows. Tested for every session kind.
@@ -68,6 +69,7 @@ Ws_Pop :: struct {
 	ed_r:          Rect,
 	fi_r:          Rect,
 	files_r:       Rect,
+	memory_r:      Rect,
 	speak_r:       Rect, // zero when the switch does not apply
 	links_y:       f32, // first link row
 	link_vis:      int,
@@ -116,6 +118,7 @@ ws_pop_build :: proc(app: ^App_State, x, y: f32, link_vis, link_total: int) -> (
 	}
 	p.link_vis, p.link_total = link_vis, link_total
 	p.plan = ws_pop_plan(row_kind(a), p.host, p.cwd, wi.is_git_repo, wi.editor_app_len > 0 || wi.editor_id_len > 0, link_vis)
+	p.plan.memory = p.plan.files && wi.memory_len > 0
 
 	cy := y + 6.0
 	section :: proc(p: ^Ws_Pop, cy: ^f32, top: f32) {
@@ -179,6 +182,10 @@ ws_pop_build :: proc(app: ^App_State, x, y: f32, link_vis, link_total: int) -> (
 		}
 		if p.plan.files {
 			p.files_r = row(x, cy)
+			cy += WS_POP_ROW
+		}
+		if p.plan.memory {
+			p.memory_r = row(x, cy)
 			cy += WS_POP_ROW
 		}
 	}
@@ -424,6 +431,13 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 		draw_ui_icon(dl, .File_06, r.x + 14, r.y + 14, 13.0, hov ? th.text : th.text_muted)
 		draw_text_ellipsized(dl, "Browse files", r.x + 28, r, r.w - 38, 12.5, hov ? th.text : th.text_secondary, .Regular)
 	}
+	if p.plan.memory {
+		r := p.memory_r
+		hov := rect_contains(r, mx, my)
+		if hov do draw_rect(dl, r, th.hover_fill, 8.0)
+		draw_ui_icon(dl, .Book_Open, r.x + 14, r.y + 14, 13.0, hov ? th.text : th.text_muted)
+		draw_text_ellipsized(dl, "Claude's memory", r.x + 28, r, r.w - 38, 12.5, hov ? th.text : th.text_secondary, .Regular)
+	}
 
 	if p.speak_r.h > 0 {
 		r := p.speak_r
@@ -485,6 +499,10 @@ ws_pop_click :: proc(app: ^App_State, p: ^Ws_Pop, pr: Rect, arts: []Captured_Art
 	if p.plan.files && rect_contains(p.files_r, x, y) {
 		diff_view_open(app, p.cwd, false)
 		if diff_agent_idx(app) >= 0 do diff_view_set_mode(app, .Files)
+		return true
+	}
+	if p.plan.memory && rect_contains(p.memory_r, x, y) {
+		_ = claude_memory_open(app)
 		return true
 	}
 	if p.speak_r.h > 0 && rect_contains(p.speak_r, x, y) {

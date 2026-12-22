@@ -12,6 +12,11 @@
 #   ask2       the same with two questions in one call
 #   plan       in the Plan collaboration mode: a short message, then a proposed plan streamed as
 #              item/plan/delta and completed as a "plan" item (recorded from codex-cli 0.172)
+#   guardian   Auto's reviewer (codex-cli 0.172 shapes) blocks `rm -rf build`; the turn ends. Then
+#              thread/approveGuardianDeniedAction is answered {} and the retry message
+#              ("Approved. Try it again.") gets the command reviewed, approved and run.
+#   guardian_steer  a reviewed network call is approved (no item of its own), then the command
+#              is blocked and the turn waits for the approval and the retry steer, then runs it
 #   anything else  replies with that text
 # collaborationMode/list answers with 0.172's presets. thread/prepareApprovedPlan answers
 # "Implement the plan." for the thread just started, or refuses a plan that says REFUSE.
@@ -242,6 +247,59 @@ def last_collab():
     return mode
 
 
+def review(rid, target, action, status, rationale=None, completed=False):
+    params = {"turnId": turn_id(), "reviewId": rid, "targetItemId": target, "startedAtMs": 1, "action": action,
+              "review": {"status": status, "riskLevel": "high" if status == "denied" else "low",
+                         "userAuthorization": "low", "rationale": rationale}}
+    if completed:
+        params.update(completedAtMs=2, decisionSource="agent")
+    note("item/autoApprovalReview/" + ("completed" if completed else "started"), **params)
+
+
+RM = {"type": "command", "source": "unifiedExec", "command": "/bin/zsh -lc 'rm -rf build'", "cwd": "/tmp/proj"}
+
+
+def block_rm():
+    review("rv1", "c7", RM, "inProgress")
+    review("rv1", "c7", RM, "denied", "Deletes the build folder, which the task did not ask for.", completed=True)
+    item("completed", {"type": "commandExecution", "id": "c7", "command": RM["command"], "commandActions": [], "cwd": "/tmp/proj"}, "declined")
+
+
+def run_rm():
+    review("rv2", "c8", RM, "inProgress")
+    review("rv2", "c8", RM, "approved", completed=True)
+    cmd = {"type": "commandExecution", "id": "c8", "command": RM["command"], "commandActions": [], "cwd": "/tmp/proj"}
+    item("started", cmd, "inProgress")
+    item("completed", dict(cmd, exitCode=0), "completed")
+    message("m7", "Removed build.")
+
+
+def run_guardian():
+    block_rm()
+    note("guardianWarning", message="Auto-review blocked a command.")
+    note("autoApprovalReview/strictReviewRequired", turnId=turn_id(), startedAtMs=1)
+    message("m6", "Auto-review blocked rm -rf build.")
+    complete()
+
+
+def run_guardian_steer():
+    net = {"type": "networkAccess", "target": "https://example.com/x", "host": "example.com", "protocol": "https", "port": 443}
+    review("rn1", None, net, "inProgress")
+    review("rn1", None, net, "approved", completed=True)
+    block_rm()
+    steered = False
+    while not steered:
+        m = read()
+        if m.get("method") == "turn/steer":
+            send({"id": m["id"], "result": {"turnId": turn_id()}})
+            item("started", {"type": "userMessage", "id": "u1", "content": m["params"]["input"]})  # as Codex echoes a steer
+            steered = True
+        else:
+            handle(m)
+    run_rm()
+    complete()
+
+
 def run_turn(text, mode=None):
     state["turn"] += 1
     note("turn/started", turn={"id": turn_id(), "items": [], "status": "inProgress"})
@@ -261,6 +319,13 @@ def run_turn(text, mode=None):
         run_ask()
     elif text == "ask2":
         run_ask2()
+    elif text == "guardian":
+        run_guardian()
+    elif text == "guardian_steer":
+        run_guardian_steer()
+    elif text == "Approved. Try it again.":
+        run_rm()
+        complete()
     else:
         message("m0", "Got: " + text.splitlines()[-1])
         complete()
@@ -327,6 +392,9 @@ def handle(m):
         item("started", {"type": "contextCompaction", "id": "cc1", "startedAtMs": 1, "completedAtMs": None})
         item("completed", {"type": "contextCompaction", "id": "cc1", "startedAtMs": 1, "completedAtMs": 2})
         complete()
+    elif method == "thread/approveGuardianDeniedAction":
+        assert p["threadId"] == state["thread"] and p["event"]["id"] in ("rv1",), p
+        send({"id": mid, "result": {}})
     elif mid is not None and method is not None:
         send({"id": mid, "error": {"code": -32601, "message": "unexpected " + method}})
 

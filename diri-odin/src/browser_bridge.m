@@ -7,7 +7,6 @@
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 #include <dlfcn.h>
-#include <dlfcn.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -59,9 +58,11 @@ bool diri_os_browser_get_state(int32_t slot, DiriBrowserState *out_state);
 int32_t diri_os_browser_obscure(int32_t slot);
 bool diri_os_browser_read_page(int32_t slot);
 int32_t diri_os_browser_page_poll(int32_t slot, char *out, int32_t cap);
-bool diri_os_browser_picker_start(int32_t slot, int32_t mode, const char *save_dir);
-void diri_os_browser_picker_stop(int32_t slot);
-int32_t diri_os_browser_picker_poll(int32_t slot, char *out_json, int32_t cap);
+bool diri_os_browser_annot_begin(int32_t slot);
+void diri_os_browser_annot_end(int32_t slot);
+bool diri_os_browser_annot_hit(int32_t slot, float x, float y);
+int32_t diri_os_browser_annot_hit_poll(int32_t slot, char *out_json, int32_t cap);
+void diri_os_browser_set_ephemeral(bool on);
 
 static void *kDiriBrowserKVOContext = &kDiriBrowserKVOContext;
 
@@ -149,14 +150,12 @@ static NSString *normalize_browser_url_ns(const char *raw_cstr) {
 }
 
 @class DiriBrowserDelegate;
-@class DiriPickerScriptHandler;
 
 typedef struct {
     bool active;
     bool observing;
     WKWebView *web_view;
     DiriBrowserDelegate *delegate;
-    DiriPickerScriptHandler *picker_handler;
     DiriBrowserState state;
     char requested_url[512];
     // Overlay snapshot: 0 = live view, 1 = snapshot pending, 2 = snapshot drawn by Metal, -1 = none
@@ -167,11 +166,13 @@ typedef struct {
     // What the page shows (side_panes.odin): 0 = not asked, 1 = reading, 2 = page_json ready
     int32_t page_state;
     NSString *page_json;
-    // Element picker & region annotation: 0 = idle, 1 = active/capturing, 2 = picker_json ready
-    int32_t picker_state;
-    uint32_t picker_gen;
-    NSString *picker_json;
-    NSString *picker_save_dir;
+    // Marking up the page (browser_annotate.odin): the picture of it on screen, and the element
+    // under the pointer (0 = not asked, 1 = asking, 2 = hit_json ready)
+    bool annotating;
+    CGImageRef annot_img;
+    int32_t hit_state;
+    uint32_t hit_gen;
+    NSString *hit_json;
 } BrowserSlot;
 
 static BrowserSlot g_browser_slots[MAX_BROWSER_SESSIONS];
@@ -241,6 +242,8 @@ int32_t diri_os_browser_take_link(char *out, int32_t cap) {
     return 0;
 }
 
+static void browser_draws_background(WKWebView *wv, bool on);
+
 @interface DiriBrowserDelegate : NSObject <WKNavigationDelegate, WKUIDelegate>
 @property (nonatomic, assign) int32_t slotIndex;
 @end
@@ -274,8 +277,10 @@ int32_t diri_os_browser_take_link(char *out, int32_t cap) {
     }
 }
 
+// A page that sets no background is dark text on nothing until it has loaded, then on white, as in
+// any browser. Nothing is drawn behind it before that, so a dark page doesn't flash white.
 - (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
-    (void)webView;
+    browser_draws_background(webView, false);
     (void)navigation;
     int32_t s = self.slotIndex;
     if (s >= 0 && s < MAX_BROWSER_SESSIONS && g_browser_slots[s].active) {
@@ -286,7 +291,7 @@ int32_t diri_os_browser_take_link(char *out, int32_t cap) {
 }
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
-    (void)webView;
+    browser_draws_background(webView, true);
     (void)navigation;
     int32_t s = self.slotIndex;
     if (s >= 0 && s < MAX_BROWSER_SESSIONS && g_browser_slots[s].active) {
@@ -420,19 +425,26 @@ int32_t diri_os_browser_take_link(char *out, int32_t cap) {
 
 @end
 
-static void browser_picker_handle_message(int32_t slot, id body);
+// Where pages keep cookies and site data (browser_cookies.odin): on disk, or in memory until Diri quits.
+static bool g_store_ephemeral;
+static WKWebsiteDataStore *g_ephemeral_store;
 
-@interface DiriPickerScriptHandler : NSObject <WKScriptMessageHandler>
-@property (nonatomic, assign) int32_t slotIndex;
-@end
-
-@implementation DiriPickerScriptHandler
-- (void)userContentController:(WKUserContentController *)userContentController
-      didReceiveScriptMessage:(WKScriptMessage *)message {
-    (void)userContentController;
-    browser_picker_handle_message(self.slotIndex, message.body);
+static WKWebsiteDataStore *browser_data_store(void) {
+    Class cls = NSClassFromString(@"WKWebsiteDataStore");
+    if (!g_store_ephemeral) return [(id)cls defaultDataStore];
+    if (!g_ephemeral_store) g_ephemeral_store = [(id)cls nonPersistentDataStore];
+    return g_ephemeral_store;
 }
-@end
+
+static void browser_slot_end_obscure(int32_t slot, bool restore_focus);
+
+static void browser_draws_background(WKWebView *wv, bool on) {
+    @try {
+        [wv setValue:@(on) forKey:@"drawsBackground"];
+    } @catch (NSException *ex) {
+        (void)ex;
+    }
+}
 
 static NSArray<NSString *> *browser_kvo_keys(void) {
     return @[@"title", @"URL", @"loading", @"estimatedProgress", @"canGoBack", @"canGoForward"];
@@ -466,11 +478,8 @@ int32_t diri_os_browser_create(const char *initial_url) {
         if (!cls_cfg || !cls_store || !cls_wv) return -1;
 
         WKWebViewConfiguration *cfg = [[cls_cfg alloc] init];
-        cfg.websiteDataStore = [(id)cls_store defaultDataStore];
+        cfg.websiteDataStore = browser_data_store();
         cfg.defaultWebpagePreferences.allowsContentJavaScript = YES;
-        DiriPickerScriptHandler *ph = [[DiriPickerScriptHandler alloc] init];
-        ph.slotIndex = slot;
-        [cfg.userContentController addScriptMessageHandler:ph name:@"diriPicker"];
         @try {
             [cfg.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
         } @catch (NSException *ex) {
@@ -484,11 +493,7 @@ int32_t diri_os_browser_create(const char *initial_url) {
             wv.inspectable = YES;
         }
         // Dark-mode matching & transparent background while loading so zero white flash!
-        @try {
-            [wv setValue:@NO forKey:@"drawsBackground"];
-        } @catch (NSException *ex) {
-            (void)ex;
-        }
+        browser_draws_background(wv, false);
         if (@available(macOS 12.0, *)) {
             wv.underPageBackgroundColor = [NSColor clearColor];
         }
@@ -506,14 +511,11 @@ int32_t diri_os_browser_create(const char *initial_url) {
         bs->requested_url[0] = '\0';
         bs->web_view = wv;
         bs->delegate = del;
-        bs->picker_handler = ph;
         bs->active = true;
         bs->page_state = 0;
         bs->page_json = nil;
-        bs->picker_state = 0;
-        bs->picker_gen = 0;
-        bs->picker_json = nil;
-        bs->picker_save_dir = nil;
+        bs->hit_state = 0;
+        bs->hit_json = nil;
 
         for (NSString *key in browser_kvo_keys()) {
             [wv addObserver:del forKeyPath:key options:NSKeyValueObservingOptionNew context:kDiriBrowserKVOContext];
@@ -543,6 +545,7 @@ void diri_os_browser_destroy(int32_t slot) {
     @autoreleasepool {
         BrowserSlot *bs = &g_browser_slots[slot];
         if (!bs->active) return;
+        browser_slot_end_obscure(slot, false);
 
         WKWebView *wv = bs->web_view;
         DiriBrowserDelegate *del = bs->delegate;
@@ -561,18 +564,13 @@ void diri_os_browser_destroy(int32_t slot) {
             }
             wv.navigationDelegate = nil;
             wv.UIDelegate = nil;
-            [wv.configuration.userContentController removeScriptMessageHandlerForName:@"diriPicker"];
             [wv stopLoading];
             [wv removeFromSuperview];
         }
         bs->observing = false;
         bs->web_view = nil;
         bs->delegate = nil;
-        bs->picker_handler = nil;
-        bs->picker_state = 0;
-        bs->picker_gen++;
-        bs->picker_json = nil;
-        bs->picker_save_dir = nil;
+        diri_os_browser_annot_end(slot);
         memset(&bs->state, 0, sizeof(bs->state));
         bs->requested_url[0] = '\0';
     }
@@ -674,6 +672,13 @@ static void browser_slot_end_obscure(int32_t slot, bool restore_focus) {
     bs->had_focus = false;
 }
 
+static bool browser_annot_on_screen(void) {
+    for (int32_t i = 0; i < MAX_BROWSER_SESSIONS; i++) {
+        if (g_browser_slots[i].active && g_browser_slots[i].annotating && g_browser_slots[i].annot_img) return true;
+    }
+    return false;
+}
+
 // Called every frame an overlay (palette, menu, peek, drag) covers a browser pane. The live WKWebView
 // is a native view above the Metal layer, so it must be hidden for overlays to show on top; instead
 // of leaving a blank pane it is replaced by a snapshot that Metal draws in its place.
@@ -704,7 +709,12 @@ int32_t diri_os_browser_obscure(int32_t slot) {
                     BrowserSlot *b = &g_browser_slots[slot];
                     if (!b->active || b->snap_gen != gen || b->snap_state != 1) return;
                     CGImageRef cg = img ? [img CGImageForProposedRect:NULL context:nil hints:nil] : NULL;
-                    if (cg) diri_os_snapshot_upload(slot, cg);
+                    // The page being marked up keeps the one texture there is.
+                    if (cg && (b->annotating || !browser_annot_on_screen())) diri_os_snapshot_upload(slot, cg);
+                    if (cg && b->annotating) {
+                        if (b->annot_img) CGImageRelease(b->annot_img);
+                        b->annot_img = CGImageRetain(cg);
+                    }
                     b->snap_state = (cg && diri_os_snapshot_owner() == slot) ? 2 : -1;
                     diri_os_request_render();
                 }];
@@ -1240,316 +1250,341 @@ int32_t diri_os_favicon_poll(int32_t req) {
     return out;
 }
 
-// ── Element Picker & Region Annotation (browser_polish.odin) ─────────────────
-// Lightweight self-cleaning Shadow DOM overlays injected into WKWebView:
-//   mode 1: Element picker (hover outline + tag/class label, click captures DOM metadata + crop)
-//   mode 2: Region annotation (drag rect + optional one-line note popover, Attach crops PNG)
-// Esc cancels either mode and removes every injected node and event listener.
+// ── Marking up a page (browser_annotate.odin) ────────────────────────────────
+// While a page is marked up, diri_os_browser_obscure's picture of it stands in for the live view and
+// the app draws the marks over that. Here: what element is under a point, and the picture with the
+// marks on it as a PNG.
+//
+// Scripts run in a world of their own. The page can't see them, answer for them or start them.
 
-static NSString *const kDiriPickerStopJS =
-    @"(function(){if(typeof window.__diriPickerCleanup==='function'){window.__diriPickerCleanup();}})()";
+bool diri_os_browser_annot_begin(int32_t slot) {
+    if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active) return false;
+    BrowserSlot *bs = &g_browser_slots[slot];
+    if (!bs->web_view || bs->web_view.hidden || bs->snap_state != 0) return false; // a menu covers it
+    bs->annotating = true;
+    bs->hit_state = 0;
+    bs->hit_gen++;
+    return true;
+}
 
-static NSString *const kDiriElementPickerJS =
-    @"(function(){"
-     "if(typeof window.__diriPickerCleanup==='function')window.__diriPickerCleanup();"
-     "var host=document.createElement('div');"
-     "host.id='__diri_picker_host';"
-     "host.style.cssText='position:fixed;inset:0;pointer-events:none;z-index:2147483647;margin:0;padding:0;';"
-     "var shadow=host.attachShadow({mode:'open'});"
-     "var box=document.createElement('div');"
-     "box.style.cssText='position:fixed;display:none;pointer-events:none;box-sizing:border-box;border:1.5px solid #3B82F6;background:rgba(59,130,246,0.08);border-radius:3px;';"
-     "var lbl=document.createElement('div');"
-     "lbl.style.cssText='position:fixed;display:none;pointer-events:none;font:500 11px/1.3 -apple-system,BlinkMacSystemFont,ui-monospace,SFMono-Regular,monospace;background:#18181B;color:#FAFAFA;padding:2px 6px;border-radius:4px;white-space:nowrap;max-width:340px;overflow:hidden;text-overflow:ellipsis;box-shadow:0 2px 8px rgba(0,0,0,0.22);';"
-     "shadow.appendChild(box);shadow.appendChild(lbl);"
-     "(document.documentElement||document.body).appendChild(host);"
-     "var cur=null;"
-     "function cssEsc(s){return (window.CSS&&CSS.escape)?CSS.escape(s):String(s).replace(/([^a-zA-Z0-9_-])/g,'\\\\$1');}"
-     "function shortTag(el){"
-       "if(!el||!el.tagName)return '';"
-       "var t=el.tagName.toLowerCase();"
-       "if(el.id)return t+'#'+el.id;"
-       "var cs=(typeof el.className==='string'?el.className.trim().split(/\\s+/):[]).filter(Boolean).slice(0,2);"
-       "return cs.length?t+'.'+cs.join('.'):t;"
-     "}"
-     "function buildSel(el){"
-       "if(!el||el.nodeType!==1)return '';"
-       "if(el.id){var idSel='#'+cssEsc(el.id);try{if(document.querySelectorAll(idSel).length===1)return idSel;}catch(e){}}"
-       "var parts=[];var node=el;var depth=0;"
-       "while(node&&node.nodeType===1&&depth<4){"
-         "var t=node.tagName.toLowerCase();"
+void diri_os_browser_annot_end(int32_t slot) {
+    if (slot < 0 || slot >= MAX_BROWSER_SESSIONS) return;
+    BrowserSlot *bs = &g_browser_slots[slot];
+    bs->annotating = false;
+    bs->had_focus = false; // the keyboard goes where the app puts it, not back to the page
+    if (bs->annot_img) {
+        CGImageRelease(bs->annot_img);
+        bs->annot_img = NULL;
+    }
+    bs->hit_gen++;
+    bs->hit_state = 0;
+    bs->hit_json = nil;
+}
+
+// X, Y and the answer's rect are points in the view. A password field's value is left out of its HTML.
+static NSString *const kDiriElementAtJS =
+    @"(function(X,Y,Z){"
+     "var vv=window.visualViewport,s=(vv?vv.scale:1)||1,ox=vv?vv.offsetLeft:0,oy=vv?vv.offsetTop:0;"
+     "var px=X*Z/s+ox,py=Y*Z/s+oy;"
+     "var el=document.elementFromPoint(px,py);"
+     "for(var g=0;g<8&&el&&el.shadowRoot;g++){var n=el.shadowRoot.elementFromPoint(px,py);if(!n||n===el)break;el=n;}"
+     "if(!el)return '';"
+     "function esc(v){return CSS.escape(String(v));}"
+     "function classes(n){return (typeof n.className==='string'?n.className.trim().split(/\\s+/):[]).filter(Boolean).slice(0,2);}"
+     "function sel(n){"
+       "var parts=[];"
+       "for(var d=0;n&&n.nodeType===1&&d<4;d++){"
+         "var t=n.tagName.toLowerCase();"
          "if(t==='html'||t==='body'){parts.unshift(t);break;}"
-         "if(node.id){parts.unshift('#'+cssEsc(node.id));break;}"
-         "var part=t;"
-         "var cs=(typeof node.className==='string'?node.className.trim().split(/\\s+/):[]).filter(Boolean).slice(0,2);"
-         "if(cs.length)part+='.'+cs.map(cssEsc).join('.');"
-         "var parent=node.parentElement;"
-         "if(parent){var same=0,idx=0;for(var i=0;i<parent.children.length;i++){if(parent.children[i].tagName===node.tagName){same++;if(parent.children[i]===node)idx=same;}}if(same>1)part+=':nth-of-type('+idx+')';}"
-         "parts.unshift(part);node=parent;depth++;"
+         "if(n.id){parts.unshift('#'+esc(n.id));break;}"
+         "var part=t,cs=classes(n);if(cs.length)part+='.'+cs.map(esc).join('.');"
+         "var p=n.parentElement;"
+         "if(p){var same=0,at=0;for(var i=0;i<p.children.length;i++){if(p.children[i].tagName===n.tagName){same++;if(p.children[i]===n)at=same;}}"
+           "if(same>1)part+=':nth-of-type('+at+')';}"
+         "parts.unshift(part);n=p;"
        "}"
        "return parts.join(' > ');"
      "}"
-     "function cleanup(){"
-       "document.removeEventListener('mousemove',onMove,true);"
-       "document.removeEventListener('click',onClick,true);"
-       "document.removeEventListener('keydown',onKey,true);"
-       "if(host&&host.parentNode)host.parentNode.removeChild(host);"
-       "delete window.__diriPickerCleanup;"
-     "}"
-     "window.__diriPickerCleanup=cleanup;"
-     "function onMove(e){"
-       "var el=document.elementFromPoint(e.clientX,e.clientY);"
-       "if(!el||el===host||host.contains(el))return;"
-       "cur=el;var r=el.getBoundingClientRect();"
-       "box.style.display='block';box.style.left=r.left+'px';box.style.top=r.top+'px';box.style.width=r.width+'px';box.style.height=r.height+'px';"
-       "lbl.textContent=shortTag(el)+'  '+Math.round(r.width)+'\\u00D7'+Math.round(r.height);"
-       "lbl.style.display='block';"
-       "var ly=r.top-24;if(ly<6)ly=Math.min(window.innerHeight-26,r.bottom+6);"
-       "var lx=Math.max(6,Math.min(window.innerWidth-220,r.left));"
-       "lbl.style.left=lx+'px';lbl.style.top=ly+'px';"
-     "}"
-     "function onClick(e){"
-       "e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();"
-       "var el=cur||document.elementFromPoint(e.clientX,e.clientY);"
-       "if(!el||el===host){cleanup();window.webkit.messageHandlers.diriPicker.postMessage({cancelled:true});return;}"
-       "var r=el.getBoundingClientRect();"
-       "var acc=(el.getAttribute('aria-label')||el.getAttribute('alt')||el.getAttribute('title')||el.innerText||el.textContent||'').replace(/\\s+/g,' ').trim().slice(0,280);"
-       "var html=(el.outerHTML||'').replace(/\\s+/g,' ').trim().slice(0,640);"
-       "var payload={kind:'element',url:String(window.location.href||''),selector:buildSel(el),tag:el.tagName.toLowerCase(),text:acc,html:html,rect:{x:Math.round(r.left),y:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height)}};"
-       "cleanup();"
-       "window.webkit.messageHandlers.diriPicker.postMessage(payload);"
-     "}"
-     "function onKey(e){"
-       "if(e.key==='Escape'){e.preventDefault();e.stopPropagation();cleanup();window.webkit.messageHandlers.diriPicker.postMessage({cancelled:true});}"
-     "}"
-     "document.addEventListener('mousemove',onMove,true);"
-     "document.addEventListener('click',onClick,true);"
-     "document.addEventListener('keydown',onKey,true);"
-     "})()";
+     "var r=el.getBoundingClientRect();"
+     "var acc=(el.getAttribute('aria-label')||el.getAttribute('alt')||el.getAttribute('title')||el.innerText||'').replace(/\\s+/g,' ').trim().slice(0,280);"
+     "var copy=el.cloneNode(el.getElementsByTagName('*').length<400),hide=[];"
+     "if(copy.matches('input[type=password]'))hide.push(copy);"
+     "copy.querySelectorAll('input[type=password]').forEach(function(i){hide.push(i);});"
+     "hide.forEach(function(i){i.removeAttribute('value');});"
+     "var html=(copy.outerHTML||'').replace(/\\s+/g,' ').trim().slice(0,640);"
+     "function pt(v){return Math.round(v*s/Z);}"
+     "return JSON.stringify({kind:'element',url:String(location.href),selector:sel(el),tag:el.tagName.toLowerCase(),text:acc,html:html,"
+       "rect:{x:pt(r.left-ox),y:pt(r.top-oy),w:pt(r.width),h:pt(r.height)}});"
+     "})(%f,%f,%f)";
 
-static NSString *const kDiriRegionPickerJS =
-    @"(function(){"
-     "if(typeof window.__diriPickerCleanup==='function')window.__diriPickerCleanup();"
-     "var host=document.createElement('div');"
-     "host.id='__diri_picker_host';"
-     "host.style.cssText='position:fixed;inset:0;z-index:2147483647;margin:0;padding:0;cursor:crosshair;user-select:none;-webkit-user-select:none;';"
-     "var shadow=host.attachShadow({mode:'open'});"
-     "var dark=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;"
-     "var scrim=document.createElement('div');"
-     "scrim.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,0.12);';"
-     "var sel=document.createElement('div');"
-     "sel.style.cssText='position:fixed;display:none;box-sizing:border-box;border:1.5px solid #3B82F6;background:transparent;border-radius:3px;box-shadow:0 0 0 9999px rgba(0,0,0,0.22);pointer-events:none;';"
-     "var dim=document.createElement('div');"
-     "dim.style.cssText='position:fixed;display:none;pointer-events:none;font:500 11px/1.3 -apple-system,BlinkMacSystemFont,ui-monospace,SFMono-Regular,monospace;background:#18181B;color:#FAFAFA;padding:2px 6px;border-radius:4px;';"
-     "var bar=document.createElement('div');"
-     "bar.style.cssText='position:fixed;display:none;align-items:center;gap:6px;padding:6px 8px;border-radius:10px;border:1px solid '+(dark?'rgba(255,255,255,0.14)':'rgba(0,0,0,0.12)')+';background:'+(dark?'#1F1F22':'#FFFFFF')+';box-shadow:0 8px 24px rgba(0,0,0,'+(dark?'0.42':'0.14')+');font-family:-apple-system,BlinkMacSystemFont,sans-serif;';"
-     "var inp=document.createElement('input');"
-     "inp.type='text';inp.placeholder='Add a note (optional)';"
-     "inp.style.cssText='width:200px;height:26px;padding:0 8px;border-radius:6px;border:1px solid '+(dark?'rgba(255,255,255,0.12)':'rgba(0,0,0,0.12)')+';background:'+(dark?'#161618':'#F7F7F9')+';color:'+(dark?'#FAFAFA':'#111111')+';font:400 12px -apple-system,BlinkMacSystemFont,sans-serif;outline:none;';"
-     "var okBtn=document.createElement('button');"
-     "okBtn.type='button';okBtn.textContent='Attach';"
-     "okBtn.style.cssText='height:26px;padding:0 10px;border:none;border-radius:6px;background:'+(dark?'#FAFAFA':'#171717')+';color:'+(dark?'#111111':'#FFFFFF')+';font:500 12px -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer;';"
-     "var cancelBtn=document.createElement('button');"
-     "cancelBtn.type='button';cancelBtn.textContent='Cancel';"
-     "cancelBtn.style.cssText='height:26px;padding:0 8px;border:none;border-radius:6px;background:transparent;color:'+(dark?'#A1A1AA':'#52525B')+';font:400 12px -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer;';"
-     "bar.appendChild(inp);bar.appendChild(okBtn);bar.appendChild(cancelBtn);"
-     "shadow.appendChild(scrim);shadow.appendChild(sel);shadow.appendChild(dim);shadow.appendChild(bar);"
-     "(document.documentElement||document.body).appendChild(host);"
-     "var dragging=false,locked=false,sx=0,sy=0,rx=0,ry=0,rw=0,rh=0;"
-     "function cleanup(){"
-       "document.removeEventListener('keydown',onKey,true);"
-       "window.removeEventListener('mouseup',onUp,true);"
-       "if(host&&host.parentNode)host.parentNode.removeChild(host);"
-       "delete window.__diriPickerCleanup;"
-     "}"
-     "window.__diriPickerCleanup=cleanup;"
-     "function updateBox(cx,cy){"
-       "rx=Math.min(sx,cx);ry=Math.min(sy,cy);rw=Math.abs(cx-sx);rh=Math.abs(cy-sy);"
-       "scrim.style.background='transparent';"
-       "sel.style.display='block';sel.style.left=rx+'px';sel.style.top=ry+'px';sel.style.width=rw+'px';sel.style.height=rh+'px';"
-       "dim.textContent=Math.round(rw)+' \\u00D7 '+Math.round(rh);"
-       "dim.style.display='block';dim.style.left=Math.max(6,rx)+'px';dim.style.top=Math.max(6,ry-24)+'px';"
-     "}"
-     "function submit(){"
-       "var note=(inp.value||'').trim().slice(0,280);"
-       "var payload={kind:'region',url:String(window.location.href||''),note:note,rect:{x:Math.round(rx),y:Math.round(ry),w:Math.round(rw),h:Math.round(rh)}};"
-       "cleanup();"
-       "window.webkit.messageHandlers.diriPicker.postMessage(payload);"
-     "}"
-     "function cancel(){"
-       "cleanup();"
-       "window.webkit.messageHandlers.diriPicker.postMessage({cancelled:true});"
-     "}"
-     "function onUp(e){"
-       "if(!dragging)return;dragging=false;updateBox(e.clientX,e.clientY);"
-       "if(rw<8||rh<8){sel.style.display='none';dim.style.display='none';scrim.style.background='rgba(0,0,0,0.12)';return;}"
-       "locked=true;host.style.cursor='default';"
-       "bar.style.display='flex';"
-       "var bw=336,bh=40;"
-       "var bx=Math.max(8,Math.min(window.innerWidth-bw-8,rx));"
-       "var by=ry+rh+8;if(by+bh>window.innerHeight-8)by=Math.max(8,ry-bh-8);"
-       "bar.style.left=bx+'px';bar.style.top=by+'px';"
-       "setTimeout(function(){inp.focus();},0);"
-     "}"
-     "scrim.addEventListener('mousedown',function(e){"
-       "if(locked)return;e.preventDefault();dragging=true;sx=e.clientX;sy=e.clientY;updateBox(sx,sy);"
-     "});"
-     "scrim.addEventListener('mousemove',function(e){"
-       "if(!dragging)return;e.preventDefault();updateBox(e.clientX,e.clientY);"
-     "});"
-     "window.addEventListener('mouseup',onUp,true);"
-     "okBtn.addEventListener('click',function(e){e.preventDefault();e.stopPropagation();submit();});"
-     "cancelBtn.addEventListener('click',function(e){e.preventDefault();e.stopPropagation();cancel();});"
-     "inp.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();submit();}else if(e.key==='Escape'){e.preventDefault();cancel();}});"
-     "function onKey(e){if(e.key==='Escape'){e.preventDefault();e.stopPropagation();cancel();}}"
-     "document.addEventListener('keydown',onKey,true);"
-     "})()";
-
-static NSString *browser_save_snapshot_png(NSImage *img, NSString *save_dir, NSString *prefix) {
-    if (!img || !save_dir || save_dir.length == 0) return nil;
-    CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
-    if (!cg) return nil;
-    [[NSFileManager defaultManager] createDirectoryAtPath:save_dir
-                              withIntermediateDirectories:YES
-                                               attributes:@{NSFilePosixPermissions: @(0700)}
-                                                    error:nil];
-    NSString *name = [NSString stringWithFormat:@"%@-%lld-%u.png",
-                      prefix ?: @"diri-browser", (long long)time(NULL), arc4random()];
-    NSString *path = [save_dir stringByAppendingPathComponent:name];
-    NSString *tmp = [path stringByAppendingFormat:@".%u.tmp", arc4random()];
-    bool ok = false;
-    CGImageDestinationRef dst = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:tmp],
-                                                                CFSTR("public.png"), 1, NULL);
-    if (dst) {
-        CGImageDestinationAddImage(dst, cg, NULL);
-        ok = CGImageDestinationFinalize(dst);
-        CFRelease(dst);
-    }
-    if (ok) ok = (rename(tmp.fileSystemRepresentation, path.fileSystemRepresentation) == 0);
-    if (!ok) {
-        unlink(tmp.fileSystemRepresentation);
-        return nil;
-    }
-    return path;
-}
-
-static void browser_picker_finish_dict(int32_t slot, uint32_t gen, NSDictionary *dict) {
-    if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active) return;
-    BrowserSlot *bs = &g_browser_slots[slot];
-    if (bs->picker_gen != gen) return;
-    NSData *data = [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil];
-    bs->picker_json = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"";
-    bs->picker_state = 2;
-    diri_os_request_render();
-}
-
-static void browser_picker_handle_message(int32_t slot, id body) {
-    if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active) return;
-    BrowserSlot *bs = &g_browser_slots[slot];
-    if (![body isKindOfClass:[NSDictionary class]]) return;
-    NSDictionary *dict = (NSDictionary *)body;
-    uint32_t gen = bs->picker_gen;
-    if ([dict[@"cancelled"] boolValue]) {
-        browser_picker_finish_dict(slot, gen, @{@"cancelled": @YES});
-        return;
-    }
-
-    WKWebView *wv = bs->web_view;
-    NSString *save_dir = bs->picker_save_dir;
-    NSMutableDictionary *mut = [dict mutableCopy];
-    NSDictionary *rdict = [dict[@"rect"] isKindOfClass:[NSDictionary class]] ? dict[@"rect"] : nil;
-    NSString *kind = [dict[@"kind"] isKindOfClass:[NSString class]] ? dict[@"kind"] : @"element";
-    if (!wv || !save_dir || save_dir.length == 0 || !rdict) {
-        browser_picker_finish_dict(slot, gen, mut);
-        return;
-    }
-
-    CGFloat mag = (wv.magnification > 0.1) ? wv.magnification : 1.0;
-    CGFloat rx = [rdict[@"x"] doubleValue] * mag;
-    CGFloat ry = [rdict[@"y"] doubleValue] * mag;
-    CGFloat rw = [rdict[@"w"] doubleValue] * mag;
-    CGFloat rh = [rdict[@"h"] doubleValue] * mag;
-    CGRect bounds = wv.bounds;
-    CGRect crop = CGRectIntersection(CGRectMake(rx, ry, rw, rh), bounds);
-    if (CGRectIsEmpty(crop) || crop.size.width < 2.0 || crop.size.height < 2.0) {
-        crop = bounds;
-    }
-
-    // Wait one short frame so the removed overlay paints clean before taking the snapshot crop.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 32 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active) return;
-        BrowserSlot *b = &g_browser_slots[slot];
-        if (b->picker_gen != gen || b->web_view != wv) return;
-        WKSnapshotConfiguration *cfg = [[NSClassFromString(@"WKSnapshotConfiguration") alloc] init];
-        cfg.rect = crop;
-        cfg.afterScreenUpdates = YES;
-        [wv takeSnapshotWithConfiguration:cfg completionHandler:^(NSImage *img, NSError *err) {
-            (void)err;
-            if (img) {
-                NSString *prefix = [kind isEqualToString:@"region"] ? @"diri-region" : @"diri-element";
-                NSString *saved = browser_save_snapshot_png(img, save_dir, prefix);
-                if (saved.length > 0) {
-                    mut[@"image_path"] = saved;
-                }
-            }
-            browser_picker_finish_dict(slot, gen, mut);
-        }];
-    });
-}
-
-bool diri_os_browser_picker_start(int32_t slot, int32_t mode, const char *save_dir) {
+// Asks what is at (x, y) of the page. The answer is polled; a newer question replaces it.
+bool diri_os_browser_annot_hit(int32_t slot, float x, float y) {
     if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active) return false;
+    if (!isfinite(x) || !isfinite(y)) return false;
     @autoreleasepool {
         BrowserSlot *bs = &g_browser_slots[slot];
         WKWebView *wv = bs->web_view;
-        if (!wv || (mode != 1 && mode != 2)) return false;
-
-        bs->picker_gen++;
-        bs->picker_state = 1;
-        bs->picker_json = nil;
-        bs->picker_save_dir = (save_dir && save_dir[0]) ? [NSString stringWithUTF8String:save_dir] : nil;
-
-        NSView *host = diri_os_get_metal_view();
-        if (host && host.window && !wv.hidden) {
-            [host.window makeFirstResponder:wv];
-        }
-        NSString *js = (mode == 1) ? kDiriElementPickerJS : kDiriRegionPickerJS;
-        uint32_t gen = bs->picker_gen;
-        [wv evaluateJavaScript:js completionHandler:^(id result, NSError *error) {
-            (void)result;
-            if (error) {
-                browser_picker_finish_dict(slot, gen, @{@"cancelled": @YES});
-            }
+        if (!wv || !bs->annotating) return false;
+        float zoom = diri_os_get_ui_zoom();
+        if (!isfinite(zoom) || zoom < 0.5f) zoom = 1.0f;
+        uint32_t gen = ++bs->hit_gen;
+        bs->hit_state = 1;
+        bs->hit_json = nil;
+        NSString *js = [NSString stringWithFormat:kDiriElementAtJS, (double)x, (double)y, (double)zoom];
+        id world = [(id)NSClassFromString(@"WKContentWorld") worldWithName:@"diri"];
+        [wv evaluateJavaScript:js inFrame:nil inContentWorld:world completionHandler:^(id result, NSError *error) {
+            BrowserSlot *b = &g_browser_slots[slot];
+            if (!b->active || b->web_view != wv || b->hit_gen != gen) return;
+            b->hit_json = (!error && [result isKindOfClass:[NSString class]]) ? (NSString *)result : @"";
+            b->hit_state = 2;
+            diri_os_request_render();
         }];
         return true;
     }
 }
 
-void diri_os_browser_picker_stop(int32_t slot) {
-    if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active) return;
-    @autoreleasepool {
-        BrowserSlot *bs = &g_browser_slots[slot];
-        bs->picker_gen++;
-        bs->picker_state = 0;
-        bs->picker_json = nil;
-        if (bs->web_view) {
-            [bs->web_view evaluateJavaScript:kDiriPickerStopJS completionHandler:nil];
+// -1 while asking; else the JSON's length (0 = nothing there), copied into `out`.
+int32_t diri_os_browser_annot_hit_poll(int32_t slot, char *out_json, int32_t cap) {
+    if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active) return -1;
+    BrowserSlot *bs = &g_browser_slots[slot];
+    if (bs->hit_state != 2) return -1;
+    const char *u = bs->hit_json.UTF8String;
+    int32_t n = u ? (int32_t)strlen(u) : 0;
+    if (!out_json || n > cap) n = 0;
+    if (n > 0) memcpy(out_json, u, (size_t)n);
+    bs->hit_state = 0;
+    bs->hit_json = nil;
+    return n;
+}
+
+// Mirrors Annot_Mark (browser_annotate.odin). Points, from the picture's top left.
+enum { MARK_PEN = 0, MARK_BOX = 1, MARK_ARROW = 2, MARK_TEXT = 3, MARK_ELEMENT = 4 };
+typedef struct {
+    int32_t kind;
+    int32_t num;             // the badge on an element; 0 = none
+    float x0, y0, x1, y1;
+    int32_t at, n;           // a pen's points in `pts`, a label's bytes in `text`
+} DiriAnnotMark;
+_Static_assert(sizeof(DiriAnnotMark) == 32, "DiriAnnotMark ABI layout mismatch");
+
+static void annot_stroke(CGContextRef c, CGPathRef path, const CGFloat rgb[3]) {
+    // A white edge under the ink, so it reads on any page.
+    CGContextSetLineCap(c, kCGLineCapRound);
+    CGContextSetLineJoin(c, kCGLineJoinRound);
+    CGContextAddPath(c, path);
+    CGContextSetRGBStrokeColor(c, 1, 1, 1, 1);
+    CGContextSetLineWidth(c, 5);
+    CGContextStrokePath(c);
+    CGContextAddPath(c, path);
+    CGContextSetRGBStrokeColor(c, rgb[0], rgb[1], rgb[2], 1);
+    CGContextSetLineWidth(c, 3);
+    CGContextStrokePath(c);
+}
+
+static void annot_label(CGContextRef c, NSString *s, CGRect r, CGFloat pt, CGFloat pad, const CGFloat rgb[3]) {
+    CGFloat rad = fmin(6.0, r.size.height * 0.5);
+    CGPathRef p = CGPathCreateWithRoundedRect(r, rad, rad, NULL);
+    CGContextAddPath(c, p);
+    CGContextSetRGBFillColor(c, rgb[0], rgb[1], rgb[2], 1);
+    CGContextFillPath(c);
+    CGPathRelease(p);
+    NSDictionary *attrs = @{(id)kCTFontAttributeName: [NSFont systemFontOfSize:pt weight:NSFontWeightMedium],
+                            (id)kCTForegroundColorFromContextAttributeName: @YES};
+    CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)[[NSAttributedString alloc] initWithString:s attributes:attrs]);
+    CGFloat asc = 0, desc = 0;
+    double w = CTLineGetTypographicBounds(line, &asc, &desc, NULL);
+    CGContextSetRGBFillColor(c, 1, 1, 1, 1);
+    CGContextSetTextMatrix(c, CGAffineTransformMakeScale(1, -1)); // the context runs top to bottom
+    CGFloat x = pad < 0 ? r.origin.x + (r.size.width - w) * 0.5 : r.origin.x + pad;
+    CGContextSetTextPosition(c, x, r.origin.y + (r.size.height + asc - desc) * 0.5);
+    CTLineDraw(line, c);
+    CFRelease(line);
+}
+
+// The part `crop` of `img` with the marks on it. `w` x `h`: the picture's size in points.
+static CGImageRef annot_compose(CGImageRef img, CGFloat w, CGFloat h, CGRect crop, const DiriAnnotMark *marks, int32_t n,
+                                const float *pts, int32_t npts, const char *text, int32_t ntext) CF_RETURNS_RETAINED {
+    if (!img || w < 1 || h < 1) return NULL;
+    CGFloat iw = CGImageGetWidth(img), ih = CGImageGetHeight(img);
+    CGFloat sx = iw / w, sy = ih / h;
+    CGRect px = CGRectIntersection(CGRectIntegral(CGRectMake(crop.origin.x * sx, crop.origin.y * sy, crop.size.width * sx, crop.size.height * sy)),
+                                   CGRectMake(0, 0, iw, ih));
+    if (CGRectIsEmpty(px)) px = CGRectMake(0, 0, iw, ih);
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef c = CGBitmapContextCreate(NULL, (size_t)px.size.width, (size_t)px.size.height, 8, 0, cs,
+                                           (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big));
+    CGColorSpaceRelease(cs);
+    if (!c) return NULL;
+    CGContextSetRGBFillColor(c, 1, 1, 1, 1);
+    CGContextFillRect(c, CGRectMake(0, 0, px.size.width, px.size.height));
+    CGContextDrawImage(c, CGRectMake(-px.origin.x, px.origin.y + px.size.height - ih, iw, ih), img);
+
+    CGContextTranslateCTM(c, 0, px.size.height);
+    CGContextScaleCTM(c, 1, -1);
+    CGContextTranslateCTM(c, -px.origin.x, -px.origin.y);
+    CGContextScaleCTM(c, sx, sy);
+    const CGFloat ink[3] = {0.851, 0.176, 0.125}, blue[3] = {0.145, 0.388, 0.922}; // ANNOT_INK, ANNOT_BLUE
+    for (int32_t i = 0; i < n; i++) {
+        const DiriAnnotMark *m = &marks[i];
+        CGRect r = CGRectStandardize(CGRectMake(m->x0, m->y0, m->x1 - m->x0, m->y1 - m->y0));
+        CGMutablePathRef p = CGPathCreateMutable();
+        switch (m->kind) {
+        case MARK_PEN:
+            if (m->at < 0 || m->n < 1 || m->at + m->n > npts) break;
+            for (int32_t k = 0; k < m->n; k++) {
+                const float *q = &pts[(m->at + k) * 2];
+                if (k == 0) CGPathMoveToPoint(p, NULL, q[0], q[1]);
+                if (k > 0 || m->n == 1) CGPathAddLineToPoint(p, NULL, q[0], q[1]);
+            }
+            annot_stroke(c, p, ink);
+            break;
+        case MARK_BOX:
+            CGPathAddRoundedRect(p, NULL, r, fmin(4, r.size.width * 0.5), fmin(4, r.size.height * 0.5));
+            annot_stroke(c, p, ink);
+            break;
+        case MARK_ARROW: {
+            CGFloat dx = m->x1 - m->x0, dy = m->y1 - m->y0, len = hypot(dx, dy);
+            if (len < 1) break;
+            CGFloat a = atan2(dy, dx), head = fmin(14, len * 0.5);
+            CGPathMoveToPoint(p, NULL, m->x0, m->y0);
+            CGPathAddLineToPoint(p, NULL, m->x1, m->y1);
+            CGPathMoveToPoint(p, NULL, m->x1 - head * cos(a - 0.5), m->y1 - head * sin(a - 0.5));
+            CGPathAddLineToPoint(p, NULL, m->x1, m->y1);
+            CGPathAddLineToPoint(p, NULL, m->x1 - head * cos(a + 0.5), m->y1 - head * sin(a + 0.5));
+            annot_stroke(c, p, ink);
+            break;
         }
+        case MARK_TEXT: {
+            if (m->at < 0 || m->n < 1 || m->at + m->n > ntext) break;
+            NSString *s = [[NSString alloc] initWithBytes:text + m->at length:(NSUInteger)m->n encoding:NSUTF8StringEncoding];
+            if (s.length > 0) annot_label(c, s, r, 14, 8, ink);
+            break;
+        }
+        case MARK_ELEMENT:
+            CGContextSetRGBStrokeColor(c, blue[0], blue[1], blue[2], 1);
+            CGContextStrokeRectWithWidth(c, r, 2);
+            if (m->num > 0) {
+                CGFloat by = r.origin.y >= 20 ? r.origin.y - 19 : r.origin.y + 1;
+                annot_label(c, [NSString stringWithFormat:@"%d", m->num], CGRectMake(r.origin.x - 1, by, m->num > 9 ? 24 : 18, 18), 11, -1, blue);
+            }
+            break;
+        }
+        CGPathRelease(p);
+    }
+    CGImageRef out = CGBitmapContextCreateImage(c);
+    CGContextRelease(c);
+    return out;
+}
+
+static bool browser_write_png(CGImageRef img, NSString *path) {
+    NSString *tmp = [path stringByAppendingFormat:@".%u.tmp", arc4random()];
+    bool ok = false;
+    CGImageDestinationRef dst = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:tmp], CFSTR("public.png"), 1, NULL);
+    if (dst) {
+        CGImageDestinationAddImage(dst, img, NULL);
+        ok = CGImageDestinationFinalize(dst);
+        CFRelease(dst);
+    }
+    if (ok) ok = rename(tmp.fileSystemRepresentation, path.fileSystemRepresentation) == 0;
+    if (!ok) unlink(tmp.fileSystemRepresentation);
+    return ok;
+}
+
+// One save at a time: 0 = none, 1 = drawing and writing off the main thread, 2 = done (path, or nil).
+static int32_t g_annot_save;
+static NSString *g_annot_save_path;
+
+bool diri_os_browser_annot_save(int32_t slot, float w, float h, const float crop[4], const DiriAnnotMark *marks, int32_t n,
+                                const float *pts, int32_t npts, const char *text, int32_t ntext, const char *dir) {
+    if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active) return false;
+    CGImageRef img = g_browser_slots[slot].annot_img;
+    if (!img || g_annot_save == 1 || !dir || !dir[0] || n < 0 || npts < 0 || ntext < 0) return false;
+    g_annot_save = 1;
+    g_annot_save_path = nil;
+    CGImageRetain(img);
+    CGRect cr = CGRectMake(crop[0], crop[1], crop[2], crop[3]);
+    NSData *md = [NSData dataWithBytes:marks length:(NSUInteger)n * sizeof(*marks)];
+    NSData *pd = [NSData dataWithBytes:pts length:(NSUInteger)npts * 2 * sizeof(float)];
+    NSData *td = [NSData dataWithBytes:text length:(NSUInteger)ntext];
+    NSString *folder = [NSString stringWithUTF8String:dir];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *path = nil;
+        @autoreleasepool {
+            CGImageRef out = annot_compose(img, w, h, cr, md.bytes, n, pd.bytes, npts, td.bytes, ntext);
+            CGImageRelease(img);
+            if (out) {
+                [[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES
+                                                           attributes:@{NSFilePosixPermissions: @(0700)} error:nil];
+                path = [folder stringByAppendingFormat:@"/diri-page-%lld-%u.png", (long long)time(NULL), arc4random()];
+                if (!browser_write_png(out, path)) path = nil;
+                CGImageRelease(out);
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            g_annot_save_path = path;
+            g_annot_save = 2;
+            diri_os_request_render();
+        });
+    });
+    return true;
+}
+
+// -1 while saving; else the PNG's path length, 0 when it couldn't be saved.
+int32_t diri_os_browser_annot_save_poll(char *out, int32_t cap) {
+    if (g_annot_save != 2) return -1;
+    g_annot_save = 0;
+    const char *u = g_annot_save_path.UTF8String;
+    int32_t n = u ? (int32_t)strlen(u) : 0;
+    if (!out || n > cap) n = 0;
+    if (n > 0) memcpy(out, u, (size_t)n);
+    g_annot_save_path = nil;
+    return n;
+}
+
+// The same drawing over an image file, for tests.
+bool diri_os_browser_annot_compose_file(const char *src, const char *dst, float w, float h, const float crop[4], const DiriAnnotMark *marks,
+                                        int32_t n, const float *pts, int32_t npts, const char *text, int32_t ntext) {
+    @autoreleasepool {
+        CGImageSourceRef is = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:[NSString stringWithUTF8String:src]], NULL);
+        if (!is) return false;
+        CGImageRef img = CGImageSourceCreateImageAtIndex(is, 0, NULL);
+        CFRelease(is);
+        CGImageRef out = annot_compose(img, w, h, CGRectMake(crop[0], crop[1], crop[2], crop[3]), marks, n, pts, npts, text, ntext);
+        CGImageRelease(img);
+        if (!out) return false;
+        bool ok = browser_write_png(out, [NSString stringWithUTF8String:dst]);
+        CGImageRelease(out);
+        return ok;
     }
 }
 
-int32_t diri_os_browser_picker_poll(int32_t slot, char *out_json, int32_t cap) {
-    if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active) return -1;
-    BrowserSlot *bs = &g_browser_slots[slot];
-    if (bs->picker_state != 2) return -1;
-    const char *u = bs->picker_json.UTF8String;
-    if (!u) u = "";
-    int32_t n = (int32_t)strlen(u);
-    if (out_json && cap > 0) {
-        int32_t c = n < cap ? n : cap;
-        memcpy(out_json, u, (size_t)c);
-        n = c;
+// ── Cookies (browser_cookies.odin) ───────────────────────────────────────────
+
+// Pages opened from now on keep their data in memory only, or on disk again. The app reopens the ones
+// that are showing. Turning it off drops what was in memory.
+void diri_os_browser_set_ephemeral(bool on) {
+    if (g_store_ephemeral == on) return;
+    g_store_ephemeral = on;
+    g_ephemeral_store = nil;
+}
+
+// One cookie the person chose to bring over, into the store pages use now. Values are never logged.
+bool diri_os_browser_cookie_set(const char *domain, int32_t domain_n, const char *path, int32_t path_n, const char *name, int32_t name_n,
+                                const char *value, int32_t value_n, int64_t expires, bool secure, bool http_only) {
+    if (!ensure_webkit_loaded()) return false;
+    @autoreleasepool {
+        NSString *(^str)(const char *, int32_t) = ^NSString *(const char *p, int32_t n) {
+            return n > 0 ? [[NSString alloc] initWithBytes:p length:(NSUInteger)n encoding:NSUTF8StringEncoding] : @"";
+        };
+        NSString *d = str(domain, domain_n), *nm = str(name, name_n), *v = str(value, value_n), *pa = str(path, path_n);
+        if (d.length == 0 || nm.length == 0 || !v || pa.length == 0) return false;
+        NSMutableDictionary *props = [@{NSHTTPCookieDomain: d, NSHTTPCookiePath: pa, NSHTTPCookieName: nm, NSHTTPCookieValue: v} mutableCopy];
+        if (secure) props[NSHTTPCookieSecure] = @"TRUE";
+        if (http_only) props[@"HttpOnly"] = @"TRUE";
+        if (expires > 0) props[NSHTTPCookieExpires] = [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)expires];
+        NSHTTPCookie *cookie = [NSHTTPCookie cookieWithProperties:props];
+        if (!cookie) return false;
+        [browser_data_store().httpCookieStore setCookie:cookie completionHandler:nil];
+        return true;
     }
-    bs->picker_state = 0;
-    bs->picker_json = nil;
-    return n;
 }
