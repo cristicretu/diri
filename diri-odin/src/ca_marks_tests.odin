@@ -160,7 +160,10 @@ test_ca_marks_follow_sidebar_rows :: proc(t: ^testing.T) {
 		diri_os_marks_test_attach(0, 0)
 	}
 
-	for side in ([2]Sidebar_Side{.Right, .Left}) {
+	defer g_xm = {}
+	for run in 0 ..< 4 {
+		side: Sidebar_Side = run & 1 == 0 ? .Right : .Left
+		g_xm = {held = true, on = run >= 2} // the lights beside the rows (christmas.odin) leave the marks alone
 		app := spin_app(3, 9, side)
 		defer spin_free(app)
 		// An app restart with agents already running: the first frame already hosts them in place.
@@ -168,7 +171,7 @@ test_ca_marks_follow_sidebar_rows :: proc(t: ^testing.T) {
 		app.agents[17].turn = .Working
 		app.agents[25].turn = .Working
 		res := spin_frame(app)
-		label := side == .Right ? "right" : "left"
+		label := fmt.tprintf("%s%s", side == .Right ? "right" : "left", g_xm.on ? " with lights" : "")
 		testing.expectf(t, spin_check(t, app, &res, fmt.tprintf("%s first frame", label)) > 0, "%s: some spinner hosted", label)
 		if side == .Right {
 			testing.expect(t, res.sg.list_vp_r.x > SPIN_W * 0.5, "the sidebar is on the right")

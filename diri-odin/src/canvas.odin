@@ -2077,6 +2077,7 @@ mini_key :: proc(app: ^App_State, tfp: u64, sm: Size_Metrics, ai: int, vp: Rect,
 	h = fnv1(h, u64(g_term_font_gen) | u64(diri_os_atlas_gen()) << 32)
 	h = fnv1(h, u64(row_kind(a)) << 8 | u64(i64(a.group) + 1) << 16)
 	h = fnv1(h, id_hash(agent_title(a, app.locale)))
+	h = fnv1(h, xm_on() ? 1 : 0) // its mentions' hats (christmas.odin)
 	switch row_kind(a) {
 	case .Chat:
 		if live != nil {

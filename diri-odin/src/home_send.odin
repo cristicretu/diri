@@ -77,6 +77,11 @@ Hs_Move :: struct {
 	now:         Rect, // where it was last drawn
 	now_x:       f32,
 	now_y:       f32,
+	snowed:      bool, // it landed in the snow (christmas.odin)
+	thrown:      bool, // it goes as a snowball instead
+	hit:         int, // which one it was
+	queued:      bool, // it lands among the messages waiting for the agent
+	view:        Rect, // the chat's viewport
 }
 
 Home_Send :: struct {
@@ -146,7 +151,7 @@ home_send_start :: proc(tid: string) {
 	}
 	g_hs.on = true
 	g_hs.pointer = g_haptic_pointer
-	g_hs.felt = false
+	g_hs.felt, g_hs.snowed = false, false
 	when ODIN_TEST { g_hs.reduce = false } else { g_hs.reduce = diri_os_reduce_motion() }
 	g_hs.t = 0
 	g_hs.tid_len = min(len(tid), len(g_hs.tid_buf))
@@ -157,6 +162,7 @@ home_send_start :: proc(tid: string) {
 
 @(private = "file")
 hs_in_text :: proc(q: Quad) -> bool {
+	if q.kind == XM_DRESS_KIND do return true // a mention's hat or bow, standing out of the text (christmas.odin)
 	r := g_hs.rec_text
 	return q.x >= r.x - 2 && q.y >= r.y - 2 && q.x + q.w <= r.x + r.w + 2 && q.y + q.h <= r.y + r.h + 2
 }
@@ -229,16 +235,17 @@ home_send_playing :: proc() -> bool {
 // The chat loop asks before drawing a user bubble: the first message of the session being
 // carried over (or the follow-up just sent) is drawn by the move instead, until it lands.
 // `text`: as stored. `shown`: as the bubble draws it (images in place), when it differs.
-// `queued`: the bubble is one of the waiting messages.
-home_send_take_bubble :: proc(thread_id: string, mi: int, text: string, br: Rect, tx, ty, max_w, pt, lh: f32, shown := "", atts: []string = nil, fold := User_Fold{}, queued := false, filled := true) -> bool {
-	if hs_take(&g_hs.move, thread_id, mi, text, br, tx, ty, max_w, pt, lh, shown, atts, fold, queued, filled) do return true
-	for &m in g_hs_more do if hs_take(&m, thread_id, mi, text, br, tx, ty, max_w, pt, lh, shown, atts, fold, queued, filled) do return true
+// `queued`: the bubble is one of the waiting messages. `view`: the chat's viewport.
+home_send_take_bubble :: proc(thread_id: string, mi: int, text: string, br: Rect, tx, ty, max_w, pt, lh: f32, shown := "", atts: []string = nil, fold := User_Fold{}, queued := false, filled := true, view := Rect{}) -> bool {
+	if canvas_live_is_small() do return false // the chat is a tile now: it isn't where the move would draw it
+	if hs_take(&g_hs.move, thread_id, mi, text, br, tx, ty, max_w, pt, lh, shown, atts, fold, queued, filled, view) do return true
+	for &m in g_hs_more do if hs_take(&m, thread_id, mi, text, br, tx, ty, max_w, pt, lh, shown, atts, fold, queued, filled, view) do return true
 	return false
 }
 
 @(private = "file")
-hs_take :: proc(m: ^Hs_Move, thread_id: string, mi: int, text: string, br: Rect, tx, ty, max_w, pt, lh: f32, shown: string, atts: []string, fold: User_Fold, queued, filled: bool) -> bool {
-	if !m.on || m.found || m.t >= (m.reduce ? HS_REDUCED_DUR : HS_DUR) || thread_id != string(m.tid_buf[:m.tid_len]) do return false
+hs_take :: proc(m: ^Hs_Move, thread_id: string, mi: int, text: string, br: Rect, tx, ty, max_w, pt, lh: f32, shown: string, atts: []string, fold: User_Fold, queued, filled: bool, view: Rect) -> bool {
+	if !m.on || m.found || m.t >= hs_dur(m) || thread_id != string(m.tid_buf[:m.tid_len]) do return false
 	if queued {
 		if !m.follow || text != m.prompt do return false
 		m.q_seen += 1
@@ -256,7 +263,13 @@ hs_take :: proc(m: ^Hs_Move, thread_id: string, mi: int, text: string, br: Rect,
 	m.fold = fold
 	m.pt, m.lh = pt, lh
 	m.wait_look = !filled
+	m.queued, m.view = queued, view
 	return true
+}
+
+@(private = "file")
+hs_dur :: proc(m: ^Hs_Move) -> f32 {
+	return m.reduce ? HS_REDUCED_DUR : m.thrown ? XM_THROW_DUR : HS_DUR
 }
 
 // The move's shape at time t: where the bubble's text origin is, and its scale.
@@ -291,7 +304,8 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 		return false
 	}
 	t := m.t
-	dur := m.reduce ? HS_REDUCED_DUR : HS_DUR
+	if t == 0 do m.thrown = !m.reduce && m.from_pt == 0 && !m.queued && xm_throws()
+	dur := hs_dur(m)
 	if t >= dur {
 		hs_rest(m) // not yet felt: the bubble draws itself in this frame
 		hs_end(m)
@@ -307,7 +321,7 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	if !m.follow && reveal < 0.999 && g_hs.rec_quads == dl.quads && g_hs.rec_hi <= dl.count {
 		for &q in dl.quads[g_hs.rec_lo:g_hs.rec_hi] {
 			q.a *= reveal
-			q.border_a *= reveal
+			if q.kind != XM_KIND do q.border_a *= reveal // the snow's depth, there (christmas.odin)
 		}
 	}
 	// The home, as it was in the frame Enter was pressed, fading.
@@ -318,7 +332,7 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 			if dl.count >= dl.cap do break
 			g := q
 			g.a *= ga
-			g.border_a *= ga
+			if g.kind != XM_KIND do g.border_a *= ga
 			dl.quads[dl.count] = g
 			dl.count += 1
 		}
@@ -327,7 +341,31 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	x, y, s: f32
 	smear: [2]f32
 	alpha: f32 = 1
-	if m.reduce {
+	veil: f32 = 1 // over everything the words are drawn with
+	if m.thrown { // christmas.odin
+		from, to, r := hs_throw(m)
+		if t < XM_HIT {
+			old_clip := dl.clip
+			dl.clip = {}
+			defer dl.clip = old_clip
+			_, _, s0 := hs_pose(m, 0)
+			k := hs_smooth(clamp(t / XM_PACK, 0, 1))
+			s = s0 * (1 - 0.8 * k)
+			mid := from + {0, 5 * k}
+			x, y = mid.x - (from.x - m.src_x) / s0 * s, mid.y - (from.y - m.src_mid + m.lh * 0.5 * s0) / s0 * s
+			m.now, m.now_x, m.now_y = {x + (m.br.x - m.tx) * s, y + (m.br.y - m.ty) * s, m.br.w * s, m.br.h * s}, x, y
+			xm_throw(dl, from, to, r, t, th, dt)
+			if k >= 1 do return true
+			veil = 1 - k
+		} else {
+			if !m.snowed {
+				m.snowed = true
+				m.hit = xm_hit(from, to, m.br)
+				hs_rest(m)
+			}
+			x, y, s = hs_open(m, from, to, t - XM_HIT)
+		}
+	} else if m.reduce {
 		x, y, s = m.tx, m.ty, 1
 		alpha = hs_smooth(clamp(t / dur, 0, 1))
 	} else {
@@ -341,10 +379,16 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	// The bubble, grown from nothing round the prompt's own letters; a waiting message has its own already.
 	k := m.reduce ? 1 : clamp(t / (HS_DUR * 0.55), 0, 1)
 	waited := m.from_pt > 0
+	if m.thrown do k = t < XM_HIT ? 0 : 1 // the ball, then the bubble
 	box_a := m.reduce ? alpha : waited ? 1 : hs_smooth(k)
 	fill_a := m.reduce ? alpha : waited && m.from_filled ? 1 : hs_smooth(k)
 	b := m.br
 	box := Rect{x + (b.x - m.tx) * s, y + (b.y - m.ty) * s, b.w * s, b.h * s}
+	if !m.reduce && !m.thrown && !m.snowed {
+		lx, ly, _ := hs_pose(m, max(0, t - min(dt, 0.05)))
+		m.snowed = math.hypot(x - m.tx, y - m.ty) < 8
+		xm_carry(box, {x - lx, y - ly}, m.snowed)
+	}
 	m.now, m.now_x, m.now_y = box, x, y
 	bord := th.border
 	ink := th.text
@@ -361,7 +405,13 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	bord[3] *= box_a
 	r0 := waited ? SPLIT_BUBBLE_R : f32(22)
 	old_clip := dl.clip
-	dl.clip = {}
+	clip := m.thrown && t >= XM_HIT ? m.view : Rect{} // it is in its place: under the header and the composer
+	if m.thrown && t >= XM_HIT {
+		over := box.y > clip.y ? max(clip.y - box.y + XM_SPLAT, 0) : 0 // the snow, not cut off flat over the chat's first message
+		dl.clip = {clip.x, clip.y - over, clip.w, clip.h + over}
+		xm_splat(dl, box, USER_BUBBLE_R, t - XM_HIT, m.hit, th)
+	}
+	dl.clip = clip
 	if box_a > 0.002 {
 		rad := r0 + ((m.wait_look ? SPLIT_BUBBLE_R : USER_BUBBLE_R) - r0) * hs_smooth(k)
 		dash := qchat_edge(th)
@@ -406,7 +456,9 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 		q.y = y + (q.y - m.ty) * s
 		q.w *= s
 		q.h *= s
-		q.clip_x, q.clip_y, q.clip_w, q.clip_h = 0, 0, 0, 0
+		q.a *= veil
+		q.border_a *= veil
+		q.clip_x, q.clip_y, q.clip_w, q.clip_h = clip.x, clip.y, clip.w, clip.h
 		q.fade_y0, q.fade_y1, q.fade_size, q.fade_ab = 0, 0, 0, 0
 		when ODIN_OS == .Darwin {
 			if streak && q.kind == 1 {
@@ -419,6 +471,27 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 		}
 	}
 	return true
+}
+
+// A thrown message (christmas.odin): the ball starts at the middle of its words in the composer and
+// hits the middle of its bubble; r: its size.
+@(private = "file")
+hs_throw :: proc(m: ^Hs_Move) -> (from, to: [2]f32, r: f32) {
+	_, _, s0 := hs_pose(m, 0)
+	w, h := m.br.w - (m.tx - m.br.x) * 2, m.br.h - (m.ty - m.br.y) * 2
+	from = {m.src_x + clamp(w * 0.5 * s0, 6, 240), m.src_mid + clamp((h - m.lh) * 0.5 * s0, 0, 60)}
+	to = {m.br.x + m.br.w * 0.5, m.br.y + m.br.h * 0.5}
+	return from, to, clamp(9 + math.sqrt(max(w * h, 0)) * 0.035, 11, 17)
+}
+
+// It hit `e` seconds ago: the bubble springs open and is knocked the way it was going.
+@(private = "file")
+hs_open :: proc(m: ^Hs_Move, from, to: [2]f32, e: f32) -> (x, y, s: f32) {
+	small := min(0.45, 90 / max(m.br.w, 1))
+	s = 1 - small * math.exp(-e * 17) * math.cos(e * 22)
+	way: f32 = to.x < from.x ? -1 : 1
+	knock := 7 * math.exp(-e * 13) * math.sin(e * 24)
+	return to.x + (m.tx - to.x) * s + way * knock * 0.7, to.y + (m.ty - to.y) * s + knock, s
 }
 
 // The prompt has come to rest in its bubble: one tap, if the pointer sent it.
