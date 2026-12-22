@@ -464,6 +464,7 @@ when NATIVE_PLATFORM {
 		diri_os_browser_go_back         :: proc(slot: i32) ---
 		diri_os_browser_go_forward      :: proc(slot: i32) ---
 		diri_os_browser_set_frame       :: proc(slot: i32, x, y, w, h: f32, visible: bool) ---
+		diri_os_browser_set_corners     :: proc(slot: i32, radius: f32, left, right: bool) ---
 		diri_os_browser_hide_all        :: proc() ---
 		diri_os_browser_hide_all_except :: proc(a, b, c, d: i32) ---
 		diri_os_browser_obscure         :: proc(slot: i32) -> i32 ---

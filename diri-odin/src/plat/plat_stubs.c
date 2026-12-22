@@ -69,6 +69,7 @@ void diri_os_browser_stop(int32_t s) { (void)s; }
 void diri_os_browser_go_back(int32_t s) { (void)s; }
 void diri_os_browser_go_forward(int32_t s) { (void)s; }
 void diri_os_browser_set_frame(int32_t s, float x, float y, float w, float h, bool v) { (void)s; (void)x; (void)y; (void)w; (void)h; (void)v; }
+void diri_os_browser_set_corners(int32_t s, float r, bool a, bool b) { (void)s; (void)r; (void)a; (void)b; }
 void diri_os_browser_hide_all(void) {}
 void diri_os_browser_hide_all_except(int32_t a, int32_t b, int32_t c, int32_t d) { (void)a; (void)b; (void)c; (void)d; }
 bool diri_os_browser_get_state(int32_t s, DiriBrowserState *out) { (void)s; (void)out; return false; }

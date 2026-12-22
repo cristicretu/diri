@@ -197,4 +197,98 @@ test_toolbar_render :: proc(t: ^testing.T) {
 			free_all(context.temp_allocator)
 		}
 	}
+
+	// Every other kind of tab, alone and right of a scrolled chat: the sheet's edge is whole round each.
+	cua_computer_close()
+	if g_app.sidebar_side != .Left do toggle_sidebar_side(&g_app)
+	tr_tabs(t, out, home)
+}
+
+@(private = "file")
+tr_tabs :: proc(t: ^testing.T, out, home: string) {
+	prev_data_dir := g_test_data_dir
+	g_test_data_dir = fmt.aprintf("%s/.diri-odin", home)
+	defer {delete(g_test_data_dir); g_test_data_dir = prev_data_dir}
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "t-a"))
+
+	ids: [5]string
+	names := [5]string{"terminal", "note", "browser", "phone", "changes"}
+	take :: proc(idx: int) -> string {return idx >= 0 ? strings.clone(agent_id(&g_app.agents[idx])) : ""}
+	defer for id in ids do delete(id)
+
+	ti := alloc_agent_at_front(&g_app)
+	g_app.agents[ti] = Agent_Thread{data = Terminal_Data{slot = 0, agent = .Shell}, group = 0, sort_ts = diri_now_unix()}
+	a := &g_app.agents[ti]
+	a.id_len = copy(a.id_buf[:], "tr-term")
+	a.title_len = copy(a.title_buf[:], "Shell")
+	g_app.terms[0] = term_session_create(100, 30, true)
+	defer {term_session_destroy(g_app.terms[0]); g_app.terms[0] = nil}
+	for i in 0 ..< 60 do term_feed(g_app.terms[0], transmute([]u8)fmt.tprintf("\x1b[4%dm line %d \x1b[K\x1b[0m\r\n", i % 7 + 1, i))
+	ids[0] = strings.clone("tr-term")
+
+	ids[1] = take(create_note_session(&g_app, 0, title_fallback = "Checkout notes", show = false))
+	ids[2] = take(create_browser_session(&g_app, 0, "", show = false))
+
+	pi := alloc_agent_at_front(&g_app)
+	phone_pane_init(&g_app.phones[0], 0)
+	g_app.phone_used[0] = true
+	defer {phone_pane_destroy(&g_app.phones[0]); g_app.phone_used[0] = false}
+	g_app.agents[pi] = Agent_Thread{data = Phone_Data{slot = 0}, group = 0, sort_ts = diri_now_unix()}
+	a = &g_app.agents[pi]
+	a.id_len = copy(a.id_buf[:], "phone-1")
+	a.title_len = copy(a.title_buf[:], "iPhone")
+	ids[3] = strings.clone("phone-1")
+
+	// A new file longer than the pane, so its green lines run into every edge.
+	repo := fmt.tprintf("%s/demo", home)
+	_ = os.make_directory_all(repo)
+	_, _ = cp_git(repo, {"init", "-q", "-b", "main"})
+	_ = os.write_entire_file(fmt.tprintf("%s/a.txt", repo), transmute([]u8)strings.repeat("one more line\n", 80, context.temp_allocator))
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "t-a"))
+	diff_view_open(&g_app, repo, false)
+	defer {
+		clear(&g_dv.collapsed)
+		g_dv.cwd_len, g_dv.tid_len, g_dv.res = 0, 0, nil
+		diff_git_status_free(&g_dga.status)
+		g_dga.cwd_len = 0
+	}
+	{
+		h := runtime.heap_allocator()
+		r := new(Diff_Result, h)
+		p, lbl, err := diff_load(repo, "t-a", .Uncommitted, h)
+		r^ = {cwd = strings.clone(repo, h), tid = strings.clone("", h), scope = .Uncommitted, patch = p, label = strings.clone(lbl, h), err = strings.clone(err, h)}
+		diff_cache_install(r)
+	}
+	g_dv.dirty = true
+	ids[4] = strings.clone(DIFF_AGENT_ID)
+
+	for id, i in ids {
+		for split in ([2]bool{false, true}) {
+			g_app.splits = {}
+			idx := find_agent_idx_by_id(&g_app, id)
+			if !testing.expectf(t, idx >= 0, "%s row", names[i]) do continue
+			if split {
+				chat := find_agent_idx_by_id(&g_app, "t-a")
+				testing.expect(t, split_put(&g_app, idx, chat, .Right))
+				idx = chat
+			}
+			select_agent(&g_app, idx)
+			for _ in 0 ..< 40 do tr_frame()
+			for dark in ([2]bool{true, false}) {
+				g_app.dark_mode = dark
+				for _ in 0 ..< 20 do tr_frame()
+				tr_png(t, out, fmt.tprintf("tab-%s-%s-%s", names[i], split ? "split" : "single", dark ? "dark" : "light"))
+			}
+		}
+	}
+	g_app.splits = {}
+	g_app.dark_mode = true
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "t-a"))
+	sched_page_open(&g_app, .List, "")
+	for _ in 0 ..< 40 do tr_frame()
+	tr_png(t, out, "tab-schedules-single-dark")
+	sched_page_leave(&g_app)
+	select_agent(&g_app, -1)
+	for _ in 0 ..< 40 do tr_frame()
+	tr_png(t, out, "tab-home-single-dark")
 }

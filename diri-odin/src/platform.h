@@ -589,6 +589,7 @@ void    diri_os_focus_return(void);
 void    diri_os_browser_go_back(int32_t slot);
 void    diri_os_browser_go_forward(int32_t slot);
 void    diri_os_browser_set_frame(int32_t slot, float x, float y, float w, float h, bool visible);
+void    diri_os_browser_set_corners(int32_t slot, float radius, bool left, bool right); // the page's bottom corners
 void    diri_os_browser_hide_all(void);
 void    diri_os_set_seams(const float *rects, int32_t count);
 void    diri_os_browser_hide_all_except(int32_t active_slot_a, int32_t active_slot_b, int32_t active_slot_c, int32_t active_slot_d);
