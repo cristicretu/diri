@@ -414,6 +414,7 @@ usage_rate_at :: proc(r: Usage_Rate, tk: Usage_Turn_Tokens) -> Usage_Token_Rates
 // model has no listed price; cost and savings are then 0 and must be shown as unpriced.
 usage_price_turn :: proc(model: string, tk: Usage_Turn_Tokens) -> (cost, savings: f64, priced: bool) {
 	rate, ok := usage_price_lookup(g_usage_price_active, model)
+	usage_inc_note_price(model, rate, ok) // usage_incremental.odin
 	if !ok do return 0, 0, false
 	r := usage_rate_at(rate, tk)
 	cost = f64(tk.uncached_input) * r.input +

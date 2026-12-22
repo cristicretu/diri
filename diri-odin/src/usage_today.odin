@@ -144,6 +144,7 @@ usage_record_history :: proc(
 	// lands in today here too: the usage page and the footer must show the same number.
 	day_idx := min(int((ts_unix - win_start) / 86400), USAGE_HISTORY_DAYS - 1)
 	if day_idx < 0 do return
+	if g_usage_inc_active != nil do g_usage_inc_active.max_ts = max(g_usage_inc_active.max_ts, ts_unix)
 
 	usage_bucket_add(&hist.days[day_idx].by_provider[provider], b)
 	if day_idx == USAGE_HISTORY_DAYS - 1 {
@@ -172,6 +173,7 @@ usage_record_history :: proc(
 			hist.models[mi].name_len = n
 		} else {
 			// Replace lowest-cost slot if this turn's cost beats it
+			if g_usage_inc_active != nil do g_usage_inc_active.models_full = true
 			min_i := 0
 			min_c := f64(1e30)
 			for i in 0 ..< USAGE_MAX_MODELS {
@@ -336,12 +338,42 @@ usage_contains :: proc(s, needle: string, anchor: int) -> bool {
 	return false
 }
 
+// strings.index for needles in transcript lines, which run to 256 KB: jumps between occurrences of
+// the needle's least common letter with the SIMD bytes.index_byte.
+index_fast :: proc(s, needle: string) -> int {
+	if len(needle) == 0 do return 0
+	if len(s) < len(needle) do return -1
+	RARE_FIRST :: "qzxjkvwybgpf_mhudlcrsniaote" // letters of JSON text, least common first
+	anchor, best := 0, len(RARE_FIRST)
+	for i in 0 ..< len(needle) {
+		if r := strings.index_byte(RARE_FIRST, needle[i]); r >= 0 && r < best do anchor, best = i, r
+	}
+	b := transmute([]u8)s
+	i := anchor
+	last := len(s) - len(needle) + anchor
+	for i <= last {
+		k := bytes.index_byte(b[i:last + 1], needle[anchor])
+		if k < 0 do return -1
+		i += k
+		if s[i - anchor:i - anchor + len(needle)] == needle do return i - anchor
+		i += 1
+	}
+	return -1
+}
+
+// Where the value of `"key":` starts in `s`; -1 when the key isn't there.
+@(private = "file")
+usage_json_value_at :: proc(s, key: string) -> int {
+	pat_buf: [96]u8
+	pat := fmt.bprintf(pat_buf[:], "\"%s\":", key)
+	idx := index_fast(s, pat)
+	return idx < 0 ? -1 : idx + len(pat)
+}
+
 // Fast zero-alloc JSON integer extractor for flat key `"key":1234` inside a substring
 usage_extract_json_i64 :: proc(s, key: string) -> (i64, bool) {
-	pat := fmt.tprintf("\"%s\":", key)
-	idx := strings.index(s, pat)
-	if idx < 0 do return 0, false
-	i := idx + len(pat)
+	i := usage_json_value_at(s, key)
+	if i < 0 do return 0, false
 	for i < len(s) && (s[i] == ' ' || s[i] == '\t') do i += 1
 	if i >= len(s) do return 0, false
 	start := i
@@ -353,10 +385,8 @@ usage_extract_json_i64 :: proc(s, key: string) -> (i64, bool) {
 }
 
 usage_extract_json_f64 :: proc(s, key: string) -> (f64, bool) {
-	pat := fmt.tprintf("\"%s\":", key)
-	idx := strings.index(s, pat)
-	if idx < 0 do return 0, false
-	i := idx + len(pat)
+	i := usage_json_value_at(s, key)
+	if i < 0 do return 0, false
 	for i < len(s) && (s[i] == ' ' || s[i] == '\t') do i += 1
 	start := i
 	for i < len(s) && ((s[i] >= '0' && s[i] <= '9') || s[i] == '.' || s[i] == '-' || s[i] == 'e' || s[i] == 'E' || s[i] == '+') do i += 1
@@ -367,10 +397,8 @@ usage_extract_json_f64 :: proc(s, key: string) -> (f64, bool) {
 
 // Slice out balanced `{ ... }` object starting at key `"key":{`
 usage_extract_json_obj :: proc(s, key: string) -> (string, bool) {
-	pat := fmt.tprintf("\"%s\":", key)
-	idx := strings.index(s, pat)
-	if idx < 0 do return "", false
-	i := idx + len(pat)
+	i := usage_json_value_at(s, key)
+	if i < 0 do return "", false
 	for i < len(s) && (s[i] == ' ' || s[i] == '\t') do i += 1
 	if i >= len(s) || s[i] != '{' do return "", false
 	depth := 0
@@ -913,7 +941,7 @@ usage_scan_tree :: proc(
 				continue
 			}
 			files_left^ -= 1
-			if usage_inc_size_unchanged(fi.fullpath, fi.size, fi.inode) do continue
+			if usage_inc_size_unchanged(fi.fullpath, fi.size, fi.inode, mtime_unix) do continue
 			switch provider {
 			case .Claude, .Codex, .Pi, .Grok:
 				usage_stream_jsonl_file(fi.fullpath, min_unix, provider, false, seen, out, hist)
@@ -1008,6 +1036,13 @@ usage_scan_today :: proc(s: ^Usage_Today_Summary, now_sec: f64) {
 }
 
 // ── Automated Multi-Agent Usage Accounting Proofs ────────────────────────────
+
+@(test)
+test_index_fast_matches_strings_index :: proc(t: ^testing.T) {
+	hay := [?]string{"", "a", `"usage":`, `x"usage": 1`, `"usag"usage":`, `{"message":{"id":"m","usage":{"input_tokens":1}},"timestamp":"t"}`, "gggg", "é\"id\""}
+	needles := [?]string{"", "a", `"usage":`, `"id"`, `"timestamp"`, `"input_tokens":`, "gg", "ggggg", `":"`, "é"}
+	for h in hay do for n in needles do testing.expect_value(t, index_fast(h, n), strings.index(h, n))
+}
 
 @(test)
 test_usage_contains_matches_strings_contains :: proc(t: ^testing.T) {
