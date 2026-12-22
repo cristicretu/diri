@@ -74,6 +74,14 @@ words_tables_frame_begin :: proc() {
 	g_tbl_hit_count = 0
 }
 
+words_tables_hit_count :: proc() -> int {
+	return g_tbl_hit_count
+}
+
+words_tables_truncate_hits :: proc(n: int) {
+	if n >= 0 && n < g_tbl_hit_count do g_tbl_hit_count = n
+}
+
 words_table_record_hit :: proc(dl: ^Draw_List, r: Rect, key: u64, over: f32, selectable := false) {
 	if g_tbl_hit_count >= len(g_tbl_hits) do return
 	vis := r

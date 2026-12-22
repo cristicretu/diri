@@ -2465,6 +2465,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	// Anything else: attachments in the text become "[Image N]" / "[File N]" and
 	// quotes their words.
 	prompt_in := composer_inline_export(app, prompt_in_raw)
+	if from_box && side_intercept_submit(app, prompt_in) do return // /btw, a question on the side (side_chat.odin)
 	if mcpx_intercept_submit(app, prompt_in) do return // /mcp quick-connect palette (mcpx_palette.odin)
 	if from_box && ultrareview_intercept_submit(app, prompt_in) do return // Claude asks its price in a terminal (ultrareview.odin)
 	if sched_intercept_submit(app, prompt_in_raw) do return // makes a schedule (schedules_ui.odin)
@@ -4518,6 +4519,7 @@ app_frame :: proc "c" (
 
 	active_tid := (!is_home && !active_no_composer) ? string(g_app.agents[g_app.active_agent].id_buf[:g_app.agents[g_app.active_agent].id_len]) : ""
 	chat_sheet, comp_pane_r, comp_pane_vis := cua_computer_split_sheet(sheet, active_si < 0 ? active_tid : "")
+	chat_sheet = side_chat_layout(&g_app, chat_sheet, side_chat_lane(&g_app, sheet, hdr_h, active_si), active_si >= 0, active_tid) // side_chat.odin
 	col_x, col_w, _ := chat_column_rect(chat_sheet, is_home)
 
 	// Defer composer_text_frame_end() for the post-event layout/draw phase; do NOT enter
@@ -6843,6 +6845,7 @@ app_frame :: proc "c" (
 	// Recompute ALL tab-dependent layout & model state AFTER events so Frame 0 of any tab switch has ZERO layout shift!
 	active_tid = (!is_home && !active_no_composer) ? string(g_app.agents[g_app.active_agent].id_buf[:g_app.agents[g_app.active_agent].id_len]) : ""
 	chat_sheet, comp_pane_r, comp_pane_vis = cua_computer_split_sheet(sheet, active_si < 0 ? active_tid : "")
+	chat_sheet = side_chat_layout(&g_app, chat_sheet, side_chat_lane(&g_app, sheet, hdr_h, active_si), active_si >= 0, active_tid) // side_chat.odin
 	composer_text_frame_begin()
 	if len(g_cinline.entries) > 0 do composer_inline_sync(&g_app) // before the box is measured: a quote that left or came back changes its rows
 	col_x, col_w, g_app.reply_inset = chat_column_rect(chat_sheet, is_home)
@@ -7844,6 +7847,10 @@ app_frame :: proc "c" (
 	// The composer's popups, over everything else in the sheet (layers.odin).
 	if layers_composer_on(&g_app) {
 		old := clip_push(&dl, sheet)
+		if side_chat_showing() {
+			sc_mx, sc_my := layer_paint(&g_app, .Side_Chat, raw_mx, raw_my)
+			anim |= side_chat_draw(&dl, &g_app, active_tid, &th, sc_mx, sc_my, dt, out_ime_rect) // side_chat.odin
+		}
 		comp_pop_anchor := cgo_box_r(comp_r)
 		for l in Layer.Mention ..= Layer.Perm_Menu {
 			if l != .Perm_Menu && l != .Family && layer_blocked(&g_app, l) do continue
@@ -7979,6 +7986,8 @@ app_frame :: proc "c" (
 	cursor := Cursor_Kind.Arrow
 	if g_app.resizing_sidebar || seam_hov || g_app.split_vis.resizing_div >= 0 || split_seam_hov >= 0 {
 		cursor = split_resize_cursor(&g_app.split_vis, g_app.resizing_sidebar || seam_hov, split_seam_hov)
+	} else if sc_cur, on_side := side_chat_cursor(raw_mx, raw_my); on_side && layer_at(&g_app, raw_mx, raw_my) == .Side_Chat {
+		cursor = sc_cur
 	} else if rename_cursor_at(raw_mx, raw_my) || (!blocked && chat_find_cursor_at(mx, my)) || (!blocked && diff_view_ibeam_at(&g_app, mx, my)) {
 		cursor = .IBeam
 	} else if msg_rail_hov {
@@ -8609,7 +8618,7 @@ app_frame :: proc "c" (
 	glass_frame_end(g_ss.on || wave_covers() || canvas_live_is_small()) // glass_experiment.odin
 	anim |= glass_demo_anim || glass_key_anim
 	anim |= stream_mask_frame_end() // stream_soft_mask.odin: 120 Hz while any streaming feather settles, 0 Hz at rest
-	caret_anim := composer_smooth_frame_end() // composer_smooth.odin: 120 Hz while caret glides or blinks, 0 Hz at rest
+	caret_anim := composer_smooth_frame_end() // composer_smooth.odin: 120 Hz while caret glides or blinks or a letter eases in, 0 Hz at rest
 	anim |= visual_frame_end() // visual_render.odin: 120 Hz while streaming inline visuals glide in, 0 Hz at rest
 	// The caret moves nothing a working mark sits on, so it doesn't count as moving: otherwise every
 	// keystroke pulled the sidebar's loaders off their layers and handed them back ~50 ms later, a flash.

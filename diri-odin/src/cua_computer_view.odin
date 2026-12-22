@@ -78,6 +78,7 @@ cua_computer_toggle :: proc(tid: string) {
 	delete(g_cua_comp.thread_id)
 	g_cua_comp.thread_id = strings.clone(tid)
 	g_cua_comp.open = true
+	side_chat_close(&g_app, tid) // one pane beside a chat
 	g_cua_comp.scrub_idx = -1
 }
 

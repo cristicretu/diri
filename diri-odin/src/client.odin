@@ -332,6 +332,9 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		}
 		return false
 
+	case "side_answer": // side_chat.odin
+		return side_chat_take(obj)
+
 	case "commands": // agent_commands.odin
 		cmd_client_apply(obj)
 		slash_on_commands()

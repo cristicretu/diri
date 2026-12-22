@@ -235,3 +235,131 @@ test_models_composer_selection_keeps_unknown_id :: proc(t: ^testing.T) {
 	testing.expect_value(t, cur.label, "claude-retired-model")
 	testing.expect_value(t, cur.id, "claude-retired-model")
 }
+
+// model/list from `codex app-server` (codex-cli 0.172), trimmed from a live answer: four of its
+// models with every field it sends, plus two edge cases (a default outside the model's levels,
+// an empty display name).
+MODEL_FIXTURE_CODEX_MODEL_LIST :: `{"id":1,"result":{"userAgent":"diri/0.172.0","codexHome":"/tmp/fake","platformFamily":"unix","platformOs":"macos"}}
+{"method":"remoteControl/status/changed","params":{"status":"disabled"}}
+{"id":3,"result":{"data":[` +
+	`{"id":"gpt-6.3-astra","model":"gpt-6.3-astra","upgrade":null,"upgradeInfo":null,"availabilityNux":null,"displayName":"GPT-6.3-Astra","description":"Our most capable and intuitive model.","modelSpecialty":null,"hidden":false,"supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Fast responses with lighter reasoning"},{"reasoningEffort":"medium","description":"Balances speed and reasoning depth for everyday tasks"},{"reasoningEffort":"high","description":"Greater reasoning depth for complex problems"},{"reasoningEffort":"xhigh","description":"Extra high reasoning depth for complex problems"},{"reasoningEffort":"max","description":"Maximum reasoning depth for the hardest problems"},{"reasoningEffort":"ultra","description":"Maximum reasoning with automatic task delegation"}],"defaultReasoningEffort":"medium","inputModalities":["text","image"],"supportsPersonality":false,"multiAgentVersion":"v2","additionalSpeedTiers":["fast"],"serviceTiers":[{"id":"priority","name":"Fast","description":"2x speed, increased usage"}],"defaultServiceTier":null,"availableAccessPrograms":{"cyber":["standard"],"daybreakAvailability":"unavailableForModel"},"isDefault":true},` +
+	`{"id":"gpt-6.2-sol","model":"gpt-6.2-sol","upgrade":null,"displayName":"GPT-6.2-Sol","description":"","hidden":false,"supportedReasoningEfforts":[{"reasoningEffort":"low","description":""},{"reasoningEffort":"medium","description":""},{"reasoningEffort":"high","description":""}],"defaultReasoningEffort":"low","serviceTiers":[{"id":"priority","name":"Fast","description":""},{"id":"ultrafast","name":"Ultrafast","description":""}],"isDefault":false},` +
+	`{"id":"gpt-5.6-sol","model":"gpt-5.6-sol","upgrade":"gpt-6.2-sol","upgradeInfo":{"model":"gpt-6.2-sol"},"displayName":"GPT-5.6-Sol","description":"","hidden":true,"supportedReasoningEfforts":[{"reasoningEffort":"low","description":""}],"defaultReasoningEffort":"low","isDefault":false},` +
+	`{"id":"codex-auto-review","model":"codex-auto-review","displayName":"Codex Auto Review","description":"","hidden":true,"supportedReasoningEfforts":[{"reasoningEffort":"low","description":""},{"reasoningEffort":"medium","description":""}],"defaultReasoningEffort":"medium","isDefault":false},` +
+	`{"id":"gpt-odd","model":"gpt-odd","displayName":"GPT-Odd","description":"","hidden":false,"supportedReasoningEfforts":[{"reasoningEffort":"low","description":""}],"defaultReasoningEffort":"high","isDefault":false},` +
+	`{"id":"gpt-bare","model":"gpt-bare","displayName":"","description":"","hidden":false,"supportedReasoningEfforts":[],"defaultReasoningEffort":"none","isDefault":false}` +
+	`],"nextCursor":null}}
+{"method":"account/updated","params":{"authMode":"chatgpt"}}
+{"id":2,"result":{"account":{"type":"chatgpt","planType":"pro"},"requiresOpenaiAuth":true}}
+`
+
+@(test)
+test_models_parse_codex_model_list :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	es := make([dynamic]Model_Entry, 0, 8, context.temp_allocator)
+	listed, signed_out := models_parse_codex_appserver(MODEL_FIXTURE_CODEX_MODEL_LIST, &es, context.temp_allocator)
+	testing.expect(t, listed && !signed_out)
+	testing.expect_value(t, len(es), 6)
+	if len(es) != 6 do return
+	// In Codex's order (its default first), with its names and its levels.
+	astra := es[0]
+	testing.expect_value(t, astra.id, "gpt-6.3-astra")
+	testing.expect_value(t, astra.label, "GPT-6.3-Astra")
+	testing.expect_value(t, astra.provider, Agent_Provider.Codex)
+	testing.expect(t, astra.listed)
+	testing.expect_value(t, astra.efforts, Effort_Set{.Low, .Medium, .High, .XHigh, .Max, .Ultra})
+	testing.expect_value(t, astra.cli_effort, Effort_Level.Medium)
+	testing.expect_value(t, astra.default_effort, Effort_Level.Default) // "Default" stays a choice: config.toml may pick another level
+	testing.expect_value(t, es[1].cli_effort, Effort_Level.Low)
+	testing.expect_value(t, es[1].efforts, Effort_Set{.Low, .Medium, .High})
+	// Hidden models only name known IDs.
+	testing.expect(t, !es[2].listed && es[2].label == "GPT-5.6-Sol")
+	testing.expect(t, !es[3].listed && es[3].id == "codex-auto-review")
+	// A default the model doesn't list is not believed; an empty name falls back to the ID.
+	testing.expect_value(t, es[4].cli_effort, Effort_Level.Default)
+	testing.expect_value(t, es[5].label, "gpt-bare")
+	testing.expect_value(t, es[5].efforts, Effort_Set{})
+	testing.expect_value(t, es[5].cli_effort, Effort_Level.Off) // no levels listed: "none" is taken as is
+
+	// Through the bank: the picker lists four, the spec carries the default, and the effort
+	// choices still start with "Default".
+	per: [Agent_Provider][dynamic]Model_Entry
+	status: [Agent_Provider]Model_Provider_Status
+	for p in Agent_Provider do per[p] = make([dynamic]Model_Entry, 0, 8, context.temp_allocator)
+	append(&per[.Codex], ..es[:])
+	status[.Codex] = .Ok
+	b := model_bank_build(&per, status, 1, context.temp_allocator)
+	testing.expect_value(t, b.listed, 4)
+	testing.expect_value(t, b.specs[0].cli_effort, Effort_Level.Medium)
+	opts: [16]Effort_Level
+	n := effort_options(b.specs[0], &opts)
+	testing.expect_value(t, n, 7)
+	testing.expect_value(t, opts[0], Effort_Level.Default)
+	back := make([dynamic]Model_Entry, 0, 8, context.temp_allocator)
+	model_bank_entries(b, .Codex, &back)
+	testing.expect(t, len(back) == 6 && back[0].cli_effort == .Medium, "kept when a later probe fails")
+}
+
+// model/list failing (an error answer, or no answer) lists nothing, so the probe falls back to
+// Codex's own file.
+@(test)
+test_models_parse_codex_model_list_errors :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	es := make([dynamic]Model_Entry, 0, 4, context.temp_allocator)
+	errored := `{"id":1,"result":{}}` + "\n" + `{"id":3,"error":{"code":-32603,"message":"failed to load models"}}` + "\n" + `{"id":2,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}` + "\n"
+	listed, signed_out := models_parse_codex_appserver(errored, &es, context.temp_allocator)
+	testing.expect(t, !listed && !signed_out)
+	listed, _ = models_parse_codex_appserver(`{"id":3,"result":{"data":[],"nextCursor":null}}` + "\n", &es, context.temp_allocator)
+	testing.expect(t, !listed)
+	listed, _ = models_parse_codex_appserver(`{"id":3,"result":{"data":[{"displayName":"no id"},7,null],"nextCursor":null}}` + "\n", &es, context.temp_allocator)
+	testing.expect(t, !listed)
+	listed, _ = models_parse_codex_appserver(`{"id":3,"result":{"data":[{"id":"gpt-x","model":"gpt-x"` + "\n", &es, context.temp_allocator) // cut off by the timeout
+	testing.expect(t, !listed)
+	listed, _ = models_parse_codex_appserver("", &es, context.temp_allocator)
+	testing.expect(t, !listed)
+	testing.expect_value(t, len(es), 0)
+	// Only the id that asked for models counts: another answer's `data` is not a model list.
+	listed, _ = models_parse_codex_appserver(`{"id":7,"result":{"data":[{"id":"gpt-x","model":"gpt-x","displayName":"X","hidden":false}]}}` + "\n", &es, context.temp_allocator)
+	testing.expect(t, !listed)
+}
+
+// The per-model default from Codex's own file, and through Diri's cache: written only when known,
+// read back, and absent (Default) in a cache an older Diri wrote.
+@(test)
+test_models_codex_default_effort_cached :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	es := make([dynamic]Model_Entry, 0, 4, context.temp_allocator)
+	testing.expect(t, models_parse_codex_cache(EFFORT_FIXTURE_CODEX_CACHE, &es, context.temp_allocator))
+	astra, _ := entry_find(es[:], "gpt-6.3-astra")
+	sol, _ := entry_find(es[:], "gpt-6.2-sol")
+	testing.expect_value(t, astra.cli_effort, Effort_Level.Medium)
+	testing.expect_value(t, sol.cli_effort, Effort_Level.Low)
+	old_file := make([dynamic]Model_Entry, 0, 8, context.temp_allocator)
+	_ = models_parse_codex_cache(MODEL_FIXTURE_CODEX_CACHE, &old_file, context.temp_allocator)
+	testing.expect_value(t, old_file[0].cli_effort, Effort_Level.Default)
+
+	per: [Agent_Provider][dynamic]Model_Entry
+	status: [Agent_Provider]Model_Provider_Status
+	for p in Agent_Provider do per[p] = make([dynamic]Model_Entry, 0, 8, context.temp_allocator)
+	_, _ = models_parse_codex_appserver(MODEL_FIXTURE_CODEX_MODEL_LIST, &per[.Codex], context.temp_allocator)
+	status[.Codex] = .Ok
+	b := model_bank_build(&per, status, 1, context.temp_allocator)
+	text := models_cache_encode(b, context.temp_allocator)
+	testing.expect(t, strings.contains(text, `"cli_effort":"medium"`), text)
+	testing.expect_value(t, strings.count(text, `"cli_effort"`), 5) // all but the one whose default was dropped
+	b2, ok := models_cache_decode(text, context.temp_allocator)
+	testing.expect(t, ok)
+	if !ok do return
+	testing.expect_value(t, b2.count, b.count)
+	for i in 0 ..< b.count {
+		testing.expect_value(t, b2.specs[i].cli_effort, b.specs[i].cli_effort)
+		testing.expect_value(t, b2.specs[i].efforts, b.specs[i].efforts)
+		testing.expect_value(t, b2.specs[i].default_effort, b.specs[i].default_effort)
+	}
+	older, ok2 := models_cache_decode(`{"version":2,"fetched_at":5,"providers":{"codex":{"status":"ok","models":[{"id":"gpt-6.3-astra","label":"GPT-6.3-Astra","listed":true,"efforts":["low","medium"]}]}}}`, context.temp_allocator)
+	testing.expect(t, ok2)
+	if ok2 {
+		testing.expect_value(t, older.specs[0].cli_effort, Effort_Level.Default)
+		testing.expect_value(t, older.specs[0].efforts, Effort_Set{.Low, .Medium})
+	}
+}

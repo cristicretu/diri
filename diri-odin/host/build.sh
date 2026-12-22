@@ -10,7 +10,9 @@
 # bytes (compiler flags, deployment target, toolchain versions), so an unchanged helper keeps its id
 # and hosts never re-upload it, and two different binaries never share an id (a host keeps one
 # file per id; two Diri builds disagreeing on its bytes would replace each other's helper on every
-# connect). Requires: odin, zig (brew install zig). Linux and Windows targets are skipped
+# connect). The one exception: scripts/package_beta.sh signs the macOS helper and updates its sha256,
+# so it has new bytes under the same id in every release, and a Mac host gets it again after an
+# update. Requires: odin, zig (brew install zig). Linux and Windows targets are skipped
 # with a warning when zig is missing.
 set -euo pipefail
 cd "$(dirname "$0")/.."

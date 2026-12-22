@@ -716,7 +716,7 @@ live_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		}
 		if done do l.idle_ms = now
 	}
-	if l.idle_ms > 0 && job.stdin_fd > 0 && now - l.idle_ms >= (l.await_suggestion ? 5000 : LIVE_IDLE_CLOSE_MS) {
+	if l.idle_ms > 0 && job.stdin_fd > 0 && !side_daemon_waits(d, job.thread_id) && now - l.idle_ms >= (l.await_suggestion ? 5000 : LIVE_IDLE_CLOSE_MS) {
 		if job.codex != nil do codex_server_close(job)
 		else if job.pi != nil do pi_close(job)
 		else do ask_job_close_stdin(job)
@@ -827,6 +827,7 @@ live_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bool {
 		return true
 	case "control_response":
 		r := sub(obj, "response")
+		if side_daemon_response(d, r) do return true // side_chat_daemon.odin
 		if strings.has_prefix(json_obj_str(r, "request_id", ""), "diri-init-") {
 			if cmds, is_arr := sub(r, "response")["commands"].(json.Array); is_arr && json_obj_str(r, "subtype", "") == "success" {
 				cmd_claude_commands(d, job, cmds) // agent_commands.odin

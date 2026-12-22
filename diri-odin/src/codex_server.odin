@@ -1506,6 +1506,23 @@ cx_error_is_limit :: proc(eo: json.Object) -> bool {
 	return is_s && (s == "usageLimitExceeded" || s == "rateLimitExceeded")
 }
 
+// Codex moved this turn to another model (codex-cli 0.172: `{threadId, turnId, fromModel, toModel,
+// reason}`, reason "highRiskCyberActivity"). The reply is then that model's: its logo tip, the
+// "Switched to" line and the transcript name it. The session keeps the model the person picked, so
+// the next turn asks for it again. A reroute of an earlier turn changes nothing.
+@(private = "file")
+cx_on_rerouted :: proc(d: ^Daemon, job: ^Daemon_Job, params: json.Object) {
+	r := job.codex
+	to := strings.trim_space(json_obj_str(params, "toModel", ""))
+	if len(to) == 0 do return
+	if tid := json_obj_str(params, "turnId", ""); len(tid) > 0 && len(r.turn_id) > 0 && tid != r.turn_id do return
+	_, msg := cx_turn_msg(d, job)
+	if msg == nil || msg.from_user || msg.model_id == to do return
+	delete(msg.model_id)
+	msg.model_id = strings.clone(to)
+	daemon_broadcast_state(d)
+}
+
 @(private = "file")
 cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params: json.Object) {
 	r := job.codex
@@ -1542,6 +1559,8 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 				daemon_broadcast_tool_detail(d, th.id, det)
 			}
 		}
+	case "model/rerouted":
+		cx_on_rerouted(d, job, params)
 	case "item/reasoning/summaryPartAdded":
 		cx_end_thought(r)
 	case "item/started":

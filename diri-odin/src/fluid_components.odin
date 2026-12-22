@@ -500,7 +500,7 @@ draw_ff_multiline_input :: proc(
 
 	if len(txt) == 0 && len(marked) == 0 {
 		field.scroll_y = 0
-		snap_caret := composer_smooth_sync_text(field, 0)
+		snap_caret := composer_smooth_sync_text(field, "", 0, false, focused)
 		_ = composer_smooth_scroll_y(field, 0.0, false)
 		line_box := Rect{r.x, r.y, r.w, line_h}
 		caret_local_y := (line_h - caret_h) * 0.5
@@ -520,7 +520,7 @@ draw_ff_multiline_input :: proc(
 		full, mark_end, sel_lo, sel_hi = privacy_redact_composer_display(full, mark_end, sel_lo, sel_hi, context.temp_allocator)
 		mark_start = mark_end
 	}
-	snap_caret := composer_smooth_sync_text(field, len(full))
+	snap_caret := composer_smooth_sync_text(field, full, mark_end, len(marked) > 0, focused)
 	scratch: [dynamic]Composer_Wrapped_Line
 	scratch.allocator = context.temp_allocator
 	avail_w := composer_wrap_w(r.w)
@@ -561,9 +561,11 @@ draw_ff_multiline_input :: proc(
 	caret_top := composer_rows_top(&rows, caret_line_idx)
 	caret_bot := caret_top + line_h
 	if caret_moved do field.stick_bottom = caret_full_pos == len(full) // whatever moved it: the end holds only while it is there
+	// A new width wraps the draft anew and moves the caret's line: a caret that was in view stays there.
+	refit := field == &g_app.composer_field && g_cq.caret_seen && g_cq.view != {r.w, r.h} && g_cq.hold == 0
 	if field.stick_bottom || max_scroll <= 0 {
 		field.scroll_y = max_scroll
-	} else if !caret_moved {
+	} else if !caret_moved && !refit {
 		if rows.n > 0 do composer_quotes_hold(&rows, &field.scroll_y, r.h, caret_top, caret_bot) // one was just opened or closed
 		field.scroll_y = clamp(field.scroll_y, 0.0, max_scroll)
 	} else {
@@ -577,6 +579,7 @@ draw_ff_multiline_input :: proc(
 	}
 	if field == &g_app.composer_field {
 		g_cq.hold = 0
+		g_cq.view = {r.w, r.h}
 		g_cq.caret_seen = caret_top >= field.scroll_y - 0.5 && caret_bot <= field.scroll_y + r.h + 0.5
 	}
 	shown_scroll_y := composer_smooth_scroll_y(field, max_scroll, caret_moved)
@@ -624,9 +627,11 @@ draw_ff_multiline_input :: proc(
 		// Render prefix text, optional IME marked text with underline, and suffix text
 		end_x := r.x
 		if len(marked) == 0 {
+			q0 := dl.count
 			if len(seg) > 0 && !composer_draw_line_with_mentions(dl, field, full, ln.start, ln.end, end_x, line_box, pt, th.text, th) { // mention_tokens.odin
 				end_x += draw_text_centered_y(dl, seg, end_x, line_box, pt, th.text, .Regular)
 			}
+			composer_smooth_line_reveals(dl, q0, field, full, ln.start, ln.end, r.x, pt)
 		} else {
 			// Prefix before IME marked range
 			if ln.start < mark_start {

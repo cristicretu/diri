@@ -21,6 +21,8 @@
 #              still active; then, as Codex does, starts the next turn itself: "Step two.", goal complete
 #   goal_stop  waits for the goal, streams "Working", waits for turn/interrupt
 #   goal_off   refuses thread/goal/set (goals turned off), then replies "Plain."
+#   reroute    a model/rerouted for another turn (ignored), then the real one to gpt-6.2-sol
+#              (shape recorded from codex-cli 0.172), then "Rerouted."
 #   anything else  replies with that text
 # collaborationMode/list answers with 0.172's presets. thread/prepareApprovedPlan answers
 # "Implement the plan." for the thread just started, or refuses a plan that says REFUSE.
@@ -355,6 +357,13 @@ def run_guardian_steer():
     complete()
 
 
+def run_reroute():
+    note("model/rerouted", turnId="turn-0", fromModel="gpt-6.3-astra", toModel="gpt-old", reason="highRiskCyberActivity")
+    note("model/rerouted", turnId=turn_id(), fromModel="gpt-6.3-astra", toModel="gpt-6.2-sol", reason="highRiskCyberActivity")
+    message("m0", "Rerouted.")
+    complete()
+
+
 def run_turn(text, mode=None):
     state["turn"] += 1
     note("turn/started", turn={"id": turn_id(), "items": [], "status": "inProgress"})
@@ -387,6 +396,8 @@ def run_turn(text, mode=None):
     elif text == "Approved. Try it again.":
         run_rm()
         complete()
+    elif text == "reroute":
+        run_reroute()
     else:
         message("m0", "Got: " + text.splitlines()[-1])
         complete()
