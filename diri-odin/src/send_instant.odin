@@ -58,6 +58,7 @@ Provisional_Send :: struct {
 	perm:         Perm_Mode, // the ⌘T mode pick, sent as the chat's own (approvals_ui.odin)
 	error_dismissed: bool,   // the failure was read and closed (chat_error_card.odin)
 	code_mode:    bool,      // the picker's Code Mode pick, sent with the first prompt (code_mode.odin)
+	claude_modes: Claude_Modes, // its Ultracode and Fast picks (claude_modes.odin)
 	wt_failed:    bool,      // its worktree couldn't be made; the next try makes it first
 	wt_base:      string,    // the branch that worktree starts from
 	wt_why:       string,    // git's reason
@@ -140,6 +141,7 @@ si_make_thread :: proc(p: ^Provisional_Send) -> Store_Thread {
 		origin     = strings.clone(p.remote.origin),
 		perm_mode  = p.perm,
 		code_mode  = p.code_mode,
+		claude_modes = p.claude_modes,
 	}
 	um := Store_Message{from_user = true, model_id = strings.clone(p.model_id), text = strings.clone(p.prompt)}
 	for a in p.attachments do append(&um.attachments, strings.clone(a))
@@ -238,7 +240,9 @@ send_instant_begin :: proc(c: ^Daemon_Client, group: int, model_id, prompt, cwd:
 		created_unix = diri_now_unix(),
 		perm         = g_perm_ui.draft, // approvals_ui.odin
 		code_mode    = g_code_mode_draft, // code_mode.odin
+		claude_modes = g_claude_modes_draft,
 	}
+	g_claude_modes_draft = {} // for that chat only
 	for a in attachments do append(&p.attachments, strings.clone(a))
 	// On disk at Enter, before the session shows or the daemon hears of it (thread_journal.odin).
 	p.jid = journal_new_jid()

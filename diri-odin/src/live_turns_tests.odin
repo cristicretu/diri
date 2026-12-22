@@ -253,6 +253,53 @@ test_live_claude_resume_after_stop :: proc(t: ^testing.T) {
 	testing.expect(t, l.d.jobs[0].stdin_fd <= 0)
 }
 
+// What fills the context is asked as the reply ends, before stdin closes, and read from the answer.
+@(test)
+test_live_claude_context_breakdown :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	th, job := live_test_begin(&l)
+	defer live_test_end(&l)
+	job.live.auto_compact = 200_000
+	feed(&l, `{"type":"system","subtype":"init","session_id":"s1"}`, replay("m-one"),
+		`{"type":"assistant","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":2,"cache_creation_input_tokens":4138,"cache_read_input_tokens":27816,"output_tokens":8}},"parent_tool_use_id":null}`)
+	testing.expect_value(t, th.ctx_used_tokens, i64(31964))
+	_ = live_test_written(&l)
+
+	// Opened while it works.
+	v, _ := json.parse_string(`{"op":"context_ask","thread_id":"t-live"}`, allocator = context.temp_allocator)
+	ctx_daemon_handle_ask(&l.d, v.(json.Object))
+	testing.expect(t, strings.contains(live_test_written(&l), `"subtype":"get_context_usage","detail":"summary"`))
+
+	feed(&l, `{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"s1","modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}`)
+	testing.expect(t, strings.contains(live_test_written(&l), `"subtype":"get_context_usage"`), "asked as the reply ends")
+	testing.expect(t, job.stdin_fd <= 0, "and its stdin is closed as before")
+	testing.expect_value(t, th.ctx_window_tokens, i64(1_000_000)) // all that is known until the answer
+
+	feed(&l, fmt.tprintf(`{{"type":"control_response","response":{{"subtype":"success","request_id":"diri-context-9","response":%s}}}}`, CTX_TEST_ANSWER))
+	testing.expect_value(t, th.ctx_used_tokens, i64(31956))
+	testing.expect_value(t, th.ctx_window_tokens, i64(200_000))
+	b, ok := ctx_breakdown_read(th.ctx_parts)
+	testing.expect(t, ok)
+	testing.expect_value(t, b.asked, i64(200_000))
+	testing.expect(t, !strings.contains(th.messages[1].text, "categories"), "it is not reply text")
+
+	// The next result's whole-model window doesn't undo it.
+	daemon_usage_on_line(&l.d, th, .Claude, `{"type":"result","modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}`)
+	testing.expect_value(t, th.ctx_window_tokens, i64(200_000))
+
+	// Another model: its numbers are not known yet.
+	daemon_usage_on_line(&l.d, th, .Claude, `{"type":"assistant","message":{"model":"claude-haiku-5-5","usage":{"input_tokens":50}},"parent_tool_use_id":null}`)
+	testing.expect_value(t, th.ctx_parts, "")
+	testing.expect_value(t, th.ctx_window_tokens, i64(0))
+
+	// A Claude Code without the request says so; the meter goes on as before.
+	feed(&l, `{"type":"control_response","response":{"subtype":"error","request_id":"diri-context-10","error":"Unsupported control request subtype: get_context_usage"}}`)
+	testing.expect_value(t, th.ctx_parts, "")
+	testing.expect_value(t, th.ctx_used_tokens, i64(50))
+	testing.expect_value(t, th.last_error, "")
+}
+
 @(test)
 test_live_handoff_roundtrip :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
@@ -266,6 +313,7 @@ test_live_handoff_roundtrip :: proc(t: ^testing.T) {
 	_ = daemon_submit(&l.d, 0, model_spec_by_id("claude-opus-5-5"), "two \"quoted\"", "", nil)
 	job = &l.d.jobs[0]
 	job.live.msgs[1].no_resend = true
+	job.live.modes = {.Fast} // claude_modes.odin
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"x":1`)
 	live_handoff_write(&sb, job)
@@ -279,6 +327,7 @@ test_live_handoff_roundtrip :: proc(t: ^testing.T) {
 	testing.expect(t, back.live.msgs[0].taken && !back.live.msgs[1].taken && back.live.msgs[1].no_resend)
 	testing.expect_value(t, back.live.msgs[1].key, job.live.msgs[1].key)
 	testing.expect_value(t, back.live.msgs[1].idx, 3)
+	testing.expect_value(t, back.live.modes, Claude_Modes{.Fast})
 	testing.expect(t, back.live.ready && back.live.fresh && !back.live.idle && back.live.bg == 1 && back.live.way == .Claude_Stdin)
 	// A job written by an older build: it ends with its turn, and is never mistaken for an idle one.
 	old: Daemon_Job
@@ -922,6 +971,7 @@ test_relay_held_after_stop :: proc(t: ^testing.T) {
 	feed(&l, ..started[:])
 	feed(&l, says("On it."), TURN_OVER)
 	d.state.threads[0].relay_held = true // what Stop leaves (daemon_stop_thread)
+	_ = live_test_written(&l) // what fills the context is asked as a reply ends (context_usage.odin)
 
 	post_relay(d, "Done: 3 files.")
 	daemon_relay_pump(d)

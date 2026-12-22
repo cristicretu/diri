@@ -77,6 +77,8 @@ draw_usage_limits_section :: proc(dl: ^Draw_List, popup: Rect, y: f32, th: ^Them
 
 Ctx_Meter_State :: struct {
 	r:        Rect,
+	tid:      [64]u8, // whose it is: panes beside this one have theirs
+	tid_len:  int,
 	text_buf: [64]u8,
 	text_len: int,
 }
@@ -95,8 +97,14 @@ ctx_meter_w :: proc(t: ^Store_Thread) -> f32 {
 	return (t.ctx_window_tokens > 0 ? 18.0 + 6.0 : 0.0) + tw
 }
 
-// Draws the meter in the slot the composer footer gave it (composer_footer.odin).
-draw_context_meter :: proc(dl: ^Draw_List, r: Rect, t: ^Store_Thread, th: ^Theme) {
+ctx_meter_hit :: proc() -> Rect {
+	r := g_ctx_meter.r
+	return Rect{r.x - 5, r.y, r.w + 10, r.h}
+}
+
+// Draws the meter in the slot the composer footer gave it (composer_footer.odin). In a Claude chat a
+// press opens what fills it (context_popover.odin).
+draw_context_meter :: proc(dl: ^Draw_List, r: Rect, t: ^Store_Thread, th: ^Theme, mx: f32 = -1e6, my: f32 = -1e6, blocked := false) {
 	if r.w <= 0 || t == nil || t.ctx_used_tokens <= 0 do return
 	sbuf: [24]u8
 	short := limits_ctx_short(sbuf[:], t.ctx_used_tokens, t.ctx_window_tokens)
@@ -107,6 +115,10 @@ draw_context_meter :: proc(dl: ^Draw_List, r: Rect, t: ^Store_Thread, th: ^Theme
 	x := r.x
 	frac: f32 = has_window ? min(1.0, f32(t.ctx_used_tokens) / f32(t.ctx_window_tokens)) : 0
 	col := frac >= 0.85 ? th.status_waiting : th.text_muted
+	g_ctx_meter.r = r
+	g_ctx_meter.tid_len = copy(g_ctx_meter.tid[:], t.id)
+	opened := g_ctx_pop.open && t.id == string(g_ctx_pop.tid[:g_ctx_pop.tid_len])
+	if frac < 0.85 && ctx_pop_offers(t) && (opened || !blocked && rect_contains(ctx_meter_hit(), mx, my)) do col = th.text
 	if has_window {
 		track := Rect{x, r.y + r.h * 0.5 - 1.5, track_w, 3.0}
 		draw_rect(dl, track, th.border, 1.5)
@@ -114,7 +126,6 @@ draw_context_meter :: proc(dl: ^Draw_List, r: Rect, t: ^Store_Thread, th: ^Theme
 		x += track_w + 6.0
 	}
 	draw_text_ellipsized(dl, short, x, r, tw + 2.0, 11.0, col, .Mono)
-	g_ctx_meter.r = r
 	g_ctx_meter.text_len = len(limits_ctx_long(g_ctx_meter.text_buf[:], t.ctx_used_tokens, t.ctx_window_tokens))
 }
 
@@ -123,7 +134,7 @@ draw_context_meter :: proc(dl: ^Draw_List, r: Rect, t: ^Store_Thread, th: ^Theme
 limits_ctx_meter_tooltip :: proc(mx, my: f32, blocked: bool) {
 	r := g_ctx_meter.r
 	g_ctx_meter.r = {}
-	if blocked || r.w <= 0 || g_ctx_meter.text_len == 0 do return
+	if blocked || g_ctx_pop.open || r.w <= 0 || g_ctx_meter.text_len == 0 do return
 	if !rect_contains(r, mx, my) do return
 	tip_hov(true, r, string(g_ctx_meter.text_buf[:g_ctx_meter.text_len]))
 }

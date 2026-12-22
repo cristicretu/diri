@@ -2564,9 +2564,9 @@ mini_chat :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics,
 		_, _, mode_r, _ := draw_ff_input_message(dl, comp, field, tr(app.locale, .Reply_Placeholder), model_trigger_label(spec), spec.logo_id, live_running, true, false, 1, th, app.size_tier, -1e6, -1e6, true, &ime, nil, nil, &app.voice, &voice_hit, chip = model_chip(spec))
 		g_caret_hidden = caret_was
 		// The footer notes where its controls are, for clicks; a miniature's aren't clickable.
-		chip_r, chip_x_r, ctrl_r := g_sched_ui.chip_r, g_sched_ui.chip_x_r, g_perm_ui.ctrl_r
+		chip_r, chip_x_r, ctrl_r, meter := g_sched_ui.chip_r, g_sched_ui.chip_x_r, g_perm_ui.ctrl_r, g_ctx_meter
 		composer_footer_draw(dl, app, mode_r, comp, live, false, spec.provider, th, -1e6, -1e6, true)
-		g_sched_ui.chip_r, g_sched_ui.chip_x_r, g_perm_ui.ctrl_r = chip_r, chip_x_r, ctrl_r
+		g_sched_ui.chip_r, g_sched_ui.chip_x_r, g_perm_ui.ctrl_r, g_ctx_meter = chip_r, chip_x_r, ctrl_r, meter
 		if can_cache_comp {
 			if c.comp_quads == nil do c.comp_quads = make([dynamic]Quad, 0, int(dl.count - q0), runtime.heap_allocator())
 			clear(&c.comp_quads)

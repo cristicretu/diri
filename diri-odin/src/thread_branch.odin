@@ -67,6 +67,7 @@ store_thread_branch_clone :: proc(src: ^Store_Thread, keep: int, new_id, title: 
 		code_mode  = src.code_mode, // a branch keeps how Claude works (code_mode.odin)
 		claude_style   = strings.clone(src.claude_style),
 		claude_sandbox = src.claude_sandbox,
+		claude_modes = src.claude_modes,
 	}
 	for i in 0 ..< k do append(&t.messages, store_message_clone(&src.messages[i]))
 	if sid := fork_native_sid(src, k); len(sid) > 0 {

@@ -579,6 +579,7 @@ build_provider_argv :: proc(
 			append(&argv, cstring("--effort"))
 			append(&argv, strings.clone_to_cstring(effort_wire(spec.effort), allocator))
 		}
+		auto_compact_append_args(&argv, cl.auto_compact, extra_args, allocator)
 		if len(sid) > 0 {
 			append(&argv, cstring("--resume"))
 			append(&argv, strings.clone_to_cstring(sid, allocator))
@@ -589,7 +590,9 @@ build_provider_argv :: proc(
 		append(&argv, cstring("--disallowedTools"))
 		append(&argv, cstring(CLAUDE_CHAT_NO_TOOLS))
 		append_unique_attachment_dirs(&argv, attachments, allocator)
-		for ea in claude_settings_args(extra_args, cl, code_mode) {
+		launch := cl
+		launch.modes = spec.modes // claude_modes.odin
+		for ea in claude_settings_args(extra_args, launch, code_mode) {
 			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
 		}
 		for pa in perm_mode_args(.Claude, perm) do append(&argv, strings.clone_to_cstring(pa, allocator))

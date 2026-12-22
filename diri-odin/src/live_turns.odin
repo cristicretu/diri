@@ -101,6 +101,7 @@ Live :: struct {
 	closed_ms: i64,  // since when its stdin is closed and it has said nothing
 	replay_ms: i64,  // until when `replay` messages are waited for
 	effort:    Effort_Level,
+	modes:     Claude_Modes, // what the process was last told (claude_modes.odin)
 	seq:       int,
 	msgs:      [dynamic]Live_Msg,
 	tools:     [dynamic]string, // the main agent's open tool calls (Claude)
@@ -109,6 +110,7 @@ Live :: struct {
 	await_suggestion: bool, // Claude sent a successful result for this turn
 	suggestion: string, // pending until the reply is delivered
 	steer_was: bool, // last `steer_ok` the apps were told
+	auto_compact: i64, // Claude: the threshold its process was started with, 0 = Auto (context_usage.odin)
 }
 
 live_now_ms :: proc() -> i64 {
@@ -152,6 +154,7 @@ live_set_remove :: proc(set: ^[dynamic]string, id: string) {
 live_begin :: proc(job: ^Daemon_Job, key: string, spec: Model_Spec) {
 	job.live.way = steer_way(job.provider, job.model_id, len(job.remote_host) > 0)
 	job.live.effort = spec.effort
+	job.live.modes = spec.modes
 	append(&job.live.msgs, Live_Msg{key = strings.clone(key), idx = job.msg_idx, model = strings.clone(job.model_id), effort = spec.effort})
 }
 
@@ -390,7 +393,7 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 	}
 
 	was_busy := live_unread(job) > 0 || !l.idle
-	launch_spec := model_resolve_for_launch(spec)
+	launch_spec := claude_modes_spec(model_resolve_for_launch(spec), th) // claude_modes.odin
 	m := Live_Msg{model = strings.clone(launch_spec.id), effort = launch_spec.effort, no_resend = no_resend && was_busy}
 	sent := false
 	switch l.way {
@@ -743,6 +746,20 @@ live_claude_ask_commands :: proc(job: ^Daemon_Job) -> bool {
 	return live_control(job, "init", `{"subtype":"initialize"}`)
 }
 
+// Asks what fills the context (context_usage.odin); its answer is a control_response.
+live_claude_ask_context :: proc(job: ^Daemon_Job) -> bool {
+	if job.live.way != .Claude_Stdin || job.stdin_fd <= 0 || job.exited || job.drain_only do return false
+	return live_control(job, "context", `{"subtype":"get_context_usage","detail":"summary"}`)
+}
+
+// Tells the running process when the chat's Ultracode or Fast changed.
+live_claude_modes :: proc(job: ^Daemon_Job, modes: Claude_Modes) -> bool {
+	if modes == job.live.modes do return true
+	live_control(job, "modes", claude_modes_request(modes)) or_return
+	job.live.modes = modes
+	return true
+}
+
 @(private = "file")
 live_claude_write :: proc(job: ^Daemon_Job, spec: Model_Spec, prompt, key: string) -> bool {
 	l := &job.live
@@ -756,6 +773,7 @@ live_claude_write :: proc(job: ^Daemon_Job, spec: Model_Spec, prompt, key: strin
 	if spec.effort != l.effort && spec.effort != .Default {
 		live_control(job, "effort", fmt.tprintf(`{{"subtype":"apply_flag_settings","settings":{{"effortLevel":"%s"}}}}`, effort_wire(spec.effort))) or_return
 	}
+	live_claude_modes(job, spec.modes) or_return
 	in_tool := !l.idle && len(l.tools) > 0
 	ask_job_write(job, ask_claude_user_message(prompt, key, l.idle || in_tool ? "" : "now")) or_return
 	if in_tool {
@@ -815,6 +833,10 @@ live_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bool {
 			}
 			return true
 		}
+		if strings.has_prefix(json_obj_str(r, "request_id", ""), "diri-context-") {
+			ctx_daemon_reply(d, job, r)
+			return true
+		}
 		if json_obj_str(r, "subtype", "") == "error" && strings.has_prefix(json_obj_str(r, "request_id", ""), "diri-model-") {
 			if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 {
 				th := &d.state.threads[tidx]
@@ -849,6 +871,7 @@ live_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bool {
 		if !l.ready && json_obj_str(sub(obj, "origin"), "kind", "") == "task-notification" && (l.replay_ms == 0 || json_obj_int(obj, "num_turns", 1) == 0) do return true
 		uuids, _ := obj["user_message_uuids"].(json.Array)
 		for v in uuids do if s, is_s := v.(json.String); is_s do _ = live_taken(d, job, s)
+		claude_modes_result(d, job, obj) // claude_modes.odin
 		l.await_suggestion = l.suggest && !job.stopped_by_user && !job.limit.hit && live_unread(job) == 0 &&
 		                     json_obj_str(obj, "subtype", "") == "success" && !json_obj_bool(obj, "is_error", false) &&
 		                     json_obj_str(sub(obj, "origin"), "kind", "") != "task-notification"
@@ -941,11 +964,12 @@ live_claude_turn_over :: proc(d: ^Daemon, job: ^Daemon_Job) {
 live_handoff_write :: proc(sb: ^strings.Builder, job: ^Daemon_Job) {
 	l := &job.live
 	if l.way == .None && len(l.msgs) == 0 do return
-	fmt.sbprintf(sb, `,"live":{{"way":%d,"ready":%v,"idle":%v,"fresh":%v,"turn_ended":%v,"drain":%v,"want_bg":%v,"bg":%d,"saw_sub":%v,"effort":%d,"seq":%d,"msgs":`,
-		int(l.way), l.ready, l.idle, l.fresh, l.turn_ended, l.drain, l.want_bg, l.bg, l.saw_sub, int(l.effort), l.seq)
+	fmt.sbprintf(sb, `,"live":{{"way":%d,"ready":%v,"idle":%v,"fresh":%v,"turn_ended":%v,"drain":%v,"want_bg":%v,"bg":%d,"saw_sub":%v,"effort":%d,"modes":%d,"seq":%d,"msgs":`,
+		int(l.way), l.ready, l.idle, l.fresh, l.turn_ended, l.drain, l.want_bg, l.bg, l.saw_sub, int(l.effort), transmute(u8)l.modes, l.seq)
 	live_write_msgs(sb, job)
 	strings.write_string(sb, `,"commands":`)
 	json_write_str(sb, l.commands)
+	if l.auto_compact > 0 do fmt.sbprintf(sb, `,"auto_compact":%d`, l.auto_compact)
 	list :: proc(sb: ^strings.Builder, name: string, set: []string) {
 		fmt.sbprintf(sb, `,"%s":[`, name)
 		for s, i in set {
@@ -1007,6 +1031,7 @@ live_remote_adopt :: proc(job: ^Daemon_Job, th: ^Store_Thread, o: json.Object) {
 	if len(l.msgs) == 0 do return
 	l.way = steer_way(job.provider, job.model_id, true)
 	l.effort = l.msgs[0].effort
+	l.modes = th.claude_modes
 	l.replay_ms = live_now_ms() + LIVE_REPLAY_MS
 }
 
@@ -1017,6 +1042,7 @@ live_handoff_read :: proc(o: json.Object, job: ^Daemon_Job) {
 	l := &job.live
 	l.way = Steer_Way(clamp(json_obj_int(a, "way", 0), 0, int(max(Steer_Way))))
 	l.effort = Effort_Level(clamp(json_obj_int(a, "effort", 0), 0, int(max(Effort_Level))))
+	l.modes = transmute(Claude_Modes)u8(json_obj_int(a, "modes", 0) & 3)
 	l.ready = json_obj_bool(a, "ready", false)
 	l.idle = json_obj_bool(a, "idle", false)
 	l.fresh = json_obj_bool(a, "fresh", false)
@@ -1027,6 +1053,7 @@ live_handoff_read :: proc(o: json.Object, job: ^Daemon_Job) {
 	l.bg = json_obj_int(a, "bg", 0)
 	l.commands = strings.clone(json_obj_str(a, "commands", ""))
 	l.seq = json_obj_int(a, "seq", 0)
+	l.auto_compact = json_obj_i64(a, "auto_compact", 0)
 	live_read_msgs(a, job)
 	tools, _ := a["tools"].(json.Array)
 	for v in tools do if s, is_s := v.(json.String); is_s do append(&l.tools, strings.clone(s))

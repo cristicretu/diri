@@ -452,8 +452,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 	case "context":
 		if ti := store_find_thread(&c.state, json_obj_str(obj, "thread_id", "")); ti >= 0 {
 			th := &c.state.threads[ti]
-			th.ctx_used_tokens = json_obj_i64(obj, "used", 0)
-			th.ctx_window_tokens = json_obj_i64(obj, "window", 0)
+			ctx_client_apply(th, obj) // context_usage.odin
 			c.dirty_version += 1
 			return true
 		}
@@ -688,6 +687,7 @@ daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_id
 	remote_chat_target_write(&sb, remote)
 	perm_ui_write_send(&sb, c, thread_id) // approvals_ui.odin: mode picked on the home composer
 	code_mode_write_send(&sb, c, thread_id) // code_mode.odin
+	claude_modes_write_send(&sb, c, thread_id) // claude_modes.odin
 	if len(approved_plan) > 0 { // the plan card's approval (codex_server_approve_plan)
 		strings.write_string(&sb, ",\"approved_plan\":")
 		json_write_str(&sb, approved_plan)

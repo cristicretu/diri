@@ -33,6 +33,7 @@ Agent_Default_Entry :: struct {
 	env_vars:      string, // KEY=VALUE pairs injected into spawned agent processes
 	output_style:  string, // Claude only (claude_cli.odin); "" = Claude Code's own setting
 	sandbox:       Claude_Sandbox, // Claude only: for sessions started from now on
+	auto_compact:  i64, // Claude: tokens to compact at, 0 = Auto (context_usage.odin)
 }
 
 Agent_Env_Pair :: struct {
@@ -160,12 +161,19 @@ provider_supported_efforts :: proc(p: Agent_Provider) -> Effort_Set {
 	return out
 }
 
+// The same for what its models support: a CLI ignores what its default model can't do.
+@(private = "file")
+provider_supports :: proc(p: Agent_Provider) -> (out: Model_Supports) {
+	for m in model_catalog_slice() do if m.provider == p do out |= m.supports
+	return
+}
+
 // Spec for a provider's "(default)" entry: inherits the agent's Settings default model, or the CLI default.
 model_cli_default_spec :: proc(p: Agent_Provider) -> Model_Spec {
 	eff := provider_supported_efforts(p)
 	switch p {
 	case .Claude:
-		return Model_Spec{id = CLAUDE_DEFAULT_MODEL_ID, label = "Claude Code (default)", short = "Claude", provider = .Claude, logo_id = .Claude, efforts = eff}
+		return Model_Spec{id = CLAUDE_DEFAULT_MODEL_ID, label = "Claude Code (default)", short = "Claude", provider = .Claude, logo_id = .Claude, efforts = eff, supports = provider_supports(p)}
 	case .Codex:
 		return Model_Spec{id = CODEX_DEFAULT_MODEL_ID, label = "Codex (default)", short = "Codex", provider = .Codex, logo_id = .Codex, efforts = eff}
 	case .Gemini:
@@ -250,6 +258,7 @@ agent_defaults_decode_unlocked :: proc(text: string) {
 		agent_def_set_field(&g_agent_def[p].extra_args, ea)
 		agent_def_set_field(&g_agent_def[p].binary_path, bp)
 		agent_def_set_field(&g_agent_def[p].env_vars, ev)
+		g_agent_def[p].auto_compact = auto_compact_clean(json_obj_i64(po, "auto_compact", 0))
 		if p == .Claude {
 			agent_def_set_field(&g_agent_def[p].output_style, strings.trim_space(json_obj_str(po, "output_style", "")))
 			g_agent_def[p].sandbox = claude_sandbox_parse(json_obj_str(po, "sandbox", ""))
@@ -278,7 +287,7 @@ agent_defaults_encode_unlocked :: proc(allocator := context.temp_allocator) -> s
 	first := true
 	for p in ([4]Agent_Provider{.Claude, .Codex, .Gemini, .Grok}) {
 		e := g_agent_def[p]
-		if !e.disabled && len(e.default_model) == 0 && len(e.extra_args) == 0 && len(e.binary_path) == 0 && len(e.env_vars) == 0 && len(e.output_style) == 0 && e.sandbox == .Off do continue
+		if !e.disabled && len(e.default_model) == 0 && len(e.extra_args) == 0 && len(e.binary_path) == 0 && len(e.env_vars) == 0 && len(e.output_style) == 0 && e.sandbox == .Off && e.auto_compact == 0 do continue
 		if !first do strings.write_byte(&sb, ',')
 		first = false
 		json_write_str(&sb, provider_name(p))
@@ -322,6 +331,11 @@ agent_defaults_encode_unlocked :: proc(allocator := context.temp_allocator) -> s
 			if !pf do strings.write_byte(&sb, ',')
 			strings.write_string(&sb, `"sandbox":`)
 			json_write_str(&sb, claude_sandbox_wire(e.sandbox))
+			pf = false
+		}
+		if e.auto_compact > 0 {
+			if !pf do strings.write_byte(&sb, ',')
+			fmt.sbprintf(&sb, `"auto_compact":%d`, e.auto_compact)
 		}
 		strings.write_byte(&sb, '}')
 	}
@@ -357,6 +371,7 @@ agent_defaults_reload :: proc() {
 			agent_def_set_field(&g_agent_def[p].extra_args, "")
 			agent_def_set_field(&g_agent_def[p].binary_path, "")
 			agent_def_set_field(&g_agent_def[p].env_vars, "")
+			g_agent_def[p].auto_compact = 0
 			agent_def_set_field(&g_agent_def[p].output_style, "")
 			g_agent_def[p].sandbox = .Off
 		}
@@ -385,6 +400,7 @@ agent_defaults_reset_test :: proc() {
 			agent_def_set_field(&g_agent_def[p].extra_args, "")
 			agent_def_set_field(&g_agent_def[p].binary_path, "")
 			agent_def_set_field(&g_agent_def[p].env_vars, "")
+			g_agent_def[p].auto_compact = 0
 			agent_def_set_field(&g_agent_def[p].output_style, "")
 			g_agent_def[p].sandbox = .Off
 			delete(g_agent_diag[p].path, runtime.heap_allocator())
@@ -426,6 +442,27 @@ agent_defaults_set_model :: proc(p: Agent_Provider, model_id: string) {
 	if model_is_cli_default(m) do m = ""
 	if g_agent_def[p].default_model == m do return
 	agent_def_set_field(&g_agent_def[p].default_model, m)
+	agent_defaults_save_unlocked()
+}
+
+agent_defaults_auto_compact :: proc(p: Agent_Provider) -> i64 {
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	return p == .Claude ? g_agent_def[p].auto_compact : 0
+}
+
+agent_defaults_set_auto_compact :: proc(p: Agent_Provider, tokens: i64) {
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	n := auto_compact_clean(tokens)
+	if p != .Claude || g_agent_def[p].auto_compact == n do return
+	g_agent_def[p].auto_compact = n
 	agent_defaults_save_unlocked()
 }
 
@@ -923,6 +960,7 @@ agent_defaults_snapshot_json :: proc(allocator: mem.Allocator = context.temp_all
 			json_write_str(&sb, pair.key)
 		}
 		strings.write_byte(&sb, ']')
+		if ac := agent_defaults_auto_compact(p); ac > 0 do fmt.sbprintf(&sb, `,"auto_compact":%d`, ac)
 		if p == .Claude {
 			style, sandbox := agent_defaults_claude()
 			strings.write_string(&sb, `,"output_style":`)
@@ -1008,6 +1046,9 @@ agent_defaults_daemon_handle_op :: proc(op: string, obj: json.Object, allocator 
 	}
 	if _, has_bp := obj["binary_path"]; has_bp {
 		agent_defaults_set_binary_path(prov, json_obj_str(obj, "binary_path", ""))
+	}
+	if _, has_ac := obj["auto_compact"]; has_ac {
+		agent_defaults_set_auto_compact(prov, json_obj_i64(obj, "auto_compact", 0))
 	}
 	if _, has_ev := obj["env_vars"]; has_ev {
 		agent_defaults_set_env_vars(prov, json_obj_str(obj, "env_vars", ""))

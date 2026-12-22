@@ -28,6 +28,8 @@ Model_Spec :: struct {
 	efforts:  Effort_Set,   // reasoning levels the CLI reports for this model (empty = none)
 	default_effort: Effort_Level, // level the plain ID runs at (agy effort variants), else Default
 	effort:   Effort_Level, // requested level for a run (set per send; catalog entries keep Default)
+	supports: Model_Supports, // what else the CLI reports for this model (claude_modes.odin)
+	modes:    Claude_Modes,   // requested for a run, like effort
 	more:           bool, // under "More models" in the pickers (model_catalog.odin)
 }
 
@@ -375,6 +377,7 @@ Store_Thread :: struct {
 	ctx_used_tokens:         i64,
 	ctx_window_tokens:       i64,
 	ctx_model:               string,
+	ctx_parts:               string, // what fills it, as Claude last said (context_usage.odin)
 	// Chat on a host (remote_chat.odin): ssh target, host-side checkout ("" = the host finds
 	// the clone of `origin` under $HOME)
 	host:                    string,
@@ -394,6 +397,8 @@ Store_Thread :: struct {
 	acp_sid:                 string, // that agent's ACP sessionId, for session/load
 	perm_mode:               Perm_Mode,             // approvals.odin; Unset = project default
 	code_mode:               bool,                  // Claude Code Mode, fixed once its session starts (code_mode.odin)
+	claude_modes:            Claude_Modes,          // Ultracode and Fast, from the next message (claude_modes.odin)
+	fast_off:                Fast_Off,              // why Claude turned Fast off
 	claude_style:            string,                // the output style and
 	claude_sandbox:          Claude_Sandbox,        // sandbox its Claude session started with (claude_cli.odin)
 	tool_approvals:          [dynamic]Tool_Approval, // queued permission requests (approvals.odin)
@@ -497,6 +502,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.event_thread_key)
 	delete(t.taint_source)
 	delete(t.ctx_model)
+	delete(t.ctx_parts)
 	delete(t.host)
 	delete(t.remote_cwd)
 	delete(t.origin)
@@ -866,6 +872,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			fmt.sbprintf(sb, ",\"ctx_used\":%d,\"ctx_window\":%d", t.ctx_used_tokens, t.ctx_window_tokens)
 			strings.write_string(sb, ",\"ctx_model\":")
 			json_write_str(sb, t.ctx_model)
+			if len(t.ctx_parts) > 0 {
+				strings.write_string(sb, ",\"ctx_parts\":")
+				json_write_str(sb, t.ctx_parts)
+			}
 		}
 		if len(t.host) > 0 {
 			strings.write_string(sb, ",\"host\":")
@@ -910,6 +920,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		acp_write_thread_json(sb, &t) // acp_driver.odin
 		approvals_write_thread_json(sb, &t, for_clients)
 		code_mode_write_thread_json(sb, &t)
+		claude_modes_write_thread_json(sb, &t)
 		claude_launch_write_thread_json(sb, &t)
 		setup_cards_write_thread_json(sb, &t)
 		msg_from := state_tail_write(sb, &t, tail) // state_tail.odin
@@ -1245,6 +1256,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						ctx_used_tokens         = json_obj_i64(tobj, "ctx_used", 0),
 						ctx_window_tokens       = json_obj_i64(tobj, "ctx_window", 0),
 						ctx_model               = strings.clone(json_obj_str(tobj, "ctx_model", "")),
+						ctx_parts               = strings.clone(json_obj_str(tobj, "ctx_parts", "")),
 						host                    = strings.clone(json_obj_str(tobj, "host", "")),
 						remote_cwd              = strings.clone(json_obj_str(tobj, "remote_cwd", "")),
 						origin                  = strings.clone(json_obj_str(tobj, "origin", "")),
@@ -1266,6 +1278,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 					acp_parse_thread_json(tobj, &th) // acp_driver.odin
 					approvals_parse_thread_json(tobj, &th)
 					code_mode_parse_thread_json(tobj, &th)
+					claude_modes_parse_thread_json(tobj, &th)
 					claude_launch_parse_thread_json(tobj, &th)
 					setup_cards_parse_thread_json(tobj, &th)
 					state_tail_parse_thread(tobj, &th) // state_tail.odin
@@ -2290,6 +2303,7 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		case "ctx_used":                th.ctx_used_tokens, vok = sjp_val_i64(p, 0)
 		case "ctx_window":              th.ctx_window_tokens, vok = sjp_val_i64(p, 0)
 		case "ctx_model":               vok = sjp_val_str(p, &th.ctx_model)
+		case "ctx_parts":               vok = sjp_val_str(p, &th.ctx_parts)
 		case "host":                    vok = sjp_val_str(p, &th.host)
 		case "remote_cwd":              vok = sjp_val_str(p, &th.remote_cwd)
 		case "origin":                  vok = sjp_val_str(p, &th.origin)
@@ -2323,6 +2337,17 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		case "acp_sid":                 vok = sjp_val_str(p, &th.acp_sid)
 		// code_mode_parse_thread_json
 		case "code_mode":               th.code_mode, vok = sjp_val_bool(p, false)
+		// claude_modes_parse_thread_json
+		case "ultracode", "fast_mode":
+			on, bok := sjp_val_bool(p, false)
+			vok = bok
+			mode: Claude_Mode = key == "fast_mode" ? .Fast : .Ultracode
+			if on do th.claude_modes += {mode}
+			else do th.claude_modes -= {mode}
+		case "fast_off":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			th.fast_off = fast_off_parse(is_s ? s : "")
 		// claude_launch_parse_thread_json
 		case "claude_style":            vok = sjp_val_str(p, &th.claude_style)
 		case "claude_sandbox":
@@ -3199,6 +3224,7 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 		ctx_used_tokens        = 4200,
 		ctx_window_tokens      = 200000,
 		ctx_model              = strings.clone("claude-opus-5-5"),
+		ctx_parts              = strings.clone("total\t4200\t200000\t0\nused\tmessages\t4200\t0\tMessages"),
 		host                   = strings.clone("devbox"),
 		remote_cwd             = strings.clone("/home/u/api"),
 		origin                 = strings.clone("git@example:api.git"),
@@ -3209,6 +3235,8 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 		acp_sid                = strings.clone("asid-1"),
 		perm_mode              = .Plan,
 		code_mode              = true,
+		claude_modes           = {.Ultracode, .Fast},
+		fast_off               = .Credits,
 		claude_style           = strings.clone("Concise"),
 		claude_sandbox         = .Strict,
 		turn_by                = strings.clone("t-parent"),
