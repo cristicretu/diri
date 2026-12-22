@@ -809,6 +809,31 @@ Switching the daemon to another build with 500 agents writing: 66 ms, nothing lo
 | `--daemon-status` (ms) | 1,152 | 6.3 |
 | 70 MB of history | can't connect | opens in 16 ms (one run of 3) |
 
+## The usage scan at launch (2026-12-22)
+
+The totals behind "Today" come from 30 days of transcripts. Between scans the app read only what was new, but
+each launch started from nothing, and so did midnight and the daily price list. Measured on a copy of the
+owner's history: 14 GB on disk, 120,996 turns, 12 models, Apple M4 Max, other agents building.
+
+| | Before | After |
+|---|---|---|
+| Usage ready after a launch | 5.4 s (4.8 to 8.2, 5 runs); 8.3 and 10.5 s on the live folders | **0.07 s** (0.066 to 0.072, 5 runs) |
+| The first scan after midnight | as a launch | **0.04 to 0.23 s** on 27 of 30 days; the other 3 read everything |
+| Reading everything: the first launch of a build | 5.4 s | **3.1 s** (2.8 to 5.3, 5 runs) |
+
+- The scan's state is kept in `cache/usage-scan.bin` (2.1 MB for this history), written about once per 64 MB of new transcripts
+  (`src/usage_checkpoint.odin`). It has paths, model names, hashes and totals, no text.
+- Midnight moves the kept days along (`usage_inc_roll`). A new price list matters only if it changes a price
+  that was used.
+- Everything is read again for a new build, a changed price, a rewritten or deleted transcript, midnight
+  moving by other than whole days, more than 12 models, and when a reply that was written across a midnight
+  has its first day leave the window.
+- The rest is a faster search for a field in a long line (`index_fast`); it was a third of the scan's CPU.
+- The totals, days, hours and models equal a full scan at a launch and at each of 30 midnights in a row (`same_as_full`).
+
+`HOME=<a copy> diri-odin --bench usage --dir <scratch>` runs it. A repeat scan with nothing new takes 45 ms on
+a quiet Mac and was left alone.
+
 ## Reproduce
 
 All commands run from `diri-odin/`, headless, on synthetic state. Nothing touches

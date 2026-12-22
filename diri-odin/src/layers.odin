@@ -238,6 +238,7 @@ layer_on_peek :: proc(app: ^App_State, ev: Event) -> bool {
 // pointer was over the chat as it was last drawn (drawn_hits.odin).
 layers_open_event :: proc(app: ^App_State, ev: Event, drawn_y: f32) -> bool {
 	if zoom_thumb_event(app, ev, drawn_y) do return true // where layer_at allows it
+	if ivid_event(app, ev, drawn_y) do return true // inline_video.odin
 	if !layer_blocked(app, .Ring) && !ring_is_open() && ring_event(app, ev) do return true
 	if !layer_blocked(app, .Mru_Switcher) && !mru_is_open() && mru_event(app, ev) do return true
 	return !layer_blocked(app, .History) && !history_is_open() && history_event(app, ev)

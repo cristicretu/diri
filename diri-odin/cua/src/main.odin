@@ -152,16 +152,19 @@ main :: proc() {
 	skills: Skill_Engine
 	rec: Recorder_State
 	watches: Watch_Registry
+	repl: Repl_State
 	registry_init(&reg, mock_only = false)
 	session_manager_init(&sm, enable_overlay = true)
 	skills_init(&skills)
 	recorder_init(&rec)
 	watch_registry_init(&watches)
+	repl_init(&repl)
 	defer registry_destroy(&reg)
 	defer session_manager_destroy(&sm)
 	defer skills_destroy(&skills)
 	defer recorder_destroy(&rec)
 	defer watch_registry_destroy(&watches)
+	defer repl_destroy(&repl)
 	defer cua_hal_virtual_display_remove_all()
 	defer stream_shutdown_all()
 	defer cua_live_shm_shutdown()
@@ -173,7 +176,7 @@ main :: proc() {
 	// Default motor profile for this process; a per-call `motor` on cua_act overrides it.
 	cua_hal_set_motor(i32(parse_motor_mode(os.get_env(MOTOR_ENV, context.temp_allocator))))
 
-	ctx := Mcp_Context{reg = &reg, sm = &sm, skills = &skills, rec = &rec, watches = &watches}
+	ctx := Mcp_Context{reg = &reg, sm = &sm, skills = &skills, rec = &rec, watches = &watches, repl = &repl}
 	defer delete(ctx.last_surface)
 
 	switch cmd {

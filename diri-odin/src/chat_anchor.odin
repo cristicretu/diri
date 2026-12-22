@@ -295,7 +295,10 @@ chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^
 		e = chat_msg_height(app, live, mi, cl, grp_live, th)
 	}
 	g_code_wrap_text = code_wrap_text_key(live.id, &live.messages[mi]) // its wrapped code blocks (words_code.odin)
+	media := g_media
+	g_media = media_chat(live) // media_paths.odin
 	sub := anchor_sub(an, &live.messages[mi], e, cl.w, cl.reply_inset, cl.sm, th)
+	g_media = media
 	g_code_wrap_text = 0
 	to := y + sub - an.screen_y
 	// The end moves with what grew above, and is exact once the chat is drawn.

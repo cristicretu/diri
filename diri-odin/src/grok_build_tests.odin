@@ -281,7 +281,7 @@ test_grok_usage_billed_vs_estimated_and_limits :: proc(t: ^testing.T) {
 		// Turn without costUsdTicks -> estimated via LiteLLM list pricing.
 		`{"params":{"sessionId":"s1","_meta":{"agentTimestampMs":1776000300000},"update":{"sessionUpdate":"turn_completed","prompt_id":"p2","usage":{"inputTokens":10000,"outputTokens":2000,"modelUsage":{"claude-sonnet-4-6":{"inputTokens":10000,"outputTokens":2000}}}}}}` + "\n"
 
-	seen := make(map[u64]struct{}, 16, context.temp_allocator)
+	seen := make(Usage_Seen, 16, context.temp_allocator)
 	b: Usage_Bucket
 	usage_parse_grok_jsonl(jsonl, 0, &seen, &b, nil)
 	testing.expect(t, math.abs(b.billed_cost_usd - 0.25) < 0.0001, fmt.tprintf("billed=%f", b.billed_cost_usd))

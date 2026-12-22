@@ -6276,6 +6276,19 @@ int32_t diri_os_image_slot(
     if ([url_str hasPrefix:@"http://"] || [url_str hasPrefix:@"https://"]) {
         NSURL *nsurl = [NSURL URLWithString:url_str];
         if (!nsurl) { g_img_cache[slot].state = -1; return -1; }
+        if (drag_path_is_video(nsurl.path)) { // its first frame; only the parts needed are fetched
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                DecodedImage im = {0};
+                (void)diri_video_decode_poster(url_str.UTF8String, (float)IMG_ATLAS_MAX_W, (float)IMG_ATLAS_MAX_H,
+                                               &im.rgba, &im.pw, &im.ph, &im.nat_w, &im.nat_h);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    upload_decoded_image_to_slot(slot, nil, im);
+                    DiriMetalView *v = g_active_view;
+                    if (v) [v requestDataFrame];
+                });
+            });
+            return 0;
+        }
         NSURLRequest *req = image_request(nsurl);
         NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
             (void)resp;

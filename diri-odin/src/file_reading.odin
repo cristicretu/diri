@@ -23,9 +23,6 @@ g_fr: struct {
 	th:   Theme,
 }
 
-// The folder relative pictures are looked up in while a file is being drawn (words_md.odin).
-g_words_image_base: string
-
 fv_reading :: proc(d: ^File_Doc) -> bool {
 	return d != nil && d.kind == .Text && d.reading
 }
@@ -86,16 +83,11 @@ fr_sync :: proc(d: ^File_Doc) {
 	g_fr.doc, g_fr.ver = d, d.version
 }
 
-// A picture's address as the image loader takes it.
-words_image_src :: proc(url: string) -> string {
-	if len(g_words_image_base) == 0 || path_abs(url) || strings.contains(url, "://") || strings.has_prefix(url, "data:") do return url
-	return strings.concatenate({g_words_image_base, "/", strings.trim_prefix(url, "./")}, context.temp_allocator)
-}
-
 @(private = "file")
 fr_words :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, x, y, w, mx, my: f32, blocked: bool) -> f32 {
-	g_words_image_base = g_fr.base
-	defer g_words_image_base = ""
+	media := g_media
+	defer g_media = media
+	g_media = {cwds = {g_fr.base, ""}} // media_paths.odin
 	return words_layout_or_draw_metal(dl, g_fr.text, false, x, y, w, size_metrics(.Default), th, false,
 		tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, my, blocked, g_fr.wi, &g_fr.sel)
 }
@@ -139,7 +131,11 @@ fr_press :: proc(app: ^App_State, ev: Event) {
 	if lk, ok := fr_link_at(ev.x, ev.y); ok {
 		outside := ev.mods & MOD_CMD != 0
 		url := strings.clone(lk.url, context.temp_allocator)
-		if lk.image.w > 0 do url = strings.clone(words_image_src_in(url, g_fr.base), context.temp_allocator)
+		if lk.image.w > 0 && path_abs(url) { // a picture or a video, by its whole path
+			if outside do _ = file_open_external(url)
+			else do zoom_open_file(url, lk.image, false)
+			return
+		}
 		if strings.has_prefix(url, "#") do return // a heading of this file: nowhere to go yet
 		if !file_link_is_local(url) {
 			page_link_open(app, url, ev.mods, outside)
@@ -147,8 +143,7 @@ fr_press :: proc(app: ^App_State, ev: Event) {
 		}
 		// "other.md#part": the file.
 		if i := strings.index_byte(url, '#'); i > 0 do url = url[:i]
-		if lk.image.w > 0 && !outside do zoom_open_file(url, lk.image, false)
-		else do _ = file_link_open(app, url, g_fr.base, .None, act = outside ? .Default_App : .Open, from = Rect{})
+		_ = file_link_open(app, url, g_fr.base, .None, act = outside ? .Default_App : .Open, from = Rect{})
 		return
 	}
 	for wh in wi.wraps[:wi.wrap_count] do if rect_contains(wh.r, ev.x, ev.y) {
@@ -167,12 +162,6 @@ fr_press :: proc(app: ^App_State, ev: Event) {
 	case clicks >= 3: _ = words_select_line_at(wi, &g_fr.sel, ev.x, ev.y)
 	case:             words_sel_begin(&g_fr.sel, ev.x, ev.y, scroll_shown(&g_fv.scroll))
 	}
-}
-
-words_image_src_in :: proc(url, base: string) -> string {
-	g_words_image_base = base
-	defer g_words_image_base = ""
-	return words_image_src(url)
 }
 
 fr_drag :: proc(x, y: f32) -> bool {
@@ -243,7 +232,7 @@ fr_key :: proc(ev: Event) -> bool {
 // A right click on a link: its file's menu (file_open.odin).
 fr_ctx_file :: proc(x, y: f32) -> bool {
 	lk, ok := fr_link_at(x, y)
-	if !ok || !file_link_is_local(lk.url) || strings.has_prefix(lk.url, "#") do return false
+	if !ok || !ctx_file_is(lk.url) || strings.has_prefix(lk.url, "#") do return false
 	ctx_file_set(lk.url, g_fr.base)
 	return g_ctx_file.valid
 }

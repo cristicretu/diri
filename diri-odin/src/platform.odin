@@ -425,6 +425,8 @@ when NATIVE_PLATFORM {
 		// Native AVPlayer -> Metal video bridge (video_bridge.m)
 		diri_os_video_open        :: proc(path: cstring) -> bool ---
 		diri_os_video_close       :: proc() ---
+		diri_os_video_frames      :: proc() -> u32 --- // shown so far, for tests
+		diri_os_video_length_ms   :: proc(path: cstring) -> f64 --- // 0 until its poster has been read
 		diri_os_video_set_playing :: proc(playing: bool) ---
 		diri_os_video_seek_ms     :: proc(ms: f64) ---
 		diri_os_video_set_rate    :: proc(rate: f32) ---

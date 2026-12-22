@@ -927,6 +927,7 @@ daemon_launch_thread_turn :: proc(
 			}
 		}
 	}
+	if launch_spec.provider == .Claude do claude_mcp_wait_argv(&argv, launch_spec.id, claude_config_dir(), cwd) // claude_startup.odin
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 
 	pid: i32 = -1

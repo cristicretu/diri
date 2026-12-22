@@ -540,6 +540,8 @@ bool diri_os_phone_post_shortcut(uint32_t wid, uint16_t keycode, uint32_t mod_fl
 // Hardware-decoded AVPlayer video playback bridge (src/video_bridge.m)
 bool    diri_os_video_open(const char *path);
 void    diri_os_video_close(void);
+uint32_t diri_os_video_frames(void); /* shown so far, for tests */
+double  diri_os_video_length_ms(const char *path); /* 0 until its poster has been read */
 void    diri_os_video_set_playing(bool playing);
 void    diri_os_video_seek_ms(double ms);
 void    diri_os_video_set_rate(float rate);

@@ -177,6 +177,8 @@ float diri_os_window_corner(void) { return 0; }
 // Computer use recordings play on macOS only; their player stays closed here.
 bool diri_os_video_open(const char *path) { (void)path; return false; }
 void diri_os_video_close(void) {}
+uint32_t diri_os_video_frames(void) { return 0; }
+double diri_os_video_length_ms(const char *path) { (void)path; return 0; }
 void diri_os_video_set_playing(bool playing) { (void)playing; }
 void diri_os_video_seek_ms(double ms) { (void)ms; }
 void diri_os_video_set_rate(float rate) { (void)rate; }

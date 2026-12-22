@@ -78,7 +78,7 @@ Words_Block :: struct {
 	span_count:   int,
 	line_start:   int,  // Code_Fence: range inside Words_Doc.code_lines
 	line_count:   int,
-	at:           int,  // Code_Fence, Visual, Table, Details: where it starts in the text
+	at:           int,  // Code_Fence, Visual, Table, Details, Image: where it starts in the text
 	table_cols:   int,  // Table: column count
 	table_rows:   int,  // Table: total rows (row 0 = header)
 	cell_start:   int,  // Table: range inside Words_Doc.table_cells
@@ -1935,15 +1935,21 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 			continue
 		}
 
-		// 1c. Standalone Markdown Image `![alt](url)`
+		// 1c. A line of nothing but `![alt](url)`, one or several (media_paths.odin)
 		if strings.has_prefix(trimmed, "![") && strings.has_suffix(trimmed, ")") {
-			if rb := strings.index(trimmed, "]("); rb > 1 {
+			only := true
+			for rest := trimmed; len(rest) > 0; {
+				_, _, end := media_md_at(rest) or_break
+				rest = strings.trim_left_space(rest[end:])
+				only = len(rest) == 0
+			}
+			if _, _, _, ok := media_md_at(trimmed); ok && only {
 				flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
-				alt := strings.trim_space(trimmed[2:rb])
-				url := strings.trim_space(trimmed[rb + 2:len(trimmed) - 1])
-				// Strip optional `"title"` after URL
-				if sp := strings.index_byte(url, ' '); sp > 0 do url = url[:sp]
-				append(&doc.blocks, Words_Block{kind = .Image, lang = alt, url = url})
+				for rest := trimmed; len(rest) > 0; {
+					alt, url, end := media_md_at(rest) or_break
+					append(&doc.blocks, Words_Block{kind = .Image, lang = alt, url = url, at = int(uintptr(raw_data(rest)) - uintptr(raw_data(src)))})
+					rest = strings.trim_left_space(rest[end:])
+				}
 				li += 1
 				continue
 			}
@@ -2837,28 +2843,33 @@ words_layout_or_draw_whole :: proc(
 				y += cua_rec_draw_inline_card(dl, blk.url, blk.lang, x, y, w, th, wi, mx, my, blocked)
 				continue
 			}
-			curl := strings.clone_to_cstring(words_image_src(blk.url), context.temp_allocator)
 			nat_w, nat_h, u0, v0, u1, v1: f32
-			st := diri_os_image_slot(curl, &nat_w, &nat_h, &u0, &v0, &u1, &v1)
+			st: i32 = -1
+			path, found := media_path(blk.url) // media_paths.odin
+			if found do st = diri_os_image_slot(strings.clone_to_cstring(path, context.temp_allocator), &nat_w, &nat_h, &u0, &v0, &u1, &v1)
 			if st != 1 do g_words_img_waits += 1
 			alt_lbl := len(blk.lang) > 0 ? blk.lang : blk.url
-			if st == 1 && nat_w > 0 && nat_h > 0 {
-				max_iw := min(w, 440.0)
-				max_ih: f32 = 260.0
-				sc := min(1.0, min(max_iw / nat_w, max_ih / nat_h))
-				dw := max(48.0, nat_w * sc)
-				dh := max(36.0, nat_h * sc)
+			video := media_is_video(blk.url)
+			if video && st == 0 do nat_w, nat_h = 1920, 1080 // its place, until the first frame is read
+			if nat_w > 0 && nat_h > 0 && (st == 1 || video) {
+				dw, dh := media_fit(nat_w, nat_h, w)
 				ir := Rect{x, y, dw, dh}
-				if dl != nil {
+				if dl != nil && video {
+					uv := [4]f32{u0, v0, u1, v1}
+					plays := ivid_draw(dl, ir, path, code_wrap_key(at + blk.at), st == 1 ? &uv : nil, th, blocked ? -1e6 : mx, blocked ? -1e6 : my) // inline_video.odin
+					words_record_link(wi, ir, path, image = !plays) // for the other clicks; where it can't play in place (Files), all of them
+				} else if dl != nil {
 					// Keep the link for middle-click. Lift only the clicked copy of the image.
-					lifted := wi == &g_app.words_wi && g_zoom.active && g_zoom.key == (ZOOM_KEY_MARKDOWN | u64(wi.link_count)) && g_zoom.path == blk.url
+					lifted := wi == &g_app.words_wi && g_zoom.active && g_zoom.key == (ZOOM_KEY_MARKDOWN | u64(wi.link_count)) && g_zoom.path == path
 					if lifted {
 						zoom_src_at(dl, ir)
 					} else {
 						draw_image_rect(dl, ir, u0, v0, u1, v1, 10.0, th.border, 1.0, 1.0)
-						if file_is_playable_video(blk.url) do zoom_draw_play_badge(dl, ir, false)
+						if in_view := rect_intersect(ir, g_media.vp); in_view.w > 0 && in_view.h > 0 do media_gif_step(path)
 					}
-					words_record_link(wi, ir, blk.url, image = true)
+					words_record_link(wi, ir, path, image = true)
+				}
+				if dl != nil {
 					if len(blk.lang) > 0 {
 						draw_text_ellipsized(dl, blk.lang, x, Rect{x, y + dh + 4.0, w, 16.0}, w, 11.5, th.text_muted, .Regular)
 					}
@@ -2870,7 +2881,7 @@ words_layout_or_draw_whole :: proc(
 				if dl != nil {
 					draw_surface(dl, cr, 2, 10.0, th, 0)
 					lcol := theme_tok(th, .Link)
-					tag := (st == 0) ? "Loading image…" : "Image ↗"
+					tag := (st == 0) ? "Loading image…" : video ? "Video ↗" : "Image ↗"
 					draw_text_ellipsized(dl, tag, x + 12.0, cr, 104.0, 11.5, (st == 0) ? th.text_muted : lcol, .Medium)
 					draw_text_ellipsized(dl, alt_lbl, x + 114.0, cr, max(40.0, w - 126.0), 12.0, th.text_secondary, .Regular)
 					words_record_link(wi, cr, blk.url)

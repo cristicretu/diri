@@ -881,6 +881,16 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 3, 1.9);
             break;
         }
+        case 169: { // Maximize01 (@untitledui/icons@0.0.23)
+            static const char *const p[] = { "m14 10 7-7m0 0h-6m6 0v6m-11 5-7 7m0 0h6m-6 0v-6" };
+            draw_svg_stroke_paths(ctx, s, p, 1, 1.8);
+            break;
+        }
+        case 170: { // VolumeX (@untitledui/icons@0.0.23), with VolumeMax's speaker
+            static const char *const p[] = { "m22 9-6 6m0-6 6 6M11 5 6 9H3a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h3l5 4V5Z" };
+            draw_svg_stroke_paths(ctx, s, p, 1, 1.8);
+            break;
+        }
         case 97: { // Square (lucide geometry): Stop running dev server
             static const char *const p[] = {
                 "M6 6h12a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z"
