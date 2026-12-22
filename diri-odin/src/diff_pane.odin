@@ -946,10 +946,11 @@ diff_cache_install :: proc(r: ^Diff_Result) {
 // (diff_cache_budget.odin). Cheap: eight slots.
 diff_cache_trim :: proc() {
 	shown: ^Diff_Result
-	for c in g_diff_cache do if c != nil && diff_view_shows(c) do shown = c
+	if diff_view_is_open(&g_app) do for c in g_diff_cache do if c != nil && diff_view_shows(c) do shown = c
 	drop := make([dynamic]int, 0, DIFF_CACHE_MAX, context.temp_allocator)
 	diff_cache_pick_evictions(g_diff_cache[:], shown, DIFF_CACHE_IDLE_BUDGET, &drop)
 	for i in drop {
+		if diff_view_shows(g_diff_cache[i]) do diff_view_let_go()
 		diff_result_free(g_diff_cache[i])
 		g_diff_cache[i] = nil
 	}

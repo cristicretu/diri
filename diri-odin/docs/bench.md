@@ -45,6 +45,30 @@ until they are measured on screen.
 
 This table is from 2026-12-08. "ADEMark scorecard" below is newer and covers every ADEMark test.
 
+## Memory and CPU with 205 chats (2026-12-22)
+
+The owner's app (2.0.17, one 2056x1290 pt window, 205 chats, three working) had a footprint of 679 MB and a
+peak of 984 MB. Read-only `footprint`, `heap`, `leaks --referenceTree` and `sample`, with the
+release's own symbols, named what this round cut. M4 Max, headless, built `-o:speed`:
+
+| | Before | After |
+|---|---|---|
+| Image atlas, one icon drawn by the GPU, 3 s at rest | 95.7 MB | 35.2 MB |
+| App on a private daemon, 5 MB state of 205 chats (5 paired runs) | 55-57 MB | 47-48 MB |
+| `--bench stream`, streaming chat, 205 chats, main-thread CPU (6 interleaved runs) | 21.8 ms/s | 13.1 ms/s |
+| `--bench hotpath`, still frame, 40 / 200 / 800 sessions | 0.041 / 0.106 / 0.345 ms | 0.038 / 0.059 / 0.133 ms |
+
+- The Mac's image atlas was 4096x4096 (64 MB) from the first image. It starts at 1024 and doubles
+  when full, as on Linux and Windows. An atlas that fills still reaches 64 MB.
+- The window's scratch arena takes pages, as the daemon's does: `malloc` kept every freed block.
+- The daemon client's receive buffer (16 MB live, grown by the first snapshot) is let go once read.
+- A closed Changes pane no longer pins a diff past the 24 MB budget (diff_cache_budget.odin).
+- The read-aloud tracker held 128 chats. With more, every chat missed on every frame and moved
+  12 KB, and no reply was ever read aloud.
+
+Not cut: about 225 MB of GPU driver memory while frames run (round 5) and 83 MB of drawables. The
+saving on the owner's live window is not measured yet.
+
 ## On screen (2026-12-11)
 
 `scripts/bench/window.py` drives "Diri Bench.app", a separate copy with a real window, and times each

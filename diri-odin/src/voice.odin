@@ -1,5 +1,6 @@
 package diri
 
+import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:os"
@@ -69,8 +70,7 @@ Voice_Session_Entry :: struct {
 }
 
 Voice_Turn_Entry :: struct {
-	tid_buf:        [64]u8,
-	tid_len:        int,
+	key:            u64, // text_hash of the chat's id
 	was_running:    bool,
 	last_msg_count: int,
 	last_text_len:  int,
@@ -81,8 +81,7 @@ Voice_State :: struct {
 	speak_mode:              Voice_Speak_Mode,
 	session_overrides:       [VOICE_SESSION_CAP]Voice_Session_Entry,
 	session_override_count:  int,
-	turn_mem:                [VOICE_SESSION_CAP]Voice_Turn_Entry,
-	turn_mem_count:          int,
+	turn_mem:                [dynamic]Voice_Turn_Entry, // one per chat, in the order they are polled
 	hands_free_send_phrase:  bool,
 	tts_backend:             Voice_TTS_Backend,
 	tts_phase:               Voice_TTS_Phase,
@@ -946,6 +945,7 @@ voice_next_streaming_sentence :: proc(
 
 voice_init :: proc(v: ^Voice_State) {
 	if v == nil do return
+	delete(v.turn_mem)
 	v^ = Voice_State{}
 	v.speak_mode = .Per_Chat
 	v.auto_speak_enabled = false
@@ -1070,32 +1070,34 @@ voice_poll_thread_completion :: proc(
 	msg_count: int,
 	last_from_user: bool,
 	last_text_len: int,
+	at := 0, // the chat's place in the poll: where its entry was left the last time
 ) -> bool {
 	if v == nil || len(tid) == 0 do return false
+	key := text_hash(tid)
 	found := -1
-	for i in 0 ..< v.turn_mem_count {
-		e := &v.turn_mem[i]
-		if e.tid_len == len(tid) && string(e.tid_buf[:e.tid_len]) == tid {
+	if at < len(v.turn_mem) && v.turn_mem[at].key == key {
+		found = at
+	} else {
+		for &e, i in v.turn_mem {
+			if e.key != key do continue
 			found = i
+			if at < len(v.turn_mem) {
+				v.turn_mem[at], v.turn_mem[i] = v.turn_mem[i], v.turn_mem[at]
+				found = at
+			}
 			break
 		}
 	}
 	if found < 0 {
 		// First time seeing this thread: snapshot its baseline without speaking historical replies.
-		idx := v.turn_mem_count
-		if idx >= VOICE_SESSION_CAP {
-			copy(v.turn_mem[:VOICE_SESSION_CAP - 1], v.turn_mem[1:])
-			idx = VOICE_SESSION_CAP - 1
-		} else {
-			v.turn_mem_count += 1
-		}
 		entry := Voice_Turn_Entry{
+			key            = key,
 			was_running    = running,
 			last_msg_count = msg_count,
 			last_text_len  = last_text_len,
 		}
-		entry.tid_len = voice_copy_into(entry.tid_buf[:], tid)
-		v.turn_mem[idx] = entry
+		if v.turn_mem.allocator.procedure == nil do v.turn_mem.allocator = runtime.heap_allocator()
+		append(&v.turn_mem, entry)
 		return false
 	}
 

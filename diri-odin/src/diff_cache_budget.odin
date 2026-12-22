@@ -9,7 +9,7 @@ package diri
 // them held 125 MB, all of the live app's "Malloc Large" (leaks --referenceTree, g_diff_cache).
 //
 // Results the Changes view is not showing now share DIFF_CACHE_IDLE_BUDGET; the least recently
-// used go first. The shown result is never evicted. A diff bigger than the budget is still loaded
+// used go first. The shown result is never evicted while its pane is open. A diff bigger than the budget is still loaded
 // and shown when Changes opens; it just isn't kept once it's off screen.
 
 import "core:mem"

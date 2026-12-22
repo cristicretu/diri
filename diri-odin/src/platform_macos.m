@@ -49,7 +49,8 @@ extern int32_t diri_atomic_write_file(const char *path, const uint8_t *data, int
 #define QUAD_BUF_COUNT 3
 #define ATLAS_SIZE 2048
 #define ATLAS_BPP 2 // RG8: r = dark ink drawn on white, g = light ink drawn on black (shader.metal glyph_ink)
-#define IMG_ATLAS_SIZE 4096
+#define IMG_ATLAS_SIZE 4096 // full size; shader.metal has it too
+#define IMG_ATLAS_FIRST 1024
 #define IMG_ATLAS_MAX_W 1280.0
 #define IMG_ATLAS_MAX_H 960.0
 #define MAX_CACHED_IMAGES 64
@@ -963,16 +964,41 @@ static MTLStorageMode cpu_texture_mode(void) {
     return [g_device supportsFamily:MTLGPUFamilyApple1] ? MTLStorageModeShared : MTLStorageModeManaged;
 }
 
-static void ensure_img_atlas(void) {
-    img_atlas_ensure_nonvolatile();
-    if (g_img_tex || !g_device) return;
+static int32_t g_img_atlas_size = 0; // the texture's side now: 0 until there is an image, then IMG_ATLAS_FIRST, doubled when full
+
+// A texture of side `size` holding what the current one holds. 4096 x 4096 is 64 MB and a few
+// project icons need 4. A frame on the GPU keeps the texture it was encoded with.
+static bool img_atlas_resize(int32_t size) {
     MTLTextureDescriptor *itd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                                                   width:IMG_ATLAS_SIZE
-                                                                                  height:IMG_ATLAS_SIZE
+                                                                                   width:(NSUInteger)size
+                                                                                  height:(NSUInteger)size
                                                                                mipmapped:NO];
     itd.usage = MTLTextureUsageShaderRead;
     itd.storageMode = cpu_texture_mode();
-    g_img_tex = [g_device newTextureWithDescriptor:itd];
+    id<MTLTexture> tex = [g_device newTextureWithDescriptor:itd];
+    if (!tex) return false;
+    int32_t used = g_img_atlas_y + g_img_atlas_row_h + 1;
+    if (used > g_img_atlas_size) used = g_img_atlas_size;
+    if (g_img_tex && used > 0) {
+        size_t stride = (size_t)g_img_atlas_size * 4;
+        uint8_t *px = malloc(stride * (size_t)used);
+        if (!px) return false;
+        MTLRegion r = MTLRegionMake2D(0, 0, (NSUInteger)g_img_atlas_size, (NSUInteger)used);
+        [g_img_tex getBytes:px bytesPerRow:stride fromRegion:r mipmapLevel:0];
+        [tex replaceRegion:r mipmapLevel:0 withBytes:px bytesPerRow:stride];
+        free(px);
+    }
+    g_img_tex = tex;
+    g_img_atlas_size = size;
+    return true;
+}
+
+int32_t diri_os_img_atlas_size(void) { return g_img_atlas_size; }
+
+static void ensure_img_atlas(void) {
+    img_atlas_ensure_nonvolatile();
+    if (g_img_tex || !g_device) return;
+    (void)img_atlas_resize(IMG_ATLAS_FIRST);
 }
 
 static CGColorSpaceRef g_rgb_cs = NULL;
@@ -981,14 +1007,25 @@ static CGColorSpaceRef g_rgb_cs = NULL;
 // corner, which draws over everything already there (pictures, icons, colour emoji), so all of it is
 // forgotten and read again when next drawn. Keeping the old coordinates showed a pasted screenshot
 // where a project icon used to be. Loading slots keep going: they are placed after this.
-static void img_atlas_make_room(int32_t pw, int32_t ph) {
+// A smaller texture grows first: places are fractions of IMG_ATLAS_SIZE at every size, so what was
+// drawn stays where it was (shader.metal, kind 3). false: no memory for a texture that fits pw x ph.
+static bool img_atlas_make_room(int32_t pw, int32_t ph) {
     img_atlas_ensure_nonvolatile();
-    if (g_img_atlas_x + pw + 2 >= IMG_ATLAS_SIZE) {
-        g_img_atlas_x = 1;
-        g_img_atlas_y += g_img_atlas_row_h + 2;
-        g_img_atlas_row_h = 0;
+    for (;;) {
+        int32_t x = g_img_atlas_x, y = g_img_atlas_y, row = g_img_atlas_row_h;
+        if (x + pw + 2 >= g_img_atlas_size) {
+            x = 1;
+            y += row + 2;
+            row = 0;
+        }
+        if (x + pw + 2 < g_img_atlas_size && y + ph + 2 < g_img_atlas_size) {
+            g_img_atlas_x = x;
+            g_img_atlas_y = y;
+            g_img_atlas_row_h = row;
+            return true;
+        }
+        if (g_img_atlas_size >= IMG_ATLAS_SIZE || !img_atlas_resize(g_img_atlas_size * 2)) break;
     }
-    if (g_img_atlas_y + ph + 2 < IMG_ATLAS_SIZE) return;
     drain_gpu_in_flight();
     g_img_atlas_x = 1;
     g_img_atlas_y = 1;
@@ -998,6 +1035,7 @@ static void img_atlas_make_room(int32_t pw, int32_t ph) {
     }
     if (g_has_color_glyphs_in_img_atlas) atlas_evict_color_glyphs(); // colour glyphs live in the image atlas too
     diri_os_request_render(); // this frame may already hold the old coordinates
+    return pw + 3 < g_img_atlas_size && ph + 3 < g_img_atlas_size;
 }
 
 // Persistent 128x128 RGB bitmap context + scratch buffers for zero-malloc glyph rasterization.
@@ -1127,8 +1165,7 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
 
         if (is_color) {
             ensure_img_atlas();
-            if (g_img_tex) {
-                img_atlas_make_room(px_w, px_h);
+            if (g_img_tex && img_atlas_make_room(px_w, px_h)) {
                 if (npix * 4 > g_glyph_color_cap) {
                     uint8_t *nb = realloc(g_glyph_color_buf, npix * 4);
                     if (nb) { g_glyph_color_buf = nb; g_glyph_color_cap = npix * 4; }
@@ -5822,7 +5859,7 @@ static bool try_upload_svg_to_slot(int slot_idx, NSData *data) {
     int32_t pw = (int32_t)fmax(24.0, round(vb_w * sc));
     int32_t ph = (int32_t)fmax(24.0, round(vb_h * sc));
 
-    img_atlas_make_room(pw, ph);
+    if (!img_atlas_make_room(pw, ph)) return false;
 
     uint8_t *rgba = calloc((size_t)(pw * ph * 4), 1);
     if (!rgba) return false;
@@ -5988,7 +6025,11 @@ static void upload_decoded_image_to_slot(int slot_idx, NSData *svg, DecodedImage
     int32_t pw = im.pw, ph = im.ph;
     float nat_w = im.nat_w, nat_h = im.nat_h;
     uint8_t *rgba = im.rgba;
-    img_atlas_make_room(pw, ph);
+    if (!img_atlas_make_room(pw, ph)) {
+        free(rgba);
+        g_img_cache[slot_idx].state = -1;
+        return;
+    }
 
     [g_img_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_img_atlas_x, (NSUInteger)g_img_atlas_y, (NSUInteger)pw, (NSUInteger)ph)
                  mipmapLevel:0
@@ -6444,7 +6485,7 @@ int32_t diri_os_image_update_rgba(
     }
 
     if (!reuse_rect) {
-        img_atlas_make_room(w, h);
+        if (!img_atlas_make_room(w, h)) return -1;
         // img_atlas_make_room may reset g_img_cache when full; re-claim slot 0 if wiped.
         if (g_img_cache[slot].state == 0 && free_slot >= 0) slot = free_slot;
         strncpy(g_img_cache[slot].url, key, sizeof(g_img_cache[slot].url) - 1);

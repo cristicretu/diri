@@ -571,12 +571,25 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 	return false
 }
 
+CLIENT_RX_FIRST :: 64 * 1024 - 64 // with bg_page_allocator's header, whole pages
+CLIENT_RX_KEEP :: 1024 * 1024
+
+// The snapshot sent on connect is one line of many MB; the buffer it grew is not needed after it.
+client_rx_rest :: proc(c: ^Daemon_Client) {
+	if len(c.rx_buf) > 0 || cap(c.rx_buf) <= CLIENT_RX_KEEP do return
+	delete(c.rx_buf)
+	c.rx_buf = {}
+}
+
 // Non-blocking drain of all pending daemon frames. Returns true if client state changed.
 // Reads and applies every complete line the daemon sent. `visible_changed`, when given, is set
 // when a line changed something on screen: anything but streamed text for a thread `is_visible`
 // says is off screen (client_pump.odin).
 daemon_client_poll :: proc(c: ^Daemon_Client, visible_changed: ^bool = nil, is_visible: proc(tid: string) -> bool = nil) -> bool {
 	if !daemon_client_connected(c) do return false
+	defer client_rx_rest(c)
+	// Pages of its own: malloc keeps a large block it is given back, pages return to the system.
+	if c.rx_buf.allocator.procedure == nil do c.rx_buf = make([dynamic]u8, 0, CLIENT_RX_FIRST, bg_page_allocator())
 	tmp: [16384]u8
 	changed := false
 	for {

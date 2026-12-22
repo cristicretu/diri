@@ -486,6 +486,7 @@ int32_t diri_os_agy_load_conversations(
 // Async image atlas loader for Markdown ![alt](url) previews:
 // Returns 1 if ready (populates out_w/out_h/u0..v1), 0 if loading, -1 if failed.
 uint32_t diri_os_image_gen(void); // changes whenever an image finishes loading
+int32_t diri_os_img_atlas_size(void); // the image texture's side in pixels, 0 before the first image
 int32_t diri_os_image_slot(
     const char *url,
     float *out_w,
