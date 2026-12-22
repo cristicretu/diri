@@ -35,8 +35,6 @@ Caret_Blink :: struct {
 	count:         int,
 	prev_count:    int,
 	blinking:      bool, // a blinking caret was drawn this frame
-	wake_at:       f64, // toggle time already handed to the platform (0 = none)
-	wakes:         int, // redraw requests issued (tests, perf probes)
 }
 
 g_caret: Caret_Blink
@@ -105,27 +103,18 @@ caret_visible :: proc(x, y, w, h: f32, blink := true, keep_when_inactive := fals
 	return caret_visible_in(&g_caret, {x, y, w, h}, blink, keep_when_inactive)
 }
 
-// Seconds until the next blink toggle, or -1 when nothing blinks. Records the wake so a frame that
-// re-runs before the toggle (typing, hover) does not queue another redraw for the same boundary.
-// `real_now`: the clock as it stands. A frame is stamped with its vsync, which a busy moment can leave
-// short of a toggle whose wake has already fired: that toggle needs another wake.
-caret_frame_end_in :: proc(cb: ^Caret_Blink, real_now: f64 = 0) -> (delay_sec: f64, request: bool) {
-	if !cb.blinking {
-		cb.wake_at = 0
-		return -1, false
-	}
+// Seconds until the next blink toggle, or -1 when nothing blinks. Every frame asks, even for a toggle
+// an earlier frame asked for: the platform keeps one timer for the whole app, the earliest, so any other
+// part's request takes the caret's place. A caret that asked only once stayed out until the next key.
+// Asking again costs nothing: the platform drops a request its timer already covers.
+caret_frame_end_in :: proc(cb: ^Caret_Blink) -> (delay_sec: f64, request: bool) {
+	if !cb.blinking do return -1, false
 	_, next := caret_phase(cb.reset_at, cb.now)
-	delay_sec = max(0.001, next - cb.now)
-	request = cb.wake_at != next || real_now >= next
-	if request {
-		cb.wake_at = next
-		cb.wakes += 1
-	}
-	return
+	return max(0.001, next - cb.now), true
 }
 
 caret_frame_end :: proc() {
-	if delay, req := caret_frame_end_in(&g_caret, diri_os_media_time()); req {
+	if delay, req := caret_frame_end_in(&g_caret); req {
 		diri_os_request_render_after(delay * 1000.0)
 	}
 }
@@ -234,16 +223,14 @@ test_caret_idle_wakes_only_at_toggles :: proc(t: ^testing.T) {
 	testing.expect(t, frames >= 18 && frames <= 20)
 	testing.expect(t, shown >= 9 && shown <= 10)
 
-	// Extra frames before the boundary (hover, typing) do not queue duplicate wakes.
-	caret_frame_begin_at(&cb, nil, now + 0.01, true)
-	_ = caret_visible_in(&cb, r)
-	_, _ = caret_frame_end_in(&cb)
-	w := cb.wakes
-	caret_frame_begin_at(&cb, nil, now + 0.02, true)
-	_ = caret_visible_in(&cb, r)
-	_, req := caret_frame_end_in(&cb)
-	testing.expect(t, !req)
-	testing.expect_value(t, cb.wakes, w)
+	// Extra frames before the boundary (hover) ask for that same boundary, not a later one.
+	_, boundary := caret_phase(cb.reset_at, now + 0.01)
+	for at in ([2]f64{now + 0.01, now + 0.02}) {
+		caret_frame_begin_at(&cb, nil, at, true)
+		_ = caret_visible_in(&cb, r)
+		delay, req := caret_frame_end_in(&cb)
+		testing.expect(t, req && math.abs(at + delay - boundary) < 1e-6)
+	}
 }
 
 // An idle focused field blinks for CARET_BLINK_STOP_SEC, ends visible, then asks for no frames.
