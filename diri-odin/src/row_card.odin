@@ -39,6 +39,7 @@ Rc_Kind :: enum u8 {
 	Browser,
 	Note,
 	Diff,
+	Plugin,
 	Draft,
 	Split_Draft,
 }
@@ -329,6 +330,8 @@ rc_fill :: proc(f: ^Rc_Facts, now: i64, loc: Locale, s: ^Rc_Section) {
 		what = rctr(loc, .Note)
 	case .Diff:
 		what = rctr(loc, .Changes)
+	case .Plugin:
+		what = "Plugin"
 	case .Split_Draft:
 	}
 	age := ""
@@ -481,6 +484,8 @@ rc_facts_for_agent :: proc(app: ^App_State, idx: int, section: Sbg_Section, cwd_
 		f.kind = .Note
 	case .Diff:
 		f.kind = .Diff
+	case .Plugin:
+		f.kind = .Plugin
 	}
 	return
 }

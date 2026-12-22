@@ -3794,7 +3794,9 @@ static void open_url(const char *url, bool background) {
         NSString *s = [NSString stringWithUTF8String:url];
         if (!s || s.length == 0) return;
         NSURL *u = nil;
-        if ([s hasPrefix:@"http://"] || [s hasPrefix:@"https://"] || [s hasPrefix:@"mailto:"] || [s hasPrefix:@"file://"]) {
+        if ([s hasPrefix:@"http://"] || [s hasPrefix:@"https://"] || [s hasPrefix:@"mailto:"] || [s hasPrefix:@"file://"] ||
+            [s hasPrefix:@"slack://"] || [s hasPrefix:@"linear://"] || [s hasPrefix:@"notion://"] || [s hasPrefix:@"figma://"] ||
+            [s hasPrefix:@"vscode://"] || [s hasPrefix:@"cursor://"] || [s hasPrefix:@"zed://"]) {
             u = [NSURL URLWithString:s];
         } else if ([s hasPrefix:@"/"]) {
             u = [NSURL fileURLWithPath:s];

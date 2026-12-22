@@ -179,6 +179,11 @@ layout_write_agent :: proc(app: ^App_State, sb: ^strings.Builder, ai: int) {
 			strings.write_string(sb, `,"mode":"files"`)
 			if g_fv.doc != nil do write_kv(sb, "file", g_fv.doc.rel)
 		}
+	case .Plugin:
+		strings.write_string(sb, `{"k":"plugin"`)
+		write_kv(sb, "plugin_id", plugin_agent_id_str(a))
+		write_kv(sb, "project", group_path(app, a.group))
+		if a.pinned do strings.write_string(sb, `,"pinned":true`)
 	}
 	if a.named && a.kind != .Chat {
 		strings.write_string(sb, `,"named":true`)
@@ -246,6 +251,16 @@ layout_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
 	home_draft_write_json(app, sb) // home_drafts.odin: ,"drafts":[...] when any
 	sbg_tree_write_json(app, sb) // sidebar_tree.odin: ,"collapsed_trees":[...] when any
 	canvas_write_json(app, sb) // canvas.odin: the overview last left and where each tile is
+	// Save open/pinned standalone plugin tabs so pinned plugins survive restarts.
+	plug_n := 0
+	for ai in 0 ..< app.agent_count {
+		if app.agents[ai].kind != .Plugin do continue
+		if plug_n == 0 do strings.write_string(sb, `,"plugins":[`)
+		else do strings.write_byte(sb, ',')
+		layout_write_agent(app, sb, ai)
+		plug_n += 1
+	}
+	if plug_n > 0 do strings.write_byte(sb, ']')
 	strings.write_string(sb, "}\n")
 }
 
@@ -465,8 +480,15 @@ resolve_pane :: proc(app: ^App_State, v: json.Value) -> (id: string) {
 		}
 	case "diff":
 		id = make_diff(app, o)
+	case "plugin":
+		pid := json_obj_str(o, "plugin_id", "")
+		gidx := layout_group_by_path(app, json_obj_str(o, "project", ""))
+		if idx := plugin_open_tab(app, pid, gidx, select_now = false); idx >= 0 {
+			if json_obj_bool(o, "pinned", false) do app.agents[idx].pinned = true
+			id = strings.clone(agent_id(&app.agents[idx]), context.temp_allocator)
+		}
 	}
-	if k := json_obj_str(o, "k", ""); (k == "browser" || k == "diff") && json_obj_bool(o, "named", false) {
+	if k := json_obj_str(o, "k", ""); (k == "browser" || k == "diff" || k == "plugin") && json_obj_bool(o, "named", false) {
 		if i := find_agent_idx_by_id(app, id); i >= 0 {
 			a := &app.agents[i]
 			a.title_len = set_buf(a.title_buf[:], json_obj_str(o, "title", ""))
@@ -493,6 +515,11 @@ layout_restore_from_bytes :: proc(app: ^App_State, data: []u8) {
 
 	home_draft_read_json(app, root) // before the ⌘T restore below enters its draft
 	sbg_tree_read_json(app, root) // sidebar_tree.odin: collapsed parent rows
+	if pv, has := root["plugins"]; has {
+		if arr, is_arr := pv.(json.Array); is_arr {
+			for item in arr do _ = resolve_pane(app, item)
+		}
+	}
 	if co, is_obj := root["canvas"].(json.Object); is_obj { // canvas.odin
 		canvas_read_json(co)
 	}

@@ -100,7 +100,8 @@ Session_Kind :: enum {
 	Terminal,
 	Browser,
 	Note,
-	Diff, // Changes pane (diff_view.odin)
+	Diff,   // Changes pane (diff_view.odin)
+	Plugin, // Sandboxed native plugin tab (plugin_page.odin)
 }
 
 Steps_Hit :: struct {
@@ -127,6 +128,9 @@ Agent_Thread :: struct {
 	note_slot:           int,            // -1 for non-Note or lazy unopened Note; 0..MAX_NOTE_SESSIONS-1 for live editor
 	note_id_buf:         [64]u8,         // Disk note ID in ~/.diri-odin/notes/<id>.json
 	note_id_len:         int,
+	plugin_slot:         int,            // 0 = none; 1..PLUGIN_POOL_MAX = live Plugin_Instance in g_plugin_pool
+	plugin_id_buf:       [64]u8,         // Plugin manifest ID in lock.json
+	plugin_id_len:       int,
 	term_agent:          Tui_Agent_Kind, // Recognized live TUI agent inside Terminal pane
 	term_cwd_buf:        [256]u8,        // Saved CWD for lazy Diri 1.0 TUI resume
 	term_cwd_len:        int,
@@ -337,6 +341,7 @@ Cmd_Item_Kind :: enum {
 	Host_Item,    // a host on that page
 	Open_Closed_Note, // a closed note (notes_closed.odin), search_idx = its index
 	Schedule,         // schedules_ui.odin
+	Plugin,           // plugin_page.odin
 	Restart_Update,   // update_ready.odin
 	Whats_New,        // whats_new.odin
 	Check_Updates,    // opens Settings > About and checks, like the app menu's item (update_row.odin)
@@ -846,10 +851,10 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 	}
 	active_tid_before := strings.clone(app_active_thread_id(app), context.temp_allocator)
 
-	// Snapshot ONLY existing local .Terminal, .Browser & .Note sessions (zero 1.3 MB MAX_AGENTS malloc!)
+	// Snapshot ONLY existing local .Terminal, .Browser, .Note, .Diff & .Plugin sessions (zero 1.3 MB MAX_AGENTS malloc!)
 	saved_term_cnt := 0
 	for ai in 0 ..< app.agent_count {
-		if app.agents[ai].kind == .Terminal || app.agents[ai].kind == .Browser || app.agents[ai].kind == .Note || app.agents[ai].kind == .Diff {
+		if app.agents[ai].kind == .Terminal || app.agents[ai].kind == .Browser || app.agents[ai].kind == .Note || app.agents[ai].kind == .Diff || app.agents[ai].kind == .Plugin {
 			saved_term_cnt += 1
 		}
 	}
@@ -857,7 +862,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 	defer if saved_terms != nil do delete(saved_terms)
 	saved_write := 0
 	for ai in 0 ..< app.agent_count {
-		if (app.agents[ai].kind == .Terminal || app.agents[ai].kind == .Browser || app.agents[ai].kind == .Note || app.agents[ai].kind == .Diff) && saved_write < saved_term_cnt {
+		if (app.agents[ai].kind == .Terminal || app.agents[ai].kind == .Browser || app.agents[ai].kind == .Note || app.agents[ai].kind == .Diff || app.agents[ai].kind == .Plugin) && saved_write < saved_term_cnt {
 			st_item := app.agents[ai]
 			if st_item.term_group_path_len == 0 && st_item.group >= 0 && st_item.group < old_g_cnt && len(old_g_paths[st_item.group]) > 0 {
 				gp := old_g_paths[st_item.group]
@@ -1441,6 +1446,9 @@ select_agent :: proc(app: ^App_State, idx: int) {
 	} else if app.agents[idx].kind == .Note {
 		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
 		_ = app_note_for_agent(app, idx)
+	} else if app.agents[idx].kind == .Plugin {
+		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
+		_ = app_plugin_for_agent(app, idx)
 	} else if app.client.has_state {
 		if dt := app_store_thread_for_agent(app, idx); dt != nil {
 			prev_tid := app_active_thread_id(app)
@@ -1504,6 +1512,9 @@ focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 	} else if app.agents[idx].kind == .Note {
 		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
 		_ = app_note_for_agent(app, idx)
+	} else if app.agents[idx].kind == .Plugin {
+		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
+		_ = app_plugin_for_agent(app, idx)
 	} else if app.client.has_state {
 		if dt := app_store_thread_for_agent(app, idx); dt != nil {
 			prev_tid := app_active_thread_id(app)
@@ -2571,6 +2582,8 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 			} else if evicted.kind == .Note && evicted.note_slot >= 0 && evicted.note_slot < MAX_NOTE_SESSIONS && app.note_used[evicted.note_slot] {
 				note_editor_destroy(&app.notes[evicted.note_slot])
 				app.note_used[evicted.note_slot] = false
+			} else if evicted.kind == .Plugin {
+				plugin_release_agent_slot(&evicted)
 			}
 			for i in 0 ..< MAX_UNDO_CLOSED - 1 {
 				app.undo_closed[i] = app.undo_closed[i + 1]
@@ -3236,6 +3249,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	n = move_cmd_append(app, query, out, n) // machine_move.odin
 	n = agents_cmd_append(app, query, out, n)
 	n = sched_cmd_append(app, query, out, n)
+	n = plugin_cmd_append(app, query, out, n) // plugin_page.odin
 	n = prompt_stash_cmd_append(app, query, out, n) // prompt_stash.odin
 	n = canvas_cmd_append(app, query, out, n) // canvas_menu.odin
 	if lbl := tr(app.locale, .Update_Restart); update_staged() && contains_ci(lbl, query) && n < len(out) {
@@ -3354,6 +3368,8 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		notes_reopen_closed(app, entry.search_idx)
 	case .Schedule:
 		sched_cmd_execute(app, entry)
+	case .Plugin:
+		plugin_cmd_execute(app, entry)
 	case .Show_Canvas:
 		canvas_request(.Remembered) // canvas.odin
 	case .Canvas_Action:
@@ -3631,6 +3647,9 @@ draw_sidebar_agent_row :: proc(
 		a_txt_x = r.x + 30.0
 	} else if a.kind == .Diff {
 		draw_ui_icon(dl, .Git_Branch_02, icon_cx, mid_y, 13.0, (sel || lifted > 0.01) ? th.text : th.text_muted)
+		a_txt_x = r.x + 30.0
+	} else if a.kind == .Plugin {
+		draw_ui_icon(dl, plugin_ui_icon(plugin_agent_id_str(a)), icon_cx, mid_y, 13.0, (sel || lifted > 0.01) ? th.text : th.text_muted)
 		a_txt_x = r.x + 30.0
 	} else if a.kind == .Terminal {
 		lid := tui_agent_logo_id(a.term_agent)
@@ -3972,6 +3991,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_count = 0 // keys_settings.odin
 	case SETTINGS_TAB_MCP:
 		sg.row_count = 0 // mcpx_settings.odin
+	case SETTINGS_TAB_PLUGINS:
+		sg.row_count = 0 // plugin_settings.odin
 	}
 	settings_simplify_geom(&sg)
 	return sg
@@ -4321,10 +4342,11 @@ app_frame :: proc "c" (
 	active_is_browser := !is_home && g_app.agents[g_app.active_agent].kind == .Browser
 	active_is_note := !is_home && g_app.agents[g_app.active_agent].kind == .Note
 	active_is_diff := !is_home && g_app.agents[g_app.active_agent].kind == .Diff
+	active_is_plugin := !is_home && g_app.agents[g_app.active_agent].kind == .Plugin
 	ws_prefetch_tick(is_home)
 	diff_prefetch_tick(&g_app, is_home)
 	prt_tick(&g_app, is_home)
-	active_no_composer := active_is_term || active_is_browser || active_is_note || active_is_diff
+	active_no_composer := active_is_term || active_is_browser || active_is_note || active_is_diff || active_is_plugin
 	active_si := split_active_index(&g_app) // split_panes.odin: also the split whose ⌘D draft is focused
 
 	hdr_cy := toolbar_row_center_y()
@@ -5153,6 +5175,11 @@ app_frame :: proc "c" (
 								}
 								break
 							}
+						} else if ai >= 0 && ai < g_app.agent_count && g_app.agents[ai].kind == .Plugin {
+							if rect_contains(p_full, ev.x, ev.y) {
+								_ = plugin_tab_scroll(&g_app, ai, ev.x, ev.y, ev.dy)
+								break
+							}
 						} else if rect_contains(g_app.split_vis.pane_vp_rects[pi], ev.x, ev.y) {
 							scroll_area_wheel(&g_app.split_vis.pane_scrolls[pi], ev.dy, g_app.split_vis.pane_vp_rects[pi].h)
 							chat_follow_pane_moved(&g_app, active_si, pi, ev.dy)
@@ -5167,6 +5194,8 @@ app_frame :: proc "c" (
 					if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
 						_, _ = note_editor_handle_event(ed, ev, term_vp, g_app.elapsed_sec)
 					}
+				} else if active_is_plugin && rect_contains(term_vp, ev.x, ev.y) {
+					_ = plugin_tab_scroll(&g_app, g_app.active_agent, ev.x, ev.y, ev.dy)
 				} else if !is_home && !active_no_composer && rect_contains(chat_vp, ev.x, ev.y) {
 					// Reader-aware intent release: user wheel immediately cancels programmatic spring scroll!
 					msg_scroller_on_user_scroll(&g_app.msg_scroller)
@@ -5232,21 +5261,23 @@ app_frame :: proc "c" (
 			if project_style_handle_key(&g_app, ev) do continue // project_style.odin
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && sub_dock_escape() do continue // subagent_dock.odin
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
-			if active_live != nil && !active_is_term && !active_is_note && !active_is_browser && msg_sel_bar_key(&g_app, ev) do continue // message_actions.odin
+			if active_live != nil && !active_is_term && !active_is_note && !active_is_browser && !active_is_plugin && msg_sel_bar_key(&g_app, ev) do continue // message_actions.odin
 			if settings_events_key(&g_app, ev) do continue
 			if ev.key == .Escape && settings_events_escape(&g_app) do continue
 			if ev.key == .Escape && notify_settings_escape(&g_app) do continue
 			if ev.key == .Escape && g_app.settings_tab == SETTINGS_TAB_HOSTS && remote_settings_escape() do continue
 			if mcpx_settings_key(&g_app, ev) do continue // mcpx_settings.odin
 			if ev.key == .Escape && mcpx_settings_escape(&g_app) do continue
+			if plugin_settings_key(&g_app, ev) do continue // plugin_settings.odin
+			if ev.key == .Escape && plugin_settings_escape(&g_app) do continue
 			if ev.key == .Escape && g_app.settings_tab == 0 && behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && wtc_settings_escape() do continue // worktree_cleanup_ui.odin
 			if agent_defaults_settings_key(&g_app, ev) do continue // agent_defaults_ui.odin
 			if ev.key == .Escape && agent_defaults_settings_escape(&g_app) do continue // agent_defaults_ui.odin
 			if ev.key == .Escape && settings_general_escape(&g_app) do continue // settings_simple.odin
 			if perm_menu_handle_key(&g_app, ev) do continue // approvals_ui.odin
-			if prompt_stash_handle_key(&g_app, ev, g_app.beh.overlay_count == 0 && !active_is_term && !active_is_note && !active_is_browser) do continue // prompt_stash.odin
-			if sbsel_handle_key(&g_app, &sg, ev, g_app.composer_field.len == 0, active_is_term || active_is_note || active_is_browser) do continue // sidebar_select.odin
-			if !is_home && !active_is_term && !active_is_note && !active_is_browser && ask_ui_handle_key(&g_app, ev) do continue // ask_ui.odin
+			if prompt_stash_handle_key(&g_app, ev, g_app.beh.overlay_count == 0 && !active_is_term && !active_is_note && !active_is_browser && !active_is_plugin) do continue // prompt_stash.odin
+			if sbsel_handle_key(&g_app, &sg, ev, g_app.composer_field.len == 0, active_is_term || active_is_note || active_is_browser || active_is_plugin) do continue // sidebar_select.odin
+			if !is_home && !active_is_term && !active_is_note && !active_is_browser && !active_is_plugin && ask_ui_handle_key(&g_app, ev) do continue // ask_ui.odin
 			// ⌘X/⌘C/⌘V/⌘A/⌘Z/⌘⇧Z (keys, Edit menu, right-click menu) for whichever surface has focus.
 			if ecmd := edit_cmd_from_key(ev.key, ev.mods); ecmd != .None {
 				eres := edit_dispatch(&g_app, ecmd, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
@@ -5435,6 +5466,8 @@ app_frame :: proc "c" (
 							g_app.agents[g_app.active_agent].title_len = tn
 						}
 					}
+				} else if g_app.beh.overlay_count == 0 && active_is_plugin {
+					_ = plugin_tab_key(&g_app, g_app.active_agent, ev)
 				} else if g_app.beh.overlay_count == 0 && active_is_browser {
 					if bt := app_browser_for_agent(&g_app, g_app.active_agent); bt != nil && bt.editing_url {
 						pbuf: [1024]u8
@@ -5677,6 +5710,10 @@ app_frame :: proc "c" (
 					}
 					continue
 				}
+				if active_is_plugin {
+					_ = plugin_tab_key(&g_app, g_app.active_agent, ev)
+					continue
+				}
 				if g_app.mention_popup.open {
 					if mention_popup_handle_key(&g_app.mention_popup, &g_app.composer_field, ev.key) {
 						continue
@@ -5737,6 +5774,7 @@ app_frame :: proc "c" (
 			g_app.sbsel.focus = false // typed text goes to the composer; the sidebar keys let go
 			if settings_events_text(&g_app, ev) do continue
 			if mcpx_settings_text(&g_app, ev) do continue // mcpx_settings.odin
+			if plugin_settings_text(&g_app, ev) do continue // plugin_settings.odin
 			if agent_defaults_settings_text(&g_app, ev) do continue // agent_defaults_ui.odin
 			if pp_field_event(&g_app, ev) do continue // project_picker.odin
 			if tfp_field_event(&g_app, ev) do continue // term_font_picker.odin
@@ -5744,8 +5782,8 @@ app_frame :: proc "c" (
 				_, _ = model_picker_event(mode_popup_r, model_cat, ev)
 				continue
 			}
-			if active_live != nil && !active_is_term && !active_is_note && !active_is_browser && msg_sel_bar_key(&g_app, ev) do continue // Q / C on a chat selection (message_actions.odin)
-			if !is_home && !active_is_term && !active_is_note && !active_is_browser && ask_ui_handle_text(&g_app, ev) do continue // digit shortcuts (ask_ui.odin / approvals_ui.odin / events_view.odin)
+			if active_live != nil && !active_is_term && !active_is_note && !active_is_browser && !active_is_plugin && msg_sel_bar_key(&g_app, ev) do continue // Q / C on a chat selection (message_actions.odin)
+			if !is_home && !active_is_term && !active_is_note && !active_is_browser && !active_is_plugin && ask_ui_handle_text(&g_app, ev) do continue // digit shortcuts (ask_ui.odin / approvals_ui.odin / events_view.odin)
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 				if field_handle_event(&g_app.cmd_field, ev) {
 					cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
@@ -5778,6 +5816,10 @@ app_frame :: proc "c" (
 							g_app.agents[g_app.active_agent].title_len = tn
 						}
 					}
+					continue
+				}
+				if active_is_plugin {
+					_ = plugin_tab_text(&g_app, g_app.active_agent, ev)
 					continue
 				}
 				if voice_on_user_typing(&g_app.voice) {
@@ -5962,6 +6004,8 @@ app_frame :: proc "c" (
 						// phone_settings.odin
 					} else if g_app.settings_tab == SETTINGS_TAB_MCP && mcpx_settings_click(&g_app, ev.x, ev.y) {
 						// mcpx_settings.odin
+					} else if g_app.settings_tab == SETTINGS_TAB_PLUGINS && plugin_settings_click(&g_app, ev.x, ev.y) {
+						// plugin_settings.odin
 					} else {
 						clicked_sel := false
 						for ri in 0 ..< set_g.row_count {
@@ -6250,6 +6294,12 @@ app_frame :: proc "c" (
 						focus_split_pane(&g_app, active_si, pi)
 						if ev.y <= titlebar_bottom {
 							diri_os_begin_titlebar_drag()
+						} else if ai := sp.panes[pi]; ai >= 0 && ai < g_app.agent_count && g_app.agents[ai].kind == .Plugin {
+							pr := g_app.split_vis.pane_rects[pi]
+							p_full := Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}
+							if rect_contains(p_full, ev.x, ev.y) {
+								_ = plugin_tab_click(&g_app, ai, ev.x, ev.y)
+							}
 						}
 						handled_split_hdr = true
 						break
@@ -6415,6 +6465,8 @@ app_frame :: proc "c" (
 						g_app.agents[g_app.active_agent].title_len = tn
 					}
 				}
+			} else if !is_home && active_is_plugin && rect_contains(term_vp, ev.x, ev.y) {
+				_ = plugin_tab_click(&g_app, g_app.active_agent, ev.x, ev.y)
 			} else if !is_home && active_is_term && rect_contains(term_vp, ev.x, ev.y) {
 				if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil {
 					_ = term_handle_mouse_down(ts, term_vp, ev, max(1, int(ev.key)))
@@ -6668,7 +6720,8 @@ app_frame :: proc "c" (
 	active_is_browser = !is_home && g_app.agents[g_app.active_agent].kind == .Browser
 	active_is_note = !is_home && g_app.agents[g_app.active_agent].kind == .Note
 	active_is_diff = !is_home && g_app.agents[g_app.active_agent].kind == .Diff
-	active_no_composer = active_is_term || active_is_browser || active_is_note || active_is_diff
+	active_is_plugin = !is_home && g_app.agents[g_app.active_agent].kind == .Plugin
+	active_no_composer = active_is_term || active_is_browser || active_is_note || active_is_diff || active_is_plugin
 	active_si = split_active_index(&g_app)
 
 	// Recompute ALL tab-dependent layout & model state AFTER events so Frame 0 of any tab switch has ZERO layout shift!
@@ -6956,6 +7009,8 @@ app_frame :: proc "c" (
 		cursor = .Pointer
 	} else if !blocked && sched_on && rect_contains(sheet, mx, my) && !rect_contains(sb_toggle_r, mx, my) {
 		cursor = sched_page_cursor(&g_app, mx, my)
+	} else if !blocked && plugin_tab_cursor(&g_app, active_si, is_home, mx, my) != .Arrow {
+		cursor = plugin_tab_cursor(&g_app, active_si, is_home, mx, my)
 	} else if !blocked && bc_pointer_at(&g_app, active_si, is_home, mx, my) {
 		cursor = .Pointer
 	} else if g_app.words_sel.dragging || chat_text_hov || term_hov {
@@ -7114,6 +7169,12 @@ app_frame :: proc "c" (
 				if pa.kind == .Diff {
 					p_diff_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
 					anim |= diff_view_draw(&dl, &th, &g_app, p_diff_vp, mx, my, is_foc, blocked, dt, is_foc ? out_ime_rect : nil)
+					continue
+				}
+
+				if pa.kind == .Plugin {
+					p_plug_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
+					anim |= plugin_tab_draw(&dl, &g_app, ai, p_plug_vp, &th, mx, my, !blocked)
 					continue
 				}
 
@@ -7372,6 +7433,8 @@ app_frame :: proc "c" (
 				}
 			} else if active_is_diff {
 				anim |= diff_view_draw(&dl, &th, &g_app, term_vp, mx, my, true, blocked, dt, out_ime_rect)
+			} else if active_is_plugin {
+				anim |= plugin_tab_draw(&dl, &g_app, g_app.active_agent, term_vp, &th, mx, my, !blocked)
 			} else if active_is_term {
 				t_grid := dup_resume_pane(&dl, &g_app, g_app.active_agent, term_vp, &th) // dup_resume.odin
 				anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, g_app.active_agent), t_grid, !blocked, &th, g_app.elapsed_sec)
@@ -8034,6 +8097,7 @@ app_frame :: proc "c" (
 				tr(g_app.locale, .Computer_Use), // cua_settings.odin
 				ktr(g_app.locale, .Title), // Keyboard (keys_settings.odin)
 				mtr(g_app.locale, .Title), // MCP servers (mcpx_settings.odin)
+				"Plugins",                 // plugin_settings.odin
 			}
 			for ni in 0 ..< SETTINGS_TAB_COUNT {
 				nr := set_g.nav_rects[ni]
@@ -8058,6 +8122,7 @@ app_frame :: proc "c" (
 				case SETTINGS_TAB_CUA: draw_ui_icon(&dl, .Mouse_Pointer, ix, iy, 13.0, ic)
 				case SETTINGS_TAB_KEYBOARD: draw_ui_icon(&dl, .Keyboard, ix, iy, 13.5, ic)
 				case SETTINGS_TAB_MCP: draw_mcp_icon(&dl, ix, iy, ic)
+				case SETTINGS_TAB_PLUGINS: draw_ui_icon(&dl, .Columns_02, ix, iy, 13.5, ic)
 				}
 				draw_text_ellipsized(&dl, nav_titles[ni], nr.x + 30, nr, max(0, nr.w - 40), 13.0, sel ? th.text : th.text_secondary, .Regular)
 			}
@@ -8093,6 +8158,9 @@ app_frame :: proc "c" (
 			} else if g_app.settings_tab == SETTINGS_TAB_MCP {
 				g_app.settings_update_btn_r = {}
 				anim |= mcpx_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // mcpx_settings.odin
+			} else if g_app.settings_tab == SETTINGS_TAB_PLUGINS {
+				g_app.settings_update_btn_r = {}
+				anim |= plugin_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // plugin_settings.odin
 			} else if g_app.settings_tab == SETTINGS_TAB_CUA {
 				g_app.settings_update_btn_r = {}
 				anim |= cua_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top, dt) // cua_settings.odin
@@ -8694,7 +8762,7 @@ g_ws_pf_running: bool
 ws_prefetch_tick :: proc(is_home: bool) {
 	if is_home do return
 	a := &g_app.agents[g_app.active_agent]
-	if a.kind == .Browser || a.kind == .Note || a.kind == .Diff do return
+	if a.kind == .Browser || a.kind == .Note || a.kind == .Diff || a.kind == .Plugin do return
 	id := agent_id(a)
 	msgs, running := a.msg_count, false
 	if st := app_store_thread_for_agent(&g_app, g_app.active_agent); st != nil {
@@ -8958,6 +9026,9 @@ main :: proc() {
 		if os.args[i] == "--open-session" { // agent_cli.odin
 			os.exit(open_session_cli_main(os.args[i + 1:]))
 		}
+		if os.args[i] == "--plugin" { // plugin_install.odin
+			os.exit(plugin_cli_main(os.args[i + 1:]))
+		}
 		if os.args[i] == "--handoff-caps" { // daemon_handoff.odin
 			daemon_handoff_print_caps()
 			os.exit(0)
@@ -9045,6 +9116,7 @@ main :: proc() {
 	defer destroy_all_terminals(&g_app)
 	defer destroy_all_browsers(&g_app)
 	defer destroy_all_notes(&g_app)
+	defer plugin_page_destroy_all()
 	{
 		vbuf: [32]u8
 		bbuf: [32]u8

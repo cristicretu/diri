@@ -262,6 +262,9 @@ side_pane_line :: proc(app: ^App_State, ai: int, rel: string, sb: ^strings.Build
 	case .Note:
 		fmt.sbprintf(sb, "Note (%s): \"%s\"", rel, side_title(a))
 		if a.note_id_len > 0 do fmt.sbprintf(sb, ", note %s", string(a.note_id_buf[:a.note_id_len]))
+	case .Plugin:
+		fmt.sbprintf(sb, "Plugin (%s): \"%s\"", rel, side_title(a))
+		if pid := plugin_agent_id_str(a); len(pid) > 0 do fmt.sbprintf(sb, ", plugin %s", pid)
 	}
 }
 
@@ -302,6 +305,13 @@ side_panes_block :: proc(app: ^App_State, self_ai: int, hint := true, allocator 
 		// Text selected on a page.
 		if app.agents[sp.panes[pi]].kind == .Browser {
 			if pg := side_page_for(app, sp.panes[pi]); pg != nil && len(pg.selection) > 0 do side_write_fence(&sb, "text", pg.selection, SIDE_SEL_PUSH)
+		}
+		// Sanitized untrusted context exported by a plugin pane.
+		if app.agents[sp.panes[pi]].kind == .Plugin {
+			if pctx := plugin_tab_side_context(app, sp.panes[pi], context.temp_allocator); len(pctx) > 0 {
+				strings.write_byte(&sb, '\n')
+				strings.write_string(&sb, pctx)
+			}
 		}
 	}
 	if lines == 0 do return ""
@@ -444,6 +454,7 @@ side_pane_json :: proc(app: ^App_State, sb: ^strings.Builder, ai: int, rel: stri
 	case .Browser:  kind = "browser"
 	case .Note:     kind = "note"
 	case .Diff:     kind = g_dv.mode == .Files ? "files" : "changes"
+	case .Plugin:   kind = "plugin"
 	}
 	strings.write_string(sb, `{"kind":`)
 	json_write_str(sb, kind)
@@ -554,6 +565,13 @@ side_pane_json :: proc(app: ^App_State, sb: ^strings.Builder, ai: int, rel: stri
 	case .Note:
 		side_kv(sb, "title", side_title(a))
 		if a.note_id_len > 0 do side_kv(sb, "note_id", string(a.note_id_buf[:a.note_id_len]))
+	case .Plugin:
+		side_kv(sb, "title", side_title(a))
+		if pid := plugin_agent_id_str(a); len(pid) > 0 do side_kv(sb, "plugin_id", pid)
+		strings.write_string(sb, `,"untrusted":true`)
+		if pctx := plugin_tab_side_context(app, ai, context.temp_allocator); len(pctx) > 0 {
+			side_kv(sb, "context", pctx)
+		}
 	}
 	strings.write_byte(sb, '}')
 }

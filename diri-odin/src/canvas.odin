@@ -1332,6 +1332,8 @@ draw_kind_icon :: proc(dl: ^Draw_List, app: ^App_State, ai: int, cx, cy: f32, th
 		draw_browser_agent_icon(dl, app, a, cx, cy, color, 12.5)
 	case .Diff:
 		draw_ui_icon(dl, .Git_Branch_02, cx, cy, 12.5, color)
+	case .Plugin:
+		draw_ui_icon(dl, plugin_ui_icon(plugin_agent_id_str(a)), cx, cy, 12.5, color)
 	}
 }
 
@@ -1670,7 +1672,7 @@ mini_key :: proc(app: ^App_State, th: ^Theme, sm: Size_Metrics, ai: int, vp: Rec
 			sc := term_render_screen(ts)
 			h = fnv1(h, u64(sc.cols) << 32 | u64(sc.rows))
 		}
-	case .Note, .Browser, .Diff:
+	case .Note, .Browser, .Diff, .Plugin:
 	}
 	return h | 1
 }
@@ -1845,7 +1847,7 @@ mini_build :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics
 		_ = draw_terminal_pane(dl, ts, gv, false, th, app.elapsed_sec)
 		g_term_draw_keep_size = false
 		dl.clip = old
-	case .Note, .Browser, .Diff:
+	case .Note, .Browser, .Diff, .Plugin:
 	}
 }
 

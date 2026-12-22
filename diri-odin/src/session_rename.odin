@@ -313,6 +313,12 @@ session_rename :: proc(app: ^App_State, idx: int, name: string) {
 		}
 	case .Diff:
 		if !named do a.title_len = set_buf(a.title_buf[:], g_dv.mode == .Files ? "Files" : "Changes")
+	case .Plugin:
+		if !named {
+			if inst := app_plugin_for_agent(app, idx); inst != nil && len(inst.manifest.name) > 0 {
+				a.title_len = set_buf(a.title_buf[:], inst.manifest.name)
+			}
+		}
 	}
 }
 

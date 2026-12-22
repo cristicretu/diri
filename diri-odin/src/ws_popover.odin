@@ -35,7 +35,7 @@ ws_pop_plan :: proc(kind: Session_Kind, remote_host, cwd: string, is_git, has_ed
 		p.host = true
 		return
 	}
-	if len(cwd) == 0 || kind == .Diff do return
+	if len(cwd) == 0 || kind == .Diff || kind == .Plugin do return
 	p.git = is_git && (kind == .Chat || kind == .Terminal) // notes and browsers have no branch of their own
 	p.editor = has_editor
 	p.finder = true

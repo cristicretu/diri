@@ -60,6 +60,7 @@ Crash_Screen :: enum i32 {
 	Diff,
 	Settings,
 	Welcome,
+	Plugin,
 }
 
 CRASH_SCREEN_NAMES := [Crash_Screen]string{
@@ -72,6 +73,7 @@ CRASH_SCREEN_NAMES := [Crash_Screen]string{
 	.Diff     = "diff",
 	.Settings = "settings",
 	.Welcome  = "welcome",
+	.Plugin   = "plugin",
 }
 
 // ── Hooks ────────────────────────────────────────────────────────────────────
@@ -125,6 +127,7 @@ crash_screen_now :: proc(app: ^App_State) -> Crash_Screen {
 	case .Browser:  return .Browser
 	case .Note:     return .Note
 	case .Diff:     return .Diff
+	case .Plugin:   return .Plugin
 	}
 	return .Unknown
 }

@@ -12,6 +12,7 @@ Pane_Icon_Kind :: enum u8 {
 	Note,
 	Browser,  // favicon, else globe (favicons.odin)
 	Diff,
+	Plugin,
 }
 
 pane_icon_for :: proc(app: ^App_State, idx: int) -> (kind: Pane_Icon_Kind, logo: i32) {
@@ -24,6 +25,8 @@ pane_icon_for :: proc(app: ^App_State, idx: int) -> (kind: Pane_Icon_Kind, logo:
 		return .Browser, -1
 	case .Diff:
 		return .Diff, -1
+	case .Plugin:
+		return .Plugin, -1
 	case .Terminal:
 		if lid := tui_agent_logo_id(a.term_agent); lid >= 0 do return .Provider, lid
 		return .Terminal, -1
@@ -50,6 +53,8 @@ draw_pane_icon :: proc(dl: ^Draw_List, app: ^App_State, idx: int, cx, cy, size: 
 		draw_browser_agent_icon(dl, app, &app.agents[idx], cx, cy, emph ? th.text : th.status_active, size)
 	case .Diff:
 		draw_ui_icon(dl, .Git_Branch_02, cx, cy, size, col)
+	case .Plugin:
+		draw_ui_icon(dl, plugin_ui_icon(plugin_agent_id_str(&app.agents[idx])), cx, cy, size, col)
 	case .Chat:
 		draw_ui_icon(dl, .Message_Chat_Circle, cx, cy, size, col)
 	}
@@ -59,8 +64,8 @@ draw_pane_icon :: proc(dl: ^Draw_List, app: ^App_State, idx: int, cx, cy, size: 
 test_pane_icon_each_kind_uses_its_own_icon :: proc(t: ^testing.T) {
 	app := new(App_State)
 	defer free(app)
-	app.agent_count = 6
-	kinds := [6]Session_Kind{.Chat, .Note, .Terminal, .Terminal, .Browser, .Diff}
+	app.agent_count = 7
+	kinds := [7]Session_Kind{.Chat, .Note, .Terminal, .Terminal, .Browser, .Diff, .Plugin}
 	for k, i in kinds {
 		app.agents[i] = Agent_Thread{kind = k, id_len = 2, term_slot = -1, browser_slot = -1, note_slot = -1}
 		app.agents[i].id_buf[0] = 't'
@@ -95,6 +100,9 @@ test_pane_icon_each_kind_uses_its_own_icon :: proc(t: ^testing.T) {
 
 	k, _ = pane_icon_for(app, 5)
 	testing.expect_value(t, k, Pane_Icon_Kind.Diff)
+
+	k, _ = pane_icon_for(app, 6)
+	testing.expect_value(t, k, Pane_Icon_Kind.Plugin)
 
 	// A chat with no known model gets the plain chat glyph, not the default model's logo.
 	clear(&app.client.state.threads)

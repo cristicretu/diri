@@ -67,7 +67,29 @@ open("build/composer_blur_src.h", "w").write(f"static const unsigned char DIRI_C
 '
 fi
 
-if ! has_archs build/platform_macos.a || [[ ! -f build/platform_macos.a || src/wave_bridge.m -nt build/platform_macos.a || src/wave_bridge.h -nt build/platform_macos.a || src/drop_lens_bridge.m -nt build/platform_macos.a || src/drop_lens_bridge.h -nt build/platform_macos.a || build/drop_lens_src.h -nt build/platform_macos.a || src/composer_blur_bridge.m -nt build/platform_macos.a || src/composer_blur_bridge.h -nt build/platform_macos.a || build/composer_blur_src.h -nt build/platform_macos.a || build/wave_src.h -nt build/platform_macos.a || src/platform_macos.m -nt build/platform_macos.a || src/video_bridge.m -nt build/platform_macos.a || src/sparkle_bridge.m -nt build/platform_macos.a || src/sparkle_bridge.h -nt build/platform_macos.a || src/sparkle_bridge_test.m -nt build/platform_macos.a || src/browser_bridge.m -nt build/platform_macos.a || src/voice_bridge.m -nt build/platform_macos.a || src/events_bridge.m -nt build/platform_macos.a || src/welcome_bridge.m -nt build/platform_macos.a || src/integration_bridge.m -nt build/platform_macos.a || src/daemon_posix.c -nt build/platform_macos.a || src/phone_posix.c -nt build/platform_macos.a || src/phone_bridge.m -nt build/platform_macos.a || src/crash_capture.m -nt build/platform_macos.a || build/shader_src.h -nt build/platform_macos.a || src/platform.h -nt build/platform_macos.a || src/icons.inc.h -nt build/platform_macos.a || src/native_shared.inc.h -nt build/platform_macos.a || src/webhook_server.inc.h -nt build/platform_macos.a ]]; then
+if ! has_archs build/plugin_vm.a || [[ ! -f build/plugin_vm.a || src/plugin_vm_bridge.h -nt build/plugin_vm.a || src/plugin_qjs.c -nt build/plugin_vm.a || src/plugin_wasm.c -nt build/plugin_vm.a || src/vendor/quickjs/quickjs.c -nt build/plugin_vm.a || src/vendor/wasm3/m3_exec.c -nt build/plugin_vm.a ]]; then
+    mkdir -p build/plugin_vm
+    pvm_objs=()
+    for f in src/vendor/quickjs/*.c; do
+        o="build/plugin_vm/qjs_$(basename "${f%.c}").o"
+        clang "${arch_flags[@]}" -std=gnu11 -O2 -g -mmacosx-version-min=14.0 -w -Isrc/vendor/quickjs -c "$f" -o "$o" &
+        pvm_objs+=("$o")
+    done
+    for f in src/vendor/wasm3/*.c; do
+        o="build/plugin_vm/w3_$(basename "${f%.c}").o"
+        clang "${arch_flags[@]}" -std=gnu11 -O2 -g -mmacosx-version-min=14.0 -w -Dd_m3HasWASI=0 -Dd_m3HasMetaWASI=0 -Dd_m3HasUVWASI=0 -Dd_m3HasGasMetering=1 -Isrc/vendor/wasm3 -c "$f" -o "$o" &
+        pvm_objs+=("$o")
+    done
+    clang "${arch_flags[@]}" -std=gnu11 -O2 -g -mmacosx-version-min=14.0 -Wall -Wextra -Isrc/vendor/quickjs -c src/plugin_qjs.c -o build/plugin_vm/plugin_qjs.o &
+    pvm_objs+=(build/plugin_vm/plugin_qjs.o)
+    clang "${arch_flags[@]}" -std=gnu11 -O2 -g -mmacosx-version-min=14.0 -Wall -Wextra -Dd_m3HasWASI=0 -Dd_m3HasMetaWASI=0 -Dd_m3HasUVWASI=0 -Dd_m3HasGasMetering=1 -Isrc/vendor/wasm3 -c src/plugin_wasm.c -o build/plugin_vm/plugin_wasm.o &
+    pvm_objs+=(build/plugin_vm/plugin_wasm.o)
+    wait
+    rm -f build/plugin_vm.a
+    libtool -static -o build/plugin_vm.a "${pvm_objs[@]}"
+fi
+
+if ! has_archs build/platform_macos.a || [[ ! -f build/platform_macos.a || build/plugin_vm.a -nt build/platform_macos.a || src/wave_bridge.m -nt build/platform_macos.a || src/wave_bridge.h -nt build/platform_macos.a || src/drop_lens_bridge.m -nt build/platform_macos.a || src/drop_lens_bridge.h -nt build/platform_macos.a || build/drop_lens_src.h -nt build/platform_macos.a || src/composer_blur_bridge.m -nt build/platform_macos.a || src/composer_blur_bridge.h -nt build/platform_macos.a || build/composer_blur_src.h -nt build/platform_macos.a || build/wave_src.h -nt build/platform_macos.a || src/platform_macos.m -nt build/platform_macos.a || src/video_bridge.m -nt build/platform_macos.a || src/sparkle_bridge.m -nt build/platform_macos.a || src/sparkle_bridge.h -nt build/platform_macos.a || src/sparkle_bridge_test.m -nt build/platform_macos.a || src/browser_bridge.m -nt build/platform_macos.a || src/voice_bridge.m -nt build/platform_macos.a || src/events_bridge.m -nt build/platform_macos.a || src/welcome_bridge.m -nt build/platform_macos.a || src/integration_bridge.m -nt build/platform_macos.a || src/daemon_posix.c -nt build/platform_macos.a || src/phone_posix.c -nt build/platform_macos.a || src/phone_bridge.m -nt build/platform_macos.a || src/crash_capture.m -nt build/platform_macos.a || build/shader_src.h -nt build/platform_macos.a || src/platform.h -nt build/platform_macos.a || src/icons.inc.h -nt build/platform_macos.a || src/native_shared.inc.h -nt build/platform_macos.a || src/webhook_server.inc.h -nt build/platform_macos.a ]]; then
     clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/platform_macos.m -o build/platform_macos.o
     clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/video_bridge.m -o build/video_bridge.o
     clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/sparkle_bridge.m -o build/sparkle_bridge.o
@@ -85,7 +107,7 @@ if ! has_archs build/platform_macos.a || [[ ! -f build/platform_macos.a || src/w
     clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/drop_lens_bridge.m -o build/drop_lens_bridge.o
     clang "${arch_flags[@]}" -O2 -g -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c src/composer_blur_bridge.m -o build/composer_blur_bridge.o
     rm -f src/platform_macos.a build/platform_macos.a
-    libtool -static -o src/platform_macos.a build/platform_macos.o build/video_bridge.o build/sparkle_bridge.o build/sparkle_bridge_test.o build/browser_bridge.o build/voice_bridge.o build/events_bridge.o build/welcome_bridge.o build/wave_bridge.o build/drop_lens_bridge.o build/composer_blur_bridge.o build/integration_bridge.o build/daemon_posix.o build/phone_posix.o build/phone_bridge.o build/crash_capture.o
+    libtool -static -o src/platform_macos.a build/platform_macos.o build/video_bridge.o build/sparkle_bridge.o build/sparkle_bridge_test.o build/browser_bridge.o build/voice_bridge.o build/events_bridge.o build/welcome_bridge.o build/wave_bridge.o build/drop_lens_bridge.o build/composer_blur_bridge.o build/integration_bridge.o build/daemon_posix.o build/phone_posix.o build/phone_bridge.o build/crash_capture.o build/plugin_vm.a
     cp src/platform_macos.a build/platform_macos.a
 fi
 

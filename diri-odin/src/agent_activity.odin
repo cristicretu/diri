@@ -93,7 +93,7 @@ agent_activity :: proc(app: ^App_State, agent_idx: int) -> Agent_Activity {
 	case .Chat:
 		// Waiting on the person (an agent question or an approval) outranks the running turn.
 		if a.needs_attention do return {kind = .Awaiting_Input, label = tr(app.locale, .Activity_Needs_Input)}
-	case .Browser, .Note, .Diff:
+	case .Browser, .Note, .Diff, .Plugin:
 		return {}
 	}
 
