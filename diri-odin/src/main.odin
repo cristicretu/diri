@@ -4006,6 +4006,7 @@ Settings_Geom :: struct {
 	pane_r:      Rect,
 	close_r:     Rect,
 	nav_rects:   [Settings_Tab]Rect,
+	more_r:      Rect, // the rail's More, while it folds pages away (settings_simple.odin)
 	row_sel_r:   [12]Rect,
 	row_y:       [12]f32,
 	row_h:       [12]f32,
@@ -4036,48 +4037,36 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	sg.pane_r = Rect{sg.dlg_r.x + rail_w, sg.dlg_r.y, max(0, w - rail_w), h}
 	sg.close_r = Rect{sg.dlg_r.x + w - 40, sg.dlg_r.y + 16, 26, 26}
 
+	settings_sub_sync(app) // settings_simple.odin
 	for tab in Settings_Tab {
 		if !settings_tab_here(tab) do continue
-		sg.nav_rects[tab] = Rect{sg.rail_r.x + 12, sg.rail_r.y + 60 + f32(settings_nav_pos(tab)) * 36, rail_w - 24, 32}
+		y := sg.rail_r.y + 60 + f32(settings_nav_pos(tab)) * 36
+		if settings_tab_folded(tab) { // settings_tabs.odin
+			if !g_set_more.rail {
+				if sg.more_r.w == 0 || y < sg.more_r.y do sg.more_r = Rect{sg.rail_r.x + 12, y, rail_w - 24, 32} // where the first folded page would be
+				continue
+			}
+			y += SETTINGS_RAIL_FOLD_GAP
+		}
+		sg.nav_rects[tab] = Rect{sg.rail_r.x + 12, y, rail_w - 24, 32}
 	}
 
 	sel_w: f32 = 172.0
 	sel_h: f32 = 34.0
 	sel_x := sg.pane_r.x + sg.pane_r.w - 28 - sel_w
 
-	settings_sub_sync(app) // settings_simple.odin
 	switch app.settings_tab {
 	case .General:
 		if g_set_gen.sub != .None do break // Always allowed / Worktree cleanup: settings_simple.odin
-		sg.row_kinds[0] = .Language
-		sg.row_kinds[1] = .New_Session
-		sg.row_kinds[2] = .Preferred_Editor
-		sg.row_kinds[3] = .New_Chat_Perm
-		sg.row_kinds[4] = .Auto_Resume_Turns
-		sg.row_kinds[5] = .Confirm_Close
-		sg.row_kinds[6] = .Feature_Tips
-		sg.row_kinds[7] = .Privacy_Mode
-		sg.row_count = 8
-		when HAS_CRASHES {
-			sg.row_kinds[sg.row_count] = .Share_Usage
-			sg.row_count += 1
-		}
-		when HAS_LOGIN_ITEMS {
-			sg.row_kinds[sg.row_count] = .Open_At_Login
-			sg.row_count += 1
+		settings_rows_add(&sg, ..SETTINGS_GENERAL_ROWS[:]) // settings_simple.odin
+		when HAS_LOGIN_ITEMS do settings_rows_add(&sg, .Open_At_Login)
+		if g_set_more.general {
+			settings_rows_add(&sg, ..SETTINGS_GENERAL_MORE[:])
+			when HAS_CRASHES do settings_rows_add(&sg, .Share_Usage)
 		}
 	case .Appearance:
-		sg.row_kinds[0] = .Theme
-		sg.row_kinds[1] = .Palette
-		sg.row_kinds[2] = .Surface_Tint
-		sg.row_kinds[3] = .Density
-		sg.row_kinds[4] = .Chat_Text_Size
-		sg.row_kinds[5] = .Code_Font
-		sg.row_kinds[6] = .Terminal_Font
-		sg.row_kinds[7] = .Working_Mark
-		sg.row_kinds[8] = .Sidebar_Side
-		sg.row_kinds[9] = .Screensaver
-		sg.row_count = 10
+		settings_rows_add(&sg, ..SETTINGS_APPEARANCE_ROWS[:])
+		if g_set_more.appearance do settings_rows_add(&sg, ..SETTINGS_APPEARANCE_MORE[:])
 	case .Usage, .Events, .Notifications, .About, .Hosts, .Accounts, .Phone, .Computer_Use, .Keyboard, .Mcp, .Sandboxes:
 		sg.row_count = 0 // pages of their own (settings_tabs.odin)
 	}
@@ -6092,6 +6081,8 @@ app_frame :: proc "c" (
 					switch {
 					case rect_contains(set_g.close_r, ev.x, ev.y):
 						behavior_dismiss_top(&g_app.beh)
+					case settings_more_click(&g_app, &set_g, g_vp, ev.x, ev.y): // settings_simple.odin
+						set_g = compute_settings_geom(&g_app, width, height)
 					case g_app.settings_tab == .General && settings_general_click(&g_app, g_vp, ev.x, ev.y): // settings_simple.odin
 						set_g = compute_settings_geom(&g_app, width, height)
 					case scrolls && rect_contains(set_g.pane_r, ev.x, ev.y) && !rect_contains(g_vp, ev.x, ev.y):
@@ -6965,6 +6956,10 @@ app_frame :: proc "c" (
 					snav_on = true
 					break
 				}
+			}
+			if !snav_on && rect_contains(set_g.more_r, raw_mx, raw_my) {
+				snav_r = set_g.more_r
+				snav_on = true
 			}
 		}
 	}
@@ -8110,6 +8105,7 @@ app_frame :: proc "c" (
 				settings_tab_icon(&dl, tab, nr.x + 15.0, nr.y + nr.h * 0.5, sel ? th.text : th.text_muted) // settings_tabs.odin
 				draw_text_ellipsized(&dl, settings_tab_title(g_app.locale, tab), nr.x + 30, nr, max(0, nr.w - 40), 13.0, sel ? th.text : th.text_secondary, .Regular)
 			}
+			if set_g.more_r.w > 0 do settings_rail_more_draw(&dl, g_app.locale, set_g.more_r, &th, mx, my, is_top) // settings_simple.odin
 
 			// Right Content Pane
 			c_hov := is_top && rect_contains(set_g.close_r, mx, my)
@@ -8200,6 +8196,10 @@ app_frame :: proc "c" (
 				}
 				if tab_scrolls {
 					end := set_g.rows_end_y
+					if g_app.settings_tab == .Appearance && settings_page_folded(&g_app) {
+						g_set_more.page_r = settings_more_row_draw(&dl, g_app.locale, px, end, pw, &th, mx, my, is_top) // settings_simple.odin
+						end += pitch
+					}
 					if g_app.settings_tab == .General {
 						switch g_set_gen.sub { // settings_simple.odin
 						case .None:           end = settings_general_extras_draw(&dl, &g_app, px, set_g.rows_end_y, pw, &th, mx, my, is_top)

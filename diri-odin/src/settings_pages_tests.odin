@@ -77,7 +77,17 @@ test_settings_pages_frames :: proc(t: ^testing.T) {
 	testing.expect(t, order[0] == 0 && order[1] == 2 && order[2] == 1, "one heading per project")
 	wtc_view_fixture(WTC_RENDER_FIXTURE)
 	g_app.settings_tab = .General
+	g_app.settings_scroll.offset = 0
 	settle(&f)
+	// Folded first: the views wait behind More, which a press opens in place.
+	testing.expect(t, g_set_gen.allowed_r.w == 0 && g_set_gen.agents_r.w == 0, "views folded behind More")
+	more := g_set_more.page_r
+	if !testing.expect(t, more.w > 0, "General has a More line") do return
+	_ = frame(&f, Event{kind = .Mouse_Move, x = more.x + 40, y = more.y + 17})
+	_ = frame(&f, Event{kind = .Mouse_Down, x = more.x + 40, y = more.y + 17, key = Key_Code(1)})
+	_ = frame(&f, Event{kind = .Mouse_Up, x = more.x + 40, y = more.y + 17})
+	settle(&f)
+	testing.expect(t, g_set_more.general, "More unfolds General")
 	testing.expect(t, g_set_gen.allowed_r.w > 0 && g_set_gen.wtc_r.w > 0, "a row for each view")
 	if has_png {
 		bg := f.bg

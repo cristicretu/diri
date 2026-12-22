@@ -317,6 +317,7 @@ test_project_picker_filter :: proc(t: ^testing.T) {
 		g_app.dark_mode = dark
 		pt_frame(pt_key(.Comma, MOD_CMD))
 		pt_settle()
+		g_set_more.appearance = true // the working mark waits under More
 		sg := compute_settings_geom(&g_app, PT_W, PT_H)
 		wm_row := -1
 		for ri in 0 ..< sg.row_count {

@@ -41,19 +41,26 @@ settings_nav_order :: proc(tab: Settings_Tab) -> int {
 	switch tab {
 	case .General:       return 0
 	case .Appearance:    return 1
-	case .Computer_Use:  return 2
-	case .Usage:         return 3
-	case .Accounts:      return 4
-	case .Mcp:           return 5
-	case .Events:        return 6
-	case .Notifications: return 7
-	case .Hosts:         return 8
-	case .Sandboxes:     return 9
-	case .Phone:         return 10
-	case .Keyboard:      return 11
+	case .Notifications: return 2
+	case .Accounts:      return 3
+	case .Usage:         return 4
+	case .Phone:         return 5
+	// Folded under More (settings_tab_folded)
+	case .Keyboard:      return 6
+	case .Computer_Use:  return 7
+	case .Mcp:           return 8
+	case .Events:        return 9
+	case .Hosts:         return 10
+	case .Sandboxes:     return 11
 	case .About:         return 12
 	}
 	return 0
+}
+
+// Pages for people who set up tools, machines and automations: the rail keeps them behind More
+// until it is opened, so a first look at Settings is six everyday pages.
+settings_tab_folded :: proc(tab: Settings_Tab) -> bool {
+	return settings_nav_order(tab) >= settings_nav_order(.Keyboard) && tab != .About
 }
 
 settings_tab_title :: proc(loc: Locale, tab: Settings_Tab) -> string {
