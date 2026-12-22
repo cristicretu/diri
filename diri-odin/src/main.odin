@@ -60,6 +60,7 @@ Settings_Select_Kind :: enum {
 	Confirm_Close, // sidebar_close.odin
 	Auto_Resume_Turns, // turn_resume.odin
 	Screensaver, // screensaver.odin
+	Christmas, // christmas.odin
 	Terminal_Font, // term_font_picker.odin
 	Code_Font, // term_font_picker.odin (Font_Style.Mono)
 	Chat_Text_Size, // term_font.odin
@@ -723,6 +724,7 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		auto_resume_turns     = app.auto_resume_turns,
 		keep_awake            = app.keep_awake,
 		screensaver_off       = g_ss.off,
+		christmas_off         = g_xm.off,
 		pages_stay_closed     = g_written.off,
 		cookies_until_quit    = g_cookies.until_quit,
 		working_mark          = g_mark_pattern,
@@ -826,6 +828,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.auto_resume_turns = st.prefs.auto_resume_turns
 		app.keep_awake = st.prefs.keep_awake
 		g_ss.off = st.prefs.screensaver_off
+		g_xm.off = st.prefs.christmas_off
 		g_written.off = st.prefs.pages_stay_closed // browser_written.odin
 		cookies_set_until_quit(app, st.prefs.cookies_until_quit) // browser_cookies.odin
 		term_font_set(st.prefs.term_font_pt) // term_font.odin
@@ -2483,6 +2486,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	analytics_usage(.Message_Chat) // analytics_usage.odin
 	split_draft_note_submit(app)
 	home_draft_note_start(app)
+	g_xm.sent = true // christmas.odin: shakes the snow off
 	if daemon_client_connected(&app.client) || offline {
 		mid := model_current(app).id
 		tid := (app.active_agent >= 0) ? app_active_thread_id(app) : ""
@@ -3547,6 +3551,10 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, g_ss.off ? 1 : 0
+	case .Christmas:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, g_xm.off ? 1 : 0
 	case .Terminal_Font, .Code_Font:
 		return 0, 0 // custom searchable picker (term_font_picker.odin)
 	case .Chat_Text_Size:
@@ -3615,6 +3623,8 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		app.keep_awake = idx == 0
 	case .Screensaver:
 		g_ss.off = idx != 0
+	case .Christmas:
+		g_xm.off = idx != 0
 	case .Terminal_Font, .Code_Font:
 		return // handled by term_font_picker.odin
 	case .Chat_Text_Size:
@@ -3959,6 +3969,7 @@ draw_sidebar_contents :: proc(
 			}
 		}
 
+		xm_lights(dl, app, sg, lv_old, th, dt) // christmas.odin
 		dl.fade = sb_fade // lifted rows and the scrollbar stay crisp
 		// 3. Dia-style lifted floating session (when inside sidebar!) OR floating project group rendered ON TOP!
 		//    (When detached past the safe zone, the mini preview card renders at the top layer outside sidebar clip!)
@@ -4097,6 +4108,10 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_kinds[8] = .Sidebar_Side
 		sg.row_kinds[9] = .Screensaver
 		sg.row_count = 10
+		if xm_in_season() { // christmas.odin: that week only
+			sg.row_kinds[sg.row_count] = .Christmas
+			sg.row_count += 1
+		}
 	case .Usage, .Events, .Notifications, .About, .Hosts, .Accounts, .Phone, .Computer_Use, .Keyboard, .Mcp, .Sandboxes:
 		sg.row_count = 0 // pages of their own (settings_tabs.odin)
 	}
@@ -7439,6 +7454,7 @@ app_frame :: proc "c" (
 			comp_r = Rect{col_x, is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0), col_w, comp_h}
 			lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
 			if active_si >= 0 do col_x, col_w, home_top_y, comp_h, comp_r, lg = split_draft_home_layout(&g_app, active_si, hdr_h)
+			if is_home && active_si < 0 do xm_sky(&dl, chat_sheet, comp_r, &th, dt) // christmas.odin
 
 			if active_is_browser {
 				bt := app_browser_for_agent(&g_app, g_app.active_agent)
@@ -7727,6 +7743,10 @@ app_frame :: proc "c" (
 			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, comp, blocked)
 			composer_footer_draw(&dl, &g_app, drawn_mode_r, comp_r, active_live, is_home, cur_model.provider, &th, mx, my, blocked) // composer_footer.odin
 			home_send_mark_hi(&dl, is_home && active_si < 0)
+			if !cgo_loose() { // christmas.odin
+				bare := !is_home && active_live != nil && comp_r.y - (chat_vp.y + chat_vp.h) > 16
+				xm_composer(&dl, composer_geom(comp_r, g_app.size_tier, 0).box, COMPOSER_RADIUS, out_ime_rect != nil ? out_ime_rect[0] : 0, g_app.composer_field.len, xm_whose(&g_app), bare, &th, dt)
+			}
 			if comp_pane_vis {
 				cua_computer_draw_pane(&dl, &th, active_tid, comp_pane_r, hdr_h, toolbar_corner_rect(sheet, width, sb_toggle_r, hdr_cy), mx, my, blocked)
 			}
@@ -8572,6 +8592,7 @@ app_frame :: proc "c" (
 	// keystroke pulled the sidebar's loaders off their layers and handed them back ~50 ms later, a flash.
 	marks_anim := ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
 	anim |= caret_anim
+	anim |= xm_frame_end(is_home) // christmas.odin: nor does snow
 	out_quad_count^ = dl.count
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
 	perf_lap(.Overlays)
@@ -9248,6 +9269,9 @@ main :: proc() {
 			os.exit(visual_render_main(os.args[i + 1:]))
 		}
 		when ODIN_OS == .Darwin {
+			if os.args[i] == "--render-christmas" && i + 1 < len(os.args) { // christmas_render.odin
+				os.exit(christmas_render_main(os.args[i + 1:]))
+			}
 			if os.args[i] == "--render-home-send" && i + 1 < len(os.args) { // home_send_render.odin
 				os.exit(home_send_render_main(os.args[i + 1:]))
 			}

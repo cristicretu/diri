@@ -623,6 +623,35 @@ static inline float4 diri_shade(
         return float4(in.color.rgb * a2, a2);
     }
 
+    // Kind 28: snow lying on the composer (christmas.odin), one column of it. border = how deep it is
+    // before, at the start of, at the end of and after the column; radius = the box's corners;
+    // border_width = where on the box the column starts; shadow_blur = the box's width; uv.x = 1 in dark
+    // themes. The quad starts 12 points above the box.
+    if (in.kind > 27.5 && in.kind < 28.5) {
+        float xl = in.local_pos.x + in.half_size.x, t = xl / (in.half_size.x * 2.0);
+        float X = in.border_width + xl, y = in.local_pos.y + in.half_size.y - 12.0;
+        float4 q = in.border_color;
+        float h = max(0.5 * (2.0 * q.y + (q.z - q.x) * t + (2.0 * q.x - 5.0 * q.y + 4.0 * q.z - q.w) * t * t + (3.0 * q.y - q.x - 3.0 * q.z + q.w) * t * t * t), 0.0);
+        float edge = in.radius - min(min(X, in.shadow_blur - X), in.radius);
+        float base = in.radius - sqrt(max(in.radius * in.radius - edge * edge, 0.0)); // the box's own top edge
+        float some = saturate(h * 0.5);
+        float top = h + ((face_noise(float2(X * 0.55, 3.0)) - 0.5) * 1.5 + (face_noise(float2(X * 0.16, 9.0)) - 0.5) * 1.8) * some;
+        float hang = (0.7 + 2.2 * face_noise(float2(X * 0.13, 21.0))) * some; // over the edge, unevenly
+        float px = max(fwidth(y), 0.25);
+        float cov = saturate((y - base + top) / px + 0.5) * saturate((base + hang - y) / px + 0.5) * saturate(h * 2.0);
+        if (cov < 0.004) discard_fragment();
+        float k = saturate((y - base + top) / max(top + hang, 1.0)); // 0 its top, 1 its underside
+        float dark = in.uv.x;
+        float3 lit = mix(float3(1.0, 1.0, 1.0), float3(0.955, 0.972, 1.0), dark);
+        float3 low = mix(float3(0.66, 0.74, 0.86), float3(0.56, 0.65, 0.80), dark);
+        float3 c = mix(lit, low, smoothstep(0.15, 1.0, k) * 0.85);
+        c = mix(c, low, (1.0 - dark) * 0.75 * (1.0 - smoothstep(0.0, 1.3, y - base + top))); // white on white: a thin edge
+        float speck = face_noise(float2(X, y) * 1.9) - 0.5;
+        c = saturate(c + speck * 0.10);
+        float a = in.color.a * cov;
+        return float4(c * a, a);
+    }
+
     // Kind 14: the open attachment at full size (attachment_zoom.odin). uv is the crop, which with
     // the rect and radius morphs per frame from the thumbnail's square to the whole image. Mipmapped,
     // so it doesn't shimmer while still small, and premultiplied as CoreGraphics decoded it.

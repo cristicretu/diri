@@ -559,6 +559,30 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         float a2 = color.a * sc;
         return float4(color.rgb * a2, a2);
     }
+    if (kind > 27.5 && kind < 28.5) { // snow on the composer (shader.metal, kind 28)
+        float xl = local.x + half_size.x, t = xl / (half_size.x * 2.0);
+        float X = shape.y + xl, y = local.y + half_size.y - 12.0;
+        float4 q = border;
+        float h = max(0.5 * (2.0 * q.y + (q.z - q.x) * t + (2.0 * q.x - 5.0 * q.y + 4.0 * q.z - q.w) * t * t + (3.0 * q.y - q.x - 3.0 * q.z + q.w) * t * t * t), 0.0);
+        float edge = shape.x - min(min(X, shape.z - X), shape.x);
+        float base = shape.x - sqrt(max(shape.x * shape.x - edge * edge, 0.0)); // the box's own top edge
+        float some = saturate(h * 0.5);
+        float top = h + ((face_noise(float2(X * 0.55, 3.0)) - 0.5) * 1.5 + (face_noise(float2(X * 0.16, 9.0)) - 0.5) * 1.8) * some;
+        float hang = (0.7 + 2.2 * face_noise(float2(X * 0.13, 21.0))) * some; // over the edge, unevenly
+        float px = max(fwidth(local.y), 0.25);
+        float sc = saturate((y - base + top) / px + 0.5) * saturate((base + hang - y) / px + 0.5) * saturate(h * 2.0);
+        if (sc < 0.004) return none;
+        float k = saturate((y - base + top) / max(top + hang, 1.0)); // 0 its top, 1 its underside
+        float dark = uv.x;
+        float3 lit = lerp(float3(1.0, 1.0, 1.0), float3(0.955, 0.972, 1.0), dark);
+        float3 low = lerp(float3(0.66, 0.74, 0.86), float3(0.56, 0.65, 0.80), dark);
+        float3 c = lerp(lit, low, smoothstep(0.15, 1.0, k) * 0.85);
+        c = lerp(c, low, (1.0 - dark) * 0.75 * (1.0 - smoothstep(0.0, 1.3, y - base + top))); // white on white: a thin edge
+        float speck = face_noise(float2(X, y) * 1.9) - 0.5;
+        c = saturate(c + speck * 0.10);
+        float a = color.a * sc;
+        return float4(c * a, a);
+    }
     if (kind > 26.5 && kind < 27.5) { // analytical radial launch ring (shader.metal, kind 27)
         float r = length(local);
         float raa = max(fwidth(r), 0.5);
