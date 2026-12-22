@@ -55,6 +55,9 @@ chat_draw_stream :: proc(
 ) -> (cy: f32, anim, ambient_anim: bool, cgo_k0, cgo_k1: i32) {
 	live := v.live
 	focused := v.wi != nil
+	media := g_media
+	defer g_media = media
+	g_media = media_chat(live, v.vp, v.zoom) // media_paths.odin
 	turn_pages_pick(live.id) // turn_pages.odin: each chat has its own
 	blocked := blocked || !focused
 	chat_y0 := scroll_shown(v.scroll)

@@ -74,10 +74,7 @@ Attachment_Zoom :: struct {
 	vid_w:         f32,
 	vid_h:         f32,
 	vid_rect:      Rect,
-	vid_bar_r:     Rect,
-	vid_play_r:    Rect,
-	vid_scrub_r:   Rect,
-	vid_mute_r:    Rect,
+	vid_bar:       Video_Bar, // inline_video.odin
 	cur, prev:     [ZOOM_MAX_THUMBS]Zoom_Thumb,
 	cur_n:         int,
 	prev_n:        int,
@@ -157,8 +154,10 @@ zoom_src :: proc() -> Rect {
 }
 
 zoom_open_image :: proc(path: string, key: u64, r: Rect, cover: bool, radius: f32, clip: Rect = {}, is_video: bool = false) {
+	ivid_give_way(is_video) // a video playing in the chat (inline_video.odin)
 	if g_zoom.vid_opened && (!is_video || g_zoom.path != path) {
 		diri_os_video_close()
+		ivid_forget()
 		g_zoom.vid_opened = false
 	}
 	if g_zoom.path != path || g_zoom.is_video != is_video {
@@ -199,6 +198,23 @@ zoom_open_image :: proc(path: string, key: u64, r: Rect, cover: bool, radius: f3
 	}
 }
 
+// Opens the video playing in the chat (inline_video.odin) where it is: the same player, handed over and,
+// once this has closed, back.
+zoom_open_playing :: proc(path: string, key: u64, r: Rect, radius: f32, clip: Rect) {
+	delete(g_zoom.path)
+	g_zoom.path = strings.clone(path)
+	g_zoom.is_video, g_zoom.vid_opened = true, true
+	g_zoom.hires = spring_init(0)
+	g_zoom.vid_time_ms, g_zoom.vid_dur_ms = g_ivid.time_ms, g_ivid.dur_ms
+	g_zoom.vid_w, g_zoom.vid_h, g_zoom.vid_muted = g_ivid.w, g_ivid.h, g_ivid.muted
+	zoom_open_image(path, key, r, false, radius, clip, true)
+}
+
+zoom_video_pause :: proc() {
+	g_zoom.vid_playing = false
+	diri_os_video_set_playing(false)
+}
+
 zoom_close :: proc() {
 	g_zoom.open = false
 	g_zoom.t.target = 0
@@ -211,19 +227,10 @@ zoom_close :: proc() {
 
 @(private = "file")
 zoom_vid_seek_at_x :: proc(x: f32) {
-	if !g_zoom.vid_opened || g_zoom.vid_dur_ms <= 0 || g_zoom.vid_scrub_r.w <= 1 do return
-	frac := clamp((x - g_zoom.vid_scrub_r.x) / g_zoom.vid_scrub_r.w, 0.0, 1.0)
-	ms := f64(frac) * g_zoom.vid_dur_ms
+	if !g_zoom.vid_opened || g_zoom.vid_dur_ms <= 0 || g_zoom.vid_bar.track.w <= 1 do return
+	ms := video_track_ms(g_zoom.vid_bar, x, g_zoom.vid_dur_ms)
 	g_zoom.vid_time_ms = ms
 	diri_os_video_seek_ms(ms)
-}
-
-@(private = "file")
-zoom_fmt_time :: proc(buf: []u8, ms: f64) -> string {
-	total := max(0, int(ms / 1000.0 + 0.0001))
-	mins := total / 60
-	secs := total % 60
-	return fmt.bprintf(buf, "%d:%02d", mins, secs)
 }
 
 // Modal while open: any click closes (for videos, clicking transport controls or the video
@@ -234,22 +241,22 @@ zoom_event :: proc(app: ^App_State, ev: Event) -> bool {
 	#partial switch ev.kind {
 	case .Mouse_Down:
 		if g_zoom.is_video && g_zoom.vid_opened {
-			if g_zoom.vid_play_r.w > 0 && rect_contains(g_zoom.vid_play_r, ev.x, ev.y) {
+			if g_zoom.vid_bar.play.w > 0 && rect_contains(g_zoom.vid_bar.play, ev.x, ev.y) {
 				g_zoom.vid_playing = !g_zoom.vid_playing
 				diri_os_video_set_playing(g_zoom.vid_playing)
 				return true
 			}
-			if g_zoom.vid_mute_r.w > 0 && rect_contains(g_zoom.vid_mute_r, ev.x, ev.y) {
+			if g_zoom.vid_bar.mute.w > 0 && rect_contains(g_zoom.vid_bar.mute, ev.x, ev.y) {
 				g_zoom.vid_muted = !g_zoom.vid_muted
 				diri_os_video_set_muted(g_zoom.vid_muted)
 				return true
 			}
-			if g_zoom.vid_scrub_r.w > 0 && rect_contains(Rect{g_zoom.vid_scrub_r.x - 6, g_zoom.vid_scrub_r.y - 10, g_zoom.vid_scrub_r.w + 12, g_zoom.vid_scrub_r.h + 20}, ev.x, ev.y) {
+			if rect_contains(video_track_hit(g_zoom.vid_bar), ev.x, ev.y) {
 				g_zoom.vid_scrubbing = true
 				zoom_vid_seek_at_x(ev.x)
 				return true
 			}
-			if g_zoom.vid_bar_r.w > 0 && rect_contains(g_zoom.vid_bar_r, ev.x, ev.y) {
+			if g_zoom.vid_bar.bar.w > 0 && rect_contains(g_zoom.vid_bar.bar, ev.x, ev.y) {
 				return true
 			}
 			if g_zoom.vid_rect.w > 0 && rect_contains(g_zoom.vid_rect, ev.x, ev.y) {
@@ -329,9 +336,9 @@ zoom_hovering_thumb :: proc(x, y: f32) -> bool {
 zoom_hovering_control :: proc(x, y: f32) -> bool {
 	if !g_zoom.open || !g_zoom.is_video || !g_zoom.vid_opened do return false
 	if g_zoom.vid_scrubbing do return true
-	if g_zoom.vid_play_r.w > 0 && rect_contains(g_zoom.vid_play_r, x, y) do return true
-	if g_zoom.vid_mute_r.w > 0 && rect_contains(g_zoom.vid_mute_r, x, y) do return true
-	if g_zoom.vid_scrub_r.w > 0 && rect_contains(Rect{g_zoom.vid_scrub_r.x - 6, g_zoom.vid_scrub_r.y - 10, g_zoom.vid_scrub_r.w + 12, g_zoom.vid_scrub_r.h + 20}, x, y) do return true
+	if g_zoom.vid_bar.play.w > 0 && rect_contains(g_zoom.vid_bar.play, x, y) do return true
+	if g_zoom.vid_bar.mute.w > 0 && rect_contains(g_zoom.vid_bar.mute, x, y) do return true
+	if rect_contains(video_track_hit(g_zoom.vid_bar), x, y) do return true
 	return false
 }
 
@@ -349,11 +356,11 @@ zoom_draw_play_badge :: proc(dl: ^Draw_List, r: Rect, compact: bool, alpha: f32 
 	draw_text_center(dl, "▶", Rect{br.x + nudge, br.y, br.w, br.h}, pt, Color{1, 1, 1, 0.96 * alpha}, .Medium)
 }
 
-// Where the image sits filling the window: whole, centred, never past its natural size.
-zoom_fit_rect :: proc(nat_w, nat_h, width, height: f32) -> Rect {
+// Where the image sits filling the window: whole, centred, never past its natural size, or `grow` times it.
+zoom_fit_rect :: proc(nat_w, nat_h, width, height: f32, grow: f32 = 1) -> Rect {
 	aw := max(1, width - ZOOM_MARGIN * 2)
 	ah := max(1, height - ZOOM_MARGIN * 2)
-	s := min(1, min(aw / max(nat_w, 1), ah / max(nat_h, 1)))
+	s := min(grow, min(aw / max(nat_w, 1), ah / max(nat_h, 1)))
 	w, h := nat_w * s, nat_h * s
 	return Rect{(width - w) * 0.5, (height - h) * 0.5, w, h}
 }
@@ -396,13 +403,10 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32, mx: f32 =
 		g_zoom.t = spring_init(0)
 		g_zoom.vid_scrubbing = false
 		g_zoom.vid_rect = {}
-		g_zoom.vid_bar_r = {}
-		g_zoom.vid_play_r = {}
-		g_zoom.vid_scrub_r = {}
-		g_zoom.vid_mute_r = {}
+		g_zoom.vid_bar = {}
 		_ = diri_os_zoom_image(nil, nil, nil)
 		if g_zoom.vid_opened {
-			diri_os_video_close()
+			if !ivid_take_back() do diri_os_video_close()
 			g_zoom.vid_opened = false
 		}
 		delete(g_zoom.path)
@@ -434,7 +438,7 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32, mx: f32 =
 			g_zoom.vid_playing = playing
 		}
 		if nat_w <= 0 || nat_h <= 0 do nat_w, nat_h = 1280, 720
-		if landed do vid_has_frame = false
+		if landed && !g_ivid.lent do vid_has_frame = false
 	} else {
 		hw, hh: f32
 		hires = diri_os_zoom_image(cp, &hw, &hh) // 1 ready, 0 loading, -1 none (Linux and Windows: the atlas copy stays)
@@ -449,7 +453,7 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32, mx: f32 =
 	p := g_zoom.t.value
 	pc := clamp(p, 0, 1)
 	fit_h := g_zoom.is_video ? max(120, height - 56) : height
-	dst := zoom_fit_rect(nat_w, nat_h, width, fit_h)
+	dst := zoom_fit_rect(nat_w, nat_h, width, fit_h, g_zoom.is_video ? 2 : 1) // a small clip is still opened to see it larger
 	src := zoom_src()
 	r := g_zoom.reduce ? dst : lerp_rect(src, dst, p)
 	radius := g_zoom.reduce ? ZOOM_RADIUS : g_zoom.src_radius + (ZOOM_RADIUS - g_zoom.src_radius) * pc
@@ -491,60 +495,14 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32, mx: f32 =
 		}
 
 		// Minimal floating playback control capsule beneath the video while open.
-		g_zoom.vid_bar_r, g_zoom.vid_play_r, g_zoom.vid_scrub_r, g_zoom.vid_mute_r = {}, {}, {}, {}
+		g_zoom.vid_bar = {}
 		if g_zoom.open && g_zoom.vid_opened && pc > 0.35 {
 			bar_a := clamp((pc - 0.35) / 0.45, 0.0, 1.0)
 			bar_w := clamp(dst.w, 260.0, min(520.0, width - 48.0))
 			bar_h: f32 = 38.0
 			bar_y := min(height - bar_h - 14.0, dst.y + dst.h + 12.0)
 			bar_r := Rect{(width - bar_w) * 0.5, bar_y, bar_w, bar_h}
-			g_zoom.vid_bar_r = bar_r
-			draw_rect(dl, bar_r, Color{0.08, 0.08, 0.10, 0.88 * bar_a}, bar_h * 0.5, Color{1, 1, 1, 0.14 * bar_a}, 1.0)
-
-			// Play / Pause button
-			play_r := Rect{bar_r.x + 6.0, bar_r.y + 5.0, 28.0, 28.0}
-			g_zoom.vid_play_r = play_r
-			phov := rect_contains(play_r, mx, my)
-			if phov do draw_rect(dl, play_r, Color{1, 1, 1, 0.12 * bar_a}, 14.0)
-			pgl := g_zoom.vid_playing ? "⏸" : "▶"
-			pnudge: f32 = g_zoom.vid_playing ? 0.0 : 1.0
-			draw_text_center(dl, pgl, Rect{play_r.x + pnudge, play_r.y, play_r.w, play_r.h}, 11.5, Color{1, 1, 1, (phov ? 1.0 : 0.90) * bar_a}, .Medium)
-
-			// Mute toggle on right
-			mute_r := Rect{bar_r.x + bar_r.w - 34.0, bar_r.y + 5.0, 28.0, 28.0}
-			g_zoom.vid_mute_r = mute_r
-			mhov := rect_contains(mute_r, mx, my)
-			if mhov do draw_rect(dl, mute_r, Color{1, 1, 1, 0.12 * bar_a}, 14.0)
-			mcol := Color{1, 1, 1, (g_zoom.vid_muted ? 0.42 : (mhov ? 1.0 : 0.88)) * bar_a}
-			draw_ui_icon(dl, .Volume_Max, mute_r.x + 14.0, mute_r.y + 14.0, 13.0, mcol)
-
-			// Timecode ("0:02 / 0:05")
-			tbuf1, tbuf2: [16]u8
-			cur_s := zoom_fmt_time(tbuf1[:], g_zoom.vid_time_ms)
-			dur_s := zoom_fmt_time(tbuf2[:], g_zoom.vid_dur_ms)
-			tbuf3: [40]u8
-			tlbl := fmt.bprintf(tbuf3[:], "%s / %s", cur_s, dur_s)
-			tw := measure_text(tlbl, 11.0, .Mono)
-			time_x := mute_r.x - tw - 10.0
-			draw_text_centered_y(dl, tlbl, time_x, bar_r, 11.0, Color{1, 1, 1, 0.72 * bar_a}, .Mono)
-
-			// Scrub track
-			sx := play_r.x + play_r.w + 10.0
-			sw := max(32.0, time_x - 12.0 - sx)
-			scrub_r := Rect{sx, bar_r.y + (bar_h - 4.0) * 0.5, sw, 4.0}
-			g_zoom.vid_scrub_r = scrub_r
-			shov := g_zoom.vid_scrubbing || rect_contains(Rect{scrub_r.x - 4, scrub_r.y - 10, scrub_r.w + 8, 24}, mx, my)
-			th_track: f32 = shov ? 5.0 : 4.0
-			tr_y := bar_r.y + (bar_h - th_track) * 0.5
-			draw_rect(dl, Rect{scrub_r.x, tr_y, scrub_r.w, th_track}, Color{1, 1, 1, 0.20 * bar_a}, th_track * 0.5)
-			prog := g_zoom.vid_dur_ms > 0 ? clamp(f32(g_zoom.vid_time_ms / g_zoom.vid_dur_ms), 0.0, 1.0) : 0.0
-			if prog > 0.001 {
-				draw_rect(dl, Rect{scrub_r.x, tr_y, scrub_r.w * prog, th_track}, Color{1, 1, 1, 0.92 * bar_a}, th_track * 0.5)
-			}
-			if shov {
-				kx := scrub_r.x + scrub_r.w * prog
-				draw_rect(dl, Rect{kx - 5.0, bar_r.y + bar_h * 0.5 - 5.0, 10.0, 10.0}, Color{1, 1, 1, bar_a}, 5.0)
-			}
+			g_zoom.vid_bar = video_bar_draw(dl, bar_r, {g_zoom.vid_playing, g_zoom.vid_muted, g_zoom.vid_scrubbing, g_zoom.vid_time_ms, g_zoom.vid_dur_ms}, bar_a, mx, my, false)
 		}
 		// Always return true on the landed frame too so the next frame restores Liquid Glass + thumbnail immediately.
 		return landed || moving || (g_zoom.open && vid_need_frame)
