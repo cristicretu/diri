@@ -10,6 +10,7 @@ import "core:strings"
 //   01-writing-{dark,light}.png   the plan streaming into the plan card, nothing to approve yet
 //   02-ready-{dark,light}.png     the finished plan with "Approve and implement"
 //   03-approved-{dark,light}.png  approved: out of Plan mode, the plan kept as a step, the work running
+//   04-tasks-{dark,light}.png     the same, with the task list above the composer opened
 
 @(private = "file")
 Cpr :: struct {
@@ -159,5 +160,7 @@ codex_plan_render_main :: proc(args: []string) -> int {
 	agent_events_apply(CPR_TID, tev[:])
 	sync_app_from_daemon(&g_app)
 	cpr_both("03-approved")
+	g_ae_ui.todo_expanded = true
+	cpr_both("04-tasks")
 	return 0
 }

@@ -16,9 +16,9 @@ package diri
 import "core:fmt"
 import "core:strings"
 
-TODO_DOCK_HEAD_H   :: f32(30.0)
-TODO_DOCK_ROW_H    :: f32(23.0)
-TODO_DOCK_GAP      :: f32(6.0)
+TODO_DOCK_HEAD_H   :: f32(38.0)
+TODO_DOCK_ROW_H    :: f32(26.0)
+TODO_DOCK_GAP      :: f32(8.0)
 TODO_DOCK_MAX_ROWS :: 7
 
 PLAN_CARD_MAX_FOLD :: f32(230.0)
@@ -101,8 +101,8 @@ todo_dock_height :: proc(live: ^Store_Thread) -> f32 {
 	if !ok do return 0
 	if !g_ae_ui.todo_expanded do return TODO_DOCK_HEAD_H
 	vis := min(len(ev.todos), TODO_DOCK_MAX_ROWS)
-	extra: f32 = len(ev.todos) > TODO_DOCK_MAX_ROWS ? 18.0 : 0.0
-	return TODO_DOCK_HEAD_H + 1.0 + 6.0 + f32(vis) * TODO_DOCK_ROW_H + extra + 6.0
+	extra: f32 = len(ev.todos) > TODO_DOCK_MAX_ROWS ? TODO_DOCK_ROW_H : 0.0
+	return TODO_DOCK_HEAD_H + f32(vis) * TODO_DOCK_ROW_H + extra + 10.0
 }
 
 todo_dock_pad :: proc(live: ^Store_Thread) -> f32 {
@@ -110,6 +110,8 @@ todo_dock_pad :: proc(live: ^Store_Thread) -> f32 {
 	return h > 0 ? h + TODO_DOCK_GAP : 0
 }
 
+// Fluid card like the composer and the question cards: the same surface, a 20pt text inset,
+// and an inset hover pill on the header row. Expanded, the header becomes the quiet "Tasks" caption.
 todo_dock_draw :: proc(dl: ^Draw_List, live: ^Store_Thread, comp_r: Rect, below_h: f32, th: ^Theme, tier: Size_Tier, mx, my: f32, blocked: bool) -> bool {
 	g_ae_ui.todo_card_r = {}
 	g_ae_ui.todo_toggle_r = {}
@@ -122,56 +124,58 @@ todo_dock_draw :: proc(dl: ^Draw_List, live: ^Store_Thread, comp_r: Rect, below_
 	head_r := Rect{r.x, r.y, r.w, TODO_DOCK_HEAD_H}
 	g_ae_ui.todo_toggle_r = head_r
 
-	draw_rect(dl, r, th.surfaces[1], 9.0, th.border, 1.0)
+	ff_ask_draw_surface(dl, r, th)
+	rin: f32 = 4.0
 	hov := !blocked && rect_contains(head_r, mx, my)
 	if hov {
-		draw_rect(dl, Rect{head_r.x + 1, head_r.y + 1, head_r.w - 2, head_r.h - 2}, th.hover_fill, 8.0)
+		hr := Rect{head_r.x + rin, head_r.y + rin, head_r.w - rin * 2.0, head_r.h - rin * 2.0}
+		draw_rect(dl, hr, th.hover_fill, hr.h * 0.5)
 	}
 
-	sm := size_metrics(tier)
-	pt := sm.cap_pt
+	pt: f32 = 13.5
+	cap_pt: f32 = 12.0
 	done, _, total, active_lbl := todo_dock_counts(ev.todos[:])
-	bl := head_r.y + head_r.h * 0.5 + pt * 0.35
 	mid_y := head_r.y + head_r.h * 0.5
 	green, _ := wl_counts_colors(th)
+	px: f32 = 20.0
+	expanded := g_ae_ui.todo_expanded
 
-	// Left status cue: check when all done, subtle active dot while in progress, else open ring.
-	tx := head_r.x + 12.0
-	if done == total {
-		draw_ui_icon(dl, .Check, tx + 5.0, mid_y, 12.0, green)
-	} else if len(active_lbl) > 0 {
-		draw_status_circle(dl, tx + 5.0, mid_y, true, th.status_active)
-	} else {
-		draw_status_circle(dl, tx + 5.0, mid_y, false, th.text_muted)
-	}
-	tx += 18.0
-
-	// Right count + chevron.
+	// Right: count, then the chevron.
+	chev_x := head_r.x + head_r.w - px - 4.0
+	draw_ui_icon(dl, expanded ? .Chevron_Down : .Chevron_Up, chev_x, mid_y, 10.5, hov ? th.text : th.text_muted)
 	cnt_str := fmt.tprintf("%d/%d", done, total)
-	cnt_w := measure_text(cnt_str, pt - 0.5, .Mono)
-	chev_x := head_r.x + head_r.w - 16.0
+	cnt_w := measure_text(cnt_str, cap_pt)
 	cnt_x := chev_x - 14.0 - cnt_w
-	draw_text(dl, cnt_str, cnt_x, bl, pt - 0.5, th.text_muted, .Mono)
-	draw_ui_icon(dl, g_ae_ui.todo_expanded ? .Chevron_Down : .Chevron_Up, chev_x, mid_y, 10.5, hov ? th.text : th.text_muted)
+	draw_text(dl, cnt_str, cnt_x, mid_y + cap_pt * 0.35, cap_pt, th.text_muted)
 
-	// Header label: active task when collapsed, or "Tasks" when expanded/idle.
-	title := (!g_ae_ui.todo_expanded && len(active_lbl) > 0) ? active_lbl : "Tasks"
-	avail := max(40.0, cnt_x - tx - 10.0)
-	draw_text_ellipsized(dl, title, tx, head_r, avail, pt, hov || len(active_lbl) > 0 ? th.text : th.text_secondary)
+	tx := head_r.x + px
+	if expanded {
+		draw_text(dl, "Tasks", tx, mid_y + cap_pt * 0.35, cap_pt, th.text_muted)
+	} else {
+		// Collapsed: the task being worked on, led by its status mark.
+		if done == total {
+			draw_ui_icon(dl, .Check, tx + 5.0, mid_y, 12.0, green)
+		} else if len(active_lbl) > 0 {
+			draw_status_circle(dl, tx + 5.0, mid_y, true, th.status_active)
+		} else {
+			draw_status_circle(dl, tx + 5.0, mid_y, false, th.text_muted)
+		}
+		tx += 20.0
+		title := len(active_lbl) > 0 ? active_lbl : "Tasks"
+		avail := max(40.0, cnt_x - tx - 12.0)
+		draw_text_ellipsized(dl, title, tx, head_r, avail, pt, len(active_lbl) > 0 || hov ? th.text : th.text_secondary)
+		return false
+	}
 
-	if !g_ae_ui.todo_expanded do return false
-
-	// Expanded flat checklist rows.
-	y := head_r.y + head_r.h
-	draw_rect(dl, Rect{r.x + 1, y, r.w - 2, 1}, th.border)
-	y += 7.0
+	y := head_r.y + head_r.h - 4.0
 	vis := min(len(ev.todos), TODO_DOCK_MAX_ROWS)
+	lx := r.x + px + 20.0
+	lw := max(40.0, r.w - px * 2.0 - 20.0)
 	for i in 0 ..< vis {
 		td := ev.todos[i]
 		ry := y + f32(i) * TODO_DOCK_ROW_H
 		rmid := ry + TODO_DOCK_ROW_H * 0.5
-		rbl := rmid + pt * 0.35
-		ix := r.x + 17.0
+		ix := r.x + px + 5.0
 		label := td.status == .In_Progress && len(td.active_form) > 0 ? td.active_form : td.text
 		lcol := th.text_secondary
 		switch td.status {
@@ -183,13 +187,12 @@ todo_dock_draw :: proc(dl: ^Draw_List, live: ^Store_Thread, comp_r: Rect, below_
 			lcol = th.text
 		case .Pending:
 			draw_status_circle(dl, ix, rmid, false, th.text_muted)
-			lcol = th.text_secondary
 		}
-		draw_text_ellipsized(dl, label, r.x + 30.0, Rect{r.x + 30.0, ry, max(40.0, r.w - 42.0), TODO_DOCK_ROW_H}, max(40.0, r.w - 42.0), pt, lcol)
+		draw_text_ellipsized(dl, label, lx, Rect{lx, ry, lw, TODO_DOCK_ROW_H}, lw, pt, lcol)
 	}
 	if len(ev.todos) > TODO_DOCK_MAX_ROWS {
-		my_y := y + f32(vis) * TODO_DOCK_ROW_H + 10.0
-		draw_text(dl, fmt.tprintf("%d more tasks", len(ev.todos) - TODO_DOCK_MAX_ROWS), r.x + 30.0, my_y, pt - 0.5, th.text_muted)
+		ry := y + f32(vis) * TODO_DOCK_ROW_H
+		draw_text(dl, fmt.tprintf("%d more", len(ev.todos) - TODO_DOCK_MAX_ROWS), lx, ry + TODO_DOCK_ROW_H * 0.5 + cap_pt * 0.35, cap_pt, th.text_muted)
 	}
 	return false
 }
