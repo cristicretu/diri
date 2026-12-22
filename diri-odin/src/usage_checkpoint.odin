@@ -34,8 +34,8 @@ Usage_Cp_Head :: struct {
 	sum:                                    u64, // of everything after the head
 	size:                                   i64, // of the whole file
 	build:                                  u64,
-	files, seen, prices:                    i64,
-	day_start, prices_mtime, max_ts, rolls: i64,
+	files, seen, prices, split:             i64,
+	day_start, prices_mtime, max_ts:        i64,
 	prices_count:                           i64,
 	models_full:                            b64,
 }
@@ -95,7 +95,7 @@ cp_get_str :: proc(r: ^Cp_Reader) -> string {
 
 usage_cp_save :: proc(inc: ^Usage_Inc_State, path: string) {
 	if !inc.valid || len(path) == 0 || len(inc.home) == 0 do return
-	b := make([dynamic]u8, 0, size_of(Usage_Cp_Head) + size_of(Usage_Today_Summary) + len(inc.files) * (size_of(Usage_Inc_File) + 200) + len(inc.seen) * 8 + 4096, bg_page_allocator())
+	b := make([dynamic]u8, 0, size_of(Usage_Cp_Head) + size_of(Usage_Today_Summary) + len(inc.files) * (size_of(Usage_Inc_File) + 200) + len(inc.seen) * 12 + 4096, bg_page_allocator())
 	defer delete(b)
 	head := Usage_Cp_Head {
 		magic        = USAGE_CP_MAGIC,
@@ -107,7 +107,7 @@ usage_cp_save :: proc(inc: ^Usage_Inc_State, path: string) {
 		prices_mtime = inc.prices_mtime,
 		prices_count = i64(inc.prices_count),
 		max_ts       = inc.max_ts,
-		rolls        = i64(inc.rolls),
+		split        = i64(len(inc.split_days)),
 		models_full  = b64(inc.models_full),
 	}
 	cp_put(&b, &head)
@@ -117,9 +117,14 @@ usage_cp_save :: proc(inc: ^Usage_Inc_State, path: string) {
 		cp_put_str(&b, path)
 		cp_put(&b, &f)
 	}
-	for id in inc.seen {
-		id := id
+	for id, day in inc.seen {
+		id, day := id, day
 		cp_put(&b, &id)
+		cp_put(&b, &day)
+	}
+	for day in inc.split_days {
+		day := day
+		cp_put(&b, &day)
 	}
 	for model, h in inc.prices_used {
 		h := h
@@ -148,17 +153,18 @@ usage_cp_load :: proc(inc: ^Usage_Inc_State, path, home: string, day_start: i64)
 	if r.bad || head.magic != USAGE_CP_MAGIC || head.build != cp_build() || head.size != i64(len(raw)) || head.sum != hash.fnv64a(r.b) do return false
 	if cp_get_str(&r) != home || r.bad do return false
 	left := i64(len(r.b))
-	if head.files < 0 || head.seen < 0 || head.prices < 0 || head.files > left || head.seen > left || head.prices > left do return false
+	if head.files < 0 || head.seen < 0 || head.prices < 0 || head.split < 0 || head.split > left || head.files > left || head.seen > left || head.prices > left do return false
 
 	heap := runtime.heap_allocator()
 	usage_inc_reset(inc)
 	inc.home = strings.clone(home, heap)
 	inc.day_start = head.day_start
 	inc.prices_mtime, inc.prices_count = head.prices_mtime, int(head.prices_count)
-	inc.max_ts, inc.rolls, inc.models_full = head.max_ts, int(head.rolls), bool(head.models_full)
+	inc.max_ts, inc.models_full = head.max_ts, bool(head.models_full)
 	inc.files = make(map[string]Usage_Inc_File, int(head.files), heap)
-	inc.seen = make(map[u64]struct{}, int(head.seen), heap)
+	inc.seen = make(Usage_Seen, int(head.seen), heap)
 	inc.prices_used = make(map[string]u64, int(head.prices), heap)
+	inc.split_days = make(map[i32]struct{}, int(head.split), heap)
 	cp_get(&r, &inc.acc)
 	win_start := day_start - i64(USAGE_HISTORY_DAYS - 1) * 86400 // today's: Claude Code deletes chats as they get older than it
 	for _ in 0 ..< head.files {
@@ -175,8 +181,16 @@ usage_cp_load :: proc(inc: ^Usage_Inc_State, path, home: string, day_start: i64)
 	for _ in 0 ..< head.seen {
 		if r.bad do break
 		id: u64
+		day: i32
 		cp_get(&r, &id)
-		inc.seen[id] = {}
+		cp_get(&r, &day)
+		if !r.bad do inc.seen[id] = day
+	}
+	for _ in 0 ..< head.split {
+		if r.bad do break
+		day: i32
+		cp_get(&r, &day)
+		if !r.bad do inc.split_days[day] = {}
 	}
 	for _ in 0 ..< head.prices {
 		if r.bad do break
@@ -235,6 +249,8 @@ test_usage_checkpoint_carries_on_after_a_restart :: proc(t: ^testing.T) {
 	put(a, strings.concatenate({turn("a1", day - 86400), turn("a2", day + 3600)}, context.temp_allocator), day + 3600)
 	put(b, turn("b1", day + 7200), day + 7200)
 
+	// One reply written across a midnight: once its first day is out, the other half counts.
+	put(old, strings.concatenate({turn("o2", day - 28 * 86400 - 1), turn("o2", day - 28 * 86400 + 1)}, context.temp_allocator), day - 28 * 86400 + 1)
 	s := launch(t, home, day, false)
 	testing.expect_value(t, s.total.turns, 2)
 	testing.expect_value(t, s.model_count, 2)
@@ -247,10 +263,13 @@ test_usage_checkpoint_carries_on_after_a_restart :: proc(t: ^testing.T) {
 	// The next day: today starts from nothing, yesterday keeps its turns, the oldest day is out. Its
 	// transcript may be deleted by then.
 	day += 86400
+	s = launch(t, home, day, true)
+	testing.expect_value(t, s.days[0].by_provider[.Claude].turns, 1)
+	day += 86400
 	_ = os.remove(old)
 	s = launch(t, home, day, true)
 	testing.expect_value(t, s.total.turns, 0)
-	testing.expect_value(t, s.days[USAGE_HISTORY_DAYS - 2].by_provider[.Claude].turns, 3)
+	testing.expect_value(t, s.days[USAGE_HISTORY_DAYS - 3].by_provider[.Claude].turns, 3)
 	testing.expect_value(t, s.model_count, 1)
 	put(b, turn("b2", day + 60), day + 60)
 	s = launch(t, home, day, true)
@@ -259,7 +278,7 @@ test_usage_checkpoint_carries_on_after_a_restart :: proc(t: ^testing.T) {
 	// A transcript of this month deleted: not counted any more, as before.
 	_ = os.remove(a)
 	s = launch(t, home, day, false)
-	testing.expect_value(t, s.days[USAGE_HISTORY_DAYS - 2].by_provider[.Claude].turns, 1)
+	testing.expect_value(t, s.days[USAGE_HISTORY_DAYS - 3].by_provider[.Claude].turns, 1)
 
 	// A damaged file is read as none.
 	path := usage_cp_path(home)

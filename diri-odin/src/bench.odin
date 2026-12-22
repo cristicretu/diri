@@ -708,9 +708,9 @@ bench_usage :: proc(dir: string) -> int {
 		free_all(context.temp_allocator)
 	}
 	run("first", home, day)
-	for _ in 0 ..< 7 do run("launch", home, day)
+	for _ in 0 ..< 5 do run("launch", home, day)
 	run("launch_checked", home, day)
-	run("next_day", home, day + 86400)
+	for i in 1 ..= USAGE_HISTORY_DAYS do run("next_day", home, day + i64(i) * 86400)
 	return 0
 }
 

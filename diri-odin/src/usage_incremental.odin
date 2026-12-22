@@ -46,10 +46,10 @@ Usage_Inc_State :: struct {
 	prices_used:  map[string]u64, // model as the transcripts name it -> usage_inc_rate_hash of its price
 	max_ts:       i64,  // latest turn counted: after the new midnight it can't be moved along
 	models_full:  bool, // a model was left out of acc.models: which one depends on the whole window
-	rolls:        int,  // days moved along since the last full scan
+	split_days:   map[i32]struct{}, // days with a turn that has a copy on a later day, as Usage_Seen counts them
 	unsaved:      i64,  // bytes read since the checkpoint on disk (usage_checkpoint.odin)
 	acc:          Usage_Today_Summary, // JSONL providers only
-	seen:         map[u64]struct{},
+	seen:         Usage_Seen,
 	files:        map[string]Usage_Inc_File,
 }
 
@@ -66,6 +66,7 @@ usage_inc_reset :: proc(inc: ^Usage_Inc_State) {
 	delete(inc.seen)
 	for k in inc.prices_used do delete(k, runtime.heap_allocator())
 	delete(inc.prices_used)
+	delete(inc.split_days)
 	delete(inc.home, runtime.heap_allocator())
 	inc^ = {}
 }
@@ -154,21 +155,21 @@ usage_inc_prices_hold :: proc(inc: ^Usage_Inc_State) -> bool {
 	return true
 }
 
-USAGE_INC_MAX_ROLLS :: 14 // then a full scan: turn ids of days gone by stay in `seen` until one
-
 // Moves the kept totals along to a later day, as a full scan of that day's window would count them.
 // False when they can't be: the caller scans everything again.
 usage_inc_roll :: proc(inc: ^Usage_Inc_State, day_start: i64) -> bool {
 	moved := day_start - inc.day_start
 	n := int(moved / 86400)
 	if moved <= 0 || moved % 86400 != 0 || n >= USAGE_HISTORY_DAYS do return false // a clock change moves midnight too
-	if inc.models_full || inc.max_ts >= day_start || inc.rolls + n > USAGE_INC_MAX_ROLLS do return false
+	if inc.models_full || inc.max_ts >= day_start do return false
+	win_start := day_start - i64(USAGE_HISTORY_DAYS - 1) * 86400
+	first_day := i32(win_start / 86400)
+	for d in inc.split_days do if d < first_day do return false // a later copy counts now
 	shift :: proc(a: ^[USAGE_HISTORY_DAYS]$T, n: int) {
 		copy(a[:], a[n:])
 		mem.zero_slice(a[USAGE_HISTORY_DAYS - n:])
 	}
 	acc := &inc.acc
-	win_start := day_start - i64(USAGE_HISTORY_DAYS - 1) * 86400
 	shift(&acc.days, n)
 	for &d, i in acc.days do d.day_unix = win_start + i64(i) * 86400
 	kept := 0
@@ -191,8 +192,10 @@ usage_inc_roll :: proc(inc: ^Usage_Inc_State, day_start: i64) -> bool {
 	acc.by_provider, acc.today_hours, acc.total = {}, {}, {}
 	acc.day_start_unix = day_start
 	inc.day_start = day_start
-	inc.rolls += n
 	inc.unsaved = max(inc.unsaved, USAGE_CP_EVERY) // so a restart doesn't move it along again
+	gone := make([dynamic]u64, context.temp_allocator)
+	for id, d in inc.seen do if d < first_day do append(&gone, id)
+	for id in gone do delete_key(&inc.seen, id)
 	old := make([dynamic]string, context.temp_allocator)
 	for path, e in inc.files do if e.mtime < win_start do append(&old, path)
 	for path in old {
@@ -241,9 +244,10 @@ usage_scan_incremental_with :: proc(inc: ^Usage_Inc_State, s: ^Usage_Today_Summa
 			inc.day_start = day_start_unix
 			inc.prices_count = prices_count
 			inc.prices_mtime = prices_mtime
-			inc.seen = make(map[u64]struct{}, 1024, runtime.heap_allocator())
+			inc.seen = make(Usage_Seen, 1024, runtime.heap_allocator())
 			inc.files = make(map[string]Usage_Inc_File, 256, runtime.heap_allocator())
 			inc.prices_used = make(map[string]u64, 16, runtime.heap_allocator())
+			inc.split_days = make(map[i32]struct{}, 16, runtime.heap_allocator())
 			inc.unsaved = USAGE_CP_EVERY
 			usage_inc_init_summary(&inc.acc, day_start_unix)
 		}
@@ -274,7 +278,7 @@ usage_scan_incremental_with :: proc(inc: ^Usage_Inc_State, s: ^Usage_Today_Summa
 	s.scanned = true
 	if len(home) > 0 {
 		win_start := day_start_unix - i64(USAGE_HISTORY_DAYS - 1) * 86400
-		seen := make(map[u64]struct{}, 16, context.temp_allocator)
+		seen := make(Usage_Seen, 16, context.temp_allocator)
 		budget := 160
 		usage_scan_tree(fmt.tprintf("%s/.gemini/tmp", home), ".json", 0, win_start, .Gemini, &seen, &s.by_provider[.Gemini], s, &budget, &s.files_skipped[.Gemini])
 		budget = 200

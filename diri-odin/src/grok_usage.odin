@@ -169,7 +169,7 @@ grok_totals_to_bucket :: proc(t: Grok_Raw_Totals, model: string, has_cost: bool,
 usage_parse_grok_jsonl :: proc(
 	content: string,
 	min_unix: i64,
-	seen: ^map[u64]struct{},
+	seen: ^Usage_Seen,
 	out: ^Usage_Bucket,
 	hist: ^Usage_Today_Summary = nil,
 ) {
@@ -217,7 +217,7 @@ usage_parse_grok_jsonl :: proc(
 		}
 
 		record_one :: proc(
-			seen: ^map[u64]struct{},
+			seen: ^Usage_Seen,
 			sid, pid: string,
 			ts_ms, ts_unix: i64,
 			model: string,
@@ -227,8 +227,7 @@ usage_parse_grok_jsonl :: proc(
 		) {
 			if seen != nil && len(pid) > 0 {
 				h := usage_fnv1a(fmt.tprintf("%s:%s:%d", sid, pid, ts_ms), model)
-				if h in seen^ do return
-				seen[h] = {}
+				if usage_seen_before(seen, h, ts_unix, hist) do return
 			}
 			if hist != nil {
 				usage_record_history(hist, .Grok, model, ts_unix, b)
@@ -283,7 +282,7 @@ usage_parse_grok_jsonl :: proc(
 usage_parse_cursor_billed_events :: proc(
 	body: string,
 	min_unix: i64,
-	seen: ^map[u64]struct{},
+	seen: ^Usage_Seen,
 	out: ^Usage_Bucket,
 	hist: ^Usage_Today_Summary = nil,
 ) -> int {
@@ -373,7 +372,7 @@ usage_parse_cursor_billed_events :: proc(
 usage_scan_grok_billed_cache :: proc(
 	home: string,
 	min_unix: i64,
-	seen: ^map[u64]struct{},
+	seen: ^Usage_Seen,
 	out: ^Usage_Bucket,
 	hist: ^Usage_Today_Summary = nil,
 ) {

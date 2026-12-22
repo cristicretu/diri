@@ -701,7 +701,7 @@ test_usage_prices_unpriced_handling :: proc(t: ^testing.T) {
 	defer g_usage_price_active = nil
 
 	day_start, _ := usage_parse_rfc3339_unix("2026-12-02T00:00:00Z")
-	seen := make(map[u64]struct{}, 16, context.temp_allocator)
+	seen := make(Usage_Seen, 16, context.temp_allocator)
 	cb: Usage_Bucket
 	usage_parse_claude_jsonl(
 		`{"type":"assistant","timestamp":"2026-12-02T10:00:00Z","requestId":"r1","message":{"id":"m1","model":"claude-opus-5-5-20261101","usage":{"input_tokens":1000000,"output_tokens":100000}}}` + "\n" +

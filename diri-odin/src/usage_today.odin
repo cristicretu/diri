@@ -303,6 +303,22 @@ usage_parse_rfc3339_unix :: proc(ts: string) -> (i64, bool) {
 	return secs, true
 }
 
+// Turns already counted, and the day (since 1970, in local days) each was counted on.
+Usage_Seen :: map[u64]i32
+
+usage_seen_before :: proc(seen: ^Usage_Seen, id: u64, ts_unix: i64, hist: ^Usage_Today_Summary) -> bool {
+	day: i32
+	if hist != nil {
+		win_start := hist.day_start_unix - i64(USAGE_HISTORY_DAYS - 1) * 86400
+		day = i32(win_start / 86400 + min((ts_unix - win_start) / 86400, USAGE_HISTORY_DAYS - 1))
+	}
+	first, ok := seen[id]
+	if !ok do seen[id] = day
+	// The first copy leaves the window before this one: then this one counts (usage_inc_roll).
+	else if first < day && g_usage_inc_active != nil do g_usage_inc_active.split_days[first] = {}
+	return ok
+}
+
 usage_fnv1a :: proc(a, b: string) -> u64 {
 	h: u64 = 0xcbf29ce484222325
 	for c in transmute([]u8)a {
@@ -426,7 +442,7 @@ usage_extract_json_obj :: proc(s, key: string) -> (string, bool) {
 
 // ── Per-Agent Transcript Parsers (All Filtered to `ts >= day_start_unix`) ────
 
-usage_parse_claude_jsonl :: proc(content: string, min_unix: i64, seen: ^map[u64]struct{}, out: ^Usage_Bucket, hist: ^Usage_Today_Summary = nil) {
+usage_parse_claude_jsonl :: proc(content: string, min_unix: i64, seen: ^Usage_Seen, out: ^Usage_Bucket, hist: ^Usage_Today_Summary = nil) {
 	s := content
 	for line in strings.split_lines_iterator(&s) {
 		if len(line) < 32 || !usage_contains(line, "\"usage\"", 4) || !usage_contains(line, "\"assistant\"", 6) do continue
@@ -448,8 +464,7 @@ usage_parse_claude_jsonl :: proc(content: string, min_unix: i64, seen: ^map[u64]
 		rid, has_rid := extract_json_string_field(line, "requestId")
 		if has_mid && has_rid {
 			h := usage_fnv1a(mid, rid)
-			if h in seen^ do continue
-			seen[h] = {}
+			if usage_seen_before(seen, h, ts_unix, hist) do continue
 		}
 
 		inp, _ := usage_extract_json_i64(usage_obj, "input_tokens")
@@ -676,7 +691,7 @@ usage_stream_jsonl_file :: proc(
 	min_unix: i64,
 	provider: Usage_Provider,
 	is_agy: bool,
-	seen: ^map[u64]struct{},
+	seen: ^Usage_Seen,
 	out: ^Usage_Bucket,
 	hist: ^Usage_Today_Summary,
 ) {
@@ -714,7 +729,7 @@ usage_stream_jsonl_file :: proc(
 		min_unix: i64,
 		provider: Usage_Provider,
 		is_agy: bool,
-		seen: ^map[u64]struct{},
+		seen: ^Usage_Seen,
 		out: ^Usage_Bucket,
 		hist: ^Usage_Today_Summary,
 		codex_model_buf: ^[96]u8,
@@ -917,7 +932,7 @@ usage_scan_tree :: proc(
 	depth: int,
 	min_unix: i64,
 	provider: Usage_Provider,
-	seen: ^map[u64]struct{},
+	seen: ^Usage_Seen,
 	out: ^Usage_Bucket,
 	hist: ^Usage_Today_Summary,
 	files_left: ^int,
@@ -965,7 +980,7 @@ usage_scan_tree :: proc(
 
 // Claude Code (`~/.claude/projects`, and `~/.config/claude/projects` where newer installs keep it)
 // and Codex (`~/.codex/sessions`): the roots Diri 1.0 scanned, with no file budget.
-usage_scan_claude_codex :: proc(home: string, win_start: i64, seen: ^map[u64]struct{}, s: ^Usage_Today_Summary) {
+usage_scan_claude_codex :: proc(home: string, win_start: i64, seen: ^Usage_Seen, s: ^Usage_Today_Summary) {
 	CLAUDE_ROOTS :: [?]string{"%s/.claude/projects", "%s/.config/claude/projects"}
 	for root in CLAUDE_ROOTS {
 		budget := USAGE_JSONL_NO_LIMIT
@@ -992,7 +1007,7 @@ usage_scan_today_from_home :: proc(s: ^Usage_Today_Summary, home: string, day_st
 		return
 	}
 
-	seen := make(map[u64]struct{}, 512, context.temp_allocator)
+	seen := make(Usage_Seen, 512, context.temp_allocator)
 
 	// 1-2. Claude Code + Codex: every in-window transcript, same roots as Diri 1.0.
 	usage_scan_claude_codex(home, win_start, &seen, s)
@@ -1069,7 +1084,7 @@ test_usage_today_multi_agent_aggregation_and_dedup :: proc(t: ^testing.T) {
 {"type":"assistant","timestamp":"2026-12-02T10:15:00Z","requestId":"r1","message":{"id":"m1","model":"claude-sonnet-4-6","usage":{"input_tokens":1000000,"output_tokens":100000,"cache_read_input_tokens":1000000,"cache_creation_input_tokens":0}}}
 {"type":"assistant","timestamp":"2026-12-02T10:15:01Z","requestId":"r1","message":{"id":"m1","model":"claude-sonnet-4-6","usage":{"input_tokens":1000000,"output_tokens":100000,"cache_read_input_tokens":1000000,"cache_creation_input_tokens":0}}}
 `
-	seen := make(map[u64]struct{}, 16, context.temp_allocator)
+	seen := make(Usage_Seen, 16, context.temp_allocator)
 	cb: Usage_Bucket
 	usage_parse_claude_jsonl(claude_jsonl, day_start, &seen, &cb)
 	testing.expect_value(t, cb.turns, 1)
