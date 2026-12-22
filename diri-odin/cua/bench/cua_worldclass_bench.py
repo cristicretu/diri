@@ -337,6 +337,10 @@ def make_isolated_env(scratch, extra=None):
     env["DIRI_CUA_TRACE_DIR"] = os.path.join(scratch, "traces")
     env["DIRI_CUA_NO_CURSOR"] = "1"
     env["DIRI_CUA_NO_HID_QUIET"] = "1"
+    # An installed Reflex sidecar would otherwise be used, or started, on the person's own socket.
+    env["DIRI_REFLEX_SOCKET"] = os.path.join(scratch, "no-reflex.sock")
+    env["DIRI_REFLEX_BIN"] = os.path.join(scratch, "no-reflex")
+    env["DIRI_CUA_SKILLS_DIR"] = os.path.join(scratch, "skills")
     env.pop("DIRI_CUA_CDP_PORT", None)
     if extra:
         env.update(extra)
