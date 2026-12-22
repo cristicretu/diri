@@ -249,6 +249,27 @@ when ODIN_OS != .Windows {
 		testing.expect(t, st == .Ok && !live)
 		st, _, _ = ask(.Codex, same = false)
 		testing.expect_value(t, st, Model_Provider_Status.Failed)
+		// model/list refused: Codex's file, at once, and its defaults with it.
+		exec(codex, "#!/bin/sh\nread -r _\ncat <<'EOF'\n{\"id\":1,\"result\":{}}\n{\"id\":3,\"error\":{\"code\":-32603,\"message\":\"failed to load models\"}}\n{\"id\":2,\"result\":{\"account\":{\"type\":\"chatgpt\"},\"requiresOpenaiAuth\":true}}\nEOF\ncat >/dev/null\n")
+		started := time.tick_now()
+		{
+			out := make([dynamic]Model_Entry, 0, 8, context.temp_allocator)
+			st, live = models_probe(.Codex, {}, true, &out)
+			testing.expect(t, st == .Ok && !live && len(out) == 2)
+			if len(out) == 2 do testing.expect_value(t, out[0].cli_effort, Effort_Level.Medium)
+		}
+		testing.expect(t, time.duration_seconds(time.tick_since(started)) < 10, "an answered error does not wait for the timeout")
+		// The live answer gives the same defaults, and Diri asks for hidden models too.
+		exec(codex, fmt.tprintf("#!/bin/sh\n[ \"$1\" = app-server ] || exit 2\ncat <<'EOF'\n%sEOF\ncat > '%s/codex-stdin.txt'\n", MODEL_FIXTURE_CODEX_MODEL_LIST, home))
+		{
+			out := make([dynamic]Model_Entry, 0, 8, context.temp_allocator)
+			st, live = models_probe(.Codex, {}, true, &out)
+			testing.expect(t, st == .Ok && live && len(out) == 6)
+			if len(out) == 6 do testing.expect_value(t, out[0].cli_effort, Effort_Level.Medium)
+			sent, _ := os.read_entire_file(fmt.tprintf("%s/codex-stdin.txt", home), context.temp_allocator)
+			testing.expect(t, strings.contains(string(sent), `"method":"model/list","params":{"limit":500,"includeHidden":true}`), string(sent))
+			testing.expect(t, strings.index(string(sent), `"method":"initialized"`) < strings.index(string(sent), `"method":"model/list"`), "initialized before model/list")
+		}
 		exec(codex, fmt.tprintf("#!/bin/sh\nread -r _\ncat <<'EOF'\n%sEOF\ncat >/dev/null\n", CODEX_FIXTURE_SIGNED_OUT))
 		st, _, _ = ask(.Codex)
 		testing.expect_value(t, st, Model_Provider_Status.Signed_Out)
