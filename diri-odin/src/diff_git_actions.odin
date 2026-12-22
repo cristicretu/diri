@@ -44,6 +44,7 @@ Diff_Git_Status :: struct {
 	pr_number:      int,
 	pr_url:         string,
 	has_gh:         bool,
+	has_claude:     bool,
 	loaded:         bool,
 }
 
@@ -53,6 +54,7 @@ Diff_Git_Actions :: struct {
 	push_set_up:  bool,
 	show_open_pr: bool,
 	show_pr_link: bool,
+	show_review:  bool, // Claude's cloud review (ultrareview.odin)
 }
 
 Diff_Git_Input_Mode :: enum u8 {
@@ -96,6 +98,7 @@ Diff_Git_UI :: struct {
 	push_r:       Rect,
 	pr_r:         Rect,
 	pr_link_r:    Rect,
+	review_r:     Rect,
 	submit_r:     Rect,
 	cancel_r:     Rect,
 	err_close_r:  Rect,
@@ -241,6 +244,7 @@ diff_git_derive_actions :: proc(s: Diff_Git_Status) -> Diff_Git_Actions {
 	a.push_set_up = len(s.upstream) == 0
 	a.show_open_pr = !s.detached && len(s.branch) > 0 && !s.is_default && s.has_remote && s.has_gh && !s.has_open_pr && len(s.upstream) > 0 && s.ahead_upstream == 0 && s.ahead_base > 0
 	a.show_pr_link = s.has_open_pr && len(s.pr_url) > 0
+	a.show_review = s.has_claude && s.has_commits && (s.dirty_count > 0 || s.ahead_base > 0 || s.has_open_pr)
 	return a
 }
 
@@ -389,6 +393,7 @@ diff_git_probe_bg :: proc(cwd: string, a: runtime.Allocator) -> Diff_Git_Status 
 		}
 	}
 
+	s.has_claude = agent_defaults_enabled(.Claude) && len(claude_bin()) > 0
 	gh := workspace_find_bin("gh")
 	s.has_gh = len(gh) > 0
 	if s.has_gh && !s.detached && len(br) > 0 && !s.is_default && len(up) > 0 {
@@ -913,12 +918,13 @@ diff_git_bar_height :: proc(tid: string) -> f32 {
 	if g_dga.busy_op != .None || has_err || g_dga.mode != .None do return DIFF_GIT_BAR_H
 	s := diff_git_effective_status(tid)
 	a := diff_git_derive_actions(s)
-	if a.show_commit || a.show_push || a.show_open_pr || a.show_pr_link do return DIFF_GIT_BAR_H
+	if a.show_commit || a.show_push || a.show_open_pr || a.show_pr_link || a.show_review do return DIFF_GIT_BAR_H
 	return 0
 }
 
 diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, tid: string, mx, my: f32, focused, blocked: bool, out_ime: ^[4]f32) -> (anim: bool) {
 	g_dga.bar_r, g_dga.input_r, g_dga.commit_r, g_dga.push_r, g_dga.pr_r, g_dga.pr_link_r = {}, {}, {}, {}, {}, {}
+	g_dga.review_r = {}
 	g_dga.submit_r, g_dga.cancel_r, g_dga.err_close_r = {}, {}, {}
 	if r.h <= 0 || r.w < 120 do return false
 	r := r
@@ -1039,6 +1045,19 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 		rx = g_dga.commit_r.x - 6
 	}
 
+	if a.show_review {
+		w := measure_text("Ultrareview", 12.0, .Regular) + 22
+		// Not in a narrow pane, where it would push out what the footer is for.
+		if rx - w >= r.x + 12 {
+			g_dga.review_r = Rect{rx - w, by, w, bh}
+			hov := !blocked && rect_contains(g_dga.review_r, mx, my)
+			draw_rect(dl, g_dga.review_r, hov ? th.active_fill : th.hover_fill, 13, th.border, 1)
+			draw_text_center(dl, "Ultrareview", g_dga.review_r, 12.0, hov ? th.text : th.text_secondary, .Regular)
+			tip(g_dga.review_r, "Claude reviews this in the cloud. You see the price first.", "", 9401, blocked)
+			rx = g_dga.review_r.x - 6
+		}
+	}
+
 	// Left side: error feedback (dismissible), else quiet branch name (+ staged count when staged).
 	lx := r.x + 14
 	avail := max(0, rx - lx - 8)
@@ -1093,6 +1112,10 @@ diff_git_mouse_down :: proc(cwd, tid: string, x, y: f32) -> bool {
 	}
 	if g_dga.pr_r.w > 0 && rect_contains(g_dga.pr_r, x, y) {
 		diff_git_open_input(.Open_PR)
+		return true
+	}
+	if g_dga.review_r.w > 0 && rect_contains(g_dga.review_r, x, y) {
+		_ = ultrareview_open(&g_app, cwd, ultrareview_target(diff_git_effective_status(tid)))
 		return true
 	}
 	if g_dga.pr_link_r.w > 0 && rect_contains(g_dga.pr_link_r, x, y) {

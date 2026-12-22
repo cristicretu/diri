@@ -247,7 +247,10 @@ tui_handle_input_bytes :: proc(t: ^TUI_State, data: []u8) {
 			}
 		case 9, 20: // Tab or Ctrl+T -> cycle model mid-thread!
 			if len(cat) == 0 do break
-			t.model_idx = (t.model_idx + 1) % len(cat)
+			for _ in cat {
+				t.model_idx = (t.model_idx + 1) % len(cat)
+				if !cat[t.model_idx].more do break
+			}
 			if t.active_idx >= 0 && t.active_idx < len(t.client.state.threads) {
 				daemon_client_set_thread_model(&t.client, t.client.state.threads[t.active_idx].id, cat[t.model_idx].id)
 			}

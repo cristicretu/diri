@@ -58,12 +58,14 @@ When you quit an agent, its tab stays open as a shell in the same folder.
 | --- | --- | --- | --- | --- |
 | Choose the model in Diri | Yes | Yes | Yes | No |
 | Full access | Yes | Yes | Yes | Yes |
-| Auto | Yes | Same as Full access | Same as Full access | Same as Full access |
+| Auto | Yes | Yes | Same as Full access | Same as Full access |
 | Ask first | Yes | Yes | Yes | Same as Plan |
 | Plan | Yes | Yes | Yes | Yes |
 | Chats on remote machines | Yes | Yes | Yes | No |
 | Diri’s tools in chats | Yes | Yes | Yes | Yes |
 | Diri’s tools in terminals | Yes | Yes | No | OpenCode only |
+
+In Auto, Codex can change files in the project. Anything more, such as another folder or the network, goes to Codex’s own reviewer first, and what the reviewer blocks comes to you. Allow it and Codex tries again.
 
 [Chats](/docs/chats/) explains the permission modes. In Plan, Diri refuses anything another agent asks permission for, but an agent that never asks isn’t stopped. On a remote machine, Codex and Gemini can’t stop to ask, so Ask first lets them read and change nothing.
 

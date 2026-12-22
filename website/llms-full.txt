@@ -191,7 +191,7 @@ The session appears in the sidebar under its project, and the agent's steps and 
 
 ## Decide how much it may do
 
-The word beside the model, such as **Auto**, sets what the agent does without asking. Click it to change it. New chats start in **Auto**, where Claude asks only before risky actions. Other agents run everything in **Auto**, so choose **Ask first** for Codex or Gemini if you want to approve edits and commands.
+The word beside the model, such as **Auto**, sets what the agent does without asking. Click it to change it. New chats start in **Auto**, where Claude and Codex ask only before risky actions. Other agents run everything in **Auto**, so choose **Ask first** for Gemini if you want to approve edits and commands.
 
 When an agent wants approval, a card appears above the box. Press <kbd>Return</kbd> to allow it once or <kbd>Esc</kbd> to deny it. See [Chats](/docs/chats/).
 
@@ -361,7 +361,7 @@ Click the word beside the model, such as **Auto**, to change what the agent does
 | Mode | What it does |
 | --- | --- |
 | **Full access** | Runs everything without asking |
-| **Auto** | Asks only before risky actions. Works with Claude. With other agents it is the same as **Full access** |
+| **Auto** | Asks only before risky actions. Works with Claude and Codex. With other agents it is the same as **Full access** |
 | **Ask first** | Asks before edits and commands. Works with Claude, Codex and Gemini |
 | **Plan** | Reads and plans, changes nothing |
 
@@ -1208,12 +1208,14 @@ When you quit an agent, its tab stays open as a shell in the same folder.
 | --- | --- | --- | --- | --- |
 | Choose the model in Diri | Yes | Yes | Yes | No |
 | Full access | Yes | Yes | Yes | Yes |
-| Auto | Yes | Same as Full access | Same as Full access | Same as Full access |
+| Auto | Yes | Yes | Same as Full access | Same as Full access |
 | Ask first | Yes | Yes | Yes | Same as Plan |
 | Plan | Yes | Yes | Yes | Yes |
 | Chats on remote machines | Yes | Yes | Yes | No |
 | Diri’s tools in chats | Yes | Yes | Yes | Yes |
 | Diri’s tools in terminals | Yes | Yes | No | OpenCode only |
+
+In Auto, Codex can change files in the project. Anything more, such as another folder or the network, goes to Codex’s own reviewer first, and what the reviewer blocks comes to you. Allow it and Codex tries again.
 
 [Chats](/docs/chats/) explains the permission modes. In Plan, Diri refuses anything another agent asks permission for, but an agent that never asks isn’t stopped. On a remote machine, Codex and Gemini can’t stop to ask, so Ask first lets them read and change nothing.
 
@@ -1823,15 +1825,17 @@ An agent runs as you, with your files and your network. You choose how much it d
 
 | Access | What happens |
 | --- | --- |
-| **Auto** | Asks only before risky actions. Works with Claude. With other agents it is the same as Full access. |
+| **Auto** | Asks only before risky actions. Works with Claude and Codex. With other agents it is the same as Full access. |
 | **Ask first** | Asks before edits and commands. Works with Claude, Codex and Gemini. |
 | **Full access** | Runs everything without asking. |
 | **Plan** | Reads and plans, changes nothing. |
 
 When an agent asks, you can refuse, allow it once, or always allow that kind of action in this project. A request nobody answers within an hour is refused. Settings, then **General**, lists what you have always allowed, so you can remove it.
 
+In **Auto**, Codex can change files in the project. Anything more, such as another folder or the network, goes to Codex's own reviewer first. What the reviewer blocks comes to you, and if you allow it, Codex tries again.
+
 > [!WARNING]
-> Auto is the default. If you use Codex or Gemini and want to be asked, choose **Ask first**.
+> Auto is the default. If you use Gemini and want to be asked, choose **Ask first**.
 
 An agent in its own terminal follows that agent's permission settings.
 
@@ -1884,7 +1888,7 @@ Source: https://diri.sh/docs/troubleshooting/
 
 ### An agent changes files without asking
 
-**Auto** only asks before risky actions with Claude. With other agents it doesn't ask. For Codex and Gemini, choose **Ask first** next to the message box. See [Privacy and security](/docs/security/).
+**Auto** only asks before risky actions with Claude and Codex. With other agents it doesn't ask. For Gemini, choose **Ask first** next to the message box. See [Privacy and security](/docs/security/).
 
 ## Terminals
 

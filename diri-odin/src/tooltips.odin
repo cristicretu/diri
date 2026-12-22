@@ -275,7 +275,7 @@ test_tip_place_stays_off_web_pages :: proc(t: ^testing.T) {
 		low := compute_browser_toolbar_geom(Rect{260, 430, 732, 360}, tier, true)
 		pages := [2]Rect{up.webview_r, low.webview_r}
 		for g in ([2]Browser_Toolbar_Geom{up, low}) {
-			for b in ([8]Rect{g.back_r, g.fwd_r, g.reload_r, g.pick_r, g.region_r, g.vp_r, g.rotate_r, g.ext_r}) {
+			for b in ([8]Rect{g.back_r, g.fwd_r, g.reload_r, g.servers_r, g.annot_r, g.vp_r, g.rotate_r, g.ext_r}) {
 				testing.expect(t, b.w > 0)
 				r := tip_place(b, 190, TIP_H, W, H, pages[:])
 				testing.expect(t, !hits(r, pages[0]) && !hits(r, pages[1]), "clear of both pages")
@@ -305,8 +305,8 @@ test_browser_buttons_say_what_they_do :: proc(t: ^testing.T) {
 	testing.expect_value(t, offered(g, g.fwd_r), "Forward")
 	testing.expect_value(t, offered(g, g.reload_r), "Reload")
 	testing.expect_value(t, offered(g, g.reload_r, true), "Stop loading")
-	testing.expect_value(t, offered(g, g.pick_r), "Pick an element for the chat")
-	testing.expect_value(t, offered(g, g.region_r), "Screenshot an area for the chat")
+	testing.expect_value(t, offered(g, g.servers_r), "Dev servers")
+	testing.expect_value(t, offered(g, g.annot_r), "Mark up the page for the chat")
 	testing.expect_value(t, offered(g, g.vp_r), "Screen size")
 	testing.expect_value(t, offered(g, g.rotate_r), "Rotate")
 	testing.expect_value(t, offered(g, g.ext_r), "Open in default browser")
@@ -362,8 +362,8 @@ tips_browser :: proc(geom: Browser_Toolbar_Geom, loading, blocked: bool) {
 	tip(geom.back_r, tip_tr(.Tip_Back), "", 0, blocked)
 	tip(geom.fwd_r, tip_tr(.Tip_Forward), "", 0, blocked)
 	tip(geom.reload_r, tip_tr(loading ? .Tip_Stop_Loading : .Tip_Reload), "", 0, blocked)
-	if geom.pick_r.w > 0 do tip(geom.pick_r, tip_tr(.Tip_Browser_Pick), "", 410, blocked)
-	if geom.region_r.w > 0 do tip(geom.region_r, tip_tr(.Tip_Browser_Region), "", 411, blocked)
+	if geom.servers_r.w > 0 do tip(geom.servers_r, tip_tr(.Tip_Browser_Servers), "", 410, blocked)
+	if geom.annot_r.w > 0 do tip(geom.annot_r, tip_tr(.Tip_Browser_Annotate), "", 411, blocked)
 	if geom.vp_r.w > 0 do tip(geom.vp_r, tip_tr(.Tip_Browser_Size), "", 412, blocked)
 	if geom.rotate_r.w > 0 do tip(geom.rotate_r, tip_tr(.Tip_Browser_Rotate), "", 413, blocked)
 	if !blocked && rect_contains(geom.ext_r, g_tip.mx, g_tip.my) do tip(geom.ext_r, tip_open_external())

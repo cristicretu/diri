@@ -28,6 +28,7 @@ Model_Spec :: struct {
 	efforts:  Effort_Set,   // reasoning levels the CLI reports for this model (empty = none)
 	default_effort: Effort_Level, // level the plain ID runs at (agy effort variants), else Default
 	effort:   Effort_Level, // requested level for a run (set per send; catalog entries keep Default)
+	more:           bool, // under "More models" in the pickers (model_catalog.odin)
 }
 
 DEFAULT_MODEL_ID :: "claude-haiku-4-5"
@@ -165,8 +166,11 @@ Store_Prefs :: struct {
 	chat_text_size:        Chat_Text_Size, // independent chat transcript text size (term_font.odin)
 	preferred_editor:      string,         // explicit preferred editor id (workspace_panel.odin); "" = Automatic
 	screensaver_off:       bool,           // Settings › Appearance › Screensaver turned off (screensaver.odin)
+	pages_stay_closed:     bool,           // Settings › Browser › Open pages agents write, turned off (browser_written.odin)
+	cookies_until_quit:    bool,           // Settings › Browser › Keep cookies after quitting, turned off (browser_cookies.odin)
 	prompt_suggestions:    bool,   // Opt-in follow-up predictions for Claude (off by default: adds a full-context turn)
 	auto_resume_turns:     bool,   // Settings › General › Resume interrupted sessions (turn_resume.odin; default true)
+	keep_awake:            bool,   // Settings › General › Prevent sleep while running (keep_awake.odin; default false)
 }
 
 Store_Group :: struct {
@@ -388,6 +392,8 @@ Store_Thread :: struct {
 	acp_sid:                 string, // that agent's ACP sessionId, for session/load
 	perm_mode:               Perm_Mode,             // approvals.odin; Unset = project default
 	code_mode:               bool,                  // Claude Code Mode, fixed once its session starts (code_mode.odin)
+	claude_style:            string,                // the output style and
+	claude_sandbox:          Claude_Sandbox,        // sandbox its Claude session started with (claude_cli.odin)
 	tool_approvals:          [dynamic]Tool_Approval, // queued permission requests (approvals.odin)
 	setup_cards:             [dynamic]Setup_Card,    // inline integration setup cards (setup_card.odin)
 	// From the daemon only, never saved (live_turns.odin); `running` = the main agent is in a turn
@@ -496,6 +502,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.turn_by)
 	delete(t.task_by)
 	delete(t.result_schema)
+	delete(t.claude_style)
 	delete(t.result)
 	delete(t.notify_caller_id)
 	pending_ask_destroy(&t.pending_ask)
@@ -660,9 +667,14 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	if p.start_in_terminal do strings.write_string(sb, ",\"start_in_terminal\":true")
 	if p.confirm_close do strings.write_string(sb, ",\"confirm_close\":true")
 	if p.screensaver_off do strings.write_string(sb, ",\"screensaver_off\":true")
+	if p.pages_stay_closed do strings.write_string(sb, ",\"pages_stay_closed\":true")
+	if p.cookies_until_quit do strings.write_string(sb, ",\"cookies_until_quit\":true")
 	if p.prompt_suggestions do strings.write_string(sb, ",\"prompt_suggestions\":true")
 	strings.write_string(sb, ",\"auto_resume_turns\":")
 	strings.write_string(sb, p.auto_resume_turns ? "true" : "false")
+	// Always written: save_prefs merges, so a missing key would leave the daemon's copy on.
+	strings.write_string(sb, ",\"keep_awake\":")
+	strings.write_string(sb, p.keep_awake ? "true" : "false")
 	if len(p.theme_id) > 0 {
 		strings.write_string(sb, ",\"theme_id\":")
 		json_write_str(sb, p.theme_id)
@@ -890,6 +902,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		acp_write_thread_json(sb, &t) // acp_driver.odin
 		approvals_write_thread_json(sb, &t, for_clients)
 		code_mode_write_thread_json(sb, &t)
+		claude_launch_write_thread_json(sb, &t)
 		setup_cards_write_thread_json(sb, &t)
 		msg_from := state_tail_write(sb, &t, tail) // state_tail.odin
 		strings.write_string(sb, ",\"messages\":[")
@@ -1036,9 +1049,12 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	p.onboarding_completed = json_obj_bool(obj, "onboarding_completed", p.onboarding_completed)
 	p.start_in_terminal = json_obj_bool(obj, "start_in_terminal", p.start_in_terminal)
 	p.confirm_close = json_obj_bool(obj, "confirm_close", p.confirm_close)
+	p.pages_stay_closed = json_obj_bool(obj, "pages_stay_closed", p.pages_stay_closed)
+	p.cookies_until_quit = json_obj_bool(obj, "cookies_until_quit", p.cookies_until_quit)
 	p.screensaver_off = json_obj_bool(obj, "screensaver_off", p.screensaver_off)
 	p.prompt_suggestions = json_obj_bool(obj, "prompt_suggestions", p.prompt_suggestions)
 	p.auto_resume_turns = json_obj_bool(obj, "auto_resume_turns", p.auto_resume_turns)
+	p.keep_awake = json_obj_bool(obj, "keep_awake", p.keep_awake)
 	p.dark_mode = json_obj_bool(obj, "dark_mode", p.dark_mode)
 	p.theme_preset = json_obj_enum(obj, "theme_preset", p.theme_preset)
 	p.tint_surfaces = json_obj_bool(obj, "tint_surfaces", p.tint_surfaces)
@@ -1241,6 +1257,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 					acp_parse_thread_json(tobj, &th) // acp_driver.odin
 					approvals_parse_thread_json(tobj, &th)
 					code_mode_parse_thread_json(tobj, &th)
+					claude_launch_parse_thread_json(tobj, &th)
 					setup_cards_parse_thread_json(tobj, &th)
 					state_tail_parse_thread(tobj, &th) // state_tail.odin
 					if mv, mok := tobj["messages"]; mok {
@@ -1722,8 +1739,11 @@ sjp_parse_prefs :: proc(p: ^Store_Json_Parser, pr: ^Store_Prefs) -> bool {
 		case "start_in_terminal":    pr.start_in_terminal, vok = sjp_val_bool(p, pr.start_in_terminal)
 		case "confirm_close":        pr.confirm_close, vok = sjp_val_bool(p, pr.confirm_close)
 		case "screensaver_off":      pr.screensaver_off, vok = sjp_val_bool(p, pr.screensaver_off)
+		case "pages_stay_closed":    pr.pages_stay_closed, vok = sjp_val_bool(p, pr.pages_stay_closed)
+		case "cookies_until_quit":   pr.cookies_until_quit, vok = sjp_val_bool(p, pr.cookies_until_quit)
 		case "prompt_suggestions":   pr.prompt_suggestions, vok = sjp_val_bool(p, pr.prompt_suggestions)
 		case "auto_resume_turns":    pr.auto_resume_turns, vok = sjp_val_bool(p, pr.auto_resume_turns)
+		case "keep_awake":           pr.keep_awake, vok = sjp_val_bool(p, pr.keep_awake)
 		case "dark_mode":            pr.dark_mode, vok = sjp_val_bool(p, pr.dark_mode)
 		case "theme_preset":         pr.theme_preset, vok = sjp_val_enum(p, pr.theme_preset)
 		case "tint_surfaces":        pr.tint_surfaces, vok = sjp_val_bool(p, pr.tint_surfaces)
@@ -2293,6 +2313,12 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		case "acp_sid":                 vok = sjp_val_str(p, &th.acp_sid)
 		// code_mode_parse_thread_json
 		case "code_mode":               th.code_mode, vok = sjp_val_bool(p, false)
+		// claude_launch_parse_thread_json
+		case "claude_style":            vok = sjp_val_str(p, &th.claude_style)
+		case "claude_sandbox":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			th.claude_sandbox = claude_sandbox_parse(is_s ? s : "")
 		// approvals_parse_thread_json
 		case "perm_mode":
 			s, is_s, sok := sjp_val_str_tmp(p)
@@ -3110,9 +3136,12 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 	s.prefs.theme_auto = true
 	s.prefs.start_in_terminal = true
 	s.prefs.confirm_close = true
+	s.prefs.pages_stay_closed = true
+	s.prefs.cookies_until_quit = true
 	s.prefs.screensaver_off = true
 	s.prefs.prompt_suggestions = true
 	s.prefs.auto_resume_turns = false
+	s.prefs.keep_awake = true
 	s.prefs.notify_bg_only = true
 	delete(s.prefs.default_model)
 	s.prefs.default_model = strings.clone("claude-opus-5-5")
@@ -3169,6 +3198,8 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 		acp_sid                = strings.clone("asid-1"),
 		perm_mode              = .Plan,
 		code_mode              = true,
+		claude_style           = strings.clone("Concise"),
+		claude_sandbox         = .Strict,
 		turn_by                = strings.clone("t-parent"),
 		task_by                = strings.clone("t-parent"),
 		result_schema          = strings.clone(`{"type":"object"}`),

@@ -707,7 +707,7 @@ live_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		done := false
 		switch l.way {
 		case .Claude_Stdin: done = l.bg == 0
-		case .Codex_Turn:   done = len(l.children) == 0 && (job.codex == nil || job.codex.sample_id == 0)
+		case .Codex_Turn:   done = len(l.children) == 0 && (job.codex == nil || (job.codex.sample_id == 0 && !codex_server_holds_open(job)))
 		case .Acp_Prompt, .Pi_Rpc, .None: // its open request says when
 		}
 		if done do l.idle_ms = now

@@ -33,14 +33,20 @@ Browser_Suggestion :: struct {
 	kind:       Browser_Sug_Kind,
 	port:       int,
 	pid:        i32,
+	folder:     [48]u8, // where a running server runs ("web")
+	folder_len: int,
 }
 
 browser_sug_url :: proc(s: ^Browser_Suggestion) -> string {return string(s.url[:s.url_len])}
 browser_sug_detail :: proc(s: ^Browser_Suggestion) -> string {return string(s.detail[:s.detail_len])}
+browser_sug_folder :: proc(s: ^Browser_Suggestion) -> string {return string(s.folder[:s.folder_len])}
 
 Browser_Suggest_Cache :: struct {
 	running:       [BROWSER_SUG_MAX]Browser_Suggestion,
 	running_n:     int,
+	other:         [BROWSER_SUG_MAX]Browser_Suggestion, // running outside the project (browser_servers.odin)
+	other_n:       int,
+	other_at_ms:   i64,
 	project:       [512]u8,
 	project_len:   int,
 	scanned_at_ms: i64,
@@ -54,6 +60,9 @@ Browser_Suggest_Cache :: struct {
 	job_project_n: int,
 	job_running:   [BROWSER_SUG_MAX]Browser_Suggestion,
 	job_running_n: int,
+	job_wide:      bool, // look outside the project too
+	job_other:     [BROWSER_SUG_MAX]Browser_Suggestion,
+	job_other_n:   int,
 	job_load:      bool,
 	job_recent:    [BROWSER_RECENT_MAX][256]u8,
 	job_recent_len: [BROWSER_RECENT_MAX]int,
@@ -76,7 +85,7 @@ browser_recent_path :: proc() -> string {
 // The web view is created on first navigation, so an empty tab costs no WebKit process.
 browser_ensure_native :: proc(bt: ^Browser_Tab_State) {
 	if bt == nil || bt.native_slot >= 0 || bt.url_len == 0 do return
-	when ODIN_OS == .Darwin {
+	when ODIN_OS == .Darwin && !ODIN_TEST { // tests that want a web view make their own
 		bt.native_slot = diri_os_browser_create(strings.clone_to_cstring(browser_tab_url(bt), context.temp_allocator))
 	}
 }
@@ -109,7 +118,10 @@ browser_reload :: proc(bt: ^Browser_Tab_State) {
 
 browser_open_suggestion :: proc(bt: ^Browser_Tab_State) {
 	if bt == nil || bt.sug_sel < 0 || bt.sug_sel >= bt.sug_count do return
-	u := browser_sug_url(&bt.sug[bt.sug_sel])
+	browser_tab_go(bt, browser_sug_url(&bt.sug[bt.sug_sel]))
+}
+
+browser_tab_go :: proc(bt: ^Browser_Tab_State, u: string) {
 	n := min(len(u), len(bt.url_buf))
 	copy(bt.url_buf[:n], u[:n])
 	bt.url_len = n
@@ -303,11 +315,13 @@ browser_port_serves_html :: proc(port: int) -> bool {
 	return strings.contains(head, "content-type: text/html")
 }
 
-browser_scan_running :: proc(project: string, out: []Browser_Suggestion) -> int {
-	if len(project) == 0 do return 0
+// Servers inside the project go in `out`. `other`, when asked for, takes the rest a person is likely
+// to have started (browser_server_elsewhere).
+browser_scan_running :: proc(project: string, out: []Browser_Suggestion, other: []Browser_Suggestion = nil) -> (n, other_n: int) {
+	if len(project) == 0 && len(other) == 0 do return
 	listen: [32]Browser_Listen
 	ln := browser_parse_lsof_listen(browser_run_capture({"/usr/sbin/lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"}), listen[:])
-	if ln == 0 do return 0
+	if ln == 0 do return
 	pid_list := strings.builder_make(context.temp_allocator)
 	for i in 0 ..< ln {
 		if i > 0 do strings.write_byte(&pid_list, ',')
@@ -316,33 +330,37 @@ browser_scan_running :: proc(project: string, out: []Browser_Suggestion) -> int 
 	pids: [32]int
 	cwds: [32]string
 	cn := browser_parse_lsof_cwd(browser_run_capture({"/usr/sbin/lsof", "-a", "-d", "cwd", "-Fpn", "-p", strings.to_string(pid_list)}), pids[:], cwds[:])
-	n := 0
+	home := os.get_env("HOME", context.temp_allocator)
 	for i in 0 ..< ln {
-		inside := false
-		for k in 0 ..< cn do if pids[k] == listen[i].pid && browser_path_inside(cwds[k], project) do inside = true
-		if !inside || n >= len(out) do continue
+		if listen[i].pid == os.get_pid() do continue
+		cwd := ""
+		for k in 0 ..< cn do if pids[k] == listen[i].pid do cwd = cwds[k]
+		inside := browser_path_inside(cwd, project)
+		if !inside && !browser_server_elsewhere(cwd, home) do continue
+		if inside ? n >= len(out) : other_n >= len(other) do continue
 		if !browser_port_serves_html(listen[i].port) do continue
-		s := &out[n]
+		s := inside ? &out[n] : &other[other_n]
 		s^ = {}
-		u := fmt.bprintf(s.url[:], "http://localhost:%d", listen[i].port)
-		s.url_len = len(u)
-		dn := min(len(listen[i].cmd), len(s.detail))
-		copy(s.detail[:dn], listen[i].cmd[:dn])
-		s.detail_len = dn
+		s.url_len = len(fmt.bprintf(s.url[:], "http://localhost:%d", listen[i].port))
+		s.detail_len = copy(s.detail[:], listen[i].cmd)
+		s.folder_len = copy(s.folder[:], browser_truncate_utf8(path_base(cwd), len(s.folder) - 3))
 		s.kind = .Running
 		s.port = listen[i].port
 		s.pid = i32(listen[i].pid)
-		n += 1
+		if inside do n += 1
+		else do other_n += 1
 	}
-	slice.sort_by(out[:n], proc(a, b: Browser_Suggestion) -> bool {return a.port < b.port})
-	return n
+	by_port :: proc(a, b: Browser_Suggestion) -> bool {return a.port < b.port}
+	slice.sort_by(out[:n], by_port)
+	slice.sort_by(other[:other_n], by_port)
+	return
 }
 
 browser_suggest_bg :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	c := &g_bsug
-	c.job_running_n = browser_scan_running(string(c.job_project[:c.job_project_n]), c.job_running[:])
+	c.job_running_n, c.job_other_n = browser_scan_running(string(c.job_project[:c.job_project_n]), c.job_running[:], c.job_wide ? c.job_other[:] : nil)
 	if c.job_load {
 		c.job_recent_n = 0
 		data, err := os.read_entire_file_from_path(browser_recent_path(), context.temp_allocator)
@@ -388,12 +406,18 @@ browser_suggest_apply :: proc() {
 		c.recent_loaded = true
 	}
 	c.scanned_at_ms = time.to_unix_nanoseconds(time.now()) / 1_000_000
+	if c.job_wide {
+		c.other = c.job_other
+		c.other_n = c.job_other_n
+		c.other_at_ms = c.scanned_at_ms
+	}
 	c.in_flight = false
 }
 
 @(private = "file")
-browser_suggest_prepare :: proc(project: string) {
+browser_suggest_prepare :: proc(project: string, wide := false) {
 	c := &g_bsug
+	c.job_wide = wide
 	pn := min(len(project), len(c.job_project))
 	copy(c.job_project[:pn], project[:pn])
 	c.job_project_n = pn
@@ -402,21 +426,21 @@ browser_suggest_prepare :: proc(project: string) {
 }
 
 // Rescans when the new-tab page shows a different project or the last scan is a few seconds old.
-browser_suggest_refresh :: proc(project: string) {
+browser_suggest_refresh :: proc(project: string, wide := false) {
 	c := &g_bsug
 	if c.in_flight do return
 	now_ms := time.to_unix_nanoseconds(time.now()) / 1_000_000
 	same := string(c.project[:c.project_len]) == project
-	if same && c.scanned_at_ms > 0 && now_ms - c.scanned_at_ms < 4000 do return
-	browser_suggest_prepare(project)
+	if same && c.scanned_at_ms > 0 && now_ms - c.scanned_at_ms < 4000 && (!wide || now_ms - c.other_at_ms < 4000) do return
+	browser_suggest_prepare(project, wide)
 	when ODIN_OS == .Darwin {
 		diri_os_dispatch_async_bg(browser_suggest_bg, browser_suggest_done, nil)
 	}
 }
 
 // Synchronous scan for headless renders and tests.
-browser_suggest_scan_now :: proc(project: string) {
-	browser_suggest_prepare(project)
+browser_suggest_scan_now :: proc(project: string, wide := false) {
+	browser_suggest_prepare(project, wide)
 	browser_suggest_bg(nil)
 	browser_suggest_apply()
 }

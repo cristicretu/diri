@@ -10,7 +10,7 @@ You can use Codex in Diri in two ways: as a chat, or in a terminal with its own 
 | Command Diri looks for | `codex` |
 | Status in a terminal | Working, done, and when it needs you |
 | Models | The ones your installed version offers, with a reasoning setting where the model has one |
-| Permission modes | Full access, Ask first and Plan. Auto works the same as Full access |
+| Permission modes | Full access, Auto, Ask first and Plan |
 | Can start other agents | Yes, from chats and terminals |
 | Remote machines | Chats and terminals |
 
