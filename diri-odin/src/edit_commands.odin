@@ -813,6 +813,10 @@ edit_context_menu_flags :: proc(app: ^App_State, env: Edit_Env) -> (flags: i32, 
 			d := g_fv.doc
 			if d == nil || d.kind != .Text do return 0, false
 			flags = EDIT_MENU_SELECT_ALL
+			if d.reading {
+				if fr_has_selection() do flags |= EDIT_MENU_HAS_SELECTION
+				return flags, true
+			}
 			if !d.read_only do flags |= EDIT_MENU_EDITABLE
 			if _, _, has := fd_sel(d); has do flags |= EDIT_MENU_HAS_SELECTION
 			return flags, true

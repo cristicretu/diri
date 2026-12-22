@@ -1,5 +1,6 @@
 package diri
 
+import "base:runtime"
 import "core:fmt"
 import "core:strings"
 import "core:sync"
@@ -9,8 +10,10 @@ import "core:testing"
 // ATTACHMENT ZOOM
 //
 // Click an image attachment (in the composer or on a sent message) and it grows out of its
-// thumbnail to fill the window; click anywhere, Esc or Space and it shrinks back into the same
-// spot. One spring drives the rect, the corner radius and the crop together. The crop always
+// thumbnail to fill the window; click beside it, Esc or Space and it shrinks back into the same
+// spot. A file name in a chat opens the same view (file_open.odin). Pictures zoom and move
+// (pic_view.odin); ← and → go through the pictures of the chat it was opened from.
+// One spring drives the rect, the corner radius and the crop together. The crop always
 // matches the rect's aspect, so the square thumbnail opens up into the whole picture with no
 // stretch at any frame.
 //
@@ -30,6 +33,8 @@ ZOOM_KEY_CHAT :: u64(2) << 60
 ZOOM_KEY_WHATS_NEW :: u64(3) << 60 // whats_new.odin
 ZOOM_KEY_MARKDOWN :: u64(4) << 60
 ZOOM_KEY_TOOL :: u64(5) << 60 // tool_inspector.odin
+ZOOM_KEY_LINK :: u64(6) << 60 // from a file name or a row; bit 0: it scrolls with the chat
+ZOOM_KEY_STEPPED :: u64(7) << 60 // reached with ← or →: no thumbnail to go back to
 ZOOM_KEY_KIND :: u64(15) << 60
 ZOOM_MARGIN :: f32(40)
 ZOOM_RADIUS :: f32(8)
@@ -49,6 +54,11 @@ Zoom_Thumb :: struct {
 	path_n:   int,
 }
 
+Zoom_Item :: struct {
+	path:     string, // heap
+	is_video: bool,
+}
+
 Attachment_Zoom :: struct {
 	open:          bool, // modal: takes clicks and keys until it starts closing
 	active:        bool, // drawn: open, or flying back
@@ -63,7 +73,12 @@ Attachment_Zoom :: struct {
 	src_radius:    f32,
 	t:             Spring, // 0 at the thumbnail .. 1 filling the window
 	hires:         Spring, // full-size copy's opacity
-	reduce:        bool, // Reduce motion: fade in place instead of flying
+	reduce:        bool, // fade in place instead of flying: Reduce motion, or nowhere to fly from
+	pic:           Pic_View,
+	list:          [dynamic]Zoom_Item, // what ← and → go through; empty when there is only this one
+	at:            int,
+	copied_t:      f32,
+	prev_r, next_r, copy_r, reveal_r, ext_r, close_r: Rect,
 	// Video playback & transport bar state (used only when is_video == true)
 	vid_opened:    bool,
 	vid_playing:   bool,
@@ -145,6 +160,8 @@ zoom_scroll :: proc(key: u64) -> f32 {
 		return chat_active_scroll(&g_app).offset
 	case ZOOM_KEY_WHATS_NEW:
 		return g_wn.scroll
+	case ZOOM_KEY_LINK:
+		if key & 1 != 0 do return chat_active_scroll(&g_app).offset
 	}
 	return 0
 }
@@ -156,7 +173,100 @@ zoom_src :: proc() -> Rect {
 	return r
 }
 
+// Opens a file that has no thumbnail on screen, growing out of what was clicked: its name in a chat
+// (`scrolls`: `from` moves with it). An empty `from` fades it in.
+zoom_open_file :: proc(path: string, from: Rect, scrolls: bool) {
+	vid := file_is_video_path(path)
+	zoom_open_image(path, ZOOM_KEY_LINK | (scrolls ? 1 : 0), from, true, 4, {}, vid)
+	if from.w <= 0 do g_zoom.reduce = true
+}
+
+// ── The other pictures of the same chat ──────────────────────────────────────
+
+@(private = "file")
+zoom_list_clear :: proc() {
+	for it in g_zoom.list do delete(it.path, runtime.heap_allocator())
+	clear(&g_zoom.list)
+	g_zoom.at = 0
+}
+
+@(private = "file")
+zoom_list_add :: proc(path: string) {
+	vid := file_is_playable_video(path)
+	if !vid && !attachment_is_image(path) && !file_is_image_path(path) do return
+	if file_is_pdf_path(path) do return
+	for it in g_zoom.list do if it.path == path do return
+	if g_zoom.list.allocator.procedure == nil do g_zoom.list.allocator = runtime.heap_allocator()
+	append(&g_zoom.list, Zoom_Item{strings.clone(path, runtime.heap_allocator()), vid})
+}
+
+// Every "![…](address)" in `text`.
+@(private = "file")
+zoom_list_add_replies :: proc(text: string) {
+	s := text
+	for {
+		i := strings.index(s, "![")
+		if i < 0 do return
+		s = s[i + 2:]
+		j := strings.index(s, "](")
+		if j < 0 do return
+		if strings.index_byte(s[:j], '\n') >= 0 do continue
+		rest := s[j + 2:]
+		e := strings.index_byte(rest, ')')
+		if e < 0 do return
+		url := strings.trim(strings.trim_space(rest[:e]), "<>")
+		if strings.has_prefix(url, "/") || strings.has_prefix(url, "https://") do zoom_list_add(url)
+		s = rest[e:]
+	}
+}
+
+// What ← and → go through: the composer's attachments for one of those, else what the open chat
+// shows, top to bottom. Nothing when this picture isn't one of them.
+@(private = "file")
+zoom_list_build :: proc(app: ^App_State, path: string, key: u64) {
+	zoom_list_clear()
+	switch key & ZOOM_KEY_KIND {
+	case ZOOM_KEY_COMPOSER:
+		for a in app.composer_attachments do zoom_list_add(a)
+	case ZOOM_KEY_CHAT, ZOOM_KEY_MARKDOWN, ZOOM_KEY_LINK:
+		st := app_active_store_thread(app)
+		if st == nil do return
+		for &m in st.messages {
+			for a in m.attachments do zoom_list_add(a)
+			if !m.from_user do zoom_list_add_replies(m.text)
+		}
+	}
+	for it, i in g_zoom.list do if it.path == path {
+		g_zoom.at = i
+		if len(g_zoom.list) > 1 do return
+	}
+	zoom_list_clear()
+}
+
+zoom_step :: proc(dir: int) {
+	n := len(g_zoom.list)
+	if n < 2 do return
+	at := (g_zoom.at + dir + n) %% n
+	it := g_zoom.list[at]
+	g_zoom.at = at
+	zoom_show(it.path, ZOOM_KEY_STEPPED, it.is_video)
+	g_zoom.reduce = true
+}
+
 zoom_open_image :: proc(path: string, key: u64, r: Rect, cover: bool, radius: f32, clip: Rect = {}, is_video: bool = false) {
+	zoom_list_build(&g_app, path, key)
+	g_zoom.src, g_zoom.src_cover, g_zoom.src_radius = r, cover, radius
+	g_zoom.src_off, g_zoom.src_clip = zoom_scroll(key), clip
+	if !g_zoom.active {
+		g_zoom.t = spring_init(0)
+		g_zoom.reduce = false
+		when !ODIN_TEST { g_zoom.reduce = diri_os_reduce_motion() }
+	}
+	zoom_show(path, key, is_video)
+}
+
+@(private = "file")
+zoom_show :: proc(path: string, key: u64, is_video: bool) {
 	if g_zoom.vid_opened && (!is_video || g_zoom.path != path) {
 		diri_os_video_close()
 		g_zoom.vid_opened = false
@@ -168,13 +278,8 @@ zoom_open_image :: proc(path: string, key: u64, r: Rect, cover: bool, radius: f3
 	}
 	g_zoom.is_video = is_video
 	g_zoom.key = key
-	if !g_zoom.active {
-		g_zoom.t = spring_init(0)
-		g_zoom.reduce = false
-		when !ODIN_TEST { g_zoom.reduce = diri_os_reduce_motion() }
-	}
-	g_zoom.src, g_zoom.src_cover, g_zoom.src_radius = r, cover, radius
-	g_zoom.src_off, g_zoom.src_clip = zoom_scroll(key), clip
+	pic_reset(&g_zoom.pic)
+	g_zoom.copied_t = 0
 	g_zoom.open = true
 	g_zoom.active = true
 	g_zoom.t.target = 1
@@ -226,13 +331,36 @@ zoom_fmt_time :: proc(buf: []u8, ms: f64) -> string {
 	return fmt.bprintf(buf, "%d:%02d", mins, secs)
 }
 
-// Modal while open: any click closes (for videos, clicking transport controls or the video
-// interacts with playback while clicking outside or Esc closes), and nothing reaches the app
-// underneath. Closed: a click on a thumbnail opens it.
+// The controls over the picture. True when the press was on one.
+@(private = "file")
+zoom_press_control :: proc(x, y: f32) -> bool {
+	z := &g_zoom
+	switch {
+	case rect_contains(z.prev_r, x, y):   zoom_step(-1)
+	case rect_contains(z.next_r, x, y):   zoom_step(1)
+	case rect_contains(z.copy_r, x, y):   zoom_copy()
+	case rect_contains(z.reveal_r, x, y): file_act_run(.Reveal, z.path)
+	case rect_contains(z.ext_r, x, y):    _ = file_open_external(z.path)
+	case rect_contains(z.close_r, x, y):  zoom_close()
+	case:                                 return false
+	}
+	return true
+}
+
+@(private = "file")
+zoom_copy :: proc() {
+	if g_zoom.is_video || !file_copy_picture(g_zoom.path) do return
+	g_zoom.copied_t = 1.4
+}
+
+// Modal while open, and nothing reaches the app underneath. A click on a picture zooms, one on a
+// video plays or pauses it, one beside either closes. Closed: a click on a thumbnail opens it.
 zoom_event :: proc(app: ^App_State, ev: Event) -> bool {
 	if !g_zoom.open do return false
 	#partial switch ev.kind {
 	case .Mouse_Down:
+		if zoom_press_control(ev.x, ev.y) do return true
+		if !g_zoom.is_video && pic_event(&g_zoom.pic, ev) do return true
 		if g_zoom.is_video && g_zoom.vid_opened {
 			if g_zoom.vid_play_r.w > 0 && rect_contains(g_zoom.vid_play_r, ev.x, ev.y) {
 				g_zoom.vid_playing = !g_zoom.vid_playing
@@ -265,8 +393,9 @@ zoom_event :: proc(app: ^App_State, ev: Event) -> bool {
 			zoom_vid_seek_at_x(ev.x)
 			return true
 		}
-		return false
+		return !g_zoom.is_video && pic_event(&g_zoom.pic, ev)
 	case .Mouse_Up:
+		if !g_zoom.is_video do _ = pic_event(&g_zoom.pic, ev)
 		g_zoom.vid_scrubbing = false
 		return true
 	case .Right_Mouse_Down, .Middle_Click:
@@ -290,7 +419,13 @@ zoom_event :: proc(app: ^App_State, ev: Event) -> bool {
 			}
 			return true
 		}
-		if ev.key == .Escape || ev.key == .Space || ev.key == .Enter do zoom_close()
+		if !g_zoom.is_video && pic_event(&g_zoom.pic, ev) do return true
+		#partial switch ev.key {
+		case .Escape, .Space, .Enter: zoom_close()
+		case .Left, .Up:              zoom_step(-1)
+		case .Right, .Down:           zoom_step(1)
+		case .C:                      if ev.mods & (MOD_CMD | MOD_CTRL) != 0 do zoom_copy()
+		}
 		return true
 	case .Text:
 		if g_zoom.is_video && g_zoom.vid_opened && ev.text_len == 1 {
@@ -304,7 +439,10 @@ zoom_event :: proc(app: ^App_State, ev: Event) -> bool {
 			}
 		}
 		return true
-	case .IME_Marked, .Scroll:
+	case .Scroll, .Magnify:
+		if !g_zoom.is_video do _ = pic_event(&g_zoom.pic, ev)
+		return true
+	case .IME_Marked:
 		return true
 	}
 	return false
@@ -313,11 +451,12 @@ zoom_event :: proc(app: ^App_State, ev: Event) -> bool {
 // A press on a picture opens it. What's New's pictures sit on its sheet, all others on the
 // session's: one under another layer is out of reach.
 zoom_thumb_event :: proc(app: ^App_State, ev: Event, drawn_y: f32) -> bool {
-	if g_zoom.open || ev.kind != .Mouse_Down || ev.mods != 0 do return false
+	if g_zoom.open || ev.kind != .Mouse_Down || (ev.mods != 0 && ev.mods != MOD_CMD) do return false
 	t := zoom_thumb_at(ev.x, drawn_y)
 	if t == nil do return false
 	on: Layer = t.key & ZOOM_KEY_KIND == ZOOM_KEY_WHATS_NEW ? .Whats_New : .Sheet
 	if layer_at(app, ev.x, ev.y) != on do return false
+	if ev.mods == MOD_CMD do return file_open_external(zoom_thumb_path(t))
 	zoom_open(t)
 	return true
 }
@@ -327,6 +466,8 @@ zoom_hovering_thumb :: proc(x, y: f32) -> bool {
 }
 
 zoom_hovering_control :: proc(x, y: f32) -> bool {
+	if !g_zoom.open do return false
+	for r in ([]Rect{g_zoom.prev_r, g_zoom.next_r, g_zoom.copy_r, g_zoom.reveal_r, g_zoom.ext_r, g_zoom.close_r}) do if rect_contains(r, x, y) do return true
 	if !g_zoom.open || !g_zoom.is_video || !g_zoom.vid_opened do return false
 	if g_zoom.vid_scrubbing do return true
 	if g_zoom.vid_play_r.w > 0 && rect_contains(g_zoom.vid_play_r, x, y) do return true
@@ -383,7 +524,10 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32, mx: f32 =
 		g_zoom.cur_n = 0
 		g_zoom.src_drawn = false
 	}
-	if !g_zoom.active do return false
+	if !g_zoom.active {
+		fv_hires_settle() // file_view.odin: the Files pane may be using the full-size copy
+		return false
+	}
 
 	// A little give on the way out; the way back settles straight into the slot.
 	moving := spring_step(&g_zoom.t, dt, ZOOM_DUR, g_zoom.open && !g_zoom.reduce ? ZOOM_BOUNCE : 0)
@@ -400,6 +544,8 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32, mx: f32 =
 		g_zoom.vid_play_r = {}
 		g_zoom.vid_scrub_r = {}
 		g_zoom.vid_mute_r = {}
+		zoom_list_clear()
+		pic_reset(&g_zoom.pic)
 		_ = diri_os_zoom_image(nil, nil, nil)
 		if g_zoom.vid_opened {
 			diri_os_video_close()
@@ -450,6 +596,13 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32, mx: f32 =
 	pc := clamp(p, 0, 1)
 	fit_h := g_zoom.is_video ? max(120, height - 56) : height
 	dst := zoom_fit_rect(nat_w, nat_h, width, fit_h)
+	if !g_zoom.is_video {
+		pic_anim: bool
+		dst, pic_anim = pic_frame(&g_zoom.pic, Rect{0, 0, width, height}, dst, nat_w, dt)
+		moving |= pic_anim
+	}
+	g_zoom.prev_r, g_zoom.next_r, g_zoom.copy_r, g_zoom.reveal_r, g_zoom.ext_r, g_zoom.close_r = {}, {}, {}, {}, {}, {}
+	defer if g_zoom.open && pc > 0.35 do moving |= zoom_draw_controls(dl, width, height, clamp((pc - 0.35) / 0.45, 0, 1), dt, mx, my)
 	src := zoom_src()
 	r := g_zoom.reduce ? dst : lerp_rect(src, dst, p)
 	radius := g_zoom.reduce ? ZOOM_RADIUS : g_zoom.src_radius + (ZOOM_RADIUS - g_zoom.src_radius) * pc
@@ -570,6 +723,72 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32, mx: f32 =
 	}
 	// On the landed frame, request one immediate follow-up frame so Liquid Glass + settled thumbnail restore on the next vsync.
 	return landed || moving || (g_zoom.open && hires == 0) // frames while the full-size copy loads, not forever when there is none
+}
+
+// The name and what can be done with it along the top; ‹ and › at the sides when there are more.
+@(private = "file")
+zoom_draw_controls :: proc(dl: ^Draw_List, width, height, a, dt, mx, my: f32) -> (anim: bool) {
+	z := &g_zoom
+	old_clip := dl.clip
+	dl.clip = {}
+	defer dl.clip = old_clip
+	// Legible over a picture zoomed to run under them, and over what shows through the scrim.
+	backing :: proc(dl: ^Draw_List, r: Rect, a: f32) {
+		if a > 0.01 do draw_rect(dl, r, Color{0.06, 0.06, 0.07, 0.9 * a}, r.h * 0.5)
+	}
+	button :: proc(dl: ^Draw_List, r: Rect, icon: UI_Icon, size, a, mx, my: f32, label: string, key := "") {
+		hov := rect_contains(r, mx, my)
+		if hov do draw_rect(dl, r, Color{1, 1, 1, 0.14 * a}, r.h * 0.5)
+		draw_ui_icon(dl, icon, r.x + r.w * 0.5, r.y + r.h * 0.5, size, Color{1, 1, 1, (hov ? 1 : 0.78) * a})
+		tip_hov(hov, r, label, key)
+	}
+	S :: f32(28)
+	y := f32(6)
+	remote := strings.contains(z.path, "://")
+	x := width - 10 - S
+	z.close_r = Rect{x, y, S, S}
+	x -= S + 2
+	z.ext_r = Rect{x, y, S, S}
+	if !remote {
+		x -= S + 2
+		z.reveal_r = Rect{x, y, S, S}
+	}
+	if !z.is_video && !remote && ODIN_OS == .Darwin {
+		x -= S + 2
+		z.copy_r = Rect{x, y, S, S}
+	}
+	backing(dl, Rect{x - 3, y - 3, width - 7 - x, S + 6}, a)
+	if z.copied_t > 0 {
+		z.copied_t = max(0, z.copied_t - dt)
+		anim = true
+	}
+	if z.copy_r.w > 0 do button(dl, z.copy_r, z.copied_t > 0 ? .Check : .Copy_01, 14, a, mx, my, tip_tr(.Tip_Copy_Picture), "⌘C")
+	if z.reveal_r.w > 0 do button(dl, z.reveal_r, .Folder, 14, a, mx, my, tip_tr(.Ctx_Show_In_Folder))
+	button(dl, z.ext_r, .Link_External_01, 14, a, mx, my, tip_tr(remote ? .Tip_Open_External : .Tip_Open_Default_App))
+	button(dl, z.close_r, .X_Close, 14, a, mx, my, tip_tr(.Tip_Close), "Esc")
+
+	name := att_base_name(z.path)
+	count := len(z.list) > 1 ? fmt.tprintf("%d / %d", z.at + 1, len(z.list)) : ""
+	cw := len(count) > 0 ? measure_text(count, 12.5, .Tabular) + 10 : 0
+	// Clear of the buttons on both sides, so it stays in the middle.
+	room := max(40, width - 2 * (width - x + 16) - cw)
+	nw := min(measure_text(name, 12.5, .Medium) + 1, room)
+	tr := Rect{(width - nw - cw) * 0.5, y, nw + cw, S}
+	backing(dl, Rect{tr.x - 14, y - 3, tr.w + 28, S + 6}, a)
+	draw_text_ellipsized(dl, name, tr.x, tr, nw, 12.5, Color{1, 1, 1, 0.92 * a}, .Medium)
+	if cw > 0 do draw_text_centered_y(dl, count, tr.x + nw + 10, tr, 12.5, Color{1, 1, 1, 0.6 * a}, .Tabular)
+
+	if len(z.list) > 1 {
+		B :: f32(36)
+		z.prev_r = Rect{10, (height - B) * 0.5, B, B}
+		z.next_r = Rect{width - 10 - B, (height - B) * 0.5, B, B}
+		backing(dl, z.prev_r, a)
+		backing(dl, z.next_r, a)
+		keys := !z.is_video
+		button(dl, z.prev_r, .Chevron_Left, 18, a, mx, my, tip_tr(.Tip_Previous), keys ? "←" : "")
+		button(dl, z.next_r, .Chevron_Right, 18, a, mx, my, tip_tr(.Tip_Next), keys ? "→" : "")
+	}
+	return
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────

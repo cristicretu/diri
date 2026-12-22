@@ -2837,7 +2837,7 @@ words_layout_or_draw_whole :: proc(
 				y += cua_rec_draw_inline_card(dl, blk.url, blk.lang, x, y, w, th, wi, mx, my, blocked)
 				continue
 			}
-			curl := strings.clone_to_cstring(blk.url, context.temp_allocator)
+			curl := strings.clone_to_cstring(words_image_src(blk.url), context.temp_allocator)
 			nat_w, nat_h, u0, v0, u1, v1: f32
 			st := diri_os_image_slot(curl, &nat_w, &nat_h, &u0, &v0, &u1, &v1)
 			if st != 1 do g_words_img_waits += 1
@@ -2856,6 +2856,7 @@ words_layout_or_draw_whole :: proc(
 						zoom_src_at(dl, ir)
 					} else {
 						draw_image_rect(dl, ir, u0, v0, u1, v1, 10.0, th.border, 1.0, 1.0)
+						if file_is_playable_video(blk.url) do zoom_draw_play_badge(dl, ir, false)
 					}
 					words_record_link(wi, ir, blk.url, image = true)
 					if len(blk.lang) > 0 {
