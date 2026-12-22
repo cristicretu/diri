@@ -132,6 +132,7 @@ side_ask_own :: proc(d: ^Daemon, a: ^Side_Ask) -> bool {
 	if len(g_ask_agent_bin_override[.Claude]) == 0 && !agent_defaults_apply_argv(.Claude, &argv, context.temp_allocator) {
 		_ = cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
 	}
+	claude_mcp_wait_argv(&argv, spec.id, claude_config_dir(), cwd) // claude_startup.odin
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 	if diri_proc_spawn_argv_stdin(raw_data(argv), ccwd, &a.pid, &a.stdin_fd, &a.stdout_fd, &a.stderr_fd) != 0 {
 		a.pid, a.stdin_fd, a.stdout_fd, a.stderr_fd = -1, -1, -1, -1
