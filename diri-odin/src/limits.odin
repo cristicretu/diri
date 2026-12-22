@@ -614,12 +614,17 @@ claude_stream_usage :: proc(line: string, prev_model: string, allocator := conte
 	return info
 }
 
-daemon_broadcast_context :: proc(d: ^Daemon, th: ^Store_Thread) {
+daemon_broadcast_context :: proc(d: ^Daemon, th: ^Store_Thread, parts := false) {
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, "{\"ev\":\"context\",\"thread_id\":")
 	json_write_str(&sb, th.id)
-	fmt.sbprintf(&sb, ",\"used\":%d,\"window\":%d}", th.ctx_used_tokens, th.ctx_window_tokens)
+	fmt.sbprintf(&sb, ",\"used\":%d,\"window\":%d", th.ctx_used_tokens, th.ctx_window_tokens)
+	if parts {
+		strings.write_string(&sb, ",\"parts\":")
+		json_write_str(&sb, th.ctx_parts)
+	}
+	strings.write_byte(&sb, '}')
 	daemon_broadcast_line(d, strings.to_string(sb))
 }
 
@@ -703,11 +708,13 @@ daemon_usage_on_line :: proc(d: ^Daemon, th: ^Store_Thread, provider: Agent_Prov
 			delete(th.ctx_model)
 			th.ctx_model = strings.clone(info.model)
 			th.ctx_window_tokens = 0
+			ctx_parts_drop(d, th)
 		}
 		if th.ctx_used_tokens != info.ctx_used do changed = true
 		th.ctx_used_tokens = info.ctx_used
 	}
-	if info.window_by_model && info.ctx_window != th.ctx_window_tokens {
+	// With a breakdown the window is the one Claude compacts by, which this isn't (context_usage.odin).
+	if info.window_by_model && len(th.ctx_parts) == 0 && info.ctx_window != th.ctx_window_tokens {
 		th.ctx_window_tokens = info.ctx_window
 		changed = true
 	}

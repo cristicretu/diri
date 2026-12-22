@@ -784,10 +784,11 @@ daemon_launch_thread_turn :: proc(
 	launch_spec := claude_modes_spec(model_resolve_for_launch(spec), th) // claude_modes.odin
 	agent_defaults_reload()
 	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
+	auto_compact := agent_defaults_auto_compact(launch_spec.provider)
 	sid := thread_provider_sid(th, launch_spec.provider)
 	if launch_spec.provider == .Claude do claude_session_begin(th) // claude_cli.odin
 	perm := perm_mode_resolved(perm_mode_for_thread(&d.state, th))
-	if len(th.host) == 0 && launch_spec.provider == .Claude && len(sid) == 0 && len(readable) == 0 && !th.code_mode {
+	if len(th.host) == 0 && launch_spec.provider == .Claude && len(sid) == 0 && len(readable) == 0 && !th.code_mode && d.prewarm.auto_compact == auto_compact {
 		if pw_pid, pw_in, pw_out, pw_err, pw_acct, pw_buf, pw_ok := prewarm_take(d, th.id, launch_spec, perm, cwd, claude_launch_key(extra_key, th.claude_style, th.claude_sandbox)); pw_ok {
 			append(&d.jobs, Daemon_Job{
 				thread_id  = strings.clone(th.id),
@@ -804,6 +805,7 @@ daemon_launch_thread_turn :: proc(
 			})
 			job := &d.jobs[len(d.jobs) - 1]
 			live_begin(job, turn_key, launch_spec)
+			job.live.auto_compact = auto_compact
 			job.live.modes = {} // it started without knowing them
 			limit_job_set_account(&job.limit, pw_acct)
 			cua_turn_begin(job, launch_spec.effort)
@@ -893,6 +895,7 @@ daemon_launch_thread_turn :: proc(
 	pi_resumed := false
 	cl: Claude_Launch
 	if launch_spec.provider == .Claude do cl = claude_launch_for(th.claude_style, th.claude_sandbox, len(sid) > 0, cwd)
+	cl.auto_compact = auto_compact
 	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, readable, extra[:], stdin_prompt, perm, th.code_mode, cl)
 	if is_pi_rpc do argv, pi_resumed = pi_build_argv(launch_spec, th.acp_sid, th.acp_agent, user_extra[:], context.temp_allocator)
 	if launch_spec.provider == .Gemini do argv = gemini_acp_argv(readable, perm_mode_for_thread(&d.state, th), user_extra[:])
@@ -947,6 +950,7 @@ daemon_launch_thread_turn :: proc(
 		stdin_fd   = in_fd,
 	})
 	live_begin(&d.jobs[len(d.jobs) - 1], turn_key, launch_spec) // live_turns.odin
+	d.jobs[len(d.jobs) - 1].live.auto_compact = auto_compact
 	limit_job_set_account(&d.jobs[len(d.jobs) - 1].limit, acct)
 	cua_turn_begin(&d.jobs[len(d.jobs) - 1], launch_spec.effort) // cua_trace.odin
 	turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
@@ -988,8 +992,10 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 	for ea in remote_extra_cua do append(&remote_extra, ea)
 	agent_extra_args_append(&remote_extra, launch_spec.provider, th.extra_args, context.temp_allocator)
 	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
+	auto_compact := agent_defaults_auto_compact(launch_spec.provider)
 	cl: Claude_Launch
 	if launch_spec.provider == .Claude do cl = claude_launch_for(th.claude_style, .Off, len(sid) > 0, "", remote = true)
+	cl.auto_compact = auto_compact
 	argv := remote_chat_argv(build_provider_argv(launch_spec, sid, prompt, context.temp_allocator, nil, remote_extra[:], stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)), th.code_mode, cl)[:])
 	rsid := remote_new_sid()
 	fd, ok := remote_chat_start(th.host, rsid, provider_name(launch_spec.provider), th.title, argv, th.remote_cwd, th.origin, stdin_prompt, launch_spec.provider)
@@ -1018,6 +1024,7 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 	})
 	turn_key := turn_prompt_key(th, msg_idx)
 	live_begin(&d.jobs[len(d.jobs) - 1], turn_key, launch_spec) // live_turns.odin
+	d.jobs[len(d.jobs) - 1].live.auto_compact = auto_compact
 	turn_resume_on_start(d, th, msg_idx, launch_spec, th.remote_cwd, now)
 	if stdin_prompt do _ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], prompt, turn_key)
 }
@@ -1980,6 +1987,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "wtc_get", "wtc_set", "wtc_sweep": // worktree_cleanup_daemon.odin
 		wtc_daemon_op(d, client_fd, op, obj)
 
+	case "context_ask": // context_usage.odin
+		ctx_daemon_handle_ask(d, obj)
 	case "commands_get": // agent_commands.odin
 		cmd_daemon_get(d, client_fd, obj)
 

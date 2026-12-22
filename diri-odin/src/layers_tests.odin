@@ -113,6 +113,7 @@ ly_end :: proc(e: ^Ly_Env) {
 	g_te.open = false
 	g_themes.preview_on = false
 	g_perm_ui = {}
+	g_ctx_pop = {}
 	g_drop = {}
 	g_zoom = {}
 	g_ring = {}
@@ -337,7 +338,7 @@ test_layers_paint_and_input_walk_one_order :: proc(t: ^testing.T) {
 
 	// Painted bottom to top, in the enum's order.
 	painted := g_layers.painted[:g_layers.painted_n]
-	testing.expect_value(t, len(painted), len(Layer) - 5) // the sheet, the three composer popups the menu covers, and the lines of a chat that waits for nobody
+	testing.expect_value(t, len(painted), len(Layer) - 6) // the sheet, the four composer popups the menu covers, and the lines of a chat that waits for nobody
 	for i in 1 ..< len(painted) do testing.expect(t, painted[i] > painted[i - 1], fmt.tprintf("%v is painted over %v", painted[i], painted[i - 1]))
 
 	// Input: whatever was painted last has the pointer and the keys, until it closes.
@@ -431,6 +432,113 @@ test_context_meter_offers_the_shared_tooltip :: proc(t: ^testing.T) {
 	testing.expect(t, offer(false) != 0)
 	testing.expect_value(t, g_tip.cand_lbl, "42,000 of 200,000 tokens")
 	testing.expect_value(t, offer(true), u64(0))
+}
+
+// The meter's popover in the real app: a press opens it, the list picks a threshold, a press elsewhere
+// closes it and still does what it was for.
+@(test)
+test_context_popover_in_the_app :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	e: Ly_Env
+	defer ly_end(&e)
+	if !ly_begin(t, &e, "ctx-popover") do return
+	agent_defaults_reset_test()
+	defer agent_defaults_reset_test()
+
+	th := app_active_store_thread(&g_app)
+	v, _ := json.parse_string(CTX_TEST_ANSWER, allocator = context.temp_allocator)
+	b, _ := ctx_breakdown_from_response(v.(json.Object), 0)
+	parts := strings.clone(ctx_breakdown_write(&b)) // before a frame frees what it was read from
+	th.ctx_used_tokens, th.ctx_window_tokens = b.used, b.window
+	u := &g_ctx_pop
+
+	for loc in Locale {
+		for id in ([?]Str_Id{.Ctx_Compact_Note, .Ctx_After_Reply, .Ctx_After_Background, .Ctx_Next_Message}) {
+			testing.expect(t, measure_text(tr(loc, id), 11) <= CTXP_W - 2 * CTXP_PAD, tr(loc, id))
+		}
+		for id in Str_Id.Ctx_Messages ..= Str_Id.Ctx_Mcp_Waiting_N do testing.expect(t, measure_text(tr(loc, id), 12) <= CTXP_W - 2 * CTXP_PAD - (id < .Ctx_System_Waiting ? 17 : 0) - 50, tr(loc, id))
+		testing.expect(t, measure_text(tr(loc, .Ctx_Compact_At), 12.5) <= CTXP_W - 2 * CTXP_PAD - 80, tr(loc, .Ctx_Compact_At))
+	}
+
+	// Before Claude's first answer: the total and the threshold, and no rows.
+	sc_settle()
+	ly_click(g_ctx_meter.r)
+	sc_settle(20)
+	testing.expect(t, u.open && u.part_n == 0)
+	sc_shot("20-context-no-breakdown")
+	sc_key(.Escape)
+	testing.expect(t, !u.open)
+	sc_settle(20)
+
+	delete(th.ctx_parts)
+	th.ctx_parts = parts
+	kept, _ := ctx_breakdown_read(parts)
+	testing.expect_value(t, kept.parts[0].name, "System prompt")
+	ly_click(g_ctx_meter.r)
+	sc_settle(20)
+	testing.expect_value(t, u.part_n, 10)
+	testing.expect_value(t, layer_at(&g_app, u.card.x + 10, u.card.y + 10), Layer.Context)
+	sc_shot("21-context")
+	row := u.part_r[2]
+	sc_frame(Event{kind = .Mouse_Move, x = row.x + 40, y = row.y + row.h * 0.5})
+	sc_settle(3)
+	sc_shot("22-context-row")
+	for l in g_ctx_pop.part_r[:u.part_n] do testing.expect(t, l.y >= u.card.y && l.y + l.h <= u.card.y + u.card.h, "every row is on the card")
+
+	_ = ac_drain(e.peer)
+	ly_click(u.sel_r)
+	testing.expect(t, u.sel_open && u.opt_n == len(AUTO_COMPACT_CHOICES) && u.hl == 0)
+	sc_shot("23-context-list")
+	sc_key(.Escape)
+	testing.expect(t, u.open && !u.sel_open, "Esc closes the list first")
+	ly_click(u.sel_r)
+	ly_click(u.opt_r[3])
+	testing.expect(t, u.open && !u.sel_open)
+	testing.expect_value(t, agent_defaults_auto_compact(.Claude), i64(200_000))
+	testing.expect(t, strings.contains(ac_drain(e.peer), `{"op":"agent_defaults_set","agent":"claude","auto_compact":200000}`))
+	sc_settle(3)
+	sc_shot("24-context-picked")
+
+	// By keys, with a threshold that isn't one of the choices in its place among them.
+	agent_defaults_set_auto_compact(.Claude, 250_000)
+	sc_key(.Down)
+	testing.expect_value(t, u.opts[u.hl], i64(250_000))
+	testing.expect_value(t, u.opt_n, len(AUTO_COMPACT_CHOICES) + 1)
+	sc_key(.Up)
+	sc_key(.Up)
+	sc_key(.Enter)
+	testing.expect_value(t, agent_defaults_auto_compact(.Claude), i64(150_000))
+
+	// While Claude works it is asked again, at most once a second.
+	_ = ac_drain(e.peer)
+	th.running = true
+	th.ctx_used_tokens += 500
+	u.asked_ms = 0
+	sc_settle(5)
+	testing.expect_value(t, strings.count(ac_drain(e.peer), `"op":"context_ask"`), 1)
+	th.running = false
+
+	ly_click(g_perm_ui.ctrl_r)
+	testing.expect(t, !u.open && g_perm_ui.menu_open)
+	sc_key(.Escape)
+	sc_settle(20)
+
+	// The light theme, and a chat of an agent that doesn't tell.
+	was := g_app.dark_mode
+	g_app.dark_mode = !was
+	ly_click(g_ctx_meter.r)
+	sc_settle(20)
+	sc_shot("25-context-other-theme")
+	g_app.dark_mode = was
+	delete(th.model_id)
+	th.model_id = strings.clone("gpt-6.2-sol")
+	sc_settle(20)
+	testing.expect(t, !u.open)
+	ly_click(g_ctx_meter.r)
+	testing.expect(t, !u.open, "Codex has no breakdown to open")
 }
 
 @(test)

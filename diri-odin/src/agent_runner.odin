@@ -571,6 +571,7 @@ build_provider_argv :: proc(
 			append(&argv, cstring("--effort"))
 			append(&argv, strings.clone_to_cstring(effort_wire(spec.effort), allocator))
 		}
+		auto_compact_append_args(&argv, cl.auto_compact, extra_args, allocator)
 		if len(sid) > 0 {
 			append(&argv, cstring("--resume"))
 			append(&argv, strings.clone_to_cstring(sid, allocator))
