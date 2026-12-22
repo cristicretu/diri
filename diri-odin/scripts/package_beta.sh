@@ -69,10 +69,15 @@ sign "${FW}"
 # Bundled executables: remote host helpers (only the Mach-O ones; the Linux ones are data here),
 # Computer use and the browser extension's native messaging host (both diri-cua).
 for f in "${APP}"/Contents/Resources/host/* "${APP}/Contents/Resources/cua/diri-cua"; do
-    if file -b "${f}" | grep -q '^Mach-O'; then sign "${f}"; fi
+    if file -b "${f}" | grep -q '^Mach-O'; then
+        sign "${f}"
+        # Before the app is signed: its signature covers the manifest too.
+        scripts/helper_manifest.sh update "$(dirname "${f}")" "$(basename "${f}")"
+    fi
 done
 sign --entitlements assets/diri.entitlements "${APP}"
 codesign --verify --deep --strict "${APP}"
+scripts/helper_manifest.sh check "${APP}/Contents/Resources/host" "${APP}/Contents/Resources/cua"
 
 if [[ -z "${SKIP_NOTARIZE:-}" ]]; then
     ditto -c -k --keepParent "${APP}" "${OUT}/notarize.zip"
