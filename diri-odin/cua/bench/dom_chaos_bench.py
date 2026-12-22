@@ -124,6 +124,9 @@ def diri_headless_env(tmp_dir):
     env["DIRI_CUA_BROWSER_PROFILE"] = os.path.join(tmp_dir, "chrome-profile")
     env["DIRI_CUA_COORD_DIR"] = os.path.join(tmp_dir, "coord")
     env["DIRI_CUA_TRACE_DIR"] = os.path.join(tmp_dir, "traces")
+    env["DIRI_CUA_NO_CURSOR"] = "1"
+    env["DIRI_REFLEX_SOCKET"] = os.path.join(tmp_dir, "rx.sock")
+    env["DIRI_REFLEX_BIN"] = os.path.join(tmp_dir, "no-reflex")
     return env
 
 

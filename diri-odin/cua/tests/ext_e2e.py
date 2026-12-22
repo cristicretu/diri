@@ -346,7 +346,8 @@ def main():
         os.makedirs(f"{apps}/Google Chrome.app")
         os.makedirs(home)
         env = dict(os.environ, HOME=home, DIRI_CUA_SETUP_HOME=home, DIRI_CUA_APPS_DIRS=apps, DIRI_CUA_BRIDGE_DIR=bridge,
-                   DIRI_CUA_COORD_DIR=f"{tmp}/c", DIRI_CUA_NO_CURSOR="1")
+                   DIRI_CUA_COORD_DIR=f"{tmp}/c", DIRI_CUA_NO_CURSOR="1",
+                   DIRI_REFLEX_SOCKET=f"{tmp}/rx.sock", DIRI_REFLEX_BIN=f"{tmp}/no-reflex")
         for k in ("DIRI_SOCKET", "DIRIJOR_SOCKET", "DIRI_SESSION_ID", "DIRIJOR_SESSION_ID", "DIRI_CUA_TRACE_DIR",
                   "DIRI_CUA_LIVE_DIR", "DIRI_CUA_BROWSER", "DIRI_CUA_BROWSER_PROFILE", "DIRI_CUA_CDP_PORT"):
             env.pop(k, None)

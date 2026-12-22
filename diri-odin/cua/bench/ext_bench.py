@@ -44,7 +44,8 @@ class Build:
         os.makedirs(f"{prof}/NativeMessagingHosts")
         self.traces = f"{tmp}/{name}/t"
         env = dict(os.environ, HOME=home, DIRI_CUA_SETUP_HOME=home, DIRI_CUA_APPS_DIRS=apps, DIRI_CUA_BRIDGE_DIR=bridge,
-                   DIRI_CUA_COORD_DIR=f"{tmp}/{name}/c", DIRI_CUA_NO_CURSOR="1", DIRI_CUA_TRACE_DIR=self.traces)
+                   DIRI_CUA_COORD_DIR=f"{tmp}/{name}/c", DIRI_CUA_NO_CURSOR="1", DIRI_CUA_TRACE_DIR=self.traces,
+                   DIRI_REFLEX_SOCKET=f"{tmp}/rx.sock", DIRI_REFLEX_BIN=f"{tmp}/no-reflex")
         for k in ("DIRI_SOCKET", "DIRIJOR_SOCKET", "DIRI_SESSION_ID", "DIRIJOR_SESSION_ID", "DIRI_CUA_LIVE_DIR",
                   "DIRI_CUA_BROWSER", "DIRI_CUA_BROWSER_PROFILE", "DIRI_CUA_CDP_PORT"):
             env.pop(k, None)
@@ -94,6 +95,8 @@ def rounds_of(b, base):
     text = b.call("open plain page", ["Archive", "Message number 19"], "cua_open", url=f"{base}/app.html"); yield
     b.mcp.tool("cua_close", surface=tab(text)); yield
     text = b.call("open, pictures take 1.5 s", ["Message number 19"], "cua_open", url=f"{base}/app.html?img=1500"); yield
+    b.mcp.tool("cua_close", surface=tab(text)); yield
+    text = b.call("open, built by 10 timers", ["All parts are in"], "cua_open", url=f"{base}/app.html?parts=10&img=900"); yield
     b.mcp.tool("cua_close", surface=tab(text)); yield
     text = b.call("open, list takes 200 ms", ["Message number 19"], "cua_open", url=f"{base}/app.html?api=200"); yield
     b.mcp.tool("cua_close", surface=tab(text)); yield
