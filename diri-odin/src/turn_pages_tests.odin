@@ -1379,10 +1379,11 @@ test_turn_pages_gemini_thought :: proc(t: ^testing.T) {
 	sc_shot("gem-done")
 }
 
-// A sideways swipe over a finished answer slides it as one piece: its letters keep their clip with them.
-// When the clip stayed behind, the first letters of words and of table cells went missing mid-swipe.
+// A sideways scroll over a finished reply never swipes the message away or flips it into leaf mode:
+// wide tables inside the reply receive the horizontal scroll cleanly, and keyboard leafing leaves no
+// ghost table hits and dismisses on a click anywhere in the viewport.
 @(test)
-test_turn_pages_answer_swipe_keeps_letters :: proc(t: ^testing.T) {
+test_turn_pages_no_message_swipe_and_wide_table_scrolls :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu)
 	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
@@ -1424,37 +1425,50 @@ test_turn_pages_answer_swipe_keeps_letters :: proc(t: ^testing.T) {
 		g_frame_test_dt = 0
 		g_app.clock_start_s = diri_os_media_time() - g_app.elapsed_sec
 	}
+	light, _ := os.lookup_env("DIRI_PAGES_LIGHT", context.temp_allocator)
+	if len(light) > 0 do g_app.dark_mode = false
 
-	tt_begin("Try the export again")
+	tt_begin("Compare the platforms")
 	tt_reply(31)
 	r := tt_step("Read src/export.ts", .Read, .Running, {tool_name = "Read", file_path = "/w/src/export.ts"})
 	tt_end(r, .Done, TT_FILE, 40)
 	k := tt_step("Time the export with 50,000 rows", .Command, .Running, {tool_name = "Bash", command = "node scripts/time-export.mjs"})
 	tt_end(k, .Done, "50000 rows in 31.4 s", 1600)
-	tt_say("Exports of 50,000 rows now take 1.9 s instead of 31.4 s, so neither customer should time out.\n\n| File | Change |\n|---|---|\n| export.ts | sorts the rows once |\n| batch.ts | only takes its slice |\n\nAll 42 tests pass.")
+	tt_say("Exports of 50,000 rows now take 1.9 s instead of 31.4 s.\n\n| Platform (Vendor) | Best Fit | Architecture | Payroll Depth | HR / Self-Service | Talent Suite | API Integration | Pricing Model |\n|---|---|---|---|---|---|---|---|\n| SCRIB (ROBITE) | Mid-large companies and bureaus | Hybrid desktop core + web portal | Very high configurable formulas | Strong attendance and payslips | Core HR focus | Certified API | Perpetual license or rental |\n| Charisma HCM | Large enterprises and multinationals | On-prem / Cloud + Web/Mobile | Very high (~15% market) | Very strong full HCM + BI | Recruiting and evals | Certified API | Enterprise licensing SaaS |\n\nAll 42 tests pass.")
 	tt_finish(61)
 	sc_settle(60)
 	a := turn_pages_test_answer()
 	if !testing.expect(t, a.w > 0, "the answer is on screen") do return
-	// Glyphs the answer drew whose clip shuts them out entirely.
-	cut :: proc(a: Rect) -> (shown, lost: int) {
-		for q in g_sc.quads[:g_sc.qc] {
-			if q.kind != 1 || q.a < 0.01 || !rect_contains(Rect{a.x - 80, a.y, a.w + 160, a.h}, q.x + q.w / 2, q.y + q.h / 2) do continue
-			shown += 1
-			if q.clip_w > 0 && (q.x + q.w <= q.clip_x || q.x >= q.clip_x + q.clip_w) do lost += 1
-		}
-		return
-	}
-	still, still_lost := cut(a)
-	testing.expectf(t, still > 40 && still_lost == 0, "at rest: %d letters, %d cut", still, still_lost)
-	sc_shot("40-swipe-rest")
-	// Part of a swipe, below the distance that turns a page: the answer follows the fingers.
-	for dx in ([?]f32{-12, -12, -12, -12}) {
-		sc_frame(Event{kind = .Scroll, x = a.x + a.w / 2, y = a.y + 20, dx = dx})
-	}
-	mid, mid_lost := cut(a)
-	testing.expectf(t, mid > 40 && mid_lost == 0, "mid-swipe: %d letters, %d cut off by a clip left behind", mid, mid_lost)
-	sc_shot("41-swipe-mid")
+	// 1. Sideways scroll over the reply's prose does not move the answer or enter leaf mode.
+	prose0 := tt_text_at("Exports")
+	for _ in 0 ..< 8 do sc_frame(Event{kind = .Scroll, x = prose0.x + 20, y = prose0.y + 6, dx = -30})
+	sc_settle(10)
+	testing.expect(t, !turn_pages_leafing(), "sideways scroll on prose does not leaf the answer")
+	testing.expect(t, abs(tt_text_at("Exports").x - prose0.x) < 0.01, "prose stays put on sideways scroll")
+	sc_shot("40-table-rest")
+
+	// 2. Sideways scroll over the middle of the wide table scrolls the table horizontally instead of swiping the message.
+	tbl_before := tt_text_at("Hybrid")
+	testing.expect(t, tbl_before.y > 0, "wide table cell is visible before horizontal scroll")
+	testing.expect(t, words_tables_hit_count() > 0, "overflowing wide table recorded a scroll hit")
+	for _ in 0 ..< 8 do sc_frame(Event{kind = .Scroll, x = a.x + a.w * 0.5, y = tbl_before.y + 6, dx = -40})
+	sc_settle(10)
+	testing.expect(t, !turn_pages_leafing(), "sideways scroll on wide table does not leaf the answer")
+	testing.expect(t, tt_text_at("Hybrid").x < tbl_before.x - 40, "wide table scrolled horizontally")
+	sc_shot("41-table-scrolled")
+
+	// 3. Keyboard leafing hides table hits and answer runs (no ghost cursor/table) and dismisses on click anywhere below the card.
+	field_clear(&g_app.composer_field)
+	sc_key(.Left)
+	sc_settle(40)
+	testing.expect(t, turn_pages_leafing(), "Left arrow opens the previous step")
+	testing.expect_value(t, words_tables_hit_count(), 0)
+	testing.expect_value(t, tt_text_at("Exports"), [2]f32{})
+	pr := turn_pages_test_pile()
+	tt_click(pr.x + 100, pr.y + pr.h + 120)
+	sc_settle(40)
+	testing.expect(t, !turn_pages_leafing(), "clicking below the leaf card returns to the answer")
+	testing.expect(t, tt_text_at("Exports").y > 0, "the answer is visible again")
 }
 
 // Claude compacts its context in the middle of a turn, then on /compact: the real Claude lines go

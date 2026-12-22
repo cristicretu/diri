@@ -3095,15 +3095,20 @@ words_layout_or_draw_whole :: proc(
 				tr := Rect{tbl_x, y, vis_w, tbl_h}
 				run0 := wi != nil ? wi.run_count : 0
 				defer if wi != nil && wi.run_count > run0 do words_record_whole(wi, tr, run0, at + blk.at, false, cgo_begins(doc.table_cells[blk.cell_start:min(len(doc.table_cells), blk.cell_start + rows * cols)]))
-				draw_surface(dl, tr, 2, 10.0, th, 0)
-				old := clip_push(dl, tr)
+				draw_rect(dl, tr, surface_color(th, 2), 10.0)
+				inner_tr := rect_inset(tr, 1.0)
+				old := clip_push(dl, inner_tr)
 				// Links and selectable text scrolled out of the table can't be hit.
 				old_vp: Rect
 				if wi != nil {
 					old_vp = wi.clip_vp
-					if old_vp.w > 0 && old_vp.h > 0 do wi.clip_vp = rect_intersect(old_vp, tr)
+					if old_vp.w > 0 && old_vp.h > 0 do wi.clip_vp = rect_intersect(old_vp, inner_tr)
 				}
-				draw_rect(dl, Rect{tbl_x, y, vis_w, row_hs[0]}, th.hover_fill)
+				if hdr_h := max(0, row_hs[0] - 1.0); hdr_h > 0 {
+					hdr_old := clip_push(dl, Rect{inner_tr.x, inner_tr.y, inner_tr.w, hdr_h})
+					draw_rect(dl, Rect{inner_tr.x, inner_tr.y, inner_tr.w, hdr_h + 10.0}, th.hover_fill, 9.0)
+					dl.clip = hdr_old
+				}
 				// Vertical column dividers spanning full table height
 				if tbl_rtl {
 					for c_i in 0 ..< cols - 1 {
@@ -3167,10 +3172,12 @@ words_layout_or_draw_whole :: proc(
 					wi.clip_vp = old_vp
 				}
 				dl.clip = old
+				draw_rect(dl, tr, Color{0, 0, 0, 0}, 10.0, th.border, 1.0)
 				if over > 0.5 {
 					// Sideways wheel target, and where the table sits in its own width while the pointer is on it.
-					words_table_record_hit(dl, tr, tbl_key, over, sel != nil && !tbl_rtl)
-					if !blocked && rect_contains(tr, mx, my) {
+					hit_r := wi != nil && old_vp.w > 0 && old_vp.h > 0 ? rect_intersect(tr, old_vp) : tr
+					words_table_record_hit(dl, hit_r, tbl_key, over, sel != nil && !tbl_rtl)
+					if !blocked && rect_contains(hit_r, mx, my) {
 						words_table_thumb(dl, tr, tbl_rtl ? over - scroll_x : scroll_x, over, th)
 					}
 				}

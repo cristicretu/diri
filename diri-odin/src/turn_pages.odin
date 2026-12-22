@@ -128,15 +128,8 @@ Tp :: struct {
 	pin:          int, // a page's key, -1: none
 	leaf:         bool, // pages turned sideways: the ones after it are gone for now
 	inside:       bool,
-	dx:           f32, // a swipe under way
-	dx_at:        f64,
-	mute_until:   f64,
 	full_y:       f32,
 	full_max:     f32,
-	press:        bool, // "Worked for" held down
-	press_x:      f32,
-	press_n:      int,
-	slid:         bool,
 	// Where things are
 	front:        int,
 	order:        [16]int, // indices into pages, front first
@@ -152,7 +145,6 @@ Tp :: struct {
 	room:         f32,
 	// On screen, last drawn
 	pile_r:       Rect,
-	head_r:       Rect,
 	act_r:        Rect,
 	more_r:       Rect, // "Show more", while the pointer is on the card
 	answer_r:     Rect,
@@ -213,7 +205,7 @@ turn_pages_frame_begin :: proc(dt: f32) {
 turn_pages_forget :: proc() {
 	forget :: proc(p: ^Tp) {
 		p.hit_n, p.act = 0, .None
-		p.pile_r, p.head_r, p.act_r, p.more_r, p.answer_r, p.proof_page = {}, {}, {}, {}, {}, {}
+		p.pile_r, p.act_r, p.more_r, p.answer_r, p.proof_page = {}, {}, {}, {}, {}
 	}
 	for v in views do v.hit_n = 0
 	for o in others do forget(o)
@@ -252,6 +244,9 @@ turn_pages_hover_pointer :: proc(x, y: f32) -> bool {return g.bound && g.more_r.
 
 // An earlier page is in the finished answer's place.
 turn_pages_leafing :: proc() -> bool {return g.bound && g.phase == .Done && (g.leaf || g.leaf_t > 0)}
+
+// The finished answer has fully faded away behind a leafed step card.
+turn_pages_leaf_hidden :: proc() -> bool {return g.bound && g.phase == .Done && g.leaf && g.leaf_t >= 1}
 
 // The step shown for a word of the answer lies over the chat here.
 turn_pages_proof_over :: proc(x, y: f32) -> bool {return g.bound && g.proof_t > 0 && rect_contains(g.proof_card, x, y)}
@@ -359,8 +354,8 @@ tp_bind :: proc(live: ^Store_Thread, mi: int) {
 	g.mi, g.bound = mi, true
 	g.pages_key, g.body_key, g.body_id = 0, 0, -1
 	g.wide_want = false
-	g.pin, g.leaf, g.wide, g.inside, g.press, g.slid = -1, false, false, false, false, false
-	g.dx, g.full_y, g.leaf_t, g.floor_h, g.text_len, g.text_h = 0, 0, 0, 0, 0, 0
+	g.pin, g.leaf, g.wide, g.inside = -1, false, false, false
+	g.full_y, g.leaf_t, g.floor_h, g.text_len, g.text_h = 0, 0, 0, 0, 0
 	g.fly, g.was_waiting = -1, false
 	g.proof_key, g.proof_t, g.proof_on = -1, 0, false
 	g.angle, g.dip, g.ev_sig = {}, 0, 0
@@ -431,7 +426,7 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 		tp_bind(live, mi)
 		fresh = true
 	}
-	if pane && !tp_focused(app, live.id) do g.proof_on, g.proof_t, g.press, g.slid, g.inside = false, 0, false, false, false // the pointer is another chat's
+	if pane && !tp_focused(app, live.id) do g.proof_on, g.proof_t, g.inside = false, 0, false // the pointer is another chat's
 	was := g.phase
 	g.phase = phase
 	if phase == .Off do return
@@ -565,8 +560,6 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 	tp_ease(&g.tail, y)
 	tp_ease(&g.calm, calm ? 1 : 0, 0.065, 0.01)
 	tp_ease(&g.leaf_t, over && g.leaf ? 1 : 0, 0.055, 0.01)
-	if g.dx != 0 && g_frame_now - g.dx_at > 0.11 do tp_ease(&g.dx, 0)
-	if g.dx != 0 do g.moving = true
 
 	tp_fly_step(app, live, was, fresh)
 	tp_logo_step(app, live, m, was)
@@ -1176,12 +1169,12 @@ turn_pages_draw_leaf :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Threa
 
 // The answer steps aside for a page turned over it.
 turn_pages_answer_aside :: proc(dl: ^Draw_List, q0: i32) {
-	if g.leaf_t <= 0 && !(g.phase == .Done && g.dx != 0) do return
+	if g.leaf_t <= 0 do return
 	a := 1 - g.leaf_t
-	dx := 64 * g.leaf_t + (g.leaf_t == 0 ? g.dx * 0.6 : 0)
+	dx := 64 * g.leaf_t
 	for &q in dl.quads[q0:dl.count] {
 		q.x += dx
-		// The clip moves with the quad: left behind, it cut letters off every word mid-swipe.
+		// The clip moves with the quad: left behind, it cut letters off every word while fading out.
 		if q.clip_w > 0 do q.clip_x += dx
 		q.a *= a
 		q.border_a *= a
@@ -1244,7 +1237,7 @@ tp_draw_page :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, p: ^T
 	pw := W * s.k
 	// One behind reaches up under the front page's round corners, never out above it.
 	ph := front ? H : clamp(TP_PAGE_H * s.k, 1, max(1, H + s.y - 2))
-	r := Rect{px + (W - pw) * 0.5 + s.x + (front ? g.dx * 0.6 : 0), top + H + s.y - ph, pw, ph}
+	r := Rect{px + (W - pw) * 0.5 + s.x, top + H + s.y - ph, pw, ph}
 	if r.y > vp.y + vp.h || r.y + r.h < vp.y do return
 	fill := surface_color(th, 2)
 	fill[3] = 1
@@ -1688,7 +1681,7 @@ turn_pages_draw_proof :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thre
 @(private = "file")
 tp_look :: proc(key: int) {
 	g.pin, g.leaf = key, key >= 0
-	g.wide, g.wide_want, g.dx = false, false, 0
+	g.wide, g.wide_want = false, false
 	g.proof_on, g.proof_t = false, 0
 	chat_height_ui_rev_bump()
 }
@@ -1715,26 +1708,10 @@ turn_pages_event :: proc(app: ^App_State, live: ^Store_Thread, ev, cev: Event, v
 	if live != nil do turn_pages_pick(live.id)
 	if !g.bound || live == nil || live.id != string(g.tid[:g.tid_len]) || app.beh.overlay_count > 0 do return false
 	in_vp := rect_contains(vp, ev.x, ev.y)
-	pile := g.phase == .Done && !g.leaf ? g.answer_r : g.pile_r
+	pile := g.pile_r
 	on := in_vp && pile.w > 0 && rect_contains(pile, cev.x, cev.y)
 	#partial switch ev.kind {
 	case .Mouse_Move:
-		if g.press {
-			d := g.press_x - ev.x
-			if !g.slid && (abs(d) < 5 || g.mi < len(live.messages) && msg_steps_is_open(&live.messages[g.mi], false)) do return true
-			g.slid = true
-			np := len(g.pages)
-			if np == 0 {
-				_ = turn_pages_leaf(app, live, 0)
-				np = len(g.pages)
-			}
-			k := clamp(int(math.round(d / min(22, 260 / f32(max(1, np))))), 0, max(0, np - 1))
-			if k != g.press_n {
-				g.press_n = k
-				tp_look(k > 0 ? g.pages[np - 1 - k].key : -1)
-			}
-			return true
-		}
 		was := g.inside
 		g.inside = on
 		if g.phase != .Done && !g.leaf {
@@ -1746,20 +1723,6 @@ turn_pages_event :: proc(app: ^App_State, live: ^Store_Thread, ev, cev: Event, v
 		}
 		if was && !on && g.leaf do tp_look(-1)
 		return false
-	case .Mouse_Up:
-		if !g.press do return false
-		g.press = false
-		if g.slid do tp_look(-1)
-		else if g.mi < len(live.messages) {
-			m := &live.messages[g.mi]
-			turn_open_note(live, g.mi, ev.y)
-			m.steps_expanded = !msg_steps_is_open(m, false)
-			m.steps_user_toggled = true
-			chat_height_ui_rev_bump()
-			chat_follow_hold(app, ev.y)
-		}
-		g.slid = false
-		return true
 	case .Mouse_Down:
 		if !in_vp do return false
 		if g.act != .None && rect_contains(g.act_r, cev.x, cev.y) {
@@ -1772,12 +1735,8 @@ turn_pages_event :: proc(app: ^App_State, live: ^Store_Thread, ev, cev: Event, v
 			}
 			return true
 		}
-		if g.phase == .Done && g.head_r.w > 0 && rect_contains(g.head_r, cev.x, cev.y) {
-			if g.leaf {
-				tp_look(-1)
-				return true
-			}
-			g.press, g.press_x, g.press_n, g.slid = true, ev.x, 0, false
+		if g.phase == .Done && g.leaf {
+			tp_look(-1)
 			return true
 		}
 		if !on do return false
@@ -1806,25 +1765,7 @@ turn_pages_event :: proc(app: ^App_State, live: ^Store_Thread, ev, cev: Event, v
 			return true
 		}
 	case .Scroll:
-		if !on do return false
-		if abs(ev.dx) > abs(ev.dy) {
-			now := g_frame_now
-			if now < g.mute_until {
-				g.mute_until = min(now + 0.07, g.mute_until + 0.07)
-				return true
-			}
-			if len(g.pages) == 0 do _ = turn_pages_leaf(app, live, 0)
-			g.dx += ev.dx
-			g.dx_at = now
-			if abs(g.dx) > 70 {
-				n := g.dx > 0 ? -1 : 1
-				g.dx = 0
-				_ = turn_pages_leaf(app, live, n)
-				g.mute_until = now + 0.15
-			}
-			chat_height_ui_rev_bump()
-			return true
-		}
+		if !on || abs(ev.dx) > abs(ev.dy) do return false
 		if tp_is_full() && g.full_max > 0 {
 			to := clamp(g.full_y - ev.dy, 0, g.full_max)
 			if to == g.full_y do return false
@@ -1844,13 +1785,6 @@ turn_pages_event :: proc(app: ^App_State, live: ^Store_Thread, ev, cev: Event, v
 		}
 	}
 	return false
-}
-
-// The finished line: pressing it opens the steps, pulling it left turns the pages back.
-turn_pages_note_head :: proc(live: ^Store_Thread, mi: int, r: Rect) -> bool {
-	if !tp_is_bound(live, mi) || g.phase != .Done do return false
-	g.head_r = r
-	return true
 }
 
 turn_pages_done_bound :: proc(live: ^Store_Thread, mi: int) -> bool {return tp_is_bound(live, mi) && g.phase == .Done}
