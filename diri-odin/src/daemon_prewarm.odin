@@ -248,7 +248,7 @@ home_prewarm_take_tid :: proc(app: ^App_State) -> string {
 }
 
 home_prewarm_tick :: proc(app: ^App_State, on_home: bool) {
-	if !on_home || !daemon_client_connected(&app.client) || app.composer_field.len == 0 || len(app.composer_attachments) > 0 || g_code_mode_draft || g_remote.machine != 0 {
+	if !on_home || !daemon_client_connected(&app.client) || app.composer_field.len == 0 || len(app.composer_attachments) > 0 || g_code_mode_draft || g_remote.machine != 0 || cloud_chosen(app) {
 		home_prewarm_cancel(app)
 		return
 	}

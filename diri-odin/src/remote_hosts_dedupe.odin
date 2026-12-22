@@ -26,7 +26,6 @@ Remote_Retired :: struct {
 
 g_remote_retired: [dynamic]Remote_Retired
 
-@(private = "file")
 g_dedupe: struct {
 	running: bool,
 	again:   bool,

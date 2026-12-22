@@ -1170,6 +1170,7 @@ UI_Icon :: enum i32 {
 	Stop_Square     = 97,
 	Layout_Top      = 98, // split drop preview (splits.odin)
 	Layout_Bottom   = 99,
+	Cloud           = 114, // remote_cloud.odin (a project glyph)
 	Key             = 160, // composer_secrets.odin: pasted secret chip (100..155 are project glyphs)
 	Lock            = 161, // composer_secrets.odin: secure secret to file
 	Eye             = 162, // composer_secrets.odin: reveal secret value

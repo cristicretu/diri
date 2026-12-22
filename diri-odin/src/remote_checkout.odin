@@ -7,8 +7,9 @@ package diri
 // search field sits above them and takes whatever is typed. The pill reads "main" or "New worktree
 // from main".
 //
-// Machine: this Mac, a host, or a sandbox on this Mac; shown only once there is more than this Mac
-// to pick. A session on a host starts in its clone of the same repo (found by origin URL), so the
+// Machine: this Mac, a host, Claude's cloud, or a sandbox on this Mac; shown only once there is more
+// than this Mac to pick. Hosts in the SSH config that aren't added yet are one click below the line:
+// the click adds the host and picks it (ssh_config.odin). A session on a host starts in its clone of the same repo (found by origin URL), so the
 // branch pill goes away and this one reads "forge · main". A sandbox always gets its own worktree,
 // so the branch menu then lists only what to start it from.
 //
@@ -44,6 +45,8 @@ g_ckm: struct {
 
 Ckm_Kind :: enum u8 {
 	Machine, // idx 0 = this Mac, i+1 = hosts[i]
+	Cloud,
+	Found, // idx = ssh_found_name's
 	Connect_Host,
 	Sandbox, // idx = profile in g_sandbox.cfg.profiles
 	Checkout, // idx = execute_checkout_menu_choice index
@@ -69,7 +72,7 @@ Ckm_Layout :: struct {
 	list_h:  f32,
 	height:  f32,
 	label_y: f32, // "New worktree from" or "Sandbox", 0 = not shown
-	sep_y:   f32, // the one line across: under the search field, or over Connect a host…
+	sep_y:   f32, // the one line across: under the search field, or over the hosts to connect
 }
 
 @(private = "file")
@@ -100,7 +103,7 @@ ckm_has_folder :: proc(app: ^App_State) -> bool {
 
 // The machine pill is only there when it offers more than this Mac.
 ckm_has_machines :: proc(app: ^App_State) -> bool {
-	return len(g_remote.hosts) > 0 || ckm_sandboxed(app) || (sandbox_any_runtime_installed() && ckm_has_folder(app))
+	return len(g_remote.hosts) > 0 || len(ssh_found_shown()) > 0 || cloud_offered(app) || ckm_sandboxed(app) || (sandbox_any_runtime_installed() && ckm_has_folder(app))
 }
 
 // Every word typed has to be in the name: "prd sdk" finds cretu/prd-11145-public-sdk.
@@ -124,6 +127,7 @@ ckm_layout :: proc(app: ^App_State, max_h := f32(1e9), unfiltered := false) -> (
 	if g_ckm.menu == .Machine {
 		ckm_push(&L, .Machine, 0, &y)
 		for _, i in g_remote.hosts do ckm_push(&L, .Machine, i + 1, &y)
+		if cloud_offered(app) do ckm_push(&L, .Cloud, 0, &y)
 		if sandbox_any_runtime_installed() && ckm_has_folder(app) {
 			sandbox_ensure_loaded()
 			for p, i in g_sandbox.cfg.profiles do if sandbox_runtime_installed(p.runtime) {
@@ -136,6 +140,7 @@ ckm_layout :: proc(app: ^App_State, max_h := f32(1e9), unfiltered := false) -> (
 		}
 		L.sep_y = y + 3
 		y += CKM_SEP_H
+		for i in ssh_found_shown() do ckm_push(&L, .Found, i, &y)
 		ckm_push(&L, .Connect_Host, 0, &y)
 		L.height = y + CKM_PAD
 		return
@@ -237,10 +242,12 @@ ckm_initial_index :: proc(app: ^App_State, L: ^Ckm_Layout) -> int {
 ckm_row_on :: proc(app: ^App_State, r: Ckm_Row) -> bool {
 	switch r.kind {
 	case .Machine:
-		return r.idx == ckm_host() + 1 && !ckm_sandboxed(app)
+		return r.idx == ckm_host() + 1 && !ckm_sandboxed(app) && !cloud_chosen(app)
+	case .Cloud:
+		return cloud_chosen(app)
 	case .Sandbox:
 		return ckm_sandboxed(app) && g_sandbox.cfg.profiles[r.idx].id == g_sandbox.cfg.selected_profile
-	case .Connect_Host:
+	case .Found, .Connect_Host:
 		return false
 	case .Checkout:
 		if app.checkout.mode == .Local do return r.idx == 0
@@ -261,18 +268,28 @@ ckm_remote_clone :: proc(app: ^App_State) -> (state: Remote_Repo_State, path, br
 	return remote_repo_lookup(g_remote.conns[hi], ckm_project_origin(app))
 }
 
+@(private = "file")
+ckm_pick_machine :: proc(app: ^App_State, m: int) {
+	g_remote.machine, g_remote.cloud = m, false
+	checkout_leave_sandbox(&app.checkout)
+	if m > 0 do _, _, _ = ckm_remote_clone(app) // start the lookup now
+}
+
 ckm_execute :: proc(app: ^App_State, L: ^Ckm_Layout, i: int) {
 	if i < 0 || i >= L.count do return
 	r := ckm_row(L, i)
 	switch r.kind {
 	case .Machine:
-		g_remote.machine = r.idx
-		checkout_leave_sandbox(&app.checkout)
-		if r.idx > 0 do _, _, _ = ckm_remote_clone(app) // start the lookup now
+		ckm_pick_machine(app, r.idx)
+	case .Cloud:
+		ckm_pick_machine(app, 0)
+		g_remote.cloud = true
+	case .Found:
+		if hi := remote_add_host(ssh_found_name(r.idx)); hi >= 0 do ckm_pick_machine(app, hi + 1)
 	case .Connect_Host:
 		remote_palette_enter(app)
 	case .Sandbox:
-		g_remote.machine = 0
+		g_remote.machine, g_remote.cloud = 0, false
 		_ = sandbox_select_profile(&g_sandbox.cfg, g_sandbox.cfg.profiles[r.idx].id)
 		sandbox_save_global()
 		checkout_select_sandbox(&app.checkout)
@@ -327,7 +344,9 @@ ckm_draw :: proc(dl: ^Draw_List, app: ^App_State, popup: Rect, L: ^Ckm_Layout, r
 				dot = remote_state_color(st, th)
 				tip_hov(rect_contains(ir, mx, my), ir, remote_host_tip(app, lbl), "", 700 + row.idx)
 			}
-		case .Connect_Host:
+		case .Cloud:
+			draw_ui_icon(dl, .Cloud, ir.x + 15, cy, 12.5, icol)
+		case .Found, .Connect_Host:
 			draw_plus_icon(dl, ir.x + 15, cy, icol, 3.8)
 		case .Sandbox:
 			draw_ui_icon(dl, .Package, ir.x + 15, cy, 12.5, icol)
@@ -348,11 +367,14 @@ ckm_text_x :: proc() -> f32 {
 	return g_ckm.menu == .Machine ? 28 : 8
 }
 
-@(private = "file")
 ckm_row_text :: proc(app: ^App_State, row: Ckm_Row) -> (label, detail: string) {
 	switch row.kind {
 	case .Machine:
 		return row.idx == 0 ? rtr(app.locale, .This_Mac) : g_remote.hosts[row.idx - 1].name, ""
+	case .Cloud:
+		return rtr(app.locale, .Cloud), "Claude"
+	case .Found:
+		return strings.concatenate({rtr(app.locale, .Connect_To), " ", ssh_found_name(row.idx)}, context.temp_allocator), ""
 	case .Connect_Host:
 		return rtr(app.locale, .Connect_Host), ""
 	case .Sandbox:
