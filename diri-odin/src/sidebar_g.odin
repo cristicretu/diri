@@ -702,6 +702,7 @@ sbg_settle :: proc(app: ^App_State, idx: int, animate := false) {
 	if !ok do return
 	a := &app.agents[idx]
 	_ = ad_begin(app, idx) // archive_dissolve.odin: the row crumbles in its place first
+	xm_drop(agent_id(&app.agents[idx])) // christmas.odin
 	v.settled_at = diri_now_unix()
 	v.settled_working = row_working(a)
 	v.unsettled_at = 0

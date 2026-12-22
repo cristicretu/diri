@@ -7762,7 +7762,7 @@ app_frame :: proc "c" (
 			home_send_mark_hi(&dl, is_home && active_si < 0)
 			if !cgo_loose() { // christmas.odin
 				bare := !is_home && active_live != nil && comp_r.y - (chat_vp.y + chat_vp.h) > 16
-				xm_composer(&dl, composer_geom(comp_r, g_app.size_tier, 0).box, COMPOSER_RADIUS, out_ime_rect != nil ? out_ime_rect[0] : 0, g_app.composer_field.len, xm_whose(&g_app), bare, &th, dt)
+				xm_composer(&dl, composer_geom(comp_r, g_app.size_tier, 0).box, COMPOSER_RADIUS, out_ime_rect != nil ? out_ime_rect[0] : 0, g_app.composer_field.len, xm_whose(&g_app), bare, blocked ? -1 : mx, my, &th, dt)
 			}
 			if comp_pane_vis {
 				cua_computer_draw_pane(&dl, &th, active_tid, comp_pane_r, hdr_h, toolbar_corner_rect(sheet, width, sb_toggle_r, hdr_cy), mx, my, blocked)
@@ -7834,6 +7834,7 @@ app_frame :: proc "c" (
 	if !canvas_on do anim |= sched_page_draw(&dl, &g_app, sheet, sheet.y + hdr_h, &th, mx, my, blocked, dt, out_ime_rect) // sched_page.odin
 	update_note_toolbar_draw(&dl, &g_app, &th, mx, my, blocked) // update_ready.odin: sidebar hidden
 	anim |= home_send_draw(&dl, &th, dt) // home_send.odin: the prompt carried into its conversation
+	xm_air(&dl, &th, dt) // christmas.odin: the snow it takes along
 
 	// The composer's popups, over everything else in the sheet (layers.odin).
 	if layers_composer_on(&g_app) {
@@ -8611,7 +8612,7 @@ app_frame :: proc "c" (
 	// keystroke pulled the sidebar's loaders off their layers and handed them back ~50 ms later, a flash.
 	marks_anim := ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
 	anim |= caret_anim
-	anim |= xm_frame_end(is_home) // christmas.odin: nor does snow
+	anim |= xm_frame_end(is_home, dt) // christmas.odin: nor does snow
 	out_quad_count^ = dl.count
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
 	perf_lap(.Overlays)

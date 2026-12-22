@@ -77,6 +77,7 @@ Hs_Move :: struct {
 	now:         Rect, // where it was last drawn
 	now_x:       f32,
 	now_y:       f32,
+	snowed:      bool, // it landed in the snow (christmas.odin)
 }
 
 Home_Send :: struct {
@@ -146,7 +147,7 @@ home_send_start :: proc(tid: string) {
 	}
 	g_hs.on = true
 	g_hs.pointer = g_haptic_pointer
-	g_hs.felt = false
+	g_hs.felt, g_hs.snowed = false, false
 	when ODIN_TEST { g_hs.reduce = false } else { g_hs.reduce = diri_os_reduce_motion() }
 	g_hs.t = 0
 	g_hs.tid_len = min(len(tid), len(g_hs.tid_buf))
@@ -157,6 +158,7 @@ home_send_start :: proc(tid: string) {
 
 @(private = "file")
 hs_in_text :: proc(q: Quad) -> bool {
+	if q.kind == XM_DRESS_KIND do return true // a mention's hat or bow, standing out of the text (christmas.odin)
 	r := g_hs.rec_text
 	return q.x >= r.x - 2 && q.y >= r.y - 2 && q.x + q.w <= r.x + r.w + 2 && q.y + q.h <= r.y + r.h + 2
 }
@@ -345,6 +347,11 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	fill_a := m.reduce ? alpha : waited && m.from_filled ? 1 : hs_smooth(k)
 	b := m.br
 	box := Rect{x + (b.x - m.tx) * s, y + (b.y - m.ty) * s, b.w * s, b.h * s}
+	if !m.reduce && !m.snowed {
+		lx, ly, _ := hs_pose(m, max(0, t - min(dt, 0.05)))
+		m.snowed = math.hypot(x - m.tx, y - m.ty) < 8
+		xm_carry(box, {x - lx, y - ly}, m.snowed)
+	}
 	m.now, m.now_x, m.now_y = box, x, y
 	bord := th.border
 	ink := th.text

@@ -623,6 +623,50 @@ static inline float4 diri_shade(
         return float4(in.color.rgb * a2, a2);
     }
 
+    // Kind 29: what a mention wears (christmas.odin). radius = 0 a Santa hat, 1 a bow; border_width = its
+    // tilt, radians; shadow_blur = how far the hat's tip is thrown over. The quad is 22 by 22 units of
+    // the drawing whatever its size, so it scales with it.
+    if (in.kind > 28.5 && in.kind < 29.5) {
+        float2 e = in.local_pos / in.half_size * 11.0;
+        float cs = cos(in.border_width), sn = sin(in.border_width);
+        float2 p = float2(e.x * cs + e.y * sn, e.y * cs - e.x * sn);
+        float px = max(fwidth(e.y), 0.05);
+        float3 white = float3(0.97, 0.975, 0.985);
+        float3 c = in.color.rgb;
+        float cov = 0.0;
+        if (in.radius < 0.5) {
+            float v = saturate((1.4 - p.y) / 7.6); // 0 at the brim, 1 at the tip
+            float mid = -(3.2 + in.shadow_blur * 2.0) * v * v; // it hangs over to the left
+            float wide = 4.3 * pow(max(1.0 - v, 0.0), 0.8) + 0.35;
+            float cone = max(abs(p.x - mid) - wide, max(p.y - 1.8, -6.2 - p.y)) * 0.85;
+            float2 q = abs(p - float2(0.0, 2.0)) - float2(4.1, 0.35);
+            float brim = length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - 1.35;
+            float pom = length(p - float2(-(3.2 + in.shadow_blur * 2.0) - 0.3, -6.0)) - 1.75;
+            float a_cone = saturate(0.5 - cone / px), a_brim = saturate(0.5 - brim / px), a_pom = saturate(0.5 - pom / px);
+            float side = saturate((p.x - mid) / max(wide, 0.5) * 0.5 + 0.5);
+            c = c * (1.08 - 0.40 * side);
+            c = mix(c, white * (1.0 - 0.13 * saturate((p.y - 2.0) / 1.5)), a_brim);
+            c = mix(c, white * (1.0 - 0.13 * saturate((p.y + 6.0) / 1.7)), a_pom);
+            cov = max(a_cone, max(a_brim, a_pom));
+        } else {
+            float2 m = float2(abs(p.x), p.y); // both loops at once
+            float2 l = m - float2(3.7, -1.5);
+            l = float2(l.x * 0.92 - l.y * 0.39, l.y * 0.92 + l.x * 0.39);
+            float loop = (length(l / float2(3.5, 2.3)) - 1.0) * 2.3;
+            float hole = (length((l - float2(0.5, 0.1)) / float2(1.7, 0.85)) - 1.0) * 0.85;
+            float2 t0 = m - float2(0.6, 0.6), t1 = float2(2.7, 4.6);
+            float tail = length(t0 - t1 * saturate(dot(t0, t1) / dot(t1, t1))) - 0.95;
+            float knot = length(p / float2(1.0, 0.9)) - 1.75;
+            float a_hole = saturate(0.5 - hole / px), a_knot = saturate(0.5 - knot / px);
+            c = mix(c * (1.05 - 0.10 * saturate(p.y * 0.3)), c * 0.62, a_hole);
+            c = mix(c, in.color.rgb * 1.14, a_knot);
+            cov = max(saturate(0.5 - min(loop, tail) / px), a_knot);
+        }
+        if (cov < 0.004) discard_fragment();
+        float a = in.color.a * cov;
+        return float4(saturate(c) * a, a);
+    }
+
     // Kind 28: snow lying on the composer (christmas.odin), one column of it. border = how deep it is
     // before, at the start of, at the end of and after the column; radius = the box's corners;
     // border_width = where on the box the column starts; shadow_blur = the box's width; uv.x = 1 in dark

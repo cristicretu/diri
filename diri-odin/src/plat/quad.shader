@@ -559,6 +559,47 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         float a2 = color.a * sc;
         return float4(color.rgb * a2, a2);
     }
+    // what a mention wears (shader.metal, kind 29)
+    if (kind > 28.5 && kind < 29.5) {
+        float2 e = local / half_size * 11.0;
+        float cs = cos(shape.y), sn = sin(shape.y);
+        float2 p = float2(e.x * cs + e.y * sn, e.y * cs - e.x * sn);
+        float px = max(fwidth(e.y), 0.05);
+        float3 white = float3(0.97, 0.975, 0.985);
+        float3 c = color.rgb;
+        float sc = 0.0;
+        if (shape.x < 0.5) {
+            float v = saturate((1.4 - p.y) / 7.6); // 0 at the brim, 1 at the tip
+            float mid = -(3.2 + shape.z * 2.0) * v * v; // it hangs over to the left
+            float wide = 4.3 * pow(max(1.0 - v, 0.0), 0.8) + 0.35;
+            float cone = max(abs(p.x - mid) - wide, max(p.y - 1.8, -6.2 - p.y)) * 0.85;
+            float2 q = abs(p - float2(0.0, 2.0)) - float2(4.1, 0.35);
+            float brim = length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - 1.35;
+            float pom = length(p - float2(-(3.2 + shape.z * 2.0) - 0.3, -6.0)) - 1.75;
+            float a_cone = saturate(0.5 - cone / px), a_brim = saturate(0.5 - brim / px), a_pom = saturate(0.5 - pom / px);
+            float side = saturate((p.x - mid) / max(wide, 0.5) * 0.5 + 0.5);
+            c = c * (1.08 - 0.40 * side);
+            c = lerp(c, white * (1.0 - 0.13 * saturate((p.y - 2.0) / 1.5)), a_brim);
+            c = lerp(c, white * (1.0 - 0.13 * saturate((p.y + 6.0) / 1.7)), a_pom);
+            sc = max(a_cone, max(a_brim, a_pom));
+        } else {
+            float2 m = float2(abs(p.x), p.y); // both loops at once
+            float2 l = m - float2(3.7, -1.5);
+            l = float2(l.x * 0.92 - l.y * 0.39, l.y * 0.92 + l.x * 0.39);
+            float loop = (length(l / float2(3.5, 2.3)) - 1.0) * 2.3;
+            float hole = (length((l - float2(0.5, 0.1)) / float2(1.7, 0.85)) - 1.0) * 0.85;
+            float2 t0 = m - float2(0.6, 0.6), t1 = float2(2.7, 4.6);
+            float tail = length(t0 - t1 * saturate(dot(t0, t1) / dot(t1, t1))) - 0.95;
+            float knot = length(p / float2(1.0, 0.9)) - 1.75;
+            float a_hole = saturate(0.5 - hole / px), a_knot = saturate(0.5 - knot / px);
+            c = lerp(c * (1.05 - 0.10 * saturate(p.y * 0.3)), c * 0.62, a_hole);
+            c = lerp(c, color.rgb * 1.14, a_knot);
+            sc = max(saturate(0.5 - min(loop, tail) / px), a_knot);
+        }
+        if (sc < 0.004) return none;
+        float a = color.a * sc;
+        return float4(saturate(c) * a, a);
+    }
     if (kind > 27.5 && kind < 28.5) { // snow on the composer (shader.metal, kind 28)
         float xl = local.x + half_size.x, t = xl / (half_size.x * 2.0);
         float X = shape.y + xl, y = local.y + half_size.y - 12.0;

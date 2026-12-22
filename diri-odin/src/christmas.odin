@@ -8,15 +8,21 @@ import "core:time"
 //
 //   The composer. Opening a new chat brings a few seconds of snow, and some of it settles on the
 //   box. Typing ploughs through it at the caret: what is thrown up comes down again a little further
-//   along. Sending shakes it all off, from the send button outwards. It lies on whatever chat's
+//   along. The pointer brushes it off. Sending shakes it all off, from the send button outwards, and
+//   the message takes some along: it trails snow on its way and lands like a snowball. It lies on whatever chat's
 //   composer is up (not on the small ones of a split), and slowly builds again while the window is drawing anyway.
 //
 //   The sidebar. A string of lights hangs down its edge, a bulb for each chat; a bulb is lit while
-//   that chat's agent works, and steady, so a working agent costs no frames.
+//   that chat's agent works, and steady, so a working agent costs no frames. When an agent is done a
+//   run of light goes along the string from its bulb. Closing a chat drops its bulb.
+//
+//   Mentions. An agent or a chat that is mentioned gets a Santa hat, dropped on its pill; a file, a
+//   project or a pull request is tied with a ribbon. Sent messages keep them.
 //
 // Cost: no frames at rest. Snow in the air asks for them until it has landed. Reduce Motion: the
 // snow lies there and nothing falls. Settings › Appearance has a switch, there only that week.
-// The snow on the box is shader kind 28 (shader.metal, plat/quad.shader), one quad per column.
+// The snow on the box is shader kind 28 (shader.metal, plat/quad.shader), one quad per column; the
+// hat and the bow are kind 29.
 
 XM_FROM, XM_TILL :: 20, 26 // December
 XM_COL :: f32(8) // points a column of snow is wide, at least
@@ -25,6 +31,11 @@ XM_DEEP :: f32(7.5) // where it stops piling up
 XM_FLURRY :: f32(4) // seconds it snows
 XM_RATE :: f32(34) // flakes a second
 XM_KIND :: f32(28)
+XM_DRESS_KIND :: f32(29)
+XM_DRESS_DUR :: f32(0.7) // a hat falls and settles
+XM_RUN_SPEED :: f32(620) // points a second, the light along the string
+XM_RUN_DUR :: f32(2)
+XM_RUN_REST :: f64(10) // with many agents one is always finishing: not every one gets it
 XM_BULBS :: 96 // on screen at once
 XM_ROOM :: f32(12) // above the box, for the snow
 
@@ -34,6 +45,7 @@ Xm_Flake_Kind :: enum u8 {
 	Near, // falls on the box
 	Grain, // thrown up by typing
 	Shed, // shaken off by sending
+	Puff, // off a message on its way, and where one lands
 }
 
 @(private = "file")
@@ -50,8 +62,25 @@ Xm_Flake :: struct {
 Xm_Lamp :: struct {
 	key:   u64,
 	level: f32,
+	lit:   bool,
 	since: f32, // since it was switched on
+	at:    [2]f32, // where it hangs
+	color: int,
 	seen:  bool,
+}
+
+@(private = "file")
+Xm_Fall :: struct { // a bulb off the string
+	at, v: [2]f32,
+	color: int,
+	t:     f32,
+}
+
+@(private = "file")
+Xm_Dress :: struct { // a mention in the composer that has its hat or bow
+	key:  u64,
+	t:    f32,
+	seen: bool,
 }
 
 Xm_State :: struct {
@@ -75,6 +104,16 @@ Xm_State :: struct {
 	lamp_n:    int,
 	busy:      bool, // it wants another frame
 	up:        bool, // a composer was drawn this frame
+	aired:     bool, // xm_air ran this frame
+	mx:        f32, // the pointer last frame, where it can brush the snow (else below 0)
+	run:       bool, // light is going along the string
+	run_t:     f32,
+	run_y:     f32, // from here
+	run_at:    f64, // when it last set off
+	falls:     [8]Xm_Fall,
+	fall_n:    int,
+	dress:     [24]Xm_Dress,
+	dress_n:   int,
 }
 
 g_xm: Xm_State
@@ -211,7 +250,7 @@ xm_sky :: proc(dl: ^Draw_List, sheet: Rect, box: Rect, th: ^Theme, dt: f32) {
 	}
 	for i := 0; i < g.n; {
 		f := &g.flakes[i]
-		if f.kind == .Grain || f.kind == .Shed {
+		if f.kind != .Near && f.kind != .Far {
 			i += 1
 			continue
 		}
@@ -235,7 +274,7 @@ xm_sky :: proc(dl: ^Draw_List, sheet: Rect, box: Rect, th: ^Theme, dt: f32) {
 
 // The snow on the composer, over the box. `caret_x` is where the next letter goes, `n` the draft's
 // length, `whose` its chat. `bare`: something else stands on the box, so there is no room for snow.
-xm_composer :: proc(dl: ^Draw_List, box: Rect, radius: f32, caret_x: f32, n: int, whose: u64, bare: bool, th: ^Theme, dt: f32) {
+xm_composer :: proc(dl: ^Draw_List, box: Rect, radius: f32, caret_x: f32, n: int, whose: u64, bare: bool, mx, my: f32, th: ^Theme, dt: f32) {
 	g := &g_xm
 	sent := g.sent
 	g.sent = false
@@ -283,6 +322,24 @@ xm_composer :: proc(dl: ^Draw_List, box: Rect, radius: f32, caret_x: f32, n: int
 			})
 		}
 	}
+	// The pointer, going over the edge: what it passes is flicked the way it goes.
+	near := !bare && !g_marks_still && my > box.y - 11 && my < box.y + 4 && mx > box.x && mx < box.x + box.w
+	if near && g.mx > 0 && abs(mx - g.mx) > 0.5 {
+		a, b := min(mx, g.mx), max(mx, g.mx)
+		way: f32 = mx > g.mx ? 1 : -1
+		push := min(abs(mx - g.mx) / max(dt, 0.004), 900) * 0.18
+		for i in clamp(int((a - box.x) / cw), 0, cols - 1) ..= clamp(int((b - box.x) / cw), 0, cols - 1) {
+			up := g.h[i] * 0.7
+			if up < 0.35 do continue
+			g.h[i] -= up
+			bits := 1 + int(up * 0.9)
+			for _ in 0 ..< bits do xm_put({
+				p = {box.x + (f32(i) + xm_rand()) * cw, box.y - g.h[i] - 1}, v = {way * (40 + push * (0.4 + xm_rand())), -50 - xm_rand() * 90},
+				r = 0.7 + xm_rand() * 0.9, a = up / f32(bits), kind = .Grain,
+			})
+		}
+	}
+	g.mx = near ? mx : -1
 	if !g_marks_still do for i in 0 ..< cols do if g.h[i] < XM_DEEP * 0.55 * xm_drift(f32(i)) do g.h[i] += 0.05 * dt
 
 	if !bare do for i in 0 ..< cols {
@@ -310,7 +367,7 @@ xm_composer :: proc(dl: ^Draw_List, box: Rect, radius: f32, caret_x: f32, n: int
 
 	for i := 0; i < g.n; {
 		f := &g.flakes[i]
-		if f.kind == .Near || f.kind == .Far {
+		if f.kind != .Grain && f.kind != .Shed {
 			i += 1
 			continue
 		}
@@ -344,17 +401,22 @@ xm_composer :: proc(dl: ^Draw_List, box: Rect, radius: f32, caret_x: f32, n: int
 XM_LAMPS := [4]Color{{0.96, 0.33, 0.33, 1}, {1.0, 0.75, 0.28, 1}, {0.28, 0.78, 0.50, 1}, {0.38, 0.60, 1.0, 1}}
 
 @(private = "file")
-xm_lamp :: proc(key: u64, lit: bool, dt: f32) -> f32 {
+xm_lamp :: proc(key: u64, lit, done: bool, at: [2]f32, color: int, dt: f32) -> f32 {
 	g := &g_xm
 	l: ^Xm_Lamp
 	for &e in g.lamps[:g.lamp_n] do if e.key == key do l = &e
 	if l == nil {
 		if g.lamp_n >= len(g.lamps) do return lit ? 1 : 0
 		l = &g.lamps[g.lamp_n]
-		l^ = {key = key, level = lit ? 1 : 0, since = 9}
+		l^ = {key = key, level = lit ? 1 : 0, lit = lit, since = 9}
 		g.lamp_n += 1
 	}
 	l.seen = true
+	l.at, l.color = at, color
+	if l.lit && !lit && done && !g.run && !g_marks_still && (g.run_at == 0 || g_frame_now - g.run_at > XM_RUN_REST) {
+		g.run, g.run_t, g.run_y, g.run_at = true, 0, at.y, g_frame_now
+	}
+	l.lit = lit
 	if lit && l.level < 0.02 do l.since = 0
 	l.since += dt
 	want: f32 = lit ? 1 : 0
@@ -385,6 +447,11 @@ xm_lights :: proc(dl: ^Draw_List, app: ^App_State, sg: ^Sidebar_Geom, clip: Rect
 		at:    [2]f32,
 		color: int,
 		level: f32,
+	}
+	if g_xm.run {
+		g_xm.run_t += min(dt, 0.05)
+		g_xm.run = g_xm.run_t < XM_RUN_DUR
+		g_xm.busy = true
 	}
 	bulbs: [XM_BULBS]Bulb // over the wire, so drawn after it
 	bulb_n := 0
@@ -417,14 +484,52 @@ xm_lights :: proc(dl: ^Draw_List, app: ^App_State, sg: ^Sidebar_Geom, clip: Rect
 		mix := key
 		color := int(splitmix64(&mix) % len(XM_LAMPS))
 		if to.y > vp.y - 60 && to.y < vp.y + vp.h + 20 && bulb_n < len(bulbs) {
-			lit := sbg_slot_kind(resolve_agent_status(a), false) == .Working
-			bulbs[bulb_n] = {to, color, xm_lamp(key, lit, dt)}
+			slot := sbg_slot_kind(resolve_agent_status(a), false)
+			done := slot == .Done || slot == .None || slot == .Left_On
+			bulbs[bulb_n] = {to, color, max(xm_lamp(key, slot == .Working, done, to, color, dt), xm_run_at(to.y))}
 			bulb_n += 1
 		}
 		from = to
 		k += 1
 	}
 	for b in bulbs[:bulb_n] do xm_bulb(dl, b.at, XM_LAMPS[b.color], b.level, th)
+	for i := 0; i < g_xm.fall_n; {
+		f := &g_xm.falls[i]
+		f.t += min(dt, 0.05)
+		f.v.y += 900 * min(dt, 0.05)
+		f.at += f.v * min(dt, 0.05)
+		if f.t > 1.4 || f.at.y > vp.y + vp.h + 10 {
+			g_xm.fall_n -= 1
+			g_xm.falls[i] = g_xm.falls[g_xm.fall_n]
+			continue
+		}
+		c := XM_LAMPS[f.color]
+		c[3] = 1 - wl_smooth((f.t - 0.9) / 0.5)
+		xm_bulb(dl, f.at, c, 0, th)
+		g_xm.busy = true
+		i += 1
+	}
+}
+
+// How bright the run of light makes a bulb at height y.
+@(private = "file")
+xm_run_at :: proc(y: f32) -> f32 {
+	g := &g_xm
+	if !g.run do return 0
+	s := g.run_t - 0.12 - abs(y - g.run_y) / XM_RUN_SPEED
+	return s <= 0 ? 0 : wl_smooth(s / 0.07) * math.exp(-max(s - 0.07, 0) * 4.5)
+}
+
+// A chat is being closed: its bulb comes off the string.
+xm_drop :: proc(id: string) {
+	g := &g_xm
+	if !xm_on() || g_marks_still || g.fall_n >= len(g.falls) do return
+	key := ca_mark_key_for(id)
+	for l in g.lamps[:g.lamp_n] do if l.key == key {
+		g.falls[g.fall_n] = {at = l.at, v = {(xm_rand() - 0.5) * 8, -90}, color = l.color}
+		g.fall_n += 1
+		return
+	}
 }
 
 @(private = "file")
@@ -445,14 +550,136 @@ xm_bulb :: proc(dl: ^Draw_List, at: [2]f32, c: Color, level: f32, th: ^Theme) {
 	glass := c
 	dull: f32 = th.dark ? 0.42 : 0.72
 	for i in 0 ..< 3 do glass[i] = c[i] * (dull + (1 - dull) * level) + 0.18 * level
-	glass[3] = 0.75 + 0.25 * level
+	glass[3] = (0.75 + 0.25 * level) * c[3]
 	draw_rect(dl, r, glass, W * 0.5)
-	draw_rect(dl, Rect{at.x - 1.5, at.y - 0.5, 3, 2.5}, th.text_muted, 0.75) // the socket
+	socket := th.text_muted
+	socket[3] *= c[3]
+	draw_rect(dl, Rect{at.x - 1.5, at.y - 0.5, 3, 2.5}, socket, 0.75)
 	if level > 0.01 do draw_rect(dl, Rect{r.x + 1.3, r.y + 2, 1.3, 2.4}, Color{1, 1, 1, 0.8 * level}, 0.65)
 }
 
+// ── A message on its way ────────────────────────────────────────────────────
+
+// `box`: the message's bubble, now; `v`: how far it came this frame, points; `landed`: it just did.
+xm_carry :: proc(box: Rect, v: [2]f32, landed: bool) {
+	if !xm_on() || g_marks_still || box.w < 4 do return
+	if landed { // out from under it, to both sides
+		n := clamp(int(box.w * 0.22) + 40, 50, 130)
+		for i in 0 ..< n {
+			u := (f32(i) + xm_rand()) / f32(n) * 2 - 1 // -1 left .. 1 right
+			side := abs(u) > 0.8
+			p := side ? [2]f32{u < 0 ? box.x - 2 : box.x + box.w + 2, box.y + xm_rand() * box.h} : [2]f32{box.x + box.w * (u + 1) * 0.5, box.y + box.h + 2 + xm_rand() * 7}
+			size := xm_rand()
+			xm_put({
+				p = p, v = {u * (90 + xm_rand() * 230) + (xm_rand() - 0.5) * 50, side ? 20 - xm_rand() * 190 : 100 - xm_rand() * 100},
+				r = 0.6 + size * size * 1.9, a = 0.95, kind = .Puff,
+			})
+		}
+		return
+	}
+	far := math.hypot(v.x, v.y)
+	if far < 1 do return
+	for _ in 0 ..< min(int(far * 0.16 + xm_rand()), 12) {
+		size := xm_rand()
+		back := xm_rand()
+		xm_put({
+			p = [2]f32{box.x + xm_rand() * box.w, v.y < 0 ? box.y + box.h + 2 : box.y - 2} - v * back, // behind it, never over its words
+		 v = v * 5 + {(xm_rand() - 0.5) * 50, (xm_rand() - 0.5) * 50},
+			r = 0.5 + size * size * 1.7, a = 0.9, kind = .Puff,
+		})
+	}
+}
+
+// What came off messages, over the conversation.
+xm_air :: proc(dl: ^Draw_List, th: ^Theme, dt: f32) {
+	g := &g_xm
+	g.aired = true
+	if !xm_on() do return
+	dt := min(dt, 0.05)
+	for i := 0; i < g.n; {
+		f := &g.flakes[i]
+		if f.kind != .Puff {
+			i += 1
+			continue
+		}
+		f.t += dt
+		f.v.x *= math.exp(-dt * 2.2) // the air holds it back
+		f.v.y += 330 * dt
+		f.p += f.v * dt
+		if f.t > 0.95 {
+			g.n -= 1
+			g.flakes[i] = g.flakes[g.n]
+			continue
+		}
+		xm_draw_flake(dl, f, f.a * (1 - wl_smooth((f.t - 0.35) / 0.6)), th)
+		g.busy = true
+		i += 1
+	}
+}
+
+// ── Mentions ────────────────────────────────────────────────────────────────
+
+XM_HAT_TILT :: f32(-0.42)
+
+// Over a mention's pill: a hat for who, a ribbon for what. `fresh`: in the composer, where it is put
+// on; a sent message already has it. `label`: the mention's own words.
+xm_dress :: proc(dl: ^Draw_List, kind: Mention_Kind, label: string, pill: Rect, fresh: bool, th: ^Theme) {
+	if kind == .Command || !xm_on() do return
+	g := &g_xm
+	t: f32 = 9
+	if fresh && !g_marks_still {
+		key := ca_mark_key_for(label)
+		d: ^Xm_Dress
+		for &e in g.dress[:g.dress_n] do if e.key == key do d = &e
+		if d == nil && g.dress_n < len(g.dress) {
+			d = &g.dress[g.dress_n]
+			d^ = {key = key}
+			g.dress_n += 1
+		}
+		if d != nil {
+			d.seen = true
+			t = d.t
+		}
+	}
+	old, fade := dl.clip, dl.fade
+	defer dl.clip, dl.fade = old, fade
+	if fresh { // it stands a little out of the composer's text area
+		if old.w > 0 {
+			if pill.y + pill.h * 0.5 < old.y || pill.y + pill.h * 0.5 > old.y + old.h do return
+			dl.clip = {old.x - 6, old.y - 12, old.w + 12, old.h + 12}
+		}
+		dl.fade = {}
+	}
+	wobble := t > 0.2 && t < XM_DRESS_DUR ? math.exp(-(t - 0.2) * 8) * math.sin((t - 0.2) * 26) : 0
+	put :: proc(dl: ^Draw_List, c: [2]f32, size, shape, tilt, flop: f32, col: Color) {
+		draw_push(dl, Quad{
+			x = c.x - size * 0.5, y = c.y - size * 0.5, w = size, h = size, r = col[0], g = col[1], b = col[2], a = col[3],
+			corner_radius = shape, border_width = tilt, shadow_blur = flop, kind = XM_DRESS_KIND,
+		})
+	}
+	red := th.dark ? Color{0.90, 0.22, 0.22, 1} : Color{0.84, 0.15, 0.17, 1}
+	if kind == .Agent || kind == .Thread {
+		fall := clamp(t / 0.2, 0, 1)
+		red[3] = wl_smooth(t / 0.08)
+		c := [2]f32{pill.x + 5.5, pill.y + 0.5 - 18 * (1 - fall * fall)}
+		put(dl, c, 22, 0, XM_HAT_TILT + wobble * 0.35, wobble * 1.2 + (fall < 1 ? -0.8 : 0), red)
+		return
+	}
+	// The ribbon goes round the pill's end, then the bow is tied.
+	r := pill.h * 0.5
+	in_ := min(f32(5), r)
+	half := math.sqrt(max(r * r - (r - in_) * (r - in_), 0)) // of the pill's height there
+	x := pill.x + pill.w - in_
+	round := wl_smooth(t / 0.16)
+	band := red
+	band[3] = 0.9
+	draw_rect(dl, Rect{x - 1.1, pill.y + r - half, 2.2, half * 2 * round}, band)
+	pop := t >= XM_DRESS_DUR ? 1 : t < 0.14 ? 0 : 1 - math.exp(-(t - 0.14) * 11) * math.cos((t - 0.14) * 20)
+	if pop > 0.05 do put(dl, {x, pill.y + r - half}, 18 * pop, 1, wobble * 0.15, 0, red)
+}
+
 // End of app_frame. True while something is falling or a bulb is coming on.
-xm_frame_end :: proc(home: bool) -> bool {
+xm_frame_end :: proc(home: bool, dt: f32) -> bool {
 	g := &g_xm
 	if !home do g.was_home = false
 	if !g.up { // no composer for it: a split, a terminal, a page
@@ -464,7 +691,21 @@ xm_frame_end :: proc(home: bool) -> bool {
 			} else do i += 1
 		}
 	}
-	g.up = false
+	if !g.aired do for i := 0; i < g.n; {
+		if g.flakes[i].kind == .Puff {
+			g.n -= 1
+			g.flakes[i] = g.flakes[g.n]
+		} else do i += 1
+	}
+	if !g.up do g.mx = -1
+	g.up, g.aired = false, false
+	dn := 0
+	for d in g.dress[:g.dress_n] do if d.seen {
+		if d.t < XM_DRESS_DUR do g.busy = true
+		g.dress[dn] = {key = d.key, t = min(d.t + min(dt, 0.05), 9)}
+		dn += 1
+	}
+	g.dress_n = dn
 	n := 0
 	for l in g.lamps[:g.lamp_n] do if l.seen {
 		g.lamps[n] = l

@@ -7,12 +7,14 @@ import "core:slice"
 import "core:strings"
 import "core:sys/posix"
 
-// `diri-odin --render-christmas OUT [light] [1x] [video] [reduce] [right]`: the snow and the lights
+// `diri-odin --render-christmas OUT [light] [1x] [video] [reduce] [right] [more]`: the snow and the lights
 // (christmas.odin), headless, through the real app_frame. HOME is OUT/home.
 //   home-N.png    a new chat, N seconds after it opened; two other chats are working
 //   typed.png     a prompt typed through the snow
 //   sent-N.png    N frames after Enter
 //   chat.png      an open conversation; settings.png: the switch
+//   more          instead of all that: the pointer brushes the snow, a prompt with mentions is typed and
+//                 sent, an agent finishes, a chat is closed
 //   video         every frame of all that instead, 60 per second
 
 @(private = "file")
@@ -94,6 +96,7 @@ christmas_render_main :: proc(args: []string) -> int {
 
 	start_new_chat_home(&g_app, 0)
 	g_app.beh.focused_id = ID_COMPOSER_INPUT
+	if slice.contains(args, "more") do return xr_more()
 	for f in 0 ..< 60 * 9 {
 		if f == 60 do xr_work(1)
 		if f == 60 * 3 do xr_work(4)
@@ -102,15 +105,7 @@ christmas_render_main :: proc(args: []string) -> int {
 		if f == 60 * 3 + 40 do xr_still("home-3")
 	}
 	xr_still("home-9")
-	for r, i in "Find out why the login page sometimes loads without styles" {
-		buf: [4]u8
-		s := fmt.bprint(buf[:], r)
-		ev := Event{kind = .Text, text_len = i32(len(s))}
-		copy(ev.text[:], s)
-		xr_frame({ev})
-		for _ in 0 ..< (r == ' ' ? 5 : 3) do xr_frame()
-		if i == 30 do xr_still("typing")
-	}
+	xr_type("Find out why the login page sometimes loads without styles", 30)
 	for _ in 0 ..< 40 do xr_frame()
 	xr_still("typed")
 	xr_frame({Event{kind = .Key_Down, key = .Enter}})
@@ -128,6 +123,66 @@ christmas_render_main :: proc(args: []string) -> int {
 	for _ in 0 ..< 60 do xr_frame()
 	xr_still("settings")
 	fmt.printf("most quads %d\n", xr.most)
+	return 0
+}
+
+@(private = "file")
+xr_type :: proc(text: string, still_at := -1) {
+	for r, i in text {
+		buf: [4]u8
+		s := fmt.bprint(buf[:], r)
+		ev := Event{kind = .Text, text_len = i32(len(s))}
+		copy(ev.text[:], s)
+		xr_frame({ev})
+		for _ in 0 ..< (r == ' ' ? 5 : 3) do xr_frame()
+		if i == still_at do xr_still("typing")
+	}
+}
+
+@(private = "file")
+xr_wait :: proc(n: int, name := "", at: ..int) {
+	for f in 1 ..= n {
+		xr_frame()
+		for a in at do if a == f do xr_still(fmt.tprintf("%s-%02d", name, f))
+	}
+}
+
+@(private = "file")
+xr_more :: proc() -> int {
+	models_bank_publish(models_fixture_bank(context.allocator)) // a mention needs a model to name
+	xm_snowed()
+	xr_work(1)
+	xr_work(4)
+	xr_wait(100)
+	box := g_xm.box
+	for f in 0 ..< 46 { // across, faster in the middle
+		k := wl_smooth(f32(f) / 45)
+		xr_frame({Event{kind = .Mouse_Move, x = box.x + box.w * (0.62 + 0.30 * k), y = box.y - 3 - 30 * wl_smooth((f32(f) - 40) / 5)}})
+		if f == 24 do xr_still("brush")
+	}
+	xr_wait(50)
+	xr_type("Ask @codex")
+	xr_type(" ")
+	xr_wait(40, "hat", 1, 6, 10, 14, 20, 30)
+	xr_type("to read @src/login.ts ")
+	xr_wait(50, "bow", 1, 6, 10, 16, 40)
+	xr_type("with ")
+	xr_type(composer_context_attach_thread("t-wave-2", "Update the API docs", context.allocator))
+	xr_type(" ")
+	xr_wait(50, "chat", 1, 40)
+	field_clear(&g_app.composer_field) // with an agent in it, it would go to that agent
+	xr_wait(20)
+	xr_type("Read @src/login.ts and fix the redirect")
+	xr_wait(30)
+	xr_frame({Event{kind = .Key_Down, key = .Enter}})
+	xr_wait(100, "throw", 3, 6, 10, 14, 18, 24, 32, 44, 70)
+	if len(g_app.client.state.threads) > 2 {
+		for &th in g_app.client.state.threads do if th.id == "t-wave-2" do th.running = false
+		sync_app_from_daemon(&g_app)
+	}
+	xr_wait(110, "run", 10, 20, 30, 40, 55, 80)
+	if i := find_agent_idx_by_id(&g_app, "t-wave-4"); i >= 0 do sbg_settle(&g_app, i, true)
+	xr_wait(110, "drop", 6, 14, 22, 30, 60)
 	return 0
 }
 

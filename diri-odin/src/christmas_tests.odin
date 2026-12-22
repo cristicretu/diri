@@ -114,7 +114,7 @@ test_christmas_in_the_app :: proc(t: ^testing.T) {
 	testing.expect(t, xt_snow(&x) > 40, "it lies on the box")
 	for h in g_xm.h[:g_xm.cols] do testing.expect(t, h >= 0 && h <= XM_DEEP, "it stops piling up")
 	xt_frame(&x)
-	testing.expect(t, !xm_frame_end(true), "at rest no frames are asked for")
+	testing.expect(t, !xm_frame_end(true, 0), "at rest no frames are asked for")
 
 	// Typing throws some up; it comes down again.
 	before := xt_deep()
@@ -148,10 +148,68 @@ test_christmas_in_the_app :: proc(t: ^testing.T) {
 	xt_type(&x, "m")
 	testing.expect(t, g_xm.n > 0, "typing ploughs here too")
 	g_xm.sent = true
-	_ = xm_frame_end(false)
+	_ = xm_frame_end(false, 0)
 	testing.expect_value(t, g_xm.n, 0)
 	testing.expect(t, !g_xm.sent, "forgotten")
 	field_clear(&g_app.composer_field)
+
+	// The pointer brushes it off, only where it goes.
+	xm_snowed()
+	box := g_xm.box
+	xt_frame(&x, Event{kind = .Mouse_Move, x = box.x + box.w * 0.3, y = box.y - 3})
+	testing.expect_value(t, g_xm.n, 0)
+	left, mid := g_xm.h[4], g_xm.h[g_xm.cols * 4 / 10]
+	xt_frame(&x, Event{kind = .Mouse_Move, x = box.x + box.w * 0.5, y = box.y - 3})
+	testing.expect(t, g_xm.n > 10, "brushed")
+	testing.expect(t, g_xm.h[g_xm.cols * 4 / 10] < mid * 0.6 && abs(g_xm.h[4] - left) < 0.05, "only what it passed")
+	for _ in 0 ..< 90 do xt_frame(&x)
+	testing.expect_value(t, g_xm.n, 0)
+	xt_frame(&x, Event{kind = .Mouse_Move, x = 5, y = 5})
+
+	// Mentions: a hat for an agent, a ribbon and a bow for a file. They settle, and then ask for nothing.
+	g_app.beh.focused_id = ID_COMPOSER_INPUT
+	xt_type(&x, "@codex @src/main.odin ")
+	for _ in 0 ..< 60 do xt_frame(&x)
+	hats, bows := 0, 0
+	for q in x.quads[:x.qc] do if q.kind == XM_DRESS_KIND {
+		if q.corner_radius < 0.5 do hats += 1
+		else do bows += 1
+	}
+	testing.expect_value(t, hats, 1)
+	testing.expect_value(t, bows, 1)
+	testing.expect(t, !xm_frame_end(false, 0), "settled")
+	field_clear(&g_app.composer_field)
+	xt_frame(&x)
+	xt_frame(&x)
+	testing.expect_value(t, g_xm.dress_n, 0)
+
+	// A message on its way sheds snow behind it, and more where it lands; all of it is gone in a second.
+	xm_carry(Rect{600, 300, 200, 40}, {0, -40}, false)
+	some := g_xm.n
+	testing.expect(t, some > 0, "a trail")
+	for f in g_xm.flakes[:g_xm.n] do testing.expect(t, f.p.y >= 342, "behind it, not over its words")
+	xm_carry(Rect{600, 200, 200, 40}, {}, true)
+	testing.expect(t, g_xm.n > some + 40, "it lands")
+	for _ in 0 ..< 62 do xt_frame(&x)
+	testing.expect_value(t, g_xm.n, 0)
+
+	// An agent finishes: light goes along the string once. A chat is closed: its bulb falls. Then rest.
+	set_running :: proc(on: bool) {
+		for &th in g_app.client.state.threads do if th.id == "t-wave-3" do th.running = on
+		sync_app_from_daemon(&g_app)
+	}
+	set_running(true)
+	for _ in 0 ..< 60 do xt_frame(&x)
+	testing.expect(t, !g_xm.run)
+	set_running(false)
+	xt_frame(&x)
+	testing.expect(t, g_xm.run, "a run of light")
+	i4 := find_agent_idx_by_id(&g_app, "t-wave-4")
+	if testing.expect(t, i4 >= 0) do sbg_settle(&g_app, i4, false)
+	testing.expect_value(t, g_xm.fall_n, 1)
+	for _ in 0 ..< 60 * 3 do xt_frame(&x)
+	testing.expect(t, !g_xm.run && g_xm.fall_n == 0, "over")
+	testing.expect(t, !xm_frame_end(false, 0), "at rest again")
 
 	// Reduce Motion: it lies there, whatever happens.
 	xm_snowed()

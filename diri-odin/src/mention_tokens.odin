@@ -694,6 +694,8 @@ draw_fluid_mention_chip :: proc(
 	if len(lbl) > 0 {
 		draw_text_centered_y(dl, lbl, lbl_x, pill_r, m.chip_pt, text_col, style)
 	}
+	hat_off := pill_hov && (t.kind == .Agent || t.kind == .Thread) // it would sit on the ×
+	if !hat_off do xm_dress(dl, t.kind, full[t.start:t.end], pill_r, with_close, th) // christmas.odin
 	return pill_r, x_r
 }
 
