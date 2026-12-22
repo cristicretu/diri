@@ -14,7 +14,7 @@ import "core:sys/posix"
 //   sent-N.png    N frames after Enter
 //   chat.png      an open conversation; settings.png: the switch
 //   more          instead of all that: the pointer brushes the snow, a prompt with mentions is typed and
-//                 sent, an agent finishes, a chat is closed
+//                 sent, two follow-ups are sent, an agent finishes, a chat is closed
 //   video         every frame of all that instead, 60 per second
 
 @(private = "file")
@@ -51,6 +51,7 @@ xr_frame :: proc(events: []Event = nil) {
 @(private = "file")
 xr_still :: proc(name: string) {
 	if !xr.video do xr_png(name)
+	else do fmt.printf("%s f-%04d\n", name, xr.n - 1)
 }
 
 christmas_render_main :: proc(args: []string) -> int {
@@ -175,7 +176,9 @@ xr_more :: proc() -> int {
 	xr_type("Read @src/login.ts and fix the redirect")
 	xr_wait(30)
 	xr_frame({Event{kind = .Key_Down, key = .Enter}})
-	xr_wait(100, "throw", 3, 6, 10, 14, 18, 24, 32, 44, 70)
+	xr_wait(100, "throw", 2, 4, 6, 8, 12, 16, 20, 24, 27, 28, 30, 33, 38, 44, 52, 70)
+	xr_reply("Now do the same for the sign-up page", "reply")
+	xr_reply("The sign-up page has the same problem: after a wrong password it sends people to the start page and forgets where they came from. Keep the address they asked for, send them there once they are in, and add a test that goes through both pages with a wrong password first.", "long")
 	if len(g_app.client.state.threads) > 2 {
 		for &th in g_app.client.state.threads do if th.id == "t-wave-2" do th.running = false
 		sync_app_from_daemon(&g_app)
@@ -184,6 +187,24 @@ xr_more :: proc() -> int {
 	if i := find_agent_idx_by_id(&g_app, "t-wave-4"); i >= 0 do sbg_settle(&g_app, i, true)
 	xr_wait(110, "drop", 6, 14, 22, 30, 60)
 	return 0
+}
+
+// A follow-up in the open chat, which takes it at once.
+@(private = "file")
+xr_reply :: proc(text, name: string) {
+	live := app_active_store_thread(&g_app)
+	if live == nil do return
+	live.running = false
+	sync_app_from_daemon(&g_app)
+	g_app.beh.focused_id = ID_COMPOSER_INPUT
+	xr_type(text)
+	xm_snowed()
+	xr_wait(20)
+	xr_frame({Event{kind = .Key_Down, key = .Enter}})
+	if live = app_active_store_thread(&g_app); live == nil do return
+	live.running = false
+	append(&live.messages, Store_Message{from_user = true, text = strings.clone(text)})
+	xr_wait(90, name, 2, 4, 8, 14, 20, 26, 28, 30, 36, 48, 60)
 }
 
 @(private = "file")

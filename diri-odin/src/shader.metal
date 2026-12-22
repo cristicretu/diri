@@ -623,6 +623,52 @@ static inline float4 diri_shade(
         return float4(in.color.rgb * a2, a2);
     }
 
+    // Kind 30: a message thrown as a snowball (christmas.odin), and the snow round its bubble where it
+    // hits. uv.x = 1 in dark themes, plus 10 for the splat. The ball: uv.y = how far it has turned. The
+    // splat: the bubble is the quad less 26 points a side, and nothing is drawn over it; uv.y = which
+    // splat, color.r = how far out it is, color.g = how much has slid off, color.b = the bubble's corners / 64.
+    if (in.kind > 29.5 && in.kind < 30.5) {
+        bool ball = in.uv.x < 5.0;
+        float dark = ball ? in.uv.x : in.uv.x - 10.0;
+        float3 lit = mix(float3(1.0, 1.0, 1.0), float3(0.955, 0.972, 1.0), dark);
+        float3 low = mix(float3(0.60, 0.69, 0.83), float3(0.50, 0.59, 0.75), dark);
+        float px = max(fwidth(in.local_pos.y), 0.25);
+        float cov = 0.0, k = 0.0;
+        float2 g = in.local_pos;
+        if (ball) {
+            float R = in.half_size.y * 0.8;
+            float cs = cos(in.uv.y), sn = sin(in.uv.y);
+            float2 p = in.local_pos / R, s = float2(p.x * cs + p.y * sn, p.y * cs - p.x * sn); // s turns with it
+            float len = length(p);
+            float2 dir = s / max(len, 0.001);
+            float rim = 0.98 + 0.20 * (face_noise(dir * 1.6 + float2(7.0, 7.0)) - 0.5) + 0.10 * (face_noise(dir * 4.0 + float2(20.0, 20.0)) - 0.5);
+            float up = sqrt(max(1.0 - len * len / (rim * rim), 0.0));
+            float light = dot(float3(p, up), float3(-0.42, -0.70, 0.58));
+            light += (face_noise(s * 2.4 + float2(30.0, 30.0)) - 0.5) * 0.55 + (face_noise(s * 5.5 + float2(50.0, 50.0)) - 0.5) * 0.35;
+            k = 1.0 - smoothstep(-0.35, 0.75, light);
+            k = max(k, (1.0 - dark) * 0.8 * smoothstep(rim - 0.16, rim, len));
+            cov = saturate((rim - len) * R / px + 0.5);
+            g = s * R;
+        } else {
+            float2 h = max(in.half_size - float2(26.0, 26.0), float2(1.0, 1.0));
+            float rad = min(in.color.b * 64.0, min(h.x, h.y));
+            float2 q = abs(in.local_pos) - h + float2(rad, rad), o = max(q, float2(0.0, 0.0));
+            float d = length(o) + min(max(q.x, q.y), 0.0) - rad;
+            float2 way = o / max(length(o), 0.001) * float2(in.local_pos.x < 0.0 ? -1.0 : 1.0, in.local_pos.y < 0.0 ? -1.0 : 1.0);
+            float2 e = in.local_pos - way * d + float2(400.0, 400.0) + in.uv.y * 91.0; // the nearest place on the bubble's edge
+            float big = smoothstep(0.22, 0.95, face_noise(e * 0.062)), thin = face_noise(e * 0.21); // clumps, and bare places between
+            float reach = in.color.r * (19.0 * big + 5.0 * thin - 1.0) * (1.0 - 0.6 * in.color.g);
+            reach += in.color.g * 6.0 * big * max(way.y, 0.0); // it sags as it goes
+            k = smoothstep(0.1, 1.0, d / max(reach, 0.5)) * 0.8 + 0.12 * step(0.0, in.local_pos.y);
+            cov = saturate((reach - d) / px + 0.5) * saturate(d / px + 0.5);
+        }
+        if (cov < 0.004) discard_fragment();
+        float3 c = mix(lit, low, k * 0.9);
+        c = saturate(c + (face_noise(g * 1.7 + float2(200.0, 200.0)) - 0.5) * 0.10);
+        float a = in.color.a * cov;
+        return float4(c * a, a);
+    }
+
     // Kind 29: what a mention wears (christmas.odin). uv.x = 0 a Santa hat, 10 a bow,
     // plus how far the hat's tip is thrown over; uv.y = its tilt, radians. The quad is 22 by 22 units of
     // the drawing whatever its size, so it scales with it.

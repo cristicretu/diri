@@ -202,6 +202,86 @@ home_send_test_run :: proc(t: ^testing.T) {
 		testing.expect(t, !home_send_playing(), "gives up")
 	}
 
+	// At Christmas it is thrown as a snowball (christmas.odin): the ball alone in the air, then the
+	// bubble with snow round it, one tap when it hits, and nothing of it afterwards.
+	{
+		still, fixed := g_marks_still, g_marks_still_fixed
+		g_marks_still, g_marks_still_fixed = false, true
+		g_xm = {held = true, on = true}
+		defer {
+			g_marks_still, g_marks_still_fixed = still, fixed
+			g_xm = {}
+		}
+		count :: proc(r: ^Run) -> (balls, splats: int, ball: Rect) {
+			for q in r.quads[:r.qc] do if q.kind == XM_BALL_KIND {
+				if q.u0 < 5 {
+					balls += 1
+					ball = {q.x, q.y, q.w, q.h}
+				} else do splats += 1
+			}
+			return
+		}
+		throw :: proc(t: ^testing.T, r: ^Run) { // on its way already; to the end
+			n, balls, splats := 0, 0, 0
+			for home_send_playing() && n < 90 {
+				at := g_hs.t
+				streaks := frame(r)
+				n += 1
+				testing.expect_value(t, streaks, 0)
+				if !g_hs.on do break
+				b, sp, ball := count(r)
+				testing.expect_value(t, b, at < XM_HIT ? 1 : 0)
+				testing.expect_value(t, sp, at < XM_HIT ? 0 : 1)
+				if b > 0 do testing.expect(t, ball.y > 0 && ball.x > 0 && ball.x + ball.w < 1280, "it stays in the window")
+				balls += b
+				splats += sp
+			}
+			testing.expect(t, balls > 20 && splats > 15 && n < 60, "thrown, and over within a second")
+			testing.expect(t, abs(g_hs.now.x - g_hs.br.x) < 0.3 && abs(g_hs.now.w - g_hs.br.w) < 0.6, "at rest where the bubble is drawn from now on")
+			for _ in 0 ..< 70 do frame(r)
+			b, sp, _ := count(r)
+			testing.expect_value(t, b + sp, 0)
+			testing.expect_value(t, g_xm.n, 0)
+			testing.expect_value(t, g_xm.over, Rect{})
+		}
+		clear(&g_haptic_taps)
+		start_new_chat_home(&g_app)
+		g_app.beh.focused_id = ID_COMPOSER_INPUT
+		for _ in 0 ..< 3 do frame(&r)
+		ev := Event{kind = .Text, text_len = 13}
+		copy(ev.text[:], "fix the login")
+		frame(&r, {ev})
+		frame(&r)
+		g_haptic_pointer = true
+		submit_prompt(&g_app, field_str(&g_app.composer_field))
+		g_haptic_pointer = false
+		throw(t, &r)
+		testing.expect_value(t, len(g_haptic_taps), 1)
+
+		// A follow-up too.
+		live := app_active_store_thread(&g_app)
+		live.running = false
+		base := len(live.messages)
+		home_send_follow_start(live.id, "and the signup", base)
+		append(&live.messages, Store_Message{from_user = true, text = strings.clone("and the signup")})
+		throw(t, &r)
+		testing.expect_value(t, len(g_haptic_taps), 1) // not from the pointer
+
+		// One the agent takes from the waiting ones only moves up, and so does everything with Reduce Motion.
+		live = app_active_store_thread(&g_app)
+		live.running = false
+		home_send_taken(live.id, "and the signup", base, {700, 600, 120, 36}, 712, 608, 14, 20, true)
+		frame(&r)
+		testing.expect(t, g_hs.on && !g_hs.thrown, "moved")
+		home_send_end()
+		g_marks_still = true
+		home_send_follow_start(live.id, "and the signup", base)
+		frame(&r)
+		testing.expect(t, g_hs.on && !g_hs.thrown, "not thrown")
+		home_send_end()
+		for _ in 0 ..< 70 do frame(&r)
+	}
+
 	// Leaving the conversation mid-move lets it go.
 	start_new_chat_home(&g_app)
 	g_app.beh.focused_id = ID_COMPOSER_INPUT

@@ -9,7 +9,8 @@ import "core:time"
 //   The composer. Opening a new chat brings a few seconds of snow, and some of it settles on the
 //   box. Typing ploughs through it at the caret: what is thrown up comes down again a little further
 //   along. The pointer brushes it off. Sending shakes it all off, from the send button outwards, and
-//   the message takes some along: it trails snow on its way and lands like a snowball. It lies on whatever chat's
+//   the message is a snowball: packed, thrown and splat, it opens as its bubble (one that
+//   has to wait for the agent just trails snow). It lies on whatever chat's
 //   composer is up (not on the small ones of a split), and slowly builds again while the window is drawing anyway.
 //
 //   The sidebar. A string of lights hangs down its edge, a bulb for each chat; a bulb is lit while
@@ -22,7 +23,7 @@ import "core:time"
 // Cost: no frames at rest. Snow in the air asks for them until it has landed. Reduce Motion: the
 // snow lies there and nothing falls. Settings › Appearance has a switch, there only that week.
 // The snow on the box is shader kind 28 (shader.metal, plat/quad.shader), one quad per column; the
-// hat and the bow are kind 29.
+// hat and the bow are kind 29, the snowball and its splat kind 30.
 
 XM_FROM, XM_TILL :: 20, 26 // December
 XM_COL :: f32(8) // points a column of snow is wide, at least
@@ -32,6 +33,11 @@ XM_FLURRY :: f32(4) // seconds it snows
 XM_RATE :: f32(34) // flakes a second
 XM_KIND :: f32(28)
 XM_DRESS_KIND :: f32(29)
+XM_BALL_KIND :: f32(30)
+XM_PACK :: f32(0.10) // the words go into the ball
+XM_HIT :: f32(0.44) // it is where it was thrown
+XM_THROW_DUR :: f32(0.86) // the snow round the bubble has slid off
+XM_SPLAT :: f32(26) // points round the bubble the shader has for it
 XM_DRESS_DUR :: f32(0.7) // a hat falls and settles
 XM_RUN_SPEED :: f32(620) // points a second, the light along the string
 XM_RUN_DUR :: f32(2)
@@ -111,6 +117,8 @@ Xm_State :: struct {
 	run_t:     f32,
 	run_y:     f32, // from here
 	run_at:    f64, // when it last set off
+	hits:      int, // messages thrown: each splat is another
+	over:      Rect, // the bubble that was hit: what falls passes behind it
 	falls:     [8]Xm_Fall,
 	fall_n:    int,
 	dress:     [24]Xm_Dress,
@@ -231,12 +239,6 @@ xm_sky :: proc(dl: ^Draw_List, sheet: Rect, box: Rect, th: ^Theme, dt: f32) {
 		xm_put({p = {x, y}, v = {0, 52 + size * 26}, r = size, a = near ? 0.9 : 0.4, phase = xm_rand() * 7, kind = near ? .Near : .Far})
 	}
 	if !g.was_home { // a page just opened: some of it is on its way down already
-		for i := 0; i < g.n; { // the last page's
-			if g.flakes[i].kind == .Near || g.flakes[i].kind == .Far {
-				g.n -= 1
-				g.flakes[i] = g.flakes[g.n]
-			} else do i += 1
-		}
 		g.flurry, g.due = XM_FLURRY, 0
 		for _ in 0 ..< 70 do spawn(lane, box, sheet.y + xm_rand() * max(box.y - sheet.y - 30, 0))
 	}
@@ -591,12 +593,105 @@ xm_carry :: proc(box: Rect, v: [2]f32, landed: bool) {
 	}
 }
 
+// Whether a message that is sent now is thrown.
+xm_throws :: proc() -> bool {
+	return xm_on() && !g_marks_still
+}
+
+// Where the ball is, `t` seconds after it was sent: down a little while it is packed, then an arc.
+@(private = "file")
+xm_ball_at :: proc(from, to: [2]f32, t: f32) -> [2]f32 {
+	dip := from + {0, 5}
+	if t < XM_PACK do return from + {0, 5 * wl_smooth(t / XM_PACK)}
+	u := clamp((t - XM_PACK) / (XM_HIT - XM_PACK), 0, 1)
+	lift := clamp(math.hypot(to.x - from.x, to.y - from.y) * 0.38, 52, 200)
+	for _ in 0 ..< 12 { // it stays in the window
+		up := 4 * lift + to.y - dip.y
+		if up <= 0 || to.y - up * up / (16 * lift) > 28 do break // its highest point
+		lift *= 0.85
+	}
+	return dip + (to - dip) * u - {0, 4 * lift * u * (1 - u)}
+}
+
+// The snowball, until it hits: `r` its size, points.
+xm_throw :: proc(dl: ^Draw_List, from, to: [2]f32, r, t: f32, th: ^Theme, dt: f32) {
+	c := xm_ball_at(from, to, t)
+	ink := xm_ink(th)
+	pack := clamp(t / XM_PACK, 0, 1)
+	if pack < 1 { // snow from the box, coming together
+		for i in 0 ..< 22 {
+			a := -math.PI * (0.04 + 0.92 * hash_unit(hash_u32(u32(i) * 3 + 1)))
+			far := (26 + 60 * hash_unit(hash_u32(u32(i) * 3 + 2))) * (1 - pack * pack)
+			size := 0.8 + 1.4 * hash_unit(hash_u32(u32(i) * 3 + 3))
+			ink[3] = 0.95 * wl_smooth(pack * 3)
+			draw_rect(dl, Rect{c.x + math.cos(a) * far - size, c.y + math.sin(a) * far * 0.6 - size, size * 2, size * 2}, ink, size)
+		}
+	}
+	u := clamp((t - XM_PACK) / (XM_HIT - XM_PACK), 0, 1)
+	size := r * (0.35 + 0.65 * wl_smooth(pack)) * (1 + 0.35 * math.sin(u * math.PI)) // nearer, halfway
+	way: f32 = to.x < from.x ? -1 : 1
+	spin := way * u * 7
+	dark: f32 = th.dark ? 1 : 0
+	h := size * 1.25
+	draw_push(dl, Quad{
+		x = c.x - h, y = c.y - h, w = h * 2, h = h * 2, r = 1, g = 1, b = 1, a = wl_smooth(pack * 1.6), kind = XM_BALL_KIND,
+		u0 = dark, u1 = dark, v0 = spin, v1 = spin,
+	})
+	if u <= 0 do return
+	v := c - xm_ball_at(from, to, max(t - min(dt, 0.05), XM_PACK))
+	far := math.hypot(v.x, v.y)
+	for _ in 0 ..< min(int(far * 0.13 + xm_rand()), 7) { // what doesn't hold
+		small := xm_rand()
+		xm_put({
+			p = c - v * xm_rand() + {(xm_rand() - 0.5) * size * 1.5, (xm_rand() - 0.5) * size * 1.5},
+			v = v * 8 + {(xm_rand() - 0.5) * 60, (xm_rand() - 0.5) * 60}, r = 0.5 + small * small * 1.8, a = 0.9, kind = .Puff,
+		})
+	}
+}
+
+// It hits, and is the message: `box` is its bubble.
+xm_hit :: proc(from, to: [2]f32, box: Rect) {
+	v := (to - xm_ball_at(from, to, XM_HIT - 0.02)) / 0.02 * 0.22
+	n := clamp(int((box.w + box.h) * 0.22) + 50, 70, 150)
+	g_xm.hits += 1
+	for _ in 0 ..< n { // off the edge all round, none over the words
+		at := xm_rand() * 2 * (box.w + box.h)
+		p, out: [2]f32
+		switch {
+		case at < box.w: p, out = {box.x + at, box.y - 1}, {0, -1}
+		case at < box.w * 2: p, out = {box.x + at - box.w, box.y + box.h + 1}, {0, 1}
+		case at < box.w * 2 + box.h: p, out = {box.x - 1, box.y + at - box.w * 2}, {-1, 0}
+		case: p, out = {box.x + box.w + 1, box.y + at - box.w * 2 - box.h}, {1, 0}
+		}
+		out.x += (p.x - box.x - box.w * 0.5) / box.w * 1.2
+		size := xm_rand()
+		speed := 60 + 210 * xm_rand()
+		w := out * speed + {(xm_rand() - 0.5) * 60, (xm_rand() - 0.5) * 60}
+		if v.x * out.x + v.y * out.y > 0 do w += v
+		xm_put({p = p, v = w, r = 0.6 + size * size * size * 3, a = 0.95, kind = .Puff})
+	}
+}
+
+// The snow left round the bubble, `t` seconds after it hit.
+xm_splat :: proc(dl: ^Draw_List, box: Rect, radius, t: f32, th: ^Theme) {
+	gone := wl_smooth((t - 0.14) / (XM_THROW_DUR - XM_HIT - 0.14))
+	kind: f32 = th.dark ? 11 : 10
+	seed := math.mod(radius + f32(g_xm.hits), 7)
+	g_xm.over = box
+	draw_push(dl, Quad{
+		x = box.x - XM_SPLAT, y = box.y - XM_SPLAT, w = box.w + XM_SPLAT * 2, h = box.h + XM_SPLAT * 2,
+		r = 1 - math.exp(-(t + 0.012) * 45), g = gone, b = radius / 64, a = 1 - gone * gone, kind = XM_BALL_KIND,
+		u0 = kind, u1 = kind, v0 = seed, v1 = seed,
+	})
+}
+
 // What came off messages, over the conversation.
 xm_air :: proc(dl: ^Draw_List, th: ^Theme, dt: f32) {
 	g := &g_xm
 	g.aired = true
 	if !xm_on() do return
 	dt := min(dt, 0.05)
+	defer if !g.busy do g.over = {}
 	for i := 0; i < g.n; {
 		f := &g.flakes[i]
 		if f.kind != .Puff {
@@ -612,7 +707,9 @@ xm_air :: proc(dl: ^Draw_List, th: ^Theme, dt: f32) {
 			g.flakes[i] = g.flakes[g.n]
 			continue
 		}
-		xm_draw_flake(dl, f, f.a * (1 - wl_smooth((f.t - 0.35) / 0.6)), th)
+		o := g.over
+		deep := min(f.p.x - o.x, o.x + o.w - f.p.x, f.p.y - o.y, o.y + o.h - f.p.y) // in the bubble
+		xm_draw_flake(dl, f, f.a * (1 - wl_smooth((f.t - 0.35) / 0.6)) * (1 - wl_smooth(deep / 3)), th)
 		g.busy = true
 		i += 1
 	}
@@ -684,7 +781,15 @@ xm_dress :: proc(dl: ^Draw_List, kind: Mention_Kind, label: string, pos: int, pi
 // End of app_frame. True while something is falling or a bulb is coming on.
 xm_frame_end :: proc(home: bool, dt: f32) -> bool {
 	g := &g_xm
-	if !home do g.was_home = false
+	if !home {
+		g.was_home = false
+		for i := 0; i < g.n; { // what was falling there
+			if k := g.flakes[i].kind; k == .Near || k == .Far {
+				g.n -= 1
+				g.flakes[i] = g.flakes[g.n]
+			} else do i += 1
+		}
+	}
 	if !g.up { // no composer for it: a split, a terminal, a page
 		g.sent = false
 		for i := 0; i < g.n; {
