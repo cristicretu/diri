@@ -19,7 +19,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DST="${ROOT_DIR}/build/sparkle"
 STAMP="${SPARKLE_VERSION} ${SPARKLE_SHA256}"
 
-if [[ "${1:-}" != "--force" && -f "${DST}/VERSION" && "$(cat "${DST}/VERSION")" == "${STAMP}" && -d "${DST}/Sparkle.framework" ]]; then
+if [[ "${1:-}" != "--force" && -f "${DST}/VERSION" && "$(cat "${DST}/VERSION")" == "${STAMP}" && -d "${DST}/Sparkle.framework" && -x "${DST}/bin/BinaryDelta" ]]; then
     exit 0
 fi
 
@@ -46,7 +46,7 @@ codesign --verify --deep --strict "${fw}"
 rm -rf "${DST}"
 mkdir -p "${DST}/bin"
 ditto "${fw}" "${DST}/Sparkle.framework" # ditto keeps the framework's symlinks
-for tool in sign_update generate_keys generate_appcast; do
+for tool in sign_update generate_keys generate_appcast BinaryDelta; do
     [[ -x "${tmp}/x/bin/${tool}" ]] && cp "${tmp}/x/bin/${tool}" "${DST}/bin/${tool}"
 done
 printf '%s\n' "${STAMP}" > "${DST}/VERSION"

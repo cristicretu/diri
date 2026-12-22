@@ -5,6 +5,7 @@
 //       Sparkle has settled in and while its own first check runs
 //   updcheck wait SECONDS     lets Sparkle's own scheduled check run
 //   updcheck windows SECONDS  only looks for windows
+//   updcheck --handoff-caps   notes where it ran from in WARM_LOG and exits, as the app does
 // Exit 3: a window appeared, in this process or Sparkle's helper.
 #import <Cocoa/Cocoa.h>
 #import "../../src/sparkle_bridge.h"
@@ -44,6 +45,12 @@ static void look_for_windows(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "--handoff-caps") == 0) {
+        FILE *f = fopen(WARM_LOG, "a");
+        if (f) fprintf(f, "%s\n", argv[0]), fclose(f);
+        printf("diri-handoff 1 test\n");
+        return 0;
+    }
     @autoreleasepool {
         NSString *mode = argc > 1 ? @(argv[1]) : @"";
         NSArray *args = NSProcessInfo.processInfo.arguments;

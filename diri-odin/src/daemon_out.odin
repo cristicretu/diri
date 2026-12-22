@@ -9,6 +9,7 @@ package diri
 // Cost: nothing while every client keeps up (one write per line, as before). While one lags,
 // the loop polls every 10 ms to flush it.
 
+import "core:time"
 import "../sysport/posix"
 
 DAEMON_OUT_MAX :: 64 << 20
@@ -114,13 +115,26 @@ daemon_out_flush :: proc(d: ^Daemon) -> (pending: bool) {
 	return
 }
 
-// Before an exec: give every queue up to ~1 s to drain; what's left travels in the handoff file.
+DAEMON_DRAIN_MS :: 1000.0
+
+// Before an exec: give every queue up to a second to drain; what's left travels in the handoff file.
+// It goes as fast as the clients read. Sleeping 10 ms after each write moved one socket buffer (8 KB)
+// a time, so the state the updated app had just asked for always took the whole second.
 daemon_out_drain_before_exec :: proc(d: ^Daemon) {
-	for _ in 0 ..< 100 {
+	start := time.tick_now()
+	fds := make([dynamic]posix.pollfd, 0, len(d.clients), context.temp_allocator)
+	for {
 		// Agent stdin has no handoff record: what an agent hasn't read by then is lost, as before.
 		stdin_pending := daemon_stdin_flush()
 		if !daemon_out_flush(d) && !stdin_pending do return
-		diri_sleep_ms(10)
+		if time.duration_milliseconds(time.tick_since(start)) >= DAEMON_DRAIN_MS do return
+		clear(&fds)
+		for &c in d.clients do if len(c.tx) > 0 && !c.out_dead do append(&fds, posix.pollfd{fd = posix.FD(c.fd), events = {.OUT}})
+		if len(fds) == 0 {
+			diri_sleep_ms(10)
+		} else {
+			posix.poll(&fds[0], posix.nfds_t(len(fds)), 10)
+		}
 	}
 }
 
