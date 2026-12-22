@@ -2,6 +2,7 @@ package diri
 
 import "base:runtime"
 import "core:fmt"
+import "core:math/rand"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -11,8 +12,9 @@ import "core:time"
 
 // ── Frame-drop recorder ──────────────────────────────────────────────────────
 // Always on. Every frame costs a few clock reads and one fixed-size ring write (no allocation).
-// Disk is touched only when a frame misses its vsync or overruns the frame budget, plus one
-// summary line per 10 s of activity. Logs: ~/.diri-odin/perf/frames-YYYY-MM-DD.jsonl.
+// Disk is touched only for a late frame that says something (perf_detail), plus one summary line per
+// 10 s of activity. Logs: ~/.diri-odin/perf/frames-YYYY-MM-DD.jsonl, a week of them at most
+// (perf_prune.odin). Nothing the person wrote or named is in them: no text, titles, paths or ids.
 // Each drop carries enough context to re-run it headlessly: `diri-odin --perf-replay <log> --serial N`.
 //
 // Env: DIRI_PERF=0 disables; DIRI_PERF_ALL=1 logs every frame (heavy, for short sessions).
@@ -59,7 +61,7 @@ PERF_RING :: 128
 PERF_CONTEXT_FRAMES :: 24
 PERF_SUMMARY_EVERY_MS :: 10_000.0
 PERF_MAX_RECORDS_PER_SEC :: 30
-PERF_MAX_BYTES_PER_DAY :: 64 * 1024 * 1024
+PERF_MAX_BYTES_PER_DAY :: 32 * 1024 * 1024
 PERF_SNAPSHOT_MIN_GAP_MS :: 5_000.0
 PERF_IO_MAX_ITEMS :: 256
 PERF_IO_MAX_BYTES :: 4 * 1024 * 1024
@@ -86,6 +88,13 @@ Perf_Frame :: struct {
 	zoom:        f32,
 	thread_id:   [48]u8,
 	thread_len:  u8,
+}
+
+Perf_Snap_Seen :: struct {
+	chat:  u64,
+	msgs:  int,
+	bytes: int,
+	name:  u64, // random: a name made from the chat would say which one it was
 }
 
 Perf_Recorder :: struct {
@@ -118,15 +127,18 @@ Perf_Recorder :: struct {
 	win_wait_max:  f32,
 	win_gpu_max:   f32,
 	win_phase_max: [Perf_Phase]f32,
+	win_light:     int, // late frames that are only counted (perf_detail), by view and by trigger
+	win_light_view:    [Perf_View][2]int, // [1]: with something over the page
+	win_light_trigger: [4]int,
 
 	rate_sec_ms:   f64,
 	rate_count:    int,
 	suppressed:    int,
 
 	snap_last_ms:  f64,
-	snap_last_key: u64,
-	snap_seen:     [PERF_SNAP_SEEN_CAP]u64,
+	snap_seen:     [PERF_SNAP_SEEN_CAP]Perf_Snap_Seen, // a ring
 	snap_seen_n:   int,
+	snap_prunes:   u32, // g_perf_io.prunes when they were seen
 }
 
 g_perf: Perf_Recorder
@@ -135,6 +147,7 @@ g_perf: Perf_Recorder
 Perf_Io_Kind :: enum u8 {
 	Line,
 	Snapshot,
+	Prune,
 }
 
 @(private = "file")
@@ -145,6 +158,7 @@ Perf_Io_Item :: struct {
 	perf_dir: string,
 	rel:      string,
 	data:     string,
+	snap:     ^Perf_Capture, // .Snapshot: written once its text is replaced
 }
 
 // Background disk writer so perf logging never blocks the main UI thread on slow/stalled I/O.
@@ -163,6 +177,9 @@ Perf_Io_State :: struct {
 	log_day:      i32,
 	log_dir:      string,
 	log_bytes:    i64,
+	pruned_day:   i32,
+	snap_bytes:   i64, // in snapshots on disk, once pruned_day is set
+	prunes:       u32, // atomic: how often snapshots may have gone
 }
 
 @(private = "file")
@@ -175,13 +192,21 @@ perf_io_item_free :: proc(it: ^Perf_Io_Item) {
 	delete(it.perf_dir, ha)
 	delete(it.rel, ha)
 	delete(it.data, ha)
+	perf_capture_free(it.snap)
 	it^ = {}
 }
 
 @(private = "file")
 perf_io_write_item :: proc(it: ^Perf_Io_Item) {
 	defer free_all(context.temp_allocator)
+	if g_perf_io.pruned_day != it.day { // at start, and when the day changes
+		g_perf_io.pruned_day = it.day
+		g_perf_io.snap_bytes = perf_prune(it.perf_dir, it.day)
+		sync.atomic_add(&g_perf_io.prunes, 1)
+	}
+	if !perf_may_write(it.perf_dir, .Directory) do return
 	switch it.kind {
+	case .Prune:
 	case .Line:
 		if g_perf_io.log_fd < 0 || g_perf_io.log_day != it.day || g_perf_io.log_dir != it.perf_dir {
 			if g_perf_io.log_fd >= 0 do diri_fd_close(g_perf_io.log_fd)
@@ -190,6 +215,7 @@ perf_io_write_item :: proc(it: ^Perf_Io_Item) {
 			diri_posix_mkdir_0700(strings.clone_to_cstring(it.perf_dir, context.temp_allocator))
 			y, m, d := it.day / 10000, (it.day / 100) % 100, it.day % 100
 			path := fmt.tprintf("%s/frames-%04d-%02d-%02d.jsonl", it.perf_dir, y, m, d)
+			if !perf_may_write(path, .Regular) do return
 			g_perf_io.log_fd = diri_open_append_0600(strings.clone_to_cstring(path, context.temp_allocator))
 			g_perf_io.log_day = it.day
 			ha := runtime.heap_allocator()
@@ -203,11 +229,19 @@ perf_io_write_item :: proc(it: ^Perf_Io_Item) {
 		g_perf_io.log_bytes += i64(len(it.data))
 	case .Snapshot:
 		path := fmt.tprintf("%s/%s", it.perf_dir, it.rel)
-		if os.exists(path) do return
+		if it.snap == nil || os.exists(path) || !perf_may_write(fmt.tprintf("%s/snap", it.perf_dir), .Directory) do return
+		json := perf_capture_json(it.snap)
+		if i64(len(json)) + g_perf_io.snap_bytes > PERF_MAX_SNAP_BYTES {
+			g_perf_io.snap_bytes = perf_prune(it.perf_dir, it.day, PERF_MAX_SNAP_BYTES * 3 / 4)
+			sync.atomic_add(&g_perf_io.prunes, 1)
+			if i64(len(json)) + g_perf_io.snap_bytes > PERF_MAX_SNAP_BYTES do return
+		}
 		diri_posix_mkdir_0700(strings.clone_to_cstring(it.base_dir, context.temp_allocator))
 		diri_posix_mkdir_0700(strings.clone_to_cstring(it.perf_dir, context.temp_allocator))
 		diri_posix_mkdir_0700(strings.clone_to_cstring(fmt.tprintf("%s/snap", it.perf_dir), context.temp_allocator))
-		_ = diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(it.data), i32(len(it.data)))
+		if diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(json), i32(len(json))) == 0 {
+			g_perf_io.snap_bytes += i64(len(json))
+		}
 	}
 }
 
@@ -223,7 +257,7 @@ perf_io_worker :: proc() {
 		}
 		it := g_perf_io.queue[0]
 		ordered_remove(&g_perf_io.queue, 0)
-		g_perf_io.queued_bytes = max(0, g_perf_io.queued_bytes - len(it.data))
+		g_perf_io.queued_bytes = max(0, g_perf_io.queued_bytes - perf_io_size(&it))
 		g_perf_io.busy = true
 		sync.mutex_unlock(&g_perf_io.mu)
 
@@ -233,12 +267,19 @@ perf_io_worker :: proc() {
 }
 
 @(private = "file")
-perf_io_enqueue :: proc(kind: Perf_Io_Kind, day: i32, base_dir, perf_dir_path, rel, data: string) -> bool {
-	if len(data) == 0 do return false
+perf_io_size :: proc(it: ^Perf_Io_Item) -> int {
+	return len(it.data) + (it.snap != nil ? it.snap.bytes : 0)
+}
+
+// Takes `snap`, also when there is no room for it.
+@(private = "file")
+perf_io_enqueue :: proc(kind: Perf_Io_Kind, day: i32, base_dir, perf_dir_path, rel, data: string, snap: ^Perf_Capture = nil) -> bool {
 	ha := runtime.heap_allocator()
+	size := len(data) + (snap != nil ? snap.bytes : 0)
 	sync.mutex_lock(&g_perf_io.mu)
-	if len(g_perf_io.queue) >= PERF_IO_MAX_ITEMS || g_perf_io.queued_bytes + len(data) > PERF_IO_MAX_BYTES {
+	if len(g_perf_io.queue) >= PERF_IO_MAX_ITEMS || g_perf_io.queued_bytes + size > PERF_IO_MAX_BYTES {
 		sync.mutex_unlock(&g_perf_io.mu)
+		perf_capture_free(snap)
 		return false
 	}
 	if g_perf_io.queue.allocator.procedure == nil {
@@ -251,8 +292,9 @@ perf_io_enqueue :: proc(kind: Perf_Io_Kind, day: i32, base_dir, perf_dir_path, r
 		perf_dir = strings.clone(perf_dir_path, ha),
 		rel      = len(rel) > 0 ? strings.clone(rel, ha) : "",
 		data     = strings.clone(data, ha),
+		snap     = snap,
 	})
-	g_perf_io.queued_bytes += len(data)
+	g_perf_io.queued_bytes += size
 	start := !g_perf_io.started
 	if start do g_perf_io.started = true
 	sync.cond_signal(&g_perf_io.cv)
@@ -280,6 +322,7 @@ perf_io_flush :: proc(close_fd := false) {
 	for g_perf_io.started && (len(g_perf_io.queue) > 0 || g_perf_io.busy) {
 		sync.cond_wait(&g_perf_io.idle_cv, &g_perf_io.mu)
 	}
+	if close_fd do g_perf_io.pruned_day = 0
 	if close_fd && g_perf_io.log_fd >= 0 {
 		diri_fd_close(g_perf_io.log_fd)
 		g_perf_io.log_fd = -1
@@ -289,6 +332,14 @@ perf_io_flush :: proc(close_fd := false) {
 		g_perf_io.log_bytes = 0
 	}
 	sync.mutex_unlock(&g_perf_io.mu)
+}
+
+// Old logs and snapshots go, away from the main thread. Also with DIRI_PERF=0: what is there stays private.
+perf_prune_start :: proc() {
+	base := diri_data_dir(context.temp_allocator)
+	lt: [7]i32
+	diri_local_time(raw_data(lt[:]))
+	_ = perf_io_enqueue(.Prune, lt[0] * 10000 + lt[1] * 100 + lt[2], base, fmt.tprintf("%s/perf", base), "", "")
 }
 
 perf_init :: proc(replay := false) {
@@ -420,6 +471,21 @@ perf_classify :: proc(ns: Frame_Stats) -> (drop: bool, slow: bool) {
 	return
 }
 
+Perf_Detail :: enum u8 {
+	Count, // a number in the 10 s summary
+	Brief, // what the frame cost, without what led up to it
+	Full,  // all of it, and in a chat a snapshot to replay
+}
+
+// How much of a late frame is worth writing. Most are one skipped refresh around a frame that did
+// little: Diri was not what made it late, and replaying it shows nothing. More refreshes skipped is
+// a hitch the person can see, so when and where it was is kept.
+perf_detail :: proc(ns: Frame_Stats) -> Perf_Detail {
+	work := ns.cpu_ms - ns.drawable_wait_ms
+	if ns.budget_ms <= 0 || work * 2 > ns.budget_ms || ns.gpu_ms > ns.budget_ms do return .Full
+	return ns.missed > 1 ? .Brief : .Count
+}
+
 perf_evaluate :: proc(f: ^Perf_Frame) {
 	ns := f.native
 	now_ms := ns.t_start_ms
@@ -445,7 +511,14 @@ perf_evaluate :: proc(f: ^Perf_Frame) {
 
 	if drop || slow || g_perf.log_every {
 		kind := drop ? "drop" : (slow ? "slow" : "frame")
-		perf_write_frame_record(f, kind, now_ms)
+		detail := g_perf.log_every ? .Full : perf_detail(ns)
+		if detail == .Count {
+			g_perf.win_light += 1
+			g_perf.win_light_view[f.view][int(f.overlay)] += 1
+			g_perf.win_light_trigger[ns.trigger >= 1 && ns.trigger <= 3 ? ns.trigger : 0] += 1
+		} else {
+			perf_write_frame_record(f, kind, now_ms, detail)
+		}
 	}
 	if now_ms - g_perf.win_start_ms >= PERF_SUMMARY_EVERY_MS {
 		perf_write_summary(now_ms)
@@ -495,7 +568,7 @@ perf_write_line :: proc(line: string, day: i32) {
 	_ = perf_io_enqueue(.Line, day, base, pdir, "", line)
 }
 
-perf_write_frame_record :: proc(f: ^Perf_Frame, kind: string, now_ms: f64) {
+perf_write_frame_record :: proc(f: ^Perf_Frame, kind: string, now_ms: f64, detail: Perf_Detail = .Full) {
 	if g_perf.replay || !perf_rate_ok(now_ms) do return
 	ns := f.native
 	sb := strings.builder_make(0, 4096, context.temp_allocator)
@@ -510,24 +583,25 @@ perf_write_frame_record :: proc(f: ^Perf_Frame, kind: string, now_ms: f64) {
 		if i > 0 do strings.write_byte(&sb, ',')
 		fmt.sbprintf(&sb, `"%s":%.3f`, perf_phase_name(p), f.phase_ms[p])
 	}
-	tid := string(f.thread_id[:f.thread_len])
+	tid := f.thread_len > 0 ? PERF_SNAP_CHAT_ID : ""
 	fmt.sbprintf(&sb, `},"view":"%s","overlay":%v,"sb_drag":%v,"thread":"%s","msgs":%d,"chat_scroll":%.1f,"sidebar_scroll":%.1f,"w":%.0f,"h":%.0f,"zoom":%.2f,`,
 		perf_view_name(f.view), f.overlay, f.sb_drag, tid, f.msg_count, f.chat_scroll, f.sb_scroll, f.w, f.h, f.zoom)
-	fmt.sbprintf(&sb, `"ev_count":%d,"ev_mask":%d,"scroll_dy":%.2f,"scroll_x":%.1f,"scroll_y":%.1f,`, f.ev_count, f.ev_mask, f.scroll_dy, f.scroll_x, f.scroll_y)
+	fmt.sbprintf(&sb, `"ev_count":%d,"ev_mask":%d,"scroll_dy":%.2f,"scroll_x":%.1f,"scroll_y":%.1f`, f.ev_count, f.ev_mask, f.scroll_dy, f.scroll_x, f.scroll_y)
 
-	// The frames leading up to this one, oldest first:
-	// [interval, cpu, app, missed, scroll_dy, chat_scroll, scroll_x, scroll_y].
-	strings.write_string(&sb, `"prev":[`)
-	n := min(PERF_CONTEXT_FRAMES, g_perf.count - 1)
-	for k := n; k >= 1; k -= 1 {
-		pf := &g_perf.ring[(g_perf.head - k + PERF_RING) % PERF_RING]
-		if k != n do strings.write_byte(&sb, ',')
-		fmt.sbprintf(&sb, "[%.2f,%.2f,%.2f,%d,%.2f,%.1f,%.1f,%.1f]", pf.native.interval_ms, pf.native.cpu_ms, pf.app_ms, pf.native.missed, pf.scroll_dy, pf.chat_scroll, pf.scroll_x, pf.scroll_y)
-	}
-	strings.write_string(&sb, "]")
-
-	if snap := perf_snapshot_for_drop(f, now_ms); len(snap) > 0 {
-		fmt.sbprintf(&sb, `,"snapshot":"%s"`, snap)
+	if detail == .Full {
+		// The frames leading up to this one, oldest first:
+		// [interval, cpu, app, missed, scroll_dy, chat_scroll, scroll_x, scroll_y].
+		strings.write_string(&sb, `,"prev":[`)
+		n := min(PERF_CONTEXT_FRAMES, g_perf.count - 1)
+		for k := n; k >= 1; k -= 1 {
+			pf := &g_perf.ring[(g_perf.head - k + PERF_RING) % PERF_RING]
+			if k != n do strings.write_byte(&sb, ',')
+			fmt.sbprintf(&sb, "[%.2f,%.2f,%.2f,%d,%.2f,%.1f,%.1f,%.1f]", pf.native.interval_ms, pf.native.cpu_ms, pf.app_ms, pf.native.missed, pf.scroll_dy, pf.chat_scroll, pf.scroll_x, pf.scroll_y)
+		}
+		strings.write_string(&sb, "]")
+		if snap := perf_snapshot_for_drop(f, now_ms); len(snap) > 0 {
+			fmt.sbprintf(&sb, `,"snapshot":"%s"`, snap)
+		}
 	}
 	if g_perf.suppressed > 0 {
 		fmt.sbprintf(&sb, `,"suppressed_before":%d`, g_perf.suppressed)
@@ -566,6 +640,9 @@ perf_write_summary :: proc(now_ms: f64) {
 		g_perf.win_wait_max = 0
 		g_perf.win_gpu_max = 0
 		g_perf.win_phase_max = {}
+		g_perf.win_light = 0
+		g_perf.win_light_view = {}
+		g_perf.win_light_trigger = {}
 	}
 	if g_perf.replay || g_perf.win_frames < 2 do return
 	iv := g_perf.win_interval[:g_perf.win_n]
@@ -588,52 +665,60 @@ perf_write_summary :: proc(now_ms: f64) {
 		if i > 0 do strings.write_byte(&sb, ',')
 		fmt.sbprintf(&sb, `"%s":%.3f`, perf_phase_name(p), g_perf.win_phase_max[p])
 	}
-	strings.write_string(&sb, "}}\n")
+	strings.write_byte(&sb, '}')
+	if g_perf.win_light > 0 { // late frames with no record of their own
+		fmt.sbprintf(&sb, `,"light":%d`, g_perf.win_light)
+		strings.write_string(&sb, `,"light_views":{`)
+		sep := ""
+		for v in Perf_View do for n, over in g_perf.win_light_view[v] {
+			if n == 0 do continue
+			fmt.sbprintf(&sb, `%s"%s%s":%d`, sep, perf_view_name(v), over == 1 ? " +overlay" : "", n)
+			sep = ","
+		}
+		strings.write_string(&sb, `},"light_triggers":{`)
+		sep = ""
+		for n, tr in g_perf.win_light_trigger {
+			if n == 0 do continue
+			fmt.sbprintf(&sb, `%s"%s":%d`, sep, perf_trigger_name(i32(tr)), n)
+			sep = ","
+		}
+		strings.write_byte(&sb, '}')
+	}
+	strings.write_string(&sb, "}\n")
 	perf_write_line(strings.to_string(sb), day)
 }
 
-// Saves the state needed to replay a chat drop: prefs, groups, every thread's metadata (for the
-// sidebar) and the active thread's full messages. One file per (thread, message count, text size).
+// Saves what replaying a late frame in a chat needs (perf_capture). A chat that barely changed since
+// its last snapshot uses that one again.
 perf_snapshot_for_drop :: proc(f: ^Perf_Frame, now_ms: f64) -> string {
 	if f.view != .Chat || f.thread_len == 0 || !g_app.client.has_state do return ""
-	tid := string(f.thread_id[:f.thread_len])
 	st := &g_app.client.state
-	ti := store_find_thread(st, tid)
+	ti := store_find_thread(st, string(f.thread_id[:f.thread_len]))
 	if ti < 0 do return ""
 	th := &st.threads[ti]
-	text_bytes := 0
-	for &m in th.messages do text_bytes += len(m.text)
-	key: u64 = 0xcbf29ce484222325
-	for i in 0 ..< len(tid) do key = (key ~ u64(tid[i])) * 0x100000001b3
-	key = (key ~ u64(len(th.messages))) * 0x100000001b3
-	key = (key ~ u64(text_bytes)) * 0x100000001b3
-	rel := fmt.tprintf("snap/%016x.json", key)
-	if key == g_perf.snap_last_key do return rel
-	for i in 0 ..< g_perf.snap_seen_n {
-		if g_perf.snap_seen[i] == key do return rel
+	now := Perf_Snap_Seen{chat = text_hash(th.id), msgs = len(th.messages)}
+	for &m in th.messages do now.bytes += len(m.text)
+	if n := sync.atomic_load(&g_perf_io.prunes); n != g_perf.snap_prunes { // the ones seen may be gone
+		g_perf.snap_prunes = n
+		g_perf.snap_seen_n = 0
 	}
-	if now_ms - g_perf.snap_last_ms < PERF_SNAPSHOT_MIN_GAP_MS do return ""
+	for s in g_perf.snap_seen[:min(g_perf.snap_seen_n, PERF_SNAP_SEEN_CAP)] {
+		if s.chat == now.chat && s.msgs == now.msgs && abs(s.bytes - now.bytes) <= s.bytes / 16 do return fmt.tprintf(PERF_SNAP_REL, s.name)
+	}
+	if now.bytes > PERF_IO_MAX_BYTES / 2 do return "" // the copy alone would make another frame late
+	if g_perf.snap_last_ms > 0 && now_ms - g_perf.snap_last_ms < PERF_SNAPSHOT_MIN_GAP_MS do return ""
 	g_perf.snap_last_ms = now_ms
-	g_perf.snap_last_key = key
-	if g_perf.snap_seen_n < PERF_SNAP_SEEN_CAP {
-		g_perf.snap_seen[g_perf.snap_seen_n] = key
-		g_perf.snap_seen_n += 1
-	}
-
-	tmp := Store_State{prefs = st.prefs, groups = st.groups}
-	tmp.threads = make([dynamic]Store_Thread, 0, len(st.threads), context.temp_allocator)
-	for &t, i in st.threads {
-		c := t
-		if i != ti do c.messages = nil
-		append(&tmp.threads, c)
-	}
-	sb: strings.Builder
-	strings.builder_init(&sb, context.temp_allocator)
-	store_state_write_json(&sb, &tmp, false)
-	out := strings.to_string(sb)
+	snap := perf_capture(st, ti)
+	if snap == nil do return ""
+	now.name = rand.uint64()
+	rel := fmt.tprintf(PERF_SNAP_REL, now.name)
 	base := diri_data_dir(context.temp_allocator)
-	pdir := fmt.tprintf("%s/perf", base)
-	if !perf_io_enqueue(.Snapshot, 0, base, pdir, rel, out) do return ""
+	lt: [7]i32
+	diri_local_time(raw_data(lt[:]))
+	day := lt[0] * 10000 + lt[1] * 100 + lt[2]
+	if !perf_io_enqueue(.Snapshot, day, base, fmt.tprintf("%s/perf", base), rel, "", snap) do return ""
+	g_perf.snap_seen[g_perf.snap_seen_n % PERF_SNAP_SEEN_CAP] = now
+	g_perf.snap_seen_n += 1
 	return rel
 }
 
