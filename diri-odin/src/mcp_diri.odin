@@ -2313,7 +2313,7 @@ mcp_build_initialize_result_json :: proc(client_version: string, allocator := co
 	ver := len(client_version) > 0 ? client_version : MCP_PROTOCOL_DEFAULT
 	// In the model's context on every turn of every session: keep it short and the same bytes each
 	// time. Codex shows only the first 250 characters, so the abilities come first.
-	instructions := "Diri runs your session. Tools manage sessions/terminals, @tag models (diri_tag_agent), schedule runs (diri_schedule_agent), webhooks/Slack (diri_connect_source, diri_create_route, diri://events-setup), browsers, notes, panes (diri_whoami). Setup/MCP: diri_integrations_search, diri_request_setup, diri_mcp_tools. Visuals: ```visual (<card>,<metrics>/<stat>,<bars>/<bar>,<line>/<series>,<spark>,<progress>,<kv>,<steps>,<flow>,<compare>,<callout>; diri://visual-guide)."
+	instructions := "Inside Diri: tools manage sessions/terminals, @tag models (diri_tag_agent), schedule runs (diri_schedule_agent), webhooks/Slack (diri_connect_source, diri_create_route, diri://events-setup), browsers, notes, panes (diri_whoami). Setup/MCP: diri_integrations_search, diri_request_setup, diri_mcp_tools. Visuals: ```visual (<card>,<metrics>/<stat>,<bars>/<bar>,<line>/<series>,<spark>,<progress>,<kv>,<steps>,<flow>,<compare>,<callout>; diri://visual-guide). Media: ![](path.mp4)."
 
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)

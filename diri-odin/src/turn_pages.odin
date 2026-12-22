@@ -449,7 +449,10 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 	if len(text) != g.text_len do g.text_len, g.text_at = len(text), g_frame_now
 	if phase != .Done || g.leaf || was != .Done do tp_build(live, m, text, app)
 	if phase != .Done {
+		media := g_media
+		g_media = media_chat(live) // its pictures are as tall here as where they are drawn (media_paths.odin)
 		g.text_h = len(text) > 0 ? words_layout_or_draw_metal(nil, text, phase == .Live, 0, 0, rw, sm, th, false, "", "", 0, 0, true) : 0
+		g_media = media
 	}
 
 	// Who stands in front.

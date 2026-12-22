@@ -492,6 +492,8 @@ Parses Markdown pipe tables into rows. Start with [the parser](../src/parser.odi
 
 ![Before and after](../assets/logo.png)
 
+![The whole run](../assets/demo.mp4)
+
 ## Cells
 
 | Cell | Kept as |
@@ -690,6 +692,24 @@ test_files_open_by_kind :: proc(t: ^testing.T) {
 	if !testing.expect(t, g_fv.doc != nil && g_fv.doc.rel == "docs/README.md", "the README is in Files") do return
 	testing.expect(t, fv_reading(g_fv.doc), "formatted")
 	fvt_shot("files-markdown")
+	// Its pictures and videos are looked for from its own folder, and open over the chat.
+	for name in ([]string{"logo.png", "demo.mp4"}) {
+		if name == "demo.mp4" && !mac do break // a link there
+		px, py := g_fv.text_r.x + g_fv.text_r.w * 0.5 - 200, f32(0)
+		for y := g_fv.text_r.y; y < g_fv.text_r.y + g_fv.text_r.h && py == 0; y += 6 {
+			if !fr_ctx_file(px, y) do continue
+			if p := string(g_ctx_file.url[:g_ctx_file.url_len]); path_abs(p) && strings.has_suffix(p, name) do py = y
+		}
+		g_ctx_file = {}
+		if !testing.expectf(t, py > 0, "%s is shown", name) do continue
+		fvt_click(px, py)
+		testing.expectf(t, zoom_is_open() && strings.has_suffix(g_zoom.path, name) && g_zoom.is_video == (name == "demo.mp4"), "a click opens %s over the chat", name)
+		testing.expect(t, !g_ivid.open, "nothing plays in Files itself")
+		rest()
+		fvt_shot(fmt.tprintf("files-markdown-%s", name))
+		fvt_key(.Escape)
+		rest()
+	}
 	r := g_fv.text_r
 	fvt_type("x")
 	testing.expect(t, !fd_dirty(g_fv.doc), "typing changes nothing there")

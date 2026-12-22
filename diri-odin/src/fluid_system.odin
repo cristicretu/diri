@@ -1184,6 +1184,8 @@ UI_Icon :: enum i32 {
 	Shape_Arrow     = 166,
 	Text_Tool       = 167,
 	Trash           = 168,
+	Maximize_01     = 169, // inline_video.odin: open a video large
+	Volume_X        = 170,
 }
 
 draw_ui_icon :: proc(dl: ^Draw_List, icon: UI_Icon, cx, cy, size_pt: f32, color: Color) {

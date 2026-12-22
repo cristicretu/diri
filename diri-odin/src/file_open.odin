@@ -173,6 +173,9 @@ Ctx_File :: struct {
 
 g_ctx_file: Ctx_File
 
+// A link this menu is for. A picture's is its whole path, whatever is in its name (media_paths.odin).
+ctx_file_is :: proc(url: string) -> bool {return path_abs(url) || file_link_is_local(url)}
+
 ctx_file_set :: proc(url, base: string) {
 	g_ctx_file = {}
 	if len(url) > len(g_ctx_file.url) || len(base) > len(g_ctx_file.base) do return

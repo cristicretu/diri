@@ -4121,6 +4121,9 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 measure_chat_message :: proc(live: ^Store_Thread, mi: int, col_w: f32, sm: Size_Metrics, th: ^Theme, reply_inset: f32, grp_live: int) -> (cy, text_y: f32) {
 	rw := col_w - reply_inset // reply content width
 	m := &live.messages[mi]
+	media := g_media
+	defer g_media = media
+	g_media = media_chat(live) // media_paths.odin
 	if m.from_user {
 		u_att_h, u_bub_h, _, _ := chat_user_block_h(m, col_w, sm.body_pt) // msg_header.odin
 		return u_att_h + u_bub_h + USER_TURN_GAP + setup_cards_height_after_msg(live, mi, rw), 0
@@ -5116,7 +5119,7 @@ app_frame :: proc "c" (
 				if !active_no_composer && !g_ctx_file.valid {
 					for li in 0 ..< g_app.words_wi.link_count {
 						lk := g_app.words_wi.links[li]
-						if !rect_contains(lk.r, cev.x, cev.y) || !file_link_is_local(lk.url) do continue
+						if !rect_contains(lk.r, cev.x, cev.y) || !ctx_file_is(lk.url) do continue
 						link_cwd, _ := prt_thread_location(&g_app)
 						ctx_file_set(lk.url, link_cwd)
 						if mp, sc, ok := diff_session_find_file(link_cwd, active_tid, lk.url); ok {
@@ -6980,6 +6983,7 @@ app_frame :: proc "c" (
 	sb_mx, sb_my := layer_mouse(&g_app, sb_layer, raw_mx, raw_my)
 	sb_blocked := layer_blocked(&g_app, sb_layer)
 	sent_inline_frame(mx, my, blocked) // inline_images.odin: hover link between sent anchors and thumbnails
+	ivid_frame_begin() // inline_video.odin
 
 	// Fluid Hover: Sidebar (pinned OR peeked!) + Dia Split Hover Popover detection
 	sb_hit_r: Rect
@@ -8530,6 +8534,7 @@ app_frame :: proc "c" (
 		case .Mcp_Ask:      _ = mcpx_ask_draw(&dl, &g_app, &th, width, height, l_mx, l_my)
 		}
 	}
+	anim |= ivid_frame_end(dt) // inline_video.odin: after the large view, which may have just given the player back
 	anim |= tip_frame_end(g_app.elapsed_sec, dt, g_app.mouse_down)
 	draw_tip(&dl, width, height, &th)
 
@@ -9242,6 +9247,9 @@ main :: proc() {
 		}
 		if os.args[i] == "--render-drop-lens" && i + 1 < len(os.args) { // drop_lens_render.odin
 			os.exit(drop_lens_render_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--render-inline-video" && i + 1 < len(os.args) { // inline_video_render.odin
+			os.exit(inline_video_render_main(os.args[i + 1:]))
 		}
 		if os.args[i] == "--render-composer-blur" && i + 1 < len(os.args) { // composer_blur_render.odin
 			os.exit(composer_blur_render_main(os.args[i + 1:]))

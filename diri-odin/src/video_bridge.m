@@ -11,6 +11,8 @@
 #import <Metal/Metal.h>
 #include <dlfcn.h>
 #include <math.h>
+#include <os/lock.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -69,6 +71,7 @@ static bool ensure_video_frameworks_loaded(void) {
 }
 
 extern id<MTLDevice> diri_os_get_metal_device(void);
+extern bool diri_os_window_is_shown(void);
 
 static AVPlayer *g_vid_player = nil;
 static AVPlayerItem *g_vid_item = nil;
@@ -79,6 +82,70 @@ static float g_vid_w = 0.0f;
 static float g_vid_h = 0.0f;
 static double g_vid_dur_ms = 0.0;
 static bool g_vid_want_play = false;
+
+// While paused nothing else asks for a frame, so a seek is followed until its picture has landed.
+static uint32_t g_vid_seek_id = 0;
+static double g_vid_seek_at = 0.0;           // where the last seek goes: the time shown until it lands
+static _Atomic uint32_t g_vid_seek_done = 0; // set on whatever thread AVFoundation finishes on
+static int g_vid_settle = 0; // polls left to wait for the frame of the last seek
+static id g_vid_hidden_obs = nil;
+static uint32_t g_vid_frames = 0; // decoded and shown, for tests
+
+uint32_t diri_os_video_frames(void) { return g_vid_frames; }
+
+static bool video_seeking(void) { return atomic_load(&g_vid_seek_done) != g_vid_seek_id; }
+
+static void video_seek_to(double ms) {
+    uint32_t seek = ++g_vid_seek_id;
+    g_vid_seek_at = ms;
+    g_vid_settle = 12;
+    [g_vid_player seekToTime:p_CMTimeMakeWithSeconds(ms / 1000.0, 1000)
+             toleranceBefore:g_cm_time_zero
+              toleranceAfter:g_cm_time_zero
+           completionHandler:^(BOOL finished) {
+        // A seek replaced by a newer one ends too, unfinished, and may be heard of late.
+        uint32_t done = atomic_load(&g_vid_seek_done);
+        while ((int32_t)(seek - done) > 0 && !atomic_compare_exchange_weak(&g_vid_seek_done, &done, seek)) {}
+        (void)finished;
+    }];
+}
+
+// A path, a file:// URL or a web address.
+static NSURL *video_url(const char *path) {
+    NSString *ns = path && path[0] ? [NSString stringWithUTF8String:path] : nil;
+    if (!ns) return nil;
+    if ([ns hasPrefix:@"https://"] || [ns hasPrefix:@"http://"]) return [NSURL URLWithString:ns];
+    NSURL *url = [ns hasPrefix:@"file://"] ? [NSURL URLWithString:ns] : [NSURL fileURLWithPath:ns];
+    return url.path && [[NSFileManager defaultManager] fileExistsAtPath:url.path] ? url : nil;
+}
+
+// Lengths read along with the posters, so a video can say how long it is before it is played.
+#define VIDEO_LENS 64
+static struct { uint64_t key; double ms; } g_vid_lens[VIDEO_LENS];
+static os_unfair_lock g_vid_lens_mu = OS_UNFAIR_LOCK_INIT;
+
+static uint64_t video_key(const char *s) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (; *s; s++) h = (h ^ (uint8_t)*s) * 0x100000001b3ULL;
+    return h | 1;
+}
+
+static void video_note_length(const char *path, double ms) {
+    uint64_t k = video_key(path);
+    os_unfair_lock_lock(&g_vid_lens_mu);
+    g_vid_lens[k % VIDEO_LENS].key = k;
+    g_vid_lens[k % VIDEO_LENS].ms = ms;
+    os_unfair_lock_unlock(&g_vid_lens_mu);
+}
+
+double diri_os_video_length_ms(const char *path) {
+    if (!path || !path[0]) return 0.0;
+    uint64_t k = video_key(path);
+    os_unfair_lock_lock(&g_vid_lens_mu);
+    double ms = g_vid_lens[k % VIDEO_LENS].key == k ? g_vid_lens[k % VIDEO_LENS].ms : 0.0;
+    os_unfair_lock_unlock(&g_vid_lens_mu);
+    return ms;
+}
 
 id<MTLTexture> diri_os_video_texture(void) {
     return g_vid_tex;
@@ -99,16 +166,21 @@ void diri_os_video_close(void) {
         g_vid_dur_ms = 0.0;
         g_vid_want_play = false;
         g_vid_rate = 1.0f;
+        atomic_store(&g_vid_seek_done, g_vid_seek_id);
+        g_vid_settle = 0;
+        if (g_vid_hidden_obs) [[NSNotificationCenter defaultCenter] removeObserver:g_vid_hidden_obs];
+        g_vid_hidden_obs = nil;
     }
 }
+
+void diri_os_video_set_playing(bool playing);
 
 bool diri_os_video_open(const char *path) {
     diri_os_video_close();
     if (!path || !path[0] || !ensure_video_frameworks_loaded()) return false;
     @autoreleasepool {
-        NSString *ns = [NSString stringWithUTF8String:path];
-        if (!ns || ![[NSFileManager defaultManager] fileExistsAtPath:ns]) return false;
-        NSURL *url = [NSURL fileURLWithPath:ns];
+        NSURL *url = video_url(path);
+        if (!url) return false;
         Class cls_asset = NSClassFromString(@"AVURLAsset");
         Class cls_item = NSClassFromString(@"AVPlayerItem");
         Class cls_out = NSClassFromString(@"AVPlayerItemVideoOutput");
@@ -123,6 +195,17 @@ bool diri_os_video_open(const char *path) {
         };
         AVPlayerItemVideoOutput *out = [[cls_out alloc] initWithPixelBufferAttributes:attrs];
         [item addOutput:out];
+        // The output hands over frames as stored. A phone's portrait video is stored on its side, with a
+        // turn the poster already applies. Local files only: reading the track of a web video waits for it.
+        if (url.isFileURL) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            AVAssetTrack *track = [asset tracksWithMediaType:@"vide"].firstObject;
+            if (track && !CGAffineTransformIsIdentity(track.preferredTransform)) {
+                item.videoComposition = [(id)NSClassFromString(@"AVVideoComposition") videoCompositionWithPropertiesOfAsset:asset];
+            }
+#pragma clang diagnostic pop
+        }
 
         AVPlayer *player = [(id)cls_player playerWithPlayerItem:item];
         player.muted = YES;
@@ -133,6 +216,14 @@ bool diri_os_video_open(const char *path) {
         g_vid_player = player;
         g_vid_rate = 1.0f;
         g_vid_want_play = true;
+        // Nothing is drawn while the window is closed, minimised or hidden: no sound from it either.
+        g_vid_hidden_obs = [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidChangeOcclusionStateNotification
+                                                                             object:nil
+                                                                              queue:[NSOperationQueue mainQueue]
+                                                                         usingBlock:^(NSNotification *note) {
+            (void)note;
+            if (!diri_os_window_is_shown()) diri_os_video_set_playing(false);
+        }];
         [player play];
         return true;
     }
@@ -147,8 +238,9 @@ void diri_os_video_set_playing(bool playing) {
             if (g_vid_dur_ms > 100.0) {
                 CMTime cur = [g_vid_player currentTime];
                 double cur_ms = CMTIME_IS_NUMERIC(cur) ? p_CMTimeGetSeconds(cur) * 1000.0 : 0.0;
+                if (video_seeking()) cur_ms = g_vid_seek_at;
                 if (cur_ms >= g_vid_dur_ms - 80.0) {
-                    [g_vid_player seekToTime:g_cm_time_zero toleranceBefore:g_cm_time_zero toleranceAfter:g_cm_time_zero];
+                    video_seek_to(0.0);
                 }
             }
             g_vid_player.rate = g_vid_rate;
@@ -163,8 +255,7 @@ void diri_os_video_seek_ms(double ms) {
     @autoreleasepool {
         if (ms < 0.0) ms = 0.0;
         if (g_vid_dur_ms > 0.0 && ms > g_vid_dur_ms) ms = g_vid_dur_ms;
-        CMTime t = p_CMTimeMakeWithSeconds(ms / 1000.0, 1000);
-        [g_vid_player seekToTime:t toleranceBefore:g_cm_time_zero toleranceAfter:g_cm_time_zero];
+        video_seek_to(ms);
     }
 }
 
@@ -204,9 +295,8 @@ bool diri_video_decode_poster(
 
     @autoreleasepool {
         if (!ensure_video_frameworks_loaded()) return false;
-        NSString *ns = [NSString stringWithUTF8String:path];
-        if (!ns || ![[NSFileManager defaultManager] fileExistsAtPath:ns]) return false;
-        NSURL *url = [NSURL fileURLWithPath:ns];
+        NSURL *url = video_url(path);
+        if (!url) return false;
         Class av_url_asset_cls = NSClassFromString(@"AVURLAsset");
         Class av_img_gen_cls = NSClassFromString(@"AVAssetImageGenerator");
         if (!av_url_asset_cls || !av_img_gen_cls) return false;
@@ -229,6 +319,8 @@ bool diri_video_decode_poster(
         }
 #pragma clang diagnostic pop
         if (!cg) return false;
+        CMTime len = asset.duration; // read with the frame above
+        if (CMTIME_IS_NUMERIC(len)) video_note_length(path, p_CMTimeGetSeconds(len) * 1000.0);
 
         CGFloat nat_w = (CGFloat)CGImageGetWidth(cg);
         CGFloat nat_h = (CGFloat)CGImageGetHeight(cg);
@@ -295,6 +387,7 @@ static void video_upload_pixel_buffer(CVPixelBufferRef pb) {
         [g_vid_tex replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:base bytesPerRow:bpr];
         g_vid_w = (float)w;
         g_vid_h = (float)h;
+        g_vid_frames++;
     }
     p_CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
 }
@@ -316,6 +409,7 @@ bool diri_os_video_poll(double *out_time_ms, double *out_dur_ms, float *out_w, f
         CMTime now = [g_vid_player currentTime];
         double cur_ms = CMTIME_IS_NUMERIC(now) ? p_CMTimeGetSeconds(now) * 1000.0 : 0.0;
         if (cur_ms < 0.0) cur_ms = 0.0;
+        if (video_seeking()) cur_ms = g_vid_seek_at;
 
         bool got_new = false;
         if (CMTIME_IS_NUMERIC(now) && [g_vid_output hasNewPixelBufferForItemTime:now]) {
@@ -344,7 +438,9 @@ bool diri_os_video_poll(double *out_time_ms, double *out_dur_ms, float *out_w, f
         if (out_w) *out_w = g_vid_w;
         if (out_h) *out_h = g_vid_h;
         if (out_playing) *out_playing = playing;
-        return got_new || playing || (g_vid_tex == nil);
+        bool seeking = video_seeking();
+        if (!seeking && g_vid_settle > 0) g_vid_settle = got_new ? 0 : g_vid_settle - 1;
+        return got_new || playing || g_vid_tex == nil || seeking || g_vid_settle > 0;
     }
 }
 
