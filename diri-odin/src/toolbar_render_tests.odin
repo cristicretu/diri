@@ -223,10 +223,16 @@ tr_tabs :: proc(t: ^testing.T, out, home: string) {
 	a.title_len = copy(a.title_buf[:], "Shell")
 	g_app.terms[0] = term_session_create(100, 30, true)
 	defer {term_session_destroy(g_app.terms[0]); g_app.terms[0] = nil}
-	for i in 0 ..< 60 do term_feed(g_app.terms[0], transmute([]u8)fmt.tprintf("\x1b[4%dm line %d \x1b[K\x1b[0m\r\n", i % 7 + 1, i))
+	files := [8]string{"cart/total.test.ts", "cart/discounts.test.ts", "checkout/address.test.ts", "checkout/payment.test.ts", "checkout/summary.test.ts", "orders/history.test.ts", "orders/refund.test.ts", "ui/button.test.ts"}
+	term_feed(g_app.terms[0], transmute([]u8)string("~/acme/web > pnpm test\r\n\r\n"))
+	for f, i in files do term_feed(g_app.terms[0], transmute([]u8)fmt.tprintf(" \x1b[32m✓\x1b[0m src/%s \x1b[90m(%d tests) %dms\x1b[0m\r\n", f, 4 + i * 3 % 7, 12 + i * 17 % 40))
+	term_feed(g_app.terms[0], transmute([]u8)string("\r\n\x1b[30;42m PASS \x1b[0m 8 files, 53 tests\r\n\r\n~/acme/web > "))
 	ids[0] = strings.clone("tr-term")
 
 	ids[1] = take(create_note_session(&g_app, 0, title_fallback = "Checkout notes", show = false))
+	if ed := app_note_for_agent(&g_app, find_agent_idx_by_id(&g_app, ids[1])); ed != nil {
+		note_doc_from_markdown(&ed.doc, "The total wraps under the button on small phones.\n\n- [x] Keep the total on one line\n- [ ] Shorten long product names\n\n## Next\n\n- Ask support how often refunds come up\n- Try the summary above the address\n")
+	}
 	ids[2] = take(create_browser_session(&g_app, 0, "", show = false))
 
 	pi := alloc_agent_at_front(&g_app)
@@ -243,7 +249,11 @@ tr_tabs :: proc(t: ^testing.T, out, home: string) {
 	repo := fmt.tprintf("%s/demo", home)
 	_ = os.make_directory_all(repo)
 	_, _ = cp_git(repo, {"init", "-q", "-b", "main"})
-	_ = os.write_entire_file(fmt.tprintf("%s/a.txt", repo), transmute([]u8)strings.repeat("one more line\n", 80, context.temp_allocator))
+	src := strings.builder_make(context.temp_allocator)
+	for w in ([10]string{"subtotal", "discount", "shipping", "tax", "tip", "credit", "refund", "deposit", "fee", "rounding"}) {
+		fmt.sbprintf(&src, "export function %s(cart: Cart): Money {{\n  const lines = cart.lines.filter((l) => l.kind === \"%s\");\n  return sum(lines.map((l) => l.amount));\n}}\n\n", w, w)
+	}
+	_ = os.write_entire_file(fmt.tprintf("%s/total.ts", repo), src.buf[:])
 	select_agent(&g_app, find_agent_idx_by_id(&g_app, "t-a"))
 	diff_view_open(&g_app, repo, false)
 	defer {
@@ -262,6 +272,8 @@ tr_tabs :: proc(t: ^testing.T, out, home: string) {
 	g_dv.dirty = true
 	ids[4] = strings.clone(DIFF_AGENT_ID)
 
+	away := [1]Event{{kind = .Mouse_Move, x = 120, y = 460}}
+	tr_frame(away[:])
 	for id, i in ids {
 		for split in ([2]bool{false, true}) {
 			g_app.splits = {}
@@ -284,11 +296,13 @@ tr_tabs :: proc(t: ^testing.T, out, home: string) {
 	g_app.splits = {}
 	g_app.dark_mode = true
 	select_agent(&g_app, find_agent_idx_by_id(&g_app, "t-a"))
+	for _ in 0 ..< 40 do tr_frame()
+	tr_png(t, out, "tab-chat-single-dark")
 	sched_page_open(&g_app, .List, "")
 	for _ in 0 ..< 40 do tr_frame()
 	tr_png(t, out, "tab-schedules-single-dark")
 	sched_page_leave(&g_app)
-	select_agent(&g_app, -1)
-	for _ in 0 ..< 40 do tr_frame()
+	start_new_chat_home(&g_app, 0)
+	for _ in 0 ..< 60 do tr_frame()
 	tr_png(t, out, "tab-home-single-dark")
 }
