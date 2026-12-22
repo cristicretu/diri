@@ -172,7 +172,7 @@ test_christmas_in_the_app :: proc(t: ^testing.T) {
 	for _ in 0 ..< 60 do xt_frame(&x)
 	hats, bows := 0, 0
 	for q in x.quads[:x.qc] do if q.kind == XM_DRESS_KIND {
-		if q.corner_radius < 0.5 do hats += 1
+		if q.u0 < 5 do hats += 1
 		else do bows += 1
 	}
 	testing.expect_value(t, hats, 1)
@@ -182,6 +182,14 @@ test_christmas_in_the_app :: proc(t: ^testing.T) {
 	xt_frame(&x)
 	xt_frame(&x)
 	testing.expect_value(t, g_xm.dress_n, 0)
+	xt_type(&x, "@src/a.odin") // still being typed: the bow is tied once, not at every letter
+	for _ in 0 ..< 60 do xt_frame(&x)
+	xt_type(&x, "x")
+	testing.expect_value(t, g_xm.dress_n, 1)
+	testing.expect(t, g_xm.dress[0].t > XM_DRESS_DUR, "not tied again")
+	field_clear(&g_app.composer_field)
+	xt_frame(&x)
+	xt_frame(&x)
 
 	// A message on its way sheds snow behind it, and more where it lands; all of it is gone in a second.
 	xm_carry(Rect{600, 300, 200, 40}, {0, -40}, false)

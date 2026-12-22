@@ -623,25 +623,25 @@ static inline float4 diri_shade(
         return float4(in.color.rgb * a2, a2);
     }
 
-    // Kind 29: what a mention wears (christmas.odin). radius = 0 a Santa hat, 1 a bow; border_width = its
-    // tilt, radians; shadow_blur = how far the hat's tip is thrown over. The quad is 22 by 22 units of
+    // Kind 29: what a mention wears (christmas.odin). uv.x = 0 a Santa hat, 10 a bow,
+    // plus how far the hat's tip is thrown over; uv.y = its tilt, radians. The quad is 22 by 22 units of
     // the drawing whatever its size, so it scales with it.
     if (in.kind > 28.5 && in.kind < 29.5) {
         float2 e = in.local_pos / in.half_size * 11.0;
-        float cs = cos(in.border_width), sn = sin(in.border_width);
+        float cs = cos(in.uv.y), sn = sin(in.uv.y);
         float2 p = float2(e.x * cs + e.y * sn, e.y * cs - e.x * sn);
         float px = max(fwidth(e.y), 0.05);
         float3 white = float3(0.97, 0.975, 0.985);
         float3 c = in.color.rgb;
         float cov = 0.0;
-        if (in.radius < 0.5) {
+        if (in.uv.x < 5.0) {
             float v = saturate((1.4 - p.y) / 7.6); // 0 at the brim, 1 at the tip
-            float mid = -(3.2 + in.shadow_blur * 2.0) * v * v; // it hangs over to the left
+            float mid = -(3.2 + in.uv.x * 2.0) * v * v; // it hangs over to the left
             float wide = 4.3 * pow(max(1.0 - v, 0.0), 0.8) + 0.35;
             float cone = max(abs(p.x - mid) - wide, max(p.y - 1.8, -6.2 - p.y)) * 0.85;
             float2 q = abs(p - float2(0.0, 2.0)) - float2(4.1, 0.35);
             float brim = length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - 1.35;
-            float pom = length(p - float2(-(3.2 + in.shadow_blur * 2.0) - 0.3, -6.0)) - 1.75;
+            float pom = length(p - float2(-(3.2 + in.uv.x * 2.0) - 0.3, -6.0)) - 1.75;
             float a_cone = saturate(0.5 - cone / px), a_brim = saturate(0.5 - brim / px), a_pom = saturate(0.5 - pom / px);
             float side = saturate((p.x - mid) / max(wide, 0.5) * 0.5 + 0.5);
             c = c * (1.08 - 0.40 * side);
@@ -670,14 +670,16 @@ static inline float4 diri_shade(
     // Kind 28: snow lying on the composer (christmas.odin), one column of it. border = how deep it is
     // before, at the start of, at the end of and after the column; radius = the box's corners;
     // border_width = where on the box the column starts; shadow_blur = the box's width; uv.x = 1 in dark
-    // themes. The quad starts 12 points above the box.
+    // themes. The quad starts 12 points above the box; on the
+    // canvas all of it is scaled, and sc says how much.
     if (in.kind > 27.5 && in.kind < 28.5) {
+        float sc = max(in.half_size.y * 2.0 - in.radius, 0.5) / 12.0, rad = in.radius / sc, wide = in.shadow_blur / sc;
         float xl = in.local_pos.x + in.half_size.x, t = xl / (in.half_size.x * 2.0);
-        float X = in.border_width + xl, y = in.local_pos.y + in.half_size.y - 12.0;
+        float X = (in.border_width + xl) / sc, y = (in.local_pos.y + in.half_size.y) / sc - 12.0;
         float4 q = in.border_color;
         float h = max(0.5 * (2.0 * q.y + (q.z - q.x) * t + (2.0 * q.x - 5.0 * q.y + 4.0 * q.z - q.w) * t * t + (3.0 * q.y - q.x - 3.0 * q.z + q.w) * t * t * t), 0.0);
-        float edge = in.radius - min(min(X, in.shadow_blur - X), in.radius);
-        float base = in.radius - sqrt(max(in.radius * in.radius - edge * edge, 0.0)); // the box's own top edge
+        float edge = rad - min(min(X, wide - X), rad);
+        float base = rad - sqrt(max(rad * rad - edge * edge, 0.0)); // the box's own top edge
         float some = saturate(h * 0.5);
         float top = h + ((face_noise(float2(X * 0.55, 3.0)) - 0.5) * 1.5 + (face_noise(float2(X * 0.16, 9.0)) - 0.5) * 1.8) * some;
         float hang = (0.7 + 2.2 * face_noise(float2(X * 0.13, 21.0))) * some; // over the edge, unevenly

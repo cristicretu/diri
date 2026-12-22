@@ -562,20 +562,20 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
     // what a mention wears (shader.metal, kind 29)
     if (kind > 28.5 && kind < 29.5) {
         float2 e = local / half_size * 11.0;
-        float cs = cos(shape.y), sn = sin(shape.y);
+        float cs = cos(uv.y), sn = sin(uv.y);
         float2 p = float2(e.x * cs + e.y * sn, e.y * cs - e.x * sn);
         float px = max(fwidth(e.y), 0.05);
         float3 white = float3(0.97, 0.975, 0.985);
         float3 c = color.rgb;
         float sc = 0.0;
-        if (shape.x < 0.5) {
+        if (uv.x < 5.0) {
             float v = saturate((1.4 - p.y) / 7.6); // 0 at the brim, 1 at the tip
-            float mid = -(3.2 + shape.z * 2.0) * v * v; // it hangs over to the left
+            float mid = -(3.2 + uv.x * 2.0) * v * v; // it hangs over to the left
             float wide = 4.3 * pow(max(1.0 - v, 0.0), 0.8) + 0.35;
             float cone = max(abs(p.x - mid) - wide, max(p.y - 1.8, -6.2 - p.y)) * 0.85;
             float2 q = abs(p - float2(0.0, 2.0)) - float2(4.1, 0.35);
             float brim = length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - 1.35;
-            float pom = length(p - float2(-(3.2 + shape.z * 2.0) - 0.3, -6.0)) - 1.75;
+            float pom = length(p - float2(-(3.2 + uv.x * 2.0) - 0.3, -6.0)) - 1.75;
             float a_cone = saturate(0.5 - cone / px), a_brim = saturate(0.5 - brim / px), a_pom = saturate(0.5 - pom / px);
             float side = saturate((p.x - mid) / max(wide, 0.5) * 0.5 + 0.5);
             c = c * (1.08 - 0.40 * side);
@@ -601,16 +601,17 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         return float4(saturate(c) * a, a);
     }
     if (kind > 27.5 && kind < 28.5) { // snow on the composer (shader.metal, kind 28)
+        float k0 = max(half_size.y * 2.0 - shape.x, 0.5) / 12.0, rad = shape.x / k0, wide = shape.z / k0;
         float xl = local.x + half_size.x, t = xl / (half_size.x * 2.0);
-        float X = shape.y + xl, y = local.y + half_size.y - 12.0;
+        float X = (shape.y + xl) / k0, y = (local.y + half_size.y) / k0 - 12.0;
         float4 q = border;
         float h = max(0.5 * (2.0 * q.y + (q.z - q.x) * t + (2.0 * q.x - 5.0 * q.y + 4.0 * q.z - q.w) * t * t + (3.0 * q.y - q.x - 3.0 * q.z + q.w) * t * t * t), 0.0);
-        float edge = shape.x - min(min(X, shape.z - X), shape.x);
-        float base = shape.x - sqrt(max(shape.x * shape.x - edge * edge, 0.0)); // the box's own top edge
+        float edge = rad - min(min(X, wide - X), rad);
+        float base = rad - sqrt(max(rad * rad - edge * edge, 0.0)); // the box's own top edge
         float some = saturate(h * 0.5);
         float top = h + ((face_noise(float2(X * 0.55, 3.0)) - 0.5) * 1.5 + (face_noise(float2(X * 0.16, 9.0)) - 0.5) * 1.8) * some;
         float hang = (0.7 + 2.2 * face_noise(float2(X * 0.13, 21.0))) * some; // over the edge, unevenly
-        float px = max(fwidth(local.y), 0.25);
+        float px = max(fwidth(local.y) / k0, 0.25);
         float sc = saturate((y - base + top) / px + 0.5) * saturate((base + hang - y) / px + 0.5) * saturate(h * 2.0);
         if (sc < 0.004) return none;
         float k = saturate((y - base + top) / max(top + hang, 1.0)); // 0 its top, 1 its underside

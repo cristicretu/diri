@@ -309,7 +309,7 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	if !m.follow && reveal < 0.999 && g_hs.rec_quads == dl.quads && g_hs.rec_hi <= dl.count {
 		for &q in dl.quads[g_hs.rec_lo:g_hs.rec_hi] {
 			q.a *= reveal
-			q.border_a *= reveal
+			if q.kind != XM_KIND do q.border_a *= reveal // the snow's depth, there (christmas.odin)
 		}
 	}
 	// The home, as it was in the frame Enter was pressed, fading.
@@ -320,7 +320,7 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 			if dl.count >= dl.cap do break
 			g := q
 			g.a *= ga
-			g.border_a *= ga
+			if g.kind != XM_KIND do g.border_a *= ga
 			dl.quads[dl.count] = g
 			dl.count += 1
 		}

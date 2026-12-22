@@ -78,7 +78,8 @@ Xm_Fall :: struct { // a bulb off the string
 
 @(private = "file")
 Xm_Dress :: struct { // a mention in the composer that has its hat or bow
-	key:  u64,
+	key:  u64, // its words, and where it starts: it is the same one while either stays
+	pos:  int,
 	t:    f32,
 	seen: bool,
 }
@@ -622,22 +623,22 @@ xm_air :: proc(dl: ^Draw_List, th: ^Theme, dt: f32) {
 XM_HAT_TILT :: f32(-0.42)
 
 // Over a mention's pill: a hat for who, a ribbon for what. `fresh`: in the composer, where it is put
-// on; a sent message already has it. `label`: the mention's own words.
-xm_dress :: proc(dl: ^Draw_List, kind: Mention_Kind, label: string, pill: Rect, fresh: bool, th: ^Theme) {
+// on; a sent message already has it. `label`: the mention's own words, from byte `pos` of the text.
+xm_dress :: proc(dl: ^Draw_List, kind: Mention_Kind, label: string, pos: int, pill: Rect, fresh: bool, th: ^Theme) {
 	if kind == .Command || !xm_on() do return
 	g := &g_xm
 	t: f32 = 9
 	if fresh && !g_marks_still {
 		key := ca_mark_key_for(label)
 		d: ^Xm_Dress
-		for &e in g.dress[:g.dress_n] do if e.key == key do d = &e
+		for &e in g.dress[:g.dress_n] do if !e.seen && (e.key == key || e.pos == pos) do d = &e
 		if d == nil && g.dress_n < len(g.dress) {
 			d = &g.dress[g.dress_n]
 			d^ = {key = key}
 			g.dress_n += 1
 		}
 		if d != nil {
-			d.seen = true
+			d.seen, d.key, d.pos = true, key, pos
 			t = d.t
 		}
 	}
@@ -654,7 +655,9 @@ xm_dress :: proc(dl: ^Draw_List, kind: Mention_Kind, label: string, pill: Rect, 
 	put :: proc(dl: ^Draw_List, c: [2]f32, size, shape, tilt, flop: f32, col: Color) {
 		draw_push(dl, Quad{
 			x = c.x - size * 0.5, y = c.y - size * 0.5, w = size, h = size, r = col[0], g = col[1], b = col[2], a = col[3],
-			corner_radius = shape, border_width = tilt, shadow_blur = flop, kind = XM_DRESS_KIND,
+			kind = XM_DRESS_KIND,
+			// In the uv, which nothing scales: a radius shrinks on the canvas.
+			u0 = shape * 10 + flop, u1 = shape * 10 + flop, v0 = tilt, v1 = tilt,
 		})
 	}
 	red := th.dark ? Color{0.90, 0.22, 0.22, 1} : Color{0.84, 0.15, 0.17, 1}
@@ -702,7 +705,7 @@ xm_frame_end :: proc(home: bool, dt: f32) -> bool {
 	dn := 0
 	for d in g.dress[:g.dress_n] do if d.seen {
 		if d.t < XM_DRESS_DUR do g.busy = true
-		g.dress[dn] = {key = d.key, t = min(d.t + min(dt, 0.05), 9)}
+		g.dress[dn] = {key = d.key, pos = d.pos, t = min(d.t + min(dt, 0.05), 9)}
 		dn += 1
 	}
 	g.dress_n = dn

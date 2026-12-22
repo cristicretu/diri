@@ -7761,7 +7761,7 @@ app_frame :: proc "c" (
 			composer_footer_draw(&dl, &g_app, drawn_mode_r, comp_r, active_live, is_home, cur_model.provider, &th, mx, my, blocked) // composer_footer.odin
 			home_send_mark_hi(&dl, is_home && active_si < 0)
 			if !cgo_loose() { // christmas.odin
-				bare := !is_home && active_live != nil && comp_r.y - (chat_vp.y + chat_vp.h) > 16
+				bare := canvas_live_is_small() || !is_home && active_live != nil && comp_r.y - (chat_vp.y + chat_vp.h) > 16
 				xm_composer(&dl, composer_geom(comp_r, g_app.size_tier, 0).box, COMPOSER_RADIUS, out_ime_rect != nil ? out_ime_rect[0] : 0, g_app.composer_field.len, xm_whose(&g_app), bare, blocked ? -1 : mx, my, &th, dt)
 			}
 			if comp_pane_vis {
