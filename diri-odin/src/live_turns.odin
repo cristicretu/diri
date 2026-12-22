@@ -419,7 +419,7 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 	l.await_suggestion = false
 	delete(l.suggestion)
 	l.suggestion = ""
-	fam_turn_started(th, turn_by)
+	fam_turn_started(th, turn_by, keep_report = was_busy)
 	m.idx = daemon_append_turn(d, th, spec, prompt, cwd, atts, prompt_at < 0 ? fam_from_mention(th, by) : {}, false, prompt_at)
 	th.running = true
 	l.idle = false
@@ -437,6 +437,7 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 @(private = "file")
 live_point_at :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, idx: int) {
 	now := diri_now_unix()
+	fam_turn_report_clear(th)
 	job.live.await_suggestion = false
 	delete(job.live.suggestion)
 	job.live.suggestion = ""
@@ -645,6 +646,7 @@ live_settle :: proc(d: ^Daemon, job: ^Daemon_Job, next_is_new: bool) {
 	_ = daemon_notify_completion_on_finish(d, th.id, job.stopped_by_user, job.exit_code)
 	th = daemon_deliver_to_parent(d, job)
 	fam_turn_finished(d, th, job)
+	fam_turn_report_clear(th)
 	th.relay_check = true // group_chat.odin
 	if job.failed do auto_resume_on_finish(th, job, th.updated_at) // the connection went; auto_resume.odin
 	l.drain = len(th.queued) > 0 && !job.stopped_by_user && th.limit.resume_at == 0 && !auto_resume_holds_queue(th, job)

@@ -118,7 +118,8 @@ group_settle_child_turn :: proc(s: ^Store_State, child_id: string, text: string,
 	// An agent tagged it: that agent gets the reply, or the failure. The person's own tags only show.
 	// Words from the person went into work its parent gave it: what came of that is still the parent's.
 	asked := m.mention.reply_to_sender != "You" || (m.mention.direct && s.threads[ci].turn_by == s.threads[ci].parent_id)
-	m.mention.relay = asked && (len(strings.trim_space(text)) > 0 || len(err) > 0)
+	reported := fam_turn_reported(&s.threads[ci], s.threads[ci].parent_id)
+	m.mention.relay = asked && !reported && (len(strings.trim_space(text)) > 0 || len(err) > 0)
 	s.threads[pi].updated_at = diri_now_unix()
 	return true
 }
