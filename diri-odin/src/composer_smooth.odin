@@ -55,10 +55,7 @@ Composer_Smooth :: struct {
 	target_x:           f32,
 	target_y:           f32,
 
-	// Smooth blink wake dedup (mirrors Caret_Blink.wake_at).
-	pending_wake:       f64,
-	blink_wake_at:      f64,
-	blink_wakes:        int,
+	pending_wake:       f64, // the blink's next step (0 = none)
 
 	// Visual scroll offset for caret-triggered vertical jumps (> 8 lines).
 	scroll_live:        bool,
@@ -244,7 +241,9 @@ composer_smooth_draw_caret :: proc(
 	}
 
 	gliding := false
-	if !g_cs.caret_live || snap_caret {
+	// A position that isn't a number never glides back to one.
+	lost := !(abs(g_cs.cur_x) < 1e6 && abs(g_cs.cur_y) < 1e6)
+	if !g_cs.caret_live || snap_caret || lost {
 		g_cs.cur_x = target_local_x
 		g_cs.cur_y = target_local_y
 		g_cs.target_x = target_local_x
@@ -299,34 +298,19 @@ composer_smooth_draw_caret :: proc(
 // Called at the end of app_frame. Schedules a single wake for the next smooth blink
 // ramp when holding steady, resets transient state if the composer was not drawn,
 // and returns true while 120 Hz frames are needed (gliding or blink ramp).
-composer_smooth_frame_end_in :: proc(now: f64, real_now: f64 = 0) -> (wants_120hz: bool, wake_delay_sec: f64, request_wake: bool) {
-	if !g_cs.seen_caret {
-		g_cs.caret_live = false
-		g_cs.blink_wake_at = 0
-	}
+composer_smooth_frame_end_in :: proc(now: f64) -> (wants_120hz: bool, wake_delay_sec: f64, request_wake: bool) {
+	if !g_cs.seen_caret do g_cs.caret_live = false
 	if !g_cs.seen_text {
 		g_cs.text_live = false
 		g_cs.scroll_live = false
 	}
-	if g_cs.any_anim {
-		g_cs.blink_wake_at = 0
-		return true, -1, false
-	}
-	if g_cs.pending_wake > 0 {
-		wake_delay_sec = max(0.001, g_cs.pending_wake - now)
-		if g_cs.blink_wake_at != g_cs.pending_wake || real_now >= g_cs.pending_wake {
-			g_cs.blink_wake_at = g_cs.pending_wake
-			g_cs.blink_wakes += 1
-			return false, wake_delay_sec, true
-		}
-		return false, wake_delay_sec, false
-	}
-	g_cs.blink_wake_at = 0
+	if g_cs.any_anim do return true, -1, false
+	if g_cs.pending_wake > 0 do return false, max(0.001, g_cs.pending_wake - now), true // every frame asks: caret_frame_end_in
 	return false, -1, false
 }
 
 composer_smooth_frame_end :: proc() -> bool {
-	wants, delay, req := composer_smooth_frame_end_in(g_caret.now, diri_os_media_time())
+	wants, delay, req := composer_smooth_frame_end_in(g_caret.now)
 	if req {
 		diri_os_request_render_after(delay * 1000.0)
 	}

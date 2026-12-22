@@ -56,6 +56,7 @@ Composer_Quotes :: struct {
 	hold_y: f32,
 	hold_caret: bool, // and the caret in view, as it was
 	caret_seen: bool, // the caret's line is in view
+	view:       [2]f32, // the size of the text's view when that was so
 }
 
 g_cq: Composer_Quotes
