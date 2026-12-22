@@ -109,9 +109,13 @@ t3_open :: proc(dir, scratch: string) -> (out: T3_Db, ok: bool) {
 	path, out.kind = t3_db_path(dir)
 	if len(path) == 0 do return
 	ro := c.int(SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX)
-	if out.db = t3_try(strings.clone_to_cstring(path, context.temp_allocator), ro); out.db != nil do return out, true
-	// While T3 Code is closed there is no shared-memory file, and a read-only connection may not make
-	// one. With nothing left in the log, the file alone is all of it.
+	// While T3 Code is closed there is no shared-memory file. Apple's SQLite won't open the file
+	// read-only then; the one on Linux and Windows does, and leaves a new -wal and -shm beside T3
+	// Code's file. So the plain way is only for when T3 Code has it open, or it keeps no log.
+	if os.exists(fmt.tprintf("%s-shm", path)) || !t3_is_wal(path) {
+		if out.db = t3_try(strings.clone_to_cstring(path, context.temp_allocator), ro); out.db != nil do return out, true
+	}
+	// With nothing left in the log, the file alone is all of it.
 	wal := fmt.tprintf("%s-wal", path)
 	fi, err := os.stat(wal, context.temp_allocator)
 	if err != nil || fi.size == 0 {
@@ -134,6 +138,17 @@ t3_open :: proc(dir, scratch: string) -> (out: T3_Db, ok: bool) {
 		out.temp = ""
 	}
 	return out, out.db != nil
+}
+
+// The file's header says it keeps a log (write-ahead): bytes 18 and 19 are 2.
+@(private = "file")
+t3_is_wal :: proc(path: string) -> bool {
+	f, err := os.open(path)
+	if err != nil do return false
+	defer os.close(f)
+	head: [20]u8
+	n, _ := os.read(f, head[:])
+	return n == len(head) && head[18] == 2 && head[19] == 2
 }
 
 @(private = "file")

@@ -428,8 +428,10 @@ test_claude_modes_picker_frames :: proc(t: ^testing.T) {
 			_ = diri_os_headless_render_png(strings.clone_to_cstring(fmt.tprintf("%s/narrow-%.0f.png", g_sc.png, size.x), context.temp_allocator), g_sc.qc, size.x, size.y, &bg[0])
 		}
 		if size.x == 640 {
-			// Turned off there, neither word goes from under the pointer.
-			u := model_line_mode_rect(.Ultracode)
+			// Turned off there, neither word goes from under the pointer. Whether Fast is beside it at
+			// all depends on the window's chrome: the chat runs to the edges off the Mac, and there the
+			// level's word still fits with Ultracode alone.
+			u, f := model_line_mode_rect(.Ultracode), model_line_mode_rect(.Fast)
 			x, y := u.x + u.w * 0.5, u.y + u.h * 0.5
 			for e in ([3]Event{{kind = .Mouse_Move, x = x, y = y}, {kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)}, {kind = .Mouse_Up, x = x, y = y}}) {
 				ev := e
@@ -439,7 +441,7 @@ test_claude_modes_picker_frames :: proc(t: ^testing.T) {
 			th = app_active_store_thread(&g_app)
 			testing.expect_value(t, th.claude_modes, Claude_Modes{})
 			testing.expect_value(t, model_line_mode_rect(.Ultracode), u)
-			testing.expect(t, model_line_mode_rect(.Fast).w > 0, "Fast stays beside it")
+			testing.expect_value(t, model_line_mode_rect(.Fast), f)
 			th.claude_modes = {.Ultracode}
 		}
 		g_app.beh.overlay_count = 0
