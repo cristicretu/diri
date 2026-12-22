@@ -61,6 +61,7 @@ foreign plugin_lib {
 	diri_qjs_too_long :: proc(vm: ^Diri_Qjs) -> b32 ---
 	diri_plugin_lock_down :: proc() -> i32 ---
 	diri_plugin_cpu_limit :: proc(ms: u32) ---
+	diri_plugin_cpu_ns :: proc() -> u64 --- // of this thread
 }
 
 @(private = "file")

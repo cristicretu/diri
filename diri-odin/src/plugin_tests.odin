@@ -12,6 +12,7 @@ import "core:strings"
 import "core:sync"
 import "core:testing"
 import "core:time"
+import posix "../sysport/posix"
 
 when ODIN_TEST {
 	// This binary stands in for Diri, so it is also what a plugin's process is started from.
@@ -237,6 +238,14 @@ probe :: proc(what: string) -> int {
 	case "connect":
 		_, err := net.dial_tcp(net.Endpoint{net.IP4_Loopback, 1})
 		return err == net.Dial_Error.Refused ? 0 : 1 // by whoever is there, not by the system
+	case "early", "late": // the system says that time is up long before it is
+		diri_plugin_cpu_limit(what == "early" ? 60_000 : 100)
+		when ODIN_OS != .Windows {
+			soon := posix.itimerval{it_value = {tv_usec = 1000}}
+			posix.setitimer(.PROF, &soon, nil)
+		}
+		for end := diri_plugin_cpu_ns() + (what == "early" ? 50 : 5000) * 1_000_000; diri_plugin_cpu_ns() < end; {}
+		return 0
 	}
 	return 2
 }
@@ -260,6 +269,8 @@ test_plugin_process_is_closed_off :: proc(t: ^testing.T) {
 		for what in ([]string{"read", "connect"}) do testing.expectf(t, run(what, dir) != 0, "a plugin's process can %s", what)
 	}
 	testing.expect(t, !os.exists(pjoin(dir, "probe")))
+	testing.expect_value(t, run("early", dir), 0)
+	testing.expect_value(t, run("late", dir), PLUGIN_EXIT_TOO_LONG)
 	free_all(context.temp_allocator)
 }
 
@@ -671,10 +682,10 @@ test_plugin_clicks_and_typing :: proc(t: ^testing.T) {
 
 	// One click, one thing done outside the plugin.
 	click(&b, at(inst, 40, 34))
-	has(&b, t, inst, `"first":"opened"`)
-	testing.expect_value(t, app_active_thread_id(&g_app), "th-2")
+	testing.expect(t, frames_until(&b, inst, proc(_: ^Plugin_Instance) -> bool {return app_active_thread_id(&g_app) == "th-2"}), "the chat opens")
 	settle(&b, 100)
-	select_agent(&g_app, plugin_find_agent_by_plugin_id(&g_app, "clicks")) // it says so in its next frame
+	select_agent(&g_app, plugin_find_agent_by_plugin_id(&g_app, "clicks")) // out of view it says nothing new
+	has(&b, t, inst, `"first":"opened"`)
 	has(&b, t, inst, `"second":"this only works right after a click in the plugin"`)
 }
 
@@ -773,7 +784,9 @@ test_plugins_that_come_with_diri :: proc(t: ^testing.T) {
 		click(&b, field)
 		type_text(&b, task)
 		frame(&b, Event{kind = .Key_Down, key = .Enter})
-		settle(&b)
+		@(static) s_task: string
+		s_task = task
+		testing.expect(t, frames_until(&b, agenda, proc(inst: ^Plugin_Instance) -> bool {return drawn(inst, s_task)}), task)
 	}
 	row, seen := find_op(agenda, .Row, "from th-1")
 	testing.expect(t, seen)

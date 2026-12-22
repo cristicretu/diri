@@ -95,6 +95,7 @@ int32_t diri_plugin_lock_down(void) {
 
 #else
 
+#include <errno.h>
 #include <signal.h>
 #include <string.h>
 #include <sys/resource.h>
@@ -108,21 +109,46 @@ uint64_t diri_plugin_cpu_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
-static void too_long(int sig) {
+static uint64_t limit_at; // atomic: the processor time this process may have used by then, in ns; 0: no limit
+
+static uint64_t process_cpu_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void signal_in(uint64_t ns) { // 0: not at all
+    uint64_t us = ns ? ns / 1000 + 1 : 0;
+    struct itimerval t = {{0, 0}, {(time_t)(us / 1000000), (suseconds_t)(us % 1000000)}};
+    setitimer(ITIMER_PROF, &t, NULL);
+}
+
+// The signal can come early: macOS also sends it when one thread turns the timer off while another is
+// being charged for its time. So what was really used decides, and the timer is set again for the rest.
+static void time_is_up(int sig) {
     (void)sig;
-    _exit(EXIT_TOO_LONG);
+    int err = errno;
+    uint64_t at = __atomic_load_n(&limit_at, __ATOMIC_SEQ_CST);
+    if (at) {
+        uint64_t now = process_cpu_ns();
+        if (now >= at) _exit(EXIT_TOO_LONG);
+        signal_in(at - now);
+    }
+    errno = err;
 }
 
 // The system counts processor time, not the clock: a Mac that slept through a frame didn't take long.
 void diri_plugin_cpu_limit(uint32_t ms) {
-    struct itimerval t = {{0, 0}, {ms / 1000, (ms % 1000) * 1000}};
-    setitimer(ITIMER_PROF, &t, NULL);
+    uint64_t ns = (uint64_t)ms * 1000000ull;
+    __atomic_store_n(&limit_at, ms ? process_cpu_ns() + ns : 0, __ATOMIC_SEQ_CST);
+    signal_in(ns);
 }
 
 static void quiet_exit(void) {
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
-    sa.sa_handler = too_long;
+    sa.sa_handler = time_is_up;
+    sa.sa_flags = SA_RESTART;
     sigaction(SIGPROF, &sa, NULL);
     struct rlimit none = {0, 0};
     setrlimit(RLIMIT_CORE, &none);
