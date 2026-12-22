@@ -8,8 +8,9 @@ import "core:strings"
 // ── Reasoning effort ────────────────────────────────────────────────────────
 // The levels each model supports come from its CLI (Claude `initialize`, Codex
 // models_cache.json, agy effort-suffixed model variants); nothing is assumed. `Default`
-// sends no effort, so the CLI uses its own setting. The composer keeps a choice per model; a model
-// never given one follows its provider's (Settings › Agents). A level a model lacks runs at Default.
+// sends no effort, so the CLI uses its own setting. A chat keeps its own (chat_effort.odin). For new
+// chats the home composer keeps a choice per model; a model never given one follows its provider's
+// (Settings › Agents). A level a model lacks runs at Default.
 
 Effort_Level :: enum u8 {
 	Default,
@@ -58,6 +59,11 @@ effort_wire :: proc(e: Effort_Level) -> string {
 	return ""
 }
 
+// The same, with a word for Default: where it has to be told from no level at all.
+effort_key :: proc(e: Effort_Level) -> string {
+	return e == .Default ? "default" : effort_wire(e)
+}
+
 effort_label :: proc(e: Effort_Level) -> string {
 	switch e {
 	case .Default: return "Default"
@@ -93,7 +99,7 @@ effort_options :: proc(spec: Model_Spec, out: ^[16]Effort_Level) -> int {
 	return n
 }
 
-// ── Composer choice (main thread), persisted in ~/.diri-odin/effort.json ────
+// ── What new chats start with (main thread), persisted in ~/.diri-odin/effort.json ────
 
 EFFORT_MODELS_CAP :: 64 // the oldest choice goes first
 
@@ -183,7 +189,7 @@ effort_encode :: proc() -> string {
 			strings.write_string(&sb, i == 0 ? `{"id":` : `,{"id":`)
 			json_write_str(&sb, string(m.id[:m.n]))
 			strings.write_string(&sb, `,"level":`)
-			json_write_str(&sb, m.level == .Default ? "default" : effort_wire(m.level))
+			json_write_str(&sb, effort_key(m.level))
 			strings.write_byte(&sb, '}')
 		}
 		strings.write_byte(&sb, ']')
@@ -253,7 +259,7 @@ effort_selected :: proc(p: Agent_Provider) -> Effort_Level {
 	return g_effort_sel[p]
 }
 
-// The tier id `p` runs at, "" = standard (codex_modes.odin).
+// The tier id new chats with `p` start at, "" = never picked (codex_modes.odin).
 speed_selected :: proc(p: Agent_Provider) -> string {
 	effort_load()
 	return string(g_speed_sel[p].id[:g_speed_sel[p].n])
@@ -266,7 +272,8 @@ speed_select :: proc(p: Agent_Provider, id: string) {
 	effort_save()
 }
 
-// Settings, or an agent changing its defaults: every model of `p` follows it from now on.
+// Settings, or an agent changing its defaults: every new chat with a model of `p`
+// follows it from now on.
 effort_select :: proc(p: Agent_Provider, e: Effort_Level) {
 	effort_load()
 	changed := g_effort_sel[p] != e
@@ -280,7 +287,7 @@ effort_select :: proc(p: Agent_Provider, e: Effort_Level) {
 	if changed do effort_save()
 }
 
-// The level for this model alone (the picker, the shortcuts, the phone).
+// The level new chats with this model start at (the home composer's picker and shortcuts).
 effort_choose :: proc(spec: Model_Spec, e: Effort_Level) {
 	effort_load()
 	if i := effort_model_at(spec.id); i >= 0 && g_effort_models[i].level == e do return
@@ -288,11 +295,16 @@ effort_choose :: proc(spec: Model_Spec, e: Effort_Level) {
 	effort_save()
 }
 
-// The level a send with `spec` uses: its own choice, else its provider's, when it supports it.
-effort_for_spec :: proc(spec: Model_Spec) -> Effort_Level {
+// The model's own choice, else its provider's, whether or not the model supports it.
+effort_remembered :: proc(spec: Model_Spec) -> Effort_Level {
 	e := effort_selected(spec.provider)
 	if i := effort_model_at(spec.id); i >= 0 do e = g_effort_models[i].level
-	return e in spec.efforts ? e : .Default
+	return e
+}
+
+// The level a new chat with `spec` runs at.
+effort_for_spec :: proc(spec: Model_Spec) -> Effort_Level {
+	return effort_clamp(spec, effort_remembered(spec))
 }
 
 // Clamps a requested level to what the model supports (daemon side).
@@ -307,20 +319,20 @@ effort_usage_note :: proc(spec: Model_Spec, e: Effort_Level) -> string {
 
 // Composer trigger text: the model name, then its level and its speed when they aren't the standard
 // ones, in the order the picker says them.
-model_trigger_label :: proc(spec: Model_Spec) -> string {
+model_trigger_label :: proc(spec: Model_Spec, th: ^Store_Thread) -> string {
 	label := spec.label
-	if e := effort_for_spec(spec); e != .Default && e != spec.default_effort do label = fmt.tprintf("%s · %s", label, effort_label(e))
-	if t, fast := speed_for_spec(spec); fast do label = fmt.tprintf("%s · %s", label, t.name) // codex_modes.odin
+	if e := chat_effort(th, spec); e != .Default && e != spec.default_effort do label = fmt.tprintf("%s · %s", label, effort_label(e))
+	if t, fast := speed_for_spec(spec, th); fast do label = fmt.tprintf("%s · %s", label, t.name) // codex_modes.odin
 	return label
 }
 
 // Steps reasoning effort down (dir < 0) or up (dir > 0) through the levels `spec` supports.
 // Returns changed = false when the model supports no effort levels or is already at the end.
-effort_step :: proc(spec: Model_Spec, dir: int) -> (next: Effort_Level, changed: bool) {
+effort_step :: proc(app: ^App_State, spec: Model_Spec, dir: int) -> (next: Effort_Level, changed: bool) {
 	opts: [16]Effort_Level
 	n := effort_options(spec, &opts)
 	if n <= 1 || dir == 0 do return .Default, false
-	cur := effort_for_spec(spec)
+	cur := effort_current(app, spec)
 	if cur == .Default && spec.default_effort != .Default {
 		cur = spec.default_effort
 	}
@@ -334,7 +346,7 @@ effort_step :: proc(spec: Model_Spec, dir: int) -> (next: Effort_Level, changed:
 	step := dir > 0 ? 1 : -1
 	ni := clamp(idx + step, 0, n - 1)
 	if ni == idx do return opts[idx], false
-	effort_choose(spec, opts[ni])
+	effort_pick(app, spec, opts[ni])
 	return opts[ni], true
 }
 

@@ -48,6 +48,7 @@ Provisional_Send :: struct {
 	cwd:          string,
 	attachments:  [dynamic]string,
 	effort:       Effort_Level,
+	efforts:      string, // as the chat's own (chat_effort.odin)
 	phase:        Provisional_Phase,
 	created_unix: i64,
 	sent_at:      time.Tick,
@@ -60,6 +61,7 @@ Provisional_Send :: struct {
 	code_mode:    bool,      // the picker's Code Mode pick, sent with the first prompt (code_mode.odin)
 	claude_modes: Claude_Modes, // its Ultracode and Fast picks (claude_modes.odin)
 	codex_persistent: bool,  // the picker's Persistent pick, likewise (codex_modes.odin)
+	speed:        string,    // and its speed
 	wt_failed:    bool,      // its worktree couldn't be made; the next try makes it first
 	wt_base:      string,    // the branch that worktree starts from
 	wt_why:       string,    // git's reason
@@ -101,6 +103,8 @@ si_destroy :: proc(p: ^Provisional_Send) {
 	delete(p.id)
 	delete(p.real_id)
 	delete(p.model_id)
+	delete(p.efforts)
+	delete(p.speed)
 	delete(p.prompt)
 	delete(p.cwd)
 	for a in p.attachments do delete(a)
@@ -134,6 +138,7 @@ si_make_thread :: proc(p: ^Provisional_Send) -> Store_Thread {
 		title      = clean_provisional_title(p.prompt, context.allocator),
 		cwd        = strings.clone(p.cwd),
 		model_id   = strings.clone(p.model_id),
+		efforts    = strings.clone(p.efforts),
 		running    = !failed,
 		last_error = strings.clone(failed && !p.error_dismissed ? si_error(p) : ""),
 		updated_at = p.created_unix,
@@ -144,6 +149,7 @@ si_make_thread :: proc(p: ^Provisional_Send) -> Store_Thread {
 		code_mode  = p.code_mode,
 		claude_modes = p.claude_modes,
 		codex_persistent = p.codex_persistent,
+		speed      = strings.clone(p.speed),
 	}
 	um := Store_Message{from_user = true, model_id = strings.clone(p.model_id), text = strings.clone(p.prompt)}
 	for a in p.attachments do append(&um.attachments, strings.clone(a))
@@ -215,7 +221,7 @@ si_dispatch :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
 	}
 	ok := daemon_client_connected(c) && daemon_client_send_prompt(c, p.id, p.group, p.model_id, p.prompt, p.cwd, p.attachments[:], nil, p.effort, p.remote, p.jid)
 	if ok {
-		for f, fi in p.followups do _ = daemon_client_send_prompt(c, p.id, p.group, p.model_id, f, p.cwd, msg_id = fi < len(p.followup_jids) ? p.followup_jids[fi] : "")
+		for f, fi in p.followups do _ = daemon_client_send_prompt(c, p.id, p.group, p.model_id, f, p.cwd, effort = p.effort, msg_id = fi < len(p.followup_jids) ? p.followup_jids[fi] : "")
 		for f in p.followups do delete(f)
 		clear(&p.followups)
 		for f in p.followup_jids do delete(f)
@@ -244,8 +250,10 @@ send_instant_begin :: proc(c: ^Daemon_Client, group: int, model_id, prompt, cwd:
 		code_mode    = g_code_mode_draft, // code_mode.odin
 		claude_modes = g_claude_modes_draft,
 		codex_persistent = g_codex_persistent_draft, // codex_modes.odin
+		speed        = model_spec_by_id(model_id).provider == .Codex ? strings.clone(chat_speed(nil)) : "",
 	}
 	g_claude_modes_draft = {} // for that chat only
+	chat_effort_put(&p.efforts, model_spec_by_id(model_id).id, effort)
 	for a in attachments do append(&p.attachments, strings.clone(a))
 	// On disk at Enter, before the session shows or the daemon hears of it (thread_journal.odin).
 	p.jid = journal_new_jid()

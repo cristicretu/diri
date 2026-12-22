@@ -135,7 +135,7 @@ picker_sel_id :: proc() -> string {
 @(private = "file")
 picker_cur_effort :: proc(spec: Model_Spec) -> Effort_Level {
 	if g_picker.scoped do return effort_clamp(spec, g_picker.local_effort)
-	return effort_for_spec(spec)
+	return effort_current(&g_app, spec)
 }
 
 @(private = "file")
@@ -143,7 +143,7 @@ picker_apply_effort :: proc(spec: Model_Spec, e: Effort_Level) {
 	if g_picker.scoped {
 		g_picker.local_effort = e
 	} else {
-		effort_choose(spec, e)
+		effort_pick(&g_app, spec, e)
 	}
 }
 

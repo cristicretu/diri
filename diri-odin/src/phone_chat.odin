@@ -838,7 +838,7 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 		sb := op_open("send", q.tid)
 		fmt.sbprintf(&sb, `,"group_idx":%d`, th.group_idx)
 		op_str(&sb, "model_id", th.model_id)
-		op_str(&sb, "effort", effort_wire(phone_effort(spec)))
+		op_str(&sb, "effort", effort_key(phone_effort(th, spec)))
 		op_str(&sb, "cwd", th.cwd)
 		op_str(&sb, "prompt", q.text)
 		op_str(&sb, "mode", len(q.mode) > 0 ? q.mode : "auto")
@@ -908,14 +908,12 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 		}
 		if len(q.effort) > 0 {
 			spec := model_spec_by_id(target)
-			effort_reload() // the app may have written it since
-			if q.effort == "default" {
-				effort_choose(spec, .Default)
-			} else if e, ok_e := effort_parse(q.effort); ok_e {
-				effort_choose(spec, effort_clamp(spec, e))
-			} else {
-				return
-			}
+			e, ok_e := effort_parse(q.effort)
+			if !ok_e && q.effort != "default" do return
+			sb := op_open("set_thread_effort", q.tid) // chat_effort.odin
+			op_str(&sb, "model_id", spec.id)
+			op_str(&sb, "level", effort_key(effort_clamp(spec, e)))
+			op_run(d, &sb)
 			phone_notify(.Chat, q.tid)
 			phone_notify(.Events)
 		}
@@ -931,7 +929,7 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 			sb := op_open("send", q.tid)
 			fmt.sbprintf(&sb, `,"group_idx":%d`, th.group_idx)
 			op_str(&sb, "model_id", th.model_id)
-			op_str(&sb, "effort", effort_wire(phone_effort(spec)))
+			op_str(&sb, "effort", effort_key(phone_effort(th, spec)))
 			op_str(&sb, "cwd", th.cwd)
 			prompt, approved := plan_card_approval(th.model_id, plan)
 			op_str(&sb, "prompt", prompt)
@@ -963,10 +961,10 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 	for k in q.keys do phone_ledger_add(k)
 }
 
-// The effort chosen in the app for this provider; its file may have changed since the last look.
-phone_effort :: proc(spec: Model_Spec) -> Effort_Level {
-	effort_reload()
-	return effort_for_spec(spec)
+// The chat's effort, or a new chat's: that one is in a file the app may have written since.
+phone_effort :: proc(th: ^Store_Thread, spec: Model_Spec) -> Effort_Level {
+	if th == nil do effort_reload()
+	return chat_effort(th, spec) // chat_effort.odin
 }
 
 // ── Typing into it ───────────────────────────────────────────────────────────

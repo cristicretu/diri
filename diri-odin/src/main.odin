@@ -2554,7 +2554,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 			daemon_client_tag_agent(&app.client, tid, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:], group_mention_ids(mentions[:]))
 		} else {
 			if live_now != nil && !live_now.running do usage_turn_start(tid) // not one its agent is already on
-			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], mode, effort_for_spec(model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {}, queue_before = queue_edit_take(tid))
+			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], mode, chat_effort(live_now, model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {}, queue_before = queue_edit_take(tid))
 			// A follow-up moves to its bubble too, in the chat or among the waiting ones (home_send.odin).
 			if len(tid) > 0 && live_now != nil && !open_in_split && split_active_index(app) < 0 && !text_only_atts(prompt, app.composer_attachments[:]) {
 				same := 0
@@ -5579,7 +5579,7 @@ app_frame :: proc "c" (
 				_ = chat_jump_turn(&g_app, 1, chat_vp.h) // turn_nav.odin
 				continue
 			case .Effort_Decrease, .Effort_Increase:
-				if next_e, changed := effort_step(model_current(&g_app), kc == .Effort_Increase ? 1 : -1); changed {
+				if next_e, changed := effort_step(&g_app, model_current(&g_app), kc == .Effort_Increase ? 1 : -1); changed {
 					effort_toast_show(next_e, model_current(&g_app))
 				}
 				continue
@@ -7400,7 +7400,7 @@ app_frame :: proc "c" (
 					anim |= p_cgo_anim
 					if p_live != nil && cgo_loose() { // the box is in the chat, or on its way: the same as the single chat
 						_, pc_att_r, pc_mode_r, _ = draw_ff_input_message(
-							&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop,
+							&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop,
 							!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 							behavior_is_open(&g_app.beh, ID_MODE_MENU),
 							g_app.send_btn_scale.value,
@@ -7414,7 +7414,7 @@ app_frame :: proc "c" (
 						p_cgo_bg := composer_blur_bg_rgb(&th)
 						draw_rect(&dl, p_cgo_r, Color{p_cgo_bg[0], p_cgo_bg[1], p_cgo_bg[2], 1}, COMPOSER_RADIUS) // solid: it passes over words
 						_, _, _, pc_send_r = draw_ff_input_message(
-							&dl, cgo_whole(p_cgo_r), &g_app.composer_field, cgo_placeholder(&g_app, p_ph), model_trigger_label(cur_model), cur_model.logo_id, comp.stop && !cgo_away(&g_app),
+							&dl, cgo_whole(p_cgo_r), &g_app.composer_field, cgo_placeholder(&g_app, p_ph), model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop && !cgo_away(&g_app),
 							!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 							behavior_is_open(&g_app.beh, ID_MODE_MENU),
 							g_app.send_btn_scale.value,
@@ -7426,7 +7426,7 @@ app_frame :: proc "c" (
 						dl.clip = p_cgo_old
 					} else {
 						_, pc_att_r, pc_mode_r, pc_send_r = draw_ff_input_message(
-							&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop && !cgo_has_notes(),
+							&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop && !cgo_has_notes(),
 							!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 							behavior_is_open(&g_app.beh, ID_MODE_MENU),
 							g_app.send_btn_scale.value,
@@ -7720,7 +7720,7 @@ app_frame :: proc "c" (
 			}
 			if !is_home && active_si < 0 && cgo_loose() { // the box is in the chat, or on its way
 				_, c_att_r, drawn_mode_r, _ = draw_ff_input_message(
-					&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop,
+					&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop,
 					!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 					behavior_is_open(&g_app.beh, ID_MODE_MENU),
 					g_app.send_btn_scale.value,
@@ -7734,7 +7734,7 @@ app_frame :: proc "c" (
 				cgo_bg := composer_blur_bg_rgb(&th)
 				draw_rect(&dl, cgo_r, Color{cgo_bg[0], cgo_bg[1], cgo_bg[2], 1}, COMPOSER_RADIUS) // solid: it passes over words
 				input_r, _, _, c_send_r = draw_ff_input_message(
-					&dl, cgo_whole(cgo_r), &g_app.composer_field, cgo_placeholder(&g_app, ph), model_trigger_label(cur_model), cur_model.logo_id, comp.stop && !cgo_away(&g_app),
+					&dl, cgo_whole(cgo_r), &g_app.composer_field, cgo_placeholder(&g_app, ph), model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop && !cgo_away(&g_app),
 					!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 					behavior_is_open(&g_app.beh, ID_MODE_MENU),
 					g_app.send_btn_scale.value,
@@ -7746,7 +7746,7 @@ app_frame :: proc "c" (
 				dl.clip = cgo_old
 			} else {
 				input_r, c_att_r, drawn_mode_r, c_send_r = draw_ff_input_message(
-					&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop && !cgo_has_notes(),
+					&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop && !cgo_has_notes(),
 					!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 					behavior_is_open(&g_app.beh, ID_MODE_MENU),
 					g_app.send_btn_scale.value,

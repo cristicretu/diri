@@ -526,7 +526,7 @@ test_opencode_visual_frames :: proc(t: ^testing.T) {
 	// Select OpenCode's Claude Opus 4.6 and High effort
 	model_select_id(&g_app, "acp:opencode/opencode/claude-opus-4-6")
 	effort_select(.Acp, .High)
-	testing.expect_value(t, model_trigger_label(model_current(&g_app)), "Claude Opus 4.6 · High")
+	testing.expect_value(t, model_trigger_label(model_current(&g_app), app_active_store_thread(&g_app)), "Claude Opus 4.6 · High")
 
 	// 1. Model picker open inside OpenCode on the model's line + hover preview
 	open_picker()
@@ -541,11 +541,11 @@ test_opencode_visual_frames :: proc(t: ^testing.T) {
 	sc_frame(Event{kind = .Mouse_Down, x = tr.x + tr.w - 8, y = tr.y + tr.h * 0.5, key = Key_Code(1)})
 	sc_frame(Event{kind = .Mouse_Up, x = tr.x + tr.w - 8, y = tr.y + tr.h * 0.5})
 	sc_settle(20)
-	testing.expect_value(t, effort_for_spec(model_current(&g_app)), Effort_Level.Max)
-	testing.expect_value(t, model_trigger_label(model_current(&g_app)), "Claude Opus 4.6 · Max")
+	testing.expect_value(t, effort_current(&g_app, model_current(&g_app)), Effort_Level.Max)
+	testing.expect_value(t, model_trigger_label(model_current(&g_app), app_active_store_thread(&g_app)), "Claude Opus 4.6 · Max")
 
 	// Reset to High for Light mode comparison
-	effort_select(.Acp, .High)
+	effort_pick(&g_app, model_current(&g_app), .High)
 	g_app.dark_mode = false
 	open_picker()
 	tr_l := line()
@@ -562,12 +562,12 @@ test_opencode_visual_frames :: proc(t: ^testing.T) {
 	sc_key(.Enter)
 	sc_settle(10)
 	testing.expect_value(t, model_selected_id(), "acp:opencode/anthropic/gpt-5.4")
-	testing.expect_value(t, effort_for_spec(model_current(&g_app)), Effort_Level.XHigh)
-	testing.expect_value(t, model_trigger_label(model_current(&g_app)), "GPT-5.4 · Extra high")
+	testing.expect_value(t, effort_current(&g_app, model_current(&g_app)), Effort_Level.XHigh)
+	testing.expect_value(t, model_trigger_label(model_current(&g_app), app_active_store_thread(&g_app)), "GPT-5.4 · Extra high")
 
 	// 3. Closed picker: composer pill with OpenCode icon + Claude Opus 4.6 · High
 	model_select_id(&g_app, "acp:opencode/opencode/claude-opus-4-6")
-	effort_select(.Acp, .High)
+	effort_pick(&g_app, model_current(&g_app), .High)
 	g_app.beh.overlay_count = 0
 	sc_settle(15)
 	sc_shot("04-composer-dark")

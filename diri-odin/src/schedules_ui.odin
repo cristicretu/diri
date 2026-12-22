@@ -429,7 +429,7 @@ sched_intercept_submit :: proc(app: ^App_State, prompt_in: string) -> bool {
 	if len(strings.trim_space(task)) == 0 do return false
 
 	id := sched_new_id()
-	eff := effort_for_spec(model_spec_by_id(model))
+	eff := chat_effort(th, model_spec_by_id(model))
 	if !sched_client_send(app, sched_create_line(id, name, task, det.rule, model, cwd, gidx, host, remote_cwd, origin, eff)) do return true // the words stay
 	field_clear(&app.composer_field)
 	sched_composer_disarm()
