@@ -528,3 +528,254 @@ test_fam_message_outlives_the_agent_it_was_typed_into :: proc(t: ^testing.T) {
 	testing.expect_value(t, ac_drain(peer), "")
 	if testing.expect_value(t, len(d.fam.inbox), 1) do testing.expect(t, !d.fam.inbox[0].pasted, "typed again for the next agent")
 }
+
+@(private = "file")
+Fam_Post_Capture :: struct {
+	to:     string,
+	from:   string,
+	text:   string,
+	kind:   Fam_Message_Kind,
+	status: string,
+}
+
+@(private = "file", thread_local)
+g_test_fam_posts: [dynamic]Fam_Post_Capture
+
+@(private = "file")
+test_fam_post_capture_hook :: proc(d: ^Daemon, to, from, text: string, kind: Fam_Message_Kind, status: string) -> bool {
+	if !term_row_is_dterm_id(to) do return false
+	append(&g_test_fam_posts, Fam_Post_Capture{
+		to     = strings.clone(to),
+		from   = strings.clone(from),
+		text   = strings.clone(text),
+		kind   = kind,
+		status = strings.clone(status),
+	})
+	return true
+}
+
+@(private = "file")
+test_fam_posts_clear :: proc() {
+	for p in g_test_fam_posts {
+		delete(p.to)
+		delete(p.from)
+		delete(p.text)
+		delete(p.status)
+	}
+	clear(&g_test_fam_posts)
+}
+
+// Calling diri_report_to_parent with a terminal status ("done", "blocked", "failed") must not
+// wake the parent a second time when the child chat turn ends.
+@(test)
+test_report_to_parent_deduplicates_turn_end_relay :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	g_fam_post_test_hook = test_fam_post_capture_hook
+	defer {
+		g_fam_post_test_hook = nil
+		test_fam_posts_clear()
+		delete(g_test_fam_posts)
+		g_test_fam_posts = {}
+	}
+
+	make_child_turn :: proc(d: ^Daemon, id, parent_id, reply_text: string) -> Daemon_Job {
+		append(&d.state.threads, Store_Thread{
+			id        = strings.clone(id),
+			parent_id = strings.clone(parent_id),
+			title     = strings.clone("Worker"),
+			model_id  = strings.clone("claude-haiku-4-5"),
+			group_idx = -1,
+			running   = true,
+		})
+		th := &d.state.threads[len(d.state.threads) - 1]
+		fam_turn_started(th, parent_id)
+		append(&th.messages, Store_Message{from_user = true, text = strings.clone("do work")})
+		append(&th.messages, Store_Message{text = strings.clone(reply_text), model_id = strings.clone("claude-haiku-4-5")})
+		return Daemon_Job{thread_id = strings.clone(id), msg_idx = 1, stdout_fd = -1, stderr_fd = -1}
+	}
+
+	// 1. Terminal parent + chat child: report_to_parent(done) suppresses fam_turn_finished (.Finished).
+	{
+		d: Daemon
+		d.listen_fd = -1
+		store_state_init(&d.state)
+		defer store_state_destroy(&d.state)
+		test_fam_posts_clear()
+
+		job := make_child_turn(&d, "t-kid-term", P1, "All done, reported back.")
+		defer daemon_job_destroy(&job)
+		daemon_handle_client_line(&d, -1, `{"op":"report_to_parent","parent_session_id":"` + P1 + `","child_session_id":"t-kid-term","status":"done","summary":"PR #60 merged."}`)
+		testing.expect_value(t, len(g_test_fam_posts), 1)
+		if len(g_test_fam_posts) == 1 {
+			testing.expect_value(t, g_test_fam_posts[0].kind, Fam_Message_Kind.Report)
+			testing.expect_value(t, g_test_fam_posts[0].status, "done")
+		}
+		_ = daemon_finish_job(&d, &job)
+		testing.expect_value(t, len(g_test_fam_posts), 1)
+		// Report flag is cleared after the turn finishes so a future turn relays normally.
+		testing.expect(t, !fam_turn_reported(&d.state.threads[0], P1), "cleared on finish")
+	}
+
+	// 2. Chat parent + chat child: report_to_parent(done) suppresses daemon_deliver_to_parent.
+	{
+		d: Daemon
+		d.listen_fd = -1
+		store_state_init(&d.state)
+		defer store_state_destroy(&d.state)
+		append(&d.state.threads, Store_Thread{id = strings.clone("t-par"), title = strings.clone("Parent"), model_id = strings.clone("claude-opus-5-5"), group_idx = -1})
+		job := make_child_turn(&d, "t-kid-chat", "t-par", "I reported this back to the orchestrator.")
+		defer daemon_job_destroy(&job)
+
+		daemon_handle_client_line(&d, -1, `{"op":"report_to_parent","parent_session_id":"t-par","child_session_id":"t-kid-chat","status":"done","summary":"Fixed the bug."}`)
+		pi := store_find_thread(&d.state, "t-par")
+		testing.expect_value(t, len(d.state.threads[pi].messages), 1)
+		testing.expect(t, d.state.threads[pi].messages[0].mention.relay, "report is queued for relay")
+
+		_ = daemon_finish_job(&d, &job)
+		pi = store_find_thread(&d.state, "t-par")
+		testing.expect_value(t, len(d.state.threads[pi].messages), 1)
+	}
+
+	// 3. Mid-turn status="update" must NOT suppress turn-end auto-relay (terminal and chat parents).
+	{
+		d: Daemon
+		d.listen_fd = -1
+		store_state_init(&d.state)
+		defer store_state_destroy(&d.state)
+		test_fam_posts_clear()
+
+		// Terminal parent
+		job_t := make_child_turn(&d, "t-kid-upd-t", P1, "Final answer after update.")
+		defer daemon_job_destroy(&job_t)
+		daemon_handle_client_line(&d, -1, `{"op":"report_to_parent","parent_session_id":"` + P1 + `","child_session_id":"t-kid-upd-t","status":"update","summary":"Halfway through."}`)
+		_ = daemon_finish_job(&d, &job_t)
+		testing.expect_value(t, len(g_test_fam_posts), 2)
+		if len(g_test_fam_posts) == 2 {
+			testing.expect_value(t, g_test_fam_posts[0].kind, Fam_Message_Kind.Report)
+			testing.expect_value(t, g_test_fam_posts[1].kind, Fam_Message_Kind.Finished)
+		}
+
+		// Chat parent
+		append(&d.state.threads, Store_Thread{id = strings.clone("t-par-upd"), title = strings.clone("Parent"), model_id = strings.clone("claude-opus-5-5"), group_idx = -1})
+		job_c := make_child_turn(&d, "t-kid-upd-c", "t-par-upd", "Final answer after update.")
+		defer daemon_job_destroy(&job_c)
+		daemon_handle_client_line(&d, -1, `{"op":"report_to_parent","parent_session_id":"t-par-upd","child_session_id":"t-kid-upd-c","status":"update","summary":"Still running tests."}`)
+		_ = daemon_finish_job(&d, &job_c)
+		pi := store_find_thread(&d.state, "t-par-upd")
+		testing.expect_value(t, len(d.state.threads[pi].messages), 2)
+		if len(d.state.threads[pi].messages) == 2 {
+			testing.expect(t, d.state.threads[pi].messages[1].mention.relay, "final reply relays after update")
+			testing.expect_value(t, d.state.threads[pi].messages[1].text, "Final answer after update.")
+		}
+	}
+
+	// 5. Tagged group-chat block: settles the pending UI block with final text, but leaves relay=false.
+	{
+		d: Daemon
+		d.listen_fd = -1
+		store_state_init(&d.state)
+		defer store_state_destroy(&d.state)
+		append(&d.state.threads, Store_Thread{id = strings.clone("t-par-tag"), title = strings.clone("Parent"), model_id = strings.clone("claude-opus-5-5"), group_idx = -1})
+		job := make_child_turn(&d, "t-kid-tag", "t-par-tag", "Closing reply.")
+		defer daemon_job_destroy(&job)
+		group_post_block(&d.state.threads[0], "t-kid-tag", "claude-haiku-4-5", "@Opus", "check this", 100)
+
+		daemon_handle_client_line(&d, -1, `{"op":"report_to_parent","parent_session_id":"t-par-tag","child_session_id":"t-kid-tag","status":"done","summary":"Checked and fixed."}`)
+		_ = daemon_finish_job(&d, &job)
+		pi := store_find_thread(&d.state, "t-par-tag")
+		// Message 0 = tagged UI block (settled, relay=false); Message 1 = report_to_parent (agent_only, relay=true).
+		testing.expect_value(t, len(d.state.threads[pi].messages), 2)
+		if len(d.state.threads[pi].messages) == 2 {
+			blk := &d.state.threads[pi].messages[0]
+			testing.expect(t, !blk.mention.pending, "pending block settled so UI does not stay stuck")
+			testing.expect_value(t, blk.text, "Closing reply.")
+			testing.expect(t, !blk.mention.relay, "settled block does not relay a second time")
+			rep := &d.state.threads[pi].messages[1]
+			testing.expect(t, rep.mention.relay && rep.mention.reply_to_sender == GROUP_FROM_REPORT, "only the report relays")
+		}
+	}
+
+	// 6. Non-parent target: reporting to a different session must NOT suppress auto-relay to th.parent_id.
+	{
+		d: Daemon
+		d.listen_fd = -1
+		store_state_init(&d.state)
+		defer store_state_destroy(&d.state)
+		append(&d.state.threads, Store_Thread{id = strings.clone("t-par-real"), title = strings.clone("Real parent"), model_id = strings.clone("claude-opus-5-5"), group_idx = -1})
+		append(&d.state.threads, Store_Thread{id = strings.clone("t-other"), title = strings.clone("Other"), model_id = strings.clone("claude-opus-5-5"), group_idx = -1})
+		job := make_child_turn(&d, "t-kid-other", "t-par-real", "Done for real parent.")
+		defer daemon_job_destroy(&job)
+
+		daemon_handle_client_line(&d, -1, `{"op":"report_to_parent","parent_session_id":"t-other","child_session_id":"t-kid-other","status":"done","summary":"FYI other."}`)
+		_ = daemon_finish_job(&d, &job)
+		pi := store_find_thread(&d.state, "t-par-real")
+		oi := store_find_thread(&d.state, "t-other")
+		testing.expect_value(t, len(d.state.threads[oi].messages), 1)
+		testing.expect_value(t, len(d.state.threads[pi].messages), 1)
+		if len(d.state.threads[pi].messages) == 1 {
+			testing.expect_value(t, d.state.threads[pi].messages[0].text, "Done for real parent.")
+			testing.expect(t, d.state.threads[pi].messages[0].mention.relay, "real parent still receives auto-relay")
+		}
+	}
+
+	// 7. notify_on_completion: terminal report_to_parent to notify_caller_id suppresses duplicate completion notice.
+	{
+		d: Daemon
+		d.listen_fd = -1
+		store_state_init(&d.state)
+		defer store_state_destroy(&d.state)
+		append(&d.state.threads, Store_Thread{id = strings.clone("t-caller"), title = strings.clone("Caller"), model_id = strings.clone("claude-opus-5-5"), group_idx = -1})
+		job := make_child_turn(&d, "t-kid-notify", "t-caller", "Finished task.")
+		defer daemon_job_destroy(&job)
+		ci := store_find_thread(&d.state, "t-kid-notify")
+		d.state.threads[ci].notify_on_completion = true
+		d.state.threads[ci].notify_caller_id = strings.clone("t-caller")
+
+		daemon_handle_client_line(&d, -1, `{"op":"report_to_parent","parent_session_id":"t-caller","child_session_id":"t-kid-notify","status":"done","summary":"Task done."}`)
+		_ = daemon_finish_job(&d, &job)
+		ci = store_find_thread(&d.state, "t-kid-notify")
+		pi := store_find_thread(&d.state, "t-caller")
+		testing.expect(t, d.state.threads[ci].notify_completion_sent, "marked sent so no second completion notice fires")
+		testing.expect_value(t, len(d.state.threads[pi].messages), 1)
+	}
+
+	// 8. result_schema: typed result submitted before report is included and deduplicated;
+	//    missing result before report still delivers at turn end once submitted.
+	{
+		d: Daemon
+		d.listen_fd = -1
+		store_state_init(&d.state)
+		defer store_state_destroy(&d.state)
+		append(&d.state.threads, Store_Thread{id = strings.clone("t-par-res"), title = strings.clone("Parent"), model_id = strings.clone("claude-opus-5-5"), group_idx = -1})
+
+		// 8a: submit_result then report_to_parent(done) -> report carries Result JSON, turn end suppressed.
+		job1 := make_child_turn(&d, "t-kid-res1", "t-par-res", "All done.")
+		defer daemon_job_destroy(&job1)
+		ci1 := store_find_thread(&d.state, "t-kid-res1")
+		d.state.threads[ci1].result_schema = strings.clone(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}`)
+		v1, _ := json.parse_string(`{"ok":true}`, allocator = context.temp_allocator)
+		testing.expect_value(t, daemon_submit_result(&d, "t-kid-res1", v1), "")
+		daemon_handle_client_line(&d, -1, `{"op":"report_to_parent","parent_session_id":"t-par-res","child_session_id":"t-kid-res1","status":"done","summary":"Verified."}`)
+		_ = daemon_finish_job(&d, &job1)
+		pi := store_find_thread(&d.state, "t-par-res")
+		testing.expect_value(t, len(d.state.threads[pi].messages), 1)
+		if len(d.state.threads[pi].messages) == 1 {
+			testing.expect(t, strings.contains(d.state.threads[pi].messages[0].text, `{"ok":true}`), d.state.threads[pi].messages[0].text)
+		}
+
+		// 8b: report_to_parent(done) before submit_result -> NOT suppressed, turn end delivers submitted result.
+		job2 := make_child_turn(&d, "t-kid-res2", "t-par-res", "Submitted result.")
+		defer daemon_job_destroy(&job2)
+		ci2 := store_find_thread(&d.state, "t-kid-res2")
+		d.state.threads[ci2].result_schema = strings.clone(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}`)
+		daemon_handle_client_line(&d, -1, `{"op":"report_to_parent","parent_session_id":"t-par-res","child_session_id":"t-kid-res2","status":"done","summary":"Reporting early."}`)
+		v2, _ := json.parse_string(`{"ok":false}`, allocator = context.temp_allocator)
+		testing.expect_value(t, daemon_submit_result(&d, "t-kid-res2", v2), "")
+		_ = daemon_finish_job(&d, &job2)
+		pi = store_find_thread(&d.state, "t-par-res")
+		testing.expect_value(t, len(d.state.threads[pi].messages), 3)
+		if len(d.state.threads[pi].messages) == 3 {
+			testing.expect(t, strings.contains(d.state.threads[pi].messages[2].text, `{"ok":false}`), d.state.threads[pi].messages[2].text)
+		}
+	}
+}

@@ -258,6 +258,7 @@ daemon_submit_result :: proc(d: ^Daemon, session_id: string, v: json.Value) -> (
 	if len(problem) > 0 do return fmt.tprintf("Not accepted: %s. Fix it and call diri_submit_result again.", strings.trim_suffix(problem, "."))
 	delete(th.result)
 	th.result = strings.clone(result)
+	fam_turn_report_clear(th) // a newly submitted result must reach the parent at turn end
 	daemon_save_state(d)
 	return ""
 }
