@@ -70,11 +70,46 @@ def check(name, cond, detail=""):
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
+    """The fixture folder, plus /slow/<ms>/<name>: a small answer that takes <ms>
+    (?body=MS: and its body that much after its headers)."""
+
     def log_message(self, *a):
         pass
 
+    def slow(self):
+        m = re.match(r"/slow/(\d+)/([\w.]+)", self.path)
+        if not m:
+            return False
+        time.sleep(int(m.group(1)) / 1000)
+        svg = m.group(2).endswith(".svg")
+        body = b'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"/>' if svg else b"{}"
+        if m.group(2).endswith(".js"):
+            body = b"window.late && window.late();"
+        self.send_response(200)
+        self.send_header("Content-Type", "image/svg+xml" if svg else "text/javascript" if m.group(2).endswith(".js") else "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        gap = re.search(r"[?&]body=(\d+)", self.path)
+        if gap:
+            self.wfile.flush()
+            time.sleep(int(gap.group(1)) / 1000)
+        self.wfile.write(body)
+        return True
+
+    def do_GET(self):
+        try:
+            if not self.slow():
+                super().do_GET()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the page went away first
+
+    do_POST = do_GET
+
 
 def serve():
+    # The page reads its files over many connections; the default backlog of 5 drops some.
+    http.server.ThreadingHTTPServer.request_queue_size = 64
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=FIXTURE))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv, f"http://127.0.0.1:{srv.server_address[1]}"
@@ -316,7 +351,8 @@ def main():
         os.makedirs(f"{apps}/Google Chrome.app")
         os.makedirs(home)
         env = dict(os.environ, HOME=home, DIRI_CUA_SETUP_HOME=home, DIRI_CUA_APPS_DIRS=apps, DIRI_CUA_BRIDGE_DIR=bridge,
-                   DIRI_CUA_COORD_DIR=f"{tmp}/c", DIRI_CUA_NO_CURSOR="1")
+                   DIRI_CUA_COORD_DIR=f"{tmp}/c", DIRI_CUA_NO_CURSOR="1",
+                   DIRI_REFLEX_SOCKET=f"{tmp}/rx.sock", DIRI_REFLEX_BIN=f"{tmp}/no-reflex")
         for k in ("DIRI_SOCKET", "DIRIJOR_SOCKET", "DIRI_SESSION_ID", "DIRIJOR_SESSION_ID", "DIRI_CUA_TRACE_DIR",
                   "DIRI_CUA_LIVE_DIR", "DIRI_CUA_BROWSER", "DIRI_CUA_BROWSER_PROFILE", "DIRI_CUA_CDP_PORT"):
             env.pop(k, None)
@@ -393,6 +429,33 @@ def main():
         check("debugger: stays attached between batches", w.eval("__diriIdle().attached") == 1, w.eval("__diriIdle()"))
         text, err, _ = m.tool("cua_act", surface=surf, actions=[{"op": "fill", "ref": ref_of(m.tool("cua_observe", surface=surf)[0], "searchbox"), "text": "odin", "submit": True}])
         check("act: submit navigates and the new page is read", "search" in text.lower() and not err, text[:300])
+
+        # ── Pages that are never quite done ──
+        def app(query, *steps):
+            """Opens app.html, runs one act per (button, expected text), returns [(text, ms)], open first."""
+            text, err, ms = m.tool("cua_open", url=f"{base}/app.html?{query}", max_chars=20000)
+            tab, out = re.search(r"\[(tab:b\d+)\]", text).group(1), [(text, ms)]
+            for name in steps:
+                r, _, ms = m.tool("cua_act", surface=tab, actions=[{"op": "click", "ref": ref_of(text, f'button "{name}"')}])
+                out.append((r, ms))
+            m.tool("cua_close", surface=tab)
+            return out
+
+        opened, menu, draft, more = app("ticker=100&poll=900", "Open menu", "Save draft", "Load more")
+        check("busy page: a click is over long before the 5 s limit", menu[1] < 2500 and "Menu is open" in menu[0], menu)
+        check("busy page: what a click's own timer does is still caught", draft[1] < 2500 and "Draft saved" in draft[0], draft)
+        check("busy page: what a click's own request brings is still caught", more[1] < 2500 and "More rows loaded" in more[0], more)
+        check("busy page: the open reads the list", "Message number 19" in opened[0], opened[0][:300])
+        for kind, query in (("quiet", ""), ("busy", "&ticker=100&poll=900")):
+            _, late = app("body=150" + query, "Load more")
+            check(f"{kind} page: an answer whose body comes after its headers is still caught", late[1] < 2500 and "More rows loaded" in late[0], late)
+        news, = app("refresh=1&ticker=100")  # it keeps changing, or the wait ends for that reason
+        check("a request that comes back once a minute is a refresh, not a poll", "News is in" in news[0], news[0][:300])
+        _, like = app("stream=1", "Like")
+        check("open stream: a click that only sends a request does not wait for the stream", like[1] < 1500 and "started a request" in like[0], like)
+        # Ten turns of a 50 ms timer are over before the 900 ms pictures, unless a hidden page's timers run once a second.
+        built, = app("parts=10&img=900")
+        check("loading: the page's timers run on time", built[1] < 1350 and "All parts are in" in built[0], built[1])
 
         # ── Recording: a background tab is video, not one still per tool call ──
         text, err, _ = m.tool("cua_open", url=f"{base}/motion.html")

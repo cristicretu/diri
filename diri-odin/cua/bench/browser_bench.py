@@ -197,7 +197,8 @@ def summarize(label, runs):
 
 def run_cua(args, url, scratch):
     results = []
-    env = dict(os.environ)
+    env = dict(os.environ, DIRI_CUA_NO_CURSOR="1", DIRI_CUA_TRACE_DIR=os.path.join(scratch, "traces"),
+               DIRI_REFLEX_SOCKET=os.path.join(scratch, "rx.sock"), DIRI_REFLEX_BIN=os.path.join(scratch, "no-reflex"))
     chrome = None
     profile = os.path.join(scratch, "profile")
     if args.mode == "old":
