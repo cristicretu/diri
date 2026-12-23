@@ -101,6 +101,7 @@ Daemon :: struct {
 	tail_sent:      map[string]State_Sent, // what the last broadcast said each chat's messages hash to
 	jobs:           [dynamic]Daemon_Job,
 	fleet:          Daemon_Fleet, // daemon_fleet.odin
+	state_save:     State_Save, // state_save.odin
 	agents_live_sig: u64, // agents_live.odin: the agent set agents.live last listed
 	title_jobs:     [dynamic]Daemon_Title_Job,
 	side_asks:      [dynamic]Side_Ask, // questions on the side, not answered yet (side_chat_daemon.odin)
@@ -373,13 +374,6 @@ daemon_broadcast_events_state :: proc(d: ^Daemon) {
 daemon_save_events_config :: proc(d: ^Daemon) {
 	if len(d.events.config_path) > 0 {
 		_ = events_config_save_atomic(d.events.config_path, &d.events.config)
-	}
-}
-
-daemon_save_state :: proc(d: ^Daemon) {
-	fleet_doing(&d.fleet.save) // daemon_fleet.odin
-	if len(d.state_path) > 0 {
-		store_state_save_atomic(d.state_path, &d.state, true, keep = true) // `running` stays true on disk while a turn runs
 	}
 }
 
@@ -1293,7 +1287,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		move_daemon_thread(d, obj)
 
 	case "flush": // machine_backup.odin: commit state.json before archiving
-		daemon_save_state(d)
+		daemon_save_state(d, now = true)
 		daemon_send_line(client_fd, `{"ev":"flush","ok":true}`)
 
 	case "ask_answer", "ask_dismiss": // ask_user.odin
@@ -3285,7 +3279,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 
 	for !d.quit_requested {
 		if dterm_sigterm_seen() { // shutdown or logout: save and go (dterm_daemon.odin)
-			daemon_save_state(&d)
+			daemon_save_state(&d, now = true)
 			if save_kept_any() do _ = save_kept_retry(now = true)
 			if len(g_dlife_exit_reason) == 0 do g_dlife_exit_reason = "signal 15 (SIGTERM: logout, restart, launchctl or kill)"
 			break
@@ -3549,7 +3543,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if sock_ino != 0 && d.listen_fd >= 0 && !d.quit_requested && time.tick_diff(last_sock_check, now_tick) >= 5 * time.Second {
 			last_sock_check = now_tick
 			if !daemon_sock_matches(sock_path, sock_ino) && len(d.clients) == 0 && len(d.jobs) == 0 && len(d.title_jobs) == 0 && dterm_running_count() == 0 {
-				daemon_save_state(&d)
+				daemon_save_state(&d, now = true)
 				g_dlife_exit_reason = "socket removed or replaced"
 				break
 			}
@@ -3560,7 +3554,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			fds, ready := [1]i32{d.listen_fd}, [1]u8{}
 			_ = diri_fd_poll(raw_data(fds[:]), 1, 0, raw_data(ready[:]))
 			if ready[0] == 0 { // nobody is connecting right now
-				daemon_save_state(&d)
+				daemon_save_state(&d, now = true)
 				g_dlife_exit_reason = "the app is closed and nothing is running (daemon_rest.odin)"
 				break
 			}
@@ -3574,7 +3568,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	}
 	if !g_dlife_rehomed { // its replacement already reads and writes these files
 		if d.fleet.turns.due do tr_flush(&d, true)
-		if d.fleet.save.due do daemon_save_state(&d)
+		if d.fleet.save.due || d.state_save.waiting do daemon_save_state(&d, now = true)
 	}
 	events_outbound_drain(&d, 3 * time.Second) // --daemon-stop waits 5 s
 	_ = daemon_out_flush(&d) // a shutdown reply should still reach its CLI

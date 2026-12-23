@@ -321,7 +321,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	// Parse every complete line now so the new daemon starts from a line boundary.
 	for &j in d.jobs do daemon_drain_job_pipes(d, &j)
 	turn_resume_mark_all_update(d) // turn_resume.odin: planned update restart
-	daemon_save_state(d)
+	daemon_save_state(d, now = true)
 	if save_kept_holds() {
 		turn_resume_unmark_update(d)
 		return "the sessions couldn't be saved (is the disk full?)", false
@@ -659,7 +659,7 @@ daemon_handoff_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: js
 			j.stopped_by_user = true
 			diri_proc_kill_group(j.pid)
 		}
-		daemon_save_state(d)
+		daemon_save_state(d, now = true)
 		if save_kept_any() do _ = save_kept_retry(now = true)
 		d.quit_requested = true
 		g_dlife_exit_reason = running > 0 ? fmt.aprintf("stopped from the command line, ending %d running", running) : "stopped from the command line"
