@@ -990,21 +990,15 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 			}
 		}
 		now = time.tick_now()
-		// The thread was suspended (Mac asleep, App Nap): that silence says nothing about the link.
-		// Probe it again rather than calling it dead.
-		if remote_link_was_suspended(last_turn, now, ping_ms) {
-			cn.ping_out = {}
-			cn.last_rx = now
-			cn.next_ping = now
-		}
-		last_turn = now
-		if time.tick_diff(cn.next_ping, now) >= 0 {
-			if remote_link_dead(cn.ping_out, cn.last_rx, now, ping_ms, dead_ms) do return .Dropped
+		switch remote_liveness_step(cn, last_turn, now, ping_ms, dead_ms) {
+		case .None:
+		case .Probe_After_Suspend, .Send_Ping:
 			nonce += 1
 			rp.write_u64_msg(&cn.out, .Ping, nonce)
-			if cn.ping_out == {} do cn.ping_out = now
-			cn.next_ping = time.tick_add(now, time.Duration(ping_ms) * time.Millisecond)
+		case .Dead:
+			return .Dropped
 		}
+		last_turn = now
 		if len(cn.out) > 0 {
 			n := posix.write(cn.link, raw_data(cn.out[:]), c.size_t(len(cn.out)))
 			if n > 0 {
@@ -1059,10 +1053,7 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 		}
 		ok, err := remote_link_open(cn)
 		if !ok {
-			cn.fails += 1
-			remote_set_err(cn, err)
-			cn.next_try = time.tick_add(time.tick_now(), time.Duration(remote_backoff_ms(cn.fails)) * time.Millisecond)
-			if cn.fails >= 3 || cn.fatal do remote_set_state(cn, .Offline)
+			remote_on_connect_fail(cn, err, time.tick_now(), &g_remote_rng)
 			continue
 		}
 		cn.ever_online = true
@@ -1075,21 +1066,7 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 		_ = reap_ssh(cn)
 		for s in cn.sess do s.attached = false
 		if end == .Stopped do break
-		stable_ms := g_remote_cfg.stable_ms > 0 ? g_remote_cfg.stable_ms : REMOTE_STABLE_MS
-		if end == .Idle {
-			cn.stat_idle_drops += 1
-			cn.fails = 0
-			cn.next_try = {}
-		} else if time.duration_milliseconds(time.tick_since(up)) >= f64(stable_ms) {
-			// A link that held: come back quickly, once.
-			cn.fails = 0
-			cn.next_try = time.tick_add(time.tick_now(), time.Duration(remote_jitter_ms(500)) * time.Millisecond)
-		} else {
-			// Up and straight down again: a failure like any other, so it backs off.
-			cn.fails += 1
-			remote_set_err(cn, "The connection keeps dropping")
-			cn.next_try = time.tick_add(time.tick_now(), time.Duration(remote_backoff_ms(cn.fails)) * time.Millisecond)
-		}
+		remote_after_link_end(cn, end, up, time.tick_now(), &g_remote_rng)
 	}
 	_ = reap_ssh(cn)
 	for len(cn.sess) > 0 do drop_sess(cn, len(cn.sess) - 1)
@@ -1113,31 +1090,95 @@ remote_conn_kick :: proc(cn: ^Remote_Conn) {
 	remote_conn_wake(cn)
 }
 
+Remote_Liveness_Action :: enum u8 {
+	None,
+	Probe_After_Suspend,
+	Send_Ping,
+	Dead,
+}
+
+// Pure liveness step used by `remote_link_run` and virtual-time simulations.
+remote_liveness_step :: proc(cn: ^Remote_Conn, last_turn, now: time.Tick, ping_ms, dead_ms: int) -> Remote_Liveness_Action {
+	// The thread was suspended (Mac asleep, App Nap): that silence says nothing about the link.
+	// Probe it again rather than calling it dead.
+	if remote_link_was_suspended(last_turn, now, ping_ms) {
+		cn.last_rx = now
+		cn.ping_out = now
+		cn.next_ping = time.tick_add(now, time.Duration(ping_ms) * time.Millisecond)
+		return .Probe_After_Suspend
+	}
+	if time.tick_diff(cn.next_ping, now) >= 0 {
+		if remote_link_dead(cn.ping_out, cn.last_rx, now, ping_ms, dead_ms) do return .Dead
+		if cn.ping_out == {} do cn.ping_out = now
+		cn.next_ping = time.tick_add(now, time.Duration(ping_ms) * time.Millisecond)
+		return .Send_Ping
+	}
+	return .None
+}
+
+// Policy transition after a failed connect attempt (pure except state/err updates).
+remote_on_connect_fail :: proc(cn: ^Remote_Conn, err: string, now: time.Tick, rng: ^u64) {
+	cn.fails += 1
+	remote_set_err(cn, err)
+	cn.next_try = time.tick_add(now, time.Duration(remote_backoff_ms_with(cn.fails, rng)) * time.Millisecond)
+	if cn.fails >= 3 || cn.fatal do remote_set_state(cn, .Offline)
+}
+
+// Policy transition after an online link ends (Idle, stable drop, or flapping drop).
+remote_after_link_end :: proc(cn: ^Remote_Conn, end: Remote_Link_End, up, now: time.Tick, rng: ^u64) {
+	stable_ms := g_remote_cfg.stable_ms > 0 ? g_remote_cfg.stable_ms : REMOTE_STABLE_MS
+	if end == .Idle {
+		cn.stat_idle_drops += 1
+		cn.fails = 0
+		cn.next_try = {}
+	} else if time.duration_milliseconds(time.tick_diff(up, now)) >= f64(stable_ms) {
+		// A link that held: come back quickly, once.
+		cn.fails = 0
+		cn.next_try = time.tick_add(now, time.Duration(remote_jitter_ms_with(500, rng)) * time.Millisecond)
+	} else {
+		// Up and straight down again: a failure like any other, so it backs off.
+		cn.fails += 1
+		remote_set_err(cn, "The connection keeps dropping")
+		cn.next_try = time.tick_add(now, time.Duration(remote_backoff_ms_with(cn.fails, rng)) * time.Millisecond)
+	}
+}
+
 // Main thread: keep a lazy link wanted for `ms` more. Cheap to call every frame: it stores only
 // when the hold grows by a second or more, and wakes the thread only when it is idle.
-remote_conn_hold :: proc(cn: ^Remote_Conn, ms: int) {
-	if cn == nil do return
-	until := time.tick_add(time.tick_now(), time.Duration(ms) * time.Millisecond)._nsec
-	if until <= sync.atomic_load(&cn.hold_until) + i64(time.Second) do return
+remote_conn_hold_at :: proc(cn: ^Remote_Conn, ms: int, now: time.Tick) -> bool {
+	if cn == nil do return false
+	until := time.tick_add(now, time.Duration(ms) * time.Millisecond)._nsec
+	if until <= sync.atomic_load(&cn.hold_until) + i64(time.Second) do return false
 	sync.atomic_store(&cn.hold_until, until)
-	if remote_conn_state(cn) == .Idle do remote_conn_wake(cn)
+	return remote_conn_state(cn) == .Idle
+}
+
+remote_conn_hold :: proc(cn: ^Remote_Conn, ms: int) {
+	if remote_conn_hold_at(cn, ms, time.tick_now()) do remote_conn_wake(cn)
 }
 
 // Thread: does this link have anything to do?
-remote_conn_wanted :: proc(cn: ^Remote_Conn) -> bool {
+remote_conn_wanted_at :: proc(cn: ^Remote_Conn, now: time.Tick) -> bool {
 	if !cn.lazy do return true
 	for s in cn.sess do if !s.exited do return true
 	if len(cn.spawns) > 0 || len(cn.kills) > 0 || len(cn.repo_reqs) > 0 || len(cn.repo_sent) > 0 do return true
-	return sync.atomic_load(&cn.hold_until) > time.tick_now()._nsec
+	return sync.atomic_load(&cn.hold_until) > now._nsec
+}
+
+remote_conn_wanted :: proc(cn: ^Remote_Conn) -> bool {
+	return remote_conn_wanted_at(cn, time.tick_now())
 }
 
 // ms until the hold runs out (-1 = no hold).
+remote_hold_wait_ms_at :: proc(cn: ^Remote_Conn, now: time.Tick) -> int {
+	h := sync.atomic_load(&cn.hold_until)
+	if h <= now._nsec do return -1
+	return int((h - now._nsec) / i64(time.Millisecond)) + 1
+}
+
 @(private = "file")
 remote_hold_wait_ms :: proc(cn: ^Remote_Conn) -> int {
-	h := sync.atomic_load(&cn.hold_until)
-	now := time.tick_now()._nsec
-	if h <= now do return -1
-	return int((h - now) / i64(time.Millisecond)) + 1
+	return remote_hold_wait_ms_at(cn, time.tick_now())
 }
 
 // Blocks until a command, a stop or `ms` (-1 = no timeout). A lazy link also wakes when the app
@@ -1169,7 +1210,7 @@ remote_prune_closed_sess :: proc(cn: ^Remote_Conn) {
 
 // Delay before the next attempt after `fails` failures in a row: base, 2x, 4x ... capped, each
 // with ±20 % jitter so links that failed together do not retry together.
-remote_backoff_ms :: proc(fails: int) -> int {
+remote_backoff_ms_with :: proc(fails: int, rng: ^u64) -> int {
 	base := g_remote_cfg.backoff_base_ms > 0 ? g_remote_cfg.backoff_base_ms : REMOTE_BACKOFF_BASE_MS
 	cap_ms := g_remote_cfg.backoff_cap_ms > 0 ? g_remote_cfg.backoff_cap_ms : REMOTE_BACKOFF_CAP_MS
 	d := base
@@ -1178,12 +1219,20 @@ remote_backoff_ms :: proc(fails: int) -> int {
 		if d >= cap_ms do break
 	}
 	d = min(d, cap_ms)
-	return max(1, d - d / 5 + remote_jitter_ms(2 * d / 5 + 1))
+	return max(1, d - d / 5 + remote_jitter_ms_with(2 * d / 5 + 1, rng))
+}
+
+remote_backoff_ms :: proc(fails: int) -> int {
+	return remote_backoff_ms_with(fails, &g_remote_rng)
+}
+
+remote_jitter_ms_with :: proc(span: int, rng: ^u64) -> int {
+	if span <= 0 do return 0
+	return int(remote_rand_u64_with(rng) % u64(span))
 }
 
 remote_jitter_ms :: proc(span: int) -> int {
-	if span <= 0 do return 0
-	return int(remote_rand_u64() % u64(span))
+	return remote_jitter_ms_with(span, &g_remote_rng)
 }
 
 // A loop turn far later than its own poll timeout allows means the process was not running.
@@ -1218,14 +1267,18 @@ remote_hex :: proc(b: []u8, allocator := context.allocator) -> string {
 
 g_remote_rng: u64
 
-remote_rand_u64 :: proc() -> u64 {
-	if g_remote_rng == 0 {
-		g_remote_rng = u64(time.tick_now()._nsec) ~ (u64(posix.getpid()) << 32) ~ 0x9E3779B97F4A7C15
+remote_rand_u64_with :: proc(state: ^u64) -> u64 {
+	if state^ == 0 {
+		state^ = u64(time.tick_now()._nsec) ~ (u64(posix.getpid()) << 32) ~ 0x9E3779B97F4A7C15
 	}
 	// splitmix64
-	g_remote_rng += 0x9E3779B97F4A7C15
-	z := g_remote_rng
+	state^ += 0x9E3779B97F4A7C15
+	z := state^
 	z = (z ~ (z >> 30)) * 0xBF58476D1CE4E5B9
 	z = (z ~ (z >> 27)) * 0x94D049BB133111EB
 	return z ~ (z >> 31)
+}
+
+remote_rand_u64 :: proc() -> u64 {
+	return remote_rand_u64_with(&g_remote_rng)
 }

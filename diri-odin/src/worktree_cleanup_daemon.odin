@@ -81,6 +81,18 @@ wtc_daemon_shutdown :: proc() {
 	g_wtc = {}
 }
 
+// Pure scheduling step for periodic worktree sweeps: returns true and advances `next_at` when due.
+wtc_daemon_due_at :: proc(w: ^Wtc_Daemon, now: i64) -> bool {
+	if !w.on || w.job != nil do return false
+	if now < w.next_at do return false
+	w.next_at = now + WTC_SWEEP_SECS
+	return true
+}
+
+wtc_daemon_schedule_soon_at :: proc(w: ^Wtc_Daemon, now: i64) {
+	w.next_at = min(w.next_at, now + WTC_SOON_SECS)
+}
+
 // Once per loop turn.
 wtc_daemon_tick :: proc(d: ^Daemon) {
 	if !g_wtc.on do return
@@ -89,8 +101,7 @@ wtc_daemon_tick :: proc(d: ^Daemon) {
 		wtc_take(d, j)
 	}
 	now := diri_now_unix()
-	if now < g_wtc.next_at do return
-	g_wtc.next_at = now + WTC_SWEEP_SECS
+	if !wtc_daemon_due_at(&g_wtc, now) do return
 	wtc_start(d, now)
 }
 
@@ -263,7 +274,7 @@ wtc_save_config :: proc() {
 
 // wtc_get: the state. wtc_set {project?, rules | reset}: change rules, sweep soon. wtc_sweep: soon.
 wtc_daemon_op :: proc(d: ^Daemon, fd: i32, op: string, obj: json.Object) {
-	soon :: proc() {g_wtc.next_at = min(g_wtc.next_at, diri_now_unix() + WTC_SOON_SECS)}
+	soon :: proc() {wtc_daemon_schedule_soon_at(&g_wtc, diri_now_unix())}
 	switch op {
 	case "wtc_get":
 		_ = daemon_send_line(fd, wtc_state_event())
