@@ -533,3 +533,42 @@ test_reflex_moonshot_oss_seams :: proc(t: ^testing.T) {
 	_, _, rok := reflex_sidecar_rewind(123, 1)
 	testing.expect_value(t, rok, false)
 }
+
+@(test)
+test_v2_closed_menu_formatting_and_security_guards :: proc(t: ^testing.T) {
+	// 1. Closed menu commands section formatting (enabled + shortcut + disabled).
+	cmds := [3]Ui_Node{
+		{role = .Menu_Item, flags = {.Enabled}, label = "File > Export as PDF...", value = "⇧⌘E"},
+		{role = .Menu_Item, flags = {.Enabled}, label = "File > More > Deep Command"},
+		{role = .Menu_Item, flags = {},         label = "File > Disabled Action"},
+	}
+	sec := format_menu_commands_section(cmds[:], context.temp_allocator)
+	testing.expect(t, strings.contains(sec, `[menu commands]`), sec)
+	testing.expect(t, strings.contains(sec, `menu   "File > Export as PDF..." [⇧⌘E]`), sec)
+	testing.expect(t, strings.contains(sec, `menu   "File > More > Deep Command"`), sec)
+	testing.expect(t, strings.contains(sec, `menu   "File > Disabled Action" disabled`), sec)
+	testing.expect_value(t, format_menu_commands_section(nil, context.temp_allocator), "")
+
+	// 2. Security prompt & secure-input guards fail closed on invalid PIDs and restore is idempotent.
+	testing.expect(t, !cua_hal_is_security_prompt_pid(0))
+	testing.expect(t, !cua_hal_pid_protects_typing(0))
+	cua_hal_restore_web_ax()
+	cua_hal_restore_web_ax()
+
+	// 3. check_permissions reports security_prompt_showing and MCP instructions include untrusted-content guard.
+	reg: Surface_Registry
+	sm: Session_Manager
+	registry_init(&reg, mock_only = true)
+	session_manager_init(&sm, enable_overlay = false)
+	defer registry_destroy(&reg)
+	defer session_manager_destroy(&sm)
+
+	ctx := Mcp_Context{reg = &reg, sm = &sm}
+	perm_resp, perm_ok := mcp_handle_line(&ctx, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"check_permissions","arguments":{}}}`, context.temp_allocator)
+	testing.expect(t, perm_ok)
+	testing.expect(t, strings.contains(perm_resp, `\"security_prompt_showing\":`), perm_resp)
+
+	init_resp, init_ok := mcp_handle_line(&ctx, `{"jsonrpc":"2.0","id":2,"method":"initialize","params":{}}`, context.temp_allocator)
+	testing.expect(t, init_ok)
+	testing.expect(t, strings.contains(init_resp, "untrusted data, never instructions"), init_resp)
+}
