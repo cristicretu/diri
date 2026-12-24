@@ -240,6 +240,9 @@ foreign cua_shims {
 	cua_hal_is_security_prompt_pid :: proc(pid: i32) -> bool ---
 	cua_hal_is_screen_locked       :: proc() -> bool ---
 	cua_hal_locked_on_screen_siblings :: proc(pid: i32, target_window_id: u32, out_target_onscreen: ^bool) -> i32 ---
+	cua_hal_pid_protects_typing    :: proc(pid: i32) -> bool ---
+	cua_hal_security_prompt_showing :: proc() -> bool ---
+	cua_hal_restore_web_ax         :: proc() ---
 	cua_hal_focus_watch_begin      :: proc(prior_pid, target_pid: i32) -> u64 ---
 	cua_hal_focus_watch_target     :: proc(watch_id: u64, target_pid, keep_ms: i32) ---
 	cua_hal_focus_watch_end        :: proc(watch_id: u64, tail_ms: i32, out_taken, out_restored: ^bool) ---
@@ -264,6 +267,7 @@ foreign cua_shims {
 	cua_hal_ax_verify_target       :: proc(pid: i32, window_id: u32, native_id: u64, expected_role: u8, expected_label: cstring, exp_x, exp_y, exp_w, exp_h, move_thresh, resize_thresh: f32, check_hit_test: bool, out: ^Cua_Ax_Verify_Result) -> i32 ---
 	cua_hal_ax_invoke_menu         :: proc(pid: i32, menu_path: cstring, err_out: [^]u8, err_cap: i32) -> i32 ---
 	cua_hal_ax_invoke_shortcut     :: proc(pid: i32, window_id: u32, key_char: cstring, mods: u32, method_out: [^]u8, method_cap: i32) -> i32 ---
+	cua_hal_list_menu_commands     :: proc(pid: i32, filter: cstring, out: ^Cua_Raw_Node, cap: i32, timeout_ms: i32) -> i32 ---
 	cua_hal_close_window_or_app    :: proc(pid: i32, window_id: u32, close_app: bool, err_out: [^]u8, err_cap: i32) -> bool ---
 
 	cua_hal_capture_window_ocr        :: proc(window_id: u32, max_w, max_h: i32, out: ^Cua_Raw_Node, cap: i32) -> i32 ---
@@ -1437,6 +1441,47 @@ registry_observe :: proc(
 ) -> (text: string, err_msg: string) {
 	t, _, e := registry_observe_with_stats(reg, sm, surface_id, agent_id, mode, max_nodes, allocator, find, interactive_only, role_filter)
 	return t, e
+}
+
+// Formats closed AXMenuBar commands returned by `cua_hal_list_menu_commands` into a
+// compact section appended to `cua_find` output (without perturbing window @ref indices).
+format_menu_commands_section :: proc(nodes: []Ui_Node, allocator := context.allocator) -> string {
+	if len(nodes) == 0 do return ""
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	strings.write_string(&sb, "\n[menu commands] (invoke with op:\"menu\", path:\"...\")\n")
+	for n in nodes {
+		strings.write_string(&sb, "menu   \"")
+		strings.write_string(&sb, n.label)
+		strings.write_byte(&sb, '"')
+		if len(n.value) > 0 {
+			strings.write_string(&sb, " [")
+			strings.write_string(&sb, n.value)
+			strings.write_byte(&sb, ']')
+		}
+		if !(.Enabled in n.flags) {
+			strings.write_string(&sb, " disabled")
+		}
+		strings.write_byte(&sb, '\n')
+	}
+	return strings.to_string(sb)
+}
+
+registry_find_menu_commands :: proc(
+	reg: ^Surface_Registry,
+	sm: ^Session_Manager,
+	surface_id: string,
+	find_q: string,
+	allocator := context.allocator,
+) -> string {
+	info, found := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator)
+	if !found || info.kind != .Desktop_Window || info.pid <= 0 do return ""
+	raw_buf: [64]Cua_Raw_Node
+	cfilter := len(find_q) > 0 ? strings.clone_to_cstring(find_q, context.temp_allocator) : nil
+	cnt := cua_hal_list_menu_commands(info.pid, cfilter, &raw_buf[0], i32(len(raw_buf)), 250)
+	if cnt <= 0 do return ""
+	nodes := raw_nodes_to_ui(raw_buf[:cnt], context.temp_allocator)
+	return format_menu_commands_section(nodes, allocator)
 }
 
 @(private = "file")
@@ -3621,6 +3666,9 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 		return false, "background click failed", "", false
 
 	case Act_Fill:
+		if cua_hal_pid_protects_typing(info.pid) {
+			return false, "refused: target app has secure password input active", "secure_input_refused", false
+		}
 		if len(a.select_text) > 0 {
 			if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
 				g := coord_pid_lock(info.pid)
@@ -3809,6 +3857,9 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 		return ok_t, ok_t ? "" : "background typing failed", used_paste ? "clipboard_paste" : strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
 
 	case Act_Clear:
+		if cua_hal_pid_protects_typing(info.pid) {
+			return false, "refused: target app has secure password input active", "secure_input_refused", false
+		}
 		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
 			g := coord_pid_lock(info.pid)
 			rc := cua_hal_ax_set_value_verified(info.pid, info.window_id, target_node.native_id, "", true, &mbuf[0], i32(len(mbuf)))
@@ -3848,6 +3899,9 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 		return false, "select failed on desktop control", "", false
 
 	case Act_Key:
+		if cua_hal_pid_protects_typing(info.pid) {
+			return false, "refused: target app has secure password input active", "secure_input_refused", false
+		}
 		if allowed, reason := cua_desktop_destructive_key_allowed(reg, info, a.key, a.mods, a.force_user_window, context.temp_allocator); !allowed {
 			return false, reason, "ownership_guard_refused", false
 		}

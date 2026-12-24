@@ -1834,6 +1834,9 @@ int32_t cua_hal_locked_on_screen_siblings(int32_t pid, uint32_t target_window_id
     if (out_target_onscreen) *out_target_onscreen = false;
     return -1;
 }
+bool   cua_hal_pid_protects_typing(int32_t pid) { (void)pid; return false; }
+bool   cua_hal_security_prompt_showing(void) { return false; }
+void   cua_hal_restore_web_ax(void) {}
 
 typedef struct {
     int32_t prior_pid;
@@ -2512,6 +2515,17 @@ int32_t cua_hal_ax_invoke_shortcut(int32_t pid, uint32_t window_id, const char *
     (void)pid; (void)window_id; (void)key_char; (void)mods;
     if (method_out && method_cap > 0) method_out[0] = '\0';
     return CUA_ACT_FAILED;
+}
+
+int32_t cua_hal_list_menu_commands(
+    int32_t pid,
+    const char *filter,
+    CuaRawNode *out,
+    int32_t cap,
+    int32_t timeout_ms
+) {
+    (void)pid; (void)filter; (void)out; (void)cap; (void)timeout_ms;
+    return 0;
 }
 
 bool cua_hal_close_window_or_app(int32_t pid, uint32_t window_id, bool close_app, char *err_out, int32_t err_cap) {

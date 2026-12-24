@@ -209,7 +209,7 @@ int32_t cua_hal_list_windows(CuaWindowInfo *out, int32_t cap) {
         for (CFIndex i = 0; i < n && count < cap; i++) {
             NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, i);
             int32_t pid = [info[(id)kCGWindowOwnerPID] intValue];
-            if (pid == self_pid) continue; // Never list our own cursor overlay panels
+            if (pid == self_pid || cua_hal_is_security_prompt_pid(pid)) continue; // Never list our own cursor overlay panels or security prompts
 
             int layer = [info[(id)kCGWindowLayer] intValue];
             // Include normal windows (0), floating/palettes (3), modal panels/sheets/open panels (8..10).
@@ -701,7 +701,18 @@ enum {
 static CFArrayRef g_batch_attrs_full = NULL;
 static CFArrayRef g_batch_attrs_menu = NULL;
 static CFArrayRef g_batch_attrs_hoist = NULL; // role, description, title, value
+static CFArrayRef g_batch_attrs_menu_cmd = NULL;
 static dispatch_once_t g_batch_attrs_once;
+
+enum {
+    MC_ROLE = 0,
+    MC_TITLE,
+    MC_ENABLED,
+    MC_CHILDREN,
+    MC_CMD_CHAR,
+    MC_CMD_MODS,
+    MC_COUNT,
+};
 
 static void init_batch_attr_arrays(void) {
     dispatch_once(&g_batch_attrs_once, ^{
@@ -735,6 +746,15 @@ static void init_batch_attr_arrays(void) {
         g_batch_attrs_menu = CFArrayCreate(kCFAllocatorDefault, (const void **)keys, BAT_COUNT_NO_CHILDREN, &kCFTypeArrayCallBacks);
         CFStringRef hoist[4] = { kAXRoleAttribute, kAXDescriptionAttribute, kAXTitleAttribute, kAXValueAttribute };
         g_batch_attrs_hoist = CFArrayCreate(kCFAllocatorDefault, (const void **)hoist, 4, &kCFTypeArrayCallBacks);
+        CFStringRef mkeys[MC_COUNT] = {
+            kAXRoleAttribute,
+            kAXTitleAttribute,
+            kAXEnabledAttribute,
+            kAXChildrenAttribute,
+            CFSTR("AXMenuItemCmdChar"),
+            CFSTR("AXMenuItemCmdModifiers"),
+        };
+        g_batch_attrs_menu_cmd = CFArrayCreate(kCFAllocatorDefault, (const void **)mkeys, MC_COUNT, &kCFTypeArrayCallBacks);
     });
 }
 
@@ -1330,12 +1350,103 @@ static AXUIElementRef ax_win_cache_lookup(int32_t pid, uint64_t proc_start, uint
 }
 
 // Per-(pid, proc_start) Chromium/Electron AX enablement cache (avoids PID reuse & avoids
-// the old 250ms unconditional stall on native AppKit/SwiftUI apps).
+// the old 250ms unconditional stall on native AppKit/SwiftUI apps), plus a restoration list
+// so flags we flipped on (AXEnhancedUserInterface / AXManualAccessibility) are turned back
+// off on exit without disturbing flags already enabled by VoiceOver or assistive tools.
 #define CUA_AX_ENABLED_CAP 64
 typedef struct { int32_t pid; uint64_t start; } CuaAxEnabledEntry;
+typedef struct { int32_t pid; uint64_t start; char flag[32]; } CuaAxWokenEntry;
 static pthread_mutex_t   g_ax_en_mu = PTHREAD_MUTEX_INITIALIZER;
 static CuaAxEnabledEntry g_ax_enabled[CUA_AX_ENABLED_CAP];
 static uint32_t          g_ax_en_next = 0;
+static CuaAxWokenEntry   g_ax_woken[CUA_AX_ENABLED_CAP];
+static uint32_t          g_ax_woken_n = 0;
+static bool              g_ax_atexit_registered = false;
+
+static bool ax_bool_attr_is_true(AXUIElementRef el, CFStringRef attr) {
+    CFTypeRef val = NULL;
+    if (AXUIElementCopyAttributeValue(el, attr, &val) != kAXErrorSuccess || !val) return false;
+    bool on = (CFGetTypeID(val) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)val));
+    CFRelease(val);
+    return on;
+}
+
+void cua_hal_restore_web_ax(void) {
+    CuaAxWokenEntry local[CUA_AX_ENABLED_CAP];
+    uint32_t n = 0;
+    pthread_mutex_lock(&g_ax_en_mu);
+    n = g_ax_woken_n;
+    if (n > 0) {
+        memcpy(local, g_ax_woken, n * sizeof(CuaAxWokenEntry));
+        g_ax_woken_n = 0;
+    }
+    pthread_mutex_unlock(&g_ax_en_mu);
+    if (n == 0) return;
+
+    @autoreleasepool {
+        for (uint32_t i = 0; i < n; i++) {
+            if (local[i].pid <= 0 || !local[i].flag[0]) continue;
+            // Verify the PID was not recycled for a different process.
+            if (local[i].start != 0 && cua_sl_proc_start_token(local[i].pid) != local[i].start) continue;
+            AXUIElementRef app = AXUIElementCreateApplication(local[i].pid);
+            if (!app) continue;
+            AXUIElementSetMessagingTimeout(app, 0.15f);
+            CFStringRef attr = CFStringCreateWithCString(kCFAllocatorDefault, local[i].flag, kCFStringEncodingUTF8);
+            if (attr) {
+                (void)AXUIElementSetAttributeValue(app, attr, kCFBooleanFalse);
+                CFRelease(attr);
+            }
+            CFRelease(app);
+        }
+    }
+}
+
+static void cua_ax_record_woken(int32_t pid, uint64_t proc_start, const char *flag_name) {
+    if (pid <= 0 || !flag_name || !flag_name[0]) return;
+    bool need_atexit = false;
+    pthread_mutex_lock(&g_ax_en_mu);
+    for (uint32_t i = 0; i < g_ax_woken_n; i++) {
+        if (g_ax_woken[i].pid == pid && g_ax_woken[i].start == proc_start && strcmp(g_ax_woken[i].flag, flag_name) == 0) {
+            pthread_mutex_unlock(&g_ax_en_mu);
+            return;
+        }
+    }
+    if (g_ax_woken_n < CUA_AX_ENABLED_CAP) {
+        CuaAxWokenEntry *e = &g_ax_woken[g_ax_woken_n++];
+        e->pid = pid;
+        e->start = proc_start;
+        strlcpy(e->flag, flag_name, sizeof(e->flag));
+    }
+    if (!g_ax_atexit_registered) {
+        g_ax_atexit_registered = true;
+        need_atexit = true;
+    }
+    pthread_mutex_unlock(&g_ax_en_mu);
+    if (need_atexit) atexit(cua_hal_restore_web_ax);
+}
+
+static AXUIElementRef ax_find_web_area(AXUIElementRef el, int depth, double deadline);
+
+static void cua_ax_poll_web_area(AXUIElementRef app) {
+    // Bounded AXWebArea poll in 5ms slices (up to 40ms) instead of blind 40ms sleep.
+    double poll_end = CACurrentMediaTime() + 0.040;
+    while (CACurrentMediaTime() < poll_end) {
+        CFTypeRef fw = NULL;
+        AXUIElementRef probe_root = app;
+        if (AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &fw) == kAXErrorSuccess && fw) {
+            probe_root = (AXUIElementRef)fw;
+        } else if (AXUIElementCopyAttributeValue(app, kAXMainWindowAttribute, &fw) == kAXErrorSuccess && fw) {
+            probe_root = (AXUIElementRef)fw;
+        }
+        AXUIElementRef web = ax_find_web_area(probe_root, 0, CACurrentMediaTime() + 0.008);
+        if (fw) CFRelease(fw);
+        if (web) {
+            CFRelease(web);
+            break;
+        }
+        usleep(5 * 1000);
+    }
+}
 
 static void cua_ax_enable_web_tree_if_needed(
     AXUIElementRef app,
@@ -1360,37 +1471,33 @@ static void cua_ax_enable_web_tree_if_needed(
     }
 
     AXUIElementSetMessagingTimeout(app, 0.25f);
-    AXError err = kAXErrorFailure;
     if (is_iwork_or_excel || is_gecko) {
         // Apple iWork, Excel, and Mozilla Gecko (Firefox/Zen/Zotero) lazily expose
         // their full AX tree only after AXEnhancedUserInterface is enabled.
-        err = AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
-        usleep(is_gecko ? (80 * 1000) : (50 * 1000));
+        // Never record/restore if already on (e.g. VoiceOver).
+        if (ax_bool_attr_is_true(app, CFSTR("AXEnhancedUserInterface"))) return;
+        AXError err = AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+        if (err == kAXErrorSuccess || ax_bool_attr_is_true(app, CFSTR("AXEnhancedUserInterface"))) {
+            cua_ax_record_woken(pid, proc_start, "AXEnhancedUserInterface");
+            usleep(is_gecko ? (80 * 1000) : (50 * 1000));
+        }
         return;
     }
-    err = AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
-    if (err != kAXErrorSuccess) {
-        err = AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+    if (ax_bool_attr_is_true(app, CFSTR("AXManualAccessibility")) ||
+        ax_bool_attr_is_true(app, CFSTR("AXEnhancedUserInterface"))) {
+        return; // Already enabled externally (e.g. VoiceOver): leave untouched.
     }
+    AXError err = AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
     if (err == kAXErrorSuccess) {
-        // Bounded AXWebArea poll in 5ms slices (up to 40ms) instead of blind 40ms sleep.
-        double poll_end = CACurrentMediaTime() + 0.040;
-        while (CACurrentMediaTime() < poll_end) {
-            CFTypeRef fw = NULL;
-            AXUIElementRef probe_root = app;
-            if (AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &fw) == kAXErrorSuccess && fw) {
-                probe_root = (AXUIElementRef)fw;
-            } else if (AXUIElementCopyAttributeValue(app, kAXMainWindowAttribute, &fw) == kAXErrorSuccess && fw) {
-                probe_root = (AXUIElementRef)fw;
-            }
-            AXUIElementRef web = ax_find_web_area(probe_root, 0, CACurrentMediaTime() + 0.008);
-            if (fw) CFRelease(fw);
-            if (web) {
-                CFRelease(web);
-                break;
-            }
-            usleep(5 * 1000);
-        }
+        cua_ax_record_woken(pid, proc_start, "AXManualAccessibility");
+        cua_ax_poll_web_area(app);
+        return;
+    }
+    err = AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+    // Chrome can return an error even while turning AXEnhancedUserInterface on.
+    if (err == kAXErrorSuccess || ax_bool_attr_is_true(app, CFSTR("AXEnhancedUserInterface"))) {
+        cua_ax_record_woken(pid, proc_start, "AXEnhancedUserInterface");
+        cua_ax_poll_web_area(app);
     }
 }
 
@@ -1790,6 +1897,14 @@ int32_t cua_hal_ax_click(
                 CFRelease(el);
                 return CUA_ACT_OK_VERIFIED;
             }
+            if (perr == kAXErrorCannotComplete) {
+                // Press was delivered to a live element (action list succeeded above), but the
+                // app blocked its run loop (typically opening a modal dialog/sheet). Falling
+                // back to a background mouse click would activate the button twice.
+                copy_lit(method_out, method_cap, "ax_press_modal");
+                CFRelease(el);
+                return CUA_ACT_OK_UNVERIFIED;
+            }
             if (may_ambig && (perr == kAXErrorAttributeUnsupported || perr == kAXErrorNoValue)) {
                 usleep(20 * 1000);
                 CuaAxWitness post = ax_capture_witness(el);
@@ -1855,6 +1970,10 @@ int32_t cua_hal_ax_set_value_verified(
     copy_lit(method_out, method_cap, "");
     if (cua_hal_is_security_prompt_pid(pid)) {
         copy_lit(method_out, method_cap, "security_prompt_refused");
+        return CUA_ACT_POLICY_REFUSED;
+    }
+    if (cua_hal_pid_protects_typing(pid)) {
+        copy_lit(method_out, method_cap, "secure_input_refused");
         return CUA_ACT_POLICY_REFUSED;
     }
     bool stale = false;
@@ -2160,6 +2279,43 @@ int32_t cua_hal_ax_select(
     }
 }
 
+static bool ax_element_in_web_area(AXUIElementRef el) {
+    if (!el) return false;
+    AXUIElementRef cur = (AXUIElementRef)CFRetain(el);
+    bool in_web = false;
+    for (int hop = 0; hop < 16 && cur; hop++) {
+        CFTypeRef parent = NULL;
+        if (AXUIElementCopyAttributeValue(cur, kAXParentAttribute, &parent) != kAXErrorSuccess || !parent) {
+            CFRelease(cur);
+            break;
+        }
+        CFRelease(cur);
+        cur = (AXUIElementRef)parent;
+        NSString *r = ax_copy_string_single(cur, kAXRoleAttribute);
+        if (r && [r isEqualToString:@"AXWebArea"]) {
+            in_web = true;
+            CFRelease(cur);
+            break;
+        }
+        if (r && ([r isEqualToString:@"AXWindow"] || [r isEqualToString:@"AXApplication"])) {
+            CFRelease(cur);
+            break;
+        }
+    }
+    return in_web;
+}
+
+static long long ax_copy_char_count(AXUIElementRef el) {
+    CFTypeRef numRef = NULL;
+    if (AXUIElementCopyAttributeValue(el, kAXNumberOfCharactersAttribute, &numRef) != kAXErrorSuccess || !numRef) return -1;
+    long long n = -1;
+    if (CFGetTypeID(numRef) == CFNumberGetTypeID()) {
+        CFNumberGetValue((CFNumberRef)numRef, kCFNumberLongLongType, &n);
+    }
+    CFRelease(numRef);
+    return n;
+}
+
 int32_t cua_hal_ax_insert_text(
     int32_t pid,
     uint32_t window_id,
@@ -2173,6 +2329,10 @@ int32_t cua_hal_ax_insert_text(
     copy_lit(method_out, method_cap, "");
     if (cua_hal_is_security_prompt_pid(pid)) {
         copy_lit(method_out, method_cap, "security_prompt_refused");
+        return CUA_ACT_POLICY_REFUSED;
+    }
+    if (cua_hal_pid_protects_typing(pid)) {
+        copy_lit(method_out, method_cap, "secure_input_refused");
         return CUA_ACT_POLICY_REFUSED;
     }
     bool stale = false;
@@ -2199,6 +2359,12 @@ int32_t cua_hal_ax_insert_text(
 
         AXUIElementSetMessagingTimeout(el, 0.5f);
 
+        // Two-phase secure-field check: never read AXValue/AXSelectedText on password fields.
+        NSString *ax_role = ax_copy_string_single(el, kAXRoleAttribute) ?: @"";
+        NSString *ax_subrole = ax_copy_string_single(el, kAXSubroleAttribute) ?: @"";
+        bool is_secure = [ax_subrole isEqualToString:@"AXSecureTextField"] || [ax_role isEqualToString:@"AXSecureTextField"];
+        bool was_focused = ax_bool_attr_is_true(el, kAXFocusedAttribute);
+
         // Position caret for mode 2 (start) or 3 (end) via AXSelectedTextRange without clicking.
         if (mode == 2 || mode == 3) {
             Boolean rangeSettable = false;
@@ -2206,15 +2372,10 @@ int32_t cua_hal_ax_insert_text(
             if (rangeSettable) {
                 CFIndex loc = 0;
                 if (mode == 3) {
-                    CFTypeRef numRef = NULL;
-                    if (AXUIElementCopyAttributeValue(el, kAXNumberOfCharactersAttribute, &numRef) == kAXErrorSuccess && numRef) {
-                        if (CFGetTypeID(numRef) == CFNumberGetTypeID()) {
-                            long long n = 0;
-                            CFNumberGetValue((CFNumberRef)numRef, kCFNumberLongLongType, &n);
-                            if (n > 0) loc = (CFIndex)n;
-                        }
-                        CFRelease(numRef);
-                    } else {
+                    long long n = ax_copy_char_count(el);
+                    if (n >= 0) {
+                        loc = (CFIndex)n;
+                    } else if (!is_secure) {
                         NSString *cur = ax_copy_string_single(el, kAXValueAttribute);
                         if (cur) loc = (CFIndex)cur.length;
                     }
@@ -2234,17 +2395,68 @@ int32_t cua_hal_ax_insert_text(
             return CUA_ACT_OK_VERIFIED;
         }
 
+        // Safari auto-selects the entire value of an unfocused web input when it receives
+        // focus. Collapse that unintended selection to the end before inserting so mode=1
+        // appends instead of overwriting existing text.
+        if (!is_secure && mode == 1 && !was_focused) {
+            (void)AXUIElementSetAttributeValue(el, kAXFocusedAttribute, kCFBooleanTrue);
+            NSString *sel_now = ax_copy_string_single(el, kAXSelectedTextAttribute);
+            if (sel_now && sel_now.length > 0 && ax_element_in_web_area(el)) {
+                NSString *cur = ax_copy_string_single(el, kAXValueAttribute);
+                if (cur) {
+                    CFRange r = CFRangeMake((CFIndex)cur.length, 0);
+                    AXValueRef rv = AXValueCreate(kAXValueTypeCFRange, &r);
+                    if (rv) {
+                        (void)AXUIElementSetAttributeValue(el, kAXSelectedTextRangeAttribute, rv);
+                        CFRelease(rv);
+                    }
+                }
+            }
+        }
+
         Boolean selSettable = false;
         AXUIElementIsAttributeSettable(el, kAXSelectedTextAttribute, &selSettable);
         if (selSettable) {
-            NSString *before = ax_copy_string_single(el, kAXValueAttribute);
+            NSString *before = is_secure ? nil : ax_copy_string_single(el, kAXValueAttribute);
+            NSString *before_sel = is_secure ? nil : ax_copy_string_single(el, kAXSelectedTextAttribute);
+            long long before_n = is_secure ? ax_copy_char_count(el) : -1;
+
             AXError err = AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute, (__bridge CFTypeRef)ins);
             if (err == kAXErrorSuccess) {
-                NSString *after = ax_copy_string_single(el, kAXValueAttribute);
-                bool verified = (before && after && after.length >= before.length && [after containsString:ins]);
-                copy_lit(method_out, method_cap, "ax_selected_text");
-                CFRelease(el);
-                return verified ? CUA_ACT_OK_VERIFIED : CUA_ACT_OK_UNVERIFIED;
+                if (is_secure) {
+                    long long after_n = ax_copy_char_count(el);
+                    if (before_n < 0 || after_n < 0 || after_n != before_n) {
+                        copy_lit(method_out, method_cap, "ax_selected_text");
+                        CFRelease(el);
+                        return (before_n >= 0 && after_n >= 0 && after_n != before_n) ? CUA_ACT_OK_VERIFIED : CUA_ACT_OK_UNVERIFIED;
+                    }
+                } else {
+                    NSString *after = ax_copy_string_single(el, kAXValueAttribute);
+                    if (!after) {
+                        // Field value cannot be read back; trust kAXErrorSuccess.
+                        copy_lit(method_out, method_cap, "ax_selected_text");
+                        CFRelease(el);
+                        return CUA_ACT_OK_UNVERIFIED;
+                    }
+                    bool landed = false;
+                    if ([after containsString:ins]) {
+                        if (!before || ![after isEqualToString:before]) {
+                            landed = true;
+                        } else {
+                            // Replacing a selection identical to `ins` leaves AXValue unchanged
+                            // while collapsing AXSelectedText to empty.
+                            NSString *after_sel = ax_copy_string_single(el, kAXSelectedTextAttribute);
+                            landed = (before_sel && [before_sel isEqualToString:ins] && (!after_sel || after_sel.length == 0));
+                        }
+                    }
+                    if (landed) {
+                        copy_lit(method_out, method_cap, "ax_selected_text");
+                        CFRelease(el);
+                        return CUA_ACT_OK_VERIFIED;
+                    }
+                    // Web fields (Safari) can report kAXErrorSuccess for AXSelectedText without
+                    // modifying the field; fall through to CUA_ACT_FAILED so keystroke fallback runs.
+                }
             }
         }
 
@@ -2269,6 +2481,10 @@ int32_t cua_hal_ax_select_text(
     copy_lit(method_out, method_cap, "");
     if (cua_hal_is_security_prompt_pid(pid)) {
         copy_lit(method_out, method_cap, "security_prompt_refused");
+        return CUA_ACT_POLICY_REFUSED;
+    }
+    if (cua_hal_pid_protects_typing(pid)) {
+        copy_lit(method_out, method_cap, "secure_input_refused");
         return CUA_ACT_POLICY_REFUSED;
     }
     if (!needle || !needle[0]) return CUA_ACT_FAILED;
@@ -2793,7 +3009,287 @@ int32_t cua_hal_ax_verify_target(
     }
 }
 
-// Semantically invokes an application menu path ("File > Export > PDF...") via AXMenuBar.
+// ── Closed AXMenuBar Command Discovery & Semantic Menu Invocation ───────────
+
+#define CUA_CLOSED_MENU_MAX_ITEMS 60
+#define CUA_CLOSED_MENU_MAX_DEPTH 5
+
+static NSString *cua_clean_menu_name(NSString *raw) {
+    if (!raw) return @"";
+    NSString *s = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    while ([s hasSuffix:@"…"] || [s hasSuffix:@"..."]) {
+        if ([s hasSuffix:@"…"]) s = [s substringToIndex:s.length - 1];
+        else if ([s hasSuffix:@"..."]) s = [s substringToIndex:s.length - 3];
+        s = [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    }
+    return s.lowercaseString;
+}
+
+static NSString *cua_format_menu_shortcut(NSString *cmd_char, CFTypeRef mods_ref) {
+    if (!cmd_char || cmd_char.length == 0) return @"";
+    int mods = 0;
+    if (mods_ref && mods_ref != kCFNull && CFGetTypeID(mods_ref) == CFNumberGetTypeID()) {
+        CFNumberGetValue((CFNumberRef)mods_ref, kCFNumberIntType, &mods);
+    }
+    NSMutableString *out = [NSMutableString stringWithCapacity:8];
+    if (mods & 4) [out appendString:@"⌃"];
+    if (mods & 2) [out appendString:@"⌥"];
+    if (mods & 1) [out appendString:@"⇧"];
+    if (!(mods & 8)) [out appendString:@"⌘"];
+    [out appendString:cmd_char.uppercaseString];
+    return out;
+}
+
+static bool cua_menu_path_matches_filter(NSString *full_path, NSArray<NSString *> *terms) {
+    if (!terms || terms.count == 0) return true;
+    NSString *low = full_path.lowercaseString;
+    for (NSString *t in terms) {
+        if ([low containsString:t]) return true;
+    }
+    return false;
+}
+
+typedef struct {
+    int32_t     pid;
+    uint64_t    proc_start;
+    double      deadline_sec;
+    CuaRawNode *out;
+    int32_t     cap;
+    int32_t     count;
+    bool        timed_out;
+    __unsafe_unretained NSArray<NSString *> *terms;
+} CuaMenuListCtx;
+
+static void cua_walk_closed_menu(CuaMenuListCtx *ctx, AXUIElementRef menu, NSString *prefix, int depth) {
+    if (!menu || depth >= CUA_CLOSED_MENU_MAX_DEPTH || ctx->count >= ctx->cap || ctx->timed_out) return;
+    if (CACurrentMediaTime() > ctx->deadline_sec) { ctx->timed_out = true; return; }
+
+    CFTypeRef ch = NULL;
+    if (AXUIElementCopyAttributeValue(menu, kAXChildrenAttribute, &ch) != kAXErrorSuccess || !ch) return;
+    if (CFGetTypeID(ch) != CFArrayGetTypeID()) { CFRelease(ch); return; }
+
+    CFArrayRef arr = (CFArrayRef)ch;
+    CFIndex n = CFArrayGetCount(arr);
+    // Skip giant user-data menus (History, Bookmarks, Fonts) — they are lists, not commands.
+    if (n <= 0 || n > CUA_CLOSED_MENU_MAX_ITEMS) {
+        CFRelease(ch);
+        return;
+    }
+
+    for (CFIndex i = 0; i < n && ctx->count < ctx->cap; i++) {
+        if (CACurrentMediaTime() > ctx->deadline_sec) { ctx->timed_out = true; break; }
+        AXUIElementRef item = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+        CFArrayRef vals = NULL;
+        if (AXUIElementCopyMultipleAttributeValues(item, g_batch_attrs_menu_cmd, 0, &vals) != kAXErrorSuccess || !vals) {
+            if (vals) CFRelease(vals);
+            continue;
+        }
+        if (CFArrayGetCount(vals) < MC_COUNT) { CFRelease(vals); continue; }
+
+        NSString *role_s = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, MC_ROLE));
+        NSString *title = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, MC_TITLE));
+        if (!role_s || ![role_s isEqualToString:@"AXMenuItem"] || !title || title.length == 0) {
+            CFRelease(vals);
+            continue;
+        }
+        NSString *clean_t = [title stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (clean_t.length == 0) { CFRelease(vals); continue; }
+
+        NSString *full_path = [NSString stringWithFormat:@"%@ > %@", prefix, clean_t];
+        CFTypeRef sub_ref = CFArrayGetValueAtIndex(vals, MC_CHILDREN);
+        if (sub_ref && sub_ref != kCFNull && CFGetTypeID(sub_ref) == CFArrayGetTypeID() &&
+            CFArrayGetCount((CFArrayRef)sub_ref) > 0) {
+            AXUIElementRef submenu = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)sub_ref, 0);
+            cua_walk_closed_menu(ctx, submenu, full_path, depth + 1);
+            CFRelease(vals);
+            continue;
+        }
+
+        if (cua_menu_path_matches_filter(full_path, ctx->terms)) {
+            bool enabled = cf_to_bool(CFArrayGetValueAtIndex(vals, MC_ENABLED), true);
+            NSString *cmd_ch = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, MC_CMD_CHAR));
+            NSString *shortcut = cua_format_menu_shortcut(cmd_ch, CFArrayGetValueAtIndex(vals, MC_CMD_MODS));
+
+            CuaRawNode *dst = &ctx->out[ctx->count++];
+            memset(dst, 0, sizeof(*dst));
+            uint16_t flags = enabled ? CUA_FLAG_ENABLED : 0;
+            dst->native_id = ax_cache_store(ctx->pid, ctx->proc_start, 0, CUA_ROLE_MENU_ITEM, flags, false, false, item);
+            dst->role = CUA_ROLE_MENU_ITEM;
+            dst->flags = flags;
+            copy_cstr(dst->label, sizeof(dst->label), full_path);
+            copy_cstr(dst->value, sizeof(dst->value), shortcut);
+        }
+        CFRelease(vals);
+    }
+    CFRelease(ch);
+}
+
+int32_t cua_hal_list_menu_commands(
+    int32_t pid,
+    const char *filter,
+    CuaRawNode *out,
+    int32_t cap,
+    int32_t timeout_ms
+) {
+    if (!out || cap <= 0 || pid <= 0 || !AXIsProcessTrusted()) return 0;
+    if (cua_hal_is_security_prompt_pid(pid)) return 0;
+    init_batch_attr_arrays();
+    @autoreleasepool {
+        AXUIElementRef app = AXUIElementCreateApplication(pid);
+        if (!app) return 0;
+        AXUIElementSetMessagingTimeout(app, 0.25f);
+
+        CFTypeRef bar = NULL;
+        if (AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute, &bar) != kAXErrorSuccess || !bar) {
+            CFRelease(app);
+            return 0;
+        }
+        CFTypeRef titles = NULL;
+        if (AXUIElementCopyAttributeValue((AXUIElementRef)bar, kAXChildrenAttribute, &titles) != kAXErrorSuccess ||
+            !titles || CFGetTypeID(titles) != CFArrayGetTypeID()) {
+            if (titles) CFRelease(titles);
+            CFRelease(bar);
+            CFRelease(app);
+            return 0;
+        }
+
+        NSMutableArray<NSString *> *terms = [NSMutableArray array];
+        if (filter && filter[0]) {
+            NSString *fs = [NSString stringWithUTF8String:filter];
+            if (fs) {
+                for (NSString *part in [fs componentsSeparatedByString:@"|"]) {
+                    NSString *t = [[part stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+                    if (t.length > 0) [terms addObject:t];
+                }
+            }
+        }
+
+        CuaMenuListCtx ctx;
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.pid = pid;
+        ctx.proc_start = cua_sl_proc_start_token(pid);
+        ctx.deadline_sec = CACurrentMediaTime() + ((timeout_ms > 0 ? timeout_ms : 250) / 1000.0);
+        ctx.out = out;
+        ctx.cap = cap;
+        ctx.terms = terms;
+
+        CFArrayRef tarr = (CFArrayRef)titles;
+        CFIndex tn = CFArrayGetCount(tarr);
+        // Skip index 0 (Apple menu: belongs to the system).
+        for (CFIndex i = 1; i < tn && ctx.count < ctx.cap && !ctx.timed_out; i++) {
+            AXUIElementRef top = (AXUIElementRef)CFArrayGetValueAtIndex(tarr, i);
+            NSString *top_name = ax_copy_string_single(top, kAXTitleAttribute);
+            if (!top_name || top_name.length == 0) continue;
+            CFTypeRef sub = NULL;
+            if (AXUIElementCopyAttributeValue(top, kAXChildrenAttribute, &sub) == kAXErrorSuccess && sub) {
+                if (CFGetTypeID(sub) == CFArrayGetTypeID() && CFArrayGetCount((CFArrayRef)sub) > 0) {
+                    AXUIElementRef menu = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)sub, 0);
+                    cua_walk_closed_menu(&ctx, menu, top_name, 0);
+                }
+                CFRelease(sub);
+            }
+        }
+
+        CFRelease(titles);
+        CFRelease(bar);
+        CFRelease(app);
+        return ctx.count;
+    }
+}
+
+typedef struct {
+    NSString      *want_clean;
+    double         deadline_sec;
+    int            best_rank;
+    int            match_count;
+    AXUIElementRef best_item;
+    __unsafe_unretained NSMutableArray<NSString *> *match_paths;
+} CuaMenuFindLeafCtx;
+
+static void cua_find_closed_menu_leaf(CuaMenuFindLeafCtx *ctx, AXUIElementRef menu, NSString *prefix, int depth) {
+    if (!menu || depth >= CUA_CLOSED_MENU_MAX_DEPTH || CACurrentMediaTime() > ctx->deadline_sec) return;
+    CFTypeRef ch = NULL;
+    if (AXUIElementCopyAttributeValue(menu, kAXChildrenAttribute, &ch) != kAXErrorSuccess || !ch) return;
+    if (CFGetTypeID(ch) != CFArrayGetTypeID()) { CFRelease(ch); return; }
+
+    CFArrayRef arr = (CFArrayRef)ch;
+    CFIndex n = CFArrayGetCount(arr);
+    if (n <= 0 || n > CUA_CLOSED_MENU_MAX_ITEMS) { CFRelease(ch); return; }
+
+    for (CFIndex i = 0; i < n; i++) {
+        if (CACurrentMediaTime() > ctx->deadline_sec) break;
+        AXUIElementRef item = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+        CFArrayRef vals = NULL;
+        if (AXUIElementCopyMultipleAttributeValues(item, g_batch_attrs_menu_cmd, 0, &vals) != kAXErrorSuccess || !vals) {
+            if (vals) CFRelease(vals);
+            continue;
+        }
+        if (CFArrayGetCount(vals) < MC_COUNT) { CFRelease(vals); continue; }
+        NSString *role_s = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, MC_ROLE));
+        NSString *title = cf_to_nsstring_strict(CFArrayGetValueAtIndex(vals, MC_TITLE));
+        if (!role_s || ![role_s isEqualToString:@"AXMenuItem"] || !title || title.length == 0) {
+            CFRelease(vals);
+            continue;
+        }
+        NSString *clean_t = [title stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSString *full_path = [NSString stringWithFormat:@"%@ > %@", prefix, clean_t];
+        CFTypeRef sub_ref = CFArrayGetValueAtIndex(vals, MC_CHILDREN);
+        if (sub_ref && sub_ref != kCFNull && CFGetTypeID(sub_ref) == CFArrayGetTypeID() &&
+            CFArrayGetCount((CFArrayRef)sub_ref) > 0) {
+            AXUIElementRef submenu = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)sub_ref, 0);
+            cua_find_closed_menu_leaf(ctx, submenu, full_path, depth + 1);
+            CFRelease(vals);
+            continue;
+        }
+
+        NSString *cand_clean = cua_clean_menu_name(clean_t);
+        int rank = 0;
+        if ([cand_clean isEqualToString:ctx->want_clean]) rank = 3;
+        else if ([cand_clean hasPrefix:ctx->want_clean]) rank = 2;
+        else if ([cand_clean containsString:ctx->want_clean]) rank = 1;
+        if (rank > 0) {
+            if (rank > ctx->best_rank) {
+                if (ctx->best_item) CFRelease(ctx->best_item);
+                ctx->best_item = (AXUIElementRef)CFRetain(item);
+                ctx->best_rank = rank;
+                ctx->match_count = 1;
+                [ctx->match_paths removeAllObjects];
+                [ctx->match_paths addObject:full_path];
+            } else if (rank == ctx->best_rank) {
+                ctx->match_count++;
+                if (ctx->match_paths.count < 4) [ctx->match_paths addObject:full_path];
+            }
+        }
+        CFRelease(vals);
+    }
+    CFRelease(ch);
+}
+
+static int32_t cua_press_menu_leaf(AXUIElementRef match, NSString *want, char *err_out, int32_t err_cap) {
+    // macOS AXPress on a disabled AXMenuItem returns kAXErrorSuccess while doing
+    // nothing; report an explicit error instead of silently lying to the agent.
+    CFTypeRef en_val = NULL;
+    if (AXUIElementCopyAttributeValue(match, kAXEnabledAttribute, &en_val) == kAXErrorSuccess && en_val) {
+        bool is_disabled = (CFGetTypeID(en_val) == CFBooleanGetTypeID() && !CFBooleanGetValue((CFBooleanRef)en_val));
+        CFRelease(en_val);
+        if (is_disabled) {
+            NSString *msg = [NSString stringWithFormat:@"menu item is disabled: %@ (app may need foreground or document focus)", want];
+            copy_cstr(err_out, (size_t)err_cap, msg);
+            return CUA_ACT_FAILED;
+        }
+    }
+    AXError perr = AXUIElementPerformAction(match, kAXPressAction);
+    if (perr == kAXErrorSuccess) return CUA_ACT_OK_VERIFIED;
+    if (perr == kAXErrorCannotComplete) {
+        // Menu commands like File > Open... / Export... block the app's run loop on a modal sheet.
+        return CUA_ACT_OK_UNVERIFIED;
+    }
+    copy_lit(err_out, err_cap, "menu item press failed");
+    return CUA_ACT_FAILED;
+}
+
+// Semantically invokes an application menu path ("File > Export > PDF...") or a unique
+// leaf command name ("Export as PDF") via AXMenuBar without opening any menus.
 int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out, int32_t err_cap) {
     copy_lit(err_out, err_cap, "");
     if (pid <= 0 || !menu_path || !menu_path[0]) {
@@ -2804,6 +3300,7 @@ int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out
         copy_lit(err_out, err_cap, "refused on security prompt");
         return CUA_ACT_POLICY_REFUSED;
     }
+    init_batch_attr_arrays();
     @autoreleasepool {
         NSString *path = [NSString stringWithUTF8String:menu_path];
         NSArray<NSString *> *raw_parts = [path componentsSeparatedByString:@">"];
@@ -2827,6 +3324,59 @@ int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out
             copy_lit(err_out, err_cap, "app has no accessible menu bar");
             return CUA_ACT_FAILED;
         }
+
+        // Single command name without ">": resolve directly across closed menus (skipping Apple menu).
+        if (parts.count == 1) {
+            NSString *want = parts[0];
+            NSString *want_clean = cua_clean_menu_name(want);
+            CFTypeRef titles = NULL;
+            if (AXUIElementCopyAttributeValue((AXUIElementRef)bar, kAXChildrenAttribute, &titles) == kAXErrorSuccess &&
+                titles && CFGetTypeID(titles) == CFArrayGetTypeID()) {
+                NSMutableArray<NSString *> *paths = [NSMutableArray array];
+                CuaMenuFindLeafCtx fctx = {
+                    .want_clean = want_clean,
+                    .deadline_sec = CACurrentMediaTime() + 0.25,
+                    .best_rank = 0,
+                    .match_count = 0,
+                    .best_item = NULL,
+                    .match_paths = paths,
+                };
+                CFArrayRef tarr = (CFArrayRef)titles;
+                for (CFIndex i = 1; i < CFArrayGetCount(tarr); i++) {
+                    AXUIElementRef top = (AXUIElementRef)CFArrayGetValueAtIndex(tarr, i);
+                    NSString *top_name = ax_copy_string_single(top, kAXTitleAttribute);
+                    if (!top_name || top_name.length == 0) continue;
+                    CFTypeRef sub = NULL;
+                    if (AXUIElementCopyAttributeValue(top, kAXChildrenAttribute, &sub) == kAXErrorSuccess && sub) {
+                        if (CFGetTypeID(sub) == CFArrayGetTypeID() && CFArrayGetCount((CFArrayRef)sub) > 0) {
+                            AXUIElementRef menu = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)sub, 0);
+                            cua_find_closed_menu_leaf(&fctx, menu, top_name, 0);
+                        }
+                        CFRelease(sub);
+                    }
+                }
+                CFRelease(titles);
+                if (fctx.best_item) {
+                    if (fctx.match_count == 1) {
+                        int32_t rc = cua_press_menu_leaf(fctx.best_item, want, err_out, err_cap);
+                        CFRelease(fctx.best_item);
+                        CFRelease(bar);
+                        CFRelease(app);
+                        return rc;
+                    }
+                    NSString *joined = [paths componentsJoinedByString:@", "];
+                    NSString *msg = [NSString stringWithFormat:@"ambiguous menu command %@ (matches: %@)", want, joined];
+                    copy_cstr(err_out, (size_t)err_cap, msg);
+                    CFRelease(fctx.best_item);
+                    CFRelease(bar);
+                    CFRelease(app);
+                    return CUA_ACT_FAILED;
+                }
+            } else if (titles) {
+                CFRelease(titles);
+            }
+        }
+
         AXUIElementRef container = (AXUIElementRef)bar; // +1
 
         for (NSUInteger depth = 0; depth < parts.count; depth++) {
@@ -2842,11 +3392,11 @@ int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out
             CFArrayRef arr = (CFArrayRef)ch;
             AXUIElementRef match = NULL;
             int best_rank = 0; // 3 = exact, 2 = prefix, 1 = contains
-            NSString *want_l = want.lowercaseString;
+            NSString *want_l = cua_clean_menu_name(want);
             for (CFIndex i = 0; i < CFArrayGetCount(arr); i++) {
                 AXUIElementRef item = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
                 NSString *t = ax_copy_string_single(item, kAXTitleAttribute) ?: @"";
-                NSString *tl = t.lowercaseString;
+                NSString *tl = cua_clean_menu_name(t);
                 int rank = 0;
                 if ([tl isEqualToString:want_l]) rank = 3;
                 else if ([tl hasPrefix:want_l]) rank = 2;
@@ -2868,28 +3418,11 @@ int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out
             }
 
             if (depth == parts.count - 1) {
-                // macOS AXPress on a disabled AXMenuItem returns kAXErrorSuccess while doing
-                // nothing; report an explicit error instead of silently lying to the agent.
-                CFTypeRef en_val = NULL;
-                if (AXUIElementCopyAttributeValue(match, kAXEnabledAttribute, &en_val) == kAXErrorSuccess && en_val) {
-                    bool is_disabled = (CFGetTypeID(en_val) == CFBooleanGetTypeID() && !CFBooleanGetValue((CFBooleanRef)en_val));
-                    CFRelease(en_val);
-                    if (is_disabled) {
-                        CFRelease(match);
-                        CFRelease(container);
-                        CFRelease(app);
-                        NSString *msg = [NSString stringWithFormat:@"menu item is disabled: %@ (app may need foreground or document focus)", want];
-                        copy_cstr(err_out, (size_t)err_cap, msg);
-                        return CUA_ACT_FAILED;
-                    }
-                }
-                AXError perr = AXUIElementPerformAction(match, kAXPressAction);
+                int32_t rc = cua_press_menu_leaf(match, want, err_out, err_cap);
                 CFRelease(match);
                 CFRelease(container);
                 CFRelease(app);
-                if (perr == kAXErrorSuccess) return CUA_ACT_OK_VERIFIED;
-                copy_lit(err_out, err_cap, "menu item press failed");
-                return CUA_ACT_FAILED;
+                return rc;
             }
 
             // Descend into submenu child (AXMenu).
@@ -5515,7 +6048,7 @@ static uint16_t resolve_key_name(const char *key_name, bool use_active_layout) {
 }
 
 static bool cua_hal_post_key_internal(int32_t pid, uint16_t keycode, uint32_t mods, bool physical_keycode_only) {
-    if (pid <= 0 || cua_hal_is_security_prompt_pid(pid)) return false;
+    if (pid <= 0 || cua_hal_is_security_prompt_pid(pid) || cua_hal_pid_protects_typing(pid)) return false;
     CGEventFlags flags = 0;
     if (mods & 1) flags |= kCGEventFlagMaskShift;
     if (mods & 2) flags |= kCGEventFlagMaskControl;
@@ -5600,7 +6133,15 @@ bool cua_hal_post_key_named(
 ) {
     copy_lit(method_out, method_cap, "");
     if (pid <= 0 || cua_hal_is_security_prompt_pid(pid)) return false;
+    if (cua_hal_pid_protects_typing(pid)) {
+        copy_lit(method_out, method_cap, "secure_input_refused");
+        return false;
+    }
     int32_t target_pid = physical_keycode_only ? pid : cua_resolve_panel_xpc_pid(pid, window_id);
+    if (target_pid != pid && cua_hal_pid_protects_typing(target_pid)) {
+        copy_lit(method_out, method_cap, "secure_input_refused");
+        return false;
+    }
     if (window_id != 0) {
         if (target_pid != pid) {
             (void)cua_sl_prime_background_window(pid, window_id, true);
@@ -5771,7 +6312,15 @@ bool cua_hal_post_text_ex(
 ) {
     copy_lit(method_out, method_cap, "");
     if (pid <= 0 || !utf8_text || !utf8_text[0] || cua_hal_is_security_prompt_pid(pid)) return false;
+    if (cua_hal_pid_protects_typing(pid)) {
+        copy_lit(method_out, method_cap, "secure_input_refused");
+        return false;
+    }
     int32_t target_pid = physical_keycode_only ? pid : cua_resolve_panel_xpc_pid(pid, window_id);
+    if (target_pid != pid && cua_hal_pid_protects_typing(target_pid)) {
+        copy_lit(method_out, method_cap, "secure_input_refused");
+        return false;
+    }
     if (window_id != 0) {
         if (target_pid != pid) {
             (void)cua_sl_prime_background_window(pid, window_id, true);
@@ -6971,7 +7520,7 @@ bool cua_hal_paste_text(
     const char *utf8_text,
     bool physical_keycode_only
 ) {
-    if (pid <= 0 || !utf8_text || !utf8_text[0] || cua_hal_is_security_prompt_pid(pid)) return false;
+    if (pid <= 0 || !utf8_text || !utf8_text[0] || cua_hal_is_security_prompt_pid(pid) || cua_hal_pid_protects_typing(pid)) return false;
     int lock_fd = cua_clipboard_lock_acquire();
     @autoreleasepool {
         NSString *s = [NSString stringWithUTF8String:utf8_text];

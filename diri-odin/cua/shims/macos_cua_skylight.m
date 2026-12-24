@@ -5,6 +5,7 @@
 // degrade cleanly to public APIs without crashing or failing to link.
 
 #import <ApplicationServices/ApplicationServices.h>
+#import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <QuartzCore/QuartzCore.h>
@@ -565,6 +566,7 @@ static bool bid_is_chromium_family(const char *bid) {
     return strcasestr(bid, "chrom") || strcasestr(bid, "electron") ||
            strcasestr(bid, "brave") || strcasestr(bid, "helium") ||
            strcasestr(bid, "vivaldi") || strcasestr(bid, "edgemac") ||
+           strcasestr(bid, "opera") ||
            strcasestr(bid, "arc") || strcasestr(bid, "dia") ||
            strcasestr(bid, "vscode") || strcasestr(bid, "cursor") ||
            strcasestr(bid, "slack") || strcasestr(bid, "discord") ||
@@ -599,12 +601,32 @@ static bool bid_needs_physical_keys(const char *bid) {
            strcasestr(bid, "com.github.wez.wezterm") != NULL;
 }
 
-static bool bid_is_security_prompt(const char *bid) {
-    if (!bid || !bid[0]) return false;
-    return strcmp(bid, "com.apple.SecurityAgent") == 0 ||
-           strcmp(bid, "com.apple.LocalAuthentication.UIAgent") == 0 ||
-           strcmp(bid, "com.apple.CoreAuthUI") == 0 ||
-           strcmp(bid, "com.apple.UserNotificationCenter") == 0;
+static bool cua_is_security_prompt_identity(const char *bid, const char *pname, bool include_notifications) {
+    if (bid && bid[0]) {
+        if (strcasecmp(bid, "com.apple.SecurityAgent") == 0 ||
+            strcasecmp(bid, "com.apple.tcc.authorizationpromptservice") == 0 ||
+            strcasecmp(bid, "com.apple.coreservices.uiagent") == 0 ||
+            strcasecmp(bid, "com.apple.LocalAuthentication.UIAgent") == 0 ||
+            strcasecmp(bid, "com.apple.CoreAuthUI") == 0 ||
+            strcasecmp(bid, "com.apple.accessibility.universalaccessauthwarn") == 0 ||
+            strcasecmp(bid, "com.apple.loginwindow") == 0 ||
+            (include_notifications && strcasecmp(bid, "com.apple.UserNotificationCenter") == 0)) {
+            return true;
+        }
+    }
+    if (pname && pname[0]) {
+        if (strcasecmp(pname, "securityagent") == 0 ||
+            strcasecmp(pname, "authorizationpromptservice") == 0 ||
+            strcasecmp(pname, "coreservicesuiagent") == 0 ||
+            strcasecmp(pname, "coreautha") == 0 ||
+            strcasecmp(pname, "coreauthui") == 0 ||
+            strcasecmp(pname, "universalaccessauthwarn") == 0 ||
+            strcasecmp(pname, "loginwindow") == 0 ||
+            (include_notifications && strcasecmp(pname, "usernotificationcenter") == 0)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool bid_is_gecko(const char *bid) {
@@ -719,13 +741,18 @@ static bool cua_sl_pid_meta_get(int32_t pid, uint64_t known_start, const char *h
         }
     }
 
+    // Prompts running as root / _securityagent have no NSRunningApplication bundleId;
+    // always check proc_name(pid) as a backstop.
+    char pbuf[128] = {0};
+    proc_name((int)pid, pbuf, (uint32_t)sizeof(pbuf));
+
     e.is_chromium         = bid_is_chromium_family(e.bundle_id) || pid_bundle_has_embedded_chromium(pid);
     e.is_gecko            = bid_is_gecko(e.bundle_id);
     e.is_iwork_or_excel   = bid_is_iwork_or_excel(e.bundle_id);
     e.is_web_host         = bid_is_web_host(e.bundle_id, e.is_chromium, e.is_gecko);
     e.needs_key_prime     = bid_needs_key_prime(e.bundle_id);
     e.needs_physical_keys = bid_needs_physical_keys(e.bundle_id);
-    e.is_security_prompt  = bid_is_security_prompt(e.bundle_id);
+    e.is_security_prompt  = cua_is_security_prompt_identity(e.bundle_id, pbuf, true);
     e.is_iphone_mirror    = (strcmp(e.bundle_id, "com.apple.ScreenContinuity") == 0) ||
                             (strcmp(e.bundle_id, "com.apple.dt.Devices") == 0) ||
                             (strcmp(owner_buf, "iPhone Mirroring") == 0) ||
@@ -823,6 +850,53 @@ bool cua_hal_is_security_prompt_pid(int32_t pid) {
     if (pid <= 0) return false;
     CuaPidMetaEntry e;
     return cua_sl_pid_meta_get(pid, 0, NULL, &e) && e.is_security_prompt;
+}
+
+bool cua_hal_pid_protects_typing(int32_t pid) {
+    if (pid <= 0) return false;
+    if (!IsSecureEventInputEnabled()) return false;
+    CFDictionaryRef session = CGSessionCopyCurrentDictionary();
+    if (!session) return false;
+    bool protected_for_pid = false;
+    CFTypeRef owner_ref = CFDictionaryGetValue(session, CFSTR("kCGSSessionSecureInputPID"));
+    if (owner_ref && CFGetTypeID(owner_ref) == CFNumberGetTypeID()) {
+        int32_t owner_pid = 0;
+        if (CFNumberGetValue((CFNumberRef)owner_ref, kCFNumberSInt32Type, &owner_pid)) {
+            protected_for_pid = (owner_pid == pid);
+        }
+    }
+    CFRelease(session);
+    return protected_for_pid;
+}
+
+bool cua_hal_security_prompt_showing(void) {
+    @autoreleasepool {
+        CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
+        if (!list) return false;
+        bool showing = false;
+        CFIndex n = CFArrayGetCount(list);
+        for (CFIndex i = 0; i < n; i++) {
+            NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, i);
+            CGRect bounds = CGRectZero;
+            NSDictionary *bdict = info[(id)kCGWindowBounds];
+            if (!bdict || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bdict, &bounds)) continue;
+            double alpha = info[(id)kCGWindowAlpha] ? [info[(id)kCGWindowAlpha] doubleValue] : 1.0;
+            if (bounds.size.width < 100.0 || bounds.size.height < 60.0 || alpha <= 0.0) continue;
+
+            int32_t pid = [info[(id)kCGWindowOwnerPID] intValue];
+            NSRunningApplication *app = pid > 0 ? [NSRunningApplication runningApplicationWithProcessIdentifier:pid] : nil;
+            const char *bid = app.bundleIdentifier ? app.bundleIdentifier.UTF8String : NULL;
+            NSString *owner = info[(id)kCGWindowOwnerName];
+            const char *oname = owner ? owner.UTF8String : NULL;
+            // Exclude UserNotificationCenter banners here so normal notifications never false-positive.
+            if (cua_is_security_prompt_identity(bid, oname, false)) {
+                showing = true;
+                break;
+            }
+        }
+        CFRelease(list);
+        return showing;
+    }
 }
 
 // ── Screen-Lock Session Detection & On-Screen Same-PID Sibling Inspection ───
