@@ -33,6 +33,7 @@ daemon_sleep_tick :: proc(d: ^Daemon, wall, awake: i64) {
 	}
 	if slept == 0 do return
 	dlog("awake again after %d min", slept / 60)
+	sched_zone_check(e, sched_now(e)) // a Mac that slept on a flight wakes in another zone
 	remote_look_woke(d, awake) // remote_look.odin
 	// A Mac that woke for a moment in the night was asleep all of it.
 	if e.sleep_to == 0 || from - e.sleep_to > SCHED_GRACE_S do e.sleep_from = from

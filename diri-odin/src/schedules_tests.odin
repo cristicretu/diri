@@ -980,3 +980,103 @@ test_schedule_tools_answer_past_a_big_state :: proc(t: ^testing.T) {
 		testing.expectf(t, !bad && !strings.contains(res, "didn't answer"), "%s: %s", name, res)
 	}
 }
+
+// ── Moving to another time zone ─────────────────────────────────────────────
+
+@(private = "file")
+moved_offset :: proc(t: i64, user: rawptr) -> i64 {return (^i64)(user)^}
+
+// A daily 7:30 runs once a day after the Mac moves west (UTC+8 → UTC+7) and isn't late after it moves
+// back east, also across a restart.
+@(test)
+test_sched_daily_runs_once_after_a_zone_move :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := scratch_dir("zone-move")
+	defer os.remove_all(dir)
+	H :: i64(3600)
+	off := 8 * H
+	zone := Sched_Zone{offset = moved_offset, user = &off}
+	local :: proc(day, h, m, off: i64) -> i64 {return utc(2026, 12, day, h, m) - off}
+	g_test_launches = 0
+	{
+		d := test_daemon(dir, local(7, 6, 0, off)) // Monday 6:00 in UTC+8
+		defer test_daemon_free(d)
+		e := &d.schedules
+		e.zone = zone
+		_ = op(d, `{"op":"sched_upsert","when":"every day at 7:30","prompt":"Morning digest"}`)
+		s := &e.list[0]
+		testing.expect_value(t, s.next_due, local(7, 7, 30, off))
+		e.now_override = local(7, 7, 30, off)
+		sched_tick(d)
+		testing.expect_value(t, g_test_launches, 1)
+
+		// West, one hour: Monday's 7:30 was 6:30 here. Monday doesn't run again at 7:30 here.
+		off = 7 * H
+		e.now_override = local(7, 7, 0, off)
+		sched_recompute(e) // e.g. on waking
+		testing.expect_value(t, s.next_due, local(8, 7, 30, off))
+		e.now_override = local(7, 7, 30, off)
+		sched_tick(d)
+		testing.expect_value(t, g_test_launches, 1)
+	}
+	{
+		// A restart in the new zone knows the same.
+		d := test_daemon(dir, local(7, 9, 0, off))
+		defer test_daemon_free(d)
+		e := &d.schedules
+		e.zone = zone
+		sched_recompute(e)
+		s := &e.list[0]
+		testing.expect_value(t, s.next_due, local(8, 7, 30, off))
+
+		// Tuesday 7:30 here runs.
+		e.now_override = local(8, 7, 30, off)
+		sched_tick(d)
+		testing.expect_value(t, g_test_launches, 2)
+		testing.expect_value(t, s.next_due, local(9, 7, 30, off))
+		finish_thread(d, s.runs[len(s.runs) - 1].tid, "Done.", "")
+
+		// Back east, asleep on the way: the time set for 7:30 in UTC+7 is 8:30 in UTC+8. Waking works
+		// it out again: Wednesday runs at 7:30, not late.
+		daemon_sleep_tick(d, local(9, 0, 0, off), 1000)
+		off = 8 * H
+		e.now_override = local(9, 7, 0, off)
+		daemon_sleep_tick(d, e.now_override, 2000)
+		testing.expect_value(t, s.next_due, local(9, 7, 30, off))
+		e.now_override = local(9, 7, 30, off)
+		sched_tick(d)
+		testing.expect_value(t, g_test_launches, 3)
+		testing.expect_value(t, s.runs[len(s.runs) - 1].due, local(9, 7, 30, off))
+		finish_thread(d, s.runs[len(s.runs) - 1].tid, "Done.", "")
+
+		// West again, the same way: the Thursday 7:30 set in UTC+8 comes due at 6:30 here and waits.
+		off = 7 * H
+		e.now_override = local(10, 6, 30, off)
+		sched_tick(d)
+		testing.expect_value(t, g_test_launches, 3)
+		testing.expect_value(t, s.next_due, local(10, 7, 30, off))
+		e.now_override = local(10, 7, 30, off)
+		sched_tick(d)
+		testing.expect_value(t, g_test_launches, 4)
+	}
+}
+
+// Intervals keep real time between runs across a zone move.
+@(test)
+test_sched_interval_ignores_a_zone_move :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := scratch_dir("zone-interval")
+	defer os.remove_all(dir)
+	off := i64(8 * 3600)
+	d := test_daemon(dir, utc(2026, 12, 7, 0, 10))
+	defer test_daemon_free(d)
+	e := &d.schedules
+	e.zone = Sched_Zone{offset = moved_offset, user = &off}
+	_ = op(d, `{"op":"sched_upsert","when":"every 30 minutes","prompt":"poll"}`)
+	s := &e.list[0]
+	e.now_override = utc(2026, 12, 7, 0, 30)
+	sched_tick(d)
+	off = 7 * 3600
+	sched_recompute(e)
+	testing.expect_value(t, s.next_due, utc(2026, 12, 7, 1, 0))
+}
