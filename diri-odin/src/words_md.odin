@@ -3,6 +3,7 @@ package diri
 import "base:runtime"
 import "core:fmt"
 import "core:math"
+import "core:mem"
 import "core:strings"
 import "core:testing"
 import "../sysport/posix"
@@ -66,23 +67,28 @@ Words_Span :: struct {
 }
 
 Words_Block :: struct {
-	kind:         Words_Block_Kind,
-	level:        u8,   // Heading 1..6, List indent 0..4, or Blockquote nesting depth 1..4
-	ordered:      bool, // List_Item: numbered list
-	order_num:    int,  // List_Item: starting number (1, 2, ...)
-	task_state:   i8,   // List_Item: -1 = normal, 0 = [ ], 1 = [x]
-	fence_open:   bool, // Code_Fence: still streaming (unclosed)
-	lang:         string, // Code_Fence lang, Image alt, or Footnote label
-	url:          string, // Image url or raw Math_Block TeX
-	span_start:   int,  // Range inside Words_Doc.spans
-	span_count:   int,
-	line_start:   int,  // Code_Fence: range inside Words_Doc.code_lines
-	line_count:   int,
-	at:           int,  // Code_Fence, Visual, Table, Details, Image: where it starts in the text
-	table_cols:   int,  // Table: column count
-	table_rows:   int,  // Table: total rows (row 0 = header)
-	cell_start:   int,  // Table: range inside Words_Doc.table_cells
-	align_start:  int,  // Table: range inside Words_Doc.table_aligns
+	kind:             Words_Block_Kind,
+	level:            u8,   // Heading 1..6, List indent 0..4, or Blockquote nesting depth 1..4
+	quote_depth:      u8,   // Blockquote container depth (0 = normal, 1..4 = inside > .. > > > >)
+	quote_cont:       u8,   // Bitmask: bit d set if quote bar at depth d+1 continues from previous block
+	list_indent:      u8,   // Extra list-body indentation (0 = none, 1..5 = child block inside a list item)
+	quote_bar_indent: u8,   // list_indent where the outermost blockquote started (for > inside - vs - inside >)
+	item_heading:     u8,   // List_Item: 1..6 if the item line itself starts with an ATX heading (`- ### Title`)
+	ordered:          bool, // List_Item: numbered list
+	order_num:        int,  // List_Item: starting number (1, 2, ...)
+	task_state:       i8,   // List_Item: -1 = normal, 0 = [ ], 1 = [x]
+	fence_open:       bool, // Code_Fence: still streaming (unclosed)
+	lang:             string, // Code_Fence lang, Image alt, or Footnote label
+	url:              string, // Image url or raw Math_Block TeX
+	span_start:       int,  // Range inside Words_Doc.spans
+	span_count:       int,
+	line_start:       int,  // Code_Fence: range inside Words_Doc.code_lines
+	line_count:       int,
+	at:               int,  // Code_Fence, Visual, Table, Details, Image: where it starts in the text
+	table_cols:       int,  // Table: column count
+	table_rows:       int,  // Table: total rows (row 0 = header)
+	cell_start:       int,  // Table: range inside Words_Doc.table_cells
+	align_start:      int,  // Table: range inside Words_Doc.table_aligns
 }
 
 // ── Frame-Persistent Zero-Heap Interaction & Text Selection Buffers ──────────
@@ -719,6 +725,10 @@ words_repair_streaming :: proc(src: string, streaming: bool, allocator := contex
 
 		line := src[ls:le]
 		trimmed := strings.trim_left_space(line)
+		// Strip leading blockquote markers so fenced code blocks and blank lines inside `>` are recognized.
+		for len(trimmed) > 0 && trimmed[0] == '>' {
+			trimmed = strings.trim_left_space(trimmed[1:])
+		}
 		if !in_fence {
 			if len(trimmed) == 0 {
 				last_block_start = i
@@ -886,6 +896,30 @@ is_ascii_space :: proc(b: u8) -> bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
+is_ascii_punct :: proc(b: u8) -> bool {
+	return (b >= '!' && b <= '/') || (b >= ':' && b <= '@') || (b >= '[' && b <= '`') || (b >= '{' && b <= '~')
+}
+
+// Skips a backtick code span starting at `s[j] == '`'`; returns index right after closing ticks (or after opening run if unclosed).
+@(private = "file")
+skip_inline_code_span :: proc(s: string, j_in: int) -> int {
+	j := j_in
+	tc := 0
+	for j + tc < len(s) && s[j + tc] == '`' do tc += 1
+	k := j + tc
+	for k < len(s) {
+		if s[k] == '`' {
+			tc2 := 0
+			for k + tc2 < len(s) && s[k + tc2] == '`' do tc2 += 1
+			if tc2 == tc do return k + tc2
+			k += tc2
+		} else {
+			k += 1
+		}
+	}
+	return j + tc
+}
+
 CODEX_FILE_CITATION :: ":codex-file-citation{"
 
 // Length of the `:codex-file-citation{...}` directive at the start of `s` and its `path` value.
@@ -1048,7 +1082,7 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 					continue
 				}
 			}
-			if nxt == '*' || nxt == '_' || nxt == '`' || nxt == '~' || nxt == '[' || nxt == ']' || nxt == '(' || nxt == ')' || nxt == '\\' || nxt == '#' || nxt == '-' || nxt == '$' || nxt == '<' {
+			if is_ascii_punct(nxt) {
 				flush_lit(doc, s, lit_start, i, base_flags, link_url)
 				words_push_span(doc, s[i + 1:i + 2], base_flags, link_url)
 				i += 2
@@ -1057,17 +1091,32 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 			}
 		}
 
-		// 1b. Inline HTML `<kbd>...</kbd>` keycap!
-		if b == '<' && (strings.has_prefix(s[i:], "<kbd>") || strings.has_prefix(s[i:], "<KBD>")) {
-			rest := s[i + 5:]
-			close_idx := strings.index(rest, "</kbd>")
-			if close_idx < 0 do close_idx = strings.index(rest, "</KBD>")
-			if close_idx > 0 {
-				flush_lit(doc, s, lit_start, i, base_flags, link_url)
-				words_push_span(doc, rest[:close_idx], base_flags + {.Kbd}, link_url)
-				i = i + 5 + close_idx + 6
-				lit_start = i
-				continue
+		// 1b. Inline HTML `<kbd>...</kbd>` keycap and `<https://...>` autolinks
+		if b == '<' {
+			if strings.has_prefix(s[i:], "<kbd>") || strings.has_prefix(s[i:], "<KBD>") {
+				rest := s[i + 5:]
+				close_idx := strings.index(rest, "</kbd>")
+				if close_idx < 0 do close_idx = strings.index(rest, "</KBD>")
+				if close_idx > 0 {
+					flush_lit(doc, s, lit_start, i, base_flags, link_url)
+					words_push_span(doc, rest[:close_idx], base_flags + {.Kbd}, link_url)
+					i = i + 5 + close_idx + 6
+					lit_start = i
+					continue
+				}
+			}
+			// Angle-bracket autolink `<https://...>` or `<http://...>` without showing literal `<` `>`
+			if .Link not_in base_flags && (strings.has_prefix(s[i + 1:], "https://") || strings.has_prefix(s[i + 1:], "http://")) {
+				k := i + 1
+				for k < len(s) && !is_ascii_space(s[k]) && s[k] != '>' && s[k] != '<' do k += 1
+				if k > i + 9 && k < len(s) && s[k] == '>' {
+					flush_lit(doc, s, lit_start, i, base_flags, link_url)
+					url := s[i + 1:k]
+					words_push_span(doc, url, base_flags + {.Link}, url)
+					i = k + 1
+					lit_start = i
+					continue
+				}
 			}
 		}
 
@@ -1102,11 +1151,29 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 		// 1d. Inline image `![alt](url)` inside prose -> crisp clickable link without stray `!`
 		if b == '!' && i + 1 < len(s) && s[i + 1] == '[' {
 			j := i + 2
-			for j < len(s) && s[j] != ']' do j += 1
-			if j + 1 < len(s) && s[j] == ']' && s[j + 1] == '(' {
+			depth := 1
+			for j < len(s) && depth > 0 {
+				if s[j] == '\\' && j + 1 < len(s) {
+					j += 2
+					continue
+				}
+				if s[j] == '`' {
+					j = skip_inline_code_span(s, j)
+					continue
+				}
+				if s[j] == '[' do depth += 1
+				else if s[j] == ']' do depth -= 1
+				if depth > 0 do j += 1
+			}
+			if depth == 0 && j + 1 < len(s) && s[j + 1] == '(' {
 				k := j + 2
-				for k < len(s) && s[k] != ')' do k += 1
-				if k < len(s) && s[k] == ')' {
+				pdepth := 1
+				for k < len(s) && pdepth > 0 {
+					if s[k] == '(' do pdepth += 1
+					else if s[k] == ')' do pdepth -= 1
+					if pdepth > 0 do k += 1
+				}
+				if pdepth == 0 {
 					flush_lit(doc, s, lit_start, i, base_flags, link_url)
 					alt := strings.trim_space(s[i + 2:j])
 					url := strings.trim_space(s[j + 2:k])
@@ -1184,12 +1251,16 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 
 		// 3. Inline link `[label](url)`
 		if b == '[' && .Link not_in base_flags {
-			// Find matching `]`
+			// Find matching `]` (skipping escaped chars and inline code spans)
 			depth := 1
 			j := i + 1
 			for j < len(s) && depth > 0 {
 				if s[j] == '\\' && j + 1 < len(s) {
 					j += 2
+					continue
+				}
+				if s[j] == '`' {
+					j = skip_inline_code_span(s, j)
 					continue
 				}
 				if s[j] == '[' do depth += 1
@@ -1246,14 +1317,30 @@ words_parse_inline_into :: proc(doc: ^Words_Doc, s: string, base_flags: Words_In
 			}
 		}
 
-		// 5. GFM Strikethrough `~~deleted~~`
+		// 5. GFM Strikethrough `~~deleted~~` (skipping code spans)
 		if b == '~' && i + 1 < len(s) && s[i + 1] == '~' && (i + 2 < len(s) && !is_ascii_space(s[i + 2])) {
-			close_idx := strings.index(s[i + 2:], "~~")
-			if close_idx > 0 && !is_ascii_space(s[i + 2 + close_idx - 1]) {
+			j := i + 2
+			found := -1
+			for j < len(s) {
+				if s[j] == '\\' && j + 1 < len(s) {
+					j += 2
+					continue
+				}
+				if s[j] == '`' {
+					j = skip_inline_code_span(s, j)
+					continue
+				}
+				if s[j] == '~' && j + 1 < len(s) && s[j + 1] == '~' && j > i + 2 && !is_ascii_space(s[j - 1]) {
+					found = j
+					break
+				}
+				j += 1
+			}
+			if found > i + 2 {
 				flush_lit(doc, s, lit_start, i, base_flags, link_url)
-				inner := s[i + 2:i + 2 + close_idx]
+				inner := s[i + 2:found]
 				words_parse_inline_into(doc, inner, base_flags + {.Strike}, link_url)
-				i = i + 2 + close_idx + 2
+				i = found + 2
 				lit_start = i
 				continue
 			}
@@ -1338,27 +1425,79 @@ parse_heading_line :: proc(trimmed: string) -> (level: u8, text: string, ok: boo
 	return u8(n), body, true
 }
 
-parse_list_item_line :: proc(line: string) -> (indent_lvl: u8, ordered: bool, num: int, task: i8, body: string, ok: bool) {
-	spaces := 0
-	for spaces < len(line) && (line[spaces] == ' ' || line[spaces] == '\t') {
-		spaces += (line[spaces] == '\t') ? 2 : 1
+@(private = "file")
+line_leading_cols :: proc(line: string) -> (cols: int, byte_idx: int) {
+	i := 0
+	for i < len(line) {
+		if line[i] == ' ' {
+			cols += 1
+			i += 1
+		} else if line[i] == '\t' {
+			cols += 2
+			i += 1
+		} else {
+			break
+		}
 	}
-	rest := strings.trim_left_space(line)
-	if len(rest) < 2 do return 0, false, 0, -1, "", false
-	indent_lvl = u8(min(spaces / 2, 4))
+	return cols, i
+}
+
+@(private = "file")
+strip_leading_cols :: proc(line: string, max_cols: int) -> string {
+	cols := 0
+	i := 0
+	for i < len(line) && cols < max_cols {
+		if line[i] == ' ' {
+			cols += 1
+			i += 1
+		} else if line[i] == '\t' {
+			cols += 2
+			i += 1
+		} else {
+			break
+		}
+	}
+	return line[i:]
+}
+
+// Strips one blockquote marker (`>` preceded by optional whitespace, followed by at most one space)
+// while preserving deeper indentation for nested lists and indented code inside fences.
+@(private = "file")
+strip_quote_prefix :: proc(line: string) -> (rest: string, ok: bool) {
+	_, i := line_leading_cols(line)
+	if i >= len(line) || line[i] != '>' do return "", false
+	r := line[i + 1:]
+	if len(r) > 0 && r[0] == ' ' do r = r[1:]
+	return r, true
+}
+
+parse_list_item_line :: proc(line: string) -> (indent_lvl: u8, lead_cols: int, content_cols: int, ordered: bool, num: int, task: i8, body: string, ok: bool) {
+	i: int
+	lead_cols, i = line_leading_cols(line)
+	rest := line[i:]
+	if len(rest) < 2 do return 0, 0, 0, false, 0, -1, "", false
+	indent_lvl = u8(min(lead_cols / 2, 4))
 
 	// Unordered: `- `, `* `, `+ `
 	if (rest[0] == '-' || rest[0] == '*' || rest[0] == '+') && (rest[1] == ' ' || rest[1] == '\t') {
-		b := strings.trim_left_space(rest[2:])
+		sp_cols, sp_i := line_leading_cols(rest[1:])
+		content_cols = lead_cols + 1 + max(1, sp_cols)
+		b := rest[1 + sp_i:]
 		task = -1
 		if strings.has_prefix(b, "[ ] ") {
 			task = 0
 			b = b[4:]
+		} else if b == "[ ]" {
+			task = 0
+			b = ""
 		} else if strings.has_prefix(b, "[x] ") || strings.has_prefix(b, "[X] ") {
 			task = 1
 			b = b[4:]
+		} else if b == "[x]" || b == "[X]" {
+			task = 1
+			b = ""
 		}
-		return indent_lvl, false, 0, task, b, true
+		return indent_lvl, lead_cols, content_cols, false, 0, task, b, true
 	}
 
 	// Ordered: `1. ` or `1) `
@@ -1370,10 +1509,12 @@ parse_list_item_line :: proc(line: string) -> (indent_lvl: u8, ordered: bool, nu
 			d += 1
 		}
 		if d > 0 && d + 1 < len(rest) && (rest[d] == '.' || rest[d] == ')') && (rest[d + 1] == ' ' || rest[d + 1] == '\t') {
-			return indent_lvl, true, val, -1, strings.trim_left_space(rest[d + 2:]), true
+			sp_cols, sp_i := line_leading_cols(rest[d + 1:])
+			content_cols = lead_cols + d + 1 + max(1, sp_cols)
+			return indent_lvl, lead_cols, content_cols, true, val, -1, rest[d + 1 + sp_i:], true
 		}
 	}
-	return 0, false, 0, -1, "", false
+	return 0, 0, 0, false, 0, -1, "", false
 }
 
 // Parse GFM pipe table separator row `|---|:---:|---:|`
@@ -1707,6 +1848,626 @@ append_table_row_cells :: proc(doc: ^Words_Doc, line: string, cols: int, streami
 	}
 }
 
+@(private = "file")
+words_is_fence_open :: proc(trimmed: string) -> (ch: u8, cnt: int, ok: bool) {
+	if len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') do return 0, 0, false
+	ch = trimmed[0]
+	for cnt < len(trimmed) && trimmed[cnt] == ch do cnt += 1
+	if cnt >= 3 && (ch == '~' || strings.index_byte(trimmed[cnt:], '`') < 0) {
+		return ch, cnt, true
+	}
+	return 0, 0, false
+}
+
+@(private = "file")
+words_is_fence_close :: proc(trimmed: string, ch: u8, min_cnt: int) -> bool {
+	if len(trimmed) < min_cnt || trimmed[0] != ch do return false
+	cc := 0
+	for cc < len(trimmed) && trimmed[cc] == ch do cc += 1
+	return cc >= min_cnt && len(strings.trim_space(trimmed[cc:])) == 0
+}
+
+@(private = "file")
+words_src_offset :: proc(src, slice: string) -> int {
+	if len(slice) == 0 || len(src) == 0 do return 0
+	base := uintptr(raw_data(src))
+	p := uintptr(raw_data(slice))
+	if p >= base && p <= base + uintptr(len(src)) {
+		return int(p - base)
+	}
+	return 0
+}
+
+// True if `trimmed` begins a new Markdown block (so list-item / footnote continuation stops before it).
+@(private = "file")
+words_line_starts_block :: proc(lines: []string, li: int, raw_line, trimmed: string) -> bool {
+	if len(trimmed) == 0 do return true
+	if _, _, is_f := words_is_fence_open(trimmed); is_f do return true
+	if strings.has_prefix(trimmed, "$$") || strings.has_prefix(trimmed, "\\[") do return true
+	if len(trimmed) >= 8 && trimmed[0] == '<' && (trimmed[1] == 'd' || trimmed[1] == 'D') &&
+	   strings.has_prefix(strings.to_lower(trimmed, context.temp_allocator), "<details") && strings.index_byte(trimmed, '>') >= 0 {
+		return true
+	}
+	if strings.has_prefix(trimmed, "![") && strings.has_suffix(trimmed, ")") {
+		if _, _, _, ok := media_md_at(trimmed); ok do return true
+	}
+	if strings.has_prefix(trimmed, "[^") && strings.index(trimmed, "]:") > 2 do return true
+	if _, _, is_h := parse_heading_line(trimmed); is_h do return true
+	if is_thematic_break(trimmed) do return true
+	if trimmed[0] == '>' do return true
+	if _, _, _, _, _, _, _, is_li := parse_list_item_line(raw_line); is_li do return true
+	if strings.index_byte(trimmed, '|') >= 0 && li + 1 < len(lines) {
+		tmp_al := make([dynamic]Words_Align, 0, 4, context.temp_allocator)
+		if _, is_tbl := parse_table_sep(lines[li + 1], &tmp_al); is_tbl do return true
+	}
+	return false
+}
+
+// Trims a CommonMark hard line break suffix (two+ trailing spaces or unescaped trailing `\`)
+// and reports whether the next line should start after `\n` instead of `' '`.
+@(private = "file")
+words_strip_hard_break :: proc(line: string, hard_breaks: bool) -> (out: string, is_hard: bool) {
+	if hard_breaks do return line, true
+	if len(line) >= 2 && line[len(line) - 1] == ' ' && line[len(line) - 2] == ' ' {
+		return strings.trim_right(line, " "), true
+	}
+	if len(line) >= 1 && line[len(line) - 1] == '\\' {
+		bs := 0
+		for bs < len(line) && line[len(line) - 1 - bs] == '\\' do bs += 1
+		if bs % 2 == 1 do return line[:len(line) - 1], true
+	}
+	return line, false
+}
+
+// Recursive block parser for top-level documents, blockquotes (`>`), and list-item child blocks (`-`, `1.`).
+@(private = "file")
+words_parse_lines_into :: proc(
+	doc: ^Words_Doc,
+	src: string,
+	lines: []string,
+	streaming: bool,
+	allocator: mem.Allocator,
+	hard_breaks: bool,
+	quote_depth: u8,
+	list_indent: u8,
+	quote_bar_indent: u8,
+) {
+	li := 0
+	para_first := ""
+	para_has := false
+	para_multi := false
+	para_hard := false
+	para_sb: strings.Builder
+
+	flush_para :: proc(
+		doc: ^Words_Doc,
+		first: ^string,
+		has, multi, p_hard: ^bool,
+		sb: ^strings.Builder,
+		allocator: mem.Allocator,
+		quote_depth, list_indent, quote_bar_indent: u8,
+	) {
+		p_hard^ = false
+		if !has^ do return
+		txt: string
+		if multi^ {
+			txt = strings.clone(strings.trim_space(strings.to_string(sb^)), allocator)
+			strings.builder_reset(sb)
+			multi^ = false
+		} else {
+			txt = strings.trim_space(first^)
+		}
+		first^ = ""
+		has^ = false
+		if len(txt) == 0 do return
+		s0 := len(doc.spans)
+		words_parse_inline_into(doc, txt, {})
+		append(&doc.blocks, Words_Block{
+			kind             = quote_depth > 0 ? .Blockquote : .Paragraph,
+			level            = quote_depth,
+			quote_depth      = quote_depth,
+			list_indent      = list_indent,
+			quote_bar_indent = quote_bar_indent,
+			span_start       = s0,
+			span_count       = len(doc.spans) - s0,
+		})
+	}
+
+	for li < len(lines) {
+		line := lines[li]
+		trimmed := strings.trim_space(line)
+
+		// Blank line closes paragraph
+		if len(trimmed) == 0 {
+			flush_para(doc, &para_first, &para_has, &para_multi, &para_hard, &para_sb, allocator, quote_depth, list_indent, quote_bar_indent)
+			li += 1
+			continue
+		}
+
+		// 1. Fenced code block (``` or ~~~)
+		if ch, cnt, is_f := words_is_fence_open(trimmed); is_f {
+			flush_para(doc, &para_first, &para_has, &para_multi, &para_hard, &para_sb, allocator, quote_depth, list_indent, quote_bar_indent)
+			lang := strings.trim_space(trimmed[cnt:])
+			// First word of info string is language
+			if sp := strings.index_byte(lang, ' '); sp >= 0 do lang = lang[:sp]
+			l0 := len(doc.code_lines)
+			li += 1
+			closed := false
+			for li < len(lines) {
+				ct := strings.trim_space(lines[li])
+				if words_is_fence_close(ct, ch, cnt) {
+					closed = true
+					li += 1
+					break
+				}
+				append(&doc.code_lines, lines[li])
+				li += 1
+			}
+			// Fenced ```latex / ```math / ```tex blocks render as real 2D Math_Block!
+			is_math_fence := (lang == "latex" || lang == "math" || lang == "tex")
+			is_visual_fence := (lang == "visual" || lang == "diri-visual")
+			is_mermaid_fence := (lang == "mermaid")
+			if is_math_fence {
+				msb: strings.Builder
+				strings.builder_init(&msb, allocator)
+				for ci in l0 ..< len(doc.code_lines) {
+					if ci > l0 do strings.write_byte(&msb, ' ')
+					strings.write_string(&msb, strings.trim_space(doc.code_lines[ci]))
+				}
+				append(&doc.blocks, Words_Block{
+					kind             = .Math_Block,
+					quote_depth      = quote_depth,
+					list_indent      = list_indent,
+					quote_bar_indent = quote_bar_indent,
+					lang             = lang,
+					url              = strings.to_string(msb),
+				})
+			} else if is_visual_fence {
+				append(&doc.blocks, Words_Block{
+					kind             = .Visual,
+					quote_depth      = quote_depth,
+					list_indent      = list_indent,
+					quote_bar_indent = quote_bar_indent,
+					lang             = lang,
+					fence_open       = !closed,
+					line_start       = l0,
+					line_count       = len(doc.code_lines) - l0,
+					at               = words_src_offset(src, trimmed),
+				})
+			} else if is_mermaid_fence {
+				append(&doc.blocks, Words_Block{
+					kind             = .Mermaid,
+					quote_depth      = quote_depth,
+					list_indent      = list_indent,
+					quote_bar_indent = quote_bar_indent,
+					lang             = lang,
+					fence_open       = !closed,
+					line_start       = l0,
+					line_count       = len(doc.code_lines) - l0,
+				})
+			} else {
+				append(&doc.blocks, Words_Block{
+					kind             = .Code_Fence,
+					quote_depth      = quote_depth,
+					list_indent      = list_indent,
+					quote_bar_indent = quote_bar_indent,
+					lang             = lang,
+					fence_open       = !closed,
+					line_start       = l0,
+					line_count       = len(doc.code_lines) - l0,
+					at               = words_src_offset(src, trimmed),
+				})
+			}
+			continue
+		}
+
+		// 1b. Display Math Block (`$$ ... $$` single-line or multi-line, or `\[ ... \]`)
+		if strings.has_prefix(trimmed, "$$") || strings.has_prefix(trimmed, "\\[") {
+			is_bracket := strings.has_prefix(trimmed, "\\[")
+			close_tok := is_bracket ? "\\]" : "$$"
+			rest := strings.trim_space(trimmed[2:])
+			if len(rest) > 0 && strings.has_suffix(rest, close_tok) {
+				flush_para(doc, &para_first, &para_has, &para_multi, &para_hard, &para_sb, allocator, quote_depth, list_indent, quote_bar_indent)
+				tex := strings.trim_space(rest[:len(rest) - 2])
+				append(&doc.blocks, Words_Block{
+					kind             = .Math_Block,
+					quote_depth      = quote_depth,
+					list_indent      = list_indent,
+					quote_bar_indent = quote_bar_indent,
+					lang             = "latex",
+					url              = tex,
+				})
+				li += 1
+				continue
+			}
+			// Multi-line math block
+			flush_para(doc, &para_first, &para_has, &para_multi, &para_hard, &para_sb, allocator, quote_depth, list_indent, quote_bar_indent)
+			msb: strings.Builder
+			strings.builder_init(&msb, allocator)
+			if len(rest) > 0 do strings.write_string(&msb, rest)
+			li += 1
+			for li < len(lines) {
+				lt := strings.trim_space(lines[li])
+				if strings.has_suffix(lt, close_tok) {
+					before := strings.trim_space(lt[:len(lt) - 2])
+					if len(before) > 0 {
+						if strings.builder_len(msb) > 0 do strings.write_byte(&msb, ' ')
+						strings.write_string(&msb, before)
+					}
+					li += 1
+					break
+				}
+				if len(lt) > 0 {
+					if strings.builder_len(msb) > 0 do strings.write_byte(&msb, ' ')
+					strings.write_string(&msb, lt)
+				}
+				li += 1
+			}
+			append(&doc.blocks, Words_Block{
+				kind             = .Math_Block,
+				quote_depth      = quote_depth,
+				list_indent      = list_indent,
+				quote_bar_indent = quote_bar_indent,
+				lang             = "latex",
+				url              = strings.to_string(msb),
+			})
+			continue
+		}
+
+		// 1b-det. Collapsible HTML `<details><summary>...</summary>...</details>` block
+		if len(trimmed) >= 8 && trimmed[0] == '<' && (trimmed[1] == 'd' || trimmed[1] == 'D') &&
+		   strings.has_prefix(strings.to_lower(trimmed, context.temp_allocator), "<details") && strings.index_byte(trimmed, '>') >= 0 {
+			flush_para(doc, &para_first, &para_has, &para_multi, &para_hard, &para_sb, allocator, quote_depth, list_indent, quote_bar_indent)
+			summary_txt := "Details"
+			default_open := strings.contains(strings.to_lower(trimmed, context.temp_allocator), "open")
+			body_sb := strings.builder_make(allocator)
+			// Check if <summary>...</summary> appears on the same line or subsequent lines.
+			li += 1
+			for li < len(lines) {
+				lt := strings.trim_space(lines[li])
+				low_lt := strings.to_lower(lt, context.temp_allocator)
+				if strings.has_prefix(low_lt, "</details") {
+					li += 1
+					break
+				}
+				if strings.has_prefix(low_lt, "<summary") {
+					if gt := strings.index_byte(lt, '>'); gt >= 0 {
+						rest_s := lt[gt + 1:]
+						if end_s := strings.index(strings.to_lower(rest_s, context.temp_allocator), "</summary"); end_s >= 0 {
+							if s := strings.trim_space(rest_s[:end_s]); len(s) > 0 do summary_txt = strings.clone(s, allocator)
+						} else if s := strings.trim_space(rest_s); len(s) > 0 {
+							summary_txt = strings.clone(s, allocator)
+						}
+					}
+					li += 1
+					continue
+				}
+				if strings.builder_len(body_sb) > 0 do strings.write_byte(&body_sb, '\n')
+				strings.write_string(&body_sb, lines[li])
+				li += 1
+			}
+			append(&doc.blocks, Words_Block{
+				kind             = .Details,
+				quote_depth      = quote_depth,
+				list_indent      = list_indent,
+				quote_bar_indent = quote_bar_indent,
+				lang             = summary_txt,
+				url              = strings.trim_space(strings.to_string(body_sb)),
+				fence_open       = default_open,
+				at               = words_src_offset(src, trimmed),
+			})
+			continue
+		}
+
+		// 1c. A line of nothing but `![alt](url)`, one or several (media_paths.odin)
+		if strings.has_prefix(trimmed, "![") && strings.has_suffix(trimmed, ")") {
+			only := true
+			for rest := trimmed; len(rest) > 0; {
+				_, _, end := media_md_at(rest) or_break
+				rest = strings.trim_left_space(rest[end:])
+				only = len(rest) == 0
+			}
+			if _, _, _, ok := media_md_at(trimmed); ok && only {
+				flush_para(doc, &para_first, &para_has, &para_multi, &para_hard, &para_sb, allocator, quote_depth, list_indent, quote_bar_indent)
+				for rest := trimmed; len(rest) > 0; {
+					alt, url, end := media_md_at(rest) or_break
+					append(&doc.blocks, Words_Block{
+						kind             = .Image,
+						quote_depth      = quote_depth,
+						list_indent      = list_indent,
+						quote_bar_indent = quote_bar_indent,
+						lang             = alt,
+						url              = url,
+						at               = words_src_offset(src, rest),
+					})
+					rest = strings.trim_left_space(rest[end:])
+				}
+				li += 1
+				continue
+			}
+		}
+
+		// 1d. Footnote definition `[^1]: This is the footnote text.` (with indented continuation lines)
+		if strings.has_prefix(trimmed, "[^") {
+			if cl := strings.index(trimmed, "]:"); cl > 2 {
+				flush_para(doc, &para_first, &para_has, &para_multi, &para_hard, &para_sb, allocator, quote_depth, list_indent, quote_bar_indent)
+				lbl := trimmed[2:cl]
+				fsb: strings.Builder
+				strings.builder_init(&fsb, allocator)
+				first_fn, fn_hard := words_strip_hard_break(strings.trim_space(trimmed[cl + 2:]), hard_breaks)
+				strings.write_string(&fsb, first_fn)
+				li += 1
+				for li < len(lines) {
+					c, ci := line_leading_cols(lines[li])
+					sub := strings.trim_space(lines[li][ci:])
+					if c < 2 || len(sub) == 0 || words_line_starts_block(lines, li, lines[li], sub) do break
+					if strings.builder_len(fsb) > 0 do strings.write_byte(&fsb, fn_hard ? '\n' : ' ')
+					piece, next_hard := words_strip_hard_break(sub, hard_breaks)
+					strings.write_string(&fsb, piece)
+					fn_hard = next_hard
+					li += 1
+				}
+				body := strings.to_string(fsb)
+				s0 := len(doc.spans)
+				words_parse_inline_into(doc, body, {})
+				append(&doc.blocks, Words_Block{
+					kind             = .Footnote_Def,
+					quote_depth      = quote_depth,
+					list_indent      = list_indent,
+					quote_bar_indent = quote_bar_indent,
+					lang             = lbl,
+					span_start       = s0,
+					span_count       = len(doc.spans) - s0,
+				})
+				continue
+			}
+		}
+
+		// 2. ATX Heading (`#` .. `######`)
+		if lvl, htxt, is_h := parse_heading_line(trimmed); is_h {
+			flush_para(doc, &para_first, &para_has, &para_multi, &para_hard, &para_sb, allocator, quote_depth, list_indent, quote_bar_indent)
+			s0 := len(doc.spans)
+			words_parse_inline_into(doc, htxt, {})
+			append(&doc.blocks, Words_Block{
+				kind             = .Heading,
+				level            = lvl,
+				quote_depth      = quote_depth,
+				list_indent      = list_indent,
+				quote_bar_indent = quote_bar_indent,
+				span_start       = s0,
+				span_count       = len(doc.spans) - s0,
+			})
+			li += 1
+			continue
+		}
+
+		// 3. Thematic Break (`---`, `***`, `___`)
+		if is_thematic_break(trimmed) {
+			flush_para(doc, &para_first, &para_has, &para_multi, &para_hard, &para_sb, allocator, quote_depth, list_indent, quote_bar_indent)
+			append(&doc.blocks, Words_Block{
+				kind             = .Thematic_Break,
+				quote_depth      = quote_depth,
+				list_indent      = list_indent,
+				quote_bar_indent = quote_bar_indent,
+			})
+			li += 1
+			continue
+		}
+
+		// 4. Blockquote (`> ...`): container block — recursively parses all inner Markdown blocks!
+		if _, is_q := strip_quote_prefix(line); is_q {
+			flush_para(doc, &para_first, &para_has, &para_multi, &para_hard, &para_sb, allocator, quote_depth, list_indent, quote_bar_indent)
+			inner_lines := make([dynamic]string, 0, 8, allocator)
+			for li < len(lines) {
+				rest, ok := strip_quote_prefix(lines[li])
+				if !ok do break
+				// Clamp depth at 4: strip extra leading `>` markers instead of recursing forever.
+				if quote_depth >= 4 {
+					for {
+						r2, ok2 := strip_quote_prefix(rest)
+						if !ok2 do break
+						rest = r2
+					}
+				}
+				append(&inner_lines, rest)
+				li += 1
+			}
+			b0 := len(doc.blocks)
+			next_depth := min(u8(4), quote_depth + 1)
+			next_bar_indent := quote_depth == 0 ? list_indent : quote_bar_indent
+			words_parse_lines_into(doc, src, inner_lines[:], streaming && li == len(lines), allocator, hard_breaks, next_depth, list_indent, next_bar_indent)
+			if quote_depth < 4 {
+				bit := u8(1) << quote_depth
+				for bi in b0 + 1 ..< len(doc.blocks) {
+					doc.blocks[bi].quote_cont |= bit
+				}
+			}
+			continue
+		}
+
+		// 5. GFM Pipe Table (header line + `|---|` separator on next line)
+		if strings.index_byte(trimmed, '|') >= 0 && li + 1 < len(lines) {
+			a0 := len(doc.table_aligns)
+			if cols, is_tbl := parse_table_sep(lines[li + 1], &doc.table_aligns); is_tbl {
+				flush_para(doc, &para_first, &para_has, &para_multi, &para_hard, &para_sb, allocator, quote_depth, list_indent, quote_bar_indent)
+				c0 := len(doc.table_cells)
+				append_table_row_cells(doc, line, cols)
+				rows := 1
+				li += 2
+				for li < len(lines) {
+					rt := strings.trim_space(lines[li])
+					if len(rt) == 0 || strings.index_byte(rt, '|') < 0 do break
+					append_table_row_cells(doc, lines[li], cols, streaming && li == len(lines) - 1)
+					rows += 1
+					li += 1
+				}
+				append(&doc.blocks, Words_Block{
+					kind             = .Table,
+					quote_depth      = quote_depth,
+					list_indent      = list_indent,
+					quote_bar_indent = quote_bar_indent,
+					table_cols       = cols,
+					table_rows       = rows,
+					cell_start       = c0,
+					align_start      = a0,
+					at               = words_src_offset(src, trimmed),
+				})
+				continue
+			}
+		}
+
+		// 6. List Item (unordered / ordered / GFM task list), with wrapped continuations & indented child blocks!
+		if ind, lead_cols, content_cols, ord, num, task, body, is_li := parse_list_item_line(line); is_li {
+			flush_para(doc, &para_first, &para_has, &para_multi, &para_hard, &para_sb, allocator, quote_depth, list_indent, quote_bar_indent)
+			min_cont := lead_cols + 2
+			item_heading: u8 = 0
+			item_body := body
+			if h_lvl, h_txt, is_h := parse_heading_line(strings.trim_space(body)); is_h {
+				item_heading = h_lvl
+				item_body = h_txt
+			}
+
+			li += 1
+			item_txt := item_body
+			item_first, item_hard := words_strip_hard_break(item_body, hard_breaks)
+			item_multi := false
+			item_sb: strings.Builder
+
+			// Phase A: wrapped continuation lines of the list item's first paragraph
+			if item_heading == 0 && len(item_body) > 0 {
+				for li < len(lines) {
+					cl := lines[li]
+					c, ci := line_leading_cols(cl)
+					sub := strings.trim_space(cl[ci:])
+					if len(sub) == 0 || c < min_cont || words_line_starts_block(lines, li, cl, sub) do break
+					if !item_multi {
+						strings.builder_init(&item_sb, allocator)
+						strings.write_string(&item_sb, item_first)
+						item_multi = true
+					}
+					strings.write_byte(&item_sb, item_hard ? '\n' : ' ')
+					piece, next_hard := words_strip_hard_break(sub, hard_breaks)
+					strings.write_string(&item_sb, piece)
+					item_hard = next_hard
+					li += 1
+				}
+			}
+			if item_multi do item_txt = strings.to_string(item_sb)
+
+			s0 := len(doc.spans)
+			words_parse_inline_into(doc, item_txt, {})
+			append(&doc.blocks, Words_Block{
+				kind             = .List_Item,
+				level            = ind,
+				quote_depth      = quote_depth,
+				list_indent      = list_indent,
+				quote_bar_indent = quote_bar_indent,
+				item_heading     = item_heading,
+				ordered          = ord,
+				order_num        = num,
+				task_state       = task,
+				span_start       = s0,
+				span_count       = len(doc.spans) - s0,
+			})
+
+			// Phase B: indented child blocks (code fences, blockquotes, tables, continuation paragraphs, etc.)
+			// Nested list items (`  - sub`) stop Phase B so the outer loop parses them at their natural `level`.
+			if list_indent < 5 {
+				child_lines: [dynamic]string
+				in_fence := false
+				fence_ch: u8 = 0
+				fence_len := 0
+				math_close := ""
+				strip_cols := content_cols
+				have_strip := false
+
+				for li < len(lines) {
+					cl := lines[li]
+					if in_fence {
+						stripped := strip_leading_cols(cl, strip_cols)
+						append(&child_lines, stripped)
+						if words_is_fence_close(strings.trim_space(stripped), fence_ch, fence_len) {
+							in_fence = false
+						}
+						li += 1
+						continue
+					}
+					if len(math_close) > 0 {
+						stripped := strip_leading_cols(cl, strip_cols)
+						append(&child_lines, stripped)
+						if strings.has_suffix(strings.trim_space(stripped), math_close) {
+							math_close = ""
+						}
+						li += 1
+						continue
+					}
+					ct := strings.trim_space(cl)
+					if len(ct) == 0 {
+						pk := li + 1
+						for pk < len(lines) && len(strings.trim_space(lines[pk])) == 0 do pk += 1
+						if pk >= len(lines) do break
+						pc, _ := line_leading_cols(lines[pk])
+						if pc < min_cont do break
+						if _, _, _, _, _, _, _, is_sub_li := parse_list_item_line(lines[pk]); is_sub_li do break
+						if child_lines == nil do child_lines = make([dynamic]string, 0, 8, allocator)
+						append(&child_lines, "")
+						li += 1
+						continue
+					}
+					c, _ := line_leading_cols(cl)
+					if c < min_cont do break
+					if _, _, _, _, _, _, _, is_sub_li := parse_list_item_line(cl); is_sub_li do break
+					if child_lines == nil do child_lines = make([dynamic]string, 0, 8, allocator)
+					if !have_strip {
+						strip_cols = min(c, content_cols)
+						have_strip = true
+					}
+					stripped := strip_leading_cols(cl, strip_cols)
+					st := strings.trim_space(stripped)
+					if fch, fcnt, is_f := words_is_fence_open(st); is_f {
+						in_fence, fence_ch, fence_len = true, fch, fcnt
+					} else if strings.has_prefix(st, "$$") || strings.has_prefix(st, "\\[") {
+						close_tok := st[0] == '$' ? "$$" : "\\]"
+						rest_m := strings.trim_space(st[2:])
+						if !(len(rest_m) > 0 && strings.has_suffix(rest_m, close_tok)) {
+							math_close = close_tok
+						}
+					}
+					append(&child_lines, stripped)
+					li += 1
+				}
+
+				if len(child_lines) > 0 {
+					child_li := min(u8(5), list_indent + ind + 1)
+					words_parse_lines_into(doc, src, child_lines[:], streaming && li == len(lines), allocator, hard_breaks, quote_depth, child_li, quote_bar_indent)
+				}
+			}
+			continue
+		}
+
+		// 7. Paragraph line (collects consecutive plain lines; single-line fast-path!)
+		if !para_has {
+			piece, next_hard := words_strip_hard_break(line, hard_breaks)
+			para_first = piece
+			para_has = true
+			para_hard = next_hard
+		} else {
+			if !para_multi {
+				if para_sb.buf == nil do strings.builder_init(&para_sb, allocator)
+				strings.write_string(&para_sb, para_first)
+				para_multi = true
+			}
+			strings.write_byte(&para_sb, para_hard ? '\n' : ' ')
+			piece, next_hard := words_strip_hard_break(line, hard_breaks)
+			strings.write_string(&para_sb, piece)
+			para_hard = next_hard
+		}
+		li += 1
+	}
+
+	flush_para(doc, &para_first, &para_has, &para_multi, &para_hard, &para_sb, allocator, quote_depth, list_indent, quote_bar_indent)
+}
+
 // Entry point: parses complete or streaming GFM Markdown into flat zero-DOM Words_Doc
 // `hard_breaks`: a single newline inside a paragraph or quote is a line break, not a space.
 // Sent prompts are typed, so their line breaks are meant (bubble_text.odin).
@@ -1741,365 +2502,7 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 		}
 	}
 
-	li := 0
-	para_first := ""
-	para_has := false
-	para_multi := false
-	para_sb: strings.Builder
-
-	flush_para :: proc(doc: ^Words_Doc, first: ^string, has, multi: ^bool, sb: ^strings.Builder, allocator: type_of(context.temp_allocator)) {
-		if !has^ do return
-		txt: string
-		if multi^ {
-			txt = strings.clone(strings.trim_space(strings.to_string(sb^)), allocator)
-			strings.builder_reset(sb)
-			multi^ = false
-		} else {
-			txt = strings.trim_space(first^)
-		}
-		first^ = ""
-		has^ = false
-		if len(txt) == 0 do return
-		s0 := len(doc.spans)
-		words_parse_inline_into(doc, txt, {})
-		append(&doc.blocks, Words_Block{
-			kind       = .Paragraph,
-			span_start = s0,
-			span_count = len(doc.spans) - s0,
-		})
-	}
-
-	for li < len(lines) {
-		line := lines[li]
-		trimmed := strings.trim_space(line)
-
-		// Blank line closes paragraph
-		if len(trimmed) == 0 {
-			flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
-			li += 1
-			continue
-		}
-
-		// 1. Fenced code block (``` or ~~~)
-		if (trimmed[0] == '`' || trimmed[0] == '~') {
-			ch := trimmed[0]
-			cnt := 0
-			for cnt < len(trimmed) && trimmed[cnt] == ch do cnt += 1
-			if cnt >= 3 && (ch == '~' || strings.index_byte(trimmed[cnt:], '`') < 0) {
-				flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
-				lang := strings.trim_space(trimmed[cnt:])
-				// First word of info string is language
-				if sp := strings.index_byte(lang, ' '); sp >= 0 do lang = lang[:sp]
-				l0 := len(doc.code_lines)
-				li += 1
-				closed := false
-				for li < len(lines) {
-					ct := strings.trim_space(lines[li])
-					if len(ct) >= cnt && ct[0] == ch {
-						cc := 0
-						for cc < len(ct) && ct[cc] == ch do cc += 1
-						if cc >= cnt && len(strings.trim_space(ct[cc:])) == 0 {
-							closed = true
-							li += 1
-							break
-						}
-					}
-					append(&doc.code_lines, lines[li])
-					li += 1
-				}
-				// Fenced ```latex / ```math / ```tex blocks render as real 2D Math_Block!
-				is_math_fence := (lang == "latex" || lang == "math" || lang == "tex")
-				is_visual_fence := (lang == "visual" || lang == "diri-visual")
-				is_mermaid_fence := (lang == "mermaid")
-				if is_math_fence {
-					msb: strings.Builder
-					strings.builder_init(&msb, allocator)
-					for ci in l0 ..< len(doc.code_lines) {
-						if ci > l0 do strings.write_byte(&msb, ' ')
-						strings.write_string(&msb, strings.trim_space(doc.code_lines[ci]))
-					}
-					append(&doc.blocks, Words_Block{
-						kind = .Math_Block,
-						lang = lang,
-						url  = strings.to_string(msb),
-					})
-				} else if is_visual_fence {
-					append(&doc.blocks, Words_Block{
-						kind       = .Visual,
-						lang       = lang,
-						fence_open = !closed,
-						line_start = l0,
-						line_count = len(doc.code_lines) - l0,
-						at         = int(uintptr(raw_data(trimmed)) - uintptr(raw_data(src))),
-					})
-				} else if is_mermaid_fence {
-					append(&doc.blocks, Words_Block{
-						kind       = .Mermaid,
-						lang       = lang,
-						fence_open = !closed,
-						line_start = l0,
-						line_count = len(doc.code_lines) - l0,
-					})
-				} else {
-					append(&doc.blocks, Words_Block{
-						kind       = .Code_Fence,
-						lang       = lang,
-						fence_open = !closed,
-						line_start = l0,
-						line_count = len(doc.code_lines) - l0,
-						at         = int(uintptr(raw_data(trimmed)) - uintptr(raw_data(src))),
-					})
-				}
-				continue
-			}
-		}
-
-		// 1b. Display Math Block (`$$ ... $$` single-line or multi-line, or `\[ ... \]`)
-		if strings.has_prefix(trimmed, "$$") || strings.has_prefix(trimmed, "\\[") {
-			is_bracket := strings.has_prefix(trimmed, "\\[")
-			close_tok := is_bracket ? "\\]" : "$$"
-			rest := strings.trim_space(trimmed[2:])
-			if len(rest) > 0 && strings.has_suffix(rest, close_tok) {
-				flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
-				tex := strings.trim_space(rest[:len(rest) - 2])
-				append(&doc.blocks, Words_Block{kind = .Math_Block, lang = "latex", url = tex})
-				li += 1
-				continue
-			}
-			// Multi-line math block
-			flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
-			msb: strings.Builder
-			strings.builder_init(&msb, allocator)
-			if len(rest) > 0 do strings.write_string(&msb, rest)
-			li += 1
-			for li < len(lines) {
-				lt := strings.trim_space(lines[li])
-				if strings.has_suffix(lt, close_tok) {
-					before := strings.trim_space(lt[:len(lt) - 2])
-					if len(before) > 0 {
-						if strings.builder_len(msb) > 0 do strings.write_byte(&msb, ' ')
-						strings.write_string(&msb, before)
-					}
-					li += 1
-					break
-				}
-				if len(lt) > 0 {
-					if strings.builder_len(msb) > 0 do strings.write_byte(&msb, ' ')
-					strings.write_string(&msb, lt)
-				}
-				li += 1
-			}
-			append(&doc.blocks, Words_Block{kind = .Math_Block, lang = "latex", url = strings.to_string(msb)})
-			continue
-		}
-
-		// 1b-det. Collapsible HTML `<details><summary>...</summary>...</details>` block
-		if len(trimmed) >= 8 && trimmed[0] == '<' && (trimmed[1] == 'd' || trimmed[1] == 'D') &&
-		   strings.has_prefix(strings.to_lower(trimmed, context.temp_allocator), "<details") && strings.index_byte(trimmed, '>') >= 0 {
-			flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
-			summary_txt := "Details"
-			default_open := strings.contains(strings.to_lower(trimmed, context.temp_allocator), "open")
-			body_sb := strings.builder_make(allocator)
-			// Check if <summary>...</summary> appears on the same line or subsequent lines.
-			li += 1
-			for li < len(lines) {
-				lt := strings.trim_space(lines[li])
-				low_lt := strings.to_lower(lt, context.temp_allocator)
-				if strings.has_prefix(low_lt, "</details") {
-					li += 1
-					break
-				}
-				if strings.has_prefix(low_lt, "<summary") {
-					if gt := strings.index_byte(lt, '>'); gt >= 0 {
-						rest_s := lt[gt + 1:]
-						if end_s := strings.index(strings.to_lower(rest_s, context.temp_allocator), "</summary"); end_s >= 0 {
-							if s := strings.trim_space(rest_s[:end_s]); len(s) > 0 do summary_txt = strings.clone(s, allocator)
-						} else if s := strings.trim_space(rest_s); len(s) > 0 {
-							summary_txt = strings.clone(s, allocator)
-						}
-					}
-					li += 1
-					continue
-				}
-				if strings.builder_len(body_sb) > 0 do strings.write_byte(&body_sb, '\n')
-				strings.write_string(&body_sb, lines[li])
-				li += 1
-			}
-			append(&doc.blocks, Words_Block{
-				kind       = .Details,
-				lang       = summary_txt,
-				url        = strings.trim_space(strings.to_string(body_sb)),
-				fence_open = default_open,
-				at         = int(uintptr(raw_data(trimmed)) - uintptr(raw_data(src))),
-			})
-			continue
-		}
-
-		// 1c. A line of nothing but `![alt](url)`, one or several (media_paths.odin)
-		if strings.has_prefix(trimmed, "![") && strings.has_suffix(trimmed, ")") {
-			only := true
-			for rest := trimmed; len(rest) > 0; {
-				_, _, end := media_md_at(rest) or_break
-				rest = strings.trim_left_space(rest[end:])
-				only = len(rest) == 0
-			}
-			if _, _, _, ok := media_md_at(trimmed); ok && only {
-				flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
-				for rest := trimmed; len(rest) > 0; {
-					alt, url, end := media_md_at(rest) or_break
-					append(&doc.blocks, Words_Block{kind = .Image, lang = alt, url = url, at = int(uintptr(raw_data(rest)) - uintptr(raw_data(src)))})
-					rest = strings.trim_left_space(rest[end:])
-				}
-				li += 1
-				continue
-			}
-		}
-
-		// 1d. Footnote definition `[^1]: This is the footnote text.`
-		if strings.has_prefix(trimmed, "[^") {
-			if cl := strings.index(trimmed, "]:"); cl > 2 {
-				flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
-				lbl := trimmed[2:cl]
-				body := strings.trim_space(trimmed[cl + 2:])
-				s0 := len(doc.spans)
-				words_parse_inline_into(&doc, body, {})
-				append(&doc.blocks, Words_Block{
-					kind       = .Footnote_Def,
-					lang       = lbl,
-					span_start = s0,
-					span_count = len(doc.spans) - s0,
-				})
-				li += 1
-				continue
-			}
-		}
-
-		// 2. ATX Heading (`#` .. `######`)
-		if lvl, htxt, is_h := parse_heading_line(trimmed); is_h {
-			flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
-			s0 := len(doc.spans)
-			words_parse_inline_into(&doc, htxt, {})
-			append(&doc.blocks, Words_Block{
-				kind       = .Heading,
-				level      = lvl,
-				span_start = s0,
-				span_count = len(doc.spans) - s0,
-			})
-			li += 1
-			continue
-		}
-
-		// 3. Thematic Break (`---`, `***`, `___`)
-		if is_thematic_break(trimmed) {
-			flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
-			append(&doc.blocks, Words_Block{kind = .Thematic_Break})
-			li += 1
-			continue
-		}
-
-		// 4. Blockquote (`> ...`, with true nested depth splitting `> > ...`!)
-		if trimmed[0] == '>' {
-			flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
-			count_quote_depth :: proc(s: string) -> (depth: u8, body: string) {
-				rem := strings.trim_left_space(s)
-				d: u8 = 0
-				for len(rem) > 0 && rem[0] == '>' && d < 4 {
-					d += 1
-					rem = rem[1:]
-					if len(rem) > 0 && rem[0] == ' ' do rem = rem[1:]
-					rem = strings.trim_left_space(rem)
-				}
-				return d, rem
-			}
-			first_depth, _ := count_quote_depth(lines[li])
-			qsb: strings.Builder
-			strings.builder_init(&qsb, allocator)
-			for li < len(lines) {
-				d, body := count_quote_depth(lines[li])
-				if d == 0 || d != first_depth do break
-				if len(body) > 0 {
-					if strings.builder_len(qsb) > 0 do strings.write_byte(&qsb, hard_breaks ? '\n' : ' ')
-					strings.write_string(&qsb, strings.trim_space(body))
-				}
-				li += 1
-			}
-			qtxt := strings.to_string(qsb)
-			if len(qtxt) > 0 {
-				s0 := len(doc.spans)
-				words_parse_inline_into(&doc, qtxt, {})
-				append(&doc.blocks, Words_Block{
-					kind       = .Blockquote,
-					level      = max(u8(1), first_depth),
-					span_start = s0,
-					span_count = len(doc.spans) - s0,
-				})
-			}
-			continue
-		}
-
-		// 5. GFM Pipe Table (header line + `|---|` separator on next line)
-		if strings.index_byte(trimmed, '|') >= 0 && li + 1 < len(lines) {
-			a0 := len(doc.table_aligns)
-			if cols, is_tbl := parse_table_sep(lines[li + 1], &doc.table_aligns); is_tbl {
-				flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
-				c0 := len(doc.table_cells)
-				append_table_row_cells(&doc, line, cols)
-				rows := 1
-				li += 2
-				for li < len(lines) {
-					rt := strings.trim_space(lines[li])
-					if len(rt) == 0 || strings.index_byte(rt, '|') < 0 do break
-					append_table_row_cells(&doc, lines[li], cols, streaming && li == len(lines) - 1)
-					rows += 1
-					li += 1
-				}
-				append(&doc.blocks, Words_Block{
-					kind        = .Table,
-					table_cols  = cols,
-					table_rows  = rows,
-					cell_start  = c0,
-					align_start = a0,
-					at          = int(uintptr(raw_data(trimmed)) - uintptr(raw_data(src))),
-				})
-				continue
-			}
-		}
-
-		// 6. List Item (unordered / ordered / GFM task list)
-		if ind, ord, num, task, body, is_li := parse_list_item_line(line); is_li {
-			flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
-			s0 := len(doc.spans)
-			words_parse_inline_into(&doc, body, {})
-			append(&doc.blocks, Words_Block{
-				kind       = .List_Item,
-				level      = ind,
-				ordered    = ord,
-				order_num  = num,
-				task_state = task,
-				span_start = s0,
-				span_count = len(doc.spans) - s0,
-			})
-			li += 1
-			continue
-		}
-
-		// 7. Paragraph line (collects consecutive plain lines; single-line fast-path!)
-		if !para_has {
-			para_first = line
-			para_has = true
-		} else {
-			if !para_multi {
-				if para_sb.buf == nil do strings.builder_init(&para_sb, allocator)
-				strings.write_string(&para_sb, para_first)
-				para_multi = true
-			}
-			strings.write_byte(&para_sb, hard_breaks ? '\n' : ' ')
-			strings.write_string(&para_sb, line)
-		}
-		li += 1
-	}
-
-	flush_para(&doc, &para_first, &para_has, &para_multi, &para_sb, allocator)
+	words_parse_lines_into(&doc, src, lines[:], streaming, allocator, hard_breaks, 0, 0, 0)
 	return doc
 }
 
@@ -2677,6 +3080,22 @@ Words_Bubble :: struct {
 	align_w: f32, // when > 0, RTL lines right-align to x + align_w (shrink-wrapped bubble width)
 }
 
+@(private = "file")
+words_list_indent_px :: proc(list_indent: u8) -> f32 {
+	if list_indent == 0 do return 0
+	return 20.0 + f32(list_indent - 1) * 16.0
+}
+
+@(private = "file")
+words_heading_metrics :: proc(level: u8) -> (pt, lh: f32) {
+	switch level {
+	case 1: return 18.5, 26.0
+	case 2: return 16.0, 24.0
+	case 3: return 14.5, 22.0
+	case:   return 13.5, 21.0
+	}
+}
+
 // Complete Metal measure + draw pass for a parsed Words_Doc!
 words_layout_or_draw_whole :: proc(
 	dl: ^Draw_List, // nil = measure only!
@@ -2717,35 +3136,83 @@ words_layout_or_draw_whole :: proc(
 	doc := words_parse(raw_src, streaming, context.temp_allocator, bubble != nil)
 	doc_rtl := doc_rtl_override >= 0 ? (doc_rtl_override != 0) : words_doc_is_rtl(raw_src)
 	bub_align_w := bubble != nil ? bubble.align_w : f32(0)
-	sel_col := theme_tok(th, .Selection)
 	blk_cull := dl != nil && dl.clip.w > 0 && dl.clip.h > 0
 	uw: f32 // widest line of the block just laid out
 	bw_out: ^f32 = bubble != nil ? &uw : nil
+
+	// Track continuous vertical blockquote bars per nesting depth (0..3) and flush each bar
+	// as a single quad when its quote run ends — zero seams/alpha overlaps across inner blocks,
+	// and clipped cleanly even when scrolled halfway down a tall blockquote.
+	Bar_Run :: struct {
+		active:    bool,
+		x, y0, y1: f32,
+	}
+	bars: [4]Bar_Run
+	flush_bar :: proc(dl: ^Draw_List, b: ^Bar_Run, col: Color) {
+		if !b.active do return
+		if dl != nil {
+			draw_rect(dl, Rect{b.x, b.y0, 2.5, max(16.0, b.y1 - b.y0)}, col, 1.25)
+		}
+		b.active = false
+	}
 
 	y := start_y
 	for &blk, bi in doc.blocks {
 		uw = w
 		defer if bubble != nil do bubble.used_w = max(bubble.used_w, min(w, uw))
+
+		q_depth := int(min(blk.quote_depth, 4))
+		if blk.kind == .Blockquote && q_depth == 0 do q_depth = max(int(blk.level), 1)
+		for d in 0 ..< 4 {
+			if d >= q_depth || (blk.quote_cont & (u8(1) << u8(d))) == 0 {
+				flush_bar(dl, &bars[d], th.border_strong)
+			}
+		}
+
+		q_indent := f32(q_depth) * 14.0
+		l_indent := words_list_indent_px(blk.list_indent)
+		total_indent := q_indent + l_indent
+		in_quote := q_depth > 0
+		body_col := in_quote ? th.text_secondary : th.text
+
+		// Direction of this block's container (used to place quote bar and container indent).
+		blk_rtl := doc_rtl
+		if blk.span_count > 0 {
+			blk_rtl = words_spans_is_rtl(doc.spans[blk.span_start:blk.span_start + blk.span_count], doc_rtl)
+		} else if blk.kind == .Details {
+			blk_rtl = words_text_is_rtl(blk.lang, doc_rtl)
+		}
+		// Multi-block quotes keep the bar on one consistent side across all children.
+		q_rtl := (blk.quote_cont != 0) ? doc_rtl : blk_rtl
+		if q_depth > 0 && bi + 1 < len(doc.blocks) && (doc.blocks[bi + 1].quote_cont & 1) != 0 {
+			q_rtl = doc_rtl
+		}
+
+		bx := q_rtl ? x : (x + total_indent)
+		bw := max(40.0, w - total_indent)
+		b_align := bub_align_w > 0 ? max(40.0, bub_align_w - total_indent) : f32(0)
+
+		y_content_start := y
+		y_content_end := y
+
 		switch blk.kind {
 		case .Paragraph:
 			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
 			rtl := words_spans_is_rtl(spans, doc_rtl)
-			h := words_layout_or_draw_spans(dl, spans, x, y, w, sm.body_pt, 21.0, .Regular, th.text, th, wi, sel, bw_out, false, 0, rtl, rtl, bub_align_w)
+			h := words_layout_or_draw_spans(dl, spans, bx, y, bw, sm.body_pt, 21.0, .Regular, body_col, th, wi, sel, bw_out, false, 0, rtl, rtl, b_align)
+			if bw_out != nil do uw += total_indent
+			y_content_end = y + h
 			y += h + 10.0
 
 		case .Heading:
 			if bi > 0 || !first do y += 6.0
-			h_pt: f32 = 14.0
-			h_lh: f32 = 22.0
-			switch blk.level {
-			case 1: h_pt = 18.5; h_lh = 26.0
-			case 2: h_pt = 16.0; h_lh = 24.0
-			case 3: h_pt = 14.5; h_lh = 22.0
-			case:   h_pt = 13.5; h_lh = 21.0
-			}
+			y_content_start = y
+			h_pt, h_lh := words_heading_metrics(blk.level)
 			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
 			rtl := words_spans_is_rtl(spans, doc_rtl)
-			h := words_layout_or_draw_spans(dl, spans, x, y, w, h_pt, h_lh, .Semibold, th.text, th, wi, sel, bw_out, false, 0, rtl, rtl, bub_align_w)
+			h := words_layout_or_draw_spans(dl, spans, bx, y, bw, h_pt, h_lh, .Semibold, body_col, th, wi, sel, bw_out, false, 0, rtl, rtl, b_align)
+			if bw_out != nil do uw += total_indent
+			y_content_end = y + h
 			y += h + 8.0
 
 		case .Code_Fence:
@@ -2753,24 +3220,30 @@ words_layout_or_draw_whole :: proc(
 			cpt: f32 = sm.code_pt > 0 ? sm.code_pt : 12.0 // 0 = default size
 			clh := cpt + 6.0
 			wkey := code_wrap_key(at + blk.at)
-			cb_h := 34.0 + 18.0 + f32(max(1, code_block_rows(wkey, clines, cpt, w))) * clh
+			cb_h := 34.0 + 18.0 + f32(max(1, code_block_rows(wkey, clines, cpt, bw))) * clh
 			if dl != nil && (!blk_cull || (y + cb_h >= dl.clip.y - 4.0 && y <= dl.clip.y + dl.clip.h + 4.0)) {
 				run0 := wi != nil ? wi.run_count : 0
-				draw_words_code_block(dl, Rect{x, y, w, cb_h}, blk.lang, clines, blk.fence_open, copied, copy_lbl, copied_lbl, th, mx, my, blocked, cpt, wi, sel, bi, wkey)
-				if wi != nil do words_record_whole(wi, Rect{x, y, w, cb_h}, run0, at + blk.at, true, cgo_begins(clines))
+				draw_words_code_block(dl, Rect{bx, y, bw, cb_h}, blk.lang, clines, blk.fence_open, copied, copy_lbl, copied_lbl, th, mx, my, blocked, cpt, wi, sel, bi, wkey)
+				if wi != nil do words_record_whole(wi, Rect{bx, y, bw, cb_h}, run0, at + blk.at, true, cgo_begins(clines))
 			}
+			y_content_end = y + cb_h
 			y += cb_h + 12.0
 
 		case .Visual:
 			clines := doc.code_lines[blk.line_start:blk.line_start + blk.line_count]
 			run0 := wi != nil ? wi.run_count : 0
-			vh := visual_layout_or_draw(dl, clines, blk.fence_open, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, wide, first && bi == 0)
-			if dl != nil && wi != nil && wi.run_count > run0 do words_record_whole(wi, Rect{x, y, w, vh - 12.0}, run0, at + blk.at, false, "")
+			v_wide := (in_quote || blk.list_indent > 0) ? Words_Wide{left = bx, right = wide.right} : wide
+			v_opens := (first && bi == 0) || in_quote || blk.list_indent > 0
+			vh := visual_layout_or_draw(dl, clines, blk.fence_open, bx, y, bw, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, v_wide, v_opens)
+			if dl != nil && wi != nil && wi.run_count > run0 do words_record_whole(wi, Rect{bx, y, bw, vh - 12.0}, run0, at + blk.at, false, "")
+			y_content_end = y + vh
 			y += vh
 
 		case .Mermaid:
 			clines := doc.code_lines[blk.line_start:blk.line_start + blk.line_count]
-			y += mermaid_layout_or_draw(dl, clines, blk.fence_open, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi)
+			mh := mermaid_layout_or_draw(dl, clines, blk.fence_open, bx, y, bw, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi)
+			y_content_end = y + mh
+			y += mh
 
 		case .Details:
 			det_lines := [2]string{blk.lang, blk.url}
@@ -2781,35 +3254,37 @@ words_layout_or_draw_whole :: proc(
 			hdr_h: f32 = 28.0
 			cap_pt := max(12.0, sm.body_pt - 1.0)
 			if dl != nil {
-				hr := Rect{x, y, w, hdr_h}
+				hr := Rect{bx, y, bw, hdr_h}
 				hov := !blocked && rect_contains(hr, mx, my)
 				if hov do draw_rect(dl, hr, th.hover_fill, 6.0)
 				if det_rtl {
-					draw_ui_icon(dl, is_open ? .Chevron_Down : .Chevron_Left, x + w - 8.0, y + hdr_h * 0.5, 11.0, hov ? th.text : th.text_muted)
+					draw_ui_icon(dl, is_open ? .Chevron_Down : .Chevron_Left, bx + bw - 8.0, y + hdr_h * 0.5, 11.0, hov ? th.text : th.text_muted)
 					det_sp := [1]Words_Span{{text = blk.lang}}
-					lbl_w := max(40.0, w - 26.0)
-					_ = words_layout_or_draw_spans(dl, det_sp[:], x + 4.0, y + (hdr_h - 20.0) * 0.5, lbl_w, cap_pt, 20.0, .Medium, hov || is_open ? th.text : th.text_secondary, th, nil, nil, nil, false, 0, true, true, lbl_w)
+					lbl_w := max(40.0, bw - 26.0)
+					_ = words_layout_or_draw_spans(dl, det_sp[:], bx + 4.0, y + (hdr_h - 20.0) * 0.5, lbl_w, cap_pt, 20.0, .Medium, hov || is_open ? th.text : th.text_secondary, th, nil, nil, nil, false, 0, true, true, lbl_w)
 				} else {
-					draw_ui_icon(dl, is_open ? .Chevron_Down : .Chevron_Right, x + 8.0, y + hdr_h * 0.5, 11.0, hov ? th.text : th.text_muted)
-					draw_text_ellipsized(dl, blk.lang, x + 22.0, Rect{x + 22.0, y, max(40.0, w - 26.0), hdr_h}, max(40.0, w - 26.0), cap_pt, hov || is_open ? th.text : th.text_secondary, .Medium)
+					draw_ui_icon(dl, is_open ? .Chevron_Down : .Chevron_Right, bx + 8.0, y + hdr_h * 0.5, 11.0, hov ? th.text : th.text_muted)
+					draw_text_ellipsized(dl, blk.lang, bx + 22.0, Rect{bx + 22.0, y, max(40.0, bw - 26.0), hdr_h}, max(40.0, bw - 26.0), cap_pt, hov || is_open ? th.text : th.text_secondary, .Medium)
 				}
 				visual_record_toggle_hit(dl, hr, dkey)
 			}
 			y += hdr_h + 2.0
 			if is_open && len(blk.url) > 0 {
-				body_x := det_rtl ? x : (x + 16.0)
-				body_w := max(80.0, w - 16.0)
+				body_x := det_rtl ? bx : (bx + 16.0)
+				body_w := max(80.0, bw - 16.0)
 				by0 := y
 				outer := g_code_wrap_text // the body is a text of its own: its code blocks get their own Wrap (words_code.odin)
 				if outer != 0 do g_code_wrap_text = (outer ~ u64(at + blk.at + 1) * 0xC2B2AE3D27D4EB4F) | 1
 				bh := words_layout_or_draw_metal(dl, blk.url, false, body_x, y + 4.0, body_w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, wide)
 				g_code_wrap_text = outer
 				if dl != nil {
-					bar_x := det_rtl ? (x + w - 8.0) : (x + 6.0)
+					bar_x := det_rtl ? (bx + bw - 8.0) : (bx + 6.0)
 					draw_rect(dl, Rect{bar_x, by0 + 2.0, 2.0, max(12.0, bh)}, th.border, 1.0)
 				}
+				y_content_end = y + bh + 4.0
 				y += bh + 8.0
 			} else {
+				y_content_end = y
 				y += 4.0
 			}
 
@@ -2818,128 +3293,139 @@ words_layout_or_draw_whole :: proc(
 			mw, masc, mdesc, mroot := words_math_measure(blk.url, mpt)
 			box_h := max(58.0, masc + mdesc + 32.0)
 			if dl != nil {
-				mr := Rect{x, y, w, box_h}
+				mr := Rect{bx, y, bw, box_h}
 				draw_surface(dl, mr, 2, 12.0, th, 0)
 				old := clip_push(dl, mr)
 				// Center the 2D rendered LaTeX equation cleanly inside the card!
-				mx_draw := x + max(16.0, (w - mw) * 0.5)
+				mx_draw := bx + max(16.0, (bw - mw) * 0.5)
 				base_y := y + (box_h - (masc + mdesc)) * 0.5 + masc
-				math_draw_node(dl, mroot, mx_draw, base_y, mpt, th.text)
+				math_draw_node(dl, mroot, mx_draw, base_y, mpt, body_col)
 				// Subtle Copy LaTeX button in top-right corner
 				mkey := visual_block_key({blk.url})
 				lbl := copied || words_is_copied(wi, mkey, y + 6.0) ? copied_lbl : copy_lbl
-				bw := max(48.0, measure_text(lbl, 11.0, .Regular) + 16.0)
-				cbtn := Rect{x + w - bw - 8.0, y + 6.0, bw, 22.0}
+				btn_w := max(48.0, measure_text(lbl, 11.0, .Regular) + 16.0)
+				cbtn := Rect{bx + bw - btn_w - 8.0, y + 6.0, btn_w, 22.0}
 				hov := !blocked && rect_contains(cbtn, mx, my)
 				draw_ff_button(dl, cbtn, lbl, .Ghost, th, .Compact, hov, false, false)
 				words_record_copy(wi, cbtn, blk.url, mkey)
 				words_record_run(wi, Rect{mx_draw, y + 10.0, mw, box_h - 20.0}, blk.url, 13.0, .Regular)
 				dl.clip = old
 			}
+			y_content_end = y + box_h
 			y += box_h + 12.0
 
 		case .Image:
 			if cua_rec_is_url(blk.url) {
-				y += cua_rec_draw_inline_card(dl, blk.url, blk.lang, x, y, w, th, wi, mx, my, blocked)
-				continue
-			}
-			nat_w, nat_h, u0, v0, u1, v1: f32
-			st: i32 = -1
-			path, found := media_path(blk.url) // media_paths.odin
-			if found do st = diri_os_image_slot(strings.clone_to_cstring(path, context.temp_allocator), &nat_w, &nat_h, &u0, &v0, &u1, &v1)
-			if st != 1 do g_words_img_waits += 1
-			alt_lbl := len(blk.lang) > 0 ? blk.lang : blk.url
-			video := media_is_video(blk.url)
-			if video && st == 0 do nat_w, nat_h = 1920, 1080 // its place, until the first frame is read
-			if nat_w > 0 && nat_h > 0 && (st == 1 || video) {
-				dw, dh := media_fit(nat_w, nat_h, w)
-				ir := Rect{x, y, dw, dh}
-				if dl != nil && video {
-					uv := [4]f32{u0, v0, u1, v1}
-					plays := ivid_draw(dl, ir, path, code_wrap_key(at + blk.at), st == 1 ? &uv : nil, th, blocked ? -1e6 : mx, blocked ? -1e6 : my) // inline_video.odin
-					words_record_link(wi, ir, path, image = !plays) // for the other clicks; where it can't play in place (Files), all of them
-				} else if dl != nil {
-					// Keep the link for middle-click. Lift only the clicked copy of the image.
-					lifted := wi == &g_app.words_wi && g_zoom.active && g_zoom.key == (ZOOM_KEY_MARKDOWN | u64(wi.link_count)) && g_zoom.path == path
-					if lifted {
-						zoom_src_at(dl, ir)
-					} else {
-						draw_image_rect(dl, ir, u0, v0, u1, v1, 10.0, th.border, 1.0, 1.0)
-						if in_view := rect_intersect(ir, g_media.vp); in_view.w > 0 && in_view.h > 0 do media_gif_step(path)
-					}
-					words_record_link(wi, ir, path, image = true)
-				}
-				if dl != nil {
-					if len(blk.lang) > 0 {
-						draw_text_ellipsized(dl, blk.lang, x, Rect{x, y + dh + 4.0, w, 16.0}, w, 11.5, th.text_muted, .Regular)
-					}
-				}
-				y += dh + (len(blk.lang) > 0 ? 28.0 : 12.0)
+				ch := cua_rec_draw_inline_card(dl, blk.url, blk.lang, bx, y, bw, th, wi, mx, my, blocked)
+				y_content_end = y + ch
+				y += ch
 			} else {
-				card_h: f32 = 42.0
-				cr := Rect{x, y, w, card_h}
-				if dl != nil {
-					draw_surface(dl, cr, 2, 10.0, th, 0)
-					lcol := theme_tok(th, .Link)
-					tag := (st == 0) ? "Loading image…" : video ? "Video ↗" : "Image ↗"
-					draw_text_ellipsized(dl, tag, x + 12.0, cr, 104.0, 11.5, (st == 0) ? th.text_muted : lcol, .Medium)
-					draw_text_ellipsized(dl, alt_lbl, x + 114.0, cr, max(40.0, w - 126.0), 12.0, th.text_secondary, .Regular)
-					words_record_link(wi, cr, blk.url)
+				nat_w, nat_h, u0, v0, u1, v1: f32
+				st: i32 = -1
+				path, found := media_path(blk.url) // media_paths.odin
+				if found do st = diri_os_image_slot(strings.clone_to_cstring(path, context.temp_allocator), &nat_w, &nat_h, &u0, &v0, &u1, &v1)
+				if st != 1 do g_words_img_waits += 1
+				alt_lbl := len(blk.lang) > 0 ? blk.lang : blk.url
+				video := media_is_video(blk.url)
+				if video && st == 0 do nat_w, nat_h = 1920, 1080 // its place, until the first frame is read
+				if nat_w > 0 && nat_h > 0 && (st == 1 || video) {
+					dw, dh := media_fit(nat_w, nat_h, bw)
+					ir := Rect{bx, y, dw, dh}
+					if dl != nil && video {
+						uv := [4]f32{u0, v0, u1, v1}
+						plays := ivid_draw(dl, ir, path, code_wrap_key(at + blk.at), st == 1 ? &uv : nil, th, blocked ? -1e6 : mx, blocked ? -1e6 : my) // inline_video.odin
+						words_record_link(wi, ir, path, image = !plays) // for the other clicks; where it can't play in place (Files), all of them
+					} else if dl != nil {
+						// Keep the link for middle-click. Lift only the clicked copy of the image.
+						lifted := wi == &g_app.words_wi && g_zoom.active && g_zoom.key == (ZOOM_KEY_MARKDOWN | u64(wi.link_count)) && g_zoom.path == path
+						if lifted {
+							zoom_src_at(dl, ir)
+						} else {
+							draw_image_rect(dl, ir, u0, v0, u1, v1, 10.0, th.border, 1.0, 1.0)
+							if in_view := rect_intersect(ir, g_media.vp); in_view.w > 0 && in_view.h > 0 do media_gif_step(path)
+						}
+						words_record_link(wi, ir, path, image = true)
+					}
+					if dl != nil {
+						if len(blk.lang) > 0 {
+							draw_text_ellipsized(dl, blk.lang, bx, Rect{bx, y + dh + 4.0, bw, 16.0}, bw, 11.5, th.text_muted, .Regular)
+						}
+					}
+					y_content_end = y + dh + (len(blk.lang) > 0 ? 20.0 : 0.0)
+					y += dh + (len(blk.lang) > 0 ? 28.0 : 12.0)
+				} else {
+					card_h: f32 = 42.0
+					cr := Rect{bx, y, bw, card_h}
+					if dl != nil {
+						draw_surface(dl, cr, 2, 10.0, th, 0)
+						lcol := theme_tok(th, .Link)
+						tag := (st == 0) ? "Loading image…" : video ? "Video ↗" : "Image ↗"
+						draw_text_ellipsized(dl, tag, bx + 12.0, cr, 104.0, 11.5, (st == 0) ? th.text_muted : lcol, .Medium)
+						draw_text_ellipsized(dl, alt_lbl, bx + 114.0, cr, max(40.0, bw - 126.0), 12.0, th.text_secondary, .Regular)
+						words_record_link(wi, cr, blk.url)
+					}
+					y_content_end = y + card_h
+					y += card_h + 10.0
 				}
-				y += card_h + 10.0
 			}
 
 		case .Footnote_Def:
 			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
 			rtl := words_spans_is_rtl(spans, doc_rtl)
-			bx := rtl ? x : (x + 22.0)
-			bw := max(40.0, w - 22.0)
+			fx := rtl ? bx : (bx + 22.0)
+			fw := max(40.0, bw - 22.0)
 			if dl != nil {
-				fr := Rect{rtl ? (x + w - 16.0) : x, y + 3.0, 16.0, 15.0}
+				fr := Rect{rtl ? (bx + bw - 16.0) : bx, y + 3.0, 16.0, 15.0}
 				draw_rect(dl, fr, th.hover_fill, 7.5, th.border, 1.0)
 				draw_text_center(dl, blk.lang, fr, 10.0, th.text_muted, .Medium)
 			}
-			h := words_layout_or_draw_spans(dl, spans, bx, y, bw, sm.body_pt - 1.0, 19.0, .Regular, th.text_muted, th, wi, sel, nil, false, 0, rtl, rtl)
+			h := words_layout_or_draw_spans(dl, spans, fx, y, fw, sm.body_pt - 1.0, 19.0, .Regular, th.text_muted, th, wi, sel, nil, false, 0, rtl, rtl)
+			y_content_end = y + h
 			y += h + 6.0
 
 		case .Thematic_Break:
 			if dl != nil {
-				draw_rect(dl, Rect{x, y + 7.0, w, 1.0}, th.border)
+				draw_rect(dl, Rect{bx, y + 7.0, bw, 1.0}, th.border)
 			}
+			y_content_end = y + 16.0
 			y += 16.0
 
 		case .Blockquote:
 			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
 			rtl := words_spans_is_rtl(spans, doc_rtl)
-			depth := max(int(blk.level), 1)
-			q_indent := f32(depth) * 14.0
-			qx := rtl ? x : (x + q_indent)
-			qw := max(40.0, w - q_indent)
-			q_align := bub_align_w > 0 ? max(40.0, bub_align_w - q_indent) : f32(0)
-			h := words_layout_or_draw_spans(dl, spans, qx, y + 2.0, qw, sm.body_pt, 21.0, .Regular, th.text_secondary, th, wi, sel, bw_out, false, 0, rtl, rtl, q_align)
-			if bw_out != nil do uw += q_indent
-			if dl != nil {
-				q_right := bub_align_w > 0 ? (x + min(w, bub_align_w)) : (x + w)
-				for d in 0 ..< depth {
-					bar_x := rtl ? (q_right - 4.5 - f32(d) * 14.0) : (x + 2.0 + f32(d) * 14.0)
-					draw_rect(dl, Rect{bar_x, y + 3.0, 2.5, max(16.0, h - 2.0)}, th.border_strong, 1.25)
-				}
-			}
-			next_is_quote := (bi + 1 < len(doc.blocks) && doc.blocks[bi + 1].kind == .Blockquote)
-			y += h + (next_is_quote ? 4.0 : 10.0)
+			h := words_layout_or_draw_spans(dl, spans, bx, y, bw, sm.body_pt, 21.0, .Regular, th.text_secondary, th, wi, sel, bw_out, false, 0, rtl, rtl, b_align)
+			if bw_out != nil do uw += total_indent
+			y_content_end = y + h
+			y += h + 10.0
 
 		case .List_Item:
 			indent := f32(blk.level) * 16.0
 			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
 			rtl := words_spans_is_rtl(spans, doc_rtl)
-			li_gutter := indent + 20.0
-			lx := rtl ? x : (x + li_gutter)
-			lw := max(40.0, w - li_gutter)
-			li_align := bub_align_w > 0 ? max(40.0, bub_align_w - li_gutter) : f32(0)
+			marker_w: f32 = 20.0
+			nb: [16]u8
+			ns := ""
+			if blk.ordered && blk.task_state < 0 {
+				ns = rtl ? fmt.bprintf(nb[:], ".%d", blk.order_num) : fmt.bprintf(nb[:], "%d.", blk.order_num)
+				if blk.order_num >= 10 {
+					marker_w = max(20.0, math.ceil(measure_text(ns, sm.body_pt - 0.5, .Regular)) + 6.0)
+				}
+			}
+			li_gutter := indent + marker_w
+			lx := rtl ? bx : (bx + li_gutter)
+			lw := max(40.0, bw - li_gutter)
+			li_align := b_align > 0 ? max(40.0, b_align - li_gutter) : f32(0)
+			item_pt := sm.body_pt
+			item_lh: f32 = 21.0
+			item_style := Font_Style.Regular
+			if blk.item_heading > 0 {
+				item_pt, item_lh = words_heading_metrics(blk.item_heading)
+				item_style = .Semibold
+			}
 			if dl != nil {
-				li_right := (bub_align_w > 0 ? (x + min(w, bub_align_w)) : (x + w)) - indent
+				li_right := (b_align > 0 ? (bx + min(bw, b_align)) : (bx + bw)) - indent
 				if blk.task_state >= 0 {
-					cr := Rect{rtl ? (li_right - 15.0) : (x + indent + 2.0), y + 3.5, 13.0, 13.0}
+					cr := Rect{rtl ? (li_right - 15.0) : (bx + indent + 2.0), y + (item_lh - 13.0) * 0.5 - 0.5, 13.0, 13.0}
 					if blk.task_state == 1 {
 						draw_rect(dl, cr, th.primary_bg, 4.0)
 						draw_check_icon(dl, cr.x + 6.5, cr.y + 6.5, th.primary_fg)
@@ -2947,27 +3433,23 @@ words_layout_or_draw_whole :: proc(
 						draw_rect(dl, cr, Color{0, 0, 0, 0}, 4.0, th.border_strong, 1.2)
 					}
 				} else if blk.ordered {
-					nb: [16]u8
 					if rtl {
-						// In RTL ordered lists, the period sits to the left of the digits (visual ".1")
-						// so reading right-to-left yields "1." followed by the list item text.
-						ns := fmt.bprintf(nb[:], ".%d", blk.order_num)
 						nw := measure_text(ns, sm.body_pt - 0.5, .Regular)
-						nx := max(x + lw, li_right - nw)
-						draw_text_ellipsized(dl, ns, nx, Rect{li_right - 18.0, y, 18.0, 21.0}, 18.0, sm.body_pt - 0.5, th.text_muted, .Regular)
+						nx := max(bx + lw, li_right - nw)
+						draw_text_ellipsized(dl, ns, nx, Rect{li_right - (marker_w - 2.0), y, marker_w - 2.0, item_lh}, marker_w - 2.0, sm.body_pt - 0.5, th.text_muted, .Regular)
 					} else {
-						ns := fmt.bprintf(nb[:], "%d.", blk.order_num)
-						draw_text_ellipsized(dl, ns, x + indent, Rect{x + indent, y, 18.0, 21.0}, 18.0, sm.body_pt - 0.5, th.text_muted, .Regular)
+						draw_text_ellipsized(dl, ns, bx + indent, Rect{bx + indent, y, marker_w - 2.0, item_lh}, marker_w - 2.0, sm.body_pt - 0.5, th.text_muted, .Regular)
 					}
 				} else {
-					dot_x := rtl ? (li_right - 10.5) : (x + indent + 6.5)
-					draw_rect(dl, Rect{dot_x, y + 8.5, 4.0, 4.0}, th.text_muted, 2.0)
+					dot_x := rtl ? (li_right - 10.5) : (bx + indent + 6.5)
+					draw_rect(dl, Rect{dot_x, y + (item_lh - 4.0) * 0.5, 4.0, 4.0}, th.text_muted, 2.0)
 				}
 			}
-			h := words_layout_or_draw_spans(dl, spans, lx, y, lw, sm.body_pt, 21.0, .Regular, th.text, th, wi, sel, bw_out, false, 0, rtl, rtl, li_align)
-			if len(spans) == 0 do h = 21.0 // its number is there, its words are still coming
-			if bw_out != nil do uw += li_gutter
-			next_is_list := (bi + 1 < len(doc.blocks) && doc.blocks[bi + 1].kind == .List_Item)
+			h := words_layout_or_draw_spans(dl, spans, lx, y, lw, item_pt, item_lh, item_style, body_col, th, wi, sel, bw_out, false, 0, rtl, rtl, li_align)
+			if len(spans) == 0 do h = item_lh // its number/checkbox is there, its words are still coming or empty
+			if bw_out != nil do uw += total_indent + li_gutter
+			y_content_end = y + h
+			next_is_list := (bi + 1 < len(doc.blocks) && doc.blocks[bi + 1].kind == .List_Item && doc.blocks[bi + 1].quote_depth == blk.quote_depth)
 			y += h + (next_is_list ? 4.0 : 10.0)
 
 		case .Table:
@@ -2987,7 +3469,7 @@ words_layout_or_draw_whole :: proc(
 			col_xs := make([]f32, cols, context.temp_allocator)
 			total_w: f32 = 0.0
 			{
-				cap_w := clamp(w * 0.5, 220.0, 340.0)
+				cap_w := clamp(bw * 0.5, 220.0, 340.0)
 				for c_i in 0 ..< cols {
 					max_cw: f32 = 48.0
 					for r_i in 0 ..< rows {
@@ -3020,13 +3502,15 @@ words_layout_or_draw_whole :: proc(
 					col_ws[c_i] = max_cw
 					total_w += max_cw
 				}
-				if total_w < w {
-					scale := w / total_w
+				if total_w < bw {
+					scale := bw / total_w
 					for &cw in col_ws do cw *= scale
-					total_w = w
+					total_w = bw
 				}
 			}
-			tbl_x, vis_w := words_table_place(x, w, total_w, wide, first && bi == 0)
+			tbl_wide := (in_quote || blk.list_indent > 0) ? Words_Wide{left = bx, right = wide.right} : wide
+			tbl_opens := (first && bi == 0) || in_quote || blk.list_indent > 0
+			tbl_x, vis_w := words_table_place(bx, bw, total_w, tbl_wide, tbl_opens)
 			over := max(0, total_w - vis_w)
 			tbl_key: u64 = 0
 			scroll_x: f32 = 0.0
@@ -3082,7 +3566,7 @@ words_layout_or_draw_whole :: proc(
 			for r_i in 0 ..< rows {
 				max_rh := cell_lh
 				st := (r_i == 0) ? Font_Style.Semibold : Font_Style.Regular
-				cl := (r_i == 0) ? th.text : th.text_secondary
+				cl := (r_i == 0) ? body_col : th.text_secondary
 				for c_i in 0 ..< cols {
 					ci := blk.cell_start + r_i * cols + c_i
 					inner_w := max(20.0, col_ws[c_i] - pad_x * 2.0)
@@ -3139,7 +3623,7 @@ words_layout_or_draw_whole :: proc(
 						draw_rect(dl, Rect{tbl_x, ry, vis_w, 1.0}, th.border)
 					}
 					st := (r_i == 0) ? Font_Style.Semibold : Font_Style.Regular
-					cl := (r_i == 0) ? th.text : th.text_secondary
+					cl := (r_i == 0) ? body_col : th.text_secondary
 					row_y0 := ry + scroll_off
 					row_y1 := (r_i == rows - 1 ? y + tbl_h : ry + rh) + scroll_off
 					for c_i in 0 ..< cols {
@@ -3194,8 +3678,34 @@ words_layout_or_draw_whole :: proc(
 					}
 				}
 			}
+			y_content_end = y + tbl_h
 			y += tbl_h + 12.0
 		}
+
+		if q_depth > 0 {
+			q_bar_ind := words_list_indent_px(blk.quote_bar_indent)
+			q_right := (bub_align_w > 0 ? (x + min(w, bub_align_w)) : (x + w)) - q_bar_ind
+			for d in 0 ..< q_depth {
+				bar_x := q_rtl ? (q_right - 4.5 - f32(d) * 14.0) : (x + q_bar_ind + 2.0 + f32(d) * 14.0)
+				if bars[d].active && abs(bars[d].x - bar_x) > 0.5 {
+					flush_bar(dl, &bars[d], th.border_strong)
+				}
+				if !bars[d].active {
+					bars[d] = Bar_Run{
+						active = true,
+						x      = bar_x,
+						y0     = y_content_start + 2.0,
+						y1     = y_content_end - 2.0,
+					}
+				} else {
+					bars[d].y1 = max(bars[d].y1, y_content_end - 2.0)
+				}
+			}
+		}
+	}
+
+	for d in 0 ..< 4 {
+		flush_bar(dl, &bars[d], th.border_strong)
 	}
 
 	return max(0, y - start_y)
@@ -3207,9 +3717,14 @@ words_spans_to_ansi :: proc(spans: []Words_Span, allocator := context.temp_alloc
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	for sp in spans {
+		txt := sp.text
+		if txt == "\n" {
+			strings.write_byte(&sb, ' ')
+			continue
+		}
 		if .Code in sp.flags {
 			strings.write_string(&sb, "\x1b[36m")
-			strings.write_string(&sb, sp.text)
+			strings.write_string(&sb, txt)
 			strings.write_string(&sb, "\x1b[0m")
 		} else {
 			styled := false
@@ -3217,7 +3732,7 @@ words_spans_to_ansi :: proc(spans: []Words_Span, allocator := context.temp_alloc
 			if .Italic in sp.flags { strings.write_string(&sb, "\x1b[3m"); styled = true }
 			if .Strike in sp.flags { strings.write_string(&sb, "\x1b[9m"); styled = true }
 			if .Link in sp.flags { strings.write_string(&sb, "\x1b[4;34m"); styled = true }
-			strings.write_string(&sb, sp.text)
+			strings.write_string(&sb, txt)
 			if styled do strings.write_string(&sb, "\x1b[0m")
 		}
 	}
@@ -3227,38 +3742,54 @@ words_spans_to_ansi :: proc(spans: []Words_Span, allocator := context.temp_alloc
 words_append_ansi_lines :: proc(raw_src: string, streaming: bool, max_cols: int, out_lines: ^[dynamic]string, allocator := context.temp_allocator) {
 	doc := words_parse(raw_src, streaming, allocator)
 	for &blk in doc.blocks {
+		q_depth := int(blk.quote_depth)
+		if blk.kind == .Blockquote && q_depth == 0 do q_depth = max(int(blk.level), 1)
+		pfx_sb: strings.Builder
+		strings.builder_init(&pfx_sb, allocator)
+		strings.write_string(&pfx_sb, "  ")
+		for _ in 0 ..< int(blk.quote_bar_indent) do strings.write_string(&pfx_sb, "  ")
+		for _ in 0 ..< q_depth do strings.write_string(&pfx_sb, "\x1b[2m│\x1b[0m ")
+		extra_list := int(blk.list_indent) - int(blk.quote_bar_indent)
+		for _ in 0 ..< max(0, extra_list) do strings.write_string(&pfx_sb, "  ")
+		lead := strings.to_string(pfx_sb)
+
 		switch blk.kind {
-		case .Paragraph:
+		case .Paragraph, .Blockquote:
 			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
-			append(out_lines, fmt.tprintf("  %s", words_spans_to_ansi(spans, allocator)))
+			append(out_lines, fmt.tprintf("%s%s", lead, words_spans_to_ansi(spans, allocator)))
 		case .Heading:
 			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
-			append(out_lines, fmt.tprintf("  \x1b[1;4m%s\x1b[0m", words_spans_to_ansi(spans, allocator)))
+			append(out_lines, fmt.tprintf("%s\x1b[1;4m%s\x1b[0m", lead, words_spans_to_ansi(spans, allocator)))
 		case .Code_Fence:
-			append(out_lines, fmt.tprintf("  \x1b[2m─── %s ───\x1b[0m", len(blk.lang) > 0 ? blk.lang : "code"))
+			append(out_lines, fmt.tprintf("%s\x1b[2m─── %s ───\x1b[0m", lead, len(blk.lang) > 0 ? blk.lang : "code"))
 			for ci in 0 ..< blk.line_count {
 				l := doc.code_lines[blk.line_start + ci]
 				if len(l) > max(12, max_cols - 6) do l = l[:max(12, max_cols - 6)]
-				append(out_lines, fmt.tprintf("  \x1b[36m│ %s\x1b[0m", l))
+				append(out_lines, fmt.tprintf("%s\x1b[36m│ %s\x1b[0m", lead, l))
 			}
-		case .Blockquote:
-			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
-			append(out_lines, fmt.tprintf("  \x1b[2m│\x1b[0m %s", words_spans_to_ansi(spans, allocator)))
 		case .List_Item:
 			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
+			ind_sb: strings.Builder
+			strings.builder_init(&ind_sb, allocator)
+			for _ in 0 ..< int(blk.level) do strings.write_string(&ind_sb, "  ")
 			pfx := "•"
 			if blk.task_state == 1 do pfx = "☑"
 			else if blk.task_state == 0 do pfx = "☐"
 			else if blk.ordered do pfx = fmt.tprintf("%d.", blk.order_num)
-			append(out_lines, fmt.tprintf("  %s %s", pfx, words_spans_to_ansi(spans, allocator)))
+			if blk.item_heading > 0 {
+				append(out_lines, fmt.tprintf("%s%s%s \x1b[1;4m%s\x1b[0m", lead, strings.to_string(ind_sb), pfx, words_spans_to_ansi(spans, allocator)))
+			} else {
+				append(out_lines, fmt.tprintf("%s%s%s %s", lead, strings.to_string(ind_sb), pfx, words_spans_to_ansi(spans, allocator)))
+			}
 		case .Thematic_Break:
-			append(out_lines, "  \x1b[2m────────────────────────\x1b[0m")
+			append(out_lines, fmt.tprintf("%s\x1b[2m────────────────────────\x1b[0m", lead))
 		case .Table:
 			cols := max(1, blk.table_cols)
 			for r_i in 0 ..< blk.table_rows {
 				rsb: strings.Builder
 				strings.builder_init(&rsb, allocator)
-				strings.write_string(&rsb, "  │ ")
+				strings.write_string(&rsb, lead)
+				strings.write_string(&rsb, "│ ")
 				for c_i in 0 ..< cols {
 					if c_i > 0 do strings.write_string(&rsb, " │ ")
 					strings.write_string(&rsb, doc.table_cells[blk.cell_start + r_i * cols + c_i])
@@ -3267,22 +3798,22 @@ words_append_ansi_lines :: proc(raw_src: string, streaming: bool, max_cols: int,
 				append(out_lines, strings.to_string(rsb))
 			}
 		case .Image:
-			append(out_lines, fmt.tprintf("  \x1b[34m[Image: %s]\x1b[0m (%s)", len(blk.lang) > 0 ? blk.lang : "image", blk.url))
+			append(out_lines, fmt.tprintf("%s\x1b[34m[Image: %s]\x1b[0m (%s)", lead, len(blk.lang) > 0 ? blk.lang : "image", blk.url))
 		case .Math_Block:
 			msb: strings.Builder
 			strings.builder_init(&msb, allocator)
 			math_to_plain(math_parse(blk.url, allocator), &msb)
-			append(out_lines, fmt.tprintf("  \x1b[35m%s\x1b[0m", strings.to_string(msb)))
+			append(out_lines, fmt.tprintf("%s\x1b[35m%s\x1b[0m", lead, strings.to_string(msb)))
 		case .Footnote_Def:
 			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
-			append(out_lines, fmt.tprintf("  \x1b[2m[%s] %s\x1b[0m", blk.lang, words_spans_to_ansi(spans, allocator)))
+			append(out_lines, fmt.tprintf("%s\x1b[2m[%s] %s\x1b[0m", lead, blk.lang, words_spans_to_ansi(spans, allocator)))
 		case .Visual:
 			clines := doc.code_lines[blk.line_start:blk.line_start + blk.line_count]
 			visual_append_ansi_lines(clines, blk.fence_open, max_cols, out_lines, allocator)
 		case .Mermaid:
-			append(out_lines, "  \x1b[2m[Mermaid diagram]\x1b[0m")
+			append(out_lines, fmt.tprintf("%s\x1b[2m[Mermaid diagram]\x1b[0m", lead))
 		case .Details:
-			append(out_lines, fmt.tprintf("  \x1b[1m▸ %s\x1b[0m", blk.lang))
+			append(out_lines, fmt.tprintf("%s\x1b[1m▸ %s\x1b[0m", lead, blk.lang))
 		}
 	}
 }
@@ -3571,4 +4102,200 @@ test_words_md_table_inline_markdown_and_code_pipes :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, has_ital, "table cell must parse *italic*")
 	testing.expect(t, has_pipe_code, "pipe inside inline code span must not break table columns")
+}
+
+@(test)
+test_words_md_blockquote_nested_blocks :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	md := `> - Migrated worker to **zero-copy** (` + "`frame_ring`" + `)
+>
+> ---
+>
+> ### Release 2.4
+>
+> First paragraph inside quote.
+>
+> Second paragraph inside quote.
+>
+> - Bullet one
+>   - Nested bullet
+> - Bullet two
+>
+> ` + "```odin" + `
+> main :: proc() {
+>     x := 1
+> }
+> ` + "```" + `
+>
+> | A | B |
+> |---|---|
+> | 1 | 2 |
+>
+> > Nested quote heading:
+> > #### Inner H4
+>
+> Back to outer quote.
+`
+	doc := words_parse(md, false, context.temp_allocator)
+	want := [?]Words_Block_Kind{
+		.List_Item,      // Migrated worker
+		.Thematic_Break, // ---
+		.Heading,        // ### Release 2.4
+		.Blockquote,     // First paragraph
+		.Blockquote,     // Second paragraph
+		.List_Item,      // Bullet one
+		.List_Item,      // Nested bullet (level 1!)
+		.List_Item,      // Bullet two
+		.Code_Fence,     // odin code block
+		.Table,          // | A | B |
+		.Blockquote,     // Nested quote heading (depth 2)
+		.Heading,        // #### Inner H4 (depth 2)
+		.Blockquote,     // Back to outer quote (depth 1)
+	}
+	testing.expect_value(t, len(doc.blocks), len(want))
+	if len(doc.blocks) == len(want) {
+		for w, idx in want {
+			testing.expectf(t, doc.blocks[idx].kind == w, "block %d: got %v, want %v", idx, doc.blocks[idx].kind, w)
+		}
+		testing.expect_value(t, doc.blocks[0].quote_depth, u8(1))
+		testing.expect_value(t, doc.blocks[0].quote_cont, u8(0))
+		for idx in 1 ..< len(doc.blocks) {
+			testing.expectf(t, (doc.blocks[idx].quote_cont & 1) == 1, "block %d continues outer quote bar", idx)
+		}
+		testing.expect_value(t, doc.blocks[6].level, u8(1))
+		cf := doc.blocks[8]
+		testing.expect_value(t, cf.line_count, 3)
+		testing.expect_value(t, doc.code_lines[cf.line_start + 1], "    x := 1")
+		testing.expect(t, cf.at > 0, "quoted code fence preserves source byte offset")
+		testing.expect_value(t, doc.blocks[10].quote_depth, u8(2))
+		testing.expect_value(t, doc.blocks[10].quote_cont, u8(0b01))
+		testing.expect_value(t, doc.blocks[11].quote_depth, u8(2))
+		testing.expect_value(t, doc.blocks[11].level, u8(4))
+		testing.expect_value(t, doc.blocks[11].quote_cont, u8(0b11))
+		testing.expect_value(t, doc.blocks[12].quote_depth, u8(1))
+		testing.expect_value(t, doc.blocks[12].quote_cont, u8(0b01))
+	}
+
+	// Two separate blockquotes separated by a blank line must NOT merge their bars.
+	sep := words_parse("> First quote\n\n> Second quote\n", false, context.temp_allocator)
+	testing.expect_value(t, len(sep.blocks), 2)
+	testing.expect_value(t, sep.blocks[0].quote_cont, u8(0))
+	testing.expect_value(t, sep.blocks[1].quote_cont, u8(0))
+}
+
+@(test)
+test_words_md_list_containers_and_continuations :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	md := `- Wrapped item line one
+  line two stays in same item
+
+  Second paragraph indented under item.
+
+  ` + "```sh" + `
+  echo hello
+      indented
+  ` + "```" + `
+
+  > Quoted note inside list
+  > - Nested bullet in quote
+
+  | K | V |
+  |---|---|
+  | a | 1 |
+
+- ### Heading item
+	- Tab-indented subitem
+- [ ]
+- [x]
+10. Tenth item
+`
+	doc := words_parse(md, false, context.temp_allocator)
+	want := [?]Words_Block_Kind{
+		.List_Item,  // Wrapped item line one line two stays in same item
+		.Paragraph,  // Second paragraph indented under item (list_indent = 1)
+		.Code_Fence, // echo hello (list_indent = 1, leading list spaces stripped!)
+		.Blockquote, // Quoted note inside list (list_indent = 1, quote_depth = 1, quote_bar_indent = 1)
+		.List_Item,  // Nested bullet in quote (list_indent = 1, quote_depth = 1, quote_bar_indent = 1)
+		.Table,      // | K | V | (list_indent = 1)
+		.List_Item,  // Heading item (item_heading = 3)
+		.List_Item,  // Tab-indented subitem (level = 1)
+		.List_Item,  // Empty unchecked task (task_state = 0)
+		.List_Item,  // Empty checked task (task_state = 1)
+		.List_Item,  // 10. Tenth item (ordered = true, order_num = 10)
+	}
+	testing.expect_value(t, len(doc.blocks), len(want))
+	if len(doc.blocks) == len(want) {
+		for w, idx in want {
+			testing.expectf(t, doc.blocks[idx].kind == w, "block %d: got %v, want %v", idx, doc.blocks[idx].kind, w)
+		}
+		sp0 := doc.spans[doc.blocks[0].span_start:doc.blocks[0].span_start + doc.blocks[0].span_count]
+		testing.expect_value(t, sp0[0].text, "Wrapped item line one line two stays in same item")
+		testing.expect_value(t, doc.blocks[1].list_indent, u8(1))
+		testing.expect_value(t, doc.blocks[2].list_indent, u8(1))
+		testing.expect_value(t, doc.code_lines[doc.blocks[2].line_start], "echo hello")
+		testing.expect_value(t, doc.code_lines[doc.blocks[2].line_start + 1], "    indented")
+		testing.expect_value(t, doc.blocks[3].quote_depth, u8(1))
+		testing.expect_value(t, doc.blocks[3].list_indent, u8(1))
+		testing.expect_value(t, doc.blocks[3].quote_bar_indent, u8(1))
+		testing.expect_value(t, doc.blocks[4].quote_depth, u8(1))
+		testing.expect_value(t, doc.blocks[4].quote_cont, u8(1))
+		testing.expect_value(t, doc.blocks[5].list_indent, u8(1))
+		testing.expect_value(t, doc.blocks[6].item_heading, u8(3))
+		testing.expect_value(t, doc.blocks[7].level, u8(1))
+		testing.expect_value(t, doc.blocks[8].task_state, i8(0))
+		testing.expect_value(t, doc.blocks[9].task_state, i8(1))
+		testing.expect_value(t, doc.blocks[10].ordered, true)
+		testing.expect_value(t, doc.blocks[10].order_num, 10)
+	}
+}
+
+@(test)
+test_words_md_inline_escapes_autolinks_and_quoted_streaming :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	// 1. Escaped pipe `\|` in table cells and `<https://...>` autolinks
+	{
+		md := "| Expr | Info |\n|---|---|\n| a \\| b | <https://diri.sh> |\n"
+		doc := words_parse(md, false, context.temp_allocator)
+		testing.expect_value(t, len(doc.blocks), 1)
+		r0 := doc.table_cell_spans[2]
+		sb0: strings.Builder
+		strings.builder_init(&sb0, context.temp_allocator)
+		for sp in doc.spans[r0.start:r0.start + r0.count] do strings.write_string(&sb0, sp.text)
+		testing.expect_value(t, strings.to_string(sb0), "a | b")
+
+		r1 := doc.table_cell_spans[3]
+		has_link := false
+		for sp in doc.spans[r1.start:r1.start + r1.count] {
+			if .Link in sp.flags && sp.text == "https://diri.sh" && sp.url == "https://diri.sh" do has_link = true
+			testing.expect(t, !strings.contains(sp.text, "<") && !strings.contains(sp.text, ">"), "angle brackets stripped from autolink")
+		}
+		testing.expect(t, has_link, "<https://...> parsed as link without angle brackets")
+	}
+
+	// 2. Hard line breaks via two trailing spaces or trailing backslash
+	{
+		doc := words_parse("line one  \nline two\\\nline three", false, context.temp_allocator)
+		testing.expect_value(t, len(doc.blocks), 1)
+		testing.expect_value(t, doc.spans[0].text, "line one\nline two\nline three")
+	}
+
+	// 3. Streaming repair inside quoted code fence does not append closing `**`
+	{
+		q_fence := "> ```odin\n> x := **unclosed"
+		testing.expect_value(t, words_repair_streaming(q_fence, true), q_fence)
+	}
+
+	// 4. Code span containing `]` inside inline link label and `~~` inside strikethrough
+	{
+		doc := words_parse("[`arr[0]` and `]`](https://example.com) and ~~a `~~` b~~", false, context.temp_allocator)
+		has_link := false
+		has_strike_code := false
+		for sp in doc.spans {
+			if .Link in sp.flags && sp.url == "https://example.com" do has_link = true
+			if .Strike in sp.flags && .Code in sp.flags && sp.text == "~~" do has_strike_code = true
+		}
+		testing.expect(t, has_link, "link with code-span brackets parses cleanly")
+		testing.expect(t, has_strike_code, "strikethrough skips code spans containing ~~")
+	}
 }
