@@ -247,19 +247,19 @@ handoff_fds :: proc(d: ^Daemon, out: ^[dynamic]i32) {
 }
 
 // Runs `<exe> --handoff-caps` and returns the handoff version and build it reports.
-daemon_handoff_probe :: proc(exe: string) -> (version: int, build: string, ok: bool) {
+daemon_handoff_probe_with :: proc(exe: string, caps: ^Runtime_Caps) -> (version: int, build: string, ok: bool) {
 	cexe := strings.clone_to_cstring(exe, context.temp_allocator)
-	if diri_path_executable(cexe) == 0 do return 0, "", false
+	if !cap_is_executable(caps, exe) do return 0, "", false
 	// Never run a binary that doesn't know the flag: an older Diri would open its window instead.
-	if bin, rerr := os.read_entire_file_from_path(exe, context.temp_allocator); rerr != nil || !strings.contains(string(bin), "diri-handoff %d") {
+	if bin, rok := cap_read_file(caps, exe, context.temp_allocator); !rok || !strings.contains(string(bin), "diri-handoff %d") {
 		return 0, "", false
 	}
 	argv := []cstring{cexe, "--handoff-caps", nil}
-	pid, out_fd, err_fd: i32 = -1, -1, -1
-	if diri_proc_spawn_argv(raw_data(argv), "", &pid, &out_fd, &err_fd) != 0 do return 0, "", false
+	pid, out_fd, err_fd, spawned := cap_spawn_argv(caps, argv, "")
+	if !spawned do return 0, "", false
 	defer {
-		if out_fd >= 0 do diri_fd_close(out_fd)
-		if err_fd >= 0 do diri_fd_close(err_fd)
+		if out_fd >= 0 do cap_fd_close(caps, out_fd)
+		if err_fd >= 0 do cap_fd_close(caps, err_fd)
 	}
 	buf := make([dynamic]u8, 0, 128, context.temp_allocator)
 	tmp: [256]u8
@@ -267,25 +267,33 @@ daemon_handoff_probe :: proc(exe: string) -> (version: int, build: string, ok: b
 	ec: i32 = 0
 	for _ in 0 ..< 500 { // 5 s
 		for out_fd >= 0 {
-			n := diri_fd_read_nonblock(out_fd, raw_data(tmp[:]), i32(len(tmp)))
+			n := cap_fd_read_nonblock(caps, out_fd, tmp[:])
 			if n > 0 {
 				if len(buf) < 512 do append(&buf, ..tmp[:n])
 			} else if n < 0 {
-				diri_fd_close(out_fd)
+				cap_fd_close(caps, out_fd)
 				out_fd = -1
 			} else {
 				break
 			}
 		}
-		if !exited && diri_proc_wait_nonblock(pid, &ec) != 0 do exited = true
+		if !exited {
+			if code, done := cap_wait_nonblock(caps, pid); done {
+				ec = code
+				exited = true
+			}
+		}
 		if exited && out_fd < 0 do break
-		diri_sleep_ms(10)
+		cap_sleep_ms(caps, 10)
 	}
 	if !exited {
-		diri_proc_kill_group(pid)
+		cap_kill_group(caps, pid)
 		for _ in 0 ..< 50 {
-			if diri_proc_wait_nonblock(pid, &ec) != 0 do break
-			diri_sleep_ms(10)
+			if code, done := cap_wait_nonblock(caps, pid); done {
+				ec = code
+				break
+			}
+			cap_sleep_ms(caps, 10)
 		}
 		return 0, "", false
 	}
@@ -299,10 +307,14 @@ daemon_handoff_probe :: proc(exe: string) -> (version: int, build: string, ok: b
 	return v, parts[2], true
 }
 
+daemon_handoff_probe :: proc(exe: string) -> (version: int, build: string, ok: bool) {
+	return daemon_handoff_probe_with(exe, nil)
+}
+
 // Replaces the daemon with `exe`, keeping every agent. Only returns when nothing changed:
 // `err` says why. `noop` is true when `exe` is this very build and `force` is off.
-daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: string, noop: bool) {
-	ver, build, ok := daemon_handoff_probe(exe)
+daemon_handoff_exec_with :: proc(d: ^Daemon, exe: string, force := false, caps: ^Runtime_Caps = nil) -> (err: string, noop: bool) {
+	ver, build, ok := daemon_handoff_probe_with(exe, caps)
 	if !ok do return fmt.tprintf("%s can't take over running agents (missing, not executable, or too old)", exe), false
 	if build == d.build_id && !force do return "", true
 	if dlife_rehome(d, exe, build) do return "", false // daemon_life.odin: nothing runs, so restart in a launchd job of its own
@@ -315,17 +327,17 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	dterm_handoff_park() // dterm_daemon.odin: the terminal thread saves and stops (unparked if exec fails)
 
 	base := len(d.state_path) > 0 ? d.state_path : d.sock_path
-	path := fmt.tprintf("%s.handoff-%d.json", base, diri_getpid())
+	path := fmt.tprintf("%s.handoff-%d.json", base, cap_getpid(caps))
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
 	sb := strings.builder_make(context.temp_allocator)
 	daemon_handoff_write_json(d, &sb)
 	bytes := transmute([]u8)strings.to_string(sb)
-	if diri_atomic_write_file(cpath, raw_data(bytes), i32(len(bytes))) != 0 {
+	if !cap_atomic_write(caps, path, bytes) {
 		dterm_handoff_unpark()
 		return "couldn't write the handoff file", false
 	}
-	if back, rerr := os.read_entire_file_from_path(path, context.temp_allocator); rerr != nil || string(back) != string(bytes) {
-		diri_unlink_file(cpath)
+	if back, rok := cap_read_file(caps, path, context.temp_allocator); !rok || string(back) != string(bytes) {
+		cap_unlink(caps, path)
 		dterm_handoff_unpark()
 		return "handoff file didn't read back", false
 	}
@@ -333,7 +345,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	fds := make([dynamic]i32, 0, 16, context.temp_allocator)
 	handoff_fds(d, &fds)
 	append(&fds, ..g_dterm_handoff_fds[:]) // parked by daemon_handoff_write_json
-	for fd in fds do diri_fd_set_cloexec(fd, 0)
+	for fd in fds do cap_fd_set_cloexec(caps, fd, false)
 
 	target := len(g_handoff_exec_override) > 0 ? g_handoff_exec_override : exe
 	argv := make([dynamic]cstring, 0, 10, context.temp_allocator)
@@ -349,13 +361,17 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	append(&argv, cpath)
 	append(&argv, nil)
 	dlog("exit: handing %d agents to %s", len(d.jobs), target) // daemon_life.odin
-	errno := diri_exec_argv(argv[0], raw_data(argv))
+	errno := cap_exec_argv(caps, argv[0], argv[:])
 
 	// Still here: exec failed. Undo and keep serving.
-	for fd in fds do diri_fd_set_cloexec(fd, 1)
+	for fd in fds do cap_fd_set_cloexec(caps, fd, true)
 	dterm_handoff_unpark()
-	diri_unlink_file(cpath)
+	cap_unlink(caps, path)
 	return fmt.tprintf("couldn't start %s (errno %d)", target, errno), false
+}
+
+daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: string, noop: bool) {
+	return daemon_handoff_exec_with(d, exe, force, nil)
 }
 
 // ── Resuming from a handoff (new daemon) ─────────────────────────────────────

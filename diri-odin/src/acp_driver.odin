@@ -198,14 +198,19 @@ acp_launch_prepare :: proc(th: ^Store_Thread, spec: Model_Spec, prompt: string, 
 // ── Wire helpers ─────────────────────────────────────────────────────────────
 
 @(private = "file")
-acp_send :: proc(job: ^Daemon_Job, line: string) -> bool {
+acp_send_with :: proc(job: ^Daemon_Job, line: string, caps: ^Runtime_Caps) -> bool {
 	if job.stdin_fd <= 0 do return false
-	if !daemon_send_line(job.stdin_fd, line) {
-		diri_fd_close(job.stdin_fd)
+	if !cap_send_line(caps, job.stdin_fd, line) {
+		cap_fd_close(caps, job.stdin_fd)
 		job.stdin_fd = -1
 		return false
 	}
 	return true
+}
+
+@(private = "file")
+acp_send :: proc(job: ^Daemon_Job, line: string) -> bool {
+	return acp_send_with(job, line, nil)
 }
 
 @(private = "file")
@@ -1213,7 +1218,7 @@ acp_job_withdraw :: proc(d: ^Daemon, job: ^Daemon_Job) {
 // ── Stop, timers, exit ───────────────────────────────────────────────────────
 
 // Stop: ask the agent to end the turn. False when there is no turn to cancel (kill instead).
-acp_job_cancel :: proc(d: ^Daemon, job: ^Daemon_Job) -> bool {
+acp_job_cancel_with :: proc(d: ^Daemon, job: ^Daemon_Job, caps: ^Runtime_Caps) -> bool {
 	r := job.acp
 	if r == nil || r.phase != .Prompt || job.stdin_fd <= 0 do return false
 	acp_job_withdraw(d, job) // spec: answer open permission requests with "cancelled"
@@ -1222,16 +1227,20 @@ acp_job_cancel :: proc(d: ^Daemon, job: ^Daemon_Job) -> bool {
 	strings.write_string(&sb, `{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":`)
 	json_write_str(&sb, r.session_id)
 	strings.write_string(&sb, "}}")
-	if !acp_send(job, strings.to_string(sb)) do return false
-	r.cancel_at_ms = acp_now_ms()
+	if !acp_send_with(job, strings.to_string(sb), caps) do return false
+	r.cancel_at_ms = cap_now_ms(caps)
 	return true
 }
 
+acp_job_cancel :: proc(d: ^Daemon, job: ^Daemon_Job) -> bool {
+	return acp_job_cancel_with(d, job, nil)
+}
+
 // Daemon loop: a cancel or a closed turn the agent does not finish in time is killed.
-acp_job_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
+acp_job_tick_with :: proc(d: ^Daemon, job: ^Daemon_Job, caps: ^Runtime_Caps) {
 	r := job.acp
 	if r == nil || job.exited || job.pid <= 0 || r.killed do return
-	now := acp_now_ms()
+	now := cap_now_ms(caps)
 	if r.spawned && r.quiet_ms > 0 && now - r.quiet_ms >= LIVE_QUIET_MS && acp_takes_input(job) && !job.live.idle && live_unread(job) == 0 && len(r.perms) == 0 {
 		open := false
 		for &t in r.tools do if t.open do open = true
@@ -1241,8 +1250,12 @@ acp_job_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		(r.cancel_at_ms > 0 && !r.completed && now - r.cancel_at_ms > ACP_CANCEL_GRACE_MS)
 	if late {
 		r.killed = true
-		diri_proc_kill_group(job.pid)
+		cap_kill_group(caps, job.pid)
 	}
+}
+
+acp_job_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
+	acp_job_tick_with(d, job, nil)
 }
 
 // Before daemon_finish_job reads the exit status: a turn the agent answered ended well even if
