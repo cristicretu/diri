@@ -419,3 +419,25 @@ test_wtc_defaults_wait_for_the_merge :: proc(t: ^testing.T) {
 	testing.expect_value(t, it.reason, "its pull request hasn't merged")
 	testing.expect(t, os.exists(p))
 }
+
+// A worktree of the same repository on a drive that isn't plugged in: removing another one leaves
+// git's record of it alone, so it works again when the drive is back.
+@(test)
+test_wtc_removal_keeps_a_worktree_that_is_away :: proc(t: ^testing.T) {
+	w := wtc_t_setup(t, "away")
+	defer os.remove_all(w.base)
+	away := fmt.tprintf("%s/external/repo-mine", w.base)
+	unplugged := fmt.tprintf("%s/unplugged", w.base)
+	tg(t, w.repo, "worktree", "add", "-q", "-b", "mine", away, "main")
+	_ = os.write_entire_file(fmt.tprintf("%s/notes.txt", away), transmute([]u8)string("not committed yet\n"))
+	testing.expect(t, os.rename(fmt.tprintf("%s/external", w.base), unplugged) == nil, "unplug")
+
+	path, _ := wtc_t_add(t, &w)
+	in_ := wtc_t_input(&w, WTC_T_RULES)
+	it := wtc_t_judge(&in_, path)
+	testing.expect(t, it.removed, it.reason)
+
+	testing.expect(t, os.rename(unplugged, fmt.tprintf("%s/external", w.base)) == nil, "plug back in")
+	testing.expect_value(t, tg(t, away, "status", "--porcelain"), "?? notes.txt")
+	testing.expect(t, strings.contains(tg(t, w.repo, "worktree", "list", "--porcelain"), away), "git still lists it")
+}
