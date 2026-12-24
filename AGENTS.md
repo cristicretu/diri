@@ -39,6 +39,9 @@ From `diri-odin/`:
 On macOS run the tests with `odin test src` and the flags in
 `.github/workflows/odin-platforms.yml`. Check the other platforms compile with
 `odin check src -target:linux_amd64 -no-entry-point` and `-target:windows_amd64`.
+For a tight edit/agent loop, `diri-odin/scripts/fast_loop.py check` runs parallel
+cross-platform typechecks (~0.2s) and `diri-odin/scripts/fast_loop.py test` reuses a
+cached test binary to run only tests affected by your diff (with `HOME` isolated).
 From the repository root, `./scripts/check.sh` runs the shell, feed and license checks.
 
 Tests must not need a developer's real SSH host, accounts or Diri state; point `HOME` at a

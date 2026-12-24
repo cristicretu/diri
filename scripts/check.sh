@@ -30,8 +30,9 @@ done
 echo "==> Shell syntax"
 bash -n "${root}"/scripts/*.sh "${root}"/diri-odin/*.sh "${root}"/diri-odin/scripts/*.sh
 
-echo "==> Release feeds and simulator setup"
+echo "==> Release feeds, dev loop and simulator setup"
 python3 "${root}/diri-odin/scripts/test_appcast.py"
+python3 "${root}/diri-odin/scripts/test_fast_loop.py"
 python3 "${root}/ios/scripts/test-prepare-simulator.py"
 
 echo "==> Dependency license policy"
