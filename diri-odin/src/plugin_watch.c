@@ -1,7 +1,7 @@
 // Says when something in a folder changes, however deep, for `diri.on("files")` (plugin_calls.odin).
 // The folder doesn't have to be there: it is watched from when it comes, and again after it went.
 //
-//   macOS    FSEvents
+//   macOS    FSEvents, and kqueue on the folder itself
 //   Linux    inotify, on the folder and each folder in it
 //   Windows  ReadDirectoryChangesW
 //
@@ -31,26 +31,87 @@ void diri_folder_watch_stop(Watch *w);
 #if defined(__APPLE__)
 
 #include <CoreServices/CoreServices.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+// FSEvents mostly misses a folder that goes soon after it came, so the folder itself is held open to say so.
+typedef struct {
+    Watch *w;
+    dispatch_source_t gone;
+    int fd;
+} Held;
 
 struct Watch {
     FSEventStreamRef stream;
     dispatch_queue_t queue;
+    Held *held; // the queue's own. NULL: the folder isn't there
     Changed changed;
     void *user;
+    char path[PATH_MAX]; // without links
 };
+
+static void hold(Watch *w);
+
+static void closed(void *arg) {
+    Held *h = arg;
+    close(h->fd);
+    free(h);
+}
+
+static void let_go(void *arg) {
+    Watch *w = arg;
+    if (!w->held) return;
+    dispatch_source_cancel(w->held->gone); // `closed` comes last
+    dispatch_release(w->held->gone);
+    w->held = NULL;
+}
+
+static void went(void *arg) {
+    Watch *w = ((Held *)arg)->w;
+    let_go(w);
+    hold(w); // there may be another by now
+    w->changed(w->user);
+}
+
+// It says so from now on. Did it go just before?
+static void holding(void *arg) {
+    Held *h = arg;
+    struct stat now, own;
+    if (stat(h->w->path, &now) != 0 || fstat(h->fd, &own) != 0 || now.st_ino != own.st_ino || now.st_dev != own.st_dev) went(h);
+}
+
+static void hold(Watch *w) {
+    if (w->held) return;
+    Held *h = malloc(sizeof *h);
+    if (!h) return;
+    *h = (Held){w, NULL, open(w->path, O_EVTONLY | O_CLOEXEC)};
+    if (h->fd >= 0) h->gone = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, (uintptr_t)h->fd, DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_REVOKE, w->queue);
+    if (!h->gone) {
+        if (h->fd >= 0) close(h->fd);
+        free(h);
+        return;
+    }
+    w->held = h;
+    dispatch_set_context(h->gone, h);
+    dispatch_source_set_registration_handler_f(h->gone, holding);
+    dispatch_source_set_event_handler_f(h->gone, went);
+    dispatch_source_set_cancel_handler_f(h->gone, closed);
+    dispatch_resume(h->gone);
+}
 
 static void on_events(ConstFSEventStreamRef s, void *info, size_t n, void *paths, const FSEventStreamEventFlags *flags, const FSEventStreamEventId *ids) {
     (void)s, (void)n, (void)paths, (void)flags, (void)ids;
     Watch *w = info;
+    hold(w);
     w->changed(w->user);
 }
 
-static void nothing(void *unused) { (void)unused; }
-
 static void begun(void *arg) {
     Watch *w = arg;
+    hold(w);
     w->changed(w->user);
 }
 
@@ -70,20 +131,20 @@ static void without_links(const char *path, char out[PATH_MAX]) {
 }
 
 Watch *diri_folder_watch_start(const char *path, Changed changed, void *user) {
-    char real[PATH_MAX];
-    without_links(path, real);
-    CFStringRef p = CFStringCreateWithFileSystemRepresentation(NULL, real);
-    CFArrayRef list = p ? CFArrayCreate(NULL, (const void **)&p, 1, &kCFTypeArrayCallBacks) : NULL;
     Watch *w = calloc(1, sizeof *w);
-    if (w && list) {
-        *w = (Watch){.changed = changed, .user = user};
+    if (!w) return NULL;
+    w->changed = changed;
+    w->user = user;
+    without_links(path, w->path);
+    CFStringRef p = CFStringCreateWithFileSystemRepresentation(NULL, w->path);
+    CFArrayRef list = p ? CFArrayCreate(NULL, (const void **)&p, 1, &kCFTypeArrayCallBacks) : NULL;
+    if (list) {
         FSEventStreamContext ctx = {.info = w};
         w->queue = dispatch_queue_create("diri.plugin.files", DISPATCH_QUEUE_SERIAL);
         w->stream = FSEventStreamCreate(NULL, on_events, &ctx, list, kFSEventStreamEventIdSinceNow, TOGETHER_MS / 1000.0, kFSEventStreamCreateFlagWatchRoot); // and when the folder itself comes or goes
     }
     if (list) CFRelease(list);
     if (p) CFRelease(p);
-    if (!w) return NULL;
     if (w->stream) {
         FSEventStreamSetDispatchQueue(w->stream, w->queue);
         if (FSEventStreamStart(w->stream)) {
@@ -102,7 +163,7 @@ void diri_folder_watch_stop(Watch *w) {
     if (!w) return;
     FSEventStreamStop(w->stream);
     FSEventStreamInvalidate(w->stream);
-    dispatch_sync_f(w->queue, NULL, nothing); // one that was already running ends
+    dispatch_sync_f(w->queue, w, let_go); // after one that was already running
     FSEventStreamRelease(w->stream);
     dispatch_release(w->queue);
     free(w);
