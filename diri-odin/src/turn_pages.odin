@@ -364,8 +364,8 @@ tp_bind :: proc(live: ^Store_Thread, mi: int) {
 	g.mi, g.bound = mi, true
 	g.pages_key, g.body_key, g.body_id = 0, 0, -1
 	g.wide_want = false
-	g.rows, g.rows_y, g.held = 0, 0, 0
-	g.pin, g.leaf, g.wide, g.inside = -1, false, false, false
+	g.rows, g.rows_y, g.held, g.shown, g.newest = 0, 0, 0, 0, -1
+	g.pin, g.leaf, g.leaf_key, g.wide, g.inside = -1, false, false, false, false
 	g.full_y, g.leaf_t, g.floor_h, g.text_len, g.text_h = 0, 0, 0, 0, 0
 	g.fly, g.was_waiting = -1, false
 	g.proof_key, g.proof_t, g.proof_on = -1, 0, false
@@ -404,16 +404,20 @@ tp_wide_step :: proc(app: ^App_State, vp_h: f32) {
 	if g.wide_want && math.sqrt(dx * dx + dy * dy) > TP_WIDE_SLOW * max(g.dt, 0.004) do g.wide_at = g_frame_now
 	if g_frame_now - g.wide_at >= (g.wide_want ? TP_WIDE_OPEN_S : TP_WIDE_CLOSE_S) {
 		g.wide = g.wide_want
-		// Scrolled up a little, what opens would be under the composer: go to the end with it.
-		cf, sa := &app.chat_follow, chat_active_scroll(app)
-		// As many as fit. At the chat's end it goes up to make room for them.
-		room := g.room
-		if chat_follow_distance(sa.offset, sa.content_h, app.last_chat_vp_h) < TP_WIDE_NEAR do room = max(room, vp_h - TP_TOP - g.h - TP_WIDE_PAD)
-		g.rows = clamp(int(room / TP_FOOT_H), 3, 9)
-		if split_active_index(app) >= 0 { // a pane follows by its row's `saved_follow`
-			a := &app.agents[app.active_agent]
-			if g.wide && chat_follow_distance(sa.offset, sa.content_h, app.last_chat_vp_h) < TP_WIDE_NEAR do a.saved_follow = true
-		} else if _, reading := cf.mode.(Chat_Read); g.wide && reading && chat_follow_distance(sa.offset, sa.content_h, app.last_chat_vp_h) < TP_WIDE_NEAR do chat_follow_glide(cf, sa, max(0, sa.content_h - app.last_chat_vp_h), true)
+		if g.wide {
+			// Scrolled up a little, what opens would be under the composer: go to the end with it.
+			cf, sa := &app.chat_follow, chat_active_scroll(app)
+			// As many as fit. At the chat's end it goes up to make room for them.
+			room := g.room
+			if chat_follow_distance(sa.offset, sa.content_h, app.last_chat_vp_h) < TP_WIDE_NEAR do room = max(room, vp_h - TP_TOP - max(g.h, TP_PAGE_H) - TP_WIDE_PAD)
+			g.rows = clamp(int(room / TP_FOOT_H), 3, 9)
+			if split_active_index(app) >= 0 { // a pane follows by its row's `saved_follow`
+				a := &app.agents[app.active_agent]
+				if chat_follow_distance(sa.offset, sa.content_h, app.last_chat_vp_h) < TP_WIDE_NEAR do a.saved_follow = true
+			} else if _, reading := cf.mode.(Chat_Read); reading && chat_follow_distance(sa.offset, sa.content_h, app.last_chat_vp_h) < TP_WIDE_NEAR do chat_follow_glide(cf, sa, max(0, sa.content_h - app.last_chat_vp_h), true)
+		} else {
+			g.rows, g.rows_y = 0, 0
+		}
 		chat_height_ui_rev_bump()
 	}
 	g.moving = true
@@ -482,14 +486,16 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 
 	// Who stands in front.
 	over, wait := phase == .Done, phase == .Waiting
-	if g.pin >= 0 && tp_page_at(g.pin) < 0 do g.pin, g.leaf = -1, false
-	if wait && !g.leaf do g.pin = -1
+	if g.pin >= 0 && tp_page_at(g.pin) < 0 do g.pin, g.leaf, g.leaf_key = -1, false, false
+	if wait && !g.leaf do g.pin, g.leaf_key = -1, false
 	if over && g.pin >= 0 && !g.leaf {
 		if g.inside || g.leaf_key do g.leaf = true
-		else do g.pin = -1
+		else do g.pin, g.leaf_key = -1, false
 	}
-	if over || wait || !g.wide do g.rows, g.rows_y = 0, 0
-	tp_hold(app, live, over || wait)
+	if over || wait || g.leaf do g.wide, g.wide_want = false, false
+	else do tp_wide_step(app, vp_h)
+	if !g.wide do g.rows, g.rows_y = 0, 0
+	tp_hold(app, live, phase != .Live)
 	np := g.held > 0 ? min(g.held, len(g.pages)) : len(g.pages) // the rest come when the pointer is off the rows
 	g.shown = np
 	front := np - 1
@@ -509,20 +515,18 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 
 	// The order behind it: what still runs or failed, then the finished ones, newest first.
 	calm := wait && !g.leaf || over && !g.leaf
-	if over || wait || g.leaf do g.wide, g.wide_want = false, false
-	else do tp_wide_step(app, vp_h)
 	g.order_n = 0
 	if front >= 0 do tp_order_add(front)
 	outs := 0
-	if !over && !g.leaf && !g.wide do #reverse for &p, i in g.pages {
+	if !over && !g.leaf && !g.wide do #reverse for &p, i in g.pages[:np] {
 		if i == front || outs >= 4 || !(p.run || p.stuck || g.pin >= 0 && i == np - 1) do continue
 		tp_order_add(i)
 		outs += 1
 	}
 	// Open, they are in the order they happened and stay where they are: a taller page in front takes none away.
 	show := g.wide ? g.rows : 3
-	g.rows_y = clamp(g.rows_y, 0, f32(max(0, np - 1 - show)) * TP_FOOT_H)
-	skip := int(g.rows_y / TP_FOOT_H)
+	g.rows_y = g.wide ? clamp(g.rows_y, 0, f32(max(0, np - 1 - show)) * TP_FOOT_H) : 0
+	skip := g.wide ? int(g.rows_y / TP_FOOT_H) : 0
 	back := 0
 	#reverse for &p, i in g.pages[:np] {
 		if back >= show || tp_in_order(i) || g.leaf && i > front do continue
@@ -1723,8 +1727,8 @@ turn_pages_draw_proof :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thre
 // ── Pointer and keys ─────────────────────────────────────────────────────────
 
 @(private = "file")
-tp_look :: proc(key: int) {
-	g.pin, g.leaf = key, key >= 0
+tp_look :: proc(key: int, by_key := false) {
+	g.pin, g.leaf, g.leaf_key = key, key >= 0, by_key && key >= 0
 	g.full_y, g.body_key = 0, 0
 	g.wide, g.wide_want = false, false
 	g.proof_on, g.proof_t = false, 0
@@ -1756,12 +1760,12 @@ turn_pages_leaf :: proc(app: ^App_State, live: ^Store_Thread, n: int) -> bool {
 	if g.phase == .Done {
 		to := (g.pin >= 0 ? tp_page_at(g.pin) : np - 1) + n
 		if to < 0 || to >= np do return false
-		tp_look(to == np - 1 ? -1 : g.pages[to].key)
-		g.leaf_key = true
+		tp_look(to == np - 1 ? -1 : g.pages[to].key, true)
 		return true
 	}
-	to := g.front + n
-	if g.front < 0 || to < 0 || to >= min(np, g.shown) do return false
+	at := g.pin >= 0 ? tp_page_at(g.pin) : (g.newest >= 0 ? tp_page_at(g.newest) : g.front)
+	to := at + n
+	if at < 0 || to < 0 || to >= min(np, g.shown) do return false
 	tp_pick(g.pages[to].key == g.newest ? -1 : g.pages[to].key, true)
 	return true
 }
@@ -1821,6 +1825,7 @@ turn_pages_event :: proc(app: ^App_State, live: ^Store_Thread, ev, cev: Event, v
 				else if g.pin < 0 do tp_pick(h.key)
 				else do return true
 			} else {
+				g.held_at = g_frame_now
 				tp_pick(h.key == g.newest ? -1 : h.key)
 			}
 			return true
@@ -1831,7 +1836,7 @@ turn_pages_event :: proc(app: ^App_State, live: ^Store_Thread, ev, cev: Event, v
 			to := clamp(g.rows_y - ev.dy, 0, f32(max(0, g.shown - 1 - g.rows)) * TP_FOOT_H)
 			if to == g.rows_y do return false
 			g.rows_y = to
-			chat_height_ui_rev_bump()
+			g.held_at = g_frame_now
 			return true
 		}
 		if tp_is_full() && g.full_max > 0 {

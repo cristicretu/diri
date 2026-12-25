@@ -1693,6 +1693,7 @@ test_turn_pages_pick :: proc(t: ^testing.T) {
 		}
 		tt_pick_steps(t, long)
 	}
+	tt_pick_edge_cases(t)
 }
 
 @(private = "file")
@@ -1776,9 +1777,19 @@ tt_pick_steps :: proc(t: ^testing.T, long: bool) {
 		testing.expect_value(t, turn_pages_test_front(), 2)
 	}
 
-	// The pointer goes away: what was picked stays, and Esc goes back to the newest.
+	// The pointer goes away: what was picked stays, the rows close directly to the newest ones without a
+	// one-frame jump to scrolled rows, and Esc goes back to the newest.
 	tt_move(40, 300)
-	sc_settle(60)
+	closed_seen := false
+	for _ in 0 ..< 60 {
+		sc_frame()
+		rows := turn_pages_test_rows()
+		if !closed_seen && len(rows) <= 4 {
+			closed_seen = true
+			if len(rows) >= 2 do testing.expectf(t, rows[1].key >= 23, "closing scrolled rows skips straight to newest, got %d", rows[1].key)
+		}
+	}
+	testing.expect(t, closed_seen, "rows closed after pointer left")
 	testing.expect_value(t, turn_pages_test_front(), 2)
 	sc_key(.Escape)
 	sc_settle(40)
@@ -1806,6 +1817,14 @@ tt_pick_steps :: proc(t: ^testing.T, long: bool) {
 	tt_move(40, 300)
 	sc_key(.Escape)
 	sc_settle(60)
+
+	// Rapid arrow presses in the same frame step once per key, not once per frame.
+	sc_frame(Event{kind = .Key_Down, key = .Left}, Event{kind = .Key_Down, key = .Left})
+	sc_settle(20)
+	testing.expect_value(t, turn_pages_test_front(), 26)
+	sc_frame(Event{kind = .Key_Down, key = .Right}, Event{kind = .Key_Down, key = .Right})
+	sc_settle(20)
+	testing.expect_value(t, turn_pages_test_front(), last)
 
 	// The arrows pick the same way: all of the step, a click on a row goes on from there, and a mouse that
 	// passes over changes nothing.
@@ -1837,8 +1856,8 @@ tt_pick_steps :: proc(t: ^testing.T, long: bool) {
 	sc_settle(20)
 	testing.expect_value(t, turn_pages_test_front(), last)
 
-	// → while new steps wait goes no further than what is there, and a pointer left lying on the rows holds
-	// nothing for long.
+	// → while new steps wait goes no further than what is there, wheel scrolling keeps holding past 6 s,
+	// a menu releases held steps immediately, and a pointer left lying on the rows holds nothing for long.
 	tt_move(40, 300)
 	sc_key(.Escape)
 	sc_settle(40)
@@ -1852,8 +1871,25 @@ tt_pick_steps :: proc(t: ^testing.T, long: bool) {
 	testing.expect_value(t, turn_pages_test_front(), last)
 	sc_key(.Right)
 	testing.expect_value(t, turn_pages_test_front(), last)
+	// Actively wheeling over the rows for > 6 s without moving the cursor keeps the hold alive.
+	for _ in 0 ..< 4 {
+		sc_settle(120) // 2 s
+		sc_frame(Event{kind = .Scroll, x = x, y = g_app.mouse_y, dy = -28})
+	}
+	testing.expectf(t, turn_pages_test_front() == last, "wheel scrolling kept the hold alive: %d", turn_pages_test_front())
+	// Opening a menu over the rows releases held steps right away.
+	g_app.beh.overlay_count = 1
+	sc_settle(2)
+	g_app.beh.overlay_count = 0
+	testing.expectf(t, turn_pages_test_front() == last + 1, "an overlay released the new step: %d", turn_pages_test_front())
+	// Holding again and leaving the pointer still releases after 6 s.
+	tt_move(x, row_y(22))
+	sc_settle(5)
+	add(33)
+	sc_settle(20)
+	testing.expect_value(t, turn_pages_test_front(), last + 1)
 	sc_settle(60 * 7)
-	testing.expectf(t, turn_pages_test_front() == last + 1, "the new step came: %d", turn_pages_test_front())
+	testing.expectf(t, turn_pages_test_front() == last + 2, "the new step came: %d", turn_pages_test_front())
 	tt_move(40, 300)
 	sc_settle(40)
 
@@ -1885,4 +1921,82 @@ tt_pick_steps :: proc(t: ^testing.T, long: bool) {
 	sc_key(.Escape)
 	sc_settle(30)
 	testing.expect(t, !turn_pages_leafing(), "Esc goes back to the answer")
+}
+
+// Edge cases: stopping a turn releases held steps, and opening rows under a 1-line step in a short viewport
+// still leaves room for a multi-line picked step without clipping the last row.
+@(private = "file")
+tt_pick_edge_cases :: proc(t: ^testing.T) {
+	// 1. Stopping a turn while new steps are held releases them immediately.
+	tt_begin("Check the build.")
+	tt_reply(20)
+	for k in 0 ..< 10 {
+		si := tt_step(fmt.tprintf("Run check %d", k), .Command, .Running, {tool_name = "Bash", command = fmt.tprintf("bun test c%d", k)})
+		tt_end(si, .Done, "ok", 500)
+	}
+	sc_settle(60)
+	pr := turn_pages_test_pile()
+	x := pr.x + 200
+	tt_move(x, pr.y + turn_pages_test_front_h() + 6)
+	sc_settle(40)
+	rows := turn_pages_test_rows()
+	if testing.expect(t, len(rows) >= 3, "rows opened before stop") {
+		tt_move(x, rows[1].r.y + rows[1].r.h * 0.5)
+		sc_settle(5)
+		held_step := tt_step("Run final check", .Command, .Running, {tool_name = "Bash", command = "bun test final"})
+		tt_end(held_step, .Done, "ok", 500)
+		sc_settle(10)
+		testing.expect_value(t, turn_pages_test_front(), 9)
+		turn_pages_stop_pressed("s-a")
+		tt_finish(21)
+		sc_settle(5)
+		testing.expectf(t, turn_pages_test_front() == held_step, "stopping the turn released the held step: %d", turn_pages_test_front())
+	}
+	tt_move(40, 300)
+	sc_settle(40)
+
+	// 2. Short viewport: opening rows under a 1-line step (TP_FOOT_H), then clicking a multi-line step keeps
+	// the last row inside the chat viewport.
+	short_frame :: proc(events: ..Event) {
+		dark: bool
+		ime: [4]f32
+		diri_os_headless_frame_tick()
+		_ = app_frame(raw_data(events), i32(len(events)), 1100, 560, 1.0 / 60, g_sc.quads, g_sc.qcap, &g_sc.qc, &g_sc.bg, &dark, &ime)
+	}
+	short_settle :: proc(n := 30) {for _ in 0 ..< n do short_frame()}
+	short_shot :: proc(name: string) {
+		if len(g_sc.png) == 0 do return
+		bg := g_sc.bg
+		bg[3] = 1
+		cp := strings.clone_to_cstring(fmt.tprintf("%s/%s.png", g_sc.png, name), context.temp_allocator)
+		_ = diri_os_headless_render_png(cp, g_sc.qc, 1100, 560, &bg[0])
+	}
+	tt_begin("Short viewport check.")
+	tt_reply(10)
+	for k in 0 ..< 11 {
+		si := tt_step(fmt.tprintf("Run tall %d", k), .Command, .Running, {tool_name = "Bash", command = fmt.tprintf("bun test tall%d", k)})
+		tt_end(si, .Done, TT_FILE + "\n" + TT_FILE, 500)
+	}
+	// Front step has no output/command body, so its height is TP_FOOT_H (28 pt).
+	_ = tt_step("Done quickly.", .Other, .Done, {tool_name = "Tool"})
+	short_settle(60)
+	pr = turn_pages_test_pile()
+	x = pr.x + 200
+	short_frame(Event{kind = .Mouse_Move, x = x, y = pr.y + turn_pages_test_front_h() + 6})
+	short_settle(40)
+	rows = turn_pages_test_rows()
+	if testing.expect(t, len(rows) >= 3, "rows opened in short viewport") {
+		y := rows[0].r.y + rows[0].r.h * 0.5
+		short_frame(Event{kind = .Mouse_Move, x = x, y = y})
+		short_settle(4)
+		short_frame(Event{kind = .Mouse_Down, x = x, y = y})
+		short_frame(Event{kind = .Mouse_Up, x = x, y = y})
+		short_settle(50)
+		short_shot("pick-6-short-vp")
+		testing.expectf(t, turn_pages_test_pile().y >= g_app.words_wi.clip_vp.y - 1, "top of card fits in short viewport: %v in %v", turn_pages_test_pile(), g_app.words_wi.clip_vp)
+		rows = turn_pages_test_rows()
+		if len(rows) > 0 do testing.expectf(t, rows[len(rows) - 1].r.y + TP_FOOT_H <= g_app.words_wi.clip_vp.y + g_app.words_wi.clip_vp.h + 1, "last row fits in short viewport: %v in %v", rows[len(rows) - 1].r, g_app.words_wi.clip_vp)
+	}
+	short_frame(Event{kind = .Mouse_Move, x = 40, y = 300})
+	short_settle(20)
 }
