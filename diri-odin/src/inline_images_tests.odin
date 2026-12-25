@@ -207,6 +207,32 @@ test_inline_images_render :: proc(t: ^testing.T) {
 		g_ii.mx, g_ii.my = II_W * 0.5, 80
 	}
 
+	// Many attachments (>8): wraps cleanly across rows, scrolls past 3 rows, and renders cleanly.
+	ii_reset_composer()
+	g_app.beh.focused_id = ID_COMPOSER_INPUT
+	ii_type("Compare these screenshots and configs ")
+	_ = composer_add_attachment(&g_app, img1)
+	_ = composer_add_attachment(&g_app, img2)
+	for fi in 0 ..< 16 {
+		fp := fmt.tprintf("%s/att-file-%02d.txt", home, fi + 1)
+		_ = os.write_entire_file(fp, transmute([]u8)string("x"))
+		testing.expect(t, composer_add_attachment(&g_app, fp, false), "must attach >8 files cleanly")
+	}
+	testing.expect_value(t, len(g_app.composer_attachments), 18)
+	g_app.composer_att_scroll_y = 0
+	ii_settle()
+	testing.expect(t, g_app.composer_att_hit.max_scroll_y > 0.5, "18 attachments must wrap past 3 rows and scroll")
+	ii_shot("composer-many-att-dark")
+	toggle_dark_mode(&g_app)
+	ii_settle()
+	ii_shot("composer-many-att-light")
+	toggle_dark_mode(&g_app)
+	// Scroll to bottom and verify remove hits track real attachment indices (>0).
+	g_app.composer_att_scroll_y = g_app.composer_att_hit.max_scroll_y
+	ii_settle()
+	testing.expect(t, g_app.composer_att_hit.count > 0 && g_app.composer_att_hit.att_indices[g_app.composer_att_hit.count - 1] == 17, "bottom scrolled hit must map to last attachment")
+	ii_shot("composer-many-att-scrolled-dark")
+
 	// The sent message: numbered thumbnails above + quiet inline anchors in the bubble.
 	ii_reset_composer()
 	ii_settle()
@@ -1111,9 +1137,13 @@ test_inline_sent_hover_linking_and_ref_mask :: proc(t: ^testing.T) {
 
 	atts := [3]string{"/a.png", "/b.jpg", "/notes.md"}
 	// Only placed images set bits; files and unreferenced images stay 0.
-	testing.expect_value(t, inline_ref_mask("plain text", atts[:]), u32(0))
-	testing.expect_value(t, inline_ref_mask("see [Image 1] and [Image 3]", atts[:]), u32(1))
-	testing.expect_value(t, inline_ref_mask("see [Image 2] then [Image 1]", atts[:]), u32(3))
+	testing.expect_value(t, inline_ref_mask("plain text", atts[:]), u128(0))
+	testing.expect_value(t, inline_ref_mask("see [Image 1] and [Image 3]", atts[:]), u128(1))
+	testing.expect_value(t, inline_ref_mask("see [Image 2] then [Image 1]", atts[:]), u128(3))
+	// Indices beyond 32 also set bits cleanly.
+	many: [40]string
+	for i in 0 ..< 40 do many[i] = "/img.png"
+	testing.expect_value(t, inline_ref_mask("check [Image 35]", many[:]), u128(1) << 34)
 
 	// Bidirectional hover state across two messages: hovering msg A's anchor 2 links A:2, dims A:1, leaves B alone.
 	g_sinline = {}

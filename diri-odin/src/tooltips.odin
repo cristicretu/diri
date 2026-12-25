@@ -352,7 +352,7 @@ tips_composer :: proc(app: ^App_State, attach_r, mode_r, send_r: Rect, comp: Com
 		tip(send_r, tr(loc, .Tip_Send), "↵")
 	}
 	ah := &app.composer_att_hit
-	for i in 0 ..< ah.count do tip(ah.remove_rects[i], tr(loc, .Tip_Remove), "", 100 + i)
+	for i in 0 ..< ah.count do tip(ah.remove_rects[i], tr(loc, .Tip_Remove), "", 100 + ah.att_indices[i])
 	vh := &app.composer_voice_hit
 	tip(vh.mic_r, tr(loc, .Tip_Dictate))
 	tip(vh.cancel_r, tr(loc, .Tip_Dict_Cancel), "Esc")

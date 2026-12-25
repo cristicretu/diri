@@ -211,7 +211,7 @@ inline_draw :: proc(dl: ^Draw_List, text: string, x, baseline_y, size_pt: f32, c
 
 // ── Bidirectional hover linking for sent messages ────────────────────────────
 
-SENT_INLINE_MAX_HITS :: 64
+SENT_INLINE_MAX_HITS :: 256
 
 Sent_Inline_Hit :: struct {
 	r:       Rect,
@@ -496,17 +496,17 @@ inline_ref_at :: proc(s: string, i: int, atts: []string, att_refs := ATT_REFS_LA
 	return
 }
 
-// Bitmask of 0-based attachment indices (0..31) the text refers to: their tiles show a number.
-inline_ref_mask :: proc(text: string, atts: []string, att_refs := ATT_REFS_LATEST) -> (mask: u32) {
+// Bitmask of 0-based attachment indices (0..127) the text refers to: their tiles show a number.
+inline_ref_mask :: proc(text: string, atts: []string, att_refs := ATT_REFS_LATEST) -> (mask: u128) {
 	ref, ok := inline_ref_next(text, 0, atts, att_refs)
 	for ok {
-		if ref.idx < 32 do mask |= u32(1) << u32(ref.idx)
+		if ref.idx < 128 do mask |= u128(1) << u32(ref.idx)
 		ref, ok = inline_ref_next(text, ref.end, atts, att_refs)
 	}
 	return
 }
 
-user_msg_ref_mask :: proc(m: ^Store_Message) -> u32 {
+user_msg_ref_mask :: proc(m: ^Store_Message) -> u128 {
 	return inline_ref_mask(m.text, m.attachments[:], m.att_refs)
 }
 
@@ -738,9 +738,9 @@ Composer_Inline :: struct {
 	entries:    [dynamic]Inline_Entry,
 	next:       int,
 	hover_key:  int, // token or strip tile under the pointer (both light up), or -1
-	hits:       [16]Inline_Hit, // tokens drawn this frame
+	hits:       [COMPOSER_MAX_ATTACHMENTS]Inline_Hit, // tokens drawn this frame
 	hit_n:      int,
-	prev:       [16]Inline_Hit, // and last frame, for the pointer
+	prev:       [COMPOSER_MAX_ATTACHMENTS]Inline_Hit, // and last frame, for the pointer
 	prev_n:     int,
 	clip_plain:   string, // the last copy out of the box, as it went to the clipboard
 	clip_rich:    string, // and with its tokens
@@ -1086,7 +1086,7 @@ composer_inline_sync :: proc(app: ^App_State) {
 					e.parked = false
 				}
 			} else if e.parked {
-				if ai < 0 && len(app.composer_attachments) < 8 {
+				if ai < 0 && len(app.composer_attachments) < COMPOSER_MAX_ATTACHMENTS {
 					append(&app.composer_attachments, strings.clone(e.path))
 					ai = len(app.composer_attachments) - 1
 				}

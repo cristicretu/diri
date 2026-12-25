@@ -27,7 +27,7 @@ import "core:testing"
 // with the scroll it was seen at and moves along with the list from there (zoom_src).
 // ═════════════════════════════════════════════════════════════════════════════
 
-ZOOM_MAX_THUMBS :: 32
+ZOOM_MAX_THUMBS :: 128
 ZOOM_KEY_COMPOSER :: u64(1) << 60
 ZOOM_KEY_CHAT :: u64(2) << 60
 ZOOM_KEY_WHATS_NEW :: u64(3) << 60 // whats_new.odin
@@ -783,8 +783,12 @@ test_zoom_fit_never_upscales :: proc(t: ^testing.T) {
 test_zoom_click_hits_drawn_thumb_not_its_badge :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu) // g_zoom is app-wide: every frame other tests draw resets its thumbs
 	defer sync.mutex_unlock(&g_dterm_test_mu)
-	saved := g_zoom
-	defer g_zoom = saved
+	saved := new(Attachment_Zoom)
+	saved^ = g_zoom
+	defer {
+		g_zoom = saved^
+		free(saved)
+	}
 	g_zoom = {}
 	cap_quads: [8]Quad
 	dl := Draw_List{quads = raw_data(cap_quads[:]), cap = 8, clip = Rect{0, 0, 100, 100}}
