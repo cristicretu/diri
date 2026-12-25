@@ -14,7 +14,7 @@ package diri
 COPY_SHEEN_KIND :: f32(32)
 COPY_SHEEN_SEC :: f64(0.16)
 COPY_SHEEN_STILL_SEC :: f64(0.12)
-COPY_SHEEN_STILL_INK :: f32(0.06) // of the text colour, at its strongest
+COPY_SHEEN_STILL_INK :: f32(0.035) // of the text colour, at its strongest
 COPY_SHEEN_MAX :: 4 // at once; a fifth takes the oldest one's place
 COPY_SHEEN_ROWS :: 160
 COPY_SHEEN_AXIS :: [2]f32{0.9, 0.43589} // the way the light travels; the shaders hold the same

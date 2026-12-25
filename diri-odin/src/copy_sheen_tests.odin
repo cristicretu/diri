@@ -219,7 +219,7 @@ test_copy_sheen_on_real_copies :: proc(t: ^testing.T) {
 		return 0
 	}
 	first := tint(card)
-	testing.expect(t, first > 0.05)
+	testing.expect(t, first > COPY_SHEEN_STILL_INK * 0.8, "it starts near its strongest")
 	sc_settle(6)
 	testing.expect(t, tint(card) > 0 && tint(card) < first, "it only fades")
 	testing.expect_value(t, len(g_haptic_taps), 4)
