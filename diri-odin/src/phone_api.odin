@@ -16,7 +16,7 @@ import "core:unicode/utf8"
 // The routes. The shapes the shipped app decodes are Diri 1.0's (diri-web/src/api.rs, terminal.rs);
 // everything under "features" in /api/health was added for Odin and older apps never ask for it.
 
-PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream"]`
+PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","forceSteer","queuedControl","files","chatSpeed"]`
 
 phone_body_limit :: proc(r: ^Phone_Request) -> int {
 	if r.method == .Post && r.seg_count == 2 && r.segs[0] == "api" && r.segs[1] == "upload" do return PHONE_UPLOAD_MAX
@@ -137,8 +137,10 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "spoken":     if get {phone_ok(res, `{"turn":null,"text":null}`); return}
 		case "diff":       if get {diff(res, id, surface); return}
 		case "changes":    if get {phone_changes(r, res, id, surface); return}
+		case "files":      if get {phone_session_files(r, res, id, surface); return}
+		case "file":       if get {phone_file_get(c, r, res, id, surface); return}
 		case "messages":   if get && surface == .Chat {phone_messages(r, res, id); return}
-		case "approval", "answer", "stop", "unqueue", "plan":
+		case "approval", "answer", "stop", "unqueue", "plan", "steer", "edit-queued":
 			if post && surface == .Chat {
 				chat_op(r, res, id, s[3])
 				return
@@ -153,12 +155,16 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 			phone_change_file(r, res, id, surface)
 			return
 		}
+		if s[3] == "file" && s[4] == "info" && get {
+			phone_file_info(r, res, id, surface)
+			return
+		}
 		if s[3] == "messages" && s[4] == "stream" && get && surface == .Chat {
 			phone_message_stream(c, r, res, id)
 			return
 		}
 	} else if len(s) == 6 && s[3] == "attachment" && get && surface == .Chat {
-		phone_attachment(res, id, s[4], s[5])
+		phone_attachment(c, r, res, id, s[4], s[5])
 		return
 	}
 	not_found(r, res)
@@ -683,7 +689,7 @@ chat_model :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, surface:
 		phone_error(res, 400, "only a chat has a model to change")
 		return
 	}
-	q := Phone_Chat_Do{tid = id, op = .Model, text = json_obj_str(o, "model", ""), effort = json_obj_str(o, "effort", "")}
+	q := Phone_Chat_Do{tid = id, op = .Model, text = json_obj_str(o, "model", ""), effort = json_obj_str(o, "effort", ""), speed = json_obj_str(o, "speed", "")}
 	if !phone_on_main(&q, phone_chat_do) {
 		phone_unavailable(res)
 		return
@@ -707,8 +713,8 @@ send :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, surface: Phone
 		return
 	}
 	mode := json_obj_str(o, "mode", "")
-	if mode != "" && mode != "queue" && mode != "steer" {
-		phone_error(res, 400, "mode is queue or steer")
+	if mode != "" && mode != "queue" && mode != "steer" && mode != "force_steer" {
+		phone_error(res, 400, "mode is queue, steer or force_steer")
 		return
 	}
 	atts, aok := phone_attachment_paths(o)
@@ -1316,6 +1322,17 @@ chat_op :: proc(r: ^Phone_Request, res: ^Phone_Response, id, what: string) {
 	case "unqueue":
 		q.op, q.item = .Unqueue, json_obj_str(o, "messageId", "")
 		gone = "already sent"
+	case "steer":
+		q.op, q.item, q.force = .Steer_Queued, json_obj_str(o, "messageId", ""), json_obj_bool(o, "force", false)
+		gone = "already sent"
+	case "edit-queued":
+		q.op, q.item = .Edit_Queued, json_obj_str(o, "messageId", "")
+		q.text = strings.trim_space(json_obj_str(o, "text", ""))
+		if len(q.item) == 0 || len(q.text) == 0 {
+			phone_error(res, 400, "messageId and text are required")
+			return
+		}
+		gone = "already sent"
 	case "plan":
 		act := json_obj_str(o, "action", "")
 		switch act {
@@ -1466,8 +1483,8 @@ Attach :: struct {
 	path:    string, // heap
 }
 
-// A picture in a conversation, named by its message: the phone can't ask for any other file.
-phone_attachment :: proc(res: ^Phone_Response, id, mid, n: string) {
+// An attachment in a conversation, named by its message: images, videos, HTML, PDFs, files.
+phone_attachment :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response, id, mid, n: string) {
 	k, ok := phone_parse_uint(n, 1000)
 	q := Attach{id = id, mid = mid, n = k}
 	if !ok do q.n = max(int)
@@ -1477,6 +1494,6 @@ phone_attachment :: proc(res: ^Phone_Response, id, mid, n: string) {
 		for &m, i in d.state.threads[ti].messages do if phone_msg_id(&m, i) == q.mid && q.n < len(m.attachments) do q.path = strings.clone(m.attachments[q.n])
 	})
 	defer delete(q.path)
-	if len(q.path) == 0 do phone_error(res, 404, "no such picture")
-	else do phone_send_image(res, q.path)
+	if len(q.path) == 0 do phone_error(res, 404, "no such attachment")
+	else do phone_send_file(c, r, res, q.path)
 }

@@ -245,8 +245,12 @@ def build_state(settled=0, laptop=False):
                 changes={"files": 4, "added": 37, "removed": 10}),
         session("s_search", "p_tide", "Make search work offline", status={"working": {}}, age=0,
                 gitBranch="offline-search", surface="chat", model={"id": "claude-opus-5-5", "label": "Opus 5.5"},
-                activity="Running cargo test -p index", turnStartedAt=t - 6 * MINUTE,
+                activity="Running cargo test -p index", turnStartedAt=t - 6 * MINUTE, steerOk=True,
                 changes={"files": 11, "added": 482, "removed": 77}),
+        session("s_media", "p_store", "Checkout demo video & report", age=3, seen=False, gitBranch="checkout-demo",
+                surface="chat", model={"id": "claude-opus-5-5", "label": "Opus 5.5"}, permMode="auto",
+                preview="I recorded the animation and exported the breakdown.",
+                changes={"files": 4, "added": 37, "removed": 10}),
         session("s_tide_ci", "p_tide", "Linux build fails on arm64", kind="codex", status={"working": {}}, age=1,
                 gitBranch="arm64-ci", surface="chat", model={"id": "gpt-5.6", "label": "GPT-5.6"},
                 activity="Reading .github/workflows/release.yml", turnStartedAt=t - 1 * MINUTE),
@@ -326,6 +330,18 @@ def build_state(settled=0, laptop=False):
              "so I'm keeping that only as a repair step.", "steps": [
                  step("Edited crates/index/src/live.rs", "edit"),
                  step("Run cargo test -p index", "command", running=True)]},
+            {"id": "q_1", "role": "user", "text": "Also benchmark 50,000 docs before wrapping up.",
+             "startedAt": t - 1 * MINUTE, "state": "queued"},
+        ],
+        "s_media": [
+            {"id": "m_1", "role": "user", "text": "Record the checkout transition and export the latency report.",
+             "startedAt": t - 10 * MINUTE, "state": "done"},
+            {"id": "m_2", "role": "agent", "model": "Opus 5.5", "startedAt": t - 10 * MINUTE, "workedSeconds": 84,
+             "state": "done",
+             "text": "I recorded the animation and exported the breakdown. Open [Latency report](out/report.html) or inspect `src/receipts/send.ts:14`.\n\n![Checkout animation](out/demo.mp4)\n![After screenshot](shots/after.png)",
+             "steps": [
+                 step("Run scripts/record-demo.sh", "command", detail={"tool": "Bash", "command": "scripts/record-demo.sh", "output": "Wrote out/demo.mp4\nWrote out/report.html", "exitCode": 0}),
+                 step("Wrote out/report.html", "edit", detail={"tool": "Write", "filePath": "out/report.html", "add": 42, "del": 0})]},
         ],
     }
     for s in sessions:
@@ -500,9 +516,70 @@ NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri ag
 
 FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail",
             "notes", "projectIcons", "chatModel", "preview", "todos", "plan", "toolDetails", "history", "folders",
-            "approvalPreview", "triage", "chatPermission", "subagents", "usage"]
+            "approvalPreview", "triage", "chatPermission", "subagents", "usage", "forceSteer", "queuedControl", "files", "chatSpeed"]
 NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
-            "approval", "approvalCount", "ask", "permMode", "snoozedUntil"}
+            "approval", "approvalCount", "ask", "permMode", "snoozedUntil", "steerOk", "queueHeld"}
+
+REPORT_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Checkout Latency Report</title>
+<style>
+  :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+  body { margin: 0; padding: 20px; background: Canvas; color: CanvasText; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 6px; }
+  p.sub { color: GrayText; font-size: 13px; margin: 0 0 20px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 20px; }
+  .stat { padding: 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, CanvasText 12%, transparent); }
+  .stat .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stat .k { font-size: 12px; color: GrayText; margin-top: 2px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid color-mix(in srgb, CanvasText 10%, transparent); }
+  th { color: GrayText; font-weight: 500; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+  <h1>Checkout Latency Report</h1>
+  <p class="sub">p50 / p95 across 1,000 test orders on staging</p>
+  <div class="grid">
+    <div class="stat"><div class="v">18 ms</div><div class="k">p50 send</div></div>
+    <div class="stat"><div class="v">42 ms</div><div class="k">p95 send</div></div>
+    <div class="stat"><div class="v">0</div><div class="k">Duplicates</div></div>
+  </div>
+  <table>
+    <thead><tr><th>Step</th><th style="text-align:right">Before</th><th style="text-align:right">After</th></tr></thead>
+    <tbody>
+      <tr><td>Validate basket</td><td class="num">14 ms</td><td class="num">4 ms</td></tr>
+      <tr><td>Write idempotency key</td><td class="num">28 ms</td><td class="num">6 ms</td></tr>
+      <tr><td>Queue receipt email</td><td class="num">410 ms</td><td class="num">8 ms</td></tr>
+    </tbody>
+  </table>
+</body>
+</html>
+"""
+
+def fixture_mp4_bytes():
+    import os
+    here = os.path.dirname(os.path.abspath(__file__))
+    cand = os.path.normpath(os.path.join(here, "..", "..", "diri-odin", "src", "testdata", "media", "count.mp4"))
+    if os.path.isfile(cand):
+        with open(cand, "rb") as fp:
+            return fp.read()
+    return b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2mp41"
+
+def fixture_workspace_files():
+    return [
+        ("out/demo.mp4", "video", "video/mp4", fixture_mp4_bytes(), "untracked"),
+        ("out/report.html", "html", "text/html; charset=utf-8", REPORT_HTML.encode(), "untracked"),
+        ("shots/after.png", "image", "image/png", shot_png(0), "added"),
+        ("README.md", "markdown", "text/markdown; charset=utf-8", NOTE.encode(), "modified"),
+        ("src/receipts/send.ts", "code", "text/plain; charset=utf-8",
+         ("import { mail } from '../mail'\n\n" + "\n".join(l[1:] if l[:1] in " +-" else l for l in PATCH["src/receipts/send.ts"].splitlines() if not l.startswith("@@"))).encode(),
+         "modified"),
+    ]
 
 
 class Fixture:
@@ -957,7 +1034,8 @@ class Handler(BaseHTTPRequestHandler):
                     {"id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "provider": "claude", "available": True,
                      "efforts": ["low", "medium", "high"], "defaultEffort": "medium"},
                     {"id": "gpt-5.6", "label": "GPT-5.6", "provider": "codex", "available": True,
-                     "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium"},
+                     "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium",
+                     "tiers": [{"id": "priority", "name": "Fast"}, {"id": "ultrafast", "name": "Ultrafast"}]},
                     {"id": "gemini-3.5-pro", "label": "Gemini 3.5 Pro", "provider": "gemini", "available": True,
                      "efforts": ["low", "medium", "high"], "defaultEffort": "medium"}]}
             case ("GET", ["api", "project", "icon"]) if new:
@@ -1251,13 +1329,23 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("id") and body["id"] in f.state["sent"]:
                     return {"ok": True, "once": True}
                 f.state["sent"].add(body.get("id"))
+                mode = body.get("mode") or "queue"
+                working = "working" in s.get("status", {})
+                if working and mode == "queue":
+                    message = {"id": f"q_{len(log) + 1}", "role": "user", "text": body.get("text", ""), "startedAt": now(), "state": "queued"}
+                    log.append(message)
+                    f.changed(sid, message)
+                    return {"ok": True, **({"once": True, "messageId": message["id"]} if new else {})}
                 message = {"id": f"m_{len(log) + 1}", "role": "user", "text": body.get("text", ""), "startedAt": now(), "state": "done"}
                 if body.get("attachments"):
                     message["attachments"] = [{"name": f"{name}.png", "url": f"/api/session/{sid}/attachment/{message['id']}/{i}"}
                                               for i, name in enumerate(body["attachments"])]
                 log.append(message)
                 f.changed(sid, message)
-                f.agent_turn(sid, "Done. I made the change where you asked and ran the tests again; everything passes.")
+                reply = "Force-steered immediately. Switched focus to your new instruction." if mode == "force_steer" else \
+                        "Steered into the running turn. Adjusting now." if mode == "steer" else \
+                        "Done. I made the change where you asked and ran the tests again; everything passes."
+                f.agent_turn(sid, reply)
                 return {"ok": True, **({"once": True, "messageId": message["id"]} if new else {})}
             case ("POST", ["input" | "key" | "resize" | "refit" | "scroll"]):
                 if rest == ["input"] and "needsInput" in s["status"]:
@@ -1322,6 +1410,69 @@ class Handler(BaseHTTPRequestHandler):
                 log[-1]["state"] = "done"
                 f.changed(sid, log[-1])
                 return {"ok": True}
+            case ("POST", ["unqueue"]):
+                mid = body.get("messageId")
+                before = len(log)
+                log[:] = [m for m in log if not (m.get("state") == "queued" and m["id"] == mid)]
+                if len(log) == before:
+                    return {"error": "already sent"}, 409
+                f.state["seq"] += 1
+                f.publish("removed", {"id": mid, "seq": f.state["seq"]}, sid)
+                return {"ok": True}
+            case ("POST", ["steer"]):
+                mid = body.get("messageId")
+                force = bool(body.get("force"))
+                qmsg = next((m for m in log if m.get("state") == "queued" and m["id"] == mid), None)
+                if not qmsg:
+                    return {"error": "already sent"}, 409
+                if force:
+                    qmsg["state"] = "done"
+                    qmsg.pop("steer", None)
+                    f.changed(sid, qmsg)
+                    f.agent_turn(sid, "Force-steered your queued message immediately.")
+                else:
+                    qmsg["steer"] = True
+                    f.changed(sid, qmsg)
+                return {"ok": True}
+            case ("POST", ["edit-queued"]):
+                mid = body.get("messageId")
+                text = (body.get("text") or "").strip()
+                qmsg = next((m for m in log if m.get("state") == "queued" and m["id"] == mid), None)
+                if not qmsg or not text:
+                    return {"error": "already sent"}, 409
+                qmsg["text"] = text
+                f.changed(sid, qmsg)
+                return {"ok": True}
+            case ("GET", ["files"]):
+                q = (query.get("q") or "").strip().lower()
+                items = []
+                for path, kind, _, data, status in fixture_workspace_files():
+                    if q and q not in path.lower():
+                        continue
+                    items.append({"path": path, "name": path.split("/")[-1], "size": len(data), "kind": kind, "status": status})
+                return {"root": s.get("cwd", "/repo"), "files": items, "truncated": False}
+            case ("GET", ["file", "info"]):
+                req_path = (query.get("path") or "").lstrip("./")
+                hit = next((x for x in fixture_workspace_files() if x[0] == req_path or x[0].endswith("/" + req_path)), None)
+                if not hit:
+                    return {"error": "no such file"}, 404
+                return {"path": hit[0], "name": hit[0].split("/")[-1], "size": len(hit[3]), "mime": hit[2], "kind": hit[1]}
+            case ("GET", ["file"]):
+                req_path = (query.get("path") or "").lstrip("./")
+                hit = next((x for x in fixture_workspace_files() if x[0] == req_path or x[0].endswith("/" + req_path)), None)
+                if not hit:
+                    return {"error": "no such file"}, 404
+                _, kind, mime, data, _ = hit
+                def send_raw():
+                    self.send_response(200)
+                    self.send_header("Content-Type", mime)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("X-Diri-File-Kind", kind)
+                    self.send_header("X-Diri-File-Size", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                return send_raw
             case ("POST", ["model"]):
                 labels = {"claude-opus-5-5": "Opus 5.5", "claude-sonnet-5-5": "Sonnet 5.5", "gpt-5.6": "GPT-5.6",
                           "gemini-3.5-pro": "Gemini 3.5 Pro"}
@@ -1332,6 +1483,8 @@ class Handler(BaseHTTPRequestHandler):
                 m = {"id": body["model"], "label": labels[body["model"]]}
                 if body.get("effort") and body.get("effort") != "default":
                     m["effort"] = body["effort"]
+                if body.get("speed") and body.get("speed") != "default":
+                    m["speed"] = body["speed"]
                 s["model"] = m
                 f.row(sid)
                 return {"ok": True}

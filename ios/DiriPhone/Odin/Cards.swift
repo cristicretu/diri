@@ -627,10 +627,13 @@ final class PlanCard: CardView {
     private let dismissButton = CardView.pill("Dismiss", .plain)
     private let approveButton = CardView.pill("Approve plan", .primary)
 
-    init(_ plan: String, onExpand: @escaping () -> Void, onApprove: @escaping () -> Void, onDismiss: @escaping () -> Void) {
+    private let isLive: Bool
+
+    init(_ plan: String, live: Bool = false, onExpand: @escaping () -> Void, onApprove: @escaping () -> Void, onDismiss: @escaping () -> Void) {
+        isLive = live
         super.init(frame: .zero)
         accessibilityIdentifier = "plan-card"
-        title.text = "Plan"
+        title.text = live ? "Writing plan" : "Plan"
         expand.setTitle("Expand", for: .normal)
         expand.titleLabel?.font = Odin.font(12, .medium)
         expand.setTitleColor(Odin.Ink.muted, for: .normal)
@@ -648,6 +651,8 @@ final class PlanCard: CardView {
 
         dismissButton.accessibilityIdentifier = "plan-dismiss"
         approveButton.accessibilityIdentifier = "plan-approve"
+        dismissButton.isHidden = live
+        approveButton.isHidden = live
         dismissButton.onTap = { [weak self] in self?.answered(.light); onDismiss() }
         approveButton.onTap = { [weak self] in self?.answered(.yes); onApprove() }
 
@@ -689,6 +694,7 @@ final class PlanCard: CardView {
             bodyFade.frame = CGRect(x: side, y: body.frame.maxY - fadeHeight, width: inner, height: fadeHeight)
             CATransaction.commit()
         }
+        if isLive { return y + bodyHeight + Odin.pt(12) }
         y += bodyHeight + Odin.pt(12)
         let tall = Odin.pt(33), gap = Odin.pt(6), edge = Odin.pt(10)
         let approveWidth = Self.width(approveButton), dismissWidth = Self.width(dismissButton)

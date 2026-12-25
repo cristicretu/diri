@@ -11,6 +11,7 @@ enum MarkdownBlock: Hashable, Sendable {
     case quote(AttributedString)
     case code(language: String?, String)
     case table(header: [AttributedString], rows: [[AttributedString]])
+    case media(alt: String, url: String, isVideo: Bool)
     case rule
 
     static func parse(_ text: String) -> [MarkdownBlock] {
@@ -42,6 +43,11 @@ enum MarkdownBlock: Hashable, Sendable {
                 blocks.append(.code(language: language.isEmpty ? nil : language, code.joined(separator: "\n")))
             } else if trimmed.isEmpty {
                 flush()
+            } else if let mediaItems = parseMediaLine(trimmed) {
+                flush()
+                for item in mediaItems {
+                    blocks.append(.media(alt: item.alt, url: item.url, isVideo: item.isVideo))
+                }
             } else if let heading = heading(trimmed) {
                 flush()
                 blocks.append(heading)
@@ -285,11 +291,304 @@ enum MarkdownBlock: Hashable, Sendable {
         return partial ? String(text[..<lt]) : text
     }
 
+    /// Matches one or more `![alt](path)` items on a line (matching desktop `media_paths.odin`):
+    /// handles spaces in paths, `<path>`, `"title"`, and balanced parentheses like `shot (2).png`.
+    static func parseMediaLine(_ line: String) -> [(alt: String, url: String, isVideo: Bool)]? {
+        var rest = Substring(line.trimmingCharacters(in: .whitespaces))
+        guard rest.hasPrefix("![") else { return nil }
+        var out: [(alt: String, url: String, isVideo: Bool)] = []
+        while !rest.isEmpty {
+            guard let item = parseMediaAt(rest) else { return nil }
+            out.append((item.alt, item.url, isVideoPath(item.url)))
+            rest = rest[item.end...].drop { $0 == " " || $0 == "\t" }
+        }
+        return out.isEmpty ? nil : out
+    }
+
+    private static func parseMediaAt(_ s: Substring) -> (alt: String, url: String, end: Substring.Index)? {
+        guard s.hasPrefix("![") else { return nil }
+        guard let mid = s.range(of: "](") else { return nil }
+        let altStart = s.index(s.startIndex, offsetBy: 2)
+        guard mid.lowerBound >= altStart else { return nil }
+        let from = mid.upperBound
+        var depth = 0
+        var angle = from < s.endIndex && s[from] == "<"
+        var close: Substring.Index?
+        var idx = from
+        while idx < s.endIndex {
+            let c = s[idx]
+            if angle {
+                if c == ">" { angle = false }
+                idx = s.index(after: idx)
+                continue
+            }
+            if c == "(" { depth += 1 }
+            else if c == ")" {
+                if depth == 0 { close = idx; break }
+                depth -= 1
+            }
+            idx = s.index(after: idx)
+        }
+        guard let close else { return nil }
+        var dest = s[from ..< close].trimmingCharacters(in: .whitespaces)
+        if dest.hasPrefix("<"), let gt = dest.firstIndex(of: ">") {
+            dest = String(dest[dest.index(after: dest.startIndex) ..< gt])
+        } else if dest.count > 2, let last = dest.last, last == "\"" || last == "'" {
+            let marker = " \(last)"
+            if let titleRange = dest.range(of: marker) {
+                dest = dest[..<titleRange.lowerBound].trimmingCharacters(in: .whitespaces)
+            }
+        }
+        guard !dest.isEmpty else { return nil }
+        let alt = s[altStart ..< mid.lowerBound].trimmingCharacters(in: .whitespaces)
+        return (alt, dest, s.index(after: close))
+    }
+
+    static func isVideoPath(_ url: String) -> Bool {
+        let base = url.split(whereSeparator: { $0 == "?" || $0 == "#" }).first.map(String.init) ?? url
+        let ext = (base as NSString).pathExtension.lowercased()
+        return ["mp4", "mov", "m4v", "webm", "mkv"].contains(ext)
+    }
+
     private static func inline(_ text: String) -> AttributedString {
+        // Rewrite Markdown links pointing to local paths (`[demo](out/demo.mp4)`) into `diri-file:`
+        // URLs before Swift's Markdown parser drops relative/non-scheme links.
+        let rewritten = FileLinkParser.rewriteLocalMarkdownLinks(in: text)
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible
         )
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        var parsed = (try? AttributedString(markdown: rewritten, options: options)) ?? AttributedString(text)
+        FileLinkParser.linkifyFileReferences(in: &parsed)
+        return parsed
+    }
+}
+
+/// Detects and parses local file links (matching desktop `file_links.odin`) and `localhost` URLs.
+enum FileLinkParser {
+    static let scheme = "diri-file"
+
+    private static let previewableExtensions: Set<String> = [
+        "mp4", "mov", "m4v", "webm", "mkv",
+        "mp3", "m4a", "wav", "aac", "ogg", "flac",
+        "html", "htm", "pdf",
+        "png", "jpg", "jpeg", "gif", "webp", "heic", "svg", "avif",
+        "md", "markdown", "mdx", "json", "csv", "txt", "log",
+        "swift", "odin", "ts", "tsx", "js", "jsx", "py", "rs", "go", "rb", "c", "h", "m", "mm", "cpp", "css", "yml", "yaml", "toml", "sh", "sql",
+    ]
+
+    private static let bareNames: Set<String> = [
+        "Makefile", "Dockerfile", "Gemfile", "Rakefile", "Procfile", "Justfile", "Podfile", "Brewfile", "CMakeLists.txt",
+    ]
+
+    static func fileURL(for reference: String) -> URL? {
+        var components = URLComponents()
+        components.scheme = scheme
+        components.path = ""
+        components.queryItems = [URLQueryItem(name: "ref", value: reference)]
+        return components.url
+    }
+
+    /// Parses a `diri-file:` URL (or raw path reference like `src/app.swift:42` or `file:///tmp/a.mp4`)
+    /// into `(path, optionalLine)`.
+    static func parseFileURL(_ url: URL) -> (path: String, line: Int?)? {
+        if url.scheme == scheme {
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            if let ref = comps?.queryItems?.first(where: { $0.name == "ref" })?.value, !ref.isEmpty {
+                return splitLine(ref)
+            }
+            let raw = url.absoluteString.replacingOccurrences(of: "\(scheme):", with: "")
+            let decoded = raw.removingPercentEncoding ?? raw
+            guard !decoded.isEmpty else { return nil }
+            return splitLine(decoded)
+        }
+        if url.isFileURL {
+            return splitLine(url.path)
+        }
+        return nil
+    }
+
+    /// Parses `http(s)://localhost:<port>/path` so tapping it tunnels through `PreviewController`.
+    static func parseLocalhostURL(_ url: URL) -> (port: Int, path: String)? {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased(),
+              ["localhost", "127.0.0.1", "0.0.0.0", "::1"].contains(host)
+        else { return nil }
+        let port = url.port ?? (scheme == "https" ? 443 : 80)
+        var path = url.path.isEmpty ? "/" : url.path
+        if let query = url.query, !query.isEmpty { path += "?\(query)" }
+        return (port, path)
+    }
+
+    static func splitLine(_ raw: String) -> (path: String, line: Int?) {
+        var s = trimToken(raw)
+        if s.hasPrefix("file://") { s = String(s.dropFirst("file://".count)) }
+        if let hash = s.range(of: "#L", options: .backwards) {
+            let digits = s[hash.upperBound...].prefix { $0.isNumber }
+            if let n = Int(digits), n > 0 {
+                return (String(s[..<hash.lowerBound]), n)
+            }
+        }
+        // Peel `:line` or `:line:col` off the end.
+        var parts = s.split(separator: ":", omittingEmptySubsequences: false)
+        if parts.count >= 2, let last = Int(parts.last ?? ""), last > 0 {
+            if parts.count >= 3, let prev = Int(parts[parts.count - 2]), prev > 0 {
+                parts.removeLast(2)
+                return (parts.joined(separator: ":"), prev)
+            }
+            parts.removeLast()
+            return (parts.joined(separator: ":"), last)
+        }
+        return (s, nil)
+    }
+
+    static func trimToken(_ token: String) -> String {
+        var s = token
+        let leading = CharacterSet(charactersIn: "([{<'\"`")
+        while let first = s.unicodeScalars.first, leading.contains(first) { s.removeFirst() }
+        while let last = s.last {
+            if ".,;!?`'\"}>]:".contains(last) {
+                s.removeLast()
+                continue
+            }
+            if last == ")", s.count(where: { $0 == "(" }) < s.count(where: { $0 == ")" }) {
+                s.removeLast()
+                continue
+            }
+            break
+        }
+        return s
+    }
+
+    static func isLocalPathCandidate(_ raw: String, inCode: Bool) -> Bool {
+        let s = trimToken(raw)
+        guard s.count >= 3, s.count <= 1024 else { return false }
+        if s.hasPrefix("http://") || s.hasPrefix("https://") || s.hasPrefix("mailto:") || s.hasPrefix("#") || s.hasPrefix("@") {
+            return false
+        }
+        let (path, line) = splitLine(s)
+        guard !path.isEmpty, !path.hasSuffix("/"), !path.contains("://") else { return false }
+        let name = (path as NSString).lastPathComponent
+        let hasDir = path.contains("/")
+        if bareNames.contains(name) { return hasDir || inCode || line != nil }
+        let ext = (name as NSString).pathExtension.lowercased()
+        guard !ext.isEmpty, ext.count <= 10, ext.first?.isLetter == true, ext.allSatisfy({ $0.isLetter || $0.isNumber }) else { return false }
+        if !hasDir && !inCode && line == nil {
+            // In plain prose, allow bare filenames only when clearly a media/HTML/document artifact.
+            return ["mp4", "mov", "m4v", "webm", "html", "htm", "pdf", "png", "jpg", "jpeg", "gif", "webp", "svg"].contains(ext)
+        }
+        // Reject domain-like strings such as `example.com/foo` when not in code and no line number.
+        if hasDir && !inCode && line == nil && !path.hasPrefix("/") && !path.hasPrefix("~") && !path.hasPrefix(".") {
+            if let first = path.split(separator: "/").first, first.contains(".") { return false }
+        }
+        return inCode || line != nil || hasDir || previewableExtensions.contains(ext)
+    }
+
+    /// Rewrites `[label](local/path.html)` and `[label](file:///tmp/demo.mp4)` into `[label](diri-file:?ref=...)`.
+    static func rewriteLocalMarkdownLinks(in text: String) -> String {
+        guard text.contains("](") else { return text }
+        var out = ""
+        var i = text.startIndex
+        while i < text.endIndex {
+            // Skip inline code spans untouched.
+            if text[i] == "`" {
+                let start = i
+                var ticks = 0
+                while i < text.endIndex, text[i] == "`" { ticks += 1; i = text.index(after: i) }
+                let closing = String(repeating: "`", count: ticks)
+                if let endRange = text[i...].range(of: closing) {
+                    out += text[start ..< endRange.upperBound]
+                    i = endRange.upperBound
+                } else {
+                    out += text[start...]
+                    break
+                }
+                continue
+            }
+            if text[i] == "[", (i == text.startIndex || text[text.index(before: i)] != "!") {
+                if let mid = text[i...].range(of: "]("),
+                   !text[i ..< mid.lowerBound].contains("\n"),
+                   let close = text[mid.upperBound...].firstIndex(of: ")")
+                {
+                    let dest = String(text[mid.upperBound ..< close]).trimmingCharacters(in: .whitespaces)
+                    let unangled = dest.hasPrefix("<") && dest.hasSuffix(">") ? String(dest.dropFirst().dropLast()) : dest
+                    if (unangled.hasPrefix("file://") || isLocalPathCandidate(unangled, inCode: true)),
+                       let encoded = fileURL(for: unangled)?.absoluteString
+                    {
+                        out += text[i ..< mid.upperBound]
+                        out += encoded
+                        out += ")"
+                        i = text.index(after: close)
+                        continue
+                    }
+                }
+            }
+            out.append(text[i])
+            i = text.index(after: i)
+        }
+        return out
+    }
+
+    /// Attaches `diri-file:` links to inline code spans and prose tokens naming local files.
+    static func linkifyFileReferences(in attributed: inout AttributedString) {
+        var edits: [(Range<AttributedString.Index>, URL)] = []
+        for run in attributed.runs {
+            if run.link != nil { continue }
+            let isCode = run.inlinePresentationIntent?.contains(.code) == true
+            let slice = String(attributed[run.range].characters)
+            if isCode {
+                let trimmed = slice.trimmingCharacters(in: .whitespacesAndNewlines)
+                if isLocalPathCandidate(trimmed, inCode: true), let url = fileURL(for: trimmed) {
+                    edits.append((run.range, url))
+                }
+            } else {
+                // Scan whitespace-delimited tokens in prose.
+                var pos = run.range.lowerBound
+                let end = run.range.upperBound
+                while pos < end {
+                    while pos < end, attributed.characters[pos].isWhitespace {
+                        pos = attributed.characters.index(after: pos)
+                    }
+                    let tokenStart = pos
+                    while pos < end, !attributed.characters[pos].isWhitespace {
+                        pos = attributed.characters.index(after: pos)
+                    }
+                    guard tokenStart < pos else { continue }
+                    let raw = String(attributed[tokenStart ..< pos].characters)
+                    let trimmed = trimToken(raw)
+                    if isLocalPathCandidate(trimmed, inCode: false), let url = fileURL(for: trimmed) {
+                        if let sub = raw.range(of: trimmed) {
+                            let leadCount = raw.distance(from: raw.startIndex, to: sub.lowerBound)
+                            let len = trimmed.count
+                            let linkStart = attributed.characters.index(tokenStart, offsetBy: leadCount)
+                            let linkEnd = attributed.characters.index(linkStart, offsetBy: len)
+                            edits.append((linkStart ..< linkEnd, url))
+                        }
+                    }
+                }
+            }
+        }
+        for (range, url) in edits {
+            attributed[range].link = url
+        }
+    }
+
+    /// Extracts unique previewable file paths mentioned in raw tool output or subagent reports.
+    static func extractOutputFiles(from text: String, limit: Int = 6) -> [String] {
+        var found: [String] = []
+        var seen: Set<String> = []
+        for raw in text.split(whereSeparator: { $0.isWhitespace }) {
+            let trimmed = trimToken(String(raw))
+            let (path, _) = splitLine(trimmed)
+            let ext = (path as NSString).pathExtension.lowercased()
+            guard ["mp4", "mov", "m4v", "webm", "html", "htm", "pdf", "png", "jpg", "jpeg", "gif", "webp", "svg"].contains(ext),
+                  isLocalPathCandidate(trimmed, inCode: true),
+                  !seen.contains(path)
+            else { continue }
+            seen.insert(path)
+            found.append(path)
+            if found.count >= limit { break }
+        }
+        return found
     }
 }
 

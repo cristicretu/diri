@@ -477,9 +477,9 @@ test_pump_stop :: proc(p: ^Test_Daemon_Pump) {
 }
 
 @(private = "file")
-phone_test_dispatch :: proc(method, target: string, body := "") -> Phone_Response {
+phone_test_dispatch :: proc(method, target: string, body := "", extra_headers := "") -> Phone_Response {
 	r: Phone_Request
-	raw := fmt.tprintf("%s %s HTTP/1.1\r\nHost: 127.0.0.1:7380\r\nContent-Length: %d\r\n\r\n", method, target, len(body))
+	raw := fmt.tprintf("%s %s HTTP/1.1\r\nHost: 127.0.0.1:7380\r\nContent-Length: %d\r\n%s\r\n", method, target, len(body), extra_headers)
 	_, _ = phone_parse_head(raw, &r)
 	if len(body) > 0 do r.body = transmute([]u8)body
 	c: Phone_Conn
@@ -944,4 +944,156 @@ test_phone_messages_leave_out_side_panes :: proc(t: ^testing.T) {
 	defer delete(res.body)
 	testing.expect_value(t, res.status, 200)
 	testing.expect(t, strings.contains(string(res.body[:]), `{"role":"user","text":"[Image 1]"`), string(res.body[:]))
+}
+
+@(test)
+test_phone_steer_queued_edit_and_speed :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("steer-queue")
+	defer scratch_end(dir)
+	g_phone_data_dir = dir
+	defer {
+		g_phone_data_dir = ""
+		phone_files_reset()
+		phone_logs_reset()
+	}
+
+	d: Daemon
+	d.state_path = fmt.tprintf("%s/state.json", dir)
+	defer store_state_destroy(&d.state)
+	append(&d.state.groups, Store_Group{name = strings.clone("repo"), path = strings.clone(dir)})
+	th := Store_Thread{
+		id        = strings.clone("t-st"),
+		title     = strings.clone("Steer test"),
+		model_id  = strings.clone(DEFAULT_MODEL_ID),
+		cwd       = strings.clone(dir),
+		group_idx = 0,
+		running   = true,
+		steer_ok  = true,
+		live_from = -1,
+	}
+	append(&th.queued, Queued_Message{id = strings.clone("q-1"), jid = strings.clone("j-q1"), prompt = strings.clone("First queued")})
+	append(&th.queued, Queued_Message{id = strings.clone("q-2"), jid = strings.clone("j-q2"), prompt = strings.clone("Second queued")})
+	append(&d.state.threads, th)
+
+	pump := test_pump_start(&d)
+	defer test_pump_stop(pump)
+
+	// 1. Sessions expose steerOk; messages expose queued steer state.
+	sres := phone_test_dispatch("GET", "/api/sessions")
+	defer delete(sres.body)
+	testing.expect_value(t, sres.status, 200)
+	testing.expect(t, strings.contains(string(sres.body[:]), `"steerOk":true`), string(sres.body[:]))
+
+	// 2. Edit a queued message preserves place and updates text.
+	eres := phone_test_dispatch("POST", "/api/session/t-st/edit-queued", `{"messageId":"j-q1","text":"Updated first"}`)
+	defer delete(eres.body)
+	testing.expect_value(t, eres.status, 200)
+	testing.expect_value(t, d.state.threads[0].queued[0].prompt, "Updated first")
+
+	// 3. Steer a queued message marks it steer=true (since fake daemon has no live stdin job).
+	// Make it running with background work so daemon_pop_and_launch_queued keeps it as Next (steer=true).
+	d.state.threads[0].background = true
+	d.state.threads[0].steer_ok = false
+	append(&d.jobs, Daemon_Job{thread_id = strings.clone("t-st"), drain_only = true})
+	defer {
+		for &j in d.jobs do delete(j.thread_id)
+		delete(d.jobs)
+	}
+	stres := phone_test_dispatch("POST", "/api/session/t-st/steer", `{"messageId":"j-q2","force":false}`)
+	defer delete(stres.body)
+	testing.expect_value(t, stres.status, 200)
+	testing.expect(t, d.state.threads[0].queued[0].id == "q-2" && d.state.threads[0].queued[0].steer, "q-2 promoted to Next steer slot")
+
+	page, ok := phone_messages_page_json(&d, "t-st")
+	testing.expect(t, ok)
+	testing.expect(t, strings.contains(page, `"steer":true`), page)
+
+	// 4. Rejects unknown mode on /send; accepts force_steer validation path.
+	bad_mode := phone_test_dispatch("POST", "/api/session/t-st/send", `{"text":"hi","mode":"bogus"}`)
+	defer delete(bad_mode.body)
+	testing.expect_value(t, bad_mode.status, 400)
+
+	// 5. Speed setting via /model updates thread speed.
+	spres := phone_test_dispatch("POST", "/api/session/t-st/model", fmt.tprintf(`{{"model":"%s","speed":"priority"}}`, DEFAULT_MODEL_ID))
+	defer delete(spres.body)
+	testing.expect_value(t, spres.status, 200)
+	testing.expect_value(t, d.state.threads[0].speed, "priority")
+}
+
+@(test)
+test_phone_files_media_and_range :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("files-media")
+	defer scratch_end(dir)
+	g_phone_data_dir = dir
+	defer {
+		g_phone_data_dir = ""
+		phone_files_reset()
+		phone_logs_reset()
+	}
+
+	_ = os.make_directory_all(fmt.tprintf("%s/out", dir))
+	html_path := fmt.tprintf("%s/out/report.html", dir)
+	mp4_path := fmt.tprintf("%s/out/demo.mp4", dir)
+	code_path := fmt.tprintf("%s/main.swift", dir)
+	_ = os.write_entire_file(html_path, transmute([]u8)string("<!doctype html><h1>Hello</h1>"))
+	mp4_bytes := [32]u8{0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 2, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	_ = os.write_entire_file(mp4_path, mp4_bytes[:])
+	_ = os.write_entire_file(code_path, transmute([]u8)string("print(\"hi\")\n"))
+
+	d: Daemon
+	d.state_path = fmt.tprintf("%s/state.json", dir)
+	defer store_state_destroy(&d.state)
+	append(&d.state.groups, Store_Group{name = strings.clone("repo"), path = strings.clone(dir)})
+	append(&d.state.threads, Store_Thread{
+		id        = strings.clone("t-fl"),
+		title     = strings.clone("Files test"),
+		model_id  = strings.clone(DEFAULT_MODEL_ID),
+		cwd       = strings.clone(dir),
+		group_idx = 0,
+	})
+
+	pump := test_pump_start(&d)
+	defer test_pump_stop(pump)
+
+	// 1. List workspace files & filter.
+	lres := phone_test_dispatch("GET", "/api/session/t-fl/files")
+	defer delete(lres.body)
+	testing.expect_value(t, lres.status, 200)
+	testing.expect(t, strings.contains(string(lres.body[:]), `"out/report.html"`), string(lres.body[:]))
+	testing.expect(t, strings.contains(string(lres.body[:]), `"kind":"video"`), string(lres.body[:]))
+
+	fres := phone_test_dispatch("GET", "/api/session/t-fl/files?q=report")
+	defer delete(fres.body)
+	testing.expect_value(t, fres.status, 200)
+	testing.expect(t, strings.contains(string(fres.body[:]), `"out/report.html"`))
+	testing.expect(t, !strings.contains(string(fres.body[:]), `"main.swift"`))
+
+	// 2. Serve HTML file with text/html MIME.
+	hres := phone_test_dispatch("GET", "/api/session/t-fl/file?path=out/report.html")
+	defer delete(hres.body)
+	testing.expect_value(t, hres.status, 200)
+	testing.expect(t, strings.has_prefix(hres.ctype, "text/html"), hres.ctype)
+	testing.expect_value(t, string(hres.body[:]), "<!doctype html><h1>Hello</h1>")
+
+	// 3. Serve MP4 with Range header -> 206 Partial Content.
+	rres := phone_test_dispatch("GET", "/api/session/t-fl/file?path=out/demo.mp4", "", "Range: bytes=4-11\r\n")
+	defer delete(rres.body)
+	testing.expect_value(t, rres.status, 206)
+	testing.expect_value(t, rres.ctype, "video/mp4")
+	testing.expect(t, strings.contains(rres.extra, "Content-Range: bytes 4-11/32"), rres.extra)
+	testing.expect_value(t, string(rres.body[:]), "ftypisom")
+
+	// 4. Out-of-bounds range -> 416.
+	bad_r := phone_test_dispatch("GET", "/api/session/t-fl/file?path=out/demo.mp4", "", "Range: bytes=999-1000\r\n")
+	defer delete(bad_r.body)
+	testing.expect_value(t, bad_r.status, 416)
+
+	// 5. File info probe.
+	ires := phone_test_dispatch("GET", "/api/session/t-fl/file/info?path=out/demo.mp4")
+	defer delete(ires.body)
+	testing.expect_value(t, ires.status, 200)
+	testing.expect(t, strings.contains(string(ires.body[:]), `"kind":"video"`))
+	testing.expect(t, strings.contains(string(ires.body[:]), `"size":32`))
 }

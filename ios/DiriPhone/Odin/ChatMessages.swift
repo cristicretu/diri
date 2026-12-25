@@ -6,32 +6,60 @@ import UIKit
 class TurnView: UIView {}
 
 /// What the person wrote: a bubble on the right, at most 80% of the column.
-final class UserTurn: TurnView {
+final class UserTurn: TurnView, UIContextMenuInteractionDelegate {
     /// Everything that decides how the turn looks and how tall it is.
     struct Content: Equatable {
         var text: String
         var pictures: [String] = []
+        var attachments: [ChatMessage.Attachment] = []
         var note: String?
         var dim = false
+        var dashed = false
         var action: String?
+        var secondaryAction: String?
         var removable = false
+
+        var imageAttachments: [ChatMessage.Attachment] {
+            if !attachments.isEmpty { return attachments.filter { $0.url != nil && $0.isImage } }
+            return pictures.map { ChatMessage.Attachment(name: ($0 as NSString).lastPathComponent, url: $0, kind: "image") }
+        }
+
+        var fileAttachments: [ChatMessage.Attachment] {
+            attachments.filter { $0.url != nil && !$0.isImage }
+        }
     }
 
-    private let bubble = BorderedView(), text = ProseText(), note = UILabel(Odin.font(12), Odin.Ink.muted)
-    private let action = OdinButton(), other = OdinButton()
+    private let bubble = BorderedView(), dashLayer = CAShapeLayer(), text = ProseText(), note = UILabel(Odin.font(12), Odin.Ink.muted)
+    private let action = OdinButton(), secondary = OdinButton(), other = OdinButton()
     /// Holds the pictures, so VoiceOver reads them as one when no words do.
     private let strip = UIView()
-    private var pictures: [UIImageView] = []
+    private var pictureButtons: [UIButton] = []
+    private var fileButtons: [OdinButton] = []
     private var content = Content(text: "")
-    private var paths: [String] = []
+    private var shownImages: [ChatMessage.Attachment] = []
+    private var shownFiles: [ChatMessage.Attachment] = []
     private var string = NSAttributedString()
     private var scale: CGFloat = 0
     var load: (String) async -> UIImage? = { _ in nil }
+    var onTapAttachment: ((ChatMessage.Attachment) -> Void)?
+    var onTapBubble: (() -> Void)?
+    var onOpenLink: ((URL) -> Void)? {
+        get { text.onOpenLink }
+        set { text.onOpenLink = newValue }
+    }
+    var contextMenu: (() -> UIMenu?)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         bubble.backgroundColor = Odin.Ink.surface2
         bubble.layer.cornerRadius = Odin.pt(18)
+        dashLayer.fillColor = UIColor.clear.cgColor
+        dashLayer.lineWidth = 1.25
+        dashLayer.lineDashPattern = [5, 4]
+        dashLayer.isHidden = true
+        bubble.layer.addSublayer(dashLayer)
+        bubble.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(bubbleTapped)))
+        bubble.addInteraction(UIContextMenuInteraction(delegate: self))
         addSubview(strip)
         strip.accessibilityTraits = .image
         strip.accessibilityIdentifier = "message-pictures"
@@ -40,25 +68,37 @@ final class UserTurn: TurnView {
         addSubview(note)
         note.numberOfLines = 0
         note.textAlignment = .right
-        for button in [action, other] {
+        for button in [action, secondary, other] {
             UserTurn.style(button)
             addSubview(button)
         }
+        action.accessibilityIdentifier = "turn-action-primary"
+        secondary.accessibilityIdentifier = "turn-action-secondary"
+        other.accessibilityIdentifier = "turn-action-remove"
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
+    @objc private func bubbleTapped() { onTapBubble?() }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        guard let menu = contextMenu?() else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
+    }
+
     private static func style(_ button: OdinButton) {
-        button.titleLabel?.font = Odin.font(12)
+        button.titleLabel?.font = Odin.font(12, .medium)
         button.setTitleColor(Odin.Ink.text, for: .normal)
         button.reach = 7
     }
 
     static func string(_ text: String) -> NSAttributedString {
-        Prose.inline(AttributedString(text), size: Odin.body, height: 22)
+        var attributed = AttributedString(text)
+        FileLinkParser.linkifyFileReferences(in: &attributed)
+        return Prose.inline(attributed, size: Odin.body, height: 22)
     }
 
-    func set(_ content: Content, remove: (() -> Void)? = nil, _ run: (() -> Void)? = nil) {
+    func set(_ content: Content, remove: (() -> Void)? = nil, secondary secondaryTap: (() -> Void)? = nil, _ run: (() -> Void)? = nil) {
         if content.text != self.content.text || string.length == 0 || scale != Odin.scale {
             scale = Odin.scale
             string = UserTurn.string(content.text)
@@ -66,36 +106,89 @@ final class UserTurn: TurnView {
         }
         self.content = content
         bubble.isHidden = content.text.isEmpty
-        bubble.alpha = content.dim ? 0.6 : 1
+        bubble.backgroundColor = content.dashed ? Odin.Ink.surface1 : Odin.Ink.surface2
+        bubble.alpha = content.dim ? 0.72 : 1
+        dashLayer.isHidden = !content.dashed
+        bubble.layer.borderWidth = content.dashed ? 0 : 1 / max(traitCollection.displayScale, 1)
         note.text = content.note
         note.isHidden = content.note == nil
         action.isHidden = content.action == nil
         action.setTitle(content.action, for: .normal)
         action.onTap = run
+        secondary.isHidden = content.secondaryAction == nil
+        secondary.setTitle(content.secondaryAction, for: .normal)
+        secondary.setTitleColor(content.secondaryAction == "Force" ? Odin.Ink.failed : Odin.Ink.text, for: .normal)
+        secondary.onTap = secondaryTap
         other.isHidden = !content.removable
         other.setTitle("Remove", for: .normal)
+        other.setTitleColor(Odin.Ink.muted, for: .normal)
         other.onTap = remove
-        if paths != content.pictures {
-            paths = content.pictures
-            pictures.forEach { $0.removeFromSuperview() }
-            pictures = paths.map { path in
-                let view = UIImageView()
-                view.backgroundColor = Odin.Ink.surface2
-                view.contentMode = .scaleAspectFill
-                view.clipsToBounds = true
-                view.layer.cornerRadius = Odin.pt(14)
-                view.layer.cornerCurve = .continuous
-                strip.addSubview(view)
-                Task { [load] in
-                    let image = await load(path)
-                    if view.superview != nil { view.image = image }
+
+        let imgs = content.imageAttachments
+        if shownImages != imgs {
+            shownImages = imgs
+            pictureButtons.forEach { $0.removeFromSuperview() }
+            pictureButtons = imgs.map { att in
+                let btn = UIButton(type: .custom)
+                btn.backgroundColor = Odin.Ink.surface2
+                btn.imageView?.contentMode = .scaleAspectFill
+                btn.contentHorizontalAlignment = .fill
+                btn.contentVerticalAlignment = .fill
+                btn.clipsToBounds = true
+                btn.layer.cornerRadius = Odin.pt(14)
+                btn.layer.cornerCurve = .continuous
+                btn.accessibilityLabel = att.name
+                btn.accessibilityIdentifier = "user-attachment-image"
+                btn.addAction(UIAction { [weak self] _ in
+                    Haptics.play(.light)
+                    self?.onTapAttachment?(att)
+                }, for: .touchUpInside)
+                strip.addSubview(btn)
+                if let url = att.url {
+                    Task { [load] in
+                        let image = await load(url)
+                        if btn.superview != nil { btn.setImage(image, for: .normal) }
+                    }
                 }
-                return view
+                return btn
             }
         }
-        strip.isAccessibilityElement = content.text.isEmpty && !paths.isEmpty
-        strip.accessibilityLabel = paths.count == 1 ? "Picture" : "\(paths.count) pictures"
+
+        let files = content.fileAttachments
+        if shownFiles != files {
+            shownFiles = files
+            fileButtons.forEach { $0.removeFromSuperview() }
+            fileButtons = files.map { att in
+                let chip = OdinButton()
+                chip.setTitle(att.name, for: .normal)
+                chip.titleLabel?.font = Odin.font(12, .medium)
+                chip.titleLabel?.lineBreakMode = .byTruncatingMiddle
+                chip.setTitleColor(Odin.Ink.text, for: .normal)
+                chip.setImage(Self.fileIcon(for: att).image(13), for: .normal)
+                chip.tintColor = Odin.Ink.secondary
+                chip.fill = Odin.Ink.surface2
+                chip.contentEdgeInsets = UIEdgeInsets(top: 0, left: Odin.pt(10), bottom: 0, right: Odin.pt(12))
+                chip.imageEdgeInsets = UIEdgeInsets(top: 0, left: -Odin.pt(4), bottom: 0, right: Odin.pt(4))
+                chip.accessibilityLabel = "Open \(att.name)"
+                chip.accessibilityIdentifier = "user-attachment-file"
+                chip.onTap = { [weak self] in
+                    Haptics.play(.light)
+                    self?.onTapAttachment?(att)
+                }
+                addSubview(chip)
+                return chip
+            }
+        }
+        strip.isAccessibilityElement = content.text.isEmpty && !imgs.isEmpty
+        strip.accessibilityLabel = imgs.count == 1 ? "Picture" : "\(imgs.count) pictures"
         setNeedsLayout()
+    }
+
+    private static func fileIcon(for att: ChatMessage.Attachment) -> OdinIcon {
+        switch FilePreviewKind.classify(path: att.name, mime: att.mime, hintKind: att.kind) {
+        case .html: .globe
+        default: .file
+        }
     }
 
     private static let measuringNote = UILabel(Odin.font(12), Odin.Ink.muted)
@@ -105,7 +198,7 @@ final class UserTurn: TurnView {
     /// a longer sentence gets lines of its own.
     private static func footer(_ content: Content, _ width: CGFloat) -> (note: CGSize, buttons: [CGFloat], stacked: Bool, height: CGFloat) {
         var buttons: [CGFloat] = []
-        for title in [content.action, content.removable ? "Remove" : nil].compactMap(\.self) {
+        for title in [content.removable ? "Remove" : nil, content.secondaryAction, content.action].compactMap(\.self) {
             let button = measuringButton
             style(button)
             button.setTitle(title, for: .normal)
@@ -119,7 +212,7 @@ final class UserTurn: TurnView {
         label.numberOfLines = 0
         label.text = words
         let one = label.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
-        let room = width * 0.8
+        let room = width * 0.92
         if ceil(one.width) + (actions > 0 ? actions + Odin.pt(10) : 0) <= room {
             return (CGSize(width: ceil(one.width), height: Odin.pt(17)), buttons, false, Odin.pt(22))
         }
@@ -129,7 +222,15 @@ final class UserTurn: TurnView {
     }
 
     private static func above(_ content: Content) -> CGFloat {
-        content.pictures.isEmpty ? 0 : Odin.pt(64) + (content.text.isEmpty ? 0 : Odin.pt(8))
+        var h: CGFloat = 0
+        if !content.imageAttachments.isEmpty {
+            h += Odin.pt(64) + (content.text.isEmpty && content.fileAttachments.isEmpty ? 0 : Odin.pt(8))
+        }
+        if !content.fileAttachments.isEmpty {
+            h += CGFloat(content.fileAttachments.count) * Odin.pt(32) + CGFloat(max(0, content.fileAttachments.count - 1)) * Odin.pt(6)
+            if !content.text.isEmpty { h += Odin.pt(8) }
+        }
+        return h
     }
 
     private static func fit(_ string: NSAttributedString, _ content: Content, _ width: CGFloat) -> CGSize {
@@ -145,25 +246,42 @@ final class UserTurn: TurnView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        var topY: CGFloat = 0
         let side = Odin.pt(64), gap = Odin.pt(8)
-        let wide = max(0, (side + gap) * CGFloat(pictures.count) - gap)
-        strip.frame = CGRect(x: bounds.width - wide, y: 0, width: wide, height: pictures.isEmpty ? 0 : side)
-        for (index, view) in pictures.enumerated() {
+        let wide = max(0, (side + gap) * CGFloat(pictureButtons.count) - gap)
+        strip.frame = CGRect(x: bounds.width - wide, y: topY, width: wide, height: pictureButtons.isEmpty ? 0 : side)
+        for (index, view) in pictureButtons.enumerated() {
             view.frame = CGRect(x: (side + gap) * CGFloat(index), y: 0, width: side, height: side)
         }
+        if !pictureButtons.isEmpty { topY += side + Odin.pt(8) }
+
+        let chipH = Odin.pt(32)
+        for (idx, chip) in fileButtons.enumerated() {
+            chip.sizeToFit()
+            let w = min(bounds.width * 0.8, ceil(chip.bounds.width) + Odin.pt(6))
+            chip.frame = CGRect(x: bounds.width - w, y: topY, width: w, height: chipH)
+            chip.layer.cornerRadius = chipH / 2
+            topY += chipH + (idx + 1 < fileButtons.count ? Odin.pt(6) : Odin.pt(8))
+        }
+
         let size = UserTurn.fit(string, content, bounds.width)
         bubble.frame = CGRect(x: bounds.width - size.width, y: UserTurn.above(content), width: size.width, height: size.height)
+        if !dashLayer.isHidden {
+            dashLayer.strokeColor = Odin.Ink.borderStrong.resolvedColor(with: traitCollection).cgColor
+            dashLayer.path = UIBezierPath(roundedRect: bubble.bounds.insetBy(dx: 0.75, dy: 0.75), cornerRadius: bubble.layer.cornerRadius).cgPath
+        }
         text.frame = bubble.bounds.insetBy(dx: Odin.pt(14), dy: Odin.pt(9))
         let footer = UserTurn.footer(content, bounds.width), line = Odin.pt(17)
         let actions = footer.buttons.reduce(0, +) + Odin.pt(14) * CGFloat(max(0, footer.buttons.count - 1))
-        var y = bubble.frame.maxY + Odin.pt(5)
+        let anchorBottom = content.text.isEmpty ? max(strip.frame.maxY, fileButtons.last?.frame.maxY ?? 0) : bubble.frame.maxY
+        var y = anchorBottom + Odin.pt(5)
         if !note.isHidden {
             let end = bounds.width - Odin.pt(4) - (footer.stacked || actions == 0 ? 0 : actions + Odin.pt(10))
             note.frame = CGRect(x: end - footer.note.width, y: y, width: footer.note.width, height: footer.note.height)
             if footer.stacked { y = note.frame.maxY + Odin.pt(5) }
         }
         var x = bounds.width - Odin.pt(4)
-        for (button, width) in zip([action, other].filter { !$0.isHidden }, footer.buttons) {
+        for (button, width) in zip([other, secondary, action].filter { !$0.isHidden }, footer.buttons) {
             button.frame = CGRect(x: x - width, y: y, width: width, height: line)
             x = button.frame.minX - Odin.pt(14)
         }
@@ -212,6 +330,9 @@ final class AgentTurn: TurnView {
     var onWrap: () -> Void = {}
 
     var onSelectStep: (ChatMessage.Step) -> Void = { _ in }
+    var onOpenLink: ((URL) -> Void)?
+    var onOpenMedia: ((String, Bool) -> Void)?
+    var mediaContext: (sessionID: String, client: DiriClient?) = ("", nil)
 
     private let mark = UIImageView(), head = UILabel(), chevron = UIImageView(), headButton = OdinButton()
     private let steps = StepsView()
@@ -362,6 +483,7 @@ final class AgentTurn: TurnView {
         case .quote: { $0 is QuoteView }
         case .code: { $0 is CodeView }
         case .table: { $0 is TableView }
+        case .media: { $0 is MediaBlockView }
         case .rule: { $0 is RuleView }
         }
         if let index = spareParts.firstIndex(where: fits) { return spareParts.remove(at: index) }
@@ -374,20 +496,34 @@ final class AgentTurn: TurnView {
         case .quote: QuoteView()
         case .code: CodeView()
         case .table: TableView()
+        case .media: MediaBlockView()
         case .rule: RuleView()
         }
     }
 
     private func fill(_ view: UIView, _ set: SetPart, key: String?) {
         switch set.part {
-        case .text: (view as? ProseText)?.attributedText = set.text
-        case .quote: (view as? QuoteView)?.set(set)
+        case .text:
+            guard let tv = view as? ProseText else { return }
+            tv.attributedText = set.text
+            tv.onOpenLink = { [weak self] url in self?.onOpenLink?(url) }
+        case .quote:
+            guard let qv = view as? QuoteView else { return }
+            qv.set(set)
+            qv.onOpenLink = { [weak self] url in self?.onOpenLink?(url) }
         case .code:
             guard let view = view as? CodeView else { return }
             view.set(set)
             view.key = key
             view.onWrap = { [weak self] in self?.onWrap() }
-        case .table: (view as? TableView)?.set(set)
+        case .table:
+            guard let tv = view as? TableView else { return }
+            tv.set(set)
+            tv.onOpenLink = { [weak self] url in self?.onOpenLink?(url) }
+        case let .media(alt, url, isVideo):
+            guard let mv = view as? MediaBlockView else { return }
+            mv.configure(alt: alt, url: url, isVideo: isVideo, sessionID: mediaContext.sessionID, client: mediaContext.client)
+            mv.onOpen = { [weak self] mediaURL, vid in self?.onOpenMedia?(mediaURL, vid) }
         case .rule: break
         }
     }

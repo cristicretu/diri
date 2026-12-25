@@ -310,6 +310,8 @@ struct SessionRecord: Identifiable, Hashable, Sendable {
     var ask: AgentAsk?
     var permMode: String?
     var snoozedUntil: Double?
+    var steerOk: Bool?
+    var queueHeld: Bool?
 
     var isSnoozed: Bool {
         guard let snoozedUntil else { return false }
@@ -371,7 +373,7 @@ extension SessionRecord: Decodable {
     private enum CodingKeys: String, CodingKey {
         case id, kind, foregroundAgent, cwd, projectID, worktreePath, gitBranch, title, status, needsInput, parent, parentID
         case createdAt, updatedAt, lastSeenAt, pinned, archivedAt, host, hibernation, noteId
-        case surface, model, preview, activity, turnStartedAt, changes, settled, error, approval, approvalCount, ask, permMode, snoozedUntil
+        case surface, model, preview, activity, turnStartedAt, changes, settled, error, approval, approvalCount, ask, permMode, snoozedUntil, steerOk, queueHeld
     }
 
     init(from decoder: Decoder) throws {
@@ -417,6 +419,8 @@ extension SessionRecord: Decodable {
         ask = try optional(.ask)
         permMode = try optional(.permMode)
         snoozedUntil = try optional(.snoozedUntil)
+        steerOk = try optional(.steerOk)
+        queueHeld = try optional(.queueHeld)
         if ask == nil, approval == nil, case .needsInput = status { ask = needsInput.flatMap(AgentAsk.init(menu:)) }
     }
 }
@@ -516,6 +520,7 @@ struct ModelName: Codable, Hashable, Sendable {
     var id: String
     var label: String
     var effort: String?
+    var speed: String?
 }
 
 struct ChangeCount: Codable, Hashable, Sendable {

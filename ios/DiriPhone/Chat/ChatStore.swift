@@ -27,9 +27,15 @@ final class ChatStore {
         let text: String
         var attachments: [String] = []
         var steer = false
+        var forceSteer: Bool? = nil
         var state: State
         /// Messages here with the same words that are not this one.
         var others: Set<String>? = nil
+
+        var sendMode: SendMode {
+            if forceSteer == true { return .forceSteer }
+            return steer ? .steer : .queue
+        }
     }
 
     let sessionID: String
@@ -38,6 +44,7 @@ final class ChatStore {
     private(set) var outbox: [Outgoing] = [] { didSet { if outbox != oldValue { keep() } } }
     private(set) var todos: [ChatTodo] = []
     private(set) var plan: String?
+    private(set) var planLive = false
     private(set) var features: Set<String> = []
     private(set) var hasEarlier = false
     private var loadingEarlier = false
@@ -178,6 +185,7 @@ final class ChatStore {
                 hasEarlier = page.hasMore ?? false
                 todos = page.todos ?? []
                 plan = page.plan.flatMap { $0.isEmpty ? nil : $0 }
+                planLive = page.planLive == true
                 replace(page.messages)
             } else {
                 // A Diri 1.0 Mac: the plain transcript of the terminal agent.
@@ -228,9 +236,10 @@ final class ChatStore {
             entries.removeAll { $0.id == id }
         case .session:
             Task { await model.refreshOwner(of: sessionID) }
-        case let .meta(todos, plan):
+        case let .meta(todos, plan, planLive):
             self.todos = todos
             self.plan = plan.flatMap { $0.isEmpty ? nil : $0 }
+            self.planLive = planLive
         case .reset:
             seq = 0
         }
@@ -238,6 +247,7 @@ final class ChatStore {
 
     func clearPlan() {
         plan = nil
+        planLive = false
     }
 
     /// Drops outbox rows the Mac now shows as messages of its own.
@@ -276,13 +286,25 @@ final class ChatStore {
         hasEarlier = page.hasMore ?? false
     }
 
-    func send(attachments: [String] = [], steer: Bool = false) {
+    func send(attachments: [String] = [], mode: SendMode = .queue) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty else { return }
         draft = ""
-        let item = Outgoing(id: UUID().uuidString, text: text, attachments: attachments, steer: steer, state: .sending, others: same(text))
+        let item = Outgoing(
+            id: UUID().uuidString,
+            text: text,
+            attachments: attachments,
+            steer: mode != .queue,
+            forceSteer: mode == .forceSteer,
+            state: .sending,
+            others: same(text)
+        )
         outbox.append(item)
         Task { await deliver(item.id) }
+    }
+
+    func send(attachments: [String] = [], steer: Bool) {
+        send(attachments: attachments, mode: steer ? .steer : .queue)
     }
 
     /// Words said in voice mode, under the id voice mode chose for them. The
@@ -311,7 +333,7 @@ final class ChatStore {
             }
             do {
                 try await client.sendMessage(
-                    outbox[index].text, to: sessionID, id: id, steer: outbox[index].steer, attachments: outbox[index].attachments
+                    outbox[index].text, to: sessionID, id: id, mode: outbox[index].sendMode, attachments: outbox[index].attachments
                 )
                 guard let index = outbox.firstIndex(where: { $0.id == id }) else { return }
                 outbox[index].state = .sent

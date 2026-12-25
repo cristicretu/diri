@@ -92,6 +92,21 @@ struct ChatMessage: Codable, Hashable, Identifiable, Sendable {
     struct Attachment: Codable, Hashable, Sendable {
         var name: String
         var url: String?
+        var kind: String?
+        var mime: String?
+
+        var isImage: Bool {
+            if let kind { return kind == "image" }
+            let ext = (name as NSString).pathExtension.lowercased()
+            if ext.isEmpty { return url != nil }
+            return ["png", "jpg", "jpeg", "gif", "webp", "heic", "svg", "bmp", "avif"].contains(ext)
+        }
+
+        var isVideo: Bool {
+            if let kind { return kind == "video" }
+            let ext = (name as NSString).pathExtension.lowercased()
+            return ["mp4", "mov", "m4v", "webm", "mkv"].contains(ext)
+        }
     }
 
     var id: String
@@ -105,9 +120,11 @@ struct ChatMessage: Codable, Hashable, Identifiable, Sendable {
     var state: String?
     var error: String?
     var attachments: [Attachment]?
+    var steer: Bool?
     var seq: UInt64?
 
     var isQueued: Bool { state == "queued" }
+    var isSteeringNext: Bool { isQueued && steer == true }
     var isUser: Bool { role == "user" }
     var isStreaming: Bool { state == "streaming" }
 
@@ -115,7 +132,7 @@ struct ChatMessage: Codable, Hashable, Identifiable, Sendable {
     /// pictures ("[Image 1] [Image 2]"): those stand alone, without a bubble.
     var shownText: String {
         let files = attachments ?? []
-        guard files.contains(where: { $0.url != nil }) else { return text }
+        guard files.contains(where: { $0.url != nil && $0.isImage }) else { return text }
         let rest = text.replacing(#/\[Image ([1-9][0-9]{0,3})\]/#) { match in
             guard let number = Int(match.1), number <= files.count, files[number - 1].url != nil else { return String(match.0) }
             return ""
@@ -149,12 +166,42 @@ struct FileChange: Codable, Hashable, Identifiable, Sendable {
 
 enum ApprovalDecision: String, Sendable { case allow, always, deny }
 
+enum SendMode: String, Codable, Hashable, Sendable {
+    case queue
+    case steer
+    case forceSteer = "force_steer"
+}
+
+struct SessionFileItem: Codable, Hashable, Identifiable, Sendable {
+    var path: String
+    var name: String
+    var size: Int64
+    var kind: String
+    var status: String?
+    var id: String { path }
+}
+
+struct SessionFileList: Codable, Hashable, Sendable {
+    var root: String
+    var files: [SessionFileItem]
+    var truncated: Bool?
+}
+
+struct SessionFileInfo: Codable, Hashable, Sendable {
+    var path: String
+    var name: String
+    var size: Int64
+    var mime: String
+    var kind: String
+}
+
 /// The routes a newer Mac adds. Every caller checks its feature list first.
 extension DiriClient {
     struct MessagePage: Decodable, Sendable {
         var messages: [ChatMessage]
         var todos: [ChatTodo]?
         var plan: String?
+        var planLive: Bool?
         var hasMore: Bool?
         var seq: UInt64?
     }
@@ -169,7 +216,7 @@ extension DiriClient {
         case message(ChatMessage)
         case removed(String)
         case session(SessionRecord)
-        case meta(todos: [ChatTodo], plan: String?)
+        case meta(todos: [ChatTodo], plan: String?, planLive: Bool)
         case reset
     }
 
@@ -198,9 +245,9 @@ extension DiriClient {
                                 struct Removed: Decodable { var id: String }
                                 if let value = try? decoder.decode(Removed.self, from: data) { continuation.yield(.removed(value.id)) }
                             case "meta":
-                                struct Meta: Decodable { var todos: [ChatTodo]?; var plan: String? }
+                                struct Meta: Decodable { var todos: [ChatTodo]?; var plan: String?; var planLive: Bool? }
                                 if let value = try? decoder.decode(Meta.self, from: data) {
-                                    continuation.yield(.meta(todos: value.todos ?? [], plan: value.plan))
+                                    continuation.yield(.meta(todos: value.todos ?? [], plan: value.plan, planLive: value.planLive == true))
                                 }
                             case "reset":
                                 continuation.yield(.reset)
@@ -217,16 +264,124 @@ extension DiriClient {
     }
 
     /// With `sendOnce` the Mac delivers each id once, so a lost reply can be
-    /// retried safely. `steer` reaches the running turn instead of waiting.
-    func sendMessage(_ text: String, to sessionID: String, id: String, steer: Bool = false, attachments: [String] = []) async throws {
+    /// retried safely. `mode` steers into the running turn, force-steers by
+    /// stopping it first, or queues behind it.
+    func sendMessage(
+        _ text: String,
+        to sessionID: String,
+        id: String,
+        mode: SendMode = .queue,
+        attachments: [String] = []
+    ) async throws {
         var body: [String: Any] = ["text": text, "submit": true, "id": id]
-        if steer { body["mode"] = "steer" }
+        if mode != .queue { body["mode"] = mode.rawValue }
         if !attachments.isEmpty { body["attachments"] = attachments }
         _ = try await send(try request("/api/session/\(escape(sessionID))/send", method: "POST", body: body))
     }
 
+    func sendMessage(_ text: String, to sessionID: String, id: String, steer: Bool, attachments: [String] = []) async throws {
+        try await sendMessage(text, to: sessionID, id: id, mode: steer ? .steer : .queue, attachments: attachments)
+    }
+
     func unqueue(_ messageID: String, sessionID: String) async throws {
         _ = try await send(try request("/api/session/\(escape(sessionID))/unqueue", method: "POST", body: ["messageId": messageID]))
+    }
+
+    func steerQueued(_ messageID: String, force: Bool = false, sessionID: String) async throws {
+        var body: [String: Any] = ["messageId": messageID]
+        if force { body["force"] = true }
+        _ = try await send(try request("/api/session/\(escape(sessionID))/steer", method: "POST", body: body))
+    }
+
+    func editQueued(_ messageID: String, text: String, sessionID: String) async throws {
+        _ = try await send(try request("/api/session/\(escape(sessionID))/edit-queued", method: "POST",
+                                       body: ["messageId": messageID, "text": text]))
+    }
+
+    // MARK: - Files & media
+
+    private nonisolated static func sessionRoute(_ sessionID: String, _ suffix: String, query: [String: String?] = [:]) -> String {
+        let escapedID = sessionID.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? sessionID
+        var components = URLComponents()
+        components.percentEncodedPath = "/api/session/\(escapedID)/\(suffix)"
+        let items = query.sorted { $0.key < $1.key }.compactMap { key, value in
+            value.map { URLQueryItem(name: key, value: $0) }
+        }
+        if !items.isEmpty { components.queryItems = items }
+        return components.string ?? "/api/session/\(escapedID)/\(suffix)"
+    }
+
+    func sessionFiles(sessionID: String, query: String = "", limit: Int = 500) async throws -> SessionFileList {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let path = Self.sessionRoute(sessionID, "files", query: [
+            "q": trimmed.isEmpty ? nil : trimmed,
+            "limit": String(limit),
+        ])
+        return try decode(SessionFileList.self, from: try await send(try request(path)))
+    }
+
+    func sessionFileInfo(sessionID: String, path filePath: String) async throws -> SessionFileInfo {
+        let route = Self.sessionRoute(sessionID, "file/info", query: ["path": filePath])
+        return try decode(SessionFileInfo.self, from: try await send(try request(route)))
+    }
+
+    nonisolated func sessionFileRoute(sessionID: String, path filePath: String) -> String {
+        Self.sessionRoute(sessionID, "file", query: ["path": filePath])
+    }
+
+    struct RawFileResponse: Sendable {
+        var data: Data
+        var mime: String
+        var statusCode: Int
+        var contentRange: String?
+        var totalSize: Int64?
+    }
+
+    /// Reads a file (or byte range) from a session or direct gateway path (e.g. `/api/session/.../attachment/...`).
+    func fetchRawFile(route: String, range: String? = nil) async throws -> RawFileResponse {
+        var req = try request(route)
+        req.timeoutInterval = 120
+        if let range, !range.isEmpty { req.setValue(range, forHTTPHeaderField: "Range") }
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else { throw Failure.malformed }
+        guard (200 ... 299).contains(http.statusCode) else {
+            throw Failure.http(http.statusCode, parseErrorMessage(data))
+        }
+        let mime = http.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream"
+        let contentRange = http.value(forHTTPHeaderField: "Content-Range")
+        let total = http.value(forHTTPHeaderField: "X-Diri-File-Size").flatMap(Int64.init)
+        return RawFileResponse(data: data, mime: mime, statusCode: http.statusCode, contentRange: contentRange, totalSize: total)
+    }
+
+    /// Downloads a potentially large file (such as an MP4 recording) straight to a local temporary file
+    /// without buffering the entire payload in memory.
+    func downloadFileToDisk(route: String, suggestedExtension ext: String) async throws -> URL {
+        var req = try request(route)
+        req.timeoutInterval = 180
+        let (tempURL, response) = try await session.download(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            try? FileManager.default.removeItem(at: tempURL)
+            throw Failure.malformed
+        }
+        guard (200 ... 299).contains(http.statusCode) else {
+            let errData = (try? Data(contentsOf: tempURL)) ?? Data()
+            try? FileManager.default.removeItem(at: tempURL)
+            throw Failure.http(http.statusCode, parseErrorMessage(errData))
+        }
+        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("diri-media-cache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        let cleanExt = ext.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        let filename = UUID().uuidString + (cleanExt.isEmpty ? "" : ".\(cleanExt)")
+        let dest = cacheDir.appendingPathComponent(filename)
+        try? FileManager.default.removeItem(at: dest)
+        try FileManager.default.moveItem(at: tempURL, to: dest)
+        return dest
+    }
+
+    private func parseErrorMessage(_ data: Data) -> String {
+        struct ErrBody: Decodable { var error: String? }
+        if let msg = (try? JSONDecoder().decode(ErrBody.self, from: data))?.error, !msg.isEmpty { return msg }
+        return "Request failed."
     }
 
     /// Takes a JPEG and answers with the id `send` and `spawn` attach.
@@ -351,9 +506,10 @@ extension DiriClient {
     }
 
     /// The chat's next message goes to this model, as the Mac's own picker sets it.
-    func setModel(_ modelID: String, effort: String? = nil, sessionID: String) async throws {
+    func setModel(_ modelID: String, effort: String? = nil, speed: String? = nil, sessionID: String) async throws {
         var body: [String: Any] = ["model": modelID]
         if let effort, !effort.isEmpty { body["effort"] = effort }
+        if let speed, !speed.isEmpty { body["speed"] = speed }
         _ = try await send(try request("/api/session/\(escape(sessionID))/model", method: "POST", body: body))
     }
 
@@ -370,6 +526,11 @@ extension DiriClient {
     }
 
     struct Model: Decodable, Hashable, Identifiable, Sendable {
+        struct Tier: Decodable, Hashable, Identifiable, Sendable {
+            var id: String
+            var name: String
+        }
+
         var id: String
         var label: String
         var provider: String
@@ -377,6 +538,7 @@ extension DiriClient {
         var efforts: [String]?
         var defaultEffort: String?
         var effort: String?
+        var tiers: [Tier]?
 
         static func effortLabel(_ raw: String) -> String {
             switch raw {

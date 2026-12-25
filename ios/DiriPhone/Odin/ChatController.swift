@@ -51,6 +51,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private var models: [DiriClient.Model]?
     private var picked: String?
     private var pickedEffort: String?
+    private var pickedSpeed: String?
     private var quietUntil = Date.distantPast
     private lazy var voice = VoiceDriver(sessionID: sessionID, model: model, store: store)
 
@@ -108,7 +109,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             asking?.edit(text)
         }
         composer.onResize = { [weak self] in self?.animateDock() }
-        composer.onSend = { [weak self] in self?.send(steer: $0) }
+        composer.onSend = { [weak self] in self?.send(mode: $0) }
         composer.onStop = { [weak self] in
             Haptics.play(.stop)
             self?.stopping = true
@@ -203,14 +204,48 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         }
         let lastAgent = entries.lastIndex { !$0.message.isUser }
         let mark = session.map { $0.effectiveKind.displayName } ?? ""
+        let working = session?.attention == .working
+        let queueHeld = session?.queueHeld == true
+        let canQueueCtrl = features.contains("queuedControl")
+        let canForce = features.contains("forceSteer")
         for (index, entry) in entries.enumerated() {
             if entry.message.isUser {
                 let queued = entry.message.isQueued
-                let content = UserTurn.Content(text: entry.message.shownText, pictures: (entry.message.attachments ?? []).compactMap(\.url),
-                                               note: queued ? "Queued" : nil, dim: queued, action: queued ? "Remove" : nil)
-                add(entry.id, .user(content, run: queued ? .unqueue(entry.message) : .none, remove: .none), spacing: index == 0 ? 0 : 24)
+                let steeringNext = entry.message.isSteeringNext
+                let attachments = entry.message.attachments ?? []
+                var content = UserTurn.Content(
+                    text: entry.message.shownText,
+                    pictures: attachments.filter(\.isImage).compactMap(\.url),
+                    attachments: attachments,
+                    dim: queued && !steeringNext,
+                    dashed: queued && !steeringNext
+                )
+                var run = Row.Tap.none, secondary = Row.Tap.none, remove = Row.Tap.none
+                if queued {
+                    content.note = steeringNext ? "Steering next" : queueHeld ? "Held" : "Queued"
+                    if canQueueCtrl {
+                        if !steeringNext {
+                            content.action = queueHeld ? "Send" : "Steer"
+                            run = .steerQueued(entry.message, force: false)
+                            if canForce && working {
+                                content.secondaryAction = "Force"
+                                secondary = .steerQueued(entry.message, force: true)
+                            }
+                        } else if canForce && working {
+                            content.action = "Force steer"
+                            run = .steerQueued(entry.message, force: true)
+                        }
+                        content.removable = true
+                        remove = .unqueue(entry.message)
+                    } else {
+                        content.action = "Remove"
+                        run = .unqueue(entry.message)
+                    }
+                }
+                let edit: Row.Tap = queued && canQueueCtrl ? .editQueued(entry.message) : .none
+                add(entry.id, .user(content, message: entry.message, run: run, secondary: secondary, remove: remove, edit: edit), spacing: index == 0 ? 0 : 24)
             } else {
-                let live = index == lastAgent && session?.attention == .working
+                let live = index == lastAgent && working
                 add(entry.id, .agent(entry, live: live, activity: live ? session?.activity : nil, mark: mark), spacing: index == 0 ? 0 : 16)
             }
         }
@@ -234,7 +269,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 content.removable = true
                 (run, remove) = (.resend(item.id), .takeBack(item.id))
             }
-            add(item.id, .user(content, run: run, remove: remove), spacing: 24)
+            add(item.id, .user(content, message: nil, run: run, secondary: .none, remove: remove, edit: .none), spacing: 24)
         }
         let grewAbove = !rows.isEmpty && next.first?.id != rows.first?.id && !atEnd
         let before = scroll.contentSize.height - scroll.contentOffset.y
@@ -243,8 +278,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         if isFinding { updateFind(query: findQuery, jump: false) }
 
         feel(session, outbox)
-        showCard(session, plan: features.contains("plan") ? plan : nil)
-        let working = session?.attention == .working
+        showCard(session, plan: features.contains("plan") ? plan : nil, planLive: store.planLive)
         let allTodosDone = !todos.isEmpty && todos.allSatisfy(\.isCompleted)
         let nextShowTodos = features.contains("todos") && !todos.isEmpty && (working || !allTodosDone || todoBar.expanded)
         todoBar.set(todos)
@@ -254,22 +288,27 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             if !nextShowTodos { todoBar.collapse() }
         }
         if picked != nil, picked == session?.model?.id {
-            if pickedEffort == nil || pickedEffort == session?.model?.effort || (pickedEffort == "default" && session?.model?.effort == nil) {
+            let effortOk = pickedEffort == nil || pickedEffort == session?.model?.effort || (pickedEffort == "default" && session?.model?.effort == nil)
+            let speedOk = pickedSpeed == nil || pickedSpeed == session?.model?.speed || (pickedSpeed == "default" && session?.model?.speed == nil)
+            if effortOk && speedOk {
                 picked = nil
                 pickedEffort = nil
+                pickedSpeed = nil
             }
         }
         composer.setModel(session)
         composer.working = working
         composer.canStop = features.contains("stop")
         composer.canSteer = features.contains("messages")
+        composer.canForceSteer = features.contains("forceSteer")
+        composer.steerOk = session?.steerOk ?? true
         composer.canAttach = features.contains("upload")
         composer.canPickModel = features.contains("chatModel")
         composer.canVoice = features.contains("messages")
         voice.observe(session, entries, outbox)
         if features.contains("chatModel"), models == nil { loadModels() }
         composer.placeholder = session?.approval != nil ? "Reply to deny with a note"
-            : session?.ask?.isTerminalMenu == false ? "Type your own answer..." : working ? "Queue follow-up..." : "Message..."
+            : session?.ask?.isTerminalMenu == false ? "Type your own answer..." : working ? "Steer or queue follow-up..." : "Message..."
         let text = asking?.progress.holds == true ? asking?.progress.box : nil
         if composer.text != text ?? store.draft { composer.text = text ?? store.draft }
         view.setNeedsLayout()
@@ -295,7 +334,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         refused = said
     }
 
-    private func showCard(_ session: SessionRecord?, plan: String?) {
+    private func showCard(_ session: SessionRecord?, plan: String?, planLive: Bool = false) {
         var wanted: (key: String, make: () -> CardView)?
         if let session, session.attention == .needsInput {
             if let approval = session.approval {
@@ -332,9 +371,10 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             }
         }
         if wanted == nil, let plan, !plan.isEmpty {
-            wanted = ("plan:\(plan.count):\(plan.prefix(64))", { [weak self] in
+            wanted = ("plan:\(planLive ? "live" : "ready"):\(plan.count):\(plan.prefix(64))", { [weak self] in
                 PlanCard(
                     plan,
+                    live: planLive,
                     onExpand: { self?.presentPlanDetail(plan) },
                     onApprove: { self?.decidePlan("approve") },
                     onDismiss: { self?.decidePlan("dismiss") }
@@ -363,13 +403,56 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private func presentStepDetail(_ step: ChatMessage.Step) {
         guard step.isInspectable else { return }
         Haptics.play(.light)
-        let sheet = SheetHost(rootView: ToolDetailView(step: step))
+        let sheet = SheetHost(rootView: ToolDetailView(step: step, onOpenFile: { [weak self] path, line in
+            self?.dismiss(animated: true) {
+                self?.openFile(path: path, line: line)
+            }
+        }))
         sheet.modalPresentationStyle = .pageSheet
         if let presentation = sheet.sheetPresentationController {
             presentation.detents = [.medium(), .large()]
             presentation.prefersGrabberVisible = true
         }
         present(sheet, animated: true)
+    }
+
+    // MARK: - Files, Media & Links
+
+    private func openLink(_ url: URL) {
+        if let fileRef = FileLinkParser.parseFileURL(url) {
+            openFile(path: fileRef.path, line: fileRef.line)
+            return
+        }
+        if let local = FileLinkParser.parseLocalhostURL(url), let client = model.client(for: sessionID) {
+            Haptics.play(.light)
+            let server = PreviewServer(port: local.port, title: "localhost:\(local.port)", everywhere: false)
+            present(PreviewController(client: client, sessionID: sessionID, servers: [server], open: server, initialPath: local.path), animated: true)
+            return
+        }
+        UIApplication.shared.open(url)
+    }
+
+    private func openFile(path: String, line: Int? = nil) {
+        Haptics.play(.light)
+        let preview = FilePreviewController(client: model.client(for: sessionID), sessionID: sessionID, source: .sessionFile(path: path, line: line))
+        present(preview, animated: true)
+    }
+
+    private func openMedia(url: String, isVideo: Bool) {
+        Haptics.play(.light)
+        let source: FilePreviewController.Source = if let web = URL(string: url), url.hasPrefix("http://") || url.hasPrefix("https://") {
+            .remoteURL(web, name: web.lastPathComponent, isVideo: isVideo)
+        } else {
+            .sessionFile(path: url)
+        }
+        present(FilePreviewController(client: model.client(for: sessionID), sessionID: sessionID, source: source), animated: true)
+    }
+
+    private func openAttachment(_ attachment: ChatMessage.Attachment) {
+        guard let route = attachment.url else { return }
+        Haptics.play(.light)
+        let source: FilePreviewController.Source = .gatewayRoute(route: route, name: attachment.name, kind: attachment.kind)
+        present(FilePreviewController(client: model.client(for: sessionID), sessionID: sessionID, source: source), animated: true)
     }
 
     // MARK: - Find in chat
@@ -439,7 +522,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
 
     private func rowMatches(_ row: Row, needle: String) -> Bool {
         switch row.kind {
-        case let .user(content, _, _):
+        case let .user(content, _, _, _, _, _):
             return content.text.localizedCaseInsensitiveContains(needle)
         case let .agent(entry, _, _, _):
             if entry.message.text.localizedCaseInsensitiveContains(needle) { return true }
@@ -514,7 +597,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
 
     // MARK: - Sending
 
-    private func send(steer: Bool) {
+    private func send(mode: SendMode) {
         let words = composer.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let approval = session?.approval, !words.isEmpty {
             Haptics.play(.stop)
@@ -538,9 +621,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         }
         store.draft = composer.text
         let pictures = composer.takeAttachments()
-        store.send(attachments: pictures, steer: steer)
+        store.send(attachments: pictures, mode: mode)
         composer.text = ""
-        Haptics.play(.send)
+        Haptics.play(mode == .forceSteer ? .stop : .send)
         sync()
         view.layoutIfNeeded()
         toEnd(animated: true)
@@ -566,14 +649,28 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         let current = picked ?? session?.model?.id
         let activeModel = (models ?? []).first { $0.id == current }
         let currentEffort = pickedEffort ?? session?.model?.effort ?? activeModel?.effort ?? activeModel?.defaultEffort
+        let currentSpeed = pickedSpeed ?? session?.model?.speed ?? "default"
         var children: [UIMenuElement] = []
         if let activeModel, let efforts = activeModel.efforts, efforts.count > 1 {
             children.append(UIMenu(title: "Reasoning effort", options: .displayInline, children: efforts.map { level in
                 let isSelected = (currentEffort ?? activeModel.defaultEffort ?? "medium") == level
                 return UIAction(title: DiriClient.Model.effortLabel(level), state: isSelected ? .on : .off) { [weak self] _ in
-                    self?.pick(activeModel, effort: level)
+                    self?.pick(activeModel, effort: level, speed: nil)
                 }
             }))
+        }
+        if store.features.contains("chatSpeed"), let activeModel, let tiers = activeModel.tiers, !tiers.isEmpty {
+            var speedActions: [UIAction] = [
+                UIAction(title: "Standard", state: (currentSpeed == "default" || currentSpeed == "unset") ? .on : .off) { [weak self] _ in
+                    self?.pick(activeModel, effort: nil, speed: "default")
+                },
+            ]
+            speedActions.append(contentsOf: tiers.map { tier in
+                UIAction(title: tier.name, state: currentSpeed == tier.id ? .on : .off) { [weak self] _ in
+                    self?.pick(activeModel, effort: nil, speed: tier.id)
+                }
+            })
+            children.append(UIMenu(title: "Speed", options: .displayInline, children: speedActions))
         }
         var order: [String] = []
         for item in models ?? [] where !order.contains(item.provider) { order.append(item.provider) }
@@ -582,30 +679,33 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 let logo = OdinLogo(kind: provider)
                 let image = logo.map { $0.image(15).withTintColor($0.tint, renderingMode: .alwaysOriginal) }
                 return UIAction(title: item.label, image: image, state: item.id == current ? .on : .off) { [weak self] _ in
-                    self?.pick(item, effort: nil)
+                    self?.pick(item, effort: nil, speed: nil)
                 }
             })
         })
         return UIMenu(children: children)
     }
 
-    private func pick(_ item: DiriClient.Model, effort: String?) {
+    private func pick(_ item: DiriClient.Model, effort: String?, speed: String?) {
         let sameModel = item.id == (picked ?? session?.model?.id)
         let sameEffort = effort == nil || effort == (pickedEffort ?? session?.model?.effort)
-        guard !(sameModel && sameEffort) else { return }
+        let sameSpeed = speed == nil || speed == (pickedSpeed ?? session?.model?.speed)
+        guard !(sameModel && sameEffort && sameSpeed) else { return }
         Haptics.play(.pick)
         picked = item.id
-        pickedEffort = effort
-        let shownEffort = effort.flatMap { $0 == item.defaultEffort ? "default" : $0 }
-        composer.show(picked: item, effort: shownEffort)
+        if let effort { pickedEffort = effort }
+        if let speed { pickedSpeed = speed }
+        let shownEffort = (effort ?? pickedEffort).flatMap { $0 == item.defaultEffort ? "default" : $0 }
+        composer.show(picked: item, effort: shownEffort, speed: speed ?? pickedSpeed)
         Task { [weak self, model, sessionID] in
             do {
-                try await model.setModel(item.id, effort: effort, for: sessionID)
+                try await model.setModel(item.id, effort: effort, speed: speed, for: sessionID)
             } catch {
                 guard let self, picked == item.id else { return }
                 picked = nil
                 pickedEffort = nil
-                composer.show(picked: nil, effort: nil)
+                pickedSpeed = nil
+                composer.show(picked: nil, effort: nil, speed: nil)
                 say(error)
             }
         }
@@ -621,6 +721,54 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private func unqueue(_ message: ChatMessage) {
         Haptics.play(.light)
         attempt { try await $0.client(for: $1)?.unqueue(message.id, sessionID: $1) }
+    }
+
+    private func steerQueued(_ message: ChatMessage, force: Bool) {
+        Haptics.play(force ? .stop : .send)
+        attempt { try await $0.steerQueued(message.id, force: force, sessionID: $1) }
+    }
+
+    private func editQueued(_ message: ChatMessage) {
+        Haptics.play(.light)
+        let alert = UIAlertController(title: "Edit queued message", message: nil, preferredStyle: .alert)
+        alert.addTextField { field in
+            field.text = message.text
+            field.placeholder = "Message"
+            field.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Save", style: .default) { [weak self, weak alert] _ in
+            let updated = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !updated.isEmpty, updated != message.text else { return }
+            self?.attempt { try await $0.editQueued(message.id, text: updated, sessionID: $1) }
+        })
+        present(alert, animated: true)
+    }
+
+    private func queuedMenu(for message: ChatMessage) -> UIMenu {
+        var actions: [UIAction] = []
+        if !message.isSteeringNext {
+            actions.append(UIAction(
+                title: session?.queueHeld == true ? "Send now" : "Steer",
+                subtitle: session?.queueHeld == true ? nil : "Send into this turn",
+                image: OdinIcon.arrowUp.image(14)
+            ) { [weak self] _ in self?.steerQueued(message, force: false) })
+        }
+        if store.features.contains("forceSteer"), session?.attention == .working {
+            actions.append(UIAction(
+                title: "Force steer",
+                subtitle: "Stop this turn and send now",
+                image: OdinIcon.alert.image(14),
+                attributes: .destructive
+            ) { [weak self] _ in self?.steerQueued(message, force: true) })
+        }
+        actions.append(UIAction(title: "Edit", image: OdinIcon.edit.image(14)) { [weak self] _ in
+            self?.editQueued(message)
+        })
+        actions.append(UIAction(title: "Remove", image: OdinIcon.close.image(14), attributes: .destructive) { [weak self] _ in
+            self?.unqueue(message)
+        })
+        return UIMenu(children: actions)
     }
 
     /// `words` typed for it come back into the field if they don't arrive.
@@ -738,7 +886,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             let shape = row.shape ?? AgentTurn.Shape(entry.message, blocks: entry.blocks)
             row.shape = shape
             row.height = AgentTurn.height(shape, open: open, width)
-        case let .user(content, _, _):
+        case let .user(content, _, _, _, _, _):
             row.height = UserTurn.height(content, width)
         }
         row.measured = (width, open, Odin.scale)
@@ -808,6 +956,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             case let .agent(entry, live, _, _):
                 let turn = view as? AgentTurn ?? reuse { AgentTurn() }
                 let id = row.id
+                turn.mediaContext = (sessionID, model.client(for: sessionID))
+                turn.onOpenLink = { [weak self] url in self?.openLink(url) }
+                turn.onOpenMedia = { [weak self] url, isVideo in self?.openMedia(url: url, isVideo: isVideo) }
                 turn.set(entry, shape: row.shape ?? AgentTurn.Shape(entry.message, blocks: entry.blocks), session: lastSession, live: live, open: isOpen(row))
                 turn.onToggle = { [weak self] open in
                     self?.opened[id] = open
@@ -822,10 +973,21 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                     self?.presentStepDetail(step)
                 }
                 view = turn
-            case let .user(content, run, remove):
+            case let .user(content, message, run, secondary, remove, edit):
                 let turn = view as? UserTurn ?? reuse { UserTurn() }
                 turn.load = { [weak self] in await self?.picture($0) }
-                turn.set(content, remove: remove == .none ? nil : { [weak self] in self?.tap(remove) }, run == .none ? nil : { [weak self] in self?.tap(run) })
+                turn.onOpenLink = { [weak self] url in self?.openLink(url) }
+                turn.onTapAttachment = { [weak self] att in self?.openAttachment(att) }
+                turn.onTapBubble = edit == .none ? nil : { [weak self] in self?.tap(edit) }
+                turn.contextMenu = if let message, message.isQueued, store.features.contains("queuedControl") {
+                    { [weak self] in self?.queuedMenu(for: message) }
+                } else { nil }
+                turn.set(
+                    content,
+                    remove: remove == .none ? nil : { [weak self] in self?.tap(remove) },
+                    secondary: secondary == .none ? nil : { [weak self] in self?.tap(secondary) },
+                    run == .none ? nil : { [weak self] in self?.tap(run) }
+                )
                 view = turn
             }
             if let current, current.view !== view { current.view.removeFromSuperview() }
@@ -848,6 +1010,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         switch what {
         case .none: break
         case let .unqueue(message): unqueue(message)
+        case let .steerQueued(message, force): steerQueued(message, force: force)
+        case let .editQueued(message): editQueued(message)
         case let .takeBack(id): takeBack(id)
         case let .resend(id): Task { await store.deliver(id) }
         }
@@ -912,13 +1076,15 @@ private struct Row {
     enum Tap: Equatable {
         case none
         case unqueue(ChatMessage)
+        case steerQueued(ChatMessage, force: Bool)
+        case editQueued(ChatMessage)
         case takeBack(String)
         case resend(String)
     }
 
     enum Kind: Equatable {
         case agent(ChatStore.Entry, live: Bool, activity: String?, mark: String)
-        case user(UserTurn.Content, run: Tap, remove: Tap)
+        case user(UserTurn.Content, message: ChatMessage?, run: Tap, secondary: Tap, remove: Tap, edit: Tap)
     }
 
     let id: String

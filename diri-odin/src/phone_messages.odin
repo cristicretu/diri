@@ -1,6 +1,7 @@
 package diri
 
 import "core:fmt"
+import "core:hash"
 import "core:mem"
 import "core:strings"
 import "core:sync"
@@ -105,7 +106,8 @@ log_update :: proc(th: ^Store_Thread) -> (l: ^Phone_Log, top: u64) {
 	for &q in th.queued {
 		id := queued_id(&q)
 		live[id] = true
-		at = log_put(l, at, id, 7 + u64(len(q.prompt)))
+		qh := (q.steer ? u64(19) : u64(7)) ~ hash.fnv64a(transmute([]u8)q.prompt)
+		at = log_put(l, at, id, qh)
 	}
 	for &e in l.entries do if !e.gone && e.id not_in live do e.gone, e.seq = true, phone_next_seq()
 	top = l.base
@@ -260,7 +262,11 @@ write_atts :: proc(sb: ^strings.Builder, tid, mid: string, atts: []string, serve
 		if i > 0 do strings.write_byte(sb, ',')
 		strings.write_string(sb, `{"name":`)
 		phone_json_str(sb, att_base_name(a))
-		if served && len(phone_image_type(a)) > 0 do fmt.sbprintf(sb, `,"url":"/api/session/%s/attachment/%s/%d"`, tid, mid, i)
+		strings.write_string(sb, `,"kind":`)
+		phone_json_str(sb, phone_file_kind(a))
+		strings.write_string(sb, `,"mime":`)
+		phone_json_str(sb, phone_file_mime(a))
+		if served do fmt.sbprintf(sb, `,"url":"/api/session/%s/attachment/%s/%d"`, tid, mid, i)
 		strings.write_byte(sb, '}')
 	}
 	strings.write_byte(sb, ']')
@@ -311,6 +317,7 @@ write_queued :: proc(sb: ^strings.Builder, th: ^Store_Thread, q: ^Queued_Message
 	strings.write_string(sb, `,"role":"user","text":`)
 	phone_json_str(sb, prompt_strip_side(q.prompt))
 	write_atts(sb, th.id, "", q.attachments[:], false)
+	if q.steer do strings.write_string(sb, `,"steer":true`)
 	fmt.sbprintf(sb, `,"startedAt":%d,"state":"queued","seq":%d}`, q.queued_at * 1000, seq)
 }
 
@@ -380,6 +387,7 @@ meta_sig :: proc(tid: string) -> u64 {
 	h = (h ~ ev.version) * 1099511628211
 	h = (h ~ u64(len(ev.todos))) * 1099511628211
 	h = (h ~ u64(len(ev.plan))) * 1099511628211
+	if ev.plan_live do h = (h ~ 1) * 1099511628211
 	return h <= 1 ? 2 : h
 }
 
@@ -392,6 +400,7 @@ write_meta_json :: proc(sb: ^strings.Builder, tid: string) {
 	strings.write_string(sb, `,"plan":`)
 	if ev != nil && len(ev.plan) > 0 do phone_json_str(sb, phone_clip(ev.plan, 32 * 1024))
 	else do strings.write_string(sb, `null`)
+	if ev != nil && ev.plan_live do strings.write_string(sb, `,"planLive":true`)
 	strings.write_byte(sb, '}')
 }
 
@@ -428,6 +437,7 @@ page_copy :: proc(d: ^Daemon, q: ^Page) {
 			if len(ev.plan) > 0 {
 				strings.write_string(&q.sb, `,"plan":`)
 				phone_json_str(&q.sb, phone_clip(ev.plan, 32 * 1024))
+				if ev.plan_live do strings.write_string(&q.sb, `,"planLive":true`)
 			}
 		}
 	}

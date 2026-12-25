@@ -773,9 +773,19 @@ final class AppModel {
         return try await client.startLiveStream(windowID: windowID, maxFPS: maxFPS, maxWidth: maxWidth, interactive: interactive)
     }
 
-    func setModel(_ modelID: String, effort: String? = nil, for id: String) async throws {
-        try await requireClient(id).setModel(modelID, effort: effort, sessionID: id)
+    func setModel(_ modelID: String, effort: String? = nil, speed: String? = nil, for id: String) async throws {
+        try await requireClient(id).setModel(modelID, effort: effort, speed: speed, sessionID: id)
         await refreshOwner(of: id)
+    }
+
+    func steerQueued(_ messageID: String, force: Bool = false, sessionID: String) async throws {
+        try await requireClient(sessionID).steerQueued(messageID, force: force, sessionID: sessionID)
+        await refreshOwner(of: sessionID)
+    }
+
+    func editQueued(_ messageID: String, text: String, sessionID: String) async throws {
+        try await requireClient(sessionID).editQueued(messageID, text: text, sessionID: sessionID)
+        await refreshOwner(of: sessionID)
     }
 
     func models() async throws -> DiriClient.ModelList {
