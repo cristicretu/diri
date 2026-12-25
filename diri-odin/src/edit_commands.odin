@@ -203,6 +203,7 @@ snap_restore :: proc(f: ^Text_Field, s: Field_Snap) {
 	f.marked_len = 0
 	f.stick_bottom = (f.cursor == f.len)
 	f.shown_caret = -1 // the view goes to the caret
+	if f == &g_app.composer_field do composer_dust_end() // the words are back (composer_dust.odin)
 }
 
 @(private = "file")
@@ -387,7 +388,9 @@ edit_field_apply :: proc(f: ^Text_Field, cmd: Edit_Cmd, allow_newlines: bool, h:
 		if len(sel) == 0 do return false, false
 		if f == &g_app.composer_field do sel = composer_inline_copy(sel)
 		diri_os_clipboard_set(raw_data(sel), i32(len(sel)))
+		g_cdust.armed = true // composer_dust.odin
 		_ = field_delete_selection(f)
+		composer_dust_disarm()
 		return true, true
 	case .Paste, .Paste_Inline:
 		buf := make([]u8, max(FIELD_CAP, len(f.ext)), context.temp_allocator)

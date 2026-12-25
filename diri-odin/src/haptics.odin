@@ -7,6 +7,7 @@ package diri
 //   a drop lands and its ripple starts                  one tap  (drop_lens.odin)
 //   the drop lens comes up over a pane that takes it    an alignment tap, softer
 //   Copy pressed on a code block or selected text      an alignment tap  (copy_sheen.odin)
+//   Cut picked in a menu, and the words come apart     an alignment tap  (composer_dust.odin)
 //   the prompt sent from the home comes to rest         one tap  (home_send.odin)
 //   a dragged divider catches at a half, a third or     an alignment tap; none when it lets go
 //   another line                                        (split_layout.odin)
