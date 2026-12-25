@@ -88,6 +88,16 @@ function age(time) {
   return days < 365 ? `${Math.floor(days / 30)}mo` : `${Math.floor(days / 365)}y`;
 }
 
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+// "December 3, 2026 at 9:14 AM", as Diri says when a message was sent
+function when(time) {
+  const d = new Date(time);
+  const h = d.getHours();
+  const clock = `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+  return `${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()} at ${clock}`;
+}
+
 const matches = (c, q) => [c.subject, c.author, c.sha, ...c.refs].some((s) => s.toLowerCase().includes(q));
 
 const openCommit = (sha) => nav.openDiff(sha).catch((e) => console.error(e));
@@ -206,7 +216,7 @@ globalThis.plugin = {
     const label = "Open changes";
     const bw = draw.textMeasure(label, 13) + 32;
     draw.text(c.subject, PAD, fy + 12, width - bw - 20, 13, "text", "medium");
-    draw.text(`${c.short} by ${c.author}, ${new Date(c.time).toLocaleString()}`, PAD, fy + 33, width - bw - 20, 12, "muted");
+    draw.text(`${c.short} by ${c.author} on ${when(c.time)}`, PAD, fy + 33, width - bw - 20, 12, "muted");
     if (ui.button("open", label, right - bw, fy + 16, bw, 32, "secondary")) openCommit(selected);
   },
 };
