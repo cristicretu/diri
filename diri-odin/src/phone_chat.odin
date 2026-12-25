@@ -853,6 +853,7 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 			phone_json_str(&sb, a)
 		}
 		strings.write_byte(&sb, ']')
+		phone_hand_tell_message(d, q.tid, mid) // phone_hand.odin
 		op_run(d, &sb)
 		q.out_id = strings.clone(mid)
 		q.done = true
@@ -866,6 +867,7 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 		op_str(&sb, "id", q.item)
 		op_str(&sb, "decision", q.decision)
 		if len(q.text) > 0 do op_str(&sb, "note", q.text)
+		phone_hand_tell_answer(d, q.tid, q.item, {q.decision})
 		op_run(d, &sb)
 		q.done = true
 	case .Answer, .Dismiss:
@@ -879,6 +881,7 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 				phone_json_str(&sb, a)
 			}
 			strings.write_byte(&sb, ']')
+			phone_hand_tell_answer(d, q.tid, q.item, q.answers)
 		}
 		op_run(d, &sb)
 		q.done = true

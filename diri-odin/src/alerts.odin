@@ -278,6 +278,7 @@ Alert_Sound_Cue :: struct {
 	walk_step:   int, // harmonic walk step for consecutive finishes
 	burst_count: int, // >= 2 adds a soft companion harmonic note
 	seed:        u32, // micro-drift seed (0 = deterministic)
+	knock:       bool, // something came from the phone (phone_hand.odin), not an agent's event
 }
 
 Notify_Bridge :: struct {
@@ -292,6 +293,7 @@ Notify_Bridge :: struct {
 	app_active:   proc() -> bool,
 	window_key:   proc() -> bool,
 	window_shown: proc() -> bool, // not hidden, not minimised
+	window_seen:  proc() -> bool, // nor covered by other windows
 	attention:    proc(),         // one Dock bounce while Diri isn't active
 }
 
@@ -303,7 +305,9 @@ os_cstr :: proc(s: string) -> cstring {
 notify_os_play_cue :: proc(cue: Alert_Sound_Cue) {
 	if len(cue.name) == 0 do return
 	if voice, ok := notify_sound_voice_by_name(cue.name); ok {
-		pcm, _ := notify_synth_render({
+		pcm: []f32
+		if cue.knock do pcm, _ = notify_synth_knock(voice, cue.pan)
+		else do pcm, _ = notify_synth_render({
 			voice       = voice,
 			kind        = cue.kind != .None ? cue.kind : .Finished,
 			run_secs    = cue.run_secs,
@@ -346,6 +350,7 @@ NOTIFY_OS_BRIDGE :: Notify_Bridge{
 	app_active = proc() -> bool { return diri_os_app_is_active() },
 	window_key = proc() -> bool { return diri_os_window_is_key() },
 	window_shown = proc() -> bool { return diri_os_window_is_shown() },
+	window_seen = proc() -> bool { return diri_os_window_is_seen() },
 	attention = proc() { diri_os_request_attention() },
 }
 

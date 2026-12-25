@@ -267,6 +267,7 @@ queue_chat_draw :: proc(
 			hit.row_count += 1
 		}
 		if own && i != held && home_send_take_bubble(live.id, i, q.prompt, br, br.x + it.dx, br.y + QCHAT_PAD_Y, it.wrap, pt, QCHAT_LH, it.disp, nil, it.fold, queued = true, filled = filled) do continue
+		hand, hand_q0 := i != held ? phone_hand_for(&g_app, live.id, q.jid) : nil, dl.count // phone_hand.odin
 		if i == held do draw_shadow(dl, br, SPLIT_BUBBLE_R, 18, 5, Color{0, 0, 0, th.dark ? 0.34 : 0.14})
 		if filled {
 			draw_surface(dl, br, 2, SPLIT_BUBBLE_R, th, 0)
@@ -278,6 +279,7 @@ queue_chat_draw :: proc(
 		ink := th^
 		if !filled && !lit && !hov && i != held do ink.text = th.text_secondary
 		user_bubble_draw_content(dl, br, it.disp, it.disp, nil, 0, br.x + it.dx, br.y + QCHAT_PAD_Y, it.wrap, pt, QCHAT_LH, it.fold, &ink)
+		if hand != nil do phone_hand_note(&g_app, hand, live.id, hand_q0, br, SPLIT_BUBBLE_R, dl.clip)
 	}
 
 	// The word.
