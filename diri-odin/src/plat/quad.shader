@@ -456,6 +456,8 @@ STATIC float4 state_edge(float2 p, float2 half_size, float2 uv, float4 color, fl
     return float4(rgb, a);
 }
 
+// Built only with HAS_VOICE (platform.odin): GL compiles all of this at startup, 0.8 MB for what never shows without it.
+#ifdef HAS_VOICE
 // Kind 31, line for line: the composer's edge while you dictate (composer_voice_rim.odin). border = the last 16 levels
 // of the voice, newest first, five bits each, four to a number; uv.x = where it comes in, as a fraction of
 // the way round (edge_s), plus 2 for the fill of what swells out of the box; uv.y = how far into the next
@@ -502,6 +504,7 @@ STATIC float4 voice_rim(float2 p, float2 half_size, float2 uv, float4 color, flo
     float under = dot(color.rgb, float3(0.2126, 0.7152, 0.0722)) > 0.5 ? 0.0 : 1.0; // dark ink sits on a light box
     return float4(color.rgb * light + (float3(a, a, a) - light) * under, a);
 }
+#endif
 
 // A subagent's face: shader.metal's kind 23, line for line.
 // hash_u32 and hash_unit of pseudo_random.odin, bit for bit.
@@ -585,7 +588,9 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         return c * saturate(color.a);
     }
     if (kind > 19.5 && kind < 20.5) return breath(local, half_size, uv, color, border, shape, pixel);
+#ifdef HAS_VOICE
     if (kind > 30.5 && kind < 31.5) return voice_rim(local, half_size, uv, color, border, shape.x, shape.y, shape.z);
+#endif
     if (kind > 20.5 && kind < 21.5) return state_edge(local, half_size, uv, color, border, shape, pixel);
     if (kind > 21.5 && kind < 22.5) { // a piece of a line (shader.metal, kind 22)
         float2 a = border.xy, ab = border.zw - border.xy;

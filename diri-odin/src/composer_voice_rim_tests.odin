@@ -155,6 +155,7 @@ test_voice_rim_levels :: proc(t: ^testing.T) {
 // ✓ through the button's own path: every word stays, comes to full ink, and the window goes quiet.
 @(test)
 test_voice_rim_keep :: proc(t: ^testing.T) {
+	if !HAS_VOICE do return // no ✓ or ✕ to press
 	saved := rim_test_begin(t)
 	defer rim_test_end(saved)
 	quads := make([]Quad, 4096, context.temp_allocator)
@@ -213,6 +214,7 @@ test_voice_ink_settles_in_order :: proc(t: ^testing.T) {
 // ✕ gives the draft back and fades the edge; Esc takes it away in the same frame.
 @(test)
 test_voice_rim_cancel :: proc(t: ^testing.T) {
+	if !HAS_VOICE do return // no ✓ or ✕ to press
 	saved := rim_test_begin(t)
 	defer rim_test_end(saved)
 	quads := make([]Quad, 4096, context.temp_allocator)
@@ -289,6 +291,7 @@ test_voice_rim_reduce_motion :: proc(t: ^testing.T) {
 // The pill's time and bars stay as they were while it fades out.
 @(test)
 test_voice_pill_holds_time :: proc(t: ^testing.T) {
+	if !HAS_VOICE do return // no ✓ or ✕ to press
 	saved := rim_test_begin(t)
 	defer rim_test_end(saved)
 	quads := make([]Quad, 4096, context.temp_allocator)
