@@ -208,7 +208,7 @@ Colours are a name, `"#rrggbb"` or `"#rrggbbaa"`. The names are `bg`, `surface`,
 
 `storage` takes an optional last argument that keeps the same names apart, for example a project's folder.
 
-`diri.on(name, fn)` runs `fn` when something changed, and returns a function that stops it. The names are `threads`, `events`, `notes`, `schedules`, `git`, `files` (something changed in a folder of an `fs:read:~/<folder>` permission), `project` (the tab is in another project) and `shown` (the tab came into view).
+`diri.on(name, fn)` runs `fn` when something changed, and returns a function that stops it. The names are `threads`, `events`, `notes`, `schedules`, `git`, `files` (something changed in a folder of an `fs:read:~/<folder>` permission), `project` (the tab is in another project) and `shown` (the tab came into view, or the person came back to Diri with it open). Another app may have changed something in the meantime, so `shown` is the time to look again.
 
 Paths are those in the project, such as `src/app.ts`. A file in another folder you asked for starts with it: `~/notes/today.md`.
 
