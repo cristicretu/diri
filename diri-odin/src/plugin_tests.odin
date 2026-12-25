@@ -1242,6 +1242,28 @@ test_plugin_settings_page :: proc(t: ^testing.T) {
 	testing.expect_value(t, why, Plugin_Stop.Changed)
 	settle(&b, 50)
 	snap(&b, "tab-changed-dark")
+
+	// The same files again: its row says there is nothing new, until the page is opened again.
+	dir := strings.clone(write_plugin(&b, "mine", code)) // frames clear the temp allocator
+	defer delete(dir)
+	mine := plugin_install(dir)
+	_, _ = plugin_approve("mine", mine.entry.tree_sha256)
+	plugin_install_result_destroy(&mine)
+	plugin_settings_show(&g_app, "", {})
+	settle(&b, 200)
+	click(&b, {s.add_r.x + 8, s.add_r.y + 8})
+	for i := 0; i < len(dir); i += 60 do type_text(&b, dir[i:min(i + 60, len(dir))]) // one event has room for 64
+	frame(&b, Event{kind = .Key_Down, key = .Enter})
+	for i := 0; i < 200 && s.about != "mine"; i += 1 do settle(&b, 20)
+	testing.expect(t, s.about == "mine" && !s.form_open && len(s.review.id) == 0 && len(s.notice) == 0)
+	testing.expect(t, plugin_entry("mine").approved && plugin_entry("mine").enabled)
+	settle(&b, 200)
+	snap(&b, "settings-up-to-date-dark")
+	for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
+	settle(&b, 200)
+	plugin_settings_show(&g_app, "", {})
+	settle(&b, 100)
+	testing.expect_value(t, s.about, "")
 }
 
 // ── Starting one ─────────────────────────────────────────────────────────────

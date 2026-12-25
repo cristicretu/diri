@@ -16,7 +16,7 @@ PLUGIN_SETTINGS_ROWS :: 64
 Plugin_Str :: enum {
 	Title, Plugin,
 	// The list
-	Trust_Note, Add, Add_Ph, Add_Btn, Adding, Cancel, Needs_Approval, Review, Open, What_It_Can_Do, Update, Newest, Remove,
+	Trust_Note, Add, Add_Ph, Add_Btn, Adding, Cancel, Needs_Approval, Review, Open, What_It_Can_Do, Update, Looking, Newest, Remove,
 	// The page of one
 	Review_Caution, Allow, Ask_Agent, Version, From_Diri, From_Github, From_Folder, It_Can, It_Can_Nothing, Worth_Checking, Changed,
 	// Its tab, when it isn't running
@@ -45,7 +45,8 @@ PLUGIN_STRINGS := [Locale][Plugin_Str]string{
 		.Open                = "Open",
 		.What_It_Can_Do      = "What it can do",
 		.Update              = "Look for an update",
-		.Newest              = "%s is up to date",
+		.Looking             = "Looking for an update…",
+		.Newest              = "%s, up to date",
 		.Remove              = "Remove",
 		.Review_Caution      = "Only allow plugins from people you trust, especially ones that run programs, MCP servers, or agent skills.",
 		.Allow               = "Allow",
@@ -112,7 +113,8 @@ PLUGIN_STRINGS := [Locale][Plugin_Str]string{
 		.Open                = "Abrir",
 		.What_It_Can_Do      = "Qué puede hacer",
 		.Update              = "Buscar una actualización",
-		.Newest              = "%s está al día",
+		.Looking             = "Buscando una actualización…",
+		.Newest              = "%s, al día",
 		.Remove              = "Quitar",
 		.Review_Caution      = "Permite solo complementos de personas en las que confíes, en especial los que ejecutan programas, servidores MCP o habilidades de agentes.",
 		.Allow               = "Permitir",
@@ -179,7 +181,8 @@ PLUGIN_STRINGS := [Locale][Plugin_Str]string{
 		.Open                = "打开",
 		.What_It_Can_Do      = "它能做什么",
 		.Update              = "检查更新",
-		.Newest              = "%s 已是最新版本",
+		.Looking             = "正在检查更新…",
+		.Newest              = "%s，已是最新版本",
 		.Remove              = "移除",
 		.Review_Caution      = "请只允许来自你信任的作者的插件，尤其是会运行程序、MCP 服务器或智能体技能的插件。",
 		.Allow               = "允许",
@@ -286,6 +289,7 @@ Plugin_Settings_State :: struct {
 	form_open: bool,
 	field:     Text_Field,
 	notice:    string,
+	about:     string, // the plugin whose row says that an update is looked for, or that there is none
 	review:    Plugin_Review,
 
 	mu:       sync.Mutex, // what the adding thread leaves
@@ -293,7 +297,7 @@ Plugin_Settings_State :: struct {
 	added:    bool,
 	added_id: string,
 	add_err:  string,
-	same:     string, // the name of a plugin that had no update
+	same:     string, // the id of a plugin that had no update
 
 	vp:                                                Rect,
 	add_r, field_r, submit_r, cancel_r:                Rect,
@@ -400,32 +404,30 @@ review_open :: proc(app: ^App_State, id: string) {
 // ── Adding, on a thread of its own ───────────────────────────────────────────
 
 @(private = "file")
-add_start :: proc(spec: string) {
+add_start :: proc(spec: string, id := "") {
 	s := &g_plugin_set
 	if len(strings.trim_space(spec)) == 0 do return
 	sync.guard(&s.mu)
 	if s.adding do return
 	s.adding = true
 	notice("")
-	if thread.create_and_start_with_poly_data(strings.clone(spec), add_run, self_cleanup = true) == nil do s.adding = false
+	replace_str(&s.about, id)
+	if thread.create_and_start_with_poly_data2(strings.clone(spec), g_test_data_dir, add_run, self_cleanup = true) == nil do s.adding = false
 }
 
 @(private = "file")
-add_run :: proc(spec: string) {
+add_run :: proc(spec, test_dir: string) {
+	g_test_data_dir = test_dir // each thread has its own
 	s := &g_plugin_set
 	defer delete(spec)
 	defer free_all(context.temp_allocator)
 	defer diri_os_request_render()
-	before := ""
-	lf := plugin_lock_load()
-	defer plugin_lockfile_destroy(&lf)
-	for &e in lf.entries do if e.spec == strings.trim_space(spec) do before = e.tree_sha256
 	res := plugin_install(spec)
 	defer plugin_install_result_destroy(&res)
 	sync.guard(&s.mu)
 	s.adding, s.added = false, true
 	if !res.ok do replace_str(&s.add_err, res.err)
-	else if res.entry.tree_sha256 == before && res.entry.approved do replace_str(&s.same, res.entry.name)
+	else if res.entry.approved do replace_str(&s.same, res.entry.id) // the files that were allowed
 	else do replace_str(&s.added_id, res.entry.id)
 }
 
@@ -443,14 +445,14 @@ add_finish :: proc(app: ^App_State) -> (adding: bool) {
 	sync.mutex_unlock(&s.mu)
 	if !done do return
 	plugin_settings_refresh()
+	replace_str(&s.about, same)
 	if len(err) > 0 {
 		notice(err)
 		return
 	}
 	s.form_open = false
 	field_clear(&s.field)
-	if len(same) > 0 do notice(plugin_say(app.locale, .Newest, same))
-	else do review_open(app, id)
+	if len(same) == 0 do review_open(app, id)
 	return
 }
 
@@ -487,7 +489,15 @@ plugin_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^T
 // Once a frame.
 plugin_settings_tick :: proc(app: ^App_State) {
 	s := &g_plugin_set
-	if app.settings_tab != .Plugins || !behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) do s.drawn, s.menu = false, -1
+	if app.settings_tab != .Plugins || !behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) {
+		if s.drawn && !s.adding { // it opens as new
+			notice("")
+			replace_str(&s.about, "")
+			s.form_open = false
+			field_clear(&s.field)
+		}
+		s.drawn, s.menu = false, -1
+	}
 	if !behavior_is_open(&app.beh, ID_CMD_MENU) do s.listed = false
 }
 
@@ -568,6 +578,7 @@ list_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw: f32, th: ^Theme, 
 		draw_text_ellipsized(dl, e.name, tx, {tx, rr.y + 7, tw, 20}, tw, 13, th.text)
 		under := e.approved ? e.version : pltr(loc, .Needs_Approval)
 		if e.source == PLUGIN_FROM_DIRI do under = pltr(loc, .From_Diri)
+		if e.id == s.about do under = adding ? pltr(loc, .Looking) : plugin_say(loc, .Newest, e.version)
 		draw_text_ellipsized(dl, under, tx, {tx, rr.y + 27, tw, 18}, tw, 12, e.approved ? th.text_muted : th.text_secondary)
 		y += ROW_H + 2
 	}
@@ -697,7 +708,7 @@ plugin_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 			switch item {
 			case .Open:           open(app, id)
 			case .What_It_Can_Do: review_open(app, id)
-			case .Update:         add_start(s.entries[row].spec)
+			case .Update:         add_start(s.entries[row].spec, id)
 			case .Remove:
 				plugin_remove(id)
 				plugin_settings_refresh()
