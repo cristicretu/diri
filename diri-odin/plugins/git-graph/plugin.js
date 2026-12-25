@@ -88,14 +88,15 @@ function age(time) {
   return days < 365 ? `${Math.floor(days / 30)}mo` : `${Math.floor(days / 365)}y`;
 }
 
-const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-// "December 3, 2026 at 9:14 AM", as Diri says when a message was sent
+// "Dec 3, 9:14 AM" this year and "Dec 3, 2025" before, as Diri says when a message was sent
 function when(time) {
   const d = new Date(time);
+  const day = `${MONTHS[d.getMonth()]} ${d.getDate()}`;
+  if (d.getFullYear() !== new Date().getFullYear()) return `${day}, ${d.getFullYear()}`;
   const h = d.getHours();
-  const clock = `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
-  return `${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()} at ${clock}`;
+  return `${day}, ${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
 }
 
 const matches = (c, q) => [c.subject, c.author, c.sha, ...c.refs].some((s) => s.toLowerCase().includes(q));
@@ -216,7 +217,10 @@ globalThis.plugin = {
     const label = "Open changes";
     const bw = draw.textMeasure(label, 13) + 32;
     draw.text(c.subject, PAD, fy + 12, width - bw - 20, 13, "text", "medium");
-    draw.text(`${c.short} by ${c.author} on ${when(c.time)}`, PAD, fy + 33, width - bw - 20, 12, "muted");
+    const made = `${c.author}, ${when(c.time)}`;
+    const full = `${c.short} by ${made}`;
+    const room = width - bw - 20;
+    draw.text(draw.textMeasure(full, 12) <= room ? full : made, PAD, fy + 33, room, 12, "muted");
     if (ui.button("open", label, right - bw, fy + 16, bw, 32, "secondary")) openCommit(selected);
   },
 };
