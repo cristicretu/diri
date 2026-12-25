@@ -456,6 +456,56 @@ STATIC float4 state_edge(float2 p, float2 half_size, float2 uv, float4 color, fl
     return float4(rgb, a);
 }
 
+// Built only with HAS_VOICE (platform.odin): GL compiles all of this at startup, 0.8 MB for what never shows without it.
+#ifdef HAS_VOICE
+// Kind 31, line for line: the composer's edge while you dictate (composer_voice_rim.odin). border = the last 16 levels
+// of the voice, newest first, five bits each, four to a number; uv.x = where it comes in, as a fraction of
+// the way round (edge_s), plus 2 for the fill of what swells out of the box; uv.y = how far into the next
+// level, in 255ths, plus how far the edge has closed on the text; border_width = the swell in points at
+// full level; shadow_blur = the quad's room outside the box; color = the text's ink, or the box's fill.
+STATIC float voice_level(float4 h, float k) {
+    k = clamp(k, 0.0, 15.0);
+    float v = k < 4.0 ? h.x : k < 8.0 ? h.y : k < 12.0 ? h.z : h.w;
+    float j = k - 4.0 * floor(k / 4.0);
+    v = floor(floor(v + 0.5) / (j < 0.5 ? 1.0 : j < 1.5 ? 32.0 : j < 2.5 ? 1024.0 : 32768.0));
+    return (v - 32.0 * floor(v / 32.0)) / 31.0;
+}
+STATIC float4 voice_rim(float2 p, float2 half_size, float2 uv, float4 color, float4 h, float radius, float swell, float m) {
+    float4 none = float4(0.0, 0.0, 0.0, 0.0);
+    float2 hb = max(half_size - float2(m, m), float2(1.0, 1.0));
+    float rr = min(radius, min(hb.x, hb.y));
+    float d = box(p, hb, rr);
+    float aa = max(fwidth(d), 0.25);
+    bool fill = uv.x > 1.5;
+    float lag = floor(uv.y) / 255.0;
+    float shut = saturate((uv.y - floor(uv.y) - 0.01) / 0.98);
+    float inset = min(hb.y, 11.0) * (1.0 - (1.0 - shut) * (1.0 - shut)); // stops short of the text
+    if (d > m || d < -inset - 4.0 || (fill && d < -2.0)) return none;
+    float per = 4.0 * (hb.x - rr) + 4.0 * (hb.y - rr) + 6.28318531 * rr;
+    float away = abs(edge_s(p, hb, rr) - (uv.x - (fill ? 2.0 : 0.0)) * per); // from the mic, either way round
+    away = min(away, per - away);
+    away = sqrt(away * away + 400.0) - 20.0; // no crease where the two ways part
+    float at = away / 46.0; // points a level travels before the next one leaves
+    float u = at + 1.0 - lag, i = floor(u), f = u - i;
+    float v = 0.5 * (1.0 - f) * (1.0 - f) * voice_level(h, i) + (0.5 + f * (1.0 - f)) * voice_level(h, i + 1.0) + 0.5 * f * f * voice_level(h, i + 2.0);
+    v *= exp(-at * 0.05) * (1.0 - smoothstep(8.0, 13.0, at)) * (1.0 - shut) * (1.0 - shut);
+    float e = swell * v - inset; // where the line's outer side is
+    if (fill) {
+        float a = color.a * saturate((e - 0.5 - d) / aa + 0.5) * saturate((d + 0.5) / aa + 0.5);
+        return float4(color.rgb * a, a);
+    }
+    float w = 1.0 + 0.5 * v; // thickness
+    float x = d - e + w * 0.5;
+    float3 split = float3(0.24, 0.0, -0.24) * v; // the wave's lens: red outermost, blue innermost
+    float3 line_c = saturate((float3(w, w, w) * 0.5 - abs(float3(x, x, x) - split)) / aa + float3(0.5, 0.5, 0.5));
+    float3 light = line_c * ((0.26 + 0.64 * v) * color.a * (1.0 - shut));
+    float a = max(light.x, max(light.y, light.z));
+    if (a < 0.002) return none;
+    float under = dot(color.rgb, float3(0.2126, 0.7152, 0.0722)) > 0.5 ? 0.0 : 1.0; // dark ink sits on a light box
+    return float4(color.rgb * light + (float3(a, a, a) - light) * under, a);
+}
+#endif
+
 // A subagent's face: shader.metal's kind 23, line for line.
 // hash_u32 and hash_unit of pseudo_random.odin, bit for bit.
 STATIC uint hash_u32(uint h) {
@@ -538,6 +588,9 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         return c * saturate(color.a);
     }
     if (kind > 19.5 && kind < 20.5) return breath(local, half_size, uv, color, border, shape, pixel);
+#ifdef HAS_VOICE
+    if (kind > 30.5 && kind < 31.5) return voice_rim(local, half_size, uv, color, border, shape.x, shape.y, shape.z);
+#endif
     if (kind > 20.5 && kind < 21.5) return state_edge(local, half_size, uv, color, border, shape, pixel);
     if (kind > 21.5 && kind < 22.5) { // a piece of a line (shader.metal, kind 22)
         float2 a = border.xy, ab = border.zw - border.xy;
