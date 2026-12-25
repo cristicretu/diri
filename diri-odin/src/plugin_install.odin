@@ -328,8 +328,8 @@ plugin_install_folder :: proc(dir: string) -> (res: Plugin_Install_Result) {
 	return plugin_install_files(files, {source = PLUGIN_FROM_FOLDER, source_url = full, spec = full, install_dir = full})
 }
 
-// Puts a plugin in the list, not approved, with its files copied unless `as.install_dir` says where
-// they stay. `as.approved`: it came with Diri.
+// Puts a plugin in the list, not approved unless it was with the very same files. The files are copied
+// unless `as.install_dir` says where they stay. `as.approved`: it came with Diri.
 plugin_install_files :: proc(files: []Plugin_File, as: Plugin_Lock_Entry) -> (res: Plugin_Install_Result) {
 	ok: bool
 	err: string
@@ -377,11 +377,17 @@ plugin_install_files :: proc(files: []Plugin_File, as: Plugin_Lock_Entry) -> (re
 	entry.install_dir, entry.tree_sha256 = dir, plugin_files_digest(files)
 	entry.enabled, entry.has_tab, entry.risk_level = as.approved, len(m.entry) > 0, res.audit.level
 	entry.installed_at = diri_now_unix()
-	if as.approved do entry.approved_perms = m.perms.raw
+	if as.approved {
+		entry.approved_perms = m.perms.raw
+	} else if at >= 0 && lf.entries[at].approved && lf.entries[at].tree_sha256 == entry.tree_sha256 {
+		have := &lf.entries[at]
+		entry.approved, entry.enabled, entry.approved_perms = true, have.enabled, have.approved_perms
+	}
 	res.entry = clone_lock_entry(&entry)
 	if at >= 0 {
+		next := clone_lock_entry(&entry) // before what it was goes: some of it is still that
 		plugin_lock_entry_destroy(&lf.entries[at])
-		lf.entries[at] = clone_lock_entry(&entry)
+		lf.entries[at] = next
 	} else {
 		append(&lf.entries, clone_lock_entry(&entry))
 	}
@@ -613,7 +619,8 @@ plugin_cli_main :: proc(args: []string) -> int {
 		defer plugin_install_result_destroy(&res)
 		if !res.ok do return cli_fail(res.err)
 		cli_describe(&res.manifest, &res.audit)
-		fmt.println("\nAdded. It runs once you allow it in Diri, in Settings > Plugins.")
+		if res.entry.approved do fmt.printfln("\n%s is up to date.", res.entry.name)
+		else do fmt.println("\nAdded. It runs once you allow it in Diri, in Settings > Plugins.")
 		return 0
 	case "log":
 		if !plugin_valid_id(arg) do break

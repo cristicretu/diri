@@ -466,6 +466,22 @@ test_plugin_install :: proc(t: ^testing.T) {
 	_, m, bad := plugin_files_verified(&e)
 	testing.expect_value(t, bad, "")
 	plugin_manifest_destroy(&m)
+
+	// Looked for an update. The same files again are still allowed, and stay off if they were; others are asked about.
+	for on in ([?]bool{true, false}) {
+		plugin_set_enabled("copied", on)
+		again := plugin_install_files(files, from)
+		testing.expect(t, again.ok && again.entry.approved && again.entry.enabled == on, "nothing new")
+		plugin_install_result_destroy(&again)
+		now := entry("copied")
+		testing.expect(t, now.approved && now.enabled == on && len(now.approved_perms) == 1 && now.approved_perms[0] == "git:read")
+		plugin_lock_entry_destroy(&now)
+	}
+	newer, _ := plugin_files_read(write_plugin(&b, "copied", CODE + " // newer", `"git:read"`))
+	update := plugin_install_files(newer, from)
+	testing.expect(t, update.ok && !update.entry.approved && !update.entry.enabled, "an update waits to be allowed")
+	plugin_install_result_destroy(&update)
+
 	_ = os.write_entire_file_from_string(pjoin(e.install_dir, "plugin.js"), CODE + " ")
 	_, _, bad = plugin_files_verified(&e)
 	testing.expect(t, len(bad) > 0, "one byte more is another plugin")
