@@ -666,7 +666,7 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 			_ = composer_quote_add(txt, who, true, app = app) // composer_quotes.odin
 			app.beh.focused_id = ID_COMPOSER_INPUT
 		case .Sel_Copy:
-			clip_set(txt)
+			_ = chat_copy_selection(app) // copy_sheen.odin
 		case .Sel_Read:
 			spoken := voice_strip_markdown_for_tts(txt, context.temp_allocator)
 			voice_speak(&app.voice, spoken)

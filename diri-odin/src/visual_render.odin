@@ -1265,6 +1265,7 @@ visual_layout_or_draw :: proc(
 		}
 		words_record_copy(wi, cbtn, strings.to_string(raw_sb), key)
 	}
+	copy_sheen_card(dl, wi, card_r, 12.0, key, y + 8.0, th) // copy_sheen.odin
 
 	return card_h + 12.0
 }

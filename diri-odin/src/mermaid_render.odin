@@ -770,6 +770,7 @@ mermaid_layout_or_draw :: proc(
 			draw_rect(dl, Rect{x + 1, y + hdr_h, w - 2, 1}, th.border)
 			cy := y + hdr_h + 8.0
 			words_code_rows(dl, Rect{x, cy, w, f32(len(lines)) * clh}, "", lines, cpt, clh, th, mx, my, blocked, nil, nil, key)
+			copy_sheen_card(dl, wi, r, 10.0, key, y + 3.0, th) // copy_sheen.odin
 		}
 		return box_h + 12.0
 	}
@@ -812,6 +813,7 @@ mermaid_layout_or_draw :: proc(
 			draw_text_center(dl, tlbl, tbtn, 11.0, thov ? th.text : th.text_muted)
 			visual_record_toggle_hit(dl, tbtn, key)
 		}
+		copy_sheen_card(dl, wi, r, 10.0, key, r.y + 6.0, th) // copy_sheen.odin
 		dl.clip = old
 	}
 	return box_h + 12.0

@@ -677,6 +677,7 @@ term_copy_selection :: proc(ts: ^Term_Session) -> bool {
 	txt := term_extract_selected_text(ts, context.temp_allocator)
 	if len(txt) == 0 do return false
 	diri_os_clipboard_set(raw_data(txt), i32(len(txt)))
+	copy_sheen_start(.Term, copy_sheen_term_key(ts)) // copy_sheen.odin
 	return true
 }
 

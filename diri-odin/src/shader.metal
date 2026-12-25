@@ -401,6 +401,18 @@ static inline float4 beam_layer(float2 local, float2 half_size, float radius, fl
     return float4(rgb * a, a);
 }
 
+// Kind 32: the light that crosses what was just copied (copy_sheen.odin): a soft diagonal glow with no
+// edge of its own. uv.x = where its middle is, from the quad's centre along the way it travels; uv.y = 1
+// in dark themes; border_width = its length. Dark themes add light; light ones shade a little instead.
+static inline float4 copy_sheen(float2 p, float2 hs, float2 uv, float level, float radius, float tail) {
+    float s = dot(p, float2(0.9, 0.43589)) - uv.x; // > 0 ahead of its middle
+    float u = s / (s > 0.0 ? tail * 0.45 : tail * 0.6);
+    float d = sd_rounded_box(p, hs, radius);
+    float k = exp(-u * u) * level * (radius > 0.0 ? 1.0 - smoothstep(-0.5, 0.5, d) : 1.0);
+    if (uv.y > 0.5) return float4(1.0, 1.0, 1.0, 0.2) * 0.07 * k;
+    return float4(float3(0.20, 0.27, 0.42), 1.0) * 0.055 * k;
+}
+
 vertex VSOut diri_vs(
     uint vid [[vertex_id]],
     uint iid [[instance_id]],
@@ -669,6 +681,8 @@ static inline float4 diri_shade(
         if (a2 < 0.002) discard_fragment();
         return float4(in.color.rgb * a2, a2);
     }
+
+    if (in.kind > 31.5 && in.kind < 32.5) return copy_sheen(in.local_pos, in.half_size, in.uv, in.color.a, in.radius, in.border_width);
 
     if (in.kind > 30.5 && in.kind < 31.5) {
         float4 c = voice_rim(in.local_pos, in.half_size, in.uv, in.color, in.border_color, in.radius, in.border_width, in.shadow_blur);
