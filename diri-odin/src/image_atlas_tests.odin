@@ -215,3 +215,37 @@ test_image_slots_make_room :: proc(t: ^testing.T) {
 	again, still = iat_slot(kept)
 	testing.expect(t, still && again == at, "and so it does after them")
 }
+
+// Letters and icons keep their place while the atlas does, and when there are more than it has room
+// for it starts over: what is asked for again then has a place again.
+@(test)
+test_more_letters_than_the_atlas_holds :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // the atlas is app-wide
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	if !testing.expect(t, diri_os_headless_init(1.0, 1.0), "headless graphics") do return
+	defer diri_os_headless_init(2.0, 1.0)
+
+	from := diri_os_atlas_gen()
+	kept: [len(UI_Icon)]Glyph
+	placed := 0
+	for size := f32(4); diri_os_atlas_gen() == from; size += 0.125 {
+		if !testing.expectf(t, size < 128, "%d icons fit without starting over", placed) do return
+		for id in 0 ..< len(UI_Icon) {
+			g: Glyph
+			if !testing.expect(t, diri_os_ui_icon(i32(id), size, &g)) do return
+			placed += 1
+			if size == 4 do kept[id] = g
+		}
+		if diri_os_atlas_gen() != from do break
+		for id in 0 ..< len(UI_Icon) { // the first ones, among all that came since
+			g: Glyph
+			_ = diri_os_ui_icon(i32(id), 4, &g)
+			if !testing.expect_value(t, g, kept[id]) do return
+		}
+	}
+	again, twice: Glyph
+	testing.expect(t, diri_os_ui_icon(0, 4, &again) && diri_os_ui_icon(0, 4, &twice))
+	testing.expect_value(t, twice, again)
+	testing.expect(t, again.w == kept[0].w && again.h == kept[0].h)
+	testing.expectf(t, placed > 1000, "only %d fitted", placed)
+}

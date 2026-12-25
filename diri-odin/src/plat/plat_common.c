@@ -82,10 +82,14 @@ void diri_os_set_ui_zoom(float z) {
 
 // ── Atlases ──────────────────────────────────────────────────────────────────
 
-typedef struct { uint64_t key; DiriGlyph glyph; bool used; } GlyphEntry;
+typedef struct { uint64_t key; DiriGlyph glyph; } GlyphEntry;
 typedef struct { int32_t x, y, row_h; } Shelf;
 
-static GlyphEntry g_glyphs[TABLE_CAP];
+#define GLYPHS_MAX (TABLE_CAP * 3 / 4)
+// Glyphs lie in the order they were first drawn, so the few hundred in use share a few pages
+// instead of being spread over 768 KB.
+static GlyphEntry g_glyphs[GLYPHS_MAX];
+static uint16_t g_glyph_at[TABLE_CAP]; // by the key's hash: 1 + where it is in g_glyphs, 0 for none
 static uint32_t g_glyph_count, g_gen = 1;
 static Shelf g_shelf = {1, 1, 0}, g_img_shelf = {1, 1, 0};
 static bool g_gfx;
@@ -105,7 +109,7 @@ static void shelf_took(Shelf *s, int32_t w, int32_t h, int32_t gap) {
 }
 
 static void atlas_reset(void) {
-    memset(g_glyphs, 0, sizeof g_glyphs);
+    memset(g_glyph_at, 0, sizeof g_glyph_at);
     g_glyph_count = 0;
     g_shelf = (Shelf){1, 1, 0};
     g_gen++;
@@ -114,21 +118,24 @@ static void atlas_reset(void) {
 
 uint32_t diri_os_atlas_gen(void) { return g_gen; }
 
-// The entry for `key`: found (*hit) or free to fill.
-static GlyphEntry *glyph_slot(uint64_t key, bool *hit) {
-    if (g_glyph_count > TABLE_CAP * 3 / 4) atlas_reset();
+// Where the place of `key` is written, 0 if it has none yet.
+static uint16_t *glyph_slot(uint64_t key) {
     uint32_t i = (uint32_t)((key * 11400714819323198485ULL) >> (64 - TABLE_BITS));
     for (;; i++) {
-        GlyphEntry *e = &g_glyphs[i & (TABLE_CAP - 1)];
-        *hit = e->used && e->key == key;
-        if (*hit || !e->used) return e;
+        uint16_t *at = &g_glyph_at[i & (TABLE_CAP - 1)];
+        if (!*at || g_glyphs[*at - 1].key == key) return at;
     }
 }
 
+static const DiriGlyph *glyph_find(uint64_t key) {
+    uint16_t at = *glyph_slot(key);
+    return at ? &g_glyphs[at - 1].glyph : NULL;
+}
+
 static DiriGlyph glyph_fill(uint64_t key, DiriGlyph g) {
-    bool hit;
-    *glyph_slot(key, &hit) = (GlyphEntry){key, g, true};
-    g_glyph_count++;
+    uint16_t *at = glyph_slot(key);
+    if (!*at) *at = (uint16_t)++g_glyph_count;
+    g_glyphs[*at - 1] = (GlyphEntry){key, g};
     return g;
 }
 
@@ -184,9 +191,9 @@ static void image_put(const uint8_t *rgba, int32_t w, int32_t h, float uv[4]) {
 static DiriGlyph glyph_get(uint32_t face, uint32_t id, float pt, int32_t phase) {
     uint64_t size_q = (uint64_t)(pt * 8.0f + 0.5f) & 0xFFF;
     uint64_t key = ((uint64_t)(face & 0xFFF) << 46) | ((uint64_t)(id & 0xFFFFFFF) << 18) | (size_q << 6) | (uint64_t)(phase & 3);
-    bool hit;
-    GlyphEntry *e = glyph_slot(key, &hit);
-    if (hit) return e->glyph;
+    const DiriGlyph *have = glyph_find(key);
+    if (have) return *have;
+    if (g_glyph_count >= GLYPHS_MAX) atlas_reset(); // before its picture goes in
     PlatBitmap b = {0};
     DiriGlyph g = {0};
     if (txt_raster(face, id, pt, g_scale, phase, &b) && b.w > 0 && b.h > 0 && b.px) {
@@ -209,9 +216,9 @@ static bool icon_get(bool logo, int32_t id, float pt, DiriGlyph *out) {
     if (!out || !(g_gfx || g_prelaying) || pt < 4.0f) return false;
     uint64_t size_q = (uint64_t)(pt * 8.0f + 0.5f) & 0xFFF;
     uint64_t key = (1ULL << 62) | (logo ? 1ULL << 61 : 0) | ((uint64_t)(id & 0xFF) << 18) | (size_q << 6);
-    bool hit;
-    GlyphEntry *e = glyph_slot(key, &hit);
-    if (hit) { *out = e->glyph; return true; }
+    const DiriGlyph *have = glyph_find(key);
+    if (have) { *out = *have; return true; }
+    if (g_glyph_count >= GLYPHS_MAX) atlas_reset();
     int32_t px = (int32_t)ceilf(pt * g_scale);
     px = px < 8 ? 8 : px > 128 ? 128 : px;
     uint8_t *cov = malloc((size_t)(px * px));
