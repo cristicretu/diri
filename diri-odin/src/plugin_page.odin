@@ -24,6 +24,7 @@ Plugin_Field :: struct {
 // A tab showing a plugin. Lives as long as its row does.
 Plugin_Instance :: struct {
 	id:       string,
+	tab:      u64, // its number, which the row has
 	running:  ^Plugin_Proc, // nil: the plugin is off, not approved or not installed
 	serial:   i64, // of this run
 	frame:    Plugin_Frame, // on screen
@@ -78,6 +79,7 @@ Plugin_Tab_Act :: enum { None, Start, Turn_On, Settings, Review }
 g_plugins: [dynamic]^Plugin_Instance
 
 @(private = "file") g_plugin_serial: i64
+@(private = "file") g_plugin_tabs: u64 // opened so far
 @(private = "file") g_plugin_app_active: bool
 g_plugin_returns: u64 // times the person came back from another app
 
@@ -154,8 +156,10 @@ app_plugin_for_agent :: proc(app: ^App_State, idx: int) -> ^Plugin_Instance {
 	if inst := row_plugin(a); inst != nil do return inst
 	inst := new(Plugin_Instance)
 	inst.id = strings.clone(row_plugin_id(a))
+	g_plugin_tabs += 1
+	inst.tab = g_plugin_tabs
 	append(&g_plugins, inst)
-	pd.inst = inst
+	pd.tab = inst.tab
 	plugin_instance_start(app, idx, inst)
 	return inst
 }

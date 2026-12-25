@@ -69,7 +69,7 @@ Note_Data :: struct {
 Diff_Data :: struct {}
 
 Plugin_Data :: struct {
-	inst:   ^Plugin_Instance, // plugin_page.odin; nil: not opened yet
+	tab:    u64, // Plugin_Instance.tab; 0: not opened yet. A pointer here would put a description of the whole app in the build
 	id_buf: [PLUGIN_ID_CAP]u8, // the plugin it shows, as its manifest names it
 	id_len: int,
 }
@@ -216,8 +216,8 @@ row_note :: proc(app: ^App_State, a: ^Agent_Thread) -> ^Note_Editor_State {
 
 row_plugin :: proc(a: ^Agent_Thread) -> ^Plugin_Instance {
 	pd, ok := &a.data.(Plugin_Data)
-	if !ok || pd.inst == nil do return nil
-	for inst in g_plugins do if inst == pd.inst do return inst // a copy of the row can outlive it
+	if !ok || pd.tab == 0 do return nil
+	for inst in g_plugins do if inst.tab == pd.tab do return inst // a copy of the row can outlive it
 	return nil
 }
 
@@ -248,7 +248,7 @@ row_release :: proc(app: ^App_State, a: ^Agent_Thread) {
 		d.slot = nil
 	case Plugin_Data:
 		if inst := row_plugin(a); inst != nil do plugin_instance_destroy(inst)
-		d.inst = nil
+		d.tab = 0
 	case Chat_Data, Diff_Data:
 	}
 }
