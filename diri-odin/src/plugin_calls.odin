@@ -693,7 +693,7 @@ plugin_event_stamp :: proc(app: ^App_State, inst: ^Plugin_Instance, ev: Plugin_E
 		for &s in g_sched_ui.list do stamp = stamp * 31 + u64(s.next_due) + (s.paused ? 2 : 1)
 	case .Git: return plugin_work_stamp(app)
 	case .Project: return inst.cwd_rev
-	case .Shown:   return inst.shown_rev
+	case .Shown:   return inst.shown_rev + g_plugin_returns
 	case .Files:   return sync.atomic_load(&inst.running.files_rev)
 	}
 	return

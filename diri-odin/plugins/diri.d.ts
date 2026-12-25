@@ -228,7 +228,7 @@ declare const diri: {
    * Runs `fn` when something changed, and gives back a function that stops it. Read what you need again in it.
    * "threads", "events", "notes", "schedules" and "git" need the permission that reads them.
    * "files": something changed in a folder it may read, "fs:read:~/…". "project": the tab is in another project.
-   * "shown": the tab came into view.
+   * "shown": the tab came into view, or the person came back to Diri with it open.
    */
   on(name: "threads" | "events" | "notes" | "schedules" | "git" | "files" | "project" | "shown", fn: () => void): () => void;
 

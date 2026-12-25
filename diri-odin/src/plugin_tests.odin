@@ -806,6 +806,8 @@ test_plugin_that_hangs_leaves_the_window_alone :: proc(t: ^testing.T) {
 	settle(&b, 600)
 	_ = plugin_open_tab(&g_app, "event", 0)
 	testing.expect(t, frames_until(&b, inst, proc(inst: ^Plugin_Instance) -> bool {return side(inst) == "seen 1"}), side(inst))
+	g_plugin_returns += 1 // back from another app
+	testing.expect(t, frames_until(&b, inst, proc(inst: ^Plugin_Instance) -> bool {return side(inst) == "seen 2"}), side(inst))
 	testing.expect(t, !stopped(inst))
 }
 
