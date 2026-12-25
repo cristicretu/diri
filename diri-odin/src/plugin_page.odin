@@ -734,7 +734,15 @@ plugin_cmd_append :: proc(query: string, out: ^[48]Cmd_Entry, n_in: int) -> int 
 	return n
 }
 
-plugin_cmd_execute :: proc(app: ^App_State, entry: Cmd_Entry) {
+// `beside`: in a split with what is open now (⇧Return).
+plugin_cmd_execute :: proc(app: ^App_State, entry: Cmd_Entry, beside: bool) {
 	if entry.search_idx < 0 || entry.search_idx >= len(g_plugin_set.entries) do return
-	_ = plugin_open_tab(app, g_plugin_set.entries[entry.search_idx].id)
+	now := app.active_agent >= 0 && app.active_agent < app.agent_count ? strings.clone(agent_id(&app.agents[app.active_agent]), context.temp_allocator) : ""
+	idx := plugin_open_tab(app, g_plugin_set.entries[entry.search_idx].id)
+	if !beside || idx < 0 || len(now) == 0 do return
+	other := find_agent_idx_by_id(app, now) // opening it moved the rows
+	if si, _ := find_split_for_agent(app, idx); si >= 0 {
+		if at, _ := find_split_for_agent(app, other); at == si do return // they are together already
+	}
+	_ = split_put(app, idx, other, .Right)
 }

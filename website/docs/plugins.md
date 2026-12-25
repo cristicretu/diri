@@ -9,7 +9,7 @@
 
 ![A chat about the import screen beside Git graph, with two branches and a merge](shot:plugin-tab)
 
-To open one, press <kbd>⌘</kbd><kbd>K</kbd> and type its name, or click it in **Settings › Plugins**. A plugin's tab is like any other: you can split it, move it and find it again after a restart. It shows the project it is in, or the project of the chat beside it.
+To open one, press <kbd>⌘</kbd><kbd>K</kbd> and type its name, or click it in **Settings › Plugins**. <kbd>⇧</kbd><kbd>Return</kbd> in <kbd>⌘</kbd><kbd>K</kbd> puts it beside the chat you are in. A plugin's tab is like any other: you can split it, move it and find it again after a restart. It shows the project it is in, or the project of the chat beside it.
 
 ## Add a plugin
 

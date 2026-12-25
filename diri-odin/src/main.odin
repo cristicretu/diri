@@ -3480,7 +3480,7 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 	case .Schedule:
 		sched_cmd_execute(app, entry)
 	case .Plugin:
-		plugin_cmd_execute(app, entry)
+		plugin_cmd_execute(app, entry, open_in_split)
 	case .Show_Canvas:
 		canvas_request(.Remembered) // canvas.odin
 	case .Canvas_Action:

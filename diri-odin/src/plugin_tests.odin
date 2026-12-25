@@ -879,6 +879,20 @@ test_plugin_clicks_and_typing :: proc(t: ^testing.T) {
 	select_agent(&g_app, plugin_find_agent_by_plugin_id(&g_app, "clicks")) // out of view it says nothing new
 	has(&b, t, inst, `"first":"opened"`)
 	has(&b, t, inst, `"second":"this only works right after a click in the plugin"`)
+
+	// ⇧Return in ⌘K puts it beside the chat, once.
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "th-2"))
+	found: [48]Cmd_Entry
+	n := plugin_cmd_append("clicks", &found, 0)
+	if !testing.expect_value(t, n, 1) do return
+	for _ in 0 ..< 2 {
+		execute_command(&g_app, found[0], {}, {}, true)
+		settle(&b, 50)
+		si, _ := find_split_for_agent(&g_app, plugin_find_agent_by_plugin_id(&g_app, "clicks"))
+		beside, _ := find_split_for_agent(&g_app, find_agent_idx_by_id(&g_app, "th-2"))
+		testing.expect(t, si >= 0 && si == beside && g_app.splits[si].pane_count == 2, "they share a split")
+		testing.expect(t, inst.visible)
+	}
 }
 
 @(private = "file")
