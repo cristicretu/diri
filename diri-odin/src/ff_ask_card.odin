@@ -85,6 +85,7 @@ FF_Ask_Hit :: struct {
 	card_r:           Rect,
 	list_r:           Rect, // the options' window: what is scrolled out of it is not there to click
 	opt_r:            [FF_ASK_MAX_OPTS]Rect,
+	chip_r:           [FF_ASK_MAX_OPTS]Rect, // each row's number
 	opt_n:            int,
 	preview_toggle_r: Rect,
 	dismiss_r:        Rect,
@@ -672,6 +673,7 @@ draw_ff_ask_card :: proc(
 			chip_x := row.x + row.w - ff_ask_chip_pad(o, stacked) - slot
 			chip_cy := row.y + row.h * 0.5
 			chip_r := Rect{chip_x, chip_cy - slot * 0.5, slot, slot}
+			hit.chip_r[i] = chip_r
 
 			// Option text body.
 			tx := row.x + text_pad_l

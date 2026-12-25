@@ -7718,6 +7718,7 @@ app_frame :: proc "c" (
 				ask_below := (ask_ap_h > 0 ? ask_ap_h + 8.0 : 0.0)
 				tp_q0 := dl.count
 				if draw_ask_card(&dl, &g_app, comp_r, ask_below, &th, mx, my, blocked, dt) do anim = true // ask_ui.odin
+				anim |= phone_hand_card_draw(&dl, active_live.id, g_perm_ui.card_hit.card_r.w > 0 || g_ask_ui.hit.card_r.w > 0, &th, dt) // phone_hand.odin
 				turn_pages_pick(active_live.id) // a split drew every chat's
 				turn_pages_draw_flight(&dl, tp_q0, &th) // turn_pages.odin
 				stack := ask_below + ask_dock_pad(&g_app, comp_r.w)
@@ -8635,6 +8636,7 @@ app_frame :: proc "c" (
 	}
 	anim |= wave_playing() // wave.odin
 	anim |= goal_beam_take_anim() // goal_beam.odin: the "/goal" beam spins or fades
+	anim |= phone_hand_frame_end(&g_app, dt) // phone_hand.odin
 	anim |= breath_frame_end(g_app.elapsed_sec) // approval_breath.odin: the next breath, at 15 Hz
 	anim |= state_edge_frame_end() // state_edge.odin: a finishing run, or the next step of the working dots
 	if layout_store_tick(&g_app) do diri_os_request_render_after(f64(max(0, LAYOUT_SAVE_INTERVAL - (g_app.elapsed_sec - g_app.layout_store.last_write))) * 1000.0 + 1.0) // debounced layout.json save: one later frame writes it
@@ -9333,6 +9335,9 @@ main :: proc() {
 		when ODIN_OS == .Darwin {
 			if os.args[i] == "--render-christmas" && i + 1 < len(os.args) { // christmas_render.odin
 				os.exit(christmas_render_main(os.args[i + 1:]))
+			}
+			if os.args[i] == "--render-phone-hand" && i + 1 < len(os.args) { // phone_hand_render.odin
+				os.exit(phone_hand_render_main(os.args[i + 1:]))
 			}
 			if os.args[i] == "--render-home-send" && i + 1 < len(os.args) { // home_send_render.odin
 				os.exit(home_send_render_main(os.args[i + 1:]))

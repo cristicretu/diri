@@ -215,7 +215,9 @@ draw_approval_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_
 	w := max(160.0, comp_r.w)
 	h := ff_ask_card_height(&spec, w)
 	r := Rect{comp_r.x, comp_r.y - below_h - 8.0 - h, w, h}
+	q0 := dl.count
 	u.card_hit, anim = draw_ff_ask_card(dl, r, &spec, &u.card_anim, th, mx, my, blocked, dt, 70)
+	phone_hand_card_rec(dl, .Approval, live.id, a.id, q0) // phone_hand.odin
 	return h + 8.0, anim
 }
 
