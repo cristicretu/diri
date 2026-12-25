@@ -243,6 +243,17 @@ chat_images_arrived :: proc(app: ^App_State, live: ^Store_Thread, cl: ^Chat_Lay,
 
 // Once a frame, before the chat is drawn: its height if that is out of date, then its offset. `follow`:
 // it shows its end. `hold`: something else is moving it.
+// Captures the active turn_pages slot and height right before `turn_pages_sync`, so
+// `chat_follow_sync_live_h` skips `measure_chat_message` on steady frames where nothing changed.
+chat_follow_tp_before :: proc(live: ^Store_Thread) -> (mi: int, h: f32) {
+	if live == nil do return -1, 0
+	turn_pages_pick(live.id)
+	n := len(live.messages)
+	if turn_pages_on(live, n) do return n, turn_pages_h()
+	if n > 0 && turn_pages_on(live, n - 1) do return n - 1, turn_pages_h()
+	return -1, 0
+}
+
 // Keeps `sa.content_h` in sync with the live reply's height delta before `chat_place` runs, so
 // new streaming lines and `turn_pages` growth land in place on the same frame instead of lagging
 // one frame behind `chat_follow_frame`. Adjusts by delta from the last drawn height so trailing
@@ -252,8 +263,8 @@ chat_follow_sync_live_h :: proc(
 	cl: ^Chat_Lay,
 	sa: ^Scroll_Area,
 	th: ^Theme,
-	tp_pend_before: f32,
-	has_tp_pend_before: bool,
+	tp_mi_before: int,
+	tp_h_before: f32,
 	daemon_synced: bool,
 ) {
 	if live == nil || sa.content_h <= 1.0 do return
@@ -261,8 +272,8 @@ chat_follow_sync_live_h :: proc(
 	if string(c.thread_id_buf[:c.thread_id_len]) != live.id || c.laid_w != cl.w || c.laid_inset != cl.reply_inset || c.laid_sm != cl.sm do return
 	n := len(live.messages)
 	if turn_pages_on(live, n) {
-		if has_tp_pend_before {
-			if dh := turn_pages_h() - tp_pend_before; abs(dh) > 0.01 {
+		if tp_mi_before == n {
+			if dh := turn_pages_h() - tp_h_before; abs(dh) > 0.01 {
 				sa.content_h = max(0.0, sa.content_h + dh)
 			}
 		}
@@ -273,7 +284,10 @@ chat_follow_sync_live_h :: proc(
 	if last_mi >= len(c.entries) do return
 	prev_h := c.entries[last_mi].total_h
 	if prev_h <= 0 do return
-	if !daemon_synced && !turn_pages_on(live, last_mi) && !turn_pages_done_bound(live, last_mi) do return
+	paged := turn_pages_on(live, last_mi)
+	tp_changed := paged && (tp_mi_before != last_mi || abs(turn_pages_h() - tp_h_before) > 0.01)
+	done_settling := turn_pages_done_bound(live, last_mi) && (tp_mi_before == last_mi || turn_pages_moving())
+	if !daemon_synced && !tp_changed && !done_settling do return
 	now_h, _ := measure_chat_message(live, last_mi, cl.w, cl.sm, th, cl.reply_inset, group_live_idx(live))
 	if dh := now_h - prev_h; abs(dh) > 0.01 {
 		sa.content_h = max(0.0, sa.content_h + dh)
