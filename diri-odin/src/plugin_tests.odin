@@ -416,6 +416,24 @@ test_plugin_manifest :: proc(t: ^testing.T) {
 	testing.expect(t, plugin_perm_has(&m2.perms, `server:local=npx "-y thing"`), "space-containing arg should be quoted")
 }
 
+// A plugin's program gets the desktop it opens windows on, and nothing else of Diri's.
+@(test)
+test_plugin_program_environment :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return // there is no program that only prints it
+	sync.guard(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	names := [?]string{"XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "DIRI_TEST_API_KEY"}
+	for k in names {
+		was, had := os.lookup_env(k, context.temp_allocator)
+		os.set_env(k, "/tmp/plugin-env")
+		defer if had do os.set_env(k, was)
+		else do os.unset_env(k)
+		out, _, code, ok := plugin_run({"env"}, "", 20 * time.Second)
+		testing.expect(t, ok && code == 0)
+		testing.expectf(t, strings.contains(out, fmt.tprintf("%s=/tmp/plugin-env\n", k)) == (k != "DIRI_TEST_API_KEY"), "%s: %s", k, out)
+	}
+}
+
 // ── Adding and allowing ──────────────────────────────────────────────────────
 
 @(test)
@@ -539,10 +557,12 @@ API_JS :: `
 			setTimeout(() => (order += "a"), 0);
 			setTimeout(() => (order += "b"), 10);
 			clearTimeout(setTimeout(() => (order += "X"), 5));
-			const every = setInterval(() => (order += "."), 12);
 			await wait(45);
-			clearInterval(every);
-			out.timers = order.replace(/\./g, "") + (order.includes("..") || order.split(".").length > 2);
+			out.timers = order;
+			let ticks = 0;
+			await new Promise((r) => { const every = setInterval(() => { if (++ticks === 3) { clearInterval(every); r(); } }, 12); });
+			await wait(40);
+			out.ticks = ticks;
 			const t0 = performance.now();
 			await new Promise((r) => requestAnimationFrame(r));
 			out.frame = performance.now() - t0 < 2000;
@@ -572,7 +592,7 @@ test_plugin_api :: proc(t: ^testing.T) {
 	_, detail := plugin_proc_stopped(inst.running)
 	testing.expect_value(t, detail, "")
 	testing.expect(t, !strings.contains(got, "ALLOWED"), got)
-	for want in ([]string{`"exec":"no-such-program-here isn't installed"`, `"import":"no"`, `"globals":""`, `"stored":"{\"n\":[1,2,\"three\"]}"`, `"missing":null`, `"timers":"abctrue"`, `"frame":true`, `"width":true`, `"said":"git.log needs the git:read permission in manifest.json"`, `"where":true`}) {
+	for want in ([]string{`"exec":"no-such-program-here isn't installed"`, `"import":"no"`, `"globals":""`, `"stored":"{\"n\":[1,2,\"three\"]}"`, `"missing":null`, `"timers":"abc"`, `"ticks":3`, `"frame":true`, `"width":true`, `"said":"git.log needs the git:read permission in manifest.json"`, `"where":true`}) {
 		testing.expectf(t, strings.contains(got, want), "%s is not in %s", want, got)
 	}
 	zone := fmt.tprintf(`"zone":%d,`, -limits_utc_offset(1782864000) / 60)
@@ -695,8 +715,7 @@ test_plugin_reads_a_folder :: proc(t: ^testing.T) {
 	settle(&b, 500)
 	snap(&b, "folder-picture-open")
 	frame(&b, Event{kind = .Key_Down, key = .Escape})
-	settle(&b, 700)
-	testing.expect(t, !zoom_is_active(), "and closes")
+	testing.expect(t, frames_until(&b, inst, proc(_: ^Plugin_Instance) -> bool {return !zoom_is_active()}), "and closes")
 
 	// The chat gets the pictures, by where they are.
 	peer := ac_connect(&g_app.client)

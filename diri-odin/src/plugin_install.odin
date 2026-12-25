@@ -551,7 +551,10 @@ plugin_run :: proc(argv: []string, cwd: string, timeout: time.Duration) -> (out,
 	env := make([dynamic]string, 0, 24, context.temp_allocator)
 	for k in ([?]string{
 		"HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "XDG_CONFIG_HOME", "SYSTEMROOT", "WINDIR", "USERPROFILE",
-		"HOMEDRIVE", "HOMEPATH", "PATHEXT", "COMSPEC", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
+		"HOMEDRIVE", "HOMEPATH", "PATHEXT", "COMSPEC", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "SYSTEMDRIVE", "PROGRAMFILES",
+		// The desktop a program opens its windows on, and finds its own running app through.
+		"DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP",
+		"XDG_SESSION_TYPE", "XDG_DATA_DIRS", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
 	}) {
 		if v, has := os.lookup_env(k, context.temp_allocator); has && len(v) > 0 do append(&env, fmt.tprintf("%s=%s", k, v))
 	}
