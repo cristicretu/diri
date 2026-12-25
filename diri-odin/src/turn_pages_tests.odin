@@ -2000,3 +2000,116 @@ tt_pick_edge_cases :: proc(t: ^testing.T) {
 	short_frame(Event{kind = .Mouse_Move, x = 40, y = 300})
 	short_settle(20)
 }
+
+// Regression: while following a live turn in a scrollable chat, step transitions (concurrent running
+// commands finishing into a short step while the logo spins) must never shrink the floor and bounce
+// the chat text above it, and new wrapped lines of streaming text in TP_TEXT must expand the card
+// and update scroll offset on the same frame without 1-frame autoscroll lag.
+@(test)
+test_turn_pages_live_stream_and_steps_do_not_stutter :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/turn-pages-steady-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	g_sc.png = ""
+	os.set_env("HOME", home)
+	diri_os_wake_owner_only(true)
+	defer {
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(g_app.ui_view.entries)
+		g_app.ui_view = {}
+		g_app.beh.overlay_count = 0
+		composer_blur_frame_begin()
+		g_app.dark_mode = true
+	}
+	if !testing.expect(t, diri_os_headless_init(1.0, 1.0), "headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	acp_test_pin_none()
+	defer acp_test_unlock_dirs()
+	if !sc_reset(t, home) do return
+	tool_details_clear_thread("s-a")
+	g_frame_now = diri_os_frame_time()
+	g_frame_test_dt = 1.0 / 60
+	g_marks_still, g_marks_still_fixed = false, true
+	was_sm := g_stream_mask_tested
+	g_stream_mask_tested = true
+	defer {
+		g_stream_mask_tested = was_sm
+		g_marks_still_fixed = false
+		g_frame_test_dt = 0
+		g_app.clock_start_s = diri_os_media_time() - g_app.elapsed_sec
+	}
+
+	// Fill prior turns so the chat is well past one viewport and scrolls at the bottom.
+	for i in 0 ..< 5 {
+		tt_begin(fmt.tprintf("Prior question %d about rendering stability.", i))
+		tt_reply(5)
+		tt_say("Here is a multi-line prior answer that gives the chat enough height to scroll while following the live reply at the bottom.\n\nSecond paragraph of the prior reply.")
+		tt_finish(3)
+	}
+	sc_settle(30)
+	testing.expect(t, g_app.chat_scroll.offset > 50, "chat scrolls before live turn")
+
+	// 1. Live turn with concurrent running steps finishing into a short TP_FOOT_H step.
+	tt_begin("Check the build and explain.")
+	tt_reply(1)
+	sc_settle(5)
+	prev_off := g_app.chat_scroll.offset
+	backs := 0
+	check_no_back :: proc(prev_off: ^f32, backs: ^int) {
+		sc_frame()
+		if g_app.chat_scroll.offset < prev_off^ - 0.5 do backs^ += 1
+		prev_off^ = g_app.chat_scroll.offset
+	}
+
+	c1 := tt_step("Run unit tests", .Command, .Running, {tool_name = "Bash", command = "odin test src"}, 2000)
+	for _ in 0 ..< 4 do check_no_back(&prev_off, &backs)
+	c2 := tt_step("Check lint", .Command, .Running, {tool_name = "Bash", command = "./scripts/check.sh"}, 1000)
+	for _ in 0 ..< 8 do check_no_back(&prev_off, &backs)
+	c3 := tt_step("Read src/main.odin", .Read, .Running, {tool_name = "Read", file_path = "/w/src/main.odin"})
+	tt_end(c3, .Done, TT_FILE, 40)
+	for _ in 0 ..< 10 do check_no_back(&prev_off, &backs)
+	tt_end(c1, .Done, "ok", 2200)
+	tt_end(c2, .Done, "ok", 1400)
+	// Follow immediately with a short empty-body step (TP_FOOT_H) while the logo is still spinning.
+	pic := tt_step("Read shot.png", .Read, .Running, {tool_name = "Read", file_path = "/w/shot.png"})
+	tt_end(pic, .Done, "", 40)
+	for _ in 0 ..< 45 do check_no_back(&prev_off, &backs)
+	testing.expectf(t, backs == 0, "step transitions during live turn bounced scroll backwards %d times", backs)
+
+	// 2. Streaming text across multiple wrapped lines into TP_TEXT: card expands immediately and
+	// scroll offset + rendered text position stay pinned on the same frame (no 1-frame lag).
+	tt_say("Starting the live streamed answer.")
+	sc_settle(40)
+	prev_off = g_app.chat_scroll.offset
+	lag_frames := 0
+	clipped_frames := 0
+	for k in 0 ..< 8 {
+		tt_say(fmt.tprintf("\n\nParagraph %d adds enough words to wrap onto a brand new line inside the live text page while following the end of the chat.", k))
+		sc_frame()
+		if g_app.chat_scroll.offset < prev_off - 0.5 do backs += 1
+		if turn_pages_test_front_h() + 0.5 < turn_pages_test_text_h() + 2 * TP_TEXT_Y do clipped_frames += 1
+		at1 := tt_text_at("Starting")
+		off_after := g_app.chat_scroll.offset
+		// A second frame with no new text must not jump either scroll offset or the already-drawn text.
+		sc_frame()
+		at2 := tt_text_at("Starting")
+		if abs(g_app.chat_scroll.offset - off_after) > 0.5 || (at1.y > 0 && at2.y > 0 && abs(at2.y - at1.y) > 0.6) {
+			lag_frames += 1
+		}
+		prev_off = g_app.chat_scroll.offset
+	}
+	testing.expectf(t, clipped_frames == 0, "TP_TEXT card lagged behind wrapped text on %d frames", clipped_frames)
+	testing.expectf(t, lag_frames == 0, "autoscroll lagged 1 frame behind streaming text on %d paragraphs", lag_frames)
+	testing.expectf(t, backs == 0, "streaming text bounced scroll backwards %d times", backs)
+}

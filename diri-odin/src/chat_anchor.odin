@@ -243,6 +243,44 @@ chat_images_arrived :: proc(app: ^App_State, live: ^Store_Thread, cl: ^Chat_Lay,
 
 // Once a frame, before the chat is drawn: its height if that is out of date, then its offset. `follow`:
 // it shows its end. `hold`: something else is moving it.
+// Keeps `sa.content_h` in sync with the live reply's height delta before `chat_place` runs, so
+// new streaming lines and `turn_pages` growth land in place on the same frame instead of lagging
+// one frame behind `chat_follow_frame`. Adjusts by delta from the last drawn height so trailing
+// banners/cards outside `measure_chat_message` never bounce.
+chat_follow_sync_live_h :: proc(
+	live: ^Store_Thread,
+	cl: ^Chat_Lay,
+	sa: ^Scroll_Area,
+	th: ^Theme,
+	tp_pend_before: f32,
+	has_tp_pend_before: bool,
+	daemon_synced: bool,
+) {
+	if live == nil || sa.content_h <= 1.0 do return
+	c := cl.cache
+	if string(c.thread_id_buf[:c.thread_id_len]) != live.id || c.laid_w != cl.w || c.laid_inset != cl.reply_inset || c.laid_sm != cl.sm do return
+	n := len(live.messages)
+	if turn_pages_on(live, n) {
+		if has_tp_pend_before {
+			if dh := turn_pages_h() - tp_pend_before; abs(dh) > 0.01 {
+				sa.content_h = max(0.0, sa.content_h + dh)
+			}
+		}
+		return
+	}
+	if n == 0 do return
+	last_mi := n - 1
+	if last_mi >= len(c.entries) do return
+	prev_h := c.entries[last_mi].total_h
+	if prev_h <= 0 do return
+	if !daemon_synced && !turn_pages_on(live, last_mi) && !turn_pages_done_bound(live, last_mi) do return
+	now_h, _ := measure_chat_message(live, last_mi, cl.w, cl.sm, th, cl.reply_inset, group_live_idx(live))
+	if dh := now_h - prev_h; abs(dh) > 0.01 {
+		sa.content_h = max(0.0, sa.content_h + dh)
+		c.entries[last_mi].total_h = now_h
+	}
+}
+
 chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^Chat_Lay, sa: ^Scroll_Area, sel: ^Words_Selection, vp_h: f32, th: ^Theme, follow, hold, measure: bool) {
 	c := cl.cache
 	if live != nil {

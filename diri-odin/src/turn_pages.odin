@@ -150,6 +150,7 @@ Tp :: struct {
 	calm:         f32, // 1: the pile is away (waiting, finished)
 	leaf_t:       f32,
 	floor_h:      f32,
+	floor_hold:   bool, // true while wide/pinned or still settling down from it: don't latch expanded height
 	room:         f32,
 	// On screen, last drawn
 	pile_r:       Rect,
@@ -366,7 +367,7 @@ tp_bind :: proc(live: ^Store_Thread, mi: int) {
 	g.wide_want = false
 	g.rows, g.rows_y, g.held, g.shown, g.newest = 0, 0, 0, 0, -1
 	g.pin, g.leaf, g.leaf_key, g.wide, g.inside = -1, false, false, false, false
-	g.full_y, g.leaf_t, g.floor_h, g.text_len, g.text_h = 0, 0, 0, 0, 0
+	g.full_y, g.leaf_t, g.floor_h, g.floor_hold, g.text_len, g.text_h = 0, 0, 0, false, 0, 0
 	g.fly, g.was_waiting = -1, false
 	g.proof_key, g.proof_t, g.proof_on = -1, 0, false
 	g.angle, g.dip, g.ev_sig = {}, 0, 0
@@ -475,6 +476,7 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 		_ = daemon_client_turn_resume_now(&app.client, live.id)
 	}
 
+	prev_front_key := !fresh && g.front >= 0 && g.front < len(g.pages) ? g.pages[g.front].key : -1
 	if len(text) != g.text_len do g.text_len, g.text_at = len(text), g_frame_now
 	if phase != .Done || g.leaf || was != .Done do tp_build(live, m, text, app)
 	if phase != .Done {
@@ -601,10 +603,20 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 	}
 	if calm do y = 0
 	if fresh do g.h, g.tail, g.calm = want_h, y, calm ? 1 : 0
+	// While live text is already the front page, expand immediately on a new wrapped line so
+	// `tp_box.clip` never half-clips the line or falsely trips `tail_hidden` in `stream_soft_mask`.
+	if prev_front_key == TP_TEXT && front >= 0 && g.pages[front].key == TP_TEXT && want_h > g.h {
+		g.h = want_h
+	}
 	tp_ease(&g.h, want_h)
 	tp_ease(&g.tail, y)
 	tp_ease(&g.calm, calm ? 1 : 0, 0.065, 0.01)
 	tp_ease(&g.leaf_t, over && g.leaf ? 1 : 0, 0.055, 0.01)
+	if g.wide || g.pin >= 0 {
+		g.floor_hold = true
+	} else if g.floor_hold && g.h == want_h && g.tail == y {
+		g.floor_hold = false
+	}
 
 	tp_fly_step(app, live, was, fresh)
 	tp_logo_step(app, live, m, was)
@@ -1083,13 +1095,19 @@ turn_pages_h :: proc() -> f32 {
 // chat, so nothing they read moves. `after`: something else is drawn below it.
 turn_pages_floor :: proc(app: ^App_State, live: ^Store_Thread, mi: int, total: f32) -> f32 {
 	if !tp_is_bound(live, mi) || g.phase == .Off do return total
+	if g.phase == .Done && g.leaf_t == 0 && mi < len(live.messages) && len(live.messages[mi].steps) == 0 && !turn_pages_head_only(&live.messages[mi]) {
+		return total
+	}
 	if len(live.last_error) > 0 || limit_banner_h(live) > 0 || turn_resume_banner_shown(live) || len(live.setup_cards) > 0 {
 		g.floor_h = 0
 		return total
 	}
 	pile := TP_TOP + (g.leaf_t > 0 ? max(TP_PAGE_H, g.h) : TP_PAGE_H) + 3 * TP_EDGE + 24 + 14
-	if g.phase != .Done && g.pin < 0 && !g.wide && !g.moving do g.floor_h = max(g.floor_h, total)
-	want := min(g.floor_h, max(pile, total + 40)) // a long text that became a page, or a short answer after one, leaves no hole
+	if g.phase != .Done && g.pin < 0 && !g.wide && !g.floor_hold do g.floor_h = max(g.floor_h, total)
+	// While the turn is live, hold the height across step transitions (including concurrent running
+	// rows) so text above the card never bounces; once finished, clamp so a short answer leaves no hole.
+	cap_h := g.phase == .Done ? max(pile, total + 40) : max(pile + 4 * TP_FOOT_H, total + 40)
+	want := min(g.floor_h, cap_h)
 	if g.leaf_t > 0 do want = max(want, pile)
 	return max(total, want)
 }
@@ -2210,6 +2228,7 @@ turn_open_event :: proc(app: ^App_State, live: ^Store_Thread, ev, cev: Event, vp
 turn_pages_test_pile :: proc() -> Rect {return g.pile_r}
 turn_pages_test_more :: proc() -> Rect {return g.more_r}
 turn_pages_test_front_h :: proc() -> f32 {return g.h}
+turn_pages_test_text_h :: proc() -> f32 {return g.text_h}
 turn_pages_test_front :: proc() -> int {return g.front >= 0 && g.front < len(g.pages) ? g.pages[g.front].key : -1}
 turn_pages_test_rows :: proc() -> []Tp_Hit {return g.hit_n > 1 ? g.hits[1:g.hit_n] : nil} // under the front page, as last drawn
 turn_pages_test_scrolled :: proc() -> f32 {return g.full_y}
