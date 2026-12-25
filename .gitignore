@@ -14,3 +14,6 @@ ios/build/
 
 # Python bytecode, written whenever a script is run.
 __pycache__/
+
+# Nix build output.
+/result
