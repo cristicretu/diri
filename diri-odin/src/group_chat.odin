@@ -542,7 +542,7 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 			group_idx  = gidx,
 			title      = clean_provisional_title(prompt, context.allocator),
 			cwd        = strings.clone(req_cwd),
-			model_id   = strings.clone(len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID),
+			model_id   = strings.clone(len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : model_default_id()),
 			updated_at = diri_now_unix(),
 		}
 		remote_chat_thread_target(&new_pth, obj, nil)

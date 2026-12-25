@@ -36,7 +36,7 @@ Model_Spec :: struct {
 	more:           bool, // under "More models" in the pickers (model_catalog.odin)
 }
 
-DEFAULT_MODEL_ID :: "claude-haiku-4-5"
+DEFAULT_MODEL_ID :: CLAUDE_DEFAULT_MODEL_ID
 
 // The model catalog (real models reported by the installed CLIs) lives in model_catalog.odin.
 
@@ -467,7 +467,7 @@ store_prefs_default :: proc() -> Store_Prefs {
 		alerts_on            = true,
 		sounds_on            = true,
 		auto_resume_turns    = true,
-		default_model        = strings.clone(DEFAULT_MODEL_ID),
+		default_model        = strings.clone(model_default_id()),
 	}
 }
 
@@ -698,7 +698,7 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	strings.write_string(sb, p.auto_speak ? "true" : "false")
 	fmt.sbprintf(sb, ",\"followup_mode\":%d", int(p.followup_mode))
 	strings.write_string(sb, ",\"default_model\":")
-	json_write_str(sb, len(p.default_model) > 0 ? p.default_model : DEFAULT_MODEL_ID)
+	json_write_str(sb, len(p.default_model) > 0 ? p.default_model : model_default_id())
 	if len(p.last_active_thread_id) > 0 {
 		strings.write_string(sb, ",\"last_active_thread_id\":")
 		json_write_str(sb, p.last_active_thread_id)
@@ -840,7 +840,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		strings.write_string(sb, ",\"cwd\":")
 		json_write_str(sb, t.cwd)
 		strings.write_string(sb, ",\"model_id\":")
-		json_write_str(sb, len(t.model_id) > 0 ? t.model_id : DEFAULT_MODEL_ID)
+		json_write_str(sb, len(t.model_id) > 0 ? t.model_id : model_default_id())
 		if len(t.efforts) > 0 {
 			strings.write_string(sb, ",\"efforts\":")
 			json_write_str(sb, t.efforts)
@@ -1292,7 +1292,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						group_idx     = json_obj_int(tobj, "group_idx", 0),
 						title         = strings.clone(json_obj_str(tobj, "title", "")),
 						cwd           = strings.clone(json_obj_str(tobj, "cwd", "")),
-						model_id      = strings.clone(json_obj_str(tobj, "model_id", DEFAULT_MODEL_ID)),
+						model_id      = strings.clone(json_obj_str(tobj, "model_id", model_default_id())),
 						efforts       = strings.clone(json_obj_str(tobj, "efforts", "")),
 						extra_args    = strings.clone(json_obj_str(tobj, "extra_args", "")),
 						last_provider = provider_parse(json_obj_str(tobj, "last_provider", "")),
@@ -2333,7 +2333,7 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 	sjp_ws(p)
 	if p.pos < len(p.data) && p.data[p.pos] == '}' {
 		p.pos += 1
-		th.model_id = strings.clone(DEFAULT_MODEL_ID)
+		th.model_id = strings.clone(model_default_id())
 		return true
 	}
 	for {
@@ -2858,7 +2858,7 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		}
 		if p.data[p.pos] == '}' {
 			p.pos += 1
-			if !has_model_id do th.model_id = strings.clone(DEFAULT_MODEL_ID)
+			if !has_model_id do th.model_id = strings.clone(model_default_id())
 			if has_msg_all do th.wire = Thread_Wire{tailed = true, from = wire_from, prefix = wire_prefix, all = wire_all}
 			return true
 		}
