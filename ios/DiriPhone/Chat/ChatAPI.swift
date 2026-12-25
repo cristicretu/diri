@@ -169,7 +169,6 @@ enum ApprovalDecision: String, Sendable { case allow, always, deny }
 enum SendMode: String, Codable, Hashable, Sendable {
     case queue
     case steer
-    case forceSteer = "force_steer"
 }
 
 struct SessionFileItem: Codable, Hashable, Identifiable, Sendable {
@@ -264,8 +263,7 @@ extension DiriClient {
     }
 
     /// With `sendOnce` the Mac delivers each id once, so a lost reply can be
-    /// retried safely. `mode` steers into the running turn, force-steers by
-    /// stopping it first, or queues behind it.
+    /// retried safely. `mode` steers into the running turn or queues behind it.
     func sendMessage(
         _ text: String,
         to sessionID: String,
@@ -287,10 +285,8 @@ extension DiriClient {
         _ = try await send(try request("/api/session/\(escape(sessionID))/unqueue", method: "POST", body: ["messageId": messageID]))
     }
 
-    func steerQueued(_ messageID: String, force: Bool = false, sessionID: String) async throws {
-        var body: [String: Any] = ["messageId": messageID]
-        if force { body["force"] = true }
-        _ = try await send(try request("/api/session/\(escape(sessionID))/steer", method: "POST", body: body))
+    func steerQueued(_ messageID: String, sessionID: String) async throws {
+        _ = try await send(try request("/api/session/\(escape(sessionID))/steer", method: "POST", body: ["messageId": messageID]))
     }
 
     func editQueued(_ messageID: String, text: String, sessionID: String) async throws {

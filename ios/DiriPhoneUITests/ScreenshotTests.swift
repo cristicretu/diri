@@ -238,7 +238,7 @@ final class ScreenshotTests: XCTestCase {
     }
 
     func testCaptureSteerAndMediaPreview() throws {
-        // 1. Working session with queued message + Steer / Force steer split pill in composer.
+        // 1. Working session with queued message + desktop-matched Queue / Steer controls.
         var app = launch("s_search")
         settle(1.2)
         let continuePrompt = app.buttons["Continue"].firstMatch
@@ -248,6 +248,14 @@ final class ScreenshotTests: XCTestCase {
         }
         save("steer-queued-row")
 
+        // Tap Steer on the queued message -> solid "Steering next" bubble (matches desktop).
+        let steerQueuedBtn = app.any("turn-action-primary")
+        XCTAssertTrue(steerQueuedBtn.waitForExistence(timeout: 3))
+        steerQueuedBtn.tap()
+        settle(0.8)
+        save("steer-queued-next")
+
+        // Type a follow-up in the composer -> clean Queue / Steer / Stop controls.
         let composerField = app.any("composer-field")
         XCTAssertTrue(composerField.waitForExistence(timeout: 3))
         composerField.tap()
@@ -256,12 +264,6 @@ final class ScreenshotTests: XCTestCase {
         composerField.typeText("Skip benchmarks and run unit tests")
         settle(0.6)
         save("steer-composer")
-
-        let steerMenu = app.any("composer-steer-menu")
-        XCTAssertTrue(steerMenu.waitForExistence(timeout: 3))
-        steerMenu.tap()
-        settle(0.7)
-        save("steer-force-menu")
         app.terminate()
 
         // 2. Inline MP4 video, inline image, clickable .html link & Files tab.
@@ -308,7 +310,7 @@ final class ScreenshotTests: XCTestCase {
 
     private func launch(_ session: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-endpoint", link] + (session.map { ["-session", $0] } ?? [])
+        app.launchArguments = ["-endpoint", link, "-forgetNotes", "-chat.unsent", ""] + (session.map { ["-session", $0] } ?? [])
         app.launch()
         settle(3)
         return app

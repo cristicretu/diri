@@ -16,7 +16,7 @@ import "core:unicode/utf8"
 // The routes. The shapes the shipped app decodes are Diri 1.0's (diri-web/src/api.rs, terminal.rs);
 // everything under "features" in /api/health was added for Odin and older apps never ask for it.
 
-PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","forceSteer","queuedControl","files","chatSpeed"]`
+PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed"]`
 
 phone_body_limit :: proc(r: ^Phone_Request) -> int {
 	if r.method == .Post && r.seg_count == 2 && r.segs[0] == "api" && r.segs[1] == "upload" do return PHONE_UPLOAD_MAX
@@ -713,8 +713,8 @@ send :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, surface: Phone
 		return
 	}
 	mode := json_obj_str(o, "mode", "")
-	if mode != "" && mode != "queue" && mode != "steer" && mode != "force_steer" {
-		phone_error(res, 400, "mode is queue, steer or force_steer")
+	if mode != "" && mode != "queue" && mode != "steer" {
+		phone_error(res, 400, "mode is queue or steer")
 		return
 	}
 	atts, aok := phone_attachment_paths(o)
@@ -1323,7 +1323,7 @@ chat_op :: proc(r: ^Phone_Request, res: ^Phone_Response, id, what: string) {
 		q.op, q.item = .Unqueue, json_obj_str(o, "messageId", "")
 		gone = "already sent"
 	case "steer":
-		q.op, q.item, q.force = .Steer_Queued, json_obj_str(o, "messageId", ""), json_obj_bool(o, "force", false)
+		q.op, q.item = .Steer_Queued, json_obj_str(o, "messageId", "")
 		gone = "already sent"
 	case "edit-queued":
 		q.op, q.item = .Edit_Queued, json_obj_str(o, "messageId", "")

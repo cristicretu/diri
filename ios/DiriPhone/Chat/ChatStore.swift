@@ -27,15 +27,11 @@ final class ChatStore {
         let text: String
         var attachments: [String] = []
         var steer = false
-        var forceSteer: Bool? = nil
         var state: State
         /// Messages here with the same words that are not this one.
         var others: Set<String>? = nil
 
-        var sendMode: SendMode {
-            if forceSteer == true { return .forceSteer }
-            return steer ? .steer : .queue
-        }
+        var sendMode: SendMode { steer ? .steer : .queue }
     }
 
     let sessionID: String
@@ -294,8 +290,7 @@ final class ChatStore {
             id: UUID().uuidString,
             text: text,
             attachments: attachments,
-            steer: mode != .queue,
-            forceSteer: mode == .forceSteer,
+            steer: mode == .steer,
             state: .sending,
             others: same(text)
         )

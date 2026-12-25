@@ -1000,7 +1000,7 @@ test_phone_steer_queued_edit_and_speed :: proc(t: ^testing.T) {
 		for &j in d.jobs do delete(j.thread_id)
 		delete(d.jobs)
 	}
-	stres := phone_test_dispatch("POST", "/api/session/t-st/steer", `{"messageId":"j-q2","force":false}`)
+	stres := phone_test_dispatch("POST", "/api/session/t-st/steer", `{"messageId":"j-q2"}`)
 	defer delete(stres.body)
 	testing.expect_value(t, stres.status, 200)
 	testing.expect(t, d.state.threads[0].queued[0].id == "q-2" && d.state.threads[0].queued[0].steer, "q-2 promoted to Next steer slot")
@@ -1009,7 +1009,7 @@ test_phone_steer_queued_edit_and_speed :: proc(t: ^testing.T) {
 	testing.expect(t, ok)
 	testing.expect(t, strings.contains(page, `"steer":true`), page)
 
-	// 4. Rejects unknown mode on /send; accepts force_steer validation path.
+	// 4. Rejects unknown mode on /send.
 	bad_mode := phone_test_dispatch("POST", "/api/session/t-st/send", `{"text":"hi","mode":"bogus"}`)
 	defer delete(bad_mode.body)
 	testing.expect_value(t, bad_mode.status, 400)

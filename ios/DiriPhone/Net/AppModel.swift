@@ -778,8 +778,8 @@ final class AppModel {
         await refreshOwner(of: id)
     }
 
-    func steerQueued(_ messageID: String, force: Bool = false, sessionID: String) async throws {
-        try await requireClient(sessionID).steerQueued(messageID, force: force, sessionID: sessionID)
+    func steerQueued(_ messageID: String, sessionID: String) async throws {
+        try await requireClient(sessionID).steerQueued(messageID, sessionID: sessionID)
         await refreshOwner(of: sessionID)
     }
 

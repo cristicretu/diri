@@ -16,7 +16,6 @@ final class UserTurn: TurnView, UIContextMenuInteractionDelegate {
         var dim = false
         var dashed = false
         var action: String?
-        var secondaryAction: String?
         var removable = false
 
         var imageAttachments: [ChatMessage.Attachment] {
@@ -30,7 +29,7 @@ final class UserTurn: TurnView, UIContextMenuInteractionDelegate {
     }
 
     private let bubble = BorderedView(), dashLayer = CAShapeLayer(), text = ProseText(), note = UILabel(Odin.font(12), Odin.Ink.muted)
-    private let action = OdinButton(), secondary = OdinButton(), other = OdinButton()
+    private let action = OdinButton(), other = OdinButton()
     /// Holds the pictures, so VoiceOver reads them as one when no words do.
     private let strip = UIView()
     private var pictureButtons: [UIButton] = []
@@ -68,12 +67,11 @@ final class UserTurn: TurnView, UIContextMenuInteractionDelegate {
         addSubview(note)
         note.numberOfLines = 0
         note.textAlignment = .right
-        for button in [action, secondary, other] {
+        for button in [action, other] {
             UserTurn.style(button)
             addSubview(button)
         }
         action.accessibilityIdentifier = "turn-action-primary"
-        secondary.accessibilityIdentifier = "turn-action-secondary"
         other.accessibilityIdentifier = "turn-action-remove"
     }
 
@@ -98,7 +96,7 @@ final class UserTurn: TurnView, UIContextMenuInteractionDelegate {
         return Prose.inline(attributed, size: Odin.body, height: 22)
     }
 
-    func set(_ content: Content, remove: (() -> Void)? = nil, secondary secondaryTap: (() -> Void)? = nil, _ run: (() -> Void)? = nil) {
+    func set(_ content: Content, remove: (() -> Void)? = nil, _ run: (() -> Void)? = nil) {
         if content.text != self.content.text || string.length == 0 || scale != Odin.scale {
             scale = Odin.scale
             string = UserTurn.string(content.text)
@@ -115,10 +113,6 @@ final class UserTurn: TurnView, UIContextMenuInteractionDelegate {
         action.isHidden = content.action == nil
         action.setTitle(content.action, for: .normal)
         action.onTap = run
-        secondary.isHidden = content.secondaryAction == nil
-        secondary.setTitle(content.secondaryAction, for: .normal)
-        secondary.setTitleColor(content.secondaryAction == "Force" ? Odin.Ink.failed : Odin.Ink.text, for: .normal)
-        secondary.onTap = secondaryTap
         other.isHidden = !content.removable
         other.setTitle("Remove", for: .normal)
         other.setTitleColor(Odin.Ink.muted, for: .normal)
@@ -198,7 +192,7 @@ final class UserTurn: TurnView, UIContextMenuInteractionDelegate {
     /// a longer sentence gets lines of its own.
     private static func footer(_ content: Content, _ width: CGFloat) -> (note: CGSize, buttons: [CGFloat], stacked: Bool, height: CGFloat) {
         var buttons: [CGFloat] = []
-        for title in [content.removable ? "Remove" : nil, content.secondaryAction, content.action].compactMap(\.self) {
+        for title in [content.removable ? "Remove" : nil, content.action].compactMap(\.self) {
             let button = measuringButton
             style(button)
             button.setTitle(title, for: .normal)
@@ -281,7 +275,7 @@ final class UserTurn: TurnView, UIContextMenuInteractionDelegate {
             if footer.stacked { y = note.frame.maxY + Odin.pt(5) }
         }
         var x = bounds.width - Odin.pt(4)
-        for (button, width) in zip([other, secondary, action].filter { !$0.isHidden }, footer.buttons) {
+        for (button, width) in zip([other, action].filter { !$0.isHidden }, footer.buttons) {
             button.frame = CGRect(x: x - width, y: y, width: width, height: line)
             x = button.frame.minX - Odin.pt(14)
         }

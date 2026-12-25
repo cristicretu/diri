@@ -207,7 +207,6 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         let working = session?.attention == .working
         let queueHeld = session?.queueHeld == true
         let canQueueCtrl = features.contains("queuedControl")
-        let canForce = features.contains("forceSteer")
         for (index, entry) in entries.enumerated() {
             if entry.message.isUser {
                 let queued = entry.message.isQueued
@@ -220,20 +219,13 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                     dim: queued && !steeringNext,
                     dashed: queued && !steeringNext
                 )
-                var run = Row.Tap.none, secondary = Row.Tap.none, remove = Row.Tap.none
+                var run = Row.Tap.none, remove = Row.Tap.none
                 if queued {
                     content.note = steeringNext ? "Steering next" : queueHeld ? "Held" : "Queued"
                     if canQueueCtrl {
                         if !steeringNext {
                             content.action = queueHeld ? "Send" : "Steer"
-                            run = .steerQueued(entry.message, force: false)
-                            if canForce && working {
-                                content.secondaryAction = "Force"
-                                secondary = .steerQueued(entry.message, force: true)
-                            }
-                        } else if canForce && working {
-                            content.action = "Force steer"
-                            run = .steerQueued(entry.message, force: true)
+                            run = .steerQueued(entry.message)
                         }
                         content.removable = true
                         remove = .unqueue(entry.message)
@@ -243,7 +235,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                     }
                 }
                 let edit: Row.Tap = queued && canQueueCtrl ? .editQueued(entry.message) : .none
-                add(entry.id, .user(content, message: entry.message, run: run, secondary: secondary, remove: remove, edit: edit), spacing: index == 0 ? 0 : 24)
+                add(entry.id, .user(content, message: entry.message, run: run, remove: remove, edit: edit), spacing: index == 0 ? 0 : 24)
             } else {
                 let live = index == lastAgent && working
                 add(entry.id, .agent(entry, live: live, activity: live ? session?.activity : nil, mark: mark), spacing: index == 0 ? 0 : 16)
@@ -269,7 +261,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 content.removable = true
                 (run, remove) = (.resend(item.id), .takeBack(item.id))
             }
-            add(item.id, .user(content, message: nil, run: run, secondary: .none, remove: remove, edit: .none), spacing: 24)
+            add(item.id, .user(content, message: nil, run: run, remove: remove, edit: .none), spacing: 24)
         }
         let grewAbove = !rows.isEmpty && next.first?.id != rows.first?.id && !atEnd
         let before = scroll.contentSize.height - scroll.contentOffset.y
@@ -300,15 +292,13 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         composer.working = working
         composer.canStop = features.contains("stop")
         composer.canSteer = features.contains("messages")
-        composer.canForceSteer = features.contains("forceSteer")
-        composer.steerOk = session?.steerOk ?? true
         composer.canAttach = features.contains("upload")
         composer.canPickModel = features.contains("chatModel")
         composer.canVoice = features.contains("messages")
         voice.observe(session, entries, outbox)
         if features.contains("chatModel"), models == nil { loadModels() }
         composer.placeholder = session?.approval != nil ? "Reply to deny with a note"
-            : session?.ask?.isTerminalMenu == false ? "Type your own answer..." : working ? "Steer or queue follow-up..." : "Message..."
+            : session?.ask?.isTerminalMenu == false ? "Type your own answer..." : "Message..."
         let text = asking?.progress.holds == true ? asking?.progress.box : nil
         if composer.text != text ?? store.draft { composer.text = text ?? store.draft }
         view.setNeedsLayout()
@@ -522,7 +512,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
 
     private func rowMatches(_ row: Row, needle: String) -> Bool {
         switch row.kind {
-        case let .user(content, _, _, _, _, _):
+        case let .user(content, _, _, _, _):
             return content.text.localizedCaseInsensitiveContains(needle)
         case let .agent(entry, _, _, _):
             if entry.message.text.localizedCaseInsensitiveContains(needle) { return true }
@@ -623,7 +613,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         let pictures = composer.takeAttachments()
         store.send(attachments: pictures, mode: mode)
         composer.text = ""
-        Haptics.play(mode == .forceSteer ? .stop : .send)
+        Haptics.play(.send)
         sync()
         view.layoutIfNeeded()
         toEnd(animated: true)
@@ -723,9 +713,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         attempt { try await $0.client(for: $1)?.unqueue(message.id, sessionID: $1) }
     }
 
-    private func steerQueued(_ message: ChatMessage, force: Bool) {
-        Haptics.play(force ? .stop : .send)
-        attempt { try await $0.steerQueued(message.id, force: force, sessionID: $1) }
+    private func steerQueued(_ message: ChatMessage) {
+        Haptics.play(.send)
+        attempt { try await $0.steerQueued(message.id, sessionID: $1) }
     }
 
     private func editQueued(_ message: ChatMessage) {
@@ -749,18 +739,10 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         var actions: [UIAction] = []
         if !message.isSteeringNext {
             actions.append(UIAction(
-                title: session?.queueHeld == true ? "Send now" : "Steer",
-                subtitle: session?.queueHeld == true ? nil : "Send into this turn",
+                title: session?.queueHeld == true ? "Send" : "Steer",
+                subtitle: session?.queueHeld == true ? nil : "Send now, while the agent works",
                 image: OdinIcon.arrowUp.image(14)
-            ) { [weak self] _ in self?.steerQueued(message, force: false) })
-        }
-        if store.features.contains("forceSteer"), session?.attention == .working {
-            actions.append(UIAction(
-                title: "Force steer",
-                subtitle: "Stop this turn and send now",
-                image: OdinIcon.alert.image(14),
-                attributes: .destructive
-            ) { [weak self] _ in self?.steerQueued(message, force: true) })
+            ) { [weak self] _ in self?.steerQueued(message) })
         }
         actions.append(UIAction(title: "Edit", image: OdinIcon.edit.image(14)) { [weak self] _ in
             self?.editQueued(message)
@@ -886,7 +868,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             let shape = row.shape ?? AgentTurn.Shape(entry.message, blocks: entry.blocks)
             row.shape = shape
             row.height = AgentTurn.height(shape, open: open, width)
-        case let .user(content, _, _, _, _, _):
+        case let .user(content, _, _, _, _):
             row.height = UserTurn.height(content, width)
         }
         row.measured = (width, open, Odin.scale)
@@ -973,7 +955,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                     self?.presentStepDetail(step)
                 }
                 view = turn
-            case let .user(content, message, run, secondary, remove, edit):
+            case let .user(content, message, run, remove, edit):
                 let turn = view as? UserTurn ?? reuse { UserTurn() }
                 turn.load = { [weak self] in await self?.picture($0) }
                 turn.onOpenLink = { [weak self] url in self?.openLink(url) }
@@ -985,7 +967,6 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 turn.set(
                     content,
                     remove: remove == .none ? nil : { [weak self] in self?.tap(remove) },
-                    secondary: secondary == .none ? nil : { [weak self] in self?.tap(secondary) },
                     run == .none ? nil : { [weak self] in self?.tap(run) }
                 )
                 view = turn
@@ -1010,7 +991,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         switch what {
         case .none: break
         case let .unqueue(message): unqueue(message)
-        case let .steerQueued(message, force): steerQueued(message, force: force)
+        case let .steerQueued(message): steerQueued(message)
         case let .editQueued(message): editQueued(message)
         case let .takeBack(id): takeBack(id)
         case let .resend(id): Task { await store.deliver(id) }
@@ -1076,7 +1057,7 @@ private struct Row {
     enum Tap: Equatable {
         case none
         case unqueue(ChatMessage)
-        case steerQueued(ChatMessage, force: Bool)
+        case steerQueued(ChatMessage)
         case editQueued(ChatMessage)
         case takeBack(String)
         case resend(String)
@@ -1084,7 +1065,7 @@ private struct Row {
 
     enum Kind: Equatable {
         case agent(ChatStore.Entry, live: Bool, activity: String?, mark: String)
-        case user(UserTurn.Content, message: ChatMessage?, run: Tap, secondary: Tap, remove: Tap, edit: Tap)
+        case user(UserTurn.Content, message: ChatMessage?, run: Tap, remove: Tap, edit: Tap)
     }
 
     let id: String

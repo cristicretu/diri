@@ -121,7 +121,7 @@ final class SteerAndFilesTests: XCTestCase {
         XCTAssertEqual(msg.attachments?.first?.isImage, false)
     }
 
-    func testSendModeForceSteerAndQueuedControlsHitExpectedRoutes() async throws {
+    func testSendModeSteerAndQueuedControlsHitExpectedRoutes() async throws {
         let recorder = RequestRecorder()
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [RecordingProtocol.self]
@@ -133,18 +133,18 @@ final class SteerAndFilesTests: XCTestCase {
         defer { RecordingProtocol.handler = nil }
 
         let client = DiriClient(endpoint: DiriClient.Endpoint(baseURL: URL(string: "http://127.0.0.1:7380")!, token: "tok"), configuration: config)
-        try await client.sendMessage("Redirect now", to: "t-1", id: "m-1", mode: .forceSteer)
-        try await client.steerQueued("q-1", force: true, sessionID: "t-1")
+        try await client.sendMessage("Redirect now", to: "t-1", id: "m-1", mode: .steer)
+        try await client.steerQueued("q-1", sessionID: "t-1")
         try await client.editQueued("q-1", text: "New prompt", sessionID: "t-1")
         try await client.setModel("gpt-5.6", effort: "high", speed: "priority", sessionID: "t-1")
 
         let captured = recorder.all()
         XCTAssertEqual(captured.count, 4)
         XCTAssertEqual(captured[0].path, "/api/session/t-1/send")
-        XCTAssertEqual(captured[0].json["mode"] as? String, "force_steer")
+        XCTAssertEqual(captured[0].json["mode"] as? String, "steer")
         XCTAssertEqual(captured[1].path, "/api/session/t-1/steer")
         XCTAssertEqual(captured[1].json["messageId"] as? String, "q-1")
-        XCTAssertEqual(captured[1].json["force"] as? Bool, true)
+        XCTAssertNil(captured[1].json["force"])
         XCTAssertEqual(captured[2].path, "/api/session/t-1/edit-queued")
         XCTAssertEqual(captured[2].json["text"] as? String, "New prompt")
         XCTAssertEqual(captured[3].path, "/api/session/t-1/model")

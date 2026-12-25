@@ -516,7 +516,7 @@ NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri ag
 
 FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail",
             "notes", "projectIcons", "chatModel", "preview", "todos", "plan", "toolDetails", "history", "folders",
-            "approvalPreview", "triage", "chatPermission", "subagents", "usage", "forceSteer", "queuedControl", "files", "chatSpeed"]
+            "approvalPreview", "triage", "chatPermission", "subagents", "usage", "queuedControl", "files", "chatSpeed"]
 NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
             "approval", "approvalCount", "ask", "permMode", "snoozedUntil", "steerOk", "queueHeld"}
 
@@ -1342,8 +1342,7 @@ class Handler(BaseHTTPRequestHandler):
                                               for i, name in enumerate(body["attachments"])]
                 log.append(message)
                 f.changed(sid, message)
-                reply = "Force-steered immediately. Switched focus to your new instruction." if mode == "force_steer" else \
-                        "Steered into the running turn. Adjusting now." if mode == "steer" else \
+                reply = "Steered into the running turn. Adjusting now." if mode == "steer" else \
                         "Done. I made the change where you asked and ran the tests again; everything passes."
                 f.agent_turn(sid, reply)
                 return {"ok": True, **({"once": True, "messageId": message["id"]} if new else {})}
@@ -1421,18 +1420,11 @@ class Handler(BaseHTTPRequestHandler):
                 return {"ok": True}
             case ("POST", ["steer"]):
                 mid = body.get("messageId")
-                force = bool(body.get("force"))
                 qmsg = next((m for m in log if m.get("state") == "queued" and m["id"] == mid), None)
                 if not qmsg:
                     return {"error": "already sent"}, 409
-                if force:
-                    qmsg["state"] = "done"
-                    qmsg.pop("steer", None)
-                    f.changed(sid, qmsg)
-                    f.agent_turn(sid, "Force-steered your queued message immediately.")
-                else:
-                    qmsg["steer"] = True
-                    f.changed(sid, qmsg)
+                qmsg["steer"] = True
+                f.changed(sid, qmsg)
                 return {"ok": True}
             case ("POST", ["edit-queued"]):
                 mid = body.get("messageId")

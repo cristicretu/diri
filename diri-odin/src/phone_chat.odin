@@ -786,7 +786,6 @@ Phone_Chat_Do :: struct {
 	text:     string,
 	msg_id:   string, // Send: the phone's id for it; the same id twice is one message
 	mode:     string,
-	force:    bool,   // Steer_Queued: stop the running turn first and send now
 	atts:     []string,
 	item:     string, // approval, question or queued message id
 	decision: string,
@@ -838,13 +837,6 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 				return
 			}
 		}
-		if q.mode == "force_steer" && thread_working(th) {
-			sb_stop := op_open("stop", q.tid)
-			op_run(d, &sb_stop)
-			ti = store_find_thread(&d.state, q.tid)
-			if ti < 0 do return
-			th = &d.state.threads[ti]
-		}
 		spec := model_spec_by_id(th.model_id)
 		sb := op_open("send", q.tid)
 		fmt.sbprintf(&sb, `,"group_idx":%d`, th.group_idx)
@@ -852,8 +844,7 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 		op_str(&sb, "effort", effort_key(phone_effort(th, spec)))
 		op_str(&sb, "cwd", th.cwd)
 		op_str(&sb, "prompt", q.text)
-		wire_mode := q.mode == "force_steer" ? "steer" : (len(q.mode) > 0 ? q.mode : "auto")
-		op_str(&sb, "mode", wire_mode)
+		op_str(&sb, "mode", len(q.mode) > 0 ? q.mode : "auto")
 		mid := journal_jid_ok(q.msg_id) ? q.msg_id : journal_new_jid(context.temp_allocator)
 		op_str(&sb, "msg_id", mid)
 		strings.write_string(&sb, `,"attachments":[`)
@@ -908,47 +899,10 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 			}
 		}
 		if qidx < 0 do return
-		if q.force {
-			prompt_tmp := strings.clone(th.queued[qidx].prompt, context.temp_allocator)
-			model_tmp := strings.clone(len(th.queued[qidx].model_id) > 0 ? th.queued[qidx].model_id : th.model_id, context.temp_allocator)
-			cwd_tmp := strings.clone(len(th.queued[qidx].cwd) > 0 ? th.queued[qidx].cwd : th.cwd, context.temp_allocator)
-			jid_tmp := strings.clone(len(th.queued[qidx].jid) > 0 ? th.queued[qidx].jid : journal_new_jid(context.temp_allocator), context.temp_allocator)
-			atts_tmp := make([]string, len(th.queued[qidx].attachments), context.temp_allocator)
-			for a, ai in th.queued[qidx].attachments do atts_tmp[ai] = strings.clone(a, context.temp_allocator)
-			qid_tmp := strings.clone(th.queued[qidx].id, context.temp_allocator)
-			eff_tmp := th.queued[qidx].effort
-			sb_rm := op_open("remove_queued", q.tid)
-			op_str(&sb_rm, "queue_id", qid_tmp)
-			op_run(d, &sb_rm)
-			if ti_now := store_find_thread(&d.state, q.tid); ti_now >= 0 && thread_working(&d.state.threads[ti_now]) {
-				sb_stop := op_open("stop", q.tid)
-				op_run(d, &sb_stop)
-			}
-			ti_now := store_find_thread(&d.state, q.tid)
-			if ti_now < 0 do return
-			th = &d.state.threads[ti_now]
-			spec := model_spec_by_id(model_tmp)
-			sb := op_open("send", q.tid)
-			fmt.sbprintf(&sb, `,"group_idx":%d`, th.group_idx)
-			op_str(&sb, "model_id", model_tmp)
-			op_str(&sb, "effort", effort_key(eff_tmp != .Default ? effort_clamp(spec, eff_tmp) : phone_effort(th, spec)))
-			op_str(&sb, "cwd", cwd_tmp)
-			op_str(&sb, "prompt", prompt_tmp)
-			op_str(&sb, "mode", "steer")
-			op_str(&sb, "msg_id", jid_tmp)
-			strings.write_string(&sb, `,"attachments":[`)
-			for a, i in atts_tmp {
-				if i > 0 do strings.write_byte(&sb, ',')
-				phone_json_str(&sb, a)
-			}
-			strings.write_byte(&sb, ']')
-			op_run(d, &sb)
-		} else {
-			qid_tmp := strings.clone(th.queued[qidx].id, context.temp_allocator)
-			sb := op_open("steer_queued", q.tid)
-			op_str(&sb, "queue_id", qid_tmp)
-			op_run(d, &sb)
-		}
+		qid_tmp := strings.clone(th.queued[qidx].id, context.temp_allocator)
+		sb := op_open("steer_queued", q.tid)
+		op_str(&sb, "queue_id", qid_tmp)
+		op_run(d, &sb)
 		phone_notify(.Chat, q.tid)
 		phone_notify(.Events)
 		q.done = true

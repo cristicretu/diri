@@ -13,7 +13,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     var onEdit: (String) -> Void = { _ in }
-    /// How the words should be sent: queue, steer into this turn, or force steer.
+    /// How the words should be sent: queue behind the current turn or steer into it.
     var onSend: (SendMode) -> Void = { _ in }
     var onStop: () -> Void = {}
     var onResize: () -> Void = {}
@@ -27,8 +27,6 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     var working = false { didSet { refresh() } }
     var canStop = false { didSet { refresh() } }
     var canSteer = false { didSet { refresh() } }
-    var canForceSteer = false { didSet { refresh() } }
-    var steerOk = true { didSet { refresh() } }
     var canAttach = false { didSet { refresh() } }
     /// A chat's model can be changed only on a Mac that offers it.
     var canPickModel = false { didSet { setModel(lastSession) } }
@@ -49,8 +47,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private let kind: Kind
     private let box = BorderedView(), field = ComposerField(), hint = UILabel(Odin.font(Odin.body), Odin.Ink.muted)
     private let plus = OdinButton(.plus, 16, label: "Add a picture"), mic = OdinButton(.microphone, 16, label: "Dictate")
-    private let send = OdinButton(.arrowUp, 16, label: "Send"), stop = OdinButton(), square = UIView(), queue = OdinButton()
-    private let steerPill = UIView(), steer = OdinButton(), steerDivider = UIView(), steerMore = OdinButton()
+    private let send = OdinButton(.arrowUp, 16, label: "Send"), stop = OdinButton(), square = UIView(), queue = OdinButton(), steer = OdinButton()
     private let voice = OdinButton(frame: .zero), voiceLine = UILabel(Odin.font(12.5), Odin.Ink.secondary)
     private var voiceOn = false
     private let dictating = Dictating()
@@ -79,12 +76,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         field.showsVerticalScrollIndicator = false
         field.delegate = self
         field.onReturn = { [weak self] mode in
-            guard let self else { return }
-            if mode == .forceSteer, !canForceSteer {
-                submit(.steer)
-            } else {
-                submit(mode)
-            }
+            self?.submit(mode)
         }
         field.accessibilityIdentifier = "composer-field"
         hint.isAccessibilityElement = false
@@ -103,25 +95,12 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         queue.fill = Odin.Ink.active
         queue.accessibilityIdentifier = "composer-queue"
 
-        steerPill.backgroundColor = Odin.Ink.primary
-        steerPill.clipsToBounds = true
         steer.setTitle("Steer", for: .normal)
         steer.titleLabel?.font = Odin.font(12, .medium)
         steer.setTitleColor(Odin.Ink.onPrimary, for: .normal)
-        steer.pressedFill = UIColor.white.withAlphaComponent(0.14)
-        steer.radius = 0
+        steer.fill = Odin.Ink.primary
         steer.accessibilityLabel = "Steer"
         steer.accessibilityIdentifier = "composer-steer"
-        steerDivider.backgroundColor = Odin.Ink.onPrimary.withAlphaComponent(0.22)
-        steerDivider.isUserInteractionEnabled = false
-        steerMore.setImage(OdinIcon.chevronDown.image(10), for: .normal)
-        steerMore.tintColor = Odin.Ink.onPrimary
-        steerMore.pressedFill = UIColor.white.withAlphaComponent(0.14)
-        steerMore.radius = 0
-        steerMore.showsMenuAsPrimaryAction = true
-        steerMore.accessibilityLabel = "Steer options"
-        steerMore.accessibilityIdentifier = "composer-steer-menu"
-        for part in [steer, steerDivider, steerMore] as [UIView] { steerPill.addSubview(part) }
 
         voice.setImage(Self.voiceIcon(16), for: .normal)
         voice.tintColor = Odin.Ink.secondary
@@ -137,7 +116,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         voiceLine.isUserInteractionEnabled = true
         voiceLine.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(voiceTapped)))
         voiceLine.alpha = 0
-        for view in [field, hint, plus, modelButton, permissionButton, mic, pill, voice, voiceLine, send, stop, queue, steerPill] as [UIView] { box.addSubview(view) }
+        for view in [field, hint, plus, modelButton, permissionButton, mic, pill, voice, voiceLine, send, stop, queue, steer] as [UIView] { box.addSubview(view) }
         for button in [plus, mic, voice] { button.reach = 4 }
 
         plus.onTap = { [weak self] in self?.pick() }
@@ -148,10 +127,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         stop.onTap = { [weak self] in self?.onStop() }
         send.onTap = { [weak self] in self?.submit(.queue) }
         queue.onTap = { [weak self] in self?.submit(.queue) }
-        steer.onTap = { [weak self] in
-            guard let self else { return }
-            submit(!steerOk && canForceSteer ? .forceSteer : .steer)
-        }
+        steer.onTap = { [weak self] in self?.submit(.steer) }
         let focusTap = UITapGestureRecognizer(target: self, action: #selector(focus))
         focusTap.cancelsTouchesInView = false
         focusTap.delegate = self
@@ -266,29 +242,6 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         onSend(mode)
     }
 
-    private func steerMenu() -> UIMenu {
-        var actions: [UIMenuElement] = [
-            UIAction(
-                title: steerOk ? "Steer" : "Steer next",
-                subtitle: steerOk ? "Send into this turn" : "Go next as soon as this step allows",
-                image: OdinIcon.arrowUp.image(14)
-            ) { [weak self] _ in self?.submit(.steer) },
-        ]
-        if canForceSteer {
-            actions.append(UIAction(
-                title: "Force steer",
-                subtitle: "Stop this turn and send now",
-                image: OdinIcon.alert.image(14),
-                attributes: .destructive
-            ) { [weak self] _ in self?.submit(.forceSteer) })
-        }
-        actions.append(UIAction(
-            title: "Queue",
-            subtitle: "Send when this turn ends"
-        ) { [weak self] _ in self?.submit(.queue) })
-        return UIMenu(children: actions)
-    }
-
     private func refresh() {
         hint.isHidden = !field.text.isEmpty
         plus.isHidden = !canAttach
@@ -297,31 +250,17 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         send.isHidden = stops
         let showFollowups = stops && !empty && dictating.state == .off
         queue.isHidden = !showFollowups
-        steerPill.isHidden = !showFollowups || !canSteer
-        let menuVisible = canForceSteer
-        steerDivider.isHidden = !menuVisible
-        steerMore.isHidden = !menuVisible
-        if canSteer {
-            let menu = steerMenu()
-            steerMore.menu = menu
-            steer.menu = menu
-            queue.menu = menu
-            steer.setTitle(!steerOk && canForceSteer ? "Force" : "Steer", for: .normal)
-            steer.accessibilityLabel = !steerOk && canForceSteer ? "Force steer" : "Steer"
-        } else {
-            steerMore.menu = nil
-            steer.menu = nil
-            queue.menu = nil
-        }
+        steer.isHidden = !showFollowups || !canSteer
         voice.isHidden = !canVoice || (dictating.state != .off && !voiceOn) || (showFollowups && !voiceOn)
-        mic.isUserInteractionEnabled = !voiceOn
+        mic.isHidden = showFollowups && !voiceOn
+        mic.isUserInteractionEnabled = !voiceOn && !mic.isHidden
         modelButton.isUserInteractionEnabled = kind == .new || (canPickModel && !voiceOn)
         let ready = !empty && !uploading && !busy
         send.fill = ready ? Odin.Ink.primary : Odin.Ink.active
         send.tintColor = ready ? Odin.Ink.onPrimary : Odin.Ink.muted
         send.accessibilityTraits = ready ? .button : [.button, .notEnabled]
-        steerPill.alpha = ready ? 1 : 0.5
-        steerPill.isUserInteractionEnabled = ready
+        steer.alpha = ready ? 1 : 0.5
+        steer.isEnabled = ready
         queue.alpha = ready ? 1 : 0.5
         queue.isEnabled = ready
         setNeedsLayout()
@@ -409,28 +348,22 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         }
         square.bounds.size = CGSize(width: Odin.pt(9), height: Odin.pt(9))
         square.center = CGPoint(x: side / 2, y: side / 2)
-        if !steerPill.isHidden {
-            let pillH = Odin.pt(28)
-            let labelW = ceil(steer.titleLabel?.intrinsicContentSize.width ?? 0) + Odin.pt(18)
-            let moreW = steerMore.isHidden ? 0 : Odin.pt(24)
-            let divW: CGFloat = steerDivider.isHidden ? 0 : 1
-            let totalW = labelW + divW + moreW
-            steerPill.frame = CGRect(x: right - totalW, y: y + Odin.pt(2), width: totalW, height: pillH)
-            steerPill.layer.cornerRadius = pillH / 2
-            steer.frame = CGRect(x: 0, y: 0, width: labelW, height: pillH)
-            steerDivider.frame = CGRect(x: labelW, y: Odin.pt(6), width: divW, height: pillH - Odin.pt(12))
-            steerMore.frame = CGRect(x: labelW + divW, y: 0, width: moreW, height: pillH)
-            right = steerPill.frame.minX - Odin.pt(4)
+        if !steer.isHidden {
+            let width = ceil(steer.titleLabel!.intrinsicContentSize.width) + Odin.pt(20)
+            steer.frame = CGRect(x: right - width, y: y + Odin.pt(2), width: width, height: Odin.pt(28))
+            right = steer.frame.minX - Odin.pt(4)
         }
         if !queue.isHidden {
-            let width = ceil(queue.titleLabel!.intrinsicContentSize.width) + Odin.pt(18)
+            let width = ceil(queue.titleLabel!.intrinsicContentSize.width) + Odin.pt(20)
             queue.frame = CGRect(x: right - width, y: y + Odin.pt(2), width: width, height: Odin.pt(28))
             right = queue.frame.minX - Odin.pt(2)
         }
         let spoken = min(pill.fit, right - left - Odin.pt(4))
         if dictating.state != .off { pill.frame = CGRect(x: right - spoken, y: y, width: spoken, height: side) }
-        mic.frame = CGRect(x: right - side, y: y, width: side, height: side)
-        if !voiceOn { right = mic.frame.minX - Odin.pt(2) }
+        if !mic.isHidden {
+            mic.frame = CGRect(x: right - side, y: y, width: side, height: side)
+            if !voiceOn { right = mic.frame.minX - Odin.pt(2) }
+        }
         if !voice.isHidden {
             voice.frame = CGRect(x: right - side, y: y, width: side, height: side)
             right = voice.frame.minX - Odin.pt(2)
@@ -556,9 +489,8 @@ final class ComposerField: UITextView {
         let send = UIKeyCommand(title: "Send", action: #selector(returnKey), input: "\r", modifierFlags: [])
         let line = UIKeyCommand(title: "New line", action: #selector(newLineKey), input: "\r", modifierFlags: .shift)
         let steer = UIKeyCommand(title: "Steer", action: #selector(steerKey), input: "\r", modifierFlags: .command)
-        let forceSteer = UIKeyCommand(title: "Force steer", action: #selector(forceSteerKey), input: "\r", modifierFlags: [.command, .shift])
-        for command in [send, line, steer, forceSteer] { command.wantsPriorityOverSystemBehavior = true }
-        return [send, line, steer, forceSteer]
+        for command in [send, line, steer] { command.wantsPriorityOverSystemBehavior = true }
+        return [send, line, steer]
     }
 
     @objc private func returnKey() {
@@ -570,11 +502,6 @@ final class ComposerField: UITextView {
     @objc private func steerKey() {
         if markedTextRange != nil { return unmarkText() }
         onReturn(.steer)
-    }
-
-    @objc private func forceSteerKey() {
-        if markedTextRange != nil { return unmarkText() }
-        onReturn(.forceSteer)
     }
 
     @objc private func newLineKey() {
