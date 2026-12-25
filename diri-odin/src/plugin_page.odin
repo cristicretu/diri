@@ -738,6 +738,11 @@ plugin_cmd_append :: proc(query: string, out: ^[48]Cmd_Entry, n_in: int) -> int 
 	return n
 }
 
+plugin_cmd_icon :: proc(entry: Cmd_Entry) -> UI_Icon {
+	if entry.search_idx < 0 || entry.search_idx >= len(g_plugin_set.entries) do return .Puzzle
+	return g_plugin_set.entries[entry.search_idx].icon
+}
+
 // `beside`: in a split with what is open now (⇧Return).
 plugin_cmd_execute :: proc(app: ^App_State, entry: Cmd_Entry, beside: bool) {
 	if entry.search_idx < 0 || entry.search_idx >= len(g_plugin_set.entries) do return

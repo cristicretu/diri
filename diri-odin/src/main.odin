@@ -8216,6 +8216,8 @@ app_frame :: proc "c" (
 							ambient_anim |= draw_status_indicator(&dl, ag_st, icx, icy, &th, g_app.elapsed_sec, sel)
 						} else if row_kind(ag) == .Terminal {
 							tui_agent_icon_draw(&dl, row_term_agent(ag), icx, icy, icol, &th)
+						} else if row_kind(ag) == .Plugin {
+							draw_ui_icon(&dl, plugin_ui_icon(row_plugin_id(ag)), icx, icy, 13.0, icol)
 						}
 					case .Open_Closed_Note: // a note row: no icon, like an open note's row
 					case .New_Terminal, .New_Terminal_Split:
@@ -8231,7 +8233,7 @@ app_frame :: proc "c" (
 					case .Toggle_Privacy_Mode:
 						draw_ui_icon(&dl, .Eye_Off, icx, icy, 13.0, icol)
 					case .Plugin:
-						draw_ui_icon(&dl, .Puzzle, icx, icy, 13.0, icol)
+						draw_ui_icon(&dl, plugin_cmd_icon(e), icx, icy, 13.0, icol)
 					case .New_Chat, .New_Browser, .New_Phone, .New_Note, .Toggle_Theme, .Flip_Sidebar, .Open_Settings, .Open_Onboarding, .Import_Diri1,
 					     .Toggle_Full_Width, .Toggle_Auto_Speak, .Toggle_Chat_Speak, .Schedule, .Restart_Update, .Whats_New, .Check_Updates,
 					     .Rename_Session, .Add_Agent, .Move_Session, .Show_Canvas, .Canvas_Action, .Stash_Draft, .Restore_Stash:

@@ -166,8 +166,8 @@ write_plugin :: proc(b: ^Bench, id, code: string, perms := "", more := "") -> st
 
 // Adds it as a copy, the way one from GitHub is, and allows it.
 @(private = "file")
-add_plugin :: proc(b: ^Bench, t: ^testing.T, id, code: string, perms := "", loc := #caller_location) -> bool {
-	files, err := plugin_files_read(write_plugin(b, id, code, perms))
+add_plugin :: proc(b: ^Bench, t: ^testing.T, id, code: string, perms := "", more := "", loc := #caller_location) -> bool {
+	files, err := plugin_files_read(write_plugin(b, id, code, perms, more))
 	if !testing.expect_value(t, err, "", loc) do return false
 	res := plugin_install_files(files, {source = PLUGIN_FROM_GITHUB, source_url = "https://github.com/acme/x.git", spec = "acme/x"})
 	defer plugin_install_result_destroy(&res)
@@ -846,7 +846,7 @@ test_plugin_clicks_and_typing :: proc(t: ^testing.T) {
 	defer bench_end(&b)
 	if !bench_app(&b, t, b.home) do return
 	defer bench_app_end()
-	if !add_plugin(&b, t, "clicks", CLICKS_JS, `"nav"`) do return
+	if !add_plugin(&b, t, "clicks", CLICKS_JS, `"nav"`, `,"icon":"package"`) do return
 	inst := open_plugin(t, "clicks")
 	if inst == nil do return
 	has :: proc(b: ^Bench, t: ^testing.T, inst: ^Plugin_Instance, want: string, loc := #caller_location) {
@@ -903,6 +903,7 @@ test_plugin_clicks_and_typing :: proc(t: ^testing.T) {
 	found: [48]Cmd_Entry
 	n := plugin_cmd_append("clicks", &found, 0)
 	if !testing.expect_value(t, n, 1) do return
+	testing.expect_value(t, plugin_cmd_icon(found[0]), UI_Icon.Package)
 	for _ in 0 ..< 2 {
 		execute_command(&g_app, found[0], {}, {}, true)
 		settle(&b, 50)
@@ -911,6 +912,14 @@ test_plugin_clicks_and_typing :: proc(t: ^testing.T) {
 		testing.expect(t, si >= 0 && si == beside && g_app.splits[si].pane_count == 2, "they share a split")
 		testing.expect(t, inst.visible)
 	}
+
+	// ⌃Tab shows it with its own icon too.
+	recent := new(Mru_Switcher)
+	defer free(recent)
+	_ = mru_build_rows(recent, &g_app)
+	shown_as := UI_Icon.Puzzle
+	for &row in recent.rows[:recent.row_n] do if row.kind == .Plugin do shown_as = row.icon
+	testing.expect_value(t, shown_as, UI_Icon.Package)
 }
 
 @(private = "file")
