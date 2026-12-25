@@ -289,6 +289,22 @@ test_split_hold_frames :: proc(t: ^testing.T) {
 	d := g_app.split_vis.seam_line[0]
 	if testing.expect(t, d.w > 0) {
 		sx, sy := d.x, d.y + d.h * 0.5
+		// Away from the half and back, through the app's own events: one tap, and the line is there on that frame.
+		haptic_test_begin()
+		hf_down(sx, sy)
+		hf_move(sx, sy, sx + 40, sy)
+		testing.expect_value(t, len(g_haptic_taps), 0)
+		testing.expect_value(t, g_app.split_vis.seam_line[0].x, sx + 40)
+		sc_frame(Event{kind = .Mouse_Move, x = sx + 4, y = sy})
+		testing.expect_value(t, len(g_haptic_taps), 1)
+		testing.expect_value(t, g_app.split_vis.seam_line[0].x, sx)
+		sc_frame(Event{kind = .Mouse_Move, x = sx + 3, y = sy, mods = MOD_ALT})
+		testing.expect_value(t, g_app.split_vis.seam_line[0].x, sx + 3)
+		hf_move(sx + 40, sy, sx, sy)
+		hf_up(sx, sy)
+		testing.expect_value(t, len(g_haptic_taps), 2)
+		haptic_test_end()
+		sc_settle(20)
 		hf_down(sx, sy)
 		hf_move(sx, sy, sx + 180, sy)
 		sc_shot("hold-13-divider")
