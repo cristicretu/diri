@@ -185,7 +185,7 @@
       const data = body === "" ? undefined : parse(body);
       for (const fn of [...(listeners.get(name) ?? [])]) guard(fn, data);
     },
-    // Runs what is due and says how many ms are left until the next one; -1: there is none.
+    // Runs what is due.
     tick() {
       const at = now();
       const due = [...timers].filter(([, t]) => t.due <= at).sort((a, b) => a[1].due - b[1].due);
@@ -195,6 +195,9 @@
         else timers.delete(id);
         guard(t.fn, ...t.args);
       }
+    },
+    // How many ms are left until the next timer; -1: there is none.
+    next() {
       let next = -1;
       for (const t of timers.values()) if (next < 0 || t.due < next) next = t.due;
       return next < 0 ? -1 : Math.max(0, next - now());

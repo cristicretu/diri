@@ -28,8 +28,8 @@ typedef double (*NameFn)(void *user, int32_t kind, const char *s, size_t n); // 
 typedef void (*SendFn)(void *user, int32_t what, double id, const char *a, size_t an, const char *b, size_t bn);
 
 enum { SEND_CALL, SEND_LOG, SEND_ERROR, SEND_FAIL };
-enum { FN_INIT, FN_RENDER, FN_KEY, FN_POINTER, FN_WHEEL, FN_SETTLE, FN_EVENT, FN_TICK, FN_SHOWN, FN_CONTEXT, FN_COUNT };
-static const char *const FN_NAMES[FN_COUNT] = {"init", "render", "key", "pointer", "wheel", "settle", "event", "tick", "shown", "context"};
+enum { FN_INIT, FN_RENDER, FN_KEY, FN_POINTER, FN_WHEEL, FN_SETTLE, FN_EVENT, FN_TICK, FN_NEXT, FN_SHOWN, FN_CONTEXT, FN_COUNT };
+static const char *const FN_NAMES[FN_COUNT] = {"init", "render", "key", "pointer", "wheel", "settle", "event", "tick", "next", "shown", "context"};
 
 #define CALL_NUMS 5
 #define LOOSE_MAX 16

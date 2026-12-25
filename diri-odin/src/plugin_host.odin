@@ -47,7 +47,7 @@ Plugin_Js_Args :: struct {
 	out_n: c.size_t,
 }
 
-Plugin_Js_Fn   :: enum i32 { Init, Render, Key, Pointer, Wheel, Settle, Event, Tick, Shown, Context }
+Plugin_Js_Fn   :: enum i32 { Init, Render, Key, Pointer, Wheel, Settle, Event, Tick, Next, Shown, Context }
 Plugin_Js_Send :: enum i32 { Call, Log, Error, Fail }
 
 foreign import plugin_lib { PLATFORM_LIB }
@@ -224,12 +224,15 @@ max_tick :: proc(a, b: time.Tick) -> time.Tick {
 @(private = "file")
 host_turn :: proc() {
 	h.ticked = time.tick_now()
-	wait := js(.Tick)
+	js(.Tick)
+	if h.state.visible && !h.on_way && len(h.asked) == 0 {
+		h.dirty = false
+		host_draw()
+	}
+	// Asked last: a timer, what waited for one, and the drawing can each start another.
+	wait := js(.Next)
 	h.ticking = wait >= 0
 	if h.ticking do h.tick_at = time.tick_add(time.tick_now(), time.Duration(wait * f64(time.Millisecond)))
-	if !h.state.visible || h.on_way || len(h.asked) > 0 do return
-	h.dirty = false
-	host_draw()
 }
 
 @(private = "file")
