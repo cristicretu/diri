@@ -401,23 +401,16 @@ static inline float4 beam_layer(float2 local, float2 half_size, float radius, fl
     return float4(rgb * a, a);
 }
 
-// Kind 32: the light that crosses what was just copied (copy_sheen.odin). A line of light with a short
-// glow ahead and a long tail behind. uv.x = where the line is, from the quad's centre along the way it
-// travels; uv.y = 1 in dark themes; border_width = the tail's length. Dark themes add the light; light
-// ones shade the tail a little, so the line shows on white.
+// Kind 32: the light that crosses what was just copied (copy_sheen.odin): a soft diagonal glow with no
+// edge of its own. uv.x = where its middle is, from the quad's centre along the way it travels; uv.y = 1
+// in dark themes; border_width = its length. Dark themes add light; light ones shade a little instead.
 static inline float4 copy_sheen(float2 p, float2 hs, float2 uv, float level, float radius, float tail) {
-    float s = dot(p, float2(0.9, 0.43589)) - uv.x; // > 0 ahead of the line
-    float u = s / (s > 0.0 ? tail * 0.22 : tail * 0.6);
-    float glow = exp(-u * u);
-    float3 h = (float3(s, s, s) + float3(-0.35, 0.0, 0.35)) / 1.3; // red ahead, blue behind
-    float3 hair = exp(-h * h);
+    float s = dot(p, float2(0.9, 0.43589)) - uv.x; // > 0 ahead of its middle
+    float u = s / (s > 0.0 ? tail * 0.45 : tail * 0.6);
     float d = sd_rounded_box(p, hs, radius);
-    float k = level * (radius > 0.0 ? 1.0 - smoothstep(-0.5, 0.5, d) : 1.0);
-    if (uv.y > 0.5) return float4((float3(glow, glow, glow) * 0.11 + hair * 0.42) * k, glow * 0.02 * k);
-    float shade = glow * 0.085 * k;
-    float a = hair.g * 0.75 * k; // the letters under it still read
-    hair = mix(float3(hair.g, hair.g, hair.g), hair, 0.35) * 0.75 * k;
-    return float4(float3(0.20, 0.27, 0.42) * shade * (1.0 - a) + hair, shade + a - shade * a);
+    float k = exp(-u * u) * level * (radius > 0.0 ? 1.0 - smoothstep(-0.5, 0.5, d) : 1.0);
+    if (uv.y > 0.5) return float4(1.0, 1.0, 1.0, 0.2) * 0.07 * k;
+    return float4(float3(0.20, 0.27, 0.42), 1.0) * 0.055 * k;
 }
 
 vertex VSOut diri_vs(

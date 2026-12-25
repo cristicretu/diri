@@ -1,7 +1,7 @@
 package diri
 
-// Copy sheen: what was just copied catches the light once, where it is. A thin diagonal line of light
-// with a soft tail crosses it in COPY_SHEEN_SEC, over a code or LaTeX card (clipped to its corners), a
+// Copy sheen: what was just copied catches the light once, where it is. A soft, faint diagonal glow
+// crosses it in COPY_SHEEN_SEC, over a code or LaTeX card (clipped to its corners), a
 // terminal selection, or the text selected in a chat.
 //
 // The clipboard is set first; this only starts a clock. Each surface draws the light itself, right
@@ -56,7 +56,7 @@ copy_sheen_progress :: proc(age: f64, still: bool) -> (p: f32, ok: bool) {
 	return f32(age / copy_sheen_sec(still)), true
 }
 
-// Where the line is, along COPY_SHEEN_AXIS from the middle of `bounds`, and how long its tail is.
+// Where the glow is, along COPY_SHEEN_AXIS from the middle of `bounds`, and how long its tail is.
 // It is on the first corner at 0 and its tail has left the last one at 1.
 copy_sheen_head :: proc(bounds: Rect, p: f32) -> (head, tail: f32) {
 	reach := copy_sheen_reach(bounds)
@@ -169,7 +169,7 @@ copy_sheen_draw :: proc(dl: ^Draw_List, r: Rect, radius: f32, bounds: Rect, p: f
 	d := [2]f32{bounds.x + bounds.w * 0.5 - r.x - r.w * 0.5, bounds.y + bounds.h * 0.5 - r.y - r.h * 0.5}
 	head += d.x * COPY_SHEEN_AXIS.x + d.y * COPY_SHEEN_AXIS.y
 	reach := copy_sheen_reach(r)
-	if head < -reach - tail * 0.5 || head > reach + tail * 1.3 do return // not on this piece
+	if head < -reach - tail || head > reach + tail * 1.3 do return // not on this piece
 	dark: f32 = th.dark ? 1 : 0
 	draw_push(dl, Quad{
 		x = r.x, y = r.y, w = r.w, h = r.h,
