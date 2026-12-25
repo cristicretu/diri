@@ -89,7 +89,8 @@ type DiriIcon =
   | "corner-up-right" | "server" | "hexagon" | "code-brackets" | "package" | "activity" | "book-open" | "laptop"
   | "mouse-pointer" | "window-close" | "keyboard" | "grid-01" | "pick-element" | "annotate-region" | "viewport-fill"
   | "viewport-mobile" | "viewport-tablet" | "rotate-cw" | "stop-square" | "layout-top" | "layout-bottom" | "cloud"
-  | "puzzle" | "key" | "lock" | "eye" | "eye-off" | "pen" | "shape-box" | "shape-arrow" | "text-tool" | "trash";
+  | "puzzle" | "key" | "lock" | "eye" | "eye-off" | "pen" | "shape-box" | "shape-arrow" | "text-tool" | "trash"
+  | "maximize-01" | "volume-x";
 
 interface DiriThread {
   id: string;
