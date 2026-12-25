@@ -4319,6 +4319,7 @@ app_frame :: proc "c" (
 	keys_tick(&g_keys, g_app.locale) // keybindings.odin: ~/.diri-odin/keybindings.json, when it changed
 	keys_frame_begin(events[:event_count], &g_keys) // a menu item's key -> its command's key now
 	caret_frame_begin(events[:event_count]) // caret blink clock (caret_blink.odin)
+	clip_peek_frame_begin(&g_app, g_caret.window_key) // clip_peek.odin: one compare unless the window just got the keys
 	key_guard_filter(events[:event_count]) // ⌘W / Delete meant for another window (key_guard.odin)
 	ss_frame_begin(events[:event_count], width, height) // screensaver.odin: input that wakes it is swallowed here
 	usage_input(&g_app, events[:event_count]) // analytics_usage.odin: nothing without input
@@ -4734,6 +4735,7 @@ app_frame :: proc "c" (
 		}
 		if set_g.pane_r.w == 0 && behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) do set_g = compute_settings_geom(&g_app, width, height) // an earlier event opened it
 		haptic_note_event(ev) // haptics.odin: did the finger on the trackpad do this?
+		clip_peek_note_event(&g_app, ev) // clip_peek.odin: typing, or a press elsewhere, puts the copied picture away
 		// What scrolls moves under the pointer: hover, the cursor and a click after it go by where that is.
 		if ev.kind == .Scroll do g_app.mouse_x, g_app.mouse_y = ev.x, ev.y
 		// For what the chat drew: this event, with the pointer where the text under it was drawn.
@@ -5450,6 +5452,7 @@ app_frame :: proc "c" (
 				continue
 			}
 			if layers_popup_key(&g_app, ev) do continue // layers.odin: the composer's open menu or picker
+			if clip_peek_key(&g_app, ev, !comp.stop && prompt_suggestion_visible(&g_app, active_live)) do continue // clip_peek.odin
 			if project_style_handle_key(&g_app, ev) do continue // project_style.odin
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && !active_no_composer && !is_home && fam_page_escape(&g_app) do continue // family_zoom.odin
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
@@ -5674,11 +5677,7 @@ app_frame :: proc "c" (
 					// First check if macOS clipboard contains an image/screenshot or Finder files!
 					attached_clip := false
 					if g_app.beh.overlay_count == 0 {
-						save_dir := fmt.tprintf("%s/pasted-images", diri_data_dir(context.temp_allocator))
-						if composer_attach_paths(&g_app, clip_files(strings.clone_to_cstring(save_dir, context.temp_allocator))) {
-							attached_clip = true
-							g_app.beh.focused_id = ID_COMPOSER_INPUT
-						}
+						attached_clip = composer_paste_files(&g_app) // composer_paste.odin
 						if !attached_clip && g_app.beh.focused_id != ID_CMD_INPUT && composer_paste_as_file(&g_app, (ev.mods & MOD_SHIFT) != 0) {
 							attached_clip = true
 							g_app.beh.focused_id = ID_COMPOSER_INPUT
@@ -7882,10 +7881,14 @@ app_frame :: proc "c" (
 			anim |= side_chat_draw(&dl, &g_app, active_tid, &th, sc_mx, sc_my, dt, out_ime_rect) // side_chat.odin
 		}
 		comp_pop_anchor := cgo_box_r(comp_r)
-		for l in Layer.Mention ..= Layer.Perm_Menu {
+		for l in Layer.Clip_Peek ..= Layer.Perm_Menu {
 			if l != .Perm_Menu && l != .Family && layer_blocked(&g_app, l) do continue
 			l_mx, l_my := layer_paint(&g_app, l, raw_mx, raw_my)
 			#partial switch l {
+			case .Clip_Peek:
+				peek_top := cgo_away(&g_app) ? comp_pop_anchor.y : min(comp_r.y, active_si >= 0 && !is_home ? chat_vp.y + chat_vp.h + COMPOSER_FLOAT_GAP_SPLIT : comp_stack_top)
+				tab_free := g_clip_peek.phase != .None && clip_peek_tab_free(&g_app, !comp.stop && prompt_suggestion_visible(&g_app, active_live))
+				anim |= clip_peek_draw(&dl, &g_app, comp_pop_anchor, peek_top, tab_free, &th, l_mx, l_my, dt) // clip_peek.odin
 			case .Mention:
 				if g_app.mention_popup.open {
 					_, m_anim := draw_mention_autocomplete_popup(&dl, &g_app.mention_popup, comp_pop_anchor, &th, l_mx, l_my, dt, false)
@@ -8018,6 +8021,8 @@ app_frame :: proc "c" (
 		cursor = split_resize_cursor(&g_app.split_vis, g_app.resizing_sidebar || seam_hov, split_seam_hov)
 	} else if sc_cur, on_side := side_chat_cursor(raw_mx, raw_my); on_side && layer_at(&g_app, raw_mx, raw_my) == .Side_Chat {
 		cursor = sc_cur
+	} else if layer_at(&g_app, raw_mx, raw_my) == .Clip_Peek {
+		cursor = .Pointer
 	} else if rename_cursor_at(raw_mx, raw_my) || (!blocked && chat_find_cursor_at(mx, my)) || (!blocked && diff_view_ibeam_at(&g_app, mx, my)) {
 		cursor = .IBeam
 	} else if msg_rail_hov {
@@ -9339,6 +9344,9 @@ main :: proc() {
 			}
 			if os.args[i] == "--render-voice-rim" && i + 1 < len(os.args) { // composer_voice_rim_render.odin
 				os.exit(voice_rim_render_main(os.args[i + 1:]))
+			}
+			if os.args[i] == "--render-clip-peek" && i + 1 < len(os.args) { // clip_peek_render.odin
+				os.exit(clip_peek_render_main(os.args[i + 1:]))
 			}
 			if os.args[i] == "--render-copy-sheen" && i + 1 < len(os.args) { // copy_sheen_render.odin
 				os.exit(copy_sheen_render_main(os.args[i + 1:]))

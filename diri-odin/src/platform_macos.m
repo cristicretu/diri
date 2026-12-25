@@ -5623,6 +5623,143 @@ void diri_os_popup_edit_menu(float x, float y, int32_t flags) {
     });
 }
 
+// ── Clipboard peek (clip_peek.odin) ──────────────────────────────────────────
+// A small picture of the image on the clipboard, asked for when the window gets the keys. The
+// clipboard is only read; nothing is written to it, to disk or to a log.
+
+int64_t diri_os_clipboard_change(void) { return (int64_t)diri_pb().changeCount; }
+
+#define PEEK_TEX_W 288 // one size for every picture, so the atlas gives them all the same place
+#define PEEK_TEX_H 128
+#define PEEK_MAX_BYTES (96u << 20)
+static os_unfair_lock g_peek_lock = OS_UNFAIR_LOCK_INIT; // over the four below
+static uint8_t *g_peek_rgba = NULL; // PEEK_TEX_W x PEEK_TEX_H, while a peek is up
+static int32_t g_peek_w = 0;        // how much of its width the picture takes; all of its height
+static int32_t g_peek_state = 0;    // 0: being read, 1: ready, -1: not a picture
+static uint32_t g_peek_seq = 0;
+
+// Any thread. The picture scaled to PEEK_TEX_H, and cut about its middle when it is very wide or tall.
+static uint8_t *peek_draw(CGImageSourceRef src, int32_t *out_w) {
+    if (!src || CGImageSourceGetCount(src) < 1) return NULL;
+    NSDictionary *props = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL));
+    CGFloat iw = [props[(__bridge id)kCGImagePropertyPixelWidth] doubleValue];
+    CGFloat ih = [props[(__bridge id)kCGImagePropertyPixelHeight] doubleValue];
+    if (iw < 1 || ih < 1) return NULL;
+    // Enough pixels that the side which fills the height is still sharp.
+    CGFloat longest = fmin(fmax(iw, ih) / fmin(iw, ih) * PEEK_TEX_W, 4096);
+    NSDictionary *opt = @{(__bridge id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+                          (__bridge id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+                          (__bridge id)kCGImageSourceThumbnailMaxPixelSize: @(longest)};
+    CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opt);
+    if (!cg) return NULL;
+    CGFloat w = CGImageGetWidth(cg), h = CGImageGetHeight(cg); // turned upright by now
+    CGFloat aspect = fmin(fmax(w / h, 0.7), (CGFloat)PEEK_TEX_W / PEEK_TEX_H);
+    int32_t pw = (int32_t)lround(PEEK_TEX_H * aspect);
+    uint8_t *rgba = calloc((size_t)PEEK_TEX_W * PEEK_TEX_H, 4);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB(); // as the other pictures in the atlas
+    CGContextRef ctx = rgba ? CGBitmapContextCreate(rgba, PEEK_TEX_W, PEEK_TEX_H, 8, PEEK_TEX_W * 4, cs,
+                                                    (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big)) : NULL;
+    CGColorSpaceRelease(cs);
+    if (ctx) {
+        CGFloat k = fmax(pw / w, PEEK_TEX_H / h);
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        CGContextClipToRect(ctx, CGRectMake(0, 0, pw, PEEK_TEX_H));
+        CGContextDrawImage(ctx, CGRectMake((pw - w * k) * 0.5, (PEEK_TEX_H - h * k) * 0.5, w * k, h * k), cg);
+        CGContextRelease(ctx);
+        *out_w = pw;
+    } else {
+        free(rgba);
+        rgba = NULL;
+    }
+    CGImageRelease(cg);
+    return rgba;
+}
+
+void diri_os_clipboard_peek_end(void) {
+    os_unfair_lock_lock(&g_peek_lock);
+    g_peek_seq++; // a picture still being read is dropped when it comes
+    free(g_peek_rgba);
+    g_peek_rgba = NULL;
+    g_peek_state = 0;
+    os_unfair_lock_unlock(&g_peek_lock);
+}
+
+// Starts reading the picture. False: the clipboard has something else, or macOS would ask the person
+// about it. The picture itself is read here, and made small on another thread.
+bool diri_os_clipboard_peek_begin(void) {
+    diri_os_clipboard_peek_end();
+    @autoreleasepool {
+        NSPasteboard *pb = diri_pb();
+        if (@available(macOS 15.4, *)) {
+            if (pb != g_private_pb && pb.accessBehavior != NSPasteboardAccessBehaviorAlwaysAllow) return false;
+        }
+        NSArray<NSPasteboardType> *types = pb.types;
+        // Passwords and the like, by the marks apps agree on (nspasteboard.org).
+        for (NSString *t in @[@"org.nspasteboard.ConcealedType", @"org.nspasteboard.TransientType"])
+            if ([types containsObject:t]) return false;
+        NSData *data = nil;
+        NSURL *file = nil;
+        if ([types containsObject:NSPasteboardTypeFileURL]) {
+            // Finder also leaves the file's name as text and its icon as a picture.
+            if (pb.pasteboardItems.count != 1) return false;
+            NSString *s = [pb stringForType:NSPasteboardTypeFileURL];
+            file = s ? [NSURL URLWithString:s].filePathURL : nil;
+            if (!file.path || !drag_path_is_image(file.path)) return false;
+            if (diri_os_probe_path(file.path.fileSystemRepresentation) != 1) return false; // gone, or only in iCloud
+        } else {
+            // Words copied from a spreadsheet or a document bring a picture of themselves along.
+            if ([types containsObject:NSPasteboardTypeString]) return false;
+            NSPasteboardType t = [pb availableTypeFromArray:@[NSPasteboardTypePNG, NSPasteboardTypeTIFF]];
+            data = t ? [pb dataForType:t] : nil;
+            if (data.length == 0 || data.length > PEEK_MAX_BYTES) return false;
+        }
+        uint32_t seq = g_peek_seq;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @autoreleasepool {
+                CGImageSourceRef src = data ? CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL)
+                                            : CGImageSourceCreateWithURL((__bridge CFURLRef)file, NULL);
+                int32_t w = 0;
+                uint8_t *rgba = peek_draw(src, &w);
+                if (src) CFRelease(src);
+                os_unfair_lock_lock(&g_peek_lock);
+                bool wanted = seq == g_peek_seq;
+                if (wanted) {
+                    g_peek_rgba = rgba;
+                    g_peek_w = w;
+                    g_peek_state = rgba ? 1 : -1;
+                }
+                os_unfair_lock_unlock(&g_peek_lock);
+                if (wanted) diri_os_request_render();
+                else free(rgba);
+            }
+        });
+        return true;
+    }
+}
+
+// 1: ready, with where it is in the atlas and its width over its height. 0: still being read. -1: not a picture.
+int32_t diri_os_clipboard_peek_tex(float *aspect, float *u0, float *v0, float *u1, float *v1) {
+    os_unfair_lock_lock(&g_peek_lock);
+    int32_t state = g_peek_state;
+    os_unfair_lock_unlock(&g_peek_lock);
+    if (state != 1) return state; // once ready, only the main thread touches it
+    static const char *key = "diri:clipboard-peek";
+    static uint32_t uploaded = 0;
+    int slot = -1;
+    for (int i = 0; i < MAX_CACHED_IMAGES && slot < 0; i++)
+        if (g_img_cache[i].state == 2 && strcmp(g_img_cache[i].url, key) == 0) slot = i;
+    if (slot >= 0 && uploaded == g_peek_seq) { // drawn before, and the atlas hasn't started over since
+        *u0 = g_img_cache[slot].u0; *v0 = g_img_cache[slot].v0;
+        *u1 = g_img_cache[slot].u1; *v1 = g_img_cache[slot].v1;
+    } else {
+        if (diri_os_image_update_rgba(key, g_peek_rgba, PEEK_TEX_W, PEEK_TEX_H, u0, v0, u1, v1) != 1) return -1;
+        uploaded = g_peek_seq;
+    }
+    *u1 = *u0 + (*u1 - *u0) * (float)g_peek_w / PEEK_TEX_W;
+    *aspect = (float)g_peek_w / PEEK_TEX_H;
+    return 1;
+}
+
 int32_t diri_os_clipboard_extract_files(const char *save_dir, char *out_buf, int32_t cap) {
     if (!out_buf || cap <= 1) return 0;
     @autoreleasepool {

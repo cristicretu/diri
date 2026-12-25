@@ -45,6 +45,7 @@ GLASS_ID_FIND_BAR       :: u32(22)
 GLASS_ID_MRU_SWITCHER   :: u32(23)
 GLASS_ID_SECRET_POPOVER :: u32(24)
 GLASS_ID_CONTEXT_POPOVER :: u32(25)
+GLASS_ID_CLIP_PEEK      :: u32(26)
 
 Glass_Mode :: enum i32 {
 	Off     = 0,

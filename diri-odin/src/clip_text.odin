@@ -14,6 +14,7 @@ PATHS_MAX :: 256 * 1024 // bytes of file paths taken at once
 
 // Paths of the files on the clipboard, one a line; a picture is saved in `save_dir` first.
 clip_files :: proc(save_dir: cstring) -> string {
+	clip_peek_seen() // clip_peek.odin: pasted, so no longer news
 	buf := make([]u8, PATHS_MAX, context.temp_allocator)
 	return string(buf[:max(0, int(diri_os_clipboard_extract_files(save_dir, raw_data(buf), i32(len(buf)))))])
 }

@@ -737,9 +737,7 @@ edit_dispatch :: proc(app: ^App_State, cmd: Edit_Cmd, env: Edit_Env) -> (res: Ed
 			return
 		case .Paste:
 			// Finder files and screenshots on the pasteboard become attachments, large text becomes a chip.
-			save_dir := fmt.tprintf("%s/pasted-images", diri_data_dir(context.temp_allocator))
-			if composer_attach_paths(app, clip_files(strings.clone_to_cstring(save_dir, context.temp_allocator))) {
-				app.beh.focused_id = ID_COMPOSER_INPUT
+			if composer_paste_files(app) { // composer_paste.odin
 				res.handled = true
 				return
 			}

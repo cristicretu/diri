@@ -373,6 +373,10 @@ when NATIVE_PLATFORM {
 		diri_os_clipboard_text_len :: proc() -> i32 ---
 		diri_os_clipboard_get    :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_clipboard_extract_files :: proc(save_dir: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_clipboard_change     :: proc() -> i64 --- // clip_peek.odin; -1 on Linux and Windows
+		diri_os_clipboard_peek_begin :: proc() -> bool ---
+		diri_os_clipboard_peek_end   :: proc() ---
+		diri_os_clipboard_peek_tex   :: proc(aspect, u0, v0, u1, v1: ^f32) -> i32 ---
 		diri_os_take_dropped_path       :: proc(idx: i32, out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_notify_setup            :: proc(request_auth: bool) -> bool ---
 		diri_os_notify_post             :: proc(ident, thread_id, title, body: cstring) ---

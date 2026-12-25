@@ -883,7 +883,8 @@ draw_ff_input_message :: proc(
 					iw, ih, u0, v0, u1, v1: f32
 					cp := strings.clone_to_cstring(p, context.temp_allocator)
 					st := diri_os_image_slot(cp, &iw, &ih, &u0, &v0, &u1, &v1)
-					lifted = is_comp && zoom_thumb(dl, ir, p, ZOOM_KEY_COMPOSER | u64(ai), true, 9.0, rem_r, is_vid)
+					lifted = is_comp && clip_peek_tile(p, ir, st != 0) // clip_peek.odin: its picture is on the way here
+					lifted ||= is_comp && zoom_thumb(dl, ir, p, ZOOM_KEY_COMPOSER | u64(ai), true, 9.0, rem_r, is_vid)
 					if lifted {
 						// attachment_zoom.odin: open full-window; its slot stays empty
 					} else if st == 1 {
