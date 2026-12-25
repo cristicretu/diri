@@ -237,9 +237,80 @@ final class ScreenshotTests: XCTestCase {
         app.terminate()
     }
 
+    func testCaptureSteerAndMediaPreview() throws {
+        // 1. Working session with queued message + desktop-matched Queue / Steer controls.
+        var app = launch("s_search")
+        settle(1.2)
+        let continuePrompt = app.buttons["Continue"].firstMatch
+        if continuePrompt.waitForExistence(timeout: 0.6) {
+            continuePrompt.tap()
+            settle(0.4)
+        }
+        save("steer-queued-row")
+
+        // Tap Steer on the queued message -> solid "Steering next" bubble (matches desktop).
+        let steerQueuedBtn = app.any("turn-action-primary")
+        XCTAssertTrue(steerQueuedBtn.waitForExistence(timeout: 3))
+        steerQueuedBtn.tap()
+        settle(0.8)
+        save("steer-queued-next")
+
+        // Type a follow-up in the composer -> clean Queue / Steer / Stop controls.
+        let composerField = app.any("composer-field")
+        XCTAssertTrue(composerField.waitForExistence(timeout: 3))
+        composerField.tap()
+        settle(0.6)
+        if app.buttons["Continue"].exists { app.buttons["Continue"].tap(); settle(0.4) }
+        composerField.typeText("Skip benchmarks and run unit tests")
+        settle(0.6)
+        save("steer-composer")
+        app.terminate()
+
+        // 2. Inline MP4 video, inline image, clickable .html link & Files tab.
+        app = launch("s_media")
+        settle(1.8)
+        save("chat-inline-media")
+
+        // Tap inline MP4 video -> native AVPlayerViewController.
+        let inlineVideo = app.any("inline-video")
+        XCTAssertTrue(inlineVideo.waitForExistence(timeout: 4))
+        inlineVideo.tap()
+        settle(1.4)
+        save("preview-mp4")
+        app.any("file-preview-close").tap()
+        settle(0.8)
+
+        // Open Changes -> Files tab -> open out/report.html live preview & source.
+        app.any("open-changes").tap()
+        settle(1.0)
+        let filesButton = app.buttons["Files"].firstMatch
+        XCTAssertTrue(filesButton.waitForExistence(timeout: 3))
+        filesButton.tap()
+        settle(0.9)
+        save("workspace-files")
+
+        let reportRow = app.any("workspace-file-report.html")
+        XCTAssertTrue(reportRow.waitForExistence(timeout: 3))
+        reportRow.tap()
+        let htmlHeading = app.webViews.firstMatch.staticTexts["Checkout Latency Report"]
+        XCTAssertTrue(htmlHeading.waitForExistence(timeout: 10), "HTML report should render inside WKWebView")
+        settle(0.5)
+        save("preview-html")
+
+        let sourceBtn = app.buttons["Source"].firstMatch
+        if sourceBtn.waitForExistence(timeout: 2) {
+            sourceBtn.tap()
+            settle(0.7)
+            save("preview-html-source")
+        }
+        app.any("file-preview-close").tap()
+        settle(0.6)
+        app.terminate()
+    }
+
     private func launch(_ session: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-endpoint", link] + (session.map { ["-session", $0] } ?? [])
+        app.launchArguments = ["-endpoint", link, "-forgetNotes", "-chat.unsent", ""] + (session.map { ["-session", $0] } ?? [])
         app.launch()
         settle(3)
         return app

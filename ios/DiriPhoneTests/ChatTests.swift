@@ -56,6 +56,7 @@ final class ChatTests: XCTestCase {
         case .quote: "quote"
         case .code: "code"
         case .table: "table"
+        case let .media(_, _, isVideo): isVideo ? "video" : "image"
         case .rule: "rule"
         }
     }

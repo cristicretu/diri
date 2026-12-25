@@ -769,6 +769,8 @@ Phone_Chat_Op :: enum u8 {
 	Answer,
 	Dismiss,
 	Unqueue,
+	Steer_Queued,
+	Edit_Queued,
 	Close,
 	Model, // text: the model id
 	Pin, // decision: "1" | "0"
@@ -788,6 +790,7 @@ Phone_Chat_Do :: struct {
 	item:     string, // approval, question or queued message id
 	decision: string,
 	effort:   string, // Model: optional reasoning effort level
+	speed:    string, // Model: optional Codex service tier
 	answers:  []string,
 	keys:     []string, // ledger entries written with it
 	// out
@@ -887,6 +890,43 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 			q.done = true
 			break
 		}
+	case .Steer_Queued:
+		qidx := -1
+		for &m, i in th.queued {
+			if len(q.item) > 0 ? (m.id == q.item || m.jid == q.item) : !m.steer {
+				qidx = i
+				break
+			}
+		}
+		if qidx < 0 do return
+		qid_tmp := strings.clone(th.queued[qidx].id, context.temp_allocator)
+		sb := op_open("steer_queued", q.tid)
+		op_str(&sb, "queue_id", qid_tmp)
+		op_run(d, &sb)
+		phone_notify(.Chat, q.tid)
+		phone_notify(.Events)
+		q.done = true
+	case .Edit_Queued:
+		for &m in th.queued do if m.id == q.item || m.jid == q.item {
+			_, side := prompt_split_side(m.prompt)
+			updated := len(side) > 0 ? fmt.tprintf("%s\n\n%s", q.text, side) : q.text
+			qid_tmp := strings.clone(m.id, context.temp_allocator)
+			atts_tmp := make([]string, len(m.attachments), context.temp_allocator)
+			for a, ai in m.attachments do atts_tmp[ai] = strings.clone(a, context.temp_allocator)
+			sb := op_open("edit_queued", q.tid)
+			op_str(&sb, "queue_id", qid_tmp)
+			op_str(&sb, "prompt", updated)
+			strings.write_string(&sb, `,"attachments":[`)
+			for a, i in atts_tmp {
+				if i > 0 do strings.write_byte(&sb, ',')
+				phone_json_str(&sb, a)
+			}
+			strings.write_byte(&sb, ']')
+			op_run(d, &sb)
+			phone_notify(.Chat, q.tid)
+			q.done = true
+			break
+		}
 	case .Close:
 		if thread_working(th) {
 			sb := op_open("stop", q.tid)
@@ -913,6 +953,14 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 			sb := op_open("set_thread_effort", q.tid) // chat_effort.odin
 			op_str(&sb, "model_id", spec.id)
 			op_str(&sb, "level", effort_key(effort_clamp(spec, e)))
+			op_run(d, &sb)
+			phone_notify(.Chat, q.tid)
+			phone_notify(.Events)
+		}
+		if len(q.speed) > 0 {
+			if len(q.speed) > CODEX_TIER_ID_MAX do return
+			sb := op_open("set_thread_speed", q.tid) // codex_modes.odin
+			op_str(&sb, "speed", q.speed)
 			op_run(d, &sb)
 			phone_notify(.Chat, q.tid)
 			phone_notify(.Events)

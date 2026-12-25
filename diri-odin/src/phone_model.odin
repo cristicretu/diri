@@ -430,8 +430,11 @@ list_chats :: proc(d: ^Daemon, l: ^Phone_List) {
 		kv_str(&sb, "label", spec.label)
 		// Default is said when a new chat would run at another level: the phone takes that one when nothing is.
 		if eff := phone_effort(&th, spec); eff != .Default || phone_effort(nil, spec) != .Default do kv_str(&sb, "effort", effort_key(eff))
+		if spec.provider == .Codex && len(th.speed) > 0 && th.speed != SPEED_UNSET do kv_str(&sb, "speed", th.speed)
 		strings.write_byte(&sb, '}')
 		kv_str(&sb, "permMode", perm_mode_wire(perm_mode_resolved(perm_mode_for_thread(&d.state, &th))))
+		fmt.sbprintf(&sb, `,"steerOk":%v`, th.steer_ok)
+		if th.queue_held do strings.write_string(&sb, `,"queueHeld":true`)
 		if view.snoozed_until > now do fmt.sbprintf(&sb, `,"snoozedUntil":%d`, view.snoozed_until * 1000)
 		if !chat_needs(&sb, &th) do strings.write_string(&sb, busy ? `,"status":{"working":{}}` : `,"status":{"idle":{}}`)
 		#reverse for &m in th.messages do if !m.from_user && len(m.text) > 0 {

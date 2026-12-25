@@ -167,6 +167,18 @@ phone_models :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 				strings.write_string(&q.sb, `,"effort":`)
 				phone_json_str(&q.sb, effort_wire(cur))
 			}
+			if len(m.tiers) > 0 {
+				strings.write_string(&q.sb, `,"tiers":[`)
+				for tier, ti in m.tiers {
+					if ti > 0 do strings.write_byte(&q.sb, ',')
+					strings.write_string(&q.sb, `{"id":`)
+					phone_json_str(&q.sb, tier.id)
+					strings.write_string(&q.sb, `,"name":`)
+					phone_json_str(&q.sb, tier.name)
+					strings.write_byte(&q.sb, '}')
+				}
+				strings.write_byte(&q.sb, ']')
+			}
 			strings.write_byte(&q.sb, '}')
 		}
 		strings.write_string(&q.sb, `],"default":`)

@@ -199,6 +199,7 @@ Phone_Response :: struct {
 phone_reason :: proc(status: int) -> string {
 	switch status {
 	case 200: return "OK"
+	case 206: return "Partial Content"
 	case 303: return "See Other"
 	case 400: return "Bad Request"
 	case 401: return "Unauthorized"
@@ -207,6 +208,7 @@ phone_reason :: proc(status: int) -> string {
 	case 405: return "Method Not Allowed"
 	case 409: return "Conflict"
 	case 413: return "Payload Too Large"
+	case 416: return "Range Not Satisfiable"
 	case 500: return "Internal Server Error"
 	case 502: return "Bad Gateway"
 	case 503: return "Service Unavailable"

@@ -13,8 +13,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     var onEdit: (String) -> Void = { _ in }
-    /// True when the words should reach the running turn at once.
-    var onSend: (Bool) -> Void = { _ in }
+    /// How the words should be sent: queue behind the current turn or steer into it.
+    var onSend: (SendMode) -> Void = { _ in }
     var onStop: () -> Void = {}
     var onResize: () -> Void = {}
     /// Voice mode's control and its state line, on a Mac with chats.
@@ -26,7 +26,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     var working = false { didSet { refresh() } }
     var canStop = false { didSet { refresh() } }
-    var canSteer = false
+    var canSteer = false { didSet { refresh() } }
     var canAttach = false { didSet { refresh() } }
     /// A chat's model can be changed only on a Mac that offers it.
     var canPickModel = false { didSet { setModel(lastSession) } }
@@ -47,7 +47,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private let kind: Kind
     private let box = BorderedView(), field = ComposerField(), hint = UILabel(Odin.font(Odin.body), Odin.Ink.muted)
     private let plus = OdinButton(.plus, 16, label: "Add a picture"), mic = OdinButton(.microphone, 16, label: "Dictate")
-    private let send = OdinButton(.arrowUp, 16, label: "Send"), stop = OdinButton(), square = UIView(), queue = OdinButton()
+    private let send = OdinButton(.arrowUp, 16, label: "Send"), stop = OdinButton(), square = UIView(), queue = OdinButton(), steer = OdinButton()
     private let voice = OdinButton(frame: .zero), voiceLine = UILabel(Odin.font(12.5), Odin.Ink.secondary)
     private var voiceOn = false
     private let dictating = Dictating()
@@ -75,7 +75,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         field.textContainer.lineFragmentPadding = 0
         field.showsVerticalScrollIndicator = false
         field.delegate = self
-        field.onReturn = { [weak self] in self?.submit(steer: false) }
+        field.onReturn = { [weak self] mode in
+            self?.submit(mode)
+        }
         field.accessibilityIdentifier = "composer-field"
         hint.isAccessibilityElement = false
         send.accessibilityIdentifier = "composer-send"
@@ -88,10 +90,18 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         square.isUserInteractionEnabled = false
         stop.addSubview(square)
         queue.setTitle("Queue", for: .normal)
-        queue.titleLabel?.font = Odin.font(12.5, .medium)
+        queue.titleLabel?.font = Odin.font(12, .medium)
         queue.setTitleColor(Odin.Ink.text, for: .normal)
         queue.fill = Odin.Ink.active
         queue.accessibilityIdentifier = "composer-queue"
+
+        steer.setTitle("Steer", for: .normal)
+        steer.titleLabel?.font = Odin.font(12, .medium)
+        steer.setTitleColor(Odin.Ink.onPrimary, for: .normal)
+        steer.fill = Odin.Ink.primary
+        steer.accessibilityLabel = "Steer"
+        steer.accessibilityIdentifier = "composer-steer"
+
         voice.setImage(Self.voiceIcon(16), for: .normal)
         voice.tintColor = Odin.Ink.secondary
         voice.accessibilityLabel = "Voice mode"
@@ -106,7 +116,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         voiceLine.isUserInteractionEnabled = true
         voiceLine.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(voiceTapped)))
         voiceLine.alpha = 0
-        for view in [field, hint, plus, modelButton, permissionButton, mic, pill, voice, voiceLine, send, stop, queue] as [UIView] { box.addSubview(view) }
+        for view in [field, hint, plus, modelButton, permissionButton, mic, pill, voice, voiceLine, send, stop, queue, steer] as [UIView] { box.addSubview(view) }
         for button in [plus, mic, voice] { button.reach = 4 }
 
         plus.onTap = { [weak self] in self?.pick() }
@@ -115,8 +125,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         dictating.onState = { [weak self] _ in self?.showDictation() }
         pill.alpha = 0
         stop.onTap = { [weak self] in self?.onStop() }
-        send.onTap = { [weak self] in self?.submit(steer: false) }
-        queue.onTap = { [weak self] in self?.submit(steer: false) }
+        send.onTap = { [weak self] in self?.submit(.queue) }
+        queue.onTap = { [weak self] in self?.submit(.queue) }
+        steer.onTap = { [weak self] in self?.submit(.steer) }
         let focusTap = UITapGestureRecognizer(target: self, action: #selector(focus))
         focusTap.cancelsTouchesInView = false
         focusTap.delegate = self
@@ -182,11 +193,13 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private var lastSession: SessionRecord?
     private var picked: DiriClient.Model?
     private var pickedEffort: String?
+    private var pickedSpeed: String?
 
     /// Shows a model chosen here until the Mac's list catches up, or `nil` when the change failed.
-    func show(picked model: DiriClient.Model?, effort: String? = nil) {
+    func show(picked model: DiriClient.Model?, effort: String? = nil, speed: String? = nil) {
         picked = model
         pickedEffort = effort
+        pickedSpeed = speed
         setModel(lastSession)
     }
 
@@ -197,20 +210,25 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         modelButton.isHidden = false
         modelButton.isUserInteractionEnabled = canPickModel
         if let picked, session.model?.id == picked.id {
-            if pickedEffort == nil || pickedEffort == session.model?.effort || (pickedEffort == "default" && session.model?.effort == nil) {
+            let effortMatches = pickedEffort == nil || pickedEffort == session.model?.effort || (pickedEffort == "default" && session.model?.effort == nil)
+            let speedMatches = pickedSpeed == nil || pickedSpeed == session.model?.speed || (pickedSpeed == "default" && session.model?.speed == nil)
+            if effortMatches && speedMatches {
                 self.picked = nil
                 self.pickedEffort = nil
+                self.pickedSpeed = nil
             }
         }
         let mark = session.mark(14)
         let base = picked?.label ?? session.model?.label ?? session.effectiveKind.displayName.capitalized
-        let effort = pickedEffort ?? session.model?.effort
-        let label = if let effort, !effort.isEmpty, effort != "default" {
-            "\(base) · \(DiriClient.Model.effortLabel(effort))"
-        } else {
-            base
+        var parts = [base]
+        if let effort = pickedEffort ?? session.model?.effort, !effort.isEmpty, effort != "default" {
+            parts.append(DiriClient.Model.effortLabel(effort))
         }
-        modelButton.set(label, image: mark.image, tint: mark.tint, chevron: canPickModel)
+        if let speed = pickedSpeed ?? session.model?.speed, !speed.isEmpty, speed != "default", speed != "unset" {
+            let speedLabel = picked?.tiers?.first(where: { $0.id == speed })?.name ?? speed.capitalized
+            parts.append(speedLabel)
+        }
+        modelButton.set(parts.joined(separator: " · "), image: mark.image, tint: mark.tint, chevron: canPickModel)
         modelButton.accessibilityIdentifier = "chat-model"
         setNeedsLayout()
     }
@@ -218,10 +236,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private var empty: Bool { field.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pictures.isEmpty }
     private var uploading: Bool { pictures.contains { $0.upload == nil } }
 
-    private func submit(steer: Bool) {
+    private func submit(_ mode: SendMode) {
         guard !empty, !uploading, !busy else { return }
         dictating.stop()
-        onSend(steer)
+        onSend(mode)
     }
 
     private func refresh() {
@@ -230,19 +248,21 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let stops = working && canStop
         stop.isHidden = !stops
         send.isHidden = stops
-        queue.isHidden = !stops || empty || dictating.state != .off
-        voice.isHidden = !canVoice || (dictating.state != .off && !voiceOn)
-        mic.isUserInteractionEnabled = !voiceOn
+        let showFollowups = stops && !empty && dictating.state == .off
+        queue.isHidden = !showFollowups
+        steer.isHidden = !showFollowups || !canSteer
+        voice.isHidden = !canVoice || (dictating.state != .off && !voiceOn) || (showFollowups && !voiceOn)
+        mic.isHidden = showFollowups && !voiceOn
+        mic.isUserInteractionEnabled = !voiceOn && !mic.isHidden
         modelButton.isUserInteractionEnabled = kind == .new || (canPickModel && !voiceOn)
         let ready = !empty && !uploading && !busy
         send.fill = ready ? Odin.Ink.primary : Odin.Ink.active
         send.tintColor = ready ? Odin.Ink.onPrimary : Odin.Ink.muted
         send.accessibilityTraits = ready ? .button : [.button, .notEnabled]
-        // Steering is the rarer wish, so it waits behind a long press.
-        if !canSteer { queue.menu = nil } else if queue.menu == nil { queue.menu = UIMenu(children: [
-            UIAction(title: "Queue", subtitle: "Send when this turn ends") { [weak self] _ in self?.submit(steer: false) },
-            UIAction(title: "Steer", subtitle: "Send now, into this turn") { [weak self] _ in self?.submit(steer: true) },
-        ]) }
+        steer.alpha = ready ? 1 : 0.5
+        steer.isEnabled = ready
+        queue.alpha = ready ? 1 : 0.5
+        queue.isEnabled = ready
         setNeedsLayout()
     }
 
@@ -328,15 +348,22 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         }
         square.bounds.size = CGSize(width: Odin.pt(9), height: Odin.pt(9))
         square.center = CGPoint(x: side / 2, y: side / 2)
+        if !steer.isHidden {
+            let width = ceil(steer.titleLabel!.intrinsicContentSize.width) + Odin.pt(20)
+            steer.frame = CGRect(x: right - width, y: y + Odin.pt(2), width: width, height: Odin.pt(28))
+            right = steer.frame.minX - Odin.pt(4)
+        }
         if !queue.isHidden {
-            let width = queue.titleLabel!.intrinsicContentSize.width + Odin.pt(22)
+            let width = ceil(queue.titleLabel!.intrinsicContentSize.width) + Odin.pt(20)
             queue.frame = CGRect(x: right - width, y: y + Odin.pt(2), width: width, height: Odin.pt(28))
             right = queue.frame.minX - Odin.pt(2)
         }
         let spoken = min(pill.fit, right - left - Odin.pt(4))
         if dictating.state != .off { pill.frame = CGRect(x: right - spoken, y: y, width: spoken, height: side) }
-        mic.frame = CGRect(x: right - side, y: y, width: side, height: side)
-        if !voiceOn { right = mic.frame.minX - Odin.pt(2) }
+        if !mic.isHidden {
+            mic.frame = CGRect(x: right - side, y: y, width: side, height: side)
+            if !voiceOn { right = mic.frame.minX - Odin.pt(2) }
+        }
         if !voice.isHidden {
             voice.frame = CGRect(x: right - side, y: y, width: side, height: side)
             right = voice.frame.minX - Odin.pt(2)
@@ -456,22 +483,25 @@ private final class ThumbView: UIView {
 /// Key commands only ever come from a hardware keyboard, and come before the
 /// text system types the key.
 final class ComposerField: UITextView {
-    var onReturn: () -> Void = {}
+    var onReturn: (SendMode) -> Void = { _ in }
 
     override var keyCommands: [UIKeyCommand]? {
         let send = UIKeyCommand(title: "Send", action: #selector(returnKey), input: "\r", modifierFlags: [])
         let line = UIKeyCommand(title: "New line", action: #selector(newLineKey), input: "\r", modifierFlags: .shift)
-        // ⌘Return sent before Return did; it still does.
-        let also = UIKeyCommand(title: "Send", action: #selector(returnKey), input: "\r", modifierFlags: .command)
-        also.attributes = .hidden
-        for command in [send, line, also] { command.wantsPriorityOverSystemBehavior = true }
-        return [send, line, also]
+        let steer = UIKeyCommand(title: "Steer", action: #selector(steerKey), input: "\r", modifierFlags: .command)
+        for command in [send, line, steer] { command.wantsPriorityOverSystemBehavior = true }
+        return [send, line, steer]
     }
 
     @objc private func returnKey() {
         // Return also finishes a word being composed (Japanese, Chinese).
         if markedTextRange != nil { return unmarkText() }
-        onReturn()
+        onReturn(.queue)
+    }
+
+    @objc private func steerKey() {
+        if markedTextRange != nil { return unmarkText() }
+        onReturn(.steer)
     }
 
     @objc private func newLineKey() {
@@ -512,9 +542,15 @@ final class MenuButton: OdinButton {
     override func layoutSubviews() {
         super.layoutSubviews()
         let side = sideInset, size = mark.image?.size ?? .zero
+        let textRoom = max(0, bounds.width - side * 2 - lead - tail)
+        // When squeezed (e.g. Queue + Steer + Stop all visible), show the clean brand mark + chevron
+        // instead of an awkward lone "...".
+        let showWords = mark.image == nil || textRoom >= Odin.pt(26)
+        words.isHidden = !showWords
         mark.frame = CGRect(x: side, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
-        words.frame = CGRect(x: side + lead, y: 0, width: max(0, bounds.width - side * 2 - lead - tail), height: bounds.height)
+        words.frame = CGRect(x: side + lead, y: 0, width: showWords ? textRoom : 0, height: bounds.height)
         let arrowSize = arrow.image?.size ?? .zero
-        arrow.frame = CGRect(x: words.frame.maxX + Odin.pt(compact ? 2 : 4), y: (bounds.height - arrowSize.height) / 2, width: arrowSize.width, height: arrowSize.height)
+        let arrowX = showWords ? words.frame.maxX + Odin.pt(compact ? 2 : 4) : mark.frame.maxX + Odin.pt(4)
+        arrow.frame = CGRect(x: arrowX, y: (bounds.height - arrowSize.height) / 2, width: arrowSize.width, height: arrowSize.height)
     }
 }
