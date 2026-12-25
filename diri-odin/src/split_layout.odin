@@ -595,6 +595,15 @@ Sx_Grab :: struct {
 	on:    [SX_PANES]bool, // the seams that move
 	n:     int,            // 0 = nothing grabbed
 	x, y:  f32,            // where it was grabbed
+	stop:  [SX_PANES]Sx_Stop,
+	tap:   bool, // the last move brought a line to a stop
+}
+
+// The stop a grabbed line is at. It keeps the line until the pointer is SPLIT_LET_GO past where it caught it, so
+// a finger resting on the edge of its reach doesn't make the line flicker.
+Sx_Stop :: struct {
+	at:   int, // 1 + which one; 0 = clear of them all
+	held: bool, // false: passed freely, and it catches again only once the line has been clear of it
 }
 
 // The seams under a point: one, or two or three where they meet (then both ways move), and the ones that carry
@@ -624,30 +633,67 @@ sx_seams_at :: proc(lay: ^Sx_Layout, x, y: f32, one := false) -> (on: [SX_PANES]
 	return
 }
 
-SPLIT_MAGNET :: f32(6)
+SPLIT_MAGNET       :: f32(6) // how near a half or another line catches
+SPLIT_MAGNET_THIRD :: f32(4)
+SPLIT_LET_GO       :: f32(3)
+
+@(private = "file")
+sx_stops :: proc(g: ^Sx_Grab, k: int) -> (stops: [SX_PANES + 3]f32, n: int) {
+	v := &g.lay.seams[k]
+	stops[0], stops[1], stops[2] = v.from + v.tot * 0.5, v.from + v.tot / 3, v.from + v.tot * 2 / 3
+	n = 3
+	for u in 0 ..< g.lay.n do if !g.on[u] && g.lay.seams[u].row == v.row {
+		stops[n] = g.lay.seams[u].pos
+		n += 1
+	}
+	return
+}
+
+@(private = "file")
+sx_reach :: proc(stop: int) -> f32 {return stop == 1 || stop == 2 ? SPLIT_MAGNET_THIRD : SPLIT_MAGNET}
+
+// A line picked up at a stop is already held there: that is no catch to feel.
+sx_grab_seed :: proc(g: ^Sx_Grab) {
+	for k in 0 ..< g.lay.n do if g.on[k] {
+		stops, n := sx_stops(g, k)
+		for s, j in stops[:n] do if abs(s - g.lay.seams[k].pos) < 1 {
+			g.stop[k] = {j + 1, true}
+			break
+		}
+	}
+}
+
+// Where line `k` goes with the pointer at `pos`. Only a stop between `lo` and `hi`, where the line can be, holds it.
+@(private = "file")
+sx_hold :: proc(g: ^Sx_Grab, k: int, pos, lo, hi: f32, fine: bool) -> f32 {
+	stops, n := sx_stops(g, k)
+	st := &g.stop[k]
+	if st.at > 0 && abs(stops[st.at - 1] - pos) >= sx_reach(st.at - 1) + SPLIT_LET_GO do st^ = {}
+	if fine do st.held = false
+	if st.at == 0 {
+		best := max(f32)
+		for s, j in stops[:n] {
+			reach := sx_reach(j)
+			d := abs(s - pos)
+			if d >= reach || d >= best || s - reach - SPLIT_LET_GO < lo || s + reach + SPLIT_LET_GO > hi do continue
+			best = d
+			st^ = {j + 1, !fine}
+		}
+		if st.held do g.tap = true
+	}
+	return st.held ? stops[st.at - 1] : pos
+}
 
 // The grabbed lines follow the pointer one to one, holding at halves, thirds and the other lines. Pushed well
 // past the least a side can be, that side folds to its title. `fine`: no holding.
 sx_drag :: proc(g: ^Sx_Grab, x, y: f32, fine := false) -> Sx_Tree {
 	t := g.start
+	g.tap = false
 	for k in 0 ..< g.lay.n {
 		if !g.on[k] do continue
 		v := &g.lay.seams[k]
 		fs := sx_fold_size(v.row)
 		pos := v.pos + (v.row ? x - g.x : y - g.y)
-		if !fine {
-			stops: [SX_PANES + 3]f32
-			stops[0], stops[1], stops[2] = v.from + v.tot * 0.5, v.from + v.tot / 3, v.from + v.tot * 2 / 3
-			ns := 3
-			for u in 0 ..< g.lay.n do if !g.on[u] && g.lay.seams[u].row == v.row {
-				stops[ns] = g.lay.seams[u].pos
-				ns += 1
-			}
-			for s in stops[:ns] do if abs(s - pos) < SPLIT_MAGNET {
-				pos = s
-				break
-			}
-		}
 		line := t.nodes[v.node]
 		ia, ib := int(line.kids[v.i]), int(line.kids[v.i + 1])
 		tot := v.sz[v.i] + v.sz[v.i + 1]
@@ -660,6 +706,8 @@ sx_drag :: proc(g: ^Sx_Grab, x, y: f32, fine := false) -> Sx_Tree {
 		}
 		na, nb := &t.nodes[ia], &t.nodes[ib]
 		na.fold, nb.fold = false, false
+		base := v.pos - v.sz[v.i]
+		pos = sx_hold(g, k, pos, base + ma, base + tot - mb, fine)
 		a := v.sz[v.i] + pos - v.pos
 		if a < ma {
 			if a < ma * 0.55 do na.fold = true

@@ -1027,6 +1027,7 @@ int32_t diri_os_anim_fps(void) { return g_anim_fps; }
 bool diri_os_window_is_key(void) { return g_key; }
 bool diri_os_app_is_active(void) { return g_key; }
 bool diri_os_window_is_shown(void) { return g_shown; }
+bool diri_os_window_is_seen(void) { return g_shown && g_gfx_min_frame_ms < 200; } // plat_d3d.cpp: 200 while covered
 bool diri_os_scroller_overlay(void) { return true; }
 void diri_os_set_cursor(int32_t kind) {
     if (kind == g_cursor) return;

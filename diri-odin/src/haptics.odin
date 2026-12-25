@@ -7,10 +7,13 @@ package diri
 //   a drop lands and its ripple starts                  one tap  (drop_lens.odin)
 //   the drop lens comes up over a pane that takes it    an alignment tap, softer
 //   the prompt sent from the home comes to rest         one tap  (home_send.odin)
+//   a dragged divider catches at a half, a third or     an alignment tap; none when it lets go
+//   another line                                        (split_layout.odin)
 //
 // Only when the person did it with the pointer: a tap reaches the finger on the trackpad, so after
 // ⌫ or Enter it would be a tap for something the finger didn't do. A drag is always the pointer.
-// Each tap belongs to its moment: when Reduce Motion plays the plain version, there is no tap.
+// Each tap belongs to its moment: when Reduce Motion plays the plain version, there is no tap. The
+// divider has no plain version: it catches the same way, so it taps the same way.
 // Whether the trackpad gives feedback at all is the system's setting; AppKit applies it, and a
 // mouse or a trackpad without Force Touch feels nothing.
 //

@@ -638,7 +638,9 @@ draw_ask_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_in: f
 	h := ff_ask_card_height(&spec, w)
 	r := Rect{comp_r.x, comp_r.y - below_h - 8.0 - h, w, h}
 	card_anim := false
+	q0 := dl.count
 	u.hit, card_anim = draw_ff_ask_card(dl, r, &spec, &u.anim, th, mx, my, blocked, dt, 0)
+	phone_hand_card_rec(dl, .Question, live.id, p.id, q0, u.q_index, &spec) // phone_hand.odin
 	return animating || card_anim || u.advance_at > 0
 }
 

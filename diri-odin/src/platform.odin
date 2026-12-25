@@ -395,6 +395,7 @@ when NATIVE_PLATFORM {
 		diri_os_set_dock_badge          :: proc(count: i32) ---
 		diri_os_app_is_active           :: proc() -> bool ---
 		diri_os_window_is_shown         :: proc() -> bool ---
+		diri_os_window_is_seen          :: proc() -> bool ---
 		diri_os_request_attention       :: proc() ---
 		diri_os_clear_dropped_paths     :: proc() ---
 		diri_os_pick_files              :: proc(out_buf: [^]u8, cap: i32) -> i32 ---

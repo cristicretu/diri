@@ -556,6 +556,7 @@ split_grab_begin :: proc(app: ^App_State, sp: ^Split_Tab, x, y: f32) {
 	vis.grab_was = sp^
 	vis.grab = {start = sx_from(sp), on = vis.hov, n = vis.hov_n, x = x - vis.sheet.x, y = y - vis.sheet.y}
 	vis.grab.lay = sx_solve(&vis.grab.start, vis.sheet.w, vis.sheet.h, split_age(sp, vis))
+	sx_grab_seed(&vis.grab)
 	for k in 0 ..< vis.lay.n do if vis.hov[k] do vis.resizing_div = k
 }
 
@@ -564,6 +565,7 @@ split_grab_move :: proc(app: ^App_State, sp: ^Split_Tab, x, y: f32, fine: bool) 
 	if vis.grab.n == 0 do return
 	t := sx_drag(&vis.grab, x - vis.sheet.x, y - vis.sheet.y, fine)
 	sx_to(&t, sp)
+	if vis.grab.tap do haptic(.Alignment) // haptics.odin: once, however many lines it brings there
 	vis.grab_at = max(app.elapsed_sec, 0.001)
 }
 

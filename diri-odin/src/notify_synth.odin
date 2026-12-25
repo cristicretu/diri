@@ -572,6 +572,22 @@ notify_synth_render :: proc(p: Notify_Synth_Params, allocator := context.temp_al
 	return out, duration
 }
 
+// Something came from the phone (phone_hand.odin): two soft knocks a fifth apart, low and damped, the
+// second a little fuller. Lower and quieter than Needs_Input's taps, and it rises where Failed drops.
+NOTIFY_KNOCK_GAP :: f32(0.105)
+
+notify_synth_knock :: proc(voice: Notify_Voice, pan: f32, allocator := context.temp_allocator) -> (pcm: []f32, duration: f32) {
+	duration = 0.46
+	out := make([]f32, int(duration * f32(NOTIFY_SYNTH_RATE)) * 2, allocator)
+	rng := Synth_Rng{s = 0xA53C9E21}
+	p := clamp(pan, -0.35, 0.35)
+	synth_voice_note(out, voice, {at = 0.008, freq = N_D4, gain = 0.44, pan = p, decay = 0.09, weight = 0.2, bright = 0.5, damped = true}, &rng)
+	synth_voice_note(out, voice, {at = 0.008 + NOTIFY_KNOCK_GAP, freq = N_A4, gain = 0.56, pan = p, decay = 0.12, weight = 0.2, bright = 0.5, damped = true}, &rng)
+	synth_room(out, 0.08, 0.30, 0.55)
+	synth_finalize(out, 0.24)
+	return out, duration
+}
+
 // Downsamples stereo PCM into normalized [0..1] RMS bins for audio-reactive UI previews.
 notify_synth_envelope :: proc(pcm: []f32, out_bins: []f32) {
 	bins := len(out_bins)

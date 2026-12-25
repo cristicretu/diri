@@ -7790,6 +7790,10 @@ bool diri_os_window_is_shown(void) {
     return w.isVisible && !w.isMiniaturized;
 }
 
+bool diri_os_window_is_seen(void) {
+    return diri_os_window_is_shown() && (!g_main_window || (g_main_window.occlusionState & NSWindowOcclusionStateVisible) != 0);
+}
+
 void diri_os_request_attention(void) {
     if (!diri_alerts_live() || NSApp.isActive) return;
     [NSApp requestUserAttention:NSInformationalRequest];

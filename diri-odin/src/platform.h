@@ -461,6 +461,7 @@ bool diri_os_alert_pcm_play(const float *samples, int32_t frames, double rate, f
 void diri_os_set_dock_badge(int32_t count);
 bool diri_os_app_is_active(void);
 bool diri_os_window_is_shown(void);   /* on screen: not hidden, not minimised */
+bool diri_os_window_is_seen(void);    /* shown, and not covered by other windows as far as the system says */
 void diri_os_request_attention(void); /* one Dock bounce (informational) while Diri isn't active */
 void    diri_os_clear_dropped_paths(void);
 int32_t diri_os_pick_files(char *out_buf, int32_t cap);
