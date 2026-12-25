@@ -57,7 +57,7 @@ Run $clang @flags -std=gnu11 -c "src\plugin_watch.c" -o "$out\plugin_watch.obj"
 $objs += "$out\plugin_watch.obj"
 Run $ar /nologo "/out:src\platform_windows.lib" @objs
 
-$libs = "d3d11.lib dxgi.lib dwrite.lib dwmapi.lib imm32.lib ole32.lib oleaut32.lib uuid.lib shell32.lib user32.lib gdi32.lib ws2_32.lib winhttp.lib advapi32.lib psapi.lib userenv.lib /STACK:8388608 /OPT:REF /OPT:ICF" # the stack macOS and Linux give the main thread
+$libs = "d3d11.lib dxgi.lib dwrite.lib dwmapi.lib imm32.lib ole32.lib oleaut32.lib uuid.lib shell32.lib user32.lib gdi32.lib ws2_32.lib iphlpapi.lib winhttp.lib advapi32.lib psapi.lib userenv.lib /STACK:8388608 /OPT:REF /OPT:ICF" # the stack macOS and Linux give the main thread
 if ($Test) {
     # In quotes: PowerShell cuts a bare -build-mode:test in two, and odin then builds the app instead.
     Run odin build src "-build-mode:test" "-o:minimal" "-define:ODIN_TEST_FANCY=false" "-define:ODIN_TEST_THREADS=1" "-define:DIRI_BUILD_TAG=$tag" "-out:$out\diri-tests.exe" "-extra-linker-flags:$libs"

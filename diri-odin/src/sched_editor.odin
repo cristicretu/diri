@@ -234,7 +234,7 @@ sched_ed_begin :: proc(app: ^App_State, s: ^Sched_C) {
 			e.id_len = 0
 			cur_spec := model_current(app)
 			e.was_model = strings.clone(cur_spec.id, al)
-			e.was_effort = effort_for_spec(cur_spec)
+			e.was_effort = effort_current(app, cur_spec)
 			e.was_group = g_sched_ui.from_group >= 0 && g_sched_ui.from_group < app.group_count ? g_sched_ui.from_group : -1
 			e.rule = Sched_Rule{kind = .Weekly, days = SCHED_EVERY_DAY, minute = 9 * 60}
 		}
@@ -282,7 +282,7 @@ sched_ed_begin_template :: proc(app: ^App_State, idx: int) {
 		e.was_name = strings.clone(tpl.name, al)
 		e.was_prompt = strings.clone(tpl.prompt, al)
 		e.was_model = strings.clone(cur_spec.id, al)
-		e.was_effort = effort_for_spec(cur_spec)
+		e.was_effort = effort_current(app, cur_spec)
 		e.was_args = ""
 		e.was_gate_script = strings.clone(tpl.gate_script, al)
 		e.was_gate_timeout_s = sched_gate_timeout_clamp(tpl.gate_timeout_s)
@@ -788,7 +788,7 @@ sched_ed_key :: proc(app: ^App_State, ev: Event) -> bool {
 		return false // edit_dispatch, then sched_ed_draw picks the change up
 	}
 	nav := ev.key == .Left || ev.key == .Right || ev.key == .Up || ev.key == .Down || ev.key == .Backspace || ev.key == .Delete || ev.key == .Home || ev.key == .End
-	if cmd && !(nav && field_for(e.focus) != nil) do return false
+	if cmd && !(nav && (field_for(e.focus) != nil || e.pop == .Model)) do return false
 	if ev.key == .Escape {
 		switch {
 		case e.pop != .None:    e.pop = .None
@@ -1000,7 +1000,7 @@ sched_ed_press :: proc(app: ^App_State, ev: Event) -> bool {
 			case .Date:
 				if ff_cal_press(&e.cal, e.pop_r, ev.x, ev.y) do pop_take(app)
 			case .Model:
-				if pick, _ := model_picker_click(e.pop_r, model_catalog_slice(), ev.x, ev.y, true); len(pick) > 0 {
+				if pick, _ := model_picker_click(e.pop_r, model_catalog_slice(), ev.x, ev.y, true, int(ev.key), ev.mods); len(pick) > 0 {
 					e.sub_pick = pick
 					pop_take(app)
 				} else {

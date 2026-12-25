@@ -659,39 +659,9 @@ draw_browser_toolbar :: proc(
 	font_pt := sm.cap_pt
 
 	if editing && bt != nil {
-		raw_txt := field_str(&bt.url_field)
-		marked := field_marked(&bt.url_field)
-		tw := measure_text(raw_txt, font_pt, .Regular)
-		mw := measure_text(marked, font_pt, .Regular)
-
-		// Pan horizontally when typed URL exceeds pill width so the caret stays visible!
-		total_w := tw + mw
-		scroll_x := max(0.0, total_w - (txt_max_w - 6.0))
-		draw_x := txt_x - scroll_x
-
-		u_old := clip_push(dl, Rect{txt_x - 1.0, ur.y + 2.0, txt_max_w + 2.0, max(0, ur.h - 4.0)})
-		if field_all_selected(&bt.url_field) {
-			sel_col := Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], th.dark ? 0.24 : 0.16}
-			draw_rect(dl, Rect{draw_x - 1.0, ur.y + 4.0, min(tw + 2.0, txt_max_w), ur.h - 8.0}, sel_col, 4.0)
-		}
-		if len(raw_txt) > 0 {
-			draw_text_centered_y(dl, raw_txt, draw_x, ur, font_pt, th.text, .Regular)
-		} else {
-			draw_text_centered_y(dl, BROWSER_ADDRESS_PLACEHOLDER, txt_x, ur, font_pt, th.text_muted, .Regular)
-		}
-		if len(marked) > 0 {
-			draw_text_centered_y(dl, marked, draw_x + tw, ur, font_pt, th.text, .Regular)
-			draw_rect(dl, Rect{draw_x + tw, ur.y + ur.h - 5.0, mw, 1.0}, th.text_secondary)
-		}
-		// Crisp caret
-		caret_x := clamp(draw_x + total_w + 0.5, txt_x, txt_x + txt_max_w - 1.5)
-		caret_y := ur.y + 5.0
-		caret_h := max(8.0, ur.h - 10.0)
-		if caret_visible(caret_x, caret_y, 1.5, caret_h) do draw_rect(dl, Rect{caret_x, caret_y, 1.5, caret_h}, th.text, 0.75)
-		if out_ime_rect != nil {
-			out_ime_rect^ = {caret_x, caret_y, 2.0, caret_h}
-		}
-		dl.clip = u_old
+		ime_tmp: [4]f32
+		ime_dst := out_ime_rect != nil ? out_ime_rect : &ime_tmp
+		_ = ff_line_draw(dl, Rect{txt_x, ur.y, txt_max_w, ur.h}, &bt.url_field, BROWSER_ADDRESS_PLACEHOLDER, true, th, ime_dst, font_pt)
 	} else {
 		disp := browser_url_display_compact(cur_url)
 		tcol := (url_hov || focused) ? th.text : th.text_secondary

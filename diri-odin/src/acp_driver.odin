@@ -610,6 +610,10 @@ acp_take_models :: proc(job: ^Daemon_Job, res: json.Object) -> bool {
 	return true
 }
 
+acp_job_close :: proc(job: ^Daemon_Job) {
+	if job.acp != nil do acp_close(job)
+}
+
 @(private = "file")
 acp_close :: proc(job: ^Daemon_Job) {
 	r := job.acp
@@ -797,6 +801,10 @@ acp_on_answer :: proc(d: ^Daemon, job: ^Daemon_Job, eo: json.Object, is_err: boo
 		case "max_turn_requests":
 			if len(r.error) == 0 do r.error = strings.clone("The agent hit its limit of steps for one turn.")
 		}
+	}
+	if !is_err && r.stop_reason == "end_turn" && len(r.error) == 0 && live_group_warm_keep(d, job) {
+		live_settle(d, job, true) // keep ACP process warm for instant group-chat follow-ups
+		return
 	}
 	acp_close(job)
 	if c, ok := &r.phase.(Acp_Closing); ok do c.answered = true

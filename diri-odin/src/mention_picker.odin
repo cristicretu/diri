@@ -17,25 +17,139 @@ mention_path_make :: proc(path: string) -> (p: Mention_Path) {
 	return
 }
 
-// Appends ranked project files matching `query` after `count` in `out`.
-// Files need a typed query; a bare "@" lists agents/threads/projects only.
-mention_add_file_candidates :: proc(query, root: string, out: []Mention_Candidate, count: int) -> int {
-	q := strings.trim_space(query)
-	if len(q) == 0 || len(root) == 0 || count >= len(out) do return count
-	files := mention_project_files(root)
-	if len(files) == 0 do return count
+// Exact bit-for-bit equivalent of `folder_fuzzy(q_low, s, nil, scatter)` when `q_low` is
+// pre-lowercased, with optional bigram-mask skip for the contiguous substring pass.
+@(private = "file")
+mention_fuzzy_prelow :: #force_inline proc(q_low, s: string, scatter: bool, try_substr := true) -> (score: int, ok: bool) {
+	qn := len(q_low)
+	sn := len(s)
+	if qn == 0 do return 0, true
+	if qn > sn do return 0, false
+	if try_substr {
+		q0 := q_low[0]
+		qlast := q_low[qn - 1]
+		best := -1
+		best_b := false
+		limit := sn - qn
+		for i := 0; i <= limit; i += 1 {
+			c0 := s[i]
+			if c0 >= 'A' && c0 <= 'Z' do c0 += 32
+			if c0 != q0 do continue
+			if qn > 1 {
+				cl := s[i + qn - 1]
+				if cl >= 'A' && cl <= 'Z' do cl += 32
+				if cl != qlast do continue
+			}
+			m := true
+			for j := 1; j < qn - 1; j += 1 {
+				cj := s[i + j]
+				if cj >= 'A' && cj <= 'Z' do cj += 32
+				if cj != q_low[j] { m = false; break }
+			}
+			if !m do continue
+			b := folder_is_boundary(s, i)
+			if best < 0 || (b && !best_b) {
+				best, best_b = i, b
+				if b do break
+			}
+		}
+		if best >= 0 {
+			score = 100 + qn * 4
+			if best == 0 do score += 60
+			else if best_b do score += 35
+			if qn == sn do score += 80
+			score -= min(sn - qn, 40)
+			return score, true
+		}
+	}
+	if !scatter do return 0, false
+	qi := 0
+	prev := -2
+	for si in 0 ..< sn {
+		if qi >= qn do break
+		c := s[si]
+		if c >= 'A' && c <= 'Z' do c += 32
+		if c != q_low[qi] do continue
+		bonus := 4
+		if folder_is_boundary(s, si) do bonus += 10
+		if prev == si - 1 do bonus += 8
+		score += bonus
+		prev = si
+		qi += 1
+	}
+	if qi < qn do return 0, false
+	score -= min((sn - qn) / 2, 30)
+	return max(score, 1), true
+}
+
+// Ranks project files matching `query` with exact bit-for-bit parity against `folder_fuzzy`,
+// accelerated by precomputed 64-bit ASCII + bigram bloom masks, pre-lowercased query matching,
+// and exact top-K score-bound pruning.
+mention_rank_file_candidates :: proc(q: string, idx: Mention_File_Index, out: []Mention_Candidate, count: int) -> int {
+	files := idx.paths
+	if len(q) == 0 || len(files) == 0 || count >= len(out) do return count
+	nfiles := len(files)
+	has_mask := len(idx.masks) == nfiles
+	has_bmask := len(idx.base_masks) == nfiles
+	has_pbg := len(idx.path_bg) == nfiles
+	has_bbg := len(idx.base_bg) == nfiles
+	has_offs := len(idx.base_offs) == nfiles
+	q_mask := mention_ascii_mask(q)
+	q_bg := mention_bigram_mask(q)
+	q_len := len(q)
+	has_slash := strings.index_byte(q, '/') >= 0
+
+	q_buf: [64]u8
+	q_low: string
+	if q_len <= len(q_buf) {
+		for i in 0 ..< q_len {
+			c := q[i]
+			q_buf[i] = (c >= 'A' && c <= 'Z') ? c + 32 : c
+		}
+		q_low = string(q_buf[:q_len])
+	} else {
+		q_low = strings.to_lower(q, context.temp_allocator)
+	}
+
+	// Proven upper bounds:
+	// - scattered basename match * 2 <= 44 * |q|
+	// - path-only match (when len(p) > len(q)) <= max(160 + 4*|q|, has_slash ? 22*|q| : 0)
+	max_base_scatter_sc := 44 * q_len
+	max_s2 := max(160 + q_len * 4, has_slash ? 22 * q_len : 0)
+
 	Hit :: struct { idx, score: int }
 	best: [MAX_MENTION_CANDIDATES]Hit
 	nb := 0
 	for p, i in files {
-		if len(p) > 239 do continue
-		base := p
-		if sl := strings.last_index_byte(p, '/'); sl >= 0 do base = p[sl + 1:]
+		if has_mask && (idx.masks[i] & q_mask) != q_mask do continue
+		if len(p) > 239 || len(p) < q_len do continue
+		floor := nb == len(best) ? best[nb - 1].score : -1
+
+		base_ok_mask := !has_bmask || (idx.base_masks[i] & q_mask) == q_mask
+		base_sub_ok := !has_bbg || q_bg == 0 || (idx.base_bg[i] & q_bg) == q_bg
+		path_sub_ok := !has_pbg || q_bg == 0 || (idx.path_bg[i] & q_bg) == q_bg
+
+		// Exact 1-cycle rejection when neither basename nor path can beat `floor`!
+		can_base := base_ok_mask && (base_sub_ok || floor < max_base_scatter_sc)
+		can_path := floor < max_s2 && (path_sub_ok || has_slash)
+		if !can_base && !can_path do continue
+
 		sc := -1
-		if s1, ok := folder_fuzzy(q, base); ok do sc = s1 * 2
-		if s2, ok := folder_fuzzy(q, p, nil, strings.index_byte(q, '/') >= 0); ok do sc = max(sc, s2)
-		if sc < 0 do continue
-		// keep the top hits, best first
+		if can_base {
+			base: string
+			if has_offs {
+				base = p[int(idx.base_offs[i]):]
+			} else {
+				sl := strings.last_index_byte(p, '/')
+				base = sl >= 0 ? p[sl + 1:] : p
+			}
+			if s1, ok := mention_fuzzy_prelow(q_low, base, floor < max_base_scatter_sc, base_sub_ok); ok do sc = s1 * 2
+		}
+		if can_path && sc < max_s2 {
+			if s2, ok := mention_fuzzy_prelow(q_low, p, has_slash, path_sub_ok); ok do sc = max(sc, s2)
+		}
+		if sc < 0 || sc <= floor do continue
+		// keep the top hits, best first (stable on tie: earlier index stays ahead)
 		pos := nb
 		for pos > 0 && best[pos - 1].score < sc do pos -= 1
 		if pos >= len(best) do continue
@@ -53,6 +167,14 @@ mention_add_file_candidates :: proc(query, root: string, out: []Mention_Candidat
 		n += 1
 	}
 	return n
+}
+
+// Appends ranked project files matching `query` after `count` in `out`.
+// Files need a typed query; a bare "@" lists agents/threads/projects only.
+mention_add_file_candidates :: proc(query, root: string, out: []Mention_Candidate, count: int) -> int {
+	q := strings.trim_space(query)
+	if len(q) == 0 || len(root) == 0 || count >= len(out) do return count
+	return mention_rank_file_candidates(q, mention_project_files_indexed(root), out, count)
 }
 
 @(private = "file")

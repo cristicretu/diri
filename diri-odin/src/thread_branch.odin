@@ -61,6 +61,8 @@ store_thread_branch_clone :: proc(src: ^Store_Thread, keep: int, new_id, title: 
 		title      = strings.clone(title),
 		cwd        = strings.clone(src.cwd),
 		model_id   = strings.clone(src.model_id),
+		efforts    = strings.clone(src.efforts),
+		speed      = strings.clone(src.speed),
 		pinned     = false,
 		updated_at = diri_now_unix(),
 		perm_mode  = src.perm_mode, // a picked mode carries over; Unset keeps following the default (approvals.odin)
@@ -131,7 +133,26 @@ store_thread_rewind :: proc(t: ^Store_Thread, keep: int) {
 	delete(t.last_error); t.last_error = ""
 	t.auto = {}
 	t.parent_synced_msg_count = min(t.parent_synced_msg_count, k)
+	t.main_synced_msg_count = min(t.main_synced_msg_count, k)
+	pw := 0
+	for idx in t.parent_pending_idxs do if idx < k { t.parent_pending_idxs[pw] = idx; pw += 1 }
+	resize(&t.parent_pending_idxs, pw)
+	mw := 0
+	for idx in t.main_pending_idxs do if idx < k { t.main_pending_idxs[mw] = idx; mw += 1 }
+	resize(&t.main_pending_idxs, mw)
 	t.updated_at = diri_now_unix()
+}
+
+// Clamps every child's parent sync watermark when its parent thread is rewound to `keep`.
+@(private = "file")
+branch_clamp_children_sync :: proc(s: ^Store_State, parent_id: string, keep: int) {
+	for &ch in s.threads {
+		if ch.parent_id != parent_id do continue
+		ch.parent_synced_msg_count = min(ch.parent_synced_msg_count, keep)
+		w := 0
+		for idx in ch.parent_pending_idxs do if idx < keep { ch.parent_pending_idxs[w] = idx; w += 1 }
+		resize(&ch.parent_pending_idxs, w)
+	}
 }
 
 // Checkpoint turn whose end state matches a thread cut to messages[:keep]: turn N is the tree
@@ -167,7 +188,14 @@ daemon_handle_branch_thread :: proc(d: ^Daemon, obj: json.Object) {
 	tidx := store_find_thread(&d.state, tid)
 	if tidx < 0 do return
 	src := &d.state.threads[tidx]
-	if src.running || daemon_find_job(d, src.id) >= 0 do return // never rewrite a live turn
+	if src.running || t3_has_it(d, src) do return // never rewrite a live turn
+	if ji := daemon_find_job(d, src.id); ji >= 0 {
+		if d.jobs[ji].live.warm && d.jobs[ji].live.idle && !live_may_lose(src, &d.jobs[ji]) {
+			_ = daemon_supersede_active_job(d, src.id)
+		} else {
+			return
+		}
+	}
 	mode: Branch_Mode = json_obj_str(obj, "mode", "") == "fork" ? .Fork : .Rewind
 	keep := clamp(json_obj_int(obj, "keep", len(src.messages)), 0, len(src.messages))
 	prompt := strings.trim_space(json_obj_str(obj, "prompt", ""))
@@ -209,12 +237,33 @@ daemon_handle_branch_thread :: proc(d: ^Daemon, obj: json.Object) {
 		} else {
 			store_thread_rewind(src, keep)
 		}
+		branch_clamp_children_sync(&d.state, src.id, keep)
 	}
 
 	if len(prompt) > 0 {
 		th := &d.state.threads[target]
+		mentions := mention_extract_targets(user_bubble_body(prompt), context.temp_allocator)
+		if len(mentions) > 0 && len(th.parent_id) == 0 {
+			// Re-sending a @tagged prompt (Edit or Retry on a group chat turn) routes to tagged agents!
+			tag_obj := make(json.Object, 8, context.temp_allocator)
+			tag_obj["parent_session_id"] = json.String(strings.clone(th.id, context.temp_allocator))
+			tag_obj["group_idx"] = json.Integer(th.group_idx)
+			tag_obj["model_id"] = json.String(mentions[0].id)
+			tag_obj["sender_model_id"] = json.String("user")
+			tag_obj["prompt"] = json.String(prompt)
+			tag_obj["cwd"] = json.String(strings.clone(th.cwd, context.temp_allocator))
+			if len(mentions) > 1 {
+				arr := make(json.Array, len(mentions), context.temp_allocator)
+				for ms, i in mentions do arr[i] = json.String(ms.id)
+				tag_obj["agents"] = arr
+			}
+			if av, ok := obj["attachments"]; ok do tag_obj["attachments"] = av
+			daemon_tag_agent_op(d, -1, tag_obj)
+			return
+		}
 		mid := json_obj_str(obj, "model_id", "")
 		spec := model_spec_by_id(len(mid) > 0 ? mid : th.model_id)
+		spec.effort = chat_effort(th, spec) // chat_effort.odin
 		atts := daemon_extract_attachments(obj, context.temp_allocator)
 		daemon_launch_thread_turn(d, target, spec, prompt, "", atts, false)
 		return // launch saves + broadcasts

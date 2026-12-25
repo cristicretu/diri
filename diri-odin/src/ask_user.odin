@@ -417,7 +417,7 @@ ask_daemon_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bo
 		// The turn is over: closing stdin lets the CLI exit like plain print mode, unless it has
 		// background work or an unread message (live_turns.odin).
 		_ = live_claude_ask_context(job) // context_usage.odin: answered even when stdin closes right after
-		if !live_claude_keeps(job, line) do ask_job_close_stdin(job)
+		if !live_claude_keeps(d, job, line) do ask_job_close_stdin(job)
 		if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 && d.state.threads[tidx].pending_ask.provider == "claude" {
 			ask_clear_thread(d, &d.state.threads[tidx], true)
 		}

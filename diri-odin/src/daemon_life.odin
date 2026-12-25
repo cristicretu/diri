@@ -171,7 +171,7 @@ dlife_rehome :: proc(d: ^Daemon, exe, build: string) -> bool {
 	if dterm_running_count() > 0 || len(d.title_jobs) > 0 || len(d.side_asks) > 0 do return false
 	for &j in d.jobs do if !j.exited do return false
 
-	daemon_save_state(d)
+	daemon_save_state(d, now = true)
 	if save_kept_holds() do return false // it would be lost
 	tr_flush(d, true)
 	csock := strings.clone_to_cstring(d.sock_path, context.temp_allocator)

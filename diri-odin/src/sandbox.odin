@@ -1086,8 +1086,9 @@ sandbox_is_diri_worktree_path :: proc(wt_dir: string) -> bool {
 sandbox_cleanup_worktree :: proc(repo_path, wt_dir: string) -> bool {
 	if !sandbox_is_diri_worktree_path(wt_dir) do return false
 	if len(repo_path) > 0 && sandbox_is_valid_mount_path(repo_path) && os.exists(repo_path) {
+		// --force also forgets it when the folder is already gone. Not `prune`: that forgets every
+		// worktree whose folder is missing right now, a drive that isn't plugged in too.
 		_, ok, _ := wtc_git("git", repo_path, "worktree", "remove", "--force", wt_dir)
-		_, _, _ = wtc_git("git", repo_path, "worktree", "prune")
 		if ok do return true
 	}
 	return os.remove_all(wt_dir) == nil

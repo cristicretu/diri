@@ -817,7 +817,7 @@ cmd_daemon_update :: proc(d: ^Daemon, agent, cwd: string, items: [dynamic]Agent_
 cmd_daemon_broadcast :: proc(d: ^Daemon, e: ^Agent_Cmd_Entry) {
 	if d == nil || e == nil do return
 	line := cmd_event_json(e)
-	for &c in d.clients do if !c.waiting do _ = daemon_send_line(c.fd, line) // apps only: nothing on the phone changes
+	for &c in d.clients do if daemon_client_hears(&c) do _ = daemon_send_line(c.fd, line) // apps only: nothing on the phone changes
 }
 
 // The folder a job runs in ("" when not on this machine).

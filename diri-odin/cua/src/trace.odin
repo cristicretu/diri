@@ -43,6 +43,9 @@ Trace_Phase :: enum u8 {
 	Ask,     // waiting on the person (approval card, browser setup)
 	Ax,      // desktop accessibility work
 	Browser, // browser-side work outside page scripts (tab create, grouping)
+	Wait,    // pauses the agent asked for (op "wait")
+	Input,   // browser debugger: attaching, real mouse and keys, their pauses
+	Click,   // looking for what a click in the person's browser did
 }
 
 TRACE_PHASE_NAMES := [Trace_Phase]string{
@@ -56,6 +59,9 @@ TRACE_PHASE_NAMES := [Trace_Phase]string{
 	.Ask     = "ask",
 	.Ax      = "ax",
 	.Browser = "browser",
+	.Wait    = "wait",
+	.Input   = "input",
+	.Click   = "click",
 }
 
 TRACE_TOOLS :: [?]string{"cua_open", "cua_act", "cua_observe", "cua_find", "cua_close", "cua_list_surfaces", "cua_lease", "cua_run_task", "check_permissions"}
@@ -264,19 +270,22 @@ trace_set_origin_url :: proc(url: string) {
 	g_tc.origin_len = n
 }
 
-// Extension replies carry {"t":{"ext":ms,"load":ms,"script":ms,"shot":ms}}: its own work
-// comes out of the native-messaging round trip.
-trace_ext_split :: proc(ext, load, script, shot: f64) {
+// Extension replies carry {"t":{"ext":ms,"load":ms,"script":ms,...}}: its own work comes out of
+// the native-messaging round trip, and what no name covers is .Browser. `named` is in the order
+// of TRACE_EXT_PHASES; an older extension leaves the later ones at 0.
+TRACE_EXT_PHASES :: [?]Trace_Phase{.Load, .Script, .Shot, .Wait, .Input, .Click}
+
+trace_ext_split :: proc(ext: f64, named: [len(TRACE_EXT_PHASES)]f64) {
 	if ext <= 0 do return
-	take := min(ext, g_tc.ph[.Nm])
-	g_tc.ph[.Nm] -= take
-	l := clamp(load, 0, take)
-	s := clamp(script, 0, take - l)
-	sh := clamp(shot, 0, take - l - s)
-	g_tc.ph[.Load] += l
-	g_tc.ph[.Script] += s
-	g_tc.ph[.Shot] += sh
-	g_tc.ph[.Browser] += take - l - s - sh
+	left := min(ext, g_tc.ph[.Nm])
+	g_tc.ph[.Nm] -= left
+	named := named
+	for p, i in TRACE_EXT_PHASES {
+		v := clamp(named[i], 0, left)
+		g_tc.ph[p] += v
+		left -= v
+	}
+	g_tc.ph[.Browser] += left
 }
 
 // ── Privacy helpers ─────────────────────────────────────────────────────────

@@ -559,6 +559,114 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         float a2 = color.a * sc;
         return float4(color.rgb * a2, a2);
     }
+    // a thrown message, and where it hits (shader.metal, kind 30)
+    if (kind > 29.5 && kind < 30.5) {
+        bool ball = uv.x < 5.0;
+        float dark = ball ? uv.x : uv.x - 10.0;
+        float3 lit = lerp(float3(1.0, 1.0, 1.0), float3(0.955, 0.972, 1.0), dark);
+        float3 low = lerp(float3(0.60, 0.69, 0.83), float3(0.50, 0.59, 0.75), dark);
+        float px = max(fwidth(local.y), 0.25);
+        float sc = 0.0, k = 0.0;
+        float2 g = local;
+        if (ball) {
+            float R = half_size.y * 0.8;
+            float cs = cos(uv.y), sn = sin(uv.y);
+            float2 p = local / R, s = float2(p.x * cs + p.y * sn, p.y * cs - p.x * sn); // s turns with it
+            float len = length(p);
+            float2 dir = s / max(len, 0.001);
+            float rim = 0.98 + 0.20 * (face_noise(dir * 1.6 + float2(7.0, 7.0)) - 0.5) + 0.10 * (face_noise(dir * 4.0 + float2(20.0, 20.0)) - 0.5);
+            float up = sqrt(max(1.0 - len * len / (rim * rim), 0.0));
+            float light = dot(float3(p, up), float3(-0.42, -0.70, 0.58));
+            light += (face_noise(s * 2.4 + float2(30.0, 30.0)) - 0.5) * 0.55 + (face_noise(s * 5.5 + float2(50.0, 50.0)) - 0.5) * 0.35;
+            k = 1.0 - smoothstep(-0.35, 0.75, light);
+            k = max(k, (1.0 - dark) * 0.8 * smoothstep(rim - 0.16, rim, len));
+            sc = saturate((rim - len) * R / px + 0.5);
+            g = s * R;
+        } else {
+            float2 h = max(half_size - float2(26.0, 26.0), float2(1.0, 1.0));
+            float rad = min(color.b * 64.0, min(h.x, h.y));
+            float2 q = abs(local) - h + float2(rad, rad), o = max(q, float2(0.0, 0.0));
+            float d = length(o) + min(max(q.x, q.y), 0.0) - rad;
+            float2 way = o / max(length(o), 0.001) * float2(local.x < 0.0 ? -1.0 : 1.0, local.y < 0.0 ? -1.0 : 1.0);
+            float2 e = local - way * d + float2(400.0, 400.0) + uv.y * 91.0; // the nearest place on the bubble's edge
+            float big = smoothstep(0.22, 0.95, face_noise(e * 0.062)), thin = face_noise(e * 0.21); // clumps, and bare places between
+            float reach = color.r * (19.0 * big + 5.0 * thin - 1.0) * (1.0 - 0.6 * color.g);
+            reach += color.g * 6.0 * big * max(way.y, 0.0); // it sags as it goes
+            k = smoothstep(0.1, 1.0, d / max(reach, 0.5)) * 0.8 + 0.12 * step(0.0, local.y);
+            sc = saturate((reach - d) / px + 0.5) * saturate(d / px + 0.5);
+        }
+        if (sc < 0.004) return none;
+        float3 c = lerp(lit, low, k * 0.9);
+        c = saturate(c + (face_noise(g * 1.7 + float2(200.0, 200.0)) - 0.5) * 0.10);
+        float a = color.a * sc;
+        return float4(c * a, a);
+    }
+    // what a mention wears (shader.metal, kind 29)
+    if (kind > 28.5 && kind < 29.5) {
+        float2 e = local / half_size * 11.0;
+        float cs = cos(uv.y), sn = sin(uv.y);
+        float2 p = float2(e.x * cs + e.y * sn, e.y * cs - e.x * sn);
+        float px = max(fwidth(e.y), 0.05);
+        float3 white = float3(0.97, 0.975, 0.985);
+        float3 c = color.rgb;
+        float sc = 0.0;
+        if (uv.x < 5.0) {
+            float v = saturate((1.4 - p.y) / 7.6); // 0 at the brim, 1 at the tip
+            float mid = -(3.2 + uv.x * 2.0) * v * v; // it hangs over to the left
+            float wide = 4.3 * pow(max(1.0 - v, 0.0), 0.8) + 0.35;
+            float cone = max(abs(p.x - mid) - wide, max(p.y - 1.8, -6.2 - p.y)) * 0.85;
+            float2 q = abs(p - float2(0.0, 2.0)) - float2(4.1, 0.35);
+            float brim = length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - 1.35;
+            float pom = length(p - float2(-(3.2 + uv.x * 2.0) - 0.3, -6.0)) - 1.75;
+            float a_cone = saturate(0.5 - cone / px), a_brim = saturate(0.5 - brim / px), a_pom = saturate(0.5 - pom / px);
+            float side = saturate((p.x - mid) / max(wide, 0.5) * 0.5 + 0.5);
+            c = c * (1.08 - 0.40 * side);
+            c = lerp(c, white * (1.0 - 0.13 * saturate((p.y - 2.0) / 1.5)), a_brim);
+            c = lerp(c, white * (1.0 - 0.13 * saturate((p.y + 6.0) / 1.7)), a_pom);
+            sc = max(a_cone, max(a_brim, a_pom));
+        } else {
+            float2 m = float2(abs(p.x), p.y); // both loops at once
+            float2 l = m - float2(3.7, -1.5);
+            l = float2(l.x * 0.92 - l.y * 0.39, l.y * 0.92 + l.x * 0.39);
+            float loop = (length(l / float2(3.5, 2.3)) - 1.0) * 2.3;
+            float hole = (length((l - float2(0.5, 0.1)) / float2(1.7, 0.85)) - 1.0) * 0.85;
+            float2 t0 = m - float2(0.6, 0.6), t1 = float2(2.7, 4.6);
+            float tail = length(t0 - t1 * saturate(dot(t0, t1) / dot(t1, t1))) - 0.95;
+            float knot = length(p / float2(1.0, 0.9)) - 1.75;
+            float a_hole = saturate(0.5 - hole / px), a_knot = saturate(0.5 - knot / px);
+            c = lerp(c * (1.05 - 0.10 * saturate(p.y * 0.3)), c * 0.62, a_hole);
+            c = lerp(c, color.rgb * 1.14, a_knot);
+            sc = max(saturate(0.5 - min(loop, tail) / px), a_knot);
+        }
+        if (sc < 0.004) return none;
+        float a = color.a * sc;
+        return float4(saturate(c) * a, a);
+    }
+    if (kind > 27.5 && kind < 28.5) { // snow on the composer (shader.metal, kind 28)
+        float k0 = max(half_size.y * 2.0 - shape.x, 0.5) / 12.0, rad = shape.x / k0, wide = shape.z / k0;
+        float xl = local.x + half_size.x, t = xl / (half_size.x * 2.0);
+        float X = (shape.y + xl) / k0, y = (local.y + half_size.y) / k0 - 12.0;
+        float4 q = border;
+        float h = max(0.5 * (2.0 * q.y + (q.z - q.x) * t + (2.0 * q.x - 5.0 * q.y + 4.0 * q.z - q.w) * t * t + (3.0 * q.y - q.x - 3.0 * q.z + q.w) * t * t * t), 0.0);
+        float edge = rad - min(min(X, wide - X), rad);
+        float base = rad - sqrt(max(rad * rad - edge * edge, 0.0)); // the box's own top edge
+        float some = saturate(h * 0.5);
+        float top = h + ((face_noise(float2(X * 0.55, 3.0)) - 0.5) * 1.5 + (face_noise(float2(X * 0.16, 9.0)) - 0.5) * 1.8) * some;
+        float hang = (0.7 + 2.2 * face_noise(float2(X * 0.13, 21.0))) * some; // over the edge, unevenly
+        float px = max(fwidth(local.y) / k0, 0.25);
+        float sc = saturate((y - base + top) / px + 0.5) * saturate((base + hang - y) / px + 0.5) * saturate(h * 2.0);
+        if (sc < 0.004) return none;
+        float k = saturate((y - base + top) / max(top + hang, 1.0)); // 0 its top, 1 its underside
+        float dark = uv.x;
+        float3 lit = lerp(float3(1.0, 1.0, 1.0), float3(0.955, 0.972, 1.0), dark);
+        float3 low = lerp(float3(0.66, 0.74, 0.86), float3(0.56, 0.65, 0.80), dark);
+        float3 c = lerp(lit, low, smoothstep(0.15, 1.0, k) * 0.85);
+        c = lerp(c, low, (1.0 - dark) * 0.75 * (1.0 - smoothstep(0.0, 1.3, y - base + top))); // white on white: a thin edge
+        float speck = face_noise(float2(X, y) * 1.9) - 0.5;
+        c = saturate(c + speck * 0.10);
+        float a = color.a * sc;
+        return float4(c * a, a);
+    }
     if (kind > 26.5 && kind < 27.5) { // analytical radial launch ring (shader.metal, kind 27)
         float r = length(local);
         float raa = max(fwidth(r), 0.5);

@@ -355,9 +355,8 @@ codex_server_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, spec: Model_Spec, p
 		r.goal_clear = !th.codex_persistent && codex_goal_open(th.codex_goal)
 		// An approved plan is this turn's: it runs on a fresh thread (codex_server_approve_plan).
 		r.approved_plan, th.codex_plan = th.codex_plan, ""
+		r.service_tier = strings.clone(speed_wire_for_model(r.model, th)) // the chat's speed
 	}
-	effort_reload() // the speed the app chose last (effort.json)
-	r.service_tier = strings.clone(speed_wire_for_model(r.model))
 	// Keep output and reasoning deltas enabled so expanded tool cards stream live output & diffs.
 	r.init_id = cx_request(job, "initialize", fmt.tprintf(
 		`{{"clientInfo":{{"name":"diri","title":"Diri","version":"%s"}},"capabilities":{{"experimentalApi":true,"optOutNotificationMethods":["remoteControl/status/changed"]}}}}`,
@@ -694,23 +693,22 @@ codex_server_takes_input :: proc(job: ^Daemon_Job) -> bool {
 	return job.codex != nil && job.codex.phase == .Turn && (!job.codex.turn_open || len(job.codex.turn_id) > 0)
 }
 
-codex_server_live_send :: proc(job: ^Daemon_Job, m: ^Live_Msg, busy: bool) -> bool {
+codex_server_live_send :: proc(d: ^Daemon, job: ^Daemon_Job, m: ^Live_Msg, busy: bool) -> bool {
 	r := job.codex
 	if r.turn_open && len(r.turn_id) > 0 {
 		m.key = strings.clone("steer")
 		return cx_send_input(job, "turn/steer", m.text, m.images)
 	}
 	if busy do return false // between turns: the message before this one is starting it
-	return cx_live_start(job, m)
+	return cx_live_start(d, job, m)
 }
 
 @(private = "file")
-cx_live_start :: proc(job: ^Daemon_Job, m: ^Live_Msg) -> bool {
+cx_live_start :: proc(d: ^Daemon, job: ^Daemon_Job, m: ^Live_Msg) -> bool {
 	cx_set(&m.key, "start")
 	cx_set(&job.codex.model, model_is_cli_default(m.model) ? "" : m.model)
 	cx_set(&job.codex.effort, effort_wire(m.effort))
-	effort_reload()
-	cx_set(&job.codex.service_tier, speed_wire_for_model(job.codex.model))
+	if ti := store_find_thread(&d.state, job.thread_id); ti >= 0 do cx_set(&job.codex.service_tier, speed_wire_for_model(job.codex.model, &d.state.threads[ti]))
 	return cx_send_input(job, "turn/start", m.text, m.images)
 }
 
@@ -723,7 +721,7 @@ cx_resend_unread :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	_ = live_drop_no_resend(d, job)
 	for &m in job.live.msgs {
 		if m.taken || m.own do continue
-		if !cx_live_start(job, &m) do return
+		if !cx_live_start(d, job, &m) do return
 		return
 	}
 	if len(job.live.children) > 0 || codex_server_holds_open(job) do live_settle(d, job, true)
@@ -822,7 +820,7 @@ cx_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object) 
 		if !is_err && !job.stopped_by_user && cx_now_ms() < r.sample_until {
 			prompt_suggestion_emit(d, job, json_obj_str(res, "text", ""))
 		}
-		if len(job.live.children) == 0 && !codex_server_holds_open(job) do cx_close(job)
+		if len(job.live.children) == 0 && !codex_server_holds_open(job) && !live_group_warm_keep(d, job) do cx_close(job)
 	case r.goal_req_id > 0 && id == r.goal_req_id:
 		r.goal_req_id = 0
 		// Refused (goals off in Codex's config, an older CLI): the turn runs as any other.
@@ -1645,6 +1643,8 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 			live_settle(d, job, true) // live_turns.odin: its subagents run on, or a blocked call's card waits
 		case json_obj_str(t, "status", "") == "completed" && cx_sample_next(d, job, json_obj_str(t, "id", "")):
 			live_settle(d, job, true) // release the composer immediately
+		case json_obj_str(t, "status", "") == "completed" && live_group_warm_keep(d, job):
+			live_settle(d, job, true) // keep codex app-server warm for instant group-chat follow-ups
 		case:
 			cx_close(job)
 		}
@@ -1891,7 +1891,7 @@ codex_server_retry_pump :: proc(d: ^Daemon) {
 	for id in ids {
 		ti := store_find_thread(&d.state, id)
 		if ti < 0 do continue
-		_ = daemon_submit(d, ti, model_spec_by_id(d.state.threads[ti].model_id), CODEX_GUARDIAN_RETRY, "", nil, steer = true)
+		_ = daemon_submit(d, ti, chat_spec(&d.state.threads[ti]), CODEX_GUARDIAN_RETRY, "", nil, steer = true)
 	}
 }
 

@@ -60,12 +60,14 @@ Settings_Select_Kind :: enum {
 	Confirm_Close, // sidebar_close.odin
 	Auto_Resume_Turns, // turn_resume.odin
 	Screensaver, // screensaver.odin
+	Christmas, // christmas.odin
 	Terminal_Font, // term_font_picker.odin
 	Code_Font, // term_font_picker.odin (Font_Style.Mono)
 	Chat_Text_Size, // term_font.odin
 	Feature_Tips, // feature_tips.odin
 	Privacy_Mode, // privacy_mode.odin
 	Keep_Awake, // keep_awake.odin
+	T3_Chats, // t3_import.odin
 }
 
 Message :: struct {
@@ -191,7 +193,7 @@ Ctx_Target_Kind :: enum {
 	Island,       // canvas_menu.odin: a project's island on the canvas; target_idx = its group (-1: no project)
 	Split,        // the focused pane of a split; target_idx = the split
 	Split_Whole,  // a split, by its map (split_motion.odin); target_idx = the split
-	File_Link,    // chat file link present in the session's diff
+	File_Link,    // a file in the chat: a link to it or a picture (file_open.odin)
 	Move_Targets, // memory popover: Move to <host> target picker (machine_move.odin)
 }
 
@@ -237,6 +239,9 @@ Ctx_Action :: enum {
 	Split_Turn,         // a whole split: side by side or stacked (split_motion.odin)
 	Split_Apart,        // a whole split: every session on its own
 	Open_In_Diff,       // chat file link present in the session's diff
+	File_Default_App,   // file_open.odin: these three
+	File_Reveal,
+	File_Copy_Path,
 }
 
 CTX_MENU_MAX :: 16
@@ -533,6 +538,7 @@ app_init :: proc() {
 		runtime.mem_zero(&g_app, size_of(g_app)) // field by field: a whole App_State literal would be built on the stack first
 	}
 	g_app_inited = true
+	temp_arena_use_pages() // bg_temp.odin: a snapshot's scratch goes back to the system after it is read
 	g_app.locale = .EN
 	g_app.dark_mode = true
 	g_app.theme_preset = .Neutral
@@ -724,6 +730,7 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		auto_resume_turns     = app.auto_resume_turns,
 		keep_awake            = app.keep_awake,
 		screensaver_off       = g_ss.off,
+		christmas_off         = g_xm.off,
 		pages_stay_closed     = g_written.off,
 		cookies_until_quit    = g_cookies.until_quit,
 		working_mark          = g_mark_pattern,
@@ -827,6 +834,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.auto_resume_turns = st.prefs.auto_resume_turns
 		app.keep_awake = st.prefs.keep_awake
 		g_ss.off = st.prefs.screensaver_off
+		g_xm.off = st.prefs.christmas_off
 		g_written.off = st.prefs.pages_stay_closed // browser_written.odin
 		cookies_set_until_quit(app, st.prefs.cookies_until_quit) // browser_cookies.odin
 		term_font_set(st.prefs.term_font_pt) // term_font.odin
@@ -2486,6 +2494,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	analytics_usage(.Message_Chat) // analytics_usage.odin
 	split_draft_note_submit(app)
 	home_draft_note_start(app)
+	g_xm.sent = true // christmas.odin: shakes the snow off
 	if daemon_client_connected(&app.client) || offline {
 		mid := model_current(app).id
 		tid := (app.active_agent >= 0) ? app_active_thread_id(app) : ""
@@ -2518,20 +2527,35 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		if len(mentions) == 0 && fam_submit(app, prompt) do return // family_zoom.odin: for an agent this chat sent
 		if len(tid) > 0 && g_fam_page.open do g_fam_page.open = false
 		new_tid := ""
+		opt_main_too := false
+		pre_msg_count := (len(tid) > 0 && live_now != nil) ? len(live_now.messages) : 0
 		if len(tid) == 0 && len(mentions) == 0 {
 			pw_tid := home_prewarm_take_tid(app)
 			new_tid = send_instant_start(app, gidx, mid, prompt, cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, false, remote_chat_target_new(app), pw_tid)
 			if !open_in_split do home_send_start(new_tid) // home_send.odin
 		} else if len(tid) == 0 {
-			pending_newest_arm(app) // row_refs.odin
-			app.pending_split_anc_len = 0
-			if open_in_split && app.prev_active_agent >= 0 && app.prev_active_agent < app.agent_count {
-				aid := agent_id(&app.agents[app.prev_active_agent])
-				n := min(len(aid), len(app.pending_split_anc_buf))
-				if n > 0 {
-					copy(app.pending_split_anc_buf[:n], aid[:n])
-					app.pending_split_anc_len = n
-				}
+			// Tagging from Home (⌘T): propose the parent id and show the new group chat on Frame 0!
+			new_tid = send_instant_start(app, gidx, mid, prompt, cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, true, remote_chat_target_new(app))
+			if p := send_instant_find(&app.client, new_tid); p != nil do p.phase = .Sent
+			pending_newest_arm(app) // also follow if daemon allocates a different parent id
+			_ = group_optimistic_tag(app, new_tid, prompt, app.composer_attachments[:], mentions[:])
+			if pi := store_find_thread(&app.client.state, new_tid); pi >= 0 && len(app.client.state.threads[pi].messages) >= 3 {
+				// Replace provisional default user+empty reply with the optimistic tagged messages cleanly.
+				store_message_destroy(&app.client.state.threads[pi].messages[0])
+				store_message_destroy(&app.client.state.threads[pi].messages[1])
+				remove_range(&app.client.state.threads[pi].messages, 0, 2)
+			}
+			if !open_in_split do home_send_start(new_tid)
+		} else if len(mentions) > 0 {
+			// Instant Frame-0 feedback on @tag: show user bubble + each tagged agent's "•••" block immediately!
+			opt_main_too = group_optimistic_tag(app, tid, prompt, app.composer_attachments[:], mentions[:])
+			if opt_main_too && app.active_agent >= 0 && app.active_agent < app.agent_count {
+				a := &app.agents[app.active_agent]
+				if !row_working(a) do a.turn = .Working
+				a.unread = .No
+			}
+			if !open_in_split && split_active_index(app) < 0 && !text_only_atts(prompt, app.composer_attachments[:]) {
+				home_send_follow_start(tid, prompt, pre_msg_count)
 			}
 		} else if app.active_agent >= 0 && app.active_agent < app.agent_count {
 			// Optimistically light up the 3x3 matrix loader immediately on send!
@@ -2540,17 +2564,18 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 			a.unread = .No
 		}
 		// Sending brings the new message into view, queued or not (chat_follow.odin).
-		chat_follow_on_send(app, len(tid) > 0 ? tid : new_tid, (len(tid) > 0 && live_now != nil) ? len(live_now.messages) : 0)
+		chat_follow_on_send(app, len(tid) > 0 ? tid : new_tid, pre_msg_count)
 		// Check if user @mentioned another agent (iMessage-style multi-agent delegation!)
-		if len(new_tid) > 0 || send_instant_hold_followup(&app.client, tid, prompt) {
-			// already sent by send_instant_start, or held until its worktree exists
-		} else if len(mentions) > 0 {
+		if len(mentions) > 0 {
 			tgt := mentions[0]
-			if live_now != nil && !live_now.running do usage_turn_start(tid)
-			daemon_client_tag_agent(&app.client, tid, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:], group_mention_ids(mentions[:]))
+			parent_arg := len(tid) > 0 ? tid : new_tid
+			if live_now != nil && !live_now.running do usage_turn_start(parent_arg)
+			daemon_client_tag_agent(&app.client, parent_arg, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:], group_mention_ids(mentions[:]))
+		} else if len(new_tid) > 0 || send_instant_hold_followup(&app.client, tid, prompt) {
+			// already sent by send_instant_start, or held until its worktree exists
 		} else {
 			if live_now != nil && !live_now.running do usage_turn_start(tid) // not one its agent is already on
-			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], mode, effort_for_spec(model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {}, queue_before = queue_edit_take(tid))
+			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], mode, chat_effort(live_now, model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {}, queue_before = queue_edit_take(tid))
 			// A follow-up moves to its bubble too, in the chat or among the waiting ones (home_send.odin).
 			if len(tid) > 0 && live_now != nil && !open_in_split && split_active_index(app) < 0 && !text_only_atts(prompt, app.composer_attachments[:]) {
 				same := 0
@@ -3078,19 +3103,9 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 	case .None:
 		return 0
 	case .Message:
-		if g_ctx_file_diff.valid {
-			out[0] = Ctx_Menu_Item{.Open_In_Diff, "Open in diff", false, 0}
-			tmp: [CTX_MENU_MAX]Ctx_Menu_Item
-			mn := msg_actions_ctx_items(app, &tmp)
-			keep := min(mn, CTX_MENU_MAX - 1)
-			for i in 0 ..< keep do out[1 + i] = tmp[i]
-			return 1 + keep
-		}
 		return msg_actions_ctx_items(app, out)
 	case .File_Link:
-		if !g_ctx_file_diff.valid do return 0
-		out[0] = Ctx_Menu_Item{.Open_In_Diff, "Open in diff", false, 0}
-		return 1
+		return ctx_file_items(app, out) // file_open.odin
 	case .Move_Targets:
 		move_ctx_items(app, app.ctx_menu.target_idx, out[:], &n)
 		return n
@@ -3221,6 +3236,12 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 		if app.ctx_menu.target_kind == .Group do sbo_group_reset(app, app.ctx_menu.target_idx)
 	case .Move_Session:
 		if app.ctx_menu.target_kind == .Agent || app.ctx_menu.target_kind == .Move_Targets do _ = move_start(app, app.ctx_menu.target_idx, arg)
+	case .File_Default_App:
+		ctx_file_run(app, .Default_App)
+	case .File_Reveal:
+		ctx_file_run(app, .Reveal)
+	case .File_Copy_Path:
+		ctx_file_run(app, .Copy_Path)
 	case .Open_In_Diff:
 		if g_ctx_file_diff.valid {
 			diff_view_open_changes_file(
@@ -3553,6 +3574,10 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, g_ss.off ? 1 : 0
+	case .Christmas:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, g_xm.off ? 1 : 0
 	case .Terminal_Font, .Code_Font:
 		return 0, 0 // custom searchable picker (term_font_picker.odin)
 	case .Chat_Text_Size:
@@ -3570,6 +3595,10 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, privacy_mode_active() ? 0 : 1
+	case .T3_Chats:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, g_t3.on ? 0 : 1
 	}
 	return 0, 0
 }
@@ -3621,6 +3650,8 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		app.keep_awake = idx == 0
 	case .Screensaver:
 		g_ss.off = idx != 0
+	case .Christmas:
+		g_xm.off = idx != 0
 	case .Terminal_Font, .Code_Font:
 		return // handled by term_font_picker.odin
 	case .Chat_Text_Size:
@@ -3634,6 +3665,9 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 	case .Privacy_Mode:
 		privacy_mode_set(idx == 0)
 		return // session-only privacy toggle, never persisted
+	case .T3_Chats:
+		t3_app_set(app, idx == 0)
+		return // t3_import.odin
 	}
 	persist_prefs_to_daemon(app)
 }
@@ -3967,6 +4001,7 @@ draw_sidebar_contents :: proc(
 			}
 		}
 
+		xm_lights(dl, app, sg, lv_old, th, dt) // christmas.odin
 		dl.fade = sb_fade // lifted rows and the scrollbar stay crisp
 		// 3. Dia-style lifted floating session (when inside sidebar!) OR floating project group rendered ON TOP!
 		//    (When detached past the safe zone, the mini preview card renders at the top layer outside sidebar clip!)
@@ -4079,8 +4114,9 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	switch app.settings_tab {
 	case .General:
 		if g_set_gen.sub != .None do break // Always allowed / Worktree cleanup: settings_simple.odin
-		general := [?]Settings_Select_Kind{.Language, .New_Session, .Preferred_Editor, .New_Chat_Perm, .Auto_Resume_Turns, .Keep_Awake, .Confirm_Close, .Feature_Tips, .Privacy_Mode}
+		general := [?]Settings_Select_Kind{.Language, .New_Session, .Preferred_Editor, .New_Chat_Perm, .Auto_Resume_Turns, .Keep_Awake, .Confirm_Close, .Feature_Tips, .Privacy_Mode, .T3_Chats}
 		for k in general {
+			if k == .T3_Chats && !t3_setting_shown() do continue // t3_import.odin
 			if k == .Keep_Awake && !HAS_KEEP_AWAKE do continue // nothing to hold on Linux yet (keep_awake.odin)
 			sg.row_kinds[sg.row_count] = k
 			sg.row_count += 1
@@ -4105,6 +4141,10 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_kinds[8] = .Sidebar_Side
 		sg.row_kinds[9] = .Screensaver
 		sg.row_count = 10
+		if xm_in_season() { // christmas.odin: that week only
+			sg.row_kinds[sg.row_count] = .Christmas
+			sg.row_count += 1
+		}
 	case .Usage, .Events, .Notifications, .About, .Hosts, .Accounts, .Phone, .Computer_Use, .Keyboard, .Mcp, .Sandboxes, .Plugins:
 		sg.row_count = 0 // pages of their own (settings_tabs.odin)
 	}
@@ -4130,6 +4170,9 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 measure_chat_message :: proc(live: ^Store_Thread, mi: int, col_w: f32, sm: Size_Metrics, th: ^Theme, reply_inset: f32, grp_live: int) -> (cy, text_y: f32) {
 	rw := col_w - reply_inset // reply content width
 	m := &live.messages[mi]
+	media := g_media
+	defer g_media = media
+	g_media = media_chat(live) // media_paths.odin
 	if m.from_user {
 		u_att_h, u_bub_h, _, _ := chat_user_block_h(m, col_w, sm.body_pt) // msg_header.odin
 		return u_att_h + u_bub_h + USER_TURN_GAP + setup_cards_height_after_msg(live, mi, rw), 0
@@ -4141,7 +4184,7 @@ measure_chat_message :: proc(live: ^Store_Thread, mi: int, col_w: f32, sm: Size_
 	if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 && !group_is_block(m) {
 		cy += 26.0
 	}
-	if m.mention.pending || m.mention.failed do cy += REPLY_THINK_H + 6.0 // group_chat_view.odin
+	if m.mention.pending || m.mention.failed do cy += group_block_measure_h(&g_app, m, rw, sm, th) // group_chat_view.odin
 	psteps, pmetas := subagents_parent_steps_meta(m, live.id, mi) // subagents.odin
 	ps_n := len(psteps)
 	if paged {
@@ -4216,8 +4259,9 @@ measure_chat_content_height :: proc(
 		}
 		cy += setup_cards_height_trailing(live, max(60.0, col_w - reply_inset)) // setup_card.odin
 		cy += limit_banner_h(live) // usage_limit.odin
-		cy += turn_resume_banner_h(app, live, col_w) // turn_resume.odin
-		cy += chat_error_h(app, live, col_w, sm.body_pt) // chat_error_card.odin
+		cy += turn_resume_banner_h(app, live, col_w - reply_inset) // turn_resume.odin
+		cy += chat_notice_head_h(live) // chat_notice.odin
+		cy += chat_error_h(app, live, col_w - reply_inset, sm.body_pt) // chat_error_card.odin
 		cy += queue_chat_height(live, col_w, sm.body_pt) // queue_chat.odin
 		cy += cgo_room(live.id, from, n) // composer_go.odin: only the chat the box is in has any
 	} else if a != nil {
@@ -4388,7 +4432,7 @@ app_frame :: proc "c" (
 		if msg_actions_tick(&g_app, dt) do voice_fast_anim = true // message hover actions (message_actions.odin)
 		// Auto-speak freshly finished replies in chats with read-aloud enabled (global All_Chats or per-chat toggle).
 		if g_app.voice.speak_mode != .Off {
-			for &th in g_app.client.state.threads {
+			for &th, ti in g_app.client.state.threads {
 				last_from_user := true
 				last_text_len := 0
 				if len(th.messages) > 0 {
@@ -4396,7 +4440,7 @@ app_frame :: proc "c" (
 					last_from_user = lm.from_user
 					last_text_len = len(lm.text)
 				}
-				if voice_poll_thread_completion(&g_app.voice, th.id, th.running, len(th.messages), last_from_user, last_text_len) && !g_app.voice.tts_interrupted_by_user {
+				if voice_poll_thread_completion(&g_app.voice, th.id, th.running, len(th.messages), last_from_user, last_text_len, ti) && !g_app.voice.tts_interrupted_by_user {
 					last_m := &th.messages[len(th.messages) - 1]
 					spoken := voice_prepare_reply_for_tts(&g_app.voice, last_m.text, context.temp_allocator)
 					if len(spoken) > 0 {
@@ -4537,6 +4581,7 @@ app_frame :: proc "c" (
 		sp := &g_app.splits[active_si]
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
+		composer_rest_heights(&g_app, sp, &g_app.split_vis) // composer_rest.odin
 		comp_h = cgo_dock_h(&g_app, composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments))) // composer_go.odin
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
@@ -4654,6 +4699,8 @@ app_frame :: proc "c" (
 		if active_si < 0 {
 			chat_above_pad += fam_line_pad(&g_app, active_live) // family_line.odin
 			chat_above_pad += todo_dock_pad(active_live) // agent_events_ui.odin
+		} else {
+			chat_above_pad += msg_edit_pad(active_live) // message_actions.odin
 		}
 	}
 	model_notice := gemini_banner(active_live, comp_r, chat_above_pad, g_app.locale)
@@ -4713,6 +4760,7 @@ app_frame :: proc "c" (
 		if fam_ask_field_event(&g_app, ev) do continue // family_ask.odin: so does an answer being typed in its card
 		if layers_open_event(&g_app, ev, cev.y) do continue // layers.odin: a thumbnail, ⌘T, ⌘Y
 		if ev.kind == .Magnify && !canvas_is_open() && plugins_handle_magnify(ev) do continue // plugin_page.odin: trackpad pinch zooms canvas plugins
+		if ev.kind == .Magnify && layer_at(&g_app, ev.x, ev.y) == .Sheet && diff_view_event(&g_app, ev) do continue // a pinch on a picture in Files is the picture's
 		if canvas_event(&g_app, ev, cfr) { // canvas.odin: pinch, pan and keys over the plane of sessions
 			if canvas_take_menu() { // canvas_menu.odin: a tile's or an island's menu, opened as the sidebar opens its own
 				ctx_count = build_ctx_menu_items(&g_app, &ctx_items)
@@ -4735,7 +4783,21 @@ app_frame :: proc "c" (
 		if !on_peek && !is_home && !active_no_composer && cgo_event(&g_app, active_live, ev) do continue // composer_go.odin: the box or a waiting message is being held
 		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
 		if !on_peek && annot_event(&g_app, ev) do continue // browser_annotate.odin: marks on a page
-		if !on_peek && diff_view_event(&g_app, ev) do continue
+		if !on_peek && diff_view_event(&g_app, ev) {
+			if ctx_file_take_menu(&g_app, ev) {
+				ctx_count = build_ctx_menu_items(&g_app, &ctx_items)
+				if ctx_count > 0 {
+					ctx_h = f32(ctx_count) * 30.0 + 12.0
+					ctx_x = clamp(ev.x, 8.0, max(8.0, width - ctx_w - 8.0))
+					ctx_y = clamp(ev.y, 8.0, max(8.0, height - ctx_h - 8.0))
+					ctx_popup_r = Rect{ctx_x, ctx_y, ctx_w, ctx_h}
+					if behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_CONTEXT_MENU, kind = .Dropdown, bounds = ctx_popup_r, roving_count = i32(ctx_count), roving_index = 0}) {
+						trigger_overlay_entrance(&g_app)
+					}
+				}
+			}
+			continue
+		}
 		if !on_peek && sched_event(&g_app, ev) do continue // schedules_ui.odin
 		if !on_peek && !is_home && !active_no_composer && active_live != nil && layer_at(&g_app, ev.x, ev.y) == .Sheet && !(active_si >= 0 && ev.kind == .Mouse_Down && split_hover_seams(&g_app.split_vis, ev.x, ev.y, (ev.mods & MOD_ALT) != 0) > 0) && (turn_open_event(&g_app, active_live, ev, cev, chat_vp) || turn_pages_event(&g_app, active_live, ev, cev, chat_vp)) do continue // turn_pages.odin
 		#partial switch ev.kind {
@@ -5103,13 +5165,16 @@ app_frame :: proc "c" (
 					}
 				}
 			} else if layer_at(&g_app, ev.x, ev.y) == .Sheet && !is_home {
-				// Check if right-clicking a clickable chat file link that exists in the current session's diff.
+				// A file's name or picture in the chat: what can be done with the file (file_open.odin).
 				g_ctx_file_diff = {}
-				if !active_no_composer {
+				g_ctx_file = {}
+				if t := zoom_thumb_at(cev.x, cev.y); t != nil do ctx_file_set(zoom_thumb_path(t), "")
+				if !active_no_composer && !g_ctx_file.valid {
 					for li in 0 ..< g_app.words_wi.link_count {
 						lk := g_app.words_wi.links[li]
-						if !rect_contains(lk.r, cev.x, cev.y) || !file_link_is_local(lk.url) do continue
+						if !rect_contains(lk.r, cev.x, cev.y) || !ctx_file_is(lk.url) do continue
 						link_cwd, _ := prt_thread_location(&g_app)
+						ctx_file_set(lk.url, link_cwd)
 						if mp, sc, ok := diff_session_find_file(link_cwd, active_tid, lk.url); ok {
 							g_ctx_file_diff.valid = true
 							ws_set(g_ctx_file_diff.cwd_buf[:], &g_ctx_file_diff.cwd_len, link_cwd)
@@ -5119,8 +5184,8 @@ app_frame :: proc "c" (
 						break
 					}
 				}
-				msg_row := msg_actions_row_at(&g_app, cev.x, cev.y)
-				if msg_row >= 0 || g_ctx_file_diff.valid {
+				msg_row := g_ctx_file.valid ? -1 : msg_actions_row_at(&g_app, cev.x, cev.y)
+				if msg_row >= 0 || g_ctx_file.valid {
 					g_app.ctx_menu = Ctx_Menu_State{
 						target_kind = msg_row >= 0 ? .Message : .File_Link,
 						target_idx  = msg_row,
@@ -5414,7 +5479,8 @@ app_frame :: proc "c" (
 					behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(min(cmd_count, 8)))
 				}
 				pp_sync(&g_app)
-				if eres.handled || pp_is_open(&g_app) do continue // never the composer under the project menu
+				tfp_sync(&g_app)
+				if eres.handled || g_app.beh.overlay_count > 0 do continue // never leak edit keys under an open overlay
 			}
 			if active_is_note && g_app.beh.overlay_count == 0 {
 				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil && note_editor_claims_key(ed, ev) {
@@ -5558,7 +5624,7 @@ app_frame :: proc "c" (
 				_ = chat_jump_turn(&g_app, 1, chat_vp.h) // turn_nav.odin
 				continue
 			case .Effort_Decrease, .Effort_Increase:
-				if next_e, changed := effort_step(model_current(&g_app), kc == .Effort_Increase ? 1 : -1); changed {
+				if next_e, changed := effort_step(&g_app, model_current(&g_app), kc == .Effort_Increase ? 1 : -1); changed {
 					effort_toast_show(next_e, model_current(&g_app))
 				}
 				continue
@@ -6037,7 +6103,7 @@ app_frame :: proc "c" (
 						}
 					}
 				case ID_MODE_MENU:
-					pick, close := model_line_click(ev.x, ev.y)
+					pick, close := model_line_click(ev.x, ev.y, int(ev.key), ev.mods)
 					if len(pick) > 0 do select_model_id(&g_app, pick)
 					if len(pick) > 0 || close do behavior_dismiss_top(&g_app.beh)
 				case ID_CONTEXT_MENU:
@@ -6640,24 +6706,24 @@ app_frame :: proc "c" (
 						break
 					}
 				}
-				// 2. Markdown images open like attachments. Modified clicks still follow the link.
+				// 2. Links, by what they point at (file_open.odin). ⌘ opens outside Diri.
 				if !handled_chat {
 					for li in 0 ..< g_app.words_wi.link_count {
 						lk := g_app.words_wi.links[li]
 						if rect_contains(lk.r, cev.x, cev.y) {
-							if lk.image.w > 0 && ev.mods == 0 {
-								zoom_open_image(lk.url, ZOOM_KEY_MARKDOWN | u64(li), lk.image, false, 10, chat_vp)
+							outside := ev.mods & MOD_CMD != 0
+							vid := file_is_video_path(lk.url)
+							if lk.image.w > 0 && ev.mods == 0 && (!vid || file_is_playable_video(lk.url)) {
+								zoom_open_image(lk.url, ZOOM_KEY_MARKDOWN | u64(li), lk.image, false, 10, chat_vp, vid)
 							} else if cua_rec_is_url(lk.url) {
 								_ = cua_rec_modal_open(&g_app, cua_rec_id_from_url(lk.url), width, height)
 							} else if file_link_is_local(lk.url) {
-								// A file in the project opens in the Files pane at its line (file_links.odin);
-								// anything else local still goes to the default app.
 								link_cwd, _ := prt_thread_location(&g_app)
-								if !file_link_open(&g_app, lk.url, link_cwd, .Open_Url) && !strings.has_prefix(lk.url, FILE_LINK_SCHEME) {
+								if !file_link_open(&g_app, lk.url, link_cwd, .Open_Url, act = outside ? .Default_App : .Open, from = lk.r) && !strings.has_prefix(lk.url, FILE_LINK_SCHEME) {
 									diri_os_open_url(strings.clone_to_cstring(lk.url, context.temp_allocator))
 								}
 							} else {
-								open_clicked_link(lk.url, ev.mods)
+								page_link_open(&g_app, lk.url, ev.mods, outside)
 							}
 							handled_chat = true
 							break
@@ -6871,6 +6937,7 @@ app_frame :: proc "c" (
 		sp := &g_app.splits[active_si]
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
+		composer_rest_heights(&g_app, sp, &g_app.split_vis) // composer_rest.odin
 		comp_h = composer_shown_h(cgo_dock_h(&g_app, composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments))), composer_h_key(is_home, g_app.active_agent, active_si))
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
@@ -6885,7 +6952,7 @@ app_frame :: proc "c" (
 		f_col_x, f_col_w := split_body_x(&g_app.split_vis, sp.focused) + f_inset, g_app.split_vis.pane_body_w[sp.focused] - f_inset
 		f_is_chat := sp.panes[sp.focused] >= 0 && sp.panes[sp.focused] < g_app.agent_count && row_kind(&g_app.agents[sp.panes[sp.focused]]) == .Chat
 		anim |= cgo_frame(&g_app, (is_home || active_no_composer || !f_is_chat) ? nil : active_live, true, f_col_x, f_col_w, dt) // composer_go.odin: the focused pane's lines
-		notice_pad := gemini_banner(active_live, comp_r, 0, g_app.locale).pad
+		notice_pad := gemini_banner(active_live, comp_r, 0, g_app.locale).pad + msg_edit_pad(active_live)
 		g_app.split_vis.pane_vp_rects[sp.focused].h = max(0, g_app.split_vis.pane_vp_rects[sp.focused].h - notice_pad)
 		chat_vp = g_app.split_vis.pane_vp_rects[sp.focused]
 		pr := g_app.split_vis.pane_rects[sp.focused]
@@ -6992,6 +7059,7 @@ app_frame :: proc "c" (
 	sb_mx, sb_my := layer_mouse(&g_app, sb_layer, raw_mx, raw_my)
 	sb_blocked := layer_blocked(&g_app, sb_layer)
 	sent_inline_frame(mx, my, blocked) // inline_images.odin: hover link between sent anchors and thumbnails
+	ivid_frame_begin() // inline_video.odin
 
 	// Fluid Hover: Sidebar (pinned OR peeked!) + Dia Split Hover Popover detection
 	sb_hit_r: Rect
@@ -7138,6 +7206,7 @@ app_frame :: proc "c" (
 	if canvas_on do canvas_draw(&dl, &g_app, &th, canvas_frame_make(sheet, lay.sidebar_clip_r, width, height, hdr_h, hdr_cy, toolbar_text_x(sheet.x, sb_toggle_r), sb_toggle_r), blocked)
 	live_q0 := dl.count
 	chat_error_frame_begin() // chat_error_card.odin
+	g_msg_act.edit_x_r = {} // message_actions.odin
 	turn_resume_frame_begin() // turn_resume.odin
 	setup_card_frame_begin() // setup_card.odin
 	sheet_mx, sheet_my := mx, my
@@ -7387,13 +7456,18 @@ app_frame :: proc "c" (
 
 				// Bottom composer per pane (focused pane = full interactive composer; unfocused = quiet clickable card)
 				if is_foc {
+					if p_live != nil { // what stands over the box, like the single chat's
+						p_edit := msg_edit_pad(p_live)
+						if p_edit > 0 do msg_edit_draw_notice(&dl, p_comp, p_comp.y, &th, mx, my, blocked) // message_actions.odin
+						gemini_banner_draw(&dl, gemini_banner(p_live, p_comp, p_edit, g_app.locale), &th, mx, my, blocked)
+					}
 					p_ph := comp.busy ? tr(g_app.locale, .Followup_Placeholder) : tr(g_app.locale, .Reply_Placeholder)
 					pc_att_r, pc_mode_r, pc_send_r: Rect
 					p_cgo_r, p_cgo_clip, p_cgo_anim := cgo_box_frame(&g_app, p_comp, dt) // composer_go.odin
 					anim |= p_cgo_anim
 					if p_live != nil && cgo_loose() { // the box is in the chat, or on its way: the same as the single chat
 						_, pc_att_r, pc_mode_r, _ = draw_ff_input_message(
-							&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop,
+							&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop,
 							!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 							behavior_is_open(&g_app.beh, ID_MODE_MENU),
 							g_app.send_btn_scale.value,
@@ -7407,7 +7481,7 @@ app_frame :: proc "c" (
 						p_cgo_bg := composer_blur_bg_rgb(&th)
 						draw_rect(&dl, p_cgo_r, Color{p_cgo_bg[0], p_cgo_bg[1], p_cgo_bg[2], 1}, COMPOSER_RADIUS) // solid: it passes over words
 						_, _, _, pc_send_r = draw_ff_input_message(
-							&dl, cgo_whole(p_cgo_r), &g_app.composer_field, cgo_placeholder(&g_app, p_ph), model_trigger_label(cur_model), cur_model.logo_id, comp.stop && !cgo_away(&g_app),
+							&dl, cgo_whole(p_cgo_r), &g_app.composer_field, cgo_placeholder(&g_app, p_ph), model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop && !cgo_away(&g_app),
 							!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 							behavior_is_open(&g_app.beh, ID_MODE_MENU),
 							g_app.send_btn_scale.value,
@@ -7419,7 +7493,7 @@ app_frame :: proc "c" (
 						dl.clip = p_cgo_old
 					} else {
 						_, pc_att_r, pc_mode_r, pc_send_r = draw_ff_input_message(
-							&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop && !cgo_has_notes(),
+							&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop && !cgo_has_notes(),
 							!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 							behavior_is_open(&g_app.beh, ID_MODE_MENU),
 							g_app.send_btn_scale.value,
@@ -7431,23 +7505,8 @@ app_frame :: proc "c" (
 					}
 					tips_composer(&g_app, pc_att_r, pc_mode_r, pc_send_r, comp, blocked)
 					composer_footer_draw(&dl, &g_app, pc_mode_r, p_comp, p_live, false, cur_model.provider, &th, mx, my, blocked) // permissions, schedule, context
-					if p_live != nil do msg_edit_draw_banner(&dl, p_comp, &th, mx, my, blocked)
 				} else {
-					// Same shape as the focused composer (box, then the model under it) so focus moving
-					// between panes doesn't reshape them; only the controls are left out.
-					pm := model_spec_by_id(p_live != nil ? p_live.model_id : "")
-					pg := composer_geom_chip(p_comp, g_app.size_tier, model_chip(pm)) // composer_split.odin
-					if p_blur {
-						draw_rect(&dl, pg.box, composer_box_fill(&th, true), COMPOSER_RADIUS, composer_box_border(&th, false, true), 1.0)
-					} else {
-						draw_surface(&dl, pg.box, 2, COMPOSER_RADIUS, &th, 0)
-					}
-					p_unsent := thread_draft_preview(&g_app, td_key_agent(&g_app, ai)) // thread_drafts.odin
-					if privacy_mode_active() && len(p_unsent) > 0 do p_unsent = privacy_redact_text(p_unsent, context.temp_allocator)
-					tx := pg.box.x + COMPOSER_TEXT_PAD_L
-					tw := max(20, pg.box.w - COMPOSER_TEXT_PAD_L - composer_text_inset_r(pg.btn_h))
-					draw_text_ellipsized(&dl, len(p_unsent) > 0 ? p_unsent : tr(g_app.locale, .Reply_Placeholder), tx, Rect{tx, pg.by + (pg.btn_h - COMPOSER_LINE_H) * 0.5, tw, COMPOSER_LINE_H}, tw, sm.body_pt - 0.5, len(p_unsent) > 0 ? th.text : th.text_muted, .Regular)
-					draw_model_chip(&dl, pg.model, model_chip(pm), false, &th) // model_line.odin
+					composer_rest_draw(&dl, &g_app, pi, ai, p_live, p_comp, p_blur, &th) // composer_rest.odin
 				}
 			}
 			split_bodies_settle(vis)
@@ -7483,6 +7542,7 @@ app_frame :: proc "c" (
 			comp_r = Rect{col_x, is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0), col_w, comp_h}
 			lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
 			if active_si >= 0 do col_x, col_w, home_top_y, comp_h, comp_r, lg = split_draft_home_layout(&g_app, active_si, hdr_h)
+			if is_home && active_si < 0 do xm_sky(&dl, chat_sheet, comp_r, &th, dt) // christmas.odin
 
 			if active_is_browser {
 				bt := app_browser_for_agent(&g_app, g_app.active_agent)
@@ -7697,7 +7757,7 @@ app_frame :: proc "c" (
 				turn_pages_pick(active_live.id) // a split drew every chat's
 				turn_pages_draw_flight(&dl, tp_q0, &th) // turn_pages.odin
 				stack := ask_below + ask_dock_pad(&g_app, comp_r.w)
-				if active_live.gemini_retrying || len(active_live.last_error) > 0 {
+				if active_live.gemini_retrying || len(active_live.last_error) > 0 || active_live.elsewhere {
 					notice_below := stack + (active_si < 0 ? fam_line_pad(&g_app, active_live) : 0)
 					gemini_banner_draw(&dl, gemini_banner(active_live, comp_r, notice_below, g_app.locale), &th, mx, my, blocked)
 				}
@@ -7729,7 +7789,7 @@ app_frame :: proc "c" (
 			}
 			if !is_home && active_si < 0 && cgo_loose() { // the box is in the chat, or on its way
 				_, c_att_r, drawn_mode_r, _ = draw_ff_input_message(
-					&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop,
+					&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop,
 					!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 					behavior_is_open(&g_app.beh, ID_MODE_MENU),
 					g_app.send_btn_scale.value,
@@ -7743,7 +7803,7 @@ app_frame :: proc "c" (
 				cgo_bg := composer_blur_bg_rgb(&th)
 				draw_rect(&dl, cgo_r, Color{cgo_bg[0], cgo_bg[1], cgo_bg[2], 1}, COMPOSER_RADIUS) // solid: it passes over words
 				input_r, _, _, c_send_r = draw_ff_input_message(
-					&dl, cgo_whole(cgo_r), &g_app.composer_field, cgo_placeholder(&g_app, ph), model_trigger_label(cur_model), cur_model.logo_id, comp.stop && !cgo_away(&g_app),
+					&dl, cgo_whole(cgo_r), &g_app.composer_field, cgo_placeholder(&g_app, ph), model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop && !cgo_away(&g_app),
 					!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 					behavior_is_open(&g_app.beh, ID_MODE_MENU),
 					g_app.send_btn_scale.value,
@@ -7755,7 +7815,7 @@ app_frame :: proc "c" (
 				dl.clip = cgo_old
 			} else {
 				input_r, c_att_r, drawn_mode_r, c_send_r = draw_ff_input_message(
-					&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop && !cgo_has_notes(),
+					&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop && !cgo_has_notes(),
 					!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 					behavior_is_open(&g_app.beh, ID_MODE_MENU),
 					g_app.send_btn_scale.value,
@@ -7773,7 +7833,10 @@ app_frame :: proc "c" (
 			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, comp, blocked)
 			composer_footer_draw(&dl, &g_app, drawn_mode_r, comp_r, active_live, is_home, cur_model.provider, &th, mx, my, blocked) // composer_footer.odin
 			home_send_mark_hi(&dl, is_home && active_si < 0)
-			if !is_home do msg_edit_draw_banner(&dl, comp_r, &th, mx, my, blocked)
+			if !cgo_loose() { // christmas.odin
+				bare := canvas_live_is_small() || !is_home && active_live != nil && comp_r.y - (chat_vp.y + chat_vp.h) > 16
+				xm_composer(&dl, composer_geom(comp_r, g_app.size_tier, 0).box, COMPOSER_RADIUS, out_ime_rect != nil ? out_ime_rect[0] : 0, g_app.composer_field.len, xm_whose(&g_app), bare, blocked ? -1 : mx, my, &th, dt)
+			}
 			if comp_pane_vis {
 				cua_computer_draw_pane(&dl, &th, active_tid, comp_pane_r, hdr_h, toolbar_corner_rect(sheet, width, sb_toggle_r, hdr_cy), mx, my, blocked)
 			}
@@ -7844,6 +7907,7 @@ app_frame :: proc "c" (
 	if !canvas_on do anim |= sched_page_draw(&dl, &g_app, sheet, sheet.y + hdr_h, &th, mx, my, blocked, dt, out_ime_rect) // sched_page.odin
 	update_note_toolbar_draw(&dl, &g_app, &th, mx, my, blocked) // update_ready.odin: sidebar hidden
 	anim |= home_send_draw(&dl, &th, dt) // home_send.odin: the prompt carried into its conversation
+	xm_air(&dl, &th, dt) // christmas.odin: the snow it takes along
 
 	// The composer's popups, over everything else in the sheet (layers.odin).
 	if layers_composer_on(&g_app) {
@@ -7993,6 +8057,8 @@ app_frame :: proc "c" (
 		cursor = .IBeam
 	} else if msg_rail_hov {
 		cursor = .Pointer
+	} else if !blocked && diff_view_pointer_at(&g_app, mx, my) {
+		cursor = .Pointer
 	} else if !blocked && sched_on && rect_contains(sheet, mx, my) && !rect_contains(sb_toggle_r, mx, my) {
 		cursor = sched_page_cursor(&g_app, mx, my)
 	} else if !blocked && (privacy_toolbar_hover(mx, my) || composer_secrets_hover_pointer(mx, my) || (!active_no_composer && composer_quotes_button_hovered(mx, my))) {
@@ -8091,7 +8157,7 @@ app_frame :: proc "c" (
 
 		switch ov.id {
 		case ID_MODE_MENU:
-			anim |= model_line_draw(&dl, mode_btn_r, sheet, sheet_drawn_rect(sheet, width, height), mx, my, &th, dt, true) // its own entrance, not overlay_scale
+			anim |= model_line_draw(&dl, mode_btn_r, sheet, sheet_drawn_rect(sheet, width, height), mx, my, &th, dt, true, out_ime_rect) // its own entrance, not overlay_scale
 
 		case ID_CMD_MENU:
 			draw_rect(&dl, Rect{0, 0, width, height}, th.backdrop)
@@ -8564,6 +8630,7 @@ app_frame :: proc "c" (
 		case .Mcp_Ask:      _ = mcpx_ask_draw(&dl, &g_app, &th, width, height, l_mx, l_my)
 		}
 	}
+	anim |= ivid_frame_end(dt) // inline_video.odin: after the large view, which may have just given the player back
 	anim |= tip_frame_end(g_app.elapsed_sec, dt, g_app.mouse_down)
 	draw_tip(&dl, width, height, &th)
 
@@ -8625,6 +8692,7 @@ app_frame :: proc "c" (
 	// keystroke pulled the sidebar's loaders off their layers and handed them back ~50 ms later, a flash.
 	marks_anim := ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
 	anim |= caret_anim
+	anim |= xm_frame_end(is_home, dt) // christmas.odin: nor does snow
 	out_quad_count^ = dl.count
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
 	perf_lap(.Overlays)
@@ -9197,6 +9265,7 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 	computer_use_refresh_local(&g_app.computer_use)
 	cua_device_hub_mute_init() // cua_settings.odin: apply persisted Device Hub mute if enabled
 	crash_test_from_env("app") // crash_reports.odin: end-to-end test only
+	perf_prune_start() // perf_recorder.odin
 	if g_daemon_needs_spawn && !daemon_client_connected(&g_app.client) && !g_bg_daemon_in_flight {
 		g_daemon_needs_spawn = false
 		g_app.client.expected = true // however long it takes to come up (daemon_reconnect_tick)
@@ -9278,6 +9347,9 @@ main :: proc() {
 		if os.args[i] == "--render-drop-lens" && i + 1 < len(os.args) { // drop_lens_render.odin
 			os.exit(drop_lens_render_main(os.args[i + 1:]))
 		}
+		if os.args[i] == "--render-inline-video" && i + 1 < len(os.args) { // inline_video_render.odin
+			os.exit(inline_video_render_main(os.args[i + 1:]))
+		}
 		if os.args[i] == "--render-composer-blur" && i + 1 < len(os.args) { // composer_blur_render.odin
 			os.exit(composer_blur_render_main(os.args[i + 1:]))
 		}
@@ -9302,6 +9374,9 @@ main :: proc() {
 			os.exit(visual_render_main(os.args[i + 1:]))
 		}
 		when ODIN_OS == .Darwin {
+			if os.args[i] == "--render-christmas" && i + 1 < len(os.args) { // christmas_render.odin
+				os.exit(christmas_render_main(os.args[i + 1:]))
+			}
 			if os.args[i] == "--render-home-send" && i + 1 < len(os.args) { // home_send_render.odin
 				os.exit(home_send_render_main(os.args[i + 1:]))
 			}

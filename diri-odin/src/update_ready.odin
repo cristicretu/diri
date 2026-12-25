@@ -26,12 +26,17 @@ import "core:strings"
 // Restarting never ends agents or terminals: they live in the daemon, which the reopened app hands
 // to the new build in place (daemon_handoff.odin, "hello").
 
+when ODIN_OS == .Darwin {
+	@(require) foreign import security "system:Security.framework" // sparkle_bridge.m: who signed the staged app
+}
+
 when NATIVE_PLATFORM {
 	foreign import update_lib { PLATFORM_LIB }
 	@(default_calling_convention = "c")
 	foreign update_lib {
 		diri_os_updater_staged       :: proc(out: [^]u8, cap: i32) -> i32 ---
 		diri_os_updater_install_now  :: proc() ---
+		diri_os_updater_warm         :: proc() --- // the staged app's first run, before the restart
 		diri_os_updater_take_restart :: proc() -> bool --- // app menu › Restart to Update
 		diri_os_announce             :: proc(text: cstring) --- // VoiceOver
 	}
@@ -417,6 +422,8 @@ un_changed :: proc(app: ^App_State, was: Un_Phase) {
 	#partial switch n.phase {
 	case .Open:
 		un_save(n)
+	case .Restarting:
+		when ODIN_OS == .Darwin do diri_os_updater_warm()
 	case .Back:
 		whats_new_prefetch() // so a click on "Updated" finds the notes there
 	}

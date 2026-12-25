@@ -24,6 +24,8 @@ import "core:time"
 //   memory      A5/A10: footprint with the given state after 60 settled frames
 //   vt          terminal parse throughput on Diri 1.0's vt_workloads payloads
 //   memattr     footprint after each deferred startup job (reads the real ~/.claude, writes nothing)
+//   usage       the usage scan of $HOME: reading everything, launches after it, the next day. Keeps its
+//               file in --dir, never in $HOME
 //   firstword   A4 against a private daemon: send to first reply token applied and drawn
 //   cat         real PTY: `cat` a file (--dir path) in a visible terminal at 120 Hz frame pacing
 //   canvas      the plane of sessions (canvas.json): pinch out, pan far and near, stream, idle, land;
@@ -164,6 +166,7 @@ bench_main :: proc(args: []string) -> int {
 	case "dterm":     return bench_dterm(dir) // bench_dterm.odin
 	case "firstword": return bench_firstword(state_path, sock)
 	case "memattr":   return bench_memattr(state_path)
+	case "usage":     return bench_usage(dir)
 	case "cat":       return bench_cat(state_path, dir)
 	case "catd":      return bench_cat_daemon(state_path, dir)
 	case "stream":    return bench_stream(state_path, secs_s)
@@ -672,6 +675,42 @@ bench_memattr :: proc(state_path: string) -> int {
 		diri_sleep_ms(50)
 		fmt.printf(`{{"case":"memattr","step":"bg_arena_256mb_released","peak_mb":%.1f,"before_mb":%.1f,"after_mb":%.1f}}` + "\n", g_bench_bg_peak, before, diri_os_footprint_mb())
 	}
+	return 0
+}
+
+@(private = "file")
+bench_usage :: proc(dir: string) -> int {
+	home := os.get_env("HOME", context.allocator)
+	if len(home) == 0 || len(dir) == 0 do return 1
+	g_usage_cp_path = fmt.aprintf("%s/usage-scan.bin", dir)
+	_ = os.remove(g_usage_cp_path)
+	usage_prices_load_cache(&g_usage_prices, usage_prices_cache_path(home))
+	g_usage_price_active = &g_usage_prices
+	now := time.to_unix_seconds(time.now())
+	day := diri_os_local_day_start_unix() when ODIN_OS == .Darwin else now - now % 86400
+	run :: proc(step, home: string, day: i64) {
+		usage_inc_reset(&g_usage_inc) // a new process knows nothing
+		s, full: Usage_Today_Summary
+		t0 := time.tick_now()
+		usage_scan_today_incremental(&s, home, day)
+		ms := time.duration_milliseconds(time.tick_since(t0))
+		mb := diri_os_footprint_mb()
+		same := "null"
+		if step != "launch" {
+			usage_scan_today_from_home(&full, home, day)
+			same = usage_summary_same(&s, &full) ? "true" : "false"
+		}
+		kept, _ := os.read_entire_file_from_path(g_usage_cp_path, context.temp_allocator)
+		turns := 0
+		for d in s.days do for b in d.by_provider do turns += b.turns
+		fmt.printf(`{{"case":"usage","step":"%s","ms":%.1f,"turns":%d,"models":%d,"same_as_full":%s,"file_mb":%.2f,"footprint_mb":%.1f}}` + "\n",
+			step, ms, turns, s.model_count, same, f64(len(kept)) / 1e6, mb)
+		free_all(context.temp_allocator)
+	}
+	run("first", home, day)
+	for _ in 0 ..< 5 do run("launch", home, day)
+	run("launch_checked", home, day)
+	for i in 1 ..= USAGE_HISTORY_DAYS do run("next_day", home, day + i64(i) * 86400)
 	return 0
 }
 

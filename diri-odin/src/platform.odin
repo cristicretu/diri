@@ -369,6 +369,7 @@ when NATIVE_PLATFORM {
 		diri_os_popup_edit_menu  :: proc(x, y: f32, flags: i32) ---
 		diri_key_equivalent_route :: proc(key: i32, mods: u32, ch: u32, web_focused: bool) -> i32 ---
 		diri_os_clipboard_set    :: proc(utf8: rawptr, len: i32) ---
+		diri_os_clipboard_set_picture :: proc(path: cstring) -> bool --- // file_open.odin; false on Linux and Windows
 		diri_os_clipboard_text_len :: proc() -> i32 ---
 		diri_os_clipboard_get    :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_clipboard_extract_files :: proc(save_dir: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
@@ -404,6 +405,7 @@ when NATIVE_PLATFORM {
 		diri_os_local_day_start_unix :: proc() -> i64 ---
 		diri_os_agy_load_conversations :: proc(db_path: cstring, out_items: [^]Agy_Conv_Record, max_items: i32) -> i32 ---
 		diri_os_image_gen     :: proc() -> u32 --- // changes whenever an image finishes loading
+		diri_os_img_atlas_size :: proc() -> i32 --- // the image texture's side in pixels, 0 before the first image
 		diri_os_image_slot    :: proc(url: cstring, out_w, out_h, out_u0, out_v0, out_u1, out_v1: ^f32) -> i32 ---
 		diri_os_zoom_image    :: proc(path: cstring, out_w, out_h: ^f32) -> i32 --- // attachment_zoom.odin; nil releases
 		diri_os_image_frames      :: proc(path: cstring, out_delays_ms: [^]f32, cap: i32) -> i32 --- // whats_new.odin: 1 = still, 0 = not known yet
@@ -423,6 +425,8 @@ when NATIVE_PLATFORM {
 		// Native AVPlayer -> Metal video bridge (video_bridge.m)
 		diri_os_video_open        :: proc(path: cstring) -> bool ---
 		diri_os_video_close       :: proc() ---
+		diri_os_video_frames      :: proc() -> u32 --- // shown so far, for tests
+		diri_os_video_length_ms   :: proc(path: cstring) -> f64 --- // 0 until its poster has been read
 		diri_os_video_set_playing :: proc(playing: bool) ---
 		diri_os_video_seek_ms     :: proc(ms: f64) ---
 		diri_os_video_set_rate    :: proc(rate: f32) ---
@@ -537,6 +541,9 @@ when NATIVE_PLATFORM {
 		diri_proc_kill_group_hard  :: proc(pid: i32) ---
 		diri_awake_ms              :: proc() -> i64 --- // daemon_watchdog.odin
 		diri_net_route             :: proc() -> i32 --- // auto_resume.odin
+		diri_net_watch             :: proc() -> i32 --- // remote_look.odin
+		diri_net_addrs             :: proc(out: [^]u64, cap: i32) -> i32 ---
+		diri_person_awake          :: proc() -> i32 ---
 		diri_lock_file_wait        :: proc(path: cstring, wait_ms: i32) -> i32 --- // daemon_run
 		diri_unlink_file           :: proc(path: cstring) ---
 		diri_now_unix              :: proc() -> i64 ---

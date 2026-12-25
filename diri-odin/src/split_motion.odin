@@ -221,7 +221,7 @@ split_compute_pane_layout :: proc(sp: ^Split_Tab, vis: ^Split_Visual_State, shee
 		s := f.sp[4].value
 		pr := Rect{f.sp[0].value + g * 0.5 * s, f.sp[1].value + g * 0.5 * s, max(0, f.sp[2].value - g), max(0, f.sp[3].value - g)}
 		if !f.moving && g == 0 do pr = {math.round(pr.x), math.round(pr.y), math.round(pr.w), math.round(pr.h)}
-		split_pane_place(vis, pi, pr, f.body_w, hdr_h, comp_h)
+		split_pane_place(vis, pi, pr, f.body_w, hdr_h, split_pane_comp_h(sp, vis, pi, comp_h))
 	}
 	for &f, i in vis.frames do if f.key != 0 && !used[i] && !(h.on && f.key == h.key) do split_frame_drop(&f)
 

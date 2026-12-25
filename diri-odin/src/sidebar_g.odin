@@ -274,7 +274,7 @@ fnv :: #force_inline proc(h: u64, v: u64) -> u64 {
 	return (h ~ v) * 0x100000001b3
 }
 
-// Identity, project, pin and archive state of every row (cheap: no strings beyond 16 id bytes).
+// Identity, project, pin and archive state of every row (cheap: every frame, for every row).
 sbg_fingerprint_struct :: proc(app: ^App_State) -> u64 {
 	h := u64(0xcbf29ce484222325)
 	h = fnv(h, u64(app.agent_count))
@@ -282,9 +282,8 @@ sbg_fingerprint_struct :: proc(app: ^App_State) -> u64 {
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
 		h = fnv(h, u64(a.id_len) | u64(a.parent_id_len) << 16 | u64(row_kind(a)) << 32)
-		for k in 0 ..< min(a.id_len, 16) do h = fnv(h, u64(a.id_buf[k]))
-		for k in max(0, a.id_len - 8) ..< a.id_len do h = fnv(h, u64(a.id_buf[k]))
-		for k in 0 ..< a.parent_id_len do h = fnv(h, u64(a.parent_id_buf[k]))
+		h = fnv(h, text_hash(string(a.id_buf[:a.id_len])))
+		if a.parent_id_len > 0 do h = fnv(h, text_hash(string(a.parent_id_buf[:a.parent_id_len])))
 		h = fnv(h, u64(i64(a.group) + 1) | u64(a.pinned) << 40 | u64(a.archived) << 41)
 	}
 	return h
@@ -703,6 +702,7 @@ sbg_settle :: proc(app: ^App_State, idx: int, animate := false) {
 	if !ok do return
 	a := &app.agents[idx]
 	_ = ad_begin(app, idx) // archive_dissolve.odin: the row crumbles in its place first
+	xm_drop(agent_id(&app.agents[idx])) // christmas.odin
 	v.settled_at = diri_now_unix()
 	v.settled_working = row_working(a)
 	v.unsettled_at = 0

@@ -9,6 +9,7 @@ package diri
 // Cost: nothing while every client keeps up (one write per line, as before). While one lags,
 // the loop polls every 10 ms to flush it.
 
+import "core:time"
 import "../sysport/posix"
 
 DAEMON_OUT_MAX :: 64 << 20
@@ -16,6 +17,11 @@ DAEMON_OUT_MAX :: 64 << 20
 DAEMON_OUT_KEEP :: 1 << 20 // an emptied queue bigger than this gives its memory back
 
 g_daemon_out_batch: bool // queue only; daemon_out_flush writes at the end of the loop turn (daemon_fleet.odin)
+// True on the thread that owns the clients. The MCP gateway runs tools on threads of the same process,
+// which write to sockets of their own: looking for those among the clients while the loop removed one
+// crashed the daemon.
+@(thread_local)
+g_daemon_out_loop: bool
 g_daemon_out: ^Daemon // set by daemon_run; nil in the app, the CLI and MCP (plain blocking writes)
 
 // A queue can reach DAEMON_OUT_MAX; its memory goes back to the system when it is done (bg_temp.odin).
@@ -23,7 +29,7 @@ daemon_out_queue :: proc() -> [dynamic]u8 {return make([dynamic]u8, 0, 0, bg_pag
 
 @(private = "file")
 out_client :: proc(fd: i32) -> ^Daemon_Client_Conn {
-	if g_daemon_out == nil || fd < 0 do return nil
+	if !g_daemon_out_loop || g_daemon_out == nil || fd < 0 do return nil
 	for &c in g_daemon_out.clients do if c.fd == fd do return &c
 	return nil
 }
@@ -114,13 +120,26 @@ daemon_out_flush :: proc(d: ^Daemon) -> (pending: bool) {
 	return
 }
 
-// Before an exec: give every queue up to ~1 s to drain; what's left travels in the handoff file.
+DAEMON_DRAIN_MS :: 1000.0
+
+// Before an exec: give every queue up to a second to drain; what's left travels in the handoff file.
+// It goes as fast as the clients read. Sleeping 10 ms after each write moved one socket buffer (8 KB)
+// a time, so the state the updated app had just asked for always took the whole second.
 daemon_out_drain_before_exec :: proc(d: ^Daemon) {
-	for _ in 0 ..< 100 {
+	start := time.tick_now()
+	fds := make([dynamic]posix.pollfd, 0, len(d.clients), context.temp_allocator)
+	for {
 		// Agent stdin has no handoff record: what an agent hasn't read by then is lost, as before.
 		stdin_pending := daemon_stdin_flush()
 		if !daemon_out_flush(d) && !stdin_pending do return
-		diri_sleep_ms(10)
+		if time.duration_milliseconds(time.tick_since(start)) >= DAEMON_DRAIN_MS do return
+		clear(&fds)
+		for &c in d.clients do if len(c.tx) > 0 && !c.out_dead do append(&fds, posix.pollfd{fd = posix.FD(c.fd), events = {.OUT}})
+		if len(fds) == 0 {
+			diri_sleep_ms(10)
+		} else {
+			posix.poll(&fds[0], posix.nfds_t(len(fds)), 10)
+		}
 	}
 }
 
@@ -135,6 +154,7 @@ daemon_out_reap :: proc(d: ^Daemon) {
 			diri_fd_close(d.clients[i].fd)
 			delete(d.clients[i].rx_buf)
 			delete(d.clients[i].tx)
+			delete(d.clients[i].part)
 			ordered_remove(&d.clients, i)
 		} else {
 			i += 1

@@ -1318,6 +1318,7 @@ static void image_decode(void *ctx) {
 
 static uint32_t g_img_gen;
 uint32_t diri_os_image_gen(void) { return g_img_gen; } // changes whenever an image finishes loading
+int32_t diri_os_img_atlas_size(void) { return g_img_size; }
 
 static void image_done(void *ctx) {
     ImageSlot *s = ctx;

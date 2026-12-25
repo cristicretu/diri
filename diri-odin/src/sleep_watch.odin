@@ -3,7 +3,7 @@ package diri
 // How the daemon knows the computer slept: the wall clock went on and the awake clock didn't.
 // Time asleep is nobody's fault, so a request for permission doesn't run out over a night with the
 // lid closed (approvals.odin), and what came due meanwhile starts one at a time once the network has
-// had a moment (schedules_daemon.odin).
+// had a moment (schedules_daemon.odin). Links to other machines are checked at once (remote_look.odin).
 //
 // Not time.tick_now: on a Mac that clock goes on during sleep.
 
@@ -33,6 +33,7 @@ daemon_sleep_tick :: proc(d: ^Daemon, wall, awake: i64) {
 	}
 	if slept == 0 do return
 	dlog("awake again after %d min", slept / 60)
+	remote_look_woke(d, awake) // remote_look.odin
 	// A Mac that woke for a moment in the night was asleep all of it.
 	if e.sleep_to == 0 || from - e.sleep_to > SCHED_GRACE_S do e.sleep_from = from
 	e.sleep_to = wall

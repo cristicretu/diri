@@ -28,26 +28,31 @@ Edit_Cmd :: enum u8 {
 }
 
 Edit_Surface :: enum u8 {
-	None,          // an overlay without a text field (settings, menus)
+	None,             // an overlay without a text field (settings, menus)
 	Composer,
 	Cmd_Palette,
-	Project_Filter, // the new-chat project menu (project_picker.odin)
-	Schedule,      // a field of the schedule editor (sched_editor.odin)
+	Model_Line,       // composer model picker search field (model_line.odin)
+	Model_Picker,     // schedule editor model picker search field (model_picker.odin)
+	Project_Filter,   // the new-chat project menu (project_picker.odin)
+	Term_Font_Filter, // Settings › Terminal font menu (term_font_picker.odin)
+	Schedule,         // a field of the schedule editor (sched_editor.odin)
 	Approval_Edit,
 	Browser_URL,
-	Browser_Page,  // browser pane focused in Diri, page itself not focused
+	Browser_Page,     // browser pane focused in Diri, page itself not focused
 	Terminal,
 	Note,
-	Diff,          // Changes pane: copy the selected lines
-	Diff_Comment,  // Changes pane: the line comment being written
-	Plugin_Field,  // a text field in a plugin's tab (plugin_page.odin)
-	Plugin,        // the rest of it
+	Diff,             // Changes pane: copy the selected lines
+	Diff_Comment,     // Changes pane: the line comment being written
+	Plugin_Field,     // a text field in a plugin's tab (plugin_page.odin)
+	Plugin,           // the rest of it
 }
 
 // Everything the routing decision depends on, so it is testable without an App_State.
 Edit_Focus_Facts :: struct {
 	overlay_count:       int,
 	cmd_menu_open:       bool,
+	mode_menu_open:      bool,
+	sched_model_open:    bool,
 	focused_id:          Widget_Id,
 	approval_editing:    bool,
 	is_term:             bool,
@@ -90,7 +95,10 @@ edit_cmd_from_key :: proc(key: Key_Code, mods: u32) -> Edit_Cmd {
 
 edit_route_surface :: proc(f: Edit_Focus_Facts) -> Edit_Surface {
 	if f.cmd_menu_open && f.focused_id == ID_CMD_INPUT do return .Cmd_Palette
+	if f.mode_menu_open do return .Model_Line
+	if f.sched_model_open do return .Model_Picker
 	if f.overlay_count > 0 && f.focused_id == ID_PROJECT_FILTER do return .Project_Filter
+	if f.overlay_count > 0 && f.focused_id == ID_TERM_FONT_FILTER do return .Term_Font_Filter
 	if f.sched_field do return .Schedule // also under its own calendar or list of times
 	if f.overlay_count > 0 || f.sched_page do return .None
 	if f.approval_editing do return .Approval_Edit
@@ -103,9 +111,11 @@ edit_route_surface :: proc(f: Edit_Focus_Facts) -> Edit_Surface {
 }
 
 edit_facts :: proc(app: ^App_State, env: Edit_Env) -> Edit_Focus_Facts {
+	top, has_top := behavior_top_overlay(&app.beh)
 	f := Edit_Focus_Facts{
 		overlay_count    = int(app.beh.overlay_count),
 		cmd_menu_open    = behavior_is_open(&app.beh, ID_CMD_MENU),
+		mode_menu_open   = has_top && top.id == ID_MODE_MENU,
 		focused_id       = app.beh.focused_id,
 		approval_editing = app.events_view.editing_appr_n > 0,
 		is_term          = env.is_term,
@@ -113,6 +123,7 @@ edit_facts :: proc(app: ^App_State, env: Edit_Env) -> Edit_Focus_Facts {
 		is_browser       = env.is_browser,
 	}
 	f.sched_page = sched_page_active(app)
+	f.sched_model_open = f.sched_page && !has_top && g_sched_ui.page == .Edit && g_sched_ed.open && g_sched_ed.pop == .Model
 	f.sched_field = f.sched_page && sched_ed_takes_text(app)
 	if env.is_browser {
 		if bt := app_browser_for_agent(app, app.active_agent); bt != nil do f.browser_editing_url = bt.editing_url
@@ -410,10 +421,17 @@ edit_field_apply :: proc(f: ^Text_Field, cmd: Edit_Cmd, allow_newlines: bool, h:
 // The field that receives typing on `surface`, and the history context it belongs to.
 edit_surface_field :: proc(app: ^App_State, surface: Edit_Surface) -> (f: ^Text_Field, ctx_key: i64, allow_newlines: bool) {
 	#partial switch surface {
-	case .Composer:      return &app.composer_field, thread_draft_undo_key(app), true
-	case .Cmd_Palette:   return &app.cmd_field, 0, false
-	case .Project_Filter: return &g_pp.field, 0, false
-	case .Schedule:      return sched_ed_focus_field()
+	case .Composer:         return &app.composer_field, thread_draft_undo_key(app), true
+	case .Cmd_Palette:      return &app.cmd_field, 0, false
+	case .Model_Line:
+		mf, mkey := model_line_field()
+		return mf, mkey, false
+	case .Model_Picker:
+		mf, mkey := model_picker_field()
+		return mf, mkey, false
+	case .Project_Filter:   return &g_pp.field, 0, false
+	case .Term_Font_Filter: return &g_tfp.field, 0, false
+	case .Schedule:         return sched_ed_focus_field()
 	case .Approval_Edit: return &app.events_view.edit_field, 0, true
 	case .Browser_URL:
 		if bt := app_browser_for_agent(app, app.active_agent); bt != nil do return &bt.url_field, 0, false
@@ -773,6 +791,9 @@ edit_dispatch :: proc(app: ^App_State, cmd: Edit_Cmd, env: Edit_Env) -> (res: Ed
 	if changed {
 		field_history_sync(h, now)
 		if surface == .Cmd_Palette do res.cmd_field_changed = true
+		if surface == .Model_Line do model_line_after_edit(model_catalog_slice())
+		if surface == .Model_Picker do model_picker_after_edit(model_catalog_slice())
+		if surface == .Diff_Comment && g_df.open && g_df.focused do diff_find_refresh(&g_df, &g_dv)
 		if surface == .Composer {
 			app.beh.focused_id = ID_COMPOSER_INPUT
 			composer_context_prune(field_str(f))
@@ -804,6 +825,10 @@ edit_context_menu_flags :: proc(app: ^App_State, env: Edit_Env) -> (flags: i32, 
 			d := g_fv.doc
 			if d == nil || d.kind != .Text do return 0, false
 			flags = EDIT_MENU_SELECT_ALL
+			if d.reading {
+				if fr_has_selection() do flags |= EDIT_MENU_HAS_SELECTION
+				return flags, true
+			}
 			if !d.read_only do flags |= EDIT_MENU_EDITABLE
 			if _, _, has := fd_sel(d); has do flags |= EDIT_MENU_HAS_SELECTION
 			return flags, true

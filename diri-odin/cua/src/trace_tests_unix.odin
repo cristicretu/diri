@@ -39,7 +39,7 @@ fake_ext_run :: proc(f: ^Fake_Ext) {
 		case strings.contains(payload, `"op":"snapshot"`):
 			reply = `{"id":1,"ok":true,"tab":5,"text":"Inbox SECRET-TITLE\nhttps://example.com/inbox/42?session=SECRET-QUERY\n@e1 textbox \"Password\" SECRET-PAGE-TEXT\nCookie: sid=SECRET-COOKIE","t":{"ext":25,"load":10,"script":6,"shot":0}}`
 		case strings.contains(payload, `"op":"act"`):
-			reply = `{"id":2,"ok":true,"tab":5,"executed":1,"ms":20,"text":"Inbox SECRET-TITLE\nhttps://example.com/inbox/43?session=SECRET-QUERY\nSaved","t":{"ext":30,"load":14,"script":9,"shot":0}}`
+			reply = `{"id":2,"ok":true,"tab":5,"executed":1,"ms":20,"text":"Inbox SECRET-TITLE\nhttps://example.com/inbox/43?session=SECRET-QUERY\nSaved","t":{"ext":30,"load":14,"script":9,"shot":0,"wait":3,"input":2,"click":1}}`
 		case:
 			reply = `{"id":3,"ok":false,"code":"no_tab","error":"tab 9 at https://example.com/SECRET-PATH is closed","t":{"ext":1}}`
 		}
@@ -112,6 +112,10 @@ test_trace_extension_fixture_phases_and_redaction :: proc(t: ^testing.T) {
 	act := lines[1]
 	testing.expect_value(t, ext_obj_str(act, "tool"), "cua_act")
 	testing.expect(t, abs(ph_of(act, "load") - 14) < 0.01)
+	testing.expect(t, abs(ph_of(act, "wait") - 3) < 0.01, fmt.tprint(act["ph"]))
+	testing.expect(t, abs(ph_of(act, "input") - 2) < 0.01)
+	testing.expect(t, abs(ph_of(act, "click") - 1) < 0.01)
+	testing.expect(t, abs(ph_of(act, "browser") - 1) < 0.01) // what no name covers
 	testing.expect_value(t, ext_obj_int(act, "step"), 2)
 	testing.expect(t, ext_obj_f64(act, "gap_ms") >= 0)
 

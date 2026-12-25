@@ -388,6 +388,7 @@ cua_rec_modal_open :: proc(app: ^App_State, rec_id: string, win_w, win_h: f32) -
 		vid_h  = m.height,
 		dlg_r  = cua_rec_modal_rect(win_w, win_h),
 	}
+	ivid_stop() // one player (inline_video.odin)
 	_ = diri_os_video_open(strings.clone_to_cstring(m.video, context.temp_allocator))
 	if behavior_open_overlay(&app.beh, Overlay_Layer{id = ID_RECORDING_MODAL, kind = .Modal, bounds = g_cua_rec_modal.dlg_r}) {
 		trigger_overlay_entrance(app)

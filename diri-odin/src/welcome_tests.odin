@@ -12,7 +12,7 @@ import "core:testing"
 // test folder under ODIN_TEST, so nothing here reads or writes the person's real files.
 
 wl_test_home :: proc(tag: string) -> string {
-	h := fmt.aprintf("%s/../build/test-homes/%s-%d", #directory, tag, os.get_pid())
+	h := fmt.aprintf("%s/../build/test-homes/%s-%d", strings.trim_right(#directory, "/\\"), tag, os.get_pid()) // Windows ends it with a slash
 	wl_remove_tree(h)
 	wl_mkdir_all(h)
 	return h
@@ -72,6 +72,8 @@ wl_test_notes_reset :: proc() { // welcome_rex_tests.odin too
 	os.remove(wl_diri1_off_path())
 	os.remove(wl_herdr_on_path())
 	os.remove(wl_rex_on_path())
+	g_t3 = {} // t3_import.odin
+	os.remove(fmt.tprintf("%s/t3_import_on", diri_data_dir(context.temp_allocator)))
 }
 
 @(private = "file")

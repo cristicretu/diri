@@ -55,6 +55,9 @@ chat_draw_stream :: proc(
 ) -> (cy: f32, anim, ambient_anim: bool, cgo_k0, cgo_k1: i32) {
 	live := v.live
 	focused := v.wi != nil
+	media := g_media
+	defer g_media = media
+	g_media = media_chat(live, v.vp, v.zoom) // media_paths.odin
 	turn_pages_pick(live.id) // turn_pages.odin: each chat has its own
 	blocked := blocked || !focused
 	chat_y0 := scroll_shown(v.scroll)
@@ -204,7 +207,7 @@ chat_draw_stream :: proc(
 			u_disp := bh > 0 ? user_msg_display_text(m) : "" // images in place (inline_images.odin)
 			u_fold := bh > 0 ? user_fold(u_disp, u_wrap, v.sm.body_pt, lh, m.user_open, m.fold) : User_Fold{} // user_fold.odin
 			// The prompt sent from the home is still on its way here (home_send.odin).
-			carried := bh > 0 && home_send_take_bubble(live.id, mi, m.text, br, tx, br.y + 9, u_wrap, v.sm.body_pt, lh, u_disp, m.attachments[:], u_fold)
+			carried := bh > 0 && home_send_take_bubble(live.id, mi, m.text, br, tx, br.y + 9, u_wrap, v.sm.body_pt, lh, u_disp, m.attachments[:], u_fold, view = v.vp)
 			if carried do any_pending_or_carried = true
 			if bh > 0 do cmd_names_want(app, live, m) // command_pill.odin
 			if bh > 0 && !carried do draw_surface(dl, br, 2, USER_BUBBLE_R, th, 0)
@@ -228,7 +231,7 @@ chat_draw_stream :: proc(
 			rx, rw := v.col_x + v.inset, v.col_w - v.inset // chat_column.odin
 			mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : live.model_id)
 			m_name := fam_block_name(app, m, mspec.label) // family.odin
-			cy = draw_reply_head(dl, r_head, cy, v.col_x, v.col_w, m_name, app.locale, th)
+			cy = draw_reply_head(dl, r_head, cy, r_head == .Named ? rx : v.col_x, r_head == .Named ? rw : v.col_w, m_name, app.locale, th)
 			paged := turn_pages_on(live, mi) // turn_pages.odin
 			headed := !paged && len(m.steps) == 0 && turn_pages_head_only(m)
 			reply_y := cy
@@ -237,7 +240,7 @@ chat_draw_stream :: proc(
 				// Steady while live: the ticking "· 4s" and the sidebar's working mark (Core Animation) show the work (idle_ticks.odin)
 				draw_reply_logo(dl, mspec, r_live ? 0 : msg_timestamp(live.messages[:], mi), rx, r_head == .Named ? cy - REPLY_NAME_H : cy, paged && turn_pages_breathes(mspec), app.elapsed_sec, th, blocked, paged ? turn_pages_mark(mspec, th) : Reply_Mark{scale = 1})
 			}
-			if focused && r_head == .Named do group_register_name_hit(app, m, v.col_x, cy, m_name)
+			if focused && r_head == .Named do group_register_name_hit(app, m, rx, cy, m_name)
 			cy += reply_content_pad(m, paged || headed || len(m.steps) > 0)
 
 			// iMessage-style cross-agent reply attribution bar (click jumps to child session!)
@@ -347,7 +350,7 @@ chat_draw_stream :: proc(
 				}
 			}
 			if turn_pages_done_bound(live, mi) do turn_pages_draw_leaf(dl, app, live, rx, reply_y, rw, v.vp, th, mx, my, blocked)
-			if gb_h, gb_anim := group_draw_block_body(dl, app, m, rx, cy, rw, v.sm, th, mx, my, blocked); gb_h > 0 {
+			if gb_h, gb_anim := group_draw_block_body(dl, app, m, rx, cy, rw, v.sm, th, mx, my, blocked, nil, v.wi, v.sel, chat_tbl_wide); gb_h > 0 {
 				cy += gb_h // a tagged agent's streaming text, its "•••", or why it couldn't reply
 				if gb_anim do ambient_anim = true
 			}
@@ -400,7 +403,7 @@ chat_draw_stream :: proc(
 		pend := lm == nil || lm.from_user
 		if pend {
 			pk := reply_head_for(live.messages[:], live.model_id, live.model_id)
-			cy = draw_reply_head(dl, pk, cy, v.col_x, v.col_w, v.model.label, app.locale, th)
+			cy = draw_reply_head(dl, pk, cy, pk == .Named ? v.col_x + v.inset : v.col_x, pk == .Named ? v.col_w - v.inset : v.col_w, v.model.label, app.locale, th)
 		}
 		if turn_pages_on(live, n_msgs) { // turn_pages.odin: the reply's place, before it exists
 			tp_x := v.col_x + v.inset
@@ -415,9 +418,10 @@ chat_draw_stream :: proc(
 	}
 	cy += plan_card_draw(dl, live, v.col_x + v.inset, cy, v.col_w - v.inset, v.sm, th, mx, my, blocked, app.elapsed_sec, v.vp, focused) // agent_events_ui.odin
 	cy += setup_cards_draw_trailing(dl, live, v.col_x + v.inset, cy, v.col_w - v.inset, v.vp, th, mx, my, blocked) // setup_card.odin
-	cy += limit_draw_banner(dl, app, live, v.col_x, cy, v.col_w, v.vp, th, mx, my, blocked, focused) // usage_limit.odin
-	cy += turn_resume_draw_banner(dl, app, live, v.col_x, cy, v.col_w, v.vp, th, mx, my, blocked) // turn_resume.odin
-	cy += chat_error_draw(dl, app, live, v.col_x, cy, v.col_w, v.sm.body_pt, v.vp, th, mx, my, blocked) // chat_error_card.odin
+	cy += limit_draw_banner(dl, app, live, v.col_x + v.inset, cy, v.col_w - v.inset, v.vp, th, mx, my, blocked, focused) // usage_limit.odin
+	cy += turn_resume_draw_banner(dl, app, live, v.col_x + v.inset, cy, v.col_w - v.inset, v.vp, th, mx, my, blocked) // turn_resume.odin
+	cy += chat_notice_head_draw(dl, app, live, v.col_x + v.inset, cy, v.col_w - v.inset, th) // chat_notice.odin
+	cy += chat_error_draw(dl, app, live, v.col_x + v.inset, cy, v.col_w - v.inset, v.sm.body_pt, v.vp, th, mx, my, blocked) // chat_error_card.odin
 	cgo_k0 = dl.count
 	if focused || len(live.queued) > 0 { // queue_chat.odin
 		q_spare: Composer_Followup_Hit

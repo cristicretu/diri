@@ -29,7 +29,9 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
+import "core:thread"
 import "core:time"
+import "../sysport/posix"
 import "core:testing"
 
 when NATIVE_PLATFORM {
@@ -126,6 +128,7 @@ daemon_handoff_write_json :: proc(d: ^Daemon, sb: ^strings.Builder) {
 		strings.write_string(sb, `,"tx":`)
 		hx_write(sb, c.tx[c.tx_pos:])
 		if c.is_app do strings.write_string(sb, `,"app":true`)
+		if c.tail do strings.write_string(sb, `,"tail":true`)
 		strings.write_byte(sb, '}')
 	}
 	strings.write_string(sb, `],"jobs":[`)
@@ -318,7 +321,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	// Parse every complete line now so the new daemon starts from a line boundary.
 	for &j in d.jobs do daemon_drain_job_pipes(d, &j)
 	turn_resume_mark_all_update(d) // turn_resume.odin: planned update restart
-	daemon_save_state(d)
+	daemon_save_state(d, now = true)
 	if save_kept_holds() {
 		turn_resume_unmark_update(d)
 		return "the sessions couldn't be saved (is the disk full?)", false
@@ -407,7 +410,7 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 			o := v.(json.Object) or_continue
 			fd := handoff_adopt_fd(json_obj_int(o, "fd", -1))
 			if fd < 0 do continue
-			c := Daemon_Client_Conn{fd = fd, tx = daemon_out_queue(), is_app = json_obj_bool(o, "app", false)}
+			c := Daemon_Client_Conn{fd = fd, tx = daemon_out_queue(), is_app = json_obj_bool(o, "app", false), tail = json_obj_bool(o, "tail", false)}
 			if known {
 				hx_read(json_obj_str(o, "rx", ""), &c.rx_buf)
 				hx_read(json_obj_str(o, "tx", ""), &c.tx)
@@ -544,11 +547,16 @@ daemon_handoff_resume :: proc(d: ^Daemon) {
 	if len(g_daemon_resume_handoff) > 0 {
 		dlog("resumed %d agents and %d connections (build %s)", adopted, len(d.clients), d.build_id)
 		daemon_save_state(d)
-		ev := daemon_build_state_event(d, context.temp_allocator)
+		ev: string
 		eev := daemon_build_events_state_event(d, "events_state", context.temp_allocator)
 		up := fmt.tprintf(`{{"ev":"daemon_upgraded","pid":%d,"build":"%s","agents":%d}`, diri_getpid(), d.build_id, adopted)
 		for &c in d.clients {
-			daemon_send_line(c.fd, ev)
+			// One that takes newest messages first asks for them when it hears "daemon_upgraded"
+			// (client.odin). Every message of every chat, sent before that, only made it wait.
+			if !c.tail {
+				if len(ev) == 0 do ev = daemon_build_state_event(d, context.temp_allocator)
+				daemon_send_line(c.fd, ev)
+			}
 			daemon_send_line(c.fd, eev)
 			daemon_send_line(c.fd, up)
 		}
@@ -651,7 +659,7 @@ daemon_handoff_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: js
 			j.stopped_by_user = true
 			diri_proc_kill_group(j.pid)
 		}
-		daemon_save_state(d)
+		daemon_save_state(d, now = true)
 		if save_kept_any() do _ = save_kept_retry(now = true)
 		d.quit_requested = true
 		g_dlife_exit_reason = running > 0 ? fmt.aprintf("stopped from the command line, ending %d running", running) : "stopped from the command line"
@@ -1254,4 +1262,134 @@ handoff_recover_thread :: proc(d: ^Daemon, id, model_id: string) -> int {
 	append(&th.messages, Store_Message{model_id = strings.clone(model_id), started_at = diri_now_unix()})
 	inject_at(&d.state.threads, 0, th)
 	return 0
+}
+
+// The app asks for its state and says hello in one breath, so an update finds megabytes queued for it.
+// All of it has to reach the app before the exec: what is left goes through the handoff file.
+@(test)
+test_a_reading_client_gets_everything_before_the_exec :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	defer free_all(context.temp_allocator)
+	sv: [2]posix.FD
+	if !testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &sv) == .OK) do return
+	diri_posix_ignore_sigpipe()
+	_ = posix.fcntl(sv[0], .SETFL, posix.O_NONBLOCK)
+	d: Daemon
+	d.listen_fd = -1
+	append(&d.clients, Daemon_Client_Conn{fd = i32(sv[0]), tx = daemon_out_queue()})
+	defer {
+		delete(d.clients[0].tx)
+		delete(d.clients)
+	}
+	SIZE :: 6 << 20
+	resize(&d.clients[0].tx, SIZE)
+	for &b, i in d.clients[0].tx do b = u8(i * 7)
+
+	Reader :: struct {fd: i32, got: int, bad: bool}
+	r := Reader{fd = i32(sv[1])}
+	th := thread.create_and_start_with_poly_data(&r, proc(r: ^Reader) {
+		buf: [65536]u8
+		for {
+			n := posix.read(posix.FD(r.fd), &buf[0], len(buf))
+			if n <= 0 do return
+			for b, i in buf[:n] do if b != u8((r.got + i) * 7) do r.bad = true
+			r.got += int(n)
+		}
+	})
+	daemon_out_drain_before_exec(&d)
+	testing.expect_value(t, len(d.clients[0].tx) - d.clients[0].tx_pos, 0)
+	diri_fd_close(i32(sv[0]))
+	thread.join(th)
+	thread.destroy(th)
+	diri_fd_close(i32(sv[1]))
+	testing.expect_value(t, r.got, SIZE)
+	testing.expect(t, !r.bad, "in order")
+}
+
+// One that has stopped reading holds the update up for a second, as before, and loses nothing.
+@(test)
+test_a_stuck_client_cannot_hold_up_the_exec :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	defer free_all(context.temp_allocator)
+	sv: [2]posix.FD
+	if !testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &sv) == .OK) do return
+	_ = posix.fcntl(sv[0], .SETFL, posix.O_NONBLOCK)
+	d: Daemon
+	d.listen_fd = -1
+	append(&d.clients, Daemon_Client_Conn{fd = i32(sv[0]), tx = daemon_out_queue()})
+	defer {
+		delete(d.clients[0].tx)
+		delete(d.clients)
+		diri_fd_close(i32(sv[0]))
+		diri_fd_close(i32(sv[1]))
+	}
+	resize(&d.clients[0].tx, 4 << 20)
+	start := time.tick_now()
+	daemon_out_drain_before_exec(&d)
+	ms := time.duration_milliseconds(time.tick_since(start))
+	testing.expectf(t, ms >= 900 && ms < 5000, "%.0f ms", ms)
+	c := &d.clients[0]
+	testing.expect(t, !c.out_dead && len(c.tx) - c.tx_pos > 3 << 20, "the rest travels in the handoff file")
+}
+
+// The new daemon tells every client it took over. One that takes newest messages first asks for them
+// then, so it isn't sent every message of every chat before that; the others still are.
+@(test)
+test_the_next_daemon_knows_who_asks_for_the_state :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	defer free_all(context.temp_allocator)
+	sv: [2][2]posix.FD
+	for &p in sv do if !testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &p) == .OK) do return
+	old: Daemon
+	old.listen_fd = -1
+	append(&old.clients, Daemon_Client_Conn{fd = i32(sv[0][0]), is_app = true, tail = true}, Daemon_Client_Conn{fd = i32(sv[1][0])})
+	defer delete(old.clients)
+	sb := strings.builder_make(context.temp_allocator)
+	daemon_handoff_write_json(&old, &sb)
+	path := fmt.tprintf("%s/handoff-tail-%d.json", diri_ensure_data_dir(), os.get_pid())
+	testing.expect(t, os.write_entire_file(path, strings.to_string(sb)) == nil)
+
+	n: Daemon
+	n.listen_fd = -1
+	store_state_init(&n.state)
+	append(&n.state.threads, Store_Thread{id = strings.clone("t"), title = strings.clone("Chat"), model_id = strings.clone(DEFAULT_MODEL_ID), group_idx = -1, live_from = -1})
+	append(&n.state.threads[0].messages, Store_Message{from_user = true, text = strings.clone("hi")})
+	g_daemon_resume_handoff = path
+	daemon_handoff_resume(&n)
+	g_daemon_resume_handoff = ""
+	defer {
+		for &c in n.clients {
+			delete(c.rx_buf)
+			delete(c.tx)
+		}
+		delete(n.clients)
+		delete(n.exe_path)
+		delete(n.build_id)
+		store_state_destroy(&n.state)
+		for p in sv {
+			diri_fd_close(i32(p[0]))
+			diri_fd_close(i32(p[1]))
+		}
+	}
+	if !testing.expect_value(t, len(n.clients), 2) do return
+	testing.expect(t, n.clients[0].tail && n.clients[0].is_app && !n.clients[1].tail)
+	heard: [2]string
+	for p, i in sv {
+		rx: [dynamic]u8
+		defer delete(rx)
+		all := strings.builder_make(context.temp_allocator)
+		for {
+			l, ok := mcp_uds_read_line(i32(p[1]), &rx, 2000, context.temp_allocator)
+			if !testing.expect(t, ok) do break
+			v, _ := json.parse(transmute([]u8)l, allocator = context.temp_allocator)
+			o, _ := v.(json.Object)
+			ev := json_obj_str(o, "ev", "")
+			strings.write_string(&all, ev)
+			strings.write_byte(&all, ' ')
+			if ev == "daemon_upgraded" do break
+		}
+		heard[i] = strings.to_string(all)
+	}
+	testing.expect_value(t, heard[0], "events_state daemon_upgraded ")
+	testing.expect_value(t, heard[1], "state events_state daemon_upgraded ")
 }

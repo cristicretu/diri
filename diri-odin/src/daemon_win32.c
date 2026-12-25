@@ -7,6 +7,7 @@
 #include "plat/plat_thread.h"
 
 #include <afunix.h>
+#include <iphlpapi.h>
 #include <errno.h>
 #include <io.h>
 #include <shellapi.h>
@@ -88,6 +89,56 @@ int32_t diri_net_route(void) {
     }
     return 0;
 }
+
+// The shared notes in daemon_posix.c apply. Windows calls back on a thread of its own, and only when an
+// address came, went or changed.
+static int32_t g_net_pipe[2] = {-1, -1};
+static void CALLBACK net_changed(void *ctx, MIB_UNICASTIPADDRESS_ROW *row, MIB_NOTIFICATION_TYPE what) {
+    (void)ctx; (void)row; (void)what;
+    send((SOCKET)g_net_pipe[1], "n", 1, 0); // full: the reader has yet to hear of an earlier one
+}
+
+int32_t diri_net_watch(void) { // one for the process, kept until it ends
+    static HANDLE h;
+    if (h) return g_net_pipe[0];
+    if (!win_pair(g_net_pipe)) return -1;
+    if (NotifyUnicastIpAddressChange(AF_UNSPEC, net_changed, NULL, FALSE, &h) != NO_ERROR) {
+        dpx_close(g_net_pipe[0]);
+        dpx_close(g_net_pipe[1]);
+        h = NULL;
+        return -1;
+    }
+    return g_net_pipe[0];
+}
+
+static uint64_t net_mark(uint64_t h, const void *data, size_t n) { // FNV-1a
+    for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t *)data)[i]) * 1099511628211ULL;
+    return h;
+}
+
+int32_t diri_net_addrs(uint64_t *out, int32_t cap) {
+    MIB_UNICASTIPADDRESS_TABLE *t = NULL;
+    if (GetUnicastIpAddressTable(AF_UNSPEC, &t) != NO_ERROR) return 0;
+    int32_t n = 0;
+    for (ULONG i = 0; i < t->NumEntries && n < cap; i++) {
+        const MIB_UNICASTIPADDRESS_ROW *r = &t->Table[i];
+        if (r->DadState != IpDadStatePreferred) continue; // left by a network that is gone, or not ready yet
+        uint64_t h = net_mark(14695981039346656037ULL, &r->InterfaceLuid, sizeof r->InterfaceLuid);
+        if (r->Address.si_family == AF_INET) {
+            uint32_t a = r->Address.Ipv4.sin_addr.s_addr;
+            if (a == 0 || (ntohl(a) >> 24) == 127 || (ntohl(a) >> 16) == 0xa9fe) continue;
+            out[n++] = net_mark(h, &a, sizeof a);
+        } else if (r->Address.si_family == AF_INET6) {
+            const struct in6_addr *a = &r->Address.Ipv6.sin6_addr;
+            if (IN6_IS_ADDR_LOOPBACK(a) || IN6_IS_ADDR_LINKLOCAL(a)) continue;
+            out[n++] = net_mark(h, a, sizeof *a);
+        }
+    }
+    FreeMibTable(t);
+    return n;
+}
+
+int32_t diri_person_awake(void) { return 1; }
 
 // Windows daemons rely on the pipe probe alone.
 int32_t diri_lock_file_wait(const char *path, int32_t wait_ms) { (void)path; (void)wait_ms; return -2; }

@@ -91,7 +91,7 @@ test_effort_argv :: proc(t: ^testing.T) {
 	testing.expect(t, has(build_provider_argv(cx, "sid-1", "hi"), "-c", `model_reasoning_effort="xhigh"`))
 	// The daemon never forwards a level the model does not offer.
 	testing.expect_value(t, effort_clamp(cx, .Max), Effort_Level.Default)
-	testing.expect_value(t, model_trigger_label(Model_Spec{label = "GPT"}), "GPT")
+	testing.expect_value(t, model_trigger_label(Model_Spec{label = "GPT"}, nil), "GPT")
 	_ = strings.contains
 }
 
@@ -139,12 +139,12 @@ test_effort_codex_astra_persistent :: proc(t: ^testing.T) {
 
 		// Stepping up from Ultra lands on Persistent and stops; stepping down returns to Ultra.
 		effort_select(.Codex, .Ultra)
-		next, ch := effort_step(astra, 1)
+		next, ch := effort_step(&g_app, astra, 1)
 		testing.expect(t, ch && next == .Persistent)
-		testing.expect_value(t, model_trigger_label(astra), "GPT-6.3-Astra · Persistent")
-		_, ch_top := effort_step(astra, 1)
+		testing.expect_value(t, model_trigger_label(astra, nil), "GPT-6.3-Astra · Persistent")
+		_, ch_top := effort_step(&g_app, astra, 1)
 		testing.expect(t, !ch_top)
-		back, ch_dn := effort_step(astra, -1)
+		back, ch_dn := effort_step(&g_app, astra, -1)
 		testing.expect(t, ch_dn && back == .Ultra)
 
 		// Codex CLI argv + app-server job forwarding for gpt-6.3-astra at Persistent.

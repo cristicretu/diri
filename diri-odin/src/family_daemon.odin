@@ -12,9 +12,10 @@ import "core:strings"
 
 FAM_CONTINUE_PROMPT :: "Continue where you stopped."
 
-// On a message in an agent's own chat: it is from its parent's agent, not from the person.
-fam_from_mention :: proc(th: ^Store_Thread, by: string) -> Message_Mention_Info {
-	if len(by) == 0 || by != th.parent_id do return {}
+// On a message in an agent's own chat: it is from its parent's agent, or it is another session's
+// `steer`, not from the person. `parent_thread_id` is the sender, whose name is beside the bubble.
+fam_from_mention :: proc(th: ^Store_Thread, by: string, steer := false) -> Message_Mention_Info {
+	if len(by) == 0 || (by != th.parent_id && !steer) do return {}
 	return {direct = true, parent_thread_id = strings.clone(by)}
 }
 
@@ -28,7 +29,7 @@ daemon_fam_op :: proc(d: ^Daemon, op: string, obj: json.Object) {
 	if ci < 0 || len(d.state.threads[ci].parent_id) == 0 do return
 	ch := &d.state.threads[ci]
 	parent := strings.clone(ch.parent_id, context.temp_allocator)
-	spec := model_spec_by_id(ch.model_id)
+	spec := chat_spec(ch) // chat_effort.odin
 	cwd := strings.clone(ch.cwd, context.temp_allocator)
 	if op == "family_continue" {
 		if daemon_find_job(d, child) >= 0 && ch.running do return

@@ -320,7 +320,7 @@ queue_chat_draw :: proc(
 	}
 	x_at: f32 // the ×'s right edge
 	if on_i >= 0 do x_at = row(s, &items[on_i], on_i, x + w).x - 4
-	if first < 0 {
+	if first < 0 || live.elsewhere { // T3 Code has the chat: nothing sends it sooner
 		s.word_on, s.all = false, false
 		if own do qchat_watch_shift(false)
 		qc_remove_draw(dl, hit, th, loc, on_i, on_i >= 0 ? row(s, &items[on_i], on_i, x + w) : {}, x_at, 0, mx, my, blocked)

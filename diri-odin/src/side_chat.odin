@@ -177,7 +177,7 @@ side_put :: proc(app: ^App_State, s: ^Side_Thread, i: int) {
 	it.asked_at = app.elapsed_sec
 	s.reveal = true
 	effort := Effort_Level.Default
-	if ti := store_find_thread(&app.client.state, s.tid); ti >= 0 do effort = effort_for_spec(model_spec_by_id(app.client.state.threads[ti].model_id))
+	if ti := store_find_thread(&app.client.state, s.tid); ti >= 0 do effort = chat_effort(&app.client.state.threads[ti], model_spec_by_id(app.client.state.threads[ti].model_id))
 	if !daemon_client_write_line(&app.client, side_ask_op(s, i, effort)) do it.error = strings.clone(SIDE_ASK_FAILED)
 }
 
@@ -629,11 +629,11 @@ side_press :: proc(app: ^App_State, s: ^Side_Thread, f: ^Text_Field, ev: Event) 
 		}
 		for lk in g.wi.links[:g.wi.link_count] do if rect_contains(lk.r, ev.x, ev.y) {
 			if !file_link_is_local(lk.url) {
-				open_clicked_link(lk.url, ev.mods)
+				page_link_open(app, lk.url, ev.mods, ev.mods & MOD_CMD != 0)
 				return
 			}
 			cwd, _ := prt_thread_location(app)
-			if !file_link_open(app, lk.url, cwd, .Open_Url) && !strings.has_prefix(lk.url, FILE_LINK_SCHEME) do diri_os_open_url(strings.clone_to_cstring(lk.url, context.temp_allocator))
+			if !file_link_open(app, lk.url, cwd, .Open_Url, act = ev.mods & MOD_CMD != 0 ? .Default_App : .Open) && !strings.has_prefix(lk.url, FILE_LINK_SCHEME) do diri_os_open_url(strings.clone_to_cstring(lk.url, context.temp_allocator))
 			return
 		}
 	}

@@ -97,9 +97,17 @@ fleet_flush :: proc(d: ^Daemon) -> (wait_ms: i32) {
 		if left := due_in(&d.fleet.save, save_most); left > 0 do wait = wait < 0 ? left : min(wait, left)
 		else do daemon_save_state(d)
 	}
+	if left := state_save_left(d); left >= 0 { // state_save.odin
+		if left > 0 do wait = wait < 0 ? left : min(wait, left)
+		else do daemon_save_state(d, now = true)
+	}
 	if d.fleet.state.due {
-		if left := due_in(&d.fleet.state, FLEET_STATE_WAIT_MAX); left > 0 do wait = wait < 0 ? left : min(wait, left)
-		else do daemon_broadcast_state(d)
+		if left := due_in(&d.fleet.state, FLEET_STATE_WAIT_MAX); left > 0 {
+			wait = wait < 0 ? left : min(wait, left)
+			daemon_state_part_tell(d) // little to send: an agent that waits for a child hears at once
+		} else {
+			daemon_broadcast_state(d)
+		}
 	}
 	return wait < 0 ? -1 : i32((wait + time.Millisecond - 1) / time.Millisecond)
 }

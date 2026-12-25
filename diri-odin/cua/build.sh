@@ -89,6 +89,7 @@ if ! has_archs build/cua_shims.a || [[ ! -f build/cua_shims.a \
    || shims/macos_cua_shim.m -nt build/cua_shims.a \
    || shims/macos_cua_overlay.m -nt build/cua_shims.a \
    || shims/macos_cua_recorder.m -nt build/cua_shims.a \
+   || shims/macos_cua_js.m -nt build/cua_shims.a \
    || shims/sim_cua_shim.m -nt build/cua_shims.a \
    || shims/llama_cua_shim.c -nt build/cua_shims.a ]]; then
     clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_skylight.m -o build/macos_cua_skylight.o
@@ -96,16 +97,17 @@ if ! has_archs build/cua_shims.a || [[ ! -f build/cua_shims.a \
     clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_overlay.m -o build/macos_cua_overlay.o
     clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_rim.m -o build/macos_cua_rim.o
     clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_recorder.m -o build/macos_cua_recorder.o
+    clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/macos_cua_js.m -o build/macos_cua_js.o
     clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -c shims/sim_cua_shim.m -o build/sim_cua_shim.o
     clang "${arch_flags[@]}" -O2 -mmacosx-version-min=14.0 -Wall -Wextra ${llama_inc} -c shims/llama_cua_shim.c -o build/llama_cua_shim.o
     rm -f build/cua_shims.a
-    libtool -static -o build/cua_shims.a build/macos_cua_skylight.o build/macos_cua_shim.o build/macos_cua_overlay.o build/macos_cua_rim.o build/macos_cua_recorder.o build/sim_cua_shim.o build/llama_cua_shim.o
+    libtool -static -o build/cua_shims.a build/macos_cua_skylight.o build/macos_cua_shim.o build/macos_cua_overlay.o build/macos_cua_rim.o build/macos_cua_recorder.o build/macos_cua_js.o build/sim_cua_shim.o build/llama_cua_shim.o
 fi
 
 if [[ "${run_tests}" -eq 1 ]]; then
     rc=0
     odin test src -define:ODIN_TEST_THREADS=1 -minimum-os-version:14.0 \
-        -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreAudio -framework CoreGraphics -framework QuartzCore -framework Metal -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia -framework CoreVideo" || rc=$?
+        -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreAudio -framework CoreGraphics -framework QuartzCore -framework Metal -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework JavaScriptCore" || rc=$?
     rm -f src.bin
     exit "${rc}"
 fi
@@ -117,7 +119,7 @@ for a in ${archs}; do # each on a core of its own
         "-target:$([[ "${a}" == arm64 ]] && echo darwin_arm64 || echo darwin_amd64)" \
         -minimum-os-version:14.0 \
         -out:"build/bin/${a}/diri-cua" \
-        -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreAudio -framework CoreGraphics -framework QuartzCore -framework Metal -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia -framework CoreVideo" &
+        -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreAudio -framework CoreGraphics -framework QuartzCore -framework Metal -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework JavaScriptCore" &
     parts+=($!); slices+=("build/bin/${a}/diri-cua")
 done
 for p in "${parts[@]}"; do wait "$p"; done

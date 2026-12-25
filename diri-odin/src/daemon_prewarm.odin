@@ -133,6 +133,7 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 			_ = cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
 		}
 	}
+	claude_mcp_wait_argv(&argv, launch_spec.id, claude_config_dir(), cwd) // claude_startup.odin
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 
 	pid: i32 = -1

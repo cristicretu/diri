@@ -130,8 +130,8 @@ test_image_atlas_keeps_retina_resolution :: proc(t: ^testing.T) {
 	testing.expectf(t, ratio > 2.4 && ratio < 2.6, "expected ~2.5x atlas width for 1440px screenshot, got %v", ratio)
 }
 
-// The atlas starts small on Linux and Windows and gets a bigger texture when it fills. Pictures
-// already in it must look the same afterwards.
+// The atlas starts small and gets a bigger texture when it fills. Pictures already in it must look
+// the same afterwards.
 @(test)
 test_growing_image_atlas_keeps_pictures :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu)
@@ -177,6 +177,7 @@ test_growing_image_atlas_keeps_pictures :: proc(t: ^testing.T) {
 		_, loaded := iat_slot(p)
 		testing.expectf(t, loaded, "picture %d loads", i)
 	}
+	testing.expect(t, diri_os_img_atlas_size() >= 2048, "it grew")
 	again, still := iat_slot(icon)
 	if !still || again != uv do return // an atlas other tests had filled started over
 	testing.expect(t, string(draw(t, dir, "after", uv)) == string(before), "the icon looks the same in the bigger texture")

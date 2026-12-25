@@ -75,6 +75,7 @@ Sends a message to another session.
 | --- | --- | --- |
 | `session_id` | string | **Required.** Target session ID. |
 | `prompt` | string | **Required.** Prompt text to send. |
+| `steer` | boolean | Deliver the message during the session's current turn instead of after it (default false). |
 | `model_id` | string | Optional model ID or a name such as `@Opus` override for this turn. |
 | `post_to_parent` | boolean | Relay the reply inline into the parent chat thread. |
 | `reply_to_preview` | string | Optional short preview quote shown above cross-agent replies. |

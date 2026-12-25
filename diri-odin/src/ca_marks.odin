@@ -172,8 +172,9 @@ ca_uncovered :: proc(dl: ^Draw_List, r: Rect, from: i32, col: ^Color) -> bool {
 	if composer_blur_covers_rect(r) do return false
 	// Anything drawn later over its square (a menu, a card, a drag ghost) covers it.
 	for qi in from ..< dl.count {
-		o := dl.quads[qi]
+		o := &dl.quads[qi]
 		if o.a <= 0.003 && o.border_a <= 0.003 do continue
+		if o.kind != 2 && (o.x >= r.x + r.w || o.x + o.w <= r.x || o.y >= r.y + r.h || o.y + o.h <= r.y) do continue // most: elsewhere
 		x0, y0, x1, y1 := o.x, o.y, o.x + o.w, o.y + o.h
 		if o.kind == 2 { // shadows spread past their rect
 			x0 -= o.shadow_blur * 2; y0 -= o.shadow_blur * 2; x1 += o.shadow_blur * 2; y1 += o.shadow_blur * 2

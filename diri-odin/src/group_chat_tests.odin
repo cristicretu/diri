@@ -426,3 +426,284 @@ test_untagged_child_loading_stays_out_of_parent_chat :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_app.reply_hit_count, 1)
 	testing.expect(t, g_app.chat_scroll.content_h > idle_h + 20.0, "tagged pending block draws in parent")
 }
+
+@(test)
+test_group_multi_tag_sibling_visibility_and_prompt_cache :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	sim: Sim
+	sim_init(&sim)
+	defer store_state_destroy(&sim.s)
+
+	// Main turn settled first, then user tags BOTH @Neon and @Carbon in one message.
+	sim_main_send(&sim, "suggest plugin ideas")
+	sim_delta(&sim, "p", "Here are 4 ideas.")
+	sim_finish_main(&sim)
+
+	p := sim_thread(&sim, "p")
+	// Add an internal agent_only report that must never leak to tagged children.
+	append(&p.messages, Store_Message{
+		from_user = false,
+		model_id  = strings.clone("sub"),
+		text      = strings.clone("secret internal subagent report"),
+		mention   = Message_Mention_Info{is_cross_agent = true, agent_only = true, child_thread_id = strings.clone("c-sub")},
+	})
+
+	// Turn 1: @Neon @Carbon compare -> both blocks posted pending (indices 4 and 5).
+	sim_tag(&sim, "@Neon @Carbon compare", "c-neon", "c-carbon")
+	p = sim_thread(&sim, "p")
+	plen := len(p.messages) // 6: [0]u [1]main [2]agent_only [3]u-tag [4]neon-block [5]carbon-block
+	neon := sim_thread(&sim, "c-neon")
+	carbon := sim_thread(&sim, "c-carbon")
+	// Both children track sibling pending block at Turn 1 launch.
+	group_apply_child_sync(neon, plen, {5})
+	group_apply_child_sync(carbon, plen, {4})
+
+	// Carbon settles in place at index 5; Neon settles at index 4 (len(p.messages) is STILL 6!).
+	sim_delta(&sim, "c-carbon", "Carbon prefers Database Browser.")
+	sim_finish_child(&sim, "c-carbon")
+	sim_delta(&sim, "c-neon", "Neon prefers Local API Client.")
+	sim_finish_child(&sim, "c-neon")
+
+	// Turn 2: User tags @Neon asking about Carbon's point.
+	pend_out: [dynamic]int
+	defer delete(pend_out)
+	p2, s2 := build_mention_context_prompt(p, "c-neon", neon.parent_synced_msg_count, "@Neon thoughts on Carbon?", context.temp_allocator, neon.parent_pending_idxs[:], &pend_out)
+	testing.expect(t, strings.contains(p2, "Carbon prefers Database Browser."), "Neon must see sibling Carbon's settled reply")
+	testing.expect(t, !strings.contains(p2, "secret internal subagent report"), "agent_only never leaks")
+	testing.expect(t, !strings.contains(p2, "Neon prefers Local API Client."), "never echoes own reply")
+	testing.expect(t, !strings.contains(p2, "@Neon @Carbon compare"), "never echoes own Turn 1 multi-tag prompt")
+	testing.expect_value(t, len(pend_out), 0)
+	group_apply_child_sync(neon, s2, pend_out[:])
+
+	// Also verify Carbon (2nd tagged child, whose id != pmsg.mention.child_thread_id!) does NOT get Turn 1 prompt echoed!
+	p2c, _ := build_mention_context_prompt(p, "c-carbon", 0, "@Carbon follow up", context.temp_allocator, nil, &pend_out)
+	testing.expect(t, !strings.contains(p2c, "@Neon @Carbon compare"), "2nd sibling never gets multi-tag prompt echoed")
+
+	// Turn 3: Nothing new settled on parent -> byte-identical raw prompt (100% prompt-cache hit!).
+	p3, _ := build_mention_context_prompt(p, "c-neon", neon.parent_synced_msg_count, "@Neon ship it", context.temp_allocator, neon.parent_pending_idxs[:], &pend_out)
+	testing.expect_value(t, p3, "@Neon ship it")
+}
+
+@(test)
+test_group_main_agent_sees_user_tagged_replies_cache_safe :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	sim: Sim
+	sim_init(&sim)
+	defer store_state_destroy(&sim.s)
+
+	// Ordinary non-group turn: zero overhead.
+	sim_main_send(&sim, "hello")
+	sim_delta(&sim, "p", "hi there")
+	sim_finish_main(&sim)
+	p := sim_thread(&sim, "p")
+	sync_to := 0
+	pend: [dynamic]int
+	defer delete(pend)
+	raw := group_main_context_prompt(p, "next question", context.temp_allocator, &sync_to, &pend)
+	testing.expect_value(t, raw, "next question")
+
+	// User tags @Neon and @Carbon; Neon settles, Carbon is still streaming!
+	sim_tag(&sim, "@Neon @Carbon better ideas?", "c-neon", "c-carbon")
+	sim_delta(&sim, "c-neon", "Build a native SQLite browser.")
+	sim_finish_child(&sim, "c-neon")
+
+	p = sim_thread(&sim, "p")
+	got1 := group_main_context_prompt(p, "build Neon's idea", context.temp_allocator, &sync_to, &pend)
+	testing.expect(t, strings.contains(got1, "[Group chat updates since your last turn:]"), "main gets group delta")
+	testing.expect(t, strings.contains(got1, "@Neon @Carbon better ideas?"), "main sees user tag prompt")
+	testing.expect(t, strings.contains(got1, "Build a native SQLite browser."), "main sees Neon's settled reply")
+	testing.expect(t, strings.has_suffix(got1, "\n[Message:]\nbuild Neon's idea"), "raw prompt at end")
+	testing.expect_value(t, len(pend), 1) // Carbon's block is still pending!
+	group_apply_main_sync(p, sync_to, pend[:])
+
+	// Next turn while Carbon STILL hasn't settled -> 0 bytes overhead!
+	got2 := group_main_context_prompt(p, "keep going", context.temp_allocator, &sync_to, &pend)
+	testing.expect_value(t, got2, "keep going")
+	testing.expect_value(t, len(pend), 1)
+
+	// Carbon settles in place -> main's NEXT turn sees Carbon's reply ONCE, never duplicating Neon!
+	sim_delta(&sim, "c-carbon", "Also add a local API client.")
+	sim_finish_child(&sim, "c-carbon")
+	got3 := group_main_context_prompt(p, "combine both", context.temp_allocator, &sync_to, &pend)
+	testing.expect(t, strings.contains(got3, "Also add a local API client."), "main receives newly settled Carbon reply")
+	testing.expect(t, !strings.contains(got3, "Build a native SQLite browser."), "never duplicates Neon's already-seen reply")
+	testing.expect_value(t, len(pend), 0)
+	group_apply_main_sync(p, sync_to, pend[:])
+
+	// Following turn: 0 bytes overhead (100% prompt-cache hit!).
+	got4 := group_main_context_prompt(p, "done", context.temp_allocator, &sync_to, &pend)
+	testing.expect_value(t, got4, "done")
+
+	// Persistence roundtrip of pending watch lists & cursors.
+	append(&p.main_pending_idxs, 3)
+	sb := strings.builder_make(context.temp_allocator)
+	store_state_write_json(&sb, &sim.s)
+	loaded: Store_State
+	store_state_init(&loaded)
+	defer store_state_destroy(&loaded)
+	testing.expect(t, store_state_parse_json(transmute([]u8)strings.to_string(sb), &loaded), "state parses")
+	lp := &loaded.threads[store_find_thread(&loaded, "p")]
+	testing.expect_value(t, lp.main_synced_msg_count, p.main_synced_msg_count)
+	testing.expect_value(t, len(lp.main_pending_idxs), 1)
+	testing.expect_value(t, lp.main_pending_idxs[0], 3)
+}
+
+@(test)
+test_group_settle_preserves_steps_and_warm_standby_pool :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	// 1. Settling copies child work-log steps + meta into parent block.
+	sim: Sim
+	sim_init(&sim)
+	defer store_state_destroy(&sim.s)
+	sim_tag(&sim, "@Neon audit", "c-neon")
+	ct := sim_thread(&sim, "c-neon")
+	cmsg := &ct.messages[len(ct.messages) - 1]
+	append(&cmsg.steps, strings.clone("Read group_chat.odin"))
+	msg_step_meta_set(cmsg, 0, {kind = .Read})
+	sim_delta(&sim, "c-neon", "Looks clean.")
+	testing.expect(t, group_settle_child_turn(&sim.s, "c-neon", cmsg.text, 5, "", cmsg.steps[:], cmsg.step_meta[:]))
+	pb := &sim_thread(&sim, "p").messages[1]
+	testing.expect_value(t, len(pb.steps), 1)
+	testing.expect_value(t, pb.steps[0], "Read group_chat.odin")
+	testing.expect_value(t, step_meta_at(pb.steps[:], pb.step_meta[:], 0).kind, Step_Kind.Read)
+
+	// 2. Warm standby pool: group-chat participants stay warm without triggering `th.background`;
+	// non-group single chats do not; LRU cap evicts oldest when > LIVE_WARM_MAX.
+	d: Daemon
+	d.listen_fd = -1
+	store_state_init(&d.state)
+	defer {
+		for &j in d.jobs do daemon_job_destroy(&j)
+		delete(d.jobs)
+		store_state_destroy(&d.state)
+	}
+	append(&d.state.threads, Store_Thread{id = strings.clone("solo"), model_id = strings.clone("claude-opus-5-5")})
+	append(&d.state.threads, Store_Thread{id = strings.clone("parent"), model_id = strings.clone("claude-opus-5-5")})
+	append(&d.state.threads, Store_Thread{id = strings.clone("untagged-sub"), parent_id = strings.clone("parent"), model_id = strings.clone("claude-opus-5-5")})
+	for k in 0 ..< 5 {
+		cid := fmt.aprintf("kid-%d", k)
+		append(&d.state.threads, Store_Thread{
+			id        = cid,
+			parent_id = strings.clone("parent"),
+			model_id  = strings.clone("claude-opus-5-5"),
+		})
+		group_post_block(&d.state.threads[1], cid, "claude-opus-5-5", "You", "hi", 1000)
+	}
+	append(&d.jobs, Daemon_Job{thread_id = strings.clone("solo"), provider = .Claude, model_id = strings.clone("claude-opus-5-5"), stdin_fd = 999, live = Live{way = .Claude_Stdin, ready = true, idle = true}})
+	testing.expect(t, !live_group_warm_keep(&d, &d.jobs[0]), "solo chat does not enter warm standby")
+	d.jobs[0].stdin_fd = -1
+
+	append(&d.jobs, Daemon_Job{thread_id = strings.clone("untagged-sub"), provider = .Claude, model_id = strings.clone("claude-opus-5-5"), stdin_fd = 998, live = Live{way = .Claude_Stdin, ready = true, idle = true}})
+	testing.expect(t, !live_group_warm_keep(&d, &d.jobs[1]), "untagged sub-session does not enter warm standby")
+	d.jobs[1].stdin_fd = -1
+
+	// Create 5 tagged child jobs; warm pool must cap at LIVE_WARM_MAX (4) and evict oldest (kid-0).
+	for k in 0 ..< 5 {
+		append(&d.jobs, Daemon_Job{
+			thread_id  = fmt.aprintf("kid-%d", k),
+			provider   = .Claude,
+			model_id   = strings.clone("claude-opus-5-5"),
+			stdin_fd   = 100 + i32(k),
+			started_at = i64(1000 + k),
+			live       = Live{way = .Claude_Stdin, ready = true, idle = true, idle_ms = i64(1000 + k)},
+		})
+		testing.expect(t, live_group_warm_keep(&d, &d.jobs[len(d.jobs) - 1]), "group child enters warm standby")
+	}
+	// Verify calm UI state: warm standby sets live_ok=true and background=false!
+	kid4 := &d.state.threads[store_find_thread(&d.state, "kid-4")]
+	live_sync_thread(&d, kid4)
+	testing.expect(t, !kid4.background, "warm standby never shows working spinner")
+	testing.expect(t, kid4.live_ok, "warm standby accepts instant live input")
+	testing.expect(t, !d.jobs[2].live.warm, "oldest warm standby (kid-0) evicted by LRU cap")
+	// Clear fake fds before destroy so we never close real fds.
+	for &j in d.jobs do j.stdin_fd = -1
+}
+
+@(test)
+test_group_optimistic_tag :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	app := new(App_State)
+	defer free(app)
+	store_state_init(&app.client.state)
+	defer store_state_destroy(&app.client.state)
+	app.client.has_state = true
+
+	append(&app.client.state.threads, Store_Thread{id = strings.clone("p"), model_id = strings.clone("gemini-4-neon-high")})
+	append(&app.client.state.threads, Store_Thread{id = strings.clone("c-claude"), parent_id = strings.clone("p"), model_id = strings.clone("claude-opus-5-5")})
+	claude_spec, _ := mention_resolve_model("@Opus")
+	main_too := group_optimistic_tag(app, "p", "@Opus audit this", nil, {claude_spec})
+	testing.expect(t, !main_too, "tagging Claude in Neon thread does not mark Neon busy")
+	pth := &app.client.state.threads[0]
+	testing.expect_value(t, len(pth.messages), 2)
+	testing.expect(t, pth.messages[0].from_user && pth.messages[0].text == "@Opus audit this")
+	testing.expect(t, pth.messages[1].mention.pending && pth.messages[1].mention.child_thread_id == "c-claude")
+}
+
+@(test)
+test_mention_file_rank_exact_parity_with_naive :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	// Build a diverse corpus of 1,500 paths including edge cases (mixed case, deep dirs, dots, >239B, Unicode).
+	sb := strings.builder_make()
+	defer strings.builder_destroy(&sb)
+	dirs := [?]string{
+		"src", "diri-odin/src", "Packages/UI/Components", "a/b/c/d/e",
+		"tests/group_chat", "docs/guides", "scripts/bench", "services/API-v2",
+	}
+	names := [?]string{
+		"main.odin", "group_chat.odin", "GroupChatView.tsx", "mention_picker.odin",
+		"README.md", "handler_01.go", "index.ts", "cache.rs", "a.c", "config.json",
+		"café_menu.md", "live_turns_tests.odin", "agent_mentions.odin",
+	}
+	files := make([dynamic]string, 0, 1500)
+	defer delete(files)
+	for i in 0 ..< 1498 {
+		fmt.sbprintf(&sb, "%s/m%d/%s\x00", dirs[i % len(dirs)], i % 23, names[i % len(names)])
+	}
+	fmt.sbprintf(&sb, "%s/too_long.odin\x00", strings.repeat("x", 240, context.temp_allocator))
+	fmt.sbprintf(&sb, "exact.odin\x00")
+	raw := strings.to_string(sb)
+	start := 0
+	for i in 0 ..< len(raw) {
+		if raw[i] != 0 do continue
+		append(&files, raw[start:i])
+		start = i + 1
+	}
+
+	masks, base_masks, path_bg, base_bg, base_offs := mention_build_file_index(files[:], context.allocator)
+	defer { delete(masks); delete(base_masks); delete(path_bg); delete(base_bg); delete(base_offs) }
+	fidx := Mention_File_Index{files[:], masks[:], base_masks[:], path_bg[:], base_bg[:], base_offs[:]}
+
+	queries := [?]string{"c", "cl", "group", "GC", "main.od", "src/m1/main", "exact.odin", "API", "caf", "odin", "xyz_none", "a/b/main", "ts", "handler_01", "_tests"}
+	for q in queries {
+		// Reference naive implementation
+		Hit :: struct { idx, score: int }
+		ref: [MAX_MENTION_CANDIDATES]Hit
+		nref := 0
+		for p, i in files {
+			if len(p) > 239 do continue
+			base := p
+			if sl := strings.last_index_byte(p, '/'); sl >= 0 do base = p[sl + 1:]
+			sc := -1
+			if s1, ok := folder_fuzzy(q, base); ok do sc = s1 * 2
+			if s2, ok := folder_fuzzy(q, p, nil, strings.index_byte(q, '/') >= 0); ok do sc = max(sc, s2)
+			if sc < 0 do continue
+			pos := nref
+			for pos > 0 && ref[pos - 1].score < sc do pos -= 1
+			if pos >= len(ref) do continue
+			if nref < len(ref) do nref += 1
+			for k := nref - 1; k > pos; k -= 1 do ref[k] = ref[k - 1]
+			ref[pos] = Hit{i, sc}
+		}
+
+		fast: [MAX_MENTION_CANDIDATES]Mention_Candidate
+		nfast := mention_rank_file_candidates(q, fidx, fast[:], 0)
+		testing.expectf(t, nfast == nref, "query %q count: fast=%d ref=%d", q, nfast, nref)
+		for k in 0 ..< min(nfast, nref) {
+			mf := fast[k].payload.(Mention_File)
+			got_p := mention_path(&mf)
+			want_p := files[ref[k].idx]
+			testing.expectf(t, got_p == want_p && fast[k].score == ref[k].score,
+				"query %q rank %d mismatch: got (%q, %d) want (%q, %d)", q, k, got_p, fast[k].score, want_p, ref[k].score)
+		}
+	}
+}

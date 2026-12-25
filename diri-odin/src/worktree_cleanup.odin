@@ -15,7 +15,7 @@ import "../sysport/posix"
 // Removes the git worktrees Diri made (`~/.diri-odin/worktrees/*`, checkout.odin) once they are
 // done with: their pull request merged, their session closed, nothing happened in them for N
 // days, or they never changed. Only the folder goes, through `git worktree remove` (no force
-// unless the rules allow it and every check passed), then `git worktree prune`. Branches stay.
+// unless the rules allow it and every check passed). Branches stay.
 //
 // Every worktree gets one plain reason it is kept or was removed; removals are logged to
 // ~/.diri-odin/worktree-cleanup.log. The daemon sweeps on a worker thread (worktree_cleanup_daemon.odin);
@@ -552,7 +552,8 @@ wtc_judge :: proc(s: ^Wtc_Sweep, path: string) -> (it: Wtc_Item) {
 		it.reason = len(line) > 0 ? fmt.tprintf("git didn't remove it: %s", line) : "git didn't remove it"
 		return
 	}
-	_, _, _ = wtc_git(git, repo, "worktree", "prune")
+	// No `git worktree prune` after: remove already forgot this one, and prune would also forget any
+	// other worktree whose folder is away for now (a drive that isn't plugged in), for good.
 	it.removed = true
 	it.reason = trigger
 	wtc_log(in_.log_path, it)

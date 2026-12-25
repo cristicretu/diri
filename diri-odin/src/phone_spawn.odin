@@ -163,7 +163,7 @@ phone_models :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 				strings.write_string(&q.sb, `,"defaultEffort":`)
 				phone_json_str(&q.sb, effort_wire(m.default_effort))
 			}
-			if cur := phone_effort(m); cur != .Default {
+			if cur := phone_effort(nil, m); cur != .Default {
 				strings.write_string(&q.sb, `,"effort":`)
 				phone_json_str(&q.sb, effort_wire(cur))
 			}
@@ -538,7 +538,7 @@ spawn_chat :: proc(d: ^Daemon, q: ^Spawn) {
 	fmt.sbprintf(&sb, `,"group_idx":%d`, gi)
 	put(&sb, "model_id", spec.id)
 	e, has_e := effort_parse(q.effort)
-	put(&sb, "effort", effort_wire(has_e ? effort_clamp(spec, e) : phone_effort(spec)))
+	put(&sb, "effort", effort_wire(has_e ? effort_clamp(spec, e) : phone_effort(nil, spec)))
 	put(&sb, "title", q.title)
 	put(&sb, "perm_mode", q.perm)
 	if len(q.host) > 0 {
