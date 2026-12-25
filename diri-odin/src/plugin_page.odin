@@ -58,6 +58,7 @@ Plugin_Instance :: struct {
 	clicked_at:   time.Tick,
 	click_unused: bool, // plugin_use_click
 	sent_at:      [3]time.Tick, // messages to agents
+	dragging:     bool, // pointer drag active inside this pane
 }
 
 Plugin_Tab_Act :: enum { None, Start, Turn_On, Settings, Review }
@@ -459,16 +460,24 @@ plugin_tab_click :: proc(app: ^App_State, idx: int, x, y: f32) -> bool {
 	for i in 0 ..< inst.scroll_n do if scroll_area_pointer_down(&inst.scrolls[i], inst.scroll_vps[i], x, y) do return true
 	inst.focus = -1
 	op := plugin_view_hit(inst, x, y)
-	if op == nil || inst.running == nil do return true
-	id := plugin_frame_str(&inst.frame, op.s[0])
-	if op.kind == .Input {
+	if inst.running == nil do return true
+	if op != nil && op.kind == .Input {
+		id := plugin_frame_str(&inst.frame, op.s[0])
 		inst.focus = plugin_field_index(inst, id, true)
 		return true
 	}
+	hit_id := op != nil ? plugin_frame_str(&inst.frame, op.s[0]) : ""
+	is_widget := op != nil && op.kind != .Hit
+	if !is_widget && .Wants_Pointer in inst.frame.head.flags {
+		plugin_gesture(inst)
+		inst.dragging = true
+		plugin_send_pointer(inst, "down", x - inst.vp.x, y - inst.vp.y, hit_id, 0)
+	}
+	if op == nil do return true
 	plugin_gesture(inst)
 	b := make([dynamic]u8, context.temp_allocator)
 	at := wire_begin(&b, .Click)
-	wire_put_str(&b, id)
+	wire_put_str(&b, hit_id)
 	plugin_view_under(inst, x, y, &b)
 	wire_end(&b, at)
 	plugin_proc_send(inst.running, b[:])
@@ -481,23 +490,86 @@ plugin_gesture :: proc(inst: ^Plugin_Instance) {
 	inst.click_unused = true
 }
 
-// The scroll bar being dragged, in any plugin's pane.
-plugins_pointer_move :: proc(y: f32) -> bool {
-	for inst in g_plugins do for i in 0 ..< inst.scroll_n do if scroll_area_pointer_move(&inst.scrolls[i], inst.scroll_vps[i], y) do return true
+@(private = "file")
+plugin_send_pointer :: proc(inst: ^Plugin_Instance, kind: string, x, y: f32, hit: string, mods: u32) {
+	if inst == nil || inst.running == nil do return
+	Ptr :: struct { type: string, x, y: f32, hit: string, shift, ctrl, alt, meta: bool }
+	body, err := json.marshal(Ptr{kind, x, y, hit, mods & MOD_SHIFT != 0, mods & MOD_CTRL != 0, mods & MOD_ALT != 0, mods & MOD_CMD != 0}, allocator = context.temp_allocator)
+	if err != nil do return
+	b := make([dynamic]u8, context.temp_allocator)
+	at := wire_begin(&b, .Pointer)
+	wire_put_str(&b, string(body))
+	wire_end(&b, at)
+	plugin_proc_send(inst.running, b[:])
+}
+
+@(private = "file")
+plugin_send_wheel :: proc(inst: ^Plugin_Instance, x, y, dx, dy, zoom: f32, mods: u32) {
+	if inst == nil || inst.running == nil do return
+	Whl :: struct { x, y, dx, dy, zoom: f32, shift, ctrl, alt, meta: bool }
+	body, err := json.marshal(Whl{x, y, dx, dy, zoom, mods & MOD_SHIFT != 0, mods & MOD_CTRL != 0, mods & MOD_ALT != 0, mods & MOD_CMD != 0}, allocator = context.temp_allocator)
+	if err != nil do return
+	b := make([dynamic]u8, context.temp_allocator)
+	at := wire_begin(&b, .Wheel)
+	wire_put_str(&b, string(body))
+	wire_end(&b, at)
+	plugin_proc_send(inst.running, b[:])
+}
+
+// Dragging a scroll bar or canvas pointer inside any plugin's pane.
+plugins_pointer_move :: proc(x, y: f32, mods: u32 = 0) -> bool {
+	for inst in g_plugins {
+		for i in 0 ..< inst.scroll_n do if scroll_area_pointer_move(&inst.scrolls[i], inst.scroll_vps[i], y) do return true
+		if inst.dragging && inst.running != nil {
+			plugin_send_pointer(inst, "move", x - inst.vp.x, y - inst.vp.y, "", mods)
+			diri_os_request_render()
+			return true
+		}
+	}
 	return false
 }
 
-plugins_pointer_up :: proc() {
-	for inst in g_plugins do for &sa in inst.scrolls do scroll_area_pointer_up(&sa)
+plugins_pointer_up :: proc(x, y: f32, mods: u32 = 0) {
+	for inst in g_plugins {
+		for &sa in inst.scrolls do scroll_area_pointer_up(&sa)
+		if inst.dragging {
+			inst.dragging = false
+			if inst.running != nil do plugin_send_pointer(inst, "up", x - inst.vp.x, y - inst.vp.y, "", mods)
+			diri_os_request_render()
+		}
+	}
+}
+
+plugins_handle_magnify :: proc(ev: Event) -> bool {
+	if ev.dx == 0 do return false
+	for inst in g_plugins {
+		if !inst.drawn || inst.act != .None || inst.running == nil do continue
+		if .Wants_Wheel not_in inst.frame.head.flags do continue
+		if !rect_contains(inst.vp, ev.x, ev.y) do continue
+		plugin_send_wheel(inst, ev.x - inst.vp.x, ev.y - inst.vp.y, 0, 0, ev.dx, ev.mods)
+		diri_os_request_render()
+		return true
+	}
+	return false
 }
 
 plugin_tab_scroll :: proc(app: ^App_State, idx: int, ev: Event) {
 	inst := app_plugin_for_agent(app, idx)
 	if inst == nil || inst.act != .None do return
-	// The area under the pointer; a plugin with one takes the wheel anywhere.
-	which := inst.scroll_n == 1 ? 0 : -1
+	// Explicit scroll areas under the pointer win; otherwise forward 2D trackpad pan / ⌘-zoom to wheel().
+	which := -1
 	for i in 0 ..< inst.scroll_n do if rect_contains(inst.scroll_vps[i], ev.x, ev.y) do which = i
-	if which >= 0 do scroll_area_wheel(&inst.scrolls[which], ev.dy, inst.scroll_vps[which].h, ev.phase)
+	if which >= 0 {
+		scroll_area_wheel(&inst.scrolls[which], ev.dy, inst.scroll_vps[which].h, ev.phase)
+	} else if .Wants_Wheel in inst.frame.head.flags && inst.running != nil {
+		is_zoom := (ev.mods & (MOD_CMD | MOD_CTRL)) != 0
+		zoom := is_zoom ? -ev.dy * 0.004 : 0
+		dx := is_zoom ? 0 : ev.dx
+		dy := is_zoom ? 0 : ev.dy
+		plugin_send_wheel(inst, ev.x - inst.vp.x, ev.y - inst.vp.y, dx, dy, zoom, ev.mods)
+	} else if inst.scroll_n == 1 {
+		scroll_area_wheel(&inst.scrolls[0], ev.dy, inst.scroll_vps[0].h, ev.phase)
+	}
 	diri_os_request_render()
 }
 

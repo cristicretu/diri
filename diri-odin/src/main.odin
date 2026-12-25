@@ -4712,6 +4712,7 @@ app_frame :: proc "c" (
 		if rename_event(&g_app, ev) do continue // session_rename.odin: the name being edited comes first
 		if fam_ask_field_event(&g_app, ev) do continue // family_ask.odin: so does an answer being typed in its card
 		if layers_open_event(&g_app, ev, cev.y) do continue // layers.odin: a thumbnail, ⌘T, ⌘Y
+		if ev.kind == .Magnify && !canvas_is_open() && plugins_handle_magnify(ev) do continue // plugin_page.odin: trackpad pinch zooms canvas plugins
 		if canvas_event(&g_app, ev, cfr) { // canvas.odin: pinch, pan and keys over the plane of sessions
 			if canvas_take_menu() { // canvas_menu.odin: a tile's or an island's menu, opened as the sidebar opens its own
 				ctx_count = build_ctx_menu_items(&g_app, &ctx_items)
@@ -4765,7 +4766,7 @@ app_frame :: proc "c" (
 				continue
 			}
 			if scroll_area_pointer_move(&g_fam_page.scroll, g_fam_page.vp, ev.y) do continue // family_zoom.odin
-			if plugins_pointer_move(ev.y) do continue // plugin_page.odin
+			if plugins_pointer_move(ev.x, ev.y, ev.mods) do continue // plugin_page.odin
 			if scroll_area_pointer_move(&g_app.chat_scroll, chat_vp, ev.y) {
 				chat_follow_on_scrollbar_drag(&g_app) // chat_follow.odin
 				continue
@@ -5009,7 +5010,7 @@ app_frame :: proc "c" (
 			chat_sb_was_dragging := g_app.chat_scroll.dragging
 			scroll_area_pointer_up(&g_app.chat_scroll)
 			scroll_area_pointer_up(&g_fam_page.scroll)
-			plugins_pointer_up()
+			plugins_pointer_up(ev.x, ev.y, ev.mods)
 			chat_follow_on_scrollbar_release(&g_app, chat_sb_was_dragging, chat_vp.h)
 			for pi in 0 ..< MAX_SPLIT_PANES {
 				scroll_area_pointer_up(&g_app.split_vis.pane_scrolls[pi])

@@ -147,7 +147,7 @@
       if (r && typeof r.then === "function") r.then(null, (e) => native.fail(0, String(e), ""));
       if (!hook("render")) throw new Error("the plugin has no render function");
     },
-    // 1: it asked where the pointer is.  2: it has a key function.
+    // 1: it asked where the pointer is.  2: key.  4: pointer drag.  8: wheel/pinch.
     render(_a, _b, w, h, dark, x, y) {
       view.w = w;
       view.h = h;
@@ -156,11 +156,19 @@
       my = y;
       pointer = false;
       hook("render").render(view);
-      return (pointer ? 1 : 0) | (hook("key") ? 2 : 0);
+      return (pointer ? 1 : 0) | (hook("key") ? 2 : 0) | (hook("pointer") ? 4 : 0) | (hook("wheel") ? 8 : 0);
     },
     key(event) {
       const p = hook("key");
       if (p) guard(() => p.key(parse(event)));
+    },
+    pointer(event) {
+      const p = hook("pointer");
+      if (p) guard(() => p.pointer(parse(event)));
+    },
+    wheel(event) {
+      const p = hook("wheel");
+      if (p) guard(() => p.wheel(parse(event)));
     },
     settle(body, _b, id, ok) {
       const w = waiting.get(id);

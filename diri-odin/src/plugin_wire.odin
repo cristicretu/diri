@@ -24,6 +24,8 @@ Plugin_Msg :: enum u8 {
 	Click,     // id, then the ids under the pointer
 	Input,     // Plugin_Input_Flags, id, value
 	Key,       // json
+	Pointer,   // json: {type:"down"|"move"|"up", x, y, hit, shift, ctrl, alt, meta}
+	Wheel,     // json: {x, y, dx, dy, zoom, shift, ctrl, alt, meta}
 	Widths,    // f32 per text of the last Measure
 	Reply,     // u32 call, b32 ok, json or what went wrong
 	Event,     // name, json
@@ -72,7 +74,7 @@ Plugin_Op :: struct {
 	icon: u32, // or the number of a picture
 }
 
-Plugin_Frame_Flag :: enum u32 { Wants_Mouse, Wants_Keys }
+Plugin_Frame_Flag :: enum u32 { Wants_Mouse, Wants_Keys, Wants_Pointer, Wants_Wheel }
 Plugin_Frame_Flags :: bit_set[Plugin_Frame_Flag; u32]
 
 Plugin_Frame_Head :: struct {
