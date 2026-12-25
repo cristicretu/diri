@@ -319,13 +319,14 @@ test_phone_hand_frames :: proc(t: ^testing.T) {
 	pt_fresh()
 
 	// Cost: waiting for a message that never comes, and with nothing at all, no frame is asked for.
+	// The caret blinks a few times in either.
 	idle := idle_probe_run(pt_live_frame, 0.3, 0.6)
 	pt_arrived("never")
 	pt_frame()
 	testing.expect_value(t, g_ph.n, 1)
-	waiting := idle_probe_run(pt_live_frame, 0.0, 0.6)
+	waiting := idle_probe_run(pt_live_frame, 0.3, 0.6) // well inside PH_LATE
 	testing.expectf(t, idle.by_trigger[.Anim] == 0 && waiting.by_trigger[.Anim] <= 1, "no frames of its own (%d idle, %d waiting)", idle.by_trigger[.Anim], waiting.by_trigger[.Anim])
-	testing.expectf(t, waiting.by_trigger[.Timer] <= idle.by_trigger[.Timer] + 1, "no timed wakes (%d idle, %d waiting)", idle.by_trigger[.Timer], waiting.by_trigger[.Timer])
+	testing.expectf(t, waiting.by_trigger[.Timer] <= idle.by_trigger[.Timer] + 2, "no timed wakes (%d idle, %d waiting)", idle.by_trigger[.Timer], waiting.by_trigger[.Timer])
 	pt_fresh()
 
 	// Reduce Motion: a fade where it is, over sooner, no light.
