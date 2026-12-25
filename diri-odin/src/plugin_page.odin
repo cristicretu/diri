@@ -58,7 +58,19 @@ Plugin_Instance :: struct {
 	clicked_at:   time.Tick,
 	click_unused: bool, // plugin_use_click
 	sent_at:      [3]time.Tick, // messages to agents
-	dragging:     bool, // pointer drag active inside this pane
+	dragging:     bool, // a press the plugin was told of is still down
+	moved:        Plugin_Moves, // not sent yet
+}
+
+// Where a drag got to and how far the wheel turned in this frame. A fast mouse says so many times.
+Plugin_Moves :: struct {
+	drag, wheel: bool,
+	drag_at:     [2]f32, // in the window, like the rest
+	drag_mods:   u32,
+	wheel_at:    [2]f32,
+	wheel_by:    [2]f32,
+	zoom:        f32,
+	wheel_mods:  u32,
 }
 
 Plugin_Tab_Act :: enum { None, Start, Turn_On, Settings, Review }
@@ -105,6 +117,7 @@ plugin_instance_stop :: proc(inst: ^Plugin_Instance) {
 	inst.shown, inst.drew, inst.focus, inst.scroll_n = 0, 0, -1, 0
 	inst.scrolls, inst.wants, inst.seen, inst.told_at = {}, {}, {}, {}
 	inst.click_unused, inst.visible, inst.cursor = false, false, .Arrow
+	inst.dragging, inst.moved = false, {}
 }
 
 @(private = "file")
@@ -282,6 +295,7 @@ plugins_tick :: proc(app: ^App_State, th: ^Theme) {
 			plugin_proc_set_cwd(inst.running, cwd)
 		}
 		if inst.focus >= 0 do plugin_field_sync(inst, inst.focus)
+		plugin_moves_send(inst)
 		plugin_messages(app, inst)
 		if drawn do plugin_events_push(app, inst) // otherwise when it is next in view
 	}
@@ -449,7 +463,7 @@ plugin_tab_act :: proc(app: ^App_State, idx: int, inst: ^Plugin_Instance) {
 
 // ── Pointer, wheel and keys ──────────────────────────────────────────────────
 
-plugin_tab_click :: proc(app: ^App_State, idx: int, x, y: f32) -> bool {
+plugin_tab_click :: proc(app: ^App_State, idx: int, x, y: f32, mods: u32 = 0) -> bool {
 	inst := app_plugin_for_agent(app, idx)
 	if inst == nil do return false
 	diri_os_request_render()
@@ -467,11 +481,11 @@ plugin_tab_click :: proc(app: ^App_State, idx: int, x, y: f32) -> bool {
 		return true
 	}
 	hit_id := op != nil ? plugin_frame_str(&inst.frame, op.s[0]) : ""
-	is_widget := op != nil && op.kind != .Hit
-	if !is_widget && .Wants_Pointer in inst.frame.head.flags {
+	if (op == nil || op.kind == .Hit) && .Wants_Pointer in inst.frame.head.flags {
 		plugin_gesture(inst)
+		plugin_moves_send(inst)
 		inst.dragging = true
-		plugin_send_pointer(inst, "down", x - inst.vp.x, y - inst.vp.y, hit_id, 0)
+		plugin_send_pointer(inst, "down", {x, y}, hit_id, mods)
 	}
 	if op == nil do return true
 	plugin_gesture(inst)
@@ -491,37 +505,50 @@ plugin_gesture :: proc(inst: ^Plugin_Instance) {
 }
 
 @(private = "file")
-plugin_send_pointer :: proc(inst: ^Plugin_Instance, kind: string, x, y: f32, hit: string, mods: u32) {
-	if inst == nil || inst.running == nil do return
-	Ptr :: struct { type: string, x, y: f32, hit: string, shift, ctrl, alt, meta: bool }
-	body, err := json.marshal(Ptr{kind, x, y, hit, mods & MOD_SHIFT != 0, mods & MOD_CTRL != 0, mods & MOD_ALT != 0, mods & MOD_CMD != 0}, allocator = context.temp_allocator)
+plugin_send_pointer :: proc(inst: ^Plugin_Instance, type: string, at: [2]f32, hit: string, mods: u32) {
+	Pointer :: struct { type: string, x, y: f32, hit: string, shift, ctrl, alt, meta: bool }
+	plugin_send_json(inst, .Pointer, Pointer{type, at.x - inst.vp.x, at.y - inst.vp.y, hit, mods & MOD_SHIFT != 0, mods & MOD_CTRL != 0, mods & MOD_ALT != 0, mods & MOD_CMD != 0})
+}
+
+@(private = "file")
+plugin_moves_send :: proc(inst: ^Plugin_Instance) {
+	m := inst.moved
+	inst.moved = {}
+	if inst.running == nil do return
+	if m.drag && inst.dragging do plugin_send_pointer(inst, "move", m.drag_at, "", m.drag_mods)
+	if m.wheel {
+		Wheel :: struct { x, y, dx, dy, zoom: f32, shift, ctrl, alt, meta: bool }
+		mods := m.wheel_mods
+		plugin_send_json(inst, .Wheel, Wheel{m.wheel_at.x - inst.vp.x, m.wheel_at.y - inst.vp.y, m.wheel_by.x, m.wheel_by.y, m.zoom, mods & MOD_SHIFT != 0, mods & MOD_CTRL != 0, mods & MOD_ALT != 0, mods & MOD_CMD != 0})
+	}
+}
+
+@(private = "file")
+plugin_send_json :: proc(inst: ^Plugin_Instance, kind: Plugin_Msg, v: any) {
+	body, err := json.marshal(v, allocator = context.temp_allocator)
 	if err != nil do return
 	b := make([dynamic]u8, context.temp_allocator)
-	at := wire_begin(&b, .Pointer)
+	at := wire_begin(&b, kind)
 	wire_put_str(&b, string(body))
 	wire_end(&b, at)
 	plugin_proc_send(inst.running, b[:])
 }
 
 @(private = "file")
-plugin_send_wheel :: proc(inst: ^Plugin_Instance, x, y, dx, dy, zoom: f32, mods: u32) {
-	if inst == nil || inst.running == nil do return
-	Whl :: struct { x, y, dx, dy, zoom: f32, shift, ctrl, alt, meta: bool }
-	body, err := json.marshal(Whl{x, y, dx, dy, zoom, mods & MOD_SHIFT != 0, mods & MOD_CTRL != 0, mods & MOD_ALT != 0, mods & MOD_CMD != 0}, allocator = context.temp_allocator)
-	if err != nil do return
-	b := make([dynamic]u8, context.temp_allocator)
-	at := wire_begin(&b, .Wheel)
-	wire_put_str(&b, string(body))
-	wire_end(&b, at)
-	plugin_proc_send(inst.running, b[:])
+plugin_wheel :: proc(inst: ^Plugin_Instance, ev: Event, by: [2]f32, zoom: f32) {
+	m := &inst.moved
+	m.wheel, m.wheel_at, m.wheel_mods = true, {ev.x, ev.y}, ev.mods
+	m.wheel_by += by
+	m.zoom += zoom
+	diri_os_request_render()
 }
 
-// Dragging a scroll bar or canvas pointer inside any plugin's pane.
-plugins_pointer_move :: proc(x, y: f32, mods: u32 = 0) -> bool {
+// A scroll bar being dragged, or a drag the plugin follows, in any plugin's pane.
+plugins_pointer_move :: proc(x, y: f32, mods: u32) -> bool {
 	for inst in g_plugins {
 		for i in 0 ..< inst.scroll_n do if scroll_area_pointer_move(&inst.scrolls[i], inst.scroll_vps[i], y) do return true
-		if inst.dragging && inst.running != nil {
-			plugin_send_pointer(inst, "move", x - inst.vp.x, y - inst.vp.y, "", mods)
+		if inst.dragging {
+			inst.moved.drag, inst.moved.drag_at, inst.moved.drag_mods = true, {x, y}, mods
 			diri_os_request_render()
 			return true
 		}
@@ -529,25 +556,22 @@ plugins_pointer_move :: proc(x, y: f32, mods: u32 = 0) -> bool {
 	return false
 }
 
-plugins_pointer_up :: proc(x, y: f32, mods: u32 = 0) {
+plugins_pointer_up :: proc(x, y: f32, mods: u32) {
 	for inst in g_plugins {
 		for &sa in inst.scrolls do scroll_area_pointer_up(&sa)
-		if inst.dragging {
-			inst.dragging = false
-			if inst.running != nil do plugin_send_pointer(inst, "up", x - inst.vp.x, y - inst.vp.y, "", mods)
-			diri_os_request_render()
-		}
+		if !inst.dragging do continue
+		plugin_moves_send(inst)
+		inst.dragging = false
+		if inst.running != nil do plugin_send_pointer(inst, "up", {x, y}, "", mods)
+		diri_os_request_render()
 	}
 }
 
-plugins_handle_magnify :: proc(ev: Event) -> bool {
-	if ev.dx == 0 do return false
+// A pinch over a plugin that takes the wheel.
+plugins_magnify :: proc(ev: Event) -> bool {
 	for inst in g_plugins {
-		if !inst.drawn || inst.act != .None || inst.running == nil do continue
-		if .Wants_Wheel not_in inst.frame.head.flags do continue
-		if !rect_contains(inst.vp, ev.x, ev.y) do continue
-		plugin_send_wheel(inst, ev.x - inst.vp.x, ev.y - inst.vp.y, 0, 0, ev.dx, ev.mods)
-		diri_os_request_render()
+		if !inst.visible || inst.act != .None || .Wants_Wheel not_in inst.frame.head.flags || !rect_contains(inst.vp, ev.x, ev.y) do continue
+		if ev.dx != 0 do plugin_wheel(inst, ev, {}, ev.dx)
 		return true
 	}
 	return false
@@ -556,19 +580,15 @@ plugins_handle_magnify :: proc(ev: Event) -> bool {
 plugin_tab_scroll :: proc(app: ^App_State, idx: int, ev: Event) {
 	inst := app_plugin_for_agent(app, idx)
 	if inst == nil || inst.act != .None do return
-	// Explicit scroll areas under the pointer win; otherwise forward 2D trackpad pan / ⌘-zoom to wheel().
-	which := -1
+	// The area under the pointer, else the plugin's wheel function. Without one, its only area takes the wheel anywhere.
+	takes := .Wants_Wheel in inst.frame.head.flags
+	which := inst.scroll_n == 1 && !takes ? 0 : -1
 	for i in 0 ..< inst.scroll_n do if rect_contains(inst.scroll_vps[i], ev.x, ev.y) do which = i
 	if which >= 0 {
 		scroll_area_wheel(&inst.scrolls[which], ev.dy, inst.scroll_vps[which].h, ev.phase)
-	} else if .Wants_Wheel in inst.frame.head.flags && inst.running != nil {
-		is_zoom := (ev.mods & (MOD_CMD | MOD_CTRL)) != 0
-		zoom := is_zoom ? -ev.dy * 0.004 : 0
-		dx := is_zoom ? 0 : ev.dx
-		dy := is_zoom ? 0 : ev.dy
-		plugin_send_wheel(inst, ev.x - inst.vp.x, ev.y - inst.vp.y, dx, dy, zoom, ev.mods)
-	} else if inst.scroll_n == 1 {
-		scroll_area_wheel(&inst.scrolls[0], ev.dy, inst.scroll_vps[0].h, ev.phase)
+	} else if takes {
+		if ev.mods & (MOD_CMD | MOD_CTRL) != 0 do plugin_wheel(inst, ev, {}, -ev.dy * 0.004) // as in canvas.odin
+		else do plugin_wheel(inst, ev, {ev.dx, ev.dy}, 0)
 	}
 	diri_os_request_render()
 }
@@ -661,14 +681,8 @@ plugin_key_name :: proc(k: Key_Code) -> string {
 @(private = "file")
 plugin_send_key :: proc(inst: ^Plugin_Instance, name: string, mods: u32) {
 	Key :: struct { key: string, shift, ctrl, alt: bool }
-	body, err := json.marshal(Key{name, mods & MOD_SHIFT != 0, mods & MOD_CTRL != 0, mods & MOD_ALT != 0}, allocator = context.temp_allocator)
-	if err != nil do return
 	plugin_gesture(inst)
-	b := make([dynamic]u8, context.temp_allocator)
-	at := wire_begin(&b, .Key)
-	wire_put_str(&b, string(body))
-	wire_end(&b, at)
-	plugin_proc_send(inst.running, b[:])
+	plugin_send_json(inst, .Key, Key{name, mods & MOD_SHIFT != 0, mods & MOD_CTRL != 0, mods & MOD_ALT != 0})
 }
 
 @(private = "file")

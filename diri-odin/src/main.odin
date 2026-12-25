@@ -4759,7 +4759,7 @@ app_frame :: proc "c" (
 		if rename_event(&g_app, ev) do continue // session_rename.odin: the name being edited comes first
 		if fam_ask_field_event(&g_app, ev) do continue // family_ask.odin: so does an answer being typed in its card
 		if layers_open_event(&g_app, ev, cev.y) do continue // layers.odin: a thumbnail, ⌘T, ⌘Y
-		if ev.kind == .Magnify && !canvas_is_open() && plugins_handle_magnify(ev) do continue // plugin_page.odin: trackpad pinch zooms canvas plugins
+		if ev.kind == .Magnify && layer_at(&g_app, ev.x, ev.y) == .Sheet && plugins_magnify(ev) do continue // plugin_page.odin
 		if ev.kind == .Magnify && layer_at(&g_app, ev.x, ev.y) == .Sheet && diff_view_event(&g_app, ev) do continue // a pinch on a picture in Files is the picture's
 		if canvas_event(&g_app, ev, cfr) { // canvas.odin: pinch, pan and keys over the plane of sessions
 			if canvas_take_menu() { // canvas_menu.odin: a tile's or an island's menu, opened as the sidebar opens its own
@@ -6522,7 +6522,7 @@ app_frame :: proc "c" (
 						focus_split_pane(&g_app, active_si, pi)
 						split_press_select(&g_app, active_si, pi, hdr_h, ev)
 						if ai := sp.panes[pi]; ai >= 0 && ai < g_app.agent_count && row_kind(&g_app.agents[ai]) == .Plugin && rect_contains(split_body_rect(&g_app.split_vis, pi, hdr_h), ev.x, ev.y) {
-							_ = plugin_tab_click(&g_app, ai, ev.x, ev.y)
+							_ = plugin_tab_click(&g_app, ai, ev.x, ev.y, ev.mods)
 						}
 						handled_split_hdr = true
 						break
@@ -6665,7 +6665,7 @@ app_frame :: proc "c" (
 					}
 				}
 			} else if !is_home && active_is_plugin && rect_contains(term_vp, ev.x, ev.y) {
-				_ = plugin_tab_click(&g_app, g_app.active_agent, ev.x, ev.y)
+				_ = plugin_tab_click(&g_app, g_app.active_agent, ev.x, ev.y, ev.mods)
 			} else if !is_home && active_is_term && rect_contains(term_vp, ev.x, ev.y) {
 				if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil {
 					_ = term_handle_mouse_down(ts, term_vp, ev, max(1, int(ev.key)))

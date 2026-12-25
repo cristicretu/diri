@@ -881,6 +881,88 @@ test_plugin_clicks_and_typing :: proc(t: ^testing.T) {
 	has(&b, t, inst, `"second":"this only works right after a click in the plugin"`)
 }
 
+@(private = "file")
+CANVAS_JS :: `
+	const { ui, draw } = diri;
+	const said = [];
+	const held = (e) => ["shift", "ctrl", "alt", "meta"].filter((k) => e[k]).join("+");
+	const n = (v) => Math.round(v * 100) / 100;
+	globalThis.plugin = {
+		pointer(e) { said.push([e.type, n(e.x), n(e.y), e.hit, held(e)].join(" ")); },
+		wheel(e) { said.push(["wheel", n(e.x), n(e.y), n(e.dx), n(e.dy), n(e.zoom), held(e)].join(" ")); },
+		render() {
+			if (ui.button("b", "Button", 20, 20, 80, 30)) said.push("button");
+			if (ui.hit("node", 200, 200, 60, 40)) said.push("node");
+			const y = ui.scroll(20, 400, 200, 100, 1000);
+			said.y = n(y);
+		},
+		paneContext: () => said.slice(-12).join(";") + "|" + said.y,
+	};`
+
+@(test)
+test_plugin_drag_and_wheel :: proc(t: ^testing.T) {
+	sync.guard(&g_dterm_test_mu)
+	context.allocator = runtime.default_allocator()
+	b: Bench
+	bench_home(&b, "canvas")
+	defer bench_end(&b)
+	if !bench_app(&b, t, b.home) do return
+	defer bench_app_end()
+	if !add_plugin(&b, t, "canvas", CANVAS_JS) do return
+	inst := open_plugin(t, "canvas")
+	if inst == nil do return
+	testing.expect(t, frames_until(&b, inst, proc(inst: ^Plugin_Instance) -> bool {return .Wants_Wheel in inst.frame.head.flags && side(inst) == "|0"}), side(inst))
+	// All it was told since it opened. Everything sent is in the same order as it was done.
+	says :: proc(b: ^Bench, t: ^testing.T, inst: ^Plugin_Instance, want: string, loc := #caller_location) {
+		@(static) s_want: string
+		s_want = want
+		testing.expectf(t, frames_until(b, inst, proc(inst: ^Plugin_Instance) -> bool {return side(inst) == s_want}), "%s, not %s", side(inst), want, loc = loc)
+	}
+	ev :: proc(inst: ^Plugin_Instance, kind: Event_Kind, x, y: f32, dx: f32 = 0, dy: f32 = 0, mods: u32 = 0) -> Event {
+		e := Event{kind = kind, x = inst.vp.x + x, y = inst.vp.y + y, dx = dx, dy = dy, mods = mods}
+		if kind == .Mouse_Down || kind == .Mouse_Up do e.key = Key_Code(1)
+		return e
+	}
+
+	// A drag from a thing in the picture: the keys held, one move a frame, and the end wherever it is.
+	frame(&b, ev(inst, .Mouse_Move, 210, 210))
+	frame(&b, ev(inst, .Mouse_Down, 210, 210, mods = MOD_SHIFT))
+	frame(&b, ev(inst, .Mouse_Move, 215, 210), ev(inst, .Mouse_Move, 230, 212), ev(inst, .Mouse_Move, 250, 220))
+	frame(&b, ev(inst, .Mouse_Move, 260, 225), ev(inst, .Mouse_Up, -40, 230))
+	so_far := "down 210 210 node shift;node;move 250 220  ;move 260 225  ;up -40 230  "
+	says(&b, t, inst, fmt.tprintf("%s|0", so_far))
+	frame(&b, ev(inst, .Mouse_Move, 300, 300)) // nothing is held any more
+
+	// The wheel, a pinch, and the wheel with ⌘. A button and a scroll area keep what is theirs.
+	click(&b, {inst.vp.x + 40, inst.vp.y + 34})
+	frame(&b, ev(inst, .Scroll, 300, 300, 3, -10), ev(inst, .Scroll, 300, 300, 1, -5))
+	frame(&b, ev(inst, .Magnify, 300, 300, 0.25))
+	frame(&b, ev(inst, .Scroll, 300, 300, 0, -50, MOD_CMD))
+	so_far = "down 210 210 node shift;node;move 250 220  ;move 260 225  ;up -40 230  ;button;wheel 300 300 4 -15 0 ;wheel 300 300 0 0 0.25 ;wheel 300 300 0 0 0.2 meta"
+	says(&b, t, inst, fmt.tprintf("%s|0", so_far))
+	frame(&b, ev(inst, .Mouse_Move, 60, 450), ev(inst, .Scroll, 60, 450, 0, -40))
+	says(&b, t, inst, fmt.tprintf("%s|40", so_far))
+
+	// What floats above the tab gets the pinch.
+	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
+	settle(&b, 50)
+	frame(&b, ev(inst, .Magnify, 300, 300, 0.25))
+	behavior_dismiss_top(&g_app.beh)
+	settle(&b, 300)
+	testing.expect_value(t, side(inst), fmt.tprintf("%s|40", so_far))
+
+	// A drag ends with the run of the plugin it began in.
+	frame(&b, ev(inst, .Mouse_Down, 300, 300))
+	testing.expect(t, inst.dragging)
+	frame(&b, Event{kind = .Key_Down, key = .R, mods = MOD_CMD | MOD_SHIFT})
+	testing.expect(t, !inst.dragging)
+	testing.expect(t, frames_until(&b, inst, proc(inst: ^Plugin_Instance) -> bool {return side(inst) == "|0"}), side(inst))
+	frame(&b, ev(inst, .Mouse_Move, 310, 300))
+	frame(&b, ev(inst, .Mouse_Up, 310, 300))
+	settle(&b, 200)
+	testing.expect_value(t, side(inst), "|0")
+}
+
 @(test)
 test_plugin_being_written :: proc(t: ^testing.T) {
 	sync.guard(&g_dterm_test_mu)

@@ -125,6 +125,8 @@ globalThis.plugin = {
 | `render(view)` | Draws the whole tab: after a click, a key, an answer, an event, a timer or a new size. `view` has `w`, `h`, `dark`, and the pointer as `mx` and `my` |
 | `init()` | Once, before the first `render`. It can be `async` |
 | `key(event)` | For keys that no text field took. Without it, the arrow and page keys scroll |
+| `pointer(event)` | For a press outside your controls, and where it is dragged. `event` has `type` (`down`, `move` or `up`), `x`, `y` and, on `down`, the `ui.hit` area as `hit` |
+| `wheel(event)` | For scrolling and pinching outside your scroll areas. Add `dx` and `dy` to where you draw, and multiply your scale by `Math.exp(event.zoom)` |
 | `paneContext()` | Returns up to 1,024 characters that tell the agent in the chat beside the tab what is on screen |
 
 Only `render` is required.

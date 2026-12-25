@@ -9,9 +9,12 @@ interface DiriPlugin {
   render(view: DiriView): void;
   /** Keys that no text field took. A plugin without it scrolls with the arrows, Page Up, Page Down, Home and End. */
   key?(event: DiriKey): void;
-  /** Pointer drag on the tab (outside buttons, inputs, tabs, rows and checkboxes). */
+  /**
+   * A press, and then where it is dragged until it ends, also outside the tab. Not for presses on buttons,
+   * text fields, tabs, rows, checkboxes and pictures.
+   */
   pointer?(event: DiriPointer): void;
-  /** Two-finger trackpad pan (`dx`, `dy`) and trackpad pinch / ⌘-scroll zoom (`zoom`) outside scroll areas. */
+  /** Two fingers on the trackpad, the mouse wheel and a pinch, outside `ui.scroll` areas. At most once a frame. */
   wheel?(event: DiriWheel): void;
   /** Tells an agent in the pane beside this tab what is on screen. 1024 characters at most. */
   paneContext?(): string;
@@ -37,6 +40,7 @@ interface DiriKey {
 }
 
 interface DiriPointer {
+  /** "move" comes at most once a frame. */
   type: "down" | "move" | "up";
   x: number;
   y: number;
@@ -45,15 +49,18 @@ interface DiriPointer {
   shift: boolean;
   ctrl: boolean;
   alt: boolean;
+  /** ⌘. */
   meta: boolean;
 }
 
 interface DiriWheel {
+  /** Where the pointer is. */
   x: number;
   y: number;
+  /** How far what you draw moves with the fingers. 0 while zooming. */
   dx: number;
   dy: number;
-  /** Positive zooms in, negative zooms out (trackpad pinch or ⌘/Ctrl + scroll). */
+  /** From a pinch, or the wheel with ⌘ or Ctrl: above 0 zooms in. Multiply your scale by `Math.exp(zoom)`. */
   zoom: number;
   shift: boolean;
   ctrl: boolean;
