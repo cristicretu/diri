@@ -93,8 +93,7 @@
           # The helpers the app copies to SSH hosts. The app checks them against
           # manifest.tsv, so nothing may touch their bytes after host/build.sh.
           hostHelpers = stdenvNoCC.mkDerivation {
-            pname = "diri-host-helpers";
-            inherit version;
+            name = "diri-host-helpers";
             src = lib.fileset.toSource {
               root = ./diri-odin;
               fileset = lib.fileset.unions [
@@ -213,6 +212,7 @@
                 lib.makeBinPath [
                   curl
                   git
+                  gnutar
                   gsettings
                   libnotify
                   xdg-utils
@@ -225,8 +225,9 @@
           # build_linux.sh strips the app; the helpers must stay as they are.
           dontStrip = true;
 
-          # Opened with dlopen, for MCP servers over HTTP. A RUNPATH rather than
-          # LD_LIBRARY_PATH, which every terminal the app starts would inherit.
+          # Opened with dlopen, for HTTP requests (webhooks and MCP servers). A
+          # RUNPATH rather than LD_LIBRARY_PATH, which every terminal the app
+          # starts would inherit.
           postFixup = ''
             # Source locations name Odin's library, and with it a whole clang.
             remove-references-to -t ${odin} $out/lib/diri/diri-odin
