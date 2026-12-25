@@ -152,7 +152,7 @@ daemon_pop_and_launch_queued :: proc(d: ^Daemon, tidx: int, qidx: int, is_steer:
 	th := &d.state.threads[tidx]
 	if qidx < 0 || qidx >= len(th.queued) do return false
 
-	spec := model_spec_by_id(len(th.queued[qidx].model_id) > 0 ? th.queued[qidx].model_id : (len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID))
+	spec := model_spec_by_id(len(th.queued[qidx].model_id) > 0 ? th.queued[qidx].model_id : (len(th.model_id) > 0 ? th.model_id : model_default_id()))
 	spec.effort = effort_clamp(spec, th.queued[qidx].effort)
 	// The message's arguments count for the choice, and stay the chat's only if it goes.
 	chat_args := th.extra_args

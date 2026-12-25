@@ -51,7 +51,7 @@ chat_effort :: proc(th: ^Store_Thread, spec: Model_Spec) -> Effort_Level {
 
 // The chat's model at the chat's level: for a turn nobody named a level for.
 chat_spec :: proc(th: ^Store_Thread) -> Model_Spec {
-	spec := model_spec_by_id(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID)
+	spec := model_spec_by_id(len(th.model_id) > 0 ? th.model_id : model_default_id())
 	spec.effort = chat_effort(th, spec)
 	return spec
 }
@@ -72,7 +72,7 @@ chat_effort_pin :: proc(th: ^Store_Thread, spec: Model_Spec) -> bool {
 // Chats from before they had levels keep the one they show now.
 chat_efforts_daemon_boot :: proc(d: ^Daemon) -> (changed: bool) {
 	for &th in d.state.threads {
-		spec := model_spec_by_id(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID)
+		spec := model_spec_by_id(len(th.model_id) > 0 ? th.model_id : model_default_id())
 		if chat_effort_pin(&th, spec) do changed = true
 	}
 	return

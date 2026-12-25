@@ -346,9 +346,9 @@ fam_report_op :: proc(d: ^Daemon, parent, child, summary: string, obj: json.Obje
 // The model whose logo a terminal's message carries in a chat.
 fam_sender_model :: proc(id: string) -> string {
 	r, ok := fam_row(id)
-	if !ok do return DEFAULT_MODEL_ID
+	if !ok do return model_default_id()
 	if spec, known := mention_resolve_model(r.agent); known do return spec.id
-	return DEFAULT_MODEL_ID
+	return model_default_id()
 }
 
 // ── MCP ──────────────────────────────────────────────────────────────────────

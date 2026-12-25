@@ -1356,7 +1356,7 @@ sched_op_upsert :: proc(d: ^Daemon, obj: json.Object) -> string {
 	if len(model) > 0 {
 		if spec, matched := mention_resolve_model(model); matched do model = spec.id
 	}
-	if len(model) == 0 do model = len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID
+	if len(model) == 0 do model = len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : model_default_id()
 	eff := prev != nil ? prev.effort : .Default
 	if _, has_eff := o["effort"]; has_eff {
 		e_val, ok_e := effort_parse_or_default(json_obj_str(o, "effort", ""))
@@ -1570,7 +1570,7 @@ sched_import_model :: proc(d: ^Daemon, agent: string) -> (string, bool) {
 		if len(def) > 0 && model_spec_by_id(def).id == def && model_spec_by_id(def).provider == prov do return def, true
 	}
 	if spec, ok := mention_resolve_model(agent); ok && (!known || spec.provider == prov) do return spec.id, true
-	if known && prov == .Claude do return DEFAULT_MODEL_ID, true
+	if known && prov == .Claude do return CLAUDE_DEFAULT_MODEL_ID, true
 	return "", false
 }
 

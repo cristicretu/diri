@@ -168,7 +168,7 @@ evr_check_not_tainted :: proc(d: ^Daemon, o: json.Object) -> string {
 
 @(private = "file")
 evr_default_model :: proc(d: ^Daemon) -> string {
-	return len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID
+	return len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : model_default_id()
 }
 
 @(private = "file")

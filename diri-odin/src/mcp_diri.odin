@@ -722,7 +722,7 @@ mcp_write_session_summary :: proc(sb: ^strings.Builder, snap: ^Mcp_State_Snapsho
 	strings.write_string(sb, ",\"title\":")
 	json_write_str(sb, th.title)
 	strings.write_string(sb, ",\"model_id\":")
-	json_write_str(sb, len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID)
+	json_write_str(sb, len(th.model_id) > 0 ? th.model_id : model_default_id())
 	strings.write_string(sb, ",\"model_label\":")
 	json_write_str(sb, spec.label)
 	strings.write_string(sb, ",\"provider\":")
@@ -813,21 +813,34 @@ mcp_tool_list_sessions :: proc(srv: ^Mcp_Server, args: json.Object, allocator: m
 	return strings.to_string(sb), false
 }
 
+// Resolves the model for `diri_open_session`. When the caller omits `model_id` (or passes
+// "default") for a chat session, falls back to the user's last-used/default model from daemon
+// prefs and then `model_default_id()` (never a stale hardcoded model).
+mcp_open_session_resolve_model :: proc(kind, raw_model_in, prefs_default: string, allocator := context.temp_allocator) -> (spec: Model_Spec, explicit: bool, err: string) {
+	raw_model := strings.trim_space(raw_model_in)
+	if strings.equal_fold(raw_model, "default") do raw_model = ""
+	if len(raw_model) == 0 && kind != "chat" && kind != "terminal" && kind != "shell" {
+		raw_model = kind
+	}
+	if len(raw_model) > 0 {
+		if resolved, matched := mention_resolve_model(raw_model); matched {
+			return resolved, true, ""
+		} else if strings.index_byte(raw_model, '/') >= 0 {
+			return {}, true, fmt.aprintf("No agent or model called %s. Use agent/model, where agent is one of: %s", raw_model, acp_installed_names(), allocator = allocator)
+		}
+		return model_spec_by_id(raw_model), true, ""
+	}
+	def_mid := len(prefs_default) > 0 ? prefs_default : model_default_id()
+	return model_spec_by_id(def_mid), false, ""
+}
+
 mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.Allocator) -> (string, bool) {
 	kind := strings.trim_space(json_obj_str(args, "kind", "chat"))
 	if len(kind) == 0 do kind = "chat"
 	raw_model := strings.trim_space(json_obj_str(args, "model_id", ""))
-	if len(raw_model) == 0 && kind != "chat" && kind != "terminal" && kind != "shell" {
-		raw_model = kind
-	}
-	spec := model_spec_by_id(DEFAULT_MODEL_ID)
-	if len(raw_model) > 0 {
-		if resolved, matched := mention_resolve_model(raw_model); matched {
-			spec = resolved
-		} else if strings.index_byte(raw_model, '/') >= 0 {
-			return fmt.aprintf("No agent or model called %s. Use agent/model, where agent is one of: %s", raw_model, acp_installed_names(), allocator = allocator), true
-		} else {
-			spec = model_spec_by_id(raw_model)
+	if kind != "browser" && kind != "note" {
+		if _, _, merr := mcp_open_session_resolve_model(kind, raw_model, "", allocator); len(merr) > 0 {
+			return merr, true
 		}
 	}
 
@@ -909,6 +922,7 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	snap: Mcp_State_Snapshot
 	defer mcp_state_snapshot_destroy(&snap)
 	has_snap, _ := mcp_daemon_fetch_state(srv.sock_path, &snap)
+	spec, explicit_model, _ := mcp_open_session_resolve_model(kind, raw_model, has_snap ? snap.state.prefs.default_model : "")
 	gidx := has_snap ? mcp_resolve_group_idx(&snap, args, cwd) : json_obj_int(args, "group_idx", 0)
 	if has_snap do fam_mcp_inherit(&snap, args, parent_sid, &gidx, &cwd)
 	if len(cwd) == 0 && has_snap && gidx >= 0 && gidx < len(snap.state.groups) {
@@ -934,7 +948,7 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	strings.write_string(&op_sb, "{\"op\":\"open_session\",\"kind\":")
 	json_write_str(&op_sb, kind)
 	strings.write_string(&op_sb, ",\"model_id\":")
-	json_write_str(&op_sb, spec.id)
+	json_write_str(&op_sb, explicit_model ? spec.id : "")
 	if len(req_effort) > 0 {
 		strings.write_string(&op_sb, ",\"effort\":")
 		json_write_str(&op_sb, req_effort)
@@ -977,6 +991,13 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	if len(mcp_res) == 0 do return strings.clone(MCP_START_UNKNOWN, allocator), true
 	created_id, open_err := fam_mcp_result(mcp_res)
 	if len(open_err) > 0 do return strings.clone(open_err, allocator), true
+	if val, jerr := json.parse_string(mcp_res, allocator = context.temp_allocator); jerr == .None {
+		if ro, is_o := val.(json.Object); is_o {
+			if rm := strings.trim_space(json_obj_str(ro, "model_id", "")); len(rm) > 0 {
+				spec = model_spec_by_id(rm)
+			}
+		}
+	}
 
 	out: strings.Builder
 	strings.builder_init(&out, allocator)
@@ -1150,7 +1171,7 @@ mcp_tool_send_message :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	th := &snap.state.threads[ti]
 
 	raw_model := strings.trim_space(json_obj_str(args, "model_id", ""))
-	model_id := len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID
+	model_id := len(th.model_id) > 0 ? th.model_id : model_default_id()
 	if len(raw_model) > 0 {
 		if ms, matched := mention_resolve_model(raw_model); matched {
 			model_id = ms.id
@@ -2861,4 +2882,64 @@ test_mcp_notes_tools_roundtrip :: proc(t: ^testing.T) {
 	r6, ok6 := mcp_handle_jsonrpc_line(&srv, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"diri_notes_list","arguments":{"notes_dir":"/tmp/diri_odin_mcp_notes_test"}}}`)
 	defer delete(r6)
 	testing.expect(t, ok6 && strings.contains(r6, `mcp-note-1`) && strings.contains(r6, `Architecture Plan`), "diri_notes_list returns created note")
+}
+
+@(test)
+test_open_session_default_model_uses_prefs_or_catalog_not_haiku :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	agent_defaults_reset_test()
+	defer agent_defaults_reset_test()
+
+	// 1. Omitted model_id for chat uses the user's last-used/default model when set.
+	s1, exp1, err1 := mcp_open_session_resolve_model("chat", "", "gemini-4-neon-high")
+	testing.expect_value(t, err1, "")
+	testing.expect_value(t, exp1, false)
+	testing.expect_value(t, s1.id, "gemini-4-neon-high")
+
+	// 2. Omitted model_id with empty prefs falls back to the top catalog model (Opus), never Haiku 4.5.
+	s2, exp2, err2 := mcp_open_session_resolve_model("chat", "", "")
+	testing.expect_value(t, err2, "")
+	testing.expect_value(t, exp2, false)
+	testing.expect_value(t, s2.id, "claude-opus-5-5")
+	testing.expect(t, !strings.contains(s2.id, "haiku"), "default model must never be haiku")
+
+	// 3. Explicit "default" behaves the same as omitted.
+	s3, exp3, err3 := mcp_open_session_resolve_model("chat", "default", "gpt-6.2-sol")
+	testing.expect_value(t, err3, "")
+	testing.expect_value(t, exp3, false)
+	testing.expect_value(t, s3.id, "gpt-6.2-sol")
+
+	// 4. Explicit alias ("opus", "claude") resolves explicitly.
+	s4, exp4, err4 := mcp_open_session_resolve_model("chat", "opus", "gemini-4-neon-high")
+	testing.expect_value(t, err4, "")
+	testing.expect_value(t, exp4, true)
+	testing.expect_value(t, s4.id, "claude-opus-5-5")
+
+	// 5. Daemon open_session with empty model_id uses prefs.default_model, or catalog default when empty.
+	d: Daemon
+	d.listen_fd = -1
+	store_state_init(&d.state)
+	defer {
+		for &j in d.jobs do daemon_job_destroy(&j)
+		delete(d.jobs)
+		delete(d.reap_pids)
+		store_state_destroy(&d.state)
+	}
+	append(&d.state.groups, Store_Group{name = strings.clone("diri"), path = strings.clone("/tmp/diri")})
+	delete(d.state.prefs.default_model)
+	d.state.prefs.default_model = strings.clone("gemini-4-neon-high")
+
+	daemon_handle_client_line(&d, -1, `{"op":"open_session","kind":"chat","model_id":"","group_idx":0,"title":"Child from prefs"}`)
+	testing.expect_value(t, len(d.state.threads), 1)
+	if len(d.state.threads) >= 1 {
+		testing.expect_value(t, d.state.threads[0].model_id, "gemini-4-neon-high")
+	}
+
+	delete(d.state.prefs.default_model)
+	d.state.prefs.default_model = strings.clone("")
+	daemon_handle_client_line(&d, -1, `{"op":"open_session","kind":"chat","model_id":"","group_idx":0,"title":"Child from catalog"}`)
+	testing.expect_value(t, len(d.state.threads), 2)
+	if len(d.state.threads) >= 2 {
+		testing.expect_value(t, d.state.threads[0].model_id, "claude-opus-5-5")
+	}
 }

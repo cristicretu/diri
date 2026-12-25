@@ -1135,7 +1135,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 	group_idx := json_obj_int(obj, "group_idx", 0)
 	model_id := json_obj_str(obj, "model_id", "")
 	if len(model_id) == 0 {
-		model_id = len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID
+		model_id = len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : model_default_id()
 	}
 	spec := model_spec_by_id(model_id)
 	if e, ok_e := effort_parse(json_obj_str(obj, "effort", "")); ok_e do spec.effort = effort_clamp(spec, e)
@@ -1718,7 +1718,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 				spec = model_spec_by_id(mid)
 			}
 		} else {
-			spec = model_spec_by_id(len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID)
+			spec = model_spec_by_id(len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : model_default_id())
 		}
 		if e, ok_e := effort_parse(json_obj_str(obj, "effort", "")); ok_e do spec.effort = effort_clamp(spec, e)
 		open_extra, _, _ := agent_extra_args_from_json(obj, "extra_args", context.temp_allocator)
@@ -1784,6 +1784,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		strings.builder_init(&rb, context.temp_allocator)
 		strings.write_string(&rb, "{\"ev\":\"mcp_result\",\"ok\":true,\"session_id\":")
 		json_write_str(&rb, created_id)
+		strings.write_string(&rb, ",\"model_id\":")
+		json_write_str(&rb, spec.id)
 		strings.write_byte(&rb, '}')
 		daemon_send_line(client_fd, strings.to_string(rb))
 
@@ -1827,7 +1829,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			if fam_report_op(d, parent_id, child_id, summary, obj) {
 				delivered = true
 			} else if pi := store_find_thread(&d.state, parent_id); pi >= 0 {
-				sender_mid := DEFAULT_MODEL_ID
+				sender_mid := model_default_id()
 				ci := store_find_thread(&d.state, child_id)
 				if ci >= 0 {
 					sender_mid = d.state.threads[ci].model_id
@@ -2523,7 +2525,7 @@ daemon_notify_completion_on_finish :: proc(d: ^Daemon, child_id: string, stopped
 	caller_id := strings.clone(th.notify_caller_id, context.temp_allocator)
 	cid := strings.clone(th.id, context.temp_allocator)
 	title := strings.clone(th.title, context.temp_allocator)
-	mid := strings.clone(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID, context.temp_allocator)
+	mid := strings.clone(len(th.model_id) > 0 ? th.model_id : model_default_id(), context.temp_allocator)
 
 	notice := daemon_format_completion_notice(cid, title, outcome, detail, context.temp_allocator)
 	if len(th.result_schema) > 0 do notice = fmt.tprintf("%s\n%s", notice, result_with_reply(th, ""))

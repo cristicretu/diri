@@ -334,7 +334,7 @@ turn_resume_journal_load :: proc(path: string, out: ^[dynamic]Active_Turn_Entry,
 			turn_id              = strings.clone(json_obj_str(o, "turn_id", ""), allocator),
 			resume_id            = strings.clone(json_obj_str(o, "resume_id", ""), allocator),
 			provider             = prov,
-			model_id             = strings.clone(json_obj_str(o, "model_id", DEFAULT_MODEL_ID), allocator),
+			model_id             = strings.clone(json_obj_str(o, "model_id", model_default_id()), allocator),
 			cwd                  = strings.clone(json_obj_str(o, "cwd", ""), allocator),
 			host_id              = strings.clone(json_obj_str(o, "host_id", ""), allocator),
 			started_at_unix      = json_obj_i64(o, "started_at_unix", 0),
@@ -403,7 +403,7 @@ turn_resume_has_continuation :: proc(entry: ^Active_Turn_Entry, th: ^Store_Threa
 	if entry != nil && len(entry.resume_id) > 0 do return true
 	if th != nil {
 		if entry != nil && len(thread_provider_sid(th, entry.provider)) > 0 do return true
-		spec := model_spec_by_id(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID)
+		spec := model_spec_by_id(len(th.model_id) > 0 ? th.model_id : model_default_id())
 		if len(thread_provider_sid(th, spec.provider)) > 0 do return true
 		if turn_resume_last_user_idx(th) >= 0 do return true
 	}
