@@ -2452,6 +2452,26 @@ chat_send_cwd :: proc(st: ^Store_Thread, project: string) -> string {
 	return project
 }
 
+g_send_r: Rect // the send button, for what drives it without a window
+
+send_has_draft :: proc(app: ^App_State) -> bool {
+	return app.composer_field.len > 0 || app.composer_field.marked_len > 0 || len(app.composer_attachments) > 0 || g_paste_chips.n > 0 || g_secret_chips.n > 0
+}
+
+// The round button in the composer: sends, or stops when there is nothing to send.
+send_btn_act :: proc(app: ^App_State, live: ^Store_Thread, comp: Composer_Send, mods: u32) {
+	txt := field_str(&app.composer_field)
+	has_draft := send_has_draft(app)
+	if (has_draft || cgo_away(app) || cgo_has_notes()) && cgo_enter(app, live, comp, (mods & MOD_CMD) != 0 ? Followup_Mode.Steer : .Queue) { // composer_go.odin
+	} else if comp.stop && !has_draft { // Stop also stops tagged agents (group_chat.odin)
+		stop_active_agent(app)
+	} else if len(txt) > 0 || len(app.composer_attachments) > 0 || g_paste_chips.n > 0 || g_secret_chips.n > 0 {
+		mode: Maybe(Followup_Mode)
+		if (mods & MOD_CMD) != 0 do mode = .Steer
+		submit_prompt(app, txt, false, mode)
+	}
+}
+
 submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: bool = false, mode: Maybe(Followup_Mode) = nil) {
 	prompt_in_raw := prompt_in_raw
 	// No daemon yet: a new session waits for it (si_dispatch), anything else stays in the box.
@@ -4597,6 +4617,8 @@ app_frame :: proc "c" (
 	mode_btn_r := comp_g.model
 	send_btn_r := cgo_away(&g_app) ? composer_geom(cgo_whole(cgo_box_r(comp_r)), g_app.size_tier, 0).send : comp_g.send // composer_go.odin
 
+	g_send_r = send_btn_r
+
 	lg: Launchpad_Geom
 	if is_home {
 		lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
@@ -4734,6 +4756,11 @@ app_frame :: proc "c" (
 		}
 		if set_g.pane_r.w == 0 && behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) do set_g = compute_settings_geom(&g_app, width, height) // an earlier event opened it
 		haptic_note_event(ev) // haptics.odin: did the finger on the trackpad do this?
+		if taken, launch := sling_event(&g_app, ev); taken { // slingshot.odin: the send button is held
+			if launch && send_has_draft(&g_app) do send_btn_act(&g_app, active_live, comp, g_sling.mods)
+			g_sling.next = {}
+			continue
+		}
 		// What scrolls moves under the pointer: hover, the cursor and a click after it go by where that is.
 		if ev.kind == .Scroll do g_app.mouse_x, g_app.mouse_y = ev.x, ev.y
 		// For what the chat drew: this event, with the pointer where the text under it was drawn.
@@ -6547,16 +6574,7 @@ app_frame :: proc "c" (
 			} else if !active_no_composer && rect_contains(send_btn_r, ev.x, ev.y) {
 				g_app.beh.active_id = ID_SEND_BTN
 				g_app.send_btn_scale.target = 0.94
-				txt := field_str(&g_app.composer_field)
-				has_draft := len(txt) > 0 || g_app.composer_field.marked_len > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 || g_secret_chips.n > 0
-				if (has_draft || cgo_away(&g_app) || cgo_has_notes()) && cgo_enter(&g_app, active_live, comp, (ev.mods & MOD_CMD) != 0 ? Followup_Mode.Steer : .Queue) { // composer_go.odin
-				} else if comp.stop && !has_draft { // Stop also stops tagged agents (group_chat.odin)
-					stop_active_agent(&g_app)
-				} else if len(txt) > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 || g_secret_chips.n > 0 {
-					mode: Maybe(Followup_Mode)
-					if (ev.mods & MOD_CMD) != 0 do mode = .Steer
-					submit_prompt(&g_app, txt, false, mode)
-				}
+				if !sling_press(&g_app, send_btn_r, ev, {width, height}) do send_btn_act(&g_app, active_live, comp, ev.mods) // slingshot.odin: sends when let go
 			} else if !active_no_composer && cgo_away(&g_app) && rect_contains(comp_g.box, ev.x, ev.y) && !rect_contains(cgo_box_r(comp_r), ev.x, ev.y) {
 				cgo_go(&g_app, {}) // composer_go.odin: back to the end of the chat
 			} else if !active_no_composer && rect_contains(cgo_box_r(comp_r), ev.x, ev.y) {
@@ -6777,6 +6795,7 @@ app_frame :: proc "c" (
 		}
 	}
 	row_refs_tick(&g_app) // row_refs.odin
+	sling_check(&g_app, {width, height}) // slingshot.odin
 	g_haptic_pointer = false // haptics.odin: what happens outside the events isn't the pointer's
 
 	perf_lap(.Events)
@@ -7025,6 +7044,7 @@ app_frame :: proc "c" (
 	raw_mx, raw_my := g_app.mouse_x, g_app.mouse_y
 	glass_observe_pointer(events[:event_count], raw_mx, raw_my, width, height) // glass_experiment.odin
 	mx, my := layer_mouse(&g_app, .Sheet, raw_mx, raw_my)
+	if sling_pulling() do mx, my = LAYER_AWAY, LAYER_AWAY // nothing under the pull hovers
 	overlay_covered := layer_blocked(&g_app, .Overlays)
 	blocked := layer_blocked(&g_app, .Sheet)
 	sb_layer: Layer = g_app.sidebar_open ? .Sheet : .Sidebar_Peek
@@ -7871,6 +7891,7 @@ app_frame :: proc "c" (
 	perf_lap(.Sheet)
 	if !canvas_on do anim |= sched_page_draw(&dl, &g_app, sheet, sheet.y + hdr_h, &th, mx, my, blocked, dt, out_ime_rect) // sched_page.odin
 	update_note_toolbar_draw(&dl, &g_app, &th, mx, my, blocked) // update_ready.odin: sidebar hidden
+	anim |= sling_draw(&dl, &th, dt) // slingshot.odin: the send button pulled off its place
 	anim |= home_send_draw(&dl, &th, dt) // home_send.odin: the prompt carried into its conversation
 	xm_air(&dl, &th, dt) // christmas.odin: the snow it takes along
 
@@ -8014,7 +8035,9 @@ app_frame :: proc "c" (
 	}
 
 	cursor := Cursor_Kind.Arrow
-	if g_app.resizing_sidebar || seam_hov || g_app.split_vis.resizing_div >= 0 || split_seam_hov >= 0 {
+	if sling_pulling() {
+		cursor = .Pointer
+	} else if g_app.resizing_sidebar || seam_hov || g_app.split_vis.resizing_div >= 0 || split_seam_hov >= 0 {
 		cursor = split_resize_cursor(&g_app.split_vis, g_app.resizing_sidebar || seam_hov, split_seam_hov)
 	} else if sc_cur, on_side := side_chat_cursor(raw_mx, raw_my); on_side && layer_at(&g_app, raw_mx, raw_my) == .Side_Chat {
 		cursor = sc_cur

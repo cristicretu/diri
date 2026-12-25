@@ -968,7 +968,9 @@ draw_ff_input_message :: proc(
 		// across the turn; Esc stops even with a draft), else Send.
 		s_hov := !blocked && rect_contains(send_r, mx, my)
 		sr := rect_scale_center(send_r, send_scale)
-		if is_running && !has_text {
+		if field == &g_app.composer_field && sling_button_away() { // slingshot.odin
+			draw_rect(dl, send_r, th.hover_fill, send_r.h * 0.5)
+		} else if is_running && !has_text {
 			s_bg := s_hov ? mix_rgb(th.text, surface_color(th, level), 0.12, 1.0) : th.text
 			draw_rect(dl, sr, s_bg, sr.h * 0.5)
 			sq: f32 = 9.0

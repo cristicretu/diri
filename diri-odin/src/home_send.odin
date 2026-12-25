@@ -1,6 +1,7 @@
 package diri
 
 import "core:math"
+import "core:math/linalg"
 import "core:strings"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -82,6 +83,7 @@ Hs_Move :: struct {
 	hit:         int, // which one it was
 	queued:      bool, // it lands among the messages waiting for the agent
 	view:        Rect, // the chat's viewport
+	sling:       Sling_Flight, // launched by pulling the send button (slingshot.odin)
 }
 
 Home_Send :: struct {
@@ -154,6 +156,7 @@ home_send_start :: proc(tid: string) {
 	g_hs.felt, g_hs.snowed = false, false
 	when ODIN_TEST { g_hs.reduce = false } else { g_hs.reduce = diri_os_reduce_motion() }
 	g_hs.t = 0
+	g_hs.sling = g_sling.next
 	g_hs.tid_len = min(len(tid), len(g_hs.tid_buf))
 	copy(g_hs.tid_buf[:g_hs.tid_len], tid)
 	g_hs.src_x = g_hs.rec_text.x
@@ -174,6 +177,7 @@ home_send_follow_start :: proc(tid, prompt: string, base: int, q_skip := 0) {
 	m := hs_follow(tid, prompt, base)
 	m.q_skip = q_skip
 	m.pointer = g_haptic_pointer
+	m.sling = g_sling.next
 	m.src_x = g_hs.rec_text.x
 	m.src_mid = g_hs.rec_text_y + COMPOSER_LINE_H * 0.5
 }
@@ -220,6 +224,7 @@ hs_end :: proc(m: ^Hs_Move) {
 	m.ghost, m.prompt = nil, ""
 	m.follow, m.on = false, false
 	m.from_pt = 0
+	m.sling = {}
 }
 
 home_send_end :: proc() {
@@ -269,7 +274,7 @@ hs_take :: proc(m: ^Hs_Move, thread_id: string, mi: int, text: string, br: Rect,
 
 @(private = "file")
 hs_dur :: proc(m: ^Hs_Move) -> f32 {
-	return m.reduce ? HS_REDUCED_DUR : m.thrown ? XM_THROW_DUR : HS_DUR
+	return m.reduce ? HS_REDUCED_DUR : m.sling.on ? sling_dur(&m.sling) : m.thrown ? XM_THROW_DUR : HS_DUR
 }
 
 // The move's shape at time t: where the bubble's text origin is, and its scale.
@@ -293,6 +298,9 @@ home_send_draw :: proc(dl: ^Draw_List, th: ^Theme, dt: f32) -> (anim: bool) {
 @(private = "file")
 hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	if !m.on do return false
+	if !m.found && m.follow && m.sling.on && !m.reduce && !m.sling.seen && m.t < SLING_SNAP + m.sling.air {
+		return hs_sling_ahead(m, dl, th, dt) // in the air already, its bubble yet to come
+	}
 	if !m.found && m.follow && m.t == 0 { // the follow-up isn't in the conversation yet
 		m.wait += min(dt, 0.05)
 		if m.wait < HS_WAIT_MAX do return true
@@ -304,7 +312,7 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 		return false
 	}
 	t := m.t
-	if t == 0 do m.thrown = !m.reduce && m.from_pt == 0 && !m.queued && xm_throws()
+	if t == 0 do m.thrown = !m.reduce && !m.sling.on && m.from_pt == 0 && !m.queued && xm_throws()
 	dur := hs_dur(m)
 	if t >= dur {
 		hs_rest(m) // not yet felt: the bubble draws itself in this frame
@@ -342,7 +350,17 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	smear: [2]f32
 	alpha: f32 = 1
 	veil: f32 = 1 // over everything the words are drawn with
-	if m.thrown { // christmas.odin
+	slung := m.sling.on && !m.reduce
+	home: f32 = 1 // slung: how far it is from the air into its bubble
+	sq := [2]f32{1, 1} // and what the walls leave of its width and height
+	if slung {
+		x, y, s, home, sq, smear = hs_slung(m, t)
+		m.sling.seen = true
+		if t > SLING_OPEN * 0.5 do m.sling.words = min(m.sling.words + min(dt, 0.05) / 0.07, 1)
+		veil = hs_smooth(m.sling.words)
+		if home >= 0.999 || linalg.length([2]f32{x - m.tx, y - m.ty}) < 0.25 && abs(1 - s) * max(m.br.w, m.br.h) < 0.25 do hs_rest(m)
+		sling_draw_hits(dl, &m.sling, t, th)
+	} else if m.thrown { // christmas.odin
 		from, to, r := hs_throw(m)
 		if t < XM_HIT {
 			old_clip := dl.clip
@@ -383,8 +401,16 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	box_a := m.reduce ? alpha : waited ? 1 : hs_smooth(k)
 	fill_a := m.reduce ? alpha : waited && m.from_filled ? 1 : hs_smooth(k)
 	b := m.br
-	box := Rect{x + (b.x - m.tx) * s, y + (b.y - m.ty) * s, b.w * s, b.h * s}
-	if !m.reduce && !m.thrown && !m.snowed {
+	box := Rect{x + (b.x - m.tx) * s * sq.x, y + (b.y - m.ty) * s * sq.y, b.w * s * sq.x, b.h * s * sq.y}
+	if slung {
+		whole := box
+		box, box_a, fill_a = hs_slung_box(m, t, whole), 1, 1
+		open := [2]f32{box.w / max(whole.w, 1), box.h / max(whole.h, 1)} // the words open out with it
+		mid := [2]f32{whole.x + whole.w * 0.5, whole.y + whole.h * 0.5}
+		x, y = mid.x + (x - mid.x) * open.x, mid.y + (y - mid.y) * open.y
+		sq *= open
+	}
+	if !m.reduce && !slung && !m.thrown && !m.snowed {
 		lx, ly, _ := hs_pose(m, max(0, t - min(dt, 0.05)))
 		m.snowed = math.hypot(x - m.tx, y - m.ty) < 8
 		xm_carry(box, {x - lx, y - ly}, m.snowed)
@@ -394,13 +420,14 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	ink := th.text
 	dashed := waited && !m.from_filled && !m.reduce ? 1 - hs_smooth(k) : 0 // it waited in dashes (queue_chat.odin)
 	if m.wait_look { // over the chat it is solid; a dashed outline once it is in its place
-		set := m.reduce ? 1 : hs_smooth(clamp(t / HS_DUR * 2 - 1, 0, 1))
+		set := m.reduce ? 1 : hs_smooth(clamp((slung ? home : t / HS_DUR) * 2 - 1, 0, 1))
 		fill_a *= 1 - set
 		dashed = set
 		bord = th.border_strong
 		ink = mix_rgb(th.text, th.text_secondary, set, th.text[3] + (th.text_secondary[3] - th.text[3]) * set)
 	}
 	fill := surface_color(th, 2)
+	if slung do fill = hs_slung_fill(t, home, th)
 	fill[3] *= fill_a
 	bord[3] *= box_a
 	r0 := waited ? SPLIT_BUBBLE_R : f32(22)
@@ -413,13 +440,15 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	}
 	dl.clip = clip
 	if box_a > 0.002 {
-		rad := r0 + ((m.wait_look ? SPLIT_BUBBLE_R : USER_BUBBLE_R) - r0) * hs_smooth(k)
+		if slung do r0 = min(box.h * 0.5, r0)
+		rad := r0 + ((m.wait_look ? SPLIT_BUBBLE_R : USER_BUBBLE_R) - r0) * (slung ? home : hs_smooth(k))
 		dash := qchat_edge(th)
 		dash[3] *= box_a * dashed
 		bord[3] *= 1 - dashed
 		draw_rect(dl, box, fill, rad, bord, 1)
 		draw_dashed_outline(dl, box, rad, dash)
 	}
+	if slung do hs_slung_arrow(m, dl, box, t, th)
 
 	// The words: laid out as they land, then scaled and moved with the bubble.
 	n0 := dl.count
@@ -452,10 +481,10 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	streak := math.hypot(smear.x, smear.y) > 0.05
 	split := clamp(math.hypot(smear.x, smear.y) / HS_SPLIT_AT, 0, 1)
 	for &q in dl.quads[n0:dl.count] {
-		q.x = x + (q.x - m.tx) * s
-		q.y = y + (q.y - m.ty) * s
-		q.w *= s
-		q.h *= s
+		q.x = x + (q.x - m.tx) * s * sq.x
+		q.y = y + (q.y - m.ty) * s * sq.y
+		q.w *= s * sq.x
+		q.h *= s * sq.y
 		q.a *= veil
 		q.border_a *= veil
 		q.clip_x, q.clip_y, q.clip_w, q.clip_h = clip.x, clip.y, clip.w, clip.h
@@ -470,6 +499,84 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 			}
 		}
 	}
+	return true
+}
+
+// Launched from the send button (slingshot.odin): the bubble, small, along the way it was aimed.
+@(private = "file")
+hs_slung :: proc(m: ^Hs_Move, t: f32) -> (x, y, s, home: f32, sq, smear: [2]f32) {
+	f := &m.sling
+	to := [2]f32{m.br.x + m.br.w * 0.5, m.br.y + m.br.h * 0.5}
+	c: [2]f32
+	c, home = sling_at(f, t, to)
+	s = sling_scale({m.br.w, m.br.h})
+	s += (1 - s) * home
+	sq = sling_squash(f, c, {m.br.w, m.br.h} * s * 0.5)
+	sq += (1 - sq) * home
+	was, _ := sling_at(f, max(0, t - HS_SHUTTER), to)
+	smear = c - was
+	far := HS_SMEAR_MAX * 0.3 * s // short on small words, or a flat stretch of the way strikes them through
+	if l := linalg.length(smear); l > far do smear *= far / l
+	hs_slung_hits(m, t)
+	return c.x + (m.tx - to.x) * s * sq.x, c.y + (m.ty - to.y) * s * sq.y, s, home, sq, smear
+}
+
+// One tap for each wall, on the frame it is hit.
+@(private = "file")
+hs_slung_hits :: proc(m: ^Hs_Move, t: f32) {
+	f := &m.sling
+	for f.hits < f.leg_n - 1 && t >= SLING_SNAP + f.legs[f.hits + 1].t {
+		f.hits += 1
+		if m.pointer do haptic(.Generic)
+	}
+}
+
+// It leaves as the button and opens out into the bubble on its way.
+SLING_OPEN :: f32(0.11)
+
+@(private = "file")
+hs_slung_box :: proc(m: ^Hs_Move, t: f32, box: Rect) -> Rect {
+	k := hs_smooth(clamp(t / SLING_OPEN, 0, 1))
+	c := [2]f32{box.x + box.w * 0.5, box.y + box.h * 0.5}
+	d := composer_btn_h(g_app.size_tier)
+	w, h := d + (box.w - d) * k, d + (box.h - d) * k
+	return {c.x - w * 0.5, c.y - h * 0.5, w, h}
+}
+
+@(private = "file")
+hs_slung_fill :: proc(t, home: f32, th: ^Theme) -> Color { // solid in the air: it passes over words
+	s := surface_color(th, 2)
+	return mix_rgb(th.primary_bg, s, hs_smooth(clamp(t / SLING_OPEN * 1.4, 0, 1)), 1 + (s[3] - 1) * home * home * home * home)
+}
+
+// The button's arrow, gone by the time it is a bubble.
+@(private = "file")
+hs_slung_arrow :: proc(m: ^Hs_Move, dl: ^Draw_List, box: Rect, t: f32, th: ^Theme) {
+	k := hs_smooth(clamp(t / SLING_OPEN * 1.6, 0, 1))
+	if k >= 1 do return
+	ink := th.primary_fg
+	ink[3] *= 1 - k
+	v := m.sling.legs[0].v
+	sling_draw_arrow(dl, {box.x + box.w * 0.5, box.y + box.h * 0.5}, math.atan2(v.x, -v.y), ink)
+}
+
+// A follow-up in the air before the daemon has shown its message: the same bubble without its words.
+@(private = "file")
+hs_sling_ahead :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
+	f, t := &m.sling, m.t
+	m.t += min(dt, 0.05)
+	c, _ := sling_at(f, t, {})
+	half := f.size * sling_scale(f.size) * 0.5
+	half *= sling_squash(f, c, half)
+	box := hs_slung_box(m, t, {c.x - half.x, c.y - half.y, half.x * 2, half.y * 2})
+	hs_slung_hits(m, t)
+	sling_draw_hits(dl, f, t, th)
+	left := hs_smooth(clamp((SLING_SNAP + f.air - t) / 0.1, 0, 1)) // nothing to land in: it goes
+	fill, bord := hs_slung_fill(t, 0, th), th.border
+	fill[3] *= left
+	bord[3] *= left
+	draw_rect(dl, box, fill, min(box.h * 0.5, 22), bord, 1)
+	hs_slung_arrow(m, dl, box, t, th)
 	return true
 }
 
