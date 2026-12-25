@@ -434,6 +434,7 @@ chat_draw_stream :: proc(
 	cgo_k1 = dl.count
 	if focused do turn_pages_draw_proof(dl, app, live, v.col_x + v.inset, v.col_w - v.inset, v.vp, th)
 	if turn_pages_moving() do anim = true
+	if focused do copy_sheen_text(dl, v.wi, live.id, th) // copy_sheen.odin
 	phone_hand_lift(dl, th) // phone_hand.odin: one compare unless something just came from the phone
 	return
 }

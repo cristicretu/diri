@@ -562,6 +562,22 @@ STATIC float4 face_shade(float2 local, float2 hs, float4 color, float2 uv, float
     return float4(c * al, al);
 }
 
+// What was just copied catches the light (copy_sheen.odin): shader.metal's kind 32, line for line.
+STATIC float4 copy_sheen(float2 p, float2 hs, float2 uv, float level, float radius, float tail) {
+    float s = dot(p, float2(0.9, 0.43589)) - uv.x; // > 0 ahead of the line
+    float u = s / (s > 0.0 ? tail * 0.22 : tail * 0.6);
+    float glow = exp(-u * u);
+    float3 h = (float3(s, s, s) + float3(-0.35, 0.0, 0.35)) / 1.3; // red ahead, blue behind
+    float3 hair = exp(-h * h);
+    float d = box(p, hs, radius);
+    float k = level * (radius > 0.0 ? 1.0 - smoothstep(-0.5, 0.5, d) : 1.0);
+    if (uv.y > 0.5) return float4((float3(glow, glow, glow) * 0.11 + hair * 0.42) * k, glow * 0.02 * k);
+    float shade = glow * 0.085 * k;
+    float a = hair.g * 0.75 * k; // the letters under it still read
+    hair = lerp(float3(hair.g, hair.g, hair.g), hair, 0.35) * 0.75 * k;
+    return float4(float3(0.20, 0.27, 0.42) * shade * (1.0 - a) + hair, shade + a - shade * a);
+}
+
 STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, float4 color, float4 border, float4 shape, float2 pixel, float4 uv_bounds) {
     float kind = shape.w;
     float4 none = float4(0.0, 0.0, 0.0, 0.0);
@@ -588,6 +604,7 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         return c * saturate(color.a);
     }
     if (kind > 19.5 && kind < 20.5) return breath(local, half_size, uv, color, border, shape, pixel);
+    if (kind > 31.5 && kind < 32.5) return copy_sheen(local, half_size, uv, color.a, shape.x, shape.y);
 #ifdef HAS_VOICE
     if (kind > 30.5 && kind < 31.5) return voice_rim(local, half_size, uv, color, border, shape.x, shape.y, shape.z);
 #endif

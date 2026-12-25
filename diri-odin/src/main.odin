@@ -8638,6 +8638,7 @@ app_frame :: proc "c" (
 	anim |= goal_beam_take_anim() // goal_beam.odin: the "/goal" beam spins or fades
 	anim |= phone_hand_frame_end(&g_app, dt) // phone_hand.odin
 	anim |= breath_frame_end(g_app.elapsed_sec) // approval_breath.odin: the next breath, at 15 Hz
+	anim |= copy_sheen_frame_end(g_app.elapsed_sec) // copy_sheen.odin: 0.16 s after a copy, then nothing
 	anim |= state_edge_frame_end() // state_edge.odin: a finishing run, or the next step of the working dots
 	if layout_store_tick(&g_app) do diri_os_request_render_after(f64(max(0, LAYOUT_SAVE_INTERVAL - (g_app.elapsed_sec - g_app.layout_store.last_write))) * 1000.0 + 1.0) // debounced layout.json save: one later frame writes it
 	if thread_drafts_tick(&g_app) do diri_os_request_render_after(f64(THREAD_DRAFT_SAVE_SEC) * 1000.0 + 1.0) // thread_drafts.odin: one later frame writes them
@@ -9338,6 +9339,9 @@ main :: proc() {
 			}
 			if os.args[i] == "--render-voice-rim" && i + 1 < len(os.args) { // composer_voice_rim_render.odin
 				os.exit(voice_rim_render_main(os.args[i + 1:]))
+			}
+			if os.args[i] == "--render-copy-sheen" && i + 1 < len(os.args) { // copy_sheen_render.odin
+				os.exit(copy_sheen_render_main(os.args[i + 1:]))
 			}
 			if os.args[i] == "--render-phone-hand" && i + 1 < len(os.args) { // phone_hand_render.odin
 				os.exit(phone_hand_render_main(os.args[i + 1:]))

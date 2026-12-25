@@ -568,6 +568,7 @@ copied_block_is :: proc(c: ^Copied_Block, key: u64, y_doc: f32, now: f64) -> boo
 
 words_mark_copied :: proc(key: u64, y_doc: f32) {
 	g_copied_block = {key, y_doc, g_app.elapsed_sec + COPIED_SEC}
+	copy_sheen_start(.Card, key, y_doc) // copy_sheen.odin
 }
 
 // `y` is the top of the block's Copy button on screen.

@@ -1907,6 +1907,7 @@ term_dispatch_osc :: proc(ts: ^Term_Session) {
 				decoded, derr := base64.decode(b64, allocator = context.temp_allocator)
 				if derr == nil && len(decoded) > 0 && !ts.headless { // the app's copy sets it
 					diri_os_clipboard_set(raw_data(decoded), i32(len(decoded)))
+					copy_sheen_term_osc52(ts, string(decoded)) // copy_sheen.odin
 				}
 			}
 		}
@@ -3004,6 +3005,8 @@ draw_terminal_pane :: proc(
 			}
 		}
 	}
+
+	copy_sheen_term(dl, ts, ox, oy, cell_w, cell_h, sc.cols, sc.rows, th) // copy_sheen.odin
 
 	// Delayed tooltip for the hovered link (shows destination URL for OSC 8 links + click hint).
 	if has_hov_link && hov_vis_y >= 0 && hov_vis_y < sc.rows {

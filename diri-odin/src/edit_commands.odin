@@ -605,13 +605,6 @@ chat_selection_text :: proc(app: ^App_State) -> string {
 	return chat_selected_text(app) // words_keep.odin
 }
 
-@(private = "file")
-copy_text :: proc(s: string) -> bool {
-	if len(s) == 0 do return false
-	diri_os_clipboard_set(raw_data(s), i32(len(s)))
-	return true
-}
-
 term_select_all :: proc(ts: ^Term_Session) {
 	if ts == nil do return
 	sb_cnt := ts.use_alt ? 0 : len(ts.sb_lines)
@@ -717,7 +710,7 @@ edit_dispatch :: proc(app: ^App_State, cmd: Edit_Cmd, env: Edit_Env) -> (res: Ed
 
 	case .None:
 		// An overlay without a text field (settings, menus) is up: never edit the composer under it.
-		if cmd == .Copy do _ = copy_text(chat_selection_text(app))
+		if cmd == .Copy do _ = chat_copy_selection(app)
 		res.handled = cmd != .Undo && cmd != .Redo
 		return
 	}
@@ -732,13 +725,13 @@ edit_dispatch :: proc(app: ^App_State, cmd: Edit_Cmd, env: Edit_Env) -> (res: Ed
 		case .Copy, .Cut:
 			chat := chat_selection_text(app)
 			if g_edit.owner == .Pointer && len(chat) > 0 {
-				res.handled = copy_text(chat)
+				res.handled = chat_copy_selection(app) // copy_sheen.odin
 				return
 			}
 			if ok, _ := edit_field_apply(f, cmd, allow_nl, h, now); ok {
 				res.handled = true
 			} else {
-				_ = copy_text(chat)
+				_ = chat_copy_selection(app)
 				res.handled = true
 			}
 			return
