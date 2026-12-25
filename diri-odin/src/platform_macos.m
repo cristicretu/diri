@@ -2534,7 +2534,7 @@ static DiriDragPayload drag_payload_from_pasteboard(NSPasteboard *pb) {
     int warmed = 0;
     NSUInteger n = 0;
     for (NSURL *u in urls) {
-        if (++n > 64) break; // at most 32 paths are used; the rest only count
+        if (++n > 128) break; // composer caps at 100 attachments; the rest only count
         const char *cp = u.isFileURL ? u.path.fileSystemRepresentation : NULL;
         int32_t probe = diri_os_probe_path(cp);
         if (probe < 0) { pl.unreadable++; continue; }

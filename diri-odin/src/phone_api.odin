@@ -1470,7 +1470,7 @@ phone_attachment_paths :: proc(o: json.Object) -> ([]string, bool) {
 	for e in arr {
 		s, _ := e.(json.String)
 		p, ok := upload_path(string(s))
-		if !ok || len(out) >= 20 do return nil, false
+		if !ok || len(out) >= COMPOSER_MAX_ATTACHMENTS do return nil, false
 		append(&out, p)
 	}
 	return out[:], true

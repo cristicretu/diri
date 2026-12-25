@@ -42,7 +42,7 @@ USER_THUMB      :: f32(64.0)
 USER_THUMB_R    :: f32(14.0)
 USER_ATT_GAP    :: f32(6.0)
 USER_FILE_H     :: f32(36.0)
-USER_ATT_MAX    :: 12
+USER_ATT_MAX    :: COMPOSER_MAX_ATTACHMENTS
 
 reply_model_id :: #force_inline proc(m: ^Store_Message, thread_model: string) -> string {
 	return len(m.model_id) > 0 ? m.model_id : thread_model
@@ -371,12 +371,12 @@ att_num_w :: proc(num: int) -> f32 {
 	return num >= 10 ? ATT_NUM_W_2 : ATT_NUM_W
 }
 
-att_is_numbered :: proc(ref_mask: u32, idx: int) -> bool {
-	return idx < 32 && ref_mask & (u32(1) << u32(idx)) != 0
+att_is_numbered :: proc(ref_mask: u128, idx: int) -> bool {
+	return idx < 128 && ref_mask & (u128(1) << u32(idx)) != 0
 }
 
 // Right-aligned wrap layout of the attachment row within `max_w`. `ref_mask`: the numbered ones.
-user_att_layout :: proc(atts: []string, max_w: f32, ref_mask: u32 = 0, quotes: u32 = 0) -> (L: User_Att_Layout) {
+user_att_layout :: proc(atts: []string, max_w: f32, ref_mask: u128 = 0, quotes: u32 = 0) -> (L: User_Att_Layout) {
 	n := min(len(atts), USER_ATT_MAX)
 	if n == 0 do return
 	has_media := false
@@ -412,7 +412,7 @@ user_att_layout :: proc(atts: []string, max_w: f32, ref_mask: u32 = 0, quotes: u
 }
 
 // Vertical space the attachment row takes above the bubble (0 when none).
-user_att_block_h :: proc(atts: []string, max_w: f32, has_text: bool, ref_mask: u32 = 0, quotes: u32 = 0) -> f32 {
+user_att_block_h :: proc(atts: []string, max_w: f32, has_text: bool, ref_mask: u128 = 0, quotes: u32 = 0) -> f32 {
 	if len(atts) == 0 do return 0
 	L := user_att_layout(atts, max_w, ref_mask, quotes)
 	return L.h + (has_text ? USER_ATT_GAP : 0)
@@ -430,7 +430,7 @@ g_att_img_waits: u64
 // zoom_key identifies the message for attachment_zoom.odin (the attachment's index is added); 0: not clickable.
 // ref_mask bits mark 0-based attachments the text refers to (inline_images.odin):
 // those show a corner index badge ("1", "2", ...) and bidirectionally hover-link with the bubble.
-draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w: f32, th: ^Theme, zoom_key: u64 = 0, ref_mask: u32 = 0, quotes: u32 = 0) -> Rect {
+draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w: f32, th: ^Theme, zoom_key: u64 = 0, ref_mask: u128 = 0, quotes: u32 = 0) -> Rect {
 	L := user_att_layout(atts, max_w, ref_mask, quotes)
 	if L.count == 0 do return {}
 	outline := th.dark ? Color{1, 1, 1, 0.10} : Color{0, 0, 0, 0.10}

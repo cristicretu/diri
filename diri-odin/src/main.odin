@@ -463,6 +463,7 @@ App_State :: struct {
 
 	// Composer attachments (drag-drop, ⌘V clipboard images/files, '+' picker)
 	composer_attachments:   [dynamic]string,
+	composer_att_scroll_y:  f32,
 	composer_att_hit:       Composer_Attachment_Hit,
 	composer_voice_hit:     Composer_Voice_Hit,
 	composer_followup_hit:  Composer_Followup_Hit,
@@ -1889,10 +1890,12 @@ browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, ac
 	}
 }
 
+COMPOSER_MAX_ATTACHMENTS :: 100
+
 // `place`: it also goes in the text at the caret (inline_images.odin). A folder's path is kept with a
 // trailing separator ("/" or "\\"): that is how its tile, and the agent, know it is one.
 composer_add_attachment :: proc(app: ^App_State, path: string, place := true) -> bool {
-	if app == nil || len(path) == 0 || len(app.composer_attachments) >= 8 do return false
+	if app == nil || len(path) == 0 || len(app.composer_attachments) >= COMPOSER_MAX_ATTACHMENTS do return false
 	p := strings.trim_space(path)
 	if len(p) == 0 || p == "/" || p == "\\" do return false
 	cp := strings.clone_to_cstring(p, context.temp_allocator)
@@ -1906,6 +1909,7 @@ composer_add_attachment :: proc(app: ^App_State, path: string, place := true) ->
 		if ex == p || att_path_trim(ex) == norm do return false
 	}
 	append(&app.composer_attachments, strings.clone(p))
+	app.composer_att_scroll_y = 1e9 // clamped during draw so newly attached files stay in view
 	if place do _ = composer_inline_insert(app, p)
 	return true
 }
@@ -1914,6 +1918,7 @@ composer_remove_attachment :: proc(app: ^App_State, idx: int) {
 	if app == nil || idx < 0 || idx >= len(app.composer_attachments) do return
 	delete(app.composer_attachments[idx])
 	ordered_remove(&app.composer_attachments, idx)
+	if len(app.composer_attachments) == 0 do app.composer_att_scroll_y = 0
 	composer_inline_sync(app) // its place in the text goes too
 }
 
@@ -1922,6 +1927,7 @@ composer_clear_attachments :: proc(app: ^App_State) {
 	had := len(app.composer_attachments) > 0
 	for p in app.composer_attachments do delete(p)
 	clear(&app.composer_attachments)
+	app.composer_att_scroll_y = 0
 	if app == &g_app || had do composer_inline_reset()
 }
 
@@ -1929,7 +1935,7 @@ composer_clear_attachments :: proc(app: ^App_State) {
 composer_attach_paths :: proc(app: ^App_State, blob: string) -> bool {
 	if len(blob) == 0 do return false
 	added := composer_attach_files_from_blob(app, blob)
-	full := len(app.composer_attachments) >= 8 && added < strings.count(strings.trim_space(blob), "\n") + 1
+	full := len(app.composer_attachments) >= COMPOSER_MAX_ATTACHMENTS && added < strings.count(strings.trim_space(blob), "\n") + 1
 	if full do app_notice(.Attach_Full)
 	return full || added > 0
 }
@@ -5217,9 +5223,9 @@ app_frame :: proc "c" (
 
 		case .Drop_Files:
 			g_app.drag_hover_active = false
-			dropped := make([dynamic]string, 0, 8, context.temp_allocator)
+			dropped := make([dynamic]string, 0, 16, context.temp_allocator)
 			pbuf: [1024]u8
-			for di: i32 = 0; di < 64; di += 1 {
+			for di: i32 = 0; di < 256; di += 1 {
 				pn := diri_os_take_dropped_path(di, raw_data(pbuf[:]), i32(len(pbuf)))
 				if pn <= 0 do break
 				append(&dropped, strings.clone(string(pbuf[:pn]), context.temp_allocator))
@@ -5309,9 +5315,11 @@ app_frame :: proc "c" (
 					}
 				}
 				if scrolled_steps do continue
-				// The draft scrolls within the text rect it was last drawn in, as far as drawing lets it.
+				// Attachment strip scrolls independently when wrapped past COMPOSER_ATT_MAX_ROWS.
 				comp_max_sy := (!active_no_composer) ? composer_max_scroll_y(&g_app.composer_field, g_composer_footer.text_r) : 0.0
-				if !active_no_composer && comp_max_sy > 0.5 && rect_contains(cgo_box_r(comp_r), ev.x, ev.y) {
+				if !active_no_composer && g_app.composer_att_hit.max_scroll_y > 0.5 && rect_contains(g_app.composer_att_hit.strip_r, ev.x, ev.y) {
+					g_app.composer_att_scroll_y = clamp(g_app.composer_att_scroll_y - ev.dy, 0.0, g_app.composer_att_hit.max_scroll_y)
+				} else if !active_no_composer && comp_max_sy > 0.5 && rect_contains(cgo_box_r(comp_r), ev.x, ev.y) {
 					g_app.composer_field.scroll_y = clamp(g_app.composer_field.scroll_y - ev.dy, 0.0, comp_max_sy)
 					g_app.composer_field.stick_bottom = (g_app.composer_field.scroll_y >= comp_max_sy - 2.0)
 				} else if sb_interactive && rect_contains(sg.list_vp_r, ev.x, ev.y) {
@@ -6555,7 +6563,7 @@ app_frame :: proc "c" (
 				removed_att := false
 				for ai in 0 ..< g_app.composer_att_hit.count {
 					if rect_contains(g_app.composer_att_hit.remove_rects[ai], ev.x, ev.y) {
-						composer_remove_attachment(&g_app, ai)
+						composer_remove_attachment(&g_app, g_app.composer_att_hit.att_indices[ai])
 						removed_att = true
 						break
 					}
@@ -10057,4 +10065,30 @@ test_composer_attachment_rejects_root_and_parses_paths :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(app.composer_attachments), 2)
 	testing.expect_value(t, app.composer_attachments[0], "/tmp/") // a folder
 	testing.expect_value(t, app.composer_attachments[1], "/etc/hosts")
+}
+
+@(test)
+test_composer_attachment_allows_up_to_100_files :: proc(t: ^testing.T) {
+	dir := fmt.aprintf("%s/../build/test-homes/att-cap-%d", #directory, os.get_pid())
+	_ = os.make_directory_all(dir)
+	defer {wl_remove_tree(dir); delete(dir)}
+
+	app := new(App_State)
+	defer {
+		composer_clear_attachments(app)
+		delete(app.composer_attachments)
+		free(app)
+	}
+
+	for i in 0 ..< COMPOSER_MAX_ATTACHMENTS {
+		p := fmt.tprintf("%s/f-%03d.txt", dir, i)
+		_ = os.write_entire_file(p, transmute([]u8)string("ok"))
+		testing.expectf(t, composer_add_attachment(app, p, false), "attachment %d should succeed", i + 1)
+	}
+	testing.expect_value(t, len(app.composer_attachments), COMPOSER_MAX_ATTACHMENTS)
+
+	extra := fmt.tprintf("%s/f-over.txt", dir)
+	_ = os.write_entire_file(extra, transmute([]u8)string("no"))
+	testing.expect(t, !composer_add_attachment(app, extra, false), "attachment 101 must be rejected")
+	testing.expect_value(t, len(app.composer_attachments), COMPOSER_MAX_ATTACHMENTS)
 }

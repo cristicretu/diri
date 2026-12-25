@@ -1308,7 +1308,7 @@ test_family_send_numbers_quotes :: proc(t: ^testing.T) {
 		for &m in th.messages do if m.from_user && strings.contains(m.text, "> [1]\n") {
 			testing.expect_value(t, m.att_refs, ATT_REFS_V3)
 			testing.expect_value(t, user_msg_quote_mask(&m), u32(1 << 1))
-			if len(m.attachments) > 0 do testing.expect_value(t, user_msg_ref_mask(&m), u32(1))
+			if len(m.attachments) > 0 do testing.expect_value(t, user_msg_ref_mask(&m), u128(1))
 			n += 1
 		}
 		for &q in th.queued do if strings.contains(q.prompt, "> [1]\n") do n += 1
