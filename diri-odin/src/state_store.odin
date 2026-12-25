@@ -2558,6 +2558,7 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 									case "msg_idx":      ta.msg_idx, tok = sjp_val_int(p, -1)
 									case "at":           ta.created_at, tok = sjp_val_i64(p, 0)
 									case "slept":        ta.slept, tok = sjp_val_i64(p, 0)
+									case "seq":          ta.seq, tok = sjp_val_i64(p, 0)
 									case "acp":          ta.acp, tok = sjp_val_bool(p, false)
 									case:                tok = sjp_skip_value(p)
 									}

@@ -11,6 +11,10 @@ External testers install Diri through TestFlight, not Xcode.
 - The team is `A56RVNJ69X` and the App ID is `dev.dirijor.ios`, owned by the
   existing App Store Connect record "Dirijor" (app id 6788779680). Do not
   change it between beta builds.
+- Notifications need the Push Notifications capability on that App ID and an
+  APNs auth key (.p8) from the same team for the stateless push signer Worker
+  (`push/`). The archive is signed with `aps-environment: production`; debug
+  builds use the sandbox.
 - Choose a feedback email, beta contact details, and a hosted privacy-policy
   URL. These are owner-supplied values; this repository does not invent them.
 - Review Apple's export-compliance questionnaire. The app uses Apple's
@@ -106,7 +110,8 @@ Suggested “What to test”:
 > in a separate worktree, and send a prompt. Switch from Wi-Fi to mobile data,
 > lock and unlock your phone, then continue the same session. Report unclear
 > steps or lost drafts. Remove prompts, code, and pairing keys from feedback
-> screenshots. Push notifications are not available in this beta.
+> screenshots. Turn on notifications in the settings menu, leave a session
+> waiting for permission, and open or deny it from the notification.
 
 ## Real-device gate before inviting nontechnical testers
 

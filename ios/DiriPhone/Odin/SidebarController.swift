@@ -488,9 +488,39 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
         if model.liveFeatures.contains("usage") {
             parts.append(UIAction(title: "Usage", image: OdinIcon.clock.image(14)) { [weak self] _ in self?.onOpen(.usage) })
         }
+        if let push = model.push {
+            let on = push.isOn
+            let notify = UIAction(title: "Notify me when a session needs you", image: UIImage(systemName: "bell")) { [weak self] _ in
+                self?.setNotifications(!on, push)
+            }
+            notify.state = on ? .on : .off
+            notify.subtitle = push.statusMessage
+            notify.accessibilityIdentifier = "settings-notify"
+            parts.append(notify)
+        }
         parts.append(UIAction(title: "Live screen…", image: UIImage(systemName: "macwindow")) { [weak self] _ in self?.onOpen(.liveView) })
         parts.append(UIAction(title: "Connect a Mac…", image: OdinIcon.plus.image(14)) { [weak self] _ in self?.onOpen(.connect) })
         return UIMenu(children: parts)
+    }
+
+    private func setNotifications(_ on: Bool, _ push: PushCenter) {
+        push.onFailure = { [weak self] message in
+            guard let self, presentedViewController == nil else { return }
+            Haptics.play(.refused)
+            let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .cancel))
+            present(alert, animated: true)
+        }
+        Task { [weak self] in
+            guard await push.setOn(on) != on, let self else { return }
+            Haptics.play(.refused)
+            let alert = UIAlertController(title: nil, message: "Diri can’t send notifications. Allow them in Settings.", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            alert.addAction(UIAlertAction(title: "Open Settings", style: .default) { _ in
+                if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
+            })
+            present(alert, animated: true)
+        }
     }
 
     private func forget(_ gateway: Gateway) {

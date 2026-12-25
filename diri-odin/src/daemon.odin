@@ -2104,7 +2104,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "accounts_get", "accounts_refresh", "accounts_rotate", "accounts_use", "accounts_add", "accounts_remove": // accounts.odin
 		_ = accounts_daemon_handle_op(d, client_fd, op, obj)
 
-	case "phone_state", "phone_set", "phone_rotate", "phone_remove_device": // phone_settings.odin
+	case "phone_state", "phone_set", "phone_rotate", "phone_remove_device", "phone_push_prune": // phone_settings.odin
 		phone_daemon_op(d, client_fd, op, obj)
 
 	case "wtc_get", "wtc_set", "wtc_sweep": // worktree_cleanup_daemon.odin

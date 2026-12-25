@@ -394,6 +394,7 @@ when NATIVE_PLATFORM {
 		diri_os_alert_pcm_play          :: proc(samples: [^]f32, frames: i32, rate: f64, volume: f32) -> bool ---
 		diri_os_set_dock_badge          :: proc(count: i32) ---
 		diri_os_app_is_active           :: proc() -> bool ---
+		diri_os_user_idle_seconds       :: proc() -> f64 ---
 		diri_os_window_is_shown         :: proc() -> bool ---
 		diri_os_request_attention       :: proc() ---
 		diri_os_clear_dropped_paths     :: proc() ---

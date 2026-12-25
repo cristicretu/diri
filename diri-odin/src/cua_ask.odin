@@ -99,6 +99,7 @@ cua_ask_daemon_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 		detail     = strings.clone(detail),
 		msg_idx    = d.jobs[ji].msg_idx,
 		created_at = diri_now_unix(),
+		seq        = approval_next_seq(),
 	})
 	append(&g_cua_ask_routes, Cua_Ask_Route{thread_id = strings.clone(tid), request_id = strings.clone(rid), fd = fd})
 	daemon_save_state(d)

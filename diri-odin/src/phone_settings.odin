@@ -74,18 +74,31 @@ phone_daemon_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.Object
 			c.enabled = bool(v)
 			phone_config_save()
 			if c.enabled do _ = phone_start(d)
-			else do phone_stop()
+			else {
+				phone_stop()
+				push_forget_all() // phone_push.odin
+			}
 		}
 		if v, has := obj["tailnet"].(json.Boolean); has && bool(v) != c.tailnet {
 			c.tailnet = bool(v)
 			phone_config_save()
 			sync.atomic_store(&g_phone.tailnet, c.tailnet)
+			push_forget_all() // every phone pairs again, so none keeps getting notifications
 			if phone_running() do phone_auth_changed()
 		}
 	case "phone_rotate":
-		if phone_token_rotate() && phone_running() do phone_auth_changed()
+		if phone_token_rotate() {
+			push_forget_all()
+			if phone_running() do phone_auth_changed()
+		}
 	case "phone_remove_device":
-		if phone_device_remove(json_obj_str(obj, "id", "")) && phone_running() do phone_auth_changed()
+		if phone_device_remove(json_obj_str(obj, "id", "")) {
+			push_forget_all()
+			if phone_running() do phone_auth_changed()
+		}
+	case "phone_push_prune": // phone_push.odin: APNs said this token is dead (410)
+		push_prune_target(json_obj_str(obj, "id", ""), json_obj_str(obj, "token", ""))
+		return
 	}
 	g_phone_told = sync.atomic_load(&g_phone.state)
 	sb := strings.builder_make(context.temp_allocator)

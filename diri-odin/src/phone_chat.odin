@@ -858,9 +858,10 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 		op_run(d, &sb)
 		q.done = true
 	case .Approve:
-		if approval_find(th, q.item) < 0 do return
+		qi := approval_find_ref(th, q.item) // "<id>@<seq>" from a notification must still be the request waiting
+		if qi < 0 do return
 		sb := op_open("approval_decide", q.tid)
-		op_str(&sb, "id", q.item)
+		op_str(&sb, "id", th.tool_approvals[qi].id)
 		op_str(&sb, "decision", q.decision)
 		if len(q.text) > 0 do op_str(&sb, "note", q.text)
 		op_run(d, &sb)

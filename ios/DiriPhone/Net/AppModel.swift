@@ -49,6 +49,18 @@ final class AppModel {
         return CommandLine.arguments[index + 1]
     }()
     var banner: String?
+    /// Incremented whenever an external open (notification tap, `diri://session/<id>`) targets
+    /// a session, so the shell closes the sidebar even if that session is already selected.
+    var sessionOpenNonce = 0
+    /// Notifications from the Macs; set once at launch by the app delegate.
+    @ObservationIgnored var push: PushCenter?
+    /// Told about the gateway list changing, and about a gateway just before it is forgotten.
+    @ObservationIgnored var onGatewaysChanged: (() -> Void)?
+    @ObservationIgnored var willForget: ((DiriClient) -> Void)?
+    /// After each round of health checks, so a Mac that came back can be told what it missed.
+    @ObservationIgnored var onProbed: (() -> Void)?
+    /// When the app comes back to the foreground.
+    @ObservationIgnored var onForeground: (() -> Void)?
 
     private let store: SecretStore
     /// Tests put a stub `URLProtocol` here; nil is the real network.
@@ -162,9 +174,11 @@ final class AppModel {
         ChatRegistry.shared.forget(gatewaysExcept: Set(list.map(\.id)))
         if persists { GatewayStore.save(list, to: store) }
         restart()
+        onGatewaysChanged?()
     }
 
     func removeGateway(_ id: String) {
+        if let client = clients[id] { willForget?(client) }
         setGateways(gateways.filter { $0.id != id })
     }
 
@@ -259,6 +273,7 @@ final class AppModel {
         if active {
             features = [:] // the Mac may have been updated meanwhile
             failures = 0
+            onForeground?()
             Task { await reprobe() }
         } else {
             notes.flushAll()
@@ -319,6 +334,7 @@ final class AppModel {
             }
             guard list == gateways else { continue }
             apply(results)
+            onProbed?()
             let fetched = await refreshAll() // a failed fetch counts itself
             let answered = results.values.allSatisfy { if case .unreachable = $0 { false } else { true } }
             if !answered { failures += 1 } else if fetched { failures = 0 }
@@ -570,6 +586,50 @@ final class AppModel {
     func isClosed(_ sessionID: String, on gateway: String?) -> Bool {
         guard let gateway, let list = payloads[gateway] else { return false }
         return !list.sessions.contains { $0.id == sessionID }
+    }
+
+    /// Every paired Mac's client, in the order the gateways are listed.
+    func gatewayClients() -> [DiriClient] {
+        gateways.compactMap { clients[$0.id] }
+    }
+
+    /// The paired Macs that say they can do `feature`, in the order they are listed.
+    /// `reachableOnly` skips Macs the last health check could not reach, so asking costs no waiting.
+    func gatewayClients(with feature: String, reachableOnly: Bool = false) async -> [(id: String, client: DiriClient)] {
+        var found: [(id: String, client: DiriClient)] = []
+        for gateway in gateways {
+            if reachableOnly, outcomes[gateway.id]?.isReachable != true { continue }
+            guard let client = clients[gateway.id], await known(features: gateway.id)?.contains(feature) == true else { continue }
+            found.append((gateway.id, client))
+        }
+        return found
+    }
+
+    /// Selects a session and requests bringing it to the front of the phone's sidebar.
+    func openSession(_ id: String) {
+        selectedSessionID = id
+        sessionOpenNonce += 1
+    }
+
+    /// True when at least one paired Mac answered `/api/health` and did not advertise `feature`.
+    func hasAnsweredGatewayWithout(_ feature: String) -> Bool {
+        gateways.contains { gateway in
+            guard let known = features[gateway.id] else { return false }
+            return !known.contains(feature)
+        }
+    }
+
+    /// The ids of every paired Mac, in the order they are listed.
+    var gatewayIDs: [String] { gateways.map(\.id) }
+
+    func client(forGateway id: String) -> DiriClient? { clients[id] }
+
+    /// The Macs to ask about `sessionID`, most likely first: its owner, the
+    /// live one, then the rest. A notification can arrive before any list has.
+    func clients(trying sessionID: String) -> [DiriClient] {
+        var seen = Set<String>()
+        let order = [sessionOwner[sessionID], liveGatewayID].compactMap { $0 } + gateways.map(\.id)
+        return order.filter { seen.insert($0).inserted }.compactMap { clients[$0] }
     }
 
     private var features: [String: Set<String>] = [:]

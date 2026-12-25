@@ -1,0 +1,14 @@
+{
+  "name": "diri-push",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Stateless APNs signer for Diri iPhone notifications (Cloudflare Worker). See README.md.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "deploy": "npx --yes wrangler@4.124.0 deploy"
+  }
+}

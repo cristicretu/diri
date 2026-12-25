@@ -68,6 +68,7 @@ approvals_acp_ask :: proc(d: ^Daemon, req: ^Approval_Hook_Request) -> bool {
 		input        = strings.clone(req.rule_input),
 		msg_idx      = d.jobs[ji].msg_idx,
 		created_at   = diri_now_unix(),
+		seq          = approval_next_seq(),
 		acp          = true,
 	})
 	daemon_save_state(d)

@@ -7784,6 +7784,11 @@ bool diri_os_app_is_active(void) {
     return diri_alerts_live() && NSApp.isActive;
 }
 
+double diri_os_user_idle_seconds(void) {
+    double s = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGAnyInputEventType);
+    return s > 0 ? s : 0;
+}
+
 bool diri_os_window_is_shown(void) {
     NSWindow *w = g_main_window;
     if (!w) return !g_hl_occluded; // headless / tests

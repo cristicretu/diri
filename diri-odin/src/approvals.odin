@@ -38,6 +38,7 @@ package diri
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
+import "core:sync"
 
 Perm_Mode :: enum u8 {
 	Unset,
@@ -226,7 +227,8 @@ Tool_Approval :: struct {
 	input:        string, // raw tool input JSON, echoed back on allow (daemon only, not sent to apps)
 	msg_idx:      int,
 	created_at:   i64,
-	slept:        i64, // seconds of it the computer slept (sleep_watch.odin)
+	slept:        i64,  // seconds of it the computer slept (sleep_watch.odin)
+	seq:          i64,  // never reused, unlike some agents' ids ("codex-1" again after a restart): a phone answer names it
 	acp:          bool, // asked by an ACP agent (Gemini, others): answered through approval_hook.odin
 }
 
@@ -688,7 +690,7 @@ approvals_write_thread_json :: proc(sb: ^strings.Builder, t: ^Store_Thread, for_
 		}
 		if a.acp do strings.write_string(sb, ",\"acp\":true")
 		if !for_clients && a.slept > 0 do fmt.sbprintf(sb, ",\"slept\":%d", a.slept)
-		fmt.sbprintf(sb, ",\"msg_idx\":%d,\"at\":%d}", a.msg_idx, a.created_at)
+		fmt.sbprintf(sb, ",\"msg_idx\":%d,\"at\":%d,\"seq\":%d}", a.msg_idx, a.created_at, a.seq)
 	}
 	strings.write_byte(sb, ']')
 }
@@ -715,6 +717,7 @@ approvals_parse_thread_json :: proc(tobj: json.Object, th: ^Store_Thread) {
 			msg_idx      = json_obj_int(o, "msg_idx", -1),
 			created_at   = json_obj_i64(o, "at", 0),
 			slept        = json_obj_i64(o, "slept", 0),
+			seq          = json_obj_i64(o, "seq", 0),
 			acp          = json_obj_bool(o, "acp", false),
 		})
 	}
@@ -923,6 +926,38 @@ approval_find :: proc(th: ^Store_Thread, id: string) -> int {
 	return -1
 }
 
+g_approval_seq: i64
+
+// Starts at the clock in ms, so a restarted daemon never hands out a number it used before.
+approval_next_seq :: proc() -> i64 {
+	for {
+		cur := sync.atomic_load(&g_approval_seq)
+		next := max(cur + 1, now_unix_ms())
+		if _, ok := sync.atomic_compare_exchange_strong(&g_approval_seq, cur, next); ok do return next
+	}
+}
+
+// What a phone notification names: "<id>@<seq>", or the bare id for a request saved before seq existed.
+approval_ref :: proc(a: ^Tool_Approval, allocator := context.temp_allocator) -> string {
+	if a.seq <= 0 do return strings.clone(a.id, allocator)
+	return fmt.aprintf("%s@%d", a.id, a.seq, allocator = allocator)
+}
+
+// A bare id (the Mac's own cards, older phones) or "<id>@<seq>", which must name the request waiting now.
+approval_find_ref :: proc(th: ^Store_Thread, ref: string) -> int {
+	if i := approval_find(th, ref); i >= 0 do return i
+	at := strings.last_index_byte(ref, '@')
+	if at <= 0 || at == len(ref) - 1 do return -1
+	seq: i64 = 0
+	for c in transmute([]u8)(ref[at + 1:]) {
+		if c < '0' || c > '9' || seq > (max(i64) - 9) / 10 do return -1
+		seq = seq * 10 + i64(c - '0')
+	}
+	i := approval_find(th, ref[:at])
+	if i < 0 || th.tool_approvals[i].seq != seq do return -1
+	return i
+}
+
 // Allows every queued request a rule (or the mode) now covers. Returns how many settled.
 @(private = "file")
 approvals_resettle :: proc(d: ^Daemon, th: ^Store_Thread) -> int {
@@ -1020,6 +1055,7 @@ approvals_daemon_request :: proc(d: ^Daemon, job: ^Daemon_Job, rid, tool, tuid: 
 		input        = strings.clone(raw),
 		msg_idx      = job.msg_idx,
 		created_at   = diri_now_unix(),
+		seq          = approval_next_seq(),
 	})
 	turn_resume_on_waiting_changed(d, th)
 	daemon_save_state(d)

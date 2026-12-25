@@ -39,6 +39,10 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     /// Diri 1.0 agents the person asked to see as their terminal.
     private var asTerminal: Set<String> = []
     private let previews = PreviewFinder()
+    /// The session last shown, so one chosen from outside (a `diri://session`
+    /// link or notification tap) brings the chat in front of a phone's sidebar.
+    private var syncedSessionID: String?
+    private var syncedOpenNonce = 0
 
     private enum Shown: Equatable { case new(Int), session(String, terminal: Bool) }
 
@@ -342,6 +346,12 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
 
     private func sync() {
         let id = model.selectedSessionID
+        let nonce = model.sessionOpenNonce
+        if let id, (id != syncedSessionID || nonce != syncedOpenNonce), !wide, progress > 0 {
+            if view.window == nil { progress = 0; feltOpen = false } else { setOpen(false) }
+        }
+        syncedSessionID = id
+        syncedOpenNonce = nonce
         let session = id.flatMap(model.session)
         let next: Shown = if let id {
             .session(id, terminal: asTerminal.contains(id) || session.map { $0.surface != .chat } ?? false)

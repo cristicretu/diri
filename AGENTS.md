@@ -23,6 +23,7 @@ Diri 1.0 installs still update from the GitHub release feeds (`appcast.json`,
 - `website/`: diri.sh, including the archived Diri 1.0 docs under `docs-src/1.0/`.
 - `telemetry/`: the ingest Worker and the `diri-debug` CLI. `telemetry/TELEMETRY.md` is the
   record and upload contract.
+- `push/`: the stateless APNs signer Worker (no database or npm dependencies) that forwards "a session needs you" notifications from paired Macs to the iPhone app.
 - `updates-mirror/`: the Worker that mirrors the 1.0 update feeds for networks that cannot
   reach GitHub.
 

@@ -564,6 +564,7 @@ alert_deliver :: proc(tr: ^Alert_Tracker, br: ^Notify_Bridge, loc: Locale, kind:
 
 // Once per frame, after the daemon sync and terminal poll.
 alerts_tick :: proc(app: ^App_State) {
+	push_flush_prunes(&app.client) // phone_push.odin: persist dead APNs tokens through the daemon
 	tr := &g_alerts
 	br := alert_bridge(tr)
 	if !tr.os_ready && app.prefs_synced_once {
@@ -616,6 +617,7 @@ alerts_tick :: proc(app: ^App_State) {
 			}, kind)
 			if d.post do tr.slots[i].unread = true
 			alert_deliver(tr, br, app.locale, kind, d, now, ids[i], agent_title(a, app.locale))
+			push_note(app, kind, ids[i], push_session_label(&app.client.state, a), now, app_active) // phone_push.odin
 			if d.sound {
 				if kind == .Finished do finished_sounds += 1
 				if notify_sound_priority(kind) > notify_sound_priority(best) {
