@@ -81,7 +81,6 @@ Tp_Line :: struct {
 	mark: u8, // '+', '-', '$', '#' a file's name, 'q' a question and 'a' its answer, 0 plain
 }
 
-@(private = "file")
 Tp_Hit :: struct {
 	r:   Rect,
 	key: int,
@@ -125,13 +124,22 @@ Tp :: struct {
 	wide_at:      f64,  // since when, not counting the time it was rushing past
 	wide_x:       f32,
 	wide_y:       f32,
+	rows:         int, // how many are open, the same until they close
+	rows_y:       f32, // how far the wheel took them to the older ones
+	held:         int, // the pointer is on the open rows: only this many pages for now, so none moves; 0: all
+	held_x:       f32,
+	held_y:       f32,
+	held_at:      f64, // it last moved
+	shown:        int, // the pages there are for now
 	pin:          int, // a page's key, -1: none
 	leaf:         bool, // pages turned sideways: the ones after it are gone for now
+	leaf_key:     bool, // by an arrow: the pointer leaving it changes nothing
 	inside:       bool,
 	full_y:       f32,
 	full_max:     f32,
 	// Where things are
 	front:        int,
+	newest:       int, // the key of the page in front when none is picked
 	order:        [16]int, // indices into pages, front first
 	order_n:      int,
 	slots:        [dynamic]Tp_Slot,
@@ -356,7 +364,8 @@ tp_bind :: proc(live: ^Store_Thread, mi: int) {
 	g.mi, g.bound = mi, true
 	g.pages_key, g.body_key, g.body_id = 0, 0, -1
 	g.wide_want = false
-	g.pin, g.leaf, g.wide, g.inside = -1, false, false, false
+	g.rows, g.rows_y, g.held, g.shown, g.newest = 0, 0, 0, 0, -1
+	g.pin, g.leaf, g.leaf_key, g.wide, g.inside = -1, false, false, false, false
 	g.full_y, g.leaf_t, g.floor_h, g.text_len, g.text_h = 0, 0, 0, 0, 0
 	g.fly, g.was_waiting = -1, false
 	g.proof_key, g.proof_t, g.proof_on = -1, 0, false
@@ -384,8 +393,9 @@ TP_WIDE_OPEN_S  :: 0.07
 TP_WIDE_CLOSE_S :: 0.14
 TP_WIDE_SLOW    :: f32(260) // points a second
 TP_WIDE_NEAR    :: f32(96)  // this close to the chat's end, opening them goes there
+TP_WIDE_PAD     :: f32(40)  // left around the front page and the rows
 @(private = "file")
-tp_wide_step :: proc(app: ^App_State) {
+tp_wide_step :: proc(app: ^App_State, vp_h: f32) {
 	dx, dy := app.mouse_x - g.wide_x, app.mouse_y - g.wide_y
 	g.wide_x, g.wide_y = app.mouse_x, app.mouse_y
 	if g.wide_want && !tp_focused(app, turn_pages_owner()) do g.wide_want, g.wide_at = false, g_frame_now // another pane has the pointer now
@@ -394,15 +404,34 @@ tp_wide_step :: proc(app: ^App_State) {
 	if g.wide_want && math.sqrt(dx * dx + dy * dy) > TP_WIDE_SLOW * max(g.dt, 0.004) do g.wide_at = g_frame_now
 	if g_frame_now - g.wide_at >= (g.wide_want ? TP_WIDE_OPEN_S : TP_WIDE_CLOSE_S) {
 		g.wide = g.wide_want
-		// Scrolled up a little, what opens would be under the composer: go to the end with it.
-		cf, sa := &app.chat_follow, chat_active_scroll(app)
-		if split_active_index(app) >= 0 { // a pane follows by its row's `saved_follow`
-			a := &app.agents[app.active_agent]
-			if g.wide && chat_follow_distance(sa.offset, sa.content_h, app.last_chat_vp_h) < TP_WIDE_NEAR do a.saved_follow = true
-		} else if _, reading := cf.mode.(Chat_Read); g.wide && reading && chat_follow_distance(sa.offset, sa.content_h, app.last_chat_vp_h) < TP_WIDE_NEAR do chat_follow_glide(cf, sa, max(0, sa.content_h - app.last_chat_vp_h), true)
+		if g.wide {
+			// Scrolled up a little, what opens would be under the composer: go to the end with it.
+			cf, sa := &app.chat_follow, chat_active_scroll(app)
+			// As many as fit. At the chat's end it goes up to make room for them.
+			room := g.room
+			if chat_follow_distance(sa.offset, sa.content_h, app.last_chat_vp_h) < TP_WIDE_NEAR do room = max(room, vp_h - TP_TOP - max(g.h, TP_PAGE_H) - TP_WIDE_PAD)
+			g.rows = clamp(int(room / TP_FOOT_H), 3, 9)
+			if split_active_index(app) >= 0 { // a pane follows by its row's `saved_follow`
+				a := &app.agents[app.active_agent]
+				if chat_follow_distance(sa.offset, sa.content_h, app.last_chat_vp_h) < TP_WIDE_NEAR do a.saved_follow = true
+			} else if _, reading := cf.mode.(Chat_Read); reading && chat_follow_distance(sa.offset, sa.content_h, app.last_chat_vp_h) < TP_WIDE_NEAR do chat_follow_glide(cf, sa, max(0, sa.content_h - app.last_chat_vp_h), true)
+		} else {
+			g.rows, g.rows_y = 0, 0
+		}
 		chat_height_ui_rev_bump()
 	}
 	g.moving = true
+}
+
+// While a hand is choosing from the open rows, new pages wait, so that none slides under it. A pointer left
+// lying there, in this window or another, holds nothing.
+TP_HOLD_S :: 6.0
+@(private = "file")
+tp_hold :: proc(app: ^App_State, live: ^Store_Thread, off: bool) {
+	if app.mouse_x != g.held_x || app.mouse_y != g.held_y do g.held_x, g.held_y, g.held_at = app.mouse_x, app.mouse_y, g_frame_now
+	on := !off && tp_on_rows(app.mouse_y) && rect_contains(g.pile_r, app.mouse_x, app.mouse_y)
+	if !on || app.beh.overlay_count > 0 || !tp_focused(app, live.id) || g_frame_now - g.held_at > TP_HOLD_S do g.held = 0
+	else if g.held == 0 do g.held = len(g.pages)
 }
 
 // Once a frame for each chat on screen, before anything of it is measured. `rw` is the reply's width.
@@ -457,22 +486,28 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 
 	// Who stands in front.
 	over, wait := phase == .Done, phase == .Waiting
-	if g.pin >= 0 && tp_page_at(g.pin) < 0 do g.pin, g.leaf = -1, false
-	if wait && !g.leaf do g.pin = -1
+	if g.pin >= 0 && tp_page_at(g.pin) < 0 do g.pin, g.leaf, g.leaf_key = -1, false, false
+	if wait && !g.leaf do g.pin, g.leaf_key = -1, false
 	if over && g.pin >= 0 && !g.leaf {
-		if g.inside do g.leaf = true
-		else do g.pin = -1
+		if g.inside || g.leaf_key do g.leaf = true
+		else do g.pin, g.leaf_key = -1, false
 	}
-	np := len(g.pages)
+	if over || wait || g.leaf do g.wide, g.wide_want = false, false
+	else do tp_wide_step(app, vp_h)
+	if !g.wide do g.rows, g.rows_y = 0, 0
+	tp_hold(app, live, phase != .Live)
+	np := g.held > 0 ? min(g.held, len(g.pages)) : len(g.pages) // the rest come when the pointer is off the rows
+	g.shown = np
 	front := np - 1
 	if np > 0 && !over {
 		f := &g.pages[np - 1]
 		ended := f.key == TP_TEXT ? g_frame_now - g.text_at > 0.5 : !f.run && f.dur_ms + f.start_ms + 500 < live_now_ms()
-		if ended do #reverse for &p, i in g.pages do if p.run {
+		if ended do #reverse for &p, i in g.pages[:np] do if p.run {
 			front = i
 			break
 		}
 	}
+	g.newest = front >= 0 ? g.pages[front].key : -1
 	if wait && !g.leaf do front = np > 0 && g.pages[np - 1].key == TP_TEXT ? np - 1 : -1
 	if over && !g.leaf do front = -1
 	if g.pin >= 0 do front = tp_page_at(g.pin)
@@ -483,17 +518,22 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 	g.order_n = 0
 	if front >= 0 do tp_order_add(front)
 	outs := 0
-	if !over && !g.leaf do #reverse for &p, i in g.pages {
+	if !over && !g.leaf && !g.wide do #reverse for &p, i in g.pages[:np] {
 		if i == front || outs >= 4 || !(p.run || p.stuck || g.pin >= 0 && i == np - 1) do continue
 		tp_order_add(i)
 		outs += 1
 	}
-	if over || wait || g.leaf do g.wide, g.wide_want = false, false
-	else do tp_wide_step(app)
-	show := g.wide ? clamp(int(g.room / TP_FOOT_H), 3, 9) : 3
+	// Open, they are in the order they happened and stay where they are: a taller page in front takes none away.
+	show := g.wide ? g.rows : 3
+	g.rows_y = g.wide ? clamp(g.rows_y, 0, f32(max(0, np - 1 - show)) * TP_FOOT_H) : 0
+	skip := g.wide ? int(g.rows_y / TP_FOOT_H) : 0
 	back := 0
-	#reverse for &p, i in g.pages {
+	#reverse for &p, i in g.pages[:np] {
 		if back >= show || tp_in_order(i) || g.leaf && i > front do continue
+		if skip > 0 {
+			skip -= 1
+			continue
+		}
 		tp_order_add(i)
 		back += 1
 	}
@@ -600,10 +640,10 @@ tp_slot :: proc(key: int) -> (s: ^Tp_Slot, made: bool) {
 	return &g.slots[len(g.slots) - 1], true
 }
 
-// Opened by a click to all that is in it.
+// Opened, by a click or an arrow, to all that is in it.
 @(private = "file")
 tp_is_full :: proc() -> bool {
-	if g.pin < 0 || g.leaf || g.front < 0 do return false
+	if g.pin < 0 || g.front < 0 do return false
 	p := &g.pages[g.front]
 	return p.key == g.pin && !p.run && p.key < TP_TEXT
 }
@@ -634,7 +674,8 @@ tp_fit_h :: proc(live: ^Store_Thread, p: ^Tp_Page, w: f32, vp_h: f32 = 0) -> f32
 	}
 	if tp_is_said(p) do return ch + 2 * TP_TEXT_Y
 	if ch <= 0 do return TP_FOOT_H
-	return min(ch + TP_BODY_Y, full ? max(TP_PAGE_H, min(360, vp_h - 160)) : TP_PAGE_H)
+	room := g.wide ? vp_h - TP_TOP - f32(g.rows) * TP_FOOT_H - TP_WIDE_PAD : vp_h - 160 // the rows stay in view under it
+	return min(ch + TP_BODY_Y, full ? max(TP_PAGE_H, min(360, room)) : TP_PAGE_H)
 }
 
 @(private = "file")
@@ -1686,12 +1727,25 @@ turn_pages_draw_proof :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thre
 // ── Pointer and keys ─────────────────────────────────────────────────────────
 
 @(private = "file")
-tp_look :: proc(key: int) {
-	g.pin, g.leaf = key, key >= 0
+tp_look :: proc(key: int, by_key := false) {
+	g.pin, g.leaf, g.leaf_key = key, key >= 0, by_key && key >= 0
+	g.full_y, g.body_key = 0, 0
 	g.wide, g.wide_want = false, false
 	g.proof_on, g.proof_t = false, 0
 	chat_height_ui_rev_bump()
 }
+
+// While the agent works: this page in front, all of it, with the others under it. -1: the newest again.
+@(private = "file")
+tp_pick :: proc(key: int, by_key := false) {
+	g.pin, g.leaf, g.leaf_key = key, false, by_key && key >= 0
+	g.full_y, g.body_key = 0, 0
+	chat_height_ui_rev_bump()
+}
+
+// On the open rows, under the page in front.
+@(private = "file")
+tp_on_rows :: proc(y: f32) -> bool {return g.wide && y > g.pile_r.y + g.h - 6}
 
 // One page back (-1) or on (+1). False: there is none.
 turn_pages_leaf :: proc(app: ^App_State, live: ^Store_Thread, n: int) -> bool {
@@ -1703,10 +1757,16 @@ turn_pages_leaf :: proc(app: ^App_State, live: ^Store_Thread, n: int) -> bool {
 		tp_build(live, m, m.text == TURN_STOPPED_TEXT ? "" : m.text, app)
 	}
 	np := len(g.pages)
-	at := g.pin >= 0 ? tp_page_at(g.pin) : np - 1
+	if g.phase == .Done {
+		to := (g.pin >= 0 ? tp_page_at(g.pin) : np - 1) + n
+		if to < 0 || to >= np do return false
+		tp_look(to == np - 1 ? -1 : g.pages[to].key, true)
+		return true
+	}
+	at := g.pin >= 0 ? tp_page_at(g.pin) : (g.newest >= 0 ? tp_page_at(g.newest) : g.front)
 	to := at + n
-	if to < 0 || to >= np do return false
-	tp_look(to == np - 1 ? -1 : g.pages[to].key)
+	if at < 0 || to < 0 || to >= min(np, g.shown) do return false
+	tp_pick(g.pages[to].key == g.newest ? -1 : g.pages[to].key, true)
 	return true
 }
 
@@ -1725,10 +1785,11 @@ turn_pages_event :: proc(app: ^App_State, live: ^Store_Thread, ev, cev: Event, v
 			// Over the edges the pages slide apart.
 			edge := g.pile_r.y + g.h - (g.wide ? 6 : 1)
 			below := g.wide && in_vp && cev.x >= g.pile_r.x && cev.x <= g.pile_r.x + g.pile_r.w // open, they may have moved up from under the pointer
-			wide := (on || below) && cev.y > edge && g.order_n > 1 && !app.words_sel.dragging // a click leaves an empty selection behind: only a drag counts
+			reads := g.wide && g.pin >= 0 && on // a picked page: up on it to read, the rows wait for the next one
+			wide := (on || below) && (cev.y > edge || reads) && g.order_n > 1 && !app.words_sel.dragging // a click leaves an empty selection behind: only a drag counts
 			if wide != g.wide_want do g.wide_want, g.wide_at = wide, g_frame_now // tp_wide_step opens or closes them
 		}
-		if was && !on && g.leaf do tp_look(-1)
+		if was && !on && g.leaf && !g.leaf_key do tp_look(-1)
 		return false
 	case .Mouse_Down:
 		if !in_vp do return false
@@ -1755,24 +1816,29 @@ turn_pages_event :: proc(app: ^App_State, live: ^Store_Thread, ev, cev: Event, v
 		for h, d in g.hits[:g.hit_n] {
 			if !rect_contains(h.r, cev.x, cev.y) do continue
 			if d == 0 {
-				if h.key == g.pin && cev.y > h.r.y + h.r.h - TP_FOOT_H do g.pin = -1
+				if h.key == g.pin && cev.y > h.r.y + h.r.h - TP_FOOT_H do tp_pick(-1)
 				else if h.key == TP_TEXT do return false // selecting the words
 				else if tp_is_said(&g.pages[g.front]) { // all of it is there: a click only puts it back
 					if g.pin < 0 do return true
-					g.pin = -1
+					tp_pick(-1)
 				}
-				else if g.pin < 0 do g.pin = h.key
+				else if g.pin < 0 do tp_pick(h.key)
 				else do return true
 			} else {
-				newest := len(g.pages) > 0 && h.key == g.pages[len(g.pages) - 1].key
-				g.pin = newest ? -1 : h.key
+				g.held_at = g_frame_now
+				tp_pick(h.key == g.newest ? -1 : h.key)
 			}
-			g.full_y, g.body_key = 0, 0
-			chat_height_ui_rev_bump()
 			return true
 		}
 	case .Scroll:
 		if !on || abs(ev.dx) > abs(ev.dy) do return false
+		if tp_on_rows(cev.y) {
+			to := clamp(g.rows_y - ev.dy, 0, f32(max(0, g.shown - 1 - g.rows)) * TP_FOOT_H)
+			if to == g.rows_y do return false
+			g.rows_y = to
+			g.held_at = g_frame_now
+			return true
+		}
 		if tp_is_full() && g.full_max > 0 {
 			to := clamp(g.full_y - ev.dy, 0, g.full_max)
 			if to == g.full_y do return false
@@ -2145,6 +2211,8 @@ turn_pages_test_pile :: proc() -> Rect {return g.pile_r}
 turn_pages_test_more :: proc() -> Rect {return g.more_r}
 turn_pages_test_front_h :: proc() -> f32 {return g.h}
 turn_pages_test_front :: proc() -> int {return g.front >= 0 && g.front < len(g.pages) ? g.pages[g.front].key : -1}
+turn_pages_test_rows :: proc() -> []Tp_Hit {return g.hit_n > 1 ? g.hits[1:g.hit_n] : nil} // under the front page, as last drawn
+turn_pages_test_scrolled :: proc() -> f32 {return g.full_y}
 turn_pages_test_proof :: proc() -> f32 {return g.proof_page.h}
 turn_pages_test_answer :: proc() -> Rect {return g.answer_r}
 // The opened steps on screen: how many, and where one of them is (-1: the earlier ones).
