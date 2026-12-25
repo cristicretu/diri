@@ -9334,6 +9334,9 @@ main :: proc() {
 			if os.args[i] == "--render-christmas" && i + 1 < len(os.args) { // christmas_render.odin
 				os.exit(christmas_render_main(os.args[i + 1:]))
 			}
+			if os.args[i] == "--render-voice-rim" && i + 1 < len(os.args) { // composer_voice_rim_render.odin
+				os.exit(voice_rim_render_main(os.args[i + 1:]))
+			}
 			if os.args[i] == "--render-home-send" && i + 1 < len(os.args) { // home_send_render.odin
 				os.exit(home_send_render_main(os.args[i + 1:]))
 			}

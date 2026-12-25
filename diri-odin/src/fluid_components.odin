@@ -609,6 +609,7 @@ draw_ff_multiline_input :: proc(
 	// Iterate only the visible line range instead of all 1,000+ wrapped lines.
 	first_vis := composer_rows_at(&rows, max(0, shown_scroll_y - 2.0))
 	last_vis := min(len(lines), composer_rows_at(&rows, shown_scroll_y + r.h + 2.0) + 2)
+	voice_ink_begin(&g_cvoice.rim, &g_cvoice.dict, field, full) // composer_voice_rim.odin
 	for li in first_vis ..< last_vis {
 		ln := lines[li]
 		ly := r.y + composer_rows_top(&rows, li) - shown_scroll_y
@@ -648,6 +649,7 @@ draw_ff_multiline_input :: proc(
 				end_x += draw_text_centered_y(dl, seg, end_x, line_box, pt, th.text, .Regular)
 			}
 			composer_smooth_line_reveals(dl, q0, field, full, ln.start, ln.end, r.x, pt)
+			voice_ink_line(dl, q0, &g_cvoice.rim, field, full, lines, first_vis, li, r.x, avail_w, pt)
 		} else {
 			// Prefix before IME marked range
 			if ln.start < mark_start {
@@ -773,9 +775,11 @@ draw_ff_input_message :: proc(
 				draw_shadow(dl, box, rad, 3.0, 1.0, Color{0, 0, 0, 0.025})
 			}
 			border := composer_box_border(th, focused, solid_over_blur)
+			if field == &g_app.composer_field do border[3] *= 1 - voice_rim_cover(&g_cvoice.rim)
 			draw_rect(dl, box, composer_box_fill(th, solid_over_blur), rad, border, 1.0)
 		}
 		if field == &g_app.composer_field {
+			voice_rim_draw(dl, &g_cvoice.rim, box, rad, send_r.x + btn_h * 0.5, use_glass ? {} : composer_box_fill(th, solid_over_blur), th) // composer_voice_rim.odin
 			goal_beam_frame(field) // goal_beam.odin: a draft that contains "/goal"
 			goal_beam_draw(dl, box, rad, .Md, th)
 			// Attachments in the text (inline_images.odin): in step with the list, drawn with this theme.
