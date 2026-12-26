@@ -520,7 +520,8 @@ draw_ff_multiline_input :: proc(
 		_ = composer_smooth_scroll_y(field, 0.0, false)
 		line_box := Rect{r.x, r.y, r.w, line_h}
 		caret_local_y := (line_h - caret_h) * 0.5
-		draw_text_centered_y(dl, placeholder, r.x, line_box, pt, th.text_muted, .Regular)
+		composer_dust_draw(dl, field, old, nil) // composer_dust.odin
+		draw_text_centered_y(dl, placeholder, r.x, line_box, pt, composer_dust_hint(field, th.text_muted), .Regular)
 		if focused {
 			composer_smooth_draw_caret(dl, field, r, 0.0, 0.0, caret_local_y, caret_h, caret_col, out_ime_rect, snap_caret)
 		}
@@ -610,6 +611,19 @@ draw_ff_multiline_input :: proc(
 	first_vis := composer_rows_at(&rows, max(0, shown_scroll_y - 2.0))
 	last_vis := min(len(lines), composer_rows_at(&rows, shown_scroll_y + r.h + 2.0) + 2)
 	voice_ink_begin(&g_cvoice.rim, &g_cvoice.dict, field, full) // composer_voice_rim.odin
+	if g_cdust.on && field == &g_app.composer_field { // composer_dust.odin: behind these words
+		cover: [CD_LINES]Cd_Cover
+		cn := 0
+		for li in first_vis ..< min(last_vis, first_vis + CD_LINES) {
+			ln := lines[li]
+			y := r.y + composer_rows_top(&rows, li) - shown_scroll_y
+			b := composer_rows_block(&rows, li)
+			cover[cn] = {y, y + (b != nil ? b.h : line_h), b != nil ? max(f32) : r.x + (ln.end > ln.start ? composer_line_x_at(field, full, ln.start, ln.end, pt) : 0)}
+			cn += 1
+		}
+		composer_dust_draw(dl, field, old, cover[:cn])
+	}
+	ink_q0 := dl.count
 	for li in first_vis ..< last_vis {
 		ln := lines[li]
 		ly := r.y + composer_rows_top(&rows, li) - shown_scroll_y
@@ -685,6 +699,8 @@ draw_ff_multiline_input :: proc(
 			}
 		}
 	}
+
+	composer_dust_note(dl, field, ink_q0, r, shown_scroll_y) // composer_dust.odin: two indices, in case these words are deleted next
 
 	if caret_line_idx >= 0 && caret_line_idx < len(lines) {
 		ln := lines[caret_line_idx]
