@@ -161,14 +161,14 @@ test_text_loss_ninth_file_says_so :: proc(t: ^testing.T) {
 	os.make_directory(dir)
 	defer os.remove_all(dir)
 	sb := strings.builder_make(context.temp_allocator)
-	for i in 0 ..< 9 {
+	for i in 0 ..< COMPOSER_MAX_ATTACHMENTS + 1 {
 		p := fmt.tprintf("%s/%d.txt", dir, i)
 		_ = os.write_entire_file(p, "x")
 		fmt.sbprintf(&sb, "%s%s", i > 0 ? "\n" : "", p)
 	}
 	g_keys.notice = ""
 	testing.expect(t, composer_attach_paths(&g_app, strings.to_string(sb)))
-	testing.expect_value(t, len(g_app.composer_attachments), 8)
+	testing.expect_value(t, len(g_app.composer_attachments), COMPOSER_MAX_ATTACHMENTS)
 	testing.expect_value(t, g_keys.notice, tr(g_app.locale, .Attach_Full))
 }
 

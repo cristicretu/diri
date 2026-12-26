@@ -2666,6 +2666,7 @@ draw_words_code_block :: proc(
 		hdr_lbl = fmt.tprintf("%s · streaming", hdr_lbl)
 	}
 	draw_text_ellipsized(dl, hdr_lbl, r.x + 14, Rect{r.x + 14, r.y, lbl_w, hdr_h}, lbl_w, 11.5, th.text_muted, .Mono)
+	copy_sheen_card(dl, wi, r, 12.0, key, r.y + 5, th) // copy_sheen.odin
 	return copy_btn_r
 }
 
@@ -2834,6 +2835,7 @@ words_layout_or_draw_whole :: proc(
 				draw_ff_button(dl, cbtn, lbl, .Ghost, th, .Compact, hov, false, false)
 				words_record_copy(wi, cbtn, blk.url, mkey)
 				words_record_run(wi, Rect{mx_draw, y + 10.0, mw, box_h - 20.0}, blk.url, 13.0, .Regular)
+				copy_sheen_card(dl, wi, mr, 12.0, mkey, y + 6.0, th) // copy_sheen.odin
 				dl.clip = old
 			}
 			y += box_h + 12.0

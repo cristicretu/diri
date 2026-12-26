@@ -217,8 +217,10 @@ test_models_unknown_id_displays_raw :: proc(t: ^testing.T) {
 	testing.expect_value(t, h.id, "claude-haiku-4-5")
 	testing.expect_value(t, model_spec_by_id("claude-haiku-4").label, "claude-haiku-4")
 
-	// Empty means the default model.
-	testing.expect_value(t, model_spec_by_id("").id, DEFAULT_MODEL_ID)
+	// Empty means the live catalog default model (never a stale hardcoded model like Haiku 4.5).
+	testing.expect_value(t, model_spec_by_id("").id, model_default_id())
+	testing.expect_value(t, model_default_id(), "claude-opus-5-5")
+	testing.expect_value(t, DEFAULT_MODEL_ID, CLAUDE_DEFAULT_MODEL_ID)
 }
 
 @(test)

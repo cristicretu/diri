@@ -1774,7 +1774,7 @@ events_dispatch_to_route :: proc(d: ^Daemon, route: ^Event_Route, ev: ^Normalize
 	trust := events_effective_trust(ev, route)
 	prompt := events_build_prompt(route, ev, trust, context.temp_allocator)
 
-	model_id := len(route.model_id) > 0 ? route.model_id : (len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID)
+	model_id := len(route.model_id) > 0 ? route.model_id : (len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : model_default_id())
 	spec := model_spec_by_id(model_id)
 	req_cwd := route.cwd
 	if len(req_cwd) == 0 && route.group_idx >= 0 && route.group_idx < len(d.state.groups) {

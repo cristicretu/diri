@@ -206,7 +206,7 @@ test_inline_quotes_sent_message :: proc(t: ^testing.T) {
 	append(&m.attachments, "/x/a.png", "/x/notes.md")
 	m.att_refs = att_refs_for(m.text, 2)
 	testing.expect_value(t, m.att_refs, ATT_REFS_V3)
-	testing.expect_value(t, user_msg_ref_mask(&m), u32(3))
+	testing.expect_value(t, user_msg_ref_mask(&m), u128(3))
 	testing.expect_value(t, user_msg_quote_mask(&m), u32(1 << 2 | 1 << 4))
 	disp := user_msg_display_text(&m)
 	testing.expect_value(t, user_bubble_quotes(disp), u32(1 << 2 | 1 << 4))

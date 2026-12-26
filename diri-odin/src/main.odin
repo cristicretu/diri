@@ -465,6 +465,7 @@ App_State :: struct {
 
 	// Composer attachments (drag-drop, ⌘V clipboard images/files, '+' picker)
 	composer_attachments:   [dynamic]string,
+	composer_att_scroll_y:  f32,
 	composer_att_hit:       Composer_Attachment_Hit,
 	composer_voice_hit:     Composer_Voice_Hit,
 	composer_followup_hit:  Composer_Followup_Hit,
@@ -1893,10 +1894,12 @@ browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, ac
 	}
 }
 
+COMPOSER_MAX_ATTACHMENTS :: 100
+
 // `place`: it also goes in the text at the caret (inline_images.odin). A folder's path is kept with a
 // trailing separator ("/" or "\\"): that is how its tile, and the agent, know it is one.
 composer_add_attachment :: proc(app: ^App_State, path: string, place := true) -> bool {
-	if app == nil || len(path) == 0 || len(app.composer_attachments) >= 8 do return false
+	if app == nil || len(path) == 0 || len(app.composer_attachments) >= COMPOSER_MAX_ATTACHMENTS do return false
 	p := strings.trim_space(path)
 	if len(p) == 0 || p == "/" || p == "\\" do return false
 	cp := strings.clone_to_cstring(p, context.temp_allocator)
@@ -1910,6 +1913,7 @@ composer_add_attachment :: proc(app: ^App_State, path: string, place := true) ->
 		if ex == p || att_path_trim(ex) == norm do return false
 	}
 	append(&app.composer_attachments, strings.clone(p))
+	app.composer_att_scroll_y = 1e9 // clamped during draw so newly attached files stay in view
 	if place do _ = composer_inline_insert(app, p)
 	return true
 }
@@ -1918,6 +1922,7 @@ composer_remove_attachment :: proc(app: ^App_State, idx: int) {
 	if app == nil || idx < 0 || idx >= len(app.composer_attachments) do return
 	delete(app.composer_attachments[idx])
 	ordered_remove(&app.composer_attachments, idx)
+	if len(app.composer_attachments) == 0 do app.composer_att_scroll_y = 0
 	composer_inline_sync(app) // its place in the text goes too
 }
 
@@ -1926,6 +1931,7 @@ composer_clear_attachments :: proc(app: ^App_State) {
 	had := len(app.composer_attachments) > 0
 	for p in app.composer_attachments do delete(p)
 	clear(&app.composer_attachments)
+	app.composer_att_scroll_y = 0
 	if app == &g_app || had do composer_inline_reset()
 }
 
@@ -1933,7 +1939,7 @@ composer_clear_attachments :: proc(app: ^App_State) {
 composer_attach_paths :: proc(app: ^App_State, blob: string) -> bool {
 	if len(blob) == 0 do return false
 	added := composer_attach_files_from_blob(app, blob)
-	full := len(app.composer_attachments) >= 8 && added < strings.count(strings.trim_space(blob), "\n") + 1
+	full := len(app.composer_attachments) >= COMPOSER_MAX_ATTACHMENTS && added < strings.count(strings.trim_space(blob), "\n") + 1
 	if full do app_notice(.Attach_Full)
 	return full || added > 0
 }
@@ -2448,6 +2454,26 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 chat_send_cwd :: proc(st: ^Store_Thread, project: string) -> string {
 	if st != nil && len(st.cwd) > 0 && (len(st.host) > 0 || os.is_dir(st.cwd)) do return st.cwd
 	return project
+}
+
+g_send_r: Rect // the send button, for what drives it without a window
+
+send_has_draft :: proc(app: ^App_State) -> bool {
+	return app.composer_field.len > 0 || app.composer_field.marked_len > 0 || len(app.composer_attachments) > 0 || g_paste_chips.n > 0 || g_secret_chips.n > 0
+}
+
+// The round button in the composer: sends, or stops when there is nothing to send.
+send_btn_act :: proc(app: ^App_State, live: ^Store_Thread, comp: Composer_Send, mods: u32) {
+	txt := field_str(&app.composer_field)
+	has_draft := send_has_draft(app)
+	if (has_draft || cgo_away(app) || cgo_has_notes()) && cgo_enter(app, live, comp, (mods & MOD_CMD) != 0 ? Followup_Mode.Steer : .Queue) { // composer_go.odin
+	} else if comp.stop && !has_draft { // Stop also stops tagged agents (group_chat.odin)
+		stop_active_agent(app)
+	} else if len(txt) > 0 || len(app.composer_attachments) > 0 || g_paste_chips.n > 0 || g_secret_chips.n > 0 {
+		mode: Maybe(Followup_Mode)
+		if (mods & MOD_CMD) != 0 do mode = .Steer
+		submit_prompt(app, txt, false, mode)
+	}
 }
 
 submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: bool = false, mode: Maybe(Followup_Mode) = nil) {
@@ -4314,6 +4340,7 @@ app_frame :: proc "c" (
 	turn_open_tick(&g_app)
 	stream_mask_frame_begin(dt) // stream_soft_mask.odin: continuous 120Hz Soft Mask frontier
 	composer_smooth_frame_begin(dt) // composer_smooth.odin: smooth caret glide & blink
+	composer_dust_frame_begin(dt) // composer_dust.odin: one compare unless a deleted draft is coming apart
 	perf_frame_begin(events, event_count)
 	g_app.win_w = width
 	g_app.win_h = height
@@ -4322,6 +4349,7 @@ app_frame :: proc "c" (
 	keys_tick(&g_keys, g_app.locale) // keybindings.odin: ~/.diri-odin/keybindings.json, when it changed
 	keys_frame_begin(events[:event_count], &g_keys) // a menu item's key -> its command's key now
 	caret_frame_begin(events[:event_count]) // caret blink clock (caret_blink.odin)
+	clip_peek_frame_begin(&g_app, g_caret.window_key) // clip_peek.odin: one compare unless the window just got the keys
 	key_guard_filter(events[:event_count]) // ⌘W / Delete meant for another window (key_guard.odin)
 	ss_frame_begin(events[:event_count], width, height) // screensaver.odin: input that wakes it is swallowed here
 	usage_input(&g_app, events[:event_count]) // analytics_usage.odin: nothing without input
@@ -4601,6 +4629,8 @@ app_frame :: proc "c" (
 	mode_btn_r := comp_g.model
 	send_btn_r := cgo_away(&g_app) ? composer_geom(cgo_whole(cgo_box_r(comp_r)), g_app.size_tier, 0).send : comp_g.send // composer_go.odin
 
+	g_send_r = send_btn_r
+
 	lg: Launchpad_Geom
 	if is_home {
 		lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
@@ -4738,6 +4768,12 @@ app_frame :: proc "c" (
 		}
 		if set_g.pane_r.w == 0 && behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) do set_g = compute_settings_geom(&g_app, width, height) // an earlier event opened it
 		haptic_note_event(ev) // haptics.odin: did the finger on the trackpad do this?
+		clip_peek_note_event(&g_app, ev) // clip_peek.odin: typing, or a press elsewhere, puts the copied picture away
+		if taken, launch := sling_event(&g_app, ev); taken { // slingshot.odin: the send button is held
+			if launch && send_has_draft(&g_app) do send_btn_act(&g_app, active_live, comp, g_sling.mods)
+			g_sling.next = {}
+			continue
+		}
 		// What scrolls moves under the pointer: hover, the cursor and a click after it go by where that is.
 		if ev.kind == .Scroll do g_app.mouse_x, g_app.mouse_y = ev.x, ev.y
 		// For what the chat drew: this event, with the pointer where the text under it was drawn.
@@ -5230,9 +5266,9 @@ app_frame :: proc "c" (
 
 		case .Drop_Files:
 			g_app.drag_hover_active = false
-			dropped := make([dynamic]string, 0, 8, context.temp_allocator)
+			dropped := make([dynamic]string, 0, 16, context.temp_allocator)
 			pbuf: [1024]u8
-			for di: i32 = 0; di < 64; di += 1 {
+			for di: i32 = 0; di < 256; di += 1 {
 				pn := diri_os_take_dropped_path(di, raw_data(pbuf[:]), i32(len(pbuf)))
 				if pn <= 0 do break
 				append(&dropped, strings.clone(string(pbuf[:pn]), context.temp_allocator))
@@ -5322,9 +5358,11 @@ app_frame :: proc "c" (
 					}
 				}
 				if scrolled_steps do continue
-				// The draft scrolls within the text rect it was last drawn in, as far as drawing lets it.
+				// Attachment strip scrolls independently when wrapped past COMPOSER_ATT_MAX_ROWS.
 				comp_max_sy := (!active_no_composer) ? composer_max_scroll_y(&g_app.composer_field, g_composer_footer.text_r) : 0.0
-				if !active_no_composer && comp_max_sy > 0.5 && rect_contains(cgo_box_r(comp_r), ev.x, ev.y) {
+				if !active_no_composer && g_app.composer_att_hit.max_scroll_y > 0.5 && rect_contains(g_app.composer_att_hit.strip_r, ev.x, ev.y) {
+					g_app.composer_att_scroll_y = clamp(g_app.composer_att_scroll_y - ev.dy, 0.0, g_app.composer_att_hit.max_scroll_y)
+				} else if !active_no_composer && comp_max_sy > 0.5 && rect_contains(cgo_box_r(comp_r), ev.x, ev.y) {
 					g_app.composer_field.scroll_y = clamp(g_app.composer_field.scroll_y - ev.dy, 0.0, comp_max_sy)
 					g_app.composer_field.stick_bottom = (g_app.composer_field.scroll_y >= comp_max_sy - 2.0)
 				} else if sb_interactive && rect_contains(sg.list_vp_r, ev.x, ev.y) {
@@ -5462,6 +5500,7 @@ app_frame :: proc "c" (
 				continue
 			}
 			if layers_popup_key(&g_app, ev) do continue // layers.odin: the composer's open menu or picker
+			if clip_peek_key(&g_app, ev, !comp.stop && prompt_suggestion_visible(&g_app, active_live)) do continue // clip_peek.odin
 			if project_style_handle_key(&g_app, ev) do continue // project_style.odin
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && !active_no_composer && !is_home && fam_page_escape(&g_app) do continue // family_zoom.odin
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
@@ -5688,11 +5727,7 @@ app_frame :: proc "c" (
 					// First check if macOS clipboard contains an image/screenshot or Finder files!
 					attached_clip := false
 					if g_app.beh.overlay_count == 0 {
-						save_dir := fmt.tprintf("%s/pasted-images", diri_data_dir(context.temp_allocator))
-						if composer_attach_paths(&g_app, clip_files(strings.clone_to_cstring(save_dir, context.temp_allocator))) {
-							attached_clip = true
-							g_app.beh.focused_id = ID_COMPOSER_INPUT
-						}
+						attached_clip = composer_paste_files(&g_app) // composer_paste.odin
 						if !attached_clip && g_app.beh.focused_id != ID_CMD_INPUT && composer_paste_as_file(&g_app, (ev.mods & MOD_SHIFT) != 0) {
 							attached_clip = true
 							g_app.beh.focused_id = ID_COMPOSER_INPUT
@@ -5984,7 +6019,11 @@ app_frame :: proc "c" (
 				}
 				g_app.beh.focused_id = ID_COMPOSER_INPUT
 				mt_used, mt_prev := composer_mentions_before(&g_app.composer_field, ev) // atomic @ tokens (mention_tokens.odin)
-				if !mt_used do field_handle_event(&g_app.composer_field, ev)
+				if !mt_used {
+					composer_dust_arm_key(&g_app.composer_field, ev) // composer_dust.odin
+					field_handle_event(&g_app.composer_field, ev)
+					composer_dust_disarm()
+				}
 				composer_mentions_after(&g_app.composer_field, mt_prev)
 				mention_popup_sync(&g_app.mention_popup, field_str(&g_app.composer_field), field_cursor(&g_app.composer_field))
 			}
@@ -6572,23 +6611,14 @@ app_frame :: proc "c" (
 			} else if !active_no_composer && rect_contains(send_btn_r, ev.x, ev.y) {
 				g_app.beh.active_id = ID_SEND_BTN
 				g_app.send_btn_scale.target = 0.94
-				txt := field_str(&g_app.composer_field)
-				has_draft := len(txt) > 0 || g_app.composer_field.marked_len > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 || g_secret_chips.n > 0
-				if (has_draft || cgo_away(&g_app) || cgo_has_notes()) && cgo_enter(&g_app, active_live, comp, (ev.mods & MOD_CMD) != 0 ? Followup_Mode.Steer : .Queue) { // composer_go.odin
-				} else if comp.stop && !has_draft { // Stop also stops tagged agents (group_chat.odin)
-					stop_active_agent(&g_app)
-				} else if len(txt) > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 || g_secret_chips.n > 0 {
-					mode: Maybe(Followup_Mode)
-					if (ev.mods & MOD_CMD) != 0 do mode = .Steer
-					submit_prompt(&g_app, txt, false, mode)
-				}
+				if !sling_press(&g_app, send_btn_r, ev, {width, height}) do send_btn_act(&g_app, active_live, comp, ev.mods) // slingshot.odin: sends when let go
 			} else if !active_no_composer && cgo_away(&g_app) && rect_contains(comp_g.box, ev.x, ev.y) && !rect_contains(cgo_box_r(comp_r), ev.x, ev.y) {
 				cgo_go(&g_app, {}) // composer_go.odin: back to the end of the chat
 			} else if !active_no_composer && rect_contains(cgo_box_r(comp_r), ev.x, ev.y) {
 				removed_att := false
 				for ai in 0 ..< g_app.composer_att_hit.count {
 					if rect_contains(g_app.composer_att_hit.remove_rects[ai], ev.x, ev.y) {
-						composer_remove_attachment(&g_app, ai)
+						composer_remove_attachment(&g_app, g_app.composer_att_hit.att_indices[ai])
 						removed_att = true
 						break
 					}
@@ -6804,6 +6834,7 @@ app_frame :: proc "c" (
 		}
 	}
 	row_refs_tick(&g_app) // row_refs.odin
+	sling_check(&g_app, {width, height}) // slingshot.odin
 	g_haptic_pointer = false // haptics.odin: what happens outside the events isn't the pointer's
 
 	perf_lap(.Events)
@@ -7053,6 +7084,7 @@ app_frame :: proc "c" (
 	raw_mx, raw_my := g_app.mouse_x, g_app.mouse_y
 	glass_observe_pointer(events[:event_count], raw_mx, raw_my, width, height) // glass_experiment.odin
 	mx, my := layer_mouse(&g_app, .Sheet, raw_mx, raw_my)
+	if sling_pulling() do mx, my = LAYER_AWAY, LAYER_AWAY // nothing under the pull hovers
 	overlay_covered := layer_blocked(&g_app, .Overlays)
 	blocked := layer_blocked(&g_app, .Sheet)
 	sb_layer: Layer = g_app.sidebar_open ? .Sheet : .Sidebar_Peek
@@ -7754,6 +7786,7 @@ app_frame :: proc "c" (
 				ask_below := (ask_ap_h > 0 ? ask_ap_h + 8.0 : 0.0)
 				tp_q0 := dl.count
 				if draw_ask_card(&dl, &g_app, comp_r, ask_below, &th, mx, my, blocked, dt) do anim = true // ask_ui.odin
+				anim |= phone_hand_card_draw(&dl, active_live.id, g_perm_ui.card_hit.card_r.w > 0 || g_ask_ui.hit.card_r.w > 0, &th, dt) // phone_hand.odin
 				turn_pages_pick(active_live.id) // a split drew every chat's
 				turn_pages_draw_flight(&dl, tp_q0, &th) // turn_pages.odin
 				stack := ask_below + ask_dock_pad(&g_app, comp_r.w)
@@ -7906,6 +7939,7 @@ app_frame :: proc "c" (
 	perf_lap(.Sheet)
 	if !canvas_on do anim |= sched_page_draw(&dl, &g_app, sheet, sheet.y + hdr_h, &th, mx, my, blocked, dt, out_ime_rect) // sched_page.odin
 	update_note_toolbar_draw(&dl, &g_app, &th, mx, my, blocked) // update_ready.odin: sidebar hidden
+	anim |= sling_draw(&dl, &th, dt) // slingshot.odin: the send button pulled off its place
 	anim |= home_send_draw(&dl, &th, dt) // home_send.odin: the prompt carried into its conversation
 	xm_air(&dl, &th, dt) // christmas.odin: the snow it takes along
 
@@ -7917,10 +7951,14 @@ app_frame :: proc "c" (
 			anim |= side_chat_draw(&dl, &g_app, active_tid, &th, sc_mx, sc_my, dt, out_ime_rect) // side_chat.odin
 		}
 		comp_pop_anchor := cgo_box_r(comp_r)
-		for l in Layer.Mention ..= Layer.Perm_Menu {
+		for l in Layer.Clip_Peek ..= Layer.Perm_Menu {
 			if l != .Perm_Menu && l != .Family && layer_blocked(&g_app, l) do continue
 			l_mx, l_my := layer_paint(&g_app, l, raw_mx, raw_my)
 			#partial switch l {
+			case .Clip_Peek:
+				peek_top := cgo_away(&g_app) ? comp_pop_anchor.y : min(comp_r.y, active_si >= 0 && !is_home ? chat_vp.y + chat_vp.h + COMPOSER_FLOAT_GAP_SPLIT : comp_stack_top)
+				tab_free := g_clip_peek.phase != .None && clip_peek_tab_free(&g_app, !comp.stop && prompt_suggestion_visible(&g_app, active_live))
+				anim |= clip_peek_draw(&dl, &g_app, comp_pop_anchor, peek_top, tab_free, &th, l_mx, l_my, dt) // clip_peek.odin
 			case .Mention:
 				if g_app.mention_popup.open {
 					_, m_anim := draw_mention_autocomplete_popup(&dl, &g_app.mention_popup, comp_pop_anchor, &th, l_mx, l_my, dt, false)
@@ -8049,10 +8087,14 @@ app_frame :: proc "c" (
 	}
 
 	cursor := Cursor_Kind.Arrow
-	if g_app.resizing_sidebar || seam_hov || g_app.split_vis.resizing_div >= 0 || split_seam_hov >= 0 {
+	if sling_pulling() {
+		cursor = .Pointer
+	} else if g_app.resizing_sidebar || seam_hov || g_app.split_vis.resizing_div >= 0 || split_seam_hov >= 0 {
 		cursor = split_resize_cursor(&g_app.split_vis, g_app.resizing_sidebar || seam_hov, split_seam_hov)
 	} else if sc_cur, on_side := side_chat_cursor(raw_mx, raw_my); on_side && layer_at(&g_app, raw_mx, raw_my) == .Side_Chat {
 		cursor = sc_cur
+	} else if layer_at(&g_app, raw_mx, raw_my) == .Clip_Peek {
+		cursor = .Pointer
 	} else if rename_cursor_at(raw_mx, raw_my) || (!blocked && chat_find_cursor_at(mx, my)) || (!blocked && diff_view_ibeam_at(&g_app, mx, my)) {
 		cursor = .IBeam
 	} else if msg_rail_hov {
@@ -8679,7 +8721,9 @@ app_frame :: proc "c" (
 	}
 	anim |= wave_playing() // wave.odin
 	anim |= goal_beam_take_anim() // goal_beam.odin: the "/goal" beam spins or fades
+	anim |= phone_hand_frame_end(&g_app, dt) // phone_hand.odin
 	anim |= breath_frame_end(g_app.elapsed_sec) // approval_breath.odin: the next breath, at 15 Hz
+	anim |= copy_sheen_frame_end(g_app.elapsed_sec) // copy_sheen.odin: 0.16 s after a copy, then nothing
 	anim |= state_edge_frame_end() // state_edge.odin: a finishing run, or the next step of the working dots
 	if layout_store_tick(&g_app) do diri_os_request_render_after(f64(max(0, LAYOUT_SAVE_INTERVAL - (g_app.elapsed_sec - g_app.layout_store.last_write))) * 1000.0 + 1.0) // debounced layout.json save: one later frame writes it
 	if thread_drafts_tick(&g_app) do diri_os_request_render_after(f64(THREAD_DRAFT_SAVE_SEC) * 1000.0 + 1.0) // thread_drafts.odin: one later frame writes them
@@ -8694,6 +8738,7 @@ app_frame :: proc "c" (
 	// keystroke pulled the sidebar's loaders off their layers and handed them back ~50 ms later, a flash.
 	marks_anim := ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
 	anim |= caret_anim
+	anim |= composer_dust_frame_end() // composer_dust.odin: nor does the dust of a deleted draft
 	anim |= xm_frame_end(is_home, dt) // christmas.odin: nor does snow
 	out_quad_count^ = dl.count
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
@@ -9378,6 +9423,21 @@ main :: proc() {
 		when ODIN_OS == .Darwin {
 			if os.args[i] == "--render-christmas" && i + 1 < len(os.args) { // christmas_render.odin
 				os.exit(christmas_render_main(os.args[i + 1:]))
+			}
+			if os.args[i] == "--render-voice-rim" && i + 1 < len(os.args) { // composer_voice_rim_render.odin
+				os.exit(voice_rim_render_main(os.args[i + 1:]))
+			}
+			if os.args[i] == "--render-clip-peek" && i + 1 < len(os.args) { // clip_peek_render.odin
+				os.exit(clip_peek_render_main(os.args[i + 1:]))
+			}
+			if os.args[i] == "--render-copy-sheen" && i + 1 < len(os.args) { // copy_sheen_render.odin
+				os.exit(copy_sheen_render_main(os.args[i + 1:]))
+			}
+			if os.args[i] == "--render-composer-dust" && i + 1 < len(os.args) { // composer_dust_render.odin
+				os.exit(composer_dust_render_main(os.args[i + 1:]))
+			}
+			if os.args[i] == "--render-phone-hand" && i + 1 < len(os.args) { // phone_hand_render.odin
+				os.exit(phone_hand_render_main(os.args[i + 1:]))
 			}
 			if os.args[i] == "--render-home-send" && i + 1 < len(os.args) { // home_send_render.odin
 				os.exit(home_send_render_main(os.args[i + 1:]))
@@ -10117,4 +10177,30 @@ test_composer_attachment_rejects_root_and_parses_paths :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(app.composer_attachments), 2)
 	testing.expect_value(t, app.composer_attachments[0], "/tmp/") // a folder
 	testing.expect_value(t, app.composer_attachments[1], "/etc/hosts")
+}
+
+@(test)
+test_composer_attachment_allows_up_to_100_files :: proc(t: ^testing.T) {
+	dir := fmt.aprintf("%s/../build/test-homes/att-cap-%d", #directory, os.get_pid())
+	_ = os.make_directory_all(dir)
+	defer {wl_remove_tree(dir); delete(dir)}
+
+	app := new(App_State)
+	defer {
+		composer_clear_attachments(app)
+		delete(app.composer_attachments)
+		free(app)
+	}
+
+	for i in 0 ..< COMPOSER_MAX_ATTACHMENTS {
+		p := fmt.tprintf("%s/f-%03d.txt", dir, i)
+		_ = os.write_entire_file(p, transmute([]u8)string("ok"))
+		testing.expectf(t, composer_add_attachment(app, p, false), "attachment %d should succeed", i + 1)
+	}
+	testing.expect_value(t, len(app.composer_attachments), COMPOSER_MAX_ATTACHMENTS)
+
+	extra := fmt.tprintf("%s/f-over.txt", dir)
+	_ = os.write_entire_file(extra, transmute([]u8)string("no"))
+	testing.expect(t, !composer_add_attachment(app, extra, false), "attachment 101 must be rejected")
+	testing.expect_value(t, len(app.composer_attachments), COMPOSER_MAX_ATTACHMENTS)
 }

@@ -21,7 +21,7 @@ import "core:strings"
 DROP_DEBOUNCE_S :: f32(0.06)
 DROP_FADE_IN_S :: f32(0.12)
 DROP_FADE_OUT_S :: f32(0.10)
-DROP_COMPOSER_MAX :: 8 // composer_add_attachment's limit
+DROP_COMPOSER_MAX :: COMPOSER_MAX_ATTACHMENTS // composer_add_attachment's limit
 DROP_PATHS_MAX :: 32 // paths typed into a terminal or note from one drop
 DROP_MAX_SURFACES :: MAX_SPLIT_PANES * 2 + 2
 

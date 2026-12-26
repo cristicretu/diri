@@ -8,6 +8,7 @@ final class PreviewController: UIViewController, WKNavigationDelegate {
     private let relay: PreviewRelay
     private let servers: [PreviewServer]
     private let gatewayHost: String?
+    private let initialPath: String?
     private var server: PreviewServer
     /// Mac port to the address loaded for it here.
     private var addresses: [Int: String] = [:]
@@ -22,10 +23,11 @@ final class PreviewController: UIViewController, WKNavigationDelegate {
     private let notice = UILabel(Odin.font(15), Odin.Ink.secondary, lines: 0)
     private var watching: [NSKeyValueObservation] = []
 
-    init(client: DiriClient, sessionID: String, servers: [PreviewServer], open server: PreviewServer) {
+    init(client: DiriClient, sessionID: String, servers: [PreviewServer], open server: PreviewServer, initialPath: String? = nil) {
         relay = PreviewRelay(client: client, sessionID: sessionID)
         self.servers = servers
         self.server = server
+        self.initialPath = initialPath
         gatewayHost = client.endpoint.baseURL.host
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
@@ -134,13 +136,14 @@ final class PreviewController: UIViewController, WKNavigationDelegate {
             let cookie = HTTPCookie(properties: [.name: PreviewRelay.cookieName, .value: relay.secret, .domain: host, .path: "/"])
             if let cookie { await web.configuration.websiteDataStore.httpCookieStore.setCookie(cookie) }
         }
-        open(server)
+        open(server, path: initialPath)
     }
 
-    private func open(_ next: PreviewServer) {
+    private func open(_ next: PreviewServer, path: String? = nil) {
         server = next
         address.menu = addressMenu()
-        guard let where_ = addresses[next.port], let url = URL(string: "http://\(where_)/") else {
+        let suffix = path.map { $0.hasPrefix("/") ? $0 : "/\($0)" } ?? "/"
+        guard let where_ = addresses[next.port], let url = URL(string: "http://\(where_)\(suffix)") else {
             say("This preview couldn't start on your \(Device.name).")
             return
         }

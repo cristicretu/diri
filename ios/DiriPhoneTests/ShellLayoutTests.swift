@@ -86,7 +86,7 @@ final class ShellLayoutTests: XCTestCase {
     func testTheReturnKeysDoWhatTheySay() throws {
         let field = ComposerField()
         var sent = 0
-        field.onReturn = { sent += 1 }
+        field.onReturn = { _ in sent += 1 }
         field.text = "first line"
         let keys = try XCTUnwrap(field.keyCommands)
         for flags: UIKeyModifierFlags in [.shift, []] {

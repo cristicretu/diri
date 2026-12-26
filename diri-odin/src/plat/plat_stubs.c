@@ -204,6 +204,10 @@ void diri_os_reveal_in_finder(const char *path) {
 
 // The attachment zoom view's full-size texture (attachment_zoom.odin): the atlas copy stands in.
 bool diri_os_clipboard_set_picture(const char *path) { (void)path; return false; }
+int64_t diri_os_clipboard_change(void) { return -1; }
+bool diri_os_clipboard_peek_begin(void) { return false; }
+void diri_os_clipboard_peek_end(void) {}
+int32_t diri_os_clipboard_peek_tex(float *aspect, float *u0, float *v0, float *u1, float *v1) { (void)aspect; (void)u0; (void)v0; (void)u1; (void)v1; return -1; }
 int32_t diri_os_zoom_image(const char *path, float *w, float *h) { (void)path; (void)w; (void)h; return -1; }
 
 // Animated images (whats_new.odin): Linux and Windows show the first frame.

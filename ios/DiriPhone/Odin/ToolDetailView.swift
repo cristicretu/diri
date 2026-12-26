@@ -4,11 +4,16 @@ import UIKit
 /// Structured detail of one agent step: command, file diff, and output.
 struct ToolDetailView: View {
     let step: ChatMessage.Step
+    var onOpenFile: ((String, Int?) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
 
     private var detail: ChatMessage.Step.Detail { step.detail ?? .init() }
     private var diffLines: [DiffLine] { detail.diff.map(DiffLine.parse) ?? [] }
+    private var outputFiles: [String] {
+        let combined = [detail.output, step.subagent?.report].compactMap(\.self).joined(separator: "\n")
+        return FileLinkParser.extractOutputFiles(from: combined)
+    }
 
     private var copyPayload: String? {
         var parts: [String] = []
@@ -36,6 +41,9 @@ struct ToolDetailView: View {
                     }
                     if let output = detail.output, !output.isEmpty {
                         codeSection(title: "Output", text: output, surface: false)
+                    }
+                    if !outputFiles.isEmpty, let onOpenFile {
+                        outputFilesSection(outputFiles, onOpenFile: onOpenFile)
                     }
                 }
             }
@@ -94,7 +102,23 @@ struct ToolDetailView: View {
 
     private var metaBar: some View {
         HStack(spacing: 10) {
-            if let subject = [detail.filePath, detail.url, detail.pattern].compactMap({ $0 }).first(where: { !$0.isEmpty }) {
+            if let filePath = detail.filePath, !filePath.isEmpty, let onOpenFile {
+                Button {
+                    onOpenFile(filePath, nil)
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(filePath)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(Color(uiColor: Odin.Ink.link))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Image(uiImage: OdinIcon.chevronRight.image(10))
+                            .foregroundStyle(Tokens.Ink.tertiary)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Preview \(filePath)")
+            } else if let subject = [detail.filePath, detail.url, detail.pattern].compactMap({ $0 }).first(where: { !$0.isEmpty }) {
                 Text(subject)
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(Tokens.Ink.secondary)
@@ -118,6 +142,41 @@ struct ToolDetailView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
+        .overlay(alignment: .bottom) { Tokens.Ink.hairline.frame(height: 1) }
+    }
+
+    private func outputFilesSection(_ paths: [String], onOpenFile: @escaping (String, Int?) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Files")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Tokens.Ink.tertiary)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(paths, id: \.self) { path in
+                    Button {
+                        onOpenFile(path, nil)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(uiImage: OdinIcon.file.image(13))
+                                .foregroundStyle(Tokens.Ink.secondary)
+                            Text(path)
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(Color(uiColor: Odin.Ink.link))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                            Image(uiImage: OdinIcon.chevronRight.image(10))
+                                .foregroundStyle(Tokens.Ink.tertiary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(Color(uiColor: Odin.Ink.surface2), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
         .overlay(alignment: .bottom) { Tokens.Ink.hairline.frame(height: 1) }
     }
 
@@ -381,6 +440,10 @@ struct PlanDetailView: View {
                 .overlay(alignment: .leading) {
                     Tokens.Ink.hairline.frame(width: 2)
                 }
+        case let .media(alt, url, _):
+            Text(alt.isEmpty ? (url as NSString).lastPathComponent : alt)
+                .font(Font(Odin.font(13)))
+                .foregroundStyle(Tokens.Ink.secondary)
         case .rule:
             Tokens.Ink.hairline.frame(height: 1).padding(.vertical, 4)
         case let .table(header, rows):

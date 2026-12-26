@@ -182,15 +182,15 @@ test_numbered_files_sent_message :: proc(t: ^testing.T) {
 	got := user_msg_display_text(&m)
 	testing.expect_value(t, got, fmt.tprintf("see %s, %s and %s, not [File 1], [Image 2], [File 9] or [File 02]", tok(.Image, 1), tok(.File, 2), tok(.Image, 3)))
 	testing.expect_value(t, inline_runes_to_text(got), TEXT) // a copy from the chat reads as sent
-	testing.expect_value(t, user_msg_ref_mask(&m), u32(7))
+	testing.expect_value(t, user_msg_ref_mask(&m), u128(7))
 
 	// Older messages are drawn as they were: files stay text and their tiles have no number.
 	m.att_refs = ATT_REFS_V1
 	testing.expect_value(t, user_msg_display_text(&m), fmt.tprintf("see %s, [File 2] and %s, not [File 1], [Image 2], [File 9] or [File 02]", tok(.Image, 1), tok(.Image, 3)))
-	testing.expect_value(t, user_msg_ref_mask(&m), u32(5))
+	testing.expect_value(t, user_msg_ref_mask(&m), u128(5))
 	m.att_refs = 0
 	testing.expect_value(t, user_msg_display_text(&m), TEXT)
-	testing.expect_value(t, user_msg_ref_mask(&m), u32(0))
+	testing.expect_value(t, user_msg_ref_mask(&m), u128(0))
 
 	// Only references: the tiles say it all.
 	only := nf_msg("[Image 1] [File 2]", atts, ATT_REFS_V2)

@@ -28,6 +28,7 @@ Dictation_Phase :: enum {
 Dictation :: struct {
 	phase:       Dictation_Phase,
 	started_at:  f64, // app elapsed seconds when Recording began
+	shown_secs:  f32, // the time last drawn: it holds, as the bars do, while the pill fades out
 	wave:        [DICT_WAVE_BARS]f32,
 	wave_acc:    f32,
 	wave_peak:   f32,
@@ -46,6 +47,7 @@ Dictation :: struct {
 Composer_Voice :: struct {
 	dict:        Dictation,
 	swap:        f32, // 0 = mic shown, 1 = pill shown
+	rim:         Voice_Rim, // the box's edge and the words settling (composer_voice_rim.odin)
 	sim:         bool, // headless probes drive levels/transcripts without the OS bridge
 	mic_r:       Rect, // last-frame rects for tooltips
 	cancel_r:    Rect,
@@ -95,6 +97,7 @@ dict_active :: proc(d: ^Dictation) -> bool {
 dict_begin :: proc(d: ^Dictation, draft: string) {
 	d.phase = .Starting
 	d.started_at = 0
+	d.shown_secs = 0
 	d.err_len = 0
 	d.denied_perm = 0
 	n := min(len(draft), len(d.base))
@@ -186,7 +189,6 @@ dict_finish :: proc(d: ^Dictation) {
 
 dict_settle :: proc(d: ^Dictation) {
 	d.phase = .Idle
-	dict_reset_wave(d)
 }
 
 dict_cancel :: proc(d: ^Dictation, f: ^Text_Field) {
@@ -195,7 +197,6 @@ dict_cancel :: proc(d: ^Dictation, f: ^Text_Field) {
 	}
 	d.phase = .Idle
 	d.denied_perm = 0
-	dict_reset_wave(d)
 }
 
 // ── App glue (OS bridge) ─────────────────────────────────────────────────────
@@ -308,6 +309,7 @@ cvoice_done :: proc(app: ^App_State) {
 			dict_apply_transcript(d, &app.composer_field, string(tbuf[:tn]))
 		}
 	}
+	voice_rim_keep(&g_cvoice.rim)
 	dict_settle(d)
 	voice_stop_stt(&app.voice)
 	app.voice.stt_phase = .Idle
@@ -326,7 +328,7 @@ cvoice_cancel :: proc(app: ^App_State, animate := true) {
 	dict_cancel(d, &app.composer_field)
 	voice_stop_stt(&app.voice)
 	app.voice.stt_phase = .Idle
-	if !animate do g_cvoice.swap = 0
+	if !animate do g_cvoice.swap, g_cvoice.rim = 0, {}
 	app.beh.focused_id = ID_COMPOSER_INPUT
 }
 
@@ -368,6 +370,7 @@ cvoice_tick :: proc(app: ^App_State, dt: f32) -> (animating: bool) {
 				if msg, submit := voice_detect_send_phrase(txt); submit {
 					dict_apply_transcript(d, &app.composer_field, msg)
 					diri_os_stt_stop()
+					g_cvoice.rim = {} // the words are leaving, with the box perhaps
 					dict_settle(d)
 					voice_stop_stt(&app.voice)
 					app.voice.stt_phase = .Idle
@@ -380,6 +383,7 @@ cvoice_tick :: proc(app: ^App_State, dt: f32) -> (animating: bool) {
 		if !listening {
 			if fin || (d.phase == .Recording && en == 0) {
 				// Recognizer ended on its own (final result / time limit): keep the text.
+				voice_rim_keep(&g_cvoice.rim)
 				dict_settle(d)
 				voice_stop_stt(&app.voice)
 				app.voice.stt_phase = .Idle
@@ -421,6 +425,7 @@ cvoice_tick :: proc(app: ^App_State, dt: f32) -> (animating: bool) {
 		animating = true
 	}
 	if d.phase == .Starting || d.phase == .Recording || d.phase == .Transcribing do animating = true
+	if voice_rim_tick(&g_cvoice.rim, d, dt) do animating = true
 
 	// Read-aloud bookkeeping: forget the spoken message once TTS has been quiet for a moment.
 	if g_cvoice.read_mi >= 0 {
@@ -662,7 +667,8 @@ draw_composer_voice :: proc(
 		gap: f32 = 2.0
 		wave_w := f32(DICT_TRACK_BARS) * (bar_w + gap) - gap
 		tbuf: [16]u8
-		ts := dict_format_elapsed(dict_elapsed(d, now), tbuf[:])
+		if d.phase != .Idle do d.shown_secs = dict_elapsed(d, now)
+		ts := dict_format_elapsed(d.shown_secs, tbuf[:])
 		tw := f32(len(ts)) * measure_text("0", 11.5, .Regular)
 		x := right - wave_w - 8.0 - tw - 6.0 - 7.0
 		track_left = x - 4.0

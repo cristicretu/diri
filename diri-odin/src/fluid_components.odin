@@ -406,11 +406,43 @@ composer_wrap_fresh :: proc(txt: string, avail, pt: f32, out: ^[dynamic]Composer
 	}
 }
 
-COMPOSER_ATT_STRIP_H :: f32(46.0)
+COMPOSER_ATT_ITEM_H   :: f32(36.0)
+COMPOSER_ATT_GAP      :: f32(8.0)
+COMPOSER_ATT_TOP_PAD  :: f32(10.0)
+COMPOSER_ATT_STRIP_H  :: COMPOSER_ATT_TOP_PAD + COMPOSER_ATT_ITEM_H // 46.0 (single row)
+COMPOSER_ATT_MAX_ROWS :: 3
+COMPOSER_ATT_MAX_H    :: COMPOSER_ATT_TOP_PAD + f32(COMPOSER_ATT_MAX_ROWS) * COMPOSER_ATT_ITEM_H + f32(COMPOSER_ATT_MAX_ROWS - 1) * COMPOSER_ATT_GAP
 
 Composer_Attachment_Hit :: struct {
-	remove_rects: [8]Rect,
+	remove_rects: [COMPOSER_MAX_ATTACHMENTS]Rect,
+	att_indices:  [COMPOSER_MAX_ATTACHMENTS]int,
 	count:        int,
+	strip_r:      Rect,
+	max_scroll_y: f32,
+}
+
+composer_att_strip_metrics :: proc(attachments: []string, box_w: f32, is_comp: bool = false) -> (visible_h, content_h: f32) {
+	vis_cnt := min(len(attachments), COMPOSER_MAX_ATTACHMENTS)
+	if vis_cnt == 0 do return 0.0, 0.0
+	avail_w := max(44.0, box_w - 28.0)
+	ax: f32 = 0.0
+	rows := 1
+	for ai in 0 ..< vis_cnt {
+		p := attachments[ai]
+		inum := 0
+		if is_comp {
+			if ikey := composer_inline_key_for(p); ikey >= 0 do inum = composer_inline_num(ikey)
+		}
+		pw := min(composer_att_tile_w(p, inum), avail_w)
+		if ax > 0.0 && ax + pw > avail_w {
+			rows += 1
+			ax = 0.0
+		}
+		ax += pw + COMPOSER_ATT_GAP
+	}
+	content_h = f32(rows) * COMPOSER_ATT_ITEM_H + f32(rows - 1) * COMPOSER_ATT_GAP
+	visible_h = min(COMPOSER_ATT_TOP_PAD + content_h, COMPOSER_ATT_MAX_H)
+	return
 }
 
 Composer_Voice_Hit :: struct {
@@ -422,7 +454,14 @@ Composer_Voice_Hit :: struct {
 
 composer_desired_height :: proc(field: ^Text_Field, col_w: f32, is_home: bool, att_count: int = 0) -> f32 {
 	_ = is_home
-	att_h: f32 = att_count > 0 ? COMPOSER_ATT_STRIP_H : 0.0
+	att_h: f32 = 0.0
+	if att_count > 0 {
+		if field == &g_app.composer_field && len(g_app.composer_attachments) > 0 {
+			att_h, _ = composer_att_strip_metrics(g_app.composer_attachments[:], col_w, true)
+		} else {
+			att_h = COMPOSER_ATT_STRIP_H
+		}
+	}
 	if field == &g_app.composer_field {
 		att_h += composer_paste_chips_area_h(col_w) // composer_paste.odin
 		att_h += composer_secrets_area_h(col_w) // composer_secrets.odin
@@ -481,7 +520,8 @@ draw_ff_multiline_input :: proc(
 		_ = composer_smooth_scroll_y(field, 0.0, false)
 		line_box := Rect{r.x, r.y, r.w, line_h}
 		caret_local_y := (line_h - caret_h) * 0.5
-		draw_text_centered_y(dl, placeholder, r.x, line_box, pt, th.text_muted, .Regular)
+		composer_dust_draw(dl, field, old, nil) // composer_dust.odin
+		draw_text_centered_y(dl, placeholder, r.x, line_box, pt, composer_dust_hint(field, th.text_muted), .Regular)
 		if focused {
 			composer_smooth_draw_caret(dl, field, r, 0.0, 0.0, caret_local_y, caret_h, caret_col, out_ime_rect, snap_caret)
 		}
@@ -570,6 +610,20 @@ draw_ff_multiline_input :: proc(
 	// Iterate only the visible line range instead of all 1,000+ wrapped lines.
 	first_vis := composer_rows_at(&rows, max(0, shown_scroll_y - 2.0))
 	last_vis := min(len(lines), composer_rows_at(&rows, shown_scroll_y + r.h + 2.0) + 2)
+	voice_ink_begin(&g_cvoice.rim, &g_cvoice.dict, field, full) // composer_voice_rim.odin
+	if g_cdust.on && field == &g_app.composer_field { // composer_dust.odin: behind these words
+		cover: [CD_LINES]Cd_Cover
+		cn := 0
+		for li in first_vis ..< min(last_vis, first_vis + CD_LINES) {
+			ln := lines[li]
+			y := r.y + composer_rows_top(&rows, li) - shown_scroll_y
+			b := composer_rows_block(&rows, li)
+			cover[cn] = {y, y + (b != nil ? b.h : line_h), b != nil ? max(f32) : r.x + (ln.end > ln.start ? composer_line_x_at(field, full, ln.start, ln.end, pt) : 0)}
+			cn += 1
+		}
+		composer_dust_draw(dl, field, old, cover[:cn])
+	}
+	ink_q0 := dl.count
 	for li in first_vis ..< last_vis {
 		ln := lines[li]
 		ly := r.y + composer_rows_top(&rows, li) - shown_scroll_y
@@ -609,6 +663,7 @@ draw_ff_multiline_input :: proc(
 				end_x += draw_text_centered_y(dl, seg, end_x, line_box, pt, th.text, .Regular)
 			}
 			composer_smooth_line_reveals(dl, q0, field, full, ln.start, ln.end, r.x, pt)
+			voice_ink_line(dl, q0, &g_cvoice.rim, field, full, lines, first_vis, li, r.x, avail_w, pt)
 		} else {
 			// Prefix before IME marked range
 			if ln.start < mark_start {
@@ -644,6 +699,8 @@ draw_ff_multiline_input :: proc(
 			}
 		}
 	}
+
+	composer_dust_note(dl, field, ink_q0, r, shown_scroll_y) // composer_dust.odin: two indices, in case these words are deleted next
 
 	if caret_line_idx >= 0 && caret_line_idx < len(lines) {
 		ln := lines[caret_line_idx]
@@ -734,9 +791,11 @@ draw_ff_input_message :: proc(
 				draw_shadow(dl, box, rad, 3.0, 1.0, Color{0, 0, 0, 0.025})
 			}
 			border := composer_box_border(th, focused, solid_over_blur)
+			if field == &g_app.composer_field do border[3] *= 1 - voice_rim_cover(&g_cvoice.rim)
 			draw_rect(dl, box, composer_box_fill(th, solid_over_blur), rad, border, 1.0)
 		}
 		if field == &g_app.composer_field {
+			voice_rim_draw(dl, &g_cvoice.rim, box, rad, send_r.x + btn_h * 0.5, use_glass ? {} : composer_box_fill(th, solid_over_blur), th) // composer_voice_rim.odin
 			goal_beam_frame(field) // goal_beam.odin: a draft that contains "/goal"
 			goal_beam_draw(dl, box, rad, .Md, th)
 			// Attachments in the text (inline_images.odin): in step with the list, drawn with this theme.
@@ -758,31 +817,55 @@ draw_ff_input_message :: proc(
 		}
 		if out_att_hit != nil do out_att_hit^ = {}
 		if len(attachments) > 0 {
-			ax := box.x + 14.0
-			ay := box.y + 10.0 + att_offset
-			att_offset += COMPOSER_ATT_STRIP_H
-			max_x := box.x + box.w - 14.0
-			vis_cnt := min(len(attachments), 8)
+			strip_x := box.x + 14.0
+			strip_y := box.y + COMPOSER_ATT_TOP_PAD + att_offset
+			avail_w := max(44.0, box.w - 28.0)
+			max_x := strip_x + avail_w
+			vis_cnt := min(len(attachments), COMPOSER_MAX_ATTACHMENTS)
 			is_comp := field == &g_app.composer_field
+			vis_h, content_h := composer_att_strip_metrics(attachments, box.w, is_comp)
+			vp_h := max(COMPOSER_ATT_ITEM_H, vis_h - COMPOSER_ATT_TOP_PAD)
+			max_scroll := max(f32(0.0), content_h - vp_h)
+			att_offset += vis_h
+			scroll_y: f32 = 0.0
+			if is_comp {
+				scroll_y = max_scroll > 0.5 ? clamp(g_app.composer_att_scroll_y, 0.0, max_scroll) : 0.0
+				g_app.composer_att_scroll_y = scroll_y
+			}
+			strip_r := Rect{box.x + 10.0, strip_y - 3.0, max(20.0, box.w - 20.0), vp_h + 6.0}
+			if out_att_hit != nil {
+				out_att_hit.strip_r = strip_r
+				out_att_hit.max_scroll_y = max_scroll
+			}
+			in_strip := max_scroll <= 0.5 || rect_contains(strip_r, mx, my)
 			// Pre-pass: count the placed tiles and pick up strip hover before drawing so
 			// sibling dimming and highlight are in sync on the same frame.
 			placed_n := 0
 			if is_comp {
-				pax := ax
+				pax := strip_x
+				pay := strip_y - scroll_y
 				for ai in 0 ..< vis_cnt {
 					p := attachments[ai]
 					ikey := composer_inline_key_for(p)
 					inum := ikey >= 0 ? composer_inline_num(ikey) : 0
-					pw := composer_att_tile_w(p, inum)
-					if pax + pw > max_x do break
+					pw := min(composer_att_tile_w(p, inum), avail_w)
+					if pax > strip_x && pax + pw > max_x {
+						pax = strip_x
+						pay += COMPOSER_ATT_ITEM_H + COMPOSER_ATT_GAP
+					}
+					pr := Rect{pax, pay, pw, COMPOSER_ATT_ITEM_H}
+					pax += pw + COMPOSER_ATT_GAP
 					if ikey >= 0 {
 						placed_n += 1
-						if !blocked && rect_contains(Rect{pax, ay, pw, 36.0}, mx, my) do g_cinline.hover_key = ikey
+						if !blocked && in_strip && rect_contains(pr, mx, my) do g_cinline.hover_key = ikey
 					}
-					pax += pw + 8.0
 				}
 			}
 			any_linked := is_comp && g_cinline.hover_key >= INLINE_TOK_COMPOSER && placed_n + g_cq.n > 1
+			prev_att_clip := dl.clip
+			if max_scroll > 0.5 do prev_att_clip = clip_push(dl, strip_r)
+			ax := strip_x
+			ay := strip_y - scroll_y
 			for ai in 0 ..< vis_cnt {
 				p := attachments[ai]
 				is_img := attachment_is_image(p)
@@ -790,12 +873,17 @@ draw_ff_input_message :: proc(
 				is_media := is_img || is_vid
 				ikey := is_comp ? composer_inline_key_for(p) : -1
 				inum := ikey >= 0 ? composer_inline_num(ikey) : 0
-				pill_w := composer_att_tile_w(p, inum)
-				if ax + pill_w > max_x do break
-				pr := Rect{ax, ay, pill_w, 36.0}
+				pill_w := min(composer_att_tile_w(p, inum), avail_w)
+				if ax > strip_x && ax + pill_w > max_x {
+					ax = strip_x
+					ay += COMPOSER_ATT_ITEM_H + COMPOSER_ATT_GAP
+				}
+				pr := Rect{ax, ay, pill_w, COMPOSER_ATT_ITEM_H}
+				ax += pill_w + COMPOSER_ATT_GAP
+				if max_scroll > 0.5 && (pr.y + pr.h < strip_r.y || pr.y > strip_r.y + strip_r.h) do continue
 				// One with a place in the text lights up with it: pointer on either one (no vertical shift).
 				linked := ikey >= 0 && ikey == g_cinline.hover_key
-				vid_hov := is_vid && !blocked && rect_contains(pr, mx, my)
+				vid_hov := is_vid && !blocked && in_strip && rect_contains(pr, mx, my)
 				dimmed := any_linked && !linked && ikey >= 0
 				bcol := (linked || vid_hov) ? th.border_strong : th.border
 				draw_rect(dl, pr, th.surfaces[1], 10.0, bcol, 1.0)
@@ -811,7 +899,8 @@ draw_ff_input_message :: proc(
 					iw, ih, u0, v0, u1, v1: f32
 					cp := strings.clone_to_cstring(p, context.temp_allocator)
 					st := diri_os_image_slot(cp, &iw, &ih, &u0, &v0, &u1, &v1)
-					lifted = is_comp && zoom_thumb(dl, ir, p, ZOOM_KEY_COMPOSER | u64(ai), true, 9.0, rem_r, is_vid)
+					lifted = is_comp && clip_peek_tile(p, ir, st != 0) // clip_peek.odin: its picture is on the way here
+					lifted ||= is_comp && zoom_thumb(dl, ir, p, ZOOM_KEY_COMPOSER | u64(ai), true, 9.0, rem_r, is_vid)
 					if lifted {
 						// attachment_zoom.odin: open full-window; its slot stays empty
 					} else if st == 1 {
@@ -837,19 +926,28 @@ draw_ff_input_message :: proc(
 				// Corner index badge matching the inline numeric anchor in the text.
 				if ikey >= 0 && !lifted do inline_draw_thumb_badge(dl, pr, inum, true, dimmed ? 0.65 : 1.0)
 
+				rem_hit := max_scroll > 0.5 ? rect_intersect(rem_r, strip_r) : rem_r
 				if !lifted {
-					rhov := !blocked && rect_contains(rem_r, mx, my)
+					rhov := !blocked && rem_hit.w > 0 && rem_hit.h > 0 && rect_contains(rem_hit, mx, my)
 					if is_media || rhov {
 						rbg := rhov ? th.primary_bg : th.surfaces[3]
 						draw_rect(dl, rem_r, rbg, 8.0, th.border, 1.0)
 					}
 					draw_ui_icon(dl, .X_Close, rem_r.x + 8.0, rem_r.y + 8.0, 9.5, rhov ? th.primary_fg : th.text_muted)
 				}
-				if out_att_hit != nil && out_att_hit.count < len(out_att_hit.remove_rects) {
-					out_att_hit.remove_rects[out_att_hit.count] = rem_r
+				if out_att_hit != nil && rem_hit.w > 0 && rem_hit.h > 0 && out_att_hit.count < len(out_att_hit.remove_rects) {
+					out_att_hit.remove_rects[out_att_hit.count] = rem_hit
+					out_att_hit.att_indices[out_att_hit.count] = ai
 					out_att_hit.count += 1
 				}
-				ax += pill_w + 8.0
+			}
+			if max_scroll > 0.5 {
+				dl.clip = prev_att_clip
+				frac := clamp(vp_h / content_h, 0.16, 1.0)
+				th_h := max(18.0, vp_h * frac)
+				ty := strip_y + (scroll_y / max_scroll) * (vp_h - th_h)
+				sb_col := th.dark ? Color{1, 1, 1, 0.22} : Color{0, 0, 0, 0.18}
+				draw_rect(dl, Rect{box.x + box.w - 7.0, ty, 3.0, th_h}, sb_col, 1.5)
 			}
 		}
 
@@ -887,7 +985,9 @@ draw_ff_input_message :: proc(
 		// across the turn; Esc stops even with a draft), else Send.
 		s_hov := !blocked && rect_contains(send_r, mx, my)
 		sr := rect_scale_center(send_r, send_scale)
-		if is_running && !has_text {
+		if field == &g_app.composer_field && sling_button_away() { // slingshot.odin
+			draw_rect(dl, send_r, th.hover_fill, send_r.h * 0.5)
+		} else if is_running && !has_text {
 			s_bg := s_hov ? mix_rgb(th.text, surface_color(th, level), 0.12, 1.0) : th.text
 			draw_rect(dl, sr, s_bg, sr.h * 0.5)
 			sq: f32 = 9.0
@@ -988,4 +1088,20 @@ test_composer_multiline_wrap_urls_and_newlines :: proc(t: ^testing.T) {
 	_ = field_append_text(&f, "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk", true)
 	h_max := composer_desired_height(&f, 520.0, true)
 	testing.expect_value(t, h_max, composer_box_h(COMPOSER_MAX_TEXT_H, composer_btn_h(g_app.size_tier)) + COMPOSER_META_TOTAL)
+}
+
+@(test)
+test_composer_attachment_strip_wraps_and_caps_height :: proc(t: ^testing.T) {
+	// Single row stays identical to COMPOSER_ATT_STRIP_H (46pt)
+	one := [1]string{"/tmp/a.png"}
+	vh1, ch1 := composer_att_strip_metrics(one[:], 520.0)
+	testing.expect_value(t, vh1, COMPOSER_ATT_STRIP_H)
+	testing.expect_value(t, ch1, COMPOSER_ATT_ITEM_H)
+
+	// Wrapping past 1 row grows visible height; wrapping past 3 rows caps at COMPOSER_ATT_MAX_H
+	many: [30]string
+	for i in 0 ..< len(many) do many[i] = "/tmp/long-attachment-filename.txt"
+	vh_many, ch_many := composer_att_strip_metrics(many[:], 420.0)
+	testing.expect_value(t, vh_many, COMPOSER_ATT_MAX_H)
+	testing.expect(t, ch_many > COMPOSER_ATT_MAX_H, "content height must exceed capped visible height so strip scrolls")
 }

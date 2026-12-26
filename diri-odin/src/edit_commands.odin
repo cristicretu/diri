@@ -212,6 +212,7 @@ snap_restore :: proc(f: ^Text_Field, s: Field_Snap) {
 	f.marked_len = 0
 	f.stick_bottom = (f.cursor == f.len)
 	f.shown_caret = -1 // the view goes to the caret
+	if f == &g_app.composer_field do composer_dust_end() // the words are back (composer_dust.odin)
 }
 
 @(private = "file")
@@ -396,7 +397,9 @@ edit_field_apply :: proc(f: ^Text_Field, cmd: Edit_Cmd, allow_newlines: bool, h:
 		if len(sel) == 0 do return false, false
 		if f == &g_app.composer_field do sel = composer_inline_copy(sel)
 		diri_os_clipboard_set(raw_data(sel), i32(len(sel)))
+		g_cdust.armed = true // composer_dust.odin
 		_ = field_delete_selection(f)
+		composer_dust_disarm()
 		return true, true
 	case .Paste, .Paste_Inline:
 		buf := make([]u8, max(FIELD_CAP, len(f.ext)), context.temp_allocator)
@@ -617,13 +620,6 @@ chat_selection_text :: proc(app: ^App_State) -> string {
 	return chat_selected_text(app) // words_keep.odin
 }
 
-@(private = "file")
-copy_text :: proc(s: string) -> bool {
-	if len(s) == 0 do return false
-	diri_os_clipboard_set(raw_data(s), i32(len(s)))
-	return true
-}
-
 term_select_all :: proc(ts: ^Term_Session) {
 	if ts == nil do return
 	sb_cnt := ts.use_alt ? 0 : len(ts.sb_lines)
@@ -729,7 +725,7 @@ edit_dispatch :: proc(app: ^App_State, cmd: Edit_Cmd, env: Edit_Env) -> (res: Ed
 
 	case .None:
 		// An overlay without a text field (settings, menus) is up: never edit the composer under it.
-		if cmd == .Copy do _ = copy_text(chat_selection_text(app))
+		if cmd == .Copy do _ = chat_copy_selection(app)
 		res.handled = cmd != .Undo && cmd != .Redo
 		return
 	}
@@ -744,21 +740,19 @@ edit_dispatch :: proc(app: ^App_State, cmd: Edit_Cmd, env: Edit_Env) -> (res: Ed
 		case .Copy, .Cut:
 			chat := chat_selection_text(app)
 			if g_edit.owner == .Pointer && len(chat) > 0 {
-				res.handled = copy_text(chat)
+				res.handled = chat_copy_selection(app) // copy_sheen.odin
 				return
 			}
 			if ok, _ := edit_field_apply(f, cmd, allow_nl, h, now); ok {
 				res.handled = true
 			} else {
-				_ = copy_text(chat)
+				_ = chat_copy_selection(app)
 				res.handled = true
 			}
 			return
 		case .Paste:
 			// Finder files and screenshots on the pasteboard become attachments, large text becomes a chip.
-			save_dir := fmt.tprintf("%s/pasted-images", diri_data_dir(context.temp_allocator))
-			if composer_attach_paths(app, clip_files(strings.clone_to_cstring(save_dir, context.temp_allocator))) {
-				app.beh.focused_id = ID_COMPOSER_INPUT
+			if composer_paste_files(app) { // composer_paste.odin
 				res.handled = true
 				return
 			}

@@ -298,6 +298,7 @@ thread_draft_leave :: proc(app: ^App_State, next: Td_Key = {}) {
 	if s.hold || s.bound.len == 0 || td_str(&s.bound) == td_str(&next) do return
 	if app == &g_app {
 		if dict_active(&g_cvoice.dict) do cvoice_done(app) // what was said stays in the chat it was said to
+		g_cvoice.rim = {}
 		msg_edit_cancel(app) // a sent message being edited: its chat's own draft comes back first
 	}
 	was := s.bound

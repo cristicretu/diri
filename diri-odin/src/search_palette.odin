@@ -897,7 +897,8 @@ resume_model_for :: proc(st: ^Store_State, provider: string, prov: Agent_Provide
 	model = st.prefs.default_model
 	if len(model) > 0 && model_spec_by_id(model).provider == prov do return model
 	for m in model_catalog_slice() do if m.provider == prov do return m.id
-	return DEFAULT_MODEL_ID
+	if def := model_cli_default_id(prov); len(def) > 0 do return def
+	return model_default_id()
 }
 
 // Creates a chat thread carrying the session's native id, so the next prompt runs

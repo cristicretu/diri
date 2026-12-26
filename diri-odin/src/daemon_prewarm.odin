@@ -63,7 +63,7 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 	if !thread_id_is_client_proposed(tid) do return
 	model_id := json_obj_str(obj, "model_id", "")
 	if len(model_id) == 0 {
-		model_id = len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID
+		model_id = len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : model_default_id()
 	}
 	spec := model_spec_by_id(model_id)
 	if spec.provider != .Claude do return

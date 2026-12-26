@@ -368,7 +368,7 @@ thread_working :: proc(th: ^Store_Thread) -> bool {
 // Apps: what Enter would do with a message for `spec`, the same rule with what the daemon told them.
 thread_enter_waits :: proc(th: ^Store_Thread, spec: Model_Spec, steer: bool) -> bool {
 	if !thread_working(th) do return false
-	from := model_spec_by_id(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID)
+	from := model_spec_by_id(len(th.model_id) > 0 ? th.model_id : model_default_id())
 	s := spec
 	s.effort = from.effort
 	way := steer_way(from.provider, from.id, len(th.host) > 0)
@@ -665,7 +665,7 @@ live_drop_no_resend :: proc(d: ^Daemon, job: ^Daemon_Job) -> int {
 	if dropped > 0 && tidx >= 0 {
 		th := &d.state.threads[tidx]
 		cid := strings.clone(th.id, context.temp_allocator)
-		mid := strings.clone(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID, context.temp_allocator)
+		mid := strings.clone(len(th.model_id) > 0 ? th.model_id : model_default_id(), context.temp_allocator)
 		for to in senders do group_relay_post(d, to, cid, mid, AGENT_STEER_UNREAD, .Message, agent_only = true)
 		daemon_save_state(d)
 		daemon_broadcast_state(d)

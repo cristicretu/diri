@@ -373,6 +373,10 @@ when NATIVE_PLATFORM {
 		diri_os_clipboard_text_len :: proc() -> i32 ---
 		diri_os_clipboard_get    :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_clipboard_extract_files :: proc(save_dir: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_clipboard_change     :: proc() -> i64 --- // clip_peek.odin; -1 on Linux and Windows
+		diri_os_clipboard_peek_begin :: proc() -> bool ---
+		diri_os_clipboard_peek_end   :: proc() ---
+		diri_os_clipboard_peek_tex   :: proc(aspect, u0, v0, u1, v1: ^f32) -> i32 ---
 		diri_os_take_dropped_path       :: proc(idx: i32, out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_notify_setup            :: proc(request_auth: bool) -> bool ---
 		diri_os_notify_post             :: proc(ident, thread_id, title, body: cstring) ---
@@ -395,6 +399,7 @@ when NATIVE_PLATFORM {
 		diri_os_set_dock_badge          :: proc(count: i32) ---
 		diri_os_app_is_active           :: proc() -> bool ---
 		diri_os_window_is_shown         :: proc() -> bool ---
+		diri_os_window_is_seen          :: proc() -> bool ---
 		diri_os_request_attention       :: proc() ---
 		diri_os_clear_dropped_paths     :: proc() ---
 		diri_os_pick_files              :: proc(out_buf: [^]u8, cap: i32) -> i32 ---

@@ -8,6 +8,7 @@ enum ProsePart: Hashable {
     case quote(AttributedString)
     case code(language: String?, String)
     case table(header: [AttributedString], rows: [[AttributedString]])
+    case media(alt: String, url: String, isVideo: Bool)
     case rule
 
     static func split(_ blocks: [MarkdownBlock]) -> [ProsePart] {
@@ -23,6 +24,7 @@ enum ProsePart: Hashable {
             case let .quote(text): flush(); parts.append(.quote(text))
             case let .code(language, code): flush(); parts.append(.code(language: language, code))
             case let .table(header, rows): flush(); parts.append(.table(header: header, rows: rows))
+            case let .media(alt, url, isVideo): flush(); parts.append(.media(alt: alt, url: url, isVideo: isVideo))
             case .rule: flush(); parts.append(.rule)
             }
         }
@@ -39,6 +41,7 @@ enum ProsePart: Hashable {
         case .code: 2
         case .table: 3
         case .rule: 4
+        case .media: 5
         }
     }
 }
@@ -231,8 +234,11 @@ enum Prose {
     """
 }
 
-/// A read-only text view that draws inline code in a bordered box.
+/// A read-only text view that draws inline code in a bordered box and routes
+/// link taps (local files, localhost previews, web links) back to the chat.
 final class ProseText: UITextView, UITextViewDelegate {
+    var onOpenLink: ((URL) -> Void)?
+
     init() {
         let storage = NSTextStorage(), layout = ChipLayout(), container = NSTextContainer(size: .zero)
         container.widthTracksTextView = true
@@ -248,9 +254,15 @@ final class ProseText: UITextView, UITextViewDelegate {
         textContainer.lineFragmentPadding = 0
         linkTextAttributes = [.foregroundColor: Odin.Ink.link]
         clipsToBounds = false
+        delegate = self
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
+        guard case let .link(url) = textItem.content, let onOpenLink else { return defaultAction }
+        return UIAction { _ in onOpenLink(url) }
+    }
 
     func height(_ width: CGFloat) -> CGFloat { Measure.size(attributedText, width: width).height }
 }
@@ -362,6 +374,7 @@ final class SetPart {
                 min(Odin.pt(200), cells.map { Prose.naturalWidth($0[column]) + 2 }.max() ?? 0)
             }
             rows = cells.map { row in (zip(row, columns).map { Measure.size($0, width: $1).height }.max() ?? 0) + Odin.pt(14) }
+        case .media: text = NSAttributedString()
         case .rule: text = NSAttributedString()
         }
         self.cells = cells
@@ -377,6 +390,7 @@ final class SetPart {
         case .quote: Measure.size(text, width: width - Odin.pt(14)).height
         case .code: Odin.pt(34) + (wrapped && overflows(width) ? wrap(width).height : natural.height) + Odin.pt(26)
         case .table: rows.reduce(0, +)
+        case let .media(alt, _, _): MediaBlockView.height(for: width, hasCaption: !alt.isEmpty)
         case .rule: Odin.pt(13)
         }
         measured = (width, wrapped, height)
@@ -513,6 +527,10 @@ extension ProseText: Sized {}
 
 final class QuoteView: UIView, Sized {
     private let text = ProseText(), bar = UIView()
+    var onOpenLink: ((URL) -> Void)? {
+        get { text.onOpenLink }
+        set { text.onOpenLink = newValue }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -665,6 +683,11 @@ final class TableView: UIView, Sized {
     private var cells: [[ProseText]] = []
     private var lines: [UIView] = []
     private var columns: [CGFloat] = [], rows: [CGFloat] = []
+    var onOpenLink: ((URL) -> Void)? {
+        didSet {
+            for row in cells { for cell in row { cell.onOpenLink = onOpenLink } }
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -691,6 +714,7 @@ final class TableView: UIView, Sized {
         cells = part.cells.map { row in
             row.map { string in
                 let cell = spare.popLast() ?? ProseText()
+                cell.onOpenLink = onOpenLink
                 cell.attributedText = string
                 if cell.superview == nil { scroll.addSubview(cell) }
                 return cell
@@ -750,5 +774,148 @@ final class RuleView: UIView, Sized {
     override func layoutSubviews() {
         super.layoutSubviews()
         line.frame = CGRect(x: 0, y: bounds.midY, width: bounds.width, height: 1)
+    }
+}
+
+/// Inline image, GIF, or video rendered right inside an agent reply. Tapping opens
+/// `FilePreviewController` (full native AVPlayer for videos, zoomable viewer for images).
+final class MediaBlockView: UIView, Sized {
+    var onOpen: ((String, Bool) -> Void)?
+
+    private let frameBox = BorderedView()
+    private let imageView = UIImageView()
+    private let playBadge = UIView()
+    private let playIcon = UIImageView()
+    private let durationLabel = UILabel()
+    private let fallbackLabel = UILabel(Odin.font(12.5), Odin.Ink.muted)
+    private let captionLabel = UILabel(Odin.font(12), Odin.Ink.muted)
+    private var currentKey = ""
+    private var mediaURL = ""
+    private var isVideo = false
+    private var loadTask: Task<Void, Never>?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        frameBox.backgroundColor = Odin.Ink.surface2
+        frameBox.layer.cornerRadius = Odin.pt(12)
+        frameBox.layer.cornerCurve = .continuous
+        frameBox.clipsToBounds = true
+        frameBox.isUserInteractionEnabled = true
+        frameBox.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+
+        imageView.contentMode = .scaleAspectFill
+        imageView.clipsToBounds = true
+
+        playBadge.backgroundColor = UIColor.black.withAlphaComponent(0.58)
+        playBadge.isUserInteractionEnabled = false
+        playIcon.image = UIImage(systemName: "play.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold))
+        playIcon.tintColor = .white
+        playIcon.contentMode = .center
+        playBadge.addSubview(playIcon)
+
+        durationLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 11 * Odin.scale, weight: .medium)
+        durationLabel.textColor = .white
+        durationLabel.backgroundColor = UIColor.black.withAlphaComponent(0.62)
+        durationLabel.textAlignment = .center
+        durationLabel.layer.cornerRadius = Odin.pt(5)
+        durationLabel.clipsToBounds = true
+        durationLabel.isHidden = true
+
+        fallbackLabel.textAlignment = .center
+        fallbackLabel.lineBreakMode = .byTruncatingMiddle
+        fallbackLabel.isHidden = true
+
+        captionLabel.lineBreakMode = .byTruncatingTail
+        captionLabel.isHidden = true
+
+        addSubview(frameBox)
+        for v in [imageView, fallbackLabel, playBadge, durationLabel] as [UIView] { frameBox.addSubview(v) }
+        addSubview(captionLabel)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    static func height(for width: CGFloat, hasCaption: Bool) -> CGFloat {
+        let mediaH = min(Odin.pt(230), max(Odin.pt(150), round(width * 9 / 16)))
+        return mediaH + (hasCaption ? Odin.pt(22) : 0)
+    }
+
+    func height(_ width: CGFloat) -> CGFloat {
+        Self.height(for: width, hasCaption: !captionLabel.isHidden)
+    }
+
+    func configure(alt: String, url: String, isVideo: Bool, sessionID: String, client: DiriClient?) {
+        let key = "\(sessionID)|\(url)|\(isVideo ? "v" : "i")"
+        mediaURL = url
+        self.isVideo = isVideo
+        captionLabel.text = alt
+        captionLabel.isHidden = alt.isEmpty
+        playBadge.isHidden = !isVideo
+        frameBox.isAccessibilityElement = true
+        frameBox.accessibilityTraits = .button
+        frameBox.accessibilityLabel = isVideo ? (alt.isEmpty ? "Play video \((url as NSString).lastPathComponent)" : "Play video \(alt)")
+            : (alt.isEmpty ? "View image \((url as NSString).lastPathComponent)" : alt)
+        frameBox.accessibilityIdentifier = isVideo ? "inline-video" : "inline-image"
+
+        guard key != currentKey else { return }
+        currentKey = key
+        loadTask?.cancel()
+        imageView.image = nil
+        durationLabel.isHidden = true
+        fallbackLabel.text = (url as NSString).lastPathComponent
+        fallbackLabel.isHidden = false
+
+        if let cached = SessionMediaCache.shared.cachedThumb(for: key) {
+            apply(cached)
+            return
+        }
+        loadTask = Task { [weak self] in
+            let thumb = await SessionMediaCache.shared.thumb(client: client, sessionID: sessionID, url: url, isVideo: isVideo)
+            guard let self, self.currentKey == key, !Task.isCancelled else { return }
+            if let thumb { self.apply(thumb) }
+        }
+    }
+
+    private func apply(_ thumb: SessionMediaCache.MediaThumb) {
+        imageView.image = thumb.image
+        imageView.contentMode = isVideo ? .scaleAspectFill : .scaleAspectFit
+        fallbackLabel.isHidden = true
+        if let dur = thumb.duration, dur > 0 {
+            let secs = Int(round(dur))
+            durationLabel.text = String(format: "%d:%02d", secs / 60, secs % 60)
+            durationLabel.isHidden = false
+            setNeedsLayout()
+        }
+    }
+
+    @objc private func tapped() {
+        Haptics.play(.light)
+        onOpen?(mediaURL, isVideo)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let capH: CGFloat = captionLabel.isHidden ? 0 : Odin.pt(22)
+        let boxH = max(0, bounds.height - capH)
+        frameBox.frame = CGRect(x: 0, y: 0, width: bounds.width, height: boxH)
+        imageView.frame = frameBox.bounds
+        let badgeSide = Odin.pt(44)
+        playBadge.frame = CGRect(x: (bounds.width - badgeSide) / 2, y: (boxH - badgeSide) / 2, width: badgeSide, height: badgeSide)
+        playBadge.layer.cornerRadius = badgeSide / 2
+        playIcon.frame = playBadge.bounds.offsetBy(dx: 1.5, dy: 0)
+        if isVideo {
+            fallbackLabel.frame = CGRect(x: 16, y: playBadge.frame.maxY + Odin.pt(8), width: max(0, bounds.width - 32), height: Odin.pt(18))
+        } else {
+            fallbackLabel.frame = frameBox.bounds.insetBy(dx: 16, dy: 8)
+        }
+        if !durationLabel.isHidden {
+            durationLabel.sizeToFit()
+            let w = ceil(durationLabel.bounds.width) + Odin.pt(12)
+            let h = Odin.pt(20)
+            durationLabel.frame = CGRect(x: bounds.width - w - Odin.pt(8), y: boxH - h - Odin.pt(8), width: w, height: h)
+        }
+        if !captionLabel.isHidden {
+            captionLabel.frame = CGRect(x: Odin.pt(2), y: boxH + Odin.pt(4), width: bounds.width - Odin.pt(4), height: Odin.pt(16))
+        }
     }
 }

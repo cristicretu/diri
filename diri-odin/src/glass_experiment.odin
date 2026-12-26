@@ -45,6 +45,7 @@ GLASS_ID_FIND_BAR       :: u32(22)
 GLASS_ID_MRU_SWITCHER   :: u32(23)
 GLASS_ID_SECRET_POPOVER :: u32(24)
 GLASS_ID_CONTEXT_POPOVER :: u32(25)
+GLASS_ID_CLIP_PEEK      :: u32(26)
 
 Glass_Mode :: enum i32 {
 	Off     = 0,
@@ -1016,7 +1017,8 @@ test_image_hover_no_layout_shift :: proc(t: ^testing.T) {
 	defer sync.mutex_unlock(&g_dterm_test_mu)
 	saved_app := new(App_State)
 	saved_app^ = g_app
-	saved_zoom := g_zoom
+	saved_zoom := new(Attachment_Zoom)
+	saved_zoom^ = g_zoom
 	saved_sinline := g_sinline
 	defer {
 		for a in g_app.composer_attachments do delete(a)
@@ -1024,7 +1026,8 @@ test_image_hover_no_layout_shift :: proc(t: ^testing.T) {
 		composer_inline_reset()
 		g_app = saved_app^
 		free(saved_app)
-		g_zoom = saved_zoom
+		g_zoom = saved_zoom^
+		free(saved_zoom)
 		g_sinline = saved_sinline
 	}
 	g_app = {}
@@ -1064,7 +1067,7 @@ test_image_hover_no_layout_shift :: proc(t: ^testing.T) {
 	msg_key := ZOOM_KEY_CHAT | u64(0x100)
 	dl = Draw_List{quads = raw_data(quads), cap = i32(len(quads))}
 	g_zoom.cur_n = 0
-	_ = draw_user_attachments(&dl, atts[:], 700, 200, 500, &th, msg_key, u32(1))
+	_ = draw_user_attachments(&dl, atts[:], 700, 200, 500, &th, msg_key, u128(1))
 	testing.expect_value(t, g_zoom.cur_n, 1)
 	sent_y_idle := g_zoom.cur[0].r.y
 
@@ -1072,7 +1075,7 @@ test_image_hover_no_layout_shift :: proc(t: ^testing.T) {
 	g_sinline.hover_idx = 1
 	dl = Draw_List{quads = raw_data(quads), cap = i32(len(quads))}
 	g_zoom.cur_n = 0
-	_ = draw_user_attachments(&dl, atts[:], 700, 200, 500, &th, msg_key, u32(1))
+	_ = draw_user_attachments(&dl, atts[:], 700, 200, 500, &th, msg_key, u128(1))
 	testing.expect_value(t, g_zoom.cur[0].r.y, sent_y_idle)
 }
 

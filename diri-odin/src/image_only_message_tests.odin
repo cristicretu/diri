@@ -44,8 +44,8 @@ test_image_only_message_text :: proc(t: ^testing.T) {
 		{"[Image 2]", {"/x/a.png"}, 1, false}, // names nothing
 		{"[Image 1]", {"/x/notes.md"}, 1, false}, // not a picture
 		{"[Image 1]", {"/x/a.png"}, 0, false}, // older: drawn as typed
-		{"[Image 12]", many[:], 1, true},
-		{"[Image 13]", many[:], 1, false}, // past the row's last thumbnail
+		{fmt.tprintf("[Image %d]", USER_ATT_MAX), many[:], 1, true},
+		{fmt.tprintf("[Image %d]", USER_ATT_MAX + 1), many[:], 1, false}, // past the row's last thumbnail
 	}
 	for c in cases {
 		m := io_msg(c.text, c.atts, c.refs)

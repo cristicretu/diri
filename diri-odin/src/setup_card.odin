@@ -934,7 +934,7 @@ setup_dispatch_wake :: proc(d: ^Daemon, thread_id, name, kind, slug: string) {
 	if th.archived || th.closed_bg || th.tainted do return
 
 	prompt := setup_wake_prompt(name, kind, slug, context.temp_allocator)
-	mid := len(th.model_id) > 0 ? th.model_id : (len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID)
+	mid := len(th.model_id) > 0 ? th.model_id : (len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : model_default_id())
 	spec := model_spec_by_id(mid)
 	spec.effort = chat_effort(th, spec) // chat_effort.odin
 	cwd := th.cwd

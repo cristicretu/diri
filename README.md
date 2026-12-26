@@ -43,6 +43,8 @@ accounts, in one native app. Free and open source.
 
 [Linux](https://github.com/cristicretu/diri/releases/latest), AppImage or .deb
 
+[NixOS](#build-it), x86_64: `nix run github:cristicretu/diri`
+
 [Windows](https://github.com/cristicretu/diri/releases/latest), setup file
 
 [iPhone beta](https://testflight.apple.com/join/82BeaW5c), iOS 17 or newer
@@ -177,6 +179,7 @@ OpenCode, Pi and Amp. Anything else runs in a terminal.
 ## Build it
 
 - **App:** [`diri-odin/`](diri-odin/), in Odin and Metal. Run `./build.sh` there, `./build_linux.sh` on Linux or `./build_windows.ps1` on Windows.
+- **Nix:** `nix build` builds the app on x86_64 Linux, and `nix develop` has the tools for `./build_linux.sh`. Outside NixOS the window needs [nixGL](https://github.com/nix-community/nixGL) to find the graphics driver.
 - **iPhone app:** [`ios/`](ios/), in Swift. See its [build steps](ios/README.md#build).
 - **Website:** [`website/`](website/). Run `npm run dev` there.
 

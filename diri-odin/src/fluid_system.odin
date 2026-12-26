@@ -828,6 +828,7 @@ field_delete_range :: proc(f: ^Text_Field, lo_in, hi_in: int) -> bool {
 	lo := clamp(lo_in, 0, f.len)
 	hi := clamp(hi_in, 0, f.len)
 	if hi <= lo do return false
+	composer_dust_take(f, lo, hi) // composer_dust.odin: nothing unless a key is deleting in the message box
 	tail := f.len - hi
 	if tail > 0 {
 		b := field_bytes(f)

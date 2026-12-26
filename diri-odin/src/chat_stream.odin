@@ -192,6 +192,7 @@ chat_draw_stream :: proc(
 			if focused do chat_find_note_runs(mi, v.wi, f_run0, f_seg0)
 		}
 		if m.from_user {
+			hand, hand_q0 := phone_hand_for(app, live.id, m.jid), dl.count // phone_hand.odin
 			max_bw := user_bubble_max_w(v.col_w)
 			// Attachments: thumbnails + file chips in a row above the bubble (msg_header.odin)
 			att_h, u_bub_h, lh, used_w := chat_user_block_h(m, v.col_w, v.sm.body_pt)
@@ -215,6 +216,7 @@ chat_draw_stream :: proc(
 				user_bubble_draw_content(dl, br, m.text, u_disp, m.attachments[:], ZOOM_KEY_CHAT | v.zoom << 40 | u64(mi) << 8, tx, br.y + 9, u_wrap, v.sm.body_pt, lh, u_fold, th, v.wi, v.sel, focused ? mi : -1, blocked ? -1e6 : mx, blocked ? -1e6 : my)
 			}
 			if focused && bh > 0 && m.mention.direct do fam_bubble_name(dl, app, m, br, v.col_x, th, mx, my, blocked) // family.odin
+			if hand != nil && !carried do phone_hand_note(app, hand, live.id, hand_q0, br, USER_BUBBLE_R, v.draw_vp)
 			cy += bh + USER_TURN_GAP
 			if focused do msg_actions_user_row(dl, app, live, mi, br, th, mx, my, blocked)
 			cy += setup_cards_draw_after_msg(dl, live, mi, v.col_x + v.inset, cy, v.col_w - v.inset, v.vp, th, mx, my, blocked) // setup_card.odin
@@ -432,6 +434,8 @@ chat_draw_stream :: proc(
 	cgo_k1 = dl.count
 	if focused do turn_pages_draw_proof(dl, app, live, v.col_x + v.inset, v.col_w - v.inset, v.vp, th)
 	if turn_pages_moving() do anim = true
+	if focused do copy_sheen_text(dl, v.wi, live.id, th) // copy_sheen.odin
+	phone_hand_lift(dl, th) // phone_hand.odin: one compare unless something just came from the phone
 	return
 }
 

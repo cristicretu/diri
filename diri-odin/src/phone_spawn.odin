@@ -167,10 +167,22 @@ phone_models :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 				strings.write_string(&q.sb, `,"effort":`)
 				phone_json_str(&q.sb, effort_wire(cur))
 			}
+			if len(m.tiers) > 0 {
+				strings.write_string(&q.sb, `,"tiers":[`)
+				for tier, ti in m.tiers {
+					if ti > 0 do strings.write_byte(&q.sb, ',')
+					strings.write_string(&q.sb, `{"id":`)
+					phone_json_str(&q.sb, tier.id)
+					strings.write_string(&q.sb, `,"name":`)
+					phone_json_str(&q.sb, tier.name)
+					strings.write_byte(&q.sb, '}')
+				}
+				strings.write_byte(&q.sb, ']')
+			}
 			strings.write_byte(&q.sb, '}')
 		}
 		strings.write_string(&q.sb, `],"default":`)
-		phone_json_str(&q.sb, len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID)
+		phone_json_str(&q.sb, len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : model_default_id())
 		strings.write_byte(&q.sb, '}')
 	})
 	if !reached {
@@ -506,14 +518,14 @@ model_for :: proc(d: ^Daemon, q: ^Spawn) -> (Model_Spec, bool) {
 		return m, m.id == q.model
 	}
 	want := q.kind == .Codex ? Agent_Provider.Codex : q.kind == .Gemini ? Agent_Provider.Gemini : Agent_Provider.Claude
-	def := model_spec_by_id(len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID)
+	def := model_spec_by_id(len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : model_default_id())
 	if def.provider == want && len(d.state.prefs.default_model) > 0 do return def, true
 	last, at := "", i64(-1) // else what this agent ran with last
 	for &th in d.state.threads do if th.updated_at > at && len(th.host) == 0 && len(th.model_id) > 0 && model_spec_by_id(th.model_id).provider == want do last, at = th.model_id, th.updated_at
 	if len(last) > 0 do return model_spec_by_id(last), true
 	if def.provider == want do return def, true
 	for m in model_catalog_slice() do if m.provider == want do return m, true
-	if want == .Claude do return model_spec_by_id(DEFAULT_MODEL_ID), true
+	if want == .Claude do return model_spec_by_id(CLAUDE_DEFAULT_MODEL_ID), true
 	return {}, false
 }
 

@@ -142,6 +142,14 @@ composer_paste_text :: proc(app: ^App_State, text: string, force_inline: bool = 
 	return false, field_append_text(&app.composer_field, text, true)
 }
 
+// The files or the picture on the clipboard become attachments. False when it has neither.
+composer_paste_files :: proc(app: ^App_State) -> bool {
+	save_dir := fmt.ctprintf("%s/pasted-images", diri_data_dir(context.temp_allocator))
+	if !composer_attach_paths(app, clip_files(save_dir)) do return false
+	app.beh.focused_id = ID_COMPOSER_INPUT
+	return true
+}
+
 // True when clipboard text was auto-chipped (detected secrets, large paste >= 32 KiB, or larger
 // than field room), or was too long to take at all, which it says. `force_inline` (⌘⇧V / Ctrl+Shift+V)
 // chips only what the field can't hold; false = the caller pastes inline.

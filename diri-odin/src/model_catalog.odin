@@ -918,10 +918,27 @@ model_intern :: proc(id: string) -> string {
 	return s
 }
 
+// Default model ID when neither the caller nor saved prefs chose one:
+// the first pickable model in the live catalog (Claude's flagship model when Claude is
+// installed, e.g. Opus 5.6; otherwise the first installed provider's top model), honoring
+// Settings > Agents default_model if set. Falls back to DEFAULT_MODEL_ID ("claude:default")
+// only when the catalog is empty, so we never fall back to a stale hardcoded model.
+model_default_id :: proc() -> string {
+	cat := model_catalog_slice()
+	if len(cat) > 0 {
+		first := cat[0]
+		if dm := agent_defaults_model(first.provider); len(dm) > 0 {
+			return model_spec_by_id(dm).id
+		}
+		return first.id
+	}
+	return DEFAULT_MODEL_ID
+}
+
 // Spec for any model ID. Known IDs get their reported name; an unknown ID gets a spec whose
-// label is the raw ID (never another model's name). Empty means DEFAULT_MODEL_ID.
+// label is the raw ID (never another model's name). Empty means model_default_id().
 model_spec_by_id :: proc(id_in: string) -> Model_Spec {
-	id := len(id_in) > 0 ? id_in : DEFAULT_MODEL_ID
+	id := len(id_in) > 0 ? id_in : model_default_id()
 	// Existing Cursor / Grok Build ACP threads ("acp:cursor", "acp:cursor/<m>", "acp:grok-build/<m>")
 	// route seamlessly through the native Grok Build provider.
 	if grok_is_legacy_model_id(id) {
@@ -957,14 +974,17 @@ model_spec_by_id :: proc(id_in: string) -> Model_Spec {
 // ── Composer selection (main thread) ────────────────────────────────────────
 
 model_selected_id :: proc() -> string {
-	if g_model_sel_len == 0 do return DEFAULT_MODEL_ID
+	if g_model_sel_len == 0 do return model_default_id()
 	return string(g_model_sel_buf[:g_model_sel_len])
 }
 
 model_select_id :: proc(app: ^App_State, id_in: string) {
-	id := len(id_in) > 0 ? id_in : DEFAULT_MODEL_ID
-	n := min(len(id), len(g_model_sel_buf))
-	copy(g_model_sel_buf[:n], id[:n])
+	if len(id_in) == 0 {
+		g_model_sel_len = 0
+		return
+	}
+	n := min(len(id_in), len(g_model_sel_buf))
+	copy(g_model_sel_buf[:n], id_in[:n])
 	g_model_sel_len = n
 }
 
