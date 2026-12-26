@@ -77,6 +77,8 @@ bool diri_os_browser_get_state(int32_t s, DiriBrowserState *out) { (void)s; (voi
 int32_t diri_os_browser_take_link(char *out, int32_t cap) { (void)out; (void)cap; return 0; }
 void diri_os_focus_take(void) {} // no web page can have the keys
 void diri_os_focus_return(void) {}
+int32_t diri_os_browser_focused_slot(void) { return -1; }
+void diri_os_browser_blur(void) {}
 int32_t diri_os_browser_obscure(int32_t s) { (void)s; return -1; }
 int32_t diri_os_default_browser_name(char *out, int32_t cap) { (void)out; (void)cap; return 0; }
 bool diri_os_browser_read_page(int32_t s) { (void)s; return false; } // no web view: title and address only

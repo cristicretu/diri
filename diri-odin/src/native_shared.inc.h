@@ -165,6 +165,7 @@ bool diri_pacing_drain(double wait_ms, double work_ms, double vsync_ms, double m
 int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool web_focused) {
     if (!(mods & 8)) return 0;
     bool app_global = (key >= DIRI_KEY_1 && key <= DIRI_KEY_9) ||
+                      key == DIRI_KEY_W ||
                       key == DIRI_KEY_LBRACKET || key == DIRI_KEY_RBRACKET ||
                       key == DIRI_KEY_EQUAL || key == DIRI_KEY_MINUS || key == DIRI_KEY_0 ||
                       ch == '+' || ch == '=' || ch == '-' || ch == '_' || ch == '0' ||

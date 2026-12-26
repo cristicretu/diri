@@ -213,6 +213,28 @@ static void browser_slot_release_focus_if_needed(WKWebView *wv) {
     }
 }
 
+int32_t diri_os_browser_focused_slot(void) {
+    NSView *host = diri_os_get_metal_view();
+    if (!host || !host.window) return -1;
+    NSResponder *fr = host.window.firstResponder;
+    if (![fr isKindOfClass:[NSView class]] || fr == host) return -1;
+    NSView *v = (NSView *)fr;
+    for (int32_t i = 0; i < MAX_BROWSER_SESSIONS; i++) {
+        BrowserSlot *bs = &g_browser_slots[i];
+        if (bs->active && bs->web_view && !bs->web_view.hidden && [v isDescendantOf:bs->web_view]) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void diri_os_browser_blur(void) {
+    int32_t slot = diri_os_browser_focused_slot();
+    if (slot >= 0) {
+        browser_slot_release_focus_if_needed(g_browser_slots[slot].web_view);
+    }
+}
+
 static void browser_slot_attach_to_host(BrowserSlot *bs) {
     if (!bs || !bs->web_view) return;
     NSView *host = diri_os_get_metal_view();

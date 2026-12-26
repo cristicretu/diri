@@ -1446,6 +1446,22 @@ select_agent :: proc(app: ^App_State, idx: int) {
 	sidebar_nav_sync(app)
 }
 
+g_browser_focused_slot_hook: proc() -> i32
+g_browser_blur_hook: proc()
+
+browser_focused_native_slot :: proc() -> i32 {
+	if g_browser_focused_slot_hook != nil do return g_browser_focused_slot_hook()
+	return diri_os_browser_focused_slot()
+}
+
+browser_blur_native :: proc() {
+	if g_browser_blur_hook != nil {
+		g_browser_blur_hook()
+		return
+	}
+	diri_os_browser_blur()
+}
+
 focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return
 	sp := &app.splits[si]
@@ -1453,6 +1469,7 @@ focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 	thread_draft_leave(app, split_is_draft(sp, pi) ? td_key_pane(sp.draft_serial[pi]) : td_key_agent(app, sp.panes[pi])) // thread_drafts.odin
 	home_draft_leave(app)
 	if split_is_draft(sp, pi) {
+		browser_blur_native()
 		split_focus_draft(app, si, pi)
 		return
 	}
@@ -1464,6 +1481,10 @@ focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 	sp.focused = pi
 	idx := sp.panes[pi]
 	if idx < 0 || idx >= app.agent_count do return
+	if fslot := browser_focused_native_slot(); fslot >= 0 {
+		bt := app_browser_for_agent(app, idx)
+		if bt == nil || bt.native_slot != fslot do browser_blur_native()
+	}
 	changed := app_set_active(app, idx)
 	app.split_home_draft = 0
 	if prev_si != si do split_spawn_visible_terms(app, si)
@@ -4573,6 +4594,21 @@ app_frame :: proc "c" (
 	sg := g_app.sidebar_open ? compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r) : compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
 
 	sheet := lay.sheet_r
+	active_si := split_active_index(&g_app) // split_panes.odin: also the split whose ⌘D draft is focused
+	if active_si >= 0 && g_app.beh.overlay_count == 0 {
+		if fslot := browser_focused_native_slot(); fslot >= 0 {
+			sp := &g_app.splits[active_si]
+			for pi in 0 ..< sp.pane_count {
+				ai := sp.panes[pi]
+				if ai >= 0 && ai < g_app.agent_count && row_kind(&g_app.agents[ai]) == .Browser {
+					if bt := app_browser_for_agent(&g_app, ai); bt != nil && bt.native_slot == fslot {
+						if pi != sp.focused do focus_split_pane(&g_app, active_si, pi)
+						break
+					}
+				}
+			}
+		}
+	}
 	is_home := g_app.active_agent < 0 || g_app.active_agent >= g_app.agent_count
 	active_is_term := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Terminal
 	active_is_browser := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Browser
@@ -4590,7 +4626,6 @@ app_frame :: proc "c" (
 		mem_pressure_tick(&g_app)
 	}
 	active_no_composer := active_is_term || active_is_browser || active_is_phone || active_is_note || active_is_diff || active_is_plugin
-	active_si := split_active_index(&g_app) // split_panes.odin: also the split whose ⌘D draft is focused
 
 	hdr_cy := toolbar_row_center_y()
 	hdr_h := toolbar_row_height(hdr_cy) // window_chrome.odin: same row the sidebar's Search shares
