@@ -92,6 +92,8 @@ Sched_Run :: struct {
 	gate_exit:    int,  // exit code of the pre-run check (-1 = timeout, -2 = spawn error)
 	gate_timeout: bool, // true when the pre-run check hit its timeout
 	awake_pid:    i32,  // caffeinate holding the Mac awake for this run (memory only)
+	off:          i64,  // seconds east of UTC that `due` was worked out in
+	off_ok:       bool, // false in runs written before the offset was kept
 }
 
 Sched_Gate_Job :: struct {
@@ -129,6 +131,8 @@ Schedule :: struct {
 	created:              i64,
 	last_due:             i64, // newest occurrence already handled (run, skipped or missed)
 	next_due:             i64, // derived
+	due_off:              i64, // seconds east of UTC that last_due was worked out in (sched_zone_base)
+	due_off_at:           i64, // the last_due due_off belongs to; another value = not known yet
 	runs:                 [dynamic]Sched_Run, // oldest first
 	note:                 string, // a quiet line under "Paused", e.g. why an imported schedule waits
 	d1_taken:             bool,   // taken over from Diri 1.0 (diri1_takeover.odin): 1.0 turning it on pauses it here
@@ -150,6 +154,7 @@ Sched_Engine :: struct {
 	finish_check: i64,
 	dirty:        bool,
 	zone:         Sched_Zone,
+	zone_off:     i64, // the zone's offset when the next runs were last worked out
 	// Waking the Mac
 	wake_sock:    string, // "" = never touch the helper (tests)
 	wake_ours:    [dynamic]i64,
@@ -352,6 +357,7 @@ sched_write_run :: proc(sb: ^strings.Builder, r: ^Sched_Run) {
 		fmt.sbprintf(sb, `,"gate_skipped":true,"gate_exit":%d`, r.gate_exit)
 		if r.gate_timeout do strings.write_string(sb, `,"gate_timeout":true`)
 	}
+	if r.off_ok do fmt.sbprintf(sb, `,"off":%d`, r.off)
 	strings.write_byte(sb, '}')
 }
 
@@ -371,6 +377,8 @@ sched_run_from_obj :: proc(o: json.Object) -> Sched_Run {
 		gate_skipped = json_obj_bool(o, "gate_skipped", false),
 		gate_exit    = json_obj_int(o, "gate_exit", 0),
 		gate_timeout = json_obj_bool(o, "gate_timeout", false),
+		off          = json_obj_i64(o, "off", 0),
+		off_ok       = "off" in o,
 	}
 }
 
@@ -406,6 +414,7 @@ sched_write_fields :: proc(sb: ^strings.Builder, s: ^Schedule) {
 	strings.write_string(sb, `,"rule":`)
 	sched_write_rule(sb, s.rule)
 	fmt.sbprintf(sb, `,"paused":%v,"wake_mac":%v,"created":%d,"last_due":%d`, s.paused, s.wake_mac, s.created, s.last_due)
+	if s.last_due > 0 && s.due_off_at == s.last_due do fmt.sbprintf(sb, `,"last_off":%d`, s.due_off)
 	if len(s.gate_script) > 0 {
 		strings.write_string(sb, `,"gate_script":`)
 		json_write_str(sb, s.gate_script)
@@ -445,6 +454,10 @@ sched_from_obj :: proc(o: json.Object) -> Schedule {
 		last_due             = json_obj_i64(o, "last_due", 0),
 		note                 = strings.clone(json_obj_str(o, "note", "")),
 		d1_taken             = json_obj_bool(o, "d1_taken", false),
+	}
+	if "last_off" in o {
+		s.due_off = json_obj_i64(o, "last_off", 0)
+		s.due_off_at = s.last_due
 	}
 	s.effort, _ = effort_parse(json_obj_str(o, "effort", ""))
 	if rv, ok := o["rule"]; ok {
@@ -575,7 +588,10 @@ sched_apply_record :: proc(e: ^Sched_Engine, o: json.Object) {
 		}
 		// A run from before a new one-time date (compaction writes the date first) is not that date's run.
 		old_date := s.rule.kind == .Once && r.due != s.rule.at
-		if r.due > s.last_due && r.why != .Manual && !old_date do s.last_due = r.due
+		if r.due > s.last_due && r.why != .Manual && !old_date {
+			s.last_due = r.due
+			if r.off_ok do s.due_off, s.due_off_at = r.off, r.due
+		}
 		if r.gate_skipped && r.at >= s.last_gate_skipped_at {
 			s.last_gate_skipped_at = r.at
 			s.last_gate_exit = r.gate_exit
@@ -694,8 +710,9 @@ sched_engine_init :: proc(e: ^Sched_Engine, journal_dir: string, wake_sock := SC
 sched_recompute :: proc(e: ^Sched_Engine) {
 	e.next_check = 0
 	now := sched_now(e)
+	e.zone_off = sched_zone_offset(e.zone, now)
 	for &s in e.list {
-		base := s.last_due > 0 ? s.last_due : (s.created > 0 ? s.created : now)
+		base := s.last_due > 0 ? sched_zone_base(e.zone, &s) : (s.created > 0 ? s.created : now)
 		if s.rule.kind == .Once && s.last_due > 0 {
 			s.next_due = 0 // ran (or was missed) already
 		} else if s.rule.kind == .Once {
@@ -706,6 +723,30 @@ sched_recompute :: proc(e: ^Sched_Engine) {
 		if s.paused || s.next_due <= 0 do continue
 		if e.next_check == 0 || s.next_due < e.next_check do e.next_check = s.next_due
 	}
+}
+
+// Where to look for the next run after last_due. A clock time ("every day at 7:30") is that time
+// wherever the Mac is now: after a move west, the 7:30 that ran in the old zone is 6:30 here, and the
+// next run starts from 7:30 here, not from 6:30, so the day doesn't run twice. After a move east it
+// doesn't run late. Intervals keep real time between runs and are not moved.
+sched_zone_base :: proc(z: Sched_Zone, s: ^Schedule) -> i64 {
+	if s.due_off_at != s.last_due {
+		s.due_off, s.due_off_at = sched_zone_offset(z, s.last_due), s.last_due
+		return s.last_due
+	}
+	if s.rule.kind != .Weekly || sched_zone_offset(z, s.last_due) == s.due_off do return s.last_due
+	wall := s.last_due + s.due_off
+	day := sched_floor_div(wall, 86400)
+	return sched_local_to_utc(z, day, int(wall - day * 86400))
+}
+
+// Before anything fires: if the Mac's zone changed since the next runs were worked out, work them out
+// again, so a run set for 7:30 in the old zone doesn't start at 6:30 in the new one.
+sched_zone_check :: proc(e: ^Sched_Engine, now: i64) {
+	when ODIN_OS != .Windows {
+		if e.zone.offset == sched_local_offset do posix.tzset() // the process caches the zone it started in
+	}
+	if sched_zone_offset(e.zone, now) != e.zone_off do sched_recompute(e)
 }
 
 daemon_sched_boot :: proc(d: ^Daemon) {
@@ -719,6 +760,8 @@ sched_new_run :: proc(e: ^Sched_Engine, s: ^Schedule, due, now: i64, state: Sche
 	append(&s.runs, Sched_Run{
 		rid    = fmt.aprintf("r%d-%d", now, e.seq),
 		due    = due,
+		off    = sched_zone_offset(e.zone, due),
+		off_ok = true,
 		at     = now,
 		state  = state,
 		why    = why,
@@ -1110,6 +1153,7 @@ sched_tick :: proc(d: ^Daemon) {
 		sched_check_finished(d, now)
 	}
 	if e.next_check > 0 && now >= e.next_check {
+		sched_zone_check(e, now)
 		for i := 0; i < len(d.schedules.list); i += 1 {
 			s := &d.schedules.list[i]
 			if s.paused || s.next_due <= 0 || s.next_due > now do continue
