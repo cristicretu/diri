@@ -355,6 +355,29 @@ critic_verify_text_action :: proc(
 		rep.observed_delta = strings.clone(obs, allocator)
 		return rep
 	}
+	// Fresh post-vsync frame retry before declaring mismatch on GPU/Metal editors (e.g. Zed GPUI):
+	// prevents stale pre-paste OCR frames from triggering false-negative retries!
+	if info.kind == .Desktop_Window && info.window_id != 0 && g_critic_ocr_override == nil {
+		pre_h := cua_hal_window_frame_hash(info.window_id, 0, 0, 1, 1)
+		deadline := time.tick_now()
+		for int(time.duration_milliseconds(time.tick_since(deadline))) < 110 {
+			time.sleep(20 * time.Millisecond)
+			cur_h := cua_hal_window_frame_hash(info.window_id, 0, 0, 1, 1)
+			if cur_h != 0 && cur_h != pre_h {
+				break
+			}
+		}
+		if obs_fresh, got_f := critic_read_live_text(reg, info, target_node, context.temp_allocator); got_f {
+			ev_f := critic_evaluate_text_landing(expected_text, obs_fresh, is_replace_mode)
+			if ev_f.ok {
+				rep.critic_ok = true
+				rep.observed_delta = strings.clone(obs_fresh, allocator)
+				return rep
+			}
+			obs = obs_fresh
+			ev = ev_f
+		}
+	}
 
 	if auto_fix && is_replace_mode {
 		fixed_attempted := false

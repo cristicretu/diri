@@ -2461,10 +2461,23 @@ function pageStep(step, sel) {
         if (!root) return false;
         const txt = (root.body ? root.body.innerText : root.textContent) || '';
         if (txt.toLowerCase().includes(want)) return true;
-        const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
-        for (const el of all) {
-          if (el.shadowRoot && hasIn(el.shadowRoot)) return true;
-          if (el.tagName === 'IFRAME') { try { if (el.contentDocument && hasIn(el.contentDocument)) return true; } catch {} }
+        // Also match visible enabled accessible names (aria-label / title / placeholder / alt)
+        // so icon-only toolbars (tldraw "Rectangle — R", Figma "Shapes") never burn 6s timeouts!
+        if (root.querySelectorAll) {
+          const labeled = root.querySelectorAll('[aria-label],[title],[placeholder],[alt]');
+          for (const el of labeled) {
+            if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+            const a = ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '') + ' ' + (el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('alt') || '')).toLowerCase();
+            if (a.includes(want)) {
+              const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+              if (!r || (r.width > 0 && r.height > 0)) return true;
+            }
+          }
+          const all = root.querySelectorAll('*');
+          for (const el of all) {
+            if (el.shadowRoot && hasIn(el.shadowRoot)) return true;
+            if (el.tagName === 'IFRAME') { try { if (el.contentDocument && hasIn(el.contentDocument)) return true; } catch {} }
+          }
         }
         return false;
       };
@@ -4145,18 +4158,41 @@ async function doStep(tab, msg, step, trusted, batchState) {
     } else {
       tabCursors.set(tabId, { x: gx1, y: gy1, nx: gx1 / gvw, ny: gy1 / gvh, mode: "arrow", tint: msg.tint || "", who: msg.who || "" });
     }
-    // Only attach CDP debugger for trusted OS/CDP drag when explicitly requested (`trusted: true`
-    // or `via: "cdp"`). Default drags dispatch smooth synthetic PointerEvent + MouseEvent sequences
-    // directly in-page so canvas/board/card drags run ~5-10x faster with ZERO focus steals!
-    if (trusted) {
+    // Auto-learned per-origin canvas/surface capability cache (Layer 1 + Layer 3):
+    // Detects interactive HTML5/WebGL <canvas> targets (>=300x200) and automatically upgrades
+    // drags to trusted CDP pointer sequences with a safe >=160ms duration so Excalidraw,
+    // tldraw, Figma, Miro, and any unseen canvas app work on Try #1 (unless trusted:false).
+    const tabOrigin = (() => { try { return new URL(tab.url || '').origin; } catch { return ''; } })();
+    const canvasHit = await runSafe(tabId, (x, y) => {
+      const el = document.elementFromPoint(x, y);
+      if (!el) return false;
+      const cv = el.tagName === 'CANVAS' ? el : (el.closest && el.closest('canvas')) || null;
+      if (cv) {
+        const r = cv.getBoundingClientRect();
+        return r.width >= 300 && r.height >= 200;
+      }
+      // Also detect full-viewport canvas overlays (e.g. Excalidraw/tldraw pointer capture div above <canvas>)
+      for (const c of document.querySelectorAll('canvas')) {
+        const r = c.getBoundingClientRect();
+        if (r.width >= 300 && r.height >= 200 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return true;
+      }
+      return false;
+    }, [gx0, gy0]);
+    const learnedCanvas = !!(tabOrigin && globalThis.__diriSurfaceProfiles && globalThis.__diriSurfaceProfiles[tabOrigin]?.trustedDrag);
+    const useTrustedDrag = trusted || (step.trusted !== false && (!!canvasHit || learnedCanvas));
+
+    if (useTrustedDrag) {
       const [, dmods] = normalizeKeyAndMods("Enter", step.mods || 0);
       const cdpMods = (dmods & 1 ? 8 : 0) | (dmods & 2 ? 2 : 0) | (dmods & 4 ? 1 : 0) | (dmods & 8 ? 4 : 0);
       await attach(tabId);
       await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
       await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: gx0, y: gy0, modifiers: cdpMods });
       await cdp(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x: gx0, y: gy0, button: "left", buttons: 1, clickCount: 1, modifiers: cdpMods });
-      const steps = 8;
-      const stepMs = Math.max(4, Math.min(18, Math.floor((step.duration_ms || 120) / steps)));
+      // Safe canvas minimum drag duration (>=160ms) prevents WebGL/Excalidraw dropped strokes on Try #1!
+      const rawDur = Number(step.duration_ms || 0);
+      const effDur = canvasHit ? Math.max(rawDur || 180, 160) : (rawDur || 120);
+      const steps = canvasHit ? 10 : 8;
+      const stepMs = Math.max(8, Math.min(22, Math.floor(effDur / steps)));
       for (let i = 1; i <= steps; i++) {
         const t = i / steps;
         const e = t * t * t * (10 + t * (-15 + 6 * t));
@@ -4165,6 +4201,10 @@ async function doStep(tab, msg, step, trusted, batchState) {
       }
       await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x: gx1, y: gy1, button: "left", clickCount: 1, modifiers: cdpMods });
       await pause(tabId, "input", 25);
+      if (tabOrigin && canvasHit) {
+        globalThis.__diriSurfaceProfiles = globalThis.__diriSurfaceProfiles || {};
+        globalThis.__diriSurfaceProfiles[tabOrigin] = Object.assign(globalThis.__diriSurfaceProfiles[tabOrigin] || {}, { trustedDrag: true, minDragMs: 160 });
+      }
       return "";
     }
     const [, dmods] = normalizeKeyAndMods("Enter", step.mods || 0);
@@ -4189,6 +4229,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
     return "";
   }
   const isSheetsUrl = (tab.url || "").includes("docs.google.com/spreadsheets");
+  const isCanvasAppUrl = /figma\.com|excalidraw\.com|tldraw\.com|miro\.com/i.test(tab.url || "");
   const isClipKey = isKey && frameId === 0 && (() => {
     const [kn, km] = normalizeKeyAndMods(step.key || "", step.mods || 0);
     const l = kn.toLowerCase();
@@ -4198,12 +4239,14 @@ async function doStep(tab, msg, step, trusted, batchState) {
   // - clipboard keys (Cmd+C/X/V),
   // - Lexical/Slate/ProseMirror select_text replacements (they ignore untrusted execCommand),
   // - Google Sheets fills/types/keys (Name Box click-focus, cell Input.insertText, Tab/Enter/Escape),
+  // - Interactive WebGL/Canvas apps (Figma, Excalidraw, tldraw, Miro) on double-click / key / type
+  //   unless caller explicitly set `trusted: false`,
   // - Wide <li role="checkbox"> (Lexical/Notion ::before toggle square).
-  const autoTrusted = frameId === 0 && (
+  const autoTrusted = frameId === 0 && step.trusted !== false && (
     isClipKey ||
-    (isFill && (!!step.select_text || isSheetsUrl)) ||
-    (isKey && isSheetsUrl) ||
-    (step.op === "click" && !!(at && (at.leftCheckbox || at.needsTrustedClick)))
+    (isFill && (!!step.select_text || isSheetsUrl || isCanvasAppUrl)) ||
+    (isKey && (isSheetsUrl || isCanvasAppUrl)) ||
+    (step.op === "click" && (!!(at && (at.leftCheckbox || at.needsTrustedClick)) || (isCanvasAppUrl && !!step.double)))
   );
   if ((trusted || autoTrusted) && frameId === 0 && (step.op === "click" || isFill || isKey || step.op === "hover" || step.op === "drag")) {
     await attach(tabId);
