@@ -107,6 +107,10 @@ Cgo :: struct {
 	drag:      bool,
 	grab:      f32,
 	hold_y:    f32,
+	tap:       bool, // the box is at `place` because its words were clicked: a ⇧ click selects from there
+	tap_x:     f32,
+	tap_dy:    f32, // below the unit's top
+	tap_y:     f32, // in the chat, where it was last laid out
 	opened_at: f64, // by a click: a second one selects the word instead
 	hov:       Fluid_Hover, // behind the words a click would answer
 	hov_mx:    f32,
@@ -263,7 +267,7 @@ cgo_go :: proc(app: ^App_State, to: Cgo_Place) {
 	}
 	from_home := g.place.kind == .Home
 	g.fly_from, g.fly_new = from_home ? g.dock_y : g.box.y, true
-	g.place = to
+	g.place, g.tap = to, false
 	g.see, g.settle, g.walk = to.kind != .Home, to.kind == .Home, 0
 	if to.kind == .Line do cgo_hold_still(app) // the chat holds still under the hand
 	thread_draft_bind(app) // thread_drafts.odin: swaps the words
@@ -480,6 +484,12 @@ cgo_mouse_down :: proc(app: ^App_State, x, y: f32) { // on the chat's text, afte
 	g_cgo.press, g_cgo.press_x, g_cgo.press_y = !had, x, y
 }
 
+// Where the click that brought the box here was, in the chat.
+cgo_tapped :: proc() -> (x, y_doc: f32, ok: bool) {
+	g := &g_cgo
+	return g.tap_x, g.tap_y, g.tap && g.place.kind == .Line
+}
+
 // A second click means the word, not the paragraph: the box the first one opened goes back.
 cgo_double :: proc(app: ^App_State) {
 	if g_cgo.opened_at == 0 || app.elapsed_sec - g_cgo.opened_at > 0.6 || !cgo_away(app) || !cgo_box_empty(app) do return
@@ -530,7 +540,10 @@ cgo_mouse_up :: proc(app: ^App_State, live: ^Store_Thread, ev: Event) -> bool {
 				app.beh.focused_id = ID_COMPOSER_INPUT
 				return true
 			}
+			y := ev.y + app.words_wi.scroll_off
+			dy := ev.y - u.y0
 			cgo_go(app, p)
+			g.tap, g.tap_x, g.tap_dy, g.tap_y = true, ev.x, dy, y
 			g.opened_at = app.elapsed_sec
 			return true
 		}
@@ -915,6 +928,17 @@ cgo_room :: proc(tid: string, from, to: int) -> (h: f32) {
 	return
 }
 
+// Runs of message `mi`, laid out closed with its text at `top`: under the room opened in it.
+cgo_runs_down :: proc(runs: []Words_Text_Run, mi: int, top: f32) {
+	for &r in runs {
+		mid := r.r.y + r.r.h * 0.5
+		d: f32
+		for &gp in g_cgo.gaps[:g_cgo.gap_n] do if gp.place.mi == mi && gp.known && mid >= top + gp.cut do d += gp.h.value
+		r.r.y += d
+		r.y_doc += d
+	}
+}
+
 // Message `mi` is out of view, with its text at `y`.
 cgo_skip :: proc(mi: int, y: f32) -> (h: f32) {
 	for &gp in g_cgo.gaps[:g_cgo.gap_n] do if gp.place.mi == mi {
@@ -1084,7 +1108,10 @@ cgo_chat_end :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, q0, k0, k1: i32,
 	}
 	us := cgo_all_units(app)
 	if g.place.kind == .Line {
-		for &u in us do if u.mi == g.place.mi && u.id == g.place.unit do g.lit = {u.y0, u.y1}
+		for &u in us do if u.mi == g.place.mi && u.id == g.place.unit {
+			g.lit = {u.y0, u.y1}
+			g.tap_y = u.y0 + g.tap_dy + app.words_wi.scroll_off
+		}
 	}
 	if k := g.dim.value; k > 0.001 {
 		a := 1 - (1 - CGO_DIM) * min(k, 1)

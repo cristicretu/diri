@@ -780,6 +780,12 @@ test_files_open_by_kind :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(got, "Table") && !strings.contains(got, "# Table"), "the selected text: %q", got)
 	g_fv.scroll.offset = 0
 	fvt_settle(30)
+	// A click, then a ⇧ click, selects the same.
+	fvt_click(r.x + 10, r.y + 4)
+	fvt_click(r.x + r.w - 30, r.y + 200, MOD_SHIFT)
+	fvt_key(.C, MOD_CMD)
+	clip2: [4096]u8
+	testing.expect_value(t, string(clip2[:max(0, diri_os_clipboard_get(raw_data(clip2[:]), len(clip2)))]), got)
 	// ⌘F looks in the source; the button brings the formatted text back.
 	fvt_key(.F, MOD_CMD)
 	testing.expect(t, g_fv.find_open && fv_editing(g_fv.doc), "⌘F shows the source")

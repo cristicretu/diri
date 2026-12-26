@@ -180,6 +180,7 @@ Term_Session :: struct {
 	mouse_drag_outside:   bool,
 	scroll_accum_px:      f32,
 	sel_autoscroll_accum: f32,
+	sel_press:            Term_Sel_Press, // terminal_input.odin
 	selection:            Term_Selection,
 
 	// Tab stops & REP memory

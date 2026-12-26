@@ -4930,8 +4930,7 @@ app_frame :: proc "c" (
 				if dragged_pane_sb do continue
 			}
 			if g_app.words_sel.dragging {
-				g_app.words_sel.fx = ev.x
-				g_app.words_sel.fy = ev.y + scroll_shown(chat_active_scroll(&g_app))
+				words_sel_drag(&g_app.words_sel, &g_app.words_wi, ev.x, ev.y + scroll_shown(chat_active_scroll(&g_app)))
 				continue
 			}
 			if g_app.beh.overlay_count == 0 && active_is_term {
@@ -6881,6 +6880,7 @@ app_frame :: proc "c" (
 				// 3. Single-click drag, double-click word, triple-click full line selection!
 				if !handled_chat {
 					clicks := int(ev.key)
+					if (ev.mods & MOD_SHIFT) != 0 && chat_sel_extend(&g_app, ev.x, ev.y, active_scroll.offset) do continue // words_keep.odin
 					if clicks == 1 do cgo_mouse_down(&g_app, ev.x, ev.y) // composer_go.odin
 					else if clicks == 2 do cgo_double(&g_app)
 					if clicks == 2 {

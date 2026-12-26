@@ -139,11 +139,46 @@ Words_Selection :: struct {
 	dragging: bool,
 	ax, ay:   f32, // Anchor in (screen_x, content_y)
 	fx, fy:   f32, // Focus in (screen_x, content_y)
+	px, py:   f32, // where the pointer went down, in the same space
 }
 
 // A press on the text at (x, y), in a chat scrolled by `scroll_off`.
 words_sel_begin :: proc(s: ^Words_Selection, x, y, scroll_off: f32) {
-	s^ = Words_Selection{active = true, dragging = true, ax = x, ay = y + scroll_off, fx = x, fy = y + scroll_off}
+	s^ = Words_Selection{active = true, dragging = true, ax = x, ay = y + scroll_off, fx = x, fy = y + scroll_off, px = x, py = y + scroll_off}
+}
+
+// ⇧ press at (x, y): what is selected, or the last click, now reaches to there. Past either end the
+// other end stays, so a word picked by double-click is kept whole; inside, the anchor stays. False when
+// there is nothing to extend.
+words_sel_extend :: proc(s: ^Words_Selection, wi: ^Words_Interact, x, y, scroll_off: f32) -> bool {
+	if !s.active do return false
+	before :: proc(wi: ^Words_Interact, ax, ay, bx, by: f32) -> bool {
+		return words_same_row(wi, ay, by) ? ax < bx : ay < by
+	}
+	py := y + scroll_off
+	if x0, y0, x1, y1, ok := words_selection_bounds(s); ok {
+		if before(wi, x, py, x0, y0) do s.ax, s.ay = x1, y1
+		else if before(wi, x1, y1, x, py) do s.ax, s.ay = x0, y0
+	}
+	s.dragging = true
+	s.px, s.py = x, py
+	words_sel_drag(s, wi, x, py)
+	return true
+}
+
+// The pointer holds the far end at (x, y_doc). On the anchor's own line only x counts: a hand a few
+// points higher or lower is still on that line.
+words_sel_drag :: proc(s: ^Words_Selection, wi: ^Words_Interact, x, y_doc: f32) {
+	s.fx, s.fy = x, words_same_row(wi, s.ay, y_doc) ? s.ay : y_doc
+}
+
+// Both heights are within one line of the text drawn last.
+@(private = "file")
+words_same_row :: proc(wi: ^Words_Interact, a, b: f32) -> bool {
+	if wi == nil do return false
+	lo, hi := min(a, b), max(a, b)
+	for &r in wi.runs[:wi.run_count] do if r.y_doc <= lo && hi <= r.y_doc + r.r.h do return true
+	return false
 }
 
 // Text was added above the selection.
@@ -151,12 +186,13 @@ words_sel_shift :: proc(s: ^Words_Selection, dy: f32) {
 	if !s.active && !s.dragging do return
 	s.ay += dy
 	s.fy += dy
+	s.py += dy
 }
 
 // True once the pointer has left the press point, so holding a click still near the edge of the
 // chat selects nothing and scrolls nothing.
 words_sel_pulled :: proc(s: ^Words_Selection) -> bool {
-	return s.dragging && (abs(s.fx - s.ax) > 4.0 || abs(s.fy - s.ay) > 4.0)
+	return s.dragging && (abs(s.fx - s.px) > 4.0 || abs(s.fy - s.py) > 4.0)
 }
 
 // Where a drawn piece of a long text starts (words_segments.odin): the first run it recorded and
