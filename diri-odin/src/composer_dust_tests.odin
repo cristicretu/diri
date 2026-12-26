@@ -3,6 +3,7 @@ package diri
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -87,13 +88,32 @@ Dt :: struct {
 	left:            f32,
 }
 
+// Letters as small as a piece: the dots of "Message..." and of a draft's periods are 2 by 2 points
+// in Windows' font. They are told apart by where in the glyph atlas they are, noted from the box at rest.
+@(private = "file")
+g_dt_dots: [dynamic][4]f32
+
+@(private = "file")
+dt_in_box :: proc(q: Quad) -> bool {
+	r := g_edit.hit_r
+	return q.kind == 1 && q.x >= r.x - 2 && q.x <= r.x + r.w && q.y >= r.y - 14 && q.y <= r.y + r.h + 4
+}
+
+@(private = "file")
+dt_note_dots :: proc() {
+	for q in g_sc.quads[:g_sc.qc] do if dt_in_box(q) && q.w <= 2.01 && q.h <= 2.01 {
+		uv := [4]f32{q.u0, q.v0, q.u1, q.v1}
+		if !slice.contains(g_dt_dots[:], uv) do append(&g_dt_dots, uv)
+	}
+}
+
 @(private = "file")
 dt_look :: proc() -> (d: Dt) {
-	r := g_edit.hit_r
 	d.top, d.bottom, d.left = max(f32), min(f32), max(f32)
 	for q in g_sc.quads[:g_sc.qc] {
-		if q.kind != 1 || q.x < r.x - 2 || q.x > r.x + r.w || q.y < r.y - 14 || q.y > r.y + r.h + 4 do continue
+		if !dt_in_box(q) do continue
 		if q.w <= 2.01 && q.h <= 2.01 {
+			if slice.contains(g_dt_dots[:], [4]f32{q.u0, q.v0, q.u1, q.v1}) do continue // a whole letter
 			d.pieces += 1
 			d.top, d.bottom, d.left = min(d.top, q.y), max(d.bottom, q.y + q.h), min(d.left, q.x)
 		} else {
@@ -121,9 +141,11 @@ dt_draft :: proc(t: ^testing.T, s: string) {
 	f := &g_app.composer_field
 	field_clear(f)
 	sc_settle(2)
+	dt_note_dots()
 	_ = field_append_text(f, s[:len(s) - 1], true)
 	sc_frame(dt_text(s[len(s) - 1:]))
 	sc_settle(30)
+	dt_note_dots()
 	testing.expect_value(t, field_str(f), s)
 	testing.expect(t, !g_cdust.on)
 }
@@ -136,14 +158,6 @@ dt_run_out :: proc(t: ^testing.T, what: string) -> (frames: int) {
 	}
 	testing.expectf(t, frames < 60 && !composer_dust_frame_end(), "%s: over, and no frame asked for (%d)", what, frames)
 	testing.expectf(t, dt_look().pieces == 0, "%s: nothing left", what)
-	if dt_look().pieces != 0 && what == "one line" { // TEMP diag (windows)
-		r := g_edit.hit_r
-		fmt.eprintf("ERROR DIAG box %v len=%d\n", r, g_app.composer_field.len)
-		for q in g_sc.quads[:g_sc.qc] {
-			if q.kind != 1 || q.x < r.x - 2 || q.x > r.x + r.w || q.y < r.y - 14 || q.y > r.y + r.h + 4 do continue
-			if q.w <= 2.01 && q.h <= 2.01 do fmt.eprintf("ERROR DIAG q %.1f,%.1f %.2fx%.2f a=%.2f rgb=%.2f,%.2f,%.2f uv=%.4f,%.4f,%.4f,%.4f\n", q.x - r.x, q.y - r.y, q.w, q.h, q.a, q.r, q.g, q.b, q.u0, q.v0, q.u1, q.v1)
-		}
-	}
 	return
 }
 
@@ -169,6 +183,7 @@ test_composer_dust_on_real_keys :: proc(t: ^testing.T) {
 	fixed, reduce := g_composer_smooth_reduce_fixed, g_composer_smooth_reduce
 	g_composer_smooth_reduce_fixed, g_composer_smooth_reduce = true, false
 	g_composer_dust_tested = true
+	defer {delete(g_dt_dots); g_dt_dots = nil}
 	composer_dust_end()
 	edit_history_reset_all()
 	haptic_test_begin()
