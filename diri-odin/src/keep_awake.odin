@@ -78,11 +78,13 @@ keep_awake_tick :: proc(d: ^Daemon, now_ms: i64) {
 	keep_awake_set(k, keep_awake_want(true, keep_awake_running(d)))
 }
 
-// Chats with a turn in flight, here or on a remote host this Mac drives, and agents working in a
-// terminal. A shell running a build is not an agent.
+// Chats with a turn in flight, here or on a remote host this Mac drives, chats whose turn is over
+// while subagents or commands it started still work (live_turns.odin), and agents working in a
+// terminal. A shell running a build is not an agent, and neither is a dev server the agent left on:
+// a chat where only commands are left doesn't keep the Mac up all night.
 keep_awake_running :: proc(d: ^Daemon) -> int {
 	n := fam_working_agents() // dterm_family.odin
-	for &th in d.state.threads do if th.running do n += 1
+	for &th in d.state.threads do if th.running || (th.background && !th.only_commands) do n += 1
 	return n
 }
 
@@ -260,6 +262,16 @@ test_keep_awake_follows_the_daemons_chats :: proc(t: ^testing.T) {
 	d.state.prefs.keep_awake = true
 	keep_awake_tick(&d, now + 3 * KEEP_AWAKE_LOOK_MS + 2)
 	testing.expect(t, d.keep_awake.held, "turned on mid-run: held at once")
+
+	// The turn is over but a subagent still works: held. Only a dev server left on: let go.
+	d.state.threads[0].running = false
+	d.state.threads[0].background = true
+	keep_awake_tick(&d, now + 5 * KEEP_AWAKE_LOOK_MS) // past the last count's second
+	testing.expect(t, d.keep_awake.held, "background work after the turn holds it")
+	d.state.threads[0].only_commands = true
+	keep_awake_tick(&d, now + 6 * KEEP_AWAKE_LOOK_MS)
+	testing.expect(t, !d.keep_awake.held, "a server left on doesn't")
+	d.state.threads[0].background, d.state.threads[0].only_commands = false, false
 
 	keep_awake_set(&d.keep_awake, false) // the daemon's end
 	testing.expect_value(t, g_ka_fake.live, 0)
