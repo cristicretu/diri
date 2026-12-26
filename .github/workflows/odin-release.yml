@@ -20,6 +20,7 @@ on:
       - "diri-odin/scripts/odin_release_feed.py"
       - "diri-odin/windows/**"
       - "diri-odin/host/**"
+      - "diri-odin/cua/**"
       - "diri-odin/build_linux.sh"
       - "diri-odin/build_windows.ps1"
       - "diri-odin/src/updater_desktop.odin"
@@ -83,6 +84,13 @@ jobs:
           name: odin-host
           path: diri-odin/build/host
           if-no-files-found: error
+      - name: Build static computer-use helpers
+        run: cua/build.sh --release --linux-helpers-only
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: odin-cua-linux
+          path: diri-odin/build/cua-linux
+          if-no-files-found: error
 
   linux:
     name: linux ${{ matrix.arch }}
@@ -113,14 +121,14 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends clang llvm pkg-config libx11-dev libegl-dev libgles-dev \
-            libfreetype-dev libharfbuzz-dev libfontconfig-dev libsqlite3-dev dpkg-dev squashfs-tools imagemagick
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev libsqlite3-dev dpkg-dev squashfs-tools imagemagick python3
           curl -fsSL -o /tmp/odin.tgz "https://github.com/odin-lang/Odin/releases/download/dev-2026-11/${{ matrix.odin }}"
           echo "${{ matrix.odin_sha }}  /tmp/odin.tgz" | sha256sum -c
           sudo mkdir -p /opt/odin && sudo tar xzf /tmp/odin.tgz -C /opt/odin --strip-components=1
           echo /opt/odin >> "$GITHUB_PATH"
       - name: Build
         run: DIRI_VERSION="${{ needs.meta.outputs.version }}" ./build_linux.sh --release
-      - name: Host helpers
+      - name: SSH helpers
         shell: bash
         timeout-minutes: 15
         env:
@@ -133,6 +141,7 @@ jobs:
             sleep 5
           done
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" -n odin-host -D "$INTO"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" -n odin-cua-linux -D build/cua-linux
           cat "$INTO/manifest.tsv"
       - name: Package
         run: SKIP_BUILD=1 scripts/package_linux.sh "${{ needs.meta.outputs.version }}"
@@ -148,8 +157,27 @@ jobs:
           sudo apt-get install -qy "./$deb"
           test "$(readlink -f /usr/bin/diri)" = /usr/lib/diri/diri-odin
           test -f /usr/lib/diri/host/manifest.tsv
-          diri --handoff-caps
           export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/runtime"
+          install -d -m 0700 "$XDG_RUNTIME_DIR"
+          check_cua() {
+            local cua="$1/cua" arch native
+            test -x "$cua/diri-cua" && test -f "$cua/browser-extension/manifest.json" || return 1
+            diff -u <(printf 'linux-amd64\tdiri-cua-linux-amd64\nlinux-arm64\tdiri-cua-linux-arm64\n') \
+              <(cut -f1,4 "$cua/manifest.tsv" | sort)
+            scripts/helper_manifest.sh check "$cua"
+            for arch in amd64 arm64; do
+              test -x "$cua/diri-cua-linux-$arch"
+              file "$cua/diri-cua-linux-$arch" | grep 'statically linked'
+            done
+            native="$cua/diri-cua-linux-$(dpkg --print-architecture)"
+            env -i HOME="$HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" "$native" --version
+            env -i HOME="$HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" "$native" call check_permissions '{}'
+            env -u DISPLAY -u WAYLAND_DISPLAY "$cua/diri-cua" --version
+            env -u DISPLAY -u WAYLAND_DISPLAY "$cua/diri-cua" call check_permissions '{}'
+          }
+          check_cua /usr/lib/diri
+          diri --handoff-caps
           mkdir -p "$RUNNER_TEMP/shots"
           opened() { # name command...: a window appears within 15 s
             local name="$1"; shift
@@ -171,6 +199,7 @@ jobs:
           "$img" --handoff-caps
           copy="$(ls -d "$HOME"/.local/share/diri-odin/appimage/*/)"
           test -x "$copy/diri-odin" && test -f "$copy/host/manifest.tsv" && echo "runs from $copy"
+          check_cua "$copy"
           opened appimage "$img"
           sudo apt-get purge -qy diri
           test ! -e /usr/bin/diri && test ! -e /usr/lib/diri

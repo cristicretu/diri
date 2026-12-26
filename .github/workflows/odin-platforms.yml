@@ -93,6 +93,11 @@ jobs:
             fonts-inter fonts-noto-color-emoji fonts-dejavu-core libglib2.0-bin gsettings-desktop-schemas dconf-gsettings-backend dbus-x11
       - name: Build
         run: ./build_linux.sh --release
+      - name: Check bundled computer-use engine
+        run: |
+          test -f build/linux/cua/browser-extension/manifest.json
+          HOME="$(mktemp -d)" XDG_RUNTIME_DIR="$(mktemp -d)" env -u DISPLAY -u WAYLAND_DISPLAY \
+            build/linux/cua/diri-cua --version
       - name: Perf budgets
         run: python3 scripts/bench/bg_perf.py --bin build/linux/diri-odin --work "$RUNNER_TEMP/bg-perf" --cases startup,long_msgs,giant_reply,typing,idle,memory,vt --assert-budgets --ci
       - name: Run it and take pictures
@@ -104,6 +109,7 @@ jobs:
           path: |
             diri-odin/build/shots/linux
             diri-odin/build/linux/diri-odin
+            diri-odin/build/linux/cua
 
   linux-tests:
     needs: changes
@@ -147,6 +153,11 @@ jobs:
         run: ./build.sh --release
       - name: Unit tests
         run: ./build.sh --test
+      - name: Linux route tests
+        run: |
+          clang -O2 -Wall -Wextra -Werror -Wno-error=unused-function -I"$(odin root)/vendor/stb/src" \
+            tests/linux_routes_test.c -o "$RUNNER_TEMP/linux_routes_test" -lm -lpthread
+          HOME="$(mktemp -d)" "$RUNNER_TEMP/linux_routes_test"
       - name: Smoke test MCP + headless Chrome + Xvfb
         run: |
           ../build/cua/diri-cua --version

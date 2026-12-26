@@ -55,7 +55,11 @@ The rest of this page covers Linux and Windows, which GitHub Actions builds.
 Every package holds the app (`diri-odin`, which is also the daemon and the MCP server), the
 remote host helpers for Linux x86_64 and aarch64 (`host/`), and the licence notices. There is no
 macOS host helper in them: only a Mac can link it, so Linux and Windows copies can't open sessions
-on a Mac over SSH. The Linux packages are built on Ubuntu 22.04 and need glibc 2.35 or newer.
+on a Mac over SSH. Both Linux packages ship the computer-use engine and its browser extension
+in `usr/lib/diri/cua/`, along with static computer-use helpers for Linux x86_64 and aarch64
+SSH hosts. The `.deb` recommends `python3-gi` and `gir1.2-atspi-2.0` for
+accessibility and `tesseract-ocr` for text recognition. The AppImage uses these tools from the
+system. The Linux packages are built on Ubuntu 22.04 and need glibc 2.35 or newer.
 
 `.github/workflows/odin-release.yml` builds them on native runners, installs each one, opens it on
 a virtual display and uninstalls it. Pull requests that touch packaging run it too; their packages
