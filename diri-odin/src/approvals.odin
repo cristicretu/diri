@@ -11,7 +11,7 @@ package diri
 //
 //   mode        Claude (-p, stdio prompts)          Codex                               Gemini (agy)
 //   Full access --permission-mode bypassPermissions approval never, danger-full-access  --dangerously-skip-permissions
-//   Auto        --permission-mode auto              on-request, workspace-write,        = Full access
+//   Auto        --permission-mode auto              on-request, workspace-write,        = Ask first
 //                                                   reviewer guardian_subagent
 //   Ask first   --permission-mode default           approval untrusted, read-only       ACP mode default (asks)
 //   Plan        --permission-mode plan              sandbox read-only                   --mode plan
@@ -23,10 +23,11 @@ package diri
 // escalation (a command outside it, the network, an MCP call) goes to Codex's own reviewer
 // (approvalsReviewer "guardian_subagent", the name every Codex with a reviewer accepts; 0.172 calls it
 // auto_review). What the reviewer blocks lands on the approval card (codex_server.odin). agy's ACP
-// "auto" is account-dependent (without it the agent falls back to asking), so for Gemini Auto runs as
-// Full access, and the control says so. Remote `codex exec` / `agy -p` cannot stop mid-turn, so Ask
-// runs read-only there; remote Codex Auto gets the reviewer through `-c` keys an older CLI ignores
-// (it then stays in workspace-write), where `--approve-for-me` would make it refuse to start.
+// "auto" is account-dependent, and Grok Build / ACP agents have no classifier or reviewer, so for
+// those agents Auto falls back safely to Ask first (never Full access), and the control says so.
+// Remote `codex exec` / `agy -p` cannot stop mid-turn, so Ask runs read-only there; remote Codex Auto
+// gets the reviewer through `-c` keys an older CLI ignores (it then stays in workspace-write), where
+// `--approve-for-me` would make it refuse to start.
 //
 // Claude asks every permission question as a can_use_tool control request (ask_user.odin). Tools
 // other than AskUserQuestion / ExitPlanMode land here: a saved "always" rule for the project allows
@@ -102,16 +103,18 @@ perm_mode_description :: proc(m: Perm_Mode) -> string {
 
 // Does the agent honour this mode as named? (See the table above.)
 perm_mode_supported :: proc(p: Agent_Provider, m: Perm_Mode) -> bool {
-	if m == .Ask do return p == .Claude || p == .Gemini || p == .Codex || p == .Grok // Gemini & Grok Build ask over ACP, Codex over app-server
+	if m == .Ask do return p == .Claude || p == .Gemini || p == .Codex || p == .Grok || p == .Acp // Gemini, Grok Build & ACP ask over ACP, Codex over app-server
 	if m == .Auto do return p == .Claude || p == .Codex // Codex: its reviewer (see the table above)
 	return true
 }
 
-// The mode the agent really runs in: Auto without a classifier or reviewer is Full access,
-// unsupported Ask falls back to read-only.
+// The mode the agent really runs in: Auto without a classifier or reviewer falls back to Ask first
+// (or Plan when Ask is unsupported), never Full access. Other unsupported modes fall back to Plan.
 perm_mode_effective :: proc(p: Agent_Provider, m: Perm_Mode) -> Perm_Mode {
 	mm := m == .Unset ? PERM_MODE_DEFAULT : m
-	if mm == .Auto && !perm_mode_supported(p, .Auto) do return .Full
+	if mm == .Auto && !perm_mode_supported(p, .Auto) {
+		return perm_mode_supported(p, .Ask) ? .Ask : .Plan
+	}
 	if !perm_mode_supported(p, mm) do return .Plan
 	return mm
 }
@@ -131,7 +134,7 @@ perm_mode_fallback_note :: proc(p: Agent_Provider) -> string {
 // The menu's second line for mode `m` with this agent.
 perm_mode_menu_note :: proc(p: Agent_Provider, m: Perm_Mode) -> string {
 	if perm_mode_supported(p, m) do return perm_mode_description(m)
-	if m == .Auto do return "Same as Full access with this agent"
+	if m == .Auto do return perm_mode_supported(p, .Ask) ? "Runs as Ask first with this agent" : "Runs as Plan with this agent"
 	return perm_mode_fallback_note(p)
 }
 
@@ -171,9 +174,9 @@ perm_mode_args :: proc(p: Agent_Provider, m: Perm_Mode) -> []string {
 		}
 	case .Gemini:
 		switch perm_mode_effective(p, m) {
-		case .Unset, .Ask, .Plan: return PM_AGY_PLAN[:]
-		case .Auto_Edit:          return PM_AGY_EDIT[:]
-		case .Full, .Auto:        return PM_AGY_FULL[:]
+		case .Unset, .Ask, .Plan, .Auto: return PM_AGY_PLAN[:]
+		case .Auto_Edit:                 return PM_AGY_EDIT[:]
+		case .Full:                      return PM_AGY_FULL[:]
 		}
 	case .Grok: // handled by grok_acp_argv (local ACP) and grok_remote_argv (remote CLI)
 	case .Acp: // no CLI flags: ACP agents ask over the protocol (acp_driver.odin)
