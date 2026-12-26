@@ -2177,7 +2177,19 @@ dv_draw_filter :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, x: f32, band: 
 }
 
 // Routes one event to the Changes pane when it is visible and owns it. Returns true if consumed.
-diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
+diff_view_event :: proc(app: ^App_State, ev: Event) -> (consumed: bool) {
+	defer if consumed {
+		#partial switch ev.kind {
+		case .Mouse_Down:
+			app.mouse_x, app.mouse_y = ev.x, ev.y
+			app.mouse_down = true
+		case .Mouse_Move:
+			app.mouse_x, app.mouse_y = ev.x, ev.y
+		case .Mouse_Up:
+			app.mouse_x, app.mouse_y = ev.x, ev.y
+			app.mouse_down = false
+		}
+	}
 	v := &g_dv
 	if app.beh.overlay_count > 0 do return false
 	di := diff_agent_idx(app)
@@ -2368,7 +2380,6 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 				diff_view_sel_rows(v)
 				v.sel.dragging = true
 				v.plus_drag = true
-				app.mouse_down = true // the press stops here, before the app would note it
 			}
 			return true
 		}
@@ -2435,7 +2446,6 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 					v.sel.anchor_col, v.sel.head_col = i32(c0), i32(c1)
 				}
 			}
-			if v.sel.dragging do app.mouse_down = true // the press stops here, before the app would note it
 			if v.editing do dv_cancel_comment(v)
 			diff_view_sel_rows(v)
 		} else {
@@ -2476,7 +2486,6 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 		if s.dragging && s.text && s.anchor == s.head && s.side == s.head_side && s.anchor_col == s.head_col {
 			s.text = false // a click without a drag picks the line
 		}
-		if s.dragging do app.mouse_down = false // and so does the release
 		s.dragging = false
 		if v.plus_drag {
 			v.plus_drag = false
