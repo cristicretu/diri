@@ -117,6 +117,14 @@ thread_draft_has :: proc(app: ^App_State, idx: int) -> bool {
 	return k.len > 0 && td_find(&app.thread_drafts, td_str(&k)) >= 0
 }
 
+// Files waiting in the message box of row `idx`, which is not on screen.
+thread_draft_attached :: proc(app: ^App_State, idx: int) -> int {
+	k := td_key_agent(app, idx)
+	if k.len == 0 do return 0
+	i := td_find(&app.thread_drafts, td_str(&k))
+	return i >= 0 ? len(app.thread_drafts.d[i].body.atts) : 0
+}
+
 @(private = "file")
 td_free :: proc(e: ^Thread_Draft) {
 	delete(e.key, td_alloc())

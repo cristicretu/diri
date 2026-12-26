@@ -159,7 +159,7 @@ drop_lens_plain :: proc() -> bool {
 drop_lens_frame :: proc(s: ^Drop_Overlay, th: ^Theme, dt: f32) -> bool {
 	when ODIN_OS == .Darwin {
 		l := &g_drop_lens
-		want := s.hovering && s.target.kind != .None && s.accept && !g_drop_lens_off
+		want := s.hovering && s.target.kind != .None && !s.target.row && s.accept && !g_drop_lens_off
 		if l.phase == .Off && want && !l.reduce {
 			l.reduce = !g_drop_lens_motion && diri_os_reduce_motion()
 		}

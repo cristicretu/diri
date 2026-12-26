@@ -73,6 +73,8 @@ You can tag several at once. The `@` menu also lists files in the project, so yo
 
 Drag files onto the chat, paste them with <kbd>⌘</kbd><kbd>V</kbd>, or use **Attach files**. A pasted screenshot works too. A message can carry up to eight.
 
+To give a file to another session, drop it on that session in the sidebar. Hold it there for a moment and the session opens, so you can carry on and drop the file inside. Folded projects open the same way. If you leave without dropping, you are back where you were.
+
 Click the microphone to dictate. Words appear as you speak. The tick keeps them, and the cross or <kbd>Esc</kbd> puts the box back as it was.
 
 ## Open what the agent mentions

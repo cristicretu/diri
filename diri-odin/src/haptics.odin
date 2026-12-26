@@ -6,6 +6,8 @@ package diri
 //   a settled row's grains land in the Settled count   one tap  (archive_dissolve.odin)
 //   a drop lands and its ripple starts                  one tap  (drop_lens.odin)
 //   the drop lens comes up over a pane that takes it    an alignment tap, softer
+//   a file let go on a row of the sidebar               one tap  (drop_overlay.odin)
+//   a file held on a row, and its session opens         an alignment tap  (drop_rows.odin)
 //   Copy pressed on a code block or selected text      an alignment tap  (copy_sheen.odin)
 //   a copied picture's card is pressed                 an alignment tap  (clip_peek.odin)
 //   Cut picked in a menu, and the words come apart     an alignment tap  (composer_dust.odin)
