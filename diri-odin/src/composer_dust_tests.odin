@@ -136,12 +136,12 @@ dt_run_out :: proc(t: ^testing.T, what: string) -> (frames: int) {
 	}
 	testing.expectf(t, frames < 60 && !composer_dust_frame_end(), "%s: over, and no frame asked for (%d)", what, frames)
 	testing.expectf(t, dt_look().pieces == 0, "%s: nothing left", what)
-	if dt_look().pieces != 0 { // TEMP diag (windows)
+	if dt_look().pieces != 0 && what == "one line" { // TEMP diag (windows)
 		r := g_edit.hit_r
-		fmt.eprintf("DIAG box %v field=%q\n", r, field_str(&g_app.composer_field))
+		fmt.eprintf("ERROR DIAG box %v len=%d\n", r, g_app.composer_field.len)
 		for q in g_sc.quads[:g_sc.qc] {
 			if q.kind != 1 || q.x < r.x - 2 || q.x > r.x + r.w || q.y < r.y - 14 || q.y > r.y + r.h + 4 do continue
-			fmt.eprintf("DIAG q x=%.2f y=%.2f w=%.2f h=%.2f rgba=%.2f,%.2f,%.2f,%.2f uv=%.4f,%.4f,%.4f,%.4f tiny=%v\n", q.x, q.y, q.w, q.h, q.r, q.g, q.b, q.a, q.u0, q.v0, q.u1, q.v1, q.w <= 2.01 && q.h <= 2.01)
+			if q.w <= 2.01 && q.h <= 2.01 do fmt.eprintf("ERROR DIAG q %.1f,%.1f %.2fx%.2f a=%.2f rgb=%.2f,%.2f,%.2f uv=%.4f,%.4f,%.4f,%.4f\n", q.x - r.x, q.y - r.y, q.w, q.h, q.a, q.r, q.g, q.b, q.u0, q.v0, q.u1, q.v1)
 		}
 	}
 	return
