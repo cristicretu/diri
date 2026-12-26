@@ -229,6 +229,8 @@ OpenCode, Pi and Amp. Anything else runs in a terminal.
 
 [License](LICENSE)
 
+[Trademark](TRADEMARK.md)
+
 <br clear="all">
 
 ## Code signing policy
@@ -241,4 +243,4 @@ Free code signing provided by [SignPath.io](https://signpath.io), certificate by
 
 Bug fixes, clearer docs and support for new agents are welcome.
 
-Copyright 2026 Cristian Crețu and the Diri contributors. Licensed under [AGPL-3.0](LICENSE), with [notices](NOTICE).
+Copyright 2025-2026 Cristian Crețu and the Diri contributors. Licensed under [Apache-2.0](LICENSE), with [notices](NOTICE) and [trademark policy](TRADEMARK.md).

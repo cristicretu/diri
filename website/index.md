@@ -1,6 +1,6 @@
 # Diri
 
-> Native desktop app for macOS, Linux, and Windows—with an iPhone companion app over Tailscale—that runs 21 coding agents side by side in chats and real terminals on your own accounts. Free and open source (AGPL-3.0), with no Diri account and no hosted relay.
+> Native desktop app for macOS, Linux, and Windows—with an iPhone companion app over Tailscale—that runs 21 coding agents side by side in chats and real terminals on your own accounts. Free and open source (Apache-2.0), with no Diri account and no hosted relay.
 
 ## Platforms and availability
 
@@ -9,7 +9,7 @@
 - **Windows:** Windows 10 and 11 (code-signed via SignPath Foundation)
 - **iPhone:** TestFlight beta connecting directly to your machine over Tailscale
 - **UI languages:** English (`en`), Spanish (`es`), Chinese (`zh`), Japanese (`ja`), and Korean (`ko`)
-- **License and privacy:** Free and open source under `AGPL-3.0`. No Diri account and no hosted relay—agents run locally with the CLIs and accounts you already use.
+- **License and privacy:** Free and open source under `Apache-2.0`. No Diri account and no hosted relay—agents run locally with the CLIs and accounts you already use.
 
 ## Install
 
@@ -56,4 +56,4 @@ Full methodology and measurements: [Benchmarks](https://diri.sh/docs/benchmarks.
 - [llms-full.txt](https://diri.sh/llms-full.txt) — concatenated Diri 2.0 documentation
 - [Docs MCP server](https://diri.sh/mcp) — read-only Streamable HTTP MCP endpoint
 - [MCP Server Card](https://diri.sh/.well-known/mcp/server-card.json) — machine-readable MCP server metadata
-- [Source code](https://github.com/cristicretu/diri) — AGPL-3.0
+- [Source code](https://github.com/cristicretu/diri) — Apache-2.0

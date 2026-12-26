@@ -141,6 +141,7 @@
             fileset = lib.fileset.unions [
               ./LICENSE
               ./NOTICE
+              ./TRADEMARK.md
               ./diri-odin/assets/icon.png
               ./diri-odin/build_linux.sh
               ./diri-odin/move
@@ -200,7 +201,7 @@
             runHook preInstall
             install -Dm755 build/linux/diri-odin $out/lib/diri/diri-odin
             cp -r ${hostHelpers} $out/lib/diri/host
-            install -Dm644 -t $out/lib/diri/licenses ../LICENSE ../NOTICE ../docs/third-party/*.txt
+            install -Dm644 -t $out/lib/diri/licenses ../LICENSE ../NOTICE ../TRADEMARK.md ../docs/third-party/*.txt
             install -Dm644 -t $out/share/applications packaging/linux/diri.desktop
             for s in 16 32 48 64 128 256 512; do
               d=$out/share/icons/hicolor/''${s}x$s/apps
@@ -251,7 +252,7 @@
           meta = {
             description = "Run and watch coding agents";
             homepage = "https://diri.sh";
-            license = lib.licenses.agpl3Only;
+            license = lib.licenses.asl20;
             mainProgram = "diri";
             platforms = [ system ];
           };

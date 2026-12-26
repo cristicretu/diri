@@ -213,6 +213,8 @@ Cursor, GitHub Copilot, OpenCode, Pi, Amp를 포함해 [21개 에이전트](http
 
 [라이선스](LICENSE)
 
+[상표 정책](TRADEMARK.md)
+
 <br clear="all">
 
 ## Code signing policy
@@ -225,4 +227,4 @@ Free code signing provided by [SignPath.io](https://signpath.io), certificate by
 
 버그 수정, 문서 개선, 새로운 에이전트 지원 PR을 환영합니다.
 
-Copyright 2026 Cristian Crețu and the Diri contributors. Licensed under [AGPL-3.0](LICENSE), with [notices](NOTICE).
+Copyright 2025-2026 Cristian Crețu and the Diri contributors. [Apache-2.0](LICENSE) 라이선스로 배포되며, [고지 사항](NOTICE)과 [상표 정책](TRADEMARK.md)이 적용됩니다.

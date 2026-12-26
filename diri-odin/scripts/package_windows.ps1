@@ -45,7 +45,7 @@ if ($Step -ne "assemble") {
     }
     # LF line endings as host/build.sh wrote it; the app reads it with split_lines.
     [IO.File]::WriteAllText("$payload\host\manifest.tsv", (($lines -join "`n") + "`n"))
-    Copy-Item ..\LICENSE, ..\NOTICE "$payload\licenses\"
+    Copy-Item ..\LICENSE, ..\NOTICE, ..\TRADEMARK.md "$payload\licenses\"
     Copy-Item ..\docs\third-party\*.txt "$payload\licenses\"
     Get-ChildItem -Recurse $payload | Format-Table FullName, Length
 }

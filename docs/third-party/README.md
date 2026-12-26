@@ -1,6 +1,6 @@
 # License texts
 
-Diri's original source is licensed under the repository's [AGPL-3.0-only license](../../LICENSE). Distributed builds also include third-party dependencies governed by
+Diri's original source is licensed under the repository's [Apache-2.0 license](../../LICENSE). Distributed builds also include third-party dependencies governed by
 their own terms.
 
 - [GPL-3.0-or-later](GPL-3.0-or-later.txt) is included for the Zed packages Diri 1.0 used

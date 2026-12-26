@@ -1,9 +1,9 @@
 {
   "schema": 2,
-  "project_license": "AGPL-3.0-only",
+  "project_license": "Apache-2.0",
   "reviewed_npm": [],
   "notes": [
-    "Diri's original code is AGPL-3.0-only; distributed builds are also subject to dependency licenses.",
+    "Diri's original code is Apache-2.0; distributed builds are also subject to dependency licenses.",
     "This inventory is an engineering control, not legal advice.",
     "telemetry/worker, telemetry/cli and updates-mirror have no runtime npm dependencies; their devDependencies are local build/test tooling. check-licenses.py fails if a runtime dependency is added without a review entry here.",
     "Diri 1.0's Rust dependency inventory (GPUI, vendored crates) is at tag v0.12.0."

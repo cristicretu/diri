@@ -16,7 +16,7 @@ export const cardHash = card => createHash('sha256').update(JSON.stringify([CARD
 function rootMarkdown() {
   return `# Diri
 
-> Native desktop app for macOS, Linux, and Windows—with an iPhone companion app over Tailscale—that runs 21 coding agents side by side in chats and real terminals on your own accounts. Free and open source (AGPL-3.0), with no Diri account and no hosted relay.
+> Native desktop app for macOS, Linux, and Windows—with an iPhone companion app over Tailscale—that runs 21 coding agents side by side in chats and real terminals on your own accounts. Free and open source (Apache-2.0), with no Diri account and no hosted relay.
 
 ## Platforms and availability
 
@@ -25,7 +25,7 @@ function rootMarkdown() {
 - **Windows:** Windows 10 and 11 (code-signed via SignPath Foundation)
 - **iPhone:** TestFlight beta connecting directly to your machine over Tailscale
 - **UI languages:** English (\`en\`), Spanish (\`es\`), Chinese (\`zh\`), Japanese (\`ja\`), and Korean (\`ko\`)
-- **License and privacy:** Free and open source under \`AGPL-3.0\`. No Diri account and no hosted relay—agents run locally with the CLIs and accounts you already use.
+- **License and privacy:** Free and open source under \`Apache-2.0\`. No Diri account and no hosted relay—agents run locally with the CLIs and accounts you already use.
 
 ## Install
 
@@ -72,7 +72,7 @@ Full methodology and measurements: [Benchmarks](${site}/docs/benchmarks.md).
 - [llms-full.txt](${site}/llms-full.txt) — concatenated Diri 2.0 documentation
 - [Docs MCP server](${site}/mcp) — read-only Streamable HTTP MCP endpoint
 - [MCP Server Card](${site}/.well-known/mcp/server-card.json) — machine-readable MCP server metadata
-- [Source code](${repo}) — AGPL-3.0
+- [Source code](${repo}) — Apache-2.0
 `;
 }
 
@@ -90,7 +90,7 @@ export async function buildSite() {
   const legacyDocLines = (docs.legacyLlms || []).filter(line => line.startsWith('- '));
 
   const llms = [
-    `# Diri\n\n> Diri is a free, open-source (AGPL-3.0) native app for macOS, Linux, and Windows—with an iPhone companion app over Tailscale—that runs 21 coding agents (Claude Code, Codex, Gemini CLI, OpenCode, and others) side by side in chats and real terminals on your own accounts. Available in five UI languages (en, es, zh, ja, ko), opens in 80 ms, uses 114.5 MB GUI memory at rest (138.0 MB with daemon), and requires no Diri account and no hosted relay.\n\nOverview in Markdown: ${site}/index.md. Each page is available as Markdown at the URL below or via \`Accept: text/markdown\`. The Diri 2.0 docs are concatenated in ${site}/llms-full.txt. A read-only docs MCP server is at ${site}/mcp (server card: ${site}/.well-known/mcp/server-card.json).\n`,
+    `# Diri\n\n> Diri is a free, open-source (Apache-2.0) native app for macOS, Linux, and Windows—with an iPhone companion app over Tailscale—that runs 21 coding agents (Claude Code, Codex, Gemini CLI, OpenCode, and others) side by side in chats and real terminals on your own accounts. Available in five UI languages (en, es, zh, ja, ko), opens in 80 ms, uses 114.5 MB GUI memory at rest (138.0 MB with daemon), and requires no Diri account and no hosted relay.\n\nOverview in Markdown: ${site}/index.md. Each page is available as Markdown at the URL below or via \`Accept: text/markdown\`. The Diri 2.0 docs are concatenated in ${site}/llms-full.txt. A read-only docs MCP server is at ${site}/mcp (server card: ${site}/.well-known/mcp/server-card.json).\n`,
     ...docs.llms,
   ];
   if (agentEntries.length) {
@@ -112,7 +112,7 @@ export async function buildSite() {
     `- [Guides](${site}/guides/): Short walkthroughs with screenshots.`,
     ...releasesV0.map(entry => `- [${entry.title}](${site}${entry.md || entry.url}): ${entry.description}`),
     ...legacyDocLines,
-    `- [Source code](${repo}): AGPL-3.0.`,
+    `- [Source code](${repo}): Apache-2.0.`,
   ];
   outputs.set('llms.txt', [...llms, ...optional].join('\n') + '\n');
   outputs.set('llms-full.txt', `# Diri documentation\n${docs.full}\n`);

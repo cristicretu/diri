@@ -9,7 +9,7 @@ import "core:sync"
 import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
-// PUBLIC OSS CLIENT SEAM FOR OPTIONAL `diri-reflex` SIDECAR (AGPL-3.0)
+// PUBLIC OSS CLIENT SEAM FOR OPTIONAL `diri-reflex` SIDECAR (Apache-2.0)
 //
 // Communicates strictly across an OS-process IPC boundary (JSON-RPC 2.0 over
 // `~/.diri-odin/reflex.sock`). Contains zero proprietary Metal, CoreML, or
@@ -1568,7 +1568,7 @@ reflex_sidecar_watch_roi :: proc(
 }
 
 // ── Live VideoToolbox H.264 Stream IPC Seam (`reflex.stream_*`) ──────────────
-// Strictly preserves the AGPL-3.0 `~/.diri-odin/reflex.sock` OS-process IPC boundary.
+// Strictly preserves the Apache-2.0 `~/.diri-odin/reflex.sock` OS-process IPC boundary.
 // Compiles cleanly to a no-op on Linux, Windows, and Intel Macs; returns graceful
 // `( {}, false )` when `diri-reflex` is not listening or lacks stream methods.
 
