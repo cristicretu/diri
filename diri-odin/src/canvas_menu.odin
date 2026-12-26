@@ -36,6 +36,8 @@ CANVAS_STRINGS := [Locale][Canvas_Str]string{
 	.EN = {.Settle_Done = "Close all done", .Collapse = "Collapse", .Expand = "Expand"},
 	.ES = {.Settle_Done = "Cerrar las terminadas", .Collapse = "Contraer", .Expand = "Expandir"},
 	.ZH = {.Settle_Done = "关闭全部已完成", .Collapse = "折叠", .Expand = "展开"},
+	.JA = {.Settle_Done = "完了済みをすべて閉じる", .Collapse = "折りたたむ", .Expand = "展開"},
+	.KO = {.Settle_Done = "완료된 항목 모두 닫기", .Collapse = "접기", .Expand = "펼치기"},
 }
 
 @(private = "file")

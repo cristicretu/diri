@@ -207,6 +207,22 @@ MOVE_STRINGS := [Locale][Move_Str]string {
 		.Closed = "会话已关闭",
 		.Offline = "无法连接 %s",
 	},
+	.JA = {
+		.Move_To = "%s へ移動",
+		.This_Mac = "この Mac",
+		.Moving = "%s へ移動中…",
+		.Failed = "%s へ移動できませんでした。%s",
+		.Closed = "セッションは閉じられました",
+		.Offline = "%s に接続できません",
+	},
+	.KO = {
+		.Move_To = "%s(으)로 이동",
+		.This_Mac = "이 Mac",
+		.Moving = "%s(으)로 이동 중…",
+		.Failed = "%s(으)로 이동하지 못했습니다. %s",
+		.Closed = "세션이 닫혔습니다",
+		.Offline = "%s에 연결할 수 없습니다",
+	},
 }
 
 // ── Entry points ─────────────────────────────────────────────────────────────

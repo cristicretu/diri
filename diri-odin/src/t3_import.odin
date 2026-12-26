@@ -520,6 +520,8 @@ T3_SETTING := [Locale][2]string{
 	.EN = {"Chats from T3 Code", "New ones come over each time Diri opens"},
 	.ES = {"Chats de T3 Code", "Los nuevos se traen cada vez que se abre Diri"},
 	.ZH = {"T3 Code 的对话", "每次打开 Diri 时导入新的对话"},
+	.JA = {"T3 Code のチャット", "Diri を開くたびに新しいチャットを取り込みます"},
+	.KO = {"T3 Code 채팅", "Diri를 열 때마다 새 채팅을 가져옵니다"},
 }
 
 // Over the composer (gemini_banner.odin), while T3 Code's agent is in a turn on this chat.
@@ -528,6 +530,8 @@ t3_notice :: proc(th: ^Store_Thread, comp: Rect, below: f32, loc: Locale) -> (b:
 		.EN = {"Working in T3 Code.", " Your message goes when it finishes."},
 		.ES = {"Trabajando en T3 Code.", " Tu mensaje se enviará cuando termine."},
 		.ZH = {"正在 T3 Code 中运行。", "结束后会发送你的消息。"},
+		.JA = {"T3 Code で作業中です。", "完了後にメッセージが送信されます。"},
+		.KO = {"T3 Code에서 작업 중입니다.", " 완료되면 메시지가 전송됩니다."},
 	}
 	b.title = words[loc][0]
 	b.pad = CHAT_NOTICE_H + CHAT_NOTICE_GAP

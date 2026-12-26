@@ -219,6 +219,8 @@ WS_POP_TIP_FOLDER := [Locale]string{
 	.EN = "Open folder",
 	.ES = "Abrir carpeta",
 	.ZH = "打开文件夹",
+	.JA = "フォルダを開く",
+	.KO = "폴더 열기",
 }
 
 ws_pop_draw_button :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov, open: bool, links: int, th: ^Theme) {

@@ -203,4 +203,6 @@ SBO_RESET_LABEL := [Locale]string{
 	.EN = "Sort by latest message",
 	.ES = "Ordenar por último mensaje",
 	.ZH = "按最新消息排序",
+	.JA = "最新メッセージ順に並べる",
+	.KO = "최신 메시지순으로 정렬",
 }

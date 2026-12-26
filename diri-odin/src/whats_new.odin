@@ -440,8 +440,10 @@ wn_date_label :: proc(loc: Locale, date: string) -> string {
 		return fmt.tprintf("%s %d, %d", WN_MONTHS_EN[m - 1], d, y)
 	case .ES:
 		return fmt.tprintf("%d de %s de %d", d, WN_MONTHS_ES[m - 1], y)
-	case .ZH:
+	case .ZH, .JA:
 		return fmt.tprintf("%d年%d月%d日", y, m, d)
+	case .KO:
+		return fmt.tprintf("%d년 %d월 %d일", y, m, d)
 	}
 	return date
 }

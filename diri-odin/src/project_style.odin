@@ -568,12 +568,16 @@ ps_str :: proc(loc: Locale, s: PS_Str) -> string {
 		case .EN: return "Change icon"
 		case .ES: return "Cambiar icono"
 		case .ZH: return "更改图标"
+		case .JA: return "アイコンを変更"
+		case .KO: return "아이콘 변경"
 		}
 	case .Automatic:
 		switch loc {
 		case .EN: return "Automatic"
 		case .ES: return "Automático"
 		case .ZH: return "自动"
+		case .JA: return "自動"
+		case .KO: return "자동"
 		}
 	}
 	return ""
@@ -583,10 +587,14 @@ ps_color_name :: proc(loc: Locale, i: int) -> string {
 	EN := [?]string{"No colour", "Gray", "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Indigo", "Purple", "Pink"}
 	ES := [?]string{"Sin color", "Gris", "Rojo", "Naranja", "Amarillo", "Verde", "Verde azulado", "Azul", "Índigo", "Morado", "Rosa"}
 	ZH := [?]string{"无颜色", "灰色", "红色", "橙色", "黄色", "绿色", "青色", "蓝色", "靛蓝", "紫色", "粉色"}
+	JA := [?]string{"色なし", "グレー", "レッド", "オレンジ", "イエロー", "グリーン", "ティール", "ブルー", "インディゴ", "パープル", "ピンク"}
+	KO := [?]string{"색상 없음", "회색", "빨간색", "주황색", "노란색", "초록색", "청록색", "파란색", "남색", "보라색", "분홍색"}
 	if i < 0 || i >= len(EN) do return ""
 	switch loc {
 	case .ES: return ES[i]
 	case .ZH: return ZH[i]
+	case .JA: return JA[i]
+	case .KO: return KO[i]
 	case .EN:
 	}
 	return EN[i]

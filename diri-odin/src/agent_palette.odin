@@ -182,6 +182,8 @@ AGENTS_STRINGS := [Locale][Agents_Str]string {
 	.EN = {.Add = "Add an agent…", .Placeholder = "Command that starts an ACP agent", .Chip = "Agents", .Empty = "None added", .Add_One = "Add", .Not_Found = "Not found on this Mac", .Remove = "Remove"},
 	.ES = {.Add = "Añadir un agente…", .Placeholder = "Comando que inicia un agente ACP", .Chip = "Agentes", .Empty = "Ninguno añadido", .Add_One = "Añadir", .Not_Found = "No está en este Mac", .Remove = "Quitar"},
 	.ZH = {.Add = "添加代理…", .Placeholder = "启动 ACP 代理的命令", .Chip = "代理", .Empty = "尚未添加", .Add_One = "添加", .Not_Found = "此 Mac 上找不到", .Remove = "移除"},
+	.JA = {.Add = "エージェントを追加…", .Placeholder = "ACP エージェントを起動するコマンド", .Chip = "エージェント", .Empty = "追加されていません", .Add_One = "追加", .Not_Found = "この Mac で見つかりません", .Remove = "削除"},
+	.KO = {.Add = "에이전트 추가…", .Placeholder = "ACP 에이전트를 시작하는 명령", .Chip = "에이전트", .Empty = "추가된 항목 없음", .Add_One = "추가", .Not_Found = "이 Mac에서 찾을 수 없음", .Remove = "제거"},
 }
 
 @(private = "file") AGENTS_TYPED :: 1000 // search_idx of the typed command; below it, the added ones

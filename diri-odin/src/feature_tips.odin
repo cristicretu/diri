@@ -121,6 +121,8 @@ FT_SETTING := [Locale][2]string{
 	.EN = {"Feature tips", "One hint at a time, when it is useful"},
 	.ES = {"Consejos", "Una sugerencia a la vez, cuando sirve"},
 	.ZH = {"功能提示", "在用得上时，一次一条提示"},
+	.JA = {"機能のヒント", "役立つタイミングで 1 つずつ表示"},
+	.KO = {"기능 팁", "필요할 때 하나씩 표시"},
 }
 
 @(private = "file")
@@ -176,6 +178,8 @@ ft_many_prompt :: proc(loc: Locale) -> string {
 	case .EN: return "Split this across a few agents: "
 	case .ES: return "Reparte esto entre varios agentes: "
 	case .ZH: return "把这个分给几个智能体："
+	case .JA: return "複数のエージェントに分担させて進めてください: "
+	case .KO: return "여러 에이전트에 나눠서 진행해 줘: "
 	}
 	return ""
 }
@@ -225,6 +229,32 @@ ft_copy :: proc(loc: Locale, id: Feature_Tip_Id) -> (title, sub: string) {
 			case .Events:        return "由事件启动智能体", "Webhook、文件或 Slack 消息"
 			case .Remote:        return "睡觉时也继续", "在另一台电脑上运行会话"
 			}
+		case .JA:
+			switch id {
+			case .Pinch_Canvas:  return "ピンチで全セッション表示", len(zoom) > 0 ? f("2 本指でピンチ、または %s", zoom) : "2 本指でピンチ"
+			case .Launch_Ring:   return f("%s 長押しで選択", ring), "チャット、シェル、メモ、ブラウザ"
+			case .Sidebar_Swipe: return "行をスワイプして閉じる", "右で未読、左で閉じる"
+			case .Scheduled:     return "プロンプトを予約実行", "繰り返しの作業に"
+			case .Computer_Use:  return "エージェントでアプリを操作", "ブラウザやデスクトップアプリ"
+			case .Split_Shell:   return "チャットの横にシェル", f("%s で分割、エージェントも参照", shell)
+			case .Tag_Agent:     return "別のエージェントに聞く", "@ と名前を入力"
+			case .Many_Agents:   return "エージェントが他を起動", "作業の分担を頼めます"
+			case .Events:        return "イベントでエージェント起動", "Webhook、ファイル、Slack"
+			case .Remote:        return "スリープ中も作業を継続", "別のコンピュータで実行"
+			}
+		case .KO:
+			switch id {
+			case .Pinch_Canvas:  return "핀치로 모든 세션 보기", len(zoom) > 0 ? f("두 손가락 핀치 또는 %s", zoom) : "두 손가락 핀치"
+			case .Launch_Ring:   return f("%s 길게 눌러 선택", ring), "채팅, 셸, 메모, 브라우저"
+			case .Sidebar_Swipe: return "행을 밀어서 닫기", "오른쪽 읽지 않음, 왼쪽 닫기"
+			case .Scheduled:     return "프롬프트 예약 실행", "반복되는 작업에"
+			case .Computer_Use:  return "에이전트의 앱 사용 허용", "브라우저 또는 데스크톱 앱"
+			case .Split_Shell:   return "채팅 옆에 셸 열기", f("%s로 열면 에이전트도 확인", shell)
+			case .Tag_Agent:     return "다른 에이전트에게 묻기", "@와 이름 입력"
+			case .Many_Agents:   return "에이전트가 에이전트 실행", "작업을 나눠 달라고 요청"
+			case .Events:        return "이벤트로 에이전트 시작", "웹훅, 파일 또는 Slack"
+			case .Remote:        return "자는 동안에도 계속 실행", "다른 컴퓨터에서 실행"
+			}
 		}
 	} else {
 		switch loc {
@@ -266,6 +296,32 @@ ft_copy :: proc(loc: Locale, id: Feature_Tip_Id) -> (title, sub: string) {
 			case .Many_Agents:   return "智能体可以启动智能体", "让它把工作分出去"
 			case .Events:        return "由事件启动智能体", "Webhook、文件或 Slack 消息"
 			case .Remote:        return "睡觉时也继续", "在另一台电脑上运行会话"
+			}
+		case .JA:
+			switch id {
+			case .Pinch_Canvas:  return "縮小して全セッション表示", f("いつでも %s", zoom)
+			case .Launch_Ring:   return f("%s 長押しで選択", ring), "チャット、シェル、メモ、ブラウザ"
+			case .Sidebar_Swipe: return "行をスワイプして閉じる", "右で未読、左で閉じる"
+			case .Scheduled:     return "プロンプトを予約実行", "繰り返しの作業に"
+			case .Computer_Use:  return "エージェントでアプリを操作", "ブラウザやデスクトップアプリ"
+			case .Split_Shell:   return "チャットの横にシェル", f("%s で分割、エージェントも参照", shell)
+			case .Tag_Agent:     return "別のエージェントに聞く", "@ と名前を入力"
+			case .Many_Agents:   return "エージェントが他を起動", "作業の分担を頼めます"
+			case .Events:        return "イベントでエージェント起動", "Webhook、ファイル、Slack"
+			case .Remote:        return "スリープ中も作業を継続", "別のコンピュータで実行"
+			}
+		case .KO:
+			switch id {
+			case .Pinch_Canvas:  return "축소해 모든 세션 보기", f("언제든 %s 누르기", zoom)
+			case .Launch_Ring:   return f("%s 길게 눌러 선택", ring), "채팅, 셸, 메모, 브라우저"
+			case .Sidebar_Swipe: return "행을 밀어서 닫기", "오른쪽 읽지 않음, 왼쪽 닫기"
+			case .Scheduled:     return "프롬프트 예약 실행", "반복되는 작업에"
+			case .Computer_Use:  return "에이전트의 앱 사용 허용", "브라우저 또는 데스크톱 앱"
+			case .Split_Shell:   return "채팅 옆에 셸 열기", f("%s로 열면 에이전트도 확인", shell)
+			case .Tag_Agent:     return "다른 에이전트에게 묻기", "@와 이름 입력"
+			case .Many_Agents:   return "에이전트가 에이전트 실행", "작업을 나눠 달라고 요청"
+			case .Events:        return "이벤트로 에이전트 시작", "웹훅, 파일 또는 Slack"
+			case .Remote:        return "자는 동안에도 계속 실행", "다른 컴퓨터에서 실행"
 			}
 		}
 	}

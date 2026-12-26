@@ -284,10 +284,52 @@ pstr :: proc(loc: Locale, s: Pstr) -> string {
 		.Failed = "无法启动，正在重试。",
 		.Open_Ts = "打开 Tailscale", .Get_Ts = "获取 Tailscale",
 	}
+	ja := [Pstr]string{
+		.Title = "iPhone からのアクセス", .On = "iPhone から Diri を使う",
+		.App = "iPhone アプリ", .Get_App = "入手", .Done = "完了",
+		.App_Scan = "iPhone のカメラをここに向けて Diri をインストールします。",
+		.App_Note = "Apple のベータ版アプリ TestFlight を使ってインストールします。",
+		.Scan = "iPhone の Diri で「Scan pairing code」を選び、ここに向けてください。",
+		.Same = "両方のデバイスで同じアカウントの Tailscale に接続している必要があります。",
+		.Copy = "リンクをコピー", .Copied = "コピーしました",
+		.Each = "iPhone ごとに個別ペアリング", .Tip_Each = "iPhone ごとに専用コードを発行し、ここから個別に削除できます。使用中の iPhone は再スキャンが必要です。",
+		.Once = "このコードは 1 台の iPhone をペアリングでき、10 分で期限切れになります。",
+		.Reset = "すべての iPhone の接続を解除", .Reset_Sure = "すべて解除しますか？新しいコードの再スキャンが必要です",
+		.Tip_Reset = "新しいコードを作成します。古いコードでペアリングした iPhone は使えなくなります。",
+		.Paired = "ペアリング済みの iPhone", .Remove = "削除",
+		.Starting = "起動中…",
+		.No_Ts = "iPhone からこの Mac へは Tailscale 経由で接続します。両方にインストールし、同じアカウントでサインインしてください。",
+		.Off_Ts = "この Mac で Tailscale が接続されていません。開いてサインインしてください。",
+		.Busy = "Diri 1.0 がまだ iPhone に応答しています。Diri 1.0 を終了するとこちらが引き継ぎます。",
+		.Failed = "起動できませんでした。再試行しています。",
+		.Open_Ts = "Tailscale を開く", .Get_Ts = "Tailscale を入手",
+	}
+	ko := [Pstr]string{
+		.Title = "휴대폰 액세스", .On = "iPhone에서 Diri 사용",
+		.App = "iPhone 앱", .Get_App = "받기", .Done = "완료",
+		.App_Scan = "iPhone 카메라로 여기를 비춰 Diri를 설치하세요.",
+		.App_Note = "Apple의 베타 앱인 TestFlight로 설치됩니다.",
+		.Scan = "iPhone의 Diri에서 ‘Scan pairing code’를 선택하고 여기를 비추세요.",
+		.Same = "두 기기 모두 같은 계정의 Tailscale에 연결되어 있어야 합니다.",
+		.Copy = "링크 복사", .Copied = "복사됨",
+		.Each = "iPhone마다 개별 페어링", .Tip_Each = "각 iPhone에 고유 코드가 발급되며 여기서 개별 제거할 수 있습니다. 이미 사용 중인 iPhone은 다시 스캔해야 합니다.",
+		.Once = "이 코드는 iPhone 한 대를 페어링하며 10분 후 만료됩니다.",
+		.Reset = "모든 iPhone 연결 해제", .Reset_Sure = "모두 해제할까요? 새 코드를 다시 스캔해야 합니다",
+		.Tip_Reset = "새 코드를 생성합니다. 이전 코드로 페어링된 iPhone은 더 이상 작동하지 않습니다.",
+		.Paired = "페어링된 iPhone", .Remove = "제거",
+		.Starting = "시작 중…",
+		.No_Ts = "iPhone은 Tailscale을 통해 이 Mac에 연결됩니다. 두 기기에 모두 설치하고 같은 계정으로 로그인하세요.",
+		.Off_Ts = "이 Mac에서 Tailscale이 연결되어 있지 않습니다. 열어서 로그인하세요.",
+		.Busy = "Diri 1.0이 아직 iPhone에 응답하고 있습니다. 종료하면 이 버전이 이어받습니다.",
+		.Failed = "시작하지 못했습니다. 다시 시도 중입니다.",
+		.Open_Ts = "Tailscale 열기", .Get_Ts = "Tailscale 받기",
+	}
 	switch loc {
 	case .EN: return en[s]
 	case .ES: return es[s]
 	case .ZH: return zh[s]
+	case .JA: return ja[s]
+	case .KO: return ko[s]
 	}
 	return ""
 }

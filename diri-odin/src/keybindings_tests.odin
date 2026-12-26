@@ -272,8 +272,7 @@ test_keys_bad_file_keeps_the_rest :: proc(t: ^testing.T) {
 		if i >= len(kinds) do break
 		testing.expect_value(t, p.kind, kinds[i])
 		testing.expect_value(t, p.line, lines[i])
-		testing.expect(t, len(keys_problem_text(p, .EN)) > 0)
-		testing.expect(t, len(keys_problem_text(p, .ZH)) > 0)
+		for l in Locale do testing.expect(t, len(keys_problem_text(p, l)) > 0)
 	}
 	testing.expect_value(t, keys_problem_text(k.problems[0], .EN), "keybindings.json line 3: there's no command “palette.opne”.")
 	testing.expect(t, k.file_ok)

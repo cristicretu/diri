@@ -153,7 +153,7 @@ go_back_draw :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, th: ^Theme, mx, m
 	case .Ask:
 		n := go_back_working(app)
 		text = n == 0 ? tr(loc, .Back_Ask) : n == 1 ? tr(loc, .Back_Ask_One) : fmt.tprintf(tr(loc, .Back_Ask_Many), n)
-		text = fmt.tprintf(loc == .ZH ? "%s%s" : "%s %s", text, tr(loc, .Back_Stays))
+		text = fmt.tprintf(loc == .ZH || loc == .JA ? "%s%s" : "%s %s", text, tr(loc, .Back_Stays))
 		g.main_r = btn(dl, r.x + r.w, r.y, tr(loc, .Back_Go), .Secondary, th, mx, my, live)
 		g.cancel_r = btn(dl, g.main_r.x - 4, r.y, tr(loc, .Ev_Cancel), .Ghost, th, mx, my, live)
 	}

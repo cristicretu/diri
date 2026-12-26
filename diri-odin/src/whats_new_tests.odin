@@ -243,6 +243,8 @@ test_whats_new_gif_frames_and_dates :: proc(t: ^testing.T) {
 	testing.expect_value(t, wn_date_label(.EN, "2026-12-13"), "December 13, 2026")
 	testing.expect_value(t, wn_date_label(.ES, "2026-12-13"), "13 de diciembre de 2026")
 	testing.expect_value(t, wn_date_label(.ZH, "2026-12-03"), "2026年12月3日")
+	testing.expect_value(t, wn_date_label(.JA, "2026-12-03"), "2026年12月3日")
+	testing.expect_value(t, wn_date_label(.KO, "2026-12-03"), "2026년 12월 3일")
 	testing.expect_value(t, wn_date_label(.EN, ""), "")
 }
 

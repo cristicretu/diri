@@ -230,6 +230,8 @@ HAS_DIRI1        :: ODIN_OS == .Darwin // Diri 1.0's sessions to bring over
 MACHINE_EN :: "Mac" when ODIN_OS == .Darwin else "computer"
 MACHINE_ES :: "Mac" when ODIN_OS == .Darwin else "equipo"
 MACHINE_ZH :: "这台 Mac" when ODIN_OS == .Darwin else "这台电脑"
+MACHINE_JA :: "この Mac" when ODIN_OS == .Darwin else "このコンピューター"
+MACHINE_KO :: "이 Mac" when ODIN_OS == .Darwin else "이 컴퓨터"
 FILES_APP  :: "Finder" when ODIN_OS == .Darwin else "File Explorer" when ODIN_OS == .Windows else "Files"
 
 NATIVE_PLATFORM :: ODIN_OS == .Darwin || ODIN_OS == .Linux || ODIN_OS == .Windows

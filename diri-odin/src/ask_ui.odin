@@ -650,7 +650,7 @@ draw_ask_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_in: f
 
 ASK_ROW_H :: f32(22.0)
 
-ask_words_answered :: proc(loc: Locale) -> string {return tp_say(loc, "You answered", "Respondiste", "你回答了")}
+ask_words_answered :: proc(loc: Locale) -> string {return tp_say(loc, "You answered", "Respondiste", "你回答了", "回答:", "답변:")}
 
 // What the person answered to step `key`, "" when they didn't.
 ask_step_answer :: proc(m: ^Store_Message, key: int, allocator := context.temp_allocator) -> string {
@@ -684,7 +684,7 @@ ask_label_steps :: proc(m: ^Store_Message, steps: []string, src: []int, loc: Loc
 	return out
 }
 
-ask_words_denied :: proc(loc: Locale) -> string {return tp_say(loc, "Didn't", "No:", "未")}
+ask_words_denied :: proc(loc: Locale) -> string {return tp_say(loc, "Didn't", "No:", "未", "拒否:", "거부:")}
 
 // "Push the branch" → "push the branch", to go after "Didn't".
 ask_denied_what :: proc(label: string, allocator := context.temp_allocator) -> string {
@@ -698,7 +698,7 @@ ask_label_stands :: proc(label: string) -> bool {
 	return false
 }
 
-ask_words_unanswered :: proc(loc: Locale) -> string {return tp_say(loc, "Asked you, no answer", "Te preguntó, sin respuesta", "向你提问，未回答")}
+ask_words_unanswered :: proc(loc: Locale) -> string {return tp_say(loc, "Asked you, no answer", "Te preguntó, sin respuesta", "向你提问，未回答", "質問あり・未回答", "질문함, 응답 없음")}
 
 @(private = "file")
 ask_row_left :: proc(m: ^Store_Message, a: ^Message_Ask_Answer, steps_shown: bool) -> bool {

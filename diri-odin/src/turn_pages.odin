@@ -279,10 +279,13 @@ turn_pages_thread_moving :: proc(live: ^Store_Thread) -> bool {
 	return false
 }
 
-tp_say :: proc(loc: Locale, en, es, zh: string) -> string {
-	#partial switch loc {
+tp_say :: proc(loc: Locale, en, es, zh, ja, ko: string) -> string {
+	switch loc {
+	case .EN: return en
 	case .ES: return es
 	case .ZH: return zh
+	case .JA: return ja
+	case .KO: return ko
 	}
 	return en
 }
@@ -329,13 +332,13 @@ turn_pages_head_only :: proc(m: ^Store_Message) -> bool {
 	return turn_pages_folds(m) && (m.worked_secs > 0 && len(m.text) > 0 && m.text != STEERED_TEXT || m.text == TURN_STOPPED_TEXT)
 }
 
-turn_stopped_word :: proc(loc: Locale) -> string {return tp_say(loc, "Stopped", "Detenido", "已停止")}
+turn_stopped_word :: proc(loc: Locale) -> string {return tp_say(loc, "Stopped", "Detenido", "已停止", "停止済み", "중단됨")}
 
 // What a finished reply's line says, "" for "Worked for".
 turn_pages_head_words :: proc(m: ^Store_Message, loc: Locale) -> string {
 	if m.text != TURN_STOPPED_TEXT do return ""
-	if m.worked_secs <= 0 do return tp_say(loc, "Stopped", "Detenido", "已停止")
-	return fmt.tprintf(tp_say(loc, "Stopped after %s", "Detenido tras %s", "%s 后停止"), tp_dur(m.worked_secs))
+	if m.worked_secs <= 0 do return tp_say(loc, "Stopped", "Detenido", "已停止", "停止済み", "중단됨")
+	return fmt.tprintf(tp_say(loc, "Stopped after %s", "Detenido tras %s", "%s 后停止", "%s 後に停止", "%s 후 중단됨"), tp_dur(m.worked_secs))
 }
 
 // Where a reply has no line of its own above it (a split, a tagged agent's block, a miniature): the same
@@ -848,7 +851,7 @@ tp_build :: proc(live: ^Store_Thread, m: ^Store_Message, text: string, app: ^App
 			p.stuck = status == .Failed && !passed
 		}
 		tp_words(&p, st, b, running, loc, a)
-		if len(thought) > 0 do p.verb, p.what = tp_say(loc, "Thought", "Pensado", "思考"), strings.clone(thought, a)
+		if len(thought) > 0 do p.verb, p.what = tp_say(loc, "Thought", "Pensado", "思考", "思考", "생각"), strings.clone(thought, a)
 		if ask_step_is(st) {
 			p.ask, p.run, p.kind, p.res, p.bad = true, false, .Other, "", false
 			p.verb, p.what = "", ask_words_unanswered(loc)
@@ -974,14 +977,14 @@ tp_words :: proc(p: ^Tp_Page, label: string, b: Tool_Brief, running: bool, loc: 
 	case .Edit:
 		wrote := strings.has_prefix(l, "Wrote ")
 		switch {
-		case strings.has_prefix(l, "Deleted "): p.verb = tp_say(loc, "Deleted", "Eliminado", "已删除")
-		case strings.has_prefix(l, "Moved "):   p.verb = tp_say(loc, "Moved", "Movido", "已移动")
-		case wrote: p.verb = run ? tp_say(loc, "Writing", "Escribiendo", "正在编写") : tp_say(loc, "Wrote", "Escrito", "已编写")
-		case:       p.verb = run ? tp_say(loc, "Editing", "Editando", "正在编辑") : tp_say(loc, "Edited", "Editado", "已编辑")
+		case strings.has_prefix(l, "Deleted "): p.verb = tp_say(loc, "Deleted", "Eliminado", "已删除", "削除", "삭제됨")
+		case strings.has_prefix(l, "Moved "):   p.verb = tp_say(loc, "Moved", "Movido", "已移动", "移動", "이동됨")
+		case wrote: p.verb = run ? tp_say(loc, "Writing", "Escribiendo", "正在编写", "書き込み中", "작성 중") : tp_say(loc, "Wrote", "Escrito", "已编写", "書き込み", "작성됨")
+		case:       p.verb = run ? tp_say(loc, "Editing", "Editando", "正在编辑", "編集中", "편집 중") : tp_say(loc, "Edited", "Editado", "已编辑", "編集", "편집됨")
 		}
 		p.what = strings.clone(file, a)
 	case .Search:
-		p.verb = run ? tp_say(loc, "Searching for", "Buscando", "正在搜索") : tp_say(loc, "Searched for", "Buscado", "已搜索")
+		p.verb = run ? tp_say(loc, "Searching for", "Buscando", "正在搜索", "検索中", "검색 중") : tp_say(loc, "Searched for", "Buscado", "已搜索", "検索", "검색됨")
 		w := b.pattern
 		if len(w) == 0 {
 			w = l
@@ -989,14 +992,14 @@ tp_words :: proc(p: ^Tp_Page, label: string, b: Tool_Brief, running: bool, loc: 
 		}
 		p.what = strings.clone(w, a)
 		if !run && !fails && b.out_lines > 0 {
-			p.res = b.out_lines == 1 ? tp_say(loc, "1 line", "1 línea", "1 行") : fmt.aprintf(tp_say(loc, "%d lines", "%d líneas", "%d 行"), b.out_lines, allocator = a)
+			p.res = b.out_lines == 1 ? tp_say(loc, "1 line", "1 línea", "1 行", "1 行", "1줄") : fmt.aprintf(tp_say(loc, "%d lines", "%d líneas", "%d 行", "%d 行", "%d줄"), b.out_lines, allocator = a)
 		}
 	case .Web:
 		if strings.has_prefix(l, "Web search: ") {
-			p.verb = run ? tp_say(loc, "Searching the web for", "Buscando en la web", "正在搜索网页") : tp_say(loc, "Searched the web for", "Buscado en la web", "已搜索网页")
+			p.verb = run ? tp_say(loc, "Searching the web for", "Buscando en la web", "正在搜索网页", "Web を検索中", "웹 검색 중") : tp_say(loc, "Searched the web for", "Buscado en la web", "已搜索网页", "Web を検索", "웹 검색됨")
 			p.what = strings.clone(l[len("Web search: "):], a)
 		} else {
-			p.verb = run ? tp_say(loc, "Reading", "Leyendo", "正在阅读") : tp_say(loc, "Read", "Leído", "已阅读")
+			p.verb = run ? tp_say(loc, "Reading", "Leyendo", "正在阅读", "読み込み中", "읽는 중") : tp_say(loc, "Read", "Leído", "已阅读", "読み込み", "읽음")
 			p.what = strings.clone(strings.trim_prefix(l, "Fetch "), a)
 		}
 	case .Command:
@@ -1007,34 +1010,34 @@ tp_words :: proc(p: ^Tp_Page, label: string, b: Tool_Brief, running: bool, loc: 
 			r, bad := tp_test_result(p.tail)
 			switch {
 			case len(r) > 0 && (bad || !fails): p.res, p.bad = strings.clone(r, a), bad
-			case fails && b.exit_code != 0:     p.res, p.bad = fmt.aprintf(tp_say(loc, "exit %d", "salida %d", "退出码 %d"), b.exit_code, allocator = a), true
-			case fails:                         p.res, p.bad = tp_say(loc, "failed", "falló", "失败"), true
+			case fails && b.exit_code != 0:     p.res, p.bad = fmt.aprintf(tp_say(loc, "exit %d", "salida %d", "退出码 %d", "終了コード %d", "종료 코드 %d"), b.exit_code, allocator = a), true
+			case fails:                         p.res, p.bad = tp_say(loc, "failed", "falló", "失败", "失敗", "실패"), true
 			case p.dur_ms >= 2000:              p.res = strings.clone(tp_dur(int(p.dur_ms / 1000)), a)
 			}
 		}
 	case .Thinking:
-		p.what = tp_say(loc, "Thinking", "Pensando", "正在思考")
+		p.what = tp_say(loc, "Thinking", "Pensando", "正在思考", "思考中", "생각 중")
 	case .Narration, .Other, .Unknown:
 		p.what = strings.clone(l, a)
 	}
-	if fails && len(p.res) == 0 do p.res, p.bad = tp_say(loc, "failed", "falló", "失败"), true
-	if !running && p.status == .Running && len(p.verb) > 0 do p.verb = strings.concatenate({tp_say(loc, "Stopped ", "Detenido: ", "已停止"), strings.to_lower(p.verb, context.temp_allocator)}, a)
+	if fails && len(p.res) == 0 do p.res, p.bad = tp_say(loc, "failed", "falló", "失败", "失敗", "실패"), true
+	if !running && p.status == .Running && len(p.verb) > 0 do p.verb = strings.concatenate({tp_say(loc, "Stopped ", "Detenido: ", "已停止", "停止: ", "중단: "), strings.to_lower(p.verb, context.temp_allocator)}, a)
 }
 
 @(private = "file")
 tp_words_read :: proc(p: ^Tp_Page, names: []string, running: bool, loc: Locale, a: runtime.Allocator) {
 	n := len(names)
 	if n == 0 do return
-	p.verb = p.run ? tp_say(loc, "Reading", "Leyendo", "正在读取") : tp_say(loc, "Read", "Leído", "已读取")
-	and := tp_say(loc, " and ", " y ", "和")
+	p.verb = p.run ? tp_say(loc, "Reading", "Leyendo", "正在读取", "読み込み中", "읽는 중") : tp_say(loc, "Read", "Leído", "已读取", "読み込み", "읽음")
+	and := tp_say(loc, " and ", " y ", "和", " と ", " 및 ")
 	if p.run || n == 1 {
 		p.what = strings.clone(names[n - 1], a)
-		if n > 1 do p.res = fmt.aprintf(tp_say(loc, "%d files", "%d archivos", "%d 个文件"), n, allocator = a)
+		if n > 1 do p.res = fmt.aprintf(tp_say(loc, "%d files", "%d archivos", "%d 个文件", "%d 件のファイル", "파일 %d개"), n, allocator = a)
 		return
 	}
 	p.res = ""
 	if n > 4 {
-		p.what = strings.concatenate({strings.join(names[:3], ", ", context.temp_allocator), fmt.tprintf(tp_say(loc, " and %d more", " y %d más", "等另外 %d 个"), n - 3)}, a)
+		p.what = strings.concatenate({strings.join(names[:3], ", ", context.temp_allocator), fmt.tprintf(tp_say(loc, " and %d more", " y %d más", "等另外 %d 个", " ほか %d 件", " 외 %d개"), n - 3)}, a)
 	} else {
 		p.what = strings.concatenate({strings.join(names[:n - 1], ", ", context.temp_allocator), and, names[n - 1]}, a)
 	}
@@ -1257,20 +1260,20 @@ turn_pages_head :: proc(app: ^App_State, live: ^Store_Thread, loc: Locale) -> (s
 	secs := start > 0 ? int(max(1, diri_now_unix() - start)) : 0
 	#partial switch g.phase {
 	case .Waiting:
-		return tp_say(loc, "Waiting for you", "Esperando tu respuesta", "等你回应"), .None
+		return tp_say(loc, "Waiting for you", "Esperando tu respuesta", "等你回应", "あなたの応答待ち", "응답 대기 중"), .None
 	case .Lost:
 		until, _ := turn_retry_at(live.id)
 		in_s := int((until - live_now_ms() + 999) / 1000)
-		if g.retry || in_s <= 0 do return tp_say(loc, "Connection lost. Trying again…", "Sin conexión. Reintentando…", "连接已断开，正在重试…"), .None
-		return fmt.tprintf(tp_say(loc, "Connection lost. Trying again in %s.", "Sin conexión. Nuevo intento en %s.", "连接已断开，%s 后重试。"), tp_dur(in_s)), .Try_Now
+		if g.retry || in_s <= 0 do return tp_say(loc, "Connection lost. Trying again…", "Sin conexión. Reintentando…", "连接已断开，正在重试…", "接続が切れました。再接続中…", "연결이 끊어졌습니다. 다시 시도 중…"), .None
+		return fmt.tprintf(tp_say(loc, "Connection lost. Trying again in %s.", "Sin conexión. Nuevo intento en %s.", "连接已断开，%s 后重试。", "接続が切れました。%s 後に再試行します。", "연결이 끊어졌습니다. %s 후 다시 시도합니다."), tp_dur(in_s)), .Try_Now
 	case .Stopped:
 		act := len(live.last_error) == 0 && live.turn_resume.status != .Paused ? Tp_Act.Resume : .None
 		if len(live.last_error) == 0 && live.turn_resume.status == .Paused && !live.turn_resume.dismissed do return turn_resume_banner_text(loc, &live.turn_resume), .Resume
 		w := m != nil ? m.worked_secs : 0
-		if w <= 0 do return tp_say(loc, "Stopped", "Detenido", "已停止"), act
-		return fmt.tprintf(tp_say(loc, "Stopped after %s", "Detenido tras %s", "%s 后停止"), tp_dur(w)), act
+		if w <= 0 do return tp_say(loc, "Stopped", "Detenido", "已停止", "停止済み", "중단됨"), act
+		return fmt.tprintf(tp_say(loc, "Stopped after %s", "Detenido tras %s", "%s 后停止", "%s 後に停止", "%s 후 중단됨"), tp_dur(w)), act
 	}
-	say := secs == 0 ? tp_say(loc, "Working", "Trabajando", "正在工作") : fmt.tprintf(tp_say(loc, "Working for %s", "Trabajando desde hace %s", "已工作 %s"), tp_dur(secs))
+	say := secs == 0 ? tp_say(loc, "Working", "Trabajando", "正在工作", "作業中", "작업 중") : fmt.tprintf(tp_say(loc, "Working for %s", "Trabajando desde hace %s", "已工作 %s", "%s 作業中", "%s째 작업 중"), tp_dur(secs))
 	if again := turn_resume_head_words(loc, live); len(again) > 0 do say = fmt.tprintf("%s · %s", say, again) // turn_resume.odin
 	return say, .None
 }
@@ -1285,7 +1288,7 @@ turn_pages_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, x,
 	draw_text_ellipsized(dl, head, x, hr, hw + 1, hpt, th.text_secondary)
 	g.act = act
 	if act != .None {
-		lbl := act == .Resume ? tp_say(loc, "Resume", "Continuar", "继续") : tp_say(loc, "Try now", "Reintentar", "立即重试")
+		lbl := act == .Resume ? tp_say(loc, "Resume", "Continuar", "继续", "再開", "재개") : tp_say(loc, "Try now", "Reintentar", "立即重试", "今すぐ再試行", "지금 다시 시도")
 		g.act_r = Rect{x + hw + 10, y + 1, measure_text(lbl, size_metrics(.Compact).body_pt, .Medium) + 24, 24}
 		hov := !blocked && rect_contains(g.act_r, mx, my) && rect_contains(vp, mx, my)
 		draw_ff_button(dl, g.act_r, lbl, .Outline, th, .Compact, hov, false, false)
@@ -1335,7 +1338,7 @@ turn_pages_leaf_head :: proc(live: ^Store_Thread, loc: Locale) -> string {
 	p := &g.pages[g.front]
 	if p.start_ms <= 0 || m.started_at <= 0 || m.worked_secs <= 0 do return ""
 	at := clamp(int(p.start_ms / 1000 - m.started_at), 1, m.worked_secs)
-	return fmt.tprintf(tp_say(loc, "%s of %s", "%s de %s", "%s / %s"), tp_dur(at), tp_dur(m.worked_secs))
+	return fmt.tprintf(tp_say(loc, "%s of %s", "%s de %s", "%s / %s", "%s / %s", "%s / %s"), tp_dur(at), tp_dur(m.worked_secs))
 }
 
 @(private = "file")
@@ -1430,7 +1433,7 @@ tp_draw_words :: proc(dl: ^Draw_List, app: ^App_State, p: ^Tp_Page, r: Rect, hov
 	if p.run && (p.kind == .Command || p.kind == .Other || p.kind == .Web || p.kind == .Thinking) && p.start_ms > 0 && g.phase != .Stopped {
 		if secs := int((live_now_ms() - p.start_ms) / 1000); secs >= 2 {
 			res = tp_dur(secs)
-			if p.last_ms >= 1000 do res = fmt.tprintf(tp_say(app.locale, "%s, last time %s", "%s, la última vez %s", "%s，上次 %s"), res, tp_dur(int(p.last_ms / 1000)))
+			if p.last_ms >= 1000 do res = fmt.tprintf(tp_say(app.locale, "%s, last time %s", "%s, la última vez %s", "%s，上次 %s", "%s（前回 %s）", "%s (이전 %s)"), res, tp_dur(int(p.last_ms / 1000)))
 		}
 	}
 	green, red := wl_counts_colors(th)
@@ -2222,7 +2225,7 @@ turn_open_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, mi:
 		can := p == nil || to_can_open(live, p, w)
 		hov := over && v.t == 1 && can && rect_contains(row, mx, my)
 		if p == nil {
-			draw_text_centered_y(dl, fmt.tprintf(tp_say(app.locale, "%d earlier steps", "%d pasos anteriores", "前面 %d 步"), from), x, words, 13, hov ? th.text : th.text_muted)
+			draw_text_centered_y(dl, fmt.tprintf(tp_say(app.locale, "%d earlier steps", "%d pasos anteriores", "前面 %d 步", "前の %d ステップ", "이전 단계 %d개"), from), x, words, 13, hov ? th.text : th.text_muted)
 		} else {
 			if o != nil && o.open do words.w = to_draw_actions(dl, app, live, p, words, vp, th, mx, my, blocked) - x
 			else if len(p.media) > 0 do words.w -= step_thumbs_draw(dl, tp_media(p), words, tp_media_key(p), th)
@@ -2259,16 +2262,16 @@ to_draw_actions :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, p:
 	case .Edit, .Read:
 		if p.kind == .Edit && len(live.cwd) > 0 {
 			hit.kind = .Open_Changes
-			rx = td_draw_action_link(dl, tp_say(app.locale, "Changes", "Cambios", "更改"), rx, r.y, r.h, 12, th, mx, my, blocked, vp, hit)
+			rx = td_draw_action_link(dl, tp_say(app.locale, "Changes", "Cambios", "更改", "変更", "변경 사항"), rx, r.y, r.h, 12, th, mx, my, blocked, vp, hit)
 		}
 		if len(d.file_path) > 0 {
 			hit.kind = .Open_File
-			rx = td_draw_action_link(dl, tp_say(app.locale, "Open", "Abrir", "打开"), rx, r.y, r.h, 12, th, mx, my, blocked, vp, hit)
+			rx = td_draw_action_link(dl, tp_say(app.locale, "Open", "Abrir", "打开", "開く", "열기"), rx, r.y, r.h, 12, th, mx, my, blocked, vp, hit)
 		}
 	case .Web:
 		if len(d.url) > 0 {
 			hit.kind = .Open_Url
-			rx = td_draw_action_link(dl, tp_say(app.locale, "Open", "Abrir", "打开"), rx, r.y, r.h, 12, th, mx, my, blocked, vp, hit)
+			rx = td_draw_action_link(dl, tp_say(app.locale, "Open", "Abrir", "打开", "開く", "열기"), rx, r.y, r.h, 12, th, mx, my, blocked, vp, hit)
 		}
 	case:
 		if len(d.output) > 0 {

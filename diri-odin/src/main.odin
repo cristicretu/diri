@@ -269,7 +269,7 @@ agent_title :: proc(a: ^Agent_Thread, loc: Locale) -> string {
 msg_text :: proc(m: ^Message, loc: Locale) -> string {
 	if m.text_len > 0 {
 		t := string(m.text_buf[:m.text_len])
-		return !m.from_user && t == TURN_STOPPED_TEXT ? tp_say(loc, "Stopped", "Detenido", "已停止") : t
+		return !m.from_user && t == TURN_STOPPED_TEXT ? tp_say(loc, "Stopped", "Detenido", "已停止", "停止しました", "중지됨") : t
 	}
 	if m.has_key do return tr(loc, m.i18n_key)
 	return ""
@@ -3531,7 +3531,9 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Lang_EN)
 		out[1] = tr(loc, .Lang_ES)
 		out[2] = tr(loc, .Lang_ZH)
-		return 3, int(g_app.locale)
+		out[3] = tr(loc, .Lang_JA)
+		out[4] = tr(loc, .Lang_KO)
+		return len(Locale), int(g_app.locale)
 	case .Theme:
 		out[0] = tr(loc, .Theme_Light)
 		out[1] = tr(loc, .Theme_Dark)
@@ -3636,7 +3638,7 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		want := (idx == 1) ? Sidebar_Side.Right : Sidebar_Side.Left
 		if want != app.sidebar_side do toggle_sidebar_side(app)
 	case .Language:
-		if idx >= 0 && idx < 3 do app.locale = Locale(idx)
+		if idx >= 0 && idx < len(Locale) do app.locale = Locale(idx)
 	case .Theme:
 		themes_set_mode_index(app, idx)
 	case .Palette:

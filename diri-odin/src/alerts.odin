@@ -467,18 +467,24 @@ alert_body :: proc(loc: Locale, kind: Alert_Kind) -> string {
 		case .EN: return "Finished"
 		case .ES: return "Terminado"
 		case .ZH: return "已完成"
+		case .JA: return "完了"
+		case .KO: return "완료됨"
 		}
 	case .Failed:
 		switch loc {
 		case .EN: return "Failed"
 		case .ES: return "Falló"
 		case .ZH: return "失败"
+		case .JA: return "失敗"
+		case .KO: return "실패함"
 		}
 	case .Needs_Input:
 		switch loc {
 		case .EN: return "Needs your input"
 		case .ES: return "Necesita tu respuesta"
 		case .ZH: return "需要你的输入"
+		case .JA: return "入力が必要です"
+		case .KO: return "입력이 필요합니다"
 		}
 	}
 	return ""
@@ -491,18 +497,24 @@ alert_summary_title :: proc(loc: Locale, kind: Alert_Kind, n: int) -> string {
 		case .EN: return fmt_t("%d sessions finished", n)
 		case .ES: return fmt_t("%d sesiones terminadas", n)
 		case .ZH: return fmt_t("%d 个会话已完成", n)
+		case .JA: return fmt_t("%d 件のセッションが完了", n)
+		case .KO: return fmt_t("세션 %d개 완료됨", n)
 		}
 	case .Failed:
 		switch loc {
 		case .EN: return fmt_t("%d sessions failed", n)
 		case .ES: return fmt_t("%d sesiones fallaron", n)
 		case .ZH: return fmt_t("%d 个会话失败", n)
+		case .JA: return fmt_t("%d 件のセッションが失敗", n)
+		case .KO: return fmt_t("세션 %d개 실패함", n)
 		}
 	case .Needs_Input:
 		switch loc {
 		case .EN: return fmt_t("%d sessions need you", n)
 		case .ES: return fmt_t("%d sesiones te necesitan", n)
 		case .ZH: return fmt_t("%d 个会话需要你", n)
+		case .JA: return fmt_t("%d 件のセッションが応答待ち", n)
+		case .KO: return fmt_t("세션 %d개가 응답을 기다리는 중", n)
 		}
 	}
 	return ""

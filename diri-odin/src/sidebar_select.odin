@@ -120,6 +120,24 @@ SBSEL_STRINGS := [Locale][Sbsel_Str]string{
 		.Close_1       = "关闭 1 个会话",
 		.Close_N       = "关闭 %d 个会话",
 	},
+	.JA = {
+		.Open_In_Split = "分割で開く",
+		.Reopen_1      = "1 件を開き直す",
+		.Reopen_N      = "%d 件を開き直す",
+		.Away_1        = "1 件を履歴へ移動",
+		.Away_N        = "%d 件を履歴へ移動",
+		.Close_1       = "1 件のセッションを閉じる",
+		.Close_N       = "%d 件のセッションを閉じる",
+	},
+	.KO = {
+		.Open_In_Split = "분할 화면으로 열기",
+		.Reopen_1      = "1개 다시 열기",
+		.Reopen_N      = "%d개 다시 열기",
+		.Away_1        = "1개를 기록으로 이동",
+		.Away_N        = "%d개를 기록으로 이동",
+		.Close_1       = "세션 1개 닫기",
+		.Close_N       = "세션 %d개 닫기",
+	},
 }
 
 @(private = "file")

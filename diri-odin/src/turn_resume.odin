@@ -1010,12 +1010,16 @@ TURN_RESUME_SETTING_TITLE := [Locale]string{
 	.EN = "Resume interrupted sessions",
 	.ES = "Reanudar sesiones interrumpidas",
 	.ZH = "自动继续中断的会话",
+	.JA = "中断されたセッションを再開",
+	.KO = "중단된 세션 자동 재개",
 }
 
 TURN_RESUME_SETTING_SUB := [Locale]string{
 	.EN = "Continue running chats automatically when Diri reopens after a restart or crash.",
 	.ES = "Continúa los chats en curso al reabrir Diri tras un reinicio o fallo.",
 	.ZH = "重启或崩溃后重新打开 Diri 时，自动继续运行中的对话。",
+	.JA = "再起動やクラッシュ後に Diri を開き直したとき、実行中だったチャットを自動で続けます。",
+	.KO = "재시작이나 충돌 후 Diri를 다시 열면 실행 중이던 채팅을 자동으로 이어갑니다.",
 }
 
 // ── The notice in the chat (chat_notice.odin) ────────────────────────────────
@@ -1077,6 +1081,34 @@ TURN_RESUME_STRINGS := [Locale][Turn_Resume_Str]string{
 		.Cancel_Btn          = "取消",
 		.Head_Restart        = "重启后已继续",
 		.Head_Update         = "更新后已继续",
+	},
+	.JA = {
+		.Resumed_Restart     = "再起動後に再開しました",
+		.Resumed_Update      = "アップデート後に再開しました",
+		.Pending_Restart     = "再起動後に再開中",
+		.Pending_Update      = "アップデート後に再開中",
+		.Interrupted_Restart = "再起動により中断されました",
+		.Interrupted_Update  = "アップデートにより中断されました",
+		.Paused_Crash_Loop   = "再起動が繰り返されたため一時停止中",
+		.Resume_Btn          = "再開",
+		.Dismiss_Btn         = "閉じる",
+		.Cancel_Btn          = "キャンセル",
+		.Head_Restart        = "再起動後に再開",
+		.Head_Update         = "アップデート後に再開",
+	},
+	.KO = {
+		.Resumed_Restart     = "재시작 후 재개됨",
+		.Resumed_Update      = "업데이트 후 재개됨",
+		.Pending_Restart     = "재시작 후 재개하는 중",
+		.Pending_Update      = "업데이트 후 재개하는 중",
+		.Interrupted_Restart = "재시작으로 중단됨",
+		.Interrupted_Update  = "업데이트로 중단됨",
+		.Paused_Crash_Loop   = "반복된 재시작으로 일시 중지됨",
+		.Resume_Btn          = "재개",
+		.Dismiss_Btn         = "닫기",
+		.Cancel_Btn          = "취소",
+		.Head_Restart        = "재시작 후 재개됨",
+		.Head_Update         = "업데이트 후 재개됨",
 	},
 }
 

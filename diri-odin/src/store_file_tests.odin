@@ -326,9 +326,16 @@ test_store_prefs_are_in_range_once_read :: proc(t: ^testing.T) {
 	testing.expect(t, int(g.theme_preset) == 5 && g.sidebar_side == .Right && g.size_tier == .Compact && g.locale == .ZH && g.followup_mode == .Steer)
 	testing.expect(t, abs(g.ui_zoom - 1.3) < 0.001 && g.sidebar_width == 300)
 
+	good_ja := read(`{"version":1,"prefs":{"locale":3}}`)
+	defer store_state_destroy(&good_ja)
+	testing.expect_value(t, good_ja.prefs.locale, Locale.JA)
+	good_ko := read(`{"version":1,"prefs":{"locale":4}}`)
+	defer store_state_destroy(&good_ko)
+	testing.expect_value(t, good_ko.prefs.locale, Locale.KO)
+
 	good_default := read(`{"version":1}`)
 	defer store_state_destroy(&good_default)
-	wild := read(`{"version":1,"prefs":{"theme_preset":6,"sidebar_side":-1,"size_tier":9,"locale":3,"followup_mode":2,"ui_zoom":9,"sidebar_width":5}}`)
+	wild := read(`{"version":1,"prefs":{"theme_preset":6,"sidebar_side":-1,"size_tier":9,"locale":5,"followup_mode":2,"ui_zoom":9,"sidebar_width":5}}`)
 	defer store_state_destroy(&wild)
 	w, def := wild.prefs, good_default.prefs
 	testing.expect(t, w.theme_preset == def.theme_preset && w.sidebar_side == def.sidebar_side && w.size_tier == def.size_tier && w.locale == def.locale && w.followup_mode == def.followup_mode)

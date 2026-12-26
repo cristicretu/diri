@@ -25,6 +25,8 @@ gemini_banner :: proc(t: ^Store_Thread, comp: Rect, below: f32, loc: Locale) -> 
 		.EN = {"Gemini stopped responding.", " Continuing in this chat…", "Gemini couldn’t continue.", " This model may be unavailable.", "Change model"},
 		.ES = {"Gemini dejó de responder.", " Reanudando el chat…", "Gemini no pudo continuar.", " Es posible que el modelo no esté disponible.", "Cambiar modelo"},
 		.ZH = {"Gemini 已停止响应。", "正在当前对话中继续…", "Gemini 无法继续。", "此模型可能暂时不可用。", "切换模型"},
+		.JA = {"Gemini の応答が停止しました。", "このチャットで続行中…", "Gemini は続行できませんでした。", "このモデルは利用できない可能性があります。", "モデルを変更"},
+		.KO = {"Gemini가 응답을 멈췄습니다.", " 이 채팅에서 계속하는 중…", "Gemini가 계속할 수 없습니다.", " 이 모델을 사용할 수 없을 수 있습니다.", "모델 변경"},
 	}
 	words := labels[loc]
 	b.title, b.detail = words[0], words[1]

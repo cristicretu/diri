@@ -153,6 +153,20 @@ chat_text_size_label :: proc(sz: Chat_Text_Size, loc: Locale) -> string {
 		case .Large:       return "Large"
 		case .Extra_Large: return "Extra large"
 		}
+	case .JA:
+		switch sz {
+		case .Small:       return "小"
+		case .Default:     return "デフォルト"
+		case .Large:       return "大"
+		case .Extra_Large: return "特大"
+		}
+	case .KO:
+		switch sz {
+		case .Small:       return "작게"
+		case .Default:     return "기본값"
+		case .Large:       return "크게"
+		case .Extra_Large: return "아주 크게"
+		}
 	}
 	return "Default"
 }
@@ -162,6 +176,8 @@ chat_text_size_row_title :: proc(loc: Locale) -> string {
 	case .ES: return "Tamaño de texto del chat"
 	case .ZH: return "聊天字号"
 	case .EN: return "Chat text size"
+	case .JA: return "チャットの文字サイズ"
+	case .KO: return "채팅 글자 크기"
 	}
 	return "Chat text size"
 }

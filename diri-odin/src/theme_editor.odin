@@ -117,6 +117,20 @@ TE_STRINGS := [Locale][Te_Str]string{
 		.Done = "完成", .Cancel = "取消", .Delete = "删除",
 		.Analogous = "邻近色", .Complementary = "互补色", .Split = "分裂互补色", .Triadic = "三角色",
 	},
+	.JA = {
+		.Auto = "自動", .Match_System = "システムに合わせる", .New_Theme = "新しいテーマ", .Edit_Theme = "テーマを編集",
+		.Name_Placeholder = "テーマ名", .Add_Color = "色を追加", .Remove_Color = "色を削除",
+		.Intensity = "鮮やかさ", .Grain = "粒子", .Transparency = "透明度",
+		.Done = "完了", .Cancel = "キャンセル", .Delete = "削除",
+		.Analogous = "類似色", .Complementary = "補色", .Split = "スプリット補色", .Triadic = "トライアド",
+	},
+	.KO = {
+		.Auto = "자동", .Match_System = "시스템 설정에 맞춤", .New_Theme = "새 테마", .Edit_Theme = "테마 편집",
+		.Name_Placeholder = "테마 이름", .Add_Color = "색상 추가", .Remove_Color = "색상 제거",
+		.Intensity = "선명도", .Grain = "그레인", .Transparency = "투명도",
+		.Done = "완료", .Cancel = "취소", .Delete = "삭제",
+		.Analogous = "유사색", .Complementary = "보색", .Split = "분할 보색", .Triadic = "삼색 조화",
+	},
 }
 
 te_tr :: proc(loc: Locale, id: Te_Str) -> string {
