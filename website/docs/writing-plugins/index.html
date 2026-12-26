@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <title>Write a plugin · Diri docs</title>
+  <meta name="description" content="Make a Diri plugin with a tab, skills or MCP servers. How to start one, its manifest and permissions, and everything its JavaScript can use.">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <link rel="canonical" href="https://diri.sh/docs/writing-plugins/">
+  <link rel="alternate" type="text/markdown" href="/docs/writing-plugins.md">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Diri">
+  <meta property="og:title" content="Write a plugin">
+  <meta property="og:description" content="Make a Diri plugin with a tab, skills or MCP servers. How to start one, its manifest and permissions, and everything its JavaScript can use.">
+  <meta property="og:url" content="https://diri.sh/docs/writing-plugins/">
+  <meta property="og:image" content="https://diri.sh/og/docs-writing-plugins.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Write a plugin: diri documentation">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script src="/nav.js"></script>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/guides.css">
+  <link rel="stylesheet" href="/docs.css">
+  <script src="/docs.js" defer blocking="render"></script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Write a plugin","description":"Make a Diri plugin with a tab, skills or MCP servers. How to start one, its manifest and permissions, and everything its JavaScript can use.","url":"https://diri.sh/docs/writing-plugins/","inLanguage":"en","dateModified":"2026-12-11","publisher":{"@type":"Organization","name":"Diri","url":"https://diri.sh/"},"isPartOf":{"@type":"WebSite","name":"Diri","url":"https://diri.sh/"}}</script>
+  <script type="module" src="/stats.js"></script>
+</head>
+<body class="guide-page docs-page">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="site-wrap">
+    <header class="site-header">
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="site-nav" aria-label="Main"><a href="/guides/">Guides</a><a href="/docs/" aria-current="page">Docs</a><a href="/whats-new/">What’s new</a></nav>
+      <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases">Download</a></div>
+    </header>
+    <div class="docs-shell">
+      <button class="docs-menu" type="button" aria-expanded="false" aria-controls="docs-sidebar"><span class="icon" data-icon="sidebar" aria-hidden="true"></span>Reference<span class="docs-menu-sep">/</span><strong>Write a plugin</strong></button>
+      <nav class="docs-sidebar" id="docs-sidebar" aria-label="Documentation">
+          <button class="docs-search" type="button" data-open-search><span class="icon" data-icon="search" aria-hidden="true"></span><span>Search docs</span><kbd>⌘K</kbd></button>
+          <div class="docs-group"><div class="docs-group-head">Getting started</div><ul><li><a class="docs-row" href="/docs/"><span class="icon" data-icon="file" aria-hidden="true"></span><span>Introduction</span></a></li><li><a class="docs-row" href="/docs/install/"><span class="icon" data-icon="download" aria-hidden="true"></span><span>Install</span></a></li><li><a class="docs-row" href="/docs/quickstart/"><span class="icon" data-icon="new-agent" aria-hidden="true"></span><span>Quickstart</span></a></li><li><a class="docs-row" href="/docs/keyboard-shortcuts/"><span class="icon" data-icon="keyboard" aria-hidden="true"></span><span>Keyboard shortcuts</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Working with agents</div><ul><li><a class="docs-row" href="/docs/chats/"><span class="icon" data-icon="chat" aria-hidden="true"></span><span>Chats</span></a></li><li><a class="docs-row" href="/docs/terminals/"><span class="icon" data-icon="terminal" aria-hidden="true"></span><span>Terminals</span></a></li><li><a class="docs-row" href="/docs/sessions/"><span class="icon" data-icon="sidebar" aria-hidden="true"></span><span>Sessions</span></a></li><li><a class="docs-row" href="/docs/worktrees/"><span class="icon" data-icon="branch" aria-hidden="true"></span><span>Changes and branches</span></a></li><li><a class="docs-row" href="/docs/notes/"><span class="icon" data-icon="note" aria-hidden="true"></span><span>Notes</span></a></li><li><a class="docs-row" href="/docs/scheduled-tasks/"><span class="icon" data-icon="clock" aria-hidden="true"></span><span>Schedules and events</span></a></li><li><a class="docs-row" href="/docs/plugins/"><span class="icon" data-icon="puzzle" aria-hidden="true"></span><span>Plugins</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Beyond the window</div><ul><li><a class="docs-row" href="/docs/iphone/"><span class="icon" data-icon="phone" aria-hidden="true"></span><span>iPhone</span></a></li><li><a class="docs-row" href="/docs/remote-hosts/"><span class="icon" data-icon="server" aria-hidden="true"></span><span>Remote machines</span></a></li><li><a class="docs-row" href="/docs/computer-use/"><span class="icon" data-icon="monitor" aria-hidden="true"></span><span>Browser and computer use</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Reference</div><ul><li><a class="docs-row" href="/docs/agents/"><span class="icon" data-icon="apps" aria-hidden="true"></span><span>Supported agents</span></a></li><li><a class="docs-row" href="/docs/mcp/"><span class="icon" data-icon="plug" aria-hidden="true"></span><span>MCP server</span></a></li><li><a class="docs-row" href="/docs/mcp-tools/"><span class="icon" data-icon="code" aria-hidden="true"></span><span>MCP tools</span></a></li><li><a class="docs-row" href="/docs/writing-plugins/" aria-current="page"><span class="icon" data-icon="edit" aria-hidden="true"></span><span>Write a plugin</span></a></li><li><a class="docs-row" href="/docs/accounts/"><span class="icon" data-icon="user" aria-hidden="true"></span><span>Accounts and usage</span></a></li><li><a class="docs-row" href="/docs/security/"><span class="icon" data-icon="shield" aria-hidden="true"></span><span>Security</span></a></li><li><a class="docs-row" href="/docs/troubleshooting/"><span class="icon" data-icon="lifebuoy" aria-hidden="true"></span><span>Troubleshooting</span></a></li></ul></div>
+          <div class="docs-sidebar-foot"><a href="/llms.txt"><span class="icon" data-icon="markdown" aria-hidden="true"></span>llms.txt</a><a href="/docs/mcp/#docs-mcp"><span class="icon" data-icon="plug" aria-hidden="true"></span>Docs MCP</a><a href="/docs/1.0/"><span class="icon" data-icon="clock" aria-hidden="true"></span>Diri 1.0 docs</a></div>
+        </nav>
+      <main id="main" class="docs-main" data-raw="/docs/writing-plugins.md" data-search="/docs/search.json">
+        <header class="docs-heading"><span class="eyebrow">Reference</span><h1>Write a plugin</h1><p>A plugin is a folder with a manifest and, if it has a tab, one JavaScript file. There is nothing to install and nothing to build.</p></header>
+        <article class="docs-content">
+<h2 id="start-one"><a class="anchor" href="#start-one" aria-hidden="true" tabindex="-1">#</a>Start one</h2>
+<p>Run this in a terminal inside Diri:</p>
+<div class="code-block" data-lang="sh"><div class="code-head"><span>Terminal</span></div><button class="code-copy" type="button" aria-label="Copy code"><span class="icon" aria-hidden="true"></span></button><pre><code>&quot;$DIRI_CLI&quot; --plugin new release-notes
+&quot;$DIRI_CLI&quot; --plugin add ./release-notes</code></pre></div>
+<p>Then allow it in <strong>Settings › Plugins</strong>. The first command makes a small plugin that works, with types so that your editor can complete names and find mistakes. In a terminal outside Diri, use <code>diri-odin</code> in place of <code>&quot;$DIRI_CLI&quot;</code>.</p>
+<p>The plugin runs from your folder. Its tab starts over with the new code when an agent finishes a turn, when you come back to Diri from another app, and when you press <kbd>⇧</kbd><kbd>⌘</kbd><kbd>R</kbd> in it (<kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>R</kbd> on Linux and Windows). So you can put the tab beside a chat, ask an agent for a change and watch it arrive.</p>
+<div class="table-wrap"><table><thead><tr><th>Command</th><th>What it does</th></tr></thead><tbody><tr><td><code>--plugin new &lt;folder&gt;</code></td><td>Makes a plugin. The folder's name becomes its id</td></tr><tr><td><code>--plugin add &lt;folder&gt;</code></td><td>Adds it to Diri, also from GitHub as <code>owner/repo</code>. It runs once you allow it</td></tr><tr><td><code>--plugin check &lt;folder&gt;</code></td><td>Says what it asks for and points out mistakes in the manifest</td></tr><tr><td><code>--plugin log &lt;id&gt;</code></td><td>Shows what it printed with <code>console.log</code>, and its errors</td></tr><tr><td><code>--plugin list</code></td><td>Lists the plugins you have</td></tr><tr><td><code>--plugin remove &lt;id&gt;</code></td><td>Removes one, and what it saved</td></tr></tbody></table></div>
+<h2 id="what-is-in-the-folder"><a class="anchor" href="#what-is-in-the-folder" aria-hidden="true" tabindex="-1">#</a>What is in the folder</h2>
+<div class="code-block" data-lang="text"><button class="code-copy" type="button" aria-label="Copy code"><span class="icon" aria-hidden="true"></span></button><pre><code>release-flow/
+  manifest.json
+  plugin.js            the tab
+  skills/
+    tag/SKILL.md       a skill for agents</code></pre></div>
+<p>Only <code>manifest.json</code> has to be there. A plugin can be just a tab, just skills, just MCP servers, or any mix.</p>
+<h2 id="the-manifest"><a class="anchor" href="#the-manifest" aria-hidden="true" tabindex="-1">#</a>The manifest</h2>
+<div class="code-block" data-lang="json"><div class="code-head"><span>manifest.json</span></div><button class="code-copy" type="button" aria-label="Copy code"><span class="icon" aria-hidden="true"></span></button><pre><code>{
+  <span class="tk-key">&quot;schema_version&quot;</span>: <span class="tk-num">1</span>,
+  <span class="tk-key">&quot;id&quot;</span>: <span class="tk-str">&quot;release-flow&quot;</span>,
+  <span class="tk-key">&quot;name&quot;</span>: <span class="tk-str">&quot;Release flow&quot;</span>,
+  <span class="tk-key">&quot;version&quot;</span>: <span class="tk-str">&quot;1.0.0&quot;</span>,
+  <span class="tk-key">&quot;description&quot;</span>: <span class="tk-str">&quot;Cuts a tagged release and tells the team.&quot;</span>,
+  <span class="tk-key">&quot;author&quot;</span>: <span class="tk-str">&quot;Acme&quot;</span>,
+  <span class="tk-key">&quot;icon&quot;</span>: <span class="tk-str">&quot;package&quot;</span>,
+  <span class="tk-key">&quot;entry&quot;</span>: <span class="tk-str">&quot;plugin.js&quot;</span>,
+  <span class="tk-key">&quot;permissions&quot;</span>: [<span class="tk-str">&quot;git:read&quot;</span>, <span class="tk-str">&quot;nav&quot;</span>, <span class="tk-str">&quot;skills&quot;</span>],
+  <span class="tk-key">&quot;mcpServers&quot;</span>: {
+    <span class="tk-key">&quot;tracker&quot;</span>: { <span class="tk-key">&quot;url&quot;</span>: <span class="tk-str">&quot;https://mcp.acme.example/releases&quot;</span> },
+    <span class="tk-key">&quot;files&quot;</span>: { <span class="tk-key">&quot;command&quot;</span>: <span class="tk-str">&quot;npx&quot;</span>, <span class="tk-key">&quot;args&quot;</span>: [<span class="tk-str">&quot;-y&quot;</span>, <span class="tk-str">&quot;acme-files&quot;</span>] }
+  }
+}</code></pre></div>
+<div class="table-wrap"><table><thead><tr><th>Field</th><th>What it is</th></tr></thead><tbody><tr><td><code>schema_version</code></td><td><code>1</code></td></tr><tr><td><code>id</code></td><td>Required. 2 to 48 lowercase letters, digits, <code>-</code> or <code>_</code>. Don't change it later: it is how Diri knows the plugin</td></tr><tr><td><code>name</code></td><td>Required. What people see</td></tr><tr><td><code>version</code></td><td>Required, such as <code>1.0.0</code></td></tr><tr><td><code>description</code>, <code>author</code></td><td>Shown when someone reviews the plugin</td></tr><tr><td><code>icon</code></td><td>One of the names in <code>diri.d.ts</code></td></tr><tr><td><code>entry</code></td><td>The JavaScript file of the tab. Leave it out when there is no tab</td></tr><tr><td><code>permissions</code></td><td>What the plugin may do</td></tr><tr><td><code>mcpServers</code></td><td>Up to 8 servers for agents</td></tr></tbody></table></div>
+<h2 id="permissions"><a class="anchor" href="#permissions" aria-hidden="true" tabindex="-1">#</a>Permissions</h2>
+<p>People read these as sentences before they allow the plugin, so ask only for what it uses.</p>
+<div class="table-wrap"><table><thead><tr><th>Permission</th><th>What it allows</th></tr></thead><tbody><tr><td><code>threads:read</code></td><td>The titles, folders and state of chats, and the start of the last message</td></tr><tr><td><code>threads:send</code></td><td>Sending messages to agents, after a click. Three a minute at most, marked as from the plugin</td></tr><tr><td><code>events:read</code></td><td>Events from Slack, GitHub and other apps</td></tr><tr><td><code>notes:read</code></td><td>The names of notes</td></tr><tr><td><code>schedules:read</code></td><td>Scheduled tasks</td></tr><tr><td><code>nav</code></td><td>Opening chats, notes, files and changes in Diri, after a click</td></tr><tr><td><code>git:read</code></td><td>The project's log, status and branches</td></tr><tr><td><code>git:write</code></td><td>Running Git commands that change things</td></tr><tr><td><code>fs:read</code></td><td>Reading files in the project, except those that hold keys</td></tr><tr><td><code>fs:read:~/&lt;folder&gt;</code></td><td>Reading files in that folder, such as <code>fs:read:~/notes</code>. It has to be the folder of one program, not one like <code>~/Library</code></td></tr><tr><td><code>exec:&lt;program&gt;</code></td><td>Running that program. Shells, interpreters and download tools aren't possible</td></tr><tr><td><code>mcp:&lt;server&gt;</code></td><td>Using an MCP server that is on in Diri</td></tr><tr><td><code>url:https</code></td><td>Opening web pages, after a click</td></tr><tr><td><code>url:&lt;app&gt;</code></td><td>Opening links in <code>slack</code>, <code>linear</code>, <code>notion</code>, <code>figma</code>, <code>vscode</code>, <code>cursor</code> or <code>zed</code>, after a click</td></tr><tr><td><code>skills</code></td><td>Giving agents the skills in the folder</td></tr></tbody></table></div>
+<p>Drawing the tab and saving its own data need no permission. Each MCP server is asked about by itself, with its address or command.</p>
+<h2 id="the-tab"><a class="anchor" href="#the-tab" aria-hidden="true" tabindex="-1">#</a>The tab</h2>
+<p><code>plugin.js</code> sets <code>globalThis.plugin</code>. This one lists the project's commits, and a click on one opens its changes. It needs <code>git:read</code> and <code>nav</code>.</p>
+<div class="code-block" data-lang="js"><div class="code-head"><span>plugin.js</span></div><button class="code-copy" type="button" aria-label="Copy code"><span class="icon" aria-hidden="true"></span></button><pre><code>let commits = [];
+
+async function read() {
+  commits = await diri.git.log({ limit: 50 });
+}
+
+globalThis.plugin = {
+  init() {
+    diri.on(&quot;git&quot;, read);
+    return read();
+  },
+
+  render({ w, h }) {
+    const top = 12 - diri.ui.scroll(0, 0, w, h, commits.length * 34 + 24);
+    commits.forEach((c, i) =&gt; {
+      const y = top + i * 34;
+      if (diri.ui.row(c.sha, 12, y, w - 24, 34) &amp; 1) diri.nav.openDiff(c.sha);
+      diri.draw.text(c.subject, 24, y + 9, w - 48);
+    });
+  },
+};</code></pre></div>
+<div class="table-wrap"><table><thead><tr><th>Part</th><th>When Diri calls it</th></tr></thead><tbody><tr><td><code>render(view)</code></td><td>Draws the whole tab: after a click, a key, an answer, an event, a timer or a new size. <code>view</code> has <code>w</code>, <code>h</code>, <code>dark</code>, and the pointer as <code>mx</code> and <code>my</code></td></tr><tr><td><code>init()</code></td><td>Once, before the first <code>render</code>. It can be <code>async</code></td></tr><tr><td><code>key(event)</code></td><td>For keys that no text field took. Without it, the arrow and page keys scroll</td></tr><tr><td><code>pointer(event)</code></td><td>For a press outside your controls, and where it is dragged. <code>event</code> has <code>type</code> (<code>down</code>, <code>move</code> or <code>up</code>), <code>x</code>, <code>y</code> and, on <code>down</code>, the <code>ui.hit</code> area as <code>hit</code></td></tr><tr><td><code>wheel(event)</code></td><td>For scrolling and pinching outside your scroll areas. Add <code>dx</code> and <code>dy</code> to where you draw, and multiply your scale by <code>Math.exp(event.zoom)</code></td></tr><tr><td><code>paneContext()</code></td><td>Returns up to 1,024 characters that tell the agent in the chat beside the tab what is on screen</td></tr></tbody></table></div>
+<p>Only <code>render</code> is required.</p>
+<ul><li><strong>Draw everything, every time.</strong> There are no elements to keep or update. Keep your data in variables and draw from them.</li><li><strong>Controls answer where you draw them.</strong> <code>ui.button</code> returns <code>true</code> in the <code>render</code> after a click.</li><li><strong>Everything that asks Diri for something returns a promise.</strong> When the answer comes, Diri draws again.</li><li><strong>Use <code>diri.on</code> to hear about changes,</strong> and read again in it. There is no need to check on a timer.</li><li><strong>Use the names of colours,</strong> such as <code>&quot;text&quot;</code>, <code>&quot;muted&quot;</code> and <code>&quot;good&quot;</code>. The tab then follows the person's theme.</li><li><strong>Acting outside the tab needs a click or a key.</strong> Opening something or writing to an agent works within five seconds of one in the tab, one thing for each.</li></ul>
+<p>It is plain JavaScript and not a web page: there is no <code>document</code>, no <code>fetch</code>, and no <code>import</code> of other files. To use a library, bundle it into <code>plugin.js</code>.</p>
+<h2 id="reference"><a class="anchor" href="#reference" aria-hidden="true" tabindex="-1">#</a>Reference</h2>
+<p><code>diri.d.ts</code>, in the folder that <code>--plugin new</code> makes, has the exact types. Positions and sizes are in points from the top left of the tab.</p>
+<h3 id="drawing"><a class="anchor" href="#drawing" aria-hidden="true" tabindex="-1">#</a>Drawing</h3>
+<div class="table-wrap"><table><thead><tr><th>Call</th><th>What it does</th></tr></thead><tbody><tr><td><code>draw.text(text, x, y, maxWidth, size, color, style, align)</code></td><td>Draws one line of text</td></tr><tr><td><code>draw.textMeasure(text, size, style)</code></td><td>Returns how wide the text would be</td></tr><tr><td><code>draw.rect(x, y, w, h, fill, radius, border, borderWidth)</code></td><td>Draws a rectangle</td></tr><tr><td><code>draw.line(x1, y1, x2, y2, width, color)</code></td><td>Draws a straight line</td></tr><tr><td><code>draw.curve(x1, y1, cx1, cy1, cx2, cy2, x2, y2, width, color)</code></td><td>Draws a curved line</td></tr><tr><td><code>draw.icon(x, y, size, name, color)</code></td><td>Draws an icon, by its name in <code>diri.d.ts</code></td></tr><tr><td><code>draw.image(image, x, y, w, h, radius)</code></td><td>Draws a picture from <code>fs.image</code>, as large as fits. Without <code>h</code>, its height follows from its width</td></tr><tr><td><code>draw.clipPush(x, y, w, h)</code>, <code>draw.clipPop()</code></td><td>Limit what is drawn between them to that area</td></tr></tbody></table></div>
+<p>A click on a picture opens it large, unless your plugin put something there that can be clicked. About six large pictures fit in view at once.</p>
+<p>Text longer than <code>maxWidth</code> ends in “…”. <code>style</code> is <code>regular</code>, <code>medium</code>, <code>semibold</code>, <code>mono</code> or <code>tabular</code>, and <code>align</code> is <code>left</code>, <code>center</code> or <code>right</code>.</p>
+<p>Colours are a name, <code>&quot;#rrggbb&quot;</code> or <code>&quot;#rrggbbaa&quot;</code>. The names are <code>bg</code>, <code>surface</code>, <code>elevated</code>, <code>border</code>, <code>border-strong</code>, <code>text</code>, <code>secondary</code>, <code>muted</code>, <code>accent</code>, <code>good</code>, <code>warn</code>, <code>bad</code>, <code>hover</code>, <code>active</code>, <code>primary-bg</code>, <code>primary-fg</code>, and <code>series-0</code> to <code>series-7</code> for charts.</p>
+<h3 id="controls"><a class="anchor" href="#controls" aria-hidden="true" tabindex="-1">#</a>Controls</h3>
+<p><code>id</code> is a name of your own, different for each thing on screen.</p>
+<div class="table-wrap"><table><thead><tr><th>Call</th><th>What it does</th></tr></thead><tbody><tr><td><code>ui.button(id, label, x, y, w, h, variant, disabled)</code></td><td>Returns <code>true</code> after a click. <code>variant</code> is <code>primary</code>, <code>secondary</code>, <code>outline</code> or <code>ghost</code></td></tr><tr><td><code>ui.tab(id, label, x, y, w, h, active)</code></td><td>Returns <code>true</code> after a click</td></tr><tr><td><code>ui.row(id, x, y, w, h, selected)</code></td><td>Returns <code>1</code> when clicked, <code>2</code> under the pointer, <code>3</code> for both</td></tr><tr><td><code>ui.hit(id, x, y, w, h)</code></td><td>An area with no look of its own. Returns <code>true</code> after a click</td></tr><tr><td><code>ui.hovered(id)</code></td><td>Returns <code>true</code> while the pointer is on it</td></tr><tr><td><code>ui.checkbox(id, label, x, y, checked)</code></td><td>Returns <code>true</code> after a click</td></tr><tr><td><code>ui.input(id, placeholder, x, y, w, h)</code></td><td>Returns <code>{ value, changed, submitted }</code>. Diri keeps what is typed</td></tr><tr><td><code>ui.setInput(id, value)</code></td><td>Changes what is in a text field</td></tr><tr><td><code>ui.scroll(x, y, w, h, contentHeight)</code></td><td>Returns how far the area is scrolled. Subtract it from what you draw there. Up to 4 in a tab</td></tr><tr><td><code>ui.scrollTo(offset, area)</code></td><td>Scrolls an area</td></tr><tr><td><code>ui.pill(text, x, y, h, tone)</code></td><td>Draws a small label and returns its width</td></tr><tr><td><code>ui.metric(label, value, delta, x, y, w, h, tone)</code></td><td>Draws a number with its name and how it changed</td></tr><tr><td><code>ui.surface(x, y, w, h, level, radius)</code>, <code>ui.divider(x, y, w)</code></td><td>Draw a panel, and a thin line</td></tr><tr><td><code>ui.setCursor(cursor)</code></td><td>Changes the pointer</td></tr></tbody></table></div>
+<h3 id="asking-diri"><a class="anchor" href="#asking-diri" aria-hidden="true" tabindex="-1">#</a>Asking Diri</h3>
+<div class="table-wrap"><table><thead><tr><th>Call</th><th>What you get</th><th>Needs</th></tr></thead><tbody><tr><td><code>threads.list()</code>, <code>threads.active()</code></td><td>Chats, or the one beside the tab</td><td><code>threads:read</code></td></tr><tr><td><code>threads.send(id, message, { images })</code></td><td>The message is in the chat, with up to 12 pictures from <code>fs.image</code>. Write <code>[Image 1]</code> where the first belongs</td><td><code>threads:send</code> and a click</td></tr><tr><td><code>events.list()</code></td><td>The last 100, newest first</td><td><code>events:read</code></td></tr><tr><td><code>notes.list()</code></td><td>Names and when they changed</td><td><code>notes:read</code></td></tr><tr><td><code>schedules.list()</code></td><td>Names and when they run next</td><td><code>schedules:read</code></td></tr><tr><td><code>git.log({ limit })</code></td><td>Commits of every branch, 100 unless you say, 1,000 at most</td><td><code>git:read</code></td></tr><tr><td><code>git.status()</code></td><td><code>{ branch, dirty, cwd }</code>, or <code>null</code> outside a repository</td><td><code>git:read</code></td></tr><tr><td><code>git.branches()</code></td><td>Each with <code>name</code>, <code>sha</code> and <code>current</code></td><td><code>git:read</code></td></tr><tr><td><code>fs.read(path)</code></td><td>A text file, up to 256 KB</td><td><code>fs:read</code>, or <code>fs:read:~/&lt;folder&gt;</code></td></tr><tr><td><code>fs.image(path)</code></td><td>A PNG, JPEG or GIF to draw or send, with its size as <code>w</code> and <code>h</code></td><td>The same</td></tr><tr><td><code>exec(program, args)</code></td><td><code>{ code, stdout, stderr }</code>. It fails with “isn't installed” when there is no such program</td><td><code>exec:&lt;program&gt;</code>, or <code>git:write</code> for <code>git</code></td></tr><tr><td><code>mcp.call(server, tool, args)</code></td><td>What the tool answers</td><td><code>mcp:&lt;server&gt;</code></td></tr><tr><td><code>nav.openThread(id)</code>, <code>nav.openNote(id)</code></td><td>It opens in Diri</td><td><code>nav</code> and a click</td></tr><tr><td><code>nav.openDiff(sha)</code></td><td>The project's changes open, or those of one commit</td><td><code>nav</code> and a click</td></tr><tr><td><code>nav.openFile(path, line)</code></td><td>The file opens, at that line</td><td><code>nav</code> and a click</td></tr><tr><td><code>nav.openUrl(url)</code></td><td>The link opens in its own app</td><td><code>url:https</code> or <code>url:&lt;app&gt;</code>, and a click</td></tr><tr><td><code>storage.get</code>, <code>set</code>, <code>del</code>, <code>list</code></td><td>What was saved. Anything JSON can hold, kept on this computer</td><td>No permission</td></tr></tbody></table></div>
+<p><code>storage</code> takes an optional last argument that keeps the same names apart, for example a project's folder.</p>
+<p><code>diri.on(name, fn)</code> runs <code>fn</code> when something changed, and returns a function that stops it. The names are <code>threads</code>, <code>events</code>, <code>notes</code>, <code>schedules</code>, <code>git</code>, <code>files</code> (something changed in a folder of an <code>fs:read:~/&lt;folder&gt;</code> permission), <code>project</code> (the tab is in another project) and <code>shown</code> (the tab came into view, or the person came back to Diri with it open). Another app may have changed something in the meantime, so <code>shown</code> is the time to look again.</p>
+<p>Paths are those in the project, such as <code>src/app.ts</code>. A file in another folder you asked for starts with it: <code>~/notes/today.md</code>.</p>
+<p><code>setTimeout</code>, <code>setInterval</code>, <code>requestAnimationFrame</code> and <code>console</code> work as in a browser. While nobody sees the tab, timers run at most once a second.</p>
+<h3 id="limits"><a class="anchor" href="#limits" aria-hidden="true" tabindex="-1">#</a>Limits</h3>
+<div class="table-wrap"><table><thead><tr><th>What</th><th>At most</th></tr></thead><tbody><tr><td>Processor time to start</td><td>5 seconds</td></tr><tr><td>Processor time for one event, timer or frame</td><td>1 second</td></tr><tr><td>Memory</td><td>64 MB</td></tr><tr><td>Things drawn in a frame</td><td>20,000</td></tr><tr><td>Saved data</td><td>2,000 names, 64 KB each, 10 MB in all</td></tr><tr><td>Files</td><td>128, 4 MB each, 16 MB in all</td></tr></tbody></table></div>
+<p>Waiting for an answer doesn't count. A plugin that goes over a limit is stopped. The window never waits for it, so nothing else slows down.</p>
+<p>An error that nothing catches in <code>init</code> or <code>render</code> stops the plugin too, and its tab shows the error with the line it came from. An error in an event, a key or a timer only goes to the log.</p>
+<h2 id="skills"><a class="anchor" href="#skills" aria-hidden="true" tabindex="-1">#</a>Skills</h2>
+<p>Put each skill in <code>skills/&lt;name&gt;/SKILL.md</code> and add the <code>skills</code> permission.</p>
+<div class="code-block" data-lang="markdown"><div class="code-head"><span>skills/tag/SKILL.md</span></div><button class="code-copy" type="button" aria-label="Copy code"><span class="icon" aria-hidden="true"></span></button><pre><code>---
+name: tag
+description: Tag a release and write its notes. Use when someone asks to ship a version.
+---
+1. Read the commits since the last tag.
+2. Suggest a version number and wait for an answer.
+3. Tag it, and write the notes from the commits.</code></pre></div>
+<p><code>name</code> has to be the same as the folder's. The folder can hold other files that the skill mentions. People type <code>/release-flow:tag</code>, and Claude, Codex and Pi also pick a skill by its <code>description</code>, so say when it is useful.</p>
+<p>Skills reach agents on this computer: all of them in chats, and Claude Code and Pi in terminals.</p>
+<h2 id="mcp-servers"><a class="anchor" href="#mcp-servers" aria-hidden="true" tabindex="-1">#</a>MCP servers</h2>
+<p>A server has a <code>url</code> that starts with <code>https://</code>, or a <code>command</code> with <code>args</code>. It joins the person's list in <strong>Settings › MCP servers</strong> and is on while the plugin is.</p>
+<ul><li>Don't put keys in the manifest. The person enters them in the server's menu, with <strong>Set API key</strong> or <strong>Set environment</strong>.</li><li>A server the person already has isn't added twice.</li><li>If an update changes a server's address or command, its saved sign-in and keys are deleted.</li></ul>
+<h2 id="share-it"><a class="anchor" href="#share-it" aria-hidden="true" tabindex="-1">#</a>Share it</h2>
+<p>Put the folder in a public GitHub repository. People add it as <code>owner/repo</code>, or <code>owner/repo:folder</code> when it isn't at the top. A tag such as <code>v1.2.0</code> lets them stay on one version with <code>owner/repo@v1.2.0</code>.</p>
+<p>What a person allows is that exact copy of the files. Every update is reviewed again, so say in your release what changed and why it needs a new permission.</p>
+        </article>
+        <nav class="docs-pager" aria-label="Previous and next"><a class="prev" href="/docs/mcp-tools/"><span>Previous</span>MCP tools</a><a class="next" href="/docs/accounts/"><span>Next</span>Accounts and usage</a></nav>
+      </main>
+      <aside class="docs-rail" aria-label="On this page">
+        <div class="docs-rail-inner"><nav class="docs-toc"><span>On this page</span><a href="#start-one">Start one</a><a href="#what-is-in-the-folder">What is in the folder</a><a href="#the-manifest">The manifest</a><a href="#permissions">Permissions</a><a href="#the-tab">The tab</a><a href="#reference">Reference</a><a href="#skills">Skills</a><a href="#mcp-servers">MCP servers</a><a href="#share-it">Share it</a></nav>
+          <div class="docs-actions"><button type="button" data-copy-page><span class="icon" data-icon="copy" aria-hidden="true"></span><span>Copy as Markdown</span></button><a href="/docs/writing-plugins.md"><span class="icon" data-icon="markdown" aria-hidden="true"></span>View Markdown</a><a href="https://claude.ai/new?q=Read%20https%3A%2F%2Fdiri.sh%2Fdocs%2Fwriting-plugins.md%20and%20help%20me%20with%20diri." rel="noopener"><span class="icon" data-icon="external-link" aria-hidden="true"></span>Ask Claude</a><a href="https://github.com/cristicretu/diri/edit/main/website/docs-src/writing-plugins.md" rel="noopener"><span class="icon" data-icon="github" aria-hidden="true"></span>Edit on GitHub</a></div>
+        </div>
+      </aside>
+    </div>
+    <footer class="site-footer">
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="footer-links" aria-label="Resources"><a href="https://github.com/cristicretu/diri/releases">Download</a><a href="https://testflight.apple.com/join/82BeaW5c">iPhone app</a><a href="/whats-new/">What’s new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="https://github.com/cristicretu/diri/blob/main/ROADMAP.md">Roadmap</a><a href="https://github.com/cristicretu/diri">GitHub</a><a href="https://github.com/cristicretu/diri/blob/main/PRIVACY.md">Privacy</a><a href="https://github.com/cristicretu/diri/blob/main/SECURITY.md">Security</a><a href="https://github.com/cristicretu/diri/blob/main/LICENSE">License</a></nav>
+    </footer>
+  </div>
+  <div class="docs-search-dialog" hidden>
+    <div class="docs-search-scrim" data-close-search></div>
+    <div class="docs-search-panel" role="dialog" aria-modal="true" aria-label="Search documentation">
+      <label class="docs-search-input"><span class="icon" data-icon="search" aria-hidden="true"></span><input type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false" aria-controls="docs-search-results"><kbd>esc</kbd></label>
+      <ul id="docs-search-results" class="docs-search-results" role="listbox"></ul>
+      <div class="docs-search-foot"><span><kbd>↑</kbd><kbd>↓</kbd> to move</span><span><kbd>↵</kbd> to open</span></div>
+    </div>
+  </div>
+</body>
+</html>

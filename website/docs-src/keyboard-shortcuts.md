@@ -111,5 +111,6 @@ If **Follow-up messages** is set to **Send now** in Settings, <kbd>⌘</kbd><kbd
 | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>L</kbd> | Switch between light and dark |
 | <kbd>⌘</kbd><kbd>+</kbd>, <kbd>⌘</kbd><kbd>−</kbd>, <kbd>⌘</kbd><kbd>0</kbd> | Bigger, smaller, normal size |
 | <kbd>⌃</kbd><kbd>⌘</kbd><kbd>F</kbd> | Full screen |
+| <kbd>⇧</kbd><kbd>⌘</kbd><kbd>R</kbd> | In a plugin's tab, start the plugin again |
 | <kbd>⌘</kbd><kbd>,</kbd> | Settings |
 | <kbd>⌘</kbd><kbd>/</kbd> | Shortcut list |

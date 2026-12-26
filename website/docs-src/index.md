@@ -22,6 +22,7 @@ Diri runs the real Claude Code, Codex, Gemini and other coding agents side by si
 - [Changes and branches](/docs/worktrees/): see what an agent changed and undo what you don’t want.
 - [Notes](/docs/notes/): plans and checklists your agents can read and edit.
 - [Schedules and events](/docs/scheduled-tasks/): start an agent at a set time, or when something happens in another app.
+- [Plugins](/docs/plugins/): add tabs, and give your agents new skills and tools.
 
 ## Away from the window
 
@@ -32,6 +33,7 @@ Diri runs the real Claude Code, Codex, Gemini and other coding agents side by si
 ## Reference
 
 - [Supported agents](/docs/agents/), [MCP server](/docs/mcp/) and [MCP tools](/docs/mcp-tools/)
+- [Write a plugin](/docs/writing-plugins/)
 - [Accounts and usage](/docs/accounts/)
 - [Security and privacy](/docs/security/)
 - [Troubleshooting](/docs/troubleshooting/)

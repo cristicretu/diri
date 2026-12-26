@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <title>Plugins · Diri docs</title>
+  <meta name="description" content="Add tabs, skills and MCP servers to Diri with plugins, see what each one can do before you allow it, and use the two that come with the app.">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <link rel="canonical" href="https://diri.sh/docs/plugins/">
+  <link rel="alternate" type="text/markdown" href="/docs/plugins.md">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Diri">
+  <meta property="og:title" content="Plugins">
+  <meta property="og:description" content="Add tabs, skills and MCP servers to Diri with plugins, see what each one can do before you allow it, and use the two that come with the app.">
+  <meta property="og:url" content="https://diri.sh/docs/plugins/">
+  <meta property="og:image" content="https://diri.sh/og/docs-plugins.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Plugins: diri documentation">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script src="/nav.js"></script>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/guides.css">
+  <link rel="stylesheet" href="/docs.css">
+  <script src="/docs.js" defer blocking="render"></script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Plugins","description":"Add tabs, skills and MCP servers to Diri with plugins, see what each one can do before you allow it, and use the two that come with the app.","url":"https://diri.sh/docs/plugins/","inLanguage":"en","dateModified":"2026-12-11","publisher":{"@type":"Organization","name":"Diri","url":"https://diri.sh/"},"isPartOf":{"@type":"WebSite","name":"Diri","url":"https://diri.sh/"}}</script>
+  <script type="module" src="/stats.js"></script>
+</head>
+<body class="guide-page docs-page">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="site-wrap">
+    <header class="site-header">
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="site-nav" aria-label="Main"><a href="/guides/">Guides</a><a href="/docs/" aria-current="page">Docs</a><a href="/whats-new/">What’s new</a></nav>
+      <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases">Download</a></div>
+    </header>
+    <div class="docs-shell">
+      <button class="docs-menu" type="button" aria-expanded="false" aria-controls="docs-sidebar"><span class="icon" data-icon="sidebar" aria-hidden="true"></span>Working with agents<span class="docs-menu-sep">/</span><strong>Plugins</strong></button>
+      <nav class="docs-sidebar" id="docs-sidebar" aria-label="Documentation">
+          <button class="docs-search" type="button" data-open-search><span class="icon" data-icon="search" aria-hidden="true"></span><span>Search docs</span><kbd>⌘K</kbd></button>
+          <div class="docs-group"><div class="docs-group-head">Getting started</div><ul><li><a class="docs-row" href="/docs/"><span class="icon" data-icon="file" aria-hidden="true"></span><span>Introduction</span></a></li><li><a class="docs-row" href="/docs/install/"><span class="icon" data-icon="download" aria-hidden="true"></span><span>Install</span></a></li><li><a class="docs-row" href="/docs/quickstart/"><span class="icon" data-icon="new-agent" aria-hidden="true"></span><span>Quickstart</span></a></li><li><a class="docs-row" href="/docs/keyboard-shortcuts/"><span class="icon" data-icon="keyboard" aria-hidden="true"></span><span>Keyboard shortcuts</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Working with agents</div><ul><li><a class="docs-row" href="/docs/chats/"><span class="icon" data-icon="chat" aria-hidden="true"></span><span>Chats</span></a></li><li><a class="docs-row" href="/docs/terminals/"><span class="icon" data-icon="terminal" aria-hidden="true"></span><span>Terminals</span></a></li><li><a class="docs-row" href="/docs/sessions/"><span class="icon" data-icon="sidebar" aria-hidden="true"></span><span>Sessions</span></a></li><li><a class="docs-row" href="/docs/worktrees/"><span class="icon" data-icon="branch" aria-hidden="true"></span><span>Changes and branches</span></a></li><li><a class="docs-row" href="/docs/notes/"><span class="icon" data-icon="note" aria-hidden="true"></span><span>Notes</span></a></li><li><a class="docs-row" href="/docs/scheduled-tasks/"><span class="icon" data-icon="clock" aria-hidden="true"></span><span>Schedules and events</span></a></li><li><a class="docs-row" href="/docs/plugins/" aria-current="page"><span class="icon" data-icon="puzzle" aria-hidden="true"></span><span>Plugins</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Beyond the window</div><ul><li><a class="docs-row" href="/docs/iphone/"><span class="icon" data-icon="phone" aria-hidden="true"></span><span>iPhone</span></a></li><li><a class="docs-row" href="/docs/remote-hosts/"><span class="icon" data-icon="server" aria-hidden="true"></span><span>Remote machines</span></a></li><li><a class="docs-row" href="/docs/computer-use/"><span class="icon" data-icon="monitor" aria-hidden="true"></span><span>Browser and computer use</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Reference</div><ul><li><a class="docs-row" href="/docs/agents/"><span class="icon" data-icon="apps" aria-hidden="true"></span><span>Supported agents</span></a></li><li><a class="docs-row" href="/docs/mcp/"><span class="icon" data-icon="plug" aria-hidden="true"></span><span>MCP server</span></a></li><li><a class="docs-row" href="/docs/mcp-tools/"><span class="icon" data-icon="code" aria-hidden="true"></span><span>MCP tools</span></a></li><li><a class="docs-row" href="/docs/writing-plugins/"><span class="icon" data-icon="edit" aria-hidden="true"></span><span>Write a plugin</span></a></li><li><a class="docs-row" href="/docs/accounts/"><span class="icon" data-icon="user" aria-hidden="true"></span><span>Accounts and usage</span></a></li><li><a class="docs-row" href="/docs/security/"><span class="icon" data-icon="shield" aria-hidden="true"></span><span>Security</span></a></li><li><a class="docs-row" href="/docs/troubleshooting/"><span class="icon" data-icon="lifebuoy" aria-hidden="true"></span><span>Troubleshooting</span></a></li></ul></div>
+          <div class="docs-sidebar-foot"><a href="/llms.txt"><span class="icon" data-icon="markdown" aria-hidden="true"></span>llms.txt</a><a href="/docs/mcp/#docs-mcp"><span class="icon" data-icon="plug" aria-hidden="true"></span>Docs MCP</a><a href="/docs/1.0/"><span class="icon" data-icon="clock" aria-hidden="true"></span>Diri 1.0 docs</a></div>
+        </nav>
+      <main id="main" class="docs-main" data-raw="/docs/plugins.md" data-search="/docs/search.json">
+        <header class="docs-heading"><span class="eyebrow">Working with agents</span><h1>Plugins</h1><p>A plugin can add a tab to Diri, and give your agents new skills and tools. You see what it can do before it runs.</p></header>
+        <article class="docs-content">
+<h2 id="the-two-that-come-with-diri"><a class="anchor" href="#the-two-that-come-with-diri" aria-hidden="true" tabindex="-1">#</a>The two that come with Diri</h2>
+<ul><li><strong>Pull requests</strong> shows open pull requests, CI checks and review comments for the project. Click a failing check or review comment to send it straight to the agent beside it.</li><li><strong>Create a plugin</strong> gives every agent a skill (<code>/create-plugin:create-plugin</code>) to scaffold, build and live-reload new plugins right from a chat.</li></ul>
+<p>To open a plugin tab, press <kbd>⌘</kbd><kbd>K</kbd> and type its name, or click it in <strong>Settings › Plugins</strong>. <kbd>⇧</kbd><kbd>Return</kbd> in <kbd>⌘</kbd><kbd>K</kbd> puts it beside the chat you are in. A plugin's tab is like any other: you can split it, move it and find it again after a restart. It shows the project it is in, or the project of the chat beside it.</p>
+<h2 id="add-a-plugin"><a class="anchor" href="#add-a-plugin" aria-hidden="true" tabindex="-1">#</a>Add a plugin</h2>
+<ol><li>Open <strong>Settings › Plugins</strong> and click <strong>Add plugin</strong>.</li><li>Type its place on GitHub, such as <code>acme/release-flow</code>, or the path of a folder on your computer.</li><li>Click <strong>Review</strong> to see what it can do.</li><li>Click <strong>Allow</strong>.</li></ol>
+<p>Nothing in it runs before step 4.</p>
+<figure class="doc-shot"><picture><source srcset="/assets/docs/plugin-review-light-1x.webp 1x, /assets/docs/plugin-review-light-2x.webp 2x, /assets/docs/plugin-review-light-3x.webp 3x" media="(prefers-color-scheme: light)"><img src="/assets/docs/plugin-review-dark-2x.webp" srcset="/assets/docs/plugin-review-dark-1x.webp 1x, /assets/docs/plugin-review-dark-2x.webp 2x, /assets/docs/plugin-review-dark-3x.webp 3x" width="716" height="338" loading="lazy" decoding="async" alt="What a plugin can do, with the riskier things marked, and the Allow button"></picture></figure>
+<div class="table-wrap"><table><thead><tr><th>To add</th><th>Type</th></tr></thead><tbody><tr><td>A public repository</td><td><code>owner/repo</code> or its address</td></tr><tr><td>A folder inside a repository</td><td><code>owner/repo:folder</code></td></tr><tr><td>One version</td><td><code>owner/repo@v1.2.0</code></td></tr><tr><td>A folder on your computer</td><td>Its path</td></tr></tbody></table></div>
+<p>An agent can add a plugin for you. Allowing it is left to you.</p>
+<h2 id="before-you-allow-one"><a class="anchor" href="#before-you-allow-one" aria-hidden="true" tabindex="-1">#</a>Before you allow one</h2>
+<p>The review page lists what the plugin can do, in plain words. An orange mark means it could do real damage if its author wanted to: run programs, change files with Git, write to your agents, or give them instructions and tools.</p>
+<p><strong>Worth checking</strong> appears when something in the files deserves a second look, such as code that is hard to read or invisible characters. It doesn't prove that a plugin is harmful, and an empty list doesn't prove that it is safe.</p>
+<p><strong>Ask an agent to check it</strong> writes a question about the plugin in a new chat. Read it, then send it.</p>
+<aside class="callout warning"><strong>Warning</strong><p>A program a plugin runs, and an MCP server that runs on your computer, can do anything you can. Allow those only from people you trust.</p></aside>
+<h2 id="skills-and-mcp-servers"><a class="anchor" href="#skills-and-mcp-servers" aria-hidden="true" tabindex="-1">#</a>Skills and MCP servers</h2>
+<p>While a plugin is on, its skills and MCP servers go to your agents in every project.</p>
+<p><strong>Skills</strong> are instructions for a certain task. Claude, Codex and Pi use one by themselves when it fits. To ask for one, type its name:</p>
+<div class="table-wrap"><table><thead><tr><th>Agent</th><th>What to type</th></tr></thead><tbody><tr><td>Pi</td><td><code>/skill:tag</code></td></tr><tr><td>All others</td><td><code>/release-flow:tag</code></td></tr></tbody></table></div>
+<p>They work in chats, and in terminals with Claude Code and Pi. Codex in a terminal and agents on <a href="/docs/remote-hosts/">remote machines</a> don't get them yet.</p>
+<p><strong>MCP servers</strong> are listed in <strong>Settings › MCP servers</strong>, each with the name of its plugin. If one needs a key, open its menu and choose <strong>Set API key</strong> or <strong>Set environment</strong>. You can turn a server off there and keep the rest of the plugin.</p>
+<h2 id="update-turn-off-or-remove"><a class="anchor" href="#update-turn-off-or-remove" aria-hidden="true" tabindex="-1">#</a>Update, turn off or remove</h2>
+<ul><li><strong>Update:</strong> open the plugin's menu and choose <strong>Look for an update</strong>. You review the new version before it runs.</li><li><strong>Turn off:</strong> use its switch. Its tab stops, and agents lose its skills and servers. What it saved, and the sign-ins of its servers, stay for when you turn it on again.</li><li><strong>Remove:</strong> choose <strong>Remove</strong> in its menu. This also deletes what it saved. A folder of yours stays where it is.</li></ul>
+<p>If the files of an allowed plugin change on disk, it doesn't start until you have reviewed it again. A plugin you added from a folder is the exception: you are writing it, so it asks only when it wants to do more than before.</p>
+<h2 id="when-a-plugin-stops"><a class="anchor" href="#when-a-plugin-stops" aria-hidden="true" tabindex="-1">#</a>When a plugin stops</h2>
+<p>A plugin can't slow Diri down. If its code runs for too long, uses too much memory or has a mistake, Diri ends it, and its tab says why. Click <strong>Start again</strong> to try once more.</p>
+<div class="table-wrap"><table><thead><tr><th>The tab says</th><th>What to do</th></tr></thead><tbody><tr><td>It ran into an error</td><td>The line below says where. Tell its author, or look for an update.</td></tr><tr><td>It stopped responding</td><td>Start it again. If it keeps happening, tell its author.</td></tr><tr><td>It changed since you allowed it</td><td>Click <strong>Review</strong> and look at it again.</td></tr><tr><td>Diri was updated</td><td>Quit Diri and open it again.</td></tr></tbody></table></div>
+<p>To make one yourself, see <a href="/docs/writing-plugins/">Write a plugin</a>.</p>
+        </article>
+        <nav class="docs-pager" aria-label="Previous and next"><a class="prev" href="/docs/scheduled-tasks/"><span>Previous</span>Schedules and events</a><a class="next" href="/docs/iphone/"><span>Next</span>iPhone</a></nav>
+      </main>
+      <aside class="docs-rail" aria-label="On this page">
+        <div class="docs-rail-inner"><nav class="docs-toc"><span>On this page</span><a href="#the-two-that-come-with-diri">The two that come with Diri</a><a href="#add-a-plugin">Add a plugin</a><a href="#before-you-allow-one">Before you allow one</a><a href="#skills-and-mcp-servers">Skills and MCP servers</a><a href="#update-turn-off-or-remove">Update, turn off or remove</a><a href="#when-a-plugin-stops">When a plugin stops</a></nav>
+          <div class="docs-actions"><button type="button" data-copy-page><span class="icon" data-icon="copy" aria-hidden="true"></span><span>Copy as Markdown</span></button><a href="/docs/plugins.md"><span class="icon" data-icon="markdown" aria-hidden="true"></span>View Markdown</a><a href="https://claude.ai/new?q=Read%20https%3A%2F%2Fdiri.sh%2Fdocs%2Fplugins.md%20and%20help%20me%20with%20diri." rel="noopener"><span class="icon" data-icon="external-link" aria-hidden="true"></span>Ask Claude</a><a href="https://github.com/cristicretu/diri/edit/main/website/docs-src/plugins.md" rel="noopener"><span class="icon" data-icon="github" aria-hidden="true"></span>Edit on GitHub</a></div>
+        </div>
+      </aside>
+    </div>
+    <footer class="site-footer">
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="footer-links" aria-label="Resources"><a href="https://github.com/cristicretu/diri/releases">Download</a><a href="https://testflight.apple.com/join/82BeaW5c">iPhone app</a><a href="/whats-new/">What’s new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="https://github.com/cristicretu/diri/blob/main/ROADMAP.md">Roadmap</a><a href="https://github.com/cristicretu/diri">GitHub</a><a href="https://github.com/cristicretu/diri/blob/main/PRIVACY.md">Privacy</a><a href="https://github.com/cristicretu/diri/blob/main/SECURITY.md">Security</a><a href="https://github.com/cristicretu/diri/blob/main/LICENSE">License</a></nav>
+    </footer>
+  </div>
+  <div class="docs-search-dialog" hidden>
+    <div class="docs-search-scrim" data-close-search></div>
+    <div class="docs-search-panel" role="dialog" aria-modal="true" aria-label="Search documentation">
+      <label class="docs-search-input"><span class="icon" data-icon="search" aria-hidden="true"></span><input type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false" aria-controls="docs-search-results"><kbd>esc</kbd></label>
+      <ul id="docs-search-results" class="docs-search-results" role="listbox"></ul>
+      <div class="docs-search-foot"><span><kbd>↑</kbd><kbd>↓</kbd> to move</span><span><kbd>↵</kbd> to open</span></div>
+    </div>
+  </div>
+</body>
+</html>

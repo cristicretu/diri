@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "pull-requests",
+  "name": "Pull requests",
+  "version": "1.0.0",
+  "description": "Open pull requests, CI checks and review comments for this repository, with one-click handoff to your agent.",
+  "icon": "git-branch-02",
+  "entry": "plugin.js",
+  "permissions": ["exec:gh", "git:read", "threads:read", "threads:send", "url:https"]
+}

@@ -40,6 +40,7 @@ getsid :: sys.getsid
 getpgid :: sys.getpgid
 getsockopt :: sys.getsockopt
 getuid :: sys.getuid
+itimerval :: sys.itimerval
 kill :: sys.kill
 listen :: sys.listen
 localtime_r :: sys.localtime_r
@@ -69,6 +70,7 @@ rlim_t :: sys.rlim_t
 rlimit :: sys.rlimit
 rmdir :: sys.rmdir
 send :: sys.send
+setitimer :: sys.setitimer // tests only, macOS and Linux
 setrlimit :: sys.setrlimit
 setsockopt :: sys.setsockopt
 signal :: sys.signal

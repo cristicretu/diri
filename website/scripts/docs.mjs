@@ -13,13 +13,13 @@ const V2 = { source: 'docs-src', base: '/docs/', name: 'Diri docs', nav: [
     ['index', 'file'], ['install', 'download'], ['quickstart', 'new-agent'], ['keyboard-shortcuts', 'keyboard'],
   ] },
   { group: 'Working with agents', pages: [
-    ['chats', 'chat'], ['terminals', 'terminal'], ['sessions', 'sidebar'], ['worktrees', 'branch'], ['notes', 'note'], ['scheduled-tasks', 'clock'],
+    ['chats', 'chat'], ['terminals', 'terminal'], ['sessions', 'sidebar'], ['worktrees', 'branch'], ['notes', 'note'], ['scheduled-tasks', 'clock'], ['plugins', 'puzzle'],
   ] },
   { group: 'Beyond the window', pages: [
     ['iphone', 'phone'], ['remote-hosts', 'server'], ['computer-use', 'monitor'],
   ] },
   { group: 'Reference', pages: [
-    ['agents', 'apps'], ['mcp', 'plug'], ['mcp-tools', 'code'], ['accounts', 'user'], ['security', 'shield'], ['troubleshooting', 'lifebuoy'],
+    ['agents', 'apps'], ['mcp', 'plug'], ['mcp-tools', 'code'], ['writing-plugins', 'edit'], ['accounts', 'user'], ['security', 'shield'], ['troubleshooting', 'lifebuoy'],
   ] },
 ] };
 const V1 = { source: 'docs-src/1.0', base: '/docs/1.0/', name: 'Diri 1.0 docs', old: true, nav: [

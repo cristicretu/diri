@@ -10,6 +10,7 @@ session_data_empty :: proc(kind: Session_Kind) -> Session_Data {
 	case .Phone:    return Phone_Data{}
 	case .Note:     return Note_Data{}
 	case .Diff:     return Diff_Data{}
+	case .Plugin:   return Plugin_Data{}
 	}
 	return Chat_Data{}
 }

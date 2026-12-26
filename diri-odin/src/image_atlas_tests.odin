@@ -182,3 +182,70 @@ test_growing_image_atlas_keeps_pictures :: proc(t: ^testing.T) {
 	if !still || again != uv do return // an atlas other tests had filled started over
 	testing.expect(t, string(draw(t, dir, "after", uv)) == string(before), "the icon looks the same in the bigger texture")
 }
+
+// The app keeps 64 pictures. More than that drops the ones nobody has drawn for a while, never one in use.
+@(test)
+test_image_slots_make_room :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // the image atlas is app-wide
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "headless graphics") do return
+	base := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+	dir := fmt.tprintf("%s/diri-slots-%d-%d", len(base) > 0 ? base : "/tmp", os.get_pid(), time.tick_now()._nsec)
+	_ = os.make_directory_all(dir)
+	defer os.remove_all(dir)
+	picture :: proc(dir: string, i: int) -> string {
+		p := fmt.tprintf("%s/%d.bmp", dir, i)
+		iat_bmp(p, 24, 24)
+		return p
+	}
+
+	kept := picture(dir, 0)
+	at, ok := iat_slot(kept)
+	testing.expect(t, ok, "the first one loads")
+	last := false
+	for i in 1 ..= 80 do _, last = iat_slot(picture(dir, i))
+	testing.expect(t, !last, "80 in view at once are too many")
+	time.sleep(2100 * time.Millisecond) // "a while"
+	again, still := iat_slot(kept)
+	testing.expect(t, still && again == at, "one still drawn stays where it was")
+	for i in 100 ..< 130 {
+		_, ok = iat_slot(picture(dir, i))
+		testing.expectf(t, ok, "picture %d finds room", i)
+	}
+	again, still = iat_slot(kept)
+	testing.expect(t, still && again == at, "and so it does after them")
+}
+
+// Letters and icons keep their place while the atlas does, and when there are more than it has room
+// for it starts over: what is asked for again then has a place again.
+@(test)
+test_more_letters_than_the_atlas_holds :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // the atlas is app-wide
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	if !testing.expect(t, diri_os_headless_init(1.0, 1.0), "headless graphics") do return
+	defer diri_os_headless_init(2.0, 1.0)
+
+	from := diri_os_atlas_gen()
+	kept: [len(UI_Icon)]Glyph
+	placed := 0
+	for size := f32(4); diri_os_atlas_gen() == from; size += 0.125 {
+		if !testing.expectf(t, size < 128, "%d icons fit without starting over", placed) do return
+		for id in 0 ..< len(UI_Icon) {
+			g: Glyph
+			if !testing.expect(t, diri_os_ui_icon(i32(id), size, &g)) do return
+			placed += 1
+			if size == 4 do kept[id] = g
+		}
+		if diri_os_atlas_gen() != from do break
+		for id in 0 ..< len(UI_Icon) { // the first ones, among all that came since
+			g: Glyph
+			_ = diri_os_ui_icon(i32(id), 4, &g)
+			if !testing.expect_value(t, g, kept[id]) do return
+		}
+	}
+	again, twice: Glyph
+	testing.expect(t, diri_os_ui_icon(0, 4, &again) && diri_os_ui_icon(0, 4, &twice))
+	testing.expect_value(t, twice, again)
+	testing.expect(t, again.w == kept[0].w && again.h == kept[0].h)
+	testing.expectf(t, placed > 1000, "only %d fitted", placed)
+}

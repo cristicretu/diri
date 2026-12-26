@@ -20,6 +20,7 @@ Each page is available as Markdown at the URL below. The docs are concatenated i
 - [Changes and branches](https://diri.sh/docs/worktrees.md): See what an agent changed, comment on lines, take a turn back, give a session its own copy of the project, and follow its pull request.
 - [Notes](https://diri.sh/docs/notes.md): Keep plans, checklists and tables beside your sessions. Agents can read your notes, tick off to-dos and write new notes for you.
 - [Schedules and events](https://diri.sh/docs/scheduled-tasks.md): Run an agent at a set time, or when something happens in Slack, GitHub, Linear, Sentry or Vercel. Covers missed runs, waking the Mac and replies.
+- [Plugins](https://diri.sh/docs/plugins.md): Add tabs, skills and MCP servers to Diri with plugins, see what each one can do before you allow it, and use the two that come with the app.
 
 ## Beyond the window
 
@@ -32,6 +33,7 @@ Each page is available as Markdown at the URL below. The docs are concatenated i
 - [Supported agents](https://diri.sh/docs/agents.md): Which coding agents you can chat with in Diri, which run in a terminal, how to install each one, and what each supports.
 - [MCP server](https://diri.sh/docs/mcp.md): What agents can do in Diri with its built-in tools, which agents get them, how sessions they start are grouped, and the docs server.
 - [MCP tools](https://diri.sh/docs/mcp-tools.md): Every tool agents can use in Diri to open sessions, talk to each other, write notes, set schedules and react to events in other apps.
+- [Write a plugin](https://diri.sh/docs/writing-plugins.md): Make a Diri plugin with a tab, skills or MCP servers. How to start one, its manifest and permissions, and everything its JavaScript can use.
 - [Accounts and usage](https://diri.sh/docs/accounts.md): How agents sign in, how to keep several Claude Code or Codex accounts, what happens at a usage limit, and how Diri estimates what you spend.
 - [Privacy and security](https://diri.sh/docs/security.md): What Diri sends from your Mac and what stays there, how to turn off usage and crash reports, and how to control what agents can do.
 - [Troubleshooting](https://diri.sh/docs/troubleshooting.md): Find the message Diri shows you and what to do about it, for agents, terminals, remote machines, your iPhone, updates and more.

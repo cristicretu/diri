@@ -28,6 +28,35 @@ Use separate worktrees to avoid accidental edit collisions, not as a security
 boundary. For untrusted code, use a dedicated OS account, VM, or container and
 restrict credentials and network access there.
 
+### Plugins
+
+A plugin is code from someone else that the person adds, reviews and allows in Settings. The
+JavaScript of its tab runs in one process per plugin (`diri-odin --plugin-host`) that the system
+closes off before any of it is read: no files, no network, no other programs. The process can only
+send Diri requests, and Diri checks each against the permissions that were allowed. Opening
+something or writing to an agent also needs a recent click or key press in the tab.
+
+It can ask to read files of the project, or of one other folder that its permission names
+(`fs:read:~/notes`). Diri refuses links, files that hold keys, and folders such as `~/Library` where
+every program keeps its data. A picture is only drawn or sent: the plugin learns its size.
+
+What is allowed is a digest of the files, and it is checked again each time the plugin starts.
+Plugins added from a folder are the exception, because their author is changing them: those are asked
+about again only when they want more than before.
+
+These are not closed off, and are marked as high risk where the person allows them:
+
+- programs named in `exec:<program>`, which run with the person's privileges;
+- MCP servers of a plugin that run on this computer;
+- skills, which are instructions for agents that already have the person's privileges.
+
+On Windows the process runs at low integrity, without child processes or generated code. It cannot
+change the person's files, but code that broke out of the JavaScript engine could read them and use
+the network.
+
+An agent or any other program that runs as the person can edit Diri's own list of allowed plugins.
+Approval guards against what an author ships, not against a program already inside this boundary.
+
 ### Remote nodes
 
 Remote sessions cross the SSH boundary and run under the configured remote

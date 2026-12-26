@@ -178,3 +178,12 @@ docs/third-party/border-beam.txt.
 
 Diri Odin draws its rotating "colorful" beam natively in `diri-odin/src/goal_beam.odin`
 and the quad shaders.
+
+QuickJS-NG (https://github.com/quickjs-ng/quickjs)
+--------------------------------------------------
+MIT License. Copyright (c) 2017-2026 Fabrice Bellard, Charlie Gordon,
+Ben Noordhuis, and Saúl Ibarra Corretgé. The full text is in
+docs/third-party/quickjs-ng.txt and `diri-odin/src/vendor/quickjs/LICENSE`.
+
+Diri Odin embeds QuickJS-NG (without `quickjs-libc`) in
+`diri-odin/src/vendor/quickjs/` to run plugin tabs in sandboxed processes.

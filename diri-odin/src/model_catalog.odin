@@ -1002,23 +1002,42 @@ models_run_capture :: proc(cmd: []string, stdin_text: string, cwd: string, bin_d
 	return out, ok
 }
 
+@(private = "file")
+read_file_capped :: proc(path: string, limit: int) -> (data: []u8, err: os.Error) {
+	if limit <= 0 do return os.read_entire_file_from_path(path, context.temp_allocator)
+	f, oerr := os.open(path)
+	if oerr != nil do return nil, oerr
+	defer os.close(f)
+	st, serr := os.fstat(f, context.temp_allocator)
+	size := serr == nil && st.size > 0 ? min(int(st.size), limit) : limit
+	buf := make([]u8, size, context.temp_allocator)
+	n, _ := os.read_full(f, buf)
+	return buf[:max(n, 0)], nil
+}
+
 // Runs `cmd` (with `env`, or Diri's own when nil) and returns its stdout (and, with `with_err`, its
 // stderr) and exit code; ok=false when it couldn't start or ran past `timeout` and was killed.
-// Background threads.
-run_capture_timed :: proc(cmd: []string, stdin_text: string, cwd: string, env: []string, timeout: time.Duration, with_err := false) -> (out: string, code: int, ok: bool) {
+// `err_out` gets its stderr on its own. Background threads.
+run_capture_timed :: proc(cmd: []string, stdin_text: string, cwd: string, env: []string, timeout: time.Duration, with_err := false, err_out: ^string = nil, max_out := 0, max_err := 0) -> (out: string, code: int, ok: bool) {
 	seq := sync.atomic_add(&g_model_probe_seq, 1)
 	out_path := fmt.tprintf("%s/model-probe-%d-%d.out", diri_ensure_data_dir(), time.to_unix_nanoseconds(time.now()), seq)
 	out_f, cerr := os.create(out_path)
 	if cerr != nil do return
 	defer os.remove(out_path)
+	err_f := with_err ? out_f : nil
+	err_path := strings.concatenate({out_path, ".err"}, context.temp_allocator)
+	if err_out != nil do err_f, _ = os.create(err_path)
+	defer if err_out != nil do os.remove(err_path)
 	in_r, in_w, perr := os.pipe()
 	if perr != nil {
 		os.close(out_f)
+		if err_out != nil do os.close(err_f)
 		return
 	}
-	h, serr := proc_start(os.Process_Desc{command = cmd, working_dir = cwd, env = env, stdin = in_r, stdout = out_f, stderr = with_err ? out_f : nil})
+	h, serr := proc_start(os.Process_Desc{command = cmd, working_dir = cwd, env = env, stdin = in_r, stdout = out_f, stderr = err_f})
 	os.close(in_r)
 	os.close(out_f)
+	if err_out != nil do os.close(err_f)
 	if serr != nil {
 		os.close(in_w)
 		return
@@ -1031,8 +1050,12 @@ run_capture_timed :: proc(cmd: []string, stdin_text: string, cwd: string, env: [
 		_, _ = os.process_wait(h)
 		return
 	}
-	data, rerr := os.read_entire_file_from_path(out_path, context.temp_allocator)
+	data, rerr := read_file_capped(out_path, max_out)
 	if rerr != nil do return
+	if err_out != nil {
+		text, _ := read_file_capped(err_path, max_err)
+		err_out^ = string(text)
+	}
 	return string(data), st.exit_code, true
 }
 

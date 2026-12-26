@@ -817,6 +817,7 @@ daemon_turn_tool_args :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec) -
 	)
 	extra = make([dynamic]string, 0, len(inj.extra_args) + 4, context.temp_allocator)
 	for ea in inj.extra_args do append(&extra, ea)
+	if spec.provider == .Claude do plugin_skill_args(&extra, .Claude) // plugin_agents.odin
 
 	// Also inject Diri Computer Use MCP automatically if cua-driver is installed!
 	if bin_path, found := computer_use_discover_binary("", context.temp_allocator); found && len(bin_path) > 0 {
@@ -868,12 +869,14 @@ daemon_launch_thread_turn :: proc(
 	if daemon_find_job(d, th.id) >= 0 {
 		_ = daemon_supersede_active_job(d, th.id)
 	}
+	plugins_daemon_sync(d) // plugin_agents.odin
 
 	// Build effective prompt BEFORE appending the new user+assistant messages!
 	// Uses `cli_prompt_override` (e.g. cache-efficient parent context delta) when set,
 	// while keeping `Store_Message.text` clean with the user's raw prompt!
 	cli_in := len(cli_prompt_override) > 0 ? cli_prompt_override : prompt
 	cli_in = mention_files_for_provider(cli_in, spec.provider) // @file in the form this agent reads (mention_tokens.odin)
+	if len(th.host) == 0 && plugin_skills_in_text(spec) do cli_in = plugin_skills_expand(cli_in) // plugin_agents.odin
 	acp_fresh := acp_launch_prepare(th, spec, cli_in, attachments) // acp_driver.odin
 	cli_sid, _ := thread_resume_sid(th, spec.provider)
 	if spec.provider == .Claude do fork_parent_moves_on(d, th.claude_sid) // thread_branch.odin
@@ -969,6 +972,7 @@ daemon_launch_thread_turn :: proc(
 	// Claude reads the prompt from stdin so it can also receive AskUserQuestion answers (ask_user.odin).
 	stdin_prompt := launch_spec.provider == .Claude || launch_spec.provider == .Acp || launch_spec.provider == .Gemini || launch_spec.provider == .Grok || launch_spec.provider == .Codex // Gemini/Grok: ACP; Codex: app-server; Pi: RPC
 	is_pi_rpc := launch_spec.provider == .Acp && pi_is_model(launch_spec.id)
+	if is_pi_rpc do plugin_skill_args(&user_extra, .Pi)
 	pi_resumed := false
 	cl: Claude_Launch
 	if launch_spec.provider == .Claude do cl = claude_launch_for(th.claude_style, th.claude_sandbox, len(sid) > 0, cwd)
@@ -2120,6 +2124,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "mcpx_get", "mcpx_upsert", "mcpx_delete", "mcpx_settings", "mcpx_signin", "mcpx_signout", "mcpx_check", "mcpx_import", "mcpx_import_one", "mcpx_connect_all": // mcpx_service.odin
 		// Changes come from the app; agents ask through mcpx_tool, which the person approves.
 		if op == "mcpx_get" || mcpx_client_is_app(d, client_fd) do _ = mcpx_daemon_handle_op(d, client_fd, op, obj)
+	case "plugins_changed": // plugin_agents.odin
+		if mcpx_client_is_app(d, client_fd) do plugins_daemon_sync(d, by_person = true)
 	case "mcpx_tool": // mcpx_ask.odin
 		mcpx_tool_op(d, client_fd, obj)
 	case "mcpx_answer":
@@ -3259,6 +3265,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	defer phone_stop()
 	if is_owner_daemon {
 		mcpx_boot(diri_data_dir(context.temp_allocator), sock_path) // mcpx_service.odin: shared MCP + built-in /mcp/_diri
+		plugin_skills_sweep() // plugin_agents.odin
+		plugins_daemon_sync(&d)
 	} else if slash := strings.last_index_byte(sock_path, '/'); slash > 0 {
 		mcpx_boot(sock_path[:slash], sock_path) // isolated per-daemon HTTP MCP for bench/private daemons
 	}
