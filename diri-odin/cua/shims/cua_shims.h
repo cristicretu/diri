@@ -181,6 +181,10 @@ enum {
     CUA_LOCKED_DELIVER_POLICY_REFUSED  = 5,
 };
 
+bool           cua_hal_pid_protects_typing(int32_t pid);
+bool           cua_hal_security_prompt_showing(void);
+void           cua_hal_restore_web_ax(void);
+
 // Event-driven NSWorkspace focus-steal guard (0 ms idle overhead, instant snap-back).
 uint64_t cua_hal_focus_watch_begin(int32_t prior_pid, int32_t target_pid);
 // Names the app a watch begun with target 0 is about, and keeps the watch for keep_ms.
@@ -290,6 +294,13 @@ int32_t cua_hal_ax_verify_target(
 );
 int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out, int32_t err_cap);
 int32_t cua_hal_ax_invoke_shortcut(int32_t pid, uint32_t window_id, const char *key_char, uint32_t mods, char *method_out, int32_t method_cap);
+int32_t cua_hal_list_menu_commands(
+    int32_t pid,
+    const char *filter,
+    CuaRawNode *out,
+    int32_t cap,
+    int32_t timeout_ms
+);
 bool    cua_hal_close_window_or_app(int32_t pid, uint32_t window_id, bool close_app, char *err_out, int32_t err_cap);
 
 // Captures a single window via ScreenCaptureKit (works even when occluded; falls back to

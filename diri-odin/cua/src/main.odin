@@ -205,6 +205,7 @@ main :: proc() {
 		remote_cua_shutdown_all()
 		ext_disconnect()
 		coord_release_all()
+		cua_hal_restore_web_ax()
 
 	case "call":
 		if len(args) < 3 {
@@ -212,6 +213,7 @@ main :: proc() {
 			os.exit(1)
 		}
 		defer remote_cua_shutdown_all()
+		defer cua_hal_restore_web_ax()
 		tool := args[2]
 		raw_json := len(args) >= 4 ? args[3] : "{}"
 		targs: json.Object
