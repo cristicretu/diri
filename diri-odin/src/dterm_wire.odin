@@ -210,7 +210,7 @@ w_cells :: proc(w: Snap_W, ts: ^Term_Session, cells: []Term_Cell, links: []u16, 
 		put_var(&run_buf[0], &rp, a.fg)
 		put_var(&run_buf[0], &rp, a.bg)
 		put_var(&run_buf[0], &rp, a.ul_color)
-		put_var(&run_buf[0], &rp, u32(a.flags))
+		put_var(&run_buf[0], &rp, u32(ci.soft_wrap ? a.flags | TERM_FLAG_SOFT_WRAP : a.flags))
 		run_buf[rp] = u8(a.ul_style)
 		rp += 1
 		put_var(&run_buf[0], &rp, u32(term_link_remapped(links, ci.link_id)))
@@ -278,6 +278,7 @@ r_cells :: proc(r: ^Snap_R, ts: ^Term_Session, out: ^[dynamic]Term_Cell, max_cel
 		c.link_id = link if int(link) <= len(ts.hyperlinks) else 0
 		c.wide_lead = a.flags & TERM_FLAG_WIDE_LEAD != 0
 		c.wide_cont = a.flags & TERM_FLAG_WIDE_CONT != 0
+		c.soft_wrap = a.flags & TERM_FLAG_SOFT_WRAP != 0
 		if run <= 0 || i + run > n {
 			r.bad = true
 			return

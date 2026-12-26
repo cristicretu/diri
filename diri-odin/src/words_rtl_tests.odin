@@ -228,7 +228,7 @@ test_words_rtl_selection_copy_and_find :: proc(t: ^testing.T) {
 	sel = Words_Selection{active = true, ax = r_salam.r.x + r_salam.r.w + 2.0, ay = 14, fx = 10, fy = 36}
 	multi := words_extract_selected_text(&wi, &sel, context.temp_allocator)
 	testing.expect(t, strings.has_prefix(multi, "سلام"), "multi-line RTL selection starts at right edge of line 1")
-	testing.expect(t, strings.contains(multi, "\n"), "multi-line RTL selection spans lines")
+	testing.expectf(t, len(multi) > len(line_txt) && !strings.contains(multi, "\n"), "it goes on in line 2, as one sentence: %q", multi)
 
 	// find_piece_rect on an RTL run highlights the right half for a logical prefix
 	p_prefix := Find_Piece{run = 0, b0 = 0, b1 = 4, ord = 0} // "سل" (2 UTF-8 chars = 4 bytes)

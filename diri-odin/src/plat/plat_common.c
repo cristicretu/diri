@@ -1425,6 +1425,8 @@ void diri_os_clipboard_set(const char *s, int32_t len) {
     g_private_text[len] = 0;
 }
 
+void diri_os_clipboard_set_rich(const char *s, int32_t len, const char *html, int32_t html_len) { (void)html; (void)html_len; diri_os_clipboard_set(s, len); }
+
 int32_t diri_os_clipboard_text_len(void) { int32_t n = 0; free(clip_text(&n)); return n; }
 
 int32_t diri_os_clipboard_get(char *out, int32_t cap) {

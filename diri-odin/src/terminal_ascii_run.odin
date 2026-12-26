@@ -46,6 +46,7 @@ term_put_ascii_run :: #force_no_inline proc(ts: ^Term_Session, run: []u8) #no_bo
 	for k < n_run {
 		if sc.wrap_next {
 			if ts.autowrap {
+				term_mark_soft_wrap(sc, sc.cur_y)
 				sc.cur_x = 0
 				sc.wrap_next = false
 				term_advance_line(ts, sc)
@@ -260,6 +261,7 @@ term_put_ascii_ground :: #force_no_inline proc(ts: ^Term_Session, data: []u8) ->
 					row_max_x = 0
 				}
 				if ts.autowrap {
+					term_mark_soft_wrap(sc, y)
 					x = 0
 					wrap = false
 					if y == sc.scroll_bottom {
@@ -456,6 +458,7 @@ term_put_text_run :: #force_no_inline proc(ts: ^Term_Session, data: []u8) -> int
 				if wrap {
 					flush_row_end(sc, y, x, cols, true, &wrote_row, &row_max_x)
 					if ts.autowrap {
+						term_mark_soft_wrap(sc, y)
 						x = 0
 						wrap = false
 						if y == sc.scroll_bottom {
@@ -559,6 +562,7 @@ term_put_text_run :: #force_no_inline proc(ts: ^Term_Session, data: []u8) -> int
 			if wrap {
 				flush_row_end(sc, y, x, cols, true, &wrote_row, &row_max_x)
 				if ts.autowrap {
+					term_mark_soft_wrap(sc, y)
 					x = 0
 					wrap = false
 					if y == sc.scroll_bottom {
@@ -626,6 +630,7 @@ term_put_text_run :: #force_no_inline proc(ts: ^Term_Session, data: []u8) -> int
 				if wrap {
 					flush_row_end(sc, y, x, cols, true, &wrote_row, &row_max_x)
 					if ts.autowrap {
+						term_mark_soft_wrap(sc, y)
 						x = 0
 						wrap = false
 						if y == sc.scroll_bottom {
@@ -758,6 +763,7 @@ term_put_text_run :: #force_no_inline proc(ts: ^Term_Session, data: []u8) -> int
 						if bw != (transmute(u64)Term_Cell{ch = ' '}) && x + 1 > row_max_x do row_max_x = x + 1
 					}
 					flush_row_end(sc, y, x, cols, wrap, &wrote_row, &row_max_x)
+					term_mark_soft_wrap(sc, y)
 					x = 0
 					wrap = false
 					if y == sc.scroll_bottom {
@@ -851,6 +857,7 @@ term_put_text_run :: #force_no_inline proc(ts: ^Term_Session, data: []u8) -> int
 			if wrap {
 				flush_row_end(sc, y, x, cols, true, &wrote_row, &row_max_x)
 				if ts.autowrap {
+					term_mark_soft_wrap(sc, y)
 					x = 0
 					wrap = false
 					if y == sc.scroll_bottom {
@@ -918,6 +925,7 @@ term_put_text_run :: #force_no_inline proc(ts: ^Term_Session, data: []u8) -> int
 					if bw != (transmute(u64)Term_Cell{ch = ' '}) && x + 1 > row_max_x do row_max_x = x + 1
 				}
 				flush_row_end(sc, y, x, cols, wrap, &wrote_row, &row_max_x)
+				term_mark_soft_wrap(sc, y)
 				x = 0
 				wrap = false
 				if y == sc.scroll_bottom {

@@ -852,6 +852,7 @@ note_doc_from_markdown :: proc(doc: ^Note_Doc, md: string) {
 		if strings.has_prefix(trimmed, "```") || strings.has_prefix(trimmed, "~~~") {
 			flush_para(doc, &para_sb)
 			fence_ch := trimmed[0]
+			fence_in := len(line) - len(strings.trim_left(line, " ")) // in a list item the code is as far in
 			fc := 0
 			for fc < len(trimmed) && trimmed[fc] == fence_ch do fc += 1
 			lang := strings.trim_space(trimmed[fc:])
@@ -871,7 +872,9 @@ note_doc_from_markdown :: proc(doc: ^Note_Doc, md: string) {
 					}
 				}
 				if !first do strings.write_byte(&csb, '\n')
-				strings.write_string(&csb, lines[li])
+				code := lines[li]
+				for _ in 0 ..< fence_in do code = strings.trim_prefix(code, " ")
+				strings.write_string(&csb, code)
 				first = false
 				li += 1
 			}
@@ -1084,6 +1087,7 @@ note_doc_from_markdown :: proc(doc: ^Note_Doc, md: string) {
 		// 9. Paragraph line
 		if strings.builder_len(para_sb) > 0 do strings.write_byte(&para_sb, ' ')
 		strings.write_string(&para_sb, trimmed)
+		if strings.has_suffix(line, "  ") do flush_para(doc, &para_sb) // a line break: the next line is a block of its own
 		li += 1
 	}
 

@@ -936,6 +936,7 @@ cgo_runs_down :: proc(runs: []Words_Text_Run, mi: int, top: f32) {
 		for &gp in g_cgo.gaps[:g_cgo.gap_n] do if gp.place.mi == mi && gp.known && mid >= top + gp.cut do d += gp.h.value
 		r.r.y += d
 		r.y_doc += d
+		r.block.y += d
 	}
 }
 
@@ -1070,6 +1071,7 @@ cgo_text_end :: proc(dl: ^Draw_List, wi: ^Words_Interact, t: ^Cgo_Text, text_h: 
 		d := cgo_down(cuts, r.r.y + r.r.h * 0.5)
 		r.r.y += d
 		r.y_doc += d
+		r.block.y += d
 	}
 	move :: proc(cuts: []Cgo_Cut, vp: Rect, r: ^Rect) {
 		r.y += cgo_down(cuts, r.y + r.h * 0.5)

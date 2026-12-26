@@ -350,7 +350,7 @@ msg_note_title :: proc(doc: ^Note_Doc) -> (title: string) {
 // Makes the note and opens it beside the chat, in its title. False: it couldn't be saved.
 msg_note_create :: proc(app: ^App_State) -> bool {
 	st := app_active_store_thread(app)
-	txt := chat_selected_text(app) // words_keep.odin
+	txt := chat_selected_words(app) // words_keep.odin
 	if len(strings.trim_space(txt)) == 0 do return true
 	anchor := strings.clone(app_active_thread_id(app), context.temp_allocator)
 

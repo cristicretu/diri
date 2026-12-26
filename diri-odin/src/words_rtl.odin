@@ -364,6 +364,8 @@ Bidi_Atom :: struct {
 	is_link:   bool,
 	is_strike: bool,
 	cont:      bool, // .Code: carries on from the row above
+	flags:     Words_Inline_Flags, // of its span, and where that links to
+	link:      string,
 	bidi:      Bidi_Kind,
 	level:     u8,
 	vis_x:     f32,
@@ -723,6 +725,9 @@ words_layout_or_draw_spans_bidi :: proc(
 	line_w: f32 = 0
 	line_count := 1
 	after_break := false
+	row_start := Words_Run_Start.Open // of the first run in the row being gathered
+	own_block := words_block_open(wi, start_y)
+	defer words_spans_done(wi, own_block)
 
 	flush_line :: proc(
 		dl: ^Draw_List,
@@ -737,6 +742,7 @@ words_layout_or_draw_spans_bidi :: proc(
 		clip_y0, clip_y1: f32,
 		typeset, base_rtl, align_right: bool,
 		used_w: ^f32,
+		row_start: Words_Run_Start,
 	) {
 		n := len(atoms)
 		if n == 0 do return
@@ -786,6 +792,7 @@ words_layout_or_draw_spans_bidi :: proc(
 		for i in 0 ..< n {
 			a := &atoms[i]
 			run_rtl := (a.level & 1) == 1
+			if wi != nil do wi.cur_start, wi.cur_flags, wi.cur_url = i == 0 ? row_start : .Same, a.flags, words_arena_intern(wi, a.link)
 			avail := max(0, x + max_w - a.vis_x)
 
 			switch a.kind {
@@ -984,12 +991,15 @@ words_layout_or_draw_spans_bidi :: proc(
 			tw := measure_text(sp.text, kpt, kstyle)
 			pw := min(max_w, max(typeset ? 18.0 : 20.0, tw + (typeset ? 10.0 : 12.0)))
 			if line_w > 0 && line_w + pw > max_w {
-				flush_line(dl, &line_atoms, &vis_order, x, cy, max_w, eff_align_w, line_h, th, wi, sel, sel_col, can_sel, has_vclip, clip_y0, clip_y1, typeset, base_rtl, align_right, &used_w)
+				flush_line(dl, &line_atoms, &vis_order, x, cy, max_w, eff_align_w, line_h, th, wi, sel, sel_col, can_sel, has_vclip, clip_y0, clip_y1, typeset, base_rtl, align_right, &used_w, row_start)
 				line_w = 0
+				row_start = .Wrap
 				cy += line_h
 				line_count += 1
 			}
 			append(&line_atoms, Bidi_Atom{
+				flags     = sp.flags,
+				link      = .Link in sp.flags ? sp.url : "",
 				kind      = .Kbd,
 				text      = sp.text,
 				draw_text = sp.text,
@@ -1010,12 +1020,15 @@ words_layout_or_draw_spans_bidi :: proc(
 			mw, _, _, mroot := words_math_measure(sp.text, mpt)
 			pw := min(max_w, mw + 4.0)
 			if line_w > 0 && line_w + pw > max_w {
-				flush_line(dl, &line_atoms, &vis_order, x, cy, max_w, eff_align_w, line_h, th, wi, sel, sel_col, can_sel, has_vclip, clip_y0, clip_y1, typeset, base_rtl, align_right, &used_w)
+				flush_line(dl, &line_atoms, &vis_order, x, cy, max_w, eff_align_w, line_h, th, wi, sel, sel_col, can_sel, has_vclip, clip_y0, clip_y1, typeset, base_rtl, align_right, &used_w, row_start)
 				line_w = 0
+				row_start = .Wrap
 				cy += line_h
 				line_count += 1
 			}
 			append(&line_atoms, Bidi_Atom{
+				flags     = sp.flags,
+				link      = .Link in sp.flags ? sp.url : "",
 				kind      = .Math,
 				text      = sp.text,
 				draw_text = sp.text,
@@ -1037,12 +1050,15 @@ words_layout_or_draw_spans_bidi :: proc(
 			tw := measure_text(sp.text, fn_pt, .Medium)
 			pw := max(14.0, tw + 8.0)
 			if line_w > 0 && line_w + pw > max_w {
-				flush_line(dl, &line_atoms, &vis_order, x, cy, max_w, eff_align_w, line_h, th, wi, sel, sel_col, can_sel, has_vclip, clip_y0, clip_y1, typeset, base_rtl, align_right, &used_w)
+				flush_line(dl, &line_atoms, &vis_order, x, cy, max_w, eff_align_w, line_h, th, wi, sel, sel_col, can_sel, has_vclip, clip_y0, clip_y1, typeset, base_rtl, align_right, &used_w, row_start)
 				line_w = 0
+				row_start = .Wrap
 				cy += line_h
 				line_count += 1
 			}
 			append(&line_atoms, Bidi_Atom{
+				flags     = sp.flags,
+				link      = .Link in sp.flags ? sp.url : "",
 				kind      = .Footnote,
 				text      = sp.text,
 				draw_text = sp.text,
@@ -1063,8 +1079,9 @@ words_layout_or_draw_spans_bidi :: proc(
 			pad_x: f32 = typeset ? max(3.0, math.round(fpt * 0.3)) : 3.5
 			pw := min(max_w, tw + pad_x * 2.0)
 			if line_w > 0 && line_w + pw > max_w {
-				flush_line(dl, &line_atoms, &vis_order, x, cy, max_w, eff_align_w, line_h, th, wi, sel, sel_col, can_sel, has_vclip, clip_y0, clip_y1, typeset, base_rtl, align_right, &used_w)
+				flush_line(dl, &line_atoms, &vis_order, x, cy, max_w, eff_align_w, line_h, th, wi, sel, sel_col, can_sel, has_vclip, clip_y0, clip_y1, typeset, base_rtl, align_right, &used_w, row_start)
 				line_w = 0
+				row_start = .Wrap
 				cy += line_h
 				line_count += 1
 			}
@@ -1072,14 +1089,17 @@ words_layout_or_draw_spans_bidi :: proc(
 			rest := sp.text
 			for cont := false; len(rest) > 0; cont = true {
 				if cont {
-					flush_line(dl, &line_atoms, &vis_order, x, cy, max_w, eff_align_w, line_h, th, wi, sel, sel_col, can_sel, has_vclip, clip_y0, clip_y1, typeset, base_rtl, align_right, &used_w)
+					flush_line(dl, &line_atoms, &vis_order, x, cy, max_w, eff_align_w, line_h, th, wi, sel, sel_col, can_sel, has_vclip, clip_y0, clip_y1, typeset, base_rtl, align_right, &used_w, row_start)
 					line_w = 0
+					row_start = .Wrap
 					cy += line_h
 					line_count += 1
 				}
 				end, vis := words_code_piece(rest, max_w - pad_x * 2.0, fpt) // words_md.odin
 				if vis < len(sp.text) do pw = min(max_w, measure_text(rest[:vis], fpt, .Mono) + pad_x * 2.0)
 				append(&line_atoms, Bidi_Atom{
+					flags     = sp.flags,
+					link      = .Link in sp.flags ? sp.url : "",
 					kind      = .Code,
 					text      = rest[:end],
 					draw_text = rest[:vis],
@@ -1106,8 +1126,9 @@ words_layout_or_draw_spans_bidi :: proc(
 		for len(rem) > 0 {
 			if rem[0] == '\n' || rem[0] == '\r' {
 				rem = rem[(rem[0] == '\r' && len(rem) > 1 && rem[1] == '\n') ? 2 : 1:]
-				flush_line(dl, &line_atoms, &vis_order, x, cy, max_w, eff_align_w, line_h, th, wi, sel, sel_col, can_sel, has_vclip, clip_y0, clip_y1, typeset, base_rtl, align_right, &used_w)
+				flush_line(dl, &line_atoms, &vis_order, x, cy, max_w, eff_align_w, line_h, th, wi, sel, sel_col, can_sel, has_vclip, clip_y0, clip_y1, typeset, base_rtl, align_right, &used_w, row_start)
 				line_w = 0
+				row_start = .Same
 				cy += line_h
 				line_count += 1
 				after_break = true
@@ -1130,6 +1151,8 @@ words_layout_or_draw_spans_bidi :: proc(
 			if is_ws {
 				sw := measure_text(tok, fpt, fstyle)
 				append(&line_atoms, Bidi_Atom{
+					flags     = sp.flags,
+					link      = .Link in sp.flags ? sp.url : "",
 					kind      = .Space,
 					text      = tok,
 					draw_text = tok,
@@ -1149,6 +1172,8 @@ words_layout_or_draw_spans_bidi :: proc(
 
 			clear(&word_atoms)
 			tmpl := Bidi_Atom{
+				flags     = sp.flags,
+				link      = .Link in sp.flags ? sp.url : "",
 				kind      = .Prose,
 				url       = link_url,
 				style     = fstyle,
@@ -1160,13 +1185,14 @@ words_layout_or_draw_spans_bidi :: proc(
 			ww: f32
 			if words_is_cmd(tok, sp.flags) {
 				ww = min(max_w, cmd_pill_w(tok, fpt))
-				append(&word_atoms, Bidi_Atom{kind = .Command, text = tok, draw_text = tok, style = CMD_PILL_STYLE, size_pt = mention_pill_font_pt(fpt), col = col, w = ww, advance = ww, pad_x = CMD_PILL_PAD_X, body_pt = fpt, bidi = .LTR})
+				append(&word_atoms, Bidi_Atom{flags = sp.flags, kind = .Command, text = tok, draw_text = tok, style = CMD_PILL_STYLE, size_pt = mention_pill_font_pt(fpt), col = col, w = ww, advance = ww, pad_x = CMD_PILL_PAD_X, body_pt = fpt, bidi = .LTR})
 			} else {
 				ww = bidi_split_word(tok, tmpl, wi != nil && !is_link, typeset, th, &word_atoms)
 			}
 			if line_w > 0 && line_w + ww > max_w {
-				flush_line(dl, &line_atoms, &vis_order, x, cy, max_w, eff_align_w, line_h, th, wi, sel, sel_col, can_sel, has_vclip, clip_y0, clip_y1, typeset, base_rtl, align_right, &used_w)
+				flush_line(dl, &line_atoms, &vis_order, x, cy, max_w, eff_align_w, line_h, th, wi, sel, sel_col, can_sel, has_vclip, clip_y0, clip_y1, typeset, base_rtl, align_right, &used_w, row_start)
 				line_w = 0
+				row_start = .Wrap
 				cy += line_h
 				line_count += 1
 			}
@@ -1175,6 +1201,6 @@ words_layout_or_draw_spans_bidi :: proc(
 		}
 	}
 
-	flush_line(dl, &line_atoms, &vis_order, x, cy, max_w, eff_align_w, line_h, th, wi, sel, sel_col, can_sel, has_vclip, clip_y0, clip_y1, typeset, base_rtl, align_right, &used_w)
+	flush_line(dl, &line_atoms, &vis_order, x, cy, max_w, eff_align_w, line_h, th, wi, sel, sel_col, can_sel, has_vclip, clip_y0, clip_y1, typeset, base_rtl, align_right, &used_w, row_start)
 	return f32(line_count) * line_h
 }

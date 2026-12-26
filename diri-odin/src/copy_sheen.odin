@@ -89,7 +89,7 @@ copy_sheen_start :: proc(on: Copy_Sheen_On, key: u64, y_doc: f32 = 0) {
 chat_copy_selection :: proc(app: ^App_State) -> bool {
 	txt := chat_selected_text(app) // words_keep.odin
 	if len(txt) == 0 do return false
-	diri_os_clipboard_set(raw_data(txt), i32(len(txt)))
+	clip_set_markdown(txt, typed = true) // words_copy.odin
 	live := app_active_store_thread(app)
 	if live == nil do return true
 	copy_sheen_take_rows(&app.words_wi, &app.words_sel)

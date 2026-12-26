@@ -29,7 +29,20 @@ keep_free :: proc(k: ^Words_Keep) {
 @(private = "file")
 keep_add :: proc(k: ^Words_Keep, run: Words_Text_Run) {
 	append(&k.text, run.text)
-	append(&k.runs, run) // its text is pointed at the copy once that stops moving (words_keep_sync)
+	append(&k.text, run.url)
+	append(&k.text, run.block.lang)
+	append(&k.runs, run) // its text is pointed at the copy once that stops moving (keep_point)
+}
+
+@(private = "file")
+keep_point :: proc(k: ^Words_Keep) {
+	at := 0
+	for &r in k.runs {
+		for s in ([]^string{&r.text, &r.url, &r.block.lang}) {
+			s^ = string(k.text[at:at + len(s^)])
+			at += len(s^)
+		}
+	}
 }
 
 // Takes in the runs drawn last. They replace what was kept of the same stretch of the chat.
@@ -66,11 +79,7 @@ words_keep_sync :: proc(app: ^App_State) {
 		keep_add(&n, r)
 	}
 	above(&n, k, runs, &ki, &seen, max(f32), y0, y1)
-	at := 0
-	for &r in n.runs {
-		r.text = string(n.text[at:at + len(r.text)])
-		at += len(r.text)
-	}
+	keep_point(&n)
 	keep_free(k)
 	k^ = n
 }
@@ -85,11 +94,13 @@ words_keep_shift :: proc(app: ^App_State, dy: f32) {
 		g_keep.ay = app.words_sel.ay
 		for &r in g_keep.runs {
 			r.y_doc += dy
+			r.block.y += dy
 			if r.cell.y1 > r.cell.y0 { r.cell.y0 += dy; r.cell.y1 += dy }
 		}
 	}
 	for &r in app.words_wi.runs[:app.words_wi.run_count] {
 		r.y_doc += dy
+		r.block.y += dy
 		if r.cell.y1 > r.cell.y0 { r.cell.y0 += dy; r.cell.y1 += dy }
 	}
 }
@@ -160,11 +171,7 @@ keep_reach :: proc(app: ^App_State) {
 			keep_lay(&k, tmp, app, live, mi, top, max(top, y0 - ROW), min(end, y1, v0), &th)
 			keep_lay(&k, tmp, app, live, mi, top, max(top, y0 - ROW, v1), min(end, y1), &th)
 		}
-		at := 0
-		for &r in k.runs {
-			r.text = string(k.text[at:at + len(r.text)])
-			at += len(r.text)
-		}
+		keep_point(&k)
 	}
 	keep_free(&g_keep)
 	g_keep = k
@@ -180,6 +187,7 @@ keep_lay :: proc(k: ^Words_Keep, wi: ^Words_Interact, app: ^App_State, live: ^St
 	words_interact_reset(wi, 0, Rect{l.vp.x, y0 - 40 - room, l.vp.w, y1 - y0 + 80 + room})
 	dl := Draw_List{clip = wi.clip_vp}
 	none: Words_Selection
+	sel := app.words_sel // with it, a table's cells that are scrolled out count too
 	if m.from_user { // as in chat_draw_stream
 		att_h, bh, lh, used_w := chat_user_block_h(m, l.col_w, l.sm.body_pt)
 		if bh <= 0 do return
@@ -199,7 +207,7 @@ keep_lay :: proc(k: ^Words_Keep, wi: ^Words_Interact, app: ^App_State, live: ^St
 		y := top + l.cache.entries[mi].text_y
 		was := g_code_wrap_text
 		g_code_wrap_text = m.mention.pending ? 0 : code_wrap_text_key(live.id, m) // words_code.odin
-		_ = words_layout_or_draw_metal(&dl, text, streams, l.col_x + l.inset, y, l.col_w - l.inset, l.sm, th, false, "", "", -1e6, -1e6, true, wi, &none, chat_table_room(l.vp))
+		_ = words_layout_or_draw_metal(&dl, text, streams, l.col_x + l.inset, y, l.col_w - l.inset, l.sm, th, false, "", "", -1e6, -1e6, true, wi, &sel, chat_table_room(l.vp))
 		g_code_wrap_text = was
 		cgo_runs_down(wi.runs[:wi.run_count], mi, y)
 	}
@@ -212,13 +220,20 @@ keep_lay :: proc(k: ^Words_Keep, wi: ^Words_Interact, app: ^App_State, live: ^St
 	for r in wi.runs[:wi.run_count] do if r.y_doc >= y0 && r.y_doc < y1 do keep_add(k, r)
 }
 
-// The text selected in the chat, all of it. "[Image N]" where a picture is (inline_images.odin).
+// What is selected in the chat, all of it, as Markdown (words_copy.odin). "[Image N]" where a picture is
+// (inline_images.odin).
 chat_selected_text :: proc(app: ^App_State, allocator := context.temp_allocator) -> string {
+	words_keep_sync(app)
+	return inline_runes_to_text(words_markdown_runs(g_keep.runs[:], &app.words_sel, allocator), allocator)
+}
+
+// The same as bare words, to be read out, quoted or looked up.
+chat_selected_words :: proc(app: ^App_State, allocator := context.temp_allocator) -> string {
 	words_keep_sync(app)
 	return inline_runes_to_text(words_extract_runs(g_keep.runs[:], &app.words_sel, allocator), allocator)
 }
 
-// Whether it begins in a code block. Of the text chat_selected_text gave last.
+// Whether it begins in a code block. Of the text chat_selected_text or chat_selected_words gave last.
 chat_selection_in_code :: proc() -> bool {
 	return len(g_keep.runs) > 0 && g_keep.runs[0].code_line > 0
 }
