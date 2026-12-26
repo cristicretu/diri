@@ -326,7 +326,7 @@ plugin_settings_refresh :: proc() {
 	restart := make([dynamic]string, context.temp_allocator)
 	for inst in g_plugins {
 		a, b := find(old[:], inst.id), find(s.entries[:], inst.id)
-		same := a != nil && b != nil && a.tree_sha256 == b.tree_sha256 && a.approved == b.approved && a.enabled == b.enabled
+		same := a != nil && b != nil && a.tree_sha256 == b.tree_sha256 && a.approved == b.approved && a.enabled == b.enabled && slice.equal(a.approved_perms[:], b.approved_perms[:])
 		if !same && !slice.contains(restart[:], inst.id) do append(&restart, strings.clone(inst.id, context.temp_allocator))
 	}
 	for &e in old do plugin_lock_entry_destroy(&e)
@@ -362,7 +362,8 @@ plugin_review_title :: proc() -> string {
 
 @(private = "file")
 review_close :: proc(app: ^App_State) {
-	r := &g_plugin_set.review
+	s := &g_plugin_set
+	r := &s.review
 	delete(r.id)
 	delete(r.digest)
 	delete(r.err)
@@ -370,12 +371,14 @@ review_close :: proc(app: ^App_State) {
 	plugin_manifest_destroy(&r.manifest)
 	plugin_audit_report_destroy(&r.audit)
 	r^ = {}
+	s.allow_r, s.agent_r = {}, {}
 	app.settings_scroll.offset = 0
 }
 
 @(private = "file")
 review_open :: proc(app: ^App_State, id: string) {
 	id := strings.clone(id, context.temp_allocator)
+	g_plugin_set.menu = -1
 	review_close(app)
 	e := plugin_entry(id)
 	if e == nil do return
@@ -432,7 +435,7 @@ add_run :: proc(spec, test_dir: string) {
 }
 
 @(private = "file")
-add_finish :: proc(app: ^App_State) -> (adding: bool) {
+add_finish :: proc(app: ^App_State, open_review := true) -> (adding: bool) {
 	s := &g_plugin_set
 	sync.mutex_lock(&s.mu)
 	adding = s.adding
@@ -445,6 +448,7 @@ add_finish :: proc(app: ^App_State) -> (adding: bool) {
 	sync.mutex_unlock(&s.mu)
 	if !done do return
 	plugin_settings_refresh()
+	if !open_review do return
 	replace_str(&s.about, same)
 	if len(err) > 0 {
 		notice(err)
@@ -490,12 +494,14 @@ plugin_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^T
 plugin_settings_tick :: proc(app: ^App_State) {
 	s := &g_plugin_set
 	if app.settings_tab != .Plugins || !behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) {
-		if s.drawn && !s.adding { // it opens as new
+		adding := add_finish(app, open_review = false)
+		if s.drawn && !adding { // it opens as new
 			notice("")
 			replace_str(&s.about, "")
 			s.form_open = false
 			field_clear(&s.field)
 		}
+		if len(s.review.id) > 0 do review_close(app)
 		s.drawn, s.menu = false, -1
 	}
 	if !behavior_is_open(&app.beh, ID_CMD_MENU) do s.listed = false

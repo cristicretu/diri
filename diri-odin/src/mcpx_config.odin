@@ -304,6 +304,12 @@ mcpx_parse_server :: proc(o: json.Object, allocator := context.allocator) -> Mcp
 		plugin_off    = json_obj_bool(o, "plugin_off"),
 		plugin_was_on = json_obj_bool(o, "plugin_was_on"),
 	}
+	if len(s.plugin) == 0 {
+		s.plugin_off = false
+		s.plugin_was_on = false
+	} else if s.plugin_off {
+		s.enabled = false
+	}
 	s.args = make([dynamic]string, allocator)
 	s.secret_keys = make([dynamic]string, allocator)
 	if av, ok := o["args"].(json.Array); ok do for a in av do if as, is_s := a.(json.String); is_s do append(&s.args, strings.clone(as, allocator))

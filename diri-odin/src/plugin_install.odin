@@ -238,6 +238,7 @@ plugin_lock_load :: proc() -> (lf: Plugin_Lockfile) {
 			installed_at = json_obj_i64(o, "installed_at"),
 		}
 		if len(json_obj_str(o, "icon")) == 0 do e.icon = .Puzzle
+		if !e.approved do e.enabled = false // unapproved plugins can never be enabled
 		for name, r in RISK_NAMES do if name == json_obj_str(o, "risk_level") do e.risk_level = r
 		perms, _ := o["approved_perms"].(json.Array)
 		for p in perms do if s, is_str := p.(json.String); is_str do append(&e.approved_perms, strings.clone(s))

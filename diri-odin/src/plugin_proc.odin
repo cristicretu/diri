@@ -40,9 +40,10 @@ Plugin_Proc :: struct {
 	perms:   Plugin_Perm_Spec,  // as approved; set before the process starts, read-only after
 
 	mu:      sync.Mutex, // everything below
-	cond:    sync.Cond,  // `out` has something, or `closing`
-	closing: bool,
-	fd:      posix.FD, // -1: none
+	cond:    sync.Cond,  // `out` has something, or `closed`/`io_done`
+	closed:  bool,       // the tab/caller closed this run (no new work, abort startup)
+	io_done: bool,       // the reader thread exited, so the writer thread should exit
+	fd:      posix.FD,   // -1: none
 	out:     [dynamic]u8,
 	window:  [dynamic]u8, // messages only the window can answer, as they came
 	fresh:   Plugin_Frame, // the newest frame, not taken yet
@@ -103,7 +104,7 @@ plugin_proc_start :: proc(e: ^Plugin_Lock_Entry, cwd: string) -> ^Plugin_Proc {
 plugin_proc_close :: proc(p: ^Plugin_Proc) {
 	if p == nil do return
 	sync.mutex_lock(&p.mu)
-	p.closing = true
+	p.closed = true
 	if p.fd >= 0 do shutdown(c.int(p.fd), 2)
 	sync.mutex_unlock(&p.mu)
 	sync.cond_signal(&p.cond)
@@ -140,7 +141,7 @@ plugin_proc_send :: proc(p: ^Plugin_Proc, msg: []u8) {
 	sync.mutex_lock(&p.mu)
 	stuck := len(p.out) + len(msg) > PLUGIN_BACKLOG
 	if stuck do plugin_proc_end(p, .Too_Long)
-	else if p.stop == .None && !p.closing do append(&p.out, ..msg)
+	else if p.stop == .None && !p.closed && !p.io_done do append(&p.out, ..msg)
 	sync.mutex_unlock(&p.mu)
 	sync.cond_signal(&p.cond)
 }
@@ -169,7 +170,7 @@ plugin_proc_reply :: proc(p: ^Plugin_Proc, id: u32, ok: bool, body: string) {
 // Under p.mu. The first reason stays: what follows a stop is only its echo.
 @(private = "file")
 plugin_proc_end :: proc(p: ^Plugin_Proc, why: Plugin_Stop, detail := "") {
-	if p.stop == .None && !p.closing {
+	if p.stop == .None && !p.closed {
 		p.stop = why
 		p.detail = strings.clone(detail)
 	}
@@ -213,7 +214,7 @@ plugin_folder_digest :: proc(p: ^Plugin_Proc) -> string {
 // what it found, in a frame it asks for.
 plugin_proc_check_folder :: proc(p: ^Plugin_Proc) {
 	sync.mutex_guard(&p.mu)
-	if p.entry.source != PLUGIN_FROM_FOLDER || p.checking || p.closing && p.stop == .None do return
+	if p.entry.source != PLUGIN_FROM_FOLDER || p.checking || p.closed do return
 	p.checking = true
 	plugin_proc_ref(p)
 	look :: proc(p: ^Plugin_Proc) {
@@ -292,6 +293,12 @@ plugin_proc_run :: proc(p: ^Plugin_Proc) {
 	code, _ := plugin_file(files, m.entry)
 	name := strings.clone(m.entry, context.temp_allocator)
 	plugin_manifest_destroy(&m)
+
+	sync.mutex_lock(&p.mu)
+	aborted := p.closed
+	sync.mutex_unlock(&p.mu)
+	if aborted do return
+
 	pid, fd, ok := plugin_proc_spawn()
 	if !ok {
 		sync.mutex_guard(&p.mu)
@@ -305,11 +312,20 @@ plugin_proc_run :: proc(p: ^Plugin_Proc) {
 	wire_end(&load, at)
 
 	sync.mutex_lock(&p.mu)
-	p.fd = fd
-	inject_at(&p.out, 0, ..load[:])
-	if p.closing do shutdown(c.int(fd), 2)
+	aborted = p.closed
+	if !aborted {
+		p.fd = fd
+		inject_at(&p.out, 0, ..load[:])
+	}
 	sync.mutex_unlock(&p.mu)
 	free_all(context.temp_allocator)
+	if aborted {
+		posix.kill(pid, .SIGKILL)
+		st: c.int
+		for posix.waitpid(pid, &st, {}) < 0 && posix.errno() == .EINTR {}
+		posix.close(fd)
+		return
+	}
 
 	plugin_proc_ref(p)
 	writer := thread.create_and_start_with_poly_data(p, plugin_proc_write, runtime.default_context())
@@ -359,7 +375,7 @@ plugin_proc_run :: proc(p: ^Plugin_Proc) {
 	case:                         plugin_proc_end(p, .Crashed)
 	}
 	p.fd = -1
-	p.closing = true
+	p.io_done = true
 	sync.mutex_unlock(&p.mu)
 	shutdown(c.int(fd), 2)
 	sync.cond_signal(&p.cond)
@@ -378,8 +394,8 @@ plugin_proc_write :: proc(p: ^Plugin_Proc) {
 	sync.mutex_lock(&p.mu)
 	defer sync.mutex_unlock(&p.mu)
 	for {
-		for len(p.out) == 0 && !p.closing do sync.cond_wait(&p.cond, &p.mu)
-		if p.closing do return
+		for len(p.out) == 0 && !p.closed && !p.io_done do sync.cond_wait(&p.cond, &p.mu)
+		if p.closed || p.io_done do return
 		clear(&batch)
 		batch, p.out = p.out, batch
 		fd := p.fd

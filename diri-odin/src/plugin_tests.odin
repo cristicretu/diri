@@ -1797,3 +1797,143 @@ test_plugin_security_hardening :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// Verifies cross-language C/Odin/JS invariants (ABI offsets, enum counts, dispatch tables, exit codes)
+// and state-machine invariants across Plugin_Proc, Plugin_Settings, Plugin_Lockfile, and Mcpx_Server.
+@(test)
+test_plugin_invariants_and_state_machines :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+
+	// 1. C <-> Odin ABI layout, dispatch table counts, and exit-code invariants.
+	abi: [10]uint
+	diri_qjs_abi_info(raw_data(abi[:]))
+	testing.expect_value(t, abi[0], uint(size_of(Plugin_Js_Args)))
+	testing.expect_value(t, abi[1], uint(offset_of(Plugin_Js_Args, color)))
+	testing.expect_value(t, abi[2], uint(offset_of(Plugin_Js_Args, s)))
+	testing.expect_value(t, abi[3], uint(offset_of(Plugin_Js_Args, n)))
+	testing.expect_value(t, abi[4], uint(offset_of(Plugin_Js_Args, out)))
+	testing.expect_value(t, abi[5], uint(offset_of(Plugin_Js_Args, out_n)))
+	testing.expect_value(t, abi[6], uint(len(Plugin_Op_Kind)))
+	testing.expect_value(t, abi[7], uint(len(Plugin_Js_Fn)))
+	testing.expect_value(t, abi[8], uint(1))
+	testing.expect_value(t, abi[9], uint(len(Plugin_Js_Send)))
+	testing.expect_value(t, diri_plugin_exit_too_long(), i32(PLUGIN_EXIT_TOO_LONG))
+
+	// 2. Every call("...") in plugin_api.js maps to a registered spec in plugin_calls.odin.
+	api_src := #load("plugin_api.js", string)
+	rest := api_src
+	checked_calls := 0
+	for {
+		at := strings.index(rest, `call("`)
+		if at < 0 do break
+		rest = rest[at + len(`call("`):]
+		end := strings.index_byte(rest, '"')
+		if end <= 0 do break
+		name := rest[:end]
+		_, known := plugin_call_find(name)
+		testing.expectf(t, known, "plugin_api.js call(%q) missing from SPECS", name)
+		checked_calls += 1
+		rest = rest[end + 1:]
+	}
+	testing.expect(t, checked_calls >= 20, "expected >= 20 diri.call() wrappers in plugin_api.js")
+
+	// 3. Plugin_Lock_Entry invariant: unapproved lockfile entries cannot load as enabled.
+	{
+		b: Bench
+		bench_home(&b, "inv-lock")
+		defer bench_end(&b)
+		_ = os.make_directory_all(plugins_root_dir())
+		_ = os.write_entire_file_from_string(pjoin(plugins_root_dir(), "lock.json"),
+			`{"version":1,"plugins":[{"id":"bad","name":"Bad","version":"1.0.0","source":"github","approved":false,"enabled":true}]}`)
+		lf := plugin_lock_load()
+		defer plugin_lockfile_destroy(&lf)
+		if testing.expect_value(t, len(lf.entries), 1) {
+			testing.expect(t, !lf.entries[0].approved && !lf.entries[0].enabled, "unapproved entry must normalize enabled=false")
+		}
+	}
+
+	// 4. Mcpx_Server invariant normalization on load and plugin_was_on reset on mcpx_delete.
+	{
+		v1, _ := json.parse(transmute([]u8)string(`{"id":"s1","name":"S","url":"https://a.example","enabled":true,"plugin":"","plugin_off":true,"plugin_was_on":true}`), allocator = context.temp_allocator)
+		s1 := mcpx_parse_server(v1.(json.Object))
+		defer mcpx_server_destroy(&s1)
+		testing.expect(t, !s1.plugin_off && !s1.plugin_was_on && s1.enabled, "non-plugin server clears plugin_off/plugin_was_on")
+
+		v2, _ := json.parse(transmute([]u8)string(`{"id":"s2","name":"S","url":"https://a.example","enabled":true,"plugin":"acme/s","plugin_off":true,"plugin_was_on":true}`), allocator = context.temp_allocator)
+		s2 := mcpx_parse_server(v2.(json.Object))
+		defer mcpx_server_destroy(&s2)
+		testing.expect(t, s2.plugin_off && !s2.enabled, "plugin_off server must normalize enabled=false")
+	}
+	{
+		sync.guard(&g_mcpx_test_mu)
+		b: Bench
+		bench_home(&b, "inv-mcpx-del")
+		defer bench_end(&b)
+		mcpx_boot(b.data)
+		defer mcpx_shutdown()
+		d: Daemon
+		d.prewarm = {pid = -1, stdin_fd = -1, stdout_fd = -1, stderr_fd = -1}
+		want := []Mcpx_Plugin_Server{{key = "acme/srv", name = "Srv", url = "https://mcp.acme.example/mcp"}}
+		mcpx_plugins_apply(&d, want, nil, false)
+		if testing.expect_value(t, len(g_mcpx.cfg.servers), 1) {
+			id := strings.clone(g_mcpx.cfg.servers[0].id, context.temp_allocator)
+			// Turn plugin off (plugin_was_on becomes true), then delete the server; re-enabling plugin must keep it off.
+			mcpx_plugins_apply(&d, nil, {"acme"}, false)
+			testing.expect(t, g_mcpx.cfg.servers[0].plugin_off && g_mcpx.cfg.servers[0].plugin_was_on)
+			dv, _ := json.parse(transmute([]u8)fmt.tprintf(`{{"id":"%s"}}`, id), allocator = context.temp_allocator)
+			_ = mcpx_daemon_handle_op(&d, -1, "mcpx_delete", dv.(json.Object))
+			testing.expect(t, !g_mcpx.cfg.servers[0].plugin_was_on, "mcpx_delete clears plugin_was_on")
+			mcpx_plugins_apply(&d, want, nil, false)
+			testing.expect(t, !g_mcpx.cfg.servers[0].enabled, "deleted plugin server stays off when plugin re-enables")
+		}
+	}
+
+	// 5. Plugin_Proc immediate close mid-startup does not hang or leak, and closed proc skips folder checks.
+	{
+		b: Bench
+		bench_home(&b, "inv-proc")
+		defer bench_end(&b)
+		dir := write_plugin(&b, "fast-close", "globalThis.plugin = { render() {} };", "")
+		res := plugin_install(dir)
+		defer plugin_install_result_destroy(&res)
+		testing.expect(t, res.ok, res.err)
+		ok, _ := plugin_approve("fast-close", res.entry.tree_sha256)
+		testing.expect(t, ok)
+		plugin_settings_refresh()
+		e := plugin_entry("fast-close")
+		p := plugin_proc_start(e, b.home)
+		plugin_proc_ref(p) // keep alive briefly to verify closed state
+		plugin_proc_close(p)
+		plugin_proc_check_folder(p)
+		testing.expect(t, !p.checking, "closed proc must not spawn folder checks")
+		plugin_proc_unref(p)
+	}
+
+	// 6. diri.on("files") enforces fs:read:~/... permission in call_on (not only in fs.watch).
+	{
+		sync.guard(&g_dterm_test_mu)
+		b: Bench
+		bench_home(&b, "inv-files-on")
+		defer bench_end(&b)
+		if !bench_app(&b, t, b.home) do return
+		defer bench_app_end()
+		code := `
+			let err = "";
+			globalThis.plugin = {
+				init() { diri.call("on", { name: "files" }).catch((e) => { err = e.message; }); },
+				render() {},
+				paneContext() { return err; }
+			};
+		`
+		if testing.expect(t, add_plugin(&b, t, "no-fs", code)) {
+			inst := open_plugin(t, "no-fs")
+			if inst != nil {
+				got := frames_until(&b, inst, proc(inst: ^Plugin_Instance) -> bool {
+					return inst.running != nil && strings.contains(plugin_proc_side(inst.running), "fs:read:")
+				})
+				testing.expect(t, got, "diri.on('files') without folder permission must be rejected by call_on")
+				testing.expect(t, .Files not_in inst.wants, ".Files must not be added to inst.wants without permission")
+			}
+		}
+	}
+}

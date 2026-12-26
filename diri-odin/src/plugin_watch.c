@@ -251,7 +251,12 @@ static int aim(Watch *w) {
     w->events = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
     char at[PATH_MAX];
     if (w->events < 0 || snprintf(at, sizeof at, "%s", w->path) >= (int)sizeof at) return 0;
-    for (;;) {
+    int parent_wd = -1;
+    for (int tries = 0; tries < 32; tries++) {
+        if (parent_wd >= 0) {
+            inotify_rm_watch(w->events, parent_wd);
+            parent_wd = -1;
+        }
         if (is_folder(w->path)) {
             add_folder(w, w->path, 0);
             if (w->n) w->root = w->folders[0].wd;
@@ -270,11 +275,13 @@ static int aim(Watch *w) {
         if (len > NAME_MAX) return 0;
         memcpy(w->next, name, len);
         w->next[len] = 0;
-        if (inotify_add_watch(w->events, at, IN_CREATE | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR) < 0) return 0;
+        parent_wd = inotify_add_watch(w->events, at, IN_CREATE | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR);
+        if (parent_wd < 0) return 0;
         memcpy(at, w->path, whole + 1);
         at[(name - w->path) + len] = 0;
         if (!is_folder(at)) return 0; // or else it came just now
     }
+    return 0;
 }
 
 // Reads what has come. False: nothing had.

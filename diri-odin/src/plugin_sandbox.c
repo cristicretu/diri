@@ -20,6 +20,7 @@
 int32_t diri_plugin_lock_down(void);
 uint64_t diri_plugin_cpu_ns(void);
 void diri_plugin_cpu_limit(uint32_t ms);
+int32_t diri_plugin_exit_too_long(void) { return EXIT_TOO_LONG; }
 
 #if defined(_WIN32)
 

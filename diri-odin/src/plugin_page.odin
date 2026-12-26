@@ -280,7 +280,10 @@ plugins_tick :: proc(app: ^App_State, th: ^Theme) {
 		if inst.visible != drawn {
 			inst.visible = drawn
 			if drawn do inst.shown_rev += 1
-			else do plugin_view_send_state(inst, th, -1, -1, nil, false)
+			else {
+				inst.dragging, inst.moved = false, {}
+				plugin_view_send_state(inst, th, -1, -1, nil, false)
+			}
 		}
 		if drawn {
 			// One that runs from its author's folder starts over by itself when they, or an agent, changed it.
@@ -297,6 +300,10 @@ plugins_tick :: proc(app: ^App_State, th: ^Theme) {
 			replace_str(&inst.cwd, cwd)
 			inst.cwd_rev += 1
 			plugin_proc_set_cwd(inst.running, cwd)
+		}
+		if why, _ := plugin_proc_stopped(inst.running); why != .None {
+			inst.dragging, inst.moved = false, {}
+			continue
 		}
 		if inst.focus >= 0 do plugin_field_sync(inst, inst.focus)
 		plugin_moves_send(inst)
@@ -352,10 +359,15 @@ plugin_messages :: proc(app: ^App_State, inst: ^Plugin_Instance) {
 plugin_measure :: proc(inst: ^Plugin_Instance, r: ^Wire_Reader, begun: time.Tick) -> bool {
 	for i := 0; len(r.data) > 0 && !r.bad; i += 1 {
 		style, size, text := wire_get(r, u32), wire_get(r, f32), wire_get_str(r)
+		if r.bad do break
 		if i < len(inst.widths) do continue
 		if time.tick_since(begun) > PLUGIN_MEASURE_BUDGET do return false
 		if math.is_nan(size) || math.is_inf(size) do size = 13
 		append(&inst.widths, measure_text(text, clamp(size, 9, 32), PLUGIN_STYLES[min(int(style), len(PLUGIN_STYLES) - 1)]))
+	}
+	if r.bad {
+		clear(&inst.widths)
+		return true
 	}
 	b := make([dynamic]u8, context.temp_allocator)
 	at := wire_begin(&b, .Widths)
@@ -371,10 +383,11 @@ plugin_measure :: proc(inst: ^Plugin_Instance, r: ^Wire_Reader, begun: time.Tick
 // `keys`: the keyboard is this pane's.
 plugin_tab_draw :: proc(dl: ^Draw_List, app: ^App_State, idx: int, vp: Rect, th: ^Theme, mx, my: f32, interactive, keys: bool, dt: f32, ime: ^[4]f32) -> (anim: bool) {
 	inst := app_plugin_for_agent(app, idx)
-	if inst == nil || vp.w <= 1 || vp.h <= 1 do return
+	if inst == nil do return
+	inst.button_r, inst.act = {}, .None
+	if vp.w <= 1 || vp.h <= 1 do return
 	inst.vp = vp
 	inst.drawn = true
-	inst.button_r, inst.act = {}, .None
 	mx, my := mx, my
 	if !interactive do mx, my = -1e9, -1e9
 
@@ -551,6 +564,7 @@ plugin_wheel :: proc(inst: ^Plugin_Instance, ev: Event, by: [2]f32, zoom: f32) {
 // A scroll bar being dragged, or a drag the plugin follows, in any plugin's pane.
 plugins_pointer_move :: proc(x, y: f32, mods: u32) -> bool {
 	for inst in g_plugins {
+		if !inst.visible || inst.act != .None || inst.running == nil do continue
 		for i in 0 ..< inst.scroll_n do if scroll_area_pointer_move(&inst.scrolls[i], inst.scroll_vps[i], y) do return true
 		if inst.dragging {
 			inst.moved.drag, inst.moved.drag_at, inst.moved.drag_mods = true, {x, y}, mods

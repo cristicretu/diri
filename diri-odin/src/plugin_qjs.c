@@ -5,6 +5,7 @@
 
 #include "vendor/quickjs/quickjs.h"
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -369,4 +370,30 @@ DiriQjs *diri_qjs_new(size_t memory, size_t stack, const char *api, size_t api_n
     JS_FreeValue(ctx, native);
     if (rc != 0) fprintf(stderr, "plugin_api.js: %s\n", vm->err);
     return rc == 0 ? vm : NULL;
+}
+
+// Exposes C ABI sizes, offsets and dispatch-table counts so tests verify the Odin bridge stays in lockstep.
+void diri_qjs_abi_info(size_t out[10]) {
+    size_t max_f = 0, max_c = 0, max_s = 0;
+    for (int i = 0; i < UI_FN_COUNT; i++) {
+        size_t nf = 0, nc = 0, ns = 0;
+        for (const char *p = UI_FNS[i].args; *p; p++) {
+            if (*p == 's') ns++;
+            else if (*p == 'c') nc++;
+            else nf++;
+        }
+        if (nf > max_f) max_f = nf;
+        if (nc > max_c) max_c = nc;
+        if (ns > max_s) max_s = ns;
+    }
+    out[0] = sizeof(Args);
+    out[1] = offsetof(Args, c);
+    out[2] = offsetof(Args, s);
+    out[3] = offsetof(Args, n);
+    out[4] = offsetof(Args, out);
+    out[5] = offsetof(Args, out_n);
+    out[6] = (size_t)UI_FN_COUNT;
+    out[7] = (size_t)FN_COUNT;
+    out[8] = (max_f <= 10 && max_c <= 2 && max_s <= 3) ? 1 : 0;
+    out[9] = 4; // SEND_CALL..SEND_FAIL
 }

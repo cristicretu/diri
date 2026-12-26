@@ -59,9 +59,11 @@ foreign plugin_lib {
 	diri_qjs_call  :: proc(vm: ^Diri_Qjs, which: Plugin_Js_Fn, a: [^]u8, an: c.size_t, b: [^]u8, bn: c.size_t, nums: ^[5]f64, budget_ms: u32, num: ^f64, out: ^[^]u8, out_n: ^c.size_t) -> i32 ---
 	diri_qjs_error :: proc(vm: ^Diri_Qjs) -> cstring ---
 	diri_qjs_too_long :: proc(vm: ^Diri_Qjs) -> b32 ---
+	diri_qjs_abi_info :: proc(out: [^]c.size_t) ---
 	diri_plugin_lock_down :: proc() -> i32 ---
 	diri_plugin_cpu_limit :: proc(ms: u32) ---
 	diri_plugin_cpu_ns :: proc() -> u64 --- // of this thread
+	diri_plugin_exit_too_long :: proc() -> i32 ---
 }
 
 @(private = "file")
@@ -238,8 +240,10 @@ host_turn :: proc() {
 @(private = "file")
 host_message :: proc(kind: Plugin_Msg, body: []u8) {
 	r := Wire_Reader{data = body}
+	if kind != .Load && kind != .State && !h.ready do return
 	#partial switch kind {
 	case .Load:
+		if h.ready do return
 		name := strings.clone_to_cstring(wire_get_str(&r))
 		code := strings.clone_to_cstring(wire_get_str(&r)) // the engine reads the zero after it
 		if diri_qjs_load(h.vm, code, c.size_t(len(code)), name, PLUGIN_LOAD_MS) != 0 do host_js_failed()

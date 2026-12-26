@@ -516,6 +516,7 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 		for &srv, i in s.cfg.servers do if srv.id == id {
 			if len(srv.plugin) > 0 { // it comes with a plugin, and would only be back: off, without its keys
 				srv.enabled = false
+				srv.plugin_was_on = false
 				for k in srv.secret_keys do delete(k)
 				clear(&srv.secret_keys)
 				break

@@ -137,7 +137,7 @@ plugin_call_worker :: proc(p: ^Plugin_Proc) {
 	defer plugin_proc_unref(p)
 	for {
 		sync.mutex_lock(&p.mu)
-		if len(p.jobs) == 0 || p.closing {
+		if len(p.jobs) == 0 || p.closed || p.io_done {
 			p.workers -= 1
 			sync.mutex_unlock(&p.mu)
 			return
@@ -663,6 +663,11 @@ call_on :: proc(c: ^Plugin_Call) -> (string, bool) {
 		if ev <= .Git {
 			needs := fmt.tprintf("%s:read", name)
 			if !plugin_perm_has(&c.p.perms, needs) do return fmt.tprintf("diri.on(\"%s\") needs the %s permission in manifest.json", name, needs), false
+		}
+		if ev == .Files {
+			has_folder := false
+			for perm in c.p.perms.raw do if strings.has_prefix(perm, PLUGIN_FOLDER_PERM) { has_folder = true; break }
+			if !has_folder do return "diri.on(\"files\") needs a permission to read a folder in manifest.json, such as fs:read:~/notes", false
 		}
 		c.inst.wants += {ev}
 		c.inst.seen[ev] = plugin_event_stamp(c.app, c.inst, ev)
