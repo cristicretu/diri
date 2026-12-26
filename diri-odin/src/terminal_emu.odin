@@ -29,6 +29,8 @@ TERM_FLAG_UL_CUSTOM  :: u16(1 << 11)
 
 TERM_SCROLLBACK_MAX    :: 2000
 TERM_SYNC_TIMEOUT_SEC  :: 0.25
+TERM_IMPLICIT_SYNC_SEC :: 0.024 // brief hold for split non-?2026 cursor backtracks / erases (e.g. `\b` then spinner char)
+TERM_INPUT_BYPASS_SEC  :: 0.15  // right after user typing/editing, never delay echoes (Backspace, arrows, vim)
 MAX_TERM_SESSIONS      :: 256
 
 Term_Cursor_Shape :: enum u8 {
@@ -126,10 +128,13 @@ Term_Session :: struct {
 	alt:                 Term_Screen,
 	use_alt:             bool,
 
-	// Synchronized output (?2026) render hold snapshot
-	sync_snapshot:       Term_Screen,
-	has_sync_snapshot:   bool,
-	sync_started_sec:    f64,
+	// Synchronized output (?2026) and implicit split-overwrite render hold snapshot
+	sync_snapshot:             Term_Screen,
+	has_sync_snapshot:         bool,
+	sync_started_sec:          f64,
+	implicit_sync:             bool,
+	implicit_sync_started_sec: f64,
+	last_user_input_sec:       f64,
 
 	// Circular scrollback ring (primary screen, ~4 MiB cap)
 	sb_lines:            [dynamic][dynamic]Term_Cell,
@@ -610,6 +615,7 @@ term_session_resize :: proc(ts: ^Term_Session, cols, rows: int) {
 	if ts.has_sync_snapshot {
 		ts.has_sync_snapshot = false
 		ts.sync_output = false
+		ts.implicit_sync = false
 	}
 	term_clear_selection(ts)
 	if ts.master_fd >= 0 && !ts.headless_resize {
@@ -1343,12 +1349,17 @@ term_dispatch_csi_dec :: proc(ts: ^Term_Session, param_bytes: []u8, final: u8, n
 		case 2026:
 			if enable && !ts.sync_output {
 				// Capture last committed screen so rendering never sees mid-frame erases!
-				term_screen_copy_from(&ts.sync_snapshot, term_active_screen(ts))
-				ts.has_sync_snapshot = true
+				// If implicit_sync already captured the pre-update frame, keep it intact.
+				if !ts.implicit_sync || !ts.has_sync_snapshot {
+					term_screen_copy_from(&ts.sync_snapshot, term_active_screen(ts))
+					ts.has_sync_snapshot = true
+				}
 				ts.sync_output = true
+				ts.implicit_sync = false
 				ts.sync_started_sec = now_sec
 			} else if !enable && ts.sync_output {
 				ts.sync_output = false
+				ts.implicit_sync = false
 				ts.has_sync_snapshot = false
 				ts.dirty = true
 			}
@@ -2410,6 +2421,7 @@ term_feed_non_ground :: #force_no_inline proc(ts: ^Term_Session, data: []u8, sta
 				ts.mouse_sgr = false
 				ts.bracketed_paste = false
 				ts.sync_output = false
+				ts.implicit_sync = false
 				ts.has_sync_snapshot = false
 				term_reset_tab_stops(ts)
 				sc := &ts.primary
@@ -2479,21 +2491,178 @@ term_feed_non_ground :: #force_no_inline proc(ts: ^Term_Session, data: []u8, sta
 	return i
 }
 
-// Releases a stalled synchronized update (?2026) once its 250ms safety deadline expires.
-term_flush_expired_sync :: proc(ts: ^Term_Session, now_sec: f64) -> bool {
-	if ts == nil || !ts.sync_output do return false
-	if now_sec > 0 && (now_sec - ts.sync_started_sec) >= TERM_SYNC_TIMEOUT_SEC {
-		ts.sync_output = false
-		ts.has_sync_snapshot = false
-		ts.dirty = true
-		return true
+// True when `data` ends right after a cursor backtrack, line/screen erase, hide-cursor, or
+// split UTF-8/CSI sequence (ignoring trailing SGR color/reset codes). Programs that update a
+// spinner or progress line across separate write() calls without DECSET ?2026 (e.g. Flutter's
+// `stdout.write("\b")` followed by `stdout.write("⠟")`, or Gradle's `\x1b[2A\r\x1b[0K` + text)
+// leave the terminal in this half-updated state between writes.
+term_chunk_ends_mid_update :: proc(data: []u8) -> bool #no_bounds_check {
+	end := len(data)
+	if end == 0 do return false
+
+	// Strip zero or more trailing SGR sequences (`\x1b[...m`) so `\r\x1b[36m` is still seen as `\r`.
+	for end > 0 && data[end - 1] == 'm' {
+		p := end - 2
+		for p >= 0 && end - p <= 64 && data[p] >= 0x20 && data[p] <= 0x3F {
+			p -= 1
+		}
+		if p >= 1 && data[p] == '[' && data[p - 1] == 0x1B {
+			end = p - 1
+			continue
+		}
+		break
+	}
+	if end == 0 do return false
+
+	last := data[end - 1]
+	// C0 cursor backtracks and bare trailing ESC.
+	if last == '\b' || last == '\r' || last == 0x1B do return true
+
+	// Incomplete multi-byte UTF-8 sequence split across reads.
+	if (last & 0xC0) == 0xC0 do return true
+	if end >= 2 && (last & 0xC0) == 0x80 && (data[end - 2] & 0xE0) == 0xE0 do return true
+	if end >= 3 && (last & 0xC0) == 0x80 && (data[end - 2] & 0xC0) == 0x80 && (data[end - 3] & 0xF0) == 0xF0 do return true
+
+	// 2-byte ESC M (reverse index) or bare CSI introducer `\x1b[`.
+	if end >= 2 && data[end - 2] == 0x1B && (last == 'M' || last == '[') do return true
+
+	// Incomplete CSI parameter/intermediate bytes split across reads.
+	if last >= 0x20 && last <= 0x3F {
+		p := end - 1
+		for p >= 0 && end - p <= 32 && data[p] >= 0x20 && data[p] <= 0x3F {
+			p -= 1
+		}
+		if p >= 1 && data[p] == '[' && data[p - 1] == 0x1B do return true
+		return false
+	}
+
+	// Complete CSI cursor-reposition, erase, delete, or DECRST hide-cursor (`\x1b[?25l`).
+	switch last {
+	case 'A', 'D', 'F', 'G', '`', 'J', 'K', 'P', 'X', 'M', 'H', 'f', 'l':
+		p := end - 2
+		for p >= 0 && end - p <= 32 && data[p] >= 0x20 && data[p] <= 0x3F {
+			p -= 1
+		}
+		if p >= 1 && data[p] == '[' && data[p - 1] == 0x1B {
+			params := string(data[p + 1 : end - 1])
+			switch last {
+			case 'l':
+				return params == "?25"
+			case 'H', 'f':
+				// Only home (top-left, start of redraw); non-home CUP often parks the cursor at frame end.
+				return params == "" || params == ";" || params == "1" || params == "1;1" || params == "0;0" || params == "0;1" || params == "1;0"
+			case:
+				return true
+			}
+		}
 	}
 	return false
 }
 
-// Returns the screen safe to render (holds previous committed snapshot during ?2026 sync update!)
+@(private = "file")
+term_chunk_ends_show_cursor :: proc(data: []u8) -> bool #no_bounds_check {
+	n := len(data)
+	return n >= 6 && string(data[n - 6 : n]) == "\x1b[?25h"
+}
+
+@(private = "file")
+term_chunk_has_visible :: proc(data: []u8) -> bool #no_bounds_check {
+	i := 0
+	n := len(data)
+	for i < n {
+		b := data[i]
+		if b == 0x1B {
+			if i + 1 >= n do break
+			nxt := data[i + 1]
+			if nxt == '[' {
+				i += 2
+				for i < n && !(data[i] >= 0x40 && data[i] <= 0x7E) do i += 1
+				if i < n do i += 1
+				continue
+			}
+			if nxt == ']' || nxt == 'P' || nxt == '^' || nxt == '_' {
+				i += 2
+				for i < n {
+					if data[i] == 0x07 { i += 1; break }
+					if data[i] == 0x1B && i + 1 < n && data[i + 1] == '\\' { i += 2; break }
+					i += 1
+				}
+				continue
+			}
+			i += 2
+			continue
+		}
+		if b == '\n' || (b >= 0x20 && b < 0x7F) || b >= 0x80 do return true
+		i += 1
+	}
+	return false
+}
+
+// Live PTY / daemon ingress wrapper around term_feed: holds the last clean screen snapshot for
+// up to TERM_IMPLICIT_SYNC_SEC across split non-?2026 overwrite writes (e.g. `\b` then `⠟`).
+term_feed_live :: proc(ts: ^Term_Session, data: []u8, now_sec: f64) {
+	if ts == nil || len(data) == 0 do return
+	if ts.headless || now_sec <= 0 {
+		term_feed(ts, data, now_sec)
+		return
+	}
+	recent_input := ts.last_user_input_sec > 0 && now_sec >= ts.last_user_input_sec && (now_sec - ts.last_user_input_sec) < TERM_INPUT_BYPASS_SEC
+	if recent_input {
+		if ts.implicit_sync {
+			ts.implicit_sync = false
+			if !ts.sync_output do ts.has_sync_snapshot = false
+		}
+		term_feed(ts, data, now_sec)
+		return
+	}
+
+	mid_tail := term_chunk_ends_mid_update(data)
+	if !ts.sync_output && !ts.implicit_sync && mid_tail {
+		term_screen_copy_from(&ts.sync_snapshot, term_active_screen(ts))
+		ts.has_sync_snapshot = true
+		ts.implicit_sync = true
+		ts.implicit_sync_started_sec = now_sec
+	}
+
+	term_feed(ts, data, now_sec)
+
+	if ts.sync_output {
+		ts.implicit_sync = false
+		return
+	}
+
+	if ts.implicit_sync {
+		incomplete := ts.parse_state != .Ground || ts.utf8_need > 0
+		if !mid_tail && !incomplete && (term_chunk_has_visible(data) || term_chunk_ends_show_cursor(data)) {
+			ts.implicit_sync = false
+			ts.has_sync_snapshot = false
+			ts.dirty = true
+		}
+	}
+}
+
+// Releases a stalled synchronized update (?2026, 250ms) or implicit split-overwrite hold (24ms).
+term_flush_expired_sync :: proc(ts: ^Term_Session, now_sec: f64) -> bool {
+	if ts == nil do return false
+	flushed := false
+	if ts.sync_output && now_sec > 0 && (now_sec - ts.sync_started_sec) >= TERM_SYNC_TIMEOUT_SEC {
+		ts.sync_output = false
+		flushed = true
+	}
+	if ts.implicit_sync && now_sec > 0 && (now_sec - ts.implicit_sync_started_sec) >= TERM_IMPLICIT_SYNC_SEC {
+		ts.implicit_sync = false
+		flushed = true
+	}
+	if flushed {
+		if !ts.sync_output && !ts.implicit_sync do ts.has_sync_snapshot = false
+		ts.dirty = true
+	}
+	return flushed
+}
+
+// Returns the screen safe to render (holds previous committed snapshot during ?2026 or split overwrite!)
 term_render_screen :: proc(ts: ^Term_Session) -> ^Term_Screen {
-	if ts.sync_output && ts.has_sync_snapshot && len(ts.sync_snapshot.cells) > 0 {
+	if (ts.sync_output || ts.implicit_sync) && ts.has_sync_snapshot && len(ts.sync_snapshot.cells) > 0 {
 		return &ts.sync_snapshot
 	}
 	return term_active_screen(ts)
@@ -2505,6 +2674,7 @@ term_reset_for_new_process :: proc(ts: ^Term_Session) {
 	// Reset TUI terminal modes cleanly while keeping primary screen output intact above prompt
 	ts.use_alt = false
 	ts.sync_output = false
+	ts.implicit_sync = false
 	ts.has_sync_snapshot = false
 	ts.mouse_tracking = .Off
 	ts.mouse_sgr = false
@@ -2619,13 +2789,16 @@ term_session_poll :: proc(ts: ^Term_Session, now_sec: f64) -> bool {
 			}
 			n := term_pty_read(ts.master_fd, term_parse_slice(buf[:]))
 			if n > 0 {
-				term_feed(ts, buf[:n], now_sec)
+				term_feed_live(ts, buf[:n], now_sec)
 				got_data = true
 			} else if n < 0 {
 				diri_os_unwatch_extra_fd(ts.master_fd)
 				diri_fd_close(ts.master_fd)
 				ts.master_fd = -1
 				ts.exited = true
+				ts.sync_output = false
+				ts.implicit_sync = false
+				ts.has_sync_snapshot = false
 				break
 			} else {
 				// A macOS PTY master's read source does not fire again when the slave closes

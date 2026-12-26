@@ -525,3 +525,66 @@ test_term_autoscroll_visual :: proc(t: ^testing.T) {
 		render_frame(quads, cap, ts_after, vp, tw, th_h, hdr_h, dark, start_x, over_y, true, fmt.ctprintf("%s/after-%s.png", png, tag))
 	}
 }
+
+@(test)
+test_term_pump_holds_split_spinner_without_drawing :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	app.agent_count = 1
+	app.active_agent = 0
+	app.elapsed_sec = 1.0
+
+	ts := term_session_create(80, 24, true)
+	r, w := scroll_test_pipe()
+	diri_os_watch_extra_fd(r)
+	ts.master_fd = r
+	defer {
+		ts.master_fd = -1
+		diri_os_unwatch_extra_fd(r)
+		diri_fd_close(r)
+		diri_fd_close(w)
+		term_session_destroy(ts)
+	}
+	app.terms[0] = ts
+	app.agents[0].data = Terminal_Data{slot = 0}
+
+	// 1. Initial spinner line draws normally.
+	line := "Running Gradle task 'assembleRelease'...  ⣷"
+	_ = diri_fd_write_all(w, raw_data(line), i32(len(line)))
+	_ = diri_os_fd_watch_pump(r)
+	testing.expect(t, term_pump(app), "initial spinner line triggers a draw")
+	testing.expect(t, !ts.implicit_sync)
+	testing.expect_value(t, term_render_screen(ts).cur_x, 43)
+	testing.expect_value(t, term_render_screen(ts).cells[42].ch, '⣷')
+
+	// 2. Write #1 (`\b`): term_pump holds the snapshot and skips drawing a torn frame.
+	app.elapsed_sec = 1.100
+	bs := "\b"
+	_ = diri_fd_write_all(w, raw_data(bs), i32(len(bs)))
+	_ = diri_os_fd_watch_pump(r)
+	testing.expect(t, !term_pump(app), "split \\b must not draw a torn cursor frame")
+	testing.expect(t, ts.implicit_sync)
+	testing.expect_value(t, term_render_screen(ts).cur_x, 43)
+	testing.expect_value(t, term_render_screen(ts).cells[42].ch, '⣷')
+
+	// 3. Write #2 (`⠟`): term_pump releases immediately and draws the next spinner glyph.
+	app.elapsed_sec = 1.101
+	nxt := "⠟"
+	_ = diri_fd_write_all(w, raw_data(nxt), i32(len(nxt)))
+	_ = diri_os_fd_watch_pump(r)
+	testing.expect(t, term_pump(app), "replacement glyph draws immediately")
+	testing.expect(t, !ts.implicit_sync)
+	testing.expect_value(t, term_render_screen(ts).cur_x, 43)
+	testing.expect_value(t, term_render_screen(ts).cells[42].ch, '⠟')
+
+	// 4. Standalone `\b` with no follow-up commits once TERM_IMPLICIT_SYNC_SEC elapses.
+	app.elapsed_sec = 1.200
+	_ = diri_fd_write_all(w, raw_data(bs), i32(len(bs)))
+	_ = diri_os_fd_watch_pump(r)
+	testing.expect(t, !term_pump(app), "standalone \\b held initially")
+	testing.expect(t, ts.implicit_sync)
+	app.elapsed_sec = 1.230
+	testing.expect(t, term_pump(app), "expired hold flushes and triggers a draw")
+	testing.expect(t, !ts.implicit_sync)
+	testing.expect_value(t, term_render_screen(ts).cur_x, 42)
+}

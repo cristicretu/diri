@@ -1010,3 +1010,275 @@ test_term_symbol_clip_visual :: proc(t: ^testing.T) {
 		_ = diri_os_headless_render_png(fmt.ctprintf("%s/context-%s.png", png, tag), dl.count, tw, th_h, &tbg[0])
 	}
 }
+
+@(test)
+test_chunk_ends_mid_update_classifier :: proc(t: ^testing.T) {
+	// Positive cases: cursor backtracks, erases, hide-cursor, split escapes / UTF-8, trailing SGR after backtrack.
+	positives := []string{
+		"\b",
+		"abc\b",
+		"\b\b\b",
+		"\r",
+		"line\r",
+		"\r\x1b[36m",
+		"\b\x1b[0m\x1b[1m",
+		"\x1b[2K",
+		"\x1b[0K",
+		"\x1b[K",
+		"\x1b[2J",
+		"\x1b[H",
+		"\x1b[1;1H",
+		"\x1b[1G",
+		"\x1b[3D",
+		"\x1b[2A",
+		"\x1b[2A\x1b[0G\x1b[0K",
+		"\x1b[?25l",
+		"\x1bM",
+		"\x1b",
+		"\x1b[",
+		"\x1b[12",
+		"\x1b[38;2;255",
+	}
+	for s in positives {
+		testing.expectf(t, term_chunk_ends_mid_update(transmute([]u8)s), "expected mid-update for %q", s)
+	}
+	// Incomplete UTF-8 (2-, 3-, and 4-byte sequences cut short)
+	testing.expect(t, term_chunk_ends_mid_update([]u8{0xC3}), "2-byte lead only")
+	testing.expect(t, term_chunk_ends_mid_update([]u8{'\b', 0xE2}), "3-byte lead only")
+	testing.expect(t, term_chunk_ends_mid_update([]u8{0xE2, 0xA0}), "3-byte lead + 1 cont")
+	testing.expect(t, term_chunk_ends_mid_update([]u8{0xF0, 0x9F, 0x98}), "4-byte lead + 2 cont")
+
+	// Negative cases: normal text, complete UTF-8, newlines, standalone SGR, show-cursor, ?2026l, non-home CUP.
+	negatives := []string{
+		"",
+		"Running Gradle task 'assembleRelease'...  ⣷",
+		"⠟",
+		"😀",
+		"done\r\n",
+		"\x1b[0m",
+		"\x1b[32mhello\x1b[0m",
+		"\x1b[?25h",
+		"\x1b[?2026l",
+		"\x1b[24;10H",
+		"foo[12",
+		"hello 123",
+	}
+	for s in negatives {
+		testing.expectf(t, !term_chunk_ends_mid_update(transmute([]u8)s), "expected settled for %q", s)
+	}
+}
+
+@(test)
+test_implicit_sync_prevents_spinner_cursor_jump :: proc(t: ^testing.T) {
+	ts := term_session_create(80, 10, true)
+	defer term_session_destroy(ts)
+
+	// Initial Flutter Gradle spinner line: braille at col 42, cursor parked at col 43.
+	prefix := "Running Gradle task 'assembleRelease'...  "
+	term_feed_live(ts, transmute([]u8)fmt.tprintf("%s⣷", prefix), 1.0)
+	testing.expect(t, !ts.implicit_sync)
+	testing.expect_value(t, term_render_screen(ts).cur_x, len(prefix) + 1)
+	testing.expect_value(t, term_render_screen(ts).cells[len(prefix)].ch, '⣷')
+
+	// Write #1: Flutter AnsiSpinner sends `\b` in its own write() syscall.
+	term_feed_live(ts, transmute([]u8)string("\b"), 1.100)
+	testing.expect(t, ts.implicit_sync, "split \\b must hold previous clean frame")
+	// Active screen moved back to col 42, but rendered screen MUST keep cursor at col 43 with old glyph!
+	testing.expect_value(t, term_active_screen(ts).cur_x, len(prefix))
+	testing.expect_value(t, term_render_screen(ts).cur_x, len(prefix) + 1)
+	testing.expect_value(t, term_render_screen(ts).cells[len(prefix)].ch, '⣷')
+
+	// Write #2 (30 us later): Flutter sends the next braille glyph `⠟`.
+	term_feed_live(ts, transmute([]u8)string("⠟"), 1.10003)
+	testing.expect(t, !ts.implicit_sync, "replacement glyph must commit immediately")
+	testing.expect_value(t, term_render_screen(ts).cur_x, len(prefix) + 1)
+	testing.expect_value(t, term_render_screen(ts).cells[len(prefix)].ch, '⠟')
+
+	// Split UTF-8 spinner write (`\b\xe2` then `\xa0\xbf` for `⠿` = U+283F):
+	term_feed_live(ts, []u8{'\b', 0xE2}, 1.200)
+	testing.expect(t, ts.implicit_sync, "split UTF-8 after \\b stays held")
+	testing.expect_value(t, term_render_screen(ts).cur_x, len(prefix) + 1)
+	testing.expect_value(t, term_render_screen(ts).cells[len(prefix)].ch, '⠟')
+	term_feed_live(ts, []u8{0xA0, 0xBF}, 1.20005)
+	testing.expect(t, !ts.implicit_sync, "completed UTF-8 commits immediately")
+	testing.expect_value(t, term_render_screen(ts).cur_x, len(prefix) + 1)
+	testing.expect_value(t, term_render_screen(ts).cells[len(prefix)].ch, '⠿')
+}
+
+@(test)
+test_implicit_sync_gradle_erase_timeout_and_user_input_bypass :: proc(t: ^testing.T) {
+	ts := term_session_create(80, 10, true)
+	defer term_session_destroy(ts)
+
+	// 1. Gradle multi-write line rewrite: `\r\x1b[0K` -> `\x1b[32m` (SGR only) -> new text + `\x1b[0m`.
+	term_feed_live(ts, transmute([]u8)string("> Task :app:compileDebugKotlin"), 2.0)
+	term_feed_live(ts, transmute([]u8)string("\r\x1b[0K"), 2.100)
+	testing.expect(t, ts.implicit_sync)
+	testing.expect_value(t, term_render_screen(ts).cells[0].ch, '>')
+
+	// SGR-only chunk must NOT flash the erased blank line!
+	term_feed_live(ts, transmute([]u8)string("\x1b[32m"), 2.101)
+	testing.expect(t, ts.implicit_sync, "SGR-only chunk must not release erased line")
+	testing.expect_value(t, term_render_screen(ts).cells[0].ch, '>')
+
+	// Replacement text commits immediately (even though it ends in `\x1b[0m`).
+	term_feed_live(ts, transmute([]u8)string("> Task :app:assembleRelease\x1b[0m"), 2.102)
+	testing.expect(t, !ts.implicit_sync)
+	testing.expect_value(t, term_render_screen(ts).cells[12].ch, 'a')
+
+	// 2. Standalone `\b` with no follow-up write must auto-expire at TERM_IMPLICIT_SYNC_SEC (24 ms).
+	cur_before := term_active_screen(ts).cur_x
+	term_feed_live(ts, transmute([]u8)string("\b"), 3.000)
+	testing.expect(t, ts.implicit_sync)
+	testing.expect(t, !term_flush_expired_sync(ts, 3.010))
+	testing.expect(t, ts.implicit_sync)
+	testing.expect(t, term_flush_expired_sync(ts, 3.030))
+	testing.expect(t, !ts.implicit_sync)
+	testing.expect_value(t, term_render_screen(ts).cur_x, cur_before - 1)
+
+	// 3. Recent user input (Backspace / Left Arrow) bypasses implicit_sync with 0 ms delay!
+	ts.last_user_input_sec = 4.000
+	term_feed_live(ts, transmute([]u8)string("\b \b"), 4.002)
+	testing.expect(t, !ts.implicit_sync, "recent user keystroke must not be delayed")
+
+	// 4. Explicit DECSET ?2026h arriving during implicit_sync preserves the original clean snapshot.
+	term_feed_live(ts, transmute([]u8)string("\r\nCleanLine"), 5.000)
+	term_feed_live(ts, transmute([]u8)string("\r\x1b[2K"), 5.100)
+	testing.expect(t, ts.implicit_sync)
+	term_feed_live(ts, transmute([]u8)string("\x1b[?2026hPartial"), 5.105)
+	testing.expect(t, ts.sync_output && !ts.implicit_sync)
+	testing.expect_value(t, term_render_screen(ts).cells[1 * 80].ch, 'C') // still holds CleanLine!
+	term_feed_live(ts, transmute([]u8)string("\x1b[?2026l"), 5.110)
+	testing.expect(t, !ts.sync_output && !ts.implicit_sync)
+	testing.expect_value(t, term_render_screen(ts).cells[1 * 80].ch, 'P')
+}
+
+@(test)
+test_implicit_sync_visual :: proc(t: ^testing.T) {
+	png, has_png := os.lookup_env("DIRI_IMPLICIT_SYNC_PNG", context.allocator)
+	if !has_png do return
+	defer delete(png)
+
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+
+	saved_fam := strings.clone(term_font_family())
+	saved_pt := g_term_font_pt
+	defer {
+		term_font_set_family(saved_fam)
+		delete(saved_fam)
+		term_font_set(saved_pt)
+	}
+	_ = os.make_directory_all(png)
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+
+	cap: i32
+	quads := diri_os_headless_quad_buf(&cap)
+	term_font_set(14)
+	term_font_set_family("")
+
+	render_term :: proc(quads: [^]Quad, cap: i32, ts: ^Term_Session, tw, th_h: f32, dark: bool, path: cstring) {
+		th := theme_build(.Neutral, dark, false)
+		tbg := surface_color(&th, 1); tbg[3] = 1
+		dl := Draw_List{quads = quads, cap = cap, count = 0}
+		draw_rect(&dl, Rect{0, 0, tw, th_h}, tbg, 0)
+		_ = draw_terminal_pane(&dl, ts, Rect{10, 6, tw - 20, th_h - 12}, true, &th, 0)
+		_ = diri_os_headless_render_png(path, dl.count, tw, th_h, &tbg[0])
+	}
+
+	// ── 1. Flutter/Gradle braille spinner (`Running Gradle task 'assembleRelease'...`) ──
+	// Exact split-write sequence from Flutter's AnsiSpinner: write("\b"), then write(next_braille).
+	tw, th_h := f32(540), f32(68)
+	ts_main := term_session_create(60, 4, true)
+	ts_branch := term_session_create(60, 4, true)
+	defer { term_session_destroy(ts_main); term_session_destroy(ts_branch) }
+
+	intro := "$ flutter build apk --release\r\nRunning Gradle task 'assembleRelease'...        "
+	spinner := []string{"⣤", "⣦", "⣶", "⣷", "⣿", "⡿", "⠿", "⠛", "⠟", "⠏", "⠇", "⠄"}
+	term_feed(ts_main, transmute([]u8)fmt.tprintf("%s%s", intro, spinner[0]), 1.0)
+	term_feed_live(ts_branch, transmute([]u8)fmt.tprintf("%s%s", intro, spinner[0]), 1.0)
+
+	// 4-frame strip of a single split-write spinner tick (before, +0.02ms after `\b`, +0.05ms after `⣦`, +100ms next `⣶`).
+	render_term(quads, cap, ts_main, tw, th_h, true, fmt.ctprintf("%s/strip-main-00.png", png))
+	render_term(quads, cap, ts_branch, tw, th_h, true, fmt.ctprintf("%s/strip-branch-00.png", png))
+
+	term_feed(ts_main, transmute([]u8)string("\b"), 1.10002)
+	term_feed_live(ts_branch, transmute([]u8)string("\b"), 1.10002)
+	render_term(quads, cap, ts_main, tw, th_h, true, fmt.ctprintf("%s/strip-main-01.png", png))
+	render_term(quads, cap, ts_branch, tw, th_h, true, fmt.ctprintf("%s/strip-branch-01.png", png))
+	// Light-theme before/after stills at the exact mid-`\b` moment.
+	render_term(quads, cap, ts_main, tw, th_h, false, fmt.ctprintf("%s/spinner-main-light.png", png))
+	render_term(quads, cap, ts_branch, tw, th_h, false, fmt.ctprintf("%s/spinner-branch-light.png", png))
+
+	term_feed(ts_main, transmute([]u8)spinner[1], 1.10005)
+	term_feed_live(ts_branch, transmute([]u8)spinner[1], 1.10005)
+	render_term(quads, cap, ts_main, tw, th_h, true, fmt.ctprintf("%s/strip-main-02.png", png))
+	render_term(quads, cap, ts_branch, tw, th_h, true, fmt.ctprintf("%s/strip-branch-02.png", png))
+
+	term_feed(ts_main, transmute([]u8)string("\b"), 1.20002)
+	term_feed_live(ts_branch, transmute([]u8)string("\b"), 1.20002)
+	term_feed(ts_main, transmute([]u8)spinner[2], 1.20005)
+	term_feed_live(ts_branch, transmute([]u8)spinner[2], 1.20005)
+	render_term(quads, cap, ts_main, tw, th_h, true, fmt.ctprintf("%s/strip-main-03.png", png))
+	render_term(quads, cap, ts_branch, tw, th_h, true, fmt.ctprintf("%s/strip-branch-03.png", png))
+
+	// Animation sequence: 10 ticks (~1.0s at 30fps = 30 frames), ticks 1, 3, 5, 7, 9 split across a render boundary.
+	ts_m2 := term_session_create(60, 4, true)
+	ts_b2 := term_session_create(60, 4, true)
+	defer { term_session_destroy(ts_m2); term_session_destroy(ts_b2) }
+	term_feed(ts_m2, transmute([]u8)fmt.tprintf("%s%s", intro, spinner[0]), 2.0)
+	term_feed_live(ts_b2, transmute([]u8)fmt.tprintf("%s%s", intro, spinner[0]), 2.0)
+
+	f_idx := 0
+	for tick in 0 ..< 10 {
+		t_base := 2.1 + f64(tick) * 0.1
+		ch := spinner[(tick + 1) % len(spinner)]
+		split := (tick % 2 == 1)
+		// 2 settled frames before this tick transitions
+		for _ in 0 ..< 2 {
+			render_term(quads, cap, ts_m2, tw, th_h, true, fmt.ctprintf("%s/seq-main-%02d.png", png, f_idx))
+			render_term(quads, cap, ts_b2, tw, th_h, true, fmt.ctprintf("%s/seq-branch-%02d.png", png, f_idx))
+			f_idx += 1
+		}
+		if split {
+			// Frame renders right in the gap after write("\b") and before write(next_braille).
+			term_feed(ts_m2, transmute([]u8)string("\b"), t_base)
+			term_feed_live(ts_b2, transmute([]u8)string("\b"), t_base)
+			render_term(quads, cap, ts_m2, tw, th_h, true, fmt.ctprintf("%s/seq-main-%02d.png", png, f_idx))
+			render_term(quads, cap, ts_b2, tw, th_h, true, fmt.ctprintf("%s/seq-branch-%02d.png", png, f_idx))
+			f_idx += 1
+			term_feed(ts_m2, transmute([]u8)ch, t_base + 0.00004)
+			term_feed_live(ts_b2, transmute([]u8)ch, t_base + 0.00004)
+		} else {
+			term_feed(ts_m2, transmute([]u8)string("\b"), t_base)
+			term_feed_live(ts_b2, transmute([]u8)string("\b"), t_base)
+			term_feed(ts_m2, transmute([]u8)ch, t_base + 0.00004)
+			term_feed_live(ts_b2, transmute([]u8)ch, t_base + 0.00004)
+			render_term(quads, cap, ts_m2, tw, th_h, true, fmt.ctprintf("%s/seq-main-%02d.png", png, f_idx))
+			render_term(quads, cap, ts_b2, tw, th_h, true, fmt.ctprintf("%s/seq-branch-%02d.png", png, f_idx))
+			f_idx += 1
+		}
+	}
+
+	// ── 2. Gradle RichConsole multi-write erase (`\r\x1b[0K` -> `\x1b[32m` before replacement text) ──
+	ts_gm := term_session_create(60, 4, true)
+	ts_gb := term_session_create(60, 4, true)
+	defer { term_session_destroy(ts_gm); term_session_destroy(ts_gb) }
+	g_init := "$ ./gradlew assembleRelease\r\n\x1b[32m> Task :app:compileReleaseKotlin\x1b[0m"
+	term_feed(ts_gm, transmute([]u8)g_init, 3.0)
+	term_feed_live(ts_gb, transmute([]u8)g_init, 3.0)
+	// First draw settles viewport dimensions (like a live open pane before the next task update).
+	render_term(quads, cap, ts_gm, tw, th_h, true, fmt.ctprintf("%s/gradle-init-dark.png", png))
+	render_term(quads, cap, ts_gb, tw, th_h, true, fmt.ctprintf("%s/gradle-init-branch-dark.png", png))
+	// Write #1 + #2: carriage return + erase-to-EOL + SGR color (replacement task name arrives next).
+	term_feed(ts_gm, transmute([]u8)string("\r\x1b[0K"), 3.100)
+	term_feed_live(ts_gb, transmute([]u8)string("\r\x1b[0K"), 3.100)
+	term_feed(ts_gm, transmute([]u8)string("\x1b[32m"), 3.10002)
+	term_feed_live(ts_gb, transmute([]u8)string("\x1b[32m"), 3.10002)
+	render_term(quads, cap, ts_gm, tw, th_h, true, fmt.ctprintf("%s/gradle-main-dark.png", png))
+	render_term(quads, cap, ts_gb, tw, th_h, true, fmt.ctprintf("%s/gradle-branch-dark.png", png))
+	render_term(quads, cap, ts_gm, tw, th_h, false, fmt.ctprintf("%s/gradle-main-light.png", png))
+	render_term(quads, cap, ts_gb, tw, th_h, false, fmt.ctprintf("%s/gradle-branch-light.png", png))
+}

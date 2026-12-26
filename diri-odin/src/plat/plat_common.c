@@ -528,18 +528,32 @@ static PLAT_THREAD_FN watch_main(void *arg) {
                 plat_unlock(&g_watch_mu);
                 continue;
             }
-            g_reading = fds[i];
-            plat_unlock(&g_watch_mu);
-            int32_t got = diri_fd_read_nonblock(fds[i], chunk, sizeof chunk);
-            plat_lock(&g_watch_mu);
-            g_reading = -1;
-            Watch *w = watch_find(fds[i]);
-            if (w && got != 0) {
-                if (got < 0 || !watch_append(w, chunk, (size_t)got)) w->eof = true;
-                g_term_ready = true;
-                tell = true;
+            for (;;) {
+                Watch *w = watch_find(fds[i]);
+                if (!w || w->eof || w->len - w->head >= PENDING_CAP) { plat_unlock(&g_watch_mu); break; }
+                g_reading = fds[i];
+                plat_unlock(&g_watch_mu);
+                int32_t got = diri_fd_read_nonblock(fds[i], chunk, sizeof chunk);
+                plat_lock(&g_watch_mu);
+                g_reading = -1;
+                w = watch_find(fds[i]);
+                if (!w) { plat_unlock(&g_watch_mu); break; }
+                if (got > 0) {
+                    if (!watch_append(w, chunk, (size_t)got)) {
+                        w->eof = true;
+                        g_term_ready = true;
+                        tell = true;
+                        plat_unlock(&g_watch_mu);
+                        break;
+                    }
+                    g_term_ready = true;
+                    tell = true;
+                    continue;
+                }
+                if (got < 0) { w->eof = true; g_term_ready = true; tell = true; }
+                plat_unlock(&g_watch_mu);
+                break;
             }
-            plat_unlock(&g_watch_mu);
         }
         if (tell) wake();
     }
