@@ -3114,7 +3114,253 @@ typedef struct {
 } CuaSckPlan;
 
 static pthread_mutex_t g_sck_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_sck_capture_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_sck_inflight_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_sck_inflight_cv = PTHREAD_COND_INITIALIZER;
+static int32_t         g_sck_inflight = 0;
+static bool            g_sck_shutting_down = false;
 static CuaSckPlan      g_sck_cache[CUA_SCK_CACHE_CAP];
+
+static void sck_drain_inflight_at_exit(void) {
+    int64_t deadline_ms = 0;
+    {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        deadline_ms = (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL) + 2500LL;
+    }
+
+    pthread_mutex_lock(&g_sck_inflight_mu);
+    g_sck_shutting_down = true;
+    while (g_sck_inflight > 0) {
+        struct timespec now_ts;
+        clock_gettime(CLOCK_MONOTONIC, &now_ts);
+        int64_t now_ms = (int64_t)now_ts.tv_sec * 1000LL + (int64_t)(now_ts.tv_nsec / 1000000LL);
+        int64_t rem_ms = deadline_ms - now_ms;
+        if (rem_ms <= 0) break;
+        struct timespec rel;
+        rel.tv_sec = (time_t)(rem_ms / 1000LL);
+        rel.tv_nsec = (long)((rem_ms % 1000LL) * 1000000LL);
+        if (pthread_cond_timedwait_relative_np(&g_sck_inflight_cv, &g_sck_inflight_mu, &rel) != 0) {
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_sck_inflight_mu);
+}
+
+static bool sck_inflight_begin(void) {
+    static dispatch_once_t atexit_once;
+    dispatch_once(&atexit_once, ^{
+        atexit(sck_drain_inflight_at_exit);
+    });
+    pthread_mutex_lock(&g_sck_inflight_mu);
+    if (g_sck_shutting_down) {
+        pthread_mutex_unlock(&g_sck_inflight_mu);
+        return false;
+    }
+    g_sck_inflight += 1;
+    pthread_mutex_unlock(&g_sck_inflight_mu);
+    return true;
+}
+
+static void sck_inflight_end(void) {
+    pthread_mutex_lock(&g_sck_inflight_mu);
+    if (g_sck_inflight > 0) g_sck_inflight -= 1;
+    if (g_sck_inflight == 0) pthread_cond_broadcast(&g_sck_inflight_cv);
+    pthread_mutex_unlock(&g_sck_inflight_mu);
+}
+
+static bool sck_is_shutting_down(void) {
+    pthread_mutex_lock(&g_sck_inflight_mu);
+    bool down = g_sck_shutting_down;
+    pthread_mutex_unlock(&g_sck_inflight_mu);
+    return down;
+}
+
+@interface CuaSckShotState : NSObject {
+@public
+    pthread_mutex_t      mu;
+    dispatch_semaphore_t sem;
+    CGImageRef           image;
+    bool                 timed_out;
+    bool                 finished;
+}
+@end
+
+@implementation CuaSckShotState
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        pthread_mutex_init(&mu, NULL);
+        sem = dispatch_semaphore_create(0);
+        image = NULL;
+        timed_out = false;
+        finished = false;
+    }
+    return self;
+}
+- (void)dealloc {
+    if (image) {
+        CGImageRelease(image);
+        image = NULL;
+    }
+    pthread_mutex_destroy(&mu);
+}
+- (void)completeWithImage:(CGImageRef)img {
+    pthread_mutex_lock(&mu);
+    if (!finished) {
+        finished = true;
+        if (!timed_out && img) {
+            image = CGImageRetain(img);
+        }
+        pthread_mutex_unlock(&mu);
+        sck_inflight_end();
+        dispatch_semaphore_signal(sem);
+    } else {
+        pthread_mutex_unlock(&mu);
+    }
+}
+- (CGImageRef)waitForSeconds:(double)sec {
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(sec * (double)NSEC_PER_SEC)));
+    pthread_mutex_lock(&mu);
+    timed_out = true;
+    CGImageRef out = image;
+    image = NULL;
+    pthread_mutex_unlock(&mu);
+    return out;
+}
+@end
+
+static bool cua_image_aspect_matches(CGImageRef img, bool has_bounds, CGRect cur_bounds) {
+    if (!img) return false;
+    size_t w = CGImageGetWidth(img);
+    size_t h = CGImageGetHeight(img);
+    if (w < 2 || h < 2) return false;
+    if (has_bounds && cur_bounds.size.width > 16.0 && cur_bounds.size.height > 16.0) {
+        double win_ar = cur_bounds.size.width / cur_bounds.size.height;
+        double img_ar = (double)w / (double)h;
+        if (fabs(img_ar - win_ar) / win_ar > 0.04) return false;
+    }
+    return true;
+}
+
+typedef CGImageRef (*fn_CuaCGWindowListCreateImage)(CGRect rect, uint32_t list_opt, uint32_t wid, uint32_t img_opt);
+
+// Stateless one-shot CoreGraphics window capture (resolved dynamically to avoid SDK deprecation
+// errors while keeping zero SCStream / replayd stream creation overhead).
+static CGImageRef cua_cg_capture_window_fallback(uint32_t window_id) {
+    static fn_CuaCGWindowListCreateImage fn = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        fn = (fn_CuaCGWindowListCreateImage)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+    });
+    if (!fn || window_id == 0) return NULL;
+    CGImageRef img = fn(
+        CGRectNull,
+        kCGWindowListOptionIncludingWindow,
+        window_id,
+        kCGWindowImageBoundsIgnoreFraming | kCGWindowImageBestResolution
+    );
+    if (img && (CGImageGetWidth(img) < 2 || CGImageGetHeight(img) < 2)) {
+        CGImageRelease(img);
+        return NULL;
+    }
+    return img;
+}
+
+// On macOS 26.0+, SCScreenshotManager's captureScreenshotWithFilter:configuration:completionHandler:
+// runs a stateless WindowServer screenshot (SCScreenShotSession) without starting a 60fps SCStream
+// in replayd, preventing replayd's orphan-stream race and stuck purple Screen Sharing menu pill.
+// Resolved dynamically so the shim compiles cleanly on macOS 15 CI SDKs as well.
+static bool sck_try_stateless_screenshot(
+    SCContentFilter *filter,
+    size_t width,
+    size_t height,
+    void (^done)(CGImageRef img)
+) {
+    Class cfgCls = NSClassFromString(@"SCScreenshotConfiguration");
+    SEL capSel = NSSelectorFromString(@"captureScreenshotWithFilter:configuration:completionHandler:");
+    if (!cfgCls || ![SCScreenshotManager respondsToSelector:capSel]) {
+        return false;
+    }
+
+    id scfg = [[cfgCls alloc] init];
+    if (!scfg) return false;
+
+    SEL setW = NSSelectorFromString(@"setWidth:");
+    SEL setH = NSSelectorFromString(@"setHeight:");
+    SEL setCur = NSSelectorFromString(@"setShowsCursor:");
+    SEL setShad = NSSelectorFromString(@"setIgnoreShadows:");
+    SEL setDyn = NSSelectorFromString(@"setDynamicRange:");
+
+    if ([scfg respondsToSelector:setW]) {
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(scfg, setW, (NSInteger)width);
+    }
+    if ([scfg respondsToSelector:setH]) {
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(scfg, setH, (NSInteger)height);
+    }
+    if ([scfg respondsToSelector:setCur]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(scfg, setCur, NO);
+    }
+    if ([scfg respondsToSelector:setShad]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(scfg, setShad, YES);
+    }
+    if ([scfg respondsToSelector:setDyn]) {
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(scfg, setDyn, (NSInteger)0);
+    }
+
+    SEL sdrSel = NSSelectorFromString(@"sdrImage");
+    void (^completion)(id, NSError *) = ^(id output, NSError *capErr) {
+        CGImageRef img = NULL;
+        if (!capErr && output && [output respondsToSelector:sdrSel]) {
+            img = ((CGImageRef (*)(id, SEL))objc_msgSend)(output, sdrSel);
+        }
+        done(img);
+    };
+
+    ((void (*)(id, SEL, id, id, void (^)(id, NSError *)))objc_msgSend)(
+        [SCScreenshotManager class], capSel, filter, scfg, completion);
+    return true;
+}
+
+static void sck_invoke_screenshot(
+    SCContentFilter *filter,
+    CGRect frame,
+    int32_t max_w,
+    int32_t max_h,
+    CuaSckShotState *state
+) {
+    float pps = (float)fmax(1.0, (double)filter.pointPixelScale);
+    float w = (float)fmax(frame.size.width * pps, 64.0);
+    float h = (float)fmax(frame.size.height * pps, 64.0);
+    float mw = (max_w > 0) ? (float)max_w : 1280.0f;
+    float mh = (max_h > 0) ? (float)max_h : 900.0f;
+    float scale = fminf(1.0f, fminf(mw / w, mh / h));
+    size_t out_w = (size_t)fmaxf(64.0f, roundf(w * scale));
+    size_t out_h = (size_t)fmaxf(64.0f, roundf(h * scale));
+
+    if (sck_try_stateless_screenshot(filter, out_w, out_h, ^(CGImageRef img) {
+            [state completeWithImage:img];
+        })) {
+        return;
+    }
+
+    // Legacy macOS 14-15 fallback: captureImageWithFilter: spawns an internal SCStream in replayd,
+    // so callers serialize under g_sck_capture_mu and drain g_sck_inflight at process exit.
+    SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+    cfg.width = out_w;
+    cfg.height = out_h;
+    cfg.showsCursor = NO; // MANDATORY: showsCursor=YES shrinks window & corrupts coordinates!
+    SEL setIgnoreShad = NSSelectorFromString(@"setIgnoreShadowsSingleWindow:");
+    if ([cfg respondsToSelector:setIgnoreShad]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(cfg, setIgnoreShad, YES);
+    }
+
+    [SCScreenshotManager captureImageWithFilter:filter
+                                  configuration:cfg
+                              completionHandler:^(CGImageRef image, NSError *capErr) {
+        [state completeWithImage:(!capErr ? image : NULL)];
+    }];
+}
 
 static SCContentFilter *sck_cache_get(uint32_t wid, CGRect cur_bounds) {
     double now = CACurrentMediaTime();
@@ -3168,70 +3414,57 @@ static void sck_cache_put(uint32_t wid, CGRect bounds, SCContentFilter *filter) 
     pthread_mutex_unlock(&g_sck_mu);
 }
 
-// Captures `window_id` into a +1 CGImageRef using ScreenCaptureKit (occluded-safe,
-// showsCursor=NO to avoid SCK coordinate shrink bug) with SkyLight off-Space fallback.
+// Captures `window_id` into a +1 CGImageRef preferring stateless WindowServer capture
+// (SkyLight SLSHWCaptureWindowList -> CGWindowListCreateImage -> macOS 26+ stateless
+// SCScreenshotManager -> serialized legacy ScreenCaptureKit fallback) so one-shot captures
+// never orphan a 60fps SCStream in replayd.
 // Exported (non-static) so macos_cua_recorder.m can capture CGImageRef directly with zero JPEG encode/decode.
 CGImageRef cua_capture_window_cgimage(uint32_t window_id, int32_t max_w, int32_t max_h) {
     if (window_id == 0) return NULL;
     if (!CGPreflightScreenCaptureAccess()) return NULL;
 
     @autoreleasepool {
+        (void)CGMainDisplayID();
         CGRect cur_bounds = CGRectZero;
         bool has_bounds = cua_window_bounds(window_id, &cur_bounds);
 
-        // Fast synchronous SkyLight WindowServer hardware capture (~5-18ms, native Retina,
-        // occluded-safe & off-Space-safe, zero SCShareableContent XPC enumeration stall).
+        // 1. Fast synchronous SkyLight WindowServer hardware capture (~5-18ms, native Retina,
+        // occluded-safe & off-Space-safe, zero SCStream / replayd session creation).
         // Verify aspect matches logical window bounds within 4% so shadow framing can never skew coords.
         CGImageRef hw = cua_sl_capture_window_hw(window_id);
         if (hw) {
-            bool aspect_ok = true;
-            if (has_bounds && cur_bounds.size.width > 16.0 && cur_bounds.size.height > 16.0) {
-                double win_ar = cur_bounds.size.width / cur_bounds.size.height;
-                double img_ar = (double)CGImageGetWidth(hw) / (double)CGImageGetHeight(hw);
-                if (fabs(img_ar - win_ar) / win_ar > 0.04) aspect_ok = false;
-            }
-            if (aspect_ok) return hw;
+            if (cua_image_aspect_matches(hw, has_bounds, cur_bounds)) return hw;
             CGImageRelease(hw);
         }
 
-        SCContentFilter *cached = has_bounds ? sck_cache_get(window_id, cur_bounds) : nil;
-        __block CGImageRef captured = NULL;
-        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-
-        void (^run_shot)(SCContentFilter *, CGRect) = ^(SCContentFilter *filter, CGRect frame) {
-            SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
-            float pps = (float)fmax(1.0, (double)filter.pointPixelScale);
-            float w = (float)fmax(frame.size.width * pps, 64.0);
-            float h = (float)fmax(frame.size.height * pps, 64.0);
-            float mw = (max_w > 0) ? (float)max_w : 1280.0f;
-            float mh = (max_h > 0) ? (float)max_h : 900.0f;
-            float scale = fminf(1.0f, fminf(mw / w, mh / h));
-            cfg.width = (size_t)fmaxf(64.0f, roundf(w * scale));
-            cfg.height = (size_t)fmaxf(64.0f, roundf(h * scale));
-            cfg.showsCursor = NO; // MANDATORY: showsCursor=YES shrinks window & corrupts coordinates!
-
-            [SCScreenshotManager captureImageWithFilter:filter
-                                          configuration:cfg
-                                      completionHandler:^(CGImageRef image, NSError *capErr) {
-                if (!capErr && image) {
-                    captured = CGImageRetain(image);
-                }
-                dispatch_semaphore_signal(sem);
-            }];
-        };
-
-        if (cached) {
-            run_shot(cached, cur_bounds);
-            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)));
-            if (captured) return captured;
-            // Stale cached filter failed: evict and fall through to fresh SCShareableContent once.
-            sck_cache_evict(window_id);
+        // 2. Stateless CoreGraphics window capture with shadow framing stripped (zero SCStream).
+        CGImageRef cg = cua_cg_capture_window_fallback(window_id);
+        if (cg) {
+            if (cua_image_aspect_matches(cg, has_bounds, cur_bounds)) return cg;
+            CGImageRelease(cg);
         }
 
-        {
+        // 3. ScreenCaptureKit fallback: serialize across threads so concurrent callers cannot race
+        // replayd's stream teardown, and use isolated per-attempt state + exit draining.
+        pthread_mutex_lock(&g_sck_capture_mu);
+        CGImageRef sck_result = NULL;
+
+        SCContentFilter *cached = has_bounds ? sck_cache_get(window_id, cur_bounds) : nil;
+        if (cached && sck_inflight_begin()) {
+            CuaSckShotState *st = [[CuaSckShotState alloc] init];
+            sck_invoke_screenshot(cached, cur_bounds, max_w, max_h, st);
+            sck_result = [st waitForSeconds:2.5];
+            if (!sck_result) {
+                // Stale cached filter failed: evict and fall through to fresh SCShareableContent once.
+                sck_cache_evict(window_id);
+            }
+        }
+
+        if (!sck_result && sck_inflight_begin()) {
+            CuaSckShotState *st = [[CuaSckShotState alloc] init];
             [SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *content, NSError *error) {
-                if (error || !content) {
-                    dispatch_semaphore_signal(sem);
+                if (error || !content || sck_is_shutting_down()) {
+                    [st completeWithImage:NULL];
                     return;
                 }
                 SCWindow *target = nil;
@@ -3242,21 +3475,23 @@ CGImageRef cua_capture_window_cgimage(uint32_t window_id, int32_t max_w, int32_t
                     }
                 }
                 if (!target) {
-                    dispatch_semaphore_signal(sem);
+                    [st completeWithImage:NULL];
                     return;
                 }
                 SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:target];
                 sck_cache_put(window_id, target.frame, filter);
-                run_shot(filter, target.frame);
+                sck_invoke_screenshot(filter, target.frame, max_w, max_h, st);
             }];
+
+            // Uncached SCShareableContent can trigger macOS Sequoia's monthly re-consent prompt;
+            // give the user enough time to answer it instead of timing out at 2.5s.
+            sck_result = [st waitForSeconds:15.0];
         }
 
-        // Uncached SCShareableContent can trigger macOS Sequoia's monthly re-consent prompt;
-        // give the user enough time to answer it instead of timing out at 2.5s.
-        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15.0 * NSEC_PER_SEC)));
-        if (captured) return captured;
+        pthread_mutex_unlock(&g_sck_capture_mu);
+        if (sck_result) return sck_result;
 
-        // Secondary fallback: SkyLight hardware window capture.
+        // Final fallback: SkyLight hardware window capture even if aspect differed slightly.
         return cua_sl_capture_window_hw(window_id);
     }
 }
@@ -7715,15 +7950,27 @@ static CuaDamageSlot   g_damage_slots[CUA_DAMAGE_MAX_WATCHERS];
 static uint64_t        g_damage_next_gen = 1;
 static uint64_t        g_damage_next_token = 1;
 static atomic_int      g_damage_idle_timeout_ms = 30000;
+static int32_t         g_damage_inflight_starts = 0;
+static int32_t         g_damage_inflight_stops = 0;
+static bool            g_damage_draining = false;
+static bool            g_damage_process_exiting = false;
 static dispatch_queue_t  g_damage_ctrl_q = nil;
 static dispatch_queue_t  g_damage_frame_q = nil;
 static dispatch_source_t g_damage_idle_timer = nil;
+
+static void cua_damage_atexit_shutdown(void) {
+    pthread_mutex_lock(&g_damage_mu);
+    g_damage_process_exiting = true;
+    pthread_mutex_unlock(&g_damage_mu);
+    cua_hal_damage_shutdown();
+}
 
 static void cua_damage_ensure_queues(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         g_damage_ctrl_q = dispatch_queue_create("com.diri.cua.damage.ctrl", DISPATCH_QUEUE_SERIAL);
         g_damage_frame_q = dispatch_queue_create("com.diri.cua.damage.frames", DISPATCH_QUEUE_SERIAL);
+        atexit(cua_damage_atexit_shutdown);
     });
 }
 
@@ -7731,15 +7978,19 @@ static void cua_damage_stop_slot_locked(CuaDamageSlot *s, SCStream **out_stream,
     if (out_stream) *out_stream = nil;
     if (out_output) *out_output = nil;
     if (!s) return;
+    // If startCaptureWithCompletionHandler: is still in-flight, do NOT issue a premature
+    // stopCapture before replayd finishes creating the stream; invalidating the slot
+    // (active=false, generation++) causes startCapture's completion handler to stop it cleanly.
+    bool was_starting = s->starting;
     if (s->stream_ref) {
         SCStream *st = (__bridge_transfer SCStream *)s->stream_ref;
         s->stream_ref = NULL;
-        if (out_stream) *out_stream = st;
+        if (!was_starting && out_stream) *out_stream = st;
     }
     if (s->output_ref) {
         CuaDamageOutput *out = (__bridge_transfer CuaDamageOutput *)s->output_ref;
         s->output_ref = NULL;
-        if (out_output) *out_output = out;
+        if (!was_starting && out_output) *out_output = out;
     }
     s->active = false;
     s->starting = false;
@@ -7752,13 +8003,32 @@ static void cua_damage_stop_slot_locked(CuaDamageSlot *s, SCStream **out_stream,
     pthread_cond_broadcast(&g_damage_cond);
 }
 
-static void cua_damage_release_stream_async(SCStream *stream, CuaDamageOutput *output) {
+static void cua_damage_stop_stream_counted(SCStream *stream, CuaDamageOutput *output) {
     if (!stream) return;
     (void)output; // kept alive until stop completes
     [stream stopCaptureWithCompletionHandler:^(NSError *err) {
         (void)err;
         (void)output;
+        pthread_mutex_lock(&g_damage_mu);
+        if (g_damage_inflight_stops > 0) g_damage_inflight_stops -= 1;
+        pthread_cond_broadcast(&g_damage_cond);
+        pthread_mutex_unlock(&g_damage_mu);
     }];
+}
+
+static void cua_damage_release_stream_async(SCStream *stream, CuaDamageOutput *output) {
+    if (!stream) return;
+    pthread_mutex_lock(&g_damage_mu);
+    g_damage_inflight_stops += 1;
+    pthread_mutex_unlock(&g_damage_mu);
+    cua_damage_stop_stream_counted(stream, output);
+}
+
+static void cua_damage_finish_start(void) {
+    pthread_mutex_lock(&g_damage_mu);
+    if (g_damage_inflight_starts > 0) g_damage_inflight_starts -= 1;
+    pthread_cond_broadcast(&g_damage_cond);
+    pthread_mutex_unlock(&g_damage_mu);
 }
 
 static void cua_damage_check_idle_locked_and_stop(void) {
@@ -7965,8 +8235,28 @@ static bool cua_damage_access(void) {
 
 static void cua_damage_start_bg(int slot_idx, uint32_t window_id, uint64_t gen) {
     cua_damage_ensure_queues();
+    pthread_mutex_lock(&g_damage_mu);
+    if (g_damage_draining || g_damage_process_exiting) {
+        CuaDamageSlot *s = &g_damage_slots[slot_idx];
+        if (s->active && s->generation == gen) {
+            cua_damage_stop_slot_locked(s, NULL, NULL);
+        }
+        pthread_mutex_unlock(&g_damage_mu);
+        return;
+    }
+    g_damage_inflight_starts += 1;
+    pthread_mutex_unlock(&g_damage_mu);
+
     pid_t self_pid = getpid();
     dispatch_async(g_damage_ctrl_q, ^{
+        pthread_mutex_lock(&g_damage_mu);
+        bool cancelled = g_damage_draining || g_damage_process_exiting ||
+                         !g_damage_slots[slot_idx].active || g_damage_slots[slot_idx].generation != gen;
+        pthread_mutex_unlock(&g_damage_mu);
+        if (cancelled) {
+            cua_damage_finish_start();
+            return;
+        }
         if (!cua_damage_ask_access()) {
             pthread_mutex_lock(&g_damage_mu);
             CuaDamageSlot *s = &g_damage_slots[slot_idx];
@@ -7974,20 +8264,25 @@ static void cua_damage_start_bg(int slot_idx, uint32_t window_id, uint64_t gen) 
                 cua_damage_stop_slot_locked(s, NULL, NULL);
             }
             pthread_mutex_unlock(&g_damage_mu);
+            cua_damage_finish_start();
             return;
         }
         [SCShareableContent getShareableContentExcludingDesktopWindows:NO
                                                    onScreenWindowsOnly:NO
                                                      completionHandler:^(SCShareableContent *content, NSError *error) {
-            if (error || !content) {
-                pthread_mutex_lock(&g_damage_mu);
+            pthread_mutex_lock(&g_damage_mu);
+            bool stale = g_damage_draining || g_damage_process_exiting ||
+                         !g_damage_slots[slot_idx].active || g_damage_slots[slot_idx].generation != gen;
+            if (error || !content || stale) {
                 CuaDamageSlot *s = &g_damage_slots[slot_idx];
                 if (s->active && s->generation == gen) {
                     cua_damage_stop_slot_locked(s, NULL, NULL);
                 }
                 pthread_mutex_unlock(&g_damage_mu);
+                cua_damage_finish_start();
                 return;
             }
+            pthread_mutex_unlock(&g_damage_mu);
 
             SCContentFilter *filter = nil;
             double src_w = 1280.0;
@@ -8032,6 +8327,7 @@ static void cua_damage_start_bg(int slot_idx, uint32_t window_id, uint64_t gen) 
                     cua_damage_stop_slot_locked(s, NULL, NULL);
                 }
                 pthread_mutex_unlock(&g_damage_mu);
+                cua_damage_finish_start();
                 return;
             }
 
@@ -8066,6 +8362,7 @@ static void cua_damage_start_bg(int slot_idx, uint32_t window_id, uint64_t gen) 
                     cua_damage_stop_slot_locked(s, NULL, NULL);
                 }
                 pthread_mutex_unlock(&g_damage_mu);
+                cua_damage_finish_start();
                 return;
             }
 
@@ -8073,21 +8370,24 @@ static void cua_damage_start_bg(int slot_idx, uint32_t window_id, uint64_t gen) 
             bool still_valid = false;
             pthread_mutex_lock(&g_damage_mu);
             CuaDamageSlot *s = &g_damage_slots[slot_idx];
-            if (s->active && s->generation == gen) {
+            if (!g_damage_draining && !g_damage_process_exiting && s->active && s->generation == gen) {
                 s->stream_ref = (__bridge_retained void *)stream;
                 s->output_ref = (__bridge_retained void *)output;
                 still_valid = true;
             }
             pthread_mutex_unlock(&g_damage_mu);
 
-            if (!still_valid) return;
+            if (!still_valid) {
+                cua_damage_finish_start();
+                return;
+            }
 
             [stream startCaptureWithCompletionHandler:^(NSError *startErr) {
-                pthread_mutex_lock(&g_damage_mu);
-                CuaDamageSlot *sl = &g_damage_slots[slot_idx];
                 SCStream *stop_st = nil;
                 CuaDamageOutput *stop_out = nil;
-                if (sl->active && sl->generation == gen) {
+                pthread_mutex_lock(&g_damage_mu);
+                CuaDamageSlot *sl = &g_damage_slots[slot_idx];
+                if (!g_damage_draining && !g_damage_process_exiting && sl->active && sl->generation == gen) {
                     sl->starting = false;
                     if (startErr) {
                         cua_damage_stop_slot_locked(sl, &stop_st, &stop_out);
@@ -8095,10 +8395,21 @@ static void cua_damage_start_bg(int slot_idx, uint32_t window_id, uint64_t gen) 
                         sl->stream_ready = true;
                         sl->last_activity_ms = cua_damage_now_ms();
                     }
+                } else if (!startErr) {
+                    // Slot was evicted or shutdown started while startCapture was in-flight:
+                    // stop this stream now so replayd never keeps an orphaned SCCaptureSession.
+                    stop_st = stream;
+                    stop_out = output;
                 }
+                // Atomic handoff: register the in-flight stop BEFORE releasing the in-flight start
+                // so cua_hal_damage_shutdown() can never see (starts==0 && stops==0) prematurely.
+                if (stop_st) g_damage_inflight_stops += 1;
+                if (g_damage_inflight_starts > 0) g_damage_inflight_starts -= 1;
+                pthread_cond_broadcast(&g_damage_cond);
                 pthread_mutex_unlock(&g_damage_mu);
+
                 if (stop_st) {
-                    cua_damage_release_stream_async(stop_st, stop_out);
+                    cua_damage_stop_stream_counted(stop_st, stop_out);
                 }
             }];
         }];
@@ -8110,6 +8421,8 @@ static int cua_damage_find_or_alloc_slot_locked(uint32_t window_id, int64_t now_
     *evict_out = nil;
     *need_start = false;
     *out_gen = 0;
+
+    if (g_damage_draining || g_damage_process_exiting) return -1;
 
     int free_idx = -1;
     int lru_idx = -1;
@@ -8292,6 +8605,7 @@ void cua_hal_damage_shutdown(void) {
     int stop_n = 0;
 
     pthread_mutex_lock(&g_damage_mu);
+    g_damage_draining = true;
     if (g_damage_idle_timer) {
         dispatch_source_cancel(g_damage_idle_timer);
         g_damage_idle_timer = nil;
@@ -8306,13 +8620,33 @@ void cua_hal_damage_shutdown(void) {
             to_stop[stop_n] = st;
             to_rel[stop_n] = out;
             stop_n++;
+            g_damage_inflight_stops += 1;
         }
     }
     pthread_mutex_unlock(&g_damage_mu);
 
     for (int i = 0; i < stop_n; i++) {
-        cua_damage_release_stream_async(to_stop[i], to_rel[i]);
+        cua_damage_stop_stream_counted(to_stop[i], to_rel[i]);
     }
+
+    // Wait synchronously until every in-flight SCStream start (and any stop it hands off to)
+    // and every stopCaptureWithCompletionHandler: XPC round-trip completes in replayd.
+    // Prevents exiting mid-createAndStartStreamWithStreamID:, which orphans a 60fps stream
+    // in replayd and pins macOS's purple Screen Sharing indicator indefinitely.
+    int64_t deadline_ms = cua_damage_now_ms() + 2500LL;
+    pthread_mutex_lock(&g_damage_mu);
+    while (g_damage_inflight_starts > 0 || g_damage_inflight_stops > 0) {
+        int64_t rem_ms = deadline_ms - cua_damage_now_ms();
+        if (rem_ms <= 0) break;
+        struct timespec rel;
+        rel.tv_sec = (time_t)(rem_ms / 1000LL);
+        rel.tv_nsec = (long)((rem_ms % 1000LL) * 1000000LL);
+        (void)pthread_cond_timedwait_relative_np(&g_damage_cond, &g_damage_mu, &rel);
+    }
+    if (!g_damage_process_exiting) {
+        g_damage_draining = false;
+    }
+    pthread_mutex_unlock(&g_damage_mu);
 }
 
 void cua_hal_damage_set_idle_timeout_ms(int32_t idle_ms) {
