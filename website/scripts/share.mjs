@@ -19,7 +19,7 @@ const wait = ms => new Promise(done => setTimeout(done, ms));
 
 // The page with less on it: the words are read at a glance, at the size of a message.
 const dress = `<style>
-  .js :is(.get, .note, .legal, .out, .more p, .small) { display: none !important; }
+  .js :is(.get, .install-cmd, .note, .legal, .out, .more p, .small) { display: none !important; }
   .last { position: fixed; inset: 0; z-index: 99; width: 100%; opacity: 0; }
 </style>`;
 // [second, pane], in the order of index.html; -1 is the wall.

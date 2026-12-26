@@ -1,5 +1,135 @@
 [
   {
+    "version": "2.0.18",
+    "tag": "odin-v2.0.18",
+    "date": "December 23, 2026",
+    "headline": "T3 Code import, Codex Auto reviewer, and signed Windows builds",
+    "summary": "Diri 2.0.18 imports T3 Code chats, adds Codex Auto's reviewer, signs Windows builds via SignPath, and shrinks updates to 2 MB diffs.",
+    "items": [
+      {
+        "title": "Import T3 Code chats",
+        "text": "Your T3 Code chats open in Diri in their projects and worktrees. If an agent is mid-turn in T3 Code, Diri waits for that turn to finish before continuing."
+      },
+      {
+        "title": "Codex Auto reviewer",
+        "text": "In Auto, Codex edits files in the project on its own and sends actions outside the project or on the network through Codex's reviewer first, bringing blocked requests to you."
+      },
+      {
+        "title": "Signed Windows installers",
+        "text": "Windows installers are now code-signed through SignPath Foundation."
+      },
+      {
+        "title": "2 MB delta updates and inline media",
+        "text": "Updates download roughly 2 MB diffs instead of the full app, videos play inside replies, and Claude chats gain native forks and /btw side chats."
+      }
+    ]
+  },
+  {
+    "version": "2.0.15",
+    "tag": "odin-v2.0.15",
+    "date": "December 20, 2026",
+    "headline": "Windows remote hosts, Rex session import, and scale for hundreds of chats",
+    "summary": "Diri 2.0.15 adds Windows PCs as remote SSH hosts, imports Rex sessions alongside herdr, and keeps 500 sessions and long histories responsive.",
+    "items": [
+      {
+        "title": "Windows PCs as remote hosts",
+        "text": "Add a Windows PC over SSH, wake it from Diri, and run remote sessions there alongside Mac and Linux hosts."
+      },
+      {
+        "title": "Import Rex and herdr sessions",
+        "text": "Bring your existing Rex and herdr sessions straight into Diri alongside Claude Code and Codex history."
+      },
+      {
+        "title": "Built for hundreds of chats",
+        "text": "Long histories open right away, queued messages survive dropped connections, and the background daemon rests when agents are quiet."
+      }
+    ]
+  },
+  {
+    "version": "2.0.11",
+    "tag": "odin-v2.0.11",
+    "date": "December 17, 2026",
+    "headline": "Auto-resume across crashes, native Phone pane, and single-pass Liquid Glass",
+    "summary": "Diri 2.0.11 resumes interrupted agent turns after crashes or updates, adds a native Phone pane, and renders single-pass Metal Liquid Glass.",
+    "items": [
+      {
+        "title": "Auto-resume interrupted turns",
+        "text": "If an agent crashes or is killed mid-turn, or Diri restarts for an update, the turn resumes on its own."
+      },
+      {
+        "title": "Native Phone pane",
+        "text": "Keep iOS Simulator or iPhone Mirroring open in a native pane beside your chat, ready for computer use."
+      },
+      {
+        "title": "Single-pass Metal Liquid Glass",
+        "text": "Translucent chrome renders in a single Metal pass with adaptive contrast and a smooth top header blur."
+      }
+    ]
+  },
+  {
+    "version": "2.0.9",
+    "tag": "odin-v2.0.9",
+    "date": "December 16, 2026",
+    "headline": "Rich approval cards, code font settings, and faster long chats",
+    "summary": "Diri 2.0.9 adds rich approval cards with inline diffs and code previews, code font and editor settings, and faster long chats.",
+    "items": [
+      {
+        "title": "Rich approval cards",
+        "text": "Permission prompts show inline diffs and code previews above the message box, with a clear audit trail for denied requests."
+      },
+      {
+        "title": "Code font and editor settings",
+        "text": "Pick your preferred external editor, code font, and chat text size in Settings."
+      },
+      {
+        "title": "Faster long replies",
+        "text": "Opening and scrolling 2,000-line replies stays locked at 120 frames a second."
+      }
+    ]
+  },
+  {
+    "version": "2.0.7",
+    "tag": "odin-v2.0.7",
+    "date": "December 14, 2026",
+    "headline": "Custom terminal fonts, session canvas, and 114 MB at rest",
+    "summary": "Diri 2.0.7 adds custom terminal fonts, a pinch-out session canvas, and cuts resting memory to 114 MB GUI with 0.14% idle CPU.",
+    "items": [
+      {
+        "title": "Custom terminal fonts",
+        "text": "Choose any installed font and size for your terminals in Settings."
+      },
+      {
+        "title": "Every session on one canvas",
+        "text": "Pinch out, or press ⌥⌘-, to zoom out to a live canvas of every chat and terminal grouped by project."
+      },
+      {
+        "title": "Leaner at rest",
+        "text": "Measured on an M4 Max: 114.5 MB GUI at rest (138.0 MB with daemon), 0.73 MB per extra thread, and 0.144% idle CPU."
+      }
+    ]
+  },
+  {
+    "version": "2.0.0",
+    "tag": "odin-v2.0.0",
+    "date": "December 11, 2026",
+    "headline": "Native Odin and Metal rewrite for Mac, Linux and Windows",
+    "summary": "Diri 2.0.0 is a native Odin and Metal rewrite that opens in 80 ms, adds chats beside real terminals, and ships for Mac, Linux and Windows.",
+    "items": [
+      {
+        "title": "Native Odin and Metal rewrite",
+        "text": "Opens in 80 ms, opens a chat in 32 ms, puts a key on screen in 25 ms, and scrolls at 120 frames a second."
+      },
+      {
+        "title": "Chats and real terminals side by side",
+        "text": "Switch between native chat views and full CLI terminals, tag @Codex in a Claude chat, and quit or update without stopping running agents."
+      },
+      {
+        "title": "Mac, Linux and Windows",
+        "text": "Ships for macOS 14+, Linux (AppImage, .deb and Nix flake), and Windows, alongside the companion iPhone app."
+      }
+    ]
+  },
+  {
     "version": "0.11.6",
     "date": "November 19, 2026",
     "headline": "Teach agents a task in a Mac app",

@@ -12,7 +12,7 @@ Antigravity is Google's command-line agent. Diri uses it for Gemini chats, so it
 | Command Diri looks for | `agy` |
 | Status in a terminal | Working, done, and when it needs you |
 | Models | The ones your installed version offers, with a reasoning setting where the model has one |
-| Permission modes | Full access, Ask first and Plan. Auto works the same as Full access |
+| Permission modes | Full access, Ask first and Plan. Auto falls back to Ask first |
 | Can start other agents | Yes, from a chat |
 | Remote machines | Chats and terminals |
 

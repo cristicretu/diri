@@ -12,7 +12,7 @@ Chats with Amp need a second program, `amp-acp`, which is listed in the ACP regi
 | Command Diri looks for | `amp`, `amp-acp` for chats |
 | Status in a terminal | Working, done, and when it needs you |
 | Models | The one set in Amp itself |
-| Permission modes | Full access and Plan. Auto works the same as Full access, and Ask first works the same as Plan |
+| Permission modes | Full access and Plan. Auto falls back to Ask first (same as Plan) |
 | Can start other agents | Yes, from a chat |
 | Remote machines | Terminals only |
 

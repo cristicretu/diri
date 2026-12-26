@@ -42,7 +42,7 @@ An agent runs as you, with your files and your network. You choose how much it d
 
 | Access | What happens |
 | --- | --- |
-| **Auto** | Asks only before risky actions. Works with Claude and Codex. With other agents it is the same as Full access. |
+| **Auto** | Asks only before risky actions. Works with Claude and Codex. With Gemini and other agents it falls back to Ask first. |
 | **Ask first** | Asks before edits and commands. Works with Claude, Codex and Gemini. |
 | **Full access** | Runs everything without asking. |
 | **Plan** | Reads and plans, changes nothing. |
@@ -51,8 +51,8 @@ When an agent asks, you can refuse, allow it once, or always allow that kind of 
 
 In **Auto**, Codex can change files in the project. Anything more, such as another folder or the network, goes to Codex's own reviewer first. What the reviewer blocks comes to you, and if you allow it, Codex tries again.
 
-> [!WARNING]
-> Auto is the default. If you use Gemini and want to be asked, choose **Ask first**.
+> [!NOTE]
+> Auto is the default. For agents without an Auto reviewer, such as Gemini, Diri falls back to **Ask first** instead of Full access.
 
 An agent in its own terminal follows that agent's permission settings.
 

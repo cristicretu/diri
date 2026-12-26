@@ -16,7 +16,7 @@
 
 ### An agent changes files without asking
 
-**Auto** only asks before risky actions with Claude and Codex. With other agents it doesn't ask. For Gemini, choose **Ask first** next to the message box. See [Privacy and security](/docs/security/).
+Check the permission mode next to the message box. **Full access** runs everything without asking; **Auto** asks before risky actions with Claude and Codex and falls back to **Ask first** for Gemini and other agents. See [Privacy and security](/docs/security/).
 
 ## Terminals
 

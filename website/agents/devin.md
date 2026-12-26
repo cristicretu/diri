@@ -10,7 +10,7 @@ You can use Devin in Diri in two ways: as a chat, or in a terminal with its own 
 | Command Diri looks for | `devin` |
 | Status in a terminal | Working, done, and when it needs you |
 | Models | The one set in Devin itself |
-| Permission modes | Full access and Plan. Auto works the same as Full access, and Ask first works the same as Plan |
+| Permission modes | Full access and Plan. Auto falls back to Ask first (same as Plan) |
 | Can start other agents | Yes, from a chat |
 | Remote machines | Terminals only |
 

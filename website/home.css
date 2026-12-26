@@ -10,11 +10,21 @@ html:not(.js) .pane { padding: clamp(22px, 5vw, 64px); border-radius: 16px; }
 html:not(.js) :is(.open, .fit, .small) { display: none; }
 html:not(.js) .film { margin-top: 32px; } html:not(.js) .film > * { display: block; width: auto; max-width: 100%; max-height: 80vh; height: auto; border-radius: 12px; }
 html:not(.js) #line video { width: 440px; } html:not(.js) .marks { display: flex; flex-wrap: wrap; gap: 28px; margin-top: 32px; } html:not(.js) .marks svg { width: 48px; height: 48px; }
-html:not(.js) .get { display: inline-flex; margin: 28px 12px 0 0; } html:not(.js) nav { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 16px 0 0 -10px; }
+html:not(.js) .get { display: inline-flex; margin: 28px 12px 0 0; } html:not(.js) .install-cmd { margin-top: 12px; } html:not(.js) nav { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 16px 0 0 -10px; }
 h1, h2 { font-size: clamp(44px, 8vw, 96px); font-weight: 690; letter-spacing: -.055em; line-height: .92; }
 .more p { margin-top: 22px; max-width: 26em; font-weight: 500; letter-spacing: -.02em; line-height: 1.28; text-wrap: pretty; }
 .get { height: 48px; padding: 0 22px; border-radius: 24px; display: flex; align-items: center; background: #fff; color: #0a0a0a; font-weight: 580; text-decoration: none; white-space: nowrap; }
 .get:active { filter: brightness(.9); }
+.install-cmd { display: flex; align-items: center; gap: 12px; color: rgb(255 255 255 / .72); font-size: 13.5px; white-space: nowrap; }
+.cmd-copy { display: inline-flex; align-items: center; gap: 9px; height: 30px; padding: 0 11px; border-radius: 15px; background: rgb(255 255 255 / .09); border: 1px solid rgb(255 255 255 / .14); color: rgb(255 255 255 / .9); cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease; }
+.cmd-copy:hover { background: rgb(255 255 255 / .15); border-color: rgb(255 255 255 / .24); }
+.cmd-copy:active { filter: brightness(.9); }
+.cmd-copy code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; letter-spacing: 0; }
+.cmd-state { font-size: 12px; font-weight: 540; color: rgb(255 255 255 / .54); }
+.cmd-copy[data-copied] .cmd-state { color: #fff; }
+.cmd-link { color: rgb(255 255 255 / .82); font-size: 13.5px; font-weight: 520; text-decoration: underline; text-decoration-color: rgb(255 255 255 / .34); text-underline-offset: 3px; }
+.cmd-link:hover { color: #fff; text-decoration-color: #fff; }
+.cmd-copy:focus-visible, .cmd-link:focus-visible { outline: 3px solid #ff8f5a; outline-offset: 2px; }
 nav a { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 10px; border-radius: 20px; color: inherit; font-weight: 540; text-decoration: none; white-space: nowrap; }
 nav a:hover { text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 4px; }
 nav a svg { width: 19px; height: 19px; flex: none; }
@@ -40,9 +50,10 @@ nav a svg { width: 19px; height: 19px; flex: none; }
 .js .tag { position: absolute; left: 0; top: 0; white-space: nowrap; font-weight: 560; letter-spacing: -.02em; display: flex; align-items: center; gap: .5em; }
 .js .tag svg { width: 1.05em; height: 1.05em; display: block; } .js .tag b { font-weight: 690; letter-spacing: -.045em; }
 .js .get { position: absolute; left: 0; top: 0; z-index: 30; }
+.js .install-cmd { position: absolute; left: 0; top: 0; z-index: 30; visibility: hidden; }
 .js nav { position: absolute; left: 0; top: 0; z-index: 30; display: flex; gap: 4px; visibility: hidden; }
 .js .legal { z-index: 31; } .js .legal a { font-size: 15px; }
 .js .tag.out { z-index: 31; gap: 0; visibility: hidden; color: #0a0a0a; }
 .out a { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 10px; border-radius: 20px; color: inherit; font-size: 19px; font-weight: 540; text-decoration: none; }
 .out a:hover { text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 4px; } .js .out svg { width: 19px; height: 19px; }
-.tight .note .wide { display: none; } .tight .out a { font-size: 15px; padding: 0 8px; } .tight .legal { gap: 0; } .tight .legal a { font-size: 13px; height: 34px; padding: 0 8px; }
+.tight .note .wide { display: none; } .tight .cmd-copy { height: 28px; padding: 0 10px; } .tight .cmd-copy code { font-size: 11.5px; } .tight .install-cmd { font-size: 12.5px; gap: 8px; } .tight .out a { font-size: 15px; padding: 0 8px; } .tight .legal { gap: 0; } .tight .legal a { font-size: 13px; height: 34px; padding: 0 8px; }

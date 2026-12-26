@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { pickDownload, releasesAPI, loadRelease, pickRelease, releaseDownloads } from '../downloads.js';
+import { pickDownload, installOption, releasesAPI, loadRelease, pickRelease, releaseDownloads } from '../downloads.js';
 
 const installers = version => [
   `diri-${version}-mac.dmg`, `diri-${version}-mac.zip`,
@@ -135,4 +135,14 @@ test('the button offers the file for the visitor\'s system, and leaves the link 
   assert.equal(pick({ platform: 'iPhone', userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0)' }), null);
   assert.equal(pick({ platform: 'MacIntel', maxTouchPoints: 5 }), null);
   assert.equal(pick({ platform: 'FreeBSD amd64' }), null);
+});
+
+test('picks the right install command or note per operating system', () => {
+  assert.equal(installOption({ platform: 'MacIntel' }).command, 'brew install --cask diri');
+  assert.equal(installOption({ platform: 'Linux x86_64' }).command, 'nix run github:cristicretu/diri');
+  assert.equal(installOption({ platform: 'Linux x86_64' }).link.href, '/docs/install/');
+  assert.equal(installOption({ platform: 'Win32' }).command, undefined);
+  assert.equal(installOption({ platform: 'Win32' }).note, 'Signed x86_64 installer');
+  assert.equal(installOption({ platform: 'Win32' }).link.href, '/docs/install/');
+  assert.equal(installOption({ platform: 'iPhone', userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0)' }).command, 'brew install --cask diri');
 });

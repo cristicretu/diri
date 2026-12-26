@@ -85,6 +85,12 @@ Docs for the previous version.
 
 ## Releases
 
+- [Diri 2.0.18: T3 Code import, Codex Auto reviewer, and signed Windows builds](https://diri.sh/whats-new/2.0.18/): Diri 2.0.18 imports T3 Code chats, adds Codex Auto's reviewer, signs Windows builds via SignPath, and shrinks updates to 2 MB diffs.
+- [Diri 2.0.15: Windows remote hosts, Rex session import, and scale for hundreds of chats](https://diri.sh/whats-new/2.0.15/): Diri 2.0.15 adds Windows PCs as remote SSH hosts, imports Rex sessions alongside herdr, and keeps 500 sessions and long histories responsive.
+- [Diri 2.0.11: Auto-resume across crashes, native Phone pane, and single-pass Liquid Glass](https://diri.sh/whats-new/2.0.11/): Diri 2.0.11 resumes interrupted agent turns after crashes or updates, adds a native Phone pane, and renders single-pass Metal Liquid Glass.
+- [Diri 2.0.9: Rich approval cards, code font settings, and faster long chats](https://diri.sh/whats-new/2.0.9/): Diri 2.0.9 adds rich approval cards with inline diffs and code previews, code font and editor settings, and faster long chats.
+- [Diri 2.0.7: Custom terminal fonts, session canvas, and 114 MB at rest](https://diri.sh/whats-new/2.0.7/): Diri 2.0.7 adds custom terminal fonts, a pinch-out session canvas, and cuts resting memory to 114 MB GUI with 0.14% idle CPU.
+- [Diri 2.0.0: Native Odin and Metal rewrite for Mac, Linux and Windows](https://diri.sh/whats-new/2.0.0/): Diri 2.0.0 is a native Odin and Metal rewrite that opens in 80 ms, adds chats beside real terminals, and ships for Mac, Linux and Windows.
 - [Diri 0.11.6: Teach agents a task in a Mac app](https://diri.sh/whats-new/0.11.6/): Diri 0.11.6 lets an agent learn a task in a Mac app and repeat it, keeps pinned projects in the sidebar, and asks and interrupts less.
 - [Diri 0.11.5: Mermaid diagrams in notes](https://diri.sh/whats-new/0.11.5/): Diri 0.11.5 draws Mermaid diagrams in notes, lets you drag sessions between projects, keeps your selected row visible when you fold, and makes remote sessions sturdier.
 - [Diri 0.11.1: Hold ⌘T for anything new](https://diri.sh/whats-new/0.11.1/): Diri 0.11.1 adds a launch ring on a held ⌘T, find in notes, smoother note scrolling, and safer computer use for agents working side by side.
