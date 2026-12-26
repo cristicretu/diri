@@ -777,7 +777,7 @@ test_files_open_by_kind :: proc(t: ^testing.T) {
 	fvt_key(.C, MOD_CMD)
 	clip: [4096]u8
 	got := string(clip[:max(0, diri_os_clipboard_get(raw_data(clip[:]), len(clip)))])
-	testing.expectf(t, strings.contains(got, "Table") && !strings.contains(got, "# Table"), "the selected text: %q", got)
+	testing.expectf(t, strings.contains(got, "\n# Table\n"), "the selected text, as Markdown: %q", got)
 	g_fv.scroll.offset = 0
 	fvt_settle(30)
 	// A click, then a ⇧ click, selects the same.

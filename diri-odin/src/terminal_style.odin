@@ -3,8 +3,8 @@ package diri
 import "core:testing"
 
 // ── 8-byte cells ──────────────────────────────────────────────────────────────
-// A cell is a codepoint, a 16-bit style id and 16 bits of per-cell metadata (hyperlink id and the
-// two wide-character halves). Colors, attributes and underline style live once per distinct
+// A cell is a codepoint, a 16-bit style id and 16 bits of per-cell metadata (hyperlink id, the
+// two wide-character halves, and whether the row runs on into the next). Colors, attributes and underline style live once per distinct
 // combination in the session's style table, which is the layout Diri 1.0's core v2 measured 1.6x
 // faster than its 24-byte cell (diri/docs/core-v2.md). Odin's cell was 20 bytes: every printed
 // character wrote 20 bytes and every scrolled row copied 120 x 20 into scrollback.
@@ -24,7 +24,8 @@ Term_Style :: struct {
 }
 
 Term_Cell_Meta :: bit_field u16 {
-	link_id:   u16  | 14, // 0 = none, 1..N index into Term_Session.hyperlinks (TERM_MAX_HYPERLINKS)
+	link_id:   u16  | 13, // 0 = none, 1..N index into Term_Session.hyperlinks (TERM_MAX_HYPERLINKS)
+	soft_wrap: bool | 1,  // on a row's last cell: the line did not end here, it carries on in the next row
 	wide_lead: bool | 1,
 	wide_cont: bool | 1,
 }
@@ -37,10 +38,12 @@ Term_Cell :: struct {
 
 #assert(size_of(Term_Cell) == 8)
 #assert(size_of(Term_Style) == 16)
+#assert(TERM_MAX_HYPERLINKS < 1 << 13)
 
 TERM_STYLE_MAX :: 65535
 
 TERM_FLAG_WIDE :: TERM_FLAG_WIDE_LEAD | TERM_FLAG_WIDE_CONT
+TERM_FLAG_CELL :: TERM_FLAG_WIDE | TERM_FLAG_SOFT_WRAP // of a cell, never of a style
 
 // The attributes of a cell, with the wide flags folded back into `flags`.
 term_cell_attrs :: #force_inline proc(ts: ^Term_Session, c: Term_Cell) -> Term_Style {
@@ -53,7 +56,7 @@ term_cell_attrs :: #force_inline proc(ts: ^Term_Session, c: Term_Cell) -> Term_S
 // Unused color slots are zeroed so equal-looking styles share one id.
 term_style_normalize :: #force_inline proc(s: Term_Style) -> Term_Style {
 	n := s
-	n.flags &~= TERM_FLAG_WIDE
+	n.flags &~= TERM_FLAG_CELL
 	if n.flags & TERM_FLAG_FG_CUSTOM == 0 do n.fg = 0
 	if n.flags & TERM_FLAG_BG_CUSTOM == 0 do n.bg = 0
 	if n.flags & TERM_FLAG_UL_CUSTOM == 0 do n.ul_color = 0

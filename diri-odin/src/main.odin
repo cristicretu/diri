@@ -5846,10 +5846,7 @@ app_frame :: proc "c" (
 						behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
 					}
 				} else {
-					sel_txt := chat_selected_text(&g_app) // words_keep.odin
-					if len(sel_txt) > 0 {
-						diri_os_clipboard_set(raw_data(sel_txt), i32(len(sel_txt)))
-					}
+					_ = chat_copy_selection(&g_app) // copy_sheen.odin
 				}
 				continue
 			}
@@ -5866,10 +5863,7 @@ app_frame :: proc "c" (
 					}
 					continue
 				}
-				sel_txt := chat_selected_text(&g_app) // words_keep.odin
-				if len(sel_txt) > 0 {
-					diri_os_clipboard_set(raw_data(sel_txt), i32(len(sel_txt)))
-				} else if g_app.beh.focused_id == ID_COMPOSER_INPUT && g_app.composer_field.len > 0 {
+				if !chat_copy_selection(&g_app) && g_app.beh.focused_id == ID_COMPOSER_INPUT && g_app.composer_field.len > 0 {
 					sel_f := field_selected_text(&g_app.composer_field)
 					ct := composer_inline_copy(len(sel_f) > 0 ? sel_f : field_str(&g_app.composer_field)) // inline_images.odin
 					diri_os_clipboard_set(raw_data(ct), i32(len(ct)))
@@ -8121,7 +8115,7 @@ app_frame :: proc "c" (
 		}
 		if !chat_link_hov {
 			for ri in 0 ..< g_app.words_wi.run_count {
-				if rect_contains(g_app.words_wi.runs[ri].r, mx, my) { chat_text_hov = true; break }
+				if !g_app.words_wi.runs[ri].hidden && rect_contains(g_app.words_wi.runs[ri].r, mx, my) { chat_text_hov = true; break }
 			}
 		}
 	}

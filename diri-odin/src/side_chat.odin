@@ -714,7 +714,7 @@ side_press :: proc(app: ^App_State, s: ^Side_Thread, f: ^Text_Field, ev: Event) 
 		if rect_contains(g.again_r, ev.x, ev.y) && !side_waits(s) do side_put(app, s, len(s.items) - 1)
 		for c in g.copies do if rect_contains(c.r, ev.x, ev.y) {
 			it := &s.items[c.item]
-			diri_os_clipboard_set(raw_data(it.answer), i32(len(it.answer)))
+			clip_set_markdown(it.answer) // words_copy.odin
 			delete(g.copied)
 			g.copied = strings.clone(it.id)
 			g.copied_t = 1.4

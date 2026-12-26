@@ -640,6 +640,15 @@ term_select_line :: proc(ts: ^Term_Session, window_row: int) {
 	}
 }
 
+// How many cells of a row belong to a line that carries on in the next row; 0 when it ends here.
+term_row_soft_wrap :: proc(row: []Term_Cell) -> int {
+	#reverse for c, i in row {
+		if c.soft_wrap do return i + 1
+		if c.ch != ' ' && c.ch != 0 || c.wide_cont do return 0
+	}
+	return 0
+}
+
 // Extracts selected text across scrollback + live grid (trims trailing spaces per row, skips wide continuations).
 term_extract_selected_text :: proc(ts: ^Term_Session, allocator := context.temp_allocator) -> string {
 	if ts == nil do return ""
@@ -650,19 +659,27 @@ term_extract_selected_text :: proc(ts: ^Term_Session, allocator := context.temp_
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 
+	joins := false // the row before runs on into this one
 	for abs_row := start.row; abs_row <= end.row; abs_row += 1 {
-		if abs_row > start.row {
+		if abs_row > start.row && !joins {
 			strings.write_byte(&sb, '\n')
 		}
 		row := term_row_cells_at_abs(ts, abs_row)
+		wrap_w := term_row_soft_wrap(row)
+		joins = wrap_w > 0
 		if len(row) == 0 do continue
 		s_col := (abs_row == start.row) ? clamp(start.col, 0, len(row)) : 0
 		e_col := (abs_row == end.row) ? clamp(end.col, 0, len(row)) : min(sc.cols, len(row))
 		if s_col >= e_col do continue
 
-		// Trim trailing blank padding
+		// Trim trailing blank padding. Where the line runs on, a blank at the edge is a space in it,
+		// unless it is there because a wide character did not fit.
 		trim_e := e_col
-		for trim_e > s_col {
+		if joins && abs_row < end.row {
+			trim_e = min(e_col, wrap_w)
+			next := term_row_cells_at_abs(ts, abs_row + 1)
+			if len(next) > 0 && next[0].wide_lead && trim_e > s_col && row[trim_e - 1].ch == ' ' do trim_e -= 1
+		} else do for trim_e > s_col {
 			cell := row[trim_e - 1]
 			if cell.ch == ' ' || cell.ch == 0 || cell.wide_cont {
 				trim_e -= 1

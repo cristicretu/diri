@@ -26,6 +26,7 @@ TERM_FLAG_HIDDEN     :: u16(1 << 8)
 TERM_FLAG_WIDE_LEAD  :: u16(1 << 9)
 TERM_FLAG_WIDE_CONT  :: u16(1 << 10)
 TERM_FLAG_UL_CUSTOM  :: u16(1 << 11)
+TERM_FLAG_SOFT_WRAP  :: u16(1 << 12) // only in snapshots (dterm_wire.odin); a cell has it as `soft_wrap`
 
 TERM_SCROLLBACK_MAX    :: 2000
 TERM_SYNC_TIMEOUT_SEC  :: 0.25
@@ -838,6 +839,14 @@ term_clear_wide_overlap :: #force_inline proc(ts: ^Term_Session, sc: ^Term_Scree
 	}
 }
 
+// The line goes on in the next row, so a copy joins the two (term_extract_selected_text). Printing over
+// the cell or erasing it takes the mark away with it.
+term_mark_soft_wrap :: #force_inline proc(sc: ^Term_Screen, y: int) #no_bounds_check {
+	if y < 0 || y >= sc.rows do return
+	sc.cells[(y + 1) * sc.cols - 1].soft_wrap = true
+	term_screen_mark_row_end(sc, y, sc.cols)
+}
+
 term_advance_line :: #force_inline proc(ts: ^Term_Session, sc: ^Term_Screen) {
 	if sc.cur_y == sc.scroll_bottom {
 		term_scroll_up_one_fast(ts, sc)
@@ -874,6 +883,7 @@ term_repeat_rune :: proc(ts: ^Term_Session, ch: rune, cnt: int) #no_bounds_check
 	for rem > 0 {
 		if sc.wrap_next {
 			if ts.autowrap {
+				term_mark_soft_wrap(sc, sc.cur_y)
 				sc.cur_x = 0
 				sc.wrap_next = false
 				term_advance_line(ts, sc)
@@ -919,6 +929,7 @@ term_put_rune :: proc(ts: ^Term_Session, ch: rune) #no_bounds_check {
 
 	if sc.wrap_next {
 		if ts.autowrap {
+			term_mark_soft_wrap(sc, sc.cur_y)
 			sc.cur_x = 0
 			sc.wrap_next = false
 			term_advance_line(ts, sc)
@@ -937,6 +948,7 @@ term_put_rune :: proc(ts: ^Term_Session, ch: rune) #no_bounds_check {
 				sc.cells[sc.cur_y * sc.cols + sc.cur_x] = b
 				if b.style != 0 do term_screen_mark_row_end(sc, sc.cur_y, sc.cur_x + 1)
 			}
+			term_mark_soft_wrap(sc, sc.cur_y)
 			sc.cur_x = 0
 			term_advance_line(ts, sc)
 		} else {

@@ -5602,7 +5602,9 @@ void diri_os_clipboard_use_private(bool on) {
     }
 }
 
-void diri_os_clipboard_set(const char *utf8, int32_t len) {
+void diri_os_clipboard_set(const char *utf8, int32_t len) { diri_os_clipboard_set_rich(utf8, len, NULL, 0); }
+
+void diri_os_clipboard_set_rich(const char *utf8, int32_t len, const char *html, int32_t html_len) {
     if (!utf8 || len <= 0) return;
     @autoreleasepool {
         NSString *s = [[NSString alloc] initWithBytes:utf8 length:(NSUInteger)len encoding:NSUTF8StringEncoding];
@@ -5610,6 +5612,7 @@ void diri_os_clipboard_set(const char *utf8, int32_t len) {
             NSPasteboard *pb = diri_pb();
             [pb clearContents];
             [pb setString:s forType:NSPasteboardTypeString];
+            if (html && html_len > 0) [pb setData:[NSData dataWithBytes:html length:(NSUInteger)html_len] forType:NSPasteboardTypeHTML];
         }
     }
 }

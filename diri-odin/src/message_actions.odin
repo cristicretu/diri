@@ -603,11 +603,6 @@ msg_actions_tooltip :: proc(app: ^App_State, mx, my: f32, blocked: bool) {
 
 // ── Actions ──────────────────────────────────────────────────────────────────
 
-@(private = "file")
-clip_set :: proc(s: string) {
-	if len(s) > 0 do diri_os_clipboard_set(raw_data(s), i32(len(s)))
-}
-
 // The sent prompt goes in the box as it was written, its attachments and quotes in place.
 msg_edit_begin :: proc(app: ^App_State, tid: string, mi: int, text: string, atts: []string) {
 	a := &g_msg_act
@@ -662,7 +657,7 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 	a := &g_msg_act
 	st := app_active_store_thread(app)
 	if act == .Sel_Quote || act == .Sel_Copy || act == .Sel_Note || act == .Sel_Read {
-		txt := chat_selected_text(app) // words_keep.odin
+		txt := chat_selected_words(app) // words_keep.odin
 		if len(txt) == 0 do return
 		switch act {
 		case .Sel_Quote:
@@ -695,7 +690,7 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 	case .None, .Time, .Edit_Cancel, .Sel_Quote, .Sel_Copy, .Sel_Note, .Sel_Read:
 	case .Copy:
 		txt := m.from_user ? prompt_strip_side(m.text) : reply_run_text(st.messages[:], mi, st.id, st.model_id, group_live_idx(st)) // side_panes.odin, msg_header.odin
-		clip_set(txt)
+		clip_set_markdown(txt, typed = m.from_user) // words_copy.odin
 		a.copied_mi = mi
 		a.copied_t = 1.4
 	case .Edit:

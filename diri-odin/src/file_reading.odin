@@ -200,11 +200,11 @@ fr_selected_text :: proc(app: ^App_State) -> string {
 	dl := Draw_List{clip = Rect{g_fr.col.x - 2000, y0 - off - 40, g_fr.col.w + 4000, y1 - y0 + 80}}
 	words_interact_reset(g_fr.wi, off, dl.clip)
 	_ = fr_words(&dl, &g_fr.th, app, g_fr.col.x, g_fr.col.y, g_fr.col.w, -1e6, -1e6, true)
-	return words_extract_selected_text(g_fr.wi, &g_fr.sel)
+	return words_markdown_runs(g_fr.wi.runs[:g_fr.wi.run_count], &g_fr.sel) // words_copy.odin
 }
 
 fr_copy :: proc(app: ^App_State) {
-	if s := fr_selected_text(app); len(s) > 0 do diri_os_clipboard_set(raw_data(s), i32(len(s)))
+	clip_set_markdown(fr_selected_text(app))
 }
 
 fr_select_all :: proc() {
@@ -249,6 +249,6 @@ fr_pointer_at :: proc(x, y: f32) -> bool {
 fr_text_at :: proc(x, y: f32) -> bool {
 	if !fv_reading(g_fv.doc) || g_fr.wi == nil || !rect_contains(g_fv.text_r, x, y) do return false
 	if g_fr.sel.dragging do return true
-	for r in g_fr.wi.runs[:g_fr.wi.run_count] do if rect_contains(r.r, x, y) do return true
+	for r in g_fr.wi.runs[:g_fr.wi.run_count] do if !r.hidden && rect_contains(r.r, x, y) do return true
 	return false
 }

@@ -118,6 +118,31 @@ Words_Cell_Box :: struct {
 	y0, y1: f32, // doc Y bounds (screen y + scroll_off)
 }
 
+// How a run stands to the one before it in its block.
+Words_Run_Start :: enum u8 {
+	Same, // goes on in the line, or starts one after a line break
+	Wrap, // starts a row only because the last one was full
+	Open, // the first of its paragraph, heading, item or cell line
+}
+
+// The block of a reply a run belongs to: what a copy needs to write it as Markdown (words_copy.odin).
+Words_Run_Block :: struct {
+	kind:             Words_Block_Kind,
+	set:              bool,
+	ordered:          bool,
+	rule:             bool, // a `---` stands before it
+	level:            u8,   // of a heading, or of a list item in its list
+	item_heading:     u8,
+	quote_depth:      u8,
+	quote_bar_indent: u8,
+	list_indent:      u8,
+	task_state:       i8,
+	num:              int,
+	cols:             int,    // of a table
+	lang:             string, // of a code block, or a footnote's label
+	y:                f32,    // its top in the chat: which block it is
+}
+
 Words_Text_Run :: struct {
 	r:         Rect, // Screen rect at render time
 	y_doc:     f32,  // Content-space Y (screen y + scroll_offset) so selection survives scrolling!
@@ -131,6 +156,13 @@ Words_Text_Run :: struct {
 	line_rtl:  bool, // true when the containing line's base reading direction is RTL
 	cont:      bool, // the line of the run before it carries on here: wrapped, not broken
 	cell_rtl:  bool, // true when columns in the containing table read right-to-left
+	hidden:    bool, // scrolled out of a wide table: only a copy takes it
+	start:     Words_Run_Start,
+	flags:     Words_Inline_Flags,
+	align:     Words_Align, // of its table column
+	col:       int,         // of a table
+	url:       string,      // of a link
+	block:     Words_Run_Block,
 	cell:      Words_Cell_Box,
 }
 
@@ -236,6 +268,13 @@ Words_Interact :: struct {
 	clip_vp:    Rect,
 	cur_cell:     Words_Cell_Box, // active table cell while recording runs
 	cur_cell_rtl: bool,
+	cur_col:      int,
+	cur_align:    Words_Align,
+	cur_start:    Words_Run_Start, // of the next run
+	cur_flags:    Words_Inline_Flags,
+	cur_url:      string,
+	cur_block:    Words_Run_Block,
+	keep_hidden:  bool, // text scrolled out of a table is recorded too: something is selected
 }
 
 words_interact_reset :: proc(wi: ^Words_Interact, scroll_off: f32, clip_vp: Rect) {
@@ -251,6 +290,13 @@ words_interact_reset :: proc(wi: ^Words_Interact, scroll_off: f32, clip_vp: Rect
 	wi.clip_vp = clip_vp
 	wi.cur_cell = {}
 	wi.cur_cell_rtl = false
+	wi.cur_col = 0
+	wi.cur_align = .Left
+	wi.cur_start = .Same
+	wi.cur_flags = {}
+	wi.cur_url = ""
+	wi.cur_block = {}
+	wi.keep_hidden = false
 }
 
 words_arena_intern :: proc(wi: ^Words_Interact, s: string) -> string {
@@ -298,10 +344,42 @@ words_record_wrap :: proc(wi: ^Words_Interact, r: Rect, key: u64) {
 	wi.wrap_count += 1
 }
 
+// The block being laid out at `y`. `rule`: a `---` stands before it.
+words_run_block :: proc(wi: ^Words_Interact, b: ^Words_Block, y: f32, rule: bool) {
+	if wi == nil do return
+	wi.cur_block = {
+		kind = b.kind, set = true, ordered = b.ordered, rule = rule, level = b.level, item_heading = b.item_heading,
+		quote_depth = b.quote_depth, quote_bar_indent = b.quote_bar_indent, list_indent = b.list_indent,
+		task_state = b.kind == .List_Item ? b.task_state : -1, num = b.order_num, cols = b.table_cols, y = y + wi.scroll_off,
+	}
+	if b.kind == .Code_Fence || b.kind == .Visual || b.kind == .Footnote_Def do wi.cur_block.lang = words_arena_intern(wi, b.lang)
+}
+
+// Text laid out on its own (a sent message without Markdown) is a paragraph. True: it was opened here.
+words_block_open :: proc(wi: ^Words_Interact, y: f32) -> bool {
+	if wi == nil || wi.cur_block.set do return false
+	wi.cur_block = {kind = .Paragraph, set = true, task_state = -1, y = y + wi.scroll_off}
+	return true
+}
+
+words_spans_done :: proc(wi: ^Words_Interact, own_block: bool) {
+	if wi == nil do return
+	wi.cur_start, wi.cur_flags, wi.cur_url = .Same, {}, ""
+	if own_block do wi.cur_block = {}
+}
+
+// What the next runs are written with.
+words_run_marks :: proc(wi: ^Words_Interact, sp: Words_Span) {
+	if wi == nil do return
+	wi.cur_flags = sp.flags
+	wi.cur_url = .Link in sp.flags ? words_arena_intern(wi, sp.url) : ""
+}
+
 words_record_run :: proc(wi: ^Words_Interact, r: Rect, txt: string, size_pt: f32, style: Font_Style, rtl := false, line_rtl := false, code_line: i32 = 0, cont := false) {
 	if wi == nil || len(txt) == 0 || wi.run_count >= WORDS_MAX_RUNS do return
 	vp := wi.clip_vp
-	if vp.w > 0 && (r.x >= vp.x + vp.w || r.x + r.w <= vp.x) do return // scrolled out of a wide table
+	hidden := vp.w > 0 && (r.x >= vp.x + vp.w || r.x + r.w <= vp.x) // scrolled out of a wide table
+	if hidden && !wi.keep_hidden do return
 	wi.runs[wi.run_count] = Words_Text_Run{
 		r        = r,
 		y_doc    = r.y + wi.scroll_off,
@@ -310,8 +388,15 @@ words_record_run :: proc(wi: ^Words_Interact, r: Rect, txt: string, size_pt: f32
 		style    = style,
 		rtl      = rtl,
 		line_rtl = line_rtl,
-		vis_x0   = vp.w > 0 ? vp.x : -1e9,
-		vis_x1   = vp.w > 0 ? vp.x + vp.w : 1e9,
+		vis_x0   = hidden ? 0 : vp.w > 0 ? vp.x : -1e9,
+		vis_x1   = hidden ? 0 : vp.w > 0 ? vp.x + vp.w : 1e9,
+		hidden   = hidden,
+		start    = wi.cur_start,
+		flags    = wi.cur_flags,
+		url      = wi.cur_url,
+		col      = wi.cur_col,
+		align    = wi.cur_align,
+		block    = wi.cur_block,
 		code_line = code_line,
 		cont     = cont,
 		cell_rtl = wi.cur_cell_rtl,
@@ -517,6 +602,7 @@ words_select_word_at :: proc(wi: ^Words_Interact, sel: ^Words_Selection, mx, my:
 	if wi == nil || sel == nil do return false
 	for i in 0 ..< wi.run_count {
 		run := wi.runs[i]
+		if run.hidden do continue
 		if !rect_contains(Rect{run.r.x - 2.0, run.r.y - 2.0, run.r.w + 4.0, run.r.h + 4.0}, mx, my) do continue
 		s := run.text
 		if len(s) == 0 do continue
@@ -588,7 +674,7 @@ words_select_line_at :: proc(wi: ^Words_Interact, sel: ^Words_Selection, mx, my:
 		first_rtl := false
 		for j in 0 ..< wi.run_count {
 			r := wi.runs[j]
-			if r.cell != cell do continue
+			if r.cell != cell || r.hidden do continue
 			if r.y_doc < first_y {
 				first_y = r.y_doc
 				first_rtl = r.line_rtl
@@ -603,7 +689,7 @@ words_select_line_at :: proc(wi: ^Words_Interact, sel: ^Words_Selection, mx, my:
 		last_min_x, last_max_x: f32 = 1e9, -1e9
 		for j in 0 ..< wi.run_count {
 			r := wi.runs[j]
-			if r.cell != cell do continue
+			if r.cell != cell || r.hidden do continue
 			if abs(r.y_doc - first_y) <= 8.0 {
 				first_min_x = min(first_min_x, r.r.x)
 				first_max_x = max(first_max_x, r.r.x + r.r.w)
@@ -709,7 +795,7 @@ words_extract_runs :: proc(runs: []Words_Text_Run, sel: ^Words_Selection, alloca
 				} else {
 					strings.write_byte(&sb, '\n')
 				}
-			} else if abs(run.y_doc - last_y) > 8.0 && !run.cont {
+			} else if abs(run.y_doc - last_y) > 8.0 && !run.cont && run.start != .Wrap {
 				// A code block's blank lines record no run: the line numbers bring them back.
 				n := 1
 				if d := run.code_line - last_line; last_line > 0 && d > 1 && abs(run.y_doc - last_y - f32(d) * run.r.h) < 1.0 do n = int(d)
@@ -2623,6 +2709,9 @@ words_layout_or_draw_spans :: proc(
 	used_w: f32 = 0
 	defer if out_used_w != nil do out_used_w^ = min(used_w, max_w)
 	after_break := false // a hard line break keeps the next line's leading indent
+	run_start := Words_Run_Start.Open
+	own_block := words_block_open(wi, start_y)
+	defer words_spans_done(wi, own_block)
 
 	cx := x
 	cy := start_y
@@ -2680,6 +2769,7 @@ words_layout_or_draw_spans :: proc(
 		is_fn := .Footnote in sp.flags
 		is_link := .Link in sp.flags
 		is_strike := .Strike in sp.flags
+		words_run_marks(wi, sp)
 		fstyle := words_span_font(sp.flags, base_style)
 		ts_cap := caption_pt > 0 ? caption_pt : max(11.0, size_pt - 1.0)
 		in_heading := typeset && size_pt > ts_cap + 2.0
@@ -2708,6 +2798,7 @@ words_layout_or_draw_spans :: proc(
 				line_has_sel = false
 				cx = x
 				cy += line_h
+				run_start = .Wrap
 				line_count += 1
 				sel_slot = reserve_sel_slot(dl, can_sel)
 			}
@@ -2735,10 +2826,12 @@ words_layout_or_draw_spans :: proc(
 					draw_rect(dl, kr, surface_color(th, th.dark ? 3 : 2), 5.5, th.border_strong, 1.0)
 				}
 				draw_text_center(dl, sp.text, kr, kpt, th.text, kstyle)
+				if wi != nil do wi.cur_start = run_start
 				words_record_run(wi, kr, sp.text, kpt, kstyle)
 			}
 			cx += pw + 2.0
 			used_w = max(used_w, cx - x)
+			run_start = .Same
 			after_break = false
 			continue
 		}
@@ -2753,6 +2846,7 @@ words_layout_or_draw_spans :: proc(
 				line_has_sel = false
 				cx = x
 				cy += line_h
+				run_start = .Wrap
 				line_count += 1
 				sel_slot = reserve_sel_slot(dl, can_sel)
 			}
@@ -2772,10 +2866,12 @@ words_layout_or_draw_spans :: proc(
 				}
 				base_y := cy + line_h * 0.5 + mpt * 0.34
 				math_draw_node(dl, mroot, cx + 2.0, base_y, mpt, th.text)
+				if wi != nil do wi.cur_start = run_start
 				words_record_run(wi, mr, sp.text, mpt, .Italic)
 			}
 			cx += pw + 1.0
 			used_w = max(used_w, cx - x)
+			run_start = .Same
 			after_break = false
 			continue
 		}
@@ -2790,6 +2886,7 @@ words_layout_or_draw_spans :: proc(
 				line_has_sel = false
 				cx = x
 				cy += line_h
+				run_start = .Wrap
 				line_count += 1
 				sel_slot = reserve_sel_slot(dl, can_sel)
 			}
@@ -2801,6 +2898,7 @@ words_layout_or_draw_spans :: proc(
 			}
 			cx += pw + 2.0
 			used_w = max(used_w, cx - x)
+			run_start = .Same
 			after_break = false
 			continue
 		}
@@ -2817,6 +2915,7 @@ words_layout_or_draw_spans :: proc(
 					line_has_sel = false
 					cx = x
 					cy += line_h
+					run_start = .Wrap
 					line_count += 1
 					sel_slot = reserve_sel_slot(dl, can_sel)
 					wrap_now = false
@@ -2858,10 +2957,12 @@ words_layout_or_draw_spans :: proc(
 						if typeset do draw_rect(dl, Rect{cx + pad_x, pill_r.y + pill_r.h - 2.0, max(0, min(tw, code_inner_w)), 1.0}, Color{col.r, col.g, col.b, 0.35})
 						words_record_link(wi, pill_r, link_url)
 					}
+					if wi != nil do wi.cur_start = run_start
 					words_record_run(wi, Rect{cx + pad_x, cy, code_inner_w, line_h}, piece, fpt, .Mono, cont = cont)
 				}
 				cx += pw
 				used_w = max(used_w, cx - x)
+				run_start = .Same
 			}
 			after_break = false
 			continue
@@ -2877,6 +2978,7 @@ words_layout_or_draw_spans :: proc(
 				line_has_sel = false
 				cx = x
 				cy += line_h
+				run_start = .Same
 				line_count += 1
 				sel_slot = reserve_sel_slot(dl, can_sel)
 				after_break = true
@@ -2902,12 +3004,14 @@ words_layout_or_draw_spans :: proc(
 				line_has_sel = false
 				cx = x
 				cy += line_h
+				run_start = .Wrap
 				line_count += 1
 				sel_slot = reserve_sel_slot(dl, can_sel)
 			}
 			if dl != nil && (!has_vclip || (cy + line_h >= clip_y0 && cy <= clip_y1)) {
 				avail := max(0, x + max_w - cx)
 				tr_r := Rect{cx, cy, min(tw + 2.0, avail), line_h}
+				if is_ws do tr_r.x = min(cx, x + max_w) // after a word longer than the row: still in the chat, so a copy has it
 				tok_pt, tok_style := fpt, fstyle
 				if is_cmd {
 					cmd_pill_draw(dl, Rect{cx, cy, tw, line_h}, tok, fpt, base_col[3], th)
@@ -2965,10 +3069,12 @@ words_layout_or_draw_spans :: proc(
 					s_y := typeset ? (cy + line_h * 0.56) : (cy + line_h * 0.52)
 					draw_rect(dl, Rect{cx, s_y, min(tw, avail), 1.0}, typeset ? base_col : th.text_muted)
 				}
+				if wi != nil do wi.cur_start = run_start
 				words_record_run(wi, tr_r, tok, tok_pt, tok_style)
 			}
 			cx += tw
 			if !is_ws do used_w = max(used_w, cx - x)
+			run_start = .Same
 		}
 	}
 
@@ -3193,9 +3299,14 @@ words_layout_or_draw_whole :: proc(
 		b.active = false
 	}
 
+	outer_block: Words_Run_Block
+	if wi != nil do outer_block = wi.cur_block
+	defer if wi != nil do wi.cur_block = outer_block
+
 	y := start_y
 	for &blk, bi in doc.blocks {
 		uw = w
+		if dl != nil do words_run_block(wi, &blk, y, bi > 0 && doc.blocks[bi - 1].kind == .Thematic_Break)
 		defer if bubble != nil do bubble.used_w = max(bubble.used_w, min(w, uw))
 
 		q_depth := int(min(blk.quote_depth, 4))
@@ -3654,6 +3765,7 @@ words_layout_or_draw_whole :: proc(
 					}
 				}
 				scroll_off := wi != nil ? wi.scroll_off : 0
+				if wi != nil && over > 0.5 do _, _, _, _, wi.keep_hidden = words_selection_bounds(sel)
 				ry := y
 				for r_i in 0 ..< rows {
 					rh := row_hs[r_i]
@@ -3665,7 +3777,8 @@ words_layout_or_draw_whole :: proc(
 					row_y0 := ry + scroll_off
 					row_y1 := (r_i == rows - 1 ? y + tbl_h : ry + rh) + scroll_off
 					for c_i in 0 ..< cols {
-						if col_xs[c_i] >= tbl_x + vis_w || col_xs[c_i] + col_ws[c_i] <= tbl_x do continue // scrolled out
+						out := col_xs[c_i] >= tbl_x + vis_w || col_xs[c_i] + col_ws[c_i] <= tbl_x // scrolled out
+						if out && (wi == nil || !wi.keep_hidden) do continue
 						ci := blk.cell_start + r_i * cols + c_i
 						inner_x := col_xs[c_i] + pad_x
 						inner_w := max(20.0, col_ws[c_i] - pad_x * 2.0)
@@ -3693,6 +3806,8 @@ words_layout_or_draw_whole :: proc(
 								if wi != nil {
 									wi.cur_cell = cell_box
 									wi.cur_cell_rtl = tbl_rtl
+									wi.cur_col = c_i
+									wi.cur_align = blk.align_start + c_i < len(doc.table_aligns) ? doc.table_aligns[blk.align_start + c_i] : .Left
 								}
 								_ = words_layout_or_draw_cell(dl, csp, inner_x, ry + pad_y, inner_w, cell_pt, cell_lh, st, cl, th, wi, cell_sel_ptr, cell_rtl, tbl_rtl || cell_rtl)
 							}
@@ -3703,6 +3818,9 @@ words_layout_or_draw_whole :: proc(
 				if wi != nil {
 					wi.cur_cell = {}
 					wi.cur_cell_rtl = false
+					wi.cur_col = 0
+					wi.cur_align = .Left
+					wi.keep_hidden = false
 					wi.clip_vp = old_vp
 				}
 				dl.clip = old

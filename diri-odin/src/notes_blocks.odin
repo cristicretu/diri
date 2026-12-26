@@ -407,6 +407,16 @@ note_parse_paste_blocks :: proc(clip: string, plain: bool) -> (tmp: Note_Doc) {
 		return
 	}
 	note_doc_from_markdown(&tmp, clip)
+	// Nothing but lines of text: each stays a line. Markdown would run them together.
+	only_text := strings.contains(clip, "\n")
+	for b in tmp.blocks do only_text &&= b.kind == .Paragraph
+	if only_text {
+		note_doc_destroy(&tmp)
+		tmp = {}
+		for ln in strings.split_lines(clip, context.temp_allocator) {
+			if s := strings.trim_space(ln); len(s) > 0 do _ = note_insert_block(&tmp, len(tmp.blocks), .Paragraph, s)
+		}
+	}
 	if len(tmp.blocks) == 0 {
 		_ = note_insert_block(&tmp, 0, .Paragraph, clip)
 	}
@@ -427,7 +437,7 @@ note_bsel_copy :: proc(ed: ^Note_Editor_State) -> bool {
 	lo, hi, ok := note_bsel_range(ed)
 	if !ok do return false
 	md := note_blocks_markdown(&ed.doc, lo, hi)
-	if len(md) > 0 do diri_os_clipboard_set(raw_data(md), i32(len(md)))
+	clip_set_markdown(md) // words_copy.odin
 	return true
 }
 
