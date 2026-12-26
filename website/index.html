@@ -7,6 +7,14 @@
   <meta name="theme-color" content="#e7e7ea">
   <title>Diri: the coding agents you already use, in one fast app</title>
   <meta name="description" content="The real Claude Code, Codex and Gemini in chats and real terminals. Opens in 80 ms, 114 MB at rest, and keeps agents running through updates.">
+  <script src="/nav.js"></script>
+  <link rel="stylesheet" href="home.css">
+  <link rel="modulepreload" href="home.js" fetchpriority="high">
+  <link rel="preload" as="image" href="/assets/clips/pages-dark-wide.webp" fetchpriority="high">
+  <script type="module" src="home.js"></script>
+  <script type="module" src="downloads.js"></script>
+  <script type="module" src="stats.js"></script>
+  <style>html:not(.js) :is(img:not([src]),video:not([poster])){display:none}html:not(.js) .film noscript>img{display:block;width:auto;max-width:100%;max-height:80vh;height:auto;border-radius:12px}.js:not(.ready) :is(.pane:not(#schedule) .more,.marks,.film),.js .pane:not(#schedule,#phone) .more[style*="hidden"]{content-visibility:hidden}</style>
   <meta name="robots" content="index, follow, max-image-preview:large">
   <link rel="canonical" href="https://diri.sh/">
   <link rel="alternate" type="text/markdown" href="/index.md">
@@ -165,11 +173,6 @@
   ]
 }
   </script>
-  <script src="/nav.js"></script>
-  <link rel="stylesheet" href="home.css">
-  <script type="module" src="downloads.js"></script>
-  <script type="module" src="stats.js"></script>
-  <script type="module" src="home.js"></script>
 </head>
 <body>
   <main>
@@ -211,7 +214,7 @@ the line.</div></div>
     </section>
     <section class="pane" id="phone" aria-labelledby="feature-phone" style="background:linear-gradient(#3c2f55, #8a6f9a 48%, #f0bfa6);color:#fff">
       <button class="open" type="button" aria-expanded="false" aria-labelledby="feature-phone" aria-describedby="phone-about"></button>
-      <div class="more"><h2 id="feature-phone">Walk<br>away.</h2><p id="phone-about">Your Mac keeps working. Answer from your phone.</p><div class="film"><img src="/assets/app/phone-frame.webp" width="954" height="1954" loading="lazy" alt="The Diri app on an iPhone, with a question from Codex"></div></div>
+      <div class="more"><h2 id="feature-phone">Walk<br>away.</h2><p id="phone-about">Your Mac keeps working. Answer from your phone.</p><div class="film"><img data-src="/assets/app/phone-frame.webp" width="954" height="1954" loading="lazy" decoding="async" alt="The Diri app on an iPhone, with a question from Codex"><noscript><img src="/assets/app/phone-frame.webp" width="954" height="1954" loading="lazy" alt="The Diri app on an iPhone, with a question from Codex"></noscript></div></div>
       <div class="face" aria-hidden="true"><div class="fit">Walk
 away.</div></div>
       <nav class="note" aria-label="More about this"><a href="/guides/iphone/">Read the guide</a></nav>
@@ -226,7 +229,7 @@ agents.</div></div>
     </section>
     <section class="pane" id="schedule" aria-labelledby="feature-schedule" style="background:#ffa24d;color:#0a0a0a">
       <button class="open" type="button" aria-expanded="false" aria-labelledby="feature-schedule" aria-describedby="schedule-about"></button>
-      <div class="more"><h2 id="feature-schedule">Every<br>weekday at 9.</h2><p id="schedule-about">Type it and it’s scheduled. Slack or GitHub can start an agent too.</p><div class="film"><video muted playsinline loop preload="none" poster="/assets/clips/schedule-light-wide.webp" src="/assets/clips/schedule-light-wide.mp4"></video></div></div>
+      <div class="more"><h2 id="feature-schedule">Every<br>weekday at 9.</h2><p id="schedule-about">Type it and it’s scheduled. Slack or GitHub can start an agent too.</p><div class="film"><video muted playsinline loop preload="none" data-poster="/assets/clips/schedule-light-wide.webp" src="/assets/clips/schedule-light-wide.mp4"></video><noscript><img src="/assets/clips/schedule-light-wide.webp" alt=""></noscript></div></div>
       <div class="face" aria-hidden="true"><div class="fit">Every
 weekday
 at 9.</div></div>
@@ -235,7 +238,7 @@ at 9.</div></div>
     <section class="pane" id="apart" aria-labelledby="feature-apart" style="background:#a493f0;color:#0a0a0a">
       <button class="open" type="button" aria-expanded="false" aria-labelledby="feature-apart" aria-describedby="apart-about"></button>
       <div class="more"><h2 id="feature-apart">Keep work<br>apart.</h2><p id="apart-about">Give a chat its own copy of the project. Merge it when it’s right.</p></div>
-      <div class="face" aria-hidden="true"><div class="film"><img src="/assets/app/changes-light-2240.webp" width="2240" height="1400" loading="lazy" alt="A chat in Diri beside the changes it made"></div><div class="fit">Keep
+      <div class="face" aria-hidden="true"><div class="film"><img data-src="/assets/app/changes-light-2240.webp" width="2240" height="1400" loading="lazy" decoding="async" alt="A chat in Diri beside the changes it made"><noscript><img src="/assets/app/changes-light-2240.webp" width="2240" height="1400" loading="lazy" alt="A chat in Diri beside the changes it made"></noscript></div><div class="fit">Keep
 work
 apart.</div></div>
       <nav class="note" aria-label="More about this"><a href="/guides/parallel-agents/">Read the guide</a></nav>
@@ -243,7 +246,7 @@ apart.</div></div>
     <section class="pane" id="computer" aria-labelledby="feature-computer" style="background:#d1346a;color:#fff">
       <button class="open" type="button" aria-expanded="false" aria-labelledby="feature-computer" aria-describedby="computer-about"></button>
       <div class="more"><h2 id="feature-computer">It uses<br>your Mac.</h2><p id="computer-about">Agents click and type in your browser and apps, in the background.</p></div>
-      <div class="face" aria-hidden="true"><div class="film"><video muted playsinline loop preload="none" poster="/assets/clips/computer-light-wide.webp" src="/assets/clips/computer-light-wide.mp4"></video></div><div class="fit">It uses
+      <div class="face" aria-hidden="true"><div class="film"><video muted playsinline loop preload="none" data-poster="/assets/clips/computer-light-wide.webp" src="/assets/clips/computer-light-wide.mp4"></video><noscript><img src="/assets/clips/computer-light-wide.webp" alt=""></noscript></div><div class="fit">It uses
 your Mac.</div></div>
       <nav class="note" aria-label="More about this"><a href="/docs/computer-use/">Read the docs</a></nav>
     </section>
