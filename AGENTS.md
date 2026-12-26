@@ -16,7 +16,8 @@ Diri 1.0 installs still update from the GitHub release feeds (`appcast.json`,
 
 - `diri-odin/`: the app. `build.sh` (macOS), `build_linux.sh`, `build_windows.ps1`; tests in
   `src/*_tests.odin`; release and cut-over scripts in `scripts/`; app icons and entitlements in
-  `assets/`; the Homebrew cask in `packaging/homebrew/`.
+  `assets/`; the Homebrew cask in `packaging/homebrew/`; the plugins that come with it in
+  `plugins/` (`diri-odin/docs/plugins.md`).
 - `diri-odin/scripts/appcast.py`: the tool that writes Diri 1.0's update feeds. Releases that
   reach 1.0 users go through it (`diri-odin/docs/diri1-updater.md`).
 - `ios/`: the iPhone app. It talks to the phone gateway in Diri Odin (`diri-odin/src/phone_*.odin`).

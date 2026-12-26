@@ -310,6 +310,7 @@ mcpx_state_event :: proc(allocator := context.temp_allocator) -> string {
 	sync.mutex_lock(&s.mu)
 	fmt.sbprintf(&head, `{{"ev":"mcpx","only_diri":%v,"compact":%v,"port":%d,"servers":[`, s.cfg.only_diri, s.cfg.compact, sync.atomic_load(&s.gw.port))
 	for &srv in s.cfg.servers {
+		if srv.plugin_off do continue
 		one := strings.builder_make(context.temp_allocator)
 		mcpx_write_server_json(&one, &srv)
 		j := strings.to_string(one)
@@ -492,6 +493,10 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 			old_url := strings.clone(srv.url, context.temp_allocator)
 			old_cmd := strings.clone(srv.command, context.temp_allocator)
 			apply_fields(&s.cfg, srv, so)
+			if srv.plugin_off && srv.enabled { // wanted without the plugin that brought it: it is the person's own now
+				replace_str(&srv.plugin, "")
+				srv.plugin_off, srv.plugin_was_on = false, false
+			}
 			if srv.name != old_name {
 				delete(srv.slug)
 				srv.slug = mcpx_make_slug(&s.cfg, srv.name, srv.id)
@@ -509,6 +514,13 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 		id := json_obj_str(obj, "id")
 		sync.mutex_lock(&s.mu)
 		for &srv, i in s.cfg.servers do if srv.id == id {
+			if len(srv.plugin) > 0 { // it comes with a plugin, and would only be back: off, without its keys
+				srv.enabled = false
+				srv.plugin_was_on = false
+				for k in srv.secret_keys do delete(k)
+				clear(&srv.secret_keys)
+				break
+			}
 			mcpx_server_destroy(&srv)
 			ordered_remove(&s.cfg.servers, i)
 			break
@@ -597,6 +609,30 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 	daemon_broadcast_line(d, mcpx_state_event())
 	setup_cards_reconcile_mcp(d)
 	return true
+}
+
+// Daemon loop: what the plugins bring changed. `by_person`: they just did it, so a server that wants a
+// sign-in may open the browser now.
+mcpx_plugins_apply :: proc(d: ^Daemon, want: []Mcpx_Plugin_Server, off: []string, by_person: bool) {
+	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
+	s := &g_mcpx
+	if !s.loaded do return
+	sync.mutex_lock(&s.mu)
+	ch := mcpx_plugin_servers_apply(&s.cfg, want, off)
+	for id in ch.gone {
+		mcpx_secret_remove(&s.secrets, id)
+		mcpx_refresh_state_clear_locked(s, id)
+	}
+	if ch.any do save_cfg()
+	if len(ch.gone) > 0 do save_secrets()
+	any := len(s.cfg.servers) > 0
+	sync.mutex_unlock(&s.mu)
+	if !ch.any do return
+	for ids in ([2][]string{ch.gone[:], ch.stopped[:]}) do for id in ids do if up := mcpx_up_find(id); up != nil do mcpx_up_reset(up)
+	if any do _ = mcpx_gateway_start()
+	if by_person do for id in ch.added do mcpx_connect_or_signin_async(id)
+	daemon_broadcast_line(d, mcpx_state_event())
+	setup_cards_reconcile_mcp(d)
 }
 
 // Servers in the agents' own settings that could be brought over (no secrets).

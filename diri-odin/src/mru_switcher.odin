@@ -29,6 +29,7 @@ Mru_Row :: struct {
 	kind:       Session_Kind,
 	logo_id:    Logo_Kind,
 	term_agent: Tui_Agent_Kind,
+	icon:       UI_Icon, // a plugin's own
 	running:    bool,
 	item_r:     Rect,
 }
@@ -172,6 +173,7 @@ mru_fill_row :: proc(app: ^App_State, ai: int, dst: ^Mru_Row) {
 		mid := live != nil && len(live.model_id) > 0 ? live.model_id : model_selected_id()
 		dst.logo_id = model_spec_by_id(mid).logo_id
 	}
+	if dst.kind == .Plugin do dst.icon = plugin_ui_icon(row_plugin_id(a))
 }
 
 // Rebuilds the MRU switcher's candidate list from `app.agents`, pruning closed sessions and
@@ -446,6 +448,8 @@ mru_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, win_w, win_h, mx, 
 			draw_ui_icon(dl, diff_pane_icon(), cx, cy, 13.5, ico_col)
 		case .Phone:
 			draw_phone_pane_icon(dl, cx, cy, ico_col, 13.5)
+		case .Plugin:
+			draw_ui_icon(dl, r.icon, cx, cy, 13.5, ico_col)
 		}
 
 		sub := string(r.sub_buf[:r.sub_len])

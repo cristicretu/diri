@@ -711,6 +711,7 @@ cli_search_dirs :: proc(wait_shell := false, allocator := context.temp_allocator
 		}
 	} else {
 		cli_append_path_string(&out, own, allocator)
+		when !ODIN_TEST do cli_append_path_string(&out, win_user_path(), allocator) // paths_windows.odin
 	}
 	for d in cli_fallback_dirs(home, context.temp_allocator) {
 		cli_append_unique_dir(&out, d, allocator)

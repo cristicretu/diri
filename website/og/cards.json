@@ -70,6 +70,13 @@
     "hash": "3c2c4fff020c0ec6"
   },
   {
+    "key": "docs-plugins",
+    "url": "/docs/plugins/",
+    "eyebrow": "Docs · Working with agents",
+    "title": "Plugins",
+    "hash": "2e357344e77e4ae9"
+  },
+  {
     "key": "docs-iphone",
     "url": "/docs/iphone/",
     "eyebrow": "Docs · Beyond the window",
@@ -110,6 +117,13 @@
     "eyebrow": "Docs · Reference",
     "title": "MCP tools",
     "hash": "4dd369a21b8ad013"
+  },
+  {
+    "key": "docs-writing-plugins",
+    "url": "/docs/writing-plugins/",
+    "eyebrow": "Docs · Reference",
+    "title": "Write a plugin",
+    "hash": "1d96e91e1896ef2d"
   },
   {
     "key": "docs-accounts",

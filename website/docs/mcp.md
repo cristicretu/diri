@@ -39,6 +39,10 @@ Agents can do these things:
 
 [MCP tools](/docs/mcp-tools/) lists every tool.
 
+## Tools from other services
+
+To give your agents the tools of another service, add its MCP server in **Settings › MCP servers**. A [plugin](/docs/plugins/) can bring servers too. They are in the same list, and you can turn each one off.
+
 ## Sessions that agents start
 
 A session an agent opens sits under the agent’s own session in the sidebar, so you can see what belongs together. Open it to read along or send a message. You can also ask an agent to move a session under another one, or back to the top.

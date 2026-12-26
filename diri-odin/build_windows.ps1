@@ -44,6 +44,17 @@ foreach ($f in "plat\plat_common.c", "plat\plat_icons.c", "plat\plat_events.c", 
     Run $clang @flags $std -c "src\$f" -o $o
     $objs += $o
 }
+foreach ($f in Get-ChildItem "src\vendor\quickjs\*.c") {
+    $o = "$out\qjs_$($f.BaseName).obj"
+    Run $clang --target=x86_64-pc-windows-msvc -O2 -w -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0601 -D_CRT_SECURE_NO_WARNINGS -D_CRT_NONSTDC_NO_WARNINGS -Isrc\vendor\quickjs -std=gnu11 -c $f.FullName -o $o
+    $objs += $o
+}
+Run $clang @flags -Isrc\vendor\quickjs -std=gnu11 -c "src\plugin_qjs.c" -o "$out\plugin_qjs.obj"
+$objs += "$out\plugin_qjs.obj"
+Run $clang @flags -std=gnu11 -c "src\plugin_sandbox.c" -o "$out\plugin_sandbox.obj"
+$objs += "$out\plugin_sandbox.obj"
+Run $clang @flags -std=gnu11 -c "src\plugin_watch.c" -o "$out\plugin_watch.obj"
+$objs += "$out\plugin_watch.obj"
 Run $ar /nologo "/out:src\platform_windows.lib" @objs
 
 $libs = "d3d11.lib dxgi.lib dwrite.lib dwmapi.lib imm32.lib ole32.lib oleaut32.lib uuid.lib shell32.lib user32.lib gdi32.lib ws2_32.lib iphlpapi.lib winhttp.lib advapi32.lib psapi.lib userenv.lib /STACK:8388608 /OPT:REF /OPT:ICF" # the stack macOS and Linux give the main thread

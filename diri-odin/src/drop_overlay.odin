@@ -222,7 +222,7 @@ drop_add_session :: proc(app: ^App_State, s: ^Drop_Overlay, ai, pane: int, body,
 		drop_add_surface(s, .Terminal, body, pane, row)
 	case .Note:
 		drop_add_surface(s, .Note, body, pane, row)
-	case .Browser, .Phone, .Diff: // refused
+	case .Browser, .Phone, .Diff, .Plugin: // refused
 	}
 }
 

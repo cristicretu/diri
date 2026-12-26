@@ -43,6 +43,8 @@ Edit_Surface :: enum u8 {
 	Note,
 	Diff,             // Changes pane: copy the selected lines
 	Diff_Comment,     // Changes pane: the line comment being written
+	Plugin_Field,     // a text field in a plugin's tab (plugin_page.odin)
+	Plugin,           // the rest of it
 }
 
 // Everything the routing decision depends on, so it is testable without an App_State.
@@ -59,6 +61,8 @@ Edit_Focus_Facts :: struct {
 	browser_editing_url: bool,
 	is_diff:             bool,
 	diff_editing:        bool,
+	is_plugin:           bool,
+	plugin_editing:      bool,
 	sched_page:          bool, // the Scheduled page fills the workspace
 	sched_field:         bool, // and one of its text fields has the keyboard
 }
@@ -102,6 +106,7 @@ edit_route_surface :: proc(f: Edit_Focus_Facts) -> Edit_Surface {
 	if f.is_term do return .Terminal
 	if f.is_browser do return f.browser_editing_url ? .Browser_URL : .Browser_Page
 	if f.is_note do return .Note
+	if f.is_plugin do return f.plugin_editing ? .Plugin_Field : .Plugin
 	return .Composer
 }
 
@@ -126,6 +131,10 @@ edit_facts :: proc(app: ^App_State, env: Edit_Env) -> Edit_Focus_Facts {
 	if app.active_agent >= 0 && app.active_agent < app.agent_count && row_kind(&app.agents[app.active_agent]) == .Diff {
 		f.is_diff = true
 		f.diff_editing = diff_view_has_active_text_field()
+	}
+	if app.active_agent >= 0 && app.active_agent < app.agent_count && row_kind(&app.agents[app.active_agent]) == .Plugin {
+		field, _ := plugin_focus_field(app, app.active_agent)
+		f.is_plugin, f.plugin_editing = true, field != nil
 	}
 	return f
 }
@@ -431,6 +440,9 @@ edit_surface_field :: proc(app: ^App_State, surface: Edit_Surface) -> (f: ^Text_
 		if bt := app_browser_for_agent(app, app.active_agent); bt != nil do return &bt.url_field, 0, false
 	case .Diff_Comment:
 		return diff_view_active_text_field()
+	case .Plugin_Field:
+		pf, run := plugin_focus_field(app, app.active_agent)
+		return pf, run, false
 	case .Note:
 		if ed := app_note_for_agent(app, app.active_agent); ed != nil {
 			if ed.editing_title do return &ed.title_field, -2, false
@@ -706,7 +718,7 @@ edit_dispatch :: proc(app: ^App_State, cmd: Edit_Cmd, env: Edit_Env) -> (res: Ed
 		res.handled = cmd != .Undo && cmd != .Redo
 		return
 
-	case .Browser_Page:
+	case .Browser_Page, .Plugin:
 		// The page is not focused (Diri chrome is): nothing to edit; leave ⌘Z to the legacy handler.
 		res.handled = cmd != .Undo && cmd != .Redo
 		return
@@ -800,7 +812,7 @@ edit_context_menu_flags :: proc(app: ^App_State, env: Edit_Env) -> (flags: i32, 
 		flags = EDIT_MENU_EDITABLE | EDIT_MENU_SELECT_ALL
 		if term_has_selection(ts) do flags |= EDIT_MENU_HAS_SELECTION
 		return flags, true
-	case .Browser_Page, .None:
+	case .Browser_Page, .Plugin, .None:
 		return 0, false
 	case .Diff:
 		if g_dv.mode == .Files {

@@ -52,6 +52,8 @@ g_dc: Diff_Commits_State
 @(private = "file") g_dc_log_busy:   bool
 @(private = "file") g_dc_log_again:  bool
 @(private = "file") g_dc_log_cwd:    string
+@(private = "file") g_dc_log_also:   string // the wanted commit the running load looks for
+@(private = "file") g_dc_want:       string // diff_commits_show: to be selected once a list has it
 @(private = "file") g_dc_log_out:    ^Diff_Commits_Log
 
 @(private = "file") g_dc_diff_busy:  bool
@@ -117,7 +119,8 @@ diff_commits_parse :: proc(raw: string, allocator := context.allocator) -> (owne
 }
 
 // Loads up to DIFF_COMMITS_MAX recent commits for `cwd`. Background only.
-diff_commits_load_log :: proc(cwd: string, a: runtime.Allocator) -> ^Diff_Commits_Log {
+// `also`: a commit to have in the list even if it is older ("": none).
+diff_commits_load_log :: proc(cwd: string, a: runtime.Allocator, also := "") -> ^Diff_Commits_Log {
 	l := new(Diff_Commits_Log, a)
 	l.allocator = a
 	l.cwd = strings.clone(cwd, a)
@@ -130,10 +133,11 @@ diff_commits_load_log :: proc(cwd: string, a: runtime.Allocator) -> ^Diff_Commit
 	if _, hok := cp_resolve_commit(top, "HEAD"); !hok {
 		return l
 	}
-	out, ok := cp_git(top, {
-		"log", "-n", "50", "--shortstat",
-		"--format=%x1e%H%x1f%h%x1f%s%x1f%an%x1f%ar",
-	})
+	FORMAT :: "--format=%x1e%H%x1f%h%x1f%s%x1f%an%x1f%ar"
+	out, ok := cp_git(top, {"log", "-n", "50", "--shortstat", FORMAT})
+	if ok && len(also) > 0 && !strings.contains(out, also) {
+		if one, found := cp_git(top, {"log", "-n", "1", "--shortstat", FORMAT, also, "--"}); found do out = strings.concatenate({out, "\n", one}, context.temp_allocator)
+	}
 	if !ok {
 		l.err = strings.clone("Could not read commits", a)
 		return l
@@ -198,6 +202,8 @@ diff_commits_request :: proc(cwd: string) {
 	h := runtime.heap_allocator()
 	delete(g_dc_log_cwd, h)
 	g_dc_log_cwd = strings.clone(cwd, h)
+	delete(g_dc_log_also, h)
+	g_dc_log_also = strings.clone(g_dc_want, h)
 	g_dc_log_busy = true
 	g_dc_log_again = false
 	diri_os_dispatch_async_bg(dc_log_work, dc_log_done, nil)
@@ -207,7 +213,7 @@ diff_commits_request :: proc(cwd: string) {
 dc_log_work :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
-	g_dc_log_out = diff_commits_load_log(g_dc_log_cwd, runtime.heap_allocator())
+	g_dc_log_out = diff_commits_load_log(g_dc_log_cwd, runtime.heap_allocator(), g_dc_log_also)
 }
 
 @(private = "file")
@@ -242,6 +248,7 @@ diff_commits_install_log :: proc(l: ^Diff_Commits_Log) {
 		if g_dv.scope == .Commits do g_dv.dirty = true
 		return
 	}
+	if diff_commits_take_wanted() do return
 	// Preserve selection by hash if still present, else select the newest commit (0).
 	keep := -1
 	if g_dc.sel_hash_len > 0 {
@@ -276,6 +283,25 @@ diff_commits_select :: proc(idx: int) {
 		diff_find_invalidate(&g_df)
 		diff_commits_request_diff()
 	}
+}
+
+// Shows commit `hash` in the open Changes pane, once a list that has it is there.
+diff_commits_show :: proc(cwd, hash: string) {
+	replace_str(&g_dc_want, hash)
+	if string(g_dc.cwd[:g_dc.cwd_len]) == cwd do diff_commits_take_wanted()
+	diff_view_set_scope(.Commits)
+	if len(g_dc_want) > 0 do diff_commits_request(cwd)
+}
+
+@(private = "file")
+diff_commits_take_wanted :: proc() -> bool {
+	if len(g_dc_want) == 0 || g_dc.log == nil do return false
+	for c, i in g_dc.log.commits do if c.hash == g_dc_want {
+		replace_str(&g_dc_want, "")
+		diff_commits_select(i)
+		return true
+	}
+	return false
 }
 
 @(private = "file")

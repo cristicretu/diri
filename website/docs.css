@@ -10,6 +10,7 @@
 [data-icon="phone"] { --icon: url('/assets/icons/phone.svg'); }
 [data-icon="check"] { --icon: url('/assets/icons/check.svg'); }
 [data-icon="download"] { --icon: url('/assets/icons/download.svg'); }
+[data-icon="edit"] { --icon: url('/assets/icons/edit.svg'); }
 [data-icon="external-link"] { --icon: url('/assets/icons/external-link.svg'); }
 [data-icon="file"] { --icon: url('/assets/icons/file.svg'); }
 [data-icon="github"] { --icon: url('/assets/icons/github.svg'); }
@@ -19,6 +20,7 @@
 [data-icon="new-agent"] { --icon: url('/assets/icons/new-agent.svg'); }
 [data-icon="note"] { --icon: url('/assets/icons/note.svg'); }
 [data-icon="plug"] { --icon: url('/assets/icons/plug.svg'); }
+[data-icon="puzzle"] { --icon: url('/assets/icons/puzzle.svg'); }
 [data-icon="return"] { --icon: url('/assets/icons/return.svg'); }
 [data-icon="search"] { --icon: url('/assets/icons/search.svg'); }
 [data-icon="server"] { --icon: url('/assets/icons/server.svg'); }

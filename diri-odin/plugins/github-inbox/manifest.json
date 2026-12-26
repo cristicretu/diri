@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "github-inbox",
+  "name": "GitHub inbox",
+  "version": "1.0.0",
+  "description": "Filterable GitHub notifications with per-org and per-repo muting, issue reading, and one-click handoff to your agent.",
+  "icon": "bell-01",
+  "entry": "plugin.js",
+  "permissions": ["exec:gh", "threads:read", "threads:send", "url:https", "images:https"]
+}

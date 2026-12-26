@@ -1958,6 +1958,8 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 			draw_notes_icon(dl, icx, mid, icon_col, 13.0)
 		case .Diff:
 			draw_ui_icon(dl, diff_pane_icon(), icx, mid, 13.0, icon_col)
+		case .Plugin:
+			draw_ui_icon(dl, plugin_ui_icon(row_plugin_id(a)), icx, mid, 13.0, icon_col)
 		case .Terminal:
 			term_row_draw_icon(dl, app, idx, icx, mid, icon_col, row_a, th)
 		}

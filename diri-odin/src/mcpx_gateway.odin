@@ -302,6 +302,8 @@ route :: proc(r: ^Phone_Request) -> Reply {
 	session, ok := mcpx_check_token(&g_mcpx.key, strings.trim_space(auth[len("Bearer "):]))
 	if !ok do return {status = 401, extra = "WWW-Authenticate: Bearer\r\n"}
 	slug := r.seg_count == 2 ? r.segs[1] : ""
+	// Plugins may only call external MCP servers they were approved for, never Diri's control-plane tools or the compact all-servers endpoint.
+	if strings.has_prefix(session, "plugin-") && (slug == "_diri" || len(slug) == 0) do return {status = 403}
 	if slug == "_diri" && len(g_mcpx.diri_sock) > 0 {
 		status, body := mcpx_diri_builtin_rpc(session, string(r.body))
 		if status == 202 do return {status = 202}

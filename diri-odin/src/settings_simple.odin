@@ -322,6 +322,7 @@ settings_sub_sync :: proc(app: ^App_State) {
 settings_title_draw :: proc(dl: ^Draw_List, title: string, px, y, w: f32, th: ^Theme, mx, my: f32, live: bool) {
 	g_set_gen.back_r = {}
 	sub := g_rsetup.open ? remote_setup_title(g_app.locale) : settings_sub_title(g_set_gen.sub)
+	if g_app.settings_tab == .Plugins do sub = plugin_review_title() // plugin_settings.odin
 	if len(sub) == 0 {
 		draw_text_ellipsized(dl, title, px, Rect{px, y, w, 24}, w, 17.0, th.text, .Medium)
 		return

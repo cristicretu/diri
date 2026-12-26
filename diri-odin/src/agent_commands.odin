@@ -16,6 +16,7 @@ package diri
 //           Codex's own slash commands belong to its terminal UI and are not offered, except
 //           /compact, which app-server runs as `thread/compact/start` (compaction.odin).
 //   ACP     `available_commands_update` session updates (agy too). Commands are prompt text.
+//   All     The skills of plugins (plugin_agents.odin), also before an agent has run.
 // Until an agent has said what it has in a folder (a new chat there, a restarted daemon): Claude
 // and Codex skills and commands found on disk, reading only each file's front matter, plus
 // Claude's own commands from its last list anywhere. ACP agents: nothing until they have run.
@@ -902,6 +903,7 @@ cmd_daemon_get :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 	context.allocator = runtime.heap_allocator() // the lists outlive the call
 	agent := json_obj_str(obj, "agent", "")
 	if len(agent) == 0 do return
+	plugins_daemon_sync(d)
 	sync.guard(&g_cmd_daemon.mu)
 	e := cmd_daemon_list(agent, json_obj_str(obj, "cwd", ""))
 	if e == nil {
@@ -920,24 +922,55 @@ cmd_event_json :: proc(e: ^Agent_Cmd_Entry, allocator := context.temp_allocator)
 	json_write_str(&sb, e.cwd)
 	strings.write_string(&sb, `,"items":[`)
 	n := 0
-	for &it in e.items {
-		if !cmd_visible(e.agent, &it) do continue
-		if n > 0 do strings.write_byte(&sb, ',')
-		n += 1
-		strings.write_string(&sb, `{"name":`)
-		json_write_str(&sb, it.name)
+	put :: proc(sb: ^strings.Builder, it: ^Agent_Command, n: ^int) {
+		if n^ > 0 do strings.write_byte(sb, ',')
+		n^ += 1
+		strings.write_string(sb, `{"name":`)
+		json_write_str(sb, it.name)
 		if len(it.desc) > 0 {
-			strings.write_string(&sb, `,"desc":`)
-			json_write_str(&sb, it.desc)
+			strings.write_string(sb, `,"desc":`)
+			json_write_str(sb, it.desc)
 		}
 		if len(it.hint) > 0 {
-			strings.write_string(&sb, `,"hint":`)
-			json_write_str(&sb, it.hint)
+			strings.write_string(sb, `,"hint":`)
+			json_write_str(sb, it.hint)
 		}
-		strings.write_byte(&sb, '}')
+		strings.write_byte(sb, '}')
+	}
+	for &it in e.items do if cmd_visible(e.agent, &it) do put(&sb, &it, &n)
+	// Plugins' skills the agent hasn't named itself. Pi lists them under its own names once it has run.
+	if e.agent != PI_MODEL_BASE {
+		for &s in plugin_skills_each() do for &it in s.list do if !cmd_has(e.items[:], it.name) do put(&sb, &it, &n)
 	}
 	strings.write_string(&sb, "]}")
 	return strings.to_string(sb)
+}
+
+// Skills of a plugin that is off or gone: no agent has them any more, whatever its last list said.
+cmd_daemon_forget :: proc(d: ^Daemon, names: []string) {
+	sync.guard(&g_cmd_daemon.mu)
+	for &e in g_cmd_daemon.entries {
+		for i := len(e.items) - 1; i >= 0; i -= 1 do if slice.contains(names, e.items[i].name) {
+			cmd_item_destroy(&e.items[i])
+			ordered_remove(&e.items, i)
+		}
+		cmd_daemon_broadcast(d, &e)
+	}
+}
+
+// The "/names" written in a message, at its start or after a space or line break, each once (temp).
+cmd_names_in :: proc(text: string) -> []string {
+	out := make([dynamic]string, 0, 2, context.temp_allocator)
+	for i := 0; i < len(text); i += 1 {
+		if text[i] != '/' || (i > 0 && text[i - 1] > ' ') do continue
+		end := i + 1
+		for end < len(text) && cmd_name_byte(text[end]) do end += 1
+		name := text[i + 1:end]
+		i = end - 1
+		if len(name) == 0 || (end < len(text) && text[end] > ' ') do continue
+		if !slice.contains(out[:], name) do append(&out, name)
+	}
+	return out[:]
 }
 
 // The skills a Codex message names with `/name` (at the start or after a space or line break),
@@ -948,23 +981,13 @@ cmd_codex_skills_in :: proc(text, cwd: string) -> []Agent_Command {
 	sync.guard(&g_cmd_daemon.mu)
 	e := cmd_daemon_list("codex", cwd)
 	if e == nil do return nil
-	for i := 0; i < len(text); i += 1 {
-		if text[i] != '/' || (i > 0 && text[i - 1] > ' ') do continue
-		end := i + 1
-		for end < len(text) && cmd_name_byte(text[end]) do end += 1
-		want := text[i + 1:end]
-		if end == i + 1 || (end < len(text) && text[end] > ' ') {
-			i = end - 1
-			continue
-		}
-		i = end - 1
-		dup := false
-		for &o in out do if o.name == want do dup = true
-		if dup do continue
+	next: for want in cmd_names_in(text) {
 		for &it in e.items do if it.name == want && len(it.path) > 0 {
 			append(&out, Agent_Command{name = strings.clone(it.name, context.temp_allocator), path = strings.clone(it.path, context.temp_allocator)})
-			break
+			continue next
 		}
+		// A plugin's, before Codex has listed it.
+		if c, ok := plugin_skill_find(want); ok do append(&out, Agent_Command{name = strings.clone(c.name, context.temp_allocator), path = strings.clone(c.path, context.temp_allocator)})
 	}
 	return out[:]
 }

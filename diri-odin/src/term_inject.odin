@@ -107,6 +107,11 @@ term_inject_argv :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, argv: []cstri
 	}
 	for a in argv do if a != nil do append(&out, a)
 	for a in inj.extra_args do if len(a) > 0 do append(&out, strings.clone_to_cstring(a, context.temp_allocator))
+	if agent == .Claude || agent == .Pi { // plugin_agents.odin
+		skills := make([dynamic]string, context.temp_allocator)
+		plugin_skill_args(&skills, agent == .Claude ? .Claude : .Pi)
+		for a in skills do append(&out, strings.clone_to_cstring(a, context.temp_allocator))
+	}
 
 	// Apply per-agent Settings defaults and per-session model / effort / extra CLI arguments.
 	if prov, has_prov := term_tui_provider(agent); has_prov {

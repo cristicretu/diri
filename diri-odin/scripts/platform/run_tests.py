@@ -23,11 +23,15 @@ def built(text):  # the source without the `when ODIN_OS …` blocks this system
     return re.sub(r"^when ODIN_OS ([!=])= \.(\w+) \{\n(.*?)^\}", lambda m: m.group(3) if (m.group(2) == OS) == (m.group(1) == "=") else "", text, flags=re.M | re.S)
 
 
+def windows(text):  # and without the tests that end at once there: their shell scripts are never run
+    return re.sub(r"^\w+ :: proc\([^)\n]*\) \{\n\twhen ODIN_OS == \.Windows do return\b.*?^\}", "", text, flags=re.M | re.S)
+
+
 TIMED = re.compile(r"perf_gate|perf_median\(|idle_probe_run\(")  # a test that measures itself: it runs after the others, alone
 names, left, timed = [], 0, set()
 for f in sorted(glob.glob(os.path.join(src, "*.odin"))):
     text = open(f, encoding="utf-8").read()
-    skip = system != "macos" and any(s in text for s in HELPER + (SHELL if system == "windows" else ()))
+    skip = system != "macos" and any(s in text for s in HELPER) or system == "windows" and any(s in windows(text) for s in SHELL)
     for n in re.findall(r"^\s*@\(test\)\s*\n(?:\s*@.*\n)*\s*(\w+) ::", built(text), re.M):
         if skip or (system != "macos" and re.match(MISSING, n)) or (system == "windows" and (n in POSIX or n.startswith("test_phone_"))): left += 1
         else:

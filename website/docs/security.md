@@ -53,6 +53,16 @@ In **Auto**, Codex can change files in the project. Anything more, such as anoth
 
 An agent in its own terminal follows that agent's permission settings.
 
+## What plugins can do
+
+A [plugin](/docs/plugins/) runs only after you allow it in **Settings › Plugins**, where you see what it can do. An agent can add one, but allowing it is left to you. If its files change later, it doesn't start again until you have looked at it.
+
+The code of a plugin's tab runs in a process of its own that can't open files, use the network or start programs. It has to ask Diri for everything, and Diri gives it only what you allowed.
+
+This doesn't cover two things you may allow: programs that a plugin runs, and MCP servers that run on your computer. They can do anything you can. The skills of a plugin are instructions for your agents, which follow the access level you chose. An agent with full access runs as you, so it could also change the list of plugins you allowed.
+
+On Windows, one gap is left. If someone found a way to break out of the JavaScript engine, their code could read your files and use the network. It still couldn't change your files or start programs.
+
 ## Where your data is kept
 
 Diri keeps sessions, notes and settings in `~/.diri-odin`, a folder only your Mac user can open. The worktrees it makes are there too.

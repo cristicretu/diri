@@ -103,6 +103,13 @@ reads them, to offer the import.
 These apply to TUIs and to GUI chats alike. A chat's Codex app-server gets the token through
 `/usr/bin/env`.
 
+## Servers from plugins
+
+A plugin that is on can bring servers (`docs/plugins.md`). `mcpx_plugin_servers_apply` in
+`src/mcpx_config.odin` keeps them in the same list, each with a `plugin` field such as
+`"release-flow/tracker"`. When the plugin is turned off they stay in the file, off and out of sight,
+with their sign-ins. When it is removed they go, and their secrets with them.
+
 ## Agents managing the list
 
 Diri's own MCP server, the one every agent already gets, has three tools in `src/mcpx_ask.odin`.

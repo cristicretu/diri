@@ -26,6 +26,17 @@ for f in src/plat/{plat_common,plat_icons,plat_text_ft,plat_gl,plat_linux,plat_e
     "${CC:-clang}" "${cflags[@]}" -c "$f" -o "$o" &
     objs+=("$o")
 done
+for f in src/vendor/quickjs/*.c; do
+    o="$out/qjs_$(basename "${f%.c}").o"
+    "${CC:-clang}" -std=gnu11 -O2 -g1 -ffunction-sections -w -Isrc/vendor/quickjs -c "$f" -o "$o" &
+    objs+=("$o")
+done
+"${CC:-clang}" "${cflags[@]}" -Isrc/vendor/quickjs -c src/plugin_qjs.c -o "$out/plugin_qjs.o" &
+objs+=("$out/plugin_qjs.o")
+"${CC:-clang}" "${cflags[@]}" -c src/plugin_sandbox.c -o "$out/plugin_sandbox.o" &
+objs+=("$out/plugin_sandbox.o")
+"${CC:-clang}" "${cflags[@]}" -c src/plugin_watch.c -o "$out/plugin_watch.o" &
+objs+=("$out/plugin_watch.o")
 wait
 for o in "${objs[@]}"; do [[ -f "$o" ]]; done
 rm -f src/platform_linux.a

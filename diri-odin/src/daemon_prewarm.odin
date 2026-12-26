@@ -67,6 +67,7 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 	}
 	spec := model_spec_by_id(model_id)
 	if spec.provider != .Claude do return
+	plugins_daemon_sync(d)
 	if e, ok_e := effort_parse(json_obj_str(obj, "effort", "")); ok_e do spec.effort = effort_clamp(spec, e)
 	launch_spec := model_resolve_for_launch(spec)
 	agent_defaults_reload()
@@ -104,6 +105,7 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 	)
 	extra := make([dynamic]string, 0, len(inj.extra_args) + 6, context.temp_allocator)
 	for ea in inj.extra_args do append(&extra, ea)
+	plugin_skill_args(&extra, .Claude) // plugin_agents.odin
 	if bin_path, found := computer_use_discover_binary("", context.temp_allocator); found && len(bin_path) > 0 {
 		fast_exec := model_is_fast_executor(launch_spec.id, launch_spec.effort)
 		if cua_json, ok_j := computer_use_mcp_config_json(bin_path, .Claude, "", "", context.temp_allocator); ok_j {
