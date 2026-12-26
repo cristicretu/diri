@@ -101,7 +101,9 @@ static bool way_send(Way *w, uint32_t *p, size_t n, int fd) {
 }
 #define WAY_SEND(w, ...) way_send((w), (uint32_t[]){__VA_ARGS__}, sizeof((uint32_t[]){__VA_ARGS__}), -1)
 static bool way_event(Way *w, WayEvent *e, int64_t until) {
-    if (w->bad || now_ms_monotonic() > until || !socket_read(w->fd, e, 8)) return false;
+    int64_t left = until - now_ms_monotonic();
+    struct pollfd ready = {.fd = w->fd, .events = POLLIN};
+    if (w->bad || left < 0 || poll(&ready, 1, (int)left) <= 0 || !socket_read(w->fd, e, 8)) return false;
     unsigned n = e->op >> 16;
     e->op &= 65535;
     if (n < 8 || n % 4 || n > sizeof(*e) || (e->id == 1 && e->op == 0)) return false;
@@ -313,10 +315,11 @@ static void way_append(void *ctx, void *data, int n) {
 typedef struct {
     uint64_t part[WAY_PARTS * WAY_PARTS];
     bool plain; // one colour: a window that hasn't drawn anything yet
+    int64_t until;
 } WayLook;
 static void way_look(const uint8_t *map, int row, int stride, int height, WayLook *out) {
     uint64_t first = 0;
-    memset(out, 0, sizeof(*out));
+    memset(out->part, 0, sizeof(out->part));
     out->plain = true;
     if (row >= 8) memcpy(&first, map, 8);
     for (int y = 0; y < height; y++)
@@ -341,7 +344,7 @@ static int way_capture(Way *w, uint32_t handle, WayOutput *o, const CuaWindowInf
     else
         WAY_SEND(w, w->export_mgr, 0, frame, 0, handle);
     WayEvent e;
-    int64_t until = now_ms_monotonic() + 3000;
+    int64_t until = look ? look->until : now_ms_monotonic() + 3000;
     int width = 0, height = 0, stride = 0, fd = -1;
     bool invert = false, ready = false;
     WayFormat fmt = {0};
@@ -796,7 +799,7 @@ static bool way_obscured(const WlWindowEntry *target, int x, int y, int width, i
 
 static uint64_t hypr_layer(int x, int y) {
     char *r = hypr_request("j/layers");
-    if (!r || *r != '{') {
+    if (!r || *r != '{' || !way_end(r)) {
         free(r);
         return UINT64_MAX;
     }
@@ -849,6 +852,14 @@ static int way_image(LinuxWmRoute wm, uint32_t wid, int limit, int quality, uint
         WayOutput *o = way_output(&w, i->x, i->y);
         if (o && o == way_output(&w, i->x + i->w - 1, i->y + i->h - 1))
             n = way_capture(&w, 0, o, i, limit, quality, out, ow, oh, look);
+        // This is a piece of the screen. It shows something else if the window left meanwhile.
+        WlWindowEntry now;
+        if (n > 0 && out && (!way_target(wm, 0, wid, &now) || !now.tile_visible || now.info.x != i->x || now.info.y != i->y ||
+                             now.info.w != i->w || now.info.h != i->h || way_obscured(&now, i->x, i->y, i->w, i->h))) {
+            free(*out);
+            *out = NULL;
+            n = 0;
+        }
     }
     close(w.fd);
     return n;
@@ -868,6 +879,7 @@ void cua_linux_settle(uint32_t wid, int max_ms) {
     int64_t until = now_ms_monotonic() + max_ms;
     static _Thread_local WayLook was, now;
     was.plain = true;
+    now.until = until;
     usleep(WAY_FRAME); // to take the input and draw
     while (now_ms_monotonic() < until) {
         if (!way_image(r.wm, wid, 0, 0, NULL, NULL, NULL, &now)) return;
@@ -948,9 +960,11 @@ static void way_restore(Way *w, uint32_t p, LinuxWmRoute wm, WayPrior *prior, co
     if (*prior->id && !way_is_active(wm, prior->id)) way_control(wm, prior->id, false);
 }
 // Actions that follow one another in a script share one visit to the window: the person's focus
-// and pointer go back after the last, not in between.
-static struct {
+// and pointer go back after the last, not in between. The seat stays taken for as long, or another
+// agent would start from this one's window and give the focus back to it.
+static _Thread_local struct {
     bool next, held;
+    int seat;
     LinuxWmRoute wm;
     WayPrior prior;
     char target[64];
@@ -1016,6 +1030,7 @@ static pthread_mutex_t way_seat_lock = PTHREAD_MUTEX_INITIALIZER;
 // Each chat runs its own diri-cua, and they share the seat too, so the lock is also a
 // file in the session's private runtime folder. The kernel drops it if a process dies.
 static int way_seat_begin(void) {
+    if (way_visit.held) return way_visit.seat;
     pthread_mutex_lock(&way_seat_lock);
     char path[256];
     const char *dir = getenv("XDG_RUNTIME_DIR");
@@ -1033,6 +1048,10 @@ static int way_seat_begin(void) {
     return fd;
 }
 static void way_seat_end(int fd) {
+    if (way_visit.held) {
+        way_visit.seat = fd;
+        return;
+    }
     if (fd >= 0) close(fd);
     pthread_mutex_unlock(&way_seat_lock);
 }
@@ -1076,7 +1095,9 @@ static bool way_mouse_locked(LinuxWmRoute wm, int pid, uint32_t wid, float nx, f
             goto done;
         }
     }
-    if (!way_glide(&w, p, wm, x, y) || !way_sync(&w)) {
+    // Under a panel only the focus change tells who has the pointer, so go there in one step: a
+    // relative move that lands beside the point could bring the change and the correction the panel.
+    if (!(layer ? way_move(&w, p, x, y) : way_glide(&w, p, wm, x, y)) || !way_sync(&w)) {
         if (probing) way_control(wm, prior.id, false);
         goto restore;
     }
@@ -1164,18 +1185,20 @@ done:
     return ok;
 }
 
-// The next action follows straight on (session.odin); false also ends a visit that is still open.
-void cua_linux_more(bool more) {
-    way_visit.next = more;
-    if (more || !way_visit.held) return;
-    int seat = way_seat_begin();
+// Whether another action follows straight on (session.odin).
+void cua_linux_more(bool more) { way_visit.next = more; }
+// The script is over, however it ended: gives the focus and the pointer back if an action still
+// has them.
+void cua_linux_done(void) {
+    way_visit.next = false;
+    if (!way_visit.held) return;
     Way w;
     if (way_open(&w, true)) {
         way_restore(&w, 0, way_visit.wm, &way_visit.prior, way_visit.target);
         close(w.fd);
     }
     way_visit.held = false;
-    way_seat_end(seat);
+    way_seat_end(way_visit.seat);
 }
 
 static bool way_mouse(LinuxWmRoute wm, int pid, uint32_t wid, float nx, float ny, WayAction action, bool twice,
@@ -1339,14 +1362,16 @@ static bool way_type(Way *w, const WlWindowEntry *e, const char *text, WayKey ke
             syms[count] = sym;
             pos += snprintf(map + pos, sizeof(map) - pos, "<K%u>=%u;", count, codes[count]);
             count++;
-        } while (text && *text && count < sizeof(way_print_keys));
+            // Enter and Tab can open or reach another window: look again before what follows.
+        } while (text && *text && syms[count - 1] != 0xff0d && syms[count - 1] != 0xff09 && count < sizeof(way_print_keys));
         pos += snprintf(
             map + pos, sizeof(map) - pos,
             "}; xkb_types { include \"complete\" }; xkb_compatibility { include \"complete\" }; xkb_symbols { ");
         for (unsigned j = 0; j < count; j++)
             pos += snprintf(map + pos, sizeof(map) - pos, "key <K%u> { [ 0x%x ] };", j, syms[j]);
         strcpy(map + pos, "}; };");
-        if (!way_keymap(w, kb, map) || !way_is_active(e->wm, e->native_handle)) return false;
+        if (!way_keymap(w, kb, map)) return false;
+        if (!way_is_active(e->wm, e->native_handle)) return way_fail("The window lost the focus while typing. Look at it before typing the rest.");
         uint32_t mask = (key.mods & 1) | ((key.mods & 6) << 1);
         if (mask) WAY_SEND(w, kb, 2, mask, 0, 0, 0);
         for (unsigned j = 0; j < count; j++) {
@@ -1366,6 +1391,7 @@ static bool way_type(Way *w, const WlWindowEntry *e, const char *text, WayKey ke
 static bool way_keys_locked(LinuxWmRoute wm, int pid, uint32_t wid, const char *text, const char *name, uint32_t mods,
                             char *method, int cap) {
     WlWindowEntry e;
+    way_error = NULL;
     if (wm == LINUX_WM_HYPRLAND && hypr_locked()) return way_fail("Unlock the screen before sending input.");
     if (!way_target(wm, pid, wid, &e)) return way_fail("Could not identify the target window.");
     WayKey key = way_named(name, mods);
@@ -1412,7 +1438,7 @@ static bool way_keys_locked(LinuxWmRoute wm, int pid, uint32_t wid, const char *
     if (ok && paste) usleep(120000);
     if (strcmp(prior.id, e.native_handle)) way_leave(&w, 0, wm, &prior, e.native_handle, ok);
     close(w.fd);
-    if (!ok) return way_fail("Could not type into the target window.");
+    if (!ok) return way_error ? false : way_fail("Could not type into the target window.");
     copy_str(method, cap, "wayland_keyboard");
     return ok;
 }

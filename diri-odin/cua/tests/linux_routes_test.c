@@ -471,7 +471,32 @@ static void test_apps_by_name(void) {
     rmdir(root);
 }
 
+#ifndef DIRI_ROUTES_ONLY
+// The compositor may read a cursor frame for as long as it likes: it is drawn over only after its
+// release, and with every buffer taken the frame waits.
+static void test_overlay_buffers(void) {
+    int f[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, f));
+    Way w = {.fd = f[0], .shm = 3, .last = 5};
+    OvLane lane = {.rgba = 0x059669ff};
+    ov_shapes();
+    CHECK(ov_pixels(&w, &lane.cursor, OV_CURSOR * 2, OV_CURSOR * 2, OV_FRAMES), "cursor buffers");
+    lane.cursor.surface = 25;
+    for (int i = 0; i < OV_FRAMES; i++) CHECK(ov_draw_cursor(&w, &lane, 1, i), "a free buffer is drawn");
+    CHECK(!ov_draw_cursor(&w, &lane, 1, 9), "no buffer is drawn over before its release");
+    lane.cursor.busy[2] = false;
+    CHECK(ov_draw_cursor(&w, &lane, 1, 9) && lane.cursor.busy[2], "a released buffer is used again");
+    lane.cursor.surface = 0;
+    ov_part_free(&w, &lane.cursor);
+    close(f[0]);
+    close(f[1]);
+}
+#endif
+
 int main(void) {
+#ifndef DIRI_ROUTES_ONLY
+    test_overlay_buffers();
+#endif
     char stub_dir[256];
     snprintf(stub_dir, sizeof(stub_dir), "/tmp/diri-linux-routes-test-%d", (int)getpid());
     mkdir(stub_dir, 0700);

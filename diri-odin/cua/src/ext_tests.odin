@@ -903,5 +903,24 @@ test_ext_linux_default_browser :: proc(t: ^testing.T) {
 		app, name = ext_default_browser()
 		testing.expect_value(t, app, "")
 		testing.expect_value(t, name, "Firefox")
+		for c in ([3][2]string{{"com.google.Chrome", "Google Chrome"}, {"chromium_chromium", "Chromium"}, {"com.brave.Browser", "Brave"}}) {
+			_ = os.write_entire_file(mimeapps, transmute([]u8)fmt.tprintf("[Default Applications]\ntext/html=%s.desktop\n", c[0]))
+			_, name = ext_default_browser()
+			testing.expect_value(t, name, c[1])
+		}
+
+		// A Snap can't start Diri's host, and Ubuntu's own command only starts the Snap.
+		_ = os.write_entire_file(fmt.tprintf("%s/chromium", apps), transmute([]u8)string("#!/bin/sh\nexec /snap/bin/chromium \"$@\"\n"))
+		testing.expect_value(t, len(ext_setup("/X/diri-cua", ext, "").browsers), 2)
+
+		// A copy in a folder of its own is deleted some time after an update: move on at once. Any
+		// other copy that is still there keeps its browser.
+		old, new := fmt.tprintf("%s/diri-odin/appimage/1/cua/diri-cua", root), fmt.tprintf("%s/diri-odin/appimage/2/cua/diri-cua", root)
+		_ = os.make_directory_all(fmt.tprintf("%s/diri-odin/appimage/1/cua", root))
+		_ = os.write_entire_file(old, transmute([]u8)string("x"))
+		_ = os.remove(fmt.tprintf("%s/.config/chromium/NativeMessagingHosts/dev.diri.odin.json", home))
+		_ = ext_setup(old, ext, "")
+		testing.expect_value(t, ext_repair_to("/usr/lib/diri/cua/diri-cua"), 0)
+		testing.expect_value(t, ext_repair_to(new), 2)
 	}
 }

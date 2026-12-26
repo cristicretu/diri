@@ -2042,6 +2042,28 @@ static const char *ATSPI_DUMP_PY =
     "    r = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)\n"
     "    return abs(r.width - win_w) <= 2 and abs(r.height - win_h) <= 2\n"
     "  except Exception: return False\n"
+    // An app's windows are all in its tree. Take this one's, by its title and then its size; menus
+    // and other nameless popups stay. When two can't be told apart, none beats the wrong one.
+    "title = clean(sys.argv[10]) if len(sys.argv) > 10 else ''\n"
+    "others = set()\n"
+    "def role_of(n):\n"
+    "  try: return (n.get_role_name() or '').lower()\n"
+    "  except Exception: return ''\n"
+    "def name_of(n):\n"
+    "  try: return clean(n.get_name())\n"
+    "  except Exception: return ''\n"
+    "def shown(n):\n"
+    "  try: return n.get_state_set().contains(Atspi.StateType.SHOWING)\n"
+    "  except Exception: return False\n"
+    "if local_coords:\n"
+    "  tops = [(i, app.get_child_at_index(i)) for i in range(min(app.get_child_count(), 64))]\n"
+    "  frames = [(i, n) for i, n in tops if n and role_of(n) in ('frame', 'window', 'dialog', 'alert', 'file chooser', 'color chooser') and (name_of(n) or role_of(n) != 'window')]\n"
+    "  frames = [f for f in frames if shown(f[1])] or frames\n"
+    "  if len(frames) > 1:\n"
+    "    own = [f for f in frames if title and name_of(f[1]) == title]\n"
+    "    if len(own) != 1: own = [f for f in (own or frames) if frame_fits(f[1])]\n"
+    "    keep_i = own[0][0] if len(own) == 1 else -1\n"
+    "    others = set(i for i, n in frames if i != keep_i)\n"
     "max_visited = 8192 if has_query else 2048\n"
     "def walk(node, parent_idx, depth, path, in_menu_bar=False):\n"
     "  if len(out) >= max_nodes or depth > max_depth or visited[0] >= max_visited or time.monotonic() > deadline: return\n"
@@ -2116,6 +2138,7 @@ static const char *ATSPI_DUMP_PY =
     "  child_cap = 4096 if has_query else 256\n"
     "  for i in range(min(cnt, child_cap)):\n"
     "    if len(out) >= max_nodes or visited[0] >= max_visited or time.monotonic() > deadline: break\n"
+    "    if node is app and i in others: continue\n"
     "    ch = node.get_child_at_index(i)\n"
     "    if ch: walk(ch, cur_idx, depth + (0 if is_wrapper else 1), f'{path}.{i}' if path else str(i), is_menu_bar)\n"
     "walk(app, 65535, 0, '')\n"
@@ -2200,7 +2223,7 @@ int32_t cua_hal_read_ax_tree_ex(
     snprintf(dep_s, sizeof(dep_s), "%d", max_depth > 0 ? max_depth : 16);
     snprintf(to_s, sizeof(to_s), "%d", timeout_ms > 0 ? timeout_ms : 450);
 
-    char *argv[] = { py, "-c", (char *)ATSPI_DUMP_PY, pid_s, wx, wy, ww, wh, cap_s, dep_s, to_s, (char *)(query ? query : ""), NULL };
+    char *argv[] = { py, "-c", (char *)ATSPI_DUMP_PY, pid_s, wx, wy, ww, wh, cap_s, dep_s, to_s, (char *)(query ? query : ""), info.title, NULL };
     uint8_t *buf = NULL;
     int32_t n = run_argv_io_timeout(argv, NULL, NULL, 0, (timeout_ms > 0 ? timeout_ms : 450) + 600, &buf, 256 * 1024);
     if (n <= 0 || !buf) return 0;
@@ -3176,24 +3199,39 @@ bool cua_hal_paste_files(int32_t pid, uint32_t window_id, const char *const *pat
     return false;
 }
 
+// The clipboard belongs to the seat too: from reading it to putting it back, no other agent types.
+static bool way_paste(LinuxWmRoute wm, int32_t pid, uint32_t window_id, const char *text) {
+    WlWindowEntry e;
+    char tool[256];
+    if (!way_target(wm, pid, window_id, &e) || !e.tile_visible || !find_in_path("wl-paste", tool, sizeof(tool)) ||
+        !find_in_path("wl-copy", tool, sizeof(tool))) return false;
+    int seat = way_seat_begin();
+    uint8_t *prev = NULL, *now = NULL;
+    bool ok = false;
+    if (seat != -2) {
+        int32_t n = cua_hal_clipboard_read(&prev, NULL, NULL);
+        // Fall back to typing if the current selection cannot be restored.
+        if (prev && n > 0 && n < 256 * 1024 && !memchr(prev, 0, (size_t)n) && cua_hal_clipboard_write(text)) {
+            ok = way_keys_locked(wm, pid, window_id, NULL, "v", 2 /* Ctrl */, NULL, 0);
+            usleep(40000);
+            // Unless the person copied something meanwhile.
+            n = cua_hal_clipboard_read(&now, NULL, NULL);
+            if (now && n == (int32_t)strlen(text) && !memcmp(now, text, (size_t)n)) (void)cua_hal_clipboard_write((const char *)prev);
+        }
+    }
+    free(prev);
+    free(now);
+    way_seat_end(seat);
+    return ok;
+}
+
 bool cua_hal_paste_text(int32_t pid, uint32_t window_id, const char *utf8_text, bool physical_keycode_only) {
     if (!utf8_text) return false;
     uint8_t *prev = NULL;
     LinuxRoutes routes;
     linux_detect_routes(&routes);
-    if (way_native(routes.wm)) {
-        WlWindowEntry e;
-        char tool[256];
-        if (!way_target(routes.wm, pid, window_id, &e) || !e.tile_visible ||
-            !find_in_path("wl-paste", tool, sizeof(tool)) || !find_in_path("wl-copy", tool, sizeof(tool))) return false;
-    }
+    if (way_native(routes.wm)) return way_paste(routes.wm, pid, window_id, utf8_text);
     int32_t prev_len = cua_hal_clipboard_read(&prev, NULL, NULL);
-    // Fall back to typing if the current selection cannot be restored.
-    if (way_native(routes.wm) && (!prev || prev_len <= 0 || prev_len >= 256 * 1024 ||
-        memchr(prev, 0, (size_t)prev_len))) {
-        free(prev);
-        return false;
-    }
     if (!cua_hal_clipboard_write(utf8_text)) {
         if (prev) free(prev);
         return false;

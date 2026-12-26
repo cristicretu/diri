@@ -33,7 +33,8 @@ typedef struct {
     uint32_t surface, sub, view, buffers[OV_FRAMES];
     uint8_t *pixels;
     size_t bytes;
-    int w, h, next;
+    int w, h;
+    bool busy[OV_FRAMES]; // the compositor may still be reading it
 } OvPart;
 
 typedef struct {
@@ -149,6 +150,7 @@ static bool ov_part(Way *w, OvPart *p, uint32_t parent, int bw, int bh, int widt
     return ov_pixels(w, p, bw, bh, frames);
 }
 static void ov_show(Way *w, OvPart *p, int frame) {
+    p->busy[frame] = true;
     WAY_SEND(w, p->surface, 1, p->buffers[frame], 0, 0);
     WAY_SEND(w, p->surface, 9, 0, 0, p->w, p->h);
     WAY_SEND(w, p->surface, 6);
@@ -170,11 +172,13 @@ static void ov_shapes(void) {
         }
 }
 
-static void ov_draw_cursor(Way *w, OvLane *l, float alpha, int64_t now) {
-    if (!g_ov.shape || !g_ov.halo || !l->cursor.pixels) return;
+// False when the compositor still has every buffer: the next step tries again.
+static bool ov_draw_cursor(Way *w, OvLane *l, float alpha, int64_t now) {
+    if (!g_ov.shape || !g_ov.halo || !l->cursor.pixels) return true;
     const int n = OV_CURSOR * 2;
-    int frame = l->cursor.next;
-    l->cursor.next = (frame + 1) % OV_FRAMES;
+    int frame = 0;
+    while (frame < OV_FRAMES && l->cursor.busy[frame]) frame++;
+    if (frame == OV_FRAMES) return false;
     uint32_t *out = (uint32_t *)(void *)(l->cursor.pixels + (size_t)n * n * 4 * frame);
     float pulse = l->pulse_at && now >= l->pulse_at ? (float)(now - l->pulse_at) / OV_PULSE_MS : -1;
     if (pulse >= 1) {
@@ -198,6 +202,7 @@ static void ov_draw_cursor(Way *w, OvLane *l, float alpha, int64_t now) {
             out[i] = c;
         }
     ov_show(w, &l->cursor, frame);
+    return true;
 }
 
 static void ov_part_free(Way *w, OvPart *p) {
@@ -289,7 +294,7 @@ static void ov_take(OvLane *l, const OvAsk *a, int64_t now) {
     l->drawn_alpha = -1;
 }
 
-// The person moved, hid or closed The person moved, hid or closed the window: the cursor goes with it.
+// The person moved, hid or closed the window: the cursor goes with it.
 static void ov_follow(void) {
     char *clients = hypr_request("j/clients"), *monitors = hypr_request("j/monitors");
     for (int i = 0; clients && i < OV_LANES; i++) {
@@ -313,6 +318,12 @@ static void ov_follow(void) {
                 l->drawn_alpha = -1;
             }
             break;
+        }
+        // Its surface belongs to one monitor. On another, the next action draws it again.
+        WayOutput *on = way_output(&g_ov.way, (int)l->x, (int)l->y);
+        if (on && on->global != l->out.global) {
+            ov_drop(l);
+            continue;
         }
         if (l->hidden == found) {
             l->hidden = !found;
@@ -345,8 +356,7 @@ static int ov_step(OvLane *l, int64_t now) {
     double x = l->from_x + (l->x - l->from_x) * k, y = l->from_y + (l->y - l->from_y) * k;
     if (t >= 1) l->move_ms = 0;
     WAY_SEND(w, l->cursor.sub, 1, (int)lround(x - l->out.x) - OV_TIP, (int)lround(y - l->out.y) - OV_TIP);
-    if (alpha != l->drawn_alpha || l->pulse_at) ov_draw_cursor(w, l, alpha, now);
-    l->drawn_alpha = alpha;
+    if ((alpha == l->drawn_alpha && !l->pulse_at) || ov_draw_cursor(w, l, alpha, now)) l->drawn_alpha = alpha;
     WAY_SEND(w, l->base, 6);
     return 16;
 }
@@ -359,7 +369,10 @@ static bool ov_read(void) {
         if (!way_event(w, &e, now_ms_monotonic() + 1000)) return false;
         for (int i = 0; i < OV_LANES; i++) {
             OvLane *l = &g_ov.lanes[i];
-            if (!l->live || e.id != l->layer) continue;
+            if (!l->live) continue;
+            for (int b = 0; b < OV_FRAMES; b++)
+                if (e.id == l->cursor.buffers[b] && !e.op) l->cursor.busy[b] = false;
+            if (e.id != l->layer) continue;
             if (e.op == 1) {
                 ov_drop(l);
                 continue;

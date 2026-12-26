@@ -162,7 +162,7 @@ ext_app_dirs :: proc() -> []string {
 		return out
 	} else {
 		dirs := make([dynamic]string, 0, 8, context.temp_allocator)
-		append(&dirs, "/usr/bin", "/usr/local/bin", "/snap/bin", "/opt/google/chrome")
+		append(&dirs, "/usr/bin", "/usr/local/bin", "/opt/google/chrome")
 		if p := os.get_env("PATH", context.temp_allocator); len(p) > 0 {
 			for seg in strings.split(p, ":", context.temp_allocator) {
 				if len(seg) == 0 do continue
@@ -250,6 +250,14 @@ ext_default_browser :: proc() -> (app, name: string) {
 	when ODIN_OS == .Linux {
 		if entry := ext_linux_default_entry(); len(entry) > 0 {
 			id := strings.trim_suffix(entry, ".desktop")
+			switch id { // Flatpak and Snap name them their own way
+			case "com.google.Chrome":                          id = "google-chrome"
+			case "org.chromium.Chromium", "chromium_chromium": id = "chromium"
+			case "com.brave.Browser", "brave_brave":           id = "brave-browser"
+			case "com.microsoft.Edge":                         id = "microsoft-edge"
+			case "com.vivaldi.Vivaldi":                        id = "vivaldi"
+			case "firefox_firefox", "firefox-esr":             id = "firefox"
+			}
 			for b in EXT_BROWSERS {
 				if id == b.app || id == ext_linux_alt_bin(b.app) || id == b.support do return ext_browser_app_path(b), b.name
 			}
@@ -263,16 +271,29 @@ ext_default_browser :: proc() -> (app, name: string) {
 	return app, ext_default_browser_name(app)
 }
 
+// A browser from a Snap can't start a program outside of it, so the extension would never reach
+// Diri. Ubuntu's /usr/bin/chromium-browser is a script that starts the Snap.
+@(private = "file")
+ext_linux_is_snap :: proc(path: string) -> bool {
+	if strings.has_prefix(path, "/snap/") do return true
+	fi, err := os.stat(path, context.temp_allocator)
+	if err != nil || fi.size > 16 * 1024 do return false
+	data, rerr := os.read_entire_file_from_path(path, context.temp_allocator)
+	return rerr == nil && strings.has_prefix(string(data), "#!") && strings.contains(string(data), "/snap/bin/")
+}
+
 // Path of the browser's .app (macOS), exe (Windows), or executable (Linux), or "" when not installed.
 ext_browser_app_path :: proc(b: Ext_Browser) -> string {
 	for d in ext_app_dirs() {
 		p := fmt.tprintf("%s/%s", d, b.app)
-		if os.exists(p) do return p
 		when ODIN_OS == .Linux {
+			if os.exists(p) && !ext_linux_is_snap(p) do return p
 			if alt := ext_linux_alt_bin(b.app); len(alt) > 0 {
 				p2 := fmt.tprintf("%s/%s", d, alt)
-				if os.exists(p2) do return p2
+				if os.exists(p2) && !ext_linux_is_snap(p2) do return p2
 			}
+		} else {
+			if os.exists(p) do return p
 		}
 	}
 	return ""
@@ -407,7 +428,7 @@ ext_setup :: proc(host_bin, bundled_ext, default_app: string) -> Ext_Setup_Resul
 		if len(r.preferred) == 0 do r.preferred = b.name
 		if len(default_app) > 0 && strings.trim_right(default_app, "/") == app do r.preferred = b.name
 	}
-	if len(r.browsers) == 0 && len(r.error) == 0 do r.error = "no supported browser found (Chrome, Helium, Arc, Brave, Edge, Chromium or Vivaldi)"
+	if len(r.browsers) == 0 && len(r.error) == 0 do r.error = ODIN_OS == .Darwin ? "no supported browser found (Chrome, Helium, Arc, Brave, Edge, Chromium or Vivaldi)" : "no supported browser found (Chrome, Helium, Brave, Edge, Chromium or Vivaldi)"
 	return r
 }
 
@@ -482,10 +503,21 @@ ext_open_install_page :: proc(r: Ext_Setup_Result) {
 		else if len(cws) > 0 do _ = ext_run({"/usr/bin/open", cws})
 		if len(cws) == 0 do _ = ext_run({"/usr/bin/open", "-R", r.ext_dir})
 	} else {
-		if len(app) > 0 do _ = ext_run({app, url})
-		else if len(cws) > 0 do _ = ext_run({"xdg-open", cws})
-		if len(cws) == 0 do _ = ext_run({"xdg-open", r.ext_dir})
+		if len(app) > 0 do _ = ext_start({app, url})
+		else if len(cws) > 0 do _ = ext_start({"xdg-open", cws})
+		if len(cws) == 0 do _ = ext_start({"xdg-open", r.ext_dir})
 	}
+}
+
+// Starts it and goes on. A browser that wasn't running stays in the foreground on Linux for as long
+// as it is open, where macOS's `open` returns at once.
+ext_start :: proc(argv: []string) -> bool {
+	when ODIN_OS == .Linux {
+		c := make([dynamic]cstring, 0, len(argv) + 1, context.temp_allocator)
+		for a in argv do append(&c, strings.clone_to_cstring(a, context.temp_allocator))
+		append(&c, nil)
+		return cua_linux_start(raw_data(c))
+	} else do return ext_run(argv)
 }
 
 ext_run :: proc(argv: []string) -> bool {
@@ -592,6 +624,10 @@ ext_repair :: proc() -> int {
 	return ext_repair_to(host, ext_bundled_extension_dir())
 }
 
+ext_versioned_copy :: proc(path: string) -> bool {
+	return ODIN_OS == .Linux && (strings.has_prefix(path, "/nix/store/") || strings.contains(path, "/diri-odin/appimage/"))
+}
+
 ext_repair_to :: proc(host_bin: string, bundled_ext := "") -> (n: int) {
 	if len(bundled_ext) > 0 && ext_refresh_installed(bundled_ext, ext_installed_extension_dir()) do n += 1
 	for b in EXT_BROWSERS {
@@ -602,7 +638,9 @@ ext_repair_to :: proc(host_bin: string, bundled_ext := "") -> (n: int) {
 		if perr != .None do continue
 		o := v.(json.Object) or_continue
 		target := o["path"].(json.String) or_continue
-		if target == host_bin || os.exists(target) do continue
+		// Nix and the AppImage keep every version in a folder of its own and delete it later: the
+		// old one is still there today, and would leave the browser without a host then.
+		if target == host_bin || (os.exists(target) && !(ext_versioned_copy(target) && ext_versioned_copy(host_bin))) do continue
 		if ext_write_if_changed(path, ext_host_manifest_json(host_bin)) do n += 1
 	}
 	return
@@ -706,7 +744,7 @@ ext_launch_profile :: proc(browser, profile_dir: string) -> bool {
 	when ODIN_OS == .Darwin {
 		return ext_run({"/usr/bin/open", "-n", "-g", "-a", app, "--args", arg})
 	} else {
-		return ext_run({app, arg})
+		return ext_start({app, arg})
 	}
 }
 

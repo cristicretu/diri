@@ -457,7 +457,7 @@ session_act_batch :: proc(
 	abort_start := cua_abort_stamp_read()
 
 	defer {
-		when ODIN_OS == .Linux do cua_linux_more(false) // however this ends
+		when ODIN_OS == .Linux do cua_linux_done() // however this ends
 	}
 	s, lerr := session_acquire(sm, surface_id, agent_id)
 	if lerr != "" {
@@ -924,7 +924,7 @@ session_act_batch :: proc(
 		// window with text recognition after every action, up to 2 s in a game, to say what a
 		// screenshot shows better: that happens only when asked for.
 		if is_desktop && !reg.mock_only {
-			cua_linux_more(false)
+			cua_linux_done()
 			if len(diff_text) == 0 && report.executed > 0 && len(report.error_msg) == 0 && !cua_linux_elements() {
 				diff_text = fmt.aprintf("[%s] done. This window's controls can't be read, so take a screenshot to see the result.\n", surface_id, allocator = allocator)
 			}

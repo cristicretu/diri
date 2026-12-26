@@ -540,3 +540,23 @@ test_unconfirmed_clicks_are_said :: proc(t: ^testing.T) {
 	testing.expect_value(t, one, "[win:1] no changes\n1 pointer action sent, not confirmed by the app. Check a screenshot before going on.\n")
 	testing.expect(t, strings.contains(unconfirmed_clicks_note("a\n", 3, context.temp_allocator), "a\n3 pointer actions sent"))
 }
+
+@(test)
+test_linux_opened_window_is_never_a_stranger :: proc(t: ^testing.T) {
+	when ODIN_OS == .Linux {
+		named :: proc(id: u32, title: string) -> (w: Cua_Window_Info) {
+			w.window_id = id
+			copy(w.title[:], title)
+			copy(w.app_name[:], "someapp")
+			return
+		}
+		before := make(map[u32]bool, context.temp_allocator)
+		before[7] = true
+		wins := []Cua_Window_Info{named(7, "Mail"), named(8, "Chat with a friend"), named(9, "report.pdf - Viewer")}
+		testing.expect_value(t, linux_opened_window(wins[:2], -1, before, 5000, "report.pdf"), 0) // window 8 is the person's
+		testing.expect_value(t, linux_opened_window(wins, -1, before, 5000, "report.pdf"), 9)
+		testing.expect_value(t, linux_opened_window(wins, -1, before, 5000), 0)
+		wins[0] = named(7, "report.pdf") // opened in a window that was there
+		testing.expect_value(t, linux_opened_window(wins[:2], -1, before, 5000, "report.pdf"), 7)
+	}
+}

@@ -234,7 +234,7 @@ ext_connect :: proc() -> bool {
 	reloaded := false
 	ext_reloaded := false // an extension restarts slower than a host
 	unconnected := 0
-	for pass in 0 ..< 2 {
+	for pass in 0 ..< 3 { // a new host, then a new extension, then both
 		unconnected = 0
 		for p in ext_socket_candidates(dir) {
 			already := false
@@ -270,7 +270,7 @@ ext_connect :: proc() -> bool {
 						c.profile_dir = strings.clone(ext_obj_str(o, "profile_dir"))
 						c.host_stale = stale
 						c.outdated = len(c.version) > 0 && c.version != EXT_EXPECTED_VERSION
-						if pass == 0 && c.outdated && ext_reload_due(&c) {
+						if pass < 2 && c.outdated && ext_reload_due(&c) {
 							_, _ = ext_conn_roundtrip(&c, `{"op":"reload_extension"}`, 500)
 							ext_conn_close(&c)
 							reloaded = true

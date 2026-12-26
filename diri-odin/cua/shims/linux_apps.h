@@ -274,6 +274,24 @@ static CuaOpenResult app_start(char *const argv[], const char *dir, const char *
     return res;
 }
 
+// Starts a program that may stay for hours, like a browser's first window, and doesn't wait for it.
+// It belongs to nobody here afterwards, so there is no child left to collect.
+bool cua_linux_start(char *const argv[]) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        setsid();
+        if (fork()) _exit(0);
+        int dn = open("/dev/null", O_RDWR);
+        for (int i = 0; dn >= 0 && i < 3; i++) dup2(dn, i);
+        if (dn > 2) close(dn);
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    int st = 1;
+    while (pid > 0 && waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    return pid > 0 && !st;
+}
+
 static CuaOpenResult app_open(const char *target, const char *app) {
     CuaOpenResult res = {0};
     char buf[4096], low[1024], bin[1024];

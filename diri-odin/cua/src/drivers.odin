@@ -2620,7 +2620,13 @@ registry_exec_action :: proc(
 	if click_a, is_click := resolved_act.(Act_Click); is_click && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) && info.window_id != 0 {
 		env_guard := os.get_env("DIRI_CUA_CONFIRM_IRREVERSIBLE", context.temp_allocator) == "1"
 		need_confirm := click_a.confirm || (env_guard && is_irreversible_action_label(mlabel))
-		if need_confirm && ODIN_OS != .Linux && sm.overlay_on && cua_hal_overlay_loop_running() { // no pill on Linux
+		if need_confirm && ODIN_OS == .Linux && !reg.mock_only {
+			// Nothing here can ask on the spot, and going ahead would pass for a yes.
+			lbl := len(mlabel) > 0 ? mlabel : "this click"
+			if env_guard do return false, fmt.tprintf("%q needs the person's confirmation, which can't be shown on Linux: leave this click to them", lbl)
+			return false, fmt.tprintf("confirmation can't be shown on Linux: ask the person in the chat about %q, then click without confirm", lbl)
+		}
+		if need_confirm && sm.overlay_on && cua_hal_overlay_loop_running() {
 			lbl := len(mlabel) > 0 ? mlabel : "Confirm click"
 			clbl := strings.clone_to_cstring(lbl, context.temp_allocator)
 			dec := cua_hal_overlay_confirm_pill(
@@ -3592,10 +3598,12 @@ when ODIN_OS == .Linux {
 	@(default_calling_convention = "c")
 	foreign cua_shims {
 		cua_linux_more        :: proc(more: bool) ---
+		cua_linux_done        :: proc() ---
 		cua_linux_elements    :: proc() -> bool ---
 		cua_linux_settle      :: proc(window_id: u32, max_ms: i32) ---
 		cua_linux_opened_app_owns :: proc(pid: i32, app_class: cstring, started: i32) -> bool ---
 		cua_linux_input_error :: proc() -> cstring ---
+		cua_linux_start       :: proc(argv: [^]cstring) -> bool ---
 	}
 }
 
