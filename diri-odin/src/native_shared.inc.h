@@ -69,10 +69,11 @@ static int32_t diri_pacing_snap_hz(double hz) {
 }
 
 int32_t diri_pacing_probe_hz(DiriHzProbe *p, float interval_ms, int32_t current_hz) {
-    if (!p || interval_ms < 1.0f || interval_ms > 42.0f) {
+    if (!p || !(interval_ms >= 1.0f && interval_ms <= 42.0f)) {
         if (p) p->n = 0;
         return current_hz;
     }
+    if (p->n < 0 || p->n >= 4) p->n = 0;
     if (p->n > 0) {
         float ref = p->buf[0];
         if (fabsf(interval_ms - ref) > ref * 0.12f) {

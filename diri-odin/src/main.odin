@@ -6953,7 +6953,7 @@ app_frame :: proc "c" (
 			turn_open_sync(&g_app, p_live, g_app.split_vis.pane_body_w[pi] - p_inset)
 			p_lay := chat_lay(&g_split_h_cache[pi], g_app.split_vis.pane_body_w[pi], chat_sm, true, p_inset, chat_table_room(g_app.split_vis.pane_rects[pi]))
 			p_measure := need_split_measure || g_app.split_vis.pane_auto_scroll[pi]
-			if pa.saved_follow && !p_scroll.dragging && !p_measure && p_live != nil && (p_live.running || daemon_synced || turn_pages_moving()) {
+			if pa.saved_follow && !p_scroll.dragging && !p_measure && p_live != nil && (p_live.running || daemon_synced || turn_pages_thread_moving(p_live)) {
 				chat_follow_sync_live_h(p_live, &p_lay, p_scroll, &th, p_tp_mi, p_tp_h, daemon_synced)
 			}
 			chat_place(&g_app, pa, p_live, &p_lay, p_scroll, pi == sp.focused ? &g_app.words_sel : nil, p_vp.h, &th, pa.saved_follow && !p_scroll.dragging, false, p_measure) // chat_anchor.odin
@@ -6988,7 +6988,7 @@ app_frame :: proc "c" (
 			turn_pages_sync(&g_app, active_live, col_w - g_app.reply_inset, chat_vp.h, chat_sm, &th) // turn_pages.odin
 			turn_open_sync(&g_app, active_live, col_w - g_app.reply_inset)
 			lay := chat_lay(&g_app.chat_h_cache, col_w, chat_sm, false, g_app.reply_inset, chat_table_room(chat_vp))
-			if chat_following(cf) && !g_app.chat_scroll.dragging && !need_measure && active_live != nil && (active_live.running || daemon_synced || turn_pages_moving()) {
+			if chat_following(cf) && !g_app.chat_scroll.dragging && !need_measure && active_live != nil && (active_live.running || daemon_synced || turn_pages_thread_moving(active_live)) {
 				chat_follow_sync_live_h(active_live, &lay, &g_app.chat_scroll, &th, tp_mi, tp_h, daemon_synced)
 			}
 			chat_place(&g_app, a, active_live, &lay, &g_app.chat_scroll, &g_app.words_sel, chat_vp.h, &th, chat_following(cf) && !g_app.chat_scroll.dragging, chat_gliding(cf), need_measure) // chat_anchor.odin

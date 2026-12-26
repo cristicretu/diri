@@ -286,9 +286,15 @@ chat_follow_sync_live_h :: proc(
 	if prev_h <= 0 do return
 	paged := turn_pages_on(live, last_mi)
 	tp_changed := paged && (tp_mi_before != last_mi || abs(turn_pages_h() - tp_h_before) > 0.01)
-	done_settling := turn_pages_done_bound(live, last_mi) && (tp_mi_before == last_mi || turn_pages_moving())
+	done_settling := turn_pages_done_bound(live, last_mi) && (tp_mi_before == last_mi || turn_pages_thread_moving(live))
 	if !daemon_synced && !tp_changed && !done_settling do return
-	now_h, _ := measure_chat_message(live, last_mi, cl.w, cl.sm, th, cl.reply_inset, group_live_idx(live))
+	grp_live := group_live_idx(live)
+	now_h: f32
+	if reply_steered_away(&live.messages[last_mi], last_mi == grp_live, live.id, last_mi) {
+		now_h = fam_result_h(live, last_mi)
+	} else {
+		now_h, _ = measure_chat_message(live, last_mi, cl.w, cl.sm, th, cl.reply_inset, grp_live)
+	}
 	if dh := now_h - prev_h; abs(dh) > 0.01 {
 		sa.content_h = max(0.0, sa.content_h + dh)
 		c.entries[last_mi].total_h = now_h

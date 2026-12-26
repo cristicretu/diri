@@ -1,5 +1,6 @@
 package diri
 
+import "core:math"
 import "core:testing"
 
 // Frame pacing decisions made by the display link (platform_macos.m, diri_pacing_*).
@@ -117,11 +118,7 @@ pacing_wake_immediate_only_when_idle_and_elapsed :: proc(t: ^testing.T) {
 
 @(test)
 pacing_probe_hz_tracks_monitor_rate :: proc(t: ^testing.T) {
-	Probe :: struct {
-		buf: [4]f32,
-		n:   i32,
-	}
-	p: Probe
+	p: Diri_Hz_Probe
 	hz: i32 = 60
 
 	// 3 frames aren't enough to switch yet; the 4th locks onto 240 Hz (239.76 Hz panel = 4.17 ms).
@@ -150,8 +147,14 @@ pacing_probe_hz_tracks_monitor_rate :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, hz, 144)
 
-	// Out-of-range intervals (e.g. occluded 1000 ms or 0 ms) are ignored.
+	// Out-of-range, NaN, and corrupted sample-count inputs are safely ignored.
 	hz = diri_pacing_probe_hz(&p, 1000.0, hz)
 	hz = diri_pacing_probe_hz(&p, 0.2, hz)
+	hz = diri_pacing_probe_hz(&p, math.nan_f32(), hz)
 	testing.expect_value(t, hz, 144)
+	p.n = 99
+	for _ in 0 ..< 4 {
+		hz = diri_pacing_probe_hz(&p, 8.33, hz)
+	}
+	testing.expect_value(t, hz, 120)
 }

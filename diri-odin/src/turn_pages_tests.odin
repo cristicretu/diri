@@ -2087,9 +2087,40 @@ test_turn_pages_live_stream_and_steps_do_not_stutter :: proc(t: ^testing.T) {
 	for _ in 0 ..< 45 do check_no_back(&prev_off, &backs)
 	testing.expectf(t, backs == 0, "step transitions during live turn bounced scroll backwards %d times", backs)
 
-	// 2. Streaming text across multiple wrapped lines into TP_TEXT: card expands immediately and
-	// scroll offset + rendered text position stay pinned on the same frame (no 1-frame lag).
-	tt_say("Starting the live streamed answer.")
+	// 2. Pinning a tall step and unpinning must not latch the expanded pinned height into floor_h
+	// during the TP_FIT_S hold window.
+	other_thread := Store_Thread{id = "s-other"}
+	big := tt_step("Read src/turn_pages.odin", .Read, .Running, {tool_name = "Read", file_path = "/w/src/turn_pages.odin"})
+	tt_end(big, .Done, TT_FILE, 40)
+	sc_settle(40)
+	unpinned_h := g_app.chat_scroll.content_h
+	pr := turn_pages_test_pile()
+	tt_move(pr.x + 200, pr.y + 20)
+	sc_settle(5)
+	more := turn_pages_test_more()
+	if testing.expect(t, more.w > 0, "Show more available for tall step") {
+		tt_click(more.x + 10, more.y + 10)
+		sc_settle(40)
+		pinned_h := g_app.chat_scroll.content_h
+		testing.expectf(t, pinned_h > unpinned_h + 40, "pinning expanded content height: %.1f -> %.1f", unpinned_h, pinned_h)
+		sc_key(.Escape)
+		tt_move(40, 300)
+		sc_frame()
+		testing.expect(t, turn_pages_thread_moving(tt_thread()), "active thread reports moving while unpinning")
+		testing.expect(t, !turn_pages_thread_moving(&other_thread), "unrelated thread does not report moving")
+		sc_settle(60)
+		testing.expectf(t, g_app.chat_scroll.content_h <= unpinned_h + 1.0, "unpinning latched expanded height into floor_h: before=%.1f after=%.1f", unpinned_h, g_app.chat_scroll.content_h)
+	}
+
+	// 3. Streaming text across multiple wrapped lines into TP_TEXT: card expands immediately (including
+	// on the first transition from a short step) and scroll offset + rendered text position stay pinned
+	// on the same frame (no 1-frame lag).
+	short := tt_step("Read icon.png", .Read, .Running, {tool_name = "Read", file_path = "/w/icon.png"})
+	tt_end(short, .Done, "", 20)
+	sc_settle(40)
+	tt_say("Starting the live streamed answer with enough text to exceed a compact step card immediately on frame one.\n\nSecond paragraph on arrival.")
+	sc_frame()
+	testing.expectf(t, turn_pages_test_front_h() + 0.5 >= turn_pages_test_text_h() + 2 * TP_TEXT_Y, "TP_TEXT clipped on first frame from short step: front=%.1f want=%.1f", turn_pages_test_front_h(), turn_pages_test_text_h() + 2 * TP_TEXT_Y)
 	sc_settle(40)
 	prev_off = g_app.chat_scroll.offset
 	lag_frames := 0

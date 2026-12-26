@@ -660,7 +660,7 @@ static bool g_dirty = true, g_want_anim, g_key = true, g_shown = true, g_dark, g
 static double g_last_frame_ms, g_render_at, g_pump_at, g_first_frame_ms = -1;
 static float g_ime[4] = {0, 0, 2, 16};
 static int32_t g_anim_fps = 60, g_cursor;
-int32_t g_plat_display_hz = 60;  // the window's screen (plat_win32.c reads it; Linux keeps 60)
+int32_t g_plat_display_hz = 60;  // the window's screen (plat_win32.c reads it; Linux probes from vsync intervals)
 double g_plat_frame_wait_ms;     // waited for the screen before this frame could go: the loop's wait and gfx_frame's
 extern double g_gfx_min_frame_ms; // plat_d3d.cpp, plat_gl.c: what one frame must last when the screen doesn't pace them
 // Below this an animation is paced by the loop's timer (the working mark's 30); at it and above,

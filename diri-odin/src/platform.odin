@@ -104,6 +104,11 @@ MOD_CTRL  :: u32(2)
 MOD_ALT   :: u32(4)
 MOD_CMD   :: u32(8)
 
+Diri_Hz_Probe :: struct {
+	buf: [4]f32,
+	n:   i32,
+}
+
 Font_Style :: enum i32 {
 	Regular     = 0,
 	Medium      = 1,
@@ -355,7 +360,7 @@ when NATIVE_PLATFORM {
 		diri_pacing_link_fps       :: proc(needs_frame, want_anim: bool, anim_fps, display_fps: i32, ms_since_input: f64) -> i32 ---
 		diri_pacing_on_tick        :: proc(needs_frame, want_anim: bool, anim_fps, display_fps: i32, ms_since_frame: f64) -> i32 ---
 		diri_pacing_dt             :: proc(since_s: f64, was_animating: bool, display_fps: i32) -> f32 ---
-		diri_pacing_probe_hz       :: proc(p: rawptr, interval_ms: f32, current_hz: i32) -> i32 ---
+		diri_pacing_probe_hz       :: proc(p: ^Diri_Hz_Probe, interval_ms: f32, current_hz: i32) -> i32 ---
 		diri_evq_new               :: proc() -> rawptr ---
 		diri_evq_push              :: proc(q: rawptr, kind: i32) -> ^Event ---
 		diri_evq_take              :: proc(q: rawptr, n: ^i32) -> [^]Event ---

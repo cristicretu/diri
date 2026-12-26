@@ -266,6 +266,15 @@ turn_pages_moving :: proc() -> bool {
 	return g.bound && g.moving || views_moving
 }
 
+// True when `live`'s own turn pages (or its open work-log view) are still animating.
+turn_pages_thread_moving :: proc(live: ^Store_Thread) -> bool {
+	if live == nil do return false
+	if g.bound && string(g.tid[:g.tid_len]) == live.id && g.moving do return true
+	for o in others do if o.bound && string(o.tid[:o.tid_len]) == live.id && o.moving do return true
+	for v in views do if v.tp.bound && string(v.tp.tid[:v.tp.tid_len]) == live.id && v.moving do return true
+	return false
+}
+
 tp_say :: proc(loc: Locale, en, es, zh: string) -> string {
 	#partial switch loc {
 	case .ES: return es
@@ -476,7 +485,6 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 		_ = daemon_client_turn_resume_now(&app.client, live.id)
 	}
 
-	prev_front_key := !fresh && g.front >= 0 && g.front < len(g.pages) ? g.pages[g.front].key : -1
 	if len(text) != g.text_len do g.text_len, g.text_at = len(text), g_frame_now
 	if phase != .Done || g.leaf || was != .Done do tp_build(live, m, text, app)
 	if phase != .Done {
@@ -541,6 +549,7 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 	}
 
 	want_h: f32 = 0
+	fit_held := false
 	if front >= 0 {
 		f := &g.pages[front]
 		if f.key == TP_TEXT && calm {
@@ -551,6 +560,7 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 			if fresh || g.pin >= 0 || want_h >= g.fit_h || growing do g.fit_at = g_frame_now
 			if want_h < g.fit_h && (growing || g_frame_now - g.fit_at < TP_FIT_S && g.pin < 0 && !fresh) {
 				want_h = g.fit_h
+				fit_held = true
 				g.moving = true
 			}
 		}
@@ -603,9 +613,9 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 	}
 	if calm do y = 0
 	if fresh do g.h, g.tail, g.calm = want_h, y, calm ? 1 : 0
-	// While live text is already the front page, expand immediately on a new wrapped line so
-	// `tp_box.clip` never half-clips the line or falsely trips `tail_hidden` in `stream_soft_mask`.
-	if prev_front_key == TP_TEXT && front >= 0 && g.pages[front].key == TP_TEXT && want_h > g.h {
+	// While live text is the front page, expand immediately so `tp_box.clip` never
+	// half-clips newly arrived lines or falsely trips `tail_hidden` in `stream_soft_mask`.
+	if front >= 0 && g.pages[front].key == TP_TEXT && want_h > g.h {
 		g.h = want_h
 	}
 	tp_ease(&g.h, want_h)
@@ -614,7 +624,7 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 	tp_ease(&g.leaf_t, over && g.leaf ? 1 : 0, 0.055, 0.01)
 	if g.wide || g.pin >= 0 {
 		g.floor_hold = true
-	} else if g.floor_hold && g.h == want_h && g.tail == y {
+	} else if g.floor_hold && !fit_held && g.h == want_h && g.tail == y {
 		g.floor_hold = false
 	}
 
