@@ -567,6 +567,7 @@ static void atlas_meta_record_raw(uint64_t key, DiriGlyph out) {
     g_atlas_cache_dirty = true;
 }
 
+static bool font_smoothing_allowed(void);
 static bool atlas_load_cache(void);
 static void atlas_save_cache(void);
 static void atlas_reset(void);
@@ -690,9 +691,11 @@ static bool atlas_load_cache(void) {
     memcpy(&hd, base, sizeof(hd));
     char cur_os[48];
     diri_os_version_str(cur_os);
+    bool smooth = font_smoothing_allowed();
+    float cache_scale = smooth ? g_backing_scale : -g_backing_scale;
     bool valid = (memcmp(hd.magic, ATLAS_CACHE_MAGIC, 8) == 0)
         && (memcmp(hd.os, cur_os, sizeof(cur_os)) == 0)
-        && (fabsf(hd.backing_scale - g_backing_scale) < 0.001f)
+        && (fabsf(hd.backing_scale - cache_scale) < 0.001f)
         && (hd.atlas_size == ATLAS_SIZE)
         && (hd.used_rows > 0 && hd.used_rows <= ATLAS_CACHE_MAX_ROWS)
         && (hd.entry_count > 0 && hd.entry_count <= ATLAS_CACHE_MAX_ENTRIES)
@@ -803,7 +806,7 @@ static void atlas_save_cache(void) {
     memset(&hd, 0, sizeof(hd));
     memcpy(hd.magic, ATLAS_CACHE_MAGIC, 8);
     diri_os_version_str(hd.os);
-    hd.backing_scale = g_backing_scale;
+    hd.backing_scale = font_smoothing_allowed() ? g_backing_scale : -g_backing_scale;
     hd.atlas_size = ATLAS_SIZE;
     hd.used_rows = (uint32_t)used_rows;
     hd.atlas_x = g_atlas_x;
@@ -1052,6 +1055,24 @@ static _Thread_local size_t       g_glyph_big_cap = 0;
 static _Thread_local uint8_t     *g_glyph_color_buf = NULL;
 static _Thread_local size_t       g_glyph_color_cap = 0;
 
+// CoreGraphics disables font smoothing only when AppleFontSmoothing is explicitly 0.
+static bool font_smoothing_allowed(void) {
+    static dispatch_once_t once;
+    static bool allowed = true;
+    dispatch_once(&once, ^{
+        CFPropertyListRef val = CFPreferencesCopyAppValue(CFSTR("AppleFontSmoothing"), kCFPreferencesCurrentApplication);
+        if (val) {
+            int64_t n = 1;
+            if (CFGetTypeID(val) == CFNumberGetTypeID() &&
+                CFNumberGetValue((CFNumberRef)val, kCFNumberSInt64Type, &n) && n == 0) {
+                allowed = false;
+            }
+            CFRelease(val);
+        }
+    });
+    return allowed;
+}
+
 static bool ensure_glyph_ctx(float sc) {
     if (!g_rgb_cs) g_rgb_cs = CGColorSpaceCreateDeviceRGB();
     if (g_glyph_ctx && fabsf(g_glyph_ctx_scale - sc) < 0.0001f) return true;
@@ -1064,10 +1085,11 @@ static bool ensure_glyph_ctx(float sc) {
         g_rgb_cs, (CGBitmapInfo)(kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host)
     );
     if (!g_glyph_ctx) return false;
+    bool smooth = font_smoothing_allowed();
     CGContextSetAllowsAntialiasing(g_glyph_ctx, true);
     CGContextSetShouldAntialias(g_glyph_ctx, true);
-    CGContextSetAllowsFontSmoothing(g_glyph_ctx, true);
-    CGContextSetShouldSmoothFonts(g_glyph_ctx, true);
+    CGContextSetAllowsFontSmoothing(g_glyph_ctx, smooth);
+    CGContextSetShouldSmoothFonts(g_glyph_ctx, smooth);
     CGContextSetAllowsFontSubpixelPositioning(g_glyph_ctx, true);
     CGContextSetShouldSubpixelPositionFonts(g_glyph_ctx, true);
     CGContextSetAllowsFontSubpixelQuantization(g_glyph_ctx, false);
@@ -1096,20 +1118,25 @@ static void glyph_ink_take(const uint32_t *buf, size_t stride_px, int32_t w, int
         for (int32_t x = 0; x < w; x++) {
             uint32_t px = src[x];
             uint32_t lum = 0;
-            if (px != bg) lum = (77u * ((px >> 16) & 0xFF) + 150u * ((px >> 8) & 0xFF) + 29u * (px & 0xFF)) >> 8;
+            if (px != bg) lum = (77u * ((px >> 16) & 0xFF) + 150u * ((px >> 8) & 0xFF) + 29u * (px & 0xFF) + 128u) >> 8;
             dst[(size_t)x * ATLAS_BPP] = (uint8_t)(px == bg ? 0u : (light ? lum : 255u - lum));
         }
     }
 }
 
-// Both inks of a glyph. macOS draws light text on a dark background with thicker stems than dark
-// text on a light one; a single dark-ink raster made dark-mode text 7-18% lighter than AppKit's (#1603).
+// Both inks of a glyph. macOS draws lighter foreground colours with progressively thicker stems
+// when font smoothing is active; when AppleFontSmoothing is 0 both inks are identical.
 static void glyph_draw_inks(CGContextRef ctx, uint32_t *buf, size_t stride_px, int32_t w, int32_t h,
                             CTFontRef font, CGGlyph glyph, CGPoint pt, uint8_t *rg) {
     glyph_ink_fill(buf, stride_px, w, h, false);
     CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
     CTFontDrawGlyphs(font, &glyph, &pt, 1, ctx);
     glyph_ink_take(buf, stride_px, w, h, false, rg);
+    if (!font_smoothing_allowed()) {
+        size_t npix = (size_t)w * (size_t)h;
+        for (size_t i = 0; i < npix; i++) rg[i * ATLAS_BPP + 1] = rg[i * ATLAS_BPP];
+        return;
+    }
     glyph_ink_fill(buf, stride_px, w, h, true);
     CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
     CTFontDrawGlyphs(font, &glyph, &pt, 1, ctx);
@@ -1259,10 +1286,11 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
                         g_rgb_cs, (CGBitmapInfo)(kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host)
                     );
                     if (ctx) {
+                        bool smooth = font_smoothing_allowed();
                         CGContextSetAllowsAntialiasing(ctx, true);
                         CGContextSetShouldAntialias(ctx, true);
-                        CGContextSetAllowsFontSmoothing(ctx, true);
-                        CGContextSetShouldSmoothFonts(ctx, true);
+                        CGContextSetAllowsFontSmoothing(ctx, smooth);
+                        CGContextSetShouldSmoothFonts(ctx, smooth);
                         CGContextSetAllowsFontSubpixelPositioning(ctx, true);
                         CGContextSetShouldSubpixelPositionFonts(ctx, true);
                         CGContextSetAllowsFontSubpixelQuantization(ctx, false);
@@ -2567,7 +2595,7 @@ typedef struct {
     float dissolve_n;
     float origin[2];
     float sharp_fade[2];
-    float sharp_fade_top[4]; // y_end, ramp_h, dark (glyph ink, shader.metal glyph_ink), 0
+    float sharp_fade_top[4]; // y_end, ramp_h, retina (glyph ink, shader.metal glyph_ink), 0
     float ember[4];
     float dissolve[DIRI_DISSOLVE_MAX][8];
 } DiriUniforms;
@@ -2584,7 +2612,7 @@ void diri_os_dissolve_set(const float *rows, int32_t n, const float *ember) {
 }
 
 static DiriUniforms diri_uniforms(float logical_w, float logical_h, float sc) {
-    DiriUniforms u = {{logical_w, logical_h}, sc, (float)g_dissolve_n, {0, 0}, {0, 0}, {0, 0, g_dark_chrome ? 1.0f : 0.0f, 0}, {0, 0, 0, 0}, {{0}}};
+    DiriUniforms u = {{logical_w, logical_h}, sc, (float)g_dissolve_n, {0, 0}, {0, 0}, {0, 0, sc >= 1.5f ? 1.0f : 0.0f, 0}, {0, 0, 0, 0}, {{0}}};
     if (g_dissolve_n > 0) {
         memcpy(u.ember, g_dissolve_ember, sizeof(u.ember));
         memcpy(u.dissolve, g_dissolve, sizeof(float) * 8 * (size_t)g_dissolve_n);
@@ -2631,7 +2659,7 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
         uint64_t blur_tex_gen = vtex ? 0ULL : ((((uint64_t)g_atlas_gen << 32) | (uint64_t)g_atlas_count) ^ ((uint64_t)g_img_gen << 17) ^ 1ULL);
         if (diri_cblur_encode_prepasses(cb, g_device, g_pipeline, quad_buf,
                                         g_atlas_tex, g_sampler, img_tex, g_img_sampler,
-                                        snap_tex, vid_tex, zoom_tex, zoom_samp, sc, blur_tex_gen, g_dark_chrome)) {
+                                        snap_tex, vid_tex, zoom_tex, zoom_samp, sc, blur_tex_gen)) {
             blur_n = diri_cblur_count();
         }
     }
@@ -2646,7 +2674,7 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
                                               quads_ptr, quad_count,
                                               g_atlas_tex, g_sampler, img_tex, g_img_sampler,
                                               snap_tex, vid_tex, zoom_tex, zoom_samp,
-                                              clear, logical_w, logical_h, g_dark_chrome);
+                                              clear, logical_w, logical_h, sc, g_dark_chrome);
     }
 
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -4799,6 +4827,25 @@ static CGColorSpaceRef marks_color_space(NSView *v) {
     return cs ? CGColorSpaceRetain(cs) : CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
 }
 
+// Mirrors shader.metal's glyph_ink(rgb, retina) so CALayer sprites match Metal bit-for-bit.
+static inline float srgb_to_lin_ch_f(float c) {
+    return c <= 0.04045f ? c * (1.0f / 12.92f) : powf((c + 0.055f) * (1.0f / 1.055f), 2.4f);
+}
+static inline float smoothstep_f(float e0, float e1, float x) {
+    float t = fminf(fmaxf((x - e0) / (e1 - e0), 0.0f), 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+static float glyph_ink_share(float r, float g, float b, float scale) {
+    float lum = 0.2126f * srgb_to_lin_ch_f(r)
+              + 0.7152f * srgb_to_lin_ch_f(g)
+              + 0.0722f * srgb_to_lin_ch_f(b);
+    float s1 = smoothstep_f(0.120f, 0.126f, lum);
+    float s2 = smoothstep_f(0.370f, 0.378f, lum);
+    float s3 = smoothstep_f(0.620f, 0.628f, lum);
+    float s4 = smoothstep_f(0.870f, 0.878f, lum);
+    return scale >= 1.5f ? (0.48f * s1 + 0.46f * s2 + 0.06f * s3) : 0.25f * (s1 + s2 + s3 + s4);
+}
+
 // A glyph atlas region tinted the way the shader tints it.
 static CGImageRef sprite_glyph_image(const DiriSprite *s, CGColorSpaceRef cs) {
     NSUInteger x = (NSUInteger)lroundf(s->u0 * ATLAS_SIZE), y = (NSUInteger)lroundf(s->v0 * ATLAS_SIZE);
@@ -4806,14 +4853,9 @@ static CGImageRef sprite_glyph_image(const DiriSprite *s, CGColorSpaceRef cs) {
     if (!g_atlas_tex || w < 1 || h < 1 || w > 512 || h > 512 || x + w > ATLAS_SIZE || y + h > ATLAS_SIZE) return NULL;
     uint8_t *cov = malloc(w * h * ATLAS_BPP), *px = malloc(w * h * 4);
     [g_atlas_tex getBytes:cov bytesPerRow:w * ATLAS_BPP fromRegion:MTLRegionMake2D(x, y, w, h) mipmapLevel:0];
-    // The ink shader.metal's glyph_ink picks for this colour.
-    float lum = s->r * 0.2126f + s->g * 0.7152f + s->b * 0.0722f;
-    float lo = g_dark_chrome ? 0.22f : 0.72f, hi = g_dark_chrome ? 0.32f : 0.85f;
-    float t = fminf(fmaxf((lum - lo) / (hi - lo), 0), 1); t = t * t * (3 - 2 * t);
-    float gt = fminf(fmaxf((lum - 0.20f) / 0.62f, 0), 1); gt = gt * gt * (3 - 2 * gt);
-    float gamma = 1.0f - 0.20f * gt;
+    float t = glyph_ink_share(s->r, s->g, s->b, g_backing_scale);
     for (NSUInteger i = 0; i < w * h; i++) {
-        float a = powf(cov[i * 2] / 255.0f, gamma) * 255.0f * (1.0f - t) + (float)cov[i * 2 + 1] * t;
+        float a = (float)cov[i * 2] * (1.0f - t) + (float)cov[i * 2 + 1] * t;
         px[i * 4] = (uint8_t)(s->r * a + 0.5f); px[i * 4 + 1] = (uint8_t)(s->g * a + 0.5f); px[i * 4 + 2] = (uint8_t)(s->b * a + 0.5f); px[i * 4 + 3] = (uint8_t)(a + 0.5f);
     }
     free(cov);

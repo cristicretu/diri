@@ -81,6 +81,7 @@ int32_t diri_glass_encode_backdrops(
     MTLClearColor clear,
     float logical_w,
     float logical_h,
+    float backing_scale,
     bool dark
 );
 
