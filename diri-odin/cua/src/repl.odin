@@ -297,11 +297,11 @@ REPL_PRELUDE_JS :: `(() => {
 
   globalThis.__diriFormatVal = (v) => {
     if (v === undefined) return 'undefined';
-    if (typeof v === 'string') return v.length > 12000 ? v.slice(0, 12000) + '\n...(truncated)' : v;
+    if (typeof v === 'string') return v.length > 40000 ? v.slice(0, 40000) + '\n...(truncated)' : v;
     try {
       const s = JSON.stringify(v, null, 2);
       if (s === undefined) return String(v);
-      return s.length > 12000 ? s.slice(0, 12000) + '\n...(truncated)' : s;
+      return s.length > 40000 ? s.slice(0, 40000) + '\n...(truncated)' : s;
     } catch {
       return String(v);
     }
