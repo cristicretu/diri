@@ -161,4 +161,10 @@ export async function initDownloads(document, fetchRelease, visitor = globalThis
   primary.setAttribute('aria-label', `Download for ${file.system}, Diri ${release.version}`);
 }
 
-if (typeof document !== 'undefined') void initDownloads(document);
+if (typeof document !== 'undefined') {
+  const start = () => {
+    const run = () => void initDownloads(document);
+    typeof requestIdleCallback === 'function' ? requestIdleCallback(run, { timeout: 1000 }) : setTimeout(run, 0);
+  };
+  if (document.readyState === 'complete') start(); else addEventListener('load', start, { once: true });
+}

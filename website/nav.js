@@ -6,8 +6,8 @@
   // The home page waits for home.js to lay it out. If that never happens, it shows as a plain page.
   html.classList.add('js');
   addEventListener('load', () => { if (!html.classList.contains('ready')) html.classList.remove('js'); });
-  // The star count from an earlier page. stats.js fetches it the first time.
-  try {
+  // The star count from an earlier page. stats.js fetches it the first time. (The home page does not use --stars.)
+  if (location.pathname !== '/') try {
     const stars = JSON.parse(sessionStorage.getItem('diri.stars'))?.value;
     if (Number.isSafeInteger(stars)) { html.style.setProperty('--stars', `"${stars >= 1000 ? `${(stars / 1000).toFixed(stars >= 10000 ? 0 : 1).replace(/\.0$/, '')}k` : stars}"`); html.classList.add('has-stars'); }
   } catch {}

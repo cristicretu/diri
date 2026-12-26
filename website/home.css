@@ -34,18 +34,18 @@ nav a svg { width: 19px; height: 19px; flex: none; }
 .js, .js body { height: 100%; overflow: hidden; overscroll-behavior: none; }
 .js body { position: absolute; left: 0; top: 0; transform-origin: 0 0; user-select: none; -webkit-user-select: none; touch-action: pinch-zoom; } .js:not(.ready) body { visibility: hidden; }
 .js canvas { position: absolute; inset: 0; z-index: 20; pointer-events: none; }
-.js .pane { position: absolute; left: 0; top: 0; transform-origin: 0 0; cursor: pointer; will-change: transform; }
+.js .pane { position: absolute; left: 0; top: 0; transform-origin: 0 0; cursor: pointer; contain: layout style; }
 :is(.ring, .shade) { position: absolute; left: 0; top: 0; border-radius: 16px; pointer-events: none; visibility: hidden; }
 .ring { z-index: 21; box-shadow: 0 0 0 3px #e7e7ea, 0 0 0 6px #0a0a0a; } .shade { z-index: 6; box-shadow: 0 24px 60px rgb(0 0 0 / .3); }
 .sky { position: absolute; inset: 0; transform-origin: 0 0; }
 .js .pane.held { cursor: grabbing; } .js .pane * { pointer-events: none; }
 .js .open { position: absolute; inset: 0; width: 100%; outline: 0; }
-.js :is(.face, .more) { position: absolute; inset: 0; }
+.js :is(.face, .more) { position: absolute; inset: 0; } .js .more { opacity: 0; visibility: hidden; }
 .js .fit { position: absolute; left: 0; top: 0; font-size: 100px; font-weight: 690; letter-spacing: -.055em; line-height: .9; white-space: pre; transform-origin: 0 0; }
 .js .small { position: absolute; left: 0; top: 0; line-height: 20px; font-size: 16px; font-weight: 540; white-space: nowrap; }
 .js .marks svg { position: absolute; left: 0; top: 0; width: 100px; height: auto; transform-origin: 0 0; }
 .js .film { position: absolute; left: 0; top: 0; background: inherit; } .js .more .film { overflow: hidden; } .js #phone .film { overflow: visible; background: none; }
-.js .film > * { position: absolute; left: 0; top: 0; display: block; width: 1280px; max-width: none; height: auto; transform-origin: 0 0; will-change: transform; } .js #phone img { width: 100%; }
+.js .film > * { position: absolute; left: 0; top: 0; display: block; width: 1280px; max-width: none; height: auto; transform-origin: 0 0; } .js #phone img { width: 100%; }
 .js :is(h1, h2, .more p) { position: absolute; margin: 0; max-width: none; }
 .js .tag { position: absolute; left: 0; top: 0; white-space: nowrap; font-weight: 560; letter-spacing: -.02em; display: flex; align-items: center; gap: .5em; }
 .js .tag svg { width: 1.05em; height: 1.05em; display: block; } .js .tag b { font-weight: 690; letter-spacing: -.045em; }
