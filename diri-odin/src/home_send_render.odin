@@ -21,6 +21,9 @@ import "core:time"
 //   click            video: send with the send button rather than Enter
 //   1x               one pixel per point (quicker; the session's clocks are real time)
 //   followup         a follow-up in the open conversation (follow-*.png)
+//   sling            the send button pulled and let go (slingshot.odin), every frame at 60 fps (f-0000.png …)
+//                    and haptics.txt. right, left, top: where it is aimed. With followup: in the open
+//                    conversation. cancel: brought back instead.
 //   time             GPU ms per frame in a 1728 x 1117 window (3456 x 2234 pixels), no PNGs
 
 HS_PROMPT :: "Find out why the login page sometimes loads without styles"
@@ -163,6 +166,7 @@ home_send_render_main :: proc(args: []string) -> int {
 		return 0
 	}
 
+	if has(args, "sling") do return hr_sling(has(args, "followup"), has(args, "left") ? {190, 60} : has(args, "top") ? {30, 200} : {-170, 95}, has(args, "cancel"))
 	if has(args, "followup") do return hr_followup(reduce)
 
 	hr_type_all()
@@ -183,6 +187,58 @@ home_send_render_main :: proc(args: []string) -> int {
 	if home_send_playing() do fmt.eprintln("render-home-send: still playing")
 	hr_png("after")
 	return 0
+}
+
+@(private = "file")
+hr_sling :: proc(followup: bool, pull: [2]f32, cancel: bool) -> int {
+	g_marks_still, g_marks_still_fixed = false, true
+	g_xm = {held = true} // the same on any day of the year
+	haptic_render_begin(hr.out)
+	step :: proc(events: []Event = nil) {
+		hr_frame(events, 1.0 / 60)
+		hr_png(fmt.tprintf("f-%04d", hr.n))
+		hr.n += 1
+	}
+	hr_type_all()
+	if followup {
+		hr_frame({Event{kind = .Key_Down, key = .Enter}}, 1.0 / 60)
+		for _ in 0 ..< 60 do hr_frame(nil, 1.0 / 60)
+		live := app_active_store_thread(&g_app)
+		if live == nil do return 1
+		live.running = false
+		append(&live.messages, Store_Message{text = strings.clone("The styles load from a CDN that sometimes times out; the page renders before it answers.")})
+		for _ in 0 ..< 20 do hr_frame(nil, 1.0 / 60)
+		for r in HS_FOLLOWUP {
+			buf: [4]u8
+			hr_frame({hr_text(fmt.bprint(buf[:], r))}, 1.0 / 60)
+		}
+	}
+	for _ in 0 ..< 40 do hr_frame(nil, 1.0 / 60)
+	btn := g_send_r
+	at := [2]f32{btn.x + btn.w * 0.5, btn.y + btn.h * 0.5}
+	for _ in 0 ..< 15 do step({Event{kind = .Mouse_Move, x = at.x, y = at.y}})
+	step({Event{kind = .Mouse_Down, x = at.x, y = at.y}})
+	p := at
+	for i in 1 ..= 44 {
+		p = at + pull * ease_out_cubic(f32(i) / 44)
+		step({Event{kind = .Mouse_Move, x = p.x, y = p.y}})
+	}
+	fmt.printf("held: f-%04d\n", hr.n - 1)
+	for _ in 0 ..< 16 do step()
+	if cancel do for i in 1 ..= 20 {
+		p = at + pull * (1 - ease_out_cubic(f32(i) / 20))
+		step({Event{kind = .Mouse_Move, x = p.x, y = p.y}})
+	}
+	fmt.printf("let go: f-%04d\n", hr.n)
+	step({Event{kind = .Mouse_Up, x = p.x, y = p.y}})
+	if followup && !cancel {
+		step()
+		live := app_active_store_thread(&g_app)
+		live.running = false
+		append(&live.messages, Store_Message{from_user = true, text = strings.clone(HS_FOLLOWUP)})
+	}
+	for _ in 0 ..< 100 do step()
+	return home_send_playing() ? 1 : 0
 }
 
 HS_FOLLOWUP :: "Also check the signup page"

@@ -8,6 +8,8 @@ package diri
 //   the drop lens comes up over a pane that takes it    an alignment tap, softer
 //   Copy pressed on a code block or selected text      an alignment tap  (copy_sheen.odin)
 //   the prompt sent from the home comes to rest         one tap  (home_send.odin)
+//   the send button pulled further back                 an alignment tap at each step  (slingshot.odin)
+//   a launched prompt hits the window's edge            one tap, and one when it lands
 //   a dragged divider catches at a half, a third or     an alignment tap; none when it lets go
 //   another line                                        (split_layout.odin)
 //
