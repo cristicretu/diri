@@ -184,6 +184,27 @@ select_best_app_window_ex :: proc(wins: []Cua_Window_Info, pid: i32, prefer_titl
 	return wid, is_mirror, matched_title
 }
 
+// The window an app opened on Linux, where the process that was started rarely owns it: a new one of
+// that app, then one it already had (a second start only raises it), then for a file any new one.
+LINUX_RUNNING_APP_MS :: f64(1200) // how long a running app gets to open another window
+linux_opened_window :: proc(wins: []Cua_Window_Info, started: i32, before: map[u32]bool, elapsed_ms: f64, any_app: bool) -> u32 {
+	when ODIN_OS != .Linux do return 0
+	else {
+		old, stray: u32
+		for &w in wins {
+			ours := cua_linux_opened_app_owns(w.pid, cstring(&w.app_name[0]), started)
+			if w.window_id not_in before {
+				if ours do return w.window_id
+				stray = w.window_id
+			} else if ours && old == 0 {
+				old = w.window_id
+			}
+		}
+		if elapsed_ms < LINUX_RUNNING_APP_MS do return 0
+		return old != 0 ? old : any_app ? stray : 0
+	}
+}
+
 select_best_app_window :: proc(wins: []Cua_Window_Info, pid: i32, prefer_title := "") -> (wid: u32, is_mirror: bool) {
 	w, m, _ := select_best_app_window_ex(wins, pid, prefer_title)
 	return w, m
@@ -444,6 +465,7 @@ open_target :: proc(
 	if r.pid > 0 && reg != nil && !reg.mock_only {
 		prefer_title := open_file_prefer_title(url)
 		max_wait_ms := len(prefer_title) > 0 ? f64(4500) : (new_document ? f64(5000) : f64(3500))
+		when ODIN_OS == .Linux do max_wait_ms = max(max_wait_ms, 9000) // an app's first start; it returns as soon as there is a window
 		tried_new_win := false
 		new_doc_attempts := 0
 		t_wait := time.tick_now()
@@ -472,6 +494,9 @@ open_target :: proc(
 				}
 			}
 			found_wid, is_mirror, matched_title := select_best_app_window_ex(win_buf[:n], r.pid, prefer_title)
+			when ODIN_OS == .Linux {
+				if found_wid == 0 do found_wid = linux_opened_window(win_buf[:n], r.pid, before_wids, elapsed, len(app) == 0)
+			}
 			if !new_document && found_wid > 0 && (len(prefer_title) == 0 || matched_title || elapsed >= 2500) {
 				pref := is_mirror ? "mirror" : "win"
 				rep.surface = fmt.aprintf("%s:%d", pref, found_wid, allocator = allocator)

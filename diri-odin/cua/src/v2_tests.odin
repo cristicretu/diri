@@ -533,3 +533,10 @@ test_reflex_moonshot_oss_seams :: proc(t: ^testing.T) {
 	_, _, rok := reflex_sidecar_rewind(123, 1)
 	testing.expect_value(t, rok, false)
 }
+
+@(test)
+test_unconfirmed_clicks_are_said :: proc(t: ^testing.T) {
+	one := unconfirmed_clicks_note("[win:1] no changes", 1, context.temp_allocator)
+	testing.expect_value(t, one, "[win:1] no changes\n1 pointer action sent, not confirmed by the app. Check a screenshot before going on.\n")
+	testing.expect(t, strings.contains(unconfirmed_clicks_note("a\n", 3, context.temp_allocator), "a\n3 pointer actions sent"))
+}

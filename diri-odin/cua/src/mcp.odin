@@ -93,9 +93,13 @@ MCP_INSTRUCTIONS :: "SCRIPTED BATCHING FIRST (zero subagents, zero focus steal):
 	"Motor profile: pass `motor:\"biometric\"` on `cua_act` when a platform must see human input (curved minimum-jerk pointer paths with natural overshoot, log-normal digraph-aware typing cadence, organic tap/scroll dwell); leave it out or use `motor:\"max\"` for benchmark-speed teleporting input. " +
 	"Only call `cua_run_task` if the user explicitly asks to delegate to a separate worker."
 
+// Pauses and extra looks cost more here than the actions do.
+MCP_INSTRUCTIONS_LINUX :: " On Linux: pass `screenshot:true` on `cua_act` when you need to see the result; it waits until the window has stopped changing, so leave out `wait` steps unless something loads for longer. Opening an app returns its picture. Put every step you can foresee in one `cua_act`."
+
 @(private = "file")
 mcp_effective_instructions :: proc() -> string {
-	return MCP_INSTRUCTIONS
+	when ODIN_OS == .Linux do return MCP_INSTRUCTIONS + MCP_INSTRUCTIONS_LINUX
+	else do return MCP_INSTRUCTIONS
 }
 
 @(private = "file")
@@ -1312,6 +1316,11 @@ mcp_dispatch_tool :: proc(
 			ann := jbool(args, "annotate", false)
 			f_cnt := jint(args, "frames", 1)
 			f_iv := jint(args, "interval_ms", 600)
+			when ODIN_OS == .Linux {
+				if rep.executed > 0 && !ctx.reg.mock_only && surface_id_prefix(surface) == "win" {
+					if info, found := registry_resolve_surface(ctx.reg, ctx.sm, surface, context.temp_allocator); found do cua_linux_settle(info.window_id, 250)
+				}
+			}
 			_, img, serr := registry_capture_screenshot(ctx.reg, ctx.sm, surface, agent, ann, 1280, allocator, f_cnt, f_iv)
 			if len(serr) == 0 && len(img) > 0 {
 				out_image^ = img
@@ -1403,8 +1412,26 @@ mcp_dispatch_tool :: proc(
 				_, _ = session_acquire(ctx.sm, rep.surface, agent)
 				rep.display_id = target_did
 			}
-			if snap, serr := registry_observe(ctx.reg, ctx.sm, rep.surface, agent, .Tree, 100, context.temp_allocator, jstr(args, "find"), false); len(serr) == 0 && len(snap) > 0 {
-				rep.snapshot = snap
+			pictured := false
+			when ODIN_OS == .Linux {
+				// Controls that can't be read are found on a picture, which is quicker to take than
+				// to read and which the agent would ask for next.
+				if out_image != nil && !ctx.text_only && len(jstr(args, "find")) == 0 && surface_id_prefix(rep.surface) == "win" && !cua_linux_elements() {
+					if info, found := registry_resolve_surface(ctx.reg, ctx.sm, rep.surface, context.temp_allocator); found {
+						_, _ = session_acquire(ctx.sm, rep.surface, agent)
+						cua_linux_settle(info.window_id, 700)
+						if _, img, serr := registry_capture_screenshot(ctx.reg, ctx.sm, rep.surface, agent, false, 1280, allocator, 1, 600); len(serr) == 0 && len(img) > 0 {
+							out_image^ = img
+							rep.snapshot = "This window's controls can't be read; use the attached screenshot."
+							pictured = true
+						}
+					}
+				}
+			}
+			if !pictured {
+				if snap, serr := registry_observe(ctx.reg, ctx.sm, rep.surface, agent, .Tree, 100, context.temp_allocator, jstr(args, "find"), false); len(serr) == 0 && len(snap) > 0 {
+					rep.snapshot = snap
+				}
 			}
 		}
 		return open_report_json(rep, allocator), false

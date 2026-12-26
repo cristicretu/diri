@@ -348,7 +348,10 @@ test_ext_enrich_upload_steps_and_mime :: proc(t: ^testing.T) {
 
 @(test)
 test_ext_version_and_web_preserve_constants :: proc(t: ^testing.T) {
-	testing.expect_value(t, EXT_EXPECTED_VERSION, "1.8.0")
+	testing.expect_value(t, EXT_EXPECTED_VERSION, "1.8.1")
+	// The script, the manifest and Diri must agree, or every start asks for a reload.
+	testing.expect(t, strings.contains(#load("../chrome-ext/background.js", string), `const VERSION = "` + EXT_EXPECTED_VERSION + `";`))
+	testing.expect(t, strings.contains(#load("../chrome-ext/manifest.json", string), `"version": "` + EXT_EXPECTED_VERSION + `"`))
 	testing.expect_value(t, CUA_ACT_WEB_EDITOR_PRESERVE, i32(6))
 }
 
@@ -510,6 +513,16 @@ test_file_web_url_routing_and_browser_close_guard :: proc(t: ^testing.T) {
 	testing.expect(t, !ok_kw && strings.contains(err_kw, "Cmd+W"), err_kw)
 	ok_kq, err_kq := cua_desktop_destructive_key_allowed(&reg, human_win, "q", 8, false, context.temp_allocator)
 	testing.expect(t, !ok_kq && strings.contains(err_kq, "Cmd+Q"), err_kq)
+	when ODIN_OS == .Linux {
+		for key in ([]string{"w", "Q"}) {
+			ok, reason := cua_desktop_destructive_key_allowed(&reg, human_win, key, 2)
+			testing.expect(t, !ok && strings.contains(reason, "Ctrl+"), reason)
+			forced, _ := cua_desktop_destructive_key_allowed(&reg, human_win, key, 2, true)
+			testing.expect(t, forced)
+		}
+		save, _ := cua_desktop_destructive_key_allowed(&reg, human_win, "s", 2)
+		testing.expect(t, save)
+	}
 	ok_ks, _ := cua_desktop_destructive_key_allowed(&reg, human_win, "s", 8, false, context.temp_allocator)
 	testing.expect(t, ok_ks, "non-destructive Cmd+S remains allowed")
 	ok_kw_force, _ := cua_desktop_destructive_key_allowed(&reg, human_win, "w", 8, true, context.temp_allocator)

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Builds the native Odin unified computer-use engine (`diri-cua`) into ../build/cua/diri-cua.
+# --linux-helpers-only builds the static SSH helpers into ../build/cua-linux/.
 # C/Obj-C shims compile once into cua/build/cua_shims.a; Odin-only rebuilds take < 0.5s.
 set -euo pipefail
 
@@ -10,20 +11,87 @@ t0=$(python3 -c 'import time; print(time.time())')
 
 opt_flag="-o:minimal"
 run_tests=0
+linux_helpers_only=0
 for arg in "$@"; do
     case "${arg}" in
         --debug) opt_flag="-o:minimal" ;;
         --release|--speed|--app) opt_flag="-o:speed" ;;
         --test) run_tests=1 ;;
+        --linux-helpers-only) linux_helpers_only=1 ;;
     esac
 done
 
 host_os="$(uname -s)"
+
+# The manifest lists uploadable SSH helpers. The native Linux build links the
+# local libc, so only the static musl builds belong in its manifest.
+write_manifest() {
+    local out="$1" native="${2:-}" manifest="$1/manifest.tsv.tmp"
+    local zig_ver=none build_id arch zig_arch shim_o bin sha
+    local odin_flags=(-o:size)
+    local hash_cmd=(shasum -a 256)
+    if [[ "$host_os" == Linux ]]; then hash_cmd=(sha256sum); fi
+    mkdir -p "$out"
+    : > "$manifest"
+    if command -v zig >/dev/null 2>&1 && { [[ "$native" == macos ]] || [[ "${DIRI_CUA_SKIP_LINUX:-0}" != "1" ]]; }; then
+        zig_ver="$(zig version)"
+    fi
+    if [[ -z "$native" && "$zig_ver" == none ]]; then
+        mv "$manifest" "$out/manifest.tsv"
+        return
+    fi
+    if [[ "$host_os" == Linux ]]; then
+        odin_flags+=(-source-code-locations:filename)
+    fi
+    build_id=$({
+        cat src/*.odin shims/cua_shims.h shims/linux_cua_shim.c shims/linux_wayland.h shims/linux_overlay.h shims/linux_apps.h
+        echo "$opt_flag"
+        odin version | awk '{print $NF}'
+        echo "zig $zig_ver"
+        if [[ "$host_os" == Linux ]]; then echo "built on Linux: ${odin_flags[*]}"; fi
+    } | "${hash_cmd[@]}" | cut -c1-16)
+
+    if [[ "$native" == macos ]]; then
+        sha=$("${hash_cmd[@]}" "$out/diri-cua" | cut -d' ' -f1)
+        printf 'darwin-arm64\t%s\t%s\tdiri-cua\n' "$build_id" "$sha" >> "$manifest"
+    fi
+    if [[ "$zig_ver" != none && "${DIRI_CUA_SKIP_LINUX:-0}" != "1" ]]; then
+        local stb_inc
+        stb_inc="-I$(odin root)/vendor/stb/src"
+        for arch in amd64 arm64; do
+            zig_arch=x86_64
+            if [[ "$arch" == arm64 ]]; then zig_arch=aarch64; fi
+            bin="$out/diri-cua-linux-$arch"
+            shim_o="build/linux_cua_shim_$arch.o"
+            if [[ ! -f "$shim_o" || build.sh -nt "$shim_o" || shims/linux_cua_shim.c -nt "$shim_o" ||
+                  shims/cua_shims.h -nt "$shim_o" || shims/cua_overlay_track.h -nt "$shim_o" ||
+                  shims/linux_wayland.h -nt "$shim_o" || shims/linux_overlay.h -nt "$shim_o" || shims/linux_apps.h -nt "$shim_o" ]]; then
+                zig cc -target "$zig_arch-linux-musl" -O2 -Wall -Wextra "$stb_inc" -c shims/linux_cua_shim.c -o "$shim_o"
+            fi
+            if [[ ! -x "$bin" || "$shim_o" -nt "$bin" ]] ||
+               [[ -n "$(find src -name '*.odin' -newer "$bin" -print -quit)" ]]; then
+                odin build src "${odin_flags[@]}" "-target:linux_$arch" -build-mode:obj -out:"$out/cua_linux_$arch.o"
+                zig cc -target "$zig_arch-linux-musl" -static -s -o "$bin" "$out/cua_linux_$arch.o" "$shim_o" -lm
+                rm -f "$out/cua_linux_$arch.o"
+                chmod 700 "$bin"
+            fi
+            sha=$("${hash_cmd[@]}" "$bin" | cut -d' ' -f1)
+            printf 'linux-%s\t%s\t%s\tdiri-cua-linux-%s\n' "$arch" "$build_id" "$sha" "$arch" >> "$manifest"
+        done
+    fi
+    mv "$manifest" "$out/manifest.tsv"
+}
+
+if [[ "$linux_helpers_only" == 1 ]]; then
+    write_manifest ../build/cua-linux
+    exit 0
+fi
+
 if [[ "${host_os}" == "Linux" ]]; then
     cc_bin="${CC:-$(command -v clang || command -v gcc || command -v cc)}"
     shim_o="$(pwd)/build/linux_cua_shim.o"
-    if [[ ! -f "${shim_o}" || shims/linux_cua_shim.c -nt "${shim_o}" || shims/cua_shims.h -nt "${shim_o}" || shims/cua_overlay_track.h -nt "${shim_o}" ]]; then
-        "${cc_bin}" -O2 -Wall -Wextra -c shims/linux_cua_shim.c -o "${shim_o}"
+    if [[ ! -f "${shim_o}" || shims/linux_wayland.h -nt "${shim_o}" || shims/linux_overlay.h -nt "${shim_o}" || shims/linux_apps.h -nt "${shim_o}" || shims/linux_cua_shim.c -nt "${shim_o}" || shims/cua_shims.h -nt "${shim_o}" || shims/cua_overlay_track.h -nt "${shim_o}" ]]; then
+        "${cc_bin}" -O2 -Wall -Wextra -I"$(odin root)/vendor/stb/src" -c shims/linux_cua_shim.c -o "${shim_o}"
     fi
     if [[ "${run_tests}" -eq 1 ]]; then
         rc=0
@@ -38,9 +106,7 @@ if [[ "${host_os}" == "Linux" ]]; then
         x86_64|amd64) arch_norm="amd64" ;;
         aarch64|arm64) arch_norm="arm64" ;;
     esac
-    build_id=$({ cat src/*.odin shims/cua_shims.h shims/linux_cua_shim.c; echo "${opt_flag}"; odin version | awk '{print $NF}'; } | sha256sum | cut -c1-16)
-    sha=$(sha256sum ../build/cua/diri-cua | cut -d' ' -f1)
-    printf 'linux-%s\t%s\t%s\t%s\n' "${arch_norm}" "${build_id}" "${sha}" "diri-cua" > ../build/cua/manifest.tsv
+    write_manifest ../build/cua
     rm -rf ../build/cua/browser-extension
     mkdir -p ../build/cua/browser-extension
     cp chrome-ext/manifest.json chrome-ext/background.js chrome-ext/timers.js chrome-ext/timers-gate.js chrome-ext/controls.js ../build/cua/browser-extension/
@@ -128,43 +194,7 @@ if [[ "${#slices[@]}" -eq 1 ]]; then cp "${slices[0]}" ../build/cua/diri-cua; el
 
 chmod 700 ../build/cua/diri-cua
 
-# Cross-compile static Linux helpers (linux-amd64, linux-arm64) + manifest.tsv for seamless remote SSH CUA.
-zig_ver=$(command -v zig >/dev/null 2>&1 && zig version || echo none)
-build_id=$({ cat src/*.odin shims/cua_shims.h shims/linux_cua_shim.c; echo "${opt_flag}"; odin version | awk '{print $NF}'; echo "zig ${zig_ver}"; } | shasum -a 256 | cut -c1-16)
-manifest="../build/cua/manifest.tsv.tmp"
-: > "${manifest}"
-add_manifest() { # platform file
-    local sha
-    sha=$(shasum -a 256 "../build/cua/$2" | cut -d' ' -f1)
-    printf '%s\t%s\t%s\t%s\n' "$1" "${build_id}" "${sha}" "$2" >> "${manifest}"
-}
-add_manifest "darwin-arm64" "diri-cua"
-
-if command -v zig >/dev/null 2>&1 && [[ "${DIRI_CUA_SKIP_LINUX:-0}" != "1" ]]; then
-    for pair in "amd64 x86_64" "arm64 aarch64"; do
-        set -- ${pair}
-        larch="$1"; zarch="$2"
-        out_bin="../build/cua/diri-cua-linux-${larch}"
-        shim_o="build/linux_cua_shim_${larch}.o"
-        if [[ ! -f "${shim_o}" || shims/linux_cua_shim.c -nt "${shim_o}" || shims/cua_shims.h -nt "${shim_o}" || shims/cua_overlay_track.h -nt "${shim_o}" ]]; then
-            zig cc -target "${zarch}-linux-musl" -O2 -Wall -Wextra -c shims/linux_cua_shim.c -o "${shim_o}"
-        fi
-        need_linux=0
-        if [[ ! -f "${out_bin}" || "${shim_o}" -nt "${out_bin}" ]]; then
-            need_linux=1
-        elif [[ -n "$(find src -name '*.odin' -newer "${out_bin}" 2>/dev/null)" ]]; then
-            need_linux=1
-        fi
-        if [[ "${need_linux}" -eq 1 ]]; then
-            odin build src -o:size "-target:linux_${larch}" -build-mode:obj -out:"build/cua_linux_${larch}.o"
-            zig cc -target "${zarch}-linux-musl" -static -s -o "${out_bin}" "build/cua_linux_${larch}.o" "${shim_o}" -lm
-            rm -f "build/cua_linux_${larch}.o"
-            chmod 700 "${out_bin}"
-        fi
-        add_manifest "linux-${larch}" "diri-cua-linux-${larch}"
-    done
-fi
-mv "${manifest}" "../build/cua/manifest.tsv"
+write_manifest ../build/cua macos
 
 # Browser extension: shipped unpacked next to diri-cua (browser-setup copies it from there)
 # and as the zip for the Chrome Web Store. store/ holds listing text, not extension files.

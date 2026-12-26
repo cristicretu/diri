@@ -897,21 +897,27 @@ cua_desktop_destructive_key_allowed :: proc(
 	allocator := context.temp_allocator,
 ) -> (allowed: bool, reason: string) {
 	if force_user_window || info.kind != .Desktop_Window do return true, ""
-	if (mods & 8) == 0 do return true, ""
+	modifier := "Cmd"
+	when ODIN_OS == .Linux {
+		if mods & 2 != 0 do modifier = "Ctrl"
+		if mods & (8 | 2) == 0 do return true, ""
+	} else {
+		if mods & 8 == 0 do return true, ""
+	}
 	kl := strings.to_lower(strings.trim_space(key), context.temp_allocator)
 	if kl != "w" && kl != "q" do return true, ""
 	owned := reg != nil && info.window_id != 0 && (info.window_id in reg.agent_opened_windows)
 	is_browser := cua_is_browser_app_name(info.app_or_url)
 	if kl == "q" && (is_browser || !owned) {
 		return false, fmt.aprintf(
-			"refused destructive Cmd+Q on human-owned app %s (%s); pass force_user_window:true to override",
-			info.id, info.app_or_url, allocator = allocator,
+			"refused destructive %s+Q on human-owned app %s (%s); pass force_user_window:true to override",
+			modifier, info.id, info.app_or_url, allocator = allocator,
 		)
 	}
 	if kl == "w" && !owned {
 		return false, fmt.aprintf(
-			"refused destructive Cmd+W on pre-existing user window %s (%s); pass force_user_window:true to override",
-			info.id, info.app_or_url, allocator = allocator,
+			"refused destructive %s+W on pre-existing user window %s (%s); pass force_user_window:true to override",
+			modifier, info.id, info.app_or_url, allocator = allocator,
 		)
 	}
 	return true, ""
@@ -2614,7 +2620,7 @@ registry_exec_action :: proc(
 	if click_a, is_click := resolved_act.(Act_Click); is_click && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) && info.window_id != 0 {
 		env_guard := os.get_env("DIRI_CUA_CONFIRM_IRREVERSIBLE", context.temp_allocator) == "1"
 		need_confirm := click_a.confirm || (env_guard && is_irreversible_action_label(mlabel))
-		if need_confirm && sm.overlay_on && cua_hal_overlay_loop_running() {
+		if need_confirm && ODIN_OS != .Linux && sm.overlay_on && cua_hal_overlay_loop_running() { // no pill on Linux
 			lbl := len(mlabel) > 0 ? mlabel : "Confirm click"
 			clbl := strings.clone_to_cstring(lbl, context.temp_allocator)
 			dec := cua_hal_overlay_confirm_pill(
@@ -2663,6 +2669,7 @@ registry_exec_action :: proc(
 			session_note_focus(sess, note)
 		}
 		trace_focus(taken, restored)
+		if ok_d && !verified && method == "wayland_pointer" do sess.unconfirmed_clicks += 1
 		return ok_d, err_d
 
 	case .Ios_Simulator:
@@ -3581,6 +3588,31 @@ iphone_mirror_adjust_tap_y :: proc(snap: ^Ui_Snapshot, app_name: string, target_
 	return clamp(b.y - 0.036, f32(0.10), ty)
 }
 
+when ODIN_OS == .Linux {
+	@(default_calling_convention = "c")
+	foreign cua_shims {
+		cua_linux_more        :: proc(more: bool) ---
+		cua_linux_elements    :: proc() -> bool ---
+		cua_linux_settle      :: proc(window_id: u32, max_ms: i32) ---
+		cua_linux_opened_app_owns :: proc(pid: i32, app_class: cstring, started: i32) -> bool ---
+		cua_linux_input_error :: proc() -> cstring ---
+	}
+}
+
+desktop_input_error :: proc(fallback: string) -> string {
+	when ODIN_OS == .Linux {
+		if msg := string(cua_linux_input_error()); len(msg) > 0 do return msg
+	}
+	return fallback
+}
+
+// A refused Wayland click must stop fill/clear before Ctrl+A or Backspace.
+desktop_focus_field :: proc(info: Surface_Info, x, y: f32, double := false) -> bool {
+	clicked := hid_post_mouse_locked(info.pid, info.window_id, x, y, false, double, info.is_chromium)
+	when ODIN_OS == .Linux do return clicked
+	return true
+}
+
 // ── Fine-Grained Per-PID HID Injection Locks (Multi-Device Fleet Mode) ──────
 // Acquires `coord_pid_lock(pid)` ONLY for the brief ~15-20ms OS HID/AX injection
 // so concurrent `mirror:<wid>` windows inside Device Hub run SkyLight capture,
@@ -3699,6 +3731,11 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 			return false, reason, "self_guard_refused", false
 		}
 	}
+	tx, ty := tx, ty
+	when ODIN_OS == .Linux {
+		// The app didn't say where this element is (linux_cua_shim.c), so there is no point to click.
+		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.bounds.w <= 0 && target_node.bounds.h <= 0 do tx, ty = -1, -1
+	}
 	mbuf: [64]u8
 	phys_keys := info.kind == .Iphone_Mirror
 	switch a in act {
@@ -3722,7 +3759,7 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 			cx, cy, cw, ch, _ := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
 			pre_hash := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
 			if !hid_post_mouse_locked(info.pid, info.window_id, tx, tap_y, a.right, a.double, info.is_chromium, &mbuf[0], i32(len(mbuf))) {
-				return false, "background click failed", "", false
+				return false, desktop_input_error("background click failed"), "", false
 			}
 			if pre_hash != 0 {
 				changed, _ := mirror_wait_frame_change(info.window_id, cx, cy, cw, ch, pre_hash, 15, 180)
@@ -3737,7 +3774,7 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 		if hid_post_mouse_locked(info.pid, info.window_id, tx, tap_y, a.right, a.double, info.is_chromium, &mbuf[0], i32(len(mbuf))) {
 			return true, "", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
 		}
-		return false, "background click failed", "", false
+		return false, desktop_input_error("background click failed"), "", false
 
 	case Act_Fill:
 		if len(a.select_text) > 0 {
@@ -3807,7 +3844,9 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 			// Fallback: never click center for .Insert when AX already focused the field;
 			// for .Start/.End or OCR-derived iPhone/canvas refs, tap to focus first.
 			if target_node != nil && (a.mode != .Insert || .Ocr_Derived in target_node.flags) {
-				_ = hid_post_mouse_locked(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
+				if !desktop_focus_field(info, tx, ty) {
+					return false, desktop_input_error("Could not focus the field."), "", false
+				}
 				if phys_keys do time.sleep(120 * time.Millisecond)
 			}
 			if !phys_keys {
@@ -3818,7 +3857,8 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 			// formula blocks or apps whose Surface_Profile requests atomic_table_paste so `=SUM(...)`
 			// never triggers formula-editor drift!).
 			prof_ins, has_prof_ins := surface_profile_lookup(info.app_or_url)
-			is_sheet_tsv := info.kind == .Desktop_Window && (strings.contains(a.text, "\t") || (strings.contains(a.text, "\n") && (strings.contains(a.text, "=") || (has_prof_ins && prof_ins.atomic_table_paste))))
+			// Not on Linux: the Escape before it would reach a terminal or an editor, and typing a tab works.
+			is_sheet_tsv := ODIN_OS != .Linux && info.kind == .Desktop_Window && (strings.contains(a.text, "\t") || (strings.contains(a.text, "\n") && (strings.contains(a.text, "=") || (has_prof_ins && prof_ins.atomic_table_paste))))
 			want_paste := a.paste || is_sheet_tsv
 			if is_sheet_tsv && !phys_keys {
 				// Ensure cell-selection mode (not text-edit mode) before atomic TSV paste!
@@ -3835,11 +3875,11 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 					ok_t = hid_post_text_locked(info.pid, info.window_id, ctext, phys_keys, &mbuf[0], i32(len(mbuf)))
 				}
 			}
-			if a.submit {
+			if a.submit && (ODIN_OS != .Linux || ok_t) {
 				if phys_keys do time.sleep(20 * time.Millisecond)
 				_ = hid_post_key_locked(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
 			}
-			return ok_t, ok_t ? "" : "background typing failed", used_paste_ins ? "clipboard_paste" : strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+			return ok_t, ok_t ? "" : desktop_input_error("background typing failed"), used_paste_ins ? "clipboard_paste" : strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
 		}
 		// Direct AXValue atomic write fast-path for `fill` on AXTextArea / editable text fields
 		// (even when caller omitted `ref`, auto-target the focused or primary large editable AXTextArea
@@ -3882,7 +3922,9 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 				if target_node != nil {
 					top_x := clamp(target_node.bounds.x + min(f32(0.04), target_node.bounds.w * 0.15), f32(0.01), f32(0.99))
 					top_y := clamp(target_node.bounds.y + min(f32(0.03), target_node.bounds.h * 0.12), f32(0.01), f32(0.99))
-					_ = hid_post_mouse_locked(info.pid, info.window_id, top_x, top_y, false, false, info.is_chromium, nil, 0)
+					if !desktop_focus_field(info, top_x, top_y) {
+						return false, desktop_input_error("Could not focus the field."), "", false
+					}
 					time.sleep(35 * time.Millisecond)
 				}
 				if !phys_keys {
@@ -3897,8 +3939,8 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 						ok_w = hid_post_text_locked(info.pid, info.window_id, ctext, phys_keys, &mbuf[0], i32(len(mbuf)))
 					}
 				}
-				if a.submit do _ = hid_post_key_locked(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
-				return ok_w, ok_w ? "" : "background typing failed", "ax_web_preserve", false
+				if a.submit && (ODIN_OS != .Linux || ok_w) do _ = hid_post_key_locked(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+				return ok_w, ok_w ? "" : desktop_input_error("background typing failed"), "ax_web_preserve", false
 			}
 		}
 		// Fallback: click target -> clear existing draft (or fast-path when empty composer) -> typed text.
@@ -3906,7 +3948,9 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 		if empty_composer_fast {
 			cx, cy, cw, ch, _ := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
 			pre_hash := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
-			_ = hid_post_mouse_locked(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
+			if !desktop_focus_field(info, tx, ty) {
+				return false, desktop_input_error("Could not focus the field."), "", false
+			}
 			if pre_hash != 0 {
 				_, _ = mirror_wait_frame_change(info.window_id, cx, cy, cw, ch, pre_hash, 15, 120)
 			} else {
@@ -3923,7 +3967,9 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 				strings.contains(target_node.label, "Position:")
 			)
 			if !phys_keys || target_node != nil || len(a.name) > 0 || spatial_anchor_active(a.spatial) {
-				_ = hid_post_mouse_locked(info.pid, info.window_id, tx, ty, false, is_slide_placeholder, info.is_chromium, nil, 0)
+				if !desktop_focus_field(info, tx, ty, is_slide_placeholder) {
+					return false, desktop_input_error("Could not focus the field."), "", false
+				}
 				if is_slide_placeholder do time.sleep(45 * time.Millisecond)
 				if phys_keys do time.sleep(120 * time.Millisecond)
 			}
@@ -3953,11 +3999,11 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 				ok_t = hid_post_text_locked(info.pid, info.window_id, ctext, phys_keys, &mbuf[0], i32(len(mbuf)))
 			}
 		}
-		if a.submit {
+		if a.submit && (ODIN_OS != .Linux || ok_t) {
 			if phys_keys do time.sleep(20 * time.Millisecond)
 			_ = hid_post_key_locked(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
 		}
-		return ok_t, ok_t ? "" : "background typing failed", used_paste ? "clipboard_paste" : strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+		return ok_t, ok_t ? "" : desktop_input_error("background typing failed"), used_paste ? "clipboard_paste" : strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
 
 	case Act_Clear:
 		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
@@ -3969,7 +4015,9 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 			}
 			if rc == CUA_ACT_STALE_REF do return false, "stale_ref: element changed; observe again", "stale_ref", false
 		}
-		_ = hid_post_mouse_locked(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
+		if !desktop_focus_field(info, tx, ty) {
+			return false, desktop_input_error("Could not focus the field."), "", false
+		}
 		if phys_keys do time.sleep(120 * time.Millisecond)
 		if info.kind == .Desktop_Window && !phys_keys {
 			g_sc := coord_pid_lock(info.pid)
@@ -3983,7 +4031,7 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 		}
 		if phys_keys do time.sleep(18 * time.Millisecond)
 		ok_c := hid_post_key_locked(info.pid, info.window_id, "Backspace", 0, phys_keys, &mbuf[0], i32(len(mbuf)))
-		return ok_c, ok_c ? "" : "clear failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+		return ok_c, ok_c ? "" : desktop_input_error("clear failed"), strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
 
 	case Act_Select:
 		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
@@ -4015,7 +4063,7 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 			}
 		}
 		ok_k := hid_post_key_locked(info.pid, info.window_id, strings.clone_to_cstring(a.key, context.temp_allocator), u32(a.mods), phys_keys, &mbuf[0], i32(len(mbuf)))
-		return ok_k, ok_k ? "" : "key press failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+		return ok_k, ok_k ? "" : desktop_input_error("key press failed"), strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
 
 	case Act_Scroll:
 		if info.kind == .Iphone_Mirror {
@@ -4027,7 +4075,8 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 		g := coord_pid_lock(info.pid)
 		rc := cua_hal_ax_scroll(info.pid, info.window_id, nid, tx, ty, a.dx, a.dy, &mbuf[0], i32(len(mbuf)))
 		coord_pid_unlock(g)
-		return rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED, "", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), rc == CUA_ACT_OK_VERIFIED
+		ok := rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED
+		return ok, ok ? "" : desktop_input_error("scroll failed"), strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), rc == CUA_ACT_OK_VERIFIED
 
 	case Act_Scroll_To:
 		if target_node == nil || target_node.native_id == 0 do return false, "scroll_to requires a ref", "", false
@@ -4038,7 +4087,7 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 
 	case Act_Scroll_To_Top:
 		ok_top := hid_post_key_locked(info.pid, info.window_id, "ArrowUp", 8, phys_keys, &mbuf[0], i32(len(mbuf)))
-		return ok_top, ok_top ? "" : "scroll_to_top failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+		return ok_top, ok_top ? "" : desktop_input_error("scroll_to_top failed"), strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
 
 	case Act_Harvest_List:
 		return true, "", "", false
@@ -4057,7 +4106,7 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 			// End hover-reveal settle immediately on first repainted frame (180 ms ceiling).
 			_, _ = damage_settle_wait(info.window_id, dmg_tok, 180, 0)
 		}
-		return ok_h, "", "skylight_hover", false
+		return ok_h, ok_h ? "" : desktop_input_error("hover failed"), "skylight_hover", false
 
 	case Act_Swipe:
 		ok_s := hid_post_swipe_locked(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms, !a.no_inertia)
@@ -4065,7 +4114,7 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 
 	case Act_Drag:
 		ok_d := hid_post_drag_locked(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms, u32(a.mods))
-		return ok_d, ok_d ? "" : "drag failed", "skylight_drag", false
+		return ok_d, ok_d ? "" : desktop_input_error("drag failed"), "skylight_drag", false
 
 	case Act_Gesture:
 		rc := hid_post_trackpad_gesture_locked(
